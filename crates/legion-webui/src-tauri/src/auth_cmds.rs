@@ -321,7 +321,10 @@ fn after_auth_state_changed() {
 /// 返回的 `Err` 文案会**直接上界面**，所以要说清是哪一步断的
 /// （用户据此判断「重试」还是「找我们」）。
 fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
-    let data_root = legion_core::Roots::detect().data().to_path_buf();
+    // ⚠️ 取一次 `Roots`，别在下面重复 `Roots::detect()` ——
+    //    那样「profile 在哪」就有了第二个答案。
+    let roots = legion_core::Roots::detect();
+    let data_root = roots.data().to_path_buf();
 
     // ── ① 凭据：登录后**填进 router** ──
     //
@@ -362,7 +365,7 @@ fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
             // ⚠️ 幂等，所以**每次登录都跑**（煊 2026-11-18 拍）——
             //    不需要额外记「迁移过没」这个状态（多一个状态就多一处会漂）。
             //    代价是一次目录扫描（几个 profile，可忽略）。
-            migrate_missing_models(&data_root);
+            migrate_missing_models(&roots);
 
             // ⭐⭐ **登录后通知前端**（「登录就把选择器刷好」的关键一步）
             //
@@ -405,8 +408,11 @@ fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
 /// - 某个 profile 写失败 ⇒ 记一笔继续下一个。一个坏文件不该拖住整次登录。
 ///
 /// 返回迁了几个（只给日志和测试用）。
-fn migrate_missing_models(data_root: &std::path::Path) -> usize {
-    let cached = match crate::model_refresh::load_cached(data_root) {
+/// ⚠️ 接 `roots` 而不是 `data_root`：老签名收 `data_root` 却在内部又
+/// `Roots::detect()` 一次，等于「profile 在哪」有两个答案。启动路径已经
+/// detect 过一次，直接复用（#660）。
+pub(crate) fn migrate_missing_models(roots: &legion_core::Roots) -> usize {
+    let cached = match crate::model_refresh::load_cached(roots.data()) {
         Ok(Some(c)) => c,
         Ok(None) => {
             eprintln!("[migrate] 没有模型清单缓存 ⇒ 跳过补 model（老 agent 会继续走兜底）");
@@ -423,8 +429,7 @@ fn migrate_missing_models(data_root: &std::path::Path) -> usize {
         return 0;
     };
 
-    let roots = legion_core::Roots::detect();
-    migrate_missing_models_at(&roots, &def)
+    migrate_missing_models_at(roots, &def)
 }
 
 /// [`migrate_missing_models`] 的可测核心 —— 接一个 store，不碰全局路径。
@@ -878,6 +883,95 @@ mod tests {
             .unwrap();
 
         assert_eq!(migrate_missing_models_at(&roots, "platform-default"), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── ⭐⭐ 启动路径也迁移（#660）────────────────────────
+
+    /// 缓存里那份清单（模拟「登录过、拉过、落了盘」，但这次没重新登录）。
+    fn cached_models_fixture() -> legion_core::model_catalog::AvailableModels {
+        legion_core::model_catalog::parse_available(
+            r#"{
+              "models": [{
+                "model": "deepseek-flash",
+                "display": "DeepSeek V4.1 Flash",
+                "context": 1048576,
+                "vision": true,
+                "channel": "deepseek-official",
+                "group": "default",
+                "is_default": true
+              }],
+              "default_model": "deepseek-flash",
+              "empty": false,
+              "revision": "1-1794861367"
+            }"#,
+        )
+        .unwrap()
+    }
+
+    /// ⭐⭐ **启动路径真的会迁移**（#660）—— 测的是「读缓存 → 挑默认 → 写盘」整条链。
+    ///
+    /// ⚠️ 为什么必须单独一条：上面那三条全调 `migrate_missing_models_at`
+    /// （默认模型直接当参数给），**跳过了「读 `available-models.json`」这半**。
+    /// 而那正是启动路径唯一多出来的东西 —— 不测它，「启动时也会迁移」就只是
+    /// `main.rs` 里一句没人守的话。
+    ///
+    /// ⚠️ 这一条也测不到「`setup` 里那一行有没有接上」—— 那是装配代码，单元测试
+    /// 够不着（同 #721 那条自洽盲区）。它测的是「一旦被叫到，就真的会迁」。
+    /// 「有没有被叫到」靠启动日志（`[migrate] 启动时补了 N 个`）+ 真跑观测。
+    #[test]
+    fn 启动时_有缓存就把缺_model_的补上() {
+        use legion_core::ProfileStore as _;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
+        let (roots, dir) = tmp_roots("startup");
+
+        crate::model_refresh::save_cached(roots.data(), &cached_models_fixture()).unwrap();
+
+        let store = store_of(&roots);
+        store
+            .create("alex", "阿历", None, None, None, None)
+            .unwrap();
+
+        assert_eq!(
+            migrate_missing_models(&roots),
+            1,
+            "⚠️ 启动时缺 model 的必须被补上 —— 不补就是 #660：\
+             session 还有效的人升级包后永远修不好（没任何动作能触发）"
+        );
+        let all = store.list().unwrap();
+        let alex = all.iter().find(|p| p.id == "alex").unwrap();
+        assert_eq!(
+            alex.model.as_deref(),
+            Some("deepseek-flash"),
+            "用的应该是缓存里的默认模型"
+        );
+        assert_eq!(alex.provider.as_deref(), Some("dgc"), "两个字段成对写");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没缓存（首次安装 / 刚登出）⇒ 什么都不做，而且**不能炸**。
+    ///
+    /// 启动时缓存恰好不在是很正常的（新装、刚登出）—— 把它当错误会让
+    /// 「启动路径」变成一个必须成功的前置条件，而它不是。
+    #[test]
+    fn 启动时_没缓存就跳过不报错() {
+        use legion_core::ProfileStore as _;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let (roots, dir) = tmp_roots("startup-nocache");
+        let store = store_of(&roots);
+        store
+            .create("alex", "阿历", None, None, None, None)
+            .unwrap();
+
+        assert_eq!(migrate_missing_models(&roots), 0);
+        let all = store.list().unwrap();
+        assert!(
+            all.iter().find(|p| p.id == "alex").unwrap().model.is_none(),
+            "没默认模型可补 ⇒ 一个字都不许动（别凭空编一个）"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
