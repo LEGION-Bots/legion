@@ -258,3 +258,155 @@ async fn without_chat_log_the_tool_says_it_cannot_see() {
         "返回不能是空的 —— 至少要说「看不到」"
     );
 }
+
+/// 造一条**带结果正文**的历史流水 —— `dump` 要经 turn → message 两条 join 才拿到全文。
+///
+/// ⚠️ `started_at` 用 **12:00Z**（跟 `audit_tool` 的单测同一把尺子）：
+/// UTC±11 都落在同一天，测试结果不取决于跑在哪台机器上。
+fn seed_with_result(db: &Db, agent: &str, call_id: &str, result: &str) {
+    use legion_core::domain::chat::{ChatMessage, ChatRole, ChatTurn};
+    let at = "2026-11-19T12:00:00.000Z";
+    let turn_id = format!("{agent}#{call_id}");
+    let plain = |role: ChatRole, content: &str, tool_call_id: Option<&str>| ChatMessage {
+        role,
+        origin: None,
+        content: content.into(),
+        parts: vec![],
+        reasoning: None,
+        tool_calls: vec![],
+        tool_call_id: tool_call_id.map(String::from),
+    };
+    chat_log::append_turn(
+        db,
+        &ChatTurn {
+            id: turn_id.clone(),
+            agent_id: agent.into(),
+            started_at: at.into(),
+            elapsed_ms: None,
+            end_reason: None,
+            last_finish: None,
+            error: None,
+            messages: vec![
+                plain(ChatRole::User, "跑一下", None),
+                plain(ChatRole::Tool, result, Some(call_id)),
+            ],
+            seq: None,
+        },
+    )
+    .expect("落 turn");
+    chat_log::record_tool_start(
+        db,
+        &ToolCallRecord {
+            agent_id: agent.into(),
+            turn_id,
+            call_id: call_id.into(),
+            iter: 1,
+            name: "bash".into(),
+            arguments: r#"{"command":"ls"}"#.into(),
+            ok: None,
+            elapsed_ms: None,
+            detail: None,
+            result_size: None,
+            started_at: at.into(),
+        },
+    )
+    .expect("落 start");
+}
+
+/// ⭐⭐⭐ agent 真能调到 `legion_audit_dump`：**文件真的落了，全文真的在里面**。
+///
+/// # 这条守的是单测守不到的那一段
+///
+/// | 可能断在哪 | 只有端到端能发现 |
+/// |---|---|
+/// | 声明了但没 `set.add`（#105 那个病） | ✅ 报 unknown tool |
+/// | 工具拿到了 scope，但**没拿到 roots** | ✅ 文件落到别处 / 根本没落 |
+/// | scope 绑错 agent | ✅ 档案里没有那条 |
+///
+/// ⚠️ 「返回里**不许**有正文」这条**不在**这里验 —— 它由 `audit_tool` 的
+/// `dump_writes_the_file_and_returns_only_the_path` 守（那条直接看原始 JSON，
+/// 比从事件流里翻更准）。这里验的是**整条链路通没通**。
+#[tokio::test]
+async fn agent_can_dump_a_whole_day_into_a_file() {
+    const WHOLE: &str = "THE-WHOLE-OUTPUT-OF-THAT-BASH";
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let db = in_memory_db();
+    seed_with_result(&db, "t1", "c1", WHOLE);
+
+    let llm = Arc::new(FakeLlm::new(vec![
+        AssistantReply::calls(
+            "把那天调出来",
+            vec![ToolCall {
+                id: "call_dump_1".into(),
+                name: "legion_audit_dump".into(),
+                arguments: r#"{"date":"2026-11-19"}"#.into(),
+            }],
+        ),
+        AssistantReply::text("拿到路径了"),
+    ]));
+
+    let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("把 11-19 那天的工具输出给我"));
+
+    wait_until(
+        || {
+            let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+            page.items
+                .iter()
+                .any(|i| i.name == "legion_audit_dump" && i.ok.is_some())
+        },
+        "审计表里出现一条带结果的 legion_audit_dump 调用",
+    )
+    .await;
+
+    let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+    let call = page
+        .items
+        .iter()
+        .find(|i| i.name == "legion_audit_dump")
+        .expect("该有一条 legion_audit_dump");
+
+    // ── 断言 ①：调用**真的成功了** ──
+    // ⚠️ 不能只看 ok：上游把业务错误也包成 ok=true。要看返回有没有内容。
+    assert_eq!(call.ok, Some(true), "legion_audit_dump 调用失败");
+    let size = call.result_size.unwrap_or(0);
+    assert!(
+        size > 0,
+        "返回是空的 —— ok=true 但 result_size=0 说明里面是错误信封"
+    );
+
+    // ── 断言 ②：文件**真的落在数据根下**，而且里面有全文 ──
+    //
+    // ⚠️ 路径走 `Roots::detect()` 而不是写死 `~/.legion`：测试进程会被
+    //    `should_isolate_test_home` 重定向到临时根，写死会验到别的地方去。
+    let roots = legion_core::paths::Roots::detect();
+    let expect = roots.audit_dump().join("t1").join("2026-11-19.txt");
+    let saved = std::fs::read_to_string(&expect).unwrap_or_else(|e| {
+        panic!(
+            "文件没落在 {}（{e}）—— 工具大概率没拿到 roots",
+            expect.display()
+        )
+    });
+    assert!(
+        saved.contains(WHOLE),
+        "结果正文必须在文件里，实际内容：{saved}"
+    );
+
+    // ── 断言 ③：只建自己 agent 的目录 ──
+    let other = roots.audit_dump().join("t2");
+    assert!(
+        !other.exists(),
+        "不该有别的 agent 的目录：{}",
+        other.display()
+    );
+}
