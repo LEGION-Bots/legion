@@ -815,6 +815,84 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **「不确定就先查自己的内部工具」必须在 prompt 里**（2026-11-21）
+    ///
+    /// # 守的是什么
+    ///
+    /// 三个记忆工具的 desc 全是**别误用**的判据（没找到分三种、近似候选是猜的、
+    /// id 原样抄），全仓唯一一句「不确定 ⇒ 先看记忆」挂在 `memory_status` 上，
+    /// 而它管的是元问题（「我到底**有没有**这段记忆」）。⇒
+    /// **工具都在，但没人告诉 agent 什么时候该用它们。**
+    ///
+    /// 后果是静默的：agent 凭印象答一个 19 天前的结论，它不通也不报错，
+    /// 用户只有自己去核才发现它记错了 —— 那正是「很好用的错觉」。
+    ///
+    /// # ⚠️ 篇幅：只一行（煊 2026-11-21 第二版拍板）
+    ///
+    /// 第一版写了 6 句，被按住两点：**例子偏写代码、话太长**。
+    /// 原话是「其实要更泛……你来按我说的写，就一行就够了」。
+    ///
+    /// ⇒ 下面有一个**字数闸门**，防它将来又长回去。
+    ///
+    /// 第一版那两句反向边界（「记录不是现在的事实」「没搜到 ≠ 没有」）
+    /// 现在不在这一段里了，删因和风险记在 `guidance()` 头上的注释里。
+    /// 它们不是错的，别再重新发明一遍，也别当它们从来没写过。
+    #[test]
+    fn prompt_tells_agent_check_own_tools_first() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // ① 这一段存在
+        assert!(
+            prompt.contains("关于不确定的事"),
+            "prompt 里没有「不确定就先查自己」这一段 —— 记忆/审计工具都在，\
+             但没有任何一句告诉 agent 什么时候该用：{prompt}"
+        );
+
+        // ② 举的是**类别**，不是工具名
+        //
+        // 第二版刻意不列工具名：工具表每轮都真给，prompt 再列一遍就是第二份事实，
+        // 将来加个记忆工具还得记得改这里。类别词两个各验一个 ——
+        // 只验记忆的话，审计那半句被删也照样绿。
+        for word in ["记忆", "审计"] {
+            assert!(
+                prompt.contains(word),
+                "没举「{word}」这个类别 —— agent 不知道「内部工具」指什么：{prompt}"
+            );
+        }
+
+        // ③ ⚠️ **不能把例子写成全集**
+        //
+        // 煊当时的说法是「memory、session、audit 等工具」。但 **session 检索并不存在**
+        // （只是 #755 的提案）。写进去 = 指引 agent 去调一个没有的工具，比不写更糟。
+        //
+        // ⇒ 所以 prompt 里必须有一句把判据交给**工具表**。
+        //    这一条还有个前瞻作用：将来真做了 session 检索，
+        //    agent 不会因为「prompt 里没列」而不去用。
+        assert!(
+            prompt.contains("以你的工具表为准"),
+            "缺「以你的工具表为准」这句 —— agent 会把这几个例子当全集，\
+             以后加了新内部工具它也不会去用：{prompt}"
+        );
+
+        // ④ ⚠️ **篇幅闸门**：这一版的核心就是「一行」
+        //
+        // 第一版 6 句被嫌长。光靠注释拦不住，得有个会自动红的数。
+        // 只量这一段（到下一个 `## ` 前），不量整个 prompt。
+        let start = prompt
+            .find("## 关于不确定的事")
+            .expect("上文已断言这段存在");
+        let section = prompt[start..]
+            .split("\n## ")
+            .next()
+            .expect("split 至少给一段");
+        let len = section.chars().count();
+        assert!(
+            len <= 160,
+            "这一段 {len} 字，超了 160 —— 这一版是刻意压成一行的，\
+             别又写回六句（要加反向边界就先改这个数，别默默膨胀）：{section}"
+        );
+    }
+
     /// ⭐⭐ **「tool calls 是并行的」必须在 prompt 里**（2026-10-26，issue #95）
     ///
     /// # 为什么这条要守
@@ -847,7 +925,11 @@ mod prompt {
 
         // ⚠️ 文案规矩（t1 的实测教训）：给 agent 读的要短、无装饰。
         //    这一段不该有 emoji 轰炸 —— 连成串的 emoji 等于没有。
-        let guidance_start = prompt.find("关于工具调用").expect("该有 guidance 段");
+        //
+        // ⚠️ 切片起点是 guidance() 的**第一段**（2026-11-21 加了「关于不确定的事」
+        //    之后它就不再是「关于工具调用」了）。写死成第二节的标题，这条闸门会
+        //    静默地少扫一整段 —— 新加的段落就没人守了。
+        let guidance_start = prompt.find("关于不确定的事").expect("该有 guidance 段");
         let guidance = &prompt[guidance_start..];
         assert!(
             !guidance.contains("⚠️"),
@@ -1246,8 +1328,8 @@ mod prompt {
         //    那是「你的本体」那段的强调符号，跟这条规矩无关（也一样不该凭
         //    「prompt 里有 emoji」就去抓人家）。判据得落在自己的地盘上。
         let g_start = prompt
-            .find("## 关于工具调用")
-            .expect("guidance() 应该从「关于工具调用」开始");
+            .find("## 关于不确定的事")
+            .expect("guidance() 应该从「关于不确定的事」开始");
         for section in prompt[g_start..].split("\n## ") {
             if section.contains("emoji") {
                 continue;
