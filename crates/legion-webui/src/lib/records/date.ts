@@ -166,6 +166,42 @@ export function groupByDay<T>(
 }
 
 /**
+ * **聊天流里哪几条消息前面要插一条每日分割线** —— 返回 `消息下标 → 日期 key`。
+ *
+ * ## 为什么住在这里
+ *
+ * 它原来是 `ChatView` 里的一个内联 `$derived`，**在组件里量不出来** ——
+ * 而它的错法（多一条 / 少一条 / 位置错一格）都**不会崩**，只会默默显示错。
+ *
+ * ## 判据
+ *
+ * 逐条看**消息自己的** `at`，跟「上一条有日期的」比：
+ *
+ * - 换天了 ⇒ 这条前面插
+ * - 没有 `at` ⇒ **跳过**（不知道是哪天，不能凭空插一条）
+ *
+ * ⚠️ 没有 `at` 的那条**不更新** `prev` —— 它不该把日期往前推。
+ * 实时流里「刚发出去、`turnStart` 还没到」就是这种状态：不插，也不污染下一条。
+ *
+ * ⚠️ **判到的是「消息」不是「轮」**：同一轮的 user 和 assistant 共用同一个
+ * `at`（`reducer` 回填的）⇒ 天然不会被切开。
+ */
+export function dayBreakIndices(
+  messages: readonly { at?: string }[],
+): Map<number, string> {
+  const out = new Map<number, string>();
+  let prev = "";
+  messages.forEach((m, i) => {
+    const key = localDayKey(m.at ?? "");
+    if (key && key !== prev) {
+      out.set(i, key);
+      prev = key;
+    }
+  });
+  return out;
+}
+
+/**
  * 把某一天（本地）变成查询用的 **UTC 闭区间** `[from, to]`。
  *
  * 后端 `list_turns` 的 `from` / `to` 是**字符串比较**，而 `started_at` 是

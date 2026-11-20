@@ -15,8 +15,10 @@ import {
   type TextPart,
   type ThinkingPart,
   type ToolPart,
+  type UserMessage,
 } from "./reducer";
 import type { AgentStreamEvent } from "$lib/ipc";
+import { dayBreakIndices } from "$lib/records/date";
 
 const TID = "t1";
 
@@ -890,5 +892,99 @@ describe("#583 工具的 startedAt", () => {
     expect(p.status).toBe("done");
     // ⭐ 上游算的真耗时，不是「前端收到的时刻差」
     expect(p.elapsedMs).toBe(60000);
+  });
+
+  /**
+   * #674：实时会话里的消息**一直没有 `at`** ⇒ 每日分割线一条都不画。
+   * 历史侧（`history.ts`）从 `turn.startedAt` 拿，所以刷新后才出现 ——
+   * 同一个会话刷前刷后两种样子，这才是 bug。
+   */
+  describe("每日分割线的时间回填（#674）", () => {
+    // 本地东八区：UTC 16:00:03 = 次日 00:00:03
+    const AT = "2026-11-18T16:00:03.000Z";
+
+    it("turnStart 带 at ⇒ user 和 assistant 拿到同一个值", () => {
+      const s = run(
+        [{ type: "turnStart", turnId: TID, at: AT }],
+        appendUser(emptyState, "晚安", "u1"),
+      );
+      const u = s.messages[0] as UserMessage;
+      expect(u.kind).toBe("user");
+      expect(u.at).toBe(AT);
+      expect(turnOf(s).at).toBe(AT);
+      // ⭐ 必须是同一个值：分割线只认 turn 边界，不认「消息」
+      //    （不一致就会把同一轮切成两半）
+      expect(u.at).toBe(turnOf(s).at);
+    });
+
+    it("⭐ 同一轮跨午夜不会被切成两半", () => {
+      // 昨天的对话（已定日）
+      const prev = run(
+        [{ type: "turnStart", turnId: "t0", at: "2026-11-18T10:00:00.000Z" }],
+        appendUser(emptyState, "昨天说的", "u0"),
+      );
+      // 今天：user 23:59:58 发（无 at），engine 00:00:03 开跑
+      const s = run(
+        [{ type: "turnStart", turnId: TID, at: AT }],
+        appendUser(prev, "快睡了", "u1"),
+      );
+
+      // 消息：user(昨) / assistant(t0) / user(今) / assistant(TID)
+      // 分割线只能落在两**轮**之间（@0 和 @2），不能落在同一轮内部
+      const breaks = dayBreakIndices(s.messages);
+      expect([...breaks.keys()]).toEqual([0, 2]);
+      expect(breaks.get(2)).toBe("2026-11-19");
+    });
+
+    it("turnStart 没有 at ⇒ 两边都不写（不知道就不猜）", () => {
+      const s = run(
+        [{ type: "turnStart", turnId: TID }],
+        appendUser(emptyState, "hi", "u1"),
+      );
+      expect((s.messages[0] as UserMessage).at).toBeUndefined();
+      expect(turnOf(s).at).toBeUndefined();
+    });
+
+    it("连发的多条 user（土狼时间合并成一轮）⇒ 都回填同一个 at", () => {
+      let s = appendUser(emptyState, "第一句", "u1");
+      s = appendUser(s, "第二句", "u2");
+      s = run([{ type: "turnStart", turnId: TID, at: AT }], s);
+      expect((s.messages[0] as UserMessage).at).toBe(AT);
+      expect((s.messages[1] as UserMessage).at).toBe(AT);
+      expect(turnOf(s).at).toBe(AT);
+    });
+
+    it("⚠️ 回填到 assistant 就停 —— 不会倒着改上一轮", () => {
+      // 上一轮是完整的（user + assistant 都定了日）
+      let s = run(
+        [{ type: "turnStart", turnId: "t0", at: "2026-11-18T10:00:00.000Z" }],
+        appendUser(emptyState, "上一轮", "u0"),
+      );
+      // 这一轮：user 乐观插入，然后 turnStart 到
+      s = appendUser(s, "这一轮", "u2");
+      s = run([{ type: "turnStart", turnId: TID, at: AT }], s);
+
+      // 消息：[user(上) / assistant(t0) / user(本) / assistant(TID)]
+      // 回填碰到 assistant 就停 ⇒ 上一轮那条的日期不变
+      expect((s.messages[0] as UserMessage).at).toBe("2026-11-18T10:00:00.000Z");
+      expect((s.messages[2] as UserMessage).at).toBe(AT);
+    });
+
+    it("⭐ 插嘴切段：新段继承 at，插嘴的那条 user 也补上", () => {
+      // ⚠️ 插嘴**不会**产生新的 turnStart —— 同一个 turn 只是被切成多段。
+      //    所以这条路径上的 at 只能从被封口的那段继承，不能指望 turnStart。
+      let s = run(
+        [{ type: "turnStart", turnId: TID, at: AT }],
+        appendUser(emptyState, "开始", "u1"),
+      );
+      s = run([{ type: "iterStart", turnId: TID, iter: 1 }], s);
+      s = appendUser(s, "插一句", "u2"); // 乐观插入，没有 at
+      s = run([{ type: "iterStart", turnId: TID, iter: 2 }], s);
+
+      // 消息：user(开始) / assistant(段1) / user(插嘴) / assistant(段2)
+      expect(s.messages).toHaveLength(4);
+      expect((s.messages[2] as UserMessage).at).toBe(AT);
+      expect((s.messages[3] as AssistantTurn).at).toBe(AT);
+    });
   });
 });
