@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v6 · 模型供应商 section</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v6 · 设置「模型供应商」section（issue #614）
+
+  ## 这一稿要回答什么
+
+  1. 这一节**长什么样**（列表 + 表单 + 测试连接 + 删除确认）
+  2. 「测试连接」的**四种结果**分别怎么显示（没测 / 测试中 / 通了 / 没通）
+  3. key 的**两种写法**（明文 / 存进 secrets）在同一个表单里怎么不打架
+  4. ⭐ **一条都没配时那一屏长什么样**（这是主路径的起点，不是边角态）
+  5. ⭐⭐ 写 `providers.toml` 时**绝不能带注释、也绝不能弄丢用户已有的注释**
+
+  ## ⚠️⚠️ 先看：这一稿的前提是核过的，#614 正文里三条已经过期
+
+  | #614 原文 | 现在 | 依据 |
+  |---|---|---|
+  | §零「release 里 BYOK 关着，这个页面点了保存**一定失败**」 | ❌ 过期 | #673（2026-11-18）把判据拆开：**读取 = 功能，一律开**；**「要不要让用户看到能配」= 前端的事（就是本节）** |
+  | §二「加完 provider **必须重启**」 | ❌ 过期 | 见下面 §「不用重启」 |
+  | §四 验收3「providers.toml 里**没有 key**」 | ❌ 过期 | #724（#630）加了明文 `api_key`，与 `api_key_secret` 二选一 |
+
+  ⇒ 这一稿按**新事实**画，不是按 #614 原文画。原文没改（那是对历史的记录），
+     但**谁照着原文做，会做出一个用户根本不需要的隐藏页**。
+
+  ## ⭐ 拍板（2026-11-20 煊）
+
+  · **A：release 也显示这一节。** 理由不是「反正能配」——
+    而是 #673 之后读取一律开，**藏起来正是煊自己被绕进去的那个坑**：
+    配好了 `providers.toml`，选择器里却只有 dgc，而且界面上一个字都没提「你可以配」。
+  · **key 默认走明文**（省事），想稳的自己在表单里勾「存进 secrets/」。
+
+  ## ⭐⭐ 平台那条（dgc）不在这个列表里 —— 内置的、隐形的（2026-11-20 煊）
+
+  第一版我把「Legion 云端」作为列表第一行画了出来（灰着、不可编辑不可删）。
+  煊否了：**那是内置的东西，不该露出在「你自己配的供应商」列表里。**
+
+  对在哪：这一节回答的是「我配了哪些」，不是「legion 一共能用哪些」。
+  把平台那条摆进去，会让列表变成「系统里所有上游的清单」——
+  那是模型选择器该干的事（#613 / #625），不是这一节。
+
+  ⇒ 列表**只列用户自己配的**。连带改了四处：
+
+  | 组件 | 原来 | 现在 |
+  |---|---|---|
+  | 列表行 | 平台那条（灰） | **删掉** |
+  | 右栏「平台那条只读」视图 | 有 | **删掉** |
+  | `BYOK` badge | 每条都挂 | **删掉**（列表里全是 BYOK，标它等于没说） |
+  | 空列表 | 没画过 | **新增空态**（见下） |
+
+  ⚠️ **但「id 不能叫 dgc」这条校验还得留着**，只是文案不能再指着
+     「列表里那个 Legion 云端」说话 —— 用户看不见它。改成说「平台保留的名字」。
+
+  ⚠️⚠️ **empty 态变成了主路径的起点。** 平台那条藏起来之后，
+     新用户第一次进这一节看到的**就是空列表**。所以这一屏必须画
+     （第一版完全漏了，因为它被那条假想的「第一条」遮住了）。
+
+  ## ⭐⭐ `providers.toml` 里千万不要写注释（2026-11-20 煊）
+
+  > 「如果用户配置了创建出来的 providers.toml 千万别写注释进去。」
+
+  ### 先说好消息：现在确实不写
+
+  `providers::save_with` 用的是 `toml::to_string_pretty(&raw)` ——
+  从结构体重新序列化，输出只有键值对，**一个 `#` 都不会有**。
+
+  ### 但同一个机制带来一个更坏的事：用户手写的注释会**整个被抹掉**
+
+  我拿现有 `save()` 跑了个探针（临时插进 `providers.rs` 的 `#[cfg(test)]` 里，跑完已撤）：
+
+      输入（用户手写的文件）：
+        # 我的本地网关 —— 别删
+        # 换 key 的地方在 secrets/ 下面
+        [[providers]]
+        id = "magpie" ...
+
+        # 公司那台，走内网
+        [[providers]]
+        id = "corp" ...
+
+      save() 之后再读出来：
+        [[providers]]
+        id = "magpie"
+        ...
+        [[providers]]
+        id = "corp"
+        ...
+
+      原注释还在吗：false
+      第二段注释还在吗：false
+
+  **两条注释全没了。** 原因不是「写了注释」，是 `toml::to_string_pretty`
+  根本不看原文件 —— 它是「把内存里的结构体重新打印一遍」。
+  注释、空行、键的顺序、对齐，全都在这一步丢掉。
+
+  ### ⇒ 落地时的硬要求
+
+  1. **不写注释**（现状已满足，别退回去：别改成 `format!` 手拼字符串）
+  2. **也不许弄丢用户已有的注释** —— 用 `toml_edit`
+     （⚠️ 它现在是 `toml` crate 的**间接**依赖，要用得在 `Cargo.toml` 里显式加），
+     在**已有文档**上原地改节点，而不是重新序列化整个结构体。
+  3. 现成的 `RawFile { unknown }` 只兜住**顶层**未知键；
+     `RawEntry` 没有 `unknown` ⇒ **条目内部的自定义键也会丢**。
+     这条得一起修，否则用户写的 `[[providers]]` 里加一个自己的字段，
+     在界面点一次保存就没了。
+
+  ⚠️ 这三条不是「以后再说」的洁癖：#614 一点保存就会踩到，而且
+  **用户不会知道是自己的配置被程序改坏的** —— 这是我最怕的一类 bug。
+
+  ⚠️ 补一句现状：`providers::save` 目前在生产代码里**零调用点**
+  （唯一的调用在 `#[cfg(test)]` 里）。所以这颗雷现在不响，是 #614 落地那一刻才引爆。
+
+  ## ⭐ 不用重启（这条替掉了 #614 §二）
+
+  #614 写「`LlmUpstream` 是启动时装配的 `Arc`，agent 拿到的 `base_url` 烤死了」——
+  **这句把两条路径看混了。**
+
+  agent 拿到的 `base_url` **从来不是 provider 的地址**，而是
+  `http://127.0.0.1:<port>/v1`（`host.rs:1609` → `llm_endpoint()`），一个永远不变的本机地址。
+  真正的上游只活在 router 内部那张表里：
+
+      设置页保存 → providers.toml → resolve_provider_sources()
+                 → sync_llm_providers() → router 的 providers 表
+                 → agent 发请求（地址没变）
+
+  而 `sync_providers()` 是**整表替换**（`*w = next`，`Arc<RwLock<HashMap>>`），
+  `global()` / `sync_llm_providers()` 都是 `pub`——登录后填凭据走的就是这条路
+  （`auth_cmds.rs:335`）。
+
+  ⇒ **保存后调一次就生效。** 但必须带兜底（见稿子里的「需要重启」态）：
+    sync 返回 0 或失败时**明说要重启**，绝不能静默装作生效。
+
+  ## ⚠️ 校验规则全部来自 `providers::validate`，不是我编的
+
+  | 规则 | 界面怎么体现 |
+  |---|---|
+  | `id` 只能 字母 / 数字 / `-` / `_` | 输入框实时提示；非法字符当场标红 |
+  | `custom` 必须写 `base_url` | 必填星号 + 空值报错 |
+  | `custom` **不能**叫 `dgc` | 撞名当场拒 —— 文案说「平台保留的名字」，不指向界面（界面上看不见它） |
+  | 明文 `api_key` 与 `api_key_secret` **二选一** | 表单里二选一开关，不是两个并列输入框 |
+  | `base_url` 带 `/v1` 会被削 | 表单提示「不要写 /v1」，并显示削完的值 |
+
+  ## ⚠️ 「测试连接」在 mock 里永远是绿的
+
+  它复用 `model_catalog::fetch_from(provider_id, base_url, api_key, timeout)`。
+  mock-adapter 里那条必然返回成功——**mock 绿不算验过**，
+  真验收得打在 `--debug` 包上、填一个真网关。
+
+  ## 怎么试
+
+  顶部工具条：切 **7 种状态** · 切 **宽 912 / 窄 620** · 切 **跟随系统 / 浅色 / 深色**。
+
+  ## 署名
+  t3（legion agent）· 2026-11-20 · issue #614
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 v1/v2/v5 一字不差地抄过来） ── */
+:root{
+  color-scheme: light dark;
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --secondary-foreground: light-dark(oklch(0.205 0 0),        oklch(0.985 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --accent:             light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --accent-foreground:  light-dark(oklch(0.205 0 0),          oklch(0.985 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+  --sidebar:            light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+
+  /* 「通了」用绿 —— 只在这一处，别扩散成第三套语义色 */
+  --ok:                 light-dark(oklch(0.52 0.13 152),      oklch(0.75 0.15 155));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased; font-size:14px; line-height:1.5;
+}
+
+.wrap{ max-width:1000px; margin:0 auto; }
+.doc-head{ margin-bottom:20px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:80ch; line-height:1.6; }
+.doc-head code,.note code,.guide code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 20px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); margin-left:4px; }
+.seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0)); border-radius:8px;
+}
+.seg button{
+  font:inherit; font-size:12px; padding:4px 11px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:6px;
+}
+.seg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+}
+
+/* ── 模拟设置面板（内容区 912 = 1120 − 左栏 208） ── */
+.pv-panel{
+  width:912px; max-width:100%; background:var(--popover); border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px;
+}
+.pv-crumb{ height:56px; display:flex; align-items:center; gap:8px; font-size:14px; }
+.pv-crumb .dim{ color:var(--muted-foreground); }
+.pv-crumb .sep{ color:var(--muted-foreground); }
+
+/* ── 卡片（跟账户 / 外观 / 伙伴同一条：ring 不用 border） ── */
+.pv-card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+}
+
+/* ══════════ 两张卡：左列表 / 右详情 ══════════ */
+/*
+  高度 632 = 真实内容区（面板 720 − 面包屑 56 − padding 32）。
+  不给固定高度的话看不见「真实面板里这块有多高」，东西一少就缩成一条。
+*/
+.pv-a{ display:grid; grid-template-columns:320px minmax(0,1fr); gap:16px; align-items:stretch; height:632px; }
+
+/* ══════════ 左：列表卡 ══════════ */
+/* ⭐ 列表内部不套 20px 内边距 —— 行自己带 padding 贴着卡边走，
+   否则每行都缩在中间，看起来像「卡中卡」（判据见 v5 文件头 ②） */
+.pv-listpane{ display:flex; flex-direction:column; min-height:0; }
+
+.pv-listhead{
+  display:flex; align-items:center; gap:6px;
+  padding:14px 12px 10px 16px;
+}
+.pv-listhead .ttl{ font-size:14px; font-weight:500; letter-spacing:-.01em; }
+.pv-listhead .cnt{ font-size:12px; color:var(--muted-foreground); margin-right:auto; }
+
+.pv-iconbtn{
+  display:inline-flex; align-items:center; justify-content:center;
+  width:26px; height:26px; border:0; border-radius:6px; cursor:pointer;
+  background:transparent; color:var(--muted-foreground);
+  transition:background-color .12s, color .12s;
+}
+.pv-iconbtn:hover{ background:var(--muted); color:var(--foreground); }
+.pv-iconbtn svg{ width:15px; height:15px; }
+
+.pv-rows{ display:flex; flex-direction:column; gap:1px; padding:0 8px 10px; min-height:0; overflow-y:auto; }
+
+.pv-row{
+  display:flex; align-items:center; gap:10px; width:100%;
+  padding:8px; border:0; border-radius:6px; cursor:pointer;
+  background:transparent; color:inherit; font:inherit; text-align:left;
+  transition:background-color .12s;
+}
+.pv-row:hover{ background:var(--muted); }
+.pv-row.sel{ background:var(--muted); }
+.pv-row.sel .nm{ font-weight:500; }
+.pv-row.locked{ opacity:.72; }
+
+/* 图标：一个 provider 一个小方块，不是头像圆 —— 它不是「人」 */
+.pv-pico{
+  display:flex; align-items:center; justify-content:center; flex:0 0 auto;
+  width:28px; height:28px; border-radius:7px;
+  background:var(--muted); color:var(--muted-foreground);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 8%), oklch(1 0 0 / 10%));
+}
+.pv-pico svg{ width:15px; height:15px; }
+.pv-row.sel .pv-pico{ background:light-dark(oklch(1 0 0), oklch(0.32 0 0)); color:var(--foreground); }
+
+.pv-rbody{ display:flex; flex-direction:column; gap:1px; min-width:0; flex:1; }
+.pv-rline{ display:flex; align-items:baseline; gap:6px; min-width:0; }
+.pv-row .nm{ font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pv-row .id{ font-size:11px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+.pv-row .tr{ font-size:11.5px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/*
+  ⚠️ 这里原来有个 `.pv-kind`（「平台」/「BYOK」小标签）。
+     平台那条藏起来之后，列表里全是用户自己配的 —— 每条都挂一个「BYOK」
+     等于什么都没说，所以标记删了，样式也一起删。
+     真需要区分「这个 key 存在哪」时，用右边那个小圆点（Key 在 / 读不到）表达。
+*/
+
+/* key 状态：一个小圆点 + 一个字，别占一行 */
+.pv-kdot{
+  display:inline-flex; align-items:center; gap:4px;
+  font-size:11px; color:var(--muted-foreground); flex:0 0 auto;
+}
+.pv-kdot::before{
+  content:""; width:5px; height:5px; border-radius:999px;
+  background:var(--muted-foreground); opacity:.55;
+}
+.pv-kdot.ok::before{ background:var(--ok); opacity:1; }
+.pv-kdot.bad::before{ background:var(--destructive); opacity:1; }
+
+/* ══ 空列表提示（一条都没配时） ══ */
+/*
+  ⚠️ 用 `data-empty-only` + 父级 `.is-empty` 控制，**不用 JS 删 DOM**：
+     切回「有两条」时不需要重建节点，状态切换只是加一个类。
+*/
+.pv-noneli{
+  display:none; flex-direction:column; gap:3px;
+  padding:18px 12px; font-size:12.5px; color:var(--muted-foreground);
+  text-align:center; line-height:1.6;
+}
+.pv-noneli .sub{ font-size:11.5px; opacity:.8; }
+.pv-rows.is-empty .pv-noneli{ display:flex; }
+.pv-rows.is-empty .pv-row{ display:none; }
+
+/* ══ 一条都没配的空态（右栏） ══ */
+.pv-empty{
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  flex:1; min-height:0; gap:9px; padding:0 40px; text-align:center;
+}
+.pv-emptyico{
+  display:flex; align-items:center; justify-content:center;
+  width:44px; height:44px; border-radius:11px; margin-bottom:2px;
+  background:var(--muted); color:var(--muted-foreground);
+}
+.pv-emptyico svg{ width:22px; height:22px; }
+.pv-empty h4{ margin:0; font-size:15px; font-weight:500; letter-spacing:-.01em; }
+.pv-empty p{
+  margin:0; font-size:12.5px; line-height:1.65; color:var(--muted-foreground);
+  max-width:34em;
+}
+.pv-empty p.muted b{ color:var(--foreground); font-weight:500; }
+.pv-empty p.tiny{ font-size:11.5px; opacity:.75; margin-top:4px; }
+.pv-empty code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 4px; border-radius:3px;
+}
+
+.pv-state{
+  padding:20px 16px; font-size:12.5px; color:var(--muted-foreground); text-align:center;
+}
+.pv-state.err{ color:var(--destructive); }
+
+/* ══════════ 右：详情 / 表单 ══════════ */
+.pv-detailpane{
+  padding:var(--card-spacing); display:flex; flex-direction:column; gap:0;
+  min-height:0; overflow-y:auto;
+}
+
+.pv-dhead{ display:flex; align-items:flex-start; gap:12px; padding-bottom:18px; }
+.pv-dtitle{ display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+.pv-dname{
+  display:inline-flex; align-items:center; gap:6px;
+  font-size:16px; font-weight:500; letter-spacing:-.01em;
+  background:transparent; border:0; padding:0; color:inherit; font-family:inherit;
+}
+.pv-dname .pencil{ font-size:11px; color:var(--muted-foreground); opacity:0; transition:opacity .12s; }
+.pv-dname:hover .pencil{ opacity:1; }
+.pv-did{ font-size:12px; color:var(--muted-foreground); font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+
+/* 属性用「行」不用「堆」（v5 的判据） */
+.pv-attrs{ display:flex; flex-direction:column; }
+.pv-attr{
+  display:grid; grid-template-columns:96px minmax(0,1fr); gap:12px;
+  padding:10px 0; font-size:13.5px; align-items:baseline;
+}
+.pv-attr + .pv-attr{ box-shadow:0 -1px 0 light-dark(oklch(0.145 0 0 / 6%), oklch(1 0 0 / 7%)); }
+.pv-attr .k{ font-size:12.5px; color:var(--muted-foreground); }
+.pv-attr .v{ min-width:0; word-break:break-all; }
+.pv-attr .v.empty{ color:var(--muted-foreground); }
+.pv-attr .v code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12.5px;
+}
+
+/* 只读提示条 —— 平台那条用 */
+.pv-locknote{
+  display:flex; gap:9px; align-items:flex-start;
+  margin-top:18px; padding:11px 13px; border-radius:8px;
+  background:var(--muted); font-size:12.5px; line-height:1.6;
+  color:var(--muted-foreground);
+}
+.pv-locknote svg{ width:14px; height:14px; flex:0 0 auto; margin-top:2px; opacity:.8; }
+.pv-locknote b{ color:var(--foreground); font-weight:500; }
+
+/* 测试连接的结果条 —— 四态 */
+.pv-testrow{
+  margin-top:18px; display:flex; align-items:center; gap:8px;
+  font-size:12.5px; min-height:20px;
+}
+.pv-testrow .sp{
+  width:12px; height:12px; border-radius:999px; flex:0 0 auto;
+  border:2px solid var(--muted-foreground); border-top-color:transparent;
+  animation:spin .7s linear infinite;
+}
+@keyframes spin{ to{ transform:rotate(360deg); } }
+.pv-testrow .tick,.pv-testrow .cross{ width:13px; height:13px; flex:0 0 auto; }
+.pv-testrow .tick{ color:var(--ok); }
+.pv-testrow .cross{ color:var(--destructive); }
+.pv-testrow.ok{ color:var(--ok); }
+.pv-testrow.bad{ color:var(--destructive); align-items:flex-start; }
+.pv-testrow.bad .cross{ margin-top:2px; }
+.pv-testrow .msg{ color:var(--muted-foreground); }
+.pv-testrow.bad .msg{ color:var(--destructive); }
+
+.pv-dactions{ margin-top:auto; padding-top:22px; display:flex; align-items:center; gap:8px; }
+.pv-dactions .spacer{ flex:1; }
+
+.pv-dempty{
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+  min-height:280px; color:var(--muted-foreground); font-size:12.5px; text-align:center;
+}
+.pv-dempty svg{ width:30px; height:30px; opacity:.5; }
+
+/* ══════════ 按钮（shadcn Button 的形） ══════════ */
+.pv-btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  height:32px; padding:0 12px; font:inherit; font-size:13px; font-weight:500;
+  border-radius:6px; cursor:pointer; border:1px solid transparent;
+  transition:background-color .12s, box-shadow .12s;
+}
+.pv-btn:disabled{ opacity:.5; cursor:default; }
+.pv-btn.solid{ background:var(--primary); color:var(--primary-foreground); }
+.pv-btn.solid:hover{ background:light-dark(oklch(0.28 0 0), oklch(0.87 0 0)); }
+.pv-btn.outline{ background:var(--card); color:var(--foreground); border-color:var(--input); }
+.pv-btn.outline:hover{ background:var(--muted); }
+.pv-btn.ghost{ background:transparent; color:var(--foreground); }
+.pv-btn.ghost:hover{ background:var(--muted); }
+/* 「删除」= 软红：描边 + 红字，不用实心红（一页最抢眼的不该是它）
+   真按下去的那一刻才用实心红（在 dialog 里） */
+.pv-btn.danger{ background:transparent; color:var(--destructive); border-color:light-dark(oklch(0.577 0.245 27.325 / 30%), oklch(0.704 0.191 22.216 / 35%)); }
+.pv-btn.danger:hover{ background:light-dark(oklch(0.577 0.245 27.325 / 8%), oklch(0.704 0.191 22.216 / 12%)); }
+.pv-btn.dangerSolid{ background:var(--destructive); color:oklch(0.99 0 0); }
+.pv-btn.sm{ height:28px; padding:0 10px; font-size:12.5px; }
+.pv-btn svg{ width:14px; height:14px; }
+
+/* ══════════ 表单 ══════════ */
+.pv-form{ display:flex; flex-direction:column; gap:14px; flex:1 1 0; min-height:0; }
+.pv-formhead{ display:flex; align-items:center; gap:8px; }
+.pv-formhead .ttl{ font-size:14px; font-weight:500; margin-right:auto; }
+
+/*
+  ⚠️ gap 12 而不是 16 —— 这是量出来的，不是随手挑的。
+
+     卡片内容高 592（= 632 − 上下 padding 40）。表单要塞进：
+     标题 26 + 4 个字段 + key 开关 44 + 提示条 58 + 按钮 44。
+     gap 16 时总量 ≈ 627 ⇒ **溢出 35px**：最后那条提示被切一半，
+     看起来像写坏了（2026-11-20 实测截图就是这么坏的）。
+     gap 12 后 ≈ 578，装得下。
+
+     ⚠️ 但**不把「刚好装下」当永远的前提**：字段将来会加。
+     所以 formbody 保留 `overflow-y:auto` —— 装不下时它是滚动，不是溢出。
+     判据：紧凑是为了「现在不滚动」，不是为了「永远不滚动」。
+*/
+.pv-formbody{ display:flex; flex-direction:column; gap:12px; flex:1 1 0; min-height:0; overflow-y:auto; padding-right:2px; }
+
+.pv-fld{ display:flex; flex-direction:column; gap:5px; }
+.pv-fld > .lab{ font-size:12.5px; font-weight:500; }
+.pv-fld > .lab .req{ color:var(--destructive); }
+.pv-fld > .lab .opt{ color:var(--muted-foreground); font-weight:400; }
+.pv-fld > .hint{ font-size:11.5px; color:var(--muted-foreground); line-height:1.55; }
+.pv-fld > .hint.err{ color:var(--destructive); }
+.pv-fld > .hint code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 4px; border-radius:3px;
+}
+.pv-fld input{
+  width:100%; height:32px; padding:0 10px; font:inherit; font-size:13px;
+  color:var(--foreground); background:light-dark(oklch(1 0 0), oklch(0.16 0 0));
+  border:1px solid var(--input); border-radius:6px; outline:none;
+}
+.pv-fld input::placeholder{ color:var(--muted-foreground); }
+.pv-fld input:focus-visible{ border-color:var(--ring); box-shadow:0 0 0 3px light-dark(oklch(0.708 0 0 / 25%), oklch(0.556 0 0 / 30%)); }
+.pv-fld input.bad{ border-color:var(--destructive); }
+.pv-fld input:disabled{ background:var(--muted); color:var(--muted-foreground); }
+.pv-fld .mono{ font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+
+.pv-formfoot{ display:flex; gap:8px; align-items:center; padding-top:4px; }
+.pv-formfoot .spacer{ flex:1; }
+
+/*
+  ⭐ key 的两种写法：**一个开关切两个字段**，不是两个并列输入框。
+
+  判据来自 validate：#630 之后 `api_key`（明文）与 `api_key_secret`（文件名）
+  **只能二选一，两个都填直接报错**（不许有优先级 —— 否则会出
+  「我改了 A，但生效的是 B」这种查不出来的问题）。
+
+  ⇒ 界面上必须让「只能选一个」这件事看得见。并排两个空输入框
+    会让人以为可以都填，然后被一句红字打回来。
+*/
+.pv-keyswitch{
+  display:flex; align-items:center; gap:8px; padding:10px 12px;
+  background:var(--muted); border-radius:8px; font-size:12.5px;
+}
+.pv-keyswitch .cb{
+  width:15px; height:15px; border-radius:4px; flex:0 0 auto;
+  border:1.5px solid var(--ring); background:transparent; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+}
+.pv-keyswitch .cb.on{ background:var(--primary); border-color:var(--primary); }
+.pv-keyswitch .cb.on::after{
+  content:""; width:8px; height:4.5px;
+  border-left:2px solid var(--primary-foreground); border-bottom:2px solid var(--primary-foreground);
+  transform:rotate(-45deg) translate(1px,-1px);
+}
+.pv-keyswitch .txt{ line-height:1.5; }
+.pv-keyswitch .txt b{ font-weight:500; }
+
+/* ══════════ 删除确认 dialog ══════════ */
+.pv-scrim{
+  position:fixed; inset:0; display:none;
+  background:light-dark(oklch(0 0 0 / 30%), oklch(0 0 0 / 55%));
+  align-items:center; justify-content:center; z-index:10;
+}
+body.show-del .pv-scrim{ display:flex; }
+.pv-dialog{
+  width:420px; max-width:calc(100vw - 48px);
+  background:var(--card); border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 12%), oklch(1 0 0 / 12%)),
+             0 16px 48px light-dark(oklch(0 0 0 / 18%), oklch(0 0 0 / 55%));
+  padding:22px;
+}
+.pv-dialog h3{ margin:0 0 8px; font-size:15px; font-weight:500; letter-spacing:-.01em; }
+.pv-dialog p{ margin:0 0 8px; font-size:13px; line-height:1.65; color:var(--muted-foreground); }
+.pv-dialog p b{ color:var(--foreground); font-weight:500; }
+.pv-dialog ul{ margin:6px 0 0; padding-left:18px; font-size:12.5px; color:var(--muted-foreground); line-height:1.75; }
+.pv-dialog .acts{ display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+
+/* ══════════ 窄屏（< 620）—— 两屏切换，不用定位 ══════════ */
+body.narrow .pv-panel{ width:620px; }
+body.narrow .pv-a{ display:block; height:auto; }
+/* 默认：只显示列表那块 */
+body.narrow .pv-pane-list{ display:flex; }
+body.narrow .pv-pane-detail{ display:none; }
+body.narrow .pv-show-detail .pv-pane-list{ display:none; }
+body.narrow .pv-show-detail .pv-pane-detail{ display:flex; }
+/* 窄屏取消内部滚动，让整页滚（固定高度的 flex 在 auto 高度下会塌成 0） */
+body.narrow .pv-form,
+body.narrow .pv-formbody{ flex:0 0 auto; }
+body.narrow .pv-formbody{ overflow:visible; }
+body.narrow .pv-detailpane{ overflow:visible; min-height:320px; }
+
+.pv-back{
+  display:none; align-items:center; gap:4px;
+  height:28px; padding:0 8px 0 4px; margin:10px 12px 0; font-size:12.5px;
+  background:transparent; border:0; border-radius:6px; cursor:pointer;
+  color:var(--muted-foreground); font-family:inherit;
+}
+.pv-back:hover{ background:var(--muted); color:var(--foreground); }
+body.narrow .pv-back{ display:inline-flex; }
+
+/* ── 文档区（看图用，不属于设计） ── */
+h2.sect{ font-size:15px; margin:36px 0 10px; letter-spacing:-.01em; }
+p.note{ font-size:13px; color:var(--muted-foreground); line-height:1.65; max-width:80ch; }
+table.cmp{ border-collapse:collapse; font-size:12.5px; margin:12px 0; }
+table.cmp th,table.cmp td{ text-align:left; padding:6px 14px 6px 0; border-bottom:1px solid var(--border); vertical-align:top; }
+table.cmp th{ font-weight:500; color:var(--muted-foreground); }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v6 · 设置「模型供应商」section</h1>
+    <p>
+      填 <b>base_url + key</b> 就能用自己的网关，不用再手改 <code>providers.toml</code>。
+      后端（<code>providers.rs</code> / <code>secrets.rs</code> / <code>model_catalog.rs</code>）全都有，
+      缺的是一层 IPC + 这一节界面。<br>
+      ⚠️ 按 2026-11-20 拍板：<b>release 里也显示</b>（读取已在 #673 里一律开）·
+      <b>key 默认明文</b>，想稳的勾「存进 secrets」。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="状态">
+      <button type="button" data-state="detail" aria-pressed="true">详情</button>
+      <button type="button" data-state="empty" aria-pressed="false">一条都没配</button>
+      <button type="button" data-state="creating" aria-pressed="false">新建</button>
+      <button type="button" data-state="editing" aria-pressed="false">编辑 + 校验</button>
+      <button type="button" data-state="testing" aria-pressed="false">测试中</button>
+      <button type="button" data-state="tested-ok" aria-pressed="false">测通了</button>
+      <button type="button" data-state="tested-bad" aria-pressed="false">没通</button>
+    </div>
+    <div class="seg" role="group" aria-label="宽度">
+      <button type="button" data-width="wide" aria-pressed="true">宽 912</button>
+      <button type="button" data-width="narrow" aria-pressed="false">窄 620</button>
+    </div>
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-mode="auto" aria-pressed="true">跟随系统</button>
+      <button type="button" data-mode="light" aria-pressed="false">浅色</button>
+      <button type="button" data-mode="dark" aria-pressed="false">深色</button>
+    </div>
+    <span class="hint">列表随便点，右边会跟着换</span>
+  </div>
+
+  <!-- ══════════ 设计稿本体 ══════════ -->
+  <div class="pv-panel">
+    <div class="pv-crumb">
+      <span class="dim">设置</span><span class="sep">›</span><span>模型供应商</span>
+    </div>
+
+    <div class="pv-a">
+
+      <!-- ────── 左：列表卡 ────── -->
+      <div class="pv-card pv-listpane pv-pane-list">
+        <div class="pv-listhead">
+          <span class="ttl">供应商</span>
+          <span class="cnt" id="prov-cnt">2 个</span>
+          <button class="pv-iconbtn" type="button" data-act="new" title="新建供应商">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+
+        <div class="pv-rows" id="prov-rows">
+
+          <!--
+            空列表 —— 一条都没配时显示。
+            ⚠️ 这是**大多数用户第一次进来看到的样子**，不是边角状态：
+               平台那条是隐形的，所以列表天然就是空的。
+          -->
+          <div class="pv-noneli" data-empty-only>
+            <span>还没有自己的供应商。</span>
+            <span class="sub">不配也能用 legion —— 走平台默认。</span>
+          </div>
+
+          <!-- ⚠️ 平台那条（dgc）**不在这里列出来** —— 它是内置的、隐形的。
+               见文件头「为什么列表里看不见平台那条」。 -->
+
+          <!-- BYOK 1：key 在 -->
+          <button class="pv-row sel" type="button" data-row="magpie">
+            <span class="pv-pico">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-rbody">
+              <span class="pv-rline"><span class="nm">本地网关</span></span>
+              <span class="tr">127.0.0.1:3425</span>
+            </span>
+            <span class="pv-kdot ok">Key 在</span>
+          </button>
+
+          <!-- BYOK 2：配了 secret 名字但文件没了 —— 这是真实状态，validate 拦不住 -->
+          <button class="pv-row" type="button" data-row="broken">
+            <span class="pv-pico">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-rbody">
+              <span class="pv-rline"><span class="nm">公司网关</span></span>
+              <span class="tr">llm.corp.example.com</span>
+            </span>
+            <span class="pv-kdot bad">读不到</span>
+          </button>
+
+        </div>
+
+        <div class="pv-state" style="margin-top:auto; text-align:left; padding:10px 16px; font-size:11.5px; line-height:1.6; box-shadow:0 -1px 0 oklch(0.145 0 0 / 6%);">
+          改完<b style="color:var(--foreground)">立刻生效</b>，不用重启。
+        </div>
+      </div>
+
+      <!-- ────── 右：详情 / 表单卡 ────── -->
+      <div class="pv-card pv-detailpane pv-pane-detail">
+        <button class="pv-back" type="button" data-act="back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="m15 18-6-6 6-6"/></svg>
+          返回列表
+        </button>
+
+        <!-- ═══ 视图 0：一条都没配（首次进入 = 默认态） ═══ -->
+        <!--
+          ⭐ 这一屏以前没画，是漏的。
+
+          「平台那条不显示」之后，**新用户第一次进设置就是这个样子**：
+          列表空、右栏空。所以它不是边角态，是主路径的起点。
+
+          这一屏要回答三件事（顺序不能反）：
+            ① 这是什么 —— 「接你自己的模型网关」
+            ② 我不配会不会不能用 —— **不会**，走平台默认
+            ③ 怎么开始 —— 一个按钮
+
+          ②必须排在③前面。反过来写（先喊「去配置！」）
+          会让不想折腾的用户以为这是必填项，这才是吓人。
+        -->
+        <div data-slot-view="empty" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-empty">
+            <span class="pv-emptyico">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <h4>接你自己的模型网关</h4>
+            <p>
+              填一个地址和 key，就能让 agent 走你自己的上游 ——
+              用自己的账户花钱，不受平台额度限制。
+            </p>
+            <p class="muted">
+              <b>不配也能用。</b>什么都不填，就继续走平台默认。
+            </p>
+            <button class="pv-btn solid" type="button" data-act="new" style="margin-top:6px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              新建供应商
+            </button>
+            <p class="tiny">
+              或者直接编辑 <code>~/.legion/providers.toml</code> —— 界面和文件读写的是同一份东西。
+            </p>
+          </div>
+        </div>
+
+        <!-- ═══ 视图 1：详情（BYOK，可编辑） ═══ -->
+        <div data-slot-view="detail" style="display:flex; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-dhead">
+            <span class="pv-pico" style="width:36px;height:36px;border-radius:9px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-dtitle">
+              <button class="pv-dname" type="button" data-act="edit">
+                本地网关
+                
+                <span class="pencil">✎</span>
+              </button>
+              <span class="pv-did">magpie</span>
+            </span>
+          </div>
+
+          <div class="pv-attrs">
+            <div class="pv-attr">
+              <span class="k">地址</span>
+              <span class="v"><code>http://127.0.0.1:3425</code></span>
+            </div>
+            <div class="pv-attr">
+              <span class="k">Key</span>
+              <span class="v">已配置 · 明文写在 <code>providers.toml</code></span>
+            </div>
+            <div class="pv-attr">
+              <span class="k">最近测通</span>
+              <span class="v empty">还没测过</span>
+            </div>
+          </div>
+
+          <div class="pv-testrow" id="testrow-detail"></div>
+
+          <div class="pv-dactions">
+            <button class="pv-btn outline" type="button" data-act="test">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/></svg>
+              测试连接
+            </button>
+            <span class="spacer"></span>
+            <button class="pv-btn danger" type="button" data-act="del">删除</button>
+          </div>
+        </div>
+
+        <!-- ═══ 视图 3：新建 ═══ -->
+        <div data-slot-view="creating" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-form">
+            <div class="pv-formhead">
+              <span class="ttl">新建供应商</span>
+            </div>
+
+            <div class="pv-formbody">
+              <div class="pv-fld">
+                <span class="lab">显示名 <span class="opt">（可选）</span></span>
+                <input type="text" placeholder="本地网关" value="我的网关">
+                <span class="hint">列表里显示这一行；不填就用 id。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">ID <span class="req">*</span></span>
+                <input type="text" class="mono" placeholder="my-gateway" value="my-gateway">
+                <span class="hint">
+                  只能有字母 / 数字 / <code>-</code> / <code>_</code>。它会被写进每个 agent 的配置。
+                </span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">地址 <span class="req">*</span></span>
+                <input type="text" class="mono" placeholder="http://127.0.0.1:3425" value="https://llm.example.com">
+                <span class="hint">不要带 <code>/v1</code> —— 带了也会被削掉，但写对更省事。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">Key <span class="req">*</span></span>
+                <input type="password" class="mono" placeholder="sk-..." value="sk-abc123def456">
+                <span class="hint">
+                  <b>明文</b>写进 <code>providers.toml</code> —— 会被备份、会被贴进对话。介意就勾下面那条。
+                </span>
+              </div>
+
+              <div class="pv-keyswitch">
+                <span class="cb" id="ks-cb" data-act="toggle-secret"></span>
+                <span class="txt">
+                  改为<b>存进 secrets/</b>
+                  <span style="color:var(--muted-foreground)">（配置文件里只留文件名，key 单独一个 600 权限的文件）</span>
+                </span>
+              </div>
+
+              <!-- 勾上之后才出现 -->
+              <div class="pv-fld" id="secret-fld" style="display:none;">
+                <span class="lab">secrets 文件名</span>
+                <input type="text" class="mono" placeholder="my-gateway-key" value="my-gateway-key">
+                <span class="hint">真假值存到 <code>~/.legion/secrets/&lt;这个名字&gt;</code>，权限 600。</span>
+              </div>
+
+              <div class="pv-locknote">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+                <span>保存后<b>立刻生效</b>，不用重启 legion。存完建议点一次「测试连接」——只有真拿到模型清单才算通。</span>
+              </div>
+            </div>
+
+            <div class="pv-formfoot">
+              <button class="pv-btn ghost" type="button" data-act="cancel">取消</button>
+              <span class="spacer"></span>
+              <button class="pv-btn outline" type="button" data-act="test">测试连接</button>
+              <button class="pv-btn solid" type="button" data-act="cancel">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 视图 4：编辑 + 校验报错 ═══ -->
+        <div data-slot-view="editing" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-form">
+            <div class="pv-formhead">
+              <span class="ttl">编辑供应商</span>
+            </div>
+
+            <div class="pv-formbody">
+              <div class="pv-fld">
+                <span class="lab">显示名 <span class="opt">（可选）</span></span>
+                <input type="text" value="公司网关">
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">ID <span class="req">*</span></span>
+                <input type="text" class="mono bad" value="corp.gateway">
+                <span class="hint err">只能有字母 / 数字 / <code>-</code> / <code>_</code> —— 点号不行。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">地址 <span class="req">*</span></span>
+                <input type="text" class="mono bad" value="">
+                <span class="hint err">自定义供应商必须写地址。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">Key <span class="req">*</span></span>
+                <input type="password" class="mono" value="••••••••••••">
+                <span class="hint">留空 = 不改动现有的 key。</span>
+              </div>
+
+              <div class="pv-locknote" style="background:light-dark(oklch(0.577 0.245 27.325 / 7%), oklch(0.704 0.191 22.216 / 10%)); color:var(--destructive);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+                <span>
+                  <b>两件事要注意。</b><br>
+                  ① id 叫 <b>dgc</b> 会被拒 —— 那是<b>平台保留的名字</b>（内置的那条不走这个列表，
+                  你看不见它）。占用它会<b>静默顶掉</b>平台那条：请求发去了你的地址，
+                  界面上却还像是平台的。<br>
+                  ② 改 id = 换一个供应商 —— 配了它的 agent 会<b>回落默认</b>。真要改，改完记得去选择器里重新选一次。
+                </span>
+              </div>
+            </div>
+
+            <div class="pv-formfoot">
+              <button class="pv-btn ghost" type="button" data-act="cancel">取消</button>
+              <span class="spacer"></span>
+              <button class="pv-btn solid" type="button" data-act="cancel" disabled>保存</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 视图 5 / 6 / 7：测试连接的三态（都在详情页里，用同一个壳） ═══ -->
+        <div data-slot-view="testing" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-dhead">
+            <span class="pv-pico" style="width:36px;height:36px;border-radius:9px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-dtitle">
+              <span class="pv-dname">本地网关 </span>
+              <span class="pv-did">magpie</span>
+            </span>
+          </div>
+          <div class="pv-attrs">
+            <div class="pv-attr"><span class="k">地址</span><span class="v"><code>http://127.0.0.1:3425</code></span></div>
+            <div class="pv-attr"><span class="k">Key</span><span class="v">已配置 · 明文写在 <code>providers.toml</code></span></div>
+          </div>
+          <div class="pv-dactions" style="margin-top:18px; padding-top:0;">
+            <span class="pv-testrow"><span class="sp"></span><span class="msg">正在连 <code style="font-family:ui-monospace,Menlo,monospace">127.0.0.1:3425</code> …</span></span>
+          </div>
+          <div class="pv-dactions" style="margin-top:auto;">
+            <button class="pv-btn outline" type="button" disabled>测试连接</button>
+            <span class="spacer"></span>
+            <button class="pv-btn danger" type="button" data-act="del">删除</button>
+          </div>
+        </div>
+
+        <div data-slot-view="tested-ok" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-dhead">
+            <span class="pv-pico" style="width:36px;height:36px;border-radius:9px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-dtitle">
+              <span class="pv-dname">本地网关 </span>
+              <span class="pv-did">magpie</span>
+            </span>
+          </div>
+          <div class="pv-attrs">
+            <div class="pv-attr"><span class="k">地址</span><span class="v"><code>http://127.0.0.1:3425</code></span></div>
+            <div class="pv-attr"><span class="k">Key</span><span class="v">已配置 · 明文写在 <code>providers.toml</code></span></div>
+            <div class="pv-attr"><span class="k">最近测通</span><span class="v">刚刚 · 拿到 93 个模型</span></div>
+          </div>
+          <div class="pv-testrow ok">
+            <svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11L4 12"/></svg>
+            通了 —— 拿到 93 个模型（deepseek-flash、gpt-4o、…）
+          </div>
+          <div class="pv-dactions">
+            <button class="pv-btn outline" type="button" data-act="test">再测一次</button>
+            <span class="spacer"></span>
+            <button class="pv-btn danger" type="button" data-act="del">删除</button>
+          </div>
+        </div>
+
+        <div data-slot-view="tested-bad" style="display:none; flex-direction:column; flex:1; min-height:0;">
+          <div class="pv-dhead">
+            <span class="pv-pico" style="width:36px;height:36px;border-radius:9px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+            </span>
+            <span class="pv-dtitle">
+              <span class="pv-dname">公司网关 </span>
+              <span class="pv-did">corp</span>
+            </span>
+          </div>
+          <div class="pv-attrs">
+            <div class="pv-attr"><span class="k">地址</span><span class="v"><code>https://llm.corp.example.com</code></span></div>
+            <div class="pv-attr"><span class="k">Key</span><span class="v">配了 <code>api_key_secret = "corp-key"</code>，但那个文件不存在</span></div>
+          </div>
+          <div class="pv-testrow bad">
+            <svg class="cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            <span class="msg">
+              读不到 key：<code style="font-family:ui-monospace,Menlo,monospace">~/.legion/secrets/corp-key</code> 不存在。
+              把这个文件建出来，或者在编辑里改成直接填 key。
+            </span>
+          </div>
+          <div class="pv-dactions">
+            <button class="pv-btn outline" type="button" data-act="test">再测一次</button>
+            <button class="pv-btn ghost" type="button" data-act="edit">去编辑</button>
+            <span class="spacer"></span>
+            <button class="pv-btn danger" type="button" data-act="del">删除</button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 删除确认 ══════════ -->
+  <div class="pv-scrim">
+    <div class="pv-dialog" role="dialog" aria-modal="true">
+      <h3>删除「本地网关」？</h3>
+      <p>会从 <code style="font-family:ui-monospace,Menlo,monospace;font-size:12px">providers.toml</code> 里删掉这一条，<b>立刻生效</b>。</p>
+      <ul>
+        <li>正在用它的 agent 会回落到默认供应商</li>
+        <li>它的 key 文件（如果是存进 secrets 的那种）<b>不会自动删</b> —— 想删自己去 <code style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px">~/.legion/secrets/</code> 删</li>
+      </ul>
+      <div class="acts">
+        <button class="pv-btn outline" type="button" data-act="cancel-del">取消</button>
+        <button class="pv-btn dangerSolid" type="button" data-act="cancel-del">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 说明区 ══════════ -->
+  <h2 class="sect">这一稿的四个判断</h2>
+
+  <table class="cmp">
+    <tr><th>判断</th><th>为什么</th></tr>
+    <tr>
+      <td><b>列表 + 详情 = 两张卡</b></td>
+      <td>跟账户（三张卡竖排）、外观（两张竖排）、伙伴（两张横排）同一条句法：<b>每块内容都包在卡里</b>。列表卡内部不套 20px 内边距，行自己贴边 —— 否则是「卡中卡」。</td>
+    </tr>
+    <tr>
+      <td><b>key 的两种写法用「开关」切，不并排</b></td>
+      <td><code>validate</code> 里两个都填是<b>硬报错</b>（不许有优先级）。并排两个空框会让人以为能都填，然后被红字打回来。</td>
+    </tr>
+    <tr>
+      <td><b>列表里没有平台那条</b></td>
+      <td>它是内置的、隐形的（煊 2026-11-20）。这一节回答「我配了哪些」，不是「legion 一共能用哪些」—— 后者是模型选择器的事。⚠️ 校验里「id 不能叫 dgc」照旧保留，但文案不能再指着界面说「那个 Legion 云端」，用户看不见它。</td>
+    </tr>
+    <tr>
+      <td><b>空态是主路径，不是边角</b></td>
+      <td>平台那条藏起来之后，<b>新用户第一次进来看到的就是空列表</b>。所以这一屏必须画，而且顺序是「这是什么 → 不配也能用 → 怎么开始」，把「不配也能用」放在 CTA 前面 —— 反过来写会让不想折腾的人以为这是必填项。</td>
+    </tr>
+    <tr>
+      <td><b>「读不到 key」和「没配 key」分开说</b></td>
+      <td><code>resolve_api_key</code> 特意把 <code>Ok(None)</code>（本来就没配）和 <code>Err</code>（配了但文件没了）拆开。合并的话后者会被静默跳过 —— 用户看到的是「我明明配了」。</td>
+    </tr>
+  </table>
+
+  <h2 class="sect">⚠️ 三条落地时必须守住的</h2>
+  <p class="note">
+    <b>① 保存的顺序：validate → 写 secret → 写 toml。</b>
+    反过来的话，验证失败会留下一个<b>孤儿 secret 文件</b>（文件建了、配置没写成）。<br><br>
+    <b>② 「立刻生效」要有兜底，不能无条件宣称。</b>
+    保存后调 <code>sync_llm_providers()</code>；返回 <b>0</b> 或失败时，文案必须改成「需要重启 legion 才生效」——
+    静默装作生效，就是「点了保存、看起来成功、下一轮还是旧上游」。<br><br>
+    <b>③ mock-adapter 里的「测试连接」永远是绿的。</b>
+    它复用 <code>model_catalog::fetch_from</code>，mock 里必然返回成功。
+    <b>mock 绿不算验过</b>——真验收写在 <code>--debug</code> 包里、填一个真网关、拿到真模型数。
+  </p>
+
+  <h2 class="sect">⚠️ 一个我看得见、但没自己填的空白</h2>
+  <p class="note">
+    详情页右边中下部有<b>一大片空白</b>（八个状态里六个都有）—— 因为一条 provider 现在只有三个属性：地址 / Key / 最近测通。
+    这不是没画完，是<b>数据本身就只有这么少</b>。<br><br>
+    我<b>没有</b>为了填满它去加东西，因为能想到的三样都跨了边界：
+    <b>「它上面有哪些模型」</b>是 #613 的模型清单（这里只管「provider 在哪、key 是什么」）·
+    <b>「哪些 agent 在用」</b>需要新后端口径 ·
+    <b>「用量 / 花费」</b>是账户那一节的事（而且 BYOK 的花费我们根本看不到，钱走的是用户自己的账单）。
+    ⇒ 宁可空着，也别在一个页面里塞另一个页面的职责。
+    煊 2026-11-10 拍过的判据：<b>「不要怕空，应该撑满就撑满。现在东西少而已，将来会变多的。」</b><br><br>
+    如果看着难受，最小成本的两个办法：① 把属性行间距放大（9 → 14px）；② 底部加一条只读的「配置文件位置」小字（<code>~/.legion/providers.toml</code>，调试时真有用）。都不加新数据。
+  </p>
+
+  <h2 class="sect">⚠️ 两条要煊拍的（稿子里先按 A 画）</h2>
+  <p class="note">
+    <b>① 删 provider 时，secrets 里那个 key 文件删不删？</b>
+    稿子里画的是<b>不删</b>（dialog 里明说「不会自动删」）。理由：那个文件可能被别处引用，删了没法撤销；
+    但不删的话会攒下一堆孤儿文件。要改就改这一句文案 + 一处实现。<br><br>
+    <b>② 「最近测通」要不要落盘？</b>
+    稿子里画的是<b>落盘</b>（详情里一行「刚刚 · 拿到 93 个模型」）。
+    不落盘的话每次进设置都是「还没测过」，用户没法判断自己是「没测」还是「测过但通了又坏了」。
+    代价是 <code>providers.toml</code> 要多一个字段 —— 或者单独存一个状态文件。
+  </p>
+</div>
+
+<script>
+/* ⚠️ 这个脚本只服务于「看稿」，不是实现。
+   实现里这些状态由 store + IPC 驱动。 */
+
+const views = {};
+for (const el of document.querySelectorAll('[data-slot-view]')) views[el.dataset.slotView] = el;
+
+let viewState = 'detail';
+let narrowScreen = 'list';   // list | detail
+/*
+  哪一行高亮 —— 必须**自己存一份**，不能从 viewState 反推。
+
+  反推的坑（2026-11-20 实测踩到两次）：
+  · 第一版「不是 platform 就 magpie」⇒ tested-bad 态右栏显示 corp、
+    左栏却高亮 magpie；
+  · 第二版加了个映射表，但还是写死的 ⇒ 点「公司网关」进详情，
+    高亮仍旧停在「本地网关」。
+
+  正确形状：selectedRow 是**状态**（用户点谁就是谁），
+  viewState 决定**右栏显示什么**。两者在「点行」和「点状态按钮」时
+  一起被赋值，别让其中一个去推导另一个。
+*/
+let selectedRow = 'magpie';
+
+/*
+  ⭐ `emptyWorld` = 「一条都没配」这个**场景**，不是一个视图。
+
+  为什么不能只看 viewState：从空态点「新建供应商」进表单时，viewState
+  变成 creating，如果 is-empty 跟着 viewState 走，列表会突然冒出两条假数据
+  —— 同一个场景里「右栏说一条都没有、左栏列着两条」。
+  （这是断言抓出来的，不是我看出来的。）
+
+  ⇒ 场景是「有没有配置」，视图是「右栏显示哪块」。两件事分开存。
+*/
+let emptyWorld = false;
+
+function render() {
+  for (const [name, el] of Object.entries(views)) {
+    const on = name === viewState;
+    el.style.display = on ? (name === 'detail' || name === 'platform' || name.startsWith('test') ? 'flex' : 'flex') : 'none';
+  }
+  /*
+     ⚠️ `pv-show-detail` 必须挂在 **.pv-a 这个祖先**上，不能挂在 `[data-slot-view]` 上。
+
+     CSS 写的是：`body.narrow .pv-show-detail .pv-pane-list { display:none }`
+     —— 它要求 pv-show-detail 是 **.pv-pane-list 的祖先**。
+     而 data-slot-view 那些块是 .pv-pane-detail 的**后代** ——
+     类挂在那里，选择器永远匹配不到，窄屏点行看起来像没反应。
+     （2026-11-20 实测踩到；v5 稿的注释里就写过这一条，我漏了。）
+  */
+  document.querySelector('.pv-a').classList.toggle('pv-show-detail', narrowScreen === 'detail');
+
+  for (const o of document.querySelectorAll('[data-state]'))
+    o.setAttribute('aria-pressed', String(o.dataset.state === viewState));
+
+  document.querySelectorAll('.pv-row').forEach(r => {
+    r.classList.toggle('sel', r.dataset.row === selectedRow);
+  });
+
+  /*
+    空态时列表也要跟着空 —— 两个面板必须说同一件事。
+    只改右栏不动左栏，就是「右栏说一条都没有、左栏列着两条」，
+    跟我前面踩的「左栏高亮 magpie / 右栏显示 corp」是同一个错。
+  */
+  const rowsEl = document.getElementById('prov-rows');
+  rowsEl.classList.toggle('is-empty', emptyWorld);
+  const n = document.querySelectorAll('.pv-row').length;
+  document.getElementById('prov-cnt').textContent = (emptyWorld ? 0 : n) + ' 个';
+
+  // 删除 dialog
+  document.body.classList.toggle('show-del', viewState === 'deleting');
+}
+
+/* 状态按钮（含一个隐藏的 deleting 态，由「删除」按钮触发） */
+for (const b of document.querySelectorAll('[data-state]'))
+  b.addEventListener('click', () => {
+    viewState = b.dataset.state;
+    emptyWorld = viewState === 'empty';
+    narrowScreen = viewState === 'detail' ? 'list' : 'detail';
+    // ⚠️ 改状态时高亮行也要跟着走，否则右栏和左栏说的不是同一个人
+    if (viewState === 'tested-bad') selectedRow = 'broken';
+    else selectedRow = 'magpie';
+    render();
+  });
+
+/* 宽度 / 主题 */
+for (const b of document.querySelectorAll('[data-width]')) {
+  b.addEventListener('click', () => {
+    document.body.classList.toggle('narrow', b.dataset.width === 'narrow');
+    for (const o of document.querySelectorAll('[data-width]'))
+      o.setAttribute('aria-pressed', String(o.dataset.width === b.dataset.width));
+  });
+}
+for (const b of document.querySelectorAll('[data-mode]')) {
+  b.addEventListener('click', () => {
+    const m = b.dataset.mode;
+    document.documentElement.style.colorScheme = m === 'auto' ? 'light dark' : m;
+    for (const o of document.querySelectorAll('[data-mode]'))
+      o.setAttribute('aria-pressed', String(o.dataset.mode === m));
+  });
+}
+
+/* 行点击 / 动作 */
+document.addEventListener('click', (e) => {
+  const row = e.target.closest('.pv-row');
+  if (row) {
+    selectedRow = row.dataset.row;
+    emptyWorld = false;
+    /*
+      点哪一行进哪个视图 —— **不能让它们对不上**。
+
+      · broken（key 读不到）→ tested-bad（它本来就在「不行」的状态，
+                                 点进去直接看到坏在哪、怎么修）
+      · 其它 → detail
+
+      不加这一层的话，点「公司网关」会进 detail 视图 —— 而 detail
+      里画的是「本地网关」的内容：左栏和右栏说的不是同一个人。
+      （静态稿只有一套详情内容，所以这里按「谁有问题就让它直接说」来分。）
+    */
+    viewState = row.dataset.row === 'broken' ? 'tested-bad' : 'detail';
+    narrowScreen = 'detail';
+    render();
+    return;
+  }
+
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (!act) return;
+
+  if (act === 'new')        { viewState = 'creating';    narrowScreen = 'detail'; }
+  if (act === 'edit')       { viewState = 'editing';     narrowScreen = 'detail'; }
+  if (act === 'cancel')     { viewState = 'detail';      narrowScreen = 'detail'; }
+  if (act === 'back')       { narrowScreen = 'list'; }
+  if (act === 'test')       { viewState = 'testing'; }
+  if (act === 'del')        { viewState = 'deleting'; }
+  if (act === 'cancel-del') { viewState = 'detail'; }
+
+  /* key 写法开关 */
+  if (act === 'toggle-secret') {
+    const cb = document.getElementById('ks-cb');
+    const fld = document.getElementById('secret-fld');
+    const on = !cb.classList.contains('on');
+    cb.classList.toggle('on', on);
+    fld.style.display = on ? 'flex' : 'none';
+  }
+
+  render();
+});
+
+render();
+</script>
+</body>
+</html>
