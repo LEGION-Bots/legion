@@ -52,34 +52,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
         description: Some(
             "抓一个网页的**正文**：纯 HTTP GET，可并发、不出进程、不占浏览器会话。\n\
              \n\
-             只做一件事 —— `legion_fetch({url})` 就够。拿到的不是原始 HTML，\
-             而是剥掉导航/侧栏/广告之后的正文（Readability 那一套）。\n\
-             \n\
-             · `url` —— 必填。要带 scheme（`https://…`）。支持 `http` / `file://` /\
-             内网地址（`127.0.0.1` 也能抓，跟 `bash curl` 一样）\n\
-             · `mode` —— 可选。`text`（默认，纯文本）/ `html`（带标签的正文，\
-             token 大约 3 倍）。想要啃结构时才用 `html`\n\
-             \n\
-             **返回里的字段**：\n\
-             \n\
-             · `text` 或 `html` —— 正文（按 mode）\n\
-             · `title` / `byline` / `site_name` / `excerpt` —— 元信息，可能为 null\n\
-             · `extracted` —— **正文有没有真抽到**。false ⇒ 别信上面那些元信息，\
-             内容基本是空的\n\
-             · `raw_chars` / `content_chars` —— 原始 HTML 字符数 / 正文字符数。\
-             **自己看压缩率**：低于 1%（比如 GitHub 仓库首页 320KB → 1.5K）说明\
-             这页是导航堆出来的，抽到的只是一小段\n\
-             · `compression` —— 上面两个的比值，方便直接判断\n\
-             \n\
-             ⚠️ **这三类它抓不到**，别浪费时间，直接换 `legion_browser`：\n\
-             ① SPA（前端渲染）拿到的是空壳 ② 要登录的拿到的是登录页\
-             ③ 反爬的拿到的是拦截页\n\
-             \n\
-             ⚠️ **`extracted: false` 时不要替这页编内容** —— 如实告诉用户抓不到，\
-             或者换 `legion_browser` / `bash curl` 再试。\n\
-             \n\
-             ⚠️ 它**不执行 JS、不带 cookie、不会登录**。要交互（点、填、翻页）\
-             一律走 `legion_browser`。"
+             ⚠️ 不执行 JS、不带 cookie、不会登录 —— SPA / 要登录的 / 反爬的抓不到，换 `legion_browser`。\n\
+             ⚠️ 返回 `extracted: false` 表示没抽到正文 —— 别替这页编内容。\n\
+             ⚠️ 要交互（点、填、翻页）一律走 `legion_browser`。"
                 .to_string(),
         ),
         input_schema: Some(json!({

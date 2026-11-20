@@ -27,26 +27,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
         icons: vec![],
         name: NAME.to_string(),
         description: Some(
-            "驱动一个**真实浏览器**：一个工具 + action 路由。\n\
+            "驱动一个**真实浏览器**（无头，默认不弹窗）。给用户看的用 `legion_show`，不是这个。
              \n\
-             ⚠️ 驱动你自己的浏览器，不是给用户看（那个用 `legion_show`）。\n\
-             \n\
-             · `open` —— 打开 URL（网页或本地文件）。**默认无头**，不弹窗口\n\
-             · `snapshot` —— 读当前页面的文本内容（`innerText`）\n\
-             · `eval` —— 在页面里执行 JS 表达式，返回结果\n\
-             · `click` —— 点元素（**真实鼠标事件**，不是 JS 合成）\n\
-             · `type` —— 往输入框打字（**真实输入**，不是改 `value`）\n\
-             · `screenshot` —— 截图：落盘 + 回流给你自己看\n\
-             · `close` —— 关掉窗口\n\
-             · `status` —— 查当前会话：端口 / profile / url / 指纹。没开就 `open:false`，不报错\n\
-             · ⚠️ **写脚本驱动浏览器先调 status 拿端口，别猜** —— 端口动态分配且会复用，猜会连到别人的\n\
-             · ⚠️ **单会话** —— 同一时刻只有一个窗口，再 `open` 会关掉旧的\n\
-             · ⚠️ **无头默认**（不弹窗）。**别**说「你看屏幕上」—— 他看不到\n\
-             · `screenshot` 落盘：不传 `path` ⇒ /tmp；传 ⇒ 指定位置。两种都回流缩略图（默认长边 512），`max_side` 传大（1024/1920）能看清更多\n\
-             · ⚠️ **eval 的结果要真看**：`undefined` / `null` / 空串都可能是「真的没有」，也可能脚本没跑对 —— 自己读 `type` 判断，别把空当成功\n\
-             · ⚠️ **验交互用 click / type，别用 eval** —— `eval` 里 `el.click()` / `el.value=` 是合成事件（`isTrusted: false`），React / Vue 常忽略，表现为「点了没反应」\n\
-             · `click` 要 `selector`，找不到元素 ⇒ **明确报错**（不会「点了但没效果」）；`type` 要 `text`，给 `selector` 会先点它拿焦点\n\
-             · 滚动用 `eval` 就够：`window.scrollTo(0, 800)` 或 `el.scrollTop = N` 会触发 scroll 事件"
+             ⚠️ 验交互用 `click` / `type`，别用 `eval` —— eval 里 el.click() 是合成事件，React/Vue 会忽略。\n\
+             ⚠️ 单会话：再 `open` 会关掉旧的。"
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -55,7 +39,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "action": {
                     "type": "string",
                     "enum": ["open", "snapshot", "eval", "click", "type", "screenshot", "status", "close"],
-                    "description": "要做什么"
+                    "description": "要做什么。open=打开 URL / snapshot=读页面文本（innerText） / eval=跑 JS / click=真实鼠标点击 / type=真实键盘打字 / screenshot=截图（落盘 + 回流） / status=查当前会话（端口 / profile / url，没开则 open:false） / close=关窗口。**滚动用 eval**（window.scrollTo）"
                 },
                 "url": {
                     "type": "string",
@@ -113,7 +97,6 @@ mod tests {
     #[test]
     fn declared_actions_match_the_description() {
         let t = tools().into_iter().next().expect("该有一条声明");
-        let desc = t.description.expect("必须有 description");
         let schema = t.input_schema.expect("必须有 schema");
 
         let from_schema: Vec<String> = schema["properties"]["action"]["enum"]
@@ -123,27 +106,30 @@ mod tests {
             .map(|v| v.as_str().expect("enum 元素必须是字符串").to_string())
             .collect();
 
-        // description 里的动作清单是 `· \`xxx\` —— ...` 这个格式
-        let from_desc: Vec<String> = desc
-            .lines()
-            .filter_map(|l| {
-                let l = l.trim();
-                let rest = l.strip_prefix("· `")?;
-                let end = rest.find('`')?;
-                let name = &rest[..end];
-                // 只认「动作清单行」：名字后面紧跟 ` —— `
-                rest[end + 1..]
-                    .starts_with(" —— ")
+        // description 里的动作清单是        // ⭐ 2026-11-20：动作清单从**工具 desc** 搬到了 **schema 的 `action.description`**。
+        // 判据跟着搬，不是删 —— 「加了 action 必须写说明」仍然成立。
+        let action_desc = schema["properties"]["action"]["description"]
+            .as_str()
+            .expect("action 必须有 description");
+
+        let from_desc: Vec<String> = action_desc
+            .split(" / ")
+            .filter_map(|seg| {
+                let seg = seg.strip_prefix("要做什么。").unwrap_or(seg);
+                let (name, _) = seg.split_once('=')?;
+                let name = name.trim();
+                // 只认像标识符的 —— 说明文字里的 ` / `（如「端口 / profile / url」）
+                // 会被切开，靠这条把它们滤掉
+                (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
                     .then(|| name.to_string())
             })
             .collect();
 
         assert!(
             !from_desc.is_empty(),
-            "没从 description 里认出任何 action —— \
-             格式变了？动作清单行必须写成 `· `action` —— 说明`"
+            "没从 action 的 description 里认出任何动作 —— \
+             格式变了？必须写成 `要做什么。xxx=说明 / yyy=说明`"
         );
-
         for a in &from_schema {
             assert!(
                 from_desc.contains(a),
