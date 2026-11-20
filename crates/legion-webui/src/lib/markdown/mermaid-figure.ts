@@ -593,11 +593,37 @@ function mix(a: string, b: string, t: number): string {
 }
 
 /**
+ * mermaid 图的品牌色从哪个 token 读 —— **只改这一处就能换方案**。
+ *
+ * ## ⚠️ 为什么不是一个手写常量，而是必须从 `--primary` 读
+ *
+ * 2026-11-20（#733）词表对齐 shadcn 之前，品牌橙放在 `--accent` 上，
+ * 这里读 `--accent` **是对的**。迁移之后：
+ *
+ *   · `--primary`（= 品牌橙）= 强调实底 / 图标 / 描边 → **图用它**
+ *   · `--accent` （= 悬停浅灰）= hover / focus / active 底色
+ *
+ * 代码没改 ⇒ 整张图从暖橙褪成灰的：节点描边灰、连线灰、填充灰。
+ *
+ * ## 为什么这块能同时躲过迁移脚本和五条闸门
+ *
+ * | 环节 | 为什么看不见 |
+ * |---|---|
+ * | 迁移脚本 | 它改 `var(--accent)` 这种 **CSS 字面量**；这里是**字符串参数** |
+ * | ⑤ 未定义变量 | 只认 `var(--x)`；且 `--accent` 一直有定义（只是语义变了） |
+ * | 单测 | vitest 没 DOM，`themeVarsFor()` 根本调不到 |
+ *
+ * ⇒ 只剩一条机器能守的路：把「读哪个 token」变成一个**有名有姓、被测试盯住**的东西。
+ * 驱动它的用例在 `mermaid-brand-token.test.ts`。
+ */
+export const MERMAID_BRAND_TOKEN = "--primary";
+
+/**
  * 把一个颜色朝白色提亮 `t`。
  *
  * ## ⭐ 为什么浅色模式下要提亮（实测，不是拍脑袋）
  *
- * `--accent` 在浅色下是 `#9c6400`（深棕，为了**文字对比度**压深的）。
+ * `--primary` 在浅色下是 `#9c6400`（深棕，为了**文字对比度**压深的）。
  * 那是「当文字用」的最优解 —— 但拿来当**柱子的填充色**就显闷：
  * 深棕色的柱子在白底上像一坨阴影，而深色模式下的 `#f5a524` 亮橙则很精神。
  * 两边的**视觉重量差太远**，同一张图在两种主题下不像同一个东西。
@@ -639,14 +665,25 @@ function themeVarsFor(host: Element): Record<string, unknown> {
   const muted = readVar(host, "--text-3", dark ? "#8f8f99" : "#6b6b75");
   /**
    * 品牌橙 —— **从 token 读，不硬编码**。
-   * `--accent` 是 `light-dark(#9c6400, #f5a524)`：浅色深、深色亮。
+   *
+   * ## ⚠️ 这里读的是 `--primary`，不是 `--accent`（2026-11-20 修正）
+   *
+   * `--accent` 曾经就是品牌橙，那时读它是对的。但 #733 把词表对齐了 shadcn：
+   *   · `--primary`（= 品牌橙）= 强调实底 / 图标 / 描边
+   *   · `--accent` （= 悬停浅灰）= hover / focus / active 底色
+   * 于是这里读 `--accent` 拿到的是**灰色**，整张图从暖橙褪成灰的。
+   *
+   * 为什么当时的迁移脚本漏了：它改的是 `var(--accent)` 这种 **CSS 字面量**，
+   * 而这里的变量名是 `readVar()` 的**字符串参数**，正则扫不到引号里的名字。
+   * 同理 `check:tokens` 第 ⑤ 条也看不见 —— 它只查 `var(--x)` 形式，
+   * 而 `--accent` 一直有定义（只是语义变了），所以闸门必然是绿的。
    */
-  const accent = readVar(host, "--accent", dark ? "#f5a524" : "#9c6400");
+  const brandRaw = readVar(host, MERMAID_BRAND_TOKEN, dark ? "#f5a524" : "#9c6400");
   /**
    * ⚠️ 当**填色**用时浅色要提亮（理由见 `lighten()`）。
    * 深色模式保持原样 —— 亮橙本来就是对的。
    */
-  const brand = dark ? accent : lighten(accent, 0.22);
+  const brand = dark ? brandRaw : lighten(brandRaw, 0.22);
   /** 节点填充 = 品牌色叠在背景上（等效不透明 hex，不能传 rgba） */
   const brandSoft = mix(bg, brand, 0.16);
   const brandFaint = mix(bg, brand, 0.06);
