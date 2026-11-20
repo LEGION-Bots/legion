@@ -1170,6 +1170,33 @@
   overflow-wrap: anywhere;
 }
 
+/**
+ * ⭐ 兜底规则给的「这个坑怎么绕」（#640 续）
+ *
+ * ⚠️ **不能长得像报错**：上面那条是「出了什么事」，这条是「下次怎么避开」。
+ * 用主色 + 正常行高，跟灰色的 raw 明确分开。
+ */
+.lg-figure-error-help {
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  font-size: var(--fs-label);
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
+
+/**
+ * ⭐ 自动修正过的提示（#640 续）
+ *
+ * ⚠️ 要**弱于**图本体 —— 它只是注脚，不是警告。
+ * 但也不能隐藏：不说的话 agent 永远不知道自己写错过。
+ */
+.lg-figure-repaired {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-label);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
 /* ════════════════════════════════════════════════════════════
    ⭐ 选项点一下就发（#157）
 

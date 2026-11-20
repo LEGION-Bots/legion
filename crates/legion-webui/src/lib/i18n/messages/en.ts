@@ -662,6 +662,13 @@ export const en: Messages = {
     figureFailTimeout: "⚠ Diagram library timed out loading — raw source below",
     /** #548: error summary with line number */
     figureErrorAtLine: (line: number, message: string) => `Line ${line}: ${message}`,
+    /** #640 follow-up: say it when the source was auto-repaired */
+    figureRepaired: (count: number) => `Auto-fixed ${count} quote(s) inside labels`,
+    /** #640 follow-up: repair rule → how to avoid the pitfall */
+    figureRepairHelp: {
+      escapedQuote:
+        "To put a double quote inside a label, write #34; — mermaid has no backslash escapes inside quotes.",
+    },
     /* mermaid diagram type names (the label in the card header) */
     figureKinds: {
       chart: "Chart",
