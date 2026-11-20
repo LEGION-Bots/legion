@@ -67,6 +67,17 @@ import { ICON_CHEVRON, ICON_DIAGRAM, ICON_FULLSCREEN } from "$lib/ui/icons";
 import { ipc } from "$lib/ipc";
 
 /**
+ * ⭐ 引号兜底（#640 续）—— `repairMermaidSource` 的判据和用法写在那里。
+ *
+ * ⚠️ 只引入纯函数和类型，不引入任何 DOM / 状态 —— 这个文件已经够大了。
+ */
+import {
+  repairMermaidSource,
+  type MermaidRepair,
+  type MermaidRuleId,
+} from "./mermaid-repair";
+
+/**
  * 卡片展开后的高度上限（**超出就裁掉**，靠「↗ 全屏」看全）。
  *
  * ## 演进（每次都是实测驱动的）
@@ -319,6 +330,27 @@ export type MermaidFigureLabels = {
    * 有了行号，agent 自己就能定位。
    */
   errorAtLine: (line: number, message: string) => string;
+  /**
+   * ⭐ **兜底规则 → 「这个坑怎么绕」**（#640 续）
+   *
+   * ## 为什么是 `Record<MermaidRuleId, string>`，不是可选
+   *
+   * 新增一条兜底规则时**必须先写它的 help 才能编译** —— 这是故意的。
+   * 只修不说，等于把「为什么会坏」的知识藏在代码里，agent 下次还会踩。
+   *
+   * ## ⚠️ help 是挂在**规则**上的，不是挂在报错 token 上
+   *
+   * 实测同一个 `\"` 误用会报 `DIAMOND_START` 或 `STR`（看它在哪个标签里）。
+   * 拿 token 做归因，方向本身就是错的。
+   */
+  repairHelp: Record<MermaidRuleId, string>;
+  /**
+   * 自动修正成功后的提示 —— 参数是改了多少处。
+   *
+   * ⚠️ **必须说**：图能看了不代表源码跟渲染结果一致。
+   * 不说的话，agent 永远不知道自己写错过（这次就是 23 次失败一次都不知道）。
+   */
+  repairedNote: (count: number) => string;
   /**
    * 全屏浮层里「存为图片」按钮的文案（#677）。
    *
@@ -1388,6 +1420,13 @@ async function saveFullscreenPng(
 function buildErrorDetail(
   detail: MermaidErrorDetail,
   labels: MermaidFigureLabels,
+  /**
+   * 试过兜底但没救回来时带上 —— 它决定要不要多给一句 help。
+   *
+   * ⚠️ **不传 = 不显示**：没命中规则时不要凭空说「引号有问题」，
+   * 那是在猜（同一个报错可能完全是别的原因）。
+   */
+  repair?: MermaidRepairAttempt,
 ): HTMLElement {
   const wrap = document.createElement("details");
   wrap.className = "lg-figure-error";
@@ -1410,6 +1449,28 @@ function buildErrorDetail(
     pre.className = "lg-figure-error-raw";
     pre.textContent = detail.raw;
     wrap.append(pre);
+  }
+
+  /**
+   * ⭐ **按规则给的 help**（#640 续）
+   *
+   * ## ⚠️ 为什么不按报错里的 token 名翻译
+   *
+   * 实测（mermaid 12.3.0，2026-11-20）：同一个 `\"` 误用，
+   * 在节点标签里报 `DIAMOND_START`，在圆括号标签里报 `STR`。
+   * ⇒ token → 人话的映射表**方向本身就是错的**（同一个因、两个果）。
+   *
+   * 所以 help 挂在**规则**上：我们知道是哪条规则命中过，
+   * 就说那条规则对应的坑。命中不了就一句不说。
+   */
+  if (repair && !repair.ok) {
+    const helps = repair.rules.map((r) => labels.repairHelp[r.id]).filter(Boolean);
+    if (helps.length > 0) {
+      const help = document.createElement("p");
+      help.className = "lg-figure-error-help";
+      help.textContent = helps.join(" ");
+      wrap.append(help);
+    }
   }
   return wrap;
 }
@@ -1495,7 +1556,25 @@ function scrub(s: string): string {
   return flat.length > MAX ? `${flat.slice(0, MAX)}…` : flat;
 }
 
-type RenderOutcome = { svg: string } | { fail: MermaidFailReason; detail?: MermaidErrorDetail };
+/**
+ * 卡在一个已知坑上时，记录试过什么兜底。
+ *
+ * ## 为什么失败分支也要带它
+ *
+ * “修了不行”和“没得可修”对看报错的人意义完全不同：
+ * 前者说明源码里的引号确实被改过（但还有别的错），后者说明这条路不适用。
+ * 只说“渲染失败”就又回到 #548 之前那种「只能猜」的状态。
+ */
+export type MermaidRepairAttempt = {
+  /** 命中的规则与次数（按代码形态归类，不按 token 名） */
+  rules: { id: MermaidRuleId; count: number }[];
+  /** 修完能不能用。`false` ⇒ 下面那条 `fail` 才是真正的错 */
+  ok: boolean;
+};
+
+type RenderOutcome =
+  | { svg: string; repair?: MermaidRepairAttempt }
+  | { fail: MermaidFailReason; detail?: MermaidErrorDetail; repair?: MermaidRepairAttempt };
 
 async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
   const loaded = await loadMermaid();
@@ -1580,6 +1659,61 @@ async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
        */
       const detail = parseMermaidError(e);
       console.warn("[mermaid] 渲染失败：", detail.message);
+
+      /**
+       * ⭐⭐ **兜底：先修一次再试**（#640 续，2026-11-20 真机事故）
+       *
+       * ## 为什么修在这里
+       *
+       * 这是**唯一确定失败过**的位置。`repairMermaidSource` 的不变量是
+       * 「合法输入上 no-op」，但光靠那个不够 —— 修好的图必须**重新 parse 通过**
+       * 才算数。放在 catch 里，两个条件天然都满足：
+       *
+       * ```text
+       * 渲染成功 ⇒ 根本不到这里 ⇒ 原本能跑的图不可能被改
+       * 到这里   ⇒ 修完必须再 render 成功才采用
+       * ```
+       *
+       * ## ⚠️ 修完还是不行 ⇒ 报**原文**的错，不报修复后的错
+       *
+       * 因为原文那条错才是真正的错因（只是它可能同时包含了引号问题）。
+       * 拿修复后那条错去展示，会把用户引到一个已经改过的地方。
+       *
+       * ## ⚠️ 重试也要超时闸
+       *
+       * 第一次的超时闸盖不住这里 —— 一张坏图修正后仍可能卡住。
+       * 用同一个 `RENDER_TIMEOUT_MS`，不另定一个数。
+       */
+      const fixed = repairMermaidSource(src);
+      if (fixed) {
+        /**
+         * ⚠️ 换一个 id —— 复用同一个 id 会跟 finally 里那次清理撞车
+         * （自己的容器被提前删掉，svg 拿不到尺寸）。
+         */
+        const fixId = `${id}-fix`;
+        try {
+          const retry = await Promise.race([
+            mermaid.render(fixId, fixed.src),
+            new Promise<null>((resolve) =>
+              setTimeout(() => resolve(null), RENDER_TIMEOUT_MS),
+            ),
+          ]);
+          if (retry) {
+            console.warn(`[mermaid] 已自动修正（${fixed.rules.map((r) => `${r.id}×${r.count}`).join(", ")}）`);
+            return { svg: retry.svg, repair: { rules: fixed.rules, ok: true } };
+          }
+          console.warn("[mermaid] 自动修正后仍超时");
+        } catch (retryErr) {
+          console.warn("[mermaid] 自动修正无效：", parseMermaidError(retryErr).message);
+        } finally {
+          try {
+            document.getElementById(`d${fixId}`)?.remove();
+          } catch {
+            /* 清理失败不影响降级 */
+          }
+        }
+        return { fail: "renderFailed", detail, repair: { rules: fixed.rules, ok: false } };
+      }
       return { fail: "renderFailed", detail };
     } finally {
       /**
@@ -1847,7 +1981,11 @@ function createFigureCard(
    *    内联 height 三样东西，两份复制版迟早会有一份漏掉，症状是
    *    「降级卡片上方永远留着一块在呼吸的灰面」。
    */
-  const revealFailure = (tagText: string, detail?: MermaidErrorDetail) => {
+  const revealFailure = (
+    tagText: string,
+    detail?: MermaidErrorDetail,
+    repair?: MermaidRepairAttempt,
+  ) => {
     state.failed = true;
     body.hidden = true;
     body.removeAttribute("data-state");
@@ -1859,7 +1997,7 @@ function createFigureCard(
     tag.className = "lg-figure-fallback-tag";
     tag.textContent = tagText;
     fallback.prepend(tag);
-    if (detail) fallback.append(buildErrorDetail(detail, labels));
+    if (detail) fallback.append(buildErrorDetail(detail, labels, repair));
     fullBtn.hidden = true;
   };
 
@@ -1957,7 +2095,7 @@ function createFigureCard(
        *
        * ⇒ agent 自己看到「第 3 行」就能改，不需要我们预判每个语法坑。
        */
-      revealFailure(labels.failTags[out.fail], out.detail);
+      revealFailure(labels.failTags[out.fail], out.detail, out.repair);
       return;
     }
     state.svg = out.svg;
@@ -1995,6 +2133,27 @@ function createFigureCard(
      */
     const from = body.getBoundingClientRect().height;
     body.append(node);
+
+    /**
+     * ⭐ **改过就说一句**（#640 续）
+     *
+     * ## 为什么这句不能省
+     *
+     * 图能看了不等于源码对。不标的话：
+     * - agent 永远不知道自己写错过 —— 这次就是 23 次失败一次都不知道
+     * - user 看到一张和源码不完全一样的图，没有解释
+     *
+     * 位置放在 svg **之后**、量 `scrollHeight` **之前** ——
+     * 这样高度定位（包括下面的 `data-clipped` 判定）会把这一行算进去。
+     */
+    if (out.repair?.ok) {
+      const n = out.repair.rules.reduce((s, r) => s + r.count, 0);
+      const note = document.createElement("p");
+      note.className = "lg-figure-repaired";
+      note.textContent = labels.repairedNote(n);
+      body.append(note);
+    }
+
     const target = Math.min(body.scrollHeight, FIGURE_HEIGHT);
     if (from > 0) {
       body.style.height = `${from}px`;

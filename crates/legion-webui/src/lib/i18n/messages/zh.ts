@@ -962,6 +962,25 @@ export const zh = {
     figureFailTimeout: "⚠ 图库加载超时，下面是原始内容",
     /** ⭐ #548：带行号的错误摘要（给 agent 看的关键线索） */
     figureErrorAtLine: (line: number, message: string) => `第 ${line} 行：${message}`,
+    /**
+     * ⭐ #640 续：自动修正过就说一句。
+     *
+     * ## ⚠️ 为什么必须告诉用户
+     *
+     * 「图能看了」不等于「源码是对的」。不说的话 agent 下次还会写 `\"`。
+     * 2026-11-20 那张图画坏了 23 次，一次都不知道 —— 这条就是补那个洞。
+     */
+    figureRepaired: (count: number) => `已自动修正 ${count} 处标签里的引号`,
+    /**
+     * ⭐ #640 续：兜底规则 → 「这个坑怎么绕」。
+     *
+     * ⚠️ 挂在**规则**上，不是挂在报错的 token 名上 ——
+     * 实测同一个 `\"` 会报 `DIAMOND_START` 或 `STR`，按 token 归因方向就错了。
+     */
+    figureRepairHelp: {
+      escapedQuote:
+        "标签里要写双引号时用 #34;，不能用反斜杠转义（mermaid 引号内不支持转义）。",
+    },
     /* mermaid 图类型名（header 上的标签） */
     figureKinds: {
       chart: "图表",

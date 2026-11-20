@@ -219,6 +219,9 @@
         },
         /** ⭐ #548：语法错的行号摘要（agent 靠这个自己改图） */
         errorAtLine: t().settings.figureErrorAtLine,
+        /** ⭐ #640 续：兜底修过 / 没修成功时的两句话 */
+        repairedNote: t().settings.figureRepaired,
+        repairHelp: t().settings.figureRepairHelp,
       },
     });
 
