@@ -788,7 +788,6 @@ export const en: Messages = {
     providersEmptyCta: "Add a provider",
     providersLoadFailed: "Could not read the config file",
     providersRetry: "Retry",
-    providersFile: "Config file",
     providersNew: "New",
     providersEdit: "Edit",
     providersDelete: "Delete",

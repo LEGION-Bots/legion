@@ -245,7 +245,7 @@
 
 </script>
 
-<section class="flex flex-col gap-5" data-testid="providers-section">
+<section class="flex min-h-0 flex-1 flex-col gap-4" data-testid="providers-section">
   <!-- ① 读失败 —— 明说 + 重试（别显示成「一条都没有」） -->
   {#if loading}
     <Card.Root class="[--card-spacing:--spacing(5)]">
@@ -291,11 +291,13 @@
         ⚠️ 用容器查询（`@container`）而不是视口断点：
            设置面板本身可以在不同宽度的窗口里，视口宽不等于面板宽。
       -->
-      <div class="@container">
-        <div class="grid grid-cols-1 gap-4 @2xl:grid-cols-[minmax(0,15rem)_1fr]">
+      <div class="@container flex min-h-0 flex-1 flex-col">
+        <div
+          class="grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-4 overflow-y-auto @2xl:grid-rows-[minmax(0,1fr)] @2xl:grid-cols-[minmax(0,15rem)_1fr] @2xl:overflow-visible"
+        >
           <!-- 列表 -->
-          <Card.Root class="[--card-spacing:--spacing(3)]" data-testid="providers-list">
-            <Card.Content class="flex flex-col gap-1">
+          <Card.Root class="[--card-spacing:--spacing(3)] @2xl:min-h-0" data-testid="providers-list">
+            <Card.Content class="flex min-h-0 flex-col gap-1">
               <div class="flex items-center justify-between px-1 pb-1">
                 <span class="text-muted-foreground text-xs">{t().settings.navProviders}</span>
                 <Button
@@ -309,7 +311,8 @@
                   <Plus class="size-4" />
                 </Button>
               </div>
-              {#each rows as r (r.id)}
+              <div class="flex min-h-0 flex-col gap-1 @2xl:overflow-y-auto">
+                {#each rows as r (r.id)}
                 <!--
                   ⚠️ 用 `Button` 而不是裸 `<button>` —— 裸元素闸门（`check:tokens` ④）。
                   `variant="ghost"` + `h-auto w-full flex-col items-start` 把它
@@ -332,15 +335,19 @@
                     {r.baseUrl ?? "—"}
                   </span>
                 </Button>
-              {/each}
+                {/each}
+              </div>
             </Card.Content>
           </Card.Root>
 
           <!-- 右栏 -->
           {#if mode === "form"}
             <!-- ④ 表单（新建 / 编辑） -->
-            <Card.Root class="[--card-spacing:--spacing(5)]" data-testid="providers-form">
-              <Card.Content class="flex flex-col gap-4">
+            <Card.Root
+              class="[--card-spacing:--spacing(5)] @2xl:min-h-0 @2xl:overflow-hidden"
+              data-testid="providers-form"
+            >
+              <Card.Content class="flex min-h-0 flex-1 flex-col gap-4">
                 <div class="flex items-center gap-2">
                   <Button
                     variant="ghost"
@@ -358,7 +365,8 @@
                   </span>
                 </div>
 
-                <FieldGroup class="gap-4">
+                <div class="flex min-h-0 flex-col gap-4 @2xl:overflow-y-auto">
+                  <FieldGroup class="gap-4">
                   <!--
                     ⚠️ 编辑态下 id **只读**：它写进了每个 agent 的 legion.toml，
                        改了等于让那些 agent 回落到平台默认。
@@ -446,8 +454,9 @@
                 {#if formError}
                   <FieldError data-testid="providers-form-error">{formError}</FieldError>
                 {/if}
+                </div>
 
-                <div class="flex items-center gap-2">
+                <div class="flex shrink-0 items-center gap-2">
                   <Button size="sm" onclick={save} disabled={saving} data-testid="providers-save">
                     {saving ? t().settings.providersSaving : t().settings.providersSave}
                   </Button>
@@ -467,7 +476,10 @@
             </Card.Root>
           {:else if selected}
             <!-- ⑤ 详情 -->
-            <Card.Root class="[--card-spacing:--spacing(5)]" data-testid="providers-detail">
+            <Card.Root
+              class="[--card-spacing:--spacing(5)] @2xl:min-h-0 @2xl:overflow-y-auto"
+              data-testid="providers-detail"
+            >
               <Card.Content class="flex flex-col gap-4">
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex flex-col gap-0.5">
@@ -532,10 +544,6 @@
       </div>
     {/if}
 
-    <!-- ⑥ 配置文件路径 —— 用户可能想手改 -->
-    <p class="text-muted-foreground text-[11px] break-all">
-      {t().settings.providersFile}：<span class="font-mono">{view.path}</span>
-    </p>
   {/if}
 </section>
 

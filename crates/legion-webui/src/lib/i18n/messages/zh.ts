@@ -1128,7 +1128,6 @@ export const zh = {
     providersEmptyCta: "新建供应商",
     providersLoadFailed: "读不到配置文件",
     providersRetry: "重试",
-    providersFile: "配置文件",
     providersNew: "新建",
     providersEdit: "编辑",
     providersDelete: "删除",
