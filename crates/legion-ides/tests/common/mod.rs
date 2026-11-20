@@ -21,6 +21,77 @@ use std::time::{Duration, Instant};
 use legion_core::domain::agent::AgentEvent;
 use legion_core::AgentEventSink;
 
+// ══════════════════════════════════════════════════════════════
+// #697：测试的「家」必须每个测试一份
+// ══════════════════════════════════════════════════════════════
+
+/// 测试用的临时「家」—— **每个测试一份**，测试跑完自动删。
+///
+/// # 为什么不能再用固定名
+///
+/// 原来每个测试文件都写：
+///
+/// ```rust,ignore
+/// fn tmp_ws() -> PathBuf {
+///     let d = std::env::temp_dir().join("legion-test-workspace");  // ← 固定名
+///     std::fs::create_dir_all(&d).ok();
+///     d
+/// }
+/// ```
+///
+/// 同一个 binary 里多条测试并发调它 ⇒ **拿到同一个目录**：
+///
+/// | 行为 | 后果 |
+/// |---|---|
+/// | 甲 `remove_dir_all` 乙正在写的目录 | 乙的数据凭空消失 |
+/// | 两个测试写 `memory.db` / 日志 | 断言看到别人的内容 |
+///
+/// 症状是「**单跑绿、全量偶尔红**」，而且每次红的测试不一样 ——
+/// 没人会想到是共享目录，都会去查那个测试本身的逻辑。
+///
+/// # 为什么用 `thread_local`（而不是返回一个 guard）
+///
+/// libtest 默认**每个测试跑在自已的线程里** ⇒ 一个线程就是一个测试，
+/// `thread_local` 天然就是「每个测试一份」，而且线程结束时 `TempDir`
+/// 跟着 drop ⇒ **目录自动删**，不需要每个调用点都小心地绑变量。
+///
+/// 这比「返回 guard、调用方自己保证活到测试结束」稳得多：
+/// 后者只要有一次写成 `agent_for_test(.., TempHome::new("x").to_path_buf())`，
+/// guard 当场 drop、目录当场被删，而**编译能过、跑起来也不报错**。
+///
+/// ⚠️ 同一个测试里多次调 `temp_home` 返回**同一个**路径 —— 这是故意的：
+/// 有些测试写 `home: ws().join(".home"), workspace: ws()`，靠的就是这一点。
+///
+/// ⚠️ 已知边界：`--test-threads=1` 时 libtest 在当前线程串行跑所有测试，
+/// 它们会共用一份 —— 但那是**串行**，不会互相踩。
+/// 同理，若将来有测试改成 `#[tokio::test(flavor = "multi_thread")]` 并在
+/// 别的线程里调它，会拿到另一份（也仍然唯一，只是不再「同一测试同一个」）。
+///
+/// ⚠️ **还有一个真的边界**（实测 2026-11-20）：目录活到**线程退出**为止。
+/// 所以在 `spawn` 出来的线程里拿的路径，子线程一 join 完就指着一片不存在了。
+/// 这不是 bug，是「测试结束就清干净」的实现方式 —— 但如果你要把路径**跨线程带走**，
+/// 得让那个线程一直活着（或者干脆在目标线程里现拿）。
+/// 当前仓库里没有这种用法（所有 `tmp_ws()` 都在测试自己的线程里用）。
+pub fn temp_home(tag: &str) -> std::path::PathBuf {
+    thread_local! {
+        // `RefCell<Option<..>>`：第一次调用时建，之后复用。
+        static HOME: std::cell::RefCell<Option<tempfile::TempDir>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    HOME.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.is_none() {
+            *h = Some(
+                tempfile::Builder::new()
+                    .prefix(tag)
+                    .tempdir()
+                    .expect("建测试的临时家失败"),
+            );
+        }
+        h.as_ref().expect("刚刚才填过").path().to_path_buf()
+    })
+}
+
 /// 收事件 + 在终态（`Done` / `Error`）时放行等待者。
 pub struct Recorder {
     /// (收到时刻, 事件) —— 时刻是给「验流式实时性」用的

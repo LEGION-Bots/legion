@@ -163,7 +163,18 @@ async fn agent_can_call_legion_show_to_read_back() {
 /// 如果工具把 `path` 吞了，它会走「读回当前」那条路并成功。
 #[tokio::test]
 async fn missing_file_is_reported_to_the_agent() {
-    let missing = std::env::temp_dir().join("legion-no-such-file-113.pdf");
+    // ⚠️ **名字必须唯一**（#697）：原来是一个固定文件名，先 `remove_file` 再断言
+    //    「它不存在」。同一个 binary 里并行的测试会互抽底板，而且更阴的一种：
+    //    哪天谁真往 `%TEMP%` 放了一个同名文件，这条会**假绿**（前提被破了，断言就没意义）。
+    //    带进程号 + 随机后缀，前提由构造保证，不靠清理。
+    let missing = std::env::temp_dir().join(format!(
+        "legion-no-such-file-113-{}-{}.pdf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
     let _ = std::fs::remove_file(&missing);
     let args = format!(r#"{{"path":{}}}"#, serde_json::json!(missing));
 

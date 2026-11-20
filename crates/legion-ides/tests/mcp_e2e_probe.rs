@@ -29,6 +29,8 @@ use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, ToolDeps};
 use legion_ides::workbench_tool::{WorkbenchBinding, WorkbenchTool};
 
+mod common;
+
 /// fixture 路径（`CARGO_MANIFEST_DIR` = `crates/legion-ides` ⇒ 要往上一级走）
 fn server_script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -79,10 +81,9 @@ fn setup() -> (WorkbenchMount, Arc<dyn WorkbenchCaller>) {
     (mount, caller)
 }
 
+/// 测试用的「家」—— **每个测试一份**（#697），跑完自动删。
 fn tmp_ws() -> PathBuf {
-    let d = std::env::temp_dir().join("legion-e2e-workbench");
-    std::fs::create_dir_all(&d).ok();
-    d
+    common::temp_home("legion-e2e-workbench-")
 }
 
 // ───────────────────── ① 装配 ─────────────────────

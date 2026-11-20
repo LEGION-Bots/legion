@@ -41,6 +41,18 @@ pub mod reclaim;
 /// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
 pub mod registry;
 
+/// ⭐ **跨进程**的浏览器测试互斥（#697）。
+///
+/// `cargo test --workspace` 会**并行起多个 test binary**，而进程内的锁
+/// （[`TEST_SERIAL`] / `browser_tool.rs` 的 `browser_lock()`）全都只管
+/// **自己那个进程** ⇒ 两个 binary 会同时去抢 `9333..9433`。
+/// 实测（2026-11-20）`browser_tool` ∥ `cdp` 并发 3 轮，**2 轮红**。
+///
+/// ⚠️ **只给测试用** —— `#[doc(hidden)]` + 名字带 `test` 是刻意的，
+///    生产代码不该调它（它做的是「占一个固定端口」，跟产品行为无关）。
+#[doc(hidden)]
+pub mod test_lock;
+
 /// ⚠️ **浏览器测试的全局串行锁**（2026-11-11，#385）。
 ///
 /// `registry` 是**进程内全局表** —— 并行跑的测试会互相清空 / 互相

@@ -8,7 +8,7 @@ use legion_ides::browser_tool::LegionBrowserTool;
 /// ⭐ open → eval → snapshot → close 整条链。
 #[tokio::test]
 async fn open_eval_snapshot_close_roundtrip() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -70,7 +70,7 @@ async fn action_before_open_says_so() {
 /// screenshot：落盘 tmp + reflow 回流缩略图 + 状态用完清空。
 #[tokio::test]
 async fn screenshot_saves_file_and_reflows() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -84,12 +84,7 @@ async fn screenshot_saves_file_and_reflows() {
     .unwrap();
 
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(serde_json::json!({
-            "action": "open",
-            "url": file.display().to_string()
-        })))
-        .await;
+    must_open(&tool, &file).await;
 
     let shot_r = tool.call(r#"{"action":"screenshot"}"#).await;
     let _ = std::fs::remove_file(&file);
@@ -214,6 +209,75 @@ fn browser_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+/// **两层串行**：先跨进程，再进程内。
+///
+/// ## 为什么需要两层（#697）
+///
+/// | 层 | 堵什么 | 漏什么 |
+/// |---|---|---|
+/// | 跨进程（[`test_lock`]） | `cargo test --workspace` 并行起的**多个 binary** | — |
+/// | 进程内（[`browser_lock`]） | 同一个 binary 里并行的 `#[tokio::test]` | 别的进程 |
+///
+/// 只有进程内锁时，`browser_tool` ∥ `cdp` 会**同时**抢 `9333..9433`
+/// ⇒ 「eval 失败：没有打开的浏览器，先 open」。
+/// 实测（2026-11-20）并发 3 轮：**2 轮红**，两次都是同一条
+/// `click_on_link_changes_url`，错误原文跟 #696 那次一字不差。
+///
+/// ## 顺序：先跨进程，后进程内（不能反）
+///
+/// 反过来的话，两个进程会**各持自己的进程内锁、同时等同一把跨进程锁** ——
+/// 白等一轮（不死锁，但把窗口拉长）。
+///
+/// ## 为什么用 `spawn_blocking`
+///
+/// 跨进程锁是**阻塞**等（`std::thread::sleep` 轮询），放在 tokio 的 runtime
+/// 线程上会卡住整个 runtime。
+///
+/// [`test_lock`]: legion_core::browser::test_lock
+/// [`browser_lock`]: browser_lock
+async fn browser_serial() -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    legion_core::browser::test_lock::BrowserTestLock,
+) {
+    let xproc = tokio::task::spawn_blocking(legion_core::browser::test_lock::acquire_blocking)
+        .await
+        .expect("跨进程锁那个阻塞任务挂了（panic 或 runtime 已关）");
+    let serial = browser_lock().lock().await;
+    (serial, xproc)
+}
+
+/// 开浏览器，**失败就立刻报**（#697）。
+///
+/// ## 为什么需要这个 helper
+///
+/// 这个文件原来有 6 处写的是 `let _ = tool.call(open)` —— open 失败会被吞掉，
+/// 一路走到下一条 `eval` 才挂，报出：
+///
+/// ```text
+/// 读 URL 失败: "eval 失败：没有打开的浏览器，先 open"
+/// ```
+///
+/// **那条症状的因果是反的**：它把人引去查 session 逻辑，而真凶在 open
+/// （端口被并发进程抢 / 浏览器起不来）。#696 那次红就是这么浪费掉半小时的。
+///
+/// 判据：**失败要在它发生的地方报**，不要让下游去代报一条因果不对的症状。
+async fn must_open(tool: &LegionBrowserTool, url: &std::path::Path) {
+    let r = tool
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": url.display().to_string()
+        })))
+        .await;
+    if let Err(e) = r {
+        panic!(
+            "open 失败：{e:?}\n\
+             ⚠️ 这里以前是 `let _ = ...`，吞掉后会在下一条 eval 报\
+             『没有打开的浏览器，先 open』—— 因果是反的，真凶就是这个 open\
+             （端口被并发进程抢 / 浏览器起不来）。"
+        );
+    }
+}
+
 fn args(v: serde_json::Value) -> String {
     v.to_string()
 }
@@ -255,7 +319,7 @@ async fn eval_raw(tool: &LegionBrowserTool, expr: &str) -> Result<serde_json::Va
 /// - `eval` 里 `el.click()`（合成事件）  ⇒ isTrusted = **false**
 #[tokio::test]
 async fn click_dispatches_a_real_trusted_event() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         eprintln!("⚠️ 本机没找到 Chromium 系浏览器，跳过");
         return;
@@ -263,11 +327,7 @@ async fn click_dispatches_a_real_trusted_event() {
 
     let file = write_click_page("trusted");
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": file.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &file).await;
 
     let click_r = tool
         .call(&args(
@@ -306,7 +366,7 @@ async fn click_dispatches_a_real_trusted_event() {
 /// ⭐ 点真链接 ⇒ URL 真的变了（issue #189 验收判据原话）。
 #[tokio::test]
 async fn click_on_link_changes_url() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         eprintln!("⚠️ 本机没找到 Chromium 系浏览器，跳过");
         return;
@@ -329,11 +389,7 @@ async fn click_on_link_changes_url() {
     .unwrap();
 
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": page.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &page).await;
 
     let before = eval_raw(&tool, "location.href").await;
     let before = before
@@ -370,7 +426,7 @@ async fn click_on_link_changes_url() {
 /// ⚠️ 负向：选择器写错 ⇒ **明确报「没找到」**，不是「点了但没效果」。
 #[tokio::test]
 async fn click_with_wrong_selector_reports_not_found() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         eprintln!("⚠️ 本机没找到 Chromium 系浏览器，跳过");
         return;
@@ -378,11 +434,7 @@ async fn click_with_wrong_selector_reports_not_found() {
 
     let file = write_click_page("notfound");
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": file.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &file).await;
 
     let r = tool
         .call(&args(
@@ -407,7 +459,7 @@ async fn click_with_wrong_selector_reports_not_found() {
 /// ⭐ type 真把字输进去了，且 input 事件是真实的。
 #[tokio::test]
 async fn type_inserts_text_into_input() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         eprintln!("⚠️ 本机没找到 Chromium 系浏览器，跳过");
         return;
@@ -424,11 +476,7 @@ async fn type_inserts_text_into_input() {
     .unwrap();
 
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": file.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &file).await;
 
     let type_r = tool
         .call(&args(serde_json::json!({
@@ -468,7 +516,7 @@ async fn type_inserts_text_into_input() {
 /// type 不带 selector ⇒ 输到当前焦点。
 #[tokio::test]
 async fn type_without_selector_goes_to_focused_element() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         eprintln!("⚠️ 本机没找到 Chromium 系浏览器，跳过");
         return;
@@ -482,11 +530,7 @@ async fn type_without_selector_goes_to_focused_element() {
     .unwrap();
 
     let tool = LegionBrowserTool::new(None);
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": file.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &file).await;
     // 先点一下拿焦点，再不带 selector 输入
     let _ = tool
         .call(&args(
@@ -541,7 +585,7 @@ async fn persistent_profile_survives_reopen() {
     if !browser_tests_enabled() {
         return;
     }
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
 
     // 用临时目录模拟「持久 profile」（不碰真实的 ~/.legion/browser/）
     let profile = std::env::temp_dir().join(format!("legion-test-profile-{}", std::process::id()));
@@ -618,7 +662,7 @@ async fn persistent_profile_is_not_deleted_on_close() {
     if !browser_tests_enabled() {
         return;
     }
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
 
     let profile = std::env::temp_dir().join(format!("legion-test-keep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&profile);
@@ -631,11 +675,7 @@ async fn persistent_profile_is_not_deleted_on_close() {
     .unwrap();
 
     let tool = LegionBrowserTool::new(Some(profile.clone()));
-    let _ = tool
-        .call(&args(
-            serde_json::json!({ "action": "open", "url": page.display().to_string() }),
-        ))
-        .await;
+    must_open(&tool, &page).await;
     let _ = tool
         .call(&args(serde_json::json!({ "action": "close" })))
         .await;
@@ -667,7 +707,7 @@ async fn guest_mode_still_uses_temp_profile() {
     if !browser_tests_enabled() {
         return;
     }
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
 
     let page = std::env::temp_dir().join(format!("legion-guest-{}.html", std::process::id()));
     std::fs::write(
@@ -712,7 +752,7 @@ async fn guest_mode_still_uses_temp_profile() {
 /// 否则 agent 会跟用户说「你看屏幕上」而屏幕上什么都没有。
 #[tokio::test]
 async fn open_默认无头() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -748,7 +788,7 @@ async fn open_默认无头() {
 /// 两种都会表现为「想让人看却看不到」。
 #[tokio::test]
 async fn open_visible_true_才有窗口() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -786,7 +826,7 @@ async fn open_visible_true_才有窗口() {
 /// **不会报错**。不看图发现不了。
 #[tokio::test]
 async fn headless_下截图不是空白() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -853,7 +893,7 @@ async fn headless_下截图不是空白() {
 /// 这是浏览器自己说的，不是我们说的。
 #[tokio::test]
 async fn headless_是真的_headless_浏览器亲口说() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -938,7 +978,7 @@ fn wait_port_closed(port: u16, timeout_ms: u64) -> bool {
 /// 浏览器就留在用户机器上。而 panic 是**无法穷举**的路径。
 #[tokio::test]
 async fn drop_工具会关掉浏览器() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -1002,7 +1042,7 @@ async fn drop_工具会关掉浏览器() {
 ///    幂等标志本身没有对应测试，它的正确性靠代码读起来明显。
 #[tokio::test]
 async fn 显式_close_之后_drop_不会卡住() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -1063,7 +1103,7 @@ async fn 显式_close_之后_drop_不会卡住() {
 /// 这样别的浏览器测试进不来，不会跟这个线程抢端口。
 #[tokio::test]
 async fn panic_之后浏览器也会被关掉() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -1131,7 +1171,7 @@ async fn panic_之后浏览器也会被关掉() {
 /// 这条**不需要真浏览器** —— 它验的是「没开会话」这个状态的处理。
 #[tokio::test]
 async fn status_没开会话时报_open_false_不报错() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
 
     let tool = LegionBrowserTool::new(None);
     let r = tool
@@ -1151,7 +1191,7 @@ async fn status_没开会话时报_open_false_不报错() {
 /// ⭐⭐ **open 之后 `status` 返回的端口 / 指纹，跟 open 那次一致。**
 #[tokio::test]
 async fn status_的端口和指纹跟_open_那次一致() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -1213,7 +1253,7 @@ async fn status_的端口和指纹跟_open_那次一致() {
 /// 这正是 2026-11-12 那起事故的形态。
 #[tokio::test]
 async fn status_close_之后不残留旧端口() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
@@ -1272,7 +1312,7 @@ async fn status_close_之后不残留旧端口() {
 /// ① 读文件 → ② 自己去 `/json/version` 拉一次 → ③ 比指纹。
 #[tokio::test]
 async fn 持久_profile_落端口文件且指纹能验通() {
-    let _serial = browser_lock().lock().await;
+    let _serial = browser_serial().await;
     if !browser_tests_enabled() {
         return;
     }
