@@ -23,7 +23,7 @@
 # | 漏了什么 | 结果 |
 # |---|---|
 # | 没先跑前端构建 | 打进安装包的是**旧 dist** —— 装出来是上一版界面 |
-# | 硬编码产物路径 | 一旦设了 `CARGO_TARGET_DIR` 就**找不到产物**（本机就是 F:\rust-target） |
+# | 硬编码产物路径 | 一旦设了 `CARGO_TARGET_DIR` 就**找不到产物**（本机就是 G:\rust-target） |
 # | `--bundles msi` 没显式给 | 跟着 `tauri.conf.json` 的 `targets` 走（当前 `all`）⇒ 以后一改配置，产物格式就**悄悄变了** |
 # | 用 `npm run tauri` | `node_modules/.bin` 一缺就 `'tauri' is not recognized`（本机实测缺） |
 # | **没传 `DGC_BASE_URL`** | 它**焊进二进制**；不传就编成 `None`，包启动即 `NoBaseUrl` —— 且**静默失败**（issue #575） |
@@ -168,7 +168,7 @@ echo "   release 首次会很久（lto=thin / codegen-units=1）；调试请加 
 
 # ── 报告产物：**从 cargo 问，不猜路径** ─────────────────────────────────
 # ⚠️ 上一版 `build-dmg.sh` 硬编码 `target/<triple>/release/bundle/...`，
-#    一旦设了 CARGO_TARGET_DIR（本机 F:\rust-target）就会静默报「没找到产物」。
+#    一旦设了 CARGO_TARGET_DIR（本机 G:\rust-target）就会静默报「没找到产物」。
 #    `cargo metadata` 是唯一权威来源。
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
   | python -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
