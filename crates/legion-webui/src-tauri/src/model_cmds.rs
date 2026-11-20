@@ -592,22 +592,111 @@ pub fn set_agent_model(
 ///
 /// 盘写成功了、表没重载成功 ⇒ 用户以为改好了，实际下一轮还是旧模型。
 /// 这种静默半成功比明确失败贵得多（判据同 `set_agent_model` 里那条）。
+///
+/// # ⚠️⚠️ 整条链在 [`with_table_write`] 的临界区里（#721）
+///
+/// 锁必须盖住「写盘 → 读盘 → 替换」**整条链**，不能只盖住重载那半步 ——
+/// 只盖重载的话，两个写者照样能交错（见那个函数的注释）。
 pub(crate) fn apply_agent_write<T>(
     roots: &Roots,
     write: impl FnOnce(&FsProfileStore) -> Result<T, String>,
 ) -> Result<T, String> {
-    // ── ① 写盘 ──
-    let store = FsProfileStore::new(roots.profiles());
-    let saved = write(&store)?;
+    with_table_write(|| {
+        // ── ① 写盘 ──
+        let store = FsProfileStore::new(roots.profiles());
+        let saved = write(&store)?;
 
-    // ── ② 重载路由表 ──
-    if let Err(e) = reload_routes(roots) {
-        return Err(format!(
-            "已经写进配置了，但路由表重载失败 ⇒ 这一轮不会生效（重启后才行）：{e}"
-        ));
+        // ── ② 重载路由表 ──
+        if let Err(e) = reload_routes(roots) {
+            return Err(format!(
+                "已经写进配置了，但路由表重载失败 ⇒ 这一轮不会生效（重启后才行）：{e}"
+            ));
+        }
+
+        Ok(saved)
+    })
+}
+
+/// 整表替换的**进程级串行锁**（#721）。
+///
+/// # 为什么需要它
+///
+/// [`reload_routes`] 不是「增量改表」，而是**从盘读全表 → `replace_all`
+/// 整表替换**。两个写者交错时，先读快照的那个会把后写的那个盖掉：
+///
+/// ```text
+/// auth_login    读盘快照 {old}          ← 此刻 t1 还没写
+/// create_agent  写 t1，替换成 {old, t1}
+/// auth_login    替换成 {old}            ← t1 从内存表消失，但盘上有
+/// ```
+///
+/// ⇒ **重启才自愈**。症状与 #654 一模一样，成因完全不同。
+///
+/// # ⚠️ 这是真并发，不是理论上的可能
+///
+/// | 调用者 | 形状 | 跑在哪 |
+/// |---|---|---|
+/// | `auth_login` → `prime_after_login` → `migrate_missing_models_at` | `async fn` | runtime 线程 |
+/// | `create_agent` | 同步 `fn` | 主线程 |
+///
+/// 触发窗口：**登录成功后立刻新建 agent**。
+///
+/// # ⚠️ 所有整表替换都要走这里
+///
+/// 现在有两条 `load_from_profiles` 调用链（启动装表 / 写盘后重载），两条都走
+/// 这把锁。**别在外面直接调 `load_from_profiles`** —— 那等于让不变量只在一处成立，
+/// 而「同一个不变量只在一处成立」就是 #654 的成因。
+///
+/// # ⚠️ 别在闭包里调 `apply_agent_write`
+///
+/// std 的 `Mutex` **不可重入**，会当场死锁。现在三个调用点都只是「写一次盘」。
+///
+/// # 中毒怎么办
+///
+/// 吃下去继续用（`unwrap_or_else`）。这把锁保护的是「两次整表替换不要交错」，
+/// 不是「数据必须绝对正确」—— 毒化后直接失败会让后续所有改模型都不可用，那更糟。
+pub(crate) fn with_table_write<T>(f: impl FnOnce() -> T) -> T {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    f()
+}
+
+/// 串行锁（#721）—— `local_server::global()` 是**进程级单例**，而所有碰
+/// 路由表的用例（本模块 + [`crate::auth_cmds`] 的迁移测试）都要独占它：
+/// `reload` 是**整表替换**，谁最后 `replace_all` 谁说了算。
+///
+/// ⚠️ **不能复用 [`with_table_write`] 里那把锁**：std 的 `Mutex` 不可重入，
+/// 测试自己拿它之后又调 `apply_agent_write` 会当场死锁。
+///
+/// ⚠️ 锁的层级（防死锁）：**先 `TABLE_SERIAL`、再 `WRITE_LOCK`**，
+/// 生产代码只拿后者（前者是 `cfg(test)`），所以不存在环。
+///
+/// ⚠️ 定义在 `mod tests` **外面**（只在 `cfg(test)` 下编译）：它得能被
+/// `auth_cmds` 的测试引用，而 `mod tests` 是私有的。
+#[cfg(test)]
+pub(crate) static TABLE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 保证全局 router 起来了（**幂等**）。
+///
+/// ⚠️ `llm: None` 时 `srv.routes()` 返回 `None` ⇒ `reload_routes` 直接
+/// `Ok(0)` 什么也不做 —— 那样这个测试就**测不到任何东西**（假绿）。
+/// 所以必须塞一个 upstream。
+///
+/// ⚠️ `pub(crate)` 是为了让 [`crate::auth_cmds`] 的迁移测试也能调（#721）：
+/// 那两条以前既无锁也不起 router，**能不能测到东西取决于别的测试先跑过没** ——
+/// 同一份代码换个执行顺序就在测另一件事。
+#[cfg(test)]
+pub(crate) fn ensure_router() {
+    use legion_core::local_server::llm_router::LlmUpstream;
+    use legion_core::local_server::{AssetSource, ServerOptions};
+    if legion_core::local_server::global().is_some() {
+        return;
     }
-
-    Ok(saved)
+    let up = LlmUpstream::new("dgc", "http://127.0.0.1:1/v1", "sk-x", "");
+    let _ = legion_core::local_server::init(ServerOptions {
+        assets: AssetSource::Embedded(std::sync::Arc::new(|_: &str| None)),
+        llm: Some(std::sync::Arc::new(up)),
+    });
 }
 
 /// 把磁盘上所有 agent 的模型配置搬进内存路由表。
@@ -621,12 +710,18 @@ pub(crate) fn apply_agent_write<T>(
 /// viewer 模式 / 测试里压根没有路由表，这时「平台默认模型」这个概念不适用。
 /// 把它当成错误会让这两种场景下改模型直接失败。
 ///
-/// # ⚠️⚠️ 别直接调它 —— 用 [`apply_agent_write`]（#654）
+/// # ⚠️⚠️ 私有：只能经 [`apply_agent_write`] 进来（#654 / #721）
 ///
 /// 它只做「重载」这半件事。**单独调它意味着你把「写盘 + 重载」这个不变量
 /// 拆成了两步，而第二步随时可能被忘掉** —— 那正是 #654 的形状：
 /// 三个写盘入口里只有一处接了线，另外两处漏了，于是「新建 agent 立刻发不出消息」。
-pub(crate) fn reload_routes(roots: &Roots) -> Result<usize, String> {
+///
+/// 而且它是**整表替换**（从盘读全表 → `replace_all`），在 [`with_table_write`]
+/// 的临界区外面调它会把别人的写入抹掉（#721）。
+///
+/// ⇒ 故意不是 `pub(crate)`：就一个调用点，收成私有后「绕过锁」在编译期
+/// 就不可能，而不是靠人记住。
+fn reload_routes(roots: &Roots) -> Result<usize, String> {
     let Some(routes) = legion_core::local_server::global().and_then(|s| s.routes()) else {
         return Ok(0);
     };
@@ -709,28 +804,6 @@ mod tests {
     //  ⭐⭐ #654：写盘之后路由表必须跟着更新
     // ══════════════════════════════════════════════════════
 
-    /// 串行锁 —— `local_server::global()` 是**进程级单例**，而且下面这些用例
-    /// 会往同一张路由表里搬东西，并行跑会互相踩。
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// 保证全局 router 起来了（**幂等**）。
-    ///
-    /// ⚠️ `llm: None` 时 `srv.routes()` 返回 `None` ⇒ `reload_routes` 直接
-    /// `Ok(0)` 什么也不做 —— 那样这个测试就**测不到任何东西**（假绿）。
-    /// 所以必须塞一个 upstream。
-    fn ensure_router() {
-        use legion_core::local_server::llm_router::LlmUpstream;
-        use legion_core::local_server::{AssetSource, ServerOptions};
-        if legion_core::local_server::global().is_some() {
-            return;
-        }
-        let up = LlmUpstream::new("dgc", "http://127.0.0.1:1/v1", "sk-x", "");
-        let _ = legion_core::local_server::init(ServerOptions {
-            assets: AssetSource::Embedded(std::sync::Arc::new(|_: &str| None)),
-            llm: Some(std::sync::Arc::new(up)),
-        });
-    }
-
     /// 造一套隔离的 roots。
     fn tmp_roots(tag: &str) -> (legion_core::Roots, std::path::PathBuf) {
         let data = std::env::temp_dir().join(format!(
@@ -766,7 +839,7 @@ mod tests {
     #[test]
     fn 新建_agent_之后路由表里立刻有它() {
         use legion_core::ProfileStore as _;
-        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         ensure_router();
         let (roots, dir) = tmp_roots("create");
 
@@ -804,7 +877,7 @@ mod tests {
     #[test]
     fn 走编排函数写盘_路由表跟着更新_老配置会被清掉() {
         use legion_core::ProfileStore as _;
-        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         ensure_router();
         let (roots, dir) = tmp_roots("replace");
 
@@ -865,7 +938,7 @@ mod tests {
     #[test]
     fn 重载失败时_必须报错而不是静默成功() {
         use legion_core::ProfileStore as _;
-        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         ensure_router();
         let (roots, dir) = tmp_roots("reload-fail");
 
@@ -891,6 +964,91 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ══════════════════════════════════════════════════════
+    //  ⭐⭐ #721：整表替换必须串行（两个写者不许交错）
+    // ══════════════════════════════════════════════════════
+
+    /// ⭐⭐⭐ **#721：两个写者不许同时进出临界区。**
+    ///
+    /// # 它守的是什么
+    ///
+    /// [`reload_routes`] 不是增量改表，而是「从盘读全表 → `replace_all` 整表替换」。
+    /// 两个写者交错时，**先读快照的那个会把后写的盖掉**：
+    ///
+    /// ```text
+    /// A 读盘快照 {old}  →  B 写 t2、替换成 {old,t2}  →  A 替换成 {old}
+    /// ```
+    ///
+    /// ⇒ 表里凭空少一个 agent，**重启才自愈**。症状同 #654，成因完全不同。
+    ///
+    /// # 为什么不直接撞那个 bug
+    ///
+    /// 那个窗口只有几十纳秒（#721 里本地采样 200 轮没复现）。
+    /// **靠运气命中的测试不算守** —— 所以换个能稳定复现的判据：
+    /// 在写盘闭包里记下「我在临界区里」的起止时刻，两个线程的区间**必须不重叠**。
+    /// 重叠 = 锁没生效 = 那个交错重新敞开。
+    ///
+    /// ⚠️ 负向验证：把 [`apply_agent_write`] 里那次 `with_table_write` 去掉 ⇒
+    /// 两个区间重叠 ⇒ 红。
+    ///
+    /// ⚠️ 子线程**不拿** `TABLE_SERIAL`（拿了就串行了，测不到东西）——
+    /// 主线程拿它独占全局表，挡住别的用例。
+    #[test]
+    fn 两个写者不会同时进出临界区() {
+        use std::sync::mpsc;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
+
+        let (ra, da) = tmp_roots("race-a");
+        let (rb, db) = tmp_roots("race-b");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (tx, rx) = mpsc::channel();
+
+        let mut handles = Vec::new();
+        for (roots, agent) in [(ra, "ra"), (rb, "rb")] {
+            let b = barrier.clone();
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || {
+                use legion_core::ProfileStore as _;
+                b.wait(); // 两边同时起步，尽量让它们真撞上
+                let r = apply_agent_write(&roots, |store| {
+                    let t0 = std::time::Instant::now();
+                    store
+                        .create(
+                            agent,
+                            agent,
+                            None,
+                            Some("m".into()),
+                            Some("dgc".into()),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    // 故意待在临界区里 —— 锁没生效的话这段就是重叠窗口
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let t1 = std::time::Instant::now();
+                    let _ = tx.send((t0, t1));
+                    Ok(())
+                });
+                r.expect("写盘应该成功");
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        drop(tx);
+
+        let mut spans: Vec<(std::time::Instant, std::time::Instant)> = rx.iter().collect();
+        assert_eq!(spans.len(), 2, "两个写者都该跑完并报到");
+        spans.sort_by_key(|s| s.0);
+        assert!(
+            spans[0].1 <= spans[1].0,
+            "⚠️ 两个写者的临界区重叠了 —— 「写盘 + 读盘 + 整表替换」又可能交错，#721 复发"
+        );
+
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
     }
 
     // ── byok 合并（#623 / #625 P1）─────────────────────────

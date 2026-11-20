@@ -2537,13 +2537,19 @@ fn main() {
                     //    也就是「第 2 步之前的行为」。**这是可用的降级，不是故障。**
                     if let Some(routes) = srv.routes() {
                         let r = legion_core::Roots::detect();
-                        match FsProfileStore::new(r.profiles()).list() {
-                            Ok(profiles) => {
-                                let n = legion_core::local_server::model_routes::load_from_profiles(
+                        // ⚠️ 走临界区（#721）：`load_from_profiles` 内部是
+                        //    「读全表 → `replace_all` 整表替换」—— 跟写盘后的
+                        //    重载是同一个不变量，两条调用链必须拿同一把锁。
+                        //    否则「同一时刻只有一个写者在换整表」只在一处成立。
+                        let loaded = model_cmds::with_table_write(|| {
+                            FsProfileStore::new(r.profiles()).list().map(|profiles| {
+                                legion_core::local_server::model_routes::load_from_profiles(
                                     &routes, &profiles,
-                                );
-                                eprintln!("[llm-router] 装入了 {n} 个 agent 的模型配置");
-                            }
+                                )
+                            })
+                        });
+                        match loaded {
+                            Ok(n) => eprintln!("[llm-router] 装入了 {n} 个 agent 的模型配置"),
                             Err(e) => {
                                 // ⚠️ 要说出来 —— 否则「配了 model 没生效」查不到原因
                                 eprintln!("[llm-router] ⚠️ 读 profile 列表失败，路由表为空：{e}");

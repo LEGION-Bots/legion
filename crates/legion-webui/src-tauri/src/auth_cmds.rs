@@ -726,6 +726,16 @@ mod tests {
     /// 两条测试同时改它会互相踩（`legion-core` 的测试也这么做）。
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// ⭐ #721：迁移那几条**必须独占全局路由表**。
+    ///
+    /// 它们以前既无锁、也不起 router —— 能不能测到「重载」那半步，取决于
+    /// **别的测试有没有先把 router 起起来**。同一份代码换个执行顺序就在测
+    /// 另一件事，这种测试是假绿。
+    ///
+    /// 锁层级：先 `TABLE_SERIAL`、再 `WRITE_LOCK`（后者在 `apply_agent_write`
+    /// 里拿），跟 `model_cmds` 那边一致，不存在环。
+    use crate::model_cmds::{ensure_router, TABLE_SERIAL};
+
     // ── ⭐⭐ 已有 agent 补 model（#649 第二步 / 方案 A）────────
 
     /// 造一套隔离的 `Roots`（临时目录，不碰 `~/.legion`）。
@@ -754,6 +764,8 @@ mod tests {
     #[test]
     fn 迁移_只补缺_model_的不碰已经有的() {
         use legion_core::ProfileStore as _;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
         let (roots, dir) = tmp_roots("mixed");
         let store = store_of(&roots);
 
@@ -793,6 +805,19 @@ mod tests {
             "⚠️ 两个字段成对写 —— 只写 model 会落到「平台默认 provider」，静默走错上游"
         );
 
+        // ⭐⭐⭐ #654 的另一个调用点：补完 model，**同一进程内那个 agent 必须
+        // 立刻能发消息**。不走这条断言的话，「重载」那半步测不到（假绿）。
+        let routes = legion_core::local_server::global()
+            .and_then(|s| s.routes())
+            .expect("⚠️ 前提：路由表必须真起来了 —— 靠别的测试先起 router 不算");
+        let r = routes.resolve("alex").expect(
+            "⚠️ 迁移补完 model 之后路由表里必须立刻有它 —— 不在就是 #654 的另一个调用点漏了",
+        );
+        assert_eq!(
+            r.model, "platform-default",
+            "路由表里的模型要跟盘上一致（重载是从盘读的）"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -803,6 +828,8 @@ mod tests {
     #[test]
     fn 迁移是幂等的_跑第二遍什么都不做() {
         use legion_core::ProfileStore as _;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
         let (roots, dir) = tmp_roots("idem");
         let store = store_of(&roots);
         store
@@ -835,6 +862,8 @@ mod tests {
     #[test]
     fn 迁移_全都有_model_时返回零() {
         use legion_core::ProfileStore as _;
+        let _guard = TABLE_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
         let (roots, dir) = tmp_roots("none");
         let store = store_of(&roots);
         store
