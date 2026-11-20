@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 样式纪律校验 —— 四条闸门，一个脚本。
+ * 样式纪律校验 —— 五条闸门，一个脚本。
  *
  * | # | 管什么 | 机制 |
  * |---|---|---|
@@ -8,17 +8,23 @@
  * | ② | 间距字面量（`padding` / `margin` / `gap`） | 基线制（`spacing-baseline.json`） |
  * | ③ | 圆角字面量（`border-radius`） | 基线制（`radius-baseline.json`） |
  * | ④ | 裸元素（`<button>` / `<input>` / `<textarea>` / `<select>`） | 基线制（`bare-elements-baseline.json`）+ `src/lib/ui/**` 豁免 |
+ * | ⑤ | 引用了不存在的 CSS 变量（`var(--x)` 而 `--x` 没人定义） | 基线制（`undefined-vars-baseline.json`） |
  *
  * ⚠️ ③④ 是 2026-11-11 加的（#386 Phase 0）。
  *    ③ 补的是 #383 §2.5 指出的盲区：`border-radius` **从来不在覆盖范围**。
  *    ④ 是「先上闸门，后上基元」的第一步（#383 P8）—— 但**只上基线制**，
  *       因为基元还没有，收紧成硬规则会让新代码没东西可用（详见 #386 §三）。
  *
- * ## 为什么四条挤在一个脚本里（而不是拆成四个工具）
+ * ⚠️ ⑤ 是 2026-11-20 加的（#722）。它补的是**同一类盲区的第三面**：
+ *    前面四条都假设「你写的 token 是真的」；⑤ 才问「这个 token 到底存不存在」。
+ *    `var(--fs-caption)` 指向空气时浏览器**不报错**，整条声明退化成 unset ——
+ *    实测就是「长得跟设计稿不一样」，验收时看不出来。
+ *
+ * ## 为什么五条挤在一个脚本里（而不是拆成五个工具）
  *
  * 它们共用**同一套扫描底座**：同一个 `walk()`、同一套「先剥注释再匹配」的
  * 四层状态机（HTML 注释 / `<style>` 块 / `<script>` 块 / CSS 块注释）。
- * 拆开就得把这套底座复制四份 —— 而它恰好是**踩坑最多**的地方（见下）。
+ * 拆开就得把这套底座复制五份 —— 而它恰好是**踩坑最多**的地方（见下）。
  *
  * ⚠️ 拆文件应该单独一个 PR，别混进加规则的那个。
  *
@@ -65,7 +71,7 @@
  */
 
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, dirname, resolve } from "node:path";
 // ⚠️ Windows: `new URL(...).pathname` 给出 `/C:/...`（带前导斜杠），
 //    拼上 join 就变 `C:\C:\...` ⇒ 这两个闸门在 Windows 上从来没真跑过。
 import { fileURLToPath } from "node:url";
@@ -75,6 +81,8 @@ const SRC = join(ROOT, "src");
 const SPACING_BASELINE = join(ROOT, "scripts", "spacing-baseline.json");
 const RADIUS_BASELINE = join(ROOT, "scripts", "radius-baseline.json");
 const BARE_BASELINE = join(ROOT, "scripts", "bare-elements-baseline.json");
+const VAR_BASELINE = join(ROOT, "scripts", "undefined-vars-baseline.json");
+const NODE_MODULES = join(ROOT, "node_modules");
 
 /**
  * ⭐ UI 组件目录 —— **裸元素闸门的豁免区**。
@@ -171,7 +179,130 @@ function radiusIsDebt(value) {
 const BARE_TAGS = ["button", "input", "textarea", "select"];
 
 /** 豁免标记 */
-const EXEMPT_RE = /(?:token-exempt|spacing-exempt)/;
+const EXEMPT_RE = /(?:token-exempt|spacing-exempt|var-exempt)/;
+
+// ────────────────────────────────────────────────────────────
+// ⑤ 引用了不存在的 CSS 变量
+// ────────────────────────────────────────────────────────────
+/**
+ * 引用一个**没有任何地方定义**的自定义属性。
+ *
+ * ## 为什么必须拦（2026-11-20 / #722）
+ *
+ * `var(--fs-caption)` 指向一个不存在的东西时，**浏览器不会报错** ——
+ * 那条声明整个退化成 unset：
+ *
+ * | 属性 | 退化结果 |
+ * |---|---|
+ * | `font-size` | 继承父级（`--fs-caption` 实测掉成 14px） |
+ * | `background` | 透明（background 不继承） |
+ * | `border-color` | `currentColor` → 边框画成文字色 |
+ * | `border-radius` | `0` → 直角 |
+ * | `box-shadow` | `none` |
+ *
+ * ⇒ 这是**静默降级**：既不报错、也不白屏，只是「长得跟设计稿不一样」。
+ *   验收时看不出来是哪一处坏了 —— 比直接崩更贵。
+ *
+ * ## ⚠️ 判据必须是**实测型**：`--shadow-sm` 的教训
+ *
+ * 第一版按「app.css 里有没有」判，立刻误报 `McpPanel.svelte:203` 的 `--shadow-sm`。
+ * 但真浏览器实测它**是好的** —— 值来自 `node_modules/tailwindcss/theme.css:408`，
+ * 经 `@import "tailwindcss/theme.css" layer(theme)` 引入。
+ *
+ * ⇒「定义来源」必须是**真实 @import 链的全集**（含 node_modules），
+ *   不是「我以为它应该在哪」。静态扫描只看半边目录，就会把合法的判成非法。
+ *   判据见 `harvestImportedDefs()`。
+ *
+ * ## 只计**裸引用**
+ *
+ * `var(--x, 4px)` 自带兜底，语法上就合法（`--r-xs` / `--content-w` 就是这种），
+ * 不算债。闸门管的是「我以为有、其实没有」那一类。
+ *
+ * ## 静态查不出来的那一类
+ *
+ * bits-ui 那类**运行时 setProperty** 的变量（`--bits-collapsible-content-height`）
+ * 静态分析看不见 ⇒ 用 `var-exempt: 理由` 标注，别硬查。
+ *
+ * ## ⚠️ 已知盲区：`@theme inline` 里的变量（2026-11-20 实测）
+ *
+ * 本脚本把 `tailwind.css` 的 `@theme inline { --x: … }` 算作「有定义」，
+ * 但真浏览器里**并不总是有值** —— 取决于 Tailwind 有没有为它生成：
+ *
+ * | token | 类型 | `getPropertyValue()` |
+ * |---|---|---|
+ * | `--shadow-sm` | 普通 `@theme`（theme.css） | ✅ `0 1px 3px …` |
+ * | `--radius-md` | `@theme inline` | ✅ `calc(0.625rem - 2px)` → 8px |
+ * | `--radius-xl` | `@theme inline` | ❌ 空串 |
+ * | `--color-border` | `@theme inline` | ✅ `light-dark(oklch(…))` |
+ * | `--color-background` | `@theme inline` | ❌ 空串 |
+ *
+ * 结构完全相同的 `--radius-sm` / `--radius-xl` 一个有一个没有 ⇒ 不是「引用链断了」
+ * 那么简单的规则，静态推不准。
+ *
+ * ⇒ **本闸门对 `--color-*` / `--radius-*` 这一族不保证**（允许它们当定义，
+ *   宁可漏报也不误报）。写 `var(--color-x)` 本身就不是正道 —— 用 utility
+ *   （`bg-background`）才是。为什么：`app.css` 顶部那段「用 `var(--border)`，
+ *   **不是** `var(--color-border)`」写了同一件事。
+ */
+
+/**
+ * 变量声明形状。前置字符集把「`--x:` 在声明位」与「`var(--x)` 里的 `--x`」分开：
+ * `(` 刻意**不在**字符集里 —— 否则每个 `var(--x)` 都会被自己算成定义，闸门永远全绿。
+ */
+const VAR_DEF_RE = /(?:^|[\s;{"'\[])\s*(--[a-zA-Z0-9_-]+)\s*:/g;
+const VAR_SETPROP_RE = /setProperty\(\s*[`'"](--[a-zA-Z0-9_-]+)[`'"]/g;
+const VAR_STYLE_DIRECTIVE_RE = /style:(--[a-zA-Z0-9_-]+)\s*=/g;
+/** 引用；组 2 是紧跟的 `,` ⇒ 有 fallback，不算债 */
+const VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]+)\s*(,?)/g;
+const IMPORT_RE = /@import\s+(?:url\(\s*)?["']([^"']+)["']/g;
+
+/** 某个包目录里的入口 CSS（index.css / package.json 的 style / main） */
+function packageStyleEntry(dir) {
+  const idx = join(dir, "index.css");
+  if (existsSync(idx)) return idx;
+  const pkgPath = join(dir, "package.json");
+  if (!existsSync(pkgPath)) return null;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    const s = pkg.style || pkg.main;
+    if (s && existsSync(join(dir, s))) return join(dir, s);
+  } catch {
+    // package.json 坏了不是本闸门要管的事
+  }
+  return null;
+}
+
+/** 把 `@import "spec"` 解析成真实文件路径（相对路径 or node_modules） */
+function resolveImportSpec(spec, fromFile) {
+  if (spec.startsWith(".")) return resolve(dirname(fromFile), spec);
+  const base = join(NODE_MODULES, spec);
+  if (existsSync(base)) {
+    return statSync(base).isDirectory() ? packageStyleEntry(base) : base;
+  }
+  if (existsSync(base + ".css")) return base + ".css";
+  return null;
+}
+
+/**
+ * 沿 `@import` 链把 node_modules 里的 CSS 也读一遍，收集其中的变量声明。
+ *
+ * ⚠️ **为什么不能硬编码 `node_modules/tailwindcss/theme.css`**：
+ *    一旦项目换了 import 写法（换成 `@import "tailwindcss"` 或加 layer），
+ *    硬编码就跟不上 ⇒ 闸门静默变松。跟着**真实的 import 链**走，才不会漏。
+ */
+function harvestImportedDefs(entry, out, seen = new Set()) {
+  if (!entry || !existsSync(entry) || seen.has(entry)) return;
+  seen.add(entry);
+  const text = readFileSync(entry, "utf8");
+  for (const line of text.split("\n")) {
+    // 只剥单行块注释，足够（这些 vendor CSS 不会跨行放注释里的假定义）
+    const code = line.replace(/\/\*.*?\*\//g, "");
+    for (const m of code.matchAll(VAR_DEF_RE)) out.add(m[1]);
+  }
+  for (const m of text.matchAll(IMPORT_RE)) {
+    harvestImportedDefs(resolveImportSpec(m[1], entry), out, seen);
+  }
+}
 
 function walk(dir) {
   const out = [];
@@ -180,6 +311,25 @@ function walk(dir) {
     if (statSync(p).isDirectory()) out.push(...walk(p));
     // ⚠️ `.css` 也要扫 —— 否则「把样式抽到独立 CSS 文件」就成了**绕过校验的后门**。
     else if (name.endsWith(".svelte") || name.endsWith(".css")) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * ⚠️ 变量闸门专用：`.ts` / `.js` 里也可能**定义**变量。
+ *
+ * 实测（2026-11-20 / #722）：`mermaid-figure.ts:1911` 用
+ * `setProperty("--figure-fit-h", …)` 在运行时定值，而 `walk()` 只跑 .css/.svelte
+ * ⇒ 那个定义根本没被看见，闸门把 `bubble.css:1108` 的正当引用报成了债。
+ *
+ * 不把 .ts/.js 加进 `walk()`：其余四条闸门是按「样式文件」的前提写的，
+ * 把它们卷进来会引入大量误报。只给变量闸门开这个口。
+ */
+function walkScripts(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) walkScripts(p, out);
+    else if (name.endsWith(".ts") || name.endsWith(".js")) out.push(p);
   }
   return out;
 }
@@ -208,6 +358,70 @@ const radiusDetails = [];
 const bareCounts = {}; // { "src/x.svelte": { button: 3, input: 1 } }
 const bareDetails = []; // { file, line, tag, text }
 
+// ────────────────────────────────────────────────────────
+// ⑤ 未定义变量（基线制）—— 只计**裸引用**
+// ────────────────────────────────────────────────────────
+const varDefs = new Set(); // 已有定义的变量名（来自 src + 真实 @import 链）
+const varRefDetails = []; // { file, line, tok, text } 全部裸引用，最后才按定义过滤
+
+/** 收到一行代码里的变量声明 */
+function addVarDefs(text) {
+  for (const m of text.matchAll(VAR_DEF_RE)) varDefs.add(m[1]);
+}
+
+/**
+ * 收到一行代码里的变量引用。
+ *
+ * ⚠️ **有 fallback 的不计**（`var(--x, 4px)`）—— 它自带兜底，
+ *    语法上就合法；闸门管的是「我以为有、其实没有」。
+ */
+function addVarRefs(text, rel, lineNo, rawText, exempt) {
+  for (const m of text.matchAll(VAR_REF_RE)) {
+    if (m[2] === ",") continue;
+    if (exempt) continue;
+    varRefDetails.push({ file: rel, line: lineNo + 1, tok: m[1], text: rawText.trim().slice(0, 110) });
+  }
+}
+
+/**
+ * 纯 CSS 文件（app.css / 被直接 import 的 .css）的变量收集。
+ *
+ * 单独走一遍而不是搭主循环，因为 app.css 在下面会被 `continue` 掉
+ * （其余四条闸门不该扫它：那里写色值 / 间距是**本职**），
+ * 但变量闸门**必须**扫它 —— 它就是定义源。
+ */
+function harvestPlainCss(lines, rel) {
+  let inBlock = false;
+  for (let i = 0; i < lines.length; i++) {
+    let code = lines[i];
+    if (inBlock) {
+      const end = code.indexOf("*/");
+      if (end === -1) continue;
+      code = code.slice(end + 2);
+      inBlock = false;
+    }
+    for (;;) {
+      const s = code.indexOf("/*");
+      if (s === -1) break;
+      const e = code.indexOf("*/", s + 2);
+      if (e === -1) {
+        code = code.slice(0, s);
+        inBlock = true;
+        break;
+      }
+      code = code.slice(0, s) + code.slice(e + 2);
+    }
+    let exempt = false;
+    for (let k = Math.max(0, i - 5); k <= i; k++) {
+      if (EXEMPT_RE.test(lines[k])) {
+        exempt = true;
+        break;
+      }
+    }
+    addVarDefs(code);
+    addVarRefs(code, rel, i, lines[i], exempt);
+  }
+}
 
 for (const file of walk(SRC)) {
   const lines = readFileSync(file, "utf8").split("\n");
@@ -217,8 +431,12 @@ for (const file of walk(SRC)) {
   //      我重写这个脚本时没照抄他的修法 —— 2026-10-25 自纠。）
   const rel = relative(ROOT, file).split("\\").join("/");
 
-  // ⚠️ `app.css` 是 **token 定义处**（那里写色值/间距是本职），跳过。
-  if (file.endsWith("app.css")) continue;
+  // ⚠️ `app.css` 是 **token 定义处**（那里写色值/间距是本职），跳过其余闸门。
+  //    但 ⑤ 变量闸门**必须**扫它 —— 它就是定义源。
+  if (file.endsWith("app.css")) {
+    harvestPlainCss(lines, rel);
+    continue;
+  }
 
   const isCss = file.endsWith(".css");
   let inStyle = isCss; // 纯 .css 文件整份都是样式
@@ -236,6 +454,15 @@ for (const file of walk(SRC)) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+
+    /** 豁免检查（往上 5 行）—— 三处都用，提前算 */
+    let exempt = false;
+    for (let k = Math.max(0, i - 5); k <= i; k++) {
+      if (EXEMPT_RE.test(lines[k])) {
+        exempt = true;
+        break;
+      }
+    }
 
     /**
      * ⚠️⚠️ **先剥 HTML 注释，再判断 `<style>`** —— 否则注释里提到 `<style>`
@@ -305,6 +532,19 @@ for (const file of walk(SRC)) {
       }
     }
 
+    // ⑤ 模板区：Tailwind 任意属性 `[--x: v]` / Svelte `style:--x=` / 内联 `style="--x: v"`
+    //    都可以是定义；模板里的 `var()` 也可以是引用。
+    //    ⚠️ 用「处理这一行**之前**」的 inStyle / inScript —— 与本段裸元素判断同一条理由。
+    if (!isCss && !inStyle && !inScript) {
+      addVarDefs(noHtml);
+      for (const m of noHtml.matchAll(VAR_STYLE_DIRECTIVE_RE)) varDefs.add(m[1]);
+      addVarRefs(noHtml, rel, i, line, exempt);
+    }
+    // ⑤ script 区：运行时 `setProperty('--x', …)` 也是定义（bits-ui 那类）
+    if (!isCss && inScript) {
+      for (const m of noHtml.matchAll(VAR_SETPROP_RE)) varDefs.add(m[1]);
+    }
+
     if (!isCss) {
       // ⚠️ script 状态**先于** style 判断 —— 两者独立，但同一行可能同时收尾。
       if (/<script[^>]*>/.test(noHtml)) inScript = true;
@@ -355,14 +595,9 @@ for (const file of walk(SRC)) {
       codeOnly = codeOnly.slice(0, start) + codeOnly.slice(end + 2);
     }
 
-    // 豁免检查（往上 5 行）
-    let exempt = false;
-    for (let k = Math.max(0, i - 5); k <= i; k++) {
-      if (EXEMPT_RE.test(lines[k])) {
-        exempt = true;
-        break;
-      }
-    }
+    // ⑤ 样式区：声明定义 + `var()` 裸引用
+    addVarDefs(codeOnly);
+    addVarRefs(codeOnly, rel, i, line, exempt);
 
     // ① 色值（匹配 `codeOnly`，报告用原文 `line` 方便定位）
     const colorHits = codeOnly.match(COLOR_RE);
@@ -395,6 +630,33 @@ for (const file of walk(SRC)) {
 
   if (count > 0) spacingCounts[rel] = count;
   if (radiusCount > 0) radiusCounts[rel] = radiusCount;
+}
+
+// ────────────────────────────────────────────────────────────
+// ⑤ 收尾：补上 node_modules 里经 `@import` 引入的定义，再筛出真·未定义
+// ────────────────────────────────────────────────────────────
+/**
+ * ⚠️ 这一轮不能省 —— 它就是 `--shadow-sm` 那次教训的落点。
+ *    tailwindcss/theme.css 提供的 8 个 shadow / radius / font token
+ *    全是合法的，只看 src 就会全判成「未定义」。
+ */
+for (const f of walk(SRC)) {
+  if (f.endsWith(".css")) harvestImportedDefs(f, varDefs);
+}
+
+/**
+ * ⚠️ 还要收 `.ts` / `.js` 里的 `setProperty` 定义 —— `walk()` 不跑这些文件。
+ *    `mermaid-figure.ts` 的 `--figure-fit-h` 就是这么定的（见 walkScripts 注释）。
+ */
+for (const f of walkScripts(SRC)) {
+  const text = readFileSync(f, "utf8");
+  for (const m of text.matchAll(VAR_SETPROP_RE)) varDefs.add(m[1]);
+}
+
+const undefinedVarRefs = varRefDetails.filter((d) => !varDefs.has(d.tok));
+const undefinedVarCounts = {};
+for (const d of undefinedVarRefs) {
+  undefinedVarCounts[d.file] = (undefinedVarCounts[d.file] ?? 0) + 1;
 }
 
 // ────────────────────────────────────────────────────────────
@@ -604,17 +866,20 @@ function reportImproved(label, improved) {
  * `check-icons.mjs --baseline` 同一种用法 —— 两个脚本一套心智。
  */
 if (process.argv.includes("--baseline")) {
-  for (const p of [SPACING_BASELINE, RADIUS_BASELINE, BARE_BASELINE]) rmSync(p, { force: true });
+  for (const p of [SPACING_BASELINE, RADIUS_BASELINE, BARE_BASELINE, VAR_BASELINE]) rmSync(p, { force: true });
   const s = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
   const r = Object.values(radiusCounts).reduce((a, b) => a + b, 0);
   const b = Object.values(bareCounts).reduce((a, b) => a + b, 0);
+  const u = Object.values(undefinedVarCounts).reduce((a, b) => a + b, 0);
   writeFileSync(SPACING_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(spacingCounts).sort()), null, 2) + "\n");
   writeFileSync(RADIUS_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(radiusCounts).sort()), null, 2) + "\n");
   writeFileSync(BARE_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(bareCounts).sort()), null, 2) + "\n");
-  console.log(`✅ 基线已重刷：间距 ${s} 处 / 圆角 ${r} 处 / 裸元素 ${b} 个`);
+  writeFileSync(VAR_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(undefinedVarCounts).sort()), null, 2) + "\n");
+  console.log(`✅ 基线已重刷：间距 ${s} 处 / 圆角 ${r} 处 / 裸元素 ${b} 个 / 未定义变量 ${u} 处`);
   console.log(`   ${relative(ROOT, SPACING_BASELINE)}`);
   console.log(`   ${relative(ROOT, RADIUS_BASELINE)}`);
   console.log(`   ${relative(ROOT, BARE_BASELINE)}`);
+  console.log(`   ${relative(ROOT, VAR_BASELINE)}`);
   console.log(`\n⚠️ 刷基线是**第 ② 种情形**（真修不了 / 会改外观）—— commit message 里必须写明理由。`);
   process.exit(0);
 }
@@ -704,10 +969,40 @@ const bareResult = checkBaseline({
 });
 failed ||= bareResult.failed;
 
+// ⑤ 未定义 CSS 变量
+const varResult = checkBaseline({
+  label: "未定义变量",
+  baselinePath: VAR_BASELINE,
+  counts: undefinedVarCounts,
+  details: undefinedVarRefs,
+  unit: "处",
+  renderDetail: (d) => `      L${d.line}  ${d.tok}  ${d.text}`,
+  guide: "新代码只能引用**真实存在**的变量",
+  help: {
+    short: "新代码只能引用真实存在的变量。",
+    text: `引用一个不存在的变量时，浏览器**不报错** —— 那条声明整个退化成 unset：
+  font-size  → 继承父级      background  → 透明
+  border-color → currentColor  border-radius → 0（直角）
+  box-shadow → none
+
+⇒ 静默降级，验收时看不出来是哪一处坏了。比直接崩更贵。
+
+拿不准这个变量到底存不存在？它可能来自：
+  · src/*.css 的声明、Tailwind 任意属性 [--x: v]、Svelte style:--x=、setProperty
+  · **真实 @import 链**里的 node_modules（--shadow-sm 那种，Tailwind 提供）
+  · 组件库**运行时** setProperty（静态看不见 —— 加 /* var-exempt: 理由 */）
+
+修法：换成真实存在的那个（--mono → --font-mono、--r-md → --radius-md）
+      或去 app.css 补上定义。app.css 里到底有哪些：npm run probe:tokens`,
+  },
+});
+failed ||= varResult.failed;
+
 // ⑤ 变好时提示（不失败）
 reportImproved("间距", spacingResult.improved);
 reportImproved("圆角", radiusResult.improved);
 reportImproved("裸元素", bareResult.improved);
+reportImproved("未定义变量", varResult.improved);
 
 // ⭐ 报告模式：有问题也 exit 0（只是打印）。见文件头 BLOCKING 的说明。
 if (failed && !BLOCKING) {

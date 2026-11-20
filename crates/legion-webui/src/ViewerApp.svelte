@@ -56,14 +56,14 @@
   /* 前缀 v- 避免撞车；颜色走 token */
   .viewer-root {
     min-height: 100vh;
-    background: var(--surface-base);
+    background: var(--app-bg);
     overflow-y: auto;
   }
 
   .v-msg {
     padding: 40px;
     text-align: center;
-    color: var(--text-secondary);
+    color: var(--text-2);
     font-size: 14px;
   }
   .v-msg.bad {

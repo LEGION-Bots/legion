@@ -121,7 +121,7 @@
     background: var(--sunken);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
     line-height: 1.7;
     flex-wrap: wrap;
@@ -136,7 +136,7 @@
 
   .sub {
     border: 1px solid var(--border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
     background: var(--sunken);
     padding: var(--sp-3) var(--sp-3);
   }
@@ -171,7 +171,7 @@
   }
 
   .bdg {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     font-weight: normal;
     color: var(--text-4);
     border: 1px solid var(--border);
@@ -181,7 +181,7 @@
 
   .url {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     margin-top: var(--sp-1);
     white-space: nowrap;
@@ -191,7 +191,7 @@
 
   .meta {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     flex: none;
   }
@@ -206,7 +206,7 @@
     margin-top: var(--sp-2);
     padding-top: var(--sp-2);
     border-top: 1px solid var(--border-soft);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -221,7 +221,7 @@
     border-radius: var(--r-sm);
     background: var(--pane);
     border: 1px solid var(--danger-line);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
     line-height: 1.7;
   }
@@ -231,7 +231,7 @@
   }
 
   .cache-note {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     line-height: 1.85;
     padding: var(--sp-2) var(--sp-3);

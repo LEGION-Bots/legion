@@ -151,11 +151,26 @@
   --scrim-soft: light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.36));
   --overlay: light-dark(rgba(255, 255, 255, 0.94), rgba(8, 8, 10, 0.93)); /* 浮层底 */
   --tool-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.28)); /* 工具块底 */
-  --shadow-pop: light-dark(0 10px 28px rgba(0, 0, 0, 0.18), 0 10px 28px rgba(0, 0, 0, 0.55));
-  /* ⭐ 2026-10-16：右侧 stage 是**一张浮起的 card**（v6 视觉语言：左栏平 / 右侧浮） */
-  --shadow-card: light-dark(0 12px 32px rgba(0, 0, 0, 0.1), 0 18px 48px rgba(0, 0, 0, 0.45));
+  /* ⚠️ `light-dark()` 是**颜色函数**（CSS Color 5），只能出现在**颜色位**。
+   *
+   * 把整个 `box-shadow` 值包进 `light-dark(0 10px …, 0 10px …)` ⇒ 括号里不是颜色
+   * ⇒ **整条声明无效** ⇒ 计算值 `box-shadow: none`。
+   *
+   * 这几个 token 之前全是那样写的（2026-11-20 实测），后果：
+   *   菜单 / 消息操作栏 / 模型选择器 / 日期选择器 / 记录弹窗 / 两个抽屉 /
+   *   待办浮层 / lightbox —— **16 处浮层全都没有阴影**，而且不报错、不掉样式表。
+   *   跟「引用了不存在的 token」是同一个病的另一面：**声明静默失效**。
+   *
+   * 正确写法：几何在外，**只有颜色**走 `light-dark()` ——
+   * `--doc-shadow` 一直就是这么写的（`box-shadow: 0 4px 18px var(--doc-shadow)`）。
+   */
+  --shadow-pop: 0 10px 28px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.55));
+  /* ⭐ 2026-10-16：右侧 stage 是**一张浮起的 card**（v6 视觉语言：左栏平 / 右侧浮）
+   * ⚠️ 暗色的**几何**比浅色大一圈（18/48 对 12/32）—— 颜色位能吃 `light-dark`，
+   *    几何位不能，所以这一档整条写在下面的 `[data-theme="dark"]` 里。 */
+  --shadow-card: 0 12px 32px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.45));
   /* 抽屉从**侧面**滑入 —— `--shadow-card` 是正下方投影，方向不对，硬套会像「浮起来」 */
-  --shadow-side: light-dark(-12px 0 32px rgba(0, 0, 0, 0.16), -12px 0 32px rgba(0, 0, 0, 0.5));
+  --shadow-side: -12px 0 32px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.5));
   /* 卡片上沿那圈极淡的高光边 —— 深色下只靠阴影浮不起来（实测） */
   --card-hi: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.045));
 
@@ -171,7 +186,7 @@
   --doc-bg: light-dark(#e6e6ea, #0a0a0d); /* 页面区背景（比纸暗） */
   --doc-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.6));
   /* 分段控件「选中段」浮起来的微阴影（三态按钮 / 主题切换用） */
-  --shadow-seg: light-dark(0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.5));
+  --shadow-seg: 0 1px 3px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.5));
   /**
    * 开关旋钮的微阴影（#683）—— 比 `--shadow-seg` 更小更紧。
    *
@@ -367,6 +382,9 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
+  /* `--shadow-card` 的暗色几何比浅色大一圈，颜色函数塞不进几何位 —— 整条覆盖。
+   * （其余 shadow-* 两主题几何相同，只切颜色，见上面的 `--shadow-pop` 注释。） */
+  --shadow-card: 0 18px 48px rgba(0, 0, 0, 0.45);
 }
 
 /* ⭐ reset 必须住进 `@layer base` —— 不是风格偏好，是**功能前提**。

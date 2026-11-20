@@ -196,7 +196,7 @@
   }
 
   .search:focus {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
   }
 
   .search::placeholder {
@@ -213,7 +213,7 @@
   }
 
   .sl {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     margin-right: var(--sp-1);
   }
@@ -223,7 +223,7 @@
     background: var(--sunken);
     color: var(--text-3);
     font: inherit;
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     padding: var(--sp-1) var(--sp-2);
     border-radius: 20px;
     cursor: pointer;
@@ -234,13 +234,13 @@
   }
 
   .src:hover {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
     color: var(--text-1);
   }
 
   .src i {
     font-style: normal;
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -270,7 +270,7 @@
     padding: var(--sp-3);
     background: var(--sunken);
     border: 1px solid var(--border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
     color: inherit;
     font: inherit;
     cursor: pointer;
@@ -278,7 +278,7 @@
   }
 
   .card:hover {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
     transform: translateY(-1px);
   }
 
@@ -326,13 +326,13 @@
   }
 
   .k {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     font-family: var(--font-mono);
   }
 
   .desc {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
     line-height: 1.6;
     display: -webkit-box;
@@ -346,7 +346,7 @@
 
   .id {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     white-space: nowrap;
     overflow: hidden;
@@ -360,13 +360,13 @@
     background: var(--danger-bg);
     border: 1px solid var(--danger-line);
     color: var(--danger);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     margin-bottom: var(--sp-2);
   }
 
   .hint {
     color: var(--text-4);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     padding: var(--sp-4) 0;
   }
 
@@ -374,12 +374,12 @@
     padding: var(--sp-6) 0;
     text-align: center;
     color: var(--text-4);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
   }
 
   /* ── 作者名 / 锁 ── */
   .au {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -421,7 +421,7 @@
   }
 
   .more-btn:hover:not(:disabled) {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
     color: var(--text-1);
   }
 
@@ -431,7 +431,7 @@
   }
 
   .more-hint {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 </style>

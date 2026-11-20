@@ -633,7 +633,7 @@
   .rd-who {
     font-size: var(--fs-meta);
     color: var(--text-4);
-    font-family: var(--mono);
+    font-family: var(--font-mono);
   }
   .rd-spacer {
     flex: 1;
@@ -692,7 +692,7 @@
     font-weight: 600;
   }
   .rd-count {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
     color: var(--text-4);
     font-weight: 600;
@@ -833,7 +833,7 @@
     background: var(--hover);
   }
   .rd-seg .rd-n {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
     color: var(--text-4);
     font-weight: 600;
@@ -928,7 +928,7 @@
     outline-offset: -2px;
   }
   .rd-mrow .rd-time {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-4);
     text-align: right;
@@ -965,7 +965,7 @@
     white-space: nowrap;
   }
   .rd-count2 {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
     color: var(--text-4);
     text-align: right;
@@ -996,7 +996,7 @@
     outline-offset: -2px;
   }
   .rd-trow .rd-time {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-4);
     text-align: right;
@@ -1008,7 +1008,7 @@
     height: 20px;
     padding: 0 var(--sp-2);
     border-radius: 4px;
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
     font-weight: 600;
     white-space: nowrap;
@@ -1037,7 +1037,7 @@
     color: var(--text-5);
   }
   .rd-dur {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-3);
     text-align: right;
@@ -1046,7 +1046,7 @@
     color: var(--accent);
   }
   .rd-args {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-3);
     overflow: hidden;

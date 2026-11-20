@@ -3081,7 +3081,7 @@
     pointer-events: none;
     padding: 7px 16px;
     border: 1px solid var(--border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
     background: var(--sunken);
     box-shadow: var(--shadow-card);
     color: var(--text-1);

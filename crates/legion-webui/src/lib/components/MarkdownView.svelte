@@ -40,7 +40,7 @@
     max-width: 820px;
     margin: 0 auto;
     padding: 40px 32px 120px;
-    color: var(--text-primary);
+    color: var(--text-1);
     font-size: 15px;
     line-height: 1.78;
     word-wrap: break-word;
@@ -51,7 +51,7 @@
     font-weight: 650;
     margin: 32px 0 16px;
     padding-bottom: 8px;
-    border-bottom: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-soft);
   }
   .md :global(h2) {
     font-size: 21px;
@@ -83,13 +83,13 @@
   .md :global(code) {
     font-family: ui-monospace, Menlo, monospace;
     font-size: 13px;
-    background: var(--surface-sunken);
+    background: var(--sunken);
     padding: 2px 5px;
     border-radius: 4px;
   }
   .md :global(pre) {
-    background: var(--surface-sunken);
-    border: 1px solid var(--border-subtle);
+    background: var(--sunken);
+    border: 1px solid var(--border-soft);
     border-radius: 8px;
     padding: 14px 16px;
     overflow-x: auto;
@@ -106,7 +106,7 @@
     margin: 0 0 14px;
     padding: 2px 0 2px 16px;
     border-left: 3px solid var(--border-strong);
-    color: var(--text-secondary);
+    color: var(--text-2);
   }
 
   .md :global(table) {
@@ -116,12 +116,12 @@
   }
   .md :global(th),
   .md :global(td) {
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-soft);
     padding: 7px 12px;
     text-align: left;
   }
   .md :global(th) {
-    background: var(--surface-sunken);
+    background: var(--sunken);
     font-weight: 600;
   }
 
@@ -140,7 +140,7 @@
 
   .md :global(hr) {
     border: none;
-    border-top: 1px solid var(--border-subtle);
+    border-top: 1px solid var(--border-soft);
     margin: 28px 0;
   }
 </style>
