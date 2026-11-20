@@ -202,9 +202,9 @@ impl PlatformToolset {
             description: Some(
                 "查**你自己**干过什么（工具调用流水：读了哪些文件、跑了哪些命令）。\n\
                  \n\
-                 ⚠️ 关键词是子串匹配，不是语义搜索。要按工具筛用 `name`。\n\
-                 ⚠️ `ok` 是技术成功，不是业务成功 —— 别拿它筛业务失败。
-                 ⚠️ 要看完整参数用 `legion_audit_detail`，把列表里的 `seq` 传进去；翻页传 `nextCursor`。"
+                 ⚠️ 关键词是子串匹配，不是语义搜索。按工具筛用 `name`。\n\
+                 ⚠️ `ok` 是技术成功，不是业务成功 —— 别拿 `ok` 筛业务失败；业务结果读返回内容。\n\
+                 ⚠️ 完整参数用 `legion_audit_detail`，把 `seq` 传进去；翻页传 `nextCursor`。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
