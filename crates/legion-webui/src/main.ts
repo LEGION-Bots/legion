@@ -14,6 +14,9 @@ import { shouldMountLoginGate as decideLoginGate } from "$lib/auth/login-gate";
 import { setBuildMode } from "$lib/platform/build-mode";
 import { ipc } from "$lib/ipc";
 import { installLogger } from "$lib/logger";
+import { getHotkeyStore, initHotkeys } from "$lib/hotkeys/index.svelte";
+import { installHotkeyDispatcher } from "$lib/hotkeys/dispatcher";
+import { getBus } from "$lib/events/bus.svelte";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
 //
@@ -148,9 +151,75 @@ async function bootstrap(): Promise<void> {
   const wantLogin = decideLoginGate(window.location.search, isDev);
 
   const screen = isViewer ? ViewerApp : wantLogin ? Root : App;
+
+  /*
+   * ⭐ **热键：载配置在 `mount` 之前**（issue #741）
+   *
+   * `initHotkeys()` 干两件事：问 `osInfo` 定平台（`⌘` vs `Ctrl`）、读用户的键位配置。
+   * 放在 `mount` 之前是为了**首帧就显示对** —— 否则 Windows 用户会看到
+   * 先闪一下 `⌘` 再变成 `Ctrl`。跟水印 / 图解模式同一个理由。
+   *
+   * ⚠️ 代价是启动多两次 IPC（本地 JSON，通常 <10ms）。`initHotkeys` 内部
+   *    两个都 catch 了，失败不会阻塞启动。
+   *
+   * ⚠️ viewer 窗口**不要** —— 那里没有侧栏 / 聊天，装快捷键只是白转。
+   */
+  if (!isViewer) await initHotkeys();
+
   app = mount(screen, {
     target: document.getElementById("app")!,
   });
+
+  /*
+   * ⭐ **派发器：`mount` 之后**
+   *
+   * 它只往 `window` 挂一个 `keydown`，顺序上放前面也行；但放 `mount` 之后
+   * 能保证「组件级 handler 已经就位」的时序更清楚 —— 虽然 `dispatcher`
+   * 每次按键都现查 `hasHandler`，不依赖这个。
+   *
+   * ⚠️ **登录页也装**（`screen === Root`）：`Root` 里的 `{#if}` 是懒的，
+   * 登录成功才会实例化 `App` —— 而 `App` 里的 `HotkeyHost` 会自己注册剩下的两个。
+   * 登录页上按 `Ctrl+.` 会 `emit` 一个没人听的 `chat/stop`，无害。
+   */
+  if (!isViewer) wireHotkeys();
+}
+
+/**
+ * 热键接线的**全部**解除函数（`installHotkeyDispatcher` + 各 `registerHandler`）。
+ *
+ * ⚠️ **两种泄漏的形状不一样**，别拿一条理由当全部：
+ *
+ * | 接口 | 内部 | 不收会怎样 |
+ * |---|---|---|
+ * | `installHotkeyDispatcher()` | `window.addEventListener` | **真叠罗汉** —— 两次调用 = 两个 listener，按一次跑两遍 handler |
+ * | `registerHandler(id, fn)` | `Map.set(id, fn)` | **不叠加**（同名覆盖），但旧闭包继续活着 |
+ *
+ * 第二条容易被当成「反正会覆盖，不收也行」—— 不对：`Map` 里坐着的那个
+ * `fn` 可能闭包着**已经销毁的组件实例**（退出登录后 `App` 是真被卸载的）。
+ * ⇒ 一律收，不论哪一项。
+ */
+let unwireHotkeys: (() => void)[] = [];
+
+/** 先拆旧的再装 —— 幂等，HMR / 重复调用都安全 */
+function wireHotkeys(): void {
+  for (const fn of unwireHotkeys) fn();
+  unwireHotkeys = [];
+
+  const store = getHotkeyStore();
+
+  unwireHotkeys.push(installHotkeyDispatcher());
+
+  /*
+   * ⭐ 这是**唯一**能放在这里的命令：`bus` 是模块级单例（`getBus()`）。
+   *
+   * `settings.open` / `panel.toggleSidebar` 依赖 `shell` store 实例和
+   * `useSidebar()` 的 context，**只能**在组件里注册 —— 见 `HotkeyHost.svelte`。
+   */
+  unwireHotkeys.push(
+    store.registerHandler("chat.abort", () => {
+      getBus().emit({ type: "chat/stop" });
+    }),
+  );
 }
 
 /**

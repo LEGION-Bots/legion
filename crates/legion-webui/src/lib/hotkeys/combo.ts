@@ -30,8 +30,17 @@
  * 这正是 VS Code / JetBrains / Tauri 的 `CmdOrCtrl` 用的同一个约定。
  */
 
-/** 平台的显示风格。`osName` 来自 `ipc.call("osInfo")` 的 `std::env::consts::OS`。 */
-export type Platform = "macos" | "windows" | "linux" | (string & {});
+/**
+ * 平台的显示风格。`osName` 来自 `ipc.call("osInfo")` 的 `std::env::consts::OS`。
+ *
+ * `"unknown"` = **还没问出来**（启动早期 / `osInfo` IPC 失败）。
+ *
+ * ⚠️ 它必须**显式**出现在联合里，不能被 `(string & {})` 那个兜底分支吃掉 ——
+ *    issue #741 之前默认值是 `"macos"`，Windows 上永远显示 `⌘`，而**没有任何报错**。
+ *    现在默认 `"unknown"`，`matchesCombo` / `formatCombo` 里 `isMac` 都是 false
+ *    ⇒ 落到「Ctrl 风格」，多数派优先（取舍见 `store.svelte.ts` 默认参数处）。
+ */
+export type Platform = "macos" | "windows" | "linux" | "unknown" | (string & {});
 
 /**
  * 修饰键的**规范顺序**。

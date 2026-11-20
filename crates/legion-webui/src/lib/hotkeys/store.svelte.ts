@@ -35,7 +35,28 @@ export type HotkeyState = {
   readonly ready: boolean;
 };
 
-export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platform = "macos") {
+/**
+ * 造一个 store。
+ *
+ * ## ⚠️⚠️ `initialPlatform` 默认是 `"unknown"`，不是 `"macos"`
+ *
+ * 曾经默认 `"macos"`，注释写的是「错也错得好看」—— 在 mac 上确实好看，
+ * **在 Windows 上是错的**：`formatCombo` 见到 `"macos"` 就出 `⌘`，而真机是 Windows。
+ * issue #741 截图就是用户看到的那堆 `⌘`。
+ *
+ * 而且它是**静默降级**：默认值错了不报错，只是显示成另一个平台。
+ * 唯一的纠正点是 `initHotkeys()` 里 `osInfo` 回来后的 `setPlatform()` ——
+ * 那个调用在 App2 转正时跟 dispatcher 一起丢了 ⇒ 没人纠正 ⇒ 永远是 macos。
+ *
+ * 现在默认 `"unknown"` ⇒ `isMac` 为 false ⇒ 显示 Ctrl 风格。
+ *
+ * ### 代价（有意选的，别当成 bug 改回去）
+ *
+ * macOS 用户如果 `osInfo` 失败，会看到 `Ctrl+.` 而不是 `⌘.` ——
+ * 即「错得像个 Windows 用户」。取这个方向是因为 Windows 用户是多数派，
+ * 而且 `Ctrl` 这串文字在 mac 上至少**看得懂**（`⌘` 在 Windows 上毫无意义）。
+ */
+export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platform = "unknown") {
   // ── 状态 ──
   let bindings = $state<Bindings>(mergeBindings(null));
   let platform = $state<Platform>(initialPlatform);
@@ -145,6 +166,22 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
     await fn();
   }
 
+  /**
+   * 这个命令**有没有**执行体。
+   *
+   * ⚠️ 存在的理由（issue #741）：派发器要**在 `preventDefault` 之前**问这一句。
+   * 键位绑了但执行体没注册时，旧行为是「吞掉按键、什么都不做」——
+   * 用户以为功能坏了，而浏览器默认行为（比如 `Ctrl+,`）也被无故剥夺。
+   * 现在的契约是：**没执行体 = 这个键根本不存在**。
+   *
+   * ⚠️ 「静默跳过」会让「忘了注册」变得不可观测 —— 所以必须配
+   * `verifyHotkeyWiring()`（启动自检）和 `wiring.test.ts`（扫源码的契约测试）
+   * 双保险。光有这一道就成了盖住 bug 而不是修掉它。
+   */
+  function hasHandler(id: string): boolean {
+    return handlers.has(id);
+  }
+
   // ── 给组件用的读方法 ──
 
   /** 某个命令的键位文本（已按平台格式化）。未绑定 ⇒ 空串。 */
@@ -190,6 +227,7 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
     resetKey,
     resetAll,
     registerHandler,
+    hasHandler,
     exec,
     // 读
     label,

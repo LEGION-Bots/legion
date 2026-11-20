@@ -49,6 +49,21 @@ export function installHotkeyDispatcher(): Unlisten {
       // ⚠️ 裸键在输入框里要让路（否则打字的 `n` 会变成「新会话」）
       if (!shouldHandle(e, combo, activeEl)) continue;
 
+      /*
+       * ⚠️⚠️ **没有执行体就不碰这个事件**（issue #741）
+       *
+       * 以前这里直接 `preventDefault()` + `exec()` —— `exec()` 找不到执行体就静默返回，
+       * 结果是「按键被吞掉，什么都不发生」，而且浏览器的默认行为也没了。
+       *
+       * 现在的契约：**没执行体 = 这个键不存在** ⇒ 让事件继续走。
+       *
+       * ⚠️ 代价是「忘了注册」变得完全不可观测 —— 所以必须配两道防线（不是可选）：
+       *   · `verifyHotkeyWiring()` —— 启动后 console.error 点名
+       *   · `wiring.test.ts` —— 扫源码，带键位无注册就红
+       * 两者缺一，这一行就是「盖住 bug」。
+       */
+      if (!store.hasHandler(cmd.id)) continue;
+
       e.preventDefault();
       e.stopPropagation();
       // ⚠️ 不 await —— 命令可能是异步的（读文件之类），
@@ -87,4 +102,61 @@ export function endRecording(): void {
 /** 现在是不是在录制（给 UI 判断用） */
 export function isRecording(): boolean {
   return recordingDepth > 0;
+}
+
+/**
+ * ⭐ **启动自检：带键位却没有执行体的命令**（issue #741）。
+ *
+ * ## 为什么要它
+ *
+ * 2026-11-11 `2288c0a`（App2 转正）删了旧 `App.svelte`，里面四个与热键相关的调用
+ * （`initHotkeys` / `installHotkeyDispatcher` / 两个 `registerHandler`）
+ * **没迁到新壳**。结果：`Mod+.` 和 `Mod+,` 键位在设置里显示得好好的，
+ * 按下去什么也不发生 —— 而且**没任何报错**，因为它们本来就是「不存在」。
+ *
+ * 那次是靠人隔 9 天看代码才发现的。靠人记不可靠，所以把这件事变成启动时的一句报错。
+ *
+ * ## 什么时候调
+ *
+ * 组件级 handler（`HotkeyHost`)注册在 `mount()` 里，所以**必须在 mount 之后**调。
+ * 目前由 `App.svelte` 的 `onMount` 同步段调（它在壳里，每次挂载都会跑到）。
+ *
+ * ⚠️ **换壳的注意**：新壳如果不调它，本函数就永远不会跑 ——
+ * 好在 `wiring.test.ts` 是静态扫描，不依赖任何运行时调用，能先报。（两道不能互相代替）
+ *
+ * @returns 缺执行体的命令 id（空数组 = 全接好了）
+ */
+export function findUnwiredCommands(): string[] {
+  const store = getHotkeyStore();
+  return COMMANDS.filter((c) => {
+    // 只看**当前真绑了键**的命令：没绑的本来就不该有执行体
+    if (!store.bindings[c.id]) return false;
+    return !store.hasHandler(c.id);
+  }).map((c) => c.id);
+}
+
+/**
+ * 跑一次自检并在控制台点名。
+ *
+ * ⚠️ 用 `console.error` 而不是 `warn`：`main.ts` 里 `installLogger()` 只把
+ * `error` / `warn` 都落到日志，但 `error` 在 DevTools 里不会被「默认潦过」。
+ *
+ * @returns 同上（方便测试与将来接 UI 提示）
+ */
+export function verifyHotkeyWiring(): string[] {
+  const missing = findUnwiredCommands();
+  if (missing.length > 0) {
+    /*
+     * ⚠️ 这里**刻意写成一条不断的模板字符串**，不用 `+` 拼两行。
+     *
+     * `scripts/check-i18n.mjs` 认「多行 console 调用」的判据是
+     * 「上一行以 `console.xxx(` 结尾」—— 它不做括号配对。
+     * 所以 `+` 拼接的**第二行**会被当成 UI 文案报硬编码（实测过）。
+     * 与其加 `i18n-exempt`，不如写成它认得的形状：这条日志本来就该是一句。
+     */
+    console.error(
+      `[hotkeys] 这些命令带着键位但**没有执行体**，按了不会发生任何事：${missing.join(", ")}。来源多半是「接线丢了」—— 去 registry.ts 看 defaultCombo，去 main.ts / HotkeyHost.svelte 找 registerHandler（issue #741）。`,
+    );
+  }
+  return missing;
 }

@@ -75,8 +75,18 @@ export type CommandDef = {
  * 理由：出厂带键位但按了没反应，比「没绑」更糟 —— 用户会以为坏了。
  * 判据：**指得回一次真实调用**（`docs/design.md` D15 的生死线）。
  *
- * ⇒ 目前只有 `chat.abort` 真接了（`bus.emit({type:"chat/stop"})`）；
- * 其余 `null`，等各自的执行体接上再给。
+ * ## ⚠️ 这条纪律以前是**假的**（issue #741）
+ *
+ * 这里的原文写「目前只有 `chat.abort` 真接了」—— 实际上 `chat.abort`
+ * **也没接**：`installHotkeyDispatcher()` 全仓零调用点。
+ * 也就是说 `Mod+.` 和 `Mod+,` 两个键从 2026-11-11（App2 转正）到 2026-11-20
+ * **一直是死的**，而设置里显示着它们。
+ *
+ * ⇒ 光靠注释守不住纪律。现在的实际防线是三道：
+ *   1. `wiring.test.ts` —— 扫源码，带 `defaultCombo` 的命令必须有 `registerHandler("id")`
+ *   2. `verifyHotkeyWiring()` —— 运行时自检，启动后点名缺哪个
+ *   3. `dispatcher.ts` —— 没执行体就不 `preventDefault`（不吞键）
+ * 加 `defaultCombo` 前请先看前两道是不是绿的。
  */
 export const COMMANDS: readonly CommandDef[] = [
   // ── 对话 ──
@@ -97,7 +107,17 @@ export const COMMANDS: readonly CommandDef[] = [
     id: "panel.toggleSidebar",
     labelKey: "settings.hotkeys.cmd.toggleSidebar",
     group: "interface",
-    defaultCombo: null, // TODO: 需先有「侧栏开合」的单一状态源
+    /*
+     * 2026-11-20（#741）从 `null` 改成 `Mod+b`。
+     *
+     * 这个键**一直是能用的** —— 但不是通过这里：`sidebar-provider.svelte:38`
+     * 自己挂了一个 `<svelte:window onkeydown>`（硬编码 `e.key === "b"`）。
+     * 所以设置界面显示「未绑定」，用户一按又有效，而且**改绑什么都无效**。
+     * ⇒ 本次把它收编进命令表，同时删掉那条旁路。
+     *
+     * ⚠️ 执行体注册在 `HotkeyHost.svelte`（需要 `useSidebar()` 的组件作用域）。
+     */
+    defaultCombo: "Mod+b",
   },
   // ── 导航 ──
   {

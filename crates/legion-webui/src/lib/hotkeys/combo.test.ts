@@ -210,6 +210,27 @@ describe("formatCombo（显示）", () => {
     expect(formatCombo("Mod+,", "macos")).toBe("⌘,");
     expect(formatCombo("Mod+.", "windows")).toBe("Ctrl+.");
   });
+
+  /*
+   * ⭐ issue #741 —— 这一组是那幅截图（Windows 上显示 `⌘.`）的回归测试。
+   *
+   * 病根：`createHotkeyStore` 的 `initialPlatform` 默认 `"macos"`，
+   * 而唯一纠它的 `osInfo` 调用在 App2 转正时丢了 ⇒ 真机上永远是 `⌘`。
+   *
+   * ⚠️ 负向验证：把 `store.svelte.ts` 里默认值改回 `"macos"`，
+   * 「unknown 落 Ctrl 风格」这条**必须变红**（另外看 `wiring.test.ts`）。
+   */
+  it("⚠️ unknown（没问出平台）⇒ 落到 Ctrl 风格，不是 ⌘", () => {
+    expect(formatCombo("Mod+.", "unknown")).toBe("Ctrl+.");
+    expect(formatCombo("Mod+,", "unknown")).toBe("Ctrl+,");
+    expect(formatCombo("Mod+Alt+K", "unknown")).toBe("Ctrl+Alt+K");
+  });
+
+  it("未知字符串（如 mock 适配器的 'mock'）也落 Ctrl 风格，不搞个奇怪的东西", () => {
+    // mock-adapter.ts 的 `osInfo` 在认不出 UA 时会报 "mock"
+    expect(formatCombo("Mod+.", "mock")).toBe("Ctrl+.");
+    expect(formatCombo("Mod+.", "")).toBe("Ctrl+.");
+  });
 });
 
 describe("findConflicts", () => {
