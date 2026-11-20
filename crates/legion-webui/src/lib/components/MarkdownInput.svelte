@@ -117,6 +117,7 @@
   //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
   import { TextSelection } from "@milkdown/kit/prose/state";
+  import { splitBlock } from "@milkdown/kit/prose/commands";
   import { needsCaretRepair, shouldClearSelection } from "$lib/editor/selection";
   import {
     attachmentSchema,
@@ -241,6 +242,22 @@
      * 见 `plugins.ts` 的 `pasteIntoPlace` 第四级。
      */
     insertText: (text: string) => void;
+    /**
+     * 在光标处**另起一个空段落**，光标落到新段落里。
+     *
+     * ⚠️ 为什么要单独一个方法，而不是让调用方自己 `insertText("\n\n")`：
+     * 实测（2026-11-20，真 MarkdownInput 探针）文本节点里的**连续换行**会被
+     * 序列化成 HTML 实体：
+     *
+     * ```text
+     * insertText("> a") → insertText("\n\n") → insertText("评语")
+     * getMarkdown() === "\\> a&#xA;&#xA;评语\n"   ← 评语那行前面全是实体，agent 看不懂
+     * ```
+     *
+     * 而真段落节点序列化是干净的 `\n\n`。⇒ **段落是结构，不是字符**，
+     * 别用换行字符去伪装它（跟 `> ` 那个转义坑同源：看不见的变换最难查）。
+     */
+    insertParagraph: () => void;
     /** 弹文件选择框并插入。⚠️ `plain` 模式下 no-op。 */
     pickAndInsert: () => Promise<void>;
   };
@@ -862,6 +879,27 @@
         el.setSelectionRange(caret, caret);
       });
       onPlainInput();
+    },
+
+    insertParagraph: () => {
+      if (isRich) {
+        withView((view) => {
+          /*
+           * `splitBlock`：把光标所在块从光标处**分裂成两块**。
+           * 光标在段落末尾（引用刚插完就是这个位置）⇒ 得到「原段落 + 一个空段落」
+           * 并把光标移过去 —— 正是「用户接着写评语」要的位置。
+           *
+           * ⚠️ 返回值 false = 没法分裂（比如在 image 节点里）。
+           *    那时什么也不做 —— 比随便找个位置插段落安全，
+           *    用户会发现光标没跳，再点一下就明白。
+           */
+          splitBlock(view.state, view.dispatch);
+          view.focus();
+        });
+        return;
+      }
+      // plain：两个换行就是空行（`<textarea>` / `<input>` 的语义天然如此）
+      api.insertText("\n\n");
     },
 
     pickAndInsert: async () => {

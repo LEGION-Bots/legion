@@ -7,6 +7,9 @@
   import type { Agent } from "$lib/workbench/model";
   import type { GrowthInfo } from "$lib/ipc/contract";
   import ChatView from "./ChatView.svelte";
+  import SelectionToolbar from "./SelectionToolbar.svelte";
+  import { toQuote } from "$lib/chat/quote";
+  import { copyText } from "$lib/ui/clipboard";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { fmtDay } from "$lib/records/date";
@@ -321,6 +324,190 @@
    */
   let inputApi: MarkdownInputApi | null = $state(null);
 
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 划词工具栏（#716）—— 选中消息文本 ⇒ 浮出「引用 / 复制」
+     ══════════════════════════════════════════════════════════
+
+     ## 为什么层在这里，而不是 `ChatView` / `ChatMessage`
+
+     两个东西都在这层：
+     · 工具栏要贴 `.msgs-wrap`（**定位上下文**，`position: relative` 且不滚动）
+     · 引用要 `inputApi`（`MarkdownInput` 的句柄）
+
+     放到 `ChatView` 里就得穿一条 prop 链把这两个**已经在同一层**的东西
+     递下去 —— 绕远了，而且「我排第几」的知识本来就不该在列表层之外重复。
+
+     ⚠️ 也**不往每条 `ChatMessage` 挂监听器** —— 一屏几十条各挂一个
+     `pointerup` 是白花的开销。选区在 DOM 上是连续的，容器层接一次就够。
+
+     ## ⚠️ 引用**不承诺**渲染成引用框
+
+     输入框的原则是「md 语法一概不转」，`> xxx` 进去就是字面字符，
+     发出去 agent 收到的也是字面量（还带反斜杠转义）。
+     它的价值是**帮用户省掉逐行手敲** —— 煊 2026-11-20 明确过。
+     想要「消息气泡正确渲染 md」另开 issue，**别在这里加隐形变换**。
+     ══════════════════════════════════════════════════════════ */
+
+  /** `.msgs-wrap` —— 工具栏的定位上下文（工具栏自己 `position: absolute`） */
+  let msgsWrapEl = $state<HTMLElement | null>(null);
+
+  /**
+   * 非空 = 工具栏显示中。
+   *
+   * `text` 是 **`pointerup` 那一刻缓存的**选区文本 —— 不是动作发生时现取：
+   * 点按钮会让焦点移走，`getSelection()` 当场被清空 ⇒ 现取只能拿到空串。
+   */
+  let selBar = $state<{
+    text: string;
+    /** 相对 `.msgs-wrap` 的横坐标（工具栏**水平中心**） */
+    x: number;
+    /** 相对 `.msgs-wrap` 的纵坐标（`below` = 选区底边，否则 = 选区顶边） */
+    y: number;
+    /** 上方放不下 ⇒ 翻到选区下方 */
+    below: boolean;
+  } | null>(null);
+
+  /** 复制结果反馈 —— 跟 `selBar` **分开存**：一个是「在哪干什么」，一个是「上次干成没」 */
+  let copyFeedback = $state<"copied" | "copyFailed" | null>(null);
+  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * 工具栏宽度的一半（**估的**）。
+   *
+   * 只用于「贴边时别出界」的钳制 —— 不参与精确定位（横向中心锚在 `x` 上，
+   * 由 CSS 的 `translate(-50%)` 负责）。真量一次再修正值得吗？不值得：
+   * 估偏了只是贴着边缘多/少留几像素，不会错位。
+   */
+  const SEL_BAR_HALF = 72;
+
+  /** 收起工具栏 + 退回所有瞬时态。**不读 `selBar`** —— 给滚动监听用，避免建依赖 */
+  function resetSelBar() {
+    selBar = null;
+    copyFeedback = null;
+    clearTimeout(copyFeedbackTimer);
+  }
+
+  /**
+   * 消息区 `pointerup` ⇒ 判定这次松手是不是「选了一段消息文本」。
+   *
+   * ⚠️ 用 `pointerup` 不用 `click`：拖选结束时事件目标常常是文字节点 / 内层
+   * span，`click` 在拖选后不一定派发。
+   */
+  function onMsgsPointerUp() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      resetSelBar();
+      return;
+    }
+    const wrap = msgsWrapEl;
+    if (!wrap) return;
+
+    const range = sel.getRangeAt(0);
+    /*
+     * ⚠️ 判据用 `commonAncestorContainer` **整个落在**消息区里：
+     * 跨到头部 / 输入框的选区直接不管（跨气泡选择本来就不在范围内）。
+     */
+    if (!wrap.contains(range.commonAncestorContainer)) {
+      resetSelBar();
+      return;
+    }
+
+    const text = sel.toString();
+    // 纯空白选区（比如不小心拖过一段空白）⇒ 不弹
+    if (!text.trim()) {
+      resetSelBar();
+      return;
+    }
+
+    const rect = range.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+
+    /*
+     * ⚠️ 选区跟消息区**没有交集** ⇒ 不弹。
+     *
+     * 人会拖选的只能是看得见的字，所以这条几乎不会命中。它防的是
+     * 「选区被程序 / 键盘全选扩大到视口外」那种情况 —— 那时工具栏会被推到
+     * `.msgs-wrap` 边界外裁掉（实测截到过：只剩一条被刀刃切断的边）。
+     * 宁可不弹，也不浮一个半截的。
+     */
+    if (rect.bottom < wrapRect.top || rect.top > wrapRect.bottom) {
+      resetSelBar();
+      return;
+    }
+
+    const rawX = rect.left + rect.width / 2 - wrapRect.left;
+    const maxX = Math.max(SEL_BAR_HALF, wrapRect.width - SEL_BAR_HALF);
+    const x = Math.min(Math.max(rawX, SEL_BAR_HALF), maxX);
+
+    /*
+     * 上方空间不够就翻到下方 —— 阈值 = 工具栏高（~32）+ 间距（8）+ 余量。
+     * 写死可行：工具栏高度不随内容变（两个短按钮），不需要 ResizeObserver。
+     */
+    const topSpace = rect.top - wrapRect.top;
+    const below = topSpace < 44;
+    const y = below ? rect.bottom - wrapRect.top : topSpace;
+
+    copyFeedback = null;
+    selBar = { text, x, y, below };
+  }
+
+  /** 引用：拼 markdown → 插进输入框 → **另起一个空段落**（光标落那里） */
+  function quoteSelection() {
+    const bar = selBar;
+    if (!bar || !inputApi) return;
+    const md = toQuote(bar.text);
+    if (md) {
+      inputApi.insertText(md);
+      /*
+       * ⚠️ 必须用 `insertParagraph()`（真段落节点），**不能** `insertText("\n\n")`：
+       * 实测文本节点里的连续换行会被序列化成 `&#xA;&#xA;`（实体）。
+       * 见 `MarkdownInputApi.insertParagraph` 的注释。
+       */
+      inputApi.insertParagraph();
+    }
+    resetSelBar();
+  }
+
+  /** 复制：走 `clipboard.ts` 的三层兜底，**成功才说成功** */
+  async function copySelection() {
+    const bar = selBar;
+    if (!bar) return;
+    const r = await copyText(bar.text);
+    copyFeedback = r.ok ? "copied" : "copyFailed";
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => (copyFeedback = null), 1500);
+  }
+
+  /** 点工具栏以外的地方 ⇒ 收起（工具栏自己靠 `closest` 排除） */
+  function onWindowPointerDown(e: PointerEvent) {
+    if (!selBar) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.('[data-testid="selection-toolbar"]')) return;
+    resetSelBar();
+  }
+
+  /**
+   * 消息区上的两个监听器（#716）：
+   * · `pointerup` ⇒ 松手时判一次「选了一段消息文本吗」
+   * · `scroll`    ⇒ 选区在屏幕上的位置变了 ⇒ 收起
+   *
+   * ⚠️ 走 `addEventListener` 而不是模板上的 `onpointerup` —— 容器在这里
+   * 只是**监听者**（看孩子被选中），不是交互控件；写成模板属性会招一条
+   * a11y 警告（“div with a handler must have a role”），而给它捏一个
+   * `role` 反而是骗屏幕阅读器。
+   */
+  $effect(() => {
+    const el = msgsEl;
+    if (!el) return;
+    const onScroll = () => resetSelBar();
+    el.addEventListener("pointerup", onMsgsPointerUp);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("pointerup", onMsgsPointerUp);
+      el.removeEventListener("scroll", onScroll);
+    };
+  });
+
 
   /* ══════════════════════════════════════════════════════════
      ⭐ 每个 agent 各一份草稿（#348，煊 2026-11-10 拍板 B）
@@ -457,6 +644,13 @@
   标在这一层（整个聊天面板）而不是 `.composer`：
   后者高度由内容决定，拿它算会形成循环（父高取决于子、子高取决于父）。
 -->
+<!--
+  ⭐ 划词工具栏的两个全局键（#716）：
+  · `Escape` ⇒ 收起
+  · 点别处 ⇒ 收起（工具栏自己靠 `data-testid` 排除）
+-->
+<svelte:window onkeydown={(e) => { if (e.key === "Escape") resetSelBar(); }} onpointerdown={onWindowPointerDown} />
+
 <main
   class="chat"
   data-testid="chat"
@@ -574,7 +768,7 @@
     这一层不改变任何布局：wrapper `flex: 1` 顶替原来 `.msgs` 的位置，
     `.msgs` 在里面继续 `flex: 1`。
   -->
-  <div class="msgs-wrap">
+  <div class="msgs-wrap" bind:this={msgsWrapEl}>
     <!--
       ⭐ **背景水印头像**（煊 2026-11-12 的试验）
 
@@ -684,6 +878,23 @@
       />
       </div>
     </div>
+
+    <!--
+      ⭐ 划词工具栏（#716）—— 贴在消息区上方，定位上下文是 `.msgs-wrap`。
+
+      为什么在这里而不在 `.msgs` 里：`.msgs` 是 `overflow: auto` 的滚动容器，
+      放进去会跟着内容滚走（浮层要贴谁，就 relative 到谁）。
+    -->
+    {#if selBar}
+      <SelectionToolbar
+        x={selBar.x}
+        y={selBar.y}
+        below={selBar.below}
+        onQuote={quoteSelection}
+        onCopy={copySelection}
+        feedback={copyFeedback}
+      />
+    {/if}
 
     <!--
       ⭐⭐ 浮层条 —— 所有「浮在消息上的操作」收在这一个 flex 容器里（issue 294）。
