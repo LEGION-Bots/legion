@@ -187,8 +187,9 @@
   --card-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
   --popover: light-dark(oklch(1 0 0), oklch(0.269 0 0));
   --popover-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
-  --primary: light-dark(oklch(0.205 0 0), oklch(0.922 0 0));
-  --primary-foreground: light-dark(oklch(0.985 0 0), oklch(0.205 0 0));
+  /* ⚠️ `--primary` / `--primary-foreground` **不在本文件定义** —— 它们是品牌色，
+     唯一一份在 `app.css`（调色板单一事实源）。本文件在 `app.css` 之后加载，
+     而且 `:root[data-theme]` 特异度高于 `:root` ⇒ 写一份就是盖掉它。 */
   --secondary: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
   --secondary-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --muted: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
@@ -223,8 +224,8 @@
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.269 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
+  /* --primary / --primary-foreground 删了 —— 品牌色走 light-dark()，
+     两套主题由 app.css 一份表达。这里重定义会把品牌色盖回 neutral。 */
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
@@ -257,8 +258,7 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
+  /* --primary / --primary-foreground 同上，不在这重定义。 */
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
@@ -302,25 +302,41 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   /*
-   * ⚠️ **指向 `--hover` 而不是 `--accent`**（2026-11-11 修）
-
-   * `--accent` 这个词在两边**语义相反**：
-   *   · shadcn：hover / 选中态的**浅灰底**
-   *   · legion：**暖橙强调色**（`#9c6400` / `#f5a524`）
+   * ⭐ `--accent` 归位了（2026-11-20）。
    *
-   * `tailwind.css` 在 `app.css` **之后**加载 ⇒ 本文件 `:root` 里那份 shadcn
-   * 定义把 legion 的暖橙**覆盖成了灰**。后果：全仓 90 处 `var(--accent)`
-   * 悄悄变灰 —— 最先暴露的是聊天气泡旁边那个用户头像（橙底深灰字，看着"暗淡"）。
+   * 历史：11-11 这里曾是 `--color-accent: var(--hover)` —— 因为品牌暖橙占着
+   * `--accent` 这个名字，而 shadcn 的 `accent` 指**悬停浅灰底**，同名不同义。
+   * 当时只能「只改映射、不改名字」：把 `bg-accent` 绕到 `--hover` 上。
    *
-   * 修法是**只改映射、不动任何一边的名字**：
-   *   · shadcn 组件的 `bg-accent` → `--hover`（本来就是「悬停灰底」，语义对得上）
-   *   · legion 的 `var(--accent)` → 继续拿 `app.css` 的暖橙
+   * 代价是**主题接不上规范**：在主题编辑器 / preset 里改 `--accent`，改的是
+   * 品牌色那个槽（错的槽），而真正的悬停底 `--hover` 名字它不认识。
    *
-   * ⇒ 下面 `:root` / `[data-theme]` 三块里的 `--accent` 定义一并删掉了，
-   *    让 `app.css` 那份成为唯一事实源。
+   * ⇒ 2026-11-20 把品牌色搬到 `--primary`（shadcn 官方：primary = brand
+   *   surfaces），`--hover` 改名回 `--accent`。于是这里回到**规范原本的写法**，
+   *   没有任何旁路。
+   *
+   * ⚠️ `--primary` / `--primary-foreground` **不在本文件定义**：本文件在
+   *   `app.css` 之后加载，且 `:root[data-theme]` 的特异度高于 `:root` ⇒
+   *   在这儿写一份会把 `app.css` 那份盖掉。它们只在 `app.css` 里有一份。
    */
-  --color-accent: var(--hover);
+  --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+
+  /* ⭐ 品牌色扩展族。这三个以前叫 `--accent-soft` / `-hi` / `-line`，
+     跟 shadcn 的 `accent` 撞词根 ⇒ 换 `brand` 前缀。
+     ⚠️ 必须在这里注册：Tailwind 只给「有 `--color-*` 的色名」生成
+     `bg-*` / `ring-*` / `text-*` 工具类。
+     （实例：`AppearanceSection` 以前写 `bg-accent-soft ring-accent-line`，
+      而 `--color-accent-soft` 从未注册 ⇒ 那两个类**一条 CSS 都没生成**，
+      色块一直是透明 + 无描边。） */
+  --color-brand: var(--primary);
+  --color-brand-text: var(--brand-text);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-hi: var(--brand-hi);
+  --color-brand-line: var(--brand-line);
+
+  /* ⭐ 主按钮 hover —— 固定叠黑，不随背景色变浅（见 app.css 里那段理由） */
+  --color-primary-hover: var(--primary-hover);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);

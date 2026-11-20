@@ -1333,11 +1333,11 @@
    * ⚠️ 叠一圈内阴影（inset）把“整个框”包住，比只描上边清楚。
    */
   .lg-md[data-drop-active="true"] {
-    outline: 2px dashed var(--accent-line);
+    outline: 2px dashed var(--brand-line);
     outline-offset: -2px;
-    background: var(--accent-soft);
+    background: var(--brand-soft);
     border-radius: 6px;
-    box-shadow: inset 0 0 0 2px var(--accent-soft);
+    box-shadow: inset 0 0 0 2px var(--brand-soft);
   }
 
   .lg-md[data-layout="stack"] {
@@ -1459,7 +1459,7 @@
 
   .lg-md[data-dock="edge"] .lg-md-handle.dragging::before {
     opacity: 1;
-    background: var(--accent);
+    background: var(--primary);
     height: 3px;
     top: 2.5px;
   }
@@ -1488,7 +1488,7 @@
   /* 拖拽中：整条变 accent，明确"正在生效" */
   .lg-md-handle.dragging::before {
     opacity: 1;
-    background: var(--accent);
+    background: var(--primary);
     height: 3px;
     top: 2.5px;
   }
@@ -1607,18 +1607,18 @@
   }
 
   .lg-round:hover:not(:disabled) {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
   .lg-send {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
+    background: var(--brand-soft);
+    border-color: var(--brand-line);
+    color: var(--primary);
   }
 
   .lg-send:hover:not(:disabled) {
-    background: var(--accent-hi);
+    background: var(--brand-hi);
   }
 
   /**
@@ -1686,7 +1686,7 @@
    * 同一份内容在输入框和气泡里应该长得一样。
    */
   .lg-md :global(.ProseMirror a) {
-    color: var(--accent);
+    color: var(--primary);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -1755,7 +1755,7 @@
 
   /* 选中态（atom 被选中时 ProseMirror 加这个类） */
   .lg-md :global(.ProseMirror-selectednode) {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--primary);
     outline-offset: 1px;
     border-radius: 5px;
   }

@@ -480,12 +480,12 @@
   }
 
   .sw:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--primary);
     outline-offset: 2px;
   }
 
   .row:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   .nm {
@@ -534,7 +534,7 @@
 
   /* 三档着色 —— **只着色，不做判断**（#340：不写「超过 X 就警告」） */
   .cost.mid {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .cost.high {
@@ -696,8 +696,8 @@
   .boundary {
     margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
+    background: var(--brand-soft);
+    border: 1px solid var(--brand-line);
     border-radius: var(--r-sm);
     font-size: var(--fs-meta);
     color: var(--text-2);

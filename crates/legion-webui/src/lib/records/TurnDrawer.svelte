@@ -200,7 +200,7 @@
     place-items: center;
   }
   .tr-icon:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
   .tr-icon svg {

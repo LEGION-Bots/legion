@@ -431,7 +431,7 @@
               {#if m === "expanded"}
                 <div class="flex w-full flex-col gap-1 px-2">
                   <div class="h-1.5 w-2/3 rounded-full bg-muted-foreground/40"></div>
-                  <div class="h-6 rounded-sm bg-accent-soft ring-1 ring-accent-line"></div>
+                  <div class="h-6 rounded-sm bg-brand-soft ring-1 ring-brand-line"></div>
                 </div>
               {:else}
                 <div class="flex w-full flex-col gap-1 px-2">

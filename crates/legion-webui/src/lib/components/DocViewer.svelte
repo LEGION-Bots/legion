@@ -526,7 +526,7 @@
     padding: 2px 6px;
     border-radius: 5px;
     background: var(--doc-badge-bg);
-    color: var(--accent);
+    color: var(--primary);
     letter-spacing: 0.02em;
   }
   header .sep {
@@ -565,7 +565,7 @@
     font-family: inherit;
   }
   header button:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
   header .panel-btn {
     min-width: 84px;
@@ -686,7 +686,7 @@
     display: flex;
     gap: 6px;
     font-size: 11px;
-    color: var(--accent);
+    color: var(--primary);
     margin-bottom: 3px;
   }
   .item .who {
@@ -707,8 +707,8 @@
   .mark-tip {
     position: fixed;
     z-index: 600;
-    background: var(--accent);
-    color: var(--accent-text);
+    background: var(--primary);
+    color: var(--brand-text);
     border: 0;
     border-radius: 7px;
     padding: 7px 13px;

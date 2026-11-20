@@ -189,6 +189,6 @@
     cursor: pointer;
   }
   button:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 </style>

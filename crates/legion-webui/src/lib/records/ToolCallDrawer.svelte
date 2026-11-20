@@ -197,7 +197,7 @@
     place-items: center;
   }
   .tw-icon:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
   .tw-icon svg {
@@ -241,7 +241,7 @@
     color: var(--text-5);
   }
   .tw-meta dd.slow {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .tw-sec {

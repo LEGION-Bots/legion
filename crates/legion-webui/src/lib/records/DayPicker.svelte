@@ -178,7 +178,7 @@
     place-items: center;
   }
   .dp-nav:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
   .dp-nav svg {
@@ -221,7 +221,7 @@
     position: relative;
   }
   .dp-day:hover:not(:disabled) {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   /* ⚠️ 没记录的日子置灰且不可点 —— 这是「不是坏了，是这天真没有」的表达 */
@@ -232,8 +232,8 @@
   }
 
   .dp-day.sel {
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--primary);
+    color: var(--primary-foreground);
     font-weight: 600;
   }
 
@@ -247,10 +247,10 @@
     width: 3px;
     height: 3px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--primary);
   }
   .dp-day.sel.has-mark::after {
-    background: var(--on-accent);
+    background: var(--primary-foreground);
   }
 
   .dp-foot {
