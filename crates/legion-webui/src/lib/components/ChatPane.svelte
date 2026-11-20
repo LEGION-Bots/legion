@@ -422,6 +422,19 @@
     const rect = range.getBoundingClientRect();
     const wrapRect = wrap.getBoundingClientRect();
 
+    /*
+     * ⚠️ 选区跟消息区**没有交集** ⇒ 不弹。
+     *
+     * 人会拖选的只能是看得见的字，所以这条几乎不会命中。它防的是
+     * 「选区被程序 / 键盘全选扩大到视口外」那种情况 —— 那时工具栏会被推到
+     * `.msgs-wrap` 边界外裁掉（实测截到过：只剩一条被刀刃切断的边）。
+     * 宁可不弹，也不浮一个半截的。
+     */
+    if (rect.bottom < wrapRect.top || rect.top > wrapRect.bottom) {
+      resetSelBar();
+      return;
+    }
+
     const rawX = rect.left + rect.width / 2 - wrapRect.left;
     const maxX = Math.max(SEL_BAR_HALF, wrapRect.width - SEL_BAR_HALF);
     const x = Math.min(Math.max(rawX, SEL_BAR_HALF), maxX);
