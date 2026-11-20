@@ -52,6 +52,7 @@
   import { tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { turnIdOf, isStreaming } from "$lib/chat/reducer";
+  import { noteStreaming, type StreamBaseline } from "$lib/chat/stream-edge";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { localDayKey } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
@@ -356,6 +357,26 @@
     if (target + scrollEl.clientHeight > scrollEl.scrollHeight) return;
 
     scrollEl.scrollTop = target;
+    // ⚠️ 写完**立刻**对齐 `lastScrollTop` —— 跟 `snapToBottom` 同一条判据：
+    //    **程序写的 `scrollTop` 不能被 `onScroll` 当成「用户滚了」。**
+    //    这次写入会派发一个 scroll 事件；不同步的话 `onScroll` 会拿它当用户意图、
+    //    按 `dist` 重算 `pinnedToBottom` —— 跳得离底部很近时（delta 几 px）
+    //    会把它又翻回 true，跟下面那句显式的 false 打架。
+    lastScrollTop = scrollEl.scrollTop;
+    // ⭐ **主动离开底部** —— 这一句是**功能的一部分**，不是副作用清理。
+    //
+    // 跳完人就在看本轮的提问 + 总结开头，**不跟底**；后面再有内容长高
+    // （footer 插进来 / 图渲染出来）不该把他拽回最后一行。
+    //
+    // ⚠️⚠️ **不能靠「不同步 `lastScrollTop`」来蹭出这个效果**（那正是修正前的状态）：
+    //    那样确实也会把 `pinnedToBottom` 翻成 false，但走的是
+    //    「延迟派发的 scroll 事件被当成用户滚动」这条路 ——
+    //    时序一变（内容不再长高、浏览器不派发事件）就静默失效。
+    //    实测（2026-11-20，真浏览器 + 探针）：
+    //    - 只同步 `lastScrollTop`、不显式置 false ⇒ 跳完 gap=5872，**800ms 后被 roContent 拉回 0** ⇒「钉到顶部」被弄坏。
+    //    - 显式置 false ⇒ 跳完 gap 稳定 5926，1.2s 后仍在。
+    //    判据：**一个意图写一行，别让别的机制替你表达它。**
+    pinnedToBottom = false;
     syncAtBottom();
   }
 
@@ -728,11 +749,31 @@
    * 看的是 `streaming: true → false` 这一下，不是「现在 streaming 为 false」。
    * 后者会在任何一次重算（比如窗口缩放）时又跑一次，把用户正在看的位置抢走。
    *
-   * ## ⭐ 为什么 `wasStreaming` 用**普通变量**，不用 `$state`
+   * ## ⭐ 为什么基线用**普通变量**（非响应式 `Map`），不用 `$state`
    *
-   * 它只在本 effect 内部读写。做成 `$state` 的话，写它会让这个 effect 自己重跑
-   * （读了 `wasStreaming` ⇒ 建了依赖 ⇒ 写它 ⇒ 再跑）—— 就是自锁环。
-   * 普通变量不参与响应式，当作「跨次调用的记忆」用刚好。
+   * 它只在本 effect 里读写。做成 `$state` 的话，写它会让这个 effect 自己重跑
+   * （读了它 ⇒ 建了依赖 ⇒ 写它 ⇒ 再跑）—— 就是自锁环。
+   * 普通 `Map` 不参与响应式，当作「跨次调用的记忆」用刚好。
+   *
+   * ## ⭐⭐ 为什么必须**按会话**记（#717，2026-11-19 煊真机报）
+   *
+   * 原来是一个裸布尔 `wasStreaming`，跨会话共享：
+   *
+   * ```text
+   * A 在流式 → 用户切到 B（B 不流）
+   *   ⇒ 拿 A 留下的 true 去比 B 的 false ⇒ 造出一个不存在的边沿
+   *   ⇒ snapToTurnStart 把 B 的本轮提问钉到顶部 ⇒ B 没有新内容 ⇒ 就停在那儿
+   * ```
+   *
+   * 判据：**边沿必须是「同一会话内」的边沿。** 跨会话比较状态变化，
+   * 量到的是「换了个人」，不是「这一轮跑完了」。
+   *
+   * ⇒ 基线按 `resetKey`（= agent id）分开存，判断逻辑在
+   *   `$lib/chat/stream-edge.ts`（纯函数，带单测）。
+   *
+   * ⚠️ **不要**用「在 `resetKey` effect 里顺手把基线对齐」那种改法（#717 里的方案 A）：
+   * 它靠两个 effect 的**声明顺序**才能成立，以后谁挪一下块子就静默坏了。
+   * 按会话存则把「同一个 agent 才比」写进了数据结构本身。
    *
    * ## ⭐ 闸门 3：用户自己滑过就一个字不动
    *
@@ -741,11 +782,12 @@
    *
    * ⚠️ 读它必须 `untrack`（跟上面那个 effect 同理）。
    */
-  let wasStreaming = false;
+  let streamBaseline: StreamBaseline = new Map();
   $effect(() => {
-    const nowStreaming = isStreaming(messages);
-    const justEnded = wasStreaming && !nowStreaming;
-    wasStreaming = nowStreaming;
+    // ⚠️ 这两个读都要在依赖里：`messages` 变了要重算，
+    //    `resetKey`（切会话）变了也要重算 —— 不然新会话的基线永远建不起来。
+    const key = resetKey;
+    const justEnded = noteStreaming(streamBaseline, key, isStreaming(messages));
 
     if (!justEnded) return;
     if (!scrollEl) return;

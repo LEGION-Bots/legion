@@ -42,6 +42,7 @@
   import ChatView from "$lib/components/ChatView.svelte";
   import type { ChatMessage, StoredTurn } from "$lib/ipc";
   import { turnsToChatMessages } from "$lib/chat/history";
+  import { isStreaming } from "$lib/chat/reducer";
 
   let scrollEl = $state<HTMLElement | null>(null);
   let messages = $state<ChatMessage[]>([]);
@@ -75,6 +76,9 @@
     return LINES[x % LINES.length];
   }
 
+  const TALL =
+    typeof location !== "undefined" && new URLSearchParams(location.search).has("tall");
+
   const PARA =
     "这是一条合成消息，用来撑出真实的高度分布。虚拟列表按估算高度铺 spacer，" +
     "真实高度与估算的差额就是这次要量的东西。";
@@ -93,6 +97,30 @@
           iters: [{ index: 1, parts: [{ kind: "text", text, status: "done" }] }],
           status: "done",
         });
+      }
+    }
+
+    /*
+     * ⚠️⚠️ `?tall=1` —— **把最后一条 assistant 撑到比视口高**。
+     *
+     * ## 不加这个参数，`snapToTurnStart` 那一族**永远验不出来**（假绿）
+     *
+     * 实测（2026-11-20）：合成消息的最后一条只有 ~450px，而视口 785px
+     * ⇒ 静止在底部时「本轮最后一条 user」**本来就在视口里**（delta=+338）
+     * ⇒ `snapToTurnStart` 的**闸门 1**（滚过去装不满一屏就别滚）正确地拦掉。
+     * ⇒ 量到的永远是 `gapToBottom=0`，看起来「修好了」，其实它压根没动手。
+     *
+     * 真实场景不是这样：agent 的总结动辄几千 px，本轮提问远在视口之上 ——
+     * **那才是它会在真机上跳起来的前提**。
+     */
+    if (TALL) {
+      const last = out[out.length - 1];
+      if (last?.kind === "assistant") {
+        const text = Array.from({ length: 120 }, (_, k) => `${PARA}（第 ${k + 1} 段）`).join("\n\n");
+        out[out.length - 1] = {
+          ...last,
+          iters: [{ index: 1, parts: [{ kind: "text", text, status: "done" }] }],
+        };
       }
     }
     return out;
@@ -170,6 +198,13 @@
       total: messages.length,
       resetKey,
       atBottom,
+      /**
+       * ⭐ 「这个会话是不是在流式」—— **量出来的，不是猜的**。
+       *
+       * 没有它就无法证明「对照组确实只差这一个变量」：
+       * 看到一个 gapToBottom=0 时，你分不清是「修好了」还是「根本没在流」。
+       */
+      streaming: isStreaming(messages),
     };
   }
 
@@ -281,6 +316,38 @@
       // 只在 `?midscroll=1` 时有值：冻结前后「视口里第一条」是否还是同一条、位置有没有漂
       midAnchor: MIDSCROLL ? { before: midAnchorBefore, after: firstVisible() } : null,
     };
+  }
+
+  /**
+   * ⭐⭐ **把当前会话摆成「正在流式」/ 摆回「已完成」** —— 复现 #717 用的。
+   *
+   * ## 为什么需要它
+   *
+   * #717 的对照组只有**一个变量**：源会话切走时是不是 streaming。
+   * 而这个页面造的消息一律 `status: "done"` ⇒ 那个变量拨不动 ⇒ 那一族验不了。
+   *
+   * ⚠️ **只翻状态、不追加内容**：那条 bug 的触发点是 `isStreaming` 的**边沿**，
+   * 不是「内容长高了」。内容长高那一路由 `roContent` 管，是另一条链路 ——
+   * 把两件事掺在一起就分不清是谁的锅。
+   *
+   * ⚠️ 用**替换数组**而不是原地改：原地改不触发 Svelte 的 prop 更新，
+   * 量到的会是「什么都没发生的绿」。
+   *
+   * ⚠️ 只改 `messages`、**不改 `sessions` 缓存** —— 所以切走再切回来会拿到
+   * 干净的 done 版本。要重新造流式状态就再调一次。
+   */
+  async function setStreaming(on: boolean) {
+    const next = messages.slice();
+    for (let i = next.length - 1; i >= 0; i--) {
+      const m = next[i];
+      if (m.kind === "assistant") {
+        next[i] = { ...m, status: on ? "streaming" : "done" };
+        break;
+      }
+    }
+    messages = next;
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    return measure();
   }
 
   /**
@@ -404,6 +471,7 @@
       load,
       scrollTest,
       firstVisible,
+      setStreaming,
       get fixture() {
         return { url: fixtureUrl, state: fixtureState, count: realTurns?.length ?? 0, error: fixtureError };
       },
