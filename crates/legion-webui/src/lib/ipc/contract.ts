@@ -2611,6 +2611,98 @@ export interface Commands {
     };
     result: SetModelResult;
   };
+
+  // ── ⭐ 模型供应商（BYOK）—— 设置页那一节（#614） ──
+
+  /**
+   * ⭐ **列出用户自己配的 provider** —— `~/.legion/providers.toml`。
+   *
+   * # ⚠️ 平台那条（`dgc`）**不在返回里**
+   *
+   * 煊 2026-11-20：「平台 dgc 的就不用显示上去了，那个是内置的隐藏的」
+   *
+   * # ⚠️ 三种状态要分开处理
+   *
+   * | 情况 | 返回 |
+   * |---|---|
+   * | 文件不存在 | `providers: []`（**一条都没配**，正常的首次状态）|
+   * | 文件存在但删光了 | 同上 |
+   * | 文件坏了 / 读不了 | **reject**（不要吞成空列表 —— 那会让人以为配置丢了）|
+   *
+   * ⚠️ 前两种在界面上是一样的（都是空态）—— 因为对用户而言确实没区别。
+   * 但没有第三种。
+   */
+  listProviders: {
+    args: Record<string, never>;
+    result: ProvidersView;
+  };
+
+  /**
+   * ⭐ **新增 / 修改一条 provider**。
+   *
+   * # ⚠️⚠️ 保存后**不用重启**（#614 原文写着「必须重启」，已经过期）
+   *
+   * agent 拿到的 `base_url` 永远是 `127.0.0.1:<port>/v1`；真上游活在
+   * router 内部那张表里，而 `sync_providers()` 是**整表替换**。
+   * ⇒ 写完立刻调一次，**本次进程内就生效**。
+   *
+   * # ⚠️ `notice` 不是错误
+   *
+   * 文件已经写对了。它是「你这次改的东西现在能不能发出去」——
+   * 比如保存了一条 key 没填对的，就说「还发不出去」。
+   *
+   * # ⚠️ 返回的是**新视图**
+   *
+   * 前端拿它直接刷新界面，**别**再调一次 `listProviders`（
+   * 两次调用之间文件可能又变了，那就是「界面和实际不是一回事」）。
+   */
+  saveProvider: {
+    args: { draft: ProviderDraft };
+    result: ProviderSaveOutcome;
+  };
+
+  /**
+   * ⭐ **删一条 provider**。
+   *
+   * # ⚠️⚠️ 它**不删 `secrets/` 里的文件**（煊 2026-11-20 拍）
+   *
+   * 两条理由：
+   *
+   * 1. `secrets` 模块里**没有 delete** —— 为一个不可撤销的动作专门开一个 API
+   *    不划算；
+   * 2. 更要紧的：`secrets/` 是 **MCP 与 provider 共用**的同一层名字空间。
+   *    删 provider 顺手删掉 secret，会连带打掉一个同名 MCP server 的凭据，
+   *    而且**不报错** —— 下次连接时才「read 不到」。
+   *
+   * ⇒ 界面上的删除确认弹窗要把这句话说出来，别让用户以为 key 也被清了。
+   */
+  deleteProvider: {
+    args: { id: string };
+    result: ProviderSaveOutcome;
+  };
+
+  /**
+   * ⭐ **测试连接** —— 打一次那个网关的 `/v1/models`。
+   *
+   * # ⚠️⚠️ 结果**不落盘**（煊 2026-11-20）
+   *
+   * > 「这个结果是以前的，不代表之后。而且这个测试跟邮箱测试连接、数据库工具
+   * >  测试数据库连接是一样的作用。仅仅当时 test 一下。」
+   *
+   * ⇒ 跟邮箱测连接、数据库工具测连接是同一类东西：给你一个**当下**的判断。
+   * 界面上不要把它变成「上次测通了」那种常驻绿勾。
+   *
+   * # key 从哪来
+   *
+   * 1. 草稿里填了 ⇒ 用草稿的（用户在试一个新 key，还没保存）
+   * 2. 草稿留空 ⇒ 用**已保存的**（编辑态里「不改 key 只改地址」也要能测）
+   *
+   * ⇒ 所以编辑一个已存在的 provider 时，测试不需要用户重新贴 key。
+   */
+  testProvider: {
+    args: { draft: ProviderDraft };
+    result: ProviderTestOutcome;
+  };
 }
 
 // ---------- 事件流 ----------
@@ -3007,6 +3099,110 @@ export type PreferencesFile = {
  * 这里单独定义是为了让 IPC 契约**不依赖编辑器模块**（契约是更底层的东西）。
  */
 export type SubmitModeValue = "send" | "cmd-enter" | "double-enter" | "newline";
+
+// ─────────────────────────────────────────────────────────────
+// ⭐ **模型供应商（BYOK）**（#614）—— 设置页那一节
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 一条 provider 的 **key 存在哪** —— 三态，不是 `boolean`。
+ *
+ * ⚠️ 用 `hasKey: boolean` 会把下面两件事说成同一件，
+ * 而它们的**风险完全不同**：
+ *
+ * | 值 | 含义 | 风险 |
+ * |---|---|---|
+ * | `plain` | 明文就在 `providers.toml` 里（#630） | ⚠️ 这个文件**会被备份、会被贴进对话** |
+ * | `secret` | 指向 `secrets/<名字>`（文件 600） | 文件里只有名字 |
+ * | `none` | 还没配 | — |
+ *
+ * ⇒ 界面要把这三种分开说 —— 不能都显示成一把钥匙。
+ */
+export type ProviderKeyState = "plain" | "secret" | "none";
+
+/**
+ * 设置页里的一行 provider。
+ *
+ * # ⚠️⚠️ 这里面**没有 key 字段，一个都没有**
+ *
+ * 这是结构性的，不是「记得别传」：Rust 侧的 `ProviderRow` 结构里就没有
+ * 那个字段，所以它**没有任何路径**能到前端。
+ *
+ * 设置页需要的只是「配没配」+「存在哪」，有这两样就够画界面了。
+ *
+ * ⚠️ `secretName` 是 `secrets/` 下那个**文件名**，不是 key 本身。
+ */
+export type ProviderRow = {
+  id: string;
+  /** `null` ⇒ 界面显示 `id` */
+  displayName: string | null;
+  /** 目前**恒为 `"custom"`** —— 平台那条（`dgc`）不列出来 */
+  kind: string;
+  baseUrl: string | null;
+  keyState: ProviderKeyState;
+  /** `keyState === "secret"` 时的文件名 */
+  secretName: string | null;
+};
+
+/** `list_providers` / `save_provider` / `delete_provider` 的返回。 */
+export type ProvidersView = {
+  /** ⚠️ **不含平台 `dgc` 那条**（内置的、隐藏的） */
+  providers: ProviderRow[];
+  /** `~/.legion/providers.toml` 的绝对路径 —— 界面要显示（用户可能想手改） */
+  path: string;
+};
+
+/**
+ * 保存 / 测试的输入。
+ *
+ * # ⚠️⚠️ `apiKey` 是**三态**，别合并成两个
+ *
+ * | 值 | 含义 |
+ * |---|---|
+ * | `undefined` / `null` | **不改** —— 编辑态留空 = 保留原来的 key |
+ * | `""`（或全空白） | **清空** —— 两个 key 字段都删掉（custom 会因此过不了校验） |
+ * | `"sk-..."` | 换新 key，写成**明文**，并把 `apiKeySecret` 清掉 |
+ *
+ * ⚠️ 「没填」和「填了个空」必须拆开：合并成一种的话，
+ * 用户清空输入框想删 key，结果变成「不改」，而界面上看着像删了。
+ */
+export type ProviderDraft = {
+  id: string;
+  displayName: string | null;
+  baseUrl: string | null;
+  apiKey?: string | null;
+};
+
+/**
+ * 保存 / 删除之后的结果。
+ *
+ * ⚠️ `notice` **不是错误** —— 文件已经写对了，它是「你这次改的东西现在能不能用」。
+ * 典型场景：保存了一个没填对 key 的 provider ⇒ 一句「还发不出去」。
+ */
+export type ProviderSaveOutcome = {
+  view: ProvidersView;
+  /** `null` = 一切正常（热更成功，或本来就不适用） */
+  notice: string | null;
+};
+
+/**
+ * ⭐ **测试连接**的结果 —— 只反映**当时**（煊 2026-11-20 拍）。
+ *
+ * # ⚠️ 它**不落盘**，关掉设置页就没了
+ *
+ * 跟邮箱测连接、数据库工具测连接是同一类东西：给你一个当下的判断，
+ * 不是一份常驻的健康报告。
+ *
+ * ⇒ 界面上**别**把它存成「上次测试通过」那种状态 ——
+ * 三天前通过不代表现在还行（同 `model_catalog` 那条：过期不删，但必须标出来）。
+ */
+export type ProviderTestOutcome = {
+  /** 打通了，`/v1/models` 里有多少个模型 */
+  modelCount: number;
+  /** 前几个模型名（让人确认「这真是我要的那个网关」） */
+  sample: string[];
+};
+
 
 // ─────────────────────────────────────────────────────────────
 // ⭐ 模型选择（#612）—— 输入框那两个下拉框

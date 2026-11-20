@@ -72,7 +72,7 @@ impl fmt::Debug for LlmCredentials {
 /// ⚠️ 别「只露前 8 位」—— 有些 key 前缀是固定的（如 `sk-proj-`），
 /// 露前缀等于没遮。**露尾巴**才能让人认出是哪个 key，又不泄露内容。
 ///
-/// ⚠️⚠️ **全仓只有这一份遮蔽判据**（`pub(crate)`）。
+/// ⚠️⚠️ **全仓只有这一份遮蔽判据**。
 /// 用它的地方：
 ///
 /// | 谁 | 持有什么 |
@@ -81,11 +81,17 @@ impl fmt::Debug for LlmCredentials {
 /// | [`crate::local_server::llm_router::ProviderTarget`] | 上游真 key |
 /// | [`crate::providers::ProviderEntry`] | **配置文件里的明文 key**（#630） |
 /// | [`crate::model_catalog::ProviderSource`] | 解析好、准备拉清单的 key |
+/// | `legion-webui::providers_cmds::ProviderDraft` | 设置页里正在编辑的 key（#614） |
 ///
 /// 以前这里和 `llm_router::mask_key` 各写了一份（逻辑相同、短 key 的星号数不同），
 /// 加 #630 时就该变成第三份了 —— 那种时候要停手，先把判据合到一处。
 /// 「遮蔽」是个安全属性：**两份实现里一旦有一份写漏，漏的就是真 key**。
-pub(crate) fn mask(secret: &str) -> String {
+///
+/// ⚠️ 为什么是 `pub` 而不只是 `pub(crate)`（2026-11-20 / #614）：
+///    设置页那条 IPC（`src-tauri` 是**另一个 crate**）里也有一个会进 `{:?}` 的
+///    结构拿着明文 key。不让它用这一份，它就只能自己写第二份 —— 而那正是
+///    上面那句话要防的事。
+pub fn mask(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
     if chars.len() <= 8 {
         return "****".to_string();

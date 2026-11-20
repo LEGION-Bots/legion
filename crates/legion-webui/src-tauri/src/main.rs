@@ -1431,6 +1431,11 @@ mod pref_cmds;
 /// ⚠️ 这个文件之前不存在 —— `processes` 从 #495 起就只服务 agent 工具，
 /// UI 一直没有入口（`invoke_handler` 里一条 `process_*` 都没有）。
 mod process_cmds;
+/// ⭐⭐ **模型供应商设置页的 IPC 转发**（#614）—— 业务在 `legion_core::providers`。
+///
+/// ⚠️ 三条硬约束写在文件头：key **绝不回前端**、保存后**热更 router 不重启**、
+/// 测试连接**不落盘**、删 provider **不删 `secrets/`**。
+mod providers_cmds;
 /// ⭐ 退出确认 —— 拦 Cmd+Q，先问一句再退（见文件头：为什么必须在 Rust 侧）。
 mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
@@ -2230,6 +2235,16 @@ fn main() {
             // ⭐ 偏好设置（#308 收编 submitMode）—— ~/.legion/preferences.json
             pref_cmds::read_preferences,
             pref_cmds::write_preferences,
+            // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
+            //
+            // ⚠️ 四条命令**都在这里**是故意的：它们构成一个完整的「配置面」。
+            //    少一条（比如只给出 save 不给 test）就会逼前端去拼半截行为。
+            //    `save` / `delete` 返回的是**新视图 + 生效说明**，
+            //    前端不需要再调一次 `list`。
+            providers_cmds::list_providers,
+            providers_cmds::save_provider,
+            providers_cmds::delete_provider,
+            providers_cmds::test_provider,
             // ⭐ Todo（平台模块第一个真实现）
             todo_cmds::list_todo_tree,
             // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）
