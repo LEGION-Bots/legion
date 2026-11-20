@@ -96,6 +96,10 @@ export const en: Messages = {
     copyReply: "Copy markdown body",
     downloadReply: "Download as markdown file",
     continueReply: "Continue (pick up where it left off — does not resend the previous message)",
+    /** Selection toolbar (#716) — insert the selected text as quoted lines */
+    quote: "Quote",
+    /** Copy button of the selection toolbar (no feedback state) */
+    copy: "Copy",
     copied: "Copied",
     copyFailed: "Copy failed",
     downloaded: "Downloaded",
