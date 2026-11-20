@@ -15,12 +15,30 @@
 //! # ⚠️⚠️ 四条边界（写进 description，也是实现纪律）
 //!
 //! 1. **只读** —— 不能删、不能清空。清库是**人的动作**（`delete_agent_history` 不是工具）
-//! 2. **只看自己** —— `agent_id` 在构造时绑死，结构上够不到别人的流水
+//! 2. **接口层只看自己** —— `agent_id` 在构造时绑死，查询条件里**没有**「查别人的」这个口子
+//!    （⚠️ 曾经这里写的是「**结构上**够不到」——**那句是吹的**，见下面第五条）
 //! 3. **`ok` ≠ 业务成功** —— 上游 `ok = detail.is_none()`，`read` 一个不存在的文件也 `ok=true`
 //! 4. **没有库时如实说看不到** —— 不是「0 条」（0 和「不知道」是两件事）
+//! 5. **⚠️ `legion_audit_dump` 落盘的文件，文件系统层面挡不住别的 agent**
+//!
+//! 第 5 条是 2026-11-20 加调档时**主动降级**的一条承诺，写在这里免得下一个人
+//! 接着拿「结构约束」自我安慰：
+//!
+//! | | 列表 / 详情 | 调档的文件 |
+//! |---|---|---|
+//! | 是谁在挡 | 查询条件（接口层） | **没人挡** |
+//! | 别的 agent 能不能看 | 不能（要传自己的 id） | **能**：一句 `cat $TMPDIR/legion-audit-dump/t3/*.txt` |
+//!
+//! 而且这**不是新开的口子**：`~/.legion/legion.db` 本身就是 `-rw-r--r--`，
+//! 任何 agent 一句 `sqlite3` 就能查全库。落盘只是把文件系统层面本来就存在的事实
+//! 摆到台面上。**同用户的 agent 之间挡不住，也不需要挡** —— 那不是这个工具能解决的事。
+//!
+//! ⇒ 所以别写「spill 目录随机命名 / 权限 700 就够了」：随机名挡不住 `ls`，
+//! 而权限只是让人多开一个 `sudo`。
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use chrono::{Local, NaiveDate};
 use ides_core::tool::{Tool, ToolSpec};
 
 use legion_core::chat_log::{self, AUDIT_MAX_PAGE_SIZE};
@@ -223,6 +241,266 @@ impl Tool for LegionAuditDetailTool {
     }
 }
 
+// ───────────────────── 调档：一天一档 ─────────────────────
+
+/// 落完盘之后要回的东西（`DayDump` 里那 1 MB 正文**不往回调**）。
+struct Dumped {
+    date: String,
+    calls: usize,
+    result_bytes: usize,
+    missing: usize,
+    unfinished: usize,
+    /// 真的落了文件才有（0 条时不建空文件 —— 空文件会被误读成「那天没干活」）
+    path: Option<std::path::PathBuf>,
+    /// 落盘文件的大小。
+    ///
+    /// ⚠️ 跟 `result_bytes` **不是同一个数**（差文件头 + `args:` 行 + 分隔），
+    /// 两个都报出来 —— 否则用户在 Finder 里看到 1.83 MB、消息里写着 1.31 MB，
+    /// 会以为一边算错了。
+    file_bytes: usize,
+    /// 0 条时用来指路：这个 agent 最近的哪些天有记录
+    recent: Vec<(String, usize)>,
+}
+
+/// `legion_audit_dump` —— 把**一整天的工具调用连结果全文**落成一个文件，只回路径。
+///
+/// # 为什么是「给路径」而不是「返回内容」
+///
+/// 工具结果本来就全量进过上下文（这就是 agent 只记得最近几轮的原因）。
+/// 一天 825 条 / 1.37 MB（实测）—— **塞不回来**。
+/// 而给一个文件路径之后，agent 自己就有三种看法：
+///
+/// ```text
+/// grep -n '^## '  文件          → 这一天的调用清单
+/// grep -n 'seq=9' 文件          → 直接跳过去
+/// read 路径 offset=N limit=200  → 只看那一段
+/// ```
+///
+/// ## ⚠️ 跟「截断」的区别（这条是这个设计存在的理由）
+///
+/// | | 截断 | 调档 |
+/// |---|---|---|
+/// | 剩下的那部分 | **没了** | **在隔壁文件里** |
+/// | 谁决定给你多少 | 实现方 | **你**（grep / read 自己控制） |
+/// | 能不能反悔 | 不能 | 能（再读一段） |
+///
+/// ⇒ 判据：**不替 agent 决定「你要多少」**，只告诉它东西在哪。
+pub struct LegionAuditDumpTool {
+    audit: Option<AuditTarget>,
+    /// ⭐ 落盘根 —— 默认 [`legion_core::paths::audit_dump_root`]（系统临时目录）。
+    ///
+    /// ⚠️ **为什么要能注入**：测试绝不能往真实 `TMPDIR` 里写东西 ——
+    /// 否则「你机器上之前调过什么档」会变成测试的隐藏输入。
+    /// 跟 `LegionMcpTool::roots` 同一条纪律。
+    ///
+    /// ⚠️ 注意它**不是** `Roots` 的成员 —— 调档文件不在数据根里（那是缓存，
+    /// 系统自己会清）。早先版本从 `Roots` 派生，读起来像是「跟资产住一起」，
+    /// 实际不是。
+    dump_root: Option<std::path::PathBuf>,
+}
+
+impl LegionAuditDumpTool {
+    pub fn new(scope: &LegionScope) -> Self {
+        Self {
+            audit: scope.audit_target().cloned(),
+            dump_root: None,
+        }
+    }
+
+    /// ⭐ 指定落盘根（**测试专用**；生产不调它，走系统临时目录）。
+    pub fn with_dump_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.dump_root = Some(root.into());
+        self
+    }
+
+    fn dump_root(&self) -> std::path::PathBuf {
+        self.dump_root
+            .clone()
+            .unwrap_or_else(legion_core::paths::audit_dump_root)
+    }
+}
+
+#[async_trait]
+impl Tool for LegionAuditDumpTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("legion_audit_dump")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args = parse_args(arguments)?;
+
+        let Some(target) = &self.audit else {
+            return Ok(no_library("这个环境没有接聊天记录库"));
+        };
+
+        // ── 日期与时区：都是**执行层的事实**，不让 agent 传偏移 ──
+        //
+        // ⚠️ 让 agent 传 `tzOffsetMinutes` 看着「更灵活」，实际是让它编一个
+        //    它自己都不知道的值 —— 它只能靠猜。本地时区**这台机器知道**。
+        let now = Local::now();
+        let tz_minutes = now.offset().local_minus_utc() / 60;
+        let today = now.date_naive();
+
+        let day = match opt_str(&args, "date") {
+            None => today,
+            Some(s) => NaiveDate::parse_from_str(&s, "%Y-%m-%d").map_err(|_| {
+                anyhow::anyhow!(
+                    "`date` 只认 `YYYY-MM-DD`（如 \"{example}\"），收到 {s:?}。\n\
+                     ⚠️ 要「昨天」得自己算 —— 这台机器的本地日期是 {today}（UTC{tz:+}）。",
+                    example = today.format("%Y-%m-%d"),
+                    tz = tz_minutes / 60,
+                )
+            })?,
+        };
+
+        // ⚠️ 必须 clone 进 spawn_blocking —— 借 `&self` 的引用活不到任务里
+        let db = target.db().clone();
+        let agent = target.agent_id().to_owned();
+        let dir = self.dump_root().join(&agent);
+        let path = dir.join(format!("{}.txt", day.format("%Y-%m-%d")));
+
+        // ⚠️ SQLite 和文件写都是**阻塞**的 ⇒ 别卡在 async 线程上
+        let out = tokio::task::spawn_blocking(move || -> Result<Dumped> {
+            let dump = chat_log::dump_day(&db, &agent, day, tz_minutes)?;
+
+            if dump.calls == 0 {
+                // ⚠️ 不建空文件：一个 0 条的文件跟「那天没干活」长得一模一样，
+                //    而真正的信息是「这两天有」，得指路。
+                let recent = chat_log::days_with_calls(&db, &agent, tz_minutes, 7)?;
+                return Ok(Dumped {
+                    date: dump.date,
+                    calls: 0,
+                    result_bytes: 0,
+                    missing: 0,
+                    unfinished: 0,
+                    path: None,
+                    recent,
+                    file_bytes: 0,
+                });
+            }
+
+            std::fs::create_dir_all(&dir)
+                .with_context(|| format!("建目录失败：{}", dir.display()))?;
+            std::fs::write(&path, &dump.content)
+                .with_context(|| format!("写文件失败：{}", path.display()))?;
+            let file_bytes = std::fs::metadata(&path)
+                .map(|m| m.len() as usize)
+                .unwrap_or(0);
+
+            Ok(Dumped {
+                date: dump.date,
+                calls: dump.calls,
+                result_bytes: dump.result_bytes,
+                missing: dump.missing,
+                unfinished: dump.unfinished,
+                path: Some(path),
+                recent: Vec::new(),
+                file_bytes,
+            })
+        })
+        .await
+        .context("调档任务挂了")??;
+
+        // ── 0 条：说清「确实没有」，并把「哪些天有」摆出来 ──
+        if out.calls == 0 {
+            let mut msg = format!(
+                "{} 这一天（本地时间）没有工具调用记录。\n\
+                 ⚠️ 这是「确实没有」，不是「看不到」—— 库是通的，只是那天你没调过工具。",
+                out.date
+            );
+            if out.recent.is_empty() {
+                msg.push_str("\n📭 这个 agent 一条调用记录都没有。");
+            } else {
+                let days: Vec<String> = out
+                    .recent
+                    .iter()
+                    .map(|(d, n)| format!("{d}（{n} 条）"))
+                    .collect();
+                msg.push_str(&format!(
+                    "\n📅 有记录的最近几天（新→旧）：{}\n\
+                     ⇒ 拿其中一个日子重新调本工具。",
+                    days.join(" · ")
+                ));
+            }
+            return Ok(serde_json::json!({
+                "item": {
+                    "date": out.date,
+                    "path": null,
+                    "calls": 0,
+                },
+                "status": { "available": true },
+                "changed": [],
+                "message": msg,
+            })
+            .to_string());
+        }
+
+        let path = out
+            .path
+            .expect("calls > 0 必然落了盘")
+            .display()
+            .to_string();
+        let mut msg = format!(
+            "✅ 已落盘：{} 条 / 结果正文 {}（文件 {}）。\n\n\
+             怎么读（**先看索引，再挑着看**）：\n\
+             · `grep -n '^## ' {path}` —— 这一天全部的调用\n\
+             · `grep -n 'seq=12345' {path}` —— 直接跳到那一条\n\
+             · `read {path} offset=<行号> limit=200` —— 只看那一段",
+            out.calls,
+            human_bytes(out.result_bytes),
+            human_bytes(out.file_bytes),
+        );
+        if out.missing > 0 {
+            msg.push_str(&format!(
+                "\n\n⚠️ 有 {} 条写着「结果丢了」—— 那些是**有过但没落盘就中断**的，不是空输出。",
+                out.missing
+            ));
+        }
+        if out.unfinished > 0 {
+            msg.push_str(&format!(
+                "\n⚠️ 有 {} 条写着「没有结果」—— 那些是调用没跑完，本来就没有输出。",
+                out.unfinished
+            ));
+        }
+        msg.push_str(
+            "\n\n💡 这个文件是**缓存**：库里才是真相源，删了下次调会重新生成。\n\
+             ⚠️ 不在**这个工具**的返回里——内容只走文件。",
+        );
+
+        Ok(serde_json::json!({
+            "item": {
+                "date": out.date,
+                "path": path,
+                "calls": out.calls,
+                "resultBytes": out.result_bytes,
+                "fileBytes": out.file_bytes,
+                "missing": out.missing,
+                "unfinished": out.unfinished,
+            },
+            "status": { "available": true },
+            "changed": [],
+            "message": msg,
+        })
+        .to_string())
+    }
+}
+
+/// 给人看的体积（`1107481` → `1.06 MB`）。
+///
+/// ⚠️ 用 1024 进制而不是 1000：跟 `ls -lh` / Finder 一致，
+/// 否则用户看到两个数不一样会以为一边算错了。
+fn human_bytes(n: usize) -> String {
+    const KB: f64 = 1024.0;
+    let v = n as f64;
+    if v < KB {
+        format!("{n} B")
+    } else if v < KB * KB {
+        format!("{:.1} KB", v / KB)
+    } else {
+        format!("{:.2} MB", v / (KB * KB))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +624,179 @@ mod tests {
         )
         .await;
         assert_eq!(v["status"]["matched"], serde_json::json!(1));
+    }
+
+    // ═══════════════ 调档（`legion_audit_dump`）═══════════════
+
+    /// 一条调用 + 它真的结果正文（`dump` 要经过 turn → message 两条 join）。
+    ///
+    /// ⚠️ `started_at` 一律用 **12:00Z**：这样 UTC、东八区、西五区都落在同一天，
+    /// 测试结果不取决于跑在哪台机器上。
+    fn seed_with_result(db: &legion_core::db::Db, agent: &str, call_id: &str, result: &str) {
+        use legion_core::domain::chat::{ChatMessage, ChatRole, ChatTurn};
+        let at = "2026-11-19T12:00:00.000Z";
+        let turn_id = format!("{agent}#{call_id}");
+        let plain = |role: ChatRole, content: &str, tool_call_id: Option<&str>| ChatMessage {
+            role,
+            origin: None,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: tool_call_id.map(String::from),
+        };
+        chat_log::append_turn(
+            db,
+            &ChatTurn {
+                id: turn_id.clone(),
+                agent_id: agent.into(),
+                started_at: at.into(),
+                elapsed_ms: None,
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages: vec![
+                    plain(ChatRole::User, "跑一下", None),
+                    plain(ChatRole::Tool, result, Some(call_id)),
+                ],
+                seq: None,
+            },
+        )
+        .unwrap();
+        chat_log::record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: agent.into(),
+                turn_id,
+                call_id: call_id.into(),
+                iter: 1,
+                name: "bash".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: at.into(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// 造一个「带假数据根」的 dump 工具 —— **绝不让测试写用户真实的 `~/.legion`**。
+    fn dump_tool(
+        d: Arc<legion_core::db::Db>,
+        agent: &str,
+        home: &std::path::Path,
+    ) -> LegionAuditDumpTool {
+        LegionAuditDumpTool::new(&LegionScope::with_audit("/tmp", d, agent))
+            .with_dump_root(home.join("legion-audit-dump"))
+    }
+
+    /// ⭐⭐ 落盘成功时：文件里有全文，**返回里没有全文**。
+    ///
+    /// 这两条必须一起验 —— 只验「文件里有」的话，一个「既落盘又内联」的
+    /// 实现照样绿；而那正是这个工具想避开的（一天 1.4 MB 塞回上下文）。
+    #[tokio::test]
+    async fn dump_writes_the_file_and_returns_only_the_path() {
+        let d = db();
+        let home = tempfile::tempdir().unwrap();
+        seed_with_result(&d, "t1", "c1", "THE-WHOLE-OUTPUT");
+
+        let tool = dump_tool(d, "t1", home.path());
+        let raw = tool.call(r#"{"date":"2026-11-19"}"#).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        assert_eq!(v["item"]["calls"], serde_json::json!(1));
+        let path = v["item"]["path"].as_str().expect("必须回路径");
+        let saved = std::fs::read_to_string(path).expect("文件应当真的存在");
+        assert!(
+            saved.contains("THE-WHOLE-OUTPUT"),
+            "结果正文必须在文件里：{saved}"
+        );
+
+        // ⚠️ 反方向：返回的 JSON 里**不许**出现正文
+        assert!(
+            !raw.contains("THE-WHOLE-OUTPUT"),
+            "内容只能走文件，不能又跑回上下文：{raw}"
+        );
+        // 落盘位置要有结构（数据根 / agent / 日期.txt）
+        assert!(
+            path.contains("audit-dump"),
+            "要落在数据根的 audit-dump 下：{path}"
+        );
+        assert!(path.ends_with("2026-11-19.txt"), "文件名就是日期：{path}");
+    }
+
+    /// 那天真没干活：**不建空文件**，而且要把「哪几天有」指出来。
+    ///
+    /// ⚠️ 只回一句「没有记录」不够 —— agent 分不清是「那天没干活」
+    /// 还是「我把日子算错了」，它会一天一天地猜。
+    #[tokio::test]
+    async fn dump_for_an_empty_day_points_at_days_that_have_data() {
+        let d = db();
+        let home = tempfile::tempdir().unwrap();
+        seed_with_result(&d, "t1", "c1", "x"); // 11-19 有
+
+        let tool = dump_tool(d, "t1", home.path());
+        let raw = tool.call(r#"{"date":"2026-11-17"}"#).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        assert_eq!(v["item"]["calls"], serde_json::json!(0));
+        assert!(v["item"]["path"].is_null(), "0 条就不该产文件");
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("没有工具调用记录"), "{msg}");
+        assert!(
+            msg.contains("2026-11-19"),
+            "要报出有记录的日子，否则它只能猜：{msg}"
+        );
+        assert!(
+            !home
+                .path()
+                .join("legion-audit-dump/t1/2026-11-17.txt")
+                .exists(),
+            "0 条天不许建空文件"
+        );
+    }
+
+    /// 日期写错就**报错**，不猜。
+    #[tokio::test]
+    async fn dump_rejects_a_malformed_date() {
+        let d = db();
+        let home = tempfile::tempdir().unwrap();
+        let tool = dump_tool(d, "t1", home.path());
+        let err = tool
+            .call(r#"{"date":"2026-13-45"}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("YYYY-MM-DD"), "要告诉它合法写法：{err}");
+        assert!(err.contains("2026-13-45"), "要把收到的东西原样回显：{err}");
+    }
+
+    /// 只看自己的：别人的日子里没东西。
+    #[tokio::test]
+    async fn dump_never_shows_another_agents_day() {
+        let d = db();
+        let home = tempfile::tempdir().unwrap();
+        seed_with_result(&d, "t3", "c9", "t3 的东西");
+
+        let tool = dump_tool(d, "t1", home.path());
+        let v: serde_json::Value =
+            serde_json::from_str(&tool.call(r#"{"date":"2026-11-19"}"#).await.unwrap()).unwrap();
+        assert_eq!(v["item"]["calls"], serde_json::json!(0), "t1 那天没干活");
+        assert!(
+            !v.to_string().contains("t3 的东西"),
+            "别人的内容一个字都不该出现"
+        );
+    }
+
+    /// 没库时也要说「看不到」，不是「0 条」。
+    #[tokio::test]
+    async fn dump_without_library_says_cannot_see() {
+        let tool = LegionAuditDumpTool::new(&LegionScope::bare("/tmp"));
+        let v: serde_json::Value = serde_json::from_str(&tool.call("{}").await.unwrap()).unwrap();
+        assert_eq!(v["status"]["available"], serde_json::json!(false));
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("看不到"), "{msg}");
     }
 }

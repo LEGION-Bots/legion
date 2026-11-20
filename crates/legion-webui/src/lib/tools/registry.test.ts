@@ -53,13 +53,14 @@ describe("tool 界面注册表", () => {
  * - 9 个 todo 靠**前缀**分，不是逐个登记（否则加第 10 个 todo 就漏）
  */
 describe("平台工具分组", () => {
-  /** 当前 PlatformToolset 里的 15 个（跟 core 对齐，加工具时这里会红 —— 那是提醒） */
+  /** 当前 PlatformToolset 里的 16 个（跟 core 对齐，加工具时这里会红 —— 那是提醒） */
   const REAL_TOOLS = [
     "legion_show",
     "legion_vision",
     "legion_account",
     "legion_audit",
     "legion_audit_detail",
+    "legion_audit_dump",
     "legion_todo_list",
     "legion_todo_my",
     "legion_todo_status",
@@ -93,9 +94,11 @@ describe("平台工具分组", () => {
     expect(toolGroupFor("legion_audit")).toBe("self");
     // ⚠️ audit_detail 必须以**显式登记**为准，不能被别的规则抢走
     expect(toolGroupFor("legion_audit_detail")).toBe("self");
+    // ⚠️ 调档也是「查自己」—— 名字里带 dump 很容易被误归到「其他」
+    expect(toolGroupFor("legion_audit_dump")).toBe("self");
   });
 
-  it("15 个真实工具**没有一个**掉进「其他」", () => {
+  it("16 个真实工具**没有一个**掉进「其他」", () => {
     // 掉进去说明分组表漏了 —— 界面还是能用（其他组会渲染），但分组就白做了
     const ungrouped = REAL_TOOLS.filter((n) => toolGroupFor(n) === "other");
     expect(ungrouped, `这些工具没归类：${ungrouped.join(", ")}`).toEqual([]);

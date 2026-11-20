@@ -202,7 +202,7 @@ pub mod fetch;
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};
-pub use paths::Roots;
+pub use paths::{audit_dump_root, Roots};
 
 pub use authority::{AuthorityTable, Grant};
 pub use credentials::{CredentialError, CredentialSource, LlmCredentials};
