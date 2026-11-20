@@ -5,26 +5,40 @@
 //! `.env` 里的 `IDES_API_KEY` / `IDES_BASE_URL`（`FakeAccount`）。
 //! 那份是「**只有一组**凭据 + 全局一个模型」，撑不起多 provider（#487 的起因）。
 //!
-//! # ⚠️⚠️ 这个文件里**没有真 key**
+//! # ⚠️ key 两种写法，**二选一**（#630 放开了明文）
 //!
 //! ```toml
+//! # 写法一：明文（填了就直连，不用再碰 secrets/）
 //! [[providers]]
 //! id = "magpie"
 //! kind = "custom"
 //! base_url = "http://127.0.0.1:3425"
-//! api_key_secret = "magpie-key"      # ← 名字，不是值
+//! api_key = "sk-..."                # ← key 本身
+//!
+//! # 写法二：引用（#630 之前唯一的路，**保留**）
+//! [[providers]]
+//! id = "magpie"
+//! kind = "custom"
+//! base_url = "http://127.0.0.1:3425"
+//! api_key_secret = "magpie-key"      # ← 名字，真值在 ~/.legion/secrets/magpie-key
 //! ```
 //!
-//! 真值在 `~/.legion/secrets/magpie-key`（权限 600）。
+//! ⚠️ **两个都写 ⇒ [`validate`] 报错**，不是「一个优先」。
+//! 优先级会造出「我改了 `api_key`，但生效的是 `api_key_secret`」这种
+//! 查不出来的问题 —— 这个模块已经在为「同一个词三个意思」付代价了。
 //!
-//! ## 为什么必须这样（不是洁癖）
+//! ## 两种写法各自降什么、不降什么
 //!
 //! `providers.toml` 是**配置文件**：会被备份、会被贴进 issue、会进
-//! `Documents/legion_home` 那种云同步目录。**密钥不该出现在这类地方的任何一行里。**
+//! `Documents/legion_home` 那种云同步目录。
 //!
-//! ⇒ 分层：配置里只留引用，真值单独一个目录且 600。
-//! 这样这个文件就算漏出去，泄漏的也只是「你有哪些 provider」，**不是 key**。
-//! （同 `registries.toml` 的 `secret_ref` 手法，2026-10 定案。）
+//! | 写法 | 配置文件被拷走 | 日志里出现 key |
+//! |---|---|---|
+//! | `api_key_secret` | 漏的只是「你有哪些 provider」 | 不可能（文件里就没 key） |
+//! | `api_key` | ❌ **会漏 key** —— 明确接受的取舍 | ✅ **仍然挡得住** |
+//!
+//! ⇒ 选明文降的只是「配置文件」这一层，**不降「日志」这一层**。
+//! 后者靠 [`ProviderEntry`] 的**手写 `Debug`**（不是 `derive`）撑着。
 //!
 //! # ⚠️ dgc 那条**不写 base_url**
 //!
@@ -52,7 +66,7 @@ use std::path::{Path, PathBuf};
 /// | kind | key 从哪来 | 落盘 |
 /// |---|---|---|
 /// | `Dgc` | 登录态运行时换（`/v1/llm/token`） | ❌ **不落盘**（临时 sk） |
-/// | `Custom` | `secrets/<api_key_secret>` | ✅ 长期 key，跨重启存活 |
+/// | `Custom` | `api_key`（明文）或 `secrets/<api_key_secret>` | ✅ 长期 key，跨重启存活 |
 ///
 /// ⇒ 这两类**不能塞进同一个存储机制**（`credentials.rs` 开头那两条硬约束）。
 /// 混起来会造出「把 JWT 塞进 secrets/」那类错误结构。
@@ -60,7 +74,7 @@ use std::path::{Path, PathBuf};
 pub enum ProviderKind {
     /// Legion 云端 —— 登录后换临时 sk。
     Dgc,
-    /// 用户自己配的（BYOK）—— 长期 key 存 secrets。
+    /// 用户自己配的（BYOK）—— 长期 key，明文或 secrets 引用。
     Custom,
 }
 
@@ -84,7 +98,14 @@ impl ProviderKind {
 }
 
 /// 一条 provider。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// ⚠️ **`Debug` 是手写的（遮蔽 key）** —— 不是 `derive`。
+/// 自 #630 起这个结构里可能直接躺着明文 key，而 `{:?}` 到处都在用
+/// （`catalog_probe` 就在打）。derive 一下，日志里就冒出真 key。
+///
+/// 同 [`crate::credentials::LlmCredentials`] / [`crate::local_server::llm_router::ProviderTarget`]
+/// 那条判据：**靠「记得别打日志」是拦不住的，要让 `{:?}` 本身安全**。
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderEntry {
     /// 唯一 id —— 会进 `ModelPreset.provider_id`、进日志、进 `legion.toml`。
     ///
@@ -99,11 +120,45 @@ pub struct ProviderEntry {
     ///
     /// ⚠️ `kind = "dgc"` 时**不写** —— 它来自 `DGC_BASE_URL`。
     pub base_url: Option<String>,
+    /// ⭐ **明文 key**（#630，煊 2026-11-17 拍）。
+    ///
+    /// 填了就**直连**，不用再 `mkdir secrets && printf > secrets/xxx`。
+    ///
+    /// ⚠️ 与 [`Self::api_key_secret`] **只能二选一**：两个都填
+    /// [`validate`] 报错（不许有优先级 —— 否则会出「我改了 `api_key`，
+    /// 但生效的是 `api_key_secret`」这种查不出来的问题）。
+    ///
+    /// ⚠️ 选明文的代价是明确的：这个文件会被备份、会被贴进对话。
+    /// 我们降的只是「配置文件」这一层，**「日志」这一层必须继续守住** ——
+    /// 靠上边那个手写 `Debug`。
+    pub api_key: Option<String>,
     /// `secrets/` 下那个文件的名字（**不是 key 本身**）。
     ///
-    /// ⚠️ `kind = "custom"` 时**必填**；`kind = "dgc"` 时**必须不填**
+    /// ⚠️ `kind = "custom"` 时与 [`Self::api_key`] **二选一必填**；
+    /// `kind = "dgc"` 时两者**都必须不填**
     /// （dgc 的 key 是运行时换的，写死一个只会误导）。
+    ///
+    /// ⚠️ **不删这个字段**（#630）。`RawEntry` 没有 `deny_unknown_fields`，
+    /// 删了不会报错，只会**静默忽略** —— 用户看到的是「我明明配了」。
     pub api_key_secret: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderEntry")
+            .field("id", &self.id)
+            .field("display_name", &self.display_name)
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            // ⚠️ `None` 要能看出是 `None`（不能变成 `Some("")`）——
+            //    「这条 provider 到底配没配 key」是排障时第一个要看的。
+            .field(
+                "api_key",
+                &self.api_key.as_deref().map(crate::credentials::mask),
+            )
+            .field("api_key_secret", &self.api_key_secret)
+            .finish()
+    }
 }
 
 /// `providers.toml` 的整份内容。
@@ -145,6 +200,12 @@ struct RawEntry {
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
+    /// ⭐ 明文 key（#630）。
+    ///
+    /// ⚠️ `skip_serializing_if` 只跳 `None` —— `Some("")` 会原样写出去。
+    /// 那个情况由 [`validate`] 拦（空 key 等于没填，但它是个错误）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_key_secret: Option<String>,
 }
@@ -164,6 +225,7 @@ impl From<&ProviderEntry> for RawEntry {
             display_name: e.display_name.clone(),
             kind: e.kind.as_str().to_string(),
             base_url: e.base_url.clone(),
+            api_key: e.api_key.clone(),
             api_key_secret: e.api_key_secret.clone(),
         }
     }
@@ -177,6 +239,7 @@ impl TryFrom<RawEntry> for ProviderEntry {
             display_name: r.display_name,
             kind: ProviderKind::parse(&r.kind)?,
             base_url: r.base_url,
+            api_key: r.api_key,
             api_key_secret: r.api_key_secret,
         })
     }
@@ -385,6 +448,16 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
                     e.id
                 ));
             }
+            // ⚠️ 对称的一条（#630）：明文 key 同理。
+            //    dgc 的 key 是**每次登录后现换的**，写死一个只会误导——
+            //    用户会以为「我配了 key，为什么还用平台的额度」。
+            if e.api_key.is_some() {
+                return Err(format!(
+                    "provider {:?} 是 dgc 类型，**不该写 api_key** —— \
+                     它的 key 是登录后用 `/v1/llm/token` 现换的临时 sk，不落盘。",
+                    e.id
+                ));
+            }
         }
         ProviderKind::Custom => {
             // ⚠️⚠️ **不能让 custom 占用 `dgc` 这个 id。**
@@ -410,10 +483,46 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
                     ))
                 }
             }
-            // ⚠️ custom 的 key 是用户自己的长期 key —— 必须落盘（跨重启要存活），
-            //    所以必须有 secret 引用。没有的话这个 provider 一用就报错。
-            match e.api_key_secret.as_deref() {
-                Some(s) if !s.trim().is_empty() => {
+            // ⚠️ custom 的 key：**二选一，而且必须硬**（#630）。
+            //
+            // 两个都填 ⇒ **报错**，不是「api_key 优先」。
+            // 理由：否则会出「我改了 `api_key`，但生效的是 `api_key_secret`」
+            // 这种查不出来的问题 —— 正是这个模块已经在犯的病
+            //（`${secret:}` / `api_key_secret` / `hub_cache.secret` 三个词三个意思）。
+            // **别再往里加第四个歧义。**
+            //
+            // ⚠️ 「写没写」和「写了但空」要拆开：「合并成 None」会让
+            //    `api_key = ""` 报成「必须写 api_key」—— 用户明明写了，
+            //    那句文案会把人绕死。
+            let plain = match e.api_key.as_deref() {
+                None => None,
+                Some(k) if k.trim().is_empty() => {
+                    return Err(format!(
+                        "provider {:?} 的 api_key 是**空字符串** —— \
+                         要么填一个真 key，要么把这一行删掉。\
+                         （空串不是「用默认」，它只会到上游才报 401）",
+                        e.id
+                    ))
+                }
+                Some(k) => Some(k.trim()),
+            };
+            let named = match e.api_key_secret.as_deref() {
+                None => None,
+                Some(s) if s.trim().is_empty() => {
+                    return Err(format!(
+                        "provider {:?} 的 api_key_secret 是**空字符串** —— \
+                         要么填 secrets/ 下的文件名，要么把这一行删掉。",
+                        e.id
+                    ))
+                }
+                Some(s) => Some(s.trim()),
+            };
+
+            match (plain, named) {
+                // ✅ 明文直连
+                (Some(_), None) => {}
+                // ✅ 旧路径（#630 之前的配置全部走这条，**不能坏**）
+                (None, Some(s)) => {
                     // ⚠️ 它是 `secrets/` 下的**文件名** ⇒ 同一道路径穿越防线
                     crate::secrets::validate_name(s).map_err(|err| {
                         format!(
@@ -423,10 +532,20 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
                         )
                     })?;
                 }
-                _ => {
+                (Some(_), Some(_)) => {
                     return Err(format!(
-                        "provider {:?} 是 custom 类型，必须写 api_key_secret\
-                         （secrets/ 下的名字，不是 key 本身）",
+                        "provider {:?} 同时写了 api_key 和 api_key_secret —— \
+                         **只能二选一**（不会「一个优先」：那样会出「我改了 A，\
+                         生效的是 B」这种查不出来的问题）。\
+                         二选一的建议：新配的直接用 api_key；\
+                         想让配置文件能贴出去（不含 key）就留 api_key_secret。",
+                        e.id
+                    ))
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "provider {:?} 是 custom 类型，必须写 api_key 或 api_key_secret\
+                         （二选一：api_key 就是 key 本身；api_key_secret 是 secrets/ 下的文件名）",
                         e.id
                     ))
                 }
@@ -434,6 +553,69 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+impl ProviderEntry {
+    /// ⭐⭐ **把「这条 provider 的 key」解析成真值**（#630）。
+    ///
+    /// # 为什么必须是一个函数而不是两处 `if let`
+    ///
+    /// 这个判据原本写在**两处**（`legion-ides/src/account.rs` 的兜底路径、
+    /// `legion-webui/src-tauri/src/main.rs` 的 `resolve_provider_sources` 主路径）。
+    /// 两处各写一遍 `if let Some(secret) = ...` 时已经很难一致了，
+    /// 再加一个「二选一」的分支，**分叉是必然的**——而分叉的现象是
+    /// 「装配时用了一个 key、拉清单时用了另一个」，两处各自都能跑。
+    ///
+    /// ⇒ 判据只写一处，两边都调它。
+    ///
+    /// # 返回
+    ///
+    /// | 值 | 含义 | 调用方该做什么 |
+    /// |---|---|---|
+    /// | `Ok(Some(k))` | 拿到 key 了 | 用 |
+    /// | `Ok(None)` | 这条**没配 key**（防御：`validate` 已拦） | 跳过，这与「配有但读不出来」**不是一件事** |
+    /// | `Err(e)` | 配了但读不出来（文件没了 / 空 / 权限） | 各自的语境决定报错还是只跳 |
+    ///
+    /// ⚠️ `Ok(None)` 与 `Err` **必须分开**：前者是「本来就没配」，后者是
+    /// 「你说配了，但东西不见了」。合并成 `None` 会让后者静默跳过 ——
+    /// 那就是「越兜越莫名其妙」。
+    ///
+    /// ⚠️ dgc 不走这里（它的 key 来自登录态，`validate` 不允许它写 key）。
+    ///
+    /// # 优先级
+    ///
+    /// 两个都填时** `api_key` 赢** —— 但这只是防御：
+    /// [`validate`] 会在读到这个对象之前就报错，走不到这里。
+    pub fn resolve_api_key(&self, secrets_dir: &Path) -> Result<Option<String>, String> {
+        // ① 明文（#630）
+        if let Some(k) = self.api_key.as_deref().map(str::trim) {
+            if !k.is_empty() {
+                return Ok(Some(k.to_string()));
+            }
+        }
+
+        // ② 旧路径：`secrets/<名字>`
+        let Some(name) = self
+            .api_key_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        crate::secrets::read_from(secrets_dir, name)
+            .map(Some)
+            .map_err(|err| {
+                format!(
+                    "provider {:?} 的 api_key_secret = {name:?} 读不出来：{err}\n\
+                     ⚠️ 它是 secrets/ 下的**文件名**，真值要在那里。\n\
+                     修法一：mkdir -p {secrets} && printf '%s' '你的key' > {secrets}/{name}\n\
+                     修法二（#630 之后更省事）：把 `api_key_secret` 换成 `api_key = \"sk-...\"`",
+                    self.id,
+                    secrets = secrets_dir.display()
+                )
+            })
+    }
 }
 
 fn first_duplicate(list: &[ProviderEntry]) -> Option<String> {
@@ -468,6 +650,8 @@ fn platform_dgc_entry() -> ProviderEntry {
         display_name: Some("Legion 云端".into()),
         kind: ProviderKind::Dgc,
         base_url: None,
+        // ⚠️ dgc 两个 key 字段**恒为 None** —— 它的 key 是登录后现换的。
+        api_key: None,
         api_key_secret: None,
     }
 }
@@ -552,17 +736,32 @@ mod tests {
             display_name: None,
             kind: ProviderKind::Dgc,
             base_url: None,
+            api_key: None,
             api_key_secret: None,
         }
     }
 
+    /// 旧写法（`api_key_secret`）—— **#630 之前所有配置都长这样**，不能坏。
     fn custom(id: &str) -> ProviderEntry {
         ProviderEntry {
             id: id.into(),
             display_name: None,
             kind: ProviderKind::Custom,
             base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: None,
             api_key_secret: Some("magpie-key".into()),
+        }
+    }
+
+    /// 新写法（明文 `api_key`）—— #630 加的那条。
+    fn custom_plain(id: &str, key: &str) -> ProviderEntry {
+        ProviderEntry {
+            id: id.into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: Some(key.into()),
+            api_key_secret: None,
         }
     }
 
@@ -648,18 +847,24 @@ kind = "dgc"
     }
 
     #[test]
-    fn custom_缺_base_url_或缺_secret_都报错() {
+    fn custom_缺_base_url_或缺_key_都报错() {
         let e = ProviderEntry {
             base_url: None,
             ..custom("x")
         };
         assert!(validate(&e).unwrap_err().contains("必须写 base_url"));
 
+        // #630 之后这条文案变了：不再是「必须写 api_key_secret」，
+        // 而是「api_key 或 api_key_secret 二选一」—— 两个都是合法写法。
         let e = ProviderEntry {
             api_key_secret: None,
             ..custom("x")
         };
-        assert!(validate(&e).unwrap_err().contains("必须写 api_key_secret"));
+        let err = validate(&e).unwrap_err();
+        assert!(
+            err.contains("必须写 api_key 或 api_key_secret"),
+            "实际：{err}"
+        );
     }
 
     #[test]
@@ -915,5 +1120,183 @@ kind = "dgc"
             !names.iter().any(|n| n.contains("tmp")),
             "留下了临时文件：{names:?}"
         );
+    }
+
+    // ── #630：明文 api_key ───────────────────────────────────
+    //
+    // 这一组守的是「二选一」那个硬约束 + 「日志里不出现 key」。
+    // 它们不只是「新功能能用」，而是**旧的不能坏**（#630 之前所有用户配置
+    // 都是 `api_key_secret` 写法）。
+
+    #[test]
+    fn custom_只写_api_key_能过校验() {
+        validate(&custom_plain("magpie", "sk-plaintext-1234")).expect("只写 api_key 是合法配置");
+    }
+
+    #[test]
+    fn custom_只写_api_key_secret_仍然能过_旧配置不能坏() {
+        // ⚠️ 这条是回归：煊机器上的 `~/.legion/providers.toml` 现在就长这样。
+        validate(&custom("magpie")).expect("旧写法不能因为加了新字段就失效");
+    }
+
+    #[test]
+    fn custom_两个都写_报错_且文案要人二选一() {
+        let mut e = custom("magpie");
+        e.api_key = Some("sk-plaintext-1234".into());
+        let err = validate(&e).expect_err("两个都写必须报错 —— 不许有优先级");
+        // ⚠️ 断言文案里**同时**出现两个字段名 —— 只说「配置有误」的话，
+        //    用户不知道该删哪一段。
+        assert!(err.contains("api_key_secret"), "实际：{err}");
+        assert!(err.contains("二选一"), "实际：{err}");
+    }
+
+    #[test]
+    fn custom_两个都不写_报错() {
+        let mut e = custom("magpie");
+        e.api_key_secret = None;
+        let err = validate(&e).expect_err("一个 key 都没有的 custom 必须报错");
+        assert!(err.contains("api_key"), "实际：{err}");
+    }
+
+    #[test]
+    fn dgc_写了_api_key_也报错() {
+        // 对称于已有的 `dgc_写了_api_key_secret_也报错`。
+        let mut e = dgc();
+        e.api_key = Some("sk-plaintext-1234".into());
+        let err = validate(&e).expect_err("dgc 的 key 是登录后现换的，写死一个只会误导");
+        assert!(err.contains("dgc"), "实际：{err}");
+        assert!(err.contains("api_key"), "实际：{err}");
+    }
+
+    #[test]
+    fn api_key_是空串_报的是空串而不是没写() {
+        // ⚠️ 这条看着吹毛求疵，但它防的是一个真会发生的绕圈：
+        //    `api_key = ""` 报成「必须写 api_key」，用户明明写了 ——
+        //    他会反复确认那行字在不在，而问题在「值是空的」。
+        let mut e = custom("magpie");
+        e.api_key_secret = None;
+        e.api_key = Some("   ".into());
+        let err = validate(&e).expect_err("空串不合法");
+        assert!(err.contains("空"), "实际：{err}");
+        assert!(
+            !err.contains("必须写 api_key 或 api_key_secret"),
+            "报成了「没写」—— 用户明明写了那一行。实际：{err}"
+        );
+    }
+
+    /// ⭐⭐ **`{:?}` 里不能出现 key 原文。**
+    ///
+    /// # 这条为什么是 issue 的重点
+    ///
+    /// 选了明文之后，**配置文件里有 key 是已知取舍**；
+    /// **日志里有 key 是事故**。两者不是一回事，不能一起降。
+    ///
+    /// ⚠️ 只断言「不含原文」不够 —— 一个把 `Debug` 打成空串的实现也能过。
+    /// 所以同时断言「其它字段还在、遮蔽标记在」：
+    /// **名与数要分别断言**，合在一起会互相掩盖。
+    #[test]
+    fn debug_里不能出现_key_原文() {
+        let key = ["plain", "test", "key", "1234"].concat();
+        let e = custom_plain("magpie", &key);
+        let s = format!("{e:?}");
+
+        assert!(!s.contains(key.as_str()), "明文 key 进了 Debug：{s}");
+        // key 的中段（遮蔽只留头 3 + 尾 4，中段一个字符都不该在）
+        assert!(!s.contains("test"), "key 中段进了 Debug：{s}");
+        // 遮了，但不能遮成一个看不出内容的空串
+        assert!(s.contains('…'), "没看到遮蔽标记（是不是根本没遮？）：{s}");
+        assert!(s.contains("1234"), "尾巴该留着（要能认出是哪个 key）：{s}");
+        // 其它字段必须还在 —— 否则「遮蔽」可能只是把整个结构打空了
+        assert!(s.contains("magpie"), "id 也不见了，Debug 是被打空了吗：{s}");
+    }
+
+    #[test]
+    fn api_key_为_none_时_debug_要能看出是_none() {
+        // 排障第一个要看的就是「这条到底配没配 key」。
+        // 遮成一个空串会把「没配」和「配了但很短」混成一团。
+        let s = format!("{:?}", custom("magpie"));
+        assert!(s.contains("None"), "没配的字段得看得出来：{s}");
+    }
+
+    #[test]
+    fn 存盘再读回来_api_key_不丢() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ["plain", "test", "key", "1234"].concat();
+        let list = ProviderList {
+            providers: vec![dgc(), custom_plain("magpie", &key)],
+            unknown: BTreeMap::new(),
+        };
+        save_with(d.path(), &list, true).unwrap();
+        let got = load_with(d.path(), true).unwrap().unwrap();
+
+        // ⚠️ 名字与数分别断言：只断言「读回来了两条」会被一个
+        //    把 key 跳掉的 `skip_serializing_if` 骗过。
+        assert_eq!(got.providers.len(), 2);
+        assert_eq!(got.providers[1].api_key.as_deref(), Some(key.as_str()));
+        assert_eq!(got.providers[1].api_key_secret, None);
+    }
+
+    #[test]
+    fn 存盘时_none_的_api_key_不会写出一行空的() {
+        // `skip_serializing_if` 只跳 None。写了 `api_key = ""` 的会原样落盘，
+        // 那是用户的输入，不替它擦。
+        let d = tempfile::tempdir().unwrap();
+        let list = ProviderList {
+            providers: vec![dgc(), custom("magpie")],
+            unknown: BTreeMap::new(),
+        };
+        save_with(d.path(), &list, true).unwrap();
+        let text = std::fs::read_to_string(path(d.path())).unwrap();
+        assert!(
+            !text.contains("api_key ="),
+            "旧写法的文件里不该多出一行类 api_key：\n{text}"
+        );
+        assert!(text.contains("api_key_secret"), "旧字段得在：\n{text}");
+    }
+
+    // ── `resolve_api_key`：两处消费点共用的那一份判据 ──────────
+
+    #[test]
+    fn resolve_明文直接给_不碰_secrets() {
+        // ⚠️ secrets 目录**故意不存在** —— 明文那条路根本不该去读它。
+        //    它一读就会报 NotFound，测试当场红。
+        let d = tempfile::tempdir().unwrap();
+        let got = custom_plain("magpie", "sk-plaintext-1234")
+            .resolve_api_key(d.path())
+            .expect("明文不该出错");
+        assert_eq!(got.as_deref(), Some("sk-plaintext-1234"));
+    }
+
+    #[test]
+    fn resolve_旧的去_secrets_读() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("magpie-key"), "sk-from-secret").unwrap();
+        let got = custom("magpie").resolve_api_key(d.path()).unwrap();
+        assert_eq!(got.as_deref(), Some("sk-from-secret"));
+    }
+
+    #[test]
+    fn resolve_两个都没配_给_none() {
+        // 「本来就没配」是**合法状态**（`validate` 会拦，但这是防御层）。
+        let d = tempfile::tempdir().unwrap();
+        let mut e = custom("magpie");
+        e.api_key_secret = None;
+        assert_eq!(e.resolve_api_key(d.path()).unwrap(), None);
+    }
+
+    /// ⭐⭐ **「配了但读不出来」必须是 `Err`，不是 `None`。**
+    ///
+    /// 合并成 `None` 的后果：调用方 `continue` 掉 ⇒ 现象是
+    /// 「我明明配了，怎么清单里没有这个 provider」，而日志里一个字没有。
+    /// 那就是「越兜越莫名其妙」。
+    #[test]
+    fn resolve_配了但文件没了_是_err_不是_none() {
+        let d = tempfile::tempdir().unwrap();
+        let err = custom("magpie")
+            .resolve_api_key(d.path())
+            .expect_err("secrets 文件不存在必须报错");
+        // 文案要能指路（同一条判据：明确失败 + 指向动作）
+        assert!(err.contains("magpie-key"), "没说清是哪个文件：{err}");
+        assert!(err.contains("api_key"), "没给出第二条路：{err}");
     }
 }

@@ -785,13 +785,19 @@ impl Roots {
     /// `profiles/<id>/` 里 agent 用 read 工具能读自己的房间 ——
     /// key 放那儿就是「把 key 塞进 agent 能读的文件」。
     ///
-    /// # ⚠️ 这个文件里**没有真 key**
+    /// # ⚠️ 这个文件里有没有真 key：**两种写法都行**（#630）
     ///
-    /// 只有 `api_key_secret = "名字"` 这种**引用**，真值在
-    /// `~/.legion/secrets/<名字>`（权限 600，见 [`Self::secrets`]）。
+    /// | 写法 | 真值在哪 | 代价 |
+    /// |---|---|---|
+    /// | `api_key_secret = "名字"` | `~/.legion/secrets/<名字>`（600） | 要开 shell 建个文件 |
+    /// | `api_key = "sk-..."` | **就在这个文件里** | 文件被误传 / 贴进 issue / 进了备份 ⇒ 漏 key |
     ///
-    /// ⇒ 这个文件被误传 / 贴进 issue / 进了备份，泄漏的只是「你有哪些 provider」，
-    ///    不是 key 本身。（同 `registries.toml` 的 `secret_ref` 手法。）
+    /// ⇒ 两者**只能二选一**（两个都写 `validate` 报错）。
+    ///    选 `api_key_secret` 的，泄漏的只是「你有哪些 provider」；
+    ///    选 `api_key` 的，那一层是明确接受的取舍。
+    ///
+    /// ⚠️ 但**日志那一层不变**：两种写法都不允许 key 出现在 `{:?}` 里 ——
+    ///    靠 [`crate::providers::ProviderEntry`] 的手写 `Debug`。
     pub fn providers(&self) -> PathBuf {
         self.data.join("providers.toml")
     }

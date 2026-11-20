@@ -34,15 +34,18 @@ fn main() {
         if p.kind != legion_core::providers::ProviderKind::Custom {
             continue;
         }
-        let (Some(b), Some(s)) = (p.base_url.clone(), p.api_key_secret.clone()) else {
+        // ⚠️ 明文 key / secrets 的二选一判据**不在这里重复**（#630）——
+        //    调 `resolve_api_key`，跟生产主路径用的是同一个函数。
+        let Some(b) = p.base_url.clone() else {
             continue;
         };
-        match legion_core::secrets::read_from(&secrets, &s) {
-            Ok(k) => sources.push(legion_core::model_catalog::ProviderSource {
+        match p.resolve_api_key(&secrets) {
+            Ok(Some(k)) => sources.push(legion_core::model_catalog::ProviderSource {
                 id: p.id.clone(),
                 base_url: b,
                 api_key: k,
             }),
+            Ok(None) => {}
             Err(e) => println!("  ⚠️ {} 的 key 读不出来：{e}", p.id),
         }
     }

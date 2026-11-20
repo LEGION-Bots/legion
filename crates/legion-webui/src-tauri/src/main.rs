@@ -1384,22 +1384,27 @@ pub(crate) fn resolve_provider_sources(
                     _ => {}
                 }
             }
-            // custom：凭据来自 secrets/
+            // custom：凭据来自 provider 自己（明文 key 或 secrets/，二选一 —— #630）
             legion_core::providers::ProviderKind::Custom => {
-                let (Some(base), Some(secret)) = (p.base_url.clone(), p.api_key_secret.clone())
-                else {
+                let Some(base) = p.base_url.clone() else {
                     continue;
                 };
-                match legion_core::secrets::read_from(&secrets_dir, &secret) {
-                    Ok(key) => out.push(legion_core::model_catalog::ProviderSource {
+                // ⚠️ 取 key 的判据**只在 `ProviderEntry::resolve_api_key` 一处**。
+                //    以前这里是手写的 `read_from(&secrets_dir, &secret)`，
+                //    而 `legion-ides/src/account.rs` 里另有一份 ——
+                //    两份分叉的现象是「装配用了一个 key、拉清单用了另一个」。
+                match p.resolve_api_key(&secrets_dir) {
+                    Ok(Some(key)) => out.push(legion_core::model_catalog::ProviderSource {
                         id: p.id.clone(),
                         base_url: base,
                         api_key: key,
                     }),
-                    Err(e) => eprintln!(
-                        "[providers] ⚠️ provider {:?} 的 key 读不出来（{e}）⇒ 跳过",
-                        p.id
-                    ),
+                    // 「本来就没配 key」—— `validate` 已拦，这里是防御
+                    Ok(None) => {}
+                    // ⚠️ 这里跟 `account.rs` 不同：那边要报错（它是兜底路径，
+                    //    拿不到就得明确失败）；这边是**一条 provider 失败不影响其它**，
+                    //    所以只吭一声就跳。
+                    Err(msg) => eprintln!("[providers] ⚠️ {msg} ⇒ 跳过"),
                 }
             }
         }

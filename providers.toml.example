@@ -2,20 +2,28 @@
 #
 # 放在：~/.legion/providers.toml
 #
-# ⚠️⚠️ 这个文件里**没有 key**。
-#     只有 `api_key_secret = "名字"` 这种引用，真值在
-#     ~/.legion/secrets/<名字>（权限 600）。
+# ⚠️ key 有**两种写法，二选一**（#630）：
 #
-#     这样这个文件被误传 / 贴进 issue / 进了备份，
-#     泄漏的只是「你有哪些 provider」，不是 key 本身。
+#   ① api_key = "sk-..."        ← key 本身，填了就直连
+#   ② api_key_secret = "名字"   ← 引用，真值在 ~/.legion/secrets/<名字>（600）
 #
-#     ⚠️ 别把 key 直接写进来 —— 它是配置文件，会被备份、会被贴进对话。
+#   两个都写 ⇒ 启动时报错（不会「一个优先」——那样会出
+#   「我改了 A 但生效的是 B」这种查不出来的问题）。
+#
+# ⚠️ 选 ① 的代价说明白：这个文件是**配置文件**，会被备份、会被贴进对话、
+#    会进 Documents/legion_home 那种云同步目录 ⇒ **key 会跟着漏**。
+#    这是明确接受的取舍，不是疏忽。
+#
+#    ⚠️ 但**日志里仍然不会出现 key** —— 两种写法都一样。
+#
+#    介意「文件里有 key」就用 ②；嫌麻烦（要开 shell 建文件、chmod）就用 ①。
+#    本机同 uid 的进程本来就挡不住（600 只挡其他用户），这条两边一样。
 
 # ── 1. Legion 云端（默认，不用配）─────────────────────────────────
 #
 # 登录后用 `/v1/llm/token` 现换临时 sk。
 # ⚠️ 所以这里**不写 base_url**（它来自 DGC_BASE_URL，打包时注进二进制）
-#    也**不写 api_key_secret**（key 是运行时换的，不落盘）。
+#    也**不写任何 key**（key 是运行时换的，写死一个只会误导）。
 #
 # 不写任何配置时，legion 就是一条这样的默认 —— 下面这段只是写出来给你看。
 
@@ -27,15 +35,20 @@ kind = "dgc"
 
 # ── 2. 自己的网关（BYOK）──────────────────────────────────────────
 #
-# 取消注释即可用。三步：
+# 取消注释即可用。两种写法**选一种**：
 #
-#   ① 把 key 存进 secrets（会自动 chmod 600）：
-#        mkdir -p ~/.legion/secrets
-#        printf '%s' 'sk-你的key' > ~/.legion/secrets/magpie-key
-#        chmod 600 ~/.legion/secrets/magpie-key
+#   写法 A（明文，最省事）：
+#     ① 取消下面 "2A" 那段注释
+#     ② 把 api_key 换成你的真 key
+#     ③ 重启 legion
 #
-#   ② 取消下面这段注释
-#   ③ 重启 legion
+#   写法 B（引用，文件里不含 key）：
+#     ① 把 key 存进 secrets（会自动 chmod 600）：
+#          mkdir -p ~/.legion/secrets
+#          printf '%s' 'sk-你的key' > ~/.legion/secrets/magpie-key
+#          chmod 600 ~/.legion/secrets/magpie-key
+#     ② 取消下面 "2B" 那段注释
+#     ③ 重启 legion
 #
 # ⚠️ `id` 只能有字母 / 数字 / `-` / `_` ——
 #    它会被写进每个 agent 的 legion.toml，字符集越窄越不会出事。
@@ -45,6 +58,15 @@ kind = "dgc"
 #
 # ⚠️ `base_url` **不带 /v1**（带了也会被自动削掉，但写对更省事）。
 
+# 2A ── 明文（#630）
+# [[providers]]
+# id = "magpie"
+# display_name = "本地网关"
+# kind = "custom"
+# base_url = "http://127.0.0.1:3425"
+# api_key = "sk-你的key"
+
+# 2B ── 引用（#630 之前唯一的路，保留）
 # [[providers]]
 # id = "magpie"
 # display_name = "本地网关"
@@ -52,13 +74,13 @@ kind = "dgc"
 # base_url = "http://127.0.0.1:3425"
 # api_key_secret = "magpie-key"
 
-
+# 2A ── 再一个例子
 # [[providers]]
 # id = "openai"
 # display_name = "OpenAI"
 # kind = "custom"
 # base_url = "https://api.openai.com"
-# api_key_secret = "openai-key"
+# api_key = "sk-你的key"
 
 
 # ── 3. 怎么让某个 agent 用它 ─────────────────────────────────────

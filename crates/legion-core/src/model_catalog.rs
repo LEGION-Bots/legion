@@ -585,6 +585,31 @@ fn strip_v1(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    /// ⭐⭐ **`ProviderSource` 的 `{:?}` 里不能出现 key 原文**（#630）。
+    ///
+    /// 这个结构里躺着**解好码的真 key** —— 以前它是 `derive(Debug)`，
+    /// 一句 `eprintln!("{sources:?}")` 就能把 key 写进日志。
+    ///
+    /// ⚠️ 不要因为「现在没人打它」就省掉这条：遮蔽是**结构属性**，
+    /// 它得在有人打之前就生效。
+    #[test]
+    fn provider_source_的_debug_要遮_key() {
+        let key = ["plain", "test", "key", "1234"].concat();
+        let s = ProviderSource {
+            id: "magpie".into(),
+            base_url: "http://127.0.0.1:3425".into(),
+            api_key: key.clone(),
+        };
+        let out = format!("{s:?}");
+
+        assert!(!out.contains(key.as_str()), "明文 key 进了 Debug：{out}");
+        assert!(!out.contains("test"), "key 中段进了 Debug：{out}");
+        assert!(out.contains('…'), "没看到遮蔽标记：{out}");
+        // 其它字段必须还在 —— 否则「遮蔽」可能是把整个结构打空了
+        assert!(out.contains("magpie"), "id 也不见了：{out}");
+        assert!(out.contains("127.0.0.1"), "base_url 也不见了：{out}");
+    }
+
     #[test]
     fn 解析标准_openai_格式() {
         let body = r#"{
@@ -938,12 +963,28 @@ mod fetch_tests {
 /// 那个的 key 是个**引用**（`api_key_secret`），解析要碰 `secrets/` 和 dgc 登录态。
 /// 把解析塞进来会让这个模块知道两件它不该知道的事。
 ///
-/// ⇒ 调用方负责「provider → 凭据」，这里只负责「拉 + 合并」。
-#[derive(Debug, Clone)]
+/// ⇒ 调用方负责「provider → 凭据」，这里只负责「拉 + 合并」
+/// （#630 之后统一走 [`crate::providers::ProviderEntry::resolve_api_key`]）。
+///
+/// ⚠️ **`Debug` 手写遮蔽 key**（#630）—— 以前这个是 `derive`，而它里面就躺着
+/// 一把解好码的真 key。注释里写着「只在这个进程里出现」，但 `{:?}` 会把它写到日志。
+/// 同 [`crate::credentials::LlmCredentials`] 那条判据：让 `{:?}` 本身安全，
+/// 不靠「记得别打」。
+#[derive(Clone)]
 pub struct ProviderSource {
     pub id: String,
     pub base_url: String,
     pub api_key: String,
+}
+
+impl std::fmt::Debug for ProviderSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderSource")
+            .field("id", &self.id)
+            .field("base_url", &self.base_url)
+            .field("api_key", &crate::credentials::mask(&self.api_key))
+            .finish()
+    }
 }
 
 /// 拉取结果 —— **部分失败不算整体失败**。
