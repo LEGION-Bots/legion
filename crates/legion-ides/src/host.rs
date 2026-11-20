@@ -1527,6 +1527,21 @@ fn with_v1(raw: String) -> String {
     }
 }
 
+/// `x-ides-agent` 的值能不能发出去（可见 ASCII、无空格）。
+///
+/// 判据跟 ides-core 的 `validate_agent_tag` **同一条**（`0x21..=0x7E`），
+/// 但那边的版本会 `bail` ⇒ 这里的调用方会整个建不起来。
+/// 观测性功能不该有那个权力，所以在**构造 header 之前**先问一句。
+///
+/// ⚠️ 中文能通过 `http` crate 的字节校验（RFC 7230 的 obs-text 是合法的），
+/// 但发出去会变乱码、且客户端毫无异常 —— 静默坏。所以这里拦。
+///
+/// ⚠️ 两条判据一模一样却写在两个仓里，自然会漂。
+/// 将来 ides-core 若把「能不能当 header 值」抽成公开函数，这里改调它。
+fn agent_tag_sendable(tag: &str) -> bool {
+    !tag.is_empty() && tag.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
 /// 造一个真 LLM 客户端（从环境读配置）。
 ///
 /// ⚠️ **契约差异（今天先用 env 顶着）**：
@@ -1666,22 +1681,32 @@ fn build_llm(
     // ⚠️ **不走 router 时必须用真模型名** —— 逻辑名发给上游就是 404，
     //    而且报错是「model not found」，完全看不出是我们没改回去。
     //    两个分支分开写，不靠「记得」。
-    let model = if via_router {
-        match role {
-            // ⚠️ `route_name()` 现在**恒等于 `id()`**（#641）。
-            //
-            // 以前它返回「用户配的模型名」当逻辑名 —— 而表 key 是 agent id，
-            // 于是配了 model 的 agent 永远查不到表，三样配置全静默失效。
-            // 那时这段写的是「用户可能给 agent 指定了一个跟 id 不同的逻辑名」，
-            // 那句已经**不是事实**了 —— 需要两个 agent 共用一条 route 时，
-            // 把它们的 `provider` + `model` 配成一样（表里两条 value 相同）。
-            LlmRole::Chat => {
-                legion_core::local_server::model_routes::chat_route_name(spec.route_name())
-            }
-            LlmRole::Refine => {
-                legion_core::local_server::model_routes::refine_route_name(spec.route_name())
-            }
+    // ⭐⭐ **逻辑名只算一次** —— router 的 `model` 和 agent 标识共用它。
+    //
+    // ⚠️ 为什么不分开算：`x-ides-agent` 要的是「谁在跑」（agent 标识），
+    //    而 `model` 在不走 router 时是**真模型名** —— 拿真模型名当 agent 名
+    //    等于撒谎（`legion/deepseek-flash` 不是任何 agent）。
+    //    两个值从同一个变量出来，结构上不可能分叉。
+    //
+    // ⚠️ `route_name()` 现在**恒等于 `id()`**（#641）。
+    //
+    // 以前它返回「用户配的模型名」当逻辑名 —— 而表 key 是 agent id，
+    // 于是配了 model 的 agent 永远查不到表，三样配置全静默失效。
+    // 那句「用户可能给 agent 指定了一个跟 id 不同的逻辑名」已经**不是事实**了 ——
+    // 需要两个 agent 共用一条 route 时，把它们的 `provider` + `model` 配成一样
+    // （表里两条 value 相同）。
+    let route_name = match role {
+        LlmRole::Chat => {
+            legion_core::local_server::model_routes::chat_route_name(spec.route_name())
         }
+        LlmRole::Refine => {
+            legion_core::local_server::model_routes::refine_route_name(spec.route_name())
+        }
+    };
+
+    let model = if via_router {
+        // 走 router 时发的是逻辑名 —— 就是上面那个，**不是另算一份**。
+        route_name.clone()
     } else {
         // ⚠️ 直连上游（测试 / 没起 server）—— 必须给**真模型名**，不能给逻辑名
         //    （逻辑名发到上游就是 404，而且报错看不出是我们没改回去）。
@@ -1724,6 +1749,33 @@ fn build_llm(
         //    所以「medium 实际映射到 high」这条既证实不了也证伪不了；
         //    但对我们没影响：我们只用 low。
         LlmRole::Refine => ChatConfig::new(&model).with_reasoning_effort(ReasoningEffort::Low),
+    };
+
+    // ⭐ **agent 标识**（ides-core#49 的 `x-ides-agent`，经 `llm_router` 透传给网关）。
+    //
+    // 为什么值得发：网关（magpie）那边原本只看得到模型 id 和客户端库名，
+    // **分不出是哪个 agent 在花钱**（`usage_trace.rs:83-88` 记的就是这个缺口）。
+    // 加上它之后，网关后台才有可能按 agent 分账。
+    //
+    // 格式 `legion/<逻辑名>` —— ides-core 的约定是 `harness/agent` 的 slug。
+    // 提炼会带 `:refine` 后缀（`legion/er:refine`），跟 `model_routes` 同一形状。
+    //
+    // ⚠️ 为什么在 legion 侧判合法、而不是让 ides-core 的 `validate_agent_tag` 去挡：
+    //    那个校验会 `bail` ⇒ `with_endpoint` 返回 Err ⇒ **这个 agent 根本起不来**。
+    //    agent 标识是观测性功能，不该有权力把对话干掉。
+    //
+    // ⚠️ 但也不静默，且**不伪造 slug**：把中文 id 换成 `___` 比不标更坏 ——
+    //    日志里出现一个不存在的 agent，比没有那一列更难排障。
+    let full_tag = format!("legion/{route_name}");
+    let cfg = if agent_tag_sendable(&full_tag) {
+        cfg.with_agent_tag(&full_tag)
+    } else {
+        eprintln!(
+            "[legion-ides] ⚠️ agent id 含非可见-ASCII 字符，跳过 `x-ides-agent` 打标：{full_tag:?}\n   \
+             这不是故障 —— 只是这个 agent 在网关后台里分不出来。\n   \
+             （ides-core 的 header 校验只收 0x21..=0x7E，中文 id 发出去会变乱码。）"
+        );
+        cfg
     };
 
     let client = ides_llm_chat::ChatClient::with_endpoint(key, base, cfg)
@@ -2110,5 +2162,39 @@ mod url_v1_tests {
                 "{raw} -> {out} 出现了双重 /v1"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_tag_tests {
+    use super::agent_tag_sendable;
+
+    /// 正常的 agent 标识（`legion/<逻辑名>`）能发。
+    #[test]
+    fn 普通_slug_能发() {
+        assert!(agent_tag_sendable("legion/er"));
+        assert!(agent_tag_sendable("legion/er:refine"));
+        assert!(agent_tag_sendable("legion/tckm.er"));
+        assert!(agent_tag_sendable("legion/a_b-c"));
+    }
+
+    /// ⚠️ 发不出去的那些 —— 关键是**别让 agent 起不来**。
+    ///
+    /// ides-core 的 `validate_agent_tag` 会 `bail` ⇒ `with_endpoint` 返回 Err。
+    /// 所以 legion 侧先问一句：问不过就**不打标**（也不伪造 slug）。
+    #[test]
+    fn 非可见_ascii_判为不可发() {
+        assert!(!agent_tag_sendable("legion/阿德"), "中文应当拒");
+        assert!(!agent_tag_sendable("legion/er 迹"), "空格应当拒");
+        assert!(!agent_tag_sendable("legion/er\tx"), "控制字符应当拒");
+        assert!(!agent_tag_sendable(""), "空串应当拒");
+    }
+
+    /// 边界：`!` 和 `~` 是 `0x21..=0x7E` 的两端，都算可见。
+    #[test]
+    fn 可见字符的边界值() {
+        assert!(agent_tag_sendable("legion/!"));
+        assert!(agent_tag_sendable("legion/~"));
+        assert!(!agent_tag_sendable("legion/ "));
     }
 }

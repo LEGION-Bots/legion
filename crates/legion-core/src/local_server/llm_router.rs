@@ -617,6 +617,19 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         Vec::new()
     };
 
+    // ── 上游带来的 agent 标识（ides-core#49 的 `x-ides-agent`）──
+    //
+    // ⭐⭐ 这一跳**只做透传，不自己算**。agent 名的事实源在 ides-core 那侧
+    //    （`ChatConfig::agent_tag`，由 legion-ides 打上 `legion/<逻辑名>`）。
+    //
+    // ⚠️ 为什么不能在这里从 `body.model` 反推：下一段就要把 `model` 改写成
+    //    真模型名（`er` → `deepseek-flash`）⇒ 反推出来的东西马上就没了，
+    //    而且「谁发的」和「发给哪个模型」本来就是两件事（refine 也要能区分）。
+    //
+    // ⚠️ 空串当成没有：发一个空的 `x-ides-agent` 等于「看着标了、其实没标」
+    //    （ides-core 的 `validate_agent_tag` 也是这个判据）。
+    let agent_tag = header_value(&req, "x-ides-agent").filter(|s| !s.trim().is_empty());
+
     // ── 改写请求体：逻辑名 → 真模型 + effort（#548 第 2 步）──
     //
     // ⚠️ **只改 POST 的 chat/completions**。`/v1/models` 是 GET、没 body，
@@ -703,6 +716,22 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     //    它拼出来就是 `/v1/chat/completions`），所以这里**不能**再补 `/v1`。
     let url = format!("{}{}", target.base_url.trim().trim_end_matches('/'), path);
 
+    // ── 自报家门（爹 2026-11-20 在 magpie 上看到的是 `ureq`）──
+    //
+    // `ureq` 的默认 UA 是 `ureq/<ver>`（`ureq-3.4.2/src/config.rs:937`）
+    // ⇒ 网关只知道「有个 rust 客户端」，不知道是 legion。
+    //
+    // 带上 agent 标识更好：网关能按 agent 分账。这正好补上
+    // `legion-ides/src/usage_trace.rs:83-88` 记的那个缺口 ——
+    // 「网关看到的只有模型 id 和客户端库名，逻辑名只存在于 legion 本地」。
+    //
+    // ⚠️ 用**请求级** header 不用 `agent.user_agent(..)`：Agent 每请求新建，
+    //    config 也是每请求现拼，两个都行 —— 但只写一处才少一个「记得两处都设」。
+    let ua = match &agent_tag {
+        Some(t) => format!("{} (agent={t})", crate::USER_AGENT),
+        None => crate::USER_AGENT.to_string(),
+    };
+
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(UPSTREAM_TIMEOUT))
         // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**（#640）。
@@ -732,27 +761,39 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // 往**已经有旧 header 的 dict** 里注入新凭据**不会覆盖旧的** ——
     // 结果是「旧 key 和真 key 同时出现」，而上游可能认的是旧那个。
     //
-    // ⇒ 这里只放三样：Content-Type / Accept / 我们自己的 Authorization。
+    // ⇒ 这里只放四样：Content-Type / Accept / 我们自己的 Authorization
+    //    / 上游带来的 `x-ides-agent`。
     //    **其它一律不转发**（包括 client 带来的任何认证头、Cookie、Referer）。
+    //
+    // ⚠️ `x-ides-agent` 是**故意破例**的：它不是凭据，是 agent 标识
+    //    （ides-core#49），本来就要让网关看见。上面的铁律防的是「旧凭据偷偷跟着走」，
+    //    不是「什么头都不准过」。
 
     // ⚠️ ureq 的 `RequestBuilder` 是 **typestate**：`post()` 给
     //    `RequestBuilder<WithBody>`，`get()` 给 `RequestBuilder<WithoutBody>`。
     //    两者**不是一个类型**，不能塞进同一个 `if/else` 表达式。
-    //    抽泛型函数也不行（`header` 在两种 typestate 上的签名不同）⇒ 手写两遍。
+    //
+    // ⭐ 但 header 那几行**不必写两遍**：`header` 挂在
+    //    `impl<Any> RequestBuilder<Any>` 上（`ureq-3.4.2/src/request.rs:55,86`），
+    //    返回 `Self` ⇒ 泛型函数可行，抽到 [`upstream_headers`]。
+    //    （2026-11-20 改：原注释写着「抽泛型函数也不行」，实际可行 ——
+    //      抄下来的判据不等于实现跟上了。）
     let sent = if is_post {
-        agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .header("Authorization", &format!("Bearer {}", target.api_key))
-            .send(body.as_slice())
+        upstream_headers(
+            agent.post(&url),
+            target.api_key.as_str(),
+            &ua,
+            agent_tag.as_deref(),
+        )
+        .send(body.as_slice())
     } else {
-        agent
-            .get(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .header("Authorization", &format!("Bearer {}", target.api_key))
-            .call()
+        upstream_headers(
+            agent.get(&url),
+            target.api_key.as_str(),
+            &ua,
+            agent_tag.as_deref(),
+        )
+        .call()
     };
 
     let mut res = match sent {
@@ -920,6 +961,30 @@ fn read_body(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
         return Err((413, "请求体超过 16MB 上限"));
     }
     Ok(buf)
+}
+
+/// 两个 typestate 共用的那几行 header —— **只写一份**。
+///
+/// 凭据规则（#548 第七节坑②）仍然成立：**不转发 client 带来的任何认证头 / Cookie / Referer**，
+/// 这里只有四样 —— Content-Type / Accept / 我们自己的 Authorization / agent 标识。
+///
+/// ⚠️ `x-ides-agent` 是**故意破例**的：它不是凭据，是 ides-core#49 定的
+/// agent 标识，本来就要让网关看见。
+fn upstream_headers<B>(
+    rb: ureq::RequestBuilder<B>,
+    api_key: &str,
+    ua: &str,
+    agent_tag: Option<&str>,
+) -> ureq::RequestBuilder<B> {
+    let mut rb = rb
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("Authorization", &format!("Bearer {api_key}"))
+        .header("User-Agent", ua);
+    if let Some(t) = agent_tag {
+        rb = rb.header("x-ides-agent", t);
+    }
+    rb
 }
 
 /// 取一个 header（同名多个时取第一个）。

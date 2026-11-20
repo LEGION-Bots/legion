@@ -250,3 +250,18 @@ pub fn default_profiles_root() -> std::path::PathBuf {
 pub fn default_org_toml_path() -> std::path::PathBuf {
     paths::Roots::detect().org_toml()
 }
+
+/// 我们往 HTTP 上游自报家门时用的产品名 + 版本（`legion/0.5.0`）。
+///
+/// # 为什么要有这个常量
+///
+/// 2026-11-20 爹在 magpie 上看到 legion 的请求被标成 `ureq` —— 因为
+/// `ureq` 的默认 UA 是 `ureq/<ver>`，而**转发给网关的几处 Agent 没设 UA**。
+///
+/// ⚠️ 关键是「设了一次」不算数：一设就要在 8 个 `ureq::Agent` 上设，
+/// 写在各个模块里就是**同一份字符串写 N 份**，下次谁加一个新的出口必然漏掉。
+/// ⇒ 前缀收敛到这一个常量，各出口只决定**后缀**（谁在用这个出口）。
+///
+/// 格式照着 ureq 的默认形状：`product/version (注释)` —— 括号里放
+/// 「哪个组件在用」，网关那边能直接读 product 段。
+pub const USER_AGENT: &str = concat!("legion/", env!("CARGO_PKG_VERSION"));

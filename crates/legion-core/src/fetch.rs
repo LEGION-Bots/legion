@@ -194,11 +194,10 @@ pub fn fetch(url: &str, mode: Mode) -> Result<Fetched, FetchError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         // ⚠️ 带 UA 不是「礼貌」，是有些站**不给 UA 就回 403 或精简页**。
-        .user_agent(concat!(
-            "legion/",
-            env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/rust-lang; fetch tool)"
-        ))
+        //
+        // ⚠️ 前缀走 [`crate::USER_AGENT`] —— 以前这里是 `concat!("legion/", …)`，
+        //    同一个字符串在几个出口各写一遍；现在只保留**后缀**（「哪个出口在用」）。
+        .user_agent(format!("{} (fetch tool)", crate::USER_AGENT))
         .build()
         .into();
 
