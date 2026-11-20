@@ -33,10 +33,9 @@ use legion_ides::mcp_inventory::RegistryInventory;
 use legion_ides::mcp_registry::McpRegistry;
 use legion_ides::open_memory_in_ram;
 
+/// 测试用的「家」—— **每个测试一份**（#697），跑完自动删。
 fn tmp_ws() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join("legion-test-hud-mcp");
-    std::fs::create_dir_all(&d).ok();
-    d
+    common::temp_home("legion-hud-mcp-ws-")
 }
 
 fn fake_llm() -> Arc<FakeLlm> {

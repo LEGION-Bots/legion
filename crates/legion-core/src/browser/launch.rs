@@ -531,6 +531,7 @@ fn get_json(port: u16, path: &str, secs: u64) -> BrowserResult<String> {
 /// 报了一句「CDP 端口没就绪」—— 把人送上去查端口。
 ///
 /// ⇒ 每轮「端口还不通」之后，**先问一句子进程还活着吗**。
+#[derive(Debug)]
 pub(super) enum CdpWait {
     /// 端口通了
     Ready,
@@ -544,11 +545,27 @@ pub(super) fn wait_cdp_ready(port: u16, timeout_secs: u64) -> CdpWait {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     while Instant::now() < deadline {
         if get_json(port, "/json/version", 2).is_ok() {
+            // ⭐⭐ **端口通了 ≠ 那是我起的浏览器**（#697）
+            //
+            // 端口分配是「bind 试一下 → 立刻释放 → 返回端口号」，探测和真正占用之间
+            // 有一个**几秒**的空档；而 `PORT_RESERVED` 只在**本进程**内有效
+            // ⇒ 跨进程并发时多个进程会拿到同一个端口（实测 4 进程并发 4/4 撞）。
+            //
+            // 抢输的那个：浏览器进程因端口被占**立刻退出**，但端口上
+            // **别人的浏览器**照样响应 `/json/version` ⇒ 这里会一路 `Ready`。
+            // 结果是 `open()` 返回一个「成功」的句柄，而它描述的是别人的浏览器：
+            // 之后 `close()` 按端口关，关掉的是**别人的**窗口，而调用方以为关的是自己的。
+            //
+            // ⇒ 报 Ready 之前先问一句「我自己那个子进程还活着吗」。
+            //    正常路径 `try_wait()` 返回 `None`，零误伤；抢输时立刻暴露成 `Died`。
+            if let Some((status, stderr)) = super::registry::take_exited(port) {
+                return CdpWait::Died { status, stderr };
+            }
             return CdpWait::Ready;
         }
         // ⭐ 端口不通 ⇒ **先看进程是否已经死了**。
         //
-        // 顺序很重要：先试 CDP（正常启动时一次命中，零额外开销），
+        // 顺序很重要：先试 CDP（正常启动时一次命中），
         // 不通才问进程（失败路径上 ≈ 300ms 就能确认，而不是 15 秒）。
         if let Some((status, stderr)) = super::registry::take_exited(port) {
             return CdpWait::Died { status, stderr };
@@ -959,6 +976,118 @@ mod tests {
         assert!(
             !reserved(PROBE),
             "租约 drop 之后端口 {PROBE} 还在池里 —— 跑几十次就『端口全被占用』"
+        );
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // #697：端口通了 ≠ 那是我起的浏览器（2026-11-20）
+    // ══════════════════════════════════════════════════════════════
+
+    /// 造一个「立刻退出」的子进程（两平台都行，不依赖 unix 假脚本）。
+    fn spawn_quick_exit() -> std::process::Child {
+        #[cfg(windows)]
+        let mut c = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/c", "exit", "3"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut c = {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "exit 3"]);
+            c
+        };
+        c.stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn 快速退出进程")
+    }
+
+    /// 🔴 **端口上有浏览器响应，但那不是我起的那个** ⇒ 必须报 `Died`。
+    ///
+    /// ## 这条守的是 #697 的真事故
+    ///
+    /// `find_free_port` 是「bind 试一下 → 立刻释放 → 返回端口号」，探测和真正占用
+    /// 之间有几秒空档；`PORT_RESERVED` 只在**本进程**内有效 ⇒ 跨进程并发时多个
+    /// 进程会拿到同一个端口（实测 4 进程并发，**4/4 全撞**）。
+    ///
+    /// 抢输的那个浏览器进程因端口被占**立刻退出**，但端口上**别人的浏览器**
+    /// 照样响应 `/json/version` ⇒ 原来只看「端口通不通」就会报 `Ready` ⇒
+    /// `open()` 返回一个「成功」的句柄，描述的却是别人的浏览器；
+    /// 之后 `close()` 按端口关，关掉的是**别人的**窗口。
+    ///
+    /// ## 判据
+    ///
+    /// 端口能响应（假 CDP 在 listen）+ 我登记的那个子进程已经退出 ⇒ `Died`。
+    ///
+    /// ⚠️ 端口用 `:0` 让系统给，避开 `PORT_RANGE_START..END` ——
+    /// 那一段有并发测试在抢（同 `租约_drop_之后端口从池里摘掉` 的教训）。
+    #[test]
+    fn 端口通了但我那个子进程已退出_必须报死而不是就绪() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        // ① 要一个系统分配的空闲端口（避开被并发测试抢的 9333~9433）
+        let port = TcpListener::bind("127.0.0.1:0")
+            .expect("要一个空闲端口")
+            .local_addr()
+            .expect("读本地地址")
+            .port();
+
+        // ② 造一个**已经退出**的子进程，登记到这个端口名下
+        let mut child = spawn_quick_exit();
+        let stderr_tail = super::StderrTail::capture(child.stderr.take());
+        let group = crate::spawn::ProcessGroup::attach(&child);
+        let _ = child.wait(); // 现在就死透 —— `take_exited` 靠 `try_wait` 看到它
+        crate::browser::registry::register(
+            child,
+            group,
+            port,
+            std::env::temp_dir().join(format!("legion-697-fake-profile-{}", std::process::id())),
+            true,
+            stderr_tail,
+        );
+
+        // ③ 同一个端口上起一个假 CDP —— 扮「别人的浏览器」
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("假 CDP 绑端口");
+        listener.set_nonblocking(true).expect("设非阻塞");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_in_server = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !stop_in_server.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let body =
+                            r#"{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/别人的"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        });
+
+        // ④ 被测行为
+        let got = super::wait_cdp_ready(port, 3);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+
+        assert!(
+            matches!(got, super::CdpWait::Died { .. }),
+            "端口 {port} 上有人响应，但**我登记的进程已经退出** ⇒ 那是别人的浏览器。\n\
+             这里必须报 `Died`（抢端口输了），不能报 `Ready`：\n\
+             报 Ready 会让 `open()` 返回一个指向别人浏览器的句柄，\n\
+             随后 `close()` 按端口关，关掉的是**别人的**窗口。\n\
+             实际拿到：{got:?}"
         );
     }
 

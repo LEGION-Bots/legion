@@ -1194,7 +1194,20 @@ mod tests {
     #[test]
     fn paths_are_pure_no_filesystem_touched() {
         // 算路径不该产生任何目录（临时根根本不存在）
-        let tmp = std::env::temp_dir().join("legion-paths-purity-nonexistent");
+        //
+        // ⚠️ **名字必须唯一**（#697）：原来是一个固定名。它的断言是
+        //    「`tmp` 不存在」—— 前提靠「全世界没人用过这个名字」撑着。
+        //    一旦 `%TEMP%` 里真有一份残留（上一轮测试挂了、或者别人手工建的），
+        //    这条就**永远红**；而如果有人先 `remove_dir_all` 再跑，又会隐掉真问题。
+        //    把唯一性交给构造，前提就不再靠运气。
+        let tmp = std::env::temp_dir().join(format!(
+            "legion-paths-purity-nonexistent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
         let r = Roots::new(&tmp, &tmp);
         let _ = r.legion_db();
         let _ = r.workspace("nobody");

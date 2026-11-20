@@ -39,6 +39,10 @@ fn eval_on_real_browser_returns_value() {
     if !browser_tests_enabled() {
         return;
     }
+    // ⚠️ **跨进程**互斥（#697）：这个文件是同步测试，直接阻塞等。
+    //    没有它的时候，`cargo test --workspace` 会和 `browser_tool` 同时抢
+    //    `9333..9433`，实测 3 轮 2 轮红。
+    let _xproc = legion_core::browser::test_lock::acquire_blocking();
     let spec = browser::locate().expect("browser_tests_enabled 说能跑，这里就不该失败");
 
     // 写一个临时 HTML（app 模式要真实文件；about:blank 会被 to_file_url 当本地路径）
@@ -67,6 +71,8 @@ fn unknown_method_reports_cdp_error() {
     if !browser_tests_enabled() {
         return;
     }
+    // ⚠️ 跨进程互斥，同 `eval_on_real_browser_returns_value`（#697）。
+    let _xproc = legion_core::browser::test_lock::acquire_blocking();
     let spec = browser::locate().expect("browser_tests_enabled 说能跑，这里就不该失败");
 
     let file = std::env::temp_dir().join(format!("legion-cdp-test-{}.html", std::process::id()));

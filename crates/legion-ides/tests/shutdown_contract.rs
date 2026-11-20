@@ -211,7 +211,8 @@ fn abort_mid_stream_keeps_half_text() {
         llm,
         "测试",
         memory,
-        std::env::temp_dir().join("legion-test-ws"),
+        // ⚠️ **每个测试一份**（#697）—— 原来是固定名 `temp_dir().join("legion-test-ws")`
+        common::temp_home("legion-shutdown-ws-"),
     )
     .build();
     let abort = assembled.agent.abort_handle();

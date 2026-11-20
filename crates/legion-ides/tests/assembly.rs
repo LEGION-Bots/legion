@@ -14,11 +14,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// 测试用的「家」—— 建一个临时目录（bash 工具需要 cwd 真实存在）。
+/// 测试用的「家」—— **每个测试一份**（#697），跑完自动删。
+///
+/// 实现从「`temp_dir().join(固定名)`」换成了 [`common::temp_home`]：
+/// 固定名会让同一个 binary 里并行的测试**共写一个目录**。
 fn tmp_ws() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join("legion-test-workspace");
-    std::fs::create_dir_all(&d).ok();
-    d
+    common::temp_home("assembly-ws-")
 }
 
 use async_trait::async_trait;

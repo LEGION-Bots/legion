@@ -18,10 +18,9 @@ mod common;
 use common::agent_for_test;
 use legion_ides::{memory_db_path, open_memory};
 
+/// 测试用的「家」—— **每个测试一份**（#697），跑完自动删。
 fn tmp_ws() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join("legion-chatlog-test-ws");
-    std::fs::create_dir_all(&d).ok();
-    d
+    common::temp_home("legion-chatlog-ws-")
 }
 
 /// 空剧本的假 LLM —— 每次调用都失败（`end_reason = Failed`）。

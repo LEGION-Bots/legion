@@ -34,6 +34,8 @@ use legion_core::PlatformToolset;
 use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, ToolDeps};
 
+mod common;
+
 /// 明确「声明了但暂不实现」的前缀。
 ///
 /// ⚠️ 这里**只准放煊拍板过的东西**，不是「TODO 列表」。
@@ -83,8 +85,8 @@ fn probe_memory() -> legion_ides::memory_view::LegionMemoryView {
 }
 
 fn executors() -> BTreeSet<String> {
-    let home = std::env::temp_dir().join("legion-toolset-coverage-probe");
-    std::fs::create_dir_all(&home).expect("建临时家");
+    // ⚠️ **每个测试一份**（#697）—— 原来是固定名 `legion-toolset-coverage-probe`
+    let home = common::temp_home("legion-toolset-probe-");
     legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()))
         .specs()
         .iter()
@@ -107,8 +109,8 @@ fn executors() -> BTreeSet<String> {
 /// 而「装了个空壳」恰恰是最坏的一种：**它看起来能用**。
 #[test]
 fn legion_mcp_needs_mcp_access() {
-    let home = std::env::temp_dir().join("legion-toolset-coverage-mcp-cond");
-    std::fs::create_dir_all(&home).expect("建临时家");
+    // ⚠️ **每个测试一份**（#697）—— 原来是固定名。
+    let home = common::temp_home("legion-toolset-mcpcond-");
 
     let bare: BTreeSet<String> = legion_toolset(ToolDeps::new(LegionScope::bare(&home)))
         .specs()
@@ -145,8 +147,8 @@ fn legion_mcp_needs_mcp_access() {
 /// 恰恰是最坏的一种：**它看起来能用**。
 #[test]
 fn memory_tools_need_memory_access() {
-    let home = std::env::temp_dir().join("legion-toolset-coverage-memory-cond");
-    std::fs::create_dir_all(&home).expect("建临时家");
+    // ⚠️ **每个测试一份**（#697）—— 原来是固定名。
+    let home = common::temp_home("legion-toolset-memcond-");
 
     let names = |deps: ToolDeps| -> BTreeSet<String> {
         legion_toolset(deps)
