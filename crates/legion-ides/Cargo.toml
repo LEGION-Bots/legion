@@ -37,9 +37,56 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 2082080（2026-11-20），按时间顺序：
+# 当前 rev = d0bdf2f（2026-11-20），按时间顺序：
 #
-#   ✅ 844a1c2 → 2082080（2026-11-20）—— **本次**
+#   ✅ 2082080 → d0bdf2f（2026-11-20）—— **本次**
+#     · f8a9ba70  ⭐⭐ **失败留痕：turn / 工具 / REM 解码**（ides-core#77 / PR #78，shi 修的）
+#
+#                 ⚠️ 动机：三处失败原先**只抛事件、不打任何日志**，宿主没接
+#                    `event_sink` 时（测试 / CLI / 嵌入场景）**完全无声**。
+#
+#                 | 位置 | 级别 | 带什么字段 |
+#                 |---|---|---|
+#                 | `drive()` 收口点（turn 失败）| `error!` | turn_id / iterations / end_reason / **`?e` 完整错误链** |
+#                 | gather 循环（工具失败）| `warn!` | tool 名 / 原因**截断 200 字符** / truncated |
+#                 | `decode_rem` 4 处 | `warn!` | hlc（哪条记录坏了）|
+#
+#                 ⭐ turn 只在 `drive()` 打**一条**：`run_loop` 的三处失败
+#                    （PerIteration hook / LLM 请求 / 工具执行）都汇到
+#                    `error.or(hook_err)`。分头打会重复，而且拿不到
+#                    `iterations` / `end_reason` 那种全局视角。阶段靠
+#                    错误链上的 `.context(..)` 区分。
+#                 ⚠️ 用 `?e` 不用 `%e`：anyhow 的 Display **只显示最外层 context**
+#                    （「LLM 请求失败」），根因看不到；Debug 才带
+#                    「Caused by: …」。
+#
+#                 ⭐ legion 侧**零代码改动**：`main.rs:1815` 的
+#                    `logging_bridge::init` 早就在装 subscriber
+#                    （`tracing_bridge::install` = `set_global_default`），
+#                    而且排在 agent 启动**之前**。
+#                 ⇒ 上游这批新日志会直接进 jsonl，`source=upstream`。
+#
+#                 ⚠️ 升完会看到**同一个错误落两条**（不是 bug，别去重）：
+#                    ① `tracing::error!` —— 带 iterations / end_reason / 错误链
+#                    ② `agent_cmds.rs:389` 的 `write_log` —— `AgentEvent::Error` 的 detail
+#                    两个视角、两个用途。**删哪一条都是丢证据。**
+#
+#                 ⚠️ 敏感度上升：legion 日志层**零脱敏**
+#                    （`rg "redact|scrub|mask"` 在 `logging/` 下无命中），
+#                    ides-core 的 `scrub_vendor_error` 只裁 `JSONDeserialize`
+#                    一支的 body，其余变体原样透传。
+#                    ⇒ 「日志要全」的代价，记在案，不假装没有。
+#
+#                 ⚠️ shi 踩的坑，记给下一个写 tracing 测试的人：
+#                    `tracing` 宏有 **callsite interest 缓存** —— 某个 `warn!`
+#                    第一次被调用时若没有 subscriber，该 callsite 会被缓存成
+#                    「没人关心」，**以后装了 subscriber 也直接跳过**。
+#                    `rebuild_interest_cache()` 救不了它（按 global dispatcher
+#                    重建，而测试用的是线程局部 `set_default`）。
+#                    ⇒ 他的断言放 integration test（独立二进制）才稳。
+#                    **legion 生产路径不受影响**：启动即装，走全局 dispatcher。
+#
+#   ✅ 844a1c2 → 2082080（2026-11-20）
 #     · aa00ddd  ⭐ **提炼器 prompt 的 entities 段加筛选判据**（ides-core#76）
 #                 `REM_SYSTEM_PROMPT` +29 行、**零删除**，纯措辞。
 #                 加的是一句判据：「这个实体名，别人以后会在搜索框里打出来吗？」
@@ -293,11 +340,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "208208063804ba7f1f3f90018299a0a34f5386c6" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0bdf2fd8216b2bbcdfad35612d588189ca479c7" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "208208063804ba7f1f3f90018299a0a34f5386c6" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0bdf2fd8216b2bbcdfad35612d588189ca479c7" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
