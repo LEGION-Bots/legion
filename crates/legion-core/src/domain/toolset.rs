@@ -304,6 +304,37 @@ impl PlatformToolset {
             visibility: None,
         });
 
+        // ⭐ 聊天记录调档（issue #755）—— 跟 audit 那份**分工**：
+        //    那个回答「我干了什么」，这个回答「我们说了什么」。
+        //
+        // ⚠️ 不是把两份合成一碗：工具结果正文是聊天记录的 90.9%
+        //    （真库实测 24,014 条 tool = 27.99M / 30.82M 字符），
+        //    两边都落 = 同一字节存两遍，而且**必然漂**。
+        tools.push(ToolDescriptor {
+            icons: vec![],
+            name: "legion_chat_dump".to_string(),
+            description: Some(
+                "把某一天的**聊天记录**（谁说了什么、当时的思考）落成一个文件，只回路径。\n\
+                 \n\
+                 `legion_audit_dump` 是「我干了什么」，这个才是「我们说了什么」。\n\
+                 \n\
+                 ⚠️ 工具结果正文**不在**这里（占九成体积）：每条给了 `audit seq=N`，去同日 audit 档看全文。\n\
+                 ⚠️ 是缓存，删了会重生成；当天无对话时不建文件，会告诉你哪几天有。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "description": "哪一天（本地时间，`YYYY-MM-DD`，如 \"2026-11-19\"）。不给 = 今天"
+                    }
+                }
+            })),
+            ui_resource: None,
+            visibility: None,
+        });
+
         // ⭐ 后台任务的输出（issue #495 阶段 ③，bash 的 background 配套）
         tools.push(ToolDescriptor {
             icons: vec![],

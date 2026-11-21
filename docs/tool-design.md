@@ -1154,6 +1154,7 @@ WHERE seq < :cursor ORDER BY seq DESC LIMIT :limit
 | **列表（瘦）** | `legion_audit({q, from, to, limit, cursor})` | 每条：`id` + `时间` + **一行摘要** + `状态` |
 | **参数（胖）** | `legion_audit_detail({id})` | **参数全文**（`arguments` 原样，一个字不截）；**不含结果正文** |
 | **结果（调档）** | `legion_audit_dump({date})` | **只给文件路径** + 怎么读（`grep` / `read`），内容不进上下文 |
+| **对话（调档）** | `legion_chat_dump({date})` | 同上，但是「我们**说了**什么」：话 + 思考全文，**工具正文只给 `audit seq=N` 指针**（issue #755） |
 
 #### ⭐⭐ 核心判据：**体积问题用分层解，不用截断解**
 

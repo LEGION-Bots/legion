@@ -1763,7 +1763,7 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
    * ⚠️ 下面三条是 2026-11-12 补的（#410 第 3 节）。
    *
    * 原来 mock 只有 12 条（缺 vision / audit / audit_detail）—— 而真环境是 15 条。
-   * 2026-11-20 加 `legion_audit_dump` 后是 16 条。
+   * 2026-11-20 加 `legion_audit_dump` 后是 16 条；2026-11-21 加 `legion_chat_dump`（#755）后 17 条。
    * 快通道跟真环境**条数不一样**时，「设置页少了两行」会被当成 bug 去查实现。
    * 判据：mock 保证**名字和参数集合**对得上（那是 UI 真正消费的），
    *       description 给摘要（完整说明书只有 Rust 那一处）。
@@ -1783,6 +1783,16 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   {
     name: "legion_audit_dump",
     description: "把一整天的工具调用连结果全文落成一个文件，只回路径（内容不进上下文）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "legion_chat_dump",
+    description: "把一整天的聊天记录落成一个文件，只回路径（工具正文只给 audit seq 指针）。",
     inputSchema: {
       type: "object",
       properties: {

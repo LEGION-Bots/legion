@@ -1307,19 +1307,11 @@ pub fn dump_day(
     day: NaiveDate,
     tz_offset_minutes: i32,
 ) -> Result<DayDump, DbError> {
-    use chrono::{Duration, FixedOffset};
+    use chrono::FixedOffset;
 
-    // 本地 00:00 = UTC (00:00 - 偏移)
     let offset = FixedOffset::east_opt(tz_offset_minutes * 60)
         .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC 偏移恒存在"));
-    let start_local = day.and_hms_opt(0, 0, 0).expect("00:00:00 恒合法");
-    // ⚠️ 用「本地零点减偏移」而不是「UTC 零点」—— 两者相差几小时就是切错天
-    let start_utc = start_local - Duration::minutes(tz_offset_minutes as i64);
-    let end_utc = start_utc + Duration::days(1);
-    // ⚠️ 定长前缀格式：`started_at` 实测全部是 `YYYY-MM-DDTHH:MM:SS.mmmZ`（24 字符），
-    //    所以**字符串比较就是时间比较**，而且吃得下索引。
-    let lo = start_utc.format("%Y-%m-%dT%H:%M:%S").to_string();
-    let hi = end_utc.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let (lo, hi) = day_bounds_utc(day, tz_offset_minutes);
 
     db.with(|conn| {
         // ⚠️ LEFT JOIN：**不允许**变成 INNER JOIN。
@@ -1477,6 +1469,598 @@ pub fn days_with_calls(
         let mut stmt = conn.prepare(
             "SELECT date(started_at, ?2) AS d, COUNT(*) AS n
                FROM chat_tool_call
+              WHERE agent_id = ?1
+              GROUP BY d
+              ORDER BY d DESC
+              LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![agent_id, modifier, limit as i64], |r| {
+                Ok((r.get::<_, String>("d")?, r.get::<_, i64>("n")? as usize))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+// ───────────────── 调档：一天的**聊天记录** ─────────────────
+
+/// 把「本地的一天」换算成 `started_at` 的 UTC 字符串区间 `[lo, hi)`。
+///
+/// ## ⚠️ 为什么抽成一个函数（2026-11-21）
+///
+/// 这个换算是**切天的唯一判据**。抽之前它只写在 [`dump_day`] 里，
+/// 再加一份（聊天记录档）就得抄第二遍 —— 而「同一件事写两处」的代价
+/// 刚刚付过一次学费：`memory_tools` 的测试 seed 用 UTC 日界、查询用本地日界，
+/// 于是每天本地 00:00–08:00 那 1/3 的时间里测试必红（issue #778）。
+///
+/// ⇒ 判据**只写一处**，两份档（工具 / 对话）共用。
+fn day_bounds_utc(day: NaiveDate, tz_offset_minutes: i32) -> (String, String) {
+    use chrono::Duration;
+    let start_local = day.and_hms_opt(0, 0, 0).expect("00:00:00 恒合法");
+    // ⚠️ 用「本地零点减偏移」而不是「UTC 零点」—— 两者相差几小时就是切错天
+    let start_utc = start_local - Duration::minutes(tz_offset_minutes as i64);
+    let end_utc = start_utc + Duration::days(1);
+    // ⚠️ 定长前缀格式：`started_at` 实测全部是 `YYYY-MM-DDTHH:MM:SS.mmmZ`（24 字符），
+    //    所以**字符串比较就是时间比较**，而且吃得下索引。
+    (
+        start_utc.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        end_utc.format("%Y-%m-%dT%H:%M:%S").to_string(),
+    )
+}
+
+/// 一天的聊天记录档 —— 「我们**说了**什么」。
+///
+/// ## ⚠️ 为什么要跟 [`DayDump`]（工具调用的档）**开两份**，而不是合成一份
+///
+/// 两个问题不一样，而且体积差一个量级：
+///
+/// | | [`DayDump`]（`legion_audit_dump`） | `ChatDayDump`（`legion_chat_dump`） |
+/// |---|---|---|
+/// | 回答 | 我**干了**什么 | 我们**说了**什么 |
+/// | 带正文的 | 工具结果 + 完整参数 | user / assistant 的话 + 思考 |
+/// | 工具那部分 | **全文** | 只有指针（`audit seq=N`） |
+/// | 真库一天（adai 11-20） | 1.77 MB | ≈ 0.9 MB |
+///
+/// ⚠️ **重叠的部分只存一份**：工具结果正文是聊天记录体积的 90.9%
+/// （`chat_message` 实测 24,014 条 tool = 27.99M 字符 / 30.82M），
+/// 两边都落就是同一个字节存两遍，而且**两份必然漂**。
+/// ⇒ 会话档里一次工具调用只留「名字 + 参数预览 + `audit seq=N`」，
+///   要全文就跨一步：`grep -n 'seq=N' <那天的 audit 档>`。
+///
+/// ## ⚠️ 为什么思考（`reasoning`）**全文进档**
+///
+/// 实测它比正文还长得多（11-20：assistant 正文 108,833 字符 / 思考 750,284 字符 ——
+/// **7 倍**）。看着像噪声，但它正是「我当时为什么这么判」的唯一记录，
+/// 而那是翻聊天记录时最常问的问题。
+///
+/// ⇒ 不截断（截断 = 不可逆地丢掉信息），改成**可过滤**：每一行思考都以 `> ` 打头，
+/// `grep -v '^> '` 就是只看说出口的话。
+pub struct ChatDayDump {
+    /// 本地日期（`YYYY-MM-DD`）
+    pub date: String,
+    /// 切天用的时区偏移（分钟，东八区 = 480）
+    pub tz_offset_minutes: i32,
+    /// 这一天多少轮
+    pub turns: usize,
+    /// 这一天多少条消息
+    pub messages: usize,
+    /// 这一天多少次工具调用（**只有指针，没有正文**）
+    pub calls: usize,
+    /// 叙事正文（user + assistant 文本 + 思考）一共多少字节
+    pub text_bytes: usize,
+    /// 有调用记录、**结果消息不在**的条数（过了但没落盘就中断了）
+    pub missing: usize,
+    /// 有结果消息、**调用记录不在**的条数（工具事件那半丢了 —— 极少）
+    pub orphan_results: usize,
+    /// 带结构化片段（图片等）的消息条数 —— 那些内容**不在本档里**，只在库 / UI
+    pub multimodal: usize,
+    /// 档的全文（就是该落盘的内容）
+    pub content: String,
+}
+
+/// 单行预览：压成一行 + 截到 `max_chars` 个字符（**字符，不是字节**）。
+///
+/// ⚠️ 必须按字符切：`&s[..120]` 切在中文中间会 panic（字节边界不在 char 上）。
+fn one_line_preview(s: &str, max_chars: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let flat = flat.trim();
+    let mut out: String = flat.chars().take(max_chars).collect();
+    if flat.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+/// 把**某一天**的聊天记录（每轮 + 每条消息 + 工具指针）取出来。
+///
+/// 参数语义同 [`dump_day`]：`day` 是**本地**日期，切天边界由 `tz_offset_minutes` 算。
+///
+/// ## ⚠️ 切天按**轮**的 `started_at`，不是按消息
+///
+/// `chat_message` **没有时间戳**（只有 `turn_seq`）—— 逐条消息的时刻本来就不存在，
+/// 所以档里也不会给每条消息编一个时间：轮头有真时间，消息只按顺序排。
+/// 凭空造一个「看起来很准」的时刻，比不给更糟。
+///
+/// ## ⚠️ 工具正文的归属：查 `chat_tool_call`，不信模型的消息
+///
+/// 模型声明的 `tool_calls`（助手消息里）和**真正跑了的**（`chat_tool_call`）是两件事：
+/// 前者可能崩在中途。两边都要出现，且要能对上：
+///
+/// | 情况 | 档里怎么写 |
+/// |---|---|
+/// | 都有 | `### call bash 09:12:11 1.2 KB ok audit seq=24148` |
+/// | 只有调用记录（结果没落盘） | 同上，但标 `⚠️ 结果没落盘` |
+/// | 只有结果消息（流水丢了） | `### tool <id> ⚠️ 没有调用记录`，计进 `orphan_results` |
+/// | 只有模型声明（流水也没有） | `### call <name> ⚠️ 没有调用记录` |
+pub fn dump_chat_day(
+    db: &Db,
+    agent_id: &str,
+    day: NaiveDate,
+    tz_offset_minutes: i32,
+) -> Result<ChatDayDump, DbError> {
+    use chrono::FixedOffset;
+    use std::collections::{HashMap, HashSet};
+
+    let (lo, hi) = day_bounds_utc(day, tz_offset_minutes);
+    let offset = FixedOffset::east_opt(tz_offset_minutes * 60)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC 偏移恒存在"));
+    let date_str = day.format("%Y-%m-%d").to_string();
+
+    db.with(|conn| {
+        struct TurnHead {
+            seq: i64,
+            started_at: String,
+            elapsed_ms: Option<i64>,
+            end_reason: Option<String>,
+            error: Option<String>,
+        }
+        struct MsgRow {
+            turn_seq: i64,
+            role: String,
+            origin: Option<String>,
+            content: String,
+            reasoning: Option<String>,
+            tool_calls: Option<String>,
+            tool_call_id: Option<String>,
+            has_parts: bool,
+        }
+        struct CallRow {
+            turn_seq: i64,
+            call_id: String,
+            seq: i64,
+            name: String,
+            arguments: String,
+            started_at: String,
+            declared_size: Option<i64>,
+            ok: Option<i64>,
+            /// 结果消息真在（`chat_message` 里找得到）
+            has_result: bool,
+            result_len: usize,
+        }
+
+        impl CallLike for CallRow {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn arguments(&self) -> &str {
+                &self.arguments
+            }
+            fn seq(&self) -> i64 {
+                self.seq
+            }
+            fn started_at(&self) -> &str {
+                &self.started_at
+            }
+            fn ok(&self) -> Option<i64> {
+                self.ok
+            }
+            fn has_result(&self) -> bool {
+                self.has_result
+            }
+            fn result_len(&self) -> usize {
+                self.result_len
+            }
+            fn declared_size(&self) -> Option<i64> {
+                self.declared_size
+            }
+        }
+
+        // ① 轮头（按轮切天）
+        let mut stmt = conn.prepare(
+            "SELECT seq, started_at, elapsed_ms, end_reason, error
+               FROM chat_turn
+              WHERE agent_id = ?1 AND started_at >= ?2 AND started_at < ?3
+              ORDER BY seq ASC",
+        )?;
+        let turns = stmt
+            .query_map(params![agent_id, lo, hi], |r| {
+                Ok(TurnHead {
+                    seq: r.get("seq")?,
+                    started_at: r.get("started_at")?,
+                    elapsed_ms: r.get("elapsed_ms")?,
+                    end_reason: r.get("end_reason")?,
+                    error: r.get("error")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        // ② 消息（一条 SQL 按轮的范围取回，不逐轮查 —— 那是 N+1）
+        let mut stmt = conn.prepare(
+            "SELECT m.turn_seq, m.role, m.origin, m.content, m.reasoning,
+                    m.tool_calls, m.tool_call_id, (m.parts IS NOT NULL) AS has_parts
+               FROM chat_turn t
+               JOIN chat_message m ON m.turn_seq = t.seq
+              WHERE t.agent_id = ?1 AND t.started_at >= ?2 AND t.started_at < ?3
+              ORDER BY t.seq ASC, m.seq ASC",
+        )?;
+        let msgs = stmt
+            .query_map(params![agent_id, lo, hi], |r| {
+                Ok(MsgRow {
+                    turn_seq: r.get("turn_seq")?,
+                    role: r.get("role")?,
+                    origin: r.get("origin")?,
+                    content: r.get("content")?,
+                    reasoning: r.get("reasoning")?,
+                    tool_calls: r.get("tool_calls")?,
+                    tool_call_id: r.get("tool_call_id")?,
+                    has_parts: r.get::<_, i64>("has_parts")? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        // ③ 工具调用（**按轮** join，不按调用的 started_at —— 跨零点的那次调用
+        //    属于它那一轮，两边切法不一致会让同一次调用在两天里各出现一次）
+        let mut stmt = conn.prepare(
+            "SELECT t.seq AS turn_seq, c.call_id, c.seq AS call_seq, c.name, c.arguments,
+                    c.started_at, c.result_size, c.ok,
+                    EXISTS(SELECT 1 FROM chat_message m
+                            WHERE m.turn_seq = t.seq AND m.tool_call_id = c.call_id) AS has_result,
+                    COALESCE((SELECT LENGTH(m.content) FROM chat_message m
+                               WHERE m.turn_seq = t.seq AND m.tool_call_id = c.call_id), 0) AS result_len
+               FROM chat_tool_call c
+               JOIN chat_turn t ON t.id = c.turn_id AND t.agent_id = c.agent_id
+              WHERE c.agent_id = ?1 AND t.started_at >= ?2 AND t.started_at < ?3
+              ORDER BY c.seq ASC",
+        )?;
+        let calls = stmt
+            .query_map(params![agent_id, lo, hi], |r| {
+                Ok(CallRow {
+                    turn_seq: r.get("turn_seq")?,
+                    call_id: r.get("call_id")?,
+                    seq: r.get("call_seq")?,
+                    name: r.get("name")?,
+                    arguments: r.get("arguments")?,
+                    started_at: r.get("started_at")?,
+                    declared_size: r.get("result_size")?,
+                    ok: r.get("ok")?,
+                    has_result: r.get::<_, i64>("has_result")? != 0,
+                    result_len: r.get::<_, i64>("result_len")? as usize,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut calls_by_turn: HashMap<i64, Vec<CallRow>> = HashMap::new();
+        for c in calls {
+            calls_by_turn.entry(c.turn_seq).or_default().push(c);
+        }
+        let mut msgs_by_turn: HashMap<i64, Vec<MsgRow>> = HashMap::new();
+        for m in msgs {
+            msgs_by_turn.entry(m.turn_seq).or_default().push(m);
+        }
+
+        let mut text_bytes = 0usize;
+        let mut missing = 0usize;
+        let mut orphan_results = 0usize;
+        let mut multimodal = 0usize;
+        let mut calls_written = 0usize;
+        let mut messages_written = 0usize;
+
+        let tz_label = format!(
+            "UTC{:+}:{:02}",
+            tz_offset_minutes / 60,
+            (tz_offset_minutes % 60).abs()
+        );
+        let mut content = String::with_capacity(turns.len() * 512);
+        content.push_str(&format!(
+            "# {agent_id} @ {date_str}（本地时间 {tz_label}）—— {} 轮\n",
+            turns.len()
+        ));
+        content.push_str(&format!(
+            "# 生成于 {} —— 这是**缓存**，库才是真相源（删了下次调会重新生成）\n",
+            Local::now().format("%Y-%m-%d %H:%M:%S")
+        ));
+        content.push_str(
+            "# 列轮次：grep -n '^## turn='\n\
+             # 只说出口的话：grep -v '^> '（思考每一行都以 '> ' 打头）\n\
+             # ⚠️ 别用 '^## ' 当索引 —— 消息正文里的 markdown 小标题也长这样。\n\
+             # ⚠️ 工具**结果正文**不在本文件（占一天体积的九成）—— 每条给了 `audit seq=N`，\n\
+             #    去同一天的 audit 档（legion_audit_dump）里 grep -n 'seq=N' 看全文。\n\n",
+        );
+
+        for turn in &turns {
+            let turn_msgs = msgs_by_turn.get(&turn.seq);
+            let turn_calls = calls_by_turn.get(&turn.seq);
+            let n_calls = turn_calls.map(Vec::len).unwrap_or(0);
+
+            // 轮头：时间 + 耗时 + 调用数 + **第一句人话**（索引要能一眼看懂这轮在干嘛）
+            let started = local_hms(&turn.started_at, offset);
+            let elapsed = match turn.elapsed_ms {
+                Some(ms) => format!("{:.1}s", ms as f64 / 1000.0),
+                // ⚠️ `None` = 不知道，不是 0 秒
+                None => "?s".to_string(),
+            };
+            let preview = turn_msgs
+                .and_then(|v| {
+                    v.iter()
+                        .find(|m| m.role == "user" && m.origin.as_deref() != Some("injected"))
+                        .or_else(|| v.iter().find(|m| m.role == "user"))
+                })
+                .map(|m| one_line_preview(&m.content, 60))
+                .unwrap_or_default();
+            let mut head = format!(
+                "## turn={} {started} {elapsed} {n_calls}次调用",
+                turn.seq
+            );
+            if !preview.is_empty() {
+                head.push_str(&format!(" 「{preview}」"));
+            }
+            if let Some(e) = &turn.end_reason {
+                head.push_str(&format!(" end={e}"));
+            }
+            if let Some(e) = &turn.error {
+                head.push_str(&format!(" ⚠️error={}", one_line_preview(e, 80)));
+            }
+            head.push('\n');
+            content.push_str(&head);
+
+            // ⚠️ 本轮已经写过的调用（按 `(轮, call_id)` 去重）——
+            //    call_id 只在**轮内**唯一（模型每轮都从 `call_0` 编起）
+            let mut written: HashSet<String> = HashSet::new();
+
+            if let Some(v) = turn_msgs {
+                for m in v {
+                    messages_written += 1;
+                    if m.has_parts {
+                        multimodal += 1;
+                    }
+                    match m.role.as_str() {
+                        "user" => {
+                            // ⚠️ `origin = injected` 是引擎塞的告知，不是人打的字。
+                            //    混在一起问「我说过吗」会得到错答案。
+                            let tag = match m.origin.as_deref() {
+                                Some("injected") => "user(注入)",
+                                _ => "user",
+                            };
+                            content.push_str(&format!("### {tag}\n"));
+                            text_bytes += m.content.len();
+                            content.push_str(&m.content);
+                            if !m.content.ends_with('\n') {
+                                content.push('\n');
+                            }
+                        }
+                        "assistant" => {
+                            content.push_str("### assistant\n");
+                            if let Some(r) = &m.reasoning {
+                                if !r.trim().is_empty() {
+                                    text_bytes += r.len();
+                                    content.push_str("思考：\n");
+                                    for line in r.lines() {
+                                        content.push_str("> ");
+                                        content.push_str(line);
+                                        content.push('\n');
+                                    }
+                                }
+                            }
+                            if !m.content.trim().is_empty() {
+                                text_bytes += m.content.len();
+                                content.push_str(&m.content);
+                                if !m.content.ends_with('\n') {
+                                    content.push('\n');
+                                }
+                            }
+                        }
+                        "tool" => {
+                            // 结果正文**不进本档**（那是 audit 档的活）。
+                            // 只有「流水里查不到这次调用」时才需要在这里留个痕，
+                            // 否则这条结果会凭空消失。
+                            let id = m.tool_call_id.clone().unwrap_or_default();
+                            let known = turn_calls
+                                .map(|v| v.iter().any(|c| c.call_id == id))
+                                .unwrap_or(false);
+                            if !known {
+                                orphan_results += 1;
+                                content.push_str(&format!(
+                                    "### tool {id} ⚠️ 没有调用记录（结果 {}B，正文只在库里）\n",
+                                    m.content.len()
+                                ));
+                            }
+                        }
+                        other => {
+                            content.push_str(&format!("### {other}\n"));
+                            text_bytes += m.content.len();
+                            content.push_str(&m.content);
+                            if !m.content.ends_with('\n') {
+                                content.push('\n');
+                            }
+                        }
+                    }
+
+                    // ⚠️ 带图/多模态的消息：`content` 只是文本视图，真正的 parts 不在本档。
+                    //    跟 role 无关 —— 实测真库里带 parts 的那一条是 **user** 消息
+                    //    （「把这张截图里每个数字逐字抄下来」），所以不能只写在 assistant 分支里。
+                    if m.has_parts {
+                        content.push_str("[带结构化片段（图片等）—— 内容不在本档，在 UI / 库里]\n");
+                    }
+
+                    // 声明了哪些工具调用 —— 从**模型消息**里读 id/name/args，
+                    // 再从 `chat_tool_call` 补 seq / 大小 / ok
+                    if m.role == "assistant" {
+                        if let Some(raw) = &m.tool_calls {
+                            match serde_json::from_str::<Vec<super::domain::chat::ChatToolCall>>(raw) {
+                                Ok(list) => {
+                                    for tc in list {
+                                        if !written.insert(tc.id.clone()) {
+                                            continue;
+                                        }
+                                        let hit = turn_calls
+                                            .and_then(|v| v.iter().find(|c| c.call_id == tc.id));
+                                        match hit {
+                                            Some(c) => {
+                                                calls_written += 1;
+                                                render_call(
+                                                    &mut content,
+                                                    &mut missing,
+                                                    c,
+                                                    offset,
+                                                    None,
+                                                );
+                                            }
+                                            None => {
+                                                content.push_str(&format!(
+                                                    "### call {} ⚠️ 没有调用记录（流水里查不到）\n",
+                                                    tc.name
+                                                ));
+                                                content.push_str(&format!(
+                                                    "args: {}\n",
+                                                    one_line_preview(&tc.arguments, ARGS_PREVIEW_BYTES)
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    // ⚠️ 一条坏 JSON 不该让整天的档都用不了，
+                                    //    但也不能静默 —— 留一行看得见的标记
+                                    content.push_str(&format!(
+                                        "### call ⚠️ tool_calls 不是合法 JSON：{}\n",
+                                        one_line_preview(raw, 120)
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 流水里有、模型消息里没声明的（少见）—— 也要出现，不能静默丢
+            if let Some(v) = turn_calls {
+                for c in v {
+                    if !written.insert(c.call_id.clone()) {
+                        continue;
+                    }
+                    calls_written += 1;
+                    render_call(&mut content, &mut missing, c, offset, Some("模型消息里没声明"));
+                }
+            }
+
+            content.push('\n');
+        }
+
+        Ok(ChatDayDump {
+            date: date_str,
+            tz_offset_minutes,
+            turns: turns.len(),
+            messages: messages_written,
+            calls: calls_written,
+            text_bytes,
+            missing,
+            orphan_results,
+            multimodal,
+            content,
+        })
+    })
+}
+
+/// 写一条工具调用的**指针行**（名字 + 时间 + 大小 + 结论 + `audit seq`）。
+///
+/// ⚠️ 正文和完整参数**不在这里** —— 那是 audit 档的活。这里只留预览，
+/// 让「这一轮调了什么」在会话档里也读得出来。
+fn render_call(
+    content: &mut String,
+    missing: &mut usize,
+    c: &impl CallLike,
+    offset: chrono::FixedOffset,
+    note: Option<&str>,
+) {
+    let verdict = match (c.ok(), c.has_result()) {
+        (Some(1), true) => "ok".to_string(),
+        (Some(0), true) => "failed".to_string(),
+        (Some(_), true) => "ok(非 0/1)".to_string(),
+        (None, true) => "pending".to_string(),
+        (Some(_), false) => {
+            *missing += 1;
+            "⚠️ 结果没落盘（有过，但正文不在了）".to_string()
+        }
+        (None, false) => {
+            *missing += 1;
+            "⚠️ 没有结果（调用没跑完，本来就没有输出）".to_string()
+        }
+    };
+    let size = if c.has_result() {
+        format!("{}B", c.result_len())
+    } else {
+        match c.declared_size() {
+            Some(n) => format!("声明{n}B"),
+            None => "?B".to_string(),
+        }
+    };
+    let mut line = format!(
+        "### call {} {} {size} {verdict} audit seq={}",
+        c.name(),
+        local_hms(c.started_at(), offset),
+        c.seq()
+    );
+    if let Some(n) = note {
+        line.push_str(&format!(" ⚠️{n}"));
+    }
+    line.push('\n');
+    content.push_str(&line);
+    content.push_str(&format!(
+        "args: {}\n",
+        one_line_preview(c.arguments(), ARGS_PREVIEW_BYTES)
+    ));
+}
+
+/// [`render_call`] 的入参抽象 —— 只为让它在 `dump_chat_day` 里
+/// 对两种来源（`chat_tool_call` 的行 / 结果）用同一个渲染。
+trait CallLike {
+    fn name(&self) -> &str;
+    fn arguments(&self) -> &str;
+    fn seq(&self) -> i64;
+    fn started_at(&self) -> &str;
+    fn ok(&self) -> Option<i64>;
+    fn has_result(&self) -> bool;
+    fn result_len(&self) -> usize;
+    fn declared_size(&self) -> Option<i64>;
+}
+
+/// `started_at`（UTC）→ 本地 `HH:MM:SS`。
+///
+/// ⚠️ 解析不了**不报错** —— 改成一行看得见的标记（一条脏数据不该让整天的档作废）。
+fn local_hms(started_at: &str, offset: chrono::FixedOffset) -> String {
+    DateTime::parse_from_rfc3339(started_at)
+        .map(|t| t.with_timezone(&offset).format("%H:%M:%S").to_string())
+        .unwrap_or_else(|_| format!("<时间解析不了：{started_at}>"))
+}
+
+/// 这个 agent **哪些天有对话**（最近的在前）—— 给「那天是空的」时指路。
+///
+/// 跟 [`days_with_calls`] 是同一个形状（按**轮**而不是按调用算）。
+pub fn days_with_turns_recent(
+    db: &Db,
+    agent_id: &str,
+    tz_offset_minutes: i32,
+    limit: usize,
+) -> Result<Vec<(String, usize)>, DbError> {
+    let modifier = format!("{tz_offset_minutes:+} minutes");
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT date(started_at, ?2) AS d, COUNT(*) AS n
+               FROM chat_turn
               WHERE agent_id = ?1
               GROUP BY d
               ORDER BY d DESC
@@ -3735,6 +4319,432 @@ mod dump_day_tests {
             days,
             vec![("2026-11-19".to_string(), 2), ("2026-11-18".to_string(), 1)],
             "新的在前，而且只数自己的"
+        );
+    }
+}
+
+#[cfg(test)]
+mod chat_dump_tests {
+    use super::*;
+
+    fn fresh() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn plain(role: ChatRole, content: &str, tool_call_id: Option<&str>) -> ChatMessage {
+        ChatMessage {
+            role,
+            origin: None,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: tool_call_id.map(String::from),
+        }
+    }
+
+    /// 一轮：user → assistant（带思考 + 一次工具调用）→ tool 结果。
+    ///
+    /// ⚠️ 工具结果里放一个**只有会话档不该有的**哨兵串（`TOOL-BODY-ONLY`），
+    /// 好让「正文没被抄进来」这条能反着验。
+    fn seed_turn(db: &Db, agent: &str, turn_id: &str, at: &str, call_id: &str, user_says: &str) {
+        append_turn(
+            db,
+            &ChatTurn {
+                id: turn_id.into(),
+                agent_id: agent.into(),
+                started_at: at.into(),
+                elapsed_ms: Some(3400),
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages: vec![
+                    plain(ChatRole::User, user_says, None),
+                    ChatMessage {
+                        reasoning: Some("先看一眼 diff\n再看测试".into()),
+                        tool_calls: vec![crate::domain::chat::ChatToolCall {
+                            id: call_id.into(),
+                            name: "bash".into(),
+                            arguments: r#"{"command":"ls"}"#.into(),
+                        }],
+                        ..plain(ChatRole::Assistant, "我跑一下", None)
+                    },
+                    plain(ChatRole::Tool, "TOOL-BODY-ONLY", Some(call_id)),
+                ],
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: agent.into(),
+                turn_id: turn_id.into(),
+                call_id: call_id.into(),
+                iter: 1,
+                name: "bash".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: at.into(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// ⭐⭐ 这一条是**整个工具的判据**：文字进档，**工具正文不进档**（只给指针）。
+    ///
+    /// 两个方向一起验 —— 只验「文字在」的话，一个「把结果也内联」的实现照样绿，
+    /// 而那正是要避开的（一天 1.7 MB × 复述一遍）。
+    #[test]
+    fn chat_dump_carries_the_words_and_only_points_at_tool_bodies() {
+        let db = fresh();
+        seed_turn(
+            &db,
+            "t1",
+            "t1#1",
+            "2026-11-19T01:00:00.000Z",
+            "c1",
+            "帮我看下这个 PR",
+        );
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+
+        // 正面：人话、模型的回复、思考都在
+        assert!(d.content.contains("帮我看下这个 PR"), "{}", d.content);
+        assert!(d.content.contains("我跑一下"), "{}", d.content);
+        assert!(
+            d.content.contains("> 先看一眼 diff"),
+            "思考要以 `> ` 打头（这样 grep -v '^> ' 就能只看说出口的话）：{}",
+            d.content
+        );
+
+        // 反面：工具**结果正文**一个字都不能进来
+        assert!(
+            !d.content.contains("TOOL-BODY-ONLY"),
+            "工具结果正文只该在 audit 档里：{}",
+            d.content
+        );
+
+        // 但读者得知道去哪儿找 —— 指针要在，而且带的是**真 seq**
+        let seq = db
+            .with(|conn| {
+                Ok(
+                    conn.query_row("SELECT seq FROM chat_tool_call LIMIT 1", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        assert!(
+            d.content.contains(&format!("audit seq={seq}")),
+            "要有指向 audit 档的 seq={seq}：{}",
+            d.content
+        );
+        assert!(d.content.contains("### call bash"), "{}", d.content);
+        assert_eq!(d.calls, 1);
+        assert_eq!(d.turns, 1);
+    }
+
+    /// 切天按**本地**时区 —— 跟 `dump_day` 同一套边界（`day_bounds_utc` 只写一处）。
+    ///
+    /// `2026-11-19T16:30:00Z` 在东八区是 **11-20 00:30**。
+    #[test]
+    fn chat_dump_splits_by_local_day_not_utc() {
+        let db = fresh();
+        seed_turn(
+            &db,
+            "t1",
+            "t1#1",
+            "2026-11-19T16:30:00.000Z",
+            "c1",
+            "半夜说的话",
+        );
+
+        let local_20 = dump_chat_day(&db, "t1", day("2026-11-20"), 480).unwrap();
+        assert_eq!(local_20.turns, 1, "16:30Z = 本地 11-20 00:30，该算 11-20");
+        assert!(local_20.content.contains("半夜说的话"));
+        assert!(
+            local_20.content.contains("turn=1 00:30:00"),
+            "轮头的时间是**本地时间**：{}",
+            local_20.content
+        );
+
+        let local_19 = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(local_19.turns, 0, "按 UTC 切会错把它算进 11-19");
+
+        // ⚠️ 负向对照：偏移 0（UTC）时它**确实**属于 11-19 ——
+        //    证明上面的 0 是「时区算对了」，不是「记录根本没进去」。
+        let utc = dump_chat_day(&db, "t1", day("2026-11-19"), 0).unwrap();
+        assert_eq!(utc.turns, 1);
+    }
+
+    /// 引擎注入的告知**不是人说的话** —— 混在一起会让「我说过吗」得到错答案。
+    #[test]
+    fn chat_dump_marks_injected_user_messages() {
+        let db = fresh();
+        let mut injected = plain(ChatRole::User, "[IMPORTANT] 会话焦点变了", None);
+        injected.origin = Some(ChatOrigin::Injected);
+        let mut real = plain(ChatRole::User, "这句是我打的", None);
+        real.origin = Some(ChatOrigin::User);
+        append_turn(
+            &db,
+            &ChatTurn {
+                id: "t1#1".into(),
+                agent_id: "t1".into(),
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+                elapsed_ms: None,
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages: vec![injected, real],
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert!(
+            d.content.contains("### user(注入)"),
+            "注入的要单独标出来：{}",
+            d.content
+        );
+        assert!(
+            d.content.contains("### user\n这句是我打的"),
+            "人打的就写 user：{}",
+            d.content
+        );
+    }
+
+    /// 带图的消息：**标记要落在它自己那一行下面**，而且跟 role 无关。
+    ///
+    /// ⚠️ 真库实测（adai 11-20）带 `parts` 的那**一条**是 **user** 消息
+    /// （「把这张截图里每个数字逐字抄下来」）—— 第一版只在 assistant 分支里写
+    /// 这个标记，于是 `multimodal` 计数是 1、档里却一处标记都没有。
+    /// **数和内容对不上**，是那种「看着有、其实没有」的假绿。
+    #[test]
+    fn multimodal_messages_are_marked_where_they_occur() {
+        let db = fresh();
+        let mut with_image = plain(ChatRole::User, "看图：这张截图记一下", None);
+        with_image.parts = vec![crate::domain::chat::ChatPart::Image {
+            url: "data:image/png;base64,AAAA".into(),
+        }];
+        append_turn(
+            &db,
+            &ChatTurn {
+                id: "t1#1".into(),
+                agent_id: "t1".into(),
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+                elapsed_ms: None,
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages: vec![with_image, plain(ChatRole::Assistant, "看到了", None)],
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.multimodal, 1, "要数出来（工具返回值里会报这个数）");
+        assert!(
+            d.content.contains("带结构化片段"),
+            "数出来了就必须在档里标出来，否则数和内容对不上：{}",
+            d.content
+        );
+        // 标记必须紧跟那条 user 消息之后，不能跑到别处
+        //
+        // ⚠️ 别用「包含那句话」找 —— 轮头里的预览**也**含这句话，会先命中轮头
+        //    （第一版就这么错了一次：断言红了，但它红在找错了行，不是功能坏了）。
+        let lines: Vec<&str> = d.content.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| *l == "看图：这张截图记一下")
+            .expect("正文那一行在（不是轮头预览）");
+        assert!(
+            lines[i + 1].contains("带结构化片段"),
+            "标记要紧跟那条消息：{:?}",
+            &lines[i..(i + 3).min(lines.len())]
+        );
+        // ⚠️ 反方向：图本身（data URL）不进档
+        assert!(!d.content.contains("base64"), "图片内容不该被抄进档里");
+    }
+
+    /// 调用跑完了但结果没落盘 —— **不能静默**，而且要说清是「有过但没了」
+    /// 还是「本来就没有输出」（`ok` 三态，跟 audit 档同一条判据）。
+    #[test]
+    fn chat_dump_marks_calls_without_a_result_body() {
+        let db = fresh();
+        // 只落调用，不落结果消息
+        record_tool_start(
+            &db,
+            &ToolCallRecord {
+                agent_id: "t1".into(),
+                turn_id: "t1#1".into(),
+                call_id: "c1".into(),
+                iter: 1,
+                name: "bash".into(),
+                arguments: r#"{"command":"sleep 9"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+            },
+        )
+        .unwrap();
+        append_turn(
+            &db,
+            &ChatTurn {
+                id: "t1#1".into(),
+                agent_id: "t1".into(),
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+                elapsed_ms: None,
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages: vec![plain(ChatRole::User, "跑一下", None)],
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.calls, 1, "流水里有就得进档 —— 不许因为没结果就消失");
+        assert_eq!(d.missing, 1);
+        assert!(
+            d.content.contains("没有结果") || d.content.contains("结果没落盘"),
+            "要标明为什么没有正文：{}",
+            d.content
+        );
+    }
+
+    /// 空的一天：**0 轮**，而且「哪些天有」要能查出来（指路）。
+    #[test]
+    fn empty_day_has_zero_turns_and_recent_days_point_the_way() {
+        let db = fresh();
+        seed_turn(&db, "t1", "t1#1", "2026-11-18T01:00:00.000Z", "c1", "前天");
+        seed_turn(&db, "t1", "t1#2", "2026-11-19T01:00:00.000Z", "c2", "昨天");
+        seed_turn(
+            &db,
+            "t3",
+            "t3#1",
+            "2026-11-19T02:00:00.000Z",
+            "c3",
+            "别人的",
+        );
+
+        let empty = dump_chat_day(&db, "t1", day("2026-11-17"), 480).unwrap();
+        assert_eq!(empty.turns, 0);
+
+        let days = days_with_turns_recent(&db, "t1", 480, 7).unwrap();
+        assert_eq!(
+            days,
+            vec![("2026-11-19".to_string(), 1), ("2026-11-18".to_string(), 1)],
+            "新的在前，且只数自己的"
+        );
+    }
+
+    /// 别人的轮次和消息一个字都不许出现。
+    #[test]
+    fn chat_dump_only_contains_your_own_conversation() {
+        let db = fresh();
+        seed_turn(
+            &db,
+            "t1",
+            "t1#1",
+            "2026-11-19T01:00:00.000Z",
+            "c1",
+            "我的事",
+        );
+        seed_turn(
+            &db,
+            "t3",
+            "t3#1",
+            "2026-11-19T01:00:00.000Z",
+            "c9",
+            "别人的事",
+        );
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.turns, 1);
+        assert!(d.content.contains("我的事"));
+        assert!(
+            !d.content.contains("别人的事"),
+            "别人的对话不能出现：{}",
+            d.content
+        );
+    }
+
+    /// 索引行就是查询语言：`grep -n '^## turn='` 必须能列出**每一轮**。
+    ///
+    /// ⚠️⚠️ 这条带着一个**真机上撞到的坑**（2026-11-21，拿 adai 11-20 的真库跑）：
+    /// 拿 `grep -c '^## '` 当索引数出 **200** 行，而实际只有 66 轮 ——
+    /// 多出来的 134 行是**消息正文里**的 markdown 小标题（`## 一、…`）。
+    /// 所以索引必须是 `^## turn=`，而这条测试把那个坑钉住：
+    /// 夹具里放一行以 `## ` 开头的人话，然后断言索引仍等于轮数。
+    #[test]
+    fn every_turn_gets_exactly_one_index_line() {
+        let db = fresh();
+        seed_turn(
+            &db,
+            "t1",
+            "t1#1",
+            "2026-11-19T01:00:00.000Z",
+            "c1",
+            "第一轮",
+        );
+        seed_turn(
+            &db,
+            "t1",
+            "t1#2",
+            "2026-11-19T02:00:00.000Z",
+            "c2",
+            "第二轮",
+        );
+        // ⚠️ 正文里自带一个 `## ` 小标题（agent 的回复经常长这样）
+        seed_turn(
+            &db,
+            "t1",
+            "t1#3",
+            "2026-11-19T03:00:00.000Z",
+            "c3",
+            "第三轮\n## 我自己写的标题\n正文",
+        );
+
+        let d = dump_chat_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        let heads: Vec<&str> = d
+            .content
+            .lines()
+            .filter(|l| l.starts_with("## turn="))
+            .collect();
+        assert_eq!(heads.len(), 3, "索引只能数轮头：{}", d.content);
+        assert!(
+            heads[0].contains("第一轮"),
+            "轮头要带一句人话：{}",
+            heads[0]
+        );
+        assert!(heads[2].contains("第三轮"), "{}", heads[2]);
+
+        // ⚠️ 反方向：正文里那行 `## ` **确实存在**也**确实会被 `^## ` 数进去** ——
+        //    证明上面用 `^## turn=` 是必要的，不是随手写长一点。
+        assert!(
+            d.content.lines().any(|l| l == "## 我自己写的标题"),
+            "正文要逐字保留（不能为了索引干净而改内容）：{}",
+            d.content
+        );
+        assert!(
+            d.content.lines().filter(|l| l.starts_with("## ")).count() > 3,
+            "用 '^## ' 当索引会被正文污染 —— 这个夹具必须能复现那个形状"
         );
     }
 }

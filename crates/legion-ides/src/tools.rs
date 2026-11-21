@@ -281,6 +281,12 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     set.add(Arc::new(crate::audit_tool::LegionAuditDumpTool::new(
         &scope,
     )));
+    // ⭐ 聊天记录调档（issue #755）：跟 audit 那份分工 ——
+    //    「干了什么」vs「说了什么」。工具正文只存一份（在 audit 档里），
+    //    这份只给 `audit seq=N` 指针。
+    set.add(Arc::new(crate::chat_dump_tool::LegionChatDumpTool::new(
+        &scope,
+    )));
 
     // ⭐⭐ 记忆三件套（issue #215）—— **接了记忆才装**
     //

@@ -393,11 +393,7 @@ pub struct Roots {
 /// `temp_dir()` 是 `/var/folders/.../T/`，**只有重启才清**（`tmp_cleaner` 只扫 `/tmp`）。
 /// 那是「没人清」的地方，正是本项目曾经攒下 58 个 `legion-test-home-*` 的那种坑。
 pub fn audit_dump_root() -> PathBuf {
-    if should_isolate_test_home() {
-        isolated_roots().data().join("audit-dump")
-    } else {
-        audit_dump_root_production()
-    }
+    dump_root("audit-dump", audit_dump_root_production)
 }
 
 /// 生产分支 —— **抽出来是为了能直接测**。
@@ -407,6 +403,28 @@ pub fn audit_dump_root() -> PathBuf {
 /// 见本文件头「纯函数纪律」）。
 fn audit_dump_root_production() -> PathBuf {
     std::env::temp_dir().join("legion-audit-dump")
+}
+
+/// 聊天记录档（`legion_chat_dump`）的落盘根。
+///
+/// 位置策略跟 [`audit_dump_root`] **完全一样**（系统临时目录、不进数据根），
+/// 但**必须是不同的目录** —— 两份档的文件名长得一模一样
+/// （`<agent>/<YYYY-MM-DD>.txt`），同一个根底下的同名文件会**静默互相覆盖**。
+pub fn chat_dump_root() -> PathBuf {
+    dump_root("chat-dump", chat_dump_root_production)
+}
+
+fn chat_dump_root_production() -> PathBuf {
+    std::env::temp_dir().join("legion-chat-dump")
+}
+
+/// 两个调档根共用的「隔离 vs 生产」选择 —— **只写一处**。
+fn dump_root(dir: &str, production: fn() -> PathBuf) -> PathBuf {
+    if should_isolate_test_home() {
+        isolated_roots().data().join(dir)
+    } else {
+        production()
+    }
 }
 
 impl Roots {
@@ -1598,6 +1616,54 @@ mod audit_dump_root_tests {
             !p.starts_with(data),
             "调档是缓存，不该跟资产住一起：{}",
             p.display()
+        );
+    }
+}
+
+/// 聊天记录档的位置策略 —— 跟 audit 那份同一套，但**目录必须分开**。
+#[cfg(test)]
+mod chat_dump_root_tests {
+    use super::*;
+
+    /// 生产分支落系统临时目录（不是数据根 —— 调档是缓存，不是资产）。
+    #[test]
+    fn production_root_is_the_system_temp_dir() {
+        let p = chat_dump_root_production();
+        assert!(
+            p.starts_with(std::env::temp_dir()),
+            "应当落在系统临时目录下，实际：{}",
+            p.display()
+        );
+        assert!(p.ends_with("legion-chat-dump"), "{}", p.display());
+
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        assert!(
+            !p.starts_with(roots.data()),
+            "调档是缓存，不该跟资产住一起：{}",
+            p.display()
+        );
+    }
+
+    /// ⭐⭐ **两个调档根不能是同一个目录。**
+    ///
+    /// 两份档的文件名形状一模一样（`<agent>/<YYYY-MM-DD>.txt`），
+    /// 同一个根底下就是**同一个文件** —— 后写的静默覆盖先写的，
+    /// 而且两个工具都会愉快地返回「已落盘」。
+    #[test]
+    fn chat_root_and_audit_root_are_different_directories() {
+        assert_ne!(
+            chat_dump_root_production(),
+            audit_dump_root_production(),
+            "聊天档和审计档会互相覆盖"
+        );
+    }
+
+    /// 隔离分支（测试进程）同样要分开 —— 否则 `cargo test` 里两份档互相踩。
+    #[test]
+    fn isolated_roots_are_different_too() {
+        assert_ne!(
+            dump_root("chat-dump", chat_dump_root_production),
+            dump_root("audit-dump", audit_dump_root_production)
         );
     }
 }
