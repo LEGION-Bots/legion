@@ -95,6 +95,7 @@
   import {
     SquareTerminal,
     Plug,
+    GalleryVerticalEnd,
     ChevronsUpDown,
     ChevronRight,
     Plus,
@@ -102,7 +103,6 @@
     Pin,
     LogOut,
   } from "@lucide/svelte";
-  import { LEGION_MARK } from "$lib/components/icons";
   import { startupStep } from "$lib/startup-step";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
@@ -496,19 +496,19 @@
           -->
           <Sidebar.MenuButton size="lg" class="cursor-default">
             <!--
-              ⭐ 品牌标记（2026-11-21 煊：「把图标换成我们的 icon」）。
+              ⚠️ 这位置是**工作区头像位**，不是产品 logo 位（2026-11-21 煊拍板）。
 
-              原来是 lucide 的 `GalleryVerticalEnd` —— 那是 shadcn 骨架阶段
-              随手拿的占位图形，跟 legion 没有任何关系。
+              shadcn TeamSwitcher 里这儿放的是「当前团队的头像」，右边两行是
+              团队名 + 套餐名（对应 legion / Local）。所以它将来该换成**当前工作区
+              的标识**，legion 本体只算「默认工作区」那一格。
 
-              形状在 `$lib/components/icons`（`LEGION_MARK`），几何从应用图标
-              `src-tauri/icons/legion-icon.svg` 推导，`icons.test.ts` 盯着两边
-              别各自演化。颜色走 `currentColor` ⇒ 跟着 chip 的 text 色走。
+              2026-11-21 换过一版 `LEGION_MARK`（`$lib/components/icons`），煊看到后
+              撤回：「我以为那个东西是产品 LOGO ICON」—— 既然语义是工作区头像，
+              占位图形反而比品牌标记诚实：现在还没有第二个工作区可切。
+              真正该放产品 logo 的登录页左上角已经有真标记了（`LoginPage.svelte`）。
             -->
-            <div
-              class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg"
-            >
-              <span class="size-5 [&>svg]:size-full">{@html LEGION_MARK}</span>
+            <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+              <GalleryVerticalEnd class="size-4" />
             </div>
             <div class="grid flex-1 text-start text-sm leading-tight">
               <span class="truncate font-medium">legion</span>
