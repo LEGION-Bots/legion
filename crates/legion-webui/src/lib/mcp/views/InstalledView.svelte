@@ -324,15 +324,27 @@
             <p class="boundary">{t().mcp.toolBoundary}</p>
           {/if}
 
+          <!--
+            ⚠️⚠️ **这三个还没做**（#798 阶段 0 止血）。
+
+            在此之前它们是**完全可点的样子**（hover、光标、边框都在），
+            点了什么也不发生：
+            · `设置` 的 onclick 设 `settingsTarget`，而全仓没有组件渲染它
+            · `查看原始 schema` / `删除` 干脆没有 onclick
+
+            现在一律 `disabled`。判据（#798）：**界面上不再有任何
+            「看着能点、点了没事」的元素** —— 而不是加个 `title` 去赌用户会悬停。
+
+            阶段 3 会把它们接上：设置复用安装表单（编辑态）、
+            schema 要新开一个读 toml 的 IPC、删除要 core 的 uninstall + 删文件。
+          -->
           <div class="acts">
-            <Button
-              variant="outline"
-              size="default"
-              onclick={() => mcpStore.openSettings(s)}
-            >
+            <Button variant="outline" size="default" disabled data-testid="mcp-acts-settings">
               {t().mcp.settings}
             </Button>
-            <Button variant="ghost" size="default">{t().mcp.viewSchema}</Button>
+            <Button variant="ghost" size="default" disabled data-testid="mcp-acts-schema">
+              {t().mcp.viewSchema}
+            </Button>
             <!--
               ⚠️ `ml-auto` + `text-destructive` 是**必须显式带**的。
 
@@ -341,10 +353,19 @@
               · `color: var(--danger)` 是语义色
               不带的话三个按钮全挤左边，而且“移除”看着跟“查看 Schema”一样。
             -->
-            <Button variant="ghost" size="default" class="ml-auto text-destructive">
+            <Button
+              variant="ghost"
+              size="default"
+              class="ml-auto text-destructive"
+              disabled
+              data-testid="mcp-acts-remove"
+            >
               {t().mcp.removeServer}
             </Button>
           </div>
+
+          <!-- 一句话说清为什么点不动 —— 放在按钮下面，不放在 title 里 -->
+          <p class="acts-note" data-testid="mcp-acts-note">{t().mcp.actsNotReady}</p>
         </div>
       {/if}
       </div>
@@ -839,6 +860,14 @@
     margin-top: var(--sp-3);
     padding-top: var(--sp-2);
     border-top: 1px solid var(--border-soft);
+  }
+
+  /* 三个按钮为什么点不动 —— 一句灰字，不抢视觉（跟 .tg-note 同一档） */
+  .acts-note {
+    margin: var(--sp-2) 0 0;
+    color: var(--text-4);
+    font-size: var(--fs-meta);
+    line-height: 1.6;
   }
 
   /*
