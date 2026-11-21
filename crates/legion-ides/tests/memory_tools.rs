@@ -844,19 +844,32 @@ fn local_day_start(ms: u64) -> u64 {
 
 /// 造一个跨三天的库：前天 2 条、昨天 3 条、今天 1 条。
 ///
-/// 每天内部取「当天中午 + i 小时」，保证落在同一天，且不跨日。
+/// 每天内部按「当天已过去那段」均匀铺开，保证落在同一天、且不在未来。
+///
+/// ⚠️ **必须用 `local_day_start`，不能用 `now / DAY * DAY`**（2026-11-22）。
+/// 后者是 **UTC 日界**：本地 +08:00 时它对应本地 08:00，于是本地 00:00–08:00
+/// 跑测试时「今天」会种到昨天、「昨天」种到前天 —— judge7 那 5 条必红。
+/// 同一个文件里的 `local_day_start` 上面已经写了这条禁忌，`judge8` 那段也早改了，
+/// 只有这个 helper 漏网；它只在**白天**的 CI 里被跑到过，所以一直没暴。
 fn seeded_three_days() -> (LegionMemoryView, Arc<InMemoryStore>) {
     let store = Arc::new(InMemoryStore::new());
     let now = now();
     // 升序种（理由见 `seeded`），从最早到最新
     for (day_offset, count) in [(2u64, 2usize), (1, 3), (0, 1)] {
-        let day_start = (now - day_offset * DAY) / DAY * DAY; // 粗对齐，只用于造数据
+        let day_start = local_day_start(now - day_offset * DAY);
+        // 今天只取**已过去**那段（凌晨 00:00:0x 时 `now - day_start` 接近 0，仍落在今天）；
+        // 过去的天整日都是已过去，直接铺满 24h。
+        let span = if day_offset == 0 {
+            now - day_start
+        } else {
+            DAY
+        };
         for i in 0..count {
             seed_one(
                 &store,
                 &format!("第{}天-第{}条", day_offset, i),
-                // 当天 01:00 起，每小时一条 —— 稳落在同一天
-                day_start + 3_600_000 * (i as u64 + 1),
+                // 按 (i+1)/(count+1) 均匀铺开 —— 不会贴在零点，也不会越到次日
+                day_start + span * (i as u64 + 1) / (count as u64 + 1),
             );
         }
     }
