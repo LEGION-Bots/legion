@@ -17,7 +17,19 @@
    * 三处尺寸不一样、实现也不一样，加个新能力（比如现在这个 bot 头像）
    * 就得改三遍，而且改漏一处没人发现。
    *
-   * ## 两条路径
+   * ## ⭐ 2026-11-21：不再需要「三点指示器」
+ *
+ * 0.2.1 的库**没有**任何看得清的「在干活」姿态（`thinking` 在 32px 下就是
+ * 眼睛挪 2px，我当年量过），所以 legion 自己在头像外挂了三个跳动的点。
+ *
+ * 0.3.0 有 `working`（丝带绕圈 + 眼睛跟着丝带走）和 `thinking`（身体让位给
+ * 一组符号，32px 下比原来清楚得多）⇒ **官方接管了这件事**，
+ * `ThinkingDots.svelte` 连同 `relative` 那层浮层一起删掉。
+ *
+ * ⚠️ 教训：当初补三点是因为「库做不到」；库一旦做到了，
+ *    自己那套就变成**重复表达**（两处都在说「它在忙」，而且占地方）。
+ *
+ * ## 两条路径
    *
    * ```
    * 有 avatar spec  → open-bot-avatar 渲染（会动、会看人、有 mood）
@@ -37,9 +49,8 @@
    *    32px 以上才舒服 —— 所以三处统一到 32，不给「随手写个 20px」的机会。
    */
   import { mountAvatar, type MountedAvatar, type AvatarOptions } from "open-bot-avatar/dom";
-  import type { AvatarDefinition } from "open-bot-avatar";
+  import type { AvatarDefinition, AvatarMood, AvatarState } from "open-bot-avatar";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
-  import ThinkingDots from "./ThinkingDots.svelte";
   import type { AvatarSpec } from "$lib/ipc/contract";
   import { cn } from "$lib/utils.js";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
@@ -51,8 +62,37 @@
     fallback,
     /** 边长（px）。**默认 32** —— 别随手传更小的，见文件头那条实测约束 */
     size = 32,
-    /** 状态。只有聊天区会传（那里有事件流）；其它地方保持 idle */
-    mood = "idle",
+    /**
+     * ⭐ **在干什么**（open-bot-avatar 0.3.0 的 `state`，六个值）。
+     *
+     * ## 跟 `mood` 是**两个轴**，别再混着用
+     *
+     * ```
+     * state: idle | thinking | working | waiting | blocked | done   ← 干什么
+     * mood : neutral | happy                                        ← 心情
+     * ```
+     *
+     * 0.2.1 只有一维 `mood: idle | thinking | happy`，状态和情绪是**糊在一起**的
+     * （`happy` 既是「干完了」又是「心情好」）。0.3.0 把它们拆开了 ——
+     * 所以这里也拆成两个 prop。
+     *
+     * ## ⚠️⚠️ 升级时踩的坑（记下来，别再踩）
+     *
+     * 0.3.0 的 `mood` 参数**还兼容**老写法：传 `mood: "thinking"` 会被当成
+     * `state = "thinking"` 解释（`dom/mount.js:175` 把 mood 同时当老 motion 传进去）。
+     * ⇒ 升级后如果继续用 `mood` 表达状态，**编译不报错、界面直接变空白**
+     *   （thinking 的 `bodyScale = 0`，身体没了）。
+     *   类型也拦不住 —— `AvatarOptions["mood"]` 至今写着 `| 'idle' | 'thinking'`。
+     *
+     * ⇒ **状态一律走 `state`**，`mood` 只用来表达心情。
+     */
+    // ⚠️ 解构时改名：这个组件里到处是 `$state(...)`，
+    //    如果局部变量就叫 `state`，`$state` 会被编译器当成
+    //    「订阅名为 state 的 store」⇒ 报 "Cannot use 'state' as a store"。
+    //    对外 prop 名仍叫 `state`（跟库一致），内部用 `avatarState`。
+    state: avatarState = "idle",
+    /** 心情。`happy` 只在 `done` 时有意义（眼睛变 `^^`）；其余时候别乱传 */
+    mood = "neutral",
     /** 无障碍标签。默认空串 = 装饰性（旁边本来就有名字文字） */
     label = "",
     /**
@@ -118,7 +158,8 @@
     avatar?: AvatarSpec | null;
     fallback: string;
     size?: number;
-    mood?: AvatarOptions["mood"];
+    state?: AvatarState;
+    mood?: AvatarMood;
     label?: string;
     followPointer?: boolean;
     canFollow?: boolean;
@@ -148,6 +189,11 @@
    *
    * 而 `thinking` 的「在思考」正是靠 `gazeX = 0.55, gazeY = -0.8`（往右上、眯眼）
    * 表达的 —— 被鼠标抢走之后就只剩「头歪 5 度」，32px 下根本看不出来。
+   * ⚠️ 0.3.0 之后判据从 `mood === "idle"` 变成 `state === "idle"`（v0.2.1 只有 mood 一维）。
+   *    `waiting` 也**不跟** —— 它歪头看向一边（`gazeX = 0.5`），那是「靠在旁边等着」，
+   *    追着鼠标反而把这个姿态破坏掉。而 `waiting` 只会出现在**没选中**的侧栏项上，
+   *    那里 `canFollow` 本来就是 `false`，两道口子都堵着。
+   *
    * ⇒ **这既是语义问题（思考时注意力在里面，不该追着鼠标），也是可见性问题。**
    *
    * `happy` 不受影响（那时 `eyeShape === 'happy'`，眼睛变 `^^`，不走这支）。
@@ -156,7 +202,7 @@
    *    （`dom/pointer.js` 的 `users++`），最后一个头像放开时才卸全局监听。
    */
   const follow = $derived(
-    canFollow && (followPointer ?? prefs.value.avatarFollow) && mood === "idle",
+    canFollow && (followPointer ?? prefs.value.avatarFollow) && avatarState === "idle",
   );
 
   const animated = $derived(anim ?? prefs.value.avatarAnim);
@@ -190,8 +236,13 @@
   /**
    * 挂载 / 卸载。
    *
-   * ⚠️ 依赖里**只放 `avatar` 和元素本身**，不放 `mood` ——
-   *    mood 变了只需要 `update()`，整个重建是浪费（而且会闪一下）。
+   * ⚠️ 依赖里**只放 `avatar` 和元素本身**，不放 `state` / `mood` ——
+   *    它们变了只需要 `update()`，整个重建是浪费（而且会闪一下）。
+   *
+   * ⚠️ 0.3.0 的 `stateAge` **不需要我们传** —— animator 自己记「这个 state
+   *    从什么时候开始」（`dom/mount.js:210` 把 `step.stateAge` 喂给 render）。
+   *    所以 working 的丝带、done 的庆祝都从切状态那一刻算起，不会因为
+   *    父组件重渲染而重置。
    */
   $effect(() => {
     const spec = avatar;
@@ -206,6 +257,7 @@
     mounted = mountAvatar(el, {
       definition: toDefinition(spec),
       color: spec.color ?? undefined,
+      state: avatarState,
       mood,
       label,
       followPointer: follow,
@@ -225,14 +277,14 @@
   });
 
   /**
-   * mood / label / followPointer 变了**只 update，不重建**。
+   * state / mood / label / followPointer 变了**只 update，不重建**。
    *
    * ⚠️ `followPointer` 也走这里 —— 库的 `update()` 内部会按引用计数
    *    装/卸全局指针监听（见 `dom/pointer.js`），不需要我们重建实例。
    */
   $effect(() => {
     if (!mounted) return;
-    mounted.update({ mood, label, followPointer: follow, still: !animated, renderer });
+    mounted.update({ state: avatarState, mood, label, followPointer: follow, still: !animated, renderer });
   });
 </script>
 
@@ -247,10 +299,10 @@
     ⚠️ `rounded-full overflow-hidden` 必须一起来 —— 库渲染的是方形 canvas，
        圆角靠外层裁（跟侧栏那个圆头像视觉一致）。
 
-    ⚠️⚠️ **外面那层 `relative`（2026-11-14 加，为了 thinking 三点）**：
-       `overflow-hidden` 是裁圆角用的，但它同时会**裁掉任何悬出去的浮层**。
-       三点指示器要露在头像外面 ⇒ 必须挂在**不被裁剪**的父层上。
-       两层都是 `size × size`，所以布局尺寸没变。
+    ⚠️ 外层 `div` **留着的理由变了**（2026-11-21）：
+       原来是为了让 thinking 三点浮到头像外（避开 `overflow-hidden` 的裁剪）。
+       三点删了之后它只剩「定尺寸 + shrink-0」，**留着是为了不动布局**
+       （外面还有 `span.av` 靠它撑 `margin-top` 的居中公式）。
   -->
 
   <div class="relative shrink-0" style="width: {size}px; height: {size}px;">
@@ -282,14 +334,13 @@
       className,
     )}
       style="width: {size}px; height: {size}px;"
+      data-state={avatarState}
       data-mood={mood}
       data-follow={follow ? "1" : "0"}
       role={label ? "img" : "presentation"}
       aria-label={label || undefined}
     ></div>
 
-    <!-- 三点指示器：悬在头像外，所以必须挂在这层（不被 overflow 裁） -->
-    <ThinkingDots {size} active={mood === "thinking"} />
   </div>
 {:else}
   <!-- 没有 spec ⇒ 退回首字母，跟改造前一模一样 -->
@@ -300,6 +351,5 @@
       </Avatar.Fallback>
     </Avatar.Root>
 
-    <ThinkingDots {size} active={mood === "thinking"} />
   </div>
 {/if}

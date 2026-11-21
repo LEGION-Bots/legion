@@ -61,7 +61,6 @@
      * ⚠️ **历史消息一律 `false`**（几个月前那轮不该现在还在笑），
      *    只有最新那条才可能为真。
      */
-    streaming = false,
     /**
      * 这个头像要不要播动画（默认 `true`）。
      *
@@ -84,7 +83,6 @@
     message: ChatMessage;
     peerAvatar?: string;
     peerAvatarSpec?: import("$lib/ipc/contract").AvatarSpec;
-    streaming?: boolean;
     animate?: boolean;
     startedAt?: number;
     isLatest?: boolean;
@@ -530,7 +528,7 @@
       <LiveAgentAvatar
         avatar={peerAvatarSpec}
         fallback={peerAvatar}
-        {streaming}
+        turn={message.kind === "assistant" ? message : null}
         {animate}
         canFollow={false}
         resetKey={message.id}

@@ -895,9 +895,14 @@
                         不是「当前打开的那个在不在跑」。侧栏本来就是「所有人的此刻状态」。
 
                         ⚠️ 用 `LiveAgentAvatar` 而不是裸 `AgentAvatar`：
-                           它内部做 streaming → mood 的**边沿检测**（识别「刚跑完」）。
+                           它内部做「在干什么 → state」的翻译 + **边沿检测**
+                           （`done` / `blocked` 是事件，演几秒就收）。
                            那段状态每个 agent 要独立一份，塞在这里会变成
                            `Record<string, boolean>` 一堆。
+
+                        ⭐ 2026-11-21：传的是 **turn 本身**（`chat.lastAssistant`），
+                           不是布尔 —— 「在推理」和「在跑工具」的区别只有
+                           `iters[].parts[].status` 知道。
                       -->
                       <!--
                         ⭐ **只有选中的那个跟随鼠标**（issue #432，2026-11-12 晚）
@@ -912,12 +917,22 @@
                            · **性能**：每个开着的头像都在每帧重算 gaze。
                              一屏只有一两个眼睛跟，比八个都在算便宜得多。
                       -->
+                      <!--
+                        ⭐ `place="sidebar"` 打开两件事（见 `phase.ts`）：
+                           · `idle` 且**没选中** ⇒ `waiting`（歪头靠着墙等着）
+                           · `thinking` ⇒ `working`（32px 下 thinking 会把身体缩没）
+                        ⚠️ `selected` 和 `canFollow` 目前是**同一个判据**，但不合并：
+                           前者是「用户在看它吗」（状态），后者是「有没有资格跟随」
+                           （视线）。语义不同，将来一个变了另个不用跟着变。
+                      -->
                       <LiveAgentAvatar
                         avatar={a.avatarSpec}
                         fallback={a.avatar}
-                        streaming={chat.hasLiveStream(a.id)}
+                        turn={chat.lastAssistant(a.id)}
                         resetKey={a.id}
                         canFollow={a.id === chat.agentId}
+                        place="sidebar"
+                        selected={a.id === chat.agentId}
                         size={32}
                       />
                       <!--

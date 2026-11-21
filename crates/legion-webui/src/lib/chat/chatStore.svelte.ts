@@ -3,6 +3,7 @@ import {
   applyEvent,
   appendUser,
   emptyState,
+  type AssistantTurn,
   type ChatMessage,
   type ChatState,
 } from "./reducer";
@@ -488,6 +489,34 @@ export function createChatStore() {
   }
 
   /**
+   * ⭐ **这个 agent 最后一个 assistant 轮次**（不管在跑还是早跑完了）。
+   *
+   * ## 为什么需要它（`hasLiveStream` 不够了）
+   *
+   * 头像状态机（`$lib/avatar/phase.ts`）要从 `iters[].parts[].status`
+   * 判断「在推理」还是「在跑工具」—— 一个布尔回答不了。
+   *
+   * ## 为什么返回最后一个，而不是「只看在跑的」
+   *
+   * 判据是纯函数的事：`livePhaseOf` 遇到 `status !== "streaming"` 返回 `idle`。
+   * 这里多一刀过滤会**丢掉「刚结束」的那个人是谁** ——
+   * 而「刚结束」正是边沿检测要的（`endedWith` 要读它的 `status`）。
+   *
+   * ⚠️ 找不到就是 `null`，**别兜底造一个空 turn** ——
+   *    `null` 的含义是「没有这一轮」，空 turn 的含义是「跑了一轮但什么都没说」，
+   *    两者在 `endedWith` 里会给出不同的答案（`null` vs `ok`）。
+   */
+  function lastAssistant(id: string): AssistantTurn | null {
+    const msgs = byAgent[id]?.state.messages;
+    if (!msgs) return null;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.kind === "assistant") return m;
+    }
+    return null;
+  }
+
+  /**
    * ⭐ **重置**成给定的一批消息（**整体替换**，不跟内存合并）。
    *
    * ## 跟 `load()` 的区别（这不是重复函数，语义不同）
@@ -545,6 +574,7 @@ export function createChatStore() {
     turnStartOf,
     isHydrated,
     hasLiveStream,
+    lastAssistant,
     connect,
     disconnect,
     send,

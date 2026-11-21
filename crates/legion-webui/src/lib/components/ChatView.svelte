@@ -785,24 +785,6 @@
     void snapToTurnStart();
   });
   /**
-   * ⭐ **这条消息现在是不是在流式生成**（2026-11-12，煊：
-   *    「聊天消息流的头像要有动作」）。
-   *
-   * ## 为什么由 ChatView 算
-   *
-   * 「这条是不是最新那条」是**列表的知识** —— 单条消息不知道排名。
-   * 这跟 `isLatest` 同一条判据（那个 prop 就是先例）。
-   *
-   * ## ⚠️ 为什么只返回布尔，不返回 mood
-   *
-   * `thinking / happy` 的切换需要**边沿检测**（识别「刚跑完」），
-   * 而那个状态每个 agent 要独立一份。放在这里就是一堆
-   * `Record<string, boolean>` —— 那是 `LiveAgentAvatar` 的活。
-   *
-   * ⇒ 这里只回答「在不在跑」，表情由组件自己演。
-   *    **历史消息永远 `false`** —— 几个月前那轮不该现在还笑。
-   */
-  /**
    * ⭐ **最后一个 turn 的 id** —— 只有它里面的头像才播动画
    *    （issue #432，2026-11-12 晚）。
    *
@@ -843,10 +825,6 @@
     return turnIdOf(m.id) === lastTurnId;
   }
 
-  function isLive(m: ChatMessage, idx: number): boolean {
-    if (idx !== messages.length - 1) return false;
-    return m.kind === "assistant" && m.status === "streaming";
-  }
 </script>
 
 <!--
@@ -926,7 +904,6 @@
         {peerAvatarSpec}
         startedAt={m.kind === "assistant" ? turnStartOf?.(turnIdOf(m.id)) : undefined}
         isLatest={idx === messages.length - 1}
-        streaming={isLive(m, idx)}
         animate={isInLastTurn(m)}
         onContinue={onContinue ? () => onContinue(m) : undefined}
         {onAskChoice}
