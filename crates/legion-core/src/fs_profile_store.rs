@@ -45,6 +45,33 @@ const CUSTOM_MAX_CHARS: usize = 5;
 /// 评价标签的**个数**上限
 const TAG_MAX_COUNT: usize = 5;
 
+/// 评价标签的校验 —— **`create` 和 `update_tags` 共用这一份**（issue #772）。
+///
+/// ## ⚠️ 为什么抽成函数，而不是各写一遍
+///
+/// 两条入口都会写 `tags`：新建时给一组，之后在详情区改。判据必须**完全一致** ——
+/// 不然「新建时第 6 个被拒、改的时候却存进去了」这种漂移迟早发生。
+/// （本仓的老坑：同一判据两份实现，漂了才有人发现。）
+///
+/// ⚠️ **按码点算**（`chars().count()`）—— 不是字节、不是 UTF-16 码元。
+fn validate_tags(tags: &[String]) -> Result<(), ProfileError> {
+    if tags.len() > TAG_MAX_COUNT {
+        return Err(ProfileError::TooManyTags {
+            got: tags.len(),
+            max: TAG_MAX_COUNT,
+        });
+    }
+    for tag in tags {
+        if tag.chars().count() > CUSTOM_MAX_CHARS {
+            return Err(ProfileError::CustomTooLong(tag.clone()));
+        }
+        if tag.trim().is_empty() {
+            return Err(ProfileError::EmptyTag);
+        }
+    }
+    Ok(())
+}
+
 /// Windows 保留名 —— 它们是**非法目录名**，创建会失败或行为诡异。
 ///
 /// ⚠️ 这个黑名单必须在**领域层**（不是只在 UI）：
@@ -300,25 +327,11 @@ impl ProfileStore for FsProfileStore {
             return Err(ProfileError::NicknameRequired);
         }
 
-        // 评价标签：**按码点算**（不是字节、不是 UTF-16 码元）
+        // 评价标签：跟 `update_tags` **同一份判据**（见 `validate_tags`）。
         //
-        // ⚠️ 两条限制都在这儿挡（前端也挡，但**后端是最后一道**）：
-        //    单个 ≤ 5 码点 · 总共 ≤ 5 个
+        // ⚠️ 前端也挡，但**后端是最后一道** —— 绕过界面的路径也得挡住。
         if let Some(p) = &personality {
-            if p.tags.len() > TAG_MAX_COUNT {
-                return Err(ProfileError::TooManyTags {
-                    got: p.tags.len(),
-                    max: TAG_MAX_COUNT,
-                });
-            }
-            for tag in &p.tags {
-                if tag.chars().count() > CUSTOM_MAX_CHARS {
-                    return Err(ProfileError::CustomTooLong(tag.clone()));
-                }
-                if tag.trim().is_empty() {
-                    return Err(ProfileError::EmptyTag);
-                }
-            }
+            validate_tags(&p.tags)?;
         }
 
         let home = self.root.join(id);
@@ -423,6 +436,41 @@ impl ProfileStore for FsProfileStore {
          *   （抽成 `write_meta_patched`，见下）。
          */
         self.write_meta_patched(&home, |m| m.avatar = avatar)
+    }
+
+    fn update_tags(&self, id: &str, tags: Vec<String>) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+
+        // 跟 `create` 同一份判据（`validate_tags`）—— 别在两边各写一遍。
+        validate_tags(&tags)?;
+
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        /*
+         * ⚠️⚠️ 这个比 `update_nickname` 多一层坑：`tags` 是 `Personality` 的字段，
+         * 跟四轴**同一个结构体**。
+         *
+         * 所以不能写成
+         * `LegionMeta { personality: Some(Personality { tags, ..Default::default() }) }`
+         * —— 那会把表达量/思维/姿态/情绪**一起清空**，而且是静默的：
+         * 用户只想改个评价，结果它的性格没了。
+         *
+         * 正确形状：
+         *   ① 取出原来的 Personality（没有就 default，老 profile 就是这种情况）
+         *   ② 只换 tags，四轴原样不动
+         *   ③ ⭐ **改完如果整个 Personality 空了（四轴本来也没设、tags 也被清空），
+         *      写回 `None`** —— 不能留一个空的 `[personality]` 段。
+         *      这跟 `create` 里 `filter(|p| !p.is_empty())` 是**同一条不变量**：
+         *      「一个都没设」在磁盘上的表示是「没有这一段」，不是「有一个空段」。
+         */
+        self.write_meta_patched(&home, move |m| {
+            let mut p = m.personality.take().unwrap_or_default();
+            p.tags = tags;
+            m.personality = if p.is_empty() { None } else { Some(p) };
+        })
     }
 
     fn update_model(
@@ -901,6 +949,191 @@ mod tests {
         let found = all.iter().find(|p| p.id == "legacy").expect("必须能读出来");
         assert_eq!(found.nickname.as_deref(), Some("老家伙"));
         assert_eq!(found.avatar, None, "没有 avatar 字段 ⇒ None，不是报错");
+    }
+
+    // ────────── update_tags（issue #772）──────────
+
+    #[test]
+    fn update_tags_改得掉_而且返回磁盘真相() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let after = s
+            .update_tags("adai", vec!["较真".into(), "记性好".into()])
+            .expect("应该成功");
+
+        let tags = after.personality.as_ref().map(|p| p.tags.clone());
+        assert_eq!(tags, Some(vec!["较真".to_string(), "记性好".to_string()]));
+
+        // ⭐ 返回的是**重新读出来的**，不是回显 —— 所以 list 也得看得到
+        let found = s.get("adai").unwrap().unwrap();
+        assert_eq!(
+            found.personality.map(|p| p.tags),
+            Some(vec!["较真".to_string(), "记性好".to_string()])
+        );
+    }
+
+    #[test]
+    fn update_tags_不能弄丢四轴和昵称头像() {
+        // ⚠️⚠️ **这条是 issue #772 拍板的守门人**。
+        //
+        // `tags` 跟四轴**同一个 Personality 结构体**，而 `legion.toml` 是整文件覆盖写的。
+        // 如果实现写成 `personality: Some(Personality { tags, ..default() })`，
+        // 四轴会被一起清空 —— 用户只想改个评价，结果它的性格没了，而且是静默的。
+        let (_d, s) = store();
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: Some(Thinking::Rigorous),
+            tags: vec!["旧评价".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p), None, None, None).unwrap();
+        s.update_avatar("adai", Some(sample_avatar())).unwrap();
+
+        let after = s
+            .update_tags("adai", vec!["新评价".into()])
+            .expect("应该成功");
+
+        assert_eq!(after.nickname.as_deref(), Some("阿呆"), "⭐ 昵称不能丢");
+        assert!(after.avatar.is_some(), "⭐ 头像不能丢");
+        let got = after
+            .personality
+            .expect("四轴还在，personality 不能变 None");
+        assert_eq!(
+            got.expressiveness,
+            Some(Expressiveness::Terse),
+            "⭐ 表达量不能丢"
+        );
+        assert_eq!(got.thinking, Some(Thinking::Rigorous), "⭐ 思维不能丢");
+        assert_eq!(got.tags, vec!["新评价".to_string()], "tag 要换成新的");
+    }
+
+    #[test]
+    fn update_tags_传空数组是清空不是报错() {
+        // issue #772 验收第 6 条：空数组合法（= 清空评价，不是报错）
+        let (_d, s) = store();
+        let p = Personality {
+            thinking: Some(Thinking::Rigorous),
+            tags: vec!["较真".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p), None, None, None).unwrap();
+
+        let after = s.update_tags("adai", vec![]).expect("清空不该报错");
+
+        let got = after.personality.expect("四轴还在 ⇒ personality 仍然存在");
+        assert!(got.tags.is_empty(), "tags 该空");
+        assert_eq!(
+            got.thinking,
+            Some(Thinking::Rigorous),
+            "⭐ 四轴不能被清空带走"
+        );
+    }
+
+    #[test]
+    fn update_tags_清空后若四轴也空则整段消失() {
+        // ⭐ 那条不变量：「一个都没设」在磁盘上的表示是「没有 [personality] 这一段」，
+        //    不是「有一个空段」。跟 `create` 里 `filter(|p| !p.is_empty())` 同一条。
+        let (d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        s.update_tags("adai", vec!["较真".into()]).unwrap();
+
+        let after = s.update_tags("adai", vec![]).expect("应该成功");
+        assert_eq!(after.personality, None, "⭐ 全空 ⇒ 必须是 None，不是空对象");
+
+        let toml =
+            std::fs::read_to_string(d.path().join("profiles").join("adai").join("legion.toml"))
+                .unwrap();
+        assert!(
+            !toml.contains("[personality]"),
+            "磁盘上不该留空的 [personality] 段：\n{toml}"
+        );
+    }
+
+    #[test]
+    fn update_tags_超过五个被拒() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let err = s
+            .update_tags(
+                "adai",
+                vec![
+                    "一".into(),
+                    "二".into(),
+                    "三".into(),
+                    "四".into(),
+                    "五".into(),
+                    "六".into(),
+                ],
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::TooManyTags { got: 6, max: 5 }),
+            "该是 TooManyTags，实际 {err:?}"
+        );
+    }
+
+    #[test]
+    fn update_tags_单个超五码点被拒() {
+        // ⚠️ 按**码点**算："abcdef" 6 个码点 ⇒ 拒；"一二三四五" 5 个 ⇒ 过
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let err = s.update_tags("adai", vec!["abcdef".into()]).unwrap_err();
+        assert!(
+            matches!(err, ProfileError::CustomTooLong(_)),
+            "实际 {err:?}"
+        );
+
+        s.update_tags("adai", vec!["一二三四五".into()])
+            .expect("正好 5 个码点该过");
+    }
+
+    #[test]
+    fn update_tags_纯空格被拒() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let err = s.update_tags("adai", vec!["   ".into()]).unwrap_err();
+        assert!(matches!(err, ProfileError::EmptyTag), "实际 {err:?}");
+    }
+
+    #[test]
+    fn update_tags_找不到人就是_not_found() {
+        let (_d, s) = store();
+        let err = s.update_tags("nobody", vec!["较真".into()]).unwrap_err();
+        assert!(matches!(err, ProfileError::NotFound(_)), "实际 {err:?}");
+    }
+
+    #[test]
+    fn update_tags_原子写不留_tmp_垃圾() {
+        let (d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        s.update_tags("adai", vec!["较真".into()]).unwrap();
+
+        let leftovers: Vec<_> = std::fs::read_dir(d.path().join("profiles").join("adai"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不该留下临时文件：{leftovers:?}");
+    }
+
+    #[test]
+    fn update_tags_给没有_legion_toml_的老_profile_也能用() {
+        // 老 profile 没有 legion.toml（昵称/人格/头像全空）⇒ 写 tags 要能凭空建出这个文件
+        let (d, s) = store();
+        std::fs::create_dir_all(d.path().join("profiles").join("oldie")).unwrap();
+
+        let after = s
+            .update_tags("oldie", vec!["较真".into()])
+            .expect("老 profile 也该能用");
+        assert_eq!(
+            after.personality.map(|p| p.tags),
+            Some(vec!["较真".to_string()])
+        );
     }
 
     #[test]

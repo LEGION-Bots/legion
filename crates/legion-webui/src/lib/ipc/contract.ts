@@ -956,10 +956,14 @@ export type DiscoveredAgent = {
    */
   nickname?: string;
   /**
-   * 个性底色（4 轴 + 1 自定义）—— 出生时设定的，**创建后不可改**。
+   * 个性底色（4 轴 + 评价标签）。
    *
-   * ⚠️ 缺省 = **没有设定过**（老 profile）。UI 要显示「未设定」，
-   * **绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
+   * ⭐ **四轴创建后锁死，评价标签可改**（issue #772，2026-11-20 煊拍板）：
+   * 四轴从固定枚举里挑、是骨架；评价是用户自由写的「用户怎么看它」——
+   * 用户当然能改自己的看法（走 `updateAgentTags`）。
+   *
+   * ⚠️ 缺省 = **没有设定过**（老 profile，或四轴都没选且评价也清空了）。
+   * UI 要显示「未设定」，**绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
    */
   personality?: Personality;
   /**
@@ -1360,7 +1364,7 @@ export interface Commands {
    *
    * - `id`：`^[a-z0-9_]{2,24}$`，且**不含 Windows 保留名**（`con` / `prn` / `aux` /
    *   `nul` / `com1-9` / `lpt1-9`），不以点或空格结尾 —— 它是**目录名**
-   * - `custom`：**≤ 5 个码点**（`[...s].length`，不是 `.length`）
+   * - `tags`（评价）：每个 **≤ 5 个码点**（`[...s].length`，不是 `.length`），最多 **5 个**
    *
    * 契约层不写校验逻辑（那是实现的事），但**校验规则写在这儿**，
    * 免得前端和后端各写一套、慢慢漂移。
@@ -1379,15 +1383,16 @@ export interface Commands {
     result: { agent: DiscoveredAgent };
   };
   /**
-   * ⭐ **改昵称** —— 唯一允许改的字段。
+   * ⭐ **改昵称** —— 纯显示层，可改。
    *
-   * ## 为什么只有昵称可改
+   * ## 哪些字段可改（2026-11-20 拆成两类）
    *
    * | 字段 | 可改 | 为什么 |
    * |---|---|---|
    * | `nickname` | ✅ | **纯显示层**，不进 system prompt |
+   * | `tags`（评价） | ✅ | **用户对它的看法**（#772，走 `updateAgentTags`） |
    * | `id` | ❌ | 它是身份（记忆里那句自我介绍还是旧 id） |
-   * | `personality` | ❌ | **会注入 system prompt**，改它 = 改人格 |
+   * | 四轴 | ❌ | 从固定枚举里挑，是**骨架**；改它没有天然边界（#772 煊拍板锁死） |
    *
    * ⚠️ 这条是查过代码的：`system_prompt_for()` 用的是 `spec.id()`，
    * **从头到尾没读 nickname**（`crates/legion-ides/src/host.rs`）。
@@ -1421,6 +1426,36 @@ export interface Commands {
    */
   updateAgentAvatar: {
     args: { id: string; avatar: AvatarSpec | null };
+    result: DiscoveredAgent;
+  };
+  /**
+   * ⭐ **改评价标签**（issue #772）—— 用户对它的看法，**可改**。
+   *
+   * ## 为什么这个能改，四轴不能
+   *
+   * 同样是 `personality` 的字段，但两者不是一类东西：
+   *
+   * | | 四轴 | `tags` |
+   * |---|---|---|
+   * | 怎么填 | 从**固定枚举**里挑 | 用户**自由写** |
+   * | 语义 | 「它是谁」 | 「用户怎么描述它」 |
+   *
+   * 用户的看法当然可以改。（2026-11-20 煊拍板：**只放开 tags，四轴继续锁死**。）
+   *
+   * ## 语义
+   *
+   * · 空数组 = **清空评价**，合法（不是报错）
+   * · 多于 5 个 / 单个超 5 码点 / 只有空格 ==> 后端报错（`ProfileError` 转成字符串）
+   * · 返回**改完重新读出来的** profile
+   *
+   * ## ⚠️ 后端必须保住四轴
+   *
+   * `tags` 跟四轴是**同一个 `Personality` 结构体**，而 `legion.toml` 是整文件覆盖写的。
+   * 后端走 `write_meta_patched`（读 → 只换 tags → 原子写回），
+   * 并有专门测试守着「改 tags 不能弄丢四轴 / 昵称 / 头像」。
+   */
+  updateAgentTags: {
+    args: { id: string; tags: string[] };
     result: DiscoveredAgent;
   };
   /**

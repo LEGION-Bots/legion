@@ -636,6 +636,10 @@ export const en: Messages = {
     partnerRemove: "Remove",
 
     avatarPickTitle: "Change avatar",
+    avatarPickCta: "Change avatar",
+    toastAvatarAfterCreateFailed: (why: string) =>
+      `Partner created, but the avatar didn't save: ${why}. Click its avatar in the detail pane to retry`,
+    avatarSaveFailed: (why: string) => `Avatar didn't save: ${why}`,
     avatarPickHint: "Pick a shape and a color. It shows in the sidebar, the chat header, and beside every message from this agent.",
     avatarPreviewLabel: "Preview",
     avatarPreviewHint: "Hit Save when you like it",
@@ -699,8 +703,6 @@ export const en: Messages = {
       generic: "Diagram",
     },
     save: "Save",
-    partnersImmutableNote:
-      "Personality and notes are injected into its prompt, so they can't be changed after creation (changing them would change who it is). Edit its profile config by hand if you really need to.",
 
     newPartner: "New partner",
     noMemory: "No memory yet",
@@ -725,7 +727,8 @@ export const en: Messages = {
     nickHint: "What you call it — the badge and the sidebar avatar both use this name.",
     nickRequired: "Required",
     nickTooLong: "At most 12 characters",
-    nickAvatarHint: (a: string) => `Avatar will show "${a}"`,
+    nickAvatarHint: (a: string) => `Falls back to "${a}" if you don't pick one`,
+    nickAvatarPicked: "Avatar picked — click the avatar above to change it",
 
     personalitySection: "Personality",
     personalityDesc: "Pick a few strokes. Leaving them unset is fine — let it grow.",
@@ -759,6 +762,7 @@ export const en: Messages = {
     badgeUnnamed: "Unnamed",
     badgeTags: "Impressions",
     badgeUntagged: "Not filled",
+    badgeEdit: "Edit",
 
     deleteTitle: (name: string) => `Remove ${name}?`,
     deleteBody: (size: string) => `It disappears from your partners, and all its memory (${size}) goes with it.`,
@@ -775,14 +779,15 @@ export const en: Messages = {
     deleteFailed: (why: string) => `Remove failed: ${why}`,
 
     confirmTitle: "Submit this application?",
-    confirmBody: "The following can't be changed after submission:",
+    confirmBody: "Double-check these:",
     confirmId: (id: string) => `id: ${id}`,
     confirmNick: (nick: string) => `Nickname: ${nick}`,
     confirmTraits: (traits: string) => `Personality: ${traits}`,
     confirmTraitsUnset: "Personality: (not set)",
     confirmTags: (tags: string) => `Impressions: ${tags}`,
     confirmTagsUnset: "Impressions: (not filled)",
-    confirmWarn: "To change it you'd have to delete and recreate it — all its memory would be gone.",
+    confirmWarn:
+      "id and personality are fixed once created — changing them means deleting and recreating, and all its memory goes with it. Nickname and impressions can be changed anytime.",
     confirmThinkAgain: "Let me reconsider",
     confirmOk: "Confirm",
     submitApply: "Submit application",

@@ -40,7 +40,7 @@
    * ## 保留的业务逻辑（一行没动语义）
    *
    * · id 校验（大小写 / 中文 / 空格 / 字符 / 保留字 / 长度 / 重名）
-   * · 昵称必填 + 就地改（只有昵称能改，`id` 和 `personality` 创建后不可改）
+   * · 昵称必填 + 就地改（评价也能改；`id` 和四轴创建后不可改）
    * · 评价 = **标准 Tag Input**（Enter / 逗号加，Backspace 删最后，点 × 删，粘贴拆分）
    * · 删除 = 输入 id 才能确认（移进回收站，可找回）
    * · 创建前二次确认
@@ -72,15 +72,15 @@
 
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import * as Avatar from "$lib/components/ui/avatar/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
-  import { Plus, X, ChevronLeft, Pencil, User } from "@lucide/svelte";
+  import { Plus, ChevronLeft, Pencil, User } from "@lucide/svelte";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
+  import TagInput from "./TagInput.svelte";
 
   /**
    * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
@@ -250,11 +250,32 @@
   /**
    * 换头像 dialog 开着没有。
    *
-   * ⚠️ **只有详情区那个头像会打开它**（煊：「现在就只在 settings/伙伴 详情
-   *    Avatar 那里做这个换头像。其他 Avatar 组件都不做点击换头像。」）
+   * ⚠️ **只有两个头像会打开它**：详情区那个（2026-11-12）和**新建表单里那个**
+   *    （2026-11-21，issue #771）。
    *    —— 侧栏 / 聊天头 / 消息里的头像都不响应点击。
    */
   let avatarOpen = $state(false);
+
+  /**
+   * ⭐ 这次打开 dialog 是**给谁用的**（issue #771）。
+   *
+   * 同一个 dialog 被两处用，但「存到哪」完全不同：
+   *
+   * | 来源 | onSave 干什么 |
+   * |---|---|
+   * | `"detail"` | 立刻 `updateAgentAvatar` 落盘 + 刷新列表 |
+   * | `"form"` | **只暂存到 `pickedFormAvatar`** —— 那时人还没建出来，没东西可写 |
+   *
+   * ⚠️ 两个 `$state` 而不是一个 `"form" | "detail" | null`：
+   *    `bind:open` 需要布尔。拆成「开没开」+「给谁开」两个问题，各自只有一个值。
+   */
+  let avatarFor = $state<"form" | "detail">("detail");
+
+  /** 开 dialog（两处入口都走这里，不各自写一遍） */
+  function openAvatarPicker(forWhom: "form" | "detail") {
+    avatarFor = forWhom;
+    avatarOpen = true;
+  }
 
   /**
    * 存头像。
@@ -268,6 +289,74 @@
     if (!detail) return;
     await ipc.call("updateAgentAvatar", { id: detail.id, avatar: spec });
     await wb.loadAgents();
+  }
+
+  /**
+   * dialog 确认时的分流（issue #771）。
+   *
+   * ⚠️ 失败要**抛出去**让 dialog 不关、并在它里面显错 ——
+   *    静默关掉等于告诉用户「存好了」。
+   */
+  async function onAvatarPicked(spec: import("$lib/ipc/contract").AvatarSpec) {
+    if (avatarFor === "form") {
+      // 人还没建出来 —— 只暂存，提交时再落盘
+      pickedFormAvatar = spec;
+      return;
+    }
+    await saveAvatar(spec);
+  }
+
+  /* ══════════ ⭐ 详情区改评价（issue #772） ══════════ */
+  //
+  // 2026-11-20 煊拍板：**只放开 tags，四轴继续锁死**。
+  // 理由：tags 是「用户怎么描述它」—— 用户的看法当然能改；
+  //       四轴从固定枚举里挑，是骨架，改它没有天然边界。
+  //
+  // ⚠️ 不重建 session、不提「重启生效」、不提示「会影响人格」（煊 2026-11-21 口径）：
+  //    评价就是这个字段，能存能读，界面上不引入额外概念。
+
+  /** 正在改谁的评价（`null` = 没在改）。用 id 而不是 bool —— 换人时自然退出编辑态 */
+  let editingTagsId = $state<string | null>(null);
+  /** 编辑中的草稿（**数组**，TagInput 直接绑它） */
+  let tagsDraft = $state<string[]>([]);
+  let tagsSaving = $state(false);
+  let tagsError = $state<string | null>(null);
+
+  function startEditTags(a: DiscoveredAgent) {
+    editingTagsId = a.id;
+    tagsDraft = [...(a.personality?.tags ?? [])];
+    tagsError = null;
+  }
+
+  function cancelEditTags() {
+    editingTagsId = null;
+    tagsDraft = [];
+    tagsError = null;
+  }
+
+  /**
+   * 存评价。
+   *
+   * ⚠️ 存完要 **`wb.loadAgents()` 重新拉一次** —— 跟 `saveAvatar` 同一条判据：
+   *    左栏 / 侧栏 / 聊天头读的都是 `wb.profiles` **同一份真源**，
+   *    只改本地那个 `detail` 会立刻长出两个事实源。
+   *
+   * ⚠️ 失败必须**说出来**（后端会报超限 / 空标签），不能静默关掉编辑态。
+   */
+  async function saveTags() {
+    if (!detail) return;
+    tagsSaving = true;
+    tagsError = null;
+    try {
+      await ipc.call("updateAgentTags", { id: detail.id, tags: [...tagsDraft] });
+      editingTagsId = null;
+      tagsDraft = [];
+      await wb.loadAgents();
+    } catch (e) {
+      tagsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      tagsSaving = false;
+    }
   }
 
   /* ══════════ 昵称就地改 ══════════ */
@@ -312,9 +401,6 @@
    * 不是任何设计系统的模式（煊 2026-10-25 点破：「感觉是我们自己瞎掰的」）。
    */
   let tags = $state<string[]>([]);
-  let tagDraft = $state("");
-  let tagHintText = $state("");
-  let tagHintIsErr = $state(false);
 
   let creating = $state(false);
   let createError = $state<string | null>(null);
@@ -384,27 +470,29 @@
     newId.trim().length > 0 && newNick.trim().length > 0 && idError === null && nickError === null,
   );
 
-  /* ══════════ 评价标签（按码点算，不是 UTF-16 码元）══════════ */
-
-  /** 单个标签的字数上限 */
-  const TAG_ONE_MAX = 5;
-  /** 标签个数上限 */
-  const TAG_MAX = 5;
-
-  const tagDraftLen = $derived([...tagDraft].length);
-
   /**
-   * ⚠️ **不预截断**（2026-10-25 煊：哪有输完帮用户截断的）。
+   * ⭐ **用户挑的头像**（issue #771）—— `null` = 没挑，退回首字母兜底。
    *
-   * 打第 6 个字**就该看到那个字**，同时提示变红 —— 他才知道自己超了、才能自己删。
-   * 偷偷吞掉输入 = 用户以为自己打进去了，实际没有（**最糟的一种**：
-   * 既没提示，结果又和他想的不一样）。
+   * ## ⚠️⚠️ 为什么不能继续用 `formAvatar` 那个 derived
+   *
+   * 它原来是 `$derived(avatarOf(昵称))`。加了「用户选头像」之后如果还让它跟着昵称变，
+   * 就会出这个 bug：
+   *
+   * > 用户挑了一个头像 → 发现昵称不好听、改了一下 → **头像被静默重置成首字母**
+   *
+   * 正确形状（判据）：
+   *
+   * ```
+   * 显示的头像 = 用户挑了的 ? 挑的 : avatarOf(昵称)   // 后者只是兜底
+   * ```
+   *
+   * ⇒ 拆成 `pickedFormAvatar`（$state，用户挑的）+ `fallbackAvatar`（$derived，兜底）。
+   *   **只在 `pickedFormAvatar == null` 时才用派生值。**
    */
-  const tagDraftTooLong = $derived(tagDraftLen > TAG_ONE_MAX);
-  const tagsFull = $derived(tags.length >= TAG_MAX);
+  let pickedFormAvatar = $state<import("$lib/ipc/contract").AvatarSpec | null>(null);
 
-  /** 新建表单里的实时头像 —— `avatarOf` 跟主界面共用 */
-  const formAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
+  /** 新建表单里的兜底首字母 —— `avatarOf` 跟主界面共用（**只是兜底**） */
+  const fallbackAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
 
   /* ══════════ 创建 ══════════ */
 
@@ -413,9 +501,8 @@
     newNick = "";
     picked = { expressiveness: null, thinking: null, posture: null, temperament: null };
     tags = [];
-    tagDraft = "";
-    tagHintText = "";
-    tagHintIsErr = false;
+    // ⭐ 选了没提交就取消 ⇒ 下次进来不该还带着上一个人的头像
+    pickedFormAvatar = null;
     createError = null;
     confirmOpen = false;
   }
@@ -442,6 +529,10 @@
     rightPane = "detail";
     narrowScreen = "detail";
     renamingId = null;
+    // ⭐ 换人 ⇒ 退出评价编辑态（不然「取消」会把上一个人的草稿存给下一个人）
+    editingTagsId = null;
+    tagsDraft = [];
+    tagsError = null;
   }
 
   /** 窄屏「‹ 返回列表」—— **只换屏，不清选中** */
@@ -449,118 +540,13 @@
     narrowScreen = "list";
   }
 
-  /* ══════════ 评价标签 —— 标准 Tag Input ══════════
-     ⚠️ 标准行为（UI Anatomy `#tag-input`）：
-        Enter / 分隔符加 · **Backspace 空输入时删最后一个** · 点 × 删
-     ⚠️ **没有「+」按钮** —— 那是我想出来的，不是标准。
-     ⚠️ 提示**不常驻**：正常时一个字都不显示。 */
-
-  function refreshTagHint() {
-    if (tagDraftTooLong) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagTooLong(tagDraftLen - TAG_ONE_MAX);
-    } else if (tagsFull) {
-      tagHintIsErr = false;
-      tagHintText = t().settings.tagFull(TAG_MAX);
-    } else {
-      tagHintIsErr = false;
-      tagHintText = ""; // 空 ⇒ 不渲染
-    }
-  }
-
-  /** 把输入框里的文字加为标签。返回是否真的加了。 */
-  function commitTag(): boolean {
-    const v = tagDraft.trim();
-    if (!v) return false;
-
-    // 超长 / 到上限 ⇒ 不加，提示已经有了
-    if ([...v].length > TAG_ONE_MAX || tags.length >= TAG_MAX) {
-      refreshTagHint();
-      return false;
-    }
-    // 重复 ⇒ **说出来**，不静默吞
-    if (tags.includes(v)) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagDuplicate(v);
-      return false;
-    }
-    tags = [...tags, v];
-    tagDraft = "";
-    refreshTagHint();
-    return true;
-  }
-
-  function removeTag(i: number) {
-    tags = tags.filter((_, k) => k !== i);
-    refreshTagHint();
-  }
-
-  function onTagKeydown(e: KeyboardEvent) {
-    // ⭐ Enter 加标签。⚠️ 中文输入法组词中的 Enter 不算（isComposing）
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      commitTag();
-      return;
-    }
-    // ⭐ **Backspace 在空输入时删最后一个** —— 官方点名的「最常被忽略」那条，
-    //    也是键盘用户**唯一**的删除路径（没有它，加错了就没办法）
-    if (e.key === "Backspace" && tagDraft === "" && tags.length > 0) {
-      e.preventDefault();
-      tags = tags.slice(0, -1);
-      refreshTagHint();
-    }
-  }
-
-  /** 打字打到分隔符 ⇒ 把前面那段直接变标签 */
-  function onTagInput() {
-    const m = tagDraft.match(/[,，;；]/);
-    if (m && m.index !== undefined) {
-      tagDraft = tagDraft.slice(0, m.index);
-      commitTag();
-      return;
-    }
-    refreshTagHint();
-  }
-
-  /** 粘贴按逗号/分号/换行拆分（用户粘 "a, b, c" 期望三个标签） */
-  function onTagPaste(e: ClipboardEvent) {
-    const text = e.clipboardData?.getData("text") ?? "";
-    if (!/[,，;；\n]/.test(text)) return;
-
-    e.preventDefault();
-    const parts = text
-      .split(/[,，;；\n]+/)
-      .map((x) => x.trim())
-      .filter(Boolean);
-
-    let added = 0;
-    let skipped = 0;
-    const next = [...tags];
-    for (const part of parts) {
-      if (next.length >= TAG_MAX || [...part].length > TAG_ONE_MAX || next.includes(part)) {
-        skipped++;
-        continue;
-      }
-      next.push(part);
-      added++;
-    }
-    tags = next;
-    tagDraft = "";
-    refreshTagHint();
-    // ⚠️ 跳过的部分要**说出来**，不能静默吞
-    if (skipped) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagPasteReport(added, skipped);
-    }
-  }
-
   /* ══════════ 昵称就地改 ══════════ */
 
   /**
    * ⭐ 开始改昵称 —— 点名字进编辑态。
    *
-   * ⚠️ **只有昵称能改**（`id` 是身份、`personality` 会注入 prompt）。
-   *    这条不是偷懒，是查过代码的：`system_prompt_for()` 只读 `spec.id()`。
+   * ⚠️ 可改的是 **昵称 + 评价**；不可改的是 `id`（它是身份）和**四轴**（骨架）。
+   *    （2026-11-20 煊拍板：只放开 tags，四轴锁死；见 issue #772。）
    */
   function startRename(a: { id: string; nickname?: string }) {
     renamingId = a.id;
@@ -685,6 +671,12 @@
     createError = null;
     try {
       const created = newId.trim();
+      /**
+       * ⚠️ **先把头像抓下来** —— `resetForm()` 会把它清空，
+       *    那之后就拿不到用户刚挑的那个了。
+       */
+      const avatarToApply = pickedFormAvatar;
+
       await ipc.call("createAgent", {
         id: created,
         // ⚠️ 必填，不再是条件展开
@@ -697,6 +689,29 @@
       selected = created;
       rightPane = "detail";
       narrowScreen = "detail";
+
+      /*
+       * ⭐ **A 方案：不改后端，create → 立刻 updateAvatar**（issue #771 推荐）。
+       *
+       * `avatar` 本来就是「随时可改」的字段（`update_avatar`），不是创建时才有意义；
+       * 所以不需要往 `create` 里塞第四个参数、改 trait + 三处实现。
+       *
+       * ## ⚠️ 两步之间失败的代价：「建出一个没头像的伙伴」
+       *
+       * 这可以接受（头像可改、能重试），但**绝不能静默**（验收第 7 条）：
+       * 用 toast 明说「建好了但头像没存」，人已经在详情页，点头像就能重试。
+       *
+       * ⚠️ 顺序：`loadAgents()` 必须在这之后 —— 先刷新就是读到一个没头像的版本。
+       */
+      if (avatarToApply) {
+        try {
+          await ipc.call("updateAgentAvatar", { id: created, avatar: avatarToApply });
+        } catch (e) {
+          const why = e instanceof Error ? e.message : String(e);
+          say(t().settings.toastAvatarAfterCreateFailed(why), 6000);
+        }
+      }
+
       // ⭐ 刷 store —— 左栏和本节列表是**同一份数据**，一次刷新两处都更新
       await wb.loadAgents();
     } catch (e) {
@@ -884,11 +899,46 @@
              上一版是一整张「LEGION 工牌」卡片（表格线 + 编号 + 暖橙渐变）——
              意图是对的（回答「我填的这个看起来是谁」），但形式太重，
              跟这个家族的 flat 卡片打架。
+
+          ⭐ 2026-11-21（issue #771）：头像**能点了**。
+
+          > 创建伙伴支持选择头像，现在不支持，得创建完才能选；
+          > 然后头像框不明显，看不出可以选头像。
+
+          “看不出” 的三条判据（少一条就又回到原样）：
+          · **button 语义**（不是 div + onclick）—— 键盘 Tab 能到、Enter 能开
+          · **hover / focus 有可见变化** —— 角标从淡到实
+          · **图标 + 文字，缺一不可** —— 只给图标 = 又一次「看不出」
         -->
         <div class="bg-muted flex items-center gap-3 rounded-lg px-3.5 py-3">
-          <Avatar.Root class="size-10 shrink-0">
-            <Avatar.Fallback class="font-medium" data-testid="badge-avatar">{formAvatar}</Avatar.Fallback>
-          </Avatar.Root>
+          <!--
+            ⚠️ 用 `Button` 不用 `Avatar.Root` 包：`Avatar.Root` 是纯展示、没有交互语义。
+               `AgentAvatar` 已经是「有 spec 就画 spec、没有就画首字母」的薄层，
+               正好套在 Button 里。
+          -->
+          <Button
+            variant="ghost"
+            class="group relative size-10 shrink-0 rounded-full p-0 hover:bg-transparent"
+            data-testid="badge-avatar"
+            aria-label={t().settings.avatarPickTitle}
+            title={t().settings.avatarPickTitle}
+            onclick={() => openAvatarPicker("form")}
+          >
+            <AgentAvatar
+              avatar={pickedFormAvatar ?? undefined}
+              fallback={fallbackAvatar}
+              size={40}
+            />
+            <!--
+              ⭐ 角标（锥子）：**常驻淡显、hover/focus 变实**。
+                 常驻是刻意的 —— 只在 hover 才出现的东西，就等于“看不出来能点”。
+            -->
+            <span
+              class="bg-background ring-border absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full ring-1 transition-opacity opacity-60 group-hover:opacity-100 group-focus-visible:opacity-100"
+            >
+              <Pencil class="size-2.5" />
+            </span>
+          </Button>
           <div class="flex min-w-0 flex-col gap-px">
             <span class="truncate text-sm font-medium" data-testid="badge-nick">
               {newNick.trim() || newId.trim() || t().settings.badgeUnnamed}
@@ -896,6 +946,16 @@
             <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
               {newId.trim() || "—"}
             </span>
+            <!-- ⭐ 图标 + 文字 —— 第二个入口，也是“看得出能点”的那句话 -->
+            <Button
+              variant="ghost"
+              size="sm"
+              class="text-muted-foreground hover:text-foreground -ml-1.5 h-5 justify-start gap-1 px-1 text-[11px]"
+              data-testid="badge-avatar-hint"
+              onclick={() => openAvatarPicker("form")}
+            >
+              <Pencil class="size-2.5" />{t().settings.avatarPickCta}
+            </Button>
           </div>
         </div>
 
@@ -919,7 +979,9 @@
               {#if nickError}
                 {nickError}
               {:else if newNick.trim()}
-                {t().settings.nickAvatarHint(formAvatar)}
+                {pickedFormAvatar
+                  ? t().settings.nickAvatarPicked
+                  : t().settings.nickAvatarHint(fallbackAvatar)}
               {:else}
                 {t().settings.nickHint}
               {/if}
@@ -994,70 +1056,8 @@
             </div>
           </div>
 
-          <!-- 评价 —— ⭐ 标准 Tag Input：标签和输入框**同一个外框**，
-               Enter / 逗号加，Backspace 删最后一个，点 × 删。
-               ⚠️ 没有「+」按钮（那不是标准）。 -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-[12.5px] font-medium">{t().settings.customSection}</span>
-            <p class="text-muted-foreground -mt-0.5 text-[11.5px]">{t().settings.customDesc}</p>
-
-            <!--
-              ⚠️ 自己拼外框而不是用 InputGroup：这个框里既有 chips 又有输入框，
-                 InputGroup 的 h-8 会把它压死（换组件最容易丢的三样之一）。
-            -->
-            <div
-              class="border-input focus-within:border-ring focus-within:ring-ring/50 flex min-h-8 flex-wrap items-center gap-1 rounded-lg border bg-transparent px-2 py-1.5 transition-colors focus-within:ring-3 {tagDraftTooLong
-                ? 'border-destructive'
-                : ''}"
-              data-testid="chips"
-            >
-              {#each tags as tag, i (tag + i)}
-                <Badge variant="secondary" class="gap-0 pr-0.5">
-                  {tag}
-                  <!--
-                    ⚠️ 用 `Button` 但把尺寸压到 3.5（14px）—— `icon-xs` 是 24px，
-                       会把 20px 高的 Badge 撑开。所有基类尺寸都要显式覆盖。
-                  -->
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class="text-muted-foreground hover:text-foreground size-3.5 min-w-0 rounded-sm p-0 hover:bg-transparent"
-                    data-testid="tag-rm-{i}"
-                    aria-label={t().settings.tagRemove(tag)}
-                    title={t().settings.tagRemove(tag)}
-                    onclick={() => removeTag(i)}
-                  >
-                    <X class="size-3" />
-                  </Button>
-                </Badge>
-              {/each}
-              <!--
-                ⚠️ 用 `Input` 但把它的「独立控件」那套全压掉：`h-8` / `border` /
-                   `rounded-lg` / `px-2.5` / `focus-visible:ring` 一个不留。
-                   它在这里是 chips 容器里的**一行文字入口**（跟着 chips 流），
-                   不是表单控件 —— 保留任何一项都会把 chips 框撑变形。
-                   （裸 `<input>` 同样会被 check:tokens 拦，不是只有 `<button>`。）
-              -->
-              <Input
-                class="placeholder:text-muted-foreground h-6 min-w-20 flex-1 rounded-none border-0 bg-transparent px-0 py-0 focus-visible:ring-0 md:text-sm"
-                data-testid="in-tag"
-                bind:value={tagDraft}
-                oninput={onTagInput}
-                onkeydown={onTagKeydown}
-                onpaste={onTagPaste}
-                placeholder={tagsFull ? t().settings.tagFull(TAG_MAX) : t().settings.customPlaceholder}
-                disabled={tagsFull}
-                aria-label={t().settings.customSection}
-                autocomplete="off"
-              />
-            </div>
-            <!-- ⚠️ 提示不常驻：正常时一个字都不显示 -->
-            {#if tagHintText}
-              <p class="text-[11.5px] {tagHintIsErr ? 'text-destructive' : 'text-muted-foreground'}" data-testid="tag-hint">
-                {tagHintText}
-              </p>
-            {/if}
-          </div>
+          <!-- 评价 —— ⭐ 标准 Tag Input（抽成组件，跟详情区**同一份实现**，issue #772） -->
+          <TagInput bind:tags label={t().settings.customSection} />
         </div>
 
         <!-- 底部（钉住，不跟着滚） -->
@@ -1100,7 +1100,7 @@
             data-testid="partner-avatar-{detail.id}"
             aria-label={t().settings.avatarPickTitle}
             title={t().settings.avatarPickTitle}
-            onclick={() => (avatarOpen = true)}
+            onclick={() => openAvatarPicker("detail")}
           >
             <AgentAvatar avatar={detail.avatar} fallback={avatarOf(name)} size={40} />
           </Button>
@@ -1211,16 +1211,64 @@
           {/each}
         </div>
 
-        <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西 -->
+        <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西。
+             ⭐ **可改**（issue #772）—— 四轴仍然锁死。 -->
         <div class="shadow-[0_-1px_0_var(--border)] pt-2.5 pb-2.5">
-          <span class="text-muted-foreground mb-1.5 block text-[12.5px]">{t().settings.badgeTags}</span>
-          <div class="flex flex-wrap gap-1.5">
-            {#each detail.personality?.tags ?? [] as tag (tag)}
-              <Badge variant="secondary">{tag}</Badge>
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <span class="text-muted-foreground text-[12.5px]">{t().settings.badgeTags}</span>
+            {#if editingTagsId === detail.id}
+              <span class="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="tags-cancel"
+                  disabled={tagsSaving}
+                  onclick={cancelEditTags}>{t().settings.cancel}</Button
+                >
+                <Button
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="tags-save"
+                  disabled={tagsSaving}
+                  onclick={saveTags}>{t().settings.save}</Button
+                >
+              </span>
             {:else}
-              <span class="text-muted-foreground text-[13.5px]">{t().settings.badgeUntagged}</span>
-            {/each}
+              <!-- ⚠️ 用 Button 不是 div —— 键盘可达（跟昵称那个铅笔同一个道理） -->
+              <Button
+                variant="ghost"
+                size="sm"
+                class="group h-7 px-2 text-xs"
+                data-testid="tags-edit"
+                onclick={() => startEditTags(detail)}
+              >
+                <Pencil class="size-3.5" />{t().settings.badgeEdit}
+              </Button>
+            {/if}
           </div>
+
+          {#if editingTagsId === detail.id}
+            <!-- ⭐ 跟新建表单**同一个组件**（验收第 4 条：两处行为完全一致） -->
+            <TagInput
+              bind:tags={tagsDraft}
+              label={null}
+              showDesc={false}
+              idPrefix="detail-"
+              ariaLabel={t().settings.badgeTags}
+            />
+            {#if tagsError}
+              <p class="text-destructive mt-1.5 text-[11.5px]" data-testid="tags-error">{tagsError}</p>
+            {/if}
+          {:else}
+            <div class="flex flex-wrap gap-1.5">
+              {#each detail.personality?.tags ?? [] as tag (tag)}
+                <Badge variant="secondary">{tag}</Badge>
+              {:else}
+                <span class="text-muted-foreground text-[13.5px]">{t().settings.badgeUntagged}</span>
+              {/each}
+            </div>
+          {/if}
         </div>
 
         <!-- 动作（底部右下角） -->
@@ -1251,12 +1299,22 @@
   </Card.Root>
 </div>
 
-<!-- ⭐ 换头像 dialog（只有详情区那个头像会打开它） -->
+<!--
+  ⭐ 换头像 dialog —— **两个入口共用它**（2026-11-21，issue #771）：
+    · 详情区那个 40px 头像 → 立刻落盘
+    · 新建表单工牌里的头像 → 只暂存到 `pickedFormAvatar`，提交时才写
+  ⚠️ 到底干哪件事由 `avatarFor` 分流（见 `onAvatarPicked`）——
+     不另开第二个 dialog，否则两个 state 会各说各话。
+-->
 <AvatarPickerDialog
-  current={detail?.avatar}
-  fallback={detail ? avatarOf(detail.nickname || detail.id) : "?"}
+  current={avatarFor === "form" ? pickedFormAvatar : (detail?.avatar ?? null)}
+  fallback={avatarFor === "form"
+    ? fallbackAvatar
+    : detail
+      ? avatarOf(detail.nickname || detail.id)
+      : "?"}
   bind:open={avatarOpen}
-  onSave={saveAvatar}
+  onSave={onAvatarPicked}
 />
 
 <!-- ══════════ 创建前二次确认 ══════════ -->

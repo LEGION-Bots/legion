@@ -126,6 +126,39 @@ pub trait ProfileStore {
         avatar: Option<AvatarSpec>,
     ) -> Result<AgentProfile, ProfileError>;
 
+    /// ⭐ **改评价标签**（issue #772）—— 用户对它的看法，**可改**。
+    ///
+    /// ## 为什么这个能改，四轴不能
+    ///
+    /// 同样是 `Personality` 的字段，但两者不是一类东西：
+    ///
+    /// | | 四轴（表达量 / 思维 / 姿态 / 情绪） | `tags` |
+    /// |---|---|---|
+    /// | 怎么填 | 从**固定枚举**里挑 | 用户**自由写** |
+    /// | 语义 | 「它是谁」 | 「用户怎么描述它」 |
+    /// | 存储 | 4 个 `Option<Enum>` | `Vec<String>` |
+    ///
+    /// 用户当然有资格改自己的看法。（2026-11-20 煊拍板：**只放开 tags，四轴继续锁死**。）
+    ///
+    /// ⚠️ 所以**千万不要**把它实现成「改整个 personality」—— 那样四轴也能改，
+    ///    等于把上面那条拍板绕过去了。这个方法的形状就是冲着一件事：**只动 tags**。
+    ///
+    /// ## 语义
+    ///
+    /// - 空 `Vec` = **清空评价**，合法（不是报错）
+    /// - 多于 5 个 ⇒ `TooManyTags`；单个超 5 码点 ⇒ `CustomTooLong`；只有空格 ⇒ `EmptyTag`
+    /// - 这个人不存在 ⇒ `NotFound`
+    /// - 返回**改完重新读出来的** profile（不是把入参回显）
+    ///
+    /// ## ⚠️ 跟 `update_nickname` 同一个坑，还多一层
+    ///
+    /// `legion.toml` 是整文件覆盖写的 ⇒ 必须「读 → 只换 tags → 原子写回」。
+    ///
+    /// ⭐ **多出来的那层**：`tags` 跟四轴**同一个结构体**。必须只在原有
+    /// `Personality` 上换 tags，四轴原样保留；而且清空后若整个 `Personality`
+    /// 也空了（四轴本来就没设），要写回 `None`，不能留一个空的 `[personality]` 段。
+    fn update_tags(&self, id: &str, tags: Vec<String>) -> Result<AgentProfile, ProfileError>;
+
     /// ⭐ **改这个 agent 用哪个模型 / 哪个 provider / 什么思考强度**（#612）。
     ///
     /// ## ⭐ 三个字段是一个整体，一次写

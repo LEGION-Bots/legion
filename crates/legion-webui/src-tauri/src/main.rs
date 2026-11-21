@@ -460,15 +460,16 @@ fn delete_agent(id: String) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// ⭐ **改昵称** —— 唯一允许改的字段（#360 后续）。
+/// ⭐ **改昵称** —— 纯显示层，可改（#360 后续）。
 ///
-/// ## 为什么只有昵称可改
+/// ## 哪些字段可改（2026-11-20 拆成两类）
 ///
 /// | 字段 | 可改 | 为什么 |
 /// |---|---|---|
 /// | `nickname` | ✅ | **纯显示层**，不进 system prompt |
+/// | `tags`（评价） | ✅ | **用户对它的看法**，人当然能改自己的看法（#772，走 `update_agent_tags`） |
 /// | `id` | ❌ | 它是身份（记忆里那句自我介绍还是旧 id） |
-/// | `personality` | ❌ | **会注入 system prompt**，改它 = 改人格 |
+/// | 四轴 | ❌ | 从固定枚举里挑，是**骨架**；改它没有天然边界（#772 煊拍板锁死） |
 ///
 /// ⚠️ 这条是查过代码的，不是推测：`system_prompt_for()` 用的是 `spec.id()`，
 /// **从头到尾没读 nickname**（`crates/legion-ides/src/host.rs`）。
@@ -510,6 +511,29 @@ fn update_agent_avatar(
 ) -> Result<AgentProfile, String> {
     let store = FsProfileStore::new(default_profiles_root());
     store.update_avatar(&id, avatar).map_err(|e| e.to_string())
+}
+
+/// ⭐ **改评价标签**（issue #772）—— 用户对它的看法，可改。
+///
+/// ## 形状（同 `update_agent_nickname` / `update_agent_avatar`）
+///
+/// **不含逻辑**：叫 core 改 + 把结果转出去。校验（个数 / 码点 / 空标签 / 人存在）
+/// 和「不能弄丢四轴」全在 core 里，且已单测。
+///
+/// ⭐ 空数组 = **清空评价**，合法，不是报错。
+///
+/// ## ⚠️ 跟 `update_agent_nickname` 同一个坑，还多一层
+///
+/// `tags` 是 `Personality` 的字段（跟四轴同一个结构体），而 `legion.toml` 是
+/// **整文件覆盖**写的。所以必须走 core 的 `write_meta_patched`（读 → 只换 tags → 原子写回），
+/// 壳里手写一遍就是**静默清空四轴和昵称**。那是 core 的职责，不该有第二份实现。
+///
+/// ⚠️ 跟 create/nickname/avatar 一样：**这是平台 UI 动作，不是工具**，
+/// 不要注册进 PlatformToolset —— agent 自己改自己的评价是另一个量级的问题。
+#[tauri::command]
+fn update_agent_tags(id: String, tags: Vec<String>) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store.update_tags(&id, tags).map_err(|e| e.to_string())
 }
 
 /// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
@@ -2174,6 +2198,8 @@ fn main() {
             delete_agent,
             update_agent_nickname,
             update_agent_avatar,
+            // ⭐ 评价标签可改（issue #772）—— 只放开 tags，四轴锁死
+            update_agent_tags,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_prewarm,
             // ⭐ 等级 / 经验条（issue #443）—— 每个 agent 攒了多少条记忆
