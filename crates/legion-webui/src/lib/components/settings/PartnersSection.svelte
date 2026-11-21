@@ -908,7 +908,21 @@
           “看不出” 的三条判据（少一条就又回到原样）：
           · **button 语义**（不是 div + onclick）—— 键盘 Tab 能到、Enter 能开
           · **hover / focus 有可见变化** —— 角标从淡到实
-          · **图标 + 文字，缺一不可** —— 只给图标 = 又一次「看不出」
+          · **头像上常驻一个铅笔角标** —— 只在 hover 才出现的东西，等于“看不出”
+
+          ⚠️ **曾经还有第四个东西：名字下面一个「✎ 换头像」文字按钮。2026-11-21 删了**
+
+          煊的反馈：「新建伙伴，头像右下角已经有一个编辑 icon，然后还加一个
+          编辑头像文字按钮。有点多余」—— 对的。两个入口指向同一个 action
+          （都是 `openAvatarPicker("form")`），紧挨着放两个 = 只是噪声，
+          并不会让人更容易发现它（反而会让人想「这俩有什么区别」）。
+
+          而当初“图标 + 文字，缺一不可”那条判据是要解决「**只有图标**」的问题 ——
+          但现在那个图标是**钉在头像本身上**的角标（40px 大头像 + 常驻铅笔），
+          指向明确；再加上 button 语义、`title`/`aria-label`、hover 变实，
+          已经够读出来了。文字按钮是在给一个**已经有了指向**的东西再加一句注解。
+
+          ⇒ 保留了角标，删了文字按钮。要恢复的话想清楚：它跟角标重复。
         -->
         <div class="bg-muted flex items-center gap-3 rounded-lg px-3.5 py-3">
           <!--
@@ -946,21 +960,33 @@
             <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
               {newId.trim() || "—"}
             </span>
-            <!-- ⭐ 图标 + 文字 —— 第二个入口，也是“看得出能点”的那句话 -->
-            <Button
-              variant="ghost"
-              size="sm"
-              class="text-muted-foreground hover:text-foreground -ml-1.5 h-5 justify-start gap-1 px-1 text-[11px]"
-              data-testid="badge-avatar-hint"
-              onclick={() => openAvatarPicker("form")}
-            >
-              <Pencil class="size-2.5" />{t().settings.avatarPickCta}
-            </Button>
           </div>
         </div>
 
-        <!-- 表单本体（唯一滚动区） -->
-        <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+        <!--
+          表单本体（唯一滚动区）。
+
+          ⚠️ **`px-1 -mx-1` 不是装饰**（煊 2026-11-21 反馈：「输入框选中时 focus 边框
+             左右看不清被什么裁剪了；详情页的同类评价边框又没问题」）。
+
+          机理跟 `SettingsPanel.svelte` 那个 `pt-0 → pt-4` 的先例**是同一个**：
+          `overflow-y: auto` 会把 `overflow-x: visible` **强制计算成 `auto`**
+          （CSS 规范），所以这个容器**水平方向也会裁**。
+          而输入框是 `w-full`，`focus-visible:ring-3` 是向外 3px 的 box-shadow
+          ⇒ 左右两侧那 3px 整条落在容器外，被裁掉。
+          上下不裁是因为 `gap-4` 给了 16px 空白，3px 有地方待。
+
+          实测（快通道，CDP 量真值）：
+            输入框   left=396.0 width=324.9
+            滚动容器 left=396.0 width=324.9   ← 完全重合、padding 0
+          对照组「详情页评价框」：外层卡片 padding-left=20px ⇒ 3px 落在 padding 里，不裁。
+
+          `px-1`（4px ≥ 3px ring）给 ring 留空间，`-mx-1` 把 8px 抵回去
+          ⇒ **内容位置和宽度一个像素都不变**，只有溢出区变宽。
+
+          ⚠️ 别改成只有 `px-1` —— 那会让表单整体缩进 4px，跟上面的工牌卡错位。
+        -->
+        <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 -mx-1">
           <!-- 昵称 -->
           <div class="flex flex-col gap-1.5">
             <label class="text-[12.5px] font-medium" for="in-nick">
