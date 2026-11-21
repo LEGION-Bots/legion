@@ -112,6 +112,22 @@
   function initial(entry: HubEntry): string {
     return (entry.title ?? entry.name).slice(0, 1).toUpperCase();
   }
+
+  /**
+   * 图标加载失败 ⇒ **自己隐掉，露出底下的色块**。
+   *
+   * ⚠️ 不用 `$state` 记失败集合：那会给每张卡片一份额外状态，
+   * 而这里要的只是「这张图没来，就用兜底」。`<img>` 叠在色块上面，
+   * 隐掉就自然降级 —— 单层，没有第二个真源。
+   *
+   * ⚠️ 用 `style.display` 而不是 `remove()`：`remove()` 真删 DOM 节点，
+   * keyed each 重渲染时会被 Svelte 重建，一来一回就是「一会儿有一会儿没」。
+   */
+  function hideBrokenIcon(ev: Event & { currentTarget: Element }) {
+    // `currentTarget` 在 Svelte 的事件类型里是 `Element`（不是 `HTMLImageElement`）
+    // —— 绑在 `<img>` 上，所以转成 `HTMLElement` 拿 `style` 就够。
+    (ev.currentTarget as HTMLElement).style.display = "none";
+  }
 </script>
 
 <div class="hub">
@@ -224,10 +240,25 @@
         {#each visible as e (e.name)}
           <button class="card" onclick={() => mcpStore.openInstall(e)}>
             <div class="top">
-              <span
-                class="ico"
-                style="background:hsl({iconHue(e)} 32% 32%)"
-              >{initial(e)}</span>
+              <!--
+                ⭐ 色块 + 首字母是**兜底**，真 logo 盖在上面（#473，2026-11-21）。
+
+                盖而不是「有就换掉」—— 图挂了只需要隐掉 `<img>`，
+                色块一直在下面，不会出现一瞬间的空框。
+              -->
+              <span class="ico" style="background:hsl({iconHue(e)} 32% 32%)">
+                <span class="ini">{initial(e)}</span>
+                {#if e.icon}
+                  <img
+                    class="logo"
+                    src={e.icon}
+                    alt=""
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                    onerror={hideBrokenIcon}
+                  />
+                {/if}
+              </span>
               <span class="nm-wrap">
                 <span class="nm">{e.title ?? e.name}</span>
                 <span class="meta">
@@ -235,20 +266,32 @@
                   {#if e.author}
                     <span class="au">{e.author}</span>
                   {/if}
-                  <span class="k">{kindLabel(e)}</span>
+                  <!-- ⚠️ `unknown` 不上屏：它是「作者没写」，不是版本号 -->
+                  {#if e.version !== "unknown"}
+                    <span class="ver">v{e.version}</span>
+                  {/if}
+                  <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
+                  {#if needsCredential(e)}
+                    <span class="lock" title={t().mcp.needsCredential}>
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 10V8a6 6 0 0 1 12 0v2" />
+                        <rect x="4" y="10" width="16" height="10" rx="2" />
+                      </svg>
+                    </span>
+                  {/if}
                 </span>
               </span>
+              <span class="kind-badge">{kindLabel(e)}</span>
             </div>
             <span class="desc">{e.description}</span>
-            <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
-            {#if needsCredential(e)}
-              <span class="lock" title={t().mcp.needsCredential}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 10V8a6 6 0 0 1 12 0v2" />
-                  <rect x="4" y="10" width="16" height="10" rx="2" />
-                </svg>
-              </span>
-            {/if}
+            <!--
+              ⚠️ 底部只有**完整 id**，不放假「安装」按钮。
+
+              整卡可点（`<button class="card">`）—— 再塞一个内部按钮就是
+              `<button>` 套 `<button>`（无效 HTML + 嵌套点击）。
+              放个不可点的「安装」字样更糟：那是「看着像按钮、其实不绑东西」，
+              正是我们在 InstalledView 那个假 checkbox 上刚认过的错。
+            -->
             <span class="id">{e.name}</span>
           </button>
         {/each}
@@ -464,14 +507,20 @@
   .grid {
     display: grid;
     /*
-     * ⚠️ **自适应列数，不是写死的 3 列**（#473, 2026-11-21）。
+     * ⚠️ **宽卡，不是窄卡**（#473，2026-11-21 煊：「学 magpie 那样宽 card」）。
      *
-     * 左侧栏占了 132px 之后，主区剩下的宽度已经不匀 3 列 —— 实测卡片名字
-     * 被 ellipsis 截成 `infer...` / `ac.s...`，而名字是选这张卡的第一依据。
-     * `auto-fill + minmax(170px)`：宽了就 3 列，窄了自动变 2 列，
-     * 不用为每种面板宽度各写一套媒体查询。
+     * 160px 是在只放「名字 + 三个字描述」时的尺寸；加上作者、版本、完整 id
+     * 之后同样的宽度全被 ellipsis 吃掉（实测名字变成 `infer...`）。
+     * 300px 是「图标 40 + 两行标题 + 两行描述」不用截断的最小值。
+     *
+     * `auto-fill` 而不是 `auto-fit`：一列时不把卡片拉成整行宽的那一张。
+     *
+     * ⚠️ `minmax(min(300px, 100%), 1fr)` 的 `min(…, 100%)` **不能省**：
+     * 面板窄于 300px 时（窗口拉窄 / 侧栏展开），裸的 `minmax(300px, …)`
+     * 会让卡片比容器还宽 ⇒ 横向溢出，而外层 `overflow` 是竖的，
+     * 用户看到的是「右边被切掉」，不是滚动条。
      */
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
     gap: var(--sp-2);
   }
 
@@ -503,22 +552,56 @@
   }
 
   .ico {
-    width: 28px;
-    height: 28px;
+    position: relative;
+    width: 40px;
+    height: 40px;
     flex: none;
-    border-radius: 7px;
+    border-radius: var(--r-sm);
     display: grid;
     place-items: center;
     font-size: var(--fs-body);
     font-weight: var(--fw-strong);
     color: var(--on-solid);
+    /* 圆角裁切 —— 不裁的话 logo 会溢出到色块外面 */
+    overflow: hidden;
     /* ⚠️ 深色 logo 在深底上会看不见 —— 极淡内描边把它们「抠」出来 */
     /* token-exempt: 这是**纯白 9% 的内描边**，不是语义色 —— 它把深色 logo 在深底上「抠」出来。
        跟着主题变反而不对：底永远是彩色实底，描边永远是「提亮一档」，两套主题同一个值。 */
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%);
   }
 
+  /**
+   * ⭐ **色块是兜底，img 盖在上面**（#473，2026-11-21）。
+   *
+   * 盖而不是替换的两个理由：
+   * 1. 图没加载完的那一瞬白底空框 → 盖着就是色块，没有空窗
+   * 2. 图挂了只需隐掉 img，不用改任何状态
+   *
+   * `background: var(--sunken)` 给透明 logo 一个底 —— 透明 PNG 直接铺在
+   * 彩色色块上会把作者的意图弄脏。
+   */
+  .logo {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: var(--sunken);
+  }
+
+  .ini {
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    line-height: 1;
+  }
+
   .nm-wrap {
+    /*
+     * ⚠️ `flex: 1` 不能省：不写的话 `nm-wrap` 只占内容宽（实测 121px），
+     * 短名字后面空着、长名字靠收缩撑 —— 两种情况下布局不稳定。
+     * 给它吃满剩余空间，`kind-badge` 的 `margin-left: auto` 才有意义。
+     */
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -545,13 +628,32 @@
 
   .meta {
     display: flex;
-    gap: var(--sp-1);
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    overflow: hidden;
   }
 
-  .k {
+  /** 版本号 —— 等宽、淡色。`unknown` 根本不会渲染（见模板） */
+  .ver {
     font-size: var(--fs-meta);
     color: var(--text-4);
     font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+
+  /** 右上角的安装形态徽章（remote / npm / pypi） */
+  .kind-badge {
+    flex: none;
+    margin-left: auto;
+    align-self: flex-start;
+    font-size: var(--fs-label);
+    color: var(--text-4);
+    font-family: var(--font-mono);
+    padding: var(--sp-hair) var(--sp-2);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    white-space: nowrap;
   }
 
   .desc {
@@ -559,21 +661,34 @@
     color: var(--text-3);
     line-height: 1.6;
     display: -webkit-box;
-    /* ⚠️ 标准属性和 -webkit- 前缀都要写 —— 只写前缀 svelte-check 会警告 */
-    line-clamp: 3;
-    -webkit-line-clamp: 3;
+    /*
+     * ⚠️ 两行，不是三行（宽卡之后）。
+     * 宽卡一行能装下的字多了不少，三行会把卡片拉到 200px+ 高，一屏只看得到
+     * 三张 —— 而卡片这一屏的任务是「扫过去挑一个」，不是读完每份描述。
+     */
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    min-height: 3.2em;
+    /* 留位给两行：描述短的卡片不会被拉矮、跟旁边的一排参差不齐 */
+    min-height: calc(2 * 1.6em);
   }
 
+  /**
+   * 完整 id —— **允许换行，不截断**。
+   *
+   * `io.github.some-long-org/some-long-server` 这种真会被超过 300px。
+   * 截成 `io.github.some-lo...` 就分不出 `…/server-a` 和 `…/server-b` ——
+   * 而 id 是「这是哪个 server」的最终标识，正好在最需要它的时候没了。
+   *
+   * 代价是卡片高度可能被这一行拉成两行；`:has()` 之外没有更简单的办法，
+   * 而且 grid 行高本来就跟最高的那张走，不会参差。
+   */
   .id {
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-4);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   /* ── 状态 ── */
