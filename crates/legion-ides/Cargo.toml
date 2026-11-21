@@ -37,9 +37,57 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = d0bdf2f（2026-11-20），按时间顺序：
+# 当前 rev = 2481560（2026-11-21），按时间顺序：
 #
-#   ✅ 2082080 → d0bdf2f（2026-11-20）—— **本次**
+#   ✅ d0bdf2f → 2481560（2026-11-21）—— **本次**（跨两个提交，只有一条改行为）
+#
+#     · 2481560  ⭐⭐ **切分换回相邻双字（bigram）—— 真词不再缺席**
+#                （ides-core Refs #81 / #84，shi 修的）
+#
+#                `search::Tokenizer`（jieba + 实体词典）→ `search::cut`（相邻双字），
+#                `build_entity_dict` 一并删除，`jieba-rs` 依赖移除。
+#
+#                ⚠️ **这不是新方案，是回到当年被放弃的那条路**：5a7b540 删掉的
+#                   `storage::tokenize` 注释原文就写「中文走 bigram，英文/数字走空格切分」。
+#                   e4c201a（10-23）改用 jieba 的三条理由，shi 逐条核掉了：
+#                   ① 单字 query 搜不到 → 约束消失（煊：「煊这个实体到处都是，
+#                      单字是最没价值的东西，多字词才是强锚点」）
+#                   ② 噪音交给 IDF   → 实测不成立：本仓是 substring + idf 求和，
+#                      没有 BM25 的长度归一。「合」df 17%、「并」df 37% 各自都没
+#                      越线（阈值 50%），合计召回 6116 = 52.5% 的库
+#                   ③ 分词必须两边对称 → bigram 下自动满足（它不需要文档侧也切）
+#
+#                ⭐ 碎片的危害从来不是「多了一个假词」，是「**真词缺席**」：
+#                     旧：我已经合并了 → [了, 已, 并, 我, 经合]   ← 「合并」不在里面
+#                     新：我已经合并了 → [我已, 已经, 经合, 合并, 并了]
+#                   相关文档只命中 1 个词，就被几千条「也命中 1 个词」的噪音淹没。
+#
+#                ⚠️ **上游的 A/B 是混合结果，不是全线赢**（11,647 条真实 REM 库）：
+#                   | query | 召回量 | prec@10 |
+#                   |---|---:|---:|
+#                   | PR 合并 | 6116 → **3063** ✅ | 2 → 2 |
+#                   | 煊说 legion 挂了 | 4586 → **788** ✅ | — |
+#                   | 感知层 | 535 → 707 ⚠️ | 10 → 10 |
+#                   | zzz不存在zzz | 208 → 636 ⚠️ | 3 → 3 |
+#                   ⇒ 能下的结论只有「**排序不退化**」；召回量是混合的。
+#                     **不能说「全线更好」，更不能说「记忆质量提升 N%」**——
+#                     没有 ground truth，量的全是字面/坐标口径。
+#
+#                ⚠️ legion 侧**零代码改动**：`Tokenizer` / `build_entity_dict` /
+#                   `ides_gnm::search::` 全仓零引用（升 rev 前查过）。
+#                   ⇒ 删 API 对下游无感，**但召回结果会变**——这是真行为变更，不是纯搬运。
+#
+#     · f77f8ad / dd813db  ⭐ **静默投递 `push_deferred`**（ides-core#79）
+#                `nc.rs` +301 / `runtime.rs` +100：攒到下一轮搭车，不自己起 turn。
+#                ⚠️ legion **不调用** `push_deferred`（全仓 0 命中）⇒ 会带上，但行为不变。
+#                   写在这里免得以后有人以为 legion 在用静默投递。
+#
+#     ⚠️ 已知问题（不在本次范围，归 ides-core #83）：
+#        1. 单字 query 仍是弱锚点：搜「煊」命中 3067 条（26% 的库），df 阈值没拦住
+#        2. 跨词边界碎片（「知层」「经合」）bigram 造得出来，要靠 #83 的 mm（命中数下限）挡
+#        ⇒ bigram 只改**切分粒度**，不改**召回门槛**。这两件事别混谈。
+#
+#   ✅ 2082080 → d0bdf2f（2026-11-20）
 #     · f8a9ba70  ⭐⭐ **失败留痕：turn / 工具 / REM 解码**（ides-core#77 / PR #78，shi 修的）
 #
 #                 ⚠️ 动机：三处失败原先**只抛事件、不打任何日志**，宿主没接
@@ -340,11 +388,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0bdf2fd8216b2bbcdfad35612d588189ca479c7" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "2481560bde0c973887abd106a48d877a19c5e842" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0bdf2fd8216b2bbcdfad35612d588189ca479c7" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "2481560bde0c973887abd106a48d877a19c5e842" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"

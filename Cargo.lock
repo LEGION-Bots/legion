@@ -441,12 +441,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
-name = "bytecount"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
-
-[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2251,7 +2245,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "ides-core"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=d0bdf2fd8216b2bbcdfad35612d588189ca479c7#d0bdf2fd8216b2bbcdfad35612d588189ca479c7"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=2481560bde0c973887abd106a48d877a19c5e842#2481560bde0c973887abd106a48d877a19c5e842"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2264,12 +2258,11 @@ dependencies = [
 [[package]]
 name = "ides-gnm"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=d0bdf2fd8216b2bbcdfad35612d588189ca479c7#d0bdf2fd8216b2bbcdfad35612d588189ca479c7"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=2481560bde0c973887abd106a48d877a19c5e842#2481560bde0c973887abd106a48d877a19c5e842"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "jieba-rs",
  "serde",
  "serde_json",
  "shodh-redb",
@@ -2279,7 +2272,7 @@ dependencies = [
 [[package]]
 name = "ides-llm-chat"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=d0bdf2fd8216b2bbcdfad35612d588189ca479c7#d0bdf2fd8216b2bbcdfad35612d588189ca479c7"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=2481560bde0c973887abd106a48d877a19c5e842#2481560bde0c973887abd106a48d877a19c5e842"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -2437,23 +2430,6 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
-]
-
-[[package]]
-name = "jieba-macros"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2987cf45b1bfdb4ff1f6a814b1aa2ad6361f4ff43bf353a9bd29f391a9568f70"
-
-[[package]]
-name = "jieba-rs"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a3a7d02ea31e6fc6f2fe10495dc7c5efcf381e1f21d7172f58ba792efa1c2fd"
-dependencies = [
- "bytecount",
- "jieba-macros",
- "rustc-hash",
 ]
 
 [[package]]
