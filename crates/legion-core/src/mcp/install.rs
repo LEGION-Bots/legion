@@ -37,10 +37,13 @@
 //! 2026-11-13 混用过一次：进程 env 里是字面量 `${secret:t1gitea}`，
 //! gitea-mcp 报 `invalid token`，**必须重启 legion 才好**（重启走 `load_one`，它天然会展开）。
 //!
+//! 其中 ④⑤ 与「删」相反：`remove` 是 **收进程 → 移文件 → 摘注册 → 清状态**
+//! （顺序不能乱，见 [`remove`] 的注释）。
+//!
 //! **握手绝不持锁** —— 那份 `McpManager` 是全平台共享的，卡住的代价是
 //! `list` / HUD / 别的 agent 的 attach 全部排队 30 秒（issue #464）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::domain::mcp::{McpServerConfig, McpTransport};
@@ -133,6 +136,12 @@ pub enum InstallError {
     },
     /// 共享锁中毒（别的线程 panic 过）。
     Poisoned,
+    /// **配置已经删了**（文件在回收站、注册也摘了），但开关记录没清掉。
+    ///
+    /// ⚠️ 这个变体存在的理由：那一步失败的后果**跟别的不一样** ——
+    /// 不是「删失败」，是「删成功了，但下次装同名会一装上就是关着的」。
+    /// 混进 `Write` 的话，用户会以为配置还在。
+    StateNotCleared { id: String, reason: String },
     /// 这份配置**没有磁盘文件可改**（运行时注册的 / 找不到）。
     ///
     /// ⚠️ 单独一个变体而不是塞进 `BadRequest`：调用方要能把
@@ -175,6 +184,13 @@ impl std::fmt::Display for InstallError {
             ),
             Self::Poisoned => write!(f, "MCP manager 锁中毒（别的线程 panic 过）"),
             Self::NotEditable(m) => write!(f, "改不了：{m}"),
+            Self::StateNotCleared { id, reason } => write!(
+                f,
+                "**配置已经删了**，但开关记录没清掉：{reason}\n\n\
+                 ⚠️ `mcp-state.json` 里还留着 {id} 的记录 —— 下次装一个**同名**的，\
+                 它会一装上就是**关着的**，而界面上不会解释为什么。\n\
+                 手动删掉那个文件里对应的那一行就行。"
+            ),
         }
     }
 }
@@ -513,6 +529,167 @@ pub fn update(
     // 文件里那些「已知但不生效」的字段（`enabled` / `guidance`）也要说一声
     out.warnings.extend(warnings);
     Ok(out)
+}
+
+/// 删掉一份配置 —— **放回收站，不是 `rm`**。
+///
+/// ## ⭐ 为什么进回收站
+///
+/// 那份 toml 里有**用户自己写的东西**（注释、`exclude`、他盘算过的参数、
+/// 可能全宇宙只剩这一处的 `${secret:x}` 引用）。删错一次就没了。
+///
+/// legion 里已有先例：删 profile 是移到 `<数据根>/trash/profiles/`（`fs_profile_store`）。
+/// 这里照同一套形态：
+///
+/// ```text
+/// ~/.legion/mcp/gitea.toml  →  ~/.legion/trash/mcp/gitea-1795300800123.toml
+/// ```
+///
+/// ⚠️ 回收站放在 `mcp/` **外面**：`scan_all` 只扫 `mcp/` 和 `profiles/*/mcp/`，
+/// 放外面**结构上就扫不到**。靠「记得过滤」不可靠（跟 profiles 那条同一个理由）。
+///
+/// ## ⚠️⚠️ 四步的顺序不能乱
+///
+/// ```text
+/// ① 收进程      —— 别在它还在跑的时候把文件搬走
+/// ② 移文件      —— **不可逆的那步先做**：失败就整体放弃，什么都没变
+/// ③ 摘注册      —— 内存里那条也去掉
+/// ④ 清开关记录  —— 不清的话，重装同名会「一装上就是关着的」
+/// ```
+///
+/// **② 必须在 ③ 之前**，因为 `sync_from_disk` 对「内存有、盘没有」的
+/// **只报告不摘**（`loader.rs` 那段 `out.removed.push`）。反过来的话：
+/// 内存摘了、文件还在 ⇒ 下次 `list` 又把它 added 回来 ——
+/// 用户点完删除，刷新一下它又回来了。
+///
+/// ## 每一步失败留下什么
+///
+/// | 停在 | 磁盘 | 内存 | 用户看到 |
+/// |---|---|---|---|
+/// | ① | 没动 | 没动 | 报错，什么都没变 |
+/// | ② | **已移走** | **还在** | 报错说清「本次运行里还在，重启后消失」|
+/// | ③ | 已移走 | 已摘 | 报错说清「开关记录没清掉，重装同名会继承关着」|
+pub fn remove(
+    manager: &Arc<Mutex<McpManager>>,
+    roots: &Roots,
+    id: &str,
+) -> Result<Removed, InstallError> {
+    let found = super::loader::find_config(roots, id);
+
+    // ① 收进程。
+    //
+    // ⚠️ 「本来就不在注册表里」不算错：可能是一个刚被 sync 摘掉的 /
+    //    从没被加载过的文件。删文件这件事本身对它仍然有意义。
+    {
+        let mut mgr = manager.lock().map_err(|_| InstallError::Poisoned)?;
+        mgr.shutdown(id).ok(); // 没起来过 / 不存在 —— 都不是错
+    }
+
+    // ② 移文件（不可逆的那步先做）。
+    let trash = match found {
+        Some((path, _owner)) => Some(move_to_trash(roots, &path)?),
+        None => None,
+    };
+
+    // ③ 摘注册。
+    let was_registered = {
+        let mut mgr = manager.lock().map_err(|_| InstallError::Poisoned)?;
+        mgr.unregister(id).is_some()
+    };
+
+    // ④ 清开关记录 —— 失败的**后果**跟别的不一样，所以单独报。
+    let state_path = roots.mcp_state();
+    let cleared_state = if state_path.exists() {
+        match super::state::McpState::load(&state_path) {
+            Ok(mut st) => {
+                if st.forget(id) {
+                    st.save(&state_path)
+                        .map_err(|e| InstallError::StateNotCleared {
+                            id: id.to_string(),
+                            reason: e.to_string(),
+                        })?;
+                    true
+                } else {
+                    false
+                }
+            }
+            // ⚠️ 状态文件坏了不拦着删配置（删是用户明确要求的），但要说清。
+            Err(e) => {
+                return Err(InstallError::StateNotCleared {
+                    id: id.to_string(),
+                    reason: format!("状态文件读不了：{e}"),
+                })
+            }
+        }
+    } else {
+        false
+    };
+
+    Ok(Removed {
+        id: id.to_string(),
+        trash,
+        was_registered,
+        cleared_state,
+    })
+}
+
+/// 把一份配置移进回收站（`<数据根>/trash/mcp/`）。返回它去了哪。
+///
+/// ## ⚠️ 时间戳用**毫秒**，撞了就加序号
+///
+/// 秒级不够（同一条在同一秒内删两次会撞），而 rename 撞路径会把前一份
+/// **挤出回收站**或直接失败。时间源精度不保证 ⇒ 不能赌，撞了就加 `-1`。
+/// 这条规则跟 `fs_profile_store::delete` 一字不差，别各写一套。
+fn move_to_trash(roots: &Roots, path: &Path) -> Result<PathBuf, InstallError> {
+    let trash_dir = roots.trash().join("mcp");
+    std::fs::create_dir_all(&trash_dir).map_err(|e| InstallError::Write {
+        path: trash_dir.clone(),
+        reason: format!("建不了回收站目录：{e}"),
+    })?;
+
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unnamed");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut dest = trash_dir.join(format!("{stem}-{stamp}.toml"));
+    let mut seq = 1;
+    while dest.exists() {
+        dest = trash_dir.join(format!("{stem}-{stamp}-{seq}.toml"));
+        seq += 1;
+        if seq > 1000 {
+            return Err(InstallError::Write {
+                path: dest,
+                reason: "回收站里同名落点太多，放弃".into(),
+            });
+        }
+    }
+
+    // ⚠️ `rename` 在同一文件系统内是原子的。跨设备会失败（EXDEV），
+    //    那时**不自动退化成「拷贝 + 删」**：拷贝成功后删失败会留下两份，
+    //    而人以为删掉了一份。让它报错，比默默做一半强。
+    std::fs::rename(path, &dest).map_err(|e| InstallError::Write {
+        // ⚠️ 报「原文件」而不是 dest：用户要知道**哪份没动**
+        path: path.to_path_buf(),
+        reason: format!("移不到回收站（{}）：{e}", dest.display()),
+    })?;
+    Ok(dest)
+}
+
+/// 删成了。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removed {
+    pub id: String,
+    /// 移到哪去了（`None` = 它本来就没有配置文件 —— 运行时注册的那种）
+    pub trash: Option<PathBuf>,
+    /// 它原来在注册表里吗
+    pub was_registered: bool,
+    /// 开关记录也清掉了（不清的话重装同名会继承「关着」）
+    pub cleared_state: bool,
 }
 
 #[cfg(test)]
@@ -1064,6 +1241,262 @@ mod update_tests {
         assert_eq!(found.1.as_deref(), Some("t1"));
         // ⚠️ 不带前缀的 id 不该命中私有文件（它是注册名，不是文件名）
         assert!(crate::mcp::loader::find_config(&roots, "gitea").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// 「删除」（2026-11-21）。
+///
+/// 这些测试钉的是**删完之后世界长什么样** —— 因为删除是四条轴一起动
+/// （磁盘 / 注册表 / 开关状态 / 进程），漏一条的症状都不一样，而且都不报错。
+#[cfg(test)]
+mod remove_tests {
+    use super::*;
+
+    fn tmp_roots(tag: &str) -> (Roots, PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "legion-remove-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (Roots::from_home(&home), home)
+    }
+
+    fn write_cfg(roots: &Roots, owner: Option<&str>, short: &str, body: &str) -> PathBuf {
+        let dir = match owner {
+            Some(a) => roots.profile_mcp(a),
+            None => roots.mcp(),
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{short}.toml"));
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    /// 装一条真的（走 install，让它进注册表），返回 manager。
+    fn install_one(roots: &Roots, short: &str, owner: Option<&str>) -> Arc<Mutex<McpManager>> {
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let req = InstallRequest {
+            short: short.into(),
+            name: None,
+            owner: owner.map(String::from),
+            // `/bin/true` 不会说 MCP ⇒ 握手失败，但**配置已写盘、已注册**
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        let _ = install(&mgr, roots, req);
+        mgr
+    }
+
+    /// ⭐⭐⭐ **删完之后：文件去回收站、注册表没有它、开关记录也没有它**。
+    ///
+    /// 三条一起断言，是因为它们清理的是**不同的轴**，各自漏掉都不报错：
+    /// - 文件没移 → 下次 `sync_from_disk` 把它 added 回来（「删了又回来」）
+    /// - 注册没摘 → 本次运行里它一直挂在列表中
+    /// - 开关没清 → 重装同名「一装上就是关着的」
+    #[test]
+    fn 删除把四条轴都清干净() {
+        let (roots, home) = tmp_roots("all");
+        let p = write_cfg(
+            &roots,
+            Some("t1"),
+            "gitea",
+            "name = \"g\"\nowner = \"t1\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n",
+        );
+        let mgr = install_one(&roots, "gitea", Some("t1"));
+        assert!(
+            mgr.lock()
+                .unwrap()
+                .list()
+                .iter()
+                .any(|(i, _, _)| *i == "t1.gitea"),
+            "前提：它该在注册表里"
+        );
+
+        // 人点过「关掉」—— 这条记录删完必须一起没
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("t1.gitea", false);
+        st.save(&roots.mcp_state()).unwrap();
+
+        let out = remove(&mgr, &roots, "t1.gitea").expect("该删成功");
+
+        // ① 文件：不在原地了，在回收站
+        assert!(!p.exists(), "原位置该没了：{}", p.display());
+        let trash = out.trash.expect("该有回收站落点");
+        assert!(trash.exists(), "回收站里该有：{}", trash.display());
+        assert_eq!(trash.parent().unwrap(), roots.trash().join("mcp"));
+        assert!(
+            trash.starts_with(roots.trash()),
+            "回收站必须在 <数据根>/trash/ 下，实际 {}",
+            trash.display()
+        );
+        // 内容原样（没被重写成展开版之类）
+        let kept = std::fs::read_to_string(&trash).unwrap();
+        assert!(kept.contains("owner = \"t1\""), "{kept}");
+
+        // ② 注册表
+        assert!(out.was_registered, "它原来在注册表里");
+        assert!(
+            !mgr.lock()
+                .unwrap()
+                .list()
+                .iter()
+                .any(|(i, _, _)| *i == "t1.gitea"),
+            "注册表里该没有了"
+        );
+
+        // ③ 开关记录
+        assert!(out.cleared_state, "该清掉那条「关着」的记录");
+        let st2 = crate::mcp::state::McpState::load(&roots.mcp_state()).unwrap();
+        assert!(st2.is_enabled("t1.gitea"), "记录清掉后就是「开」的默认值");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⚠️ **回收站不能被当成配置扫到** —— 这是「放外面」的全部意义。
+    ///
+    /// 如果哪天有人把 `trash` 挪进 `mcp/`（或加进 `scan_all` 的目录表），
+    /// 这条会红。那时症状是：删掉的 server **还在列表里**，而且点它
+    /// 开关会写到一份「回收站里的文件」上。
+    #[test]
+    fn 回收站里的东西扫不到() {
+        let (roots, home) = tmp_roots("scan");
+        write_cfg(
+            &roots,
+            None,
+            "gh",
+            "name = \"gh\"\ntransport = \"http\"\nurl = \"http://x/mcp\"\n",
+        );
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let out = remove(&mgr, &roots, "gh").expect("该删成功");
+        let trash = out.trash.unwrap();
+
+        let (found, _report) = crate::mcp::loader::scan_all(&roots);
+        assert!(
+            found.iter().all(|f| f.path != trash),
+            "回收站里的 {} 被当成配置扫到了",
+            trash.display()
+        );
+        assert!(found.is_empty(), "删完之后该一个配置都不剩");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 同一条**连续删两次**不许互相覆盖（毫秒级撞车要加序号）。
+    ///
+    /// 装 → 删 → 再装回来 → 再删，两份回收站文件都得在。
+    /// 不然第一次删的那份就被第二次挤掉了 —— 而那正是「删错了想找回」
+    /// 时唯一的那份。
+    #[test]
+    fn 同一条删两次两份都留在回收站() {
+        let (roots, home) = tmp_roots("twice");
+        let body = "name = \"x\"\ntransport = \"http\"\nurl = \"http://x/mcp\"\n";
+
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        write_cfg(&roots, None, "x", body);
+        let a = remove(&mgr, &roots, "x").expect("第一次删").trash.unwrap();
+
+        write_cfg(&roots, None, "x", body);
+        let b = remove(&mgr, &roots, "x").expect("第二次删").trash.unwrap();
+
+        assert_ne!(a, b, "两次落点不能是同一份");
+        assert!(a.exists() && b.exists(), "两份都得在回收站里");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **运行时注册的（没有文件）也能删** —— 而且回执如实说「本来就没文件」。
+    ///
+    /// `stopwatch` 这类在界面上也能看到。删它必须成功（否则界面那个按钮
+    /// 又是个死的），但**不能**编一个回收站路径出来。
+    #[test]
+    fn 没有配置文件的也能删且如实回报() {
+        let (roots, home) = tmp_roots("nofile");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        mgr.lock()
+            .unwrap()
+            .register(McpServerConfig {
+                enabled: true,
+                id: "stopwatch".into(),
+                name: "秒表".into(),
+                tools_filter: Default::default(),
+                owner: None,
+                transport: McpTransport::InProcess {
+                    builtin: "stopwatch".into(),
+                },
+            })
+            .unwrap();
+
+        let out = remove(&mgr, &roots, "stopwatch").expect("该删成功");
+        assert_eq!(out.trash, None, "没有文件就**不能编一个回收站路径**");
+        assert!(out.was_registered);
+        assert!(!out.cleared_state, "本来就没记录");
+        assert!(mgr.lock().unwrap().list().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ **删掉的如果是「关着」的，重装同名必须回到「开着」**。
+    ///
+    /// 这条是「清开关记录」那一步的**用户可见后果**，单独钉一次：
+    /// 不清理的话，用户删了再装，会得到一个**一装上就打不开**的 server，
+    /// 而界面上没有任何地方解释为什么。
+    #[test]
+    fn 删了再装同名不会继承关着() {
+        let (roots, home) = tmp_roots("reinstall");
+        write_cfg(
+            &roots,
+            None,
+            "re",
+            "name = \"re\"\ntransport = \"http\"\nurl = \"http://x/mcp\"\n",
+        );
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("re", false);
+        st.save(&roots.mcp_state()).unwrap();
+
+        remove(&mgr, &roots, "re").expect("该删成功");
+
+        // 再装一次同名
+        let req = InstallRequest {
+            short: "re".into(),
+            name: None,
+            owner: None,
+            transport: McpTransport::Http {
+                url: "http://x/mcp".into(),
+                headers: vec![],
+            },
+        };
+        // HTTP 握手会失败（x 不存在），但那不影响「装进去 + 默认开着」
+        let _ = install(&mgr, &roots, req);
+
+        let g = mgr.lock().unwrap();
+        assert_eq!(g.is_enabled("re"), Some(true), "刚装完内存里该是开着的");
+        drop(g);
+
+        // ⚠️⚠️ **判据必须在盘上那份状态文件上**，不能只看内存。
+        //
+        // 内存这一层**永远**是开着的：`install` 填 `enabled: true` 就完了，
+        // 它根本不去读 `mcp-state.json`。所以只看 `is_enabled` 的话，
+        // 这条测试在「没清记录」的变异下**照样绿**（实测过）。
+        //
+        // 真正的故障发生在**重启之后**：`load_all` 会 `apply_state`，
+        // 拿名单去关 —— 那时才「一装上就是关着的」。
+        // 这正是「成功和失败隔了一次重启」那种最阴的形态 ⇒ 判据得盯着盘。
+        let st2 = crate::mcp::state::McpState::load(&roots.mcp_state()).unwrap();
+        assert!(
+            st2.is_enabled("re"),
+            "重启后会按这份文件把它关掉 —— 记录必须已经清了：{:?}",
+            st2.disabled
+        );
+        assert!(!st2.disabled.contains_key("re"), "名单里不该还有这个 id");
+
         let _ = std::fs::remove_dir_all(&home);
     }
 }

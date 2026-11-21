@@ -1163,6 +1163,32 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
+  /**
+   * **删一个** —— mock 只从夹具里去掉，**不碰磁盘**（浏览器里没有 Rust）。
+   *
+   * ⚠️ 它验不了这次改动的**核心**（文件进回收站、开关记录清掉），
+   * 那两件只有 Rust 单测 + 真机能验。能验的是：列表少一条、确认框关掉、
+   * 拿不到这个 id 时如实报错。
+   */
+  removeMcpServer: async ({ id }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (!e) {
+      // 真实现里这不会发生（界面只能删列表里有的），但 mock 要能演出来
+      throw new Error(`注册表里没有 ${id}`);
+    }
+    mockMcpRegistry.delete(id);
+    return {
+      id,
+      // ⚠️ 真实现会返回**真实的回收站路径**；mock 编一个只会让回执看起来
+      //    「验过了」，而那条路上唯一有价值的东西（路径真不真）恰好验不了。
+      //    ⇒ 返回 null，跟「运行时注册的、本来就没文件」同一种形态。
+      trash: null,
+      wasRegistered: true,
+      clearedState: false,
+    };
+  },
+
   listMcpServers: async () => {
     await maybeDelay();
     return [...mockMcpRegistry.values()].map(mockMcpView);

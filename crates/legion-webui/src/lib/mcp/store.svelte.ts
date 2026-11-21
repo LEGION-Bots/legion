@@ -31,6 +31,7 @@ import type {
   McpConfigView,
   McpInstallRequest,
   McpInstallResult,
+  McpRemoved,
   McpUpdateRequest,
 } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
@@ -596,6 +597,54 @@ function createMcpStore() {
    * 那一瞬间用户看到的是「我的配置呢？」，还可能手快点下保存把空值写回去。
    * ⇒ 由对话框自己 await 并在加载期间显示占位（见 `InstallDialog` 的 `loading`）。
    */
+  /**
+   * 删除确认里的那条（`null` = 没打开确认框）。
+   *
+   * ⚠️ 删除**必须二次确认**：它跟 disable 的代价不一样 —— disabled 是
+   * 「这台机器先不跑」，删是「文件进回收站、注册表摘掉、agent 手里的挂载也没了」。
+   * 一键就删的话，误触的代价是去 `~/.legion/trash/` 里捞。
+   */
+  let removeTarget = $state<McpServerView | null>(null);
+  /** 正在删（防重复点击） */
+  let removing = $state(false);
+
+  function askRemove(server: McpServerView) {
+    removeTarget = server;
+    removing = false;
+  }
+
+  function cancelRemove() {
+    removeTarget = null;
+    removing = false;
+  }
+
+  /**
+   * ⭐⭐ **删一个 server** —— 唯一一处调 `removeMcpServer` 的地方。
+   *
+   * 跟 `install` / `update` 一样返回结果对象：错误要显示在确认框里
+   * （用户能看见「删到哪一步失败了」），而不是抛到一个没人接的地方。
+   *
+   * ⚠️ 成功后要**重拉列表**：不重拉的话，弹层说删好了，
+   * 而它后面那一行还在 —— 那是「界面说的和实际不一样」。
+   */
+  async function remove(
+    id: string,
+  ): Promise<{ ok: true; result: McpRemoved } | { ok: false; error: string }> {
+    removing = true;
+    try {
+      const result = await ipc.call("removeMcpServer", { id });
+      await loadInstalled();
+      removeTarget = null;
+      return { ok: true, result };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 删 server 失败", id, e);
+      return { ok: false, error };
+    } finally {
+      removing = false;
+    }
+  }
+
   function openEdit(server: McpServerView) {
     installTarget = { kind: "edit", server };
   }
@@ -750,6 +799,12 @@ function createMcpStore() {
     get installTarget() {
       return installTarget;
     },
+    get removeTarget() {
+      return removeTarget;
+    },
+    get removing() {
+      return removing;
+    },
     loadHub,
     loadMore,
     loadInstalled,
@@ -769,6 +824,9 @@ function createMcpStore() {
     openEdit,
     readConfig,
     update,
+    askRemove,
+    cancelRemove,
+    remove,
   };
 }
 

@@ -1547,6 +1547,15 @@ export const zh = {
     /** 名字和归属为什么不能改 —— 一句话说清「那是新增，不是修改」 */
     settingsFixedHint: "名字和归属不能改 —— 换一个字就是另一份配置。要那样做请新增一个。",
     settingsInprocess: "这是进程内的内置 server，没有可改的配置文件。",
+    // ── 删除（#798 最后一件）──
+    removeTitle: (name: string) => "删掉「" + name + "」？",
+    /** 说清「会动什么」—— 不是「确定要删除吗」那种废话 */
+    removeWhat:
+      "配置会移进回收站、从列表里摘掉，已经挂上它的 agent 也会跟着摘下 —— 这个 server 的工具立刻就用不了了。",
+    /** ⚠️ 必须准确：说「彻底删除」会让人以为找不回来 */
+    removeWhere:
+      "文件不是直接删掉，是移到 ~/.legion/trash/mcp/ 里。删错了去那儿捞回来、改名放回原处就行。",
+    removing: "正在删…",
     installOkNoTools: (id: string) =>
       "已装好：" + id + "（握手成功，但 server 没报任何工具）",
     installFailed: "装失败",
@@ -1592,9 +1601,7 @@ export const zh = {
     disabled: "已停用",
     settings: "设置",
     recheck: "重新检测",
-    /** ⚠️ 三个按钮为什么点不动 —— 说清替代做法，不只说「还没做」 */
-    actsNotReady:
-      "「删除」还没做 —— 现在要删就删上面那条路径下的 toml 文件，删完切回来刷新一下就没了。",
+
     removeServer: "删除",
     addServer: "添加服务器",
     /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */
