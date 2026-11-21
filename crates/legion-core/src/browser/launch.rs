@@ -1021,8 +1021,31 @@ mod tests {
     ///
     /// ⚠️ 端口用 `:0` 让系统给，避开 `PORT_RANGE_START..END` ——
     /// 那一段有并发测试在抢（同 `租约_drop_之后端口从池里摘掉` 的教训）。
+    ///
+    /// ## ⚠️ 端口避开 ≠ 不碰共享状态：**必须拿 `TEST_SERIAL`**
+    ///
+    /// 2026-11-21 血案的根因不是端口，是 `registry::register()` 第一句就调
+    /// `reap_locked()` —— 它扫的是**全表**，把所有「已退出」的条目静默删掉，
+    /// 跟 port 无关。于是本条和「等自己子进程死讯」的用例会**互相偷死讯**：
+    /// 条目被 reap 掉 ⇒ `take_exited(port)` 返回 `None` ⇒ `wait_cdp_ready`
+    /// 把 `None` 一律当「还活着」⇒ 15 秒后报错。谁先 `register` 谁赢。
+    ///
+    /// | 方向 | 症状 | 实测（Linux / WSL） |
+    /// |---|---|---|
+    /// | 偷走别人的 | `子进程没说任何话时` 等满 15s，报「浏览器进程还活着」 | 3/6 红 |
+    /// | 被人偷走 | **本条**报 `Ready`，而它登记的进程早就死透了 | 6/6 红（并发 `reap_cleans`）|
+    ///
+    /// 受害窗口不是毫秒级：等死讯的那条会把「已死」条目挂满 `CDP_TIMEOUT_SECS`
+    /// （15 秒）等人来问，所以撞面很大 —— 全量 `--test-threads=24` 下 3/3 轮都红。
+    /// 加了本锁之后 3/3 轮 0 红（同一台机器、同一批用例）。
     #[test]
     fn 端口通了但我那个子进程已退出_必须报死而不是就绪() {
+        // ⚠️ 跟本模块所有「会 register / open」的用例共用这把锁（#385、#697）。
+        //    不拿 ⇒ 上面那段「互相偷死讯」当场复发。
+        let _g = crate::browser::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::atomic::{AtomicBool, Ordering};
