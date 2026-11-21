@@ -1682,7 +1682,7 @@ const DISABLE_FEATURES_PREFIX: &str = "--disable-features=";
 ///
 /// # ⚠️ 为什么不「尊重调用方」（原样用）
 ///
-/// 第一版就是这么写的，结果主断言直接拓了 —— 因为两条规则打架：
+/// 第一版就是这么写的，结果主断言直接炸了 —— 因为两条规则打架：
 /// 「三个 feature 永远在」跟「原样用调用方的值」不能同时成立。
 ///
 /// 选「合并」的理由：
@@ -1697,7 +1697,7 @@ fn compose_browser_args(extra: &str) -> String {
         let mut out: Vec<&str> = Vec::new();
         // ⚠️ 连调用方**自己内部**的重复也要去 —— 只对「默认项 vs 调用方」去重是不够的：
         //    写 `--disable-features=msPdfOOUI,msPdfOOUI` 时第一版会留下两个
-        //    （这条是测试拓出来的，不是谁提醒的）。
+        //    （这条是测试炸出来的，不是谁提醒的）。
         for part in features.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if !out.contains(&part) {
                 out.push(part);
