@@ -522,6 +522,22 @@ export type McpUpdateRequest = {
   transport: McpTransport;
 };
 
+/**
+ * 删掉了。
+ *
+ * ⚠️ 三个字段各自回答一个「现在到底怎么样了」，不能合并：
+ * - `trash`：那份配置**去哪了**（`null` = 它本来就没有文件，是运行时注册的）
+ * - `wasRegistered`：它原来在注册表里吗
+ * - `clearedState`：`mcp-state.json` 里那条开关记录清掉了吗（不清的话重装同名会继承「关着」）
+ */
+export type McpRemoved = {
+  id: string;
+  /** 回收站落点（`null` = 本来就没有配置文件） */
+  trash: string | null;
+  wasRegistered: boolean;
+  clearedState: boolean;
+};
+
 /** 一条界面资源（`ui://` 那些）。 */
 export type McpUiResource = {
   uri: string;
@@ -2375,6 +2391,19 @@ export interface Commands {
   updateMcpServer: {
     args: { req: McpUpdateRequest };
     result: McpInstallResult;
+  };
+  /**
+   * ⭐⭐ **删掉一个 server** —— 配置**进回收站**、摘注册、清开关记录。
+   *
+   * 不可逆的那个动作（移文件）先做：它失败了就整体放弃，什么都没变。
+   * 所以拿到 `Err` 时，**配置大概率还在原地**。
+   *
+   * ⚠️ 它不是 `setMcpServerEnabled(false)` 的重命名版：disable 留着文件、
+   * 留着注册、还往状态文件里写一条；删是把这些都清掉。
+   */
+  removeMcpServer: {
+    args: { id: string };
+    result: McpRemoved;
   };
   /** 注册表：有哪些 server + 各自状态（就绪时带工具/界面资源）。 */
   listMcpServers: {

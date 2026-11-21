@@ -890,6 +890,26 @@ impl Roots {
         self.data.join("mcp-state.json")
     }
 
+    /// ⭐ **回收站**（`<数据根>/trash/`）—— 删掉的东西先来这儿，不是直接 `rm`。
+    ///
+    /// ## 为什么它是个「根」而不是各自的子目录
+    ///
+    /// 现在有两类东西会进来，各自的子目录分开：
+    ///
+    /// | 子目录 | 谁写的 | 里面是什么 |
+    /// |---|---|---|
+    /// | `trash/profiles/` | `fs_profile_store::delete` | 整个 agent 目录 |
+    /// | `trash/mcp/` | `mcp::install::remove` | 一份 server 配置 |
+    ///
+    /// ⚠️ **这个位置不能挪进 `mcp/` 或 `profiles/` 里面**：那两个目录是
+    /// 「扫子项 = 一个实体」的语义（`scan_all` / `profiles().read_dir`），
+    /// 回收站放进去会让被删的东西**继续出现在列表里**。
+    /// 放外面是**结构上就扫不到**，比「记得过滤」可靠 —— 那条理由跟
+    /// `fs_profile_store` 里选同一个位置时一字不差。
+    pub fn trash(&self) -> PathBuf {
+        self.data.join("trash")
+    }
+
     /// ⭐ **秘密目录**（`~/.legion/secrets/`）—— `${secret:名字}` 的真值住这儿。
     ///
     /// ## 为什么跟 `mcp/` 分开

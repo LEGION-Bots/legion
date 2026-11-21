@@ -303,7 +303,8 @@
                     注释写着「等 IPC 接上」）—— 两者加起来就是一场完整的表演。
 
                     ⇒ 能做的事情没做之前，**不要给它一个能点的脸**。
-                    `disabled` + 下面那行说明是止血；真开关要等落盘方式定下
+                    `disabled` 是止血（原来底部还有一行说明写「设置、删除还没做」，
+                    那两个 2026-11-21 都做完了，那行也删了）；真开关要等落盘方式定下
                     （⚠️ 不能整份重写 toml：11-15 为这事把 admin token 写进盘了，
                     见 `loader.rs:561`；且应该存**排除名单**、缺省全开）。
                   -->
@@ -371,15 +372,13 @@
               variant="ghost"
               size="default"
               class="ml-auto text-destructive"
-              disabled
               data-testid="mcp-acts-remove"
+              onclick={() => mcpStore.askRemove(s)}
             >
               {t().mcp.removeServer}
             </Button>
           </div>
 
-          <!-- 一句话说清为什么点不动 —— 放在按钮下面，不放在 title 里 -->
-          <p class="acts-note" data-testid="mcp-acts-note">{t().mcp.actsNotReady}</p>
         </div>
       {/if}
       </div>
@@ -874,14 +873,6 @@
     margin-top: var(--sp-3);
     padding-top: var(--sp-2);
     border-top: 1px solid var(--border-soft);
-  }
-
-  /* 三个按钮为什么点不动 —— 一句灰字，不抢视觉（跟 .tg-note 同一档） */
-  .acts-note {
-    margin: var(--sp-2) 0 0;
-    color: var(--text-4);
-    font-size: var(--fs-meta);
-    line-height: 1.6;
   }
 
   /*

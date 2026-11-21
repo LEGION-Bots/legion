@@ -1097,6 +1097,13 @@ export const en: Messages = {
     settingsFixedHint:
       "Name and owner can't change — editing either one makes it a different config. Add a new one for that.",
     settingsInprocess: "This is an in-process builtin server — there is no config file to edit.",
+    // ── Remove (#798's last piece) ──
+    removeTitle: (name: string) => "Delete \"" + name + "\"?",
+    removeWhat:
+      "The config moves to the trash and leaves this list, and any agent that had it attached will be detached — its tools stop working right away.",
+    removeWhere:
+      "The file isn't erased — it's moved to ~/.legion/trash/mcp/. If you delete by mistake, dig it out there and put it back.",
+    removing: "Deleting…",
     installOkNoTools: (id: string) =>
       "Installed " + id + " (handshake succeeded, but the server reported no tools)",
     installFailed: "Install failed",
@@ -1130,8 +1137,7 @@ export const en: Messages = {
     disabled: "Disabled",
     settings: "Settings",
     recheck: "Re-check",
-    actsNotReady:
-      "Delete isn't built yet — to remove one, delete the toml file at the path above and refresh this view.",
+
     removeServer: "Remove",
     addServer: "Add server",
     toolBoundary:

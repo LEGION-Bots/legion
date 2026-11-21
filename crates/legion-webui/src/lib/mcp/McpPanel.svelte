@@ -32,6 +32,7 @@
   import InstalledView from "./views/InstalledView.svelte";
   import SubsView from "./views/SubsView.svelte";
   import InstallDialog from "./InstallDialog.svelte";
+  import RemoveDialog from "./RemoveDialog.svelte";
 
   /** 视图 id → 显示名（走 i18n，不许硬编码） */
   function viewLabel(v: McpView): string {
@@ -171,6 +172,7 @@
   不传 prop 是故意的：传了就有两份真值（prop 和 store）。
 -->
 <InstallDialog />
+<RemoveDialog />
 
 <style>
   /**

@@ -1103,6 +1103,66 @@ async fn update_mcp_server(
     .map_err(|e| format!("后台任务失败：{e}"))?
 }
 
+/// ⭐⭐ **删掉一个 server**（配置进回收站 + 摘注册 + 清开关记录）—— "#798 最后一件"。
+///
+/// # ⚠️ 它比 disable 多做三件事
+///
+/// | | disable | remove |
+/// |---|---|---|
+/// | 停进程 | ✅ | ✅ |
+/// | 摘 attach | ✅ | ✅ |
+/// | 配置文件 | **留着** | **移进回收站** |
+/// | 注册表 | 留着 | **摘掉** |
+/// | `mcp-state.json` | **写入**一条 | **删掉**那条 |
+///
+/// # ⚠️ 顺序：core 管前四步，`forget_server` 这一步在壳里
+///
+/// `forget_server` 住 `legion-ides` 的 `McpRegistry` —— core 不认识它
+/// （那是 agent 的挂载表，不是 MCP 机制）。所以跟 `set_mcp_server_enabled`
+/// 一样，这一步由壳做。
+///
+/// ⚠️ **绑在 core 之后**：core 里那步失败（文件移不动 / 锁中毒）时，
+/// 配置其实还在，不该先把 agent 手里的挂载摘掉 —— 那会让「删失败」
+/// 变成「东西还在，但我的 agent 用不了了」。
+///
+/// # ⚠️ 它可能要握手最长 30 秒吗
+///
+/// 不要。删只 `shutdown`（收进程，不等握手）—— 所以这里**可以直接
+/// `with_mcp`**，跟 `install` / `update` 不同。真卡住的是 spawn / 连接，
+/// 而删除不连。
+#[tauri::command]
+async fn remove_mcp_server(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+    agents: tauri::State<'_, agent_cmds::AgentState>,
+) -> Result<legion_core::mcp::install::Removed, String> {
+    let registry = agents.get()?.mcp_registry();
+
+    // ⚠️ **不用 `with_mcp`**：那个闭包拿的是 `&mut McpManager`（已经握着锁），
+    //    而 core 的 `remove` 要 `&Arc<Mutex<_>>` —— 它内部要**分两次短锁**
+    //    （收进程 / 摘注册），中间夹着移文件那步不该在锁里做。
+    //    同 `install` / `update`：壳不参与锁的编排。
+    let mcp = state.mcp.clone();
+    let roots = state.roots.clone();
+    let id_for_core = id.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        legion_core::mcp::install::remove(&mcp, &roots, &id_for_core).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))??;
+
+    // 摘 attach —— **在 core 成功之后**（失败时别动 agent 手里的东西）
+    let n = registry
+        .lock()
+        .map_err(|_| "注册表锁中毒，摘不掉 attach".to_string())?
+        .forget_server(&id);
+    if n > 0 {
+        eprintln!("[legion] remove {id}：摘掉了 {n} 个 agent 的 attach");
+    }
+
+    Ok(out)
+}
+
 /// 列出注册表（有哪些 server + 各自状态 + 就绪时的工具/界面资源）。
 #[tauri::command]
 async fn list_mcp_servers(
@@ -2505,6 +2565,7 @@ fn main() {
             install_mcp_server,
             read_mcp_server_config,
             update_mcp_server,
+            remove_mcp_server,
             list_mcp_servers,
             set_mcp_server_enabled,
             start_mcp_server,
