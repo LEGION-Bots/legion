@@ -69,6 +69,7 @@
 | **tckm.yan** | **computer-use · browser-use** | `core/src/browser/`（约 6.5k 行，含测试）· `domain/browser_tools.rs` · `legion-ides/src/browser_tool.rs` · **computer-use 实现在独立仓 `legion-computer-use`，那边做好才接进来；本仓接入面待定（现在零行）** | 兼着 Windows 侧共同地盘（见 §二） |
 | **tckm.er** | **CI/CD · 运维资产** | runner 维护 · gitea 服务器 · 运维主机 · `.gitea/workflows/` 的 pipeline 结构与打包 | 也兼 Windows 侧代码活（他是实际改 windows 代码最多的人） |
 | **t3** | **前端打杂** | `lib/**` 的界面与交互、边角料 | — |
+| **ade** | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `.ides/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
 | **alex** | **项目助理** | issue 流转 · PR 五段 · 看板 | 不改代码 |
 
 #### ⭐ 二、Windows 侧六人：共同地盘 + 各自主力
@@ -82,7 +83,7 @@
 | **tckm.yan** | computer-use · browser-use（前者主要在独立仓） | 代码 |
 | **tckm.er** | CI/CD · runner · gitea · 运维主机 | 配置 + 脚本 |
 | **tckm.hemo** | 测试开发 | **代码**（测试用例） |
-| **ade** | 测试开发 | **issue**（测试报告） |
+| **ade** | **skill 系统**（§一）· 测试开发 | 代码 + issue（测试报告） |
 | **tckm.rush** | 边角料 · webui 零散修复 | 代码 |
 | **tckm.paxc** | **用户体验前端** | 代码 |
 
