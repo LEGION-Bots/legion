@@ -266,4 +266,36 @@ describe("chatStore 归属路由（#156）", () => {
     expect(chat.hasOlder).toBe(false);
     expect(chat.oldestCursor).toBeUndefined();
   });
+
+  /**
+   * #786：实时那一轮的 `at` 是**前端**补的（`enrich()`，#674 起）。
+   *
+   * 为什么非要钉住：Rust 侧的 `TurnStart` **从来不带** `at`
+   * （`legion-core/src/domain/agent.rs` 只有 `turn_id`），所以这条路径上
+   * 时间戳的唯一来源就是 store 里那行 `new Date().toISOString()`。
+   * 而在本测试之前，**没有任何测试**断言过它存在 ⇒ 那行删掉，全绿。
+   *
+   * ⚠️ 与 `reducer.test.ts:940`「turnStart 没有 at ⇒ 两边都不写」不冲突：
+   * 那条验的是**纯函数不许凭空摆时间**（reducer 收到的确实没 at）；
+   * 这条验的是**进 reducer 之前 store 已经把 at 补上了**。两层各管一段，
+   * 少了这条，第二条就成了「实时就该没 at」的书面授权。
+   */
+  it("⭐ 实时 turnStart 不带 at ⇒ store 补墙钟（#674 的兜底，别当死代码删）", () => {
+    chat.setAgent("t1");
+    const before = Date.now();
+    // helper 造的 turnStart 只有 type / turnId —— 跟 Rust 侧形状一致
+    mockBus.emit("agent:stream", turnStart("t1", "t1#1"));
+    const after = Date.now();
+
+    const turn = chat.messages.find((m) => m.kind === "assistant");
+    if (turn?.kind !== "assistant") throw new Error("turnStart 之后没有 assistant 消息");
+
+    expect(turn.at, "#674 的墙钟兜底被删了 —— 实时消息会没有时间戳").toBeTruthy();
+
+    const t = Date.parse(turn.at!);
+    expect(Number.isNaN(t)).toBe(false);
+    // 关键：不是库里的老时间、不是编的 —— 必须落在本轮墙钟区间里
+    expect(t, "at 早于 emit 之前 ⇒ 不是「刚刚」").toBeGreaterThanOrEqual(before);
+    expect(t, "at 晚于 emit 之后 ⇒ 不是「刚刚」").toBeLessThanOrEqual(after);
+  });
 });
