@@ -1,0 +1,679 @@
+//! **装一个 MCP server** —— 写盘 + 注册 + 握手，唯一一份实现。
+//!
+//! ## 为什么在 core，不在 tool 里（issue #798）
+//!
+//! 这段逻辑原来住在 `legion-ides/src/mcp_manager_tool.rs::action_install`
+//! （287 行），**唯一入口是 agent 工具**。后果：
+//!
+//! | 谁想装 | 能不能 |
+//! |---|---|
+//! | agent（调 `legion_mcp action=install`） | ✅ |
+//! | **人（点界面上的卡片）** | ❌ 没有这条路 |
+//!
+//! 于是界面上那个「安装」根本没有实现 —— `installTarget` 设了，没人渲染。
+//! 而现在要在 core 里做，是因为**两个调用方**（tool / IPC）必须走同一段逻辑：
+//! 抄一遍就一定会分叉，而分叉的症状是「agent 装的对、人装的不对」。
+//!
+//! ## 它到底做几件事
+//!
+//! ```text
+//! ① 校验短名 + 拼完整 id        （唯一一处拼 id 的地方）
+//! ② 展开 ${secret:}            ← 失败 ⇒ 一个字节都不写盘
+//! ③ 落盘（引用形式，原子写）
+//! ④ 短锁：替换旧注册 + 注册新的
+//! ⑤ 锁外：握手（最长 30 秒）    ← 绝不能持锁
+//! ⑥ 短锁：收编结果
+//! ```
+//!
+//! ## ⚠️ 两条纪律，都是踩坑换来的
+//!
+//! **落盘用引用、注册用展开后的** —— 两者**不能是同一份**：
+//!
+//! | 位置 | 该是什么 | 为什么 |
+//! |---|---|---|
+//! | 磁盘 toml | `"${secret:t1gitea}"` | 配置可以到处飞，真值只留在原地 |
+//! | 内存 config | 真值 | 起进程要真值，它是 `Command::env()` 的参数 |
+//!
+//! 2026-11-13 混用过一次：进程 env 里是字面量 `${secret:t1gitea}`，
+//! gitea-mcp 报 `invalid token`，**必须重启 legion 才好**（重启走 `load_one`，它天然会展开）。
+//!
+//! **握手绝不持锁** —— 那份 `McpManager` 是全平台共享的，卡住的代价是
+//! `list` / HUD / 别的 agent 的 attach 全部排队 30 秒（issue #464）。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use crate::domain::mcp::{McpServerConfig, McpTransport};
+use crate::domain::scope::Scope;
+use crate::paths::Roots;
+
+use super::loader::{expand_secrets_scoped, write_config_atomic};
+use super::manager::{connect_one, McpManager};
+
+/// 装一个 server 要什么。
+///
+/// ⚠️ **`short` 是短名，不是完整 id** —— 前缀由 [`qualify`] 按 `owner` 加。
+///
+/// 为什么不让调用方直接传 `id`：那样它得自己拼前缀，而拼错（`t1.t1.gitea`）
+/// 的症状是「装好了但 attach 找不到」，报错里只有「没有叫 t1.gitea 的 server」，
+/// **看不出是双前缀造成的**。让调用方碰不到完整 id，这一类错就不存在。
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct InstallRequest {
+    /// 短名（`gitea` / `apogee`）。不能含 `.` `/` `\`，不能为空。
+    pub short: String,
+    /// 显示名。`None` ⇒ 用短名。
+    pub name: Option<String>,
+    /// 归属：`Some(agent)` = 那个 agent 的私人；`None` = 公共。
+    ///
+    /// ⚠️ **这是「机制」，不是「策略」** —— core 只管「装到按 owner 算出来的地方」，
+    /// 不管「谁能指定谁」。策略在两个调用方各自的边界上：
+    ///
+    /// | 调用方 | owner 从哪来 | 为什么 |
+    /// |---|---|---|
+    /// | ides tool | `LegionScope`（agent 自己） | `to=` 参数是假原语（#444） |
+    /// | IPC（人） | 界面选的 | 人本来就有全权 |
+    pub owner: Option<String>,
+    pub transport: McpTransport,
+}
+
+/// 装成了。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    /// 完整 id（含 `<owner>.` 前缀）—— **必须回显给调用方**。
+    ///
+    /// 调用方传的是短名 `gitea`，实际注册名是 `t1.gitea`。不回显的话，
+    /// 它下一步 `attach gitea` 会失败，而**不知道为什么会失败**。
+    pub id: String,
+    /// 实际写到的文件。
+    pub toml: PathBuf,
+    /// 这个 id 在注册表里**原本就有**（被替换了）。
+    ///
+    /// ⚠️ 判据是「注册表里有没有」，不是「磁盘上文件在不在」——
+    /// 后者在覆盖安装时恒为 true（文件本来就在，马上就重写），
+    /// 永远反映不了「替换了旧注册」这件事。
+    pub replaced: bool,
+    /// 握手拿到的工具数 / 工具名。
+    pub tool_count: usize,
+    pub tools: Vec<String>,
+    /// 明文密钥警告（**只警告不拦**，临时调试有正当用法）。
+    pub warnings: Vec<String>,
+}
+
+/// install 失败的四种时机 —— **每一种的「盘上留下了什么」都不同**。
+///
+/// ⚠️ 分这个不是为了好看，是因为调用方要能回答用户「现在该去修哪里」：
+///
+/// | 变体 | 磁盘 | 注册表 | 用户该做什么 |
+/// |---|---|---|---|
+/// | `BadRequest` | 没动 | 没动 | 改输入 |
+/// | `Expand` | **没动** | 没动 | 建 secret 文件 / 改名字 |
+/// | `Write` | 可能半残（原子写保证不半残，但目录权限等） | 没动 | 查路径权限 |
+/// | `Register` | **已写** | 没进 | 删掉那个文件 or 重试 |
+/// | `Handshake` | **已写** | **已进（状态 Failed）** | 改配置后重装 |
+#[derive(Debug)]
+pub enum InstallError {
+    /// 短名不合法（空 / 含 `.` `/` `\`）。
+    BadRequest(String),
+    /// `${secret:}` 展开失败 —— **一个字节都没写盘**。
+    Expand(String),
+    /// 建目录 / 写文件失败。
+    Write { path: PathBuf, reason: String },
+    /// 注册失败 —— **配置已写盘**。
+    Register {
+        id: String,
+        path: PathBuf,
+        reason: String,
+    },
+    /// 握手失败 —— **配置已写盘、已注册**（状态记成 Failed，HUD 看得见）。
+    Handshake {
+        id: String,
+        path: PathBuf,
+        reason: String,
+    },
+    /// 共享锁中毒（别的线程 panic 过）。
+    Poisoned,
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadRequest(m) => write!(f, "{m}"),
+            Self::Expand(m) => write!(
+                f,
+                "env / headers 里的引用展开失败，**没有写盘**：{m}\n\n\
+                 ⚠️ `${{secret:名字}}` 读的是 `<数据根>/secrets/名字`（agent 私人装则读它自己的）。\n\
+                 先确认那个文件在、内容非空，再重试。"
+            ),
+            Self::Write { path, reason } => {
+                write!(f, "写不了 {}：{reason}（**没有注册**）", path.display())
+            }
+            Self::Register { id, path, reason } => write!(
+                f,
+                "注册失败：{reason}\n\n\
+                 配置已写到：{}\n\
+                 不想要了就 remove id={id}。",
+                path.display()
+            ),
+            Self::Handshake { id, path, reason } => write!(
+                f,
+                "装上了配置但**握手失败**：{reason}\n\n\
+                 配置文件留着：{}\n\
+                 注册名：{id}（状态是 Failed，HUD 看得见）\n\n\
+                 常见原因：\n\
+                 · 命令不在 PATH（`which <command>` 看看有没有输出）\n\
+                 · token 没设（`echo $YOUR_TOKEN` 看空不空）\n\
+                 · 网络不通 / 端口被占\n\n\
+                 修好之后**再装一次会覆盖**这份配置；不想要了就 remove。",
+                path.display()
+            ),
+            Self::Poisoned => write!(f, "MCP manager 锁中毒（别的线程 panic 过）"),
+        }
+    }
+}
+
+impl std::error::Error for InstallError {}
+
+/// ⭐⭐ **短名 + 归属 → 完整 id，唯一一处拼前缀的地方。**
+///
+/// ```text
+/// qualify("gitea", None)          → "gitea"
+/// qualify("gitea", Some("t1"))    → "t1.gitea"
+/// ```
+///
+/// ⚠️ 它必须和 [`crate::mcp::loader::config_path`] **互逆** ——
+/// 后者从 `owner` + `id` 反推路径时会剥掉 `<owner>.` 前缀。
+/// 不互逆的症状：写进去的文件名和注册名对不上，重启后「它自己消失了」。
+/// （`qualify_和_config_path_互逆` 那条测试锁的就是这个。）
+pub fn qualify(short: &str, owner: Option<&str>) -> String {
+    match owner {
+        Some(a) => format!("{a}.{short}"),
+        None => short.to_string(),
+    }
+}
+
+/// 校验短名。
+///
+/// ⚠️ **拦 `.` 是这个函数的重点。**
+///
+/// 短名里带点（`t1.gitea` 当短名传进来）会造出一个 `t1.t1.gitea`，
+/// 然后：
+/// - `config_path` 剥前缀得 `t1.gitea`，文件名变成 `t1.gitea.toml`；
+/// - `not_found` 报错时用 `rsplit_once('.')` 算短名，得到 `gitea`；
+/// - 三处对同一个 id 得出三种理解 —— 这就是「同一个字符串两个答案」。
+///
+/// 拦在入口，这一整类错就不存在。
+pub fn validate_short(short: &str) -> Result<(), InstallError> {
+    let s = short.trim();
+    if s.is_empty() {
+        return Err(InstallError::BadRequest("短名不能为空".into()));
+    }
+    if s != short {
+        return Err(InstallError::BadRequest(format!(
+            "短名首尾不能有空白：{short:?}"
+        )));
+    }
+    // ⚠️ `.` 是归属分隔符，`/` `\` 是路径分隔符 —— 三个都能把「名字」变成「路径/归属」
+    if let Some(c) = short.chars().find(|c| matches!(c, '.' | '/' | '\\')) {
+        let hint = if c == '.' {
+            "\n\n⚠️ `.` 是「归属」分隔符 —— **不用写 `t1.` 前缀**，装给谁由 `owner` 决定。"
+        } else {
+            ""
+        };
+        return Err(InstallError::BadRequest(format!(
+            "短名里不能有 {c:?}：{short:?}{hint}"
+        )));
+    }
+    Ok(())
+}
+
+/// 明文密钥检测 —— **只警告不拦**。
+///
+/// 为什么只警告：临时调试时把 token 直接填进去有正当用法，
+/// 一刀切拦住会让人去改代码绕。
+///
+/// `${{VAR}}` / `${{secret:name}}` 这种引用**不算**明文。
+pub fn plaintext_secret_warnings(config: &McpServerConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    let looks_secret = |k: &str, v: &str| -> bool {
+        let ku = k.to_uppercase();
+        let key_is_secret = ku.contains("TOKEN")
+            || ku.contains("KEY")
+            || ku.contains("SECRET")
+            || ku.contains("PASSWORD");
+        key_is_secret && !v.contains("${") && !v.is_empty()
+    };
+
+    match &config.transport {
+        McpTransport::Stdio { env, .. } => {
+            for (k, v) in env {
+                if looks_secret(k, v) {
+                    out.push(format!(
+                        "环境变量 {k} 看起来是明文密钥 —— \
+                         改成 \"${{secret:名字}}\" 可以让它只存在一个文件里"
+                    ));
+                }
+            }
+        }
+        McpTransport::Http { headers, .. } => {
+            for (k, v) in headers {
+                let vl = v.to_lowercase();
+                if looks_secret(k, v) || vl.contains("bearer ") {
+                    out.push(format!(
+                        "请求头 {k} 看起来是明文密钥 —— \
+                         改成 \"${{secret:名字}}\" 可以把它移出配置文件"
+                    ));
+                }
+            }
+        }
+        McpTransport::InProcess { .. } => {}
+    }
+    out
+}
+
+/// ⭐⭐⭐ **装一个 MCP server**：写盘 → 注册 → 握手。
+///
+/// 返回 `Err` 时**磁盘/注册表可能已经变了** —— 看 [`InstallError`] 每个变体的说明。
+pub fn install(
+    manager: &Arc<Mutex<McpManager>>,
+    roots: &Roots,
+    req: InstallRequest,
+) -> Result<Installed, InstallError> {
+    validate_short(&req.short)?;
+
+    let full_id = qualify(&req.short, req.owner.as_deref());
+
+    // ── ① 内存里先成形，别急着落盘 ──
+    let config = McpServerConfig {
+        enabled: true,
+        id: full_id.clone(),
+        name: req.name.unwrap_or_else(|| req.short.clone()),
+        // ⚠️ 平台域过滤只有人能定 —— agent 能给自己设就等于没有边界。
+        //    以后要支持「人装的时候顺手划掉几个工具」，在这里加一个字段即可。
+        tools_filter: Default::default(),
+        owner: req.owner.clone(),
+        transport: req.transport,
+    };
+
+    let warnings = plaintext_secret_warnings(&config);
+
+    // ── ② 展开 secret（**失败 ⇒ 一个字节都不写盘**）──
+    //
+    // ⭐ 按**装它的那个归属**解析：`${secret:gitea}` 装给 t1 就读
+    // `profiles/t1/secrets/gitea`，装到公共就读 `<数据根>/secrets/gitea`。
+    // 这是「每个 agent 能用自己的凭据」的最后一块。
+    //
+    // ⚠️ 没有 owner（人 / 测试 / 探针）⇒ 根域。
+    let scope = Scope::from_agent(req.owner.clone());
+    let runtime_config =
+        expand_secrets_scoped(&config, roots, &scope).map_err(InstallError::Expand)?;
+
+    // ── ③ 落盘：**用未展开的 `config`（引用形式）** ──
+    //
+    // ⚠️ 路径从 `config_path` 算（`owner` 决定），不从参数传 ——
+    // 「这份配置住哪」只有一条规则，让调用方自己算就等于允许它算错。
+    let path = write_config_atomic(&config, roots).map_err(|reason| InstallError::Write {
+        // ⚠️ 写失败时 `config_path` 还没算过 —— 重算一次只为报错里能指路。
+        //    它是纯函数，重算没有副作用。
+        path: super::loader::config_path(&config, roots),
+        reason,
+    })?;
+
+    // ── ④ 短锁：替换 + 注册 + 取一份配置 ──
+    let (replaced, connect_config) = {
+        let mut mgr = manager.lock().map_err(|_| InstallError::Poisoned)?;
+
+        // ⚠️ 判据是**注册表里有没有**，不是 `path.exists()` ——
+        //    覆盖安装时文件本来就在（马上就重写），后者恒为 true。
+        let replaced = mgr.list().iter().any(|(id, _, _)| *id == full_id);
+
+        // ⚠️⚠️ 覆盖语义：install 的意思是「装成这个样子」。
+        //    `shutdown`（停进程）+ `unregister`（忘掉）**两件都要做** ——
+        //    只做前者 Entry 还在，下一行 register 仍然撞「id 重了」，**永远装不回去**。
+        if replaced {
+            mgr.shutdown(&full_id).ok();
+            mgr.unregister(&full_id);
+        }
+
+        let cfg = runtime_config.clone();
+        mgr.register(runtime_config)
+            .map_err(|e| InstallError::Register {
+                id: full_id.clone(),
+                path: path.clone(),
+                reason: e.to_string(),
+            })?;
+        (replaced, cfg)
+    }; // ← ⭐ 锁在这里放掉。下面握手最长 30 秒，全平台不再被它堵住。
+
+    // ── ⑤ 锁外：握手（慢的那一步，也是可能卡的那一步）──
+    //
+    // ⚠️ 这里**绝不能**出现 `.lock()` —— 这就是「不持锁」那条纪律的判据。
+    let connected = connect_one(&connect_config);
+
+    // ── ⑥ 短锁：收编 ──
+    let mut mgr = manager.lock().map_err(|_| InstallError::Poisoned)?;
+    match mgr.adopt(&full_id, connected) {
+        Ok(()) => {
+            let cap = mgr.capability(&full_id);
+            Ok(Installed {
+                id: full_id,
+                toml: path,
+                replaced,
+                tool_count: cap.map(|c| c.tools.len()).unwrap_or(0),
+                tools: cap
+                    .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
+                    .unwrap_or_default(),
+                warnings,
+            })
+        }
+        Err(e) => Err(InstallError::Handshake {
+            id: full_id,
+            path,
+            reason: e.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_roots(tag: &str) -> (Roots, PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "legion-install-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (Roots::from_home(&home), home)
+    }
+
+    fn stdio_req(short: &str, owner: Option<&str>) -> InstallRequest {
+        InstallRequest {
+            short: short.into(),
+            name: None,
+            owner: owner.map(String::from),
+            // `/bin/true` 不会说 MCP 协议 ⇒ 握手必失败。
+            // 但**配置已经写盘、已经注册** —— 那时正是要看的东西。
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                env: vec![],
+            },
+        }
+    }
+
+    /// ⭐⭐ `qualify` 和 `config_path` **必须互逆** ——
+    /// 不互逆的症状：写进去的文件名和注册名对不上，重启后「它自己消失了」。
+    #[test]
+    fn qualify_和_config_path_互逆() {
+        let (roots, home) = tmp_roots("inverse");
+        for (short, owner) in [("gitea", Some("t1")), ("gitea", None)] {
+            // ⚠️ **直接断言 `qualify` 的输出**，不只靠下面的反推。
+            //    变异验证时拓过：只测 `config_path` 的话，把 `qualify` 改成
+            //    「不拼前缀」这条测试**照样绿**（因为它根本不看 `qualify`）。
+            let expect_id = match owner {
+                Some("t1") => "t1.gitea",
+                _ => "gitea",
+            };
+            assert_eq!(qualify(short, owner), expect_id);
+
+            let id = qualify(short, owner);
+            let cfg = McpServerConfig {
+                enabled: true,
+                id: id.clone(),
+                name: short.into(),
+                tools_filter: Default::default(),
+                owner: owner.map(String::from),
+                transport: McpTransport::Stdio {
+                    command: "x".into(),
+                    args: vec![],
+                    env: vec![],
+                },
+            };
+            let path = crate::mcp::loader::config_path(&cfg, &roots);
+            let file_stem = path.file_stem().unwrap().to_str().unwrap();
+            assert_eq!(
+                file_stem,
+                short,
+                "id={id:?} 该落在 {short}.toml，实际 {}",
+                path.display()
+            );
+            if let Some(a) = owner {
+                assert_eq!(path.parent().unwrap(), roots.profile_mcp(a));
+            } else {
+                assert_eq!(path.parent().unwrap(), roots.mcp());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 短名里带 `.` **必须被拦** —— 否则 `t1.t1.gitea` 这一整类错就有了入口。
+    #[test]
+    fn 短名带点被拦下() {
+        let err = validate_short("t1.gitea").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("不能有 '.'") || msg.contains("不能有"),
+            "{msg}"
+        );
+        assert!(validate_short("").is_err());
+        assert!(validate_short(" gitea").is_err(), "首尾空白该被拦");
+        assert!(validate_short("a/b").is_err());
+        assert!(validate_short("gitea").is_ok());
+        assert!(validate_short("my-mcp_2").is_ok());
+    }
+
+    /// ⭐ 私有装：注册名带前缀、文件落在 `profiles/<agent>/mcp/`、owner 写进 toml。
+    #[test]
+    fn 私有装的注册名和路径都带归属() {
+        let (roots, home) = tmp_roots("private");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let out = install(&mgr, &roots, stdio_req("probe-owner", Some("t1")));
+        // `/bin/true` 握手必失败 —— 但那时配置已经写盘、已经注册。
+        assert!(
+            matches!(out, Err(InstallError::Handshake { .. })),
+            "该是握手失败"
+        );
+
+        let ids: Vec<String> = mgr
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .map(|(i, _, _)| i.to_string())
+            .collect();
+        assert!(
+            ids.contains(&"t1.probe-owner".to_string()),
+            "注册名必须带前缀，实际：{ids:?}"
+        );
+        assert!(
+            !ids.contains(&"probe-owner".to_string()),
+            "不能注册成无前缀的短名，否则会和别人的撞车：{ids:?}"
+        );
+
+        let private = roots.profile_mcp("t1").join("probe-owner.toml");
+        let written = std::fs::read_to_string(&private).unwrap_or_else(|e| {
+            panic!(
+                "私有配置该落在 {}，实际读不到：{e}\n公共目录里有没有？{}",
+                private.display(),
+                roots.mcp().join("probe-owner.toml").exists()
+            )
+        });
+        assert!(
+            written.contains("owner = \"t1\""),
+            "owner 该写进 toml：{written}"
+        );
+        assert!(
+            !roots.mcp().join("probe-owner.toml").exists(),
+            "不能同时落一份到公共目录"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 公共装：没有 owner 字段、文件在公共目录、注册名不带前缀。
+    #[test]
+    fn 公共装不带归属() {
+        let (roots, home) = tmp_roots("public");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let _ = install(&mgr, &roots, stdio_req("probe-public", None));
+
+        let written = std::fs::read_to_string(roots.mcp().join("probe-public.toml"))
+            .expect("配置应该已经写盘");
+        assert!(
+            !written.contains("owner"),
+            "没 owner 就不该有归属字段（省略=公共）：{written}"
+        );
+        let ids: Vec<String> = mgr
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .map(|(i, _, _)| i.to_string())
+            .collect();
+        assert!(ids.contains(&"probe-public".to_string()), "{ids:?}");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ **展开失败 ⇒ 一个字节都不写盘**（2026-11-13 真事故的失败侧）。
+    ///
+    /// 失败时如果已经写下去，盘上就留一份**永远起不来的配置**，
+    /// 而调用方只看到「注册失败」，不知道该去修哪里 —— 下次启动还会再加载它。
+    #[test]
+    fn 展开失败时一个字节都不写盘() {
+        let (roots, home) = tmp_roots("no-write");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let req = InstallRequest {
+            short: "probe-nosecret".into(),
+            name: None,
+            owner: None,
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                // 这个名字的 secret 文件不存在 ⇒ 展开必失败
+                env: vec![("TOKEN".into(), "${secret:definitely-not-there}".into())],
+            },
+        };
+        let err = install(&mgr, &roots, req).unwrap_err();
+        assert!(
+            matches!(err, InstallError::Expand(_)),
+            "该是展开失败：{err}"
+        );
+
+        let path = roots.mcp().join("probe-nosecret.toml");
+        assert!(
+            !path.exists(),
+            "展开失败连空文件都不该留：{}",
+            path.display()
+        );
+        assert!(
+            mgr.lock().unwrap().list().is_empty(),
+            "也不该往注册表里塞东西"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ **落盘是引用形式、注册是展开后的** —— 两份不能是同一份。
+    ///
+    /// 2026-11-13 混用过一次：磁盘对、内存错，进程 env 里是字面量，
+    /// 报 `invalid token`，**必须重启才好**。
+    #[test]
+    fn 落盘留引用注册用真值() {
+        let (roots, home) = tmp_roots("expand");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        // 造一个真的 secret 文件（`${secret:名字}` 读 `<root>/secrets/名字`）
+        let secrets = roots.secrets();
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(secrets.join("probe-token"), "REAL-VALUE-123").unwrap();
+
+        let req = InstallRequest {
+            short: "probe-expand".into(),
+            name: None,
+            owner: None,
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                env: vec![("API_TOKEN".into(), "${secret:probe-token}".into())],
+            },
+        };
+        let _ = install(&mgr, &roots, req);
+
+        // 磁盘：引用形式
+        let written = std::fs::read_to_string(roots.mcp().join("probe-expand.toml")).unwrap();
+        assert!(
+            written.contains("${secret:probe-token}"),
+            "磁盘上必须是引用形式，真值不能落盘：{written}"
+        );
+        assert!(
+            !written.contains("REAL-VALUE-123"),
+            "真值绝不能出现在配置文件里：{written}"
+        );
+
+        // 内存：展开后的真值（起进程要用它）
+        let mgr = mgr.lock().unwrap();
+        let cfg = mgr
+            .list()
+            .iter()
+            .find(|(i, _, _)| *i == "probe-expand")
+            .map(|(_, c, _)| (*c).clone())
+            .expect("该注册了");
+        let env = match &cfg.transport {
+            McpTransport::Stdio { env, .. } => env.clone(),
+            _ => panic!("该是 stdio"),
+        };
+        assert_eq!(
+            env,
+            vec![("API_TOKEN".to_string(), "REAL-VALUE-123".to_string())],
+            "内存那份必须已展开 —— 否则进程 env 里是字面量（11-13 事故）"
+        );
+
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 同名重装：`replaced = true`，而且**真的能覆盖**（shutdown + unregister 两件都做）。
+    ///
+    /// 🐛 只做 `shutdown` 时 Entry 还在，下一行 register 仍然撞「id 重了」，
+    /// **永远装不回去**。
+    #[test]
+    fn 同名重装能覆盖() {
+        let (roots, home) = tmp_roots("replace");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let _ = install(&mgr, &roots, stdio_req("probe-again", None));
+        let second = install(&mgr, &roots, stdio_req("probe-again", None));
+
+        // 第二次仍是握手失败（/bin/true 不会说协议），但**不能是 Register 失败**
+        match second {
+            Err(InstallError::Register { reason, .. }) => {
+                panic!("重装不该撞「id 重了」—— shutdown + unregister 两件都要做：{reason}")
+            }
+            Err(InstallError::Handshake { .. }) => {}
+            other => panic!("该是握手失败，实际：{other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 短名不合法时**连目录都不建**。
+    #[test]
+    fn 坏短名不产生任何副作用() {
+        let (roots, home) = tmp_roots("badshort");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+
+        let err = install(&mgr, &roots, stdio_req("t1.gitea", Some("t1"))).unwrap_err();
+        assert!(matches!(err, InstallError::BadRequest(_)), "{err}");
+        assert!(!roots.mcp().join("t1.gitea.toml").exists());
+        assert!(mgr.lock().unwrap().list().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

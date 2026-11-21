@@ -453,6 +453,37 @@ export type McpServerConfig = {
   transport: McpTransport;
 };
 
+/**
+ * 装一个 server 的参数 —— **短名，不是完整 id**。
+ *
+ * ⚠️ 前缀（`t1.gitea` 那个 `t1.`）由 Rust 按 `owner` 拼，**前端不能自己拼**。
+ * 拼错的症状是「装好了但 attach 找不到」，报错里只有「没有叫 t1.gitea 的
+ * server」，**看不出是双前缀造成的**（`t1.t1.gitea`）。
+ */
+export type McpInstallRequest = {
+  /** 短名（`gitea`）。不能含 `.` `/` `\` —— Rust 侧会拦。 */
+  short: string;
+  /** 显示名；`null` ⇒ 用短名 */
+  name: string | null;
+  /** 归属：具体 agent id；`null` = 公共 */
+  owner: string | null;
+  transport: McpTransport;
+};
+
+/** 装成了。 */
+export type McpInstallResult = {
+  /** 完整 id（含 `<owner>.` 前缀）—— **必须回显**，它才是 attach / remove 要的 */
+  id: string;
+  /** 实际写到哪个文件 */
+  toml: string;
+  /** 这个 id 原本就注册了（被覆盖） */
+  replaced: boolean;
+  toolCount: number;
+  tools: string[];
+  /** 明文密钥警告（**只警告不拦**） */
+  warnings: string[];
+};
+
 /** 一条界面资源（`ui://` 那些）。 */
 export type McpUiResource = {
   uri: string;
@@ -2265,6 +2296,27 @@ export interface Commands {
   registerMcpServer: {
     args: { config: McpServerConfig };
     result: void;
+  };
+  /**
+   * ⭐⭐ **装一个 server**（写盘 → 注册 → 握手）—— issue #798。
+   *
+   * 它和 `registerMcpServer` 的差别不是「多了几步」，是**完全不同的东西**：
+   *
+   * | | 写盘 | 注册 | 握手 | 谁用 |
+   * |---|---|---|---|
+   * | `registerMcpServer` | ❌ | ✅ | ❌ | 骨架期的 demo 灌数据 |
+   * | `installMcpServer` | ✅ | ✅ | ✅ | 界面上的「安装」 |
+   *
+   * ⚠️ **这是一个会阻塞最多 30 秒的命令**（等 server 握手）：
+   * Rust 侧走 `spawn_blocking`，而且**不持 manager 锁**（issue #464）——
+   * 否则装一个坏 server 会把 HUD / 别的 agent 的 attach 全堵住 30 秒。
+   *
+   * 返回 `Err` 时**磁盘上可能已经有文件了**（写盘成功、握手失败），
+   * 所以错误文案里必须带路径 —— 后端已经带了。
+   */
+  installMcpServer: {
+    args: { req: McpInstallRequest };
+    result: McpInstallResult;
   };
   /** 注册表：有哪些 server + 各自状态（就绪时带工具/界面资源）。 */
   listMcpServers: {

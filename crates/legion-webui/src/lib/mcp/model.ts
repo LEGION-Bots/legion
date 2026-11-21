@@ -386,3 +386,122 @@ export function filterByInstall(entries: HubEntry[], filter: string): HubEntry[]
   if (filter === ALL_INSTALLS) return entries;
   return entries.filter((e) => installKind(e) === filter);
 }
+
+/* ══════════════════════════════════════════════════════════════
+ * 安装表单（#798）—— 从 hub 条目预填 + 命令分词
+ * ══════════════════════════════════════════════════════════════ */
+
+/**
+ * 命令分词的结果。
+ *
+ * ⚠️ **失败要说清是哪一种**，不能只返回空数组 ——
+ * 「空命令」和「引号没闭合」用户要做的事完全不同。
+ */
+export type CommandSplit =
+  | { ok: true; command: string; args: string[] }
+  | { ok: false; reason: "empty" | "unclosed" };
+
+/**
+ * ⭐⭐ **把「命令」那一整行拆成 `command` + `args`**。
+ *
+ * ## 为什么需要它
+ *
+ * 界面上是一整行（照 magpie：`npx -y @modelcontextprotocol/server-github`），
+ * 而 Rust 的 `McpTransport::Stdio` 存的是**分开的**
+ * `{ command, args: Vec<String> }`。
+ *
+ * ⇒ 中间必须有一步分词。**引号里的空格不能切** ——
+ * `npx -y "@scope/pkg" --flag "a b"` 切错的后果不是「格式难看」，
+ * 是**装成另一个包**（`-y` 后面第一个参数就是包名，多切一刀就是另一个包）。
+ *
+ * ## 规则（故意简单）
+ *
+ * | 输入 | 结果 |
+ * |---|---|
+ * | `npx -y foo` | `npx` + `[-y, foo]` |
+ * | `npx "@scope/pkg"` | `npx` + `[@scope/pkg]` |
+ * | `foo --flag="a b"` | `foo` + [`--flag=a b`] |
+ * | `foo 'a"b'` | `foo` + [`a"b`]（不同种引号互不干扰）|
+ *
+ * ⚠️ **不支持反斜杠转义** —— 转义规则一旦进来就要处理
+ * `\\` / `\ ` / 引号内的 `\"`，每条都能写出一个反例，而收益极小
+ * （要空格用引号即可）。宁可规则简单可预测，也不要「大致能用」。
+ */
+export function splitCommand(line: string): CommandSplit {
+  const s = line.trim();
+  if (!s) return { ok: false, reason: "empty" };
+
+  const parts: string[] = [];
+  let cur = "";
+  /** 这个 token 是否已经「开始」（空引号 `""` 也是一个参数） */
+  let started = false;
+  let quote: '"' | "'" | null = null;
+
+  for (const ch of s) {
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (ch === " " || ch === "\t" || ch === "\n") {
+      if (started) {
+        parts.push(cur);
+        cur = "";
+        started = false;
+      }
+    } else {
+      cur += ch;
+      started = true;
+    }
+  }
+  if (quote) return { ok: false, reason: "unclosed" };
+  if (started) parts.push(cur);
+
+  if (parts.length === 0) return { ok: false, reason: "empty" };
+  return { ok: true, command: parts[0], args: parts.slice(1) };
+}
+
+/**
+ * 从 registry 的 `name`（反向 DNS，如 `ai.1325/mcp`）派生一个**短名**。
+ *
+ * ⚠️ **必须清掉 `.`** —— 短名里的点是「归属」分隔符，Rust 侧会直接拦
+ * （`t1.gitea` 当短名传进去会变成 `t1.t1.gitea`）。
+ *
+ * ⚠️ 拿不到就回 `"mcp"`，**不抛错** —— 名字是用户可以改的，
+ * 为了「猜不出好名字」而挡住安装等于让用户先去想名字。
+ */
+export function shortNameFromRegistry(name: string): string {
+  const tail = name.split("/").pop() ?? "";
+  const cleaned = tail
+    .replace(/[^A-Za-z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return cleaned || "mcp";
+}
+
+/**
+ * package 型的默认命令 —— **这行是我们拼的，不是 registry 给的**。
+ *
+ * registry 的 `packages[]` 只有 `{registryType, identifier, version, transport}`，
+ * **没有 `command` 字段**（实测 6/6 条都没有）。所以：
+ *
+ * | registryType | 拼出来 |
+ * |---|---|
+ * | `npm`（实测 6/6） | `npx -y <identifier>` |
+ * | `pypi` | `uvx <identifier>` |
+ * | 其它 | 只给 identifier，让用户自己补 |
+ *
+ * ⇒ 界面上这一行**必须可编辑**：拼错了用户得能改，
+ * 而不是装完收到一个看不懂的握手失败。
+ */
+export function suggestCommand(registryType: string, identifier: string): string {
+  if (registryType === "npm") return `npx -y ${identifier}`;
+  if (registryType === "pypi") return `uvx ${identifier}`;
+  return identifier;
+}

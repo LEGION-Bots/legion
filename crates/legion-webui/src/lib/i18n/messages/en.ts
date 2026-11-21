@@ -1052,6 +1052,47 @@ export const en: Messages = {
     added: "Added",
     fromSource: "from",
 
+    // ── install dialog (#798) ──
+    installTitle: "Add an MCP server",
+    installName: "Name",
+    installNameHint: "Short name. The prefix is added for you, by who you install it for.",
+    installDisplayName: "Display name",
+    installTransport: "How it runs",
+    installTransportCmd: "Command",
+    installTransportHttp: "HTTP",
+    installCmd: "Command",
+    installUrl: "URL",
+    installEnv: "Environment variables",
+    installHeaders: "Request headers",
+    installAddRow: "Add",
+    installRemoveRow: "Remove this row",
+    installKey: "Name",
+    installValue: "Value",
+    installOwner: "Install for",
+    installOwnerPublic: "Everyone",
+    installOwnerPublicHint:
+      "Installed for everyone: all agents share this one config and credential, so only one file is written. Only install for a specific agent when each agent needs its own token (like a gitea that reads each agent's own repositories).",
+    installOwnerAgentHint: (name: string) =>
+      "This config and credential belong to " +
+      name +
+      " only. If its token does not need to be isolated per agent (most public services do not), installing for Everyone is simpler — all agents share one copy and you fill the token in once.",
+    installWillWrite: "File",
+    installCancel: "Cancel",
+    installSubmit: "Install and connect",
+    installSubmitting: "Installing…",
+    installOverwrite: (id: string) => id + " is already installed — continuing will overwrite it.",
+    installOk: (id: string, n: number) =>
+      "Installed " + id + " (" + n + (n === 1 ? " tool" : " tools") + ")",
+    installOkNoTools: (id: string) =>
+      "Installed " + id + " (handshake succeeded, but the server reported no tools)",
+    installFailed: "Install failed",
+    installNeedName: "Give it a name first",
+    installNeedUrl: "A URL is required",
+    installNeedCmd: "A command is required",
+    installUnclosedQuote: "A quote in the command is not closed",
+    installPreview: (cmd: string, args: string[]) =>
+      "Will run: " + cmd + (args.length ? " with " + args.join(" ") : " (no arguments)"),
+
     // ── installed ──
     totalCost: "Total cost when all enabled servers are attached",
     serverCost: "Cost of this server",

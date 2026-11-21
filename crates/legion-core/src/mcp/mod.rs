@@ -30,6 +30,11 @@ pub mod client;
 /// ⚠️ 文件不存在 ⇒ `Ok(None)`，**不是空数组** —— 「没拉过」和「拉到空的」是两件事。
 pub mod hub_cache;
 pub mod inprocess;
+/// ⭐ **装一个 server**（写盘 + 注册 + 握手）—— issue #798。
+///
+/// 这段逻辑原来只在 `legion-ides` 的 agent 工具里，**人没有入口**。
+/// 搬到 core 是因为两个调用方（tool / IPC）必须走同一段：抄一遍一定会分叉。
+pub mod install;
 pub mod loader;
 pub mod manager;
 pub mod state;
