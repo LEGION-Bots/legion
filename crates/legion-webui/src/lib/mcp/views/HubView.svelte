@@ -28,6 +28,7 @@
   } from "../model";
   import type { HubEntry } from "../hub/types";
   import type { InstallKind } from "../model";
+  import { Button } from "$lib/components/ui/button/index.js";
 
   /**
    * 筛选 + 搜索的复合结果 —— 纯函数链，组件不自己算。
@@ -130,23 +131,29 @@
   -->
   <aside class="side">
     <div class="side-h">{t().mcp.installKindLabel}</div>
-    <button
-      class="side-item"
-      class:on={mcpStore.installFilter === ALL_INSTALLS}
+    <!--
+      ⭐ 侧栏项走 `Button` 基元（#473 CI 教训）。
+
+      裸 `<button>` 会被 `check:tokens` 的裸元素闸门拦下：基线 5 → 7。
+      `class:on` 是指令、只能用在元素上，组件要写成 `class="... {cond ? 'on' : ''}"`。
+    -->
+    <Button
+      variant="ghost"
+      class="side-item {mcpStore.installFilter === ALL_INSTALLS ? 'on' : ''}"
       onclick={() => mcpStore.setInstallFilter(ALL_INSTALLS)}
     >
       <span class="k">{t().mcp.installAll}</span>
       <i>{mcpStore.hubEntries.length}</i>
-    </button>
+    </Button>
     {#each kinds as k (k)}
-      <button
-        class="side-item"
-        class:on={mcpStore.installFilter === k}
+      <Button
+        variant="ghost"
+        class="side-item {mcpStore.installFilter === k ? 'on' : ''}"
         onclick={() => mcpStore.setInstallFilter(k)}
       >
         <span class="k">{installKindLabel(k)}</span>
         <i>{kindCounts[k] ?? 0}</i>
-      </button>
+      </Button>
     {/each}
   </aside>
 
@@ -283,7 +290,7 @@
     width: 132px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--sp-hair);
     /* 面板滚的时候侧栏跟住 —— 否则滚到卡片区侧栏就没了 */
     position: sticky;
     /* chead 高度 + padding；粘住时不要贴到标题上 */
@@ -296,11 +303,28 @@
     padding: 0 var(--sp-2) var(--sp-1);
   }
 
-  .side-item {
+  /**
+   * ⚠️ 这里**必须**用 `.side :global(.side-item)` —— 不能直接写 `.side-item`。
+   *
+   * 类名是通过 `class="side-item ..."` 传给 `Button` 组件的，Svelte 编译器
+   * 在 HubView 的模板里看不到这个类落在哪个元素上，于是：
+   *   1. 报 `Unused CSS selector .side-item`
+   *   2. **scoped hash 不挂到 Button 渲染出的元素上** ⇒ 样式整段不生效
+   *
+   * 实测过（2026-11-21）：不加 :global 时侧栏项的 `margin-left:auto` 没生效，
+   * 计数数字贴着文字、不靠右 —— 而且它**不报错**，只能在截图上肉眼发现。
+   *
+   * `.side` 是本组件的元素，留着它当作用域，样式不会漏到别处。
+   * 另外 `:global()` **只能出现在序号的开头或结尾**，不能夹在中间 ——
+   * 所以后代选择器要整段塞进 `:global(.side-item .k)`。
+   */
+  .side :global(.side-item) {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: var(--sp-2);
     width: 100%;
+    height: auto;
     padding: var(--sp-2);
     border: 0;
     border-radius: var(--r-sm);
@@ -308,29 +332,30 @@
     color: var(--text-2);
     font: inherit;
     font-size: var(--fs-meta);
+    font-weight: 400;
     text-align: left;
     cursor: pointer;
     transition: 0.14s;
   }
 
-  .side-item:hover {
+  .side :global(.side-item:hover) {
     background: var(--accent);
     color: var(--text-1);
   }
 
-  .side-item.on {
+  .side :global(.side-item.on) {
     background: var(--sunken);
     color: var(--text-1);
     font-weight: 600;
   }
 
-  .side-item .k {
+  .side :global(.side-item .k) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .side-item i {
+  .side :global(.side-item i) {
     margin-left: auto;
     flex: none;
     font-style: normal;
