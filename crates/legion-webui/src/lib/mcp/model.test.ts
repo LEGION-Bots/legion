@@ -17,6 +17,7 @@ import {
   installKind,
   installKinds,
   nextPageQuery,
+  parseMcpJson,
   searchEntries,
   shortNameFromRegistry,
   sourceIds,
@@ -527,5 +528,135 @@ describe("suggestCommand —— registry 不给命令，这行是我们拼的", 
 
   it("不认识的类型 ⇒ 只给 identifier（**别编一个不存在的运行器**）", () => {
     expect(suggestCommand("oci", "ghcr.io/x/y")).toBe("ghcr.io/x/y");
+  });
+});
+/* ── 粘贴 JSON → 表单草稿（#808 阶段 2）─────────────���────────── */
+
+describe("parseMcpJson", () => {
+  it("标准 mcpServers + command ⇒ stdio，参数带回原样", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"everything":{"command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.kind).toBe("stdio");
+    expect(r.draft.short).toBe("everything");
+    expect(r.draft.cmdLine).toBe(
+      "npx -y @modelcontextprotocol/server-everything",
+    );
+    // ⭐ 拼出来的这句必须能被 splitCommand 切回原样，否则预览就是在骗人
+    const back = splitCommand(r.draft.cmdLine);
+    expect(back.ok && back.args).toEqual([
+      "-y",
+      "@modelcontextprotocol/server-everything",
+    ]);
+  });
+
+  it("⭐ 参数带空格 ⇒ 加引号，切回来还是一个参数", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"x":{"command":"run","args":["--flag","a b"]}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const back = splitCommand(r.draft.cmdLine);
+    expect(back.ok && back.args).toEqual(["--flag", "a b"]);
+  });
+
+  it("参数里含双引号 ⇒ 用单引号包（splitCommand 不认反斜杠转义）", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"x":{"command":"run","args":["say \\"hi\\""]}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const back = splitCommand(r.draft.cmdLine);
+    expect(back.ok && back.args).toEqual(['say "hi"']);
+  });
+
+  it("url ⇒ http，headers 名字收进来、值留空", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"remote":{"url":"https://x.test/mcp","headers":{"Authorization":"Bearer t"}}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.kind).toBe("http");
+    expect(r.draft.url).toBe("https://x.test/mcp");
+    expect(r.draft.rows).toEqual([{ k: "Authorization", v: "Bearer t" }]);
+  });
+
+  it("env 的数字值转字符串（README 里真有 PORT:3000 这种）", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"x":{"command":"run","env":{"PORT":3000}}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.rows).toEqual([{ k: "PORT", v: "3000" }]);
+  });
+
+  it("没有 mcpServers 外壳的单个对象也认", () => {
+    const r = parseMcpJson('{"mine":{"command":"/usr/local/bin/mine"}}');
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.short).toBe("mine");
+    expect(r.draft.cmdLine).toBe("/usr/local/bin/mine");
+  });
+
+  it("registry 原始条目（remotes）⇒ http，短名剥掉命名空间", () => {
+    const r = parseMcpJson(
+      '{"name":"ai.adside/adside","title":"Adside","remotes":[{"type":"streamable-http","url":"https://a.test/mcp","headers":[{"name":"Authorization","isRequired":true}]}]}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.kind).toBe("http");
+    expect(r.draft.url).toBe("https://a.test/mcp");
+    expect(r.draft.short).toBe("adside");
+    expect(r.draft.rows).toEqual([{ k: "Authorization", v: "" }]);
+  });
+
+  it("registry 原始条目（packages）⇒ stdio，命令用 suggestCommand 拼", () => {
+    const r = parseMcpJson(
+      '{"name":"ac.x/y","packages":[{"registryType":"npm","identifier":"@x/y","environmentVariables":[{"name":"KEY","isRequired":true}]}]}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.kind).toBe("stdio");
+    expect(r.draft.cmdLine).toBe("npx -y @x/y");
+    expect(r.draft.rows).toEqual([{ k: "KEY", v: "" }]);
+  });
+
+  it("⭐ 多条 mcpServers ⇒ 取第一条，并用 note 说出来（不静默）", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"a":{"command":"run-a"},"b":{"command":"run-b"}}}',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.short).toBe("a");
+    // ⚠️ 只回结构化信息，**不回文案** —— 文案归 i18n（check:i18n 会红）
+    expect(r.extra).toEqual({ used: "a", total: 2 });
+  });
+
+  it("单条时 extra 为 null（不无话找话）", () => {
+    const r = parseMcpJson('{"mcpServers":{"a":{"command":"run"}}}');
+    expect(r.ok && r.extra).toBeNull();
+  });
+
+  it("sse 单独报——不是格式错，是我们不支持", () => {
+    const r = parseMcpJson(
+      '{"mcpServers":{"x":{"type":"sse","url":"https://x.test/sse"}}}',
+    );
+    expect(r).toEqual({ ok: false, reason: "sse" });
+  });
+
+  it("registry 条目只有 sse remote ⇒ 同样报 sse", () => {
+    const r = parseMcpJson(
+      '{"name":"a/b","remotes":[{"type":"sse","url":"https://x.test/sse"}]}',
+    );
+    expect(r).toEqual({ ok: false, reason: "sse" });
+  });
+
+  it("空 / 语法错 / 形状不对，三种分得开（错误话不一样）", () => {
+    expect(parseMcpJson("   ")).toEqual({ ok: false, reason: "empty" });
+    expect(parseMcpJson("{oops")).toEqual({ ok: false, reason: "syntax" });
+    expect(parseMcpJson("[1,2,3]")).toEqual({ ok: false, reason: "shape" });
+    expect(parseMcpJson('{"a":1}')).toEqual({ ok: false, reason: "shape" });
   });
 });

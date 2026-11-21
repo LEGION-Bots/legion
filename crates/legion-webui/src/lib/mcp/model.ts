@@ -505,3 +505,231 @@ export function suggestCommand(registryType: string, identifier: string): string
   if (registryType === "pypi") return `uvx ${identifier}`;
   return identifier;
 }
+// ─────────────────────────────────────────────────────────────────────────────
+// 从粘贴的 JSON 生成一份「安装草稿」（#808 阶段 2）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 一份可以填进表单的草稿 —— 字段跟 `InstallDialog` 里的那批 state 一一对应 */
+export type McpJsonDraft = {
+  short: string;
+  displayName: string;
+  kind: "http" | "stdio";
+  url: string;
+  cmdLine: string;
+  /** env（stdio）或 headers（http）—— 键名已知，值留给用户填 */
+  rows: { k: string; v: string }[];
+};
+
+/**
+ * 解析结果里除了草稿，还要带回「这段 JSON 里其实有几个」。
+ *
+ * ⚠️ 这里**不放文案**：`model.ts` 是纯函数模块，文案归 i18n。
+ * 返回 `{ used, total }` 让组件去 `t()` 拼 —— 否则这个文件就成了
+ * 「硬编码中文」的又一个窝点（`check:i18n` 当场红）。
+ */
+export type McpJsonExtra = { used: string; total: number };
+
+export type McpJsonParse =
+  | { ok: true; draft: McpJsonDraft; extra: McpJsonExtra | null }
+  | { ok: false; reason: "empty" | "syntax" | "shape" | "sse" };
+
+/**
+ * 把用户粘的一段 JSON 解析成表单草稿。
+ *
+ * ## 认哪三种输入（都有真实来源，不是猜的）
+ *
+ * | 形状 | 从哪来 | 例 |
+ * |---|---|---|
+ * | `{ "mcpServers": { "<名>": {...} } }` | README 的标准写法（最常见） | `{"mcpServers":{"x":{"command":"npx","args":["-y","pkg"]}}}` |
+ * | `{ "<名>": { "command"/"url": ... } }` | 上面剥掉外壳的单个 | `{"x":{"url":"https://…/mcp"}}` |
+ * | registry 原始条目 | 官方 registry 的 API 返回 | `{"name":"ai.x/y","remotes":[{"url":"…"}]}` |
+ *
+ * ## ⚠️ 多条时**取第一条并说出来**
+ *
+ * `mcpServers` 里可以有 5 个 server。静默取第一条等于「你以为装了全部，其实只装了一个」——
+ * 所以返回 `extra`，界面必须显示。
+ *
+ * ## ⚠️ sse 单独一种 `reason`
+ *
+ * legion 的 `McpTransport` 只有 `stdio | http | inprocess`，**没有 SSE**。
+ * 报「形状不对」会让用户去改 JSON 找语法错，而实际是这条我们根本不支持。
+ */
+export function parseMcpJson(text: string): McpJsonParse {
+  const s = text.trim();
+  if (!s) return { ok: false, reason: "empty" };
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(s);
+  } catch {
+    return { ok: false, reason: "syntax" };
+  }
+  if (!isRec(raw)) return { ok: false, reason: "shape" };
+
+  // ① registry 原始条目（靠 remotes / packages 认，这两个字段只有它用）
+  if (Array.isArray(raw["remotes"]) || Array.isArray(raw["packages"])) {
+    return fromRegistryEntry(raw);
+  }
+
+  // ② 标准 mcpServers（剥外壳）；没有外壳时把整个对象当 map
+  const bag = isRec(raw["mcpServers"])
+    ? (raw["mcpServers"] as Record<string, unknown>)
+    : raw;
+  const names = Object.keys(bag).filter((k) => isRec(bag[k]));
+  if (names.length === 0) return { ok: false, reason: "shape" };
+
+  const parsed = fromServerObject(
+    names[0],
+    bag[names[0]] as Record<string, unknown>,
+  );
+  if (!parsed.ok) return parsed;
+  const extra = names.length > 1 ? { used: names[0], total: names.length } : null;
+  return { ...parsed, extra };
+}
+
+function isRec(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** 键值对表 —— 值可能是数字/布尔（README 里真见过），统一转字符串 */
+function rowsOf(v: unknown): { k: string; v: string }[] {
+  if (!isRec(v)) return [];
+  return Object.entries(v).map(([k, val]) => ({
+    k,
+    // ⚠️ 不是 String(val)：null 会变成 "null" 这个字符串值，那是个假值
+    v:
+      val === null || val === undefined
+        ? ""
+        : typeof val === "string"
+          ? val
+          : JSON.stringify(val),
+  }));
+}
+
+/** 标准 mcpServers 里的一个条目：有 `command` 是 stdio，有 `url` 是 http */
+function fromServerObject(
+  name: string,
+  o: Record<string, unknown>,
+): McpJsonParse {
+  const type =
+    typeof o["type"] === "string" ? (o["type"] as string).toLowerCase() : null;
+  if (type === "sse") return { ok: false, reason: "sse" };
+
+  const cmd = o["command"];
+  if (typeof cmd === "string" && cmd.trim()) {
+    const args = Array.isArray(o["args"])
+      ? o["args"].map((a) => String(a))
+      : [];
+    return {
+      ok: true,
+      extra: null,
+      draft: {
+        short: name,
+        displayName: "",
+        kind: "stdio",
+        url: "",
+        // 参数带空格的必须加引号，否则 `splitCommand` 会把它切成两个
+        cmdLine: [cmd, ...args.map(quoteIfNeeded)].join(" "),
+        rows: rowsOf(o["env"]),
+      },
+    };
+  }
+
+  const url = o["url"];
+  if (typeof url === "string" && url.trim()) {
+    return {
+      ok: true,
+      extra: null,
+      draft: {
+        short: name,
+        displayName: "",
+        kind: "http",
+        url: url.trim(),
+        cmdLine: "",
+        rows: rowsOf(o["headers"]),
+      },
+    };
+  }
+  return { ok: false, reason: "shape" };
+}
+
+/** registry 原始条目：`{name, remotes:[{type,url,headers:[{name}]}], packages:[{registryType,identifier,...}]}` */
+function fromRegistryEntry(o: Record<string, unknown>): McpJsonParse {
+  const fullName = typeof o["name"] === "string" ? o["name"] : "";
+  const title = typeof o["title"] === "string" ? o["title"] : "";
+
+  const remotes = Array.isArray(o["remotes"]) ? o["remotes"] : [];
+  for (const r of remotes) {
+    if (!isRec(r)) continue;
+    const t =
+      typeof r["type"] === "string" ? (r["type"] as string).toLowerCase() : "";
+    if (t === "sse") continue; // 有 http 的就先用 http 的
+    const url = typeof r["url"] === "string" ? r["url"] : "";
+    if (!url) continue;
+    return {
+      ok: true,
+      extra: null,
+      draft: {
+        short: fullName ? shortNameFromRegistry(fullName) : "",
+        displayName: title,
+        kind: "http",
+        url,
+        cmdLine: "",
+        // registry 的 headers 只有名字（`{name, isRequired, isSecret}`），值得用户自己填
+        rows: (Array.isArray(r["headers"]) ? r["headers"] : [])
+          .filter(isRec)
+          .map((h) => ({ k: String(h["name"] ?? ""), v: "" }))
+          .filter((x) => x.k),
+      },
+    };
+  }
+
+  const pkgs = Array.isArray(o["packages"]) ? o["packages"] : [];
+  for (const p of pkgs) {
+    if (!isRec(p)) continue;
+    const ident =
+      typeof p["identifier"] === "string" ? (p["identifier"] as string) : "";
+    if (!ident) continue;
+    const rt =
+      typeof p["registryType"] === "string"
+        ? (p["registryType"] as string)
+        : "";
+    return {
+      ok: true,
+      extra: null,
+      draft: {
+        short: fullName ? shortNameFromRegistry(fullName) : "",
+        displayName: title,
+        kind: "stdio",
+        url: "",
+        cmdLine: suggestCommand(rt, ident),
+        rows: (Array.isArray(p["environmentVariables"])
+          ? p["environmentVariables"]
+          : []
+        )
+          .filter(isRec)
+          .map((v) => ({ k: String(v["name"] ?? ""), v: "" }))
+          .filter((x) => x.k),
+      },
+    };
+  }
+
+  // 有 remotes 但全是 sse ⇒ 这是「我们不支持」，不是「格式错」
+  if (remotes.length > 0) return { ok: false, reason: "sse" };
+  return { ok: false, reason: "shape" };
+}
+
+/**
+ * 参数里带空格就得加引号 —— `splitCommand` 按空格切，不加会被切成两个参数。
+ *
+ * ⚠️ 不能靠反斜杠转义：`splitCommand` **不处理转义**（遇到引号就闭合）。
+ * 所以参数里有双引号就改用单引号包；两种都有时保持原样
+ * （这种参数本来就用一行表达不了，不如让它当场看得出来不对）。
+ */
+function quoteIfNeeded(a: string): string {
+  if (!a) return '""'; // 空参数必须包成 ""，否则会直接消失
+  if (!/[\s"']/.test(a)) return a;
+  if (!a.includes('"')) return '"' + a + '"';
+  if (!a.includes("'")) return "'" + a + "'";
+  return a;
+}
