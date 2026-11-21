@@ -1084,6 +1084,19 @@ export const en: Messages = {
     installOverwrite: (id: string) => id + " is already installed — continuing will overwrite it.",
     installOk: (id: string, n: number) =>
       "Installed " + id + " (" + n + (n === 1 ? " tool" : " tools") + ")",
+    // ── Settings / edit mode (#798's last piece) ──
+    settingsTitle: (name: string) => "Settings · " + name,
+    settingsLoading: "Reading the config…",
+    settingsSave: "Save and reconnect",
+    settingsSaving: "Saving…",
+    settingsSaved: (id: string, n: number) =>
+      "Saved " + id + " (" + n + (n === 1 ? " tool" : " tools") + ")",
+    /** It's disabled, so there was no handshake — tool count is unknown, not zero. */
+    settingsSavedDisabled: (id: string) =>
+      "Saved " + id + " (it's disabled — it will connect once you turn it on)",
+    settingsFixedHint:
+      "Name and owner can't change — editing either one makes it a different config. Add a new one for that.",
+    settingsInprocess: "This is an in-process builtin server — there is no config file to edit.",
     installOkNoTools: (id: string) =>
       "Installed " + id + " (handshake succeeded, but the server reported no tools)",
     installFailed: "Install failed",
@@ -1118,7 +1131,7 @@ export const en: Messages = {
     settings: "Settings",
     recheck: "Re-check",
     actsNotReady:
-      "Settings and delete are not built yet. To change a config, edit the toml file under the group path above.",
+      "Delete isn't built yet — to remove one, delete the toml file at the path above and refresh this view.",
     removeServer: "Remove",
     addServer: "Add server",
     toolBoundary:

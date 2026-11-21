@@ -139,6 +139,29 @@ struct McpServerView {
     endpoint: String,
 }
 
+/// ⭐ **一份配置的磁盘原样**（给「设置」编辑态填表单）。
+///
+/// 跟 [`McpServerView`] 的区别是**用途相反**：
+///
+/// | | 给谁 | `env` / `headers` 里是什么 |
+/// |---|---|---|
+/// | `McpServerView` | 列表、状态 | **什么都不放**（`endpoint` 明写了「绝不包含 env」）|
+/// | 本结构 | 编辑表单 | 磁盘原样（`${secret:x}` 引用）|
+///
+/// ⚠️ 不要把两者合并：合并的后果只有两种，都很难受 ——
+/// 要么列表接口把 env 带给所有页面（截图里就有了密钥），
+/// 要么编辑拿到的是展开后的真值（保存一次就落盘明文）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpConfigView {
+    id: String,
+    name: String,
+    owner: Option<String>,
+    transport: McpTransport,
+    /// 这份住在哪个文件里（界面显示「写到哪」的唯一依据）
+    toml: String,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiResourceView {
@@ -1014,6 +1037,67 @@ async fn install_mcp_server(
     let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
         legion_core::mcp::install::install(&mcp, &roots, req).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// ⭐ **读一份已有配置的磁盘原样**（`${secret:x}` **不展开**）—— 给「设置」编辑态。
+///
+/// # ⚠️⚠️ 它返回的 `env` / `headers` 是**引用形式**（`"${secret:gitea}"`）
+///
+/// 这不是疏忽，是**唯一正确的形态**：编辑保存要把这份写回盘，
+/// 展开过的写回去就是明文 token 落盘（2026-11-15 事故）。
+///
+/// 由此推出两条：
+///
+/// | 从哪读 | 能不能给编辑用 |
+/// |---|---|
+/// | 本命令（`loader::read_raw`） | ✅ 引用还在 |
+/// | `listMcpServers` / `load_one`（展开过） | ❌ 真 token |
+///
+/// ⇒ 编辑表单**只能**走这里填。用错了不会有报错，只会静默把 token 写进文件。
+///
+/// ⚠️ 反过来说清代价：用户自己在 toml 里写的是**明文**的话，这里也会原样返回明文。
+/// 那是他自己写的、住在他自己的盘上，要改就得能看见。
+#[tauri::command]
+fn read_mcp_server_config(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<McpConfigView, String> {
+    let roots = &state.roots;
+    // ⚠️ 扫，不拼路径 —— 归属规则只有 `config_path` 一个出口，
+    //    而它要 cfg（鸡生蛋）⇒ 用 `find_config`（跟加载同一套目录 + 同一套 id 算法）
+    let (path, owner) = legion_core::mcp::loader::find_config(roots, &id)
+        .ok_or_else(|| format!("找不到 {id} 的配置文件（运行时注册的 server 没有文件可改）"))?;
+    let (cfg, warnings) = legion_core::mcp::loader::read_raw(&path, owner.as_deref())?;
+    // ⚠️ 早期日志一句，让人排查时能看出「读的是原样那份」
+    if !warnings.is_empty() {
+        eprintln!("[legion] 读 {id} 的配置：{warnings:?}");
+    }
+    Ok(McpConfigView {
+        id: cfg.id,
+        name: cfg.name,
+        owner: cfg.owner,
+        transport: cfg.transport,
+        toml: path.display().to_string(),
+    })
+}
+
+/// ⭐⭐ **改一份已有配置**（写盘 → 注册 → 握手）—— 「设置」按钮。
+///
+/// 跟 `install_mcp_server` 同一条纪律：**壳不参与锁的编排**，
+/// `spawn_blocking` + 把 `Arc` 交给 core（它内部三段式：短锁 → 锁外握手 → 短锁）。
+/// 理由见 `install_mcp_server` 那段 —— 握手最长 30 秒，持锁就堵全平台（#464）。
+#[tauri::command]
+async fn update_mcp_server(
+    req: legion_core::mcp::install::UpdateRequest,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<legion_core::mcp::install::Installed, String> {
+    let mcp = state.mcp.clone();
+    let roots = state.roots.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        legion_core::mcp::install::update(&mcp, &roots, req).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("后台任务失败：{e}"))?
@@ -2419,6 +2503,8 @@ fn main() {
             add_doc_highlight,
             register_mcp_server,
             install_mcp_server,
+            read_mcp_server_config,
+            update_mcp_server,
             list_mcp_servers,
             set_mcp_server_enabled,
             start_mcp_server,

@@ -726,7 +726,14 @@ function fromRegistryEntry(o: Record<string, unknown>): McpJsonParse {
  * 所以参数里有双引号就改用单引号包；两种都有时保持原样
  * （这种参数本来就用一行表达不了，不如让它当场看得出来不对）。
  */
-function quoteIfNeeded(a: string): string {
+/**
+ * 一个参数该怎么写回命令行 —— **只在真的需要时才加引号**。
+ *
+ * ⚠️ 导出给「设置」编辑态：它要把盘上的 `command + args` 拼成一行给用户看/改。
+ * 拼错（该加引号没加）的症状是**预览里切出来跟原参数不一样** ——
+ * 而那正是预览存在的意义，它不能自己先骗人。
+ */
+export function quoteIfNeeded(a: string): string {
   if (!a) return '""'; // 空参数必须包成 ""，否则会直接消失
   if (!/[\s"']/.test(a)) return a;
   if (!a.includes('"')) return '"' + a + '"';

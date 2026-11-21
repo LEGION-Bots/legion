@@ -133,6 +133,12 @@ pub enum InstallError {
     },
     /// 共享锁中毒（别的线程 panic 过）。
     Poisoned,
+    /// 这份配置**没有磁盘文件可改**（运行时注册的 / 找不到）。
+    ///
+    /// ⚠️ 单独一个变体而不是塞进 `BadRequest`：调用方要能把
+    /// 「你改的东西不对」和「这条压根没有文件」分开说 ——
+    /// 后者不是用户的错，他可能是在一个 stopwatch 上点了「设置」。
+    NotEditable(String),
 }
 
 impl std::fmt::Display for InstallError {
@@ -168,6 +174,7 @@ impl std::fmt::Display for InstallError {
                 path.display()
             ),
             Self::Poisoned => write!(f, "MCP manager 锁中毒（别的线程 panic 过）"),
+            Self::NotEditable(m) => write!(f, "改不了：{m}"),
         }
     }
 }
@@ -295,16 +302,44 @@ pub fn install(
         transport: req.transport,
     };
 
+    commit(manager, roots, config)
+}
+
+/// ⭐⭐⭐ **写盘 → 注册 → 握手** —— 装和改**共用这一份**（2026-11-21 从 `install` 里抽的）。
+///
+/// # 传进来的 `config` 必须是**引用形式**（`${secret:x}` 没展开）
+///
+/// 因为里面有两份配置在跑（见模块头那张表）：
+///
+/// | 位置 | 用哪份 |
+/// |---|---|
+/// | `write_config_atomic`（盘） | **传进来的这份**（引用）|
+/// | `mgr.register`（内存） | `expand_secrets_scoped` 之后那份（真值）|
+///
+/// # 为何要抽出来
+///
+/// 「设置」编辑一份已有配置，和装一份新的，**后半段一模一样**
+/// （覆盖语义、短锁握手、收编），只有「config 从哪来」不同。
+/// 抄一份的话两边迟早分叉，而分叉的症状是「装的对、改的不对」——
+/// 比如编辑顺手把 `enabled` 重置成 true、把 `tools_filter` 抹掉。
+fn commit(
+    manager: &Arc<Mutex<McpManager>>,
+    roots: &Roots,
+    config: McpServerConfig,
+) -> Result<Installed, InstallError> {
+    let full_id = config.id.clone();
     let warnings = plaintext_secret_warnings(&config);
 
     // ── ② 展开 secret（**失败 ⇒ 一个字节都不写盘**）──
     //
-    // ⭐ 按**装它的那个归属**解析：`${secret:gitea}` 装给 t1 就读
+    // ⭐ 按**这份配置自己的归属**解析：`${secret:gitea}` 装给 t1 就读
     // `profiles/t1/secrets/gitea`，装到公共就读 `<数据根>/secrets/gitea`。
     // 这是「每个 agent 能用自己的凭据」的最后一块。
     //
     // ⚠️ 没有 owner（人 / 测试 / 探针）⇒ 根域。
-    let scope = Scope::from_agent(req.owner.clone());
+    // ⚠️ 取 `config.owner` 而不是调用方另传：归属是**配置自己的属性**，
+    //    两个调用方各传一份就多了一个能对不上的地方。
+    let scope = Scope::from_agent(config.owner.clone());
     let runtime_config =
         expand_secrets_scoped(&config, roots, &scope).map_err(InstallError::Expand)?;
 
@@ -319,6 +354,13 @@ pub fn install(
         reason,
     })?;
 
+    // ⚠️ **关着的 server 不握手**（2026-11-21，编入编辑态时补的）。
+    //
+    // 编辑一个已经被关掉的配置，不该把它拉起来 —— 那破坏的是
+    // 「`enabled` 是人的否决权」这条边界。写盘、注册照做（配置真的变了），
+    // 但不 spawn、不连，状态停在 `Stopped`。
+    let should_connect = runtime_config.enabled;
+
     // ── ④ 短锁：替换 + 注册 + 取一份配置 ──
     let (replaced, connect_config) = {
         let mut mgr = manager.lock().map_err(|_| InstallError::Poisoned)?;
@@ -327,7 +369,7 @@ pub fn install(
         //    覆盖安装时文件本来就在（马上就重写），后者恒为 true。
         let replaced = mgr.list().iter().any(|(id, _, _)| *id == full_id);
 
-        // ⚠️⚠️ 覆盖语义：install 的意思是「装成这个样子」。
+        // ⚠️⚠️ 覆盖语义：这里的意思是「这份配置长成这个样子」。
         //    `shutdown`（停进程）+ `unregister`（忘掉）**两件都要做** ——
         //    只做前者 Entry 还在，下一行 register 仍然撞「id 重了」，**永远装不回去**。
         if replaced {
@@ -344,6 +386,18 @@ pub fn install(
             })?;
         (replaced, cfg)
     }; // ← ⭐ 锁在这里放掉。下面握手最长 30 秒，全平台不再被它堵住。
+
+    if !should_connect {
+        return Ok(Installed {
+            id: full_id,
+            toml: path,
+            replaced,
+            // ⚠️ 没连就是「不知道它有几个工具」，不能填 0 冒充（同 `cost: None` 的理由）
+            tool_count: 0,
+            tools: Vec::new(),
+            warnings,
+        });
+    }
 
     // ── ⑤ 锁外：握手（慢的那一步，也是可能卡的那一步）──
     //
@@ -372,6 +426,93 @@ pub fn install(
             reason: e.to_string(),
         }),
     }
+}
+
+/// 改一份**已有**配置要什么。
+///
+/// ## 为什么是**完整 id**，而不是 `short` + `owner`
+///
+/// 装的时候 id 由前端给不了（得 Rust 拼前缀，见 [`InstallRequest`]）；
+/// 而改的时候 id **已经存在**了 —— 让前端把 `t1.gitea` 拆成 `gitea` + `t1`
+/// 再拼回来，就又多了一条能对不上的路。
+///
+/// ⇒ 给完整 id，归属从 **文件所在目录** 求出来（`find_config` 那一路）。
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct UpdateRequest {
+    /// 完整 id（`t1.gitea` / `magpie`）
+    pub id: String,
+    /// 显示名。`None` ⇒ 用短名（跟装的时候同一套规则）
+    pub name: Option<String>,
+    pub transport: McpTransport,
+}
+
+/// ⭐⭐⭐ **改一份已有配置** —— 「设置」按钮的整条后端链路。
+///
+/// # 它跟 `install` 的唯一区别是「config 从哪来」
+///
+/// ```text
+/// install:  空 → 按参数造一份（owner 由你自己声明）
+/// update:  读盘上那份原样 → 只换 name / transport → commit
+/// ```
+///
+/// # ⚠️⚠️ 必须读**不展开**的那份
+///
+/// `scan_all` 拿到的是展开后的配置（`load_one_in` 干的）。拿它去 `commit`
+/// = 把真 token 整份写回盘。⇒ 这里用 [`super::loader::read_raw`]。
+///
+/// # 为什么不让你改归属 / id
+///
+/// 改归属不是「编辑」，是「装到别处」（新文件、旧文件还在）—— 那是 install。
+/// 混在一起的话，界面上的「保存」会在背后多出一个文件，而人以为只是改了一行字。
+pub fn update(
+    manager: &Arc<Mutex<McpManager>>,
+    roots: &Roots,
+    req: UpdateRequest,
+) -> Result<Installed, InstallError> {
+    // ── ① 盘上那份在哪（扫，不拼路径）──
+    let (path, owner) = super::loader::find_config(roots, &req.id).ok_or_else(|| {
+        InstallError::NotEditable(format!(
+            "找不到 {} 的配置文件 —— 它可能是运行时注册的（stopwatch 那类），\
+             这种没有文件可改",
+            req.id
+        ))
+    })?;
+
+    // ── ② 读原样（引用形式，**没展开**）──
+    let (mut config, warnings) =
+        super::loader::read_raw(&path, owner.as_deref()).map_err(InstallError::NotEditable)?;
+
+    // ⚠️ 读回来的 id 应该跟 req.id 一致。不一致就是「同一个字符串两个答案」——
+    //    find_config 按文件名推，parse_raw 也按文件名推，两边不一致只可能是
+    //    文件系统里有同名项冲突（不可能）。真到了这里，**别静默改错东西**。
+    if config.id != req.id {
+        return Err(InstallError::NotEditable(format!(
+            "内部不一致：按 id 找到的文件 {} 解析出来是 {}",
+            path.display(),
+            config.id
+        )));
+    }
+
+    // ── ③ 只换该换的；其余（owner / id / tools_filter）原样 ──
+    config.name = req.name.unwrap_or_else(|| {
+        // ⚠️ 跟 install 同一套规则：省略 ⇒ 短名。
+        //    这里用 **id** 而不是文件名 —— 保持一致，别造第四种理解。
+        req.id.clone()
+    });
+    config.transport = req.transport;
+
+    // ── ④ `enabled` 从状态文件取，不信任 toml（toml 里那个已废弃）──
+    //
+    // ⚠️ 不取的话：读回来是 `enabled: true`（`parse_raw` 写死的），
+    // 于是「编辑一个已停用的 server」会把它拉起来 —— 静默改变一个别人的决定。
+    let state = super::state::McpState::load(&roots.mcp_state()).unwrap_or_default();
+    config.enabled = state.is_enabled(&req.id);
+
+    // ── ⑤ 剩下的跟装一模一样 ──
+    let mut out = commit(manager, roots, config)?;
+    // 文件里那些「已知但不生效」的字段（`enabled` / `guidance`）也要说一声
+    out.warnings.extend(warnings);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -674,6 +815,255 @@ mod tests {
         assert!(!roots.mcp().join("t1.gitea.toml").exists());
         assert!(mgr.lock().unwrap().list().is_empty());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// 「设置」编辑态（2026-11-21，#798 剩的最后一件事之一）。
+///
+/// 这些测试钉的是**「改一份已有的」和「装一份新的」不同的那几处** ——
+/// 共同的那半段（写盘/注册/握手）由 `commit` 保证只有一份实现，
+/// 这里验的是 `update` 有没有在喂给它之前把东西改坏。
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use crate::domain::mcp::McpServerStatus;
+
+    fn tmp_roots(tag: &str) -> (Roots, PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "legion-update-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (Roots::from_home(&home), home)
+    }
+
+    /// 手写一份配置到它该在的地方（**模拟人写的 toml**，不是 install 写的）。
+    fn write_cfg(roots: &Roots, owner: Option<&str>, short: &str, body: &str) -> PathBuf {
+        let dir = match owner {
+            Some(a) => roots.profile_mcp(a),
+            None => roots.mcp(),
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{short}.toml"));
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    fn update_req(id: &str, name: Option<&str>) -> UpdateRequest {
+        UpdateRequest {
+            id: id.into(),
+            name: name.map(String::from),
+            // `/bin/true` 不会说 MCP 协议 ⇒ 握手必失败。但**文件已经写好了**。
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                env: vec![],
+            },
+        }
+    }
+
+    /// ⭐⭐⭐ **编辑保存不能把 `${secret:}` 换成真 token 写回盘**。
+    ///
+    /// 这是整个编辑态最危险的一条：`scan_all` 给的配置是**展开后**的，
+    /// 顺手拿它重写 = 2026-11-15 那次明文 token 落盘事故重演。
+    /// 所以 `update` 走的是 `loader::read_raw`（不展开）。
+    ///
+    /// 变异验证：把 `read_raw` 换成 `load_one`（展开版），这条会红。
+    #[test]
+    fn 编辑保存不把secret展开写回盘() {
+        let (roots, home) = tmp_roots("nosecret");
+        // 真有这个 secret —— 否则“没展开”可能只是「展不开失败」的假象
+        std::fs::create_dir_all(roots.secrets()).unwrap();
+        std::fs::write(roots.secrets().join("gitea"), "REALTOKENVALUE").unwrap();
+
+        let p = write_cfg(
+            &roots,
+            Some("t1"),
+            "gitea",
+            "name = \"旧名\"\nowner = \"t1\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n\n[env]\nGITEA_ACCESS_TOKEN = \"${secret:gitea}\"\n",
+        );
+
+        // ⭐ 照**界面真实链路**走：读盘原样 → 填进表单 → 原样提交。
+        //    （表单拿到的 `env` 就是这里读出来的，所以它手里不能是真 token）
+        let (raw, _) = crate::mcp::loader::read_raw(&p, Some("t1")).unwrap();
+        match &raw.transport {
+            McpTransport::Stdio { env, .. } => assert_eq!(
+                env.iter()
+                    .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
+                    .map(|(_, v)| v.as_str()),
+                Some("${secret:gitea}"),
+                "回填给表单的必须是引用，不是真 token"
+            ),
+            other => panic!("该是 stdio：{other:?}"),
+        }
+
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let out = update(
+            &mgr,
+            &roots,
+            UpdateRequest {
+                id: "t1.gitea".into(),
+                name: Some("新名".into()),
+                // 表单提交的就是它读到的那份（一个字没改）
+                transport: raw.transport,
+            },
+        );
+        assert!(
+            matches!(out, Err(InstallError::Handshake { .. })),
+            "该是握手失败（/bin/true 不是 MCP）"
+        );
+
+        let written = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            written.contains("${secret:gitea}"),
+            "引用必须原样留在盘上：{written}"
+        );
+        assert!(
+            !written.contains("REALTOKENVALUE"),
+            "真 token 绝不能落盘（11-15 事故）：{written}"
+        );
+        assert!(written.contains("新名"), "名字该改了：{written}");
+        assert!(written.contains("owner = \"t1\""), "归属不能丢：{written}");
+        assert_eq!(
+            p,
+            roots.profile_mcp("t1").join("gitea.toml"),
+            "文件不能跑到别处去"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ **`tools_filter`（`exclude`）不能在编辑时被抹掉**。
+    ///
+    /// 这条钉两件事，缺一不可：
+    /// - `parse_raw` 要把它读进来（否则 update 拿到的是空过滤器）
+    /// - `to_toml` 要把它写出去（**以前不写** —— 整份重写就等于删掉用户的配置）
+    #[test]
+    fn 编辑保留工具过滤器且能写回() {
+        let (roots, home) = tmp_roots("filter");
+        let p = write_cfg(
+            &roots,
+            None,
+            "gh",
+            "name = \"gh\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\nexclude = [\"*_delete\", \"merge_*\"]\n",
+        );
+
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let _ = update(&mgr, &roots, update_req("gh", None));
+
+        let written = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            written.contains("exclude = [\"*_delete\", \"merge_*\"]"),
+            "过滤器该原样写回：{written}"
+        );
+
+        // 而且**读得回来** —— 写一个读不回来的字段等于制造「文件里有、内存里没有」
+        let (cfg, _) = crate::mcp::loader::read_raw(&p, None).unwrap();
+        assert_eq!(cfg.tools_filter.exclude, vec!["*_delete", "merge_*"]);
+        assert!(!cfg.tools_filter.allows("repo_delete"), "读回来要真的生效");
+        assert!(cfg.tools_filter.allows("list_issues"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ **编辑一个已停用的 server，不能把它拉起来**。
+    ///
+    /// `parse_raw` 把 `enabled` 写死成 `true`（toml 里那个字段已废弃），
+    /// 所以 update 必须**自己**从 `mcp-state.json` 取 —— 否则「我关掉的
+    /// 东西，改个名字它自己活了」，而界面上什么提示都没有。
+    #[test]
+    fn 编辑停用的server不会被拉起来() {
+        let (roots, home) = tmp_roots("disabled");
+        let p = write_cfg(
+            &roots,
+            Some("t1"),
+            "gitea",
+            "name = \"g\"\nowner = \"t1\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n",
+        );
+
+        // 人点过「关掉」
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("t1.gitea", false);
+        st.save(&roots.mcp_state()).unwrap();
+
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let out = update(&mgr, &roots, update_req("t1.gitea", Some("g2")));
+        let out = out.expect("停用的 server 编辑该成功（不握手就不会失败）");
+        assert_eq!(out.tool_count, 0, "没连就是不知道工具数，不能填 0 冒充");
+
+        let g = mgr.lock().unwrap();
+        assert_eq!(g.is_enabled("t1.gitea"), Some(false), "还是关着的");
+        assert!(
+            matches!(g.status("t1.gitea"), Some(McpServerStatus::Stopped)),
+            "状态该是 Stopped，实际 {:?}",
+            g.status("t1.gitea")
+        );
+        drop(g);
+
+        // 文件确实改了（写盘/注册照做，只是不 spawn）
+        assert!(std::fs::read_to_string(&p).unwrap().contains("g2"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **没有磁盘文件的东西改不了** —— 而且要能跟「你填错了」分开。
+    ///
+    /// stopwatch 这类运行时注册的 server 在界面上也能看到，但点「设置」
+    /// 不该崩、也不该报一个「名字不合法」那种误导的错。
+    #[test]
+    fn 没有配置文件时报不可编辑() {
+        let (roots, home) = tmp_roots("nofile");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let err = update(&mgr, &roots, update_req("stopwatch", None)).unwrap_err();
+        assert!(
+            matches!(err, InstallError::NotEditable(_)),
+            "该是 NotEditable，实际 {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `find_config` **不能把备份文件当配置**。
+    ///
+    /// 这台机器上真有一个 `volcengine-search.toml.bak-202611210855` ——
+    /// 如果「找某个 id 的文件」和「加载所有配置」用了两套过滤规则，
+    /// 编辑就可能改到备份上（而备份永远不会被加载 ⇒ 改了像是没生效）。
+    #[test]
+    fn 找配置时不认备份文件() {
+        let (roots, home) = tmp_roots("bak");
+        let p = write_cfg(
+            &roots,
+            None,
+            "real",
+            "name = \"r\"\ntransport = \"http\"\nurl = \"http://x/mcp\"\n",
+        );
+        let bak = roots.mcp().join("real.toml.bak-202611210855");
+        std::fs::write(&bak, "这不是配置").unwrap();
+
+        let found = crate::mcp::loader::find_config(&roots, "real").expect("该能找到");
+        assert_eq!(found.0, p, "必须命中真的那个，不是 .bak");
+        assert_eq!(found.1, None);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 私有那份的 id 是 `<agent>.<文件名>` —— 两个方向都要能对上。
+    #[test]
+    fn 按完整id找到私有文件() {
+        let (roots, home) = tmp_roots("private-find");
+        let p = write_cfg(
+            &roots,
+            Some("t1"),
+            "gitea",
+            "name = \"g\"\ntransport = \"http\"\nurl = \"http://x/mcp\"\n",
+        );
+        let found = crate::mcp::loader::find_config(&roots, "t1.gitea").expect("该能找到");
+        assert_eq!(found.0, p);
+        assert_eq!(found.1.as_deref(), Some("t1"));
+        // ⚠️ 不带前缀的 id 不该命中私有文件（它是注册名，不是文件名）
+        assert!(crate::mcp::loader::find_config(&roots, "gitea").is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

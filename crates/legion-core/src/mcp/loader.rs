@@ -427,6 +427,34 @@ pub fn to_toml(config: &McpServerConfig) -> String {
     if let Some(owner) = &config.owner {
         s.push_str(&format!("owner = {}\n", toml_str(owner)));
     }
+    // ⭐ **工具过滤（`exclude`）必须写出来**（2026-11-21，「设置」编辑态开工时补的）
+    //
+    // # 这是个真的数据丢失，不是洁癖
+    //
+    // `TomlConfig::exclude` → `tools_filter.exclude`（本文件 1128 行）读得到，
+    // 但本函数**以前一个字都不写**。所以：
+    //
+    // ```text
+    // 手写:  exclude = ["*_delete"]        ← 人写的，真的生效
+    // 改个名字（整份重写）
+    // 磁盘:  （那行没了）                   ← 重启后过滤器消失，且没有任何提示
+    // ```
+    //
+    // 只要有一个「整份重写已有文件」的入口，这个洞就一定会被踩到 ——
+    // 而「设置」正是那个入口。⇒ 先把它补上，再做编辑。
+    //
+    // ⚠️ 只写 `exclude`：`TomlConfig` 里没有 `include`（`load_one` 把它写死成
+    //    空 vec），写一个读不回来的字段等于制造「文件里有、内存里没有」。
+    //    `to_toml` ↔ `load_one` 必须互逆，这条由 roundtrip 测试钉住。
+    if !config.tools_filter.exclude.is_empty() {
+        let list: Vec<String> = config
+            .tools_filter
+            .exclude
+            .iter()
+            .map(|a| toml_str(a))
+            .collect();
+        s.push_str(&format!("exclude = [{}]\n", list.join(", ")));
+    }
     // ⭐⭐ **`enabled` 不再写进 toml**（2026-11-15，状态外置到 `mcp-state.json`）
     //
     // # 为什么拿掉了（一次真事故）
@@ -661,8 +689,8 @@ pub fn scan_all(roots: &crate::paths::Roots) -> (Vec<LoadedConfig>, LoadReport) 
 
 /// 扫一个目录（[`scan_all`] 的一段）。
 fn scan_dir(dir: &Path, owner: Option<&str>, out: &mut Vec<LoadedConfig>, report: &mut LoadReport) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
+    let files = match toml_files_in(dir) {
+        Ok(f) => f,
         // 目录不存在 = 合法状态（零个侧载 MCP），不是错
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
@@ -673,20 +701,6 @@ fn scan_dir(dir: &Path, owner: Option<&str>, out: &mut Vec<LoadedConfig>, report
             return;
         }
     };
-
-    // ⚠️ `read_dir` 顺序不保证稳定（文件系统决定），
-    //    「哪个文件先加载」会影响「重名时谁成功」—— 排序让结果可复现。
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            // 只认 `.toml`：目录里可能有 README.md / 备份文件 / .tmp 残留
-            p.is_file()
-                && p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
-        })
-        .collect();
-    files.sort();
 
     for path in files {
         match load_one_in(&path, owner) {
@@ -702,6 +716,79 @@ fn scan_dir(dir: &Path, owner: Option<&str>, out: &mut Vec<LoadedConfig>, report
             Err(reason) => report.failed.push(LoadFailure { path, reason }),
         }
     }
+}
+
+/// 目录里哪些文件是配置（**已排序**）。
+///
+/// ## 为什么单独一个函数
+///
+/// 「什么叫一个配置文件」是一条**格式规则**：只认 `.toml`（目录里可能有
+/// `README.md` / `.toml.bak` / `.toml.tmp` 残留）。
+/// 以前它只住在 `scan_dir` 里；现在「按 id 找文件」（[`find_config`]）也要用它 ——
+/// 两处各写一份的话，`find_config` 迟早会把 `.toml.bak` 当成配置读（这台机器上
+/// 真有一个 `volcengine-search.toml.bak-202611210855`）。
+///
+/// ⚠️ `read_dir` 顺序不保证稳定（文件系统决定），而「哪个先加载」
+/// 会影响「重名时谁成功」⇒ 排序让结果可复现。
+fn toml_files_in(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// ⭐ **某个 id 的配置文件在哪**（`None` = 盘上没有这份）。
+///
+/// ## 为何要扫、不拼路径
+///
+/// `config_path(cfg, roots)` 需要 **cfg**，而拿到 cfg 需要先读文件 ——
+/// 鸡生蛋。拼路径就等于自己重施一遍归属规则，而那个规则只有
+/// [`config_path`] 一个出口；算错的症状是「明明在呀，但点编辑说没文件」。
+///
+/// ⇒ 反过来做：沿着跟 [`scan_all`] **同一批目录**扫，用**同一套 id 算法**
+/// （`<agent>.<文件名>`，见 `parse_raw`）推，命中的就是它。
+///
+/// ⚠️ 目录只有十几个文件，代价可以忽略；而它的好处是**不可能跟加载走两套**。
+pub fn find_config(roots: &crate::paths::Roots, id: &str) -> Option<(PathBuf, Option<String>)> {
+    let mut cands: Vec<(PathBuf, Option<String>)> = Vec::new();
+    if let Ok(files) = toml_files_in(&roots.mcp()) {
+        cands.extend(files.into_iter().map(|p| (p, None)));
+    }
+    for agent in agents_with_mcp_dir(roots) {
+        if let Ok(files) = toml_files_in(&roots.profile_mcp(&agent)) {
+            for p in files {
+                cands.push((p, Some(agent.clone())));
+            }
+        }
+    }
+    cands.into_iter().find(|(p, owner)| {
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        match owner {
+            Some(a) => id == format!("{a}.{stem}"),
+            None => id == stem,
+        }
+    })
+}
+
+/// **读一份配置的磁盘原样**（`${secret:x}` **不展开**）—— 给「设置」编辑用。
+///
+/// 返回 `(配置, 警告)`；警告是「这文件里有被忽略的字段」那个。
+///
+/// ⚠️ 别把它当成 [`load_one`] 的便宜版：两者用途**相反**。
+/// 本函数的输出可以直接 `write_config_atomic` 回盘（引用还在）；
+/// `load_one` 的输出**绝不能**回盘（里面是真 token）。
+pub fn read_raw(
+    path: &Path,
+    owner_override: Option<&str>,
+) -> Result<(McpServerConfig, Vec<String>), String> {
+    parse_raw(path, owner_override)
 }
 
 /// ⭐⭐ **两份配置是不是「同一份」——`enabled` 不参与比较**（2026-11-15）。
@@ -1036,6 +1123,40 @@ fn load_one_in(
     path: &Path,
     owner_override: Option<&str>,
 ) -> Result<(McpServerConfig, Vec<String>), String> {
+    // ⭐ 读 → 解析 → 展开，**两个阶段各有唯一出口**（2026-11-21 拆的）
+    //
+    // | 阶段 | 函数 | 给谁用 |
+    // |---|---|---|
+    // | 只解析（`${secret:}` 原样留着） | [`parse_raw`] | 「设置」编辑态（**要重写回文件**）|
+    // | 解析 + 展开（真值） | 本函数 | 起进程 / 注册 |
+    //
+    // ⚠️⚠️ **这条分叉必须有**：`scan_all` 走的是本函数 ⇒ 它拿到的是**展开后**的
+    // 配置。拿那份去 `write_config_atomic` 就是把明文 token 写回磁盘 ——
+    // 2026-11-15 已经为这件事付过一次代价（`state.rs` 开头那段）。
+    let (config, warnings) = parse_raw(path, owner_override)?;
+    let scope = crate::domain::scope::Scope::from_agent(config.owner.clone());
+    let expanded = expand_secrets_with(&config, |m| expand_map_in_scope(m, &scope))?;
+    Ok((expanded, warnings))
+}
+
+/// **只解析、不展开** —— 给「编辑已有配置」用。
+///
+/// ## 为什么它必须存在（不是顺手拆个函数）
+///
+/// [`load_one_in`] 在解析后立刻把 `env` / `headers` 里的 `${secret:x}`
+/// 展开成真 token。那是**起进程**需要的，但**写盘**绝不能拿那份：
+///
+/// ```text
+/// 磁盘:  GITEA_ACCESS_TOKEN = "${secret:gitea}"   ← 16 字节引用
+/// 内存:  ……40 字节真 token……
+/// 编辑保存（整份重写）⇒ 明文落盘
+/// ```
+///
+/// ⇒ 编辑的输入必须是**磁盘原样**，所以要有这条不展开的路。
+fn parse_raw(
+    path: &Path,
+    owner_override: Option<&str>,
+) -> Result<(McpServerConfig, Vec<String>), String> {
     // ── id = 文件名（私有目录加 `<agent>.` 前缀）──
     let base = path
         .file_stem()
@@ -1052,16 +1173,15 @@ fn load_one_in(
         std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
     let cfg: TomlConfig = toml::from_str(&raw).map_err(|e| format!("toml 解析失败：{e}"))?;
 
-    // ── 展开 `${VAR}` + 校验占位符（⚠️ 只查**秘密载体**：env / headers）──
+    // ── 归属（⚠️ 必须在任何展开之前定，见 `load_one_in` 那段注释）──
     //
-    // ⭐ 归属：**目录归属优先于文件自称**（见 `load_from_dir_owned`）
+    // ⭐ 目录归属优先于文件自称（见 `load_from_dir_owned`）
     //    公共目录（无 override）时回落到文件自己写的 owner。
     let effective_owner = owner_override
         .map(str::to_string)
         .or_else(|| cfg.owner.clone());
-    let scope = crate::domain::scope::Scope::from_agent(effective_owner.clone());
-    let env = expand_map_in_scope(&cfg.env, &scope)?;
-    let headers = expand_map_in_scope(&cfg.headers, &scope)?;
+    // ⚠️ 这里**不展开** —— `cfg.env` / `cfg.headers` 原样带着 `${secret:x}` 往下走。
+    //    展开是 `load_one_in` 的事（「起进程」那一侧）。
 
     // ── 三种传输各自必填什么 ──
     let transport = match cfg.transport.as_str() {
@@ -1070,13 +1190,13 @@ fn load_one_in(
                 .command
                 .ok_or_else(|| "transport = \"stdio\" 但没写 command".to_string())?,
             args: cfg.args,
-            env: env.into_iter().collect(),
+            env: cfg.env.into_iter().collect(),
         },
         "http" => McpTransport::Http {
             url: cfg
                 .url
                 .ok_or_else(|| "transport = \"http\" 但没写 url".to_string())?,
-            headers: headers.into_iter().collect(),
+            headers: cfg.headers.into_iter().collect(),
         },
         "inprocess" => McpTransport::InProcess {
             builtin: cfg

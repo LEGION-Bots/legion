@@ -484,6 +484,44 @@ export type McpInstallResult = {
   warnings: string[];
 };
 
+/**
+ * ⭐ **一份配置的磁盘原样**（给「设置」编辑态填表单）。
+ *
+ * ## ⚠️ 它的 `env` / `headers` 里是**引用**（`"${secret:gitea}"`），不是真 token
+ *
+ * 这不是「后端还没来得及展开」，是**唯一正确的形态**：编辑保存要把这份
+ * 写回盘，展开过的写回去 = 明文 token 落盘（2026-11-15 事故）。
+ *
+ * | 从哪来 | `env` 里是什么 | 能不能用来填编辑表单 |
+ * |---|---|---|
+ * | `readMcpServerConfig` | 引用 | ✅ |
+ * | `listMcpServers` | **压根没有**（`endpoint` 明写了不带 env） | ❌ 填了就丢 |
+ */
+export type McpConfigView = {
+  /** 完整 id（`t1.gitea`） */
+  id: string;
+  name: string;
+  /** 归属：`null` = 公共 */
+  owner: string | null;
+  transport: McpTransport;
+  /** 这份住在哪个文件里（界面显示「写到哪」的唯一依据） */
+  toml: string;
+};
+
+/**
+ * 改一份**已有**配置 —— 完整 id，**不是** 短名 + owner。
+ *
+ * ⚠️ 为什么跟 `McpInstallRequest` 不一样：装的时候 id 不存在，前缀得由 Rust
+ * 按归属拼；改的时候 id 已经存在了，让前端拆开再拼回去就多一条能对不上的路。
+ */
+export type McpUpdateRequest = {
+  /** 完整 id（`t1.gitea`）—— 归属从**文件所在目录**求，不由前端声明 */
+  id: string;
+  /** 显示名；`null` ⇒ 用短名（跟装的时候同一套规则） */
+  name: string | null;
+  transport: McpTransport;
+};
+
 /** 一条界面资源（`ui://` 那些）。 */
 export type McpUiResource = {
   uri: string;
@@ -2316,6 +2354,26 @@ export interface Commands {
    */
   installMcpServer: {
     args: { req: McpInstallRequest };
+    result: McpInstallResult;
+  };
+  /**
+   * ⭐ **读一份配置的磁盘原样**（`${secret:x}` **不展开**）—— 编辑表单的输入。
+   *
+   * ⚠️ 只有它能填编辑表单。用 `listMcpServers` 填的话，`env` 那个字段根本不存在，
+   * 用户填完一保存 —— 原来那行 `GITEA_ACCESS_TOKEN` 就没了。
+   */
+  readMcpServerConfig: {
+    args: { id: string };
+    result: McpConfigView;
+  };
+  /**
+   * ⭐⭐ **改一份已有配置**（写盘 → 注册 → 握手）。
+   *
+   * 跟 `installMcpServer` 一样可能阻塞 30 秒（等握手），Rust 侧同样 `spawn_blocking`
+   * 且**不持锁**。返回 `Err` 时磁盘上可能已经写好了（握手失败那一路）。
+   */
+  updateMcpServer: {
+    args: { req: McpUpdateRequest };
     result: McpInstallResult;
   };
   /** 注册表：有哪些 server + 各自状态（就绪时带工具/界面资源）。 */
