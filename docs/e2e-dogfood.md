@@ -131,39 +131,97 @@ Tauri 2.12.3 **有** `additionalBrowserArgs` 配置项（`tauri-utils/src/config
 
 ⚠️ **不要写进主配置 `tauri.conf.json`** —— 那样 release 版也会开 9222。
 
-正确做法：单独一份 e2e 配置，构建时用 `--config` 覆盖：
+正确做法：**环境变量** `LEGION_WEBVIEW_ARGS`。
 
-```jsonc
-// crates/legion-webui/src-tauri/tauri.e2e.conf.json
-{
-  "$schema": "https://schema.tauri.app/config/2",
-  "app": {
-    "windows": [
-      {
-        "title": "legion",
-        "width": 1280,
-        "height": 800,
-        "resizable": true,
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
-        "trafficLightPosition": { "x": 20, "y": 17 },
-        "additionalBrowserArgs": "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
-      }
-    ]
-  }
-}
+```bash
+LEGION_WEBVIEW_ARGS=--remote-debugging-port=9222
 ```
 
-### 4.3 构建 + 运行
+`main.rs` 的 `debug_webview_args()` 读它，在 `build_main_window` 里交给
+`WebviewWindowBuilder::additional_browser_args`。
+
+设了之后启动日志会打一行，**命中可观测**：
+
+```
+[legion] 🧪 webview 启动参数（来自 LEGION_WEBVIEW_ARGS）：--remote-debugging-port=9222 --disable-features=…
+```
+
+#### ⚠️ 它会自动补 `--disable-features`（不是可有可无）
+
+ wry 默认传 `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`，
+**而一旦你用了 `additional_browser_args`，这个默认值就没了**（tauri 文档原话）。
+
+legion 的 PDF 预览走**自己的 pdfjs**（`public/pdfjs/`），所以「msPdfOOUI 被关掉」
+是要**保持**的状态。漏了它不会报错 —— 症状是「PDF 预览行为变了」，
+跟「加了个调试参数」在因果上隔了十万八千里。
+
+⇒ 所以 `compose_browser_args()` 会把默认三项补回去（你自己写了 `--disable-features` 时则原样尊重）。
+单测里有一条主断言专门钉这个。
+
+#### ⚠️⚠️ 为什么不再用 `tauri.e2e.conf.json`（2026-11-21 更正）
+
+本节原先写的是「单独一份 e2e 配置，构建时用 `--config` 覆盖」，配了
+`src-tauri/tauri.e2e.conf.json`。**那个做法从 2026-10-31 起就是废的。**
+
+窗口从 `tauri.conf.json` 挪到了代码（`main.rs` 的 `build_main_window`，
+因为要挂 `on_navigation`，而 config 声明的窗口挂不上那个 hook）。
+所以 conf 里再声明一个 `windows[0]` 会跟代码建的那个撞：
+
+```
+Failed to setup app: error encountered during setup hook: a webview with label `main` already exists
+```
+
+`tauri.e2e.conf.json` 已删掉 —— 留着就是一个「照做必崩」的陷阱。
+
+**教训：`--config` 能覆盖的值，只有「代码不覆盖的那些」。**
+一份看起像配置的东西，如果目标值已经在代码里被写死，它就是一张过期的说明书。
+
+### 4.3 运行
+
+**两条路，选一条：**
+
+#### A. build 模式（慢通道正路，推荐）
 
 ```bash
 # ⚠️ 必须用 tauri build，不能用 cargo build
-#    cargo build 产出的 binary 会去连 devUrl(localhost:1420)，不嵌前端 ⇒ 白屏
-npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
+#    cargo build 产出的 binary 会去连 devUrl，不嵌前端 ⇒ 白屏
+npx tauri build --debug --no-bundle
 
 # 运行（路径看 CARGO_TARGET_DIR；legion 上 2026-11-20 起是 G:\rust-target）
-/g/rust-target/debug/legion-webui.exe
+LEGION_WEBVIEW_ARGS=--remote-debugging-port=9222 /g/rust-target/debug/legion-webui.exe
 ```
+
+build 模式下前端嵌在 binary 里，加载 `http://tauri.localhost`（白名单直接放行），
+**不依赖 vite、不占 1420**。验 IPC / 验后端链路走这条。
+
+#### B. dev 模式（前改动能热更新，但**换不了端口**）
+
+```bash
+LEGION_WEBVIEW_ARGS=--remote-debugging-port=9222 npx tauri dev --features byok
+```
+
+⚠️ **`navigates_within_legion` 的白名单硬编码 1420**（`main.rs`）。
+所以：
+
+- 1420 空着 ⇒ 能直接用
+- 1420 被别的 worktree 占着 ⇒ **dev 模式走不通**（不是配置问题，是硬编码判据）
+
+换 `devUrl` 到别的端口会得到：
+
+```
+[legion] 拦下导航：http://localhost:1525/
+```
+
+窗口白屏。
+
+⚠️ 而且端口不能随手取 1421：**1421–1520 是 Windows 保留段**
+（`netsh int ipv4 show excludedportrange protocol=tcp`），绑上去会 `EACCES`：
+
+```
+Error: listen EACCES: permission denied ::1:1421
+```
+
+⇒ **要让 dev 模式也能换端口，得改白名单判据（另开一个 PR）。本文件先把这个边界写清楚。**
 
 ### 4.4 验证
 
@@ -267,16 +325,51 @@ tauri-utils-2.10.1/src/config.rs:2124
 | 层 | 前端习惯写 | Rust 要求 | 谁负责转 | 漏了会怎样 |
 |---|---|---|---|---|
 | 命令名 | `listTodoItems` | `list_todo_items` | `naming.ts` 的 `toSnake` | 命令不存在 |
-| **参数名** | `{ listId, includeDone }` | `{ list_id, include_done }` | `toSnakeArgs`（**只转顶层**） | 「必需参数缺失」，命令直接报错 |
-| **DTO 字段** | `item.listId` | `list_id` | Rust 侧 `#[serde(rename_all = "camelCase")]` | 前端读到 `undefined`，**界面一片空白**（不报错，最难查） |
+| **参数名** | `{ listId, includeDone }` | `{ listId, includeDone }` | ⚠️ **没人转 —— Tauri 自己认 camelCase** | 参数被当成没传；`Option` 参数会**静默变 None + 返回 ok** |
+| **DTO 字段** | `item.listId` | `listId` | Rust 侧 `#[serde(rename_all = "camelCase")]` | 前端读到 `undefined`，**界面一片空白**（不报错，最难查） |
 
-⚠️ **参数只转顶层，不递归**：Tauri 的参数是平铺的，嵌套对象归 serde 管。
-递归转会把 `input.listId` 变成 `input.list_id`，而 serde 期望的正是 `listId` ⇒ **反而弄坏**。
-判据：**翻译发生在边界，边界只到顶层。**
+#### ⚠️⚠️ 参数名那一行 2026-10-19 推翻了（`c84575b`）
 
-⛔ **快通道永远发现不了这一层**：mock 是手写的 JS 对象，天然 camelCase，天然"对"。
-能钉住它的只有**契约测试**——Rust 侧验序列化形状，前端侧验 `toSnakeArgs`。
-两条都要做**反向验证**：去掉 `rename_all`、或把转换改成递归，测试必须立刻挂。
+上面那句「`toSnakeArgs`（只转顶层）」**是错的**，而且错了很久。
+
+事实：`#[tauri::command]` 生成的 wrapper **带 `rename_all = "camelCase"`** ——
+Rust `fn foo(group_id: ...)`，前端传 `{ groupId }` 才对。我们再手动转成 `group_id`，反而让它找不到。
+
+**`toSnakeArgs` 已删**（删它就是最有力的保证：谁再 import 它，TS 编译期就报错）。
+
+#### 为什么这个错藏了将近一年
+
+项目里**几乎所有**参数都是**单词**（`id` / `name` / `view` / `query` / `input`），
+单词的 camelCase 和 snake_case 长得一模一样 ⇒ **转不转都对**。
+
+直到 `moveTodoList(id, groupId)` 出现 —— 第一个真正的双词参数。
+
+#### 为什么它错得毫无声息（最坑）
+
+Rust 侧是 `group_id: Option<String>`。Tauri 找不到 key ⇒ 当没传 ⇒ `None`。
+而 `None` 在我们的语义里**是合法的**（「移到未分组」）：
+**不报错、返回 `ok: true`、写进去的结果是错的。**
+
+实测（用户拖到组里）：
+
+```
+commit moveList {listId, groupId: "t18dfd..."}   ← 前端传了
+moveList returned {ok: true}                    ← 后端说成功
+```
+
+数据库里却是 `group_id = NULL`，而 `sort_order` 被改成乱序。
+
+⇒ 判据：**`Option` 参数的「缺失」和「显式 None」必须能区分。** 分不开时，
+要么参数改非 Option（缺失就报错），要么保证参数名绝对传对。
+
+#### 那「只转顶层不递归」还要不要管
+
+不要了 —— 压根不转，就没有递归问题。
+但底层判据还成立：**翻译发生在边界**。现在边界只剩命令名一层。
+
+⛔ **快通道永远发现不了这一层**：mock 是手写的 JS 对象，天然 camelCase，天然「对」。
+能钉住它的只有**契约测试**：Rust 侧验序列化形状，前端侧验**参数名与 Rust 签名一致**
+（`command-args.test.ts` 干的就是这个）。
 
 ---
 
@@ -285,6 +378,9 @@ tauri-utils-2.10.1/src/config.rs:2124
 > ⚠️ 这节是**当时的原始输出**，保留不改。那时 `CARGO_TARGET_DIR=F:\rust-target`；
 > 2026-11-20 起改为 `G:\rust-target`（跟 CI 的 F 盘分开，一块物理盘一个职责，见 #740）。
 > **照着下面的路径去 f 盘找文件会找不到。**
+>
+> ⚠️⚠️ **而且下面那条 `--config src-tauri/tauri.e2e.conf.json` 已经不能照抄了** ——
+> 那个文件 2026-11-21 已删（理由见 §4.2）。正确命令看 **§4.3**。
 
 构建：
 
