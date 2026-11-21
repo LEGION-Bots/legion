@@ -165,6 +165,16 @@ export const zh = {
     traceFailed: "{n} 个失败",
     /** turn 总耗时脚注的前缀（≥60s 才显示） */
     totalElapsed: "总耗时",
+    /**
+     * turn 的时间戳图案（消息 footer，在「总耗时」右边）。
+     *
+     * 占位符：`{y}` `{m}` `{d}` `{hh}` `{mm}` —— 填充逻辑在
+     * `records/date.ts` 的 `fmtStamp`（纯函数，不含语言）。
+     *
+     * ⚠️ 不带年：同屏的**每日分割线**已经写明「{y}年{m}月{d}日」，
+     *    每条 footer 再重复一遍年份只是噪音。
+     */
+    stamp: "{m}月{d}日{hh}:{mm}",
 
     /* ── 消息 footer 的动作按钮（#292 / #276）──
        ⚠️ 这些是 `title` / `aria-label` 用的**可读文案**，

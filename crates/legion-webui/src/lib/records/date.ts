@@ -50,6 +50,52 @@ export function localTime(iso: string): string {
 }
 
 /**
+ * ISO 8601（UTC）→ **本地**日期 + 时分文案，如 `"11月21日09:48"`。
+ *
+ * ## 跟 `localTime` / `fmtDay` 的分工
+ *
+ * | 函数 | 吃什么 | 吐什么 | 用在 |
+ * |---|---|---|---|
+ * | `localDayKey` | ISO | `"2026-11-21"`（排序/分组用） | 分割线判据、后端查询 |
+ * | `localTime` | ISO | `"09:48:03"`（带秒） | 工具记录的时间列 |
+ * | `fmtStamp`（本函数） | ISO | `"11月21日09:48"`（给人看） | 消息 footer |
+ *
+ * ## ⚠️ 为什么不复用 `localDayKey` + `fmtDay`
+ *
+ * 那样调用方要拼两步（`fmtDay(localDayKey(iso), p) + localTime(iso)`），
+ * 而且 `localTime` 带秒。**两步拼接是两次格式化，语序就写死在调用方了** ——
+ * 加一门语言就得改组件。
+ *
+ * ⇒ 跟 `fmtDay` 同一条判据：**纯函数只管拆和填，图案由调用方从 `t()` 拿。**
+ *
+ * ## 支持的占位符
+ *
+ * `{y}` 年 · `{m}` 月（不补零）· `{d}` 日（不补零）· `{hh}` 时（补零）· `{mm}` 分（补零）
+ *
+ * 时分补零、月日不补 —— 跟中文口语一致（「11月21日09:48」不是「11月21日9:48」）。
+ *
+ * ⚠️ 解析失败返回 `""` —— 调用方据此**不画**。
+ * 别 fallback 成「现在」：那会把一条老消息标成刚发的（假数据比空白糟）。
+ *
+ * @param iso `"2026-11-21T01:48:00Z"`（+08:00 ⇒ 本地 11月21日09:48）
+ * @param pattern 含占位符的模板，如 `"{m}月{d}日{hh}:{mm}"`
+ */
+export function fmtStamp(iso: string, pattern: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const fill: Record<string, string> = {
+    y: String(d.getFullYear()),
+    m: String(d.getMonth() + 1),
+    d: String(d.getDate()),
+    hh: pad(d.getHours()),
+    mm: pad(d.getMinutes()),
+  };
+  // ⚠️ 一次正则替换，别链式 `.replace("{m}", …)` —— 同一个图案里 `{m}` 和 `{mm}`
+  //    并存时，链式替换的顺序会变成一条隐藏约定（谁先谁后结果不同）。
+  return pattern.replace(/\{(y|m|d|hh|mm)\}/g, (_, k: string) => fill[k] ?? "");
+}
+
+/**
  * 日期 key → 显示用文案。
  *
  * ## ⚠️ 为什么图案（pattern）要从外面传

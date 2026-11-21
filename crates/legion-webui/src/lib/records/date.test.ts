@@ -6,6 +6,7 @@ import {
   dayRangeUtc,
   fmtDay,
   fmtDuration,
+  fmtStamp,
   groupByDay,
   localDayKey,
   localTime,
@@ -56,6 +57,44 @@ describe("date", () => {
 
     it("短格式（不带年）", () => {
       expect(fmtDay("2026-10-28", "{m}月{d}日")).toBe("10月28日");
+    });
+
+    describe("fmtStamp（消息 footer 的「11月21日09:48」）", () => {
+      const ZH = "{m}月{d}日{hh}:{mm}";
+
+      it("扣掉 UTC 的 8 小时", () => {
+        expect(fmtStamp("2026-11-21T01:48:00Z", ZH)).toBe("11月21日09:48");
+      });
+
+      it("UTC 20:00 在东八区是次日 04:00（跟 localDayKey 同一套语义）", () => {
+        expect(fmtStamp("2026-11-20T20:00:00Z", ZH)).toBe("11月21日04:00");
+      });
+
+      it("时分补零、月日不补零", () => {
+        // 12 月 5 日 01:05 —— 「12月5日01:05」而不是「12月05日1:5」
+        expect(fmtStamp("2026-12-04T17:05:00Z", ZH)).toBe("12月5日01:05");
+      });
+
+      it("⚠️ 同一个图案里 `{m}` 和 `{mm}` 互不污染", () => {
+        // 月 = 1、分 = 02：链式 replace 写错的话这里会出来「02月31日02:02」之类
+        expect(fmtStamp("2026-12-31T18:02:00Z", ZH)).toBe("1月1日02:02");
+      });
+
+      it("图案由 i18n 给（英文同一套占位符）", () => {
+        expect(fmtStamp("2026-11-21T01:48:00Z", "{m}/{d} {hh}:{mm}")).toBe("11/21 09:48");
+      });
+
+      it("要年也能给", () => {
+        expect(fmtStamp("2025-11-21T01:48:00Z", "{y}年{m}月{d}日{hh}:{mm}")).toBe(
+          "2025年11月21日09:48",
+        );
+      });
+
+      it("解析不了返回空串 —— 不 fallback 成「现在」", () => {
+        // ⚠️ fallback 成 now 会把一条老消息标成刚发的
+        expect(fmtStamp("not-a-date", ZH)).toBe("");
+        expect(fmtStamp("", ZH)).toBe("");
+      });
     });
 
     it("认不出就原样返回，不编日期", () => {

@@ -11,6 +11,7 @@
   import TurnStatus from "./TurnStatus.svelte";
   import MessageActions from "./MessageActions.svelte";
   import { formatElapsed } from "$lib/chat/format";
+  import { fmtStamp } from "$lib/records/date";
   import {
     extractReportText,
     shouldShowContinue,
@@ -331,6 +332,25 @@
   const elapsedText = $derived(
     message.kind === "assistant" && message.elapsedMs !== undefined
       ? formatElapsed(message.elapsedMs)
+      : undefined,
+  );
+
+  /**
+   * turn 时间戳（`11月21日09:48`）—— 消息 footer「总耗时」右边。
+   *
+   * 数据是 `message.at`（ISO 8601 UTC，= `turn.startedAt`）。
+   *
+   * ⚠️ **三态**，别把后两种折成一神：
+   *   - `undefined` = 没数据（实时消息在 `turnStart` 到达之前）⇒ **不画**
+   *   - `""`        = 有值但解析不了 ⇒ 也不画（`fmtStamp` 的约定）
+   *   - 有字符串  ⇒ 画
+   * ⇒ 统一转成 `undefined` 再交给 `<TurnStatus>`，组件那边只判一种。
+   *
+   * ⚠️ 别 fallback 成「现在」把位置填上 —— 那会给一条老消息标个假时间。
+   */
+  const stampText = $derived(
+    message.kind === "assistant" && message.at
+      ? fmtStamp(message.at, t().chat.stamp) || undefined
       : undefined,
   );
 
@@ -724,7 +744,7 @@
 
       {#if message.kind === "assistant" && message.status !== "streaming"}
         <div class="turn-footer">
-          <TurnStatus {message} {elapsedText} />
+          <TurnStatus {message} {elapsedText} stamp={stampText} />
           <MessageActions
             {hasReportText}
             {canContinue}
