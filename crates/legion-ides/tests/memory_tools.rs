@@ -642,8 +642,9 @@ fn default_window_is_pinned() {
 
 /// 造一个「部分命中」的库：一条两个词都含，两条各含一个。
 ///
-/// ⚠️ 用 ASCII 词而不是中文：无实体词典时 jieba 会把中文切成什么不好预期，
-/// 而这条测试要验的是**渲染层**，不是分词层 —— 别让分词的不确定性混进来。
+/// ⚠️ 用 ASCII 词而不是中文：这条测试要验的是**渲染层**，不是分词层。
+/// 中文切分口径已经变过两次（bigram → jieba（e4c201a）→ bigram（ides-core 2481560）），
+/// 用 ASCII 词让「部分命中」的形状不跟着上游分词策略漂。
 fn seeded_partial_match() -> (LegionMemoryView, Arc<InMemoryStore>) {
     let store = Arc::new(InMemoryStore::new());
     // 升序种（理由见 `seeded`）
