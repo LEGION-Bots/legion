@@ -114,6 +114,20 @@
   }
 
   /**
+   * id 那一行的悬停提示：**完整 id + 版本**。
+   *
+   * ⚠️ 版本从卡片上撤掉了（#473 卡片密度，2026-11-21 实测）：
+   * 放在右上角时它跟徽章一起吃掉 **115px**，把标题可用宽度从 185 压到 134，
+   * 标题开始截断；放到 id 那行又会把 id 挤到换行。而它对「选哪一张」没有
+   * 增量信息 —— 100/100 张卡都有版本，装的时候也是装 latest。
+   *
+   * 撤掉不等于丢掉：挪到悬停提示里，要用的人拿得到，不占一像素。
+   */
+  function idTip(e: HubEntry): string {
+    return e.version !== "unknown" ? e.name + "  ·  v" + e.version : e.name;
+  }
+
+  /**
    * 图标加载失败 ⇒ **自己隐掉，露出底下的色块**。
    *
    * ⚠️ 不用 `$state` 记失败集合：那会给每张卡片一份额外状态，
@@ -261,38 +275,43 @@
               </span>
               <span class="nm-wrap">
                 <span class="nm">{e.title ?? e.name}</span>
-                <span class="meta">
-                  <!-- ⭐ 作者名（从命名空间提取）—— registry 没有 author 字段，见 types.ts -->
-                  {#if e.author}
-                    <span class="au">{e.author}</span>
-                  {/if}
-                  <!-- ⚠️ `unknown` 不上屏：它是「作者没写」，不是版本号 -->
-                  {#if e.version !== "unknown"}
-                    <span class="ver">v{e.version}</span>
-                  {/if}
-                  <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
-                  {#if needsCredential(e)}
-                    <span class="lock" title={t().mcp.needsCredential}>
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M6 10V8a6 6 0 0 1 12 0v2" />
-                        <rect x="4" y="10" width="16" height="10" rx="2" />
-                      </svg>
-                    </span>
-                  {/if}
+                <!--
+                  ⭐ id 上移到标题下面（#473 卡片密度，2026-11-21）。
+
+                  原来它单独占卡片底部一行（14px + 8px 间距 = 22px）。移到
+                  这里之后，`nm`(17) + `sub`(14) = 31 < 图标高度 40 ⇒ **白送**。
+                  实测卡片 134px → 110px（-18%），一屏多出约 3 张。
+
+                  ⚠️ **作者名不渲染了**：它是从 id 派生的（`namespaceAuthor(e.name)`），
+                  实测 100/100 张卡的作者都出现在 id 里 —— 同一个字符串显示两遍。
+                  id 一显示，作者那行没有任何增量信息。
+                -->
+                <span class="sub">
+                    <!--
+                      ⚠️ **标题和 id 一模一样时不重复显示 id**（实测 10/100）。
+
+                      ⚠️⚠️ 比较的是**上屏的那个标题** `e.title ?? e.name`，
+                      不是 `e.title`。registry 很多条目的 `title` 是缺省值，
+                      这时标题位置显示的就是 `name` —— 拿原始字段比会判成「不重复」，
+                      屏幕上却是同一串字出现两遍。第一次就是在这里写错的。
+                    -->
+                    {#if (e.title ?? e.name) !== e.name}
+                      <span class="id" title={idTip(e)}>{e.name}</span>
+                    {/if}
+                    <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
+                    {#if needsCredential(e)}
+                      <span class="lock" title={t().mcp.needsCredential}>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M6 10V8a6 6 0 0 1 12 0v2" />
+                          <rect x="4" y="10" width="16" height="10" rx="2" />
+                        </svg>
+                      </span>
+                    {/if}
                 </span>
               </span>
               <span class="kind-badge">{kindLabel(e)}</span>
             </div>
             <span class="desc">{e.description}</span>
-            <!--
-              ⚠️ 底部只有**完整 id**，不放假「安装」按钮。
-
-              整卡可点（`<button class="card">`）—— 再塞一个内部按钮就是
-              `<button>` 套 `<button>`（无效 HTML + 嵌套点击）。
-              放个不可点的「安装」字样更糟：那是「看着像按钮、其实不绑东西」，
-              正是我们在 InstalledView 那个假 checkbox 上刚认过的错。
-            -->
-            <span class="id">{e.name}</span>
           </button>
         {/each}
       </div>
@@ -626,27 +645,24 @@
     overflow-wrap: anywhere;
   }
 
-  .meta {
+  /**
+   * 标题下面那行：id + 锁。跟 `nm` 一起塞在图标右边那 40px 里。
+   *
+   * ⚠️ **`min-height` 不能省**：`title === name` 的卡（实测 10/100）不渲染 id，
+   * 那一行就空了。不占位的话这些卡的描述会**比其他卡高一截**，
+   * 同一排里描述起点参差 —— 截图里能直接看出来。
+   */
+  .sub {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     min-width: 0;
-    overflow: hidden;
-  }
-
-  /** 版本号 —— 等宽、淡色。`unknown` 根本不会渲染（见模板） */
-  .ver {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    font-family: var(--font-mono);
-    white-space: nowrap;
+    min-height: calc(var(--fs-meta) * 1.5);
   }
 
   /** 右上角的安装形态徽章（remote / npm / pypi） */
   .kind-badge {
     flex: none;
-    margin-left: auto;
-    align-self: flex-start;
     font-size: var(--fs-label);
     color: var(--text-4);
     font-family: var(--font-mono);
@@ -675,19 +691,22 @@
   }
 
   /**
-   * 完整 id —— **允许换行，不截断**。
+   * 完整 id —— **单行，超出才 ellipsis**，并且 `title` 带全文。
    *
-   * `io.github.some-long-org/some-long-server` 这种真会被超过 300px。
-   * 截成 `io.github.some-lo...` 就分不出 `…/server-a` 和 `…/server-b` ——
-   * 而 id 是「这是哪个 server」的最终标识，正好在最需要它的时候没了。
+   * ## ⚠️ 从「允许换行」改成「单行」的理由（#473 卡片密度，2026-11-21 实测）
    *
-   * 代价是卡片高度可能被这一行拉成两行；`:has()` 之外没有更简单的办法，
-   * 而且 grid 行高本来就跟最高的那张走，不会参差。
+   * 允许换行时，长 id 会把**整行**卡片抬高一档（实测 134 → 161px，`:has()`
+   * 之外没办法只抬一张）—— 34 行里出现 3 种行高，滚动时节奏是乱的。
+   *
+   * 现在它在标题下面、宽度跟标题一样（卡 399px 时 ≈327px），
+   * 实测 100 条 registry 数据的 id 长度 p50 = 19 / p90 = 31 / max = 45 字符，
+   * **399px 下 0 条被截**。窄到 297px 时会有几条截断，所以必须带 `title`。
    */
   .id {
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
     color: var(--text-4);
+    min-width: 0;
     overflow-wrap: anywhere;
   }
 
@@ -715,11 +734,7 @@
     font-size: var(--fs-meta);
   }
 
-  /* ── 作者名 / 锁 ── */
-  .au {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
+  /* ── 锁 ── */
 
   .lock {
     width: 12px;
