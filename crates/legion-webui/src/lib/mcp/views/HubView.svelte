@@ -15,25 +15,58 @@
   import { mcpStore } from "../store.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import {
+    ALL_INSTALLS,
     ALL_SOURCES,
+    countByInstall,
     countBySource,
+    filterByInstall,
     filterBySource,
     installKind,
+    installKinds,
     searchEntries,
     sourceIds,
   } from "../model";
   import type { HubEntry } from "../hub/types";
+  import type { InstallKind } from "../model";
 
-  /** 筛选 + 搜索的复合结果 —— 纯函数链，组件不自己算 */
+  /**
+   * 筛选 + 搜索的复合结果 —— 纯函数链，组件不自己算。
+   *
+   * ⚠️ 顺序有含义：**先搜后筛**（先缩小语义范围，再按形态切）。
+   * 反过来会得到一样的结果，但计数会错 —— `counts` 看的是原始集合。
+   */
   let visible = $derived(
-    filterBySource(
-      searchEntries(mcpStore.hubEntries, mcpStore.search),
-      mcpStore.sourceFilter,
+    filterByInstall(
+      filterBySource(
+        searchEntries(mcpStore.hubEntries, mcpStore.search),
+        mcpStore.sourceFilter,
+      ),
+      mcpStore.installFilter,
     ),
   );
 
   let srcIds = $derived(sourceIds(mcpStore.hubEntries));
   let counts = $derived(countBySource(mcpStore.hubEntries));
+  let kinds = $derived(installKinds(mcpStore.hubEntries));
+  let kindCounts = $derived(countByInstall(mcpStore.hubEntries));
+
+  /**
+   * 安装形态的显示名。
+   *
+   * ⚠️ `remote` / `npm` / `pypi` / `oci` 是**机器值**，`package` 是「未知
+   * registryType」的兜底 —— 直接上屏会出现一个叫 `package` 的分类，没人看得懂。
+   * 后三个（npm / pypi / oci）本身是专有名词，不翻。
+   */
+  function installKindLabel(k: InstallKind): string {
+    switch (k) {
+      case "remote":
+        return t().mcp.installRemote;
+      case "package":
+        return t().mcp.installOtherPackage;
+      default:
+        return k;
+    }
+  }
 
   /** 安装方式短标签 —— ⚠️ 机器值 → 文案映射放这里，不塞进 model.ts（纯函数里不写中文） */
   /**
@@ -80,103 +113,250 @@
   }
 </script>
 
-<div class="search-row">
-  <input
-    class="search"
-    type="text"
-    placeholder={t().mcp.searchPlaceholder}
-    value={mcpStore.search}
-    oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
-  />
+<div class="hub">
+  <!--
+    ⭐ **左侧安装形态侧栏**（#473，2026-11-21 煊：「发现页要左边做个分类侧栏」）。
+
+    ⚠️ **不是「分类」，是「怎么装」** —— registry 没有分类字段。
+    实测 800 条：带 `_meta…publisher-provided.categories` 的只有 3 条（0.4%），
+    `keywords` 是同样的 3 条，`tag` / `label` / `topic` / `industry` 
+    **全 JSON 扫下来 0 次**。
+
+    而 `install.kind` 是**每条都有的结构化字段** —— 这是唯一能当主轴的真数据。
+    文案上也叫「安装方式」，不叫「分类」——否则用户以为分类是全的。
+
+    `position: sticky`：面板滚的时候侧栏跟住。不粘的话滚到卡片区
+    侧栏就没了 —— 那就白做了。
+  -->
+  <aside class="side">
+    <div class="side-h">{t().mcp.installKindLabel}</div>
+    <button
+      class="side-item"
+      class:on={mcpStore.installFilter === ALL_INSTALLS}
+      onclick={() => mcpStore.setInstallFilter(ALL_INSTALLS)}
+    >
+      <span class="k">{t().mcp.installAll}</span>
+      <i>{mcpStore.hubEntries.length}</i>
+    </button>
+    {#each kinds as k (k)}
+      <button
+        class="side-item"
+        class:on={mcpStore.installFilter === k}
+        onclick={() => mcpStore.setInstallFilter(k)}
+      >
+        <span class="k">{installKindLabel(k)}</span>
+        <i>{kindCounts[k] ?? 0}</i>
+      </button>
+    {/each}
+  </aside>
+
+  <div class="main">
+    <div class="search-row">
+      <input
+        class="search"
+        type="text"
+        placeholder={t().mcp.searchPlaceholder}
+        value={mcpStore.search}
+        oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
+      />
+    </div>
+
+    {#if srcIds.length > 1}
+      <!-- ⭐ 多源之后必须能按源看，否则「这堆东西哪来的」说不清 -->
+      <div class="srcbar">
+        <span class="sl">{t().mcp.sourceLabel}</span>
+        <button
+          class="src"
+          class:on={mcpStore.sourceFilter === ALL_SOURCES}
+          onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
+        >
+          {t().mcp.sourceAll} <i>{mcpStore.hubEntries.length}</i>
+        </button>
+        {#each srcIds as id (id)}
+          <button
+            class="src"
+            class:on={mcpStore.sourceFilter === id}
+            onclick={() => mcpStore.setSourceFilter(id)}
+          >
+            {sourceLabel(id)} <i>{counts[id] ?? 0}</i>
+          </button>
+        {/each}
+      </div>
+    {:else if srcIds.length === 1}
+      <!--
+        ⭐ **单源也要说清来源**（#473，2026-11-21）。
+
+        以前这里是 `{#if srcIds.length > 1}` —— 而发现页只有一个数据源，
+        所以整条筛选条**永远不渲染**。写了等于没写。
+
+        单源时不需要「筛」（没得选），但**「这堆东西从哪来的」仍然要回答** ——
+        所以降级成一行静态文字，不假造一排只有一个按钮的筛选条。
+      -->
+      <div class="srcbar">
+        <span class="sl">{t().mcp.sourceLabel}</span>
+        <span class="src-static">
+          {sourceLabel(srcIds[0])} <i>{counts[srcIds[0]] ?? 0}</i>
+        </span>
+      </div>
+    {/if}
+
+    {#if mcpStore.hubError}
+      <!-- ⚠️ 失败不假装成空列表 -->
+      <div class="err">{mcpStore.hubError}</div>
+    {/if}
+
+    {#if mcpStore.hubLoading && mcpStore.hubEntries.length === 0}
+      <p class="hint">…</p>
+    {:else if visible.length === 0}
+      <!-- ⚠️ 空 ≠ 错误：这里确实没有匹配的，说清楚是「搜不到」还是「没有」 -->
+      <div class="empty">
+        <p>{t().mcp.sourceAll} · 0</p>
+      </div>
+    {:else}
+      <div class="grid">
+        {#each visible as e (e.name)}
+          <button class="card" onclick={() => mcpStore.openInstall(e)}>
+            <div class="top">
+              <span
+                class="ico"
+                style="background:hsl({iconHue(e)} 32% 32%)"
+              >{initial(e)}</span>
+              <span class="nm-wrap">
+                <span class="nm">{e.title ?? e.name}</span>
+                <span class="meta">
+                  <!-- ⭐ 作者名（从命名空间提取）—— registry 没有 author 字段，见 types.ts -->
+                  {#if e.author}
+                    <span class="au">{e.author}</span>
+                  {/if}
+                  <span class="k">{kindLabel(e)}</span>
+                </span>
+              </span>
+            </div>
+            <span class="desc">{e.description}</span>
+            <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
+            {#if needsCredential(e)}
+              <span class="lock" title={t().mcp.needsCredential}>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 10V8a6 6 0 0 1 12 0v2" />
+                  <rect x="4" y="10" width="16" height="10" rx="2" />
+                </svg>
+              </span>
+            {/if}
+            <span class="id">{e.name}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+
+    {#if mcpStore.nextCursor}
+      <!-- ⭐ 「显示更多」增量拉（照 magpie）—— 全量 1200+ 条，一次拉完要 30 秒以上 -->
+      <div class="more">
+        <button class="more-btn" onclick={() => mcpStore.loadMore()} disabled={mcpStore.loadingMore}>
+          {#if mcpStore.loadingMore}
+            {t().mcp.loadingMore}
+          {:else}
+            {t().mcp.loadMore}
+          {/if}
+        </button>
+        <span class="more-hint">{t().mcp.loadedCount(mcpStore.hubEntries.length)}</span>
+      </div>
+    {/if}
+  </div>
 </div>
 
-{#if srcIds.length > 1}
-  <!-- ⭐ 多源之后必须能按源看，否则「这堆东西哪来的」说不清 -->
-  <div class="srcbar">
-    <span class="sl">{t().mcp.sourceLabel}</span>
-    <button
-      class="src"
-      class:on={mcpStore.sourceFilter === ALL_SOURCES}
-      onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
-    >
-      {t().mcp.sourceAll} <i>{mcpStore.hubEntries.length}</i>
-    </button>
-    {#each srcIds as id (id)}
-      <button
-        class="src"
-        class:on={mcpStore.sourceFilter === id}
-        onclick={() => mcpStore.setSourceFilter(id)}
-      >
-        {sourceLabel(id)} <i>{counts[id] ?? 0}</i>
-      </button>
-    {/each}
-  </div>
-{/if}
-
-{#if mcpStore.hubError}
-  <!-- ⚠️ 失败不假装成空列表 -->
-  <div class="err">{mcpStore.hubError}</div>
-{/if}
-
-{#if mcpStore.hubLoading && mcpStore.hubEntries.length === 0}
-  <p class="hint">…</p>
-{:else if visible.length === 0}
-  <!-- ⚠️ 空 ≠ 错误：这里确实没有匹配的，说清楚是「搜不到」还是「没有」 -->
-  <div class="empty">
-    <p>{t().mcp.sourceAll} · 0</p>
-  </div>
-{:else}
-  <div class="grid">
-    {#each visible as e (e.name)}
-      <button class="card" onclick={() => mcpStore.openInstall(e)}>
-        <div class="top">
-          <span
-            class="ico"
-            style="background:hsl({iconHue(e)} 32% 32%)"
-          >{initial(e)}</span>
-          <span class="nm-wrap">
-            <span class="nm">{e.title ?? e.name}</span>
-            <span class="meta">
-              <!-- ⭐ 作者名（从命名空间提取）—— registry 没有 author 字段，见 types.ts -->
-              {#if e.author}
-                <span class="au">{e.author}</span>
-              {/if}
-              <span class="k">{kindLabel(e)}</span>
-            </span>
-          </span>
-        </div>
-        <span class="desc">{e.description}</span>
-        <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
-        {#if needsCredential(e)}
-          <span class="lock" title={t().mcp.needsCredential}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 10V8a6 6 0 0 1 12 0v2" />
-              <rect x="4" y="10" width="16" height="10" rx="2" />
-            </svg>
-          </span>
-        {/if}
-        <span class="id">{e.name}</span>
-      </button>
-    {/each}
-  </div>
-{/if}
-
-
-{#if mcpStore.nextCursor}
-  <!-- ⭐ 「显示更多」增量拉（照 magpie）—— 全量 1200+ 条，一次拉完要 30 秒以上 -->
-  <div class="more">
-    <button class="more-btn" onclick={() => mcpStore.loadMore()} disabled={mcpStore.loadingMore}>
-      {#if mcpStore.loadingMore}
-        {t().mcp.loadingMore}
-      {:else}
-        {t().mcp.loadMore}
-      {/if}
-    </button>
-    <span class="more-hint">{t().mcp.loadedCount(mcpStore.hubEntries.length)}</span>
-  </div>
-{/if}
-
 <style>
+  /**
+   * 两栏：左安装方式侧栏 + 右主区。
+   *
+   * ⚠️ `align-items: flex-start` 是给 `.side` 的 `position: sticky` 留的 ——
+   * flex 子项默认 `stretch`，一拉长就跟容器一样高，sticky 就无处可粘。
+   */
+  .hub {
+    display: flex;
+    gap: var(--sp-4);
+    align-items: flex-start;
+  }
+
+  .side {
+    flex: none;
+    width: 132px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    /* 面板滚的时候侧栏跟住 —— 否则滚到卡片区侧栏就没了 */
+    position: sticky;
+    /* chead 高度 + padding；粘住时不要贴到标题上 */
+    top: 0;
+  }
+
+  .side-h {
+    font-size: var(--fs-label);
+    color: var(--text-4);
+    padding: 0 var(--sp-2) var(--sp-1);
+  }
+
+  .side-item {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    padding: var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-meta);
+    text-align: left;
+    cursor: pointer;
+    transition: 0.14s;
+  }
+
+  .side-item:hover {
+    background: var(--accent);
+    color: var(--text-1);
+  }
+
+  .side-item.on {
+    background: var(--sunken);
+    color: var(--text-1);
+    font-weight: 600;
+  }
+
+  .side-item .k {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .side-item i {
+    margin-left: auto;
+    flex: none;
+    font-style: normal;
+    font-size: var(--fs-label);
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /** 主区 —— `min-width: 0` 不写就会撑破两栏（flex 子项默认不收缩） */
+  .main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 单源时的静态标签 —— 不可点，所以要看起来不像按钮 */
+  .src-static {
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+
+  .src-static i {
+    font-style: normal;
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+  }
+
   .search-row {
     flex: none;
     margin-bottom: var(--sp-3);
@@ -258,7 +438,15 @@
   /* ── 卡片网格 ── */
   .grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    /*
+     * ⚠️ **自适应列数，不是写死的 3 列**（#473, 2026-11-21）。
+     *
+     * 左侧栏占了 132px 之后，主区剩下的宽度已经不匀 3 列 —— 实测卡片名字
+     * 被 ellipsis 截成 `infer...` / `ac.s...`，而名字是选这张卡的第一依据。
+     * `auto-fill + minmax(170px)`：宽了就 3 列，窄了自动变 2 列，
+     * 不用为每种面板宽度各写一套媒体查询。
+     */
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
     gap: var(--sp-2);
   }
 
@@ -315,9 +503,19 @@
   .nm {
     font-size: var(--fs-body);
     font-weight: var(--fw-strong);
-    white-space: nowrap;
+    /*
+     * ⚠️ **允许两行，不再单行 ellipsis**（#473, 2026-11-21）。
+     *
+     * 单行 + `nowrap` 在窄卡片里（实测主区 332px）把名字截成 `infer...` /
+     * `ac.s...` —— 而名字是「选不选这张卡」的第一依据，截了等于没给。
+     * 两行后同样的宽度能看清全部；真超长才截到第二行。
+     */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .meta {

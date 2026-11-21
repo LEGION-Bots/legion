@@ -64,6 +64,23 @@
     windowShare,
   } from "../model";
   import { breakdown, groupByOwner } from "../model";
+  /**
+   * ⭐ **分组头的头像**（#473，2026-11-21 煊：「每个 agent 分组显示 头像 + 名字。
+   * 也就是左侧栏联系人的那种」）。
+   *
+   * ## 为什么不新造
+   *
+   * 数据链早就存在：`listAgents` → `DiscoveredAgent{id, name, avatar}`。
+   * 而 `name` 在 Rust 侧已经是 **nickname 优先**（`fs_profile_store.rs:269`
+   * `name: nickname.clone().unwrap_or_else(...)`）—— 所以 `adai` 拿到的是「阿呆」，
+   * 不用在这里再拼一次。
+   *
+   * ⚠️ 头像**没有**就不画真头像，退回首字母（`AgentAvatar` 自己的判据：
+   * 「`None` 不编默认头像」）。公共组**没有 agent**，给个非人图标。
+   */
+  import AgentAvatar from "$lib/components/AgentAvatar.svelte";
+  import Globe from "@lucide/svelte/icons/globe";
+  import { avatarOf } from "$lib/workbench/model";
 
   /*
    * ⚠️ 总账算的是**界面上真能看到的那些**（`installedGroups` 已过滤掉内置的）。
@@ -120,9 +137,33 @@
       `g.owner` 是「这份配置住在谁的目录里」：`null` = 公共。
       `configPresent: false` 的（stopwatch / demo）已经在 `groupByOwner` 里滤掉了。
     -->
+    {@const who = g.owner ? mcpStore.agentOf(g.owner) : null}
     <div class="grp">
       <div class="grp-head">
-        <span class="grp-name">{g.owner ?? t().mcp.publicGroup}</span>
+        <!--
+          ⭐ 头像 + 名字（#473）。
+
+          `size={32}` 不是随手写的：`AgentAvatar` 量过 16px 就只剩一团颜色，
+          **24px 是下限、32px 才舒服** —— 而这个位置要的是「左侧栏联系人那种」，
+          联系人那行本来就是 32。
+
+          `canFollow={false}`：#432 定的「只有选中的聊天头像才跟随鼠标」。
+
+          `who` 可能是 `null`（配置里写着某个 agent，但它已经被删了）——
+          那时**显示 id 本身**，不编一个名字。
+          ⚠️ 公共组**没有 agent**，不能给它编头像 —— 给 globe 图标。
+        -->
+        {#if g.owner}
+          <AgentAvatar
+            avatar={who?.avatar}
+            fallback={avatarOf(who?.name ?? g.owner)}
+            size={32}
+            canFollow={false}
+          />
+        {:else}
+          <span class="grp-ico"><Globe class="size-4" aria-hidden="true" /></span>
+        {/if}
+        <span class="grp-name">{who?.name ?? g.owner ?? t().mcp.publicGroup}</span>
         <span class="grp-cnt">{t().mcp.serverCount(g.servers.length)}</span>
         <span class="grp-path">
           {g.owner ? t().mcp.agentPath(g.owner) : t().mcp.publicPath}
@@ -217,29 +258,67 @@
             </p>
           {/if}
 
-          <!-- 工具列表（只列最贵的几条 + 余量，避免几百行撑爆面板） -->
+          <!--
+            ⭐ **不截断，改成内部滚动**（#473，2026-11-21 煊：「工具列表没法滚动，
+            只显示头几个工具」）。
+
+            ## 以前是什么样
+
+            `perTool.slice(0, 5)` + 一句「… 其余 N 个工具」的纯 `<div>`：
+            列表硬截断，那句提示**点不动**（没绑任何东西）。
+
+            ## 为什么这是要命的
+
+            `t2.gitea` 实测 55 个工具、其余 gitea 13 个 —— 只露 5 条，
+            剩下一大半的成本藏在「其余 45 个」后面点不开。
+            **截断在这里不是省略，是误导**：人会以为没看见的那些不花钱。
+
+            ## 为什么给 max-height 而不是撑开
+
+            展开一张卡不该把下面所有卡顶出屏幕 —— 滚动归内层，
+            面板本身的 `.cbody` 已经能滚（外层高度已在 sidebar-provider 修好）。
+          -->
           {#if s.cost}
-            {#each s.cost.perTool.slice(0, 5) as t2 (t2.name)}
-              <div class="tool">
-                <span class="t-main">
-                  <span class="t-nm">{t2.name}</span>
-                  <span class="t-chars">
-                    {t().mcp.toolChars(t2.descriptionChars, t2.schemaChars)}
+            <div class="tools">
+              {#each s.cost.perTool as t2 (t2.name)}
+                <div class="tool">
+                  <span class="t-main">
+                    <span class="t-nm">{t2.name}</span>
+                    <span class="t-chars">
+                      {t().mcp.toolChars(t2.descriptionChars, t2.schemaChars)}
+                    </span>
                   </span>
-                </span>
-                <span class="t-cost">
-                  {formatTokens(
-                    t2.nameTokensEst + t2.descriptionTokensEst + t2.schemaTokensEst,
-                  )}
-                </span>
-                <input class="tg" type="checkbox" checked aria-label={t2.name} />
-              </div>
-            {/each}
-            {#if s.cost.perTool.length > 5}
-              <div class="tool more">
-                {t().mcp.moreTools(s.cost.perTool.length - 5)}
-              </div>
-            {/if}
+                  <span class="t-cost">
+                    {formatTokens(
+                      t2.nameTokensEst + t2.descriptionTokensEst + t2.schemaTokensEst,
+                    )}
+                  </span>
+                  <!--
+                    ⚠️⚠️ **`disabled` —— 上面那个勾现在不能关任何东西**（2026-11-21）。
+
+                    以前这里是 `<input type=checkbox checked>`，没 `bind`、
+                    没 `onchange`、没 `disabled`：**长得能点、点了会翻、
+                    什么都不改、也不报错**。
+                    `mcpStore.toggleTool()` 也是个空壳（`void toolName; void on;`，
+                    注释写着「等 IPC 接上」）—— 两者加起来就是一场完整的表演。
+
+                    ⇒ 能做的事情没做之前，**不要给它一个能点的脸**。
+                    `disabled` + 下面那行说明是止血；真开关要等落盘方式定下
+                    （⚠️ 不能整份重写 toml：11-15 为这事把 admin token 写进盘了，
+                    见 `loader.rs:561`；且应该存**排除名单**、缺省全开）。
+                  -->
+                  <input
+                    class="tg"
+                    type="checkbox"
+                    checked
+                    disabled
+                    aria-label={t2.name}
+                  />
+                </div>
+              {/each}
+            </div>
+
+            <p class="tg-note">{t().mcp.toolSwitchNote}</p>
 
             <!-- ⚠️ 硬边界文案，不能改写 -->
             <p class="boundary">{t().mcp.toolBoundary}</p>
@@ -361,6 +440,25 @@
     font-size: var(--fs-meta);
     font-weight: 600;
     color: var(--text-2);
+  }
+
+  /**
+   * 公共组的图标 —— **它没有 agent**，所以不能给头像。
+   *
+   * ⚠️ `width: 32px` 跟 `AgentAvatar` 同一个边长，不是为了好看：
+   * 两组并列时**名字必须左对齐**，否则公共组比 agent 组往左缩 32px，
+   * 看起来像两个不同层级的标题。
+   */
+  .grp-ico {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    color: var(--text-4);
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: 999px;
   }
 
   .grp-cnt {
@@ -687,10 +785,35 @@
     accent-color: var(--ok);
   }
 
-  .tool.more {
+  /*
+   * 禁用的勾：**光标就告诉人点不动**。
+   * 不靠变色单打独斗 —— 半透明 + not-allowed 两个信号一起给。
+   */
+  .tg:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  /**
+   * 工具列表的内部滚动区。
+   *
+   * `max-height: 16rem` —— 一次能看到 8~10 行，够判断「哪个贵」。
+   * `t2.gitea` 55 条全铺开会把下面所有 card 顶出屏幕。
+   * `overscroll-behavior: contain`：滚到底不要把滚动传给外层面板
+   * （否则在小卡片里滚一下，整个列表跟着飞）。
+   */
+  .tools {
+    max-height: 16rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* 行内说明 —— 不能用 .boundary 那个蓝底（它不是硬边界，是「暂不可用」） */
+  .tg-note {
+    margin-top: var(--sp-1);
     font-size: var(--fs-meta);
     color: var(--text-4);
-    padding-left: 0;
+    line-height: 1.6;
   }
 
   .boundary {

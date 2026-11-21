@@ -290,3 +290,67 @@ export function installKind(entry: HubEntry): InstallKind {
   if (rt === "oci") return "oci";
   return "package";
 }
+
+/* ── 安装形态筛选（发现页侧栏） ──
+ *
+ * ## 为什么筛这个、不筛「分类」
+ *
+ * 煊 2026-11-21 要「左边做个分类侧栏」，但官方 registry **没有分类字段**：
+ *
+ * | 候选轴 | 实测 |
+ * |---|---|
+ * | `_meta…publisher-provided.categories` | 800 条里 **3 条**（0.4%），取值两两不重叠 |
+ * | `keywords` | 同样的 3 条（总 JSON 里全扫只有 categories 4 次 / keywords 3 次）|
+ * | `tag` / `label` / `topic` / `industry` / `sector` | **0 次** |
+ *
+ * 拿 0.4% 的字段做侧栏，剩下 597 条无家可归。
+ * 而 `install.kind` 是**每条都有的结构化字段**（实测 100 条：remote 94 / package 6）——
+ * 这才是能当主轴的真数据。
+ *
+ * ⚠️ 它不是「分类」（「搜索工具」「数据库」那种），是「怎么装」。
+ * 界面上得叫得准，别叫「分类」——否则用户以为分类是全的。
+ */
+
+export const ALL_INSTALLS = "all";
+
+/**
+ * 出现过的安装形态（**只含真的有的**）。
+ *
+ * ⚠️ 跟 `sourceIds` 同一条纪律：**从数据里扫，不硬编码全部分类**。
+ * 实测 npm 6 / pypi 0 / oci 0 —— 把四个分类都列上去就是三项「0」。
+ * 反过来，某天 registry 真出了 oci，它会自己冒出来，不用改代码。
+ */
+export function installKinds(entries: HubEntry[]): InstallKind[] {
+  const seen = new Set<InstallKind>();
+  const out: InstallKind[] = [];
+  for (const e of entries) {
+    const k = installKind(e);
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** 每种安装形态多少条 */
+export function countByInstall(entries: HubEntry[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const e of entries) {
+    const k = installKind(e);
+    out[k] = (out[k] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * 按安装形态筛选。
+ *
+ * ⚠️ `"all"` 是**特殊值**，不是某个形态 —— 不能写成
+ * `entries.filter(e => installKind(e) === filter)`，那样 `"all"` 会筛出空。
+ * （跟 `filterBySource` 一模一样的坑，当初在那里踩过。）
+ */
+export function filterByInstall(entries: HubEntry[], filter: string): HubEntry[] {
+  if (filter === ALL_INSTALLS) return entries;
+  return entries.filter((e) => installKind(e) === filter);
+}
