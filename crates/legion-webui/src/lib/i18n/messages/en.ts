@@ -692,8 +692,6 @@ export const en: Messages = {
       generic: "Diagram",
     },
     save: "Save",
-    partnersImmutableNote:
-      "Personality and notes are injected into its prompt, so they can't be changed after creation (changing them would change who it is). Edit its profile config by hand if you really need to.",
 
     newPartner: "New partner",
     noMemory: "No memory yet",
@@ -752,6 +750,7 @@ export const en: Messages = {
     badgeUnnamed: "Unnamed",
     badgeTags: "Impressions",
     badgeUntagged: "Not filled",
+    badgeEdit: "Edit",
 
     deleteTitle: (name: string) => `Remove ${name}?`,
     deleteBody: (size: string) => `It disappears from your partners, and all its memory (${size}) goes with it.`,

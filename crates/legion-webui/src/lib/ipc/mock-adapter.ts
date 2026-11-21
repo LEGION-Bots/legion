@@ -400,6 +400,38 @@ export const mockHandlers: MockHandlers = {
     return { ...target };
   },
 
+  /**
+   * 改评价标签（issue #772）—— mock 里就地改 + **保住四轴**。
+   *
+   * ⚠️ 跟 `updateAgentNickname` 同一条规矩：只动 tags，四轴原样留着
+   * （真后端那边是 `write_meta_patched`：读 → 只换 tags → 原子写回）。
+   *
+   * ⚠️ 校验跟 core 的 `validate_tags` **同一份判据**（5 个 / 5 码点 / 非空）
+   * —— 快通道验的是行为，两边判据漂了等于白验。
+   */
+  updateAgentTags: async ({ id, tags }) => {
+    await maybeDelay();
+    const target = mockDiscovered.find((a) => a.id === id);
+    if (!target) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    if (tags.length > 5) {
+      throw new Error(`评价标签最多 5 个，现在 ${tags.length} 个`);
+    }
+    for (const tag of tags) {
+      if ([...tag].length > 5) {
+        throw new Error(`自定义标签最多 5 个字，收到「${tag}」`);
+      }
+      if (!tag.trim()) {
+        throw new Error("标签不能是空的");
+      }
+    }
+    // ⚠️ 只动 tags —— 四轴原样（空数组 = 清空，不是删 personality）
+    const next = { ...(target.personality ?? {}), tags: [...tags] };
+    target.personality = next;
+    return { ...target, personality: { ...next } };
+  },
+
   // mock 里没有「创建 agent」这一步（没有真内核）⇒ 预创建是空操作。
   // ⚠️ 但仍要返回成功：前端的预创建是 fire-and-forget，
   //    判据是「快通道里不该因为 mock 缺少实现就报错刷屏」。
@@ -1979,13 +2011,18 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
   name: a.name,
   home: `${MOCK_PROFILES_ROOT}/${a.id}`,
   // 第二个（er）故意带个性，第一个（adai）故意不带 —— 两种状态都能在快通道看到
+  //
+  // ⚠️ 2026-11-21（#772）：这里原来写的是 `custom: "较真"` —— 那个字段早就改成
+  // `tags: string[]` 了，于是这句话**静默失效**：详情区的「评价」永远是空的，
+  // 「两种状态都能看到」这个本意一直没成立。
+  // 教训：mock 里的对象字面量过 `map` 展开后**不做多余属性检查**，拼错字段名不报错。
   ...(i === 1
     ? {
         nickname: "er",
         personality: {
           expressiveness: "terse" as const,
           thinking: "rigorous" as const,
-          custom: "较真",
+          tags: ["较真", "记性好"],
         },
       }
     : {}),

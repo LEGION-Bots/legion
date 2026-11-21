@@ -1012,9 +1012,6 @@ export const zh = {
       generic: "图解",
     },
     save: "保存",
-    /* ⚠️ 不给改的理由要说出来，否则用户以为「平台懒得做」 */
-    partnersImmutableNote:
-      "个性和评价会注入它的 prompt，所以创建后不可改（改了等于改人格）。真要改，自己编辑它的 profile 配置。",
 
     newPartner: "新建伙伴",
     /* 老 profile 没有个性设定 —— ⚠️ 显示「未设定」，不编默认值 */
@@ -1084,6 +1081,8 @@ export const zh = {
     badgeUnnamed: "未命名",
     badgeTags: "评价",
     badgeUntagged: "未填",
+    /* ⭐ 详情区「改评价」入口（issue #772）—— 四轴仍然不可改 */
+    badgeEdit: "改",
 
     /* 移除（⚠️ 是移进回收站，不是真删 —— 所以叫「移除」不叫「删除」） */
     deleteTitle: (name: string) => `移除 ${name}？`,

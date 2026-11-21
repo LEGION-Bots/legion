@@ -40,7 +40,7 @@
    * ## 保留的业务逻辑（一行没动语义）
    *
    * · id 校验（大小写 / 中文 / 空格 / 字符 / 保留字 / 长度 / 重名）
-   * · 昵称必填 + 就地改（只有昵称能改，`id` 和 `personality` 创建后不可改）
+   * · 昵称必填 + 就地改（评价也能改；`id` 和四轴创建后不可改）
    * · 评价 = **标准 Tag Input**（Enter / 逗号加，Backspace 删最后，点 × 删，粘贴拆分）
    * · 删除 = 输入 id 才能确认（移进回收站，可找回）
    * · 创建前二次确认
@@ -81,6 +81,7 @@
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
+  import TagInput from "./TagInput.svelte";
 
   /**
    * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
@@ -270,6 +271,59 @@
     await wb.loadAgents();
   }
 
+  /* ══════════ ⭐ 详情区改评价（issue #772） ══════════ */
+  //
+  // 2026-11-20 煊拍板：**只放开 tags，四轴继续锁死**。
+  // 理由：tags 是「用户怎么描述它」—— 用户的看法当然能改；
+  //       四轴从固定枚举里挑，是骨架，改它没有天然边界。
+  //
+  // ⚠️ 不重建 session、不提「重启生效」、不提示「会影响人格」（煊 2026-11-21 口径）：
+  //    评价就是这个字段，能存能读，界面上不引入额外概念。
+
+  /** 正在改谁的评价（`null` = 没在改）。用 id 而不是 bool —— 换人时自然退出编辑态 */
+  let editingTagsId = $state<string | null>(null);
+  /** 编辑中的草稿（**数组**，TagInput 直接绑它） */
+  let tagsDraft = $state<string[]>([]);
+  let tagsSaving = $state(false);
+  let tagsError = $state<string | null>(null);
+
+  function startEditTags(a: DiscoveredAgent) {
+    editingTagsId = a.id;
+    tagsDraft = [...(a.personality?.tags ?? [])];
+    tagsError = null;
+  }
+
+  function cancelEditTags() {
+    editingTagsId = null;
+    tagsDraft = [];
+    tagsError = null;
+  }
+
+  /**
+   * 存评价。
+   *
+   * ⚠️ 存完要 **`wb.loadAgents()` 重新拉一次** —— 跟 `saveAvatar` 同一条判据：
+   *    左栏 / 侧栏 / 聊天头读的都是 `wb.profiles` **同一份真源**，
+   *    只改本地那个 `detail` 会立刻长出两个事实源。
+   *
+   * ⚠️ 失败必须**说出来**（后端会报超限 / 空标签），不能静默关掉编辑态。
+   */
+  async function saveTags() {
+    if (!detail) return;
+    tagsSaving = true;
+    tagsError = null;
+    try {
+      await ipc.call("updateAgentTags", { id: detail.id, tags: [...tagsDraft] });
+      editingTagsId = null;
+      tagsDraft = [];
+      await wb.loadAgents();
+    } catch (e) {
+      tagsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      tagsSaving = false;
+    }
+  }
+
   /* ══════════ 昵称就地改 ══════════ */
 
   /**
@@ -312,9 +366,6 @@
    * 不是任何设计系统的模式（煊 2026-10-25 点破：「感觉是我们自己瞎掰的」）。
    */
   let tags = $state<string[]>([]);
-  let tagDraft = $state("");
-  let tagHintText = $state("");
-  let tagHintIsErr = $state(false);
 
   let creating = $state(false);
   let createError = $state<string | null>(null);
@@ -384,25 +435,6 @@
     newId.trim().length > 0 && newNick.trim().length > 0 && idError === null && nickError === null,
   );
 
-  /* ══════════ 评价标签（按码点算，不是 UTF-16 码元）══════════ */
-
-  /** 单个标签的字数上限 */
-  const TAG_ONE_MAX = 5;
-  /** 标签个数上限 */
-  const TAG_MAX = 5;
-
-  const tagDraftLen = $derived([...tagDraft].length);
-
-  /**
-   * ⚠️ **不预截断**（2026-10-25 煊：哪有输完帮用户截断的）。
-   *
-   * 打第 6 个字**就该看到那个字**，同时提示变红 —— 他才知道自己超了、才能自己删。
-   * 偷偷吞掉输入 = 用户以为自己打进去了，实际没有（**最糟的一种**：
-   * 既没提示，结果又和他想的不一样）。
-   */
-  const tagDraftTooLong = $derived(tagDraftLen > TAG_ONE_MAX);
-  const tagsFull = $derived(tags.length >= TAG_MAX);
-
   /** 新建表单里的实时头像 —— `avatarOf` 跟主界面共用 */
   const formAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
 
@@ -413,9 +445,6 @@
     newNick = "";
     picked = { expressiveness: null, thinking: null, posture: null, temperament: null };
     tags = [];
-    tagDraft = "";
-    tagHintText = "";
-    tagHintIsErr = false;
     createError = null;
     confirmOpen = false;
   }
@@ -442,6 +471,10 @@
     rightPane = "detail";
     narrowScreen = "detail";
     renamingId = null;
+    // ⭐ 换人 ⇒ 退出评价编辑态（不然「取消」会把上一个人的草稿存给下一个人）
+    editingTagsId = null;
+    tagsDraft = [];
+    tagsError = null;
   }
 
   /** 窄屏「‹ 返回列表」—— **只换屏，不清选中** */
@@ -449,118 +482,13 @@
     narrowScreen = "list";
   }
 
-  /* ══════════ 评价标签 —— 标准 Tag Input ══════════
-     ⚠️ 标准行为（UI Anatomy `#tag-input`）：
-        Enter / 分隔符加 · **Backspace 空输入时删最后一个** · 点 × 删
-     ⚠️ **没有「+」按钮** —— 那是我想出来的，不是标准。
-     ⚠️ 提示**不常驻**：正常时一个字都不显示。 */
-
-  function refreshTagHint() {
-    if (tagDraftTooLong) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagTooLong(tagDraftLen - TAG_ONE_MAX);
-    } else if (tagsFull) {
-      tagHintIsErr = false;
-      tagHintText = t().settings.tagFull(TAG_MAX);
-    } else {
-      tagHintIsErr = false;
-      tagHintText = ""; // 空 ⇒ 不渲染
-    }
-  }
-
-  /** 把输入框里的文字加为标签。返回是否真的加了。 */
-  function commitTag(): boolean {
-    const v = tagDraft.trim();
-    if (!v) return false;
-
-    // 超长 / 到上限 ⇒ 不加，提示已经有了
-    if ([...v].length > TAG_ONE_MAX || tags.length >= TAG_MAX) {
-      refreshTagHint();
-      return false;
-    }
-    // 重复 ⇒ **说出来**，不静默吞
-    if (tags.includes(v)) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagDuplicate(v);
-      return false;
-    }
-    tags = [...tags, v];
-    tagDraft = "";
-    refreshTagHint();
-    return true;
-  }
-
-  function removeTag(i: number) {
-    tags = tags.filter((_, k) => k !== i);
-    refreshTagHint();
-  }
-
-  function onTagKeydown(e: KeyboardEvent) {
-    // ⭐ Enter 加标签。⚠️ 中文输入法组词中的 Enter 不算（isComposing）
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      commitTag();
-      return;
-    }
-    // ⭐ **Backspace 在空输入时删最后一个** —— 官方点名的「最常被忽略」那条，
-    //    也是键盘用户**唯一**的删除路径（没有它，加错了就没办法）
-    if (e.key === "Backspace" && tagDraft === "" && tags.length > 0) {
-      e.preventDefault();
-      tags = tags.slice(0, -1);
-      refreshTagHint();
-    }
-  }
-
-  /** 打字打到分隔符 ⇒ 把前面那段直接变标签 */
-  function onTagInput() {
-    const m = tagDraft.match(/[,，;；]/);
-    if (m && m.index !== undefined) {
-      tagDraft = tagDraft.slice(0, m.index);
-      commitTag();
-      return;
-    }
-    refreshTagHint();
-  }
-
-  /** 粘贴按逗号/分号/换行拆分（用户粘 "a, b, c" 期望三个标签） */
-  function onTagPaste(e: ClipboardEvent) {
-    const text = e.clipboardData?.getData("text") ?? "";
-    if (!/[,，;；\n]/.test(text)) return;
-
-    e.preventDefault();
-    const parts = text
-      .split(/[,，;；\n]+/)
-      .map((x) => x.trim())
-      .filter(Boolean);
-
-    let added = 0;
-    let skipped = 0;
-    const next = [...tags];
-    for (const part of parts) {
-      if (next.length >= TAG_MAX || [...part].length > TAG_ONE_MAX || next.includes(part)) {
-        skipped++;
-        continue;
-      }
-      next.push(part);
-      added++;
-    }
-    tags = next;
-    tagDraft = "";
-    refreshTagHint();
-    // ⚠️ 跳过的部分要**说出来**，不能静默吞
-    if (skipped) {
-      tagHintIsErr = true;
-      tagHintText = t().settings.tagPasteReport(added, skipped);
-    }
-  }
-
   /* ══════════ 昵称就地改 ══════════ */
 
   /**
    * ⭐ 开始改昵称 —— 点名字进编辑态。
    *
-   * ⚠️ **只有昵称能改**（`id` 是身份、`personality` 会注入 prompt）。
-   *    这条不是偷懒，是查过代码的：`system_prompt_for()` 只读 `spec.id()`。
+   * ⚠️ 可改的是 **昵称 + 评价**；不可改的是 `id`（它是身份）和**四轴**（骨架）。
+   *    （2026-11-20 煊拍板：只放开 tags，四轴锁死；见 issue #772。）
    */
   function startRename(a: { id: string; nickname?: string }) {
     renamingId = a.id;
@@ -994,70 +922,8 @@
             </div>
           </div>
 
-          <!-- 评价 —— ⭐ 标准 Tag Input：标签和输入框**同一个外框**，
-               Enter / 逗号加，Backspace 删最后一个，点 × 删。
-               ⚠️ 没有「+」按钮（那不是标准）。 -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-[12.5px] font-medium">{t().settings.customSection}</span>
-            <p class="text-muted-foreground -mt-0.5 text-[11.5px]">{t().settings.customDesc}</p>
-
-            <!--
-              ⚠️ 自己拼外框而不是用 InputGroup：这个框里既有 chips 又有输入框，
-                 InputGroup 的 h-8 会把它压死（换组件最容易丢的三样之一）。
-            -->
-            <div
-              class="border-input focus-within:border-ring focus-within:ring-ring/50 flex min-h-8 flex-wrap items-center gap-1 rounded-lg border bg-transparent px-2 py-1.5 transition-colors focus-within:ring-3 {tagDraftTooLong
-                ? 'border-destructive'
-                : ''}"
-              data-testid="chips"
-            >
-              {#each tags as tag, i (tag + i)}
-                <Badge variant="secondary" class="gap-0 pr-0.5">
-                  {tag}
-                  <!--
-                    ⚠️ 用 `Button` 但把尺寸压到 3.5（14px）—— `icon-xs` 是 24px，
-                       会把 20px 高的 Badge 撑开。所有基类尺寸都要显式覆盖。
-                  -->
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class="text-muted-foreground hover:text-foreground size-3.5 min-w-0 rounded-sm p-0 hover:bg-transparent"
-                    data-testid="tag-rm-{i}"
-                    aria-label={t().settings.tagRemove(tag)}
-                    title={t().settings.tagRemove(tag)}
-                    onclick={() => removeTag(i)}
-                  >
-                    <X class="size-3" />
-                  </Button>
-                </Badge>
-              {/each}
-              <!--
-                ⚠️ 用 `Input` 但把它的「独立控件」那套全压掉：`h-8` / `border` /
-                   `rounded-lg` / `px-2.5` / `focus-visible:ring` 一个不留。
-                   它在这里是 chips 容器里的**一行文字入口**（跟着 chips 流），
-                   不是表单控件 —— 保留任何一项都会把 chips 框撑变形。
-                   （裸 `<input>` 同样会被 check:tokens 拦，不是只有 `<button>`。）
-              -->
-              <Input
-                class="placeholder:text-muted-foreground h-6 min-w-20 flex-1 rounded-none border-0 bg-transparent px-0 py-0 focus-visible:ring-0 md:text-sm"
-                data-testid="in-tag"
-                bind:value={tagDraft}
-                oninput={onTagInput}
-                onkeydown={onTagKeydown}
-                onpaste={onTagPaste}
-                placeholder={tagsFull ? t().settings.tagFull(TAG_MAX) : t().settings.customPlaceholder}
-                disabled={tagsFull}
-                aria-label={t().settings.customSection}
-                autocomplete="off"
-              />
-            </div>
-            <!-- ⚠️ 提示不常驻：正常时一个字都不显示 -->
-            {#if tagHintText}
-              <p class="text-[11.5px] {tagHintIsErr ? 'text-destructive' : 'text-muted-foreground'}" data-testid="tag-hint">
-                {tagHintText}
-              </p>
-            {/if}
-          </div>
+          <!-- 评价 —— ⭐ 标准 Tag Input（抽成组件，跟详情区**同一份实现**，issue #772） -->
+          <TagInput bind:tags label={t().settings.customSection} />
         </div>
 
         <!-- 底部（钉住，不跟着滚） -->
@@ -1211,16 +1077,64 @@
           {/each}
         </div>
 
-        <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西 -->
+        <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西。
+             ⭐ **可改**（issue #772）—— 四轴仍然锁死。 -->
         <div class="shadow-[0_-1px_0_var(--border)] pt-2.5 pb-2.5">
-          <span class="text-muted-foreground mb-1.5 block text-[12.5px]">{t().settings.badgeTags}</span>
-          <div class="flex flex-wrap gap-1.5">
-            {#each detail.personality?.tags ?? [] as tag (tag)}
-              <Badge variant="secondary">{tag}</Badge>
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <span class="text-muted-foreground text-[12.5px]">{t().settings.badgeTags}</span>
+            {#if editingTagsId === detail.id}
+              <span class="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="tags-cancel"
+                  disabled={tagsSaving}
+                  onclick={cancelEditTags}>{t().settings.cancel}</Button
+                >
+                <Button
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="tags-save"
+                  disabled={tagsSaving}
+                  onclick={saveTags}>{t().settings.save}</Button
+                >
+              </span>
             {:else}
-              <span class="text-muted-foreground text-[13.5px]">{t().settings.badgeUntagged}</span>
-            {/each}
+              <!-- ⚠️ 用 Button 不是 div —— 键盘可达（跟昵称那个铅笔同一个道理） -->
+              <Button
+                variant="ghost"
+                size="sm"
+                class="group h-7 px-2 text-xs"
+                data-testid="tags-edit"
+                onclick={() => startEditTags(detail)}
+              >
+                <Pencil class="size-3.5" />{t().settings.badgeEdit}
+              </Button>
+            {/if}
           </div>
+
+          {#if editingTagsId === detail.id}
+            <!-- ⭐ 跟新建表单**同一个组件**（验收第 4 条：两处行为完全一致） -->
+            <TagInput
+              bind:tags={tagsDraft}
+              label={null}
+              showDesc={false}
+              idPrefix="detail-"
+              ariaLabel={t().settings.badgeTags}
+            />
+            {#if tagsError}
+              <p class="text-destructive mt-1.5 text-[11.5px]" data-testid="tags-error">{tagsError}</p>
+            {/if}
+          {:else}
+            <div class="flex flex-wrap gap-1.5">
+              {#each detail.personality?.tags ?? [] as tag (tag)}
+                <Badge variant="secondary">{tag}</Badge>
+              {:else}
+                <span class="text-muted-foreground text-[13.5px]">{t().settings.badgeUntagged}</span>
+              {/each}
+            </div>
+          {/if}
         </div>
 
         <!-- 动作（底部右下角） -->
