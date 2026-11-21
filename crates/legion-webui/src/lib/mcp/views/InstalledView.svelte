@@ -330,7 +330,14 @@
             在此之前它们是**完全可点的样子**（hover、光标、边框都在），
             点了什么也不发生：
             · `设置` 的 onclick 设 `settingsTarget`，而全仓没有组件渲染它
-            · `查看原始 schema` / `删除` 干脆没有 onclick
+            · `删除` 干脆没有 onclick
+
+            ## 原来这里还有第三个：「查看原始 schema」—— 已删，不是延后
+
+            2026-11-21 煊定的：**没有用户会去看那个东西。**
+            真要查配置，直接打开上面那行路径下的 toml 比点按钮快。
+
+            ⇒ 它不是「还没做」，是**不该有**。留着当死控件或做出来都是错的。
 
             现在一律 `disabled`。判据（#798）：**界面上不再有任何
             「看着能点、点了没事」的元素** —— 而不是加个 `title` 去赌用户会悬停。
@@ -341,9 +348,6 @@
           <div class="acts">
             <Button variant="outline" size="default" disabled data-testid="mcp-acts-settings">
               {t().mcp.settings}
-            </Button>
-            <Button variant="ghost" size="default" disabled data-testid="mcp-acts-schema">
-              {t().mcp.viewSchema}
             </Button>
             <!--
               ⚠️ `ml-auto` + `text-destructive` 是**必须显式带**的。

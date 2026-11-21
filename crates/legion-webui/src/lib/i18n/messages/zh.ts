@@ -1578,9 +1578,8 @@ export const zh = {
     disabled: "已停用",
     settings: "设置",
     recheck: "重新检测",
-    viewSchema: "查看原始 schema",
     /** ⚠️ 三个按钮为什么点不动 —— 说清替代做法，不只说「还没做」 */
-    actsNotReady: "设置、查看原始 schema、删除还没做。现在改配置请直接编辑上面分组那条路径下的 toml 文件。",
+    actsNotReady: "设置、删除还没做。现在改配置请直接编辑上面分组那条路径下的 toml 文件。",
     removeServer: "删除",
     addServer: "添加服务器",
     /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */
