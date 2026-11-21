@@ -1036,7 +1036,12 @@ export const en: Messages = {
     viewSubs: "Sources",
 
     // ── discover ──
-    searchPlaceholder: "Search MCP servers",
+    /** 官方 registry 的 search 只匹配 name —— 别写成通用的 "Search MCP servers" */
+    searchPlaceholder: "Search all MCP servers by name",
+    searching: "Searching…",
+    searchNoMatchServer: (q: string) => "No MCP server name contains \u201C" + q + "\u201D",
+    searchNoMatchLocal: (q: string, n: number) =>
+      "None of the " + n + " loaded match \u201C" + q + "\u201D (this source has no server-side search)",
     sourceLabel: "Source",
     loadMore: "Show more",
     loadingMore: "Loading…",

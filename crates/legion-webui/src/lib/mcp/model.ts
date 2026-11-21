@@ -60,6 +60,38 @@ export function searchEntries(entries: HubEntry[], query: string): HubEntry[] {
   });
 }
 
+/**
+ * ⭐ **「显示更多」该发什么请求** —— `null` = 不该翻页。
+ *
+ * ## 为什么单独抽出来
+ *
+ * 它有两道守卫，任何一道漏掉都是**静默错**，而且错得很像「正常」：
+ *
+ * | 漏掉的守卫 | 症状 | 界面看得出来吗 |
+ * |---|---|---|
+ * | 不带 `query` | 第 2 页起混进全量数据（cursor 不编码查询词）| **看不出来**，卡片照样渲染、照样能装 |
+ * | 不比对输入框 | 新词的第 2 页被追加到旧词结果后面 | 看不出来，只会觉得「搜出些奇怪的东西」 |
+ *
+ * 放在组件里就测不到这两条，所以必须抽成纯函数。
+ *
+ * @param cursor      当前 `nextCursor`（`null` = 没有下一页）
+ * @param loadedQuery **列表对应的**搜索词（不是输入框里正在打的）
+ * @param inputQuery  输入框此刻的字
+ */
+export function nextPageQuery(
+  cursor: string | null,
+  loadedQuery: string,
+  inputQuery: string,
+): { cursor: string; query: string } | null {
+  if (!cursor) return null;
+  /*
+   * ⚠️ 输入框已经改了词、但新请求还没落回来 ⇒ 这批数据马上要被换掉。
+   * 这时候翻页 = 往一份即将消失的列表里追加数据，纯浪费且会串味。
+   */
+  if (inputQuery.trim() !== loadedQuery) return null;
+  return { cursor, query: loadedQuery };
+}
+
 /* ══════════════════════════════════════════════════════════
    成本显示
    ══════════════════════════════════════════════════════════ */

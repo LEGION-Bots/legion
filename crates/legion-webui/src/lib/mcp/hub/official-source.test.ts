@@ -67,7 +67,7 @@ describe("OfficialRegistrySource", () => {
       }) as unknown as typeof fetch,
     });
 
-    await src.fetch("CURSOR-XYZ");
+    await src.fetch({ cursor: "CURSOR-XYZ" });
 
     expect(new URL(seen[0]!).searchParams.get("cursor")).toBe("CURSOR-XYZ");
   });
@@ -81,9 +81,81 @@ describe("OfficialRegistrySource", () => {
       }) as unknown as typeof fetch,
     });
 
-    await src.fetch(null);
+    await src.fetch({ cursor: null });
 
     expect(new URL(seen[0]!).searchParams.has("cursor")).toBe(false);
+  });
+
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 服务端搜索（#473，2026-11-21 接上）
+     ══════════════════════════════════════════════════════════ */
+
+  it("⭐ serverSearch 声明为 true（源自己说，不是调用方猜）", () => {
+    expect(new OfficialRegistrySource().serverSearch).toBe(true);
+  });
+
+  it("⭐ 搜索词进 `search` 参数", async () => {
+    const seen: string[] = [];
+    const src = new OfficialRegistrySource({
+      fetchImpl: (async (url: string | URL | Request) => {
+        seen.push(String(url));
+        return jsonResponse(page(["a/b"]));
+      }) as unknown as typeof fetch,
+    });
+
+    await src.fetch({ query: "postgres" });
+
+    expect(new URL(seen[0]!).searchParams.get("search")).toBe("postgres");
+  });
+
+  it("空词 / 纯空白 / 省略 ⇒ **不写 search**（不把「不筛」写成「筛空值」）", async () => {
+    const seen: string[] = [];
+    const src = new OfficialRegistrySource({
+      fetchImpl: (async (url: string | URL | Request) => {
+        seen.push(String(url));
+        return jsonResponse(page(["a/b"]));
+      }) as unknown as typeof fetch,
+    });
+
+    await src.fetch({ query: "" });
+    await src.fetch({ query: "   " });
+    await src.fetch({});
+
+    expect(seen).toHaveLength(3);
+    for (const u of seen) {
+      expect(new URL(u).searchParams.has("search")).toBe(false);
+    }
+  });
+
+  it("搜索词前后空白会被 trim（输入框里带进来的空格不该影响命中）", async () => {
+    const seen: string[] = [];
+    const src = new OfficialRegistrySource({
+      fetchImpl: (async (url: string | URL | Request) => {
+        seen.push(String(url));
+        return jsonResponse(page(["a/b"]));
+      }) as unknown as typeof fetch,
+    });
+
+    await src.fetch({ query: "  postgres  " });
+
+    expect(new URL(seen[0]!).searchParams.get("search")).toBe("postgres");
+  });
+
+  it("⭐⭐ 翻页**必须**同时带 cursor 和 search（cursor 不编码查询词）", async () => {
+    const seen: string[] = [];
+    const src = new OfficialRegistrySource({
+      fetchImpl: (async (url: string | URL | Request) => {
+        seen.push(String(url));
+        return jsonResponse(page(["a/b"]));
+      }) as unknown as typeof fetch,
+    });
+
+    await src.fetch({ cursor: "CURSOR-XYZ", query: "github" });
+
+    const u = new URL(seen[0]!);
+    // 少了任何一个都是静默错：不带 search ⇒ 第 2 页混进全量数据
+    expect(u.searchParams.get("cursor")).toBe("CURSOR-XYZ");
+    expect(u.searchParams.get("search")).toBe("github");
   });
 
   it("nextCursor 原样透出", async () => {
