@@ -455,3 +455,155 @@ describe("normalizeRegistryResponse — isLatest 三态", () => {
     expect(one({ servers: [withMeta(1)] }).isLatest).toBeUndefined();
   });
 });
+
+/**
+ * ⭐ **图标**（#473，2026-11-21）。
+ *
+ * 判据不是「有图标就显示」，而是**每一级降级都测到**：
+ * registry 自带 → GitHub 头像 → 都没有（undefined，界面掉回色块）。
+ *
+ * 实测依据（`/v0/servers?limit=100`）：31 条有 registry icons，
+ * 24 条只能靠 GitHub，45 条两个都没有 ⇒ 55% 有真 logo。
+ */
+describe("normalizeRegistryResponse — 图标", () => {
+  /** 一个必装得上的最小 server（`remotes` 不能省，否则整条被跳过） */
+  const ico = (extra: Record<string, unknown>, name = "ai.foo/bar") =>
+    rec({
+      name,
+      description: "d",
+      version: "1.0.0",
+      remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+      ...extra,
+    });
+
+  it("registry 自带 icons ⇒ 用它那张", () => {
+    const e = one({
+      servers: [
+        ico({
+          icons: [{ src: "https://mizan.ac/icon-512.png", mimeType: "image/png" }],
+        }),
+      ],
+    });
+    expect(e.icon).toBe("https://mizan.ac/icon-512.png");
+  });
+
+  /**
+   * ⚠️ 这条是**安全**判据，不是功能判据。
+   *
+   * registry 是开放投稿，`data:` / `javascript:` / `http:` 进 `<img src>`
+   * 就是注入面（或者至少是混合内容）。解析层必须挡，不能指望渲染层记得查。
+   */
+  it("⭐ 非 https 的 src 一律不认（data: / http: / javascript:）", () => {
+    for (const bad of [
+      "data:image/png;base64,AAAA",
+      "http://mizan.ac/icon.png",
+      "javascript:alert(1)",
+    ]) {
+      const e = one({ servers: [ico({ icons: [{ src: bad }] })] });
+      // 挡掉之后应该走到「没有图标」，而不是把这串原样塞给 <img>
+      expect(e.icon).toBeUndefined();
+    }
+  });
+
+  it("icons 里第一个是 http、第二个是 https ⇒ 跳过第一个用第二个", () => {
+    const e = one({
+      servers: [
+        ico({
+          icons: [
+            { src: "http://insecure.example/i.png" },
+            { src: "https://secure.example/i.png" },
+          ],
+        }),
+      ],
+    });
+    expect(e.icon).toBe("https://secure.example/i.png");
+  });
+
+  it("没有 icons，但 repository 是 github.com ⇒ 拼组织头像", () => {
+    const e = one({
+      servers: [
+        ico({ repository: { url: "https://github.com/upstash/context7" } }),
+      ],
+    });
+    expect(e.icon).toBe("https://github.com/upstash.png?size=96");
+  });
+
+  it("没有 icons，但名字是 io.github.{owner} ⇒ 一样能拼出来", () => {
+    const e = one({
+      servers: [ico({}, "io.github.ChromeDevTools/chrome-devtools-mcp")],
+    });
+    expect(e.icon).toBe("https://github.com/ChromeDevTools.png?size=96");
+  });
+
+  /** repository 优先于名字前缀 —— 名字里的 owner 可能是搬运号，repo 才是真作者 */
+  it("repository 和 io.github 前缀都有 ⇒ 用 repository 的 owner", () => {
+    const e = one({
+      servers: [
+        ico(
+          { repository: { url: "https://github.com/real-owner/x" } },
+          "io.github.mirror-account/x",
+        ),
+      ],
+    });
+    expect(e.icon).toBe("https://github.com/real-owner.png?size=96");
+  });
+
+  /** ⚠️ 只认 github.com —— 不接「任意网站 favicon」那一级（隐私，见 types.ts） */
+  it("repository 在 gitlab ⇒ 不拼头像，返回 undefined", () => {
+    const e = one({
+      servers: [ico({ repository: { url: "https://gitlab.com/foo/bar" } })],
+    });
+    expect(e.icon).toBeUndefined();
+  });
+
+  it("什么线索都没有 ⇒ undefined（不编一个）", () => {
+    const e = one({ servers: [ico({})] });
+    expect(e.icon).toBeUndefined();
+  });
+
+  /**
+   * ⚠️ owner 是从**外部字符串**里提出来的，拼进 URL 之前必须验形状。
+   * 脏数据（带空格 / 斜杠 / 百分号）如果直接拼，就是构造任意 URL 的口子。
+   */
+  it("⭐ owner 形状非法 ⇒ 不拼 URL", () => {
+    const e = one({
+      servers: [
+        ico({ repository: { url: "https://github.com/ evil /x" } }),
+      ],
+    });
+    expect(e.icon).toBeUndefined();
+  });
+});
+
+/**
+ * ⭐ **`io.github.{owner}` 的作者名要剥两段**（2026-11-21 修）。
+ *
+ * 剥一段会得到 `github.ChromeDevTools` —— 界面上显示成「github.」开头的
+ * 作者名，**看着像个真名字**，比不显示更糟。
+ * 而 `io.github.*` 是 registry 里最大的一撮，不是边角情况。
+ */
+describe("normalizeRegistryResponse — 作者名", () => {
+  const au = (name: string) =>
+    one({
+      servers: [
+        rec({
+          name,
+          description: "d",
+          version: "1",
+          remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+        }),
+      ],
+    }).author;
+
+  it("io.github.{owner} ⇒ owner（剥两段）", () => {
+    expect(au("io.github.ChromeDevTools/chrome-devtools-mcp")).toBe("ChromeDevTools");
+  });
+
+  it("单段命名空间照旧（`ai.adside/adside` ⇒ adside）", () => {
+    expect(au("ai.adside/adside")).toBe("adside");
+  });
+
+  it("多段命名空间剥掉第一段（`ac.inference.sh/mcp` ⇒ inference.sh）", () => {
+    expect(au("ac.inference.sh/mcp")).toBe("inference.sh");
+  });
+});

@@ -103,15 +103,74 @@ export function normalizeRegistryResponse(
  * mizan                      → mizan（没有点，原样）
  * ```
  *
+ * ⚠️ **`io.github.{owner}` 要剥两段，不是一段**（2026-11-21 修）。
+ * 只剥一段会得到 `github.ChromeDevTools` —— 界面上会显示成
+ * 「github.」开头的作者名，**看着像个真名字**，比不显示更糟。
+ * 实测：`io.github.*` 是 registry 里最大的一撮（`?search=io.github` 100/100），
+ * 所以这条不是边角情况。
+ *
  * ⚠️ 提取不出就返回空串 —— **不要回退到整个 name**，
  * 那会让界面把 `ai.adside/adside` 整个当作者名显示，比不显示更糟。
  */
 export function namespaceAuthor(name: string): string {
   const slash = name.indexOf("/");
   const ns = slash > 0 ? name.slice(0, slash) : name;
+  const GITHUB = "io.github.";
+  if (ns.startsWith(GITHUB)) {
+    const owner = ns.slice(GITHUB.length);
+    if (owner) return owner;
+  }
   const dot = ns.indexOf(".");
   if (dot <= 0 || dot === ns.length - 1) return ns;
   return ns.slice(dot + 1);
+}
+
+/** GitHub 登录名的合法形状 —— 从外部字符串拼进 URL 前必须验（见 `pickIcon`） */
+const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+/**
+ * GitHub owner —— 图标兜底用。先看 `repository.url`（最准），再看 `io.github.{owner}`。
+ *
+ * 实测：两种线索能盖住 24/100，加上 registry 自带的 31/100 ⇒ 55% 有真 logo。
+ */
+function githubOwner(server: Json, name: string): string {
+  const repo = isObj(server["repository"])
+    ? str(server["repository"]["url"])
+    : undefined;
+  if (repo) {
+    const m = /^https?:\/\/(?:www\.)?github\.com\/([^/?#]+)/i.exec(repo);
+    if (m?.[1]) return m[1];
+  }
+  const GITHUB = "io.github.";
+  if (name.startsWith(GITHUB)) return name.slice(GITHUB.length).split("/")[0] ?? "";
+  return "";
+}
+
+/**
+ * 给卡片找一张图标。拿不到就是 `undefined` —— **不编一个**（界面掉回色块）。
+ *
+ * 两级，照 magpie 的做法（`internal/library/market.go:704`）：
+ * 1. registry **自带的** `icons[].src` —— 作者自己声明的那张
+ * 2. GitHub 组织头像 —— 我们自己拼的
+ *
+ * magpie 还有第三级（`brandIcons` 手维护表，整个表只有 1 条），
+ * 我们不做：一张手维护表会随 registry 增长腐烂，而它只覆盖 1 个 server。
+ *
+ * ⚠️ 第一级只认 `https://`：registry 是开放投稿，`data:` / `javascript:`
+ * 进 `<img src>` 就是注入面。
+ */
+function pickIcon(server: Json, name: string): string | undefined {
+  const icons = server["icons"];
+  if (Array.isArray(icons)) {
+    for (const ic of icons) {
+      if (!isObj(ic)) continue;
+      const src = str(ic["src"]);
+      if (src && /^https:\/\//i.test(src)) return src;
+    }
+  }
+  const owner = githubOwner(server, name);
+  if (GH_LOGIN.test(owner)) return `https://github.com/${owner}.png?size=96`;
+  return undefined;
 }
 
 function toEntry(item: unknown, sourceId: string): HubEntry | null {
@@ -138,6 +197,7 @@ function toEntry(item: unknown, sourceId: string): HubEntry | null {
   return {
     name,
     author: namespaceAuthor(name),
+    icon: pickIcon(server, name),
     title: str(server["title"]),
     description,
     version,

@@ -86,6 +86,37 @@ export type HubEntry = {
   /** 哪个 registry 来的（多源时界面要显示「这堆东西哪来的」） */
   source: string;
   /**
+   * 卡片上那张图标的 URL。**可能没有** —— 没有时界面掉回「色块 + 首字母」。
+   *
+   * ## 两个来源，按可靠性排序（实测 2026-11-21，`/v0/servers?limit=100`）
+   *
+   * | 来源 | 条数 | 是什么 |
+   * |---|---|---|
+   * | `server.icons[].src` | 31 / 100 | 作者自己上传/声明的 logo |
+   * | GitHub 组织头像 | 24 / 100 | **我们拼的**：`github.com/{owner}.png?size=96`（302 → avatars.githubusercontent.com，实测 200 image/png）|
+   * | 两个都没有 | 45 / 100 | 只能色块 |
+   *
+   * ⇒ 真 logo 覆盖率 **0% → 55%**。
+   *
+   * ## ⚠️ 为什么必须只认 `https://`
+   *
+   * registry 是**开放投稿**：任何能提交 `server.json` 的人都能写这个字段。
+   * `data:` / `javascript:` 一旦进 `<img src>` 就是注入面。归一化在这里挡死，
+   * 而不是指望渲染层记得检查 —— **不可信输入在解析层就该被裁掉**（同本文件顶部那条铁律）。
+   *
+   * ## ⚠️ 隐私：这张图是**从作者的服务器上取**的
+   *
+   * 界面每次显示都会把用户 IP 发给那个 server 作者。magpie 为此专门做了
+   * 一层代理（`internal/iconproxy`，全走 `usemagpie.ai/api/icon`）。
+   * 我们没有自己的代理，所以：
+   * - registry 的 `src` —— 只能直连（作者选的域名，无法枚举）
+   * - GitHub 头像 —— 只发往 github.com（可枚举的仓库宿主）
+   *
+   * 不接「任意网站 favicon」那一级：那是把 IP 发给每一个陌生作者换 20% 覆盖率，不值。
+   */
+  icon?: string;
+
+  /**
    * registry 自己判定的「这是不是最新版本」，**只用于去重择优，不上屏**。
    *
    * - `true` / `false`：响应里带了 `_meta…official.isLatest`
