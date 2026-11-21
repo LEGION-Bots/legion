@@ -80,6 +80,54 @@ pub fn os_info() -> OsInfo {
 }
 
 // ============================================================================
+// 绝对路径示例 —— prompt 里举例子用的那个前缀（issue #681 的回归）
+// ============================================================================
+//
+// ## 为什么这是个「平台事实」，值得放在这里
+//
+// agent 的 prompt 里有一句「贴图 / 交付文件必须写绝对路径」。
+// 这句话是**平台无关**的，但「绝对路径长什么样」是**平台相关**的：
+// Windows 是 `C:/Users/x/a.png`，macOS 是 `/Users/x/a.png`。
+//
+// 2026-11-21 之前那段 prompt 把 `C:/` 直接写死在字符串里 ⇒ macOS / Linux 上的
+// agent 照着它写盘符路径 ⇒ 图片被转成 `asset://` 静默 404、链接 `open_path` 打不开。
+// **一个平台的事实用字面量代替，就是一次系统性误导**（不是个别 agent 自作主张）。
+// 这跟 [`effective_shell`] 那条「提示和执行必须走同一个解析」是同一个病，
+// 只是对象从 shell 换成了路径分隔符。
+//
+// ## ⚠️ 判据是 OS，不是 shell
+//
+// 有个诱人的错解：按 `effective_shell()` 推。不对 ——
+// Windows 上跑 git-bash 时 shell 是 bash，但文件系统的绝对路径照样是 `C:/...`。
+// **路径写法跟「文件系统」有关，跟「agent 用哪个 shell」无关。**
+
+/// [`abs_path_example_prefix`] 的**纯函数内核**（接 os 名，不读编译期常量）。
+///
+/// 拆出来的理由跟 `effective_shell_from` 一样：能在**任何**平台上
+/// 把三个分支都测一遍。否则 macOS 那支要等真机才发现写错。
+///
+/// ⚠️ 未知平台落到 POSIX 形状（`/home/x`）：Windows 是需要盘符的那个**例外**，
+/// 猜错方向的代价不对等 —— 给 Unix 机器一个盘符路径必然失效，
+/// 给未知平台一个 POSIX 路径至少有一半机会对。
+#[must_use]
+pub fn abs_path_example_prefix_for(os: &str) -> &'static str {
+    match os {
+        "windows" => "C:/Users/x",
+        "macos" => "/Users/x",
+        _ => "/home/x",
+    }
+}
+
+/// **本机**绝对路径的示例前缀（不带结尾分隔符）。
+///
+/// 只用于 prompt 里举例子 —— 不是真路径，`x` 是用户名的占位符。
+/// 拼出来的成品：`{prefix}/a.png`。
+#[must_use]
+pub fn abs_path_example_prefix() -> &'static str {
+    abs_path_example_prefix_for(std::env::consts::OS)
+}
+
+// ============================================================================
 // shell —— agent 的 bash 工具该用哪个 shell（issue #391）
 // ============================================================================
 //
@@ -574,6 +622,53 @@ mod tests {
     #[test]
     fn is_deterministic() {
         assert_eq!(os_info(), os_info());
+    }
+
+    // ---- 绝对路径示例前缀（issue #681 的回归）----
+
+    /// ⭐ **三个分支全部在本机验** —— 这就是把纯内核拆出来的全部理由。
+    ///
+    /// macOS 那支写在 Windows 机上也能跑，不用等真机。
+    #[test]
+    fn abs_path_prefix_per_os() {
+        assert_eq!(abs_path_example_prefix_for("windows"), "C:/Users/x");
+        assert_eq!(abs_path_example_prefix_for("macos"), "/Users/x");
+        assert_eq!(abs_path_example_prefix_for("linux"), "/home/x");
+    }
+
+    /// 未知平台不能给盘符路径 —— 理由见函数头（猜错方向的代价不对等）。
+    #[test]
+    fn abs_path_prefix_unknown_os_falls_back_to_posix() {
+        let p = abs_path_example_prefix_for("freebsd");
+        assert!(p.starts_with('/'), "未知平台应该落到 POSIX 形状，实际：{p}");
+    }
+
+    /// ⚠️ **必红的反向断言**：前缀必须能被「绝对路径」的消费方认出来。
+    ///
+    /// 两边不能各写一份判断 —— 前端 `needsAssetScheme` 认两种：
+    /// 盘符（`^[a-zA-Z]:[\\/]`）或 `/` 开头。这里断言的就是那两条。
+    #[test]
+    fn abs_path_prefix_is_recognizable_as_absolute() {
+        for os in KNOWN_OSES {
+            let p = abs_path_example_prefix_for(os);
+            let drive = p.len() >= 3
+                && p.as_bytes()[0].is_ascii_alphabetic()
+                && p.as_bytes()[1] == b':'
+                && (p.as_bytes()[2] == b'/' || p.as_bytes()[2] == b'\\');
+            assert!(
+                p.starts_with('/') || drive,
+                "{os} 的前缀 `${p}` 看起来不是绝对路径 —— 到前端会被当成相对路径/无 scheme，静默失效"
+            );
+        }
+    }
+
+    /// 本机那支和 `os_info()` 同源（两边都用 `std::env::consts::OS`）。
+    #[test]
+    fn abs_path_prefix_matches_current_os() {
+        assert_eq!(
+            abs_path_example_prefix(),
+            abs_path_example_prefix_for(&os_info().os_name)
+        );
     }
 
     // ---- shell（issue #391）----

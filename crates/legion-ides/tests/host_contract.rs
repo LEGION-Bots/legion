@@ -991,6 +991,116 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **prompt 里的路径示例必须是「本机」的形状**（#681 的回归）
+    ///
+    /// # 为什么需要这条（真出过事）
+    ///
+    /// 2026-11-19 的 guidance 把 `C:/绝对路径.png` 写成了**字面量**。
+    /// prompt 只有一份、发给所有 agent ⇒ macOS / Linux 上的 agent 照着它
+    /// 写出 `C:/Users/…/a.png`：
+    ///
+    /// | 写法 | 前端怎么判 | 用户看到 |
+    /// |---|---|---|
+    /// | 图片 `![](C:/…/a.png)` | `WINDOWS_DRIVE` 命中 ⇒ 转 `asset://` | 静默 404、灰占位 |
+    /// | 交付 `[x](C:/…/a.md)` | `classifyLinkHref` ⇒ `open_path` | 点了打不开 |
+    ///
+    /// 两个症状、**同一个原因**：一个平台的事实用字面量代替了。
+    /// 真正的问题不是「文案写错了」，是「写错的文案**没有任何机器会红**」。
+    ///
+    /// # ⚠️ 为什么必须是**双向**断言
+    ///
+    /// 只断「包含本机前缀」在写死的旧代码上也能绿 —— Windows 上
+    /// `C:/Users/x` 恰好就是本机形状。**能红的是反向那一半：**
+    /// 非 Windows 上不许出现 `C:/`，Windows 上不许出现 `/Users/x`。
+    /// 而 CI 是 linux + windows 双跑 ⇒ 两半都有人验。
+    #[test]
+    fn prompt_path_examples_match_host_platform() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        let prefix = legion_core::platform::abs_path_example_prefix();
+
+        // 只扫「图片 + 交付」两段：别处的真路径（agent 家目录等）不该被这条管。
+        let start = prompt
+            .find("关于回复里的图片")
+            .expect("该有图片段（这一段是 #681 的第一个责任区）");
+        let end = prompt
+            .find("关于回复末尾的反问")
+            .expect("该有反问段（用它当右边界）");
+        assert!(start < end, "段落顺序变了 —— 先把切片边界调对再谈断言");
+        let sections = &prompt[start..end];
+
+        // ① 正向：两段各自都得有本机形状的示例
+        assert!(
+            sections.contains(&format!("![说明]({prefix}/a.png)")),
+            "图片段没用本机形状的示例（期望 `![说明]({prefix}/a.png)`）：{sections}"
+        );
+        assert!(
+            sections.contains(&format!("<{prefix}/My Documents/报告 2026.pdf>")),
+            "交付段没用本机形状的示例（期望 `<{prefix}/My Documents/…>`）：{sections}"
+        );
+
+        // ② 反向：不许出现**别的平台**的前缀 —— 这条才是 #681 的守门
+        for bad in foreign_path_literals(std::env::consts::OS) {
+            assert!(
+                !sections.contains(bad),
+                "本机是 {}，prompt 里却出现了别的平台的写法 `{bad}` —— \
+                 agent 会直接照抄、然后图片 404 / 链接打不开（#681）：{sections}",
+                std::env::consts::OS
+            );
+        }
+    }
+
+    /// 「这个 OS 的 prompt 里**不许出现**的字面量」（#681 的反向判据）。
+    ///
+    /// ## 为什么抽成函数
+    ///
+    /// 因为「mac / linux 那一半」在 Windows 机上永远跑不到 ——
+    /// 抽出来后 `foreign_path_literals_catch_the_old_guidance` 就能在**任何**机器上
+    /// 把那两条判据拿去撞一遍 #681 的原文，不用等 CI。
+    ///
+    /// ## ⚠️ 为什么带链接语法边界（`](` / `<`）
+    ///
+    /// 第一版写的是 `"/Users/x"`，结果 Windows 的 `C:/Users/x` **包含**它 ——
+    /// 本机自己撞自己，当场红。要判的是「示例的**开头**是外平台前缀」，
+    /// 不是「任何一个位置出现过这串」。
+    fn foreign_path_literals(os: &str) -> &'static [&'static str] {
+        if os == "windows" {
+            &["](/Users/x/", "](/home/x/", "</Users/x/", "</home/x/"]
+        } else {
+            &["C:/", "盘符"]
+        }
+    }
+
+    /// ⚠️ **必红的反向验证**：把 #681 的原文拿来撞 mac / linux 那条判据。
+    ///
+    /// 这条测试本身不依赖宿主平台 —— 它验的是「**判据本身**能不能抓住旧文案」。
+    /// 否则「我加了一道闸」永远只能是句声称：Windows 上跑全绿，Linux 上没人跑过。
+    #[test]
+    fn foreign_path_literals_catch_the_old_guidance() {
+        // #681 的原文（2026-11-19 那版 guidance 里的两处示例）
+        const OLD_IMAGE: &str = "`![说明](C:/绝对路径.png)`";
+        const OLD_DELIVERY: &str = "`[季度报告](<C:/Users/x/My Documents/报告 2026.pdf>)`";
+
+        for os in ["macos", "linux"] {
+            let bad = foreign_path_literals(os);
+            assert!(
+                bad.iter().any(|b| OLD_IMAGE.contains(b)),
+                "{os} 的判据 {bad:?} 抓不住旧图片示例 —— 闸门漏了：{OLD_IMAGE}"
+            );
+            assert!(
+                bad.iter().any(|b| OLD_DELIVERY.contains(b)),
+                "{os} 的判据 {bad:?} 抓不住旧交付示例 —— 闸门漏了：{OLD_DELIVERY}"
+            );
+        }
+
+        // 反向的反向：同一串在 Windows 上**是合法的** ——
+        // 别把闸门做成一刀切（那样 Windows 自己就先红了）。
+        let win = foreign_path_literals("windows");
+        assert!(
+            !win.iter().any(|b| OLD_IMAGE.contains(b)),
+            "Windows 不该把 `C:/` 当外平台写法。当前判据：{win:?}"
+        );
+    }
+
     /// ⭐⭐ **告知 agent「回复里可以贴本地图片」**（issue #675）
     ///
     /// # 守的是什么
@@ -1045,9 +1155,17 @@ mod prompt {
         );
 
         // ④ 硬坑二：带 scheme 的不转 —— 得给一个能直接抄的写法
+        //
+        // ⚠️ 这条原来是 `contains("盘符") || contains("C:/")`（#681）。
+        // 它验的是「文案里有个能抄的例子」，不是「例子是**本机**的形状」——
+        // 在 mac / Linux 上照样绿，而 agent 就拿去写出了 `C:/Users/…`。
+        // **假绿的工位在这里**：真正的双向守门是
+        // `prompt_path_examples_match_host_platform`，这条只留正向一半。
+        let prefix = legion_core::platform::abs_path_example_prefix();
         assert!(
-            prompt.contains("盘符") || prompt.contains("C:/"),
-            "没给「直接写盘符」的写法 —— agent 会照 hermes 那样加 file:// 前缀：{prompt}"
+            prompt.contains(&format!("{prefix}/a.png")),
+            "没给本机形状的绝对路径例子（应该包含 `{prefix}/a.png`）——\
+             agent 会照 hermes 那样加 file:// 前缀：{prompt}"
         );
 
         // ⑤ 文案规矩：给 agent 读的要短、无装饰
