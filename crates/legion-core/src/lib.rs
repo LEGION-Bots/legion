@@ -166,6 +166,13 @@ pub mod hotkeys;
 #[cfg(test)]
 pub mod test_support;
 
+/// **静态闸门**：测试与示例不许用**固定名**临时目录（#801 ②）。
+///
+/// 跟 [`test_support::TestDir`] 是一对：那个给出**唯一正确做法**，
+/// 这条让**绕开它的写法红**。判据、掩码、四个自检见模块文档。
+#[cfg(test)]
+mod lint_tempdir;
+
 /// ⭐ **偏好设置文件的通用读写**（原子写 / 坏数据降级）。
 ///
 /// 抽出来是因为**第二个消费者出现了**（`preferences` 的 submitMode）——

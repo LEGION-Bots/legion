@@ -19,7 +19,7 @@ use ides_core::gnm::RedbStore;
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join("legion_redb_floor");
+    let dir = std::env::temp_dir().join(format!("legion-redb-floor-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("empty.redb");
