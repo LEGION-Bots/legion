@@ -636,7 +636,6 @@ export const en: Messages = {
     partnerRemove: "Remove",
 
     avatarPickTitle: "Change avatar",
-    avatarPickCta: "Change avatar",
     toastAvatarAfterCreateFailed: (why: string) =>
       `Partner created, but the avatar didn't save: ${why}. Click its avatar in the detail pane to retry`,
     avatarSaveFailed: (why: string) => `Avatar didn't save: ${why}`,

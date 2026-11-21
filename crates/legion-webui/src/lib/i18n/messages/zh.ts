@@ -946,8 +946,6 @@ export const zh = {
 
     /* ── ⭐ 换头像 dialog（2026-11-12） ── */
     avatarPickTitle: "换个头像",
-    /* ⭐ 新建表单里那个入口的**文字**部分（图标 + 文字，缺一不可，issue #771） */
-    avatarPickCta: "换头像",
     toastAvatarAfterCreateFailed: (why: string) =>
       `伙伴建好了，但头像没存上：${why}。在详情区点它的头像可以再试`,
     avatarSaveFailed: (why: string) => `头像没存上：${why}`,
