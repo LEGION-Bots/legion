@@ -94,6 +94,13 @@ export const en: Messages = {
     traceSteps: "{n} steps",
     traceFailed: "{n} failed",
     totalElapsed: "Total",
+    /**
+     * Turn timestamp pattern (message footer, right of the total elapsed).
+     *
+     * Placeholders `{y}` `{m}` `{d}` `{hh}` `{mm}` are filled by `fmtStamp`
+     * (`records/date.ts`) — the pure function carries no language.
+     */
+    stamp: "{m}/{d} {hh}:{mm}",
     /* ── message footer actions (#292 / #276) ── */
     copyReply: "Copy markdown body",
     downloadReply: "Download as markdown file",

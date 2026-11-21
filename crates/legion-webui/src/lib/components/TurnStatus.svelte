@@ -23,7 +23,7 @@
   import type { AssistantTurn } from "$lib/ipc/contract";
   import { formatElapsed } from "$lib/chat/format";
 
-  let { message, elapsedText }: {
+  let { message, elapsedText, stamp }: {
     message: AssistantTurn;
     /**
      * 已经格式化好的耗时文案。
@@ -32,6 +32,13 @@
      * `<ElapsedTicker>` 用）—— **别在这儿再算一遍**，两处算就是两个事实源。
      */
     elapsedText?: string;
+    /**
+     * 已经格式化好的 **turn 时间戳**（如 `11月21日09:48`），靠「总耗时」右边。
+     *
+     * 同理由调用方格式化（图案在 i18n 的 `chat.stamp`）——
+     * 本组件只负责摆位置，不做日期运算。
+     */
+    stamp?: string;
   } = $props();
 
   /**
@@ -41,14 +48,23 @@
    *
    * ⚠️ 不能拿「消息是不是最新」判断 —— 历史消息也可能有耗时
    * （#29 之后库里存了 `elapsed_ms`）。
+   *
+   * ⚠️ 2026-11-21 加时间戳后，判据从「有耗时」变成「**有耗时或有时间」**：
+   * 老数据可能没 `elapsed_ms` 但有 `at` ⇒ 那时只画时间，不能因为
+   * 没了耗时就把整块（连带时间）吞掉。
    */
-  const hasAny = $derived(elapsedText !== undefined);
+  const hasAny = $derived(elapsedText !== undefined || stamp !== undefined);
 </script>
 
 {#if hasAny}
   <div class="ts" data-testid="turn-status">
     {#if elapsedText !== undefined}
       <span class="item" data-pri="1">{t().chat.totalElapsed} {elapsedText}</span>
+    {/if}
+    <!-- ⭐ 这一轮发生在什么时候（煊 2026-11-21 要的）。
+         数据是 `message.at` = `turn.startedAt`，跟同轮的 user 消息**同一个值**。 -->
+    {#if stamp !== undefined}
+      <span class="item" data-pri="2">{stamp}</span>
     {/if}
   </div>
 {/if}
@@ -74,5 +90,17 @@
   .item {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /*
+   * 两项之间的分隔点。
+   *
+   * ⚠️ 用 `.item + .item` 而不是给时间戳自己带 ``· ``：
+   * 老数据没 `elapsed_ms` 时时间戳会变成**第一项** ——
+   * 那时它前面不该孤零零吊一个「·」。相邻选择器天然处理了这个条件。
+   */
+  .item + .item::before {
+    content: "·";
+    margin-right: var(--sp-2);
   }
 </style>

@@ -95,6 +95,64 @@ describe("ChatMessage —— assistant 侧不回归", () => {
 });
 
 /**
+ * ⭐ **消息 footer 的时间戳**（煊 2026-11-21 要的「11月21日09:48」）。
+ *
+ * 这里守的是**接线** —— `fmtStamp` 自己的日期运算在 `records/date.test.ts`
+ * 已经测透了，但「`ChatMessage` 真的把 `message.at` 喂给它、
+ * 并落到 `<TurnStatus>` 里」只能在这里跑。
+ *
+ * ⚠️ 时区：`vite.config.ts` 钉了 `TZ=Asia/Shanghai` ⇒ `01:48Z` 是本地 `09:48`。
+ */
+describe("ChatMessage —— footer 时间戳（接线）", () => {
+  const turn = (extra: Partial<AssistantTurn> = {}): AssistantTurn => ({
+    kind: "assistant",
+    id: "t1",
+    status: "done",
+    iters: [{ index: 1, parts: [{ kind: "text", text: "收工。", status: "done" }] }],
+    ...extra,
+  });
+
+  it("⭐ 时间在「总耗时」**右边**（顺序由 DOM 决定，不靠 CSS）", () => {
+    const out = html(turn({ at: "2026-11-21T01:48:00Z", elapsedMs: 7000 }));
+    const iElapsed = out.indexOf("7秒");
+    const iStamp = out.indexOf("11月21日09:48");
+    expect(iElapsed).toBeGreaterThan(-1);
+    expect(iStamp).toBeGreaterThan(iElapsed);
+  });
+
+  it("⭐ 没有 `elapsedMs` 的老数据，时间**照样要画**", () => {
+    // 回归防线：`hasAny` 如果只判「有耗时就画」，这条会整块消失
+    const out = html(turn({ at: "2026-11-21T01:48:00Z" }));
+    expect(out).toContain("data-testid=\"turn-status\"");
+    expect(out).toContain("11月21日09:48");
+  });
+
+  it("两项都有时都在（耗时 + 时间）", () => {
+    const out = html(turn({ at: "2026-11-21T01:48:00Z", elapsedMs: 7000 }));
+    expect(out).toContain("11月21日09:48");
+    expect(out).toContain("7秒");
+  });
+
+  it("没有 `at` ⇒ 不画，也不 fallback 成「现在」", () => {
+    const out = html(turn({ elapsedMs: 7000 }));
+    // 耗时尚在（旧行为不能退化）
+    expect(out).toContain("7秒");
+    // 但没有任何像是日期的「月…日」
+    expect(out).not.toMatch(/\d+月\d+日/);
+  });
+
+  it("`at` 解析不了 ⇒ 同样不画（不给假的）", () => {
+    const out = html(turn({ at: "not-a-date", elapsedMs: 7000 }));
+    expect(out).not.toMatch(/\d+月\d+日/);
+  });
+
+  it("流式中不画 footer（时间也不该提前露头）", () => {
+    const out = html(turn({ status: "streaming", at: "2026-11-21T01:48:00Z" }));
+    expect(out).not.toContain("11月21日09:48");
+  });
+});
+
+/**
  * ⭐⭐ 轨迹（trace）的渲染（v4 设计稿，2026-11-08）
  *
  * # 守什么
