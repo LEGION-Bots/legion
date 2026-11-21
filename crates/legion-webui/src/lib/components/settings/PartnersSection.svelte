@@ -72,12 +72,11 @@
 
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import * as Avatar from "$lib/components/ui/avatar/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
-  import { Plus, X, ChevronLeft, Pencil, User } from "@lucide/svelte";
+  import { Plus, ChevronLeft, Pencil, User } from "@lucide/svelte";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
@@ -251,11 +250,32 @@
   /**
    * 换头像 dialog 开着没有。
    *
-   * ⚠️ **只有详情区那个头像会打开它**（煊：「现在就只在 settings/伙伴 详情
-   *    Avatar 那里做这个换头像。其他 Avatar 组件都不做点击换头像。」）
+   * ⚠️ **只有两个头像会打开它**：详情区那个（2026-11-12）和**新建表单里那个**
+   *    （2026-11-21，issue #771）。
    *    —— 侧栏 / 聊天头 / 消息里的头像都不响应点击。
    */
   let avatarOpen = $state(false);
+
+  /**
+   * ⭐ 这次打开 dialog 是**给谁用的**（issue #771）。
+   *
+   * 同一个 dialog 被两处用，但「存到哪」完全不同：
+   *
+   * | 来源 | onSave 干什么 |
+   * |---|---|
+   * | `"detail"` | 立刻 `updateAgentAvatar` 落盘 + 刷新列表 |
+   * | `"form"` | **只暂存到 `pickedFormAvatar`** —— 那时人还没建出来，没东西可写 |
+   *
+   * ⚠️ 两个 `$state` 而不是一个 `"form" | "detail" | null`：
+   *    `bind:open` 需要布尔。拆成「开没开」+「给谁开」两个问题，各自只有一个值。
+   */
+  let avatarFor = $state<"form" | "detail">("detail");
+
+  /** 开 dialog（两处入口都走这里，不各自写一遍） */
+  function openAvatarPicker(forWhom: "form" | "detail") {
+    avatarFor = forWhom;
+    avatarOpen = true;
+  }
 
   /**
    * 存头像。
@@ -269,6 +289,21 @@
     if (!detail) return;
     await ipc.call("updateAgentAvatar", { id: detail.id, avatar: spec });
     await wb.loadAgents();
+  }
+
+  /**
+   * dialog 确认时的分流（issue #771）。
+   *
+   * ⚠️ 失败要**抛出去**让 dialog 不关、并在它里面显错 ——
+   *    静默关掉等于告诉用户「存好了」。
+   */
+  async function onAvatarPicked(spec: import("$lib/ipc/contract").AvatarSpec) {
+    if (avatarFor === "form") {
+      // 人还没建出来 —— 只暂存，提交时再落盘
+      pickedFormAvatar = spec;
+      return;
+    }
+    await saveAvatar(spec);
   }
 
   /* ══════════ ⭐ 详情区改评价（issue #772） ══════════ */
@@ -435,8 +470,29 @@
     newId.trim().length > 0 && newNick.trim().length > 0 && idError === null && nickError === null,
   );
 
-  /** 新建表单里的实时头像 —— `avatarOf` 跟主界面共用 */
-  const formAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
+  /**
+   * ⭐ **用户挑的头像**（issue #771）—— `null` = 没挑，退回首字母兜底。
+   *
+   * ## ⚠️⚠️ 为什么不能继续用 `formAvatar` 那个 derived
+   *
+   * 它原来是 `$derived(avatarOf(昵称))`。加了「用户选头像」之后如果还让它跟着昵称变，
+   * 就会出这个 bug：
+   *
+   * > 用户挑了一个头像 → 发现昵称不好听、改了一下 → **头像被静默重置成首字母**
+   *
+   * 正确形状（判据）：
+   *
+   * ```
+   * 显示的头像 = 用户挑了的 ? 挑的 : avatarOf(昵称)   // 后者只是兜底
+   * ```
+   *
+   * ⇒ 拆成 `pickedFormAvatar`（$state，用户挑的）+ `fallbackAvatar`（$derived，兜底）。
+   *   **只在 `pickedFormAvatar == null` 时才用派生值。**
+   */
+  let pickedFormAvatar = $state<import("$lib/ipc/contract").AvatarSpec | null>(null);
+
+  /** 新建表单里的兜底首字母 —— `avatarOf` 跟主界面共用（**只是兜底**） */
+  const fallbackAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
 
   /* ══════════ 创建 ══════════ */
 
@@ -445,6 +501,8 @@
     newNick = "";
     picked = { expressiveness: null, thinking: null, posture: null, temperament: null };
     tags = [];
+    // ⭐ 选了没提交就取消 ⇒ 下次进来不该还带着上一个人的头像
+    pickedFormAvatar = null;
     createError = null;
     confirmOpen = false;
   }
@@ -613,6 +671,12 @@
     createError = null;
     try {
       const created = newId.trim();
+      /**
+       * ⚠️ **先把头像抓下来** —— `resetForm()` 会把它清空，
+       *    那之后就拿不到用户刚挑的那个了。
+       */
+      const avatarToApply = pickedFormAvatar;
+
       await ipc.call("createAgent", {
         id: created,
         // ⚠️ 必填，不再是条件展开
@@ -625,6 +689,29 @@
       selected = created;
       rightPane = "detail";
       narrowScreen = "detail";
+
+      /*
+       * ⭐ **A 方案：不改后端，create → 立刻 updateAvatar**（issue #771 推荐）。
+       *
+       * `avatar` 本来就是「随时可改」的字段（`update_avatar`），不是创建时才有意义；
+       * 所以不需要往 `create` 里塞第四个参数、改 trait + 三处实现。
+       *
+       * ## ⚠️ 两步之间失败的代价：「建出一个没头像的伙伴」
+       *
+       * 这可以接受（头像可改、能重试），但**绝不能静默**（验收第 7 条）：
+       * 用 toast 明说「建好了但头像没存」，人已经在详情页，点头像就能重试。
+       *
+       * ⚠️ 顺序：`loadAgents()` 必须在这之后 —— 先刷新就是读到一个没头像的版本。
+       */
+      if (avatarToApply) {
+        try {
+          await ipc.call("updateAgentAvatar", { id: created, avatar: avatarToApply });
+        } catch (e) {
+          const why = e instanceof Error ? e.message : String(e);
+          say(t().settings.toastAvatarAfterCreateFailed(why), 6000);
+        }
+      }
+
       // ⭐ 刷 store —— 左栏和本节列表是**同一份数据**，一次刷新两处都更新
       await wb.loadAgents();
     } catch (e) {
@@ -812,11 +899,46 @@
              上一版是一整张「LEGION 工牌」卡片（表格线 + 编号 + 暖橙渐变）——
              意图是对的（回答「我填的这个看起来是谁」），但形式太重，
              跟这个家族的 flat 卡片打架。
+
+          ⭐ 2026-11-21（issue #771）：头像**能点了**。
+
+          > 创建伙伴支持选择头像，现在不支持，得创建完才能选；
+          > 然后头像框不明显，看不出可以选头像。
+
+          “看不出” 的三条判据（少一条就又回到原样）：
+          · **button 语义**（不是 div + onclick）—— 键盘 Tab 能到、Enter 能开
+          · **hover / focus 有可见变化** —— 角标从淡到实
+          · **图标 + 文字，缺一不可** —— 只给图标 = 又一次「看不出」
         -->
         <div class="bg-muted flex items-center gap-3 rounded-lg px-3.5 py-3">
-          <Avatar.Root class="size-10 shrink-0">
-            <Avatar.Fallback class="font-medium" data-testid="badge-avatar">{formAvatar}</Avatar.Fallback>
-          </Avatar.Root>
+          <!--
+            ⚠️ 用 `Button` 不用 `Avatar.Root` 包：`Avatar.Root` 是纯展示、没有交互语义。
+               `AgentAvatar` 已经是「有 spec 就画 spec、没有就画首字母」的薄层，
+               正好套在 Button 里。
+          -->
+          <Button
+            variant="ghost"
+            class="group relative size-10 shrink-0 rounded-full p-0 hover:bg-transparent"
+            data-testid="badge-avatar"
+            aria-label={t().settings.avatarPickTitle}
+            title={t().settings.avatarPickTitle}
+            onclick={() => openAvatarPicker("form")}
+          >
+            <AgentAvatar
+              avatar={pickedFormAvatar ?? undefined}
+              fallback={fallbackAvatar}
+              size={40}
+            />
+            <!--
+              ⭐ 角标（锥子）：**常驻淡显、hover/focus 变实**。
+                 常驻是刻意的 —— 只在 hover 才出现的东西，就等于“看不出来能点”。
+            -->
+            <span
+              class="bg-background ring-border absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full ring-1 transition-opacity opacity-60 group-hover:opacity-100 group-focus-visible:opacity-100"
+            >
+              <Pencil class="size-2.5" />
+            </span>
+          </Button>
           <div class="flex min-w-0 flex-col gap-px">
             <span class="truncate text-sm font-medium" data-testid="badge-nick">
               {newNick.trim() || newId.trim() || t().settings.badgeUnnamed}
@@ -824,6 +946,16 @@
             <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
               {newId.trim() || "—"}
             </span>
+            <!-- ⭐ 图标 + 文字 —— 第二个入口，也是“看得出能点”的那句话 -->
+            <Button
+              variant="ghost"
+              size="sm"
+              class="text-muted-foreground hover:text-foreground -ml-1.5 h-5 justify-start gap-1 px-1 text-[11px]"
+              data-testid="badge-avatar-hint"
+              onclick={() => openAvatarPicker("form")}
+            >
+              <Pencil class="size-2.5" />{t().settings.avatarPickCta}
+            </Button>
           </div>
         </div>
 
@@ -847,7 +979,9 @@
               {#if nickError}
                 {nickError}
               {:else if newNick.trim()}
-                {t().settings.nickAvatarHint(formAvatar)}
+                {pickedFormAvatar
+                  ? t().settings.nickAvatarPicked
+                  : t().settings.nickAvatarHint(fallbackAvatar)}
               {:else}
                 {t().settings.nickHint}
               {/if}
@@ -966,7 +1100,7 @@
             data-testid="partner-avatar-{detail.id}"
             aria-label={t().settings.avatarPickTitle}
             title={t().settings.avatarPickTitle}
-            onclick={() => (avatarOpen = true)}
+            onclick={() => openAvatarPicker("detail")}
           >
             <AgentAvatar avatar={detail.avatar} fallback={avatarOf(name)} size={40} />
           </Button>
@@ -1165,12 +1299,22 @@
   </Card.Root>
 </div>
 
-<!-- ⭐ 换头像 dialog（只有详情区那个头像会打开它） -->
+<!--
+  ⭐ 换头像 dialog —— **两个入口共用它**（2026-11-21，issue #771）：
+    · 详情区那个 40px 头像 → 立刻落盘
+    · 新建表单工牌里的头像 → 只暂存到 `pickedFormAvatar`，提交时才写
+  ⚠️ 到底干哪件事由 `avatarFor` 分流（见 `onAvatarPicked`）——
+     不另开第二个 dialog，否则两个 state 会各说各话。
+-->
 <AvatarPickerDialog
-  current={detail?.avatar}
-  fallback={detail ? avatarOf(detail.nickname || detail.id) : "?"}
+  current={avatarFor === "form" ? pickedFormAvatar : (detail?.avatar ?? null)}
+  fallback={avatarFor === "form"
+    ? fallbackAvatar
+    : detail
+      ? avatarOf(detail.nickname || detail.id)
+      : "?"}
   bind:open={avatarOpen}
-  onSave={saveAvatar}
+  onSave={onAvatarPicked}
 />
 
 <!-- ══════════ 创建前二次确认 ══════════ -->

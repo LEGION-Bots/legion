@@ -936,6 +936,11 @@ export const zh = {
 
     /* ── ⭐ 换头像 dialog（2026-11-12） ── */
     avatarPickTitle: "换个头像",
+    /* ⭐ 新建表单里那个入口的**文字**部分（图标 + 文字，缺一不可，issue #771） */
+    avatarPickCta: "换头像",
+    toastAvatarAfterCreateFailed: (why: string) =>
+      `伙伴建好了，但头像没存上：${why}。在详情区点它的头像可以再试`,
+    avatarSaveFailed: (why: string) => `头像没存上：${why}`,
     avatarPickHint: "选一个形状和颜色。它的头像会显示在侧栏、聊天头和你跟它的每条对话旁边。",
     avatarPreviewLabel: "预览",
     avatarPreviewHint: "选好之后点「保存」",
@@ -1041,7 +1046,14 @@ export const zh = {
     nickPlaceholder: "例如 阿呆",
     nickRequired: "必填",
     nickTooLong: "昵称最多 12 个字",
-    nickAvatarHint: (a: string) => `头像会显示「${a}」`,
+    /*
+     * ⚠️ 这句原来写的是「头像会显示「X」」—— 那等于告诉用户「头像 = 昵称首字母」，
+     *    跟他能不能自己挑**直接打架**（issue #771 的就是被这句话误导的）。
+     *    现在改成「兜底」口径：不选才用它。
+     */
+    nickAvatarHint: (a: string) => `不选头像就用「${a}」兜底`,
+    /* 挑好了 —— 这句要能让人知道「还能换」，否则又变成「看起来定死了」 */
+    nickAvatarPicked: "头像挑好了 —— 想换就点上面的头像",
     nickHint: "你平时怎么叫它 —— 工牌和左栏头像都取这个名字。",
 
     /* ② 个性底色 */
@@ -1102,14 +1114,20 @@ export const zh = {
 
     /* 二次确认 */
     confirmTitle: "确定要提交吗？",
-    confirmBody: "以下内容提交后无法修改：",
+    /*
+     * ⚠️ 原来是「以下内容提交后无法修改」—— #772 之后这句话**不成立了**：
+     *    昵称和评价都能改（`id` 和四轴才锁死）。弹窗里摆着能改的东西却说不能改，
+     *    是在误导人少做一次尝试。
+     */
+    confirmBody: "再看看这几项：",
     confirmId: (id: string) => `id：${id}`,
     confirmNick: (nick: string) => `昵称：${nick}`,
     confirmTraits: (traits: string) => `个性底色：${traits}`,
     confirmTraitsUnset: "个性底色：（未设定）",
     confirmTags: (tags: string) => `评价：${tags}`,
     confirmTagsUnset: "评价：（未填）",
-    confirmWarn: "要改只能让它离开再重新建 —— 届时它的全部记忆会一起消失。",
+    confirmWarn:
+      "id 和个性底色建完就定死了 —— 要改只能让它离开再重新建，届时它的全部记忆会一起消失。昵称和评价之后随时能改。",
     confirmThinkAgain: "再想想",
     confirmOk: "确认提交",
     submitApply: "提交申请",

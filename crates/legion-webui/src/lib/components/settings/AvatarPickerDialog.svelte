@@ -79,12 +79,26 @@
   });
 
   let saving = $state(false);
+  /**
+   * 存失败的原因（`null` = 没失败）。
+   *
+   * ⚠️ 为什么需要有这个（issue #771）：`onSave` 是父组件给的，它能 throw
+   *   （比如 `updateAgentAvatar` 报错）。以前这里没有任何 catch ——
+   *   抛出后 `open = false` 根本跑不到，但异常会变成 unhandled rejection，
+   *   用户在界面上**什么也看不到**，以为存好了。
+   *   ⇒ 失败必须留在 dialog 里说出来，而且**不关**。
+   */
+  let saveError = $state<string | null>(null);
 
   async function save() {
     saving = true;
+    saveError = null;
     try {
       await onSave(previewSpec);
       open = false;
+    } catch (e) {
+      // ⚠️ 失败**不关** —— 关掉等于告诉用户「存好了」
+      saveError = e instanceof Error ? e.message : String(e);
     } finally {
       saving = false;
     }
@@ -176,6 +190,11 @@
     </div>
 
     <Dialog.Footer>
+      {#if saveError}
+        <p class="text-destructive mr-auto text-[11.5px]" data-testid="avatar-save-error">
+          {t().settings.avatarSaveFailed(saveError)}
+        </p>
+      {/if}
       <Button variant="outline" onclick={() => (open = false)} disabled={saving}>
         {t().settings.cancel}
       </Button>
