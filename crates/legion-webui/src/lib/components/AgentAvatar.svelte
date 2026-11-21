@@ -48,6 +48,7 @@
    *    16px 就只剩一团颜色、眼睛糊掉了（我量过 16/20/24/32/48/64 六档）。
    *    32px 以上才舒服 —— 所以三处统一到 32，不给「随手写个 20px」的机会。
    */
+  import { untrack } from "svelte";
   import { mountAvatar, type MountedAvatar, type AvatarOptions } from "open-bot-avatar/dom";
   import type { AvatarDefinition, AvatarMood, AvatarState } from "open-bot-avatar";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
@@ -236,8 +237,26 @@
   /**
    * 挂载 / 卸载。
    *
-   * ⚠️ 依赖里**只放 `avatar` 和元素本身**，不放 `state` / `mood` ——
-   *    它们变了只需要 `update()`，整个重建是浪费（而且会闪一下）。
+   * ⚠️⚠️ 依赖里**只放 `avatar` 和元素本身** —— `state` / `mood` / `follow` /
+   *    `still` 一律经 `untrack()` 取，**不许裸读**。
+   *
+   * ## 裸读会怎样（2026-11-21 实测，不是推测）
+   *
+   * `$effect` 的依赖是**运行时按读过什么**收集的。裸读 `avatarState` ⇒ 它一变
+   * Svelte 就把整个 effect 重跑 ⇒ `destroy()` + 全新的 `mountAvatar()`。
+   *
+   * 而库的过渡状态（`animator.js` 里的 `shown`）是**实例私有**的：新实例第一帧
+   * 直接就是目标姿态 ⇒ **420ms 的平滑过渡整个消失，画面跳变**。
+   *
+   * 实测四层证据：node 里直接喂 `createAnimator`（同实例有 blend、新实例没有）
+   * → 页面里给 canvas 打标记（切状态后标记全丢 = 真重建了）→ 同样的实验加
+   * `untrack` 后标记保留 → 逐帧抓图（有过渡 vs 一步到位）。
+   *
+   * ⚠️ 这个 bug 在 0.2.1 时代就有，但那时只有 `idle`/`thinking`/`happy`
+   *    三个 mood，32px 下差异细微看不出来；0.3.0 的 `waiting`（横眼）是
+   *    **形状级**差异，跳变才刺眼。
+   *
+   * 守门的是 `avatar-mount-deps.test.ts`（扫源码，防回退）。
    *
    * ⚠️ 0.3.0 的 `stateAge` **不需要我们传** —— animator 自己记「这个 state
    *    从什么时候开始」（`dom/mount.js:210` 把 `step.stateAge` 喂给 render）。
@@ -248,6 +267,19 @@
     const spec = avatar;
     const el = host;
 
+    // ⚠️ 这一坨**只在 mount 那一刻取一次**（`untrack` 让它们不成为本 effect 的
+    //    依赖）。之后它们的变化一律走下面的 `update()` —— 见上面那段长注释。
+    const init = untrack(() => ({
+      state: avatarState,
+      mood,
+      label,
+      followPointer: follow,
+      renderer,
+      // ⚠️ `still: true` 才是「关动画」—— 库里没有 `animate: false` 这种写法，
+      //    它的静帧模式就叫 `still`（输出一张不动的 SVG）
+      still: !animated,
+    }));
+
     // 先收掉旧的（spec 可能整个换了一个，或者被清空了）
     mounted?.destroy();
     mounted = null;
@@ -257,14 +289,7 @@
     mounted = mountAvatar(el, {
       definition: toDefinition(spec),
       color: spec.color ?? undefined,
-      state: avatarState,
-      mood,
-      label,
-      followPointer: follow,
-      renderer,
-      // ⚠️ `still: true` 才是「关动画」—— 库里没有 `animate: false` 这种写法，
-      //    它的静帧模式就叫 `still`（输出一张不动的 SVG）
-      still: !animated,
+      ...init,
       // ⚠️ `"system"` 而不是 `false`：前庭功能障碍用户会被这类位移/缩放
       //    搞出真实不适。这是无障碍设置，不是产品开关。
       reducedMotion: "system",
