@@ -27,7 +27,12 @@ import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
 import type { DiscoveredAgent, McpServerView, RegistryInfo } from "$lib/ipc/contract";
-import type { McpInstallRequest, McpInstallResult } from "$lib/ipc/contract";
+import type {
+  McpConfigView,
+  McpInstallRequest,
+  McpInstallResult,
+  McpUpdateRequest,
+} from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
 import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
 
@@ -43,7 +48,27 @@ import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
  * 后者界面上看不出区别，但每个读 `entry.xxx` 的地方都得防空 ——
  * 漏一处就是运行时崩或静默填错。显式两支让编译器帮你数。
  */
-export type InstallTarget = { kind: "hub"; entry: HubEntry } | { kind: "custom" };
+export type InstallTarget =
+  | { kind: "hub"; entry: HubEntry }
+  | { kind: "custom" }
+  /**
+   * ⭐ **改一份已有的**（#798「设置」）—— 复用同一个对话框。
+   *
+   * ## 为什么复用安装表单，而不是另做一个
+   *
+   * 两种操作要填的东西**一模一样**（名字 / 运行方式 / 地址或命令 / env）。
+   * 另做一个的话，加一个字段就要记得改两处 —— 而漏的那处不会报错，
+   * 只会「装的时候有这一栏、改的时候没有」。
+   *
+   * ## 但语义上它**不是安装**，这三处必须不一样
+   *
+   * | | 安装 | 编辑 |
+   * |---|---|---|
+   * | 名称（短名） | 可填 | **只读**（id 就是文件名，改了等于新建一个）|
+   * | 归属 | 可选 | **只读**（换归属 = 装到别处，那是 install）|
+   * | 写盘前的配置 | 从 registry / 空表单来 | **从磁盘读原样**（保留 `${secret:}` 引用）|
+   */
+  | { kind: "edit"; server: McpServerView };
 
 /** 三个视图 —— 内容区头部的切换 */
 export type McpView = "hub" | "installed" | "subs";
@@ -155,8 +180,6 @@ function createMcpStore() {
    */
   let installTarget = $state<InstallTarget | null>(null);
 
-  /** 设置弹层里正在改的 server（`null` = 没打开） */
-  let settingsTarget = $state<McpServerView | null>(null);
 
   /**
    * ⭐ **默认用官方 registry 真源**（{}P4）。
@@ -565,12 +588,57 @@ function createMcpStore() {
     }
   }
 
-  function openSettings(server: McpServerView) {
-    settingsTarget = server;
+  /**
+   * ⭐ 打开「设置」—— 用**已有的那条** server 填表（字段从磁盘读，见 `readConfig`）。
+   *
+   * ⚠️ 这里只设一个 target，**不读文件**：读文件要 await，而 store 的函数
+   * 一旦是 async，「打开弹层」就可能先渲染一个空表单再填进去 ——
+   * 那一瞬间用户看到的是「我的配置呢？」，还可能手快点下保存把空值写回去。
+   * ⇒ 由对话框自己 await 并在加载期间显示占位（见 `InstallDialog` 的 `loading`）。
+   */
+  function openEdit(server: McpServerView) {
+    installTarget = { kind: "edit", server };
   }
 
-  function closeSettings() {
-    settingsTarget = null;
+  /**
+   * ⭐⭐ **读一份配置的磁盘原样**（`${secret:x}` 不展开）。
+   *
+   * ⚠️⚠️ 编辑表单**只能**用它填。用 `installed` 里那份（`McpServerView`）填的话，
+   * `env` 根本不存在 —— 用户改个名字保存，原来那行
+   * `GITEA_ACCESS_TOKEN = "${secret:gitea}"` 就没了。
+   *
+   * 返回 `null` 表示读不到（运行时注册的 server / 文件被删了），
+   * 那时对话框应当**不给填**，而不是给一张空表让人保存。
+   */
+  async function readConfig(id: string): Promise<McpConfigView | string> {
+    try {
+      return await ipc.call("readMcpServerConfig", { id });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 读配置失败", id, e);
+      return error;
+    }
+  }
+
+  /**
+   * ⭐⭐ **保存编辑**（写盘 → 注册 → 握手）—— 唯一一处调 `updateMcpServer` 的地方。
+   *
+   * 跟 `install` 同样的取舍：返回结果对象而不抛，让弹层把错误显示在里面
+   * （用户填的东西不能丢）。成功后重拉列表 —— 不重拉的话弹层说「已保存」，
+   * 而它后面那一行还是旧名字。
+   */
+  async function update(
+    req: McpUpdateRequest,
+  ): Promise<{ ok: true; result: McpInstallResult } | { ok: false; error: string }> {
+    try {
+      const result = await ipc.call("updateMcpServer", { req });
+      await loadInstalled();
+      return { ok: true, result };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 保存配置失败", e);
+      return { ok: false, error };
+    }
   }
 
   /** 拨一个工具的开 / 关 —— ⚠️ 现在只改内存，接 IPC 后要落盘 */
@@ -682,9 +750,6 @@ function createMcpStore() {
     get installTarget() {
       return installTarget;
     },
-    get settingsTarget() {
-      return settingsTarget;
-    },
     loadHub,
     loadMore,
     loadInstalled,
@@ -701,8 +766,9 @@ function createMcpStore() {
     openCustomInstall,
     closeInstall,
     install,
-    openSettings,
-    closeSettings,
+    openEdit,
+    readConfig,
+    update,
   };
 }
 

@@ -1533,6 +1533,20 @@ export const zh = {
     /** 同名已存在 ⇒ 继续会覆盖（不是报错） */
     installOverwrite: (id: string) => "「" + id + "」已经装过 —— 继续会覆盖它。",
     installOk: (id: string, n: number) => "已装好：" + id + "（" + n + " 个工具）",
+    // ── 「设置」编辑态（#798 最后一件之一）──
+    /** 弹层标题：改的是哪一条 */
+    settingsTitle: (name: string) => "设置 · " + name,
+    settingsLoading: "正在读取配置…",
+    settingsSave: "保存并重连",
+    settingsSaving: "正在保存…",
+    /** 保存回执 —— 跟「已装好」分开说，动作不同 */
+    settingsSaved: (id: string, n: number) => "已保存：" + id + "（" + n + " 个工具）",
+    /** ⚠️ 关着的那条不握手 ⇒ 工具数未知。不能说「0 个工具」（那是「它没有工具」）*/
+    settingsSavedDisabled: (id: string) =>
+      "已保存：" + id + "（它是关着的，打开后才会连）",
+    /** 名字和归属为什么不能改 —— 一句话说清「那是新增，不是修改」 */
+    settingsFixedHint: "名字和归属不能改 —— 换一个字就是另一份配置。要那样做请新增一个。",
+    settingsInprocess: "这是进程内的内置 server，没有可改的配置文件。",
     installOkNoTools: (id: string) =>
       "已装好：" + id + "（握手成功，但 server 没报任何工具）",
     installFailed: "装失败",
@@ -1579,7 +1593,8 @@ export const zh = {
     settings: "设置",
     recheck: "重新检测",
     /** ⚠️ 三个按钮为什么点不动 —— 说清替代做法，不只说「还没做」 */
-    actsNotReady: "设置、删除还没做。现在改配置请直接编辑上面分组那条路径下的 toml 文件。",
+    actsNotReady:
+      "「删除」还没做 —— 现在要删就删上面那条路径下的 toml 文件，删完切回来刷新一下就没了。",
     removeServer: "删除",
     addServer: "添加服务器",
     /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */

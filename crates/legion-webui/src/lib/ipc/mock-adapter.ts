@@ -1113,6 +1113,56 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
+  /**
+   * **读配置原样** —— mock 里「原样」就是夹具里存的那份 `transport`。
+   *
+   * ⚠️ 真实现里这条命令的关键是「`${secret:x}` **不展开**」；mock 没有 secret 机制，
+   * 所以它**验不了那一半**。能验的是：编辑表单填进来的东西是不是
+   * 列表里那份（而不是空的）。真 token 那一半只有 Rust 单测 + 真机能验。
+   */
+  readMcpServerConfig: async ({ id }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (!e) {
+      throw new Error(`找不到 ${id} 的配置文件（运行时注册的 server 没有文件可改）`);
+    }
+    return {
+      id,
+      name: e.config.name,
+      owner: mockOwnerOf(id),
+      transport: e.config.transport,
+      toml: mockTomlPath(id),
+    };
+  },
+
+  /**
+   * **保存编辑** —— mock 只改夹具，不写盘。
+   *
+   * ⚠️ 它**不做握手**（没有真进程）⇒ 工具数恒 0。真实现里保存会重连并
+   * 重新拉工具列表，这条只能真机验。
+   */
+  updateMcpServer: async ({ req }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(req.id);
+    if (!e) {
+      throw new Error(`找不到 ${req.id} 的配置文件（运行时注册的 server 没有文件可改）`);
+    }
+    e.config = {
+      id: req.id,
+      name: req.name ?? req.id,
+      transport: req.transport,
+    };
+    return {
+      id: req.id,
+      toml: mockTomlPath(req.id),
+      // 编辑的语义就是「已经有这条」—— 恒为 true
+      replaced: true,
+      toolCount: 0,
+      tools: [],
+      warnings: [],
+    };
+  },
+
   listMcpServers: async () => {
     await maybeDelay();
     return [...mockMcpRegistry.values()].map(mockMcpView);
@@ -1383,6 +1433,28 @@ type MockMcpEntry = {
 
 /** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
 const mockMcpRegistry = new Map<string, MockMcpEntry>();
+
+/**
+ * ⚠️ **mock 专用**：从 id 反推归属（`t1.gitea` → `t1`）。
+ *
+ * 真实现**不这么干** —— 它是拿 `<agent>.<文件名>` 跟每个 agent 目录去比
+ * （`loader::find_config`），因为「id → 住在哪个文件」只有 `config_path` 一个出口。
+ * 这里按第一个点切，是因为夹具里的 agent id 都是简单词。
+ * **别把这段当规则抄走**：agent id 里合法地可以带点。
+ */
+const mockOwnerOf = (id: string): string | null => {
+  const i = id.indexOf(".");
+  return i > 0 ? id.slice(0, i) : null;
+};
+
+/** **mock 专用**：跟 Rust `config_path` 同一条规则拼出来的路径（表单/回执里显示） */
+const mockTomlPath = (id: string): string => {
+  const owner = mockOwnerOf(id);
+  const short = owner ? id.slice(owner.length + 1) : id;
+  return owner
+    ? `~/.legion/profiles/${owner}/mcp/${short}.toml`
+    : `~/.legion/mcp/${short}.toml`;
+};
 
 /**
  * 「哪个 agent 拥有哪些 MCP server」—— mock 版注册表。

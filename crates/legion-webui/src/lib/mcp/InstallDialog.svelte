@@ -21,6 +21,22 @@
    * 一次网络抖动不该让用户重填 20 个字段。错误显示在表单内部，
    * 用户改一处再按一次即可。
    *
+   * ## ⭐ 它还是「设置」（#798 最后一件）—— 同一个对话框，两种模式
+   *
+   * 编辑一份已有配置要填的东西跟装一份**一模一样**（名字 / 运行方式 / 地址
+   * 或命令 / env），所以复用这一个组件。但三处必须不同，否则就是「装的对、改的不对」：
+   *
+   * | | 安装 | 编辑 |
+   * |---|---|---|
+   * | 名称 / 归属 | 可填 | **只读**（换归属 = 装到别处，那是新增一份）|
+   * | 字段从哪来 | registry / 空表单 | **磁盘原样**（`${secret:x}` 引用，不许展开）|
+   * | 提交动作 | `install` | `update` |
+   *
+   * ⚠️⚠️ 编辑态**不能**用 `mcpStore.installed` 里那份填表：那是
+   * `McpServerView`，它的 `env` 根本不存在（`endpoint` 明写了「绝不包含 env」）。
+   * 用它将得到的是一张 env 全空的表 —— 用户改个名字保存，
+   * 原来那行 `GITEA_ACCESS_TOKEN = "${secret:gitea}"` 就没了，**而且没有任何提示**。
+   *
    * ## ⚠️ 没实现的东西一个都不放上来
    *
    * magpie 有 `SSE` / `OAuth 应用` / `保存并登录` / `同步到其他电脑` / `经过 MCP 路由`，
@@ -34,14 +50,40 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import type { HubEntry } from "./hub/types";
-  import type { McpInstallRequest, McpTransport } from "$lib/ipc/contract";
-  import { parseMcpJson, shortNameFromRegistry, splitCommand, suggestCommand } from "./model";
+  import type {
+    McpConfigView,
+    McpInstallRequest,
+    McpTransport,
+    McpUpdateRequest,
+  } from "$lib/ipc/contract";
+  import {
+    parseMcpJson,
+    quoteIfNeeded,
+    shortNameFromRegistry,
+    splitCommand,
+    suggestCommand,
+  } from "./model";
   import { mcpStore } from "./store.svelte";
 
   /** 弹层开着时正在装的是哪一种（`null` = 关着） */
   const target = $derived(mcpStore.installTarget);
-  /** registry 条目 —— **只有从卡片进来时才有**（自定义时是 `null`） */
+  /** registry 条目 —— **只有从卡片进来时才有**（自定义 / 编辑时是 `null`） */
   const entry = $derived(target?.kind === "hub" ? target.entry : null);
+  /** 编辑态要改的那条（`null` = 不是编辑） */
+  const editServer = $derived(target?.kind === "edit" ? target.server : null);
+
+  /**
+   * 编辑态：**磁盘上那份配置**（`env` 里是 `${secret:x}` 引用）。
+   *
+   * ⚠️ 它是「这次要写回去的东西」，所以只能来自 `readConfig`（不展开那条路）。
+   */
+  let loaded = $state<McpConfigView | null>(null);
+  /** 正在读配置 —— 这期间不给填，也不给按保存 */
+  let loading = $state(false);
+  /** 读不到就不给填（运行时注册的 server / 文件被删了）—— **不给一张空表** */
+  let loadError = $state<string | null>(null);
+  /** 防串号：换目标 / 关弹层时作废在途的读取（老的回来不许写状态） */
+  let loadToken = 0;
 
   let short = $state("");
   let displayName = $state("");
@@ -67,8 +109,28 @@
 
   let submitting = $state(false);
   let error = $state<string | null>(null);
-  /** 装成了：停在这里给回执，不自动关 —— 用户要能看见「写到哪个文件、几个工具」 */
-  let done = $state<{ id: string; tools: number; toml: string } | null>(null);
+  /** 装成 / 保存成：停在这里给回执 —— 用户要能看见「写到哪个文件、几个工具」 */
+  let done = $state<{
+    id: string;
+    tools: number;
+    toml: string;
+    edit: boolean;
+    /**
+     * 保存时这条是**关着的**。
+     *
+     * ⚠️ 必须有这个字段：关着的 server 不握手 ⇒ `tools` 恒是 0，
+     * 而「0 个工具」读起来是「它没有工具」—— 那是假的。
+     */
+    wasDisabled: boolean;
+  } | null>(null);
+  /**
+   * 编辑态：表单打开时那一行命令（`null` = 不是 stdio 编辑）。
+   *
+   * ⚠️ 判据是「用户改没改过它」：没改过就**用盘上的 command + args 原值**提交。
+   * 否则「拼成一行 → 再切开」这道转换会把盘上的参数悄悄改成切出来的那个 ——
+   * 大多数时候一样，但带引号的参数不一样，而且**看不出来**。
+   */
+  let originalCmdLine = $state<string | null>(null);
 
   /** 上一次预填的目标 —— 用来判「是不是换了一条」，避免 effect 自己触自己 */
   let lastFilled: unknown = null;
@@ -87,8 +149,75 @@
     if (tg === lastFilled) return;
     lastFilled = tg;
     if (tg.kind === "hub") fillFrom(tg.entry);
-    else fillEmpty();
+    else if (tg.kind === "custom") fillEmpty();
+    else void fillFromDisk(tg.server);
   });
+
+  /**
+   * 编辑态填表 —— **从磁盘读**，读完再填。
+   *
+   * ## ⚠️ 为什么不在 `openEdit` 里读完再开
+   *
+   * 读取是 `await`：先开弹层再 await 的话，中间那一帧是一张**空表**，
+   * 手快的人能按到「保存」—— 那就把空值写回盘了。
+   * ⇒ `loading` 期间整块表单不渲染（见模板），只剩一行「正在读取配置…」。
+   */
+  async function fillFromDisk(server: { id: string }): Promise<void> {
+    const token = ++loadToken;
+    fillEmpty();
+    loading = true;
+    loadError = null;
+    loaded = null;
+    const r = await mcpStore.readConfig(server.id);
+    if (token !== loadToken) return; // 期间换了目标 / 关了弹层
+    loading = false;
+    if (typeof r === "string") {
+      loadError = r;
+      return;
+    }
+    loaded = r;
+    fillFromConfig(r);
+  }
+
+  /**
+   * 把磁盘那份摊到表单字段上。
+   *
+   * ⚠️ 命令要拼回**一整行**给用户看/改（`command + args`），拼的时候
+   * 按参数分别 quote —— 否则参数里的空格会在预览里被切成两个，
+   * 而用户会以为是配置本身的问题。
+   */
+  function fillFromConfig(cfg: McpConfigView): void {
+    short = cfg.owner ? cfg.id.slice(cfg.owner.length + 1) : cfg.id;
+    displayName = cfg.name;
+    owner = cfg.owner;
+    submitting = false;
+    error = null;
+    done = null;
+    resetJson();
+    originalCmdLine = null;
+    if (cfg.transport.kind === "http") {
+      kind = "http";
+      url = cfg.transport.url;
+      cmdLine = "";
+      rows = cfg.transport.headers.map(([k, v]) => ({ k, v }));
+    } else if (cfg.transport.kind === "stdio") {
+      kind = "stdio";
+      url = "";
+      cmdLine = [cfg.transport.command, ...cfg.transport.args.map(quoteIfNeeded)].join(" ");
+      // ⭐ 记下「原始那一行」—— 用户没改它时，提交用**盘上原值**，
+      //    不经过「拼起来再切开」这一道（切法跟磁盘的 args 不保证逐字一致）
+      originalCmdLine = cmdLine;
+      rows = cfg.transport.env.map(([k, v]) => ({ k, v }));
+    } else {
+      // inprocess（内置工作台）：正常情况下 `find_config` 根本找不到它，
+      // 走到这里说明有文件 —— 没有表单能表达它，直说。
+      kind = "http";
+      url = "";
+      cmdLine = "";
+      rows = [];
+      loadError = t().mcp.settingsInprocess;
+    }
+  }
 
   /**
    * 空白表单 —— 自定义入口。
@@ -146,9 +275,20 @@
   /** 命令分词（`stdio` 才要）—— 分词失败要说清是引号问题 */
   const split = $derived(kind === "stdio" ? splitCommand(cmdLine) : null);
 
-  /** 提交时会写到的文件（给用户看的唯一可验证事实） */
+  /**
+   * 提交时会写到的文件（给用户看的唯一可验证事实）。
+   *
+   * ⚠️ 编辑态用**后端返回的 `toml`**，不自己拼：那是「这份现在住在哪」
+   * 的实际答案。自己拼的话，一旦拼法跟 `config_path` 有差（比如归属是
+   * 从目录读出来的、id 里带点），界面会显示一个不存在的路径 ——
+   * 而这是用户排查时唯一能抓的东西。
+   */
   const targetPath = $derived(
-    owner ? `profiles/${owner}/mcp/${short || "…"}.toml` : `mcp/${short || "…"}.toml`,
+    editServer && loaded
+      ? loaded.toml
+      : owner
+        ? `profiles/${owner}/mcp/${short || "…"}.toml`
+        : `mcp/${short || "…"}.toml`,
   );
 
   /** 同名已存在 ⇒ 覆盖提示（不是报错：覆盖是 install 的语义） */
@@ -171,11 +311,17 @@
       };
     }
     if (!split || !split.ok) return null;
+    const env = rows.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v] as [string, string]);
+    // ⭐ 编辑态且命令行**一个字没改** ⇒ 用磁盘原值（不经过「拼起来再切开」）
+    const t0 = loaded?.transport;
+    if (t0 && t0.kind === "stdio" && originalCmdLine !== null && cmdLine === originalCmdLine) {
+      return { kind: "stdio", command: t0.command, args: t0.args, env };
+    }
     return {
       kind: "stdio",
       command: split.command,
       args: split.args,
-      env: rows.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v]),
+      env,
     };
   }
 
@@ -204,6 +350,33 @@
       return;
     }
 
+    submitting = true;
+
+    // ⭐ 编辑态：`update`。**不发 short / owner** —— 那两个是只读的，
+    //    而且 id 已经是完整 id，让前端拆开再拼回去只会多一条能对不上的路。
+    if (editServer) {
+      const req: McpUpdateRequest = {
+        id: editServer.id,
+        name: displayName.trim() || null,
+        transport,
+      };
+      const res = await mcpStore.update(req);
+      submitting = false;
+      if (!res.ok) {
+        // ⚠️ 不关弹层、不清字段 —— 一次网络抖动不该让人重填
+        error = res.error;
+        return;
+      }
+      done = {
+        id: res.result.id,
+        tools: res.result.toolCount,
+        toml: res.result.toml,
+        edit: true,
+        wasDisabled: editServer.enabled === false,
+      };
+      return;
+    }
+
     const req: McpInstallRequest = {
       short: short.trim(),
       name: displayName.trim() || null,
@@ -211,7 +384,6 @@
       transport,
     };
 
-    submitting = true;
     const res = await mcpStore.install(req);
     submitting = false;
 
@@ -220,7 +392,13 @@
       error = res.error;
       return;
     }
-    done = { id: res.result.id, tools: res.result.toolCount, toml: res.result.toml };
+    done = {
+      id: res.result.id,
+      tools: res.result.toolCount,
+      toml: res.result.toml,
+      edit: false,
+      wasDisabled: false,
+    };
   }
 
   /**
@@ -275,7 +453,15 @@
     <Dialog.Header>
       <Dialog.Title>
         {#if done}
-          {t().mcp.installOk(done.id, done.tools)}
+          {#if done.edit}
+            {done.wasDisabled
+              ? t().mcp.settingsSavedDisabled(done.id)
+              : t().mcp.settingsSaved(done.id, done.tools)}
+          {:else}
+            {t().mcp.installOk(done.id, done.tools)}
+          {/if}
+        {:else if editServer}
+          {t().mcp.settingsTitle(editServer.name)}
         {:else}
           {t().mcp.installTitle}
         {/if}
@@ -296,12 +482,32 @@
         <!-- ⚠️ 成功回执上不能写「取消」：东西已经装上了，没有可取消的 -->
         <Button data-testid="mcp-install-close" onclick={close}>{t().mcp.installClose}</Button>
       </Dialog.Footer>
+    {:else if editServer && (loading || loadError)}
+      <!--
+        ⚠️ 读配置期间**不渲染表单** —— 否则先出现一张空表，手快的人能按到保存，
+        那就把空值写回盘了。「读不到」同理：宁可什么都不给，也不给一张能保存的空表。
+      -->
+      <div class="py-4 text-sm" data-testid="mcp-edit-loading">
+        {#if loadError}
+          <span class="text-destructive whitespace-pre-wrap" data-testid="mcp-edit-load-error"
+            >{loadError}</span
+          >
+        {:else}
+          <span class="text-muted-foreground">{t().mcp.settingsLoading}</span>
+        {/if}
+      </div>
+      <Dialog.Footer>
+        <Button data-testid="mcp-edit-load-close" onclick={close}>{t().mcp.installClose}</Button>
+      </Dialog.Footer>
     {:else if target}
       <!--
         「表单 / JSON」（#808）—— magpie 也有这一对，它解决的问题很具体：
         registry 的 packages[] **不给命令**，`npx -y <identifier>` 是我们拼的；
         从 README 粘一段反而更可靠。⇒ 必须有一条能贴原始 JSON 的路。
       -->
+      <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
+           会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
+      {#if !editServer}
       <div class="flex gap-1" role="tablist">
         <Button
           variant={jsonMode ? "outline" : "default"}
@@ -320,6 +526,7 @@
           onclick={() => (jsonMode = true)}>{t().mcp.installTabJson}</Button
         >
       </div>
+      {/if}
 
       {#if jsonMode}
         <div class="flex flex-col gap-2 py-1">
@@ -345,8 +552,19 @@
         <!-- 名称（短名） -->
         <div class="flex flex-col gap-1.5">
           <Label for="mcp-install-name">{t().mcp.installName}</Label>
-          <Input id="mcp-install-name" bind:value={short} data-testid="mcp-install-name" />
-          <span class="text-muted-foreground text-xs">{t().mcp.installNameHint}</span>
+          <!--
+            ⚠️ 编辑态**只读**：这个名字就是文件名（`profiles/t1/mcp/gitea.toml`）。
+            改它 = 换一个文件 = 新增一份，而旧那份还在 —— 那不是「设置」。
+          -->
+          <Input
+            id="mcp-install-name"
+            bind:value={short}
+            disabled={!!editServer}
+            data-testid="mcp-install-name"
+          />
+          <span class="text-muted-foreground text-xs">
+            {editServer ? t().mcp.settingsFixedHint : t().mcp.installNameHint}
+          </span>
         </div>
 
         <!-- 显示名 -->
@@ -427,6 +645,12 @@
         <!-- 装给谁（**单选**） -->
         <div class="flex flex-col gap-1.5">
           <Label>{t().mcp.installOwner}</Label>
+          {#if editServer}
+            <!-- ⚠️ 换归属 = 装到别处（新文件、旧文件还在）—— 那是「装」，不是「改」 -->
+            <span class="text-sm" data-testid="mcp-edit-owner">
+              {owner ? (mcpStore.agentOf(owner)?.name ?? owner) : t().mcp.installOwnerPublic}
+            </span>
+          {:else}
           <div class="flex flex-wrap gap-1.5">
             <Button
               variant={owner === null ? "default" : "outline"}
@@ -447,6 +671,7 @@
               </Button>
             {/each}
           </div>
+          {/if}
           <!--
             ⚠️ **判据在前，解释在后**：`文件：` 那行是「装到哪了」的唯一依据，
             内容一长就会被挤出可视区 —— 被挤掉的必须是 hint，不能是它。
@@ -458,12 +683,14 @@
             ⭐ 用户定的那句 hint：**凭据不隔离就别装私有**。
             选中具体 agent 时提醒「装公共更省事」，选公共时说清「只写一个文件」。
           -->
-          <span class="text-muted-foreground text-xs" data-testid="mcp-install-owner-hint">
-            {owner
-              ? t().mcp.installOwnerAgentHint(mcpStore.agentOf(owner)?.name ?? owner)
-              : t().mcp.installOwnerPublicHint}
-          </span>
-          {#if willReplace}
+          {#if !editServer}
+            <span class="text-muted-foreground text-xs" data-testid="mcp-install-owner-hint">
+              {owner
+                ? t().mcp.installOwnerAgentHint(mcpStore.agentOf(owner)?.name ?? owner)
+                : t().mcp.installOwnerPublicHint}
+            </span>
+          {/if}
+          {#if willReplace && !editServer}
             <span class="text-destructive text-xs">{t().mcp.installOverwrite(short)}</span>
           {/if}
         </div>
@@ -490,7 +717,11 @@
           >
         {:else}
           <Button disabled={submitting} data-testid="mcp-install-submit" onclick={submit}>
-            {submitting ? t().mcp.installSubmitting : t().mcp.installSubmit}
+            {#if editServer}
+              {submitting ? t().mcp.settingsSaving : t().mcp.settingsSave}
+            {:else}
+              {submitting ? t().mcp.installSubmitting : t().mcp.installSubmit}
+            {/if}
           </Button>
         {/if}
       </Dialog.Footer>

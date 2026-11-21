@@ -329,7 +329,8 @@
 
             在此之前它们是**完全可点的样子**（hover、光标、边框都在），
             点了什么也不发生：
-            · `设置` 的 onclick 设 `settingsTarget`，而全仓没有组件渲染它
+            · ~~`设置` 的 onclick 设 `settingsTarget`，而全仓没有组件渲染它~~
+              （2026-11-21 已修：`openEdit` → 安装对话框的编辑态）
             · `删除` 干脆没有 onclick
 
             ## 原来这里还有第三个：「查看原始 schema」—— 已删，不是延后
@@ -346,7 +347,16 @@
             schema 要新开一个读 toml 的 IPC、删除要 core 的 uninstall + 删文件。
           -->
           <div class="acts">
-            <Button variant="outline" size="default" disabled data-testid="mcp-acts-settings">
+            <!--
+              ⭐ 「设置」现在**真的能用**（#798）—— 打开的是安装对话框的编辑态。
+              它只改这一份配置的内容（名字 / 地址或命令 / env），不改归属（见对话框注释）。
+            -->
+            <Button
+              variant="outline"
+              size="default"
+              data-testid="mcp-acts-settings"
+              onclick={() => mcpStore.openEdit(s)}
+            >
               {t().mcp.settings}
             </Button>
             <!--
