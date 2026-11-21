@@ -818,6 +818,29 @@ fn local_day(ms: u64) -> String {
         .expect("时间格式化失败")
 }
 
+/// 某毫秒所在**本地那天**的零点（毫秒）。
+///
+/// ⚠️ 不能用 `ms / DAY * DAY` —— 那是 **UTC** 日界。本地 +08:00 时它对应本地
+///    08:00，凌晨跑测试时「今天」会落到昨天（#778 就是这么红的）。
+///    分桶用的是 `chrono::Local` 的 `NaiveDate`，种子跟它对齐才不会错一天。
+fn local_day_start(ms: u64) -> u64 {
+    use chrono::TimeZone;
+    let local = chrono::DateTime::from_timestamp((ms / 1000) as i64, 0)
+        .expect("时间解析失败")
+        .with_timezone(&chrono::Local);
+    let midnight = local
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("本地零点恒有效");
+    // ⚠️ 用 `.earliest()` 而不是 `.single()`：夏令时切换那天本地 00:00 可能不存在。
+    //    必须跟 ides-core `bucket_by_day` 的取法一致，否则桶 key 对不上。
+    chrono::Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|dt| dt.timestamp_millis() as u64)
+        .unwrap_or_else(|| ms / DAY * DAY)
+}
+
 /// 造一个跨三天的库：前天 2 条、昨天 3 条、今天 1 条。
 ///
 /// 每天内部取「当天中午 + i 小时」，保证落在同一天，且不跨日。
@@ -1096,10 +1119,15 @@ async fn judge8_status_has_a_chart_line() {
 async fn judge8_chart_distinguishes_three_kinds_of_zero() {
     let store = Arc::new(InMemoryStore::new());
     let now = now();
-    let day_start = now / DAY * DAY;
-    // 出生在 9 天前，然后中间留 3 天真空白，今天有
-    seed_one(&store, "出生那天", day_start - 9 * DAY + 3_600_000);
-    seed_one(&store, "今天的", day_start + 3_600_000);
+    // ⚠️ 种子按**本地**日界放（#778）：`now / DAY * DAY` 是 UTC 日界，
+    //    本地凌晨跑时「今天」会种到昨天，整条测试的语义就没了。
+    let today_start = local_day_start(now);
+    // 「今天的」取今天已过去那段的正中间：既不在未来，也不会跨到昨天
+    // （本地 00:00:00.x 那一瞬 `now == today_start`，取它自己也仍在今天）。
+    let today_point = today_start + (now - today_start) / 2;
+    // 出生在 9 天前的中午（用半天偏移而不是 +1h：夏令时那天只有 23/25 小时）
+    seed_one(&store, "出生那天", today_start - 9 * DAY + 12 * 3_600_000);
+    seed_one(&store, "今天的", today_point);
     let view = LegionMemoryView::new(store);
     let tool = LegionMemoryStatusTool::new(view);
 
@@ -1109,9 +1137,15 @@ async fn judge8_chart_distinguishes_three_kinds_of_zero() {
     let chart = chart_line(&out);
     assert!(chart.contains("─"), "⭐ 出生前要有 ─：{chart}");
     assert!(chart.contains("·"), "⭐ 真空白要有 ·：{chart}");
+    // ⭐ 验**今天那一格**（图表最后一格），不是「图上随便有根柱」。
+    //
+    // ⚠️ 旧写法 `chart.contains("▁") || ...` 结构上不可失败：库非空 ⇔ 至少一格
+    //    count > 0 ⇔ 图上至少一根柱（空库在 render 里更早就 return「按天统计不可用」了，
+    //    轮不到这条断言）。实测（#778）：把今天的数据全删掉，它照样 ok。
+    let last = chart.chars().last().expect("图表行不该为空");
     assert!(
-        chart.contains("▁") || chart.contains("▂") || chart.contains("▃"),
-        "⭐ 有记忆的日子要有柱：{chart}"
+        ('▁'..='▆').contains(&last),
+        "⭐ 今天那格必须有柱（最后一格）：{chart}"
     );
 }
 
