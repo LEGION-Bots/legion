@@ -613,3 +613,89 @@ body {
 .scroll::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---- 侧栏头像「忙碌环」：agent 在干活时，外圈环变成一段旋转的弧 ----
+ *
+ * 用它的是 `App.svelte` 里那个 `<span class="agent-ring-busy">`，
+ * 只在 `livePhaseOf(turn) !== "idle"` 时渲染 —— 判据和理由都在那段注释里。
+ *
+ * ## 为什么不是「一整圈环在转」
+ *
+ * 圆是对称的，转 90° 跟没转在画面上**完全一样**。要让人看见它在动，
+ * 必须先在环上挖一个缺口。所以这里画的是「3/4 弧」而不是「一整个环」。
+ *
+ * ## 形状怎么来的
+ *
+ *     conic-gradient   → 一张饼图，108°~360° 实心（即留 108° 缺口）
+ *     mask（径向渐变） → 把半径 0~14px 挖空，只留 14~16px 那一圈
+ *
+ * 两个叠起来 = 一段 2px 粗的弧，正好落在常态那道 `ring-inset` 环的位置上
+ * （inset ring 2px 也是 14~16px）—— 忙 / 不忙切换时环**不会跳位**。
+ *
+ * ⚠️ mask 里的 `#000` 不是「选了黑色」，是 alpha 掩码的「不透明」那一端。
+ *    mask 只看 alpha，写什么不透明色都一样；`#000` 只是惯例。
+ *    这个文件是 token 定义处，色值闸门不扫这里（见 `check-tokens.mjs`）。
+ */
+.agent-ring-busy {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  --ring-w: 2px;
+  /* ⚠️ **这里不能给 `--ring-c` 赋默认值**（踩过）。
+   *
+   * 颜色是组件选的（选中 → `--primary`），组件那边用的是 Tailwind 任意值类：
+   * `[--ring-c:var(--text-3)]` + `in-data-[active]:[--ring-c:var(--primary)]`。
+   * 那些类生成在 `@layer utilities` 里，而**这个文件是无层的** ——
+   * CSS 的规则是「unlayered 永远赢 layered」⇒ 这里写一行默认值就会把
+   * 组件传进来的颜色**全部盖掉**，而且不报错、只是「选中时环不变色」。
+   *
+   * 实测代价：mock 页上「忙 + 选中」那枚环是灰的（应该橙），跟上一排
+   * 「空闲 + 选中」的橙环对不上 —— 差一点就当成「颜色本来就该这样」发了。
+   *
+   * ⇒ 值只写进 fallback 位：`var(--ring-c, var(--text-3))`。
+   */
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 108deg,
+    var(--ring-c, var(--text-3)) 108deg 360deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--ring-w)),
+    #000 calc(100% - var(--ring-w))
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--ring-w)),
+    #000 calc(100% - var(--ring-w))
+  );
+  /* 组件传 `--ring-anim: none`（外观设置里关了头像动画）—— 弧还在，只是不转 */
+  animation: var(--ring-anim, agent-ring-spin 1.1s linear infinite);
+}
+
+/* 外观设置里关了「头像动画」⇒ 环停住。
+ *
+ * ⚠️ 为什么是**另起一个类**而不是在组件里传 `style:--ring-anim={none}`：
+ *    那条路靠 `var()` 的 fallback 语义 —— 只要变量被定义成空值（哪怕是空串），
+ *    `animation: ` 就是一条**无效声明**，结果是「不转」，看上去像「生效了」，
+ *    其实跟「没配置」区分不开。两个类靠源码顺序叠，行为是确定的。
+ *
+ * 位置必须在 `.agent-ring-busy` 之后（同层、同特异性，后者赢）。 */
+.agent-ring-still {
+  animation: none;
+}
+
+@keyframes agent-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 系统级「减少动态效果」—— 无条件盖过 `--ring-anim`。
+ * 这不是口味，是可达性：前庭功能障碍的人被持续旋转的图形围住会真的不适。 */
+@media (prefers-reduced-motion: reduce) {
+  .agent-ring-busy {
+    animation: none;
+  }
+}

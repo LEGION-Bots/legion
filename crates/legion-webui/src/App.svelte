@@ -68,6 +68,9 @@
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
+import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
+import { isBusy } from "$lib/avatar/phase";
+import { cn } from "$lib/utils.js";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
    *
@@ -140,6 +143,8 @@
    * 两个消费者两个顺序 ⇒ 各取所需，源头只有一份数据。
    */
   const pinnedAgents = getPinnedAgents();
+  /** 外观设置 —— 侧栏忙碌环要不要转，听这里那个「头像动画」开关（见「忙碌环」那段注释） */
+  const prefs = getAvatarPrefs();
   const orderedAgents = $derived(orderAgents(wb.agents, pinnedAgents.value));
   /** 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界 */
   const showPinDivider = $derived(
@@ -644,6 +649,7 @@
                   ></li>
                 {/if}
                 <Sidebar.MenuItem>
+                  {@const busy = isBusy(chat.lastAssistant(a.id))}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
                     onclick={() => {
@@ -892,12 +898,19 @@
                          落在裁剪圈里，两态都可见。
                     -->
                     <div
-                      class="relative size-8 shrink-0
-                             after:pointer-events-none after:absolute after:inset-0
-                             after:rounded-full after:ring-2 after:ring-inset
-                             after:ring-[var(--border)]
-                             group-hover/menu-button:after:ring-[var(--ring)]
-                             in-data-[active]:after:ring-[var(--primary)]"
+                      class={cn(
+                        "relative size-8 shrink-0 after:pointer-events-none after:absolute after:inset-0 after:rounded-full after:ring-2 after:ring-inset after:ring-[var(--border)] group-hover/menu-button:after:ring-[var(--ring)] in-data-[active]:after:ring-[var(--primary)]",
+                        /*
+                         * ⚠️ 忙的时候把上面那道静态环**整体透明掉**，由下面那层弧接管。
+                         *
+                         * 为什么是 `opacity-0` 而不是把 `ring-[var(--border)]` 换成
+                         * `ring-transparent`：两个都是「ring 颜色」这一个 CSS 属性，
+                         * 谁赢取决于 Tailwind 生成顺序、**不取决于写在前还是写在后** ——
+                         * 条件类这么写会出现「有时生效有时不生效」。`opacity` 是独立属性，
+                         * 跟颜色怎么排序都不打架。
+                         */
+                        busy && "after:opacity-0",
+                      )}
                     >
                       <!--
                         ⭐ **会动的头像**（2026-11-12，煊：
@@ -947,6 +960,62 @@
                         selected={a.id === chat.agentId}
                         size={32}
                       />
+                      <!--
+                        ⭐ **忙碌环**：agent 在干活时，头像外圈的环变成一段旋转的弧
+                           （煊 2026-11-21：「agent 在工作中 这个环可以不可以变成 loading 环」）
+
+                        ## 为什么不是「环在转」，而是「环变成了弧」
+
+                        一整圈环旋转，肉眼**看不出在转** —— 圆是对称的，转 90° 跟没转一样。
+                        要让人看见「它在动」，必须先在环上挖一个缺口，转动才有参照。
+                        这就是所有 spinner 的形状来源。
+
+                        ## 两条信息各占一个维度
+
+                        | | 靠什么区分 |
+                        |---|---|
+                        | 忙不忙 | **有没有缺口 + 转不转** |
+                        | 是我打开的 | **颜色**（中性灰 / 品牌橙） |
+
+                        所以忙的时候**不改变颜色** —— 没选中的照样中性，选中的照样橙。
+                        两个维度互不吃掉。（试过「忙就一律变橙」：一排里三个在跑时
+                        分不出哪个是自己打开的；也试过「静态环 + 弧」两道叠着：
+                        32px 上糊成一道。）
+
+                        ## 颜色
+
+                        · 未选中 `--text-3`：比常态的 `--border` 亮两档。
+                          环转起来要能被扫到，用 `--border` 在侧栏底色上几乎量不出来。
+                        · 选中 `--primary`：跟静态环的选中色**完全一致**，
+                          所以「切走再切回来」时那圈橙不会跳色。
+
+                        ## 什么时候转（`busy`）
+
+                        `livePhaseOf(turn) !== "idle"` —— 即 `thinking` / `working`。
+                        `done` / `blocked` 是**演出来的事件**（见 `LiveAgentAvatar`），
+                        不是「在干活」，所以不转。
+
+                        ⚠️ 这里**不用** `LiveAgentAvatar` 内部那个降级过的 phase：
+                          `forSidebar` 会把 `thinking` 变成 `working` 只是为了**画得出来**，
+                          「忙不忙」这件事两者都是忙，跟降级无关。
+
+                        ## ⚠️ 两处会关掉这个动画
+
+                        1. `prefers-reduced-motion`（CSS 里兜，系统级）
+                        2. 外观设置里那个「头像动画」开关 —— 用户说了不动，就不动
+
+                        关了之后**弧还在、只是不转**：状态照样看得见，只是不晃。
+                      -->
+                      {#if busy}
+                        <span
+                          class={cn(
+                            "agent-ring-busy [--ring-c:var(--text-3)] in-data-[active]:[--ring-c:var(--primary)]",
+                            /* 外观设置里的「头像动画」关了 ⇒ 弧不转（见 app.css 里 `.agent-ring-still` 那段） */
+                            !prefs.value.avatarAnim && "agent-ring-still",
+                          )}
+                          aria-hidden="true"
+                        ></span>
+                      {/if}
                       <!--
                         ⭐ **完成红点**（issue #414，煊 2026-11-12）
 

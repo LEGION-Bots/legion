@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantTurn, Iter, MessagePart } from "$lib/chat/reducer";
-import { endedWith, forSidebar, livePhaseOf, withPosition } from "./phase";
+import { endedWith, forSidebar, isBusy, livePhaseOf, withPosition } from "./phase";
 
 /**
  * 判据测试 —— 每条对应 `phase.ts` 里的一个分支或一个**已经被咬过**的边界。
@@ -203,5 +203,42 @@ describe("forSidebar：thinking 降级", () => {
     expect(live).toBe("thinking");
     expect(withPosition(live, false)).toBe("thinking");
     expect(forSidebar(withPosition(live, false))).toBe("working");
+  });
+});
+
+describe("isBusy：侧栏那道忙碌环要不要转", () => {
+  it("没有 turn ⇒ 不忙（历史消息一律静止）", () => {
+    expect(isBusy(null)).toBe(false);
+    expect(isBusy(undefined)).toBe(false);
+  });
+
+  it("正在推理 ⇒ 忙", () => {
+    expect(isBusy(turn("streaming", [iter(1, [thinking("streaming")])]))).toBe(true);
+  });
+
+  it("工具在跑 ⇒ 忙", () => {
+    expect(isBusy(turn("streaming", [iter(1, [tool("running")])]))).toBe(true);
+  });
+
+  it("刚开始（一个字都还没吐）⇒ 忙 —— 环在等的正是这一段", () => {
+    // 这一段没有任何 part 可看。要是判成「不忙」，环会在**最该转的时候**停住。
+    expect(isBusy(turn("streaming", [iter(1, [])]))).toBe(true);
+    expect(isBusy(turn("streaming"))).toBe(true);
+  });
+
+  it.each(["done", "error"] as const)(
+    "⚠️ turn 结束了（%s）⇒ 不忙 —— 环不能在庆祝/报警时还在转",
+    (status) => {
+      // 这两个 turn 会**永远留在 messages 里**。要是这里返回 true，
+      // 打开一个「上次失败过」的会话，那个 agent 的环会几十年后还在转 ——
+      // 跟 `livePhaseOf` 那条「失败是事件不是状态」是同一个判据。
+      expect(isBusy(turn(status, [iter(1, [tool("done")])]))).toBe(false);
+    },
+  );
+
+  it("⚠️ 跑完最后一轮 ⇒ 不忙（环不该跟着 done 一起演）", () => {
+    // done 那条表情是**事件**（4 秒），环是**状态**。两件事不能混成一件。
+    const finished = turn("done", [iter(1, [text("done"), tool("done")])]);
+    expect(isBusy(finished)).toBe(false);
   });
 });

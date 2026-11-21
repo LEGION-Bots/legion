@@ -113,6 +113,30 @@ export function livePhaseOf(turn: AssistantTurn | null | undefined): LivePhase {
 }
 
 /**
+ * ⭐ **这个 agent 现在是不是在干活** —— 侧栏头像那道环要不要转，就看它。
+ *
+ * 就是 `livePhaseOf(turn) !== "idle"` 一行。单独给个名字，是因为
+ * 「忙不忙」和「在干什么」是两个问题，而**它们会被混**：
+ *
+ * | | |
+ * |---|---|
+ * | **谁在用** | `App.svelte` 里那个转的弧（`agent-ring-busy`） |
+ * | **为什么不直接用 `livePhaseOf`** | 调用方只需要布尔。留一个返回三个值的函数在那里，下一个人就会开始 `=== "thinking" \|\| === "working"` —— 将来 `livePhaseOf` 加一个新状态时，那串条件就成了漏改现场 |
+ * | **为什么不用 `LiveAgentAvatar` 里的 phase** | 那里被 `forSidebar` **降级**过（`thinking` → `working`）。那是「32px 下画得出来」的妥协，跟「忙不忙」无关 |
+ *
+ * ## ⚠️ `done` / `blocked` 不算忙
+ *
+ * 它们是一轮跑完后**演**几秒的事件（见 `LiveAgentAvatar` 的边沿检测），
+ * 不是「在干活」。环要是在庆祝/报警时还在转，就是在说「它还在跑」—— 那是假话。
+ *
+ * 这也是为什么**不用 `turn.status` 判**：失败的 turn 会永远留在 messages 里，
+ * 那样打开一个「上次失败过」的会话，环会几十年后还在转。
+ */
+export function isBusy(turn: AssistantTurn | null | undefined): boolean {
+  return livePhaseOf(turn) !== "idle";
+}
+
+/**
  * ⭐ **这一轮结没结束、怎么结束的** —— `null` = 还在跑（或压根没有 turn）。
  *
  * 跟 `livePhaseOf` 是一对：那个回答「在干什么」，这个回答「完了没有、成没成」。
