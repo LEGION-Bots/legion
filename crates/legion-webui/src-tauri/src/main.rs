@@ -985,6 +985,40 @@ async fn register_mcp_server(
     .await
 }
 
+/// ⭐⭐ **装一个 MCP server**（写盘 → 注册 → 握手）—— issue #798。
+///
+/// # 为什么这是一个新命令，不是改 `register_mcp_server`
+///
+/// 两者差的不只是几步：
+///
+/// | | 写盘 | 注册 | 握手 | 谁用 |
+/// |---|---|---|---|
+/// | `register_mcp_server` | ❌ | ✅ | ❌ | 骨架期的 demo 灌数据 |
+/// | `install_mcp_server` | ✅ | ✅ | ✅ | 界面上的「安装」 |
+///
+/// # ⚠️ 它跟 `with_mcp` 的差别：**故意不持锁**
+///
+/// `with_mcp` 的闭包拿的是 `&mut McpManager`（锁住的）。而 install 里那步
+/// 握手最长 30 秒 —— 持锁就是「装一个坏 server ⇒ HUD / 别的 agent 的 attach
+/// 全堵 30 秒」（issue #464）。
+///
+/// ⇒ 只把 `Arc` 和 `Roots` clone 出来，锁的拿放全交给 `legion_core::mcp::install`
+/// 内部那三段式（短锁 → 锁外握手 → 短锁）。**壳不参与锁的编排**，
+/// 否则同一条纪律就有两份实现。
+#[tauri::command]
+async fn install_mcp_server(
+    req: legion_core::mcp::install::InstallRequest,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<legion_core::mcp::install::Installed, String> {
+    let mcp = state.mcp.clone();
+    let roots = state.roots.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        legion_core::mcp::install::install(&mcp, &roots, req).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
 /// 列出注册表（有哪些 server + 各自状态 + 就绪时的工具/界面资源）。
 #[tauri::command]
 async fn list_mcp_servers(
@@ -2238,6 +2272,7 @@ fn main() {
             read_doc_annotations,
             add_doc_highlight,
             register_mcp_server,
+            install_mcp_server,
             list_mcp_servers,
             set_mcp_server_enabled,
             start_mcp_server,

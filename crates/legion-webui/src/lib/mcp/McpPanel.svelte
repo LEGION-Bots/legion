@@ -31,6 +31,7 @@
   import HubView from "./views/HubView.svelte";
   import InstalledView from "./views/InstalledView.svelte";
   import SubsView from "./views/SubsView.svelte";
+  import InstallDialog from "./InstallDialog.svelte";
 
   /** 视图 id → 显示名（走 i18n，不许硬编码） */
   function viewLabel(v: McpView): string {
@@ -155,6 +156,18 @@
     </div>
   </div>
 </PlatformPanel>
+
+<!--
+  ⭐⭐ **安装对话框**（#798）—— 挂在平台面板外。
+
+  为什么放在 `</PlatformPanel>` 之后而不是里面：它是个**走 `DialogContent` 的弹层**
+  （自己有自己的遮罩层、焦点陷阱），塞进面板的 `overflow` 容器里会被裁掉 ——
+  而且发现页那张卡点击后**视图可能已经不在发现页**了。
+
+  ⚠️ 它自己读 `mcpStore.installTarget` 决定开不开 —— 这里只负责“存在”。
+  不传 prop 是故意的：传了就有两份真值（prop 和 store）。
+-->
+<InstallDialog />
 
 <style>
   /**

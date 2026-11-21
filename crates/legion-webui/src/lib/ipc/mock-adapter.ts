@@ -1074,6 +1074,45 @@ export const mockHandlers: MockHandlers = {
     mockMcpRegistry.set(cfg.id, { config: cfg, status: "stopped", enabled: true });
   },
 
+  /**
+   * ⭐ **装一个 server**（#798）—— mock 只能做到「像个样子」。
+   *
+   * ⚠️ 它**不写真盘**（浏览器里没有 Rust）—— 但它**必须真的改动
+   * `mockMcpRegistry`**，否则装完去「已安装」看不见它，而界面上
+   * 会显示成功 —— 那就是一个会骗人的 mock。
+   *
+   * 它也不做握手（没有真进程）⇒ 工具数一律 0。
+   * 判据：这个 mock 验的是**表单 → 请求形状 → 回显**那条链路，
+   * 验不了「Rust 连得对不对」 —— 那必须走真机。
+   */
+  installMcpServer: async ({ req }) => {
+    await maybeDelay();
+    // 模拟 Rust 侧 `validate_short` 的拦截（短名带点 ⇒ `t1.t1.gitea`）
+    if (req.short.includes(".")) {
+      throw new Error(`短名里不能有 '.'：${req.short}`);
+    }
+    const id = req.owner ? `${req.owner}.${req.short}` : req.short;
+    const replaced = mockMcpRegistry.has(id);
+    mockMcpRegistry.set(id, {
+      config: { id, name: req.name ?? req.short, transport: req.transport },
+      status: "stopped",
+      enabled: true,
+    });
+    return {
+      id,
+      // ⚠️ 跟真 Rust 的 `config_path` 保持同一个规则：
+      //    owner 有值 ⇒ `profiles/<owner>/mcp/<short>.toml`，否则 `mcp/<short>.toml`
+      //    （写死一种会在回执里显示错路径 —— 那是「界面说了一个假事实」）
+      toml: req.owner
+        ? `~/.legion/profiles/${req.owner}/mcp/${req.short}.toml`
+        : `~/.legion/mcp/${req.short}.toml`,
+      replaced,
+      toolCount: 0,
+      tools: [],
+      warnings: [],
+    };
+  },
+
   listMcpServers: async () => {
     await maybeDelay();
     return [...mockMcpRegistry.values()].map(mockMcpView);

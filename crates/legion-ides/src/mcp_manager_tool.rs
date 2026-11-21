@@ -24,12 +24,12 @@
 //! ⚠️ 如果将来工具调用变频繁（比如并行调多个 MCP 工具），这里要重估。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
-use legion_core::domain::mcp::{McpServerConfig, McpServerStatus, McpTransport};
+use legion_core::domain::mcp::{McpServerStatus, McpTransport};
 use legion_core::McpManager;
 
 use crate::mcp_registry::McpRegistry;
@@ -514,17 +514,74 @@ impl LegionMcpTool {
     // ─────────────── install ───────────────
 
     fn action_install(&self, args: &serde_json::Value) -> anyhow::Result<String> {
-        let id = self.require_id(args)?;
-        let transport_kind = args
+        let short = self.require_id(args)?;
+        let transport = Self::transport_from_args(args)?;
+
+        // ⭐⭐ **业务在 core**（`legion_core::mcp::install`）—— 这里只做两件事：
+        //
+        // 1. 把 JSON 参数解析成 `InstallRequest`（**壳的活**）
+        // 2. **归属从身份来**（`self.agent_id`）—— 这是 tool 层的策略
+        //
+        // 为什么归属不放 core 的参数上：带 `to=` 的原语是假原语（#444）——
+        // t1 写 `to=t2` 就当场失效，而且比没有更糟（多一层假安全）。
+        // 归属必须跟身份一样从 `LegionScope` 来：构造时绑定，agent 不能自称。
+        //
+        // ⚠️ 短名带 `.` 的拦截、id 拼前缀、覆盖语义、三段式锁 —— 全在 core，
+        //    因为**界面装的时候也要同一套**。抄一遍一定会分叉。
+        let req = legion_core::mcp::install::InstallRequest {
+            short: short.clone(),
+            name: args.get("name").and_then(|v| v.as_str()).map(String::from),
+            owner: self.agent_id.clone(),
+            transport,
+        };
+
+        let out = legion_core::mcp::install::install(&self.manager, &self.roots(), req)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+
+        // ⭐⭐ **回显完整 id** —— 私有装成 `t1.gitea` 而不是 `gitea`。
+        //
+        // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
+        // 不回显的话，它下一步 `attach gitea` 会失败，而**不知道为什么会失败**
+        // —— 那正是今天一直在修的那类静默失效。
+        let hint = if out.id != short {
+            format!(
+                "装好并握手成功（{} 个工具）。\n\n\
+                 ⚠️ 注册名是 **{}**（不是 {}）—— 私有 MCP 自动带 \"<agent>.\" 前缀，\
+                 这样不同 agent 可以各叫 {} 而不撞车。\n\
+                 调 action=attach id={} 才会出现在你的 schema 里。",
+                out.tool_count, out.id, short, short, out.id
+            )
+        } else {
+            format!(
+                "装好并握手成功（{} 个工具）。\
+                 ⚠️ 还没挂给你 —— 调 action=attach id={} 才会出现在你的 schema 里。",
+                out.tool_count, out.id
+            )
+        };
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "status": "connected",
+            "id": out.id,
+            "requested_id": short,
+            "toml": out.toml.display().to_string(),
+            "replaced_existing": out.replaced,
+            "tool_count": out.tool_count,
+            "tools": out.tools,
+            "warnings": out.warnings,
+            "hint": hint,
+        }))?)
+    }
+
+    /// JSON 参数 → [`McpTransport`]（**壳的活**：参数形状只属于 tool 这一层）。
+    fn transport_from_args(args: &serde_json::Value) -> anyhow::Result<McpTransport> {
+        let kind = args
             .get("transport")
             .and_then(|v| v.as_str())
             .unwrap_or("stdio");
-
-        // ── 构造配置（内存里先成形，别急着落盘）──
         let env = read_str_map(args, "env")?;
         let headers = read_str_map(args, "headers")?;
 
-        let transport = match transport_kind {
+        Ok(match kind {
             "stdio" => McpTransport::Stdio {
                 command: args
                     .get("command")
@@ -555,250 +612,7 @@ impl LegionMcpTool {
                     "不认识的 transport {other:?}（只支持 stdio / http）"
                 ))
             }
-        };
-
-        // ⚠️⚠️ **别传前缀**：`install id=t1.gitea` 会变成 `t1.t1.gitea`。
-        //
-        // 这条不是防恶意（agent 给自己加前缀无害），是防**静默的双前缀** ——
-        // 那样它会得到一个 `t1.t1.gitea`，然后 `attach t1.gitea` 找不到，
-        // 而报错里只有「没有叫 t1.gitea 的 server」，看不出是双前缀造成的。
-        if let Some(agent) = self.agent_id.as_deref() {
-            if id.starts_with(&format!("{agent}.")) {
-                let short = id.strip_prefix(&format!("{agent}.")).unwrap_or(&id);
-                return Err(anyhow::anyhow!(
-                    "id 不用带 \"{agent}.\" 前缀 —— 私有 MCP 会自动加。\n\n直接传短名：action=install id={short}\n\n（传 \"{id}\" 会变成 \"{agent}.{id}\"，多一层前缀，之后 attach 找不到）"
-                ));
-            }
-        }
-
-        // ⭐ 先算「写到哪、注册成什么」—— 后面的 config 和 start 都要用
-        let (path, full_id) = self.target(&id);
-        let dir = path.parent().unwrap_or(&self.mcp_dir).to_path_buf();
-
-        let config = McpServerConfig {
-            enabled: true,
-            // ⭐ 注册表 key = 完整 id（私有带 `<agent>.` 前缀，见 `target`）
-            id: full_id.clone(),
-            name: args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&id)
-                .to_string(),
-            // ⚠️ agent install 不带平台域过滤（那只有人能定）。
-            // 平台域是**硬边界** —— agent 能给自己设就等于没有边界。
-            tools_filter: legion_core::domain::mcp::ToolFilter::default(),
-            // ⭐⭐ **归属层**（#444）—— 从 scope 自动填，**不开 `to` 参数**
-            //
-            // | 谁在 install | owner | 含义 |
-            // |---|---|---|
-            // | agent（有 LegionScope） | `Some(自己)` | 私人房间 |
-            // | 没 scope（人 / 测试 / 探针） | `None` | 公共（客厅） |
-            //
-            // ⚠️ **为什么不开参数**：带 `to=` 的原语是假原语 ——
-            //    t1 写 `to=t2` 就当场失效，而且比没有更糟（多一层假安全）。
-            //    归属必须跟身份一样从 LegionScope 来：构造时绑定，agent 不能自称。
-            owner: self.agent_id.clone(),
-            transport,
-        };
-
-        // ⚠️ 明文密钥警告（照 ides）—— 只警告不拦，因为临时调试有正当用法
-        let warnings = warn_plaintext_secrets(&config);
-
-        // ── 写 toml（临时文件 + 原子改名）──
-        //
-        // ⚠️ 为什么原子改名：写到一半崩了会留半残 toml，
-        //    下次启动加载就报一个看不懂的解析错。
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| anyhow::anyhow!("建不了 {}：{e}", dir.display()))?;
-        // ⚠️ 这个字段问的是**注册表里原本有没有同名条目**，不是「磁盘上文件在不在」。
-        //
-        // 🐛 之前写成 `path.exists()` —— 覆盖安装时文件本来就在（马上就重写），
-        //    所以它恒为 true，**永远反映不了「替换了旧注册」这件事**（t1 指出）。
-        let replaced = self
-            .manager
-            .lock()
-            .map(|m| m.list().iter().any(|(existing, _, _)| *existing == full_id))
-            .unwrap_or(false);
-
-        // ⚠️⚠️ **落盘用引用形式，注册用展开后的** —— 两者不能是同一份
-        //
-        // | 位置 | 该是什么 | 为什么 |
-        // |---|---|---|
-        // | 磁盘 toml | `"${secret:t1gitea}"` | 配置可以到处飞，真值只留在原地 |
-        // | 内存 config | 真值 | 起进程要真值，它是 `Command::env()` 的参数 |
-        //
-        // 🐛 2026-11-13：这里原来只写了一行 `write_toml_atomic(&path, &config)`，
-        //    然后拿**同一份** `config` 去 `register` —— 磁盘对了，内存错了。
-        //    后果：进程 env 里是字面量 `${secret:t1gitea}`（17 字符），
-        //    gitea-mcp 报 `invalid token`，**必须重启 legion 才好**
-        //    （重启走 `load_one`，它天然会展开）。
-        //
-        // ⚠️ 展开失败（secret 文件不存在 / 名字不合法 / 展开后还是占位符）
-        //    必须**在写盘之前**就报错 —— 否则磁盘上留一份装不起来的配置，
-        //    而 agent 只看到「注册失败」，不知道该去修哪里。
-        // ⭐⭐ **按装它的那个 agent 的域解析 secret**（#444 阶段 5）
-        //
-        // 这是「agent 能用自己的凭据」的最后一块：
-        // `env: {GITEA_ACCESS_TOKEN: "${secret:gitea}"}` 在 t1 手里读
-        // `profiles/t1/secrets/gitea`（t1 自己的），不是全局那份。
-        //
-        // ⚠️ 没有 agent 身份（人 / 测试 / 探针）⇒ 根域，只看 `~/.legion/secrets/`。
-        //
-        // ⚠️ 落盘**仍然**用未展开的 `config`（引用形式）——
-        //    这条纪律在阶段 0 立的，展开只喂给 `register`。
-        let scope = legion_core::domain::scope::Scope::from_agent(self.agent_id.clone());
-        let runtime_config =
-            legion_core::mcp::loader::expand_secrets_scoped(&config, &self.roots(), &scope)
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "env / headers 里的引用展开失败，**没有写盘**：{e}\n\
-                 \n\
-                 ⚠️ `${{secret:名字}}` 读的是 `~/.legion/secrets/名字`。\n\
-                 先确认那个文件在、内容非空，再重试 install。"
-                    )
-                })?;
-
-        write_toml_atomic(&path, &config)?;
-
-        // ══════════════════════════════════════════════════════════════
-        // 注册 + 起进程 —— ⭐ **三段式，中间那段绝不持锁**（issue #464）
-        //
-        // ## 为什么不能像原来那样「一把锁包住注册 + 握手」
-        //
-        // 原来是这样：
-        //
-        // ```text
-        // let mut mgr = self.manager.lock()?;   ← 上锁
-        // ...
-        // match mgr.start(&id) { ... }          ← 握手（最长 30 秒）一直握着
-        // ```
-        //
-        // `start(&mut self)` 要 `&mut self` ⇒ 必然持锁，而连接是最慢的一步
-        // （spawn + 握手，`CONNECT_TIMEOUT_SECS` = 30 秒上限）。
-        //
-        // 后果**不只是这个 turn 卡住**：这份 manager 是全平台共享的，
-        // 卡住期间 `list` / HUD 态势 / 别的 agent 的 attach **全部排队**。
-        // ⇒ 「装一个坏 server」= 整个 MCP 子系统冻结 30 秒，
-        //    而用户按 STOP 也没用（abort 是协作式的，`select!` 里
-        //    `call_one` 不返回 Pending 就永远轮不到 abort 分支）。
-        //
-        // ## 正确形态就在同一个 crate 里：`start_all` 早就这么写了
-        //
-        // ```text
-        // ① 挑（短锁）        ← 锁放掉
-        // ② 并发连            ← 锁外，各自 spawn + 握手
-        // ③ 收编（短锁）
-        // ```
-        //
-        // 而且 `connect_one` 自己的文档就写着：
-        // 「⚠️ 单独抽出来是为了**并发**…它**不需要 `&mut McpServerConfig`**」
-        //
-        // ⇒ 全仓只有这一处「握着锁调 connect_one」，改掉它就齐了。
-        // ══════════════════════════════════════════════════════════════
-
-        // ── ① 短锁：替换 + 注册 + 取一份配置 ──
-        //
-        // ⚠️ 连的配置要**先 clone 出来**，不能留借用 —— 下一步要放锁。
-        let connect_config = {
-            let mut mgr = self
-                .manager
-                .lock()
-                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
-
-            // ⚠️⚠️ **覆盖语义**：install 的意思是「装成这个样子」，同名就要能覆盖。
-            //
-            // 🐛 之前这里只调了 `shutdown` —— 那只停进程、**Entry 还在**，
-            //    于是下一行 `register` 仍然撞 "server id 重了"，**永远装不回去**。
-            //    必须 shutdown（停）+ unregister（忘）**两件都做**。
-            // ⚠️ 用 `full_id`（私有 MCP 带 `<agent>.` 前缀，#467）——
-            //    注册 / 覆盖 / 报错里说到的都必须是**同一个名字**，
-            //    否则 agent 拿短名去 remove 会失败，而不知道错在哪。
-            if replaced {
-                mgr.shutdown(&full_id).ok();
-                mgr.unregister(&full_id);
-            }
-            let cfg = runtime_config.clone();
-            mgr.register(runtime_config).map_err(|e| {
-                // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
-                //    否则 agent 只看到「注册失败」+ 磁盘上一个它不知道的残留文件
-                //    （t1 2026-11-03 指出：之前这条消息里没提路径）
-                anyhow::anyhow!(
-                    "注册失败：{e}\n\
-                     \n\
-                     配置已写到：{}\n\
-                     不想要了就 remove id={full_id}。",
-                    path.display()
-                )
-            })?;
-            cfg
-        }; // ← ⭐ 锁在这里放掉。下面握手最长 30 秒，**全平台都不再被它堵住**。
-
-        // ── ② 锁外：连接（慢的那一步，也是可能卡的那一步） ──
-        //
-        // ⚠️ 这里**绝不能**出现 `.lock()` —— 判据就是这条。
-        let connected = legion_core::mcp::manager::connect_one(&connect_config);
-
-        // ── ③ 短锁：收编（把结果写回注册表） ──
-        let mut mgr = self
-            .manager
-            .lock()
-            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
-        // ⚠️ 收编用 `full_id`（#467 私有 MCP 带前缀）——
-        //    跟 ① 段注册用的名字必须一致。
-        match mgr.adopt(&full_id, connected) {
-            Ok(()) => {
-                let n = mgr.capability(&full_id).map(|c| c.tools.len()).unwrap_or(0);
-                let tool_names: Vec<String> = mgr
-                    .capability(&full_id)
-                    .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
-                    .unwrap_or_default();
-                Ok(serde_json::to_string_pretty(&serde_json::json!({
-                    "status": "connected",
-                    // ⭐⭐ **回显完整 id** —— 私有装成 `t1.gitea` 而不是 `gitea`。
-                    //
-                    // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
-                    // 不回显的话，它下一步 `attach gitea` 会失败，而**不知道为什么会失败**
-                    // —— 那正是今天一直在修的那类静默失效。
-                    "id": full_id,
-                    "requested_id": id,
-                    "toml": path.display().to_string(),
-                    "replaced_existing": replaced,
-                    "tool_count": n,
-                    "tools": tool_names,
-                    "warnings": warnings,
-                    "hint": if full_id != id {
-                        format!(
-                            "装好并握手成功（{n} 个工具）。\n\n\
-                             ⚠️ 注册名是 **{full_id}**（不是 {id}）—— 私有 MCP 自动带 \"<agent>.\" 前缀，\
-                             这样不同 agent 可以各叫 {id} 而不撞车。\n\
-                             调 action=attach id={full_id} 才会出现在你的 schema 里。"
-                        )
-                    } else {
-                        format!(
-                            "装好并握手成功（{n} 个工具）。\
-                             ⚠️ 还没挂给你 —— 调 action=attach id={full_id} 才会出现在你的 schema 里。"
-                        )
-                    }
-                }))?)
-            }
-            Err(e) => {
-                // 状态已经记成 Failed（manager 内部干的），HUD 会显示
-                let why = e.to_string();
-                Err(anyhow::anyhow!(
-                    "装上了配置但**握手失败**：{why}\n\
-                     \n\
-                     配置文件留着：{}\n\
-                     \n\
-                     常见原因：\n\
-                     · 命令不在 PATH（`which <command>` 看看有没有输出）\n\
-                     · token 没设（`echo $YOUR_TOKEN` 看空不空）\n\
-                     · 网络不通 / 端口被占\n\
-                     \n\
-                     修好之后**再调一次 install 会覆盖**这份配置；不想要了就 remove。",
-                    path.display()
-                ))
-            }
-        }
+        })
     }
 
     // ─────────────── remove ───────────────
@@ -1161,15 +975,6 @@ fn read_str_map(args: &serde_json::Value, key: &str) -> anyhow::Result<BTreeMap<
     Ok(out)
 }
 
-/// 写 toml：临时文件 + 原子改名。
-fn write_toml_atomic(path: &Path, config: &McpServerConfig) -> anyhow::Result<()> {
-    let tmp = path.with_extension("toml.tmp");
-    let body = to_toml(config);
-    std::fs::write(&tmp, body).map_err(|e| anyhow::anyhow!("写不了 {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| anyhow::anyhow!("改名不了 {}: {e}", path.display()))?;
-    Ok(())
-}
-
 /// [`McpServerConfig`] → 磁盘上的扁平 toml 形状。
 ///
 /// ⚠️ **实现在 `legion-core::mcp::loader::to_toml`**（2026-11-14 搬过去的）——
@@ -1178,46 +983,10 @@ fn write_toml_atomic(path: &Path, config: &McpServerConfig) -> anyhow::Result<()
 ///
 /// 这个 `use` 是**故意的**：让本文件里的 `to_toml(...)` 调用点一个字都不用改，
 /// 同时结构上保证只有一份实现。
+/// ⚠️ 只剩**测试**在用（`to_toml_写owner` / `to_toml_公共时不写owner`）——
+/// 生产路径已经改调 `legion_core::mcp::install`，它内部自己写盘（#798）。
+#[cfg(test)]
 use legion_core::mcp::loader::to_toml;
-
-/// 明文密钥检测（照 ides）—— 只**警告**不拦。
-fn warn_plaintext_secrets(config: &McpServerConfig) -> Vec<String> {
-    let mut out = Vec::new();
-    let looks_secret = |k: &str, v: &str| -> bool {
-        let ku = k.to_uppercase();
-        let key_is_secret = ku.contains("TOKEN")
-            || ku.contains("KEY")
-            || ku.contains("SECRET")
-            || ku.contains("PASSWORD");
-        // ⚠️ `${VAR}` 引用是**正确**写法，不算明文
-        key_is_secret && !v.contains("${") && !v.is_empty()
-    };
-
-    match &config.transport {
-        McpTransport::Stdio { env, .. } => {
-            for (k, v) in env {
-                if looks_secret(k, v) {
-                    out.push(format!(
-                        "环境变量 {k} 看起来是明文密钥 —— 建议改成 \"${{{k}}}\" \
-                         并在环境里 export"
-                    ));
-                }
-            }
-        }
-        McpTransport::Http { headers, .. } => {
-            for (k, v) in headers {
-                let vl = v.to_lowercase();
-                if looks_secret(k, v) || vl.contains("bearer ") {
-                    out.push(format!(
-                        "请求头 {k} 看起来是明文密钥 —— 建议改成 \"${{VAR}}\" 引用"
-                    ));
-                }
-            }
-        }
-        McpTransport::InProcess { .. } => {}
-    }
-    out
-}
 
 /// 从 tool 参数里读一个**字符串数组**（`include` 用）。
 ///
@@ -1512,23 +1281,35 @@ mod tests {
     }
 
     /// ⚠️ 没有 scope（人 / 测试 / 探针）⇒ 装出来的就是**公共**的。
+    ///
+    /// ⭐⭐ **必须注入 `with_roots`**（#798 改了，原来不注入也能过）。
+    ///
+    /// 改之前 install 用 `self.mcp_dir` 算路径，而测试传的就是临时目录；
+    /// 现在路径由 `legion_core::mcp::install` 从 `Roots` 算（那是 `config_path`
+    /// 的唯一出口）。**不注入就会走 `Roots::detect()` ⇒ 写进用户真实的 `~/.legion`** ——
+    /// 那是“测试依赖用户环境”的经典坑，而且这次是**写**，比读更糟。
     #[test]
     fn install_没有scope时装成公共() {
         use std::sync::{Arc, Mutex};
 
         use legion_core::McpManager;
 
-        let dir =
-            std::env::temp_dir().join(format!("legion-install-noscope-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let home = std::env::temp_dir().join(format!(
+            "legion-install-noscope-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = legion_core::Roots::from_home(&home);
 
         let tool = super::LegionMcpTool::new(
             None,
             Arc::new(Mutex::new(super::McpRegistry::new())),
             Arc::new(Mutex::new(McpManager::new())),
-            &dir,
-        );
+            roots.mcp(),
+        )
+        .with_roots(roots.clone());
 
         let args = serde_json::json!({
             "id": "probe-public",
@@ -1537,14 +1318,14 @@ mod tests {
         });
         let _ = tool.action_install(&args);
 
-        let written =
-            std::fs::read_to_string(dir.join("probe-public.toml")).expect("配置应该已经写盘");
+        let written = std::fs::read_to_string(roots.mcp().join("probe-public.toml"))
+            .expect("配置应该已经写盘（在注入的 roots 下，不是用户的 ~/.legion）");
         assert!(
             !written.contains("owner"),
             "没 scope 就不该有归属（省略=公共）：{written}"
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// ⭐ **install 落盘与注册是两份 config**（2026-11-13 的真事故）。

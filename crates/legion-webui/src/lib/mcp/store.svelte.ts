@@ -27,6 +27,7 @@ import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
 import type { DiscoveredAgent, McpServerView, RegistryInfo } from "$lib/ipc/contract";
+import type { McpInstallRequest, McpInstallResult } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
 import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
 
@@ -479,6 +480,40 @@ function createMcpStore() {
     installTarget = null;
   }
 
+  /**
+   * ⭐⭐ **装一个 server**（#798）—— 唯一一处调 `installMcpServer` 的地方。
+   *
+   * ## 为什么返结果对象而不抛
+   *
+   * 弹层要把错误**显示在里面**（用户填的东西不能丢，见弹层里那条「刻意不回滚」）。
+   * 抛异常就得在组件里 try/catch + 自己存一份错误状态，而 store 已经有一份了。
+   *
+   * ## ⚠️ 失败时**磁盘上可能已经有文件了**
+   *
+   * 写盘成功、握手失败的场合（`InstallError::Handshake`），Rust 那边把路径
+   * 写进了错误文案 —— 直接展示，不自己编。「文件在哪」是用户唯一能去修的东西。
+   *
+   * ## 成功后要重拉已安装
+   *
+   * 不重拉的话，装完切到「已安装」看不见它 —— 而弹层里刚说「已装好」。
+   * 那是「界面说的和实际不一样」，比不提示更糟。
+   */
+  async function install(
+    req: McpInstallRequest,
+  ): Promise<{ ok: true; result: McpInstallResult } | { ok: false; error: string }> {
+    try {
+      const result = await ipc.call("installMcpServer", { req });
+      // ⚠️ 不 await 也能看到，但 await 了才算「装完就能看到」——
+      //    弹层关掉之前列表已经对了。
+      await loadInstalled();
+      return { ok: true, result };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 装 server 失败", e);
+      return { ok: false, error };
+    }
+  }
+
   function openSettings(server: McpServerView) {
     settingsTarget = server;
   }
@@ -613,6 +648,7 @@ function createMcpStore() {
     toggleExpanded,
     openInstall,
     closeInstall,
+    install,
     openSettings,
     closeSettings,
   };

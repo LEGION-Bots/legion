@@ -1493,6 +1493,54 @@ export const zh = {
     added: "已添加",
     fromSource: "来自",
 
+    // ── 安装对话框（#798）──
+    /** 弹层标题 */
+    installTitle: "添加 MCP 服务器",
+    installName: "名称",
+    /** ⚠️ 说「前缀自动加」是因为表单里**不允许**填完整 id —— 从源头消灭双前缀 */
+    installNameHint: "短名。前缀按「装给谁」自动加。",
+    installDisplayName: "显示名",
+    installTransport: "运行方式",
+    installTransportCmd: "命令",
+    installTransportHttp: "HTTP",
+    installCmd: "命令",
+    installUrl: "地址",
+    installEnv: "环境变量",
+    installHeaders: "请求头",
+    installAddRow: "添加",
+    installRemoveRow: "删掉这一行",
+    installKey: "名字",
+    installValue: "值",
+    installOwner: "装给",
+    /** 公共 —— 一句话说清「写几个文件」 */
+    installOwnerPublic: "公共",
+    installOwnerPublicHint:
+      "装到公共：所有 agent 共用这一份配置和凭据，只写一个文件。需要每个 agent 用不同 token 的（比如 gitea 那种查别人仓库的）才装到具体 agent。",
+    /** 具体 agent —— 用户定的那句 hint（#798） */
+    installOwnerAgentHint: (name: string) =>
+      "这份配置和凭据只属于「" +
+      name +
+      "」。如果它的 token 不需要按 agent 隔离（大多数公开服务都不需要），装到「公共」更省事 —— 所有 agent 共用一份，不用每个 agent 重复填一遍 token。",
+    /** 写到哪个文件 —— 界面上唯一可验证的事实 */
+    installWillWrite: "文件",
+    installCancel: "取消",
+    installSubmit: "安装并连接",
+    installSubmitting: "正在安装…",
+    /** 同名已存在 ⇒ 继续会覆盖（不是报错） */
+    installOverwrite: (id: string) => "「" + id + "」已经装过 —— 继续会覆盖它。",
+    installOk: (id: string, n: number) => "已装好：" + id + "（" + n + " 个工具）",
+    installOkNoTools: (id: string) =>
+      "已装好：" + id + "（握手成功，但 server 没报任何工具）",
+    installFailed: "装失败",
+    installNeedName: "先填个名字",
+    installNeedUrl: "需要地址",
+    installNeedCmd: "需要命令",
+    /** ⚠️ 分词失败要说清是引号问题，不能说「命令无效」 */
+    installUnclosedQuote: "命令里的引号没有闭合",
+    /** 分词预览 —— 切错了当场看得见，而不是装完报一个握手失败 */
+    installPreview: (cmd: string, args: string[]) =>
+      "将执行：" + cmd + (args.length ? "，参数 " + args.join(" ") : "（无参数）"),
+
     // ── 已安装 ──
     /** 全平台启用中的总代价 —— ⚠️ 停用的不算 */
     totalCost: "全平台启用中的总代价",

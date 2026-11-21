@@ -18,7 +18,10 @@ import {
   installKinds,
   nextPageQuery,
   searchEntries,
+  shortNameFromRegistry,
   sourceIds,
+  splitCommand,
+  suggestCommand,
   totalEnabledCost,
   windowShare,
   CONTEXT_WINDOW,
@@ -417,5 +420,112 @@ describe("nextPageQuery", () => {
 
   it("清空搜索框（列表还是旧词的结果）⇒ 不许翻页", () => {
     expect(nextPageQuery("C1", "github", "")).toBeNull();
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════
+ * 安装表单（#798）
+ * ══════════════════════════════════════════════════════════════ */
+
+describe("splitCommand —— 命令分词", () => {
+  it("最常见的形态：npx -y <包名>", () => {
+    expect(splitCommand("npx -y @modelcontextprotocol/server-github")).toEqual({
+      ok: true,
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+    });
+  });
+
+  it("多个连续空格不产生空参数", () => {
+    expect(splitCommand("npx   -y    foo")).toEqual({
+      ok: true,
+      command: "npx",
+      args: ["-y", "foo"],
+    });
+  });
+
+  it("⭐⭐ 引号里的空格不切 —— 切错了就是另一个包", () => {
+    expect(splitCommand('npx -y "@scope/pkg" --flag "a b"')).toEqual({
+      ok: true,
+      command: "npx",
+      args: ["-y", "@scope/pkg", "--flag", "a b"],
+    });
+  });
+
+  it("单引号同理", () => {
+    expect(splitCommand("run 'a b' c")).toEqual({
+      ok: true,
+      command: "run",
+      args: ["a b", "c"],
+    });
+  });
+
+  it("token 中间的引号也能用（--flag=\"a b\"）", () => {
+    expect(splitCommand('foo --flag="a b"')).toEqual({
+      ok: true,
+      command: "foo",
+      args: ["--flag=a b"],
+    });
+  });
+
+  it("不同种引号互不干扰：单引号里的双引号是普通字符", () => {
+    expect(splitCommand(`foo 'a"b'`)).toEqual({
+      ok: true,
+      command: "foo",
+      args: ['a"b'],
+    });
+  });
+
+  it("空引号是一个真空参数（不是「没有这个参数」）", () => {
+    expect(splitCommand('foo "" bar')).toEqual({
+      ok: true,
+      command: "foo",
+      args: ["", "bar"],
+    });
+  });
+
+  it("引号没闭合 ⇒ 报 unclosed（不是「静默当成没有引号」）", () => {
+    expect(splitCommand('npx "unclosed')).toEqual({ ok: false, reason: "unclosed" });
+  });
+
+  it("空 / 全空白 ⇒ 报 empty", () => {
+    expect(splitCommand("")).toEqual({ ok: false, reason: "empty" });
+    expect(splitCommand("   \t ")).toEqual({ ok: false, reason: "empty" });
+  });
+});
+
+describe("shortNameFromRegistry —— 从反向 DNS 派生短名", () => {
+  it("取 / 右边", () => {
+    expect(shortNameFromRegistry("ai.1325/mcp")).toBe("mcp");
+    expect(shortNameFromRegistry("ai.adside/adside")).toBe("adside");
+  });
+
+  it("⭐⭐ 点必须被清掉 —— 短名里的点是归属分隔符，Rust 侧会拦", () => {
+    const got = shortNameFromRegistry("acme/foo.bar");
+    expect(got).not.toContain(".");
+    expect(got).toBe("foo-bar");
+  });
+
+  it("拿不到就回 mcp（不抛错 —— 名字用户可以改）", () => {
+    expect(shortNameFromRegistry("")).toBe("mcp");
+    expect(shortNameFromRegistry("///")).toBe("mcp");
+  });
+
+  it("保住下划线和连字符", () => {
+    expect(shortNameFromRegistry("x/my-mcp_2")).toBe("my-mcp_2");
+  });
+});
+
+describe("suggestCommand —— registry 不给命令，这行是我们拼的", () => {
+  it("npm ⇒ npx -y（实测 registry 里 package 型 6/6 条全是 npm）", () => {
+    expect(suggestCommand("npm", "@extremely-agency/mcp")).toBe("npx -y @extremely-agency/mcp");
+  });
+
+  it("pypi ⇒ uvx", () => {
+    expect(suggestCommand("pypi", "some-mcp")).toBe("uvx some-mcp");
+  });
+
+  it("不认识的类型 ⇒ 只给 identifier（**别编一个不存在的运行器**）", () => {
+    expect(suggestCommand("oci", "ghcr.io/x/y")).toBe("ghcr.io/x/y");
   });
 });
