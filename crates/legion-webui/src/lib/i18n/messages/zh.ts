@@ -1494,6 +1494,8 @@ export const zh = {
     fromSource: "来自",
 
     // ── 安装对话框（#798）──
+    /** 发现页工具栏上那个按钮（#808）—— registry 里没有的东西从这里进 */
+    addCustom: "+ 添加",
     /** 弹层标题 */
     installTitle: "添加 MCP 服务器",
     installName: "名称",
@@ -1524,6 +1526,8 @@ export const zh = {
     /** 写到哪个文件 —— 界面上唯一可验证的事实 */
     installWillWrite: "文件",
     installCancel: "取消",
+    /** ⚠️ 装成之后的按钮 —— 那时没有「取消」可言，动作是「知道了」 */
+    installClose: "关闭",
     installSubmit: "安装并连接",
     installSubmitting: "正在安装…",
     /** 同名已存在 ⇒ 继续会覆盖（不是报错） */
@@ -1538,8 +1542,32 @@ export const zh = {
     /** ⚠️ 分词失败要说清是引号问题，不能说「命令无效」 */
     installUnclosedQuote: "命令里的引号没有闭合",
     /** 分词预览 —— 切错了当场看得见，而不是装完报一个握手失败 */
+    /**
+     * ⚠️ 每个参数用 `[]` 包起来：不加边界的话 `a b` 和 `a`+`b` 看起来一模一样，
+     * 预览就白做了（分词预览的全部意义是「切错了当场看得见」）。
+     */
     installPreview: (cmd: string, args: string[]) =>
-      "将执行：" + cmd + (args.length ? "，参数 " + args.join(" ") : "（无参数）"),
+      "将执行：" +
+      cmd +
+      (args.length ? "，参数 " + args.map((a) => "[" + a + "]").join(" ") : "（无参数）"),
+
+    // ── 粘贴 JSON（#808）──
+    /** 分段控件：表单 / JSON */
+    installTabForm: "表单",
+    installTabJson: "JSON",
+    installJsonPlaceholder:
+      '粘贴一段 JSON —— README 里的 "mcpServers" 写法，或 registry 里的一条都行',
+    /** JSON 态底部的按钮：解析后填进表单（不是直接装） */
+    installJsonApply: "填进表单",
+    installJsonEmpty: "还没粘东西",
+    installJsonSyntax: "JSON 语法不对 —— 括号或逗号少了一个？",
+    installJsonShape: "认不出来 —— 里面既没有 command 也没有 url",
+    /** ⚠️ 不是「格式错」：legion 根本没有 SSE 传输 */
+    installJsonSse: "这是 SSE 传输，legion 目前不支持 —— 如果它同时提供 HTTP 地址，用那个",
+    installJsonDone: "已填进下面的表单，检查一下再装",
+    /** 多条时告诉用户「用了哪一个」—— 静默取第一条等于骗人 */
+    installJsonMulti: (used: string, total: number) =>
+      "这段 JSON 里有 " + total + " 个 server，用了第一个「" + used + "」",
 
     // ── 已安装 ──
     /** 全平台启用中的总代价 —— ⚠️ 停用的不算 */

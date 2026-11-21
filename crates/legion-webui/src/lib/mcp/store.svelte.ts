@@ -31,6 +31,20 @@ import type { McpInstallRequest, McpInstallResult } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
 import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
 
+/**
+ * 安装弹层的数据来源 —— **两种，不能混**。
+ *
+ * | 值 | 预填从哪来 | 典型场景 |
+ * |---|---|---|
+ * | `hub` | `HubEntry`（registry 里的数据） | 发现页点了一张卡片 |
+ * | `custom` | **没有**，全空 | 自己写的 / 内网的 / 同事给的 URL |
+ *
+ * ⚠️ 不是「`custom` 就是一个 `entry: null`」。
+ * 后者界面上看不出区别，但每个读 `entry.xxx` 的地方都得防空 ——
+ * 漏一处就是运行时崩或静默填错。显式两支让编译器帮你数。
+ */
+export type InstallTarget = { kind: "hub"; entry: HubEntry } | { kind: "custom" };
+
 /** 三个视图 —— 内容区头部的切换 */
 export type McpView = "hub" | "installed" | "subs";
 
@@ -126,12 +140,20 @@ function createMcpStore() {
   let expandedId = $state<string | null>(null);
 
   /**
-   * 安装卡里正在看的那个 hub 条目（`null` = 没打开）。
+   * 安装弹层此刻打开的是哪一种（`null` = 没打开）。
    *
    * ⚠️ 记的是**条目本身**而不是 id —— hub 数据会刷新（换源 / 重新拉取），
    * 记 id 的话刷新后可能找不到。这里它是**一次性的临时弹层**，不是持久选择。
+   *
+   * ## 为什么不是 `HubEntry | null`（#808）
+   *
+   * 原来的类型让「自定义」在类型上无法表达：`HubEntry` 的每个字段
+   * （`name` / `install` / `env` / `description`）都是 registry 给的，
+   * 自定义时**一个都没有**。硬凑一个空 `HubEntry` 会让预填逻辑
+   * 对着假数据跑（`shortNameFromRegistry("")` 之类），错得很安静。
+   * ⇒ 显式分成两支，让「有没有 registry 数据」变成类型上的事实。
    */
-  let installTarget = $state<HubEntry | null>(null);
+  let installTarget = $state<InstallTarget | null>(null);
 
   /** 设置弹层里正在改的 server（`null` = 没打开） */
   let settingsTarget = $state<McpServerView | null>(null);
@@ -472,8 +494,19 @@ function createMcpStore() {
     expandedId = expandedId === id ? null : id;
   }
 
+  /** 从发现页某张卡片打开（带着 registry 数据预填） */
   function openInstall(entry: HubEntry) {
-    installTarget = entry;
+    installTarget = { kind: "hub", entry };
+  }
+
+  /**
+   * 打开**空白表单** —— registry 里没有的东西（自己写的 / 内网的 / 本地网关）。
+   *
+   * 这个入口是 #808 的全部意义：这台机器上 8 个 server 一个都不在 registry 里，
+   * 而在此之前的唯一装法是手写 `~/.legion/mcp/*.toml`。
+   */
+  function openCustomInstall() {
+    installTarget = { kind: "custom" };
   }
 
   function closeInstall() {
@@ -647,6 +680,7 @@ function createMcpStore() {
     agentOf,
     toggleExpanded,
     openInstall,
+    openCustomInstall,
     closeInstall,
     install,
     openSettings,

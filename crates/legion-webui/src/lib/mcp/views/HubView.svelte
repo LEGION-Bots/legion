@@ -212,6 +212,19 @@
         value={mcpStore.search}
         oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
       />
+      <!--
+        ⭐ 「+ 添加」—— 这个按钮就是 #808 的全部意义。
+        在此之前，发现页只有「装 registry 里有的」，而这台机器上 8 个 server
+        （本地网关 / 本地二进制 / 内网 gitea）**一个都不在 registry 里**，
+        唯一装法是手工去 ~/.legion/mcp/ 下写 toml。
+      -->
+      <Button
+        variant="outline"
+        size="sm"
+        class="add-btn"
+        data-testid="mcp-add-custom"
+        onclick={() => mcpStore.openCustomInstall()}>{t().mcp.addCustom}</Button
+      >
     </div>
 
     {#if srcIds.length > 1}
@@ -466,6 +479,21 @@
   .search-row {
     flex: none;
     margin-bottom: var(--sp-3);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  /*
+   * 搜索框吃满剩下的宽度，按钮按内容宽 —— 反过来的话输入框会跟着计数变宽。
+   *
+   * ⚠️ 必须 `:global()`：`class="add-btn"` 传给的是 `Button` 组件，
+   * Svelte 编译器在模板里看不到它落在哪个元素上 ⇒ scoped hash 不挂、
+   * 整段失效且报 `Unused CSS selector`（#790 踩过同一个坑）。
+   */
+  .search-row :global(.add-btn) {
+    flex: none;
+    white-space: nowrap;
   }
 
   .search {

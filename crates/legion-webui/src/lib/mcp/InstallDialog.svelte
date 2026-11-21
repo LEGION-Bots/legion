@@ -30,15 +30,18 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Label } from "$lib/components/ui/label/index.js";
+  import { Textarea } from "$lib/components/ui/textarea/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import type { HubEntry } from "./hub/types";
   import type { McpInstallRequest, McpTransport } from "$lib/ipc/contract";
-  import { shortNameFromRegistry, splitCommand, suggestCommand } from "./model";
+  import { parseMcpJson, shortNameFromRegistry, splitCommand, suggestCommand } from "./model";
   import { mcpStore } from "./store.svelte";
 
-  /** 弹层开着时正在装的那条（`null` = 关着） */
-  const entry = $derived(mcpStore.installTarget);
+  /** 弹层开着时正在装的是哪一种（`null` = 关着） */
+  const target = $derived(mcpStore.installTarget);
+  /** registry 条目 —— **只有从卡片进来时才有**（自定义时是 `null`） */
+  const entry = $derived(target?.kind === "hub" ? target.entry : null);
 
   let short = $state("");
   let displayName = $state("");
@@ -49,29 +52,72 @@
   /** 归属：`null` = 公共 */
   let owner = $state<string | null>(null);
 
+  /**
+   * 「表单 / JSON」两态（#808）。
+   *
+   * ⚠️ JSON 态的作用是**填表单**，不是「直接装」：解析完切回表单，
+   * 用户能看见填进去的是什么。直接装的话，一份粘错的 JSON 会变成一个
+   * 装了但握手失败的 server —— 而界面上从来没显示过它到底装了什么。
+   */
+  let jsonMode = $state(false);
+  let jsonText = $state("");
+  let jsonError = $state<string | null>(null);
+  /** 多条时「用了第一个 X（共 N 个）」—— 不让它静默，但文案在 i18n 里 */
+  let jsonExtra = $state<{ used: string; total: number } | null>(null);
+
   let submitting = $state(false);
   let error = $state<string | null>(null);
   /** 装成了：停在这里给回执，不自动关 —— 用户要能看见「写到哪个文件、几个工具」 */
   let done = $state<{ id: string; tools: number; toml: string } | null>(null);
 
-  /** 上一次预填的条目 —— 用来判「是不是换了一条」，避免 effect 自己触发自己 */
-  let lastFilled: HubEntry | null = null;
+  /** 上一次预填的目标 —— 用来判「是不是换了一条」，避免 effect 自己触自己 */
+  let lastFilled: unknown = null;
 
   /**
-   * ⚠️ 用 `$effect` 而不是在打开处初始化：`openInstall()` 在 store 里，
-   * 它只设一个 state。把「预填」放这里，**入口只有一处** ——
-   * 将来加「从 JSON 粘贴入口」时也是走同一个 `installTarget`。
+   * ⚠️ 用 `$effect` 而不是在打开处初始化：`openInstall()` / `openCustomInstall()`
+   * 在 store 里，它们只设一个 state。把「预填」放这里，**入口只有一个** ——
+   * 卡片进来和「+ 添加」进来走同一段。
    */
   $effect(() => {
-    const e = entry;
-    if (!e) {
+    const tg = target;
+    if (!tg) {
       lastFilled = null;
       return;
     }
-    if (e === lastFilled) return;
-    lastFilled = e;
-    fillFrom(e);
+    if (tg === lastFilled) return;
+    lastFilled = tg;
+    if (tg.kind === "hub") fillFrom(tg.entry);
+    else fillEmpty();
   });
+
+  /**
+   * 空白表单 —— 自定义入口。
+   *
+   * ⚠️ `kind` 默认 `http`：实测 registry 94/100 是远程，
+   * 而这台机器上手写的 8 个里 2 个 HTTP、6 个 stdio。
+   * 默认值没有“更对的答案”，选 HTTP 是因为它**不需要拼命令**，
+   * 而命令拼错是这一层最容易犯的错（拿错包名）。
+   */
+  function fillEmpty(): void {
+    short = "";
+    displayName = "";
+    kind = "http";
+    url = "";
+    cmdLine = "";
+    rows = [];
+    owner = null;
+    submitting = false;
+    error = null;
+    done = null;
+    resetJson();
+  }
+
+  function resetJson(): void {
+    jsonMode = false;
+    jsonText = "";
+    jsonError = null;
+    jsonExtra = null;
+  }
 
   function fillFrom(e: HubEntry): void {
     short = shortNameFromRegistry(e.name);
@@ -80,6 +126,7 @@
     submitting = false;
     error = null;
     done = null;
+    resetJson();
 
     if (e.install.kind === "remote") {
       kind = "http";
@@ -176,13 +223,50 @@
     done = { id: res.result.id, tools: res.result.toolCount, toml: res.result.toml };
   }
 
+  /**
+   * 把粘贴的 JSON 解析成表单字段。
+   *
+   * ⚠️ 成功后**切回表单**（不是直接装）：用户得看见填进去的是什么。
+   * 一份粘错的 JSON 直接装，结果是一个装了但握手失败的 server，
+   * 而界面上从头到尾没显示过它装的是什么。
+   */
+  function applyJson(): void {
+    jsonError = null;
+    jsonExtra = null;
+    const r = parseMcpJson(jsonText);
+    if (!r.ok) {
+      jsonError = reasonText(r.reason);
+      return;
+    }
+    const d = r.draft;
+    short = d.short;
+    displayName = d.displayName;
+    kind = d.kind;
+    url = d.url;
+    cmdLine = d.cmdLine;
+    rows = d.rows;
+    error = null;
+    jsonMode = false;
+    // 多条时那句「用了第一个」要留在表单上 —— 不能解析完就把它吃了
+    jsonExtra = r.extra;
+  }
+
+  /** 四种失败话不一样：说「sse 不支持」比说「格式错」有用 */
+  function reasonText(reason: "empty" | "syntax" | "shape" | "sse"): string {
+    const m = t().mcp;
+    if (reason === "empty") return m.installJsonEmpty;
+    if (reason === "syntax") return m.installJsonSyntax;
+    if (reason === "sse") return m.installJsonSse;
+    return m.installJsonShape;
+  }
+
   function avatarOf(name: string): string {
     return name.trim().slice(0, 1).toUpperCase() || "?";
   }
 </script>
 
 <Dialog.Root
-  open={entry !== null}
+  open={target !== null}
   onOpenChange={(v) => {
     if (!v) close();
   }}
@@ -196,6 +280,7 @@
           {t().mcp.installTitle}
         {/if}
       </Dialog.Title>
+      <!-- ⚠️ registry 那行副标题只在卡片进来时才有；自定义时它会是空的 -->
       {#if entry && !done}
         <Dialog.Description>{entry.name}</Dialog.Description>
       {/if}
@@ -208,10 +293,55 @@
         <span class="text-muted-foreground text-xs">{done.toml}</span>
       </div>
       <Dialog.Footer>
-        <Button onclick={close}>{t().mcp.installCancel}</Button>
+        <!-- ⚠️ 成功回执上不能写「取消」：东西已经装上了，没有可取消的 -->
+        <Button data-testid="mcp-install-close" onclick={close}>{t().mcp.installClose}</Button>
       </Dialog.Footer>
-    {:else if entry}
-      <div class="flex max-h-[60vh] flex-col gap-4 overflow-y-auto py-1 pr-1">
+    {:else if target}
+      <!--
+        「表单 / JSON」（#808）—— magpie 也有这一对，它解决的问题很具体：
+        registry 的 packages[] **不给命令**，`npx -y <identifier>` 是我们拼的；
+        从 README 粘一段反而更可靠。⇒ 必须有一条能贴原始 JSON 的路。
+      -->
+      <div class="flex gap-1" role="tablist">
+        <Button
+          variant={jsonMode ? "outline" : "default"}
+          size="sm"
+          role="tab"
+          aria-selected={!jsonMode}
+          data-testid="mcp-install-tab-form"
+          onclick={() => (jsonMode = false)}>{t().mcp.installTabForm}</Button
+        >
+        <Button
+          variant={jsonMode ? "default" : "outline"}
+          size="sm"
+          role="tab"
+          aria-selected={jsonMode}
+          data-testid="mcp-install-tab-json"
+          onclick={() => (jsonMode = true)}>{t().mcp.installTabJson}</Button
+        >
+      </div>
+
+      {#if jsonMode}
+        <div class="flex flex-col gap-2 py-1">
+          <!-- ⚠️ 必须用基元：裸 <textarea> 会让裸元素闸门变红（基元在 components/ui/） -->
+          <Textarea
+            class="min-h-40 font-mono text-xs"
+            bind:value={jsonText}
+            placeholder={t().mcp.installJsonPlaceholder}
+            data-testid="mcp-install-json-text"
+          />
+          {#if jsonError}
+            <span class="text-destructive text-xs" data-testid="mcp-install-json-error">{jsonError}</span>
+          {/if}
+        </div>
+      {:else}
+      <div class="flex max-h-[66vh] flex-col gap-4 overflow-y-auto py-1 pr-1">
+        {#if jsonExtra}
+          <!-- 多条时那句「用了第一个」—— 解析完就吃掉等于静默 -->
+          <span class="text-muted-foreground text-xs" data-testid="mcp-install-json-note"
+            >{t().mcp.installJsonMulti(jsonExtra.used, jsonExtra.total)}</span
+          >
+        {/if}
         <!-- 名称（短名） -->
         <div class="flex flex-col gap-1.5">
           <Label for="mcp-install-name">{t().mcp.installName}</Label>
@@ -318,6 +448,13 @@
             {/each}
           </div>
           <!--
+            ⚠️ **判据在前，解释在后**：`文件：` 那行是「装到哪了」的唯一依据，
+            内容一长就会被挤出可视区 —— 被挤掉的必须是 hint，不能是它。
+          -->
+          <span class="text-muted-foreground text-xs" data-testid="mcp-install-will-write">
+            {t().mcp.installWillWrite}：<code>{targetPath}</code>
+          </span>
+          <!--
             ⭐ 用户定的那句 hint：**凭据不隔离就别装私有**。
             选中具体 agent 时提醒「装公共更省事」，选公共时说清「只写一个文件」。
           -->
@@ -325,9 +462,6 @@
             {owner
               ? t().mcp.installOwnerAgentHint(mcpStore.agentOf(owner)?.name ?? owner)
               : t().mcp.installOwnerPublicHint}
-          </span>
-          <span class="text-muted-foreground text-xs">
-            {t().mcp.installWillWrite}：<code>{targetPath}</code>
           </span>
           {#if willReplace}
             <span class="text-destructive text-xs">{t().mcp.installOverwrite(short)}</span>
@@ -344,12 +478,21 @@
           </div>
         {/if}
       </div>
+      {/if}
 
       <Dialog.Footer>
-        <Button variant="outline" onclick={close}>{t().mcp.installCancel}</Button>
-        <Button disabled={submitting} data-testid="mcp-install-submit" onclick={submit}>
-          {submitting ? t().mcp.installSubmitting : t().mcp.installSubmit}
-        </Button>
+        <Button variant="outline" onclick={jsonMode ? () => (jsonMode = false) : close}
+          >{t().mcp.installCancel}</Button
+        >
+        {#if jsonMode}
+          <Button data-testid="mcp-install-json-apply" onclick={applyJson}
+            >{t().mcp.installJsonApply}</Button
+          >
+        {:else}
+          <Button disabled={submitting} data-testid="mcp-install-submit" onclick={submit}>
+            {submitting ? t().mcp.installSubmitting : t().mcp.installSubmit}
+          </Button>
+        {/if}
       </Dialog.Footer>
     {/if}
   </Dialog.Content>

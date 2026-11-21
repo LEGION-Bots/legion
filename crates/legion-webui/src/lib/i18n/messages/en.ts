@@ -1052,6 +1052,7 @@ export const en: Messages = {
     fromSource: "from",
 
     // ── install dialog (#798) ──
+    addCustom: "+ Add",
     installTitle: "Add an MCP server",
     installName: "Name",
     installNameHint: "Short name. The prefix is added for you, by who you install it for.",
@@ -1077,6 +1078,7 @@ export const en: Messages = {
       " only. If its token does not need to be isolated per agent (most public services do not), installing for Everyone is simpler — all agents share one copy and you fill the token in once.",
     installWillWrite: "File",
     installCancel: "Cancel",
+    installClose: "Close",
     installSubmit: "Install and connect",
     installSubmitting: "Installing…",
     installOverwrite: (id: string) => id + " is already installed — continuing will overwrite it.",
@@ -1090,7 +1092,22 @@ export const en: Messages = {
     installNeedCmd: "A command is required",
     installUnclosedQuote: "A quote in the command is not closed",
     installPreview: (cmd: string, args: string[]) =>
-      "Will run: " + cmd + (args.length ? " with " + args.join(" ") : " (no arguments)"),
+      "Will run: " +
+      cmd +
+      (args.length ? " with " + args.map((a) => "[" + a + "]").join(" ") : " (no arguments)"),
+
+    installTabForm: "Form",
+    installTabJson: "JSON",
+    installJsonPlaceholder:
+      'Paste JSON — either the "mcpServers" form from a README, or one entry from the registry',
+    installJsonApply: "Fill the form",
+    installJsonEmpty: "Nothing pasted yet",
+    installJsonSyntax: "Invalid JSON — a bracket or comma is missing?",
+    installJsonShape: "Unrecognized — it has neither command nor url",
+    installJsonSse: "This is SSE transport, which legion does not support — use its HTTP URL if it has one",
+    installJsonDone: "Filled into the form below — check it before installing",
+    installJsonMulti: (used: string, total: number) =>
+      "That JSON has " + total + " servers; using the first one, \"" + used + "\"",
 
     // ── installed ──
     totalCost: "Total cost when all enabled servers are attached",
