@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let agent = args.next().unwrap_or_else(|| "adai".to_string());
     let day = args.next();
-    let root = std::env::temp_dir().join("legion-chat-dump-probe");
+    let root = std::env::temp_dir().join(format!("legion-chat-dump-probe-{}", std::process::id()));
 
     let db = Arc::new(Db::open(std::path::Path::new(&path))?);
     chat_log::migrate(&db)?;

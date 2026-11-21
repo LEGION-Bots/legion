@@ -117,7 +117,8 @@ async fn main() -> anyhow::Result<()> {
     //    留着它，下次改 `dump_day` 或换索引策略时能当场再量一遍。
     println!("\n⑧ 调档（一天一档）");
     // ⚠️ 落盘根指到临时子目录，别在用户真实的 `$TMPDIR/legion-audit-dump` 里攒东西
-    let probe_root = std::env::temp_dir().join("legion-audit-probe-dump");
+    let probe_root =
+        std::env::temp_dir().join(format!("legion-audit-probe-dump-{}", std::process::id()));
     let dump = LegionAuditDumpTool::new(&scope).with_dump_root(probe_root);
     let mut req = serde_json::Map::new();
     if let Some(d) = &dump_date {

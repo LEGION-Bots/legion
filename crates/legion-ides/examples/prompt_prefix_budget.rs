@@ -82,7 +82,10 @@ fn probe_memory() -> LegionMemoryView {
 }
 
 fn measure_builtin() -> usize {
-    let home = std::env::temp_dir().join("legion-prefix-budget-probe");
+    let home = std::env::temp_dir().join(format!(
+        "legion-prefix-budget-builtin-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&home).expect("建临时家");
     let set = legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()));
 
@@ -135,7 +138,10 @@ fn measure_builtin() -> usize {
 }
 
 fn measure_system_prompt() -> usize {
-    let home = std::env::temp_dir().join("legion-prefix-budget-probe");
+    let home = std::env::temp_dir().join(format!(
+        "legion-prefix-budget-sysprompt-{}",
+        std::process::id()
+    ));
     let spec = legion_core::AgentSpec::new(
         legion_core::domain::agent::AgentIdentity {
             id: "probe".into(),

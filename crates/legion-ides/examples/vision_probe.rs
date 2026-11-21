@@ -114,7 +114,7 @@ async fn main() -> anyhow::Result<()> {
     }
     println!("模型：{model}\n端点：{base}\n");
 
-    let dir = std::env::temp_dir().join("legion-vision-probe");
+    let dir = std::env::temp_dir().join(format!("legion-vision-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let red = dir.join("red.png");
     let green = dir.join("green.png");
