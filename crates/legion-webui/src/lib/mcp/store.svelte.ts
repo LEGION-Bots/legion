@@ -444,6 +444,24 @@ function createMcpStore() {
 
   function setView(v: McpView) {
     view = v;
+    /*
+     * ⭐ 切到「已安装」时重拉（对账发生在 `listMcpServers` 里，#524）。
+     *
+     * ## ⚠️ 为什么写在这里，不写成 `$effect`
+     *
+     * 原来写成 `$effect(() => { if (view === "installed") void loadInstalled() })`，
+     * 它会**自激**：effect 同步调 `loadInstalled()`，而它第一件事就是读
+     * `installedLoading`（那道防重入护栏）—— 这个读会被记进 effect 的依赖面；
+     * 接着它又**写** `installedLoading = true` ⇒ 自己把自己标脏 ⇒ 再跑一遍。
+     *
+     * 真机上恰好被真实 IPC 的耗时稀释成「不停地重拉」；dev 里 `maybeDelay()`
+     * 是 `Promise.resolve()`（微任务、不 yield）⇒ 变成死循环，点「已安装」
+     * 整个渲染进程卡死（实测 129% CPU、CDP 不再响应）。
+     *
+     * 判据：**发命令的时机是「用户做了件事」，不是「某个状态变成了什么」**。
+     * 放事件处理里就不存在依赖面这回事。
+     */
+    if (v === "installed") void loadInstalled();
   }
 
   /**

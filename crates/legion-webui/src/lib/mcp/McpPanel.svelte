@@ -97,12 +97,15 @@
     void mcpStore.loadAgents();
   });
 
-  // ⭐ 切到「已安装」时重新拉（见上面那段：对账发生在那个命令里）
-  $effect(() => {
-    if (mcpStore.view === "installed") {
-      void mcpStore.loadInstalled();
-    }
-  });
+  /*
+   * ⚠️ 这里曾经有一个 `$effect`，用来「切到已安装时重拉」。
+   *
+   * 它会自激：effect 里同步调 `loadInstalled()`，而它读 `installedLoading`
+   * （防重入护栏）并写回去 ⇒ 自己把自己标脏。dev 里那是微任务死循环，
+   * 点「已安装」整页卡死（实测 129% CPU）。
+   *
+   * 已移到 `store.setView()` —— 发命令的时机是用户动作，不是状态变化。
+   */
 </script>
 
 <PlatformPanel title={t().mcp.title}>
