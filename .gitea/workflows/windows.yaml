@@ -238,13 +238,19 @@ jobs:
           $key = Split-Path (Split-Path $ws -Parent) -Leaf
           if ([string]::IsNullOrWhiteSpace($key)) { $key = 'fallback' }
           # ⚠️ 用**独立的根目录** `rust-target-ci-runs`，不和别的（开发机复用的
-          #    `F:\rust-target-ci`）混在一起 —— 下面那句清理会删 1 天前的目录，
+          #    `F:\rust-target-ci`）混在一起 —— 下面那句清理会删 2 小时前的目录，
           #    混着放容易误删别人的东西。
           $env:CARGO_TARGET_DIR = "F:\rust-target-ci-runs\$key-clippy"
           Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
           Write-Output "workspace        = $ws"
 
-          # 顺手清掉 1 天前的旧目录（每 run 一份，不清理会一直堆）
+          # 顺手清掉 2 小时前的旧目录（每 run 一份，不清理会一直堆）
+          #
+          # ⭐ 保留窗口 2h（2026-11-21 实测，issue #740）：单 job 目录「创建→最后写入」
+          #    实测最长 87 秒（8 个样本 25/47/50/51/82/84/86/87s），且 key 由 workspace
+          #    hash 生成、**从不复用**（152 个目录 = 152 个 unique key，无一对成对）
+          #    ⇒ 目录冻住即废，保留 24h 是在等一件永远不会发生的事。
+          #    2h 有约 80 倍余量；稳态占用 1.19 TB → ≈140 GB。
           # ⚠️⚠️ 每个目录单独 try/catch —— 删不掉就跳过，**绝不让清理杀死 job**
           #
           # 2026-11-15 实测（PR #543 job 11110）：原来是
@@ -262,7 +268,7 @@ jobs:
           #    删不掉最多磁盘多占点 —— 一个「清理失败 = 构建失败」的闸门
           #    就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-2) } |
             ForEach-Object {
               try {
                 Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
@@ -370,6 +376,7 @@ jobs:
           Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
           Write-Output "workspace        = $ws"
 
+          # 顺手清掉 2 小时前的旧目录（保留窗口依据见上面 clippy 步的注释，同一判据）
           # ⚠️⚠️ 每个目录单独 try/catch —— 删不掉就跳过，**绝不让清理杀死 job**
           #
           # 2026-11-15 实测（PR #543 job 11110）：原来是
@@ -387,7 +394,7 @@ jobs:
           #    删不掉最多磁盘多占点 —— 一个「清理失败 = 构建失败」的闸门
           #    就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-2) } |
             ForEach-Object {
               try {
                 Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop

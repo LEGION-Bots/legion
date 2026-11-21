@@ -178,11 +178,14 @@ jobs:
           #     这类失败最误导人：明明构建成功了，却卡在找产物。
           "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-          # 顺手清掉 1 天前的旧目录（每 run 一份，不清理会一直堆）。
+          # 顺手清掉 2 小时前的旧目录（每 run 一份，不清理会一直堆）。
+          # ⭐ 保留窗口 2h（2026-11-21 实测，issue #740）：单 job 目录「创建→最后写入」
+          #    实测最长 87 秒，key 由 workspace hash 生成且**从不复用**
+          #    ⇒ 保留 24h 是在等一件永远不会发生的事。依据详见 windows.yaml 同名清理段。
           # ⚠️ 每个目录单独 try/catch：删不掉就跳过，**绝不让清理杀死 job**。
           #    一个「清理失败 = 构建失败」的闸门就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-2) } |
             ForEach-Object {
               try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop }
               catch { Write-Output "cleanup skipped: $($_.FullName) -- $($_.Exception.Message)" }
