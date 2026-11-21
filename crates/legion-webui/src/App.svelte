@@ -495,6 +495,18 @@
             别只包回去，得先想清楚点了干什么。
           -->
           <Sidebar.MenuButton size="lg" class="cursor-default">
+            <!--
+              ⚠️ 这位置是**工作区头像位**，不是产品 logo 位（2026-11-21 煊拍板）。
+
+              shadcn TeamSwitcher 里这儿放的是「当前团队的头像」，右边两行是
+              团队名 + 套餐名（对应 legion / Local）。所以它将来该换成**当前工作区
+              的标识**，legion 本体只算「默认工作区」那一格。
+
+              2026-11-21 换过一版 `LEGION_MARK`（`$lib/components/icons`），煊看到后
+              撤回：「我以为那个东西是产品 LOGO ICON」—— 既然语义是工作区头像，
+              占位图形反而比品牌标记诚实：现在还没有第二个工作区可切。
+              真正该放产品 logo 的登录页左上角已经有真标记了（`LoginPage.svelte`）。
+            -->
             <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
               <GalleryVerticalEnd class="size-4" />
             </div>

@@ -35,10 +35,10 @@
    * 是 `"email" | "sms"` —— **不是** `"phone"`）。
    */
 
-  import GalleryVerticalEnd from "@lucide/svelte/icons/gallery-vertical-end";
   import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "$lib/components/ui/field/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { LEGION_MARK } from "$lib/components/icons";
   import { t } from "$lib/i18n/index.svelte";
   import {
     CODE_LENGTH,
@@ -186,7 +186,8 @@
         <div
           class="bg-primary text-primary-foreground flex size-6 items-center justify-center rounded-md"
         >
-          <GalleryVerticalEnd class="size-4" />
+          <!-- 品牌标记，形状在 `$lib/components/icons`（同侧栏那张卡片） -->
+          <span class="size-4 [&>svg]:size-full">{@html LEGION_MARK}</span>
         </div>
         {t().auth.appName}
       </div>

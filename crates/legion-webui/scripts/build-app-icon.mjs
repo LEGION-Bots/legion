@@ -59,10 +59,20 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEBUI = dirname(HERE); // crates/legion-webui
@@ -166,18 +176,82 @@ if (!/<svg[^>]*viewBox=/.test(svgText)) {
 }
 
 /* ══════════════════════════════════════════════════════════════
+   macOS 的留白 —— 全脚本唯一一处「同一份源、两种渲染」
+   ══════════════════════════════════════════════════════════════
+ *
+ * 2026-11-21 煊：「我们的 icon 在 macOS 上要大一圈」。实测确认了：
+ *
+ *     仓库里 icon.icns 的 ic10（1024）：内容占画布 **100.0%**，四边留白 0
+ *     Apple HIG 的规定：              内容占画布 **80.5%**（1024 里 824 居中）
+ *
+ * ⇒ 同一个 Dock 里，别人家的图标是画在一个四周留空的画布上，我们的是满铺，
+ *    视觉尺寸就大 1/0.805 ≈ **24%**。这不是像素密度问题，是画布留白问题。
+ *
+ * 为什么不能直接改 SVG 留白
+ * --------------------------
+ * 那个 SVG 同时供给 Windows（ico / png / Appx）和 Linux（icon.png）。
+ * Windows 的图标（任务栏、资源管理器）本来就是满铺习惯，统一缩到 80%
+ * 反而让它在 Windows 上显小。⇒ 留白只在**生成 macOS 那一份的时候**加。
+ *
+ * 为什么不是「手画一个带留白的 SVG 当第二份源」
+ * ----------------------------------------------
+ * 那就是两个源，改一处漏一处。这里是把**同一个 svgText** 包一层
+ * `translate + scale` —— 输入还是那一个文件，缩进量是算出来的。
+ *
+ * ⚠️ 只能缩 `icon.icns`：Linux 的 `icon.png` / Windows 的 ico 保持满画布。
+ */
+
+/** Apple HIG：1024 画布上圆角体 824×824 居中 ⇒ 内容占画布 80.47% */
+const MACOS_BODY_RATIO = 824 / 1024;
+
+/** 允许的偏差（千分位误差 + 光栅化取整；实测两档都落在 ±0.3%） */
+const MACOS_BODY_TOLERANCE = 0.01;
+
+/**
+ * 把矢量源整体缩进到 `MACOS_BODY_RATIO`，返回一份新的 SVG 文本。
+ *
+ * 做法是在根 `<svg>` 里面套一层 `<g transform="translate(m m) scale(k)">`：
+ * viewBox 不变，所有坐标整体缩放并居中 —— 不需要解路径数据，也就不会
+ * 因为重写浮点而让图变了样。
+ */
+function macosPaddedSvg() {
+  const vb = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svgText);
+  const side = Number(vb?.[1]);
+  if (!side) throw new Error("SVG 的 viewBox 不是 `0 0 N N`，没法算留白");
+  const margin = (side * (1 - MACOS_BODY_RATIO)) / 2; // 512 基准 ⇒ 50
+  return svgText
+    .replace(/(<svg\b[^>]*>)/, `$1<g transform="translate(${margin} ${margin}) scale(${MACOS_BODY_RATIO})">`)
+    .replace(/<\/svg>\s*$/, "</g></svg>\n");
+}
+
+/* ══════════════════════════════════════════════════════════════
    生成
    ══════════════════════════════════════════════════════════════ */
 
 const OUT = CHECK ? mkdtempSync(join(tmpdir(), "legion-app-icon-")) : ICONS;
 
-console.log(`▶ 从 ${rel(SOURCE)} 生成${CHECK ? "（比对模式，不碰工作区）" : ""}…`);
-try {
-  execFileSync(process.execPath, [TAURI_CLI, "icon", SOURCE, "-o", OUT], {
+function runTauriIcon(svgPath, outDir) {
+  execFileSync(process.execPath, [TAURI_CLI, "icon", svgPath, "-o", outDir], {
     cwd: WEBUI,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
   });
+}
+
+console.log(`▶ 从 ${rel(SOURCE)} 生成${CHECK ? "（比对模式，不碰工作区）" : ""}…`);
+try {
+  runTauriIcon(SOURCE, OUT);
+
+  /* ── macOS 那份：同一份源缩到 824/1024，重新生一遍，**只取 icon.icns** ── */
+  const macDir = mkdtempSync(join(tmpdir(), "legion-app-icon-macos-"));
+  try {
+    const macSvg = join(macDir, "legion-icon-macos.svg");
+    writeFileSync(macSvg, macosPaddedSvg(), "utf8");
+    runTauriIcon(macSvg, join(macDir, "out"));
+    copyFileSync(join(macDir, "out", "icon.icns"), join(OUT, "icon.icns"));
+  } finally {
+    rmSync(macDir, { recursive: true, force: true });
+  }
 } catch (e) {
   console.error("✗ tauri icon 失败：");
   console.error(String(e.stdout ?? "").trim());
@@ -204,6 +278,122 @@ function pngSize(path) {
   const b = readFileSync(path);
   if (b.length < 24 || b.readUInt32BE(0) !== 0x89504e47) return null;
   return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+}
+
+/**
+ * 解 ICNS 容器 → `Map<条目类型, 条目内容>`（**不含 8 字节条目头**）。
+ *
+ * ⚠️ 返回 Map 而不是数组，是因为**要按类型比内容、不能比顺序**：
+ *    Tauri 内部用 HashMap 收集条目，同一份 SVG 连生两次，顺序都可能不同。
+ *
+ * ⚠️ 存的是**去掉头之后**的内容：`ic07` / `ic09` … 这些条目的内容就是一个完整
+ *    的 PNG 文件，留着 8 字节头会让 `pngAlphaBody()` 认不出它（踩过）。
+ *    比对时也按内容比 —— 类型已经在 key 上了，比两次没意义。
+ */
+function parseIcns(bytes) {
+  const m = new Map();
+  let off = 8;
+  while (off + 8 <= bytes.length) {
+    const type = bytes.toString("ascii", off, off + 4);
+    const len = bytes.readUInt32BE(off + 4);
+    if (len < 8) break;
+    m.set(type, bytes.subarray(off + 8, off + len));
+    off += len;
+  }
+  return m;
+}
+
+/**
+ * 解一个 PNG 的 **alpha 通道**，返回内容外框。
+ *
+ * 只支持 8 位、非隔行、带 alpha 的 PNG（RGBA / LA / RGB）—— `tauri icon`
+ * 用 resvg 光栅化出的就是这几种。遇到其它格式**返回 null**（让调用方报
+ * 「验不了」，而不是静默当成通过）。
+ *
+ * @returns {{canvas:number, width:number, height:number, offCenter:number}|null}
+ */
+function pngAlphaBody(png) {
+  if (png.length < 33 || png.readUInt32BE(0) !== 0x89504e47) return null;
+  const w = png.readUInt32BE(16);
+  const h = png.readUInt32BE(20);
+  const bitDepth = png[24];
+  const colorType = png[25];
+  const interlace = png[28];
+  const channels = { 2: 3, 4: 2, 6: 4 }[colorType];
+  if (bitDepth !== 8 || interlace !== 0 || !channels) return null;
+
+  /* 收 IDAT */
+  const idat = [];
+  let off = 8;
+  while (off + 8 <= png.length) {
+    const len = png.readUInt32BE(off);
+    const type = png.toString("ascii", off + 4, off + 8);
+    if (type === "IDAT") idat.push(png.subarray(off + 8, off + 8 + len));
+    if (type === "IEND") break;
+    off += 12 + len;
+  }
+  if (!idat.length) return null;
+
+  /* 逐行反滤波（PNG 规格 §9） */
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = w * channels;
+  if (raw.length < h * (stride + 1)) return null;
+  const pix = Buffer.alloc(h * stride);
+  let p = 0;
+  for (let y = 0; y < h; y++) {
+    const filter = raw[p++];
+    const line = raw.subarray(p, p + stride);
+    p += stride;
+    const cur = pix.subarray(y * stride, (y + 1) * stride);
+    const prev = y > 0 ? pix.subarray((y - 1) * stride, y * stride) : null;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? cur[x - channels] : 0;
+      const b = prev ? prev[x] : 0;
+      const c = prev && x >= channels ? prev[x - channels] : 0;
+      let v = line[x];
+      if (filter === 1) v += a;
+      else if (filter === 2) v += b;
+      else if (filter === 3) v += (a + b) >> 1;
+      else if (filter === 4) {
+        const pa = Math.abs(b - c);
+        const pb = Math.abs(a - c);
+        const pc = Math.abs(a + b - 2 * c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      } else if (filter !== 0) return null;
+      cur[x] = v & 0xff;
+    }
+  }
+
+  /* alpha 外框（阈值 8/255：光栅化的抗锯齿尾巴不算内容） */
+  const ai = channels - 1; // RGB 没有 alpha ⇒ channels-1 = 蓝通道，下面单独处理
+  const hasAlpha = colorType === 6 || colorType === 4;
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const alpha = hasAlpha ? pix[y * stride + x * channels + ai] : 255;
+      if (alpha > 8) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+
+  const left = minX;
+  const right = w - 1 - maxX;
+  const top = minY;
+  const bottom = h - 1 - maxY;
+  return {
+    canvas: w,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+    offCenter: Math.max(Math.abs(left - right), Math.abs(top - bottom)),
+  };
 }
 
 for (const [name, want] of Object.entries(EXPECTED_PNG)) {
@@ -234,21 +424,61 @@ else {
   }
 }
 
-/* ICNS：解条目 */
+/* ICNS：解条目 + **量留白** */
 if (!existsSync(join(OUT, "icon.icns"))) problems.push("缺 icon.icns");
 else {
-  const b = readFileSync(join(OUT, "icon.icns"));
-  const got = [];
-  let off = 8;
-  while (off + 8 <= b.length) {
-    const type = b.toString("ascii", off, off + 4);
-    const len = b.readUInt32BE(off + 4);
-    if (len < 8) break;
-    got.push(type);
-    off += len;
-  }
+  const entries = parseIcns(readFileSync(join(OUT, "icon.icns")));
   for (const want of EXPECTED_ICNS) {
-    if (!got.includes(want)) problems.push(`icon.icns 里没有 ${want}（${ICNS_MEANING[want]}）`);
+    if (!entries.has(want)) problems.push(`icon.icns 里没有 ${want}（${ICNS_MEANING[want]}）`);
+  }
+
+  /*
+   * ⭐ macOS 留白闸门（#icon-padding）
+   *
+   * 为什么非得解像素不可：「生成成功 + 条目齐」不等于图是对的。
+   * 把 `macosPaddedSvg()` 那行删掉，icns 里 8 个条目一个不少、尺寸全对，
+   * 只是图满铺了 —— 那正是这次要修的东西。不解像素就守不住它。
+   *
+   * 量 ic09（512×512）：同一份矢量源缩到哪一档占比都一样，但 512 那一档的
+   * 取整误差最小（128 会四舍五入到 104/128 = 81.2%）。
+   */
+  const smallest = entries.get("ic09");
+  const body = smallest ? pngAlphaBody(smallest) : null;
+  if (!body) {
+    problems.push(`验不了 macOS 留白：icon.icns 的 ic09 不是 8 位非隔行 PNG`);
+  } else {
+    const ratio = body.width / body.canvas;
+    if (Math.abs(ratio - MACOS_BODY_RATIO) > MACOS_BODY_TOLERANCE) {
+      problems.push(
+        `macOS 图标留白不对：内容占画布 ${(ratio * 100).toFixed(1)}%，` +
+          `应为 ${(MACOS_BODY_RATIO * 100).toFixed(1)}%（§macosPaddedSvg 没生效）`,
+      );
+    }
+    if (body.offCenter > 1) {
+      problems.push(`macOS 图标没居中：四边留白不对称（偏 ${body.offCenter}px@512）`);
+    }
+
+    /*
+     * ⭐ 上面那条断言有个自证漏洞：它拿结果去比**生成结果用的那个常数**。
+     * 把 `MACOS_BODY_RATIO` 改成 1，输出和图一起变，它照样绿（真踩了）。
+     *
+     * ⇒ 再钉一条**不靠那个常数**的：Windows / Linux 那份 png 必须是满铺的，
+     *    而 macOS 这份必须**明显更小**。两边本该不同（这正是整件事的目的），
+     *    一旦「忘了给 macOS 加留白」或「把常数改成了 1」，它们就相等了。
+     */
+    const winPng = join(OUT, "icon.png");
+    const winBody = existsSync(winPng) ? pngAlphaBody(readFileSync(winPng)) : null;
+    if (!winBody) {
+      problems.push("验不了「macOS 与 Windows 留白不同」：icon.png 解不出 alpha");
+    } else {
+      const winRatio = winBody.width / winBody.canvas;
+      if (!(ratio <= winRatio - 0.1)) {
+        problems.push(
+          `macOS 图标没有比 png 那份小：icns ${(ratio * 100).toFixed(1)}% / ` +
+            `icon.png ${(winRatio * 100).toFixed(1)}% —— 留白那一步没生效`,
+        );
+      }
+    }
   }
 }
 
@@ -297,21 +527,10 @@ if (CHECK) {
   const freshIcns = join(OUT, "icon.icns");
   if (!existsSync(icnsPath)) drift.push("icon.icns：仓库里没有");
   else {
-    const parseIcns = (p) => {
-      const b = readFileSync(p);
-      const m = new Map();
-      let off = 8;
-      while (off + 8 <= b.length) {
-        const type = b.toString("ascii", off, off + 4);
-        const len = b.readUInt32BE(off + 4);
-        if (len < 8) break;
-        m.set(type, b.subarray(off, off + len));
-        off += len;
-      }
-      return m;
-    };
-    const a = parseIcns(icnsPath);
-    const b = parseIcns(freshIcns);
+    // ⚠️ 比的是 `parseIcns()` 解出来的**按类型**内容（顶部那个函数），
+    //    不是字节 —— 条目顺序每次都不同。
+    const a = parseIcns(readFileSync(icnsPath));
+    const b = parseIcns(readFileSync(freshIcns));
     for (const type of new Set([...a.keys(), ...b.keys()])) {
       const x = a.get(type);
       const y = b.get(type);
