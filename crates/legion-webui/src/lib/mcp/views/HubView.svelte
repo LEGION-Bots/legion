@@ -23,7 +23,6 @@
     filterBySource,
     installKind,
     installKinds,
-    searchEntries,
     sourceIds,
   } from "../model";
   import type { HubEntry } from "../hub/types";
@@ -38,13 +37,30 @@
    */
   let visible = $derived(
     filterByInstall(
-      filterBySource(
-        searchEntries(mcpStore.hubEntries, mcpStore.search),
-        mcpStore.sourceFilter,
-      ),
+      filterBySource(mcpStore.hubEntries, mcpStore.sourceFilter),
       mcpStore.installFilter,
     ),
   );
+
+  /**
+   * ⭐ **列表是不是「当前搜索词」的结果**。
+   *
+   * 输入框比数据先变（防抖 + 一次 3~4 秒的请求）。在这中间：
+   * - 不能点「显示更多」—— 会把新词的第 2 页追加到旧词的结果后面
+   * - 空列表也不能说「没搜到」—— 那是「还没搜」
+   */
+  let stale = $derived(mcpStore.search.trim() !== mcpStore.loadedQuery);
+
+  /** 空态文案：**搜过没结果** 和 **根本没搜过** 是两件事 */
+  let emptyText = $derived.by(() => {
+    const q = mcpStore.loadedQuery;
+    if (q !== "") {
+      return mcpStore.serverSearch
+        ? t().mcp.searchNoMatchServer(q)
+        : t().mcp.searchNoMatchLocal(q, mcpStore.hubScanned);
+    }
+    return t().mcp.sourceAll + " · 0";
+  });
 
   let srcIds = $derived(sourceIds(mcpStore.hubEntries));
   let counts = $derived(countBySource(mcpStore.hubEntries));
@@ -213,11 +229,14 @@
     {/if}
 
     {#if mcpStore.hubLoading && mcpStore.hubEntries.length === 0}
-      <p class="hint">…</p>
+      <p class="hint">{mcpStore.search.trim() !== "" ? t().mcp.searching : "…"}</p>
     {:else if visible.length === 0}
-      <!-- ⚠️ 空 ≠ 错误：这里确实没有匹配的，说清楚是「搜不到」还是「没有」 -->
+      <!--
+        ⚠️ 空 ≠ 错误，也 ≠ 「没有」：
+        搜过没搜到、还没搜、筛得太窄，是三种不同的事实，不能都说成 `全部 · 0`。
+      -->
       <div class="empty">
-        <p>{t().mcp.sourceAll} · 0</p>
+        <p>{stale ? t().mcp.searching : emptyText}</p>
       </div>
     {:else}
       <div class="grid">
@@ -256,7 +275,7 @@
     {/if}
 
 
-    {#if mcpStore.nextCursor}
+    {#if mcpStore.nextCursor && !stale}
       <!-- ⭐ 「显示更多」增量拉（照 magpie）—— 全量 1200+ 条，一次拉完要 30 秒以上 -->
       <div class="more">
         <button class="more-btn" onclick={() => mcpStore.loadMore()} disabled={mcpStore.loadingMore}>

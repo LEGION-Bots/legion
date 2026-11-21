@@ -1,4 +1,4 @@
-import type { HubPage, HubSource } from "./source";
+import type { HubPage, HubQuery, HubSource } from "./source";
 import type { HubEntry } from "./types";
 import { namespaceAuthor } from "./normalize";
 
@@ -272,11 +272,20 @@ const FIXTURES: HubEntry[] = [...FROM_REGISTRY, ...BY_DOCS].map((e) => ({
 export class FakeHubSource implements HubSource {
   readonly id: string;
 
+  /**
+   * ⚠️ **不支持**服务端搜索 —— 它是 12 条内置夹具，没有「服务端」。
+   *
+   * 声明 `false` 不是为了好看：调用方会因此在拿到结果后走本地
+   * `searchEntries`。不声明的话，默认被当成「支持」⇒ 输入什么都不会筛，
+   * 界面上就是「搜索框没反应」。
+   */
+  readonly serverSearch = false;
+
   constructor(id: string = SOURCE_ID) {
     this.id = id;
   }
 
-  async fetch(cursor?: string | null): Promise<HubPage> {
+  async fetch(q?: HubQuery): Promise<HubPage> {
     // ⚠️ 返回**拷贝**（浅拷贝数组 + 深到 env 那一层）：
     // 界面拿去就地排序 / 改字段时，不能反过来污染这份夹具 ——
     // 那会让你以为「数据就是这样」，而真正的源不会给你这个机会。
@@ -287,7 +296,7 @@ export class FakeHubSource implements HubSource {
     // 界面必须能分清「这是内网的」而不是「跟内置的撞了」。
     // ⚠️ 假数据只有一页 —— `nextCursor: null` 明确表示「没有更多了」，
     // 别用空数组表示到底了（那和「这一页没数据」分不开）。
-    void cursor;
+    void q;
     return {
       entries: FIXTURES.map((e) => ({ ...e, source: this.id, env: e.env.map((v) => ({ ...v })) })),
       nextCursor: null,

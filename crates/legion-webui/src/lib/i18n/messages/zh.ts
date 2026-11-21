@@ -1462,7 +1462,27 @@ export const zh = {
     viewSubs: "订阅",
 
     // ── 发现 ──
-    searchPlaceholder: "搜索 MCP 服务器",
+    /**
+     * ⚠️ 写「按名称」不是啰嗦：官方 registry 的 `search` **只匹配 name**
+     * （2026-11-21 实测：`search=github` 的 100 条全部 name 命中，title/description 0 条；
+     * 只在 description 里出现的词 `fact-checked` 查出来是 0 条）。
+     * 写成「搜索 MCP 服务器」等于承诺了描述可搜 —— 那是本平台做不到的事。
+     */
+    searchPlaceholder: "按名称搜索全部 MCP 服务器",
+    /** 搜索请求在飞（3~4 秒）—— 不能拿旧列表冒充新词的结果 */
+    searching: "搜索中…",
+    /**
+     * 服务端搜索：**这是全库的答案**，说「没有」可以理直气壮。
+     * ⚠️ 别说成「没找到匹配的服务器」—— 那听起来像「库里没有这个东西」，
+     * 而实际口径是「按名称搜，没有」。
+     */
+    searchNoMatchServer: (q: string) => "全部 MCP 服务器里没有名称包含「" + q + "」的",
+    /**
+     * 本地兜底（源不支持服务端搜索）：只能说「已加载的这批里没有」。
+     * ⚠️ 这两个文案**不能合并** —— 合并之后用户分不清「库里没有」和「没加载到」。
+     */
+    searchNoMatchLocal: (q: string, n: number) =>
+      "已加载的 " + n + " 个里没有匹配「" + q + "」的（这个源不支持全库搜索）",
     sourceLabel: "来源",
     /** 显示更多（增量拉，照 magpie）*/
     loadMore: "显示更多",

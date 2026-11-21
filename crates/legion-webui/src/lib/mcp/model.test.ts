@@ -16,6 +16,7 @@ import {
   formatTokens,
   installKind,
   installKinds,
+  nextPageQuery,
   searchEntries,
   sourceIds,
   totalEnabledCost,
@@ -385,5 +386,36 @@ describe("groupByOwner", () => {
     // t2 唯一那条是内置的 ⇒ 整个 t2 组不该出现
     const groups = groupByOwner([v("gitea", null), v("t2.x", "t2", false)]);
     expect(groups.map((g) => g.owner)).toEqual([null]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ 翻页请求（#473 搜索接服务端，2026-11-21）
+   ══════════════════════════════════════════════════════════ */
+
+describe("nextPageQuery", () => {
+  it("没有 cursor ⇒ 不翻页（null，不是「翻一个空页」）", () => {
+    expect(nextPageQuery(null, "github", "github")).toBeNull();
+  });
+
+  it("⭐⭐ 翻页**必须**带着产生当前列表的那个词", () => {
+    // 漏了 query：第 2 页起混进全量数据，界面完全看不出来
+    expect(nextPageQuery("C1", "github", "github")).toEqual({ cursor: "C1", query: "github" });
+  });
+
+  it("浏览态（没搜索）翻页也带着空词 —— 空串 = 不筛，不是「别带」", () => {
+    expect(nextPageQuery("C1", "", "")).toEqual({ cursor: "C1", query: "" });
+  });
+
+  it("⭐⭐ 输入框改了词、新结果还没回来 ⇒ 不许翻页", () => {
+    expect(nextPageQuery("C1", "github", "postgres")).toBeNull();
+  });
+
+  it("输入框多打了空格不算改词（trim 之后再比）", () => {
+    expect(nextPageQuery("C1", "github", "  github  ")).toEqual({ cursor: "C1", query: "github" });
+  });
+
+  it("清空搜索框（列表还是旧词的结果）⇒ 不许翻页", () => {
+    expect(nextPageQuery("C1", "github", "")).toBeNull();
   });
 });

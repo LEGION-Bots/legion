@@ -22,6 +22,7 @@
  */
 
 import type { HubEntry } from "./hub/types";
+import { nextPageQuery, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
@@ -59,6 +60,20 @@ function createMcpStore() {
 
   /** 搜索词 + 来源筛选 —— 同属「用户看到什么」的状态，切走再回来该保持 */
   let search = $state("");
+  /**
+   * ⭐ **实际生效的搜索词** —— 「屏幕上这批数据是用哪个词搜出来的」。
+   *
+   * ## 为什么不能直接用 `search`
+   *
+   * `search` 是**输入框里此刻打的字**，它比数据先到（防抖 + 一个网络往返，
+   * 实测官方 registry 一次 3.2~3.9 秒）。两者混用会出两类假象：
+   *
+   * | 混用的后果 | 具体场景 |
+   * |---|---|
+   * | 翻页串味 | 列表是 `github` 的结果，用户已改成 `postgres`，点「显示更多」会把 postgres 的第 2 页追加到 github 结果后面 |
+   * | 空态撒谎 | 输入 `postgres` 但请求还没回来，界面按 `search` 判断「0 条」|
+   */
+  let loadedQuery = $state("");
   let sourceFilter = $state<string>(ALL_SOURCES);
   /**
    * 安装形态筛选（远程 / 包）—— **不是分类**。
@@ -132,6 +147,23 @@ function createMcpStore() {
     new URLSearchParams(window.location.search).get("hub") === "fake"
       ? new FakeHubSource()
       : new OfficialRegistrySource();
+
+  /**
+   * ⭐ **源实际交回来多少条**（本地兜底筛选**之前**的数量）。
+   *
+   * ## 为什么不能拿 `hubEntries.length` 顶替
+   *
+   * 源不支持服务端搜索时，`hubEntries` 是**筛过之后**的结果。
+   * 空态文案要说的「已加载的 N 个里没有匹配」——这个 N 是**筛之前**的总数。
+   * 用筛之后的长度去填，就是真机遇到的那句：
+   *
+   * ```
+   * 已加载的 0 个里没有匹配「zzzznope」的     ← 假数据源明明有 12 条
+   * ```
+   *
+   * 数字来源错了，读起来像「一条都没加载」——**比不写更糟**。
+   */
+  let hubScanned = $state(0);
 
   /** 下一页游标。`null` = 没有更多了 */
   let nextCursor = $state<string | null>(null);
@@ -267,34 +299,84 @@ function createMcpStore() {
   }
 
   /**
-   * 拉发现数据。
+   * 拉发现数据（第一页，带当前搜索词）。
    *
-   * ⚠️ 用 in-flight 合并：重复点「刷新」不该并发跑两遍（会让 loading 闪两次）。
+   * ## ⚠️ 这里**故意没有** `if (loading) return`
+   *
+   * 原来有，那是「重复点『刷新』不并发跑两遍」的写法。加上搜索之后它是 bug：
+   *
+   * ```
+   * 输入 "post"      → 请求 A 在飞（实测 3.2~3.9 秒）
+   * 输入 "postgres"  → 防抖到了 → loadHub() → loading 仍是 true → 直接 return
+   * ⇒ 屏幕上永远是 "post" 的结果，输入框写着 "postgres"
+   * ```
+   *
+   * 而且是**静默**的：不报错、不结束 loading，看起来就像「搜出来就这些」。
+   *
+   * 改成「同词合并 + 序号淘汰」：
+   * - 同一个词还在飞 ⇒ 不重复发（保住原来「不并发跑两遍」）
+   * - 不同的词 ⇒ 照发，用 `seq` 把旧响应丢掉
    */
   let loading = false;
+  /** 正在飞的那个查询词（`null` = 没有请求在飞） */
+  let inFlightQuery: string | null = null;
+  /** 单调递增的请求序号 —— 只有**最新那次**的结果能落到 state 上 */
+  let hubSeq = 0;
+
   async function loadHub() {
-    if (loading) return;
+    const q = search.trim();
+    if (inFlightQuery === q) return;
+    const seq = ++hubSeq;
+    inFlightQuery = q;
     loading = true;
     hubLoading = true;
     hubError = null;
+    /*
+     * ⚠️ **换了词就先清空**。
+     *
+     * 不清的话，请求飞行的 3~4 秒里屏幕上还是**上一个词**的卡片，
+     * 而输入框已经是新词 —— 用户会以为「这些就是 postgres 的结果」。
+     * 那正是「有视觉反馈，但内容和标签对不上」。
+     */
+    if (q !== loadedQuery) {
+      hubEntries = [];
+      nextCursor = null;
+      hubScanned = 0;
+    }
     try {
       // P4：接真源了，`i % 2` 那段假双源的代码已删（那时候是为了让筛选条能验起来）
-      const page = await source.fetch(null);
-      hubEntries = page.entries;
+      const page = await source.fetch({ cursor: null, query: q });
+      // 过期响应：有条更新的请求已经发出，这份结果不能再上屏
+      if (seq !== hubSeq) return;
+      /*
+       * ⚠️ 两种搜索模式**二选一，绝不串**：
+       * 服务端搜完再过一遍本地筛，会把「名字命中但描述里没这个词」的全删掉
+       * （实测 `search=github` 的 100 条，描述里含 github 的是 0 条 —— 全删）。
+       */
+      hubEntries = source.serverSearch ? page.entries : searchEntries(page.entries, q);
+      hubScanned = page.entries.length;
       nextCursor = page.nextCursor;
+      loadedQuery = q;
       // ⭐ 记一次成功（#473 / S4）—— 不记的话订阅页永远显示「还没拉过」
       void markFetched(source.id, true);
     } catch (e) {
+      if (seq !== hubSeq) return;
       /**
        * ⚠️ 失败**不静默吞**，也不假装成空列表（那是撒谎：用户会以为「没有可装的」）。
-       * 这里留 `hubEntries` 不动 —— 拉失败时继续显示上一次拿到的，界面要标「这是旧的」。
+       *
+       * 同一个词的刷新失败 ⇒ 留 `hubEntries` 不动，继续显示上次拿到的。
+       * 换了词的搜索失败 ⇒ 上面已经清空了，不能把旧词的结果贴到新词下面。
        */
       hubError = e instanceof Error ? e.message : String(e);
+      loadedQuery = q;
       // ⚠️ 失败也记 —— 只记成功的话，界面分不清「没点过」和「点了但源挂了」
       void markFetched(source.id, false, hubError ?? undefined);
     } finally {
-      loading = false;
-      hubLoading = false;
+      if (seq === hubSeq) {
+        loading = false;
+        inFlightQuery = null;
+        hubLoading = false;
+      }
     }
   }
 
@@ -312,14 +394,22 @@ function createMcpStore() {
    * 去重是本地一条 `Map`，成本可忽略；赌输了就是界面里同一个 server 出现两次。
    */
   async function loadMore() {
-    if (!nextCursor || loadingMore || loading) return;
+    if (loadingMore || loading) return;
+    /*
+     * ⚠️ 两道守卫（翻页必须带上词、词不一致不许翻）在 `nextPageQuery` 里 ——
+     * 它们是**静默错**，必须能被单测钉住，不能只活在组件里。
+     */
+    const req = nextPageQuery(nextCursor, loadedQuery, search);
+    if (!req) return;
+    const q = req.query;
     loadingMore = true;
     try {
-      const page = await source.fetch(nextCursor);
+      const page = await source.fetch(req);
       const seen = new Set(hubEntries.map((e) => e.name));
       // ⚠️ 新页里跟已加载的重名的，**保留已加载的那条**（先到先得）
       const fresh = page.entries.filter((e) => !seen.has(e.name));
       hubEntries = [...hubEntries, ...fresh];
+      hubScanned += page.entries.length;
       nextCursor = page.nextCursor;
     } catch (e) {
       // ⚠️ 加载更多失败**不清空已加载的** —— 用户已经看到的东西不该消失
@@ -333,8 +423,25 @@ function createMcpStore() {
     view = v;
   }
 
+  /**
+   * 搜索防抖 —— 官方 registry 一次请求 **76.7 KB / 3.2~3.9 秒**（2026-11-21 实测 3 次）。
+   *
+   * 不防抖的话打 `postgres` 是 8 次请求 ≈ 600 KB、接近 30 秒的网络占用，
+   * 而且前 7 次的结果全都要被丢掉。
+   *
+   * ⚠️ 300ms 不是拍的：100~200 太短（连续打字仍会连发），
+   * 500 以上能感觉到「停手之后愣一下才出结果」。
+   */
+  const SEARCH_DEBOUNCE_MS = 300;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
   function setSearch(q: string) {
     search = q;
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void loadHub();
+    }, SEARCH_DEBOUNCE_MS);
   }
 
   function setSourceFilter(s: string) {
@@ -420,6 +527,18 @@ function createMcpStore() {
     },
     get search() {
       return search;
+    },
+    /** ⭐ 当前列表对应的搜索词（不是输入框里那个）—— 界面用它判断「这批是不是新词的结果」 */
+    get loadedQuery() {
+      return loadedQuery;
+    },
+    /** ⭐ 源交回来的总条数（本地兜底筛选**之前**）—— 空态文案用它，不用 `hubEntries.length` */
+    get hubScanned() {
+      return hubScanned;
+    },
+    /** ⭐ 当前源支不支持服务端搜索 —— 决定空态该说「全库没搜到」还是「已加载的没匹配」 */
+    get serverSearch() {
+      return source.serverSearch === true;
     },
     get sourceFilter() {
       return sourceFilter;

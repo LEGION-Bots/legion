@@ -1,4 +1,4 @@
-import type { HubPage, HubSource } from "./source";
+import type { HubPage, HubQuery, HubSource } from "./source";
 import type { HubEntry } from "./types";
 import { normalizeRegistryResponseDetailed } from "./normalize";
 
@@ -60,6 +60,23 @@ export interface OfficialRegistryOptions {
 export class OfficialRegistrySource implements HubSource {
   readonly id = "official";
 
+  /**
+   * 官方 registry **支持**服务端搜索（`?search=`）。
+   *
+   * ## ⚠️ 但它**只搜 name**（2026-11-21 实测 100 条逐条比对）
+   *
+   * | 查询 | 结果 |
+   * |---|---|
+   * | `search=github` | 100 条，**100 条的 name 里都含 github**（title/desc 0 条）|
+   * | `search=fact-checked`（只在 `academy.apexai` 的 description 里） | **0 条** |
+   * | `search=database postgres` | 0 条（不是 AND，是整串子串匹配）|
+   * | `search=GitHub` / `github` | 都是 100 条 ⇒ 大小写不敏感 |
+   *
+   * 所以界面上的 placeholder 写的是「按名称搜索」。
+   * 写成「搜索 MCP 服务器」会让人以为描述也能搜 —— 那是 **本平台不支持的承诺**。
+   */
+  readonly serverSearch = true;
+
   private readonly baseUrl: string;
   private readonly doFetch: typeof fetch;
 
@@ -68,8 +85,8 @@ export class OfficialRegistrySource implements HubSource {
     this.doFetch = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
-  async fetch(cursor?: string | null): Promise<HubPage> {
-    const url = this.buildUrl(cursor);
+  async fetch(q?: HubQuery): Promise<HubPage> {
+    const url = this.buildUrl(q);
 
     let raw: unknown;
     try {
@@ -123,11 +140,20 @@ export class OfficialRegistrySource implements HubSource {
     };
   }
 
-  private buildUrl(cursor?: string | null): string {
+  private buildUrl(q?: HubQuery): string {
     const u = new URL(this.baseUrl);
     // ⚠️⚠️ 必须有它，理由见文件头
     u.searchParams.set("version", "latest");
     u.searchParams.set("limit", String(PAGE_SIZE));
+    /*
+     * ⚠️ **空串不能写进 URL**（2026-11-21 实测）：
+     * `?search=` 和「不带 search」服务端行为一样，但那只今天 ——
+     * 一旦它改成「空串 = 搜空字符串 = 0 条」，搜索框一清空就变空白页。
+     * 判据：**不把「不筛」写成「筛一个空值」**。
+     */
+    const term = (q?.query ?? "").trim();
+    if (term.length > 0) u.searchParams.set("search", term);
+    const cursor = q?.cursor;
     if (cursor) u.searchParams.set("cursor", cursor);
     return u.toString();
   }
