@@ -1141,12 +1141,7 @@ export const en: Messages = {
     removeServer: "Remove",
     addServer: "Add server",
     toolBoundary:
-      "Tools disabled here are unavailable to every agent on this platform — a hard boundary, not just hidden.",
-    /**
-     * ⚠️ Those checkboxes currently disable **nothing** (#473, 2026-11-21).
-     * Say it out loud — otherwise it is a switch that toggles and changes nothing.
-     */
-    toolSwitchNote: "Per-tool switches aren't wired yet — these checkboxes disable nothing.",
+      "To expose fewer tools from a server, add `exclude = [\"*_delete\"]` to its toml — it applies to every agent, a hard boundary, not just hidden.",
 
     // ── Discover sidebar (#473 / 2026-11-21) ──
     /**
