@@ -95,7 +95,6 @@
   import {
     SquareTerminal,
     Plug,
-    GalleryVerticalEnd,
     ChevronsUpDown,
     ChevronRight,
     Plus,
@@ -103,6 +102,7 @@
     Pin,
     LogOut,
   } from "@lucide/svelte";
+  import { LEGION_MARK } from "$lib/components/icons";
   import { startupStep } from "$lib/startup-step";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
@@ -495,8 +495,20 @@
             别只包回去，得先想清楚点了干什么。
           -->
           <Sidebar.MenuButton size="lg" class="cursor-default">
-            <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-              <GalleryVerticalEnd class="size-4" />
+            <!--
+              ⭐ 品牌标记（2026-11-21 煊：「把图标换成我们的 icon」）。
+
+              原来是 lucide 的 `GalleryVerticalEnd` —— 那是 shadcn 骨架阶段
+              随手拿的占位图形，跟 legion 没有任何关系。
+
+              形状在 `$lib/components/icons`（`LEGION_MARK`），几何从应用图标
+              `src-tauri/icons/legion-icon.svg` 推导，`icons.test.ts` 盯着两边
+              别各自演化。颜色走 `currentColor` ⇒ 跟着 chip 的 text 色走。
+            -->
+            <div
+              class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg"
+            >
+              <span class="size-5 [&>svg]:size-full">{@html LEGION_MARK}</span>
             </div>
             <div class="grid flex-1 text-start text-sm leading-tight">
               <span class="truncate font-medium">legion</span>
