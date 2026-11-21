@@ -1637,7 +1637,153 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Visible);
 
+    let builder = match debug_webview_args() {
+        Some(args) => {
+            // ⚠️ **命中必须可观测** —— 否则「我设了环境变量，为什么端口没开」
+            //    只能靠猜。一行 eprintln 的成本，换一次不用怀疑。
+            eprintln!("[legion] 🧪 webview 启动参数（来自 {ENV_WEBVIEW_ARGS}）：{args}");
+            builder.additional_browser_args(&args)
+        }
+        None => builder,
+    };
+
     builder.build()
+}
+
+/// 环境变量名：给 WebView2 加启动参数（调试 / e2e 用）。
+const ENV_WEBVIEW_ARGS: &str = "LEGION_WEBVIEW_ARGS";
+
+/// ⚠️ **wry 自带的默认值，设了 `additional_browser_args` 就会丢**。
+///
+/// tauri 2.12.3 `webview_window.rs:1078` 的原话：
+///
+/// > By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
+/// > so if you use this method, you also need to disable these components by yourself if you want.
+///
+/// 这三个是「关掉 WebView2 自带的 UI / PDF 组件 / SmartScreen」——
+/// legion 的 PDF 预览走**自己的 pdfjs**（`public/pdfjs/`），
+/// 所以「msPdfOOUI 被关掉」是**必须保持**的状态，不是可有可无的优化。
+///
+/// ⇒ 不补回来 = 悄悄把 pdfjs 和有内置查看器时的行为换掉。
+/// 「悄悄错」比「当场炸」毒，所以这里补。
+const WRY_DEFAULT_DISABLE_FEATURES: [&str; 3] =
+    ["msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"];
+
+/// `--disable-features=` 的前缀（拼串和抠值两处都得用同一个）。
+const DISABLE_FEATURES_PREFIX: &str = "--disable-features=";
+
+/// 把调用方给的额外参数补成 wry 能直接用的完整串。**纯函数，可单测。**
+///
+/// # 规则（⚠️ 这里有个设计取舍，不是「怎么都行」）
+///
+/// - 空 / 全空白 ⇒ 只有默认的 `--disable-features`
+/// - 自己写了 `--disable-features=X` ⇒ **X 和默认三项合并、去重**
+/// - 其它情况 ⇒ 末尾追加默认的 `--disable-features`
+///
+/// # ⚠️ 为什么不「尊重调用方」（原样用）
+///
+/// 第一版就是这么写的，结果主断言直接拓了 —— 因为两条规则打架：
+/// 「三个 feature 永远在」跟「原样用调用方的值」不能同时成立。
+///
+/// 选「合并」的理由：
+///
+/// 1. `--disable-features` 写错会**悄悄换掉 PDF 预览行为**，而不是报错；
+///    这个口子是「让 agent 能操作窗口」，不是「让 agent 调 WebView2 的 feature 集」。
+/// 2. 调用方的意图（`X`）不丢 —— 合并而不是覆盖，不制造隐性丢失。
+/// 3. 真想去掉某一项（比如专门调 SmartScreen），该改代码 ——
+///    那种场合需要看得见 review，不该走环境变量静默生效。
+fn compose_browser_args(extra: &str) -> String {
+    fn with_defaults(features: &str) -> String {
+        let mut out: Vec<&str> = Vec::new();
+        // ⚠️ 连调用方**自己内部**的重复也要去 —— 只对「默认项 vs 调用方」去重是不够的：
+        //    写 `--disable-features=msPdfOOUI,msPdfOOUI` 时第一版会留下两个
+        //    （这条是测试拓出来的，不是谁提醒的）。
+        for part in features.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !out.contains(&part) {
+                out.push(part);
+            }
+        }
+        for f in WRY_DEFAULT_DISABLE_FEATURES {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out.join(",")
+    }
+
+    let extra = extra.trim();
+    if extra.is_empty() {
+        return format!(
+            "{DISABLE_FEATURES_PREFIX}{}",
+            WRY_DEFAULT_DISABLE_FEATURES.join(",")
+        );
+    }
+
+    let Some(pos) = extra.find(DISABLE_FEATURES_PREFIX) else {
+        return format!(
+            "{extra} {DISABLE_FEATURES_PREFIX}{}",
+            WRY_DEFAULT_DISABLE_FEATURES.join(",")
+        );
+    };
+
+    let start = pos + DISABLE_FEATURES_PREFIX.len();
+    // 值到下一个空白为止（不假设它是最后一个参数）
+    let end = extra[start..]
+        .find(char::is_whitespace)
+        .map_or(extra.len(), |i| start + i);
+
+    format!(
+        "{}{}{}",
+        &extra[..start],
+        with_defaults(&extra[start..end]),
+        &extra[end..]
+    )
+}
+
+/// 从环境变量读调试参数（**纯函数版**，测试用它，避免 `set_var` 的并发污染）。
+fn debug_webview_args_from(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(compose_browser_args(raw))
+}
+
+/// 从环境变量读调试参数。
+///
+/// # 这个开关是干什么的
+///
+/// 让 **agent / CI 能自己操作真 Tauri 窗口**，不用人肉点。
+/// 典型用法（Windows，开 CDP 端口）：
+///
+/// ```text
+/// LEGION_WEBVIEW_ARGS=--remote-debugging-port=9222
+/// ```
+///
+/// 之后 `curl http://127.0.0.1:9222/json/version` 就有响应，
+/// 可以用任何 CDP 客户端读写 DOM、点按钮、调 `__TAURI_INTERNALS__.invoke`。
+///
+/// # 为什么走环境变量，不走 `tauri.conf.json`
+///
+/// 曾经的做法是 `src-tauri/tauri.e2e.conf.json` + `--config` 覆盖。
+/// **那个做法从 2026-10-31 起就是废的**：窗口从 config 挪到了代码
+/// （[`build_main_window`] 的文档写了原因 —— 要挂 `on_navigation`），
+/// 所以 conf 里再声明一个 `windows[0]` 会直接撞
+/// `a webview with label 'main' already exists`。
+///
+/// ⇒ 环境变量**不参与窗口声明**，只是给 wry 塞一串启动参数，不撞。
+/// 而且它天然**不进 release 包**（没人设就没这回事），
+/// 比「一份专门给 e2e 的配置文件」更不容易被误用。
+///
+/// # ⚠️ 平台边界
+///
+/// tauri 文档：`additional_browser_args` 在 **macOS / Linux / Android / iOS 上 Unsupported**
+/// （是静默无效，不是编译错误）。
+/// ⇒ **只有 Windows + WebView2 这条路成立。**
+/// macOS 的 WKWebView 用的是 WebKit inspector 协议，没有 CDP 那套，
+/// 慢通道在 Mac 上仍然是人肉验收（`docs/e2e-dogfood.md` §4.5）。
+fn debug_webview_args() -> Option<String> {
+    debug_webview_args_from(std::env::var(ENV_WEBVIEW_ARGS).ok().as_deref())
 }
 
 /// 这个 URL 是不是「还在 legion 自己里面」。
@@ -3096,5 +3242,126 @@ mod mcp_view_tests {
         ));
         assert!(j["cost"].is_object(), "Ready 了就该有 cost 对象：{j}");
         assert_eq!(j["cost"]["toolsTokensEst"], 0, "空工具面就是 0：{j}");
+    }
+}
+
+#[cfg(test)]
+mod webview_args_tests {
+    use super::{compose_browser_args, debug_webview_args_from, WRY_DEFAULT_DISABLE_FEATURES};
+
+    /// ⭐ **防回归的主断言**：wry 默认关的那三个组件，必须还在参数串里。
+    ///
+    /// 为什么它是主断言：漏了**不会报错** —— WebView2 会重新启用自带的 PDF 查看器 /
+    /// SmartScreen，而 legion 的 PDF 预览走自己的 pdfjs。
+    /// 症状是「PDF 预览行为变了」，跟「加了个调试参数」在因果上隔了十万八千里。
+    #[test]
+    fn 默认的三个_disable_features_永远在() {
+        for extra in [
+            "",
+            "   ",
+            "--remote-debugging-port=9222",
+            "--remote-debugging-port=9222 --disable-features=foo",
+        ] {
+            let got = compose_browser_args(extra);
+            for feat in ["msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"] {
+                assert!(
+                    got.contains(feat),
+                    "参数串里丢了 {feat}（输入 {extra:?}，得到 {got:?}）—— \
+                     这会让 WebView2 重新启用自带组件，PDF 预览行为悄悄改变"
+                );
+            }
+            assert!(
+                got.contains("--disable-features"),
+                "连 --disable-features 都没有（输入 {extra:?}）"
+            );
+        }
+    }
+
+    #[test]
+    fn 空输入只留默认的_disable_features() {
+        let want = format!(
+            "--disable-features={}",
+            WRY_DEFAULT_DISABLE_FEATURES.join(",")
+        );
+        assert_eq!(compose_browser_args(""), want);
+        assert_eq!(compose_browser_args("   "), want);
+        assert_eq!(compose_browser_args("\n\t "), want);
+    }
+
+    #[test]
+    fn 额外的参数被保留且补上默认值() {
+        let got = compose_browser_args("--remote-debugging-port=9222");
+        assert!(got.starts_with("--remote-debugging-port=9222"));
+        assert!(got.contains(&WRY_DEFAULT_DISABLE_FEATURES.join(",")));
+        // 两段之间要有空格，不能粘成一个 token
+        assert!(got.contains(" "), "拼出来没有分隔符：{got:?}");
+    }
+
+    /// ⚠️ 这条钉的是「**合并**而不是覆盖」：调用方写的 feature 不能丢。
+    ///
+    /// 第一版这条叫「完全尊重」（原样返回），结果跟上面的主断言直接矛盾 ——
+    /// 两条规则不可能同时成立。现在改成两边都要。
+    #[test]
+    fn 自己写的_features_被合并而不是丢掉() {
+        let got = compose_browser_args("--remote-debugging-port=9222 --disable-features=foo,bar");
+
+        // 调用方的没丢
+        assert!(got.contains("foo"), "调用方的 feature 丢了：{got:?}");
+        assert!(got.contains("bar"), "调用方的 feature 丢了：{got:?}");
+        // 默认的三项也在
+        for feat in WRY_DEFAULT_DISABLE_FEATURES {
+            assert!(got.contains(feat), "默认的 {feat} 丢了：{got:?}");
+        }
+        // 而且**只能有一个** --disable-features（两个同名参数行为取决于解析顺序）
+        assert_eq!(
+            got.matches("--disable-features=").count(),
+            1,
+            "出现了多个 --disable-features：{got:?}"
+        );
+        // 端口参数也还在
+        assert!(got.starts_with("--remote-debugging-port=9222"));
+    }
+
+    /// 自己写的 `--disable-features` 不在末尾时，后面的参数不能被吃掉。
+    #[test]
+    fn disable_features_后面还有参数时不丢() {
+        let got = compose_browser_args("--disable-features=foo --lang=zh-CN");
+        assert!(got.contains("foo"), "{got:?}");
+        assert!(got.contains("--lang=zh-CN"), "后面的参数被吃掉了：{got:?}");
+    }
+
+    /// 重复写同一个 feature 不能变成重复项（去重）。
+    #[test]
+    fn 重复的_feature_被去重() {
+        let got = compose_browser_args("--disable-features=msPdfOOUI,msPdfOOUI");
+        assert_eq!(
+            got.matches("msPdfOOUI").count(),
+            1,
+            "同一个 feature 重复了：{got:?}"
+        );
+    }
+
+    #[test]
+    fn 首尾空白被裁掉() {
+        let got = compose_browser_args("  --remote-debugging-port=9222  ");
+        assert!(!got.starts_with(' '), "首部还有空白：{got:?}");
+        assert!(got.starts_with("--remote-debugging-port=9222"));
+    }
+
+    /// 「没设环境变量」和「设了空串」必须都是 None —— 不能把空串当成「要开调试」。
+    #[test]
+    fn 没设或空白都等于没开() {
+        assert_eq!(debug_webview_args_from(None), None);
+        assert_eq!(debug_webview_args_from(Some("")), None);
+        assert_eq!(debug_webview_args_from(Some("   ")), None);
+        assert_eq!(debug_webview_args_from(Some("\t\n")), None);
+    }
+
+    #[test]
+    fn 设了就把完整的串交出去() {
+        let got =
+            debug_webview_args_from(Some("--remote-debugging-port=9222")).expect("设了就该有值");
+        assert!(got.contains("--remote-debugging-port=9222"));
+        assert!(got.contains("msPdfOOUI"), "默认的也要带上：{got:?}");
     }
 }
