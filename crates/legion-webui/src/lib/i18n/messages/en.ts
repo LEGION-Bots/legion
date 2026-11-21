@@ -1060,6 +1060,23 @@ export const en: Messages = {
     addServer: "Add server",
     toolBoundary:
       "Tools disabled here are unavailable to every agent on this platform — a hard boundary, not just hidden.",
+    /**
+     * ⚠️ Those checkboxes currently disable **nothing** (#473, 2026-11-21).
+     * Say it out loud — otherwise it is a switch that toggles and changes nothing.
+     */
+    toolSwitchNote: "Per-tool switches aren't wired yet — these checkboxes disable nothing.",
+
+    // ── Discover sidebar (#473 / 2026-11-21) ──
+    /**
+     * ⚠️ "Install method", NOT "category": the registry has no category field
+     * (only 3 of 800 sampled entries carry `categories`). Calling it a category
+     * would imply the list is exhaustive.
+     */
+    installKindLabel: "Install method",
+    installAll: "All",
+    installRemote: "Remote",
+    /** `package` is the fallback for an unknown registryType — never show the raw value */
+    installOtherPackage: "Other package",
 
     // ── owner grouping (#473 / S3) ──
     /** The shared group label — Xuan picked the short form on 2026-11-14. */
@@ -1074,7 +1091,13 @@ export const en: Messages = {
     disabledNote: "Takes no context at all, so there is no cost to report.",
     toolChars: (desc: number, schema: number) =>
       desc + " chars of description · " + schema + " chars of schema",
-    moreTools: (n: number) => "… " + n + " more tools",
+    /**
+     * ⚠️ Removed (#473, 2026-11-21): the tool list is no longer truncated —
+     * it renders every tool in an inner scroll area. The old 「… N more tools」
+     * line was a plain `<div>` with nothing bound to it.
+     * Keeping the key would invite someone to reintroduce the truncation.
+     */
+    // moreTools: (n: number) => "… " + n + " more tools",
     bdName: "name",
     bdDesc: "desc",
     bdSchema: "schema",

@@ -3,15 +3,19 @@ import { describe, expect, it } from "vitest";
 import type { HubEntry } from "./hub/types";
 import type { CostBreakdown } from "./model";
 import {
+  ALL_INSTALLS,
   ALL_SOURCES,
   groupByOwner,
   breakdownPercent,
   costLevel,
+  countByInstall,
   countBySource,
   dominantShare,
+  filterByInstall,
   filterBySource,
   formatTokens,
   installKind,
+  installKinds,
   searchEntries,
   sourceIds,
   totalEnabledCost,
@@ -251,6 +255,61 @@ describe("installKind", () => {
     expect(installKind(pkg("pypi"))).toBe("pypi");
     expect(installKind(pkg("oci"))).toBe("oci");
     expect(installKind(pkg("something-else"))).toBe("package");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════
+   安装形态筛选（发现页侧栏，#473 / 2026-11-21）
+   ══════════════════════════════════════════════════════════ */
+
+describe("安装形态筛选", () => {
+  const pkgEntry = (name: string, rt: string): HubEntry => ({
+    name,
+    author: "",
+    description: "",
+    version: "1",
+    install: { kind: "package", registryType: rt, identifier: name },
+    env: [],
+    source: "official",
+  });
+
+  /** 混合样本：3 remote + 2 npm + 1 pypi */
+  const MIX: HubEntry[] = [
+    hubEntry("a", "official"),
+    pkgEntry("b", "npm"),
+    hubEntry("c", "official"),
+    pkgEntry("d", "npm"),
+    pkgEntry("e", "pypi"),
+    hubEntry("f", "official"),
+  ];
+
+  it("installKinds 按首次出现顺序去重", () => {
+    expect(installKinds(MIX)).toEqual(["remote", "npm", "pypi"]);
+  });
+
+  it("⚠️ 没有出现过的形态不出现在结果里（不硬编码分类表）", () => {
+    // 实测 npm 6 / pypi 0 / oci 0 —— 列上去就是三项「0」
+    expect(installKinds(MIX)).not.toContain("oci");
+  });
+
+  it("countByInstall 数得对", () => {
+    expect(countByInstall(MIX)).toEqual({ remote: 3, npm: 2, pypi: 1 });
+  });
+
+  it(ALL_INSTALLS + " 返回全部（不是空）", () => {
+    // ⚠️ 跟 filterBySource 同一个易错点：把 "all" 当形态去 filter 会得到空数组
+    expect(filterByInstall(MIX, ALL_INSTALLS)).toHaveLength(6);
+  });
+
+  it("具体形态只返回该形态的", () => {
+    expect(filterByInstall(MIX, "remote").map((e) => e.name)).toEqual(["a", "c", "f"]);
+    expect(filterByInstall(MIX, "npm").map((e) => e.name)).toEqual(["b", "d"]);
+    expect(filterByInstall(MIX, "pypi").map((e) => e.name)).toEqual(["e"]);
+  });
+
+  it("空列表不崩", () => {
+    expect(installKinds([])).toEqual([]);
+    expect(countByInstall([])).toEqual({});
   });
 });
 

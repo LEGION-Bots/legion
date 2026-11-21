@@ -1489,6 +1489,23 @@ export const zh = {
     addServer: "添加服务器",
     /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */
     toolBoundary: "这里关掉的工具，本平台所有 agent 都不能用 —— 这是硬边界，不是「只是不显示」。",
+    /**
+     * ⚠️ 工具行右侧那个勾现在**关不掉任何东西**（#473, 2026-11-21）。
+     * 必须写出来：不写的话就是个“看着能点、点了会翻、什么都不改”的假开关。
+     */
+    toolSwitchNote: "工具级开关还没接线 —— 这些勾现在关不掉任何工具。",
+
+    // ── 发现页侧栏（#473 / 2026-11-21）──
+    /**
+     * ⚠️ 叫「安装方式」不叫「分类」：registry 没有分类字段
+     * （实测 800 条只有 3 条带 categories，0.4%）。
+     * 叫「分类」会让用户以为分类是全的。
+     */
+    installKindLabel: "安装方式",
+    installAll: "全部",
+    installRemote: "远程",
+    /** `package` 是「未知 registryType」的兜底 —— 上屏不能写 package */
+    installOtherPackage: "其它包",
 
     // ── owner 分组（#473 / S3）──
     /**
@@ -1513,7 +1530,12 @@ export const zh = {
     toolChars: (desc: number, schema: number) =>
       desc + " 字描述 · " + schema + " 字 schema",
     /** 「… 其余 N 个工具」 */
-    moreTools: (n: number) => "… 其余 " + n + " 个工具",
+    /**
+     * ⚠️ 已废弃（#473, 2026-11-21）：工具列表现在全部展开 + 内部滚动，
+     * 那句「… 其余 N 个工具」本来就是个点不动的 `<div>`。
+     * 留着这个 key 会诱使下一个人把截断加回来。
+     */
+    // moreTools: (n: number) => "… 其余 " + n + " 个工具",
     /** 成本分解图例 —— 保持短，四个并排 */
     bdName: "工具名",
     bdDesc: "描述",

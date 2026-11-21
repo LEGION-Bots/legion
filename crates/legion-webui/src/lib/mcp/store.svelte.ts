@@ -25,12 +25,26 @@ import type { HubEntry } from "./hub/types";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
-import type { McpServerView, RegistryInfo } from "$lib/ipc/contract";
+import type { DiscoveredAgent, McpServerView, RegistryInfo } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
-import { ALL_SOURCES, groupByOwner } from "./model";
+import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
 
 /** 三个视图 —— 内容区头部的切换 */
 export type McpView = "hub" | "installed" | "subs";
+
+/**
+ * 分组头需要的 agent 身份 —— **只有三个字段**。
+ *
+ * 不直接存 `DiscoveredAgent`：那是「扫目录得到的全部」，带 home / personality /
+ * joined 等一堆界面不用的字段。存窄的形状，下一眼就知道这块数据是给谁用的。
+ */
+export type AgentIdentity = {
+  id: string;
+  /** 显示名 —— Rust 侧已是 **nickname 优先**（`fs_profile_store.rs:269`） */
+  name: string;
+  /** 头像 spec；`undefined` = 没设过 ⇒ 界面退回首字母 */
+  avatar?: DiscoveredAgent["avatar"];
+};
 
 export const MCP_VIEWS: McpView[] = ["hub", "installed", "subs"];
 
@@ -46,6 +60,29 @@ function createMcpStore() {
   /** 搜索词 + 来源筛选 —— 同属「用户看到什么」的状态，切走再回来该保持 */
   let search = $state("");
   let sourceFilter = $state<string>(ALL_SOURCES);
+  /**
+   * 安装形态筛选（远程 / 包）—— **不是分类**。
+   *
+   * ⚠️ 为什么不按「分类」分：官方 registry **没有分类字段**。实测 800 条：
+   * 有 `_meta…publisher-provided.categories` 的只有 3 条（0.4%），
+   * 且两两不重叠；`keywords` 是同样的 3 条。拿它做侧栏 ⇒ 597 条无家可归。
+   * 而 `install.kind` 是每条都有的结构化字段（remote / package）——
+   * **100% 判得出来**，这是唯一能当主轴的真数据。
+   */
+  let installFilter = $state<string>(ALL_INSTALLS);
+
+  /**
+   * ⭐ **agent 身份表**（`id → {name, avatar}`）—— 分组头要用。
+   *
+   * ## 为什么不读 workbench store
+   *
+   * `wb` 是 `App.svelte` 里 `createWorkbenchStore()` 创建的**实例**，不是全局单例，
+   * MCP 面板结构上拿不到它（`pinned-agents` / `avatar-prefs` 那类才是单例）。
+   * 要拿只能走 `listAgents` —— 那就在这里发一次、存一份。
+   *
+   * ⚠️ **不在渲染里发**：只在面板 `onMount` 发一次（跟 `loadInstalled` 同一个时机）。
+   */
+  let agents = $state<AgentIdentity[]>([]);
 
   /**
    * ⭐ **已安装 = 后端注册表里的全部 server**（#473 / S3，2026-11-14 接真数据）。
@@ -141,6 +178,23 @@ function createMcpStore() {
       if (registries.length > 0) void loadRegistries();
     } catch (e) {
       console.warn("[mcp] 记录拉取结果失败（不影响发现页）", e);
+    }
+  }
+
+  /**
+   * ⭐ **拉 agent 身份**（分组头的头像 + 名字）。
+   *
+   * ⚠️ 失败**不往上抛、也不报错条** —— 分组头拿不到头像只是标题行不好看，
+   * 不该让整个「已安装」页变红。退化成显示 owner id（`agentOf` 返回 `null`）。
+   *
+   * 但**不静默**：打一条 warn，排查时这是唯一线索。
+   */
+  async function loadAgents() {
+    try {
+      const r = await ipc.call("listAgents", {});
+      agents = r.agents.map((a) => ({ id: a.id, name: a.name, avatar: a.avatar }));
+    } catch (e) {
+      console.warn("[mcp] 拉 agent 列表失败（分组头退化成 id）", e);
     }
   }
 
@@ -287,6 +341,24 @@ function createMcpStore() {
     sourceFilter = s;
   }
 
+  function setInstallFilter(k: string) {
+    installFilter = k;
+  }
+
+  /**
+   * 按 id 拿 agent 身份 —— **拿不到返回 `null`**。
+   *
+   * ⚠️ 返回 `null` 而不是 `{ id, name: id }`：两种情况的含义不同。
+   * - `null` = 「配置里写着这个 owner，但扫不到对应 profile」（被删了 / 名字打错）
+   * - 有值 = 真的扫到了
+   *
+   * 合并成一个的话，界面就分不出「名字就叫 adai」和「这个 agent 已经没了」。
+   * 界面拿到 `null` 仍然显示 id（诚实），只是没有头像。
+   */
+  function agentOf(id: string): AgentIdentity | null {
+    return agents.find((a) => a.id === id) ?? null;
+  }
+
   /** 展开 / 收起一个 server 行（同时只展开一个 —— 成本对比要能一屏看完） */
   function toggleExpanded(id: string) {
     expandedId = expandedId === id ? null : id;
@@ -309,14 +381,23 @@ function createMcpStore() {
   }
 
   /** 拨一个工具的开 / 关 —— ⚠️ 现在只改内存，接 IPC 后要落盘 */
-  function toggleTool(serverId: string, toolName: string, on: boolean) {
-    const s = installed.find((x) => x.id === serverId);
-    if (!s) return;
-    // 工具列表本身不变（那是 server 报的），变的是「用不用它」——
-    // 真实的开关状态在 Rust 的平台域过滤表里，这里等 IPC 接上
-    void toolName;
-    void on;
-  }
+  /**
+   * ⚠️ **已删除：`toggleTool` 是个空壳**（2026-11-21，#473）。
+   *
+   * 原来它长这样：
+   * ```ts
+   * function toggleTool(serverId, toolName, on) {
+   *   const s = installed.find(...); if (!s) return;
+   *   void toolName; void on;   // ← 什么都不做
+   * }
+   * ```
+   * 注释还写着「真实的开关状态在 Rust 的平台域过滤表里，这里等 IPC 接上」——
+   * 但**没有任何地方调它**，也没任何 IPC 接上。留着它比不写更坏：
+   * 下一个人 grep 到它会以为「已经有人在做了」。
+   *
+   * 真开关要做的时候，一条链是：`ToolFilter.exclude`（已实现、有单测）
+   * → 新 IPC → 落 sidecar（**不能整份重写 toml**，11-15 踩过 admin token 落盘）。
+   */
 
   return {
     get view() {
@@ -342,6 +423,13 @@ function createMcpStore() {
     },
     get sourceFilter() {
       return sourceFilter;
+    },
+    get installFilter() {
+      return installFilter;
+    },
+    /** agent 身份表 —— 分组头用（`agentOf` 是它的查询口） */
+    get agents() {
+      return agents;
     },
     get installed() {
       return installed;
@@ -395,17 +483,19 @@ function createMcpStore() {
     loadHub,
     loadMore,
     loadInstalled,
+    loadAgents,
     loadRegistries,
     setEnabled,
     setView,
     setSearch,
     setSourceFilter,
+    setInstallFilter,
+    agentOf,
     toggleExpanded,
     openInstall,
     closeInstall,
     openSettings,
     closeSettings,
-    toggleTool,
   };
 }
 
