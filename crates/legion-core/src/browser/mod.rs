@@ -65,6 +65,14 @@ pub mod test_lock;
 #[cfg(test)]
 pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// ⚠️ **静态闸门**：碰进程表的测试必须拿 [`TEST_SERIAL`]（#801）。
+///
+/// 上面那把锁是**纪律**，没人检查新用例有没有拿；`launch.rs` 里 16 条 `#[test]`
+/// 曾经只有 4 处拿锁，漏的那条让 CI 连红两次。这条闸门把纪律变成**能红的东西**。
+#[cfg(test)]
+#[path = "lint_tests.rs"]
+mod lint_tests;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
