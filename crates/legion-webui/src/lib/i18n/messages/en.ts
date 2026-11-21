@@ -1117,7 +1117,8 @@ export const en: Messages = {
     disabled: "Disabled",
     settings: "Settings",
     recheck: "Re-check",
-    viewSchema: "View raw schema",
+    actsNotReady:
+      "Settings and delete are not built yet. To change a config, edit the toml file under the group path above.",
     removeServer: "Remove",
     addServer: "Add server",
     toolBoundary:
