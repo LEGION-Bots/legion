@@ -9,7 +9,7 @@
 //!
 //! | action | 干什么 |
 //! |---|---|
-//! | `list` | 有哪些 server、各自什么状态 |
+//! | `list` | 有哪些 server、各能拿多少工具（**拿不到时给原因**，含「被人停用」） |
 //! | `install` | 装一个（写 toml → 起进程 → 验证握手） |
 //! | `remove` | 卸一个（停进程 → 配置移进回收站 → 清注册表 → 清开关记录） |
 //! | `attach` | **挂给我**（工具出现在我的 schema 里） |
@@ -65,7 +65,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "action": {
                     "type": "string",
                     "enum": ["list", "install", "remove", "attach", "detach"],
-                    "description": "要做什么。list=有哪些 server 及状态 / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）。**没有 enable / disable**"
+                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）。**没有 enable / disable**"
                 },
                 "id": {
                     "type": "string",

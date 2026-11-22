@@ -397,7 +397,20 @@ impl LegionMcpTool {
             // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
             //    去掉它，agent 会以为这是个空 server，而不是坏了。
             let (tools, why, cost, cap) = match status {
-                McpServerStatus::Stopped => (0, None, None, None),
+                // ⭐ 「被人停用」也要说清（#837）—— `Stopped` 是 **三种** 成因的合集：
+                //
+                //   ① 配置在、只是还没起   ⇒ attach 起得来
+                //   ② 配置已删（僵尸）     ⇒ attach 起得来，但重启必丢（靠 `config_present` 分）
+                //   ③ **配置在、被人停用** ⇒ **attach 当场被拒**（靠 `error` 分）
+                //
+                // 不填 `error` 的话，① 和 ③ 在 list 里**一字不差** ——
+                // agent 只能去 attach 碰一次才知道是人关的。
+                McpServerStatus::Stopped => {
+                    // ⚠️ 只标「停用」，**不能**把这个分支整个填上：
+                    //    真停用的定义在 `cfg.enabled`，不是「没起」本身。
+                    let why = (!cfg.enabled).then(|| disabled_reason(id));
+                    (0, why, None, None)
+                }
                 // ⭐ **成本也一起报**（#341）：装它的代价，跟「有几个工具」并列
                 McpServerStatus::Ready(cap) => (cap.tools.len(), None, Some(&cap.cost), Some(cap)),
                 McpServerStatus::Failed { why } => (0, Some(why.clone()), None, None),
@@ -791,10 +804,7 @@ impl LegionMcpTool {
             // 不挡的话，下面那行 `start` 会把一个**人明确 disable 的** server
             // 拉起来 ⇒ enable/disable 形同虚设（agent 绕过人的开关 = 提权）。
             if !mgr.is_enabled(&id).unwrap_or(false) {
-                return Err(anyhow::anyhow!(
-                    "server {id:?} 已被停用（enabled = false）—— \
-                     这是**人的**开关，agent 改不了；要用来得让用户先启用它"
-                ));
+                return Err(anyhow::anyhow!(disabled_reason(&id)));
             }
 
             // ⭐⭐ **归属校验**（#444 阶段 2）—— 别人私有的不能挂
@@ -1017,6 +1027,27 @@ impl LegionMcpTool {
 }
 
 // ═══════════ 纯函数（好单测）═══════════
+
+/// 「被人停用」怎么跟 agent 说 —— **全仓只有这一份**（#837）。
+///
+/// # ⚠️ 为什么抽出来
+///
+/// 「这个 server 被人关掉了」有**两个出口**：`list`（提前告知）和 `attach`（当场拒绝）。
+/// 两个出口各写一句文案，或迟或早会写成两个说法 —— 于是 agent 会把它们当成两件事
+/// （一个叫「停用」、一个叫「起不来」），然后去猜。
+///
+/// ⇒ 同一事实一个出口：**文案在这里，两边都调它**。
+///
+/// # ⚠️ 为什么必须说「是人的开关」
+///
+/// 不说的话 agent 的第一反应是换个姿势再试（改名？换 id？传参？），
+/// 而这是**设计上就绕不过去**的（见 `attach` 里的校验）。说清了它才会去问人。
+fn disabled_reason(id: &str) -> String {
+    format!(
+        "server {id:?} 已被停用（enabled = false）—— \
+         这是**人的**开关，agent 改不了；要用来得让用户先启用它"
+    )
+}
 
 fn read_str_map(args: &serde_json::Value, key: &str) -> anyhow::Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
