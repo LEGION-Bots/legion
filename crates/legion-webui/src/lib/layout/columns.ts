@@ -339,8 +339,16 @@ export const DEFAULT_RIGHT_WIDTH = 620;
 /** 右栏宽度的存储键（跟 `legion.submitMode` / `legion.theme` 同族） */
 export const RIGHT_WIDTH_KEY = "legion.rightWidth";
 
-/** 右栏展开状态的存储键 */
-export const RIGHT_OPEN_KEY = "legion.rightOpen";
+/*
+ * ⚠️ **开合状态不持久化**（2026-11-22 现状）：`collapsed` 是 `workbench/store`
+ * 的内存 `$state`，重启后永远展开。
+ *
+ * 这里原本还有 `RIGHT_OPEN_KEY = "legion.rightOpen"` + `parseRightOpen()`，
+ * 唯一读者是零生产消费者的 `layout.svelte.ts`（#851 已退役）⇒ 一起删了。
+ * 将来要接开合持久化，语义是：只存 `"0"` = 收起，其余（缺省 / 垃圾值）= 展开；
+ * 记的是**用户意图**而不是"当前是否可见"（小屏被迫收起时意图仍是"想开"，
+ * 窗口拉宽后自动回来）。见 #851 §六。
+ */
 
 /**
  * 解析存储里的右栏宽度。
@@ -352,17 +360,6 @@ export function parseRightWidth(raw: string | null | undefined): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_RIGHT_WIDTH;
   return n;
-}
-
-/**
- * 解析存储里的展开状态。
- *
- * ⚠️ 记的是**用户意图**，不是"当前是否可见" ——
- *    小屏被迫收起时意图仍是"想开"，窗口拉宽后自动回来。
- */
-export function parseRightOpen(raw: string | null | undefined): boolean {
-  if (raw === "0") return false;
-  return true;  // 默认展开（缺省/垃圾值都当"想开"）
 }
 
 /**
@@ -389,4 +386,40 @@ export function parseRightOpen(raw: string | null | undefined): boolean {
 export function dockWidth(areaW: number, desired: number): number {
   if (!(areaW > 0)) return Math.max(0, desired);
   return clampRightWidth(areaW, desired);
+}
+
+/**
+ * 松手时该往存储里写什么 —— 右栏宽度的**持久化语义**（#851）。
+ *
+ * ## 为什么这个函数存在
+ *
+ * 这三条判据原本由 `lib/layout/layout.svelte.ts` 的测试守着，
+ * 但那个 store **零生产消费者**（唯一 import 它的是它自己的测试），
+ * 而真正在往 `RIGHT_WIDTH_KEY` 里写的是 `DockPane.svelte` —— 那边零覆盖。
+ *
+ * 2026-11-22 把 store 退役，判据搬到这里（有单测的地方），
+ * 组件只负责调它 ⇒ 判据只有一份，不会两处互相兜住。
+ *
+ * ## 三条判据
+ *
+ * 1. 夹到**动态**上下限再存
+ * 2. 存的是**夹完的值**，不是原始值 ——
+ *    否则在窄窗口拖到 800（被夹成 279），换到 1920 窗口会突然变成 800
+ *    （用户从没要过这个宽度）
+ * 3. **放不下时返回 `null`**（= 别写），保留用户上次的意图
+ *
+ * ⚠️ 用 `clampRightWidth()` 而不是 `dockWidth()`：
+ *    `dockWidth(0, desired)` 会原样返回 desired —— 那是给「首帧 / SSR 还没量到」的
+ *    **渲染**兜底（不这样渲染，右栏宽度会算成 0，内容在 DOM 里却看不见）。
+ *    但「存」必须在知道容器多大之后才做：量不到就不知道合不合法，一律不写。
+ *
+ * @param areaW   三栏可用总宽（同 `rightLimits`，**不是 `window.innerWidth`**）
+ * @param desired 用户想要的宽度（拖拽过程中已经过 `dockWidth` 的那个值）
+ * @returns 写进 `RIGHT_WIDTH_KEY` 的字符串；`null` = 不要写
+ */
+export function persistRightWidth(areaW: number, desired: number): string | null {
+  const clamped = clampRightWidth(areaW, desired);
+  // 放不下（夹成 0）⇒ 不写库，保留用户上次的意图
+  if (clamped <= 0) return null;
+  return String(Math.round(clamped));
 }

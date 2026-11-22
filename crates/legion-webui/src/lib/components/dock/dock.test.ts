@@ -23,7 +23,9 @@ import DockPane from "./DockPane.svelte";
  *
  * - **点击**：SSR 没有 DOM 事件。`onActivate` / `onClose` / `onPickApp` 走的是
  *   哪个 store 动作，靠 `App.svelte` 里那几行绑定 + 真机手点验（PR 里贴了截图）。
- * - **拖拽调宽**：要真 DOM。`dockWidth()` 自己有单测（`columns.test.ts` 那边）。
+ * - **拖拽调宽**：要真 DOM。宽度那套零件的判据在 `columns.test.ts`
+ *   （`dockWidth` / `persistRightWidth`），**接线**（组件真调了它们）在下面
+ *   「宽度落盘」那个 describe。
  * - **收起态**：`collapsed` 时 `App.svelte` 根本不挂载本组件 ⇒ 不在这个文件的射程里。
  */
 
@@ -267,5 +269,31 @@ describe("右栏容器 —— `collapsed` 只跟人的意图走（D-3）", () =>
      * 但那正是被判据②带回来的东西 —— 空容器是启动台，不是该消失。
      */
     expect(app).toContain("{#if !view.collapsed}");
+  });
+});
+
+/**
+ * ⭐ **判据已搬家，接线还在**（#851）。
+ *
+ * 「夹完再存 / 放不下不写」的语义搬到了 `columns.persistRightWidth()`，
+ * 那边有单测。但**光有纯函数不够** —— 组件完全可以继续裸写 localStorage，
+ * 纯函数的测试照样全绿。这一组是**接线**断言，守的是"它真的被调了"。
+ */
+describe("右栏容器 —— 宽度落盘走 persistRightWidth（#851）", () => {
+  const src = stripComments(readFileSync(new URL("./DockPane.svelte", import.meta.url), "utf8"));
+
+  it("松手时调 persistRightWidth(areaW, desired)", () => {
+    // 钉具体实参：只断言出现过 "persistRightWidth(" 的话，
+    // 留着 import 把调用删掉也照样绿。
+    expect(src).toMatch(/persistRightWidth\(\s*areaW\s*,\s*desired\s*\)/);
+  });
+
+  it("⚠️ 不再裸写 `String(Math.round(desired))`（那会绕过「放不下不写」）", () => {
+    /*
+     * 裸写的后果：窗口太窄、右栏被夹成 0 时，松手会往存储里写 "0"，
+     * 盖掉用户上次拖到的真实宽度（parseRightWidth("0") 归默认 620）。
+     * 这条**结构上可失败** —— 谁把裸写加回来（不先改这条）立刻红。
+     */
+    expect(src).not.toMatch(/RIGHT_WIDTH_KEY,\s*String\(Math\.round\(desired\)\)/);
   });
 });
