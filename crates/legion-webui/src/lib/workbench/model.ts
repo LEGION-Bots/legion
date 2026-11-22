@@ -202,14 +202,6 @@ export type View = {
    * ⭐ 渲染分派用这个：`activeApp === null && active !== null` ⇒ 画启动台。
    */
   activeApp: Workbench | null;
-  /**
-   * ⚠️ **语义已改**（2026-11-22）：不再表示「会话没开任何工作台 ⇒ 给欢迎页」，
-   * 而是「**这一栏里一个 tab 都没有**」。
-   *
-   * 渲染时：`blank && !collapsed` 意味着需要先造一个 tab（判据②「展开 ⇔ 至少一个 tab」）；
-   * 「打开空白 tab 看启动台」**不看这个字段**，看 `active?.target.kind === "blank"`。
-   */
-  blank: boolean;
   /** 右栏是否收起（收起 = 不渲染，聊天区撑满） */
   collapsed: boolean;
 };
@@ -409,7 +401,6 @@ export function deriveView(
       tabs: [],
       active: null,
       activeApp: null,
-      blank: true,
       collapsed: !ui.wbOpen,
     };
   }
@@ -425,7 +416,6 @@ export function deriveView(
     tabs: ordered,
     active,
     activeApp: active === null ? null : appOfTab(active, workbenches),
-    blank: ordered.length === 0,
     collapsed: !ui.wbOpen,
   };
 }

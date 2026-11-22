@@ -153,7 +153,6 @@ describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
     expect(v.agent).toBeNull();
     expect(v.tabs).toEqual([]);
     expect(v.active).toBeNull();
-    expect(v.blank).toBe(true);
   });
 
   it("activeAgentId 指向一个不存在的 agent ⇒ 回落到第一个", () => {
@@ -164,12 +163,12 @@ describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
     expect(v.agent?.id).toBe("adai");
   });
 
-  it("有 agent 但没开工作台 ⇒ blank（右侧欢迎页），不是 null", () => {
+  it("有 agent 但没开工作台 ⇒ 空栏（tabs 空、不是 null）", () => {
     const agents: Agent[] = [
       { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [], pinnedTabs: [] },
     ];
     const v = deriveView(ui({ activeAgentId: "adai" }), agents, []);
     expect(v.agent?.id).toBe("adai");
-    expect(v.blank).toBe(true);
+    expect(v.tabs).toEqual([]);
   });
 });

@@ -291,13 +291,6 @@ export function createWorkbenchStore() {
     wbOpen = !wbOpen;
   }
 
-  /** 关掉工作台栏（收起，不是卸载 tab） */
-  function hidePane() {
-    wbOpen = false;
-  }
-
-  /**
-   * ⭐ **打开一个工作台**
   /**
    * 把一组新 tab 落盘（所有改 tab 的动作都走它）。
    *
@@ -596,7 +589,6 @@ export function createWorkbenchStore() {
     // 动作（事件层：参数是 **appId**）
     selectAgent,
     togglePane,
-    hidePane,
     openTab,
     closeTab,
     activateTab,

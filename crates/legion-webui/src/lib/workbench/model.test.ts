@@ -80,8 +80,6 @@ describe("⭐ blank tab —— 「没有 tab」和「有一个空白 tab」是�
 
     expect(v.tabs).toHaveLength(1);
     expect(v.tabs[0].id).toBe("t1");
-    // ⚠️ blank 现在表示「栏里一个 tab 都没有」，所以这里是 false
-    expect(v.blank).toBe(false);
     // 但里面确实没装 app ⇒ activeApp 为 null（渲染方据此画启动台）
     expect(v.active?.target.kind).toBe("blank");
     expect(v.activeApp).toBeNull();
@@ -97,9 +95,8 @@ describe("⭐ blank tab —— 「没有 tab」和「有一个空白 tab」是�
     expect(v.active?.id).toBe("t2");
   });
 
-  it("一个 tab 都没有 ⇒ blank（这一栏里没东西）", () => {
+  it("一个 tab 都没有 ⇒ 空栏（tabs 空、没有 active）", () => {
     const v = deriveView(ui({ activeAgentId: "a3" }), AGENTS, WBS);
-    expect(v.blank).toBe(true);
     expect(v.tabs).toEqual([]);
     expect(v.active).toBeNull();
     expect(v.activeApp).toBeNull();
@@ -281,7 +278,6 @@ describe("deriveView —— 会话持有 tab", () => {
     expect(v.tabs.map((t) => t.id)).toEqual(["t1"]);
     expect(v.active?.id).toBe("t1");
     expect(v.activeApp?.id).toBe("w-media");
-    expect(v.blank).toBe(false);
     expect(v.collapsed).toBe(false);
   });
 
@@ -334,7 +330,6 @@ describe("deriveView —— 会话持有 tab", () => {
     expect(v.tabs).toEqual([]);
     expect(v.active).toBeNull();
     expect(v.activeApp).toBeNull();
-    expect(v.blank).toBe(true);
   });
 });
 
@@ -347,7 +342,7 @@ describe("⭐「收起」与内容正交（踩过的坑，新模型下必须仍�
     // 曾经的 bug：把"收起"塞进 state → 某一态不看它 → 切过去右栏又冒出来了
     const v = deriveView(ui({ activeAgentId: "a3", wbOpen: false }), AGENTS, WBS);
     expect(v.collapsed).toBe(true);
-    expect(v.blank).toBe(true); // 收起了，但栏里确实没有 tab
+    expect(v.tabs).toEqual([]); // 收起了，但栏里确实没有 tab
   });
 });
 

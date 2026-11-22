@@ -35,18 +35,21 @@ export type WireDeps = {
   };
   wb: {
     view: {
-      blank: boolean;
       /**
        * ⚠️ **可能是 `null`**（2026-10-24）：agent 列表改成真扫 profiles 目录了，
        * 那个目录可以是空的。⇒ 下面每个用到它的 handler 都要自己判空，
        * 不能假设"一定有当前伙伴"。
        */
       agent: { id: string; name: string } | null;
-      collapsed: boolean;
       // ⚠️ 2026-11-22：`tabs` / `active` 两行**删了** ——
       //   wire 从头到尾没读过它们（tab 列表 / 当前 tab 都由组件直接读 store）。
       //   而且 tab 现在有泊位 id（TabId），不是 app id，形状也不是 `{id,name}`。
       //   留着就是给下一轮埋一个“声明了但语义已经错了”的坑。
+      //
+      // ⚠️ 2026-11-22 同日午后再删 `blank` / `collapsed` —— 同一类病：
+      //   `blank` 已随 `View` 一起拆（冗余派生 = `tabs.length === 0`）；
+      //   `collapsed` 在 store 里是活的，但 **wire 不读它**（开合由组件自己走）。
+      //   声明得比用得宽 = 下一轮会有人照着这个形状写代码。
     };
     workbenches: { id: string; name: string }[];
     selectAgent: (id: string) => void;
