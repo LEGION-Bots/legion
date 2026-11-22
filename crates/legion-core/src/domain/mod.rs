@@ -31,6 +31,7 @@ pub mod scope;
 pub mod todo;
 pub mod todo_tools;
 pub mod toolset;
+pub mod websearch_tools;
 
 /// ⭐ **agent 身份**（`id` / `home` / `workspace`）—— issue #222
 ///

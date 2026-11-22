@@ -86,6 +86,8 @@ pub mod translate;
 pub mod usage_trace;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;
+pub mod websearch_toggle;
+pub mod websearch_tool;
 pub mod workbench_refresh;
 pub mod workbench_tool;
 
@@ -93,7 +95,7 @@ pub use account::ProvidersCredentials;
 pub use assembly::{
     assemble_agent, assemble_agent_with_refresh, assemble_streaming,
     assemble_streaming_with_refresh, memory_db_path, open_memory, open_memory_in_ram,
-    spawn_runtime, AssembleOpts, Assembled, ChatLogTarget, LlmRole, RefreshSpec,
+    spawn_runtime, AssembleOpts, Assembled, ChatLogTarget, LlmRole, RefreshSpec, WebSearchSpec,
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};

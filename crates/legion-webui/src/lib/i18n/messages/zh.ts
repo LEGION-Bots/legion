@@ -313,6 +313,21 @@ export const zh = {
     resize: "调整输入框高度",
     /** 拖拽手柄的 title（含"怎么恢复默认"的用法提示） */
     resizeHint: "拖动调整高度，双击恢复自适应",
+    /**
+     * ⭐ 联网搜索开关（#855）—— 胶囊按钮上的**短**文案。
+     *
+     * ⚠️ 不要写「联网」两个字：那是「有网/没网」的意思，
+     * 而这个开关管的是「要不要联网**搜**」（会花积分）。
+     */
+    webSearch: "联网搜索",
+    /** 无障碍标签（开着时的完整表述） */
+    webSearchOn: "联网搜索：已开启",
+    /** 开着时的 title —— 说清「会花钱」，别只写「点击关闭」 */
+    webSearchOnHint:
+      "已开启：agent 可以用联网搜索，每次调用扣 dgc 积分。点一下关闭（下一个回合生效）",
+    /** 关着时的 title —— 说清「开与不开各是什么」 */
+    webSearchOffHint:
+      "已关闭：agent 搜不了网。点一下开启，每次搜索扣 dgc 积分（下一个回合生效）",
   },
 
   /**
@@ -883,6 +898,8 @@ export const zh = {
        */
     toolGroupPresent: "呈现",
     toolGroupPresentSub: "让用户看见东西",
+    toolGroupWeb: "联网",
+    toolGroupWebSub: "出网取信息（会花积分）",
     toolGroupSelf: "自查",
     toolGroupSelfSub: "agent 查自己",
     toolGroupTodo: "待办",
@@ -901,6 +918,7 @@ export const zh = {
      */
     toolSummary: {
       legion_show: "把文档推给用户看 —— 一律开副本，原件不改",
+      "legion-websearch": "联网搜索（走 dgc）—— 每次调用扣积分，默认关闭",
       legion_vision: "看本地图片 —— 截图、UI 稿、图表",
       legion_account: "读账户与额度 —— 余额、今日 / 本月已用",
       legion_audit: "查自己干过什么（工具调用流水，最近 20 条）",

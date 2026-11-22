@@ -112,6 +112,20 @@ pub struct ToolDeps {
     ///
     /// ⚠️ 「不装」而不是「装一个调不通的空壳」—— 后者会让 agent 反复试错
     /// （同 `legion_mcp` 那条判据）。
+    /// ⭐ **联网搜索的开关状态 + 本轮计数**（#855）—— `None` = 这个环境没有开关（测试 / 探针）。
+    ///
+    /// ## 为什么 `None` 就不装
+    ///
+    /// 跟 `legion_mcp` / 记忆三件套同一条判据：**没有开关却把工具装上**，
+    /// agent 会一直搜、每搜一次花用户的钱，而没有任何东西能拦住它
+    /// （turn 边界的 hook 也据 `None` 不装）。
+    ///
+    /// ## 跟 hook 的关系
+    ///
+    /// 这里传的 `Arc` 必须跟 [`crate::websearch_toggle::WebSearchToggleHook`]
+    /// 持的是**同一个**（装配处 clone 一下）—— 否则 hook 清零的是另一个计数器。
+    pub websearch: Option<Arc<crate::websearch_tool::WebSearchRuntime>>,
+    /// 本模块不装的记忆（只读视图）—— `None` = 不装。
     pub memory: Option<crate::memory_view::LegionMemoryView>,
 }
 
@@ -121,8 +135,19 @@ impl ToolDeps {
         Self {
             scope,
             workbenches: None,
+            websearch: None,
             memory: None,
         }
+    }
+
+    /// ⭐ 接上网联搜索（#855）—— 装 `legion-websearch`。
+    ///
+    /// ⚠️ **装上 ≠ 能用**：真正能不能用由 turn 边界的 hook 按输入框那个开关决定
+    /// （`websearch_toggle.rs`）。这里装上是为了让「声明 ↔ 执行体」的对账过得去
+    /// （`tests/toolset_coverage.rs`）—— 没执行体的声明才是真病（#105）。
+    pub fn with_websearch(mut self, runtime: Arc<crate::websearch_tool::WebSearchRuntime>) -> Self {
+        self.websearch = Some(runtime);
+        self
     }
 
     /// 挂上工作台。
@@ -190,6 +215,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     let ToolDeps {
         scope,
         workbenches,
+        websearch,
         memory,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
@@ -307,6 +333,18 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(std::sync::Arc::new(
             crate::memory_tools::LegionMemoryStatusTool::new(view),
         ));
+    }
+
+    // ⭐⭐ 联网搜索（issue #855）—— **接了开关才装**
+    //
+    // ⚠️ 这里有执行体不等于「agent 用得上」：turn 边界的 hook 会按输入框那个
+    //    开关把它 add/remove（默认关 ⇒ 第一个 turn 就被摘掉）。
+    //    为什么「先装上再摘」而不是「初始就不装」：`toolset_coverage` 的对账
+    //    拿的是 `legion_toolset()` 的产物 —— 声明有、执行体没有才是真病（#105）。
+    if let Some(rt) = websearch {
+        set.add(Arc::new(crate::websearch_tool::LegionWebSearchTool::new(
+            rt,
+        )));
     }
 
     // ⭐ MCP 自治管理（issue #175）—— **有 MCP 能力才装**

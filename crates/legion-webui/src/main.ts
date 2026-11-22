@@ -90,6 +90,15 @@ async function bootstrap(): Promise<void> {
    */
   await getFigurePrefs().load();
 
+  /*
+   * ⚠️ 联网开关（#855）**不能**在这里读 —— 它是 **per-agent** 的，
+   * 而启动这时还不知道用户会打开哪个 agent。
+   *
+   * 由 `WebSearchToggle` 自己的 `$effect` 在 `agentId` 就绪后读（切 agent 也重读）。
+   * 首帧显示「关」，然后读回真值 —— 闪的方向是「关 → 真值」，
+   * 只会让人以为没开（保守），不会让人以为开着去点（那样反而会关掉）。
+   */
+
   /**
    * ⭐ **两个入口，按 URL 分**。
    *

@@ -469,6 +469,10 @@ impl TestAgent {
             workbenches: self.workbenches,
             memory_view: self.memory_view,
             workbench_refresh: None, // 目前没有测试用到
+            // ⚠️ 测试不装联网开关：测的是「装配出来的 agent 有什么」，
+            //    而真实开关会读测试机的 `~/.legion/preferences.json`（隔离之外的盘）。
+            //    开关本身在 `websearch_toggle` 的单元测试里验（带临时目录）。
+            websearch: None,
         };
 
         if self.streaming {

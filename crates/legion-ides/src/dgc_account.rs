@@ -789,6 +789,77 @@ impl DgcAccount {
 
     // ── 诊断 401 ────────────────────────────────────────────
 
+    /// ⭐ **带登录态的 POST** —— 给「不在 `/v1/auth` 那套里」的端点用（#855 的联网搜索）。
+    ///
+    /// ## 为什么收一个方法，而不是让调用方自己拼
+    ///
+    /// 一次调用的三样东西里：
+    ///
+    /// | 东西 | 拼错的后果 |
+    /// |---|---|
+    /// | base URL | 404（看得出来） |
+    /// | 路径 | 404（看得出来） |
+    /// | **token** | **拿别人的身份发请求**（看不出来） |
+    ///
+    /// 前两样外面本来就得知道（端点名是调用方的事），第三样不该外泄。
+    /// 所以这里只让调用方给「路径 + 请求体」。
+    ///
+    /// ⚠️ **401/403 这里不重试、也不作废缓存** —— 那是调用方的决定
+    /// （客服端该重试一次，记费端点可能该直接报「重新登录」）。
+    /// 本方法只把 `DgcResponse` 原样交回（状态码 + 正文都在，判断在上面）。
+    pub fn post_json(&self, path: &str, body: serde_json::Value) -> DgcResult<DgcResponse> {
+        let token = self.access_token()?;
+        self.call("POST", path, Some(body), Some(token))
+    }
+
+    /// ⭐ **只作废「我自己这个会话」的缓存** —— 按 `session_path` 匹配。
+    ///
+    /// # ⚠️ 为什么需要这个变体（2026-11-22，本 PR 加的）
+    ///
+    /// [`invalidate_token_cache`](Self::invalidate_token_cache) 是**进程级全清**。
+    /// 那个语义在生产上碰巧对（一个进程只有一个 dgc 账号、一个 session 文件），
+    /// 但它**分不清「谁的缓存」** —— 于是两处踩坑：
+    ///
+    /// | 场景 | 后果 |
+    /// |---|---|
+    /// | **测试**（每个用例一个临时 session） | 我的测试一 401 就清掉**别人那条测试**刚刷好的 token ⇒ 它被迫重刷 ⇒ 它那套按顺序回脚本的假 transport 当场错位，报「刷新响应里没有 access_token」（**实测撞过**：Windows CI 红在 `诊断_令牌被撤销直接判定_key_失效`）|
+    /// | **将来多账号** | 同上，只是更难查 |
+    ///
+    /// 而「作废我自己的缓存」本来就是这件事的真实语义 —— 缓存项里本来就存了
+    /// `session_path`（那是为了「登出再登另一个号」不串号）。
+    ///
+    /// ⇒ 执行体（`websearch_tool`）该用**这个**，不是全局那个。
+    /// 全局那个留给「登录 / 登出」—— 那时确实要全清（换了账号，旧的全作废）。
+    ///
+    /// # ⚠️ 它**不**保证「别人的缓存一定还活着」
+    ///
+    /// 缓存是**单槽**（`REFRESH_GATE` 只放一份），所以「我不清你的」之后，
+    /// 我一刷新仍然会顶掉你。这个方法的收益只有两条，别夸大：
+    ///
+    /// | 收益 | 能不能直接验 |
+    /// |---|---|
+    /// | **测试隔离**：我不再主动清掉别人刚刷好的 token | ✅ 连跑全量 lib，`dgc_account` 那批不再偶发错位 |
+    /// | 生产上「别人的 token 在我用之前还活着」 | ❌ 单槽下这个窗口窄得几乎不可观测 |
+    ///
+    /// ⚠️ 我试过给第一条写单元测试（A 刷、B 清、A 再读该命中），
+    /// **负向验证发现它是装饰性的**：把调用点改回全局清，那条测试照样绿 ——
+    /// 因为它测的是这个方法本身、而调用点在另一个函数里，且单槽下那个差异
+    /// 根本轮不到被观测。删掉了，改成用「连跑全量」当判据。
+    /// 判据：**装饰性测试比一条红的还糟**。
+    pub fn invalidate_token_cache_for_self(&self) {
+        // 同 `invalidate_token_cache`：中毒也要能清（`if let Ok` 会让它静默失效）。
+        let mut gate = REFRESH_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 只清自己那一格 —— 别人的缓存跟他无关
+        if gate
+            .as_ref()
+            .is_some_and(|c| c.session_path == self.session_path)
+        {
+            *gate = None;
+        }
+    }
+
     /// 读账户余额（`/v1/billing/balance`）。
     pub fn balance(&self) -> DgcResult<Balance> {
         let token = self.access_token()?;
@@ -1033,6 +1104,37 @@ fn expect_ok(resp: &DgcResponse, what: &str) -> DgcResult<()> {
         code: resp.status,
         body: resp.body.clone(),
     })
+}
+
+/// ⭐⭐ **所有碰 `REFRESH_GATE`（进程级 token 缓存）的测试都必须拿这把锁。**
+///
+/// # ⚠️ 为什么提到 crate 级（2026-11-22）
+///
+/// 它原来是 `dgc_account::tests` 里的私有 static。那时只有一个测试文件用它，
+/// 没问题。**现在有第二个消费者了**（`websearch_tool` 的测试也要用 `DgcAccount`
+/// 刷 token），而它没拿这把锁 ⇒ 在别人的临界区里写同一个单槽缓存。
+///
+/// 实锤：`legion-ides --lib` 全量跑**稳定红 1 条**，红的是
+/// `诊断_*` 系列里随机某个，报错永远是
+/// 「响应形状不对：刷新响应里没有 access_token」——
+/// 那句话跟被测代码毫无关系，是「槽里的 token 不是我刷的」。
+///
+/// 判据：**共享一个 `static` 就必须共享一把锁**。各自持锁等于没锁
+/// （同 `browser_tool` 那次「进程内锁管不了多进程」的反向案例 —— 这次是同进程
+/// 不同测试模块各用各的锁）。
+///
+/// ```ignore
+/// let _g = crate::test_serial::lock();   // ← 碰 token 缓存的测试第一行
+/// ```
+#[cfg(test)]
+pub(crate) mod test_serial {
+    /// 进程级 token 缓存的串行门。中毒也继续用（保护的是「别并发」，不是绝对正确）。
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 拿串行锁。**返回的 guard 要活到测试结束**（绑给 `_g`，别 `let _ =`）。
+    pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[cfg(unix)]
@@ -1541,11 +1643,12 @@ mod tests {
     /// ```ignore
     /// let _g = serial();   // ← 测试第一行
     /// ```
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// 拿串行锁（中毒也继续 —— 保护的是「别并发」，不是绝对正确）。
+    /// 拿串行锁 —— **转调 crate 级那把**（`super::test_serial::lock`）。
+    ///
+    /// ⚠️ 曾经是啊一个本模块私有的 static。提到 crate 级是因为出现了第二个
+    /// 消费者（`websearch_tool` 的测试），各自持锁等于没锁 —— 详见那个模块的注释。
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+        super::test_serial::lock()
     }
 
     fn account(script: Vec<(u16, String)>) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {

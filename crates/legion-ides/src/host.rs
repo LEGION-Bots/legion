@@ -1337,6 +1337,13 @@ impl AgentHost for IdesAgentHost {
                 workbenches: workbench_binding,
                 // ⭐ turn 开始刷新的「原料」—— assemble 拿到 toolset 后自己造 hook
                 workbench_refresh: refresh_spec,
+                // ⭐ 联网开关（#855）—— 开关状态**不在这里读**（用户可能随时点），
+                //    只把「去哪儿读」交给 assembly 造出来的 hook。
+                //
+                // ⚠️ `Roots::detect()` 在这儿只调一次，跟别处一样（#2386 那条纪律）。
+                websearch: Some(crate::assembly::WebSearchSpec {
+                    data_root: legion_core::Roots::detect().data().to_path_buf(),
+                }),
             },
             emitter.clone(), // delta（逐字）不过审计
         );

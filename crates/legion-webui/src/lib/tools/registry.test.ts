@@ -53,10 +53,12 @@ describe("tool 界面注册表", () => {
  * - 9 个 todo 靠**前缀**分，不是逐个登记（否则加第 10 个 todo 就漏）
  */
 describe("平台工具分组", () => {
-  /** 当前 PlatformToolset 里的 17 个（跟 core 对齐，加工具时这里会红 —— 那是提醒） */
+  /** 当前 PlatformToolset 里的 18 个（跟 core 对齐，加工具时这里会红 —— 那是提醒） */
   const REAL_TOOLS = [
     "legion_show",
     "legion_vision",
+    // #855：平台工具里第一个「调一次就花钱」的 —— 单开一组
+    "legion-websearch",
     "legion_account",
     "legion_audit",
     "legion_audit_detail",
@@ -91,6 +93,8 @@ describe("平台工具分组", () => {
   it("显式登记的几个各就各位", () => {
     expect(toolGroupFor("legion_show")).toBe("present");
     expect(toolGroupFor("legion_vision")).toBe("present");
+    // ⚠️ 联网搜索单开一组（不在 present / self / 其他）—— 因为它会花用户的积分
+    expect(toolGroupFor("legion-websearch")).toBe("web");
     expect(toolGroupFor("legion_account")).toBe("self");
     expect(toolGroupFor("legion_audit")).toBe("self");
     // ⚠️ audit_detail 必须以**显式登记**为准，不能被别的规则抢走
@@ -101,14 +105,14 @@ describe("平台工具分组", () => {
     expect(toolGroupFor("legion_chat_dump")).toBe("self");
   });
 
-  it("17 个真实工具**没有一个**掉进「其他」", () => {
+  it("18 个真实工具**没有一个**掉进「其他」", () => {
     // 掉进去说明分组表漏了 —— 界面还是能用（其他组会渲染），但分组就白做了
     const ungrouped = REAL_TOOLS.filter((n) => toolGroupFor(n) === "other");
     expect(ungrouped, `这些工具没归类：${ungrouped.join(", ")}`).toEqual([]);
   });
 
   it("每个工具恰好属于一个组（枚举）", () => {
-    const valid = new Set(["present", "self", "todo", "other"]);
+    const valid = new Set(["present", "web", "self", "todo", "other"]);
     for (const n of REAL_TOOLS) {
       const g = toolGroupFor(n);
       expect(valid.has(g), `${n} 的组 "${g}" 不在 ToolGroup 枚举里`).toBe(true);
@@ -116,7 +120,7 @@ describe("平台工具分组", () => {
   });
 
   it("组的展示顺序固定 —— 「其他」永远在最后", () => {
-    expect(TOOL_GROUP_ORDER).toEqual(["present", "self", "todo", "other"]);
+    expect(TOOL_GROUP_ORDER).toEqual(["present", "web", "self", "todo", "other"]);
     expect(TOOL_GROUP_ORDER[TOOL_GROUP_ORDER.length - 1]).toBe("other");
   });
 });
