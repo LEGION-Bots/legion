@@ -43,17 +43,28 @@ export type WireDeps = {
        */
       agent: { id: string; name: string } | null;
       collapsed: boolean;
-      tabs: { id: string; name: string }[];
-      active: { id: string; name: string } | null;
+      // ⚠️ 2026-11-22：`tabs` / `active` 两行**删了** ——
+      //   wire 从头到尾没读过它们（tab 列表 / 当前 tab 都由组件直接读 store）。
+      //   而且 tab 现在有泊位 id（TabId），不是 app id，形状也不是 `{id,name}`。
+      //   留着就是给下一轮埋一个“声明了但语义已经错了”的坑。
     };
     workbenches: { id: string; name: string }[];
     selectAgent: (id: string) => void;
-    openTab: (wbId: string) => void;
-    closeTab: (wbId: string) => void;
-    activateTab: (wbId: string) => void;
-    togglePin: (wbId: string) => void;
+    /**
+     * ⚠️ **下面五个的参数都是 `appId`（工作台 id），不是 `tabId`**。
+     *
+     * 事件层说的是「某个 app 被打开了 / 关掉了」，不是「第 7 号泊位被点了」。
+     * tab 级的操作（点 ✕ 关一个 / 点 tab 切过去 / 点图钉）是组件直接调 store，
+     * 不走总线 —— 那里用 `closeTabById` / `activateTabById` / `togglePinById`。
+     *
+     * ⚠️ 两者都是 `string`，**TS 分不出来** —— 所以名字必须自己说清楚。
+     */
+    openTab: (appId: string) => void;
+    closeTab: (appId: string) => void;
+    activateTab: (appId: string) => void;
+    togglePin: (appId: string) => void;
     togglePane: () => void;
-    isPinned: (wbId: string) => boolean;
+    isPinned: (appId: string) => boolean;
     nameOf: (id: string) => string;
   };
   /**

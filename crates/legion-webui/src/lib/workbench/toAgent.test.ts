@@ -142,8 +142,7 @@ describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
   const ui = (p: Partial<UiState> = {}): UiState => ({
     activeAgentId: "",
     wbOpen: true,
-    openTabs: {},
-    pinnedTabs: {},
+    tabs: {},
     activeTabByAgent: {},
     ...p,
   });

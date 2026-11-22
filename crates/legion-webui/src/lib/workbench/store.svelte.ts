@@ -21,11 +21,17 @@
 import { ipc } from "$lib/ipc";
 import type { DiscoveredAgent, GrowthInfo } from "$lib/ipc/contract";
 import {
+  attachmentDelta,
+  blankTab,
+  closeTabById as closeTabByIdPure,
   deriveView,
+  openAppInTab as openAppInTabPure,
   openCandidates,
-  pinnedBadges,
   toAgent,
+  togglePinOf,
   type Agent,
+  type Tab,
+  type TabId,
   type UiState,
   type Workbench,
 } from "./model";
@@ -88,17 +94,32 @@ export function createWorkbenchStore() {
   let activeAgentId = $state<string>("");
   let wbOpen = $state(true); // 右栏展开？
 
-  // ⚠️ 用**不可变更新**（每次都换新对象）—— 避开「$effect 里读写同一个 $state」那个坑
-  let openTabs = $state<Record<string, string[]>>({});
-  let pinnedTabs = $state<Record<string, string[]>>({});
-  let activeTabByAgent = $state<Record<string, string | null>>({});
+  /**
+   * ⭐ **每个会话开着的 tab**（2026-11-22 起是 `Tab[]`，不是 `string[]`）：
+   * tab 有自己的泊位 id，pin 就在 tab 上。详见 `model.ts` 文件头。
+   *
+   * ⚠️ 用**不可变更新**（每次都换新对象）—— 避开「$effect 里读写同一个 $state」那个坑
+   */
+  let tabs = $state<Record<string, Tab[]>>({});
+  let activeTabByAgent = $state<Record<string, TabId | null>>({});
+
+  /**
+   * tab 泊位 id 的生成器。
+   *
+   * ⚠️ 放 store（不是 model）：纯函数模块不该藏可变状态。
+   * ⚠️ 只需要**一个 store 生命周期内**唯一 —— 重启后 tab 本来就不持久化。
+   */
+  let tabSeq = 0;
+  const newTabId = (): TabId => `tab-${++tabSeq}`;
+
+  /** 当前会话的 tab（快照） */
+  const tabsOfActive = (): Tab[] => tabs[activeAgentId] ?? [];
 
   // ---- 推导（全部来自 model.ts，不是在这里算的）----
   const ui = $derived<UiState>({
     activeAgentId,
     wbOpen,
-    openTabs,
-    pinnedTabs,
+    tabs,
     activeTabByAgent,
   });
   const view = $derived(deriveView(ui, agents, WORKBENCHES));
@@ -276,89 +297,197 @@ export function createWorkbenchStore() {
   }
 
   /**
-   * ⭐ **打开一个工作台** —— = `mcp manager` 里 `enable` 一个 server。
+   * ⭐ **打开一个工作台**
+  /**
+   * 把一组新 tab 落盘（所有改 tab 的动作都走它）。
    *
-   * 语义（2026-10-16 定）：**打开即注册**，走**缺省授权表**（用户可改、
-   * 可单独持久化「A agent × B 工作台 tool」的授权，下次打开沿用）。
+   * 它管两件容易错的事：
+   *
+   *   ① **active 的回落** —— 当前激活的 tab 被关掉了 ⇒ 落到第一个（而不是留着一个不存在的 id）。
+   *      推导层（`deriveView`）也会兜一次底，但那只是显示兜底；状态本身干净更省事。
+   *   ② 把「before / after」交给 `syncMCP()` 去决定挂载 —— 引用计数在那里面（判据③）。
    */
-  function openTab(wbId: string) {
-    const cur = openTabs[activeAgentId] ?? [];
-    if (!cur.includes(wbId)) {
-      openTabs = { ...openTabs, [activeAgentId]: [...cur, wbId] };
-    }
-    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: wbId };
-    wbOpen = true; // 打开工作台=用户想看它，别让它藏在收起态后面
+  function commitTabs(after: Tab[], syncAppIds: string[]): void {
+    const before = tabsOfActive();
+    const curActive = activeTabByAgent[activeAgentId] ?? null;
+    const stillThere = after.some((t) => t.id === curActive);
+    const nextActive = stillThere ? curActive : (after[0]?.id ?? null);
 
-    // ⭐ **注册给这个 agent**（2026-11-02）
-    //
-    // ⚠️ 只记「拥有这个 server」，**不装工具**。
-    //    真正 `toolset.add()` 发生在**下一个 turn 开始** ——
-    //    turn 中间改 tools 数组会废掉整个 prompt cache（见 host.rs 的说明）。
-    //
-    // ⚠️ 失败不阻塞界面（注册是附加动作，开 tab 本身不该因为后端问题打不开），
-    //    但**必须留在日志里** —— 否则就是「界面开了、工具没装上」的假绿灯。
-    const serverId = WORKBENCHES.find((w) => w.id === wbId)?.mcp?.serverId;
-    if (serverId) {
-      void ipc
-        .call("attachWorkbench", { agentId: activeAgentId, serverId })
-        .catch((e: unknown) => {
-          console.error(
-            `[legion] 工作台 ${wbId} 注册失败（界面能开，但 agent 拿不到工具）：`,
-            e,
-          );
-        });
+    tabs = { ...tabs, [activeAgentId]: after };
+    if (nextActive !== curActive) {
+      activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: nextActive };
+    }
+    for (const appId of syncAppIds) syncMCP(appId, before, after);
+  }
+
+  /**
+   * ⭐ **MCP 连接的生死属于 app，不属于 tab**（判据③，2026-11-22）。
+   *
+   * 为什么不能简单「开 tab 就 attach、关 tab 就 detach」：
+   * tab 有独立 id 之后，**同一个 app 可以开两个 tab**。那样写的话，
+   * 关掉一个就会把连接拆掉 ⇒ **另一个 tab 的界面立刻死**。
+   *
+   * 所以真正的判据在 `attachmentDelta()`（纯函数，有测试）：
+   * `0→1` 才 attach，`n→0` 才 detach，`1↔2` 什么都不做。
+   *
+   * ⚠️ **内置 app（没有 `serverId`）直接返回** —— 它本来就在，没有“挂/卸”这回事。
+   */
+  function syncMCP(appId: string, before: Tab[], after: Tab[]): void {
+    const serverId = WORKBENCHES.find((w) => w.id === appId)?.mcp?.serverId;
+    if (!serverId) return;
+
+    const delta = attachmentDelta(before, after, appId);
+    if (delta === null) return;
+
+    // ⚠️ 先抓一份 agentId：IPC 是异步的，回调里再读 `activeAgentId` 可能已经切人了
+    const agentId = activeAgentId;
+    if (delta === "attach") {
+      // ⚠️ 只记「拥有这个 server」，**不装工具**。
+      //    真正 `toolset.add()` 发生在**下一个 turn 开始** ——
+      //    turn 中间改 tools 数组会废掉整个 prompt cache（见 host.rs 的说明）。
+      // ⚠️ 失败不阻塞界面（注册是附加动作，开 tab 本身不该因为后端问题打不开），
+      //    但**必须留在日志里** —— 否则就是「界面开了、工具没装上」的假绿灯。
+      void ipc.call("attachWorkbench", { agentId, serverId }).catch((e: unknown) => {
+        console.error(`[legion] app ${appId} 注册失败（界面能开，但 agent 拿不到工具）：`, e);
+      });
+    } else {
+      void ipc.call("detachWorkbench", { agentId, serverId }).catch((e: unknown) => {
+        console.error(`[legion] app ${appId} 注销失败：`, e);
+      });
     }
   }
 
   /**
-   * ⭐ **关掉一个工作台** —— = `disable`（**软收回**）。
+   * ⭐ **点 ＋：开一个空白 tab**（交互范式的第一步，2026-11-22）。
+   *
+   * 空白 tab 里面就是**启动台**（app 图标网格）—— 跟浏览器的新标签页一个意思。
+   *
+   * ⚠️ 这是**唯一**的“多出一个 tab”的入口。人想开新 app，先点 ＋ 拿到一个空白 tab，
+   *    再在启动台里挑 —— 不要做成“点 app 直接开一个新 tab”（那样人没法先看看有哪些）。
+   */
+  function addBlankTab(): void {
+    const id = newTabId();
+    commitTabs([...tabsOfActive(), blankTab(id)], []);
+    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: id };
+    wbOpen = true; // 人主动要开 tab = 想看到它，别藏在收起态后面
+  }
+
+  /**
+   * ⭐ **打开一个 app**（= `mcp manager` 里 `enable` 一个 server）。
+   *
+   * ## 落到哪个 tab
+   *
+   * | 当前激活的 tab | 行为 |
+   * |---|---|
+   * | 是个 **blank** | ⭐ **就地变身**（`openAppInTab`）—— 不新增 tab |
+   * | 是个 app / 没有 active | 新开一个 app tab |
+   *
+   * “就地变身”是这轮修订的核心（见 `model.ts` 的 `openAppInTab`）。
+   *
+   * ## ⚠️ 参数是 **appId**，不是 tabId
+   *
+   * 事件层（`workbench/open`）带的是 app id —— 它说的是「某个工作台被打开了」，
+   * 不是「第 7 号泊位被点了」。tab 级的操作见 `activateTabById` / `closeTabById`。
+   */
+  function openTab(appId: string): void {
+    const before = tabsOfActive();
+    const curId = activeTabByAgent[activeAgentId] ?? null;
+    const cur = curId === null ? null : (before.find((t) => t.id === curId) ?? null);
+
+    let after: Tab[];
+    let targetId: TabId;
+
+    if (cur !== null && cur.target.kind === "blank") {
+      // ⭐ 就地变身：tab id 不变，数量不变
+      after = openAppInTabPure(before, cur.id, appId);
+      targetId = cur.id;
+    } else {
+      targetId = newTabId();
+      after = [...before, { id: targetId, target: { kind: "app", appId } }];
+    }
+
+    commitTabs(after, [appId]);
+    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: targetId };
+    wbOpen = true;
+  }
+
+  /**
+   * ⭐ **关掉一个 app 的所有 tab**（= `disable`，**软收回**）。
+   *
+   * 这是**事件层**的语义（`workbench/close` 带 app id）。
+   * 组件点 tab 上的 ✕ 是 `closeTabById` —— 两者别搞反：
+   * 那个是「关一个泊位」，这个是「把这个 app 收干净」。
    *
    * 当前不注册（工具收回），但**历史留着** ——
    * 硬卸载会让 agent 回头看自己的历史时对不上账。
    */
-  function closeTab(wbId: string) {
-    const cur = openTabs[activeAgentId] ?? [];
-    const next = cur.filter((id) => id !== wbId);
-    openTabs = { ...openTabs, [activeAgentId]: next };
-    // pin 跟着消失（pin 是 openTabs 的子集，不能 pin 一个没开的）
-    pinnedTabs = {
-      ...pinnedTabs,
-      [activeAgentId]: (pinnedTabs[activeAgentId] ?? []).filter((id) => id !== wbId),
-    };
-    // 关掉的是当前激活的 → 回落（推导里还会兜一次底，这里让状态本身干净）
-    if (activeTabByAgent[activeAgentId] === wbId) {
-      activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: next[0] ?? null };
-    }
-
-    // ⭐ **注销**（2026-11-02）—— 同样只是记一笔，工具在下一个 turn 才收回
-    const serverId = WORKBENCHES.find((w) => w.id === wbId)?.mcp?.serverId;
-    if (serverId) {
-      void ipc
-        .call("detachWorkbench", { agentId: activeAgentId, serverId })
-        .catch((e: unknown) => {
-          console.error(`[legion] 工作台 ${wbId} 注销失败：`, e);
-        });
-    }
-  }
-
-  /** 点 tab：切到它 */
-  function activateTab(wbId: string) {
-    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: wbId };
+  function closeTab(appId: string): void {
+    const before = tabsOfActive();
+    const after = before.filter((t) => !(t.target.kind === "app" && t.target.appId === appId));
+    if (after.length === before.length) return; // 本来就没开，不必发 IPC
+    commitTabs(after, [appId]);
   }
 
   /**
-   * pin / 取消 pin。
+   * ⭐ **关掉一个 tab（按泊位 id）** —— 组件点 ✕ 走这里。
    *
-   * **纯前端属性**：只做两件事 —— **隐藏关闭按钮 + 置顶 tab**（防误关）。
-   * 不产生任何后端语义（不是绑定、不是授权）。
-   *
-   * ⚠️ 定案：**pin 先复数**（以后要改成单个，就是改一个 `pin-limit` 值的事）。
+   * 这是 tab 有独立 id 换来的好处：**同一个 app 开了两个 tab，关一个不会误伤另一个**。
    */
-  function togglePin(wbId: string) {
-    const cur = pinnedTabs[activeAgentId] ?? [];
-    const next = cur.includes(wbId) ? cur.filter((id) => id !== wbId) : [...cur, wbId];
-    pinnedTabs = { ...pinnedTabs, [activeAgentId]: next };
+  function closeTabById(tabId: TabId): void {
+    const before = tabsOfActive();
+    const target = before.find((t) => t.id === tabId);
+    if (!target) return;
+
+    const after = closeTabByIdPure(before, tabId);
+    // 只有装 app 的 tab 才需要问挂载；空白 tab 关掉不涉及任何连接
+    const appId = target.target.kind === "app" ? target.target.appId : null;
+    commitTabs(after, appId === null ? [] : [appId]);
   }
+
+  /**
+   * ⭐ **激活一个 app 的 tab**（按 appId）—— 事件层用。
+   *
+   * 同一个 app 开了多个 tab 时，激活**第一个**（最靠前的那个）。
+   * 组件点 tab 走 `activateTabById`。
+   */
+  function activateTab(appId: string): void {
+    const hit = tabsOfActive().find((t) => t.target.kind === "app" && t.target.appId === appId);
+    if (!hit) return;
+    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: hit.id };
+  }
+
+  /** 激活一个 tab（按泊位 id）—— 组件点 tab 走这里 */
+  function activateTabById(tabId: TabId): void {
+    if (!tabsOfActive().some((t) => t.id === tabId)) return;
+    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: tabId };
+  }
+
+  /**
+   * pin / 取消 pin（**纯前端属性**）。
+   *
+   * 两件事：**隐藏关闭按钮 + 置顶 tab**（防误关）。不产生任何后端语义。
+   *
+   * ⚠️ 2026-11-22：pin 现在就在 `Tab` 上 —— 关掉那个 tab，pin 就没了（跟浏览器一致）。
+   * ⚠️ 定案：**pin 先复数**（以后要改成单个，就是改一个 `pin-limit` 值的事）。
+   *
+   * 参数是 `appId`（事件层语义）：pin 这个 app 的**第一个** tab。
+   * 组件点图钉走 `togglePinById`。
+   */
+  function togglePin(appId: string): void {
+    const hit = tabsOfActive().find((t) => t.target.kind === "app" && t.target.appId === appId);
+    if (!hit) return;
+    togglePinById(hit.id);
+  }
+
+  /** pin / 取消 pin 一个 tab（按泊位 id，组件走这里） */
+  function togglePinById(tabId: TabId): void {
+    if (!tabsOfActive().some((t) => t.id === tabId)) return;
+    tabs = { ...tabs, [activeAgentId]: togglePinOf(tabsOfActive(), tabId) };
+  }
+
+  /** 这个 app 有没有被 pin 的 tab（事件层用，决定提示词是“钉”还是“取消钉”） */
+  const isPinned = (appId: string): boolean =>
+    tabsOfActive().some((t) => t.pinned && t.target.kind === "app" && t.target.appId === appId);
 
   return {
     // 数据
@@ -415,31 +544,56 @@ export function createWorkbenchStore() {
     get view() {
       return view;
     },
-    /** 「打开一个工作台」的候选（= 还没开着的） */
+    /** 「打开一个 app」的候选（= 还没开着的）*/
     get candidates(): Workbench[] {
-      return openCandidates(openTabs[activeAgentId] ?? [], WORKBENCHES);
+      return openCandidates(tabsOfActive(), WORKBENCHES);
     },
     // 小工具
     nameOf,
     /**
-     * ⭐ **任意 agent** 打开着 / pin 了哪些工作台（#354）。
+     * ⭐ **任意 agent** 打开着 / pin 了哪些 app（#354）。
      *
      * 上面那些（`candidates` / `isPinned`）都隐含「当前 agent」——
      * 它们服务界面。而 manager 需要**按 id 遍历所有 agent**，
      * 所以这里开一个按 id 读的口子。
      *
+     * ⚠️ 返回的是 **app id 投影**（不是 `Tab[]`）—— 消费方（`managers/agents.ts`）
+     *    要的形状就是 `Agent.openTabs / pinnedTabs`。要泊位信息用 `view.tabs`。
      * ⚠️ 是**只读快照拷贝**：返回新数组，调用方改它不会影响 store。
-     *    唯一真源仍是这里的 `openTabs` / `pinnedTabs`。
+     *    唯一真源仍是这里的 `tabs`。
      */
-    tabsOfAgent: (agentId: string): { open: string[]; pinned: string[] } => ({
-      open: [...(openTabs[agentId] ?? [])],
-      pinned: [...(pinnedTabs[agentId] ?? [])],
-    }),
-    /** 会话行右侧的招牌（只看 pin 的） */
-    badgesOf: (a: Agent) => pinnedBadges(a, WORKBENCHES),
-    /** 当前 tab 是否 pin 了（组件据此决定"有没有 ✕"） */
-    isPinned: (wbId: string) => (pinnedTabs[activeAgentId] ?? []).includes(wbId),
-    // 动作
+    tabsOfAgent: (agentId: string): { open: string[]; pinned: string[] } => {
+      const ts = tabs[agentId] ?? [];
+      const appIds = ts
+        .filter((t) => t.target.kind === "app")
+        .map((t) => (t.target.kind === "app" ? t.target.appId : ""));
+      return {
+        open: appIds,
+        pinned: ts
+          .filter((t) => t.pinned && t.target.kind === "app")
+          .map((t) => (t.target.kind === "app" ? t.target.appId : "")),
+      };
+    },
+    /**
+     * 会话行右侧的招牌（只看 pin 的）。
+     *
+     * ⚠️ 2026-11-22 起**从 store 的 `Tab[]` 派生**，不再读 `Agent.pinnedTabs`：
+     * pin 已经搬到了 `Tab.pinned` 上，而 `Agent.pinnedTabs` 那份投影由
+     * `toAgent()` 填 —— 那里永远是 `[]`（没有数据源）。
+     * 两份事实源里那份是死的，不如只留活的这一份。
+     */
+    badgesOf: (a: Agent): string[] => {
+      const out: string[] = [];
+      for (const t of tabs[a.id] ?? []) {
+        if (!t.pinned) continue;
+        const tg = t.target;
+        if (tg.kind !== "app") continue; // blank tab 没招牌
+        const badge = WORKBENCHES.find((w) => w.id === tg.appId)?.badge;
+        if (badge) out.push(badge);
+      }
+      return out;
+    },
+    // 动作（事件层：参数是 **appId**）
     selectAgent,
     togglePane,
     hidePane,
@@ -447,6 +601,13 @@ export function createWorkbenchStore() {
     closeTab,
     activateTab,
     togglePin,
+    isPinned,
+    // 动作（组件层：参数是 **tabId**）
+    addBlankTab,
+    openAppInTab: openTab, // 「在启动台里点了一个 app」= 同一个语义，给组件一个更直白的名字
+    closeTabById,
+    activateTabById,
+    togglePinById,
   };
 }
 
