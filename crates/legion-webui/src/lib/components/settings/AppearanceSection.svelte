@@ -28,8 +28,8 @@
    * 这一刀消掉了「关掉 vs 选中」那整类冲突。
    */
   import {
-    getLocale,
     getLocaleChoice,
+    getSystemResolved,
     LOCALES,
     LOCALE_SYSTEM,
     type LocaleChoice,
@@ -77,12 +77,18 @@
   /**
    * 每一项的第二行。
    *
-   * ⚠️ 「跟随系统」要显示**解析结果**（当前：中文），不是系统标签 ——
+   * ⚠️⚠️ 「跟随系统」要显示**解析结果**（当前：中文），不是系统标签 ——
    *    系统是 `fr` 的用户选了跟随、界面成中文，不显示结果他看不出为什么。
+   *
+   * ⚠️⚠️ **必须用 `getSystemResolved()`，不是 `getLocale()`** —— 这是真机上
+   *    抓到的 bug：那一行问的是「**假如我选跟随系统**，会变成什么」，
+   *    跟用户现在选了什么无关。用 `getLocale()`（当前生效）在选中项恰好是
+   *    `system` 时两个值重合、看着是对的；一旦用户显式选了 English，
+   *    「Follow system」那行就写成 `Now: English`（错，系统其实是中文）。
    */
   function localeSub(c: LocaleChoice): string {
     const s0 = t().settings;
-    if (c === LOCALE_SYSTEM) return s0.languageSystemCurrent(localeLabel(getLocale()));
+    if (c === LOCALE_SYSTEM) return s0.languageSystemCurrent(localeLabel(getSystemResolved()));
     return c === "zh" ? s0.languageZhSub : s0.languageEnSub;
   }
 

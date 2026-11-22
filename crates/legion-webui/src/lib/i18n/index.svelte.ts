@@ -78,13 +78,31 @@ const FALLBACK: Locale = "zh";
 let choice = $state<LocaleChoice>(LOCALE_SYSTEM);
 
 /**
+ * 系统语言（解析后的，`null` = 系统语言我们不支持）。
+ *
+ * ⚠️ **必须单独存一份**，不能只靠 `current` 反推。
+ * 理由（真机抓到的 bug）：设置页要把「跟随系统」那一项显示成
+ * 「当前：中文」，问的是「**如果我选跟随系统**，会是什么」。
+ * 这个答案取决于**系统语言**，不取决于用户当前选了什么。
+ *
+ * 曾经用 `getLocale()`（当前生效语言）去填那个位置 —— 在选中项恰好是
+ * `system` 时两个值重合、看着是对的；一旦用户显式选了 `en`，
+ * 「跟随系统」那行就会写成当前的英文（错）。
+ */
+let system = $state<Locale | null>(null);
+
+/**
  * 解析后的当前语言。
  *
  * ⚠️ 初值就按系统语言算一次，**不是**先落到 `FALLBACK`：
  * 否则系统是英文的用户会看到「中文 → 英文」闪一下。
  * `navigator` 不存在时（node 测试环境）`systemLocale()` 返回 null，自然落到兜底。
  */
-let current = $state<Locale>(resolve(LOCALE_SYSTEM, systemLocale()));
+let current = $state<Locale>(FALLBACK);
+
+// 模块初次加载就把系统语言落定（`navigator` 可能不存在 ⇒ null ⇒ 兜底）
+system = systemLocale();
+current = resolve(choice, system);
 
 /** 取当前消息表。模板里 `{t().nav.tools}` —— 切语言自动更新。 */
 export function t(): Messages {
@@ -99,6 +117,17 @@ export function getLocale(): Locale {
 /** 用户的选择（三态：`"system"` / `"zh"` / `"en"`）。 */
 export function getLocaleChoice(): LocaleChoice {
   return choice;
+}
+
+/**
+ * ⭐ 「**如果**选跟随系统，现在会是什么语言」。
+ *
+ * 这是设置页「跟随系统」那一项要显示的答案 —— 它问的是**假设**，
+ * 与用户当前选了什么无关。别拿 `getLocale()`（当前生效）去填那个位置：
+ * 用户选了 `en` 时两个值不同，会写出一句错的。
+ */
+export function getSystemResolved(): Locale {
+  return resolve(LOCALE_SYSTEM, system);
 }
 
 /**
@@ -162,6 +191,10 @@ export function normalizeLocaleChoice(raw: unknown): LocaleChoice {
  */
 export function applyLocaleChoice(c: LocaleChoice, systemTag?: string | null): Locale {
   choice = c;
-  current = resolve(c, systemLocale(systemTag));
+  // ⚠️ 「跟随系统」和「显式选择」都会刷新 system —— 否则先设了一次系统标签、
+  //    再切几次语言，`getSystemResolved()` 会停在第一次那个快照上。
+  //    `undefined` = 读 navigator（真环境），`null` = 明确没有。
+  if (systemTag !== undefined) system = systemLocale(systemTag);
+  current = resolve(c, system);
   return current;
 }
