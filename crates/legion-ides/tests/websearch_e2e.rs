@@ -33,6 +33,57 @@ use serde_json::{json, Value};
 use legion_ides::dgc_account::{DgcAccount, DgcTransport, UreqTransport, SESSION_FILE};
 use legion_ides::websearch_tool::{LegionWebSearchTool, WebSearchRuntime};
 
+/// ⭐ **本文件内部的串行门** —— 3 个测试会共用 `DgcAccount` 的**进程级单槽** token 缓存。
+///
+/// # ⚠️ 为什么必须串行（这里埋着 flaky 的种子）
+///
+/// `REFRESH_GATE` 是一个 `static`，**一个进程只放一份 token**。而本文件每个测试
+/// 都用**自己的临时 session 路径** ⇒ 路径互不匹配 ⇒
+///
+/// ```text
+/// A 刷 → 槽=A     B 刷 → 槽=B（顶掉 A）
+/// A 要发搜索 → 缓存 miss（槽是 B）→ **再刷一次**
+///   ⇒ A 的假 dgc 只准备了 2 条脚本（token + 搜索），这里却来了 3 个请求
+///   ⇒ 第 2 个 refresh 收到的是「搜索结果」的 JSON ⇒ 报「刷新响应里没有 access_token」
+/// ```
+///
+/// 那条报错跟被测代码毫无关系，纯粹是测试自己撞了共享状态。
+///
+/// ⚠️ **注意这把锁跟 lib 里那把不是同一把**（`legion_ides::dgc_account::test_serial`
+/// 是 `#[cfg(test)] pub(crate)`，集成测试是外部 crate，看不见 —— 那边的 cfg 不生效）。
+/// 而且它们是**不同进程**，本来就该各有一把。
+///
+/// 判据同 lib 那边：**共享一个 `static` 就必须共享一把锁**。
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 拿串行锁（中毒也继续 —— 保护的是「别并发」，不是绝对正确）。
+fn gate() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 跑一个 async 测试体 —— **同步外壳**，这样锁不会跨 await 持有。
+///
+/// # ⚠️ 为什么不用 `#[tokio::test]`
+///
+/// `#[tokio::test]` 生成的是一个 `async fn`，而串行门的 `MutexGuard` 要活到整个
+/// 测试结束 ⇒ 它就**跨 await 持有**了。clippy 的 `await_holding_lock`
+/// （correctness 级，`-D warnings` 下直接红）就是这么抓的：
+///
+/// ```text
+/// error: this `MutexGuard` is held across an await point
+/// ```
+///
+/// 那**不是误报**：跨 await 持 std 锁在真多线程 runtime 下会死锁。
+/// ⇒ 改成「同步函数拿锁 → `block_on` 跑 async 体」：锁在 async 块**外面**，
+/// 从编译器视角它是同步持有的，而实际语义完全一样（测试本来就是串行的）。
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("建测试 runtime")
+        .block_on(fut)
+}
+
 /// 起一个「按脚本回固定响应」的假 dgc —— 返回 (base_url, 已收到的请求行, 线程句柄)。
 ///
 /// ⚠️ 每个请求一条响应，按顺序发；脚本用完还有请求进来 ⇒ **panic 在服务端线程**。
@@ -127,102 +178,111 @@ fn real_transport_account(base_url: &str) -> (tempfile::TempDir, DgcAccount) {
     (dir, acc)
 }
 
-#[tokio::test]
-async fn 真_http_往返_路径和响应都对得上() {
-    let (base, seen, handle) = fake_dgc(vec![
-        token_body(),
-        (
-            200,
-            json!({
-                "query": "rust",
-                "provider": "deepseek",
-                "degraded": false,
-                "count": 1,
-                "results": [{
-                    "title": "Rust",
-                    "url": "https://www.rust-lang.org/",
-                    "snippet": "短",
-                    "summary": "长",
-                    "site_name": "rust-lang.org"
-                }]
-            })
-            .to_string(),
-        ),
-    ]);
+#[test]
+fn 真_http_往返_路径和响应都对得上() {
+    let _g = gate();
+    block_on(async {
+        let (base, seen, handle) = fake_dgc(vec![
+            token_body(),
+            (
+                200,
+                json!({
+                    "query": "rust",
+                    "provider": "deepseek",
+                    "degraded": false,
+                    "count": 1,
+                    "results": [{
+                        "title": "Rust",
+                        "url": "https://www.rust-lang.org/",
+                        "snippet": "短",
+                        "summary": "长",
+                        "site_name": "rust-lang.org"
+                    }]
+                })
+                .to_string(),
+            ),
+        ]);
 
-    let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
-    let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
+        let (dir, account) = real_transport_account(&base);
+        let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
+        let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
-    let out = tool.call(r#"{"query":"rust"}"#).await.unwrap();
-    let v: Value = serde_json::from_str(&out).unwrap();
+        let out = tool.call(r#"{"query":"rust"}"#).await.unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
 
-    assert_eq!(v["results"][0]["summary"], "长");
-    assert!(v["billing"].as_str().unwrap().contains("未回传"));
+        assert_eq!(v["results"][0]["summary"], "长");
+        assert!(v["billing"].as_str().unwrap().contains("未回传"));
 
-    // ⚠️ 这两条是全文件的核心：路径拼对了没有（假 transport 验不到这一层）
-    let lines = seen.lock().unwrap().clone();
-    assert_eq!(
-        lines.len(),
-        2,
-        "应该正好两个请求：refresh + search，收到 {lines:?}"
-    );
-    assert!(
-        lines[1].starts_with("POST /v1/web-search/search "),
-        "搜索路径必须是 `/v1/web-search/search`（单斜杠），实际：{}",
-        lines[1]
-    );
+        // ⚠️ 这两条是全文件的核心：路径拼对了没有（假 transport 验不到这一层）
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(
+            lines.len(),
+            2,
+            "应该正好两个请求：refresh + search，收到 {lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("POST /v1/web-search/search "),
+            "搜索路径必须是 `/v1/web-search/search`（单斜杠），实际：{}",
+            lines[1]
+        );
 
-    handle.join().unwrap();
+        handle.join().unwrap();
+    })
 }
 
-#[tokio::test]
-async fn 真_http_下_429_不被当成网络错() {
-    let (base, _seen, handle) = fake_dgc(vec![
-        token_body(),
-        (429, json!({"detail": "too many"}).to_string()),
-    ]);
+#[test]
+fn 真_http_下_429_不被当成网络错() {
+    let _g = gate();
+    block_on(async {
+        let (base, _seen, handle) = fake_dgc(vec![
+            token_body(),
+            (429, json!({"detail": "too many"}).to_string()),
+        ]);
 
-    let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
-    let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
+        let (dir, account) = real_transport_account(&base);
+        let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
+        let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
-    let out = tool.call(r#"{"query":"x"}"#).await.unwrap();
-    let v: Value = serde_json::from_str(&out).unwrap();
+        let out = tool.call(r#"{"query":"x"}"#).await.unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
 
-    // ⚠️ 这条守的是 `UreqTransport` 的 `http_status_as_error(false)`：
-    //    那个开关一旦被改掉，429 会变成 `DgcError::Net("status code 429")`
-    //    ⇒ 用户看到「检查网络」，而真实原因是限流。
-    assert_eq!(
-        v["error"], "rate_limited",
-        "429 必须走限流分支，不是网络分支：{v}"
-    );
+        // ⚠️ 这条守的是 `UreqTransport` 的 `http_status_as_error(false)`：
+        //    那个开关一旦被改掉，429 会变成 `DgcError::Net("status code 429")`
+        //    ⇒ 用户看到「检查网络」，而真实原因是限流。
+        assert_eq!(
+            v["error"], "rate_limited",
+            "429 必须走限流分支，不是网络分支：{v}"
+        );
 
-    handle.join().unwrap();
+        handle.join().unwrap();
+    })
 }
 
-#[tokio::test]
-async fn 真_http_下_502_带出对面原话() {
-    let (base, _seen, handle) = fake_dgc(vec![
-        token_body(),
-        (
-            502,
-            json!({"detail": {"providers": {"deepseek": "timeout"}}}).to_string(),
-        ),
-    ]);
+#[test]
+fn 真_http_下_502_带出对面原话() {
+    let _g = gate();
+    block_on(async {
+        let (base, _seen, handle) = fake_dgc(vec![
+            token_body(),
+            (
+                502,
+                json!({"detail": {"providers": {"deepseek": "timeout"}}}).to_string(),
+            ),
+        ]);
 
-    let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
-    let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
+        let (dir, account) = real_transport_account(&base);
+        let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
+        let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
-    let out = tool.call(r#"{"query":"x"}"#).await.unwrap();
-    let v: Value = serde_json::from_str(&out).unwrap();
+        let out = tool.call(r#"{"query":"x"}"#).await.unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
 
-    assert_eq!(v["error"], "upstream_down");
-    assert!(
-        v["message"].as_str().unwrap().contains("timeout"),
-        "502 的正文（逐家原因）必须活到 agent 手上：{v}"
-    );
+        assert_eq!(v["error"], "upstream_down");
+        assert!(
+            v["message"].as_str().unwrap().contains("timeout"),
+            "502 的正文（逐家原因）必须活到 agent 手上：{v}"
+        );
 
-    handle.join().unwrap();
+        handle.join().unwrap();
+    })
 }

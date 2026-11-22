@@ -15,7 +15,8 @@
 //! # ⚠️ 别在这里造第二份 token 缓存 / 别自己拼 base URL
 //!
 //! 地址走 [`DgcAccount::from_env`]（`DGC_BASE_URL` 三级解析），
-//! token 走它已有的 refresh + 进程级缓存 + [`DgcAccount::invalidate_token_cache`]。
+//! token 走它已有的 refresh + 进程级缓存 + [`DgcAccount::invalidate_token_cache_for_self`]
+//! （**按 session 路径清**，不是全局清 —— 理由见那个方法的注释）。
 //! 两份缓存 = 两份过期时机 = 一定会有一份是错的。
 //!
 //! # ⚠️ 401 / 403 的重试是**一次**，不是循环
@@ -328,7 +329,16 @@ fn search_once(api: &DgcAccount, args: &SearchArgs) -> Attempt {
         Ok(resp) => match resp.status {
             // 401/403：作废缓存后**重试一次**
             401 | 403 => {
-                DgcAccount::invalidate_token_cache();
+                // ⚠️ **按 session 路径清，不是全局清**（`invalidate_token_cache_for_self`）。
+                //
+                // 全局那个（`invalidate_token_cache`）会清掉进程里**任何**会话的缓存。
+                // 生产上碰巧等价（一个进程一个 dgc 账号），但它分不清「谁的缓存」——
+                // 代价实测过：本文件的两条 401 测试会清掉同进程里 `dgc_account`
+                // 那些测试刚刷好的 token，害它们重刷、脚本错位（**Windows CI 真红过一次**：
+                // `诊断_令牌被撤销直接判定_key_失效` 报「刷新响应里没有 access_token」）。
+                //
+                // 而「作废我自己的缓存」本来就是这件事的真实语义。
+                api.invalidate_token_cache_for_self();
                 match post_search(api, args) {
                     Ok(resp2) => finish(resp2),
                     Err(e) => Attempt::Failed(e),
@@ -590,6 +600,40 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
+    /// ⭐ **所有会碰 `REFRESH_GATE`（进程级 token 缓存）的测试，第一行都要拿这把锁。**
+    ///
+    /// # ⚠️ 这条不加的后果（本 PR 真踩了）
+    ///
+    /// `DgcAccount` 的 access_token 缓存是**进程级单槽**（`REFRESH_GATE`）。
+    /// `dgc_account` 自己的测试用一把 `serial()` 串行 —— 但它们**管不到本文件**。
+    ///
+    /// 于是全量 `legion-ides --lib` **稳定红 1 条**：`诊断_*` 系列里随机某个，
+    /// 报「响应形状不对：刷新响应里没有 access_token」。
+    /// 那句话跟被测代码毫无关系，纯粹是「槽里的 token 不是我刷的」。
+    ///
+    /// 判据：**共享一个 `static` 就必须共享一把锁** —— 各自持锁等于没锁。
+    /// （同 `browser_tool` 那次「进程内锁管不了多进程」，方向反过来：
+    ///  这次是同一进程里不同测试模块各用各的锁。）
+    fn gate() -> std::sync::MutexGuard<'static, ()> {
+        crate::dgc_account::test_serial::lock()
+    }
+
+    /// 跑一个 async 测试体 —— **同步外壳**，这样锁不会跨 await 持有。
+    ///
+    /// ⚠️ 不用 `#[tokio::test]`：它生成的 `async fn` 里持着 `MutexGuard`，
+    /// 那个 guard 就跨 await 了 —— clippy 的 `await_holding_lock` 会红
+    /// （correctness 级，`-D warnings` 下直接失败），而且它**不是误报**：
+    /// 跨 await 持 std 锁在真多线程 runtime 下会死锁。
+    ///
+    /// 锁在 async 块**外面**拿，语义完全一样（这些测试本来就是串行的）。
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("建测试 runtime")
+            .block_on(fut)
+    }
+
     /// 假传输：**按路径路由**，不按到达顺序。
     ///
     /// # ⚠️ 为什么按路径而不是按顺序（2026-11-22，本 PR 改的）
@@ -721,190 +765,226 @@ mod tests {
 
     // ── 成功路径 ────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn 成功时带回_summary_和计费那一行() {
-        let f = fixture(vec![(
-            200,
-            json!({
-                "query": "rust",
-                "provider": "deepseek",
-                "degraded": false,
-                "count": 1,
-                "results": [{
-                    "title": "Rust 官网",
-                    "url": "https://www.rust-lang.org/",
-                    "snippet": "短摘要",
-                    "summary": "长摘要……",
-                    "site_name": "rust-lang.org",
-                    "published_at": null,
-                    "score": 0.93,
-                    "extra": {"internal": "不该被读"}
-                }]
-            })
-            .to_string(),
-        )]);
-
-        let v = call(&f, r#"{"query":"rust"}"#).await;
-        assert_eq!(v["count"], 1);
-        assert_eq!(v["results"][0]["summary"], "长摘要……");
-        // ⚠️ `extra` 明确「跨 provider 不归一」⇒ 必须被过滤掉（digitego-cloud#36）
-        assert!(
-            v["results"][0].get("extra").is_none(),
-            "结果里不该出现 extra：{v}"
-        );
-
-        // 计费那一行必须存在，且**不能说「本次免费」**
-        let billing = v["billing"].as_str().expect("必须有 billing 字段");
-        assert!(
-            billing.contains("未回传"),
-            "现在 dgc 还不回传计费：{billing}"
-        );
-        // ⚠️ 断言的是**「本次免费」这个说法**，不是「免费」二字：
-        //    文案里那句「不是『免费』—— 账在 dgc 侧算」正是为了防误解而写的。
-        assert!(
-            !billing.contains("本次免费"),
-            "不能写成「本次免费」—— 那是 digitego-cloud#37 接线之后会过期的谎话：{billing}"
-        );
-    }
-
-    #[tokio::test]
-    async fn 有些计费字段就如实显示() {
-        let f = fixture(vec![(
-            200,
-            json!({"results": [], "count": 0, "billing": {"credits": 1, "balance": 98}})
+    #[test]
+    fn 成功时带回_summary_和计费那一行() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![(
+                200,
+                json!({
+                    "query": "rust",
+                    "provider": "deepseek",
+                    "degraded": false,
+                    "count": 1,
+                    "results": [{
+                        "title": "Rust 官网",
+                        "url": "https://www.rust-lang.org/",
+                        "snippet": "短摘要",
+                        "summary": "长摘要……",
+                        "site_name": "rust-lang.org",
+                        "published_at": null,
+                        "score": 0.93,
+                        "extra": {"internal": "不该被读"}
+                    }]
+                })
                 .to_string(),
-        )]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["billing"], "本次消耗 1 积分 · 余额 98");
+            )]);
+
+            let v = call(&f, r#"{"query":"rust"}"#).await;
+            assert_eq!(v["count"], 1);
+            assert_eq!(v["results"][0]["summary"], "长摘要……");
+            // ⚠️ `extra` 明确「跨 provider 不归一」⇒ 必须被过滤掉（digitego-cloud#36）
+            assert!(
+                v["results"][0].get("extra").is_none(),
+                "结果里不该出现 extra：{v}"
+            );
+
+            // 计费那一行必须存在，且**不能说「本次免费」**
+            let billing = v["billing"].as_str().expect("必须有 billing 字段");
+            assert!(
+                billing.contains("未回传"),
+                "现在 dgc 还不回传计费：{billing}"
+            );
+            // ⚠️ 断言的是**「本次免费」这个说法**，不是「免费」二字：
+            //    文案里那句「不是『免费』—— 账在 dgc 侧算」正是为了防误解而写的。
+            assert!(
+                !billing.contains("本次免费"),
+                "不能写成「本次免费」—— 那是 digitego-cloud#37 接线之后会过期的谎话：{billing}"
+            );
+        })
     }
 
-    #[tokio::test]
-    async fn count_超范围夹紧而不是报错() {
-        let f = fixture(vec![ok_search(0)]);
-        call(&f, r#"{"query":"x","count":999}"#).await;
-        let body = f.fake.first_search_body();
-        assert_eq!(body["count"], 50);
-        assert_eq!(body["need_content"], false, "第一版固定 false");
+    #[test]
+    fn 有些计费字段就如实显示() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![(
+                200,
+                json!({"results": [], "count": 0, "billing": {"credits": 1, "balance": 98}})
+                    .to_string(),
+            )]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert_eq!(v["billing"], "本次消耗 1 积分 · 余额 98");
+        })
+    }
+
+    #[test]
+    fn count_超范围夹紧而不是报错() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![ok_search(0)]);
+            call(&f, r#"{"query":"x","count":999}"#).await;
+            let body = f.fake.first_search_body();
+            assert_eq!(body["count"], 50);
+            assert_eq!(body["need_content"], false, "第一版固定 false");
+        })
     }
 
     // ── 参数 ───────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn query_超长报错且不发请求() {
-        let f = fixture(vec![]);
-        let long = "字".repeat(200);
-        let v = call(&f, &json!({ "query": long }).to_string()).await;
-        assert_eq!(v["error"], "bad_arguments");
-        assert_eq!(f.fake.calls(), 0, "参数不合法时**一个请求都不该发出去**");
+    #[test]
+    fn query_超长报错且不发请求() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![]);
+            let long = "字".repeat(200);
+            let v = call(&f, &json!({ "query": long }).to_string()).await;
+            assert_eq!(v["error"], "bad_arguments");
+            assert_eq!(f.fake.calls(), 0, "参数不合法时**一个请求都不该发出去**");
+        })
     }
 
-    #[tokio::test]
-    async fn 空_query_报错() {
-        let f = fixture(vec![]);
-        let v = call(&f, r#"{"query":"   "}"#).await;
-        assert_eq!(v["error"], "bad_arguments");
-        assert_eq!(f.fake.calls(), 0);
+    #[test]
+    fn 空_query_报错() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![]);
+            let v = call(&f, r#"{"query":"   "}"#).await;
+            assert_eq!(v["error"], "bad_arguments");
+            assert_eq!(f.fake.calls(), 0);
+        })
     }
 
     // ── 单轮上限 ────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn 单轮上限撞上时不再发请求() {
-        let f = fixture(
-            (0..MAX_CALLS_PER_TURN)
-                .map(|_| ok_search(0))
-                .collect::<Vec<_>>(),
-        );
+    #[test]
+    fn 单轮上限撞上时不再发请求() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(
+                (0..MAX_CALLS_PER_TURN)
+                    .map(|_| ok_search(0))
+                    .collect::<Vec<_>>(),
+            );
 
-        for i in 0..MAX_CALLS_PER_TURN {
+            for i in 0..MAX_CALLS_PER_TURN {
+                let v = call(&f, r#"{"query":"x"}"#).await;
+                assert!(v["error"].is_null(), "第 {i} 次该成功：{v}");
+            }
+            let before = f.fake.search_calls();
+            assert_eq!(before, MAX_CALLS_PER_TURN);
+
             let v = call(&f, r#"{"query":"x"}"#).await;
-            assert!(v["error"].is_null(), "第 {i} 次该成功：{v}");
-        }
-        let before = f.fake.search_calls();
-        assert_eq!(before, MAX_CALLS_PER_TURN);
-
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["error"], "round_limit");
-        assert_eq!(
-            f.fake.search_calls(),
-            before,
-            "⚠️ 撞上限那一次**必须一个搜索请求都没发**（判据是对面日志，不是本地报错）"
-        );
+            assert_eq!(v["error"], "round_limit");
+            assert_eq!(
+                f.fake.search_calls(),
+                before,
+                "⚠️ 撞上限那一次**必须一个搜索请求都没发**（判据是对面日志，不是本地报错）"
+            );
+        })
     }
 
-    #[tokio::test]
-    async fn 新一轮开始时计数清零() {
-        let f = fixture(vec![ok_search(0), ok_search(0)]);
-        call(&f, r#"{"query":"x"}"#).await;
-        f.runtime.begin_turn();
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert!(v["error"].is_null(), "清零后应该又能搜：{v}");
+    #[test]
+    fn 新一轮开始时计数清零() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![ok_search(0), ok_search(0)]);
+            call(&f, r#"{"query":"x"}"#).await;
+            f.runtime.begin_turn();
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert!(v["error"].is_null(), "清零后应该又能搜：{v}");
+        })
     }
 
     // ── 错误码分支 ──────────────────────────────────────────
 
-    #[tokio::test]
-    async fn 限流不自动重试() {
-        let f = fixture(vec![(429, json!({"detail": "too many"}).to_string())]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["error"], "rate_limited");
-        assert_eq!(
-            f.fake.search_calls(),
-            1,
-            "429 **不该**触发重试 —— 退避重试会让限流更久"
-        );
+    #[test]
+    fn 限流不自动重试() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![(429, json!({"detail": "too many"}).to_string())]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert_eq!(v["error"], "rate_limited");
+            assert_eq!(
+                f.fake.search_calls(),
+                1,
+                "429 **不该**触发重试 —— 退避重试会让限流更久"
+            );
+        })
     }
 
-    #[tokio::test]
-    async fn 上游全挂带出_detail() {
-        let f = fixture(vec![(
-            502,
-            json!({"detail": {"providers": {"deepseek": "timeout"}}}).to_string(),
-        )]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["error"], "upstream_down");
-        assert!(
-            v["message"].as_str().unwrap().contains("timeout"),
-            "502 要把逐家原因带出来：{v}"
-        );
+    #[test]
+    fn 上游全挂带出_detail() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![(
+                502,
+                json!({"detail": {"providers": {"deepseek": "timeout"}}}).to_string(),
+            )]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert_eq!(v["error"], "upstream_down");
+            assert!(
+                v["message"].as_str().unwrap().contains("timeout"),
+                "502 要把逐家原因带出来：{v}"
+            );
+        })
     }
 
-    #[tokio::test]
-    async fn 未配置上游报_503_而不是网络错() {
-        let f = fixture(vec![(503, json!({"detail": "no provider"}).to_string())]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["error"], "no_provider");
-        assert_ne!(v["error"], "network", "503 是部署配置问题，不是网络问题");
+    #[test]
+    fn 未配置上游报_503_而不是网络错() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![(503, json!({"detail": "no provider"}).to_string())]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert_eq!(v["error"], "no_provider");
+            assert_ne!(v["error"], "network", "503 是部署配置问题，不是网络问题");
+        })
     }
 
-    #[tokio::test]
-    async fn 会话过期时作废缓存后重试一次() {
-        let f = fixture(vec![
-            (401, json!({"detail": "expired"}).to_string()),
-            ok_search(0),
-        ]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert!(v["error"].is_null(), "401 后重试一次应该成功：{v}");
-        assert_eq!(f.fake.search_calls(), 2);
+    #[test]
+    fn 会话过期时作废缓存后重试一次() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![
+                (401, json!({"detail": "expired"}).to_string()),
+                ok_search(0),
+            ]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert!(v["error"].is_null(), "401 后重试一次应该成功：{v}");
+            assert_eq!(f.fake.search_calls(), 2);
+        })
     }
 
-    #[tokio::test]
-    async fn 两次会话过期如实说重新登录() {
-        let f = fixture(vec![
-            (401, json!({"detail": "expired"}).to_string()),
-            (401, json!({"detail": "still expired"}).to_string()),
-        ]);
-        let v = call(&f, r#"{"query":"x"}"#).await;
-        assert_eq!(v["error"], "unauthorized");
-        assert!(
-            v["hint"].as_str().unwrap().contains("重新登录"),
-            "401 的处置是重新登录，不是检查网络：{v}"
-        );
-        assert_eq!(
-            f.fake.search_calls(),
-            2,
-            "只重试一次，不循环（第二次还 401 = refresh token 也废了）"
-        );
+    #[test]
+    fn 两次会话过期如实说重新登录() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![
+                (401, json!({"detail": "expired"}).to_string()),
+                (401, json!({"detail": "still expired"}).to_string()),
+            ]);
+            let v = call(&f, r#"{"query":"x"}"#).await;
+            assert_eq!(v["error"], "unauthorized");
+            assert!(
+                v["hint"].as_str().unwrap().contains("重新登录"),
+                "401 的处置是重新登录，不是检查网络：{v}"
+            );
+            assert_eq!(
+                f.fake.search_calls(),
+                2,
+                "只重试一次，不循环（第二次还 401 = refresh token 也废了）"
+            );
+        })
     }
 
     // ── 开关（偏好的读写）──────────────────────────────────
