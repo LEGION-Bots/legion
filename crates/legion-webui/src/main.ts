@@ -6,7 +6,7 @@ import "./tailwind.css";
 import Root from "./Root.svelte";
 import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
-import { initLocale } from "$lib/i18n/index.svelte";
+import { getLocalePrefs } from "$lib/i18n/locale-prefs.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
@@ -29,13 +29,20 @@ import { triggerAbortGate } from "$lib/chat/abort-gate.svelte";
 //    真正的兜底是后端的 session 哨兵（有 start 无 end ⇒ 上次异常退出）。
 installLogger();
 
-// ⭐ 语言：**默认跟随系统**（第一版没有切换入口 —— 设置工作台还没做）
+// ⭐ 语言：三态，存在 `~/.legion/preferences.json` 的 `language`（#859）
 //
-// 来源优先级（见 i18n/index.svelte.ts）：用户显式选择 > 系统语言 > 兜底 zh。
-// 系统语言用 `navigator.language`（BCP-47）。Tauri 的 WKWebView 里它反映
-// macOS 的语言设置 —— ⚠️ 这一条是**分析未实测**（快通道浏览器里成立；
+// | 存的值 | 表现 |
+// |---|---|
+// | `"system"`（默认）| 跟随系统语言 |
+// | `"zh"` / `"en"` | 强制该语言 |
+//
+// 系统语言用 `navigator.language`（BCP-47）。Tauri 的 webview 里它反映
+// 系统语言 —— ⚠️ 这一条是**分析未实测**（快通道浏览器里成立；
 // 慢通道真窗口待验证）。若需要更精确（如区分 zh-Hans / zh-Hant），
-// 换成 `@tauri-apps/plugin-os` 的 `locale()`，传进 initLocale 即可。
+// 换成 `@tauri-apps/plugin-os` 的 `locale()`，作为 `systemTag` 传给 `applyLocaleChoice`。
+//
+// ⚠️ 为什么变成 await（#859）：用户的选择在 preferences.json 里，读它是异步的。
+// 不 await 的话，显式选了英文的用户会看到「中文 → 英文」闪一下。
 /**
  * ⭐ **启动流程包在一个 async 函数里**（2026-11-12 修构建失败）。
  *
@@ -66,7 +73,11 @@ installLogger();
  */
 async function bootstrap(): Promise<void> {
   // ⭐ 语言 / 主题：**mount 之前**落到 DOM —— 免得先闪一下默认值再变
-  initLocale();
+  /**
+   * ⚠️ 语言**必须 await**（#859）：选择存在 preferences.json 里，读它是异步的。
+   * 主题仍然同步（它存 localStorage，读得到就拿来）。
+   */
+  await getLocalePrefs().load();
   initTheme();
 
   await getAvatarPrefs().load();

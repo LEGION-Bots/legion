@@ -27,7 +27,15 @@
    * 主题三态必选其一；动画四选一必选其一。界面上不出现任何开关 ——
    * 这一刀消掉了「关掉 vs 选中」那整类冲突。
    */
-  import { t } from "$lib/i18n/index.svelte";
+  import {
+    getLocale,
+    getLocaleChoice,
+    LOCALES,
+    LOCALE_SYSTEM,
+    type LocaleChoice,
+    t,
+  } from "$lib/i18n/index.svelte";
+  import { getLocalePrefs } from "$lib/i18n/locale-prefs.svelte";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import { enterAnimationClass, ENTER_ANIMATION_META, type EnterAnimation } from "$lib/appearance/enter";
@@ -49,6 +57,34 @@
    * ⚠️ 默认第一位是 `expanded` —— 图不多时不该让用户多点一下。
    */
   const FIGURE_MODES: FigureMode[] = ["expanded", "collapsed"];
+
+  /* ══════════ ⭐ 语言（#859） ══════════ */
+
+  const localePrefs = getLocalePrefs();
+
+  /** 三态：跟随系统 + 每种支持的语言。顺序就是界面上的顺序。 */
+  const LOCALE_CHOICES: LocaleChoice[] = [LOCALE_SYSTEM, ...LOCALES];
+
+  /**
+   * 语言名 —— ⚠️ **不翻译**（两份文案表里故意同值）。
+   * 中文用户找 English、英文用户找 中文，都得能找到。
+   */
+  function localeLabel(c: LocaleChoice): string {
+    if (c === LOCALE_SYSTEM) return t().settings.languageSystem;
+    return c === "zh" ? t().settings.languageZh : t().settings.languageEn;
+  }
+
+  /**
+   * 每一项的第二行。
+   *
+   * ⚠️ 「跟随系统」要显示**解析结果**（当前：中文），不是系统标签 ——
+   *    系统是 `fr` 的用户选了跟随、界面成中文，不显示结果他看不出为什么。
+   */
+  function localeSub(c: LocaleChoice): string {
+    const s0 = t().settings;
+    if (c === LOCALE_SYSTEM) return s0.languageSystemCurrent(localeLabel(getLocale()));
+    return c === "zh" ? s0.languageZhSub : s0.languageEnSub;
+  }
 
   /**
    * ⭐ 主题缩略图的**两套**配色 —— 因为缩略图要在当前主题下预览另一个主题。
@@ -197,6 +233,46 @@
   ⚠️ 页面节奏沿用 v1 账户页：每块内容包在 Card 里，卡片之间 gap-5（20px）。
 -->
 <section class="flex flex-col gap-5" data-testid="appearance-section">
+  <!--
+    ══════════ ⭐ 语言（#859） ══════════
+
+    为什么放第一张：它决定**这张卡自己的文案**用哪种语言。
+
+    ⚠️⚠️ 三态一项不能少 ——「跟随系统」必须是一个**能选中的选项**。
+       用「都没选」表达它的代价：用户选了中文之后再也回不到跟随系统
+       （没有任何值能表示那个意图）。
+
+    ⚠️「跟随系统」那项显示**解析结果**（当前：中文）。不显示的话，
+       系统是 fr 的用户选了跟随、界面成中文，看不出为什么。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="locale-prefs-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.languageSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.languageSectionHint}</span>
+      </div>
+
+      <ToggleGroup.Root
+        type="single"
+        value={getLocaleChoice()}
+        onValueChange={(v) => v && localePrefs.set(v as LocaleChoice)}
+        spacing={2}
+        class="grid w-full grid-cols-3 gap-3 rounded-none"
+        data-testid="locale-choices"
+      >
+        {#each LOCALE_CHOICES as c (c)}
+          <ToggleGroup.Item
+            value={c}
+            data-locale={c}
+            class="h-auto w-full flex-col items-start gap-0.5 rounded-[10px] bg-muted p-2.5 text-left transition-shadow hover:shadow-sm data-[state=on]:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <span class="text-[13px] font-medium">{localeLabel(c)}</span>
+            <span class="text-muted-foreground text-[11.5px]">{localeSub(c)}</span>
+          </ToggleGroup.Item>
+        {/each}
+      </ToggleGroup.Root>
+    </Card.Content>
+  </Card.Root>
   <!--
     ⭐ **一行开关**（两处复用：头像那张卡、水印那张卡）
 

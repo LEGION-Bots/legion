@@ -5,29 +5,46 @@
  *
  * ```svelte
  * <script>import { t } from "$lib/i18n";</script>
- * <h1>{t.nav.tools}</h1>          <!-- 模板：响应式，切语言自动更新 -->
+ * <h1>{t().nav.tools}</h1>          <!-- 模板：响应式，切语言自动更新 -->
  * ```
  * ```ts
  * import { t } from "$lib/i18n";
- * say(t.workbench.claimedBy(name));   <!-- 普通 .ts：读当前值（一次性消息，不需响应式） -->
+ * say(t().workbench.claimedBy(name));   <!-- 普通 .ts：读当前值（一次性消息，不需响应式） -->
  * ```
  *
  * ## 为什么 `t` 能两用（关键）
  *
- * `t = $derived(TABLES[current])` 是**模块级 runes**：
+ * `t()` 返回 `TABLES[current]`，而 `current` 是**模块级 runes**：
  *   - 组件里读它 → 处在 effect 上下文 ⇒ **建立依赖**，切语言自动重渲染
  *   - 普通 `.ts` 里读它 → 只是**读当前值**（不建依赖）⇒ 正好适合一次性的运行时消息
  * 所以同一个 `t`，模板要响应式就有、命令式要快照就有，不用两套 API。
  *
- * ## 语言从哪来（优先级）
+ * ⚠️ **导出的是函数不是对象**：Svelte 5 编译器禁止从模块导出 `$derived`
+ * （实测报错：`Cannot export derived state from a module. To expose the current
+ * derived value, export a function returning its value`）。
  *
- *   ① 用户显式选择（localStorage 持久化）
- *   ② 系统语言（`navigator.language`，BCP-47；WKWebView 里就是 macOS 的语言设置）
- *   ③ 兜底 `zh`
+ * ## 语言从哪来（三态，不是两态）
  *
- * ⚠️ 不急着上 `@tauri-apps/plugin-os`：`navigator.language` 在 Tauri 的 webview 里
- * **本来就反映系统语言**。真有精度需要（比如要区分 `zh-Hans` / `zh-Hant`）再换——
- * 判据同「先问端口，别急着造」。
+ * | `language` 里存的 | 表现 |
+ * |---|---|
+ * | `"system"` | 跟随系统（`navigator.language`）|
+ * | `"zh"` / `"en"` | 强制该语言 |
+ *
+ * ⚠️⚠️ **「跟随系统」必须是一个能存住的值**（#859）。
+ * 改之前用「localStorage 没值 = 跟随系统」表达 system —— 那个设计有个硬坑：
+ * 用户一旦显式选了 `zh`，就**再也回不到「跟随系统」**了，因为没有任何值
+ * 能表示「我想跟着系统走」。判据：**三态是三个状态，不是「有值 / 没值」**。
+ *
+ * ## 为什么不存 localStorage 了（#859）
+ *
+ * 硬理由不是洁癖：**感知在 Rust 侧，读不到 webview 的 localStorage**，
+ * 而语言要注入感知（`sensing` 的 `language` 字段）。同一个值存两个地方
+ * ⇒ 两套真相，早晚不一致。现在统一在 `~/.legion/preferences.json`，
+ * 读写在同目录的 `locale-prefs.svelte.ts`。
+ *
+ * 实测：搬之前 `setLocale()` **零消费者**、`legion.locale` 这个键全仓
+ * 只有定义处一行引用（`grep -F` 固定串确认）⇒ 线上不存在已存的值，
+ * **不需要迁移逻辑**。
  */
 
 import { en } from "./messages/en";
@@ -43,39 +60,45 @@ export const LOCALES = Object.keys(TABLES) as Locale[];
 
 export { type Messages };
 
-const STORAGE_KEY = "legion.locale";
+/**
+ * `"跟随系统"` 的哨兵值。
+ *
+ * ⚠️ 它必须能被**存下来**（写进 `preferences.json` 的 `language`）。
+ * 用「字段缺失」表达跟随系统会把「从没设过」和「我要跟着系统」混成一件事。
+ */
+export const LOCALE_SYSTEM = "system";
+
+/** 用户的选择：三态。 */
+export type LocaleChoice = Locale | typeof LOCALE_SYSTEM;
+
+/** 系统语言我们不支持时的兜底。⚠️ 改它 = 改所有新用户的第一印象。 */
 const FALLBACK: Locale = "zh";
 
-/** 当前语言 —— 模块级 `$state`（可导出，导出的对象是响应式的） */
-let current = $state<Locale>(FALLBACK);
+/** 用户的选择（三态） */
+let choice = $state<LocaleChoice>(LOCALE_SYSTEM);
 
 /**
- * ⭐ 取当前消息表。模板里 `{t().nav.tools}` —— 切语言自动更新。
+ * 解析后的当前语言。
  *
- * ⚠️ **为什么是函数不是对象**：Svelte 5 编译器禁止从模块导出 `$derived`
- * （实测报错：`Cannot export derived state from a module. To expose the current
- * derived value, export a function returning its value`）—— 官方给出的答案
- * 就是「导出返回它的函数」。
- *
- * 为什么这样仍然响应式：调用发生在**消费端的响应式上下文**里（组件渲染 effect，
- * 或 `$derived`/`$effect`），函数体同步读 `current`（`$state`）⇒ 依赖被记录。
- * 普通 `.ts` 里调用则只是读当前值（不建依赖）—— 正好适合一次性的运行时消息。
+ * ⚠️ 初值就按系统语言算一次，**不是**先落到 `FALLBACK`：
+ * 否则系统是英文的用户会看到「中文 → 英文」闪一下。
+ * `navigator` 不存在时（node 测试环境）`systemLocale()` 返回 null，自然落到兜底。
  */
+let current = $state<Locale>(resolve(LOCALE_SYSTEM, systemLocale()));
+
+/** 取当前消息表。模板里 `{t().nav.tools}` —— 切语言自动更新。 */
 export function t(): Messages {
   return TABLES[current];
 }
 
+/** 解析后的当前语言。 */
 export function getLocale(): Locale {
   return current;
 }
 
-export function setLocale(locale: Locale): void {
-  current = locale;
-  try {
-    localStorage.setItem(STORAGE_KEY, locale);
-  } catch {
-    /* 隐私模式 / 无 storage：忽略，不崩 */
-  }
+/** 用户的选择（三态：`"system"` / `"zh"` / `"en"`）。 */
+export function getLocaleChoice(): LocaleChoice {
+  return choice;
 }
 
 /**
@@ -89,26 +112,56 @@ export function matchLocale(tag: string | null | undefined): Locale | null {
 }
 
 /**
- * 初始化语言（App 启动时调一次）。
+ * 系统语言（解析后的）。匹配不上 ⇒ `null`（调用方自己决定兜底）。
  *
- * @param systemTag 系统语言标签。缺省用 `navigator.language`；
- *                  Tauri 侧将来若要更精确，可传 `await pluginOs.locale()`。
+ * @param tag 显式传入的标签（测试 / 将来换成 `@tauri-apps/plugin-os` 时用）。
+ *            缺省读 `navigator.language` —— 在 Tauri 的 webview 里它反映系统语言。
  */
-export function initLocale(systemTag?: string | null): Locale {
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    /* 忽略 */
-  }
-  const tag =
-    systemTag !== undefined
-      ? systemTag
-      : typeof navigator === "undefined"
-        ? null
-        : navigator.language;
+export function systemLocale(tag?: string | null): Locale | null {
+  if (tag !== undefined) return matchLocale(tag);
+  return typeof navigator === "undefined" ? null : matchLocale(navigator.language);
+}
 
-  const picked = matchLocale(stored) ?? matchLocale(tag) ?? FALLBACK;
-  current = picked;
-  return picked;
+/**
+ * ⭐ **纯函数**：三态 → 实际语言。无副作用，好测。
+ *
+ * @param system 系统语言；`null` = 系统语言我们不支持 ⇒ 用兜底。
+ */
+export function resolve(c: LocaleChoice, system: Locale | null): Locale {
+  return c === LOCALE_SYSTEM ? (system ?? FALLBACK) : c;
+}
+
+/**
+ * 规范化外部来的值（`preferences.json` 里的 `language`）。
+ *
+ * | 输入 | 输出 | 为什么 |
+ * |---|---|---|
+ * | `undefined` / `null` / 非字符串 | `"system"` | 用户没设过 ⇒ 跟随系统 |
+ * | `"system"` | `"system"` | |
+ * | `"zh"` / `"en-US"` / `"zh-Hans-CN"` | `"zh"` / `"en"` | 按基语言匹配 |
+ * | 我们不支持的语言（`"ja"`） | `"system"` | ⚠️ 见下 |
+ *
+ * ⚠️ **不支持的语言归 `"system"`，不是原样保留** —— 前端的 `TABLES` 里没有它，
+ * 保留下来只会让界面进未知状态。代价要说清：Rust 侧是**保真**存的
+ * （`normalize_language` 不裁不支持的语言），所以用户手写 `"ja"` 再改任何
+ * 别的偏好触发整份回写时，它会变成 `"system"`。这个损失是自洽的 ——
+ * 界面上那个选择本来就等于「跟随系统」（系统是 ja 时兜底中文）。
+ */
+export function normalizeLocaleChoice(raw: unknown): LocaleChoice {
+  if (typeof raw !== "string") return LOCALE_SYSTEM;
+  const v = raw.trim();
+  if (v === LOCALE_SYSTEM) return LOCALE_SYSTEM;
+  return matchLocale(v) ?? LOCALE_SYSTEM;
+}
+
+/**
+ * 应用一个选择（只改内存 + 触发响应式）。返回解析后的语言。
+ *
+ * ⚠️ 这里**不落盘** —— 落盘是 `locale-prefs.svelte.ts` 的事。
+ * 判据：读一个值不该顺手写文件。
+ */
+export function applyLocaleChoice(c: LocaleChoice, systemTag?: string | null): Locale {
+  choice = c;
+  current = resolve(c, systemLocale(systemTag));
+  return current;
 }

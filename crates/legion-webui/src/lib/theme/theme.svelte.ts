@@ -12,7 +12,11 @@
  * ## 初始化时机
  *
  * `initTheme()` 在 `main.ts` 里**mount 之前**调 —— 免得先闪一下深色再变浅色
- * （跟 i18n 的 `initLocale()` 同一个位置、同一个理由）。
+ * （跟语言的 `getLocalePrefs().load()` 同一个位置、同一个理由）。
+ *
+ * ⚠️ 两者有一点**不一样**，别照抄：主题是**同步**的（存 localStorage，
+ * `getItem` 就拿到了）；语言从 #859 起是**异步**的（存 `preferences.json`，要 `await`）。
+ * 抄这里的同步写法去接语言 ⇒ 显式选了英文的用户会看到「中文 → 英文」闪一下。
  */
 
 import { applyMode, parseMode, THEME_KEY, type ThemeMode } from "./mode";

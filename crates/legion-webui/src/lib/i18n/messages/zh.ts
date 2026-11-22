@@ -772,6 +772,20 @@ export const zh = {
 
     /** 外观页 */
     appearanceSub: "legion 界面的显示方式",
+
+    /* ── ⭐ 语言（#859）—— 三态：跟随系统 / 中文 / English ──
+       ⚠️ `languageZh` / `languageEn` 两份表里写的是**同一个值**：
+          语言名不该被翻译（中文用户找 English、英文用户找 中文，都得能找到）。 */
+    languageSection: "语言",
+    languageSectionHint: "界面文案，以及感知里报给伙伴的那一种",
+    languageSystem: "跟随系统",
+    /** 「跟随系统」那项的副标题 —— 运行时拼上**解析结果**，不拼系统标签 */
+    languageSystemCurrent: (name: string) => `当前：${name}`,
+    languageSystemHint: "系统语言变了会跟着变",
+    languageZh: "中文",
+    languageEn: "English",
+    languageZhSub: "界面全用中文",
+    languageEnSub: "界面全用英文",
     themeMode: "主题模式",
     themeAuto: "自动",
     themeLight: "浅色",
