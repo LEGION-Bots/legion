@@ -292,6 +292,29 @@
     onchange,
     onapi,
     /**
+     * ⭐ **本组件即将销毁时，把最后一帧内容递出来**（issue #809）。
+     *
+     * ## 为什么需要这个口子
+     *
+     * 父组件想在「自己快要被销毁」时存草稿，看起来调 `api.getMarkdown()` 就行。
+     * 实测（2026-11-22，Svelte 5）**不行**：销毁顺序是「**子先父后**」——
+     *
+     * ```text
+     * [PROBE809] MarkdownInput cleanup; md= "probe-order-809\n"   ← 子先，内容还在
+     * [PROBE809] ChatPane   cleanup; api= ""                      ← 父后，已经没了
+     * ```
+     *
+     * 那时本组件的 cleanup 已经把 `editor` 置空，`api.getMarkdown()` 只能返回 `""`
+     * ——而且**不报错**，父组件会以为「本来就没草稿」。这是典型静默失效。
+     *
+     * ⇒ 唯一确定的时机是**自己这一帧还活着的时候**。本组件只负责「把最后一帧
+     *   递出去」，不关心拿来干什么（存草稿 / 日志 / 什么都不做）。
+     *
+     * ⚠️ 调用点在 cleanup 里，**必须在 `editor?.destroy()` 之前** —— 那条顺序
+     *   就是这个口子存在的全部意义。
+     */
+    onlastcontent,
+    /**
      * 按 `Esc` 时做什么。**不传 = 什么都不做，事件照常冒泡**
      * （笔记抽屉正是靠冒泡去关自己，见 plugins.ts 的注释）。
      */
@@ -321,6 +344,7 @@
     onsubmit: (md: string) => void;
     onchange?: (md: string) => void;
     onapi?: (api: MarkdownInputApi) => void;
+    onlastcontent?: (md: string) => void;
     onescape?: () => void;
     toolbar?: import("svelte").Snippet<[{ submit: () => void; pickFiles: () => void; hasContent: boolean }]>;
     acceptDrop?: boolean;
@@ -1171,6 +1195,14 @@
 
     return () => {
       destroyed = true;
+      /*
+       * ⚠️ **这一行必须留在 `editor?.destroy()` 之前**（issue #809）。
+       *
+       * 父组件那时已经来不及了（子先父后），唯一能拿到内容的时刻就是这里。
+       * 把它挤到 destroy 后面 ⇒ `api.getMarkdown()` 返 `""` ⇒ 全程不报错，
+       * 只是草稿又默默地丢 —— 跟修之前一模一样，只是多了个口子。
+       */
+      onlastcontent?.(api.getMarkdown());
       el.removeEventListener("error", onImgError, true);
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("blur", onBlur, true);
