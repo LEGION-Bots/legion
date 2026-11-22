@@ -5,7 +5,13 @@
  * | # | 管什么 | 机制 |
  * |---|---|---|
  * | ① | **emoji / 符号当图标用**（模板区里的 `✕` `★` `⚠` `▶` …） | 基线制（`icons-baseline.json`） |
+ * | ①b | **ASCII 图案当图标用**（`[|]` `[_]` `[+]` …）—— #841 补 | 跟 ① 同一个计数器 |
  * | ② | **手写 `<svg>`**（把路径数据直接写进 `.svelte`） | 基线制（`icons-baseline.json`） |
+ *
+ * ⚠️ **①b 是补洞补出来的（2026-11-22，#841）**：① 原来只有 Unicode 区间，
+ *    `[|]` 这种 **ASCII** 图案压根不在扫描面里 —— 模板区放一个 `[|]`，闸门 14 → 14
+ *    零增长；换成 `✕` 立刻 0 → 1 打红。⇒ 那拐真正拦住 `[|]` 的是单测里那条
+ *    `not.toMatch(/\[\|\]/)`，**闸门的绿对 ASCII 图案不构成证据**。
  *
  * ## 为什么要有这个（煊 2026-11-12）
  *
@@ -108,6 +114,18 @@ const CHAR_ICONS =
   "]";
 
 const CHAR_RE = new RegExp(CHAR_ICONS, "gu");
+
+/**
+ * ASCII 图案图标 —— 方括号里包 1–3 个**纯标点**：`[|]` `[_]` `[ ]` `[+]` …
+ *
+ * ⚠️ 为什么单独一条：`CHAR_ICONS` 全是 Unicode 区间，**ASCII 天生不在扫描面里**
+ *    （#841 实测：模板区放 `[|]`，闸门 14 → 14 零增长）。
+ *
+ * ⚠️ **只收标点，不收字母数字** —— `[x]` 看着最像复选框图标，但 `x` 在模板区是
+ *    合法的数组下标变量（`{list[x]}`）。**区分不了就放过**：假阳性会让人关掉闸门
+ *    （跟上面「不包含箭头」是同一条判据）。同理 `[-1]` 因为含数字也不匹配。
+ */
+const ASCII_ICON_RE = /\[[ |_+\-=*#<>]{1,3}\]/g;
 
 /**
  * 模板区 —— 最后一个 `</script>` 之后、第一个 `<style>` 之前。
@@ -250,9 +268,18 @@ for (const file of walk(SRC)) {
   const { lines, startLine } = templateRegion(raw);
   const code = stripComments(lines);
 
-  // ① 字符图标
+  // ① 字符图标（① Unicode 符号 / ①b ASCII 图案 —— 同一个计数器，同一套基线）
   code.forEach((line, i) => {
     for (const m of line.matchAll(CHAR_RE)) {
+      charCounts[rel] = (charCounts[rel] ?? 0) + 1;
+      charDetails.push({
+        file: rel,
+        line: startLine + i,
+        char: m[0],
+        text: lines[i].trim().slice(0, 100),
+      });
+    }
+    for (const m of line.matchAll(ASCII_ICON_RE)) {
       charCounts[rel] = (charCounts[rel] ?? 0) + 1;
       charDetails.push({
         file: rel,
