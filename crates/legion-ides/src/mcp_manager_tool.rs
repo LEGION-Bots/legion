@@ -428,6 +428,28 @@ impl LegionMcpTool {
             // ⭐ 按归属反推路径（私有的在 `profiles/<agent>/mcp/`）
             let config_present = self.config_path_of(id).exists();
 
+            // ⭐⭐ **此刻有没有调用压着它、压了多久**（#858）
+            //
+            // ## 为什么非报不可
+            //
+            // `tools/call` 在 stdio 上没有超时（#857）。一个调用卡住之后：
+            //
+            // | 这条 | 显示 |
+            // |---|---|
+            // | `tools` | 照常有数 |
+            // | `error` | 照常 `null` |
+            // | 调用 | 调不动 |
+            //
+            // ⇒ agent 只能得出「它不回应」，而**说不出「它已经卡了 6 分钟」**。
+            // 而「多久了」正是它决定「再等还是换路」的唯一依据。
+            //
+            // ## ⚠️ 报的是**事实**，不是判断
+            //
+            // 不写「卡住了」——那是要阈值才能下的结论，而阈值会腐烂
+            // （OCR 实测同一个调用 50s 报错、复测 7.8s 成功，跨两个数量级）。
+            // 一个 `Ready` 的 server 有调用在飞是**正常**的，不是故障。
+            let in_flight = manager.in_flight_of(id);
+
             let entry = serde_json::json!({
                 "id": id,
                 "name": cfg.name,
@@ -454,6 +476,21 @@ impl LegionMcpTool {
                 "attached_to_me": attached,
                 // ⭐ 配置还在不在磁盘上
                 "config_present": config_present,
+                // ⭐⭐ **有调用压着时报出来**（#858）—— `null` = 此刻没有调用
+                //
+                // ```json
+                // "in_flight": {"calls": 1, "oldest_ms": 340512}
+                // ```
+                //
+                // ⚠️ `calls` 含**排队等连接锁**的那些（一个卡住会让他们全排着）——
+                //    只报「正在跑的那个」会把「5 个堆住了」显示成「1 个」。
+                // ⚠️ `oldest_ms` 是**读的时候现算**的，所以它会随每次 `list` 增长。
+                "in_flight": in_flight.map(|f| {
+                    serde_json::json!({
+                        "calls": f.calls,
+                        "oldest_ms": f.oldest.as_millis() as u64,
+                    })
+                }),
                 // ⭐ **装它要多少 token**（#341）
                 //
                 // ## 为什么要把这个报给 agent

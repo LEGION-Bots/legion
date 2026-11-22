@@ -108,6 +108,15 @@ def handle(req):
         return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
 
     if method == "tools/call":
+        # ⚠️ **只为测试用**：让「调用正在飞」这个状态**来得及被观测到**（#858）。
+        #
+        # `in_flight` 只在调用进行中才非 null，而这个 fixture 的工具全是毫秒级 ——
+        # 观测方（`list`）还没来得及看一眼，调用就结束了。那样的测试是**假绿**：
+        # 它验的是「没调用时是 null」，而不是「有调用时报出来了」。
+        delay_ms = int(os.environ.get("LEGION_FIXTURE_CALL_DELAY_MS", "0"))
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+
         params = req.get("params") or {}
         name = params.get("name")
         args = params.get("arguments") or {}

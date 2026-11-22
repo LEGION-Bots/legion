@@ -2145,3 +2145,177 @@ async fn attach_对账之后别人的owner照样拒() {
     .expect_err("盘上 owner 改成 ade 之后，t1 attach 必须被拒");
     assert!(err.contains("ade"), "拒绝时要说清是谁的：{err}");
 }
+
+// ═══════════════ list · 在飞（#858）═══════════════
+//
+// 背景：#857 记的是「stdio 的 `tools/call` 没有任何超时」。比它更急的是
+// **卡住之后没有任何出口能看见** —— `list` 照常 2ms 返回、`tools: N` 照常有数，
+// agent 只看到「调不动」，人只看到界面一片绿。
+//
+// ⚠️ 这里**不制造挂死**。慢 server 和死 server 走的是**同一条观测路径**，
+//    区别只是那个数字一直涨 —— 所以用「磨 600ms」就够验证这条链了。
+
+/// 起一个**真 stdio server**（python fixture），`tools/call` 会磨 `delay_ms`。
+///
+/// ⚠️ 用它而不是 `inprocess` 的原因：`in_flight` 记录点在 `ServerHandle::call_tool`，
+/// 那条路三种 transport 共用；但**只有真进程**能验到「调用真的在跑」——
+/// inprocess 的 handler 在别的线程里 sleep，语义一样，证据弱一档。
+fn 起一个_server(
+    manager: &Arc<Mutex<legion_core::McpManager>>,
+    id: &str,
+    owner: &str,
+    delay_ms: u32,
+) {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/minimal_mcp_server.py");
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: Some(owner.to_string()),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![(
+                    "LEGION_FIXTURE_CALL_DELAY_MS".to_string(),
+                    delay_ms.to_string(),
+                )],
+            },
+        })
+        .unwrap();
+    manager
+        .lock()
+        .unwrap()
+        .start(id)
+        .expect("server 起不来 —— python3 在 PATH 里吗？");
+}
+
+/// 从 `list` 的三段里按 id 找一条。
+fn 找_server<'a>(out: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    for seg in ["public", "mine"] {
+        if let Some(list) = out[seg].as_array() {
+            if let Some(s) = list.iter().find(|s| s["id"] == id) {
+                return s;
+            }
+        }
+    }
+    panic!("list 里没有 {id}：{out}");
+}
+
+/// ⭐⭐ **有调用压着时 `list` 必须报出来；调完必须消失。**
+///
+/// 判据三条缺一不可：
+/// - 只验「在飞」 ⇒ 一个**永远不清**的实现（假状态）也能绿
+/// - 只验「清掉」 ⇒ 一个**从不登记**的实现（现状）也能绿
+/// - 只验「报了一个数」 ⇒ 一个**把开始时间记死**的实现也能绿
+///   （数字不涨，等于「它已经卡了 5 分钟」这句话永远不会出现）
+///
+/// ⚠️ 不用固定 `sleep` 卡观察点 —— 机器忙的时候那就是假红。
+///    改成**轮询到看见为止**：它要验证的是「看得见」，不是「200ms 内看得见」。
+#[tokio::test]
+async fn list_有调用在飞时要报出来_调完就消失() {
+    let (tool, _registry, manager, _dir) = make("inflight", Some("t1"));
+    // 磨 1200ms：给「观察 + 再观察一次」留够窗口，又不至于让测试变慢
+    起一个_server(&manager, "t1.slow", "t1", 1200);
+    起一个_server(&manager, "t1.fast", "t1", 0);
+
+    // 后台压一个调用
+    let m = Arc::clone(&manager);
+    let slow = std::thread::spawn(move || {
+        let h = m.lock().unwrap().handle("t1.slow").expect("该拿得到句柄");
+        h.call_tool("echo", serde_json::json!({"text": "x"}))
+    });
+
+    // 等它真进到「在飞」——轮询，不靠调度运气
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while manager.lock().unwrap().in_flight_of("t1.slow").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "🐛 5 秒了还没登记上「在飞」—— 登记根本没生效"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = 找_server(&out, "t1.slow");
+    let f = s
+        .get("in_flight")
+        .unwrap_or_else(|| panic!("🐛 list 没有 in_flight 键 —— agent 看不见卡住：{s}"));
+    assert!(
+        !f.is_null(),
+        "🐛 明明有个调用压着，in_flight 却是 null —— 这就是「界面一片绿」：{s}"
+    );
+    assert_eq!(f["calls"], 1, "该报 1 个调用在飞：{s}");
+    let 第一次 = f["oldest_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("oldest_ms 必须是数字：{s}"));
+
+    // ⭐ 反向控制（同一次输出里取样）：另一个闲着的不许被标成在飞
+    let idle = 找_server(&out, "t1.fast");
+    assert!(
+        idle["in_flight"].is_null(),
+        "🐛 闲着的 server 也被标成「在飞」了 —— 那不是观测，是噪声：{idle}"
+    );
+
+    // ⭐⭐ 「多久了」必须是**读的时候现算**的 —— 记死在调用开始那一刻就不涨了
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let out2 = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let 第二次 = 找_server(&out2, "t1.slow")["in_flight"]["oldest_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("第二次读时 oldest_ms 没了：{out2}"));
+    assert!(
+        第二次 >= 第一次 + 100,
+        "🐛 隔了 150ms 再读，oldest_ms 只从 {第一次} 涨到 {第二次} —— \
+         它被记死在调用开始那一刻了，那这个数永远不会告诉人「已经卡了多久」"
+    );
+
+    // 调完之后必须回到 null —— 否则这个标记会永久挂着，比没有更糟
+    slow.join().unwrap().expect("这个调用自己该成功");
+    let out3 = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        找_server(&out3, "t1.slow")["in_flight"].is_null(),
+        "🐛 调用已经结束了，in_flight 还挂着 —— 假状态：{out3}"
+    );
+}
+
+/// ⚠️ **`list` 每条该有的 key 一个都不能少**（#835 的教训：改回执形状会把老契约撞坏）。
+///
+/// 只守「加字段」，不守「值对不对」—— 值的判据在别的测试里。
+#[tokio::test]
+async fn list_条目该有的_key_一个都不能少() {
+    let (tool, _registry, manager, _dir) = make("keys", Some("t1"));
+    起一个_server(&manager, "t1.slow", "t1", 0);
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = 找_server(&out, "t1.slow");
+    for key in [
+        "id",
+        "name",
+        "tools",
+        "error",
+        "title",
+        "description",
+        "instructions",
+        "attached_to_me",
+        "config_present",
+        "cost",
+        "in_flight",
+    ] {
+        assert!(
+            s.get(key).is_some(),
+            "🐛 list 条目少了 `{key}` 这个 key —— 下游（agent / 前端）会静默读不到：{s}"
+        );
+    }
+}
