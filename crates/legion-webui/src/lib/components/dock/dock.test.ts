@@ -254,22 +254,22 @@ describe("右栏容器 —— 界面层只调 `*ById`（D-1）", () => {
 /**
  * ⭐ **D-3 的机器化**：`collapsed` 只由人的显式 toggle 驱动。
  *
- * 判据②（展开 ⇔ 至少一个 tab）2026-11-22 已作废 —— 空容器就是启动台页。
- * `hidePane()` 是给那条作废判据预备的，现在零调用方；一旦有人调它，
- * 「关光最后一个 tab ⇒ 栏自己没了」会以「顺手优化」的名义回来。
+ * 判据①（展开 ⇔ 至少一个 tab）2026-11-22 已作废 —— 空容器就是启动台页。
+ *
+ * ⚠️ **那道防线的形式变了**（2026-11-22 清理）：以前是“grep 界面里没人调
+ * `wb.hidePane()`”，而 `hidePane` 那个函数现在**已从 store 拆掉** ——
+ * 于是那条 grep 变成了恒真断言（grep 一个不存在的东西，当然零命中）。
+ * 现在靠的是**类型系统**：`hidePane` 不在 api 键里 ⇒ 任何 `wb.hidePane()`
+ * 都过不了 tsc。结构挡错比 grep 稳。
  */
 describe("右栏容器 —— `collapsed` 只跟人的意图走（D-3）", () => {
-  it("界面里没有任何地方调 `wb.hidePane()`", () => {
-    for (const f of [
-      "../../../App.svelte",
-      "./DockPane.svelte",
-      "./DockTabBar.svelte",
-      "./LaunchPad.svelte",
-      "./DockResident.svelte",
-    ]) {
-      const src = stripComments(readFileSync(new URL(f, import.meta.url), "utf8"));
-      expect(src, `${f} 调了 hidePane`).not.toContain("hidePane(");
-    }
+  it("⭐ store 的 api 里**没有** `hidePane`（拆掉了那条作废判据的入口）", () => {
+    // 有人想把“关光最后一个 tab ⇒ 栏自己没了”以“顺手优化”的名义加回来，
+    // 必须先在这里重新导出一个 hidePane —— 那就会让这条红。
+    const src = readFileSync(new URL("../../workbench/store.svelte.ts", import.meta.url), "utf8");
+    const code = stripComments(src);
+    expect(code, "store 里又出现了 hidePane 定义").not.toContain("function hidePane");
+    expect(code, "store 的 api 里又导出了 hidePane").not.toMatch(/^\s+hidePane,\s*$/m);
   });
 
   it("`collapsed` 的判定不看 tab 数量（写成 `tabs.length === 0` 就红）", () => {

@@ -26,25 +26,27 @@
    * | 伙伴 | `wb.agents` 真实数据 + 三态（扫描中 / 空 / 失败） |
    * | 聊天 | **原版 `ChatPane`**（煊：差别只在气泡和头像，不值得为换而换） |
    * | 设置 | 点账户条目 / `＋` → `SettingsPanel` |
-   * | 工作台 | **没接**（煊：要重新设计，现在也没啥用） |
+   * | 工作台 | ✅ 右栏 `DockPane`（2026-11-22 #843）：tab 容器 + 启动台 + 拖拽调宽；窄屏抽屉**还没接** |
    *
-   * ## ⚠️ 转正时丢掉的东西（要一件件补回来）
+   * ## ⚠️ 转正时丢掉的东西（一件件补回中）
    *
-   * 这些在原版 `App.svelte` 里有，转正时**没迁**：
+   * 原版 `App.svelte` 里有、转正时**没迁**的，现在的状态：
    *
-   *   · 工作台（`WorkbenchPane` + 拖拽调宽 + 窄屏抽屉）
-   *   · 响应式档位（`lib/layout/columns.ts` 的 tier：窄屏切 rail / 抽屉）
-   *   · dev 面板（`StateWall` / `ManagersPanel`）
-   *   · 热键调度（`installHotkeyDispatcher`）
-   *   · telemetry / perf 打点
+   * | 东西 | 状态 |
+   * |---|---|
+   * | 工作台 | ✅ **已补回**（2026-11-22 #843）：`lib/components/dock/DockPane.svelte`（tab 容器 + 启动台 + 拖拽调宽），替掉原版 `WorkbenchPane` |
+   * | 热键调度 | ✅ **已补回**（2026-11-20 #741）：`src/main.ts` 的 `wireHotkeys()` 调 `installHotkeyDispatcher()`，另挂 `<HotkeyHost>` |
+   * | 响应式档位（窄屏抽屉） | ❌ **仍未接**：`columns.ts` 的 `tierOfWindow` / `degradeLevel` 纯函数在，壳没调 |
+   * | dev 面板（`StateWall` / `ManagersPanel`） | ❌ 仍未挂 |
+   * | telemetry / perf 打点 | ❌ 仍未挂 |
    *
-   * ⚠️ 它们的代码还在仓库里（组件没删），只是这个壳没挂它们。
+   * ⚠️ 没接的那几个**代码还在仓库里**（组件没删），只是这个壳没挂它们。
    *
    * ## ⚠️ 三栏怎么塞进「两栏」的壳
    *
    * `sidebar-07` 是两栏（侧栏 + 内容区）。`Sidebar.Inset` 里只有一栏的位置，
    * 所以中间那层 `flex min-h-0 flex-1` 是我们自己补的。
-   * **工作台现在不接，但这一层保留** —— 它迟早要回来。
+   * **这一层是给右栏留的** —— 现在挂的是 `DockPane`（#843）；收起时它不渲染，聊天区撑满。
    */
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -271,8 +273,8 @@ const drafts = createDraftStore();
   }
 
   /* ══════════════════════════════════════════
-     装配（不是业务逻辑 —— 跟 App.svelte 干的是同一件事，砍掉了
-     telemetry / perf / dev 面板 / 热键调度 / 工作台）
+     装配（不是业务逻辑 —— 这层只管 store / 订阅的接线）
+     仍未挂上的东西只看**文件头那张表**，别在这里再列一遍（两个位置写状态 = 必然变谎）
      ══════════════════════════════════════════ */
 
   let unwire: (() => void) | null = null;

@@ -120,14 +120,11 @@ function fakes() {
    *    桩不跟着动，就等于没接线。
    */
   const view = {
-    blank: false,
     agent: { id: "a1", name: "阿呆" },
     collapsed: false,
-    tabs: [{ id: "wb-media", name: "自媒体工作台" }],
-    active: { id: "wb-media", name: "自媒体工作台" } as {
-      id: string;
-      name: string;
-    } | null,
+    // ⚠️ 2026-11-22 清理：原来这里还有 `blank` / `tabs` / `active` 三行 ——
+    //   wire 从头到尾没读过任何一个（已从 `WireDeps.wb.view` 拆掉）。
+    //   留着 = 下一轮有人照这个形状写代码，然后发现读出的是 undefined。
   };
 
   const deps = {

@@ -77,10 +77,13 @@ export type CommandDef = {
  *
  * ## ⚠️ 这条纪律以前是**假的**（issue #741）
  *
- * 这里的原文写「目前只有 `chat.abort` 真接了」—— 实际上 `chat.abort`
- * **也没接**：`installHotkeyDispatcher()` 全仓零调用点。
+ * 这里的原文写「目前只有 `chat.abort` 真接了」—— 实际上那时 `chat.abort`
+ * **也没接**：`installHotkeyDispatcher()` 当时全仓零调用点。
  * 也就是说 `Mod+.` 和 `Mod+,` 两个键从 2026-11-11（App2 转正）到 2026-11-20
  * **一直是死的**，而设置里显示着它们。
+ *
+ * ⚠️ **2026-11-20 #741 已接回**（`src/main.ts` 的 `wireHotkeys()` 调它）。
+ * 上面两段是**复盘**，别读成「现在还没接」—— 2026-11-22 清理时我就差点这么读错。
  *
  * ⇒ 光靠注释守不住纪律。现在的实际防线是三道：
  *   1. `wiring.test.ts` —— 扫源码，带 `defaultCombo` 的命令必须有 `registerHandler("id")`

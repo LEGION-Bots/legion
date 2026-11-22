@@ -42,16 +42,11 @@ describe("右栏开合（#836 验收判据 ②）", () => {
     expect(store.view.collapsed).toBe(before);
   });
 
-  it("hidePane() 是单向的（对照：别把「收起」和「翻转」混成一个动作）", () => {
-    const store = createWorkbenchStore();
-    // 先离开初始态，保证下半段的断言不是靠初始值蒙对的
-    store.togglePane();
-
-    store.hidePane();
-    expect(store.view.collapsed).toBe(true);
-
-    // ⭐ 再收一次仍然是收起 —— 单向动作不该翻转
-    store.hidePane();
-    expect(store.view.collapsed).toBe(true);
-  });
+  /*
+   * ⚠️ 2026-11-22 清理：原这里还有一条 `hidePane()` 的测试（“单向动作不该翻转”）。
+   * `hidePane` 整个已从 store 拆掉（判据②作废后它零调用方），所以那条也没了。
+   *
+   * **没有为它补一条新测试** —— 上面那条已经钉住了「翻转」这个不变量，
+   * 再写一条只是重复判据。而「hidePane 不许回来」由 `dock.test.ts` 扫 store 源码守。
+   */
 });
