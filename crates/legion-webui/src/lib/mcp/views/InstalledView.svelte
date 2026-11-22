@@ -293,35 +293,11 @@
                       t2.nameTokensEst + t2.descriptionTokensEst + t2.schemaTokensEst,
                     )}
                   </span>
-                  <!--
-                    ⚠️⚠️ **`disabled` —— 上面那个勾现在不能关任何东西**（2026-11-21）。
-
-                    以前这里是 `<input type=checkbox checked>`，没 `bind`、
-                    没 `onchange`、没 `disabled`：**长得能点、点了会翻、
-                    什么都不改、也不报错**。
-                    `mcpStore.toggleTool()` 也是个空壳（`void toolName; void on;`，
-                    注释写着「等 IPC 接上」）—— 两者加起来就是一场完整的表演。
-
-                    ⇒ 能做的事情没做之前，**不要给它一个能点的脸**。
-                    `disabled` 是止血（原来底部还有一行说明写「设置、删除还没做」，
-                    那两个 2026-11-21 都做完了，那行也删了）；真开关要等落盘方式定下
-                    （⚠️ 不能整份重写 toml：11-15 为这事把 admin token 写进盘了，
-                    见 `loader.rs:561`；且应该存**排除名单**、缺省全开）。
-                  -->
-                  <input
-                    class="tg"
-                    type="checkbox"
-                    checked
-                    disabled
-                    aria-label={t2.name}
-                  />
                 </div>
               {/each}
             </div>
 
-            <p class="tg-note">{t().mcp.toolSwitchNote}</p>
-
-            <!-- ⚠️ 硬边界文案，不能改写 -->
+            <!-- 硬边界：toml 里写 exclude，对所有 agent 生效（core 真过滤，不是只是不显示） -->
             <p class="boundary">{t().mcp.toolBoundary}</p>
           {/if}
 
@@ -813,21 +789,6 @@
     padding-top: var(--sp-1);
   }
 
-  .tg {
-    flex: none;
-    margin-top: var(--sp-1);
-    accent-color: var(--ok);
-  }
-
-  /*
-   * 禁用的勾：**光标就告诉人点不动**。
-   * 不靠变色单打独斗 —— 半透明 + not-allowed 两个信号一起给。
-   */
-  .tg:disabled {
-    cursor: not-allowed;
-    opacity: 0.45;
-  }
-
   /**
    * 工具列表的内部滚动区。
    *
@@ -840,14 +801,6 @@
     max-height: 16rem;
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
-
-  /* 行内说明 —— 不能用 .boundary 那个蓝底（它不是硬边界，是「暂不可用」） */
-  .tg-note {
-    margin-top: var(--sp-1);
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    line-height: 1.6;
   }
 
   .boundary {
