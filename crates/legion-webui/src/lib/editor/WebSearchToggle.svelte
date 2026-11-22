@@ -8,7 +8,12 @@
    * 不是一次性配置。藏在设置里的代价，dsh 那次已经付过了：
    * 没有明显的控制面 ⇒ agent 自己扇出搜索把额度跑爆 ⇒ 用户骂惨。
    *
-   * 形状照 DeepSeek 的「智能搜索」：胶囊 + 图标 + 文字，开着时高亮。
+   * 形状：一个圆形图标按钮，跟左边的附件按钮同尺寸 —— 这一排是同类控件
+   * （「这条消息怎么发出去」），尺寸统一比各自标新立异更重要。
+   *
+   * ⚠️ **不带文字，只有地球图标**（煊：文字不需要了，tooltip 就够）。
+   * 代价说清：开着是实心主色、关着是描边 —— 状态靠**填充**认，不靠字。
+   * 所以 `title` 和 `aria-label` 是这个名字的唯一出处，两处都不能省。
    *
    * ## ⚠️ 它**不**保证「关了就一定不花钱」
    *
@@ -58,12 +63,16 @@
   ⚠️ `variant` 的两档是**状态的可视化**，不是口味：
      开 = 实心主色（一眼看到「我现在会花钱」），关 = 描边（安静地待着）。
 
-  `rounded-full` 让它成为胶囊 —— 跟左边那个圆形的附件按钮不是同一类控件
-  （一个「加东西」，一个「改行为」），形状区分让人不会误点。
+  ⚠️ **去掉文字后，状态只剩「填充 vs 描边」这一条线索** —— 以前还有字在。
+     所以 `variant` 必须显式翻，不能两档都落到 outline。
+
+  `size="icon-sm"`（32px 正圆）+ `rounded-full`，跟附件按钮**同尺寸同形状**。
+     原来靠「胶囊 vs 圆」区分两类控件，去掉文字后那个区分没有了 ——
+     现在靠图标区分（+ 是加东西，地球是改行为），以及开着的实心色。
 -->
 <InputGroup.Button
   variant={on ? "default" : "outline"}
-  size="sm"
+  size="icon-sm"
   class="rounded-full"
   aria-pressed={on}
   aria-label={on ? t().editor.webSearchOn : t().editor.webSearch}
@@ -72,5 +81,4 @@
   onclick={() => store.toggle()}
 >
   <Globe />
-  <span>{t().editor.webSearch}</span>
 </InputGroup.Button>
