@@ -727,8 +727,9 @@ export const zh = {
       `已关掉「${name}」· 从 ${agent} 卸载（历史留着）`,
     pinned: (name: string) => `已固定「${name}」· 不会被误关`,
     unpinned: (name: string) => `已取消固定「${name}」`,
-    collapsed: "工作台栏已收起 · 聊天区撑满",
-    expanded: "工作台栏已展开",
+    // ⚠️ 这里原来的 `collapsed` / `expanded` 两条已删（2026-11-22，煊拍：开合不留言）。
+    //    理由：开合是**可逆的视觉状态**，再点一次就回去了 —— 不值得往聊天流里插一条。
+    //    别“补回来”，`wire.ts` 的 `workbench/toggle` 已经不再 `say()`（见那里的注释）。
     spokeForYou: (text: string) => `工作台代你说话：${text}`,
     /** 别的会话的工作台实例在说话（当前 UI 下到不了，防御用） */
     otherSession: (agent: string) => `那句话来自「${agent}」的工作台 · 落点不在当前会话`,

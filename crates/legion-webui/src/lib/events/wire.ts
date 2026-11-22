@@ -148,16 +148,16 @@ export function wireEvents(deps: WireDeps): () => void {
     }),
   );
 
-  // 聊天头 `[|]`：收起 / 展开工作台栏（**不**卸载 tab）
-  offs.push(
-    bus.on("workbench/toggle", () => {
-      const before = wb.view.collapsed;
-      wb.togglePane();
-      const after = wb.view.collapsed;
-      if (after && !before) say(t().workbenchEvent.collapsed);
-      else if (!after && before) say(t().workbenchEvent.expanded);
-    }),
-  );
+  // 聊天头 `[|]`：收起 / 展开工作台栏（**不**卸载 tab、**不**留言）
+  //
+  // ⚠️ 2026-11-22（#239 / #836）：这里原来会 `say()` 一句「工作台栏已收起 · 聊天区撑满」
+  //    /「工作台栏已展开」。煊拍：**开合不留言** —— 一个纯界面的开合动作，每点一次
+  //    往对话历史里插一条系统消息，是噪音。
+  //
+  //    判据：**可逆的视觉状态不是事件。** 开合是可逆的（再点一次就回去了），
+  //    而且画面本身就变了 —— 不需要再用一句话复述一遍。
+  //    （对比：打开 / 关掉 / pin 都**不可逆**，那些照旧播报，别一起删。）
+  offs.push(bus.on("workbench/toggle", () => wb.togglePane()));
 
   // 发消息进对话（用户打的 / 工作台代说的，都走这条）
   offs.push(
