@@ -809,7 +809,11 @@ export const mockHandlers: MockHandlers = {
       return mockPayOrder; // 一直 pending → 停在「等待支付」
     }
     if (mode === "expired") {
-      return { ...mockPayOrder, status: { kind: "expired" as const } };
+      // ⚠️ `payUrl: null` **必须显式写** —— 真后端非 pending 时不给收银页链接
+      //    （`_pending_pay_url()` 里 `if order.status != PENDING: return None`）。
+      //    靠 `...mockPayOrder` 带过来的话，快通道里永远造不出「过期且无链接」，
+      //    而真机上 `reopenPayUrl()` 会走 `noPayUrl` 那条提示 —— 那条路就永远没被看过。
+      return { ...mockPayOrder, status: { kind: "expired" as const }, payUrl: null };
     }
     if (mode === "poll-fail") {
       // ⭐ 验 `pollError` —— 连续失败 3 次才切过去（store 里那个阈值）。
@@ -821,6 +825,10 @@ export const mockHandlers: MockHandlers = {
     }
     if (mode === "unknown") {
       // ⭐ 验 `Unknown` 兜底 —— 这个**必须**能造出来，否则那条分支从没被看过
+      //
+      // ⚠️ 这一个分支**刻意不动 `payUrl`**：`unknown` 的语义是「服务端给了个
+      //    我们认不出的状态」，它到底算不算 pending 我们**不知道**，所以不去猜
+      //    真后端会给什么。别照着上面两处顺手改成 null —— 那是把猜测写成事实。
       return { ...mockPayOrder, status: { kind: "unknown" as const, raw: "held_by_risk" } };
     }
     // 默认：第一次查单还是 pending，第二次起变 paid（模拟付款完成）
@@ -829,6 +837,10 @@ export const mockHandlers: MockHandlers = {
       return {
         ...mockPayOrder,
         status: { kind: "paid" as const },
+        // ⚠️ 同 expired：真后端 `paid` 时 `pay_url` 是 `null`（2026-11-22 三态实测，
+        //    见 `payment.ts` 里 `payUrl` 字段的注释）。不写这一行的话，
+        //    快通道的 paid 态会带着一个「已经付过的收银页」—— 那是假事实。
+        payUrl: null,
         paidAt: new Date().toISOString(),
         tradeNo: "FAKE20261118000000000000",
       };
