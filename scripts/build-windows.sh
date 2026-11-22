@@ -37,6 +37,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# ── 每个 worktree 独占的 cargo target（issue #740）──────────────
+# 不接的话打包产物会写**共享根** —— 有可能拿到别的 worktree 编的 exe
+# （`debug/legion.exe` / `release/legion.exe` 是同一个路径）。
+# 本脚本后面的产物路径本来就用 `cargo metadata` 问（不硬编码），
+# 所以分层对它透明。`.cargo/config.toml` 改不了这一层（env 优先，已实测）。
+. "$REPO_ROOT/scripts/cargo-target-dir.sh"
+if [ "${LEGION_TARGET_SPLIT:-0}" = "1" ]; then
+  printf '  cargo target = %s（本 worktree 独占，#740）\n' "$CARGO_TARGET_DIR"
+fi
+
 MODE="release"
 SKIP_FRONTEND=0
 for arg in "$@"; do

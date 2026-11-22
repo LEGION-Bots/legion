@@ -14,7 +14,7 @@
 # 用法：
 #   ./scripts/worktree-new.sh <branch>                  # 新分支，从 main 拉
 #   ./scripts/worktree-new.sh <branch> --from <base>    # 新分支，从指定 base 拉
-#   ./scripts/worktree-new.sh <branch> --share-target   # 顺带软链 target（省首次编译）
+#   ./scripts/worktree-new.sh <branch> --share-target   # 这个 worktree 走共享 target（省首次编译）
 #   ./scripts/worktree-new.sh <branch> --link           # 软链 node_modules（默认**不**软链，见下）
 #   ./scripts/worktree-new.sh --list                    # 看现有 worktree
 #   ./scripts/worktree-new.sh --rm <branch>             # 删 worktree（连带分支）
@@ -23,6 +23,19 @@
 # ⚠️ 两个必须知道的代价（都写在输出里，不藏）：
 #   1. --share-target 会让 cargo 加**文件锁** —— 两个 worktree 同时编译会**串行等待**。
 #   2. --share-target 还会让**增量编译失效** —— 来回切分支时反复重编同一批 crate。
+#
+# ## 「不共享」曾经是一句空话（#740，2026-11-22）
+#
+# 上面那个「不共享（默认）」在 2026-11-20 之后是**假的**：本机用户级
+# `CARGO_TARGET_DIR=G:\rust-target` 压过一切，所有 worktree 全落同一个 target，
+# 连链接都不用建。实测 `debug/.fingerprint` 里 legion-ides **493 份**、
+# legion-core **401 份**（24 个 worktree 各编一遍），而 `debug/legion.exe`
+# 是**同一个路径** —— 两个 worktree 各编一次就互相覆盖。
+#
+# 现在由 `scripts/cargo-target-dir.sh` 收口（`gate.sh` 会 source 它）：
+#   · 走 gate.sh 的构建 → target 落在 `$CARGO_TARGET_DIR/<worktree 名>`
+#   · `--share-target` 建的链接 → 不分层（这个开关现在才真的生效）
+#   · 手动 `cargo test` → 仍落共享根（安全，但会跟别人抢锁）
 #
 # ## node_modules：**默认不共享**（煊 2026-11-16 拍板）
 #
@@ -449,16 +462,19 @@ if [ "$SHARE_TARGET" = 1 ]; then
   else
     link_dir "$MAIN/target" "$WT_PATH/target" || true
     if link_ok_dir "$WT_PATH/target"; then
-      ok "target 已共享（复用主仓 $(du -sh "$MAIN/target" 2>/dev/null | cut -f1) 缓存，省首次编译）"
+      ok "target 走**共享根**（这个 worktree 不分层）"
       printf '     %s⚠️ 代价 1：cargo 加**文件锁** —— 两个 worktree 同时编译会串行等待%s\n' "$YELLOW" "$OFF"
       printf '     %s⚠️ 代价 2：**增量编译失效** —— 来回切分支就反复重编同一批 crate%s\n' "$YELLOW" "$OFF"
       printf '     %s   （如果你只有一个 worktree 在活跃干活，这两个代价都碰不到）%s\n' "$DIM" "$OFF"
+      printf '     %s   #740：gate.sh 看到 target 是链接就不分层；不建链接它自己会分%s\n' "$DIM" "$OFF"
     else
       warn "target **没能共享**（本机不支持链接），这个 worktree 首次编译会全量重来"
     fi
   fi
 else
-  say "${DIM}  不共享（默认）—— 首次 cargo check 约 1m25s，但增量编译有效、不抢锁${OFF}"
+  say "${DIM}  不共享（默认）—— gate.sh 把 target 分到 \$CARGO_TARGET_DIR/$(basename "$WT_PATH")${OFF}"
+  say "${DIM}  机制：scripts/cargo-target-dir.sh（gate.sh 会 source 它，#740）${OFF}"
+  say "${DIM}  ⚠️ 手动跑 cargo 不分层 —— 仍落 \$CARGO_TARGET_DIR，跟别人抢锁${OFF}"
   say "${DIM}  想省首次编译：重跑加 --share-target${OFF}"
 fi
 

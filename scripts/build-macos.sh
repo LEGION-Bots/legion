@@ -43,6 +43,15 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# ── 每个 worktree 独占的 cargo target（issue #740）──────────────
+# 跟 `build-windows.sh` 对称（两边共享同一套骨架）。
+# ⚠️ macOS 上实测不了：helper 在「没设 CARGO_TARGET_DIR」的机器上是 no-op，
+#    所以这里预期不改变任何行为。但这条只在 Windows 机器上验过。
+. "$REPO_ROOT/scripts/cargo-target-dir.sh"
+if [ "${LEGION_TARGET_SPLIT:-0}" = "1" ]; then
+  printf '  cargo target = %s（本 worktree 独占，#740）\n' "$CARGO_TARGET_DIR"
+fi
+
 MODE="release"
 SKIP_FRONTEND=0
 for arg in "$@"; do
