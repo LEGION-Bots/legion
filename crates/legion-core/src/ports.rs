@@ -433,6 +433,19 @@ pub trait AgentHost {
 /// 而 `legion-ides` **不许 import tauri**（依赖方向只能 tauri → ides → core）。
 /// ⇒ 中间垫一个 trait：**core 定契约，Tauri 实现**。
 ///
+/// ## ⭐ 2026-11-22（#812）：实现那一侧不再是「上锁 + `call_tool`」
+///
+/// 上表写的是**借用性**的问题，它没变（`McpManager::call_tool` 仍然要 `&mut self`）。
+/// 但现在 Tauri 实现走的是 [`crate::mcp::manager::call_tool_shared`]：
+/// **短锁拿句柄 → 锁外调 → 需要时短锁救一次**。
+///
+/// 为什么非改不可：`Arc<Mutex<McpManager>>` 是**全平台一把**的锁，而这次调用是一次
+/// 真往返（最长 `HTTP_TIMEOUT_GLOBAL`）。拿着整把锁做，一个 server 不吭声就把
+/// 所有人的 MCP 操作（别人的工具调用、`list`、HUD 态势）一起排住。
+///
+/// ⇒ 判据：**这个 trait 的实现里不该出现 `.lock()` 跨着网络调用**。
+///   壳那边有一条静态闸门盯着（`legion-webui/src-tauri/src/main.rs` 的 `mcp_lock_gate`）。
+///
 /// 这是 legion 已经用了三次的**同一手法**（见本文件抬头那张表），不是新机制。
 ///
 /// ## ⚠️ 为什么 `&self` 而不是 `&mut self`

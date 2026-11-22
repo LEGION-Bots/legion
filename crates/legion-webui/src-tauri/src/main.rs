@@ -70,13 +70,11 @@ impl legion_core::WorkbenchCaller for TauriWorkbenchCaller {
         tool: &str,
         args: serde_json::Value,
     ) -> Result<serde_json::Value, legion_core::domain::mcp::McpError> {
-        let mut m = self.mcp.lock().map_err(|e| {
-            // 锁中毒 = 之前有人持锁 panic 了。翻译成协议错（不是 panic）
-            legion_core::domain::mcp::McpError::Protocol(format!(
-                "MCP manager 锁中毒，工作台调用放弃：{e}"
-            ))
-        })?;
-        m.call_tool(server_id, tool, args)
+        // ⭐ **绝不能拿着整把 manager 锁去调工具**（#812）：
+        //    `tools/call` 是一次真往返（最长 120s），拿全程锁的话
+        //    一个 server 不吭声 = 全平台的 MCP 操作一起卡。
+        //    `call_tool_shared` 内部是「短锁拿句柄 → 锁外调 → 需要时短锁救一次」。
+        legion_core::mcp::manager::call_tool_shared(&self.mcp, server_id, tool, args)
     }
 }
 
@@ -993,6 +991,26 @@ where
     .map_err(|e| format!("后台任务失败：{e}"))?
 }
 
+/// 同 [`with_mcp`]，但**不替你把锁拿上** —— 递给闭包的是那个 `Arc`。
+///
+/// ⚠️ 为什么需要两种（#812）：有些操作里面包着一次**真往返**
+/// （`tools/call`、读 UI 资源、启动时的 spawn + 握手）。
+/// 那些操作拿全程锁的话，一个 server 不吭声就把全平台搭进去。
+/// 它们得自己在**锁外**跑慢的那一段 —— 于是得拿到 `Arc` 而不是「已经上了锁的 `&mut`」。
+///
+/// 用得对的标准：闭包里调的是 `call_tool_shared` / `read_ui_shared` /
+/// `start_one_shared` 这类 helpers，**不是 `m.xxx()`**。
+async fn with_mcp_shared<T, F>(state: &tauri::State<'_, PlatformState>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Arc<Mutex<McpManager>>) -> Result<T, String> + Send + 'static,
+{
+    let mcp = state.mcp.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&mcp))
+        .await
+        .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
 /// 登记一个 MCP server 的配置（**不启动**）。
 ///
 /// ⚠️ 配置从哪来是个**未决问题**（todo: `mcp-config-store`）——
@@ -1254,9 +1272,11 @@ async fn start_mcp_server(
     state: tauri::State<'_, PlatformState>,
 ) -> Result<McpServerView, String> {
     let roots = state.roots.clone();
-    with_mcp(&state, move |m| {
-        m.start(&id).map_err(|e| e.to_string())?;
-        // 起完再取一次视图（此时状态已是 Ready，带上了工具/资源）
+    with_mcp_shared(&state, move |mcp| {
+        // ⚠️ spawn + 握手最长 30 秒，**在锁外**做（见 `start_one_shared`）
+        legion_core::mcp::manager::start_one_shared(mcp, &id).map_err(|e| e.to_string())?;
+        // 起完再取一次视图（此时状态已是 Ready，带上了工具/资源）—— 极短，只读注册表
+        let m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
         let (_, cfg, st) = m
             .list()
             .into_iter()
@@ -1313,7 +1333,7 @@ async fn set_mcp_server_enabled(
     let roots = state.roots.clone();
     let registry = agents.get()?.mcp_registry();
 
-    let start_err = {
+    {
         // ⚠️ 闭包是 `'static`，所以 roots 得 clone 一份进去。
         //    外面那份留着给最后生成 view 用（那边要算 config_present）。
         let roots_for_state = roots.clone();
@@ -1359,16 +1379,31 @@ async fn set_mcp_server_enabled(
                 eprintln!("[legion] disable {id2}：摘掉了 {n} 个 agent 的 attach");
             }
 
-            // ④ 打开 ⇒ 顺带起进程。**失败不算 enable 失败**（配置已经对了），
-            //    但要把原因带回去让界面显示在行上 —— 不装作成功。
-            let start_err = if enabled {
-                m.start(&id2).err().map(|e| e.to_string())
-            } else {
-                None
-            };
-            Ok(start_err)
+            // ④ 起进程**不在这里**做 —— 见下面（#812）
+            //
+            // ⚠️ 原来这里是 `m.start(&id2)`。`start` 要 `&mut self` ⇒ 这一句是在
+            //    整把 manager 锁里跑的，而 spawn + 握手最长 30 秒（`CONNECT_TIMEOUT_SECS`）。
+            //    用户点一下开关，界面别的 MCP 操作就跟着排 30 秒。
+            //    ⇒ 挪到锁外，用 `start_one_shared`（短锁取配置 → 锁外连 → 短锁收编）。
+            Ok(())
         })
         .await?
+    };
+
+    // ④ 打开 ⇒ 顺带起进程。**失败不算 enable 失败**（配置已经对了），
+    //    但要把原因带回去让界面显示在行上 —— 不装作成功。
+    let start_err = if enabled {
+        let id_for_start = id.clone();
+        with_mcp_shared(&state, move |mcp| {
+            Ok(
+                legion_core::mcp::manager::start_one_shared(mcp, &id_for_start)
+                    .err()
+                    .map(|e| e.to_string()),
+            )
+        })
+        .await?
+    } else {
+        None
     };
 
     with_mcp(&state, move |m| {
@@ -1403,8 +1438,10 @@ async fn call_mcp_tool(
     args: serde_json::Value,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<serde_json::Value, String> {
-    with_mcp(&state, move |m| {
-        m.call_tool(&id, &tool, args).map_err(|e| e.to_string())
+    with_mcp_shared(&state, move |mcp| {
+        // ⚠️ 这一次可能是 120 秒（server 不吭声）—— 绝不能在整把锁里做。
+        legion_core::mcp::manager::call_tool_shared(mcp, &id, &tool, args)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -1424,8 +1461,10 @@ async fn read_mcp_ui_resource(
     uri: String,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<UiHtml, String> {
-    with_mcp(&state, move |m| {
-        let u = m.read_ui(&id, &uri).map_err(|e| e.to_string())?;
+    with_mcp_shared(&state, move |mcp| {
+        // 同样是一次真往返 —— 锁外读
+        let u =
+            legion_core::mcp::manager::read_ui_shared(mcp, &id, &uri).map_err(|e| e.to_string())?;
         Ok(UiHtml {
             html: u.html,
             mime: u.mime,
@@ -3510,5 +3549,129 @@ mod webview_args_tests {
             debug_webview_args_from(Some("--remote-debugging-port=9222")).expect("设了就该有值");
         assert!(got.contains("--remote-debugging-port=9222"));
         assert!(got.contains("msPdfOOUI"), "默认的也要带上：{got:?}");
+    }
+}
+
+#[cfg(test)]
+mod mcp_lock_gate {
+    //! **静态闸门**：真往返（调工具 / 读 UI 资源 / 起进程）不许拿整把 manager 锁（#812）。
+    //!
+    //! # 为什么需要一条闸门
+    //!
+    //! `Arc<Mutex<McpManager>>` 是**全平台一把**的锁，而 `tools/call` 是一次
+    //! 真往返（最长 120s）、`start` 是 spawn + 握手（最长 30s）。拿着它做这些事，
+    //! 一个坏 server 就能让所有人的 MCP 操作排队。
+    //!
+    //! 2026-11-22 拆了锁（`call_tool_shared` / `read_ui_shared` / `start_one_shared`），
+    //! 但**这仍然只是调用纪律，不是类型保证** —— 下一个人写 `with_mcp(|m| m.call_tool(…))`
+    //! 照样能编过，且单测全绿（测试不碰这层）。
+    //!
+    //! # 判据 + 三条自检（没有自检的闸门本身就是假绿）
+    //!
+    //! | 自检 | 防的是 |
+    //! |---|---|
+    //! | [`扫描器能抓到违规样本`] | 扫描器坏了 ⇒ 什么都不报（静默通过）|
+    //! | [`注释里写着不算`] | 只在注释里写一句 `m.call_tool(…)` 就算「有」|
+    //! | [`合规写法不被冤枉`] | 无差别报违规 ⇒ 没有区分力 |
+    //!
+    //! ⚠️ 第二条是本仓库真踩过的坑：`launch.rs` 那条漏锁用例的注释里正好写着
+    //! 「必须拿 TEST_SERIAL」，只做子串匹配的扫描器就把它读成「有锁」放过了。
+
+    /// 本模块自己的开头 —— 扫 `main.rs` 时从这里砍掉（闸门不扫自己）。
+    const SELF_MARK: &str = "mod mcp_lock_gate {";
+
+    /// 违规形状：**真往返方法**被直接调在 `m` 上。
+    const FORBIDDEN: &[&str] = &[
+        ".call_tool(",     // 调工具（最长 120s）
+        ".read_ui(",       // 读 UI 资源（同样一次真往返）
+        ".read_resource(", // 更底层的那一个
+        ".start(",         // spawn + 握手（最长 30s）
+    ];
+
+    /// 一行是不是**真代码**（不是注释）。
+    ///
+    /// ⚠️ 只认行首：`//` 开头的是注释，`///` / `//!` 也是（都被 `//` 覆盖）。
+    fn is_code(line: &str) -> bool {
+        let t = line.trim_start();
+        !t.starts_with("//")
+    }
+
+    /// 返回 `(行号, 那一行)` 的违规清单。
+    fn offences(src: &str) -> Vec<(usize, String)> {
+        src.lines()
+            .enumerate()
+            .filter(|(_, l)| is_code(l))
+            .filter(|(_, l)| FORBIDDEN.iter().any(|p| l.contains(p)))
+            .map(|(i, l)| (i + 1, l.trim().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn 扫描器能抓到违规样本() {
+        let bad = "let mut m = x.lock()?;\nm.call_tool(&id, &tool, args)";
+        let got = offences(bad);
+        assert_eq!(got.len(), 1, "违规样本没被抓到，闸门是假的：{got:?}");
+        assert!(got[0].1.contains("call_tool"));
+    }
+
+    #[test]
+    fn 注释里写着不算() {
+        let commented =
+            "// 以前这里是 m.call_tool(&id, &tool, args)，别写回来\n/// m.start(&id) 也不行";
+        assert!(
+            offences(commented).is_empty(),
+            "注释被当成代码了 —— 那闸门会一直红，人就会去删闸门"
+        );
+    }
+
+    #[test]
+    fn 合规写法不被冤枉() {
+        let good = "legion_core::mcp::manager::call_tool_shared(&self.mcp, id, tool, args)\n\
+                    legion_core::mcp::manager::start_one_shared(mcp, &id)";
+        assert!(
+            offences(good).is_empty(),
+            "合规写法被误报了：{:?}",
+            offences(good)
+        );
+    }
+
+    /// ⭐ 真正的判据：**本 crate 的源码里一处都不该有**。
+    #[test]
+    fn 壳里没有拿着整把锁做真往返的地方() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("读不到 {dir:?}：{e}"))
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map(|x| x == "rs").unwrap_or(false))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "{dir:?} 里一个 .rs 都没有 —— 路径变了？");
+
+        let mut all = Vec::new();
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("读不到 {f:?}：{e}"));
+            // ⚠️ 闸门**不扫自己**：本模块里既有那几条 FORBIDDEN 字面量，又有
+            //    「违规样本」用例的字符串 —— 扫自己的话它永远红。
+            //    代价：写在 `mod mcp_lock_gate` **之后**的代码不在覆盖范围
+            //    （它是文件最后一项，实际不会漏）。宁可说清，不要留暗坑。
+            let body: &str = if f.file_name().map(|n| n == "main.rs").unwrap_or(false) {
+                let i = src.find(SELF_MARK).unwrap_or_else(|| {
+                    panic!("main.rs 里找不到闸门自己（{SELF_MARK}）—— 被挪走了？")
+                });
+                &src[..i]
+            } else {
+                &src
+            };
+            for (line, text) in offences(body) {
+                all.push(format!("{}:{line}: {text}", f.display()));
+            }
+        }
+        assert!(
+            all.is_empty(),
+            "这些地方拿着整把 manager 锁做真往返（一个坏 server 会拖住全平台）：\n{}\n\
+             ⇒ 改成 `call_tool_shared` / `read_ui_shared` / `start_one_shared`（core 里的三段式）。",
+            all.join("\n")
+        );
     }
 }
