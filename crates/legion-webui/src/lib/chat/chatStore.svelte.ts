@@ -82,6 +82,70 @@ export function createChatStore() {
   let byAgent = $state<Record<string, AgentChat>>({});
   let unlisten: UnlistenFn | null = null;
 
+  // ══════════════════════════════════════════════════════════════════
+  // ⭐⭐ 流式增量的**渲染合帧**（2026-11-22，煊真机报「切回来很卡」）
+  // ══════════════════════════════════════════════════════════════════
+  //
+  // ## 病的形状
+  //
+  // 每个 `delta` 都来自一次独立的 `app.emit` ⇒ **各自一个宏任务**。
+  // 而在 `MarkdownBody.svelte` 那条路上，state 一变就跑一次：
+  //
+  //     marked.parse(全文)  →  {@html} 全量换 innerHTML  →  整段 DOM 子树销毁重建
+  //
+  // 也就是说：**一条增量一次全量重渲染**，成本随正文字数线性涨
+  // （实测：123 KB 的 DOM 重建 20 ms / 次）。正文越长，越接近满载。
+  //
+  // ⚠️ `render-bubble.ts` 的文件头从 2026-10-29 起就写着
+  //    「流式期间**每帧一次**（由调用方的 rAF 节流保证）」——
+  //    **那个节流全仓不存在**。承诺挂了一个月，本块就是把它补上。
+  //
+  // ## 攒什么、不攒什么
+  //
+  // | 事件 | 进队列？ | 为什么 |
+  // |---|---|---|
+  // | `delta` / `thinkingDelta` | ✅ | 高频、纯追加，**晚一帧应用不改变结果** |
+  // | 其余全部（`turnStart`/`iterStart`/`toolCall`/`toolResult`/`done`/`error`） | ❌ 立即 | 它们改变**结构**，顺序必须精确 |
+  //
+  // ⚠️ 结构事件到达时**先 flush 再应用**，不是「应用完再 flush」——
+  //    否则 `done` 会跑到它前面那批增量之前，正文顺序错、末尾内容丢。
+
+  /**
+   * 一批增量**最早隔多久**才提交一次（毫秒）。
+   *
+   * ## 为什么不「合并到下一帧」就够
+   *
+   * 合帧只把上限锁在 60 次/秒。而单次全量重建已经要 8~20 ms，
+   * 60 次/秒 = **480~1200 ms/s**，照样满载 —— 合帧治不了「正文长」。
+   * 真正的闸门是**这个间隔**。
+   *
+   * ## ⚠️ 这个数是量出来的，不是猜的
+   *
+   * 见 PR 正文的对照表（同一台机器、同一份 4000 节点现场）：
+   * 间隔从 0 → 60 → 120 ms，帧间隔 p95 和 longtask 总时长怎么变。
+   * **改它之前先重跑那张表** —— 它不是「保险值」，是当前正文尺度下的最优点。
+   */
+  const FLUSH_MIN_INTERVAL_MS = 60;
+
+  /**
+   * 待提交的增量**上限**（条）。
+   *
+   * ⚠️ 必须有：`requestAnimationFrame` 在**窗口隐藏时一次都不跑**
+   * （实测：最小化 60 秒 = 0 帧）。没有这个上限，切走几分钟再回来，
+   * 第一帧要一次付清几千条 `applyEvent` ⇒ **把「卡」从「一直在卡」变成「回来炸一下」**。
+   *
+   * 64 条 ≈ 这一档速率下 2 秒的量 —— 足够小到恢复时不疼，
+   * 足够大到隐藏期间不会白跑渲染。
+   */
+  const MAX_PENDING = 64;
+
+  /** 待提交的增量（**已含归属**，因为 `route` 之后就不再有 `agentId` 信息了） */
+  let pending: { owner: string; event: AgentStreamEvent }[] = [];
+  /** 已排队的那一帧；`null` = 没排队 */
+  let frameId: number | null = null;
+  /** 上次真正提交的时刻（`FLUSH_MIN_INTERVAL_MS` 的基准） */
+  let lastFlushAt = 0;
+
   /**
    * 当前**显示**的是哪个 agent 的对话。
    *
@@ -140,6 +204,94 @@ export function createChatStore() {
    *
    * ⇒ 契约破了的正确反应是**说出来 + 丢掉**，不是找个地方塞进去。
    */
+  /**
+   * 事件是不是「高频、纯追加」那一类 —— **只有它们进延迟队列**。
+   *
+   * ⚠️ 判据是 `reducer.ts` 的**分支语义**，不是「名字里有没有 delta」：
+   * 这两个分支只调 `appendDelta`（往当前 part 末尾拼字符串，**不读结构**），
+   * 所以晚一帧应用，结果逐字节相同。
+   * 其余分支都会 `mapIter` / 新建 turn / 改 status —— 顺序错了就是错的内容。
+   */
+  function isBulk(e: AgentStreamEvent): boolean {
+    return e.type === "delta" || e.type === "thinkingDelta";
+  }
+
+  /**
+   * 一次**批量提交** —— N 条增量合成 **1 次** `$state` 替换。
+   *
+   * ⚠️ 不是「循环里每条都 `byAgent = {...}`」：那样 N 条就是 N 次失效通知，
+   *    等于白合。改的是**同一个 `next`**，最后只赋一次。
+   *
+   * ⚠️ 同时把排队中的那一帧取消：内容已经跟着这次走了，留着会空跑一帧。
+   */
+  function flush(): void {
+    if (frameId !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frameId);
+      frameId = null;
+    }
+    if (pending.length === 0) return;
+
+    const batch = pending;
+    pending = [];
+    const next = { ...byAgent };
+    for (const { owner, event } of batch) {
+      const entry = next[owner];
+      if (!entry) continue;
+      next[owner] = { ...entry, state: applyEvent(entry.state, event) };
+    }
+    byAgent = next;
+    lastFlushAt = performance.now();
+  }
+
+  /**
+   * 排一次提交。
+   *
+   * ## ⚠️ 没有 `requestAnimationFrame` ⇒ **当场提交**（node 单测环境）
+   *
+   * 那个降级不是为了「让测试好写」：**没有帧就没有节拍基准**。
+   * `setTimeout(cb, 16)` 在 Node 里是异步的，会让「emit 完立刻断言」
+   * 这条用了两年的测试姿势全部变成 flaky。
+   * 同步提交 = **行为与改动前逐字节相同**，现有测试一行不用改。
+   */
+  function scheduleFlush(): void {
+    if (typeof requestAnimationFrame !== "function") {
+      flush();
+      return;
+    }
+    if (frameId !== null) return;
+    frameId = requestAnimationFrame(onFrame);
+  }
+
+  /** 帧到了：够间隔就提交，不够就再等一帧 */
+  function onFrame(): void {
+    frameId = null;
+    // ⚠️ 用「再来一帧」而不是 `setTimeout(剩余时间)`：两套时钟会漂，
+    //    而且 rAF 在隐藏时本来就不跑 —— 混进一个定时器等于给隐藏开了后门。
+    if (performance.now() - lastFlushAt < FLUSH_MIN_INTERVAL_MS) {
+      scheduleFlush();
+      return;
+    }
+    flush();
+  }
+
+  /** 把一个事件直接应用到某个 agent 的 state 上（**一次**替换） */
+  function applyNow(owner: string, event: AgentStreamEvent): void {
+    const entry = byAgent[owner];
+    if (!entry) return;
+    byAgent = {
+      ...byAgent,
+      [owner]: { ...entry, state: applyEvent(entry.state, event) },
+    };
+  }
+
+  /** 进延迟队列（高频路径的唯一入口） */
+  function enqueueBulk(owner: string, event: AgentStreamEvent): void {
+    pending.push({ owner, event });
+    // 有界：窗口隐藏时 rAF 一次都不跑，没这道闸 pending 会一直涨
+    if (pending.length >= MAX_PENDING) flush();
+    else scheduleFlush();
+  }
+
   function route(e: AgentStreamEvent) {
     const owner = e.agentId;
     if (!owner) {
@@ -149,13 +301,23 @@ export function createChatStore() {
       );
       return;
     }
-    const entry = byAgent[owner];
     // 从没打开过这个 agent ⇒ 不缓存（切过去时会从库里加载）
-    if (!entry) return;
-    byAgent = {
-      ...byAgent,
-      [owner]: { ...entry, state: applyEvent(entry.state, enrich(e)) },
-    };
+    if (!byAgent[owner]) return;
+
+    // ⚠️⚠️ `enrich` 必须在**到达时**就跑，不能拖到提交时：
+    //    `turnStart` 记起点 / `done` 算耗时 / `toolCall` 记 `startedAt` ——
+    //    拖一帧就是「耗时少算一帧」，而这三个数正是给用户看「跑了多久」的。
+    const owned = enrich(e);
+
+    if (isBulk(owned)) {
+      enqueueBulk(owner, owned);
+      return;
+    }
+
+    // 结构事件：**先把手上的增量结算掉，再应用自己** —— 顺序不能反。
+    // 反了就是 `done` 跑到它前面那批增量之前 ⇒ 正文末尾丢字。
+    flush();
+    applyNow(owner, owned);
   }
 
   /**
@@ -247,6 +409,8 @@ export function createChatStore() {
   function disconnect() {
     unlisten?.();
     unlisten = null;
+    // ⚠️ **提交而不是丢弃**：手上那批增量是真实内容，丢掉就是正文少一截。
+    flush();
   }
 
   function send(text: string) {
@@ -349,18 +513,22 @@ export function createChatStore() {
    * 所以补上当前 agent。真链路走 `route()`，那里缺 `agentId` 是要丢弃的。
    */
   function feed(e: AgentStreamEvent) {
-    const entry = current();
-    if (!entry) return;
-    const owned = e.agentId ? e : { ...e, agentId };
-    byAgent = {
-      ...byAgent,
-      [agentId]: { ...entry, state: applyEvent(entry.state, enrich(owned)) },
-    };
+    if (!current()) return;
+    const owned = enrich(e.agentId ? e : { ...e, agentId });
+    if (isBulk(owned)) {
+      enqueueBulk(agentId, owned);
+      return;
+    }
+    // ⚠️ 跟 `route` 同一条纪律：结构事件先结算手上的增量
+    flush();
+    applyNow(agentId, owned);
   }
 
   /** 清空**当前 agent** 的对话态（开发场景墙 / 重放用） */
   function reset() {
     if (!agentId) return;
+    // ⚠️ 必须先结算：不则会变成「清空之后又把旧增量追回空 state」
+    flush();
     byAgent = { ...byAgent, [agentId]: blankChat() };
     turnStartedAt.clear();
   }
@@ -387,6 +555,9 @@ export function createChatStore() {
     messages: ChatMessage[],
     meta: { oldestCursor?: number; hasOlder: boolean },
   ) {
+    // ⚠️ 先结算：下面那行「保留库里没有的 live」读的就是 state，
+    //    手上没提交的增量不算进去 ⇒ 会把那半截当成「库里也没有」而丢掉。
+    flush();
     // ⚠️⚠️ **`target` 是显式参数，不是「当前 agent」**（2026-11-04 修）。
     //
     // `loadMessages` 是异步的（`agentGetRecentTurns` 几百毫秒）。那期间
@@ -420,6 +591,8 @@ export function createChatStore() {
     older: ChatMessage[],
     meta: { oldestCursor?: number; hasOlder: boolean },
   ) {
+    // ⚠️ 同 `load`：待提交的增量得先落到 state，否则「插到前面」的基准是旧的
+    flush();
     // ⚠️ 同 `load`：`target` 显式给 —— 翻页期间切走，插的必须是原来那个 agent。
     const entry = byAgent[target];
     if (!entry) return;
@@ -538,6 +711,9 @@ export function createChatStore() {
     messages: ChatMessage[],
     meta: { oldestCursor?: number; hasOlder: boolean },
   ) {
+    // ⚠️ 先结算：否则「整体替换」之后旧增量再追进来，而下一轮 `turnStart`
+    //    早就在它前面了 ⇒ 正文跑到别的轮次上。
+    flush();
     byAgent = {
       ...byAgent,
       [target]: {
