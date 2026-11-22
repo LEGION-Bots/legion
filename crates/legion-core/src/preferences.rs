@@ -263,7 +263,9 @@ mod tests {
     /// 垃圾值归 `None`，不报错。
     #[test]
     fn language_垃圾值归_none() {
-        for bad in ["", "   ", "NONSENSE", "ZH", "zh_Hans", "z", "zh-", "-zh", "中文"] {
+        for bad in [
+            "", "   ", "NONSENSE", "ZH", "zh_Hans", "z", "zh-", "-zh", "中文",
+        ] {
             assert_eq!(normalize_language(bad), None, "垃圾值「{bad}」应该归 None");
         }
     }
