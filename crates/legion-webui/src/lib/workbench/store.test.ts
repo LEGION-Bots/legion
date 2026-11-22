@@ -49,4 +49,26 @@ describe("右栏开合（#836 验收判据 ②）", () => {
    * **没有为它补一条新测试** —— 上面那条已经钉住了「翻转」这个不变量，
    * 再写一条只是重复判据。而「hidePane 不许回来」由 `dock.test.ts` 扫 store 源码守。
    */
+
+  /*
+   * ⭐ `setPaneOpen()`（v18 窄屏降级用）—— 判据是**幂等**。
+   *
+   * ⚠️ 这条跟上面那条不是重复判据：`togglePane` 的不变量是「每次都翻」，
+   *    `setPaneOpen` 的不变量正好相反 —— 「重复调同一个值不该动」。
+   *    降级那个 effect 重跑一次就把抽屉重新弹出来，是用户能看见的 bug。
+   */
+  it("setPaneOpen(false) 幂等：连调两次仍是收起（不能变成 toggle）", () => {
+    const store = createWorkbenchStore();
+    store.setPaneOpen(false);
+    expect(store.view.collapsed).toBe(true);
+    store.setPaneOpen(false);
+    expect(store.view.collapsed).toBe(true);
+  });
+
+  it("setPaneOpen(true) 也能真的展开（不是只会关）", () => {
+    const store = createWorkbenchStore();
+    store.setPaneOpen(false);
+    store.setPaneOpen(true);
+    expect(store.view.collapsed).toBe(false);
+  });
 });

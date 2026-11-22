@@ -180,6 +180,7 @@ export const en: Messages = {
     closeTab: "Close this tab",
     blankTab: "New tab",
     resize: "Drag to resize the right dock",
+    backToChat: "Back to chat",
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
     connecting: "Connecting…",

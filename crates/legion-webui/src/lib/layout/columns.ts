@@ -423,3 +423,96 @@ export function persistRightWidth(areaW: number, desired: number): string | null
   if (clamped <= 0) return null;
   return String(Math.round(clamped));
 }
+
+/**
+ * 右栏的两种画法（v18 拍板）。
+ *
+ * | 画法 | 什么时候 | 形态 |
+ * |---|---|---|
+ * | `column` | `large`（窗口 ≥ 1008） | 内联一栏，可拖宽 |
+ * | `drawer` | `medium` / `small` | **浮层**盖在聊天上（中档 90%、小档全宽） |
+ *
+ * ⚠️⚠️ **判据的输入是窗口档位，不是 `degradeLevel(areaW)`。**
+ * 后者看的是「聊天区放不放得下 375」，而聊天区宽度里含左栏宽、
+ * 左栏宽又由档位决定 ⇒ 拿它判会成环（`tierOfWindow` 上面那段实测过
+ * 600px 窗口反复横跳）。判档只认 `window.innerWidth`。
+ *
+ * ⚠️ 换画法**不是换组件实例** —— 抽屉和内联是同一个 `DockPane`，
+ * 只切 CSS 定位。写成 `{#if large}<A/>{:else}<B/>{/if}` 会销毁重建，
+ * 里面的 MCP App iframe 重载 ⇒ 用户在工作台里打了一半的字全没。
+ */
+export type DockPresentation = "column" | "drawer";
+
+export function dockPresentation(tier: Tier): DockPresentation {
+  return tier === "large" ? "column" : "drawer";
+}
+
+/**
+ * **首帧默认开不开右栏** —— 只看档位。
+ *
+ * ## 为什么需要它（跟「掉档收起」是两回事）
+ *
+ * `collapsed` **不持久化**（`store.svelte.ts` 的内存 `$state`，初值 `false`）。
+ * 所以「应用一启动右栏就是展开的」从来没经用户同意过 —— 那只是个默认值。
+ *
+ * 在大档，这个默认是对的（内联一栏，不挤聊天区）。
+ * 但落在中/小档时，那个默认会直接把抽屉撑在聊天上 —— 用户什么都没点，
+ * 聊天就没了 90%。这正是 2026-11-10 验收时被纠正的那个体验。
+ *
+ * ⇒ 判据：**非大档启动时，抽屉默认关着**，开不开由用户点（`PanelRight` 那个按钮）。
+ *
+ * ⚠️ 跟「掉档收起」分在两个函数里，因为它们的原因不同：
+ *    掉档 = 空间没了；首帧 = 从来没给过。
+ */
+export function dockOpensByDefault(tier: Tier): boolean {
+  return tier === "large";
+}
+
+/**
+ * **启动那一瞬要不要直接收起** —— 跟 `dockOpensByDefault()` 差一个 `collapsed`。
+ *
+ * 为什么单独一个函数：这是「首帧」那个判据的**全部内容**，写成纯函数才能
+ * 真的单测它（在 `App.svelte` 里写成一行表达式的话，只能靠 grep 源码字符串，
+ * 而负向注入证明了那种断言抓不到极性写反 —— 真撞过）。
+ *
+ * @param tier      首帧算出来的档位
+ * @param collapsed 当前是否已收起（已经收起就不必再发动作）
+ */
+export function shouldCloseOnFirstFrame(tier: Tier, collapsed: boolean): boolean {
+  return !dockOpensByDefault(tier) && !collapsed;
+}
+
+/**
+ * 档位变化时，要不要**替用户收起**右栏（v18 拍板）。
+ *
+ * ## 判据：抽屉是「用户要的」，不是「默认给的」
+ *
+ * 煊 2026-11-10 验收时纠正的原文：
+ *
+ * > 「中档的有时候应该主动隐藏右侧栏，然后靠用户主动点击来点开抽屉。
+ * >  现在的行为是中档的时候直接右侧栏抽屉展开挡住了聊天。」
+ *
+ * 当时 `wbOpen` 初值 `true`，窗口一进中档抽屉立刻盖住聊天，用户还没点任何东西
+ * 就丢了半屏。⇒ 从大档**掉下来**那一瞬主动收一次。
+ *
+ * ## 为什么只能「大档掉下来」那一瞬
+ *
+ * | 变化 | 收不收 | 理由 |
+ * |---|---|---|
+ * | `null → medium`（首帧） | **不归它管** | 见 `dockOpensByDefault()` —— 那不是「掉下来」，是「从来没给过」 |
+ * | `large → medium/small` | **收** | 空间没了，先收起来，把「打开」留给用户点 |
+ * | `medium → small` | **不收** | 用户在中档主动点开的抽屉，再拖窄一点点不该被抢走 |
+ * | 任何 → `large` | **不收** | 越拉越宽，没有理由收 |
+ *
+ * 另：**已经收起的别再去 toggle** —— 那会把用户的「关」翻成「开」。
+ */
+export function shouldCollapseOnTierChange(
+  prev: Tier | null,
+  next: Tier,
+  collapsed: boolean,
+): boolean {
+  if (prev === null) return false; // 首帧不归它管，见 `dockOpensByDefault()`
+  if (prev !== "large") return false;
+  if (next === "large") return false;
+  return !collapsed;
+}

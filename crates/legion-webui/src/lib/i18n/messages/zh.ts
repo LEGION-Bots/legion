@@ -339,6 +339,8 @@ export const zh = {
     blankTab: "新标签页",
     /** 拖拽条的无障碍名字 */
     resize: "拖动调整右栏宽度",
+    /** 抽屉形态（窄屏）tab 条左侧的返回按钮 */
+    backToChat: "返回聊天",
     /** 住户：这个 app 没有对应的 MCP server（目录占位，不是能用的应用） */
     needsMount: "这个工作台还没有对应的 MCP server —— 目录里的占位，不是能用的应用",
     /** 住户：还没选中会话（新装 / profiles 目录空） */

@@ -291,6 +291,28 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * **把右栏设成某个开合状态**（幂等）—— 给「窄屏降级替用户收起」用（v18）。
+   *
+   * ## 为什么不直接用 `togglePane()`
+   *
+   * 两个理由，都是真撞过的：
+   *
+   * ① **toggle 不幂等**。降级那个 effect 可能因为别的原因重跑；
+   *    重复 toggle 会把「关」翻成「开」—— 用户看到抽屉凭空跳出来。
+   * ② ⚠️ **启动那一瞬事件层可能还没接上**。`wireEvents()` 在 `App.svelte`
+   *    的 `onMount` 里、`await wb.loadAgents()` 之后才装；而「首帧该不该开」
+   *    的判断比它早得多 ⇒ `bus.emit({type:"workbench/toggle"})` 会被**静默丢掉**
+   *    （真机验出来的：748 窗口启动后抽屉仍然是展开的）。
+   *    直接调 store 没有这个时序窗口。
+   *
+   * ⚠️ 它是 **store 层动作**，不是事件层：人点按钮走的仍然是
+   *    `bus.emit → wire → togglePane`。两条路最终改的是同一个 `wbOpen`。
+   */
+  function setPaneOpen(open: boolean) {
+    wbOpen = open;
+  }
+
+  /**
    * 把一组新 tab 落盘（所有改 tab 的动作都走它）。
    *
    * 它管两件容易错的事：
@@ -540,6 +562,7 @@ export function createWorkbenchStore() {
     // 动作（事件层：参数是 **appId**）
     selectAgent,
     togglePane,
+    setPaneOpen,
     openTab,
     closeTab,
     activateTab,
