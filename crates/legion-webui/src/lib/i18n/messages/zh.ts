@@ -752,8 +752,6 @@ export const zh = {
     /** 关掉 = 卸载（软收回） */
     closed: (name: string, agent: string) =>
       `已关掉「${name}」· 从 ${agent} 卸载（历史留着）`,
-    pinned: (name: string) => `已固定「${name}」· 不会被误关`,
-    unpinned: (name: string) => `已取消固定「${name}」`,
     // ⚠️ 这里原来的 `collapsed` / `expanded` 两条已删（2026-11-22，煊拍：开合不留言）。
     //    理由：开合是**可逆的视觉状态**，再点一次就回去了 —— 不值得往聊天流里插一条。
     //    别“补回来”，`wire.ts` 的 `workbench/toggle` 已经不再 `say()`（见那里的注释）。

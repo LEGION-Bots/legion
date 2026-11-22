@@ -481,8 +481,6 @@ export const en: Messages = {
   workbenchEvent: {
     opened: (name, agent) => `Opened "${name}" · registered to ${agent}`,
     closed: (name, agent) => `Closed "${name}" · unmounted from ${agent} (history kept)`,
-    pinned: (name) => `Pinned "${name}" · can't be closed by accident`,
-    unpinned: (name) => `Unpinned "${name}"`,
     // `collapsed` / `expanded` removed 2026-11-22 (open/close no longer says anything).
     // Toggling the panel is a **reversible visual state**, not an event worth a chat line.
     spokeForYou: (text) => `Workbench speaks for you: ${text}`,

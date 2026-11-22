@@ -60,6 +60,11 @@ function stripComments(s: string): string {
 
 const MODEL = stripComments(read("./model.ts"));
 const STORE = stripComments(read("./store.svelte.ts"));
+const EVENTS = stripComments(read("../events/events.ts"));
+const WIRE = stripComments(read("../events/wire.ts"));
+const TELEMETRY = stripComments(read("../telemetry/map.ts"));
+const ZH = stripComments(read("../i18n/messages/zh.ts"));
+const EN = stripComments(read("../i18n/messages/en.ts"));
 
 // ─────────────────────────────────────────────────────────────
 // 第 1 步：`pinnedBadges` / `badgesOf`（零消费者）
@@ -72,5 +77,34 @@ describe("第 1 步 · 会话行招牌那两个函数（零消费者，已删）
 
   it("`store.svelte.ts` 不再有 `badgesOf`", () => {
     expect(STORE).not.toContain("badgesOf");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 第 2 步：事件 + 遥测 + 播报（断了上游）
+// ─────────────────────────────────────────────────────────────
+
+describe("第 2 步 · `workbench/pin` 事件链（零 emit 站点，已删）", () => {
+  it("`events.ts` 里没有 `workbench/pin` 事件类型", () => {
+    expect(EVENTS).not.toContain('"workbench/pin"');
+  });
+
+  it("`wire.ts` 里没有 pin 的 handler，也没有它依赖的 `togglePin` / `isPinned`", () => {
+    expect(WIRE).not.toContain('"workbench/pin"');
+    expect(WIRE).not.toContain("togglePin");
+    expect(WIRE).not.toContain("isPinned");
+    // 正对照：这两个必须还在 —— 否则上面三条可能是「文件读错了」造成的假绿
+    expect(WIRE).toContain("togglePane");
+  });
+
+  it("`telemetry/map.ts` 不再上报 `workbench_pinned`", () => {
+    expect(TELEMETRY).not.toContain("workbench_pinned");
+    // 正对照：同文件里的别的上报还在
+    expect(TELEMETRY).toContain("workbench_closed");
+  });
+
+  it("中英两边都没有 `unpinned` 播报了", () => {
+    expect(ZH).not.toContain("unpinned");
+    expect(EN).not.toContain("unpinned");
   });
 });

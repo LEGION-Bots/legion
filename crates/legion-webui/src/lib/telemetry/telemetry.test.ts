@@ -210,7 +210,6 @@ describe("toTelemetry", () => {
       { type: "workbench/open", workbenchId: "w" },
       { type: "workbench/close", workbenchId: "w" },
       { type: "workbench/activate", workbenchId: "w" },
-      { type: "workbench/pin", workbenchId: "w" },
       { type: "workbench/toggle" },
       { type: "chat/send", text: "hi", source: "user" },
       { type: "workbench/say", agentId: "a1", workbenchId: "w", text: "hi" },

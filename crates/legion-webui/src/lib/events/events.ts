@@ -32,12 +32,6 @@ export type DomainEvent =
   | { type: "workbench/close"; workbenchId: string }
   /** 切到某个已打开的 tab */
   | { type: "workbench/activate"; workbenchId: string }
-  /**
-   * **pin / 取消 pin**。
-   *
-   * 纯前端属性：只做两件事 —— **隐藏关闭按钮 + 置顶 tab**（防误关）。不是机制。
-   */
-  | { type: "workbench/pin"; workbenchId: string }
   /** 聊天头 `[|]`：收起 / 展开工作台栏（**不**卸载 tab） */
   | { type: "workbench/toggle" }
   /** 发一条消息进对话。source 区分「用户打的」和「工作台代说的」 */
@@ -90,7 +84,6 @@ export function describe(e: DomainEvent): Record<string, unknown> {
     case "workbench/open":
     case "workbench/close":
     case "workbench/activate":
-    case "workbench/pin":
       return { wb: e.workbenchId };
     case "workbench/toggle":
       return {};

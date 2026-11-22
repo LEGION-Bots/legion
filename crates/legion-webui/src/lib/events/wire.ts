@@ -54,17 +54,15 @@ export type WireDeps = {
      * ⚠️ **下面五个的参数都是 `appId`（工作台 id），不是 `tabId`**。
      *
      * 事件层说的是「某个 app 被打开了 / 关掉了」，不是「第 7 号泊位被点了」。
-     * tab 级的操作（点 ✕ 关一个 / 点 tab 切过去 / 点图钉）是组件直接调 store，
-     * 不走总线 —— 那里用 `closeTabById` / `activateTabById` / `togglePinById`。
+     * tab 级的操作（点 ✕ 关一个 / 点 tab 切过去）是组件直接调 store，
+     * 不走总线 —— 那里用 `closeTabById` / `activateTabById`。
      *
      * ⚠️ 两者都是 `string`，**TS 分不出来** —— 所以名字必须自己说清楚。
      */
     openTab: (appId: string) => void;
     closeTab: (appId: string) => void;
     activateTab: (appId: string) => void;
-    togglePin: (appId: string) => void;
     togglePane: () => void;
-    isPinned: (appId: string) => boolean;
     nameOf: (id: string) => string;
   };
   /**
@@ -135,16 +133,6 @@ export function wireEvents(deps: WireDeps): () => void {
   offs.push(
     bus.on("workbench/activate", ({ workbenchId }) => {
       wb.activateTab(workbenchId);
-    }),
-  );
-
-  // pin / 取消 pin（纯前端：隐藏关闭按钮 + 置顶）
-  offs.push(
-    bus.on("workbench/pin", ({ workbenchId }) => {
-      const was = wb.isPinned(workbenchId);
-      wb.togglePin(workbenchId);
-      const name = nameOfWb(workbenchId);
-      say(was ? t().workbenchEvent.unpinned(name) : t().workbenchEvent.pinned(name));
     }),
   );
 
