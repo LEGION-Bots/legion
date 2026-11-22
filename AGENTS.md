@@ -15,7 +15,7 @@
 
 **判据：不打开任何文件也会踩的坑 ⇒ 这里。打开某个文件才会踩 ⇒ 注释。**
 
-⚠️ **干活前先看对应模块的 skill**：`skill search <词>` → `skill load <name>` → 才动手。没有 cookbook ⇒ 先问人。
+⚠️ **干活前先看对应模块的 skill** —— **直接 `read`**：`.ides/<名字>/SKILL.md`（模块技能全在仓库 `.ides/` 下，`Get-ChildItem .ides` 列得出来）。没有 cookbook ⇒ 先问人。
 
 ## 1. 贡献流程
 
@@ -32,7 +32,7 @@
 | 5 | **PR** 五段正文 + `Closes #N` | 缺证据 = 没做完；缺 `Closes` = issue 永远开着 |
 | 6 | **谁能合** —— 不碰骨架可自合 | CI 只证明「机器能跑」，不证明「方向对」 |
 
-⚠️ **四件套具体是哪四件、命令怎么敲、PR 五段写什么 → `skill load collab-workflow`**
+⚠️ **四件套具体是哪四件、命令怎么敲、PR 五段写什么 → `read .ides/collab-workflow/SKILL.md`**
 ⛔ **前端闸门别抄进来，看 `.gitea/workflows/frontend.yaml`** —— 抄一份就会再漂一次，这是本文档已经犯过的错。
 
 ### 地盘分工（谁管哪块）
@@ -191,7 +191,7 @@
 **干活**
 - ⛔ **不在 tool description 里写参数说明 / 异常预告** —— 参数进 `input_schema`（机器可校验）；异常走 **toolresult 的 `hint`**（只在真出错时付，而且是这一次的具体建议）。提前写进 desc = agent **没出错就先推一遍**，还可能推歪。200 字有闸门（`toolset_desc_rules.rs`），这一条没有 —— **靠 review**
 - ⛔ **不手搓控件** —— 先查 shadcn 有没有现成的；确要手搓，先征得煊同意
-- ⛔ **不用真数据做破坏性测试** —— `LEGION_HOME=/tmp/xxx` 先隔离（`skill load frontend-dev` §1.3.1）
+- ⛔ **不用真数据做破坏性测试** —— `LEGION_HOME=/tmp/xxx` 先隔离（`read .ides/frontend-dev/SKILL.md` §1.3.1）
 - ⛔ **不在日志里写敏感信息** —— 路径 / token / 记忆内容，日志会被贴进 issue
 
 ## 3. 知识放哪：注释本位

@@ -77,6 +77,8 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
             agent_activity: None,
             // #528：这个测试也不测等级 ⇒ 留空
             agent_memory: None,
+            // #765：这个测试也不测 skills 清单 ⇒ 留空
+            skills_root: None,
         })
         .build();
 

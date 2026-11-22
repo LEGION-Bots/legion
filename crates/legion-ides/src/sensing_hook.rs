@@ -272,6 +272,38 @@ impl SensingHook {
         Self::insert_before_time(sensors, sensor)
     }
 
+    /// 在 **`mcp` 之前**插入 skills 清单（#765）。
+    ///
+    /// ## 为什么不是「插在 `time` 之前」（跟 `with_mcp` 一样）
+    ///
+    /// 那样的话 `skills` 和 `mcp` 的先后就**取决于调用顺序**了 ——
+    /// 谁先调谁靠前，而那个顺序**没人钉**。靠「记得按对的顺序调」是脆的；
+    /// 按名字定位才是硬的（同 `insert_before_time` 的理由）。
+    ///
+    /// ## 为什么 skills 比 mcp 稳
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `platform` / `hostname` | 一辈子不变 |
+    /// | **`skills`** | **装一本才变**（天级） |
+    /// | `mcp` | 开 / 关 tab 变（小时级） |
+    /// | `time` | 每分钟 |
+    ///
+    /// ⇒ skills 排在 mcp 前面。`tests::skills_sits_before_mcp` 钉住这个顺序。
+    pub fn with_skills(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        // 优先贴 mcp；没装 mcp 就退到 time 之前；连 time 都没有就 append。
+        let pos = sensors
+            .iter()
+            .position(|s| s.name() == "mcp")
+            .or_else(|| sensors.iter().position(|s| s.name() == "time"))
+            .unwrap_or(sensors.len());
+        sensors.insert(pos, sensor);
+        sensors
+    }
+
     /// 读一遍所有 sensor（放开给测试与调试用）。
     pub fn read_all(&self) -> Vec<Reading> {
         // ⚠️ 故意**不加** catch_unwind：`Sensor` 的契约是「不许 panic」，
@@ -472,6 +504,55 @@ mod tests {
             mcp_pos < time_pos,
             "mcp 必须排在 time 之前（格式：{:?}）—— 否则每分钟跟着重算",
             names
+        );
+    }
+
+    // ── skills 清单的位置（#765）──
+
+    /// ⭐ skills 必须排在 **`mcp` 之前**。
+    ///
+    /// 装一本 skill 是天级事件；mcp 开一个 tab 就变（小时级）。
+    /// 排在 mcp 后面 ⇒ 每开一次 tab 就带着 skills 整段一起重算。
+    ///
+    /// ## ⚠️ 为什么故意「后装 skills」
+    ///
+    /// 如果 `with_skills` 只是 `insert_before_time`，后装就会落在 mcp **后面**
+    /// —— 那正是要防的形状。按名字定位才能无视调用顺序。
+    #[test]
+    fn skills_sits_before_mcp() {
+        let sensors = SensingHook::default_sensors();
+        let sensors = SensingHook::with_mcp(sensors, fixed("mcp", "mcp", "x"));
+        let sensors = SensingHook::with_skills(sensors, fixed("skills", "skills", "s"));
+
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let skills_pos = names
+            .iter()
+            .position(|n| *n == "skills")
+            .expect("skills 在");
+        let mcp_pos = names.iter().position(|n| *n == "mcp").expect("mcp 在");
+        assert!(
+            skills_pos < mcp_pos,
+            "skills 必须排在 mcp 之前（装 skill 是天级、mcp 开 tab 就变）\n实际：{names:?}"
+        );
+    }
+
+    /// 负向：没装 mcp 时，skills 退到 `time` 之前（不许 append 到末尾）。
+    #[test]
+    fn with_skills_falls_back_to_before_time_without_mcp() {
+        let sensors = SensingHook::with_skills(
+            SensingHook::default_sensors(),
+            fixed("skills", "skills", "s"),
+        );
+
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let skills_pos = names
+            .iter()
+            .position(|n| *n == "skills")
+            .expect("skills 在");
+        let time_pos = names.iter().position(|n| *n == "time").expect("time 在");
+        assert!(
+            skills_pos < time_pos,
+            "没 mcp 时要退到 time 之前\n实际：{names:?}"
         );
     }
 

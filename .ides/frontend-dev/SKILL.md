@@ -366,7 +366,7 @@ fn current_is_signed_out_until_datasource_is_wired() {
 27 个组件已装在 `src/lib/components/ui/`。
 
 做法、官方示例在哪、**四条只能踩一次的坑**（不引 preflight / 无层 CSS 赢 utilities /
-`--accent` 语义相反 / dark 变体认 `data-theme`）→ **`skill load shadcn-svelte`**
+`--accent` 语义相反 / dark 变体认 `data-theme`）→ **`read .ides/shadcn-svelte/SKILL.md`**
 （那份 SKILL.md 末尾有一节「legion 本地约定」）。
 
 ⚠️ 这里**不再复述** —— 同一件事写两处必然漂移。

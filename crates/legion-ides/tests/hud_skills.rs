@@ -1,0 +1,211 @@
+//! **感知块里的 skills 清单** —— 端到端接线验收（issue #765）。
+//!
+//! # 这批测试守什么
+//!
+//! `SkillSensor` / `FsSkillSource` 自己的行为在 `legion-core::sensing` 的单测里验
+//! （临时目录 + 假 source，快）。这里验的是**另一件容易漏的事**：
+//!
+//! > **`SensingTarget` 带了 `skills_root` ⇒ 那一段真的进 prompt 了吗？**
+//!
+//! ⚠️ 这正是坑⑦（`with_mount_source` 漏调）的同款：sensor 写好了、单测全绿，
+//! 但装配时没人往传感器列表里塞它 ⇒ agent 永远不知道自己有工具书，
+//! **而且不报错**（HUD 看起来跟「真的一本没装」一模一样）。
+//!
+//! 判据（坑⑦ 的原话）：**零件绿 ≠ 装配通。**
+//!
+//! # 为什么还必须验顺序
+//!
+//! skills 排在 mcp **之前**是 prompt cache 的要求（装 skill 是天级，mcp 开 tab 就变）。
+//! 那条在 `SensingHook` 的单测里钉过一次，但那是拿 `fixed()` 假 sensor 钉的 ——
+//! 这里用的是**真 sensor + 真路径**，走的是 `install_sensing` 那条装配线。
+
+use std::sync::Arc;
+
+use ides_core::hook::Stage;
+use ides_core::{FakeLlm, TurnCtx};
+use legion_core::sensing::MemoryActiveAgent;
+mod common;
+
+use common::agent_for_test;
+use legion_ides::assembly::SensingTarget;
+use legion_ides::open_memory_in_ram;
+
+fn fake_llm() -> Arc<FakeLlm> {
+    Arc::new(FakeLlm::new(vec![]))
+}
+
+/// 造一个临时 skills 根，铺几本 `SKILL.md`。
+///
+/// 返回 `TempDir` —— **必须持有到断言结束**，否则目录提前被删。
+fn skills_dir(specs: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().expect("造临时目录");
+    for (name, desc) in specs {
+        let dir = d.path().join(name);
+        std::fs::create_dir_all(&dir).expect("建 skill 目录");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n\n正文\n"),
+        )
+        .expect("写 SKILL.md");
+    }
+    d
+}
+
+/// 造一个 agent，跑完 TurnStart 的 hook，返回**渲染后的完整对话文本**。
+///
+/// ⚠️ 用 `for_request()` 而不是 `system_prompt()` —— 理由见 `hud_mcp.rs` 里同名函数：
+/// 感知块走 `push_tail`，盯 `system_prompt()` 会漏掉整条 tail。
+async fn prompt_with_skills(skills_root: Option<std::path::PathBuf>) -> String {
+    let memory = open_memory_in_ram(fake_llm());
+    let assembled = agent_for_test(
+        fake_llm(),
+        "BASE",
+        memory,
+        common::temp_home("legion-hud-skills-ws-"),
+    )
+    .sensing(SensingTarget {
+        agent_id: "t1".to_string(),
+        active_agent: Arc::new(MemoryActiveAgent::new()),
+        // 这个测试不测 MCP ⇒ 留空
+        mcp_inventory: None,
+        agent_roster: None,
+        agent_activity: None,
+        agent_memory: None,
+        skills_root,
+    })
+    .build();
+
+    let mut ctx = TurnCtx::new(1, "q", "BASE");
+    assembled
+        .agent
+        .hooks()
+        .at(Stage::TurnStart, &mut ctx)
+        .await
+        .expect("TurnStart hook 不该失败");
+    ctx.for_request()
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// ⭐⭐ **主验收**：给了 `skills_root` ⇒ 清单真的进 prompt。
+#[tokio::test]
+async fn skills_reach_the_prompt() {
+    let d = skills_dir(&[
+        ("verify-discipline", "怎么确保你以为的绿是真绿"),
+        ("gitea-pr-loop", "从 issue 到合并的完整交付闭环"),
+    ]);
+
+    let p = prompt_with_skills(Some(d.path().to_path_buf())).await;
+
+    assert!(
+        p.contains("skills（2 本"),
+        "skills 清单没进 prompt —— 装配线断了（`with_skills_root` 漏调？）。\n实际：\n{p}"
+    );
+    assert!(
+        p.contains("- verify-discipline — 怎么确保你以为的绿是真绿"),
+        "第一本的「名字 — 首句」没出现。\n实际：\n{p}"
+    );
+    assert!(
+        p.contains("- gitea-pr-loop — 从 issue 到合并的完整交付闭环"),
+        "第二本没出现。\n实际：\n{p}"
+    );
+    // 根路径必须给 —— 不给的话 agent 知道名字也不知道去哪 read
+    assert!(
+        p.contains(&d.path().display().to_string()),
+        "清单里没给根路径，agent 拼不出 SKILL.md 的位置。\n实际：\n{p}"
+    );
+}
+
+/// ⚠️ **负向**：`skills_root = None` ⇒ 没有 skills 段（也不许崩）。
+///
+/// 这条同时证明上一条**不是恒真** —— 如果 sensor 无条件产出，这里也会出现。
+#[tokio::test]
+async fn no_skills_root_means_no_skills_section() {
+    let p = prompt_with_skills(None).await;
+
+    assert!(
+        !p.contains("skills（"),
+        "没传 skills_root 却出现了清单 —— 那是凭空编的。\n实际：\n{p}"
+    );
+    // 但不能整体崩：基础感知行（版本 / 平台 / 时间）还在
+    assert!(
+        p.contains("legion:"),
+        "感知块整个没了 —— 这不是「没有 skills」，是 hook 挂了。\n实际：\n{p}"
+    );
+}
+
+/// ⭐ **顺序**：skills 必须排在 `mcp manager:` **之前**（prompt cache）。
+///
+/// ## ⚠️ 这条测的是「装配出来的顺序」，不是 `with_skills` 本身
+///
+/// `with_skills` 的单测给的是假 sensor；这里走 `install_sensing` ——
+/// 如果哪天有人在装配里把 skills 挪到 mcp 后面，这条会红。
+#[tokio::test]
+async fn skills_sit_before_mcp_in_the_prompt() {
+    // 同时给 skills 和 mcp，才比得出来先后
+    let d = skills_dir(&[("alpha", "第一本")]);
+    let memory = open_memory_in_ram(fake_llm());
+    let assembled = agent_for_test(
+        fake_llm(),
+        "BASE",
+        memory,
+        common::temp_home("legion-hud-skills-order-"),
+    )
+    .sensing(SensingTarget {
+        agent_id: "t1".to_string(),
+        active_agent: Arc::new(MemoryActiveAgent::new()),
+        mcp_inventory: Some(Arc::new(OneServerInventory)),
+        agent_roster: None,
+        agent_activity: None,
+        agent_memory: None,
+        skills_root: Some(d.path().to_path_buf()),
+    })
+    .build();
+
+    let mut ctx = TurnCtx::new(1, "q", "BASE");
+    assembled
+        .agent
+        .hooks()
+        .at(Stage::TurnStart, &mut ctx)
+        .await
+        .expect("TurnStart hook 不该失败");
+    let p = ctx
+        .for_request()
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // ⚠️ 空的 MCP 清单不渲染（`McpSensor` 的常态分支）⇒ 这条比不出来。
+    //    所以先确认 mcp 段**确实在**，否则下面的位置比较就是恒等式。
+    assert!(
+        p.contains("mcp manager:"),
+        "前置条件不成立：`mcp manager:` 没出现，这条顺序测试没有意义。\n实际：\n{p}"
+    );
+
+    let skills_pos = p.find("skills（").expect("skills 段在");
+    let mcp_pos = p.find("mcp manager:").expect("mcp 段在");
+    assert!(
+        skills_pos < mcp_pos,
+        "skills 必须排在 mcp 之前（装 skill 是天级、mcp 开 tab 就变）\n实际：\n{p}"
+    );
+}
+
+/// 一个「有 server」的假清单 —— 空的不会渲染，顺序就比不出来了。
+struct OneServerInventory;
+
+impl legion_core::sensing::McpInventorySource for OneServerInventory {
+    fn inventory(&self, _agent_id: &str) -> Vec<legion_core::sensing::McpEntry> {
+        vec![legion_core::sensing::McpEntry {
+            id: "placeholder".to_string(),
+            state: legion_core::sensing::McpState::Ready { tools: 1 },
+            attached: 1,
+            owner: None,
+            description: None,
+            title: None,
+            tools: vec![],
+        }]
+    }
+}

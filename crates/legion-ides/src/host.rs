@@ -562,6 +562,15 @@ pub struct IdesAgentHost {
     /// 跟 `chat_log` 同一个理由 —— 不动现有构造函数签名，
     /// 又不让「忘了装」变成静默丢功能（漏装时 HUD 里就是没有同事名单）。
     agent_roster: Option<Arc<dyn legion_core::sensing::AgentRoster>>,
+    /// ⭐ **skills 根目录**（#765）—— `~/.legion/skills`。
+    ///
+    /// `None` = 没装（测试路径默认如此）。生产由壳调 [`Self::with_skills_root`]。
+    ///
+    /// ⚠️ 走「可选 + 链式装配」跟 `chat_log` / `agent_roster` 同一个理由：
+    /// 不动现有构造函数签名。
+    /// ⚠️ **漏装 ⇒ 感知块里没 skills 行**，agent 不知道有 43 本工具书，
+    /// 而 HUD 看起来完全正常 —— 所以 `install_sensing` 对 `None` 会 warn。
+    skills_root: Option<std::path::PathBuf>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -740,6 +749,8 @@ impl IdesAgentHost {
             chat_log: None,
             // 默认不装名册；生产路径由壳显式调 `with_agent_roster`
             agent_roster: None,
+            // 默认不扫 skills；生产路径由壳显式调 `with_skills_root`
+            skills_root: None,
             workbench_caller: None,
             mcp_registry: Arc::new(Mutex::new(crate::mcp_registry::McpRegistry::new())),
             toolsets: Arc::new(Mutex::new(HashMap::new())),
@@ -775,6 +786,24 @@ impl IdesAgentHost {
     /// 即使没装也看不出差别 —— 但多 agent 时会。）
     pub fn with_agent_roster(mut self, roster: Arc<dyn legion_core::sensing::AgentRoster>) -> Self {
         self.agent_roster = Some(roster);
+        self
+    }
+
+    /// ⭐ **skills 清单的数据源**（#765）—— 告诉 agent「装了哪些工具书」。
+    ///
+    /// ## ⚠️ 漏调这一行会怎样
+    ///
+    /// 感知块里没有 `skills（…）` 那一段 ⇒ agent 不知道自己有 43 本工具书，
+    /// 也不会去 `read` 它们。**不报错**，HUD 看起来完全正常。
+    /// （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
+    ///
+    /// ## ⚠️ 传的是**根目录**，不是扫描结果
+    ///
+    /// 每轮渲染时现扫（实测 43 本 1.6 ms）—— 因为 agent 会自己往目录里下载，
+    /// 缓存会让「新装的 skill」静默不出现。理由见
+    /// [`legion_core::sensing::SkillSource`]。
+    pub fn with_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.skills_root = Some(root.into());
         self
     }
 
@@ -1234,6 +1263,8 @@ impl AgentHost for IdesAgentHost {
                 sensing: Some(crate::assembly::SensingTarget {
                     agent_id: spec.id().to_string(),
                     active_agent: self.active_agent.clone(),
+                    // ⭐ skills 清单（#765）。`None` = 测试路径，install_sensing 会 warn。
+                    skills_root: self.skills_root.clone(),
                     // ⭐ HUD 的 MCP 清单（issue #173）
                     //
                     // ⚠️ 它要**两个**东西：注册表（有哪些）+ 启动器（什么状态）。

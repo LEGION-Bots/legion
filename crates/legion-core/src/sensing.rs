@@ -579,6 +579,27 @@ fn sanitize_one_line(raw: &str, max: usize) -> String {
     format!("{head}…")
 }
 
+/// 把任意文本压成**一行**但**不截断**。
+///
+/// ## ⚠️⚠️ 别拿 `sanitize_for_hud` 替代
+///
+/// 它就是 `sanitize_one_line(raw, 80)` —— **自带 80 字符上限**。
+/// 2026-11-22 我第一版就是那么写的，而煊拍板的是「不截断」（原话：「吃不了多少」）。
+/// 实测 43 本里首句超 80 字的 **8 本**，最长的 `gitea-pr-loop` 是 **322 字符**
+/// —— 用 `sanitize_for_hud` 会静静砍掉 75%。
+///
+/// ## 为什么不设上限
+///
+/// 「按字数硬截断会切出断头句」这条已经实测过（截 60 字省 27%，换一堆残句）。
+/// 43 本全量渲染总共 4237 字符，不值得为它加一条会悄悄吃掉内容的规则。
+///
+/// ⚠️ 风险要说清：装一本首句极长的 skill，这一行就会很长。
+/// 但那是**看得见**的长（agent 读到全部、用户也看得见），
+/// 比**看不见的截断**好 —— 后者会让 agent 以为那本就是讲到这里为止。
+fn collapse_to_one_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// 把一个 server 的工具列成感知里的续行（**小 server 才列**）。
 ///
 /// 返回空 `Vec` 表示「不列」—— 两种原因，都是故意的：
@@ -716,6 +737,404 @@ impl Sensor for McpSensor {
         //    那会让 key 集合随 MCP 数量变，将来「按 key 过滤」反而更难（要按前缀匹配）。
         vec![("mcp manager".to_string(), body)]
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  skills：装进来的工具书清单（#765，2026-11-22 煊从简拍板）
+// ═══════════════════════════════════════════════════════════════════
+//
+// ## 这东西是什么
+//
+// `~/.legion/skills/<名字>/SKILL.md` 里躺着 43 本「怎么干一件事」的工具书。
+// agent 干活前需要知道**有哪些**、**哪本该看** —— 仅此而已。
+//
+// 所以感知块只给两样：**名字 + 首句**。正文不进上下文，要读的时候自己 `read`。
+//
+// ## 被砍掉的三块（别再捡回来）
+//
+// | 砍掉的 | 为什么 |
+// |---|---|
+// | `install` / `remove` / `skills-lock.json` | 没有需求驱动 —— 装 skill 就是「把目录拷进去」 |
+// | 远程源（git / well-known） | agent 自己搜、自己下载，比一个安装器快 |
+// | 「已加载本轮」标记 | 一个 turn 用完就没了，下个 turn 靠记忆接续 |
+//
+// ⇒ 剩下的东西是**纯只读目录视图**：扫一遍、渲染、结束。
+
+/// 一本 skill 的元信息 —— **只从 `SKILL.md` 的 frontmatter 来**。
+///
+/// ## 为什么只有两个字段
+///
+/// 感知块每轮都付钱，所以名字以外的每个字段都要回答「它值不值」。
+///
+/// | 字段 | 值不值 |
+/// |---|---|
+/// | 路径 | ❌ 根只写一次就够了（每本都写 = 每行多 40 字符 × 43 本 ≈ 每轮 2000 字符） |
+/// | 脚本清单 | ❌ 正文里作者自己会写 |
+/// | 版本号 | ❌ agent 不按版本选装备 |
+/// | **首句** | ✅ **唯一有判别价值的** —— 它决定 agent 要不要去 `read` 那本 |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillEntry {
+    /// 名字 = 目录名（`name` 字段缺省时回落目录名）。
+    pub name: String,
+    /// 首句。**空串 = 作者没写 description**（仍会列出，见 [`Sensor for SkillSensor`]）。
+    pub summary: String,
+}
+
+/// skill 清单的**数据源**。
+///
+/// ## ⚠️ 为什么是「每轮扫目录」而不是「内存态 + install 时更新」
+///
+/// #765 原设计写的是后者（数据源住 manager 内存态）。**2026-11-22 煊把它推翻**：
+/// install / remove 全砍，manager 退化成纯只读视图 —— 既然没有安装动作，
+/// 就没有「谁去更新内存态」这个问题。
+///
+/// 而 agent 会「自己搜完、下载、放进目录」（ides 时代的用法），
+/// **跑着的进程不可能知道**刚才多了个文件 ⇒ 内存态方案必然过期。
+/// 过期的表现是「新装的 skill 不出现」—— 作者会以为自己写错了，最难查的那种。
+///
+/// ## ⚠️ 为什么不缓存（对比 [`HostnameSensor`] 的 `OnceLock`）
+///
+/// 本文件的规矩是「慢的那类必须缓存」，但那条规矩的**前提是数据不变**：
+/// hostname 一辈子一个值，缓存永远正确。
+///
+/// `skills/` 是**变量** —— 用户随时可能装一本。缓存它等于让
+/// 「改了 description 不生效」变成一个静默 bug；而且 `read_dir` 的 mtime
+/// 只在**增删子项**时变，改某个 `SKILL.md` 的**内容**不会改父目录 mtime
+/// ⇒ 想拿 mtime 当失效信号也做不到。
+///
+/// 实测代价（2026-11-22，43 本真实 skill / 每本只读前 8KB / Windows NTFS / **Rust 侧量**）：
+///
+/// | build | 中位 | p95 |
+/// |---|---|---|
+/// | debug | **1.78 ms** | 2.14 ms |
+/// | release | **1.31 ms** | 3.22 ms |
+///
+/// 一次 LLM 请求几百 ms 起 ⇒ 占千分之几。
+///
+/// ⚠️ **口径提醒**：早先我用 Node 探针量到 1.6 ms 就写进了注释 —— 那是
+/// **另一个实现**的数。两者接近是巧合，不能互相引用。
+pub trait SkillSource: Send + Sync {
+    /// 扫一遍。**顺序不保证** —— 排序由渲染层做（见 [`SkillSensor`]）。
+    ///
+    /// ⚠️ 为什么把排序放在渲染层而不是这里：那样**任何**实现（包括测试替身、
+    /// 将来的别的扫描器）都被兜住。放数据源的话，忘一次就破一次。（代价：反向验证驱动）
+    fn scan(&self) -> Vec<SkillEntry>;
+}
+
+/// 只读 `SKILL.md` 的前多少字节。
+///
+/// 8KB 的根据：43 本里最长的 description 458 字符，frontmatter 远不到这个量。
+/// 读全文件也行，但一本 toolbook 动辄 50KB，没必要为了 frontmatter 付那个 IO。
+const SKILL_HEAD_BYTES: u64 = 8192;
+
+/// 从磁盘扫 `~/.legion/skills/*/SKILL.md`。
+pub struct FsSkillSource {
+    root: std::path::PathBuf,
+}
+
+impl FsSkillSource {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl SkillSource for FsSkillSource {
+    fn scan(&self) -> Vec<SkillEntry> {
+        let mut out = Vec::new();
+
+        // ⚠️ 目录不存在是**常态**（新机器一本都没装）—— 不 warn、不报错。
+        let Ok(rd) = std::fs::read_dir(&self.root) else {
+            return out;
+        };
+
+        for e in rd.flatten() {
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let dir_name = e.file_name().to_string_lossy().into_owned();
+            let Ok(text) = read_head(&e.path().join("SKILL.md"), SKILL_HEAD_BYTES) else {
+                // 没有 SKILL.md（或读不动）⇒ 这根本不是一本 skill。静默跳过是对的：
+                // 用户可能在这层放别的东西，为它喊一声只会刷屏。
+                continue;
+            };
+
+            let Some(fm) = strip_frontmatter(&text) else {
+                tracing::warn!(
+                    target: "legion::sensing",
+                    skill = %dir_name,
+                    "SKILL.md 没有 `---` frontmatter 块 —— 这本不会出现在感知块里"
+                );
+                continue;
+            };
+
+            // ── 用户/模型看不该看的：藏起来 ──
+            //
+            // 两种写法都认（#765）：Claude 那套 `user-invocable: false`，
+            // 生态那套 `metadata.internal: true`。**缺省 = 可见** ——
+            // 没声明说明作者没想过要藏，否则新加的 skill 默认消失。
+            //
+            // ⚠️ 43 本实测**零个**声明这两个键（2026-11-22），所以今天这两行是纯为生态 skill 备的。
+            let hidden = frontmatter_field(fm, "user-invocable")
+                .map(|v| v.eq_ignore_ascii_case("false"))
+                .unwrap_or(false)
+                || nested_flag_true(fm, "metadata", "internal");
+            if hidden {
+                continue;
+            }
+
+            // ── 名字：缺 name 回落目录名 ──
+            //
+            // ⚠️ 43 本里 **9 本没有 `name:` 字段**，但「name 与目录名不一致」的是 **0 本**
+            // ⇒ 回落**零损失**。
+            //
+            // 早先的规则是「缺 name ⇒ 跳过 + warn」—— 那会让 **21% 的装备对 agent 隐身，
+            // 而界面上一切正常**（warn 落在没人看的日志里）。静默降级比报错危险，换掉。
+            let name = frontmatter_field(fm, "name").unwrap_or_else(|| dir_name.clone());
+
+            // ── 首句 ──
+            let summary = match frontmatter_field(fm, "description") {
+                Some(d) => first_sentence(&d).to_string(),
+                None => {
+                    // ⚠️ **仍然列出**，只给名字。
+                    //
+                    // 「跳过」的后果是这本装备彻底看不见；「列出来但标注」至少让用户
+                    // 看见「我装了本没写用途的」。标准要求 description 必填，
+                    // 缺了是作者的问题 —— 但不该是 agent 瞎掉的理由。
+                    tracing::warn!(
+                        target: "legion::sensing",
+                        skill = %name,
+                        "SKILL.md 的 frontmatter 里没有 description —— 清单里只会出现名字"
+                    );
+                    String::new()
+                }
+            };
+
+            out.push(SkillEntry { name, summary });
+        }
+
+        // ⚠️ 这里**不排序** —— 输出顺序的契约在渲染层（[`SkillSensor`]）。
+        out
+    }
+}
+
+/// 感知块里的 skill 清单（#765）。
+///
+/// ## 为什么排在 `mcp` **前面**
+///
+/// 本文件头的判据是「**顺序即语义：稳定的放前面**」，因为 prompt caching 是前缀匹配。
+///
+/// | sensor | 多久变一次 |
+/// |---|---|
+/// | `platform` / `hostname` | 一辈子不变 |
+/// | **`skills`** | **装一本才变**（天级） |
+/// | `mcp` | 开 / 关 tab 变（小时级） |
+/// | `time` | 每分钟 |
+///
+/// ⇒ skills 比 mcp 稳，必须插在它前面。详 [`super::sensing_hook`]……
+pub struct SkillSensor {
+    source: Arc<dyn SkillSource>,
+    /// 只用于渲染标题（告诉 agent 去哪读）。**不参与任何逻辑**。
+    root_hint: String,
+}
+
+impl SkillSensor {
+    pub fn new(source: Arc<dyn SkillSource>, root_hint: impl Into<String>) -> Self {
+        Self {
+            source,
+            root_hint: root_hint.into(),
+        }
+    }
+}
+
+impl Sensor for SkillSensor {
+    fn name(&self) -> &str {
+        "skills"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let mut entries = self.source.scan();
+
+        // 常态（一本没装）：**一个字都不注入** —— 同 `mcp` 的空清单分支。
+        if entries.is_empty() {
+            return vec![];
+        }
+
+        // ⭐⭐ **必须排序** —— prompt cache 前缀稳定性的必要条件。
+        //
+        // `read_dir` 顺序**跨文件系统 / 跨平台都不保证一致**（NTFS 恰好按名返回，
+        // 别的就不一定）—— 感知块里这一段的字符序列一变，**从 skills 开始
+        // 往后的全部前缀失效**。这个 bug 的特征：**功能完全正确，只是账单悄悄变贵**。
+        //
+        // ⚠️ 排序放在渲染层（不是数据源）—— 见 [`SkillSource::scan`]。
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let mut body = String::new();
+        for e in &entries {
+            if e.summary.is_empty() {
+                body.push_str(&format!("\n  - {} —（SKILL.md 没写 description）", e.name));
+            } else {
+                body.push_str(&format!(
+                    "\n  - {} — {}",
+                    e.name,
+                    collapse_to_one_line(&e.summary)
+                ));
+            }
+        }
+
+        // ⚠️ **单 key、多行值**，同 `mcp manager` 的形状。
+        // 根路径只写在这一行里 —— 每行都写等于每轮白付 2000 字符（见 [`SkillEntry`]）。
+        vec![(
+            format!(
+                "skills（{} 本，根 {}，`read <根>/<名字>/SKILL.md`）",
+                entries.len(),
+                self.root_hint
+            ),
+            body,
+        )]
+    }
+}
+
+/// 读文件头前 `limit` 字节。
+fn read_head(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(limit as usize);
+    f.take(limit).read_to_end(&mut buf)?;
+    // ⚠️ 可能切在多字节字符中间 ⇒ lossy。frontmatter 在前部，末尾那半个字不影响解析。
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 剥出 `---` … `---` 之间的 frontmatter 正文。
+///
+/// 容错：BOM、CRLF。第一个 `---` 必须是**行首**（不是 `---x`）。
+fn strip_frontmatter(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim_end() != "---" {
+        return None;
+    }
+    let start = first.len();
+    let mut end = start;
+    for line in lines {
+        if line.trim_end() == "---" {
+            return Some(&text[start..end]);
+        }
+        end += line.len();
+    }
+    None // 没闭合 ⇒ 当没有 frontmatter
+}
+
+/// 取一个**顶层**标量字段。支持内联、`|` / `>` 块标量。
+///
+/// ## ⚠️ 为什么不引 `serde_yaml`
+///
+/// 我们只要两个字符串键 + 一个布尔。引一个 YAML 解析器换这个是亏的
+/// （本仓对「零新增下载」很在意，见 `Cargo.toml` 里 toml_edit 那段注释）。
+///
+/// 不处理的：流式序列 `[a, b]`、锚点 `&x` / `*x`、多文档 `---`。
+/// Agent Skills 的 frontmatter 用不到这些；真遇到就退化成「读不出这个键」。
+fn frontmatter_field(fm: &str, key: &str) -> Option<String> {
+    let lines: Vec<&str> = fm.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        // 顶层键：行首不能有空白
+        let Some(rest) = line.strip_prefix(key) else {
+            continue;
+        };
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let val = after_colon.trim();
+
+        // 块标量：`key: |` / `key: >`（含 `-` / `+` 修饰符）
+        if matches!(val, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            let joiner = if val.starts_with('>') { " " } else { "\n" };
+            let mut buf: Vec<&str> = Vec::new();
+            for l in lines.iter().skip(i + 1) {
+                if l.trim().is_empty() {
+                    buf.push("");
+                    continue;
+                }
+                if l.starts_with(' ') || l.starts_with('\t') {
+                    buf.push(l.trim());
+                } else {
+                    break;
+                }
+            }
+            let joined = buf.join(joiner);
+            let joined = joined.trim();
+            return if joined.is_empty() {
+                None
+            } else {
+                Some(joined.to_string())
+            };
+        }
+
+        let v = unquote(val);
+        return if v.is_empty() { None } else { Some(v) };
+    }
+    None
+}
+
+/// 剥掉成对的引号（`"x"` / `'x'`）。
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            return s[1..s.len() - 1].to_string();
+        }
+    }
+    s.to_string()
+}
+
+/// 缩进一层的布尔：`metadata:\n  internal: true`。
+fn nested_flag_true(fm: &str, section: &str, key: &str) -> bool {
+    let mut inside = false;
+    for line in fm.lines() {
+        if !inside {
+            if let Some(rest) = line.strip_prefix(section) {
+                if rest.trim_start().starts_with(':') {
+                    inside = true;
+                }
+            }
+            continue;
+        }
+        // 退回到顶层 ⇒ 这一节结束了
+        if !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
+            inside = false;
+            continue;
+        }
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(key) {
+            if let Some(v) = rest.strip_prefix(':') {
+                return v.trim().eq_ignore_ascii_case("true");
+            }
+        }
+    }
+    false
+}
+
+/// 取首句。
+///
+/// ## ⚠️ 为什么是「取首句」而不是「截 N 字」
+///
+/// 按字数硬截断会切在「含：」这种地方，产出
+/// `……升级成一个自托管的只读 MCP server——agen` 这种断头句，agent 读着会误判。
+/// （2026-11-22 实测：截 60 字省 27% 字符，换一堆残句，不划算。）
+///
+/// 句号是**作者自己划的语义边界**，跟着它切不会出错。
+fn first_sentence(s: &str) -> &str {
+    let s = s.trim();
+    for (i, c) in s.char_indices() {
+        if matches!(c, '。' | '；' | '！' | '？') {
+            return s[..i].trim();
+        }
+        // 英文句末：`. ` 后面还有内容（`1.5` 这种不跟空格，不会误切）
+        if c == '.' && s[i + 1..].starts_with(' ') {
+            return s[..i].trim();
+        }
+    }
+    s
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -2880,5 +3299,362 @@ mod tests {
     #[test]
     fn sensor_name_is_stable() {
         assert_eq!(level_sensor(vec![]).name(), "agent-level");
+    }
+
+    // ══════════════════════ skills（#765）═════════════════════
+
+    /// 一个 `SKILL.md` 的标准 frontmatter。
+    fn md(name: &str, desc: &str) -> String {
+        format!("---\nname: {name}\ndescription: {desc}\n---\n\n正文（不该进感知块）\n")
+    }
+
+    /// 造一个临时 skills 根。**铺的顺序就是 `read_dir` 会看到的顺序**（多数文件系统）。
+    fn skill_root(files: &[(&str, String)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (dir, body) in files {
+            let p = d.path().join(dir);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("SKILL.md"), body).unwrap();
+        }
+        d
+    }
+
+    fn skill_sensor(root: &std::path::Path) -> SkillSensor {
+        SkillSensor::new(Arc::new(FsSkillSource::new(root)), "~/.legion/skills")
+    }
+
+    #[test]
+    fn skill_sensor_name_is_stable() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(skill_sensor(d.path()).name(), "skills");
+    }
+
+    /// 渲染形状：**单 key 多行值**，根只写一次，只取首句。
+    #[test]
+    fn skills_render_name_and_first_sentence() {
+        let d = skill_root(&[
+            ("alpha", md("alpha", "干第一件事。第二句不该出现。")),
+            ("beta", md("beta", "干第二件事")),
+        ]);
+        let out = skill_sensor(d.path()).read();
+
+        assert_eq!(out.len(), 1, "单 key 多行值 —— 不许一个 skill 一个 key");
+        let (key, body) = &out[0];
+        assert!(key.contains("2 本"), "标题要带数量：{key}");
+        assert!(
+            key.contains("~/.legion/skills"),
+            "标题要给根 —— 不给根 agent 不知道去哪 read：{key}"
+        );
+        assert!(body.contains("- alpha — 干第一件事"), "{body}");
+        assert!(!body.contains("第二句不该出现"), "只取首句：{body}");
+        assert!(body.contains("- beta — 干第二件事"), "{body}");
+
+        // ⚠️ 每行不再写路径：根已经在标题里了。重复等于每轮白付 2000 字符。
+        assert_eq!(
+            body.matches("~/.legion/skills").count(),
+            0,
+            "每行别再写路径：{body}"
+        );
+    }
+
+    /// ⭐⭐ **契约：首句不截断。**
+    ///
+    /// 拍板原话（2026-11-22 煊）：「不截断，吃不了多少」。
+    ///
+    /// ## ⚠️ 这条是被真 bug 逼出来的
+    ///
+    /// 我第一版用的是现成的 `sanitize_for_hud` —— 它就是
+    /// `sanitize_one_line(raw, 80)`，**自带 80 字符上限**。
+    /// 而当时所有测试样本的 summary 都短于 80 字，全程绿。
+    /// **判据的样本太理想，就测不出真实输入。**
+    #[test]
+    fn long_summary_is_not_truncated() {
+        // 实测最长的那本（`gitea-pr-loop`）的首句是 322 字符，这里造个同量级的
+        let long = "从 issue 到合并的完整交付闭环".repeat(22);
+        assert!(long.chars().count() > 200, "样本得够长才测得出来");
+
+        let d = skill_root(&[("long-one", md("long-one", &long))]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+
+        assert!(
+            body.contains(&long),
+            "首句必须完整保留（拍板：不截断），实际长度 {}：{body}",
+            body.lines().last().map(|l| l.chars().count()).unwrap_or(0)
+        );
+        assert!(
+            !body.contains('…'),
+            "出现省略号 = 被截了 —— `sanitize_for_hud` 的 80 上限：{body}"
+        );
+    }
+
+    /// ⭐ **排序**：`read_dir` 顺序不保证，而它是 prompt cache 的命门。
+    ///
+    /// ## ⚠️⚠️ 必须用 fake source，**不能拿真目录测**
+    ///
+    /// 反向验证实测（2026-11-22）：把 `sort_by` 删掉后，用真目录写的版本
+    /// **照样绿** —— 因为 NTFS 的 `read_dir` 本来就按名字返回。
+    /// 那版本量的是**文件系统的行为**，不是我的排序代码，是恒等式。
+    #[test]
+    fn skills_are_sorted_by_name_not_by_source_order() {
+        struct Fake(Vec<SkillEntry>);
+        impl SkillSource for Fake {
+            fn scan(&self) -> Vec<SkillEntry> {
+                self.0.clone()
+            }
+        }
+
+        let sensor = SkillSensor::new(
+            Arc::new(Fake(vec![
+                SkillEntry {
+                    name: "zeta".into(),
+                    summary: "z".into(),
+                },
+                SkillEntry {
+                    name: "alpha".into(),
+                    summary: "a".into(),
+                },
+                SkillEntry {
+                    name: "mike".into(),
+                    summary: "m".into(),
+                },
+            ])),
+            "~/.legion/skills",
+        );
+        let body = &sensor.read()[0].1;
+
+        let pos = |needle: &str| body.find(needle).unwrap_or(usize::MAX);
+        assert!(
+            pos("- alpha") < pos("- mike") && pos("- mike") < pos("- zeta"),
+            "必须按 name 升序 —— 顺序一变，skills 之后的整段前缀全失效：{body}"
+        );
+    }
+
+    /// 缺 `name` ⇒ 回落目录名。**不许消失**。
+    #[test]
+    fn missing_name_falls_back_to_dir_name() {
+        let d = skill_root(&[(
+            "no-name-here",
+            "---\ndescription: 只有描述\n---\n".to_string(),
+        )]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(
+            body.contains("- no-name-here — 只有描述"),
+            "缺 name 要回落目录名 —— 43 本里 9 本这样，跳过就是 21% 的装备隐身：{body}"
+        );
+    }
+
+    /// 缺 `description` ⇒ **仍然列出**（只给名字 + 标注）。
+    #[test]
+    fn missing_description_is_still_listed() {
+        let d = skill_root(&[("bare", "---\nname: bare\n---\n".to_string())]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(
+            body.contains("- bare —（SKILL.md 没写 description）"),
+            "看得见比看不见强 —— 不许静默吞：{body}"
+        );
+    }
+
+    /// 两种「藏起来」的写法都认。
+    #[test]
+    fn hidden_skills_are_omitted() {
+        let d = skill_root(&[
+            ("visible", md("visible", "看得见")),
+            (
+                "noinvoke",
+                "---\nname: noinvoke\ndescription: 用户不许手动调\nuser-invocable: false\n---\n"
+                    .to_string(),
+            ),
+            (
+                "internal",
+                "---\nname: internal\ndescription: 内部件\nmetadata:\n  internal: true\n---\n"
+                    .to_string(),
+            ),
+        ]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+
+        assert!(body.contains("- visible"), "{body}");
+        assert!(
+            !body.contains("noinvoke"),
+            "`user-invocable: false` 要藏：{body}"
+        );
+        assert!(
+            !body.contains("internal"),
+            "`metadata.internal: true` 要藏：{body}"
+        );
+    }
+
+    /// 缺省 = 可见。否则新加的 skill 默认消失，作者会以为自己写错了。
+    #[test]
+    fn undeclared_visibility_means_visible() {
+        let d = skill_root(&[("plain", md("plain", "什么都没声明"))]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(body.contains("- plain"), "{body}");
+    }
+
+    /// 一本都没装 ⇒ **一个字都不注入**（同 `mcp` 的空清单分支）。
+    #[test]
+    fn empty_root_injects_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(skill_sensor(d.path()).read().is_empty());
+    }
+
+    /// 根目录不存在是**常态**（新机器）—— 不许 panic、不许刷屏。
+    #[test]
+    fn missing_root_is_silent() {
+        let d = tempfile::tempdir().unwrap();
+        let nope = d.path().join("does-not-exist");
+        assert!(skill_sensor(&nope).read().is_empty());
+    }
+
+    /// 没 `SKILL.md` 的子目录跳过，但**不能连累正常的那本**。
+    #[test]
+    fn dir_without_skill_md_is_skipped_without_taking_others_down() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("stray")).unwrap();
+        assert!(
+            skill_sensor(d.path()).read().is_empty(),
+            "只有个空目录 ⇒ 什么都不列"
+        );
+
+        std::fs::create_dir_all(d.path().join("real")).unwrap();
+        std::fs::write(d.path().join("real/SKILL.md"), md("real", "正常的")).unwrap();
+
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(body.contains("- real"), "{body}");
+        assert!(!body.contains("stray"), "{body}");
+    }
+
+    #[test]
+    fn file_without_frontmatter_is_skipped() {
+        let d = skill_root(&[("nofm", "没有 frontmatter 的裸 markdown\n".to_string())]);
+        assert!(skill_sensor(d.path()).read().is_empty());
+    }
+
+    /// 块标量（`|` 字面 / `>` 折叠）都要能读。
+    #[test]
+    fn block_scalar_description_is_parsed() {
+        let d = skill_root(&[
+            (
+                "literal",
+                "---\nname: literal\ndescription: |\n  第一行。\n  第二行\n---\n".to_string(),
+            ),
+            (
+                "folded",
+                "---\nname: folded\ndescription: >\n  折叠第一行\n  折叠第二行\n---\n".to_string(),
+            ),
+        ]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(body.contains("- literal — 第一行"), "{body}");
+        assert!(
+            body.contains("- folded — 折叠第一行 折叠第二行"),
+            "折叠标量要拼成一行：{body}"
+        );
+    }
+
+    /// ⭐⭐ **契约：新装一本，下一次 read 必须看见 —— 不许缓存。**
+    ///
+    /// 这条防的就是 #765 原设计的「内存态」。缓存一加进来这个测试就红，
+    /// 而不是等到某天 agent 发现「我装的 skill 不出现」且查不出来。
+    #[test]
+    fn newly_added_skill_shows_up_without_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let s = skill_sensor(d.path());
+        assert!(s.read().is_empty());
+
+        std::fs::create_dir_all(d.path().join("fresh")).unwrap();
+        std::fs::write(d.path().join("fresh/SKILL.md"), md("fresh", "刚装的")).unwrap();
+
+        let out = s.read();
+        assert!(
+            !out.is_empty(),
+            "新装的 skill 必须立刻可见（不缓存、不重启）"
+        );
+        assert!(out[0].1.contains("- fresh — 刚装的"), "{:?}", out[0].1);
+    }
+
+    /// ⭐⭐ **契约：改了 description 立刻生效。**
+    ///
+    /// 这条比上一条更阴：**即使用「父目录 mtime」做失效信号也过不了** ——
+    /// 改 `SKILL.md` 的**内容**不会改父目录的 mtime。
+    #[test]
+    fn edited_description_takes_effect_immediately() {
+        let d = skill_root(&[("x", md("x", "旧的"))]);
+        let s = skill_sensor(d.path());
+        assert!(s.read()[0].1.contains("旧的"));
+
+        std::fs::write(d.path().join("x/SKILL.md"), md("x", "新的")).unwrap();
+        assert!(
+            s.read()[0].1.contains("新的"),
+            "改内容也要立刻生效（父目录 mtime 抓不到这个）"
+        );
+    }
+
+    // ── 纯函数：首句 / frontmatter ──
+
+    #[test]
+    fn first_sentence_stops_at_author_boundary() {
+        assert_eq!(first_sentence("干这个。后面不要"), "干这个");
+        assert_eq!(first_sentence("干这个；后面不要"), "干这个");
+        assert_eq!(first_sentence("Do this. Not that"), "Do this");
+        // ⚠️ 小数点不该切
+        assert_eq!(first_sentence("支持 1.5 倍缩放"), "支持 1.5 倍缩放");
+        // 没有边界 ⇒ 全长。**不许按字数硬截**（截出来是断头句）
+        let long = "很长的一句话没有任何句号";
+        assert_eq!(first_sentence(long), long);
+    }
+
+    #[test]
+    fn strip_frontmatter_handles_bom_crlf_and_unclosed() {
+        assert_eq!(
+            strip_frontmatter("---\nname: a\n---\nbody"),
+            Some("name: a\n")
+        );
+        assert_eq!(
+            strip_frontmatter("\u{feff}---\r\nname: a\r\n---\r\nbody"),
+            Some("name: a\r\n"),
+            "BOM + CRLF 都要能读"
+        );
+        assert_eq!(strip_frontmatter("没有 frontmatter"), None);
+        assert_eq!(strip_frontmatter("---\nname: a\n"), None, "没闭合 ⇒ 当没有");
+        assert_eq!(
+            strip_frontmatter("---x\nname: a\n---\n"),
+            None,
+            "第一行必须是纯 `---`，`---x` 不算"
+        );
+    }
+
+    #[test]
+    fn frontmatter_field_ignores_prefixed_keys() {
+        // `names: x` 不能被当成 `name`
+        let fm = "names: 干扰\nname: 真的\n";
+        assert_eq!(frontmatter_field(fm, "name").as_deref(), Some("真的"));
+        // 内联引号要剥掉
+        assert_eq!(
+            frontmatter_field("name: \"quoted\"\n", "name").as_deref(),
+            Some("quoted")
+        );
+        // 不存在的键
+        assert_eq!(frontmatter_field("name: a\n", "description"), None);
+    }
+
+    #[test]
+    fn nested_flag_only_reads_inside_its_section() {
+        assert!(nested_flag_true(
+            "metadata:\n  internal: true\n",
+            "metadata",
+            "internal"
+        ));
+        // 退回到顶层之后就不认了
+        assert!(!nested_flag_true(
+            "metadata:\n  other: 1\ninternal: true\n",
+            "metadata",
+            "internal"
+        ));
+        assert!(!nested_flag_true(
+            "metadata:\n  internal: false\n",
+            "metadata",
+            "internal"
+        ));
+        assert!(!nested_flag_true("", "metadata", "internal"));
     }
 }

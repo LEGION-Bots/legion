@@ -515,6 +515,13 @@ impl AgentService {
         //
         // 凭据来自 `<data>/providers.toml`（+ `secrets/` 下的真值）。
         // `.env` 的加载归 `main.rs`，跟这里无关。
+        // ⚠️ `data_root` 紧接着就被 move 进 `build_credential_source` 了 ——
+        //    skills 根必须在它之前算好。
+        //
+        // ⭐ 走 `skills_root_in` 而不是手拼 `data_root.join("skills")`：
+        //    路径布局只认 `paths.rs` 一处 —— 换根那天才不会漏掉这里
+        //    （漏了不报错：目录不存在 ⇒ 静默没有 skill）。
+        let skills_root = legion_core::paths::skills_root_in(&data_root);
         let account = build_credential_source(data_root)?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
@@ -581,7 +588,13 @@ impl AgentService {
                     move || FsProfileStore::new(profiles_root.clone()).list(),
                     move || legion_core::fs_org_store::FsOrgStore::new(org_path.clone()).read(),
                 )) as Arc<dyn legion_core::sensing::AgentRoster>
-            });
+            })
+            // ⭐⭐ **skills 清单**（#765）—— 「装了哪些工具书」。
+            //
+            // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `skills（43 本…）` 那段，
+            //    agent 不知道有工具书可读，也不会去 `read`。**不报错**。
+            //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
+            .with_skills_root(skills_root);
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
