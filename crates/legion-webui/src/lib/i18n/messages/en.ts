@@ -162,6 +162,13 @@ export const en: Messages = {
       "(This is a relative path — resolved against legion's launch directory, not the agent's home. Ask the agent to use an absolute path.)",
     resize: "Resize input height",
     resizeHint: "Drag to resize, double-click to reset",
+    /** Web search toggle (#855) — the short label on the pill button. */
+    webSearch: "Web search",
+    webSearchOn: "Web search: on",
+    webSearchOnHint:
+      "On: the agent can search the web. Each call spends dgc credits. Click to turn off (takes effect next turn).",
+    webSearchOffHint:
+      "Off: the agent cannot search the web. Click to turn on — each search spends dgc credits (takes effect next turn).",
   },
 
   /**
@@ -577,6 +584,8 @@ export const en: Messages = {
     /* ── Platform tools: grouping (#410 section 3, 2026-11-12) ── */
     toolGroupPresent: "Present",
     toolGroupPresentSub: "What the user gets to see",
+    toolGroupWeb: "Web",
+    toolGroupWebSub: "Going out to the internet (costs credits)",
     toolGroupSelf: "Self-check",
     toolGroupSelfSub: "The agent inspecting itself",
     toolGroupTodo: "To-dos",
@@ -594,6 +603,7 @@ export const en: Messages = {
      */
     toolSummary: {
       legion_show: "Pushes a document to the user — always a copy, never the original",
+      "legion-websearch": "Web search via dgc — costs credits per call, off by default",
       legion_vision: "Looks at local images — screenshots, UI mocks, charts",
       legion_account: "Reads account & quota — balance, used today / this month",
       legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",

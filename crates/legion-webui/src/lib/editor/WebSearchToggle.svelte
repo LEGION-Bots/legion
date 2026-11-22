@@ -1,0 +1,58 @@
+<script lang="ts">
+  /**
+   * ⭐ **联网搜索开关**（#855）—— 输入框左下角那个胶囊按钮。
+   *
+   * ## 为什么在输入框里，而不是设置页
+   *
+   * 这是**用户每一次都要做的决定**（「这条消息要不要联网查」），
+   * 不是一次性配置。藏在设置里的代价，dsh 那次已经付过了：
+   * 没有明显的控制面 ⇒ agent 自己扇出搜索把额度跑爆 ⇒ 用户骂惨。
+   *
+   * 形状照 DeepSeek 的「智能搜索」：胶囊 + 图标 + 文字，开着时高亮。
+   *
+   * ## ⚠️ 它**不**保证「关了就一定不花钱」
+   *
+   * 这只管 `legion-websearch`。机器上如果还挂着别家搜索 MCP
+   * （`volcengine-search` 之类），agent 换那个照样花 —— 只是花用户自己的第三方 key。
+   * 所以按钮的 `title` 只说自己这一件事，别写成「不花钱」的承诺。
+   *
+   * ## ⚠️ 生效在**下一个 turn**
+   *
+   * 前端写的是 `preferences.json`；Rust 在 `Stage::TurnStart` 才读它对齐工具表。
+   * ⇒ 点了开关、发出去的那条消息，那一轮就带上（感知上是实时的）；
+   * 而正在跑的这一轮不受影响（它的 `tools` 早发出去了）。
+   */
+  import { Globe } from "@lucide/svelte";
+  import { t } from "$lib/i18n/index.svelte";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import { getWebSearchStore } from "./websearch.svelte";
+
+  let {
+    /** 没有 agent 时禁用（跟附件按钮同一个门） */
+    disabled = false,
+  }: { disabled?: boolean } = $props();
+
+  const store = getWebSearchStore();
+  const on = $derived(store.value);
+</script>
+
+<!--
+  ⚠️ `variant` 的两档是**状态的可视化**，不是口味：
+     开 = 实心主色（一眼看到「我现在会花钱」），关 = 描边（安静地待着）。
+
+  `rounded-full` 让它成为胶囊 —— 跟左边那个圆形的附件按钮不是同一类控件
+  （一个「加东西」，一个「改行为」），形状区分让人不会误点。
+-->
+<InputGroup.Button
+  variant={on ? "default" : "outline"}
+  size="sm"
+  class="rounded-full"
+  aria-pressed={on}
+  aria-label={on ? t().editor.webSearchOn : t().editor.webSearch}
+  title={on ? t().editor.webSearchOnHint : t().editor.webSearchOffHint}
+  {disabled}
+  onclick={() => store.toggle()}
+>
+  <Globe />
+  <span>{t().editor.webSearch}</span>
+</InputGroup.Button>

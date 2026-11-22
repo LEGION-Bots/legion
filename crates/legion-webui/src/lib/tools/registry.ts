@@ -108,7 +108,7 @@ export function hasCustomUi(name: string): boolean {
    ════════════════════════════════════════════════════════════════ */
 
 /** 组 id ——— 新增组要同时在 i18n 里加 `toolGroup<X>` / `toolGroup<X>Sub` 两条 */
-export type ToolGroup = "present" | "self" | "todo" | "other";
+export type ToolGroup = "present" | "web" | "self" | "todo" | "other";
 
 /**
  * 显式表：
@@ -116,6 +116,7 @@ export type ToolGroup = "present" | "self" | "todo" | "other";
  * | 组 | 判据 |
  * |---|---|
  * | `present` | 把东西**推给用户看**（文档 / 图片） |
+ * | `web`     | **出网取信息**（现在只有联网搜索）—— 单列一组，因为它会**花钱** |
  * | `self`    | agent **查自己**（账户 / 自己的调用流水） |
  * | `todo`    | 待办家族的 9 个动作（用前缀规则，不逐个列） |
  *
@@ -124,6 +125,9 @@ export type ToolGroup = "present" | "self" | "todo" | "other";
 const TOOL_GROUP: Record<string, ToolGroup> = {
   legion_show: "present",
   legion_vision: "present",
+  // ⚠️ 单开一组而不是丢「其他」：这个工具**每次调用扣用户的积分**，
+  //    用户在设置里翻到它时得一眼知道它在干嘛 —— 「其他 / 还没归类的」是零信息。
+  "legion-websearch": "web",
   legion_account: "self",
   legion_audit: "self",
   legion_audit_detail: "self",
@@ -150,4 +154,10 @@ export function toolGroupFor(name: string): ToolGroup {
 }
 
 /** 组的展示顺序 —— 也是数组顺序，所以「其他」永远吊在最下面 */
-export const TOOL_GROUP_ORDER: ToolGroup[] = ["present", "self", "todo", "other"];
+export const TOOL_GROUP_ORDER: ToolGroup[] = [
+  "present",
+  "web",
+  "self",
+  "todo",
+  "other",
+];

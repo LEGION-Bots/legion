@@ -192,6 +192,25 @@ impl PlatformToolset {
         //    `tests/toolset_coverage.rs` 会拦。
         tools.extend(super::memory_tools::tools());
 
+        // ⭐⭐ 联网搜索（issue #855）住在 `websearch_tools.rs`。
+        //
+        // ⚠️⚠️ **它是本集里第一个「调一次就花钱」的工具**（走 dgc、按次扣积分）。
+        //
+        // `toolset.rs` 文件头的 D8 准入线写着「本集对所有 agent 免授权 ——
+        // 不跨房间 ⇒ 无害」，那个前提成立是因为**平台工具不花钱**。
+        // 本工具打破了这个前提 ⇒ 所以：
+        //
+        // | 层 | 怎么做 |
+        // |---|---|
+        // | 声明（这里） | 无条件声明（前端工具面板读它，是「能有什么能力」的事实） |
+        // | 执行体（`legion_toolset`） | 装配时装上（`toolset_coverage` 的对账才过得去） |
+        // | **运行时** | **turn 边界按输入框那个开关 add/remove**（`websearch_toggle.rs`） |
+        //
+        // ⇒ 默认 off ⇒ 新装的、没动过开关的用户，工具在第一个 `TurnStart` 就被摘掉，
+        //   从发给模型的 `tools` 数组里消失。**「能力不可见 + 能欠钱」是最坏组合，
+        //   「不可见 + 不能欠」才干净。**
+        tools.extend(super::websearch_tools::tools());
+
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，

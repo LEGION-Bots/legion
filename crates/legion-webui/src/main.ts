@@ -10,6 +10,7 @@ import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
+import { getWebSearchStore } from "$lib/editor/websearch.svelte";
 import { shouldMountLoginGate as decideLoginGate } from "$lib/auth/login-gate";
 import { setBuildMode } from "$lib/platform/build-mode";
 import { ipc } from "$lib/ipc";
@@ -78,6 +79,15 @@ async function bootstrap(): Promise<void> {
    *    读本地 JSON 通常 <10ms，不值得为它省这点时间。
    */
   await getFigurePrefs().load();
+
+  /**
+   * ⭐ 联网开关也要在 mount 之前读回来（#855）。
+   *
+   * ⚠️ 不 await 的后果比上面两个**更隐蔽**：按钮会先显示「关」，
+   *    而用户上一轮明明开着 —— 他可能以为设置丢了，再点一下，
+   *    结果把它真的关掉了。**显示错的默认值会让用户做出错误的动作。**
+   */
+  await getWebSearchStore().load();
 
   /**
    * ⭐ **两个入口，按 URL 分**。

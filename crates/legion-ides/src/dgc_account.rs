@@ -789,6 +789,29 @@ impl DgcAccount {
 
     // ── 诊断 401 ────────────────────────────────────────────
 
+    /// ⭐ **带登录态的 POST** —— 给「不在 `/v1/auth` 那套里」的端点用（#855 的联网搜索）。
+    ///
+    /// ## 为什么收一个方法，而不是让调用方自己拼
+    ///
+    /// 一次调用的三样东西里：
+    ///
+    /// | 东西 | 拼错的后果 |
+    /// |---|---|
+    /// | base URL | 404（看得出来） |
+    /// | 路径 | 404（看得出来） |
+    /// | **token** | **拿别人的身份发请求**（看不出来） |
+    ///
+    /// 前两样外面本来就得知道（端点名是调用方的事），第三样不该外泄。
+    /// 所以这里只让调用方给「路径 + 请求体」。
+    ///
+    /// ⚠️ **401/403 这里不重试、也不作废缓存** —— 那是调用方的决定
+    /// （客服端该重试一次，记费端点可能该直接报「重新登录」）。
+    /// 本方法只把 `DgcResponse` 原样交回（状态码 + 正文都在，判断在上面）。
+    pub fn post_json(&self, path: &str, body: serde_json::Value) -> DgcResult<DgcResponse> {
+        let token = self.access_token()?;
+        self.call("POST", path, Some(body), Some(token))
+    }
+
     /// 读账户余额（`/v1/billing/balance`）。
     pub fn balance(&self) -> DgcResult<Balance> {
         let token = self.access_token()?;

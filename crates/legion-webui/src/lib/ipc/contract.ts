@@ -3255,6 +3255,24 @@ export type PreferencesFile = {
    */
   figureMode?: "expanded" | "collapsed";
 
+  /**
+   * ⭐ **联网搜索开关**（#855）—— 输入框那个胶囊按钮。
+   *
+   * ## 它控制的是钱
+   *
+   * 开着 ⇒ `legion-websearch` 进 agent 的 `tools` 数组；关着 ⇒ 从里面消失。
+   * 那个工具**每调一次扣用户的 dgc 积分** ⇒ 默认关（`undefined` ⇒ 不开）。
+   *
+   * ⚠️ **第一版是全局的，不是 per-conversation**：turn 边界拿不到会话标识
+   * （`AgentEvent::TurnStart` 只有 `turn_id`）⇒ 开了就是**所有对话**都开。
+   * 这一条要跟用户说清楚，别让它看起来像 DeepSeek 那种会话粘性。
+   *
+   * ⚠️ 两边读同一个文件：前端（这个字段）+ Rust（turn 边界的 hook
+   * 直接读 `preferences.json`）。**没有内存副本** —— 所以「前端改了、后端没看见」
+   * 不可能发生。
+   */
+  webSearch?: boolean;
+
   /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
   [k: string]: unknown;
 };

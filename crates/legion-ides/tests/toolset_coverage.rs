@@ -84,14 +84,30 @@ fn probe_memory() -> legion_ides::memory_view::LegionMemoryView {
     legion_ides::memory_view::LegionMemoryView::new(store)
 }
 
+/// 一个**内存里的**联网开关运行时 —— 只为让 `legion-websearch` 有执行体。
+///
+/// ⚠️ 数据根指向这个测试自己的临时 home（`common::temp_home`）——
+/// 别让它读到真实的 `~/.legion/preferences.json`（那是隔离之外的盘）。
+fn probe_websearch(
+    home: &std::path::Path,
+) -> std::sync::Arc<legion_ides::websearch_tool::WebSearchRuntime> {
+    std::sync::Arc::new(legion_ides::websearch_tool::WebSearchRuntime::new(home))
+}
+
 fn executors() -> BTreeSet<String> {
     // ⚠️ **每个测试一份**（#697）—— 原来是固定名 `legion-toolset-coverage-probe`
     let home = common::temp_home("legion-toolset-probe-");
-    legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()))
-        .specs()
-        .iter()
-        .map(|s| s.name.clone())
-        .collect()
+    legion_toolset(
+        ToolDeps::new(full_scope(&home))
+            .with_memory(probe_memory())
+            // ⚠️ 联网搜索（#855）也是条件性的：没给「开关运行时」就不装。
+            //    这里给一份（临时目录当数据根）⇒ 它的执行体在 `/v1/` 里对得上账。
+            .with_websearch(probe_websearch(&home)),
+    )
+    .specs()
+    .iter()
+    .map(|s| s.name.clone())
+    .collect()
 }
 
 /// ⭐⭐ `legion_mcp` 是**条件性工具**：没有 MCP 能力就不装。
@@ -176,6 +192,42 @@ fn memory_tools_need_memory_access() {
             "接了记忆时**必须**装 `{want}` —— 否则 agent 不知道自己能查记忆"
         );
     }
+}
+
+/// ⭐⭐ 联网搜索是**条件性工具**：没有「开关运行时」就不装。
+///
+/// ## ⚠️ 这条测试守的**不是**「开关默认关」
+///
+/// 「开关关 ⇒ 工具从 schema 消失」在 turn 边界发生，是
+/// `websearch_toggle` 的单元测试守的（那边有临时目录、能真读写开关）。
+///
+/// 这条守的是更靠前一层：**这个环境根本不该有它**。
+/// 没有 `preferences.json` 的环境（探针 / 纯工具集测试）装上它，
+/// 就是一个「agent 能调、每调一次尝试发一次网络请求」的口子。
+#[test]
+fn legion_websearch_needs_switch_runtime() {
+    let home = common::temp_home("legion-toolset-wscond-");
+
+    let names = |deps: ToolDeps| -> BTreeSet<String> {
+        legion_toolset(deps)
+            .specs()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    let bare = names(ToolDeps::new(full_scope(&home)));
+    assert!(
+        !bare.contains("legion-websearch"),
+        "没有开关运行时**不该**装 legion-websearch ——\n\
+         那等于给 agent 一个「随时能花用户钱」的工具，而没有任何开关能拦住它"
+    );
+
+    let with_rt = names(ToolDeps::new(full_scope(&home)).with_websearch(probe_websearch(&home)));
+    assert!(
+        with_rt.contains("legion-websearch"),
+        "给了开关运行时就**必须**装 —— 否则 `every_declared_tool_has_an_executor` 会红"
+    );
 }
 
 /// ⭐⭐ 核心：**每一条声明都必须有执行体**，除非在豁免前缀里。
