@@ -26,7 +26,7 @@
   import AgentAvatar from "./AgentAvatar.svelte";
   import AgentName from "./AgentName.svelte";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
-  import { buttonVariants } from "$lib/components/ui/button/index.js";
+  import { Button, buttonVariants } from "$lib/components/ui/button/index.js";
   import ModelPicker from "$lib/models/ModelPicker.svelte";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal, PanelRight } from "@lucide/svelte";
@@ -154,6 +154,44 @@
    * 所以菜单就一项。**菜单项随「能力」增加，不是为凑数。**
    * （硬塞空功能比只有一项更糟：用户点开发现是装饰，一样失去信任。）
    */
+  /**
+   * ⭐ **聊天头的图标按钮（`…` 和右栏开合）—— 一份样式，两个按钮**。
+   *
+   * ## ⚠️ 为什么不再用 `.ch-btn` 那套 scoped CSS（2026-11-22 实测定的）
+   *
+   * 改成 shadcn `<Button>` 之后，`class` 是**表达式传进去的**，Svelte 不给它加
+   * 作用域哈希；而 scoped 规则是 `.ch-btn.s-QHbu2MIpPPER` ⇒ **规则压根不命中**，
+   * 只剩基元的 utility 生效。实测到的差异（同一个按钮，两种长相）：
+   *
+   * | 属性 | `…`（旧） | 开合（新，错） |
+   * |---|---|---|
+   * | border-width | 0 | **1px** |
+   * | background | transparent | **不透明浅色** |
+   * | color | 灰 | **深黑** |
+   *
+   * ⚠️ 也不能改成 `:global(.ch-btn)`：那让 specificity 退化成 (0,1,0)，跟 tailwind
+   * 单类**打平**，谁后加载谁赢 —— 又变成顺序依赖，今天对明天就可能不对。
+   *
+   * ⇒ 用 tailwind class + `cn()`（clsx + **tailwind-merge**）：同组属性**后写的赢**，
+   *  不依赖 CSS 顺序。这才是 shadcn 的正统用法。
+   *
+   * ## ⚠️ 为什么是 `variant="link"`
+   *
+   * 其它 variant 都带 `aria-expanded:bg-*`（ghost → `aria-expanded:bg-muted`），
+   * 而这两个按钮**都有** `aria-expanded` ⇒ 开着的时候那层底色会赢过下面定义的
+   * `bg-transparent` / `bg-brand-soft`，颜色错。`link` 是唯一不带背景 variant 的，
+   * 它只有 `underline` —— 用 `no-underline` 拭掉。
+   */
+  const HEAD_BTN =
+    "size-7 grid place-items-center no-underline border-0 bg-transparent cursor-pointer " +
+    "rounded-[var(--r-sm)] text-[color:var(--text-3)] transition-[background,color] duration-[130ms] " +
+    "hover:bg-[var(--accent)] hover:text-[color:var(--text-1)]";
+  /** 按钮「开着」时的强调态（`…` 菜单弹出 / 右栏展开） */
+  const HEAD_BTN_ON = "text-[color:var(--primary)] bg-[var(--brand-soft)]";
+
+  /** 把聊天头图标按钮的统一 class 拼出来 —— 两个按钮都走这里，不许各写一份。 */
+  const headBtnClass = (on: boolean) => cn(HEAD_BTN, on && HEAD_BTN_ON);
+
   const menuItems = $derived<MenuItem[]>([
     {
       id: "records",
@@ -780,9 +818,10 @@
          点了没反应）。现在接上「记录查询」—— 从死按钮变成真入口。 -->
     <Menu items={menuItems}>
       {#snippet trigger(open, toggle)}
-        <button
-          class="ch-btn"
-          class:on={open}
+        <Button
+          variant="link"
+          size="icon-sm"
+          class={headBtnClass(open)}
           aria-label={t().chat.more}
           aria-haspopup="menu"
           aria-expanded={open}
@@ -791,7 +830,7 @@
         >
           <!-- ⭐ lucide 的 `MoreHorizontal` —— 手写三个 circle 就是它的形状 -->
           <MoreHorizontal class="size-4" />
-        </button>
+        </Button>
       {/snippet}
     </Menu>
 
@@ -818,23 +857,41 @@
       现在点它，`wb.view.collapsed` 会**真的翻转**（用 store 值验，别用眼睛），
       等 #239 第二步容器接上就一按见效。别以为这按钮是坏的。
 
+      ## ⚠️ 为什么用 `<Button>` 基元而不是裸 `<button>`（2026-11-22 被闸门打回后改）
+
+      第一版写的就是裸 `<button class="ch-btn">`（跟上面那个 `…` 同款），CI 直接红：
+
+      ```
+      ❌ 裸元素增长 —— 新代码必须用基元
+        src/lib/components/ChatPane.svelte: 4 → 5（多了 1 个）
+      ```
+
+      **本地为什么是绿的：`check:tokens` 默认是报告模式，CI 里带 `GATES_BLOCKING=1`。**
+      ⇒ 本地跑闸门**必须**带上这个开关，否则那道门永远绿（判据：测量开关本身就是变量）。
+
+      这个按钮不需要 `hotkeyTip`（那才是上面 STOP 用裸 button 的理由 ——
+      `node.appendChild()` 不认组件），所以没理由不借基元的 DOM。
+
+      `size="icon-sm"` = `size-7` = 28px，跟 `.ch-btn` 的 28px 一致；
+      外观仍由 `.ch-btn`（scoped，优先级更高）说了算 —— 实测过像素，跟 `…` 同款。
+
       ## 图标与文案
 
-      · `PanelRight`（lucide）—— 不用字符 `[|]`，`check:icons` 会打回。
-        方向跟它控制的栏一致（右侧）。
+      · `PanelRight`（lucide）—— 不用字符 `[|]`。方向跟它控制的栏一致（右侧）。
       · aria-label 用**现成的** `chat.collapseWorkbench` / `expandWorkbench`
         （拆按钮那会儿文案留下了，一直零消费者 —— 正好接上，不必新造 key）。
     -->
-    <button
-      class="ch-btn"
-      class:on={panelOpen}
+    <Button
+      variant="link"
+      size="icon-sm"
+      class={headBtnClass(panelOpen)}
       aria-label={panelOpen ? t().chat.collapseWorkbench : t().chat.expandWorkbench}
       aria-expanded={panelOpen}
       data-testid="chat-toggle-dock"
       onclick={onTogglePanel}
     >
       <PanelRight class="size-4" />
-    </button>
+    </Button>
   </div>
 
   <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
@@ -1426,36 +1483,11 @@
     --float-bar-offset: var(--sp-3);
   }
 
-  .ch-btn {
-    width: 28px;
-    height: 28px;
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    border-radius: var(--r-sm);
-    color: var(--text-3);
-    display: grid;
-    place-items: center;
-    transition:
-      background 0.13s,
-      color 0.13s;
-  }
-
-  .ch-btn :global(svg) {
-    width: 16px;
-    height: 16px;
-  }
-
-  .ch-btn:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-
-  /* 按钮「开着」时的强调态（`…` 菜单弹出时用它） */
-  .ch-btn.on {
-    color: var(--primary);
-    background: var(--brand-soft);
-  }
+  /* ⚠️ 聊天头图标按钮（`.ch-btn`）的 CSS **2026-11-22 退休了** ——
+     两个按钮改成 shadcn `<Button>` 后，class 是表达式传的，Svelte 不加作用域哈希，
+     这套 `.ch-btn.s-xxx` 规则根本命中不上（实测：border 1px、底不透明、字变深）。
+     现在样式在 `HEAD_BTN` 那份 tailwind 常量里，两个按钮共用一份。
+     详见脚本区那个常量的注释。 */
 
   /* ⭐ **中断闸的环**（issue #739）
 

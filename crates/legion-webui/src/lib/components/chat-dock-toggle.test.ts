@@ -60,14 +60,18 @@ const CHAT_PANE = stripComments(read("./ChatPane.svelte"));
 const APP = stripComments(read("../../App.svelte"));
 
 describe("聊天头的右栏开合按钮（#836）", () => {
-  it("按钮在：`data-testid=\"chat-toggle-dock\"` 的 `<button>`", () => {
-    expect(CHAT_PANE).toMatch(/<button[^>]*data-testid="chat-toggle-dock"/);
+  it("按钮在：`data-testid=\"chat-toggle-dock\"` 的 `<Button>` 基元", () => {
+    // ⚠️ 必须是基元 `<Button>`，不是裸 `<button>` —— CI 的裸元素闸门打回过一版
+    //    （`check:tokens` 带 `GATES_BLOCKING=1`：ChatPane 4 → 5）。
+    //    这个断言就是那条闸门的前端侧双保险。
+    expect(CHAT_PANE).toMatch(/<Button[^>]*data-testid="chat-toggle-dock"/);
+    // 反面：同一处不允许裸 button 带这个 testid
+    expect(CHAT_PANE).not.toMatch(/<button[^>]*data-testid="chat-toggle-dock"/);
   });
 
   it("⭐ 位置在 `…`（`</Menu>`）**右边** —— 煊 2026-11-22 拍板", () => {
     const menuEnd = CHAT_PANE.indexOf("</Menu>");
     const toggleBtn = CHAT_PANE.indexOf('data-testid="chat-toggle-dock"');
-
     expect(menuEnd, "找不到 `</Menu>` —— 定位锚点变了，先看 ChatPane 的聊天头").toBeGreaterThan(-1);
     expect(toggleBtn, "找不到开合按钮").toBeGreaterThan(-1);
 
@@ -86,10 +90,20 @@ describe("聊天头的右栏开合按钮（#836）", () => {
   });
 
   it("高亮 + 无障碍态都绑 `panelOpen`", () => {
-    // 视觉：跟 `…` 那套 `.ch-btn.on` 同一个表达
-    expect(CHAT_PANE).toMatch(/class:on=\{panelOpen\}/);
+    // 视觉：跟 `…` 同一种表达 —— 都走 `headBtnClass()` 那份共享样式。
+    // ⚠️ 不能写 `class:on`（组件不支持该指令），也不能各自拼一份 class。
+    expect(CHAT_PANE).toMatch(/class=\{headBtnClass\(panelOpen\)\}/);
     // 读屏：展开/收起是**可逆状态**，必须播报
     expect(CHAT_PANE).toMatch(/aria-expanded=\{panelOpen\}/);
+  });
+
+  it("⭐ 两个按钮共用同一份 class 常量（不许两份实现）", () => {
+    // `…` 和右栏开合是**同一个控件**（聊天头图标按钮）。
+    // 各写一份 class 的后果：改一处漏一处，最后两个按钮粗细/颜色不一样。
+    const calls = CHAT_PANE.match(/class=\{headBtnClass\(/g) ?? [];
+    expect(calls.length).toBe(2);
+    // 反面：不允许再有按钮写 `class="ch-btn"`（那套 scoped CSS 已退休）
+    expect(CHAT_PANE).not.toMatch(/class="ch-btn"/);
   });
 
   it("aria-label 走 i18n 的**现成** key（不是硬编码中文）", () => {
