@@ -2105,7 +2105,6 @@ export const mockAgents: Agent[] = [
     preview: "v6 稿我出好了，你看看",
     online: true,
     openTabs: ["wb-media", "wb-web"],
-    pinnedTabs: ["wb-media"],
   },
   {
     id: "er",
@@ -2113,7 +2112,6 @@ export const mockAgents: Agent[] = [
     avatar: "er",
     preview: "那个越界 bug 修完了",
     openTabs: ["wb-web"],
-    pinnedTabs: ["wb-web"],
   },
   // ⚠️ 删掉的第三条「小月 / yue」（2026-10-25 阿呆对齐 fixtures）：
   //    磁盘 `~/.legion/profiles/` 上根本没有这个 profile，而 `workbench/fixtures.ts`

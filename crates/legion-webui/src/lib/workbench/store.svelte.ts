@@ -28,7 +28,6 @@ import {
   openAppInTab as openAppInTabPure,
   openCandidates,
   toAgent,
-  togglePinOf,
   type Agent,
   type Tab,
   type TabId,
@@ -455,33 +454,6 @@ export function createWorkbenchStore() {
     activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: tabId };
   }
 
-  /**
-   * pin / 取消 pin（**纯前端属性**）。
-   *
-   * 两件事：**隐藏关闭按钮 + 置顶 tab**（防误关）。不产生任何后端语义。
-   *
-   * ⚠️ 2026-11-22：pin 现在就在 `Tab` 上 —— 关掉那个 tab，pin 就没了（跟浏览器一致）。
-   * ⚠️ 定案：**pin 先复数**（以后要改成单个，就是改一个 `pin-limit` 值的事）。
-   *
-   * 参数是 `appId`（事件层语义）：pin 这个 app 的**第一个** tab。
-   * 组件点图钉走 `togglePinById`。
-   */
-  function togglePin(appId: string): void {
-    const hit = tabsOfActive().find((t) => t.target.kind === "app" && t.target.appId === appId);
-    if (!hit) return;
-    togglePinById(hit.id);
-  }
-
-  /** pin / 取消 pin 一个 tab（按泊位 id，组件走这里） */
-  function togglePinById(tabId: TabId): void {
-    if (!tabsOfActive().some((t) => t.id === tabId)) return;
-    tabs = { ...tabs, [activeAgentId]: togglePinOf(tabsOfActive(), tabId) };
-  }
-
-  /** 这个 app 有没有被 pin 的 tab（事件层用，决定提示词是“钉”还是“取消钉”） */
-  const isPinned = (appId: string): boolean =>
-    tabsOfActive().some((t) => t.pinned && t.target.kind === "app" && t.target.appId === appId);
-
   return {
     // 数据
     get agents(): Agent[] {
@@ -544,47 +516,26 @@ export function createWorkbenchStore() {
     // 小工具
     nameOf,
     /**
-     * ⭐ **任意 agent** 打开着 / pin 了哪些 app（#354）。
+     * ⭐ **任意 agent** 打开着哪些 app（#354）。
      *
-     * 上面那些（`candidates` / `isPinned`）都隐含「当前 agent」——
+     * 上面那些（`candidates` / `view`）都隐含「当前 agent」——
      * 它们服务界面。而 manager 需要**按 id 遍历所有 agent**，
      * 所以这里开一个按 id 读的口子。
      *
+     * ⚠️ 2026-11-22（#844）：原来返回 `{ open, pinned }`，`pinned` 那半有真实下游
+     *    （`ManagersPanel` 那一列「开着 / 固定」）。pin 废了 ⇒ 只留开着的，
+     *    那一列也只剩一个数（见 `ManagersPanel.svelte`）。
+     *
      * ⚠️ 返回的是 **app id 投影**（不是 `Tab[]`）—— 消费方（`managers/agents.ts`）
-     *    要的形状就是 `Agent.openTabs / pinnedTabs`。要泊位信息用 `view.tabs`。
+     *    要的形状就是 `Agent.openTabs`。要泊位信息用 `view.tabs`。
      * ⚠️ 是**只读快照拷贝**：返回新数组，调用方改它不会影响 store。
      *    唯一真源仍是这里的 `tabs`。
      */
-    tabsOfAgent: (agentId: string): { open: string[]; pinned: string[] } => {
+    tabsOfAgent: (agentId: string): string[] => {
       const ts = tabs[agentId] ?? [];
-      const appIds = ts
+      return ts
         .filter((t) => t.target.kind === "app")
         .map((t) => (t.target.kind === "app" ? t.target.appId : ""));
-      return {
-        open: appIds,
-        pinned: ts
-          .filter((t) => t.pinned && t.target.kind === "app")
-          .map((t) => (t.target.kind === "app" ? t.target.appId : "")),
-      };
-    },
-    /**
-     * 会话行右侧的招牌（只看 pin 的）。
-     *
-     * ⚠️ 2026-11-22 起**从 store 的 `Tab[]` 派生**，不再读 `Agent.pinnedTabs`：
-     * pin 已经搬到了 `Tab.pinned` 上，而 `Agent.pinnedTabs` 那份投影由
-     * `toAgent()` 填 —— 那里永远是 `[]`（没有数据源）。
-     * 两份事实源里那份是死的，不如只留活的这一份。
-     */
-    badgesOf: (a: Agent): string[] => {
-      const out: string[] = [];
-      for (const t of tabs[a.id] ?? []) {
-        if (!t.pinned) continue;
-        const tg = t.target;
-        if (tg.kind !== "app") continue; // blank tab 没招牌
-        const badge = WORKBENCHES.find((w) => w.id === tg.appId)?.badge;
-        if (badge) out.push(badge);
-      }
-      return out;
     },
     // 动作（事件层：参数是 **appId**）
     selectAgent,
@@ -592,14 +543,11 @@ export function createWorkbenchStore() {
     openTab,
     closeTab,
     activateTab,
-    togglePin,
-    isPinned,
     // 动作（组件层：参数是 **tabId**）
     addBlankTab,
     openAppInTab: openTab, // 「在启动台里点了一个 app」= 同一个语义，给组件一个更直白的名字
     closeTabById,
     activateTabById,
-    togglePinById,
   };
 }
 

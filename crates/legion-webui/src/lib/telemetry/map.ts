@@ -68,9 +68,6 @@ export function toTelemetry(e: DomainEvent): Mapped | null {
       // ⚠️ 不上报：切 tab 是纯界面动作，频次极高且信息量低（会淹没真信号）
       return null;
 
-    case "workbench/pin":
-      return { name: "workbench_pinned", props: { workbench: e.workbenchId } };
-
     case "workbench/toggle":
       // ⚠️ 不上报：收起/展开是纯界面状态，同 activate
       return null;

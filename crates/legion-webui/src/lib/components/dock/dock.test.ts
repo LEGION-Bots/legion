@@ -157,27 +157,16 @@ describe("右栏容器 —— tab 条", () => {
     expect(out).not.toContain(t().dock.addTabDisabled);
   });
 
-  it("⭐ pin 的界面 2026-11-22 摘了：**没有任何图钉**，连 pinned 的 tab 也不画", () => {
+  it("⭐ pin 的界面 2026-11-22 摘了，pin 本身 #844 也清了：**没有任何图钉**", () => {
     // 摘的理由见 DockTabBar 顶部注释：pin 当年想做的三件事里两件根本不存在。
     // 这条断言**结构上可失败** —— 谁把图钉加回来（不先改这条）立刻红。
-    const pinned: Tab = { ...appTab, id: "tab-5", pinned: true };
-    const outPinned = renderDock({ tabs: [pinned], active: pinned, activeApp: withDemo });
-    expect(outPinned).not.toContain("data-pin");
-
-    const outPlain = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
-    expect(outPlain).not.toContain("data-pin");
-    // ⚠️ 只认 `data-pin` 这条契约，不去断言 i18n 文案 ——
-    //    图钉文案（`workbench.pin/unpin`）在 main 上本来就是死 key，
-    //    清它另开 issue；在这里引用会让那条清理把本测试变成类型错误（假警报）。
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    expect(out).not.toContain("data-pin");
   });
 
-  it("✕ 常驻：pinned 和 unpinned 都关得掉（pin 不再隐 ✕）", () => {
-    // ⚠️ pin 值还在 model 里（另开 issue 清），但界面层不许再因它藏 ✕。
-    const pinned: Tab = { ...appTab, id: "tab-5", pinned: true };
-    const outPinned = renderDock({ tabs: [pinned], active: pinned, activeApp: withDemo });
-    expect(outPinned).toContain("data-close");
-    const outPlain = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
-    expect(outPlain).toContain("data-close");
+  it("✕ 常驻：每个 tab 都关得掉", () => {
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    expect(out).toContain("data-close");
   });
 
   it("blank tab 在 tab 条上叫「新标签页」", () => {
@@ -242,12 +231,6 @@ describe("右栏容器 —— 界面层只调 `*ById`（D-1）", () => {
     expect(app).toContain("wb.closeTabById");
     expect(app).toContain("wb.activateTabById");
     expect(app).toContain("wb.openAppInTab");
-  });
-
-  it("不再调 `wb.togglePinById` —— pin 界面 2026-11-22 摘了", () => {
-    // ⚠️ 只是界面层摘掉；store 里那个方法还在（另开 issue 清），
-    //    但**没人调它**这件事必须有东西看着，否则将来会“悄悄复活”。
-    expect(app).not.toContain("wb.togglePinById");
   });
 });
 

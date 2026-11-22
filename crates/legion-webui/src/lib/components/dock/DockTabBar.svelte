@@ -36,8 +36,8 @@
    * ⇒ 界面上的图钉摘掉；`✕` 常驻（未 pin 时它本来就在，所以「关得掉」没变）。
    *   从此这个 tab 条**没有任何悬停才露的隐藏动作**。
    *
-   * ⚠️ `Tab.pinned` / `togglePinById` / `workbench/pin` 事件仍在，且已在 main 里。
-   *   清那几层另开 issue（见 #239 评论）—— 本 PR 只动尚未合入的界面层。
+   * ⚠️ `Tab.pinned` / `togglePinById` / `workbench/pin` 事件那几层，2026-11-22 已由 #844 清干净了
+   *   （界面这一层先落地：#843）。
    */
   import { Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";

@@ -10,7 +10,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createBus, type LogEntry } from "./bus";
-import { describe as describeEvent } from "./events";
+import { describe as describeEvent, type DomainEvent } from "./events";
 import { wireEvents } from "./wire";
 
 describe("createBus —— pub/sub", () => {
@@ -109,7 +109,6 @@ function fakes() {
   const stopped: boolean[] = [];
   const calls: string[] = [];
   const bus = createBus();
-  const pinned = new Set<string>();
 
   /**
    * ⭐ 提出来当有名变量：`togglePane` 要能**真的翻转** `collapsed`。
@@ -144,16 +143,11 @@ function fakes() {
       openTab: (id: string) => calls.push(`openTab:${id}`),
       closeTab: (id: string) => calls.push(`closeTab:${id}`),
       activateTab: (id: string) => calls.push(`activateTab:${id}`),
-      togglePin: (id: string) => {
-        pinned.has(id) ? pinned.delete(id) : pinned.add(id);
-        calls.push(`togglePin:${id}`);
-      },
       togglePane: () => {
         // ⭐ 必须真的翻转 —— 否则 `wire.ts` 里任何「变了才说」的分支永远不进，测试假绿
         view.collapsed = !view.collapsed;
         calls.push("togglePane");
       },
-      isPinned: (id: string) => pinned.has(id),
       nameOf: (id: string) => id,
     },
     say: (m: string) => said.push(m),
@@ -253,12 +247,17 @@ describe("接线板 —— 打开 / 关掉 / pin", () => {
     f.disconnect();
   });
 
-  it("pin → togglePin（纯前端属性）", () => {
-    const f = fakes();
-    f.bus.emit({ type: "workbench/pin", workbenchId: "wb-media" });
-    expect(f.calls).toContain("togglePin:wb-media");
-    expect(f.said.some((s) => s.includes("固定"))).toBe(true);
-    f.disconnect();
+  it("⭐ `workbench/pin` 不再是合法事件类型（#844 第 2 步；加回去就编译红）", () => {
+    // 这条测试在 **vitest 里永远是绿的** —— 它钉的是**类型**，由 `npm run typecheck` 守着：
+    // `@ts-expect-error` 一旦用不上（= 事件类型被加回来了），tsc 就报
+    // "Unused '@ts-expect-error' directive" ⇒ 想恢复 pin 事件的人必须正面碰上这条。
+    //
+    // ⭐ 为什么不能用「删掉那条 pin 用例」了事：那条用例本来是自己 emit
+    //    `workbench/pin` 再去断言 `togglePin` 被调 —— `wire.ts` 的 handler 就算被
+    //    误删，它照样绿。删掉它之后，**没有任何东西看着上游了**，所以换成这条类型闸。
+    // @ts-expect-error —— DomainEvent 里已经没有 `workbench/pin`（#844 第 2 步删的）
+    const back: DomainEvent = { type: "workbench/pin", workbenchId: "wb-media" };
+    expect(back.type).toBe("workbench/pin");
   });
 
   it("撤掉接线后事件不再触发（卸载要清干净）", () => {

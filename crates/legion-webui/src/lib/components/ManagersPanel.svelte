@@ -64,7 +64,7 @@
     <div class="kv"><span class="k">list()</span><span class="v ok">{rows.length} 个</span></div>
     <table>
       <thead>
-        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>开着 / 固定</th></tr>
+        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>开着</th></tr>
       </thead>
       <tbody>
         {#each rows as r (r.instance.id)}
@@ -72,7 +72,7 @@
             <td>{r.instance.name}</td>
             <td class="dim">{r.instance.profileId}</td>
             <td class="dim">{r.preview.slice(0, 10) || "—"}</td>
-            <td class="dim">{r.openTabs.length} / {r.pinnedTabs.length}</td>
+            <td class="dim">{r.openTabs.length}</td>
           </tr>
         {/each}
       </tbody>

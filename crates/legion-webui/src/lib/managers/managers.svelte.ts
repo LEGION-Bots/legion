@@ -39,7 +39,7 @@ import { WORKBENCHES } from "$lib/workbench/fixtures";
  * 装配 managers —— **全 App 只调一次**（在 `App.svelte` 里）。
  *
  * 参数是 `workbench store`：它现在持有**唯一一份**真实 `DiscoveredAgent[]`
- * （`wb.profiles`），也持有每个 agent 的 open/pinned tabs。
+ * （`wb.profiles`），也持有每个 agent 开着的 tab。
  *
  * ⚠️ 传 **store 引用**而不是快照 —— manager 每次 `list()` 现读，
  *    agent 列表变化（新建 / 删除）后自动跟上，不需要谁去「通知刷新」。
@@ -89,7 +89,7 @@ function buildManagers(wb: WorkbenchStore): Managers {
        */
       previewOf: () => "",
 
-      /** 任意 agent 的 open/pinned 工作台 —— `wb` 现在开的口子 */
+      /** 任意 agent 开着的工作台 —— `wb` 现在开的口子 */
       tabsOf: (agentId) => wb.tabsOfAgent(agentId),
     },
 
@@ -112,7 +112,7 @@ function buildManagers(wb: WorkbenchStore): Managers {
           title: w.name,
           openedBy: wb.profiles
             .map((p) => p.id)
-            .filter((id) => wb.tabsOfAgent(id).open.includes(w.id)),
+            .filter((id) => wb.tabsOfAgent(id).includes(w.id)),
         })) as WorkbenchDef[],
       runtimeOf: () => null, // ⬜ TODO: 接到 sessions 的运行态
     },
