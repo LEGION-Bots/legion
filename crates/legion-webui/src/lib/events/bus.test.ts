@@ -111,6 +111,25 @@ function fakes() {
   const bus = createBus();
   const pinned = new Set<string>();
 
+  /**
+   * ⭐ 提出来当有名变量：`togglePane` 要能**真的翻转** `collapsed`。
+   *
+   * ⚠️ 2026-11-22 踩的坑：它原来只是 `calls.push("togglePane")`，`collapsed` 永远 `false`。
+   *    于是 `wire.ts` 里任何 `if (collapsed 变了) say(...)` 的条件**永远不成立** ——
+   *    把 `say()` 加回去，测试**照样全绿**（假绿）。
+   *    桩不跟着动，就等于没接线。
+   */
+  const view = {
+    blank: false,
+    agent: { id: "a1", name: "阿呆" },
+    collapsed: false,
+    tabs: [{ id: "wb-media", name: "自媒体工作台" }],
+    active: { id: "wb-media", name: "自媒体工作台" } as {
+      id: string;
+      name: string;
+    } | null,
+  };
+
   const deps = {
     bus,
     chat: {
@@ -119,16 +138,7 @@ function fakes() {
       messages: [] as unknown[],
     },
     wb: {
-      view: {
-        blank: false,
-        agent: { id: "a1", name: "阿呆" },
-        collapsed: false,
-        tabs: [{ id: "wb-media", name: "自媒体工作台" }],
-        active: { id: "wb-media", name: "自媒体工作台" } as {
-          id: string;
-          name: string;
-        } | null,
-      },
+      view,
       workbenches: [
         { id: "wb-stock", name: "股票工作台" },
         { id: "wb-media", name: "自媒体工作台" },
@@ -141,7 +151,11 @@ function fakes() {
         pinned.has(id) ? pinned.delete(id) : pinned.add(id);
         calls.push(`togglePin:${id}`);
       },
-      togglePane: () => calls.push("togglePane"),
+      togglePane: () => {
+        // ⭐ 必须真的翻转 —— 否则 `wire.ts` 里任何「变了才说」的分支永远不进，测试假绿
+        view.collapsed = !view.collapsed;
+        calls.push("togglePane");
+      },
       isPinned: (id: string) => pinned.has(id),
       nameOf: (id: string) => id,
     },
@@ -255,5 +269,30 @@ describe("接线板 —— 打开 / 关掉 / pin", () => {
     f.disconnect();
     f.bus.emit({ type: "workbench/open", workbenchId: "wb-stock" });
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe("接线板 —— 开合右栏（#239 / #836）", () => {
+  it("开合 → 调 togglePane()（不卸载 tab）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "workbench/toggle" });
+    expect(f.calls).toEqual(["togglePane"]);
+  });
+
+  it("⭐⭐ 开合**不往聊天里留言**（煊 2026-11-22：可逆的视觉状态不是事件）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "workbench/toggle" });
+
+    // ⚠️ 下面两条必须一起看，单看 `said` 是**假绿**：
+    //    如果接线根本不存在（handler 没注册 / 名字写错），`said` 也同样是空的。
+    //    先钉住「真被处理了」，再钉住「处理时不说话」。
+    //    ⚠️ 别把第一行删了当冗余 —— 删了之后这条测试就变成了恒真断言。
+    expect(f.calls).toEqual(["togglePane"]);
+    expect(f.said).toEqual([]);
+
+    // 连点两次也一样（开→关是可逆的，不是两个“事件”）
+    f.bus.emit({ type: "workbench/toggle" });
+    expect(f.calls).toEqual(["togglePane", "togglePane"]);
+    expect(f.said).toEqual([]);
   });
 });
