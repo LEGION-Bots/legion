@@ -717,6 +717,205 @@ async fn list_没起来的_server_三个字段都是_null() {
     }
 }
 
+// ═════════ 「被人停用」必须在 list 里看得见（#837）═════════
+//
+// ## 现场（2026-11-22 真机，不是构造出来的）
+//
+// `legion_mcp list` 里这一条：
+//
+// ```json
+// {"id":"volcengine-search","tools":0,"error":null,"config_present":true}
+// ```
+//
+// 而真相是 `~/.legion/mcp-state.json` 里 `"volcengine-search": true`（人手动关的）。
+//
+// ## `tools: 0` 其实有**三种**成因，agent 原来只能分出两种
+//
+// | 成因 | `config_present` | `error`（修前） | attach 会怎样 |
+// |---|---|---|---|
+// | 配置在、只是没起 | `true` | `null` | 起得来 |
+// | 配置已删（僵尸，重启后连不上） | `false` | `null` | 起得来，但**重启必丢** |
+// | **配置在、被人停用** | `true` | `null` ← 看不出 | **当场被拒** |
+//
+// 第三种最坑：它和第一种在 `list` 里**一字不差**，但 `attach` 会拒。
+// 于是 agent 白撞一次，而拒绝的理由本来在 list 里就能说清。
+//
+// ## ⚠️ 为什么补 `error` 而不是加 `status`
+//
+// 11-09 煊定的「不报状态」不动（状态不是 agent 要考虑的）。
+// 但 `error` 的既定职责就是「**拿不到工具，因为……**」——
+// 「人关掉了」正是一个合格的「因为」，这个出口原来空着。
+
+/// 造一个**公共** server，可指定 `enabled`（停用/启用两种现场都要造得出来）。
+fn register_public_switchable(manager: &Arc<Mutex<McpManager>>, id: &str, enabled: bool) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: None,
+            enabled,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+}
+
+/// ⭐ 核心判据：被人停用的 server，`list` 里必须说清「是停用，不是没工具」。
+#[tokio::test]
+async fn list_被人停用的_server_要说出原因() {
+    let (tool, _reg, manager, _dir) = make("disabled-visible", Some("t1"));
+    register_public_switchable(&manager, "off", false);
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = &out["public"][0];
+
+    assert_eq!(s["tools"], 0, "停用的 server 没起过，工具数是 0：{s}");
+    assert!(
+        !s["error"].is_null(),
+        "🐛 被人停用的 server 在 list 里 error 是 null —— \
+         agent 会把它读成「这 server 有 0 个工具」，\
+         然后去 attach，白撞一次才知道是人关的：{s}"
+    );
+    let err = s["error"].as_str().unwrap();
+    assert!(
+        err.contains("已被停用"),
+        "要说清是「停用」，而不是含糊的「起不来」：{err}"
+    );
+    // ⚠️ 文案里有 markdown（`**人的**开关`），别按「人的开关」这种连写去断言 ——
+    //    那串不是连续子串。按语义锚点断言。
+    assert!(
+        err.contains("人的") && err.contains("改不了"),
+        "要说清这是**人的**决定、agent 改不了 —— 否则它会去试 attach 绕过：{err}"
+    );
+}
+
+/// ⚠️ 反向控制：**正常没起**的 server 不许被标成停用。
+///
+/// 没有这条的话，把整个 `Stopped` 分支都填上「已被停用」也能让上面那条绿 ——
+/// 那是把一个真原因换成另一个假原因。
+#[tokio::test]
+async fn list_启用着但没起的_server_error仍然是null() {
+    let (tool, _reg, manager, _dir) = make("enabled-stopped", Some("t1"));
+    register_public_switchable(&manager, "idle", true);
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = &out["public"][0];
+
+    assert_eq!(s["tools"], 0, "没起过就是 0 个工具：{s}");
+    assert!(
+        s["error"].is_null(),
+        "🐛 起着的 server 被标成「已被停用」了 —— 这是把「没起」和「被关」混成一句，\
+         比原来不说更糟（agent 会去求用户启用一个本来就没关的东西）：{s}"
+    );
+}
+
+/// ⭐ 走**正规入口**（`set_enabled`）切换，`error` 要跟着来回变。
+///
+/// 这条防的是「文案钉死在代码里」：真值从 `cfg.enabled` 读，不是常量。
+#[tokio::test]
+async fn list_的停用原因跟着开关实时变() {
+    let (tool, _reg, manager, _dir) = make("disabled-toggle", Some("t1"));
+    register_public_switchable(&manager, "flip", true);
+
+    let read_error =
+        |out: &serde_json::Value| -> serde_json::Value { out["public"][0]["error"].clone() };
+
+    // ① 开着、没起 ⇒ error 是 null
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(read_error(&out).is_null(), "开着的时候不该有原因：{out}");
+
+    // ② 人关掉（走 set_enabled，不是手改文件）⇒ 立刻能看出
+    manager.lock().unwrap().set_enabled("flip", false).unwrap();
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        !read_error(&out).is_null(),
+        "关掉之后 list 还说什么都没有 —— 那这个字段就是个死值：{out}"
+    );
+
+    // ③ 人再打开 ⇒ 回到 null（不能「一旦说过停用就永远粘着」）
+    manager.lock().unwrap().set_enabled("flip", true).unwrap();
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        read_error(&out).is_null(),
+        "🐛 启用回来了 error 还是「已被停用」—— 那 agent 会去求用户启用一个已经启用的 server：{out}"
+    );
+}
+
+/// ⚠️ 真坏的 server 报的是**它自己的原因**，不能被「已被停用」盖掉。
+#[tokio::test]
+async fn list_起不来的_server_报的是它自己的原因() {
+    let (tool, ..) = make("failed-reason", Some("t1"));
+
+    // 真去装一个注定握手失败的（`list_不报状态` 用的同一招）
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "broken", "command": "echo", "args": []}),
+    )
+    .await;
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = &out["mine"][0];
+
+    assert!(!s["error"].is_null(), "起不来的 server 要有原因：{s}");
+    let err = s["error"].as_str().unwrap();
+    assert!(
+        !err.contains("已被停用"),
+        "🐛 真失败的原因被「已被停用」盖掉了 —— 这个 server 明明是人开着、自己起不来的：{err}"
+    );
+}
+
+/// ⭐ **同一个事实，两个出口，说法要对得上**。
+///
+/// 「被人停用」在 `list` 和 `attach` 各有一个出口。
+/// 两边文案不一致的话，agent 会把它们当成两件事（一个叫「停用」一个叫「起不来」）。
+#[tokio::test]
+async fn list_和_attach_对停用的说法一致() {
+    let (tool, _reg, manager, _dir) = make("disabled-wording", Some("t1"));
+    register_public_switchable(&manager, "same", false);
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let from_list = out["public"][0]["error"].as_str().unwrap().to_string();
+
+    let from_attach = call(&tool, serde_json::json!({"action": "attach", "id": "same"}))
+        .await
+        .expect_err("停用的 server 不能 attach");
+
+    // ⭐ 最强的判据不是「两边都含某个词」，是**两边一字不差** ——
+    //    它们调的是同一个 `disabled_reason()`。
+    assert_eq!(
+        from_list, from_attach,
+        "🐛 同一个事实两个说法：list 说「{from_list}」，attach 说「{from_attach}」\n\
+         agent 会把它们当成两件事"
+    );
+    // 顺带钉住语义：这句话到底说了什么（防有人把它改成空串还全绿）
+    assert!(
+        from_list.contains("已被停用"),
+        "要说清是「停用」：{from_list}"
+    );
+    assert!(
+        from_list.contains("人的") && from_list.contains("改不了"),
+        "要说清这是人的开关、agent 改不了：{from_list}"
+    );
+}
+
 // ═══════════════ ⭐⭐ 归属层：attach 校验 owner（#444 阶段 2）═══════════════
 //
 // 这一批守的是 **2026-11-13 那起真事故**：
