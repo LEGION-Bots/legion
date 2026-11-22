@@ -619,80 +619,136 @@ impl LegionMcpTool {
 
     fn action_remove(&self, args: &serde_json::Value) -> anyhow::Result<String> {
         let id = self.require_id(args)?;
+        let roots = self.roots();
 
-        // ⚠️⚠️ **顺序不能反**：先停进程 → 再摘注册表 → 最后删文件。
+        // ⭐⭐ **归属校验 —— 必须在动任何东西之前**（#833）
         //
-        // 反了会怎样：先删文件 ⇒ 还在跑的 server 变成孤儿（进程活着、
-        // 配置没了、下次启动不知道它是谁）。
+        // ## 为什么换成 core 之后这条不能省
         //
-        // ## ⚠️⚠️ 这里有**两张**表，都容易叫「注册表」，别搞混
+        // `install::remove` 用 `loader::find_config` 找文件，而那个函数**会扫
+        // 所有 `profiles/*/mcp/`**（它必须跟 `scan_all` 同一批目录，否则会出现
+        // 「明明在呀、但点编辑说没文件」）。⇒ `id = "t2.gitea"` 能直接命中 t2 的配置。
         //
-        // | 表 | 在哪 | 记什么 | 谁清 |
-        // |---|---|---|---|
-        // | `mgr.servers` | `McpManager` 内 | **平台持有哪些 server**（含配置 + 连接） | `mgr.unregister` |
-        // | `self.registry` | `McpRegistry` | **哪个 agent 挂了哪个 server** | `forget_server` |
+        // 老实现（`std::fs::remove_file` + `config_path_of`）只拼**自己**的路径，
+        // 对别人的私有删不到文件 —— 但那是「路径拼错」带来的**偶然**保护，
+        // 不是策略：它照样会先 `shutdown` + `unregister` 别人的 server，然后
+        // 回一句 `{"stopped": true, "unregistered": true, "toml_deleted": false}` +
+        // 「可以重新 install 同名了」—— **做了一半坏事，还报成功**。
+        // （`remove_已加载的别人的私有也被拒` 在修前就是这条现场。）
         //
-        // 🐛 **2026-11-03 的 bug 正是漏了第一张**：只清了挂载表，
-        //    `mgr.servers` 里那条 Entry 永远留着 ⇒ 同一个 id 永远重名，
-        //    **卸载后再也装不回来**（t1 在慢通道里实测出来的）。
-        let mut mgr = self
-            .manager
-            .lock()
-            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+        // ⇒ 换成 core 必须把保护**显式**补上，否则从「删不到文件」变成「连文件一起删」。
+        //
+        // ## 为什么查两处
+        //
+        // | 它可能在哪 | 用哪个查 | 漏了会怎样 |
+        // |---|---|---|
+        // | 内存（已加载） | `owner_of` —— 归属层唯一事实源 | 运行时 install 出来的能删 |
+        // | 盘上（还没加载） | `find_config` 的第二个返回值就是 owner | 重启前刚写盘的能删 |
+        //
+        // ⚠️ `attach` 用的是 `owner_of` 这**一个**出口。两个动作对「别人的」
+        // 必须给同样的答案 —— 否则 agent 会把「挂不上但能删」当成正常。
+        {
+            let mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            if let Some(Some(owner)) = mgr.owner_of(&id) {
+                Self::ensure_removable(&id, self.agent_id.as_deref(), owner)?;
+            }
+            // ⚠️ 锁必须在这块里 drop 干净 —— 下面 `install::remove` 内部要**再锁一次**，
+            //    而 `std::sync::Mutex` 不可重入：持着锁调它 = 当场死锁。
+        }
+        if let Some((_path, Some(owner))) = legion_core::mcp::loader::find_config(&roots, &id) {
+            Self::ensure_removable(&id, self.agent_id.as_deref(), owner.as_str())?;
+        }
 
-        let existed = mgr.list().iter().any(|(existing, _, _)| *existing == id);
+        // ② **业务在 core** —— 收进程 → 移回收站 → 摘注册 → 清开关记录。
+        //    这里只管两件 core 不该知道的事：**归属策略**和 **attach 记录**。
+        //    （`action_install` 调 `install::install` 是同一个形状。）
+        //
+        // ⚠️ 这里有两张表，都容易叫「注册表」：
+        //
+        // | 表 | 记什么 | 谁清 |
+        // |---|---|---|
+        // | `mgr.servers` | **平台持有哪些 server**（含配置 + 连接） | core 里的 `unregister` |
+        // | `self.registry` | **哪个 agent 挂了哪个 server** | 下面的 `forget_server` |
+        //
+        // 🐛 2026-11-03 的 bug 正是漏了第一张 ⇒ 同一个 id 永远重名、卸载后再也装不回来。
+        let removed = legion_core::mcp::install::remove(&self.manager, &roots, &id)
+            .map_err(|e| anyhow::anyhow!("删不掉 {id:?}：{e}"))?;
 
-        // ① 停进程（幂等：没起也不报错）
-        let stopped = mgr.shutdown(&id).is_ok();
-
-        // ② ⭐ **从平台注册表里摘掉**（不是「停」，是「忘」）
-        let unregistered = mgr.unregister(&id).is_some();
-
-        // ③ 从所有 agent 的**挂载表**里清掉（⚠️ 不只是「我」——
-        //    删一个 server 是全局动作，留着别人的悬空引用就是 bug）
+        // ③ 摘 attach 记录 —— 按 agent 归属，是适配层的概念，core 不管。
+        //    跟 IPC 的 `remove_mcp_server` 同一分工（那边也是 core 成功之后才做，
+        //    免得删失败时动了 agent 手里的东西）。
         let detached_from = self
             .registry
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
             .forget_server(&id);
-        drop(mgr);
 
-        // ④ 删文件（⭐ 路径按归属反推 —— 私有的在 `profiles/<agent>/mcp/`）
-        let path = self.config_path_of(&id);
-        let file_removed = if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| anyhow::anyhow!("删不了 {}：{e}", path.display()))?;
-            true
-        } else {
-            false
-        };
-
-        if !existed && !file_removed {
+        // ④ 「本来就没有」要报错 —— 不能静默成功。
+        //
+        // `install::remove` 对不存在的 id 是**容忍**的（它可能是刚被 sync 摘掉的，
+        // 对那种情况「移文件」仍然有意义）。但 agent 传一个拼错的 id 时，沉默 = 灾难。
+        if !removed.was_registered && removed.trash.is_none() {
             return Err(anyhow::anyhow!(
-                "没有叫 {id:?} 的 server（注册表里没有，{} 也不存在）",
-                path.display()
+                "没有叫 {id:?} 的 server（注册表里没有，盘上也没有它的配置）。\n\
+                 用 action=list 看看有哪些。"
             ));
         }
 
-        // ⚠️ `unregistered: false` 但 `existed: true` 是**异常信号** ——
-        //    说明 list 能看到、remove 却摘不掉（内部不一致）。
-        //    不报错（remove 的语义是「让它可以重装」，文件删了就算达成），
-        //    但要在返回里露出来，别让人以为一切正常。
+        // ⑤ 回执：每个字段都要回答一个「真做了没有」，且对得上盘上的事实
+        //
+        // ⚠️ 这里故意**不写** `stopped` —— `install::remove` 内部是
+        //    `shutdown(...).ok()`，结果被吞了，我拿不到「真的停了没」。
+        //    回执里编一个值，比不报更糟。「注册表里那条摘掉了没有」由 `unregistered` 回答。
+        //
+        // ⭐ #833 的教训：老回执三个字段全是 true，而盘上文件被硬删、
+        //    回收站里没有、开关记录还在。**字段答的不是同一个问题。**
+        let trash_note = match &removed.trash {
+            Some(p) => format!(
+                "配置已移到 **{}** —— 那是回收站，不是彻底删了（要恢复就移回去）。",
+                p.display()
+            ),
+            None => "它没有配置文件（运行时注册的那种），所以没东西进回收站。".to_string(),
+        };
+        let state_note = if removed.cleared_state {
+            "开关记录也清掉了 —— 重装同名不会继承「关着」。"
+        } else {
+            "本来就没有开关记录，没有要清的。"
+        };
+
         Ok(serde_json::to_string_pretty(&serde_json::json!({
             "removed": id,
-            "stopped": stopped,
-            // ⭐ 三个「真做了没有」的字段，缺一个就只能靠猜
-            "unregistered": unregistered,
+            // ⭐ 四个「真做了没有」的字段，缺一个就只能靠猜
+            "unregistered": removed.was_registered,
+            "trash": removed.trash.as_ref().map(|p| p.display().to_string()),
+            "cleared_state": removed.cleared_state,
             "detached_from_agents": detached_from,
-            "toml_deleted": file_removed,
-            // ⚠️ 这条是给 agent 看的：摘干净了才敢说能重装
-            "hint": if unregistered || file_removed {
-                "已从平台注册表和所有 agent 的挂载里摘掉。可以重新 install 同名了。"
-            } else {
-                "⚠️ 既没摘掉注册表条目、也没删到文件 —— 这个 id 可能仍然重名，\
-                 再 install 会失败。请报告这个现象。"
-            }
+            "hint": format!("{trash_note}{state_note}"),
         }))?)
+    }
+
+    /// 归属校验的**唯一出口**（#833）：自己的 / 公共的能删，别人的私有不能。
+    ///
+    /// 抽成函数是因为 `action_remove` 要查**两处**（内存 + 盘上）——
+    /// 两处各写一份判断，就是「同一规则两个出口」，迟早分叉。
+    ///
+    /// `me = None`（测试 / 探针环境没有 agent 身份）时**一律拒** ——
+    /// 那种环境拿不到「我是谁」，而 `owner_of` 说的是「有人拥有它」。
+    /// 不确定就拒，比「没有身份 ⇒ 跳过校验」安全。
+    fn ensure_removable(id: &str, me: Option<&str>, owner: &str) -> anyhow::Result<()> {
+        if me == Some(owner) {
+            return Ok(());
+        }
+        Err(anyhow::anyhow!(
+            "server {id:?} 是 **{owner}** 的私人 server，你不能删。\n\
+             \n\
+             归属来自 `McpServerConfig.owner`（install 时从 scope 自动填的）——\n\
+             这是**结构约束**，不是命名约定：改名 / 换 id / 传参都绕不过去。\n\
+             \n\
+             想清掉它：让 {owner} 自己删，或者让用户在界面上删。"
+        ))
     }
 
     // ─────────────── attach ───────────────
@@ -1422,5 +1478,276 @@ mod tests {
 
         let over = "啊".repeat(2001);
         assert!(clip_instructions(&over).contains('…'), "2001 就该截了");
+    }
+
+    // ─────────────── remove（#833）───────────────
+
+    /// 造一个**隔离的** roots + tool。绝不碰真实 `~/.legion`。
+    fn rm_fixture(
+        tag: &str,
+        agent: Option<&str>,
+    ) -> (legion_core::Roots, super::LegionMcpTool, std::path::PathBuf) {
+        use std::sync::{Arc, Mutex};
+
+        use legion_core::McpManager;
+
+        let home = std::env::temp_dir().join(format!("legion-rm833-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = legion_core::Roots::from_home(&home);
+        let dir = roots.mcp();
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = super::LegionMcpTool::new(
+            agent,
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            &dir,
+        )
+        .with_roots(roots.clone());
+        (roots, tool, home)
+    }
+
+    /// 在盘上写一份配置（模拟「装过」）。
+    fn rm_write_cfg(path: &std::path::Path, short: &str, owner: Option<&str>) {
+        let cfg = McpServerConfig {
+            owner: owner.map(String::from),
+            enabled: true,
+            id: short.to_string(),
+            name: short.to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, super::to_toml(&cfg)).unwrap();
+    }
+
+    /// ⭐⭐ 回执的既有字段一个都不能少（2026-11-22 全量测试打回来的）。
+    ///
+    /// ## 起因
+    ///
+    /// 我把 `unregistered` 改名成 `was_registered`（想让回执跟 core 的 `Removed`
+    /// 结构体一致），`cargo test --workspace` 立刻红了 ——
+    /// `remove_之后_list_里真的没了` 断言的正是这个 key。
+    ///
+    /// ## 为什么这条要单独守着
+    ///
+    /// **回执是 agent 唯一能看到的东西**。改个名字，别人的断言、前端、文档会
+    /// 静默失效，而 `action=remove` 本身照常返回 `"ok"` —— 没有任何视觉反馈。
+    /// 同一份契约，改名和删除的后果一模一样，所以一起守。
+    ///
+    /// ⚠️ `toml_deleted` 是**故意去掉**的反例：那个名字说「删了」，实际是
+    /// 「移进回收站可恢复」。agent 读到「删了」就不敢删、删了也不知道能捞回来。
+    /// 名字撒谎比少一个字段更糟 —— 它的位置由 `trash`（删到哪了）接管。
+    #[test]
+    fn remove_回执的既有字段一个都不能少() {
+        let (roots, tool, home) = rm_fixture("keys", Some("t1"));
+        let path = roots.profile_mcp("t1").join("mine.toml");
+        rm_write_cfg(&path, "mine", Some("t1"));
+
+        let out = tool
+            .action_remove(&serde_json::json!({"id": "t1.mine"}))
+            .expect("删自己的应该成功");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+
+        // 既有字段（改回执之前就在）：删的是谁 / 注册表摘了没 / 从哪些 agent 摘掉 / 给人看的一句话
+        for key in ["removed", "unregistered", "detached_from_agents", "hint"] {
+            assert!(
+                v.get(key).is_some(),
+                "回执少了既有字段 `{key}` —— 这是 agent 唯一能看到的契约，改名/删除都会静默破坏调用方：{out}"
+            );
+        }
+        // 新增字段（#833）：删到哪了、开关记录清了没
+        for key in ["trash", "cleared_state"] {
+            assert!(v.get(key).is_some(), "回执少了新字段 `{key}`：{out}");
+        }
+        // `toml_deleted` 说「删了」而实际可恢复 —— 不该回来
+        assert!(
+            v.get("toml_deleted").is_none(),
+            "`toml_deleted` 说「删了」，实际是移进回收站可恢复 —— 这个名字不该回来：{out}"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// ⭐⭐ 判据 1（#833）：删掉的文件要进回收站，不是直接没了。
+    #[test]
+    fn remove_把文件移进回收站而不是删掉() {
+        let (roots, tool, home) = rm_fixture("trash", Some("t1"));
+        let path = roots.profile_mcp("t1").join("mine.toml");
+        rm_write_cfg(&path, "mine", Some("t1"));
+        let before = std::fs::read(&path).unwrap();
+
+        let out = tool
+            .action_remove(&serde_json::json!({"id": "t1.mine"}))
+            .expect("删自己的应该成功");
+
+        assert!(!path.exists(), "原位置该没了");
+
+        let trash = roots.trash().join("mcp");
+        let mut names: Vec<String> = std::fs::read_dir(&trash)
+            .expect("回收站目录该被建出来")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 1, "回收站里该有 1 份：{names:?}");
+        let after = std::fs::read(trash.join(&names[0])).unwrap();
+        assert_eq!(before, after, "回收站那份要跟删前逐字节相同");
+
+        // ⭐ 回执必须说「删到哪了」—— 否则 agent 没法告诉人能不能捞回来
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v["trash"].is_string(), "回执该带 trash 落点，实际：{out}");
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// ⭐⭐ 判据 2（#833）：开关记录要跟着清，否则重装同名会继承「关着」。
+    #[test]
+    fn remove_清掉开关记录() {
+        let (roots, tool, home) = rm_fixture("state", Some("t1"));
+        let path = roots.profile_mcp("t1").join("mine.toml");
+        rm_write_cfg(&path, "mine", Some("t1"));
+
+        // ⭐ 用**正规入口**造记录 —— 手写 JSON 验不到键格式（#833 实测踩过）
+        let state_path = roots.mcp_state();
+        let mut st = legion_core::mcp::McpState::load(&state_path).unwrap();
+        assert!(st.set_enabled("t1.mine", false), "该真的写进去");
+        st.save(&state_path).unwrap();
+        assert!(
+            !legion_core::mcp::McpState::load(&state_path)
+                .unwrap()
+                .is_enabled("t1.mine"),
+            "前置条件：记录该是「关着」"
+        );
+
+        let out = tool
+            .action_remove(&serde_json::json!({"id": "t1.mine"}))
+            .unwrap();
+
+        let after = legion_core::mcp::McpState::load(&state_path).unwrap();
+        assert!(
+            after.is_enabled("t1.mine"),
+            "记录该被清掉（清掉之后 is_enabled 回 true）—— \
+             否则重装同名会继承「关着」。state={:?}，out={out}",
+            after.disabled
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["cleared_state"],
+            serde_json::json!(true),
+            "回执要说清记录清掉了：{out}"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// ⭐⭐ 判据 3（#833）：**别人的私有 server 一个字节都不能动**。
+    ///
+    /// 这条是换成 `install::remove` 之后**必须补的**：它用 `loader::find_config`
+    /// 找文件，而那个函数会扫所有 `profiles/*/mcp/`（它要跟 `scan_all` 同一批目录）。
+    /// 老实现靠「路径只拼自己的」偶然挡住了 —— 换成 core 之后那层偶然保护就没了。
+    #[test]
+    fn remove_别人的私有被拒且文件不动() {
+        let (roots, tool, home) = rm_fixture("other", Some("t1"));
+        let theirs = roots.profile_mcp("t2").join("other.toml");
+        rm_write_cfg(&theirs, "other", Some("t2"));
+        let before = std::fs::read(&theirs).unwrap();
+
+        let err = tool
+            .action_remove(&serde_json::json!({"id": "t2.other"}))
+            .expect_err("别人的私有该被拒");
+
+        let msg = err.to_string();
+        assert!(msg.contains("t2"), "报错要说清是谁的：{msg}");
+        assert!(theirs.exists(), "别人的文件不能动");
+        assert_eq!(std::fs::read(&theirs).unwrap(), before, "一个字节都不能变");
+
+        let trash = roots.trash().join("mcp");
+        assert!(
+            !trash.exists() || std::fs::read_dir(&trash).unwrap().count() == 0,
+            "不该往回收站里放别人的东西"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// ⭐⭐ 判据 4（#833）：**已经在注册表里的**别人的私有也不能删。
+    ///
+    /// 盘上那份靠 `find_config` 判，内存那份得靠 `owner_of` —— 两条都要。
+    /// 老实现在这里更糟：它会先 `shutdown` + `unregister` 别人的 server，
+    /// 然后因为路径拼错而报「没有叫 xxx 的 server」—— **做了一半坏事还说没做**。
+    #[test]
+    fn remove_已加载的别人的私有也被拒() {
+        let (_roots, tool, home) = rm_fixture("other-loaded", Some("t1"));
+
+        // 直接 register 进 manager（模拟「平台启动时把所有人的配置都加载了」）
+        {
+            let mut mgr = tool.manager.lock().unwrap();
+            mgr.register(McpServerConfig {
+                owner: Some("t2".to_string()),
+                enabled: true,
+                id: "t2.other".to_string(),
+                name: "other".to_string(),
+                tools_filter: Default::default(),
+                transport: McpTransport::Stdio {
+                    command: "/bin/true".to_string(),
+                    args: vec![],
+                    env: vec![],
+                },
+            })
+            .expect("注册该成功");
+        }
+        assert!(
+            tool.manager.lock().unwrap().owner_of("t2.other").is_some(),
+            "前置条件：它该在注册表里"
+        );
+
+        let err = tool
+            .action_remove(&serde_json::json!({"id": "t2.other"}))
+            .expect_err("别人的私有该被拒");
+
+        let msg = err.to_string();
+        assert!(msg.contains("t2"), "报错要说清是谁的：{msg}");
+        // ⭐ 关键：拒绝之后不能留下「停掉了 / 摘掉了」的副作用
+        assert!(
+            tool.manager.lock().unwrap().owner_of("t2.other").is_some(),
+            "拒绝之后不能留下「停掉了 / 摘掉了」的副作用"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 判据 5：删一个不存在的 id 要**报错**，不能静默成功。
+    #[test]
+    fn remove_不存在的_id_报错() {
+        let (_roots, tool, home) = rm_fixture("missing", Some("t1"));
+        let err = tool
+            .action_remove(&serde_json::json!({"id": "t1.ghost"}))
+            .expect_err("不存在该报错");
+        assert!(err.to_string().contains("ghost"), "报错要带 id：{err}");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 判据 6：**公共**（不带 `agent.` 前缀）的能删，同样进回收站。
+    #[test]
+    fn remove_公共的能删也进回收站() {
+        let (roots, tool, home) = rm_fixture("public", Some("t1"));
+        let path = roots.mcp().join("shared.toml");
+        rm_write_cfg(&path, "shared", None);
+
+        tool.action_remove(&serde_json::json!({"id": "shared"}))
+            .expect("公共的该能删");
+
+        assert!(!path.exists(), "原位置该没了");
+        let n = std::fs::read_dir(roots.trash().join("mcp"))
+            .expect("回收站该有东西")
+            .count();
+        assert_eq!(n, 1, "公共的那份也要进回收站");
+
+        std::fs::remove_dir_all(&home).ok();
     }
 }
