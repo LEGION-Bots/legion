@@ -1070,9 +1070,15 @@ export const zh = {
     notSet: "不预设",
     /** ⭐ 经验条的 aria-label（issue #443）—— 屏幕阅读器读它，不是可见文案 */
     growthBar: "记忆成长进度",
-    /** ⭐ 经验条的数值（issue #443）：`136 / 160 条（还差 24）` */
+    /**
+     * ⭐ 经验条的数值（issue #443）：`136 / 160（还差 24）`
+     *
+     * ⚠️ **不带单位「条」**（煊 2026-11-22 拍板）—— 它就贴在 Lv 和进度条旁边，
+     *    「这是几条记忆」已经由上下文说完了，再写一个字只是噪音。
+     *    英文同构去掉 `memories`，别只改一边。
+     */
     growthAmount: (count: number, next: number, remaining: number) =>
-      remaining > 0 ? `${count} / ${next} 条（还差 ${remaining}）` : `${count} / ${next} 条`,
+      remaining > 0 ? `${count} / ${next}（还差 ${remaining}）` : `${count} / ${next}`,
 
     /* 四个轴 */
     axisExpressiveness: "表达量",

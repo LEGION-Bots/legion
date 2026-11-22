@@ -734,9 +734,14 @@ export const en: Messages = {
     notSet: "Not set",
     /** aria-label for the growth bar (issue #443) — screen readers only */
     growthBar: "Memory growth progress",
-    /** Growth bar numbers (issue #443): `136 / 160 memories (24 to go)` */
+    /**
+     * Growth bar numbers (issue #443): `136 / 160 (24 to go)`
+     *
+     * ⚠️ No unit word — the Lv label and the bar right next to it already say
+     *    what's being counted. Kept in step with the zh string on purpose.
+     */
     growthAmount: (count: number, next: number, remaining: number) =>
-      remaining > 0 ? `${count} / ${next} memories (${remaining} to go)` : `${count} / ${next} memories`,
+      remaining > 0 ? `${count} / ${next} (${remaining} to go)` : `${count} / ${next}`,
 
     axisExpressiveness: "Expressiveness",
     axisThinking: "Thinking",
