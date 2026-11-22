@@ -84,6 +84,13 @@
     activeApp: Workbench | null;
     /** 应用目录（`wb.workbenches`）—— 启动台要展示「能开什么」 */
     apps: Workbench[];
+    /**
+     * 当前会话的 agent id —— **住户挂 iframe 要它**。
+     *
+     * `runtimes` 的实例是 (会话, 工作台) 各一份，所以 `sync()` 必须知道是谁在看。
+     * `null` = 还没选中 agent ⇒ 住户只能显示「还没选中会话」，不能编一个 id。
+     */
+    agentId: string | null;
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
     onAddBlank: () => void;
@@ -95,6 +102,7 @@
     active,
     activeApp,
     apps,
+    agentId,
     onActivate,
     onClose,
     onAddBlank,
@@ -195,7 +203,7 @@
 
     <div class="body">
       {#if activeApp}
-        <DockResident app={activeApp} />
+        <DockResident app={activeApp} {agentId} />
       {:else}
         <!--
           ⚠️ 0 个 tab 和 1 个 blank tab **都走这里** —— 同一个组件、同一份布局。

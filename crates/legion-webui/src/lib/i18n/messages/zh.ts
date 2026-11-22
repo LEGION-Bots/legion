@@ -339,8 +339,12 @@ export const zh = {
     blankTab: "新标签页",
     /** 拖拽条的无障碍名字 */
     resize: "拖动调整右栏宽度",
-    /** 住户：这个 app 是 MCP App，连接还没上（本步不做） */
-    needsMount: "这个应用需要 MCP 连接 —— 界面接入还没做",
+    /** 住户：这个 app 没有对应的 MCP server（目录占位，不是能用的应用） */
+    needsMount: "这个工作台还没有对应的 MCP server —— 目录里的占位，不是能用的应用",
+    /** 住户：还没选中会话（新装 / profiles 目录空） */
+    needsAgent: "还没有选中会话 —— 工作台实例是按会话各一份的，先选一个伙伴",
+    /** 住户：连接中（连 server → 读 ui:// → 握手） */
+    connecting: "连接中…",
   },
 
   /**

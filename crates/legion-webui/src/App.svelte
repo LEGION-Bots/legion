@@ -1486,6 +1486,7 @@ const drafts = createDraftStore();
           active={view.active}
           activeApp={view.activeApp}
           apps={wb.workbenches}
+          agentId={view.agent?.id ?? null}
           onActivate={(id) => wb.activateTabById(id)}
           onClose={(id) => wb.closeTabById(id)}
           onAddBlank={() => wb.addBlankTab()}
