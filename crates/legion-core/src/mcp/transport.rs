@@ -509,8 +509,24 @@ impl HttpTransport {
     ///
     /// 超时只说明「我们没等到回包」，**不说明 server 没干活** ——
     /// 一次 `create_issue` 超时后它可能已经建好了。重试前先确认。
+    ///
+    /// ## ⚠️ 为什么只分两类，不去枚举 ureq 的每一个变体（2026-11-22 踩两次）
+    ///
+    /// 第一版是「按变体名分」的，结果两个真实平台的错误都没落到我以为的变体上：
+    ///
+    /// | 情形 | 我以为走 | 实测走 |
+    /// |---|---|---|
+    /// | 连一个没人在听的端口 | `Error::ConnectionFailed` | **`Error::Io(ConnectionRefused)`** |
+    /// | 域名解析失败 | `Error::HostNotFound` | **`Error::Io(failed to lookup address information)`** |
+    ///
+    /// 两个都是「看着像就填了」—— 枚举的是我以为的枚举。
+    /// ⇒ 改成**按语义分类**：只有 `Timeout` 才是「等太久」，`StatusCode` 是 server 回的，
+    /// **其余一切（Io / HostNotFound / ConnectionFailed / BadUri / TLS）都是「发不出去」**。
+    /// 这也不是猜的：`ureq::Error` 的 `#[non_exhaustive]` 保证了还有我没枚举到的变体，
+    /// 而它们全部应该归到「连不上」而不是掉进一个含混的「请求失败」。
     fn classify(&self, e: ureq::Error) -> McpError {
         match e {
+            // ——— 「等太久」：只有这一类 ———
             ureq::Error::Timeout(ureq::Timeout::Connect) => McpError::Transport(format!(
                 "连接失败：{} 内没建上连接（地址不通 / 端口没开 / TLS 没过）",
                 Self::fmt_connect_timeout()
@@ -525,37 +541,22 @@ impl HttpTransport {
                 self.timeout_desc(),
                 which
             )),
-            ureq::Error::ConnectionFailed => {
-                McpError::Transport("连接失败：TCP 没建起来（不是超时，是直接拒了）".to_string())
-            }
-            // ⚠️ 实测（macOS）：连一个没人在听的端口走的是 `Io(ConnectionRefused)`，
-            //    **不是** 上面那个 `ConnectionFailed` 变体 —— 那个分支到不了。
-            //    「看着像个专门的错误变体，实际走的是 io」这种地方只能靠跑测试发现。
-            ureq::Error::Io(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionRefused
-                        | std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::NotConnected
-                        | std::io::ErrorKind::AddrNotAvailable
-                ) =>
-            {
-                McpError::Transport(format!(
-                    "连接失败：连不上（{}）—— 地址对的，但没人在听 / 被中途断开",
-                    e.kind()
-                ))
-            }
-            ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => McpError::Transport(
-                format!("请求超时：{} 内底下的 socket 超时了", self.timeout_desc()),
-            ),
-            ureq::Error::HostNotFound => {
-                McpError::Transport("连接失败：主机名解析不到（DNS）".to_string())
-            }
+
+            // ——— 「server 回了，但是个错」———
             ureq::Error::StatusCode(code) => McpError::Transport(format!(
                 "HTTP {code}：地址通了，server 拒了这个请求（这个码不是超时，是它回的）"
             )),
-            other => McpError::Transport(format!("HTTP 请求失败：{other}")),
+
+            // ——— 其余：发不出去 / 连不上 ———
+            ureq::Error::ConnectionFailed => {
+                McpError::Transport("连接失败：TCP 没建起来（不是超时，是直接拒了）".to_string())
+            }
+            ureq::Error::HostNotFound => {
+                McpError::Transport("连接失败：主机名解析不到（DNS）".to_string())
+            }
+            other => {
+                McpError::Transport(format!("连接失败：发不出去 / 连不上（不是超时）—— {other}"))
+            }
         }
     }
 
@@ -903,15 +904,43 @@ mod tests {
         );
     }
 
+    /// 找一个**现在真的没人听**的端口。
+    ///
+    /// ## ⚠️ 为什么不能「bind 完就 drop，然后直接连」（2026-11-22 Windows CI 踩的）
+    ///
+    /// 早先这条测试是：`bind(0)` → `drop(l)` → 直接去连那个端口。
+    /// macOS 上一直绿，**Windows 上红了一次**，报的是：
+    ///
+    /// ```text
+    /// 应说「连接失败」，实际：请求超时：800ms 内 server 没回完响应（卡在「global」）
+    /// ```
+    ///
+    /// 不是代码错，是**测试没造出它要验的条件**：刚 drop 的端口是个现成的空闲端口，
+    /// 同进程里并行的测试（`silent_server` 也在 `bind(0)`）很可能下一秒就把它抢走 ——
+    /// 于是「去连一个没人听的端口」变成了「去连一个只听不回的端口」→ 当然超时。
+    ///
+    /// ⇒ 必须**边试边探测**：真的连一下，确认拿到的是 `ConnectionRefused` 才用这个端口。
+    fn port_that_refuses() -> u16 {
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+        for _ in 0..20 {
+            let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
+            let port = l.local_addr().unwrap().port();
+            drop(l);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return port,
+                // 被抢了 / 超时 ⇒ 这个端口不能当样本，换一个
+                _ => continue,
+            }
+        }
+        panic!("这台机器上造不出「连接被拒」的条件（20 个端口全被抢）—— 是环境问题，不是代码问题")
+    }
+
     /// 判据 3：**连不上 ≠ 超时**。两者下一步动作不同。
     #[test]
     fn connection_refused_is_not_reported_as_a_timeout() {
-        // 先占个端口再放掉 ⇒ 「地址是对的，但没人在听」
-        let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-
-        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+        let mut t =
+            HttpTransport::with_timeout(&url_of(port_that_refuses()), vec![], Some(TEST_TIMEOUT));
         let msg = t
             .request(1, "tools/call", json!({}))
             .expect_err("连不上不该成功")
@@ -922,6 +951,29 @@ mod tests {
             !msg.contains("请求超时"),
             "「连不上」被报成「超时」了 —— 用户会去等一个永远不会来的回包：{msg}"
         );
+    }
+
+    /// 判据 3 的另一个入口：**域名解析不到**也是「连不上」，不是「它不回包」。
+    ///
+    /// 这条**不依赖网络也不依赖端口** —— `.invalid` 是 RFC 2606 保留 TLD，
+    /// 保证解析不到。用它是因为上面那条还得靠「真造出拒连」，而这条是确定性的。
+    ///
+    /// ⚠️ 测它还有实际意义：用户最常见的「连不上」其实就是**地址打错**（主机名不对），
+    ///    而那时候报「请求超时」会把人带到“等”而不是“改地址”上去。
+    #[test]
+    fn unresolvable_host_is_reported_as_connection_failure() {
+        let mut t = HttpTransport::with_timeout(
+            "http://this-host-does-not-exist-812.invalid/mcp",
+            vec![],
+            Some(TEST_TIMEOUT),
+        );
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("解析不到的域名不该成功")
+            .to_string();
+
+        assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
+        assert!(!msg.contains("请求超时"), "DNS 失败被报成「超时」了：{msg}");
     }
 
     /// 响应体读到一半卡住 —— 头回来了、body 不结尾。
