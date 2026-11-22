@@ -53,7 +53,49 @@ export type PaymentOrder = {
   credits: number;
   amountCents: number;
   amountYuan: string;
-  /** 收银页地址 —— **只有下单响应里有**，查单时是 `null`。 */
+  /**
+   * 收银页地址。
+   *
+   * ## 真实形状（2026-11-22 三态实测，别凭印象改）
+   *
+   * | 何时 | `payUrl` |
+   * |---|---|
+   * | 下单响应（POST /orders） | **总有**（刚建的单必然是 pending） |
+   * | 查单`pending` | **有** |
+   * | 查单`paid` / `expired` / `refunded` | **`null`** |
+   *
+   * 实测记录（本地 dgc 实例，真 HTTP，非 mock）：
+   *
+   * ```
+   * CREATE      status=pending pay_url='http://127.0.0.1:8093/pay?order=PO…'
+   * GET[pending] status=pending pay_url='http://127.0.0.1:8093/pay?order=PO…'
+   * GET[paid]    status=paid    pay_url=None
+   * GET[expired] status=expired pay_url=None
+   * ```
+   *
+   * ## ⚠️ 历史（这段不写清就会被人当成 bug 重现）
+   *
+   * **2026-11-18 之前查单恒为 `null`**（只有下单响应带）—— 当时的客户端只能靠
+   * `topup-store` 里那道兜底记住旧地址。dgc `f35e41e`（11-18 16:16，
+   * 「查单响应也带 pay_url（仅 pending），修客户端『按钮变哑』」）之后才变成上表。
+   *
+   * ⇒ 兜底留着（`topup-store.svelte.ts` 那个 `keptPayUrl`），但**命中要可观测** ——
+   *   服务端再退回去时不能又变成静默失效。
+   *
+   * ## 服务端怎么算的
+   *
+   * dgc `api/v1/payment.py` 的 `_pending_pay_url()`：
+   * `if order.status != OrderStatus.PENDING: return None` ——
+   * 所以**只有 pending 有值**，不是「只有下单响应有」。
+   *
+   * ## ⚠️ `expired` 不是查单时判定的
+   *
+   * 订单到期后服务端**不会**在查单时即时改状态：它靠一个后台循环
+   * （`_expire_orders_loop`，默认每 60 秒）把超时单置 `expired`。
+   * 所以在「TTL 已到」到「清扫跑过」之间，查单仍返回 `pending` + 有 `payUrl`。
+   * 前端自己按 `expiresAt` 判过期是对的（`shouldKeepPolling`），
+   * 但两者会有一个最长 60 秒的窗口不一致 —— 那不是 bug，是既有设计。
+   */
   payUrl: string | null;
   /** ISO 8601，前端自己算倒计时。 */
   expiresAt: string | null;
