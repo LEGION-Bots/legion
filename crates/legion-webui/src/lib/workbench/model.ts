@@ -74,8 +74,13 @@ export type Workbench = {
   badge: string;
   /** 来源条文字（MCP App 标识） */
   src: string;
-  /** 内建演示内容（无 `mcp` 时用） */
-  demo?: WorkbenchDemo;
+  // ⚠️ 曾经有个 `demo?: WorkbenchDemo`（内建演示内容：sub / stats / rows）。
+  //
+  // **2026-11-22 删掉**（#239）：那是编出来的内容 —— 画出来的东西背后
+  // 没有真 server。判据：**宁可说「没接」，也别给一段像样的假货**
+  // （同一个道理见 `ipc/mock-adapter.ts` 里 `readMcpUiResource` 那段注释）。
+  //
+  // 现在住户只有一条路：有 `mcp` 就交给 `host.ts` 挂 iframe，没有就明说。
   /** 真 MCP App：交给宿主（lib/workbench/host.ts）连接 + 握手 + 喂数据 */
   /**
    * 它作为一个 **MCP App** 的出处（没有 = 内建占位工作台）。
@@ -87,17 +92,6 @@ export type Workbench = {
    * 前端只知道"哪个 server"（注册表里的键），不知道"怎么连"——那是 Rust 的事）。
    */
   mcp?: { serverId: string; tool: string };
-};
-
-/** 内建演示内容（快通道用；真工作台由 MCP App 自己渲染） */
-export type WorkbenchDemo = {
-  sub: string;
-  stats: { k: string; v: string }[];
-  listHead: string;
-  /** 列表行：一行文字 + 右侧角标（模拟第三方页面的内容，i18n 豁免） */
-  rows: { text: string; badge: string; tone?: "up" | "down" }[];
-  /** 「求帮忙」文案（`ui/message` 的触发点） */
-  ask: string;
 };
 
 /**

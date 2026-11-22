@@ -26,7 +26,7 @@
    * | 伙伴 | `wb.agents` 真实数据 + 三态（扫描中 / 空 / 失败） |
    * | 聊天 | **原版 `ChatPane`**（煊：差别只在气泡和头像，不值得为换而换） |
    * | 设置 | 点账户条目 / `＋` → `SettingsPanel` |
-   * | 工作台 | ✅ 右栏 `DockPane`（2026-11-22 #843）：tab 容器 + 启动台 + 拖拽调宽；窄屏抽屉**还没接** |
+   * | 工作台 | ✅ 右栏 `DockPane`（2026-11-22 #843）：tab 容器 + 启动台 + 拖拽调宽；窄屏自动转抽屉 |
    *
    * ## ⚠️ 转正时丢掉的东西（一件件补回中）
    *
@@ -36,7 +36,7 @@
    * |---|---|
    * | 工作台 | ✅ **已补回**（2026-11-22 #843）：`lib/components/dock/DockPane.svelte`（tab 容器 + 启动台 + 拖拽调宽），替掉原版 `WorkbenchPane` |
    * | 热键调度 | ✅ **已补回**（2026-11-20 #741）：`src/main.ts` 的 `wireHotkeys()` 调 `installHotkeyDispatcher()`，另挂 `<HotkeyHost>` |
-   * | 响应式档位（窄屏抽屉） | ❌ **仍未接**：`columns.ts` 的 `tierOfWindow` / `degradeLevel` 纯函数在，壳没调 |
+   * | 响应式档位（窄屏抽屉） | ✅ **已接**（2026-11-22）：本文件顶部的 `winW` / `tier` / `activeTier`，大于 1008 内联一栏，小于则抽屉 |
    * | dev 面板（`StateWall` / `ManagersPanel`） | ❌ 仍未挂 |
    * | telemetry / perf 打点 | ❌ 仍未挂 |
    *
@@ -48,7 +48,7 @@
    * 所以中间那层 `flex min-h-0 flex-1` 是我们自己补的。
    * **这一层是给右栏留的** —— 现在挂的是 `DockPane`（#843）；收起时它不渲染，聊天区撑满。
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import type { AgentStreamEvent } from "$lib/ipc";
@@ -95,6 +95,14 @@ import { cn } from "$lib/utils.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import DockPane from "$lib/components/dock/DockPane.svelte";
+  import {
+    dockPresentation,
+    shouldCloseOnFirstFrame,
+    nextTierOfWindow,
+    shouldCollapseOnTierChange,
+    tierOfWindow,
+    type Tier,
+  } from "$lib/layout/columns";
   import HotkeyHost from "$lib/hotkeys/HotkeyHost.svelte";
   import { verifyHotkeyWiring } from "$lib/hotkeys/dispatcher";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
@@ -171,6 +179,100 @@ const drafts = createDraftStore();
 
   /** 当前会话（`agent` 可能为 null —— profiles 目录可以是空的） */
   const view = $derived(wb.view);
+
+  /* ══════════════════════════════════════════
+     ⭐⭐ 响应式档位（v18）—— 「窄屏降级」的唯一判据点
+
+     ## 判据只能读 `window.innerWidth`
+
+     `columns.ts` 里 `tierOfWindow` 上面那段写了为什么：拿 stage 宽判档会成环
+     （stage 里含左栏，而左栏宽由档位决定）—— 实测 600px 窗口反复横跳。
+
+     ## 为什么要「带记忆」而不是纯查表
+
+     `nextTierOfWindow(prev, w)` 有 ±8px 死区。窗口停在门槛上时，
+     纯查表会让右栏在「一栏 ↔ 抽屉」之间反复跳（浮层会闪）。
+
+     ## 初值 `null` = 「还不知道」
+
+     `0` = 还没量到（SSR / 首帧）。此时按「大档」画 —— 第一帧不会闪成窄屏。
+     ⚠️ 但**不能据此替用户收起右栏**（`shouldCollapseOnTierChange(null, …)` = false）：
+        还不知用户是怎么过来的。
+     ══════════════════════════════════════════ */
+  let winW = $state(0);
+  let tier = $state<Tier | null>(null);
+  let prevTier = $state<Tier | null>(null);
+
+  $effect(() => {
+    const update = () => {
+      winW = window.innerWidth;
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
+
+  $effect(() => {
+    const w = winW;
+    if (w <= 0) return; // 还没量到，别下结论
+    const prev = untrack(() => tier);
+    const next = nextTierOfWindow(prev, w);
+    if (next !== prev) tier = next;
+  });
+
+  /** 渲染用档位：还没量到时按「大档」（那是不惊扰人的默认） */
+  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
+
+  /** 右栏画法：大档 = 内联一栏，中/小档 = 浮层抽屉 */
+  const dockMode = $derived(dockPresentation(activeTier));
+
+  /**
+   * 抽屉宽度（只在抽屉形态生效）：中档 90%（留一条缝看得见聊天），小档全宽。
+   *
+   * ⚠️ 用百分比不用固定 px：固宽 420 在 644 的区里占 65%、759 里占 55%
+   * —— 同一档内占比漂 10 个百分点（v18 预演台实测）。
+   */
+  const overlayWidth = $derived(activeTier === "small" ? "100%" : "90%");
+
+  /**
+   * **从大档掉下来那一刻替用户收起右栏**（v18 拍板）。
+   *
+   * 判据：**抽屉是「用户要的」，不是「默认给的」** —— 窗口一进中档就把抽屉
+   * 撑在聊天上，用户还没点任何东西就丢了半屏（煊 2026-11-10 验收时纠正）。
+   *
+   * 「只在大→中小那一瞬」的理由见 `shouldCollapseOnTierChange` 的表格。
+   */
+  /**
+   * **右栏在什么情况下要替用户收起** —— 两种原因，两种判据：
+   *
+   * | 何时 | 判据 |
+   * |---|---|
+   * | 启动那一瞬（`prev === null`） | `shouldCloseOnFirstFrame()` —— 非大档默认不开 |
+   * | 大档掉下来 | `shouldCollapseOnTierChange()` —— 空间没了 |
+   *
+   * 两者分开的理由：一种是「从来没给过」，一种是「给过但没空间了」。
+   */
+  $effect(() => {
+    const next = activeTier;
+    const prev = untrack(() => prevTier);
+    const collapsed = untrack(() => view.collapsed);
+
+    const shouldClose =
+      prev === null
+        ? shouldCloseOnFirstFrame(next, collapsed)
+        : shouldCollapseOnTierChange(prev, next, collapsed);
+
+    if (shouldClose) {
+      /*
+       * ⚠️ 直接调 `wb.setPaneOpen(false)`，**不发 `workbench/toggle` 事件**：
+       *    ① 幂等（重复跑不会把「关」翻成「开」）
+       *    ② 启动那一瞬 `wireEvents()` 还没装（它在 `onMount` 里、`await loadAgents()` 之后）
+       *       —— 发事件会被静默丢掉。真机验过：748 窗口启动后抽屉仍然是展开的。
+       */
+      wb.setPaneOpen(false);
+    }
+    if (prev !== next) prevTier = next;
+  });
 
   /**
    * 设置面板落在哪一节。
@@ -1403,7 +1505,12 @@ const drafts = createDraftStore();
         <Module />
       </div>
     {:else}
-    <div class="flex min-h-0 flex-1 p-2">
+    <div
+      class="relative flex min-h-0 flex-1 p-2"
+      data-testid="stage"
+      data-tier={activeTier}
+      style="--wb-overlay-w: {overlayWidth}"
+    >
       <!--
         ⚠️ **没有 border**（2026-11-11 煊定的）
 
@@ -1481,15 +1588,39 @@ const drafts = createDraftStore();
            （`openAppInTab` 是个例外名字：它的参数确实是 `appId`。）
       -->
       {#if !view.collapsed}
+        <!--
+          ⚠️ 抽屉形态的遮罩（中档才有意义）：盖住聊天，点一下收起抽屉（模态契约）。
+
+          `--scrim-soft` 而不是 `--scrim`：`--scrim` 是模态遮罩（浅色 0.35 / 深色 0.55），
+          用在这里整个应用会显得「被锁住」；抽屉背后仍要能读、能辨认是聊天。
+
+          小档（抽屉全宽）时它被完全盖住 —— 那条路的退出口是 tab 条的「返回聊天」。
+
+          ⚠️ 故意不给 `role="button"` / `tabindex`：焦点应该被留在浮层里，
+             遮罩要是能 Tab 到，键盘用户会在一个「按 Enter 就关掉」的东西上停一下，
+             纯属陷阱。它只做鼠标的礼貌退出口。
+        -->
+        {#if dockMode === "drawer"}
+          <div
+            class="absolute inset-0 z-20"
+            style="background: var(--scrim-soft)"
+            data-testid="wb-scrim"
+            role="presentation"
+            onclick={() => bus.emit({ type: "workbench/toggle" })}
+          ></div>
+        {/if}
         <DockPane
           tabs={view.tabs}
           active={view.active}
           activeApp={view.activeApp}
           apps={wb.workbenches}
+          agentId={view.agent?.id ?? null}
+          presentation={dockMode}
           onActivate={(id) => wb.activateTabById(id)}
           onClose={(id) => wb.closeTabById(id)}
           onAddBlank={() => wb.addBlankTab()}
           onPickApp={(appId) => wb.openAppInTab(appId)}
+          onCloseOverlay={() => bus.emit({ type: "workbench/toggle" })}
         />
       {/if}
     </div>

@@ -14,6 +14,10 @@ import {
   nextTier,
   tierOfWindow,
   nextTierOfWindow,
+  dockPresentation,
+  dockOpensByDefault,
+  shouldCloseOnFirstFrame,
+  shouldCollapseOnTierChange,
   WINDOW_LARGE_IN,
   WINDOW_LARGE_IN_PHYSICAL,
   WINDOW_MEDIUM_FLOOR,
@@ -422,3 +426,105 @@ describe("parseRightWidth", () => {
   });
 });
 
+
+describe("dockPresentation —— 哪个档用哪种画法（v18）", () => {
+  it("large ⇒ 内联一栏（窗口够宽，右栏占得住自己的位置）", () => {
+    expect(dockPresentation("large")).toBe("column");
+  });
+
+  it("medium / small ⇒ 抽屉（放不下就是放不下，别硬挤聊天）", () => {
+    expect(dockPresentation("medium")).toBe("drawer");
+    expect(dockPresentation("small")).toBe("drawer");
+  });
+
+  it("档位边界对上：1008 一栏，1007 抽屉（跟 tierOfWindow 同源）", () => {
+    expect(dockPresentation(tierOfWindow(WINDOW_LARGE_IN))).toBe("column");
+    expect(dockPresentation(tierOfWindow(WINDOW_LARGE_IN - 1))).toBe("drawer");
+  });
+});
+
+describe("shouldCollapseOnTierChange —— 只在大档掉下来那一瞬替用户收", () => {
+  it("⭐⭐ large → medium：收起（空间没了，把「打开」留给用户点）", () => {
+    expect(shouldCollapseOnTierChange("large", "medium", false)).toBe(true);
+  });
+
+  it("large → small：同样收起", () => {
+    expect(shouldCollapseOnTierChange("large", "small", false)).toBe(true);
+  });
+
+  it("⭐ 已经收起了就别再 toggle —— 那会把用户的「关」翻成「开」", () => {
+    expect(shouldCollapseOnTierChange("large", "medium", true)).toBe(false);
+  });
+
+  it("⭐ medium → small：**不**收（用户在中档主动点开的抽屉，不该被抢走）", () => {
+    expect(shouldCollapseOnTierChange("medium", "small", false)).toBe(false);
+  });
+
+  it("任何 → large：不收（越拉越宽，没有理由收）", () => {
+    expect(shouldCollapseOnTierChange("medium", "large", false)).toBe(false);
+    expect(shouldCollapseOnTierChange("large", "large", false)).toBe(false);
+  });
+
+  it("⭐ 首帧（prev=null）：不收 —— 还不知用户是怎么过来的", () => {
+    expect(shouldCollapseOnTierChange(null, "medium", false)).toBe(false);
+    expect(shouldCollapseOnTierChange(null, "small", false)).toBe(false);
+  });
+
+  it("跑一遍完整的一串窗口宽：只有「掉出大档」那一次会收", () => {
+    // 1600 → 900 → 600 → 1600 → 900
+    const widths = [1600, 900, 600, 1600, 900];
+    let tier: Tier | null = null;
+    const collapses: number[] = [];
+    widths.forEach((w, i) => {
+      const next = nextTierOfWindow(tier, w);
+      if (shouldCollapseOnTierChange(tier, next, false)) collapses.push(i);
+      tier = next;
+    });
+    // ⚠️ 只有下标 1（large→medium）和 4（large→medium）—— 2（medium→small）不算
+    expect(collapses).toEqual([1, 4]);
+  });
+});
+
+describe("dockOpensByDefault —— 首帧默认开不开右栏", () => {
+  it("large ⇒ 默认开（内联一栏，不挤聊天区）", () => {
+    expect(dockOpensByDefault("large")).toBe(true);
+  });
+
+  it("⭐ medium / small ⇒ 默认关（否则一启动抽屉就盖住聊天）", () => {
+    expect(dockOpensByDefault("medium")).toBe(false);
+    expect(dockOpensByDefault("small")).toBe(false);
+  });
+
+  it("跟 dockPresentation 对齐：只有「柱」才默认开", () => {
+    for (const tier of ["large", "medium", "small"] as const) {
+      expect(dockOpensByDefault(tier)).toBe(dockPresentation(tier) === "column");
+    }
+  });
+});
+
+describe("shouldCloseOnFirstFrame —— 启动那一瞬收不收", () => {
+  it("⭐ 首帧落在 medium / small ⇒ 收（否则一启动抽屉就盖住聊天）", () => {
+    expect(shouldCloseOnFirstFrame("medium", false)).toBe(true);
+    expect(shouldCloseOnFirstFrame("small", false)).toBe(true);
+  });
+
+  it("首帧落在 large ⇒ 不收（内联一栏，不挤聊天区）", () => {
+    expect(shouldCloseOnFirstFrame("large", false)).toBe(false);
+  });
+
+  it("本来就已经收起的 ⇒ 不发动作（别把「关」翻成「开」）", () => {
+    for (const tier of ["large", "medium", "small"] as const) {
+      expect(shouldCloseOnFirstFrame(tier, true)).toBe(false);
+    }
+  });
+
+  it("跟 dockOpensByDefault 严格同源（极性写反立刻红）", () => {
+    for (const tier of ["large", "medium", "small"] as const) {
+      for (const collapsed of [true, false]) {
+        expect(shouldCloseOnFirstFrame(tier, collapsed)).toBe(
+          !dockOpensByDefault(tier) && !collapsed,
+        );
+      }
+    }
+  });
+});

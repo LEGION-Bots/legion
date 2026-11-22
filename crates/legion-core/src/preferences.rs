@@ -1,11 +1,13 @@
-//! ⭐ **偏好设置**（`~/.legion/preferences.json`）—— 目前只有「回车发送方式」。
+//! ⭐ **偏好设置**（`~/.legion/preferences.json`）—— 行为偏好，不参与任何匹配。
+//!
+//! 目前两项：`submitMode`（回车发送方式）、`language`（界面语言 / 感知语言，#859）。
 //!
 //! ## 为什么跟 hotkeys 分文件
 //!
 //! | 文件 | 装什么 | 语义 |
 //! |---|---|---|
 //! | `hotkeys.json` | `命令 id → 组合键` | **键位映射**，参与全局派发匹配 |
-//! | `preferences.json`（本模块） | `submitMode: "double-enter"` | **行为偏好**，不参与任何匹配 |
+//! | `preferences.json`（本模块） | `submitMode: "double-enter"` / `language: "system"` | **行为偏好**，不参与任何匹配 |
 //!
 //! ⚠️ **绝不能把 submitMode 塞进 hotkeys 表**：
 //!
@@ -42,6 +44,14 @@ pub const SUBMIT_MODES: [&str; 4] = ["send", "cmd-enter", "double-enter", "newli
 
 /// 默认档位 —— 跟前端 `DEFAULT_SUBMIT_MODE` 一致。
 pub const DEFAULT_SUBMIT_MODE: &str = "send";
+
+/// `language` 的特殊值 —— **「跟随系统」**（#859）。
+///
+/// ⚠️ 这个值必须存在，不能用「字段缺失」来表达「跟随系统」：
+/// 字段缺失只能表示「用户从没设过」。用户一旦显式选了 `zh`，
+/// 就再也回不到「跟随系统」了 —— 没有值能表达那个意图。
+/// 判据：**三态是三个状态，不是「有值 / 没值」两态**。
+pub const LANGUAGE_SYSTEM: &str = "system";
 
 /// 偏好设置的**整体形状**。
 ///
@@ -115,6 +125,22 @@ pub struct Preferences {
     #[serde(default, rename = "webSearch", skip_serializing_if = "Option::is_none")]
     pub web_search: Option<BTreeMap<String, bool>>,
 
+    /// 界面语言 / 感知语言（#859）。取值：`"system"`（跟随系统）或 BCP-47 标签（`"zh"` / `"en"`）。
+    ///
+    /// ⚠️ **存的是用户的选择，不是解析后的结果** —— `"system"` 原样落盘。
+    /// 解析（system → 实际语言）由消费者各自做：前端用 `navigator.language`，
+    /// 感知用 `sys-locale`。把解析结果落盘会变成一份会腐化的缓存
+    /// （用户换了系统语言，它不会跟着变）。
+    ///
+    /// ⚠️ **这里不需要 `rename`** —— `language` 的 snake_case 和 camelCase
+    /// 是同一个词。（`submit_mode` 就必须 `rename = "submitMode"`，
+    /// 漏了读回来永远是 `None`，那条坑**实测踩过**。）
+    ///
+    /// 写下这句是因为：下一个加字段的人会照抄上一段，而「照抄」正是
+    /// 写出无效 `rename` 的方式 —— 它看着对、什么都没做。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。
@@ -134,6 +160,46 @@ pub fn normalize_submit_mode(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// 校验并规范化 `language`。
+///
+/// 判据（同 [`normalize_submit_mode`]）：**垃圾值归 `None`（= 用默认），不报错** ——
+/// 文件可能被手改、被旧版本写过。一个坏字符串不该让界面语言变成未知状态。
+///
+/// ## ⚠️ 这里**不做**「支持语言白名单」
+///
+/// 白名单会把「支持哪些语言」这个事实复制进 Rust —— 跟前端 `i18n` 的 `TABLES`
+/// 变成两个真相源。加第三种语言时忘改 Rust，会让用户的选择被**静默吞成 `None`**
+/// （表现：设了日文，重启变回跟随系统），而且没有任何报错。
+///
+/// 所以只校验**形态**（BCP-47 的结构），不认识的语言照原样存 ——
+/// 感知侧报事实（「这台机器的语言是 ja」），认不认识由看到它的 agent 自己决定。
+///
+/// ⚠️ 合法值**保真**：`"zh-Hans-CN"` 原样返回，不裁成 `"zh"` ——
+/// 将来真要区分 `zh-Hans` / `zh-Hant` 时，信息不该在存这一步就丢掉。
+pub fn normalize_language(raw: &str) -> Option<String> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return None;
+    }
+    if v == LANGUAGE_SYSTEM {
+        return Some(LANGUAGE_SYSTEM.to_string());
+    }
+
+    // BCP-47 形态：基语言 2~3 位小写字母，后续每段 1~8 位字母数字，`-` 分隔。
+    // 手写而不是引 regex：这条判断只此一处，多一个依赖不值。
+    let mut parts = v.split('-');
+    let base = parts.next()?;
+    if !base.bytes().all(|b| b.is_ascii_lowercase()) || !(2..=3).contains(&base.len()) {
+        return None;
+    }
+    for p in parts {
+        if p.is_empty() || p.len() > 8 || !p.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+    }
+    Some(v.to_string())
 }
 
 /// `preferences.json` 的完整路径。
@@ -216,6 +282,75 @@ mod tests {
     #[test]
     fn 首尾空白会被裁掉() {
         assert_eq!(normalize_submit_mode("  send  ").as_deref(), Some("send"));
+    }
+
+    // ═══════════════════ language（#859） ═══════════════════
+
+    /// 三态往返 —— **`"system"` 必须能原样存回来**。
+    ///
+    /// ⚠️ 这条盯的是那个设计决定：不能用「字段没值」表达「跟随系统」。
+    /// 一旦谁把 `LANGUAGE_SYSTEM` 那条分支拆了（以为字段缺失就够了），
+    /// 这里就红 —— 「跟随系统」存进去会变成 `None`。
+    #[test]
+    fn language_三态往返() {
+        let dir = tmp_root("lang-roundtrip");
+        let root = dir.path();
+        for want in ["system", "zh", "en"] {
+            save(
+                root,
+                &Preferences {
+                    language: normalize_language(want),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                load(root).unwrap().unwrap().language.as_deref(),
+                Some(want),
+                "「{want}」没存住 —— 三态是三个状态，不是「有值 / 没值」"
+            );
+        }
+    }
+
+    /// 垃圾值归 `None`，不报错。
+    #[test]
+    fn language_垃圾值归_none() {
+        for bad in [
+            "", "   ", "NONSENSE", "ZH", "zh_Hans", "z", "zh-", "-zh", "中文",
+        ] {
+            assert_eq!(normalize_language(bad), None, "垃圾值「{bad}」应该归 None");
+        }
+    }
+
+    /// 合法值**保真**，不裁成基语言。
+    #[test]
+    fn language_完整标签保真() {
+        assert_eq!(
+            normalize_language("zh-Hans-CN").as_deref(),
+            Some("zh-Hans-CN"),
+            "不裁成 zh —— 将来区分 Hans/Hant 时，信息不该在存这一步就丢"
+        );
+    }
+
+    /// **不做白名单**：Rust 不认识的语言也要存得下。
+    ///
+    /// ⚠️ 这条防的是「在 Rust 再写一份支持语言列表」。那样加第三种语言时
+    /// 忘改 Rust，用户的选择会被静默吞成 `None`（设了日文，重启变回跟随系统）。
+    #[test]
+    fn language_不做白名单_不认识的也存得下() {
+        assert_eq!(normalize_language("ja").as_deref(), Some("ja"));
+    }
+
+    /// `language` 是自己的字段，不能漏进 `unknown`（`#[serde(flatten)]` 吃错东西）。
+    #[test]
+    fn language_不被当成未知字段() {
+        let dir = tmp_root("lang-unknown");
+        let root = dir.path();
+        std::fs::write(path(root), r#"{"language":"en","other":1}"#).unwrap();
+        let p = load(root).unwrap().unwrap();
+        assert_eq!(p.language.as_deref(), Some("en"));
+        assert_eq!(p.unknown.len(), 1, "language 不该漏进 unknown");
+        assert!(p.unknown.contains_key("other"));
     }
 
     #[test]

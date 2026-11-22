@@ -39,7 +39,7 @@
    * ⚠️ `Tab.pinned` / `togglePinById` / `workbench/pin` 事件那几层，2026-11-22 已由 #844 清干净了
    *   （界面这一层先落地：#843）。
    */
-  import { Plus, X } from "@lucide/svelte";
+  import { ChevronLeft, Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -53,9 +53,16 @@
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
     onAddBlank: () => void;
+    /**
+     * **抽屉形态专属**：点「返回聊天」= 收起抽屉（`undefined` = 内联栏形态，不渲染）。
+     *
+     * ⚠️ 中档有遮罩可点，小档抽屉是全宽的 —— 遮罩被完全盖住，
+     * 没有这个按钮的话人会被关在抽屉里（只能靠 `Mod+.` 那条热键）。
+     */
+    onBackToChat?: () => void;
   }
 
-  let { tabs, activeId, apps, onActivate, onClose, onAddBlank }: Props = $props();
+  let { tabs, activeId, apps, onActivate, onClose, onAddBlank, onBackToChat }: Props = $props();
 
   /** tab 上显示的名字。blank 用「新标签页」；目录里找不到就老实显示 id。 */
   function labelOf(tab: Tab): string {
@@ -72,6 +79,20 @@
 </script>
 
 <div class="bar" role="tablist" data-testid="dock-tabbar">
+  {#if onBackToChat}
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      class="back"
+      aria-label={t().dock.backToChat}
+      title={t().dock.backToChat}
+      data-back
+      onclick={onBackToChat}
+    >
+      <ChevronLeft class="size-4" />
+    </Button>
+  {/if}
+
   {#each tabs as tab (tab.id)}
     <div
       class="tab"

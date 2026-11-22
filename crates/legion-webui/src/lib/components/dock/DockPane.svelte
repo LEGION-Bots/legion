@@ -51,6 +51,21 @@
    * ② 那样每次展开都会重新 `onMount`，宽度重新量一次 ——
    *    窗口在收起期间被拉窄了，展开时能立刻夹正确。
    *
+   * ## 宽屏一栏 / 窄屏抽屉（v18 拍板）
+   *
+   * | `presentation` | 什么时候 | 怎么画 |
+   * |---|---|---|
+   * | `"column"` | 窗口 ≥ 1008 | 内联一栏，`--dock-w` 宽，带拖拽条 |
+   * | `"drawer"` | 窗口 < 1008 | **`position:absolute` 浮在聊天上**（中档 90%、小档全宽），无拖拽条 |
+   *
+   * ⚠️⚠️ **两种画法是同一个组件实例，只切 CSS。**
+   * 写成 `{#if large}<DockPane/>{:else}<Drawer><DockPane/></Drawer>{/if}`
+   * 是两个不同挂载点，切档会销毁重建 ⇒ 里面的 MCP App iframe 重载
+   * ⇒ 用户在工作台里做了一半的全没。这是 v17 就踩过、写在 `columns.ts` 里的约束。
+   *
+   * ⚠️ 档位判定归 `App.svelte`（它才是唯一知道 `window.innerWidth` 的地方），
+   * 本组件只接收结论 —— 不自己量窗口，否则又多一处判据。
+   *
    * ## 宽度：四个零件别重写
    *
    * | 零件 | 在哪 |
@@ -65,6 +80,7 @@
    */
   import { onMount } from "svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
+  import type { DockPresentation } from "$lib/layout/columns";
   import {
     DEFAULT_RIGHT_WIDTH,
     GUTTER,
@@ -84,10 +100,21 @@
     activeApp: Workbench | null;
     /** 应用目录（`wb.workbenches`）—— 启动台要展示「能开什么」 */
     apps: Workbench[];
+    /**
+     * 当前会话的 agent id —— **住户挂 iframe 要它**。
+     *
+     * `runtimes` 的实例是 (会话, 工作台) 各一份，所以 `sync()` 必须知道是谁在看。
+     * `null` = 还没选中 agent ⇒ 住户只能显示「还没选中会话」，不能编一个 id。
+     */
+    agentId: string | null;
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
     onAddBlank: () => void;
     onPickApp: (appId: string) => void;
+    /** 内联一栏还是浮层抽屉（由 `App.svelte` 按窗口档位算） */
+    presentation: DockPresentation;
+    /** 抽屉形态下「返回聊天」/ 点遮罩 —— 收起抽屉（内联形态不用） */
+    onCloseOverlay: () => void;
   }
 
   let {
@@ -95,11 +122,16 @@
     active,
     activeApp,
     apps,
+    agentId,
     onActivate,
     onClose,
     onAddBlank,
     onPickApp,
+    presentation,
+    onCloseOverlay,
   }: Props = $props();
+
+  const isDrawer = $derived(presentation === "drawer");
 
   let rootEl = $state<HTMLDivElement | null>(null);
   /** 父容器宽度（三栏可用总宽）。0 = 还没量到（首帧 / SSR）。 */
@@ -164,24 +196,31 @@
 
 <div
   class="dock"
+  class:drawer={isDrawer}
   bind:this={rootEl}
   style="--dock-w: {width}px"
   data-testid="dock-pane"
+  data-presentation={presentation}
 >
   <!--
     ⚠️ 拖拽条是无文字的，靠 `aria-label` 给读屏一个名字。
        `role="separator"` + `aria-orientation` 是 ARIA 里这类控件的标准写法。
+
+    ⚠️ 抽屉形态**不渲染它**：浮层的宽度由 CSS 给（中档 90% / 小档全宽），
+       拖它没有任何意义 —— 拖了也不会变，那比没有更坏。
   -->
-  <div
-    class="gutter"
-    role="separator"
-    aria-orientation="vertical"
-    aria-label={t().dock.resize}
-    data-gutter
-    onpointerdown={startDrag}
-  >
-    <span class="grip"></span>
-  </div>
+  {#if !isDrawer}
+    <div
+      class="gutter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t().dock.resize}
+      data-gutter
+      onpointerdown={startDrag}
+    >
+      <span class="grip"></span>
+    </div>
+  {/if}
 
   <section class="panel">
     <DockTabBar
@@ -191,11 +230,12 @@
       {onActivate}
       {onClose}
       {onAddBlank}
+      onBackToChat={isDrawer ? onCloseOverlay : undefined}
     />
 
     <div class="body">
       {#if activeApp}
-        <DockResident app={activeApp} />
+        <DockResident app={activeApp} {agentId} />
       {:else}
         <!--
           ⚠️ 0 个 tab 和 1 个 blank tab **都走这里** —— 同一个组件、同一份布局。
@@ -216,6 +256,28 @@
     align-items: stretch;
     min-height: 0;
     margin-left: var(--sp-1);
+  }
+
+  /*
+   * 抽屉形态：浮在聊天上，不占布局空间（`position:absolute`）。
+   *
+   * ⚠️ `inset: 0 0 0 auto` = 贴右边、上下撑满，左边由 `width` 决定。
+   * ⚠️ 宽度用**百分比**，不是固定 px：
+   *    中档 90%（留一条缝，看得见背后是聊天），小档 100%（靠「返回聊天」退出）。
+   *    固宽 420 实测在 644 的区里占 65%、759 里占 55% —— 同一档内占比漂 10 个点。
+   */
+  .dock.drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 30;
+    width: var(--wb-overlay-w, 90%);
+    margin-left: 0;
+    padding: var(--sp-1);
+  }
+
+  .dock.drawer .panel {
+    /* `--shadow-side` 就是「从侧面滑入」那个阴影（见 app.css 注释），不是 --shadow-card */
+    box-shadow: var(--shadow-side);
   }
 
   .gutter {

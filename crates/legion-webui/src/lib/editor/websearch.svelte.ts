@@ -146,6 +146,30 @@ export function createWebSearchStore(storage: WebSearchStorage = ipcWebSearchSto
   /** 是否已经从存储载入过（针对**当前 agent**） */
   let ready = $state(false);
 
+  /**
+   * ⭐ **每次 `load` 领一个号**，只有「最新那一号」的结果才允许写回。
+   *
+   * # ⚠️ 为什么必须有它（竞态，不是理论推演）
+   *
+   * `WebSearchToggle` 用 `$effect` 调 `load(agentId)` —— 用户在 agent 之间切换时，
+   * 两次 `load` 会**并发**（IPC 读盘是异步的）。没有这个号：
+   *
+   * ```text
+   * load("A") ──await───────┐
+   * load("B") ──await──┐     │
+   *                   │     └→ value = A 的值   ❌ 而 agentId 已经是 B
+   *                   └──────→ value = B 的值     （谁后回谁说了算）
+   * ```
+   *
+   * 结果就是**把 A 的开关显示成 B 的** —— 正是本文件开头那条
+   * 「显示错的开关比显示关糟得多」（用户以为开着，发出去却没有那个工具；
+   * 或以为关着，其实开着，agent 一搜就花钱）。
+   *
+   * 判据：**异步写状态必须问一句「我还是最新的那个请求吗」**。
+   * （`topup-store` 的 `runId` 是同一形状；那里失效的是**轮询回调**，这里是**读盘结果**。）
+   */
+  let loadSeq = 0;
+
   /** 内存立刻生效，落盘异步（失败只记日志，不打扰用户） */
   function set(next: boolean): void {
     value = next;
@@ -183,6 +207,10 @@ export function createWebSearchStore(storage: WebSearchStorage = ipcWebSearchSto
   async function load(id: string | null, opts: { force?: boolean } = {}): Promise<void> {
     if (id === agentId && ready && !opts.force) return;
 
+    // ⚠️ 领号要在**任何 await 之前**，且必须在改 `agentId` 之前 ——
+    //    这两个顺序都能错，错了就退化成没号。
+    const seq = ++loadSeq;
+
     agentId = id;
     ready = false;
 
@@ -194,14 +222,20 @@ export function createWebSearchStore(storage: WebSearchStorage = ipcWebSearchSto
     }
 
     try {
-      value = await storage.load(id);
+      const loaded = await storage.load(id);
+      // ⚠️ 我已经过期了（中间有更新的 load 领了号）⇒ **一个字都不写**，
+      //    包括 `value` 和 `ready`。写了就覆盖了别人的值 / 别人的加载态。
+      if (seq !== loadSeq) return;
+      value = loaded;
     } catch (e) {
+      if (seq !== loadSeq) return;
       // 读失败 ⇒ 关（保守方向）
       value = false;
       // i18n-exempt: 开发者看的异常文案，只进 console，不上屏
       console.error(`[legion] 读联网开关失败（${id}），按【关】处理：`, e);
     } finally {
-      ready = true;
+      // ⚠️ `ready` 同理：过期的那次不该把「正在载入」标志清掉
+      if (seq === loadSeq) ready = true;
     }
   }
 

@@ -354,8 +354,14 @@ export const zh = {
     blankTab: "新标签页",
     /** 拖拽条的无障碍名字 */
     resize: "拖动调整右栏宽度",
-    /** 住户：这个 app 是 MCP App，连接还没上（本步不做） */
-    needsMount: "这个应用需要 MCP 连接 —— 界面接入还没做",
+    /** 抽屉形态（窄屏）tab 条左侧的返回按钮 */
+    backToChat: "返回聊天",
+    /** 住户：这个 app 没有对应的 MCP server（目录占位，不是能用的应用） */
+    needsMount: "这个工作台还没有对应的 MCP server —— 目录里的占位，不是能用的应用",
+    /** 住户：还没选中会话（新装 / profiles 目录空） */
+    needsAgent: "还没有选中会话 —— 工作台实例是按会话各一份的，先选一个伙伴",
+    /** 住户：连接中（连 server → 读 ui:// → 握手） */
+    connecting: "连接中…",
   },
 
   /**
@@ -783,6 +789,20 @@ export const zh = {
 
     /** 外观页 */
     appearanceSub: "legion 界面的显示方式",
+
+    /* ── ⭐ 语言（#859）—— 三态：跟随系统 / 中文 / English ──
+       ⚠️ `languageZh` / `languageEn` 两份表里写的是**同一个值**：
+          语言名不该被翻译（中文用户找 English、英文用户找 中文，都得能找到）。 */
+    languageSection: "语言",
+    languageSectionHint: "界面文案，以及感知里报给伙伴的那一种",
+    languageSystem: "跟随系统",
+    /** 「跟随系统」那项的副标题 —— 运行时拼上**解析结果**，不拼系统标签 */
+    languageSystemCurrent: (name: string) => `当前：${name}`,
+    languageSystemHint: "系统语言变了会跟着变",
+    languageZh: "中文",
+    languageEn: "English",
+    languageZhSub: "界面全用中文",
+    languageEnSub: "界面全用英文",
     themeMode: "主题模式",
     themeAuto: "自动",
     themeLight: "浅色",

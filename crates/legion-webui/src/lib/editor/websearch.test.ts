@@ -95,6 +95,44 @@ describe("websearch store", () => {
       await store.load("a");
       expect(loads, "三次同 id 只该真读一次").toBe(1);
     });
+
+    /**
+     * ⭐⭐ **切 agent 的并发竞态**（这条是验出来的真 bug，不是防御性编程）
+     *
+     * `WebSearchToggle` 用 `$effect` 调 `load(agentId)` —— 切 agent 时两次 `load`
+     * **并发**在飞，谁后回来谁写 `value`。所以「A 慢 B 快」时，A 的**迟到**结果
+     * 会盖掉 B 的 —— 界面显示 A 的开关状态，而那个按钮现在属于 B。
+     *
+     * 为什么必须钉：这跟「显示关」不是一类。显示关最多让人多点一次；
+     * **显示错**会让人以为开着就发出去（那一轮没工具），或者以为关着没去关
+     * （其实开着，agent 一搜就花钱）。
+     */
+    it("切 agent 时迟到的结果不许覆盖新的（并发 load）", async () => {
+      // 手动控制两个 load 的 resolve 时机：a 开、b 关，先放 b、后放 a
+      const gates: Record<string, () => void> = {};
+      const storage: WebSearchStorage = {
+        load: (id) =>
+          new Promise<boolean>((resolve) => {
+            gates[id] = () => resolve(id === "a");
+          }),
+        save: async () => {},
+      };
+      const store = createStore(storage);
+
+      const pa = store.load("a"); // 领号 1
+      const pb = store.load("b"); // 领号 2
+
+      gates["b"]!(); // B 先回
+      await pb;
+      expect(store.value, "b 关").toBe(false);
+      expect(store.agent).toBe("b");
+
+      gates["a"]!(); // A **迟到** —— 它已经不是最新的那个请求了
+      await pa;
+      expect(store.value, "⚠️ a 的迟到结果不许把 b 的值盖成 true").toBe(false);
+      expect(store.ready, "过期的那次不许清掉加载态").toBe(true);
+      expect(store.agent).toBe("b");
+    });
   });
 
   it("set 立刻改内存，并落盘到当前 agent 那一格", async () => {

@@ -50,6 +50,8 @@ function renderDock(over: {
   tabs?: Tab[];
   active?: Tab | null;
   activeApp?: (typeof WORKBENCHES)[number] | null;
+  agentId?: string | null;
+  presentation?: "column" | "drawer";
 }): string {
   const tabs = over.tabs ?? [];
   const active = "active" in over ? (over.active ?? null) : null;
@@ -59,21 +61,31 @@ function renderDock(over: {
       active,
       activeApp: over.activeApp ?? null,
       apps: WORKBENCHES,
+      // ⚠️ 默认给一个 id：住户挂 iframe 要它（runtimes 的实例是 (会话, 工作台) 各一份）
+      //    ⚠️ 不能用 `?? "adai"` —— 那会把**显式传的 null**（“没选中会话”那个用例）
+      //    换回 “adai”，后面那条断言就变成验一个永远不会进的分支。
+      agentId: over.agentId === undefined ? "adai" : over.agentId,
+      // 默认内联一栏 —— 与当前大档（窗口 ≥ 1008）的默认画法一致
+      presentation: over.presentation ?? "column",
       onActivate: noop,
       onClose: noop,
       onAddBlank: noop,
       onPickApp: noop,
+      onCloseOverlay: noop,
     },
   }).body;
 }
 
-/** 目录里第一个有 `demo` 的 app（住户内容可渲染的那个） */
-const withDemo = WORKBENCHES.find((w) => w.demo)!;
-/** 目录里那个只有 `mcp`、没有 `demo` 的 app */
-const noDemo = WORKBENCHES.find((w) => !w.demo)!;
+/** 目录里有 `mcp` 的 app（住户会真挂 iframe 的那种） */
+const withMcp = WORKBENCHES.find((w) => w.mcp)!;
+/** 目录里没有 `mcp` 的 app（只有名字和来源条） */
+const noMcp = WORKBENCHES.find((w) => !w.mcp)!;
+
+// ⚠️ 目录里两种都得有 —— 否则下面那几条断言就是在“验一个不存在的分支”
+if (!withMcp || !noMcp) throw new Error("WORKBENCHES 必须同时有带 mcp 和不带 mcp 的样本");
 
 const blank: Tab = blankTab("tab-1");
-const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withDemo.id } };
+const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withMcp.id } };
 
 describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支）", () => {
   it("⭐ 0 个 tab ⇒ 启动台（不是空态）", () => {
@@ -81,7 +93,7 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     expect(out).toContain('data-testid="dock-launchpad"');
     expect(out).toContain(t().dock.launchTitle);
     // 目录里的 app 都要列出来（「能开什么」）
-    expect(out).toContain(withDemo.name);
+    expect(out).toContain(withMcp.name);
     // 负向：不能是住户
     expect(out).not.toContain('data-testid="dock-resident"');
   });
@@ -103,21 +115,65 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
   });
 
   it("有 app 的 tab ⇒ 住户（不再是启动台）", () => {
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
-    expect(out).toContain('data-testid="dock-resident"');
-    expect(out).toContain(`data-app="${withDemo.id}"`);
-    // 住户内容真的画出来了（demo 的 sub 是夹具里的字面量）
-    expect(out).toContain(withDemo.demo!.sub);
-    // 负向：不能同时还在画启动台
-    expect(out).not.toContain('data-testid="dock-launchpad"');
-  });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain('data-testid="dock-resident"');
+      expect(out).toContain(`data-app="${withMcp.id}"`);
+      // 负向：不能同时还在画启动台
+      expect(out).not.toContain('data-testid="dock-launchpad"');
+    });
 
-  it("没有 demo 的 app ⇒ 住户，但老实说「需要 MCP」而不是编内容", () => {
-    const tab: Tab = { id: "tab-3", target: { kind: "app", appId: noDemo.id } };
-    const out = renderDock({ tabs: [tab], active: tab, activeApp: noDemo });
-    expect(out).toContain('data-testid="dock-resident"');
-    expect(out).toContain(t().dock.needsMount);
-  });
+    /**
+     * ⭐⭐ 住户走**真 host**：有 `mcp` 就必须有 `<iframe>` 可挂。
+     *
+     * ⚠️ 这条只验 DOM 形状 —— `runtimes.sync()` 在 `$effect` 里调，
+     *    SSR **不跑 effect**，所以「真挂上去、iframe 真拿到内容」只能在
+     *    真浏览器里验（PR 里贴了截图）。别在这条上假装验了端到端。
+     */
+    it("⭐ 有 mcp 的 app ⇒ 住户里有 iframe（住户要拿它挂 View）", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toMatch(/<iframe[^>]*class="[^"]*rs-frame/);
+    });
+
+    /**
+     * 住户必须报出自己连的是哪个 server。
+     *
+     * ⚠️ 单独一条，不跟上面 iframe 那条混 —— 「一条测试守两件事」的后果是
+     * 坏了之后看不出是哪件坏的（#239 判据里「判据只写一处」同一条道理）。
+     * 它守的是可见性：连不上时人得知道该去查哪个 server。
+     */
+    it("住户报出自己连的 serverId（连不上时人要查得着）", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain(withMcp.mcp!.serverId);
+    });
+
+    /**
+     * ⭐⭐ **负向：没有 `mcp` 的 app 绝不许挂 iframe。**
+     *
+     * 一个没 server 的 app 给了 iframe，结果就是一片白 —— 人看不出是
+     * 「还没接」还是「接坏了」。这条断言就是那个分界线。
+     */
+    it("⭐⭐ 没有 mcp 的 app ⇒ 老实说「还没有 server」，且**没有** iframe", () => {
+      const tab: Tab = { id: "tab-3", target: { kind: "app", appId: noMcp.id } };
+      const out = renderDock({ tabs: [tab], active: tab, activeApp: noMcp });
+      expect(out).toContain('data-testid="dock-resident"');
+      expect(out).toContain(t().dock.needsMount);
+      // 负向 ①：不能挂 iframe（会是白屏，看不出是没接还是坏了）
+      expect(out).not.toContain("<iframe");
+      // 负向 ②：不能编一段假内容顶上（2026-11-22 删掉的那批 demo 就是它）
+      expect(out).not.toContain("data-testid=\"dock-resident-status\"");
+    });
+
+    /** 没选中会话时不能编一个 agentId —— 明说 */
+    it("有 mcp 但没选中会话 ⇒ 说「先选一个伙伴」，不编 id", () => {
+      const out = renderDock({
+        tabs: [appTab],
+        active: appTab,
+        activeApp: withMcp,
+        agentId: null,
+      });
+      expect(out).toContain(t().dock.needsAgent);
+      expect(out).not.toContain("<iframe");
+    });
 
   it("tab 指向的 app 在目录里找不到 ⇒ 落回启动台（不画空白）", () => {
     const ghost: Tab = { id: "tab-4", target: { kind: "app", appId: "no-such-app" } };
@@ -162,12 +218,12 @@ describe("右栏容器 —— tab 条", () => {
   it("⭐ pin 的界面 2026-11-22 摘了，pin 本身 #844 也清了：**没有任何图钉**", () => {
     // 摘的理由见 DockTabBar 顶部注释：pin 当年想做的三件事里两件根本不存在。
     // 这条断言**结构上可失败** —— 谁把图钉加回来（不先改这条）立刻红。
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
     expect(out).not.toContain("data-pin");
   });
 
   it("✕ 常驻：每个 tab 都关得掉", () => {
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
     expect(out).toContain("data-close");
   });
 
@@ -181,6 +237,143 @@ describe("右栏容器 —— tab 条", () => {
     const out = renderDock({ tabs, active: blank });
     expect(out).toContain('aria-selected="true"');
     expect(out).toContain('aria-selected="false"');
+  });
+});
+
+/**
+ * ⭐⭐ **窄屏降级**（v18）—— 右栏两种画法。
+ *
+ * ## 这些断言守的是「形态切换有没有真接上」
+ *
+ * 档位判定（`tierOfWindow` / `nextTierOfWindow`）的数学在 `columns.test.ts`，
+ * 「哪个档该用哪种画法」在 `dockPresentation` 里。这里守的是**容器真按结论画**，
+ * 以及**三种形态的可操作性**（拖拽条 / 返回按钮）别搞反。
+ *
+ * ⚠️ SSR 测不到 CSS（`position:absolute` / 百分比宽度）——
+ *    那些只能真浏览器里看（PR 里贴了截图）。这里只钉 **DOM 形状与属性**。
+ */
+describe("右栏容器 —— 窄屏降级（一栏 ↔ 抽屉）", () => {
+  it("内联形态：`data-presentation=\"column\"`，**有**拖拽条，**没有**返回按钮", () => {
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+    expect(out).toContain('data-presentation="column"');
+    expect(out).toContain("data-gutter");
+    // 负向：内联栏不是浮层，返回按钮没有意义
+    expect(out).not.toContain("data-back");
+  });
+
+  it("⭐ 抽屉形态：`data-presentation=\"drawer\"`，**没有**拖拽条", () => {
+    const out = renderDock({
+      tabs: [appTab],
+      active: appTab,
+      activeApp: withMcp,
+      presentation: "drawer",
+    });
+    expect(out).toContain('data-presentation="drawer"');
+    /*
+     * ⚠️ 拖拽条必须**不渲染**，不是 `hidden`：抽屉的宽度由 CSS 给（90% / 100%），
+     *    拖了也不会变 —— 一个拖不动的拖拽条比没有更坏。
+     */
+    expect(out).not.toContain("data-gutter");
+  });
+
+  it("⭐⭐ 抽屉形态：tab 条上有「返回聊天」（小档抽屉全宽，遮罩被盖住）", () => {
+    const out = renderDock({
+      tabs: [appTab],
+      active: appTab,
+      activeApp: withMcp,
+      presentation: "drawer",
+    });
+    // 结构性断言：存在那个按钮，且它的无障碍名字就是「返回聊天」
+    expect(out).toContain("data-back");
+    expect(out).toContain(t().dock.backToChat);
+  });
+
+  it("抽屉里的内容一样完整：tab 条 + 住户/启动台都在", () => {
+    // 防「切画法把内容弄丢了」：抽屉不是另一种容器，只是另一种定位
+    const out = renderDock({
+      tabs: [appTab],
+      active: appTab,
+      activeApp: withMcp,
+      presentation: "drawer",
+    });
+    expect(out).toContain('data-testid="dock-tabbar"');
+    expect(out).toContain('data-testid="dock-resident"');
+    expect(out).toContain("data-add");
+  });
+});
+
+/**
+ * ⭐⭐ **档位判定只许有一处**：`App.svelte`（它才知道 `window.innerWidth`）。
+ *
+ * 容器自己量窗口的话，就变成两处判据 —— 两处一旦不一致，注入任何一处
+ * 都只能让一半的断言红，故障定位直接失去意义（#239 那次真撞过：
+ * `contentKindOf` + 模板 `&& activeApp` 互相兜住，注入不红）。
+ */
+describe("右栏容器 —— 不自己判档位（判据只在 App.svelte 一处）", () => {
+  const src = stripComments(readFileSync(new URL("./DockPane.svelte", import.meta.url), "utf8"));
+
+  it("DockPane 里没有 `innerWidth` / `matchMedia`（不自己量窗口）", () => {
+    expect(src).not.toContain("innerWidth");
+    expect(src).not.toContain("matchMedia");
+  });
+
+  it("DockPane 也不引 `tierOfWindow`（只收结论）", () => {
+    expect(src).not.toContain("tierOfWindow");
+  });
+});
+
+/**
+ * ⭐ **窄屏降级 —— 壳里的接线**（`App.svelte`）。
+ *
+ * 档位的数学和「哪个档用哪种画法」都在 `columns.ts`（有自己的单测），
+ * 这里守的是**壳真的把结论传下去了**，而且**只传一处**。
+ */
+describe("窄屏降级 —— 壳里的接线（App.svelte）", () => {
+  const app = stripComments(readFileSync(new URL("../../../App.svelte", import.meta.url), "utf8"));
+
+  it("判档读的是 `window.innerWidth`（不是容器宽 —— 那个会成环）", () => {
+    expect(app).toContain("window.innerWidth");
+  });
+
+  it("⭐ 用带死区的 `nextTierOfWindow`（纯查表会在门槛上来回闪）", () => {
+    expect(app).toContain("nextTierOfWindow(");
+  });
+
+  it("把结论传给容器：`presentation={dockMode}`", () => {
+    expect(app).toContain("presentation={dockMode}");
+  });
+
+  it("⭐ 收起有两个来源，各自走自己的判据（首帧 / 掉档）", () => {
+    /*
+     * ⚠️ 第一版写的是 `toContain("shouldCollapseOnTierChange(")` —— 负向注入
+     *    `if (false && shouldCollapseOnTierChange(...))` 时**全绿**：
+     *    字符串还在，接线已经断了。这就是「静态包含 ≠ 接线」那个坑。
+     */
+    // 首帧：非大档默认不开（判据本体在 columns.ts，有单测 —— 这里只认它被用上）
+    expect(app).toContain("shouldCloseOnFirstFrame(next, collapsed)");
+    // 掉档：大 → 中/小
+    expect(app).toMatch(/shouldCollapseOnTierChange\(prev,\s*next,\s*collapsed\)/);
+    /*
+     * 两者必须敏合到同一个 `shouldClose`，再由它真去收 —— 否则判据就算白写了。
+     * ⚠️ 收的动作必须是 `wb.setPaneOpen(false)`，**不是** `bus.emit("workbench/toggle")`：
+     *    启动那一瞬 `wireEvents()` 还没装，事件会被静默丢掉（真机验过）。
+     */
+    expect(app).toMatch(/if\s*\(\s*shouldClose\s*\)/);
+    expect(app).toContain("wb.setPaneOpen(false)");
+  });
+
+  it("⚠️ 遮罩只在抽屉形态出现（内联一栏上不能盖一层灰）", () => {
+    expect(app).toContain('data-testid="wb-scrim"');
+    // 它必须被 dockMode 那个条件包着 —— 写成无条件渲染就是聊天区永远蒙一层
+    expect(app).toMatch(/\{#if dockMode === "drawer"\}[\s\S]{0,400}?wb-scrim/);
+  });
+
+  it("⭐⭐ 只有一个 `<DockPane` —— 不写成 if/else 两套挂载点", () => {
+    /*
+     * `{#if large}<DockPane/>{:else}<Drawer><DockPane/></Drawer>{/if}` 是两个不同挂载点：
+     * 切档会销毁重建，里面的 MCP App iframe 重载 ⇒ 用户在工作台里做了一半的全没。
+     */
+    expect((app.match(/<DockPane/g) ?? []).length).toBe(1);
   });
 });
 
@@ -237,9 +430,15 @@ describe("右栏容器 —— 界面层只调 `*ById`（D-1）", () => {
 });
 
 /**
- * ⭐ **D-3 的机器化**：`collapsed` 只由人的显式 toggle 驱动。
+ * ⭐ **D-3 的机器化**：`collapsed` 不跟数据走。
  *
  * 判据①（展开 ⇔ 至少一个 tab）2026-11-22 已作废 —— 空容器就是启动台页。
+ *
+ * ⚠️ **2026-11-22 补了一条例外，必须写在这里**：v18 的窄屏降级会
+ * 主动把右栏收起（`dockOpensByDefault` / `shouldCollapseOnTierChange`）。
+ * 那不是「跟数据走」，也不是「人的显式 toggle」，是**响应式档位** ——
+ * 但它只会在「首帧落在窄档」或「从大档掉下来」这两个时刻发一次，
+ * 且不会因为 tab 数量变化而发。下面那两条断言守的正是这个边界。
  *
  * ⚠️ **那道防线的形式变了**（2026-11-22 清理）：以前是“grep 界面里没人调
  * `wb.hidePane()`”，而 `hidePane` 那个函数现在**已从 store 拆掉** ——

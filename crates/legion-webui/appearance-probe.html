@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>#859 语言卡 probe —— 三态真渲染</title>
+<!--
+  ⚠️ 为什么要探针（而不是直接开 index.html）
+
+  设置面板要**点两下**才到外观页（打开设置 → 点「外观」），
+  而 `msedge --screenshot` 只能截初始页面。
+
+  用 URL 参数把状态定死：`?locale=system&sys=zh-CN` ⇒ 直接渲染出那一种状态。
+  判据同 mermaid-height-probe：**查证环境必须跟真环境同形** ——
+  这里挂的是**真的 AppearanceSection 组件**、真的 app.css，
+  不是另画一个长得像的卡片。
+-->
+<link rel="stylesheet" href="/src/app.css" />
+<link rel="stylesheet" href="/src/tailwind.css" />
+</head>
+<body style="background: var(--background, #fff);">
+<div id="app"></div>
+<script type="module" src="/src/appearance-probe.ts"></script>
+</body>
+</html>

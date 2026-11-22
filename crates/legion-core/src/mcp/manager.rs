@@ -28,7 +28,9 @@
 //! 别合并成一列 —— **来源是信息**（授权表只管工作台那一列，D14）。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -67,6 +69,106 @@ struct Entry {
     /// `ProcessGroup` 本身是 `Clone` + `kill()` 幂等（多个 clone 杀的是同一个）
     /// 所以这里存一份、`shutdown` 里直接 `kill()`，**不需要去锁 `client`**。
     group: Option<crate::spawn::ProcessGroup>,
+    /// ⭐ **现在有几个调用压在这个 server 上**（#858）—— 见 [`InFlightLog`]。
+    ///
+    /// ⚠️ 它**不在** `status` 里，也**不该**在：一个慢调用不是「失败」。
+    /// 把「慢」标成 `Failed` 是用**假状态换掉静默**，比现状更糟
+    /// （实测：同一个 OCR 调用一次 50s 报错、复测 7.8s 成功）。
+    in_flight: Arc<Mutex<InFlightLog>>,
+}
+
+/// 一个 server 上「有几个调用压着、最老那个多久了」—— **看得到的执行中状态**。
+///
+/// # 为什么需要它（#858）
+///
+/// stdio 的 `tools/call` 没有超时（#857）。卡住之后现状是：
+///
+/// | 出口 | 显示 | 依据 |
+/// |---|---|---|
+/// | `list` | 照常 2ms 返回 | 只读 `Entry.status`，不碰 `client` |
+/// | `status` | 照常 `Ready` | 调用不改变状态（对的，慢 ≠ 坏）|
+/// | `tools` | 照常有数 | 同上 |
+///
+/// ⇒ agent 只看到「调不动」，人只看到界面一片绿。**降级 ≠ 修好。**
+///
+/// ⚠️ 所以这里报的是**事实**（几个、多久），不是判断（卡没卡）。
+/// 阈值会腐烂，事实不会；判断留给读的人（agent 拿 `oldest_ms` 自己看）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InFlight {
+    /// 压在这个连接上的往返数 —— **正在跑的 + 排队等连接锁的**。
+    ///
+    /// ⚠️ 排队那些也算：`client` 是 `Mutex`，一个卡住的调用会让后面的全排着。
+    /// 只报「正在跑的那个」会把「5 个调用堆住了」显示成「1 个」。
+    pub calls: usize,
+    /// 最老那个从**发起到现在**多久。
+    ///
+    /// ⚠️ 是**读的时候现算**的（`Instant::now() - started`），不是写的时候记下来的 ——
+    /// 记死了就永远停在第一次的值上，那个数字不再涨，等于没报。
+    pub oldest: Duration,
+}
+
+/// 「在飞」登记簿 —— 进一次调用登记，`Drop` 时注销。
+///
+/// # ⚠️ 为什么用 token 而不是计数器
+///
+/// 计数器 +1/-1 在 panic 时会**少减一次**，于是那个 server 永远显示「1 个调用在飞」
+/// —— 一个**永不清除的假状态**，比不报更糟（人会去找一个已经不存在的卡住）。
+///
+/// token + `HashMap` 的写法让「谁是那个还没注销的」在数据上可查，
+/// 注销走 `Drop` ⇒ **panic 展开也会执行**。
+#[derive(Default)]
+struct InFlightLog {
+    next: AtomicU64,
+    live: HashMap<u64, Instant>,
+}
+
+impl InFlightLog {
+    /// 登记一次调用，返回的 guard **Drop 时自动注销**。
+    fn enter(this: &Arc<Mutex<InFlightLog>>) -> InFlightGuard {
+        let token = {
+            let mut log = this.lock().unwrap_or_else(|e| e.into_inner());
+            let token = log.next.fetch_add(1, Ordering::Relaxed);
+            log.live.insert(token, Instant::now());
+            token
+        };
+        InFlightGuard {
+            log: Arc::clone(this),
+            token,
+        }
+    }
+
+    fn snapshot(&self) -> Option<InFlight> {
+        let now = Instant::now();
+        // ⚠️ `saturating_duration_since`：`Instant` 单调，正常不会倒流，
+        //    但真倒流时**不能 panic** —— 观测手段不该把被观测的东西弄崩。
+        let oldest = self
+            .live
+            .values()
+            .map(|t| now.saturating_duration_since(*t))
+            .max()?;
+        Some(InFlight {
+            calls: self.live.len(),
+            oldest,
+        })
+    }
+}
+
+/// 「在飞」登记令牌 —— **`Drop` 时注销**（含 panic 展开）。
+///
+/// ⚠️ 不要把它写成 `let _ = ...`：那样会**立刻 drop**，登记当场失效。
+/// 要绑名（`_ticket` 也行），让它活到调用结束。
+struct InFlightGuard {
+    log: Arc<Mutex<InFlightLog>>,
+    token: u64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        // ⚠️ 锁中毒也要注销（`into_inner`）—— 别人 panic 过，
+        //    不该让**这一条**永远留在「在飞」里。
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        log.live.remove(&self.token);
+    }
 }
 
 /// ⭐ **MCP manager** —— 平台侧的"启动器 + 注册表"。
@@ -100,6 +202,8 @@ impl McpManager {
                 status: McpServerStatus::Stopped,
                 client: None,
                 group: None,
+                // ⚠️ 每个 server 一份：**不共用**才不会把 A 的调用算到 B 头上
+                in_flight: Arc::new(Mutex::new(InFlightLog::default())),
             },
         );
         Ok(())
@@ -223,6 +327,37 @@ impl McpManager {
 
     pub fn status(&self, id: &str) -> Option<&McpServerStatus> {
         self.servers.get(id).map(|e| &e.status)
+    }
+
+    /// ⭐ **这个 server 现在有几个调用压着、最老那个多久了**（#858）。
+    ///
+    /// | 返回 | 含义 |
+    /// |---|---|
+    /// | `Some(f)` | 有 `f.calls` 个，最老那个已经 `f.oldest` |
+    /// | `None` | **两种成因**：没有调用在飞 / **压根没有这个 id** |
+    ///
+    /// ⚠️ 这两个 `None` 长得一样，**别用它判断「这个 server 在不在」**
+    ///    （要问存在性用 [`Self::config_of`] / [`Self::status`]）。
+    ///    这里能容忍这个合并是因为**唯一的调用方**是 `list` —— 它遍历的
+    ///    本来就是注册表里已有的条目，问不到「不存在」那一支。
+    ///    换调用方之前先想清楚：`None` 到底意味着哪一种。
+    ///
+    /// ⚠️ 跟 `status()` 是**两条独立的轴**，别合并：
+    ///
+    /// | 轴 | 回答 | 什么时候变 |
+    /// |---|---|---|
+    /// | `status` | 「它连得上吗」 | 起 / 挂 |
+    /// | `in_flight` | 「此刻有没有东西压着它」 | **每次调用**（进出各一次）|
+    ///
+    /// 一个 `Ready` 的 server 完全可以有调用在飞 —— 那是正常。它卡住时
+    /// `status` **照样** `Ready`，**这正是当初看不出问题的原因**。
+    pub fn in_flight_of(&self, id: &str) -> Option<InFlight> {
+        self.servers.get(id).and_then(|e| {
+            e.in_flight
+                .lock()
+                .unwrap_or_else(|x| x.into_inner())
+                .snapshot()
+        })
     }
     /// 这个 server 在配置里**启用了吗**（`None` = 压根没注册）。
     ///
@@ -394,6 +529,7 @@ impl McpManager {
         Ok(ServerHandle {
             id: id.to_string(),
             client: Arc::clone(client),
+            in_flight: Arc::clone(&e.in_flight),
         })
     }
 
@@ -564,6 +700,8 @@ impl McpManager {
 pub struct ServerHandle {
     id: String,
     client: Arc<Mutex<McpClient>>,
+    /// 跟 `Entry` **共用同一个**登记簿 —— 句柄活着的这段时间也要能登记（#858）。
+    in_flight: Arc<Mutex<InFlightLog>>,
 }
 
 impl ServerHandle {
@@ -573,6 +711,14 @@ impl ServerHandle {
 
     /// 调一个工具（**只锁这一个 server**）。
     pub fn call_tool(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+        // ⭐ **进门就登记，出门自动注销**（#858）。
+        //
+        // ⚠️ 位置**必须在 `client.lock()` 之前**：卡住的时候，排在这个调用后面的
+        //    那些也压在这个 server 上 —— 只记「正在跑的那个」会把
+        //    「5 个调用堆住了」显示成「1 个」。
+        //
+        // ⚠️ 要绑名（`_ticket`）。写成 `let _ = ...` 会**立刻 drop**，登记当场失效。
+        let _ticket = InFlightLog::enter(&self.in_flight);
         let mut c = self.client.lock().map_err(|_| {
             McpError::Protocol(format!(
                 "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
@@ -584,6 +730,8 @@ impl ServerHandle {
 
     /// 读一份 UI 资源（同样是一次真往返）。
     pub fn read_ui(&self, uri: &str) -> Result<UiResource, McpError> {
+        // 同一个锁、同样会卡 —— 所以也要看到（#858）
+        let _ticket = InFlightLog::enter(&self.in_flight);
         let mut c = self.client.lock().map_err(|_| {
             McpError::Protocol(format!(
                 "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
@@ -1043,6 +1191,162 @@ fn log_report(r: &StartReport) {
 mod tests {
     use super::*;
     use crate::domain::mcp::McpTransport;
+
+    // ── ⭐⭐ 「在飞」登记（#858）──
+    //
+    // 这条链要证明的是「卡住能被看见」。它有个天然陷阱：**假状态**——
+    // 一个永不清除的标记，比不报更糟（人会去找一个已经不存在的卡住）。
+
+    /// 进程内慢 server：`tools/call` 磨 `delay`。
+    ///
+    /// ⚠️ 用 inprocess 而不是 python 子进程：这里验的是**登记语义**，
+    /// 不是传输 —— 真进程那条链在 `legion-ides` 的端到端测试里。
+    fn 慢_server(delay: Duration) -> (McpClient, ServerCapability) {
+        use crate::mcp::inprocess::InProcessTransport;
+        let handler: crate::mcp::inprocess::Handler = Arc::new(move |method, _p| match method {
+            "initialize" => Ok(serde_json::json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "slow", "version": "0" }
+            })),
+            "tools/list" => Ok(serde_json::json!({ "tools": [{
+                "name": "slow",
+                "description": "磨一会儿",
+                "inputSchema": { "type": "object" }
+            }]})),
+            "tools/call" => {
+                std::thread::sleep(delay);
+                Ok(serde_json::json!({ "content": [{ "type": "text", "text": "ok" }] }))
+            }
+            other => Err(format!("没实现：{other}")),
+        });
+        let mut client = McpClient::new(Box::new(InProcessTransport::spawn(handler)));
+        let cap = client.connect().expect("握手该成功");
+        (client, cap)
+    }
+
+    fn 慢_cfg(id: &str) -> McpServerConfig {
+        McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            // ⚠️ 配置里的 transport 只是让 `register` 有东西可记 ——
+            //    连接是测试自己塞进去的（`adopt`），所以这里写什么都不影响行为
+            transport: McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        }
+    }
+
+    /// 一个 manager，里面有一个**真连上**的慢 server。
+    fn 有慢_server的_manager(delay: Duration) -> Arc<Mutex<McpManager>> {
+        let mut m = McpManager::new();
+        m.register(慢_cfg("slow")).unwrap();
+        m.adopt("slow", Ok(慢_server(delay))).unwrap();
+        Arc::new(Mutex::new(m))
+    }
+
+    /// 进一次、出一次 —— 数字要对得上
+    #[test]
+    fn 在飞登记_进出成对() {
+        let log = Arc::new(Mutex::new(InFlightLog::default()));
+
+        let a = InFlightLog::enter(&log);
+        assert_eq!(log.lock().unwrap().snapshot().unwrap().calls, 1);
+
+        // 第二个晚 30ms 进 —— 「最老那个」必须是 a，不是 b
+        std::thread::sleep(Duration::from_millis(30));
+        let b = InFlightLog::enter(&log);
+        let s = log.lock().unwrap().snapshot().unwrap();
+        assert_eq!(s.calls, 2, "两个都在飞");
+        assert!(
+            s.oldest >= Duration::from_millis(25),
+            "「最老那个」要报最久的，实际 {:?}",
+            s.oldest
+        );
+
+        drop(a);
+        assert_eq!(log.lock().unwrap().snapshot().unwrap().calls, 1);
+        drop(b);
+        assert!(
+            log.lock().unwrap().snapshot().is_none(),
+            "都走了还报「在飞」= 假状态"
+        );
+    }
+
+    /// ⭐⭐ **panic 也要注销** —— 这条守的是「假状态」。
+    ///
+    /// 用计数器 +1/-1 的写法在这里会漏减一次，于是那个 server **永远**显示
+    /// 「1 个调用在飞」。人会去找一个早就不存在的卡住，而真正的卡住混在里面。
+    #[test]
+    fn 在飞登记_panic_也会注销() {
+        let log = Arc::new(Mutex::new(InFlightLog::default()));
+
+        let l = Arc::clone(&log);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _ticket = InFlightLog::enter(&l);
+            panic!("故意炸（模拟被观测的那次调用 panic 了）");
+        }));
+        assert!(r.is_err(), "这条测试得真的 panic 才有意义");
+
+        assert!(
+            log.lock().unwrap().snapshot().is_none(),
+            "🐛 panic 之后没注销 —— 这个 server 会永远显示「1 个在飞」"
+        );
+    }
+
+    /// ⭐ **排队等连接锁的也要算进去** —— 只报「正在跑的那个」会把
+    /// 「5 个调用堆住了」显示成「1 个」。
+    #[test]
+    fn 在飞登记_排队等锁的也算() {
+        let shared = 有慢_server的_manager(Duration::from_millis(400));
+
+        let h1 = Arc::new(shared.lock().unwrap().handle("slow").unwrap());
+        let h2 = Arc::new(shared.lock().unwrap().handle("slow").unwrap());
+
+        // 第一个：真占住连接锁
+        let a = std::thread::spawn(move || h1.call_tool("slow", serde_json::json!({})));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.lock().unwrap().in_flight_of("slow").is_none() {
+            assert!(Instant::now() < deadline, "第一个调用没能进到在飞状态");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 第二个：同一时刻它只能**排队等锁**，但它也压在这个 server 上
+        let b = std::thread::spawn(move || h2.call_tool("slow", serde_json::json!({})));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let n = shared.lock().unwrap().in_flight_of("slow").map(|f| f.calls);
+            if n == Some(2) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "🐛 排队那个没被算进去（现在 {:?}）—— 只看到 1 个，看不出「堆住了」",
+                n
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        a.join().unwrap().unwrap();
+        b.join().unwrap().unwrap();
+        assert!(
+            shared.lock().unwrap().in_flight_of("slow").is_none(),
+            "都跑完了还挂着"
+        );
+    }
+
+    /// ⚠️ 查不到这个 server ⇒ `None`，**不能**跟「没有调用在飞」混成一个值
+    ///
+    /// 两者都会让上层拿到 `None`，所以这里守的是「不 panic、不编造」——
+    /// 真正区分「有这个 server 但没有在飞」的是 `list()` 里有没有它那条。
+    #[test]
+    fn 在飞登记_不存在的_server_是_none() {
+        let m = McpManager::new();
+        assert!(m.in_flight_of("压根没有").is_none());
+    }
 
     // ── ⭐⭐ 握手超时（2026-11-13 17:03 实测撞的）──
     //

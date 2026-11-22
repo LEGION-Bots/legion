@@ -187,7 +187,10 @@ export const en: Messages = {
     closeTab: "Close this tab",
     blankTab: "New tab",
     resize: "Drag to resize the right dock",
-    needsMount: "This app needs an MCP connection — its UI isn't wired up yet",
+    backToChat: "Back to chat",
+    needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
+    needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
+    connecting: "Connecting…",
   },
 
   viewer: {
@@ -507,6 +510,18 @@ export const en: Messages = {
     soon: "later",
 
     appearanceSub: "How legion looks",
+
+    /* ⭐ Language (#859) — 中文 / English are **the same in both tables**:
+       a language name must not be translated (whoever looks for it needs to find it). */
+    languageSection: "Language",
+    languageSectionHint: "Interface text, and the language reported to partners",
+    languageSystem: "Follow system",
+    languageSystemCurrent: (name: string) => `Now: ${name}`,
+    languageSystemHint: "Changes with the system language",
+    languageZh: "中文",
+    languageEn: "English",
+    languageZhSub: "Interface entirely in Chinese",
+    languageEnSub: "Interface entirely in English",
     themeMode: "Theme",
     themeAuto: "Auto",
     themeLight: "Light",
