@@ -51,6 +51,23 @@ git ls-remote origin "refs/heads/*"
 ⚠️ `--share-target` 的两个代价（脚本会打出来）：cargo 加**文件锁**（两个 worktree 同时编译会串行等）· **增量编译失效**（切分支反复重编同一批 crate）。
 **只在一个 worktree 活跃干活时，这两个代价都碰不到。**
 
+⭐ **2026-11-22 起「不共享」才是真的**（issue #740）。在那之前它是一句空话：
+本机用户级 `CARGO_TARGET_DIR=G:\rust-target` **压过一切** —— 所有 worktree 全落同一个 target，
+连链接都不用建。实测 `debug/.fingerprint` 里 legion-ides **493 份**、legion-core **401 份**
+（24 个 worktree 各编一遍），而 `debug/legion.exe` 是**同一个路径**，两个 worktree 各编一次就互相覆盖。
+
+现在由 `scripts/cargo-target-dir.sh` 收口（`gate.sh` 会 source 它）：
+
+| 你怎么编译 | target 落哪 |
+|---|---|
+| `./scripts/gate.sh`（所有正式构建） | `$CARGO_TARGET_DIR/<worktree 名>` —— **独占** |
+| `--share-target` 建过链接的 worktree | 共享根（这个开关现在才真的生效） |
+| 手动 `cargo test` / `cargo check` | 共享根（安全，但会跟别人抢锁） |
+| CI | 不动（`ci-runs/<hash>-test`，跟 #781 的回收链绑死） |
+
+想临时回到全共享：`LEGION_SHARED_TARGET=1 ./scripts/gate.sh`。
+⚠️ 切换后**每个活跃 worktree 的首次全编要重来**（fingerprint 带源码路径，路径变了不能复用）。
+
 ### 1.4 收工必须清
 
 ```bash

@@ -57,6 +57,23 @@
 #
 set -euo pipefail
 
+# ── 每个 worktree 独占的 cargo target（issue #740）──────────────
+#
+# 本机用户级 `CARGO_TARGET_DIR=G:\rust-target` 会让**所有** worktree 落到
+# 同一个 target：实测 `debug/.fingerprint` 3118 个目录 / 413 个唯一包，
+# 其中 legion-ides 493 份、legion-core 401 份（24 个 worktree 各一遍）。
+# 而且 `debug/legion.exe` 是同一个路径，两个 worktree 各编一次就互相覆盖。
+#
+# 优先级也测过：环境变量**压过** `<repo>/.cargo/config.toml`，所以没法在
+# config 层修，只能在这里 export 一个更具体的值。
+#
+# 不覆盖 CI / 不覆盖没设变量的机器 / `LEGION_SHARED_TARGET=1` 可一键回退。
+# 细节全在 `scripts/cargo-target-dir.sh` 头注释。
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-target-dir.sh"
+if [ "${LEGION_TARGET_SPLIT:-0}" = "1" ]; then
+  printf '\033[2m  cargo target = %s（本 worktree 独占，#740）\033[0m\n' "$CARGO_TARGET_DIR"
+fi
+
 # ── 测试进程的数据根（issue #514）─────────────────────────────
 #
 # ⚠️ **这一条和 CI 那五个 workflow 是同一件事，缺一个都不算修好。**
