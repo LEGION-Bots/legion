@@ -29,7 +29,7 @@
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import ModelPicker from "$lib/models/ModelPicker.svelte";
   import { cn } from "$lib/utils.js";
-  import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal } from "@lucide/svelte";
+  import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal, PanelRight } from "@lucide/svelte";
   import { createProcessesStore } from "$lib/processes/store.svelte";
   import { isCompactFloatBar, processActivitySignal } from "$lib/processes/model";
   import ProcessPanel from "$lib/processes/ProcessPanel.svelte";
@@ -796,17 +796,45 @@
     </Menu>
 
     <!--
-      🗑️ 这里原来有个 `[|]`（工作台栏开合按钮）—— 2026-11-11 去掉
+      ⭐ **右栏（dock）开合 —— 2026-11-22 装回（issue #836）**
 
-      煊：「右上角的那个 工作台 展开收起按钮 直接去掉。」
+      ## 它为什么被删过，又为什么该回来
 
-      它存在的前提是「右边有工作台栏可开合」。转正后的新壳**没接工作台**
-      （煊：要重新设计，现在也没啥用），点它只是 emit 一个 `workbench/toggle`
-      没人听 ⇒ 是个死按钮，留着反而误导。
+      2026-11-11 煊：「右上角的那个 工作台 展开收起按钮 直接去掉。」——
+      当时它对的原因是「右边没有栏」，点了**画面上没有任何变化**，是个死按钮。
 
-      ⚠️ `panelOpen` / `onTogglePanel` 两个 prop 还在（`App.svelte` 仍在传），
-         工作台接回来的那天直接用 —— 不用改签名。
+      现在前提反了：右栏容器在 #239 第二步做回来，而 `wire.ts` 一直在听
+      `workbench/toggle`（调 `wb.togglePane()`，翻 `wbOpen`）。管道 ②③④⑤
+      全通，**缺的从来只是最上游这一个 button** —— 所以它是「装回」，不是「新增」。
+
+      ## ⚠️ 位置：`…` 的**右边**（最右端）
+
+      煊 2026-11-22 拍板。别照老布局放 `…` 左边 —— 右侧栏的开合贴在
+      聊天头最右，跟它作用的对象（右栏）在同一条边上，视线不用横跳。
+
+      ## ⚠️ 本步做完**点下去画面上仍然看不出变化**
+
+      右栏的渲染端还没接（`App.svelte` 里 `dock` / `rightW` 零命中）。
+      现在点它，`wb.view.collapsed` 会**真的翻转**（用 store 值验，别用眼睛），
+      等 #239 第二步容器接上就一按见效。别以为这按钮是坏的。
+
+      ## 图标与文案
+
+      · `PanelRight`（lucide）—— 不用字符 `[|]`，`check:icons` 会打回。
+        方向跟它控制的栏一致（右侧）。
+      · aria-label 用**现成的** `chat.collapseWorkbench` / `expandWorkbench`
+        （拆按钮那会儿文案留下了，一直零消费者 —— 正好接上，不必新造 key）。
     -->
+    <button
+      class="ch-btn"
+      class:on={panelOpen}
+      aria-label={panelOpen ? t().chat.collapseWorkbench : t().chat.expandWorkbench}
+      aria-expanded={panelOpen}
+      data-testid="chat-toggle-dock"
+      onclick={onTogglePanel}
+    >
+      <PanelRight class="size-4" />
+    </button>
   </div>
 
   <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
