@@ -63,7 +63,14 @@ const MAX_QUERY_CHARS: usize = 128;
 
 /// 上游 `count` 的上限 / 默认值。
 const MAX_COUNT: u32 = 50;
-const DEFAULT_COUNT: u32 = 10;
+/// ⚠️ **3，不是上游的 10**（2026-11-22 真机实测后改）。
+///
+/// 真机量过：`count: 3` 的返回是 **7289 字节**，单条约 **2.4 KB**（`summary`
+/// 常常上千字、带代码块）。按上游默认 10 算，一次搜索就是 ~24 KB，
+/// 直接吃掉一大截上下文，而多出来的那 7 条多半用不上。
+///
+/// 要更多就显式给 `count` —— 默认省上下文，需要时自己开口。
+const DEFAULT_COUNT: u32 = 3;
 
 // ─────────────────────────────────────────────────────────────
 // 跨轮状态
@@ -837,6 +844,42 @@ mod tests {
             let body = f.fake.first_search_body();
             assert_eq!(body["count"], 50);
             assert_eq!(body["need_content"], false, "第一版固定 false");
+        })
+    }
+
+    /// ⭐ **不给 `count` 时发 3，不是上游的 10**（2026-11-22 真机实测后改）。
+    ///
+    /// # 判据为什么看**发出去的 body**，不看返回里的 `count`
+    ///
+    /// 返回里的 `count` 是上游回显的 —— 用它验默认值，等于拿被测对象验自己。
+    /// 只有 `first_search_body()` 那个才是「我们到底要了几条」。
+    ///
+    /// # 为什么要这个测试
+    ///
+    /// 默认值回 10 不会报错、不会变红，只会让每次搜索静默多吐 ~17 KB ——
+    /// 没有任何一条判据会因此变红。那正是静默失败，得专门钉住。
+    #[test]
+    fn 不给_count_时默认发_3() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![ok_search(0)]);
+            call(&f, r#"{"query":"x"}"#).await;
+            let body = f.fake.first_search_body();
+            assert_eq!(
+                body["count"], 3,
+                "默认值理由见 DEFAULT_COUNT 的文档：单条约 2.4 KB，按上游默认 10 算就是 ~24 KB"
+            );
+        })
+    }
+
+    /// 「要更多就显式给」—— 默认省上下文，但不堵死这条路。
+    #[test]
+    fn 显式给_count_就照发() {
+        let _g = gate();
+        block_on(async {
+            let f = fixture(vec![ok_search(0)]);
+            call(&f, r#"{"query":"x","count":8}"#).await;
+            assert_eq!(f.fake.first_search_body()["count"], 8);
         })
     }
 

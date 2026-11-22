@@ -162,7 +162,12 @@ export const en: Messages = {
       "(This is a relative path — resolved against legion's launch directory, not the agent's home. Ask the agent to use an absolute path.)",
     resize: "Resize input height",
     resizeHint: "Drag to resize, double-click to reset",
-    /** Web search toggle (#855) — the short label on the pill button. */
+    /**
+     * Web search toggle (#855) — the **off-state** `aria-label`.
+     *
+     * ⚠️ No longer rendered as visible text on the button (icon only).
+     * It is the name screen readers / automation get — keep it.
+     */
     webSearch: "Web search",
     webSearchOn: "Web search: on",
     webSearchOnHint:
