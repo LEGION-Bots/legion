@@ -91,7 +91,10 @@ fn probe_memory() -> legion_ides::memory_view::LegionMemoryView {
 fn probe_websearch(
     home: &std::path::Path,
 ) -> std::sync::Arc<legion_ides::websearch_tool::WebSearchRuntime> {
-    std::sync::Arc::new(legion_ides::websearch_tool::WebSearchRuntime::new(home))
+    std::sync::Arc::new(legion_ides::websearch_tool::WebSearchRuntime::new(
+        home,
+        Some("__probe__".into()),
+    ))
 }
 
 fn executors() -> BTreeSet<String> {

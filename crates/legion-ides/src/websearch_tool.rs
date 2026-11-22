@@ -73,21 +73,48 @@ const DEFAULT_COUNT: u32 = 10;
 /// | 字段 | 谁读 | 谁写 |
 /// |---|---|---|
 /// | `data_root` | 执行体（不需要）／hook（读开关） | 构造时定 |
+/// | `agent_id` | **`enabled()` 拿它去查自己那一格** | 构造时定（永不变） |
 /// | `round_calls` | 执行体（判上限） | hook 在 `TurnStart` 清零 |
+///
+/// ## ⚠️ `agent_id` 是**构造时绑死**的，这不是「构造时读书」
+///
+/// 这两件事必须分开看：
+///
+/// | 什么 | 什么时候定 | 为什么 |
+/// |---|---|---|
+/// | **绑哪个 agent** | 构造（永不变） | `Tool::call` / `Hook::apply` 都拿不到 turn 上下文，只有构造点知道「我是谁」 |
+/// | **开关的值** | **每次 turn 现读** | 用户可能刚点了 toggle |
+///
+/// ⇒ 同一个 `WebSearchRuntime` 实例永远服务同一个 agent，
+/// 但它读到的开关值每轮都可能变。两件事各在自己的位置解决。
 pub struct WebSearchRuntime {
     /// 数据根（`~/.legion`）—— `preferences.json` 在这儿。
     ///
     /// ⚠️ **不在构造时 `Roots::detect()`**：那样测试会读到真实的 `~/.legion`
     /// （#319 那类「隔离失灵」）。装配点传进来，测试传临时目录。
     data_root: PathBuf,
+    /// 这个运行时服务哪个 agent —— 拿它去 `preferences.json` 里查自己那一格。
+    ///
+    /// ⚠️ `None` = **调用方不知道自己是哪个 agent**。此时 [`enabled`](Self::enabled)
+    /// 恒返回 `false`（关）—— 不是「用一个默认值」，因为**没有身份就没法
+    /// 问「这个人开没开」**，而瞎猜的代价是花别人的钱。
+    ///
+    /// 生产路径永远给得出（`agent.id` 从装配点直接进来，issue #222 之后
+    /// 身份不再从落盘结构里借）；`None` 只会出现在探针里。
+    agent_id: Option<String>,
     /// 本轮已调用次数。`Relaxed` 够了 —— 它不是同步原语，只是一个闸门计数器。
     round_calls: AtomicUsize,
 }
 
 impl WebSearchRuntime {
-    pub fn new(data_root: impl Into<PathBuf>) -> Self {
+    /// 生产 / 测试构造。
+    ///
+    /// ⚠️ `agent_id` 是 `Option`，但**生产路径永远给得出** —— 传 `None` 的
+    /// 只有探针（那种环境下开关恒为关，见 [`enabled`](Self::enabled)）。
+    pub fn new(data_root: impl Into<PathBuf>, agent_id: Option<String>) -> Self {
         Self {
             data_root: data_root.into(),
+            agent_id,
             round_calls: AtomicUsize::new(0),
         }
     }
@@ -96,20 +123,48 @@ impl WebSearchRuntime {
         &self.data_root
     }
 
-    /// 用户开了联网开关没有？
+    /// 这个运行时服务哪个 agent（诊断用）。
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
+    }
+
+    /// **这个 agent** 开了联网开关没有？
     ///
-    /// **读不出来 = 关**（保守）。理由：这个开关控制的是「花不花钱」，
-    /// 读文件失败时开着的代价是「可能花了用户的钱」，关着的代价是「这次搜不了」。
-    /// 前者不可逆。
+    /// # ⚠️ 四道闸，全都是「不确定就关」
+    ///
+    /// | 情况 | 结果 | 为什么 |
+    /// |---|---|---|
+    /// | 不知道自己是哪个 agent（`agent_id: None`） | 关 | 没身份就没法问「他开没开」，瞎猜 = 花别人的钱 |
+    /// | 文件不存在 / 空 | 关 | 用户从没开过（正常情况，不是错误） |
+    /// | 文件里有，但**这个 agent** 那格没有 | 关 | 缺 key ⇒ 关，跟「显式 false」同效但语义不同（见 `preferences.rs`） |
+    /// | 读文件失败（权限 / JSON 坏） | 关 + 日志 | 开着的代价是「可能花了钱」，关着的代价只是「这次搜不了」—— 前者不可逆 |
+    ///
+    /// # ⚠️ 每次都真读盘
+    ///
+    /// 不缓存：用户可能刚在输入框点了 toggle，而这一轮才刚开始。
+    /// 缓存就等于「点了没反应，得等下一轮」—— 而这个文件很小，读盘是微秒级。
+    /// （`prefs` 模块的判据本来就是「不缓存，要保证另一个进程改了能看见」。）
     pub fn enabled(&self) -> bool {
+        let Some(agent) = &self.agent_id else {
+            // ⚠️ 静默（不打日志）：探针里每轮都会走到这儿，打日志是纯噪声。
+            //    真要排查「为什么搜不了」，`legion_toolset` 那边压根不会装它。
+            return false;
+        };
         match legion_core::preferences::load(&self.data_root) {
-            Ok(Some(p)) => p.web_search.unwrap_or(false),
+            // 只查**自己那一格** —— 别人的开关跟这个 agent 无关
+            Ok(Some(p)) => p
+                .web_search
+                .as_ref()
+                .and_then(|m| m.get(agent))
+                .copied()
+                .unwrap_or(false),
             // 文件不存在 / 空 ⇒ 用户从没开过 ⇒ 关（正常情况，不是错误）
             Ok(None) => false,
             Err(e) => {
                 // ⚠️ 不静默：用户开了开关却发现工具不见了，日志里得有原因
                 tracing::warn!(
                     target: "legion::websearch",
+                    agent = %agent,
                     "读 preferences.json 失败，联网开关按【关】处理：{e}"
                 );
                 false
@@ -645,7 +700,7 @@ mod tests {
             fake.clone() as Arc<dyn DgcTransport>,
             &path,
         ));
-        let runtime = Arc::new(WebSearchRuntime::new(dir.path()));
+        let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
         Fixture {
             _dir: dir,
             account,
@@ -857,19 +912,67 @@ mod tests {
     #[test]
     fn 开关默认关_且读不到文件也是关() {
         let dir = tempfile::tempdir().unwrap();
-        let rt = WebSearchRuntime::new(dir.path());
+        let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
         assert!(!rt.enabled(), "没有 preferences.json ⇒ 关");
     }
 
-    #[test]
-    fn 开关读的是_preferences_里的_web_search_字段() {
-        let dir = tempfile::tempdir().unwrap();
+    /// 往 `preferences.json` 写一份 `webSearch` 分桶表。
+    fn set_buckets(root: &std::path::Path, buckets: &[(&str, bool)]) {
+        let mut m = std::collections::BTreeMap::new();
+        for (agent, on) in buckets {
+            m.insert((*agent).to_string(), *on);
+        }
         let prefs = legion_core::preferences::Preferences {
-            web_search: Some(true),
+            web_search: Some(m),
             ..Default::default()
         };
-        legion_core::preferences::save(dir.path(), &prefs).unwrap();
-        let rt = WebSearchRuntime::new(dir.path());
+        legion_core::preferences::save(root, &prefs).unwrap();
+    }
+
+    #[test]
+    fn 开关读的是自己那一格() {
+        let dir = tempfile::tempdir().unwrap();
+        set_buckets(dir.path(), &[("t2", true)]);
+        let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
         assert!(rt.enabled());
+    }
+
+    /// ⭐⭐ 这条是本设计的**存在理由** —— 第一版用全局 bool 时它是红的。
+    ///
+    /// 两个 agent 同时在跑：A 打开开关，**不该**改到 B 的 schema。
+    #[test]
+    fn 一个_agent_开开关不影响另一个() {
+        let dir = tempfile::tempdir().unwrap();
+        set_buckets(dir.path(), &[("t2", true), ("cet", false)]);
+
+        let t2 = WebSearchRuntime::new(dir.path(), Some("t2".into()));
+        let cet = WebSearchRuntime::new(dir.path(), Some("cet".into()));
+
+        assert!(t2.enabled(), "t2 开了");
+        assert!(!cet.enabled(), "⚠️ cet **不该**因为 t2 开了就跟着开");
+    }
+
+    /// 文件里有这个字段、但**没有我这个 agent 的格子** ⇒ 关（缺 key = 关）。
+    #[test]
+    fn 别人的格子里有_自己那一格没有_是关() {
+        let dir = tempfile::tempdir().unwrap();
+        set_buckets(dir.path(), &[("cet", true)]);
+        let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
+        assert!(!rt.enabled(), "别人的开关跟自己无关");
+    }
+
+    /// ⚠️ **不知道自己是哪个 agent ⇒ 关**（不是「用一个默认值」）。
+    ///
+    /// 瞎猜的代价是「花了别人的钱」，而关着的代价只是「这次搜不了」。
+    #[test]
+    fn 没有身份就是关() {
+        let dir = tempfile::tempdir().unwrap();
+        // 文件里开着 —— 但没身份就查不到该信哪个
+        set_buckets(dir.path(), &[("t2", true)]);
+        let rt = WebSearchRuntime::new(dir.path(), None);
+        assert!(
+            !rt.enabled(),
+            "没有 agent_id 时就算文件里有 t2:true 也不能开"
+        );
     }
 }

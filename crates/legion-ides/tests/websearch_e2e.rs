@@ -151,7 +151,7 @@ async fn 真_http_往返_路径和响应都对得上() {
     ]);
 
     let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path()));
+    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
     let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
     let out = tool.call(r#"{"query":"rust"}"#).await.unwrap();
@@ -184,7 +184,7 @@ async fn 真_http_下_429_不被当成网络错() {
     ]);
 
     let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path()));
+    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
     let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
     let out = tool.call(r#"{"query":"x"}"#).await.unwrap();
@@ -212,7 +212,7 @@ async fn 真_http_下_502_带出对面原话() {
     ]);
 
     let (dir, account) = real_transport_account(&base);
-    let runtime = Arc::new(WebSearchRuntime::new(dir.path()));
+    let runtime = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
     let tool = LegionWebSearchTool::with_account(runtime, Arc::new(account));
 
     let out = tool.call(r#"{"query":"x"}"#).await.unwrap();

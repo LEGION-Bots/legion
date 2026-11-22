@@ -29,23 +29,35 @@
 //!
 //! ⇛ 判据同 `workbench_refresh`：**一字不差就一个字节都不动。**
 //!
-//! # ⚠️ 第一版是**全局**开关，不是 per-conversation
+//! # ⚠️ 开关是 **per-agent** 的（= per-conversation，理由见下）
 //!
-//! 不是偷懒 —— `AgentEvent::TurnStart { turn_id }` **没有会话标识**
-//! （`legion-core/src/domain/agent.rs`），会话概念在 webui 的 `chat_turn` 表里，
-//! core 侧拿不到。所以 turn 边界回答不了「这一轮属于哪个对话」。
+//! ## 「per-agent 就是 per-conversation」—— 这条核过
 //!
-//! ## 这意味着什么（必须明说）
+//! 我一开始以为「会话」这个维度在 webui 的 `chat_turn` 表里、core 拿不到，
+//! 所以只能做全局开关。**结论错了**（cet 2026-11-22 指出，我逐条核过）：
 //!
-//! 开关是**用户级、跨 agent、跨对话共享**的一个 bool：
+//! | 我的假设 | 实际 | 证据 |
+//! |---|---|---|
+//! | `chat_turn` 有会话标识 | **没有** | 列是 `seq / id / agent_id / started_at / elapsed_ms / end_reason / error` |
+//! | 会话概念在 core 之外 | 索引就是按 agent 分 | `idx_chat_turn_agent_seq ON chat_turn(agent_id, seq DESC)`，注释「某个 agent 的历史」 |
+//! | — | webui 里根本没有这个维度 | 全仓搜 `conversation`：2 处 i18n 文案，不是类型不是表 |
 //!
-//! | 场景 | 结果 |
-//! |---|---|
-//! | 开一个对话、打开开关、再开另一个对话 | 两个都开着（不是 DeepSeek 那种会话粘性） |
-//! | 两个 agent 同时在跑 | 一个 agent 的下一轮会看到另一个 agent 改的开关 |
+//! ⇒ **一个 agent 就是一条对话流**，会话标识**就是** `agent_id`。
 //!
-//! 等拿到会话标识再把作用域收窄 —— 那时这个 hook 的**判断逻辑一行都不用改**
-//! （只是 `enabled()` 从「读全局 bool」变成「读本会话的 bool」）。
+//! ## 为什么这比「全局一个 bool」重要
+//!
+//! 全局 bool 的实际后果（不是理论问题）：**A 打开开关，B 的 schema 也跟着变**
+//! —— 两个 agent 同时在跑时会互相改对方的工具集。分桶之后 A 只改 A 的。
+//!
+//! ## 身份在哪绑、值在哪读（两件事，别混）
+//!
+//! | 什么 | 什么时候定 | 为什么 |
+//! |---|---|---|
+//! | **绑哪个 agent**（本 hook 的 `agent_id`） | **构造时**，永不变 | `Hook::apply` 拿不到身份（`TurnCtx` 只有 `turn_id`） |
+//! | **开关的值** | **每次 `TurnStart` 现读** | 用户可能刚点了 toggle |
+//!
+//! ⚠️ 这两条看着矛盾（「构造时绑身份」vs「开关必须调用时读」），其实说的是
+//! 两个不同的东西 —— 混起来就会得出「只能全局」那个错结论。
 //!
 //! # ⚠️ 失败策略：读不到开关就当【关】
 //!
@@ -80,7 +92,15 @@ impl ToggleReport {
 }
 
 pub struct WebSearchToggleHook {
-    /// 只用于日志（哪个 agent 的 turn）。
+    /// **这个 hook 服务哪个 agent** —— 两用：
+    ///
+    /// | 用途 | 说明 |
+    /// |---|---|
+    /// | 查开关 | 去 `preferences.json` 的 `webSearch` 里查**自己那一格** |
+    /// | 日志 | 打印「哪个 agent 的那一轮对齐了工具集」 |
+    ///
+    /// ⚠️ 它与 `runtime.agent_id()` 是**同一个值**（装配处保证），
+    /// 这里留一份是为了打印日志不必向下钻两层。
     agent_id: String,
     /// 跟 agent 内部用的是**同一张表**（`ToolSet` clone 共享）。
     toolset: ToolSet,
@@ -178,9 +198,16 @@ mod tests {
     use super::*;
     use legion_core::preferences::Preferences;
 
+    /// 给 **t2** 设置开关（本文件所有测试的 hook 都绑在 "t2" 上）。
+    ///
+    /// ⚠️ `None` = **连这个字段都没有**（老用户的文件），不是「false」。
     fn set_flag(root: &std::path::Path, on: Option<bool>) {
         let prefs = Preferences {
-            web_search: on,
+            web_search: on.map(|v| {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("t2".to_string(), v);
+                m
+            }),
             ..Default::default()
         };
         legion_core::preferences::save(root, &prefs).unwrap();
@@ -197,7 +224,7 @@ mod tests {
     /// 造一个「开关关着」的环境：toolset 里**没有** websearch（装配时的正常状态）。
     fn empty_set() -> (ToolSet, Arc<WebSearchRuntime>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let rt = Arc::new(WebSearchRuntime::new(dir.path()));
+        let rt = Arc::new(WebSearchRuntime::new(dir.path(), Some("t2".into())));
         (ToolSet::new(), rt, dir)
     }
 

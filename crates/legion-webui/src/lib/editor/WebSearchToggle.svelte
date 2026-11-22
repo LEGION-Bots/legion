@@ -28,12 +28,30 @@
   import { getWebSearchStore } from "./websearch.svelte";
 
   let {
+    /**
+     * **看着哪个 agent 的开关** —— 这个开关是 per-agent 的（一个 agent 一格）。
+     *
+     * `null` = 还没有 agent ⇒ 按钮禁用、显示为关。
+     */
+    agentId = null,
     /** 没有 agent 时禁用（跟附件按钮同一个门） */
     disabled = false,
-  }: { disabled?: boolean } = $props();
+  }: { agentId?: string | null; disabled?: boolean } = $props();
 
   const store = getWebSearchStore();
   const on = $derived(store.value);
+
+  /**
+   * ⚠️ **切 agent 必须重读** —— 否则会把上一个 agent 的开关状态显示给这个 agent。
+   *
+   * 「显示错的开关」比「显示关」糟得多：用户以为开着，发消息，那一轮却没有
+   * 联网工具；或者以为关着，就没去关 —— 而它其实开着，agent 一搜就花钱。
+   *
+   * 这里用 `$effect` 而不是 `$derived`：`load` 是有副作用（读盘 + 改状态）的异步动作。
+   */
+  $effect(() => {
+    void store.load(agentId);
+  });
 </script>
 
 <!--
@@ -50,7 +68,7 @@
   aria-pressed={on}
   aria-label={on ? t().editor.webSearchOn : t().editor.webSearch}
   title={on ? t().editor.webSearchOnHint : t().editor.webSearchOffHint}
-  {disabled}
+  disabled={disabled || !agentId}
   onclick={() => store.toggle()}
 >
   <Globe />

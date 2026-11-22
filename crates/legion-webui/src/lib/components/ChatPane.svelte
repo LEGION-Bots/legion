@@ -1409,7 +1409,7 @@
             ⚠️ `disabled={!agent}` 跟附件按钮同一个门：没有 agent 时
                没有「下一轮」可言，点了也白点。
           -->
-          <WebSearchToggle disabled={!agent} />
+          <WebSearchToggle agentId={agent?.id ?? null} disabled={!agent} />
 
           <!-- 弹簧：把下面那三个推到最右（原来靠 .lg-sp 的 flex:1） -->
           <span class="flex-1"></span>

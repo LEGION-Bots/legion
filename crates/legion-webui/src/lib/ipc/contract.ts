@@ -3258,20 +3258,38 @@ export type PreferencesFile = {
   /**
    * ⭐ **联网搜索开关**（#855）—— 输入框那个胶囊按钮。
    *
+   * ## 形状是「每个 agent 一个 bool」
+   *
+   * ```json
+   * { "webSearch": { "t2": true, "cet": false } }
+   * ```
+   *
+   * ## ⚠️ 为什么不是全局一个 bool（这条改过一版）
+   *
+   * 第一版写成 `boolean`，理由是「turn 边界拿不到会话标识 ⇒ 只能全局」。
+   * **那个理由的前半截成立、结论错了**：
+   *
+   * | 假设 | 实际 |
+   * |---|---|
+   * | 「会话」在 `chat_turn` 表里 | 那张表的列是 `seq / id / agent_id / …` —— **没有会话标识** |
+   * | 会话概念在 core 之外 | 索引就是 `(agent_id, seq DESC)`，注释写「某个 agent 的历史」 |
+   * | — | webui 里搜 `conversation` 只有 2 处 i18n 文案 |
+   *
+   * ⇒ **一个 agent 就是一条对话流**，所以 per-agent 就是 per-conversation。
+   *
+   * 全局 bool 的实际后果：**A 打开开关，B 的 schema 也跟着变** ——
+   * 两个 agent 同时在跑时会互相改对方的工具集。分桶之后各管各的。
+   *
    * ## 它控制的是钱
    *
-   * 开着 ⇒ `legion-websearch` 进 agent 的 `tools` 数组；关着 ⇒ 从里面消失。
-   * 那个工具**每调一次扣用户的 dgc 积分** ⇒ 默认关（`undefined` ⇒ 不开）。
+   * 开着 ⇒ `legion-websearch` 进**那个 agent** 的 `tools` 数组；关着 ⇒ 从里面消失。
+   * 那个工具**每调一次扣用户的 dgc 积分** ⇒ 默认关（缺那一格 ⇒ 不开）。
    *
-   * ⚠️ **第一版是全局的，不是 per-conversation**：turn 边界拿不到会话标识
-   * （`AgentEvent::TurnStart` 只有 `turn_id`）⇒ 开了就是**所有对话**都开。
-   * 这一条要跟用户说清楚，别让它看起来像 DeepSeek 那种会话粘性。
-   *
-   * ⚠️ 两边读同一个文件：前端（这个字段）+ Rust（turn 边界的 hook
-   * 直接读 `preferences.json`）。**没有内存副本** —— 所以「前端改了、后端没看见」
-   * 不可能发生。
+   * ⚠️ 两边读同一个文件：前端（这个字段，按当前 agent id 取自己那格）+ Rust
+   * （turn 边界的 hook 直接读 `preferences.json`）。**没有内存副本** ——
+   * 所以「前端改了、后端没看见」不可能发生。
    */
-  webSearch?: boolean;
+  webSearch?: Record<string, boolean>;
 
   /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
   [k: string]: unknown;

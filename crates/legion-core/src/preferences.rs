@@ -65,25 +65,55 @@ pub struct Preferences {
 
     /// ⭐ **联网搜索开关**（#855）—— 输入框左下角那个胶囊按钮。
     ///
-    /// ## 为什么用 `Option<bool>` 而不是 `bool`
+    /// # ⚠️ 形状是「每个 agent 一个 bool」，不是全局一个
     ///
-    /// `None` = **用户从没开过**（老用户、新装、文件里没这个键）。
-    /// 跟头像那五个开关同一条判据：`None` 要能跟 `false` 分开，
-    /// 否则「升级上来」和「用户主动关了」看起来一样。
+    /// ```json
+    /// { "webSearch": { "t2": true, "cet": false } }
+    /// ```
     ///
-    /// ⚠️ **默认是关**（`None` ⇒ 不开）—— 它控制的是「花不花用户的钱」，
-    /// 没法免费提供 ⇒ 默认开 = 默认花用户的钱。
+    /// ## 为什么不是全局一个 bool（这条改过一版，改的理由值得留着）
+    ///
+    /// 第一版写成 `Option<bool>`，理由是「`TurnStart` 只有 `turn_id`，
+    /// 拿不到会话标识 ⇒ 只能全局」。
+    ///
+    /// **那个理由的前半截成立、结论错了**（cet 2026-11-22 指出，我核过）：
+    ///
+    /// | 我当时的假设 | 实际 |
+    /// |---|---|
+    /// | 「会话」在 webui 的 `chat_turn` 表 | `chat_turn` 的列是 `seq / id / agent_id / started_at / elapsed_ms / end_reason / error` —— **没有会话标识** |
+    /// | 会话概念在 core 之外 | 索引就是 `idx_chat_turn_agent_seq ON chat_turn(agent_id, seq DESC)`，注释写「某个 agent 的历史」 |
+    /// | — | webui 全仓搜 `conversation`：只有 2 处 i18n 文案，不是类型、不是表 |
+    ///
+    /// ⇒ **legion 里没有 conversation 这个维度**。一个 agent 就是一条对话流，
+    /// 会话标识**就是** `agent_id`。所以「per-conversation」= **per-agent**，
+    /// 而 `agent_id` 在 hook 构造时就绑死了（`Hook::apply` 拿不到身份，
+    /// 见 `assembly.rs` 的 `ChatLogTarget` 注释）。
+    ///
+    /// 全局 bool 的实际后果（不是理论问题）：**A 打开开关，B 的 schema 也跟着变**
+    /// —— 两个 agent 同时在跑时会互相改对方的工具集。分桶之后 A 只改 A 的。
+    ///
+    /// ## 为什么是 `Option<BTreeMap>` 而不是 `BTreeMap`
+    ///
+    /// `None` = **用户从没动过任何 agent 的开关**（老用户、新装、文件里没这个键）。
+    /// 跟头像那五个开关同一条判据：`None` 要能跟「空 map」分开。
+    ///
+    /// ⚠️ `BTreeMap` 而不是 `HashMap`：落盘要**稳定顺序**（同一个配置反复读写不该
+    /// 让 diff 抖）。这个文件是人可能手改的。
+    ///
+    /// ## ⚠️ **默认是关**（缺 key ⇒ 不开）
+    ///
+    /// 它控制的是「花不花用户的钱」，没法免费提供 ⇒ 默认开 = 默认花用户的钱。
     ///
     /// ## ⚠️ 它被两边读
     ///
     /// | 谁 | 怎么读 |
     /// |---|---|
-    /// | 前端 | `readPreferences` 拿整份 |
-    /// | Rust（turn 边界的 hook） | [`load`] 直接读文件 |
+    /// | 前端 | `readPreferences` 拿整份，按**当前 agent id** 取自己那一格 |
+    /// | Rust（turn 边界的 hook） | [`load`] 直接读文件，按 `self.agent_id` 取 |
     ///
     /// 两边读的是**同一个文件**，没有内存副本 —— 所以「前端改了、后端没看见」不可能发生。
     #[serde(default, rename = "webSearch", skip_serializing_if = "Option::is_none")]
-    pub web_search: Option<bool>,
+    pub web_search: Option<BTreeMap<String, bool>>,
 
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///

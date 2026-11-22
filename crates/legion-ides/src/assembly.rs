@@ -454,8 +454,22 @@ pub fn assemble_streaming_with_refresh(
     //    ① `ToolDeps` 里的执行体（计数 + 判上限）
     //    ② 下面装进 agent 的 hook（每轮清零）
     //    ③ 无第三份 —— 它们必须是同一个，否则 hook 清零的是另一个计数器。
+    //
+    // ⚠️ `agent.id` 在这里传进去，是**绑身份**（永不变），不是读开关。
+    //    开关的值由 `enabled()` 每轮现读（用户的 toggle 随时会变）。
+    //    这两件事分开，是为了让「切换 agent」和「切换开关」互不干扰。
+    //
+    // ⚠️ **身份链路上没有断点**（cet 2026-11-22 让我核的）：
+    //    `AgentSpec.identity` --(host.rs:1250)--> `AssembleOpts.agent`
+    //    --(这里)--> `agent.id`。它是**本函数的参数**，一路直接进来，
+    //    中间不经过任何落盘结构（#222 之后不再从 `ChatLogTarget` 借）。
+    //    而且它和下面 `scope` 的 agent 是**同一个来源、同一行**
+    //    （`.with_agent(agent.id.clone())`）⇒ 换成从这里取不会引入不一致。
     let websearch_runtime = websearch.map(|spec| {
-        std::sync::Arc::new(crate::websearch_tool::WebSearchRuntime::new(spec.data_root))
+        std::sync::Arc::new(crate::websearch_tool::WebSearchRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
     });
     if let Some(rt) = &websearch_runtime {
         deps = deps.with_websearch(std::sync::Arc::clone(rt));
@@ -488,7 +502,7 @@ pub fn assemble_streaming_with_refresh(
     //
     // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能联网。
     //    必须在 `Arc::new(agent)` 之前装。
-    let agent = install_websearch_toggle(agent, websearch_runtime, &scope, &toolset);
+    let agent = install_websearch_toggle(agent, websearch_runtime, &toolset);
 
     Assembled {
         agent: Arc::new(agent),
@@ -899,8 +913,22 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    ① `ToolDeps` 里的执行体（计数 + 判上限）
     //    ② 下面装进 agent 的 hook（每轮清零）
     //    ③ 无第三份 —— 它们必须是同一个，否则 hook 清零的是另一个计数器。
+    //
+    // ⚠️ `agent.id` 在这里传进去，是**绑身份**（永不变），不是读开关。
+    //    开关的值由 `enabled()` 每轮现读（用户的 toggle 随时会变）。
+    //    这两件事分开，是为了让「切换 agent」和「切换开关」互不干扰。
+    //
+    // ⚠️ **身份链路上没有断点**（cet 2026-11-22 让我核的）：
+    //    `AgentSpec.identity` --(host.rs:1250)--> `AssembleOpts.agent`
+    //    --(这里)--> `agent.id`。它是**本函数的参数**，一路直接进来，
+    //    中间不经过任何落盘结构（#222 之后不再从 `ChatLogTarget` 借）。
+    //    而且它和下面 `scope` 的 agent 是**同一个来源、同一行**
+    //    （`.with_agent(agent.id.clone())`）⇒ 换成从这里取不会引入不一致。
     let websearch_runtime = websearch.map(|spec| {
-        std::sync::Arc::new(crate::websearch_tool::WebSearchRuntime::new(spec.data_root))
+        std::sync::Arc::new(crate::websearch_tool::WebSearchRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
     });
     if let Some(rt) = &websearch_runtime {
         deps = deps.with_websearch(std::sync::Arc::clone(rt));
@@ -934,7 +962,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //
     // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能联网。
     //    必须在 `Arc::new(agent)` 之前装。
-    let agent = install_websearch_toggle(agent, websearch_runtime, &scope, &toolset);
+    let agent = install_websearch_toggle(agent, websearch_runtime, &toolset);
 
     Assembled {
         agent: Arc::new(agent),
@@ -951,17 +979,30 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
 fn install_websearch_toggle(
     agent: Agent,
     runtime: Option<std::sync::Arc<crate::websearch_tool::WebSearchRuntime>>,
-    scope: &crate::scope::LegionScope,
     toolset: &ToolSet,
 ) -> Agent {
     let Some(runtime) = runtime else { return agent };
 
-    let hook: std::sync::Arc<dyn ides_core::hook::Hook> =
-        std::sync::Arc::new(crate::websearch_toggle::WebSearchToggleHook::new(
-            scope.agent_id().unwrap_or("?"),
-            toolset.clone(),
-            runtime,
-        ));
+    // ⚠️ **没有身份就不装**（不是「用一个占位 id」）。
+    //
+    // 曾经的写法是 `unwrap_or("?")` —— 那会拿 `"?"` 去 `preferences.json` 里
+    // 查开关。虽然查不到（缺 key ⇒ 关，行为上安全），但代价是：
+    // 日志里出现 `agent=?`（排查的人会去找一个叫 `?` 的 agent），
+    // 而真相是「这个环境没有身份，本来就不该有联网能力」。
+    //
+    // ⚠️ 判据跟 `legion_mcp` / 记忆三件套同一条：**装一个永远说不清自己是谁的
+    //    东西，比不装更糟**。
+    let Some(agent_id) = runtime.agent_id().map(str::to_string) else {
+        tracing::warn!(
+            target: "legion::websearch",
+            "没有 agent 身份 ⇒ 不装联网开关 hook（这个环境不该有联网能力）"
+        );
+        return agent;
+    };
+
+    let hook: std::sync::Arc<dyn ides_core::hook::Hook> = std::sync::Arc::new(
+        crate::websearch_toggle::WebSearchToggleHook::new(agent_id, toolset.clone(), runtime),
+    );
 
     // ⚠️ 同 `install_workbench_refresh`：`Hooks::add` 返回**被顶掉的旧 hook**
     //    （`None` 才表示装成功）。装不上会静默丢功能 ⇒ 直接 panic。
