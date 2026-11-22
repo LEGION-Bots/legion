@@ -162,3 +162,25 @@ describe("第 4 步 · 类型与契约层（pin 的最后一层）", () => {
     expect(STORE).not.toContain("pinned");
   });
 });
+
+// ─────────────────────────────────────────────────────────────
+// 第 5 步：i18n 死 key（单独一个 commit，审的人分开看）
+// ─────────────────────────────────────────────────────────────
+
+describe("第 5 步 · i18n 死 key（零消费者）", () => {
+  it("中英两边都没有 `pinnedWorkbench`", () => {
+    expect(ZH).not.toContain("pinnedWorkbench");
+    expect(EN).not.toContain("pinnedWorkbench");
+  });
+
+  it("中英两边都没有 `workbench` 命名空间段（自 2026-11-11 起零消费者）", () => {
+    expect(ZH).not.toContain("  workbench: {");
+    expect(EN).not.toContain("  workbench: {");
+    // 正对照：相邻的 `dock` 段必须还在（那是现在真在用的）
+    expect(ZH).toContain("  dock: {");
+    expect(EN).toContain("  dock: {");
+    // 正对照：`workbenchEvent` **不是** `workbench`，它还在用（opened/closed/…）
+    expect(ZH).toContain("  workbenchEvent: {");
+    expect(EN).toContain("  workbenchEvent: {");
+  });
+});

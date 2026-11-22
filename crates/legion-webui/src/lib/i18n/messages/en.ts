@@ -50,7 +50,6 @@ export const en: Messages = {
     online: "Online",
     offline: "Offline",
     noWorkbench: "No workbench",
-    pinnedWorkbench: "Its pinned workbench",
   },
 
   partners: {
@@ -165,28 +164,13 @@ export const en: Messages = {
     resizeHint: "Drag to resize, double-click to reset",
   },
 
-  workbench: {
-    close: "Close (unmount)",
-    unpin: "Unpin",
-    pin: "Pin (prevent closing by accident)",
-    openOne: "Open a workbench",
-    tabHint: "Open = register to this session · Close = unmount",
-    openRegister: "Opens on register",
-    allOpen: "All open already",
-    blankTitle: "Open a workbench",
-    mountFailed: "Workbench failed to mount",
-    serverHint: "Are the server (:3001) and View (:8089) both running?",
-    title: "Workbench",
-    openOverlay: "Open workbench (covers chat)",
-    closeOverlay: "Close workbench (Esc)",
-  },
-
   /**
    * ⭐ **Right-dock tab container + launchpad** (#239 step 2).
    *
-   * ⚠️ Separate from the `workbench` block above on purpose — that one means
-   * "open = register / close = unmount" (tool face). This one means
-   * "browser tab" (UI face). The ✕ on a tab closes the **berth**, not the app.
+   * ⚠️ This used to be split in two blocks (an above `workbench` block meant
+   * "open = register / close = unmount"). That block had no consumer since the
+   * right dock shipped (2026-11-11) and #844 removed it — only this one is left.
+   * The ✕ on a tab closes the **berth**, not the app.
    */
   dock: {
     launchTitle: "Open an app",
