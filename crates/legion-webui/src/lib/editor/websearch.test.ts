@@ -133,6 +133,35 @@ describe("websearch store", () => {
       expect(store.ready, "过期的那次不许清掉加载态").toBe(true);
       expect(store.agent).toBe("b");
     });
+
+    /**
+     * ⭐ **本地决定也是「最新的一次」—— 它必须让在飞的 `load` 作废。**
+     *
+     * `WebSearchToggle` 的按钮只在 `!agentId` 时禁用，**加载中不禁用**，
+     * 所以这个时序用户真能撞上：切 agent → load 在飞 → 立刻点开关 → load 才回来。
+     *
+     * 没有这条，结果是「界面关 / 文件开」：用户以为没开就没去关，
+     * 而下一轮 Rust 读到的是开 —— 一搜就花钱。
+     */
+    it("set 之后，在飞的 load 不许把用户点的值盖回去", async () => {
+      let release!: (v: boolean) => void;
+      const storage: WebSearchStorage = {
+        load: () => new Promise<boolean>((resolve) => (release = resolve)),
+        save: async () => {},
+      };
+      const store = createStore(storage);
+
+      const pending = store.load("b"); // 在飞
+      store.set(true); // 用户立刻点开关
+      expect(store.value).toBe(true);
+
+      release(false); // 迟到的旧值（落在 save 之前读到的那份）
+      await pending;
+
+      expect(store.value, "⚠️ 用户点的那一下被旧值盖了 —— 界面会显示错").toBe(true);
+      expect(store.ready).toBe(true);
+      expect(store.agent).toBe("b");
+    });
   });
 
   it("set 立刻改内存，并落盘到当前 agent 那一格", async () => {

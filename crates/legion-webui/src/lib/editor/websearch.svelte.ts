@@ -172,6 +172,20 @@ export function createWebSearchStore(storage: WebSearchStorage = ipcWebSearchSto
 
   /** 内存立刻生效，落盘异步（失败只记日志，不打扰用户） */
   function set(next: boolean): void {
+    /**
+     * ⚠️ **本地决定也要领一个新号** —— 可能有一次 `load` 还在飞。
+     *
+     * 时序（真会发生的，按钮**加载中不禁用**）：切到 B ⇒ `$effect` 发起 `load("B")`
+     * ⇒ 用户立刻点开关 ⇒ 那次 `load` 回来读到的是**落盘之前**的旧值
+     * ⇒ 把用户刚点的这一下盖回去。结果是**界面「关」而文件里「开」** ——
+     * 正是本文件开头那条「以为关着没去关，其实开着，agent 一搜就花钱」。
+     *
+     * 领号之后，那次 load 在 `seq !== loadSeq` 处直接返回，一个字都不写。
+     */
+    ++loadSeq;
+    // 用户刚做了权威决定 ⇒ 不用再等读盘（也避免下面那次 load 被 `ready` 拦掉后
+    // 永远停在「没载入」）。落盘失败时内存值照样生效，见下面那条注释。
+    ready = true;
     value = next;
     const who = agentId;
     if (!who) {
