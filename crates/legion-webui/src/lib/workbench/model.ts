@@ -39,7 +39,7 @@
  * ⇒ 改成 `tabs: Record<agentId, Tab[]>`，其中：
  *
  * ```
- * Tab = { id: TabId; target: TabTarget; pinned?: boolean }
+ * Tab = { id: TabId; target: TabTarget }
  * TabTarget = { kind: "blank" } | { kind: "app", appId }
  * ```
  *
@@ -129,14 +129,6 @@ export type TabTarget =
 export type Tab = {
   id: TabId;
   target: TabTarget;
-  /**
-   * pin：**置顶 + 不显示关闭按钮**（防误关）。
-   *
-   * ⚠️ 纯前端属性，不产生后端语义（不是绑定、不是授权）。
-   * ⚠️ 2026-11-22 起它是 `Tab` 的字段，**不再是 `pinnedTabs` 那份独立记录** ——
-   *    pin 跟着泊位走：关掉那个 tab，pin 就没了（跟浏览器一致）。
-   */
-  pinned?: boolean;
 };
 
 /**
@@ -163,8 +155,6 @@ export type UiState = {
    * 每个 agent **开着哪些 tab**。
    *
    * ⚠️ 里面装的是 `Tab`（泊位），不是 app id —— 见文件头 2026-11-22 那段。
-   * pin 现在是 `Tab.pinned`，**不再是独立的 `pinnedTabs` 记录**：
-   * pin 跟着泊位走，关掉那个 tab 就没了（跟浏览器一致）。
    */
   tabs: Record<string, Tab[]>;
   /** 每个 agent 当前**激活**的 tab（按 `TabId`，不按 appId） */
@@ -185,7 +175,7 @@ export type View = {
    */
   agent: Agent | null;
   /**
-   * 这个会话开着的 tab（泊位），已排序：**pin 的在前**。
+   * 这个会话开着的 tab（泊位），按打开顺序。
    *
    * ⚠️ 里面是 `Tab`（有 id 的泊位），不是 `Workbench` —— 要拿 app 用 `appOfTab()`。
    */
@@ -230,7 +220,7 @@ export type View = {
  * | `avatar` | 从 `name` **派生**（首字） | 纯函数，可测 |
  * | `preview` | 最后一条消息 | **`""`**（聊天记录存储还没做，见 issue #29） |
  * | `online` | 真实在线状态 | **`undefined`**（不知道就不显示，不编「在线」） |
- * | `openTabs` / `pinnedTabs` | 会话状态 | **`[]`**（真的还没开任何工作台） |
+ * | `openTabs` | 会话状态 | **`[]`**（真的还没开任何工作台） |
  *
  * ⚠️ 特别注意 `online`：假数据里写死 `online: true` 让界面好看，
  * 但那是**编的**。真状态要么来自 `agent_is_busy`（那只说明忙/闲，不是在线），
@@ -253,7 +243,6 @@ export function toAgent(profile: DiscoveredAgent): Agent {
     online: undefined,
     // ⚠️ 真实状态：这个会话还没打开任何工作台
     openTabs: [],
-    pinnedTabs: [],
     // ⭐ 模型偏好（#619）—— **有就传，没有就不传**。
     //    `undefined` = 没单独配 ⇒ 用平台默认。
     //    ⚠️ 别在这里给一个默认模型名：那是把「没配」写成「配了个什么」。
@@ -320,16 +309,9 @@ export function openAppInTab(tabs: Tab[], tabId: TabId, appId: string): Tab[] {
  * ⭐ 这是 tab 有独立 id 换来的第一个好处：
  * **同一个 app 开了两个 tab，关一个不会误伤另一个。**
  * （旧写法 `closeTab(appId)` 按 app id 过滤，两个一次全关。）
- *
- * ⚠️ pin 跟着消失 —— 它就在这个 tab 上，没了就没了（跟浏览器一致）。
  */
 export function closeTabById(tabs: Tab[], tabId: TabId): Tab[] {
   return tabs.filter((t) => t.id !== tabId);
-}
-
-/** pin / 取消 pin 一个 tab（同样按泊位 id）。 */
-export function togglePinOf(tabs: Tab[], tabId: TabId): Tab[] {
-  return tabs.map((t) => (t.id === tabId ? { ...t, pinned: !t.pinned } : t));
 }
 
 /**
@@ -374,19 +356,6 @@ export function attachmentDelta(
 }
 
 /**
- * ⭐ tab 顺序：**pin 的在前**（其余保持用户打开的先后顺序）。
- *
- * 这是 pin 的第二个语义（第一个是"隐藏关闭按钮"）——
- * 归一的规则放在这里，组件不自己排。
- *
- * ⚠️ 2026-11-22 签名改了：`(open: string[], pinned: string[])` → `(tabs: Tab[])`。
- *    pin 不再是另一份 id 列表，它就是 `Tab.pinned`。
- */
-export function orderTabs(tabs: Tab[]): Tab[] {
-  return [...tabs.filter((t) => t.pinned), ...tabs.filter((t) => !t.pinned)];
-}
-
-/**
  * ⭐ 核心：把「界面状态 + 数据」推导成「要渲染什么」。
  *
  * ⚠️ 「收起」**独立计算** —— 切会话时它跟着走，不因状态不同而失效。
@@ -414,7 +383,10 @@ export function deriveView(
     };
   }
 
-  const ordered = orderTabs(ui.tabs[agent.id] ?? []);
+  // ⚠️ 2026-11-22（#844）：这里原来是 `orderTabs(...)`（pin 的排前面）。
+  //    pin 废了 ⇒ 那两行排序 100% 不触发，函数一起删了，直接用原始数组。
+  //    别在这里留一个只 `return tabs` 的包装 —— 那是给下一个人埋「这里以前有排序」的幻觉。
+  const ordered = ui.tabs[agent.id] ?? [];
 
   const activeId = ui.activeTabByAgent[agent.id] ?? null;
   // 激活的 tab 可能被关掉了 → 回落到第一个（而不是崩掉）

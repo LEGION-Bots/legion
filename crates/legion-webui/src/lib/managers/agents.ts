@@ -43,17 +43,15 @@ export function createAgentManager(deps: {
    *
    * ~~原先叫 `workbenchOf`（返回单个 id，1:1 绑定）~~ —— 那个模型已废。
    */
-  tabsOf: (agentId: string) => { open: string[]; pinned: string[] };
+  tabsOf: (agentId: string) => string[];
 }): AgentManager {
   return {
     list: async () =>
       deps.instances().map((instance) => {
-        const tabs = deps.tabsOf(instance.id);
         return {
           instance,
           preview: deps.previewOf(instance.id),
-          openTabs: tabs.open,
-          pinnedTabs: tabs.pinned,
+          openTabs: deps.tabsOf(instance.id),
         };
       }),
   };

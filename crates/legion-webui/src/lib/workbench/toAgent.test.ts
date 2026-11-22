@@ -45,10 +45,9 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
     expect(a.online).toBeUndefined();
   });
 
-  it("openTabs / pinnedTabs 都是空的（真的还没开任何工作台）", () => {
+  it("openTabs 是空的（真的还没开任何工作台）", () => {
     const a = toAgent(profile());
     expect(a.openTabs).toEqual([]);
-    expect(a.pinnedTabs).toEqual([]);
   });
 
   it("⚠️ 不认识的字段就是没有 —— 不许从 home 之类的地方猜", () => {
@@ -72,7 +71,6 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
         "name",
         "online",
         "openTabs",
-        "pinnedTabs",
         "preview",
         "provider",
       ].sort(),
@@ -158,7 +156,7 @@ describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
 
   it("activeAgentId 指向一个不存在的 agent ⇒ 回落到第一个", () => {
     const agents: Agent[] = [
-      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [], pinnedTabs: [] },
+      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [] },
     ];
     const v = deriveView(ui({ activeAgentId: "已经删掉的" }), agents, []);
     expect(v.agent?.id).toBe("adai");
@@ -166,7 +164,7 @@ describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
 
   it("有 agent 但没开工作台 ⇒ blank（右侧欢迎页），不是 null", () => {
     const agents: Agent[] = [
-      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [], pinnedTabs: [] },
+      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [] },
     ];
     const v = deriveView(ui({ activeAgentId: "adai" }), agents, []);
     expect(v.agent?.id).toBe("adai");

@@ -1230,13 +1230,6 @@ export interface Agent {
    */
   openTabs: string[];
   /**
-   * ⭐ 其中被 **pin** 的（`openTabs` 的子集）。
-   *
-   * pin 是**纯前端属性**：只做两件事 —— **隐藏关闭按钮 + 置顶 tab**（防误关）。
-   * 不是机制，不是绑定，不产生任何后端语义。
-   */
-  pinnedTabs: string[];
-  /**
    * ⭐ 它用哪个真模型 / 哪个 provider / 什么思考强度（#619）——
    * 全部 `undefined` = **没单独配** ⇒ 用平台默认。
    *

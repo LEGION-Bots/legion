@@ -65,6 +65,10 @@ const WIRE = stripComments(read("../events/wire.ts"));
 const TELEMETRY = stripComments(read("../telemetry/map.ts"));
 const ZH = stripComments(read("../i18n/messages/zh.ts"));
 const EN = stripComments(read("../i18n/messages/en.ts"));
+const CONTRACT = stripComments(read("../ipc/contract.ts"));
+const MANAGER_TYPES = stripComments(read("../managers/types.ts"));
+const MANAGER_AGENTS = stripComments(read("../managers/agents.ts"));
+const MGR_PANEL = stripComments(read("../components/ManagersPanel.svelte"));
 
 // ─────────────────────────────────────────────────────────────
 // 第 1 步：`pinnedBadges` / `badgesOf`（零消费者）
@@ -106,5 +110,55 @@ describe("第 2 步 · `workbench/pin` 事件链（零 emit 站点，已删）",
   it("中英两边都没有 `unpinned` 播报了", () => {
     expect(ZH).not.toContain("unpinned");
     expect(EN).not.toContain("unpinned");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 第 3 步：store 的三个动作（断了中转）
+// ─────────────────────────────────────────────────────────────
+
+describe("第 3 步 · store 里的 pin 动作（零调用点，已删）", () => {
+  it("`store.svelte.ts` 不再有 `togglePin` / `togglePinById` / `isPinned`", () => {
+    expect(STORE).not.toContain("togglePin");
+    expect(STORE).not.toContain("isPinned");
+    // 正对照：同一个 store 里其它动作还在（否则上面两条可能是读错了文件）
+    expect(STORE).toContain("togglePane");
+    expect(STORE).toContain("closeTabById");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 第 4 步：类型 + 契约（Tab.pinned / Agent.pinnedTabs / orderTabs）
+// ─────────────────────────────────────────────────────────────
+
+describe("第 4 步 · 类型与契约层（pin 的最后一层）", () => {
+  it("`model.ts` 里没有 `pinned` / `orderTabs` / `togglePinOf`", () => {
+    expect(MODEL).not.toContain("pinned");
+    expect(MODEL).not.toContain("orderTabs");
+    expect(MODEL).not.toContain("togglePinOf");
+    // 正对照：不相关的导出还在
+    expect(MODEL).toContain("deriveView");
+    expect(MODEL).toContain("closeTabById");
+  });
+
+  it("`Agent` 契约里没有 `pinnedTabs`", () => {
+    expect(CONTRACT).not.toContain("pinnedTabs");
+    // 正对照：相邻的 `openTabs` 必须还在（否则可能是读错了文件/剥过头）
+    expect(CONTRACT).toContain("openTabs");
+  });
+
+  it("managers 侧没有 `pinnedTabs`", () => {
+    expect(MANAGER_TYPES).not.toContain("pinnedTabs");
+    expect(MANAGER_AGENTS).not.toContain("pinnedTabs");
+    expect(MANAGER_AGENTS).toContain("openTabs");
+  });
+
+  it("`ManagersPanel` 那一列不再读 `pinnedTabs`", () => {
+    expect(MGR_PANEL).not.toContain("pinnedTabs");
+    expect(MGR_PANEL).toContain("openTabs");
+  });
+
+  it("`store.svelte.ts` 里一个 `pinned` 都不剩", () => {
+    expect(STORE).not.toContain("pinned");
   });
 });

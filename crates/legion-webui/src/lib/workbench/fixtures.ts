@@ -151,9 +151,8 @@ export const AGENTS: Agent[] = [
     avatar: "呆",
     preview: "v6 稿我出好了，你看看",
     online: true,
-    // 开着两个：自媒体（pin 了，排最前）+ 网页设计
+    // 开着两个：自媒体 + 网页设计
     openTabs: ["wb-media", "wb-web"],
-    pinnedTabs: ["wb-media"],
   },
   {
     id: "er",
@@ -161,7 +160,6 @@ export const AGENTS: Agent[] = [
     avatar: "er",
     preview: "那个越界 bug 修完了",
     openTabs: ["wb-web"],
-    pinnedTabs: ["wb-web"],
   },
 ];
 // ⚠️ **删掉的第三条「小月」**（2026-10-24）：

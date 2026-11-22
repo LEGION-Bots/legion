@@ -25,8 +25,6 @@ import {
   openAppInTab,
   openCandidates,
   openCount,
-  orderTabs,
-  togglePinOf,
   type Agent,
   type Tab,
   type UiState,
@@ -40,21 +38,20 @@ const WBS: Workbench[] = [
 ];
 
 const AGENTS: Agent[] = [
-  { id: "a1", name: "阿呆", avatar: "呆", preview: "", openTabs: ["w-media"], pinnedTabs: [] },
-  { id: "a2", name: "er", avatar: "er", preview: "", openTabs: ["w-web"], pinnedTabs: ["w-web"] },
-  { id: "a3", name: "小月", avatar: "月", preview: "", openTabs: [], pinnedTabs: [] },
+  { id: "a1", name: "阿呆", avatar: "呆", preview: "", openTabs: ["w-media"] },
+  { id: "a2", name: "er", avatar: "er", preview: "", openTabs: ["w-web"] },
+  { id: "a3", name: "小月", avatar: "月", preview: "", openTabs: [] },
 ];
 
 /** 一个开着 app 的 tab */
-const appTab = (id: string, appId: string, pinned = false): Tab =>
-  pinned ? { id, target: { kind: "app", appId }, pinned } : { id, target: { kind: "app", appId } };
+const appTab = (id: string, appId: string): Tab => ({ id, target: { kind: "app", appId } });
 
 const ui = (p: Partial<UiState> = {}): UiState => ({
   activeAgentId: "a1",
   wbOpen: true,
   tabs: {
     a1: [appTab("t1", "w-media")],
-    a2: [appTab("t2", "w-web", true)],
+    a2: [appTab("t2", "w-web")],
     a3: [],
   },
   activeTabByAgent: { a1: null, a2: null, a3: null },
@@ -151,7 +148,7 @@ describe("⭐ closeTabById —— 关一个，不误伤同一个 app 的另一�
   });
 
   it("pin 跟着消失（pin 就在那个 tab 上）", () => {
-    const after = closeTabById([appTab("t1", "w-media", true)], "t1");
+    const after = closeTabById([appTab("t1", "w-media")], "t1");
     expect(after).toEqual([]);
   });
 
@@ -214,49 +211,6 @@ describe("openCount", () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// pin / 顺序
-// ─────────────────────────────────────────────────────────────
-
-describe("orderTabs —— pin 的排在前面", () => {
-  it("pin 的提前，其余保持打开顺序", () => {
-    const tabs = [appTab("t1", "a"), appTab("t2", "b"), appTab("t3", "c", true)];
-    expect(orderTabs(tabs).map((t) => t.id)).toEqual(["t3", "t1", "t2"]);
-  });
-
-  it("多个 pin：pin 区内部**按打开顺序**（pin 一个不会让其他 tab 跳位置）", () => {
-    // 语义选择：pin 区按 `tabs` 的顺序，不按"pin 的先后"。
-    // 理由：用户 pin 一个 tab 时，别的 tab 不该跟着动（稳定性 > 新鲜感）。
-    const tabs = [appTab("t1", "a", true), appTab("t2", "b"), appTab("t3", "c", true)];
-    expect(orderTabs(tabs).map((t) => t.id)).toEqual(["t1", "t3", "t2"]);
-  });
-
-  it("没 pin → 原样", () => {
-    const tabs = [appTab("t1", "a"), appTab("t2", "b")];
-    expect(orderTabs(tabs).map((t) => t.id)).toEqual(["t1", "t2"]);
-  });
-
-  it("blank tab 也能被 pin（它就是一个 tab）", () => {
-    const tabs = [appTab("t1", "a"), blankTab("t2")];
-    const pinned = togglePinOf(tabs, "t2");
-    expect(orderTabs(pinned).map((t) => t.id)).toEqual(["t2", "t1"]);
-  });
-});
-
-describe("togglePinOf —— 按泊位 id", () => {
-  it("pin 再取消，回到原状", () => {
-    const tabs = [appTab("t1", "a")];
-    const once = togglePinOf(tabs, "t1");
-    expect(once[0].pinned).toBe(true);
-    expect(togglePinOf(once, "t1")[0].pinned).toBe(false);
-  });
-
-  it("不存在的 id ⇒ 原样", () => {
-    const tabs = [appTab("t1", "a")];
-    expect(togglePinOf(tabs, "nope")).toEqual(tabs);
-  });
-});
-
-// ─────────────────────────────────────────────────────────────
 // 解析 / 推导
 // ─────────────────────────────────────────────────────────────
 
@@ -310,20 +264,6 @@ describe("deriveView —— 会话持有 tab", () => {
       AGENTS,
       WBS,
     );
-    expect(v.active?.id).toBe("t1");
-  });
-
-  it("pin 的 tab 排在前面（顺序由 orderTabs 归一，组件不自己排）", () => {
-    const v = deriveView(
-      ui({
-        tabs: { a1: [appTab("t1", "w-media"), appTab("t2", "w-web", true)] },
-        activeTabByAgent: { a1: "t1" },
-      }),
-      AGENTS,
-      WBS,
-    );
-    expect(v.tabs.map((t) => t.id)).toEqual(["t2", "t1"]);
-    // active 按 id 认，不因排序改变 —— active 仍是 t1
     expect(v.active?.id).toBe("t1");
   });
 
