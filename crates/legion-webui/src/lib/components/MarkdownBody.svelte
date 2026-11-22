@@ -27,7 +27,18 @@
    * 1. **渲染 + 安全**：走 `renderBubbleMarkdown`（丢原始 HTML token + 协议白名单）
    *    ⚠️ 别在这里绕过它直接 `marked.parse` —— 内容可能来自 agent（不可信输入）
    * 2. **DOM 增强**：附件占位换卡片 / 图片失效换占位 / 点卡片打开 / 悬停预览
-   * 3. **流式性能**：`streaming` 时走纯文本（绕开 `{@html}` 的 DOM 重建，实测快 32 倍）
+   * 3. **流式频度**：⚠️ **本组件从来不降级成纯文本** ——
+ *    `streaming` 这个 prop 只影响一件事：代码高亮（`withHighlight: !streaming`）。
+ *    正文**照样**走 `renderBubbleMarkdown` + `{@html}` 全量重建。
+ *
+ *    ⇒ 流式期间的**频率**不由本组件控，由上游 `chatStore` 的合帧控
+ *    （`FLUSH_MIN_INTERVAL_MS` / `MAX_PENDING`，见 `chat/chatStore.svelte.ts`）。
+ *    改这里加节流是没用的：`$derived` 是同步求值，写个 rAF 只会得
+ *    「每次求值都排一帧」= 帧数不减，只把工作挪进帧里。
+ *
+ *    ⚠️ 这里曾写着「流式时走纯文本，绕开 `{@html}` 的 DOM 重建，实测快 32 倍」。
+ *    **那是 #134（2026-10-29）之前的事，早删了** —— 谁信了这句，就会以为
+ *    「流式性能已经处理过了」，然后去错地方找问题（2026-11-22 就有人找了半天）。
    *
    * 样式在 `$lib/markdown/bubble.css`（`.md-body` 前缀）—— 一处定义、处处可用。
    */
