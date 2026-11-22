@@ -1486,7 +1486,6 @@ const drafts = createDraftStore();
           apps={wb.workbenches}
           onActivate={(id) => wb.activateTabById(id)}
           onClose={(id) => wb.closeTabById(id)}
-          onTogglePin={(id) => wb.togglePinById(id)}
           onAddBlank={() => wb.addBlankTab()}
           onPickApp={(appId) => wb.openAppInTab(appId)}
         />

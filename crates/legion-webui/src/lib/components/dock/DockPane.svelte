@@ -84,7 +84,6 @@
     apps: Workbench[];
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
-    onTogglePin: (tabId: TabId) => void;
     onAddBlank: () => void;
     onPickApp: (appId: string) => void;
   }
@@ -96,7 +95,6 @@
     apps,
     onActivate,
     onClose,
-    onTogglePin,
     onAddBlank,
     onPickApp,
   }: Props = $props();
@@ -183,7 +181,6 @@
       {apps}
       {onActivate}
       {onClose}
-      {onTogglePin}
       {onAddBlank}
     />
 

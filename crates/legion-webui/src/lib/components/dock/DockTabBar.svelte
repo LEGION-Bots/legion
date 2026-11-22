@@ -22,18 +22,24 @@
    * 是同义反复。是 `disabled` 不是 `hidden`（位置不能跳），
    * 且必须带 `title` 说明 —— 否则它看起来就是个坏按钮。
    *
-   * ## pin 的显示规则
+   * ## pin 的界面 2026-11-22 摘掉了（煊拍）
    *
-   * | 状态 | 显示 |
+   * 摘之前：unpinned 的 tab 上并排两个图标（淡图钉 + ✕），pinned 的只有图钉。
+   * 摘的理由是**这个功能没兑现它当初的承诺**：
+   *
+   * | 当初想用它做的事 | 代码事实 |
    * |---|---|
-   * | `pinned` | 只有图钉（点它取消 pin）—— **没有 ✕**，防误关 |
-   * | 未 pin | 淡图钉（点它 pin 住）+ ✕ |
+   * | pin 时 attach MCP App | ❌ 从来不是。attach 由 `commitTabs` 按 appId 引用计数驱动，pin 不在链上 |
+   * | 重启后默认打开 pin 的 app | ❌ 不存在。`tabs` 根本不持久化（`store.svelte.ts` 内存对象） |
+   * | 置顶 + 防误关 | ✅ 唯一真实的 —— 但误关只丢「下个 turn 的界面入口」 |
    *
-   * ⚠️ 未 pin 时给两个图标是**本步的判断**（`model.ts` 只说了 pinned 要藏 ✕，
-   *    没说 pin 的入口在哪；不给入口就永远 pin 不了）。视觉上挤不挤要看真机，
-   *    已在 PR 里标出来请煊看效果再订正。
+   * ⇒ 界面上的图钉摘掉；`✕` 常驻（未 pin 时它本来就在，所以「关得掉」没变）。
+   *   从此这个 tab 条**没有任何悬停才露的隐藏动作**。
+   *
+   * ⚠️ `Tab.pinned` / `togglePinById` / `workbench/pin` 事件仍在，且已在 main 里。
+   *   清那几层另开 issue（见 #239 评论）—— 本 PR 只动尚未合入的界面层。
    */
-  import { Plus, Pin, X } from "@lucide/svelte";
+  import { Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -46,11 +52,10 @@
     apps: Workbench[];
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
-    onTogglePin: (tabId: TabId) => void;
     onAddBlank: () => void;
   }
 
-  let { tabs, activeId, apps, onActivate, onClose, onTogglePin, onAddBlank }: Props = $props();
+  let { tabs, activeId, apps, onActivate, onClose, onAddBlank }: Props = $props();
 
   /** tab 上显示的名字。blank 用「新标签页」；目录里找不到就老实显示 id。 */
   function labelOf(tab: Tab): string {
@@ -86,39 +91,20 @@
         <span class="label">{labelOf(tab)}</span>
       </Button>
 
-      {#if tab.pinned}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="act"
-          aria-label={t().workbench.unpin}
-          data-pin
-          onclick={() => onTogglePin(tab.id)}
-        >
-          <Pin class="size-3" />
-        </Button>
-      {:else}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="act dim"
-          aria-label={t().workbench.pin}
-          data-pin
-          onclick={() => onTogglePin(tab.id)}
-        >
-          <Pin class="size-3" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="act"
-          aria-label={t().dock.closeTab}
-          data-close
-          onclick={() => onClose(tab.id)}
-        >
-          <X class="size-3" />
-        </Button>
-      {/if}
+      <!--
+        ⚠️ 这里原来有两颗图钉（pinned / unpinned 各一颗），2026-11-22 摘掉。
+        剩一个常驻的 `✕` —— 它本来就在，所以「关得掉」这件事没变。
+      -->
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="act"
+        aria-label={t().dock.closeTab}
+        data-close
+        onclick={() => onClose(tab.id)}
+      >
+        <X class="size-3" />
+      </Button>
     </div>
   {/each}
 
@@ -184,20 +170,10 @@
     font-size: var(--fs-meta);
   }
 
-  /* 未 pin 的图钉：淡着，避免跟 ✕ 抢注意力 */
+  /* tab 上唯一的图标动作（✕）—— 常态安静，不抢 label 的注意力 */
   .tab :global(.act) {
     flex: 0 0 auto;
     color: var(--text-4);
-  }
-
-  .tab :global(.act.dim) {
-    color: var(--text-5);
-    opacity: 0;
-  }
-
-  /* 悬停整个 tab 才把两个动作显出来 —— 常态保持安静 */
-  .tab:hover :global(.act.dim) {
-    opacity: 1;
   }
 
   .bar :global(.add) {
