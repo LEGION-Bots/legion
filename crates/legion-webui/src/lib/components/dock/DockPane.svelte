@@ -51,13 +51,14 @@
    * ② 那样每次展开都会重新 `onMount`，宽度重新量一次 ——
    *    窗口在收起期间被拉窄了，展开时能立刻夹正确。
    *
-   * ## 宽度：三个零件别重写
+   * ## 宽度：四个零件别重写
    *
    * | 零件 | 在哪 |
    * |---|---|
    * | 动态上下限 | `rightLimits(areaW, wbOpen)` |
    * | 「怎么拉都被限位」 | `clampRightWidth(areaW, desired)` |
    * | 没量到宽时的兜底 | `dockWidth(areaW, desired)` |
+   * | 松手时该存什么 | `persistRightWidth(areaW, desired)` —— 放不下时返回 `null` = **别写** |
    *
    * ⚠️ `areaW` 是**三栏可用总宽**（父容器 `clientWidth`），**不是 `window.innerWidth`**
    * —— 外层壳有 padding，实测差 20px，用 innerWidth 会把聊天区多压 20px。
@@ -70,6 +71,7 @@
     RIGHT_WIDTH_KEY,
     dockWidth,
     parseRightWidth,
+    persistRightWidth,
   } from "$lib/layout/columns";
   import { t } from "$lib/i18n/index.svelte";
   import DockTabBar from "./DockTabBar.svelte";
@@ -144,7 +146,14 @@
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      localStorage.setItem(RIGHT_WIDTH_KEY, String(Math.round(desired)));
+      /*
+       * ⚠️ 走 `persistRightWidth()`，不裸写 `String(Math.round(desired))`：
+       *    否则「放不下时存个 0 进去」会盖掉用户上次的真实意图
+       *    （`parseRightWidth("0")` 会归默认 620，用户拖到 500 的记忆就没了）。
+       *    夹完再存 / 放不下不写这两条判据只在那个函数里有一份，见 #851。
+       */
+      const next = persistRightWidth(areaW, desired);
+      if (next !== null) localStorage.setItem(RIGHT_WIDTH_KEY, next);
     };
 
     window.addEventListener("pointermove", onMove);

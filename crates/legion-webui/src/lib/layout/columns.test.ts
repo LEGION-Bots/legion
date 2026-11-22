@@ -23,8 +23,9 @@ import {
   clampRightWidth,
   contentWidth,
   chatWidth,
+  dockWidth,
+  persistRightWidth,
   parseRightWidth,
-  parseRightOpen,
 } from "./columns";
 
 describe("常量", () => {
@@ -325,6 +326,63 @@ describe("clampRightWidth —— 怎么拉都被限位", () => {
   });
 });
 
+/**
+ * `dockWidth` 是 `DockPane` 渲染用的那个兜底 —— 之前 **零测试**。
+ *
+ * （`dock.test.ts:26` 曾写着「dockWidth() 自己有单测（columns.test.ts 那边）」——
+ *  那句话是假的，grep 只命中那句注释本身。写于 #843，2026-11-22 #851 发现并补上。）
+ */
+describe("dockWidth —— 渲染兜底（没量到宽时原样用）", () => {
+  it("⚠️ areaW = 0（首帧 / SSR）⇒ 原样返回 desired，不夹成 0", () => {
+    /*
+     * 夹就会变成 0 ⇒ 内容在 DOM 里却看不见，而 SSR 渲染测试会因此
+     * 断言不到任何东西（空 HTML），红得莫名其妙。
+     */
+    expect(dockWidth(0, 620)).toBe(620);
+    expect(dockWidth(0, 500)).toBe(500);
+  });
+
+  it("量到了就夹（跟 clampRightWidth 一致）", () => {
+    expect(dockWidth(1677, 620)).toBe(620);
+    expect(dockWidth(727, 620)).toBe(342);
+    expect(dockWidth(300, 620)).toBe(0);
+  });
+});
+
+/**
+ * ⭐ **判据搬家**（#851 A 方案）：这三条原本由 `layout.svelte.ts` 的测试守着，
+ * 但那 store 零生产消费者 —— 真正在存的是 `DockPane`。搬到这里之后：
+ * 判据只有一份，而且守的就是生产路径上那个函数。
+ */
+describe("persistRightWidth —— 右栏宽度的持久化语义（#851 从 layout.svelte.ts 迁来）", () => {
+  it("夹到动态上限再存（不原样存）", () => {
+    // stage 727 ⇒ upper = 727 - 375 - 10 = 342
+    expect(persistRightWidth(727, 620)).toBe("342");
+  });
+
+  it("⭐ 存的是夹完的值，不是原始值（换窗口不会突然变宽）", () => {
+    // 窄窗口（stage 664 ⇒ upper 279）里拖到 999 ⇒ 存 279，不存 999
+    expect(persistRightWidth(664, 999)).toBe("279");
+    // 正对照：同一个 999 在宽窗口（stage 1677 ⇒ upper 1292）下就存 999
+    // —— 证明上面那条不是「恒返回小值」的假绿
+    expect(persistRightWidth(1677, 999)).toBe("999");
+  });
+
+  it("⭐ 放不下时返回 null（= 不写，保留用户上次的意图）", () => {
+    // stage 264 放不下（avail = 264 - 385 < 0，夹成 0）
+    expect(persistRightWidth(264, 400)).toBeNull();
+  });
+
+  it("⚠️ 没量到宽（areaW = 0）也不写 —— 不知道窗口多大，夹它没依据", () => {
+    expect(persistRightWidth(0, 620)).toBeNull();
+  });
+
+  it("取整存储（拖出来的是小数）", () => {
+    expect(persistRightWidth(1677, 620.6)).toBe("621");
+    expect(persistRightWidth(1677, 620.4)).toBe("620");
+  });
+});
+
 describe("contentWidth —— 限宽公式", () => {
   it("宽屏封顶 860", () => {
     expect(contentWidth(1677)).toBe(CONTENT_MAX);
@@ -364,15 +422,3 @@ describe("parseRightWidth", () => {
   });
 });
 
-describe("parseRightOpen", () => {
-  it("默认展开（缺省 / 垃圾值都当想开）", () => {
-    expect(parseRightOpen(null)).toBe(true);
-    expect(parseRightOpen(undefined)).toBe(true);
-    expect(parseRightOpen("")).toBe(true);
-    expect(parseRightOpen("1")).toBe(true);
-  });
-
-  it("明确写 0 才是收起", () => {
-    expect(parseRightOpen("0")).toBe(false);
-  });
-});
