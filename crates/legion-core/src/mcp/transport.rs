@@ -904,62 +904,94 @@ mod tests {
         );
     }
 
-    /// 找一个**现在真的没人听**的端口。
+    /// 把合成好的 `ureq::Error` 砸进 `classify`，看看会说成人话的哪一种。
+    fn classify_of(err: ureq::Error) -> String {
+        let t = HttpTransport::with_timeout("http://127.0.0.1:1/mcp", vec![], Some(TEST_TIMEOUT));
+        t.classify(err).to_string()
+    }
+
+    /// 判据 3：**连不上 ≠ 超时**。两者下一步动作不同。
     ///
-    /// ## ⚠️ 为什么不能「bind 完就 drop，然后直接连」（2026-11-22 Windows CI 踩的）
+    /// ## ⚠️ 这条为什么不用真端口（2026-11-22 被 Windows CI 教了两次）
     ///
-    /// 早先这条测试是：`bind(0)` → `drop(l)` → 直接去连那个端口。
-    /// macOS 上一直绿，**Windows 上红了一次**，报的是：
+    /// 第一版真的去连一个「刚 bind 完就 drop」的端口。macOS 绿，Windows 红：
     ///
     /// ```text
     /// 应说「连接失败」，实际：请求超时：800ms 内 server 没回完响应（卡在「global」）
     /// ```
     ///
-    /// 不是代码错，是**测试没造出它要验的条件**：刚 drop 的端口是个现成的空闲端口，
-    /// 同进程里并行的测试（`silent_server` 也在 `bind(0)`）很可能下一秒就把它抢走 ——
-    /// 于是「去连一个没人听的端口」变成了「去连一个只听不回的端口」→ 当然超时。
+    /// 报的是超时而不是拒连 ⇒ 它其实**连上了**：那个刚释放的空闲端口被同进程里并行
+    /// 跑着的 `silent_server` 测试抢走，「连一个没人听的端口」变成了「连一个只听不回的端口」。
     ///
-    /// ⇒ 必须**边试边探测**：真的连一下，确认拿到的是 `ConnectionRefused` 才用这个端口。
-    fn port_that_refuses() -> u16 {
-        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-        for _ in 0..20 {
-            let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
-            let port = l.local_addr().unwrap().port();
-            drop(l);
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            match TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return port,
-                // 被抢了 / 超时 ⇒ 这个端口不能当样本，换一个
-                _ => continue,
-            }
-        }
-        panic!("这台机器上造不出「连接被拒」的条件（20 个端口全被抢）—— 是环境问题，不是代码问题")
-    }
-
-    /// 判据 3：**连不上 ≠ 超时**。两者下一步动作不同。
+    /// 改成「边试边真连一次，确认拿到 ConnectionRefused 再用」之后，Windows **又红了**：
+    ///
+    /// ```text
+    /// 这台机器上造不出「连接被拒」的条件（20 个端口全被抢）
+    /// ```
+    ///
+    /// 20 次全失败 —— 这不是竞态（竞态会偶尔成），是 Windows 报拒连比 300ms 慢。
+    ///
+    /// ⇒ 结论不是「再加点重试」，而是**这个判据不该依赖操作系统倒底吐哪个变体**。
+    /// 下面用构造出来的错误直接砸 `classify`：确定、跳平台、毫秒级。
+    /// 真实 ureq 路径由 `unresolvable_host_*`（真 DNS 失败）和 `times_out_*`（真 TCP server）看着。
     #[test]
     fn connection_refused_is_not_reported_as_a_timeout() {
-        let mut t =
-            HttpTransport::with_timeout(&url_of(port_that_refuses()), vec![], Some(TEST_TIMEOUT));
-        let msg = t
-            .request(1, "tools/call", json!({}))
-            .expect_err("连不上不该成功")
-            .to_string();
-
+        // macOS 实测拒连走的是这个（**不是** `ConnectionFailed` 变体）
+        let msg = classify_of(ureq::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "refused",
+        )));
         assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
         assert!(
             !msg.contains("请求超时"),
             "「连不上」被报成「超时」了 —— 用户会去等一个永远不会来的回包：{msg}"
         );
+
+        // 同一意思的其它写法必须归同一类 —— 这正是 `#[non_exhaustive]` 存在的理由：
+        // 我枚举不全，所以设计上就不能靠枚举。
+        for e in [
+            ureq::Error::ConnectionFailed,
+            ureq::Error::HostNotFound,
+            ureq::Error::BadUri("nope".into()),
+        ] {
+            let msg = classify_of(e);
+            assert!(msg.contains("连接失败"), "这个变体应归「连接失败」：{msg}");
+            assert!(!msg.contains("请求超时"), "这个变体被报成「超时」了：{msg}");
+        }
     }
 
-    /// 判据 3 的另一个入口：**域名解析不到**也是「连不上」，不是「它不回包」。
+    /// 反过来：**真的超时不能报成「连不上」**（否则用户会去改地址）。
+    #[test]
+    fn timeout_is_reported_as_timeout_not_as_connection_failure() {
+        let msg = classify_of(ureq::Error::Timeout(ureq::Timeout::Global));
+        assert!(msg.contains("请求超时"), "应说「请求超时」，实际：{msg}");
+        assert!(!msg.contains("连接失败"), "超时被报成「连不上」了：{msg}");
+        // 文案里的秒数必须是**实际配置的那个值**，不是常量
+        assert!(
+            msg.contains(&format!("{TEST_TIMEOUT:?}")),
+            "文案里应写实配的 {:?}：{msg}",
+            TEST_TIMEOUT
+        );
+        // ⚠️ 这句警告不能丢：超时 ≠ 没执行
+        assert!(
+            msg.contains("超时 ≠ 它没执行"),
+            "丢了「写操作先确认」的警告：{msg}"
+        );
+    }
+
+    /// 第三类：server 回了，但是个错 —— 既不是超时也不是连不上。
+    #[test]
+    fn http_status_error_is_reported_as_such() {
+        let msg = classify_of(ureq::Error::StatusCode(404));
+        assert!(msg.contains("HTTP 404"), "应带上状态码：{msg}");
+        assert!(!msg.contains("请求超时"), "HTTP 404 不是超时：{msg}");
+        assert!(!msg.contains("连接失败"), "HTTP 404 不是连不上：{msg}");
+    }
+
+    /// **域名解析不到**也是「连不上」——这条走真实 ureq，不走合成错误。
     ///
-    /// 这条**不依赖网络也不依赖端口** —— `.invalid` 是 RFC 2606 保留 TLD，
-    /// 保证解析不到。用它是因为上面那条还得靠「真造出拒连」，而这条是确定性的。
-    ///
-    /// ⚠️ 测它还有实际意义：用户最常见的「连不上」其实就是**地址打错**（主机名不对），
-    ///    而那时候报「请求超时」会把人带到“等”而不是“改地址”上去。
+    /// `.invalid` 是 RFC 2606 保留 TLD，保证解析不到，不靠外网也不靠端口。
+    /// 而且「地址打错」才是用户最常见的「连不上」—— 报「请求超时」会把人带到「等」而非「改地址」。
     #[test]
     fn unresolvable_host_is_reported_as_connection_failure() {
         let mut t = HttpTransport::with_timeout(
