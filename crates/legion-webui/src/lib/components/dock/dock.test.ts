@@ -50,6 +50,7 @@ function renderDock(over: {
   tabs?: Tab[];
   active?: Tab | null;
   activeApp?: (typeof WORKBENCHES)[number] | null;
+  agentId?: string | null;
 }): string {
   const tabs = over.tabs ?? [];
   const active = "active" in over ? (over.active ?? null) : null;
@@ -59,6 +60,10 @@ function renderDock(over: {
       active,
       activeApp: over.activeApp ?? null,
       apps: WORKBENCHES,
+      // ⚠️ 默认给一个 id：住户挂 iframe 要它（runtimes 的实例是 (会话, 工作台) 各一份）
+      //    ⚠️ 不能用 `?? "adai"` —— 那会把**显式传的 null**（“没选中会话”那个用例）
+      //    换回 “adai”，后面那条断言就变成验一个永远不会进的分支。
+      agentId: over.agentId === undefined ? "adai" : over.agentId,
       onActivate: noop,
       onClose: noop,
       onAddBlank: noop,
@@ -67,13 +72,16 @@ function renderDock(over: {
   }).body;
 }
 
-/** 目录里第一个有 `demo` 的 app（住户内容可渲染的那个） */
-const withDemo = WORKBENCHES.find((w) => w.demo)!;
-/** 目录里那个只有 `mcp`、没有 `demo` 的 app */
-const noDemo = WORKBENCHES.find((w) => !w.demo)!;
+/** 目录里有 `mcp` 的 app（住户会真挂 iframe 的那种） */
+const withMcp = WORKBENCHES.find((w) => w.mcp)!;
+/** 目录里没有 `mcp` 的 app（只有名字和来源条） */
+const noMcp = WORKBENCHES.find((w) => !w.mcp)!;
+
+// ⚠️ 目录里两种都得有 —— 否则下面那几条断言就是在“验一个不存在的分支”
+if (!withMcp || !noMcp) throw new Error("WORKBENCHES 必须同时有带 mcp 和不带 mcp 的样本");
 
 const blank: Tab = blankTab("tab-1");
-const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withDemo.id } };
+const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withMcp.id } };
 
 describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支）", () => {
   it("⭐ 0 个 tab ⇒ 启动台（不是空态）", () => {
@@ -81,7 +89,7 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     expect(out).toContain('data-testid="dock-launchpad"');
     expect(out).toContain(t().dock.launchTitle);
     // 目录里的 app 都要列出来（「能开什么」）
-    expect(out).toContain(withDemo.name);
+    expect(out).toContain(withMcp.name);
     // 负向：不能是住户
     expect(out).not.toContain('data-testid="dock-resident"');
   });
@@ -103,21 +111,65 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
   });
 
   it("有 app 的 tab ⇒ 住户（不再是启动台）", () => {
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
-    expect(out).toContain('data-testid="dock-resident"');
-    expect(out).toContain(`data-app="${withDemo.id}"`);
-    // 住户内容真的画出来了（demo 的 sub 是夹具里的字面量）
-    expect(out).toContain(withDemo.demo!.sub);
-    // 负向：不能同时还在画启动台
-    expect(out).not.toContain('data-testid="dock-launchpad"');
-  });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain('data-testid="dock-resident"');
+      expect(out).toContain(`data-app="${withMcp.id}"`);
+      // 负向：不能同时还在画启动台
+      expect(out).not.toContain('data-testid="dock-launchpad"');
+    });
 
-  it("没有 demo 的 app ⇒ 住户，但老实说「需要 MCP」而不是编内容", () => {
-    const tab: Tab = { id: "tab-3", target: { kind: "app", appId: noDemo.id } };
-    const out = renderDock({ tabs: [tab], active: tab, activeApp: noDemo });
-    expect(out).toContain('data-testid="dock-resident"');
-    expect(out).toContain(t().dock.needsMount);
-  });
+    /**
+     * ⭐⭐ 住户走**真 host**：有 `mcp` 就必须有 `<iframe>` 可挂。
+     *
+     * ⚠️ 这条只验 DOM 形状 —— `runtimes.sync()` 在 `$effect` 里调，
+     *    SSR **不跑 effect**，所以「真挂上去、iframe 真拿到内容」只能在
+     *    真浏览器里验（PR 里贴了截图）。别在这条上假装验了端到端。
+     */
+    it("⭐ 有 mcp 的 app ⇒ 住户里有 iframe（住户要拿它挂 View）", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toMatch(/<iframe[^>]*class="[^"]*rs-frame/);
+    });
+
+    /**
+     * 住户必须报出自己连的是哪个 server。
+     *
+     * ⚠️ 单独一条，不跟上面 iframe 那条混 —— 「一条测试守两件事」的后果是
+     * 坏了之后看不出是哪件坏的（#239 判据里「判据只写一处」同一条道理）。
+     * 它守的是可见性：连不上时人得知道该去查哪个 server。
+     */
+    it("住户报出自己连的 serverId（连不上时人要查得着）", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain(withMcp.mcp!.serverId);
+    });
+
+    /**
+     * ⭐⭐ **负向：没有 `mcp` 的 app 绝不许挂 iframe。**
+     *
+     * 一个没 server 的 app 给了 iframe，结果就是一片白 —— 人看不出是
+     * 「还没接」还是「接坏了」。这条断言就是那个分界线。
+     */
+    it("⭐⭐ 没有 mcp 的 app ⇒ 老实说「还没有 server」，且**没有** iframe", () => {
+      const tab: Tab = { id: "tab-3", target: { kind: "app", appId: noMcp.id } };
+      const out = renderDock({ tabs: [tab], active: tab, activeApp: noMcp });
+      expect(out).toContain('data-testid="dock-resident"');
+      expect(out).toContain(t().dock.needsMount);
+      // 负向 ①：不能挂 iframe（会是白屏，看不出是没接还是坏了）
+      expect(out).not.toContain("<iframe");
+      // 负向 ②：不能编一段假内容顶上（2026-11-22 删掉的那批 demo 就是它）
+      expect(out).not.toContain("data-testid=\"dock-resident-status\"");
+    });
+
+    /** 没选中会话时不能编一个 agentId —— 明说 */
+    it("有 mcp 但没选中会话 ⇒ 说「先选一个伙伴」，不编 id", () => {
+      const out = renderDock({
+        tabs: [appTab],
+        active: appTab,
+        activeApp: withMcp,
+        agentId: null,
+      });
+      expect(out).toContain(t().dock.needsAgent);
+      expect(out).not.toContain("<iframe");
+    });
 
   it("tab 指向的 app 在目录里找不到 ⇒ 落回启动台（不画空白）", () => {
     const ghost: Tab = { id: "tab-4", target: { kind: "app", appId: "no-such-app" } };
@@ -162,12 +214,12 @@ describe("右栏容器 —— tab 条", () => {
   it("⭐ pin 的界面 2026-11-22 摘了，pin 本身 #844 也清了：**没有任何图钉**", () => {
     // 摘的理由见 DockTabBar 顶部注释：pin 当年想做的三件事里两件根本不存在。
     // 这条断言**结构上可失败** —— 谁把图钉加回来（不先改这条）立刻红。
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
     expect(out).not.toContain("data-pin");
   });
 
   it("✕ 常驻：每个 tab 都关得掉", () => {
-    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
     expect(out).toContain("data-close");
   });
 
