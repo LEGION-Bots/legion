@@ -181,6 +181,24 @@ export const en: Messages = {
     closeOverlay: "Close workbench (Esc)",
   },
 
+  /**
+   * ⭐ **Right-dock tab container + launchpad** (#239 step 2).
+   *
+   * ⚠️ Separate from the `workbench` block above on purpose — that one means
+   * "open = register / close = unmount" (tool face). This one means
+   * "browser tab" (UI face). The ✕ on a tab closes the **berth**, not the app.
+   */
+  dock: {
+    launchTitle: "Open an app",
+    launchEmpty: "No apps available yet",
+    addTab: "New tab",
+    addTabDisabled: "You're already on the launchpad — just pick an app below",
+    closeTab: "Close this tab",
+    blankTab: "New tab",
+    resize: "Drag to resize the right dock",
+    needsMount: "This app needs an MCP connection — its UI isn't wired up yet",
+  },
+
   viewer: {
     missingFile: "Missing ?file= parameter",
     loading: "Loading…",

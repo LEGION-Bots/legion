@@ -92,6 +92,7 @@ import { cn } from "$lib/utils.js";
   import AgentName from "$lib/components/AgentName.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
+  import DockPane from "$lib/components/dock/DockPane.svelte";
   import HotkeyHost from "$lib/hotkeys/HotkeyHost.svelte";
   import { verifyHotkeyWiring } from "$lib/hotkeys/dispatcher";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
@@ -1457,6 +1458,39 @@ const drafts = createDraftStore();
           </div>
         {/if}
       </div>
+
+      <!--
+        ⭐⭐ **右栏 dock 容器**（#239 第二步）
+
+        ## 为什么是 `{#if}` 而不是 `display: none`
+
+        收起态下连 DOM 都不该有 ——「看不见但存在」的容器仍然会吃到
+        点击和滚动。顺带一个好处：每次展开都重新 mount，
+        `DockPane` 的 `onMount` 会重新量一次宽度 ⇒ 窗口在收起期间被拉窄了，
+        展开时立刻夹对。
+
+        ## 为什么宽度/拖拽在组件里，而数据在这里传
+
+        数据是**推导结果**（`view.tabs / active / activeApp`），只有这里拿得到；
+        宽度是**组件自己的渲染细节**（量父容器 + 持久化），不该污染 App。
+
+        ⚠️ 回调全部是 `*ById` 那三个 —— `appId` 和 `tabId` 都是 `string`，
+           TypeScript 分不出来，传错不报错、只会静默什么都不做。
+           （`openAppInTab` 是个例外名字：它的参数确实是 `appId`。）
+      -->
+      {#if !view.collapsed}
+        <DockPane
+          tabs={view.tabs}
+          active={view.active}
+          activeApp={view.activeApp}
+          apps={wb.workbenches}
+          onActivate={(id) => wb.activateTabById(id)}
+          onClose={(id) => wb.closeTabById(id)}
+          onTogglePin={(id) => wb.togglePinById(id)}
+          onAddBlank={() => wb.addBlankTab()}
+          onPickApp={(appId) => wb.openAppInTab(appId)}
+        />
+      {/if}
     </div>
     {/if}
   </Sidebar.Inset>

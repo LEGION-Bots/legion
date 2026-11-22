@@ -1,0 +1,275 @@
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 chat-dock-toggle.test.ts）
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { render } from "svelte/server";
+import type { Tab } from "$lib/workbench/model";
+import { blankTab } from "$lib/workbench/model";
+import { WORKBENCHES } from "$lib/workbench/fixtures";
+import { t } from "$lib/i18n/index.svelte";
+import DockPane from "./DockPane.svelte";
+
+/**
+ * ⭐⭐ **右栏 dock 容器 —— 渲染断言**（#239 第二步）。
+ *
+ * ## 为什么用 `svelte/server` 而不是单测 store
+ *
+ * store 的 42 条测试已经绿了，但它们证明不了**容器有没有画对**。
+ * `b0bbb7f` 那次就是这么漏的：数据层全绿，界面上一个 tab 都不显示。
+ *
+ * ⇒ 判据：**测了零件不等于测了接线。** 这里走真的组件编译产物，
+ *    `body` 就是浏览器里会拿到的那个 HTML。
+ *
+ * ## 这里**测不到**的东西（别假装覆盖了）
+ *
+ * - **点击**：SSR 没有 DOM 事件。`onActivate` / `onClose` / `onPickApp` 走的是
+ *   哪个 store 动作，靠 `App.svelte` 里那几行绑定 + 真机手点验（PR 里贴了截图）。
+ * - **拖拽调宽**：要真 DOM。`dockWidth()` 自己有单测（`columns.test.ts` 那边）。
+ * - **收起态**：`collapsed` 时 `App.svelte` 根本不挂载本组件 ⇒ 不在这个文件的射程里。
+ */
+
+/**
+ * 剥掉注释再断言。
+ *
+ * ⚠️⚠️ 这个**必须有**：这些文件的注释里大段复述了模板/代码内容
+ * （`tabs[`、`contentKindOf`、`wb.closeTab(`、`{#if !view.collapsed}` 都出现过），
+ * 不剥的话「注入后必须红」的断言会**命中注释**而永远绿 —— 自己骗自己。
+ * 同一个坑见 `chat-dock-toggle.test.ts` / `bubble-css.test.ts`。
+ */
+function stripComments(s: string): string {
+  return s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^[ \t]*\/\/.*$/gm, "");
+}
+
+const noop = () => {};
+
+function renderDock(over: {
+  tabs?: Tab[];
+  active?: Tab | null;
+  activeApp?: (typeof WORKBENCHES)[number] | null;
+}): string {
+  const tabs = over.tabs ?? [];
+  const active = "active" in over ? (over.active ?? null) : null;
+  return render(DockPane, {
+    props: {
+      tabs,
+      active,
+      activeApp: over.activeApp ?? null,
+      apps: WORKBENCHES,
+      onActivate: noop,
+      onClose: noop,
+      onTogglePin: noop,
+      onAddBlank: noop,
+      onPickApp: noop,
+    },
+  }).body;
+}
+
+/** 目录里第一个有 `demo` 的 app（住户内容可渲染的那个） */
+const withDemo = WORKBENCHES.find((w) => w.demo)!;
+/** 目录里那个只有 `mcp`、没有 `demo` 的 app */
+const noDemo = WORKBENCHES.find((w) => !w.demo)!;
+
+const blank: Tab = blankTab("tab-1");
+const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withDemo.id } };
+
+describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支）", () => {
+  it("⭐ 0 个 tab ⇒ 启动台（不是空态）", () => {
+    const out = renderDock({ tabs: [], active: null });
+    expect(out).toContain('data-testid="dock-launchpad"');
+    expect(out).toContain(t().dock.launchTitle);
+    // 目录里的 app 都要列出来（「能开什么」）
+    expect(out).toContain(withDemo.name);
+    // 负向：不能是住户
+    expect(out).not.toContain('data-testid="dock-resident"');
+  });
+
+  it("⭐⭐ 一个 blank tab ⇒ **还是启动台**（这条是「新标签页画成一片白」的唯一防线）", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    expect(out).toContain('data-testid="dock-launchpad"');
+    expect(out).toContain(t().dock.launchTitle);
+    // 负向：blank tab 绝不能画成住户
+    expect(out).not.toContain('data-testid="dock-resident"');
+  });
+
+  it("0 个 tab 和 blank tab 画的是**同一个画面**（同一组件、同一布局）", () => {
+    const a = renderDock({ tabs: [], active: null });
+    const b = renderDock({ tabs: [blank], active: blank });
+    // 两条 HTML 里「启动台那一段」必须逐字相同 —— 否则人会觉得关光 = 出错了
+    const cut = (s: string) => s.slice(s.indexOf('data-testid="dock-launchpad"'));
+    expect(cut(b).startsWith(cut(a))).toBe(true);
+  });
+
+  it("有 app 的 tab ⇒ 住户（不再是启动台）", () => {
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    expect(out).toContain('data-testid="dock-resident"');
+    expect(out).toContain(`data-app="${withDemo.id}"`);
+    // 住户内容真的画出来了（demo 的 sub 是夹具里的字面量）
+    expect(out).toContain(withDemo.demo!.sub);
+    // 负向：不能同时还在画启动台
+    expect(out).not.toContain('data-testid="dock-launchpad"');
+  });
+
+  it("没有 demo 的 app ⇒ 住户，但老实说「需要 MCP」而不是编内容", () => {
+    const tab: Tab = { id: "tab-3", target: { kind: "app", appId: noDemo.id } };
+    const out = renderDock({ tabs: [tab], active: tab, activeApp: noDemo });
+    expect(out).toContain('data-testid="dock-resident"');
+    expect(out).toContain(t().dock.needsMount);
+  });
+
+  it("tab 指向的 app 在目录里找不到 ⇒ 落回启动台（不画空白）", () => {
+    const ghost: Tab = { id: "tab-4", target: { kind: "app", appId: "no-such-app" } };
+    const out = renderDock({ tabs: [ghost], active: ghost, activeApp: null });
+    expect(out).toContain('data-testid="dock-launchpad"');
+  });
+});
+
+describe("右栏容器 —— tab 条", () => {
+  it("每个 tab 都画出来了（数量对得上）", () => {
+    const tabs: Tab[] = [blank, appTab];
+    const out = renderDock({ tabs, active: blank });
+    const hits = out.match(/data-tab="/g) ?? [];
+    expect(hits.length).toBe(2);
+  });
+
+  it("⭐⭐ 0 个 tab 时 ＋ 是 **disabled**（煊 11:58 拍：0 tab 时画面已经是启动台）", () => {
+    const out = renderDock({ tabs: [], active: null });
+    // 拿出 data-add 那个按钮的整个开标签，断言里面有 disabled
+    const tag = out.match(/<button[^>]*data-add[^>]*>/)?.[0] ?? "";
+    expect(tag, "找不到 data-add 按钮").not.toBe("");
+    /*
+     * ⚠️ 必须匹配**属性**（Svelte SSR 出的是 `disabled=""`，所以认 `=` 或空格）。
+     *    写成 `toContain("disabled")` 会是假绿 —— `Button` 基元的 class 串里
+     *    永远带着 `disabled:pointer-events-none disabled:opacity-50`，
+     *    那条断言不加 `disabled` 属性也照样通过。（写完第一版就这么撞的。）
+     */
+    expect(tag).toMatch(/\sdisabled(=|\s|>)/);
+    // 且必须解释为什么不可点（否则看起来就是个坏按钮）
+    expect(out).toContain(t().dock.addTabDisabled);
+  });
+
+  it("有 tab 时 ＋ 可点，且禁用理由不再出现在 DOM 里", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    const tag = out.match(/<button[^>]*data-add[^>]*>/)?.[0] ?? "";
+    expect(tag).not.toBe("");
+    // ⚠️ 同上：只认属性，不认 class 里的 `disabled:` utility
+    expect(tag).not.toMatch(/\sdisabled(=|\s|>)/);
+    expect(out).not.toContain(t().dock.addTabDisabled);
+  });
+
+  it("⭐ pin 的 tab **没有 ✕**（防误关）", () => {
+    const pinned: Tab = { ...appTab, id: "tab-5", pinned: true };
+    const out = renderDock({ tabs: [pinned], active: pinned, activeApp: withDemo });
+    expect(out).not.toContain("data-close");
+    // 但图钉要在（点它取消 pin）
+    expect(out).toContain("data-pin");
+  });
+
+  it("未 pin 的 tab 有 ✕", () => {
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withDemo });
+    expect(out).toContain("data-close");
+    expect(out).toContain("data-pin");
+  });
+
+  it("blank tab 在 tab 条上叫「新标签页」", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    expect(out).toContain(t().dock.blankTab);
+  });
+
+  it("激活的 tab 有 aria-selected=true（读屏要知道现在在哪个）", () => {
+    const tabs: Tab[] = [blank, appTab];
+    const out = renderDock({ tabs, active: blank });
+    expect(out).toContain('aria-selected="true"');
+    expect(out).toContain('aria-selected="false"');
+  });
+});
+
+/**
+ * ⭐ 判据（一票否决）：**容器不许持有 tab 状态**。
+ *
+ * 这是 #239 §三 那条，写成测试而不是写在注释里 ——
+ * 「容器自己改 tabs」的后果（双 tab 关一个把另一个的 iframe 断掉）
+ * 在 store 的测试里**永远是绿的**，只能靠这条守。
+ */
+describe("右栏容器 —— 不许持有 tab 状态（#239 §三）", () => {
+  const files = ["DockPane.svelte", "DockTabBar.svelte", "LaunchPad.svelte", "DockResident.svelte"];
+
+  for (const f of files) {
+    it(`${f}：没有 tabs[...] 下标写、没有 [...tabs 重建`, () => {
+      const src = stripComments(readFileSync(new URL(`./${f}`, import.meta.url), "utf8"));
+      expect(src, `${f} 在下标写 tabs`).not.toMatch(/\btabs\[/);
+      expect(src, `${f} 在重建 tabs 数组`).not.toMatch(/=\s*\[\.\.\.tabs/);
+    });
+  }
+
+  it("DockPane 只从 props 拿 tabs（$props 解构里有 tabs）", () => {
+    const src = stripComments(readFileSync(new URL("./DockPane.svelte", import.meta.url), "utf8"));
+    expect(src).toMatch(/\btabs,\s*\n/);
+  });
+});
+
+/**
+ * ⭐ **D-1 的机器化**：界面层只许用 `*ById` 那三个动作。
+ *
+ * `appId` 和 `tabId` 都是 `string`，TypeScript **分不出来**。
+ * 把 `closeTabById(tabId)` 写成 `closeTab(appId)` 不会报错，
+ * 只会「静默什么都不做」或者「一次关掉同一个 app 的所有 tab」——
+ * 而且 `store` 的测试照样全绿（它测的是 store，不是这里怎么调的）。
+ *
+ * ⇒ 只能靠源码断言守。这是一条**结构上可失败**的断言：
+ *    写成非 `ById` 版本立刻红。
+ */
+describe("右栏容器 —— 界面层只调 `*ById`（D-1）", () => {
+  const app = stripComments(readFileSync(new URL("../../../App.svelte", import.meta.url), "utf8"));
+
+  it("不用 `wb.closeTab` / `openTab` / `activateTab` / `togglePin`（事件层语义）", () => {
+    // ⚠️ 注意 `openAppInTab` 是合法的：它的参数**确实**是 appId
+    for (const bad of ["closeTab(", "openTab(", "activateTab(", "togglePin("]) {
+      expect(app, `App.svelte 调了事件层的 wb.${bad}`).not.toContain(`wb.${bad}`);
+    }
+  });
+
+  it("用的是 `wb.closeTabById` / `activateTabById` / `togglePinById` / `openAppInTab`", () => {
+    expect(app).toContain("wb.closeTabById");
+    expect(app).toContain("wb.activateTabById");
+    expect(app).toContain("wb.togglePinById");
+    expect(app).toContain("wb.openAppInTab");
+  });
+});
+
+/**
+ * ⭐ **D-3 的机器化**：`collapsed` 只由人的显式 toggle 驱动。
+ *
+ * 判据②（展开 ⇔ 至少一个 tab）2026-11-22 已作废 —— 空容器就是启动台页。
+ * `hidePane()` 是给那条作废判据预备的，现在零调用方；一旦有人调它，
+ * 「关光最后一个 tab ⇒ 栏自己没了」会以「顺手优化」的名义回来。
+ */
+describe("右栏容器 —— `collapsed` 只跟人的意图走（D-3）", () => {
+  it("界面里没有任何地方调 `wb.hidePane()`", () => {
+    for (const f of [
+      "../../../App.svelte",
+      "./DockPane.svelte",
+      "./DockTabBar.svelte",
+      "./LaunchPad.svelte",
+      "./DockResident.svelte",
+    ]) {
+      const src = stripComments(readFileSync(new URL(f, import.meta.url), "utf8"));
+      expect(src, `${f} 调了 hidePane`).not.toContain("hidePane(");
+    }
+  });
+
+  it("`collapsed` 的判定不看 tab 数量（写成 `tabs.length === 0` 就红）", () => {
+    // 收起态是 `App.svelte` 里 `{#if !view.collapsed}` 那一个条件
+    const app = stripComments(readFileSync(new URL("../../../App.svelte", import.meta.url), "utf8"));
+    // 反面：不允许出现「collapsed 和 tab 数量」同处一个条件的写法
+    expect(app).not.toMatch(/collapsed\s*=\s*[^;\n]*tabs\.length/);
+    expect(app).not.toMatch(/tabs\.length\s*===\s*0[^;\n]*collapsed/);
+    /*
+     * 正面钉一次：挂载条件**就是** `!view.collapsed`。
+     * 写成 `{#if view.tabs.length > 0}`（"没 tab 就别显示栏"）读着很合理，
+     * 但那正是被判据②带回来的东西 —— 空容器是启动台，不是该消失。
+     */
+    expect(app).toContain("{#if !view.collapsed}");
+  });
+});

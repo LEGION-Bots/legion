@@ -364,3 +364,29 @@ export function parseRightOpen(raw: string | null | undefined): boolean {
   if (raw === "0") return false;
   return true;  // 默认展开（缺省/垃圾值都当"想开"）
 }
+
+/**
+ * 右栏**实际渲染宽度** —— 给容器组件用的那一层兜底（#239 第二步）。
+ *
+ * ## 为什么需要它，而不是直接 `clampRightWidth()`
+ *
+ * `clampRightWidth(areaW, desired)` 在 `areaW = 0` 时返回 **0**
+ * （`rightLimits(0).upper = max(0, 0-375-10) = 0`）。
+ * 而「还没测到容器宽」恰好就是 `areaW = 0`：
+ *
+ * - **首帧**：`ResizeObserver` 的回调还没来
+ * - **SSR**（`svelte/server` 的 `render()`）：根本没有 DOM
+ *
+ * 这两种情况下 `clampRightWidth` 会把右栏压成 0 宽 ⇒ 内容仍在 DOM 里但看不见，
+ * 而 SSR 渲染测试**会因此断言不到任何东西**（空 HTML），红得莫名其妙。
+ *
+ * ⇒ 判据：**没量到就用「用户想要的宽度」原样渲染，量到了才夹。**
+ *   夹的目的是「别把聊天区挤爆」，而没量到时连窗口多大都不知道，夹它毫无依据。
+ *
+ * @param areaW  三栏可用总宽（**不是 `window.innerWidth`**，见 `rightLimits`）
+ * @param desired 用户想要的宽度（内存里的 / `localStorage` 里读出来的）
+ */
+export function dockWidth(areaW: number, desired: number): number {
+  if (!(areaW > 0)) return Math.max(0, desired);
+  return clampRightWidth(areaW, desired);
+}

@@ -1,0 +1,260 @@
+<script lang="ts">
+  /**
+   * ⭐⭐ **右栏 dock 容器**（#239 第二步）。
+   *
+   * ## 它是什么
+   *
+   * 一个 **tab 容器**（跟浏览器 / VS Code 的 dock 同构）：
+   *
+   * ```
+   * ┌─ tab 条（高 = 聊天头 42px） ──────────────┬─ ＋ ─┐
+   * │ [新标签页]  [自媒体工作台]  [股票 📌]     │      │
+   * ├───────────────────────────────────────────┴──────┤
+   * │                                                    │
+   * │   内容区：启动台 / 住户                            │
+   * │                                                    │
+   * └────────────────────────────────────────────────────┘
+   * ```
+   *
+   * ## ⚠️⚠️ 一票否决：容器**不许**持有 tab 状态
+   *
+   * 判据（#239 §三）：本目录里 `grep -n "tabs\["` 和 `grep -n "= \[\\.\\.\\.tabs"`
+   * 必须 **0 命中**。只许读 props、只许调传进来的回调。
+   *
+   * 为什么这么硬：`store.svelte.ts` 的 `commitTabs(after, syncAppIds)` 一次干三件事
+   * （排序 / active 落位 / **MCP detach 的引用计数**）。容器自己改 `tabs`，
+   * 双 tab 场景下关一个会把另一个的 iframe 断掉，而所有测试仍然是绿的 ——
+   * 因为测试测的是 store，不是容器。
+   *
+   * ## ⚠️ 内容分派：三分支 → 两支，**别写成 `active === null`**
+   *
+   * | `active` | `activeApp` | 画什么 |
+   * |---|---|---|
+   * | `null`（0 tab） | `null` | 启动台 |
+   * | blank tab | `null` | **启动台**（不是空白！） |
+   * | 有 app | 那个 app | 住户 |
+   *
+   * ⭐ 模板里写的是 `{#if activeApp}`，**不是** `{#if active}` —— 这一条
+   * 是「点 ＋ 开出来的新标签页画成一片白」那个 bug 的唯一防线。
+   *
+   * ⚠️ 别为了「让判据有个名字」再抽一层 `contentKindOf(view)`：
+   *    抽了就会变成**两处判据**（函数算一个 kind，模板再 `&& activeApp` 一次），
+   *    互相兜住 ⇒ 注入「把分派改回 active === null」时测试**不会红**。
+   *    这是本文件真撞过一次的事，不是假想。
+   *
+   * ## ⚠️ 关闭态**不在这里**判断
+   *
+   * `collapsed` 由 `App.svelte` 的 `{#if !view.collapsed}` 决定是否挂载本组件。
+   * 两个理由：
+   * ① 收起时连 DOM 都不该有（不是 `display:none`）——
+   *    「看不见但存在」的容器仍然会吃到点击和滚动；
+   * ② 那样每次展开都会重新 `onMount`，宽度重新量一次 ——
+   *    窗口在收起期间被拉窄了，展开时能立刻夹正确。
+   *
+   * ## 宽度：三个零件别重写
+   *
+   * | 零件 | 在哪 |
+   * |---|---|
+   * | 动态上下限 | `rightLimits(areaW, wbOpen)` |
+   * | 「怎么拉都被限位」 | `clampRightWidth(areaW, desired)` |
+   * | 没量到宽时的兜底 | `dockWidth(areaW, desired)` |
+   *
+   * ⚠️ `areaW` 是**三栏可用总宽**（父容器 `clientWidth`），**不是 `window.innerWidth`**
+   * —— 外层壳有 padding，实测差 20px，用 innerWidth 会把聊天区多压 20px。
+   */
+  import { onMount } from "svelte";
+  import type { Tab, TabId, Workbench } from "$lib/workbench/model";
+  import {
+    DEFAULT_RIGHT_WIDTH,
+    GUTTER,
+    RIGHT_WIDTH_KEY,
+    dockWidth,
+    parseRightWidth,
+  } from "$lib/layout/columns";
+  import { t } from "$lib/i18n/index.svelte";
+  import DockTabBar from "./DockTabBar.svelte";
+  import DockResident from "./DockResident.svelte";
+  import LaunchPad from "./LaunchPad.svelte";
+
+  interface Props {
+    tabs: Tab[];
+    active: Tab | null;
+    activeApp: Workbench | null;
+    /** 应用目录（`wb.workbenches`）—— 启动台要展示「能开什么」 */
+    apps: Workbench[];
+    onActivate: (tabId: TabId) => void;
+    onClose: (tabId: TabId) => void;
+    onTogglePin: (tabId: TabId) => void;
+    onAddBlank: () => void;
+    onPickApp: (appId: string) => void;
+  }
+
+  let {
+    tabs,
+    active,
+    activeApp,
+    apps,
+    onActivate,
+    onClose,
+    onTogglePin,
+    onAddBlank,
+    onPickApp,
+  }: Props = $props();
+
+  let rootEl = $state<HTMLDivElement | null>(null);
+  /** 父容器宽度（三栏可用总宽）。0 = 还没量到（首帧 / SSR）。 */
+  let areaW = $state(0);
+  /** 用户想要的宽度（内存里的意图；松手才落盘） */
+  let desired = $state(DEFAULT_RIGHT_WIDTH);
+
+  const width = $derived(dockWidth(areaW, desired));
+
+  onMount(() => {
+    // ⚠️ 先读持久化值再挂 observer —— 顺序反了会先按默认值画一帧再跳变
+    desired = parseRightWidth(localStorage.getItem(RIGHT_WIDTH_KEY));
+
+    const area = rootEl?.parentElement ?? null;
+    if (!area) return;
+
+    const ro = new ResizeObserver(() => {
+      areaW = area.clientWidth;
+    });
+    ro.observe(area);
+    areaW = area.clientWidth;
+    return () => ro.disconnect();
+  });
+
+  /**
+   * 拖拽调宽。
+   *
+   * ⚠️ 用 `pointermove` 挂在 `window` 上，不挂在拖拽条自己身上 ——
+   *    鼠标移动比拖拽条快得多，挂在自己身上时指针一出边界就丢事件。
+   * ⚠️ 每次 move 都过一遍 `dockWidth()`：`desired` 不存越界值，
+   *    否则松手后再拉回来会有一段"死行程"。
+   */
+  function startDrag(e: PointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+
+    // i18n-exempt: 拖拽过程不产生任何用户可见文案
+    const onMove = (ev: PointerEvent) => {
+      // 往左拖 = 更宽
+      desired = dockWidth(areaW, startW + (startX - ev.clientX));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      localStorage.setItem(RIGHT_WIDTH_KEY, String(Math.round(desired)));
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+</script>
+
+<div
+  class="dock"
+  bind:this={rootEl}
+  style="--dock-w: {width}px"
+  data-testid="dock-pane"
+>
+  <!--
+    ⚠️ 拖拽条是无文字的，靠 `aria-label` 给读屏一个名字。
+       `role="separator"` + `aria-orientation` 是 ARIA 里这类控件的标准写法。
+  -->
+  <div
+    class="gutter"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label={t().dock.resize}
+    data-gutter
+    onpointerdown={startDrag}
+  >
+    <span class="grip"></span>
+  </div>
+
+  <section class="panel">
+    <DockTabBar
+      {tabs}
+      activeId={active?.id ?? null}
+      {apps}
+      {onActivate}
+      {onClose}
+      {onTogglePin}
+      {onAddBlank}
+    />
+
+    <div class="body">
+      {#if activeApp}
+        <DockResident app={activeApp} />
+      {:else}
+        <!--
+          ⚠️ 0 个 tab 和 1 个 blank tab **都走这里** —— 同一个组件、同一份布局。
+             把它俩画成两个样子，人会以为「关光 = 出错了」。
+        -->
+        <LaunchPad apps={apps} onPick={onPickApp} />
+      {/if}
+    </div>
+  </section>
+</div>
+
+<style>
+  .dock {
+    flex: 0 0 auto;
+    /* 面板 + 两侧 gutter 的视觉留白（`rightLimits` 口径里的 `GUTTER × 2`） */
+    width: calc(var(--dock-w) + var(--sp-2));
+    display: flex;
+    align-items: stretch;
+    min-height: 0;
+    margin-left: var(--sp-1);
+  }
+
+  .gutter {
+    flex: 0 0 var(--sp-1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: col-resize;
+    /* 触摸设备上别把拖拽变成滚动 */
+    touch-action: none;
+  }
+
+  /* 只有悬停 / 拖拽时露出来的抓手 —— 平时保持安静 */
+  .grip {
+    width: 2px;
+    height: var(--sp-6);
+    border-radius: 999px;
+    background: transparent;
+  }
+
+  .gutter:hover .grip {
+    background: var(--border-soft);
+  }
+
+  .panel {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /*
+     * ⚠️ 右栏比聊天区**低一层底色** —— 它是「另一个东西」，不是聊天的延长线。
+     *    （v19 稿里的判断；跟 v6「融合成一张 card」相反，因为 tab 容器
+     *     得有边界才知道自己是容器。）
+     */
+    background: var(--sunken);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+  }
+
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+</style>
