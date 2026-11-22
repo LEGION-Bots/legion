@@ -94,15 +94,25 @@ let system = $state<Locale | null>(null);
 /**
  * 解析后的当前语言。
  *
- * ⚠️ 初值就按系统语言算一次，**不是**先落到 `FALLBACK`：
- * 否则系统是英文的用户会看到「中文 → 英文」闪一下。
- * `navigator` 不存在时（node 测试环境）`systemLocale()` 返回 null，自然落到兜底。
+ * ⚠️⚠️ **模块 import 期不读宿主语言**（2026-11-22，CI 实锤的教训）。
+ *
+ * 中间有一版写成 `system = systemLocale(); current = resolve(choice, system);`
+ * 放在模块顶层 —— 本地 1735 条全绿，CI 上 8 条红。原因：
+ *
+ *   - Node 的 `navigator.language` 是**跑测机器**的语言。
+ *     本机 `zh-CN` ⇒ 默认解析成中文 ⇒ 断言中文的测试全过；
+ *     CI 容器 `en-US` ⇒ 默认解析成英文 ⇒ 同一条测试全红。
+ *   - 于是**整套测试的成败取决于跑测机器的系统语言** ——
+ *     这不是「CI 环境不同」，是把宿主的全局状态混进了模块加载。
+ *
+ * 判据：**模块默认值必须是确定的**。宿主语言只在 `bootstrap()` 里读一次
+ * （`main.ts` 的 `await getLocalePrefs().load()`，**在 `mount` 之前**），
+ * 所以真机上仍然没有「中文 → 英文」的闪烁。
+ *
+ * ⇒ import 到的 `t()` 在 bootstrap 之前固定是兜底 `zh`；
+ *   SSR / 探针 / 测试都拿到同一个确定值，不随机器变。
  */
 let current = $state<Locale>(FALLBACK);
-
-// 模块初次加载就把系统语言落定（`navigator` 可能不存在 ⇒ null ⇒ 兜底）
-system = systemLocale();
-current = resolve(choice, system);
 
 /** 取当前消息表。模板里 `{t().nav.tools}` —— 切语言自动更新。 */
 export function t(): Messages {
@@ -191,10 +201,14 @@ export function normalizeLocaleChoice(raw: unknown): LocaleChoice {
  */
 export function applyLocaleChoice(c: LocaleChoice, systemTag?: string | null): Locale {
   choice = c;
-  // ⚠️ 「跟随系统」和「显式选择」都会刷新 system —— 否则先设了一次系统标签、
-  //    再切几次语言，`getSystemResolved()` 会停在第一次那个快照上。
+  // ⚠️ 无条件刷新 system —— 否则先设了一次系统标签、再切几次语言，
+  //    `getSystemResolved()` 会停在第一次那个快照上。
   //    `undefined` = 读 navigator（真环境），`null` = 明确没有。
-  if (systemTag !== undefined) system = systemLocale(systemTag);
+  // ⚠️ 这里**必须**处理 `undefined`：模块 import 期不再读宿主语言了，
+  //    所以 `load()`（不带 tag）是生产环境唯一读 navigator 的地方。
+  //    写成 `if (systemTag !== undefined)` 会让它永远停在 null ⇒
+  //    英文系统的用户被钉在中文（真机上就是「跟随系统」不生效）。
+  system = systemLocale(systemTag);
   current = resolve(c, system);
   return current;
 }

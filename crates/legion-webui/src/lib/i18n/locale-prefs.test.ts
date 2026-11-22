@@ -20,6 +20,7 @@ import {
   applyLocaleChoice,
   getLocale,
   getLocaleChoice,
+  getSystemResolved,
   matchLocale,
   normalizeLocaleChoice,
   resolve,
@@ -234,6 +235,38 @@ describe("store —— 切换 / 载入", () => {
       save: async () => {},
     });
     await expect(store.load()).resolves.toBe("system");
+  });
+});
+
+describe("applyLocaleChoice —— 不传 tag 时读宿主语言（生产环境的唯一入口）", () => {
+  /**
+   * ⭐ 2026-11-22 CI 抓到的那条（8 条前端测试红），修在这里。
+   *
+   * 中间有一版把「读 `navigator.language`」放在**模块 import 期**。
+   * 于是 `t()` 的默认值跟着跑测机器的系统语言走：本机 `zh-CN` 全绿，
+   * CI 容器 `en-US` 全红。现在改成：**模块默认固定兜底 `zh`**，
+   * 宿主语言只在 `bootstrap()` 调 `load()` 时读一次 —— 那就是这条测试。
+   */
+  it("不带 tag ⇒ 真的去读 navigator.language（不是停在 null）", () => {
+    // ⚠️ 必须桩 `navigator.language`：Node 的默认值取决于**跑测机器**，
+    //    不桩的话这条断言本身会随机器变（那就又造了一条 CI-only 的红）。
+    // ⚠️ 桩成 `en-US` 而不是 `zh-CN`：宿主语言**必须和默认兜底不同**，
+    //    否则「读到了」和「没读、停在兜底」结果一样 —— 测不出区别。
+    const desc = Object.getOwnPropertyDescriptor(globalThis.navigator, "language");
+    Object.defineProperty(globalThis.navigator, "language", {
+      value: "en-US",
+      configurable: true,
+    });
+    try {
+      applyLocaleChoice(LOCALE_SYSTEM, null);
+      expect(getSystemResolved()).toBe("zh"); // 清掉系统语言 ⇒ 兜底
+
+      applyLocaleChoice(LOCALE_SYSTEM); // 不带 tag ⇒ load() 的调法
+      expect(getSystemResolved()).toBe("en"); // ← 停在 "zh" 就是没读宿主
+    } finally {
+      if (desc) Object.defineProperty(globalThis.navigator, "language", desc);
+      else Reflect.deleteProperty(globalThis.navigator, "language");
+    }
   });
 });
 
