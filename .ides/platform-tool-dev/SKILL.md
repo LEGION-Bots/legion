@@ -730,7 +730,7 @@ agent 用不上，给了只会出现在它写给用户的话里。
 > ⭐ `legion_show` 现在**全走外部浏览器**：主界面**不再挂**内置 viewer
 > （`App.svelte` 里没有 `<DocViewer />`），viewer 只活在 `ViewerApp.svelte` 里。
 > 浏览器能力 / 本地 HTTP server / viewer 那一整套设计 + 10 个踩过的坑
-> → **`skill load browser-and-doc-viewer`**
+> → **`read .ides/browser-and-doc-viewer/SKILL.md`**
 
 ---
 

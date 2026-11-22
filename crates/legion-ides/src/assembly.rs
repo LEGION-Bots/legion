@@ -586,6 +586,21 @@ pub struct SensingTarget {
     /// 这个源的接口（[`legion_core::sensing::AgentMemorySource`]）
     /// **故意只有单点查询**，没有「列出所有人」—— 见那里关于坑①的注释。
     pub agent_memory: Option<Arc<dyn legion_core::sensing::AgentMemorySource>>,
+
+    /// ⭐ **skills 根目录**（#765）—— `~/.legion/skills`。
+    ///
+    /// ## ⚠️ 为什么是 `Option`
+    ///
+    /// 测试路径（`host.create` 的替身）不应去扫真实的 43 本 skill ——
+    /// 那会让测试结果**依赖开发机上的文件**。
+    ///
+    /// ## ⚠️⚠️ 但漏传的后果要留痕
+    ///
+    /// 表现是「agent 不知道自己装了哪些工具书」而**不报错** ——
+    /// 跟 `mcp_inventory` / `agent_memory` 同一类。
+    /// 判据也一样：**能静默漏掉的东西，要么做成必填，要么在漏掉的地方喊一声。**
+    /// ⇒ `install_sensing` 里对 `None` 发 warn。
+    pub skills_root: Option<std::path::PathBuf>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -608,6 +623,30 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
     let mut sensors = super::sensing_hook::SensingHook::default_sensors();
 
     if let Some(t) = sensing {
+        // ⭐⭐ **skills 清单**（#765）—— 插在 `mcp` **之前**。
+        //
+        // 装一本 skill 是天级事件；mcp 开一个 tab 就变 ⇒ skills 更稳、排前面。
+        // 定位按名字（不是下标），理由与排序判据见 `SensingHook::with_skills`。
+        match t.skills_root {
+            Some(root) => {
+                sensors = super::sensing_hook::SensingHook::with_skills(
+                    sensors,
+                    Arc::new(legion_core::sensing::SkillSensor::new(
+                        Arc::new(legion_core::sensing::FsSkillSource::new(root.clone())),
+                        root.display().to_string(),
+                    )),
+                );
+            }
+            // ⚠️ 不静默：漏传的后果是「agent 不知道自己装了哪些工具书」，
+            //    而这个 bug 在 HUD 里表现得跟「它真的一本没装」一模一样。
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 skills_root —— 这个 agent 的感知里不会有 skills 清单。\
+                 生产路径应在 IdesAgentHost 上装 with_skills_root。"
+            ),
+        }
+
         // ⭐ MCP 清单（issue #173）—— 插在 `time` **之前**。
         //
         // ⚠️ 顺序即缓存：mcp 只在开/关 tab 时变，比「每分钟变的 time」稳得多，

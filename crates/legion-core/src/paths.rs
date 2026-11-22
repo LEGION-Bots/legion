@@ -12,8 +12,8 @@
 //!
 //! | 树 | 根 | 是什么 | 卸载时 |
 //! |---|---|---|---|
-//! | **本体 + 用户资产** | `~/.legion` | `profiles/` agent 人格与记忆 · `legion.db` 聊天记录 · MCP 配置 · 日志 / 构建产物 | **不删** —— 里面是 agent 的人格 |
-//! | **agent 的合租房** | `~/Documents/legion_home` | 默认工作区（`workspace/<agent>`）· 资料库 · skills | 也不删，但丢了不心疼 |
+//! | **本体 + 用户资产** | `~/.legion` | `profiles/` agent 人格与记忆 · `legion.db` 聊天记录 · MCP 配置 · **`skills/` 装进来的技能** · 日志 / 构建产物 | **不删** —— 里面是 agent 的人格 |
+//! | **agent 的合租房** | `~/Documents/legion_home` | 默认工作区（`workspace/<agent>`）· 资料库 | 也不删，但丢了不心疼 |
 //!
 //! ⚠️⚠️ **先纠正一个用错的判据**（2026-11-03）：
 //!
@@ -338,6 +338,21 @@ fn announce_test_isolation_once() {
     });
 }
 
+/// `~/.legion/skills` —— **skills 根目录的单一事实源**。
+///
+/// ## ⚠️ 为什么单独一个自由函数（而不是各处 `data.join("skills")`）
+///
+/// 手上没有 [`Roots`] 的地方也会需要这个路径 —— 典型是壳（`src-tauri`）：
+/// 那里只有一个 `data_root: PathBuf`，不知道 output 在哪、拼不出完整的 [`Roots`]。
+///
+/// 在那儿手拼一次，就等于在 `paths.rs` 外面又开了一个「路径从哪来」的口子 ——
+/// 换根那天会漏掉它，而且**漏掉不报错**（目录不存在 ⇒ 静默没有 skill）。
+///
+/// ⇒ 壳调它，[`Roots::skills`] 也调它。两边只有一个地方知道布局。
+pub fn skills_root_in(data: &Path) -> PathBuf {
+    data.join("skills")
+}
+
 /// 两棵树的根 —— 持久化层所有路径都从这里派生。
 ///
 /// ⚠️ **不要**在模块里自己拼 `format!("{}/...", home)`：路径只有一个来源，
@@ -493,8 +508,8 @@ impl Roots {
     ///
     /// | 树 | 内容 | 要不要隔离 |
     /// |---|---|---|
-    /// | `data`（`~/.legion`） | agent 记忆 / 人格 / 聊天记录 / MCP 配置 | ✅ **必须** —— 这是「它是谁」 |
-    /// | `output`（`legion_home`） | 工作区 / 资料库 / skills | ❌ **不隔离** —— 同一个 agent 的家只有一间 |
+    /// | `data`（`~/.legion`） | agent 记忆 / 人格 / 聊天记录 / MCP 配置 / skills | ✅ **必须** —— 这是「它是谁」 |
+    /// | `output`（`legion_home`） | 工作区 / 资料库 | ❌ **不隔离** —— 同一个 agent 的家只有一间 |
     ///
     /// ⚠️ **代价要说清**：dev 里跑的 agent 和打包版里那个同名 agent
     /// **共用同一个工作区**（文件会互相看见），但**记忆是分开的**。
@@ -650,7 +665,11 @@ impl Roots {
     ///
     /// ⚠️ 它**不是**「用户资产」那一层 ——
     /// 用户资产（记忆 / 聊天记录 / 配置）在 [`Self::data`] 那棵树上。
-    /// 这棵树上放的是**产出**：工作区、资料库、skills。
+    /// 这棵树上放的是**产出**：工作区、资料库。
+    ///
+    /// ⚠️ `skills/` **不在这棵树上**（#763）—— 它挪去了 `~/.legion/skills`。
+    /// 旧版这句写的是「工作区、资料库、skills」，把知识当成产出了，
+    /// 跟上面这两行的判据自相矛盾。
     ///
     /// # 为什么叫 `output`（2026-11-13 改名，issue #439）
     ///
@@ -1028,9 +1047,20 @@ impl Roots {
         self.output.join("workspace").join(agent)
     }
 
-    /// Skills 目录（用户自己往里放技能）
+    /// Skills 目录（用户自己往里放技能）—— `~/.legion/skills`
+    ///
+    /// ## 为什么在 `data` 而不是 `output`（#763，2026-11-22 煊拍板）
+    ///
+    /// 判据是本文件自己的「**身份 vs 产出**」（见文件头行 24-27）：
+    /// skill **不是产出** —— 它是从踩坑里长出来的知识，丢了要人天重写。
+    /// 用户装的 skill（agent 自己搜完放进去的也一样）是**用户配过的东西**，
+    /// 跟 `profiles/` 同一层，不该落在「随便搞、丢了不心疼」的产出区。
+    ///
+    /// ⚠️ 换根时目录里已经有 43 本 / 11.36 MB —— 那是一次**真迁移**，
+    /// 不是改一行常量。旧根 `~/Documents/legion_home/skills` 里的东西
+    /// 需要人工搬过去（不写迁移代码：一次性动作，写成函数反而多一份会过期的东西）。
     pub fn skills(&self) -> PathBuf {
-        self.output.join("skills")
+        skills_root_in(&self.data)
     }
 
     // ─────────── 造目录（显式动作）───────────
@@ -1205,9 +1235,27 @@ mod tests {
             r.workspace("adai"),
             Path::new("/home/tester/Documents/legion_home/workspace/adai")
         );
+    }
+
+    /// ⭐ 换根断言（#763 判据 2）—— 钉的是**路径值**，不是 `is_dir()`。
+    ///
+    /// ## ⚠️ 为什么必须单独一条
+    ///
+    /// `ensure_dirs()` 之后 `skills().is_dir()` 恒为真 —— 空目录也过，
+    /// 而且它以前住在 `output` 下时也是过的。**「目录存在」证明不了「换根成功」**。
+    /// 这条量的是值本身，外加一条反向断言（不许退回旧根）。
+    #[test]
+    fn skills_live_under_data_not_output() {
+        let r = roots();
         assert_eq!(
             r.skills(),
-            Path::new("/home/tester/Documents/legion_home/skills")
+            Path::new("/home/tester/.legion/skills"),
+            "#763：「装进来的技能」是用户配过的东西（身份那棵树），不是产出"
+        );
+        assert_ne!(
+            r.skills(),
+            r.output().join("skills"),
+            "#763：别退回 `legion_home/skills` —— 那是「丢了不心疼」的产出区"
         );
     }
 
@@ -1262,7 +1310,13 @@ mod tests {
         assert!(r.data().is_dir());
         assert!(r.profiles().is_dir());
         assert!(r.library().is_dir());
+        // ⚠️ 这条只能证明「建了」，不能证明「建在哪」—— 证明换根的是
+        //    `skills_live_under_data_not_output`。
         assert!(r.skills().is_dir());
+        assert!(
+            r.data().join("skills").is_dir(),
+            "#763：skills 应该建在 data 下"
+        );
         assert!(r.output().join("workspace").is_dir());
 
         // 不建 agent 的子目录，也不建 build/

@@ -760,7 +760,7 @@ agent 想同时计「编译花了多久」和「写测试花了多久」，那�
 
 > 煊原话：「能用 Schema 语义表示清楚的，无需再 description 里面写长篇大论……太长了 有的 description。」
 
-⭐ **具体怎么写（硬规范 + 200 字怎么砍 + 逐句判据）→ `skill load platform-tool-dev` 的「硬规范」一节。**
+⭐ **具体怎么写（硬规范 + 200 字怎么砍 + 逐句判据）→ `.ides/platform-tool-dev/SKILL.md` 的「硬规范」一节。**
 这里只留判据，不复述步骤（§7.2 单一事实源）。
 
 #### 2026-11-09 校准：这条判据终于有实测了
@@ -987,7 +987,7 @@ shi 核实：`Tool::call(&self, arguments: &str) -> Result<String>`（`ides-core
 
 > **这一节只讲「什么算对」。**
 > 一步一步怎么做（命令、文件路径、检查表、失败形态）→
-> **`.ides/platform-tool-dev/SKILL.md`**（项目 skill，`skill load platform-tool-dev`）
+> **`.ides/platform-tool-dev/SKILL.md`**（项目 skill）
 
 ### 8.1 三条结构性判据
 
