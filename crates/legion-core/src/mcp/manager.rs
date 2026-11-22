@@ -44,7 +44,29 @@ struct Entry {
     config: McpServerConfig,
     status: McpServerStatus,
     /// 起着才有 —— **它就是"hold 住那个进程"本身**（`McpClient` → `Transport` → `Child`）。
-    client: Option<McpClient>,
+    ///
+    /// # ⚠️ 为什么是 `Arc<Mutex<McpClient>>` 而不是裸 `McpClient`（#812，2026-11-22）
+    ///
+    /// 裸的只能通过 `&mut McpManager` 拿 ⇒ **调用方必须握着整把 manager 锁**，
+    /// 而 `tools/call` 是一次真网络/真管道往返（最长 `HTTP_TIMEOUT_GLOBAL` / 120s）。
+    /// 于是一个 server 不吭声 ⇒ **全平台**的 MCP 操作全排在这一把锁后面。
+    ///
+    /// 换成 per-server 的 `Arc<Mutex<…>>` 之后，`tools/call` 期间只锁**这一个 server**，
+    /// 别的 server 的调用、`list`、HUD 态势都照常跑（见 [`ServerHandle`]）。
+    ///
+    /// ⚠️ 代价（如实记）：`shutdown` 不再能只靠 `Drop ⇒ 收进程` ——
+    /// Arc 还被某个正在跑的调用持有时，进程要等那个调用结束才收。
+    /// 所以 [`McpManager::shutdown`] 里显式杀进程组，见那里的注释。
+    client: Option<Arc<Mutex<McpClient>>>,
+    /// 这个 server 的进程组 —— **只为「不拿 `client` 锁也能收进程」存在**。
+    ///
+    /// 原来是靠 `shutdown` 里 `entry.client = None` 的 Drop 收的（一条规则，好）。
+    /// 现在 `client` 是 `Arc`：还有调用在用时，Drop 要等到最后一个持有者放手 ——
+    /// 而「用户点了停 / 用户把它删了」不该等一次回 120s 的调用。
+    ///
+    /// `ProcessGroup` 本身是 `Clone` + `kill()` 幂等（多个 clone 杀的是同一个）
+    /// 所以这里存一份、`shutdown` 里直接 `kill()`，**不需要去锁 `client`**。
+    group: Option<crate::spawn::ProcessGroup>,
 }
 
 /// ⭐ **MCP manager** —— 平台侧的"启动器 + 注册表"。
@@ -77,6 +99,7 @@ impl McpManager {
                 config,
                 status: McpServerStatus::Stopped,
                 client: None,
+                group: None,
             },
         );
         Ok(())
@@ -173,11 +196,14 @@ impl McpManager {
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
         match connected {
             Ok((client, cap)) => {
+                // ⚠️ 先取 `group` 再包 `Arc` —— 包进去之后拿 `&client` 就得先锁了
+                entry.group = client.group();
                 entry.status = McpServerStatus::Ready(cap);
-                entry.client = Some(client);
+                entry.client = Some(Arc::new(Mutex::new(client)));
                 Ok(())
             }
             Err(e) => {
+                entry.group = None;
                 entry.status = McpServerStatus::Failed { why: e.to_string() };
                 Err(e)
             }
@@ -204,6 +230,14 @@ impl McpManager {
     /// **人明确关掉的** server 拉起来了 ⇒ enable/disable 形同虚设。
     pub fn is_enabled(&self, id: &str) -> Option<bool> {
         self.servers.get(id).map(|e| e.config.enabled)
+    }
+
+    /// 拿一份配置的副本（不在注册表里 ⇒ `None`）。
+    ///
+    /// ⚠️ 存在的意义：**锁外连接**要先把配置拷出来（`connect_one(&cfg)`）。
+    /// 短锁里把值拷走，锁外慢慢连 —— 这是 `start_all` / `install` 那个三段式的前提。
+    pub fn config_of(&self, id: &str) -> Option<&McpServerConfig> {
+        self.servers.get(id).map(|e| &e.config)
     }
 
     /// ⭐ **这个 server 是谁的**。
@@ -251,7 +285,12 @@ impl McpManager {
     /// ② **hold 住**/查进程信息（stdio 时是 pid；http 时是描述）。
     pub fn describe(&self, id: &str) -> Option<String> {
         self.servers.get(id).map(|e| match &e.client {
-            Some(c) => c.describe(),
+            // ⚠️ `try_lock` 而不是 `lock` —— 它可能正被一次调用占着（最长 120s），
+            //    而 `describe` 是 `list`/HUD 那条路上的**读**，不该被一个卡住的调用拖住。
+            Some(c) => match c.try_lock() {
+                Ok(c) => c.describe(),
+                Err(_) => "(调用中)".to_string(),
+            },
             None => "(未启动)".to_string(),
         })
     }
@@ -320,33 +359,47 @@ impl McpManager {
     /// 那样等于「把必然变成需要别人记得」—— 迟早有人调错那个不带保活的。
     pub fn call_tool(&mut self, id: &str, tool: &str, args: Value) -> Result<Value, McpError> {
         // ① 先照常调一次（happy path 不为保活付任何代价）
-        match self.try_call(id, tool, args.clone()) {
-            Ok(v) => Ok(v),
-            Err(e) if matches!(e, McpError::Protocol(_)) => Err(e), // 业务结果，绝不重试
-            Err(e) => {
-                // ② 报错了 —— 但**只有进程真的没了**才算「挂了」
-                if self.is_alive(id) {
-                    return Err(e); // 进程还活着 ⇒ 这是真错误，如实上报
-                }
-                // ③ 救一次
-                self.restart_dead(id)?;
-                // ④ 重试**一次**（不循环）—— 再失败就如实报
-                self.try_call(id, tool, args)
+        let first = self.try_call(id, tool, args.clone());
+        // ② 失败之后怎么处置 —— **规则在 `decide_after_failure` 里，只有一份**。
+        //    这条路径的区别只是：调用方**已经独占 manager**（测试 / 探针），
+        //    所以不需要短锁。
+        let rescue = || -> Result<Option<Value>, McpError> {
+            if self.is_alive(id) {
+                return Ok(None); // 进程还活着 ⇒ 真错误，不重启
             }
-        }
+            self.restart_dead(id)?;
+            Ok(Some(self.try_call(id, tool, args)?))
+        };
+        decide_after_failure(first, rescue)
+    }
+
+    /// ⭐ 拿一个 server 的**调用句柄**（短：只 clone 一个 `Arc`，不碰网络）。
+    ///
+    /// # 为什么要这个
+    ///
+    /// 以前只能走 `&mut self` ⇒ 调用方必须握着**整把** manager 锁，
+    /// 而 `tools/call` 是一次真往返（最长 120s）。一个 server 不吭声，
+    /// 整个平台的 MCP 操作就全排在那把锁后面（#812）。
+    ///
+    /// 句柄把「拿连接」和「用连接」拆开：拿的时候短锁，用的时候只锁这一个 server。
+    pub fn handle(&self, id: &str) -> Result<ServerHandle, McpError> {
+        let e = self
+            .servers
+            .get(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        let client = e
+            .client
+            .as_ref()
+            .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
+        Ok(ServerHandle {
+            id: id.to_string(),
+            client: Arc::clone(client),
+        })
     }
 
     /// 调一次，不做任何保活处理（[`Self::call_tool`] 的内部件）。
     fn try_call(&mut self, id: &str, tool: &str, args: Value) -> Result<Value, McpError> {
-        let entry = self
-            .servers
-            .get_mut(id)
-            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-        let client = entry
-            .client
-            .as_mut()
-            .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
-        client.call_tool(tool, args)
+        self.handle(id)?.call_tool(tool, args)
     }
 
     /// 这个 server 的进程还活着吗。
@@ -354,9 +407,11 @@ impl McpManager {
     /// ⚠️ 「没起过 / 起不来」一律返回 **`true`** —— 那种情况下**不该重启**：
     /// 它压根没 Ready 过，重启是 `attach` 那条路径的事（那边有兜底），
     /// 而且每次调用都重启一次 = 每个坏 server 都在被反复拉起。
-    fn is_alive(&mut self, id: &str) -> bool {
-        match self.servers.get_mut(id).and_then(|e| e.client.as_mut()) {
-            Some(c) => c.is_alive(),
+    fn is_alive(&self, id: &str) -> bool {
+        match self.servers.get(id).and_then(|e| e.client.as_ref()) {
+            // ⚠️ 锁中毒用 `into_inner` 拿回来继续问 —— 别的调用 panic 了，
+            //    这个 server 到底是死是活，只有问过才知道，不该连坐。
+            Some(c) => c.lock().unwrap_or_else(|e| e.into_inner()).is_alive(),
             None => true,
         }
     }
@@ -380,15 +435,9 @@ impl McpManager {
     ///
     /// （D11 责任②的落点；清单在 [`Self::capability`] 的 `resources` 里。）
     pub fn read_ui(&mut self, id: &str, uri: &str) -> Result<UiResource, McpError> {
-        let entry = self
-            .servers
-            .get_mut(id)
-            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-        let client = entry
-            .client
-            .as_mut()
-            .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
-        client.read_resource(uri)
+        // ⚠️ 它也是一次**真往返**（最长 120s）—— 跟 `call_tool` 同一个道理，
+        //    不能拿着整把 manager 锁去做。
+        self.handle(id)?.read_ui(uri)
     }
 
     /// 停一个 server（收进程 / 断连接），状态回 `Stopped`。
@@ -399,8 +448,17 @@ impl McpManager {
             .servers
             .get_mut(id)
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-        entry.client = None; // Drop ⇒ 收进程
+        // ⚠️ 顺序：先把 `group` 摘出来 —— 它是「不锁 `client` 也能收进程」的那份
+        let group = entry.group.take();
+        let client = entry.client.take();
         entry.status = McpServerStatus::Stopped;
+        if let Some(g) = group {
+            // ⭐ **显式收**：`client` 现在是 `Arc`，还可能被某个正在跑的调用持有 ——
+            //    光靠下面那行 `drop` 要等到最后一个持有者放手（最长 120s）。
+            //    「用户点了停」不该等一次卡住的调用。`kill()` 幂等，多次杀无害。
+            g.kill();
+        }
+        drop(client); // 独占时这一下就收了（跟以前一样）
         Ok(())
     }
 
@@ -482,6 +540,187 @@ impl McpManager {
     pub fn unregister(&mut self, id: &str) -> Option<McpServerConfig> {
         self.servers.remove(id).map(|e| e.config)
     }
+}
+
+// ============ 锁外调用（#812，2026-11-22）============
+
+/// 一个 server 的**调用句柄** —— 「拿连接」和「用连接」分开的那一半。
+///
+/// # 它解决什么
+///
+/// 原来 `tools/call` 只能走 `McpManager::call_tool(&mut self)` ⇒ 调用方
+/// **必顶握着整把 manager 锁**。而它是一次真往返（stdio 读写 / http 请求，
+/// 最长 `HTTP_TIMEOUT_GLOBAL`）。一个 server 不吭声 ⇒ 全平台的 MCP 操作
+/// 〔`list`、HUD 态势、别的 agent 调别的 server〕全排在这把锁后面。
+///
+/// 现在：`Arc<Mutex<McpManager>>` 短锁取一个 `ServerHandle`，锁放掉，
+/// 再去锁**这一个 server**。别的 server 用的是别的 `Mutex` ⇒ 互不排队。
+///
+/// # 锁中毒为什么直接报错（不像 `is_alive` 那样 `into_inner`）
+///
+/// 这里的锁包着**协议流**。持锁期间 panic 意味着可能只读了半截响应 ——
+/// 在这种流上接着发下一个请求，接到的可能是上一个的尾巴。
+/// 不猜，如实报。
+pub struct ServerHandle {
+    id: String,
+    client: Arc<Mutex<McpClient>>,
+}
+
+impl ServerHandle {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// 调一个工具（**只锁这一个 server**）。
+    pub fn call_tool(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+        let mut c = self.client.lock().map_err(|_| {
+            McpError::Protocol(format!(
+                "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
+                self.id
+            ))
+        })?;
+        c.call_tool(tool, args)
+    }
+
+    /// 读一份 UI 资源（同样是一次真往返）。
+    pub fn read_ui(&self, uri: &str) -> Result<UiResource, McpError> {
+        let mut c = self.client.lock().map_err(|_| {
+            McpError::Protocol(format!(
+                "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
+                self.id
+            ))
+        })?;
+        c.read_resource(uri)
+    }
+}
+
+/// ⭐ 调用失败之后的处置 —— **规则只有这一份**。
+///
+/// | 情况 | 处置 |
+/// |---|---|
+/// | 成功 | 原样返回 |
+/// | `Protocol` 错（server 回了业务错）| **绝不重试**（否则重复副作用：删两次、发两条）|
+/// | 进程还活着 | 如实上报，不重启 |
+/// | 进程真的没了 | 救一次 + **重试一次**（不循环）|
+///
+/// ⚠️ 为什么判据是「进程还活着吗」而不是错误类型：错误类型分不出这件事 ——
+/// `Handshake` 在握手阶段是「连不上」、在调用中途是「进程退了」，一个字两个意思。
+///
+/// ⚠️ `rescue` 是 **`FnOnce`**，不是 `FnMut` —— 「**至多救一次**」这条边界
+/// 由类型顶住，不靠「记得别写循环」。
+///
+/// ⚠️ `rescue` 返回 `Ok(None)` = 「进程还活着，别重启」；
+/// `Ok(Some(v))` = 「重启过，这是重试的结果」。两条调用路径（独占 manager /
+/// 短锁）**只差在 `rescue` 里怎么拿锁**，判据不抄第二份。
+fn decide_after_failure(
+    first: Result<Value, McpError>,
+    rescue: impl FnOnce() -> Result<Option<Value>, McpError>,
+) -> Result<Value, McpError> {
+    match first {
+        Ok(v) => Ok(v),
+        Err(e) if matches!(e, McpError::Protocol(_)) => Err(e),
+        Err(e) => rescue()?.ok_or(e),
+    }
+}
+
+/// 拿 manager 锁 —— 拿不到（中毒）就说清，不静默。
+fn lock_manager(
+    shared: &Arc<Mutex<McpManager>>,
+) -> Result<std::sync::MutexGuard<'_, McpManager>, McpError> {
+    shared.lock().map_err(|e| {
+        McpError::Protocol(format!("MCP manager 锁中毒（之前有人持锁 panic 了）：{e}"))
+    })
+}
+
+/// ⭐⭐ **生产代码调工具的唯一入口** —— 调一次，**锁只在短活上持有**。
+///
+/// 锁的归属（每一段都可数）：
+///
+/// | 段 | 持 manager 锁？ | 多快 |
+/// |---|---|---|
+/// | ① 拿句柄 | ✅ | clone 一个 `Arc` |
+/// | ② 真调用 | ❌ | **最长 120s**（不排别人）|
+/// | ③ 问进程活不活 | ✅ | 一次 `try_wait` 级的检查 |
+/// | ④ 收尸 + 取配置 | ✅ | 丢 client + `kill()` |
+/// | ⑤ 重连（只在真死时）| ❌ | 最长 `CONNECT_TIMEOUT_SECS`（30s）|
+/// | ⑥ 收编 / 拿新句柄 / 重试 | 短 + 锁外 | 同上 |
+///
+/// ⇒ 一个 server 不吭声时，别人调**别的** server、`list`、HUD 态势**都不排队**。
+pub fn call_tool_shared(
+    shared: &Arc<Mutex<McpManager>>,
+    id: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, McpError> {
+    // ① 短锁：只为拿句柄（clone 一个 Arc），立刻放
+    let handle = lock_manager(shared)?.handle(id)?;
+
+    // ② 锁外：真调用
+    let first = handle.call_tool(tool, args.clone());
+    // ⚠️ 先放手：下面要重启的话得 `shutdown`，这份 Arc 还在的话
+    //    老进程要等到函数结束才被收（= 老新两个进程同时在跑）
+    drop(handle);
+
+    // ③ 失败之后怎么处置 —— 规则在 `decide_after_failure`（一份）
+    let rescue = || -> Result<Option<Value>, McpError> {
+        let alive = lock_manager(shared)?.is_alive(id);
+        if alive {
+            return Ok(None); // 进程还活着 ⇒ 真错误，如实上报
+        }
+        restart_dead_shared(shared, id)?;
+        let h = lock_manager(shared)?.handle(id)?;
+        Ok(Some(h.call_tool(tool, args)?))
+    };
+    decide_after_failure(first, rescue)
+}
+
+/// 装 UI 资源（一次真往返）—— 同样是「短锁拿句柄 → 锁外读」。
+pub fn read_ui_shared(
+    shared: &Arc<Mutex<McpManager>>,
+    id: &str,
+    uri: &str,
+) -> Result<UiResource, McpError> {
+    let handle = lock_manager(shared)?.handle(id)?;
+    handle.read_ui(uri)
+}
+
+/// 确保一个 server 起来（幂等）—— **握手在锁外**。
+///
+/// ⚠️ 存在的理由跟 [`connect_one`] 一样：`McpManager::start(&mut self)`
+/// 要求调用方握着锁，而 spawn + 握手最慢 30 秒。界面上的「启动」按钮
+/// 走的就是这条路，它没理由把全平台搭进去。
+pub fn start_one_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(), McpError> {
+    let cfg = {
+        let m = lock_manager(shared)?;
+        // ⚠️ 幂等短路要跟 `McpManager::start` 一致：**只有 Ready 不重建**
+        //    （有状态 server 重建 = 清库）。`Failed` 允许重试。
+        if matches!(m.status(id), Some(McpServerStatus::Ready(_))) {
+            return Ok(());
+        }
+        m.config_of(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?
+            .clone()
+    }; // ← 锁放掉
+
+    // 锁外：spawn + 握手
+    let connected = connect_one(&cfg);
+
+    // 短锁：收编
+    lock_manager(shared)?.adopt(id, connected)
+}
+
+/// 收尸 + 重连 —— **锁外的同一个三段式**（`start_all` / `install` 用的那个）。
+fn restart_dead_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(), McpError> {
+    let cfg = {
+        let mut m = lock_manager(shared)?;
+        // ⚠️ 收尸失败不该挡住重连（只是收尸，收不干净也照样要重连）
+        let _ = m.shutdown(id);
+        m.config_of(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?
+            .clone()
+    };
+    let connected = connect_one(&cfg); // ← 锁外
+    lock_manager(shared)?.adopt(id, connected)
 }
 
 // ============ 启动即拉起（#314 批 1）============
@@ -731,9 +970,9 @@ pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
     match shared.lock() {
         Ok(mut mgr) => {
             for (id, client, cap) in connected {
-                if let Some(entry) = mgr.servers.get_mut(&id) {
-                    entry.status = McpServerStatus::Ready(cap);
-                    entry.client = Some(client);
+                // ⚠️ 走 `adopt`，**别在这里再写一遍「塞 client + 置 Ready」** ——
+                //    以前是两份（这里和 `adopt`），改一份漏一份。
+                if mgr.adopt(&id, Ok((client, cap))).is_ok() {
                     report.started.push(id);
                 }
             }
