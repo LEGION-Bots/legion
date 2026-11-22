@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v21 右栏 = blank tab 里的启动台（#239 · 收范围）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════════
+   v21 · 收范围（2026-11-22 煊，四句话定范围）
+
+   > 1. 空白 tab = launch 页。很多浏览器都是这么设计的。
+   > 2. 侧载入口去掉，暂时不做 —— 还不知道怎么设计。
+   > 3. app hub 单独做，右栏不管安装。⇒ 应用管理砍掉。
+   > 4. 交互范式：点＋开一个空白 tab，在里面的 launch 再点要开的 app。
+
+   ⇒ 这次真正要做的只有四件：架构 / launch 页 / 一个 example tab / 这个交互范式。
+
+   ## 从 v20 砍掉了什么（每一刀的原因）
+   - 「应用」那个常驻不可关的 tab  →  blank tab 就是入口，不需要额外一个
+   - 侧载图标格                   →  侧载还没设计，画了就是假按钮
+   - 「应用管理」入口 + app manager →  归将来的 app hub
+   - pin（📌）                    →  这次没要，而且 tab 化之后它的位置要重定
+   - app tab 上的关闭按钮保留      →  关最后一个 tab ⇒ 右栏收起（判据见
+                                     docs/arch/v10-right-dock-app-tabs.html §6②）
+
+   ## ⚠️ launch 页为什么没有「浏览器」
+   判据：**没有界面面的 app 不能出现在 launch** —— 否则人点下去得到一个空栏，
+   那是静默半成功。浏览器现在只有工具（legion_browser）、没有界面面，
+   等 #238 P1 接上投屏再进这一页。审计 / 后台任务有界面面（在弹窗 / 浮条里），
+   所以它们在，标「待接入」。
+
+   ## 本版真正能点开的只有一个：文档
+   端到端打通一条，比六个都半通强。其余图标标「待接入」—— 名字下面那行灰字。
+   ════════════════════════════════════════════════════════════════════ */
+
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --card: light-dark(#ffffff, #1c1c23);
+  --accent: light-dark(#eef0f4, #23232b);
+
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+
+  --primary: light-dark(#9c6400, #f5a524);
+  --primary-foreground: light-dark(#ffffff, #1a1207);
+  --brand-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+
+  --ok: light-dark(#1e7a44, #4fb87a);
+  --info: light-dark(#2f6fbf, #6fa8e8);
+  --grp-2: light-dark(#8a5cc4, #b28fe8);
+  --grp-4: light-dark(#b0731a, #e0a95c);
+
+  --shadow-card: 0 1px 2px light-dark(rgba(0,0,0,.06), rgba(0,0,0,.4)),
+                 0 8px 24px light-dark(rgba(0,0,0,.05), rgba(0,0,0,.25));
+
+  --w-side: 232px;
+  --h-head: 42px;
+  --w-dock: 540px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text-2);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding-bottom: 70px;
+}
+
+/* ─────────── 稿子外壳 ─────────── */
+.doc { max-width: 1520px; margin: 0 auto; padding: 26px 32px 16px; border-bottom: 1px solid var(--border); }
+.doc-kicker { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-5); margin-bottom: 10px; }
+.doc h1 { font-size: 22px; color: var(--text-1); font-weight: 600; letter-spacing: -.2px; }
+.doc .lede { margin-top: 8px; max-width: 960px; color: var(--text-3); font-size: 13.5px; }
+.doc .lede b { color: var(--text-1); font-weight: 600; }
+.doc .lede code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  background: var(--sunken); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 5px; color: var(--text-2);
+}
+.toolbar { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; align-items: center; }
+.tb-label { font-size: 11px; color: var(--text-5); letter-spacing: .6px; }
+.tb-btn {
+  font: inherit; font-size: 12px; line-height: 1; padding: 7px 11px; border-radius: 7px;
+  cursor: pointer; background: var(--pane); color: var(--text-2); border: 1px solid var(--border);
+}
+.tb-btn:hover { background: var(--accent); }
+.tb-btn.on { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-weight: 600; }
+.tb-hint { font-size: 11.5px; color: var(--text-4); }
+
+.notes { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 11px; max-width: 1520px; margin: 20px auto 0; padding: 0 32px; }
+.note { border: 1px solid var(--border); border-radius: 10px; background: var(--pane); padding: 11px 13px; font-size: 12px; color: var(--text-3); line-height: 1.62; }
+.note h3 { font-size: 11.5px; color: var(--text-1); font-weight: 600; margin-bottom: 6px; }
+.note b { color: var(--text-1); font-weight: 600; }
+.note em { font-style: normal; color: var(--primary); }
+.note code { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; background: var(--sunken); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
+
+/* ─────────── 机箱 ─────────── */
+.framewrap { display: flex; justify-content: center; padding: 24px 32px 0; }
+.frame {
+  width: 1440px; flex: 0 0 1440px; height: 820px; border-radius: 11px; overflow: hidden;
+  border: 1px solid var(--border-strong); box-shadow: 0 24px 60px rgba(0,0,0,.28);
+  background: var(--app-bg); display: flex; flex-direction: column;
+}
+.titlebar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--sunken-2); border-bottom: 1px solid var(--border); }
+.lights { display: flex; gap: 7px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; display: block; opacity: .85; }
+.lights i:nth-child(1) { background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+.app-title { flex: 1; text-align: center; font-size: 12px; color: var(--text-4); letter-spacing: .3px; }
+.app-body { flex: 1; display: flex; min-height: 0; }
+
+/* ─────────── 侧栏 ─────────── */
+.sidebar { width: var(--w-side); flex: 0 0 var(--w-side); background: var(--sunken-2); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; padding: 10px 8px; }
+.ws { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; }
+.ws-mark { width: 29px; height: 29px; border-radius: 8px; flex: 0 0 29px; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+.ws-txt { display: flex; flex-direction: column; line-height: 1.25; }
+.ws-txt b { font-size: 13px; color: var(--text-1); font-weight: 600; }
+.ws-txt span { font-size: 11px; color: var(--text-5); }
+.sec-label { font-size: 10.5px; letter-spacing: .8px; color: var(--text-5); padding: 14px 10px 5px; text-transform: uppercase; }
+.nav-item { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
+.nav-item .ic { width: 15px; text-align: center; color: var(--text-4); font-size: 12px; }
+.agent { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
+.agent.on { background: var(--accent); color: var(--text-1); }
+.av { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 22px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600; background: var(--brand-soft); color: var(--primary); }
+.av.b { background: color-mix(in oklch, var(--info) 16%, transparent); color: var(--info); }
+.av.c { background: color-mix(in oklch, var(--grp-2) 16%, transparent); color: var(--grp-2); }
+.agent .badges { margin-left: auto; display: flex; gap: 3px; }
+.mini-badge { font-size: 9.5px; line-height: 1; padding: 3px 4px; border-radius: 4px; background: var(--sunken); border: 1px solid var(--border); color: var(--text-4); }
+
+/* ─────────── 主区 ─────────── */
+.stage { flex: 1; min-width: 0; display: flex; padding: 8px; }
+.pane-card { flex: 1; min-width: 0; display: flex; background: var(--pane); border-radius: 11px; box-shadow: var(--shadow-card); overflow: hidden; }
+.chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-head { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: center; gap: 9px; padding: 0 14px; border-bottom: 1px solid var(--border-soft); }
+.chat-head .av { width: 20px; height: 20px; flex: 0 0 20px; font-size: 10px; }
+.chat-title { font-size: 13px; color: var(--text-1); font-weight: 600; }
+.chat-head .sp { flex: 1; }
+.head-btn { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 13px; }
+.head-btn.launch { display: flex; align-items: center; gap: 5px; width: auto; padding: 0 8px; font-size: 11.5px; }
+.head-btn.launch.on { background: var(--accent); color: var(--text-1); }
+.msgs { flex: 1; overflow: hidden; padding: 16px 22px; display: flex; flex-direction: column; gap: 13px; }
+.daysep { text-align: center; font-size: 10.5px; color: var(--text-5); letter-spacing: .4px; }
+.row { display: flex; gap: 9px; }
+.row.me { justify-content: flex-end; }
+.row .av { width: 22px; height: 22px; flex: 0 0 22px; font-size: 10px; margin-top: 2px; }
+.body { flex: 1; min-width: 0; }
+.who { font-size: 11.5px; color: var(--text-4); margin-bottom: 3px; }
+.bubble { display: inline-block; max-width: 92%; background: var(--accent); color: var(--text-1); border-radius: 10px; padding: 7px 11px; font-size: 13px; line-height: 1.6; }
+.txt { font-size: 13px; color: var(--text-1); line-height: 1.68; }
+.txt code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; background: var(--sunken); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; color: var(--text-2); }
+.composer { padding: 10px 14px 12px; border-top: 1px solid var(--border-soft); }
+.cbox { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 9px 11px; }
+.ph { font-size: 13px; color: var(--text-5); }
+.cfoot { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.cfoot .chip { font-size: 10.5px; padding: 3px 6px; border-radius: 5px; background: var(--sunken); color: var(--text-4); border: 1px solid var(--border-soft); }
+.cfoot .sp { flex: 1; }
+.send { width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-size: 12px; }
+
+/* ═══════════════════ 右栏 ═══════════════════ */
+.dock { width: var(--w-dock); flex: 0 0 var(--w-dock); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--sunken); }
+.dock-head { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--sunken-2); }
+.dock-title { font-size: 12.5px; color: var(--text-1); font-weight: 600; letter-spacing: .2px; }
+.dock-head .sp { flex: 1; }
+.dock-btn { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 12px; }
+.dock-btn:hover { background: var(--accent); color: var(--text-2); }
+.dock-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+
+/* ── tab 条 ── */
+.tabbar { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: stretch; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--border); background: var(--sunken-2); min-width: 0; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 7px 0 10px; margin: 5px 0; border-radius: 6px; min-width: 0; max-width: 172px; font-size: 12px; color: var(--text-3); cursor: default; }
+.tab:hover { background: var(--accent); }
+.tab.active { background: var(--card); color: var(--text-1); border: 1px solid var(--border); font-weight: 500; }
+.tab .dot { width: 7px; height: 7px; border-radius: 2.5px; flex: 0 0 7px; }
+.tab .ic { display: grid; place-items: center; color: var(--text-5); flex: 0 0 auto; }
+.tab.active .ic { color: var(--text-4); }
+.tab .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .x { width: 15px; height: 15px; flex: 0 0 15px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; color: var(--text-5); }
+.tab .x:hover { background: var(--border-strong); color: var(--text-2); }
+.tab-add { width: 24px; align-self: center; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 15px; cursor: default; }
+.tab-add:hover { background: var(--accent); color: var(--text-1); }
+.tabbar .sp { flex: 1; min-width: 6px; }
+.collapse { align-self: center; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 13px; }
+.collapse:hover { background: var(--accent); color: var(--text-2); }
+
+/* ── launch 页 ── */
+.launchpad { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 4px 14px 12px; }
+.lp-scroll { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+.lp-group { margin-top: 16px; }
+.lp-group-head { display: flex; align-items: baseline; gap: 6px; font-size: 10.5px; letter-spacing: .7px; color: var(--text-5); text-transform: uppercase; padding: 0 2px 10px; }
+.lp-group-head .n { font-size: 9.5px; color: var(--text-5); letter-spacing: 0; text-transform: none; }
+.lp-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 2px 0; }
+.app { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px 2px 12px; border-radius: 10px; position: relative; cursor: default; }
+.app:hover { background: var(--accent); }
+.app-icon { width: 54px; height: 54px; border-radius: 14px; display: grid; place-items: center; box-shadow: 0 1px 2px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.14); position: relative; }
+.app-icon svg { width: 26px; height: 26px; }
+.app-name { font-size: 11.5px; color: var(--text-2); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-sub { font-size: 9.5px; color: var(--text-5); margin-top: -4px; }
+.app.live .app-sub { color: var(--ok); }
+.app.live .app-name { color: var(--text-1); font-weight: 500; }
+.app.live .app-icon::after { content: ''; position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); border: 2px solid var(--sunken); }
+.app.dim { opacity: .62; }
+
+.ic-doc    { background: linear-gradient(150deg, light-dark(#5b8def,#6fa8e8), light-dark(#3f6fd0,#4a7fc4)); color: #fff; }
+.ic-audit  { background: linear-gradient(150deg, light-dark(#a879e0,#b28fe8), light-dark(#7b4fc0,#8a63c4)); color: #fff; }
+.ic-proc   { background: linear-gradient(150deg, light-dark(#e0a04a,#e0a95c), light-dark(#b0731a,#b8822c)); color: #fff; }
+.ic-time   { background: linear-gradient(150deg, light-dark(#e07a7a,#e88f8f), light-dark(#b84a4a,#c05a5a)); color: #fff; }
+.ic-timer  { background: linear-gradient(150deg, light-dark(#8a94a8,#98a2b6), light-dark(#5a6478,#6a7488)); color: #fff; }
+
+.lp-owner { margin-top: auto; padding: 10px 2px 0; display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--text-5); }
+.lp-owner b { color: var(--text-3); font-weight: 600; }
+.lp-foot { padding-top: 11px; border-top: 1px solid var(--border-soft); font-size: 10.5px; color: var(--text-5); line-height: 1.55; }
+
+/* ── app 的界面面 ── */
+.appview { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.av-bar { height: 34px; flex: 0 0 34px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--border-soft); font-size: 11px; color: var(--text-4); }
+.av-bar .sp { flex: 1; }
+.av-bar .seg { padding: 2px 6px; border-radius: 4px; }
+.av-bar .seg.on { background: var(--accent); color: var(--text-2); }
+.dv-wrap { flex: 1; min-height: 0; overflow: hidden; padding: 12px; display: flex; }
+.dv-page { flex: 1; border-radius: 5px; background: light-dark(#ffffff, #26262e); box-shadow: 0 2px 10px rgba(0,0,0,.18); padding: 24px 22px; color: light-dark(#33333a, #c9c9d2); overflow: hidden; }
+.dv-page h4 { font-size: 15px; color: light-dark(#16161c, #e6e6ec); margin-bottom: 10px; }
+.dv-page p { font-size: 10.5px; line-height: 1.9; margin-bottom: 8px; }
+.dv-page .ln { height: 7px; border-radius: 3px; background: light-dark(#e8e8ee, #33333c); margin-bottom: 7px; }
+.dv-page .ln.s { width: 62%; } .dv-page .ln.m { width: 84%; }
+.dv-page mark { background: var(--brand-soft); color: var(--primary); border-bottom: 1px solid var(--primary); padding: 0 1px; }
+.av-foot { flex: 0 0 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px solid var(--border-soft); font-size: 11px; color: var(--text-5); }
+
+/* ── 空栏（关掉最后一个 tab） ── */
+.emptydock { flex: 1; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 30px; text-align: center; }
+.emptydock .big { font-size: 13px; color: var(--text-3); }
+.emptydock .sm { font-size: 11.5px; color: var(--text-5); max-width: 300px; line-height: 1.6; }
+.emptydock .btn { margin-top: 6px; font-size: 11.5px; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border); background: var(--card); color: var(--text-2); }
+
+/* ── 收起态（聊天区撑满） ── */
+body[data-collapsed="1"] .dock { display: none; }
+/* 收起后入口不能消失：按钮变成暖色，告诉人「点这儿再开」 */
+body[data-collapsed="1"] .head-btn.launch {
+  background: var(--brand-soft); color: var(--primary); font-weight: 600;
+}
+</style>
+</head>
+<body>
+
+<header class="doc">
+  <div class="doc-kicker">docs/design/main · v21 · 2026-11-22 · #239（收范围）</div>
+  <h1>右栏 = 一个 tab 容器，空 tab 里就是启动台</h1>
+  <p class="lede">
+    这一版按你砍的四条重做：<b>空白 tab = launch 页</b>（浏览器的新标签页范式）·
+    <b>没有侧载入口</b>（还没设计）· <b>没有 app manager</b>（归 app hub）·
+    交互就是 <b>＋ → 空白 tab → 点 app → 这个 tab 变成它</b>。
+    <br>
+    ⚠️ 注意 <b>blank 是 tab 的一个状态，不是「没有 tab」</b> —— 所以它可关、可多开、
+    点 app 时是<b>就地变身</b>而不是新建。这条是整个基建的地基（详见架构图 §3）。
+  </p>
+  <div class="toolbar">
+    <span class="tb-label">点着试</span>
+    <button class="tb-btn on" data-go="blank">① 一个空白 tab</button>
+    <button class="tb-btn" data-go="two">② 两个 tab（空白 + 文档）</button>
+    <button class="tb-btn" data-go="empty">③ 关掉最后一个</button>
+    <span class="tb-hint">真交互：点启动台里的「文档」→ 这个 tab 就地变成文档；点 ＋ 加 tab；点 ✕ 关。</span>
+  </div>
+</header>
+
+<div class="notes">
+  <div class="note">
+    <h3>① blank 是一个 tab 的状态</h3>
+    不是「栏里没东西」。⇒ 可关、可多开、点 app 时<b>就地变身</b>。
+    现在代码里 <code>openTabs: string[]</code> 把 tab 身份等同于 app id，表达不了这个 —— 那条要改。
+  </div>
+  <div class="note">
+    <h3>② 关掉最后一个 tab ⇒ 右栏收起</h3>
+    「栏展开」和「至少一个 tab」合并成一个事实源，不然两个状态能互相矛盾。
+    ⚠️ 行为变更：开合从<b>全局</b>变 <b>per-agent</b>。
+  </div>
+  <div class="note">
+    <h3>③ 启动台里没有「浏览器」</h3>
+    判据：<b>没有界面面的 app 不进启动台</b>，否则点下去是个空栏。
+    浏览器现在只有工具、没有界面面，等 #238 P1 接上投屏再来。
+  </div>
+  <div class="note">
+    <h3>④ 这版只有「文档」真能点开</h3>
+    其余图标标<b>待接入</b> —— 端到端打通一条，比六个都半通强。
+    审计 / 后台任务的界面面现在还在弹窗和浮条里，搬家是第二批。
+  </div>
+</div>
+
+<div class="framewrap">
+  <div class="frame">
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="app-title">legion</div>
+    </div>
+    <div class="app-body">
+
+      <aside class="sidebar">
+        <div class="ws">
+          <div class="ws-mark">L</div>
+          <div class="ws-txt"><b>legion</b><span>Local</span></div>
+        </div>
+        <div class="sec-label">系统</div>
+        <div class="nav-item"><span class="ic">☰</span>我的待办</div>
+        <div class="nav-item"><span class="ic">◈</span>MCP</div>
+        <div class="sec-label">伙伴</div>
+        <div class="agent on"><span class="av">阿</span>阿呆<span class="badges"><span class="mini-badge">文</span></span></div>
+        <div class="agent"><span class="av b">er</span>er</div>
+        <div class="agent"><span class="av c">小</span>小月</div>
+      </aside>
+
+      <div class="stage">
+        <div class="pane-card">
+
+          <main class="chat">
+            <div class="chat-head">
+              <span class="av">阿</span>
+              <div class="chat-title">阿呆</div>
+              <span class="sp"></span>
+              <span class="head-btn launch on" data-open-dock><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>应用</span>
+              <span class="head-btn">⋯</span>
+            </div>
+            <div class="msgs">
+              <div class="daysep">2026年11月22日</div>
+              <div class="row me">
+                <div class="body" style="text-align:right">
+                  <div class="bubble">点 ＋ 打开一个空白 tab，在里面点想开的应用</div>
+                </div>
+              </div>
+              <div class="row">
+                <span class="av">阿</span>
+                <div class="body">
+                  <div class="who">阿呆</div>
+                  <div class="txt">
+                    右栏不再是「MCP App 的插座」，就是个 <code>tab</code> 容器。
+                    空白 tab 里那页是启动台。
+                  </div>
+                </div>
+              </div>
+              <div class="row">
+                <span class="av">阿</span>
+                <div class="body">
+                  <div class="txt">
+                    我在右栏看文档的时候，这个 tab 就归我；切到 er 是它自己那套。
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="composer">
+              <div class="cbox">
+                <div class="ph">发消息…（Enter 发送，Shift+Enter 换行）</div>
+                <div class="cfoot">
+                  <span class="chip">+</span>
+                  <span class="chip">默认权限</span>
+                  <span class="sp"></span>
+                  <span class="send">↑</span>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <!-- ⭐ 右栏 -->
+          <aside class="dock">
+            <div class="dock-body" id="dockBody"></div>
+          </aside>
+
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   演示用的极简 tab store —— 形状跟架构图 v10 §3 一致：
+     Tab = { id, target: {kind:"blank"} | {kind:"app", appId} }
+   ⚠️ 这不是真实现，只是把交互范式跑给人看。
+   ══════════════════════════════════════════════════════════════ */
+
+const APPS = {
+  doc:   { name: "文档",     ic: "ic-doc",   live: true,  sub: "本版可开",
+           svg: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>' },
+  audit: { name: "审计",     ic: "ic-audit", live: false, sub: "待接入",
+           svg: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>' },
+  proc:  { name: "后台任务", ic: "ic-proc",  live: false, sub: "待接入",
+           svg: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l3 3-3 3"/><path d="M13 15h4"/>' },
+  time:  { name: "时间",     ic: "ic-time",  live: false, sub: "待接入",
+           svg: '<circle cx="12" cy="12.5" r="7.5"/><path d="M12 8.5v4l2.5 1.5M9 2.5h6"/>' },
+  timer: { name: "秒表",     ic: "ic-timer", live: false, sub: "待接入",
+           svg: '<circle cx="12" cy="13.5" r="7"/><path d="M12 13.5V10M10 2.5h4M18 6l1.5-1.5"/>' },
+};
+
+let seq = 1;
+function newBlank() { return { id: "t" + (seq++), target: { kind: "blank" } }; }
+
+let tabs = [newBlank()];
+let active = tabs[0].id;
+
+const body = document.getElementById("dockBody");
+
+const gridIcon = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+
+function tabLabel(t) {
+  if (t.target.kind === "blank") return { name: "新标签页", blank: true };
+  const a = APPS[t.target.appId];
+  return { name: t.target.appId === "doc" ? "设计稿评审.pdf" : a.name, blank: false, app: a };
+}
+
+function renderLaunch() {
+  const g = (ids) => ids.map(id => {
+    const a = APPS[id];
+    return `<div class="app ${a.live ? "live" : "dim"}" data-app="${id}">
+      <div class="app-icon ${a.ic}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${a.svg}</svg></div>
+      <div class="app-name">${a.name}</div>
+      <div class="app-sub">${a.sub}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="launchpad">
+    <div class="lp-scroll">
+      <div class="lp-group">
+        <div class="lp-group-head">内置 <span class="n">3</span></div>
+        <div class="lp-grid">${g(["doc", "audit", "proc"])}</div>
+      </div>
+      <div class="lp-group">
+        <div class="lp-group-head">已装 MCP <span class="n">2</span></div>
+        <div class="lp-grid">${g(["time", "timer"])}</div>
+      </div>
+      <div class="lp-owner">
+        <span class="av" style="width:18px;height:18px;flex:0 0 18px;font-size:9px">阿</span>
+        <b>阿呆</b> 的右栏 · 切到 er 是它自己那套
+      </div>
+      <div class="lp-foot">
+        装应用走 app hub（不在这一栏）。这里只管<b>打开</b>。
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderDoc() {
+  return `<div class="appview">
+    <div class="av-bar">
+      <span class="seg">1 / 12</span>
+      <span class="sp"></span>
+      <span class="seg on">标记这段</span>
+      <span class="seg">⌕</span>
+    </div>
+    <div class="dv-wrap">
+      <div class="dv-page">
+        <h4>右侧栏基建化 · 讨论稿</h4>
+        <p><mark>app</mark> 是目录里的条目，右栏只是 tab 容器 —— 两者不是同一个东西。</p>
+        <div class="ln m"></div>
+        <div class="ln"></div>
+        <div class="ln s"></div>
+        <p style="margin-top:12px">tab 有自己的 id，内容是 blank 或某个 app。点 ＋ 得到一个空白 tab，在里面挑。</p>
+        <div class="ln"></div>
+        <div class="ln m"></div>
+        <div class="ln s"></div>
+      </div>
+    </div>
+    <div class="av-foot">3 处标注 · 拖选文字后点「标记这段」</div>
+  </div>`;
+}
+
+function render() {
+  if (tabs.length === 0) {
+    // ⭐ 判据：关掉最后一个 tab ⇒ 栏收起（dock display:none，聊天区撑满）。
+    //    入口不消失 —— 聊天头那个「应用」按钮变成可点的暖色。
+    body.innerHTML = "";
+    document.body.dataset.collapsed = "1";
+    syncToolbar();
+    return;
+  }
+  document.querySelector("body").dataset.collapsed = "0";
+
+  const cur = tabs.find(t => t.id === active) || tabs[0];
+  active = cur.id;
+
+  const tabbar = `<div class="tabbar">
+    ${tabs.map(t => {
+      const l = tabLabel(t);
+      return `<div class="tab ${t.id === active ? "active" : ""}" data-tab="${t.id}">
+        ${l.blank ? `<span class="ic">${gridIcon}</span>` : `<span class="dot" style="background:${l.app.ic === "ic-doc" ? "#5b8def" : "#8a94a8"}"></span>`}
+        <span class="nm">${l.name}</span>
+        <span class="x" data-close="${t.id}">✕</span>
+      </div>`;
+    }).join("")}
+    <div class="tab-add" data-add>＋</div>
+    <span class="sp"></span>
+    <div class="collapse" data-collapse>⇥</div>
+  </div>`;
+
+  const content = cur.target.kind === "blank" ? renderLaunch() : renderDoc();
+  body.innerHTML = tabbar + content;
+  syncToolbar();
+}
+
+function syncToolbar() {
+  const mode = tabs.length === 0 ? "empty" : tabs.length > 1 ? "two" : (tabs[0].target.kind === "blank" ? "blank" : "doc");
+  document.querySelectorAll(".tb-btn").forEach(b => b.classList.toggle("on", b.dataset.go === mode));
+}
+
+body.addEventListener("click", (e) => {
+  const add = e.target.closest("[data-add]");
+  if (add) { const t = newBlank(); tabs.push(t); active = t.id; render(); return; }
+
+  const emptyBtn = e.target.closest(".emptydock .btn");
+  if (emptyBtn) { const t = newBlank(); tabs.push(t); active = t.id; render(); return; }
+
+  const x = e.target.closest("[data-close]");
+  if (x) {
+    e.stopPropagation();
+    const id = x.dataset.close;
+    const i = tabs.findIndex(t => t.id === id);
+    tabs.splice(i, 1);
+    if (active === id) active = tabs[Math.max(0, i - 1)]?.id ?? null;
+    render(); return;
+  }
+
+  const tab = e.target.closest("[data-tab]");
+  if (tab) { active = tab.dataset.tab; render(); return; }
+
+  const app = e.target.closest("[data-app]");
+  if (app) {
+    const id = app.dataset.app;
+    if (!APPS[id].live) return;          // 待接入的点了没反应（不假装打开）
+    const cur = tabs.find(t => t.id === active);
+    if (cur && cur.target.kind === "blank") {   // ⭐ 就地变身，不新建 tab
+      cur.target = { kind: "app", appId: id };
+      render();
+    }
+    return;
+  }
+});
+
+// ⭐ 收起后重新打开的唯一入口：聊天头右上角那个「应用」
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-open-dock]")) return;
+  if (tabs.length) return;                 // 开着就不动它（那是切换，不是新建）
+  const t = newBlank(); tabs.push(t); active = t.id; render();
+});
+
+document.querySelectorAll(".tb-btn").forEach(b => {
+  b.addEventListener("click", () => {
+    const g = b.dataset.go;
+    if (g === "blank") { tabs = [newBlank()]; active = tabs[0].id; }
+    else if (g === "two") {
+      const a = newBlank(); const c = { id: "tDoc", target: { kind: "app", appId: "doc" } };
+      tabs = [a, c]; active = a.id;
+    } else if (g === "empty") { tabs = []; active = null; }
+    render();
+  });
+});
+
+render();
+
+/* 视口比 1440 窄时整体等比缩放（稿子不是真界面，不做响应式重排） */
+const frame = document.querySelector(".frame");
+const wrap = document.querySelector(".framewrap");
+function fit() {
+  const sc = Math.min(1, (window.innerWidth - 24) / frame.offsetWidth);
+  frame.style.transform = "scale(" + sc + ")";
+  frame.style.transformOrigin = "top center";
+  wrap.style.height = (frame.offsetHeight * sc + 24) + "px";
+}
+fit();
+window.addEventListener("resize", fit);
+</script>
+</body>
+</html>

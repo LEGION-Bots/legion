@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>v10 · 右栏 = app 的 tab 容器（#239）</title>
+<style>
+  :root{
+    color-scheme:light dark;
+    --bg:light-dark(#e9e9ed,#08080a); --pane:light-dark(#fbfbfd,#12121a);
+    --card:light-dark(#fff,#1a1a22); --sunken:light-dark(#f1f1f4,#0e0e14);
+    --bd:light-dark(#e1e1e7,#242430); --bd2:light-dark(#c9c9d2,#33333f);
+    --t1:light-dark(#16161c,#e8e8ee); --t2:light-dark(#4a4a55,#a6a6b2);
+    --t3:light-dark(#71717c,#83838f); --t4:light-dark(#9a9aa4,#5a5a66);
+    --acc:light-dark(#9c6400,#f5a524); --accs:light-dark(rgba(156,100,0,.1),rgba(245,165,36,.13));
+    --ok:light-dark(#1e7a44,#4fb87a); --info:light-dark(#2f6fbf,#6fa8e8);
+    --warn:light-dark(#b03a3a,#e07a7a); --vio:light-dark(#7b4fc0,#b28fe8);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--t2);
+    font:14px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Arial,sans-serif;
+    padding:40px 28px 90px;
+  }
+  .wrap{max-width:1120px;margin:0 auto}
+  .kicker{
+    font:600 11.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+    letter-spacing:.18em;text-transform:uppercase;color:var(--t4);margin-bottom:14px;
+  }
+  h1{font-size:29px;line-height:1.3;color:var(--t1);font-weight:650;letter-spacing:-.3px}
+  .sub{margin-top:12px;font-size:14.5px;color:var(--t3);max-width:900px}
+  .sub b{color:var(--t1);font-weight:600}
+  .sub code,code.i{
+    font:12px/1.5 ui-monospace,Menlo,monospace;background:var(--sunken);
+    border:1px solid var(--bd);border-radius:4px;padding:1px 5px;color:var(--t2);
+  }
+  h2{
+    font-size:19px;color:var(--t1);font-weight:640;margin:52px 0 6px;
+    letter-spacing:-.2px;padding-top:20px;border-top:1px solid var(--bd);
+  }
+  h2 .n{font:600 12px/1 ui-monospace,Menlo,monospace;color:var(--acc);margin-right:9px}
+  .lead{font-size:13.5px;color:var(--t3);margin-bottom:20px;max-width:880px}
+  h3{font-size:14px;color:var(--t1);font-weight:600;margin:24px 0 9px}
+  p{margin-bottom:11px}
+  p b,li b{color:var(--t1);font-weight:600}
+  ul{margin:0 0 12px 20px} li{margin-bottom:5px}
+
+  /* 三层图 */
+  .layers{display:flex;flex-direction:column;gap:0;margin:8px 0 4px}
+  .layer{
+    border:1px solid var(--bd2);border-radius:11px;background:var(--card);
+    padding:15px 17px;position:relative;
+  }
+  .layer .tag{
+    position:absolute;top:-9px;left:15px;background:var(--bg);padding:0 7px;
+    font:600 10.5px/1.6 ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;
+  }
+  .layer.global .tag{color:var(--info)}
+  .layer.session .tag{color:var(--vio)}
+  .layer.render .tag{color:var(--ok)}
+  .layer h4{font-size:13.5px;color:var(--t1);font-weight:600;margin-bottom:8px}
+  .layer .hint{font-size:12px;color:var(--t4);margin-top:7px}
+  .flow{display:flex;justify-content:center;padding:7px 0;color:var(--t4);font-size:11px;gap:8px;align-items:center}
+  .flow .arrow{font-family:ui-monospace,Menlo,monospace;color:var(--bd2)}
+
+  /* agent 行 */
+  .agentrow{display:flex;align-items:center;gap:8px;margin-top:9px;flex-wrap:wrap}
+  .aname{
+    font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--t2);
+    min-width:62px;flex:0 0 auto;
+  }
+  .tabp{
+    display:inline-flex;align-items:center;gap:5px;font-size:11.5px;
+    border:1px solid var(--bd);border-radius:6px;padding:3px 8px;background:var(--sunken);color:var(--t2);
+  }
+  .tabp .d{width:6px;height:6px;border-radius:2px}
+  .tabp.blank{border-style:dashed;color:var(--t3)}
+  .tabp.act{border-color:var(--acc);background:var(--accs);color:var(--t1)}
+
+  /* 状态机 */
+  .sm{display:flex;align-items:center;gap:0;flex-wrap:wrap;margin:14px 0 6px;font-size:12.5px}
+  .node{
+    border:1.5px solid var(--bd2);border-radius:9px;padding:9px 14px;background:var(--card);
+    color:var(--t1);font-family:ui-monospace,Menlo,monospace;font-size:12px;text-align:center;
+  }
+  .node.blank{border-style:dashed;color:var(--t3)}
+  .node.app{border-color:var(--ok);color:var(--ok)}
+  .node.none{border-color:var(--bd);color:var(--t4);background:transparent}
+  .edge{display:flex;flex-direction:column;align-items:center;padding:0 9px;min-width:96px}
+  .edge .lbl{font-size:10.5px;color:var(--t3);margin-bottom:2px;text-align:center;line-height:1.3}
+  .edge .ln{font-family:ui-monospace,Menlo,monospace;color:var(--bd2);font-size:13px;white-space:nowrap}
+
+  /* 表格 */
+  table{width:100%;border-collapse:collapse;margin:12px 0 18px;font-size:12.5px}
+  th,td{border:1px solid var(--bd);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--sunken);color:var(--t1);font-weight:600;font-size:11.5px}
+  td code{font:11px/1.5 ui-monospace,Menlo,monospace;background:var(--sunken);border-radius:3px;padding:0 4px}
+  .yes{color:var(--ok);font-weight:600} .no{color:var(--warn);font-weight:600} .part{color:var(--acc);font-weight:600}
+
+  /* 时序 */
+  .seq{border:1px solid var(--bd);border-radius:10px;background:var(--pane);padding:14px 16px;margin:12px 0}
+  .seq ol{margin:0 0 0 22px;font-size:12.5px}
+  .seq li{margin-bottom:7px}
+  .seq li code{font:11px/1.5 ui-monospace,Menlo,monospace;background:var(--sunken);border-radius:3px;padding:0 4px}
+  .seq .who{color:var(--t4);font-size:11px;margin-right:5px}
+
+  /* 判据卡 */
+  .rules{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+  .rule{border:1px solid var(--bd);border-left:3px solid var(--acc);border-radius:8px;background:var(--card);padding:11px 13px}
+  .rule.warn{border-left-color:var(--warn)}
+  .rule h5{font-size:12.5px;color:var(--t1);font-weight:600;margin-bottom:5px}
+  .rule p{margin:0;font-size:12px;line-height:1.62;color:var(--t3)}
+  .rule p b{color:var(--t1)}
+
+  /* 待定 */
+  .tbd{border:1.5px dashed var(--warn);border-radius:9px;padding:12px 14px;margin:12px 0;background:transparent}
+  .tbd h5{font-size:12.5px;color:var(--warn);font-weight:600;margin-bottom:6px}
+  .tbd p{font-size:12px;margin:0 0 6px;color:var(--t3)}
+  .tbd p:last-child{margin:0}
+
+  .col3{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:11px;margin:14px 0}
+  .stat{border:1px solid var(--bd);border-radius:9px;background:var(--card);padding:11px 13px}
+  .stat .k{font:600 10.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.1em;color:var(--t4);text-transform:uppercase;margin-bottom:7px}
+  .stat .v{font-size:19px;color:var(--t1);font-weight:640;line-height:1.2}
+  .stat .s{font-size:11px;color:var(--t4);margin-top:4px}
+  @media(max-width:620px){.rules{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="kicker">v10 · 右栏基建化 · #239 · 2026-11-22</div>
+  <h1>右栏里住的是 app，容器是 tab</h1>
+  <p class="sub">
+    之前右栏只接 MCP App，于是「工作台」被当成了全部。实际上 <b>MCP App 只是 app 的一种</b>——
+    文档、浏览器投屏、审计、后台任务，都该是同一层的东西。
+    <br>
+    这一版定的是<b>结构</b>：<b>app 是目录里的条目（全局）</b>，<b>tab 是它被打开后的泊位（per-agent）</b>，
+    两者不是同一个东西。
+  </p>
+
+  <h2><span class="n">§1</span>四句话</h2>
+  <ul>
+    <li><b>① app 是目录，不是容器。</b> 一个 app = 名字 + 图标 + 来源（内置 / MCP server）+ 两个面（工具面给 agent、界面面给人）。</li>
+    <li><b>② tab 是泊位。</b> 有自己的 id，内容是 <b>blank</b> 或 <b>某个 app</b>。同一时刻指向谁，由人点。</li>
+    <li><b>③ 目录是全局的，tab 是 per-agent 的。</b> 装了哪些 app 属于平台；开着哪些属于这个会话。</li>
+    <li><b>④ blank 是一个 tab 的状态，不是「没有 tab」。</b> 这是本版最重要的一条 —— 见 §3。</li>
+  </ul>
+
+  <h2><span class="n">§2</span>三层，一竖到底</h2>
+  <p class="lead">从上到下：谁提供 → 谁开着 → 长什么样。跨层的箭头只有一条：目录<b>只读</b>地供人挑，不反向写。</p>
+
+  <div class="layers">
+
+    <div class="layer global">
+      <span class="tag">平台域 · 全局一份</span>
+      <h4>AppCatalog —— 有哪些 app</h4>
+      <div class="agentrow">
+        <span class="tabp"><span class="d" style="background:var(--info)"></span>文档</span>
+        <span class="tabp"><span class="d" style="background:var(--ok)"></span>浏览器</span>
+        <span class="tabp"><span class="d" style="background:var(--vio)"></span>审计</span>
+        <span class="tabp"><span class="d" style="background:var(--acc)"></span>后台任务</span>
+        <span class="tabp" style="border-style:dashed;color:var(--t3)">…MCP: 由已装 server 派生</span>
+      </div>
+      <div class="hint">
+        内置 app 是<b>声明</b>（代码里的常量），MCP app 是<b>派生</b>（从已安装 server 的 <code class="i">tools/list</code> 读 <code class="i">ui://</code>）——
+        两者在界面上没有区别，所以叫同一个名字。
+      </div>
+    </div>
+
+    <div class="flow"><span class="arrow">↓</span><span>只读：列给人挑</span></div>
+
+    <div class="layer session">
+      <span class="tag">会话域 · per-agent</span>
+      <h4>TabStore —— 这个 agent 开着哪些</h4>
+      <div class="agentrow">
+        <span class="aname">adai</span>
+        <span class="tabp blank act">新标签页 ✕</span>
+        <span class="tabp"><span class="d" style="background:var(--info)"></span>设计稿评审.pdf ✕</span>
+        <span class="tabp"><span class="d" style="background:var(--acc)"></span>后台任务 ✕</span>
+      </div>
+      <div class="agentrow">
+        <span class="aname">er</span>
+        <span class="tabp"><span class="d" style="background:var(--ok)"></span>浏览器 ✕</span>
+      </div>
+      <div class="hint">
+        ⚠️ 两个 agent 各有一套 tab。<b>同一个 app 可以被两个 agent 同时打开，各是各的实例</b>（不是共享一个界面）。
+      </div>
+    </div>
+
+    <div class="flow"><span class="arrow">↓</span><span>当前 tab 决定渲染什么</span></div>
+
+    <div class="layer render">
+      <span class="tag">渲染层 · 就是那一栏</span>
+      <h4>TabBar ＋ Content</h4>
+      <div class="agentrow">
+        <span class="aname">tab 条</span>
+        <span class="tabp blank act">新标签页</span>
+        <span class="tabp">设计稿评审.pdf</span>
+        <span class="tabp">后台任务</span>
+        <span class="tabp" style="border-style:solid">＋</span>
+      </div>
+      <div class="agentrow">
+        <span class="aname">内容区</span>
+        <span class="tabp blank">blank ⇒ <b>LaunchPage</b>（app 图标网格）</span>
+      </div>
+      <div class="agentrow">
+        <span class="aname"></span>
+        <span class="tabp app" style="border-color:var(--ok)">app ⇒ <b>AppSurface(surfaceId)</b></span>
+      </div>
+    </div>
+
+  </div>
+
+  <h2><span class="n">§3</span>为什么 tab 必须有自己的 id —— blank 是个状态</h2>
+  <p class="lead">
+    现在 <code class="i">openTabs: Record&lt;agentId, string[]&gt;</code>：<b>tab 的身份就是 app 的 id</b>。
+    这句话看着省事，但它把三件事焊死了，全都得拆。
+  </p>
+
+  <div class="sm">
+    <div class="node none">没有 tab<br><span style="font-size:10px">右栏收起</span></div>
+    <div class="edge"><span class="lbl">点 ＋</span><span class="ln">──▶</span></div>
+    <div class="node blank">tab#7<br>blank</div>
+    <div class="edge"><span class="lbl">点 launch 里的 app</span><span class="ln">──▶</span></div>
+    <div class="node app">tab#7<br>app: 文档</div>
+  </div>
+  <div class="sm" style="margin-top:2px">
+    <div class="node blank">tab#8<br>blank</div>
+    <div class="edge"><span class="lbl">同一条规则</span><span class="ln">──▶</span></div>
+    <div class="node app">tab#8<br>app: 浏览器</div>
+    <div style="margin-left:18px;font-size:12px;color:var(--t4);line-height:1.5;max-width:340px">
+      ⇒ <b>可以有多个 blank tab 并存</b>，各自随便挑。<br>blank 不是「栏没开」，它就是一个 tab。
+    </div>
+  </div>
+  <p style="font-size:12px;color:var(--t4);margin-top:4px">
+    ⭐ <b>blank → app 是同一个 tab 就地改 target</b>，不是「关掉 blank 再开一个 app tab」。
+    所以 tab 的 id 必须活过这次变化 —— 它是泊位的身份，不是内容的身份。
+  </p>
+
+  <h3>焊死的三件事</h3>
+  <table>
+    <tr><th style="width:26%">现象</th><th style="width:37%">现在的写法为什么做不到</th><th>改成什么</th></tr>
+    <tr>
+      <td><b>一个空白 tab</b></td>
+      <td>blank 只能是「数组为空」这个<b>整栏状态</b>（<code>View.blank</code>）。于是「点 ＋ 开一个空白 tab」根本没处落 —— 而且最多只能有一个隐含的 blank。</td>
+      <td><code>TabTarget = {kind:"blank"} | {kind:"app",appId}</code></td>
+    </tr>
+    <tr>
+      <td><b>关一个 tab 不误伤</b></td>
+      <td><code>closeTab(appId)</code> 按 id 过滤。同一个 app 若有两个 tab，一次全关。</td>
+      <td><code>closeTab(tabId)</code>，只关那一个</td>
+    </tr>
+    <tr>
+      <td><b>per-tab 状态</b></td>
+      <td>「这份文档现在翻到第几页 / 选中了哪段」只能挂 app 全局 —— 两个 tab 看两份文档就串了。</td>
+      <td>状态挂在 <code>Tab.id</code> 下</td>
+    </tr>
+  </table>
+
+  <h2><span class="n">§4</span>实测：现状离目标有多远</h2>
+  <p class="lead">以下每一条都在 <code class="i">crates/legion-webui/src</code> 里核过（2026-11-22）。</p>
+
+  <div class="col3">
+    <div class="stat"><div class="k">数据层</div><div class="v">齐了</div><div class="s">model / store / host / runtimes + 4 个测试</div></div>
+    <div class="stat"><div class="k">界面层</div><div class="v" style="color:var(--warn)">零</div><div class="s">没有任何组件消费 <code>wb.tabs</code></div></div>
+    <div class="stat"><div class="k">app 种类</div><div class="v" style="color:var(--warn)">1</div><div class="s">只有 MCP App 一种形状</div></div>
+  </div>
+
+  <table>
+    <tr><th style="width:22%">东西</th><th style="width:30%">现在在哪</th><th style="width:26%">够不够当 app</th><th>要做什么</th></tr>
+    <tr>
+      <td><b>右栏 tab 条 / 内容区</b></td>
+      <td class="no">不存在</td>
+      <td>—</td>
+      <td>新建 <code>WorkbenchPane</code></td>
+    </tr>
+    <tr>
+      <td><b>MCP App</b></td>
+      <td class="yes">workbench 全套</td>
+      <td class="yes">直接是 app</td>
+      <td>从 tab 里分发改成 appId</td>
+    </tr>
+    <tr>
+      <td><b>文档</b>（legion_show）</td>
+      <td>界面在 <code>ViewerApp.svelte</code> —— <b>外部浏览器 --app 窗口</b>，主窗口里没有它</td>
+      <td class="part">工具面有，界面面在另一个窗口</td>
+      <td>把 <code>DocViewer</code> 搬进右栏（第一个 example）</td>
+    </tr>
+    <tr>
+      <td><b>审计</b>（legion_audit）</td>
+      <td><code>RecordsDialog.svelte</code>（对话框，主区盖住）</td>
+      <td class="part">两面都有，界面面是模态</td>
+      <td>这版不做，标 TODO</td>
+    </tr>
+    <tr>
+      <td><b>后台任务</b>（process_*）</td>
+      <td><code>ChatPane</code> 里手写的浮条面板</td>
+      <td class="part">两面都有，界面面贴着浮条</td>
+      <td>这版不做，标 TODO</td>
+    </tr>
+    <tr>
+      <td><b>浏览器投屏</b></td>
+      <td class="no">没有界面面</td>
+      <td class="no">只有工具（<code>legion_browser</code>）</td>
+      <td>等 #238 P1</td>
+    </tr>
+  </table>
+
+  <h2><span class="n">§5</span>一条路径：从点 ＋ 到界面出来</h2>
+  <div class="seq">
+    <ol>
+      <li><span class="who">人</span>点 <code>＋</code> ⇒ <code>newBlankTab(agentId)</code>：给这个 agent 追加 <code>{id:tab#n, target:blank}</code>，设为 active，右栏展开。</li>
+      <li><span class="who">渲染</span>当前 tab 是 blank ⇒ 内容区渲染 <b>LaunchPage</b>：从 AppCatalog 读出<b>有界面面</b>的 app，画成图标网格。</li>
+      <li><span class="who">人</span>点「文档」⇒ <code>openAppInTab(tab#n, "doc")</code>：<b>就地</b>把 target 改成 <code>{kind:"app",appId:"doc"}</code>。</li>
+      <li><span class="who">渲染</span>内容区换成 <code>AppSurface("doc")</code> ⇒ 挂 <code>DocViewer</code>。</li>
+      <li><span class="who">平台</span>若这个 app 是 MCP 来源 ⇒ 才调 <code>attachWorkbench(agentId, serverId)</code>。<b>内置 app 不调</b>（它本来就在）。</li>
+      <li><span class="who">人</span>点 tab 上的 <code>✕</code> ⇒ <code>closeTab(tab#n)</code>：只摘这一个；若是 MCP app 且<b>这是该 app 最后一个 tab</b> ⇒ 才 <code>detach</code>。</li>
+    </ol>
+  </div>
+
+  <h2><span class="n">§6</span>五条硬判据</h2>
+  <div class="rules">
+    <div class="rule">
+      <h5>① 目录全局，tab per-agent</h5>
+      <p>装了什么 app 是平台的；开着什么 app 是这个会话的。混成一层就会出现「给 er 装的 app，adai 也被塞一份」。</p>
+    </div>
+    <div class="rule">
+      <h5>② 「右栏展开」⇔「至少一个 tab」</h5>
+      <p>两个事实源合并成一个：<b>关掉最后一个 tab ⇒ 栏收起</b>；展开时若这个 agent 没 tab ⇒ 自动带一个 blank。<br>
+      ⚠️ 行为变更：开合从<b>全局</b>变成 <b>per-agent</b>（切 agent 各看各的）。</p>
+    </div>
+    <div class="rule">
+      <h5>③ attach / detach 按 appId 引用计数</h5>
+      <p>MCP 连接的生死属于 <b>app</b>，不属于 tab。同一 app 两个 tab 时关一个<b>不能</b> detach，否则另一个 tab 的界面立刻断。</p>
+    </div>
+    <div class="rule warn">
+      <h5>④ 没有界面面的 app 不可开 tab</h5>
+      <p>它只出现在 agent 的工具面里。<b>不要在 launch 页把它画成灰的图标让人点出个空栏</b>（会静默半成功）。</p>
+    </div>
+    <div class="rule">
+      <h5>⑤ 工具调用不自动建 tab</h5>
+      <p><code>legion_show</code> 被调用时<b>不</b>偷偷开 tab —— 打开界面是人点出来的。否则 agent 一调工具右栏就自己弹，人没要。</p>
+    </div>
+    <div class="rule warn">
+      <h5>⚠️ 别把全局面板塞进来</h5>
+      <p>设置 / 待办 / MCP 管理是<b>平台域</b>，走主区（<code>PlatformPanel</code>）。塞进右栏就变成「某个 agent 的设置」—— 那是降级。</p>
+    </div>
+  </div>
+
+  <h2><span class="n">§7</span>迁移：四步，每步能单独合</h2>
+  <table>
+    <tr><th style="width:8%">步</th><th style="width:34%">做什么</th><th style="width:30%">动的文件</th><th>判据</th></tr>
+    <tr>
+      <td><b>1</b></td>
+      <td>类型层：<code>Tab</code> / <code>TabTarget</code> / <code>AppDef</code>；<code>openTabs</code> → <code>tabsByAgent: Tab[]</code></td>
+      <td><code>workbench/model.ts</code>＋测试</td>
+      <td>纯函数全绿；<code>closeTab(tabId)</code> 不误伤同 app 的另一个 tab 有测试钉住</td>
+    </tr>
+    <tr>
+      <td><b>2</b></td>
+      <td>容器：<code>WorkbenchPane.svelte</code>（tab 条 + 内容区分发）</td>
+      <td>新组件 + <code>App.svelte</code> 挂载</td>
+      <td>blank / app / 收起三态能切；tab 条高 = 聊天头 42px</td>
+    </tr>
+    <tr>
+      <td><b>3</b></td>
+      <td>LaunchPage：只读 AppCatalog，只画<b>有界面面</b>的</td>
+      <td>新组件 + <code>workbench/catalog.ts</code></td>
+      <td>点 app ⇒ tab 就地变 app；没有界面面的 app 不出现</td>
+    </tr>
+    <tr>
+      <td><b>4</b></td>
+      <td>example tab：文档 —— <code>DocViewer</code> 搬进右栏</td>
+      <td>新 <code>surfaces/DocSurface.svelte</code></td>
+      <td>同一份文档能在右栏看、也能在外部窗口看，两边不互相改</td>
+    </tr>
+  </table>
+  <p style="font-size:12px;color:var(--t4)">
+    ⚠️ <b>命名只改类型，不做满仓替换。</b> <code>Workbench</code> → <code>App</code> 只改<b>类型定义</b>，让编译器把引用点一个个报出来带着走；
+    <code>workbench/toggle</code> 事件名、<code>lib/workbench/</code> 目录名是<b>机制名</b>，先不动。
+  </p>
+
+  <h2><span class="n">§8</span>这版明确<b>不</b>做的</h2>
+  <ul>
+    <li><b>侧载入口</b> —— 侧载还不知道怎么设计，launch 页不画它（画了就是个假按钮）。</li>
+    <li><b>app hub / app manager</b> —— 安装归将来的 app hub，右栏只管<b>开</b>。</li>
+    <li><b>pin</b> —— 现有 <code>pinnedTabs</code> 保持不动（tab 化之后它更自然的形态是 <code>Tab.pinned</code>，但那是下一步）。</li>
+    <li><b>审计 / 后台任务搬家</b> —— 归 app 化之后的第二批。</li>
+    <li><b>tab 拖拽排序 / 分屏</b> —— 没需求。</li>
+  </ul>
+
+  <h2><span class="n">§9</span>还没定，但要现在知道</h2>
+  <div class="tbd">
+    <h5>▢ tab 要不要持久化</h5>
+    <p>现在 <code>tabsByAgent</code> 只在内存里（刷新即空）。「重启后右栏还开着上次那几个」是<b>体验刚需</b>还是「别替我猜」？—— 我倾向<b>不持久化</b>（像浏览器恢复标签页那样需要显式询问，否则 agent 一启动右栏自己开一堆 tab 更吓人）。</p>
+  </div>
+  <div class="tbd">
+    <h5>▢ 窄屏怎么办</h5>
+    <p>现有注释提到「窄屏抽屉」。tab 化之后抽屉里放什么：整个右栏，还是只剩当前 tab？</p>
+  </div>
+  <div class="tbd">
+    <h5>▢ 同一 app 两个 tab 要不要拦</h5>
+    <p>结构上允许（因为 tab 有自己的 id）。但「两份都是同一份文档」会让人困惑。<b>先允许、不特判</b> —— 等真出现再决定是禁止还是加角标。</p>
+  </div>
+
+</div>
+</body>
+</html>
