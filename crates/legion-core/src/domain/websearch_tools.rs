@@ -67,9 +67,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
         description: Some(
             "联网搜索（dgc 托管）。**每次调用扣用户的 dgc 积分** —— 只在真需要现网信息时用。\n\
              \n\
-             ⚠️ 结果读 `summary`，不是 `snippet`。\n\
-             ⚠️ 本机可能另有搜索工具（如 volcengine-search 的 `web_search`）—— 那是\
-             用户自己的 key、另一个来源，别混着用。"
+             ⚠️ 读 `summary`，不是 `snippet`。\n\
+             ⚠️ 结果带 `score`；分低=没打中（自造词尤其），换通用技术词重搜。\n\
+             ⚠️ 本机另有 `web_search`（volcengine 等）—— 那是用户自己的 key，别混着用。"
                 .to_string(),
         ),
         input_schema: Some(json!({
@@ -83,7 +83,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 50,
-                    "description": "要几条结果，默认 10。上游上限 50，超了会被夹紧"
+                    "description": "要几条结果，默认 3。⚠️ 每条约 2.4 KB（summary 常常上千字），要 10 条约 24 KB、很吃上下文。上游上限 50，超了会被夹紧"
                 }
             },
             "required": ["query"]
