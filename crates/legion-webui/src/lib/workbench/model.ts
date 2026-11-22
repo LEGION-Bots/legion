@@ -431,21 +431,6 @@ export function deriveView(
 }
 
 /**
- * 会话行右侧的小图标：这个 agent **pin** 的工作台（badge）。
- *
- * ⚠️ 只看 **pin** 的，不看所有打开的 —— 那一行很窄，
- * 要回答的是「这个会话的**招牌**是什么」，不是「它开了几个 tab」。
- *
- * ⚠️ 它读的是 `Agent.pinnedTabs`（**投影**，left-bar 那一行要的）不是 store 的
- *    `Tab[].pinned` —— 两者由 `store.badgesOf()` 保持同源（见 `tabsOfAgent`）。
- */
-export function pinnedBadges(a: Agent, workbenches: Workbench[]): string[] {
-  return (a.pinnedTabs ?? [])
-    .map((id) => byId(workbenches, id)?.badge)
-    .filter((b): b is string => !!b);
-}
-
-/**
  * 「打开一个 app」的候选 —— **没开着的**都能开。
  *
  * ⚠️ 跟旧版的区别：旧版过滤 `owner === null`（1:1 约束下已被占用的不可选）；

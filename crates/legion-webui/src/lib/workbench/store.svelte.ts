@@ -574,25 +574,6 @@ export function createWorkbenchStore() {
           .map((t) => (t.target.kind === "app" ? t.target.appId : "")),
       };
     },
-    /**
-     * 会话行右侧的招牌（只看 pin 的）。
-     *
-     * ⚠️ 2026-11-22 起**从 store 的 `Tab[]` 派生**，不再读 `Agent.pinnedTabs`：
-     * pin 已经搬到了 `Tab.pinned` 上，而 `Agent.pinnedTabs` 那份投影由
-     * `toAgent()` 填 —— 那里永远是 `[]`（没有数据源）。
-     * 两份事实源里那份是死的，不如只留活的这一份。
-     */
-    badgesOf: (a: Agent): string[] => {
-      const out: string[] = [];
-      for (const t of tabs[a.id] ?? []) {
-        if (!t.pinned) continue;
-        const tg = t.target;
-        if (tg.kind !== "app") continue; // blank tab 没招牌
-        const badge = WORKBENCHES.find((w) => w.id === tg.appId)?.badge;
-        if (badge) out.push(badge);
-      }
-      return out;
-    },
     // 动作（事件层：参数是 **appId**）
     selectAgent,
     togglePane,

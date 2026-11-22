@@ -26,7 +26,6 @@ import {
   openCandidates,
   openCount,
   orderTabs,
-  pinnedBadges,
   togglePinOf,
   type Agent,
   type Tab,
@@ -348,20 +347,6 @@ describe("⭐「收起」与内容正交（踩过的坑，新模型下必须仍�
     const v = deriveView(ui({ activeAgentId: "a3", wbOpen: false }), AGENTS, WBS);
     expect(v.collapsed).toBe(true);
     expect(v.blank).toBe(true); // 收起了，但栏里确实没有 tab
-  });
-});
-
-describe("pinnedBadges —— 会话行右侧的招牌", () => {
-  it("只看 pin 的（不是所有打开的）", () => {
-    expect(pinnedBadges(AGENTS[1], WBS)).toEqual(["网"]);
-  });
-
-  it("打开了但没 pin → 空（那一行不显示招牌）", () => {
-    expect(pinnedBadges(AGENTS[0], WBS)).toEqual([]);
-  });
-
-  it("没开任何工作台 → 空", () => {
-    expect(pinnedBadges(AGENTS[2], WBS)).toEqual([]);
   });
 });
 
