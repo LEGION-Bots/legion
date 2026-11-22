@@ -58,6 +58,7 @@
   //    它只记「最新一行 + 红点」，不建完整 chat state。见该文件头部的长注释。
   import { createMurmurStore } from "$lib/chat/murmur.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
+import { createDraftStore } from "$lib/chat/drafts";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   // ⭐ 平台模块的数据变更（Rust → 前端）—— 模型清单 / todo 都靠这条推
   import { wireDomainChanges } from "$lib/platform/change-wire";
@@ -113,6 +114,17 @@ import { cn } from "$lib/utils.js";
 
   const shell = createShellStore();
   const chat = createChatStore();
+/*
+ * ⭐ **草稿存储提到这一层**（issue #809）。
+ *
+ * 它原来是 `ChatPane` 里的 `const`，组件实例级 —— 而下面 `{#if platformModule}`
+ * 会在切到「我的待办 / MCP」时把 `ChatPane` **整个销毁**，Map 跟着死，
+ * 打了一半的字就这样没了（切 agent 反而是好的，那是 #348 的另一条路径）。
+ *
+ * 放这里 ⇒ 活过组件重建 ⇒ 切回来能取回。
+ * ⚠️ 仍然不落盘（重启就没了）—— `drafts.ts` 头部那条「别顺手加存储」保持不变。
+ */
+const drafts = createDraftStore();
 
   /**
    * ⭐ **主区要渲染哪个平台模块** —— 查 `platform/registry.ts` 那张表。
@@ -1414,6 +1426,7 @@ import { cn } from "$lib/utils.js";
           {@const agent = view.agent}
           <ChatPane
             agent={agent}
+            drafts={drafts}
             growth={wb.growthOf(agent.id)}
             messages={chat.messages}
             onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}

@@ -10,7 +10,7 @@
     setAbortGateEnabled,
     triggerAbortGate,
   } from "$lib/chat/abort-gate.svelte";
-  import { createDraftStore, switchDraft } from "$lib/chat/drafts";
+  import { switchDraft, type DraftStore } from "$lib/chat/drafts";
   import type { Agent } from "$lib/workbench/model";
   import type { GrowthInfo } from "$lib/ipc/contract";
   import ChatView from "./ChatView.svelte";
@@ -58,6 +58,7 @@
     onTogglePanel,
     turnStartOf,
     growth,
+    drafts,
   }: {
     agent: Agent | null;
     /**
@@ -94,6 +95,20 @@
      * 由 `App` 提供（`chat.turnStartOf`）。
      */
     turnStartOf?: (turnId: string) => number | undefined;
+    /**
+     * ⭐ **草稿存储 —— 由上层（`App`）持有，本组件不自己造**（issue #809）。
+     *
+     * ## 为什么不能长在这里
+     *
+     * 原来它是 `const drafts = createDraftStore()`，组件实例级。
+     * 而 `App.svelte` 的 `{#if platformModule}` 会在切到「我的待办 / MCP」时
+     * **把整个 `ChatPane` 销毁** ⇒ Map 跟着死 ⇒ 打了一半的字没人记过，切回来是空的。
+     *
+     * 提到 `App` 里建一份传进来，Map 就活过组件重建。
+     * ⚠️ 仍然是**工厂造实例**（不是模块级单例）—— `drafts.ts` 头部那条
+     * 「单测之间不能共享状态」的设计保持不变，只是把实例的**位置**换了。
+     */
+    drafts: DraftStore;
   } = $props();
 
   /*
@@ -568,7 +583,10 @@
      ⚠️ 判定逻辑在 `$lib/chat/drafts.ts` 的 `switchDraft`（纯函数、15 条测试）。
         组件这里只负责「什么时候调」。
      ══════════════════════════════════════════════════════════ */
-  const drafts = createDraftStore();
+  /*
+   * ⚠️ `drafts` 是 **prop**，不是这里 `createDraftStore()`（issue #809）——
+   *    它必须活过本组件的销毁重建，见 props 那段注释。
+   */
 
   /**
    * 上一次生效的 agent id。
@@ -1251,6 +1269,21 @@
         acceptDrop
         onsubmit={submit}
         onapi={(a) => (inputApi = a)}
+        /*
+         * ⭐ **切平台模块时的草稿存盘口**（issue #809）。
+         *
+         * 为什么不能用下面那个 `$effect`：它只在 `agent.id` **变了**时跑。
+         * 切到「我的待办 / MCP」时 id 没变，effect 压根不进；而组件随后被销毁，
+         * 那时父子 cleanup 是「**子先父后**」—— 父组件再调 `inputApi.getMarkdown()`
+         * 只能拿到 `""`（2026-11-22 实测）。
+         *
+         * ⇒ 唯一确定的时机是 `MarkdownInput` 自己快要死的那一刻，由它把
+         *   最后一帧内容递出来。本组件只管接着写进 `drafts`。
+         *
+         * ⚠️ 两条路径**不重叠**：切 agent（不销毁）只走下面那个 `$effect`；
+         *    切平台模块（销毁）只走这里。
+         */
+        onlastcontent={(md) => drafts.save(agent?.id ?? "", md)}
       >
         {#snippet toolbar({ submit: doSubmit, pickFiles, hasContent })}
           <!--
