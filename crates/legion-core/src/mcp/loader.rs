@@ -1135,7 +1135,13 @@ fn load_one_in(
     // 2026-11-15 已经为这件事付过一次代价（`state.rs` 开头那段）。
     let (config, warnings) = parse_raw(path, owner_override)?;
     let scope = crate::domain::scope::Scope::from_agent(config.owner.clone());
-    let expanded = expand_secrets_with(&config, |m| expand_map_in_scope(m, &scope))?;
+    // ⭐ #826：`Roots` 只算一次，**解析用哪棵树、告警里报哪个路径就是同一棵树** ——
+    //    两处各自 `detect()` 不是性能问题，是「警告里的路跟真读的路是不是同一个」的问题。
+    let roots = crate::paths::Roots::detect();
+    let (expanded, uses) = expand_secrets_with(&config, |m| expand_map_scoped(m, &roots, &scope))?;
+    if let Some(agent) = scope.agent_id() {
+        warn_public_fallbacks(agent, &config.id, &uses, &roots.secrets());
+    }
     Ok((expanded, warnings))
 }
 
@@ -1287,6 +1293,74 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 一处「这个槽位的 secret 读的是**公共兜底层**」的记录（#826）。
+///
+/// 不是错误 —— 公共兜底是 `/etc` 语义，**有人靠它活着**（见
+/// [`crate::secrets::resolve_with_roots`] 的文档）。它只是「这个值不是这个
+/// agent 自己的那份」这个事实，此前被 `.map(|r| r.value)` 吃掉了。
+///
+/// ⚠️ 别拿它做权限判断（那是 `owner` 的事），它只回答「这值哪来的」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublicSecretUse {
+    /// 配置里的**槽位名**（env 变量名 / header 名）—— 用户能改的那一格
+    key: String,
+    /// `${secret:名字}` 里的**名字** —— 磁盘上的文件名
+    secret: String,
+}
+
+/// 一个 server 的配置展开完，把「哪些槽位其实用的是公共层」**攒成一条**警告。
+///
+/// ## 为什么是汇总不是逐条
+///
+/// 一个 server 展开 8 个 key 就发 8 条 warn，日志会被自己的噪音烦死 ——
+/// 而它们说的是**同一件事**（这个 agent 少了 n 份私有凭据）。
+///
+/// ## 字段为什么必须结构化
+///
+/// `agent` / `server` / `keys` / `secrets` / `path` 都走 tracing 的 field ——
+/// 以后要按 agent 聚合「谁一直在用别人的凭据」靠字段，不靠正则挠日志。
+///
+/// ⚠️ **只 warn，不 error** —— 现网有部署就依赖回落在工作，
+/// 升成 error 会当场打断别人的 MCP（本 issue 的硬约束）。
+fn warn_public_fallbacks(agent: &str, server: &str, uses: &[PublicSecretUse], public_dir: &Path) {
+    if uses.is_empty() {
+        return;
+    }
+
+    // ⚠️ 去重但**保序** —— 同一个 secret 被两个槽位引用（或一个值里引用两次）
+    //    是常见情况，不该让一条日志里出现两遍。
+    // ⚠️ 去重直接在结构体上做，**别先把两个字段拼成字符串再拆回来** ——
+    //    那等于自己造了个分隔符协议，还得担心名字里会不会出现那个字符。
+    let mut uniq: Vec<&PublicSecretUse> = Vec::new();
+    for u in uses {
+        if !uniq.contains(&u) {
+            uniq.push(u);
+        }
+    }
+    let keys: Vec<&str> = uniq.iter().map(|u| u.key.as_str()).collect();
+    let secrets: Vec<&str> = uniq.iter().map(|u| u.secret.as_str()).collect();
+    // 人能读的那一串（`KEY←${secret:名字}`，一个槽位一格）与上面两个机器字段**同源**，
+    // 不靠再拆一次字符串。
+    let detail: Vec<String> = uniq
+        .iter()
+        .map(|u| format!("{}←${{secret:{}}}", u.key, u.secret))
+        .collect();
+
+    tracing::warn!(
+        agent = %agent,
+        server = %server,
+        keys = %keys.join(","),
+        secrets = %secrets.join(","),
+        path = %public_dir.display(),
+        "MCP 配置里有 {} 处 secret 来自公共兜底层（/etc 语义，谁都能读），不是 agent「{}」自己的：{}。\n\
+         ⚠️ 值是对的，只是**不是你的那份** —— 出了事会记在别人名下（#825 就是这么撞的）。\n\
+         要换回自己的：把那个名字放进该 agent 的 `secrets/` 下；确实想共用就别动。",
+        detail.len(),
+        agent,
+        detail.join("\u{3001}"),
+    );
+}
+
 /// 把 `{KEY: "${VAR}"}` 展开成真值。
 ///
 /// ## ⚠️ 为什么必须在这里展开（而不是塞给子进程时再说）
@@ -1320,18 +1394,11 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 ///
 /// ⇒ 判据：**`${VAR}` 展开后的最终值如果还是占位符样子，就在这里报错**，
 /// 别让它活到运行时。
-/// 按 `scope` 展开一张表（生产路径）。
+///
+/// 秘密按 `scope` 解析（#444 阶段 3）。按 `scope` 展开一张表（生产路径）。
 ///
 /// ⚠️ 参数里带 `scope` 而不是固定根域 —— 见 [`load_one`] 的文档：
 /// 一个文件用哪个域展开，由**它自己声明的 `owner`** 决定（定义处求值）。
-fn expand_map_in_scope(
-    raw: &BTreeMap<String, String>,
-    scope: &crate::domain::scope::Scope,
-) -> Result<BTreeMap<String, String>, String> {
-    expand_map_scoped(raw, &crate::paths::Roots::detect(), scope)
-}
-
-/// 秘密按 `scope` 解析（#444 阶段 3）。
 ///
 /// 两个调用方各有各的 scope 来源：
 ///
@@ -1352,12 +1419,22 @@ fn expand_map_scoped(
     raw: &BTreeMap<String, String>,
     roots: &crate::paths::Roots,
     scope: &crate::domain::scope::Scope,
-) -> Result<BTreeMap<String, String>, String> {
-    expand_map_with(raw, |name| {
-        crate::secrets::resolve_with_roots(roots, name, scope)
-            .map(|r| r.value)
-            .map_err(|e| e.to_string())
-    })
+) -> Result<(BTreeMap<String, String>, Vec<PublicSecretUse>), String> {
+    // ⭐⭐ #826：这里原来写的是 `.map(|r| r.value)` —— `Resolved.from` 就在那一格被吃掉。
+    //    现在**整个 `Resolved` 往上走**（见 `expand_vars_with` 的 `is_public()`），
+    //    由本函数判断「这算不算回落」。
+    let (map, uses) = expand_map_with(raw, |name| {
+        crate::secrets::resolve_with_roots(roots, name, scope).map_err(|e| e.to_string())
+    })?;
+
+    // ⚠️ 根域（没有 owner）读到的**只能是**公共层 —— 那不是「回落」，是没得选。
+    //    把它也报成警告的话，每个单机人的配置都会刷屏，真正的回落就淹没了。
+    let uses = if scope.agent_id().is_some() {
+        uses
+    } else {
+        Vec::new()
+    };
+    Ok((map, uses))
 }
 
 /// 把一个**已经解析出来的** config 里的 `${secret:}` / `${VAR}` 展开成真值。
@@ -1426,7 +1503,13 @@ pub fn expand_secrets_scoped(
     roots: &crate::paths::Roots,
     scope: &crate::domain::scope::Scope,
 ) -> Result<McpServerConfig, String> {
-    expand_secrets_with(cfg, |m| expand_map_scoped(m, roots, scope))
+    let (expanded, uses) = expand_secrets_with(cfg, |m| expand_map_scoped(m, roots, scope))?;
+    // ⭐ #826：**整个链上唯一同时知道「哪个 server」和「哪个 agent」的地方** ——
+    //    所以告警在这里发，而不是在 `expand_vars_with`（那里只有 key 名）。
+    if let Some(agent) = scope.agent_id() {
+        warn_public_fallbacks(agent, &cfg.id, &uses, &roots.secrets());
+    }
+    Ok(expanded)
 }
 
 /// [`expand_secrets_scoped`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
@@ -1436,7 +1519,8 @@ pub fn expand_secrets_scoped(
 /// 「`${secret:x}` 展开成什么」，不该为了作用域被迫搭一棵假 `Roots` 树。
 #[cfg(test)]
 fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpServerConfig, String> {
-    expand_secrets_with(cfg, |m| expand_map_in(m, secrets_dir))
+    // 只认一层目录，谈不上「回落」—— 来源直接丢。
+    expand_secrets_with(cfg, |m| expand_map_in(m, secrets_dir)).map(|(cfg, _)| cfg)
 }
 
 /// [`expand_secrets_scoped`] / [`expand_secrets_in`] 的**共同实现**。
@@ -1444,13 +1528,22 @@ fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpSer
 /// 区别只在「整张 env/headers 表怎么解析」—— 一个带 scope、一个只认目录。
 /// ⚠️ 抽这一层的理由跟 `expand_map_with` 一样：**「遍历几种 transport」
 /// 这套骨架只该写一份**，否则加第四种 transport 时必然漏一个。
-fn expand_secrets_with<F>(cfg: &McpServerConfig, expand_map: F) -> Result<McpServerConfig, String>
+fn expand_secrets_with<F>(
+    cfg: &McpServerConfig,
+    expand_map: F,
+) -> Result<(McpServerConfig, Vec<PublicSecretUse>), String>
 where
-    F: Fn(&BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String>,
+    F: Fn(
+        &BTreeMap<String, String>,
+    ) -> Result<(BTreeMap<String, String>, Vec<PublicSecretUse>), String>,
 {
+    // ⭐ #826：env 与 headers 两个槽位的来源要**合在一起**报 —— 一个 server 只发一条警告。
+    let mut uses: Vec<PublicSecretUse> = Vec::new();
+
     let transport = match &cfg.transport {
         McpTransport::Stdio { command, args, env } => {
-            let env = expand_map(&env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())?;
+            let (env, u) = expand_map(&env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())?;
+            uses.extend(u);
             McpTransport::Stdio {
                 command: command.clone(),
                 args: args.clone(),
@@ -1458,12 +1551,13 @@ where
             }
         }
         McpTransport::Http { url, headers } => {
-            let headers = expand_map(
+            let (headers, u) = expand_map(
                 &headers
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
             )?;
+            uses.extend(u);
             McpTransport::Http {
                 url: url.clone(),
                 headers: headers.into_iter().collect(),
@@ -1472,15 +1566,18 @@ where
         // 进程内 builtin 没有 env / headers —— 原样返回，别造一个新东西
         other => other.clone(),
     };
-    Ok(McpServerConfig {
-        // ⚠️ 归属必须跟着走 —— 展开只换 env / headers，其余字段一个字都不能动
-        owner: cfg.owner.clone(),
-        enabled: cfg.enabled,
-        id: cfg.id.clone(),
-        name: cfg.name.clone(),
-        tools_filter: cfg.tools_filter.clone(),
-        transport,
-    })
+    Ok((
+        McpServerConfig {
+            // ⚠️ 归属必须跟着走 —— 展开只换 env / headers，其余字段一个字都不能动
+            owner: cfg.owner.clone(),
+            enabled: cfg.enabled,
+            id: cfg.id.clone(),
+            name: cfg.name.clone(),
+            tools_filter: cfg.tools_filter.clone(),
+            transport,
+        },
+        uses,
+    ))
 }
 
 /// [`expand_map`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
@@ -1492,23 +1589,37 @@ where
 fn expand_map_in(
     raw: &BTreeMap<String, String>,
     secrets_dir: &Path,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<(BTreeMap<String, String>, Vec<PublicSecretUse>), String> {
+    // 只有一层目录 ⇒ 一律当根域读：这里没有「回落」可言，
+    // 但仍要把 `Resolved` 的形状摆对，否则下游两条路会漂。
     expand_map_with(raw, |name| {
-        crate::secrets::read_from(secrets_dir, name).map_err(|e| e.to_string())
+        crate::secrets::read_from(secrets_dir, name)
+            .map(|value| crate::secrets::Resolved {
+                value,
+                from: crate::domain::scope::Scope::Root,
+            })
+            .map_err(|e| e.to_string())
     })
 }
 
 /// [`expand_map_in`] / [`expand_map_scoped`] 的共同实现 —— 区别只在「怎么解析一个名字」。
+///
+/// ## ⭐ 返回值为什么是个二元组（#826）
+///
+/// 第二项是「哪些槽位读的是**公共层**」。以前这里只能返回一张表，于是
+/// `Resolved.from` 在上游就被 `.map(|r| r.value)` 吃掉了 ——
+/// 判据存在但没人看得到。现在它跑到了返回类型里，**想丢得显式丢**。
 fn expand_map_with<F>(
     raw: &BTreeMap<String, String>,
     resolve_secret: F,
-) -> Result<BTreeMap<String, String>, String>
+) -> Result<(BTreeMap<String, String>, Vec<PublicSecretUse>), String>
 where
-    F: Fn(&str) -> Result<String, String>,
+    F: Fn(&str) -> Result<crate::secrets::Resolved, String>,
 {
     let mut out = BTreeMap::new();
+    let mut uses: Vec<PublicSecretUse> = Vec::new();
     for (k, v) in raw {
-        let expanded = expand_vars_with(v, &resolve_secret)
+        let (expanded, public_secrets) = expand_vars_with(v, &resolve_secret)
             .map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
         if looks_like_placeholder(&expanded) {
             return Err(format!(
@@ -1518,9 +1629,15 @@ where
                  一个跟 token 毫无关系的编码错误。"
             ));
         }
+        for secret in public_secrets {
+            uses.push(PublicSecretUse {
+                key: k.clone(),
+                secret,
+            });
+        }
         out.insert(k.clone(), expanded);
     }
-    Ok(out)
+    Ok((out, uses))
 }
 
 /// 把 `${VAR}` / `${secret:名字}` 替换成真值。
@@ -1557,20 +1674,31 @@ where
 #[cfg(test)]
 fn expand_vars_in(value: &str, secrets_dir: &Path) -> Result<String, String> {
     expand_vars_with(value, &|name| {
-        crate::secrets::read_from(secrets_dir, name).map_err(|e| e.to_string())
+        crate::secrets::read_from(secrets_dir, name)
+            .map(|value| crate::secrets::Resolved {
+                value,
+                from: crate::domain::scope::Scope::Root,
+            })
+            .map_err(|e| e.to_string())
     })
+    .map(|(expanded, _)| expanded)
 }
 
 /// [`expand_vars_in`] 的**依赖注入版** —— 「怎么解析一个 secret 名」由调用方给。
 ///
 /// ⚠️ 抽这一层的理由：`${VAR}`（环境变量）跟 `${secret:NAME}` 的**解析时机不同**
 /// 但语法是同一个循环。分开写就会有两份 `${` 解析，早晚漂移。
-fn expand_vars_with<F>(value: &str, resolve_secret: &F) -> Result<String, String>
+/// ## ⭐ 返回值为什么是 `(展开后的串, 读了公共层的 secret 名)`（#826）
+///
+/// 来源信息在这里就得**记下来** —— 再往下走一步（换成 `String`）它就没了，
+/// 而这是链上唯一能知道「这个值是从哪层读到的」的地方。
+fn expand_vars_with<F>(value: &str, resolve_secret: &F) -> Result<(String, Vec<String>), String>
 where
-    F: Fn(&str) -> Result<String, String>,
+    F: Fn(&str) -> Result<crate::secrets::Resolved, String>,
 {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
+    let mut public_secrets: Vec<String> = Vec::new();
 
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
@@ -1587,7 +1715,13 @@ where
         let val = match var.strip_prefix(SECRET_PREFIX) {
             // ⭐ `${secret:NAME}` —— 从 `~/.legion/secrets/NAME` 读
             Some(name) => {
-                resolve_secret(name).map_err(|e| format!("`${{secret:{name}}}` 展开失败：{e}"))?
+                let r = resolve_secret(name)
+                    .map_err(|e| format!("`${{secret:{name}}}` 展开失败：{e}"))?;
+                // ⭐ #826：**就在这一行**把来源记下来 —— 再往外一步它就被 `String` 吃掉了。
+                if r.is_public() {
+                    public_secrets.push(name.to_string());
+                }
+                r.value
             }
             // ⚠️ `${VAR}` 走环境变量 —— **这条路的行为不许改**（有用例依赖）
             None => std::env::var(var)
@@ -1597,7 +1731,7 @@ where
         rest = &after[end + 1..];
     }
     out.push_str(rest);
-    Ok(out)
+    Ok((out, public_secrets))
 }
 
 /// `${secret:名字}` 里的前缀（含冒号）—— 只在这一层认这个语法。
@@ -2143,7 +2277,13 @@ command = "echo"
                 .into_iter()
                 .collect();
 
-        let out = expand_map_in_scope(&raw, &crate::domain::scope::Scope::Root).unwrap();
+        let out = expand_map_scoped(
+            &raw,
+            &crate::paths::Roots::detect(),
+            &crate::domain::scope::Scope::Root,
+        )
+        .unwrap()
+        .0;
         assert_eq!(out["K"], "real-secret-123");
     }
 
@@ -2172,7 +2312,7 @@ command = "echo"
         let raw: BTreeMap<String, String> = [("K".to_string(), "${secret:gitea}".to_string())]
             .into_iter()
             .collect();
-        let out = expand_map_in(&raw, &sdir).unwrap();
+        let out = expand_map_in(&raw, &sdir).unwrap().0;
         assert_eq!(out["K"], "real-token-abc", "尾部换行要被吃掉");
     }
 
@@ -2423,7 +2563,12 @@ command = "echo"
         )]
         .into_iter()
         .collect();
-        let err = expand_map_in_scope(&raw, &crate::domain::scope::Scope::Root).unwrap_err();
+        let err = expand_map_scoped(
+            &raw,
+            &crate::paths::Roots::detect(),
+            &crate::domain::scope::Scope::Root,
+        )
+        .unwrap_err();
         assert!(err.contains("没设置"), "{err}");
         assert!(err.contains("LEGION_TEST_DEFINITELY_NOT_SET"), "{err}");
     }
@@ -3501,5 +3646,250 @@ mod sync_from_disk_tests {
         assert!(found.is_empty());
         assert!(!rep.has_failures(), "目录不存在不是错误：{:?}", rep.failed);
         assert!(!r.mcp().exists(), "扫一下不该把目录建出来（那是副作用）");
+    }
+}
+
+// ============ ⑥ #826：secret 的「来源」不许再被吃掉 ============
+
+/// 三层结局必须**各不相同**（#826 的验收判据）：
+///
+/// | 构造 | 期望 |
+/// |---|---|
+/// | 私有层有 | `Ok`，值取私有，**零**警告 |
+/// | 私有层无 → 公共层有 | `Ok`，值取公共，**恰好一条**警告 |
+/// | 两层都无 | `Err`（不是「无警告」）|
+///
+/// 第 3 条是防假绿的关键：实现写错（把解析失败吞成「没有公共来源」）时，
+/// 第 1 态和第 3 态都会表现为「无警告」—— 那就全绿了，而洞还在。
+#[cfg(test)]
+mod secret_origin {
+    use super::*;
+    use crate::domain::scope::Scope;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    /// 收 `WARN` 事件的最小 subscriber。
+    ///
+    /// ⚠️ 为什么不用 `crate::logging::tracing_bridge::install`：它是
+    /// `set_global_default`，**一个进程只能成功一次** —— 第二个测试就再也收不到
+    /// 东西了，而且失败是静默的（`install` 返回 false 没人看）。
+    /// 这里用 `with_default` 挂**线程局部**默认，测试之间互不抢。
+    struct WarnCatcher {
+        events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    }
+
+    #[derive(Default)]
+    struct FieldSink(BTreeMap<String, String>);
+
+    impl tracing::field::Visit for FieldSink {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            // `%v`（Display）走的也是 record_debug —— 拿到的正好是人看到的那串
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for WarnCatcher {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut sink = FieldSink::default();
+            event.record(&mut sink);
+            self.events.lock().unwrap().push(sink.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// 跑一段代码，把其中发出去的 `WARN` 全收回来（字段表，一条一格）。
+    fn catch_warns<T>(f: impl FnOnce() -> T) -> (T, Vec<BTreeMap<String, String>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let catcher = WarnCatcher {
+            events: Arc::clone(&events),
+        };
+        let out = tracing::subscriber::with_default(catcher, f);
+        let got = events.lock().unwrap().clone();
+        (out, got)
+    }
+
+    /// 一棵**假的** `Roots`：`<tmp>/.legion/{secrets,profiles}`。
+    /// 一个字都不碰用户真实的 `~/.legion`（否则「你机器上有没有这个 key」会决定单测红不红）。
+    fn fake_roots(tag: &str) -> (crate::test_support::TestDir, crate::paths::Roots) {
+        let dir = crate::test_support::TestDir::new(&format!("legion-mcp-826-{tag}-"));
+        let roots = crate::paths::Roots::from_home(&dir);
+        (dir, roots)
+    }
+
+    fn config_with_env(id: &str, owner: Option<&str>, env: &[(&str, &str)]) -> McpServerConfig {
+        McpServerConfig {
+            owner: owner.map(str::to_string),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: crate::domain::mcp::ToolFilter {
+                include: vec![],
+                exclude: vec![],
+            },
+            transport: McpTransport::Stdio {
+                command: "true".to_string(),
+                args: vec![],
+                env: env
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            },
+        }
+    }
+
+    fn env_of(cfg: &McpServerConfig, key: &str) -> String {
+        match &cfg.transport {
+            McpTransport::Stdio { env, .. } => env
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("没有 {key} 这一格")),
+            _ => panic!("本组测试只造 stdio"),
+        }
+    }
+
+    fn agent_scope(agent: &str) -> Scope {
+        Scope::Agent(agent.to_string())
+    }
+
+    /// ⭐ 核心用例：私有命中 / 公共兜底 / 两层都无 —— 三种结局必须各不相同。
+    #[test]
+    fn 来源三态_私有命中不报_公共兜底报一条_都没有报错() {
+        let (_dir, roots) = fake_roots("three-states");
+        crate::secrets::write_to(&roots.profile("t1").join("secrets"), "own", "PRIVATE-OWN")
+            .unwrap();
+        crate::secrets::write_to(&roots.secrets(), "shared", "PUBLIC-SHARED").unwrap();
+        let scope = agent_scope("t1");
+
+        // ── 态 ①：私有层有 ⇒ 用它，且**不**报警 ──
+        let cfg = config_with_env(
+            "t1.gitea",
+            Some("t1"),
+            &[
+                ("GITEA_TOKEN", "${secret:own}"),
+                ("SHARED_TOKEN", "${secret:shared}"),
+            ],
+        );
+        let (out, warns) = catch_warns(|| expand_secrets_scoped(&cfg, &roots, &scope));
+        let out = out.unwrap();
+        assert_eq!(env_of(&out, "GITEA_TOKEN"), "PRIVATE-OWN");
+        assert_eq!(env_of(&out, "SHARED_TOKEN"), "PUBLIC-SHARED");
+
+        // 恰好一条：只有 SHARED_TOKEN 那格是回落；私有命中的那格不许出现。
+        assert_eq!(warns.len(), 1, "该只报公共兜底的那一格：{warns:#?}");
+        let f = &warns[0];
+        assert_eq!(f.get("agent").map(String::as_str), Some("t1"));
+        assert_eq!(f.get("server").map(String::as_str), Some("t1.gitea"));
+        assert_eq!(
+            f.get("keys").map(String::as_str),
+            Some("SHARED_TOKEN"),
+            "私有命中的 GITEA_TOKEN 不该出现在警告里：{f:#?}"
+        );
+        assert_eq!(f.get("secrets").map(String::as_str), Some("shared"));
+        let want_path = roots.secrets().display().to_string();
+        assert_eq!(f.get("path").map(String::as_str), Some(want_path.as_str()));
+        assert!(
+            f.get("message").is_some_and(|m| m.contains("公共兜底")),
+            "得能认出来这是我们发的那条：{f:#?}"
+        );
+
+        // ── 态 ② / ③：同一棵假树里换个没写过的名字 ──
+        let cfg_missing = config_with_env("t1.gitea", Some("t1"), &[("K", "${secret:nope}")]);
+        let (res, warns) = catch_warns(|| expand_secrets_scoped(&cfg_missing, &roots, &scope));
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("nope"),
+            "报错里得带名字，不能是一句笼统的失败：{err}"
+        );
+        // ⚠️ 这一句是防假绿的核心：态 ③ 是 `Err`，不是「静默的无警告」。
+        assert!(
+            warns.is_empty(),
+            "解析失败不该被当成「没有公共来源」：{warns:#?}"
+        );
+    }
+
+    /// 同一个 server 好几格都回落 ⇒ **只发一条**汇总（不然一个 server 能刷屏）。
+    #[test]
+    fn 多条回落只发一条汇总() {
+        let (_dir, roots) = fake_roots("aggregate");
+        crate::secrets::write_to(&roots.secrets(), "shared", "PUBLIC").unwrap();
+        let cfg = config_with_env(
+            "t1.gitea",
+            Some("t1"),
+            &[
+                ("A", "${secret:shared}"),
+                ("B", "Bearer ${secret:shared}"),
+                ("C", "${secret:shared}"),
+            ],
+        );
+        let (out, warns) = catch_warns(|| expand_secrets_scoped(&cfg, &roots, &agent_scope("t1")));
+        assert_eq!(env_of(&out.unwrap(), "B"), "Bearer PUBLIC");
+        assert_eq!(warns.len(), 1, "三格回落 = 一条警告：{warns:#?}");
+        assert_eq!(
+            warns[0].get("keys").map(String::as_str),
+            Some("A,B,C"),
+            "三个槽位都得在里面：{:#?}",
+            warns[0]
+        );
+    }
+
+    /// 根域（没有 owner）读到的**只能是**公共层 —— 那不是回落，报了就刷屏。
+    #[test]
+    fn 没有归属时不报警() {
+        let (_dir, roots) = fake_roots("root-scope");
+        crate::secrets::write_to(&roots.secrets(), "shared", "PUBLIC").unwrap();
+        let cfg = config_with_env("gitea", None, &[("K", "${secret:shared}")]);
+
+        let (out, warns) = catch_warns(|| expand_secrets_scoped(&cfg, &roots, &Scope::Root));
+        // 值仍然读得到 —— 本任务**不改回落语义**
+        assert_eq!(env_of(&out.unwrap(), "K"), "PUBLIC");
+        assert!(
+            warns.is_empty(),
+            "根域只能读公共层，这是没得选不是回落：{warns:#?}"
+        );
+    }
+
+    /// 分类层本身也得对：`expand_map_scoped` 只报**回落的那几格**。
+    #[test]
+    fn 分类只报回落的那几格() {
+        let (_dir, roots) = fake_roots("classify");
+        crate::secrets::write_to(&roots.profile("t9").join("secrets"), "own", "MINE").unwrap();
+        crate::secrets::write_to(&roots.secrets(), "shared", "PUBLIC").unwrap();
+
+        let raw: BTreeMap<String, String> = [
+            ("A".to_string(), "${secret:own}".to_string()),
+            ("B".to_string(), "${secret:shared}".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let (res, _warns) = catch_warns(|| expand_map_scoped(&raw, &roots, &agent_scope("t9")));
+        let (map, uses) = res.unwrap();
+        assert_eq!(map["A"], "MINE");
+        assert_eq!(map["B"], "PUBLIC");
+        assert_eq!(
+            uses,
+            vec![PublicSecretUse {
+                key: "B".to_string(),
+                secret: "shared".to_string(),
+            }],
+            "只有一个回落，别把私有命中也算进去"
+        );
     }
 }
