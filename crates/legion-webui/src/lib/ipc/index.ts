@@ -5,6 +5,7 @@ import {
   mockClipboard,
   mockConfig,
   mockHubCacheStore,
+  mockSkills,
 } from "./mock-adapter";
 import { createTauriAdapter, tauriAssetUrl } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
@@ -73,9 +74,12 @@ if (typeof window !== "undefined") {
     // ⭐ 剪贴板内存态 —— 快通道里种「粘贴时剪贴板里有什么」
     //    CDP: __MOCK_CLIPBOARD__.files = ["/Users/x/Desktop/a.pdf"]
     w.__MOCK_CLIPBOARD__ = mockClipboard;
+    // ⭐ skills 清单 —— 快通道里验「关掉重开会不会重新拉」
+    //    CDP: __MOCK_SKILLS__.add({ name: "new-one", summary: "刚放的", path: "C:\\x\\SKILL.md" })
+    w.__MOCK_SKILLS__ = mockSkills;
   }
 }
 
-export { mockBus, mockConfig } from "./mock-adapter";
+export { mockBus, mockConfig, mockSkills } from "./mock-adapter";
 export * from "./contract";
 export type { IpcAdapter, UnlistenFn } from "./types";

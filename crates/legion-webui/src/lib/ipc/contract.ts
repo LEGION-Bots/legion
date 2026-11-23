@@ -3680,7 +3680,13 @@ export type SetModelResult = {
  * 等于每轮白付 ~2000 字符），这份多一个 `path`，因为选中后要插附件卡。
  */
 export type SkillRow = {
-  /** 技能名（= frontmatter 的 `name`，缺省回落目录名） */
+  /**
+   * 技能名 = **相对根的目录路径**（多层用 `/` 分隔，如 `daisyui/usage`）。
+   *
+   * ⚠️ 不是 frontmatter 的 `name`：`name:` 跟真实目录**可以不一致**
+   * （实测 `daisyui/usage/SKILL.md` 里写的是 `daisyui-usage`），
+   * 而感知块标题里那句 `read <根>/<名字>/SKILL.md` 必须对每一行成立。
+   */
   name: string;
   /**
    * 首句。**空串 = 作者没写 description** —— 仍然列出（只是没有副行）。
@@ -3691,9 +3697,15 @@ export type SkillRow = {
   /**
    * `SKILL.md` 的**绝对路径** —— 插进输入框的就是它（会变成附件卡）。
    *
-   * ⚠️ 它**不是**用 `name` 拼的，是用**目录名**拼的。两者可以不一致
-   * （`name` 缺省时才回落目录名），而用 `name` 拼出来的路径会指向空气。
+   * ⚠️ 它来自「扫到时真的读到内容的那个文件」，**不要**用 `根 + name` 自己重拼。
    */
+  path: string;
+};
+
+/** 一个技能根（给 UI 看「我去哪找」）。 */
+export type SkillRootRow = {
+  /** 空串 = 主根（`~/.legion/skills`） */
+  label: string;
   path: string;
 };
 
@@ -3702,11 +3714,16 @@ export type SkillCatalog = {
   /**
    * 按 `name` 升序 —— **顺序稳定**。
    *
-   * ⚠️ 面板里同分项的顺序不能抖：抖一次用户就按错回车。
+   * ⚠️ 多个根的条目**合并后统一排序**（不是一组排完接下一组）。
+   * 面板里同分项的顺序不能抖：抖一次用户就按错回车。
    */
   skills: SkillRow[];
   /**
-   * 技能根（绝对路径）。一本都没有时**也返回** —— 用户能去那个目录看一眼。
+   * 扫了哪几个根（绝对路径，主根在前）。一本都没有时**也返回** ——
+   * 用户能去那几个目录看一眼。
+   *
+   * ⚠️ 目前有两个：`~/.legion/skills`（label 空）与 `~/.agents/skills`
+   * （`label: "ecosystem"`，`npx skills -g` 装的）。
    */
-  root: string;
+  roots: SkillRootRow[];
 };

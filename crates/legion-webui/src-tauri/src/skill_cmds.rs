@@ -14,14 +14,23 @@ use legion_core::skill_catalog::SkillCatalog;
 
 /// 这台机器上有哪些 skill（`/` 补全面板用）。
 ///
-/// 根走 [`legion_core::paths::Roots::skills`] —— **路径布局只认 `paths.rs` 一处**
-/// （手拼 `data_root.join("skills")` 在换根那天会漏掉这里，而漏了不报错：
-/// 目录不存在 ⇒ 静默返回空清单，面板看起来只是「一本都没有」）。
+/// 根走 [`legion_core::paths::Roots::skills`] + [`legion_core::paths::agents_skills_root`]
+/// —— **路径布局只认 `paths.rs` 一处**（手拼 `data_root.join("skills")` 在换根那天会
+/// 漏掉这里，而漏了不报错：目录不存在 ⇒ 静默返回空清单，面板看起来只是「一本都没有」）。
+///
+/// ⚠️ 两个根：主根（`~/.legion/skills`）+ 生态根（`~/.agents/skills`，`npx skills -g`）。
+/// 跟感知块**同一份实现**（`FsSkillSource::shelf`）—— 两边本数对不上就是 bug。
 ///
 /// ⚠️ 空清单**不是错误**（新机器一本都没装），所以返回 `Ok` 而不是 `Err`。
 #[tauri::command]
 pub fn list_skills(state: tauri::State<'_, PlatformState>) -> Result<SkillCatalog, String> {
-    Ok(legion_core::skill_catalog::catalog_at(
-        &state.roots.skills(),
-    ))
+    use legion_core::sensing::SkillRoot;
+
+    // 顺序即语义：主根在前（同一个顺序会进感知块）。
+    let mut roots = vec![SkillRoot::primary(state.roots.skills())];
+    if let Some(eco) = legion_core::paths::agents_skills_root() {
+        roots.push(SkillRoot::ecosystem(eco));
+    }
+
+    Ok(legion_core::skill_catalog::catalog_of(roots))
 }

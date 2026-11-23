@@ -353,6 +353,43 @@ pub fn skills_root_in(data: &Path) -> PathBuf {
     data.join("skills")
 }
 
+/// `~/.agents/skills` —— **生态架**（`npx skills` 的全局安装位置，#4）。
+///
+/// ## 为什么 legion 要认这个目录
+///
+/// `npx -y skills add <owner>/<repo> -g` 把 skill 装到 `~/.agents/skills`，
+/// 那是 npm 生态里**大家共用**的位置（各种 agent / IDE 都扫它）。
+/// legion 跟着认 ⇒ 用户在别处装过的 skill 直接能用，**不需要往 `~/.legion/skills`
+/// 再搬一份**（搬一份的代价是两份会漂：一边更新了另一边还是旧的，而且都不报错）。
+///
+/// ⚠️ 实测（2026-11-23，本机）：`~/.agents/skills` 14 个顶层目录 / **18 个
+/// `SKILL.md`** —— 差的那 4 个在 `daisyui/` 下面（`usage` / `colors` / `config` /
+/// `install`）。⇒ 扫这个根**必须往下多扫一层**，否则静默少 4 本。
+///
+/// ## ⚠️ 这个根**不在** [`Roots`] 上
+///
+/// 它不属于 legion —— 是别的工具建的、别的工具也在写。legion 对它是**纯只读**，
+/// 所以不给它一个 `Roots` 访问器（那会暗示「这是我们的布局」）。
+pub fn agents_skills_root_in(home: &Path) -> PathBuf {
+    home.join(".agents").join("skills")
+}
+
+/// 生产路径：当前用户家目录下的 `.agents/skills`。
+///
+/// 拿不到家目录 ⇒ **`None`，不回落到 `.`** —— 回落到相对路径会扫到「进程 cwd 下
+/// 碰巧叫 `.agents` 的目录」，那是随机结果，而它看起来完全正常（#846 同款）。
+///
+/// ⚠️ 测试进程走隔离家目录（issue #514 那套），**不碰真实 `~/.agents`**：
+/// 否则跑一次 `cargo test` 就会把开发机真实的 18 本真 skill 读进断言。
+pub fn agents_skills_root() -> Option<PathBuf> {
+    if should_isolate_test_home() {
+        return Some(agents_skills_root_in(isolated_test_home()));
+    }
+    home_from(&|k| std::env::var_os(k))
+        .ok()
+        .map(|h| agents_skills_root_in(&h))
+}
+
 /// 两棵树的根 —— 持久化层所有路径都从这里派生。
 ///
 /// ⚠️ **不要**在模块里自己拼 `format!("{}/...", home)`：路径只有一个来源，
@@ -1256,6 +1293,24 @@ mod tests {
             r.skills(),
             r.output().join("skills"),
             "#763：别退回 `legion_home/skills` —— 那是「丢了不心疼」的产出区"
+        );
+    }
+
+    /// `~/.agents/skills` 在**家目录**下 —— 那是 `npx skills` 的全局安装位置（#4）。
+    ///
+    /// ⚠️ 钉死绝对的路径值，**不是** `is_dir()`：「目录存不存在」取决于跑测机
+    /// 装没装 npx skills，拿它当判据就是一条环境相关性测试。
+    #[test]
+    fn agents_shelf_lives_under_home_not_under_data() {
+        let p = agents_skills_root_in(Path::new("/home/tester"));
+        assert_eq!(
+            p,
+            Path::new("/home/tester/.agents/skills"),
+            "#4：生态架是家目录下的 .agents/skills（npx skills 的位置）"
+        );
+        assert!(
+            !p.to_string_lossy().contains(".legion"),
+            "生态架不属于 legion —— 别把它放到 `~/.legion` 下：{p:?}"
         );
     }
 

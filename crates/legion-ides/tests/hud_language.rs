@@ -61,6 +61,7 @@ async fn prompt_with_prefs(preferences_root: Option<std::path::PathBuf>) -> Stri
         agent_activity: None,
         agent_memory: None,
         skills_root: None,
+        agents_skills_root: None,
         preferences_root,
     })
     .build();
@@ -159,6 +160,7 @@ async fn language_sits_before_skills_in_the_prompt() {
         agent_activity: None,
         agent_memory: None,
         skills_root: Some(skills.path().to_path_buf()),
+        agents_skills_root: None,
         preferences_root: Some(lang.path().to_path_buf()),
     })
     .build();
