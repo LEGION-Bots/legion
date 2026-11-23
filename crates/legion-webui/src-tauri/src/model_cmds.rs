@@ -1476,6 +1476,7 @@ mod tests {
                 base_url: Some(base_url.to_string()),
                 api_key: Some("sk-test".to_string()),
                 api_key_secret: None,
+                models: None,
             }],
             unknown: Default::default(),
         };
@@ -1511,6 +1512,8 @@ mod tests {
             id: "deepseek".to_string(),
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: "sk-test".to_string(),
+            // 自动拉（#902 之前就是这个行为）
+            manual_models: Vec::new(),
         }];
 
         // ① 不 force：只读缓存 ⇒ 一条都没有

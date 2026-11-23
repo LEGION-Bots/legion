@@ -202,20 +202,36 @@ pub fn save_cache(data_root: &Path, cat: &ModelCatalog) -> Result<(), String> {
 ///
 /// # 参数
 ///
-/// - `base_url` —— **不带 `/v1`**（`llm_router` 那边同一条约定）。这里自己补 `/v1/models`。
+/// - `base_url` —— **上游的完整前缀**（#902）。带不带 `/v1` 都行：本函数**不削不补**，
+///   就是直接在后面拼 `/models`。所以调用方填什么，上游就收到什么。
 pub fn fetch_from(
     provider_id: &str,
     base_url: &str,
     api_key: &str,
     timeout: std::time::Duration,
 ) -> Result<Vec<ModelEntry>, String> {
-    // ⚠️ 削尾部 `/v1` 和斜杠 —— 用户/配置里两种写法都有。
-    //    不削的话会拼出 `/v1/v1/models`（那个 404 而报错看不出是路径问题）。
-    let root = strip_v1(base_url);
-    if root.trim().is_empty() {
+    // ⚠️ **不削 `/v1`，也不补 `/v1`**（#902）。
+    //
+    // 以前的做法是「削尾部 /v1 → 再无条件补 /v1/models」。那个做法假设
+    // 每个上游都在 `/v1` 下面。火山方舟 Agent Plan 的 OpenAI 兼容根是
+    // `https://ark.cn-beijing.volces.com/api/plan/v3` —— 没有 v1 段，
+    // 补上去必 404；而用户填带 /v1 的又被削掉再补回去，**两条路通到同一个 404**，
+    // 用户改配置绕不过去，只能改代码。
+    //
+    // 现在的约定：`base_url` 就是「拼 `/models` 前那段完整前缀」。
+    //
+    // | 用户填的 | 打出去 |
+    // |---|---|
+    // | `https://api.deepseek.com/v1` | `/v1/models` |
+    // | `https://api.deepseek.com` | `/models` |
+    // | `.../api/plan/v3` | `/api/plan/v3/models` |
+    //
+    // ⚠️ 尾部斜杠还是要削（`https://x//models`）。
+    let root = base_url.trim().trim_end_matches('/');
+    if root.is_empty() {
         return Err(format!("provider {provider_id:?} 没有 base_url"));
     }
-    let url = format!("{root}/v1/models");
+    let url = format!("{root}/models");
 
     // ⚠️ 这是**打到网关的第二个出口**（第一个是 `llm_router` 转发对话）。
     //    不设 UA 的话，magpie 上会同时出现 `ureq`（对话）和 `legion`（模型表）
@@ -233,8 +249,18 @@ pub fn fetch_from(
     }
 
     let mut res = req.call().map_err(|e| match e {
-        // ⚠️ 把状态码**原样带出来** —— 「404 = 这个网关没有 /v1/models」
+        // ⚠️ 把状态码**原样带出来** —— 「404 = 这个路径不对」
         //    和「401 = key 不对」是完全不同的修法，糊成一句话用户没法查。
+        //
+        // ⚠️ 404 再多一句提示（#902）：改了「不削不补」的语义后，
+        //    如果用户填的是**不带 `/v1`** 的根（旧文案教的写法），而
+        //    这个上游只认 `/v1/models` —— 那就是这个 404。
+        //    不提示的话用户只会看到「回了 404」，不知道该怎么办。
+        ureq::Error::StatusCode(404) => format!(
+            "provider {provider_id:?} 的 {url} 回了 404 —— \
+             这个上游可能没有 `/models`，或者它的根不在你填的那一层。\n\
+             如果它只认 `/v1/models`，就把 `/v1` 写进地址（现在**不会**再自动削/补）。"
+        ),
         ureq::Error::StatusCode(code) => format!("provider {provider_id:?} 的 {url} 回了 {code}"),
         other => format!("provider {provider_id:?} 的 {url} 请求失败：{other}"),
     })?;
@@ -570,7 +596,15 @@ pub fn parse_available(body: &str) -> Result<AvailableModels, String> {
     })
 }
 
-/// 削掉尾部 `/v1`（可能多个斜杠 / 大写），跟 `llm_router` 里那条同一个规则。
+/// 削掉尾部 `/v1`（可能多个斜杠 / 大写），**只给 [`fetch_available`] 用**。
+///
+/// # ⚠️ 这跟用户 provider 的 `base_url` **不是同一条约定**（#902）
+///
+/// 用户 provider 的地址现在是「完整前缀，不削不补」（见 [`fetch_from`]）。
+/// 而 [`fetch_available`] 打的是 **dgc 自己的** `{DGC_BASE_URL}/v1/llm/available-models`
+/// —— 那个 `/v1` 是平台内部 API 的固定路径，不是用户能配的。
+///
+/// 不要把这个函数再拿去做用户 `base_url` 的规整：那正是 #902 的病根。
 fn strip_v1(raw: &str) -> String {
     let mut base = raw.trim().trim_end_matches('/').to_string();
     loop {
@@ -605,6 +639,8 @@ mod tests {
             id: "magpie".into(),
             base_url: "http://127.0.0.1:3425".into(),
             api_key: key.clone(),
+            // 自动拉 /models（老行为）
+            ..Default::default()
         };
         let out = format!("{s:?}");
 
@@ -913,8 +949,151 @@ mod fetch_tests {
         );
     }
 
+    /// ⭐ #902 的**主判据**：`base_url` 里没有 v1 段时，**不能自己补 `/v1`**。
+    ///
+    /// 火山方舟 Agent Plan 的 OpenAI 兼容根是
+    /// `https://ark.cn-beijing.volces.com/api/plan/v3` —— 路径里没有 v1 段。
+    ///
+    /// 以前这里会拼成 `.../api/plan/v3/v1/models`（必 404），而用户填带 `/v1`
+    /// 的又被 `strip_v1` 削掉再补回去 —— **两条路通到同一个 404**，
+    /// 用户改配置绕不过去，只能改代码。
     #[test]
-    fn 不带_v1_的_base_url_也能拼对() {
+    fn 地址里没有_v1_段时不能自己补_v1() {
+        let (port, seen) = fake_models_server(
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"ark-code-latest","object":"model"}]}"#,
+        );
+
+        let ms = fetch_from(
+            "ark",
+            &format!("http://127.0.0.1:{port}/api/plan/v3"),
+            "sk-test",
+            std::time::Duration::from_secs(5),
+        )
+        .expect("该拉到");
+
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].model_id, "ark-code-latest");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].request_line, "GET /api/plan/v3/models HTTP/1.1",
+            "自己补了 /v1 —— 火山方舟那类上游会 404"
+        );
+    }
+
+    /// 裸根（`https://api.deepseek.com` 这种，**旧文案教的写法**）⇒ 打 `/models`。
+    ///
+    /// ⚠️ 这跟上面那条是**同一个行为**的两个面：不削不补。
+    /// 分开写是因为「旧配置会不会回归」是这单最容易出事的地方 ——
+    /// 存量用户填的就是裸根。
+    #[test]
+    fn 地址是裸根时打_models_不加_v1() {
+        let (port, seen) = fake_models_server(
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"deepseek-chat","object":"model"}]}"#,
+        );
+
+        fetch_from(
+            "ds",
+            &format!("http://127.0.0.1:{port}"),
+            "sk-test",
+            std::time::Duration::from_secs(5),
+        )
+        .expect("该拉到");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].request_line, "GET /models HTTP/1.1");
+    }
+
+    /// 尾部斜杠要削（`https://x//models` 有些网关不认）。
+    #[test]
+    fn 尾部斜杠被削掉() {
+        let (port, seen) = fake_models_server(
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#,
+        );
+
+        fetch_from(
+            "p",
+            &format!("http://127.0.0.1:{port}/api/plan/v3///"),
+            "k",
+            std::time::Duration::from_secs(5),
+        )
+        .expect("该拉到");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].request_line, "GET /api/plan/v3/models HTTP/1.1");
+    }
+
+    /// ⭐ #902：**手工模型清单 ⇒ 一次 HTTP 都不发**。
+    ///
+    /// 用一个「绑完立刻释放」的死端口。只要它真发请求就必然连接被拒
+    /// （`failures` 非空）—— 这条测试要证明的正是「根本没发」。
+    ///
+    /// 火山方舟 Agent Plan 的数据面没有 `/models`，这类上游只能这么配。
+    #[test]
+    fn 手工清单的_provider_不发任何请求() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").expect("绑端口");
+            l.local_addr().unwrap().port()
+        };
+
+        let out = fetch_all(
+            &[ProviderSource {
+                id: "ark".into(),
+                base_url: format!("http://127.0.0.1:{port}/api/plan/v3"),
+                api_key: "k".into(),
+                manual_models: vec!["ark-code-latest".into(), "  doubao-seed-2.1-pro  ".into()],
+            }],
+            std::time::Duration::from_millis(300),
+        );
+
+        assert!(
+            out.failures.is_empty(),
+            "不该有失败 —— 手工清单不该发请求：{:?}",
+            out.failures
+        );
+        assert_eq!(out.models.len(), 2);
+        assert_eq!(out.models[0].model_id, "ark-code-latest");
+        assert_eq!(out.models[1].model_id, "doubao-seed-2.1-pro", "该 trim");
+        assert_eq!(out.models[0].provider_id, "ark");
+        assert_eq!(out.models[0].display_name, None, "不该编显示名");
+    }
+
+    /// 手工清单为空 = 没写 = 走自动拉（不引入第四种状态）。
+    #[test]
+    fn 空的手工清单等同于自动拉() {
+        let (port, seen) = fake_models_server(
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"pulled","object":"model"}]}"#,
+        );
+
+        let out = fetch_all(
+            &[ProviderSource {
+                id: "srv".into(),
+                base_url: format!("http://127.0.0.1:{port}"),
+                api_key: "k".into(),
+                manual_models: Vec::new(),
+            }],
+            std::time::Duration::from_secs(5),
+        );
+
+        assert_eq!(out.models.len(), 1);
+        assert_eq!(out.models[0].model_id, "pulled");
+        assert_eq!(seen.lock().unwrap().len(), 1, "该真的发了请求");
+    }
+
+    /// ⚠️ 这条**改过断言**（#902）。
+    ///
+    /// 以前它守的是「用户不写 `/v1`，代码帮你补」；现在守的是
+    /// 「用户不写 `/v1`，就打 `/models`」—— **不削不补**。
+    ///
+    /// 语义变了的理由见 [`fetch_from`] 的注释：补 `/v1` 是个猜测，
+    /// 而火山方舟 Agent Plan 那种上游的路径里根本没有 v1 段，补上去必 404。
+    #[test]
+    fn 不带_v1_的_base_url_就打_models() {
         let (port, seen) = fake_models_server("200 OK", r#"{"object":"list","data":[]}"#);
         fetch_from(
             "p",
@@ -923,10 +1102,7 @@ mod fetch_tests {
             std::time::Duration::from_secs(5),
         )
         .expect("该拉到");
-        assert_eq!(
-            seen.lock().unwrap()[0].request_line,
-            "GET /v1/models HTTP/1.1"
-        );
+        assert_eq!(seen.lock().unwrap()[0].request_line, "GET /models HTTP/1.1");
     }
 
     #[test]
@@ -976,11 +1152,32 @@ mod fetch_tests {
 /// 一把解好码的真 key。注释里写着「只在这个进程里出现」，但 `{:?}` 会把它写到日志。
 /// 同 [`crate::credentials::LlmCredentials`] 那条判据：让 `{:?}` 本身安全，
 /// 不靠「记得别打」。
-#[derive(Clone)]
+///
+/// 它是拉模型清单时的一个「上游」—— 从 [`crate::providers::ProviderEntry`]
+/// 解出来的**执行视图**。
+#[derive(Clone, Default)]
 pub struct ProviderSource {
     pub id: String,
     pub base_url: String,
     pub api_key: String,
+    /// 用户**手工指定的**模型 id（#902）。非空 ⇒ **不请求 `/models`**，直接用它。
+    ///
+    /// # ⚠️ 为什么必须有这个字段
+    ///
+    /// 火山方舟 Agent Plan 的**数据面根本不提供 `/models`**：模型列表在
+    /// 控制面 `POST ark.cn-beijing.volcengineapi.com/?Action=ListArkAgentPlanModel`，
+    /// 而那个接口**只支持 AK/SK 签名鉴权**（见 #902 里的官方文档链接）。
+    ///
+    /// 官方在 OpenCode / Codex 里接 Agent Plan 的文档也是**手工写死模型列表**，
+    /// 一处都没调 `/models`。
+    ///
+    /// ⇒ 光修 `base_url` 路径（不再补 `/v1`），火山用户仍然拿不到任何模型
+    /// —— 菜单里没得选，对话根本发不出去。得让用户能自己写。
+    ///
+    /// ⚠️ 空 `Vec` 与 `None` 同一个意思（都走自动拉）：`providers.toml` 里
+    /// `models` 与「没写」无法区分（`#[serde(default)]`），而空数组的语义
+    /// 「我知道它没有模型」对实际使用没有价值 —— 不引入第四种状态。
+    pub manual_models: Vec<String>,
 }
 
 impl std::fmt::Debug for ProviderSource {
@@ -1026,6 +1223,27 @@ impl FetchOutcome {
 pub fn fetch_all(sources: &[ProviderSource], timeout: std::time::Duration) -> FetchOutcome {
     let mut out = FetchOutcome::default();
     for s in sources {
+        // ⭐ 手工清单优先：用户写了就不猜（#902）。
+        //
+        // ⚠️ **一次 HTTP 也不发** —— 火山那种数据面没 `/models` 的上游，
+        //    发了也只是等超时 / 吃 404，然后把用户的清单白白浪费掉。
+        if !s.manual_models.is_empty() {
+            out.models.extend(
+                s.manual_models
+                    .iter()
+                    .map(|id| ModelEntry {
+                        provider_id: s.id.clone(),
+                        // ⚠️ trim + 跳过空白项：文件里手写了 `" a "` 也得能用；
+                        //    空白项无法表达任何东西（`validate` 已拦，这里是第二道防线
+                        //    —— 配置文件可能被手改、也可能来自旧版本）。
+                        model_id: id.trim().to_string(),
+                        // ⚠️ 不编显示名 —— 界面显示 `model_id` 就行（同 ModelEntry 的 doc）
+                        display_name: None,
+                    })
+                    .filter(|m| !m.model_id.is_empty()),
+            );
+            continue;
+        }
         match fetch_from(&s.id, &s.base_url, &s.api_key, timeout) {
             Ok(mut ms) => out.models.append(&mut ms),
             Err(e) => out.failures.push((s.id.clone(), e)),
@@ -1206,11 +1424,15 @@ mod merge_tests {
                     id: "alpha".into(),
                     base_url: format!("http://127.0.0.1:{a}"),
                     api_key: "k1".into(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
                 ProviderSource {
                     id: "beta".into(),
                     base_url: format!("http://127.0.0.1:{b}"),
                     api_key: "k2".into(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
             ],
             std::time::Duration::from_secs(5),
@@ -1244,11 +1466,15 @@ mod merge_tests {
                     // 没人听的端口
                     base_url: "http://127.0.0.1:1".into(),
                     api_key: "k".into(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
                 ProviderSource {
                     id: "alive".into(),
                     base_url: format!("http://127.0.0.1:{ok}"),
                     api_key: "k".into(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
             ],
             std::time::Duration::from_secs(3),
@@ -1274,6 +1500,8 @@ mod merge_tests {
                 id: "dead".into(),
                 base_url: "http://127.0.0.1:1".into(),
                 api_key: "k".into(),
+                // 自动拉 /models（老行为）
+                ..Default::default()
             }],
             std::time::Duration::from_secs(3),
         );
@@ -1300,11 +1528,15 @@ mod merge_tests {
                     id: "a".into(),
                     base_url: format!("http://127.0.0.1:{a}"),
                     api_key: String::new(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
                 ProviderSource {
                     id: "b".into(),
                     base_url: format!("http://127.0.0.1:{b}"),
                     api_key: String::new(),
+                    // 自动拉 /models（老行为）
+                    ..Default::default()
                 },
             ],
             std::time::Duration::from_secs(5),
@@ -1450,6 +1682,8 @@ mod merge_tests {
             id: id.to_string(),
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: "k".to_string(),
+            // 自动拉 /models（老行为）
+            ..Default::default()
         }
     }
 

@@ -1264,13 +1264,25 @@ export const zh = {
     providersFieldName: "显示名",
     providersFieldNameHint: "留空就用标识。",
     providersFieldUrl: "地址",
-    providersFieldUrlHint: "上游根地址，不带 /v1（带了也会被削）。",
+    /**
+     * ⚠️ 这句改过（#902）—— 以前写的是「不带 /v1，带了也会被削」，
+     * 而**代码其实会偷偷补上**。用户照着这句填了不带 /v1 的地址，
+     * 结果被补了个 /v1 → 火山那类上游必 404。
+     *
+     * 现在语义是「照抄上游的完整前缀」：写什么就发什么，不削不补。
+     */
+    providersFieldUrlHint:
+      "照抄上游的完整地址前缀 —— 它的接口在 /v1 下面就把 /v1 写上（这里不会再帮你削或补）。",
     providersFieldKey: "API Key",
     providersFieldKeyKeepPlain: "已经配了（明文存在配置文件里）—— 留空表示不改",
     providersFieldKeyKeepSecret: (name: string) =>
       `已经配了（存在 secrets/${name}）—— 留空表示不改`,
     providersFieldKeyHint:
       "新填的会明文存进 providers.toml —— 那个文件会被备份，也可能被贴进对话。",
+    providersFieldModels: "模型清单",
+    providersFieldModelsHint:
+      "可选，每行一个模型 id。填了就不再调 /models 去拉 —— 上游没有 /models 时（比如火山方舟 Agent Plan）必须填，否则菜单里一个模型都选不到。",
+    providersModelsAuto: "自动拉（/models）",
     providersKeyNone: "还没配 key",
     providersKeyPlain: "明文",
     providersKeySecret: (name: string) => `secrets/${name}`,
