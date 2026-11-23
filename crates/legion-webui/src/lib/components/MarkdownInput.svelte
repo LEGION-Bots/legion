@@ -138,7 +138,7 @@
   /** Enter 的判据跟 rich 侧**共用这一份**（见 `enter.ts` 的模块注释） */
   import { decideEnter, type SubmitMode } from "$lib/editor/enter";
   import TriggerPalette from "$lib/components/palette/TriggerPalette.svelte";
-  import { toPaletteEntries } from "$lib/palette/source";
+  import { createSkillLoader } from "$lib/palette/loader";
   import type { PaletteEntry } from "$lib/palette/types";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
@@ -758,32 +758,45 @@
    */
   let paletteComp = $state<{ handleKey: (key: string) => boolean } | null>(null);
 
-  /** 技能清单（懒加载，一次） */
+  /**
+   * 技能清单。
+   *
+   * ## ⚠️ **每次打开面板都重新拉**（2026-11-23，煊报的 bug）
+   *
+   * 之前是「整个进程只拉一次」（`skillsLoaded`）。后果：往 skills 目录里放了新 skill
+   * **必须重启应用**才看得见 —— 而感知块那边**下一轮就看见了**。
+   *
+   * 那个 bug 的形状是最坏的一种：agent 知道有这本、用户在面板里搜不到，
+   * 只会以为「我没装」。而 Rust 侧 `FsSkillSource` 的注释里早就写着
+   * 「不缓存 —— 缓存会让『新装的 skill』静默不出现」，前端这层等于把它挖回来了。
+   *
+   * 拉取/作废/失败保留的语义全在 `$lib/palette/loader`（那里能单测，这里不能）。
+   *
+   * ## ⚠️ 只在**打开的那一下**拉，不在面板开着时换
+   *
+   * 面板开着时替换 entries ⇒ 过滤结果重排 ⇒ 用户正打算回车，选中的变成另一本。
+   * 判据同 `sort_skills`：**顺序不能抖**。
+   */
   let skillEntries = $state<PaletteEntry[]>([]);
-  let skillsLoaded = false;
-  let skillsLoading = false;
 
-  $effect(() => {
-    if (!paletteSnap.palette.open || paletteSnap.palette.mode !== "skill") return;
-    if (skillsLoaded || skillsLoading) return;
-    skillsLoading = true;
-    void ipc
-      .call("listSkills", {})
-      .then((c) => {
-        skillEntries = toPaletteEntries(c);
-      })
-      .catch((e) => {
-        /*
-         * ⚠️ 失败也要标 `skillsLoaded` —— 否则每按一次 `/` 都重试一次，
-         * 而失败往往是持续的（IPC 未注册 / 慢通道没反射），
-         * 表现是「每次打开都卡一下」。
-         */
-        console.error("[palette] listSkills 失败", e);
-      })
-      .finally(() => {
-        skillsLoaded = true;
-        skillsLoading = false;
-      });
+  const skillLoader = createSkillLoader(() => ipc.call("listSkills", {}));
+
+  /** 重拉。作废/失败时**不动** `skillEntries`（loader 会告诉我们有没有被采纳）。 */
+  async function refreshSkills() {
+    if (await skillLoader.reload()) skillEntries = skillLoader.entries;
+  }
+
+  /*
+   * ⭐ **挂载时先拉一次**。
+   *
+   * 不预拉的后果：第一次按 `/` 时 `skillEntries` 还是空 ── `TriggerPalette`
+   * 看到 `ranked.length === 0` 就去渲染**两条兜底**（「帮我找 技能」），
+   * 几毫秒后才被真清单顶掉。那个闪烁比「慢一下才有内容」难看得多。
+   *
+   * 失败无所谓：用户按 `/` 时会重试（失败不清空、不标记）。
+   */
+  onMount(() => {
+    void refreshSkills();
   });
 
   /** 给模板用的收窄视图（`$state` proxy 上直接窄化属性 TS 不认） */
@@ -1231,7 +1244,18 @@
           makeTriggerPalette({
             onState: (snap) => {
               if (!paletteOn) return;
+              const wasOpen = paletteSnap.palette.open;
               paletteSnap = snap;
+
+              /*
+               * ⭐ **只在「关 → 开」的边沿重拉技能清单。**
+               *
+               * 为什么不写在 `$effect` 里：`paletteSnap` 每敲一个字就被
+               * **整体替换**一次（上面这个回调），effect 会跟着每键跑一次 ——
+               * 那就是「打一个字一次 IPC」。这里拿的是 open 的**边沿**，
+               * 打字期间 `wasOpen === true`，不会进来。
+               */
+              if (!wasOpen && snap.palette.open) void refreshSkills();
             },
             onKey: (key) => {
               if (!paletteOn) return false;
