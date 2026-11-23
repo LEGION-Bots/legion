@@ -208,6 +208,19 @@ pub struct ProcessRow {
     pub kind: ProcessKind,
     /// 默认取命令首行 —— UI 一行放不下完整命令
     pub name: String,
+    /// ⭐ **人话名** —— agent 起任务时自己填的（issue #883）。
+    ///
+    /// ## 为什么不能拿 `name` 顶替
+    ///
+    /// `name` 是**命令摘要**：同一个 `npm run dev` 起三次，三行一模一样。
+    /// 而人要靠这一行决定「该不该停掉它」—— 停掉是整棵进程树一起杀，
+    /// agent 那边的活就没了。`npm run dev -- --port 1433` 对人不说明「在干嘛」。
+    ///
+    /// ## `None` 与空串
+    ///
+    /// `None` = **agent 没填**（UI 必须显式说「未说明用途」，不能假装命令就是说明）。
+    /// 空白串在登记时就被收敛成 `None`（见 [`super::registry::short_title`]）。
+    pub title: Option<String>,
     /// **完整**命令行 —— kill 确认框要重述它，截断了就不可信了
     pub command: String,
     /// 起在哪个目录

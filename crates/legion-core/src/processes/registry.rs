@@ -168,12 +168,40 @@ fn lock() -> MutexGuard<'static, Vec<Entry>> {
     })
 }
 
+/// 登记一条后台任务时要一起交给表的**展示信息**。
+///
+/// ## 为什么打成一个结构体，而不是继续摊参数
+///
+/// `agent` / `command` / `cwd` 原来都是 `impl Into<String>` —— **传反了编译器
+/// 一声不响**，只会静默把归属和命令对调（跟 `chat_log.rs` 里那句
+/// 「传反了编译不报错、数据静默写错行」是同一种形状）。
+///
+/// 加上 `title` 之后 `register()` 就是 8 个参数，clippy 的 `too_many_arguments`
+/// 直接红 —— 而它在这里是**说对了**：这五个字段本来就是一组（「这一行是什么」），
+/// 打包之后每个字段有名字，传不反。
+pub struct ProcessMeta {
+    /// 归属：哪个 agent 起的（UI 上「这个 agent 跑了几个任务」靠它）
+    pub agent: String,
+    /// 哪一类（bash / watchdog / cron / subagent）
+    pub kind: ProcessKind,
+    /// **完整**命令行 —— 截断由 `register` 自己算 `name`
+    pub command: String,
+    /// 起在哪个目录
+    pub cwd: String,
+    /// **人话名** —— agent 自己填的（issue #883），`None` = 没填。
+    ///
+    /// ⚠️ 它的消费者**只有人**（后台任务面板里那行就是它）。
+    /// 跟 `name`（命令摘要）不能互相顶替。
+    pub title: Option<String>,
+}
+
 /// 登记一个刚 spawn 的进程。
 ///
 /// ## 参数
 ///
 /// - `child` / `group`：spawn 的产物（**所有权交给表**）
-/// - `agent` / `kind` / `command` / `cwd`：展示用
+/// - `meta`：展示用的五个字段（归属 / 类型 / 命令 / 目录 / 人话名）
+///   —— 打包传的理由见 [`ProcessMeta`] 的注释（防传反）
 /// - `notify_after`：**跑多久没结束要叫 agent 一声**（issue #692）
 ///   - `Some(d)` = 超过 `d` 叫一次（oneshot）
 ///   - `None` = 别管我（dev server 这类本来就该常驻的）
@@ -194,22 +222,20 @@ fn lock() -> MutexGuard<'static, Vec<Entry>> {
 pub fn register(
     child: Child,
     group: ProcessGroup,
-    agent: impl Into<String>,
-    kind: ProcessKind,
-    command: impl Into<String>,
-    cwd: impl Into<String>,
+    meta: ProcessMeta,
     notify_after: Option<std::time::Duration>,
 ) -> ProcessRow {
-    let command = command.into();
+    let command = meta.command;
     let pid = child.id();
 
     let row = ProcessRow {
         id: ProcessId::new(id_counter().fetch_add(1, Ordering::Relaxed)),
-        agent: agent.into(),
-        kind,
+        agent: meta.agent,
+        kind: meta.kind,
         name: short_name(&command),
+        title: short_title(meta.title),
         command,
-        cwd: cwd.into(),
+        cwd: meta.cwd,
         pid: Some(pid),
         started_at: now_iso(),
         ended_at: None,
@@ -263,6 +289,32 @@ fn short_name(command: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// 把 agent 填的人话名压成一行（`None` = 没填）。
+///
+/// ## 规则跟 [`short_name`] 同源，但**空值返回 `None`**
+///
+/// 取首行 / 去空白 / 超 60 个**字符**截断 + `…`。跟 `short_name` 一样按
+/// `chars()` 不按 `bytes()` —— 按字节切会切碎 UTF-8。
+///
+/// ⚠️ 差异就在空值：`short_name` 对空命令返回「（空命令）」这个**给 UI 看的占位**，
+/// 而 `title` 的 `None` 本身就是要传达的信息（「agent 没说明」），不能被占位串吞掉。
+/// 填了空白等价于没填 —— 那是同一件事，没必要在表里留个空串让人误以为有值。
+fn short_title(title: Option<String>) -> Option<String> {
+    const MAX_CHARS: usize = 60;
+
+    let raw = title?;
+    let first = raw.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return None;
+    }
+
+    let mut out: String = first.chars().take(MAX_CHARS).collect();
+    if first.chars().count() > MAX_CHARS {
+        out.push('…');
+    }
+    Some(out)
 }
 
 /// ⭐ **读取线程调**：往某个进程的输出缓冲里塞一块。
@@ -1045,5 +1097,51 @@ mod short_name_tests {
     fn exactly_max_chars_has_no_ellipsis() {
         let exactly = "a".repeat(60);
         assert!(!short_name(&exactly).ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod short_title_tests {
+    use super::short_title;
+
+    /// 没填 ⇒ `None`，**不是空串**。
+    ///
+    /// ⚠️ 这条是给 UI 兜底的：前端判的是 `title === null` 才说「未说明用途」。
+    /// 要是这里把空白收敛成 `Some("")`，界面就会显示一个空标题 —— 比不显示更糟。
+    #[test]
+    fn absent_or_blank_becomes_none() {
+        assert_eq!(short_title(None), None);
+        assert_eq!(short_title(Some(String::new())), None);
+        assert_eq!(short_title(Some("  \t\n ".to_string())), None);
+    }
+
+    /// 一句话人话原样留下；多行只取首行（跟 `name` 同一条纪律）。
+    #[test]
+    fn keeps_first_line() {
+        assert_eq!(
+            short_title(Some("等 cicd 结果".to_string())).as_deref(),
+            Some("等 cicd 结果")
+        );
+        assert_eq!(
+            short_title(Some("等 CI\n第二行不该被看到".to_string())).as_deref(),
+            Some("等 CI")
+        );
+    }
+
+    /// ⚠️ 按**字符**截断（中文一个字算一个），否则会切出乱码。
+    #[test]
+    fn truncates_by_chars_not_bytes() {
+        let got = short_title(Some("中".repeat(100))).expect("有值");
+        assert_eq!(got.chars().count(), 61, "应该是 60 个字 + 省略号");
+        assert!(got.ends_with('…'));
+        assert!(got.trim_end_matches('…').chars().all(|c| c == '中'));
+    }
+
+    /// 刚好 60 个字符不加省略号（边界，跟 `short_name` 一致）。
+    #[test]
+    fn exactly_max_chars_has_no_ellipsis() {
+        let got = short_title(Some("a".repeat(60))).expect("有值");
+        assert_eq!(got.chars().count(), 60);
+        assert!(!got.ends_with('…'));
     }
 }

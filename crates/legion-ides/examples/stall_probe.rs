@@ -60,10 +60,13 @@ fn main() {
     let row = legion_core::processes::register(
         child,
         group,
-        "probe-agent",
-        legion_core::processes::ProcessKind::Bash,
-        "sleep 20",
-        cwd.display().to_string(),
+        legion_core::processes::ProcessMeta {
+            agent: "probe-agent".to_string(),
+            kind: legion_core::processes::ProcessKind::Bash,
+            command: "sleep 20".to_string(),
+            cwd: cwd.display().to_string(),
+            title: Some("验 stall 通知（1 秒阈值）".to_string()),
+        },
         Some(Duration::from_secs(1)),
     );
     let id = row.id.as_str().to_string();
@@ -74,10 +77,13 @@ fn main() {
     let row2 = legion_core::processes::register(
         child2,
         group2,
-        "probe-agent",
-        legion_core::processes::ProcessKind::Bash,
-        "sleep 20 (quiet)",
-        cwd.display().to_string(),
+        legion_core::processes::ProcessMeta {
+            agent: "probe-agent".to_string(),
+            kind: legion_core::processes::ProcessKind::Bash,
+            command: "sleep 20 (quiet)".to_string(),
+            cwd: cwd.display().to_string(),
+            title: None,
+        },
         None,
     );
     let id2 = row2.id.as_str().to_string();
