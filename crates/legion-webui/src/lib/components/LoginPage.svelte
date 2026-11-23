@@ -51,8 +51,33 @@
     type AuthStore,
   } from "$lib/auth/state.svelte";
   import type { AuthFailureReason } from "$lib/ipc/contract";
+  import { isDevBuild } from "$lib/platform/build-mode";
 
   let { auth }: { auth: AuthStore } = $props();
+
+  /**
+   * 是不是 dev 构建 —— **只用来决定「跳过登录」这一个入口出不出现**。
+   *
+   * ⚠️ 必须问 `buildInfo`（`$lib/platform/build-mode`），不许用 `import.meta.env.DEV`：
+   * 后者是 vite 的开关，跟 Rust 的 `cfg!(dev)` 可以任意混搭，混错了**不报错** ——
+   * 最坏的结果是 release 包里长出一个点了没用的入口（见 `build_info` 的文档）。
+   *
+   * ⚠️ `isDevBuild()` 读不到时返回 `null` ⇒ `=== true` 是 `false` ⇒ 不渲染。
+   * 拿不准就当 release，跟 `login-gate.ts` 同一个安全默认。
+   */
+  const isDev = isDevBuild() === true;
+
+  /**
+   * 走**已经存在**的那条逃生阀：`?skip-login=1`。
+   *
+   * ⚠️ 不在这儿另造一条「前端直接 `auth.signedIn = true`」的路 —— 那是第二个开关，
+   * 迟早跟 `decideLoginGate` 持反。这里只是把那个 URL 变成一次点击。
+   *
+   * ⚠️ 跳转而不是原地改状态：`main.ts` 只在启动时读一次 URL，重载才能让它重新判。
+   */
+  function skipLogin(): void {
+    location.search = "?skip-login=1";
+  }
 
   let identifier = $state("");
   let code = $state("");
@@ -344,6 +369,62 @@
         </form>
       </div>
     </div>
+
+    {#if isDev}
+      <!--
+        ⭐ **dev 构建的「跳过登录」**（煊 2026-11-23）。
+
+        ## 为什么需要它
+
+        `tauri:dev` 的窗口**没有地址栏** —— `?skip-login=1` 那条逃生阀一直存在，
+        但敲不进去。装 devtools 再手打 `location.search = …` 是可用但荒谬的流程。
+        而实际后果是：dev 没配 `DGC_BASE_URL` ⇒ `authState` 返回未登录、
+        发码直接 `misconfigured` ⇒ **一个能点的东西都没有，dev 完全进不去**。
+
+        ## ⚠️ 它不破坏「release 里没有任何办法跳过登录」
+
+        三道判据同时成立才出现：
+
+        | 判据 | 谁给的 |
+        |---|---|
+        | `isDev === true` | Rust 的 `buildInfo`（同一个 `cfg!(dev)`） |
+        | 真能跳过去还要 `?skip-login=1` | `login-gate.ts`，**只有 `isDev===true` 才认** |
+        | `isDevBuild()` 读不到 ⇒ `null` ⇒ 这里不渲染 | 安全默认（拿不准按 release）|
+
+        release 包里：`buildInfo.isDev === false` ⇒ 这一块**不渲染**；
+        就算有人手动把 URL 改成 `?skip-login=1`，`decideLoginGate` 也不认。
+
+        ⚠️ 上面这个 `#if` 块同时是 **i18n 闸门的豁免标记**（`check-i18n.mjs`
+        认「`#if` 表达式里带 isDev」这个形状）。把条件改成恒真，下面这堆中文
+        立刻会被扫成「硬编码 UI 文案」而报错 ——
+        **那条红灯就是「这些字真的只在 dev 出现」的机械证明。**
+
+        ---
+
+        ⚠️⚠️ **这段注释自己就踩过一个坑（2026-11-23 实测到）**：
+        原来这里把那个 token 原样写了出来（花括号 + `#if` + isDev），
+        而闸门在 `devDepth` 一经触发后就**整块 `continue`** ——
+        于是这行注释**又把豁免重新拉了起来**，底下两行真文案被跳过。
+        结果：把条件改成恒真，闸门**仍然是绿的**（假绿）。
+        ⇒ 写「关于闸门自己的注释」时，不要把触发 token 原样写出来。
+      -->
+      <div class="border-border/60 rounded-md border border-dashed p-3">
+        <p class="text-muted-foreground text-xs leading-relaxed">
+          tauri:dev · 没配 DGC_BASE_URL 时走本地模式（providers.toml）。
+          登录服务连不上就别在这儿耗着了。
+        </p>
+        <Button
+          id="dev-skip-login"
+          type="button"
+          variant="outline"
+          size="sm"
+          class="mt-2 w-full"
+          onclick={skipLogin}
+        >
+          跳过登录 →
+        </Button>
+      </div>
+    {/if}
   </div>
 
   <!--
