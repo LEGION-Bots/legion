@@ -84,6 +84,9 @@ export const en: Messages = {
     /* 中断闸 armed 之后的提示（issue #739）—— 按钮文本不变，只改 title / aria-label */
     stopConfirmTitle: "Click again to confirm",
     noSelection: "No partner selected",
+    /** Empty-state guide when there is no partner at all (2026-11-23) */
+    noAgentHint: "Create one and it shows up on the left, ready to talk.",
+    noAgentCta: "Create your first partner",
     me: "Me",
     toolRunning: "Running…",
     toolArgs: "args",
