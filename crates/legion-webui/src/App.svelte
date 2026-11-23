@@ -95,6 +95,12 @@ import { cn } from "$lib/utils.js";
   import AgentName from "$lib/components/AgentName.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
+  /**
+   * ⭐ 聊天区「一个伙伴都没有」时的 empty 引导页（煊 2026-11-23）。
+   * 判据（哪一档）在 `.ts` 里，组件只画 —— 跟 `follow-view-agent.ts` 一个套路。
+   */
+  import NoAgentGuide from "$lib/components/NoAgentGuide.svelte";
+  import { guideVariant } from "$lib/chat/no-agent-guide";
   import DockPane from "$lib/components/dock/DockPane.svelte";
   import {
     dockPresentation,
@@ -1638,9 +1644,38 @@ const drafts = createDraftStore();
             turnStartOf={chat.turnStartOf}
           />
         {:else}
-          <div class="text-muted-foreground flex h-full items-center justify-center text-sm">
-            {t().chat.noSelection}
-          </div>
+          <!--
+            ⭐⭐ **没有可聊的人时的引导页**（煊 2026-11-23）
+
+            > 无 agent 的时候 聊天区不用显示输入框 应该改用一个 empty 引导页
+            > 比如一个「新建你第一个伙伴」按钮 让用户点击直接打开伙伴 settings
+
+            ## 为什么不是一个 `<ChatPane agent={null}>`
+
+            `ChatPane` 的输入框在 `agent` 为空时只是 `disabled` ——
+            **长得能点、点了什么都不发生**，那正是 #886 那个 P0 的症状面。
+            这一档整块不进来，用户看到的是「下一步干什么」，而不是一个用不了的框。
+
+            ## 四个状态，不是一句话
+
+            原来这里是一行灰字 `chat.noSelection`（「未选择伙伴」），
+            可「还没扫完 / 扫失败 / 真没有 / 有但没选」是四件事。
+            判据在 `$lib/chat/no-agent-guide.ts` 的 `guideVariant()`（纯函数，真值表已穷举）。
+
+            ## ⚠️ 按钮接的是**唯一的那一处创建入口**
+
+            `openPartnerSettings` = 侧栏 `＋` 用的同一个函数（`openSettings("partners")`）。
+            别在这里另开一条创建路径 —— 那就是给 #886 那类「两个真相源」再造一个入口。
+          -->
+          <NoAgentGuide
+            variant={guideVariant({
+              agentsLoaded: wb.agentsLoaded,
+              agentsError: wb.agentsError,
+              agentCount: wb.agents.length,
+            })}
+            errorText={wb.agentsError ?? ""}
+            onCreate={openPartnerSettings}
+          />
         {/if}
       </div>
 
