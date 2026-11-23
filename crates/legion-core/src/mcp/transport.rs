@@ -400,6 +400,19 @@ pub const HTTP_TIMEOUT_GLOBAL: Duration = Duration::from_secs(120);
 /// 两者下一步动作不同：前者等，后者查地址/网络。
 pub const HTTP_TIMEOUT_CONNECT: Duration = Duration::from_secs(10);
 
+/// DNS 解析的上限。
+///
+/// 单独设的理由：DNS 是**建连的第一步**，可它卡住时的症状和「server 慢」
+/// 长得一模一样 —— 用户会去**等**，而该做的是**改地址**。这正是 #812 要修的那件事。
+///
+/// 不设的话（2026-11-23 实测）解析会一路吃到 `timeout_global`：
+/// 报出来是「请求超时：…server 没回完响应（卡在「global」）」——
+/// 而那一刻**根本没连上任何 server**。
+///
+/// 10s 的理由：公共 DNS（含 DoH 回退）最慢的一次实测远不到它，
+/// 而它又远小于 120s —— 卡住的解析不会拖住那把全局 MCP 锁。
+pub const HTTP_TIMEOUT_RESOLVE: Duration = Duration::from_secs(10);
+
 /// 远程，走 Streamable HTTP。
 ///
 /// ⚠️ **响应可能是 SSE** —— 实测官方参考 server 回的是
@@ -436,15 +449,50 @@ impl HttpTransport {
         headers: Vec<(String, String)>,
         timeout: Option<Duration>,
     ) -> Self {
-        // ⚠️ 建连超时**不能比端到端超时还长** —— 否则 `Some(800ms)` 这种短值会被
-        //    10s 的建连超时突破（`timeout_global` 虽说是端到端，这里不赌它内部谁先判）。
-        //    `None`（永不超时）就两个都不设。
+        Self::with_resolver(
+            url,
+            headers,
+            timeout,
+            ureq::unversioned::resolver::DefaultResolver::default(),
+        )
+    }
+
+    /// 同 [`Self::with_timeout`]，但**换掉 DNS 解析器**。
+    ///
+    /// 存在的理由只有一个：让「DNS 慢」成为**可确定性复现**的事。
+    /// 真 DNS 在容器里偶尔慢过 800ms（2026-11-23，CI 红了一次），
+    /// 靠它来验「慢解析会报什么」等于**每次都在赌运气**；
+    /// 注入一个会卡住的 resolver，这条路径就变成毫秒级、零网络的必跑用例。
+    ///
+    /// ⚠️ 用的是 `ureq::unversioned::*` —— 上游明说这些类型不保证 semver
+    /// （minor 版本可能破坏）。只在测试路径与这里用，`cargo test` 会在升级时当场报错。
+    fn with_resolver(
+        url: &str,
+        headers: Vec<(String, String)>,
+        timeout: Option<Duration>,
+        resolver: impl ureq::unversioned::resolver::Resolver,
+    ) -> Self {
+        // ⚠️ 三个预算的关系（#888）：
+        //
+        //    resolve **严格**小于 global —— 不是「差不多」：
+        //      ureq 的 `next_timeout` 在多个 deadline 下取**最早到期**的，相等时取候选序列
+        //      里的**第一个**，而序列是 `[Resolve, Global, PerCall]`（`ureq/timings.rs` 的
+        //      `timeouts_to_check`）。2026-11-23 实测过：把这里改成 `min(10s, t)`（相等）
+        //      测试也是绿的 —— 也就是说当前版本下相等碰巧也走 Resolve。
+        //      但这是**上游实现细节**，不是文档承诺；`t / 2` 让它不必赌。
+        //    connect = min(10s, t) —— 建连超时不能比端到端还长（否则短超时被突破）。
+        //    `None`（永不超时）时三个都不设。
         let connect = timeout.map(|t| HTTP_TIMEOUT_CONNECT.min(t));
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(timeout)
-            .timeout_connect(connect)
-            .build()
-            .into();
+        let resolve = timeout.map(|t| HTTP_TIMEOUT_RESOLVE.min(t / 2));
+        let agent: ureq::Agent = ureq::Agent::with_parts(
+            ureq::Agent::config_builder()
+                .timeout_global(timeout)
+                .timeout_connect(connect)
+                .timeout_resolve(resolve)
+                .build(),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            resolver,
+        );
         Self {
             url: url.to_string(),
             headers,
@@ -1006,6 +1054,182 @@ mod tests {
 
         assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
         assert!(!msg.contains("请求超时"), "DNS 失败被报成「超时」了：{msg}");
+    }
+
+    // ───────────────────────────────────────────────────────────
+    // #888：DNS **慢**的时候，报「请求超时」是错的文案
+    // ───────────────────────────────────────────────────────────
+    //
+    // 2026-11-23：CI 上上面那条红过一次（120 个 run 里 1 次）：
+    //
+    //   应说「连接失败」，实际：请求超时：800ms 内 server 没回完响应（卡在「global」）
+    //
+    // 机制（逐层读 `ureq 3.4.2` 源码确认，不是猜）：
+    //
+    //   1. `resolver.rs` 的 `resolve()` 用 `recv_timeout(到最近 deadline 的剩余时间)` 等 DNS，
+    //      超时后吐 `Error::Timeout(reason)`；
+    //   2. `reason` 由 `timings.next_timeout(Resolve)` 在候选 `[Resolve, Global, PerCall]`
+    //      里挑**最早到期**的那个；
+    //   3. 没配 `timeout_resolve` 时 Resolve 根本不在候选里 ⇒ 只剩 Global；
+    //      ⇒ 容器里 DNS 一慢过 800ms，reason 就是 Global；
+    //   4. `classify` 走 `Timeout(which) => 请求超时 … 卡在「{which}」`。
+    //
+    // ⇒ **根本没连上任何 server，却告诉用户「server 没回完响应」**。
+    //   用户会去「等」，而该做的是「改地址」—— 正是 #812 想修的那件事。
+    //
+    // 所以这组测的不是「别 flaky」，是**报错文案对不对**。
+    // 下面三条都不靠真 DNS：分别钉住「卡住」「解析不到」「分类分支」三件事。
+
+    /// 一个**卡住不返回**的 resolver —— 把「DNS 慢」变成确定性事件。
+    ///
+    /// 真 DNS 什么时候慢取决于容器里的 resolver，控制不了；
+    /// 这个假 resolver 一定睡满 ureq 分给它的预算，然后像真的一样吐超时。
+    ///
+    /// ⚠️ 它**原样回抛** ureq 给它的 `reason` —— 所以下面那条测的正是
+    /// 「ureq 认为这是 Resolve 超时、还是 Global 超时」，不是我替它选。
+    #[derive(Debug)]
+    struct HangingResolver;
+
+    impl ureq::unversioned::resolver::Resolver for HangingResolver {
+        fn resolve(
+            &self,
+            _uri: &ureq::http::Uri,
+            _config: &ureq::config::Config,
+            timeout: ureq::unversioned::transport::NextTimeout,
+        ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+            // 睡过它给的预算 = 「解析卡住了」。多睡 100ms 保证是 ureq 那边先到期。
+            let budget = if timeout.after.is_not_happening() {
+                Duration::from_millis(300) // 理论上到不了（没配超时才 NotHappening）
+            } else {
+                *timeout.after + Duration::from_millis(100)
+            };
+            std::thread::sleep(budget);
+            Err(ureq::Error::Timeout(timeout.reason))
+        }
+    }
+
+    /// 判据：**DNS 卡住时不能报「请求超时」** —— 客户端的锅不能说成 server 的。
+    ///
+    /// 这条把 2026-11-23 那次 CI 抖动变成**每次必跑的确定性用例**。
+    /// 它验的产品语义：地址打错 / 解析卡住时，用户看到的是
+    /// 「连接失败：域名解析超时（查一下这个主机名对不对）」，
+    /// 而不是「请求超时：…server 没回完响应」—— 后者让人**去等一个永远不会来的回包**。
+    #[test]
+    fn hanging_dns_is_reported_as_connection_failure_not_as_timeout() {
+        let mut t = HttpTransport::with_resolver(
+            "http://this-host-does-not-exist-888.invalid/mcp",
+            vec![],
+            Some(TEST_TIMEOUT),
+            HangingResolver,
+        );
+
+        let started = Instant::now();
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("解析卡住不该成功")
+            .to_string();
+        let took = started.elapsed();
+
+        assert!(
+            took < SHOULD_HAVE_RETURNED,
+            "解析超时没在预算内收敛：等了 {took:?}（配置 {TEST_TIMEOUT:?}）"
+        );
+        assert!(
+            msg.contains("连接失败"),
+            "DNS 卡住应归「连接失败」，实际：{msg}"
+        );
+        assert!(
+            msg.contains("域名解析超时"),
+            "应明说卡在**解析**（用户才知道该去改地址），实际：{msg}"
+        );
+        assert!(
+            !msg.contains("请求超时") && !msg.contains("没回完响应"),
+            "❌ 把「解析卡住」说成「server 没回包」了 —— 用户会去等一个永远不会来的回包：{msg}"
+        );
+    }
+
+    /// 判据：解析器**明确说解析不到**（`HostNotFound`）也是「连接失败」。
+    /// 这条完全不碰网络 —— 假 resolver 直接给答案。
+    #[test]
+    fn resolver_that_cannot_resolve_is_reported_as_connection_failure() {
+        #[derive(Debug)]
+        struct NotFoundResolver;
+
+        impl ureq::unversioned::resolver::Resolver for NotFoundResolver {
+            fn resolve(
+                &self,
+                _uri: &ureq::http::Uri,
+                _config: &ureq::config::Config,
+                _timeout: ureq::unversioned::transport::NextTimeout,
+            ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+                Err(ureq::Error::HostNotFound)
+            }
+        }
+
+        let mut t = HttpTransport::with_resolver(
+            "http://nope.invalid/mcp",
+            vec![],
+            Some(TEST_TIMEOUT),
+            NotFoundResolver,
+        );
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("解析不到不该成功")
+            .to_string();
+
+        assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
+        assert!(!msg.contains("请求超时"), "DNS 失败被报成「超时」了：{msg}");
+    }
+
+    /// 「解析超时」这一支的文案 —— 纯 `classify`，零网络零时序。
+    ///
+    /// 上面那条钉「ureq 会报成 Resolve 超时」，这条钉「Resolve 超时时怎么说人话」。
+    /// 两条合起来才挡住「有人把 `timeout_resolve` 删了」这种回归。
+    #[test]
+    fn resolve_timeout_says_lookup_timed_out() {
+        let msg = classify_of(ureq::Error::Timeout(ureq::Timeout::Resolve));
+        assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
+        assert!(msg.contains("域名解析超时"), "应指明是解析超时：{msg}");
+        assert!(
+            !msg.contains("请求超时"),
+            "解析超时被报成「请求超时」了：{msg}"
+        );
+    }
+
+    /// 把「三个预算的关系」钉成**可执行的契约**（不只是一句注释）。
+    ///
+    /// 上面三条验的是「行为」，这条验的是「配置本身」—— 两者的失效方式不同：
+    /// 行为那条靠注入 resolver，而这条在**没网络、没 resolver** 的情况下就能红。
+    /// 谁把 `t / 2` 改回 `t`、或把常量改成 `>= global`，这条立刻红。
+    #[test]
+    fn resolve_budget_is_strictly_below_the_global_one() {
+        for t in [TEST_TIMEOUT, Duration::from_secs(3), HTTP_TIMEOUT_GLOBAL] {
+            let tr = HttpTransport::with_timeout("http://x.invalid/mcp", vec![], Some(t));
+            let to = tr.agent.config().timeouts();
+            let global = to.global.expect("global 应该设了");
+            let resolve = to.resolve.expect("resolve 应该设了");
+            assert!(
+                resolve < global,
+                "resolve 必须**严格**小于 global（传入 {t:?}）：resolve={resolve:?}，global={global:?} \
+                 —— 相等时谁先到期就交给 ureq 的实现细节了"
+            );
+        }
+
+        // 生产路径：120s 的端到端里，DNS 只拿 `HTTP_TIMEOUT_RESOLVE`（10s）。
+        let prod = HttpTransport::new("http://x.invalid/mcp", vec![]);
+        assert_eq!(
+            prod.agent.config().timeouts().resolve,
+            Some(HTTP_TIMEOUT_RESOLVE),
+            "生产路径的 DNS 预算应该就是 `HTTP_TIMEOUT_RESOLVE`（10s）"
+        );
+
+        // `None`（永不超时）三个都不设 —— 这个语义不能顺手改掉
+        let never = HttpTransport::with_timeout("http://x.invalid/mcp", vec![], None);
+        let to = never.agent.config().timeouts();
+        assert!(
+            to.global.is_none() && to.resolve.is_none() && to.connect.is_none(),
+            "None 应该三个都不设，实际：{to:?}"
+        );
     }
 
     /// 响应体读到一半卡住 —— 头回来了、body 不结尾。
