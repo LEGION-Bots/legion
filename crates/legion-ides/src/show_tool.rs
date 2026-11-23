@@ -34,7 +34,7 @@
 //! ⇒ 现在在**这一层**解（它是唯一既知道 agent 家、又在 `document::show` 上游的地方），
 //! 解完交给语义层的就是绝对路径 —— 跟 `main.rs::show_doc` 那条界面的路一样。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -43,6 +43,7 @@ use ides_core::tool::{Tool, ToolSpec};
 
 use legion_core::document::{self, DocResult, ShowResult};
 
+use crate::fs_tools::FsScope;
 use crate::scope::LegionScope;
 use crate::tools::platform_spec;
 
@@ -71,7 +72,11 @@ pub struct LegionShowTool {
     ///
     /// ⚠️ 不能改成「进程 cwd」：那个东西 agent **无法预判**（它是壳启动的地方），
     ///    而 agent 能预判自己的家（`read` / `write` 就在那儿）。
-    root: PathBuf,
+    ///
+    /// ⚠️ 存 [`FsScope`] 而不是 `PathBuf`：这样解路径走的是**同一个实现**
+    ///    （`FsScope::resolve`），而不是我在旁边再写一遍 `root.join(p)`。
+    ///    两份实现在 Windows 上会分叉成同一个文件的两种字符串 —— 见那边的注释。
+    fs: FsScope,
 }
 
 impl LegionShowTool {
@@ -84,7 +89,7 @@ impl LegionShowTool {
             shower: Arc::new(document::show),
             presenter: None,
             agent_id: scope.agent_id().map(str::to_owned),
-            root: scope.workspace().to_path_buf(),
+            fs: scope.fs(),
         }
     }
 
@@ -106,24 +111,8 @@ impl LegionShowTool {
             shower: Arc::new(f),
             presenter: None,
             agent_id: scope.agent_id().map(str::to_owned),
-            root: scope.workspace().to_path_buf(),
+            fs: scope.fs(),
         }
-    }
-}
-
-/// ⭐ **相对路径 ⇒ 以 agent 家为基准**（跟 `read` / `write` / `bash` 同一条规则）。
-///
-/// 返回 `(解出来的路径, 是不是相对路径)` —— 第二格给报错文案用：
-/// 只有相对路径才需要解释「按什么解出来的」，绝对路径解释了反而噪音。
-///
-/// ⚠️ **不做 `..` 归一化** —— `FsScope::resolve` 也不做。
-/// 两边一致比「这里多做一点」重要（差一点就会又变成两套语义）。
-fn resolve_display_path(root: &Path, raw: &str) -> (String, bool) {
-    let p = Path::new(raw);
-    if p.is_absolute() {
-        (raw.to_string(), false)
-    } else {
-        (root.join(p).to_string_lossy().into_owned(), true)
     }
 }
 
@@ -211,7 +200,10 @@ impl Tool for LegionShowTool {
                 // ⭐ **相对路径按 agent 家解**（跟 `read` / `write` / `bash` 同一条规则）——
                 //    issue #910 发现 1：以前这里原样透传，下游那句 `is_file()`
                 //    拼的是 legion 进程的 cwd，agent 根本无法预判。
-                let (target, was_relative) = resolve_display_path(&self.root, &raw);
+                // ⚠️ 解**走 FsScope::resolve**（唯一实现），不在这里自己 join。
+                //    `was_relative` 只用来决定「失败时要不要解释基准」。
+                let was_relative = !Path::new(&raw).is_absolute();
+                let target = self.fs.resolve(&raw).to_string_lossy().into_owned();
                 let shower = self.shower.clone();
                 let shown_target = target.clone();
                 // ⚠️ 起浏览器 / 等 CDP 是秒级的，必须进 spawn_blocking
@@ -325,25 +317,44 @@ mod tests {
     /// （拼 agent 家）成功写过同一个路径。
     #[tokio::test]
     async fn relative_path_is_resolved_against_the_agent_home() {
-        let home = std::path::Path::new("/home/adai");
+        // ⚠️ 用运行时临时目录当「家」，不写死 `/home/...` —— 那个在 Windows 上
+        //    不是绝对路径（`is_absolute()` 为假），会把这个测试变成跨平台陷阱。
+        let home = std::env::temp_dir().join("legion-show-home");
         let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let rec = seen.clone();
-        let tool = LegionShowTool::with_shower(&LegionScope::bare(home), move |p| {
+        let tool = LegionShowTool::with_shower(&LegionScope::bare(&home), move |p| {
             rec.lock().unwrap().push(p.to_string());
             Ok(fake_shown(p))
         });
 
         let v = call(&tool, r#"{"path":"tmp/报告.html"}"#).await;
 
-        let want = home.join("tmp/报告.html").to_string_lossy().to_string();
+        // ⭐ **同源对照**：期望值必须由 `FsScope::resolve` 本身算出来。
+        //
+        //    这不是循环论证 —— 它钉的就是**接线**：`legion_show` 的相对路径
+        //    必须跟 `read` / `write` / `bash` 走**同一个实现**。
+        //
+        //    ⚠️ 不要在这里手写 `home.join("tmp").join("报告.html")`：那是
+        //    **两次 join**，Windows 上会把分隔符归成 `\`，而生产是一次 join
+        //    一个带 `/` 的相对路径（保留 `/`）⇒ 同一个文件两个字符串。
+        //    #912 的 windows/cargo test 就是这么红的。
+        let want = FsScope::new(&home)
+            .resolve("tmp/报告.html")
+            .to_string_lossy()
+            .to_string();
         let got = seen.lock().unwrap().clone();
         assert_eq!(
             got,
             vec![want.clone()],
-            "相对路径要拼上 agent 家再交给展示器"
+            "相对路径要拼上 agent 家、且跟 FsScope::resolve 逐字节一致"
         );
         // ⭐ 回给 agent 的也必须是**绝对路径**（它下次要能直接拿去用）
         assert_eq!(v["shown"]["original"], want);
+        // 顺带钉住「真拼上了家」—— 不能只拼一半
+        assert!(
+            want.starts_with(&home.to_string_lossy().to_string()),
+            "解出来的路径该以 agent 的家开头：{want}"
+        );
     }
 
     /// ⚠️ **绝对路径不许被动**（加前缀 / 改写 = 擅自改用户的意图）。
@@ -377,8 +388,8 @@ mod tests {
     /// 然后重写 / 换路径 / 报告写失败，三条都是错的方向，而且都不会自愈。
     #[tokio::test]
     async fn relative_path_failure_says_what_base_it_used() {
-        let home = std::path::Path::new("/home/adai");
-        let tool = LegionShowTool::with_shower(&LegionScope::bare(home), |p| {
+        let home = std::env::temp_dir().join("legion-show-home");
+        let tool = LegionShowTool::with_shower(&LegionScope::bare(&home), |p| {
             Err(DocError::Io(format!("文件不存在：{p}")))
         });
 
@@ -390,7 +401,10 @@ mod tests {
 
         assert!(err.contains("相对路径"), "要说出这是相对路径：{err}");
         assert!(err.contains("家目录"), "要说出基准是家目录：{err}");
-        let resolved = home.join("tmp/nope.html").to_string_lossy().to_string();
+        let resolved = FsScope::new(&home)
+            .resolve("tmp/nope.html")
+            .to_string_lossy()
+            .to_string();
         assert!(
             err.contains(&resolved),
             "要把解出来的绝对路径说出来（要包含 {resolved}）：{err}"

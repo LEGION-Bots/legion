@@ -352,7 +352,15 @@ async fn relative_path_resolves_against_the_agent_workspace() {
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(ws.join("tmp")).unwrap();
     // ⚠️ 文件**真写在家目录里**（相对路径 `tmp/报告.html` 指的就是它）
-    let html = ws.join("tmp").join("报告.html");
+    // ⚠️ **一次 join 一个带 `/` 的相对路径**，别写 `ws.join("tmp").join("报告.html")`。
+    //
+    //    那两种写法在 Windows 上给出**不同的字符串**：两次 join 会把分隔符归成 `\`，
+    //    而 `root.join(Path::new("tmp/x.html"))` 保留原始 `/`。同一个文件两个字符串。
+    //    #912 的 windows/cargo test 正是被这个分叉抓红的 —— 生产那条是对的
+    //    （跟 `FsScope::resolve` 同一个表达式），错的是这里的期望值。
+    let rel = std::path::Path::new("tmp/报告.html");
+    let html = ws.join(rel);
+    std::fs::create_dir_all(html.parent().unwrap()).unwrap();
     std::fs::write(&html, "<h1>相对路径</h1>").unwrap();
     let want = html.to_string_lossy().to_string();
 
