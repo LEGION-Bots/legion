@@ -70,6 +70,81 @@ fn data_root() -> std::path::PathBuf {
 /// 但也不能太短 —— dgc dev server 在 WSL 里、还要过一层端口转发。
 const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// 保存/删除 provider 之后**重拉模型清单**的超时。
+///
+/// ⚠️ 跟 [`TEST_TIMEOUT`] 不是一回事：那个是用户点了按钮在等屏幕，
+/// 这个是用户**已经拿到「保存成功」之后**才跑的后台活 —— 可以慢一点。
+/// 但也不能太慢：拖 N 分钟的话用户早就点开菜单了，菜单里还是旧的。
+const CATALOG_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// ⭐⭐ 保存 / 删除 provider 之后，在**后台**重拉模型清单，拉完再通知前端。
+///
+/// # 为什么必须有这一步（#890）
+///
+/// 保存 provider 原来只做两件事：写 `providers.toml` + `sync_router()`。
+/// 但「发消息能走通」和「菜单里能选到」是**两份数据**：
+///
+/// | 数据 | 谁写 | 保存时更了吗 |
+/// |---|---|---|
+/// | llm-router 的转发路由（内存） | `sync_router` | ✅ |
+/// | `models-cache.json` | 启动时的 `fetch_all` | ❌ **从来没人更** |
+///
+/// ⇒ 现象是「保存成功、测试能列出模型、菜单里一条都没有，除非重启」。
+/// 这比完全不生效更毒 —— 用户看到的是「成功」。
+///
+/// # ⚠️⚠️ 顺序不能反
+///
+/// [`fetch_and_store`](legion_core::model_catalog::fetch_and_store) 先落盘，
+/// **落盘成功之后**才 emit。前端的 `models` handler 是 `modelsStore.load()`
+/// （只读缓存，不打网络）——
+/// 先 emit 后落盘的后果是「事件发了、界面没变、而且不报错」，最坏的形态。
+/// 这条判据在 `change-wire.ts` 那侧已经写死了，这里必须对齐。
+///
+/// # ⚠️ 为什么 spawn 而不是同步做
+///
+/// 要打 N 个 provider（每个一次请求 + 超时）。同步做会让「保存」按钮卡
+/// N × 超时秒。而用户此时要的只是「文件写好了」这个答复 ——
+/// 菜单晚一两秒刷新完全可以接受。
+///
+/// # ⚠️ 失败只吭声，不回溯影响保存结果
+///
+/// 文件已经写对了，保存就是成功的。拉不到模型是另一件事，
+/// 打日志（跟 `main.rs` 启动链同一个格式）而不是把保存报成失败。
+fn spawn_catalog_refresh(app: tauri::AppHandle, root: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let sources = resolve_provider_sources(&root);
+        let out =
+            legion_core::model_catalog::fetch_and_store(&root, &sources, CATALOG_REFRESH_TIMEOUT);
+
+        // ⚠️ 一个 provider 挂了不中断，但必须吭声（同 `main.rs` 的写法）——
+        //    否则现象是「菜单里少了几个 provider」而没人知道为什么。
+        for (id, err) in &out.failures {
+            eprintln!("[models] ⚠️ provider {id:?} 拉取失败：{err}");
+        }
+
+        if !out.stored {
+            // 没落盘就不发事件 —— 发了前端读到的还是旧缓存（见上面「顺序」）。
+            eprintln!(
+                "[models] ⚠️ 改动后重拉没落盘：{}",
+                out.skipped.as_deref().unwrap_or("原因未知")
+            );
+            return;
+        }
+
+        eprintln!(
+            "[models] ✅ 改动后重拉：{} 条（{} 个 provider）",
+            out.models, out.providers
+        );
+
+        // ⭐ 落盘**之后**才发 —— 顺序见函数注释。
+        crate::change_events::emit_domain_changed(
+            &app,
+            "models",
+            crate::change_events::ChangedBy::System,
+        );
+    });
+}
+
 // ── 出口类型 ─────────────────────────────────────────────────────────
 
 /// ⭐ key 存在哪 —— **三态**，不是 `bool`。
@@ -326,7 +401,7 @@ pub fn list_providers() -> Result<ProvidersView, String> {
 ///
 /// 返回新的整份视图 + 一句「生效情况」的话（`None` = 一切正常）。
 #[tauri::command]
-pub fn save_provider(draft: ProviderDraft) -> Result<SaveOutcome, String> {
+pub fn save_provider(app: tauri::AppHandle, draft: ProviderDraft) -> Result<SaveOutcome, String> {
     let root = data_root();
 
     // ⚠️ 平台那条**不许从设置页改**（煊：内置的、隐藏的）。
@@ -342,12 +417,14 @@ pub fn save_provider(draft: ProviderDraft) -> Result<SaveOutcome, String> {
     merge_draft(&mut list, &draft)?;
     providers::save(&root, &list)?;
 
-    // ⭐ 热更 —— 保存完立刻生效，不用重启
+    // ⭐ 热更**转发路由** —— 保存完立刻能发消息，不用重启
     let notice = sync_router(&root);
-    Ok(SaveOutcome {
-        view: view_of(&list),
-        notice,
-    })
+    let view = view_of(&list);
+
+    // ⭐⭐ 重拉**模型清单** —— 另一份数据，`sync_router` 管不到（#890）
+    spawn_catalog_refresh(app, root);
+
+    Ok(SaveOutcome { view, notice })
 }
 
 /// 删一条 provider。
@@ -355,7 +432,7 @@ pub fn save_provider(draft: ProviderDraft) -> Result<SaveOutcome, String> {
 /// ⚠️ **只删 `providers.toml` 里那一段**，`secrets/` 里的文件**不动**
 /// —— 见文件头第 4 条（跟 MCP 共用名字空间）。
 #[tauri::command]
-pub fn delete_provider(id: String) -> Result<SaveOutcome, String> {
+pub fn delete_provider(app: tauri::AppHandle, id: String) -> Result<SaveOutcome, String> {
     let root = data_root();
 
     if id.trim() == DGC_PROVIDER_ID {
@@ -374,10 +451,27 @@ pub fn delete_provider(id: String) -> Result<SaveOutcome, String> {
 
     providers::save(&root, &list)?;
     let notice = sync_router(&root);
-    Ok(SaveOutcome {
-        view: view_of(&list),
-        notice,
-    })
+    let view = view_of(&list);
+
+    // ⭐⭐ **先把缓存里这条的模型剔掉**，再重拉（#890 验收判据 3）。
+    //
+    // 为什么不能只靠后面的重拉：重拉可能失败（离线 / 剩下的 provider 全挂），
+    // 而失败时缓存**不会更新** —— 于是已删 provider 的模型一直留在菜单里，
+    // 用户选一个发出去 404/502，原因指向一个早就删掉的供应商。
+    //
+    // 剔这一下是**不依赖网络**的，所以它才是判据 3 的真正保障；
+    // 重拉只是把剩下的那些刷新一遍。
+    match legion_core::model_catalog::remove_provider(&root, &id) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("[models] 🗑️ 已从缓存剔掉 {n} 条（provider {id:?}）"),
+        // 剔不掉不是致命错（缓存可能不存在 / 读坏了）—— 后面的重拉会兜，
+        // 但要说一声，否则「删了还在」会变成下次排障的黑洞。
+        Err(e) => eprintln!("[models] ⚠️ 从缓存剔 provider {id:?} 失败：{e}"),
+    }
+
+    spawn_catalog_refresh(app, root);
+
+    Ok(SaveOutcome { view, notice })
 }
 
 /// ⭐ **测试连接** —— 打一次 `/v1/models`。
@@ -677,5 +771,190 @@ mod tests {
         .unwrap();
         assert!(json.contains("\"modelCount\""), "前端读 modelCount：{json}");
         assert!(!json.contains("model_count"), "漏了 snake_case：{json}");
+    }
+
+    // ══════════════════════════════════════════════════════
+    //  ⭐⭐ #890：源码闸门 —— 「保存后到底有没有重拉」只能这样守
+    // ══════════════════════════════════════════════════════
+    //
+    // 这两条（`save_provider` / `delete_provider` 到底接没接重拉）**没法用
+    // 行为测试守**：它们需要真的 `AppHandle`（Tauri 运行时），而单测里没有。
+    // 但它们恰恰是 #890 的全部内容 —— 少了那一行，前面所有测试照样绿。
+    //
+    // ⇒ 扫自己的源码。⚠️ 必须先剥注释：这个文件里到处是「为什么要重拉」的
+    //    说明文字，不剥的话**注释本身就能把断言喂绿**。
+    //
+    // ⚠️ 只扫 `#[cfg(test)]` 之前那段（生产代码）。测试模块里本来就有
+    //    `spawn_catalog_refresh` 这些字符串，一起扫等于自欺。
+
+    /// 剥掉 `//` 行注释和 `/* */` 块注释（字符串字面量里的不算）。
+    ///
+    /// 保留换行、字节位置长度不变 —— 用空格替换，这样后续 `find` 的位置
+    /// 仍然对得上原文。
+    fn strip_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut it = src.chars().peekable();
+        let (mut in_str, mut in_block, mut in_line) = (false, false, false);
+        while let Some(c) = it.next() {
+            if in_line {
+                if c == '\n' {
+                    in_line = false;
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+                continue;
+            }
+            if in_block {
+                if c == '*' && it.peek() == Some(&'/') {
+                    it.next();
+                    in_block = false;
+                    out.push_str("  ");
+                } else if c == '\n' {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+                continue;
+            }
+            if in_str {
+                out.push(c);
+                if c == '\\' {
+                    if let Some(n) = it.next() {
+                        out.push(n);
+                    }
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => {
+                    in_str = true;
+                    out.push(c);
+                }
+                '/' if it.peek() == Some(&'/') => {
+                    it.next();
+                    in_line = true;
+                    out.push_str("  ");
+                }
+                '/' if it.peek() == Some(&'*') => {
+                    it.next();
+                    in_block = true;
+                    out.push_str("  ");
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// 两个要被扫的源文件（`include_str!` 要编译期字面量，所以列成这样）。
+    const SRC_PROVIDERS: &str = include_str!("providers_cmds.rs");
+    const SRC_MODEL: &str = include_str!("model_cmds.rs");
+
+    /// 某份源码的生产代码那一段（`#[cfg(test)]` 之前，已剥注释）。
+    fn prod_src(all: &str) -> String {
+        let cut = all.find("#[cfg(test)]").unwrap_or(all.len());
+        strip_comments(&all[..cut])
+    }
+
+    /// 切出 `fn <name>` 的函数体（花括号配对）。
+    fn fn_body(code: &str, name: &str) -> String {
+        let pat = format!("fn {name}");
+        let at = code
+            .find(&pat)
+            .unwrap_or_else(|| panic!("生产代码里找不到 `{pat}`"));
+        let open = at + code[at..].find('{').expect("函数没有函数体");
+        let mut depth = 0i32;
+        for (i, ch) in code[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return code[open..=open + i].to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("`{pat}` 的花括号没闭合");
+    }
+
+    /// ⭐⭐ **保存一条 provider 之后必须触发重拉**（#890 的主判据）。
+    ///
+    /// 漏了这一行的现象：保存成功、测试连接能列出模型、菜单里一条都没有，
+    /// 除非重启。而且**没有任何报错**。
+    #[test]
+    fn 闸门_save_provider_必须触发重拉() {
+        let code = prod_src(SRC_PROVIDERS);
+        let body = fn_body(&code, "save_provider");
+        assert!(
+            body.contains("spawn_catalog_refresh"),
+            "save_provider 没接重拉 —— 加完供应商必须重启才看得到模型（#890）"
+        );
+    }
+
+    /// ⭐ 删一条 provider 之后**既要剔缓存、也要重拉**。
+    ///
+    /// 只重拉不行：重拉失败（离线 / 剩下的全挂）时缓存不更新，
+    /// 已删 provider 的模型会一直留着，用户能选到一个发不出去的模型。
+    #[test]
+    fn 闸门_delete_provider_必须剔缓存并重拉() {
+        let code = prod_src(SRC_PROVIDERS);
+        let body = fn_body(&code, "delete_provider");
+        assert!(
+            body.contains("remove_provider"),
+            "delete_provider 没剔缓存 —— 删掉的供应商的模型会留在菜单里（#890 判据 3）"
+        );
+        assert!(
+            body.contains("spawn_catalog_refresh"),
+            "delete_provider 没接重拉（#890 判据 3）"
+        );
+    }
+
+    /// ⭐⭐⭐ **顺序判据**：落盘必须发生在 emit **之前**。
+    ///
+    /// 反了的后果是**最坏的那种**：事件发了 → 前端 `modelsStore.load()` 去读缓存
+    /// → 读到的是**旧的** → 界面没变、而且不报错。看起来什么都做了。
+    ///
+    /// 这条是 issue #890 原文点名的「防顺序反了的唯一手段」。
+    #[test]
+    fn 闸门_必须先落盘再发事件() {
+        let code = prod_src(SRC_PROVIDERS);
+        let body = fn_body(&code, "spawn_catalog_refresh");
+
+        let fetch = body
+            .find("fetch_and_store")
+            .expect("spawn_catalog_refresh 里没有 fetch_and_store");
+        let emit = body
+            .find("emit_domain_changed")
+            .expect("spawn_catalog_refresh 里没有 emit_domain_changed");
+
+        assert!(
+            fetch < emit,
+            "emit 在落盘之前！前端会读到旧缓存：发了事件、界面没变、还不报错"
+        );
+    }
+
+    /// ⭐⭐ **`byok_choices` 必须把 `force` 透传下去**。
+    ///
+    /// # 为什么需要这条（真实的漏洞）
+    ///
+    /// 行为测试测的是 `byok_choices_with`（sources 注入版，不依赖 `byok` feature）。
+    /// 但生产入口是 `byok_choices` —— 它负责「把 force 接过来 + 把 sources 算出来」。
+    /// 那层连线**没有任何行为测试覆盖**：把 `force` 写成 `false` 传下去，
+    /// 所有行为测试照样绿，而线上那个「刷新」又变回假按钮。
+    ///
+    /// 这是我自己做负向注入时抓到的 —— 注入后一条都没红。
+    #[test]
+    fn 闸门_byok_choices_必须把_force_传下去() {
+        let code = prod_src(SRC_MODEL);
+        let body = fn_body(&code, "byok_choices(");
+        assert!(
+            body.contains("byok_choices_with(data_root, force"),
+            "byok_choices 没把 force 透传 —— 菜单里的「刷新」对 BYOK 又是假按钮（#890）"
+        );
     }
 }

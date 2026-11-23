@@ -2901,7 +2901,13 @@ fn main() {
                 let srcs = sources.clone();
                 std::thread::spawn(move || {
                     let t = std::time::Instant::now();
-                    let out = legion_core::model_catalog::fetch_all(
+                    // ⭐ 走 `fetch_and_store`（#890）—— 跟「保存/删除 provider 之后」
+                    //    那次重拉是**同一份实现**。以前这里是手写的
+                    //    `fetch_all` + `all_failed` + `save_cache` 三步，跟新路径
+                    //    几乎是两份拷贝 —— 而两份一旦漂，现象是「启动拉得好、
+                    //    保存后拉不好」这种用户报得出来、没人查得动的怪事。
+                    let out = legion_core::model_catalog::fetch_and_store(
+                        &catalog_path_root,
                         &srcs,
                         std::time::Duration::from_secs(20),
                     );
@@ -2910,23 +2916,17 @@ fn main() {
                         //    否则现象是「模型列表少了几个」而没人知道为什么。
                         eprintln!("[models] ⚠️ provider {id:?} 拉取失败：{err}");
                     }
-                    if out.all_failed() {
-                        eprintln!("[models] ⚠️ 全都没拉到 ⇒ 保留旧缓存不动");
+                    if !out.stored {
+                        // 全挂 / 没 source ⇒ 保留旧缓存不动（宁可旧，不要空）
+                        eprintln!("[models] ⚠️ {}", out.skipped.as_deref().unwrap_or("没落盘"));
                         return;
                     }
-                    let cat = legion_core::model_catalog::ModelCatalog {
-                        models: out.models,
-                        fetched_at: Some(legion_core::model_catalog::now_secs()),
-                    };
-                    match legion_core::model_catalog::save_cache(&catalog_path_root, &cat) {
-                        Ok(()) => eprintln!(
-                            "[models] ✅ {} 条（{} 个 provider，耗时 {:?}）",
-                            cat.models.len(),
-                            cat.by_provider().len(),
-                            t.elapsed()
-                        ),
-                        Err(e) => eprintln!("[models] ⚠️ 缓存写不进去：{e}"),
-                    }
+                    eprintln!(
+                        "[models] ✅ {} 条（{} 个 provider，耗时 {:?}）",
+                        out.models,
+                        out.providers,
+                        t.elapsed()
+                    );
                 });
             }
         }
