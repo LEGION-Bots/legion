@@ -347,6 +347,27 @@ export function openCount(tabs: Tab[], appId: string): number {
 }
 
 /**
+ * 这个 app **已经开着**的那个 tab 的泊位 id（没有 ⇒ `null`）。
+ *
+ * ## 为什么要它（2026-11-23）
+ *
+ * 给「**让某个 app 出现在眼前**」用（`store.openOrFocusApp`）：
+ * 已经有就激活、没有才新建。
+ *
+ * ⚠️ 跟 `openCount` 是**两个判据不是两个实现**：那个回答「开了几个」（MCP 连接的
+ * 生死要靠它算 `0→1` / `n→0`），这个回答「点哪个」。合并成一个会让两边都读不懂。
+ *
+ * ⚠️ 有多个时返回**第一个**（打开顺序最早的那个）—— `Tab[]` 的顺序就是打开顺序，
+ * 那符合直觉：「原来那个」而不是「最近新建那个」。
+ */
+export function findAppTab(tabs: Tab[], appId: string): TabId | null {
+  const hit = tabs.find(
+    (t) => t.target.kind === "app" && t.target.appId === appId,
+  );
+  return hit ? hit.id : null;
+}
+
+/**
  * ⭐ **MCP 连接该做什么**（判据③：按 appId 引用计数）。
  *
  * 为什么需要它：tab 有了独立 id 之后，**同一个 app 可以开两个 tab**。

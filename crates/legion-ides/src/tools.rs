@@ -135,6 +135,24 @@ pub struct ToolDeps {
     pub datapro: Option<Arc<crate::datapro_tool::DataproRuntime>>,
     /// 本模块不装的记忆（只读视图）—— `None` = 不装。
     pub memory: Option<crate::memory_view::LegionMemoryView>,
+    /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没界面。
+    ///
+    /// ## 它管的是 HTML 那一条（`ShowMode::Embedded`）
+    ///
+    /// core 那条路**不开任何窗口** —— 它只把结果说清（`mode: embedded`）。
+    /// 「用户真能看见」全靠这个 trait 的实现方。
+    ///
+    /// ⚠️ **跟 `events` 是两回事**：那个是「agent 跑去哪了」的事件流
+    /// （前端得先开着那个 agent 的聊天才收得到）；这个是**动作指令**
+    /// （「把右栏打开看这份」）。添在一个流里会让「用户没开聊天时展示静默丢掉」。
+    ///
+    /// ## `None` 的语义
+    ///
+    /// | 情况 | 结果 |
+    /// |---|---|
+    /// | 生产（`assemble_*` 装上了） | HTML 展示 → 右栏自动打开 |
+    /// | 测试 / `ToolDeps::new(scope)` | HTML 展示 → 工具返回**「这个环境没有界面」**（不假装成功） |
+    pub docs: Option<Arc<dyn legion_core::document::DocPresenter>>,
 }
 
 impl ToolDeps {
@@ -146,7 +164,18 @@ impl ToolDeps {
             websearch: None,
             datapro: None,
             memory: None,
+            docs: None,
         }
+    }
+
+    /// ⭐ 接上「用户界面」那个展示口（2026-11-23）—— 装 `legion_show` 的 HTML 那条路。
+    ///
+    /// ⚠️ **不是测错漏**：不装的话 `legion_show({path: "x.html"})` 会如实返回
+    /// 「这个环境没有界面可以展示」—— 那是**对的**（无头环境），不是静默失败。
+    /// 但生产漏装就会变成「agent 说展了，用户什么都没看见」。
+    pub fn with_docs(mut self, presenter: Arc<dyn legion_core::document::DocPresenter>) -> Self {
+        self.docs = Some(presenter);
+        self
     }
 
     /// ⭐ 接上网联搜索（#855）—— 装 `legion-websearch`。
@@ -244,12 +273,17 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         websearch,
         datapro,
         memory,
+        docs,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
     set.add(Arc::new(crate::account_tool::LegionAccountTool::new()));
-    // 展示文档给用户看（全走外部浏览器，语义层在 core）
-    set.add(Arc::new(crate::show_tool::LegionShowTool::new(&scope)));
+    // 展示文档给用户看（分流决策在 core：HTML → 右栏 app，其余 → 浏览器）
+    let mut show = crate::show_tool::LegionShowTool::new(&scope);
+    if let Some(p) = docs {
+        show = show.with_presenter(p);
+    }
+    set.add(Arc::new(show));
     // ⭐ 看图（issue #194）—— 亲看回流，**不需要 scope**（只看本地路径）。
     set.add(Arc::new(crate::vision_tool::LegionVisionTool::new()));
     // ⭐ 驱动浏览器（issue #189 / #223）—— profile 按 agent 分开，登录态持久。

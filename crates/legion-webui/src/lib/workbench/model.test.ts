@@ -22,6 +22,7 @@ import {
   blankTab,
   closeTabById,
   deriveView,
+  findAppTab,
   openAppInTab,
   openCandidates,
   openCount,
@@ -305,5 +306,36 @@ describe("openCandidates —— 能开的是「还没开着的 app」", () => {
 
   it("⭐ 没有「已被占用」这回事了（旧 1:1 约束已废）—— 别的 agent 开着的，我照样能开", () => {
     expect(openCandidates([appTab("t1", "w-media")], WBS).map((w) => w.id)).toContain("w-web");
+  });
+});
+
+describe("findAppTab —— 「这个 app 已经开着吗、在哪一格」", () => {
+  it("开着 ⇒ 给它的泊位 id", () => {
+    expect(findAppTab([appTab("t7", "w-media")], "w-media")).toBe("t7");
+  });
+
+  it("没开 ⇒ null（调用方据此决定新建）", () => {
+    expect(findAppTab([appTab("t7", "w-media")], "w-web")).toBeNull();
+  });
+
+  it("⭐ blank tab 不算 —— 不能把空白泊位当成「已经有这个 app」", () => {
+    // 当成有 ⇒ 内容会灌进 blank 旁边那个 app tab，而 blank 还空着
+    expect(findAppTab([blankTab("t2")], "w-media")).toBeNull();
+  });
+
+  it("开了多个 ⇒ 给最早的（打开顺序即数组顺序）", () => {
+    expect(
+      findAppTab([appTab("t1", "w-media"), appTab("t2", "w-media")], "w-media"),
+    ).toBe("t1");
+  });
+
+  /**
+   * ⚠️ 跟 `openCount` 是**两个判据**：这条钉住「它们仍然各自成立」。
+   * 哪天有人把两个合成一个，这条会先红。
+   */
+  it("跟 openCount 不冲突：两个 tab 时 count=2 而 find 给第一个", () => {
+    const tabs = [appTab("t1", "w-media"), appTab("t2", "w-media")];
+    expect(openCount(tabs, "w-media")).toBe(2);
+    expect(findAppTab(tabs, "w-media")).toBe("t1");
   });
 });

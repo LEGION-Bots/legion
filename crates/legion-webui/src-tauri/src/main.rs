@@ -914,6 +914,7 @@ async fn save_bytes_as(
 fn show_mode(path: String) -> String {
     match legion_core::document::show_mode_for(&path) {
         legion_core::document::ShowMode::Inline => "inline".to_string(),
+        legion_core::document::ShowMode::Embedded => "embedded".to_string(),
         legion_core::document::ShowMode::External => "external".to_string(),
     }
 }
@@ -1547,6 +1548,7 @@ mod auth_cmds;
 mod change_events;
 /// ⭐ 剪贴板平台原语（文件 / 图片 / 文本）—— 粘贴附件走这条路，见文件头注释。
 mod clipboard_cmds;
+mod doc_presenter;
 /// ⭐ 保存对话框 + 落盘（issue #334）—— 见文件头：为什么它在壳里而不在 core。
 mod file_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
@@ -2393,6 +2395,14 @@ fn main() {
     //    那会让「数据根在哪」出现第二个答案。
     let data_root_for_models = data_root.clone();
 
+    // ⭐ **文档展示口**（2026-11-23）—— `legion_show` 的 HTML 那条路靠它进右栏。
+    //
+    // ⚠️ 这里**拿不到 `AppHandle`**（`tauri::Builder::build()` 还没开始），
+    //    窗口句柄由下面 `setup` 填。时序是**结构性**的：`setup` 早于任何 IPC
+    //    命令（窗口没起来就没人能发命令，而第一个 agent 是命令 `agent_prewarm` 建的）。
+    //    详见 `doc_presenter` 的文件头。
+    let doc_presenter = Arc::new(doc_presenter::TauriDocPresenter::new());
+
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
         Arc::clone(&mcp),
@@ -2405,6 +2415,8 @@ fn main() {
         //    不该由调用方拼一个路径塞进来（那正是上一版 `credentials_env` 的毛病：
         //    一个叫 account 的类型在决定「读哪个 .env」）。
         roots.data().to_path_buf(),
+        // ⭐ 文档展示口（HTML → 右栏）。Service 留一份，`setup` 靠它填窗口句柄。
+        Arc::clone(&doc_presenter),
     ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
@@ -2483,6 +2495,33 @@ fn main() {
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {
             build_main_window(app)?;
+            /*
+             * ⭐ **给文档展示口填窗口句柄**（2026-11-23）。
+             *
+             * 为什么不在这里造 presenter：`AgentService::new` 已经把它交给 host 了
+             * （那时还没有 `AppHandle`）。这里只补上那一格。
+             *
+             * ⚠️ 填不上不 panic —— `present` 会如实返回「窗口还没起来」，
+             *    agent 会把这句话原样告诉用户（不会假装已打开的）。
+             */
+            //
+            // ⚠️ 走 `AgentState`（已经 manage 过的那个）而不是给它新开一个 State：
+            //    `tauri_state_types.rs` 按**类型名**校验 managed state，而
+            //    `Arc<T>` 在它眼里只读到 `Arc` —— 新开一个就得把 `"Arc"` 加白名单，
+            //    那等于这条防线以后拦不住任何 `Arc<..>`。
+            {
+                use tauri::Manager as _;
+                match &*app.state::<agent_cmds::AgentState>() {
+                    agent_cmds::AgentState::Ready(svc) => {
+                        svc.attach_doc_presenter(app.handle().clone());
+                    }
+                    agent_cmds::AgentState::Broken(why) => {
+                        // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，
+                        //    但要说一声，别让「文档打不开」这件事无迹可查。
+                        eprintln!("[doc] agent 服务没起来，文档展示口没接上：{why}");
+                    }
+                }
+            }
             /*
              * ⭐ **启动时回收上一回留下的孤儿浏览器**（2026-11-12 煊拍板）。
              *
