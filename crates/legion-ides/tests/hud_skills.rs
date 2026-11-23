@@ -72,6 +72,8 @@ async fn prompt_with_skills(skills_root: Option<std::path::PathBuf>) -> String {
         agent_activity: None,
         agent_memory: None,
         skills_root,
+        // #859：这个测试不测语言 ⇒ 留空（`install_sensing` 会 warn，不影响断言）
+        preferences_root: None,
     })
     .build();
 
@@ -161,6 +163,8 @@ async fn skills_sit_before_mcp_in_the_prompt() {
         agent_activity: None,
         agent_memory: None,
         skills_root: Some(d.path().to_path_buf()),
+        // #859：这个测试不测语言 ⇒ 留空
+        preferences_root: None,
     })
     .build();
 

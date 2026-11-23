@@ -522,6 +522,13 @@ impl AgentService {
         //    路径布局只认 `paths.rs` 一处 —— 换根那天才不会漏掉这里
         //    （漏了不报错：目录不存在 ⇒ 静默没有 skill）。
         let skills_root = legion_core::paths::skills_root_in(&data_root);
+        // ⭐ **语言偏好**（#859）—— 要的也是 data 根（`preferences.json` 就在那一层）。
+        //
+        // ⚠️ 必须在 `build_credential_source(data_root)` **之前**拿走 ——
+        //    那一行是 move，之后 `data_root` 就没了（同上面 skills 根那条注释）。
+        //    走 `clone()` 而不是另一个 `*_in`：**根的布局还是只认 `paths.rs`**，
+        //    这里只是「同一个根、第二个用途」。
+        let preferences_root = data_root.clone();
         let account = build_credential_source(data_root)?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
@@ -594,7 +601,13 @@ impl AgentService {
             // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `skills（43 本…）` 那段，
             //    agent 不知道有工具书可读，也不会去 `read`。**不报错**。
             //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
-            .with_skills_root(skills_root);
+            .with_skills_root(skills_root)
+            // ⭐ **语言偏好**（#859）—— 告诉 agent「用户的界面语言」。
+            //
+            // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `language_fallback` 行，
+            //    agent 不知道用户说什么语言（可能对着一屏幕中文回英文）。**不报错**。
+            //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
+            .with_preferences_root(preferences_root);
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),

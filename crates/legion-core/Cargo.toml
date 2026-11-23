@@ -94,6 +94,19 @@ chrono = "0.4"
 #
 # ⚠️ 它已经是 `chrono`（clock feature）的传递依赖 ⇒ 同样是零新增下载。
 iana-time-zone = "0.1"
+# ⭐ **系统语言**（#859）—— 感知里的 `language_fallback`。
+#
+# 为什么不用 `std::env` 手扒 `LANG`：三个平台各一套（Windows 根本没有 LANG），
+# 而且 POSIX → BCP-47 的转换有坑（`en_US.UTF-8` / `fr_FR@euro`）。
+# 这个 crate 自带那份转换并且**已经覆到测试里** ⇒ 我们抄一份只会变成第二个真相源。
+#
+# ⚠️ Windows 分支走 `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`，
+#    跟 WebView2 的 `navigator.language` **同源**（前端 i18n 读的就是后者）。
+#
+# ⚠️ 它**不特殊处理** `C` / `POSIX`（`LANG=C` 的容器会原样吐出来）
+#    ⇒ 这道防线在我们这边（`sensing::base_language`，有测试钉住）。
+#    零传递依赖（`cargo tree` 实测），rust-version 1.56 ⇐ 我们 1.86。
+sys-locale = "0.3"
 # ⭐ HTTP 传输（MCP 的另一种传输方式；stdio 走 std::process，不需要库）。
 #    判据：**传输层必须在 Rust**（stdio 前端物理做不到）⇒ 两种传输都得在这儿。
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。

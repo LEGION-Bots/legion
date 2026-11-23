@@ -304,6 +304,36 @@ impl SensingHook {
         sensors
     }
 
+    /// 在 **`skills` 之前**插入语言偏好（#859）。
+    ///
+    /// ## 为什么比 skills 还稳
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `platform` / `hostname` | 一辈子不变 |
+    /// | **`language`** | **改设置才变**（比装 skill 还稀疏） |
+    /// | `skills` | 装一本才变（天级） |
+    /// | `mcp` | 开 / 关 tab 变（小时级） |
+    /// | `time` | 每分钟 |
+    ///
+    /// ⚠️ 顺序靠**按名字定位**，不靠「记得按对顺序调」——
+    /// 理由同 [`Self::with_skills`]（那个函数的注释里写了「谁先调谁靠前，而那个顺序没人钉」）。
+    pub fn with_language(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        // 优先贴 skills；没装 skills 就退到 mcp 之前；连 mcp 都没有就 time 之前；
+        // 都没有才 append。**每一层都是「比下一个更稳的放前面」**，不是随便排的。
+        let pos = sensors
+            .iter()
+            .position(|s| s.name() == "skills")
+            .or_else(|| sensors.iter().position(|s| s.name() == "mcp"))
+            .or_else(|| sensors.iter().position(|s| s.name() == "time"))
+            .unwrap_or(sensors.len());
+        sensors.insert(pos, sensor);
+        sensors
+    }
+
     /// 读一遍所有 sensor（放开给测试与调试用）。
     pub fn read_all(&self) -> Vec<Reading> {
         // ⚠️ 故意**不加** catch_unwind：`Sensor` 的契约是「不许 panic」，
@@ -554,6 +584,67 @@ mod tests {
             skills_pos < time_pos,
             "没 mcp 时要退到 time 之前\n实际：{names:?}"
         );
+    }
+
+    // ── 语言偏好的位置（#859）──
+
+    /// ⭐ `language` 必须排在 **`skills` 之前**。
+    ///
+    /// 改设置才变 vs 装一本才变 —— 前者更稀疏。排后面 ⇒ 每装一本 skill 就带着它一起重算。
+    ///
+    /// ## ⚠️ 为什么故意「最后装 language」
+    ///
+    /// 跟 `skills_sits_before_mcp` 同一个手法：如果 `with_language` 只是
+    /// 「插到 skills 前面」而靠调用顺序，那后装会落在 skills **后面**。
+    /// 按名字定位才能无视顺序。
+    #[test]
+    fn language_sits_before_skills() {
+        let sensors = SensingHook::default_sensors();
+        let sensors = SensingHook::with_skills(sensors, fixed("skills", "skills", "s"));
+        // ⚠️ 故意最后装
+        let sensors = SensingHook::with_language(sensors, fixed("language", "language", "zh"));
+
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let lang_pos = names
+            .iter()
+            .position(|n| *n == "language")
+            .expect("language 在");
+        let skills_pos = names
+            .iter()
+            .position(|n| *n == "skills")
+            .expect("skills 在");
+        assert!(
+            lang_pos < skills_pos,
+            "language 必须排在 skills 之前（改设置才变 < 装一本才变）\n实际：{names:?}"
+        );
+    }
+
+    /// 负向：没装 skills 时，language 退到 `mcp` 之前（不许 append 到末尾）。
+    #[test]
+    fn with_language_falls_back_to_before_mcp_without_skills() {
+        let sensors = SensingHook::default_sensors();
+        let sensors = SensingHook::with_mcp(sensors, fixed("mcp", "mcp", "x"));
+        let sensors = SensingHook::with_language(sensors, fixed("language", "language", "zh"));
+
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let lang_pos = names
+            .iter()
+            .position(|n| *n == "language")
+            .expect("language 在");
+        let mcp_pos = names.iter().position(|n| *n == "mcp").expect("mcp 在");
+        assert!(
+            lang_pos < mcp_pos,
+            "没 skills 时要退到 mcp 之前\n实际：{names:?}"
+        );
+    }
+
+    /// 负向：清单里只剩 `platform` 这类（没 skills / mcp / time）⇒ 退化成 append。
+    #[test]
+    fn with_language_appends_when_nothing_else_present() {
+        let sensors = vec![fixed("a", "k", "v")];
+        let sensors = SensingHook::with_language(sensors, fixed("language", "language", "zh"));
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        assert_eq!(names, vec!["a", "language"], "没错位、没丢 sensor");
     }
 
     /// ⚠️ 负向：如果清单里**没有** time，退化成 append（不许 panic、不许丢 sensor）。

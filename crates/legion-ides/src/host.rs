@@ -571,6 +571,13 @@ pub struct IdesAgentHost {
     /// ⚠️ **漏装 ⇒ 感知块里没 skills 行**，agent 不知道有 43 本工具书，
     /// 而 HUD 看起来完全正常 —— 所以 `install_sensing` 对 `None` 会 warn。
     skills_root: Option<std::path::PathBuf>,
+    /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
+    ///
+    /// `None` = 没装（测试路径默认）。生产由壳调 [`Self::with_preferences_root`]。
+    ///
+    /// ⚠️ 走「可选 + 链式装配」跟 `skills_root` 同一个理由：不动构造函数签名。
+    /// ⚠️ **漏装 ⇒ 感知块里没 `language_fallback` 行**，`install_sensing` 会 warn。
+    preferences_root: Option<std::path::PathBuf>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -751,6 +758,8 @@ impl IdesAgentHost {
             agent_roster: None,
             // 默认不扫 skills；生产路径由壳显式调 `with_skills_root`
             skills_root: None,
+            // 默认不读 preferences；生产路径由壳显式调 `with_preferences_root`
+            preferences_root: None,
             workbench_caller: None,
             mcp_registry: Arc::new(Mutex::new(crate::mcp_registry::McpRegistry::new())),
             toolsets: Arc::new(Mutex::new(HashMap::new())),
@@ -804,6 +813,24 @@ impl IdesAgentHost {
     /// [`legion_core::sensing::SkillSource`]。
     pub fn with_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         self.skills_root = Some(root.into());
+        self
+    }
+
+    /// ⭐ **偏好文件所在目录**（#859）—— 告诉 agent「用户的界面语言是什么」。
+    ///
+    /// ## ⚠️ 漏调这一行会怎样
+    ///
+    /// 感知块里没有 `language_fallback:` 那一行 ⇒ agent 不知道用户的语言，
+    /// 对着一屏幕中文用英文回（或反过来）。**不报错**，HUD 看起来完全正常。
+    /// （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
+    ///
+    /// ## ⚠️ 传的是**目录**，不是解析结果
+    ///
+    /// 每轮现读 `preferences.json` —— 用户切语言不该等重启。
+    /// 解析（`system` → 真实语言）走 `sys-locale`，理由见
+    /// [`legion_core::sensing::FsLanguageSource`]。
+    pub fn with_preferences_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.preferences_root = Some(root.into());
         self
     }
 
@@ -1265,6 +1292,8 @@ impl AgentHost for IdesAgentHost {
                     active_agent: self.active_agent.clone(),
                     // ⭐ skills 清单（#765）。`None` = 测试路径，install_sensing 会 warn。
                     skills_root: self.skills_root.clone(),
+                    // ⭐ 语言偏好（#859）。同样是 `None` = 测试路径。
+                    preferences_root: self.preferences_root.clone(),
                     // ⭐ HUD 的 MCP 清单（issue #173）
                     //
                     // ⚠️ 它要**两个**东西：注册表（有哪些）+ 启动器（什么状态）。

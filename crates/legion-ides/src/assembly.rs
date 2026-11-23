@@ -652,6 +652,20 @@ pub struct SensingTarget {
     /// 判据也一样：**能静默漏掉的东西，要么做成必填，要么在漏掉的地方喊一声。**
     /// ⇒ `install_sensing` 里对 `None` 发 warn。
     pub skills_root: Option<std::path::PathBuf>,
+
+    /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
+    ///
+    /// ## ⚠️ 为什么是目录，不是 `Arc<dyn LanguageSource>`
+    ///
+    /// 跟 `skills_root` 同构：同一层的「从磁盘读」已经有形状了，跟着走比发明第二个形状好。
+    /// 造 source 在本 crate 里就是一行（`FsLanguageSource::new(root)`）。
+    ///
+    /// ## ⚠️⚠️ 但漏传的后果要留痕
+    ///
+    /// 表现是 HUD 里没有 `language_fallback:` 行 —— 跟 `skills_root` / `mcp_inventory`
+    /// 漏传同一类，而且它们在 HUD 里长得一模一样（都只是「少一行」）。
+    /// ⇒ `install_sensing` 里对 `None` 发 warn（同 skills 那句）。
+    pub preferences_root: Option<std::path::PathBuf>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -674,6 +688,29 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
     let mut sensors = super::sensing_hook::SensingHook::default_sensors();
 
     if let Some(t) = sensing {
+        // ⭐⭐ **语言偏好**（#859）—— 插在 `skills` **之前**。
+        //
+        // 改设置才变（比装 skill 还稀疏）⇒ 更稳的排前面。
+        // 定位按名字（不是下标），理由与排序判据见 `SensingHook::with_language`。
+        match &t.preferences_root {
+            Some(root) => {
+                sensors = super::sensing_hook::SensingHook::with_language(
+                    sensors,
+                    Arc::new(legion_core::sensing::LanguageSensor::new(Arc::new(
+                        legion_core::sensing::FsLanguageSource::new(root.clone()),
+                    ))),
+                );
+            }
+            // ⚠️ 不静默：漏传的后果是「agent 不知道用户的界面语言」，
+            //    而这个 bug 在 HUD 里表现得跟「用户真没设过」一模一样。
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 preferences_root —— 这个 agent 的 HUD 里不会有 \
+                 language_fallback 行。生产路径应在 IdesAgentHost 上装 with_preferences_root。"
+            ),
+        }
+
         // ⭐⭐ **skills 清单**（#765）—— 插在 `mcp` **之前**。
         //
         // 装一本 skill 是天级事件；mcp 开一个 tab 就变 ⇒ skills 更稳、排前面。
