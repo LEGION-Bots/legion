@@ -189,6 +189,12 @@ impl WorkbenchRefreshHook {
             }
         }
 
+        // ⚠️ **撞名只能在这里拦**（#892）：LLM 侧名字是有损清洗的，
+        //    `luigi.weixin` 与短名 `luigi_weixin` 会拼成同一个名字。
+        //    不拦的话下面「按名字算差异」会把两个 server 的工具当成同一个，
+        //    后一个静默顶掉前一个。
+        let want = crate::workbench_tool::dedupe_names(want);
+
         // ── ③ 算差异，只动真的不一样的那几个 ──
         //
         // ## ⭐⭐ 为什么不能「全删全装」（本函数唯一难理解的地方）

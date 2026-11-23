@@ -62,6 +62,10 @@ pub struct WorkbenchTool {
 /// - 名字本身自解释（agent 读到 `stopwatch__start` 就知道是哪家的）
 /// - 冲突在**结构上**不可能发生（同 server 内工具名 MCP 保证唯一）
 ///
+///   ⚠️ 这句只在「名字原样照抄 id」时成立。名字要过 [`llm_safe`] 清洗（#892），
+///   清洗是有损的 ⇒ **跨 server 可能撞**（`luigi.weixin` 与短名 `luigi_weixin`）。
+///   所以装配那一层必须过 [`dedupe_names`]，不能靠「结构上不会撞」。
+///
 /// ⚠️ 用双下划线不用单下划线：单下划线在工具名里很常见（`legion_audit_detail`），
 /// 双下划线能一眼切开归属段。
 pub const NAME_SEP: &str = "__";
@@ -182,14 +186,88 @@ impl WorkbenchTool {
     }
 }
 
+/// LLM 侧工具名的**合法字符集**：`^[a-zA-Z0-9_-]+$`。
+///
+/// ## 为什么名字必须清洗（#892）
+///
+/// `spec().name` 会**逐字**写进请求体的 `tools[].function.name`，上游拿上面那条正则验：
+/// 不合就**整个请求 400** —— 不是「这个工具用不了」，而是**这一 turn 一个字都发不出去**。
+/// 实测（2026-11-23，DeepSeek 直连）：`iterations = 0` 的纯聊天也炸，因为拒的是整个 body。
+///
+/// 而私有 MCP 的 `server_id` 天然带点：`qualify("weixin", Some("luigi"))` → `luigi.weixin`
+/// ⇒ 拼出来是 `mcp_luigi.weixin__channel_emit`。这个点**在入口拦不住**
+/// （`install::validate_short` 只拦人敲进去的 `.`）—— 它是 `qualify` 拼出来的。
+///
+/// ## 边界
+///
+/// - **只动 `spec().name`**（给 LLM 看的那个）。`server_id` / `tool_name` 保留原值，
+///   调 MCP 时用的还是原始的（见 [`WorkbenchTool::call`]）。
+/// - **可逆不是目标**：`.` 换 `_` ⇒ `a.b` 与 `a_b` 会撞名。撞名当场报错，
+///   不靠猜 —— 见 [`dedupe_names`]。
+/// - 不只是点：空格 / 中文 / 括号……一律换 `_`（短名只拦了 `. / \`）。
+fn llm_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// `stopwatch` + `start` ⇒ `mcp_stopwatch__start`
+///
+/// ⚠️ 两段**各自**过 [`llm_safe`]：`luigi.weixin` + `channel_emit`
+/// ⇒ `mcp_luigi_weixin__channel_emit`。
 fn qualified_name(server_id: &str, tool: &str) -> String {
-    format!("{MCP_PREFIX}{server_id}{NAME_SEP}{tool}")
+    format!(
+        "{MCP_PREFIX}{}{NAME_SEP}{}",
+        llm_safe(server_id),
+        llm_safe(tool)
+    )
 }
 
 /// 这个工具名是 MCP 来的吗（turn 开始刷新时靠它挑出要重装的）。
 pub fn is_mcp_tool(name: &str) -> bool {
     name.starts_with(MCP_PREFIX)
+}
+
+/// **同名只留一个，撞了必须出声** —— 装配的**唯一**出口。
+///
+/// ## 为什么不能靠 `ToolSet::add` 自己处理
+///
+/// 它是 `HashMap::insert`：同名**静默替换**。而 [`llm_safe`] 清洗是有损的
+/// ⇒ `luigi.weixin` 与短名 `luigi_weixin` 会拼成同一个名字，后装的把先装的顶掉。
+/// 症状是「工具装上了，可调到的是另一个 server 的」—— 而**不报错**。
+///
+/// ## 调用点（一处规则，两条装配路径都过它）
+///
+/// - `tools::legion_toolset` 全量装配（一次看得到所有 mount）
+/// - `workbench_refresh::WorkbenchRefreshHook::refresh` 的 turn 边界重装（`want` 同理）
+///
+/// ## 撞名了怎么办
+///
+/// **留先出现的、丢后出现的、`tracing::error!` 出声**。不给后一个编个新名字兜底：
+/// 那样 agent 会去调一个「配置里根本不存在」的名字，比「少一个工具 + 一条错误」更难查。
+pub(crate) fn dedupe_names(tools: Vec<Arc<dyn Tool>>) -> Vec<Arc<dyn Tool>> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(tools.len());
+    for t in tools {
+        let name = t.spec().name;
+        if !seen.insert(name.clone()) {
+            tracing::error!(
+                target: "legion::mcp",
+                tool = %name,
+                "两个工具清洗后撞了同一个名字 —— 后一个不装。\
+                 多半是两个 server（如 `a.b` 与 `a_b`）拼出了相同的 LLM 侧名字（#892）"
+            );
+            continue;
+        }
+        out.push(t);
+    }
+    out
 }
 
 #[async_trait]
@@ -335,6 +413,91 @@ mod tests {
         assert_ne!(a[0].spec().name, b[0].spec().name);
         assert_eq!(a[0].spec().name, "mcp_alpha__search");
         assert_eq!(b[0].spec().name, "mcp_beta__search");
+    }
+
+    /// 上游的正则：`tools[].function.name` 必须匹配 `^[a-zA-Z0-9_-]+$`。
+    fn 合上游规范(name: &str) -> bool {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    /// ⭐⭐ **#892 的判据**：私有 MCP 的 `server_id` 带点，进 schema 的名字不能带。
+    ///
+    /// 原点：`qualify("weixin", Some("luigi"))` → `luigi.weixin`
+    /// ⇒ 拼出来是 `mcp_luigi.weixin__channel_emit` ⇒ DeepSeek 直连**整个请求 400**
+    /// （连 `iterations = 0` 的纯聊天也炸）。
+    ///
+    /// ⚠️ 夹具必须带点 —— 用 `luigi_weixin` 这种**已经合法**的输入，这条测试
+    /// 在没修之前也是绿的（假绿）。
+    #[test]
+    fn 带点的_server_id_给出的名字合上游规范() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount("luigi.weixin", &["channel_emit"]), caller);
+
+        let name = &tools[0].spec().name;
+        assert_eq!(
+            name, "mcp_luigi_weixin__channel_emit",
+            "点必须变成下划线。实际：{name}"
+        );
+        assert!(合上游规范(name), "名字不合 ^[a-zA-Z0-9_-]+$：{name}");
+        // 负向控制：真带点的那个**不能**是合法的（证明探针不是永久为真）
+        assert!(!合上游规范("mcp_luigi.weixin__channel_emit"));
+    }
+
+    /// ⚠️ 清洗只动 `spec().name` —— 调 MCP 时用到的两段原值必须**逐字不改**。
+    ///
+    /// 这是「修了 A 破了 B」的防线：`from_descriptor` 存的 `server_id` /
+    /// `tool_name` 是执行路径的全部依据，它们一旦也被清洗，调用就打到不存在的 server 上。
+    #[test]
+    fn 清洗不动执行用的原值() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount("luigi.weixin", &["channel_emit"]), caller);
+
+        assert_eq!(tools[0].server_id, "luigi.weixin", "server_id 被改了");
+        assert_eq!(tools[0].tool_name(), "channel_emit", "工具原名被改了");
+    }
+
+    /// 不只是点：空格 / 中文 / 括号……短名入口只拦 `. / \\`，其余全靠这一层。
+    #[test]
+    fn 其它非法字符也一律清洗() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let server = "我的 服务";
+        let tool = "a.b(c)";
+        let tools = WorkbenchTool::from_mount(&mount(server, &[tool]), caller);
+
+        let name = &tools[0].spec().name;
+        assert!(合上游规范(name), "名字不合规范：{name}");
+        // ⚠️ 期望值是算出来的，不是数下划线数出来的
+        let expected = format!("mcp_{}__{}", "_".repeat(server.chars().count()), "a_b_c_");
+        assert_eq!(name, &expected, "逐字对一下换成什么了。实际：{name}");
+    }
+
+    /// ⭐ 清洗是**有损**的：`luigi.weixin` 与短名 `luigi_weixin` 会拼出同一个名字。
+    ///
+    /// 而 `ToolSet::add` 是同名静默替换 ⇒ 过 [`dedupe_names`] 当场只留一个，
+    /// 而不是「装上了，却调到另一个 server 的工具」。
+    #[test]
+    fn 清洗后撞名只留一个() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let a = WorkbenchTool::from_mount(&mount("luigi.weixin", &["emit"]), Arc::clone(&caller));
+        let b = WorkbenchTool::from_mount(&mount("luigi_weixin", &["emit"]), caller);
+        assert_eq!(
+            a[0].spec().name,
+            b[0].spec().name,
+            "这正是这个测试要锁的有损性；如果不再相等，说明清洗变了"
+        );
+
+        let mut batch: Vec<Arc<dyn Tool>> = a
+            .into_iter()
+            .map(|t| Arc::new(t) as Arc<dyn Tool>)
+            .collect();
+        batch.extend(b.into_iter().map(|t| Arc::new(t) as Arc<dyn Tool>));
+
+        let kept = dedupe_names(batch);
+        assert_eq!(kept.len(), 1, "撞名之后只该装一个");
+        assert_eq!(kept[0].spec().name, "mcp_luigi_weixin__emit");
     }
 
     /// ⭐ `visibility: ["app"]` 的工具**必须不出现在 agent 的工具面里**。
