@@ -1370,7 +1370,16 @@ impl AgentHost for IdesAgentHost {
                 //    只把「去哪儿读」交给 assembly 造出来的 hook。
                 //
                 // ⚠️ `Roots::detect()` 在这儿只调一次，跟别处一样（#2386 那条纪律）。
-                websearch: Some(crate::assembly::WebSearchSpec {
+                websearch: Some(crate::assembly::PaidCapabilitySpec {
+                    data_root: legion_core::Roots::detect().data().to_path_buf(),
+                }),
+                // ⭐ 调研（#867）—— 跟上面**同一个 data_root，但是两份独立配置**。
+                //
+                // ⚠️ 写两遍 `Roots::detect()` 看着像重复，但它们是两件事：
+                //    一个是「联网开关去哪儿读」，一个是「调研开关与落盘去哪儿」。
+                //    合成一个变量的代价：将来如果有一个想要、一个不要（比如只接了
+                //    联网的旧构建），就得回来拆。两行比一次拆便宜。
+                datapro: Some(crate::assembly::PaidCapabilitySpec {
                     data_root: legion_core::Roots::detect().data().to_path_buf(),
                 }),
             },

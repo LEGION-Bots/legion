@@ -3292,6 +3292,26 @@ export type PreferencesFile = {
   webSearch?: Record<string, boolean>;
 
   /**
+   * ⭐ **专业数据集（datapro）开关**（#867）—— 输入框第二个付费能力胶囊。
+   *
+   * 形状跟 [`webSearch`](#) **完全同构**：per-agent 一格、默认关。
+   * 它不是嵌套在 `webSearch` 下面，而是**平级** —— 理由写在 Rust 侧
+   * `preferences.rs` 的 `data_pro` 注释里（一句话：`webSearch` 刚跑过真机，
+   * 改键名 = 一次迁移 + 一次回归，收益只有「看起来整齐」）。
+   *
+   * ⚠️ 前端读写这两个键**必须共用同一个工厂**（`agent-flag.svelte.ts`），
+   *    别复制一份改三个字符串 —— 那是两份 `loadSeq` 竞态逻辑，将来只修一份。
+   *
+   * ⚠️ 写的时候**先读整份再盖一格**（同 `webSearch` 那段）：
+   * `writePreferences` 是整份覆盖，漏了 `...current` 会把这个键或那个键整块抹掉，
+   * 而用户会以为另一个能力一直开着。
+   *
+   * 它控制的是钱：开着 ⇒ `legion-datapro` 进那个 agent 的 `tools` 数组，
+   * 每次调用扣 dgc 积分（1 积分/次，成本 0.024 元）。
+   */
+  dataPro?: Record<string, boolean>;
+
+  /**
    * ⭐ **界面语言 / 感知语言**（#859）—— 三态。
    *
    * | 值 | 表现 |

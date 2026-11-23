@@ -97,6 +97,16 @@ fn probe_websearch(
     ))
 }
 
+/// 同上的调研版（#867）—— 形状完全同构，只是另一个 runtime。
+fn probe_datapro(
+    home: &std::path::Path,
+) -> std::sync::Arc<legion_ides::datapro_tool::DataproRuntime> {
+    std::sync::Arc::new(legion_ides::datapro_tool::DataproRuntime::new(
+        home,
+        Some("__probe__".into()),
+    ))
+}
+
 fn executors() -> BTreeSet<String> {
     // ⚠️ **每个测试一份**（#697）—— 原来是固定名 `legion-toolset-coverage-probe`
     let home = common::temp_home("legion-toolset-probe-");
@@ -105,7 +115,11 @@ fn executors() -> BTreeSet<String> {
             .with_memory(probe_memory())
             // ⚠️ 联网搜索（#855）也是条件性的：没给「开关运行时」就不装。
             //    这里给一份（临时目录当数据根）⇒ 它的执行体在 `/v1/` 里对得上账。
-            .with_websearch(probe_websearch(&home)),
+            .with_websearch(probe_websearch(&home))
+            // ⚠️ 专业数据集（#867）同理 —— 两份 runtime **必须都装**，
+            //    否则 `every_declared_tool_has_an_executor` 会因为
+            //    「legion-datapro 有声明没执行体」而红。
+            .with_datapro(probe_datapro(&home)),
     )
     .specs()
     .iter()
@@ -202,7 +216,10 @@ fn memory_tools_need_memory_access() {
 /// ## ⚠️ 这条测试守的**不是**「开关默认关」
 ///
 /// 「开关关 ⇒ 工具从 schema 消失」在 turn 边界发生，是
-/// `websearch_toggle` 的单元测试守的（那边有临时目录、能真读写开关）。
+/// `capability_sync` 的单元测试守的（那边有临时目录、能真读写开关）。
+///
+/// ⚠️ #867 之后那个文件同时管联网与调研两个能力 —— 本文件里的
+/// `legion_datapro_*` 两条守的是**同一层**的同一个道理。
 ///
 /// 这条守的是更靠前一层：**这个环境根本不该有它**。
 /// 没有 `preferences.json` 的环境（探针 / 纯工具集测试）装上它，
@@ -230,6 +247,45 @@ fn legion_websearch_needs_switch_runtime() {
     assert!(
         with_rt.contains("legion-websearch"),
         "给了开关运行时就**必须**装 —— 否则 `every_declared_tool_has_an_executor` 会红"
+    );
+}
+
+/// ⭐⭐ **专业数据集（#867）与联网同一个门：没有「开关运行时」就不装。**
+///
+/// 这条跟上面那条**不是复制粘贴**——它守的是一个更贵的口子：
+/// `legion-datapro` 单次成本是 websearch 的 **4.8 倍**（0.024 vs 0.005 元），
+/// 体积最高 107 倍。一个没有开关能拦住的 datapro，比没有 websearch 严重得多。
+#[test]
+fn legion_datapro_needs_switch_runtime() {
+    let home = common::temp_home("legion-toolset-dpcond-");
+
+    let names = |deps: ToolDeps| -> BTreeSet<String> {
+        legion_toolset(deps)
+            .specs()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    let bare = names(ToolDeps::new(full_scope(&home)));
+    assert!(
+        !bare.contains("legion-datapro"),
+        "没有开关运行时**不该**装 legion-datapro ——\n\
+         那等于给 agent 一个「随时能花用户 1 积分」的工具，而没有任何开关能拦住它"
+    );
+
+    let with_rt = names(ToolDeps::new(full_scope(&home)).with_datapro(probe_datapro(&home)));
+    assert!(
+        with_rt.contains("legion-datapro"),
+        "给了开关运行时就**必须**装 —— 否则 `every_declared_tool_has_an_executor` 会红"
+    );
+
+    // ⚠️ 反方向也要钉：只给 datapro **不该**把 websearch 带着装出来
+    let only_dp = names(ToolDeps::new(full_scope(&home)).with_datapro(probe_datapro(&home)));
+    assert!(
+        !only_dp.contains("legion-websearch"),
+        "⚠️ 两个能力是两个独立开关（`websearch` / `datapro` 字段）——\n\
+         装一个不该把另一个带出来"
     );
 }
 

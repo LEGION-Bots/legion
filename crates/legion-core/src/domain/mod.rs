@@ -20,6 +20,7 @@ pub mod agent;
 pub mod browser_tools;
 pub mod capability;
 pub mod chat;
+pub mod datapro_tools;
 pub mod fetch_tools;
 pub mod fs_tools;
 pub mod input;

@@ -174,6 +174,22 @@ export const en: Messages = {
       "On: the agent can search the web. Each call spends dgc credits. Click to turn off (takes effect next turn).",
     webSearchOffHint:
       "Off: the agent cannot search the web. Click to turn on — each search spends dgc credits (takes effect next turn).",
+
+    /**
+     * ⭐ **Research / curated datasets** (#867) — the second paid-capability chip.
+     *
+     * ⚠️ Labelled 「调研」 but the tooltip must say it only controls step ②.
+     *    A real background check is three steps: ① find leads
+     *    (`legion-websearch`) → ② gather evidence (`legion-datapro`, this toggle)
+     *    → ③ synthesize (the LLM writes it). Without that caveat users will think
+     *    turning this on = "entering research mode".
+     */
+    dataPro: "Research: curated datasets",
+    dataProOn: "Research: curated datasets (on)",
+    dataProOnHint:
+      "On: the agent can query authoritative datasets (business registry / finance / academic). Each call spends dgc credits. ⚠️ It only covers finding the records — finding leads still goes through web search. Click to turn off (takes effect next turn).",
+    dataProOffHint:
+      "Off: the agent cannot query curated datasets. Click to turn on — each call spends dgc credits (takes effect next turn).",
   },
 
   /**
@@ -634,6 +650,10 @@ export const en: Messages = {
     toolSummary: {
       legion_show: "Pushes a document to the user — always a copy, never the original",
       "legion-websearch": "Web search via dgc — costs credits per call, off by default",
+      // ⚠️ Must exist alongside the line above: omitting it silently falls back to
+      //    the tool's `description`, which reads as a long instruction to the model.
+      "legion-datapro":
+        "Curated datasets (business registry / finance / academic) — costs credits per call, off by default",
       legion_vision: "Looks at local images — screenshots, UI mocks, charts",
       legion_account: "Reads account & quota — balance, used today / this month",
       legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",

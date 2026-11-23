@@ -125,6 +125,32 @@ pub struct Preferences {
     #[serde(default, rename = "webSearch", skip_serializing_if = "Option::is_none")]
     pub web_search: Option<BTreeMap<String, bool>>,
 
+    /// **专业数据集（datapro）开关** —— 跟 `webSearch` **平级**，不是嵌套在它下面。
+    ///
+    /// 形状和语义与 [`web_search`](Self::web_search) **完全同构**：per-agent 一格、
+    /// 默认关、每次读盘不缓存。区别只有「控制哪个工具」。
+    ///
+    /// ## ⚠️ 为什么不合并成 `capabilities: { webSearch: …, dataPro: … }`
+    ///
+    /// 第二版最容易想到的就是那种「大表」。现在不能改，三个理由：
+    ///
+    /// 1. `webSearch` **刚跑过真机**（per-agent 三分账验过）。改键名 = 一次数据迁移
+    ///    和一次回归，而收益只有「看起来整齐」。
+    /// 2. 平级加一格的代价是**零**：`Default::default()` 自动兼容老文件（`None` = 没开过），
+    ///    而 `unknown` 的 flatten 回写会保住旧版本不认识的键。
+    /// 3. 真需要合并的时机是**第三个**能力出现时 —— 那时才知道共性是什么。
+    ///    两个抽象不出东西，只会猜错。
+    ///
+    /// ⇒ 本题写清楚这一条，是为了让下一个人在加第三个能力时**先问一句**，
+    /// 而不是「都三个了还不合并」。
+    ///
+    /// ## ⚠️ `rename` 不能省
+    ///
+    /// 落盘是 camelCase（`dataPro`）。漏了它就是「写进去了但永远读不回来」——
+    /// 跟 `submitMode` 那条实测踩过的坑同型，而且这个漏了花的是用户的钱。
+    #[serde(default, rename = "dataPro", skip_serializing_if = "Option::is_none")]
+    pub data_pro: Option<BTreeMap<String, bool>>,
+
     /// 界面语言 / 感知语言（#859）。取值：`"system"`（跟随系统）或 BCP-47 标签（`"zh"` / `"en"`）。
     ///
     /// ⚠️ **存的是用户的选择，不是解析后的结果** —— `"system"` 原样落盘。
@@ -422,5 +448,99 @@ mod tests {
         // 两个都能读回来
         assert!(crate::hotkeys::load(root).unwrap().is_some());
         assert!(load(root).unwrap().is_some());
+    }
+
+    // ── 两个付费能力的开关（#855 webSearch / #867 dataPro）──────────
+
+    /// ⚠️ 落盘名必须是 **camelCase `dataPro`**。
+    ///
+    /// 这条看着像在验一个注解，但漏了 `rename` 的表现是**静默的**：前端写
+    /// `dataPro` ⇒ 反序列化对不上 ⇒ 永远是 `None` ⇒ 开关永远关。
+    /// 用户点开 ─ 重启 ─ 又关，而磁盘里确实存着那个键。
+    /// （`submitMode` 就是这样“活了半年”的，这条不让同一类事再来一次。）
+    #[test]
+    fn datapro_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("datapro-camel");
+        let root = dir.path();
+
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("t2".to_string(), true);
+        m.insert("cet".to_string(), false);
+        save(
+            root,
+            &Preferences {
+                data_pro: Some(m),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"dataPro\""),
+            "落盘必须是 dataPro（前端按这个名字读写），实际：{text}"
+        );
+        assert!(
+            !text.contains("data_pro"),
+            "不该有 snake_case 的残留：{text}"
+        );
+
+        let p = load(root).unwrap().unwrap();
+        let m = p.data_pro.expect("能存就必须能读回来");
+        assert_eq!(m.get("t2"), Some(&true));
+        assert_eq!(m.get("cet"), Some(&false));
+    }
+
+    /// ⭐⭐ **写 A 不抹 B** —— 这条是本单最可能踩的坑（#867 §4.3）。
+    ///
+    /// `writePreferences` 是**整份覆盖**。前端第二个 store 如果漏了 `...current`，
+    /// 写一次 `dataPro` 就会把 `webSearch` 整块抹掉，而用户会以为联网一直开着。
+    ///
+    /// 这里从 Rust 侧钉住“两个平级键能共存”这一半（前端那一半在
+    /// `agent-flag.test.ts` 里验写路径）。两个键互相独立、不互为 unknown。
+    #[test]
+    fn 两个能力开关平级共存_互不覆盖() {
+        let dir = tmp_root("two-caps");
+        let root = dir.path();
+        std::fs::write(
+            path(root),
+            r#"{"webSearch":{"t2":true},"dataPro":{"t2":true},"submitMode":"send"}"#,
+        )
+        .unwrap();
+
+        let p = load(root).unwrap().unwrap();
+        assert_eq!(p.web_search.as_ref().unwrap().get("t2"), Some(&true));
+        assert_eq!(p.data_pro.as_ref().unwrap().get("t2"), Some(&true));
+        assert!(
+            p.unknown.is_empty(),
+            "两个都是已命名字段，不该漏进 unknown：{:?}",
+            p.unknown
+        );
+
+        // 只改 dataPro，再写回 —— webSearch 必须原样
+        let mut p = p;
+        p.data_pro.as_mut().unwrap().insert("cet".into(), true);
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("webSearch") && text.contains("\"t2\": true"),
+            "写 dataPro 时把 webSearch 弄丢了：{text}"
+        );
+        assert!(text.contains("submitMode"), "别的偏好也不能丢：{text}");
+    }
+
+    /// 老用户的文件里没有 `dataPro` ⇒ `None`（= 没开过），不是报错、也不是空 map。
+    #[test]
+    fn 没配过_datapro_就是_none_不是空表() {
+        let dir = tmp_root("no-datapro");
+        let root = dir.path();
+        std::fs::write(path(root), r#"{"webSearch":{"t2":true}}"#).unwrap();
+
+        let p = load(root).unwrap().unwrap();
+        assert!(
+            p.data_pro.is_none(),
+            "缺键 ⇒ None（区分「没动过」和「动过但都关」）"
+        );
     }
 }

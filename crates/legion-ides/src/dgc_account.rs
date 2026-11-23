@@ -159,6 +159,12 @@ impl std::error::Error for DgcError {}
 // 传输层：抽成 trait 只为一件事 —— 测试不需要网络
 // ─────────────────────────────────────────────────────────────
 
+/// 一次调用的**默认**超时。
+///
+/// ⚠️ 15 秒是给「交互式端点」的（登录 / 下单 / 查余额）—— 那些超过 15 秒
+/// 基本就是挂了。**慢端点必须自己传更长的**，见 [`DgcRequest::timeout`]。
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// 一次 HTTP 调用的最小描述。
 #[derive(Debug, Clone)]
 pub struct DgcRequest {
@@ -168,6 +174,24 @@ pub struct DgcRequest {
     pub body: Option<String>,
     /// 有就带 `Authorization: Bearer <token>`。
     pub bearer: Option<String>,
+    /// 这次调用的超时。`None` = [`DEFAULT_TIMEOUT`]（15 秒）。
+    ///
+    /// # ⚠️ 为什么超时必须是**按请求**的，不是一个全局值
+    ///
+    /// 桶里现在有两种端点的耗时差 3 个数量级：
+    ///
+    /// | 端点 | 实测耗时 | 合适的超时 |
+    /// |---|---|---|
+    /// | 登录 / 下单 / 查余额 | 几十 ~ 几百 ms | 15 秒（现状） |
+    /// | **`/v1/datapro/search`** | **6.9 ~ 18.3 秒**（上游 15~20 秒） | **必须 ≥60 秒** |
+    ///
+    /// 用一个值同时服务两边，只能取最长的 —— 那等于让「dgc 真挂了」时
+    /// 用户干等 60 秒才看到登录失败。反过来取短的（15 秒）则 datapro
+    /// **必然超时**，而且超时之后的重试会落到 dgc 新的幂等桶
+    /// （桶宽 30 秒）⇒ **同一次检索扣两遍钱**。
+    ///
+    /// ⇒ 短的留短、长的显式给长。这是 [#867] 的前置条件，不是优化。
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// 响应：只要状态码和正文。
@@ -199,8 +223,11 @@ pub struct UreqTransport;
 
 impl DgcTransport for UreqTransport {
     fn call(&self, req: DgcRequest) -> DgcResult<DgcResponse> {
+        // ⚠️ 每次现建一个 agent 是**故意的**：ureq 的超时是 agent 级配置，
+        //    agent 本身很轻（一个连接池配置），而超时需要按请求变（见 `DgcRequest::timeout`）。
+        //    别为了「省一个分配」把它提成字段 —— 那就又变回全局一个超时了。
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .timeout_global(Some(req.timeout.unwrap_or(DEFAULT_TIMEOUT)))
             .user_agent(legion_core::USER_AGENT)
             // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**。
             //
@@ -812,6 +839,34 @@ impl DgcAccount {
         self.call("POST", path, Some(body), Some(token))
     }
 
+    /// ⭐ **带登录态 + 自定义超时的 POST** —— 给「一次要跑十几秒」的端点用（#867 datapro）。
+    ///
+    /// # ⚠️ 为什么不能直接用 [`post_json`](Self::post_json)
+    ///
+    /// 它走 [`DEFAULT_TIMEOUT`] = 15 秒。而 datapro 上游实测 **6.9 ~ 18.3 秒** ⇒
+    /// 15 秒的超时**不是「偶尔超时」，是「大概率超时」**。而这里的超时是**客户端**
+    /// 放弃，服务端那侧还在跑：
+    ///
+    /// ```text
+    /// 客户端 15s 断开 ──→ legion 侧重试 ──→ dgc 新幂等桶（30s 才过）──→ 再扣一次钱
+    ///                 └──→ 而上游那次可能跑完了、也计费了
+    /// ```
+    ///
+    /// ⇒ 这个端点的超时**必须比服务端的幂等桶宽**，宁可让用户等，不能双扣。
+    /// 60 秒的依据：上游最坏 20 秒 × 3，且 dgc 桶 30 秒 —— 超时 < 桶宽就必然双扣。
+    ///
+    /// ⚠️ 调用方**不要自己再加一层更短的超时**（`spawn_blocking` 的 await 没有超时，
+    /// 这是对的）—— 两层超时取谁生效取决于实现顺序，而它决定扣不扣两次钱。
+    pub fn post_json_with_timeout(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> DgcResult<DgcResponse> {
+        let token = self.access_token()?;
+        self.call_with_timeout("POST", path, Some(body), Some(token), Some(timeout))
+    }
+
     /// ⭐ **只作废「我自己这个会话」的缓存** —— 按 `session_path` 匹配。
     ///
     /// # ⚠️ 为什么需要这个变体（2026-11-22，本 PR 加的）
@@ -1002,12 +1057,28 @@ impl DgcAccount {
         body: Option<serde_json::Value>,
         bearer: Option<String>,
     ) -> DgcResult<DgcResponse> {
+        self.call_with_timeout(method, path, body, bearer, None)
+    }
+
+    /// [`call`](Self::call) 的超时版。
+    ///
+    /// ⚠️ 收成一个内部函数而不是给 `call` 加参数：`call` 有 7 个调用点，
+    /// 全都要改成传 `None` —— 那是 7 处噪音，而它们的语义一个字都没变。
+    fn call_with_timeout(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        bearer: Option<String>,
+        timeout: Option<std::time::Duration>,
+    ) -> DgcResult<DgcResponse> {
         self.transport.call(DgcRequest {
             method,
             // ⚠️ 拼完整 URL 在这里、不在传输层 —— 传输层不知道 base_url 存在。
             path: format!("{}{}", self.base_url, path),
             body: body.map(|v| v.to_string()),
             bearer,
+            timeout,
         })
     }
 
@@ -3131,5 +3202,66 @@ mod tests {
         );
 
         core_account::clear_source();
+    }
+
+    // ── 按请求的超时（#867 的前置）──────────────────────────
+
+    /// ⭐ `post_json_with_timeout` 的超时**真的传到了传输层**。
+    ///
+    /// 这条看起来像在测「赋值传了一圈」，但它保护的是一个**真钱**结论：
+    /// datapro 上游 15~20 秒，而 dgc 的幂等桶只有 30 秒 —— 客户端若拿着
+    /// 15 秒的默认超时去打，**必然**超时，然后重试落新桶 ⇒ 双扣用户积分。
+    /// 所以「这个参数真的生效」不能靠读代码确认。
+    #[test]
+    fn 自定义超时真的传到传输层() {
+        let _g = serial();
+        let (acc, fake, _dir) = logged_in(vec![(200, "{}".to_string())]);
+
+        acc.post_json_with_timeout(
+            "/v1/datapro/search",
+            serde_json::json!({ "query": "贵州茅台 净利润" }),
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+
+        let seen = fake.seen();
+        let last = seen.last().expect("应该发过一次业务请求");
+        assert_eq!(
+            last.timeout,
+            Some(std::time::Duration::from_secs(60)),
+            "datapro 必须拿 60 秒 —— 拿 15 秒就是双扣"
+        );
+        assert!(
+            last.path.ends_with("/v1/datapro/search"),
+            "路径必须拼上 base：{}",
+            last.path
+        );
+    }
+
+    /// ⚠️ **防顺手改坏**：默认路径必须还是 `None`（= 15 秒）。
+    ///
+    /// 加 datapro 时最省事的做法是「把全局 15 秒改成 60 秒」—— 一行改完，
+    /// 所有测试照样绿。代价是 dgc 真挂的时候，登录 / 查余额要干等 60 秒
+    /// 才报错。这条钉住那个方向的退化。
+    #[test]
+    fn 默认超时没被_datapro_顺手改长() {
+        let _g = serial();
+        let (acc, fake, _dir) = logged_in(vec![(200, "{}".to_string())]);
+
+        acc.post_json("/v1/billing/balance", serde_json::json!({}))
+            .unwrap();
+
+        let seen = fake.seen();
+        let last = seen.last().expect("应该发过一次业务请求");
+        assert_eq!(
+            last.timeout, None,
+            "默认必须走 DEFAULT_TIMEOUT（15 秒）；顺手改长会让「dgc 挂了」时用户白等 60 秒"
+        );
+    }
+
+    /// 两条路径共用一把尺子：默认常量本身定在 15 秒。
+    #[test]
+    fn 默认超时常量是_15_秒() {
+        assert_eq!(DEFAULT_TIMEOUT, std::time::Duration::from_secs(15));
     }
 }

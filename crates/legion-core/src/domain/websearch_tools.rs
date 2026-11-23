@@ -12,7 +12,8 @@
 //!
 //! `toolset.rs` 的 D8 准入线写着「本集对所有 agent 免授权 —— 不跨房间 ⇒ 无害」，
 //! 那个前提成立是因为**平台工具不花钱**。本工具打破了这个前提 ⇒ 它**不能**无条件生效，
-//! 必须由 toggle 控制（见 `legion-ides/src/websearch_toggle.rs`）。
+//! 必须由 toggle 控制（见 `legion-ides/src/capability_sync.rs` —— #867 之后那个 hook
+//! 是**表驱动**的，同时管联网与专业数据集两个能力）。
 //! 这是设计约束，不是实现选择。
 //!
 //! # ⚠️ 为什么描述里必须写清「跟本机的 `web_search` 不是一回事」
