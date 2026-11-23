@@ -64,6 +64,9 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   // ⭐ 平台模块的数据变更（Rust → 前端）—— 模型清单 / todo 都靠这条推
   import { wireDomainChanges } from "$lib/platform/change-wire";
+  // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
+  import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
+  import { docApp } from "$lib/document/doc-app.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
@@ -389,6 +392,8 @@ const drafts = createDraftStore();
   let unwire: (() => void) | null = null;
   /** `domain:changed` 的取消订阅句柄（见 ②.5 那段注释） */
   let unwireChanges: (() => void) | null = null;
+  /** `doc:show` 的取消订阅句柄（agent 展示文档 ⇒ 右栏打开） */
+  let unwireDoc: (() => void) | null = null;
 
   /*
    * ⭐⭐ **`chat.agentId` 跟随 `wb.view.agent`**（issue #886 的根因修复）
@@ -545,6 +550,23 @@ const drafts = createDraftStore();
       // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 agent:stream", () => chat.connect());
+      // ⭐ **`legion_show` 的最后一公里**（2026-11-23）—— agent 展示一份 HTML，
+      //    右栏的「文档」app 就打开它。
+      //
+      // ⚠️ 这条跟 `agent:stream` **必须分开订**：那条的语义是「这个 agent 在聊天里
+      //    跑了什么」，用户没切到它时前端根本不缓存（`chatStore.route` 的早退）。
+      //    而「打开右栏看这份」跟聊天页开没开无关 —— 见 `wire.ts` 文件头。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 doc:show", async () => {
+        unwireDoc = await wireDocShow({
+          // 用户**现在**在看谁 —— 每次事件现读，不缓存。
+          // ⚠️ 用 `view.agent`（= 当前会话）而不是 chat 那边的 `chat.agentId`：
+          //    右栏 tab 归属**会话**，跟着 view 走才不会串台。
+          currentAgentId: () => wb.view.agent?.id ?? "",
+          open: (p) => docApp.open(p),
+          showApp: () => wb.openOrFocusApp(DOC_APP_ID),
+        });
+      });
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 murmur", () => murmur.connect());
@@ -635,6 +657,7 @@ const drafts = createDraftStore();
   $effect(() => () => {
     unwire?.();
     unwireChanges?.();
+    unwireDoc?.();
     murmur.disconnect();
   });
 

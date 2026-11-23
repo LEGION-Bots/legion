@@ -25,6 +25,7 @@ import {
   blankTab,
   closeTabById as closeTabByIdPure,
   deriveView,
+  findAppTab,
   openAppInTab as openAppInTabPure,
   openCandidates,
   toAgent,
@@ -429,6 +430,39 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * ⭐ **把某个 app 摆到用户眼前**（同一个 app 不堆 tab）—— 2026-11-23。
+   *
+   * ## 为什么不能直接调 [`openTab`]
+   *
+   * `openTab` 的语义是「**人点了一个 app**」：当前 tab 是 blank 就变身，
+   * 否则**新开一个**。人偶尔点两下多两个 tab 没关系 —— 他看得见自己点了什么。
+   *
+   * 但 agent 展示文档是**异步事件**：一趟对话里它可能连展三份报告。
+   * 用 `openTab` 就是三个「文档」tab，用户会以为界面坏了。
+   *
+   * ## 判据
+   *
+   * | 已经有这个 app 的 tab | 行为 |
+   * |---|---|
+   * | 有（当前 agent 的任意一格） | 激活它 —— 内容由调用方换（`docApp.open`）|
+   * | 没有 | 走 [`openTab`]（含「当前是 blank 就变身」）|
+   *
+   * ## ⚠️ 为什么只找**当前 agent 的** tab
+   *
+   * tab 归属会话（文件头那条）。t1 开着的「文档」tab 不能给 t2 用 ——
+   * 那会变成「切到 t2，右栏里是 t1 的文档」。
+   */
+  function openOrFocusApp(appId: string): void {
+    const existing = findAppTab(tabsOfActive(), appId);
+    if (existing !== null) {
+      activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: existing };
+      wbOpen = true;
+      return;
+    }
+    openTab(appId);
+  }
+
+  /**
    * ⭐ **关掉一个 app 的所有 tab**（= `disable`，**软收回**）。
    *
    * 这是**事件层**的语义（`workbench/close` 带 app id）。
@@ -567,6 +601,7 @@ export function createWorkbenchStore() {
     togglePane,
     setPaneOpen,
     openTab,
+    openOrFocusApp,
     closeTab,
     activateTab,
     // 动作（组件层：参数是 **tabId**）

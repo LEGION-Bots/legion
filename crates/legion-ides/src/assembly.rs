@@ -172,6 +172,13 @@ pub struct AssembleOpts {
     ///
     /// 两者形状完全一样（只有 `data_root`），所以共用一个 spec 类型。
     pub datapro: Option<PaidCapabilitySpec>,
+
+    /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没界面。
+    ///
+    /// ⚠️ 为什么要过装配层、而不是让工具自己开窗口：
+    /// 工具在 ides 里跑，**不知道宿主是 Tauri / 命令行 / 测试**。
+    /// core 只把结果说清（`ShowMode::Embedded`），"真让用户看见"是这个 trait 的事。
+    pub docs: Option<Arc<dyn legion_core::document::DocPresenter>>,
 }
 
 /// **一个付费能力的装配原料**（#855 联网 / #867 调研）—— 两者形状同构。
@@ -425,6 +432,7 @@ pub fn assemble_streaming_with_refresh(
         websearch,
         datapro,
         memory_view,
+        docs,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -502,6 +510,11 @@ pub fn assemble_streaming_with_refresh(
     });
     if let Some(rt) = &datapro_runtime {
         deps = deps.with_datapro(std::sync::Arc::clone(rt));
+    }
+    // ⭐ 界面展示口（2026-11-23）—— HTML 报告直接开在右栏。
+    //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
+    if let Some(p) = docs.clone() {
+        deps = deps.with_docs(p);
     }
     let toolset = crate::tools::legion_toolset(deps);
 
@@ -959,6 +972,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         websearch,
         datapro,
         memory_view,
+        docs,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -1036,6 +1050,11 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     });
     if let Some(rt) = &datapro_runtime {
         deps = deps.with_datapro(std::sync::Arc::clone(rt));
+    }
+    // ⭐ 界面展示口（2026-11-23）—— HTML 报告直接开在右栏。
+    //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
+    if let Some(p) = docs.clone() {
+        deps = deps.with_docs(p);
     }
     let toolset = crate::tools::legion_toolset(deps);
 

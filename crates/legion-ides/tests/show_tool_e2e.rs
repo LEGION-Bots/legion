@@ -215,3 +215,123 @@ async fn missing_file_is_reported_to_the_agent() {
         "原因要传到 agent 眼前（否则它不知道去改路径）。实际 detail：{detail}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// ⭐⭐ HTML ⇒ 右栏：**走真装配链**的接线断言（2026-11-23）
+// ══════════════════════════════════════════════════════════════
+
+/// 一个只记录「谁让我展示什么」的假界面。
+#[derive(Default)]
+struct RecordingPresenter {
+    calls: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl legion_core::document::DocPresenter for RecordingPresenter {
+    fn present(&self, agent_id: &str, path: &str) -> Result<(), String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((agent_id.to_string(), path.to_string()));
+        Ok(())
+    }
+}
+
+/// ⭐⭐ **接线断言**：真装配链把 `docs` 装进了 `legion_show`。
+///
+/// # ⚠️ 为什么这条不能用单测代替
+///
+/// `src/show_tool.rs` 里那批单测验的是「`LegionShowTool` 有 presenter 时会调它」。
+/// 但生产装配是 `assemble_*` → `ToolDeps` → `legion_toolset` → `set.add(...)`：
+/// **中间漏一行 `with_presenter`，那批单测照样全绿，而生产一次都不会调**
+/// —— 用户看到的就是「agent 说打开了，屏幕上什么都没有」。
+///
+/// 这正是「纯函数有单测 ≠ 接线对」那一类假绿，所以必须让真 agent 循环去调它。
+#[tokio::test]
+async fn html_show_reaches_the_presenter_through_real_assembly() {
+    // 一份真的 HTML（`show_embedded` 会先掘 `is_file()`）
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("报告.html");
+    std::fs::write(&html, "<h1>报告</h1>").unwrap();
+    let html_path = html.to_string_lossy().to_string();
+
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = in_memory_db();
+    let llm = Arc::new(FakeLlm::new(vec![
+        AssistantReply::calls(
+            "我把报告打开给你看",
+            vec![ToolCall {
+                id: "call_html_1".into(),
+                name: "legion_show".into(),
+                arguments: serde_json::json!({ "path": html_path }).to_string(),
+            }],
+        ),
+        AssistantReply::text("已经打开了"),
+    ]));
+    let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
+
+    let presenter = Arc::new(RecordingPresenter::default());
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .with_docs(presenter.clone())
+        .build();
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("把那份报告打开"));
+
+    wait_until(
+        || !presenter.calls.lock().unwrap().is_empty(),
+        "界面收到一次「展示文档」请求",
+    )
+    .await;
+
+    let calls = presenter.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "一次展示只该叫一遍界面：{calls:?}");
+    // ⚠️ 路径要**原样**到界面（工具不该改写 / 加前缀：界面按这个路径读文件）
+    assert_eq!(calls[0].1, html_path, "路径必须原样传给界面");
+    // ⭐ agent 身份也要到 —— 前端靠它决定「该不该动当前会话的右栏」
+    assert_eq!(
+        calls[0].0, "test-agent",
+        "装配链里的身份要传到 presenter（不是空串）"
+    );
+}
+
+/// ⚠️ **反面对照**：不装 `docs` 时工具会如实说「没有界面」——不能被误读成成功。
+///
+/// ## 为什么这条不能跟上面那条合并
+///
+/// 上面那条证明「装了 ⇒ 会调」；但如果**任何装配**都会调（比如 presenter 从别处
+/// 冒出来），那条照样绿而语义是错的。这条从反方向钉：**不装就绝不能假装展示了**。
+///
+/// ⚠️ 走的是 `legion_toolset`（真装配入口）而不是直接 `LegionShowTool::new`：
+/// 那样只能证明「这个类在无 presenter 时怎么说」，证明不了「装配出来的那个」是它。
+#[tokio::test]
+async fn real_toolset_without_docs_reports_no_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("r.html");
+    std::fs::write(&html, "<p>x</p>").unwrap();
+
+    let set = legion_ides::legion_toolset(legion_ides::ToolDeps::new(
+        legion_ides::scope::LegionScope::bare("/tmp"),
+    ));
+    let tool = set.get("legion_show").expect("legion_show 该在工具集里");
+
+    let args = serde_json::json!({ "path": html.to_string_lossy() }).to_string();
+    let out = tool.call(&args).await.expect("文件是好的，调用不该失败");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+
+    // 判据 ①：走的是**右栏那条路**（不是外部窗口）—— 否则这条测试在错误的路上
+    assert_eq!(
+        v["status"]["mode"],
+        serde_json::json!("embedded"),
+        "HTML 该走 embedded；走了 external 说明分流没生效"
+    );
+    // 判据 ②：没有界面时必须说出来
+    let msg = v["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("没有界面"), "要说清没界面：{msg}");
+    assert!(
+        !msg.contains("已打开在右栏"),
+        "没有界面时说「已打开」就是在骗 agent：{msg}"
+    );
+}
