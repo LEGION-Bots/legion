@@ -597,21 +597,73 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---- 通用：可滚动区（细滚动条，跟随主题）---- */
-.scroll {
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
-}
-.scroll::-webkit-scrollbar {
+/* ---- 全局：滚动条（细 · 圆角 · 无箭头 · 跟随主题）----
+ *
+ * ## 为什么是伪元素，而不是 `scrollbar-width` / `scrollbar-color`
+ *
+ * 规范里**标准属性优先于 `::-webkit-scrollbar` 伪元素**：只要写了其中任意一个，
+ * 整段伪元素就被忽略。实测（Chromium，量 `offsetWidth - clientWidth`）：
+ *
+ *     只写伪元素                 → 10px（8px 条 + 2px 边框）
+ *     伪元素 + `scrollbar-color` →  2px  ← 伪元素整段失效
+ *     伪元素 + `scrollbar-width` →  2px  ← 伪元素整段失效
+ *
+ * ⚠️ **两个都会，不是只有 `thin` 才有问题。** 之前这段只挂 `.scroll`、
+ * 同时写了两条标准属性，结果是「写了等于没写」—— 到底层渲染跟裸奔一模一样。
+ * 所以这里一条标准属性都不留。
+ *
+ * 代价：Firefox 退回原生滚动条。Tauri 只有 WebView2 / WKWebView，不在射程内。
+ *
+ * ## `::-webkit-scrollbar-button` 为什么必须显式归零
+ *
+ * 不写它的时候，**Windows 会给滚动条两端各画一个箭头按钮**（原生绘制，macOS 不画）。
+ * 只写 `width: 8px` 在 mac 上看着挺正常，一到 Windows 就冒出一个 ▲。
+ * 这是「mac 上验不出来、Windows 上一眼就看见」的典型差异（issue #880）。
+ */
+::-webkit-scrollbar {
   width: 8px;
+  height: 8px;
 }
-.scroll::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 4px;
 }
-.scroll::-webkit-scrollbar-track {
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+}
+::-webkit-scrollbar-track {
   background: transparent;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---- 想**隐藏**滚动条（不是变细）的地方挂这两个类 ----
+ *
+ * 名字早就写在调用方了，但直到这次才真正有定义：
+ * `no-scrollbar`（`sidebar-content.svelte`）、`scrollbar-none`（`attachment-group.svelte`）。
+ * 此前是**零定义的空类名** —— 一个字符的效果都没有，所以那两处一直在露原生滚动条。
+ */
+.no-scrollbar,
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---- 通用：可滚动区 ----
+ * 只留 `overflow`；滚动条外观由上面的全局规则统一给。
+ * ⚠️ 别在这里补 `scrollbar-width` —— 会把全局伪元素规则在本元素上重新打死。
+ */
+.scroll {
+  overflow: auto;
 }
 
 /* ---- 侧栏头像「忙碌环」：agent 在干活时，外圈环变成一段旋转的弧 ----
