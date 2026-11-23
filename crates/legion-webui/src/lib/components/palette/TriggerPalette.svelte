@@ -1,0 +1,191 @@
+<script lang="ts">
+	/**
+	 * `/` `>` 补全面板（#4）。
+	 *
+	 * ⚠️ **它自己不监听键盘** —— 宿主（`MarkdownInput`）负责把按键翻译成
+	 * `PaletteIntent` 再调 `applyIntent()`。为什么这么设计见 `ui/command/README.md`：
+	 * A1 形态下焦点一直在聊天输入框里（`/ver` 是接着打字的），
+	 * 面板元素根本收不到 keydown；只有宿主能拦。
+	 */
+	import BookOpen from "@lucide/svelte/icons/book-open";
+	import Download from "@lucide/svelte/icons/download";
+	import Sparkles from "@lucide/svelte/icons/sparkles";
+	import Terminal from "@lucide/svelte/icons/terminal";
+	import { Command, CommandEmpty, CommandItem, CommandList } from "$lib/components/ui/command/index.js";
+	import type { PaletteIntent } from "$lib/palette/keys.js";
+	import { mapKey } from "$lib/palette/keys.js";
+	import { detailOf, fallbackEntries, labelOf, rankEntries, segmentsOf } from "$lib/palette/match.js";
+	import type { PaletteEntry, PaletteMode } from "$lib/palette/types.js";
+
+	type Props = {
+		open: boolean;
+		mode?: PaletteMode;
+		/** 触发符之后已经打出来的词（宿主从编辑器里读） */
+		query?: string;
+		/** 候选数据源。`/` = 技能（阶段 2 的 IPC），`>` = 命令表 */
+		entries?: PaletteEntry[];
+		/** 选中一条 —— 插什么由**宿主**决定（模板插文本、技能插卡） */
+		onpick?: (entry: PaletteEntry) => void;
+		onclose?: () => void;
+		class?: string;
+	};
+
+	let { open, mode = "skill", query = "", entries = [], onpick, onclose, class: className }: Props =
+		$props();
+
+	/**
+	 * 面板里真正显示的条目。
+	 *
+	 * 兜底只在 **`/` 模式 + 过滤后 0 条 + query 非空** 时出现 ——
+	 * 空搜索弹「帮我找 **技能**」是半句话（`fallbackEntries` 自己也守这条）。
+	 */
+	const shown = $derived.by(() => {
+		const ranked = rankEntries(query, entries);
+		if (ranked.length > 0) return ranked;
+		if (mode !== "skill") return [];
+		return rankEntries("", fallbackEntries(query) as PaletteEntry[]);
+	});
+
+	let activeIndex = $state(0);
+
+	/** query 一变就回到第一条：用户多打一个字，选中项应该是**最相关**那个，不是上一条。 */
+	$effect(() => {
+		query;
+		activeIndex = 0;
+	});
+
+	/** 越界保护：条目变少时（比如从 3 条过滤到 1 条）不能让 activeIndex 指到空气。 */
+	const activeRow = $derived(shown.length ? shown[Math.min(activeIndex, shown.length - 1)] : null);
+
+	/**
+	 * 宿主转发按键的**唯一入口**。返回 `true` = 已消费，宿主必须 `preventDefault`。
+	 *
+	 * ⚠️ 返回 `false` 的那些键（普通字符、Backspace）必须放行 ——
+	 * 用户是在**接着打字**，面板只是旁听（A1 的核心）。
+	 */
+	export function applyIntent(intent: PaletteIntent): boolean {
+		if (!open) return false;
+		const n = shown.length;
+		switch (intent) {
+			case "next":
+				if (n) activeIndex = (activeIndex + 1) % n;
+				return n > 0;
+			case "prev":
+				if (n) activeIndex = (activeIndex - 1 + n) % n;
+				return n > 0;
+			case "pick":
+				if (activeRow) onpick?.(activeRow.entry);
+				return true;
+			case "close":
+				onclose?.();
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/**
+	 * 宿主最省事的入口：给一个 `key`，组件自己判该不该吃。返回 `true` = 宿主必须 `preventDefault`。
+	 *
+	 * ⚠️ 宿主**不要**自己算 `itemCount` 再调 `mapKey` —— 那个数在组件内部（过滤 + 兜底之后），
+	 * 宿主算出来的是**另一个数**，两边一漂就会「回车选了空气」。
+	 */
+	export function handleKey(key: string): boolean {
+		if (!open) return false;
+		return applyIntent(mapKey(key, { itemCount: shown.length }));
+	}
+
+	/** 给宿主读的当前选中条目（阶段 3 里 `@`/`/` 共用时可能用得上）。 */
+	export function current(): PaletteEntry | null {
+		return activeRow?.entry ?? null;
+	}
+
+	function keyOf(e: PaletteEntry): string {
+		switch (e.kind) {
+			case "skill":
+				return `skill:${e.path}`;
+			case "template":
+				return `tpl:${e.template}`;
+			case "command":
+				return `cmd:${e.name}`;
+		}
+	}
+
+	/**
+	 * 底部提示条 —— **三种结果三种说法**，不能写死一句。
+	 * 写死的话用户会以为「选技能 = 直接发出去」，然后就再也不敢按了。
+	 */
+	const hint = $derived.by(() => {
+		const e = activeRow?.entry;
+		if (!e) return mode === "command" ? "没有匹配的命令" : "";
+		switch (e.kind) {
+			case "template":
+				return "插一句话到输入框，不替你发";
+			case "skill":
+				return "插入技能卡，不替你发";
+			case "command":
+				return "选中即执行";
+		}
+	});
+</script>
+
+{#if open}
+	<!--
+		⚠️ 定位交给宿主：外层容器要有 `relative`，这里贴它的上沿（`bottom-full`）。
+		A1 方案下消息区会被盖住 —— 宿主还要给消息区补 `padding-bottom`（README §5）。
+	-->
+	<div class={["absolute bottom-full left-0 z-30 mb-2 w-full", className]} data-slot="palette">
+		<Command>
+			<div class="text-muted-foreground flex items-center gap-1.5 border-b px-3 py-1.5 text-xs">
+				<span class="font-mono">{mode === "skill" ? "/" : ">"}</span>
+				<span>{mode === "skill" ? "技能" : "命令"}</span>
+				{#if query}
+					<span class="text-foreground font-mono">{query}</span>
+				{/if}
+			</div>
+
+			<CommandList>
+				{#if shown.length === 0}
+					<CommandEmpty>没有匹配的{mode === "skill" ? "技能" : "命令"}</CommandEmpty>
+				{:else}
+					{#each shown as row, i (keyOf(row.entry))}
+						{@const label = labelOf(row.entry)}
+						{@const detail = detailOf(row.entry)}
+						<CommandItem
+							selected={i === activeIndex}
+							onselect={() => onpick?.(row.entry)}
+							class="flex-col items-start gap-0 data-[selected=true]:bg-accent"
+						>
+							<span class="flex w-full items-center gap-2">
+								<span class="text-muted-foreground shrink-0">
+									{#if row.entry.kind === "skill"}
+										<BookOpen class="size-3.5" />
+									{:else if row.entry.kind === "command"}
+										<Terminal class="size-3.5" />
+									{:else if row.entry.template === "install"}
+										<Download class="size-3.5" />
+									{:else}
+										<Sparkles class="size-3.5" />
+									{/if}
+								</span>
+								<span class="truncate">
+									{#each segmentsOf(label, row.match.hits) as seg (seg.text + seg.hit)}
+										{#if seg.hit}<mark class="bg-transparent font-semibold text-current">{seg.text}</mark
+											>{:else}{seg.text}{/if}
+									{/each}
+								</span>
+							</span>
+							{#if detail}
+								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
+							{/if}
+						</CommandItem>
+					{/each}
+				{/if}
+			</CommandList>
+
+			{#if hint}
+				<div class="text-muted-foreground border-t px-3 py-1 text-xs">{hint}</div>
+			{/if}
+		</Command>
+	</div>
+{/if}
