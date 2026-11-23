@@ -223,13 +223,20 @@ impl ToolDeps {
 ///
 /// # 命名冲突
 ///
-/// 工具名会带 `<server>__` 前缀（见 [`crate::workbench_tool::NAME_SEP`]），
-/// 所以工作台之间不会撞。**但跟平台工具之间理论上会撞** ——
-/// 如果某个 server 恰好叫 `legion`、工具有个 `account`，就会跟 `legion_account` 冲突。
+/// 工具名会带 `<server>__` 前缀（见 [`crate::workbench_tool::NAME_SEP`]）。
 ///
-/// ⚠️ 现在的处理是**不处理**（`ToolSet` 后加的覆盖先加的），因为：
-/// 起一个叫 `legion` 的 server 是用户自己的选择，且这种撞名一眼能看出来。
-/// 真撞了再加显式检查 —— **别为没发生的事先造机制**（#147 的教训）。
+/// ## 工作台之间：**清洗之后会撞**（#892）
+///
+/// LLM 侧名字要过滤成 `^[a-zA-Z0-9_-]+$`，而过滤是**有损**的
+/// ⇒ `luigi.weixin` 与短名 `luigi_weixin` 拼出同一个名字。
+/// 而 `ToolSet::add` 是同名静默替换 ⇒ 必须过 [`crate::workbench_tool::dedupe_names`]
+/// 当场守一下（撞了报错 + 后一个不装）。
+///
+/// ## 跟平台工具之间：**仍然不处理**
+///
+/// 如果某个 server 恰好叫 `legion`、工具有个 `account`，就会跟 `legion_account` 冲突。
+/// 这种事用户自己能看到，且现在没发生过 —— **别为没发生的事先造机制**（#147 的教训）。
+/// ⚠️ 两者区别在于：前者是**平台自己弄丢的信息**（用户看不到），后者用户看得到。
 pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     let ToolDeps {
         scope,
@@ -400,12 +407,19 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
 
     // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装
     if let Some(binding) = workbenches {
-        for mount in &binding.mounts {
-            for tool in
+        let tools: Vec<Arc<dyn ides_core::Tool>> = binding
+            .mounts
+            .iter()
+            .flat_map(|mount| {
                 crate::workbench_tool::WorkbenchTool::from_mount(mount, Arc::clone(&binding.caller))
-            {
-                set.add(Arc::new(tool));
-            }
+            })
+            .map(|t| Arc::new(t) as Arc<dyn ides_core::Tool>)
+            .collect();
+
+        // ⚠️ **撞名只能在这里拦**（#892）：`set.add` 是同名静默替换。
+        //    先把整批收齐再查 —— 边建边装就看不到后面的那些。
+        for tool in crate::workbench_tool::dedupe_names(tools) {
+            set.add(tool);
         }
     }
 

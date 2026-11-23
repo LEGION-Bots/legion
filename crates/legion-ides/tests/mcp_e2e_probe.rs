@@ -219,3 +219,54 @@ async fn 调不存在的工具_报错() {
         .expect("没找到 echo");
     assert!(echo.call(r#"{"text":"still ok"}"#).await.is_ok());
 }
+
+// ───────────────────── ③ 带点的 server id（#892）─────────────────────
+
+/// ⭐⭐ **#892 的集成判据**：私有 MCP 的 `server_id` 是 `<agent>.<short>`（带点），
+/// 进 schema 的名字必须合法，**而且还得真调得通**。
+///
+/// 两半都必须验：
+/// - 只验名字 ⇒ 可能「名字干净了，调用打到不存在的 server 上」
+/// - 只验调用 ⇒ 可能「调得通，但 schema 里还是带点的名字，直连上游照样 400」
+#[tokio::test]
+async fn 带点的_server_id_名字合法且真调得通() {
+    // 跟 `config()` 只差一个 id：这是私有 MCP 的真实形状（`qualify` 拼出来的）
+    let mut cfg = config();
+    cfg.id = "t1.probe".to_string();
+
+    let mut m = McpManager::new();
+    m.register(cfg).expect("注册带点 id 的 server 失败");
+    m.start("t1.probe").expect("带点 id 的 server 起不来");
+    let mount = m.mount("t1.probe").expect("mount 失败");
+    let caller: Arc<dyn WorkbenchCaller> = Arc::new(TestCaller { mcp: Mutex::new(m) });
+
+    let set = legion_toolset(ToolDeps::new(LegionScope::bare(tmp_ws())).with_workbenches(
+        WorkbenchBinding {
+            mounts: vec![mount],
+            caller,
+        },
+    ));
+    let names: Vec<String> = set.specs().iter().map(|s| s.name.clone()).collect();
+
+    assert!(
+        names.contains(&"mcp_t1_probe__echo".to_string()),
+        "带点 id 清洗后的名字不对：{names:?}"
+    );
+    // 全部名字都得合上游正则 —— 不只 echo 一个
+    for n in &names {
+        assert!(
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "工具集里出现了不合 ^[a-zA-Z0-9_-]+$ 的名字：{n}（全部：{names:?}）"
+        );
+    }
+
+    // ⭐ 真调一次：执行路径用的必须是**原始** server_id（那个点没被打进调用）
+    let echo = set.get("mcp_t1_probe__echo").expect("工具集里没有 echo");
+    let out = echo
+        .call(r#"{"text": "点没打坏执行"}"#)
+        .await
+        .expect("echo 调用失败 —— 说明清洗把执行路径也改了");
+    assert!(out.contains("点没打坏执行"), "echo 没回显：{out}");
+}
