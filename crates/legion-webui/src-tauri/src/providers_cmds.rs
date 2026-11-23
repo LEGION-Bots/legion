@@ -1030,4 +1030,225 @@ mod tests {
             "byok_choices 没把 force 透传 —— 菜单里的「刷新」对 BYOK 又是假按钮（#890）"
         );
     }
+
+    // ── 全链路：issue #890 的**主判据** ────────────────────────────────
+    //
+    // 「配一条 provider → 保存 → 菜单里出现它的模型」这条链有四个环节：
+    //
+    //   ① providers.toml 里有一条 custom provider        ← 本测试覆盖
+    //   ② `resolve_provider_sources` 把它读成 ProviderSource  ← 本测试覆盖（生产代码）
+    //   ③ `fetch_and_store` 真发 HTTP 拉到模型并落盘      ← 本测试覆盖（生产代码）
+    //   ④ `emit_domain_changed` → 前端重读                ← **覆盖不了**（要 AppHandle）
+    //
+    // 这条把 ①→③ 串起来，用的**全是生产代码**，只跳过 ④。
+    // PR 里说「端到端没验」指的就是 ④ 那一跳；缺口从「整条链」缩到「一次事件通知」。
+    //
+    // ⚠️ **必须跑在 `--features byok` 下**：`resolve_provider_sources` 走
+    //    `providers::load`，而它用的是**编译期** `BYOK_ENABLED`。默认闸门不带
+    //    这个 feature ⇒ 这条会被 skip（编译期常量是 false，写进去的 providers.toml
+    //    根本不会被读）。所以它守的是「开了 BYOK 的包里，这条链通不通」。
+    #[cfg(feature = "byok")]
+    mod 全链路带feature {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        /// 起一个只回一次 `/models` 的假网关（真 TCP、真 HTTP）。
+        fn serve_models(body: &'static str) -> u16 {
+            let l = TcpListener::bind("127.0.0.1:0").expect("绑端口");
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for stream in l.incoming() {
+                    let Ok(mut s) = stream else { break };
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            });
+            port
+        }
+
+        #[test]
+        fn 全链路_含生产装配_配了一条_provider_保存后菜单里就有它的模型() {
+            let dir = tempfile::tempdir().expect("临时目录");
+            let root = dir.path();
+            let port = serve_models(
+                r#"{"object":"list","data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}"#,
+            );
+
+            // ① 用户配了一条 —— 走生产的写盘路径
+            let entry = ProviderEntry {
+                id: "deepseek-official".into(),
+                display_name: None,
+                kind: ProviderKind::Custom,
+                base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+                api_key: Some("sk-test-not-a-real-key".into()),
+                api_key_secret: None,
+            };
+            legion_core::providers::save_with(root, &list_with(entry), true)
+                .expect("写 providers.toml");
+
+            // ② 生产装配真的把它读出来了
+            //
+            // ⚠️ 别断言 `sources.len() == 1`：dgc 那条在「已登录」的机器上会多出来。
+            //    断言「有它」而不是「只有它」—— 断多了会让这条测试在别人机器上假红。
+            let sources = crate::resolve_provider_sources(root);
+            assert!(
+                sources.iter().any(|s| s.id == "deepseek-official"),
+                "providers.toml 里那条没被读成 source：{sources:?}"
+            );
+
+            // ③ 真发 HTTP、真落盘
+            let out = legion_core::model_catalog::fetch_and_store(
+                root,
+                &sources,
+                std::time::Duration::from_secs(5),
+            );
+            assert!(
+                !out.failures.iter().any(|(id, _)| id == "deepseek-official"),
+                "自己这条拉失败了：{:?}",
+                out.failures
+            );
+            assert!(
+                out.stored,
+                "没落盘：skipped={:?} failures={:?}",
+                out.skipped, out.failures
+            );
+
+            // ④ 前端读的就是这份缓存 ⇒ 菜单里会出现这两条
+            let cache = legion_core::model_catalog::load_cache(root)
+                .expect("读缓存不该报错")
+                .expect("缓存该存在");
+            for want in ["deepseek-chat", "deepseek-reasoner"] {
+                assert!(
+                    cache
+                        .models
+                        .iter()
+                        .any(|m| m.provider_id == "deepseek-official" && m.model_id == want),
+                    "菜单里没有 {want}：{:?}",
+                    cache
+                        .models
+                        .iter()
+                        .map(|m| (m.provider_id.as_str(), m.model_id.as_str()))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    // ── 全链路（CI 版本，不依赖 feature）────────────────────────────────
+    //
+    // 上面 `全链路带feature` 那条测的是 `resolve_provider_sources`（生产装配层），
+    // 但它 `#[cfg(feature = "byok")]`，而 **CI 的 `cargo test --workspace`
+    // 不带这个 feature**（只有 clippy 的 `--all-features` 会编译它，但 clippy 不运行）。
+    //
+    // ⇒ 那条在 CI 上等于空壳。这条补上 CI 真跑的那一半：
+    //
+    //   providers::save_with(root, list, true)   ← 生产写盘路径
+    //   providers::load_with(root, true)         ← 生产读盘路径（显式开开关）
+    //   fetch_and_store(root, &sources, …)       ← 生产代码，真 HTTP 打到本地假网关
+    //   load_cache(root)                         ← 前端读的就是这份
+    //
+    // 跳过的是 `resolve_provider_sources` 里「读 providers.toml」那一句 ——
+    // 它用的是**编译期常量** `BYOK_ENABLED`，所以在默认 feature 下
+    // 无论怎么写都读不到 custom provider（那是可测性缺陷，不是本单能改的）。
+    //
+    // ⚠️ 也就是说：`resolve_provider_sources` 的装配逻辑（含 #646 的
+    //    `with_platform_entries` 那条）**在 CI 上没有测试**。这条缺口写在 PR 里。
+    #[test]
+    fn 全链路_配了_provider_保存后缓存里就有它的模型_ci可跑() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let l = TcpListener::bind("127.0.0.1:0").expect("绑端口");
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = r#"{"object":"list","data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let root = dir.path();
+
+        // ① 用户配了一条（生产写盘路径）
+        let entry = ProviderEntry {
+            id: "deepseek-official".into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+            api_key: Some("sk-test-not-a-real-key".into()),
+            api_key_secret: None,
+        };
+        legion_core::providers::save_with(root, &list_with(entry), true)
+            .expect("写 providers.toml");
+
+        // ② 生产读盘路径把它读回来（**显式**开开关 —— 生产用编译期常量）
+        let list = legion_core::providers::load_with(root, true)
+            .expect("读 providers.toml 不该报错")
+            .expect("该读到（不是「没配过」）");
+        let sources: Vec<_> = list
+            .providers
+            .iter()
+            .filter(|p| p.kind == ProviderKind::Custom)
+            .filter_map(|p| {
+                Some(legion_core::model_catalog::ProviderSource {
+                    id: p.id.clone(),
+                    base_url: p.base_url.clone()?,
+                    api_key: p.resolve_api_key(&root.join("secrets")).ok().flatten()?,
+                })
+            })
+            .collect();
+        assert_eq!(sources.len(), 1, "该只装配出我们刚写的那一条：{sources:?}");
+
+        // ③ 真 HTTP、真落盘
+        let out = legion_core::model_catalog::fetch_and_store(
+            root,
+            &sources,
+            std::time::Duration::from_secs(5),
+        );
+        assert!(
+            !out.failures.iter().any(|(id, _)| id == "deepseek-official"),
+            "自己这条拉失败了：{:?}",
+            out.failures
+        );
+        assert!(
+            out.stored,
+            "没落盘：skipped={:?} failures={:?}",
+            out.skipped, out.failures
+        );
+
+        // ④ 前端读的就是这份 ⇒ 菜单里会出现这两条
+        let cache = legion_core::model_catalog::load_cache(root)
+            .expect("读缓存不该报错")
+            .expect("缓存该存在");
+        for want in ["deepseek-chat", "deepseek-reasoner"] {
+            assert!(
+                cache
+                    .models
+                    .iter()
+                    .any(|m| m.provider_id == "deepseek-official" && m.model_id == want),
+                "菜单里没有 {want}：{:?}",
+                cache
+                    .models
+                    .iter()
+                    .map(|m| (m.provider_id.as_str(), m.model_id.as_str()))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
