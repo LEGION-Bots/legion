@@ -526,6 +526,30 @@ type LlmFactory =
 ///
 /// ⚠️ **缺的是生命周期管理，不是容量**：没有 close/destroy（契约有意为之），
 /// 「谁负责建 / 关掉谁清理 / 崩了怎么办」等真跑出痛点再定。
+// ⚠️ 这个数字是**上限**，不是性能调优的终点。
+//
+// 来历：初次实现（`7d001e3`，2026-10-24）随手写的 2 —— commit message 里
+// 一个字都没提它，它是「本 crate 自带 runtime 做桥」的附带，不是谁算出来的。
+// 这台机器 24 逻辑核，从写下那天到 #903 之前没人回来核过。
+//
+// 为什么 2 不够（实测见 #903）：`exec_tools` 给**每个 tool call 一个
+// `tokio::spawn`**，而 MCP / memory / vision 在 `async fn` 里做同步阻塞
+// （MCP 握手 + `client.lock()` 往返最狠）。于是：
+//   · 2 个并行阻塞调用 ⇒ 2/2 全占死，整个宿主的 tokio 停摆 1000ms
+//   · 5 个调用 ⇒ 压成 ceil(5/2) × 1000 = 3000ms 串行（并行退化成 3 波）
+// 而 agent 一轮发 5 个调用是常态。
+//
+// ⚠️ 这**只是止血，不是治本**。8 个并行阻塞调用照样把 8 个 worker 占满
+// （实测 max gap 又回到 1000ms）。根因是那些工具在 poll 里同步阻塞 ——
+// 那一半得把同步段挪进 `spawn_blocking`，见 #903 的治本分层。
+//
+// 为什么是 8：实测只覆盖 2 和 8 两档。8 恰好是「8 个并行调用仍真并行」
+// 的边界（也就是本轮能撑住的并发上限），同时是这台机器 24 逻辑核的 1/3。
+// 没有量过 4 / 16 —— 不写没量过的比较。
+//
+// 守它的测试：`worker_threads_tests`（断言 runtime 真拿到这个数）。
+const WORKER_THREADS: usize = 8;
+
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     /// ⚠️ `Arc` 是为了让 **agent-status 的态势查询闭包**能持有同一份句柄
@@ -758,7 +782,7 @@ impl IdesAgentHost {
             + 'static,
     {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(WORKER_THREADS)
             .enable_all()
             .build()
             .map_err(|e| HostError::Kernel(format!("建 tokio runtime 失败: {e}")))?;
@@ -2423,5 +2447,46 @@ mod agent_tag_tests {
         assert!(agent_tag_sendable("legion/!"));
         assert!(agent_tag_sendable("legion/~"));
         assert!(!agent_tag_sendable("legion/ "));
+    }
+}
+
+/// #903：worker 数必须**真的接到 runtime 上**，且不许退回「不够用」的低值。
+#[cfg(test)]
+mod worker_threads_tests {
+    use super::{HostError, IdesAgentHost, WORKER_THREADS};
+
+    /// ⚠️ 这条能**真变红**：删掉 `with_credentials_and_factory` 里的
+    /// `.worker_threads(WORKER_THREADS)`，`num_workers()` 就变成 tokio 默认值
+    /// （= 核数 24），不等于常量 ⇒ 红。
+    ///
+    /// 它守的不是「数字是 8」，而是「**配置真的接上了**」——
+    /// 一个写了却没人用的常量，和「全部合规」长得一模一样。
+    #[test]
+    fn runtime_真的拿着声明的_worker_数() {
+        let host = IdesAgentHost::with_llm_factory(|_, _| {
+            Err(HostError::Kernel("测试不该走到建 client".into()))
+        })
+        .expect("建 host 不该需要真凭据");
+
+        assert_eq!(
+            host.rt.metrics().num_workers(),
+            WORKER_THREADS,
+            "runtime 实际 worker 数跟常量对不上 —— .worker_threads() 那行是不是被删了？"
+        );
+    }
+
+    /// 防回退：#903 实测 2 个并行 MCP 调用就能占死 2 个 worker（停摆 1000ms），
+    /// 5 个调用被压成 ceil(5/2) × 1000 = 3000ms 串行。
+    /// 而 agent 一轮发 5 个调用是常态 ⇒ 下界取实测能撑住的 8。
+    ///
+    /// ⚠️ `let` 绑定是故意的：直接写 `assert!(WORKER_THREADS >= 8)` 会触发
+    /// `clippy::assertions_on_constants`（常量断言被当成废话）。判据本身没变。
+    #[test]
+    fn worker_数不得低于实测能撑住的并发上限() {
+        let declared = WORKER_THREADS;
+        assert!(
+            declared >= 8,
+            "降到 {declared} 会让 5 个并行调用重新退化成一波串行（#903 实测）"
+        );
     }
 }
