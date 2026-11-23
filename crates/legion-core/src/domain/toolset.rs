@@ -95,10 +95,10 @@ impl PlatformToolset {
                 description: Some(
                     "把一份文档展示给用户看（PDF / markdown / HTML / 其他）。\n\
                      \n\
-                     ⚠️ 这是给用户看的，不是给自己读的 —— 读文件用 read。\n\
-                     ⚠️ 窗口里没有标注按钮 ⇒ 别对用户说「您可以在里面标注」。\n\
-                     ⚠️ 返回 showing: true 不代表他真看到了（viewer 坏掉照样 success）—— 要确认只能问。\n\
-                     · 场景：报告太长不适合刷屏聊天时，让用户自己在浏览器里看"
+                     ⚠️ 给用户看的，不是给自己读的 —— 读文件用 read。\n\
+                     ⚠️ 没有标注按钮 ⇒ 别对用户说「您可以在里面标注」。\n\
+                     ⚠️ showing: true 不代表他真看到了 —— 要确认只能问。\n\
+                     · 场景：报告太长不适合刷屏聊天时；HTML 进右栏，PDF/md 开外部窗口。"
                         .to_string(),
                 ),
                 input_schema: Some(serde_json::json!({
@@ -106,14 +106,13 @@ impl PlatformToolset {
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "要展示给用户的文件路径。**不传 = 读回当前展示的是哪份 + 有哪些标注**"
+                            "description": "要展示给用户的文件路径。相对路径**以你的家目录为基准**（跟 read / write / bash 同一条规则）。**不传 = 读回当前展示的是哪份**"
                         }
                     }
                 })),
                 ui_resource: None,
                 visibility: None,
             },
-
             // ⭐⭐ **让 agent 自己看图**（issue #194）—— 亲看回流，不转述。
             //
             // 判据：**模型自己能看，就不该先让一个模型描述再转述给另一个**

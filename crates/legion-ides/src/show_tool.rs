@@ -10,22 +10,31 @@
 //! 规则就有第二份了** —— core 那条会漂，而 agent 走的是这条路，
 //! 界面走的是另一条，两边迟早不一致。
 //!
-//! # ⚠️ 当前实现的一个诚实说明：`changed` 恒为 `[]`
+//! # `changed` 恒为 `[]` —— 这是对的，不是缺口
 //!
-//! 信封的第三格要求「这个动作改了什么」。但 `show()` **两种模式都不写 `shown` 状态**
-//! （HTML 走 `ShowMode::Embedded`，只把路径交给界面；其余走 `show_external`）——
-//! 只有 `show_inline`（PDF 标注那条旧路）会 `set_shown`。
+//! 信封的第三格（`docs/tool-design.md` §0.5.4）报的是**态势变化**，
+//! 也就是「这个动作改了什么」。`legion_show` **一个字节都不改**：
+//! 它只是把某份文件摆到用户眼前（HTML 走右栏，PDF/md 走外部窗口）。
 //!
-//! ⇒ 我们**拿不到可信的 `from`**。编一个 `from: null` 看起来像「之前没展示」，
-//! 那是撒谎 —— 用户可能刚看过另一份。
+//! ⇒ 跟读类工具一样 `changed: []`。编一个 `from: null` 反而像「之前没展示」
+//! —— 那是撒谎（用户可能刚看过另一份）。
 //!
-//! ⇒ 所以这里 `changed: []`，而「现在展示的是哪份」放在根字段 `shown.original`。
-//! **宁可少说，也不给一个会误导的对照。**
+//! ⭐ 「现在展示的是哪份」在**两处**：这次返回的根字段 `shown.original`，
+//! 以及空参调 `legion_show()` 的读回（`shown::current()`，三种模式都记）。
 //!
-//! ⚠️ 连带后果：空参调 `legion_show()`（读回当前）现在**总是返回「没有在展示」** ——
-//! 因为 `shown::current()` 只有 `show_inline` 会写。这是一个**已知的待补口子**
-//! （要修就在 embedded 那条路上补 `set_shown`），不是这次引入的回归。
+//! # ⭐ 相对路径以 **agent 的家** 为基准（2026-11-23，issue #910 发现 1）
+//!
+//! 跟 `read` / `write` / `bash` **完全同一条规则**（`fs_tools::FsScope::resolve`）。
+//!
+//! ⚠️ 这条以前是**两套语义**：fs 那套拼 agent 家，`document::show` 里那句
+//! `is_file()` 拼的却是 legion 进程的 cwd ⇒ agent 刚用 `write` 写成功的
+//! `tmp/报告.html`，转头 `legion_show("tmp/报告.html")` 报「文件不存在」。
+//! 而 agent 的合理推断是**「文件没写成功」**（然后重写 / 换路径 / 报告失败 —— 三条全错）。
+//!
+//! ⇒ 现在在**这一层**解（它是唯一既知道 agent 家、又在 `document::show` 上游的地方），
+//! 解完交给语义层的就是绝对路径 —— 跟 `main.rs::show_doc` 那条界面的路一样。
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -58,19 +67,24 @@ pub struct LegionShowTool {
     presenter: Option<Arc<dyn document::DocPresenter>>,
     /// 谁在展（给界面判断「该不该动当前会话的右栏」）。`None` = 探针/测试。
     agent_id: Option<String>,
+    /// ⭐ **相对路径的基准 —— agent 的家**（跟 `read` / `write` / `bash` 同一套语义）。
+    ///
+    /// ⚠️ 不能改成「进程 cwd」：那个东西 agent **无法预判**（它是壳启动的地方），
+    ///    而 agent 能预判自己的家（`read` / `write` 就在那儿）。
+    root: PathBuf,
 }
 
 impl LegionShowTool {
     /// 生产用：调真的 [`document::show`]。
     ///
-    /// ⚠️ 现在**不需要 scope**（`document::show` 自己管副本根目录），
-    /// 但签名仍收 `&LegionScope` —— 跟别的工具保持一致，将来若要
-    /// 「副本落在 agent 家里」也不用改装配点。
-    pub fn new(_scope: &LegionScope) -> Self {
+    /// ⭐ **`scope` 现在真的用上了**（issue #910 发现 1）：相对路径要按
+    /// `scope.workspace()`（agent 的家）解，跟 `read` / `write` 一致。
+    pub fn new(scope: &LegionScope) -> Self {
         Self {
             shower: Arc::new(document::show),
             presenter: None,
-            agent_id: _scope.agent_id().map(str::to_owned),
+            agent_id: scope.agent_id().map(str::to_owned),
+            root: scope.workspace().to_path_buf(),
         }
     }
 
@@ -85,14 +99,31 @@ impl LegionShowTool {
 
     /// 测试用：把「展示」换成一个可观察的假动作。
     pub fn with_shower(
-        _scope: &LegionScope,
+        scope: &LegionScope,
         f: impl Fn(&str) -> DocResult<ShowResult> + Send + Sync + 'static,
     ) -> Self {
         Self {
             shower: Arc::new(f),
             presenter: None,
-            agent_id: _scope.agent_id().map(str::to_owned),
+            agent_id: scope.agent_id().map(str::to_owned),
+            root: scope.workspace().to_path_buf(),
         }
+    }
+}
+
+/// ⭐ **相对路径 ⇒ 以 agent 家为基准**（跟 `read` / `write` / `bash` 同一条规则）。
+///
+/// 返回 `(解出来的路径, 是不是相对路径)` —— 第二格给报错文案用：
+/// 只有相对路径才需要解释「按什么解出来的」，绝对路径解释了反而噪音。
+///
+/// ⚠️ **不做 `..` 归一化** —— `FsScope::resolve` 也不做。
+/// 两边一致比「这里多做一点」重要（差一点就会又变成两套语义）。
+fn resolve_display_path(root: &Path, raw: &str) -> (String, bool) {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        (raw.to_string(), false)
+    } else {
+        (root.join(p).to_string_lossy().into_owned(), true)
     }
 }
 
@@ -176,11 +207,15 @@ impl Tool for LegionShowTool {
             }
 
             // ── 打开给用户看 ──
-            Some(path) => {
+            Some(raw) => {
+                // ⭐ **相对路径按 agent 家解**（跟 `read` / `write` / `bash` 同一条规则）——
+                //    issue #910 发现 1：以前这里原样透传，下游那句 `is_file()`
+                //    拼的是 legion 进程的 cwd，agent 根本无法预判。
+                let (target, was_relative) = resolve_display_path(&self.root, &raw);
                 let shower = self.shower.clone();
-                let target = path.clone();
+                let shown_target = target.clone();
                 // ⚠️ 起浏览器 / 等 CDP 是秒级的，必须进 spawn_blocking
-                let got = tokio::task::spawn_blocking(move || shower(&target))
+                let got = tokio::task::spawn_blocking(move || shower(&shown_target))
                     .await
                     .context("展示文档的任务挂了")?;
 
@@ -222,7 +257,19 @@ impl Tool for LegionShowTool {
                     // ⚠️ 打不开 = 这次调用**失败**（文件不存在 / server 没起来 / 没浏览器）。
                     //    用 `Err` 而不是信封 —— 它会进流水 `ok=false`，
                     //    agent 也更容易收敛到「改路径 / 报告环境问题」。
-                    Err(e) => Err(anyhow::anyhow!("{e}")),
+                    //
+                    // ⭐ 相对路径失败时**必须说清按什么解的**（issue #910 判据 1 的负向对照）：
+                    //    否则 agent 看到「文件不存在：/…/tmp/x.html」会以为文件没写成功。
+                    Err(e) => {
+                        let mut msg = format!("{e}");
+                        if was_relative {
+                            msg.push_str(&format!(
+                                "\n（你给的是相对路径「{raw}」，已按**你的家目录**解成：{target}\n\
+                                 跟 read / write / bash 同一条规则；要用别处的文件请直接给绝对路径。）"
+                            ));
+                        }
+                        Err(anyhow::anyhow!(msg))
+                    }
                 }
             }
         }
@@ -267,6 +314,109 @@ mod tests {
         assert_eq!(v["status"]["showing"], serde_json::json!(true));
         assert_eq!(v["status"]["mode"], serde_json::json!("external"));
         assert!(v["changed"].is_array(), "读/写操作都要给 changed，不能省");
+    }
+
+    // ─────────── 相对路径 ⇒ agent 家（2026-11-23，issue #910 发现 1）───────────
+
+    /// ⭐ 相对路径按 **agent 家** 解（跟 `read` / `write` / `bash` 同一条规则）。
+    ///
+    /// 这条钉的是「两套路径语义」那个病：以前 `legion_show("tmp/x.html")`
+    /// 拼的是 **legion 进程的 cwd** —— agent 根本无法预判，而它刚用 `write`
+    /// （拼 agent 家）成功写过同一个路径。
+    #[tokio::test]
+    async fn relative_path_is_resolved_against_the_agent_home() {
+        let home = std::path::Path::new("/home/adai");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rec = seen.clone();
+        let tool = LegionShowTool::with_shower(&LegionScope::bare(home), move |p| {
+            rec.lock().unwrap().push(p.to_string());
+            Ok(fake_shown(p))
+        });
+
+        let v = call(&tool, r#"{"path":"tmp/报告.html"}"#).await;
+
+        let want = home.join("tmp/报告.html").to_string_lossy().to_string();
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![want.clone()],
+            "相对路径要拼上 agent 家再交给展示器"
+        );
+        // ⭐ 回给 agent 的也必须是**绝对路径**（它下次要能直接拿去用）
+        assert_eq!(v["shown"]["original"], want);
+    }
+
+    /// ⚠️ **绝对路径不许被动**（加前缀 / 改写 = 擅自改用户的意图）。
+    #[tokio::test]
+    async fn absolute_path_is_left_untouched() {
+        // ⚠️ 用运行时临时目录，不写死 `/` 开头 —— 它在 Windows 上不是绝对路径
+        let abs = std::env::temp_dir()
+            .join("legion-show-abs.html")
+            .to_string_lossy()
+            .to_string();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rec = seen.clone();
+        let tool = LegionShowTool::with_shower(&LegionScope::bare("/home/adai"), move |p| {
+            rec.lock().unwrap().push(p.to_string());
+            Ok(fake_shown(p))
+        });
+
+        let args = serde_json::json!({ "path": abs }).to_string();
+        call(&tool, &args).await;
+
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [abs],
+            "绝对路径不该被动一个字节"
+        );
+    }
+
+    /// ⭐ **负向对照**：相对路径打不开时，报错必须说清「按什么解的」。
+    ///
+    /// 否则 agent 看到「文件不存在：/…/tmp/x.html」会以为**文件没写成功** ——
+    /// 然后重写 / 换路径 / 报告写失败，三条都是错的方向，而且都不会自愈。
+    #[tokio::test]
+    async fn relative_path_failure_says_what_base_it_used() {
+        let home = std::path::Path::new("/home/adai");
+        let tool = LegionShowTool::with_shower(&LegionScope::bare(home), |p| {
+            Err(DocError::Io(format!("文件不存在：{p}")))
+        });
+
+        let err = tool
+            .call(r#"{"path":"tmp/nope.html"}"#)
+            .await
+            .expect_err("打不开必须报错")
+            .to_string();
+
+        assert!(err.contains("相对路径"), "要说出这是相对路径：{err}");
+        assert!(err.contains("家目录"), "要说出基准是家目录：{err}");
+        let resolved = home.join("tmp/nope.html").to_string_lossy().to_string();
+        assert!(
+            err.contains(&resolved),
+            "要把解出来的绝对路径说出来（要包含 {resolved}）：{err}"
+        );
+    }
+
+    /// ⚠️ 绝对路径失败时**不**加那段解释 —— 跟它无关，加了是噪音。
+    #[tokio::test]
+    async fn absolute_path_failure_has_no_base_explanation() {
+        let abs = std::env::temp_dir()
+            .join("legion-show-nope.html")
+            .to_string_lossy()
+            .to_string();
+        let tool = LegionShowTool::with_shower(&LegionScope::bare("/home/adai"), |p| {
+            Err(DocError::Io(format!("文件不存在：{p}")))
+        });
+
+        let args = serde_json::json!({ "path": abs }).to_string();
+        let err = tool
+            .call(&args)
+            .await
+            .expect_err("打不开必须报错")
+            .to_string();
+
+        assert!(!err.contains("相对路径"), "绝对路径不该提相对路径：{err}");
+        assert!(!err.contains("家目录"), "绝对路径不该提家目录：{err}");
     }
 
     /// ⚠️ 空串 path 等同于没给（`.env` 式笔误），要走「读回当前」那条路。
