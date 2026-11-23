@@ -94,6 +94,10 @@ pub mod providers;
 /// 混了会让正在跟用户聊天的 agent 以为没人在看，然后不说话了。
 pub mod sensing;
 
+/// ⭐ `/` 技能补全面板的清单形状（#4 阶段 2）—— 跟感知块同一份数据源，
+/// 只是多带一个 `SKILL.md` 绝对路径。
+pub mod skill_catalog;
+
 /// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。
 ///
 /// | 原语 | 是什么 | 不是什么 |

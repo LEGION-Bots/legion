@@ -122,6 +122,20 @@ export function rankEntries(query: string, entries: PaletteEntry[]): Ranked[] {
 }
 
 /**
+ * 搜不到技能时的两条兜底的**文案来源**。
+ *
+ * ⚠️ 文案**不写在这里** —— `match.ts` 是纯函数层，零 i18n 依赖（
+ * 同 `check-i18n` 的判据：组件 / 逻辑层不许硬编码用户可见文案）。
+ * 调用方传 `t().palette.fallback*` 进来；测试传真实文案表验逐字一致。
+ */
+export type FallbackLabels = {
+	installLabel: (q: string) => string;
+	installInsert: (q: string) => string;
+	createLabel: (q: string) => string;
+	createInsert: (q: string) => string;
+};
+
+/**
  * 搜不到技能时的两条兜底（煊 2026-11-23 定稿）。
  *
  * | 面板显示 | 插进输入框的话 |
@@ -133,21 +147,21 @@ export function rankEntries(query: string, entries: PaletteEntry[]): Ranked[] {
  *
  * ⚠️ query 为空时返回 `[]`：空搜索不该弹「帮我找 **技能**」这种半句话。
  */
-export function fallbackEntries(query: string): TemplateEntry[] {
+export function fallbackEntries(query: string, labels: FallbackLabels): TemplateEntry[] {
 	const q = query.trim();
 	if (!q) return [];
 	return [
 		{
 			kind: "template",
 			template: "install",
-			label: `[装SKILL] 帮我找 ${q} 技能`,
-			insert: `帮我找 ${q} 技能，你可以用 npx skills 或者网上搜技能安装。`,
+			label: labels.installLabel(q),
+			insert: labels.installInsert(q),
 		},
 		{
 			kind: "template",
 			template: "create",
-			label: `[建SKILL] 创建 ${q} 技能`,
-			insert: `帮我创建 ${q} 技能`,
+			label: labels.createLabel(q),
+			insert: labels.createInsert(q),
 		},
 	];
 }

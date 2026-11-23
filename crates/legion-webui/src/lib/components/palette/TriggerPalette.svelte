@@ -12,6 +12,7 @@
 	import Sparkles from "@lucide/svelte/icons/sparkles";
 	import Terminal from "@lucide/svelte/icons/terminal";
 	import { Command, CommandEmpty, CommandItem, CommandList } from "$lib/components/ui/command/index.js";
+	import { t } from "$lib/i18n/index.svelte";
 	import type { PaletteIntent } from "$lib/palette/keys.js";
 	import { mapKey } from "$lib/palette/keys.js";
 	import { detailOf, fallbackEntries, labelOf, rankEntries, segmentsOf } from "$lib/palette/match.js";
@@ -22,7 +23,7 @@
 		mode?: PaletteMode;
 		/** 触发符之后已经打出来的词（宿主从编辑器里读） */
 		query?: string;
-		/** 候选数据源。`/` = 技能（阶段 2 的 IPC），`>` = 命令表 */
+		/** 候选数据源。`/` = 技能（`listSkills` 的返回），`>` = 命令表 */
 		entries?: PaletteEntry[];
 		/** 选中一条 —— 插什么由**宿主**决定（模板插文本、技能插卡） */
 		onpick?: (entry: PaletteEntry) => void;
@@ -32,6 +33,8 @@
 
 	let { open, mode = "skill", query = "", entries = [], onpick, onclose, class: className }: Props =
 		$props();
+
+	const m = $derived(t().palette);
 
 	/**
 	 * 面板里真正显示的条目。
@@ -43,7 +46,13 @@
 		const ranked = rankEntries(query, entries);
 		if (ranked.length > 0) return ranked;
 		if (mode !== "skill") return [];
-		return rankEntries("", fallbackEntries(query) as PaletteEntry[]);
+		const fb = fallbackEntries(query, {
+			installLabel: m.fallbackInstallLabel,
+			installInsert: m.fallbackInstallInsert,
+			createLabel: m.fallbackCreateLabel,
+			createInsert: m.fallbackCreateInsert,
+		});
+		return rankEntries("", fb as PaletteEntry[]);
 	});
 
 	let activeIndex = $state(0);
@@ -117,14 +126,14 @@
 	 */
 	const hint = $derived.by(() => {
 		const e = activeRow?.entry;
-		if (!e) return mode === "command" ? "没有匹配的命令" : "";
+		if (!e) return mode === "command" ? m.emptyCommand : "";
 		switch (e.kind) {
 			case "template":
-				return "插一句话到输入框，不替你发";
+				return m.hintTemplate;
 			case "skill":
-				return "插入技能卡，不替你发";
+				return m.hintSkill;
 			case "command":
-				return "选中即执行";
+				return m.hintCommand;
 		}
 	});
 </script>
@@ -138,7 +147,7 @@
 		<Command>
 			<div class="text-muted-foreground flex items-center gap-1.5 border-b px-3 py-1.5 text-xs">
 				<span class="font-mono">{mode === "skill" ? "/" : ">"}</span>
-				<span>{mode === "skill" ? "技能" : "命令"}</span>
+				<span>{mode === "skill" ? m.titleSkill : m.titleCommand}</span>
 				{#if query}
 					<span class="text-foreground font-mono">{query}</span>
 				{/if}
@@ -146,7 +155,7 @@
 
 			<CommandList>
 				{#if shown.length === 0}
-					<CommandEmpty>没有匹配的{mode === "skill" ? "技能" : "命令"}</CommandEmpty>
+					<CommandEmpty>{mode === "skill" ? m.emptySkill : m.emptyCommand}</CommandEmpty>
 				{:else}
 					{#each shown as row, i (keyOf(row.entry))}
 						{@const label = labelOf(row.entry)}

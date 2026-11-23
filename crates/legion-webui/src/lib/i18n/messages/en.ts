@@ -1270,6 +1270,29 @@ export const en: Messages = {
     tailMissing: "Couldn't read the output (the task may have just ended)",
   },
 
+  /** `/` `>` completion palette (#4) — pops up when typing a trigger in the composer. */
+  palette: {
+    titleSkill: "Skills",
+    titleCommand: "Commands",
+    emptySkill: "No matching skill",
+    emptyCommand: "No matching command",
+    hintTemplate: "Inserts a sentence — you still send it yourself",
+    hintSkill: "Inserts a skill card — you still send it yourself",
+    hintCommand: "Runs on select",
+    /**
+     * ⚠️ `insert*` 是发给 agent 的话，不是界面文案 —— 这里跟着 UI 语言走是权宜。
+     * 真该跟 agent 的 `language_fallback` 走（#859）。
+     *
+     * NOTE: intentionally kept in Chinese for now, same as the zh baseline, because
+     * the receiving end is the agent (whose language is decided server-side).
+     */
+    fallbackInstallLabel: (q: string) => `[Get SKILL] find me a ${q} skill`,
+    fallbackInstallInsert: (q: string) =>
+      `帮我找 ${q} 技能，你可以用 npx skills 或者网上搜技能安装。`,
+    fallbackCreateLabel: (q: string) => `[Make SKILL] create a ${q} skill`,
+    fallbackCreateInsert: (q: string) => `帮我创建 ${q} 技能`,
+  },
+
   /** Model picker (#619) — the two controls in the chat composer. */
   models: {
     model: "Model",

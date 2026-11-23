@@ -14,9 +14,22 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { fallbackEntries, matchLabel, rankEntries, segmentsOf } from "./match";
+import { fallbackEntries, matchLabel, rankEntries, segmentsOf, type FallbackLabels } from "./match";
 import { mapKey, parseTrigger, triggerOf } from "./keys";
 import type { PaletteEntry, SkillEntry } from "./types";
+import { zh } from "$lib/i18n/messages/zh";
+
+/**
+ * 真实文案表（中文基准）。
+ *
+ * ⚠️ 用真表而不是自己编一份 —— 那样「兜底文案跟消息表不一致」这个病永远测不出来。
+ */
+const L: FallbackLabels = {
+	installLabel: zh.palette.fallbackInstallLabel,
+	installInsert: zh.palette.fallbackInstallInsert,
+	createLabel: zh.palette.fallbackCreateLabel,
+	createInsert: zh.palette.fallbackCreateInsert,
+};
 
 /** 真实技能名样本（取 `~/.legion/skills` 里的真名，不是编的）。 */
 const REAL_NAMES = [
@@ -139,8 +152,10 @@ describe("⭐ 兜底的触发条件（用真技能名验）", () => {
 	});
 
 	it("0 结果时给出两条兜底，文本与煊的规格逐字一致", () => {
-		const fb = fallbackEntries("pdf");
+		const fb = fallbackEntries("pdf", L);
 		expect(fb).toHaveLength(2);
+		// ⚠️ 这里是**写死的规格**（煊 2026-11-23），不是从 zh 拿的 ——
+		// 从 zh 拿就等于「改了文案测试自动跟着改」，什么也没守。
 		expect(fb[0].label).toBe("[装SKILL] 帮我找 pdf 技能");
 		expect(fb[0].insert).toBe("帮我找 pdf 技能，你可以用 npx skills 或者网上搜技能安装。");
 		expect(fb[1].label).toBe("[建SKILL] 创建 pdf 技能");
@@ -148,21 +163,36 @@ describe("⭐ 兜底的触发条件（用真技能名验）", () => {
 	});
 
 	/**
+	 * ⚠️ 消息表里的文案 **必须与上面写死的规格一致** —— 不能两处各写一份。
+	 *
+	 * 这条守的是「有人在 zh.ts 里顺手改了措辞」：那会让界面上显示的话
+	 * 跟当初拍板的不一样，而没人会去翻 issue 对账。
+	 */
+	it("zh 消息表与规格一致", () => {
+		expect(zh.palette.fallbackInstallLabel("pdf")).toBe("[装SKILL] 帮我找 pdf 技能");
+		expect(zh.palette.fallbackInstallInsert("pdf")).toBe(
+			"帮我找 pdf 技能，你可以用 npx skills 或者网上搜技能安装。"
+		);
+		expect(zh.palette.fallbackCreateLabel("pdf")).toBe("[建SKILL] 创建 pdf 技能");
+		expect(zh.palette.fallbackCreateInsert("pdf")).toBe("帮我创建 pdf 技能");
+	});
+
+	/**
 	 * ⚠️ 「你可以用 npx skills…」那半句**只在 insert 里**，不进 label。
 	 * 它是说给 agent 听的，出现在面板上就是给用户看内部实现。
 	 */
 	it("那条 agent 文案不进 UI（label 里没有 npx）", () => {
-		const fb = fallbackEntries("pdf");
+		const fb = fallbackEntries("pdf", L);
 		for (const e of fb) expect(e.label).not.toContain("npx");
 	});
 
 	it("空 query 不产出兜底（不弹「帮我找 技能」这种半句话）", () => {
-		expect(fallbackEntries("")).toEqual([]);
-		expect(fallbackEntries("   ")).toEqual([]);
+		expect(fallbackEntries("", L)).toEqual([]);
+		expect(fallbackEntries("   ", L)).toEqual([]);
 	});
 
 	it("兜底条目的 detail 必须为空（描述行不该出现）", () => {
-		const fb = fallbackEntries("pdf");
+		const fb = fallbackEntries("pdf", L);
 		const ranked = rankEntries("", fb as PaletteEntry[]);
 		expect(ranked.every((r) => r.entry.kind === "template")).toBe(true);
 	});

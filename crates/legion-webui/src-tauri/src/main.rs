@@ -1681,6 +1681,8 @@ mod providers_cmds;
 mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
 mod registry_cmds;
+/// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
+mod skill_cmds;
 mod todo_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
@@ -2581,6 +2583,9 @@ fn main() {
             agent_cmds::agent_count_turns,
             agent_cmds::agent_is_busy,
             agent_cmds::agent_abort,
+            // ⭐ `/` 技能补全（#4 阶段 2）—— 数据源跟感知块同一份；
+            // 前端拿它填面板，也拿 `path` 插附件卡
+            skill_cmds::list_skills,
             list_platform_tools,
             get_account,
             diagnose_llm_auth,

@@ -1770,6 +1770,35 @@ export const zh = {
   },
 
   /**
+   * ⭐ `/` `>` 补全面板（#4）—— 输入框里打触发符弹出的那个面板。
+   *
+   * ⚠️ 三种提示条（`hint.*`）**必须分开**，不能写死一句：
+   * 用户选了技能却以为「已经发出去了」，下次就不敢按了。
+   *
+   * ⚠️ `fallback.insert*` 是**发给 agent 的话**，不是界面文案 ——
+   * 它跟着 UI 语言走是权宜（真该跟 agent 的 `language_fallback` 走，见 #859），
+   * 但既然用户也会在输入框里看到它，就一起收进消息表。
+   */
+  palette: {
+    /** 面板标题 —— 触发符旁边那两个字 */
+    titleSkill: "技能",
+    titleCommand: "命令",
+    /** 空态：过滤完一个都没有 */
+    emptySkill: "没有匹配的技能",
+    emptyCommand: "没有匹配的命令",
+    /** 底部提示条 —— 按选中的条目类型给不同说法 */
+    hintTemplate: "插一句话到输入框，不替你发",
+    hintSkill: "插入技能卡，不替你发",
+    hintCommand: "选中即执行",
+    /** 搜不到技能时的两条兜底 —— label 是界面文案，insert 是发给 agent 的话 */
+    fallbackInstallLabel: (q: string) => `[装SKILL] 帮我找 ${q} 技能`,
+    fallbackInstallInsert: (q: string) =>
+      `帮我找 ${q} 技能，你可以用 npx skills 或者网上搜技能安装。`,
+    fallbackCreateLabel: (q: string) => `[建SKILL] 创建 ${q} 技能`,
+    fallbackCreateInsert: (q: string) => `帮我创建 ${q} 技能`,
+  },
+
+  /**
    * ⭐ 模型选择器（#619）—— 聊天输入框里那两个控件。
    *
    * ⚠️ 文案分成三块，因为它们的**判据不一样**：
