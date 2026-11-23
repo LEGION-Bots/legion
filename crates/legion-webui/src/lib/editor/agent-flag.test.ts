@@ -1,14 +1,16 @@
 /**
- * 联网开关 store 的单测（#855）。
+ * 付费能力开关工厂的单测（#867 从 `websearch.test.ts` 抽出来并扩充）。
  *
  * ## 测什么 / 不测什么
  *
  * | 测 | 不测 |
  * |---|---|
  * | 默认关、load 读回、set/toggle 的内存态 | 真 IPC 读写（vitest 里没有 Tauri） |
- * | **per-agent 分桶**（A 开不影响 B、切 agent 重读） | `preferences.json` 的往返（Rust 侧有测试） |
- * | **写失败时内存值仍然生效**（用户点了就该看到变化） | 真 dgc 请求（那是 `websearch_tool` 的事） |
+ * | **per-agent 分桶**（A 开不影响 B、切 agent 重读） | `preferences.json` 的磁盘往返（Rust 侧有测试） |
+ * | **写失败时内存值仍然生效**（用户点了就该看到变化） | 真 dgc 请求（那是 `datapro_tool` 的事） |
  * | **读失败时按【关】处理**（保守方向） | |
+ * | ⭐⭐ **写一个能力不抹另一个**（`prefFileStorage` 那层） | |
+ * | ⭐ **两个能力的单例互不串**（`getAgentFlagStore` 按 key 分） | |
  *
  * ⚠️ 「写失败仍然生效」这一条不是宽容，是**判据**：
  * 用户点一下按钮必须立刻看到变化 —— 磁盘问题不该让按钮看起来没反应。
@@ -16,18 +18,26 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { createStore, memoryStorage, type WebSearchStorage } from "./websearch.svelte";
+import {
+  createAgentFlagStore,
+  getAgentFlagStore,
+  memoryPrefFile,
+  memoryStorage,
+  prefFileStorage,
+  resetAgentFlagSingletons,
+  type AgentFlagStorage,
+} from "./agent-flag.svelte";
 
-describe("websearch store", () => {
+describe("agent-flag store", () => {
   it("默认是关（开局不花钱）", () => {
-    const store = createStore(memoryStorage());
+    const store = createAgentFlagStore(memoryStorage());
     expect(store.value).toBe(false);
     expect(store.ready).toBe(false);
     expect(store.agent).toBe(null);
   });
 
   it("load 从存储读回 true", async () => {
-    const store = createStore(memoryStorage({ t2: true }));
+    const store = createAgentFlagStore(memoryStorage({ t2: true }));
     await store.load("t2");
     expect(store.value).toBe(true);
     expect(store.ready).toBe(true);
@@ -35,7 +45,7 @@ describe("websearch store", () => {
   });
 
   it("没设过 ⇒ 关，且 ready 也为 true（区分「还没读」和「读了是关」）", async () => {
-    const store = createStore(memoryStorage());
+    const store = createAgentFlagStore(memoryStorage());
     await store.load("t2");
     expect(store.value).toBe(false);
     expect(store.ready).toBe(true);
@@ -44,7 +54,7 @@ describe("websearch store", () => {
   // ⭐⭐ 这个 store 从「全局 bool」改成「per-agent」的**存在理由**
   describe("per-agent 分桶", () => {
     it("A 开着不影响 B（切过去要重读）", async () => {
-      const store = createStore(memoryStorage({ a: true, b: false }));
+      const store = createAgentFlagStore(memoryStorage({ a: true, b: false }));
 
       await store.load("a");
       expect(store.value, "a 开着").toBe(true);
@@ -55,7 +65,7 @@ describe("websearch store", () => {
 
     it("切 agent 之后写的是**新 agent** 那一格", async () => {
       const storage = memoryStorage({ a: true, b: false });
-      const store = createStore(storage);
+      const store = createAgentFlagStore(storage);
 
       await store.load("a");
       store.set(false); // 关掉 a
@@ -70,7 +80,7 @@ describe("websearch store", () => {
     });
 
     it("没有 agent ⇒ 关（不是「保持上一个 agent 的值」）", async () => {
-      const store = createStore(memoryStorage({ a: true }));
+      const store = createAgentFlagStore(memoryStorage({ a: true }));
       await store.load("a");
       expect(store.value).toBe(true);
 
@@ -81,14 +91,14 @@ describe("websearch store", () => {
 
     it("同一个 agent 重复 load 不重读（否则会把刚写入的值盖回文件里的旧值）", async () => {
       let loads = 0;
-      const storage: WebSearchStorage = {
+      const storage: AgentFlagStorage = {
         load: async () => {
           loads++;
           return false;
         },
         save: async () => {},
       };
-      const store = createStore(storage);
+      const store = createAgentFlagStore(storage);
 
       await store.load("a");
       await store.load("a");
@@ -99,7 +109,7 @@ describe("websearch store", () => {
     /**
      * ⭐⭐ **切 agent 的并发竞态**（这条是验出来的真 bug，不是防御性编程）
      *
-     * `WebSearchToggle` 用 `$effect` 调 `load(agentId)` —— 切 agent 时两次 `load`
+     * 组件用 `$effect` 调 `load(agentId)` —— 切 agent 时两次 `load`
      * **并发**在飞，谁后回来谁写 `value`。所以「A 慢 B 快」时，A 的**迟到**结果
      * 会盖掉 B 的 —— 界面显示 A 的开关状态，而那个按钮现在属于 B。
      *
@@ -110,14 +120,14 @@ describe("websearch store", () => {
     it("切 agent 时迟到的结果不许覆盖新的（并发 load）", async () => {
       // 手动控制两个 load 的 resolve 时机：a 开、b 关，先放 b、后放 a
       const gates: Record<string, () => void> = {};
-      const storage: WebSearchStorage = {
+      const storage: AgentFlagStorage = {
         load: (id) =>
           new Promise<boolean>((resolve) => {
             gates[id] = () => resolve(id === "a");
           }),
         save: async () => {},
       };
-      const store = createStore(storage);
+      const store = createAgentFlagStore(storage);
 
       const pa = store.load("a"); // 领号 1
       const pb = store.load("b"); // 领号 2
@@ -137,7 +147,7 @@ describe("websearch store", () => {
     /**
      * ⭐ **本地决定也是「最新的一次」—— 它必须让在飞的 `load` 作废。**
      *
-     * `WebSearchToggle` 的按钮只在 `!agentId` 时禁用，**加载中不禁用**，
+     * 按钮只在 `!agentId` 时禁用，**加载中不禁用**，
      * 所以这个时序用户真能撞上：切 agent → load 在飞 → 立刻点开关 → load 才回来。
      *
      * 没有这条，结果是「界面关 / 文件开」：用户以为没开就没去关，
@@ -145,11 +155,11 @@ describe("websearch store", () => {
      */
     it("set 之后，在飞的 load 不许把用户点的值盖回去", async () => {
       let release!: (v: boolean) => void;
-      const storage: WebSearchStorage = {
+      const storage: AgentFlagStorage = {
         load: () => new Promise<boolean>((resolve) => (release = resolve)),
         save: async () => {},
       };
-      const store = createStore(storage);
+      const store = createAgentFlagStore(storage);
 
       const pending = store.load("b"); // 在飞
       store.set(true); // 用户立刻点开关
@@ -166,7 +176,7 @@ describe("websearch store", () => {
 
   it("set 立刻改内存，并落盘到当前 agent 那一格", async () => {
     const storage = memoryStorage();
-    const store = createStore(storage);
+    const store = createAgentFlagStore(storage);
     await store.load("t2");
 
     store.set(true);
@@ -178,7 +188,7 @@ describe("websearch store", () => {
   });
 
   it("toggle 翻转", async () => {
-    const store = createStore(memoryStorage());
+    const store = createAgentFlagStore(memoryStorage());
     await store.load("t2");
     store.toggle();
     expect(store.value).toBe(true);
@@ -189,7 +199,7 @@ describe("websearch store", () => {
   it("没有 agent 时 set：内存生效但留一条日志（不静默吞）", async () => {
     const save = vi.fn(async () => {});
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const store = createStore({ load: async () => false, save });
+    const store = createAgentFlagStore({ load: async () => false, save });
 
     store.set(true);
     expect(store.value).toBe(true);
@@ -200,14 +210,14 @@ describe("websearch store", () => {
   });
 
   it("写失败：内存值仍然生效，但不吞掉错误（有 console.error）", async () => {
-    const boom: WebSearchStorage = {
+    const boom: AgentFlagStorage = {
       load: async () => false,
       save: async () => {
         throw new Error("写盘失败");
       },
     };
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const store = createStore(boom);
+    const store = createAgentFlagStore(boom);
     await store.load("t2");
 
     store.set(true);
@@ -222,19 +232,146 @@ describe("websearch store", () => {
   });
 
   it("读失败：按【关】处理，且不阻塞 ready", async () => {
-    const boom: WebSearchStorage = {
+    const boom: AgentFlagStorage = {
       load: async () => {
         throw new Error("读不了");
       },
       save: async () => {},
     };
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const store = createStore(boom);
+    const store = createAgentFlagStore(boom);
 
     await store.load("t2");
 
     expect(store.value).toBe(false);
     expect(store.ready).toBe(true);
     spy.mockRestore();
+  });
+});
+
+/**
+ * ⭐⭐⭐ **整份覆盖那一层**（#867 §4.3）—— 本单最可能踩的坑。
+ *
+ * 这一组必须用 `memoryPrefFile` + `prefFileStorage`，**不能用 `memoryStorage`**：
+ * 后者每个 store 一张独立的表，压根不会互相覆盖，测出来的绿是假的。
+ */
+describe("prefFileStorage：写一个键不抹别的（#867 §4.3）", () => {
+  it("写 dataPro 之后，webSearch 的每一格都原样", async () => {
+    const { io, read } = memoryPrefFile({
+      webSearch: { t2: true, cet: false, er: true },
+      submitMode: "send",
+    });
+
+    const dp = prefFileStorage(io, "dataPro");
+    await dp.save("t2", true);
+
+    const after = read();
+    expect(
+      after.webSearch,
+      "⚠️ 联网开关被抹掉 = 用户以为一直开着、实际下一轮没工具",
+    ).toEqual({ t2: true, cet: false, er: true });
+    expect(after.dataPro, "新键要真的写进去").toEqual({ t2: true });
+    expect(after.submitMode, "别的偏好也不能丢").toBe("send");
+  });
+
+  it("写 webSearch 之后，dataPro 的每一格都原样（反方向）", async () => {
+    const { io, read } = memoryPrefFile({
+      dataPro: { t2: true, cet: true },
+    });
+
+    await prefFileStorage(io, "webSearch").save("er", true);
+
+    expect(read().dataPro, "⚠️ 反方向同样会咬人").toEqual({
+      t2: true,
+      cet: true,
+    });
+  });
+
+  it("写一个 agent 的格子，不动同一个键下别的 agent", async () => {
+    const { io, read } = memoryPrefFile({ dataPro: { t2: true, cet: true } });
+
+    await prefFileStorage(io, "dataPro").save("t2", false);
+
+    expect(read().dataPro).toEqual({ t2: false, cet: true });
+  });
+
+  it("本版本不认识的键（unknown）在写回时原样保留", async () => {
+    const { io, read } = memoryPrefFile({ futurePref: "whatever" });
+
+    await prefFileStorage(io, "dataPro").save("t2", true);
+
+    expect(read().futurePref, "丢了就是用户设置被静默删除").toBe("whatever");
+  });
+
+  it("两个 store 共用一个 io，各自只读自己那个键", async () => {
+    const { io } = memoryPrefFile({
+      webSearch: { t2: true },
+      dataPro: { t2: false },
+    });
+
+    const ws = createAgentFlagStore(prefFileStorage(io, "webSearch"));
+    const dp = createAgentFlagStore(prefFileStorage(io, "dataPro"));
+
+    await ws.load("t2");
+    await dp.load("t2");
+
+    expect(ws.value, "webSearch 开").toBe(true);
+    expect(dp.value, "dataPro 关 —— 两个键不能串").toBe(false);
+  });
+
+  it("读不到整份文件时仍然把这次改动存下去（不因此拒绝写）", async () => {
+    let file: Record<string, unknown> = { dataPro: { cet: true } };
+    const io = {
+      read: async () => {
+        throw new Error("读不到");
+      },
+      write: async (prefs: Record<string, unknown>) => {
+        file = prefs;
+        return true;
+      },
+    };
+
+    await prefFileStorage(io as never, "dataPro").save("t2", true);
+
+    expect(file.dataPro, "读失败也要能写 —— 至少这一次改动不丢").toEqual({
+      t2: true,
+    });
+  });
+
+  it("写盘返回 false ⇒ reject（不能静默）", async () => {
+    const { io } = memoryPrefFile();
+    const failing = {
+      read: io.read,
+      write: async () => false,
+    };
+
+    await expect(prefFileStorage(failing, "dataPro").save("t2", true)).rejects.toThrow(
+      /写盘失败/,
+    );
+  });
+
+  it("只有严格的 true 算开（字符串 \"false\" 不算）", async () => {
+    const { io } = memoryPrefFile({
+      dataPro: { t2: "false" as unknown as boolean },
+    });
+
+    expect(await prefFileStorage(io, "dataPro").load("t2")).toBe(false);
+  });
+});
+
+describe("单例按能力分（不能串）", () => {
+  it("webSearch 和 dataPro 拿到的是两个不同实例", () => {
+    resetAgentFlagSingletons();
+    const a = getAgentFlagStore("webSearch");
+    const b = getAgentFlagStore("dataPro");
+    expect(a).not.toBe(b);
+
+    resetAgentFlagSingletons();
+  });
+
+  it("同一个键拿到同一个实例", () => {
+    resetAgentFlagSingletons();
+    expect(getAgentFlagStore("dataPro")).toBe(getAgentFlagStore("dataPro"));
+    resetAgentFlagSingletons();
   });
 });

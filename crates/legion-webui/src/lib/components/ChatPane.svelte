@@ -28,7 +28,7 @@
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { Button, buttonVariants } from "$lib/components/ui/button/index.js";
   import ModelPicker from "$lib/models/ModelPicker.svelte";
-  import WebSearchToggle from "$lib/editor/WebSearchToggle.svelte";
+  import CapabilityChip from "$lib/editor/CapabilityChip.svelte";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal, PanelRight } from "@lucide/svelte";
   import { createProcessesStore } from "$lib/processes/store.svelte";
@@ -1400,16 +1400,31 @@
           </InputGroup.Button>
 
           <!--
-            ⭐ 联网搜索开关（#855）—— 紧挨附件按钮。
+            ⭐ 付费能力开关（#855 联网 / #867 调研）—— 紧挨附件按钮。
 
-            ⚠️ 它**在弹簧左边**（也就是「左下角」这一组）：这一排的语义是
-               「这一条消息怎么发出去的」——附件是、联网也是。
+            ⚠️ 它们**在弹簧左边**（也就是「左下角」这一组）：这一排的语义是
+               「这一条消息怎么发出去的」——附件是、联网是、查专业数据集也是。
                右边的模型 / 强度 / 发送是「谁来答、什么时候发」，不同一类。
+
+            ⚠️ 顺序有意义：**先找线索（联网），再取证（调研）** ——
+               跟真实尽调的三步对应（见 chip 里那段注释）。
 
             ⚠️ `disabled={!agent}` 跟附件按钮同一个门：没有 agent 时
                没有「下一轮」可言，点了也白点。
+
+            ⚠️ ⚠️ **两颗都靠 `CapabilityChip` 的一个实例渲染**，别在这里
+               写 `{#if}` 区分能力 —— 区分逻辑在组件里（按 capability 查图标与文案）。
           -->
-          <WebSearchToggle agentId={agent?.id ?? null} disabled={!agent} />
+          <CapabilityChip
+            capability="webSearch"
+            agentId={agent?.id ?? null}
+            disabled={!agent}
+          />
+          <CapabilityChip
+            capability="dataPro"
+            agentId={agent?.id ?? null}
+            disabled={!agent}
+          />
 
           <!-- 弹簧：把下面那三个推到最右（原来靠 .lg-sp 的 flex:1） -->
           <span class="flex-1"></span>
