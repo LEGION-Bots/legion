@@ -37,9 +37,66 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 2481560（2026-11-21），按时间顺序：
+# 当前 rev = fa351cb（2026-11-23），按时间顺序：
 #
-#   ✅ d0bdf2f → 2481560（2026-11-21）—— **本次**（跨两个提交，只有一条改行为）
+#   ✅ 2481560 → fa351cb（2026-11-23）—— **本次**（跨 6 个提交：4 改行为 + 2 纯文档）
+#
+#     · 75d4d9d / ab0e240 / e56de1d / fa351cb
+#       ⭐⭐ **工具名的唯一判据 + 两个出口的闸**（ides-core #86 / PR #87，shi 修的）
+#
+#       病：私有 MCP 的 server_id 带点（`qualify("weixin", Some("luigi"))` → `luigi.weixin`，
+#           入口拦不住，是拼出来的）⇒ `spec().name` = `mcp_luigi.weixin__channel_emit`，
+#           违反 `^[a-zA-Z0-9_-]+$`。带点只是**恰好**被撞见；空格 / 中文同理。
+#
+#       legion 侧已经修了**闸 1**（#892 / PR #893，t1）：`workbench_tool.rs::llm_safe`
+#       —— 管的是发给 provider 的 `tools[]` 数组。
+#
+#       ⚠️ **闸 1 管不到历史回放**，这是这次升级的真正理由：
+#          `MemoryHistoryHook` 无条件装配（`agent.rs`），取数走 `store.recent_raw(20)`，
+#          翻译时 `name: c.name.clone()` **逐字照抄**，插进 `messages[1..]`。
+#          ⇒ raw 里的 `mcp_luigi.mail__send` 原样回到上下文，模型看到
+#          「上一轮我自己这么调还成功了」就**照抄** ⇒ ToolSet 里没有这个名字
+#          ⇒ 只收到一句裸的「未知工具」⇒ **直接放弃这一轮**。
+#
+#          实测（2026-11-23，五组探针，经自建网关）：
+#            provider **不校验** messages 里的历史 tool_call 名 → HTTP 200
+#            ⇒ 旧的脏 raw **不会 400**，但会诱使模型照抄一个不存在的名字。
+#            （这也是这个 bug 能藏几个月的原因：本机网关连 tools[] 带空格都收，
+#              本地永远复现不出来 ⇒ **别拿本机结果推断官方行为**。）
+#
+#          报错文案的差别（同一份历史，只换文案）：
+#            | `未知工具: mcp_luigi.mail__send`               | finish=stop，回「发送失败了」 |
+#            | `未知工具: X（可用列表里是 Y，请用那个重试）`    | 改用正名，**重试成功** |
+#            ⇒ **裸报错 = 白丢一轮**。这是闸 3 存在的全部理由。
+#
+#       所以上游加了两道：
+#         闸 2 `gnm_memory.rs::from_raw_message` —— 回放出口转码。**raw 本身一个字不动**
+#              （里面那条非法名是「当时真的这么调了」的事实；改它就是伪造历史，
+#               和审计库里那 1,210 条同一个道理）。
+#         闸 3 `agent.rs::call_one` —— 未知工具的报错带**建议名**，turn 继续。
+#
+#       ⚠️ **这份 raw 不修、不迁、不清洗**：闸 2 在注入上下文之前转码，模型无从照抄
+#          ⇒ 用户升级即可，库不用动、不用备份、不用写迁移脚本。
+#
+#       ⚠️ 撞击风险不小，所以这里要留话：11 个 agent 的私有 MCP 全是这种名字
+#          （`mcp_er.gitea` / `mcp_pax.gitea` / `mcp_rush.gitea` …）。大家没炸，
+#          只因为都在 magpie 后面被洗过名。**谁切私人 key 直连，当天全挂。**
+#
+#       ⚠️ legion 侧**这次升级不需要改代码**：只是新增 pub 函数，不改任何签名。
+#          行为变化只有一条 —— 未知工具的报错文案多了建议名。
+#
+#       ⏭ 遗留（**不阻塞**，故意不塞进这次升级，保持单变量）：
+#          `workbench_tool.rs::llm_safe` 与上游 `tool_name::sanitize_tool_name`
+#          现在是**两份等价实现**（逐字符映射，保留集 `is_ascii_alphanumeric()|_|-`
+#          与填充 `_` 都相同 ⇒ `sanitize(A+B) == sanitize(A)+sanitize(B)`，
+#          legion「分段洗再拼」与上游「整串洗」**数学同构**）。
+#          谁只改一边，症状就是「回放名 ≠ 注册名」——正是这次要防的那个错。
+#          ⇒ 应当让 `llm_safe()` 直接调上游那个函数，判据只留一份。
+#
+#     · a8d40af / e722821  纯文档（AGENTS.md + docs/research/memory-recall-quadrants.md）
+#              记「main 锁 13 天没生效」+ bigram 的三次选择。**零代码改动**。
+#
+#   ✅ d0bdf2f → 2481560（2026-11-21）（跨两个提交，只有一条改行为）
 #
 #     · 2481560  ⭐⭐ **切分换回相邻双字（bigram）—— 真词不再缺席**
 #                （ides-core Refs #81 / #84，shi 修的）
@@ -388,11 +445,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "2481560bde0c973887abd106a48d877a19c5e842" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "fa351cbe0ad7b577e9de7ff3e467db20ff545dfe" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "2481560bde0c973887abd106a48d877a19c5e842" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "fa351cbe0ad7b577e9de7ff3e467db20ff545dfe" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
