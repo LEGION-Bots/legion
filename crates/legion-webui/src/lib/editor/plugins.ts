@@ -1,21 +1,26 @@
 /**
  * MarkdownInput 用到的 ProseMirror 插件集。
  *
- * 三个插件，各管一件事：
+ * 四个插件，各管一件事：
  *   1. `makePlaceholder`  —— 空文档时显示占位文字（**响应式**：切语言会跟着变）
  *   2. `makeSmartPaste`   —— 粘贴「单条路径文本」时自动变卡片
  *   3. `makeEnterBehavior`—— Enter / Shift+Enter / Cmd+Enter 的语义分档
+ *   4. `makeTriggerPalette` —— `/` `>` 补全面板的**文档侧**（#4 阶段 3）
  *
- * ⚠️ 三个都在**创建链**里 `.use()`，不能事后 `editor.use()` —— 见 makeEnterBehavior 的注释（P5）。
+ * ⚠️ 四个都必须在**创建链**里 `.use()`，不能事后 `editor.use()` —— 见 makeEnterBehavior 的注释（P5）。
  */
 
 import { $prose } from "@milkdown/kit/utils";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type { EditorState } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { ipc } from "$lib/ipc";
 import { baseName, isImagePath } from "./attachment";
 import { createBrokenChip } from "$lib/markdown/img-fallback";
 import { decideEnter, type SubmitMode } from "./enter";
+import { resolveTrigger, tokenKey, type PaletteState } from "$lib/palette/trigger";
+import type { PaletteMode } from "$lib/palette/types";
 
 
 /**
@@ -381,4 +386,155 @@ export function makeEnterBehavior(
         },
       })
   );
+}
+
+/* ══════════════════════════════════════════════════════════════
+   `/` `>` 补全面板的文档侧（#4 阶段 3）
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * 光标前、**同一段落内**的文本。不在文本块里返回 `null`。
+ *
+ * ⚠️ 叶子节点（附件卡）用 `\ufffc` 占位 —— 它**不是空白**，所以
+ * `[卡]ver` 里的 `ver` 前面不是词首 ⇒ 不会误触发。
+ * 用 `""` 当 leafText 的话卡片会被抹掉，`/[卡]ver` 就退化成 `/ver` 而误触发。
+ */
+export function textBeforeCaret(state: EditorState): string | null {
+	const sel = state.selection;
+	if (!sel.empty) return null;
+	const $pos = sel.$from;
+	// 只认文本块（paragraph）。光标选中整块 / 在全选状态时不判。
+	if (!$pos.parent.isTextblock) return null;
+	return $pos.parent.textBetween(0, $pos.parentOffset, undefined, "\ufffc");
+}
+
+/** 面板状态 + 要在文档里删掉的那一段（`[from, to)`）。 */
+export type TriggerSnapshot = {
+	palette: PaletteState;
+	span: { from: number; to: number } | null;
+};
+
+/**
+ * 从编辑状态推导面板该不该开。**纯读，不改文档。**
+ *
+ * @param dismissed 上一次 Esc 记下的 token（`null` = 无抑制）
+ * @returns `nextDismissed` 是下一轮该存的值 —— 由调用方保存，本函数不持有状态。
+ */
+export function snapshotTrigger(
+	state: EditorState,
+	dismissed: string | null
+): TriggerSnapshot & { nextDismissed: string | null } {
+	const before = textBeforeCaret(state);
+	if (before === null) {
+		return { palette: { open: false }, span: null, nextDismissed: null };
+	}
+
+	const r = resolveTrigger(before, dismissed);
+	if (!r.state.open) {
+		return { palette: r.state, span: null, nextDismissed: r.dismissed };
+	}
+
+	// ⚠️ `from` 用 `$pos.start() + start`（块内起点 + 段内偏移），不是
+	//    `$pos.from - before.length + start` —— 后者在有叶子节点时也对，
+	//    但 `textBetween` 已经把叶子换成 1 个字符，长度对不上，会偏。
+	const base = state.selection.$from.start();
+	return {
+		palette: r.state,
+		span: { from: base + r.state.start, to: state.selection.from },
+		nextDismissed: r.dismissed,
+	};
+}
+
+/**
+ * `/` `>` 补全面板的 ProseMirror 插件。
+ *
+ * ## ⚠️ 它只做三件事，一样都不多做
+ *
+ * | 做什么 | 为什么在这儿 |
+ * |---|---|
+ * | `view.update` 里重算状态 → 回调宿主 | 只有 PM 知道文档/选区变了；宿主自己监听 keydown 会漏粘贴、撤消、鼠标点 |
+ * | 面板开着时 **Esc** 关掉并记下抑制键 | 抑制键得住在插件作用域（每个输入框一份），而且 Esc 必须在 `makeEnterBehavior` **之前**被吃掉，否则会冒泡关掉抽屉 |
+ * | 面板开着时把其它键转给宿主 | 宿主决定吃不吃（它才知道有几条候选） |
+ *
+ * ## ⚠️ 必须在**创建链**里 `.use()`
+ *
+ * 同 `makeEnterBehavior` 的坑 P5：事后 `editor.use()` 能拦住键但回调不跑。
+ *
+ * ## ⚠️ 为什么「开关」不是插件自己的布尔量
+ *
+ * 它是**从文本推导**的（见 `palette/trigger.ts` 的头注释）——
+ * 插件只缓存**最近一次推导结果**用于键盘分流，不持有独占状态。
+ */
+export function makeTriggerPalette(opts: {
+	/** 状态变了（含 Esc 关闭 / 打字 / 光标移动） */
+	onState: (snap: TriggerSnapshot) => void;
+	/** 面板开着时把键交给宿主。返回 `true` = 已消费（插件负责 preventDefault） */
+	onKey: (key: string) => boolean;
+	/**
+	 * 这个模式要不要接（缺省 `["skill"]`）。
+	 *
+	 * ⚠️ **阶段 3 只接了 `/`**。`>` 的命令表是阶段 4 的 —— 现在就接的话
+	 * 用户打 `>cd` 会弹出一个「没有匹配的命令」的空面板，比没反应更让人迷惑。
+	 */
+	enabledModes?: PaletteMode[];
+	/** 输入框被禁用时不接（`:disabled` 时用户不该还能开面板） */
+	isEnabled?: () => boolean;
+}) {
+	/** 上一次 Esc 记下的 token。**每个输入框实例一份**（工厂作用域） */
+	let dismissed: string | null = null;
+	/** 最近一次推导结果 —— 键盘分流要知道面板开没开 */
+	let last: TriggerSnapshot = { palette: { open: false }, span: null };
+
+	const modes = opts.enabledModes ?? ["skill"];
+	const accepts = (snap: TriggerSnapshot) =>
+		snap.palette.open && modes.includes(snap.palette.mode) && (opts.isEnabled?.() ?? true);
+
+	return $prose(
+		() =>
+			new Plugin({
+				key: new PluginKey("lg-trigger-palette"),
+				props: {
+					handleKeyDown(_view, e) {
+						/*
+						 * ⚠️ **输入法组字期间一个键都不碰。**
+						 *
+						 * 组字时按回车是「选字」，不是「选中候选」。不判的话
+						 * 中文用户打 /pdf 再按回车选「报」字，面板会先抢走回车。
+						 * `keyCode === 229` 是老 WebKit 的「组字中」，两个都判。
+						 */
+						if (e.isComposing || e.keyCode === 229) return false;
+
+						if (!last.palette.open) return false;
+
+						/*
+						 * Esc 由这里吃掉（不交给宿主）：
+						 * · 面板开着时，抽屉**不该**关 —— 用户想关的是面板
+						 * · 抑制键必须记在插件作用域里
+						 * 面板关着时这里直接 `return false`，Esc 照旧冒泡（原行为）。
+						 */
+						if (e.key === "Escape") {
+							dismissed = tokenKey(last.palette.mode, last.palette.start);
+							last = { palette: { open: false }, span: null };
+							opts.onState(last);
+							return true;
+						}
+
+						return opts.onKey(e.key);
+					},
+				},
+				view: () => ({
+					update(view: EditorView, prev: EditorState) {
+						// 文档和选区都没动 ⇒ 面板不可能变（省一次字符串拼接）
+						if (view.state.doc.eq(prev.doc) && view.state.selection.eq(prev.selection)) {
+							return;
+						}
+						const snap = snapshotTrigger(view.state, dismissed);
+						dismissed = snap.nextDismissed;
+						last = accepts(snap) ? snap : { palette: { open: false }, span: null };
+						opts.onState(last);
+					},
+					destroy() {},
+				}),
+			})
+	);
 }

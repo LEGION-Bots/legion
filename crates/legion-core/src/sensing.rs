@@ -832,14 +832,36 @@ pub struct FsSkillSource {
     root: std::path::PathBuf,
 }
 
+/// 扫到的**一本** skill：感知块要的条目 + 它的 `SKILL.md` **绝对路径**。
+///
+/// ## ⚠️ 为什么要有 `path`（`SkillEntry` 里故意没有）
+///
+/// | 消费者 | 要不要路径 |
+/// |---|---|
+/// | 感知块（`SkillSensor`） | ❌ 根只在标题写一次（每行写一遍 = 每轮白付 ~2000 字符）|
+/// | `/` 补全面板（IPC `list_skills`） | ✅ **要** —— 选中后要插附件卡，前端拼不出来 |
+///
+/// ## ⚠️⚠️ 路径必须用**目录名**拼，不能用 `entry.name`
+///
+/// `name` 来自 frontmatter，**缺省时**才回落目录名 —— 两者**可以不一致**
+/// （43 本实测 0 本，但结构上允许）。用 `name` 拼出来的路径指向一个不存在的文件，
+/// 而它看起来完全正常：卡片插进去、agent 去 `read` 时才发现路径是错的。
+pub struct ScannedSkill {
+    pub entry: SkillEntry,
+    /// 这一步保证**存在的**那个文件的绝对路径（`<根>/<目录名>/SKILL.md`）。
+    pub path: std::path::PathBuf,
+}
+
 impl FsSkillSource {
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
         Self { root: root.into() }
     }
-}
 
-impl SkillSource for FsSkillSource {
-    fn scan(&self) -> Vec<SkillEntry> {
+    /// 扫一遍，**带上每本的 `SKILL.md` 绝对路径**。
+    ///
+    /// ⚠️ 这是唯一实现 —— [`SkillSource::scan`] 是它的投影。
+    /// 两条各写一遍的话，「面板里有一本、感知块里没有」这种漂移迟早发生。
+    pub fn scan_entries(&self) -> Vec<ScannedSkill> {
         let mut out = Vec::new();
 
         // ⚠️ 目录不存在是**常态**（新机器一本都没装）—— 不 warn、不报错。
@@ -852,7 +874,8 @@ impl SkillSource for FsSkillSource {
                 continue;
             }
             let dir_name = e.file_name().to_string_lossy().into_owned();
-            let Ok(text) = read_head(&e.path().join("SKILL.md"), SKILL_HEAD_BYTES) else {
+            let md_path = e.path().join("SKILL.md");
+            let Ok(text) = read_head(&md_path, SKILL_HEAD_BYTES) else {
                 // 没有 SKILL.md（或读不动）⇒ 这根本不是一本 skill。静默跳过是对的：
                 // 用户可能在这层放别的东西，为它喊一声只会刷屏。
                 continue;
@@ -909,12 +932,55 @@ impl SkillSource for FsSkillSource {
                 }
             };
 
-            out.push(SkillEntry { name, summary });
+            out.push(ScannedSkill {
+                entry: SkillEntry { name, summary },
+                path: md_path,
+            });
         }
 
         // ⚠️ 这里**不排序** —— 输出顺序的契约在渲染层（[`SkillSensor`]）。
         out
     }
+}
+
+impl SkillSource for FsSkillSource {
+    fn scan(&self) -> Vec<SkillEntry> {
+        // 投影，不是第二份实现 —— 见 [`FsSkillSource::scan_entries`]。
+        self.scan_entries().into_iter().map(|s| s.entry).collect()
+    }
+}
+
+/// 「有条目名字」的两种形状 —— 排序要用，见 [`sort_skills`]。
+pub trait SkillNamed {
+    fn skill_name(&self) -> &str;
+}
+
+impl SkillNamed for SkillEntry {
+    fn skill_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl SkillNamed for ScannedSkill {
+    fn skill_name(&self) -> &str {
+        &self.entry.name
+    }
+}
+
+/// 把 skill 清单按名字排序 —— **渲染层与 IPC 共用的单一实现**。
+///
+/// ## ⚠️ 为什么抽成自由函数
+///
+/// 两个消费者（感知块 / `/` 补全面板）都要同一个顺序，而且理由完全相同：
+/// `read_dir` 顺序**跨文件系统不保证**。各写一遍 `sort_by` 的代价不是多几行，
+/// 是**判据两处维护** —— 一处改了另一处不知道，面板和感知块给出不同顺序。
+///
+/// ⚠️ 对面板来说「顺序稳定」比「顺序好看」重要：同分项顺序一抖，用户就按错回车。
+///
+/// 泛型是为了同时服务 [`SkillEntry`]（感知块）和 [`ScannedSkill`]（IPC 带路径）
+/// —— 后者是 `(entry, path)` 成对的，拆开排就配不上路径了。
+pub fn sort_skills<T: SkillNamed>(items: &mut [T]) {
+    items.sort_by(|a, b| a.skill_name().cmp(b.skill_name()));
 }
 
 /// 感知块里的 skill 清单（#765）。
@@ -966,7 +1032,7 @@ impl Sensor for SkillSensor {
         // 往后的全部前缀失效**。这个 bug 的特征：**功能完全正确，只是账单悄悄变贵**。
         //
         // ⚠️ 排序放在渲染层（不是数据源）—— 见 [`SkillSource::scan`]。
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        sort_skills(&mut entries);
 
         let mut body = String::new();
         for e in &entries {
