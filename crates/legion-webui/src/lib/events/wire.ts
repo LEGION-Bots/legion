@@ -81,12 +81,21 @@ export type WireDeps = {
     releaseAgent: (agentId: string) => void;
   };
   say: (msg: string) => void;
-  loadMessages: (agentId: string) => Promise<void>;
+  /*
+   * ⚠️ 这里原来还有 `loadMessages`（#886 删的）。
+   *
+   * 「切会话要不要拉历史」不再是接线板的事 —— 它由 `App.svelte` 里那个
+   * `chat.agentId` 跟随器统一负责（判据：`wb.view.agent` 跟 `chat.agentId` 不一致就补）。
+   *
+   * **为什么必须收成一个入口**：`agent/select` 只在「点了侧栏」时触发，
+   * 而「当前伙伴」还会被 `loadAgents()` 的自动选中改（创建第一个 agent 就走它）。
+   * 两条路径各拉一次 = 必然有一条漏（#886 漏的就是没走 `agent/select` 的那条）。
+   */
 };
 
 /** 接线。返回**全部退订函数**（组件卸载时一次清干净）。 */
 export function wireEvents(deps: WireDeps): () => void {
-  const { bus, chat, wb, say, loadMessages, runtimes } = deps;
+  const { bus, chat, wb, say, runtimes } = deps;
   const offs: (() => void)[] = [];
 
   const nameOfWb = (id: string) =>
@@ -94,7 +103,24 @@ export function wireEvents(deps: WireDeps): () => void {
 
   // ============ 人的动作（自上而下）============
 
-  // 选会话：改状态 + 拉历史（两件事，一个订阅者做完）
+  /*
+   * 选会话：**只改状态**（拉历史交给 `App.svelte` 的跟随器，#886）
+   *
+   * ## ⚠️ 这里原来还 `void loadMessages(agentId)`
+   *
+   * 删掉的理由不是「重复」，是**它只覆盖了一条路**：
+   * `agent/select` 只在「点了侧栏」时发（`App.svelte` 全仓唯一的 emit 点），
+   * 而「当前伙伴」还会被 `loadAgents()` 的自动选中改 —— 创建第一个 agent 走的就是它。
+   *
+   * 两条路各拉一次，必然有一条漏。**#886 漏的正是没走 `agent/select` 的那条**：
+   * 建完第一个 agent ⇒ `wb.view.agent` 有值、`chat.agentId` 空 ⇒ 消息静默丢弃。
+   *
+   * ## ⚠️ 下面那个 early return 保留，但语义已经变了
+   *
+   * 它现在只表示「点的是已经在看的那一行，侧栏视觉不用动」。
+   * **不再**承担「聊天那一路也已经绑好了」这个假设 —— 那个假设在 #886 里被证伪过
+   * （两个状态源会劈叉）。聊天绑定由跟随器负责，跟这里无关。
+   */
   offs.push(
     bus.on("agent/select", ({ agentId }) => {
       const prev = wb.view.agent?.id;
@@ -103,7 +129,6 @@ export function wireEvents(deps: WireDeps): () => void {
       // ⭐ 切走时释放**旧会话**的实例 DOM 引用（状态保留，切回来还在）
       // ⚠️ `prev` 可能是 undefined（上一次没有任何伙伴）—— 那时没什么可释放的
       if (prev) runtimes.releaseAgent(prev);
-      void loadMessages(agentId);
     }),
   );
 

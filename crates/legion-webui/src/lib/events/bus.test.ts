@@ -151,9 +151,6 @@ function fakes() {
       nameOf: (id: string) => id,
     },
     say: (m: string) => said.push(m),
-    loadMessages: async (id: string) => {
-      calls.push(`load:${id}`);
-    },
     // ⭐ 运行态释放（防泄漏 —— 见 runtimes 文件头）
     runtimes: {
       close: (agentId: string, workbenchId: string) =>

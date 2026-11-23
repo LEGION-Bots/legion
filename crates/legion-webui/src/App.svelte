@@ -68,6 +68,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
+  import { agentToSyncChat } from "$lib/chat/follow-view-agent";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
@@ -383,6 +384,56 @@ const drafts = createDraftStore();
   /** `domain:changed` 的取消订阅句柄（见 ②.5 那段注释） */
   let unwireChanges: (() => void) | null = null;
 
+  /*
+   * ⭐⭐ **`chat.agentId` 跟随 `wb.view.agent`**（issue #886 的根因修复）
+   *
+   * ## 这个 bug 的形状
+   *
+   * 「当前伙伴」存在**两个地方**，而只有一个地方会被更新：
+   *
+   * | 状态 | 谁写它 | 决定什么 |
+   * |---|---|---|
+   * | `wb.view.agent`（← `activeAgentId`） | `workbench/store.svelte.ts:152` 的自动选中、`selectAgent()` | 侧栏高亮、右栏、上报平台 |
+   * | `chat.agentId` | **只有** `loadMessages()`（`:357`）| 消息投递（`chatStore:434` 没它就 return） |
+   *
+   * 修之前，`loadMessages()` 只有两条调用路：启动链（`:504`）和点侧栏（`wire.ts`）。
+   * **创建 agent 两条都不走** ⇒ 建完第一个 agent 后 `chat.agentId` 永远是空，
+   * 用户打的字在 `chatStore:437` 被 `console.error` 后丢弃，界面零反馈。
+   *
+   * 真事（#886）：一位全新安装的用户付完钱，发消息界面上什么都没发生，
+   * 服务端当天**收到 0 次对话请求**。
+   *
+   * ## 为什么是「跟随器」而不是「在 `doCreate()` 里补一行」
+   *
+   * 补一行只修「创建」这个入口。而本 bug 的形状是**两个真相源会劈叉** ——
+   * 以后任何新加的「改 `activeAgentId` 的路径」都会再劈一次。
+   * 这里把判据写成不变量：**只要 `wb.view.agent` 有值且跟 `chat.agentId` 不一致，就补齐。**
+   * 判据本体抽成了纯函数 `agentToSyncChat()`（`$lib/chat/follow-view-agent.ts`）——
+   * 那边有真值表穷举，这里只剩下接线。
+   *
+   * ## ⚠️ `bootFinished` 挡的是什么
+   *
+   * 启动链自己有顺序（`loadAgents` → 接线 → 拉历史）。effect 在 mount 后就会跑，
+   * 那时启动链还在 `await`，抢进去会打乱顺序。所以等它跑完再放行。
+   *
+   * ⚠️ **early return 那条路也必须置 true** —— 那恰恰是本 bug 的主体场景。
+   */
+  let bootFinished = $state(false);
+
+  $effect(() => {
+    if (!bootFinished) return;
+    /*
+     * ⚠️ `chat.agentId` 必须 `untrack` 读 —— `loadMessages()` 第一行就 `chat.setAgent()`
+     *    ⇒ 若把它当依赖，设完又触发本 effect 一轮（第二次会 early return，但白跑）。
+     *    依赖只留 `view.agent?.id`：**只有「当前伙伴变了」才重跑**。
+     *
+     * 判据本体在 `agentToSyncChat()`（纯函数，真值表在它自己的测试里穷举）。
+     */
+    const target = agentToSyncChat(view.agent?.id, untrack(() => chat.agentId));
+    if (!target) return;
+    untrack(() => void loadMessages(target));
+  });
+
   onMount(() => {
     /*
      * ⭐ **热键接线自检**（issue #741）
@@ -455,9 +506,50 @@ const drafts = createDraftStore();
       // ⚠️ 不 await：它是「顺手把数据准备好」，不该挡住首屏可用。
       void modelsStore.load();
 
+      // ③ ⭐ **接线：事件 → 各域**（issue #886 —— 这三步挪到了「有没有 agent」判断**之前**）
+      //
+      // ## ⚠️⚠️ 为什么要挪
+      //
+      // 原来它们在 `if (!first) return` **之后**。全新安装（`profiles/` 为空）走不到，
+      // 于是这三件事**一件都没发生**：
+      //
+      // | 没装的 | 后果 |
+      // |---|---|
+      // | `wireEvents()` | 底下 `agent/select` 等订阅**一个都没注册** ⇒ 点侧栏没反应 |
+      // | `chat.connect()` | `agent:stream` 没订阅 ⇒ **回复收不到**（消息发出去也没回声） |
+      // | `murmur.connect()` | 侧栏那句「它上次说到哪」永远空 |
+      //
+      // 而 #886 的受害者正是这条路：他建完 agent 后发消息没投递（`chat.agentId` 空）；
+      // 就算只补上 `chat.agentId`，回复也照样收不到 —— 因为流从没订阅。
+      //
+      // 判据同 `:440` 那条（`wireDomainChanges` 为什么在早退之前）：
+      // **旁路的东西不该被主路径的早退拦住。** 这三步跟「有没有伙伴」无关。
+      //
+      // ⚠️ 同步调用，但它内部会去注册一堆东西 —— 包起来是为了「万一」：
+      //    同步抛错在这里同样是未捕获异常（在 async 函数里会被转成 rejected promise）。
+      //
+      // ⚠️ 下面那串步骤名**只进 console、不上屏**（`startupStep` 拿它拼日志），
+      //    所以逐个注 `i18n-exempt`：日志翻译了反而没人看得懂。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("接线事件总线", async () => {
+        const runtimes = getWorkbenchRuntimes();
+        unwire = wireEvents({ bus, chat, wb, say, runtimes });
+      });
+
+      // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 agent:stream", () => chat.connect());
+      // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 murmur", () => murmur.connect());
+
       const first = wb.view.agent;
       if (!first) {
         console.warn("[app2] 没有扫到任何 agent —— 跳过聊天初始化");
+        // ⚠️ **这条 early return 是 #886 的主体场景**（全新安装 = 0 个 agent）。
+        //    必须在这里也放 `chat.agentId` 跟随器进来 —— 否则用户建完第一个
+        //    agent 之后，没有任何东西会去补 `chat.agentId`。
+        bootFinished = true;
         return;
       }
       chat.setAgent(first.id);
@@ -480,25 +572,6 @@ const drafts = createDraftStore();
       //   （它存在的唯一理由就是 `AgentSpec.workbenches` 在建 agent 那一刻装配）。
       wb.prewarmAll();
 
-      // ③ 接线：事件 → 各域
-      //
-      // ⚠️ 同步调用，但它内部会去注册一堆东西 —— 包起来是为了「万一」：
-      //    同步抛错在这里同样是未捕获异常（在 async 函数里会被转成 rejected promise）。
-      //
-      // ⚠️ 下面那串步骤名**只进 console、不上屏**（`startupStep` 拿它拼日志），
-      //    所以逐个注 `i18n-exempt`：日志翻译了反而没人看得懂。
-      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
-      await startupStep("接线事件总线", async () => {
-        const runtimes = getWorkbenchRuntimes();
-        unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
-      });
-
-      // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑
-      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
-      await startupStep("订阅 agent:stream", () => chat.connect());
-      // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
-      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
-      await startupStep("订阅 murmur", () => murmur.connect());
       const cur = wb.view.agent;
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       if (cur) await startupStep(`拉取 ${cur.id} 的历史`, () => loadMessages(cur.id));
@@ -509,6 +582,9 @@ const drafts = createDraftStore();
       //    侧栏那一行是「顺便看一眼」的东西，不该挡住首屏可用。
       //    回填慢一点无所谓，反正实时 delta 一到就覆盖了。
       void hydrateMurmur();
+
+      // 启动链跑完了 —— 交棒给下面那个 `chat.agentId` 跟随器
+      bootFinished = true;
     })();
   });
 
