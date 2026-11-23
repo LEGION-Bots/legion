@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use ides_core::sanitize_tool_name;
 use ides_core::tool::{Tool, ToolSpec};
 use legion_core::domain::agent::ToolDescriptor;
 use legion_core::{WorkbenchCaller, WorkbenchMount};
@@ -62,7 +63,7 @@ pub struct WorkbenchTool {
 /// - 名字本身自解释（agent 读到 `stopwatch__start` 就知道是哪家的）
 /// - 冲突在**结构上**不可能发生（同 server 内工具名 MCP 保证唯一）
 ///
-///   ⚠️ 这句只在「名字原样照抄 id」时成立。名字要过 [`llm_safe`] 清洗（#892），
+///   ⚠️ 这句只在「名字原样照抄 id」时成立。名字要过 [`sanitize_tool_name`] 清洗（#892），
 ///   清洗是有损的 ⇒ **跨 server 可能撞**（`luigi.weixin` 与短名 `luigi_weixin`）。
 ///   所以装配那一层必须过 [`dedupe_names`]，不能靠「结构上不会撞」。
 ///
@@ -186,7 +187,8 @@ impl WorkbenchTool {
     }
 }
 
-/// LLM 侧工具名的**合法字符集**：`^[a-zA-Z0-9_-]+$`。
+/// LLM 侧工具名的**合法字符集**
+/// 工具名的合法字符集：`^[a-zA-Z0-9_-]+$` —— **判据不在这里**。
 ///
 /// ## 为什么名字必须清洗（#892）
 ///
@@ -198,6 +200,20 @@ impl WorkbenchTool {
 /// ⇒ 拼出来是 `mcp_luigi.weixin__channel_emit`。这个点**在入口拦不住**
 /// （`install::validate_short` 只拦人敲进去的 `.`）—— 它是 `qualify` 拼出来的。
 ///
+/// ## ⭐ 为什么这里**不再有**自己那份实现（2026-11-23）
+///
+/// 工具名有**两个出口**，两边必须得到同一个结果：
+///
+/// | 出口 | 谁管 | 在请求体的哪一侧 |
+/// |---|---|---|
+/// | 注册 | 这里（[`qualified_name`]） | `tools[]` 数组 |
+/// | 回放 | ides-core（`gnm_memory::from_raw_message`） | `messages[]` 历史 |
+///
+/// 原先这里有一份 `llm_safe`，ides-core 有一份 `sanitize_tool_name` —— 两份实现，
+/// 靠「今天恰好写得一样」保持一致。漂了的后果很具体：**回放名 ≠ 注册名** ⇒
+/// 模型看到历史里旧名「自己用过而且成功了」，下一轮照抄它 ⇒ 找不到工具。
+/// 所以判据统一到 ides-core（[`sanitize_tool_name`]），这里只调不写。
+///
 /// ## 边界
 ///
 /// - **只动 `spec().name`**（给 LLM 看的那个）。`server_id` / `tool_name` 保留原值，
@@ -205,27 +221,11 @@ impl WorkbenchTool {
 /// - **可逆不是目标**：`.` 换 `_` ⇒ `a.b` 与 `a_b` 会撞名。撞名当场报错，
 ///   不靠猜 —— 见 [`dedupe_names`]。
 /// - 不只是点：空格 / 中文 / 括号……一律换 `_`（短名只拦了 `. / \`）。
-fn llm_safe(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// `stopwatch` + `start` ⇒ `mcp_stopwatch__start`
-///
-/// ⚠️ 两段**各自**过 [`llm_safe`]：`luigi.weixin` + `channel_emit`
-/// ⇒ `mcp_luigi_weixin__channel_emit`。
 fn qualified_name(server_id: &str, tool: &str) -> String {
     format!(
         "{MCP_PREFIX}{}{NAME_SEP}{}",
-        llm_safe(server_id),
-        llm_safe(tool)
+        sanitize_tool_name(server_id),
+        sanitize_tool_name(tool)
     )
 }
 
@@ -238,7 +238,7 @@ pub fn is_mcp_tool(name: &str) -> bool {
 ///
 /// ## 为什么不能靠 `ToolSet::add` 自己处理
 ///
-/// 它是 `HashMap::insert`：同名**静默替换**。而 [`llm_safe`] 清洗是有损的
+/// 它是 `HashMap::insert`：同名**静默替换**。而 [`sanitize_tool_name`] 清洗是有损的
 /// ⇒ `luigi.weixin` 与短名 `luigi_weixin` 会拼成同一个名字，后装的把先装的顶掉。
 /// 症状是「工具装上了，可调到的是另一个 server 的」—— 而**不报错**。
 ///
