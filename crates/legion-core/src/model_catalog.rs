@@ -1034,6 +1034,141 @@ pub fn fetch_all(sources: &[ProviderSource], timeout: std::time::Duration) -> Fe
     out
 }
 
+/// 「拉一遍 + 落盘」的结果。
+///
+/// 跟 [`FetchOutcome`] 的区别：那个只说「拉到了什么」，这个说「**存进去了没**」。
+/// 界面和事件都只关心后者 —— 拉到了却没落盘，前端读缓存照样看不到。
+#[derive(Debug, Default)]
+pub struct StoreOutcome {
+    /// 落盘的模型数（`stored == false` 时是「本来想写的条数」，不是缓存现状）。
+    pub models: usize,
+    /// 涉及的 provider 数（按 `provider_id` 去重）。
+    pub providers: usize,
+    /// `(provider_id, 为什么失败)`。
+    pub failures: Vec<(String, String)>,
+    /// 缓存**真的写进去了**没有。
+    ///
+    /// ⚠️ 调用方发 `domain:changed` 只能看这一位 —— 没落盘就发事件，
+    /// 前端读到的还是旧缓存（`change-wire.ts` 那条顺序判据）。
+    pub stored: bool,
+    /// 没落盘的**原因**（`stored == false` 时才有）。
+    ///
+    /// ⚠️ 不能只打日志就往回走：调用方要能把它说给用户听。
+    pub skipped: Option<String>,
+}
+
+/// ⭐ 拉一遍并落盘 —— 「刷新模型清单」这件事的**唯一实现**。
+///
+/// # 为什么非得抽出来
+///
+/// 有两个地方要做同一件事：进程启动时的后台线程，以及**保存/删除 provider 之后**
+/// 的重拉（#890 —— 以前只有前者，于是「配了新供应商不重启就看不到」）。
+/// 两份几乎一样的代码一定会漂移，而漂移的表现是「启动拉得好、保存后拉不好」
+/// 这种用户报得出来、却没人查得动的现象。
+///
+/// # ⚠️⚠️ 三条判据（每条都对应过一种真实事故形态）
+///
+/// 1. **一个 source 都没有 ⇒ 不落盘**。空清单会把用户已有的离线可用模型清掉，
+///    「宁可旧，不要空」。注意 [`FetchOutcome::all_failed`] **盖不住这一条**：
+///    空 `sources` 时 `models` 和 `failures` 都空，它返回 `false`。
+/// 2. **全失败 ⇒ 不落盘**。同上：全都拉不到不是「大家都没模型」。
+/// 3. **部分失败 ⇒ 照样落盘**。成功的那几个是真的，失败清单交给调用方吭声。
+///
+/// 落盘**成功之后**才该发 `domain:changed` —— 顺序反了前端会读到旧缓存。
+pub fn fetch_and_store(
+    data_root: &Path,
+    sources: &[ProviderSource],
+    timeout: std::time::Duration,
+) -> StoreOutcome {
+    // 判据 1：没有 source 根本不叫「刷新」，什么都不该动。
+    if sources.is_empty() {
+        return StoreOutcome {
+            skipped: Some("一个可用的 provider 都没有（没配 BYOK、也没登录 dgc）".to_string()),
+            ..StoreOutcome::default()
+        };
+    }
+
+    let out = fetch_all(sources, timeout);
+
+    // 判据 2：全失败 ⇒ 保留旧缓存。
+    if out.all_failed() {
+        return StoreOutcome {
+            failures: out.failures,
+            skipped: Some("所有 provider 都没拉到 ⇒ 保留旧缓存不动".to_string()),
+            ..StoreOutcome::default()
+        };
+    }
+
+    // 判据 3：拉到几条就存几条。
+    let cat = ModelCatalog {
+        models: out.models,
+        fetched_at: Some(now_secs()),
+    };
+    let models = cat.models.len();
+    let providers = cat.by_provider().len();
+
+    match save_cache(data_root, &cat) {
+        Ok(()) => StoreOutcome {
+            models,
+            providers,
+            failures: out.failures,
+            stored: true,
+            skipped: None,
+        },
+        Err(e) => StoreOutcome {
+            models,
+            providers,
+            failures: out.failures,
+            stored: false,
+            skipped: Some(format!("缓存写不进去：{e}")),
+        },
+    }
+}
+
+/// 从缓存里**只剔掉某一个 provider** 的模型。
+///
+/// # 为什么不是「按当前配置过滤」（那版试过，错了）
+///
+/// 过滤的判据会是「缓存里的 provider 必须在 `providers.toml` 里」。
+/// 但缓存里本来就有**不由用户配置管**的条目（dgc 走登录态；
+/// `default_list()` 也只有 dgc 一条）—— 一刀切会把它们误杀，
+/// 现象是「菜单里一大半模型凭空消失，而用户什么都没改」。
+///
+/// 删除动作是**精确的**：用户删的是哪个 id，就剔哪个。
+/// 不需要知道「哪些 provider 应该合法存在」。
+///
+/// # 返回
+///
+/// 剔掉了几条。缓存不存在 ⇒ `Ok(0)`（没东西可剔，**不是错**）。
+///
+/// # ⚠️ 保留 `fetched_at`
+///
+/// 剔掉一条不等于「刚拉过」。把它刷成 now 会让 `stale` 变成 false，
+/// 界面会误报「清单是新的」。
+pub fn remove_provider(data_root: &Path, provider_id: &str) -> Result<usize, String> {
+    let Some(cat) = load_cache(data_root)? else {
+        return Ok(0);
+    };
+    let before = cat.models.len();
+    let models: Vec<ModelEntry> = cat
+        .models
+        .into_iter()
+        .filter(|m| m.provider_id != provider_id)
+        .collect();
+    let removed = before - models.len();
+    if removed == 0 {
+        return Ok(0);
+    }
+    save_cache(
+        data_root,
+        &ModelCatalog {
+            models,
+            fetched_at: cat.fetched_at,
+        },
+    )?;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod merge_tests {
     use super::*;
@@ -1302,5 +1437,161 @@ mod merge_tests {
 
         // ③ 不是 JSON
         assert!(parse_available("not json").is_err());
+    }
+
+    // ── fetch_and_store（#890）────────────────────────────────────────
+    //
+    // 这组守的是「配了新 provider 之后能不能自己刷新」这条链的三条判据。
+    // 它们刻意不碰 `AppHandle` / Tauri —— 事件那层是薄壳，真正的判据在这里。
+    // 「落盘了没」是 `stored` 一位说了算，不能拿「拉到几条」代替。
+
+    fn src(port: u16, id: &str) -> ProviderSource {
+        ProviderSource {
+            id: id.to_string(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: "k".to_string(),
+        }
+    }
+
+    /// 一个确定打不通的端口：绑完立刻释放，端口上没人监听。
+    fn dead_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").expect("绑端口");
+        l.local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn store_拉到了就落盘并且写_fetched_at() {
+        let d = tempfile::tempdir().unwrap();
+        let p = serve("200 OK", r#"{"data":[{"id":"a1"},{"id":"a2"}]}"#);
+
+        let out = fetch_and_store(
+            d.path(),
+            &[src(p, "alpha")],
+            std::time::Duration::from_secs(5),
+        );
+
+        assert!(out.stored, "拉到东西就该落盘");
+        assert_eq!(out.models, 2);
+        assert_eq!(out.providers, 1);
+        assert!(
+            out.skipped.is_none(),
+            "顺利时不该有 skipped：{:?}",
+            out.skipped
+        );
+
+        // 真的进盘了 —— 只信返回值就是「测代理指标」。
+        let cat = load_cache(d.path()).unwrap().expect("缓存文件该存在");
+        assert_eq!(cat.models.len(), 2);
+        assert_eq!(cat.models[0].provider_id, "alpha");
+        assert!(cat.fetched_at.is_some(), "落盘必须写 fetched_at");
+    }
+
+    /// ⚠️ 这条是最容易被漏掉的：空 `sources` 时 `all_failed()` 返回 **false**
+    /// （`models` 和 `failures` 都空），照着它走就会写一份**空清单**把
+    /// 用户已有的离线可用模型全清掉。
+    #[test]
+    fn store_一个_source都没有时不许清掉旧缓存() {
+        let d = tempfile::tempdir().unwrap();
+        let old = ModelCatalog {
+            models: vec![ModelEntry {
+                provider_id: "magpie".into(),
+                model_id: "m1".into(),
+                display_name: None,
+            }],
+            fetched_at: Some(1),
+        };
+        save_cache(d.path(), &old).unwrap();
+
+        let out = fetch_and_store(d.path(), &[], std::time::Duration::from_secs(1));
+
+        assert!(!out.stored, "没有 source 不该写任何东西");
+        assert!(out.skipped.is_some(), "必须说清为什么没写");
+        let cat = load_cache(d.path()).unwrap().expect("旧缓存该还在");
+        assert_eq!(cat.models.len(), 1, "旧缓存必须原样保留");
+        assert_eq!(cat.fetched_at, Some(1), "连 fetched_at 都不该被刷新");
+    }
+
+    #[test]
+    fn store_全失败时保留旧缓存() {
+        let d = tempfile::tempdir().unwrap();
+        let old = ModelCatalog {
+            models: vec![ModelEntry {
+                provider_id: "magpie".into(),
+                model_id: "m1".into(),
+                display_name: None,
+            }],
+            fetched_at: Some(1),
+        };
+        save_cache(d.path(), &old).unwrap();
+
+        // 两个都打不通
+        let out = fetch_and_store(
+            d.path(),
+            &[src(dead_port(), "a"), src(dead_port(), "b")],
+            std::time::Duration::from_millis(300),
+        );
+
+        assert!(!out.stored, "全失败不能落盘");
+        assert_eq!(
+            out.failures.len(),
+            2,
+            "失败清单要交回去：{:?}",
+            out.failures
+        );
+        let cat = load_cache(d.path()).unwrap().expect("旧缓存该还在");
+        assert_eq!(cat.models.len(), 1, "旧缓存必须原样保留");
+    }
+
+    /// 部分失败 ⇒ **照样落盘**：成功那几个是真的，不能因为有一个挂了就全不要。
+    #[test]
+    fn store_部分失败照样落盘并交回失败清单() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = serve("200 OK", r#"{"data":[{"id":"a1"}]}"#);
+
+        let out = fetch_and_store(
+            d.path(),
+            &[src(ok, "alpha"), src(dead_port(), "broken")],
+            std::time::Duration::from_millis(300),
+        );
+
+        assert!(out.stored, "有一个成功就该落盘");
+        assert_eq!(out.models, 1);
+        assert_eq!(out.failures.len(), 1);
+        assert_eq!(out.failures[0].0, "broken");
+
+        let cat = load_cache(d.path()).unwrap().expect("缓存该存在");
+        assert_eq!(cat.models.len(), 1);
+    }
+
+    /// ⚠️ **剔一条不等于「刚拉过」**：`fetched_at` 必须原样保留。
+    ///
+    /// 刷成 now 的后果：`stale` 变 false，界面会报「清单是新的」——
+    /// 而实际上那是很久以前拉的一份减了一条。
+    #[test]
+    fn remove_provider_不碰_fetched_at() {
+        let d = tempfile::tempdir().unwrap();
+        let old = ModelCatalog {
+            models: vec![ModelEntry {
+                provider_id: "gone".into(),
+                model_id: "g1".into(),
+                display_name: None,
+            }],
+            fetched_at: Some(1),
+        };
+        save_cache(d.path(), &old).unwrap();
+
+        let n = remove_provider(d.path(), "gone").unwrap();
+        assert_eq!(n, 1);
+
+        let cat = load_cache(d.path()).unwrap().expect("缓存该还在");
+        assert!(cat.models.is_empty(), "条数该剔干净了");
+        assert_eq!(cat.fetched_at, Some(1), "fetched_at 不许被刷新");
+    }
+
+    /// 缓存不存在时剔一条 **不是错**（还没拉过 / 首次安装）。
+    #[test]
+    fn remove_provider_没有缓存时返回_0_不是错() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(remove_provider(d.path(), "gone").unwrap(), 0);
     }
 }

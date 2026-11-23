@@ -56,7 +56,7 @@ pub const EVENT_DOMAIN_CHANGED: &str = "domain:changed";
 /// ⚠️ 前端**现在**不靠它做判断（一律刷新），但它是**给将来留的事实**：
 /// 比如「agent 改的时候要不要提示一句」，或者排查「这条改动是谁干的」。
 ///
-/// ## ⚠️ `Agent` / `System` 现在没有构造点（执行体还没做）
+/// ## ⚠️ `Agent` 现在没有构造点（`System` 已经有了）
 ///
 /// 那**不是**"删掉更干净" —— 它们是**契约的一部分**：
 ///
@@ -65,7 +65,13 @@ pub const EVENT_DOMAIN_CHANGED: &str = "domain:changed";
 /// - 现在就留着，执行体（`legion-ides`）接上时**直接能用，不用改契约**
 ///   （跟 9 个 todo tool 一样：接口先定死，实现等执行体）。
 ///
-/// ⇒ 用 `allow(dead_code)` 压住警告，而不是删掉。**别把这类警告"修"成删代码。**
+/// ⭐ `System` 的构造点：#890 —— 保存/删除 provider 之后，后台线程重拉
+/// `models-cache.json`，**落盘之后**才发 `domain:changed("models", System)`。
+/// 用 `System` 而不是 `User` 是因为：这件改动发生时前端**并不知道**
+/// （它在后台线程里，且要看网络好不好），所以它得靠这条事件才看得到。
+///
+/// ⇒ 用 `allow(dead_code)` 压住 `Agent` 的警告，而不是删掉。
+/// **别把这类警告"修"成删代码。**
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]

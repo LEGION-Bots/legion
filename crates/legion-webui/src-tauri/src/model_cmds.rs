@@ -33,6 +33,16 @@ use legion_core::paths::Roots;
 use legion_core::ports::ProfileStore;
 use serde::Serialize;
 
+/// 「刷新模型列表」时 BYOK 那半段的超时（**每个 provider**）。
+///
+/// ⚠️ 为什么是 5s 而不是 `providers_cmds::TEST_TIMEOUT`（10s）：
+/// 那个是「测一条连接」，用户就等着那一个结果；这个是「把**所有**配置的
+/// provider 都拉一遍」，而 `fetch_all` 是顺序拉 —— 每个 10s 的话，
+/// 配了三个的用户点一下刷新要等半分钟。
+///
+/// ⚠️ 但也不能再短：dgc dev server 在 WSL 里、还过一层端口转发。
+const BYOK_FORCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// `list_models` 的一条 —— **给前端的形状**。
 ///
 /// ## ⚠️ 为什么不直接返回 `AvailableModel`
@@ -191,7 +201,7 @@ pub fn list_models(force: Option<bool>) -> ModelChoices {
     //
     // 现在 dgc 那半段失败只影响它自己，byok 照常拼进来。
     let dgc_part = dgc_choices(force, &data_root, empty);
-    merge_byok(dgc_part, &data_root)
+    merge_byok(dgc_part, &data_root, force)
 }
 
 /// ⭐ **dgc 那半段**（自营池 = 「我们卖什么」）。
@@ -279,8 +289,8 @@ fn dgc_choices(force: bool, data_root: &std::path::Path, empty: ModelChoices) ->
 /// 现在：dgc 那边失败只影响**它自己那段**，byok 照常出现。
 /// 纯 BYOK 用户（没登录、自己填了 provider + key）**必须能选、能发** ——
 /// 那是 BYOK 这个功能的全部意义。
-fn merge_byok(dgc_part: ModelChoices, data_root: &std::path::Path) -> ModelChoices {
-    let byok = byok_choices(data_root);
+fn merge_byok(dgc_part: ModelChoices, data_root: &std::path::Path, force: bool) -> ModelChoices {
+    let byok = byok_choices(data_root, force);
 
     // ── 拼模型列表：**自营在前，byok 在后** ──
     //
@@ -313,20 +323,67 @@ fn merge_byok(dgc_part: ModelChoices, data_root: &std::path::Path) -> ModelChoic
     }
 }
 
-/// 从 `models-cache.json` 读 byok 的模型（**不打网络**）。
+/// 从 `models-cache.json` 读 byok 的模型。
 ///
-/// # ⚠️ 为什么不在这里现拉
+/// # ⚠️ `force == false` 时为什么不现拉
 ///
 /// 那要打 N 个 provider（每个一次请求 + 超时），而 `list_models` 是**同步 IPC**。
-/// 拉取由启动时的后台线程（`fetch_all`）负责，这里只读它的产物。
+/// 常规路径（点开菜单）只读缓存；拉取由后台负责（启动时一次、保存/删除 provider
+/// 后各一次 —— 见 `providers_cmds::spawn_catalog_refresh`）。
 ///
-/// 首次安装 / 刚配了 provider 时缓存可能是旧的 —— 那是**可接受的降级**，
-/// 比让用户点开菜单等 N × 超时好得多。
+/// # ⚠️⚠️ `force == true` 时必须真的现拉（#890 —— 用户报的「点刷新没用」）
+///
+/// 以前这个参数根本不存在：不管 `list_models(force)` 传什么，BYOK 那半段
+/// 都只读缓存。后果是菜单里那个「刷新」对 BYOK 用户**完全不生效** ——
+/// 而且不报错，看起来像点了个假按钮。
+///
+/// 现拉的代价有上限（`BYOK_FORCE_TIMEOUT × provider 数`），而且这是
+/// **用户主动点的「刷新」** —— 跟 `dgc_choices(force)` 一直以来的行为对齐。
+/// 拉成功就落盘，下一次不开 force 也是新的。
 ///
 /// # ⚠️ 缓存坏了不是故障
 ///
 /// 当成「没有 byok 模型」继续，把原因交给 `unavailable_reason` 说清楚。
-fn byok_choices(data_root: &std::path::Path) -> ModelChoices {
+fn byok_choices(data_root: &std::path::Path, force: bool) -> ModelChoices {
+    byok_choices_with(data_root, force, || {
+        crate::resolve_provider_sources(data_root)
+    })
+}
+
+/// [`byok_choices`] 的本体 —— **sources 从哪来是注入的**。
+///
+/// # ⚠️ 为什么要多这一层
+///
+/// 生产装配（`resolve_provider_sources`）读 `providers.toml`，而那份读取
+/// 受 `byok` feature 开关控制（`BYOK_ENABLED`）。CI 跑的是**不带 feature** 的
+/// 构建 —— 直接拿它写测试的话，`force` 这条判据在 CI 里永远测不到，
+/// 等于「改坏了也没人发现」。
+///
+/// ⇒ sources 由调用方给：生产传真装配，测试传假 server。
+/// 判据本身（force 到底有没有打网络、拉到的东西有没有落盘）就跟 feature 无关了。
+fn byok_choices_with<F>(data_root: &std::path::Path, force: bool, sources_of: F) -> ModelChoices
+where
+    F: FnOnce() -> Vec<legion_core::model_catalog::ProviderSource>,
+{
+    if force {
+        // 现拉一轮。注意这只刷新**落盘缓存**，下面的读取路径跟非 force 完全一致 ——
+        // 两条路读同一个地方，不会出现「刷新走一套、平常走另一套」。
+        let sources = sources_of();
+        let out =
+            legion_core::model_catalog::fetch_and_store(data_root, &sources, BYOK_FORCE_TIMEOUT);
+        for (id, err) in &out.failures {
+            eprintln!("[models] ⚠️ 刷新时 provider {id:?} 拉取失败：{err}");
+        }
+        if !out.stored {
+            // 没落盘就继续读旧的 —— 「刷新失败」不等于「没有模型」，
+            // 把用户手里的可用清单抹成空白比刷新失败糟糕得多。
+            eprintln!(
+                "[models] ⚠️ 刷新没落盘：{}",
+                out.skipped.as_deref().unwrap_or("原因未知")
+            );
+        }
+    }
+
     let empty = ModelChoices {
         models: Vec::new(),
         default_model: None,
@@ -1101,7 +1158,7 @@ mod tests {
             stale: false,
         };
 
-        let merged = merge_byok(dgc, &root);
+        let merged = merge_byok(dgc, &root, false);
 
         assert_eq!(merged.models.len(), 1, "byok 的模型必须在");
         assert_eq!(merged.models[0].provider, "magpie");
@@ -1187,7 +1244,7 @@ mod tests {
             provider: "dgc".into(),
         }];
 
-        let merged = merge_byok(dgc, &root);
+        let merged = merge_byok(dgc, &root, false);
         assert_eq!(merged.models.len(), 2);
         assert_eq!(merged.models[0].provider, "dgc", "自营在前");
         assert_eq!(merged.models[1].provider, "magpie", "byok 在后");
@@ -1219,7 +1276,7 @@ mod tests {
             provider: "dgc".into(),
         }];
 
-        let merged = merge_byok(dgc, &root);
+        let merged = merge_byok(dgc, &root, false);
 
         let hits: Vec<&ModelOption> = merged
             .models
@@ -1252,7 +1309,7 @@ mod tests {
             cached_at: None,
             stale: false,
         };
-        let merged = merge_byok(dgc, &root);
+        let merged = merge_byok(dgc, &root, false);
         assert_eq!(merged.default_model.as_deref(), Some("deepseek-flash"));
 
         // dgc 没给默认 ⇒ 还是 None（**不要**拿 byok 的第一个顶上）
@@ -1264,7 +1321,7 @@ mod tests {
             cached_at: None,
             stale: false,
         };
-        let merged2 = merge_byok(dgc2, &root);
+        let merged2 = merge_byok(dgc2, &root, false);
         assert_eq!(merged2.default_model, None, "byok 不该被当成平台默认");
     }
 
@@ -1272,7 +1329,7 @@ mod tests {
     #[test]
     fn 没有_byok_缓存不是错误() {
         let root = tmp_root("nocache");
-        let byok = byok_choices(&root);
+        let byok = byok_choices(&root, false);
         assert!(byok.models.is_empty());
         assert!(
             byok.unavailable_reason.is_none(),
@@ -1285,7 +1342,7 @@ mod tests {
     fn byok_缓存坏了要说原因() {
         let root = tmp_root("bad");
         std::fs::write(legion_core::model_catalog::path(&root), b"{ not json").unwrap();
-        let byok = byok_choices(&root);
+        let byok = byok_choices(&root, false);
         assert!(byok.models.is_empty());
         assert!(byok.unavailable_reason.is_some(), "坏了要吭声");
     }
@@ -1295,7 +1352,7 @@ mod tests {
     fn byok_的_context_和_vision_是未知不是编的() {
         let root = tmp_root("unknown");
         seed_cache(&root, &[("magpie", "m1")]);
-        let byok = byok_choices(&root);
+        let byok = byok_choices(&root, false);
         assert_eq!(byok.models[0].context, 0, "0 = 未知");
         assert_eq!(byok.models[0].vision, None, "None = 不知道，不是 false");
         assert!(!byok.models[0].is_default, "byok 不该自封默认");
@@ -1325,7 +1382,7 @@ mod tests {
                 ("magpie", "auto/deepseek-flash"),
             ],
         );
-        let byok = byok_choices(&root);
+        let byok = byok_choices(&root, false);
 
         let ids: Vec<(&str, &str)> = byok
             .models
@@ -1344,7 +1401,7 @@ mod tests {
     fn 缓存里只有_dgc_时_byok_半段为空且不报错() {
         let root = tmp_root("onlydgc");
         seed_cache(&root, &[("dgc", "deepseek-flash")]);
-        let byok = byok_choices(&root);
+        let byok = byok_choices(&root, false);
         assert!(byok.models.is_empty());
         assert!(
             byok.unavailable_reason.is_none(),
@@ -1371,5 +1428,186 @@ mod tests {
             "大小写不敏感"
         );
         assert_eq!(ModelEffort::parse("highest"), None, "不认识的必须 None");
+    }
+
+    // ══════════════════════════════════════════════════════
+    //  ⭐⭐ #890：配了新 provider 之后，清单得自己跟上
+    // ══════════════════════════════════════════════════════
+    //
+    // 煊 2026-11-23 报的是两句话，其实是**两个不同根因**：
+    //
+    // | 他说的 | 根因 | 守住它的测试 |
+    // |---|---|---|
+    // | 「加完供应商要重启才刷新」 | 保存后从来没人重拉缓存 | core 的 `store_*` 四条 |
+    // | 「点刷新列表都没用」 | `force` 根本没传给 BYOK 那半段 | `force_*` 下面这条 |
+
+    /// 起一个假的 `/models` 服务，返回固定 JSON。
+    fn serve_models(body: &'static str) -> u16 {
+        use std::io::{Read as _, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("绑端口");
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        port
+    }
+
+    /// 写一条 custom provider 进 `providers.toml`（明文 key，走 #630 那条路）。
+    ///
+    /// ⚠️ 只在 `byok` feature 下有用：不带 feature 时 `providers::save` 直接 Err，
+    /// 而 `resolve_provider_sources` 也压根不读这个文件。
+    #[cfg(feature = "byok")]
+    fn seed_provider(root: &std::path::Path, id: &str, base_url: &str) {
+        let list = legion_core::providers::ProviderList {
+            providers: vec![legion_core::providers::ProviderEntry {
+                id: id.to_string(),
+                display_name: None,
+                kind: legion_core::providers::ProviderKind::Custom,
+                base_url: Some(base_url.to_string()),
+                api_key: Some("sk-test".to_string()),
+                api_key_secret: None,
+            }],
+            unknown: Default::default(),
+        };
+        // ⚠️ `save`（而不是 `save_with(.., true)`）在测试构建里会直接 Err：
+        // 默认不带 `byok` feature ⇒ `BYOK_ENABLED = false`。测试要明确说「开关是开的」。
+        legion_core::providers::save_with(root, &list, true).unwrap();
+    }
+
+    /// ⭐⭐⭐ **这条就是煊说的「点刷新列表都没用」。**
+    ///
+    /// # 它守的是什么
+    ///
+    /// `list_models(force)` 的 `force` 以前**只传给 dgc 那半段**；BYOK 那半段
+    /// 怎么传都只读缓存。于是菜单里那个「刷新」对 BYOK 用户是个**假按钮** ——
+    /// 点了、转一圈、什么都没变，而且不报错。
+    ///
+    /// # 为什么要分三段验
+    ///
+    /// 只验「force 后有一条」是不够的：把 force 实现成「返回别处的旧数据」
+    /// 也能绿。所以三段是：
+    ///
+    /// 1. 不 force + 缓存空 ⇒ 空（**这就是用户重启前的现场**）
+    /// 2. force ⇒ 真有（证明确实打了网络）
+    /// 3. 不 force 再看 ⇒ 还有（证明 force 拉到的**落了盘**，不是只活在这一次返回值里）
+    #[test]
+    fn force_时_byok_真的现拉_不是只读缓存() {
+        let root = tmp_root("force-fetch");
+        // 现场：配了 provider，但缓存里一条都没有（跟煊那台机器上一模一样：
+        // `models-cache.json` 里只有 dgc / magpie，deepseek 一条都没）
+        seed_cache(&root, &[]);
+        let port = serve_models(r#"{"data":[{"id":"deepseek-flash"}]}"#);
+        let sources = vec![legion_core::model_catalog::ProviderSource {
+            id: "deepseek".to_string(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: "sk-test".to_string(),
+        }];
+
+        // ① 不 force：只读缓存 ⇒ 一条都没有
+        let cold = byok_choices(&root, false);
+        assert!(
+            cold.models.is_empty(),
+            "不 force 时只读缓存，应该是空的；实际：{:?}",
+            cold.models.iter().map(|m| &m.model).collect::<Vec<_>>()
+        );
+
+        // ② force：现拉 ⇒ 有
+        let hot = byok_choices_with(&root, true, || sources);
+        assert_eq!(
+            hot.models.len(),
+            1,
+            "force 必须真的去打网络；实际：{:?}",
+            hot.models.iter().map(|m| &m.model).collect::<Vec<_>>()
+        );
+        assert_eq!(hot.models[0].model, "deepseek-flash");
+        assert_eq!(hot.models[0].provider, "deepseek");
+
+        // ③ 真的落盘了 —— 下次不 force 也能看到（不然就是「刷一次新一次」）
+        let after = byok_choices(&root, false);
+        assert_eq!(after.models.len(), 1, "force 拉到的应该落盘");
+    }
+
+    /// ⭐ **删掉一个 provider 之后，它的模型立刻从菜单里消失**（验收判据 3）。
+    ///
+    /// 这里验的是 `delete_provider` 调的那一手 `remove_provider` ——
+    /// **不依赖网络**。重拉可能失败（离线 / 剩下的全挂），而失败时缓存不会
+    /// 更新，那些模型会一直留着，用户选一个发出去 404/502，
+    /// 原因指向一个两天前就删掉的供应商。
+    #[test]
+    fn 删掉_provider_后它的模型立刻消失() {
+        let root = tmp_root("deleted-provider");
+        // 缓存里有两条：要删的 `gone` 和要留的 `magpie`
+        seed_cache(&root, &[("gone", "g1"), ("magpie", "m1")]);
+
+        let removed =
+            legion_core::model_catalog::remove_provider(&root, "gone").expect("剔缓存不该失败");
+        assert_eq!(removed, 1, "应剔掉 1 条（gone/g1）");
+
+        let c = byok_choices(&root, false);
+        let ids: Vec<&str> = c.models.iter().map(|m| m.provider.as_str()).collect();
+        assert!(!ids.contains(&"gone"), "已删的还在：{ids:?}");
+        assert!(ids.contains(&"magpie"), "不该误伤别的 provider：{ids:?}");
+    }
+
+    /// ⚠️ **不许按「配置白名单」过滤缓存**：缓存里有不由用户配置管的条目。
+    ///
+    /// 这条守的是一个我真实写错过一版的判据：第一版是「缓存里的 provider
+    /// 必须在 `providers.toml` 里」，结果 `default_list()` 只有 dgc 一条
+    /// ⇒ magpie 的模型全被误杀。现象是「菜单里一大半模型凭空消失」，
+    /// 而用户什么都没改。
+    #[test]
+    fn 缓存里的_magpie_不因为不在_providers_toml_就消失() {
+        let root = tmp_root("magpie-not-in-toml");
+        seed_cache(&root, &[("magpie", "m1")]);
+        // 完全没有 providers.toml（`load` → `None` → `default_list` 只有 dgc）
+
+        let c = byok_choices(&root, false);
+        assert_eq!(
+            c.models.len(),
+            1,
+            "缓存里有的就该在；实际：{:?}",
+            c.models.iter().map(|m| &m.model).collect::<Vec<_>>()
+        );
+    }
+
+    /// 整机路径：`byok_choices(root, true)` 真的读 `providers.toml` 并拉网络。
+    ///
+    /// # ⚠️ 这条在 CI 里**不跑**
+    ///
+    /// `resolve_provider_sources` 读 `providers.toml` 受 `BYOK_ENABLED` 控制，
+    /// 而 CI 的 `cargo test --workspace` **不带** `--features byok` ——
+    /// 那个构建里 BYOK 功能整个不存在（只剩 dgc 一条路），这条测了也没意义。
+    ///
+    /// ⇒ 核心判据由上面那条**注入式**测试守（跟 feature 无关）；
+    ///    这条是本地带 `--features byok` 时把「真实装配」也验一遍的补充。
+    #[cfg(feature = "byok")]
+    #[test]
+    fn force_走真实装配_读_providers_toml_并现拉() {
+        let root = tmp_root("force-real-wiring");
+        seed_cache(&root, &[]);
+        let port = serve_models(r#"{"data":[{"id":"ds-flash"}]}"#);
+        seed_provider(&root, "deepseek", &format!("http://127.0.0.1:{port}"));
+
+        let cold = byok_choices(&root, false);
+        assert!(cold.models.is_empty(), "缓存空时不 force 应该是空的");
+
+        let hot = byok_choices(&root, true);
+        assert_eq!(
+            hot.models.len(),
+            1,
+            "force + 真实装配必须拉到；实际：{:?}",
+            hot.models.iter().map(|m| &m.model).collect::<Vec<_>>()
+        );
+        assert_eq!(hot.models[0].provider, "deepseek");
     }
 }
