@@ -204,6 +204,11 @@ pub struct ProviderRow {
     pub key_state: KeyState,
     /// `key_state == secret` 时那个**文件名**（不是 key 本身）。
     pub secret_name: Option<String>,
+    /// 用户手工指定的模型清单（#902）。`None` = 没写 = 自动拉 `/models`。
+    ///
+    /// ⚠️ 它要回传给前端 —— 编辑态得把现有清单回填进输入框，
+    /// 否则用户一进编辑就把自己写的清单"弄丢"了。
+    pub models: Option<Vec<String>>,
 }
 
 /// 列表 + 配置文件在哪（界面上要显示路径，用户可能想手改）。
@@ -242,6 +247,13 @@ pub struct ProviderDraft {
     /// ⚠️ 「没填」和「填了个空」必须拆开 —— 合并成一种的话，
     /// 用户清空输入框想删 key，结果变成「不改」，而界面上看着像删了。
     pub api_key: Option<String>,
+    /// 手工模型清单（#902）。**不需要三态** —— 它跟 key 不一样：
+    ///
+    /// - key 不能让前端回填（回填等于把明文塞进界面），所以「没动过」和
+    ///   「清空」必须靠 `Option` 区分。
+    /// - 模型清单本来就该回填（编辑态显示现有的），所以前端永远发得出来
+    ///   当前的全量值 ⇒ `None` / `Some(空)` 都当「清空」。
+    pub models: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for ProviderDraft {
@@ -264,12 +276,18 @@ impl std::fmt::Debug for ProviderDraft {
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TestOutcome {
-    /// 打通了，`/v1/models` 里有多少个模型。
+    /// 打通了，`/models` 里有多少个模型（手工清单时就是清单条数）。
     pub model_count: usize,
     /// 前几个模型名（界面上给一行样例，让人确认「这真是我要的那个网关」）。
     ///
     /// ⚠️ 只取前几个：几百个全传过去只是让 payload 变大。
     pub sample: Vec<String>,
+    /// ⚠️ **这一档到底验了什么**（#902）。
+    ///
+    /// 手工填了模型清单时不探测 `/models`（火山那类上游没这个端点），
+    /// 于是「测试通过」的含义变弱了 —— 必须让界面说出来，
+    /// 不能让人以为「测试通过 = 一定能发对话」。
+    pub note: Option<String>,
 }
 
 // ── 转换 ─────────────────────────────────────────────────────────────
@@ -292,6 +310,7 @@ fn row_of(e: &ProviderEntry) -> ProviderRow {
         base_url: e.base_url.clone(),
         key_state,
         secret_name,
+        models: e.models.clone(),
     }
 }
 
@@ -339,6 +358,7 @@ fn merge_draft(list: &mut ProviderList, draft: &ProviderDraft) -> Result<(), Str
             base_url: None,
             api_key: None,
             api_key_secret: None,
+            models: None,
         },
     };
 
@@ -367,6 +387,25 @@ fn merge_draft(list: &mut ProviderList, draft: &ProviderDraft) -> Result<(), Str
             entry.api_key = Some(k.trim().to_string());
             entry.api_key_secret = None;
         }
+    }
+
+    // 手工模型清单（#902）：
+    //
+    // - `None` / 空 ⇒ 清空（回到「自动拉 /models」）
+    // - 非空 ⇒ 逐项 trim 后写进去
+    //
+    // ⚠️ **空串项在这里就滤掉**，不留到 `validate` —— 前端把多行文本
+    //    按行切开时很容易留下尾随空行，那不是用户的意图，报错只会
+    //    让人对着一个看不见的空行发愁。
+    //    （`validate` 那道仍然保留：手改配置文件的人绕过界面。）
+    entry.models = draft.models.as_ref().map(|ids| {
+        ids.iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    });
+    if entry.models.as_ref().is_some_and(|v| v.is_empty()) {
+        entry.models = None;
     }
 
     list.providers.push(entry);
@@ -549,6 +588,32 @@ pub fn test_provider(draft: ProviderDraft) -> Result<TestOutcome, String> {
         }
     };
 
+    // ⭐ 手工模型清单（#902）：用户写了清单就**不探测** `/models`。
+    //
+    // ⚠️ 火山方舟 Agent Plan 的数据面根本没有 `/models` —— 探测只会回 404，
+    //    让用户以为「我配错了」，而他其实配得完全对。
+    //
+    // ⚠️ 代价要如实说：这一档**没验到任何网络**。`note` 会写清楚，
+    //    界面照原样显示 —— 不能让人以为「测试通过 = 一定能发对话」。
+    if let Some(ids) = draft.models.as_deref() {
+        let ids: Vec<String> = ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !ids.is_empty() {
+            return Ok(TestOutcome {
+                model_count: ids.len(),
+                sample: ids.iter().take(3).cloned().collect(),
+                note: Some(format!(
+                    "模型清单是你手工指定的（{} 条）—— 这一项**没有探测** `/models` 端点，\
+                     所以只能说明清单填好了，不能说明上游通了。",
+                    ids.len()
+                )),
+            });
+        }
+    }
+
     let models = legion_core::model_catalog::fetch_from(&draft.id, &base_url, &key, TEST_TIMEOUT)?;
     Ok(TestOutcome {
         model_count: models.len(),
@@ -557,6 +622,7 @@ pub fn test_provider(draft: ProviderDraft) -> Result<TestOutcome, String> {
             .take(3)
             .map(|m| m.label().to_string())
             .collect(),
+        note: None,
     })
 }
 
@@ -582,6 +648,7 @@ mod tests {
             display_name: None,
             base_url: Some(url.into()),
             api_key: key.map(str::to_string),
+            models: None,
         }
     }
 
@@ -600,6 +667,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: Some(key.into()),
             api_key_secret: None,
+            models: None,
         }
     }
 
@@ -611,6 +679,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: None,
             api_key_secret: Some(name.into()),
+            models: None,
         }
     }
 
@@ -708,6 +777,7 @@ mod tests {
                     base_url: None,
                     api_key: None,
                     api_key_secret: None,
+                    models: None,
                 },
                 plain("magpie", "k"),
             ],
@@ -798,6 +868,7 @@ mod tests {
         let json = serde_json::to_string(&TestOutcome {
             model_count: 12,
             sample: vec!["deepseek-flash".into()],
+            note: None,
         })
         .unwrap();
         assert!(json.contains("\"modelCount\""), "前端读 modelCount：{json}");
@@ -880,9 +951,12 @@ mod tests {
         out
     }
 
-    /// 两个要被扫的源文件（`include_str!` 要编译期字面量，所以列成这样）。
+    /// 要被扫的源文件（`include_str!` 要编译期字面量，所以列成这样）。
     const SRC_PROVIDERS: &str = include_str!("providers_cmds.rs");
     const SRC_MODEL: &str = include_str!("model_cmds.rs");
+    /// ⚠️ `main.rs` 只为了扫一条装配（#902 的手工模型清单）—— 它是唯一
+    /// 把 `ProviderEntry` 变成 `ProviderSource` 的生产路径。
+    const SRC_MAIN: &str = include_str!("main.rs");
 
     /// 某份源码的生产代码那一段（`#[cfg(test)]` 之前，已剥注释）。
     fn prod_src(all: &str) -> String {
@@ -911,6 +985,37 @@ mod tests {
             }
         }
         panic!("`{pat}` 的花括号没闭合");
+    }
+
+    /// ⭐⭐ **装配必须把「手工模型清单」传下去**（#902）。
+    ///
+    /// # 为什么这里是源码闸门而不是行为测试
+    ///
+    /// `resolve_provider_sources` 里读 `providers.toml` 那句走的是**编译期常量**
+    /// `BYOK_ENABLED` —— 默认 feature 下怎么写都读不到 custom provider
+    /// （#909 已把这个可测性缺陷记在 PR 里）。于是行为测试覆盖不到这一步，
+    /// 只能守源码。
+    ///
+    /// # 漏了它的现象
+    ///
+    /// 用户在设置里填了模型清单 → 保存成功 → `providers.toml` 里也对 →
+    /// **菜单里一个模型都没有**。因为装配时把它丢了，`fetch_all` 不知道
+    /// 该用清单，只好去拉 `/models`（而那个上游根本没有）。
+    #[test]
+    fn 闸门_装配必须把手工模型清单传下去() {
+        let code = prod_src(SRC_MAIN);
+        let body = fn_body(&code, "resolve_provider_sources");
+        // ⚠️⚠️ 判据必须盯**值从哪来**，不能只盯字段名。
+        //
+        // 第一版写的是 `body.contains("manual_models")` —— 负向注入
+        // （把它改成 `manual_models: Vec::new()`）照样**全绿**：
+        // 字段名还在，只是值不再来自 `p.models`。那是个空闸门。
+        let flat: String = body.split_whitespace().collect();
+        assert!(
+            flat.contains("manual_models:p.models"),
+            "resolve_provider_sources 没把 `p.models` 传下去 —— \
+             用户填了也白填，菜单里还是空的（#902）"
+        );
     }
 
     /// ⭐⭐ **保存一条 provider 之后必须触发重拉**（#890 的主判据）。
@@ -1089,6 +1194,7 @@ mod tests {
                 base_url: Some(format!("http://127.0.0.1:{port}/v1")),
                 api_key: Some("sk-test-not-a-real-key".into()),
                 api_key_secret: None,
+                models: None,
             };
             legion_core::providers::save_with(root, &list_with(entry), true)
                 .expect("写 providers.toml");
@@ -1193,6 +1299,7 @@ mod tests {
             base_url: Some(format!("http://127.0.0.1:{port}/v1")),
             api_key: Some("sk-test-not-a-real-key".into()),
             api_key_secret: None,
+            models: None,
         };
         legion_core::providers::save_with(root, &list_with(entry), true)
             .expect("写 providers.toml");
@@ -1210,6 +1317,9 @@ mod tests {
                     id: p.id.clone(),
                     base_url: p.base_url.clone()?,
                     api_key: p.resolve_api_key(&root.join("secrets")).ok().flatten()?,
+                    // ⚠️ 这里必须跟生产装配（`main.rs::resolve_provider_sources`）**一致**，
+                    //    否则这条全链路测试测的就不是真那条路了（#902）。
+                    manual_models: p.models.clone().unwrap_or_default(),
                 })
             })
             .collect();
@@ -1242,6 +1352,166 @@ mod tests {
                     .models
                     .iter()
                     .any(|m| m.provider_id == "deepseek-official" && m.model_id == want),
+                "菜单里没有 {want}：{:?}",
+                cache
+                    .models
+                    .iter()
+                    .map(|m| (m.provider_id.as_str(), m.model_id.as_str()))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    // ── #902：手工模型清单 ─────────────────────────────────────────
+    //
+    // 火山方舟 Agent Plan 那类上游**数据面没有 `/models`** —— 光修
+    // base_url 路径（不再补 /v1）它仍然是「配得上、选不到模型」。
+    // 这一组守的是「用户能自己填清单，且填了就不再猜」。
+
+    #[test]
+    fn 草稿的模型清单_写进条目() {
+        let mut list = ProviderList::default();
+        let mut d = draft(
+            "ark",
+            "https://ark.cn-beijing.volces.com/api/plan/v3",
+            Some("sk-x"),
+        );
+        d.models = Some(vec![
+            "ark-code-latest".into(),
+            "  ".into(),
+            " glm-5.3 ".into(),
+        ]);
+        merge_draft(&mut list, &d).expect("该合并成功");
+
+        let got = list
+            .providers
+            .iter()
+            .find(|p| p.id == "ark")
+            .expect("该有一条");
+        assert_eq!(
+            got.models.as_deref().map(|v| v.to_vec()),
+            Some(vec!["ark-code-latest".to_string(), "glm-5.3".to_string()]),
+            "trim 之后、空白项要丢掉"
+        );
+    }
+
+    /// 清空清单 ⇒ `None`（回到自动拉），不留一个空 `Vec`。
+    #[test]
+    fn 草稿清单为空_条目里是_none() {
+        let mut list = ProviderList::default();
+        let mut d = draft("ark", "https://x.example.com", Some("sk-x"));
+        d.models = Some(vec![]);
+        merge_draft(&mut list, &d).expect("该合并成功");
+        assert!(list.providers[0].models.is_none());
+
+        // 再存一次，这次填清单
+        let mut d2 = draft("ark", "https://x.example.com", Some("sk-x"));
+        d2.models = Some(vec!["m1".into()]);
+        merge_draft(&mut list, &d2).expect("该合并成功");
+        assert_eq!(
+            list.providers[0].models.as_deref(),
+            Some(["m1".to_string()].as_slice())
+        );
+
+        // 清空 —— 必须真的回到 None（不是留一个空数组）
+        let mut d3 = draft("ark", "https://x.example.com", Some("sk-x"));
+        d3.models = Some(vec!["".into(), "   ".into()]);
+        merge_draft(&mut list, &d3).expect("该合并成功");
+        assert!(
+            list.providers[0].models.is_none(),
+            "空白项滤完就是空的 ⇒ 该是 None"
+        );
+    }
+
+    /// ⭐ 填了清单 ⇒ `test_provider` **一次网络都不碰**。
+    ///
+    /// ⚠️ 地址用 `.invalid` 顶级域 —— 它**保证解析不了**（RFC 2606）。
+    /// 只要它真去探测，这条就会报错/超时；而判据正是「根本没探测」。
+    #[test]
+    fn 手工清单的_测试连接_不碰网络() {
+        let out = test_provider(ProviderDraft {
+            id: "ark".into(),
+            display_name: None,
+            base_url: Some("https://ark.example.invalid/api/plan/v3".into()),
+            api_key: Some("sk-x".into()),
+            models: Some(vec!["ark-code-latest".into(), "  ".into()]),
+        })
+        .expect("手工清单不该碰网络 —— 它连 DNS 都不该查");
+
+        assert_eq!(out.model_count, 1, "空白项该被丢掉");
+        assert_eq!(out.sample, vec!["ark-code-latest".to_string()]);
+        let note = out.note.expect("必须说明「这一档没验网络」");
+        assert!(note.contains("没有探测"), "实际：{note}");
+    }
+
+    /// ⭐⭐ 全链路（CI 真会跑）：**保存手工清单 ⇒ 菜单里就有它，且不发请求**。
+    ///
+    /// 跟 `全链路_..._ci可跑` 那条同一条装配路径，只是把「拉 `/models`」
+    /// 换成「用用户自己写的清单」。死端口证明**没发请求**。
+    ///
+    /// 没有这条，火山那类上游就是「保存成功、菜单空着」——
+    /// 而这单的全部意义就是让它能选到模型。
+    #[test]
+    fn 全链路_手工清单_保存后缓存里就有它_ci可跑() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let root = dir.path();
+
+        // ① 用户配了一条**数据面没有 /models** 的上游（死端口，连不上）
+        let entry = ProviderEntry {
+            id: "ark".into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:1/api/plan/v3".into()),
+            api_key: Some("sk-test-not-a-real-key".into()),
+            api_key_secret: None,
+            models: Some(vec!["ark-code-latest".into(), "doubao-seed-2.1-pro".into()]),
+        };
+        legion_core::providers::save_with(root, &list_with(entry), true)
+            .expect("写 providers.toml");
+
+        // ② 生产读盘路径读回来
+        let list = legion_core::providers::load_with(root, true)
+            .expect("读 providers.toml 不该报错")
+            .expect("该读到");
+        let sources: Vec<_> = list
+            .providers
+            .iter()
+            .filter(|p| p.kind == ProviderKind::Custom)
+            .filter_map(|p| {
+                Some(legion_core::model_catalog::ProviderSource {
+                    id: p.id.clone(),
+                    base_url: p.base_url.clone()?,
+                    api_key: p.resolve_api_key(&root.join("secrets")).ok().flatten()?,
+                    manual_models: p.models.clone().unwrap_or_default(),
+                })
+            })
+            .collect();
+        assert_eq!(sources.len(), 1, "该只装配出刚写的那条：{sources:?}");
+
+        // ③ 拉 + 落盘：**不该有任何失败**（127.0.0.1:1 上没人听，
+        //    真去连就是连接被拒 ⇒ failures 非空）
+        let out = legion_core::model_catalog::fetch_and_store(
+            root,
+            &sources,
+            std::time::Duration::from_millis(200),
+        );
+        assert!(
+            out.failures.is_empty(),
+            "手工清单不该发请求（死端口被碰过说明真去连了）：{:?}",
+            out.failures
+        );
+        assert!(out.stored, "该落盘：{out:?}");
+
+        // ④ 前端读的就是这份缓存
+        let cache = legion_core::model_catalog::load_cache(root)
+            .expect("读缓存")
+            .expect("该有缓存");
+        for want in ["ark-code-latest", "doubao-seed-2.1-pro"] {
+            assert!(
+                cache
+                    .models
+                    .iter()
+                    .any(|m| m.provider_id == "ark" && m.model_id == want),
                 "菜单里没有 {want}：{:?}",
                 cache
                     .models

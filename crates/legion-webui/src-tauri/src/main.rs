@@ -1616,6 +1616,8 @@ pub(crate) fn resolve_provider_sources(
                             id: p.id.clone(),
                             base_url: c.base_url,
                             api_key: c.api_key,
+                            // dgc 的模型清单由平台下发，不用手工清单
+                            manual_models: Vec::new(),
                         }),
                         // ⚠️ 这条以前是静静吞掉的 —— 而它的现象就是「菜单里有 dgc 的模型、
                         //    但一发就 502」，排障时会往网络/网关方向查半天。
@@ -1641,6 +1643,9 @@ pub(crate) fn resolve_provider_sources(
                         id: p.id.clone(),
                         base_url: base,
                         api_key: key,
+                        // ⭐ 手工模型清单（#902）：火山这类数据面没有 `/models` 的上游
+                        //    只能靠它 —— 不给传下去，用户填了也白填。
+                        manual_models: p.models.clone().unwrap_or_default(),
                     }),
                     // 「本来就没配 key」—— `validate` 已拦，这里是防御
                     Ok(None) => {}

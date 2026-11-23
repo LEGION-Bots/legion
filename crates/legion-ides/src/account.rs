@@ -218,6 +218,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: None,
             api_key_secret: Some(secret.into()),
+            models: None,
         }
     }
 
@@ -230,6 +231,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: Some(key.into()),
             api_key_secret: None,
+            models: None,
         }
     }
 
@@ -241,6 +243,7 @@ mod tests {
             base_url: None,
             api_key: None,
             api_key_secret: None,
+            models: None,
         }
     }
 

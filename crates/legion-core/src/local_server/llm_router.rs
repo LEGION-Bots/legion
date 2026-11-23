@@ -223,7 +223,7 @@ impl LlmUpstream {
         api_key: impl Into<String>,
         token: impl Into<String>,
     ) -> Self {
-        let base = strip_v1(base_url.into());
+        let base = normalize_base(base_url);
         let provider_id = provider_id.into();
 
         let mut providers = std::collections::HashMap::new();
@@ -297,7 +297,7 @@ impl LlmUpstream {
         api_key: impl Into<String>,
     ) {
         let target = ProviderTarget {
-            base_url: strip_v1(base_url.into()),
+            base_url: normalize_base(base_url),
             api_key: api_key.into(),
         };
         if let Ok(mut w) = self.providers.write() {
@@ -326,7 +326,7 @@ impl LlmUpstream {
             next.insert(
                 s.id.clone(),
                 ProviderTarget {
-                    base_url: strip_v1(s.base_url.clone()),
+                    base_url: normalize_base(s.base_url.clone()),
                     api_key: s.api_key.clone(),
                 },
             );
@@ -358,7 +358,7 @@ impl LlmUpstream {
         api_key: impl Into<String>,
     ) -> Self {
         let target = ProviderTarget {
-            base_url: strip_v1(base_url.into()),
+            base_url: normalize_base(base_url),
             api_key: api_key.into(),
         };
         if let Ok(mut w) = self.providers.write() {
@@ -414,24 +414,58 @@ impl LlmUpstream {
     }
 }
 
-/// 削掉尾部 `/v1`（可能多个斜杠 / 大写 V1，循环削到不能削为止）。
+/// 规整用户填的 `base_url` —— **只削尾部斜杠，不碰 `/v1`**（#902）。
 ///
-/// ⚠️ 抽成自由函数是因为**两个入口**都要削（[`LlmUpstream::new`] 与
-/// [`LlmUpstream::with_provider`]）—— 抄两遍迟早有一遍忘掉。
-fn strip_v1(raw: String) -> String {
-    let mut base = raw.trim().trim_end_matches('/').to_string();
-    loop {
-        let trimmed = base
-            .trim_end_matches('/')
-            .trim_end_matches("/v1")
-            .trim_end_matches("/V1")
-            .to_string();
-        if trimmed == base {
-            break;
-        }
-        base = trimmed;
-    }
-    base
+/// # ⚠️ 这里以前叫 `strip_v1`，会削掉尾部的 `/v1`
+///
+/// 那时候的约定是「`base_url` 不带 `/v1`，代码统一补」。这个约定是**猜**：
+/// 它假设每个上游都在 `/v1` 下面，而火山方舟 Agent Plan 的
+/// OpenAI 兼容根是 `https://ark.cn-beijing.volces.com/api/plan/v3`
+/// —— 路径里**没有 v1 段**，补一个上去必然 404，而且用户没有任何办法绕开
+/// （填带 `/v1` 的被削掉、填不带的被补上，两条路通到同一个 404）。
+///
+/// 现在的语义（#902，煊拍板）—— **`base_url` 就是上游的完整前缀，不削不补**：
+///
+/// | 用户填的 | 拉清单 | 对话 |
+/// |---|---|---|
+/// | `https://api.deepseek.com/v1` | `/v1/models` | `/v1/chat/completions` |
+/// | `https://api.deepseek.com` | `/models` | `/chat/completions` |
+/// | `.../api/plan/v3` | `/api/plan/v3/models` | `/api/plan/v3/chat/completions` |
+/// | `http://127.0.0.1:3425` | `/models` | `/chat/completions` |
+///
+/// ⚠️ 尾部斜杠还是要削 —— 否则会拼出 `https://x//chat/completions`。
+///
+/// ⚠️ 抽成自由函数是因为**多个入口**都要走它（[`LlmUpstream::new`]、
+/// [`LlmUpstream::upsert_provider`]、[`LlmUpstream::sync_providers`]、
+/// [`LlmUpstream::with_provider`]）—— 抄几遍迟早有一遍忘掉。
+fn normalize_base(raw: impl Into<String>) -> String {
+    raw.into().trim().trim_end_matches('/').to_string()
+}
+
+/// 把「本地 client 发来的 path」拼到「用户填的 base_url」后面。
+///
+/// # ⚠️ 为什么要把 `/v1` 从前缀剥掉（#902）
+///
+/// 两边都可能带 `/v1`，而拼起来的 URL 里**只能有一个**：
+///
+/// | base_url | path | 拼出 |
+/// |---|---|---|
+/// | `https://api.deepseek.com/v1` | `/v1/chat/completions` | `/v1/chat/completions` |
+/// | `https://api.deepseek.com` | `/v1/chat/completions` | `/chat/completions` |
+/// | `.../api/plan/v3` | `/v1/chat/completions` | `/api/plan/v3/chat/completions` |
+///
+/// `path` 恒带 `/v1/` 前缀（client 的 `base_url` 是 `127.0.0.1:PORT/v1`，
+/// 见 [`owns`] 只收支 `/v1` 路径），所以**剥 path 的那一个**、
+/// **不动用户填的 base_url** —— 用户写什么，上游就收到什么。
+///
+/// ⚠️ `strip_prefix` 只匹配开头，不会误伤 `/v1/proxy` 这种中间路径；
+///    `/v1extra/x` 也不会（它开头不是 `/v1`，而且 `owns` 本来就不收）。
+///
+/// ⚠️ 抽成纯函数是为了**能直接单测** —— 拼接在 `handle` 里，那条路要起
+///    HTTP 上下文才能跑到，而「拼出什么 URL」是这单最容易错的一行。
+fn upstream_url(base_url: &str, path: &str) -> String {
+    let rel = path.strip_prefix("/v1").unwrap_or(path);
+    format!("{}{}", base_url.trim().trim_end_matches('/'), rel)
 }
 
 /// 请求体上限。
@@ -711,10 +745,21 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
 
     // ── 拼上游 URL ──
     //
-    // ⚠️ `base_url` 尾部斜杠要削掉，否则 `https://x/v1//v1/chat/completions`。
-    //    `path` 自带 `/v1/...`（client 的 `base_url` 是 `127.0.0.1:PORT/v1`，
-    //    它拼出来就是 `/v1/chat/completions`），所以这里**不能**再补 `/v1`。
-    let url = format!("{}{}", target.base_url.trim().trim_end_matches('/'), path);
+    // ⚠️ #902 起 `base_url` 是**上游的完整前缀**（可能带 `/v1`，也可能不带），
+    //    而 `path` 恒带 `/v1/` 前缀（client 的 `base_url` 是 `127.0.0.1:PORT/v1`，
+    //    它拼出来就是 `/v1/chat/completions` —— 见 [`owns`] 只收支 /v1 路径）。
+    //
+    //    ⇒ 两边不能都带：这里把 `path` 的 `/v1` **剥掉**再拼。
+    //
+    // | base_url | path | 拼出 |
+    // |---|---|---|
+    // | `https://api.deepseek.com/v1` | `/v1/chat/completions` | `/v1/chat/completions` |
+    // | `https://api.deepseek.com` | `/v1/chat/completions` | `/chat/completions` |
+    // | `.../api/plan/v3` | `/v1/chat/completions` | `/api/plan/v3/chat/completions` |
+    //
+    // ⚠️ 只剥**前缀那一个** `/v1`，不动中间路径里的 v1（`/v1/proxy` 这种）。
+    //    `strip_prefix` 天然只匹配开头，`/v1extra/x` 也不会被误剥（它开头不是 `/v1`）。
+    let url = upstream_url(&target.base_url, path);
 
     // ── 自报家门（爹 2026-11-20 在 magpie 上看到的是 `ureq`）──
     //
@@ -1026,39 +1071,70 @@ mod tests {
         LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token)
     }
 
+    /// ⚠️ 这条**改过断言**（#902）：以前守的是「削掉尾部的 `/v1`」，
+    /// 现在守的是「**只削尾部斜杠，`/v1` 一个字都不动**」。
+    ///
+    /// 语义变了的理由见 [`normalize_base`]：`/v1` 是不是该有，取决于上游，
+    /// 代码猜不得（火山方舟 Agent Plan 的路径里就没有 v1 段）。
     #[test]
-    fn new_strips_trailing_v1() {
-        // ⚠️ 这条防的是一个真会发生的 404：调用方手上是 `IDES_BASE_URL`，
-        //    它带 `/v1`；而我们拼 path 时 path 也自带 `/v1`。
+    fn new_only_trims_trailing_slashes() {
+        // `/v1` 原样保留
         assert_eq!(
             base_of(&up("http://127.0.0.1:3425/v1", "k", "t")),
-            "http://127.0.0.1:3425"
+            "http://127.0.0.1:3425/v1"
         );
-        // 没 /v1 的不动
+        // 没 /v1 的也不动
         assert_eq!(
             base_of(&up("https://api.deepseek.com", "k", "t")),
             "https://api.deepseek.com"
         );
-        // 尾部斜杠
-        assert_eq!(base_of(&up("http://x:1/v1/", "k", "t")), "http://x:1");
+        // 尾部斜杠要削（否则会拼出 `//chat/completions`）
+        assert_eq!(base_of(&up("http://x:1/v1/", "k", "t")), "http://x:1/v1");
         assert_eq!(base_of(&up("http://x:1/", "k", "t")), "http://x:1");
-        // 大写也削
-        assert_eq!(base_of(&up("http://x:1/V1", "k", "t")), "http://x:1");
-        // 中间有 v1 的**不能**动（否则把路径名削了）
+        assert_eq!(base_of(&up("http://x:1/v1///", "k", "t")), "http://x:1/v1");
+        // 大写 V1 也**不削**了（以前会削 —— 那是同一个猜测的两面）
+        assert_eq!(base_of(&up("http://x:1/V1", "k", "t")), "http://x:1/V1");
+        // 中间有 v1 的自然也不动
         assert_eq!(
             base_of(&up("http://x:1/v1/proxy", "k", "t")),
             "http://x:1/v1/proxy"
         );
     }
 
-    /// ⭐ 端到端拼 URL —— 两边都带 `/v1`，而且只能有一个。
+    /// ⭐ 端到端拼 URL —— 这是 #902 最容易错的一行。
+    ///
+    /// 两边都可能带 `/v1`，拼出来**只能有一个**；而**没有** v1 段的上游
+    /// （火山方舟 Agent Plan）一个字都不能被塞进去。
     #[test]
-    fn upstream_url_has_exactly_one_v1() {
-        let u = up("http://127.0.0.1:3425/v1", "k", "t");
-        // 这就是 client 发过来的 path 形状（它的 base_url 是 `.../v1`）
-        let url = format!("{}{}", base_of(&u), "/v1/chat/completions");
-        assert_eq!(url, "http://127.0.0.1:3425/v1/chat/completions");
-        assert_eq!(url.matches("/v1").count(), 1, "拼出了两个 /v1：{url}");
+    fn upstream_url_表() {
+        // ① base 带 /v1 ⇒ 剥 path 的那个
+        assert_eq!(
+            upstream_url("http://127.0.0.1:3425/v1", "/v1/chat/completions"),
+            "http://127.0.0.1:3425/v1/chat/completions"
+        );
+        // ② base 是裸根 ⇒ 打 /chat/completions（deepseek / magpie 实测都通）
+        assert_eq!(
+            upstream_url("https://api.deepseek.com", "/v1/chat/completions"),
+            "https://api.deepseek.com/chat/completions"
+        );
+        // ③ ⭐ 没有 v1 段的上游（火山方舟 Agent Plan）—— 一个字都不该多
+        assert_eq!(
+            upstream_url(
+                "https://ark.cn-beijing.volces.com/api/plan/v3",
+                "/v1/chat/completions"
+            ),
+            "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions"
+        );
+        // ④ base 尾部斜杠不产生 `//`
+        assert_eq!(
+            upstream_url("http://x:1/v1/", "/v1/chat/completions"),
+            "http://x:1/v1/chat/completions"
+        );
+        // ⑤ 前缀只剥一次，中间路径里的 v1 不动（`/v1/proxy` 那种 agent 形态）
+        assert_eq!(
+            upstream_url("http://x:1", "/v1/models"),
+            "http://x:1/models"
+        );
     }
 
     #[test]

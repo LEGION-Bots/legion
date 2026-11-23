@@ -44,6 +44,7 @@ fn main() {
                 id: p.id.clone(),
                 base_url: b,
                 api_key: k,
+                manual_models: p.models.clone().unwrap_or_default(),
             }),
             Ok(None) => {}
             Err(e) => println!("  ⚠️ {} 的 key 读不出来：{e}", p.id),

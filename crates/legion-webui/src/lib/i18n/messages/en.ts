@@ -889,13 +889,18 @@ export const en: Messages = {
     providersFieldName: "Display name",
     providersFieldNameHint: "Leave empty to use the ID.",
     providersFieldUrl: "Base URL",
-    providersFieldUrlHint: "Root URL of the upstream, without `/v1` (it gets stripped anyway).",
+    providersFieldUrlHint:
+      "The upstream's full URL prefix, verbatim — include `/v1` if its endpoints live under `/v1` (nothing is stripped or appended for you).",
     providersFieldKey: "API key",
     providersFieldKeyKeepPlain: "Already set (plaintext in the config file) — leave empty to keep it",
     providersFieldKeyKeepSecret: (name: string) =>
       `Already set (in secrets/${name}) — leave empty to keep it`,
     providersFieldKeyHint:
       "A new key is stored in plaintext in providers.toml — that file gets backed up and may end up pasted into a chat.",
+    providersFieldModels: "Model list",
+    providersFieldModelsHint:
+      "Optional, one model ID per line. When set, `/models` is never called — required for upstreams that do not expose `/models` (e.g. Volcengine Ark Agent Plan), otherwise the picker stays empty.",
+    providersModelsAuto: "Auto (`/models`)",
     providersKeyNone: "No key yet",
     providersKeyPlain: "Plaintext",
     providersKeySecret: (name: string) => `secrets/${name}`,

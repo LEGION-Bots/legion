@@ -30,6 +30,7 @@ function row(over: Partial<ProviderRow> = {}): ProviderRow {
     baseUrl: "http://127.0.0.1:3425",
     keyState: "plain",
     secretName: null,
+    models: null,
     ...over,
   };
 }
@@ -223,5 +224,55 @@ describe("handlers 的行为", () => {
     });
     const after = await providersMockHandlers.listProviders();
     expect(after).toEqual(before);
+  });
+});
+
+// ── #902：手工模型清单 ────────────────────────────────────────────────
+//
+// 火山方舟 Agent Plan 那类上游**数据面没有 `/models`** —— 不填清单
+// 就一个模型都选不到（菜单空 ⇒ 对话发不出去）。这三条守的是快通道侧
+// 跟 Rust 侧同一条判据。
+describe("手工模型清单（#902）", () => {
+  it("草稿里填了清单 ⇒ 保存后带上（trim + 丢空项）", () => {
+    const out = applyDraft(undefined, {
+      id: "ark",
+      displayName: null,
+      baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+      apiKey: "sk-x",
+      models: ["  ark-code-latest  ", "", "doubao-seed-2.1-pro"],
+    });
+    expect(out.models).toEqual(["ark-code-latest", "doubao-seed-2.1-pro"]);
+  });
+
+  it("清单清空 ⇒ `null`（回到自动拉，不留一个空数组）", () => {
+    const out = applyDraft(
+      row({ models: ["m1"] }),
+      { id: "magpie", displayName: null, baseUrl: "http://127.0.0.1:3425", models: [] },
+    );
+    expect(out.models).toBeNull();
+  });
+
+  it("⭐ 填了清单 ⇒ 测试连接不发 /models 探测，并如实说明「没验网络」", async () => {
+    // ⚠️ 关键：它**不能**去撞那个 `fail` 端点 —— 那正是「探测 /models」的行为。
+    //    手工清单的意义就是「别猜」，所以这里连地址都是瞎写的。
+    const out = await providersMockHandlers.testProvider({
+      draft: {
+        id: "ark",
+        displayName: null,
+        baseUrl: "https://fail.example.com/api/plan/v3",
+        apiKey: "sk-x",
+        models: ["ark-code-latest"],
+      },
+    });
+    expect(out.modelCount).toBe(1);
+    expect(out.sample).toEqual(["ark-code-latest"]);
+    expect(out.note).toMatch(/没有探测/);
+  });
+
+  it("没填清单 ⇒ 走原来那条（note 为空）", async () => {
+    const out = await providersMockHandlers.testProvider({
+      draft: draft({ id: "magpie", apiKey: "sk-x" }),
+    });
+    expect(out.note).toBeNull();
   });
 });

@@ -44,6 +44,7 @@
   import * as Card from "$lib/components/ui/card/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
+  import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "$lib/components/ui/field/index.js";
@@ -86,6 +87,13 @@
    */
   let fKey = $state("");
   let keyTouched = $state(false);
+  /**
+   * 手工模型清单（#902）—— **多行文本**，每行一个 id。
+   *
+   * ⚠️ 它跟 key 不一样，**没有「动过没有」这一态**：编辑态会回填现有清单，
+   *    所以提交时永远发当前全量值（清空输入框 = 明确要清空）。
+   */
+  let fModels = $state("");
   /** 正在编辑的是哪一条（`null` = 新建） */
   let editing = $state<ProviderRow | null>(null);
 
@@ -155,6 +163,7 @@
     fUrl = "";
     fKey = "";
     keyTouched = false;
+    fModels = "";
     formError = null;
     formNotice = null;
     testState = { kind: "idle" };
@@ -174,6 +183,9 @@
     fUrl = r.baseUrl ?? "";
     // ⭐ 留空 = 不改。所以初值就是空串，且 `keyTouched` 保持 false。
     fKey = "";
+    // ⚠️ 模型清单**必须回填** —— 不回填的话用户进一次编辑再保存，
+    //    自己写的清单就没了（而文件里那次清空是"真的生效"的）。
+    fModels = (r.models ?? []).join("\n");
     mode = "form";
   }
 
@@ -185,7 +197,21 @@
       baseUrl: fUrl.trim() || null,
       // ⚠️ 用户没碰过 ⇒ `undefined`（= 不改），不是 `""`（= 清空）
       apiKey: keyTouched ? fKey : undefined,
+      models: parseModels(fModels),
     };
+  }
+
+  /**
+   * 多行/逗号混写的模型清单 → 数组。
+   *
+   * 两种都收：粘贴一行逗号分隔的、和一行一个的，都是很自然的写法。
+   * 空白项直接丢掉（尾随空行不是用户的意图）。
+   */
+  function parseModels(raw: string): string[] {
+    return raw
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
   }
 
   async function runTest() {
@@ -429,6 +455,25 @@
                     />
                     <FieldDescription>{t().settings.providersFieldKeyHint}</FieldDescription>
                   </Field>
+
+                  <!--
+                    ⭐ 手工模型清单（#902）—— 火山方舟 Agent Plan 那类上游
+                       数据面没有 `/models`，不填这里就一个模型都选不到。
+                  -->
+                  <Field>
+                    <FieldLabel for="pv-models">{t().settings.providersFieldModels}</FieldLabel>
+                    <Textarea
+                      id="pv-models"
+                      bind:value={fModels}
+                      rows={3}
+                      spellcheck={false}
+                      autocapitalize="off"
+                      autocomplete="off"
+                      placeholder="ark-code-latest"
+                      data-testid="providers-field-models"
+                    />
+                    <FieldDescription>{t().settings.providersFieldModelsHint}</FieldDescription>
+                  </Field>
                 </FieldGroup>
 
                 <!-- 测试连接结果 —— ⚠️ 只反映当时，不进 store -->
@@ -440,6 +485,11 @@
                       {#if testState.outcome.sample.length > 0}
                         <span class="text-muted-foreground">
                           {t().settings.providersTestSample(testState.outcome.sample.join("、"))}
+                        </span>
+                      {/if}
+                      {#if testState.outcome.note}
+                        <span class="text-muted-foreground" data-testid="providers-test-note">
+                          {testState.outcome.note}
                         </span>
                       {/if}
                     </div>
@@ -528,6 +578,16 @@
                     <dt class="text-muted-foreground text-xs">{t().settings.providersFieldKey}</dt>
                     <dd>
                       <Badge variant="secondary" class="font-normal">{keyLabel(selected)}</Badge>
+                    </dd>
+                  </div>
+                  <div class="flex flex-col gap-0.5">
+                    <dt class="text-muted-foreground text-xs">{t().settings.providersFieldModels}</dt>
+                    <dd class="text-xs" data-testid="providers-detail-models">
+                      {#if selected.models && selected.models.length > 0}
+                        <span class="font-mono break-all">{selected.models.join("、")}</span>
+                      {:else}
+                        <span class="text-muted-foreground">{t().settings.providersModelsAuto}</span>
+                      {/if}
                     </dd>
                   </div>
                 </dl>

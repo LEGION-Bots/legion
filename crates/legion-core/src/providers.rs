@@ -141,6 +141,24 @@ pub struct ProviderEntry {
     /// ⚠️ **不删这个字段**（#630）。`RawEntry` 没有 `deny_unknown_fields`，
     /// 删了不会报错，只会**静默忽略** —— 用户看到的是「我明明配了」。
     pub api_key_secret: Option<String>,
+    /// 用户**手工指定的**模型 id 清单（#902）。
+    ///
+    /// # ⚠️ 为什么要这个
+    ///
+    /// 模型清单本来只有一条路：「拉 `{base_url}/models`」。而有些上游
+    /// （典型：火山方舟 Agent Plan）**数据面根本不提供 `/models`** ——
+    /// 模型列表在控制面 `ListArkAgentPlanModel`，只支持 AK/SK 签名鉴权。
+    /// 官方自己在 OpenCode / Codex 里接 Agent Plan 也是**手工写死清单**。
+    ///
+    /// 没有这个字段，那类上游在 legion 里永远是「配得上、选不到模型」。
+    ///
+    /// # 语义
+    ///
+    /// - `None` / `Some(空)` ⇒ **自动拉** `/models`（老行为）
+    /// - `Some(非空)` ⇒ **一次 HTTP 都不发**，直接用这些 id
+    ///
+    /// ⚠️ 空数组和 `None` 不拆开：对实际使用没区别，多一种状态只多一种错。
+    pub models: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for ProviderEntry {
@@ -157,6 +175,8 @@ impl std::fmt::Debug for ProviderEntry {
                 &self.api_key.as_deref().map(crate::credentials::mask),
             )
             .field("api_key_secret", &self.api_key_secret)
+            // 模型清单不是秘密，直接打（而且要能看出「手工指定了没」）
+            .field("models", &self.models)
             .finish()
     }
 }
@@ -216,6 +236,9 @@ struct RawEntry {
     api_key: Option<String>,
     #[serde(default)]
     api_key_secret: Option<String>,
+    /// 手工模型清单（#902）。没有 `#[serde(default)]` 的话旧文件直接读不了。
+    #[serde(default)]
+    models: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -236,6 +259,7 @@ impl TryFrom<RawEntry> for ProviderEntry {
             base_url: r.base_url,
             api_key: r.api_key,
             api_key_secret: r.api_key_secret,
+            models: r.models,
         })
     }
 }
@@ -515,6 +539,21 @@ fn write_entry(t: &mut toml_edit::Table, e: &ProviderEntry) {
     put_or_remove(t, "base_url", e.base_url.as_deref());
     put_or_remove(t, "api_key", e.api_key.as_deref());
     put_or_remove(t, "api_key_secret", e.api_key_secret.as_deref());
+    // ⚠️ 手工模型清单：`Some(非空)` 才写，其余（`None` / 空）一律**删键**。
+    //    写一个 `models = []` 进去会让人以为「这里本来有东西被清空了」，
+    //    而实际语义跟没写完全一样。
+    match e.models.as_deref() {
+        Some(ids) if !ids.is_empty() => {
+            let mut arr = toml_edit::Array::new();
+            for id in ids {
+                arr.push(id.as_str());
+            }
+            t["models"] = toml_edit::value(arr);
+        }
+        _ => {
+            t.remove("models");
+        }
+    }
 }
 
 /// `Some` ⇒ 写进去；`None` ⇒ **把那个键删掉**。
@@ -625,6 +664,16 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
                     e.id
                 ));
             }
+            // ⚠️ 对称的第三条（#902）：模型清单也不该写。
+            //    dgc 的清单是平台下发的商品表（`/v1/llm/available-models`），
+            //    写一份手工清单只会变成第二份真相，且改平台也不会跟着变。
+            if e.models.as_deref().is_some_and(|m| !m.is_empty()) {
+                return Err(format!(
+                    "provider {:?} 是 dgc 类型，**不该写 models** —— \
+                     它的模型清单由平台下发（`/v1/llm/available-models`）。",
+                    e.id
+                ));
+            }
         }
         ProviderKind::Custom => {
             // ⚠️⚠️ **不能让 custom 占用 `dgc` 这个 id。**
@@ -648,6 +697,25 @@ pub fn validate(e: &ProviderEntry) -> Result<(), String> {
                         "provider {:?} 是 custom 类型，必须写 base_url",
                         e.id
                     ))
+                }
+            }
+            // ⚠️ 手工模型清单（#902）：每一项必须有内容。
+            //
+            // 空串项在菜单里会变成一个「看不见、点不中」的条目 ——
+            // 而用户完全看不出那一条是哪来的。
+            //
+            // ⚠️ **不在这里去重**：重复的 id 只是显示两遍，不会发错请求；
+            //    而默默去重会让用户以为「我写了 10 个」其实只剩 8 个。
+            if let Some(ids) = e.models.as_deref() {
+                for (i, id) in ids.iter().enumerate() {
+                    if id.trim().is_empty() {
+                        return Err(format!(
+                            "provider {:?} 的 models 第 {} 项是空的 —— \
+                             要么写一个模型 id，要么把那一项删掉。",
+                            e.id,
+                            i + 1
+                        ));
+                    }
                 }
             }
             // ⚠️ custom 的 key：**二选一，而且必须硬**（#630）。
@@ -820,6 +888,7 @@ fn platform_dgc_entry() -> ProviderEntry {
         // ⚠️ dgc 两个 key 字段**恒为 None** —— 它的 key 是登录后现换的。
         api_key: None,
         api_key_secret: None,
+        models: None,
     }
 }
 
@@ -905,6 +974,7 @@ mod tests {
             base_url: None,
             api_key: None,
             api_key_secret: None,
+            models: None,
         }
     }
 
@@ -917,6 +987,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: None,
             api_key_secret: Some("magpie-key".into()),
+            models: None,
         }
     }
 
@@ -929,6 +1000,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:3425".into()),
             api_key: Some(key.into()),
             api_key_secret: None,
+            models: None,
         }
     }
 
@@ -958,6 +1030,102 @@ mod tests {
         save_with(d.path(), &list, true).unwrap();
         let back = load_with(d.path(), true).unwrap().expect("该读到");
         assert_eq!(back.providers, list.providers);
+    }
+
+    /// ⭐ #902：手工模型清单要能落盘、要能读回来。
+    ///
+    /// 没有这一步，火山方舟 Agent Plan 那类**数据面没有 `/models`** 的上游
+    /// 配了也白配 —— 界面里永远没有模型可选，对话根本发不出去。
+    #[test]
+    fn 手工模型清单_写进去再读出来() {
+        let d = tempfile::tempdir().unwrap();
+        let entry = ProviderEntry {
+            models: Some(vec!["ark-code-latest".into(), "doubao-seed-2.1-pro".into()]),
+            ..custom("ark")
+        };
+        let list = ProviderList {
+            providers: vec![dgc(), entry],
+            unknown: BTreeMap::new(),
+        };
+        save_with(d.path(), &list, true).unwrap();
+
+        let text = std::fs::read_to_string(path(d.path())).unwrap();
+        assert!(text.contains("ark-code-latest"), "没写进文件：\n{text}");
+
+        let back = load_with(d.path(), true).unwrap().expect("该读到");
+        let got = back.providers.iter().find(|p| p.id == "ark").unwrap();
+        assert_eq!(
+            got.models.as_deref().map(|v| v.to_vec()),
+            Some(vec![
+                "ark-code-latest".to_string(),
+                "doubao-seed-2.1-pro".to_string()
+            ])
+        );
+    }
+
+    /// 清单被清空 ⇒ **键要删掉**，不是留一个 `models = []`。
+    ///
+    /// ⚠️ 留空数组会让人以为「这里本来有东西、被清空了」，
+    /// 而它的语义跟没写一模一样（都走自动拉）。少一种状态少一种错。
+    #[test]
+    fn 手工模型清单清空时把键删掉() {
+        let d = tempfile::tempdir().unwrap();
+
+        let with = ProviderEntry {
+            models: Some(vec!["m1".into()]),
+            ..custom("ark")
+        };
+        save_with(
+            d.path(),
+            &ProviderList {
+                providers: vec![with],
+                unknown: BTreeMap::new(),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(std::fs::read_to_string(path(d.path()))
+            .unwrap()
+            .contains("m1"));
+
+        let without = ProviderEntry {
+            models: None,
+            ..custom("ark")
+        };
+        save_with(
+            d.path(),
+            &ProviderList {
+                providers: vec![without],
+                unknown: BTreeMap::new(),
+            },
+            true,
+        )
+        .unwrap();
+
+        let text = std::fs::read_to_string(path(d.path())).unwrap();
+        assert!(!text.contains("models ="), "清空之后键该被删掉：\n{text}");
+    }
+
+    /// dgc 的清单由平台下发 ⇒ 写手工清单是第二份真相，必须拒。
+    #[test]
+    fn dgc_写了_models_报错() {
+        let e = ProviderEntry {
+            models: Some(vec!["x".into()]),
+            ..dgc()
+        };
+        let err = validate(&e).unwrap_err();
+        assert!(err.contains("不该写 models"), "实际：{err}");
+    }
+
+    /// custom 的清单里不能有空项 —— 那种条目在菜单里看不见、点不中。
+    #[test]
+    fn custom_的_models_有空项_报错() {
+        let e = ProviderEntry {
+            models: Some(vec!["a".into(), "   ".into()]),
+            ..custom("ark")
+        };
+        let err = validate(&e).unwrap_err();
+        assert!(err.contains("第 2 项"), "实际：{err}");
     }
 
     #[test]

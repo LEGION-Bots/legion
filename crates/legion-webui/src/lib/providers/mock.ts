@@ -64,6 +64,8 @@ function fixtures(): ProviderRow[] {
       //   而且**留空保存不能把它抹掉**（Rust 侧 `草稿留空_不动已存的_secret_引用` 测的就是它）。
       keyState: "secret",
       secretName: "magpie-key",
+      // 自动拉 /models（默认）
+      models: null,
     },
     {
       id: "corp",
@@ -72,6 +74,8 @@ function fixtures(): ProviderRow[] {
       baseUrl: "https://llm.corp.example.com",
       keyState: "plain",
       secretName: null,
+      // ⭐ 手工清单（#902）—— 夹具里留一条，详情页 / 编辑态回填才有得看
+      models: ["gpt-4o", "qwen-max"],
     },
   ];
 }
@@ -135,6 +139,12 @@ export function applyDraft(
     }
   }
 
+  // ③ 手工模型清单（#902）—— 跟 Rust 的 `merge_draft` 同一条判据：
+  //     trim、丢空白项、空数组 ⇒ null（回到自动拉）
+  const ids = (draft.models ?? [])
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0);
+
   return {
     id: draft.id.trim(),
     displayName: draft.displayName?.trim() || null,
@@ -142,6 +152,7 @@ export function applyDraft(
     baseUrl: draft.baseUrl?.trim() || null,
     keyState,
     secretName,
+    models: ids.length > 0 ? ids : null,
   };
 }
 
@@ -236,6 +247,21 @@ export const providersMockHandlers = {
   testProvider: async ({ draft }: { draft: ProviderDraft }): Promise<ProviderTestOutcome> => {
     const url = draft.baseUrl?.trim() ?? "";
     if (!url) throw new Error("还没填地址 —— 测试连接需要知道打到哪");
+
+    // ⭐ 手工清单**先判**（#902）：它连 URL 都不该碰。
+    //
+    // ⚠️ 顺序在这里是判据本身 —— 判在 `fail` 之后的话，
+    //    一个地址里带 `fail` 的手工清单 provider 会被误报成「连不上」，
+    //    而它根本没打算连。Rust 侧同理（那段在 `fetch_from` 之前）。
+    const manual = (draft.models ?? []).map((x) => x.trim()).filter((x) => x.length > 0);
+    if (manual.length > 0) {
+      return {
+        modelCount: manual.length,
+        sample: manual.slice(0, 3),
+        note: `模型清单是你手工指定的（${manual.length} 条）—— 这一项**没有探测** \`/models\` 端点，所以只能说明清单填好了，不能说明上游通了。`,
+      };
+    }
+
     if (url.includes("fail")) {
       throw new Error(
         "测试失败：连接返回 401 Unauthorized —— key 不对，或者这个网关不认这种 key。",
@@ -251,6 +277,10 @@ export const providersMockHandlers = {
         throw new Error("这个 provider 还没配 key —— 填一个再试");
       }
     }
-    return { modelCount: 12, sample: ["deepseek-flash", "deepseek-pro", "qwen-max"] };
+    return {
+      modelCount: 12,
+      sample: ["deepseek-flash", "deepseek-pro", "qwen-max"],
+      note: null,
+    };
   },
 };

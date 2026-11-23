@@ -3460,6 +3460,15 @@ export type ProviderRow = {
   keyState: ProviderKeyState;
   /** `keyState === "secret"` 时的文件名 */
   secretName: string | null;
+  /**
+   * 用户**手工指定的**模型清单（#902）。
+   *
+   * `null` = 没写 = 自动拉 `{baseUrl}/models`。
+   *
+   * ⚠️ 编辑态必须回填这个 —— 不回填的话用户一进编辑再保存，
+   * 自己写的清单就凭空消失了。
+   */
+  models: string[] | null;
 };
 
 /** `list_providers` / `save_provider` / `delete_provider` 的返回。 */
@@ -3489,6 +3498,13 @@ export type ProviderDraft = {
   displayName: string | null;
   baseUrl: string | null;
   apiKey?: string | null;
+  /**
+   * 手工模型清单（#902）。
+   *
+   * ⚠️ 跟 `apiKey` 不一样，它**没有三态**：前端永远发当前全量值
+   * （编辑态回填了现有清单），所以 `null` / 空数组都当「清空」。
+   */
+  models?: string[] | null;
 };
 
 /**
@@ -3515,10 +3531,18 @@ export type ProviderSaveOutcome = {
  * 三天前通过不代表现在还行（同 `model_catalog` 那条：过期不删，但必须标出来）。
  */
 export type ProviderTestOutcome = {
-  /** 打通了，`/v1/models` 里有多少个模型 */
+  /** 打通了，`/models` 里有多少个模型（手工清单时就是清单条数） */
   modelCount: number;
   /** 前几个模型名（让人确认「这真是我要的那个网关」） */
   sample: string[];
+  /**
+   * ⚠️ **这一档到底验了什么**（#902）。
+   *
+   * 手工填了模型清单时不探测 `/models`（火山那类上游没这个端点），
+   * 所以「测试通过」的含义变弱了。有值就必须显示出来 ——
+   * 不能让人以为「测试通过 = 一定能发对话」。
+   */
+  note: string | null;
 };
 
 
