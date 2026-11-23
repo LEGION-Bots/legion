@@ -85,8 +85,9 @@ fn is_parse_failure(e: &DocError) -> bool {
 ///
 /// | 类型 | 走哪 | 为什么 |
 /// |---|---|---|
+/// | **HTML** | ⭐ **右栏文档 app**（`mode: embedded`） | 用户看报告时还要能聊天、能引句。真 Chromium 渲染，样式不漏 |
 /// | **PDF** | 内置 viewer（`mode: inline`）+ 开副本 | 要**标注**：我们控制写入时机。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 md5 都不变，只在内存） |
-/// | **HTML / 其他** | 外部 `--app` 窗口（`mode: external`） | 报告的价值就在样式；塞进 iframe 显示不出该有的样子 |
+/// | **其余** | 外部 `--app` 窗口（`mode: external`） | md / 图片 / 未知：交给浏览器，它比我们会渲染 |
 ///
 /// ⚠️ **为什么这个决策必须在 core**：
 /// agent 调 tool **不经过前端** —— 它直接调这个函数。
@@ -100,11 +101,77 @@ pub fn show(original_path: &str) -> DocResult<ShowResult> {
 
 /// 同上，但**副本根目录可注入**（测试用 —— 不往真的 `/tmp/legion-docs` 写）。
 pub fn show_in(original_path: &str, _copy_root: &std::path::Path) -> DocResult<ShowResult> {
-    // ⚠️ 一律走外部（2026-10-18 煊定：内置 viewer 不再被 `legion_show` 用）。
+    // ⭐ **HTML 报告 → 右栏的文档 app**（2026-11-23 煊定）。
     //
-    // `show_inline` 留着 —— 它是「server 起不来时的退路」和
-    // `read_current()` 的实现基础，不是死代码。
+    // 判据（跟 2026-10-18 那条「一律走外部」的差异）：
+    // | | 那时为什么走外部 | 现在为什么改回来 |
+    // |---|---|---|
+    // | HTML | 「报告的价值就在样式」—— 怕 iframe 里显示不出该有的样子 | 右栏那个 iframe 就是**真 Chromium 渲染**，样式一样不少；
+    // |       |  | 而外部窗口把用户**从 legion 里踢出去**了（看不到聊天、引不了句） |
+    //
+    // ⚠️ **PDF / MD 不改** —— 它们的 `Inline` 那条路要开副本读写标注，
+    //    跟「HTML 不改文件」是两件事（见 [`ShowMode::Embedded`]）。
+    if is_html(original_path) {
+        return show_embedded(original_path);
+    }
     show_external(original_path)
+}
+
+/// 这份文件是不是我们往里栖的 HTML（`.html` / `.htm`）。
+///
+/// ⚠️ 只看后缀、不读内容 —— 跟 `renderer_for` 同一条判据（那个还要判 pdf/md）。
+pub fn is_html(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+/// ⭐ **右栏文档 app 那条路** —— **不碰文件**，只把「给用户看这份」这件事交给宿主。
+///
+/// ## 为什么这里返回成功、而不是自己 emit 事件
+///
+/// core 不认识前端、不认识 Tauri。它只把结果说清（`mode: embedded`）；
+/// 「怎么变成用户眼前的一个面板」由调用方（`legion_show` 工具）经
+/// [`DocPresenter`] 交给宿主。
+///
+/// ⚠️ **为什么仍然先掘一次文件存不存在**：外面的 `present` 只能把路径递给界面，
+/// 界面拿到一个不存在的路径会显示「读不到」，而 agent 以为自己展示成功了。
+/// 那种「静默半成功」比直接报错贵得多。
+pub fn show_embedded(original_path: &str) -> DocResult<ShowResult> {
+    if !std::path::Path::new(original_path).is_file() {
+        return Err(DocError::Io(format!("文件不存在：{original_path}")));
+    }
+    Ok(ShowResult {
+        mode: ShowMode::Embedded,
+        original: original_path.to_string(),
+        editing: None,
+        pages: None,
+        annotations: Vec::new(),
+        external: None,
+    })
+}
+
+/// ⭐ **宿主怎么把「给用户看一份文件」变成用户真能看见的东西**（2026-11-23）。
+///
+/// ## 为什么需要这一层（不直接让工具开浏览器）
+///
+/// `legion_show` 是 agent 调的工具，**它不经过前端**。要让用户"真看到"，
+/// 必须有人在**用户的界面那边**把面板打开。工具层不知道宿主是什么（Tauri / 命令行 / 测试），
+/// ⇒ 把这个动作收窄成一个 trait，由装配层注入。
+///
+/// ## ⚠️ 返回值不是形式主义
+///
+/// 界面没接上（无头测试 / 老的壳）时必须**说得出口**：
+/// 否则工具会向 agent 报「已开在用户能看见的地方」，而用户什么都没看见 ——
+/// 那是「静默半成功」，比报错贵得多。
+///
+/// ⚠️ **`agent_id` 要带上**：「哪个 agent 展的」决定了界面要不要切/开右栏
+/// （用户正在看 t2 时，t1 展一份文档不该改 t2 的布局）。
+pub trait DocPresenter: Send + Sync {
+    /// 把这份文件展示给用户。
+    ///
+    /// - `Ok(())` = 界面已经接下了（**不保证渲染成功** —— 读文件是界面自己做的）
+    /// - `Err(why)` = 界面没接上，`why` 是**给人看的一句话**
+    fn present(&self, agent_id: &str, path: &str) -> Result<(), String>;
 }
 
 /// ⭐ **内置 viewer 那条路**：开副本 + 读标注 + 记状态。
@@ -200,6 +267,12 @@ fn show_external(original_path: &str) -> DocResult<ShowResult> {
 pub enum ShowMode {
     /// 内置 viewer（能标注）
     Inline,
+    /// ⭐ **右栏的文档 app**（2026-11-23 加）——**HTML 报告走这条**：
+    /// 不弹浏览器窗口，用户在当前窗口的右栏里看，选中一段可以直接引用进输入框。
+    ///
+    /// ⚠️ 跟 [`Self::Inline`] 的区别不是「嵌不嵌」而是**标注**：
+    /// `Inline` 会开副本、读写 PDF 标准标注；`Embedded` **不碰文件**（HTML 我们不改）。
+    Embedded,
     /// 外部浏览器窗口（`--app`，干净无边框）
     External,
 }
@@ -240,8 +313,16 @@ pub enum Renderer {
 /// 保留 `ShowMode` 是因为 `ShowResult.mode` 还要表达"这次是怎么展示的"，
 /// 将来若 server 起不来退回内置，`Inline` 仍然有用。
 pub fn show_mode_for(path: &str) -> ShowMode {
-    let _ = path;
-    ShowMode::External
+    // ⭐ 2026-11-23：HTML 改走右栏（`Embedded`），其余仍然外部窗口。
+    //
+    // ⚠️ **不再恒返回 `External`** —— 那在 HTML 这条路上是**错的事实**，
+    //    而这条函数的唯一用途就是「告诉调用方会被怎么展示」。
+    //    谎报一个错的值，比没有这条函数更糟。
+    if is_html(path) {
+        ShowMode::Embedded
+    } else {
+        ShowMode::External
+    }
 }
 
 /// ⭐ **读回当前展示的文档**（`legion_show()` 空参数）。

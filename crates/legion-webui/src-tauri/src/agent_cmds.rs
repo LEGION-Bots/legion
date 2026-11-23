@@ -447,6 +447,15 @@ fn with_owner(event: &AgentEvent, agent_id: &str) -> serde_json::Value {
 /// （区别：「建过就别再建」是生命周期；「这个用户该不该用这个模型」才是业务。）
 pub struct AgentService {
     host: Arc<IdesAgentHost>,
+    /// ⭐ **文档展示口**（2026-11-23）—— 留一份是为了让 `setup` 能给它填窗口句柄。
+    ///
+    /// ## ⚠️ 为什么住在这里，而不是单独 `.manage()` 一个
+    ///
+    /// `tauri_state_types.rs` 那条结构性防线按**类型名**校验 managed state，
+    /// 而 `Arc<T>` 在它眼里只读到 `Arc`（`type_after` 遇到 `<` 就停）。
+    /// 要么把 `"Arc"` 加进白名单（那等于这条防线以后再也拦不住任何 `Arc<..>`），
+    /// 要么**不给它新开一个 State** —— 后者对一个纯转手的东西是正确选择。
+    doc_presenter: Arc<crate::doc_presenter::TauriDocPresenter>,
     /// 已经 `create` 过的 agent id。
     ///
     /// ⚠️ 用 `Mutex` 而不是 `RwLock`：这里的操作是「查一下、没有就建」，
@@ -500,6 +509,11 @@ impl AgentService {
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
         mcp_dir: std::path::PathBuf,
         data_root: std::path::PathBuf,
+        // ⭐ **界面那边的文档展示口**（2026-11-23）—— `legion_show` 的 HTML 那条路。
+        //
+        // ⚠️ 由 `main.rs` 造、`setup` 里填窗口句柄（见 `doc_presenter` 的文件头：
+        //    为什么是懒绑定）。这里只是**转手给 host**。
+        docs: Arc<crate::doc_presenter::TauriDocPresenter>,
     ) -> Result<Self, String> {
         // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
@@ -607,7 +621,17 @@ impl AgentService {
             // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `language_fallback` 行，
             //    agent 不知道用户说什么语言（可能对着一屏幕中文回英文）。**不报错**。
             //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
-            .with_preferences_root(preferences_root);
+            .with_preferences_root(preferences_root)
+            // ⭐ **文档展示口**（2026-11-23）—— HTML 报告 → 右栏的文档 app。
+            //
+            // ⚠️ 漏掉这一行 ⇒ `legion_show({path:"x.html"})` 只会返回一句
+            //    「这个环境没有界面」，用户那边**什么都没看见**。
+            //    工具不会撒谎（它如实说了），但功能是断的 —— 跟 `with_mcp` 同一类坑。
+            // ⚠️ 这里转成 trait object 交给 host；`docs` 本身留一份在 Service 上
+            //    （`setup` 要拿它填窗口句柄）。
+            .with_document_presenter(
+                Arc::clone(&docs) as Arc<dyn legion_core::document::DocPresenter>
+            );
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
@@ -638,6 +662,7 @@ impl AgentService {
 
         Ok(Self {
             host,
+            doc_presenter: docs,
             created: Mutex::new(HashMap::new()),
         })
     }
@@ -736,6 +761,19 @@ impl AgentService {
             eprintln!("[agent] abort 失败（agent_id={handle}）：{e}");
             e.to_string()
         })
+    }
+
+    /// ⭐ **给文档展示口填窗口句柄**（2026-11-23）—— 由 `main.rs` 的 `setup` 调。
+    ///
+    /// ## ⚠️ 为什么不在 `new()` 里做
+    ///
+    /// `AgentService::new` 跑在 `tauri::Builder::build()` **之前**，那时还没有
+    /// `AppHandle`。而第一个 agent 是命令 `agent_prewarm` 建的（窗口起来之后）
+    /// ⇒ `setup` 是**结构性**的那一格，不是「碰巧够早」。
+    ///
+    /// 幂等（重复填只留第一次），见 [`crate::doc_presenter::TauriDocPresenter::attach`]。
+    pub fn attach_doc_presenter(&self, app: tauri::AppHandle) {
+        self.doc_presenter.attach(app);
     }
 
     /// 当前**正在跑**的 agent。

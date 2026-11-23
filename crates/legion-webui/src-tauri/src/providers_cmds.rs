@@ -110,7 +110,25 @@ const CATALOG_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 ///
 /// 文件已经写对了，保存就是成功的。拉不到模型是另一件事，
 /// 打日志（跟 `main.rs` 启动链同一个格式）而不是把保存报成失败。
-fn spawn_catalog_refresh(app: tauri::AppHandle, root: std::path::PathBuf) {
+/// 重拉之后要不要通知前端「模型清单变了」。
+///
+/// 两个「磁盘已经变了」的理由，任一成立就得发：
+///
+/// - `stored` —— 这次重拉真的落盘了（部分成功也算）
+/// - `cache_changed` —— 调用方在 spawn **之前**已经改过缓存
+///   （删 provider 时的精确剔除，那一步不依赖网络）
+///
+/// ⚠️ 两个都假 ⇒ **不许发**。发的时候磁盘还没变 ⇒ 前端 `load()` 读到旧缓存 ⇒
+/// 事件发了、界面没变、而且不报错（见下面的「顺序不能反」）。
+///
+/// ⭐ 抽成纯函数是因为第三个分支容易被漏掉：删 provider 时如果离线，
+/// 剔缓存成功了、重拉失败了 —— 磁盘对、界面还是旧的，用户能选到
+/// 一个发不出去的模型（#890 判据 3 的离线分支）。
+fn should_emit_models_changed(stored: bool, cache_changed: bool) -> bool {
+    stored || cache_changed
+}
+
+fn spawn_catalog_refresh(app: tauri::AppHandle, root: std::path::PathBuf, cache_changed: bool) {
     std::thread::spawn(move || {
         let sources = resolve_provider_sources(&root);
         let out =
@@ -122,13 +140,19 @@ fn spawn_catalog_refresh(app: tauri::AppHandle, root: std::path::PathBuf) {
             eprintln!("[models] ⚠️ provider {id:?} 拉取失败：{err}");
         }
 
-        if !out.stored {
-            // 没落盘就不发事件 —— 发了前端读到的还是旧缓存（见上面「顺序」）。
+        if !should_emit_models_changed(out.stored, cache_changed) {
+            // 没落盘、调用方也没改过缓存 ⇒ 不发事件 ——
+            // 发了前端读到的还是旧缓存（见上面「顺序」）。
             eprintln!(
                 "[models] ⚠️ 改动后重拉没落盘：{}",
                 out.skipped.as_deref().unwrap_or("原因未知")
             );
             return;
+        }
+        if !out.stored {
+            // ⭐ 走到这儿说明缓存**已经被调用方改过了**（删 provider 的精确剔除），
+            //    磁盘是对的、只是没拉到新清单 —— 不发事件界面就会停在旧状态。
+            eprintln!("[models] ⚠️ 重拉没落盘，但缓存已被改动过 —— 照样通知前端重读");
         }
 
         eprintln!(
@@ -422,7 +446,9 @@ pub fn save_provider(app: tauri::AppHandle, draft: ProviderDraft) -> Result<Save
     let view = view_of(&list);
 
     // ⭐⭐ 重拉**模型清单** —— 另一份数据，`sync_router` 管不到（#890）
-    spawn_catalog_refresh(app, root);
+    //
+    // `cache_changed = false`：保存路径没动过缓存，磁盘变没变得看重拉的结果。
+    spawn_catalog_refresh(app, root, false);
 
     Ok(SaveOutcome { view, notice })
 }
@@ -461,15 +487,20 @@ pub fn delete_provider(app: tauri::AppHandle, id: String) -> Result<SaveOutcome,
     //
     // 剔这一下是**不依赖网络**的，所以它才是判据 3 的真正保障；
     // 重拉只是把剩下的那些刷新一遍。
+    let mut cache_changed = false;
     match legion_core::model_catalog::remove_provider(&root, &id) {
         Ok(0) => {}
-        Ok(n) => eprintln!("[models] 🗑️ 已从缓存剔掉 {n} 条（provider {id:?}）"),
+        Ok(n) => {
+            // ⭐ 磁盘真的变了 —— 后面重拉失败也得让前端重读（判据 3 的离线分支）。
+            cache_changed = true;
+            eprintln!("[models] 🗑️ 已从缓存剔掉 {n} 条（provider {id:?}）");
+        }
         // 剔不掉不是致命错（缓存可能不存在 / 读坏了）—— 后面的重拉会兜，
         // 但要说一声，否则「删了还在」会变成下次排障的黑洞。
         Err(e) => eprintln!("[models] ⚠️ 从缓存剔 provider {id:?} 失败：{e}"),
     }
 
-    spawn_catalog_refresh(app, root);
+    spawn_catalog_refresh(app, root, cache_changed);
 
     Ok(SaveOutcome { view, notice })
 }
@@ -911,6 +942,48 @@ mod tests {
         assert!(
             body.contains("spawn_catalog_refresh"),
             "delete_provider 没接重拉（#890 判据 3）"
+        );
+    }
+
+    /// ⭐ **离线分支**：剔缓存成功、重拉失败时也得发事件。
+    ///
+    /// 否则：磁盘里已经没有这条了，前端菜单还在显示它的模型 ——
+    /// 用户选一个发出去 404/502，原因指向一个早就删掉的供应商。
+    #[test]
+    fn 闸门_delete_provider_必须把剔缓存的结果传给重拉() {
+        let code = prod_src(SRC_PROVIDERS);
+        let body = fn_body(&code, "delete_provider");
+        assert!(
+            !body.contains("spawn_catalog_refresh(app, root, false)"),
+            "delete_provider 把 cache_changed 写死了 false —— 离线删除后界面会停在旧状态"
+        );
+        assert!(
+            body.contains("spawn_catalog_refresh(app, root, cache_changed)"),
+            "delete_provider 没把「缓存已经变了」传给重拉（#890 判据 3 的离线分支）"
+        );
+    }
+
+    /// `should_emit_models_changed` 的真值表。
+    ///
+    /// 四格里只有一格是「不发」：两个理由都不成立。
+    /// 那一格是**顺序判据**的实体 —— 发了就是「事件发了界面没变还不报错」。
+    #[test]
+    fn 发不发事件的真值表() {
+        assert!(
+            !should_emit_models_changed(false, false),
+            "磁盘没变 —— 不许发"
+        );
+        assert!(
+            should_emit_models_changed(true, false),
+            "重拉落盘了 —— 必须发"
+        );
+        assert!(
+            should_emit_models_changed(false, true),
+            "重拉失败但调用方已改过缓存 —— 必须发（判据 3 离线分支）"
+        );
+        assert!(
+            should_emit_models_changed(true, true),
+            "两个都真 —— 只发一次"
         );
     }
 

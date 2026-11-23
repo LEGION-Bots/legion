@@ -12,11 +12,35 @@
 
 use legion_core::document::{self, ShowMode};
 
-/// ⭐ **一律外部**（2026-10-18 煊定：内置 viewer 不再被 `legion_show` 用）。
+/// ⭐ **HTML 走右栏，其余仍走外部窗口**（2026-11-23 煊改）。
+///
+/// ## ⚠️ 这条的前身是 `show_mode_is_always_external_now`（2026-10-18 定）
+///
+/// 那版钉的是「**一律**外部」—— 理由是内置 viewer 的标注路走不通。
+/// 2026-11-23 煊要求「legion_show 重做，HTML 改成在右栏的 app 里看」：
+///
+/// | | 2026-10-18 | 2026-11-23 |
+/// |---|---|---|
+/// | HTML | 外部 `--app` 窗口 | ⭐ **右栏 doc app**（`Embedded`） |
+/// | PDF / MD | 外部窗口 | 不变 |
+///
+/// ⇒ 判据从「一律 external」收窄成「**HTML 之外一律 external**」。
+/// 不是为了让测试变绿而改 —— 是**产品决定变了**，判据跟着改。
 #[test]
-fn show_mode_is_always_external_now() {
-    for p in ["/tmp/a.pdf", "/tmp/a.md", "/tmp/a.html", "/tmp/a.txt"] {
-        assert_eq!(document::show_mode_for(p), ShowMode::External, "{p}");
+fn html_is_embedded_and_the_rest_stay_external() {
+    for p in ["/tmp/a.html", "/tmp/A.HTML", "/tmp/a.htm"] {
+        assert_eq!(
+            document::show_mode_for(p),
+            ShowMode::Embedded,
+            "{p} 该走右栏（用户看报告时还要能聊天、能引句）"
+        );
+    }
+    for p in ["/tmp/a.pdf", "/tmp/a.md", "/tmp/a.txt", "/tmp/a.png"] {
+        assert_eq!(
+            document::show_mode_for(p),
+            ShowMode::External,
+            "{p} 仍走外部窗口"
+        );
     }
 }
 
@@ -43,6 +67,11 @@ fn markdown_must_not_go_to_browser() {
 }
 
 /// HTML 交给浏览器 —— 那是它的本职。
+///
+/// ⚠️ 2026-11-23 之后 **HTML 不再经过 `renderer_for`**：它走
+/// `ShowMode::Embedded` 那条路（右栏），而 `renderer_for` 只服务
+/// `show_external`（PDF / MD / 图片）。这条保留是因为它钉的是
+/// **`renderer_for` 自身的判据**（谁对外部窗口负责渲染）—— 那个判断还在。
 #[test]
 fn html_uses_browser_native_rendering() {
     for p in [
@@ -64,8 +93,10 @@ fn mode_is_serialized_lowercase() {
     // ⚠️ 前端契约写的是 `"inline" | "external"`（小写）。
     //    serde 那边是 rename_all = "lowercase"，这条守住它别漂。
     let inline = serde_json::to_string(&ShowMode::Inline).unwrap();
+    let embedded = serde_json::to_string(&ShowMode::Embedded).unwrap();
     let external = serde_json::to_string(&ShowMode::External).unwrap();
     assert_eq!(inline, "\"inline\"");
+    assert_eq!(embedded, "\"embedded\"");
     assert_eq!(external, "\"external\"");
 }
 
