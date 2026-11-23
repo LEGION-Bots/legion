@@ -994,6 +994,190 @@ impl Sensor for SkillSensor {
     }
 }
 
+/// 感知里这一行的 key。
+///
+/// ⚠️ **不叫 `language`**（#859 评审）。判据是「**感知里唯一一个值不是事实、而是默认值**的字段」：
+/// `platform: windows` / `now_local: +08:00` / `agents busy:` 都可以直接当真；
+/// `language` 不能 —— 它是「上下文没给出语言证据时，用这个」。
+///
+/// 同一个 key 名下藏这两种语义，模型只能靠常识区分，而那正是 `timezone` 那个坑的形状
+/// （#95/#100：让它心算，它不认，直接退回 UTC）。key 名自己说清，比 doc 里写十行强。
+///
+/// ⚠️ 跟 [`Sensor::name`] 不一样（那里是 `"language"`）—— 不是笔误：
+/// `name` 是**内部标识**（排序定位 / 日志），key 是**给模型看的**。
+/// 先例：`McpSensor::name()` 是 `"mcp"`，而它渲染出来的 key 是 `mcp manager`。
+pub const LANGUAGE_KEY: &str = "language_fallback";
+
+/// 用户语言偏好的**数据源**（#859）。
+///
+/// ## 为什么要 trait（跟 [`SkillSource`] 同一个理由）
+///
+/// 单测直接读真系统语言 ⇒ **整套测试的成败取决于跑测机**。
+/// 前端已经在 `i18n/index.svelte.ts` 上踩过一次（CI 8 条红：`en-US` 的机器上模块
+/// import 期读到 `en` 就跟本地 zh-CN 的断言不符）。
+///
+/// ⚠️ 那次是**测试读到**系统语言；这次更容易长回来 —— 因为读语言是**被测代码**的活。
+/// ⇒ 形状必须留一个假 source。
+pub trait LanguageSource: Send + Sync {
+    /// 解析后的**基语言**（`zh` / `en`）。
+    ///
+    /// `None` = 拿不到（读不到系统语言 / 值是垃圾）⇒ 调用方**不注入那一行**，不 panic。
+    ///
+    /// ⚠️ **契约是「已解析、已裁成基语言」**，不是原始标签。但 [`LanguageSensor`]
+    /// 不假设实现守约 —— 见那里的信任边界注释。
+    fn resolved(&self) -> Option<String>;
+}
+
+/// 把**任意 BCP-47 标签裁成基语言**，顺手挡掉不是语言的垃圾值。
+///
+/// ## ⚠️ 为什么大小写要归一
+///
+/// `sys_locale` **原样保留环境变量的大小写**（实测它自己的测试里就有 `EN-US` / `fR-Fr`）。
+/// `LANG=EN_US` 的机器会拿到 `EN-US` —— 不归一会让 `zh` / `ZH` 变成感知里两个不同的
+/// 事实，而模型读到的是「这台机器的语言改过」。
+///
+/// ## ⚠️ 挡的是什么（两件不同的事，别混）
+///
+/// | 值 | 被挡的理由 |
+/// |---|---|
+/// | `C` | 基语言只有 1 位 |
+/// | `POSIX` | 基语言 5 位（也在大小写 / 长度两道） |
+///
+/// 后一个来源是 `sys_locale` 的一个已知缺口：它的 `posix_to_bcp47` **不特殊处理**
+/// `C` / `POSIX`（`LANG=C` 的容器会原样吐出来）。
+///
+/// ⚠️ **这是我们唯一的防线** —— [`crate::preferences::normalize_language`] 刻意不做
+/// 支持语言白名单（那会把「支持哪些语言」复制成第二个真相源），后面没有语言表兜底。
+/// 所以将来要放宽长度校验时，`sensing::base_language_rejects_c_locale` 会红 —— 那是故意的。
+pub fn base_language(tag: &str) -> Option<String> {
+    let base = tag.trim().split('-').next()?;
+    if base.is_empty() {
+        return None;
+    }
+    // ⚠️ 非 ASCII 在这一步就死（「中文」的 bytes 不是 ascii_lowercase）。
+    let base = base.to_ascii_lowercase();
+    if !(2..=3).contains(&base.len()) || !base.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    Some(base)
+}
+
+/// 「跟随系统」+「裁基语言」的**全部逻辑** —— 纯函数，不碰环境。
+///
+/// ## ⚠️ 为什么非得是纯函数
+///
+/// `sys_locale::get_locale()` 直接读进程环境、**不可注入**。
+/// 如果这段逻辑住在 `FsLanguageSource::resolved()` 里面，那「跟随系统」这个功能的
+/// **全部实现**就没有一条能变红的测试 —— 在那个形状下，把 `== "system"` 那个分支
+/// 整段删掉，所有测试照样绿。
+///
+/// ⇒ 逻辑全搬到这里，`resolved()` 只剩一行胶水（`resolve_language(pref, sys_locale)`）。
+/// **胶水那一行不测，判据全落在这上面。**
+///
+/// ## 语义：`pref == None` 等于 `"system"`
+///
+/// 三条都归「跟随系统」：`preferences.json` 不存在、文件里没这个字段、值是垃圾、
+/// 以及显式写着 `"system"`。
+/// 判据是 `preferences::normalize_language` 已经定下的：**垃圾值归 None（= 用默认）**。
+/// 而这里的「默认」就是跟随系统 —— 用户从没表达过偏好。
+///
+/// ⚠️ **不是「不发那一行」**。感知该报事实，而「这台机器的语言是 zh」在用户没设过
+/// 偏好时也是事实。反过来（不发）的后果是：同一台机器同一种行为，输出却取决于
+/// 「有没有点过设置页」—— 新装的机器上没有这一行，进设置点一下才出现。那不像事实层。
+///
+/// ## ⚠️ 为什么**不**给 `"system"` 单开一条分支
+///
+/// 写过一版 `Some(v) if v == LANGUAGE_SYSTEM => from_sys()`，删了：
+/// `base_language("system")` 本来就是 `None` ⇒ 它无条件走下面那条 `or_else`，
+/// 结果**完全相同**。单开一条同终点的分支 = 看着有第二层防线，实际没有，
+/// 而且**拆掉它测试也不会红**（那就是假闸门）。
+///
+/// 代价：这里有个**隐含前提** —— [`crate::preferences::LANGUAGE_SYSTEM`]
+/// 不能长成合法 BCP-47 形态。它由
+/// `tests::language_system_constant_is_not_a_valid_bcp47` 钉住（改常量就红）。
+pub fn resolve_language(pref: Option<&str>, sys: Option<&str>) -> Option<String> {
+    let from_sys = || sys.and_then(base_language);
+    match pref {
+        // 没设过 ⇒ 用系统值。
+        None => from_sys(),
+        // 设过 ⇒ 用户赢（系统值只是个 dump）。
+        // `"system"` / 垃圾值在这里天然落空（`base_language` 返 `None`）⇒ 回落系统。
+        Some(v) => base_language(v).or_else(from_sys),
+    }
+}
+
+/// 从磁盘读 `preferences.json` 里的 `language`，配 `sys_locale` 解析（#859）。
+///
+/// ## ⚠️ 每轮现读，不缓存
+///
+/// 缓存了用户切语言要等重启。`SkillSensor` 已经为同一类理由立过先例
+/// （“过期的表现是新装的 skill 不出现”—— 最难查的那种）。
+///
+/// 附带好处：不用管失效信号。`preferences.json` 是**文件**，改了不会通知任何人。
+pub struct FsLanguageSource {
+    /// `preferences.json` 所在的目录（`~/.legion`）。
+    ///
+    /// ⚠️ 是**目录**不是文件路径 —— 走 [`crate::preferences::load`]，不自己拼文件名。
+    prefs_root: std::path::PathBuf,
+}
+
+impl FsLanguageSource {
+    pub fn new(prefs_root: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            prefs_root: prefs_root.into(),
+        }
+    }
+}
+
+impl LanguageSource for FsLanguageSource {
+    fn resolved(&self) -> Option<String> {
+        // ⚠️ 读失败（文件坏 / 权限）**不 warn 不报错** —— 回落跟随系统，
+        //    用户那一边看不出任何异常。`load` 已经区分了「不存在」和「读坏了」。
+        let pref = crate::preferences::load(&self.prefs_root)
+            .ok()
+            .flatten()
+            .and_then(|p| p.language);
+
+        resolve_language(pref.as_deref(), sys_locale::get_locale().as_deref())
+    }
+}
+
+/// 用户语言偏好（#859）—— 一条 `language_fallback: <基语言>`。
+pub struct LanguageSensor {
+    source: Arc<dyn LanguageSource>,
+}
+
+impl LanguageSensor {
+    pub fn new(source: Arc<dyn LanguageSource>) -> Self {
+        Self { source }
+    }
+}
+
+impl Sensor for LanguageSensor {
+    fn name(&self) -> &str {
+        "language"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        // ## ⚠️ 这里是**信任边界**，不假设 source 守约
+        //
+        // `resolved()` 的契约是「返回基语言」，但实现写错的表现是
+        // **把 `system` / `zh-Hans-CN` 原样写进 prompt** —— 模型会把
+        // `language_fallback: system` 当成一个真实语言，**不会报错**。
+        //
+        // `base_language` 幂等（`base_language("zh") == Some("zh")`）⇒ 再裁一次零成本。
+        let Some(v) = self.source.resolved() else {
+            return vec![];
+        };
+        match base_language(&v) {
+            Some(base) => vec![(LANGUAGE_KEY.to_string(), base)],
+            // 档不下来的（`system` / `C` / 空串）⇒ **一个字都不注入**，
+            // 同 `skills` 的空清单分支。宁可没有这一行，也不注入一个假语言。
+            None => vec![],
+        }
+    }
+}
+
 /// 读文件头前 `limit` 字节。
 fn read_head(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::Read;
@@ -1855,6 +2039,168 @@ pub fn compose(readings: &[Reading]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ═══════════════════ 语言偏好（#859） ═══════════════════
+
+    /// 假 source —— 不读真系统语言。
+    ///
+    /// 判据：**测试的成败不能取决于跑测机的 `LANG`**（前端 `i18n` 踩过，CI 8 条红）。
+    struct FakeLang(Option<&'static str>);
+    impl LanguageSource for FakeLang {
+        fn resolved(&self) -> Option<String> {
+            self.0.map(str::to_string)
+        }
+    }
+
+    fn read_with(v: Option<&'static str>) -> Vec<Reading> {
+        LanguageSensor::new(Arc::new(FakeLang(v))).read()
+    }
+
+    // ── base_language：裁剪 + 挡垃圾 ──
+
+    #[test]
+    fn base_language_strips_region_and_script() {
+        assert_eq!(base_language("zh-Hans-CN").as_deref(), Some("zh"));
+        assert_eq!(base_language("en-US").as_deref(), Some("en"));
+        assert_eq!(base_language("fr").as_deref(), Some("fr"));
+    }
+
+    /// ⚠️ 大小写归一 —— `sys_locale` **原样保留**环境变量的大小写。
+    ///
+    /// 这条不钉住，`LANG=EN_US` 的机器会把 `EN` 拆进感知，而本地 zh-CN 的断言看不见。
+    #[test]
+    fn base_language_is_case_insensitive() {
+        assert_eq!(base_language("EN-us").as_deref(), Some("en"));
+        assert_eq!(base_language("EN").as_deref(), Some("en"));
+    }
+
+    /// ⭐ `LANG=C` 的容器：`sys_locale` 的 `posix_to_bcp47` **不特殊处理** `C`/`POSIX`。
+    ///
+    /// ⚠️ **两个值分开断言**，不能合成一条 —— 它们挡在**不同理由**上：
+    /// `C` 靠长度（基语言 1 位），`POSIX` 靠长度（5 位）。将来只放宽其中一个，
+    /// 合成一条的写法会看着「判据还在」。
+    #[test]
+    fn base_language_rejects_c_locale() {
+        assert_eq!(base_language("C"), None, "`C` 不是语言");
+    }
+
+    #[test]
+    fn base_language_rejects_posix_locale() {
+        assert_eq!(base_language("POSIX"), None, "`POSIX` 不是语言");
+    }
+
+    #[test]
+    fn base_language_rejects_non_ascii_and_empty() {
+        assert_eq!(base_language("中文"), None);
+        assert_eq!(base_language(""), None);
+        assert_eq!(base_language("-zh"), None);
+    }
+
+    // ── resolve_language：纯函数，覆盖「跟随系统」全部交叉 ──
+
+    #[test]
+    fn system_follows_sys_locale() {
+        assert_eq!(
+            resolve_language(Some("system"), Some("zh-CN")).as_deref(),
+            Some("zh"),
+            "「跟随系统」没生效"
+        );
+    }
+
+    /// ⭐ 这条是「跟随系统」**真实入口**处的 Linux 坑。
+    #[test]
+    fn system_with_c_locale_yields_nothing() {
+        assert_eq!(
+            resolve_language(Some("system"), Some("C")),
+            None,
+            "LANG=C 的容器会往感知里注入一个假语言"
+        );
+    }
+
+    #[test]
+    fn system_without_sys_locale_yields_nothing() {
+        assert_eq!(resolve_language(Some("system"), None), None);
+    }
+
+    /// ⭐ 用户显式选过 ⇒ **用户赢**，系统值不参与。
+    #[test]
+    fn explicit_choice_beats_system() {
+        assert_eq!(
+            resolve_language(Some("zh"), Some("en-US")).as_deref(),
+            Some("zh"),
+            "用户设了中文，却被系统语言盖掉"
+        );
+    }
+
+    /// preferences 存的是**完整标签保真**（`zh-Hans-CN`），感知吐的是**基语言**。
+    #[test]
+    fn explicit_full_tag_is_trimmed_to_base() {
+        assert_eq!(
+            resolve_language(Some("zh-Hans-CN"), None).as_deref(),
+            Some("zh")
+        );
+    }
+
+    /// ⭐ `preferences.json` 不存在（`pref == None`）⇒ 当「跟随系统」处理。
+    ///
+    /// 判据：感知该报事实。「这台机器的语言是 en」在用户没设过偏好时也是事实。
+    /// 如果改成「不发」，同一台机器的输出会取决于「有没有点过设置页」。
+    #[test]
+    fn missing_preference_falls_back_to_system() {
+        assert_eq!(resolve_language(None, Some("en-US")).as_deref(), Some("en"));
+        assert_eq!(resolve_language(None, None), None);
+    }
+
+    /// ⚠️⚠️ **隐含前提，改常量就红**。
+    ///
+    /// `resolve_language` **没有**给 `"system"` 单开分支 —— 它靠
+    /// `base_language` 返回 `None` 才回落系统值（见那里的注释）。
+    /// 所以 `LANGUAGE_SYSTEM` 的值必须**不是合法 BCP-47 形态**。
+    ///
+    /// 反例：哪天有人把常量改成 `"os"`（2 位小写，形态合法）
+    /// ⇒ 感知里会冒出 `language_fallback: os`，而**其余每一条测试照样绿**。
+    #[test]
+    fn language_system_constant_is_not_a_valid_bcp47() {
+        assert_eq!(
+            base_language(crate::preferences::LANGUAGE_SYSTEM),
+            None,
+            "`LANGUAGE_SYSTEM` 变成了合法语言形态 ⇒ `resolve_language` 会把它的值直接吐进感知"
+        );
+    }
+
+    // ── LanguageSensor：信任边界（不假设 source 守约）──
+
+    #[test]
+    fn sensor_emits_one_line_with_the_agreed_key() {
+        let r = read_with(Some("zh"));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, LANGUAGE_KEY);
+        assert_eq!(r[0].1, "zh");
+        // key 名自己得说清「这是兜底」—— 跟 `language: zh` 不是一回事。
+        assert_eq!(LANGUAGE_KEY, "language_fallback");
+    }
+
+    /// ⚠️ source 忘了解析，原样吐 `"system"` ⇒ **必须什么都不注入**。
+    ///
+    /// 不断言这条的话，`language_fallback: system` 会静默进 prompt，
+    /// 而模型会把它当成一个真实语言。
+    #[test]
+    fn sensor_drops_unresolved_system() {
+        assert!(read_with(Some("system")).is_empty());
+    }
+
+    /// ⚠️ source 没裁基语言，透传 `zh-Hans-CN` ⇒ sensor 这一层得兜住。
+    #[test]
+    fn sensor_trims_a_full_tag_coming_from_the_source() {
+        let r = read_with(Some("zh-Hans-CN"));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].1, "zh");
+    }
+
+    #[test]
+    fn sensor_emits_nothing_when_source_has_nothing() {
+        assert!(read_with(None).is_empty());
+    }
 
     // ── compose（纯函数）──
 
