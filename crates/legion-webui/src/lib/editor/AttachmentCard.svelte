@@ -92,7 +92,7 @@
 <script lang="ts">
   import * as Attachment from "$lib/components/ui/attachment/index.js";
   import { assetUrl } from "$lib/ipc";
-  import { EXT_COLOR, baseName, extOf, isImagePath } from "$lib/editor/attachment-meta";
+  import { EXT_COLOR, baseName, cardExtOf, isImagePath } from "$lib/editor/attachment-meta";
   import { t } from "$lib/i18n/index.svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
 
@@ -130,7 +130,7 @@
     interactive?: boolean;
   } = $props();
 
-  const ext = $derived(extOf(name || href));
+  const ext = $derived(cardExtOf(name, href));
   const color = $derived(EXT_COLOR[ext] ?? "#8b8b90");
   const isImage = $derived(isImagePath(href || name));
   const label = $derived(name || baseName(href) || "—");
@@ -138,8 +138,10 @@
   /**
    * 40px 方块里放什么图标。
    *
-   * ⚠️ 取的是 `name || href` 的扩展名 —— 显示名可能没有扩展名
-   * （用户重命名过），那就退回路径的扩展名。
+   * ⚠️ 取的是 `cardExtOf(name, href)` —— **显示名没扩展名就退回路径的**。
+   * （用户重命名过 / 技能卡的 name 是技能名，两者都没扩展名。）
+   * 历史：这里原来写的是 `extOf(name || href)`，跟注释描述的回落**相反** ——
+   * 有 name 就永远不看 href，于是技能卡退化成通用图标、`MD` 徽章也被静默清空。
    */
   const Icon = $derived(ICON_BY_EXT[ext] ?? ICON_FALLBACK);
 
