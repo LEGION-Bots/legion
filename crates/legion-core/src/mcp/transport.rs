@@ -390,6 +390,11 @@ impl Drop for StdioTransport {
 ///
 /// 120s ≈ 现有最慢工具的 **12 倍**余量：正常慢工具不会被误杀，
 /// 而最坏情况从「永久」变成「锁 120s」。要改就是改这一个常量。
+///
+/// ⚠️ **这个常量只管 HTTP。stdio 那条没有任何超时**（#857）：
+/// 管道上的 `read_line` 阻塞且不可取消，唯一打断手段是杀进程组
+/// ⇒ 它在 stdio 上只能当「进程死没死」的保险丝，不能拿来控耗时。
+/// 所以别处凡是写「`tools/call` 最长 120s」的，都只对 HTTP 成立。
 pub const HTTP_TIMEOUT_GLOBAL: Duration = Duration::from_secs(120);
 
 /// 建连（TCP + TLS 握手）的上限。

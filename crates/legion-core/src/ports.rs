@@ -440,7 +440,7 @@ pub trait AgentHost {
 /// **短锁拿句柄 → 锁外调 → 需要时短锁救一次**。
 ///
 /// 为什么非改不可：`Arc<Mutex<McpManager>>` 是**全平台一把**的锁，而这次调用是一次
-/// 真往返（最长 `HTTP_TIMEOUT_GLOBAL`）。拿着整把锁做，一个 server 不吭声就把
+/// 真往返（HTTP 最多 `HTTP_TIMEOUT_GLOBAL`、**stdio 无期**）。拿着整把锁做，一个 server 不吭声就把
 /// 所有人的 MCP 操作（别人的工具调用、`list`、HUD 态势）一起排住。
 ///
 /// ⇒ 判据：**这个 trait 的实现里不该出现 `.lock()` 跨着网络调用**。
