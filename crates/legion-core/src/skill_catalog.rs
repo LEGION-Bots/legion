@@ -25,7 +25,7 @@
 //! 缺省才回落目录名，两者**可以不一致**。用 `name` 拼出来的路径指向空气，
 //! 而它看起来完全正常（卡片插进去、agent 去 `read` 时才算账）。
 
-use crate::sensing::{sort_skills, FsSkillSource, ScannedSkill};
+use crate::sensing::{sort_skills, FsSkillSource, ScannedSkill, SkillRoot};
 use serde::Serialize;
 use std::path::Path;
 
@@ -36,11 +36,24 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRow {
-    /// 技能名（= frontmatter 的 `name`，缺省回落目录名）。
+    /// 技能名 = **相对根的目录路径**（`daisyui/usage` 这种）。
+    ///
+    /// ⚠️ 不是 frontmatter 的 `name` —— 理由见 [`crate::sensing::SkillEntry::name`]：
+    /// 标题里的 `read <根>/<名字>/SKILL.md` 必须对每一行成立。
     pub name: String,
     /// 首句。**空串 = 作者没写 description**（仍然列出 —— 见 `FsSkillSource`）。
     pub summary: String,
     /// `SKILL.md` 的**绝对路径**。选中后插进输入框的就是它。
+    pub path: String,
+}
+
+/// 一个根的信息（给 UI 看「我去哪找」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRootRow {
+    /// 空串 = 主根（`~/.legion/skills`）。
+    pub label: String,
+    /// 绝对路径。
     pub path: String,
 }
 
@@ -49,17 +62,35 @@ pub struct SkillRow {
 #[serde(rename_all = "camelCase")]
 pub struct SkillCatalog {
     /// 按 `name` 升序 —— **顺序稳定**（面板里同分项的顺序一抖，用户就按错回车）。
+    ///
+    /// ⚠️ 多个根的条目**合并后**统一排序（不是一组排完接下一组）：
+    /// 面板是扁平列表，分组排序会让 `daisyui` 后面紧跟一堆 `d` 开头的
+    /// `remotion-*`，搜索起来反而乱。
     pub skills: Vec<SkillRow>,
-    /// 技能根（绝对路径）。一本都没有时**也返回** —— 用户能去那个目录看一眼。
-    pub root: String,
+    /// 扫了哪几个根（按装根顺序：主根在前）。
+    /// 一本都没有时**也返回** —— 用户能去那几个目录看一眼。
+    pub roots: Vec<SkillRootRow>,
 }
 
-/// 扫一个根，拼成清单形状。**不碰 tauri、可单测、能拿 example 跑真目录**。
+/// 扫**一个**根，拼成清单形状。（等价于 `catalog_of(vec![SkillRoot::primary(root)])`）
+pub fn catalog_at(root: &Path) -> SkillCatalog {
+    catalog_of(vec![SkillRoot::primary(root)])
+}
+
+/// 扫**多个**根（#4 生态架）。**不碰 tauri、可单测、能拿 example 跑真目录**。
 ///
 /// ⚠️ 排序走 [`sort_skills`]，跟感知块**同一个函数** ——
 /// 面板里第 3 项和 prompt 里第 3 项永远是同一本。
-pub fn catalog_at(root: &Path) -> SkillCatalog {
-    let mut scanned: Vec<ScannedSkill> = FsSkillSource::new(root).scan_entries();
+pub fn catalog_of(roots: Vec<SkillRoot>) -> SkillCatalog {
+    let root_rows: Vec<SkillRootRow> = roots
+        .iter()
+        .map(|r| SkillRootRow {
+            label: r.label.clone(),
+            path: r.path.to_string_lossy().into_owned(),
+        })
+        .collect();
+
+    let mut scanned: Vec<ScannedSkill> = FsSkillSource::shelf(roots).scan_entries();
 
     // ⚠️ 排序必须在**成对的时候**做（在 `ScannedSkill` 上做）——
     // 先拆成两个 Vec 再各排一遍，路径就跟条目配不上了。
@@ -78,7 +109,7 @@ pub fn catalog_at(root: &Path) -> SkillCatalog {
 
     SkillCatalog {
         skills,
-        root: root.to_string_lossy().into_owned(),
+        roots: root_rows,
     }
 }
 
@@ -126,50 +157,61 @@ mod tests {
         }
     }
 
-    /// ⚠️ **名字 ≠ 目录名时，路径必须跟着目录走。**
+    /// ⚠️ **名字 = 目录路径，frontmatter 的 `name` 不参与显示。**
     ///
-    /// `name` 来自 frontmatter，缺省才回落目录名 —— 结构上两者可以不一致
-    /// （43 本实测 0 本，但别依赖那个事实）。
-    /// 这条钉的是：路径**不许**用 `entry.name` 拼。
+    /// 这条钉的是 `read <根>/<名字>/SKILL.md` **对每一行都成立**。
+    /// 旧行为（name 从 frontmatter 来）在两者不一致时会让那句话变成谎话。
     #[test]
-    fn path_follows_dir_name_not_frontmatter_name() {
+    fn name_is_the_dir_path_not_the_frontmatter_name() {
         let d = root_of(&[("dir-on-disk", md("名字不一样", "说明"))]);
         let c = catalog_at(d.path());
 
         assert_eq!(c.skills.len(), 1);
         let row = &c.skills[0];
-        assert_eq!(row.name, "名字不一样", "面板显示的是 frontmatter 的 name");
-        assert!(
-            row.path.contains("dir-on-disk"),
-            "路径必须用目录名拼 —— 实际：{}",
-            row.path
+        assert_eq!(
+            row.name, "dir-on-disk",
+            "名字必须是目录路径 —— 否则标题里的 read 路径拼不出来"
         );
         assert!(
             Path::new(&row.path).is_file(),
-            "用 name 拼的路径会指向空气：{}",
+            "path 必须指向真文件：{}",
+            row.path
+        );
+        assert!(
+            row.path.contains("dir-on-disk"),
+            "路径跟名字必须同源：{}",
             row.path
         );
     }
 
     /// ⭐ 顺序按 `name` 升序 —— 面板里同分项的顺序不能抖。
     ///
-    /// ⚠️⚠️ **目录名的首字母必须与 name 的顺序相反**（这条测试反转过一次）。
+    /// ## ⚠️⚠️ 为什么不能用**单根真目录**测（这条已经变过两次）
     ///
-    /// 第一版铺的是 `zeta-dir`(zeta) / `mid-dir`(mid) / `alpha-dir`(alpha) ——
-    /// 目录序与期望结果**同向**，而 NTFS 的 `read_dir` 恰好按名返回
-    /// ⇒ 删掉 `sort_skills` 照样绿。那条测试量的是**文件系统**，不是代码（恒等式）。
+    /// 旧版靠「目录名与 frontmatter name 反向」绕开文件系统顺序：
+    /// `a-dir` 里放 `zzz`、`z-dir` 里放 `aaa`。
     ///
-    /// 现在 `a-dir` 里放 `zzz`、`z-dir` 里放 `aaa` —— 不排序就是反的。
+    /// **#4 之后名字 = 目录路径**，那个绕法没了 —— 而 NTFS 的 `read_dir`
+    /// 本来就按名字返回 ⇒ 「扫出来的顺序」和「排好序的顺序」一样，
+    /// 删掉 `sort_skills` 照样绿（**恒等式**，量的是文件系统不是代码）。
+    ///
+    /// ⇒ 改用**两个根**：扫描顺序 = 根的配置顺序，排序顺序 = 名字升序，
+    /// 两者故意相反（先扫的根里是 `zeta`，后扫的根里是 `alpha`）。
     #[test]
-    fn rows_are_sorted_by_name() {
-        let d = root_of(&[
-            ("a-dir", md("zzz", "z")),
-            ("m-dir", md("mmm", "m")),
-            ("z-dir", md("aaa", "a")),
+    fn merged_roots_are_sorted_by_name_not_by_root_order() {
+        let first = root_of(&[("zeta", md("zeta", "z"))]);
+        let second = root_of(&[("alpha", md("alpha", "a"))]);
+
+        let c = catalog_of(vec![
+            SkillRoot::primary(first.path()),
+            SkillRoot::ecosystem(second.path()),
         ]);
-        let c = catalog_at(d.path());
         let names: Vec<&str> = c.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["aaa", "mmm", "zzz"], "{:?}", names);
+        assert_eq!(
+            names,
+            ["alpha", "zeta"],
+            "必须按 name 升序，而不是按根的先后：{names:?}"
+        );
     }
 
     /// 空根 / 根不存在 ⇒ 空清单 + 根照给（**不是错误**）。
@@ -181,10 +223,11 @@ mod tests {
         let missing = d.path().join("nope");
         let c = catalog_at(&missing);
         assert!(c.skills.is_empty());
+        assert_eq!(c.roots.len(), 1);
         assert!(
-            c.root.ends_with("nope"),
-            "根还是要给 —— 用户能去那个目录看一眼：{}",
-            c.root
+            c.roots[0].path.ends_with("nope"),
+            "根还是要给 —— 用户能去那个目录看一眼：{:?}",
+            c.roots
         );
     }
 
@@ -240,11 +283,94 @@ mod tests {
     /// 序列化给前端时是 **camelCase**（TS 契约那边是 camelCase）。
     #[test]
     fn serializes_as_camel_case() {
-        let d = root_of(&[("x", md("x", "说明"))]);
-        let json = serde_json::to_string(&catalog_at(d.path())).unwrap();
-        assert!(json.contains("\"skills\""), "{json}");
-        assert!(json.contains("\"root\""), "{json}");
+        let a = root_of(&[("x", md("x", "说明"))]);
+        let b = root_of(&[("y", md("y", "说明2"))]);
+        let c = catalog_of(vec![
+            SkillRoot::primary(a.path()),
+            SkillRoot::ecosystem(b.path()),
+        ]);
+        let json = serde_json::to_string(&c).unwrap();
+
         // 单字段名都不该出现 snake_case 变体
+        assert!(json.contains("\"skills\""), "{json}");
+        assert!(json.contains("\"roots\""), "{json}");
         assert!(!json.contains("\"skill_row\""), "{json}");
+
+        // ⚠️ 光看字符串不够 —— 前端写的是 `catalog.roots[i].label`，
+        //    结构错了（比如变成 `[{path}]`）TS 契约会编译不过，但
+        //    mock 能满足它 ⇒ 真 IPC 一跑就空。这里直接拿 JSON 结构钉。
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["roots"][0]["label"], "", "主根 label 是空串");
+        assert_eq!(v["roots"][1]["label"], "ecosystem");
+        assert_eq!(
+            v["roots"][1]["path"].as_str().unwrap(),
+            b.path().to_string_lossy(),
+            "{json}"
+        );
+        assert!(v["skills"][0]["path"].is_string(), "{json}");
+    }
+
+    /// ⭐ 两个根：各自扫、合并后统一排序，名字是**相对各自根**的路径。
+    ///
+    /// 这条守的是「路径必须来自那本真正所在的根」—— 两边都用第一个根拼
+    /// 也会得到一串看起来正常的路径，只是指向空气。
+    #[test]
+    fn two_roots_are_merged_with_per_root_paths() {
+        let a = root_of(&[("legion-one", md("legion-one", "甲"))]);
+        let b = root_of(&[("eco-two", md("eco-two", "乙"))]);
+        let c = catalog_of(vec![
+            SkillRoot::primary(a.path()),
+            SkillRoot::ecosystem(b.path()),
+        ]);
+
+        let names: Vec<&str> = c.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["eco-two", "legion-one"],
+            "合并后统一升序：{names:?}"
+        );
+
+        assert!(
+            c.skills[0].path.starts_with(&*b.path().to_string_lossy()),
+            "eco-two 的路径得落在生态根下：{}",
+            c.skills[0].path
+        );
+        assert!(
+            c.skills[1].path.starts_with(&*a.path().to_string_lossy()),
+            "legion-one 的路径得落在主根下：{}",
+            c.skills[1].path
+        );
+
+        assert_eq!(c.roots.len(), 2);
+        assert_eq!(c.roots[0].label, "", "主根不带标签");
+        assert_eq!(c.roots[1].label, "ecosystem");
+    }
+
+    /// ⭐ 嵌套 skill：名字带 `/`，而路径**真实存在**。
+    ///
+    /// 这是 `daisyui/usage` 那个形状：frontmatter 写的是 `daisyui-usage`，
+    /// 目录是 `daisyui/usage` —— 名字必须跟目录走，否则插进去的卡片指向空气。
+    #[test]
+    fn nested_skill_gets_a_slash_name_and_a_real_path() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("daisyui/usage")).unwrap();
+        std::fs::write(d.path().join("daisyui/SKILL.md"), md("daisyui", "父")).unwrap();
+        std::fs::write(
+            d.path().join("daisyui/usage/SKILL.md"),
+            md("daisyui-usage", "子"),
+        )
+        .unwrap();
+
+        let c = catalog_at(d.path());
+        let names: Vec<&str> = c.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["daisyui", "daisyui/usage"], "{names:?}");
+        for row in &c.skills {
+            assert!(
+                Path::new(&row.path).is_file(),
+                "名字与路径必须同源：{} -> {}",
+                row.name,
+                row.path
+            );
+        }
     }
 }

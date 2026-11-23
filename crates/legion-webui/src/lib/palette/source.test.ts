@@ -18,7 +18,10 @@ import type { SkillCatalog } from "$lib/ipc/contract.js";
 
 const catalog = (skills: SkillCatalog["skills"]): SkillCatalog => ({
 	skills,
-	root: "C:\\Users\\kalul\\.legion\\skills",
+	roots: [
+		{ label: "", path: "C:\\Users\\kalul\\.legion\\skills" },
+		{ label: "ecosystem", path: "C:\\Users\\kalul\\.agents\\skills" },
+	],
 });
 
 describe("toPaletteEntries", () => {

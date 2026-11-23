@@ -25,6 +25,8 @@ import type {
   ToolDescriptor,
   TurnBrief,
   PreferencesFile,
+  SkillRootRow,
+  SkillRow,
 } from "./contract";
 import type {
   CommandArgs,
@@ -189,6 +191,74 @@ export const mockHubCacheStore = {
   },
   set(sourceId: string, v: HubCacheInfo | null) {
     this._v.set(sourceId, v);
+  },
+};
+
+/**
+ * `/` 补全面板的候选 —— 快通道里**可变**的内存态。
+ *
+ * ## ⚠️ 为什么必须可变（2026-11-23，煊报的 bug）
+ *
+ * 之前这里是 listSkills 内部写死的数组。于是这条判据**在快通道里根本
+ * 表达不出来**：
+ *
+ * > 往 skills 目录里放一本新的 ⇒ 关掉面板再按 `/` ⇒ 候选多一本。
+ *
+ * 而它恰恰就是那个 bug 的主题：前端把 `listSkills` 的结果缓存了整个
+ * session，得重启才更新。清单不会变的环境里，「会不会重拉」测不出来。
+ *
+ * CDP 用法（同 `__MOCK_HUB_CACHE__` 那套先例）：
+ *
+ * ```js
+ * __MOCK_SKILLS__.add({ name: "new-one", summary: "刚放的", path: "C:\\x\\SKILL.md" });
+ * __MOCK_SKILLS__.reset();
+ * ```
+ *
+ * ⚠️ 假数据故意包含三种**真机上会碰到**的形状：
+ * - 一本 `summary: ""`（43 本真技能里 9 本没写 description）
+ * - 一本名字带连字符
+ * - 一本在**生态架**且名字带 `/`（`daisyui/usage` 那种嵌套，名字 = 相对目录路径）
+ */
+const MOCK_SKILL_ROOT = "C:\\Users\\mock\\.legion\\skills";
+const MOCK_ECO_ROOT = "C:\\Users\\mock\\.agents\\skills";
+
+function seedSkillRows(): SkillRow[] {
+  const rows: [string, string, string][] = [
+    ["agent-data-mcp", "把「agent 想查某台服务器的数据」升级成一个自托管只读 MCP server", MOCK_SKILL_ROOT],
+    ["daisyui/usage", "daisyUI 5 的用法规则（npx skills 装的嵌套 skill）", MOCK_ECO_ROOT],
+    ["verify-discipline", "验证纪律 —— 怎么确保你以为的「绿」是真的绿", MOCK_SKILL_ROOT],
+    ["windows-env", "这台 Windows 机器上跑命令的坑表", MOCK_SKILL_ROOT],
+    ["no-description-skill", "", MOCK_SKILL_ROOT],
+  ];
+  // ⚠️ 名字带 `/` 时路径也带 —— 跟 Rust 那边「名字 = 目录路径」一致
+  return rows
+    .map(([name, summary, base]) => ({
+      name,
+      summary,
+      path: `${base}\\${name.replace(/\//g, "\\")}\\SKILL.md`,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export const mockSkillRoots: SkillRootRow[] = [
+  { label: "", path: MOCK_SKILL_ROOT },
+  { label: "ecosystem", path: MOCK_ECO_ROOT },
+];
+
+export const mockSkillRows: SkillRow[] = seedSkillRows();
+
+/** 快通道里往「skills 目录」里放一本 —— 验「会不会重拉」用的。 */
+export const mockSkills = {
+  rows: mockSkillRows,
+  roots: mockSkillRoots,
+  /** 加一本，并保持 name 升序（跟 Rust 侧 `sort_skills` 同一个判据） */
+  add(row: SkillRow) {
+    mockSkillRows.push(row);
+    mockSkillRows.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  reset() {
+    mockSkillRows.length = 0;
+    mockSkillRows.push(...seedSkillRows());
   },
 };
 
@@ -1454,26 +1524,14 @@ export const mockHandlers: MockHandlers = {
   //    「快通道能画出面板」，不保证与真机一致。
   //    真扫描只有慢通道能验（同日志那三条的理由）。
   //
-  // ⚠️ 假数据故意包含两种**真机上会碰到**的形状：
+  // ⚠️ 假数据故意包含三种**真机上会碰到**的形状：
   //    · 一本 `summary: ""`（43 本真技能里有 9 本没写 description）
-  //    · 一本名字带连字符（排序/高亮都得处理）
+  //    · 一本名字带连字符
+  //    · 一本在**生态架**且名字带 `/`（`daisyui/usage` 那种嵌套，名字 = 相对目录路径）
   listSkills: async () => {
     await maybeDelay();
-    const root = "C:\\Users\\mock\\.legion\\skills";
-    const names: [string, string][] = [
-      ["agent-data-mcp", "把「agent 想查某台服务器的数据」升级成一个自托管只读 MCP server"],
-      ["verify-discipline", "验证纪律 —— 怎么确保你以为的「绿」是真的绿"],
-      ["windows-env", "这台 Windows 机器上跑命令的坑表"],
-      ["no-description-skill", ""],
-    ];
-    return {
-      skills: names.map(([name, summary]) => ({
-        name,
-        summary,
-        path: `${root}\\${name}\\SKILL.md`,
-      })),
-      root,
-    };
+    // ⚠️ **返回快照，不是引用** —— 调用方拿到后往数组里 push 会改到 mock 自己的态
+    return { skills: mockSkillRows.map((r) => ({ ...r })), roots: mockSkillRoots.map((r) => ({ ...r })) };
   },
 
   // ---------- ⭐ 模型选择（issue #619，假实现在 `lib/models/mock.ts`）----------
