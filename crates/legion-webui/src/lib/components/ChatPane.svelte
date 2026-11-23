@@ -15,7 +15,7 @@
   import type { GrowthInfo } from "$lib/ipc/contract";
   import ChatView from "./ChatView.svelte";
   import SelectionToolbar from "./SelectionToolbar.svelte";
-  import { toQuote } from "$lib/chat/quote";
+  import { quoteIntoInput, setChatInput } from "$lib/chat/insert";
   import { copyText } from "$lib/ui/clipboard";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
@@ -424,6 +424,15 @@
    */
   let inputApi: MarkdownInputApi | null = $state(null);
 
+  /**
+   * ⚠️ 卸载时**必须**注销共享句柄（`chat/insert.ts`）。
+   *
+   * 不注销的话那边留着一个指向死编辑器的引用：右栏文档里点「引用」会
+   * **静默插进一个没人看的 ProseMirror 视图**（`insertText` 不抛错，
+   * 因为它操作的是对象本身）。这是那种「界面没反应、日志也没东西」的 bug。
+   */
+  $effect(() => () => setChatInput(null));
+
   /* ══════════════════════════════════════════════════════════
      ⭐ 划词工具栏（#716）—— 选中消息文本 ⇒ 浮出「引用 / 复制」
      ══════════════════════════════════════════════════════════
@@ -551,20 +560,18 @@
     selBar = { text, x, y, below };
   }
 
-  /** 引用：拼 markdown → 插进输入框 → **另起一个空段落**（光标落那里） */
+  /**
+   * 引用：插进输入框 → **另起一个空段落**（光标落那里）。
+   *
+   * ⚠️ 「怎么插」的判据**不在这里**了（2026-11-23）—— 收进
+   * `$lib/chat/insert.ts`。理由很实在：右栏文档 app 也要干同一件事，
+   * 两处各写一份的话，那个 `insertParagraph` 的坑（换行会变成 `&#xA;`）
+   * 迟早只在一处被记住。
+   */
   function quoteSelection() {
     const bar = selBar;
-    if (!bar || !inputApi) return;
-    const md = toQuote(bar.text);
-    if (md) {
-      inputApi.insertText(md);
-      /*
-       * ⚠️ 必须用 `insertParagraph()`（真段落节点），**不能** `insertText("\n\n")`：
-       * 实测文本节点里的连续换行会被序列化成 `&#xA;&#xA;`（实体）。
-       * 见 `MarkdownInputApi.insertParagraph` 的注释。
-       */
-      inputApi.insertParagraph();
-    }
+    if (!bar) return;
+    quoteIntoInput(bar.text);
     resetSelBar();
   }
 
@@ -1358,7 +1365,11 @@
         disabled={!agent}
         acceptDrop
         onsubmit={submit}
-        onapi={(a) => (inputApi = a)}
+        onapi={(a) => {
+          inputApi = a;
+          // ⭐ 同时登记到共享句柄（右栏文档 app 的「引用」要用同一个编辑器）
+          setChatInput(a);
+        }}
         /*
          * ⭐ **切平台模块时的草稿存盘口**（issue #809）。
          *

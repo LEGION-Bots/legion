@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_HTML } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
@@ -908,9 +908,22 @@ export const mockHandlers: MockHandlers = {
    * 返回两个不同类型的文件，正好在快通道里验「按扩展名分派」那条：
    *   `.pdf` → 卡片 · `.png` → 图片节点。
    */
-  pickFiles: async () => {
+  pickFiles: async ({ multiple, filters } = {}) => {
     await maybeDelay();
-    return ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
+    /*
+     * ⚠️ 2026-11-23：mock 也得**认 filters / multiple** —— 真对话框只会给你
+     * 符合过滤的文件，给了别的就是把「假数据的错法」跟真数据错得不一样。
+     *
+     * 右栏文档 app 点「打开…」时问的是 `extensions: ["html","htm"]`，
+     * 返回一份 PDF 会让它走「只支持 HTML」那条错误分支 —— 快通道里就
+     * 永远看不到预览本身。
+     */
+    const wantsHtml = filters?.some((f) =>
+      f.extensions?.some((e) => /^html?$/i.test(e)),
+    );
+    if (wantsHtml) return ["/Users/x/Desktop/示例报告.html"];
+    const all = ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
+    return multiple === false ? all.slice(0, 1) : all;
   },
 
   /**
@@ -1038,9 +1051,21 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
-  readDocFile: async () => {
+  readDocFile: async ({ path }) => {
     await maybeDelay();
-    // 一份 3 页的最小 PDF（空白页）—— 让 pdf.js 有东西可渲染
+    /*
+     * ⚠️ 快通道要按**扩展名**分两种字节，不能一律给 PDF。
+     *
+     * 真实现就是「读这个路径的文件」。这里读不到磁盘，但**形状得像**：
+     * - `.html` / `.htm` ⇒ 一段真的 HTML（右栏文档 app 要能看见版面 + 选得中字）
+     * - 其它 ⇒ 那份 3 页最小 PDF（pdf.js 要有东西可渲染）
+     *
+     * 2026-11-23 之前这里恒返 PDF ⇒ 文档 app 在快通道里会把 PDF 字节当文本
+     * 解，屏幕上是一屏乱码。**假数据的错法要跟真数据一样才叫模拟。**
+     */
+    if (/\.html?$/i.test(path)) {
+      return new TextEncoder().encode(MOCK_DOC_HTML).buffer as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 

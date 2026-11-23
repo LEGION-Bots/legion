@@ -1,32 +1,30 @@
 /**
- * 夹具（fixtures）—— 假数据，**不是模拟器**（AGENTS.md §2.1）。
+ * 应用目录 —— **右栏能开什么**（2026-11-23 换血）。
  *
- * 判据：一条命令能到达 + 每次结果一样 = 合格。
+ * ## ⚠️ 这里现在**没有假货了**
  *
- * ## ⚠️ 2026-11-22：`demo` 那批假内容删了（#239 第三步）
+ * 2026-11-22 之前这里有 5 条：自媒体 / 网页设计 / 股票 / 时间 / 秒表。
+ * 前三条连 server 都不存在（`src` 里自己写着「目录占位」），后两条的
+ * server 在 2026-11-15 `209b587` 拆内置注册接线时就没了 —— 点开一个都报
+ * 「连不上」。**那不是「还没做完」，那是界面在替五个不存在的应用许愿。**
  *
- * 原来每个工作台带一段 `demo`（sub / stats / rows），住户组件照着画。
- * 那是**编出来的内容** —— 背后没有真 server，界面看起来「能用」，
- * 实际上谁也跑不起来。
+ * 煊 2026-11-23：「我觉得这些假的都要去掉了，我们要接真东西。」
  *
- * 现在工作台只有两种：
+ * ## 现在唯一的住户：文档（`doc-viewer`）
  *
- * | 有 `mcp` | 住户真挂 iframe（`runtimes.sync()` → host 那套） |
- * | 没有 | 老实说「还没有对应的 MCP server」 |
+ * ```mermaid
+ * flowchart LR
+ *   T["右栏 tab"] --> R["DockResident"]
+ *   R -->|"mount.kind === 'builtin'"| D["DocApp.svelte<br/>legion 自己画的界面"]
+ *   R -->|"mount.kind === 'mcp'"| H["host.ts 挂 iframe<br/>外部 server 的 ui://"]
+ *   R -->|"mount 缺失"| N["一行实话：还没接"]
+ * ```
  *
- * ⚠️ **别往这里补演示内容**。要让它有东西看，就给它一个真 server。
+ * 它是**平台域**的内建 app：不连 server、不按会话隔离、不需要挂载握手。
+ * ⇒ 也是「工作台形态」那个悬了一个月的坎落地的第一块砖：目录不必再靠手写
+ * 夹具撑着，真 app 先有一个，`tools/list` 扫 `ui://` 那条发现路径以后再接。
  *
- * ## ⚠️ 这份目录**不是**「有哪些 app」的最终答案
- *
- * 它的角色是**目录占位**：告诉界面「设计上有这些工作台」。
- * 真正的 app 发现（扫每个 server 的 `tools/list` 找 `ui://`）卡在
- * 「工作台形态」那个决定上（内置 / 本地 / 云端怎么区分、怎么注册）——
- * 2026-11-15 `209b587` 拆掉内置 server 的注册接线时说的就是这条。
- *
- * ## ⚠️ 工作台**没有 owner**
- *
- * 它不"属于"谁，只是**被某个会话打开着**。同一个工作台可以被多个 agent
- * 同时开（各一份实例）。
+ * ⚠️ **别往这里补「看起来能用」的条目**。要让某个 app 出现，先让它真有界面。
  */
 
 import type { Agent, Workbench } from "./model";
@@ -34,70 +32,12 @@ import type { Agent, Workbench } from "./model";
 /** 工作台（= 会话打开的一个"店"） */
 export const WORKBENCHES: Workbench[] = [
   {
-    id: "wb-media",
-    name: "自媒体工作台",
-    badge: "自",
-    // ⚠️ 没有 `mcp` ⇒ 住户会显示「还没有对应的 MCP server」。
-    //    这不是 bug，是现状：`media-workbench` 还不存在。
-    src: "media-workbench · 还没有 MCP server（目录占位）",
-  },
-  {
-    id: "wb-web",
-    name: "网页设计工作台",
-    badge: "网",
-    src: "webdesign-workbench · 还没有 MCP server（目录占位）",
-  },
-  {
-    id: "wb-stock",
-    name: "股票工作台",
-    badge: "股",
-    src: "stock-workbench · 还没有 MCP server（目录占位）",
-  },
-  {
-    id: "wb-time",
-    name: "时间工作台",
-    badge: "时",
-    src: "官方 quickstart get-time · 真 MCP App（server :3001，View 从 ui:// 读）",
-    mcp: {
-      // ⚠️ **这个 server 现在没有被注册**（2026-11-15：demo 注册逻辑已拆）。
-      //    ⇒ 开这个工作台 tab 会报「连不上 server」。
-      //
-      //    留着不删是因为它是**外部 MCP App 的样本**（真 HTTP server +
-      //    真 `ui://` 资源）：在 dev 里手动起官方 quickstart 那个 :3001，
-      //    再把它注册进来，就是一条完整的端到端验证路径。
-      serverId: "demo",
-      tool: "get-time",
-    },
-  },
-  {
-    id: "wb-stopwatch",
-    name: "秒表",
-    badge: "秒",
-    // ⚠️ 内置：跑在 legion 自己进程里（`transport.kind === "inprocess"`），
-    //    不需要 npx、不需要网络、不起子进程。
-    src: "内置 MCP App · 进程内 server（第一个自研工作台）",
-    mcp: {
-      // ⚠️ 这两处必须跟 `builtin/stopwatch.rs` **逐字一致**：
-      //    - serverId 对不上 ⇒ 宿主连不到 server
-      //    - tool 对不上   ⇒ 找不到工具，工作台打不开
-      //
-      // ⚠️⚠️ **这个 server 现在也没有被注册**（2026-11-15：stopwatch 注册逻辑已拆）。
-      //    它和 `wb-time` 一起等「工作台形态」那轮重新接线 ——
-      //    到时候先定：内置 / 本地 / 云端 三种 MCP App 怎么区分、怎么管。
-      serverId: "stopwatch",
-      // ⚠️⚠️ **挂载时喂数据必须用「读」工具，不能用「写」工具**（2026-11-02 踩过）
-      //
-      // 这个 `tool` 会在**每次挂载工作台时自动调一次**（`runtimes.svelte.ts`
-      // 的 `feedTool`），用来给 View 喂初始数据。
-      //
-      // 我原来写的是 `stopwatch_start` ⇒ **每挂载一次就凭空多一个秒表**：
-      // 打开工作台多一个、切 agent 又多一个、切回来再多一个……
-      // 用户看到的是「我什么都没点，怎么越来越多表」。
-      //
-      // 判据：**挂载 = 打开看一眼**，它不该产生副作用。
-      // 所以这里必须是幂等的**读**操作（list / read / get），不能是写。
-      tool: "stopwatch_list",
-    },
+    id: "doc-viewer",
+    name: "文档",
+    badge: "文",
+    // ⚠️ 这行字会显示在启动台的卡片上 —— 说真话，别写成营销词
+    src: "内置 · HTML 预览，选中一段可引用到输入框",
+    mount: { kind: "builtin", app: "doc-viewer" },
   },
 ];
 
@@ -126,15 +66,16 @@ export const AGENTS: Agent[] = [
     avatar: "呆",
     preview: "v6 稿我出好了，你看看",
     online: true,
-    // 开着两个：自媒体 + 网页设计
-    openTabs: ["wb-media", "wb-web"],
+    // ⚠️ 只许写**目录里真有的** app id（2026-11-23：那五条假工作台删了，
+    //    原来这里的 `wb-media` / `wb-web` 已经指向不存在的 app）
+    openTabs: ["doc-viewer"],
   },
   {
     id: "er",
     name: "er",
     avatar: "er",
     preview: "那个越界 bug 修完了",
-    openTabs: ["wb-web"],
+    openTabs: ["doc-viewer"],
   },
 ];
 // ⚠️ **删掉的第三条「小月」**（2026-10-24）：
