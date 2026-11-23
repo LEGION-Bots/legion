@@ -3180,7 +3180,51 @@ export interface Events {
    * 是最难查的一类 bug。先简单，真慢了再说。
    */
   "domain:changed": DomainChangedEvent;
+
+  /**
+   * ⭐⭐ **agent 把一份文档交给了界面**（`legion_show` 的 HTML 那条路）。
+   *
+   * ## 为什么是一个独立事件，不是 `agent:stream` 里的一个变体
+   *
+   * `agent:stream` 的语义是「**这个 agent 在聊天里跑了什么**」——
+   * `chatStore.route` 里写着 `if (!byAgent[owner]) return;`
+   * （从没打开过这个 agent 的行 ⇒ 不缓存）。
+   *
+   * 而「打开右栏看这份」是**动作指令**，跟聊天页开没开无关 ——
+   * 塞进那条流里会让「用户没切到那个 agent 时，展示静默丢掉」。
+   *
+   * ## ⚠️ 契约两头在**两个语言各写一遍**
+   *
+   * | 那头 | 在哪 |
+   * |---|---|
+   * | 发 | `src-tauri/src/doc_presenter.rs`（`EVT_DOC_SHOW` + `DocShowPayload`）|
+   * | 收 | 本文件 + `lib/document/wire.ts` |
+   *
+   * 拼错了 Rust 编译不会报错、前端也收不到（**静默**）⇒
+   * 两边各有一条钉住字面量的测试（那边 `event_name_is_stable` / `payload_keys_are_camel_case`，
+   * 这边 `wire.test.ts`）。
+   */
+  "doc:show": DocShowEvent;
 }
+
+/**
+ * 「把这份文档打开给用户看」—— `legion_show({path})` 的副作用。
+ *
+ * ⚠️ 它**不是**「文档已经渲染好了」：读文件是界面自己做的，
+ * 路径不存在 / 不是 HTML 时界面会报错（工具那边已经掘过一次文件存在，
+ * 但中间可能有竞态）。
+ */
+export type DocShowEvent = {
+  /**
+   * 哪个 agent 展的。
+   *
+   * ⚠️ 界面**只在它是当前会话时才动右栏** —— 用户正在看 t2 的时候，
+   * t1 在后台展一份文档不该把他的布局改掉。
+   */
+  agentId: string;
+  /** 要看的文件（绝对路径） */
+  path: string;
+};
 
 /**
  * 「某个域的数据变了」。

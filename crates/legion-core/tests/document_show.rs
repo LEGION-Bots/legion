@@ -200,3 +200,91 @@ fn cleanup_removes_copy_root() {
     document::shown::clear();
     std::fs::remove_dir_all(&root).ok();
 }
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ HTML ⇒ 右栏（`ShowMode::Embedded`）—— 2026-11-23
+// ══════════════════════════════════════════════════════════════
+//
+// ⚠️ 这一组**必须在真文件上跑**：`show_in` 会先掘 `is_file()`（不存在就报错，
+// 而不是「假装展示了一份不存在的文件」）。
+
+/// 在 `tmp_root` 下写一份 HTML 文件，返回路径字符串。
+fn write_html(root: &std::path::Path, name: &str, body: &str) -> String {
+    let p = root.join(name);
+    std::fs::write(&p, body).unwrap();
+    p.to_string_lossy().to_string()
+}
+
+/// ⭐ **HTML 走右栏**：`mode = embedded`、**不开任何窗口**（`external` 是 `None`）。
+#[test]
+fn html_goes_embedded_and_opens_no_window() {
+    let root = tmp_root("html-embedded");
+    let p = write_html(&root, "报告.html", "<h1>hi</h1>");
+
+    let got = document::show_in(&p, &root).expect("展示不该失败");
+
+    assert_eq!(got.mode, document::ShowMode::Embedded);
+    assert_eq!(got.original, p);
+    // ⚠️ 这三条是「没有偷偷开浏览器 / 没有偷偷开副本」的证据
+    assert!(
+        got.external.is_none(),
+        "embedded 模式不该起浏览器窗口（那会把用户踢出 legion）"
+    );
+    assert!(got.editing.is_none(), "HTML 不改文件 ⇒ 不该有副本");
+    assert!(got.annotations.is_empty(), "HTML 没有标注那条线");
+}
+
+/// 后缀大小写、`.htm` 都算 HTML（macOS 上 `REPORT.HTML` 是常见的）。
+#[test]
+fn html_suffix_variants_all_go_embedded() {
+    let root = tmp_root("html-suffix");
+    for name in ["a.html", "b.HTML", "c.htm", "d.Htm"] {
+        let p = write_html(&root, name, "<p>x</p>");
+        let got = document::show_in(&p, &root).expect("展示不该失败");
+        assert_eq!(got.mode, document::ShowMode::Embedded, "{name} 应当走右栏");
+    }
+}
+
+/// ⚠️ **文件不存在 ⇒ 明确报错**，不是「返回一个 embedded 然后界面读不到」。
+///
+/// 这条守的判据：界面那边只能显示「读不到」而 agent 会以为自己展示成功了
+/// —— 那种静默半成功比报错贵得多。
+#[test]
+fn html_not_found_is_an_error() {
+    let root = tmp_root("html-missing");
+    let missing = root.join("nope.html");
+    let err = document::show_in(&missing.to_string_lossy(), &root).expect_err("文件不存在必须报错");
+    assert!(
+        err.to_string().contains("文件不存在"),
+        "要说清是文件不存在：{err}"
+    );
+}
+
+/// ⭐ **PDF / MD 不走这条路** —— 它们仍是外部窗口（要标注 / 浏览器渲染比我们好）。
+///
+/// ⚠️ 断言走的是 `show_mode_for`（纯函数、**不开窗口**）：
+/// 直接调 `show_in("x.pdf")` 会真的起浏览器，测试机上既看不见又要等超时。
+#[test]
+fn non_html_still_external() {
+    for p in ["/tmp/x.pdf", "/tmp/x.md", "/tmp/x.markdown", "/tmp/x.png"] {
+        assert_eq!(
+            document::show_mode_for(p),
+            document::ShowMode::External,
+            "{p} 不该被当成 HTML"
+        );
+    }
+    assert_eq!(
+        document::show_mode_for("/tmp/报告.html"),
+        document::ShowMode::Embedded
+    );
+}
+
+/// `is_html` 只看**结尾**：`report.html.bak` 不是 HTML（别把备份文件当报告展出去）。
+#[test]
+fn is_html_is_suffix_only() {
+    assert!(document::is_html("a.html"));
+    assert!(document::is_html("A.HTM"));
+    assert!(!document::is_html("a.html.bak"));
+    assert!(!document::is_html("html"));
+    assert!(!document::is_html("xhtml"));
+}

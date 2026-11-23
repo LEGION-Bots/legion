@@ -655,6 +655,21 @@ pub struct IdesAgentHost {
     /// ⚠️ 跟 `mcp` **同进同出**（见 `with_mcp` 的文档）：两个都是
     /// 「agent 管理 MCP」这件事的一部分，缺一个就是静默失效。
     mcp_dir: Option<std::path::PathBuf>,
+    /// ⭐ **用户界面那边的文档展示口**（2026-11-23）—— `None` = 没界面。
+    ///
+    /// ## 它解决的问题
+    ///
+    /// `legion_show({path: "报告.html"})` 以前会**开一个外部浏览器窗口**，
+    /// 用户被踢出 legion（看不到聊天、引不了句）。现在 HTML 走右栏的文档 app。
+    ///
+    /// 但 core 那条路（`ShowMode::Embedded`）**不开任何窗口** ——
+    /// 它只把结果说清。「真让用户看见」必须由**壳**（它手上有 AppHandle）来做，
+    /// 而壳跟 core 之间靠的就是这个 trait。
+    ///
+    /// ⚠️ **漏装的后果**：`legion_show` 会如实返回「这个环境没有界面」——
+    /// 不会静默失败。但用户那边就是“看不到”。
+    /// 跟 `chat_log` / `skills_root` 同一个 builder 模式：不动 `new()` 签名。
+    document_presenter: Option<Arc<dyn legion_core::document::DocPresenter>>,
 }
 
 impl IdesAgentHost {
@@ -766,6 +781,8 @@ impl IdesAgentHost {
             mount_source: None,
             mcp: None,
             mcp_dir: None,
+            // 默认没界面；生产路径由壳显式调 `with_document_presenter`
+            document_presenter: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -831,6 +848,20 @@ impl IdesAgentHost {
     /// [`legion_core::sensing::FsLanguageSource`]。
     pub fn with_preferences_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         self.preferences_root = Some(root.into());
+        self
+    }
+
+    /// ⭐ 接上「用户界面怎么展示文档」（2026-11-23）—— `legion_show` 的 HTML 那条路。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**（跟 `with_chat_log` 同一个性质）。
+    ///
+    /// ⚠️ 漏装不报错：工具会返回「这个环境没有界面」—— 那是**对的**（无头环境），
+    /// 但生产漏装就变成「agent 说展示了，用户什么都没看见」。
+    pub fn with_document_presenter(
+        mut self,
+        presenter: Arc<dyn legion_core::document::DocPresenter>,
+    ) -> Self {
+        self.document_presenter = Some(presenter);
         self
     }
 
@@ -1382,6 +1413,9 @@ impl AgentHost for IdesAgentHost {
                 datapro: Some(crate::assembly::PaidCapabilitySpec {
                     data_root: legion_core::Roots::detect().data().to_path_buf(),
                 }),
+                // ⭐ 界面展示口（2026-11-23）—— `legion_show` 的 HTML 那条路靠它。
+                //    `None`（测试/探针的 host）⇒ 工具如实返回「没界面」。
+                docs: self.document_presenter.as_ref().map(Arc::clone),
             },
             emitter.clone(), // delta（逐字）不过审计
         );

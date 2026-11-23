@@ -335,6 +335,7 @@ pub fn agent_for_test(
         sensing: None,
         workbenches: None,
         memory_view: None,
+        docs: None,
     }
 }
 
@@ -358,6 +359,7 @@ pub fn streaming_agent_for_test(
         sensing: None,
         workbenches: None,
         memory_view: None,
+        docs: None,
     }
 }
 
@@ -375,6 +377,8 @@ pub struct TestAgent {
     workbenches: Option<legion_ides::workbench_tool::WorkbenchBinding>,
     /// ⭐ 记忆工具的只读视图（`None` = 不装记忆三件套）
     memory_view: Option<legion_ides::memory_view::LegionMemoryView>,
+    /// ⭐ 界面那边的文档展示口（`None` = 无头环境）
+    docs: Option<std::sync::Arc<dyn legion_core::document::DocPresenter>>,
 }
 
 /// 测试用的默认身份 —— `home` 和 `workspace` 都从同一个目录派生。
@@ -440,6 +444,18 @@ impl TestAgent {
         self
     }
 
+    /// ⭐ 界面那边的文档展示口 —— 设了才能验「`legion_show` 把路径交给了界面」。
+    ///
+    /// ⚠️ 不设时 `legion_show` 对 HTML 会如实返回「这个环境没有界面」——
+    /// 那是无头环境下的**正确**行为，不是失败。
+    pub fn with_docs(
+        mut self,
+        presenter: std::sync::Arc<dyn legion_core::document::DocPresenter>,
+    ) -> Self {
+        self.docs = Some(presenter);
+        self
+    }
+
     /// 工作台。
     pub fn workbenches(mut self, binding: legion_ides::workbench_tool::WorkbenchBinding) -> Self {
         self.workbenches = Some(binding);
@@ -474,6 +490,7 @@ impl TestAgent {
             //    开关本身在 `capability_sync` 的单元测试里验（带临时目录）。
             websearch: None,
             datapro: None,
+            docs: self.docs,
         };
 
         if self.streaming {
