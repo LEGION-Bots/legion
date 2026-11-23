@@ -102,18 +102,27 @@ function buildManagers(wb: WorkbenchStore): Managers {
        *    那是另一条线（MCP 发现），不塞进本 issue。
        */
       defs: () =>
-        WORKBENCHES.map((w) => ({
-          id: w.id,
-          serverId: w.mcp ? w.mcp.serverId : `builtin:${w.id}`,
-          tool: w.mcp?.tool ?? `builtin:${w.id}`,
-          // i18n-exempt: `resourceUri` 的**占位技术值**（不是给人看的文案），
-          //   跟 fixtures 同性质 —— 真实现是从 `tools/list` 拿到的 `ui://` 地址。
-          resourceUri: w.mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
-          title: w.name,
-          openedBy: wb.profiles
-            .map((p) => p.id)
-            .filter((id) => wb.tabsOfAgent(id).includes(w.id)),
-        })) as WorkbenchDef[],
+        WORKBENCHES.map((w) => {
+          /*
+           * ⚠️ 内建 app（`mount.kind === "builtin"`）**没有 server**：
+           * 它的 `serverId` / `tool` / `resourceUri` 三格都填 `builtin:<id>`，
+           * 那是**占位技术值**（不是给人看的文案）—— 判据是「别编一个看起来
+           * 像真 server 的名字」，`builtin:` 前缀一眼能看出「它不是 server」。
+           */
+          const mcp = w.mount?.kind === "mcp" ? w.mount : null;
+          return {
+            id: w.id,
+            serverId: mcp ? mcp.serverId : `builtin:${w.id}`,
+            tool: mcp ? mcp.tool : `builtin:${w.id}`,
+            // i18n-exempt: `resourceUri` 的**占位技术值**（不是给人看的文案），
+            //   真实现是从 `tools/list` 拿到的 `ui://` 地址。
+            resourceUri: mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
+            title: w.name,
+            openedBy: wb.profiles
+              .map((p) => p.id)
+              .filter((id) => wb.tabsOfAgent(id).includes(w.id)),
+          };
+        }) as WorkbenchDef[],
       runtimeOf: () => null, // ⬜ TODO: 接到 sessions 的运行态
     },
 

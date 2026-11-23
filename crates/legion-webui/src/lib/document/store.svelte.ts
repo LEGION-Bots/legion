@@ -17,6 +17,7 @@
 
 import type { DocAnnotation, DocInfo, NewHighlight, OpenedBrowser } from "../ipc/contract";
 import { ipc } from "../ipc";
+import { toArrayBuffer } from "./bytes";
 import { t } from "../i18n/index.svelte";
 
 /** 当前展示的文档（`null` = 没在展示）。 */
@@ -246,24 +247,4 @@ function setStatus(text: string, error = false) {
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-/**
- * 把「文件字节」归一到 `ArrayBuffer`（pdf.js 能吃）。
- *
- * 三种可能的形状：
- * - `ArrayBuffer`（Tauri 2 的 `ipc::Response` 走这条）
- * - `Uint8Array`（mock 夹具给的）
- * - 普通数组（不应出现，但防一手 —— 静默崩比报错更难查）
- */
-function toArrayBuffer(raw: unknown): ArrayBuffer {
-  if (raw instanceof ArrayBuffer) return raw;
-  if (raw instanceof Uint8Array) {
-    // ⚠️ 必须 slice：直接取 buffer 可能带上整个底层池子的多余字节
-    return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
-  }
-  if (Array.isArray(raw)) return new Uint8Array(raw).buffer as ArrayBuffer;
-  // i18n-exempt: 内部断言 —— 正常路径不该走到这里（走到了说明 IPC 契约被破坏，
-  //   这是给开发者看的诊断，不是给用户看的文案）
-  throw new Error(`文件字节形状不认识：${Object.prototype.toString.call(raw)}`);
 }

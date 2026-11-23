@@ -7,6 +7,10 @@
  *
  * ⇒ 它验的是 **UI 跑得通**；验不了「Rust 读写 PDF 对不对」—— 那必须慢通道。
  * （判据 AGENTS.md §2.1：一条命令能到达 + 每次结果一样。）
+ *
+ * ⚠️ 2026-11-23 加 `MOCK_DOC_HTML`：右栏文档 app 读的是 **HTML**，
+ * 一律给 PDF 字节的话它会把 PDF 解成文本、屏幕上是一屏乱码。
+ * **假数据的错法要跟真数据一样才叫模拟。**
  */
 
 /** 3 页最小 PDF（每页一行英文），base64 内嵌。 */
@@ -110,3 +114,39 @@ export const MOCK_DOC_ANNOTATIONS: import("../ipc/contract").DocAnnotation[] = [
     author: "legion:agent",
   },
 ];
+
+/**
+ * 快通道的 HTML 样本 —— 故意长得像 agent 生成的报告：
+ * 标题、KPI 卡片、一张表、一段长中文（划词要能选中多个字）。
+ *
+ * ⚠️ 别在这里塞 `<script>`：选区桥是 `injectSelectionBridge` 注入的，
+ * 样本自己带脚本会让人分不清「是样本的脚本还是桥在跑」。
+ */
+export const MOCK_DOC_HTML = `<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>示例报告</title>
+<style>
+  body{font:14px/1.7 -apple-system,"PingFang SC",sans-serif;margin:0;padding:24px;color:#1f2328;background:#fff}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#6b7280;font-size:12px;margin-bottom:20px}
+  .kpi{display:flex;gap:12px;margin-bottom:20px}
+  .card{flex:1;border:1px solid #e5e7eb;border-radius:8px;padding:12px}
+  .card b{display:block;font-size:20px}
+  table{border-collapse:collapse;width:100%}
+  th,td{border-bottom:1px solid #eee;padding:6px 8px;text-align:left;font-size:13px}
+  th{color:#6b7280;font-weight:600}
+</style></head>
+<body>
+  <h1>示例报告</h1>
+  <p class="sub">这份内容是 mock 里的样本，不是真文件 —— 真实现读的是你选的那一份。</p>
+  <div class="kpi">
+    <div class="card"><span>本周新增</span><b>128</b></div>
+    <div class="card"><span>完成率</span><b>87%</b></div>
+    <div class="card"><span>平均耗时</span><b>2.4h</b></div>
+  </div>
+  <table><thead><tr><th>项目</th><th>负责人</th><th>状态</th></tr></thead>
+  <tbody>
+    <tr><td>右栏文档预览</td><td>阿呆</td><td>进行中</td></tr>
+    <tr><td>划词引用</td><td>阿呆</td><td>待验</td></tr>
+  </tbody></table>
+  <p>试着从上面这段话里拖选一小段 —— 应该浮出「引用 / 复制」两个按钮，点「引用」会插进聊天输入框。</p>
+</body></html>`;

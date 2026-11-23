@@ -80,19 +80,51 @@ export type Workbench = {
   // 没有真 server。判据：**宁可说「没接」，也别给一段像样的假货**
   // （同一个道理见 `ipc/mock-adapter.ts` 里 `readMcpUiResource` 那段注释）。
   //
-  // 现在住户只有一条路：有 `mcp` 就交给 `host.ts` 挂 iframe，没有就明说。
-  /** 真 MCP App：交给宿主（lib/workbench/host.ts）连接 + 握手 + 喂数据 */
+  // 现在住户有两条路（`mount`）：内建 app 自己画，MCP App 交 `host.ts` 挂 iframe。
   /**
-   * 它作为一个 **MCP App** 的出处（没有 = 内建占位工作台）。
+   * **这个 app 的界面从哪来**（`undefined` = 目录占位，谁也跑不起来）。
    *
-   * ⚠️ 只有 `serverId` + `tool` —— View 的 `ui://` 地址是从 `tools/list`
-   * **发现**出来的，不在这里手写（曾经有个 `viewUrl`，是夹具期的假替身）。
-   *
-   * ⭐ 2026-10-16：`serverUrl` → **`serverId`**（MCP 连接搬 Rust 后，
-   * 前端只知道"哪个 server"（注册表里的键），不知道"怎么连"——那是 Rust 的事）。
+   * ⚠️ 两个成员是**互斥的**（2026-11-23）—— 所以它是个联合类型，
+   * 不是「`mcp?` 加一个 `builtin?`」两个可选字段。两个可选字段能同时被设上，
+   * 那就得在住户里写「两个都设时听谁的」这种没人能记住的规则。
+   * **判据：让错误的状态写不出来，比写一条判据去拦它便宜。**
    */
-  mcp?: { serverId: string; tool: string };
+  mount?: AppMount;
 };
+
+/**
+ * app 的挂载方式。
+ *
+ * | 成员 | 谁渲染界面 | 例子 |
+ * |---|---|---|
+ * | `builtin` | **legion 自己的 Svelte 组件**（`DockResident` 分派） | 文档（`doc-viewer`） |
+ * | `mcp` | 外部 server 的 `ui://` 资源，`host.ts` 挂 iframe | 将来的第三方工作台 |
+ *
+ * ⚠️ **内建 app 没有「挂 / 卸」这回事** —— 它不连 server，`store` 的
+ * `syncMCP()` 见到它就直说不适用（见那里的注释）。
+ */
+export type AppMount =
+  | {
+      kind: "mcp";
+      /**
+       * 注册表里的键（**不是** URL）。
+       *
+       * ⚠️ View 的 `ui://` 地址是从 `tools/list` **发现**出来的，不在这里手写
+       * （曾经有个 `viewUrl`，是夹具期的假替身）。
+       */
+      serverId: string;
+      /** 挂载时喂初始数据用哪个工具 —— **必须是幂等的读**（2026-11-02 踩过） */
+      tool: string;
+    }
+  | { kind: "builtin"; app: BuiltinApp };
+
+/**
+ * 内建 app 的 id（legion 自己渲染的界面）。
+ *
+ * ⚠️ 加一个成员 = `DockResident` 里多一支分派 + 目录里多一条。
+ * 名字是**稳定的字符串**（会被写进目录数据、测试、将来可能落盘），别随手改。
+ */
+export type BuiltinApp = "doc-viewer";
 
 /**
  * ⭐ **tab 的泊位 id** —— **不是 app id**（#239 · 2026-11-22）。

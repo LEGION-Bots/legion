@@ -347,8 +347,11 @@ export function createWorkbenchStore() {
    * ⚠️ **内置 app（没有 `serverId`）直接返回** —— 它本来就在，没有“挂/卸”这回事。
    */
   function syncMCP(appId: string, before: Tab[], after: Tab[]): void {
-    const serverId = WORKBENCHES.find((w) => w.id === appId)?.mcp?.serverId;
-    if (!serverId) return;
+    // ⚠️ 只有 `mount.kind === "mcp"` 才有 server 可挂。内建 app（`doc-viewer`）
+    //    和目录占位（`mount` 缺失）都是 **不适用** —— 直说没有，别`?? ""` 糊过去。
+    const mount = WORKBENCHES.find((w) => w.id === appId)?.mount;
+    if (mount?.kind !== "mcp") return;
+    const serverId = mount.serverId;
 
     const delta = attachmentDelta(before, after, appId);
     if (delta === null) return;

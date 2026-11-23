@@ -196,6 +196,16 @@ export const en: Messages = {
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
     connecting: "Connecting…",
+    docApp: {
+      noDoc: "No document open",
+      reading: "Reading…",
+      open: "Open…",
+      reload: "Reload",
+      empty: "No document yet — hit \u201cOpen…\u201d and pick an HTML report",
+      notHtml: "This app previews HTML reports only (.html / .htm)",
+      openFailed: (msg) => `Failed to open: ${msg}`,
+      noInput: "The chat input isn't ready — open the chat first",
+    },
   },
 
   viewer: {

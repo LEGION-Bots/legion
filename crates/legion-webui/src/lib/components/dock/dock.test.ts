@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
-import type { Tab } from "$lib/workbench/model";
+import type { Tab, Workbench } from "$lib/workbench/model";
 import { blankTab } from "$lib/workbench/model";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
 import { t } from "$lib/i18n/index.svelte";
@@ -76,13 +76,43 @@ function renderDock(over: {
   }).body;
 }
 
-/** 目录里有 `mcp` 的 app（住户会真挂 iframe 的那种） */
-const withMcp = WORKBENCHES.find((w) => w.mcp)!;
-/** 目录里没有 `mcp` 的 app（只有名字和来源条） */
-const noMcp = WORKBENCHES.find((w) => !w.mcp)!;
+/**
+ * ⚠️ 住户分派的三种形状 —— 用**本地样本**，不再从 `WORKBENCHES` 里捞。
+ *
+ * 理由：2026-11-23 目录里只剩一个内建 app（`doc-viewer`），一个 MCP app 都
+ * 没有。原来那句 `WORKBENCHES.find(w => w.mcp)!` 会直接 `undefined` ⇒ 下面
+ * 十几条断言全在验一个不存在的分支。**样本归测试自己造，目录归产品**
+ * —— 两者混用就会「目录一变，测试要么崩要么空跑」。
+ */
+const MCP_SERVER_ID = "demo";
 
-// ⚠️ 目录里两种都得有 —— 否则下面那几条断言就是在“验一个不存在的分支”
-if (!withMcp || !noMcp) throw new Error("WORKBENCHES 必须同时有带 mcp 和不带 mcp 的样本");
+const withMcp: Workbench = {
+  id: "wb-sample-mcp",
+  name: "示例 MCP 工作台",
+  badge: "例",
+  src: "测试样本（不是目录里的东西）",
+  mount: { kind: "mcp", serverId: MCP_SERVER_ID, tool: "get-time" },
+};
+
+/** 有名字但没有 `mount`：目录占位，谁也跑不起来那种 */
+const noMcp: Workbench = {
+  id: "wb-sample-empty",
+  name: "示例占位工作台",
+  badge: "占",
+  src: "测试样本（不是目录里的东西）",
+};
+
+/** 内建 app 的样本（跟 `WORKBENCHES[0]` 同一个形状，但**故意不复用**：见上） */
+const builtinApp: Workbench = {
+  id: "doc-viewer",
+  name: "文档",
+  badge: "文",
+  src: "内置 · HTML 预览",
+  mount: { kind: "builtin", app: "doc-viewer" },
+};
+
+/** 目录里真有的那一个（启动台要列它） */
+const catalogApp = WORKBENCHES[0];
 
 const blank: Tab = blankTab("tab-1");
 const appTab: Tab = { id: "tab-2", target: { kind: "app", appId: withMcp.id } };
@@ -93,7 +123,7 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     expect(out).toContain('data-testid="dock-launchpad"');
     expect(out).toContain(t().dock.launchTitle);
     // 目录里的 app 都要列出来（「能开什么」）
-    expect(out).toContain(withMcp.name);
+    expect(out).toContain(catalogApp.name);
     // 负向：不能是住户
     expect(out).not.toContain('data-testid="dock-resident"');
   });
@@ -143,7 +173,7 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
      */
     it("住户报出自己连的 serverId（连不上时人要查得着）", () => {
       const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
-      expect(out).toContain(withMcp.mcp!.serverId);
+      expect(out).toContain(MCP_SERVER_ID);
     });
 
     /**
@@ -164,6 +194,32 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     });
 
     /** 没选中会话时不能编一个 agentId —— 明说 */
+    /**
+     * ⭐⭐ 内建 app（`doc-viewer`）—— 2026-11-23 新增的第三条路。
+     *
+     * 它跟 MCP app 是**两种东西**：不连 server、不需要 agentId、
+     * 不该出现「连接中」。负向断言（**没有 iframe**）比正向更重要：
+     * 真画了个 iframe 就说明分派退回了「有 mount 就当 MCP」那条老路。
+     */
+    it("⭐⭐ 内建 app ⇒ 画 DocApp，且**没有** iframe、不说「连接中」", () => {
+      const tab: Tab = { id: "tab-4", target: { kind: "app", appId: builtinApp.id } };
+      const out = renderDock({ tabs: [tab], active: tab, activeApp: builtinApp });
+      expect(out).toContain('data-testid="dock-doc-app"');
+      expect(out).toContain(`data-status="builtin"`);
+      expect(out).not.toContain("<iframe");
+      expect(out).not.toContain(t().dock.connecting);
+      // 也不该走「没接 server」那条实话 —— 它有界面
+      expect(out).not.toContain(t().dock.needsMount);
+    });
+
+    /** 内建 app 也不需要「先选一个伙伴」—— 它不按会话路由 */
+    it("内建 app 在没有 agentId 时照常可用", () => {
+      const tab: Tab = { id: "tab-5", target: { kind: "app", appId: builtinApp.id } };
+      const out = renderDock({ tabs: [tab], active: tab, activeApp: builtinApp, agentId: null });
+      expect(out).toContain('data-testid="dock-doc-app"');
+      expect(out).not.toContain(t().dock.needsAgent);
+    });
+
     it("有 mcp 但没选中会话 ⇒ 说「先选一个伙伴」，不编 id", () => {
       const out = renderDock({
         tabs: [appTab],

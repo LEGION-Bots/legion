@@ -8,19 +8,23 @@
    * 那批数据已经删了 —— 判据很简单：**画出来的东西背后要有真的 server**，
    * 否则它就是在替一个不存在的应用许愿。
    *
-   * 现在只有两条路：
+   * 现在有**两条活路**（`app.mount`，联合类型，互斥）：
    *
-   * | `app.mcp` | 画什么 |
+   * | `app.mount` | 画什么 |
    * |---|---|
-   * | 有 | `<iframe>` + `runtimes.sync()` —— 真连接、真握手、真渲染 |
-   * | 没有 | 一行实话：「这个工作台还没有对应的 MCP server」 |
+   * | `{kind:"builtin"}` | legion 自己的 Svelte 组件（`DocApp`）—— 不连 server |
+   * | `{kind:"mcp"}` | `<iframe>` + `runtimes.sync()` —— 真连接、真握手、真渲染 |
+   * | 缺失 | 一行实话：「这个工作台还没有对应的 MCP server」 |
+   *
+   * ⚠️ 分派判据**只有一处**（`mount.kind`）。别在别处再算一次
+   * 「它算不算工作台」—— 两处判据就会互相兜住，注入一个坏分支测试也不红。
    *
    * ## ⚠️ 这一层**不负责**「有哪些 app」
    *
    * tab 里的 app 从 `store` 的 `activeApp` 来，而 `store` 的目录是
    * `fixtures.ts` 的 `WORKBENCHES`。**目录从哪发现**（`tools/list` 扫 `ui://`）
-   * 是另一件事 —— 它卡在「工作台形态」那个决定上（内置 / 本地 / 云端怎么区分、
-   * 怎么注册），2026-11-15 `209b587` 把内置 server 的注册接线拆掉时说的就是这条。
+   * 是另一件事 —— 2026-11-23 之前它一直是空的，因为目录里那五条全是假货。
+   * 现在目录里有**一个真住户**（`doc-viewer`）；真发现路径等第二个外部 app 再说。
    *
    * ⇒ 本组件只回答「给我一个 app，我怎么把它挂起来」，**不回答「目录该有谁」**。
    *
@@ -39,6 +43,7 @@
   import type { Workbench } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import DocApp from "./DocApp.svelte";
 
   interface Props {
     app: Workbench;
@@ -56,9 +61,10 @@
    * ⚠️ 抽成 `$derived` 而不是在 `$effect` 里现算：effect 只依赖它和 `frame`，
    * 依赖面收窄了，不会因为别处的状态变化重跑。
    */
+  /** 挂 iframe 的目标 —— **只对 `mcp` 型有意义**。其它一律 `null`。 */
   const target = $derived(
-    app.mcp && agentId
-      ? { agentId, id: app.id, serverId: app.mcp.serverId, tool: app.mcp.tool }
+    app.mount?.kind === "mcp" && agentId
+      ? { agentId, id: app.id, serverId: app.mount.serverId, tool: app.mount.tool }
       : null,
   );
 
@@ -69,6 +75,18 @@
    * 在 effect 里读它就成环（`runtimes.svelte.ts` 文件头写着这条）。
    */
   const session = $derived(agentId ? runtimes.get(agentId, app.id) : null);
+
+  /**
+   * `data-status` 的值 —— **只给测试 / 排查看的一个字**。
+   *
+   * ⚠️ 它不是分派判据（模板已经按 `mount.kind` 分了）—— 它只把那个结论
+   * 翻成一个能断言的字符串。别在这里加「该怎么画」的判断。
+   */
+  function statusOf(app: Workbench, s: { status: string } | null): string {
+    if (app.mount?.kind === "builtin") return "builtin";
+    if (app.mount?.kind !== "mcp") return "no-mcp";
+    return s?.status ?? "idle";
+  }
 
   /** iframe 元素 —— `sync()` 拿它去挂 View */
   let frame = $state<HTMLIFrameElement | null>(null);
@@ -82,41 +100,51 @@
   class="rs"
   data-testid="dock-resident"
   data-app={app.id}
-  data-status={app.mcp ? (session?.status ?? "idle") : "no-mcp"}
+  data-status={statusOf(app, session)}
 >
-  <header class="rs-head">
-    <span class="rs-badge" aria-hidden="true">{app.badge}</span>
-    <span class="rs-name">{app.name}</span>
-    {#if app.mcp}
-      <span class="rs-src" title={app.mcp.serverId}>{app.mcp.serverId}</span>
+  {#if app.mount?.kind === "builtin"}
+    <!--
+      ⭐ 内建 app：界面是**我们自己的组件** —— 不连 server、不需要 agentId、
+      也不该出现「连接中」那种状态。加第二种内置 app ⇒ 这里多一支。
+    -->
+    {#if app.mount.app === "doc-viewer"}
+      <DocApp />
     {/if}
-  </header>
-
-  {#if !app.mcp}
-    <!--
-      目录占位：这个 app 还没有对应的 MCP server。
-      ⚠️ 别在这里补一段「示例内容」—— 那正是 2026-11-22 删掉的假数据。
-    -->
-    <p class="rs-needs" data-testid="dock-resident-no-mcp">{t().dock.needsMount}</p>
-  {:else if !target}
-    <p class="rs-needs" data-testid="dock-resident-no-agent">{t().dock.needsAgent}</p>
   {:else}
-    <!--
-      ⭐ iframe **从第一帧就存在**（`sync` 要拿它），内容由 host 填。
-      状态不是 ready 时它有可能是空的 —— 那时上面盖一层说明，不盖就是一片白。
-    -->
-    <div class="rs-view">
-      <iframe bind:this={frame} title={app.name} class="rs-frame"></iframe>
-    </div>
+    <header class="rs-head">
+      <span class="rs-badge" aria-hidden="true">{app.badge}</span>
+      <span class="rs-name">{app.name}</span>
+      {#if app.mount?.kind === "mcp"}
+        <span class="rs-src" title={app.mount.serverId}>{app.mount.serverId}</span>
+      {/if}
+    </header>
 
-    {#if session?.status !== "ready"}
-      <div class="rs-status" data-testid="dock-resident-status">
-        {#if session?.status === "error"}
-          <p class="rs-err">{session.message}</p>
-        {:else}
-          <p class="rs-hint">{t().dock.connecting}</p>
-        {/if}
+    {#if !app.mount}
+      <!--
+        目录占位：这个 app 还没有对应的 MCP server。
+        ⚠️ 别在这里补一段「示例内容」—— 那正是 2026-11-22 删掉的假数据。
+      -->
+      <p class="rs-needs" data-testid="dock-resident-no-mcp">{t().dock.needsMount}</p>
+    {:else if !target}
+      <p class="rs-needs" data-testid="dock-resident-no-agent">{t().dock.needsAgent}</p>
+    {:else}
+      <!--
+        ⭐ iframe **从第一帧就存在**（`sync` 要拿它），内容由 host 填。
+        状态不是 ready 时它有可能是空的 —— 那时上面盖一层说明，不盖就是一片白。
+      -->
+      <div class="rs-view">
+        <iframe bind:this={frame} title={app.name} class="rs-frame"></iframe>
       </div>
+
+      {#if session?.status !== "ready"}
+        <div class="rs-status" data-testid="dock-resident-status">
+          {#if session?.status === "error"}
+            <p class="rs-err">{session.message}</p>
+          {:else}
+            <p class="rs-hint">{t().dock.connecting}</p>
+          {/if}
+        </div>
+      {/if}
     {/if}
   {/if}
 </div>
