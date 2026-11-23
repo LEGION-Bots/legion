@@ -1,0 +1,128 @@
+/**
+ * ⭐ **文档阅读器（`MarkdownView`）的接线闸门** —— #910 发现 3 的回归测试。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 这个 bug 是什么（一句话）
+ * ══════════════════════════════════════════════════════════════
+ * 同一个 md，在聊天气泡里能出代码着色和图解，在文档阅读器里是**裸 `marked`**。
+ * er 在 Windows 真机上量到的就是这条：报告页里 `svg` 数量 = 0。
+ *
+ * 根因不是「少写了功能」，是**两套渲染器**：渲染函数早就有（`renderBubbleMarkdown`，
+ * 带 hljs / mermaid 占位 / 两道安全闸），文档那边没接 —— 因为它被当成「另一个渲染面」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 这个文件测的是**接线**，不是渲染逻辑
+ * ══════════════════════════════════════════════════════════════
+ * 渲染逻辑已经被 `render-bubble.test.ts`（几十条纯函数）和 `mermaid-figure.test.ts`
+ * 盖住了。这里只回答一个问题：**`MarkdownView.svelte` 到底有没有用它。**
+ *
+ * 为什么需要这一层（不是我多疑，是这个仓踩过两次）：
+ * · `9336a0b` 修过「用户气泡不渲染 markdown」，`652c649` 又退回纯文本，
+ *   **中间没有任何东西变红** —— 因为测试测的是渲染器本身，不是「谁在调它」。
+ * · `#730` 里把 `self.log_to_file(...)` 删掉，7 条 Rust 测试全绿（函数还在，只是没人调）。
+ *
+ * ⚠️ 判据是**文本级**的，粒度刻意最小：不断言行号、不断言格式。
+ *    格式改动不会误红，删掉调用一定红。
+ *
+ * ⚠️ 必须 `stripComments`：这个仓的 JSDoc 很厚，注释里就写着 `marked.parse`
+ *    （「原来是裸 `marked.parse`」）—— 不剔注释，那条负向断言会**假红**。
+ */
+
+import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 `bubble-css.test.ts`）
+import { readFileSync } from "node:fs";
+
+/**
+ * ⚠️ 用 `import.meta.url` 相对定位，不用 `process.cwd()`：
+ *    vitest 的 cwd 在不同 runner 上不一定是包根（CI 里踩过）。
+ */
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+/** 剔注释（块注释 + 行注释）—— 见文件头「为什么必须剔」 */
+const stripComments = (src: string) =>
+  src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+const viewSrc = stripComments(read("./MarkdownView.svelte"));
+
+describe("MarkdownView 用的是同一个渲染器（#910 发现 3）", () => {
+  it("前提：源码真的读到了（否则下面几条全是假绿）", () => {
+    expect(viewSrc.length).toBeGreaterThan(1_000);
+    // 一个只有这个文件才有的锚点
+    expect(viewSrc).toContain("md md-doc");
+  });
+
+  it("⭐ 走 `renderBubbleMarkdown(`，**不再**自己调 `marked.parse(`", () => {
+    expect(viewSrc).toContain("renderBubbleMarkdown(");
+    /**
+     * ⚠️ 负向那半才是这次的重点：`marked.parse(` 一回来，文档就又是
+     * 「另一套渲染」—— 而且不报错、不崩，只是少着色少图。
+     */
+    expect(viewSrc).not.toContain("marked.parse(");
+    expect(viewSrc).not.toContain('from "marked"');
+  });
+
+  it("⭐ `askButtons: false` —— 文档里不出选项按钮", () => {
+    /**
+     * 这里没有输入框：`[选项](legion://ask)` 渲染成按钮的话，
+     * 点下去什么也不会发生。判据：**不做「看着能点、点了没反应」的控件**。
+     */
+    expect(viewSrc).toContain("askButtons: false");
+  });
+});
+
+describe("文档阅读器的 DOM 增强接上了", () => {
+  it("图解：`attachMermaidFigures(` + 共用文案装配", () => {
+    expect(viewSrc).toContain("attachMermaidFigures(");
+    // 文案必须走共用那一份，不许在这里内联一份（否则加 i18n 键时必然漏一边）
+    expect(viewSrc).toContain("mermaidFigureLabels()");
+  });
+
+  it("⭐ 附件卡片：`attachFileCards(node, false)` —— 接上但**不可点**", () => {
+    /**
+     * 两个错法都得挡：
+     * · 不接 ⇒ `[data-file-card]` 占位渲染成**空 span**，文件名整个消失
+     * · 接成 `true` ⇒ 卡片看着能点，而这页是 http 环境、没有 ipc ⇒ 点了没反应
+     */
+    expect(viewSrc).toContain("attachFileCards(node, false)");
+  });
+
+  it("图片失效占位接上了（否则绝对路径的图只剩一个破图图标）", () => {
+    expect(viewSrc).toContain("attachImageFallback(");
+  });
+
+  it("⭐⭐ 不许接要 ipc 的增强（这个页面会 throw，不是「大概能用」）", () => {
+    /**
+     * `ViewerApp` 走 `http-adapter`，绝大部分命令**没有 HTTP 端点**，
+     * `ipc.call` 直接抛 `外部 viewer 不支持 "xxx"`。
+     * 所以链接点击 / 卡片点击 / 灯箱这三样都不该挂。
+     */
+    expect(viewSrc).not.toContain("attachLinkClick(");
+    expect(viewSrc).not.toContain("attachCardClick(");
+    expect(viewSrc).not.toContain("ipc.call(");
+    expect(viewSrc).not.toContain('from "$lib/ipc"');
+  });
+});
+
+describe("hljs 着色在两个面上都生效（bubble.css）", () => {
+  /**
+   * ⚠️ 必须走 `node:fs`：`import css from "*.css?raw"` 在本项目的
+   *    tailwind vite 插件下**返回空串**（四种写法都踩过，详见 `bubble-css.test.ts`）。
+   */
+  const css = readFileSync(new URL("../markdown/bubble.css", import.meta.url), "utf8");
+
+  it("前提：CSS 真的读到了", () => {
+    expect(css.length).toBeGreaterThan(10_000);
+  });
+
+  it("⭐ 着色规则覆盖 `.md-doc`（文档阅读器）", () => {
+    expect(css).toContain(":is(.md-body, .md-doc) .hljs-keyword");
+  });
+
+  it("⭐ 负向：不许留只覆盖 `.md-body` 的 hljs 规则（改一半＝文档里全是黑白）", () => {
+    expect(css).not.toContain(".md-body .hljs-");
+  });
+});

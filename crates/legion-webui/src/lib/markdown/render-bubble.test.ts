@@ -437,6 +437,16 @@ describe("Windows 盘符不被当成 scheme（#530）", () => {
     expect(html).not.toMatch(/href="javascript/i);
     expect(html).toContain("点我");
   });
+});
+
+/**
+ * ⭐ **链接 / 选项的渲染**（#157、#910 发现 3）
+ *
+ * ⚠️ 这一段原来**嵌在「Windows 盘符」那个 describe 里**（2026-11-23 顺手摆正）——
+ * 跑出来的用例名会显示成 `Windows 盘符不被当成 scheme（#530） > legion://ask …`，
+ * 读起来像在测盘符。**内容一个字没改**，只是把父子关系摆正。
+ */
+describe("链接 / 选项的渲染（#157）", () => {
 
   /**
    * ⭐ **重写 `renderer.link` 不得弄丢 `title`**（#157）。
@@ -547,6 +557,74 @@ describe("Windows 盘符不被当成 scheme（#530）", () => {
         expect(html, md).toContain("<a ");
         expect(html, md).not.toContain("<button");
       }
+    });
+  });
+
+  /**
+   * ⭐ **文档阅读器那一侧：同一份渲染，但不出按钮**（2026-11-23，#910 发现 3）。
+   *
+   * 判据：选项按钮的全部意义是「点一下就发一条用户消息」—— 而文档阅读器
+   * （外部 viewer 窗口 / 右栏文档 app）里**没有输入框、没有会话**。
+   * 所以那里传 `askButtons: false`，退化成纯文字：**内容一个字不少**，
+   * 只是不再是个按下去不会响的控件。
+   */
+  describe("askButtons: false —— 文档界面不要选项按钮", () => {
+    it("⭐ 出纯文字，不出 <button>，也不留个点不动的 <a>", () => {
+      const html = renderBubbleMarkdown("[看 PR](legion://ask)", { askButtons: false });
+      expect(html).not.toContain("<button");
+      expect(html).not.toContain("<a ");
+      // ⚠️ 文案必须还在（这是「降级」不是「删内容」）
+      expect(html).toContain("看 PR");
+    });
+
+    it("文案里的尖括号仍然被转义（降级不等于开闸）", () => {
+      const html = renderBubbleMarkdown("[<b>x</b>](legion://ask)", { askButtons: false });
+      expect(html).not.toContain("<b>");
+      expect(html).toContain("&lt;b&gt;");
+    });
+
+    /**
+     * ⚠️ **这条测的是什么（说准一点）**：上一轮的「文档模式」不能串到下一轮。
+     *
+     * ## 为什么不是「守住 `finally` 里那行恢复」
+     *
+     * 实测（2026-11-23 负向注入）：把 `finally { currentAskButtons = prevAsk; }`
+     * 那行**删掉**，本文件、整个前端 1966 条**全绿**。
+     *
+     * 这里其实有**两道保护**，所以单拆任何一道都不会红：
+     *
+     * | 只拆这一道 | 结果 |
+     * |---|---|
+     * | 删 `finally { currentAskButtons = prevAsk; }` | 🟢 全绿（实测）|
+     * | 入口改成 `if (opts?.askButtons !== undefined) …`（条件赋值）| 🟢 全绿（实测）|
+     * | **两道同时拆** | 🔴 本条 + 「默认值仍是 true」那条，2 条红（实测）|
+     *
+     * 原因：入口是**无条件赋值** ⇒ 上一次的值本来读不到；
+     * 而 `finally` 又把值恢复成进入前的样子 ⇒ 从后面也漏不出去。
+     *
+     * `finally` 那道留着是为了将来 `parse` 变 async 时不用重想（跟 `withHighlight` 一样）。
+     *
+     * ⚠️ **别把它写成「这条守 finally」** —— 单删 `finally` 它是绿的，
+     *    那就是把一个拆了也绿的东西说成守卫（该防的假绿）。
+     *
+     * ## 它真正能抓住的东西
+     *
+     * 一种看起来很像优化的改法：
+     *
+     * `if (opts?.askButtons !== undefined) currentAskButtons = opts.askButtons;`
+     *
+     * —— 那一下就让「文档模式」真正漏进下一轮聊天，而且只有
+     * 「先看文档、再看聊天」这个顺序会出错（刷新后重现不了）。
+     */
+    it("⚠️ 上一轮的文档模式不许串进下一轮（两道保护，同时拆才红）", () => {
+      renderBubbleMarkdown("[文档](legion://ask)", { askButtons: false });
+      const html = renderBubbleMarkdown("[聊天](legion://ask)");
+      expect(html).toContain("<button");
+    });
+
+    it("⚠️ 负向：默认值仍是 true（聊天那边不能跟着变）", () => {
+      const html = renderBubbleMarkdown("[默认](legion://ask)", { withHighlight: false });
+      expect(html).toContain("<button");
     });
   });
 });

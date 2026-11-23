@@ -20,16 +20,30 @@
  * 换「行尾两个空格」也不行 —— 项目里到处 `.trim()`，尾随空格会被删。
  *
  * ══════════════════════════════════════════════════════════════
- * ⚠️ 安全：这里和 `MarkdownView.svelte` 的信任级别**不同**
+ * ⚠️ 安全：**两个渲染面用同一套闸门**（2026-11-23 统一）
  * ══════════════════════════════════════════════════════════════
- * `MarkdownView` 渲染的是**用户自己指定打开的文件**，所以它敢直接 `{@html}` 不做清洗。
- * 聊天气泡不一样：**assistant 的内容是不可信输入** ——
+ * ## 为什么原来分两套，为什么现在收成一套
+ *
+ * 原来这里只给聊天气泡用，理由是「聊天内容是**不可信输入**」——
  * agent 可能读过网页 / 外部 README / 别人仓库里的文本，再把它吐回来。
- * ⇒ 直接 `{@html}` 等于给自己开 XSS 门。
+ * 而 `MarkdownView.svelte`（文档阅读器）走的是**裸 `marked.parse`**。
+ *
+ * ⭐ 2026-11-23 煊拍：**两个面收成一份**。原因不是「文档也不可信了」，而是：
+ * · 同一份 md 常同时出现在两个面上（agent 写报告 → `legion_show` 展示），
+ *   渲染得不一模一样；
+ * · 两套实现漂掉的不是安全，是**功能**：文档那边少了代码着色、少了 mermaid 图解
+ *   （#910 发现 3）；
+ * · 先例：「同一件事只有一个实现」（`streamText` 被删那次的同一判据）。
+ *
+ * ⚠️ 代价（知道的，不是隐形的）：文档里嵌的原始 HTML（如 `<details>`）
+ *    现在也会被**转义成文字**。想要「用户自写 md 的内嵌 HTML 能渲染」，
+ *    得先弄清「谁写的这份 md」—— 那是另一件事，不在本决定范围内。
  *
  * 两道闸（都不引依赖，够用且可解释）：
- *  1. **丢弃原始 HTML token** —— md 里嵌的 `<script>` / `<img onerror>` 一律不输出。
- *     md 的排版能力（标题/列表/代码/链接）全保留，不需要嵌入 HTML。
+ *  1. **原始 HTML token 一律转义**（不是「丢弃」，见 `html` renderer 的 #437 记录）——
+ *     `<script>` / `<img onerror>` 变成**看得见的文字**，构造不出元素；
+ *     内容一个字不少（旧写法 `html: () => ""` 会让整段静默消失）。
+ *     md 的排版能力（标题/列表/代码/链接）全保留。
  *  2. **过滤危险协议** —— `[点我](javascript:alert(1))` 这种，href 直接不认。
  */
 
@@ -458,6 +472,19 @@ let configured = false;
  */
 let currentWithHighlight = true;
 
+/**
+ * 「这次渲染要不要把 `legion://ask` 出成按钮」—— 给 `link` renderer 读。
+ *
+ * ⚠️ 跟 `currentWithHighlight` 同一套约定：**只在同步的 `parse` 期间有效**，
+ *    由 `renderBubbleMarkdown` 在 `finally` 里恢复。
+ *
+ * | 渲染方 | 值 | 为什么 |
+ * |---|---|---|
+ * | 聊天气泡 / 笔记 | `true` | 那里有输入框，点了真能发出去 |
+ * | **文档阅读器**（viewer / 右栏）| `false` | 没有会话，按钮点不动 ⇒ 退成纯文字 |
+ */
+let currentAskButtons = true;
+
 function ensureMarked() {
   if (configured) return;
   // ⚠️ 必须先注册语言，否则 `hljs.getLanguage()` 全返回 undefined
@@ -625,6 +652,17 @@ function ensureMarked() {
         // ⚠️ `toLowerCase()` 只用于**比较**；存进 DOM 的仍然是原文（大小写/中文原样）
         const isAsk = (href ?? "").trim().toLowerCase() === ASK_INTENT;
         if (isAsk) {
+          /**
+           * ⭐ **文档里不出选项按钮**（2026-11-23，`askButtons: false`）。
+           *
+           * 选项按钮的全部意义是「点一下就发一条用户消息」—— 而文档阅读器
+           * （外部 viewer 窗口 / 右栏文档 app）里**没有输入框、没有会话**，
+           * 那个按钮点下去什么也不会发生。
+           *
+           * 判据：**不做「看着能点、点了没反应」的控件**。
+           * 退化成纯文字，内容一个字都不少（跟空文案那条同一个退化方向）。
+           */
+          if (!currentAskButtons) return escapeHtml(text);
           // 空文案的选项没意义（点了发什么？）⇒ 退化成纯文本，不出按钮
           if (!text.trim()) return escapeHtml(text);
           return `<button type="button" class="lg-ask-choice" ${ASK_CHOICE_MARK}="${escapeAttr(text)}">${escapeHtml(text)}</button>`;
@@ -703,7 +741,7 @@ function ensureMarked() {
  */
 export function renderBubbleMarkdown(
   source: string,
-  opts?: { withHighlight?: boolean },
+  opts?: { withHighlight?: boolean; askButtons?: boolean },
 ): string {
   ensureMarked();
   const src = normalizeFileEmbeds(defangLinks(source ?? ""));
@@ -711,7 +749,9 @@ export function renderBubbleMarkdown(
   // ⚠️ 同步设置 + finally 恢复（见 `currentWithHighlight` 的注释：
   //    `parse` 是同步的，所以不存在串场）
   const prev = currentWithHighlight;
+  const prevAsk = currentAskButtons;
   currentWithHighlight = opts?.withHighlight ?? true;
+  currentAskButtons = opts?.askButtons ?? true;
   try {
     const out = marked.parse(src, { async: false });
     return typeof out === "string" ? out : "";
@@ -720,6 +760,7 @@ export function renderBubbleMarkdown(
     return escapeHtml(src);
   } finally {
     currentWithHighlight = prev;
+    currentAskButtons = prevAsk;
   }
 }
 

@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_HTML } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_HTML, MOCK_DOC_MD } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
@@ -1113,11 +1113,20 @@ export const mockHandlers: MockHandlers = {
 
   docInfo: async ({ path }) => {
     await maybeDelay();
+    /**
+     * ⭐ `kind` 必须返回（2026-11-23，#910 发现 3）。
+     *
+     * 真实现（`http` / `tauri` 两条路）会返回它，viewer 靠它选渲染器：
+     * `pdf` ⇒ pdf.js，`md` ⇒ `MarkdownView`。原来这里不返回，缺省按 `pdf` 算
+     * ⇒ **快通道里 md 永远走不到 `MarkdownView`**，那条路一直没被测到。
+     */
+    const kind = /\.md$/i.test(path) ? ("md" as const) : /\.[a-z0-9]+$/i.test(path) ? ("other" as const) : ("pdf" as const);
     return {
       path,
       name: path.split("/").pop() || "sample.pdf",
-      pages: 3,
+      pages: kind === "md" ? 0 : 3,
       size: 2048,
+      kind,
     };
   },
 
@@ -1135,6 +1144,15 @@ export const mockHandlers: MockHandlers = {
      */
     if (/\.html?$/i.test(path)) {
       return new TextEncoder().encode(MOCK_DOC_HTML).buffer as ArrayBuffer;
+    }
+    /**
+     * `.md` ⇒ md 原文（#910 发现 3）。
+     *
+     * `store.loadExternal()` 靠 `kind === "md"` 走这条路，然后把它解成文本
+     * 交给 `MarkdownView`。不给的话 viewer 会把字节当 PDF 渲染。
+     */
+    if (/\.md$/i.test(path)) {
+      return new TextEncoder().encode(MOCK_DOC_MD).buffer as ArrayBuffer;
     }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
