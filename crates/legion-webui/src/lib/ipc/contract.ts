@@ -359,7 +359,7 @@ export type DocInfo = {
    * | 值 | 谁渲染 |
    * |---|---|
    * | `pdf` | pdf.js（能标注） |
-   * | `md` | 前端 markdown 库（`marked`） |
+   * | `md` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份** —— 2026-11-23 统一）|
    * | `other` | 不该走到 viewer（html 由浏览器直接开） |
    *
    * ⚠️ 可选：Tauri 那条路的 `docInfo` 不返回它 ⇒ 缺省按 `pdf` 处理。

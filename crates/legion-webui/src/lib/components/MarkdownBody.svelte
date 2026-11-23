@@ -51,6 +51,7 @@
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
+  import { mermaidFigureLabels } from "$lib/markdown/figure-labels";
   import { openImageLightbox } from "$lib/ui/lightbox";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -210,30 +211,10 @@
     const figures = attachMermaidFigures(node, {
       mode: figurePrefs.value.figureMode,
       /**
-       * 文案从 i18n 传进来 —— `.ts` 模块里不能硬编码 UI 文案
-       * （`check:i18n` 闸门抓的就是这个：加一门语言要满仓翻是 ides 踩过的坑）。
+       * 文案装配抽到 `$lib/markdown/figure-labels` 了（2026-11-23）——
+       * 文档阅读器用的是**同一份**。
        */
-      labels: {
-        kinds: t().settings.figureKinds,
-        expandHint: t().settings.figureExpandHint,
-        fullScreen: t().settings.figureFullScreen,
-        close: t().settings.figureClose,
-        /** #677：全屏浮层里的「存为图片」按钮 */
-        savePng: t().settings.figureSavePng,
-        savePngFailed: t().settings.figureSavePngFailed,
-        /** #677：mermaid 现在也能滚轮缩放了，提示跟图片共用一条 */
-        zoomHint: t().lightbox.zoomHint,
-        failTags: {
-          loadFailed: t().settings.figureFailLoad,
-          loadTimeout: t().settings.figureFailTimeout,
-          renderFailed: t().settings.figureFailRender,
-        },
-        /** ⭐ #548：语法错的行号摘要（agent 靠这个自己改图） */
-        errorAtLine: t().settings.figureErrorAtLine,
-        /** ⭐ #640 续：兜底修过 / 没修成功时的两句话 */
-        repairedNote: t().settings.figureRepaired,
-        repairHelp: t().settings.figureRepairHelp,
-      },
+      labels: mermaidFigureLabels(),
     });
 
     /**
