@@ -52,10 +52,13 @@ fn spawn_sleep_with_notify(
     processes::register(
         child,
         group,
-        agent,
-        kind,
-        format!("sleep {secs}"),
-        "/tmp",
+        processes::ProcessMeta {
+            agent: agent.to_string(),
+            kind,
+            command: format!("sleep {secs}"),
+            cwd: "/tmp".to_string(),
+            title: None,
+        },
         notify_after,
     )
     .id
@@ -173,10 +176,13 @@ fn stop_kills_the_whole_tree_not_just_the_shell() {
     let id = processes::register(
         child,
         group,
-        "test-agent",
-        ProcessKind::Bash,
-        "tree",
-        "/tmp",
+        processes::ProcessMeta {
+            agent: "test-agent".to_string(),
+            kind: ProcessKind::Bash,
+            command: "tree".to_string(),
+            cwd: "/tmp".to_string(),
+            title: None,
+        },
         None,
     )
     .id;

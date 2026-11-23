@@ -110,6 +110,28 @@
   }
 </script>
 
+{#snippet taskTitle(p: LiveProcess)}
+  <!--
+    ⭐ 标题位 = agent 填的**人话名**（issue #883），没填就退回命令摘要并**显式标注**。
+
+    ## 为什么没填时要加「（未说明用途）」而不是光显示命令
+
+    光显示 `npm run dev` 会让人以为那就是 agent 给的说明，而它只是命令首行。
+    **UI 不能在「填了」和「没填」之间说谎** —— 人正是在这里判断该不该停掉它，
+    而停掉是整棵进程树一起杀。
+
+    ⚠️ 完整命令挂在 HTML `title` 属性上（鼠标悬停才出）：它不占一行宽度，
+    但「这行到底在跑什么」随时可查。
+
+    ⚠️ 抽成 snippet 的理由跟 `stopButton` 一样 —— 模板里有**两个分支**
+    （可展开的行 / 没输出的单行），写两遍就一定会漂。
+  -->
+  <Trace.Title title={p.row.command}>
+    {p.row.title ?? p.row.name}{#if !p.row.title}<span class="text-muted-foreground/60">{t()
+        .processes.untitled}</span>{/if}
+  </Trace.Title>
+{/snippet}
+
 {#snippet stopButton(p: LiveProcess)}
   <!--
     ⭐ **面板里唯一的破坏性操作**（issue #638）。
@@ -226,7 +248,7 @@
               <Trace.CollapsibleTrigger class="flex-1">
                 <Trace.Line status={lineStatus(p)}>
                   <Trace.Icon><Icon /></Trace.Icon>
-                  <Trace.Title>{p.row.name}</Trace.Title>
+                  {@render taskTitle(p)}
                   <Trace.Description>
                     {formatElapsed(p.elapsedSecs * 1000)}
                   </Trace.Description>
@@ -295,7 +317,7 @@
           <div class="flex min-w-0 items-start gap-1">
             <Trace.Line status={lineStatus(p)} class="flex-1 py-1">
               <Trace.Icon><Icon /></Trace.Icon>
-              <Trace.Title>{p.row.name}</Trace.Title>
+              {@render taskTitle(p)}
               <Trace.Description>
                 {formatElapsed(p.elapsedSecs * 1000)}
               </Trace.Description>

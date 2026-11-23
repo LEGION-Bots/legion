@@ -1474,6 +1474,26 @@ fn notify_after_from_args(args: &Value) -> Option<Duration> {
     }
 }
 
+/// ⭐ 后台任务的**人话名**（issue #883）—— `None` = 没填 / 填了空白。
+///
+/// ## 为什么只在这里收敛「有没有」，不在这里截断
+///
+/// 截断（60 字符 + `…`）在 `processes::register` 里做 —— 表是真相源，
+/// 进去的就是最终形态。这里只回答一个问题：**agent 到底填没填**。
+/// 空串 / 全空白 / `null` 都算没填（`None`），否则 UI 会显一个空标题，
+/// 比不显更糟。
+///
+/// ⚠️ 非字符串（比如误传数字）也当没填 —— 不能因此拒掉整条后台命令，
+/// 名字只是辅助信息，不该变成拒绝理由。
+fn title_from_args(args: &Value) -> Option<String> {
+    let raw = args.get("title")?.as_str()?.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
+
 /// ⭐ **子进程的 stdin：一个立刻 EOF 的源**（issue #709）。
 ///
 /// ## 为什么必须是它（不是「不设」）
@@ -1954,6 +1974,7 @@ impl BashTool {
         command: &str,
         cwd: &std::path::Path,
         notify_after: Option<std::time::Duration>,
+        title: Option<String>,
     ) -> String {
         // ⚠️ 没有身份就拒绝 —— 不能登记一个 `agent: ""` 的无主行。
         //
@@ -2049,10 +2070,13 @@ impl BashTool {
         let row = legion_core::processes::register(
             child,
             group,
-            agent,
-            legion_core::processes::ProcessKind::Bash,
-            command,
-            cwd.display().to_string(),
+            legion_core::processes::ProcessMeta {
+                agent,
+                kind: legion_core::processes::ProcessKind::Bash,
+                command: command.to_string(),
+                cwd: cwd.display().to_string(),
+                title,
+            },
             notify_after,
         );
 
@@ -2173,7 +2197,10 @@ impl Tool for BashTool {
             .unwrap_or(false)
         {
             let notify_after = notify_after_from_args(&args);
-            return Ok(self.spawn_background(command, &cwd, notify_after).await);
+            let title = title_from_args(&args);
+            return Ok(self
+                .spawn_background(command, &cwd, notify_after, title)
+                .await);
         }
 
         let started = Instant::now();

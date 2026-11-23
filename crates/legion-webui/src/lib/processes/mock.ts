@@ -48,6 +48,8 @@ interface FakeDef {
   id: string;
   agent: string;
   name: string;
+  /** 人话名（issue #883）—— 不写 = agent 没填（验「未说明用途」那条路） */
+  title?: string | null;
   command: string;
   kind: ProcessKind;
   status: ProcessStatus;
@@ -74,6 +76,8 @@ const DEFS: FakeDef[] = [
     id: "proc_0000002a",
     agent: "adai",
     name: "npm run dev",
+    // i18n-exempt: 模拟 agent 填的样本数据（不是界面文案）—— 真值时是用户在哪儿写的什么就显什么
+    title: "给 #883 截图用的预览服务",
     command: "npm run dev -- --host 127.0.0.1",
     kind: "bash",
     status: { state: "running" },
@@ -89,6 +93,8 @@ const DEFS: FakeDef[] = [
     id: "proc_0000002b",
     agent: "adai",
     name: "cargo test --workspace",
+    // i18n-exempt: 同上，模拟 agent 填的人话名
+    title: "等 CI 结果",
     command: "cargo test --workspace --all-targets",
     kind: "bash",
     status: { state: "running" },
@@ -158,6 +164,7 @@ function toLive(def: FakeDef): LiveProcess {
       agent: def.agent,
       kind: def.kind,
       name: def.name,
+      title: def.title ?? null,
       command: def.command,
       cwd: "/Users/mima0000/Documents/legion",
       pid: 40000 + def.ageSecs,

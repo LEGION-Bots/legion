@@ -1266,6 +1266,8 @@ export const en: Messages = {
     subtitle: "{agent} · {n} running",
     subtitleNoAgent: "{n} running",
     empty: "No background tasks running",
+    /** agent 没填人话名时，标题位旁边那句显式标注（issue #883）*/
+    untitled: "(no description)",
     gone: "That task is gone",
     stop: "Stop",
     stopTitle: "Stop it — the agent will be notified",

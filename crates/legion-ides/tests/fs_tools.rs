@@ -2616,6 +2616,62 @@ async fn bash_background_registers_in_the_process_table() {
     stop_by_id(id_str);
 }
 
+/// ⭐ **人话名一路传到了表里**（issue #883）。
+///
+/// 判据从 args 一路查到 `processes::get()` 的 `row.title` —— 中间任何一段
+/// 漏传（schema 没声明 / 解析丢了 / register 没存）都会红。
+#[tokio::test]
+async fn bash_background_carries_the_human_title() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({
+            "command": "sleep 30",
+            "background": true,
+            "title": "等 cicd 结果"
+        }),
+    )
+    .await;
+
+    let id_str = out["id"].as_str().expect("后台必须返回 id");
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+    let row = legion_core::processes::get(&id).expect("刚登记的该在表里");
+
+    assert_eq!(
+        row.title.as_deref(),
+        Some("等 cicd 结果"),
+        "人话名该原样存下"
+    );
+    // ⚠️ `name` 仍然是命令摘要 —— title 不能顶替它
+    assert_eq!(row.name, "sleep 30", "title 不该改写 name");
+
+    stop_by_id(id_str);
+}
+
+/// 填了空白 ⇒ `None`（UI 靠它决定要不要说「未说明用途」）。
+///
+/// ⚠️ 空白不是「填了」—— 存成 `Some("")` 会让界面显示一个空标题，
+/// 比不显示更糟。
+#[tokio::test]
+async fn bash_background_blank_title_becomes_none() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "sleep 30", "background": true, "title": "   " }),
+    )
+    .await;
+
+    let id_str = out["id"].as_str().expect("后台必须返回 id");
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+    let row = legion_core::processes::get(&id).expect("刚登记的该在表里");
+
+    assert_eq!(row.title, None, "空白标题该收敛成 None");
+
+    stop_by_id(id_str);
+}
+
 /// ⚠️ **没有 agent 身份时后台模式要拒绝**，不能登记一个无主的行。
 ///
 /// 进程表里出现 `agent: ""` 的行，UI 和计数全是错的，而且**不报错**。

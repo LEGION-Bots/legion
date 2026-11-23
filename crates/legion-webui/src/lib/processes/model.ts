@@ -61,6 +61,14 @@ export interface ProcessRow {
   kind: ProcessKind;
   /** 命令首行（后端已经截好，UI 一行放得下） */
   name: string;
+  /**
+   * ⭐ **人话名** —— agent 起任务时自己填的（issue #883）。
+   *
+   * `null` = agent 没填。⚠️ 这跟「命令首行」是**两件事**：
+   * `name` 只能说明「在跑什么」，回答不了「这是在干嘛」；
+   * 而人正是靠后者决定该不该停掉它。
+   */
+  title: string | null;
   /** **完整**命令行 —— 将来「在终端里打开」要用 */
   command: string;
   cwd: string;

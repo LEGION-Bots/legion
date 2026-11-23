@@ -248,6 +248,10 @@ fn bash() -> ToolDescriptor {
                     "default": false,
                     "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。\n⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— **别用 `sleep` 轮询**：\n通知要等这一轮结束才进来，在 turn 里 sleep 等它结构上就等不到，是白等。\n输出用 `process_output` 增量取，不受 `timeout_secs` 约束。\n⭐ **跑太久也会叫你一次**（默认 600 秒）—— 只插一条消息，**不会 kill 掉它**。"
                 },
+                "title": {
+                    "type": "string",
+                    "description": "给这个后台任务起个人话名字，一句话说清它在干嘛（例如「等 cicd 结果」）。人会靠它判断该不该停掉这个任务。"
+                },
                 "notify_after_secs": {
                     "type": ["integer", "null"],
                     "default": DEFAULT_NOTIFY_AFTER_SECS,

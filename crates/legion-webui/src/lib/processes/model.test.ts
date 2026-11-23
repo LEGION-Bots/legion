@@ -24,6 +24,7 @@ function row(over: Partial<ProcessRow> = {}): ProcessRow {
     agent: "adai",
     kind: "bash",
     name: "npm run dev",
+    title: null,
     command: "npm run dev",
     cwd: "/tmp",
     pid: 1234,

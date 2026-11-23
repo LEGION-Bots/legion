@@ -421,6 +421,39 @@ fn bash_background_param_desc() -> String {
         .to_string()
 }
 
+/// `bash` 必须有一个 `title` 参数，而且**说清它是给人看的**（issue #883）。
+///
+/// ## 这条守的是「可发现性」
+///
+/// 参数存在但描述没交代用途，agent 就会写成「起 vite 验 #855」这种只有它自己
+/// 看得懂的话 —— 那这个字段等于白加。判据故意选两个**粗糙但对得上**的词：
+/// 「人」（读者是谁）和「停」（用来干什么）。
+#[test]
+fn bash_has_a_human_readable_title_param() {
+    let set = PlatformToolset::legion_default();
+    let bash = set
+        .tools()
+        .iter()
+        .find(|t| t.name == "bash")
+        .expect("平台工具集里没有 `bash`");
+    let schema = bash
+        .input_schema
+        .as_ref()
+        .expect("`bash` 必须有 input_schema");
+    let desc = schema["properties"]["title"]["description"]
+        .as_str()
+        .expect("`bash` 的 title 参数必须有 description");
+
+    assert!(
+        desc.contains("人"),
+        "要说清这是给人看的（不然 agent 会写成只有自己懂的词）：{desc}"
+    );
+    assert!(
+        desc.contains("停"),
+        "要说清用途是「人靠它判断该不该停」：{desc}"
+    );
+}
+
 /// 后台模式**必须**在描述里说清「跑完会通知你」+「别用 sleep 轮询」。
 #[test]
 fn background_mode_advertises_the_completion_notice() {
