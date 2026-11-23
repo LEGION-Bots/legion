@@ -745,7 +745,8 @@ impl Sensor for McpSensor {
 //
 // ## 这东西是什么
 //
-// `~/.legion/skills/<名字>/SKILL.md` 里躺着 43 本「怎么干一件事」的工具书。
+// `~/.legion/skills/<名字>/SKILL.md` 里躺着 43 本「怎么干一件事」的工具书；
+// 旁边还有 `~/.agents/skills`（`npx skills -g` 装的，18 本，**可以嵌套一层**，#4）。
 // agent 干活前需要知道**有哪些**、**哪本该看** —— 仅此而已。
 //
 // 所以感知块只给两样：**名字 + 首句**。正文不进上下文，要读的时候自己 `read`。
@@ -774,7 +775,21 @@ impl Sensor for McpSensor {
 /// | **首句** | ✅ **唯一有判别价值的** —— 它决定 agent 要不要去 `read` 那本 |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillEntry {
-    /// 名字 = 目录名（`name` 字段缺省时回落目录名）。
+    /// 名字 = **相对根的目录路径**（多层用 `/` 分隔，如 `daisyui/usage`）。
+    ///
+    /// ## ⚠️ 为什么不是 frontmatter 的 `name`（#4 生态架，2026-11-23 改）
+    ///
+    /// 标题里那句 `read <根>/<名字>/SKILL.md` 必须**对每一行都成立**。
+    /// frontmatter 的 `name` 跟真实目录名**结构上可以不一致** —— 实测
+    /// `~/.agents/skills/daisyui/usage/SKILL.md` 的 `name:` 写的是
+    /// `daisyui-usage` ⇒ 用 `name` 当名字，agent 拼出来的路径就是
+    /// `<根>/daisyui-usage/SKILL.md`，**不存在**，而它看起来完全正常
+    /// （卡片插得进去、agent 去 read 时才算账）。
+    ///
+    /// 取「目录路径」之后，名字与路径**构造上就一致**，那一整类 bug 没了。
+    /// 代价只有一个：`name:` 字段不再参与显示。实测 43 本 legion skill 里
+    /// name 与目录名不一致的 **0 本**，生态架里 4 本（`daisyui-usage` →
+    /// `daisyui/usage`，层级关系反而更清楚）。
     pub name: String,
     /// 首句。**空串 = 作者没写 description**（仍会列出，见 [`Sensor for SkillSensor`]）。
     pub summary: String,
@@ -813,12 +828,85 @@ pub struct SkillEntry {
 ///
 /// ⚠️ **口径提醒**：早先我用 Node 探针量到 1.6 ms 就写进了注释 —— 那是
 /// **另一个实现**的数。两者接近是巧合，不能互相引用。
+/// 一个 skill **根** —— 「从哪扫」+「扫多深」（#4 生态架）。
+///
+/// ## ⚠️ 深度是必须的，不是「顺手支持一下」
+///
+/// `~/.agents/skills` 里 daisyui 是嵌套结构：`daisyui/SKILL.md` +
+/// `daisyui/usage|colors|config|install/SKILL.md`。
+///
+/// 实测（2026-11-23，本机）：只扫一层拿 **14** 本，扫两层 **18** 本 ——
+/// 漏的 4 本**不会报错**，表现是「npx 明明装了，面板里就是少几本」。
+///
+/// ⚠️ 两棵根**都**用 2：`~/.legion/skills` 今天实测没有嵌套（43 本全在顶层），
+/// 但用一个值而不是两套规则 —— 将来谁往里分了一层也不用改代码。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRoot {
+    /// 渲染进感知块标题：`skills ecosystem（18 本…）`。
+    /// **空串 = 主根** —— 标题就是 `skills（…）`（与 #765 的格式逐字一致）。
+    pub label: String,
+    /// 扫哪个目录。不存在是常态（新机器）—— 静默返回空。
+    pub path: std::path::PathBuf,
+    /// 往下扫几层目录。`1` = 只看 `<根>/*/SKILL.md`；`2` = 再多一层。
+    pub max_depth: u8,
+}
+
+impl SkillRoot {
+    /// 主根（`~/.legion/skills`）—— 无标签、扫两层。
+    pub fn primary(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            label: String::new(),
+            path: path.into(),
+            max_depth: 2,
+        }
+    }
+
+    /// 生态根（`~/.agents/skills`，`npx skills -g` 装的）—— 标题带 `ecosystem`。
+    pub fn ecosystem(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            label: "ecosystem".to_string(),
+            path: path.into(),
+            max_depth: 2,
+        }
+    }
+}
+
+/// 一个根扫出来的**一组** —— 感知块按组渲染（各写自己的根）。
+///
+/// ⚠️ 为什么必须分组：两个根之后，agent 拿到 `animate` 得知道去
+/// `~/.agents/skills` 还是 `~/.legion/skills` 读。每行都写完整路径要
+/// 多付 ~2500 字符/轮；**每条根写一次**则几乎免费。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillGroup {
+    /// 空串 = 主根。
+    pub label: String,
+    /// 渲染用的根。**空串 = 让渲染层回落到 `SkillSensor::root_hint`**
+    /// （测试替身走这条路：它们只实现 `scan`，没有根的概念）。
+    pub root: String,
+    /// **未排序** —— 排序由渲染层做，理由同 [`SkillSource::scan`]。
+    pub entries: Vec<SkillEntry>,
+}
+
 pub trait SkillSource: Send + Sync {
     /// 扫一遍。**顺序不保证** —— 排序由渲染层做（见 [`SkillSensor`]）。
     ///
     /// ⚠️ 为什么把排序放在渲染层而不是这里：那样**任何**实现（包括测试替身、
     /// 将来的别的扫描器）都被兜住。放数据源的话，忘一次就破一次。（代价：反向验证驱动）
     fn scan(&self) -> Vec<SkillEntry>;
+
+    /// 分组扫（#4 生态架）。
+    ///
+    /// ## ⚠️ 默认实现 = 「一组、无标签」
+    ///
+    /// 测试替身只需要实现 [`Self::scan`] —— 编译不破，**而且走的是同一条
+    /// 渲染路径**。否则「分组渲染」这一段就只有真实现策到，假 source 测不到。
+    fn scan_groups(&self) -> Vec<SkillGroup> {
+        vec![SkillGroup {
+            label: String::new(),
+            root: String::new(),
+            entries: self.scan(),
+        }]
+    }
 }
 
 /// 只读 `SKILL.md` 的前多少字节。
@@ -826,11 +914,6 @@ pub trait SkillSource: Send + Sync {
 /// 8KB 的根据：43 本里最长的 description 458 字符，frontmatter 远不到这个量。
 /// 读全文件也行，但一本 toolbook 动辄 50KB，没必要为了 frontmatter 付那个 IO。
 const SKILL_HEAD_BYTES: u64 = 8192;
-
-/// 从磁盘扫 `~/.legion/skills/*/SKILL.md`。
-pub struct FsSkillSource {
-    root: std::path::PathBuf,
-}
 
 /// 扫到的**一本** skill：感知块要的条目 + 它的 `SKILL.md` **绝对路径**。
 ///
@@ -841,32 +924,79 @@ pub struct FsSkillSource {
 /// | 感知块（`SkillSensor`） | ❌ 根只在标题写一次（每行写一遍 = 每轮白付 ~2000 字符）|
 /// | `/` 补全面板（IPC `list_skills`） | ✅ **要** —— 选中后要插附件卡，前端拼不出来 |
 ///
-/// ## ⚠️⚠️ 路径必须用**目录名**拼，不能用 `entry.name`
+/// ## ⚠️⚠️ 路径必须是**这一步真的读到内容的那一个**
 ///
-/// `name` 来自 frontmatter，**缺省时**才回落目录名 —— 两者**可以不一致**
-/// （43 本实测 0 本，但结构上允许）。用 `name` 拼出来的路径指向一个不存在的文件，
-/// 而它看起来完全正常：卡片插进去、agent 去 `read` 时才发现路径是错的。
+/// 不能事后用 `根.join(名字)` 重拼：
+///
+/// | 情形 | `根.join(名字)` 拼出来 | 真实位置 |
+/// |---|---|---|
+/// | `~/.legion/skills/foo` | ✅ `…/foo/SKILL.md` | 一样 |
+/// | `~/.agents/skills/daisyui/usage`（定名 `daisyui/usage`） | 一样 | 一样 |
+/// | 若定名改用 frontmatter 的 `daisyui-usage` | `…/daisyui-usage/SKILL.md` | ❌ 不存在 |
+///
+/// ⇒ 现在名字就是目录路径，两边**构造上一致**；`path` 仍然存着，
+/// 因为它是「已证实存在」的那一个（扫到时刚 `read_head` 成功过）。
 pub struct ScannedSkill {
     pub entry: SkillEntry,
-    /// 这一步保证**存在的**那个文件的绝对路径（`<根>/<目录名>/SKILL.md`）。
+    /// 这一步保证**存在的**那个文件的绝对路径（`<根>/<相对目录>/SKILL.md`）。
     pub path: std::path::PathBuf,
 }
 
+/// 从磁盘扫 skill 根（一个或多个）。
+///
+/// 单根用 [`Self::new`]，多根用 [`Self::shelf`]。两种形状共用同一套扫描代码 ——
+/// 写两份的话，「面板里有、感知块里没有」这种漂移迟早发生。
+pub struct FsSkillSource {
+    roots: Vec<SkillRoot>,
+}
+
 impl FsSkillSource {
+    /// 单根 —— 形状跟 #765 一致（主根、无标签、扫两层）。
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::shelf(vec![SkillRoot::primary(root)])
     }
 
-    /// 扫一遍，**带上每本的 `SKILL.md` 绝对路径**。
+    /// 多根 —— 感知块按根分组渲染。
+    pub fn shelf(roots: Vec<SkillRoot>) -> Self {
+        Self { roots }
+    }
+
+    /// 配置了哪些根（壳 / 探针用来打印，不参与逻辑）。
+    pub fn roots(&self) -> &[SkillRoot] {
+        &self.roots
+    }
+
+    /// 扫一遍，**带上每本的 `SKILL.md` 绝对路径**。多个根合并（面板用）。
     ///
-    /// ⚠️ 这是唯一实现 —— [`SkillSource::scan`] 是它的投影。
-    /// 两条各写一遍的话，「面板里有一本、感知块里没有」这种漂移迟早发生。
+    /// ⚠️ 这是唯一扫描实现 —— [`SkillSource::scan`] 和
+    /// [`SkillSource::scan_groups`] 都是它的投影。
     pub fn scan_entries(&self) -> Vec<ScannedSkill> {
         let mut out = Vec::new();
+        for r in &self.roots {
+            // 目录不存在是**常态**（新机器一本都没装）—— 不 warn、不报错。
+            self.walk(&r.path, "", r.max_depth, &mut out);
+        }
+        out
+    }
 
-        // ⚠️ 目录不存在是**常态**（新机器一本都没装）—— 不 warn、不报错。
-        let Ok(rd) = std::fs::read_dir(&self.root) else {
-            return out;
+    /// 递归扫一层目录。
+    ///
+    /// `prefix` = 已走过的相对路径（`daisyui`），`levels_left` = 还能往下几层。
+    ///
+    /// ## ⚠️ 「没 SKILL.md 也往下走」是有意的
+    ///
+    /// `daisyui/` 既自己有 `SKILL.md`，又装着 4 个子 skill。
+    /// 如果「有 `SKILL.md` 就不往下」或「没 `SKILL.md` 就不往下」，都会漏 ——
+    /// 前者漏 4 本，后者在「分类目录只分组不写 SKILL.md」时漏整组。
+    fn walk(
+        &self,
+        dir: &std::path::Path,
+        prefix: &str,
+        levels_left: u8,
+        out: &mut Vec<ScannedSkill>,
+    ) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
         };
 
         for e in rd.flatten() {
@@ -874,79 +1004,114 @@ impl FsSkillSource {
                 continue;
             }
             let dir_name = e.file_name().to_string_lossy().into_owned();
-            let md_path = e.path().join("SKILL.md");
-            let Ok(text) = read_head(&md_path, SKILL_HEAD_BYTES) else {
-                // 没有 SKILL.md（或读不动）⇒ 这根本不是一本 skill。静默跳过是对的：
-                // 用户可能在这层放别的东西，为它喊一声只会刷屏。
-                continue;
-            };
 
-            let Some(fm) = strip_frontmatter(&text) else {
-                tracing::warn!(
-                    target: "legion::sensing",
-                    skill = %dir_name,
-                    "SKILL.md 没有 `---` frontmatter 块 —— 这本不会出现在感知块里"
-                );
-                continue;
-            };
-
-            // ── 用户/模型看不该看的：藏起来 ──
-            //
-            // 两种写法都认（#765）：Claude 那套 `user-invocable: false`，
-            // 生态那套 `metadata.internal: true`。**缺省 = 可见** ——
-            // 没声明说明作者没想过要藏，否则新加的 skill 默认消失。
-            //
-            // ⚠️ 43 本实测**零个**声明这两个键（2026-11-22），所以今天这两行是纯为生态 skill 备的。
-            let hidden = frontmatter_field(fm, "user-invocable")
-                .map(|v| v.eq_ignore_ascii_case("false"))
-                .unwrap_or(false)
-                || nested_flag_true(fm, "metadata", "internal");
-            if hidden {
+            // 跳过 `.git` / `.next` 这类：它们的子目录里不会有 SKILL.md，
+            // 往下走只是白付 IO（两个根 × 每次请求）。
+            if dir_name.starts_with('.') {
                 continue;
             }
 
-            // ── 名字：缺 name 回落目录名 ──
-            //
-            // ⚠️ 43 本里 **9 本没有 `name:` 字段**，但「name 与目录名不一致」的是 **0 本**
-            // ⇒ 回落**零损失**。
-            //
-            // 早先的规则是「缺 name ⇒ 跳过 + warn」—— 那会让 **21% 的装备对 agent 隐身，
-            // 而界面上一切正常**（warn 落在没人看的日志里）。静默降级比报错危险，换掉。
-            let name = frontmatter_field(fm, "name").unwrap_or_else(|| dir_name.clone());
-
-            // ── 首句 ──
-            let summary = match frontmatter_field(fm, "description") {
-                Some(d) => first_sentence(&d).to_string(),
-                None => {
-                    // ⚠️ **仍然列出**，只给名字。
-                    //
-                    // 「跳过」的后果是这本装备彻底看不见；「列出来但标注」至少让用户
-                    // 看见「我装了本没写用途的」。标准要求 description 必填，
-                    // 缺了是作者的问题 —— 但不该是 agent 瞎掉的理由。
-                    tracing::warn!(
-                        target: "legion::sensing",
-                        skill = %name,
-                        "SKILL.md 的 frontmatter 里没有 description —— 清单里只会出现名字"
-                    );
-                    String::new()
-                }
+            // ⚠️ `name` = **相对根的目录路径**，不是 frontmatter 的 `name`
+            // —— 理由见 [`SkillEntry::name`]。
+            let rel = if prefix.is_empty() {
+                dir_name
+            } else {
+                format!("{prefix}/{dir_name}")
             };
 
-            out.push(ScannedSkill {
-                entry: SkillEntry { name, summary },
-                path: md_path,
-            });
-        }
+            let md_path = e.path().join("SKILL.md");
+            if let Some(sk) = read_skill(&md_path, &rel) {
+                out.push(sk);
+            }
 
-        // ⚠️ 这里**不排序** —— 输出顺序的契约在渲染层（[`SkillSensor`]）。
-        out
+            if levels_left > 1 {
+                self.walk(&e.path(), &rel, levels_left - 1, out);
+            }
+        }
     }
+}
+
+/// 读一本 `SKILL.md` → [`ScannedSkill`]。`None` = 这层不是一本（或是一本藏起来的）skill。
+///
+/// 抽成自由函数是为了让「怎么认一本 skill」只有一处：递归扫描和将来的任何入口
+/// （比如单个路径的校验）都调它。
+fn read_skill(md_path: &std::path::Path, rel: &str) -> Option<ScannedSkill> {
+    let Ok(text) = read_head(md_path, SKILL_HEAD_BYTES) else {
+        // 没有 SKILL.md（或读不动）⇒ 这根本不是一本 skill。静默跳过是对的：
+        // 用户可能在这层放别的东西，为它喊一声只会刷屏。
+        return None;
+    };
+
+    let Some(fm) = strip_frontmatter(&text) else {
+        tracing::warn!(
+            target: "legion::sensing",
+            skill = %rel,
+            "SKILL.md 没有 `---` frontmatter 块 —— 这本不会出现在感知块里"
+        );
+        return None;
+    };
+
+    // ── 用户/模型看不该看的：藏起来 ──
+    //
+    // 两种写法都认（#765）：Claude 那套 `user-invocable: false`，
+    // 生态那套 `metadata.internal: true`。**缺省 = 可见** ——
+    // 没声明说明作者没想过要藏，否则新加的 skill 默认消失。
+    //
+    // ⚠️ 43 本实测**零个**声明这两个键（2026-11-22），所以今天这两行是纯为生态 skill 备的。
+    let hidden = frontmatter_field(fm, "user-invocable")
+        .map(|v| v.eq_ignore_ascii_case("false"))
+        .unwrap_or(false)
+        || nested_flag_true(fm, "metadata", "internal");
+    if hidden {
+        return None;
+    }
+
+    // ── 首句 ──
+    let summary = match frontmatter_field(fm, "description") {
+        Some(d) => first_sentence(&d).to_string(),
+        None => {
+            // ⚠️ **仍然列出**，只给名字。
+            //
+            // 「跳过」的后果是这本装备彻底看不见；「列出来但标注」至少让用户
+            // 看见「我装了本没写用途的」。标准要求 description 必填，
+            // 缺了是作者的问题 —— 但不该是 agent 瞎掉的理由。
+            tracing::warn!(
+                target: "legion::sensing",
+                skill = %rel,
+                "SKILL.md 的 frontmatter 里没有 description —— 清单里只会出现名字"
+            );
+            String::new()
+        }
+    };
+
+    Some(ScannedSkill {
+        entry: SkillEntry {
+            name: rel.to_string(),
+            summary,
+        },
+        path: md_path.to_path_buf(),
+    })
 }
 
 impl SkillSource for FsSkillSource {
     fn scan(&self) -> Vec<SkillEntry> {
         // 投影，不是第二份实现 —— 见 [`FsSkillSource::scan_entries`]。
         self.scan_entries().into_iter().map(|s| s.entry).collect()
+    }
+
+    fn scan_groups(&self) -> Vec<SkillGroup> {
+        self.roots
+            .iter()
+            .map(|r| {
+                let mut scanned = Vec::new();
+                self.walk(&r.path, "", r.max_depth, &mut scanned);
+                SkillGroup {
+                    label: r.label.clone(),
+                    root: r.path.to_string_lossy().into_owned(),
+                    entries: scanned.into_iter().map(|s| s.entry).collect(),
+                }
+            })
+            .collect()
     }
 }
 
@@ -1018,45 +1183,75 @@ impl Sensor for SkillSensor {
     }
 
     fn read(&self) -> Vec<Reading> {
-        let mut entries = self.source.scan();
+        let mut out: Vec<Reading> = Vec::new();
 
-        // 常态（一本没装）：**一个字都不注入** —— 同 `mcp` 的空清单分支。
-        if entries.is_empty() {
-            return vec![];
-        }
-
-        // ⭐⭐ **必须排序** —— prompt cache 前缀稳定性的必要条件。
+        // 一个根一段（#4 生态架）。
         //
-        // `read_dir` 顺序**跨文件系统 / 跨平台都不保证一致**（NTFS 恰好按名返回，
-        // 别的就不一定）—— 感知块里这一段的字符序列一变，**从 skills 开始
-        // 往后的全部前缀失效**。这个 bug 的特征：**功能完全正确，只是账单悄悄变贵**。
-        //
-        // ⚠️ 排序放在渲染层（不是数据源）—— 见 [`SkillSource::scan`]。
-        sort_skills(&mut entries);
+        // ⚠️ **顺序 = `scan_groups()` 给的顺序**（= 装根的顺序）：主根在前、生态根在后。
+        // 不在这里重排 —— 排序的判据只有一个地方，而这里是「组之间」，
+        // 不是「组内」。
+        for group in self.source.scan_groups() {
+            let mut entries = group.entries;
 
-        let mut body = String::new();
-        for e in &entries {
-            if e.summary.is_empty() {
-                body.push_str(&format!("\n  - {} —（SKILL.md 没写 description）", e.name));
-            } else {
-                body.push_str(&format!(
-                    "\n  - {} — {}",
-                    e.name,
-                    collapse_to_one_line(&e.summary)
-                ));
+            // 常态（这一组一本都没有）：**这一组一个字都不注入** —— 同 `mcp` 的空清单分支。
+            //
+            // ⚠️ 是「这组空就跳过这组」，**不是「全空才跳过」**：新机器上
+            // `~/.agents/skills` 不存在，不该因此多出个 `skills ecosystem（0 本）` 标题。
+            if entries.is_empty() {
+                continue;
             }
+
+            // ⭐⭐ **必须排序** —— prompt cache 前缀稳定性的必要条件。
+            //
+            // `read_dir` 顺序**跨文件系统 / 跨平台都不保证一致**（NTFS 恰好按名返回，
+            // 别的就不一定）—— 感知块里这一段的字符序列一变，**从 skills 开始
+            // 往后的全部前缀失效**。这个 bug 的特征：**功能完全正确，只是账单悄悄变贵**。
+            //
+            // ⚠️ 排序放在渲染层（不是数据源）—— 见 [`SkillSource::scan`]。
+            sort_skills(&mut entries);
+
+            let mut body = String::new();
+            for e in &entries {
+                if e.summary.is_empty() {
+                    body.push_str(&format!("\n  - {} —（SKILL.md 没写 description）", e.name));
+                } else {
+                    body.push_str(&format!(
+                        "\n  - {} — {}",
+                        e.name,
+                        collapse_to_one_line(&e.summary)
+                    ));
+                }
+            }
+
+            // ⚠️ **单 key、多行值**，同 `mcp manager` 的形状。
+            // 根路径只写在这一行里 —— 每行都写等于每轮白付 2000 字符（见 [`SkillEntry`]）。
+            //
+            // ⚠️ 主根（`label` 空）的标题**必须跟 #765 逐字一致** —— 改了它等于
+            // 给所有用户的 prompt 前缀换一次（`skills（43 本…）` 后面整段重算）。
+            // 生态根才带标签：`skills ecosystem（18 本…）`。
+            let root = if group.root.is_empty() {
+                self.root_hint.as_str()
+            } else {
+                group.root.as_str()
+            };
+            let title = if group.label.is_empty() {
+                format!(
+                    "skills（{} 本，根 {}，`read <根>/<名字>/SKILL.md`）",
+                    entries.len(),
+                    root
+                )
+            } else {
+                format!(
+                    "skills {}（{} 本，根 {}，`read <根>/<名字>/SKILL.md`）",
+                    group.label,
+                    entries.len(),
+                    root
+                )
+            };
+            out.push((title, body));
         }
 
-        // ⚠️ **单 key、多行值**，同 `mcp manager` 的形状。
-        // 根路径只写在这一行里 —— 每行都写等于每轮白付 2000 字符（见 [`SkillEntry`]）。
-        vec![(
-            format!(
-                "skills（{} 本，根 {}，`read <根>/<名字>/SKILL.md`）",
-                entries.len(),
-                self.root_hint
-            ),
-            body,
-        )]
+        out
     }
 }
 
@@ -3749,12 +3944,13 @@ mod tests {
             ("beta", md("beta", "干第二件事")),
         ]);
         let out = skill_sensor(d.path()).read();
+        let root = d.path().to_string_lossy().into_owned();
 
         assert_eq!(out.len(), 1, "单 key 多行值 —— 不许一个 skill 一个 key");
         let (key, body) = &out[0];
         assert!(key.contains("2 本"), "标题要带数量：{key}");
         assert!(
-            key.contains("~/.legion/skills"),
+            key.contains(&root),
             "标题要给根 —— 不给根 agent 不知道去哪 read：{key}"
         );
         assert!(body.contains("- alpha — 干第一件事"), "{body}");
@@ -3762,11 +3958,7 @@ mod tests {
         assert!(body.contains("- beta — 干第二件事"), "{body}");
 
         // ⚠️ 每行不再写路径：根已经在标题里了。重复等于每轮白付 2000 字符。
-        assert_eq!(
-            body.matches("~/.legion/skills").count(),
-            0,
-            "每行别再写路径：{body}"
-        );
+        assert_eq!(body.matches(&root).count(), 0, "每行别再写路径：{body}");
     }
 
     /// ⭐⭐ **契约：首句不截断。**
@@ -3841,9 +4033,13 @@ mod tests {
         );
     }
 
-    /// 缺 `name` ⇒ 回落目录名。**不许消失**。
+    /// 缺 `name` 字段 ⇒ 照样列（名字 = 目录路径，本来就不依赖它）。**不许消失**。
+    ///
+    /// ⚠️ #4 之前这条是「回落目录名」。现在名字**总是**目录路径，所以这条
+    /// 从「回落」变成了「不读 `name`」—— 但它守的东西没变：43 本里 9 本没写
+    /// `name:`，跳过就是 21% 的装备隐身。
     #[test]
-    fn missing_name_falls_back_to_dir_name() {
+    fn missing_name_field_still_lists_by_dir_path() {
         let d = skill_root(&[(
             "no-name-here",
             "---\ndescription: 只有描述\n---\n".to_string(),
@@ -3907,6 +4103,143 @@ mod tests {
     #[test]
     fn empty_root_injects_nothing() {
         let d = tempfile::tempdir().unwrap();
+        assert!(skill_sensor(d.path()).read().is_empty());
+    }
+
+    // ══════════════ 多根 / 嵌套（#4 生态架，2026-11-23）══════════════
+
+    fn shelf_sensor(roots: Vec<SkillRoot>) -> SkillSensor {
+        SkillSensor::new(Arc::new(FsSkillSource::shelf(roots)), "~/.legion/skills")
+    }
+
+    /// ⭐⭐ **主验收：两个根 ⇒ 两段，各自写自己的根。**
+    ///
+    /// 为什么要分开写：agent 拿到 `animate` 得知道去 `~/.agents/skills` 读。
+    /// 只写一个根的后果是「看着有、去读却是 ENOENT」—— 而且它长得跟真的一样。
+    #[test]
+    fn two_roots_render_two_sections_each_with_its_own_root() {
+        let a = skill_root(&[("legion-one", md("legion-one", "甲"))]);
+        let b = skill_root(&[("eco-one", md("eco-one", "乙"))]);
+
+        let out = shelf_sensor(vec![
+            SkillRoot::primary(a.path()),
+            SkillRoot::ecosystem(b.path()),
+        ])
+        .read();
+
+        assert_eq!(out.len(), 2, "两个根就该两段：{out:?}");
+
+        // 主根：标题**逐字**跟 #765 一致（换它就是给所有用户的 prompt 前缀换一次）
+        assert!(
+            out[0].0.starts_with("skills（1 本，根 "),
+            "主根标题必须保持原格式：{}",
+            out[0].0
+        );
+        assert!(
+            out[0].0.contains(&*a.path().to_string_lossy()),
+            "{}",
+            out[0].0
+        );
+        assert!(out[0].1.contains("- legion-one"), "{}", out[0].1);
+
+        // 生态根：带标签、写自己的根
+        assert!(
+            out[1].0.starts_with("skills ecosystem（1 本，根 "),
+            "生态根标题要带标签：{}",
+            out[1].0
+        );
+        assert!(
+            out[1].0.contains(&*b.path().to_string_lossy()),
+            "生态根要写自己的根（写错根 = agent 去 ENOENT）：{}",
+            out[1].0
+        );
+        assert!(out[1].1.contains("- eco-one"), "{}", out[1].1);
+
+        // ⚠️ 每行都不写路径（根在标题里）
+        assert!(!out[1].1.contains("eco-one/SKILL.md"), "{}", out[1].1);
+    }
+
+    /// ⚠️ 生态根不存在（新机器）⇒ **不许多出一段** `skills ecosystem（0 本）`。
+    #[test]
+    fn missing_second_root_adds_no_section() {
+        let a = skill_root(&[("only-one", md("only-one", "甲"))]);
+        let ghost = a.path().join("nope");
+
+        let out = shelf_sensor(vec![
+            SkillRoot::primary(a.path()),
+            SkillRoot::ecosystem(&ghost),
+        ])
+        .read();
+        assert_eq!(out.len(), 1, "一个空根不该多出一段：{out:?}");
+    }
+
+    /// ⭐⭐ **嵌套：名字 = 相对目录路径，而且能扫到（两层）。**
+    ///
+    /// 这就是 `~/.agents/skills/daisyui/usage` 那个形状 —— 实测本机 18 本
+    /// 里有 4 本在这种位置。
+    #[test]
+    fn nested_skill_is_found_and_named_by_relative_dir_path() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("daisyui/usage")).unwrap();
+        std::fs::write(d.path().join("daisyui/SKILL.md"), md("daisyui", "父")).unwrap();
+        std::fs::write(
+            d.path().join("daisyui/usage/SKILL.md"),
+            // ⚠️ frontmatter 的 name 故意写成不对应目录的值
+            md("daisyui-usage", "子"),
+        )
+        .unwrap();
+
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(body.contains("- daisyui — 父"), "{body}");
+        assert!(
+            body.contains("- daisyui/usage — 子"),
+            "嵌套那本要用相对目录路径定名（frontmatter 的 name 拼不成路径）：{body}"
+        );
+    }
+
+    /// ⚠️ **反向验证的引信**：深度 1 ⇒ 嵌套那本真的扫不到。
+    ///
+    /// 这条不为了「深度 1 是对的」，而是让「递归被删了」这件事**一定会红**：
+    /// 如果 `walk` 哪天丢了递归，上面那条测试会红，而这条会绿 —— 两条一起
+    /// 才能把「深度真的在起作用」钉死。
+    #[test]
+    fn depth_one_does_not_see_nested_skills() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("daisyui/usage")).unwrap();
+        std::fs::write(d.path().join("daisyui/SKILL.md"), md("daisyui", "父")).unwrap();
+        std::fs::write(d.path().join("daisyui/usage/SKILL.md"), md("u", "子")).unwrap();
+
+        let shallow = SkillRoot {
+            label: String::new(),
+            path: d.path().to_path_buf(),
+            max_depth: 1,
+        };
+        let body = &shelf_sensor(vec![shallow]).read()[0].1;
+        assert!(body.contains("- daisyui — 父"), "{body}");
+        assert!(!body.contains("daisyui/usage"), "{body}");
+    }
+
+    /// 空目录（分类目录只分组、自己不是 skill）⇒ **也要往下找**。
+    ///
+    /// `daisyui/` 是「既是 skill 又是分类目录」，这个测试盖的是另一种：
+    /// 纯分类目录（自己没有 SKILL.md）。
+    #[test]
+    fn grouping_dir_without_skill_md_still_descends() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("group/child")).unwrap();
+        std::fs::write(d.path().join("group/child/SKILL.md"), md("c", "子")).unwrap();
+
+        let body = &skill_sensor(d.path()).read()[0].1;
+        assert!(body.contains("- group/child — 子"), "{body}");
+    }
+
+    /// `.git` / `.next` 这类点目录不往下走（白付 IO，而且里面不可能有技能）。
+    #[test]
+    fn dot_directories_are_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git/objects")).unwrap();
+        std::fs::write(d.path().join(".git/objects/SKILL.md"), md("fake", "假的")).unwrap();
+
         assert!(skill_sensor(d.path()).read().is_empty());
     }
 

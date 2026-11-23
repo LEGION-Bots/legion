@@ -686,6 +686,18 @@ pub struct SensingTarget {
     /// ⇒ `install_sensing` 里对 `None` 发 warn。
     pub skills_root: Option<std::path::PathBuf>,
 
+    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`（`npx skills -g` 的安装位置）。
+    ///
+    /// ## 为什么和 `skills_root` 分开而不是并成一个 `Vec`
+    ///
+    /// 两个根的**语义不同**：一个是 legion 自己的（每台机器上应该都在），
+    /// 一个是外面工具的（**不存在是常态**）。合成 `Vec` 后
+    /// 「装了但为空」和「根本没这个根」就分不出来了。
+    ///
+    /// ⚠️ `None` **不发 warn** —— 跟 `skills_root` 不一样：那台机器上没装
+    /// `npx skills` 是正常状态，为它刷一行日志只会淹掉真问题。
+    pub agents_skills_root: Option<std::path::PathBuf>,
+
     /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
     ///
     /// ## ⚠️ 为什么是目录，不是 `Arc<dyn LanguageSource>`
@@ -744,16 +756,23 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
             ),
         }
 
-        // ⭐⭐ **skills 清单**（#765）—— 插在 `mcp` **之前**。
+        // ⭐⭐ **skills 清单**（#765，生态架见 #4）—— 插在 `mcp` **之前**。
         //
         // 装一本 skill 是天级事件；mcp 开一个 tab 就变 ⇒ skills 更稳、排前面。
         // 定位按名字（不是下标），理由与排序判据见 `SensingHook::with_skills`。
+        //
+        // ⚠️ 两个根装进**同一个 sensor**：它们必须在 prompt 里连着出现
+        // （中间插进 mcp 的话，mcp 一变就把生态架那段也顶掉）。
         match t.skills_root {
             Some(root) => {
+                let mut roots = vec![legion_core::sensing::SkillRoot::primary(root.clone())];
+                if let Some(eco) = &t.agents_skills_root {
+                    roots.push(legion_core::sensing::SkillRoot::ecosystem(eco.clone()));
+                }
                 sensors = super::sensing_hook::SensingHook::with_skills(
                     sensors,
                     Arc::new(legion_core::sensing::SkillSensor::new(
-                        Arc::new(legion_core::sensing::FsSkillSource::new(root.clone())),
+                        Arc::new(legion_core::sensing::FsSkillSource::shelf(roots)),
                         root.display().to_string(),
                     )),
                 );

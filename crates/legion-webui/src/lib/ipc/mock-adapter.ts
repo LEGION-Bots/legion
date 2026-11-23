@@ -1454,25 +1454,34 @@ export const mockHandlers: MockHandlers = {
   //    「快通道能画出面板」，不保证与真机一致。
   //    真扫描只有慢通道能验（同日志那三条的理由）。
   //
-  // ⚠️ 假数据故意包含两种**真机上会碰到**的形状：
+  // ⚠️ 假数据故意包含三种**真机上会碰到**的形状：
   //    · 一本 `summary: ""`（43 本真技能里有 9 本没写 description）
-  //    · 一本名字带连字符（排序/高亮都得处理）
+  //    · 一本名字带连字符
+  //    · 一本在**生态架**且名字带 `/`（`daisyui/usage` 那种嵌套，名字 = 相对目录路径）
   listSkills: async () => {
     await maybeDelay();
     const root = "C:\\Users\\mock\\.legion\\skills";
-    const names: [string, string][] = [
-      ["agent-data-mcp", "把「agent 想查某台服务器的数据」升级成一个自托管只读 MCP server"],
-      ["verify-discipline", "验证纪律 —— 怎么确保你以为的「绿」是真的绿"],
-      ["windows-env", "这台 Windows 机器上跑命令的坑表"],
-      ["no-description-skill", ""],
+    const ecoRoot = "C:\\Users\\mock\\.agents\\skills";
+    const rows: [string, string, string][] = [
+      ["agent-data-mcp", "把「agent 想查某台服务器的数据」升级成一个自托管只读 MCP server", root],
+      ["daisyui/usage", "daisyUI 5 的用法规则（npx skills 装的嵌套 skill）", ecoRoot],
+      ["verify-discipline", "验证纪律 —— 怎么确保你以为的「绿」是真的绿", root],
+      ["windows-env", "这台 Windows 机器上跑命令的坑表", root],
+      ["no-description-skill", "", root],
     ];
     return {
-      skills: names.map(([name, summary]) => ({
-        name,
-        summary,
-        path: `${root}\\${name}\\SKILL.md`,
-      })),
-      root,
+      skills: rows
+        .map(([name, summary, base]) => ({
+          name,
+          summary,
+          // ⚠️ 名字带 `/` 时路径也带 —— 跟 Rust 那边「名字 = 目录路径」一致
+          path: `${base}\\${name.replace(/\//g, "\\")}\\SKILL.md`,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      roots: [
+        { label: "", path: root },
+        { label: "ecosystem", path: ecoRoot },
+      ],
     };
   },
 

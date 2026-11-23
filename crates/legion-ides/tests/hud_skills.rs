@@ -56,6 +56,14 @@ fn skills_dir(specs: &[(&str, &str)]) -> tempfile::TempDir {
 /// ⚠️ 用 `for_request()` 而不是 `system_prompt()` —— 理由见 `hud_mcp.rs` 里同名函数：
 /// 感知块走 `push_tail`，盯 `system_prompt()` 会漏掉整条 tail。
 async fn prompt_with_skills(skills_root: Option<std::path::PathBuf>) -> String {
+    prompt_with_roots(skills_root, None).await
+}
+
+/// 同上，但把**生态架根**也传进去（#4）。
+async fn prompt_with_roots(
+    skills_root: Option<std::path::PathBuf>,
+    agents_skills_root: Option<std::path::PathBuf>,
+) -> String {
     let memory = open_memory_in_ram(fake_llm());
     let assembled = agent_for_test(
         fake_llm(),
@@ -72,6 +80,7 @@ async fn prompt_with_skills(skills_root: Option<std::path::PathBuf>) -> String {
         agent_activity: None,
         agent_memory: None,
         skills_root,
+        agents_skills_root,
         // #859：这个测试不测语言 ⇒ 留空（`install_sensing` 会 warn，不影响断言）
         preferences_root: None,
     })
@@ -163,6 +172,7 @@ async fn skills_sit_before_mcp_in_the_prompt() {
         agent_activity: None,
         agent_memory: None,
         skills_root: Some(d.path().to_path_buf()),
+        agents_skills_root: None,
         // #859：这个测试不测语言 ⇒ 留空
         preferences_root: None,
     })
@@ -194,6 +204,43 @@ async fn skills_sit_before_mcp_in_the_prompt() {
     assert!(
         skills_pos < mcp_pos,
         "skills 必须排在 mcp 之前（装 skill 是天级、mcp 开 tab 就变）\n实际：\n{p}"
+    );
+}
+
+/// ⭐⭐ **生态架装配验收**（#4）—— 两个根 ⇒ prompt 里两段，各带自己的根。
+///
+/// ## ⚠️ 这条守的是「接线断了不报错」
+///
+/// `SensingTarget.agents_skills_root` 漏传的表现是 **少一段 prompt** ——
+/// HUD 里跟「那台机器真的一本生态 skill 都没装」**完全一样**。
+/// 也就是坑⑦ 的老形状：零件绿 ≠ 装配通。
+#[tokio::test]
+async fn agents_shelf_reaches_the_prompt_as_its_own_section() {
+    let main = skills_dir(&[("legion-one", "主根的")]);
+    let eco = skills_dir(&[("animate", "生态的")]);
+
+    let p = prompt_with_roots(
+        Some(main.path().to_path_buf()),
+        Some(eco.path().to_path_buf()),
+    )
+    .await;
+
+    assert!(p.contains("skills（1 本"), "主根那一段没了。\n实际：\n{p}");
+    assert!(
+        p.contains(&main.path().display().to_string()),
+        "主根路径没了。\n实际：\n{p}"
+    );
+    assert!(
+        p.contains("skills ecosystem（1 本"),
+        "生态架那段没进 prompt —— `with_agents_skills_root` 漏调？\n实际：\n{p}"
+    );
+    assert!(
+        p.contains(&eco.path().display().to_string()),
+        "生态架的根没写进去 —— agent 拿着 animate 也不知道去哪 read。\n实际：\n{p}"
+    );
+    assert!(
+        p.contains("- animate — 生态的"),
+        "生态架里的那本没列出来。\n实际：\n{p}"
     );
 }
 

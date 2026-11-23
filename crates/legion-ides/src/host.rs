@@ -571,6 +571,14 @@ pub struct IdesAgentHost {
     /// ⚠️ **漏装 ⇒ 感知块里没 skills 行**，agent 不知道有 43 本工具书，
     /// 而 HUD 看起来完全正常 —— 所以 `install_sensing` 对 `None` 会 warn。
     skills_root: Option<std::path::PathBuf>,
+    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`。
+    ///
+    /// `None` = 没装（也**包括**「这台机器没装 npx skills」）。
+    /// 生产由壳调 [`Self::with_agents_skills_root`]。
+    ///
+    /// ⚠️ 跟 `skills_root` 不一样：**漏装不 warn**。那台机器上没装
+    /// `npx skills` 是常态，为它刷日志只会淹没真问题。
+    agents_skills_root: Option<std::path::PathBuf>,
     /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
     ///
     /// `None` = 没装（测试路径默认）。生产由壳调 [`Self::with_preferences_root`]。
@@ -758,6 +766,8 @@ impl IdesAgentHost {
             agent_roster: None,
             // 默认不扫 skills；生产路径由壳显式调 `with_skills_root`
             skills_root: None,
+            // 默认不扫生态架；生产路径由壳显式调 `with_agents_skills_root`
+            agents_skills_root: None,
             // 默认不读 preferences；生产路径由壳显式调 `with_preferences_root`
             preferences_root: None,
             workbench_caller: None,
@@ -813,6 +823,21 @@ impl IdesAgentHost {
     /// [`legion_core::sensing::SkillSource`]。
     pub fn with_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         self.skills_root = Some(root.into());
+        self
+    }
+
+    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`（`npx skills -g` 装的）。
+    ///
+    /// ## ⚠️ 漏调这一行会怎样
+    ///
+    /// 用户在别处装过的 skill **看不见** —— 而 HUD 里完全正常（只是少一段）。
+    /// 这跟「一台真的什么都没装的机器」长得一模一样，**没有任何区分信号**。
+    ///
+    /// 所以不从「漏装就 warn」入手（不在每台机器上装 npx 是合法的），
+    /// 而是把它当成 **`~/.agents/skills` 不存在就是空** 的正常分支：
+    /// `None` 和「路径不存在」在感知块里表现一致（都不出那一段）。
+    pub fn with_agents_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.agents_skills_root = Some(root.into());
         self
     }
 
@@ -1292,6 +1317,8 @@ impl AgentHost for IdesAgentHost {
                     active_agent: self.active_agent.clone(),
                     // ⭐ skills 清单（#765）。`None` = 测试路径，install_sensing 会 warn。
                     skills_root: self.skills_root.clone(),
+                    // ⭐ 生态架（#4）。`None` 不 warn —— 那台机器没装 npx 是常态。
+                    agents_skills_root: self.agents_skills_root.clone(),
                     // ⭐ 语言偏好（#859）。同样是 `None` = 测试路径。
                     preferences_root: self.preferences_root.clone(),
                     // ⭐ HUD 的 MCP 清单（issue #173）

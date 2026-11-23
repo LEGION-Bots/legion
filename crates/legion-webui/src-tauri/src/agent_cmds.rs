@@ -608,6 +608,16 @@ impl AgentService {
             //    agent 不知道用户说什么语言（可能对着一屏幕中文回英文）。**不报错**。
             //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
             .with_preferences_root(preferences_root);
+
+        // ⭐⭐ **生态架**（#4）—— `~/.agents/skills`（`npx skills -g` 装的）。
+        //
+        // ⚠️ 用 `match` 而不是链式调用：`agents_skills_root()` 返回 `Option`，
+        //    `None` = 取不到家目录。那种情况**不该**把整个 agent 造不出来 ——
+        //    没装 npx 的机器本来就是常态。
+        let host = match legion_core::paths::agents_skills_root() {
+            Some(eco) => host.with_agents_skills_root(eco),
+            None => host,
+        };
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
