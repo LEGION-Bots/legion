@@ -40,7 +40,7 @@
    * （`capability_sync.rs`）。⇒ 点了开关、发出去的那条消息，那一轮就带上；
    * 而正在跑的这一轮不受影响（它的 `tools` 早发出去了）。
    */
-  import { FileSearch, Globe } from "@lucide/svelte";
+  import { Globe, Search } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import { getAgentFlagStore, type CapabilityPrefKey } from "./agent-flag.svelte";
@@ -119,7 +119,7 @@
      所以 `variant` 必须显式翻，不能两档都落到 outline。
 
   `size="icon-sm"`（28px 正圆）+ `rounded-full`，跟附件按钮**同尺寸同形状**。
-     靠图标区分（+ 是加东西，地球 / 文件放大镜是改行为），以及开着的实心色。
+     靠图标区分（+ 是加东西，地球 / 放大镜是改行为），以及开着的实心色。
 -->
 <InputGroup.Button
   variant={on ? "default" : "outline"}
@@ -135,6 +135,13 @@
   {#if capability === "webSearch"}
     <Globe />
   {:else}
-    <FileSearch />
+    <!--
+      纯放大镜（煊 2026-11-23 拍的：不要带文件的那个 `FileSearch`）。
+
+      两个付费 chip 靠图标分开：地球 = 「网上找」，放大镜 = 「查档案」。
+      备选过的另外两个（`FileSearch` = 放大镜+一张纸、`Telescope` = 望远镜）都被否了，
+      要的就是最朴素那个放大镜。
+    -->
+    <Search />
   {/if}
 </InputGroup.Button>
