@@ -28,6 +28,29 @@ export function triggerOf(key: string): "/" | ">" | null {
 }
 
 /**
+ * 从「光标前的文本」找出触发符的位置（阶段 3 需要绝对位置去**删除**它）。
+ *
+ * 跟 [`parseTrigger`] 同一套正则，只是多返回 `start` —— 触发符在 `before` 里的
+ * **字符偏移**。选中候选后要删掉 `[start, before.length)` 这段，没有它就只能
+ * 整行替换（会把前面的 `随便说点 ` 一起干掉）。
+ *
+ * ⚠️ `start` 是**相对 before 的偏移**，不是文档位置。宿主自己加 `$pos.start()`。
+ */
+export type LocatedTrigger = { mode: PaletteMode; query: string; start: number };
+
+export function locateTrigger(before: string): LocatedTrigger | null {
+	const m = /(?:^|\s)([/／>＞][^\s]*)$/.exec(before);
+	if (!m) return null;
+	const tok = m[1];
+	// ⚠️ `m.index + m[0].length - tok.length` 而不是 `m.index` ——
+	// 前缀那个空白字符属于 `m[0]` 但不属于 token。
+	// 写成 `m.index` 的话「随便说点 /ver」的 start 会指向空格，删的时候连空格一起吃。
+	const start = m.index + m[0].length - tok.length;
+	const isSlash = tok[0] === "/" || tok[0] === "／";
+	return { mode: isSlash ? "skill" : "command", query: tok.slice(1), start };
+}
+
+/**
  * 从「光标前的文本」判定面板该不该开、query 是什么。
  *
  * 规则：取光标前**最后一个词**（空白分隔）；它以触发符开头才算。

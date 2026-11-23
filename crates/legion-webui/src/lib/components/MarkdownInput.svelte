@@ -132,9 +132,14 @@
     makeSmartPaste,
     makeEnterBehavior,
     makeBrokenImage,
+    makeTriggerPalette,
+    type TriggerSnapshot,
   } from "$lib/editor/plugins";
   /** Enter 的判据跟 rich 侧**共用这一份**（见 `enter.ts` 的模块注释） */
   import { decideEnter, type SubmitMode } from "$lib/editor/enter";
+  import TriggerPalette from "$lib/components/palette/TriggerPalette.svelte";
+  import { toPaletteEntries } from "$lib/palette/source";
+  import type { PaletteEntry } from "$lib/palette/types";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
@@ -734,6 +739,95 @@
     latest.onEscape = onescape;
   });
 
+  /* ══════════════════════════════════════════════════════════
+     `/` `>` 补全面板（#4 阶段 3）
+
+     ⚠️ 面板的**开关**不存这儿 —— 它是从文档推导的（`palette/trigger.ts`）。
+     这里只存两样：插件回调送来的快照、和懒加载的技能清单。
+     ══════════════════════════════════════════════════════════ */
+  /** 面板只接 chat 形态 —— todo / note 那几处不需要 `/`（也不该弹） */
+  const paletteOn = $derived(isRich && variant === "chat");
+
+  let paletteSnap = $state<TriggerSnapshot>({ palette: { open: false }, span: null });
+
+  /**
+   * 面板组件实例 —— 只借它的 `handleKey`。
+   *
+   * ⚠️ **候选数（`itemCount`）在组件内部**（过滤 + 兜底之后），宿主算的是另一个数。
+   * 两边一漂就是「回车选了空气」。
+   */
+  let paletteComp = $state<{ handleKey: (key: string) => boolean } | null>(null);
+
+  /** 技能清单（懒加载，一次） */
+  let skillEntries = $state<PaletteEntry[]>([]);
+  let skillsLoaded = false;
+  let skillsLoading = false;
+
+  $effect(() => {
+    if (!paletteSnap.palette.open || paletteSnap.palette.mode !== "skill") return;
+    if (skillsLoaded || skillsLoading) return;
+    skillsLoading = true;
+    void ipc
+      .call("listSkills", {})
+      .then((c) => {
+        skillEntries = toPaletteEntries(c);
+      })
+      .catch((e) => {
+        /*
+         * ⚠️ 失败也要标 `skillsLoaded` —— 否则每按一次 `/` 都重试一次，
+         * 而失败往往是持续的（IPC 未注册 / 慢通道没反射），
+         * 表现是「每次打开都卡一下」。
+         */
+        console.error("[palette] listSkills 失败", e);
+      })
+      .finally(() => {
+        skillsLoaded = true;
+        skillsLoading = false;
+      });
+  });
+
+  /** 给模板用的收窄视图（`$state` proxy 上直接窄化属性 TS 不认） */
+  const paletteView = $derived(
+    paletteSnap.palette.open
+      ? {
+          open: true as const,
+          mode: paletteSnap.palette.mode,
+          query: paletteSnap.palette.query,
+        }
+      : { open: false as const, mode: "skill" as const, query: "" }
+  );
+
+  /**
+   * 选中一条。
+   *
+   * ⚠️ **先删触发符那一段，再插。** 顺序反过来的话 `from/to` 已经随插入漂了。
+   * 两行不是一次 transaction —— 但都在同一个同步块里跑，用户看不到中间态。
+   */
+  function onPalettePick(entry: PaletteEntry) {
+    const snap = paletteSnap;
+    if (!snap.palette.open || !snap.span) return;
+    const { from, to } = snap.span;
+
+    withView((view) => {
+      view.dispatch(view.state.tr.delete(from, to));
+    });
+
+    if (entry.kind === "skill") {
+      /*
+       * ⚠️ `name` 传**技能名**，不是 `baseName(path)`。
+       *
+       * 43 本的 `SKILL.md` 文件名全一样，传 baseName 的话面板里插三本、
+       * 三张卡全显示「SKILL.md」。
+       */
+      api.insertAttachment({ name: entry.name, href: entry.path });
+    } else if (entry.kind === "template") {
+      api.insertText(entry.insert);
+    }
+    // `command` 是阶段 4 的事 —— 那时这里要「执行」而不是「插入」
+
+    paletteSnap = { palette: { open: false }, span: null };
+  }
+
   /** 把 ProseMirror 的选区换成插入节点 */
   function withView(fn: (view: import("@milkdown/kit/prose/view").EditorView) => void) {
     editor?.action((ctx) => fn(ctx.get(editorViewCtx)));
@@ -1123,6 +1217,31 @@
             insertText: (t) => api.insertText(t),
           })
         )
+        /*
+         * ⚠️⚠️ **补全面板必须在 `makeEnterBehavior` 之前 use**。
+         *
+         * Milkdown 的 `handleKeyDown` 按 use 顺序跑，**第一个返回 true 的赢**。
+         * 面板开着时回车该是「选中候选」，不是「发送消息」——
+         * 反过来（Enter 先跑）的话，用户按回车会把 `/pdf` 当消息发出去，
+         * 而面板还开着。
+         *
+         * Esc 同理：面板开着时归面板，面板关着时照旧冒泡给抽屉。
+         */
+        .use(
+          makeTriggerPalette({
+            onState: (snap) => {
+              if (!paletteOn) return;
+              paletteSnap = snap;
+            },
+            onKey: (key) => {
+              if (!paletteOn) return false;
+              return paletteComp?.handleKey(key) ?? false;
+            },
+            // 阶段 3 只接 `/` —— `>` 的命令表是阶段 4（见 makeTriggerPalette 的注释）
+            enabledModes: ["skill"],
+            isEnabled: () => !disabled,
+          })
+        )
         // ⚠️ Enter 必须在**创建链**里注册（P5：事后 editor.use() 能拦住键但回调不跑）
         .use(
           makeEnterBehavior(
@@ -1340,6 +1459,23 @@
       </button>
     {/if}
   </div>
+
+  <!--
+    `/` 补全面板（#4 阶段 3）。
+
+    ⚠️ 它在 `.lg-md` **内部**，因为浮层要贴着输入框上沿（`.lg-md` 是 relative）。
+    ⚠️ 面板**不监听键盘** —— 键走插件 → 本组件 → 组件的 `handleKey`（见 TriggerPalette 头注释）。
+  -->
+  {#if paletteOn}
+    <TriggerPalette
+      bind:this={paletteComp}
+      open={paletteView.open}
+      mode={paletteView.mode}
+      query={paletteView.query}
+      entries={skillEntries}
+      onpick={onPalettePick}
+    />
+  {/if}
 </div>
 
 <style>
@@ -1356,6 +1492,11 @@
     width: 100%;
     min-width: 0;
     min-height: 0;
+    /*
+     * ⚠️ 补全面板（`TriggerPalette`）是 `absolute`，贴的是**本容器**的上沿。
+     * 不给 relative 的话它会一路找到视口 —— 表现是浮层出现在屏幕中间。
+     */
+    position: relative;
   }
 
 
