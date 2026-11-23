@@ -204,12 +204,22 @@ impl PlatformToolset {
         // |---|---|
         // | 声明（这里） | 无条件声明（前端工具面板读它，是「能有什么能力」的事实） |
         // | 执行体（`legion_toolset`） | 装配时装上（`toolset_coverage` 的对账才过得去） |
-        // | **运行时** | **turn 边界按输入框那个开关 add/remove**（`websearch_toggle.rs`） |
+        // | **运行时** | **turn 边界按输入框那个开关 add/remove**（`capability_sync.rs`） |
         //
         // ⇒ 默认 off ⇒ 新装的、没动过开关的用户，工具在第一个 `TurnStart` 就被摘掉，
         //   从发给模型的 `tools` 数组里消失。**「能力不可见 + 能欠钱」是最坏组合，
         //   「不可见 + 不能欠」才干净。**
         tools.extend(super::websearch_tools::tools());
+
+        // ⭐⭐ 专业数据集（issue #867）住在 `datapro_tools.rs` —— 第二个付费工具。
+        //
+        // ⚠️ 形状跟上面 websearch **完全同构**（声明无条件 / 执行体装配时装 /
+        //    turn 边界按开关 add-remove），但它有**自己的**单轮计数（`MAX_CALLS_PER_TURN`
+        //    = 2，websearch 是 5）—— 成本 4.8 倍、体积最高 107 倍，不能共用一个额度池。
+        //
+        // ⚠️ 两个付费能力的运行时对齐**是同一个 hook**（`capability_sync.rs`），
+        //    不是两个 —— 一个 turn 里两次改工具表会把 prompt cache 废两遍（见那个文件头）。
+        tools.extend(super::datapro_tools::tools());
 
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //

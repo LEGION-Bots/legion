@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | [`WebSearchRuntime`] | **跨轮的状态**：数据根（读开关）+ 本轮调用计数 | hook 与执行体**共用一个 `Arc`** |
 //! | [`LegionWebSearchTool`] | 执行体（`impl Tool`） | `legion_toolset()` 装一份 |
-//! | [`WebSearchToggleHook`](crate::websearch_toggle) | turn 边界按开关 add/remove | 装配时装进 agent |
+//! | [`CapabilitySyncHook`](crate::capability_sync) | turn 边界按开关 add/remove（#867 之后管两个能力） | 装配时装进 agent |
 //!
 //! ⚠️ **计数不能放在工具实例的 `&self` 里**：`Tool::call` 拿不到 turn 上下文，
 //! 它永远不知道「现在是第几轮」。所以「一轮 5 次」这个闸必须由**知道 turn 边界的那一方**
@@ -219,7 +219,11 @@ pub struct LegionWebSearchTool {
 /// ⚠️ 两种都用 `Arc` 收口：`DgcAccount` 故意没有 `Clone`（它持有传输层与
 /// session 路径，复制一份会让「连哪里 / 用谁的会话」出现两个答案），
 /// 而 `spawn_blocking` 需要把账户 move 进闭包 —— `Arc` 正好。
-enum AccountSource {
+///
+/// ⚠️ **`pub(crate)` 是 #867 改的**：`datapro_tool` 用同一套「从哪取账户」的
+/// 逻辑。复制一份的代价是「生产走环境 / 测试注入」这条规则有两个实现，
+/// 而其中一份会慢慢忘了 `from_env` 是**每次现造**（`DGC_BASE_URL` 运行期可覆盖）。
+pub(crate) enum AccountSource {
     /// 生产：每次调用现造（`from_env` 只读环境变量 + 一个路径，很便宜）。
     ///
     /// ⚠️ 现造而不是构造时存一份：`DGC_BASE_URL` 是**运行期**可覆盖的（dev 排障），
@@ -230,7 +234,7 @@ enum AccountSource {
 }
 
 impl AccountSource {
-    fn resolve(&self) -> Result<Arc<DgcAccount>> {
+    pub(crate) fn resolve(&self) -> Result<Arc<DgcAccount>> {
         match self {
             Self::FromEnv => DgcAccount::from_env()
                 .map(Arc::new)
@@ -467,20 +471,61 @@ fn truncate(s: &str, max_chars: usize) -> String {
 }
 
 /// 计费那一行（见文件头「计费回显不能写死免费」）。
-fn billing_line(resp: &Value) -> String {
+///
+/// ⚠️ **`pub(crate)` 是 #867 改的**：`datapro_tool` 也用同一份契约
+/// （dgc 的 `billing: {credits, balance}` 对两个付费工具是同构的，见
+/// `digitego-cloud` 的 `schemas/billing_echo.py`）。
+/// 复制一份的代价：下次 dgc 改字段名，两处只修一处 ⇒ 「本次消耗未知」活在
+/// 一个工具里很久没人发现。
+///
+/// ⚠️ 它**不**带「哪类数据」—— datapro 的 `dataset_type` 由调用方自己拼。
+/// 这里只管钱的大小，不管数据是什么（那是业务语义，不是计费）。
+pub(crate) fn billing_line(resp: &Value) -> String {
     match resp.get("billing") {
         Some(b) => {
             let cost = b.get("credits").and_then(Value::as_i64);
             let balance = b.get("balance").and_then(Value::as_i64);
-            match (cost, balance) {
+            let head = match (cost, balance) {
                 (Some(c), Some(bal)) => format!("本次消耗 {c} 积分 · 余额 {bal}"),
                 (Some(c), None) => format!("本次消耗 {c} 积分 · 余额未知"),
                 (None, Some(bal)) => format!("本次消耗未知 · 余额 {bal}"),
                 (None, None) => "本次消耗未知（dgc 回的计费字段里没有数）".to_string(),
+            };
+            /*
+             * ⚠️ **`credits == 0` 必须把 `reason` 带出来**（#867 补）。
+             *
+             * dgc 的 `UsageBilling` 有四个字段：`credits` / `balance` / `free` / `reason`，
+             * `reason` 是「没扣的原因（人话，可直接展示给用户）」。
+             *
+             * # 为什么这个边界真的会发生
+             *
+             * | 情形 | `credits` | `count` |
+             * |---|---|---|
+             * | 查不到（假成功） | 0 | 0 |
+             * | **幂等命中**（同一 query 在 600s 桶内） | **0** | **> 0** |
+             *
+             * 第二行是真的：用户拿到数据、看到「本次消耗 0 积分」——
+             * 他会以为「这次免费」或者「计费坏了」。
+             * 真相是「这 600 秒内有人刚查过同一个 query」。
+             * 不说这一句，用户对账时对不上（也看不到扣钱机制在工作）。
+             *
+             * ⇒ 只在 `credits == 0` 时拼（`credits > 0` 时 reason 通常是空，
+             * 拼上去只会多占 context）。
+             */
+            if cost == Some(0) {
+                if let Some(reason) = b.get("reason").and_then(Value::as_str) {
+                    let reason = reason.trim();
+                    if !reason.is_empty() {
+                        return format!("{head}（{reason}）");
+                    }
+                }
             }
+            head
         }
-        // ⚠️ 现在走这条（digitego-cloud#37 还没接线）。
-        //    接线之后上游会带 `billing`，这里**自动**变成真账，不用改代码。
+        // ⚠️ #867 之后**两个付费工具都会走到这里就怪了** —— dgc 的契约说
+        //    `billing` 总是返回（`DataproResponse.billing` 没有默认值）。
+        //    这条留着是因为：旧 dgc 构建 / 将来某个新端点可能不带它。
+        //    真出现时不是「免费」，是「这一次没回传」—— 两个意思不一样。
         None => "本次消耗：dgc 未回传计费信息（不是「免费」—— 账在 dgc 侧算）".to_string(),
     }
 }

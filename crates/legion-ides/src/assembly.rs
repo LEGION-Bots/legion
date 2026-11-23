@@ -161,10 +161,20 @@ pub struct AssembleOpts {
     /// ⚠️ 跟 `workbench_refresh` 是**两件独立的事**：那个管 MCP 工具的热拔插，
     /// 这个管「付费搜索工具有没有打开」。分开装是因为它们的开关不同源
     /// （MCP 看注册表，这个看用户那个 toggle）。
-    pub websearch: Option<WebSearchSpec>,
+    pub websearch: Option<PaidCapabilitySpec>,
+
+    /// ⭐ **专业数据集的开关原料**（#867）—— `None` = 这个环境不装它。
+    ///
+    /// ⚠️ 跟 `websearch` **是两个独立字段，而不是一个**：一个环境可能接了联网
+    /// 却没接调研（数据授权还没谈、dgc 侧还没部署）。
+    /// 合成一个的代价是「要么都有、要么都没有」—— 那就把两个单独立项的
+    /// 上线节奏绑在了一起。
+    ///
+    /// 两者形状完全一样（只有 `data_root`），所以共用一个 spec 类型。
+    pub datapro: Option<PaidCapabilitySpec>,
 }
 
-/// 联网搜索的装配原料（#855）。
+/// **一个付费能力的装配原料**（#855 联网 / #867 调研）—— 两者形状同构。
 ///
 /// ## 为什么只有 `data_root` 一个字段
 ///
@@ -173,8 +183,12 @@ pub struct AssembleOpts {
 ///
 /// ⚠️ **不自己 `Roots::detect()`**：那样测试会读到真实的 `~/.legion`
 /// （#319 那类「隔离失灵」）。装配点传进来，测试传临时目录。
-pub struct WebSearchSpec {
-    /// 数据根（`~/.legion`）—— `preferences.json` 在这儿。
+///
+/// ⚠️ **#867 改的名字**：原来叫 `WebSearchSpec`。加第二个能力时把名字改对了 ——
+/// 叫 `WebSearchSpec` 而让 `datapro` 字段用它，下一次读代码的人会以为
+/// 「调研的配置是从联网那边借的」（事实上这两份是各自独立的）。
+pub struct PaidCapabilitySpec {
+    /// 数据根（`~/.legion`）—— `preferences.json` 和 datapro 的落盘目录都在这儿。
     pub data_root: std::path::PathBuf,
 }
 
@@ -409,6 +423,7 @@ pub fn assemble_streaming_with_refresh(
         workbenches,
         workbench_refresh,
         websearch,
+        datapro,
         memory_view,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
@@ -474,6 +489,20 @@ pub fn assemble_streaming_with_refresh(
     if let Some(rt) = &websearch_runtime {
         deps = deps.with_websearch(std::sync::Arc::clone(rt));
     }
+    // ⭐ 专业数据集（#867）—— 跟上面**平行**，不是复用。
+    //
+    // ⚠️ 两个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
+    //    hook 清的是这里的计数器，执行体读的也是这里的。传两份就等于
+    //    「hook 清零了一个计数器，执行体数的是另一个」——两边的额度就永远对不上。
+    let datapro_runtime = datapro.map(|spec| {
+        std::sync::Arc::new(crate::datapro_tool::DataproRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
+    });
+    if let Some(rt) = &datapro_runtime {
+        deps = deps.with_datapro(std::sync::Arc::clone(rt));
+    }
     let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
@@ -498,11 +527,15 @@ pub fn assemble_streaming_with_refresh(
     //    为什么必须是 turn 边界、为什么不能实时改：见 `workbench_refresh` 文件头。
     let agent = install_workbench_refresh(agent, workbench_refresh, &toolset);
 
-    // ⭐ 联网开关的对齐 hook（#855）—— **两条装配路径都装**
+    // ⭐ 付费能力的对齐 hook（#855 联网 / #867 调研）—— **两条装配路径都装**
     //
-    // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能联网。
+    // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能用付费工具。
     //    必须在 `Arc::new(agent)` 之前装。
-    let agent = install_websearch_toggle(agent, websearch_runtime, &toolset);
+    //
+    // ⚠️ **一个 hook 管两个能力**（不是两个 hook）—— 理由在 `capability_sync.rs` 文件头：
+    //    两个 hook 各改一次表 = 同一个 turn 里两次改表，中间那张半成品的表会被
+    //    同 Stage 的其他 hook 看到。
+    let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
 
     Assembled {
         agent: Arc::new(agent),
@@ -868,6 +901,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         workbenches,
         workbench_refresh,
         websearch,
+        datapro,
         memory_view,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
@@ -933,6 +967,20 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     if let Some(rt) = &websearch_runtime {
         deps = deps.with_websearch(std::sync::Arc::clone(rt));
     }
+    // ⭐ 专业数据集（#867）—— 跟上面**平行**，不是复用。
+    //
+    // ⚠️ 两个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
+    //    hook 清的是这里的计数器，执行体读的也是这里的。传两份就等于
+    //    「hook 清零了一个计数器，执行体数的是另一个」——两边的额度就永远对不上。
+    let datapro_runtime = datapro.map(|spec| {
+        std::sync::Arc::new(crate::datapro_tool::DataproRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
+    });
+    if let Some(rt) = &datapro_runtime {
+        deps = deps.with_datapro(std::sync::Arc::clone(rt));
+    }
     let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
@@ -958,11 +1006,15 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    为什么必须是 turn 边界、为什么不能实时改：见 `workbench_refresh` 文件头。
     let agent = install_workbench_refresh(agent, workbench_refresh, &toolset);
 
-    // ⭐ 联网开关的对齐 hook（#855）—— **两条装配路径都装**
+    // ⭐ 付费能力的对齐 hook（#855 联网 / #867 调研）—— **两条装配路径都装**
     //
-    // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能联网。
+    // ⚠️ 跟上面同一个教训：只装一条会让「用哪条路径建的 agent」悄悄决定它能不能用付费工具。
     //    必须在 `Arc::new(agent)` 之前装。
-    let agent = install_websearch_toggle(agent, websearch_runtime, &toolset);
+    //
+    // ⚠️ **一个 hook 管两个能力**（不是两个 hook）—— 理由在 `capability_sync.rs` 文件头：
+    //    两个 hook 各改一次表 = 同一个 turn 里两次改表，中间那张半成品的表会被
+    //    同 Stage 的其他 hook 看到。
+    let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
 
     Assembled {
         agent: Arc::new(agent),
@@ -972,37 +1024,62 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     }
 }
 
-/// 装上「turn 开始时按联网开关对齐 `legion-websearch`」的 hook（#855）。
+/// 装上「turn 开始时按输入框开关对齐付费能力工具」的 hook（#855 / #867）。
 ///
-/// `None`（没给开关原料）⇒ 不装 —— 那种环境（测试 / 探针）本来就没有
-/// `preferences.json` 可读，装了它每轮都会把工具摘掉，纯噪声。
-fn install_websearch_toggle(
+/// # 什么时候不装
+///
+/// | 情况 | 处理 |
+/// |---|---|
+/// | **两个 runtime 都给 `None`** | 不装 —— 那种环境（测试 / 探针）本来就没有 `preferences.json` 可读，装了只会是噪声 |
+/// | 只有一个给 `Some` | **照装**（只对齐那一个）—— 一个环境可能接了联网却没接调研 |
+///
+/// # ⚠️ 身份从哪个 runtime 取
+///
+/// 两个 runtime 的 `agent_id` 是**同一个值**（装配处都传 `agent.id`）。
+/// 这里优先取联网的、没有则取调研的 —— 不为这个写一个「俩必须相等」的断言，
+/// 因为那不是契约（测试里可以只给一个）。
+fn install_capability_sync(
     agent: Agent,
-    runtime: Option<std::sync::Arc<crate::websearch_tool::WebSearchRuntime>>,
+    websearch: Option<std::sync::Arc<crate::websearch_tool::WebSearchRuntime>>,
+    datapro: Option<std::sync::Arc<crate::datapro_tool::DataproRuntime>>,
     toolset: &ToolSet,
 ) -> Agent {
-    let Some(runtime) = runtime else { return agent };
+    if websearch.is_none() && datapro.is_none() {
+        return agent;
+    }
 
     // ⚠️ **没有身份就不装**（不是「用一个占位 id」）。
     //
     // 曾经的写法是 `unwrap_or("?")` —— 那会拿 `"?"` 去 `preferences.json` 里
     // 查开关。虽然查不到（缺 key ⇒ 关，行为上安全），但代价是：
     // 日志里出现 `agent=?`（排查的人会去找一个叫 `?` 的 agent），
-    // 而真相是「这个环境没有身份，本来就不该有联网能力」。
+    // 而真相是「这个环境没有身份，本来就不该有付费能力」。
     //
     // ⚠️ 判据跟 `legion_mcp` / 记忆三件套同一条：**装一个永远说不清自己是谁的
     //    东西，比不装更糟**。
-    let Some(agent_id) = runtime.agent_id().map(str::to_string) else {
+    let agent_id = websearch
+        .as_ref()
+        .and_then(|r| r.agent_id().map(str::to_string))
+        .or_else(|| {
+            datapro
+                .as_ref()
+                .and_then(|r| r.agent_id().map(str::to_string))
+        });
+    let Some(agent_id) = agent_id else {
         tracing::warn!(
-            target: "legion::websearch",
-            "没有 agent 身份 ⇒ 不装联网开关 hook（这个环境不该有联网能力）"
+            target: "legion::capability",
+            "没有 agent 身份 ⇒ 不装付费能力对齐 hook（这个环境不该有付费能力）"
         );
         return agent;
     };
 
-    let hook: std::sync::Arc<dyn ides_core::hook::Hook> = std::sync::Arc::new(
-        crate::websearch_toggle::WebSearchToggleHook::new(agent_id, toolset.clone(), runtime),
-    );
+    let hook: std::sync::Arc<dyn ides_core::hook::Hook> =
+        std::sync::Arc::new(crate::capability_sync::CapabilitySyncHook::new(
+            agent_id,
+            toolset.clone(),
+            websearch,
+            datapro,
+        ));
 
     // ⚠️ 同 `install_workbench_refresh`：`Hooks::add` 返回**被顶掉的旧 hook**
     //    （`None` 才表示装成功）。装不上会静默丢功能 ⇒ 直接 panic。

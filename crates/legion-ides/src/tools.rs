@@ -122,9 +122,17 @@ pub struct ToolDeps {
     ///
     /// ## 跟 hook 的关系
     ///
-    /// 这里传的 `Arc` 必须跟 [`crate::websearch_toggle::WebSearchToggleHook`]
+    /// 这里传的 `Arc` 必须跟 [`crate::capability_sync::CapabilitySyncHook`]
     /// 持的是**同一个**（装配处 clone 一下）—— 否则 hook 清零的是另一个计数器。
     pub websearch: Option<Arc<crate::websearch_tool::WebSearchRuntime>>,
+    /// ⭐ **专业数据集**（#867）—— `None` = 不装 `legion-datapro`。
+    ///
+    /// 判据与 `websearch` **完全一样**：没有开关就把工具装上 ⇒ agent 会一直查、
+    /// 每查一次花 1 积分（0.024 元），而没有任何东西能拦住它。
+    ///
+    /// ⚠️ **`Arc` 必须与 `CapabilitySyncHook` 持的是同一个** —— 否则 hook 清零的是另一个计数器，
+    /// 结果就是「上一轮用完了 2 次，这一轮一次都查不了」。
+    pub datapro: Option<Arc<crate::datapro_tool::DataproRuntime>>,
     /// 本模块不装的记忆（只读视图）—— `None` = 不装。
     pub memory: Option<crate::memory_view::LegionMemoryView>,
 }
@@ -136,6 +144,7 @@ impl ToolDeps {
             scope,
             workbenches: None,
             websearch: None,
+            datapro: None,
             memory: None,
         }
     }
@@ -143,10 +152,20 @@ impl ToolDeps {
     /// ⭐ 接上网联搜索（#855）—— 装 `legion-websearch`。
     ///
     /// ⚠️ **装上 ≠ 能用**：真正能不能用由 turn 边界的 hook 按输入框那个开关决定
-    /// （`websearch_toggle.rs`）。这里装上是为了让「声明 ↔ 执行体」的对账过得去
+    /// （`capability_sync.rs`）。这里装上是为了让「声明 ↔ 执行体」的对账过得去
     /// （`tests/toolset_coverage.rs`）—— 没执行体的声明才是真病（#105）。
     pub fn with_websearch(mut self, runtime: Arc<crate::websearch_tool::WebSearchRuntime>) -> Self {
         self.websearch = Some(runtime);
+        self
+    }
+
+    /// ⭐ 接上专业数据集（#867）—— 装 `legion-datapro`。
+    ///
+    /// ⚠️ **装上 ≠ 能用**：能不能用由 turn 边界那个**共享** hook 按输入框开关决定
+    /// （`capability_sync.rs`）。这里装上是为了让「声明 ↔ 执行体」的对账过得去
+    /// （`tests/toolset_coverage.rs`）。
+    pub fn with_datapro(mut self, runtime: Arc<crate::datapro_tool::DataproRuntime>) -> Self {
+        self.datapro = Some(runtime);
         self
     }
 
@@ -216,6 +235,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         scope,
         workbenches,
         websearch,
+        datapro,
         memory,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
@@ -345,6 +365,15 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(crate::websearch_tool::LegionWebSearchTool::new(
             rt,
         )));
+    }
+
+    // ⭐ 专业数据集（#867）—— 跟上面 websearch 同一个形状：装上，由 turn 边界的
+    //    共享 hook 按开关 add/remove（默认关 ⇒ 第一个 turn 就被摘掉）。
+    //
+    // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**，计数也是分开的 —— 用户做一次
+    //    调研，不该让「查工商」把「搜线索」的额度吃掉（`MAX_CALLS_PER_TURN` 2 vs 5）。
+    if let Some(rt) = datapro {
+        set.add(Arc::new(crate::datapro_tool::LegionDataproTool::new(rt)));
     }
 
     // ⭐ MCP 自治管理（issue #175）—— **有 MCP 能力才装**
