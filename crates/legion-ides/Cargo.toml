@@ -37,9 +37,33 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = fa351cb（2026-11-23），按时间顺序：
+# 当前 rev = d2cc445（2026-11-23），按时间顺序：
 #
-#   ✅ 2481560 → fa351cb（2026-11-23）—— **本次**（跨 6 个提交：4 改行为 + 2 纯文档）
+#   ✅ fa351cb → d2cc445（2026-11-23）—— **本次**（纯新增、零行为变化：`+106/-0`）
+#
+#     · d2cc445（ides-core #88 / PR #89，shi 修的）
+#       ⭐⭐ **补 `Store` / `MemoryQuery` 签名里 8 个类型的 re-export**
+#
+#       病：`Store::append_raw(&self, messages: &[RawMessage])` 是**公开方法**，
+#           但 `RawMessage` 没从 `pub mod gnm` 导出 ⇒ 下游**连类型名都写不出来**
+#           ⇒ 这个方法对下游等于不存在。（#46 `SearchRequest` 是同一个病换了位置。）
+#
+#       8 个：`RawMessage` / `RawToolCall` / `RawTurn` / `EntitySnapshot` /
+#             `EntityRecord` / `EdgeKey` / `EdgeStat` / `AliasRecord`。
+#             **递归闭包**：`RawTurn` 字段是 `Vec<RawMessage>`，后者是 `Vec<RawToolCall>`；
+#             `EntitySnapshot` 字段是后四个 ⇒ 只导外层，下游遍历仍然撞墙。
+#
+#       ⚠️ 根不是「忘了加」，是**守卫的作用域**：`public_api_tests` 只枚举
+#          `Memory` + `GnmMemory::pub fn`，而 `append_raw` / `pending_raw` /
+#          `save_entity_snapshot` 在 **`Store`**、`recent_raw` 在 **`MemoryQuery`**
+#          ⇒ 守卫看不见 ⇒ 漏了一年。PR 同时把守卫扩到这两个 trait 的公开面。
+#
+#       **legion 侧零行为变化**（全是 `pub use` + 上游测试），但它是本条判据的**前提**：
+#       没有它，`tests/raw_tool_name_replay.rs` 连 `RawMessage` 都写不出来。
+#       ⇒ 这次 bump 换来的是「闸 2 在 legion 钉的版本里**真有端到端证据**」，
+#         而不是继续靠读上游源码推断。
+#
+#   ✅ 2481560 → fa351cb（2026-11-23）—— 跨 6 个提交：4 改行为 + 2 纯文档
 #
 #     · 75d4d9d / ab0e240 / e56de1d / fa351cb
 #       ⭐⭐ **工具名的唯一判据 + 两个出口的闸**（ides-core #86 / PR #87，shi 修的）
@@ -443,11 +467,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "fa351cbe0ad7b577e9de7ff3e467db20ff545dfe" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d2cc445fa94f67b554bc4cb53d2d1c78b699fe67" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "fa351cbe0ad7b577e9de7ff3e467db20ff545dfe" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d2cc445fa94f67b554bc4cb53d2d1c78b699fe67" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
