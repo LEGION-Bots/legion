@@ -218,6 +218,10 @@ fn write_html(root: &std::path::Path, name: &str, body: &str) -> String {
 /// ⭐ **HTML 走右栏**：`mode = embedded`、**不开任何窗口**（`external` 是 `None`）。
 #[test]
 fn html_goes_embedded_and_opens_no_window() {
+    // ⚠️ 从 2026-11-23 起 `show_embedded` 会**写 `shown` 状态**（issue #910 发现 2）
+    //    ⇒ 这条测试也算「碰全局状态」，必须跟其他碰它的测试串行。
+    let _g = SERIAL.lock().unwrap();
+    document::shown::clear();
     let root = tmp_root("html-embedded");
     let p = write_html(&root, "报告.html", "<h1>hi</h1>");
 
@@ -237,6 +241,8 @@ fn html_goes_embedded_and_opens_no_window() {
 /// 后缀大小写、`.htm` 都算 HTML（macOS 上 `REPORT.HTML` 是常见的）。
 #[test]
 fn html_suffix_variants_all_go_embedded() {
+    let _g = SERIAL.lock().unwrap();
+    document::shown::clear();
     let root = tmp_root("html-suffix");
     for name in ["a.html", "b.HTML", "c.htm", "d.Htm"] {
         let p = write_html(&root, name, "<p>x</p>");
@@ -287,4 +293,64 @@ fn is_html_is_suffix_only() {
     assert!(!document::is_html("a.html.bak"));
     assert!(!document::is_html("html"));
     assert!(!document::is_html("xhtml"));
+}
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ 展示完**读得回来**（issue #910 发现 2）—— 2026-11-23
+// ══════════════════════════════════════════════════════════════
+//
+// 以前 `shown::current()` 只有 `show_inline`（PDF）会写 ⇒ 展示完 HTML 再空参调
+// `legion_show()` 永远得到「没有在展示」，而工具 desc 明写着「不传 = 读回当前那份」。
+
+/// ⭐ **HTML 展示之后读得回来**。
+///
+/// ⚠️ 判据刻意**不看 UI**：右栏开没开是界面的事（用户可能自己关了），
+/// 这里钉的是**进程内状态**：agent 问「现在展示的是哪份」必须答得出来。
+#[test]
+fn html_show_is_readable_back() {
+    let _g = SERIAL.lock().unwrap();
+    document::shown::clear();
+    let root = tmp_root("html-readback");
+    let p = write_html(&root, "报告.html", "<h1>hi</h1>");
+
+    document::show_in(&p, &root).expect("展示不该失败");
+
+    let back = document::read_current()
+        .expect("读回不该失败")
+        .expect("刚展示过，必须读得回来");
+    assert_eq!(back.mode, document::ShowMode::Embedded);
+    assert_eq!(back.original, p, "读回的必须是刚才那份");
+    // ⚠️ HTML 没有副本、没有标注 —— 两格都该是空的，**不能编一个假副本路径**
+    assert!(back.editing.is_none(), "HTML 不该有副本路径");
+    assert!(back.annotations.is_empty());
+
+    document::shown::clear();
+}
+
+/// ⭐ **外部窗口那条（md / 其他）也读得回来**，而且 `mode` 不能报成 `inline`。
+///
+/// ⚠️ 这条**不能靠真 `show_external` 测**（那会真弹浏览器、要等 CDP）。
+/// 所以从 `set_shown` 直调，钉的是 `read_current` 在 `External` 下的行为；
+/// 「`show_external` 开窗**成功后**会记」那一行目前**没有测试覆盖**——
+/// 它的旁证是同形的 `show_embedded` 有上面那条端到端测。
+#[test]
+fn read_current_understands_external_mode() {
+    let _g = SERIAL.lock().unwrap();
+    document::shown::set_shown(document::shown::ShownDoc {
+        original: "/tmp/笔记.md".into(),
+        editing: None,
+        pages: None,
+        mode: document::ShowMode::External,
+    });
+
+    let back = document::read_current().unwrap().unwrap();
+    assert_eq!(
+        back.mode,
+        document::ShowMode::External,
+        "不能一律说 inline —— agent 会去读一个不存在的副本"
+    );
+    assert!(back.editing.is_none());
+    assert_eq!(back.original, "/tmp/笔记.md");
+
+    document::shown::clear();
 }

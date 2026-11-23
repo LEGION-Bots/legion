@@ -65,7 +65,16 @@ impl FsScope {
     }
 
     /// 相对路径 ⇒ 以家为基准；绝对路径 ⇒ 原样（不拦）。
-    fn resolve(&self, p: &str) -> PathBuf {
+    ///
+    /// ⭐ **`pub(crate)`：这是「相对路径怎么解」的**唯一实现**（2026-11-23）。
+    ///
+    /// 以前 `legion_show` 自己写了一份（`root.join` 手写），两份在 Windows 上
+    /// 立刻分叉：这里 `root.join(Path::new("tmp/x"))` 保留原 `/`，
+    /// 而“两次 join”的写法会把分隔符归一成 `\` —— **同一个文件两个字符串**。
+    /// CI 的 windows/cargo test 抓到过这个分叉（#912）。
+    ///
+    /// ⇒ 拍板：需要解相对路径的模块都调这个，不再各自写一份。
+    pub(crate) fn resolve(&self, p: &str) -> PathBuf {
         let path = Path::new(p);
         if path.is_absolute() {
             path.to_path_buf()

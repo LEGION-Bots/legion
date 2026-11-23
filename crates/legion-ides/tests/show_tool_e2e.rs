@@ -335,3 +335,70 @@ async fn real_toolset_without_docs_reports_no_ui() {
         "没有界面时说「已打开」就是在骗 agent：{msg}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ 相对路径 ⇒ agent 家（issue #910 发现 1）—— 2026-11-23
+// ══════════════════════════════════════════════════════════════
+//
+// 单测（`src/show_tool.rs`）验的是「工具自己会 join」。但这条 bug 的形状是
+// **两套语义**：`write` 拼 agent 家、`legion_show` 下游 `is_file()` 拼进程 cwd。
+// 只有当 agent 真的在**自己的 workspace** 里跑、真的用相对路径去 show 时，
+// 「刚写成功的文件 show 却找不到」这个现象才复现得出来。
+
+/// ⭐ **相对路径按 agent 的 workspace 解**（走真装配链）。
+#[tokio::test]
+async fn relative_path_resolves_against_the_agent_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("tmp")).unwrap();
+    // ⚠️ 文件**真写在家目录里**（相对路径 `tmp/报告.html` 指的就是它）
+    // ⚠️ **一次 join 一个带 `/` 的相对路径**，别写 `ws.join("tmp").join("报告.html")`。
+    //
+    //    那两种写法在 Windows 上给出**不同的字符串**：两次 join 会把分隔符归成 `\`，
+    //    而 `root.join(Path::new("tmp/x.html"))` 保留原始 `/`。同一个文件两个字符串。
+    //    #912 的 windows/cargo test 正是被这个分叉抓红的 —— 生产那条是对的
+    //    （跟 `FsScope::resolve` 同一个表达式），错的是这里的期望值。
+    let rel = std::path::Path::new("tmp/报告.html");
+    let html = ws.join(rel);
+    std::fs::create_dir_all(html.parent().unwrap()).unwrap();
+    std::fs::write(&html, "<h1>相对路径</h1>").unwrap();
+    let want = html.to_string_lossy().to_string();
+
+    let db = in_memory_db();
+    let llm = Arc::new(FakeLlm::new(vec![
+        AssistantReply::calls(
+            "我把报告打开给你看",
+            vec![ToolCall {
+                id: "call_rel_1".into(),
+                name: "legion_show".into(),
+                // ⭐ 就是 agent 会写的那个形状：跟它 `write` 时用的完全一样
+                arguments: serde_json::json!({ "path": "tmp/报告.html" }).to_string(),
+            }],
+        ),
+        AssistantReply::text("已经打开了"),
+    ]));
+    let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
+
+    let presenter = Arc::new(RecordingPresenter::default());
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws.clone())
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .with_docs(presenter.clone())
+        .build();
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("把 tmp/报告.html 打开给我看"));
+
+    wait_until(
+        || !presenter.calls.lock().unwrap().is_empty(),
+        "界面收到一次「展示文档」请求",
+    )
+    .await;
+
+    let calls = presenter.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "一次展示只该叫一遍界面：{calls:?}");
+    assert_eq!(
+        calls[0].1, want,
+        "相对路径必须按 **agent 的家** 解成绝对路径（界面按这个路径读文件）：{calls:?}"
+    );
+}

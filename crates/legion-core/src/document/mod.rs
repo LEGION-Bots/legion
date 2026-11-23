@@ -140,6 +140,19 @@ pub fn show_embedded(original_path: &str) -> DocResult<ShowResult> {
     if !std::path::Path::new(original_path).is_file() {
         return Err(DocError::Io(format!("文件不存在：{original_path}")));
     }
+    // ⭐ **记下「现在展示的是这份」**（issue #910 发现 2）。
+    //
+    // 以前这里一个字不写 ⇒ 空参 `legion_show()` 永远说「没有在展示」，
+    // 而工具 desc 明写着「不传 = 读回当前展示的是哪份」—— 承诺兼现不了。
+    //
+    // ⚠️ `editing` / `pages` 给 `None`：HTML 我们**不开副本、不读标注**，
+    //    编一个副本路径就等于把“从来没有的东西”说成有（第二份真相）。
+    shown::set_shown(shown::ShownDoc {
+        original: original_path.to_string(),
+        editing: None,
+        pages: None,
+        mode: ShowMode::Embedded,
+    });
     Ok(ShowResult {
         mode: ShowMode::Embedded,
         original: original_path.to_string(),
@@ -196,8 +209,9 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
 
     shown::set_shown(shown::ShownDoc {
         original: info.path.clone(),
-        editing: editing_str.clone(),
-        pages: info.pages,
+        editing: Some(editing_str.clone()),
+        pages: Some(info.pages),
+        mode: ShowMode::Inline,
     });
 
     Ok(ShowResult {
@@ -241,6 +255,17 @@ fn show_external(original_path: &str) -> DocResult<ShowResult> {
         crate::browser::BrowserError::BadTarget(m) => DocError::Io(m),
         other => DocError::External(other.to_string()),
     })?;
+
+    // ⭐ **开成功了才记**（issue #910 发现 2）—— 失败那次不该把状态改成它。
+    //
+    // 跟 `show_embedded` 同一条理：md / 其他类型也是「给用户看了某份」，
+    // 空参读回必须说得出来。只是这一路**没有副本、没有标注**（`editing: None`）。
+    shown::set_shown(shown::ShownDoc {
+        original: original_path.to_string(),
+        editing: None,
+        pages: None,
+        mode: ShowMode::External,
+    });
 
     Ok(ShowResult {
         mode: ShowMode::External,
@@ -332,19 +357,54 @@ pub fn show_mode_for(path: &str) -> ShowMode {
 /// 实测读一次 28MB 文件的标注约 20ms —— 成本可接受。
 ///
 /// 返回 `None` = 当前没有在展示文档（agent 该如实说"没有"，别瞎编）。
+///
+/// ⭐ **三种展示方式都记、都读得回来**（2026-11-23，issue #910 发现 2）：
+///
+/// | 记的 `mode` | 返回什么 | `annotations` |
+/// |---|---|---|
+/// | `Inline`（PDF） | 带副本路径 + 现读副本上的标注 | ✅ 真读 |
+/// | `Embedded`（HTML） | 只有原件路径 | `[]` |
+/// | `External`（md / 其他） | 只有原件路径 | `[]` |
+///
+/// ⚠️ 后两种返回的 `annotations: []` 意思是**「这个模式没有标注这个能力」**，
+/// 不是「这份文件里一个标注都没有」（同 `legion_account` 的 0 vs 不知道）。
+/// 要拿标注得走 `Inline` 那条（PDF）。
 pub fn read_current() -> DocResult<Option<ShowResult>> {
     let Some(cur) = shown::current() else {
         return Ok(None);
     };
-    let annots = annotations::read(&cur.editing)?;
-    Ok(Some(ShowResult {
-        mode: ShowMode::Inline, // 只有 PDF 会被记进 shown
-        original: cur.original,
-        editing: Some(cur.editing),
-        pages: Some(cur.pages),
-        annotations: annots,
-        external: None,
-    }))
+    let shown::ShownDoc {
+        original,
+        editing,
+        pages,
+        mode,
+    } = cur;
+    match mode {
+        ShowMode::Inline => {
+            // ⚠️ 不编一个空串副本：`inline` 却没有副本路径 = 内部状态坏了，该说出来
+            let editing = editing.ok_or_else(|| {
+                DocError::Open("内部状态不一致：记的是 inline，却没有副本路径".to_string())
+            })?;
+            let annots = annotations::read(&editing)?;
+            Ok(Some(ShowResult {
+                mode: ShowMode::Inline,
+                original,
+                editing: Some(editing),
+                pages,
+                annotations: annots,
+                external: None,
+            }))
+        }
+        // 右栏 HTML / 外部窗口：**没有副本、没有标注**，只有「是哪份」
+        mode => Ok(Some(ShowResult {
+            mode,
+            original,
+            editing: None,
+            pages,
+            annotations: Vec::new(),
+            external: None,
+        })),
+    }
 }
 
 use serde::{Deserialize, Serialize};

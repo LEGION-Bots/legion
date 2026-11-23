@@ -47,18 +47,42 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use super::ShowMode;
+
 /// 副本根目录（`legion_show` 的所有副本住这里）。
 pub const COPY_ROOT: &str = "/tmp/legion-docs";
 
 /// 当前展示的文档。
+///
+/// ## ⚠️ 为什么 `editing` / `pages` 是 `Option`（2026-11-23，issue #910 发现 2）
+///
+/// 「现在展示的是哪份」**不等于「一定有一份副本」**：
+///
+/// | 怎么展示的 | 有副本？ | `editing` 给谁用 |
+/// |---|---|---|
+/// | [`ShowMode::Inline`]（PDF：开副本 + 标注） | ✅ | agent 读写标注走它 |
+/// | [`ShowMode::Embedded`]（HTML：右栏） | ❌ 我们**不碰**用户文件 | — |
+/// | [`ShowMode::External`]（md / 别的：外部窗口） | ❌ | — |
+///
+/// 以前这个 struct 是「一定有一份副本」的形状，于是 HTML / 外部那条路
+/// **干脆一个字都不记** ⇒ 空参调 `legion_show()` 永远说「没有在展示」
+/// （issue #910 发现 2 就是这条）。
+///
+/// ⇒ 换成「**必有 mode + 可有副本**」：没副本就如实 `None`，
+///   **不编一个假路径**（编了就是第二份真相）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownDoc {
     /// 用户的原件（**永不被我们修改**）
     pub original: String,
-    /// ⭐ **agent 该读写的那份**（副本）。用户要留，自己另存。
-    pub editing: String,
-    /// 页数
-    pub pages: u32,
+    /// ⭐ **agent 该读写的那份**（副本）。只有 `Inline` 有；用户要留，自己另存。
+    pub editing: Option<String>,
+    /// 页数（只有 `Inline` 知道）
+    pub pages: Option<u32>,
+    /// ⭐ 怎么展示的 —— 读回时照这个还原 `ShowResult.mode`。
+    ///
+    /// ⚠️ 少了这一格就会「读回一律说 inline」—— 那是**错的事实**，
+    ///    比没有读回更糟（agent 会去读一个不存在的副本）。
+    pub mode: ShowMode,
 }
 
 /// 复制/比对时用的原件指纹。
