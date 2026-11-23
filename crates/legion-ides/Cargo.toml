@@ -48,8 +48,9 @@ tokio = { version = "1", features = [
 #           入口拦不住，是拼出来的）⇒ `spec().name` = `mcp_luigi.weixin__channel_emit`，
 #           违反 `^[a-zA-Z0-9_-]+$`。带点只是**恰好**被撞见；空格 / 中文同理。
 #
-#       legion 侧已经修了**闸 1**（#892 / PR #893，t1）：`workbench_tool.rs::llm_safe`
-#       —— 管的是发给 provider 的 `tools[]` 数组。
+#       legion 侧已经修了**闸 1**（#892 / PR #893，t1）：`workbench_tool.rs::qualified_name()`
+#       —— 管的是发给 provider 的 `tools[]` 数组。（PR #897 起它直接调上游
+#       `sanitize_tool_name`，legion 不再有自己那份实现。）
 #
 #       ⚠️ **闸 1 管不到历史回放**，这是这次升级的真正理由：
 #          `MemoryHistoryHook` 无条件装配（`agent.rs`），取数走 `store.recent_raw(20)`，
@@ -85,13 +86,10 @@ tokio = { version = "1", features = [
 #       ⚠️ legion 侧**这次升级不需要改代码**：只是新增 pub 函数，不改任何签名。
 #          行为变化只有一条 —— 未知工具的报错文案多了建议名。
 #
-#       ⏭ 遗留（**不阻塞**，故意不塞进这次升级，保持单变量）：
-#          `workbench_tool.rs::llm_safe` 与上游 `tool_name::sanitize_tool_name`
-#          现在是**两份等价实现**（逐字符映射，保留集 `is_ascii_alphanumeric()|_|-`
-#          与填充 `_` 都相同 ⇒ `sanitize(A+B) == sanitize(A)+sanitize(B)`，
-#          legion「分段洗再拼」与上游「整串洗」**数学同构**）。
-#          谁只改一边，症状就是「回放名 ≠ 注册名」——正是这次要防的那个错。
-#          ⇒ 应当让 `llm_safe()` 直接调上游那个函数，判据只留一份。
+#       ✅ 遗留已清（PR #897，t1）：legion 的 `workbench_tool.rs::llm_safe` **已删除**，
+#          `qualified_name()` 直接调上游 `sanitize_tool_name` ⇒ 判据只剩一份。
+#          （原先两份等价实现靠「今天恰好写得一样」保持一致，谁只改一边就是
+#            「回放名 ≠ 注册名」——正是这次要防的那个错。）
 #
 #     · a8d40af / e722821  纯文档（AGENTS.md + docs/research/memory-recall-quadrants.md）
 #              记「main 锁 13 天没生效」+ bigram 的三次选择。**零代码改动**。
