@@ -362,9 +362,10 @@ export type DocInfo = {
    * | `md` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份** —— 2026-11-23 统一）|
    * | `other` | 不该走到 viewer（html 由浏览器直接开） |
    *
-   * ⚠️ **必填**（2026-11-24 修，#918 第 0 步）：它曾经是可选的，注释写着
-   * 「Tauri 那条路不返回它 ⇒ 缺省按 `pdf` 处理」—— 于是 md 在真机上被当 PDF 丢给 pdf.js，
-   * 实际连 `docInfo` 都直接抛（`annotations::info` 不判后缀就把文件给了 lopdf）。
+   * ⚠️ **必填**（2026-11-24 修，#918 第 0 步）：它曾经是可选的，理由写着
+   * 「Tauri 那条路不返回它 ⇒ 缺省按 `pdf` 处理」。那个「缺省」是**静默降级**，
+   * 而真机上的后果比降级更早：`annotations::info` 不判后缀就把文件交给 lopdf，
+   * 对 md 直接报错 ⇒ `docInfo` 这个 IPC 就抛了，**根本走不到渲染器选型**。
    * 现在 Rust 侧 `DocInfo.kind` 是必填，由 `kind_of()` 统一算，mock 也真返回。
    * **别再改回可选** —— 可选就等于「允许静默降级成 pdf」。
    */
