@@ -266,13 +266,40 @@
       onscroll={syncOverflow}
       data-can-left={canLeft}
       data-can-right={canRight}
-      class="!h-full w-full min-w-0 items-stretch justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class="!h-full max-w-full min-w-0 items-stretch justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {#each tabs as tab (tab.id)}
-        <div class="tab" role="presentation" data-tab={tab.id} data-kind={tab.target.kind}>
-          <Tabs.Trigger
-            value={tab.id}
-            class="tab-name"
+        <!--
+          ⭐⭐ `child` 是 bits-ui 的 asChild：Trigger 不再固定渲染成 `<button>`，
+          而是把**它算好的全部属性**（`role="tab"` / `aria-selected` / `tabindex` /
+          `data-state` / `onclick` / `onkeydown` / `id` / `aria-controls` …）
+          交给一个 snippet，由我自己决定用什么元素。
+
+          ⇒ 这一下解决了三件事：
+          1. `✕` 真的能放进 tab 里了（外层是 `<div role="tab">`，不是 `<button>`，
+             不再有 button 套 button）—— Chrome 的 tab 就是这么写的。
+          2. 不再要 wrapper ⇒ 不再需要 `:has([aria-selected])` 反推选中的 wrapper
+          3. **选中态和视觉块是同一个元素** ⇒ 不会出现「下划线只盖住文字、
+             盖不到 ✕」那种两个宽度打架的事
+
+          ⚠️ 第 3 条是回到 `line` 变体的前提，也是煊最初那条
+          「下划线右边少一块」的**真修法**：当时下划线画在 Trigger 上、
+          Trigger 不含 ✕ ⇒ 下划线到文字右端就断了。现在 Trigger（div）
+          本身就含 ✕ ⇒ `after:inset-x-0` 自然盖满整个 tab。
+
+          ⚠️ `{...props}` 里的 `class` 是 shadcn 那整套，必须**合并**不能丢。
+
+          ⚠️ `props: any` 是这个边界的代价：bits-ui 没导出 mergedProps 的类型，
+          而它是“按钮属性 ✕ aria ✕ data-"的混合体，自己拼一个 interface 只会
+          谎报一半。`any` 在这里只用于 spread 到 div 上，不参与任何判断。
+        -->
+        {#snippet trigger({ props }: { props: any })}
+          {@const mergedClass = `${props.class ?? ""} tab-name`}
+          <div
+            {...props}
+            class={mergedClass}
+            data-tab={tab.id}
+            data-kind={tab.target.kind}
             aria-label={labelOf(tab)}
             title={labelOf(tab)}
           >
@@ -280,25 +307,29 @@
               <Badge variant="secondary" class="tab-badge" data-tab-badge>{badgeOf(tab)}</Badge>
             {/if}
             <span class="label">{labelOf(tab)}</span>
-          </Tabs.Trigger>
 
-          <!--
-            ⚠️ 这颗 ✕ 必须在 Trigger **外面**（button 套 button 非法，见文件头）。
-               data-active 也跟着挪到这里了 —— 原来挂在 `.tab` 上，现在
-               `Tabs.Trigger` 自己带 `data-active`，外层这份只留给测试和样式。
-          -->
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            class="act"
-            aria-label={t().dock.closeTab}
-            title={t().dock.closeTab}
-            data-close
-            onclick={() => onClose(tab.id)}
-          >
-            <X data-icon="inline-start" />
-          </Button>
-        </div>
+            <!--
+              ⚠️ `stopPropagation` 是必需的：这颗 ✕ 现在**在 tab 里面**，
+                 click 会冒泡到 Trigger 的 onclick ⇒ 先切过去再关掉，白闪一下。
+            -->
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="act"
+              aria-label={t().dock.closeTab}
+              title={t().dock.closeTab}
+              data-close
+              onclick={(e) => {
+                e.stopPropagation();
+                onClose(tab.id);
+              }}
+            >
+              <X data-icon="inline-start" />
+            </Button>
+          </div>
+        {/snippet}
+
+        <Tabs.Trigger value={tab.id} child={trigger} />
       {/each}
     </Tabs.List>
   </Tabs.Root>
@@ -336,94 +367,22 @@
   /*
    * ⚠️ `Tabs.List` 自带 `h-8` / `gap-1` / `p-[3px]` —— 布局覆盖在模板的 class 里（见上）。
    */
+
   /*
-   * 一个泊位 = Trigger（切） + ✕（关），DOM 上两个并列控件 ——
-   * 但 **.tab 这一层才是人看到的那个「tab」**（圆角 + 背景 + 间距），
-   * ✕ 落在它右边内侧，所以看起来就在 tab 里。
+   * 一个 tab = **一个元素**（`<div role="tab">`）。
    *
-   * ⚠️ 不把背景挂在 Trigger 上：Trigger 是子组件，它的 `class` 会被
-   *    variant 里那串 `group-data-[variant=line]/tabs-list:bg-transparent` 按住，
-   *    而且 Svelte 的 scoped CSS 匹配不到子组件内部。挂 wrapper 是唯一两条都满足的做法。
-   * ⚠️⚠️ `height: 100%` 装的是 list 的内容区（42 − 3×2 = 36px）。
-   *    第一版写 `calc(100% - var(--sp-2))` = 18px，而里面那颗 ✕ 是 `icon-xs`
-   *    = **24px** —— 按钮比 tab 块还高 6px，当然“不在 tab 里”。实测三个数：
-   *    list 32px / tab 块 18px / ✕ 24px。
+   * 选中背景 / 圆角 / `aria-selected` / ✕ 全在它身上 —— 不再有 wrapper，
+   * 所以不有「背景算 tab 块的、下划线算文字的」两个宽度打架。
+   *
+   * 这层只做**布局**，颜色全部交给 shadcn 的 `variant="line"`（那条下划线）。
    */
-  .tab {
+  .tab-name {
     position: relative;
+    /* ⚠️ 覆盖基元的 `flex-1`：那是给「几个 tab 平分宽度」用的，
+       而右栏要的是浏览器那套（内容多宽就多宽，多了横向滚）。 */
     flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    max-width: 220px;
-    height: 100%;
-    /* ⚠️ 这两个间距必须走 token（`check:tokens` 管 `margin`/`padding` 的字面量）：
-       4px 的间隙既能分开两个 tab，又不至于把它们拆成一排孤岛。 */
-    margin-right: var(--sp-1);
-    padding-right: var(--sp-1);
-    border-radius: var(--radius-sm);
-    transition: background-color 120ms ease, box-shadow 120ms ease;
-  }
-
-  /* 悬停：出现一点块边界，人就知道「这一整块是一个 tab」 */
-  .tab:hover {
-    background: color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-
-  /*
-   * 选中的 tab：实底 + 一圈细边。
-   *
-   * ⚠️ 为什么必须有那个 `box-shadow` 描边：`--accent` 跟 `--pane` 在**浅色**主题下
-   *    只差 11 个灰阶（#eef0f4 vs #f9f9fb），光靠底色几乎看不出来。描边是双保险。
-   *
-   *   而且描边必须用 `--border-hi`（浅 #b8b8c2 / 深 #3a3a45），**不能用 `--border`**：
-   *   实测 `var(--border)` 在浅色下是 `oklch(0.922 0 0)`（浅灰）、深色下是白色 10%，
-   *   压根不是 `app.css:60` 里定义的那个 `light-dark(#e2e2e7, #232329)`
-   *   —— shadcn 的默认主题把它盖掉了。那两条在各自主题下都太弱，当不了描边。
-   *   （这是仓库里既有的覆盖问题，不在本 PR 范围内改，只避开它。）
-   *
-   * ⚠️⚠️ 选对属性名：第一版写的是 `:has([data-active])`，**一次都没匹配上**。
-   *    bits-ui 打的属性是 `data-state="active"`（实测 [data-active] 元素数 = 0）。
-   *    而 svelte-check 当时已经报了 `Unused CSS selector`—— 我当成「跨组件的静态分析局限」，
-   *    其实它是**对的**。这里用 `aria-selected`（ARIA 标准）而不是 `data-state`（实现细节）。
-   *
-   * ⚠️ `:global()` 不是绕过检查：Trigger 是子组件，Svelte 无法静态分析它内部渲染什么，
-   *    不包 `:global()` 会一直报警（而警多了人就麻木了）。
-   */
-  .tab:has(:global([aria-selected="true"])) {
-    background: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--border-hi);
-  }
-
-  /*
-   * 靠左的那一条竖线：让人看清「tab 和 tab 的边界」在哪里。
-   * 放在 `.tab + .tab` 上，最左边那个 tab 不画。
-   */
-  .tab + .tab::before {
-    content: "";
-    position: absolute;
-    left: -1px;
-    top: 50%;
-    height: 14px;
-    width: 1px;
-    transform: translateY(-50%);
-    background: var(--border-soft);
-  }
-
-  /* 悬停 / 选中时，右边那条分隔线也一起退下 —— 不然边不离边 */
-  .tab:hover::before,
-  .tab:has(:global([aria-selected="true"]))::before,
-  .tab:hover + .tab::before,
-  .tab:has(:global([aria-selected="true"])) + .tab::before {
-    opacity: 0;
-  }
-
-  /*
-   * ⚠️ 覆盖基元的 `flex-1`：那是给「几个 tab 平分宽度」用的，
-   *   而右栏要的是浏览器那套（内容多宽就多宽，多了横向滚）。
-   */
-  .tab :global(.tab-name) {
-    flex: 0 1 auto;
     min-width: 0;
+    max-width: 220px;
     height: 100%;
     justify-content: flex-start;
     gap: var(--sp-1);
@@ -434,7 +393,7 @@
    * tab 上的 app 标记。用 `Badge.variant="secondary"` 的形，压小一号 ——
    * 默认 `h-5 text-xs` 在 42px 的条里太占地方，而它只是「不读字也认得出」的线索。
    */
-  .tab :global(.tab-badge) {
+  .tab-name :global(.tab-badge) {
     height: auto;
     border-radius: var(--radius-sm);
     padding: 0 var(--sp-1);
@@ -450,13 +409,13 @@
   }
 
   /* ✕ 常态安静，不抢 label 的注意力；但**永远在**（没有悬停才露的动作） */
-  .tab :global(.act) {
+  .tab-name :global(.act) {
     flex: 0 0 auto;
     opacity: 0.6;
   }
 
-  .tab:hover :global(.act),
-  .tab :global(.act):focus-visible {
+  .tab-name:hover :global(.act),
+  .tab-name :global(.act):focus-visible {
     opacity: 1;
   }
 
