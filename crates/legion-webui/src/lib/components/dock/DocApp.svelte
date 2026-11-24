@@ -324,7 +324,17 @@
     font-size: var(--fs-name);
     font-weight: var(--fw-strong);
     color: var(--text-1);
-    direction: rtl; /* 长路径截前面、保后缀（文件名比目录重要） */
+    /* ⚠️ 这里**不能**用 `direction: rtl` 来「保后缀」。
+     *
+     * 早期写法是 `direction: rtl`（注释写「长路径截前面、保后缀」），但有两个问题：
+     * 1. 注释的意图已经不成立 —— 这个元素渲染的是 `baseName()` 的结果，
+     *    只有名字没有目录，没有「前面」可截。
+     * 2. 它是反作用：rtl 不只改对齐，还会让 Unicode 双向算法重排**字序**。
+     *    `956-smoke.png` 会被渲染成 `smoke.png-956`，
+     *    `2026-11-24-报告.pdf` 变成 `报告.pdf-2026-11-24`（真机 Chromium 实测）。
+     *
+     * 要保后缀就 elide 中间，别动 bidi 方向。
+     */
     text-align: start;
   }
 
