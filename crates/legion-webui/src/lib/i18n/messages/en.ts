@@ -230,6 +230,7 @@ export const en: Messages = {
   viewer: {
     missingFile: "Missing ?file= parameter",
     loading: "Loading…",
+    unsupported: "Can't preview this format in this window yet",
   },
 
   docViewer: {

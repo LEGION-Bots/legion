@@ -42,7 +42,7 @@ let original = $state<string | null>(null);
  * 这里只留着信息（浏览器名 / CDP 端口），方便界面提示"已经在 Edge 里打开了"。
  */
 let external = $state<OpenedBrowser | null>(null);
-/** markdown 原文（`kind === "md"` 时有值；由 MarkdownView 渲染）。 */
+/** markdown 原文（`kind === "markdown"` 时有值；由 MarkdownView 渲染）。 */
 let markdown = $state<string | null>(null);
 /** 面板是否可见。 */
 let visible = $state(false);
@@ -116,7 +116,15 @@ export const documentStore = {
       editing = path; // 服务端已经保证这是副本（PDF）
       visible = true;
 
-      if (meta.kind === "md") {
+      /**
+       * ⚠️ 这里是**前端第二处 kind 判据**（第一处是 `viewer-registry.ts` 的表）。
+       *
+       * 它判的是「要文本还是要字节」，跟「用哪个组件」不是同一件事 ——
+       * 但现在两件事都挂在 `kind` 上。将来接 `image` / `plainText` 时，
+       * 正确的做法是把「怎么取数据」也收进 `ViewerEntry`（`load` 函数），
+       * 而不是在这里再加 `if`。**别在这儿堆分支。**
+       */
+      if (meta.kind === "markdown") {
         // markdown：拿原文（UTF-8 文本），交给 MarkdownView 渲染
         const raw = await ipc.call("readDocFile", { path });
         bytes = toArrayBuffer(raw);
