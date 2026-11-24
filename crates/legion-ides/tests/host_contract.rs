@@ -1177,6 +1177,67 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **告知 agent「回复里可以贴视频链接」**（#719 第三刀）
+    ///
+    /// # 守的是什么
+    ///
+    /// 跟 `mermaid`（#208）、本地图片（#675）、交付文件（#680）**同一个病**：
+    /// 渲染层早就通了，agent 不知道。这是第三次重演 ——
+    /// 判据一样：**能力存在 ≠ 能力可见。**
+    ///
+    /// 视频这条路更隐蔽一层：卡片是**懒加载**的（渲染时零请求），
+    /// 所以 agent 就算见过别人发，也拿不到「它已经生效了」的反馈 ——
+    /// 卡片不长出来，它只会以为用户没点。
+    ///
+    /// # ⚠️ 为什么必须点名短链
+    ///
+    /// `b23.tv` / `youtu.be` 是**手机 App 分享出来的默认形态**，
+    /// 而这两个 host 不在 `video-embed.ts` 的白名单里（短链要发一次 HTTP
+    /// 才拿得到真地址，客户端不能这么干）。不说这一条，agent 会持续贴短链 ——
+    /// 表现是「有时候出卡有时候不出」，比一直不出更难查。
+    ///
+    /// # ⚠️ 断言必须限定在段内
+    ///
+    /// `不必等用户要求` 这四个字**图片段先已经有了** ⇒ 全 prompt 上 `contains`
+    /// 会假绿（视频段写没写都绿）。切段再断言是这里的硬要求。
+    #[test]
+    fn prompt_tells_agent_it_can_embed_videos() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        let start = prompt
+            .find("关于回复里的视频")
+            .expect("prompt 里没有视频这一段 —— agent 不会想到可以贴链接");
+        let end = prompt
+            .find("关于交付文件")
+            .expect("该有交付文件段（视频段排在它前面）");
+        assert!(end > start, "视频段应在交付文件段之前：{start} .. {end}");
+        let section = &prompt[start..end];
+
+        // ① 模型的默认假设是「用户没提 = 别自作主张」，不点破就永远等点名
+        assert!(
+            section.contains("不必等用户要求"),
+            "没点破「不用等点名」—— agent 有话想说时不会想到贴链接：{section}"
+        );
+
+        // ② 短链是这个能力最现实的失败形态
+        assert!(
+            section.contains("b23.tv") && section.contains("youtu.be"),
+            "没说「短链不出卡」—— agent 会一直贴 App 分享出来的短链：{section}"
+        );
+
+        // ③ 反向：光说「不收」不够 —— agent 会理解成「那别贴了」而不是「换成完整地址」
+        assert!(
+            section.contains("真实地址"),
+            "只说了短链不收、没说该发什么 —— agent 会退回「描述一句」：{section}"
+        );
+
+        // ④ 文案规矩：给 agent 读的要短、无装饰
+        assert!(
+            !section.contains("⚠️"),
+            "视频段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{section}"
+        );
+    }
+
     /// ⭐⭐ **告知 agent 「可以用 `[]()` 交付文件 / 目录」**（#680）
     ///
     /// # 守的是什么
