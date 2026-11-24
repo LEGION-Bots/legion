@@ -628,3 +628,78 @@ describe("链接 / 选项的渲染（#157）", () => {
     });
   });
 });
+
+/**
+ * ⭐ 视频站 URL ⇒ 播放器占位（#719）。
+ *
+ * 这一组守的是**渲染层**的落点，不是 `parseVideoUrl` 本身（那个在
+ * `video-embed.test.ts` 里）。判据：**认出来之后，输出长什么样**。
+ */
+describe("视频站 URL 渲染成播放器占位（#719）", () => {
+  const BILI = "https://www.bilibili.com/video/BV1xx411c7mD";
+
+  it("markdown 链接 ⇒ 出占位", () => {
+    const html = renderBubbleMarkdown(`[我的视频](${BILI})`);
+    expect(html).toContain("data-video-embed");
+    expect(html).toContain("https://www.bilibili.com/video/BV1xx411c7mD");
+  });
+
+  /**
+   * ⭐ 裸 URL 也得出占位 —— 靠的是 marked 的 GFM autolink 把它变成 link token。
+   *
+   * ⚠️ 这条是**取证**，不是保险：哪天 marked 升级把 autolink 关了，
+   *    「贴一条 b 站链接」这个最常见的用法会静默退化成普通文本。
+   */
+  it("裸 URL ⇒ 出占位（autolink）", () => {
+    const html = renderBubbleMarkdown(`看这个 ${BILI}`);
+    expect(html).toContain("data-video-embed");
+  });
+
+  /**
+   * ⚠️ 代码块里的 URL **不许**被认成视频。
+   *
+   * 这是我们免费拿到的（代码块走 `code` renderer，不过 `link`），
+   * 但它值得钉住 —— agent 讲「怎么贴视频链接」时会把 URL 放进代码块，
+   * 那里变成播放器就是明显的错。
+   */
+  it("代码块里的 URL 不出占位", () => {
+    const html = renderBubbleMarkdown("```\n" + BILI + "\n```");
+    expect(html).not.toContain("data-video-embed");
+  });
+
+  it("行内代码里的 URL 不出占位", () => {
+    const html = renderBubbleMarkdown("`" + BILI + "`");
+    expect(html).not.toContain("data-video-embed");
+  });
+
+  /**
+   * ⭐⭐ **非白名单必须一个字都不变**（不回归）。
+   *
+   * 单子验收第 2 条：「功能关掉 / 非白名单 URL ⇒ 输出逐字等于现在的样子」。
+   * 这里选一个跟视频毫无关系的链接，断言它仍然是原来那个 `<a>` 的形状。
+   */
+  it("普通链接完全不受影响", () => {
+    const html = renderBubbleMarkdown("[文档](https://example.com/a/b)");
+    expect(html).not.toContain("data-video-embed");
+    expect(html).toContain('<a href="https://example.com/a/b">文档</a>');
+  });
+
+  /**
+   * ⚠️ 占位里必须**留着**可点的原链接（降级形态）。
+   *
+   * `attachVideoEmbeds()` 没跑的时候（别的渲染器只调本函数、不挂增强），
+   * 空壳就是内容消失 —— 比没这个功能更糟。
+   * 断言：占位内部有一个指向原站的 `<a>`。改成空壳这条会红。
+   */
+  it("占位里有降级用的原链接（attach 没跑也不会丢内容）", () => {
+    const html = renderBubbleMarkdown(`[我的视频](${BILI})`);
+    expect(html).toContain(`<a href="${BILI}"`);
+    expect(html).toContain("我的视频");
+  });
+
+  it("`legion://ask` 不会被误认成视频", () => {
+    const html = renderBubbleMarkdown("[让我看](legion://ask)");
+    expect(html).not.toContain("data-video-embed");
+    expect(html).toContain("<button");
+  });
+});

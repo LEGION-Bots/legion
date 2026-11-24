@@ -51,6 +51,7 @@
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
+  import { attachVideoEmbeds } from "$lib/markdown/video-embed";
   import { mermaidFigureLabels } from "$lib/markdown/figure-labels";
   import { openImageLightbox } from "$lib/ui/lightbox";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
@@ -218,6 +219,20 @@
     });
 
     /**
+     * ⭐ 视频站 ⇒ 点开才加载的播放器（#719）。
+     *
+     * ⚠️ **不受 `interactive` 控制** —— 同 mermaid 那条判据：`interactive` 的语义是
+     * 「附件卡片能不能点开文件」，跟视频能不能播不是一回事。笔记里也该能播。
+     *
+     * ⚠️ 文案走 `() => …`（每次读最新的），不在 enhance 时快照 ——
+     * 切语言后旧快照会留在已挂的闭包里（同 `lightboxLabels()` 那条）。
+     */
+    const videos = attachVideoEmbeds(node, () => ({
+      play: t().video.play,
+      openOriginal: t().video.openOriginal,
+    }));
+
+    /**
      * ⭐ 点普通链接 ⇒ 系统 open（2026-10-31 加）。
      *
      * 之前前端**没有任何 `<a>` 点击拦截器** ⇒ 点一下就在主 webview 里真导航，
@@ -303,6 +318,11 @@
        * （`{@html}` 更新会把已经换好的卡片一起冲掉，所以必须重扫）。
        */
       figures.sweep();
+      /**
+       * 视频卡最后扫 —— 它把 `[data-video-embed]` 占位换成卡片。
+       * 同样幂等（同 figures）：`{@html}` 更新会把换好的卡片一起冲掉，必须重扫。
+       */
+      videos.sweep();
     };
     run();
 
@@ -331,6 +351,7 @@
         linkClick.dispose();
         askChoice.dispose();
         figures.dispose();
+        videos.dispose();
       },
     };
   }

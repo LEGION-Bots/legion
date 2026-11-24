@@ -152,6 +152,12 @@ export const en: Messages = {
     actionFailed: "Action failed",
   },
 
+  /** "Click to play" card for video-site URLs (#719, `lib/markdown/video-embed.ts`). */
+  video: {
+    play: "Click to play",
+    openOriginal: "Open on site",
+  },
+
   editor: {
     attach: "Add file",
     submit: "Submit",
