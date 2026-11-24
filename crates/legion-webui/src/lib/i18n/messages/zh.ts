@@ -385,6 +385,8 @@ export const zh = {
   dock: {
     /** 启动台标题（0 个 tab 和 blank tab 都显示它） */
     launchTitle: "打开一个应用",
+    /** 标题下面那行说明 —— 讲清「点一下会发生什么」 */
+    launchHint: "点一个应用，就在这一栏里打开它",
     /** 目录为空（连夹具都没有 —— 正常不会发生，但不能编） */
     launchEmpty: "还没有可用的应用",
     /** 启动台里每个 app 卡片上没有额外文案，靠 name + src */

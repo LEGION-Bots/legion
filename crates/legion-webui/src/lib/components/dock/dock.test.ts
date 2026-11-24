@@ -294,6 +294,42 @@ describe("右栏容器 —— tab 条", () => {
     expect(out).toContain('aria-selected="true"');
     expect(out).toContain('aria-selected="false"');
   });
+
+  /**
+   * 装修 2026-11-24：tab 从「纯文字」变成「Badge + 文字」。
+   *
+   * 为什么值得一条测试守：两个都叫「文档」的 tab **只能靠读文字区分**，
+   * 而文字还一样 —— 那个标记是唯一能一眼认出来的东西。
+   *
+   * ⚠️ 锚用 `data-slot="badge"`（Badge 组件自带）而不是 class ——
+   *   这样同时钉住「**用了 shadcn 的 Badge**，不是手搓 span」。
+   *   第一版手搓时写的是 `class="badge"`，被煊当场纠正（铁律 4）。
+   */
+  it("⭐ app tab 上带 app 的 badge（用 Badge 组件，字跟启动台同一个）", () => {
+    // ⚠️ 必须用**目录里真有**的 app：`appTab` 指向的样本不在 `WORKBENCHES` 里，
+    //    那条走的是下面「找不到就不编」的分支（第一版就拿它测，直接红）
+    const catalogTab: Tab = { id: "tab-3", target: { kind: "app", appId: catalogApp.id } };
+    const out = renderDock({ tabs: [catalogTab], active: catalogTab, activeApp: catalogApp });
+    // ⚠️ 锚用 `data-tab-badge`（tab 条上那个 Badge 专属）—— 不能用 `data-slot="badge"`：
+    //    blank tab 会画启动台，而启动台卡片上**也有**一个 Badge（同一个组件），
+    //    第一版就是这么撞的。
+    // ⚠️ 文本两侧夹着 Svelte 的注释节点 `<!---->`，所以要跳过它们
+    const slot = out.match(/data-tab-badge="true">(?:<!---->)*([^<]+)</);
+    expect(slot, "app tab 上没有 Badge（手搓 span 不算）").not.toBeNull();
+    expect(slot?.[1]).toBe(catalogApp.badge);
+  });
+
+  it("blank tab **没有** badge（不编一个占位字）", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    expect(out).not.toContain("data-tab-badge");
+  });
+
+  it("⭐ tab 指向的 app 不在目录里 ⇒ **也不编 badge**（跟名字同一条规矩：不编）", () => {
+    // `appTab` 指向 `withMcp`，而 `apps` 是 `WORKBENCHES` —— 找不到就该没东西，
+    // 不能随便拿个图标/首字母顶上。名字那边一直是这么做的（落回真 id）。
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+    expect(out).not.toContain("data-tab-badge");
+  });
 });
 
 /**
