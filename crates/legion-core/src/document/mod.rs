@@ -28,6 +28,10 @@ pub mod annotations;
 /// 状态住 Rust（读平台状态的一方必须在进程内）；
 /// 一律开副本（谁要写，谁拿副本）。
 pub mod shown;
+/// ⭐ **viewer 注册表** —— 「文件类型 → 用什么渲染」的**唯一一张表**（#918）。
+///
+/// 别在别处再写 `ends_with(".pdf")` —— 加格式只改 `viewers` 模块的表。
+pub mod viewers;
 
 // ══════════════════════════════════════════════════════════════
 // ⭐ `legion_show` 的**语义层** —— tool 执行体调这里，界面也调这里
@@ -119,10 +123,9 @@ pub fn show_in(original_path: &str, _copy_root: &std::path::Path) -> DocResult<S
 
 /// 这份文件是不是我们往里栖的 HTML（`.html` / `.htm`）。
 ///
-/// ⚠️ 只看后缀、不读内容 —— 跟 `renderer_for` 同一条判据（那个还要判 pdf/md）。
+/// ⚠️ 只看后缀、不读内容。判据在 `viewers` 模块的表 —— 这里只是**取名**（口径薄封装）。
 pub fn is_html(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".html") || lower.ends_with(".htm")
+    viewers::resolve(path).id == viewers::ViewerId::SandboxedHtml
 }
 
 /// ⭐ **右栏文档 app 那条路** —— **不碰文件**，只把「给用户看这份」这件事交给宿主。
@@ -315,11 +318,8 @@ pub enum ShowMode {
 /// 这份判断只决定**外部窗口打开的是哪种 URL**：
 /// 我们的 viewer（`http://127.0.0.1:PORT/doc?file=…`）还是 `file://`。
 pub fn renderer_for(path: &str) -> Renderer {
-    // 判据从 [`kind_of`] 推 —— 别再在这里写一份 `ends_with`。
-    match kind_of(path) {
-        DocKind::Pdf | DocKind::Md => Renderer::OurViewer,
-        DocKind::Other => Renderer::Browser,
-    }
+    // 判据在 `viewers` 模块的表 —— 这里只把表里那一列拿出来。
+    viewers::resolve(path).renderer
 }
 
 /// 谁来渲染这份文件。
@@ -337,16 +337,8 @@ pub enum Renderer {
 /// 保留 `ShowMode` 是因为 `ShowResult.mode` 还要表达"这次是怎么展示的"，
 /// 将来若 server 起不来退回内置，`Inline` 仍然有用。
 pub fn show_mode_for(path: &str) -> ShowMode {
-    // ⭐ 2026-11-23：HTML 改走右栏（`Embedded`），其余仍然外部窗口。
-    //
-    // ⚠️ **不再恒返回 `External`** —— 那在 HTML 这条路上是**错的事实**，
-    //    而这条函数的唯一用途就是「告诉调用方会被怎么展示」。
-    //    谎报一个错的值，比没有这条函数更糟。
-    if is_html(path) {
-        ShowMode::Embedded
-    } else {
-        ShowMode::External
-    }
+    // 判据在 `viewers` 模块的表 的 `mode` 列（**过渡列**，见那个模块的注释）。
+    viewers::resolve(path).mode
 }
 
 /// ⭐ **读回当前展示的文档**（`legion_show()` 空参数）。
@@ -536,9 +528,9 @@ pub struct DocInfo {
 
 /// 文件大类 —— **只看后缀，不读内容**。
 ///
-/// ⚠️ 目前 [`renderer_for`] 从它推；[`show_mode_for`] / [`is_html`] **还没收**
-/// （它们判的是「是不是 html ⇒ 走右栏」，`Other` 里分不出 html 和 docx）。
-/// 等 #918 立表后这三处一起收。**别再新增一份 `ends_with`。**
+/// ⚠️ 这是 [`viewers::ViewerId`] 的**粗投影**：viewer 分六档（图片 / 纯文本分开），
+/// 而 `kind` 只要三档（前端「是不是能标注的东西」）。
+/// **要更细的路由去看 [`viewers::resolve`]，别往这里加档。**
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DocKind {
@@ -550,17 +542,32 @@ pub enum DocKind {
     Other,
 }
 
+impl DocKind {
+    /// 字符串形式 —— 跟 serde 序列化出来的**必须一致**（`"pdf" | "md" | "other"`）。
+    ///
+    /// 为什么需要它：`/api/docMeta` 的 `kind` 字段是 `String`，得从枚举转过来。
+    /// ⚠️ 那意味着「枚举名」和「JSON 值」两处映射 —— 测试
+    /// `as_str_matches_serde` 逐个变体对账，漂了会红。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Md => "md",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// 这份文件属于哪一大类（纯函数，只看后缀）。
 ///
-/// 大小写无关；`.markdown` 跟 `.md` 同族（跟 [`renderer_for`] 的老判据一致）。
+/// 大小写无关。判据在 `viewers` 模块的表，这里只做三档投影。
 pub fn kind_of(path: &str) -> DocKind {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
-        DocKind::Pdf
-    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
-        DocKind::Md
-    } else {
-        DocKind::Other
+    match viewers::resolve(path).id {
+        viewers::ViewerId::Pdf => DocKind::Pdf,
+        viewers::ViewerId::Markdown => DocKind::Md,
+        viewers::ViewerId::SandboxedHtml
+        | viewers::ViewerId::Image
+        | viewers::ViewerId::PlainText
+        | viewers::ViewerId::Unsupported => DocKind::Other,
     }
 }
 

@@ -1,0 +1,291 @@
+//! ⭐ **viewer 注册表** —— 「文件类型 → 用什么渲染」的**唯一一张表**（#918）。
+//!
+//! ## 为什么需要它
+//!
+//! 在这之前，同一个判断散在六处：
+//!
+//! | 位置 | 判什么 |
+//! |---|---|
+//! | `document/mod.rs` `is_html()` | `.html/.htm` |
+//! | `document/mod.rs` `renderer_for()` | `.pdf/.md` → `OurViewer`，其余 `Browser` |
+//! | `document/mod.rs` `show_mode_for()` | `is_html` → `Embedded`，其余 `External` |
+//! | `document/mod.rs` `show_in()` | 再 `if is_html` 一次 |
+//! | `DocApp.svelte` | 再一份 `isHtmlPath`（#918 第 3 步收） |
+//! | `ViewerApp.svelte` | `kind === "md"` |
+//!
+//! 加一个格式要同时改六处，忘一处就是**静默错**：不报错，只是行为不对。
+//!
+//! ## 形状（QuickLook 式插件策略的简化版）
+//!
+//! 系统不知道文件怎么显示，只知道「谁注册了这类文件」。我们不需要动态加载插件
+//! （没有第三方生态，做出来纯是攻击面），要的只是**判据只有一处、加一行就够**。
+//!
+//! ⚠️ **一个格式只该有一个答案**。QuickLook 有多候选是因为它有插件生态，
+//! 我们没有 —— 所以这里没有优先级竞争，表里命中哪行就是哪行。
+//!
+//! ## 两个「过渡列」，别当成设计
+//!
+//! `ViewerSpec::mode` 和 `ViewerSpec::renderer` 记的是**今天实际怎么展**：
+//!
+//! - `mode`：只有 HTML 是 `Embedded`（右栏），其余 `External`。#914 会把
+//!   pdf / md 这两行改成 `Embedded` —— **改这一列，不是加 if**。
+//! - `renderer`：`OurViewer` 的两个（pdf / md）意味着「我们有一个 viewer 页面
+//!   渲染它」。#914 之后外部窗口只剩「用户点按钮」这一个入口，这列可能整列消失。
+//!
+//! 现在它们的价值是：**把散落的 if 收成一张可见的表**，行为零变化。
+
+use super::{Renderer, ShowMode};
+
+/// viewer 的唯一标识 —— ⭐ **跨语言契约点**。
+///
+/// 前端有一张 `VIEWERS[id] → 组件` 的第二层表（#918 第 2 步），靠这个字符串索引。
+/// Rust 不认识 Svelte 组件，前端不认识后缀映射，`id` 是唯一的对接面。
+///
+/// ⭐ **`Unsupported` 不是「没有 viewer」，它就是一个 viewer** —— 它和 pdf、md
+/// 走完全同一条路，没有特殊分支（没有特殊分支，就不会有「这条分支忘了改」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ViewerId {
+    /// 沙箱里的 HTML 报告（报告的价值在样式，不能降级成纯文本）
+    SandboxedHtml,
+    /// PDF —— 唯一能标注的
+    Pdf,
+    /// Markdown 源码（浏览器只显示源码不渲染，所以必须我们自己来）
+    Markdown,
+    /// 图片 —— 浏览器天生会显示
+    Image,
+    /// 纯文本 —— `<pre>` 就够
+    PlainText,
+    /// legion 真看不了（docx / 二进制 / 未知）
+    Unsupported,
+}
+
+impl ViewerId {
+    /// 前端 `VIEWERS[id]` 用来索引的字符串。
+    ///
+    /// ⚠️ **改这个值等于改跨语言契约** —— 前端那张表会整行失配（然后静默落进
+    /// `unsupported`，看起来「只是显示不出来」）。要改就两边一起改。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SandboxedHtml => "sandboxedHtml",
+            Self::Pdf => "pdf",
+            Self::Markdown => "markdown",
+            Self::Image => "image",
+            Self::PlainText => "plainText",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// 一行注册项：文件落到哪个 viewer + 今天怎么展。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewerSpec {
+    pub id: ViewerId,
+    /// ⚠️ **过渡列**：今天这份文件怎么展示（见模块注释）
+    pub mode: ShowMode,
+    /// ⚠️ **过渡列**：外部窗口打开哪种 URL（见模块注释）
+    pub renderer: Renderer,
+}
+
+/// 图片后缀。
+const IMAGE_EXTS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".ico",
+];
+
+/// 纯文本后缀。
+///
+/// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
+/// 不在表里的（docx / xlsx / 二进制）会落到兜底行 —— 那是**有意的**。
+const TEXT_EXTS: &[&str] = &[".txt", ".text", ".log", ".csv", ".tsv"];
+
+/// ⭐ **表**。加一个格式 = 这里加一行（#918 的唯一目的，有负向测试守着）。
+///
+/// ⚠️ **最后一行必须是兜底**（`exts` 为空 = 匹配一切）——
+/// 测试 `table_ends_with_fallback` 钉着它。兜底行挪到中间会让后面的行永远不命中。
+const TABLE: &[(&[&str], ViewerSpec)] = &[
+    (
+        &[".html", ".htm"],
+        ViewerSpec {
+            id: ViewerId::SandboxedHtml,
+            mode: ShowMode::Embedded,
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        &[".pdf"],
+        ViewerSpec {
+            id: ViewerId::Pdf,
+            mode: ShowMode::External,
+            renderer: Renderer::OurViewer,
+        },
+    ),
+    (
+        &[".md", ".markdown"],
+        ViewerSpec {
+            id: ViewerId::Markdown,
+            mode: ShowMode::External,
+            renderer: Renderer::OurViewer,
+        },
+    ),
+    (
+        IMAGE_EXTS,
+        ViewerSpec {
+            id: ViewerId::Image,
+            mode: ShowMode::External,
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        TEXT_EXTS,
+        ViewerSpec {
+            id: ViewerId::PlainText,
+            mode: ShowMode::External,
+            renderer: Renderer::Browser,
+        },
+    ),
+    // ── 兜底：必须最后 ──
+    (
+        &[],
+        ViewerSpec {
+            id: ViewerId::Unsupported,
+            mode: ShowMode::External,
+            renderer: Renderer::Browser,
+        },
+    ),
+];
+
+/// 这份文件归哪个 viewer（纯函数：**只看后缀，不读内容**）。
+///
+/// 大小写无关。命中第一行就返回 —— 所以**顺序有意义**，
+/// 测试 `no_duplicate_extension_across_rows` 守着「同一个后缀不会出现在两行」。
+pub fn resolve(path: &str) -> ViewerSpec {
+    let lower = path.to_ascii_lowercase();
+    for (exts, spec) in TABLE {
+        // 空 exts = 兜底，匹配一切
+        if exts.is_empty() || exts.iter().any(|e| lower.ends_with(e)) {
+            return *spec;
+        }
+    }
+    // ⚠️ 到不了：TABLE 最后一行是兜底。真到了说明有人把兜底删了 ——
+    //    测试 `table_ends_with_fallback` 会先红，不用等到这里。
+    TABLE
+        .last()
+        .expect("viewer 表不能为空：至少要有兜底那一行")
+        .1
+}
+
+/// 表里出现的所有 viewer id（去重）—— 给前端对账测试用（#918 第 2 步）。
+pub fn registered_ids() -> Vec<ViewerId> {
+    let mut ids = Vec::new();
+    for (_, spec) in TABLE {
+        if !ids.contains(&spec.id) {
+            ids.push(spec.id);
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ⭐ 兜底必须在最后一行，且 `exts` 为空。
+    ///
+    /// 挪到中间 ⇒ 后面的行永远不命中（静默）；删掉 ⇒ 未知格式无处可去。
+    #[test]
+    fn table_ends_with_fallback() {
+        let (exts, spec) = TABLE.last().expect("表不能为空");
+        assert!(exts.is_empty(), "最后一行必须是兜底（exts 空）");
+        assert_eq!(spec.id, ViewerId::Unsupported);
+    }
+
+    /// 同一行里后缀唯一，且**都以点开头、全小写**。
+    ///
+    /// ⚠️ 大写后缀（`.PNG`）是死行 —— `resolve` 先 `to_ascii_lowercase`，永远匹配不到，
+    /// 但表看起来「注册了」。这是最容易犯又最难发现的错。
+    #[test]
+    fn extensions_are_lowercase_and_dotted() {
+        for (exts, _) in TABLE {
+            for e in *exts {
+                assert_eq!(*e, e.to_ascii_lowercase(), "后缀必须小写：{e}");
+                assert!(e.starts_with('.'), "后缀必须以点开头：{e}");
+                assert!(
+                    !e.trim_start_matches('.').contains('.'),
+                    "后缀不该带点：{e}"
+                );
+            }
+        }
+    }
+
+    /// 一个后缀只能出现在一行 —— 否则「命中哪行」由顺序决定，是隐形的优先级。
+    #[test]
+    fn no_duplicate_extension_across_rows() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (exts, spec) in TABLE {
+            for e in *exts {
+                assert!(
+                    seen.insert(*e),
+                    "后缀 {e} 出现在两行（第二行是 {:?}）",
+                    spec.id
+                );
+            }
+        }
+    }
+
+    /// 每个 id 只该有一份「今天怎么展」的定义 —— 同一个 id 出现在两行，
+    /// 说明表里有两条互相矛盾的事实（第二份实现）。
+    #[test]
+    fn each_id_appears_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, spec) in TABLE {
+            assert!(seen.insert(spec.id), "{:?} 在表里出现了两次", spec.id);
+        }
+    }
+
+    /// id 字符串唯一（前端靠它索引，撞了就是静默错配）。
+    #[test]
+    fn id_strings_are_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in registered_ids() {
+            assert!(seen.insert(id.as_str()), "id 字符串撞了：{}", id.as_str());
+        }
+    }
+
+    /// `DocKind::as_str()` 与它的 serde 序列化结果**必须一字不差**。
+    ///
+    /// 为什么单拎一条：`/api/docMeta` 的 `kind` 字段走的是 `as_str()`，
+    /// 而 `docInfo` 命令走 serde —— 两边要是漂了，同一个文件在两条 API 上
+    /// 会报不同的类型（前端一张表对不上，又变成静默错）。
+    #[test]
+    fn doc_kind_as_str_matches_serde() {
+        use crate::document::DocKind;
+        for k in [DocKind::Pdf, DocKind::Md, DocKind::Other] {
+            let json = serde_json::to_string(&k).unwrap();
+            assert_eq!(json, format!("\"{}\"", k.as_str()), "{k:?} 两处不一致");
+        }
+    }
+
+    /// 未知后缀落兜底，不 panic。
+    #[test]
+    fn unknown_falls_back_to_unsupported() {
+        for p in ["/tmp/a.docx", "/tmp/a", "/tmp/a.xyz", "", "/tmp/报告"] {
+            assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
+        }
+    }
+
+    /// 表里每一行都真的能被命中（没有够不着的死行）。
+    #[test]
+    fn every_row_is_reachable() {
+        for (exts, spec) in TABLE {
+            match exts.first() {
+                Some(e) => {
+                    let probe = format!("/tmp/probe{e}");
+                    assert_eq!(resolve(&probe).id, spec.id, "行 {:?} 命中不到", spec.id);
+                }
+                // 兜底行：拿一个谁都不认的后缀验
+                None => {
+                    assert_eq!(resolve("/tmp/zzz.qqq").id, spec.id);
+                }
+            }
+        }
+    }
+}

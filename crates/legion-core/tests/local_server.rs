@@ -391,3 +391,75 @@ fn asset_with_token_still_works() {
     assert_eq!(r.code, 200);
     assert_eq!(r.body, "console.log(1)");
 }
+
+/// ⭐ `serve_view` 交给页面的到底是**原件**还是**副本** —— 走线上行为断言。
+///
+/// ## 为什么要有这条
+///
+/// `serve_view` 里有一行 `if needs_copy_before_view(raw) { copy_for_edit(…) }`。
+/// 在把判断抽成函数之前，它**没有任何测试覆盖** —— 改成「只有图片要副本」
+/// 或「所有文件都要副本」照样全绿。而「PDF 没开副本」的后果不是显示不对，
+/// 是**标注会写进原件**（#918 第 1 步）。
+///
+/// 抽成纯函数 + 给纯函数写单测，只能证明「函数算得对」，
+/// **证明不了 `serve_view` 真的调了它** —— 后半格只能靠这里的响应体。
+///
+/// ## 判据怎么读
+///
+/// dev（`AssetSource::Vite`）分支的跳板页会把最终的 `file` 原样写进 `next` URL，
+/// 所以响应体里能看见服务端最终选的是哪个路径：
+///
+/// | 输入 | 响应体里该有 | 不该有 |
+/// |---|---|---|
+/// | `fake.pdf` | `legion-docs`（副本根） | — |
+/// | `a.md` | `a.md` | `legion-docs` |
+///
+/// ⚠️ 判据用 `legion-docs` 这个词而不是完整路径 —— 路径会被 percent-encode，
+/// 而这个词全是字母和连字符，编码不动它。
+#[test]
+fn pdf_view_serves_a_copy_while_markdown_keeps_the_original() {
+    let (d, md) = fixture();
+    let pdf = d.path.join("fake.pdf");
+    // `copy_for_edit` 只复制字节、不解析 PDF ⇒ 假 PDF 够用
+    std::fs::write(&pdf, b"%PDF-1.4\nfake body\n").expect("写 fake pdf 失败");
+
+    let s = vite_server();
+    let copy_root = legion_core::document::shown::COPY_ROOT;
+    assert!(
+        copy_root.contains("legion-docs"),
+        "这条测试靠 `legion-docs` 这个词做判据 —— COPY_ROOT 改了要一起改：{copy_root}"
+    );
+
+    let r = get(
+        s.port,
+        &format!("/doc?file={}&token={}", pdf.display(), s.token),
+        None,
+    );
+    assert_eq!(r.code, 200, "body: {}", r.body);
+    assert!(
+        r.body.contains("legion-docs"),
+        "PDF 必须交给副本（{copy_root} 下）—— 否则标注会写进**原件**。响应体：{}",
+        r.body
+    );
+
+    // ↓ 正对照：同一台 server、同一个端点，md 不该被复制。
+    //   少了这一条，「所有文件都开副本」也能让上面那条绿。
+    let r = get(
+        s.port,
+        &format!("/doc?file={}&token={}", md.display(), s.token),
+        None,
+    );
+    assert_eq!(r.code, 200, "body: {}", r.body);
+    assert!(
+        r.body.contains("a.md"),
+        "md 的路径该原样交给页面：{}",
+        r.body
+    );
+    assert!(
+        !r.body.contains("legion-docs"),
+        "md 不该开副本 —— 我们不碰用户文件。响应体：{}",
+        r.body
+    );
+
+    s.stop();
+}
