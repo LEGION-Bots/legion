@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseVideoUrl } from "./video-embed";
+import { formatDuration, parseVideoUrl } from "./video-embed";
 
 /**
  * `parseVideoUrl` 是这个功能**唯一的安全边界**（#719）。
@@ -193,5 +193,36 @@ describe("parseVideoUrl · embedUrl 不携带原 URL 的杂物", () => {
       expect(ref, u).not.toBeNull();
       expect(ALLOWED_EMBED_ORIGINS, u).toContain(embedOrigin(ref!));
     }
+  });
+});
+
+/**
+ * `formatDuration` —— 卡片上的时长角标（#719 第二刀）。
+ *
+ * ⚠️ 重点全在**负向**：非正数 / NaN / 未知时长必须是**空串**。
+ * 一个看起来正常的 `0:00` 比空白坏得多 —— 用户会以为这个视频是零秒。
+ */
+describe("formatDuration", () => {
+  it("正例：分秒 / 时分秒", () => {
+    expect(formatDuration(1)).toBe("0:01");
+    expect(formatDuration(59)).toBe("0:59");
+    expect(formatDuration(60)).toBe("1:00");
+    expect(formatDuration(356)).toBe("5:56"); // 实测那条 b 站视频的时长
+    expect(formatDuration(3599)).toBe("59:59");
+    expect(formatDuration(3600)).toBe("1:00:00");
+    expect(formatDuration(3661)).toBe("1:01:01");
+  });
+
+  it("⭐ 未知 / 非法一律空串，**不许用 0:00 冒充**", () => {
+    expect(formatDuration(undefined)).toBe("");
+    expect(formatDuration(0)).toBe("");
+    expect(formatDuration(-5)).toBe("");
+    expect(formatDuration(Number.NaN)).toBe("");
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe("");
+  });
+
+  it("小数四舍五入（不是截断）", () => {
+    expect(formatDuration(59.6)).toBe("1:00");
+    expect(formatDuration(59.4)).toBe("0:59");
   });
 });

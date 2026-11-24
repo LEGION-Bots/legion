@@ -290,3 +290,84 @@ describe("mermaid 骨架高度（#693）", () => {
     expect(Number.parseInt(d["height"], 10)).not.toBe(FIGURE_HEIGHT);
   });
 });
+
+/**
+ * ⭐ 视频卡（#719 第二刀）—— **横卡骨架 + 播放键盖在封面上**。
+ *
+ * ⚠️ 跟本文件其它条目一样的边界：这里钉的是「CSS 里写了什么」，
+ * **不证明浏览器排出什么**。真正的观感（88px 高度、半透明会不会太淡）
+ * 只能真机看 —— 这一组防的是**回退**：有人把 16:9 加回 `.lg-video-cover`、
+ * 或者把播放键改成排在旁边。
+ */
+describe("视频卡：横卡骨架 + 播放键盖在封面上（#719）", () => {
+  it("缩略图槽是固定宽度（封面晚到也不许重排）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-thumb");
+    expect(d["width"]).toBe("128px");
+    expect(d["flex"]).toBe("0 0 auto");
+    // ⭐ 有它才装得下绝对定位的封面 / 播放键 / 时长角标
+    expect(d["position"]).toBe("relative");
+  });
+
+  it("封面是 object-fit: cover（不拉变形）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-cover-img");
+    expect(d["object-fit"]).toBe("cover");
+    expect(d["position"]).toBe("absolute");
+  });
+
+  it("⭐ 播放键绝对定位居中 + 不吃事件", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-play");
+    expect(d["position"]).toBe("absolute");
+    expect(d["transform"]).toBe("translate(-50%, -50%)");
+    /**
+     * ⚠️ 必须有 `pointer-events: none`：否则点在三角上的事件 target 是这个
+     *    `<span>`，hover 态和点击目标都多绕一层。
+     */
+    expect(d["pointer-events"]).toBe("none");
+  });
+
+  it("⭐ 播放键用相对色，不写死黑白", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-play");
+    expect(d["background"]).toContain("var(--foreground)");
+    expect(d["color"]).toBe("var(--background)");
+    // 写死 `rgba(0,0,0,.45)` 会在暗主题的亮封面上看着像个洞
+    expect(d["background"]).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    expect(d["color"]).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+  });
+
+  it("⭐ 负向：`.lg-video-cover` **不再**带 `aspect-ratio`", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-cover");
+    /**
+     * 第一版把 cover 和 frame 绑在同一个 `aspect-ratio: 16/9` 上，于是
+     * 820px 宽的气泡里卡片高 426px —— 实测反馈「一张白卡，真的不知道是什么」。
+     *
+     * ⇒ 这条负向断言防的就是有人「顺手统一一下」把它加回去。
+     */
+    expect(d["aspect-ratio"]).toBeUndefined();
+  });
+
+  it("iframe 仍然是 16:9（点击后的播放器尺寸）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-frame");
+    expect(d["aspect-ratio"]).toBe("16 / 9");
+  });
+
+  it("文本列要 min-width: 0（否则 ellipsis 不生效）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-body");
+    expect(d["min-width"]).toBe("0");
+  });
+
+  it("⭐ `<span>` 根元素仍当 flex 容器用（标签 ≠ 盒子模型）", () => {
+    /**
+     * 卡片根元素必须是 `<span>`（能合法待在 `<p>` 里，见 `video-embed.ts`），
+     * 但布局照旧是 flex column —— 有人看到 `display: flex` 会觉得「那不如用 div」，
+     * 那就把 HTML 内容模型又踩回去了。
+     */
+    const d = declsOf(cssText, ".md-body .lg-video-embed");
+    expect(d["display"]).toBe("flex");
+    expect(d["flex-direction"]).toBe("column");
+  });
+
+  it("iframe 是 `display: block`（绕开 inline 基线间隙）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-frame");
+    expect(d["display"]).toBe("block");
+  });
+});

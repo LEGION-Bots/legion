@@ -210,6 +210,12 @@ pub mod secrets;
 /// 不收参数、不拼返回 —— 那是 `legion-ides::fetch_tool` 的事。
 pub mod fetch;
 
+/// ⭐ **视频站的封面 + 标题**（#719 第二刀）—— 卡片不再是一张白卡。
+///
+/// 判据：抓 HTTP / 解析 JSON / 校验 id 是**业务判断** ⇒ 归 core（不在壳里）。
+/// ⚠️ 这里的 id 校验是**安全边界**，不是「查不到就算」——见模块头。
+pub mod video;
+
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};
