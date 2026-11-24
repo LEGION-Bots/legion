@@ -288,7 +288,7 @@ fn process_cmdline(pid: u32) -> Option<String> {
 // ─────────────────────── 启动 ───────────────────────
 
 pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<OpenedBrowser> {
-    let url = to_file_url(&opts.target);
+    let url = to_file_url(&opts.target, opts.base_dir.as_deref());
 
     // ⚠️ 本地路径要先确认存在 —— 否则浏览器会开一个「文件不存在」的空白页，
     //    看起来像「打开了但没内容」，比直接报错难查得多。
@@ -741,21 +741,39 @@ fn find_free_port() -> BrowserResult<PortLease> {
 
 /// 目标 → `file://` URL。
 ///
-/// - 已经是 `http(s)://` / `file://` ⇒ 原样返回
-/// - 本地路径 ⇒ 转绝对路径 + `file://`（Windows 反斜杠转正斜杠）
-pub(super) fn to_file_url(target: &str) -> String {
-    if target.starts_with("http://")
-        || target.starts_with("https://")
-        || target.starts_with("file://")
-    {
+/// | 输入 | 结果 |
+/// |---|---|
+/// | 带 scheme（`https://` / `about:blank` / `data:...`）| **原样返回**，不当路径 |
+/// | 本地**绝对**路径 | 转 `file://`（Windows 反斜杠转正斜杠）|
+/// | 本地**相对**路径 | `base` 下拼成绝对路径，再转 `file://` |
+///
+/// # `base` 是谁（#846）
+///
+/// 以前这里硬用 `std::env::current_dir()` —— **进程 cwd**，对 `legion.exe`
+/// 来说就是它被启动的那个目录（实测：打包产物目录，不是 exe 所在目录）。
+/// 于是同一个相对路径在两个入口指向不同地方：
+///
+/// | 入口 | 基准 |
+/// |---|---|
+/// | `read` / `write` / `bash` | **agent 的家**（`workspace/<id>`）|
+/// | `browser` 打开本地文件 | 进程 cwd ← 旧行为 |
+///
+/// agent 写 `scratch/a.html`（相对自己的家），再用 browser 打开 `scratch/a.html`，
+/// 会去 exe 所在的地方找 ⇒ 找不到，或（更糟）打开一个同名的别的东西。
+///
+/// ⇒ `base` 由调用方给（`OpenOptions::base_dir`），`None` 保持旧行为（cwd）。
+/// **不用全局状态、不用线程局部** —— 纯参数，可单测。
+pub(super) fn to_file_url(target: &str, base: Option<&Path>) -> String {
+    if has_url_scheme(target) {
         return target.to_string();
     }
     let p = Path::new(target);
     let abs: PathBuf = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
+        base.map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"))
             .join(p)
     };
     let s = abs.to_string_lossy().replace('\\', "/");
@@ -764,6 +782,51 @@ pub(super) fn to_file_url(target: &str) -> String {
     } else {
         format!("file:///{s}")
     }
+}
+
+/// `target` 自带 scheme 吗？自带 ⇒ 它是 URL，不该被当本地路径拼。
+///
+/// # 为什么不能只列三个前缀（#846 实测发现的那条）
+///
+/// 旧代码只认 `http://` / `https://` / `file://`。于是：
+///
+/// ```text
+/// legion_browser open about:blank
+/// → 要打开的文件不存在：G:/rust-target/legion/release/bundle/msi/about:blank
+/// ```
+///
+/// `about:blank` 被当成相对路径拼到了 cwd 上。报错信息看起来像「文件没找到」，
+/// 实际是「它根本不是一个文件」—— 这正是最容易把人带偏的那种错。
+///
+/// # 判据
+///
+/// RFC 3986 的 scheme 形态：`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )` 后跟 `:`。
+/// 这里**不要求** `//`（authority 是可选的）—— `about:` / `data:` / `mailto:`
+/// 都没有 `//` 却都是真 scheme。
+///
+/// # ⚠️ 一个刻意保留的边界：Windows 盘符不是 scheme
+///
+/// `C:\Users\me` 的 "scheme" 长得像单字母 scheme。所以 **单字母 + `:` 一律当盘符**，
+/// 不当作 scheme —— 与 Windows 自己的语义一致（`C:` 前缀就是盘符）。
+///
+/// ⇒ 代价：真有一个「单字母 scheme」的浏览器目标时，它会被当路径。
+/// 现实里不存在这种 scheme（`a:` / `x:` 都不在浏览器认识的那几十个里），
+/// 而 `C:foo` 这种驱动器相对路径反而是真实存在的形态。取舍站得住。
+fn has_url_scheme(target: &str) -> bool {
+    let bytes = target.as_bytes();
+    let Some(colon) = target.find(':') else {
+        return false;
+    };
+    // 单字母 + `:` ⇒ 盘符（`C:\x` / `C:/x` / `C:` / `C:foo`）
+    if colon == 1 && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let scheme = &target[..colon];
+    !scheme.is_empty()
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'-' || c == b'.')
 }
 
 /// `file://` URL → 本地路径（`to_file_url` 的逆运算，纯函数，可单测）。

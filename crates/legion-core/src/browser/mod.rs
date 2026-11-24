@@ -92,6 +92,16 @@ pub struct BrowserSpec {
 pub struct OpenOptions {
     /// 要打开的目标：**URL 或本地文件路径**（本地路径会自动转 `file://`）
     pub target: String,
+    /// 相对路径的基准目录（`None` ⇒ 进程 cwd，即 `#846` 之前的旧行为）。
+    ///
+    /// ⭐ **为什么要这个字段**：`read` / `write` / `bash` 的「家」是
+    /// `workspace/<agent>`，而 `browser` 以前用 **进程 cwd** ⇒ 同一个相对路径
+    /// 在两个入口指向不同地方（#846）。字段本身解决不了，要由装配层
+    /// （`tools.rs`）填上 `Roots::workspace(agent)`。
+    ///
+    /// ⚠️ `None` 不是「出错」，是「按旧行为」 —— 保持非 agent 调用方
+    /// （`examples/browser.rs`、探针）不用改。
+    pub base_dir: Option<PathBuf>,
     /// ⭐ `true` = `--app=` 无边框应用窗口（没有地址栏/标签栏/工具栏）。
     ///
     /// | 用什么 | 什么时候 |
@@ -142,6 +152,7 @@ impl OpenOptions {
             window: None,
             cdp_port: None,
             profile: None,
+            base_dir: None,
         }
     }
 
@@ -157,6 +168,7 @@ impl OpenOptions {
             window: None,
             cdp_port: None,
             profile: None,
+            base_dir: None,
         }
     }
 
@@ -174,6 +186,7 @@ impl OpenOptions {
             window: None,
             cdp_port: None,
             profile: None,
+            base_dir: None,
         }
     }
 
@@ -422,9 +435,20 @@ pub fn open_with(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Open
 
 /// 本地路径 → `file://` URL（纯函数，可单测）。
 ///
-/// 已经是 `http://` / `https://` / `file://` 的原样返回。
-pub fn to_file_url(target: &str) -> String {
-    launch::to_file_url(target)
+/// | 输入 | 结果 |
+/// |---|---|
+/// | 带 scheme（`http://` / `https://` / `file://` / `about:blank` / `data:…`）| 原样返回 |
+/// | 本地绝对路径 | 转 `file://`（Windows 反斜杠转正斜杠）|
+/// | 本地相对路径 | `base` 下拼成绝对路径；`base = None` ⇒ 进程 cwd |
+///
+/// # `base` 参数的由来（#846）
+///
+/// 不传（`None`）就是 `#846` 之前的旧行为：相对路径按**进程 cwd** 解析。
+/// agent 走这条路要传 `Some(agent 的家)` —— 否则同一个相对路径在
+/// `read`/`write`/`bash` 和 `browser` 下会指向不同地方。
+/// 装配层（`legion-ides/src/tools.rs`）已经填好，这里不重复。
+pub fn to_file_url(target: &str, base: Option<&Path>) -> String {
+    launch::to_file_url(target, base)
 }
 
 /// `file://` URL → 本地路径（`to_file_url` 的逆运算，纯函数，可单测）。

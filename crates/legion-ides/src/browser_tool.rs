@@ -111,15 +111,24 @@ pub struct LegionBrowserTool {
     /// ⚠️ **必须在构造时绑死**：`Tool::call()` 拿不到任何 turn 上下文
     /// （不知道自己是哪个 agent），跟 `ChatLogHook` 同款做法。
     profile: Option<PathBuf>,
+    /// ⭐ 相对路径的基准目录（`#846`）。
+    ///
+    /// 装配时传 `Roots::workspace(agent)` —— 跟 `read` / `write` / `bash`
+    /// **同一个「家」**。`None` ⇒ dev 旧行为（进程 cwd）。
+    ///
+    /// ⚠️ 跟 `profile` 一样**必须构造时绑死**（`Tool::call()` 拿不到 turn 上下文）。
+    home: Option<PathBuf>,
 }
 
 impl LegionBrowserTool {
     /// `profile = None` ⇒ guest 模式（临时目录，用完删）。
-    pub fn new(profile: Option<PathBuf>) -> Self {
+    /// `home = None` ⇒ 相对路径按进程 cwd（`#846` 前的旧行为，留给 examples / 探针）。
+    pub fn new(profile: Option<PathBuf>, home: Option<PathBuf>) -> Self {
         Self {
             session: Arc::new(Mutex::new(None)),
             last_shot: Arc::new(Mutex::new(None)),
             profile,
+            home,
         }
     }
 
@@ -131,11 +140,19 @@ impl LegionBrowserTool {
     pub fn profile(&self) -> Option<&Path> {
         self.profile.as_deref()
     }
+
+    /// 它绑的相对路径基准（`None` = 进程 cwd）。
+    ///
+    /// ⚠️ 同 `profile()` 的理由：让「家真的传进来了」可被断言，
+    /// 而不是靠读装配代码相信（#846 的验收判据要靠它）。
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
 }
 
 impl Default for LegionBrowserTool {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, None)
     }
 }
 
@@ -162,8 +179,16 @@ impl Tool for LegionBrowserTool {
         let session = Arc::clone(&self.session);
         let last_shot = Arc::clone(&self.last_shot);
         let profile = self.profile.clone();
+        let home = self.home.clone();
         tokio::task::spawn_blocking(move || {
-            dispatch(&action, &session, &last_shot, profile.as_deref(), &args)
+            dispatch(
+                &action,
+                &session,
+                &last_shot,
+                profile.as_deref(),
+                home.as_deref(),
+                &args,
+            )
         })
         .await
         .context("浏览器任务挂了")?
@@ -205,10 +230,11 @@ fn dispatch(
     session: &Arc<Mutex<Option<Session>>>,
     last_shot: &Arc<Mutex<Option<PathBuf>>>,
     profile: Option<&Path>,
+    home: Option<&Path>,
     args: &serde_json::Value,
 ) -> Result<String> {
     match action {
-        "open" => action_open(session, profile, args),
+        "open" => action_open(session, profile, home, args),
         "snapshot" => action_snapshot(session),
         "eval" => action_eval(session, args),
         "click" => action_click(session, args),
@@ -227,6 +253,7 @@ fn dispatch(
 fn action_open(
     session: &Arc<Mutex<Option<Session>>>,
     profile: Option<&Path>,
+    home: Option<&Path>,
     args: &serde_json::Value,
 ) -> Result<String> {
     let url = args
@@ -304,6 +331,10 @@ fn action_open(
         OpenOptions::url(url)
     };
     opts.profile = profile.map(|p| p.to_path_buf());
+    // ⭐ 相对路径的基准（#846）—— 跟 `read`/`write`/`bash` 同一个家。
+    //
+    // ⚠️ 绝对路径 / 带 scheme 的目标不受影响（`to_file_url` 里先判那两种）。
+    opts.base_dir = home.map(|p| p.to_path_buf());
     let opened = browser::open(opts)?;
     let page = opened
         .page()?

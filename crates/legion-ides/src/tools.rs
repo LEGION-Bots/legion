@@ -311,8 +311,29 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     let browser_profile = scope
         .agent_id()
         .map(|id| legion_core::paths::Roots::detect().browser_profile(id));
+    // ⭐ 相对路径的基准（#846）—— 跟 `read`/`write`/`bash` 同一个家。
+    //
+    // ## 为什么取 `scope.fs().root()` 而不是 `Roots::detect().workspace(id)`
+    //
+    // 两个公式在**生产上**相等（装配点给 scope 的 workspace 就是
+    // `paths.workspace(spec.id())`），但相等不等于同源：
+    // 写两份就是在赌它们永远相等。
+    //
+    // `scope.fs()` 里面就是 `FsScope::new(self.workspace)` ——
+    // 跟 `read`/`write`/`bash` 拿到的**是同一个值**。
+    // 取它的根 ⇒「同名同义」在结构上成立，不靠注释保证。
+    //
+    // ## 为什么不借 `FsScope` 去管权限
+    //
+    // `browser` 可以开**任何**本地文件（家外的产物、系统临时文件都行）——
+    // 它不需要也不应该有 `FsScope` 的路径围栏。这里只取那个**目录字符串**
+    // 当基准，门没变窄也没变宽。
+    //
+    // ⚠ `agent_id` 为 `None`（`LegionScope::bare()`）⇒ 不传，保持旧行为。
+    let agent_home = scope.agent_id().map(|_| scope.fs().root().to_path_buf());
     set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new(
         browser_profile,
+        agent_home,
     )));
     // ⭐ 抓网页正文（issue #441）—— **纯 HTTP**，不占浏览器会话。
     //
