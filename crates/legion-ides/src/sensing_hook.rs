@@ -102,7 +102,7 @@ use ides_core::ctx::{TailBlock, TailLifetime, TurnCtx};
 use ides_core::hook::Stage;
 use ides_core::Hook;
 use legion_core::sensing::{
-    compose, HostnameSensor, LegionSensor, PlatformSensor, Reading, Sensor, TimeSensor,
+    compose, BuildSensor, HostnameSensor, LegionSensor, PlatformSensor, Reading, Sensor, TimeSensor,
 };
 
 /// ⭐ 注入用的块名。
@@ -132,9 +132,13 @@ impl SensingHook {
     /// | 顺序 | sensor | 为什么在这个位置 |
     /// |---|---|---|
     /// | 1 | `legion` | **整个进程一个值**（#283） |
-    /// | 2 | `platform` | 一辈子不变 |
-    /// | 3 | `hostname` | 一辈子不变（进程内缓存） |
-    /// | 4 | `time` | **每分钟变** → 靠后 |
+    /// | 2 | `build` | **这一份二进制一个值**（#963）—— 编出来就定死，进程内不变 |
+    /// | 3 | `platform` | 一辈子不变 |
+    /// | 4 | `hostname` | 一辈子不变（进程内缓存） |
+    /// | 5 | `time` | **每分钟变** → 靠后 |
+    ///
+    /// ⚠️ `build` 跟 `legion` 排在一起的理由：两个都是「**我是谁**」（版本 / 哪一份代码），
+    /// 而且**都只在换了二进制时才变** —— 进程活着期间一个字符都不动 ⇒ 前缀最稳。
     ///
     /// ⚠️ `session-focus` 需要 agent 身份和状态源，所以**不在**这里 ——
     /// 装配方自己构造并用 [`Self::with_session_focus`] 追加到末尾。
@@ -144,6 +148,7 @@ impl SensingHook {
     pub fn default_sensors() -> Vec<Arc<dyn Sensor>> {
         vec![
             Arc::new(LegionSensor),
+            Arc::new(BuildSensor),
             Arc::new(PlatformSensor),
             Arc::new(HostnameSensor),
             Arc::new(TimeSensor),
@@ -1034,6 +1039,17 @@ mod tests {
         assert!(
             sp.contains(&format!("legion: {}", env!("CARGO_PKG_VERSION"))),
             "实际：{sp}"
+        );
+
+        // #963：`build:` 真进了 prompt，而且是**带 sha 的完整值**。
+        //
+        // ⚠️ 这里守的是「接线」（默认清单里真的有它），不是值能不能用 ——
+        //    值的形状由 `sensing.rs::build_sensor_reports_a_usable_sha_and_time` 守。
+        //    两段各一条：单测测函数，真装配路径测接线。
+        assert!(
+            sp.contains(&format!("build: {}", legion_core::sensing::BUILD_ID)),
+            "默认感知里没有 build 行（或值没走同一份常量）—— \
+             意味着 agent 又回到「分不清这一包是哪份代码」的状态。实际：{sp}"
         );
 
         // ⚠️ 默认清单**不该**有路径 —— 身份锚已经说过（t1 真机踩出来的坑）

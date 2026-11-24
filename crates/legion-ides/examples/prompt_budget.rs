@@ -71,8 +71,8 @@ use ides_core::gnm::{Canon, Chat, MemoryQuery, RedbStore};
 use ides_core::{GnmMemory, Memory};
 use legion_core::domain::agent::{AgentIdentity, AgentSpec};
 use legion_core::sensing::{
-    compose, AgentLevelSensor, AgentMemorySource, HostnameSensor, LegionSensor, PlatformSensor,
-    Sensor, TimeSensor,
+    compose, AgentLevelSensor, AgentMemorySource, BuildSensor, HostnameSensor, LegionSensor,
+    PlatformSensor, Sensor, TimeSensor,
 };
 use legion_ides::memory_view::LegionMemoryView;
 use legion_ides::system_prompt_for;
@@ -277,6 +277,7 @@ async fn main() -> Result<()> {
         None => {
             let sensors: Vec<Box<dyn Sensor>> = vec![
                 Box::new(LegionSensor),
+                Box::new(BuildSensor),
                 Box::new(PlatformSensor),
                 Box::new(HostnameSensor),
                 Box::new(AgentLevelSensor::new(
