@@ -2050,8 +2050,38 @@ const MOCK_STOPWATCH_HTML = `<!doctype html>
 // 这是 #656 的教训：mock 手写 camelCase 掩盖了真实现是 snake_case，
 // 害得 CI 全绿但真环境字段全 undefined。**夹具不是想象，是实测的副本。**
 
-/** 档位（实测 dev 服 2026-11-18，三档单价全同 ¥0.10）。 */
+/**
+ * 档位 —— ⚠️ **这是副本，权威在 dgc**：`services/payment/plans.py` 的 `PLANS`。
+ *
+ * | code | 名称 | 积分 | 售价 |
+ * |---|---|---|---|
+ * | `starter-mini` | 尝鲜包 | 50 | ¥5 | （首充档，煊 2026-11-24 确认：**公开的，不是 hidden**）|
+ * | `starter` | 体验包 | 500 | ¥50 |
+ * | `standard` | 标准包 | 1,000 | ¥100 |
+ * | `pro` | 专业包 | 3,000 | ¥300 |
+ *
+ * ## ⚠️ 为什么只有 4 档，`sandbox` 不在这里
+ *
+ * `/plans` 返回的是 dgc `public_plans()` —— **过滤掉 `hidden` 的**。
+ * `sandbox`（¥1 联调档）是唯一 hidden 的那个，所以它不该出现在这里。
+ *
+ * ⚠️ 隐藏 ≠ 禁用（知道 code 仍能下单），所以**别把这条当成安全边界**。
+ *
+ * ## ⚠️ 上一版少了 `starter-mini`，而且注释把它记反了
+ *
+ * 上一版是 3 档，注释写「实测 dev 服 2026-11-18，三档」—— 但那天的实测
+ * 打的是一个**没重启的 dev 服**：dgc 侧 `starter-mini` 是 11-18 16:25 提交的
+ * （`be63d85`「新增 starter-mini 尝鲜包 ¥5/50 积分（4 档公开）」），
+ * 而这张表是 11-18 16:44 写的 —— **只差 19 分钟，但看的是旧进程**。
+ *
+ * 我在 #814 里还把它写成「含 hidden 的 `starter-mini`」 —— 也错了，
+ * hidden 的是 `sandbox`。两处都在 2026-11-24 更正。
+ *
+ * ⇒ **判据：测「服务端有什么」不能只信一次 curl 的结果，还要问「这个进程跑的是哪个 commit」。**
+ *    同族：#656（mock 手写 camelCase 掩盖真实现是 snake_case）。
+ */
 const MOCK_PAYMENT_PLANS: import("../account/payment").PaymentPlan[] = [
+  { code: "starter-mini", name: "尝鲜包", credits: 50, amountCents: 500, amountYuan: "¥5", unitPriceYuan: "¥0.10" },
   { code: "starter", name: "体验包", credits: 500, amountCents: 5000, amountYuan: "¥50", unitPriceYuan: "¥0.10" },
   { code: "standard", name: "标准包", credits: 1000, amountCents: 10000, amountYuan: "¥100", unitPriceYuan: "¥0.10" },
   { code: "pro", name: "专业包", credits: 3000, amountCents: 30000, amountYuan: "¥300", unitPriceYuan: "¥0.10" },
