@@ -22,12 +22,32 @@
 //! ⚠️ 上面两条"坑"都是实测撞出来的（见 `examples/mcp_*_probe.rs`），不是照文档猜的。
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::domain::mcp::{McpError, McpTransport};
+
+/// 读线程往上送的一条东西（#857）。
+///
+/// ⚠️ `Eof` 必须和「空行」分开：协议里空行要**跳过**，而 EOF 是「进程没了」——
+/// 混成一个信号会让其中一边判错。线程也没法直接返错，只能把 `io::Error` 传上来。
+enum ReadEvent {
+    Line(String),
+    Eof,
+    ReadErr(std::io::Error),
+}
+
+/// 把预算写成人话（`120s` / `400ms`）。
+fn fmt_budget(d: Duration) -> String {
+    if d.as_secs() >= 1 {
+        format!("{}s", d.as_secs())
+    } else {
+        format!("{}ms", d.as_millis())
+    }
+}
 
 /// 一条连上 server 的通道。
 ///
@@ -119,7 +139,14 @@ pub trait Transport: Send {
 pub struct StdioTransport {
     child: Child,
     stdin: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    /// ⭐ **读线程送上来的行**（#857）。
+    ///
+    /// 为什么不是直接的 `BufReader`：管道上的 `read_line` **不可取消**，
+    /// 同步调它就是「server 不回包 ⇒ 永远不返回」。把它挪到线程里，
+    /// 这边就能 `recv_timeout`。线程的退出条件见 [`StdioTransport::spawn_with_timeout`]。
+    lines: Receiver<ReadEvent>,
+    /// 读线程句柄 —— `Drop` 里 join（只在「进程真收干净了」时）。
+    reader_thread: Option<std::thread::JoinHandle<()>>,
     label: String,
     /// ⭐ **这个子进程的进程组**（语义在 [`crate::spawn::ProcessGroup`]）。
     ///
@@ -145,6 +172,12 @@ pub struct StdioTransport {
     /// 而 `fs_tools.rs` 另有一套 `SIGKILL` + 有界宽限。两套语义不一致，
     /// 而且是那个先踩过坑的（`fs_tools.rs`）反而更成熟。现在两处共用一套。
     group: crate::spawn::ProcessGroup,
+
+    /// 一次 `request`（写 + 读）最多等多久 —— **#857 的保险丝**。
+    ///
+    /// 生产路径恒为 [`STDIO_CALL_TIMEOUT`]；测试可以传小的（`spawn_with_timeout`）。
+    /// 语义与「HTTP 的 `timeout_global`」同源：**一次工具调用的上限**。
+    call_timeout: std::time::Duration,
 }
 
 /// Drop 里给 `SIGTERM` 多久。
@@ -158,6 +191,24 @@ pub struct StdioTransport {
 /// 总预算 = 300ms + KILL_GRACE(200ms) = **500ms 上限**，再顽固也不多等。
 const DROP_TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// 一次 stdio `tools/call` 最多等多久（#857）。
+///
+/// ## 为什么必须有
+///
+/// `read_line` 在管道上**没有任何时限**。一个能握手、能 `tools/list`、
+/// 但 `tools/call` 永不回包的 server，会让这次调用**永远不返回**
+/// （而 `legion_mcp list` 照样 2ms 回、界面一片绿）。
+///
+/// ## 为什么取这个数
+///
+/// **跟 [`HTTP_TIMEOUT_GLOBAL`] 同值** —— 不是巧合，是构造性的：
+/// 「一次工具调用的上限」应该只有**一个**答案，否则同一个工具换个 transport
+/// 就有两套耐心。数值的来源与实测见那个常量的注释。
+///
+/// ⚠️ 它管的是「**这一次我不等了**」，不是「这个 server 死了」——
+/// 超时**不杀进程**（慢 ≠ 死）。迟到的响应靠 JSON-RPC 的 id 配对跳过。
+pub const STDIO_CALL_TIMEOUT: std::time::Duration = HTTP_TIMEOUT_GLOBAL;
+
 impl StdioTransport {
     /// spawn 一个 server 进程，拿到它的 stdin/stdout。
     ///
@@ -167,6 +218,18 @@ impl StdioTransport {
         command: &str,
         args: &[String],
         env: &[(String, String)],
+    ) -> Result<Self, McpError> {
+        Self::spawn_with_timeout(command, args, env, STDIO_CALL_TIMEOUT)
+    }
+
+    /// 同 [`Self::spawn`]，但**换掉一次调用最多等多久**（测试用）。
+    ///
+    /// ⚠️ 只有「等多久」可换 —— 进程、进程组、stdin/stdout 的所有权逻辑完全同一份。
+    pub fn spawn_with_timeout(
+        command: &str,
+        args: &[String],
+        env: &[(String, String)],
+        call_timeout: std::time::Duration,
     ) -> Result<Self, McpError> {
         let mut cmd = Command::new(command);
         cmd.args(args)
@@ -205,12 +268,51 @@ impl StdioTransport {
             .stdout
             .take()
             .ok_or_else(|| McpError::Spawn("拿不到 stdout".into()))?;
+
+        // ⭐⭐ **把读取挪到自己的线程**（#857）
+        //
+        // 原来的写法是同步 `read_line`，那是**不可取消**的：
+        // server 不回包 ⇒ 这次调用永远不返回，而 `list` 照样 2ms 回（界面一片绿）。
+        //
+        // 现在：读线程只管把行往上送，**等多久是调用方的事**（`recv_timeout`）。
+        // ⇒ 超时既不杀进程（慢 ≠ 死），也不把连接搞废：
+        //   迟到的响应还在 channel 里，下一轮按 id 跳过。
+        //
+        // ⚠️ 线程在两种情况下退出：
+        //   1. stdout EOF / 读出错（进程死了）
+        //   2. `send` 失败（`Receiver` 被 drop ⇒ 我们这边已经不要了）
+        //   第 2 条保证 `Drop` 之后线程不会不死不活地守着一个没人要的管道。
+        let (tx, lines) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(ReadEvent::Eof);
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(ReadEvent::Line(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ReadEvent::ReadErr(e));
+                        break;
+                    }
+                }
+            }
+        });
+
         Ok(Self {
             child,
             stdin,
-            reader: BufReader::new(stdout),
+            lines,
+            reader_thread: Some(reader_thread),
             label: format!("{command} {}", args.join(" ")),
             group,
+            call_timeout,
         })
     }
 
@@ -230,19 +332,46 @@ impl StdioTransport {
             .map_err(|e| McpError::Transport(format!("flush 失败：{e}")))
     }
 
-    /// 读一条 **id 匹配**的响应；路过的其它消息（notification）**记下来但不当响应**。
+    /// 读一条 **id 匹配**的响应；路过的其它消息（notification）**不当响应**。
+    ///
+    /// ## ⭐ #857：这里**有界**
+    ///
+    /// 读取发生在**独立线程**里（见 [`Self::spawn_with_timeout`]），本函数只是
+    /// `recv_timeout`。超时就返回错误 —— **不杀进程**（慢 ≠ 死），
+    /// server 之后送来的那条响应还在 channel 里，下一轮按 id 跳过。
+    ///
+    /// ⚠️ 预算盖的是**整次** `read_response`（含中途跳过的 notification），
+    /// 不是「每读一行重新计时」—— 否则一个每秒推一条通知的 server 能让它永不超时。
     fn read_response(&mut self, want_id: i64) -> Result<Value, McpError> {
+        let deadline = std::time::Instant::now() + self.call_timeout;
         loop {
-            let mut line = String::new();
-            let n = self
-                .reader
-                .read_line(&mut line)
-                .map_err(|e| McpError::Transport(format!("读管道失败：{e}")))?;
-            if n == 0 {
-                return Err(McpError::Handshake(
-                    "server 关掉了 stdout（进程退了？）".into(),
-                ));
-            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let ev = match self.lines.recv_timeout(left) {
+                Ok(ev) => ev,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(McpError::Transport(format!(
+                        "stdio server 在 {} 内没有回应（这次不等了；进程没被杀，下次调用照常发）",
+                        fmt_budget(self.call_timeout)
+                    )))
+                }
+                // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(McpError::Handshake(
+                        "server 关掉了 stdout（进程退了？）".into(),
+                    ))
+                }
+            };
+            let line = match ev {
+                ReadEvent::Line(l) => l,
+                ReadEvent::Eof => {
+                    return Err(McpError::Handshake(
+                        "server 关掉了 stdout（进程退了？）".into(),
+                    ))
+                }
+                ReadEvent::ReadErr(e) => {
+                    return Err(McpError::Transport(format!("读管道失败：{e}")))
+                }
+            };
             let t = line.trim();
             if t.is_empty() {
                 continue;
@@ -256,7 +385,7 @@ impl StdioTransport {
                 return Ok(v);
             }
             // ⭐ 其它消息：server 主动推的 notification（如 list_changed）、
-            //    或别轮的响应。**不消费**，继续等我们的那条。
+            //    或**上一轮超时放弃后迟到的那条响应**。都不消费，继续等我们的那条。
         }
     }
 }
@@ -366,6 +495,19 @@ impl Drop for StdioTransport {
                 "MCP server 回收后仍在运行（预算内没等到它退）"
             );
         }
+
+        // ⭐ #857：读线程的收尾。
+        //
+        // 正常路径：进程被收了 ⇒ stdout 关了 ⇒ 线程读到 EOF 自己退 ⇒ join 立刻返回。
+        // ⚠️ **异常路径不能 join**：`StillRunning` 意味着进程没收干净、stdout 可能还开着，
+        //    那时线程还阻塞在 `read_line` 里，join 会把这个 `Drop` **永久卡住** ——
+        //    那比原来的 bug 更糟（原来卡的只是调用方，现在连卸都卸不掉）。
+        //    所以那边直接 detach：`self.lines` 随后被 drop ⇒ 线程下次 `send` 失败就退。
+        if outcome != crate::spawn::ReapOutcome::StillRunning {
+            if let Some(h) = self.reader_thread.take() {
+                let _ = h.join();
+            }
+        }
     }
 }
 
@@ -391,10 +533,15 @@ impl Drop for StdioTransport {
 /// 120s ≈ 现有最慢工具的 **12 倍**余量：正常慢工具不会被误杀，
 /// 而最坏情况从「永久」变成「锁 120s」。要改就是改这一个常量。
 ///
-/// ⚠️ **这个常量只管 HTTP。stdio 那条没有任何超时**（#857）：
-/// 管道上的 `read_line` 阻塞且不可取消，唯一打断手段是杀进程组
-/// ⇒ 它在 stdio 上只能当「进程死没死」的保险丝，不能拿来控耗时。
-/// 所以别处凡是写「`tools/call` 最长 120s」的，都只对 HTTP 成立。
+/// ⚠️ **stdio 也用它**（#857 之后）：`STDIO_CALL_TIMEOUT` 直接取这个值。
+/// 不是巧合，是「一次工具调用的上限」只该有**一个**答案 —— 否则同一个工具换个
+/// transport 就有两套耐心。
+///
+/// 但 **stdio 的实现手段完全不同**：HTTP 是 per-request 覆盖 `ureq` 的超时，
+/// 请求还能被真的取消；stdio 的管道 `read_line` 阻塞且不可取消，
+/// 所以那边把**读**挪进独立线程、主线程 `recv_timeout` ——
+/// 超时只是「这次我不等了」，**进程照跑、迟到的响应按 id 跳过**。
+/// 详见 [`STDIO_CALL_TIMEOUT`]。
 pub const HTTP_TIMEOUT_GLOBAL: Duration = Duration::from_secs(120);
 
 /// 建连（TCP + TLS 握手）的上限。
@@ -1263,5 +1410,215 @@ mod tests {
 
         assert!(took < SHOULD_HAVE_RETURNED, "body 阶段也会卡死：{took:?}");
         assert!(msg.contains("请求超时"), "应报「请求超时」，实际：{msg}");
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // 🐛 #857：stdio 的 tools/call 必须**有界**
+    // ═══════════════════════════════════════════════════════════
+    //
+    // ## 那个 bug（2026-11-24 实测，夹具在 `tests/fixtures/hang_mcp_server.py`）
+    //
+    // 一个能握手、能 `tools/list`、但 `tools/call` 永不回包的 stdio server：
+    //
+    //     initialize  => Ok        （所以它进得了 Ready）
+    //     tools/list  => Ok        （所以界面上有工具、一片绿）
+    //     tools/call  => **8 秒了还没返回**，全链零兜底
+    //
+    // 根因：`read_line` 在管道上阻塞且**不可取消**。唯一能打断它的是杀进程组，
+    // 可那会把「慢」变成「死」（有状态的 server 重建 = 清库）。
+    //
+    // ⇒ 修法不是杀进程，是**把读取挪到自己的线程**：主线程只 `recv_timeout`。
+    //    超时了这次就不等，而 server 照旧活着、连接照旧能用。
+    //
+    // ## 判据的形状（五条，各挡一种错法）
+    //
+    // 1. **有界**   —— silent server + 400ms 预算 ⇒ 报错，不许挂着
+    // 2. **不误伤** —— 正常回包的调用一分不多等
+    // 3. **慢≠死** —— 超时后进程还活着、连接还能用（挡「拿 kill 实现超时」）
+    // 4. **不串台** —— 迟到的响应不许被当成本次的答案
+    // 5. **反向控制** —— 预算设成 1 小时 ⇒ 它就该继续挂着
+    //    （否则「返回了」可能根本不是 timeout 的功劳）
+
+    /// 探针 = 仓里现成的 `tests/fixtures/hang_mcp_server.py`（`echo` 快回、`hang` 挂住）。
+    ///
+    /// ⚠️ 用它而不是新写一个，是因为它带 `LEGION_FIXTURE_MARK`：
+    /// 测试能证明「hang **真的进去了**」，而不是靠「没回包」**推断**它卡住了。
+    /// （#812 那条测试踩过：不造出条件就量，绿了也是假绿。）
+    fn hang_probe(
+        hang_secs: u32,
+        budget: Duration,
+        tag: &str,
+    ) -> (StdioTransport, std::path::PathBuf) {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hang_mcp_server.py");
+        // ⚠️ 带 pid + 纳秒：并行跑的测试会撞同一个路径，那会等到**别人的**标记。
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mark = std::env::temp_dir().join(format!(
+            "legion-857-{tag}-{}-{nanos}.mark",
+            std::process::id()
+        ));
+        let env = vec![
+            (
+                "LEGION_FIXTURE_MARK".to_string(),
+                mark.to_string_lossy().into_owned(),
+            ),
+            (
+                "LEGION_FIXTURE_HANG_SECS".to_string(),
+                hang_secs.to_string(),
+            ),
+        ];
+        let t = StdioTransport::spawn_with_timeout(
+            "python3",
+            &[script.to_string_lossy().into_owned()],
+            &env,
+            budget,
+        )
+        .expect("spawn 探针失败");
+        (t, mark)
+    }
+
+    /// 等标记文件里出现某个词（最多 `within`）。
+    fn wait_for_mark(mark: &std::path::Path, what: &str, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if let Ok(s) = std::fs::read_to_string(mark) {
+                if s.contains(what) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn silent_stdio_call_is_bounded() {
+        let (mut t, mark) = hang_probe(5, Duration::from_millis(400), "bounded");
+        let started = Instant::now();
+        let err = t
+            .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
+            .expect_err("#857 复发了：调用没返回错误，说明它又挂住了");
+        let took = started.elapsed();
+
+        // ⭐ 命门：那个调用**真的**卡住了（不是探针压根没进去）
+        assert!(
+            wait_for_mark(&mark, "hang-entered", Duration::from_secs(2)),
+            "hang 没真的进去 ⇒ 这条测试不算数"
+        );
+        assert!(
+            took < Duration::from_secs(2),
+            "应该 ~400ms 就放弃，实际等了 {took:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("没有回应"),
+            "错误得说清是「不回应」，不是笼统的传输错：{msg}"
+        );
+        // ⚠️ 必须是 `Transport` 而不是 `Protocol` —— 后者在
+        //    `decide_after_failure` 里会被当成「server 说了话」直接上抛，不走保活。
+        assert!(
+            matches!(err, McpError::Transport(_)),
+            "错误分类不对（会让上面那层不走保活）：{err:?}"
+        );
+    }
+
+    /// 负控：正常回包的调用**一分不多等**。
+    #[test]
+    fn fast_stdio_call_is_not_affected() {
+        let (mut t, _mark) = hang_probe(5, Duration::from_millis(400), "fast");
+        let r = t
+            .request(
+                1,
+                "tools/call",
+                json!({"name": "echo", "arguments": {"text": "hi"}}),
+            )
+            .expect("正常回包不该超时");
+        assert_eq!(r["result"]["content"][0]["text"], "echo: hi");
+    }
+
+    /// ⭐ **慢≠死** —— 这条挡住「用 kill 进程组来实现超时」那种写法。
+    ///
+    /// 杀掉一个只是慢的 server，会把它会成功的调用说成失败、还会丢掉它的状态
+    /// （有状态的 server 重建 = 清库）。超时只该意味着「**这一次我不等了**」。
+    #[test]
+    fn timeout_does_not_kill_the_server() {
+        // 1s 回包 vs 800ms 预算 ⇒ 第一次必超时
+        let (mut t, mark) = hang_probe(1, Duration::from_millis(800), "alive");
+        assert!(
+            t.request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
+                .is_err(),
+            "1s > 800ms，第一次必须超时"
+        );
+        assert!(
+            wait_for_mark(&mark, "hang-entered", Duration::from_secs(2)),
+            "hang 没真的进去 ⇒ 这条测试不算数"
+        );
+        assert!(t.is_alive(), "超时不该杀掉进程 —— 慢 ≠ 死");
+
+        // 等它把那次慢调用做完（hang_secs=1）—— 响应会迟到，但迟到不能把连接搞废
+        assert!(
+            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(5)),
+            "探针没走完 hang"
+        );
+        let after = t.request(
+            2,
+            "tools/call",
+            json!({"name": "echo", "arguments": {"text": "after"}}),
+        );
+        assert!(
+            after.is_ok(),
+            "超时之后连接应该还能用：{:?}",
+            after.err().map(|e| e.to_string())
+        );
+    }
+
+    /// ⭐ **不串台** —— 超时放弃了，但 server 后来把响应送来了。
+    ///
+    /// 那条迟到的响应绝不能当成下一个请求的答案（否则调 A 工具拿到 B 工具的结果）。
+    #[test]
+    fn late_response_does_not_poison_the_next_call() {
+        let (mut t, mark) = hang_probe(1, Duration::from_millis(800), "late");
+        // 1 号超时（探针还在睡）
+        assert!(t
+            .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
+            .is_err());
+        // 等 1 号的响应真的送达 —— 此刻它在读线程手里是「没人要的旧包」
+        assert!(
+            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(5)),
+            "1 号的响应还没回来 ⇒ 测不到「迟到」"
+        );
+
+        let r = t
+            .request(
+                2,
+                "tools/call",
+                json!({"name": "echo", "arguments": {"text": "after"}}),
+            )
+            .expect("2 号应该成功");
+        assert_eq!(r["id"], 2, "拿到的是别人的响应（串台了）：{r}");
+        assert_eq!(r["result"]["content"][0]["text"], "echo: after");
+    }
+
+    /// ⭐ 反向控制：**没有预算就真的会一直等**。
+    ///
+    /// 上面几条的「返回了」必须证明是 `call_timeout` 的功劳 —— 否则可能是
+    /// 别的东西（探针自己崩了、管道断了）让它提前返回。
+    #[test]
+    fn without_a_budget_it_keeps_waiting() {
+        let (mut t, _mark) = hang_probe(5, Duration::from_secs(3600), "nobudget");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                t.request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
+                    .is_ok(),
+            );
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(400)).is_err(),
+            "预算 1 小时却在 400ms 内返回了 —— 那不是 timeout 在起作用"
+        );
     }
 }

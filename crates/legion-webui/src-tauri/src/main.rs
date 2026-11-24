@@ -71,7 +71,7 @@ impl legion_core::WorkbenchCaller for TauriWorkbenchCaller {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, legion_core::domain::mcp::McpError> {
         // ⭐ **绝不能拿着整把 manager 锁去调工具**（#812）：
-        //    `tools/call` 是一次真往返（HTTP 最多 120s、stdio 无期），拿全程锁的话
+        //    `tools/call` 是一次真往返（最长 120s，HTTP/stdio 同值），拿全程锁的话
         //    一个 server 不吭声 = 全平台的 MCP 操作一起卡。
         //    `call_tool_shared` 内部是「短锁拿句柄 → 锁外调 → 需要时短锁救一次」。
         legion_core::mcp::manager::call_tool_shared(&self.mcp, server_id, tool, args)
@@ -1493,7 +1493,7 @@ async fn call_mcp_tool(
     state: tauri::State<'_, PlatformState>,
 ) -> Result<serde_json::Value, String> {
     with_mcp_shared(&state, move |mcp| {
-        // ⚠️ 这一次可能很久（HTTP 最多 120 秒；stdio 无期）—— 绝不能在整把锁里做。
+        // ⚠️ 这一次可能很久（最长 120 秒，HTTP/stdio 同值）—— 绝不能在整把锁里做。
         legion_core::mcp::manager::call_tool_shared(mcp, &id, &tool, args)
             .map_err(|e| e.to_string())
     })
@@ -3735,7 +3735,7 @@ mod mcp_lock_gate {
     //! # 为什么需要一条闸门
     //!
     //! `Arc<Mutex<McpManager>>` 是**全平台一把**的锁，而 `tools/call` 是一次
-    //! 真往返（HTTP 最多 120s、stdio 无期）、`start` 是 spawn + 握手（最长 30s）。拿着它做这些事，
+    //! 真往返（最长 120s，HTTP/stdio 同值）、`start` 是 spawn + 握手（最长 30s）。拿着它做这些事，
     //! 一个坏 server 就能让所有人的 MCP 操作排队。
     //!
     //! 2026-11-22 拆了锁（`call_tool_shared` / `read_ui_shared` / `start_one_shared`），
@@ -3758,7 +3758,7 @@ mod mcp_lock_gate {
 
     /// 违规形状：**真往返方法**被直接调在 `m` 上。
     const FORBIDDEN: &[&str] = &[
-        ".call_tool(",     // 调工具（HTTP 最多 120s、stdio 无期）
+        ".call_tool(",     // 调工具（最长 120s，HTTP/stdio 同值）
         ".read_ui(",       // 读 UI 资源（同样一次真往返）
         ".read_resource(", // 更底层的那一个
         ".start(",         // spawn + 握手（最长 30s）
