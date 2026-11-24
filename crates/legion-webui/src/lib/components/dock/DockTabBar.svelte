@@ -7,14 +7,37 @@
    * 状态在 `lib/workbench/store.svelte.ts`，这里只画 `tabs` 并把人点了哪个
    * **泊位 id** 交给上层的回调。判据（一票否决）见 #239：
    *
-   * > 容器里 `grep -n "tabs\["` 和 `grep -n "= \\[\\\\.\\\\.\\\\.tabs"` 必须 0 命中。
+   * > 容器里 `grep -n "tabs\["` 和 `grep -n "= \[\.\.\.tabs"` 必须 0 命中。
    *
-   * ## 为什么不嵌套按钮
+   * ## ⚠️⚠️ 2026-11-24 返工：原来这里是**手搓的** `div role="tablist"` + Button
    *
-   * tab 有**两个独立动作**（切过去 / 关掉它）。若把整个 tab 做成一个
-   * `<button>`，里面的 ✕ 就成了 `<button>` 套 `<button>` —— HTML 非法，
-   * 浏览器会把内层提到外面，点击行为变得不可预测。
-   * ⇒ 外层是 `<div role="tab">`，里面**并排两个** Button 基元。
+   * 煊当场纠正：「你这个 tab 样式不是 shadcn-svelte 的组件样式」。他是对的 ——
+   * `AGENTS.md` §2.3 铁律 4 / shadcn-svelte skill 第 0 条：**有现成组件就必须用，
+   * 禁止手搓控件**。仓库里 `ui/tabs`（含 `line` 变体）、`ui/badge` 一直都在，
+   * 我却连查都没查。
+   *
+   * 代价很具体：手搓时「选中态」只能自己想办法（我先在下面叠了一条亮线），
+   * 而 `Tabs.List variant="line"` **本来就有**那条线（`after:` 伪元素）。
+   * 手搓的唯一产出就是多一份要维护的判据。
+   *
+   * ## 两层角色分得清
+   *
+   * | 层 | 谁 | 干什么 |
+   * |---|---|---|
+   * | `Tabs.Root` | bits-ui | 受控 `value`、roving tabindex、方向键、`aria-selected` |
+   * | `Tabs.List variant="line"` | 本仓库皮 | `role="tablist"` + 那条底部亮线 |
+   * | `Tabs.Trigger` | 本仓库皮 | 一个 tab 的**切换**动作 |
+   * | `Button`（✕） | 本仓库皮 | 同一个泊位的**关闭**动作 |
+   *
+   * ## ⚠️ 为什么 ✕ 在 Trigger **外面**
+   *
+   * tab 有**两个独立动作**（切过去 / 关掉它）。`Tabs.Trigger` 渲染出来是
+   * `<button role="tab">`；把 ✕ 塞进它里面就是 `<button>` 套 `<button>` ——
+   * HTML 非法，浏览器会把内层提出来，点击行为不可预测。
+   * ⇒ 每个 tab 包一层 `.tab`，**并排两个**控件。
+   *
+   * ⚠️ 这一层 `div` 不破坏 bits-ui 的键盘导航：Trigger 是自己向 context 注册的，
+   * 不看 DOM 父子层级，注册顺序 = DOM 顺序。真机验过左右方向键。
    *
    * ## ＋ 为什么在 0 tab 时置灰
    *
@@ -43,6 +66,8 @@
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import * as Tabs from "$lib/components/ui/tabs/index.js";
 
   interface Props {
     tabs: Tab[];
@@ -75,7 +100,7 @@
   }
 
   /**
-   * tab 上那个小方块里的字 —— 就是启动台卡片上的同一个 `app.badge`。
+   * tab 上那个 Badge 里的字 —— 就是启动台卡片上的同一个 `app.badge`。
    *
    * 有了它，人在 tab 条上一眼就能认出「这条是哪份东西」，不必读文字
    * （两个 tab 都叫「文档」时，文字本身也分不出区别）。
@@ -90,9 +115,20 @@
 
   const addDisabled = $derived(tabs.length === 0);
   const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);
+
+  /**
+   * 受控 value：`null`（0 tab）时给空串 —— `Tabs.Root` 的 `value` 不接受 null。
+   *
+   * ⚠️ 回写时**只在真的换了个人**时才回调：bits-ui 在某些路径上会带着同一个值
+   * 再喊一次，直接透传会让 `onActivate` 白跑一趟（store 那边会重排 active）。
+   */
+  const value = $derived(activeId ?? "");
+  function handleChange(next: string) {
+    if (next && next !== activeId) onActivate(next);
+  }
 </script>
 
-<div class="bar" role="tablist" data-testid="dock-tabbar">
+<div class="bar" data-testid="dock-tabbar">
   {#if onBackToChat}
     <Button
       variant="ghost"
@@ -103,48 +139,60 @@
       data-back
       onclick={onBackToChat}
     >
-      <ChevronLeft class="size-4" />
+      <ChevronLeft data-icon="inline-start" />
     </Button>
   {/if}
 
-  {#each tabs as tab (tab.id)}
-    <div
-      class="tab"
-      role="presentation"
-      data-active={tab.id === activeId ? "1" : undefined}
-      data-tab={tab.id}
-      data-kind={tab.target.kind}
+  <!--
+    ⚠️ `Tabs.Root` 只包 tab 条 —— 内容区在 `DockPane` 里按 `activeApp` 分派。
+       不把内容包进 `Tabs.Content`：那个分派是「启动台 / 住户」两支，
+       跟 tab 是两件事（blank tab 也画启动台）。包进来会造出第二处判据。
+  -->
+  <Tabs.Root value={value} onValueChange={handleChange} class="min-w-0 flex-1">
+    <!--
+      ⚠️ 这层是**布局**（撑满 42px、内容宽、多了横向滚），所以走 utility 而不是 scoped CSS。
+         scoped CSS 匹配不到：`class` 是传给 `Tabs.List` 子组件的，Svelte 静态分析
+         看不到它被用（写 scoped 的话 svelte-check 直接报 unused selector，而且**真不生效**）。
+      滚动条用 arbitrary variant 隐掉 —— tab 条上出现一条灰杠太吵。
+    -->
+    <Tabs.List
+      variant="line"
+      class="h-full items-stretch justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      <Button
-        variant="ghost"
-        size="sm"
-        class="tab-name"
-        role="tab"
-        aria-selected={tab.id === activeId}
-        onclick={() => onActivate(tab.id)}
-      >
-        {#if badgeOf(tab)}
-          <span class="badge" aria-hidden="true">{badgeOf(tab)}</span>
-        {/if}
-        <span class="label">{labelOf(tab)}</span>
-      </Button>
+      {#each tabs as tab (tab.id)}
+        <div class="tab" role="presentation" data-tab={tab.id} data-kind={tab.target.kind}>
+          <Tabs.Trigger
+            value={tab.id}
+            class="tab-name"
+            aria-label={labelOf(tab)}
+            title={labelOf(tab)}
+          >
+            {#if badgeOf(tab)}
+              <Badge variant="secondary" class="tab-badge" data-tab-badge>{badgeOf(tab)}</Badge>
+            {/if}
+            <span class="label">{labelOf(tab)}</span>
+          </Tabs.Trigger>
 
-      <!--
-        ⚠️ 这里原来有两颗图钉（pinned / unpinned 各一颗），2026-11-22 摘掉。
-        剩一个常驻的 `✕` —— 它本来就在，所以「关得掉」这件事没变。
-      -->
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="act"
-        aria-label={t().dock.closeTab}
-        data-close
-        onclick={() => onClose(tab.id)}
-      >
-        <X class="size-3" />
-      </Button>
-    </div>
-  {/each}
+          <!--
+            ⚠️ 这颗 ✕ 必须在 Trigger **外面**（button 套 button 非法，见文件头）。
+               data-active 也跟着挪到这里了 —— 原来挂在 `.tab` 上，现在
+               `Tabs.Trigger` 自己带 `data-active`，外层这份只留给测试和样式。
+          -->
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            class="act"
+            aria-label={t().dock.closeTab}
+            title={t().dock.closeTab}
+            data-close
+            onclick={() => onClose(tab.id)}
+          >
+            <X data-icon="inline-start" />
+          </Button>
+        </div>
+      {/each}
+    </Tabs.List>
+  </Tabs.Root>
 
   <Button
     variant="ghost"
@@ -156,11 +204,15 @@
     data-add
     onclick={onAddBlank}
   >
-    <Plus class="size-4" />
+    <Plus data-icon="inline-start" />
   </Button>
 </div>
 
 <style>
+  /*
+   * 条本身是**布局**：高度对齐聊天头、横向可滚、把三类东西（返回 / tabs / ＋）排开。
+   * 颜色走 shadcn 的语义 token（`border-border`），不再自己点色值。
+   */
   .bar {
     flex: 0 0 var(--h-chathead);
     height: var(--h-chathead);
@@ -169,89 +221,65 @@
     gap: var(--sp-1);
     padding: 0 var(--sp-2);
     border-bottom: 1px solid var(--border-soft);
-    overflow-x: auto;
-    overflow-y: hidden;
-    /* 横向滚但不显示滚动条（tab 条上出现一条灰杠太吵） */
-    scrollbar-width: none;
+    min-width: 0;
   }
 
-  .bar::-webkit-scrollbar {
-    display: none;
-  }
-
+  /*
+   * ⚠️ `Tabs.List` 自带 `h-8` / `gap-1` / `p-[3px]` —— 布局覆盖在模板的 class 里（见上）。
+   */
+  /* 一个泊位 = Trigger（切） + ✕（关），两个并排的独立控件 */
   .tab {
     flex: 0 0 auto;
     display: flex;
     align-items: center;
     max-width: 220px;
-    height: var(--sp-6);
-    border-radius: var(--radius-sm);
-    color: var(--text-3);
   }
 
   /*
-   * ⚠️ 选中的那一格**不能只靠底色**。
-   *
-   * panel 底是 `--sunken`(深色 #101015)。`--accent`(#23232b) 对它的差
-   * 在真机上看几乎不存在 —— 2026-11-24 装修前实测：一整条 tab 上分不出
-   * 哪一个是当前那个。⇒ 叠一条底部亮线（`--text-2`），强度不依赖主题。
+   * ⚠️ 覆盖基元的 `flex-1`：那是给「几个 tab 平分宽度」用的，
+   *   而右栏要的是浏览器那套（内容多宽就多宽，多了横向滚）。
    */
-  .tab[data-active="1"] {
-    background: var(--accent);
-    color: var(--text-1);
-    box-shadow: inset 0 -2px 0 var(--text-2);
-  }
-
-  /*
-   * tab 上的 app 小方块 —— 跟启动台卡片上那个是**同一个字**（`app.badge`）。
-   * 它不参与任何状态判断，只是一个让人不读文字就能认出 tab 的标记。
-   */
-  .badge {
-    flex: 0 0 auto;
-    display: grid;
-    place-items: center;
-    width: var(--sp-4);
-    height: var(--sp-4);
-    font-size: var(--fs-label);
-    font-weight: var(--fw-strong);
-    color: var(--text-3);
-    background: var(--sunken-2);
-    border-radius: var(--sp-1);
-  }
-
-  .tab[data-active="1"] .badge {
-    color: var(--text-2);
-  }
-
   .tab :global(.tab-name) {
+    flex: 0 1 auto;
     min-width: 0;
+    height: 100%;
     justify-content: flex-start;
     gap: var(--sp-1);
-    padding: 0 var(--sp-2);
-    color: inherit;
+    padding: 0 var(--sp-1) 0 var(--sp-2);
+  }
+
+  /*
+   * tab 上的 app 标记。用 `Badge.variant="secondary"` 的形，压小一号 ——
+   * 默认 `h-5 text-xs` 在 42px 的条里太占地方，而它只是「不读字也认得出」的线索。
+   */
+  .tab :global(.tab-badge) {
+    height: auto;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--sp-1);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-strong);
+    line-height: 1.4;
   }
 
   .label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--fs-meta);
   }
 
-  /* tab 上唯一的图标动作（✕）—— 常态安静，不抢 label 的注意力 */
+  /* ✕ 常态安静，不抢 label 的注意力；但**永远在**（没有悬停才露的动作） */
   .tab :global(.act) {
     flex: 0 0 auto;
-    color: var(--text-5);
+    opacity: 0.6;
   }
 
-  /* 选中的那个 tab 上，✕ 可以更清楚一点 —— 但不隐藏（没有悬停才露的动作） */
-  .tab[data-active="1"] :global(.act) {
-    color: var(--text-4);
+  .tab:hover :global(.act),
+  .tab :global(.act):focus-visible {
+    opacity: 1;
   }
 
   .bar :global(.back) {
     flex: 0 0 auto;
-    color: var(--text-3);
     /* 抽屉形态里它和 tab 是两类东西（一个「离开这一栏」、一个「切 tab」）
        —— 靠一段间距分开，不要拿竖线（它会和圆角打架） */
     margin-right: var(--sp-1);
