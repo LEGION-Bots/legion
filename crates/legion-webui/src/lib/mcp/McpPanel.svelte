@@ -96,6 +96,41 @@
      * 重新打开面板就自然刷新了。
      */
     void mcpStore.loadAgents();
+
+    /*
+     * ⭐⭐ **「在飞」那一列要每秒重拉**（#858）。
+     *
+     * ## 为什么非得轮询
+     *
+     * `oldestMs` 是**后端读的时候现算**的（`Instant::now() - started`）。
+     * 界面只拉一次的话，那个数字就**停在打开面板那一刻** ——
+     * 一个冻住的数字比不报更糟：人会看到「已 3 秒」两分钟后还是「已 3 秒」，
+     * 然后得出「没卡」。**这就是最阴的那种静默失效：有反馈，但反馈是假的。**
+     *
+     * ## 为什么是 1 秒，且只在有人压着的时候才拉
+     *
+     * 没人压着时不发请求 —— 正常状态不应该让界面每秒扫一遍盘。
+     * `loadInstalled` 内部还有 `installedLoading` 防重入：上一次没回来就
+     * 跳过这一拍（宁可掉一帧，也不要请求排成队）。
+     *
+     * ## ⚠️ 不是 `$effect`
+     *
+     * 这个文件上面那段注释记了一个真实教训：`$effect` 里调 `loadInstalled()`
+     * 会**自激**（它读 `installedLoading` 又写它 ⇒ 把自己标脏 ⇒ 无限重跑，
+     * 实测 129% CPU、点一下整页卡死）。
+     * **定时器不是状态依赖** —— 它是时间驱动的，不会自激。
+     *
+     * ## ⚠️ 清理用 `onMount` 的返回值，不用再 import `onDestroy`
+     *
+     * 面板切走后组件卸载，不 `clearInterval` 就是一个每秒醒一次、
+     * 永远不死的定时器。
+     */
+    const inFlightTick = setInterval(() => {
+      if (mcpStore.installed.some((s) => s.inFlight)) {
+        void mcpStore.loadInstalled();
+      }
+    }, 1000);
+    return () => clearInterval(inFlightTick);
   });
 
   /*

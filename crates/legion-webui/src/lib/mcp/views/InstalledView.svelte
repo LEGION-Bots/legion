@@ -34,6 +34,14 @@
    */
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   /**
+   * ⭐ #858："有调用在飞"那一行的图标。
+   *
+   * ⚠️ 为什么不用 `loader-circle`（转圈的那个）：转圈 = "正在加载，马上好"，
+   * 而这里要表达的是**"还压着"**，可能压很久。用会转的图标就是在断言
+   * 一个我们不知道的事（慢 ≠ 坏）。**沙漏不转。**
+   */
+  import Hourglass from "@lucide/svelte/icons/hourglass";
+  /**
    * ✓ #686：三个操作用按钮从「手搓 `.btn` 体系」换成了 shadcn 基元。
    *
    * ## `size="default"` 是量出来的，不是猜的
@@ -229,6 +237,37 @@
       </div>
 
       <div class="endpoint">{s.endpoint}</div>
+
+      <!--
+        ⭐⭐ **有调用在飞**（#858）。
+
+        ## 为什么这一行必须存在
+
+        卡住时 `status` 照样 `ready`、`tools` 照样有数 —— 界面一片绿，
+        而 agent 那边早就调不动了。降级 ≠ 修好：以前只能靠人记住
+        "我刚刚叫它干活了"，现在这一行把事实摆出来。
+
+        ## ⚠️⚠️ 三件不能做错的事
+
+        1. **不写"卡住了"、不改 `status`** —— 慢 ≠ 坏（#832：同一个调用
+           7.8s / 50s，跨两个数量级）。这里只有事实，判断留给看的人。
+        2. **不加 `role="status"`** —— 它带 `aria-live`，而这个数字
+           **每秒都在变**，读屏器会一秒念一句。那不是无障碍，是噪音。
+        3. **必须真的每秒变** —— `oldestMs` 是后端读时现算的（见
+           `McpPanel.svelte` 里那个轮询）。不刷的话这行就是个冻住的
+           假数字，比不报更糟：人会以为"这么久都没涨，应该没事"。
+      -->
+      {#if s.inFlight}
+        <div class="inflight">
+          <Hourglass class="size-3 shrink-0" aria-hidden="true" />
+          <span
+            >{t().mcp.inFlight(
+              s.inFlight.calls,
+              Math.floor(s.inFlight.oldestMs / 1000),
+            )}</span
+          >
+        </div>
+      {/if}
 
       {#if open}
         <div class="body">
@@ -677,6 +716,25 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /**
+   * ⭐ 「有调用在飞」（#858）。
+   *
+   * ⚠️ `tabular-nums` 不是装饰：这个数字**每秒变一次**，比例数字会让
+   * 整行宽度跟着跳，看着像界面在抖。等宽数字才稳。
+   *
+   * ⚠️ 颜色用 `--primary`（强调）而**不是** `--danger` —— 在飞 ≠ 出错。
+   * 用红色就是在替用户下判断，而那正是 #832 证明过会错的事。
+   */
+  .inflight {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-3) var(--sp-2) var(--sp-3);
+    font-size: var(--fs-meta);
+    color: var(--primary);
+    font-variant-numeric: tabular-nums;
   }
 
   /* ── 展开区 ── */
