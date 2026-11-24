@@ -50,8 +50,8 @@ struct Entry {
     /// # ⚠️ 为什么是 `Arc<Mutex<McpClient>>` 而不是裸 `McpClient`（#812，2026-11-22）
     ///
     /// 裸的只能通过 `&mut McpManager` 拿 ⇒ **调用方必须握着整把 manager 锁**，
-    /// 而 `tools/call` 是一次真网络/真管道往返（HTTP 最长 `HTTP_TIMEOUT_GLOBAL` / 120s；
-    /// **stdio 没有任何超时**，见 #857）。
+    /// 而 `tools/call` 是一次真网络/真管道往返（HTTP 与 stdio 都是最长
+    /// `HTTP_TIMEOUT_GLOBAL` / 120s，`STDIO_CALL_TIMEOUT` 直接取同一个值，见 #857）。
     /// 于是一个 server 不吭声 ⇒ **全平台**的 MCP 操作全排在这一把锁后面。
     ///
     /// 换成 per-server 的 `Arc<Mutex<…>>` 之后，`tools/call` 期间只锁**这一个 server**，
@@ -65,8 +65,8 @@ struct Entry {
     ///
     /// 原来是靠 `shutdown` 里 `entry.client = None` 的 Drop 收的（一条规则，好）。
     /// 现在 `client` 是 `Arc`：还有调用在用时，Drop 要等到最后一个持有者放手 ——
-    /// 而「用户点了停 / 用户把它删了」不该等一次可能永不返回的调用
-    /// （HTTP 最多 120s，**stdio 无期**）。
+    /// 而「用户点了停 / 用户把它删了」不该等一次长达 120s 的调用
+    /// （HTTP 与 stdio 同值，见 #857）。
     ///
     /// `ProcessGroup` 本身是 `Clone` + `kill()` 幂等（多个 clone 杀的是同一个）
     /// 所以这里存一份、`shutdown` 里直接 `kill()`，**不需要去锁 `client`**。
@@ -83,7 +83,8 @@ struct Entry {
 ///
 /// # 为什么需要它（#858）
 ///
-/// stdio 的 `tools/call` 没有超时（#857）。卡住之后现状是：
+/// `tools/call` 最长 120s（`STDIO_CALL_TIMEOUT`，见 #857）。但这个上限**不杀进程**
+/// ⇒ 一个僵死的 server 会每次调用都耗满 120s、连着耗下去。卡住之后现状是：
 ///
 /// | 出口 | 显示 | 依据 |
 /// |---|---|---|
@@ -422,7 +423,7 @@ impl McpManager {
     /// ② **hold 住**/查进程信息（stdio 时是 pid；http 时是描述）。
     pub fn describe(&self, id: &str) -> Option<String> {
         self.servers.get(id).map(|e| match &e.client {
-            // ⚠️ `try_lock` 而不是 `lock` —— 它可能正被一次调用占着（HTTP 最多 120s，stdio 无期），
+            // ⚠️ `try_lock` 而不是 `lock` —— 它可能正被一次调用占着（最长 120s，HTTP/stdio 同值），
             //    而 `describe` 是 `list`/HUD 那条路上的**读**，不该被一个卡住的调用拖住。
             Some(c) => match c.try_lock() {
                 Ok(c) => c.describe(),
@@ -515,7 +516,7 @@ impl McpManager {
     /// # 为什么要这个
     ///
     /// 以前只能走 `&mut self` ⇒ 调用方必须握着**整把** manager 锁，
-    /// 而 `tools/call` 是一次真往返（HTTP 最多 120s，**stdio 无期**）。一个 server 不吭声，
+    /// 而 `tools/call` 是一次真往返（最多 120s，HTTP/stdio 同值，见 #857）。一个 server 不吭声，
     /// 整个平台的 MCP 操作就全排在那把锁后面（#812）。
     ///
     /// 句柄把「拿连接」和「用连接」拆开：拿的时候短锁，用的时候只锁这一个 server。
@@ -573,7 +574,7 @@ impl McpManager {
     ///
     /// （D11 责任②的落点；清单在 [`Self::capability`] 的 `resources` 里。）
     pub fn read_ui(&mut self, id: &str, uri: &str) -> Result<UiResource, McpError> {
-        // ⚠️ 它也是一次**真往返**（HTTP 最多 120s，**stdio 无期**）—— 跟 `call_tool` 同一个道理，
+        // ⚠️ 它也是一次**真往返**（最长 120s）—— 跟 `call_tool` 同一个道理，
         //    不能拿着整把 manager 锁去做。
         self.handle(id)?.read_ui(uri)
     }
@@ -592,7 +593,7 @@ impl McpManager {
         entry.status = McpServerStatus::Stopped;
         if let Some(g) = group {
             // ⭐ **显式收**：`client` 现在是 `Arc`，还可能被某个正在跑的调用持有 ——
-            //    光靠下面那行 `drop` 要等到最后一个持有者放手（HTTP 最多 120s，stdio 无期）。
+            //    光靠下面那行 `drop` 要等到最后一个持有者放手（最长 120s）。
             //    「用户点了停」不该等一次卡住的调用。`kill()` 幂等，多次杀无害。
             g.kill();
         }
@@ -688,7 +689,7 @@ impl McpManager {
 ///
 /// 原来 `tools/call` 只能走 `McpManager::call_tool(&mut self)` ⇒ 调用方
 /// **必须握着整把 manager 锁**。而它是一次真往返（stdio 读写 / http 请求：
-/// http 最长 `HTTP_TIMEOUT_GLOBAL`，**stdio 无期** —— 见 #857）。
+/// 两者最长都是 `HTTP_TIMEOUT_GLOBAL` / 120s，`STDIO_CALL_TIMEOUT` 同值 —— 见 #857）。
 /// 一个 server 不吭声 ⇒ 全平台的 MCP 操作
 /// 〔`list`、HUD 态势、别的 agent 调别的 server〕全排在这把锁后面。
 ///
@@ -790,7 +791,7 @@ fn lock_manager(
 /// | 段 | 持 manager 锁？ | 多快 |
 /// |---|---|---|
 /// | ① 拿句柄 | ✅ | clone 一个 `Arc` |
-/// | ② 真调用 | ❌ | HTTP 最多 120s、**stdio 无期**（不排别人）|
+/// | ② 真调用 | ❌ | 最长 120s、HTTP/stdio 同值（不排别人）|
 /// | ③ 问进程活不活 | ✅ | 一次 `try_wait` 级的检查 |
 /// | ④ 收尸 + 取配置 | ✅ | 丢 client + `kill()` |
 /// | ⑤ 重连（只在真死时）| ❌ | 最长 `CONNECT_TIMEOUT_SECS`（30s）|

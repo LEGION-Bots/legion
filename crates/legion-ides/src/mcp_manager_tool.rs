@@ -432,7 +432,8 @@ impl LegionMcpTool {
             //
             // ## 为什么非报不可
             //
-            // `tools/call` 在 stdio 上没有超时（#857）。一个调用卡住之后：
+            // `tools/call` 最长 120s（`STDIO_CALL_TIMEOUT`，见 #857）—— 但这个上限
+            // **不杀进程**，僵死的 server 会每次调用都耗满。一个调用卡住之后：
             //
             // | 这条 | 显示 |
             // |---|---|

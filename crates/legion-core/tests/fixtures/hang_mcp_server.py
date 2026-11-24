@@ -118,19 +118,26 @@ def handle(req):
 
 def main():
     mark("start " + str(os.getpid()))
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        resp = handle(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-    mark("exit " + str(os.getpid()))
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            resp = handle(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+    except BrokenPipeError:
+        # ⚠️ 宿主已经判超时放弃、并把我们收了 —— 这是**预期**的收尾方式，
+        #    不是夹具出错。不接住它会在 CI 日志里刷一段 Traceback，
+        #    而「日志里有 Traceback」会被下一个人读成「测试坏了」（#857）。
+        pass
+    finally:
+        mark("exit " + str(os.getpid()))
 
 
 if __name__ == "__main__":
