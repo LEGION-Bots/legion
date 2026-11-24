@@ -14,6 +14,13 @@
  * 用快通道 + CDP 验。
  */
 
+// ⚠️ 本仓库**没装 `@types/node`**（`tsconfig` 只 include `src`）—— 同样的取舍见
+//    `bubble-css.test.ts` 与 `src/lib/ipc/command-args.test.ts` 的注释。
+//    这个测试跑在 node 环境，运行时没有任何问题，只是 tsc 不认识 `node:` 模块。
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，见上）
+import { readFileSync } from "node:fs";
+// @ts-expect-error —— TS2307：找不到模块 "node:url"（运行时存在，见上）
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   askChoicePayload,
@@ -515,5 +522,82 @@ describe("imagePreviewOf", () => {
     ]) {
       expect(imagePreviewOf(s).src).toBe(s);
     }
+  });
+});
+
+/**
+ * ⭐ 视频卡封面上的点击归谁（#719 第四刀，2026-11-24 煊报「点封面弹出 lightbox」）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 这一节钉的是**源码形状**，不是行为
+ * ══════════════════════════════════════════════════════════════
+ * 事件委托那半截没有 jsdom，这里量不到（见文件头那句「DOM 那半截用快通道 + CDP 验」）。
+ *
+ * 行为证据是真机实测（快通道 + CDP，两个监听都挂上，跟 `MarkdownBody` 同序）：
+ *
+ * | 场景 | 修前 | 修后 |
+ * |---|---|---|
+ * | 点封面 | `openImage` 被调 **1 次**（弹出灯箱） | `openImage` **0 次**，iframe 418×235 原地长出 |
+ * | 点「在原站打开」 | 走 `open`（`kind: "url"`） | 一样走 `open` |
+ * | 点播放键（三角） | — | 播放（三角 `pointer-events: none`，事件落到 button） |
+ *
+ * ⇒ 这里只防两件具体的事：**豁免被删掉**、**豁免范围被放大成整卡**。
+ *   别把这一节的绿灯当成「点击行为已验证」—— 那是假绿。
+ */
+describe("视频卡封面的点击归属（#719）", () => {
+  const src = readFileSync(
+    fileURLToPath(new URL("./link-click.ts", import.meta.url)),
+    "utf8",
+  );
+
+  it("前提：真的读到了 attachLinkClick（否则下面全是假绿）", () => {
+    expect(src).toContain("export function attachLinkClick");
+    // 本文件的读法得跟 bubble-css.test.ts 一致：按源码文本，不按 AST
+    expect(src.length).toBeGreaterThan(1000);
+  });
+
+  it("⭐ 视频卡里的 `<img>` 不算正文图片（用事件路径判，不用 closest）", () => {
+    /**
+     * 为什么必须是 `imgEl = null` 而不是 `return`：
+     * 置空之后走的是现有的「`rawAttr === null` ⇒ return」那条早退 ——
+     * **不 `preventDefault`**，事件继续往视频卡的 `<button>` 上走，播放照旧。
+     * 而 `return` 会让点击在这里被吃掉。
+     */
+    expect(src).toContain("e.composedPath()");
+    expect(src).toContain('classList.contains("lg-video-embed")');
+    expect(src).toContain("imgEl = null");
+  });
+
+  it("⭐ 负向：不许退回 `imgEl.closest(\".lg-video-embed\")`", () => {
+    /**
+     * ## 真机实测的单变量对照（2026-11-24，快通道 + CDP）
+     *
+     * 同一个探针、同一份注入、同一个点击坐标（点**封面图本身**，不是卡片中心）：
+     *
+     * | 判据 | `openImage` 被调 | 结论 |
+     * |---|---|---|
+     * | `imgEl?.closest(".lg-video-embed")` | **1 次** | 红 |
+     * | `e.composedPath().some(...)` | **0 次** | 绿 |
+     *
+     * 机制：`attachVideoEmbeds` 的监听器比本函数**早挂**（`MarkdownBody` 里的顺序），
+     * 它先跑、先把 `.lg-video-cover` `replaceWith` 成 iframe —— 那一步把 cover 的
+     * `parentNode` 置 **null**，`closest()` 走到 cover 就断了。
+     *
+     * ⇒ 这条负向防的就是有人把判据「简化」回 `closest`：代码更短、看着更对，
+     *    但它在真机上是**错的**（而且这里永远不会报红）。
+     */
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(code).not.toMatch(/imgEl\?\.closest\("\.lg-video-embed"\)/);
+  });
+
+  it("⭐ 负向：不许把整张视频卡一起豁免（那会废掉「在原站打开」）", () => {
+    /**
+     * 卡片底下那行「bilibili · 在原站打开」是**真正的 `<a>`**，它得走系统浏览器。
+     *
+     * 写成 `if (target.closest(".lg-video-embed")) return;` 很省事，
+     * 但它把那个 `<a>` 也一起豁免了 —— 用户点「在原站打开」会**点了没反应**，
+     * 而且没有任何报错。
+     */
+    expect(src).not.toMatch(/closest\("\.lg-video-embed"\)\)\s*return/);
   });
 });

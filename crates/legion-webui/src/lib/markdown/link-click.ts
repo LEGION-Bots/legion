@@ -349,7 +349,56 @@ export function attachLinkClick(
     // ① 优先 `<a>`（含 `<a><img></a>` 的嵌套 —— 外层意图是链接）
     const a = target.closest("a[href]");
     // ② 其次 `<img>` —— 但**只有不在 `<a>` 里**才算图片（见上方「一个主人」）
-    const imgEl = a ? null : target.closest("img[src]");
+    let imgEl = a ? null : target.closest("img[src]");
+
+    /**
+     * ⚠️ **视频卡里的封面图是装饰，不是内容**（2026-11-24 用户报「点封面弹出 lightbox」）。
+     *
+     * 整张卡就是一个 `<button>`，点它的意图是「播视频」。但 `attachVideoEmbeds`
+     * 的监听器跟本函数挂在**同一个 root** 上，事件两个都会收到（同元素的多个
+     * 监听器 `stopPropagation` 拦不住）⇒ 那张封面被当成正文图片弹了预览。
+     *
+     * ## ⚠️⚠️ 为什么不能用 `imgEl.closest(".lg-video-embed")`
+     *
+     * 第一版就是这么写的 —— **错的**，而且错得很阴：
+     *
+     * | 时刻 | DOM |
+     * |---|---|
+     * | 事件派发 | img → thumb → cover → **card**（链完整） |
+     * | `attachVideoEmbeds` 先跑（它比本函数早挂） | `cover.replaceWith(iframe)` |
+     * | `replaceWith` 的副作用 | **cover.parentNode = null** |
+     * | 本函数跑 `img.closest(...)` | 走到 cover 就断了 ⇒ 返回 **null** |
+     *
+     * ⇒ `closest()` 走的是**当前**的 parentNode 链，而链刚刚被别人改掉了。
+     *    真机实测：写成 `closest()` 时，点封面 `openImage` **仍被调 1 次**。
+     *
+     * ## ⭐ 为什么 `composedPath()` 对
+     *
+     * 它是**事件派发那一刻的路径快照**，之后的 DOM 改动不影响它 ——
+     * 无论两个监听器谁先跑、谁把节点换掉，路径里那个 `.lg-video-embed` 都在。
+     *
+     * ⭐ 副作用：本判据**不依赖监听器注册顺序**。哪天 `MarkdownBody` 把
+     *    `attachLinkClick` 提到 `attachVideoEmbeds` 之前，这里仍然对。
+     *
+     * ## 判据为什么是「容器」，不是 `alt === ""` 也不是类名
+     *
+     * | 候选判据 | 为什么不行 |
+     * |---|---|
+     * | `alt === ""` | 正文里用户也写得出来 `![]()` —— 那几个字不代表「装饰」 |
+     * | `img` 自己的类名 | 封面将来换成 `<picture>` / 背景图就漏 |
+     * | **路径里有 `.lg-video-embed`** | 问的是语义：**这张图住在视频卡里吗** |
+     *
+     * ## ⚠️ 不能整个视频卡一起豁免
+     *
+     * 卡片底下那行「在原站打开」是**真正的 `<a>`**，它得照旧走系统浏览器。
+     * 豁免的粒度必须是「那张封面图」。
+     *
+     * ⭐ 置空之后走现有的「`rawAttr === null` ⇒ return」那条路：
+     *    **不 `preventDefault`**，事件继续往视频卡的 `<button>` 上走，播放照旧。
+     */
+    if (imgEl && e.composedPath().some((n) => n instanceof Element && n.classList.contains("lg-video-embed"))) {
+      imgEl = null;
+    }
     const rawAttr = a
       ? a.getAttribute("href")
       : (imgEl?.getAttribute("src") ?? null);

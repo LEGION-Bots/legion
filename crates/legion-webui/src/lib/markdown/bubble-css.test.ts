@@ -308,6 +308,55 @@ describe("视频卡：横卡骨架 + 播放键盖在封面上（#719）", () => 
     expect(d["position"]).toBe("relative");
   });
 
+  /**
+   * ⭐ 缩略图槽**不能**用 `aspect-ratio` 定高（2026-11-24 煊报「封面没拉伸铺满」）。
+   *
+   * ## 真浏览器实测（本文件测不到，数据在这里）
+   *
+   * 卡片 418×96，缩略图槽：
+   *
+   * | 写法 | 槽的高 | 结果 |
+   * |---|---|---|
+   * | `width: 128px; aspect-ratio: 16/9` | **72** | 左侧下半 24px 一直露卡片底色 |
+   * | 去掉 ratio，交给 stretch | **74**（= cover 高） | 跟上文字列一样高 |
+   *
+   * 机制：`aspect-ratio` 让交叉轴尺寸**由比例算出 ⇒ 不再是 `auto`**，
+   * 而 flex 的 `align-items: stretch` **只在交叉轴为 `auto` 时生效** ⇒ 拉不动。
+   *
+   * ⇒ 这里钉的就是那个坑：谁把 `aspect-ratio` 加回来，上面那条「铺满」就必须红。
+   */
+  it("⭐ 负向：缩略图槽不许用 `aspect-ratio` 定高（它会压掉 stretch）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-thumb");
+    expect(d["aspect-ratio"]).toBeUndefined();
+    // 正面要求：高度得能跟着卡片长
+    expect(d["align-self"]).toBe("stretch");
+    /**
+     * `min-height` 是没封面、也没文字时的 16:9 底线 ——
+     * 没有它，卡片会塔成一条缝。
+     */
+    expect(d["min-height"]).toBe("72px");
+  });
+
+  /**
+   * ⭐ 卡内的图**不继承正文图片的排版**（2026-11-24 同一个截图报）。
+   *
+   * `.md-body img` 的 `margin: var(--sp-2) 0`（8px）会无差别命中卡片里的
+   * 封面图 —— 实测把封面往下顶 8px，底部溢出被槽的 `overflow: hidden` 裁掉。
+   * `border-radius` 同理（卡片自己已经圆角 + overflow 裁了）。
+   *
+   * ⚠️ 这是**容器级**规则，不是逐个类重置：将来卡里再长出新图不用再想一遍。
+   */
+  it("⭐ 卡内图片要重置正文 img 的 margin（否则封面被顶偏 8px）", () => {
+    const d = declsOf(cssText, ".md-body .lg-video-embed img");
+    expect(d["margin"]).toBe("0");
+    expect(d["border-radius"]).toBe("0");
+    /**
+     * ⚠️ 前提：正文那条真的有 margin —— 否则「需要重置」这件事本身不存在，
+     *    上面两条就成了测一个假问题。
+     */
+    expect(img["margin"]).toBe("var(--sp-2) 0");
+  });
+
   it("封面是 object-fit: cover（不拉变形）", () => {
     const d = declsOf(cssText, ".md-body .lg-video-cover-img");
     expect(d["object-fit"]).toBe("cover");

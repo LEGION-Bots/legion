@@ -1454,19 +1454,55 @@
 }
 
 /*
- * 缩略图槽：固定 128×72（16:9）。
+ * 缩略图槽：固定 128 宽，**高度跟着卡片走**。
  *
  * 封面 / 色块 / 播放键 / 时长角标**全在这一格里**叠着 —— 所以有封面和
  * 没封面时，卡片的骨架形状一模一样（不会因为图晚到而重排）。
+ *
+ * ⚠️⚠️ **不要用 `aspect-ratio` 定高**（2026-11-24 用户截图报「封面没铺满」）。
+ *
+ * 第一版写的是 `width: 128px; aspect-ratio: 16/9`，看着很合理 —— 128×72，
+ * 正好 16:9。但它跟父容器的 `align-items: stretch` **打架**：
+ *
+ * | | 结果 |
+ * |---|---|
+ * | 有 `aspect-ratio` | 交叉轴尺寸由比例算出 ⇒ **不算 auto ⇒ stretch 失效** |
+ * | 去掉它 | 尺寸回到 auto ⇒ 被父容器拉满卡片高度 |
+ *
+ * 实测（真浏览器，卡片高 96）：槽只有 **72px**，左侧下半 24px 一直露着
+ * 卡片底色 —— 那正是「封面没铺满」真正的样子。
+ *
+ * ⇒ 高度交给 stretch 决定，封面用 `object-fit: cover` 裁切去适应。
+ *   `min-height` 是**没封面也没文字**时的 16:9 底线（128×72），
+ *   免得卡片塌成一条缝。
  */
 .md-body .lg-video-thumb {
   position: relative;
   flex: 0 0 auto;
   width: 128px;
-  aspect-ratio: 16 / 9;
+  min-height: 72px;
+  align-self: stretch;
   overflow: hidden;
   /* 没封面时的底 —— 有图时完全被盖住 */
   background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+/*
+ * ⚠️ **卡内的图片不继承正文图片的排版**（2026-11-24 用户截图报）。
+ *
+ * `.md-body img` 那一套（`margin: var(--sp-2) 0` / `border-radius: 5px` /
+ * `width: auto` / `object-fit: contain`）是给**正文里的图**写的 —— 那是内容，
+ * 要按自己的比例显示、要留呼吸。卡片里的图是**装饰/缩略**，尺寸由卡片定。
+ *
+ * 实测漏掉 `margin` 的后果：封面被往下顶 8px，底部 8px 溢出被槽的
+ * `overflow: hidden` 裁掉 —— 看起来像「图没对齐」，查起来很费劲。
+ *
+ * ⭐ 用**一条容器级规则**而不是逐个类重置：将来卡里再长出新图，
+ *    不用再想一遍「要不要重置」。
+ */
+.md-body .lg-video-embed img {
+  margin: 0;
+  border-radius: 0;
 }
 
 .md-body .lg-video-cover-img {
