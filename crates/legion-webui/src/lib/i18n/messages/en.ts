@@ -1218,6 +1218,38 @@ export const en: Messages = {
     serverCost: "Cost of this server",
     estimatedNote: "estimate · for magnitude comparison, not a bill",
     toolCount: (n: number) => n + (n === 1 ? " tool" : " tools"),
+    /**
+     * ⭐ **N calls in flight** (#858).
+     *
+     * ⚠️ Never says "stuck" — slow ≠ broken (#832 measured the same OCR call
+     * at 7.8s and at 50s, two orders of magnitude apart). This reports a fact;
+     * the judgement stays with the reader.
+     *
+     * ⚠️ The duration must **tick every second** (the backend recomputes it on
+     * every read). If it stands still the UI is not refreshing, and a frozen
+     * number is worse than no number: it looks like nothing is stuck.
+     *
+     * ⚠️ Only two copies of this unit arithmetic exist (zh / en) because the
+     * unit words themselves differ by language — `check:i18n` keeps the keys
+     * aligned, so they cannot drift apart silently.
+     */
+    inFlight: (calls: number, secs: number) => {
+      const dur =
+        secs < 60
+          ? secs + "s"
+          : secs < 3600
+            ? Math.floor(secs / 60) + "m " + (secs % 60) + "s"
+            : Math.floor(secs / 3600) +
+              "h " +
+              Math.floor((secs % 3600) / 60) +
+              "m";
+      return (
+        (calls === 1 ? "1 call" : calls + " calls") +
+        " in flight (oldest " +
+        dur +
+        ")"
+      );
+    },
     disabled: "Disabled",
     settings: "Settings",
     recheck: "Re-check",

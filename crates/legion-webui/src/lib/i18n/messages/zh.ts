@@ -1719,6 +1719,27 @@ export const zh = {
     serverCost: "这个 server 的成本",
     estimatedNote: "估算 · 同量级比较用，不是账单",
     toolCount: (n: number) => n + " 个工具",
+    /**
+     * ⭐ **有 N 个调用在飞**（#858）。
+     *
+     * ⚠️ 文案里**不写「卡住了」** —— 慢 ≠ 坏（#832 实测同一个 OCR 调用一次
+     * 7.8s、一次 50s，跨两个数量级）。这里只报事实，判断留给看的人。
+     *
+     * ⚠️ 时长必须**每秒都在变**（后端读时现算）：不变就说明界面没在重拉，
+     * 那个数字就是个冻住的假象 —— 比不报更糟。
+     */
+    inFlight: (calls: number, secs: number) => {
+      const dur =
+        secs < 60
+          ? secs + " 秒"
+          : secs < 3600
+            ? Math.floor(secs / 60) + " 分 " + (secs % 60) + " 秒"
+            : Math.floor(secs / 3600) +
+              " 小时 " +
+              Math.floor((secs % 3600) / 60) +
+              " 分";
+      return calls + " 个调用在飞（最老的已 " + dur + "）";
+    },
     disabled: "已停用",
     settings: "设置",
     recheck: "重新检测",

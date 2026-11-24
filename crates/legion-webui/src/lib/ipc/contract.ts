@@ -362,9 +362,13 @@ export type DocInfo = {
    * | `md` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份** —— 2026-11-23 统一）|
    * | `other` | 不该走到 viewer（html 由浏览器直接开） |
    *
-   * ⚠️ 可选：Tauri 那条路的 `docInfo` 不返回它 ⇒ 缺省按 `pdf` 处理。
+   * ⚠️ **必填**（2026-11-24 修，#918 第 0 步）：它曾经是可选的，注释写着
+   * 「Tauri 那条路不返回它 ⇒ 缺省按 `pdf` 处理」—— 于是 md 在真机上被当 PDF 丢给 pdf.js，
+   * 实际连 `docInfo` 都直接抛（`annotations::info` 不判后缀就把文件给了 lopdf）。
+   * 现在 Rust 侧 `DocInfo.kind` 是必填，由 `kind_of()` 统一算，mock 也真返回。
+   * **别再改回可选** —— 可选就等于「允许静默降级成 pdf」。
    */
-  kind?: "pdf" | "md" | "other";
+  kind: "pdf" | "md" | "other";
 };
 
 /**
@@ -612,6 +616,32 @@ export type McpServerView = {
   status: "stopped" | "ready" | "failed";
   /** `status === "failed"` 时的原因（不猜，是 server 给的） */
   error?: string;
+  /**
+   * ⭐ **此刻有几个调用压着它、最老那个多久了**（#858）。
+   *
+   * `null` = 此刻没有调用在飞。
+   *
+   * ## ⚠️⚠️ 这不是状态，别把它当状态用
+   *
+   * | 轴 | 回答 | 什么时候变 |
+   * |---|---|---|
+   * | `status` | 「它连得上吗」 | 起 / 挂 |
+   * | `inFlight` | 「此刻有没有东西压着它」 | **每次调用**（进出各一次）|
+   *
+   * 一个 `ready` 的 server **完全可以**有调用在飞 —— 那叫正常。它卡住时
+   * `status` **照样是 `ready`**，**这正是当初看不出问题的原因**。
+   *
+   * ⇒ 判据：**「在飞」和「失败」是两件事**，不能互相顶替。
+   * 任何「超过 X 秒就标 `failed`」的写法都会把一次会成功的慢调用
+   * 说成失败（#832 实测同一个调用 7.8s / 50s，跨两个数量级）。
+   *
+   * ## ⚠️ `oldestMs` 是**读的时候现算**的
+   *
+   * 后端每次 `listMcpServers` 重新减一次时间。所以**界面不重拉它就不涨** ——
+   * 不按秒刷的话，那个数字永远停在打开面板那一刻，变成一个
+   * 「看起来报了其实冻住」的假象（比不报更糟：人会以为没卡）。
+   */
+  inFlight?: { calls: number; oldestMs: number } | null;
   /** 就绪时有：它有哪些工具 */
   tools: ToolDescriptor[];
   /** 就绪时有：它提供哪些界面资源 */

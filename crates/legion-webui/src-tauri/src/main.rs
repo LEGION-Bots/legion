@@ -128,6 +128,23 @@ struct McpServerView {
     /// ⚠️ 但**别在数据层过滤掉** —— `legion_mcp` 工具那边照旧要能看见它们
     /// （agent 是真能用 stopwatch 的）。只在 UI 层过滤。
     config_present: bool,
+    /// ⭐ **此刻有几个调用压着它、最老那个多久了**（#858）。
+    ///
+    /// `None` = 此刻没有调用在飞。⚠️ **两种成因长得一样**：真的没有 /
+    /// 这个 id 不存在（core 的 `in_flight_of` 合并了这两个 `None`）。
+    /// 这里只对**已经遍历出来的条目**问，所以只会是第一种。
+    ///
+    /// # ⚠️⚠️ 这是**事实**，不是状态
+    ///
+    /// 别拿它把 `status` 改成 `failed`：`status` 回答「它连得上吗」，
+    /// 这一列回答「此刻有没有东西压着它」。一个 `Ready` 的 server
+    /// **完全可以**有调用在飞 —— 那是正常。卡住时 `status` 照样 `Ready`，
+    /// **那正是当初看不出问题的原因**。
+    ///
+    /// ⚠️ 慢 ≠ 坏：#832 实测同一个 OCR 调用跨两个数量级（7.8s / 50s）。
+    /// 任何「超过 X 秒就标失败」的写法都会把会成功的慢调用说成失败 ——
+    /// 用假状态换掉静默，比静默更糟。**阈值会腐烂，事实不会。**
+    in_flight: Option<InFlightView>,
     /// **怎么连的**（人话摘要，给界面做副标题）
     ///
     /// `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp` / `builtin:stopwatch`
@@ -158,6 +175,20 @@ struct McpConfigView {
     transport: McpTransport,
     /// 这份住在哪个文件里（界面显示「写到哪」的唯一依据）
     toml: String,
+}
+
+/// 「有调用在飞」的那一列（#858）—— 只是 core `InFlight` 的**传输形状**。
+///
+/// ⚠️ `oldest_ms` 是**读的时候现算**的（core 那边每次 `list` 重新减时间），
+/// 所以界面**不刷新它就不涨**。要证明「它真的卡住了」，界面必须按秒重拉。
+/// 不重拉的话这个数字永远停在打开面板那一刻 —— 那是个「看起来在动其实冻住」的假象。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InFlightView {
+    /// 正在跑的 **+ 排队等连接锁的**（一个卡住的调用会让后面全排着）
+    calls: usize,
+    /// 最老那个从**发起到现在**多少毫秒
+    oldest_ms: u64,
 }
 
 #[derive(serde::Serialize)]
@@ -208,8 +239,17 @@ fn view_of(
     cfg: &McpServerConfig,
     st: &McpServerStatus,
     roots: &legion_core::Roots,
+    // ⚠️ 显式传入而不是在函数内部去问 manager：`view_of` 是纯函数，
+    //    没有 manager 也能测（14 个既有测试就是这么用的）。
+    in_flight: Option<legion_core::mcp::manager::InFlight>,
 ) -> McpServerView {
     let mut v = McpServerView {
+        in_flight: in_flight.map(|f| InFlightView {
+            calls: f.calls,
+            // `Duration::as_millis()` 是 u128 —— 压成 u64 前先饱和。
+            // 一个有生之年到不了的数（584 年）不该 panic，也不该回绕成 0。
+            oldest_ms: u64::try_from(f.oldest.as_millis()).unwrap_or(u64::MAX),
+        }),
         id: cfg.id.clone(),
         name: cfg.name.clone(),
         owner: cfg.owner.clone(),
@@ -1210,8 +1250,19 @@ async fn list_mcp_servers(
         report_sync(&sync);
 
         Ok(m.list()
-            .iter()
-            .map(|(_, cfg, st)| view_of(cfg, st, &roots))
+            .into_iter()
+            /*
+             * ⭐ **在飞多少**（#858）—— 每次 `list` 现问一次。
+             *
+             * ⚠️ 这里能安全地调 `m.in_flight_of(sid)`：`list()` 刚把注册表的
+             * 条目借出来（都是 `&m`），`in_flight_of` 也是 `&self` —— 两个共享借用
+             * 共存是合法的。**别为了“早点拿”把 `list()` 换成 `clone()`**：
+             * `McpServerConfig` 里带展开后的 env（真 token），拷来拷去没好处。
+             */
+            .map(|(sid, cfg, st)| {
+                let f = m.in_flight_of(sid);
+                view_of(cfg, st, &roots, f)
+            })
             .collect())
     })
     .await
@@ -1278,12 +1329,13 @@ async fn start_mcp_server(
         legion_core::mcp::manager::start_one_shared(mcp, &id).map_err(|e| e.to_string())?;
         // 起完再取一次视图（此时状态已是 Ready，带上了工具/资源）—— 极短，只读注册表
         let m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
-        let (_, cfg, st) = m
+        let (sid, cfg, st) = m
             .list()
             .into_iter()
             .find(|(sid, _, _)| *sid == id)
             .ok_or_else(|| format!("刚启动就找不到了：{id}"))?;
-        Ok(view_of(cfg, st, &roots))
+        let f = m.in_flight_of(sid);
+        Ok(view_of(cfg, st, &roots, f))
     })
     .await
 }
@@ -1408,12 +1460,13 @@ async fn set_mcp_server_enabled(
     };
 
     with_mcp(&state, move |m| {
-        let (_, cfg2, st) = m
+        let (sid, cfg2, st) = m
             .list()
             .into_iter()
             .find(|(sid, _, _)| *sid == id)
             .ok_or_else(|| format!("刚改完就找不到了：{id}"))?;
-        let mut v = view_of(cfg2, st, &roots);
+        let f = m.in_flight_of(sid);
+        let mut v = view_of(cfg2, st, &roots, f);
         // 打开时没起来 ⇒ 把原因带回去（界面显示在行上，不是装作成功）
         if let Some(e) = start_err {
             v.error = Some(format!("打开了，但进程没起来：{e}"));
@@ -3303,14 +3356,19 @@ mod mcp_view_tests {
     #[test]
     fn owner_传到前端了() {
         let (r, _home) = fake_roots("owner");
-        let j = to_json(&view_of(&cfg(Some("t1")), &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(
+            &cfg(Some("t1")),
+            &McpServerStatus::Stopped,
+            &r,
+            None,
+        ));
         assert_eq!(
             j["owner"], "t1",
             "profile 装的 server，owner 该是那个 agent：{j}"
         );
 
         // 公共的（owner=None）⇒ 显式 null，不是字段消失
-        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped, &r, None));
         assert!(
             j.get("owner").is_some(),
             "公共 server 也要有 owner 这个键（值为 null），否则前端分不清\
@@ -3327,9 +3385,72 @@ mod mcp_view_tests {
         let (r, _home) = fake_roots("enabled");
         let mut c = cfg(None);
         c.enabled = false;
-        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
         assert_eq!(j["enabled"], false, "人关掉了：{j}");
         assert_eq!(j["status"], "stopped", "状态是另一条轴：{j}");
+    }
+
+    /// ⭐⭐ **「有调用在飞」要真的到前端**（#858）。
+    ///
+    /// 红的样子：`in_flight` 在 core 里算得对，但 `view_of` 没往外抄 ——
+    /// 前端就永远看不到它。**跟 `owner` 那个 bug 同一个形状**
+    /// （结构体里有、序列化出来没有），所以这里只断 JSON。
+    #[test]
+    fn 没调用在飞时是_null() {
+        let (r, _home) = fake_roots("inflight-none");
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped, &r, None));
+        // ⚠️ 断言「键存在且为 null」，不是「没这个键」——
+        //    字段整个消失时前端分不清「此刻没调用」和「后端是旧版本」。
+        assert!(
+            j.get("inFlight").is_some(),
+            "没调用在飞也要有 inFlight 这个键（null），不能整个消失：{j}"
+        );
+        assert!(j["inFlight"].is_null(), "此刻没调用，该是 null：{j}");
+    }
+
+    /// ⭐⭐ **在飞的两个数字都要传准，而且不能碰 `status`**（#858）。
+    ///
+    /// 这条同时钉住 issue 里最贵的那条判据：
+    /// **「在飞」和「失败」是两件事** —— 一个 `Ready` 的 server
+    /// 完全可以有调用在飞（那是正常），慢调用成功之后也不该变成 `failed`。
+    #[test]
+    fn 有调用在飞时带几个和多久_且不改状态() {
+        use std::time::Duration;
+        let (r, _home) = fake_roots("inflight-some");
+        let cap = cap_with(vec![tool("a")]);
+
+        let f = legion_core::mcp::manager::InFlight {
+            calls: 3,
+            oldest: Duration::from_millis(340_512),
+        };
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap),
+            &r,
+            Some(f),
+        ));
+
+        assert_eq!(j["inFlight"]["calls"], 3, "几个在飞：{j}");
+        assert_eq!(j["inFlight"]["oldestMs"], 340_512, "最老的多久了：{j}");
+
+        // ⚠️⚠️ 反向控制：把这几个断言单独看，它们也能被「写死返回 3 / 340512」满足 ——
+        //    所以再拿另一组值验一次，确保上面两个数字真是从 `InFlight` 里来的。
+        let f2 = legion_core::mcp::manager::InFlight {
+            calls: 1,
+            oldest: Duration::from_secs(5),
+        };
+        let j2 = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap_with(vec![tool("a")])),
+            &r,
+            Some(f2),
+        ));
+        assert_eq!(j2["inFlight"]["calls"], 1, "换一组值要跟着变：{j2}");
+        assert_eq!(j2["inFlight"]["oldestMs"], 5_000, "秒要换成毫秒：{j2}");
+
+        // ⭐ 最贵的那条：有调用在飞 **不是** 失败。
+        assert_eq!(j["status"], "ready", "在飞不改状态：{j}");
+        assert!(j["error"].is_null(), "在飞不是错误：{j}");
     }
 
     /// ⭐ **Ready 才有 cost**，而且数值来自 capability。
@@ -3338,7 +3459,7 @@ mod mcp_view_tests {
         let (r, _home) = fake_roots("cost");
         let cap = cap_with(vec![tool("a"), tool("b")]);
         let expect = cap.cost.tools_tokens_est;
-        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r));
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
 
         assert_eq!(j["status"], "ready");
         assert!(j["cost"].is_object(), "Ready 时 cost 该是个对象：{j}");
@@ -3366,7 +3487,7 @@ mod mcp_view_tests {
             why: "connection refused".into(),
         };
         for (st, why) in [(stopped, "未启动"), (failed, "起不来")] {
-            let j = to_json(&view_of(&cfg(None), &st, &r));
+            let j = to_json(&view_of(&cfg(None), &st, &r, None));
             assert!(
                 j["cost"].is_null(),
                 "{why} 时 cost 必须是 null（0 会被读成「不花钱」）：{j}"
@@ -3406,7 +3527,7 @@ mod mcp_view_tests {
         ];
 
         for (c, expect, why) in cases {
-            let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+            let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
             assert_eq!(
                 j["configPresent"], expect,
                 "{why} ⇒ config_present 该是 {expect}：{j}"
@@ -3430,7 +3551,7 @@ mod mcp_view_tests {
             args: vec!["-y".into(), "@magpie/mcp-hub".into()],
             env: vec![("GITEA_ACCESS_TOKEN".into(), "ghp_SUPER_SECRET_VALUE".into())],
         };
-        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
         let ep = j["endpoint"].as_str().expect("endpoint 该是字符串");
 
         // ① 命令和参数要在（那是给人认东西的）
@@ -3455,14 +3576,14 @@ mod mcp_view_tests {
             url: "https://api.example.com/mcp".into(),
             headers: vec![],
         };
-        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
         assert_eq!(j["endpoint"], "https://api.example.com/mcp");
 
         let mut c = cfg(None);
         c.transport = McpTransport::InProcess {
             builtin: "stopwatch".into(),
         };
-        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
         assert_eq!(j["endpoint"], "builtin:stopwatch", "内置的要能认出来");
     }
 
@@ -3474,6 +3595,7 @@ mod mcp_view_tests {
             &cfg(None),
             &McpServerStatus::Ready(cap_with(vec![])),
             &r,
+            None,
         ));
         assert!(j["cost"].is_object(), "Ready 了就该有 cost 对象：{j}");
         assert_eq!(j["cost"]["toolsTokensEst"], 0, "空工具面就是 0：{j}");
