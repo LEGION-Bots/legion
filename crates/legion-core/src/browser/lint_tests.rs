@@ -421,10 +421,39 @@ fn tests_in(file: &str, clean: &str) -> Vec<TestFn> {
     out
 }
 
+/// `crates/legion-core/src/browser`。
+///
+/// ⚠️ **运行期优先，编译期常量只做退路**（#804，2026-11-24；跟 `lint_tempdir::repo_root` 同型）。
+///
+/// `env!("CARGO_MANIFEST_DIR")` 是编译期常量 —— 在共享 `CARGO_TARGET_DIR` 下它是「编这个二进制的
+/// 那个 checkout」。后果实测过两种：编它的 checkout 被删 ⇒ 假红（读不到目录）；
+/// 它还活着 ⇒ **假绿**（扫的是别人的 `src/browser`，对你手上的代码给 PASS）。
 fn browser_src_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("browser")
+    if let Ok(cwd) = std::env::current_dir() {
+        for dir in cwd.ancestors() {
+            let cand = dir.join("src").join("browser");
+            if cand.is_dir() {
+                return cand;
+            }
+        }
+    }
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fallback = manifest.join("src").join("browser");
+    if fallback.is_dir() {
+        return fallback;
+    }
+
+    panic!(
+        "定位不到 `src/browser`，两个来源都没给对地方：\n\
+         · cwd 向上找不到含 `src/browser` 的目录（cwd={:?}）\n\
+         · CARGO_MANIFEST_DIR={}（{}）\n\
+         后者是**编译期**常量：在共享 `CARGO_TARGET_DIR` 下，它指向「编这个二进制的那个 checkout」。\n\
+         先试 `cargo clean -p legion-core` 重编。",
+        std::env::current_dir().ok(),
+        env!("CARGO_MANIFEST_DIR"),
+        if manifest.exists() { "目录存在" } else { "目录不存在 ⇒ 基本可断定二进制来自别的 checkout" }
+    )
 }
 
 fn exempted(file: &str, test: &str) -> Option<&'static str> {
