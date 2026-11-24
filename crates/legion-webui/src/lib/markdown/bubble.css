@@ -1390,3 +1390,117 @@
 .md-body p:has(> .lg-ask-choice) {
   margin: var(--sp-3) 0;
 }
+
+/* ==============================================================
+ * 视频站播放器（#719，`lib/markdown/video-embed.ts`）
+ *
+ * 卡片分两层：
+ *   · `.lg-video-cover` —— 点击区，`aspect-ratio: 16/9` 占好位，
+ *     所以**点击前后布局不跳**（点击那一刻换成 iframe，高度一模一样）
+ *   · `.lg-video-open` —— 「在原站打开」，被 `attachLinkClick` 拦走系统浏览器
+ * ============================================================== */
+.md-body .lg-video-embed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-3) 0;
+  max-width: 100%;
+}
+
+.md-body .lg-video-cover,
+.md-body .lg-video-frame {
+  /*
+   * `16 / 9` 不是随便挑的：点击那一刻 cover 被 iframe **原地替换**，
+   * 两边尺寸必须一致，否则界面会跳一下（这个跳很难归因到「视频」上）。
+   */
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--r-item);
+  overflow: hidden;
+}
+
+.md-body .lg-video-cover {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  background: color-mix(in oklab, var(--muted) 60%, transparent);
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+
+.md-body .lg-video-cover:hover {
+  border-color: color-mix(in oklab, var(--ring) 60%, var(--border));
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+}
+
+.md-body .lg-video-cover:active {
+  /* 同 `.lg-ask-choice:active`：按下要有反馈 */
+  transform: translateY(1px);
+}
+
+/*
+ * 焦点环必须自己画 —— `app.css` 的 base reset 把 `<button>` 的 UA 默认值
+ * 归零了，而 shadcn 的 `focus-visible:ring-*` 是 Tailwind class（这里是纯 CSS）。
+ * 同 `.lg-ask-choice:focus-visible`。
+ */
+.md-body .lg-video-cover:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+.md-body .lg-video-play {
+  /* 圆形底 + 三角，比裸三角重得多 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding-left: var(--sp-hair);
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.md-body .lg-video-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: 13px;
+}
+
+.md-body .lg-video-hint {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.md-body .lg-video-open {
+  align-self: flex-start;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.md-body .lg-video-open:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+/* 没换成卡片的占位（`attachVideoEmbeds` 没跑）—— 就是个普通链接，别加框 */
+.md-body [data-video-embed] {
+  display: inline;
+}

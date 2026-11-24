@@ -49,6 +49,7 @@
 
 import { marked, type Token, type Tokens } from "marked";
 import { isImagePath } from "$lib/editor/attachment";
+import { parseVideoUrl, VIDEO_EMBED_MARK } from "$lib/markdown/video-embed";
 // ⚠️ 走 `$lib/ipc` 的 `assetUrl`，**不许**直接 import `@tauri-apps/api`
 //    （组件的硬约束：那样快通道就散架了）。这个文件本来就间接依赖它
 //    （`attachment.ts` 已用），不是新依赖。
@@ -678,6 +679,38 @@ function ensureMarked() {
          *
          * ⚠️ `href` 可能是空串（`isSafeHref` 判死之后 `walkTokens` 设的）。
          */
+        /**
+         * ⭐ 视频站 ⇒ 出「点击播放」占位（#719）。
+         *
+         * ## 为什么在这里分派
+         *
+         * marked 的 GFM autolink 会把**裸 URL** 也变成 link token ⇒
+         * 这一个分支同时覆盖两种情况：
+         *
+         * ```markdown
+         * [我的视频](https://www.bilibili.com/video/BV1xx411c7mD)   ← md 链接
+         * https://www.bilibili.com/video/BV1xx411c7mD              ← 裸 URL（autolink）
+         * ```
+         *
+         * 反过来说：代码块里的 URL 走 `code` renderer，**不会**被认成视频。
+         * 这是免费的（不用额外排除）。
+         *
+         * ## ⚠️ 占位里塞的是「文字 + 原链接」，不是空壳
+         *
+         * `attachVideoEmbeds()` 没跑的时候（别的渲染器只调本函数、不挂增强），
+         * 空壳就是**内容消失** —— 比没有这个功能更糟。
+         * 现在最差表现是：一个普通的、能点的链接。**跟改成之前一模一样。**
+         * 判据同 `ASK_CHOICE`：「最差是点不动的 `<a>`，文字还在」，不是「整段消失」。
+         *
+         * ⚠️ `data-video-href` 存**原 URL**（不是拼好的 embed 地址）——
+         * 点击那一刻由 `parseVideoUrl()` 重新拼。理由见 `video-embed.ts` 头部：
+         * 拼好的 src 一旦进 DOM，「唯一入口」就破了。
+         */
+        const video = parseVideoUrl(href ?? "");
+        if (video) {
+          const videoTitle = title ? ` title="${escapeAttr(title)}"` : "";
+          return `<span ${VIDEO_EMBED_MARK} data-video-href="${escapeAttr(video.originalUrl)}"><a href="${escapeAttr(href ?? "")}"${videoTitle}>${escapeHtml(text)}</a></span>`;
+        }
         const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
         return `<a href="${escapeAttr(href ?? "")}"${titleAttr}>${escapeHtml(text)}</a>`;
       },
