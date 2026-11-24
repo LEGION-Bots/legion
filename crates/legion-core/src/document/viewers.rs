@@ -11,9 +11,16 @@
 //! | `document/mod.rs` `show_mode_for()` | `is_html` → `Embedded`，其余 `External` |
 //! | `document/mod.rs` `show_in()` | 再 `if is_html` 一次 |
 //! | `DocApp.svelte` | 再一份 `isHtmlPath`（#918 第 3 步收） |
-//! | `ViewerApp.svelte` | `kind === "md"` |
+//! | `ViewerApp.svelte` | `kind === "md"` —— ✅ **已收**（第 2 步，改走 `viewerFor(id)`）|
 //!
 //! 加一个格式要同时改六处，忘一处就是**静默错**：不报错，只是行为不对。
+//!
+//! ## 进度（#918）
+//!
+//! - 第 0 步 ✅ `DocInfo.kind` 真返回（#919）
+//! - 第 1 步 ✅ 立表、八处判据收成一处（#922）
+//! - 第 2 步 ✅ `kind` 换成 viewer id + 前端 `VIEWERS[id]` 表（本文件 + `viewer-registry.ts`）
+//! - 第 3 步 ⬜ 右栏 `DocApp` 按 id 分流（#914 的白页 / 图片 / 纯文本落在这一步）
 //!
 //! ## 形状（QuickLook 式插件策略的简化版）
 //!
@@ -33,6 +40,8 @@
 //!   渲染它」。#914 之后外部窗口只剩「用户点按钮」这一个入口，这列可能整列消失。
 //!
 //! 现在它们的价值是：**把散落的 if 收成一张可见的表**，行为零变化。
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{Renderer, ShowMode};
 
@@ -73,6 +82,57 @@ impl ViewerId {
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
         }
+    }
+}
+
+/// 所有 viewer id —— **给 serde 反序列化和测试遍历用**。
+///
+/// ⚠️ 这是**变体清单的第二份**（第一份是 [`ViewerId::as_str`] 的 match）。
+/// 加变体时 `as_str` 的 match 会 non-exhaustive 编译报错提醒你，
+/// 但这里的漏写**不会**报错 —— 所以 `serde_round_trips_via_as_str` 遍历它，
+/// 再加一条 `registered_ids_are_all_known` 钉住「表里出现的 id 都在这张清单里」。
+pub const ALL: &[ViewerId] = &[
+    ViewerId::SandboxedHtml,
+    ViewerId::Pdf,
+    ViewerId::Markdown,
+    ViewerId::Image,
+    ViewerId::PlainText,
+    ViewerId::Unsupported,
+];
+
+/// ⚠️ **序列化走 [`ViewerId::as_str`]，不 derive `rename_all`。**
+///
+/// 为什么：`#[serde(rename_all = "camelCase")]` 今天**恰好**能让
+/// `SandboxedHtml → "sandboxedHtml"`、`PlainText → "plainText"` 全部对上 ——
+/// 那是巧合，不是契约。哪天加一个变体对不上，就得两边各改一次，
+/// 忘一处前端整行失配（而且静默落进 `unsupported`）。
+///
+/// 手写 impl 之后**只有 `as_str` 一个真相源**，测试钉着 serde 输出 == `as_str`。
+impl Serialize for ViewerId {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewerId {
+    /// 认不出的字符串**报错，不兜底成 `unsupported`**。
+    ///
+    /// 兜底会让「契约漂了」表现为「这个文件显示不出来」，而报错会当场指出
+    /// 是哪个值不认识 —— 静默半成功比明确失败贵得多。
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        ALL.iter()
+            .copied()
+            .find(|id| id.as_str() == raw)
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "未知 viewer id：{raw:?}（合法值：{}）",
+                    ALL.iter()
+                        .map(|i| i.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
     }
 }
 
@@ -250,18 +310,49 @@ mod tests {
         }
     }
 
-    /// `DocKind::as_str()` 与它的 serde 序列化结果**必须一字不差**。
+    /// 序列化输出与 `as_str()` **一字不差**，且能往返。
     ///
-    /// 为什么单拎一条：`/api/docMeta` 的 `kind` 字段走的是 `as_str()`，
-    /// 而 `docInfo` 命令走 serde —— 两边要是漂了，同一个文件在两条 API 上
-    /// 会报不同的类型（前端一张表对不上，又变成静默错）。
+    /// 为什么单拎一条：`/api/docInfo` 的 `kind` 字段走 serde，而 `router::kind_of`
+    /// 走 `as_str()` —— 两边要是漂了，同一个文件在两条 API 上会报不同的类型
+    /// （前端一张表对不上，又变成静默错）。
+    ///
+    /// ⚠️ 改这条测试前先想：它守的是「**只有一份真相**」，不是「serde 能跑」。
     #[test]
-    fn doc_kind_as_str_matches_serde() {
-        use crate::document::DocKind;
-        for k in [DocKind::Pdf, DocKind::Md, DocKind::Other] {
-            let json = serde_json::to_string(&k).unwrap();
-            assert_eq!(json, format!("\"{}\"", k.as_str()), "{k:?} 两处不一致");
+    fn serde_round_trips_via_as_str() {
+        for id in ALL {
+            let json = serde_json::to_string(id).unwrap();
+            assert_eq!(
+                json,
+                format!("\"{}\"", id.as_str()),
+                "{id:?} 两个真相源不一致"
+            );
+            let back: ViewerId = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, *id, "{id:?} 往返丢了");
         }
+    }
+
+    /// 表里出现的每个 id 都得在 [`ALL`] 里 —— 否则它序列化出去、反序列化不回来。
+    ///
+    /// （`ALL` 是变体清单的手写副本，`as_str` 的 match 有编译器守着，它没有。）
+    #[test]
+    fn registered_ids_are_all_known() {
+        for id in registered_ids() {
+            assert!(ALL.contains(&id), "{id:?} 在表里但不在 ALL 里");
+        }
+    }
+
+    /// 不认识的字符串**报错**，不静默兜底成 `unsupported`。
+    #[test]
+    fn unknown_id_is_a_loud_error() {
+        // 老契约的 "other" 现在必须炸 —— 前端要是没跟上，当场就知道
+        let err = serde_json::from_str::<ViewerId>("\"other\"")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("未知 viewer id"),
+            "错误信息得说清是什么：{err}"
+        );
+        assert!(err.contains("other"), "错误信息得带上那个坏值：{err}");
     }
 
     /// 未知后缀落兜底，不 panic。

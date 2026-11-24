@@ -27,6 +27,7 @@ import type {
   PreferencesFile,
   SkillRootRow,
   SkillRow,
+  ViewerId,
 } from "./contract";
 import type {
   CommandArgs,
@@ -1116,16 +1117,26 @@ export const mockHandlers: MockHandlers = {
     /**
      * `kind` 必须返回（2026-11-23，#910 发现 3；2026-11-24 补上真实现，#918 第 0 步）。
      *
-     * viewer 靠它选渲染器：`pdf` ⇒ pdf.js，`md` ⇒ `MarkdownView`。
-     * ⚠️ 快通道一直返回它，但**真实现曾经不返回**（`annotations::info` 只有四个字段）
-     * ⇒ mock 绿、真机 md 打不开。现在 Rust 真返回了，这里要跟上它的判据：
-     * 唯一真相是 `legion_core::document::kind_of()`（`.pdf` / `.md` / `.markdown`，别只认 `.md`）。
+     * viewer 靠它选渲染器（`VIEWERS[kind]`）。快通道一直返回它，但**真实现曾经
+     * 不返回**（`annotations::info` 只有四个字段）⇒ mock 绿、真机 md 打不开。
+     *
+     * ⚠️⚠️ **这里是前端的第三份后缀判据**（Rust `viewers::TABLE` 是唯一真相）。
+     * 重复是快通道的代价：这里没有后端可问，只能自己算。
+     * 已知盲区：`viewer-registry.test.ts` 只对账 **id 集合**，对账不了**后缀集合** ——
+     * 往 Rust 的 `TEXT_EXTS` 加个 `.rst`，这里不会红（只会算成 `unsupported`）。
+     * ⇒ 加后缀时记得问一句「快通道要不要跟」。
      */
-    const kind = /\.pdf$/i.test(path)
-      ? ("pdf" as const)
+    const kind: ViewerId = /\.pdf$/i.test(path)
+      ? "pdf"
       : /\.(md|markdown)$/i.test(path)
-        ? ("md" as const)
-        : ("other" as const);
+        ? "markdown"
+        : /\.(html|htm)$/i.test(path)
+          ? "sandboxedHtml"
+          : /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i.test(path)
+            ? "image"
+            : /\.(txt|text|log|csv|tsv)$/i.test(path)
+              ? "plainText"
+              : "unsupported";
     return {
       path,
       name: path.split("/").pop() || "sample.pdf",
@@ -1153,7 +1164,7 @@ export const mockHandlers: MockHandlers = {
     /**
      * `.md` ⇒ md 原文（#910 发现 3）。
      *
-     * `store.loadExternal()` 靠 `kind === "md"` 走这条路，然后把它解成文本
+     * `store.loadExternal()` 靠 `kind === "markdown"` 走这条路，然后把它解成文本
      * 交给 `MarkdownView`。不给的话 viewer 会把字节当 PDF 渲染。
      */
     if (/\.md$/i.test(path)) {

@@ -476,8 +476,11 @@ fn split_url(url: &str) -> (&str, &str) {
 /// 文件类型（viewer 据此选渲染器）。
 ///
 /// ⚠️ **判据不在这里** —— 在 [`crate::document::kind_of`]（最终来自 `viewers` 的那张表）。
-/// 这里只是把 `DocKind` 转成字符串。之前在这是**一份完整的 `ends_with` 副本**，
+/// 这里只是把 `ViewerId` 转成字符串。之前在这是**一份完整的 `ends_with` 副本**，
 /// 跟 `document::kind_of` 各算各的（#918 收掉）。
+///
+/// 返回的就是 [`crate::document::viewers::ViewerId::as_str`] ——
+/// 跟 `DocInfo.kind` 的序列化值**同一个真相源**（`serde_round_trips_via_as_str` 守着）。
 pub fn kind_of(path: &str) -> &'static str {
     crate::document::kind_of(path).as_str()
 }
@@ -550,13 +553,30 @@ fn encode(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// `/api/docMeta` 的 `kind` 值域 —— **六档全集**。
+    ///
+    /// ⚠️ 期望值写**字面量**，不写 `ViewerId::Pdf.as_str()`：那样是自证
+    /// （期望值跟被测值同源，改了表也不会红）。这里是**跨语言契约**，
+    /// 前端 `VIEWER_IDS`（`contract.ts`）也是字面量，两边各自钉住同一个值域。
+    ///
+    /// 历史：它曾经只有四行、值域是 `pdf | md | other`（#919）。#918 第 2 步
+    /// 把 `md → markdown`、`other` 拆成四档之后，这里**当场红了** ——
+    /// 那正是它存在的意义：契约改了，钉契约的测试必须跟着动，而不是静默漂过去。
     #[test]
     fn kind_detection() {
+        // 大小写无关
         assert_eq!(kind_of("/tmp/a.pdf"), "pdf");
         assert_eq!(kind_of("/tmp/A.PDF"), "pdf");
-        assert_eq!(kind_of("/tmp/a.md"), "md");
-        assert_eq!(kind_of("/tmp/a.markdown"), "md");
-        assert_eq!(kind_of("/tmp/a.html"), "other");
+        assert_eq!(kind_of("/tmp/A.MD"), "markdown");
+        // 六档全集，一档不少
+        assert_eq!(kind_of("/tmp/a.md"), "markdown");
+        assert_eq!(kind_of("/tmp/a.markdown"), "markdown");
+        assert_eq!(kind_of("/tmp/a.html"), "sandboxedHtml");
+        assert_eq!(kind_of("/tmp/a.htm"), "sandboxedHtml");
+        assert_eq!(kind_of("/tmp/a.png"), "image");
+        assert_eq!(kind_of("/tmp/a.txt"), "plainText");
+        assert_eq!(kind_of("/tmp/a.docx"), "unsupported");
+        assert_eq!(kind_of("/tmp/无后缀"), "unsupported");
     }
 
     /// ⭐ **接线断言**：`/doc` 只给 PDF 开副本。

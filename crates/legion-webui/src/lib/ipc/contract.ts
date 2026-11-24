@@ -345,22 +345,49 @@ export type DocAnnotation = {
   author: string;
 };
 
+/**
+ * ⭐ **viewer id** —— 跨语言契约点（跟 Rust `viewers::ViewerId::as_str()` 一字不差）。
+ *
+ * 前端那张 `VIEWERS[id] → 组件` 的表拿它索引；Rust 不认识 Svelte 组件，
+ * 前端不认识后缀映射，**`id` 是唯一的对接面**（#918）。
+ *
+ * ⚠️ 加一个新成员 = 两边同时改：Rust `viewers.rs` 的 `ViewerId` + `ALL`，
+ * 以及这里的字面量。**漏一边的后果不一样**：
+ * - Rust 先加，前端没跟 ⇒ `VIEWERS[kind]` 拿到 undefined ⇒ 落到 `unsupported`
+ *   （看起来“只是显示不出来”，静默）
+ * - 前端先加，Rust 没跟 ⇒ 不会发生（值是 Rust 给的）
+ *
+ * ⇒ 所以 `viewer-registry.test.ts` 里有一条**逐个对账**的用例。
+ */
+export const VIEWER_IDS = [
+  "sandboxedHtml",
+  "pdf",
+  "markdown",
+  "image",
+  "plainText",
+  "unsupported",
+] as const;
+export type ViewerId = (typeof VIEWER_IDS)[number];
+
 /** 一份文档的基本信息。 */
 export type DocInfo = {
   path: string;
   name: string;
-  /** 页数（`md` / 其他 = 0） */
+  /** 页数（非 PDF = 0） */
   pages: number;
   /** 字节数 */
   size: number;
   /**
-   * 文件类型 —— ⭐ **viewer 靠它选渲染器**。
+   * 文件类型 —— ⭐ **就是 viewer id**，`VIEWERS[kind]` 直接索引。
    *
    * | 值 | 谁渲染 |
    * |---|---|
    * | `pdf` | pdf.js（能标注） |
-   * | `md` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份** —— 2026-11-23 统一）|
-   * | `other` | 不该走到 viewer（html 由浏览器直接开） |
+   * | `markdown` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份**）|
+   * | `sandboxedHtml` | 沙箱 iframe（右栏 `DocApp`） |
+   * | `image` | `<img>` |
+   * | `plainText` | `<pre>` |
+   * | `unsupported` | 白页：「这个格式看不了」+ 外部打开按钮 |
    *
    * ⚠️ **必填**（2026-11-24 修，#918 第 0 步）：它曾经是可选的，理由写着
    * 「Tauri 那条路不返回它 ⇒ 缺省按 `pdf` 处理」。那个「缺省」是**静默降级**，
@@ -368,8 +395,11 @@ export type DocInfo = {
    * 对 md 直接报错 ⇒ `docInfo` 这个 IPC 就抛了，**根本走不到渲染器选型**。
    * 现在 Rust 侧 `DocInfo.kind` 是必填，由 `kind_of()` 统一算，mock 也真返回。
    * **别再改回可选** —— 可选就等于「允许静默降级成 pdf」。
+   *
+   * ⚠️ 它曾经是 `"pdf" | "md" | "other"` 三档（#919 引入）。`"other"` 分不出
+   * 图片和 docx，前端没法分流 ⇒ #918 第 2 步换成六档 viewer id。
    */
-  kind: "pdf" | "md" | "other";
+  kind: ViewerId;
 };
 
 /**

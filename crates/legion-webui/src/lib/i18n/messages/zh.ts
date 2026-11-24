@@ -430,6 +430,8 @@ export const zh = {
   viewer: {
     missingFile: "缺少 ?file= 参数",
     loading: "加载中…",
+    /** 这一档还没接组件（`PENDING_VIEWERS`）——说真话，别说是文件坏了 */
+    unsupported: "这个格式在这个窗口里暂时看不了",
   },
 
   docViewer: {

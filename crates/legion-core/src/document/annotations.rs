@@ -33,8 +33,11 @@ pub fn info(path: &str) -> DocResult<DocInfo> {
     }
     let kind = super::kind_of(path);
     let pages = match kind {
-        super::DocKind::Pdf => load(path)?.get_pages().len() as u32,
-        // md / 其他：没有页这个概念。0 是事实，不是「还不知道」。
+        crate::document::viewers::ViewerId::Pdf => load(path)?.get_pages().len() as u32,
+        // 其他五档：没有页这个概念。0 是事实，不是「还不知道」。
+        //
+        // ⚠️ 这里用 `_` 而不是逐档列 —— 新增 viewer 时**不需要**改这里，
+        //   “不是 PDF 就没有页数”是结构事实，不是枚举清单。
         _ => 0,
     };
     Ok(DocInfo {

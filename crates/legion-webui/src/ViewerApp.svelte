@@ -17,15 +17,33 @@
    *
    * URL：`/view?file=<绝对路径>&token=<一次性>`
    * server 已经保证：PDF 的那个 `file` 是**副本**（原件不可能被改）。
+   *
+   * ## 怎么知道用哪个组件
+   *
+   * ⭐ **不再自己 `if (kind === "md")`** —— 走 `viewerFor(id)`（#918 第 2 步）。
+   * 判据在 Rust 的那张表，组件在前端的那张表，这里只负责「查一下、渲染」。
+   * 以前这里写死 `kind === "md"`，Rust 那边一改值（`md` → `markdown`）就是静默错。
    */
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { documentStore } from "$lib/document/store.svelte";
-  import DocViewer from "$lib/components/DocViewer.svelte";
-  import MarkdownView from "$lib/components/MarkdownView.svelte";
+  import { viewerFor } from "$lib/document/viewer-registry";
 
   const params = new URLSearchParams(window.location.search);
   const file = params.get("file") ?? "";
+
+  /**
+   * 这一档的注册项。`null` = **这张表里还没有它**（不是「文件看不了」）。
+   *
+   * ⚠️ `$derived` 而不是模板里现调：`props()` 每次读 store，模板里直接调
+   * 拿不到响应性（store 变了不会重渲）。
+   */
+  const entry = $derived(
+    documentStore.info ? viewerFor(documentStore.info.kind) : null,
+  );
+  const ViewerComp = $derived(entry?.component ?? null);
+  const viewerProps = $derived(entry?.props() ?? {});
+  const ready = $derived(entry?.ready() ?? false);
 
   onMount(() => {
     if (file) void documentStore.loadExternal(file);
@@ -35,20 +53,26 @@
 <main class="viewer-root">
   {#if !file}
     <p class="v-msg">{t().viewer.missingFile}</p>
-  {:else if documentStore.info?.kind === "md"}
-    {#if documentStore.markdown !== null}
-      <MarkdownView source={documentStore.markdown} />
+  {:else if !documentStore.info}
+    {#if documentStore.status}
+      <p class="v-msg" class:bad={documentStore.status.error}>
+        {documentStore.status.text}
+      </p>
     {:else}
       <p class="v-msg">{t().viewer.loading}</p>
     {/if}
-  {:else if documentStore.visible}
-    <DocViewer />
-  {:else if documentStore.status}
-    <p class="v-msg" class:bad={documentStore.status.error}>
-      {documentStore.status.text}
-    </p>
-  {:else}
+  {:else if !ViewerComp}
+    <!--
+      这一档还没接组件（`PENDING_VIEWERS` 里）。
+      ⚠️ 说真话：不是「文件坏了」，是「这个窗口里暂时看不了」。
+      外部窗口只有 HTTP，`openWithDefault` 那个 IPC 这里没有 ——
+      所以这一版**不给**「用系统程序打开」的按钮（给了也是假的）。
+    -->
+    <p class="v-msg">{t().viewer.unsupported}</p>
+  {:else if !ready}
     <p class="v-msg">{t().viewer.loading}</p>
+  {:else}
+    <ViewerComp {...viewerProps} />
   {/if}
 </main>
 

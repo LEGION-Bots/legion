@@ -517,58 +517,28 @@ pub struct DocInfo {
     pub pages: u32,
     /// 字节数
     pub size: u64,
-    /// 文件类型 —— **viewer 靠它选渲染器**（见 [`kind_of`]）。
+    /// 文件类型 —— ⭐ **viewer id**（`pdf` / `markdown` / `sandboxedHtml` /
+    /// `image` / `plainText` / `unsupported`），**viewer 靠它选渲染器**。
+    ///
+    /// 值域就是 [`viewers::ViewerId::as_str`] —— 前端 `VIEWERS[id]` 那张表
+    /// 拿这个字符串索引，`DocInfo.kind` 是**跨语言契约点**。
     ///
     /// ⚠️ 这个字段曾经只存在于前端契约和 mock 里（#918 第 0 步）：
     /// `contract.ts` 写着「Tauri 那条路不返回它 ⇒ 缺省按 pdf」、
     /// `mock-adapter.ts` 自己算了一个返回 —— mock 绿、真机缺，
     /// 结果 md 在真机上连 `docInfo` 都过不去。别再让它变成可选的。
-    pub kind: DocKind,
-}
-
-/// 文件大类 —— **只看后缀，不读内容**。
-///
-/// ⚠️ 这是 [`viewers::ViewerId`] 的**粗投影**：viewer 分六档（图片 / 纯文本分开），
-/// 而 `kind` 只要三档（前端「是不是能标注的东西」）。
-/// **要更细的路由去看 [`viewers::resolve`]，别往这里加档。**
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DocKind {
-    /// 能标注的 PDF（我们自己渲染）
-    Pdf,
-    /// Markdown 源码（`MarkdownView` 渲染，跟聊天气泡同一份）
-    Md,
-    /// 其余（html / 图片 / docx / 未知）—— 交给浏览器或系统程序
-    Other,
-}
-
-impl DocKind {
-    /// 字符串形式 —— 跟 serde 序列化出来的**必须一致**（`"pdf" | "md" | "other"`）。
     ///
-    /// 为什么需要它：`/api/docMeta` 的 `kind` 字段是 `String`，得从枚举转过来。
-    /// ⚠️ 那意味着「枚举名」和「JSON 值」两处映射 —— 测试
-    /// `as_str_matches_serde` 逐个变体对账，漂了会红。
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pdf => "pdf",
-            Self::Md => "md",
-            Self::Other => "other",
-        }
-    }
+    /// ⚠️ 它曾经是 `DocKind`（三档 `pdf|md|other`）。那个类型删了：
+    /// 「other」分不出图片和 docx，前端没法分流（#918 第 2 步）。
+    pub kind: viewers::ViewerId,
 }
 
-/// 这份文件属于哪一大类（纯函数，只看后缀）。
+/// 这份文件归哪个 viewer（纯函数，只看后缀）。
 ///
-/// 大小写无关。判据在 `viewers` 模块的表，这里只做三档投影。
-pub fn kind_of(path: &str) -> DocKind {
-    match viewers::resolve(path).id {
-        viewers::ViewerId::Pdf => DocKind::Pdf,
-        viewers::ViewerId::Markdown => DocKind::Md,
-        viewers::ViewerId::SandboxedHtml
-        | viewers::ViewerId::Image
-        | viewers::ViewerId::PlainText
-        | viewers::ViewerId::Unsupported => DocKind::Other,
-    }
+/// ⚠️ **判据不在这里** —— 在 [`viewers::resolve`] 那张表。这里只做转发，
+/// 留个名字是因为 `kind_of` 是契约字段的语义名（“这个文件是什么”）。
+pub fn kind_of(path: &str) -> viewers::ViewerId {
+    viewers::resolve(path).id
 }
 
 /// 要新增的一条高亮。
