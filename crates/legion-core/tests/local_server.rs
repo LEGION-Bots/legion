@@ -463,3 +463,94 @@ fn pdf_view_serves_a_copy_while_markdown_keeps_the_original() {
 
     s.stop();
 }
+
+/// ⭐ **P0（#943）：打包版也必须把副本路径交给前端**。
+///
+/// ## 为什么这条必须单独写
+///
+/// 上面那条 `pdf_view_serves_a_copy_while_markdown_keeps_the_original` 用的是
+/// `vite_server()`。Vite 分支返回的是**跳板页** —— 它自己把副本路径写进
+/// `next` URL，所以那条绿。而打包版（`AssetSource::Embedded`）是**另一条分支**：
+/// 直接回内嵌 `index.html`，**URL 还停在原件上**。
+///
+/// 后果不是显示不对，是 `editing` = 原件 ⇒ **标注写进用户原件**。
+/// 煊打包装机验出来的就是这条（2026-11-24）：原件 666B → 894B，副本一动没动。
+///
+/// ⇒ **一条分支的测试覆盖不了另一条分支**。dev 永远测不出来。
+///
+/// ## 判据
+///
+/// | 请求 | 该有 | 为什么 |
+/// |---|---|---|
+/// | `GET /doc?file=<pdf>` | `302` + `Location: /doc?file=<副本>` | 副本路径必须交给前端 |
+/// | `GET <那个 Location>` | `200` | 已经是副本 ⇒ 不再开、不再 302（否则死循环） |
+/// | `GET /doc?file=<md>` | `200`（**不是** 302） | 正对照：md 不该开副本 |
+///
+/// ⚠️ 第二条是防「无限 302」的 —— 少了它，去掉 `is_managed_copy` 那道闸门
+/// 也照样绿，而真机上就是浏览器卡在重定向循环里。
+#[test]
+fn embedded_view_hands_the_copy_path_to_the_frontend() {
+    let (d, md) = fixture();
+    let pdf = d.path.join("fake.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\nfake body\n").expect("写 fake pdf 失败");
+
+    let s = embedded_server();
+
+    // ① 打原件 → 必须 302 到副本
+    let r = get(
+        s.port,
+        &format!("/doc?file={}&token={}", pdf.display(), s.token),
+        None,
+    );
+    assert_eq!(
+        r.code, 302,
+        "打包版打开 PDF 必须 302 到副本；200 意味着前端拿到的是**原件**。\nheaders: {}\nbody: {}",
+        r.headers, r.body
+    );
+    let loc = r
+        .headers
+        .lines()
+        .find(|l| l.starts_with("location:"))
+        .map(|l| l["location:".len()..].trim().to_string())
+        .unwrap_or_default();
+    assert!(
+        loc.contains("legion-docs"),
+        "302 的目标里必须有副本路径 —— 否则绕一圈还是原件。Location: {loc:?}"
+    );
+    assert!(
+        loc.contains("token="),
+        "302 的目标必须带 token —— 丢了它浏览器回来是 401。Location: {loc:?}"
+    );
+
+    // ② 跟着那个 Location 再来一次 → 200，且**不再** 302
+    let r2 = get(s.port, &loc, None);
+    assert_eq!(
+        r2.code, 200,
+        "已经是副本了就不该再 302（否则无限重定向）。headers: {}",
+        r2.headers
+    );
+    assert!(
+        !r2.headers.contains("location:"),
+        "第二次请求不该再有 Location：{loc:?}"
+    );
+
+    // ③ 正对照：md 不开副本、也就不该 302
+    let r3 = get(
+        s.port,
+        &format!("/doc?file={}&token={}", md.display(), s.token),
+        None,
+    );
+    assert_eq!(
+        r3.code, 200,
+        "md 不该被 302（我们不动用户文件）：{}",
+        r3.headers
+    );
+    assert!(
+        !r3.headers.contains("location:") && !r3.body.contains("legion-docs"),
+        "md 不该出现副本痕迹。headers: {} body: {}",
+        r3.headers,
+        r3.body
+    );
+
+    s.stop();
+}

@@ -171,7 +171,14 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
     // ⚠️ 每次打开都开一份新副本（旧的在 /tmp 里，系统会清）。
     //    这是「用户可能在别处改过原文件」的代价 —— 缓存副本才是第二份真相。
     // ⚠️ 判据在 `viewers` 的表里 —— 这里只问「要不要副本」那一个事实。
-    let file = if needs_copy_before_view(raw) {
+    //
+    // ⭐ **已经是副本就不再开**（issue #943）。
+    //
+    // `Embedded`（打包版）下面会把前端 302 到带副本路径的 URL，浏览器回来时
+    // 这条 `file` 已经是副本了。不开这条闸门就是**无限开副本 + 无限 302**。
+    // 判据只看路径（`is_managed_copy`），不信客户端传的任何标记。
+    let made_copy = needs_copy_before_view(raw) && !crate::document::shown::is_managed_copy(raw);
+    let file = if made_copy {
         match crate::document::shown::copy_for_edit(
             raw,
             std::path::Path::new(crate::document::shown::COPY_ROOT),
@@ -235,16 +242,39 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
             )
         }
         // prod：给内嵌的 index.html
-        AssetSource::Embedded(get) => match get("/index.html") {
-            Some((bytes, _)) => reply(req, 200, "text/html; charset=utf-8", bytes, cors),
-            None => reply(
-                req,
-                500,
-                "text/plain",
-                b"no embedded index.html".to_vec(),
-                cors,
-            ),
-        },
+        //
+        // ⭐ **开了副本就必须把副本路径交给前端**（issue #943，会写坏用户文件的 P0）。
+        //
+        // 曾经的 bug：副本开了、`q` 里的 `file` 也换成了副本，然后这里
+        // 直接把内嵌 `index.html` 发回去 —— **URL 还停在原件上**。
+        // 前端从 URL 读 `file` ⇒ 拿到原件 ⇒ `editing` = 原件 ⇒ 标注写进原件。
+        //
+        // 为什么 dev 一直没暴露：`Vite` 分支是**跳板页**，它自己把副本路径
+        // 写进 `next` URL。两条分支形状不同，而只有 dev 那条有测试。
+        //
+        // 修法：302 到带副本路径的同一个 `/doc`（不能换新路径 ——
+        // `main.ts` 里 `isViewer` 的判据就是 `pathname === "/doc"`）。
+        // 浏览器回来后 `file` 已经在 `COPY_ROOT` 下 ⇒ 上面的 `made_copy` 为假
+        // ⇒ 不再开副本、不再 302。
+        AssetSource::Embedded(get) => {
+            if made_copy {
+                // 副本路径从 `q` 读 —— `file` 已经被 move 进去了，
+                // 再留一份变量就是同一个事实两个名字。
+                let copied = q.get("file").map(String::as_str).unwrap_or_default();
+                let loc = format!("/doc?file={}&token={}", encode(copied), encode(&ctx.token));
+                return redirect(req, &loc, cors);
+            }
+            match get("/index.html") {
+                Some((bytes, _)) => reply(req, 200, "text/html; charset=utf-8", bytes, cors),
+                None => reply(
+                    req,
+                    500,
+                    "text/plain",
+                    b"no embedded index.html".to_vec(),
+                    cors,
+                ),
+            }
+        }
     }
 }
 
@@ -400,8 +430,40 @@ fn serve_asset(req: Request, ctx: &Arc<Ctx>, path: &str, cors: Option<String>) {
 // ─────────────────────── 响应 ───────────────────────
 
 fn reply(req: Request, code: u16, mime: &str, body: Vec<u8>, cors: Option<String>) {
-    let mut resp = Response::from_data(body).with_status_code(StatusCode(code));
+    let mut resp = finish(
+        Response::from_data(body).with_status_code(StatusCode(code)),
+        cors,
+    );
+    if let Ok(h) = Header::from_bytes(b"Content-Type", mime.as_bytes()) {
+        resp = resp.with_header(h);
+    }
+    let _ = req.respond(resp);
+}
 
+/// 302 到 `location`。
+///
+/// ⚠️ 用 **302（临时）不是 301**：URL 里的副本路径每次打开都可能不一样
+/// （`copy_for_edit` 按指纹建目录），301 会被浏览器永久缓存 ⇒ 下次直接读旧副本，
+/// 那就是第二份真相。
+///
+/// ⚠️ 跟 [`reply`] 共用 [`finish`] —— 安全头两份实现早会有一边漏
+/// `Referrer-Policy`（那条挡的是 token 经 Referer 漏给第三方）。
+fn redirect(req: Request, location: &str, cors: Option<String>) {
+    let mut resp = finish(Response::empty(StatusCode(302)), cors);
+    if let Ok(h) = Header::from_bytes(b"Location", location.as_bytes()) {
+        resp = resp.with_header(h);
+    }
+    let _ = req.respond(resp);
+}
+
+/// ⭐ 每条响应都要带的头 —— **只此一份**。
+///
+/// `reply` / `redirect` 都走它。写两份的代价是：新的那条路漏一个头，
+/// 而漏的那一个恰好是挡 token 泄露的那个。
+///
+/// ⚠️ 泛型而不是写死 `Cursor<Vec<u8>>`：`Response::empty()` 给的是
+/// `Response<Empty>` —— 写死类型会逼所有人绕一道 `from_data(vec![])`。
+fn finish<B: std::io::Read>(mut resp: Response<B>, cors: Option<String>) -> Response<B> {
     for (k, v) in [
         // ⚠️ 挡 token 经 Referer 漏给第三方。
         //    实测：默认策略 `strict-origin-when-cross-origin` 已经只发 origin
@@ -417,16 +479,12 @@ fn reply(req: Request, code: u16, mime: &str, body: Vec<u8>, cors: Option<String
             resp = resp.with_header(h);
         }
     }
-    if let Ok(h) = Header::from_bytes(b"Content-Type", mime.as_bytes()) {
-        resp = resp.with_header(h);
-    }
     if let Some(o) = cors {
         if let Ok(h) = Header::from_bytes(b"Access-Control-Allow-Origin", o.as_bytes()) {
             resp = resp.with_header(h);
         }
     }
-
-    let _ = req.respond(resp);
+    resp
 }
 
 /// CORS 预检的应答（`OPTIONS`）。
