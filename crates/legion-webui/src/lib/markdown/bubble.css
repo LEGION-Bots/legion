@@ -1400,6 +1400,11 @@
  *   · `.lg-video-open` —— 「在原站打开」，被 `attachLinkClick` 拦走系统浏览器
  * ============================================================== */
 .md-body .lg-video-embed {
+  /*
+   * ⚠️ 标签是 `<span>`（为了能合法待在 `<p>` 里，见 `video-embed.ts` 的 `buildCard`），
+   * 但**布局照旧是 flex column** —— `display` 和标签名无关，`<span>` 完全可以
+   * 是 flex 容器。要改的是标签，不是盒子模型。
+   */
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
@@ -1407,12 +1412,18 @@
   max-width: 100%;
 }
 
-.md-body .lg-video-cover,
+/*
+ * ⚠️ iframe（播放器）保持 16:9，但 **`.lg-video-cover` 不再是 16:9**（第二刀）。
+ *
+ * 点击前是 88px 高的横卡（一屏能看好几条），点击后变成 16:9 播放器
+ * （观看本来就要大）—— **这个尺寸变化是有意的**，不是「布局跳动」。
+ *
+ * ⚠️ 第一版把两者绑在同一个 `aspect-ratio: 16/9` 上，于是卡片变成一块
+ *    426px 的白板 —— 实测反馈「真的不知道是什么」。
+ */
 .md-body .lg-video-frame {
-  /*
-   * `16 / 9` 不是随便挑的：点击那一刻 cover 被 iframe **原地替换**，
-   * 两边尺寸必须一致，否则界面会跳一下（这个跳很难归因到「视频」上）。
-   */
+  /* ⚠️ iframe 默认 inline，会吃基线间隙（同 `.md-body img` 那条经验） */
+  display: block;
   aspect-ratio: 16 / 9;
   width: 100%;
   box-sizing: border-box;
@@ -1421,20 +1432,65 @@
   overflow: hidden;
 }
 
+/* 横卡：左侧缩略图槽 + 右侧文字列 */
 .md-body .lg-video-cover {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  flex-direction: row;
+  align-items: stretch;
   gap: var(--sp-2);
-  padding: var(--sp-4);
-  background: color-mix(in oklab, var(--muted) 60%, transparent);
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--r-item);
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
   color: var(--muted-foreground);
   font: inherit;
+  text-align: left;
+  overflow: hidden;
   cursor: pointer;
   transition:
     border-color 0.12s,
     background 0.12s;
+}
+
+/*
+ * 缩略图槽：固定 128×72（16:9）。
+ *
+ * 封面 / 色块 / 播放键 / 时长角标**全在这一格里**叠着 —— 所以有封面和
+ * 没封面时，卡片的骨架形状一模一样（不会因为图晚到而重排）。
+ */
+.md-body .lg-video-thumb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 128px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  /* 没封面时的底 —— 有图时完全被盖住 */
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+.md-body .lg-video-cover-img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.md-body .lg-video-duration {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 4px;
+  border-radius: var(--r-xs, 3px);
+  /* 相对色：亮主题是深底浅字，暗主题反过来 —— 不绑死黑白 */
+  background: color-mix(in oklab, var(--foreground) 72%, transparent);
+  color: var(--background);
+  font-size: 10px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .md-body .lg-video-cover:hover {
@@ -1458,34 +1514,74 @@
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
 }
 
+/*
+ * ⭐ 播放键**盖在封面上**（半透明，2026-11-24 煊拍）。
+ *
+ * 压在图上而不是排在旁边 —— 好处是**两种状态长得一样**：有封面时它是图上的
+ * 遮罩，没封面时它是色块上的遮罩。用户永远看得出「这块能播」。
+ *
+ * ⚠️ 底色 / 字色都用**相对色**（`--foreground` / `--background`）：
+ *    亮主题下是半透明深底 + 浅色三角，暗主题下自动反过来。
+ *    写死 `rgba(0,0,0,.45)` 会在暗主题的亮封面上看着像个洞。
+ */
 .md-body .lg-video-play {
-  /* 圆形底 + 三角，比裸三角重得多 */
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   padding-left: var(--sp-hair);
   box-sizing: border-box;
   border-radius: 50%;
-  background: color-mix(in oklab, var(--foreground) 12%, transparent);
-  color: var(--foreground);
-  font-size: 16px;
+  background: color-mix(in oklab, var(--foreground) 55%, transparent);
+  color: var(--background);
+  font-size: 13px;
   line-height: 1;
+  /* 点的是整张卡（`<button>`），不要让这个装饰层吃掉事件 */
+  pointer-events: none;
+  transition: background 0.12s;
+}
+
+.md-body .lg-video-cover:hover .lg-video-play {
+  background: color-mix(in oklab, var(--foreground) 72%, transparent);
+}
+
+/* 右侧文字列 */
+.md-body .lg-video-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-hair);
+  /* ⭐ 没有这一行，里面的 `text-overflow: ellipsis` 不会生效（flex 子项默认 min-width:auto） */
+  min-width: 0;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
 }
 
 .md-body .lg-video-title {
-  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+/* 标题空着时不要占一行高度（站方标题没来 / 用户就是没写） */
+.md-body .lg-video-title:empty {
+  display: none;
+}
+
+.md-body .lg-video-meta {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--foreground);
-  font-size: 13px;
-}
-
-.md-body .lg-video-hint {
   font-size: 11px;
-  opacity: 0.75;
+  opacity: 0.8;
 }
 
 .md-body .lg-video-open {

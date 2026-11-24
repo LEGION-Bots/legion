@@ -6,6 +6,7 @@ import {
   mockConfig,
   mockHubCacheStore,
   mockSkills,
+  mockVideoMeta,
 } from "./mock-adapter";
 import { createTauriAdapter, tauriAssetUrl } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
@@ -77,6 +78,14 @@ if (typeof window !== "undefined") {
     // ⭐ skills 清单 —— 快通道里验「关掉重开会不会重新拉」
     //    CDP: __MOCK_SKILLS__.add({ name: "new-one", summary: "刚放的", path: "C:\\x\\SKILL.md" })
     w.__MOCK_SKILLS__ = mockSkills;
+    // ⭐ 视频元信息夹具（#719）—— 验「封面 + 半透明播放键」和「有没有重复抓」
+    //    CDP: __MOCK_VIDEO_META__.__calls   // 看过几次
+    //         __MOCK_VIDEO_META__.empty = true  // 演「查不到」
+    w.__MOCK_VIDEO_META__ = mockVideoMeta;
+    // ⚠️ 缓存本体**不**往 window 上挂 —— 那要 `import` 一个 `$lib/markdown/video-meta`，
+    //    而它反过来 import `$lib/ipc`（本文件）⇒ 自己造一个环。
+    //    验「同一条视频只抓一次」看 `__MOCK_VIDEO_META__.__calls` 就够 ——
+    //    缓存命中时根本不会走到 IPC，所以不会 push。
   }
 }
 

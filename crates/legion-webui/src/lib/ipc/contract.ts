@@ -167,6 +167,23 @@ export type { LiveProcess, ProcessRow, ProcessTail };
  * 忘了那行 ⇒ 运行值是 `undefined` 而 **TS 类型检查全绿**（最典型的假绿）。
  * Rust 侧 `platform::tests::serializes_to_camel_case` 就是钉这个的。
  */
+/**
+ * ⭐ **视频元信息**（#719 第二刀）—— 卡片上不再是白卡。
+ *
+ * 四个字段都可能为空串：站方没给 / 网络没通 / 视频已删 / 封面域名不认。
+ * ⚠️ **空串不等于失败** —— 卡片照常显示，只是没有封面和标题。
+ *
+ * ⚠️ `coverUrl` 是 **Rust 侧校验过**的（只认 `*.hdslb.com` / `i.ytimg.com`，
+ *    且强制 https）—— 前端**不拼封面地址**，只负责把它塞进 `<img>`。
+ */
+export type VideoMeta = {
+  title: string;
+  author: string;
+  coverUrl: string;
+  /** 时长（秒）。站方没给就**没有这个键**（不是 0）。 */
+  durationSecs?: number;
+};
+
 export type OsInfo = {
   /** OS 名 —— `windows` / `macos` / `linux` */
   osName: string;
@@ -1992,6 +2009,21 @@ export interface Commands {
    * ⚠️ 数据源还没接上（2026-10-18）：真环境如实返回 `signedIn: false`，
    * 快通道用夹具。**不许用 0 冒充"不知道"**（见 `lib/account/model.ts`）。
    */
+  /**
+   * ⭐ **查一条视频的封面 + 标题**（#719 第二刀）。
+   *
+   * ⚠️ 收 `provider + id`，**不收 URL** —— 域名写死在 Rust 侧（否则前端
+   * 就能指挥 Rust 去抓任意地址，那是 SSRF 的经典形态）。
+   *
+   * ⚠️ 只在卡片**滚到可见**时才调（`IntersectionObserver`，见
+   * `markdown/video-embed.ts`）—— 打开聊天不该发任何外部请求。
+   *
+   * ⚠️ 失败时前端**只做「保持卡片原样」**：不弹窗、不重试。
+   */
+  videoMeta: {
+    args: { provider: "bilibili" | "youtube"; id: string };
+    result: VideoMeta;
+  };
   getAccount: {
     args: Record<string, never>;
     result: { account: AccountInfo };
