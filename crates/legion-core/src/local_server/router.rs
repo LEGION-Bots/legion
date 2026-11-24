@@ -170,27 +170,26 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
     //
     // ⚠️ 每次打开都开一份新副本（旧的在 /tmp 里，系统会清）。
     //    这是「用户可能在别处改过原文件」的代价 —— 缓存副本才是第二份真相。
-    // ⚠️ 判据在 `viewers` 的表里（[`ViewerId::Pdf`] 那一行）—— 这里不写第二份 `ends_with`。
-    let file =
-        if crate::document::viewers::resolve(raw).id == crate::document::viewers::ViewerId::Pdf {
-            match crate::document::shown::copy_for_edit(
-                raw,
-                std::path::Path::new(crate::document::shown::COPY_ROOT),
-            ) {
-                Ok(p) => p.to_string_lossy().to_string(),
-                Err(e) => {
-                    return reply(
-                        req,
-                        500,
-                        "text/plain",
-                        format!("开副本失败：{e}").into_bytes(),
-                        cors,
-                    )
-                }
+    // ⚠️ 判据在 `viewers` 的表里 —— 这里只问「要不要副本」那一个事实。
+    let file = if needs_copy_before_view(raw) {
+        match crate::document::shown::copy_for_edit(
+            raw,
+            std::path::Path::new(crate::document::shown::COPY_ROOT),
+        ) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(e) => {
+                return reply(
+                    req,
+                    500,
+                    "text/plain",
+                    format!("开副本失败：{e}").into_bytes(),
+                    cors,
+                )
             }
-        } else {
-            raw.clone()
-        };
+        }
+    } else {
+        raw.clone()
+    };
     let q = {
         let mut m = q.clone();
         m.insert("file".to_string(), file);
@@ -483,6 +482,17 @@ pub fn kind_of(path: &str) -> &'static str {
     crate::document::kind_of(path).as_str()
 }
 
+/// 给 `/doc` 页面的文件**要不要先开一份副本**再交出去。
+///
+/// 只有 PDF 要：标注会写进给前端的那个路径，**那个路径必须是副本**，
+/// 原件在结构上就不可能被改（“谁要写，谁拿副本”）。
+///
+/// ⚠️ 单抽成函数是为了**能测**：这个判断原本长在 `serve_view` 里，
+/// 没有任何测试覆盖 —— 写成“只有图片要副本”也一样绿。
+pub fn needs_copy_before_view(path: &str) -> bool {
+    crate::document::viewers::resolve(path).id == crate::document::viewers::ViewerId::Pdf
+}
+
 fn parse_query(q: &str) -> Q {
     let mut m = Q::new();
     for pair in q.split('&').filter(|s| !s.is_empty()) {
@@ -547,6 +557,34 @@ mod tests {
         assert_eq!(kind_of("/tmp/a.md"), "md");
         assert_eq!(kind_of("/tmp/a.markdown"), "md");
         assert_eq!(kind_of("/tmp/a.html"), "other");
+    }
+
+    /// ⭐ **接线断言**：`/doc` 只给 PDF 开副本。
+    ///
+    /// 这个判断原来直接写在 `serve_view` 里，没有任何测试覆盖 ——
+    /// 改成“只有图片要副本”也全绿，而那个错会让 PDF 标注写进**原件**。
+    ///
+    /// ⚠️ 剩下半格的缺口如实说：本函数抽出来了且能测，但 **`serve_view`
+    /// 到底调没调它**仍然只能靠读代码 —— 真钉死得给 `serve_view` 造
+    /// `Request` / `Ctx` 夹具，那套夹具不存在。没造，记在 #918。
+    #[test]
+    fn only_pdf_needs_a_copy() {
+        for p in ["/tmp/a.pdf", "/tmp/A.PDF"] {
+            assert!(
+                needs_copy_before_view(p),
+                "{p} 必须开副本（标注只许写副本）"
+            );
+        }
+        for p in [
+            "/tmp/a.md",
+            "/tmp/a.html",
+            "/tmp/a.png",
+            "/tmp/a.txt",
+            "/tmp/a.docx",
+            "/tmp/noext",
+        ] {
+            assert!(!needs_copy_before_view(p), "{p} 不该开副本");
+        }
     }
 
     #[test]
