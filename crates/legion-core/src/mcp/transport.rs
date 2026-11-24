@@ -1444,6 +1444,10 @@ mod tests {
     /// ⚠️ 用它而不是新写一个，是因为它带 `LEGION_FIXTURE_MARK`：
     /// 测试能证明「hang **真的进去了**」，而不是靠「没回包」**推断**它卡住了。
     /// （#812 那条测试踩过：不造出条件就量，绿了也是假绿。）
+    ///
+    /// ⚠️ **返回时探针一定已经启动完**（内部等 `start` 标记）。所以调用方给的
+    /// `budget` 只需覆盖「收到请求之后」，不必替解释器冷启动留余量 —— 也不能靠
+    /// 留余量蒙混：那会把「启动慢」和「server 不回包」混成同一个数。
     fn hang_probe(
         hang_secs: u32,
         budget: Duration,
@@ -1477,6 +1481,21 @@ mod tests {
             budget,
         )
         .expect("spawn 探针失败");
+
+        // ⭐⭐ **就绪屏障：等解释器真起来，再让测试开始计时**（2026-11-24 CI 撞的）
+        //
+        // `call_timeout` 的截止时刻是 `request()` 里现算的
+        // ⇒ **python3 的冷启动时间也落在那份预算里**。本机解释器 ~20ms 起得来，
+        //    所以 400ms 预算看着很宽；CI 上 1000+ 用例并行抢 CPU，冷启动能到秒级，
+        //    于是「server 不吭声」测出来的其实是「解释器还没起好」。
+        //    CI 实况：`fast_stdio_call_is_not_affected` 在 400ms 上报超时，而它调的是 **echo**。
+        //
+        // 夹具 `main()` 第一句就写 `start <pid>`，早于读 stdin ⇒ 等到它 = 探针已经在读循环上。
+        // 这样预算量的只剩「server 收到请求之后多久回包」，也就是这条测试想验的那件事。
+        assert!(
+            wait_for_mark(&mark, "start ", Duration::from_secs(60)),
+            "探针 60s 内没起来 ⇒ 这条测试没造出条件，不算数"
+        );
         (t, mark)
     }
 
@@ -1496,7 +1515,8 @@ mod tests {
 
     #[test]
     fn silent_stdio_call_is_bounded() {
-        let (mut t, mark) = hang_probe(5, Duration::from_millis(400), "bounded");
+        // 预算 800ms vs hang 30s ⇒ 差 37 倍，不存在「谁先到」的含糊
+        let (mut t, mark) = hang_probe(30, Duration::from_millis(800), "bounded");
         let started = Instant::now();
         let err = t
             .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
@@ -1505,12 +1525,12 @@ mod tests {
 
         // ⭐ 命门：那个调用**真的**卡住了（不是探针压根没进去）
         assert!(
-            wait_for_mark(&mark, "hang-entered", Duration::from_secs(2)),
+            wait_for_mark(&mark, "hang-entered", Duration::from_secs(15)),
             "hang 没真的进去 ⇒ 这条测试不算数"
         );
         assert!(
-            took < Duration::from_secs(2),
-            "应该 ~400ms 就放弃，实际等了 {took:?}"
+            took < Duration::from_secs(5),
+            "应该 ~800ms 就放弃，实际等了 {took:?}"
         );
         let msg = err.to_string();
         assert!(
@@ -1526,9 +1546,13 @@ mod tests {
     }
 
     /// 负控：正常回包的调用**一分不多等**。
+    ///
+    /// 预算放到 5s（对 echo 是 1000 倍余量），断言「3s 内返回、内容正确」。
+    /// 这样两边都不靠卡时间：真挂了 ⇒ 5s 才返回 > 3s 判据，红；正常 ⇒ 毫秒级，绿。
     #[test]
     fn fast_stdio_call_is_not_affected() {
-        let (mut t, _mark) = hang_probe(5, Duration::from_millis(400), "fast");
+        let (mut t, _mark) = hang_probe(30, Duration::from_secs(5), "fast");
+        let started = Instant::now();
         let r = t
             .request(
                 1,
@@ -1537,6 +1561,11 @@ mod tests {
             )
             .expect("正常回包不该超时");
         assert_eq!(r["result"]["content"][0]["text"], "echo: hi");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "echo 不该等这么久：{:?}",
+            started.elapsed()
+        );
     }
 
     /// ⭐ **慢≠死** —— 这条挡住「用 kill 进程组来实现超时」那种写法。
@@ -1545,22 +1574,22 @@ mod tests {
     /// （有状态的 server 重建 = 清库）。超时只该意味着「**这一次我不等了**」。
     #[test]
     fn timeout_does_not_kill_the_server() {
-        // 1s 回包 vs 800ms 预算 ⇒ 第一次必超时
-        let (mut t, mark) = hang_probe(1, Duration::from_millis(800), "alive");
+        // 3s 回包 vs 1s 预算 ⇒ 第一次必超时（差 3 倍，不是挤在一起的两个毫秒数）
+        let (mut t, mark) = hang_probe(3, Duration::from_secs(1), "alive");
         assert!(
             t.request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
                 .is_err(),
-            "1s > 800ms，第一次必须超时"
+            "3s > 1s，第一次必须超时"
         );
         assert!(
-            wait_for_mark(&mark, "hang-entered", Duration::from_secs(2)),
+            wait_for_mark(&mark, "hang-entered", Duration::from_secs(15)),
             "hang 没真的进去 ⇒ 这条测试不算数"
         );
         assert!(t.is_alive(), "超时不该杀掉进程 —— 慢 ≠ 死");
 
-        // 等它把那次慢调用做完（hang_secs=1）—— 响应会迟到，但迟到不能把连接搞废
+        // 等它把那次慢调用做完（hang_secs=3）—— 响应会迟到，但迟到不能把连接搞废
         assert!(
-            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(5)),
+            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(20)),
             "探针没走完 hang"
         );
         let after = t.request(
@@ -1580,14 +1609,14 @@ mod tests {
     /// 那条迟到的响应绝不能当成下一个请求的答案（否则调 A 工具拿到 B 工具的结果）。
     #[test]
     fn late_response_does_not_poison_the_next_call() {
-        let (mut t, mark) = hang_probe(1, Duration::from_millis(800), "late");
+        let (mut t, mark) = hang_probe(3, Duration::from_secs(1), "late");
         // 1 号超时（探针还在睡）
         assert!(t
             .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
             .is_err());
         // 等 1 号的响应真的送达 —— 此刻它在读线程手里是「没人要的旧包」
         assert!(
-            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(5)),
+            wait_for_mark(&mark, "hang-leaving", Duration::from_secs(20)),
             "1 号的响应还没回来 ⇒ 测不到「迟到」"
         );
 
