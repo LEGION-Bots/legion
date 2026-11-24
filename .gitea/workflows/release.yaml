@@ -9,8 +9,9 @@
 #
 # 更要紧的是：`DGC_BASE_URL` 这个值**此前没有任何地方喂给构建进程**。
 # `crates/legion-ides/src/dgc_account.rs` 里 `option_env!("DGC_BASE_URL")`
-# 只在**编译那一刻**从构建进程环境里抓；Gitea 的 actions secrets 不会自动
-# 变成环境变量。⇒ secret 填了等于没填，打出来的包启动即 `NoBaseUrl`。
+# 只在**编译那一刻**从构建进程环境里抓；Gitea 的变量 / 密钥都**不会自动**
+# 变成环境变量 ⇒ 必须显式写在下面 `env:` 里，否则编成 `None`，包启动即
+# `NoBaseUrl`。
 #
 # ## 触发条件：只有两个（煊拍板 2026-11-16）
 #
@@ -52,6 +53,9 @@
 #    `/v1/v1/auth/login`。⇒ 断言里显式拦。
 # 3. **值不是密钥**：它是公开服务端点，焊进 `.rodata` 没有保密问题；
 #    恰恰相反，焊进去才能「双击就能用」。
+#    ⇒ **所以它放在仓库「变量」里（`vars.`），不是「密钥」（`secrets.`）。**
+#    这两个是**互相独立的命名空间**，值存在变量表里、密钥表里是空的，
+#    写 `secrets.` 会安安静静求出空串（2026-11-24 就是这么红的）。
 name: release
 
 on:
@@ -61,8 +65,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # ⭐ 关键一行：把 secret 变成**构建进程的环境变量**，`option_env!` 才抓得到
-  DGC_BASE_URL: ${{ secrets.DGC_BASE_URL }}
+  # ⭐ 关键一行：把**变量**变成构建进程的环境变量，`option_env!` 才抓得到
+  # ⚠️ 必须是 `vars.`，不是 `secrets.` —— 两者是独立命名空间，值在变量表里。
+  #    写成 `secrets.` 不会报错，只会求值成空串 ⇒ 下面的断言 exit 1。
+  DGC_BASE_URL: ${{ vars.DGC_BASE_URL }}
 
 concurrency:
   group: windows-ci
@@ -113,7 +119,8 @@ jobs:
           $u = $env:DGC_BASE_URL
           if ([string]::IsNullOrWhiteSpace($u)) {
             Write-Output "❌ DGC_BASE_URL 没注入，拒绝打包"
-            Write-Output "   修法：仓库级 secret DGC_BASE_URL 是否存在？值应为 https://<域名>"
+            Write-Output "   修法：仓库「设置 → 变量」里有没有 DGC_BASE_URL？值应为 https://<域名>"
+            Write-Output "   （是变量 vars.，不是密钥 secrets. —— 它不是秘密，写错命名空间会求出空串）"
             exit 1
           }
           Write-Output "DGC_BASE_URL = $u"
