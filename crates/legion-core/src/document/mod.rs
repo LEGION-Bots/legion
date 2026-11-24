@@ -315,11 +315,10 @@ pub enum ShowMode {
 /// 这份判断只决定**外部窗口打开的是哪种 URL**：
 /// 我们的 viewer（`http://127.0.0.1:PORT/doc?file=…`）还是 `file://`。
 pub fn renderer_for(path: &str) -> Renderer {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown") {
-        Renderer::OurViewer
-    } else {
-        Renderer::Browser
+    // 判据从 [`kind_of`] 推 —— 别再在这里写一份 `ends_with`。
+    match kind_of(path) {
+        DocKind::Pdf | DocKind::Md => Renderer::OurViewer,
+        DocKind::Other => Renderer::Browser,
     }
 }
 
@@ -522,10 +521,47 @@ pub struct DocInfo {
     pub path: String,
     /// 显示名（文件名）
     pub name: String,
-    /// 页数
+    /// 页数（`md` / 非 PDF = 0）
     pub pages: u32,
     /// 字节数
     pub size: u64,
+    /// 文件类型 —— **viewer 靠它选渲染器**（见 [`kind_of`]）。
+    ///
+    /// ⚠️ 这个字段曾经只存在于前端契约和 mock 里（#918 第 0 步）：
+    /// `contract.ts` 写着「Tauri 那条路不返回它 ⇒ 缺省按 pdf」、
+    /// `mock-adapter.ts` 自己算了一个返回 —— mock 绿、真机缺，
+    /// 结果 md 在真机上连 `docInfo` 都过不去。别再让它变成可选的。
+    pub kind: DocKind,
+}
+
+/// 文件大类 —— **只看后缀，不读内容**。
+///
+/// ⚠️ 目前 [`renderer_for`] 从它推；[`show_mode_for`] / [`is_html`] **还没收**
+/// （它们判的是「是不是 html ⇒ 走右栏」，`Other` 里分不出 html 和 docx）。
+/// 等 #918 立表后这三处一起收。**别再新增一份 `ends_with`。**
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocKind {
+    /// 能标注的 PDF（我们自己渲染）
+    Pdf,
+    /// Markdown 源码（`MarkdownView` 渲染，跟聊天气泡同一份）
+    Md,
+    /// 其余（html / 图片 / docx / 未知）—— 交给浏览器或系统程序
+    Other,
+}
+
+/// 这份文件属于哪一大类（纯函数，只看后缀）。
+///
+/// 大小写无关；`.markdown` 跟 `.md` 同族（跟 [`renderer_for`] 的老判据一致）。
+pub fn kind_of(path: &str) -> DocKind {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        DocKind::Pdf
+    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        DocKind::Md
+    } else {
+        DocKind::Other
+    }
 }
 
 /// 要新增的一条高亮。

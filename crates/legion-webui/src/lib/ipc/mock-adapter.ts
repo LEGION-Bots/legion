@@ -1114,17 +1114,22 @@ export const mockHandlers: MockHandlers = {
   docInfo: async ({ path }) => {
     await maybeDelay();
     /**
-     * ⭐ `kind` 必须返回（2026-11-23，#910 发现 3）。
+     * `kind` 必须返回（2026-11-23，#910 发现 3；2026-11-24 补上真实现，#918 第 0 步）。
      *
-     * 真实现（`http` / `tauri` 两条路）会返回它，viewer 靠它选渲染器：
-     * `pdf` ⇒ pdf.js，`md` ⇒ `MarkdownView`。原来这里不返回，缺省按 `pdf` 算
-     * ⇒ **快通道里 md 永远走不到 `MarkdownView`**，那条路一直没被测到。
+     * viewer 靠它选渲染器：`pdf` ⇒ pdf.js，`md` ⇒ `MarkdownView`。
+     * ⚠️ 快通道一直返回它，但**真实现曾经不返回**（`annotations::info` 只有四个字段）
+     * ⇒ mock 绿、真机 md 打不开。现在 Rust 真返回了，这里要跟上它的判据：
+     * 唯一真相是 `legion_core::document::kind_of()`（`.pdf` / `.md` / `.markdown`，别只认 `.md`）。
      */
-    const kind = /\.md$/i.test(path) ? ("md" as const) : /\.[a-z0-9]+$/i.test(path) ? ("other" as const) : ("pdf" as const);
+    const kind = /\.pdf$/i.test(path)
+      ? ("pdf" as const)
+      : /\.(md|markdown)$/i.test(path)
+        ? ("md" as const)
+        : ("other" as const);
     return {
       path,
       name: path.split("/").pop() || "sample.pdf",
-      pages: kind === "md" ? 0 : 3,
+      pages: kind === "pdf" ? 3 : 0,
       size: 2048,
       kind,
     };

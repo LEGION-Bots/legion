@@ -19,22 +19,33 @@ const AGENT_MARK: &str = "legion:agent";
 
 // ─────────────────────────── 读 ───────────────────────────
 
-/// 读文档的基本信息（页数 / 大小）。
+/// 读文档的基本信息（类型 / 页数 / 大小）。
+///
+/// ⚠️ **只有 PDF 才走 lopdf**（#918 第 0 步）：这个函数原来不判后缀就
+/// `load(path)`，而 lopdf 对 md / docx 必失败 ⇒ `docInfo` 报错 ⇒
+/// 前端连「这是什么类型」都拿不到，只能显示「打开失败」。
+/// 非 PDF 的文件我们不该假装能解析它，但**「不是 PDF」不是错误**。
 pub fn info(path: &str) -> DocResult<DocInfo> {
     let p = Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| DocError::Io(e.to_string()))?;
     if meta.is_dir() {
         return Err(DocError::Open("这是一个目录，不是文件".into()));
     }
-    let doc = load(path)?;
+    let kind = super::kind_of(path);
+    let pages = match kind {
+        super::DocKind::Pdf => load(path)?.get_pages().len() as u32,
+        // md / 其他：没有页这个概念。0 是事实，不是「还不知道」。
+        _ => 0,
+    };
     Ok(DocInfo {
         path: path.to_string(),
         name: p
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| path.to_string()),
-        pages: doc.get_pages().len() as u32,
+        pages,
         size: meta.len(),
+        kind,
     })
 }
 
