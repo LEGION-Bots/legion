@@ -41,11 +41,12 @@
 
 <div class="lp" data-testid="dock-launchpad">
   <h3 class="lp-title">{t().dock.launchTitle}</h3>
+  <p class="lp-hint">{t().dock.launchHint}</p>
 
   {#if apps.length === 0}
     <p class="lp-empty">{t().dock.launchEmpty}</p>
   {:else}
-    <ul class="lp-grid">
+    <ul class="lp-list">
       {#each apps as app (app.id)}
         <li>
           <!--
@@ -79,23 +80,41 @@
   }
 
   .lp-title {
-    margin: 0 0 var(--sp-3);
+    margin: 0;
     font-size: var(--fs-title);
     font-weight: var(--fw-strong);
     color: var(--text-1);
   }
 
+  /* 标题下那行说明 —— 把标题和卡片隔开，同时降低一档（text-4 / fs-meta） */
+  .lp-hint {
+    margin: var(--sp-hair) 0 0;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
   .lp-empty {
-    margin: 0;
+    margin: var(--sp-3) 0 0;
     font-size: var(--fs-meta);
     color: var(--text-5);
   }
 
-  .lp-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  /*
+   * ⭐ **列表，不是网格**（2026-11-24 装修时定的）。
+   *
+   * 原来 `repeat(auto-fill, minmax(190px, 1fr))` 在**只有 1 个 app** 时
+   * 实测就长这样：卡片 205px 靠在左边，右边 458px 全空；而 `src` 被挤到
+   * 147px 宽，`--fs-label`(10px) 还打省略号 —— 等于没有说明。
+   *
+   * 目录里长期只有少数几个真 app（`fixtures.ts` 只有一个真住户），
+   * ⇒ 每个 app 占满整行宽度：1 个不显空，10 个往下排也不挤。
+   * 别改回网格 —— 除非目录里真的出现了十几个 app。
+   */
+  .lp-list {
+    display: flex;
+    flex-direction: column;
     gap: var(--sp-2);
-    margin: 0;
+    margin: var(--sp-4) 0 0;
     padding: 0;
     list-style: none;
   }
@@ -109,10 +128,11 @@
     width: 100%;
     height: auto;
     justify-content: flex-start;
-    gap: var(--sp-2);
-    padding: var(--sp-2);
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
     text-align: start;
     border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
     white-space: normal;
   }
 
@@ -143,8 +163,8 @@
   }
 
   .lp-src {
-    font-size: var(--fs-label);
-    color: var(--text-5);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

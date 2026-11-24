@@ -74,6 +74,20 @@
     return app?.name ?? target.appId;
   }
 
+  /**
+   * tab 上那个小方块里的字 —— 就是启动台卡片上的同一个 `app.badge`。
+   *
+   * 有了它，人在 tab 条上一眼就能认出「这条是哪份东西」，不必读文字
+   * （两个 tab 都叫「文档」时，文字本身也分不出区别）。
+   *
+   * ⚠️ blank tab **没有** app ⇒ 返回 `null`，不编一个占位字符。
+   */
+  function badgeOf(tab: Tab): string | null {
+    const target = tab.target;
+    if (target.kind === "blank") return null;
+    return apps.find((a) => a.id === target.appId)?.badge ?? null;
+  }
+
   const addDisabled = $derived(tabs.length === 0);
   const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);
 </script>
@@ -109,6 +123,9 @@
         aria-selected={tab.id === activeId}
         onclick={() => onActivate(tab.id)}
       >
+        {#if badgeOf(tab)}
+          <span class="badge" aria-hidden="true">{badgeOf(tab)}</span>
+        {/if}
         <span class="label">{labelOf(tab)}</span>
       </Button>
 
@@ -167,13 +184,43 @@
     display: flex;
     align-items: center;
     max-width: 220px;
+    height: var(--sp-6);
     border-radius: var(--radius-sm);
     color: var(--text-3);
   }
 
+  /*
+   * ⚠️ 选中的那一格**不能只靠底色**。
+   *
+   * panel 底是 `--sunken`(深色 #101015)。`--accent`(#23232b) 对它的差
+   * 在真机上看几乎不存在 —— 2026-11-24 装修前实测：一整条 tab 上分不出
+   * 哪一个是当前那个。⇒ 叠一条底部亮线（`--text-2`），强度不依赖主题。
+   */
   .tab[data-active="1"] {
     background: var(--accent);
     color: var(--text-1);
+    box-shadow: inset 0 -2px 0 var(--text-2);
+  }
+
+  /*
+   * tab 上的 app 小方块 —— 跟启动台卡片上那个是**同一个字**（`app.badge`）。
+   * 它不参与任何状态判断，只是一个让人不读文字就能认出 tab 的标记。
+   */
+  .badge {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-strong);
+    color: var(--text-3);
+    background: var(--sunken-2);
+    border-radius: var(--sp-1);
+  }
+
+  .tab[data-active="1"] .badge {
+    color: var(--text-2);
   }
 
   .tab :global(.tab-name) {
@@ -194,7 +241,20 @@
   /* tab 上唯一的图标动作（✕）—— 常态安静，不抢 label 的注意力 */
   .tab :global(.act) {
     flex: 0 0 auto;
+    color: var(--text-5);
+  }
+
+  /* 选中的那个 tab 上，✕ 可以更清楚一点 —— 但不隐藏（没有悬停才露的动作） */
+  .tab[data-active="1"] :global(.act) {
     color: var(--text-4);
+  }
+
+  .bar :global(.back) {
+    flex: 0 0 auto;
+    color: var(--text-3);
+    /* 抽屉形态里它和 tab 是两类东西（一个「离开这一栏」、一个「切 tab」）
+       —— 靠一段间距分开，不要拿竖线（它会和圆角打架） */
+    margin-right: var(--sp-1);
   }
 
   .bar :global(.add) {

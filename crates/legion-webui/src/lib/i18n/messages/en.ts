@@ -211,6 +211,7 @@ export const en: Messages = {
    */
   dock: {
     launchTitle: "Open an app",
+    launchHint: "Pick an app to open it in this column",
     launchEmpty: "No apps available yet",
     addTab: "New tab",
     addTabDisabled: "You're already on the launchpad — just pick an app below",

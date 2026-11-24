@@ -294,6 +294,36 @@ describe("右栏容器 —— tab 条", () => {
     expect(out).toContain('aria-selected="true"');
     expect(out).toContain('aria-selected="false"');
   });
+
+  /**
+   * 装修 2026-11-24：tab 从「纯文字」变成「小方块 + 文字」。
+   *
+   * 为什么值得一条测试守：两个都叫「文档」的 tab **只能靠读文字区分**，
+   * 而文字还一样 —— 那个小方块是唯一能一眼认出来的东西。
+   * 它必须是 `app.badge`（跟启动台卡片上同一个字），不是随便一个图标。
+   */
+  it("⭐ app tab 上带 app 的 badge（跟启动台同一个字）", () => {
+    // ⚠️ 必须用**目录里真有**的 app：`appTab` 指向的样本不在 `WORKBENCHES` 里，
+    //    那条走的是下面「找不到就不编」的分支（第一版就拿它测，直接红）
+    const catalogTab: Tab = { id: "tab-3", target: { kind: "app", appId: catalogApp.id } };
+    const out = renderDock({ tabs: [catalogTab], active: catalogTab, activeApp: catalogApp });
+    // ⚠️ Svelte scoped CSS 会在 class 后面追哈希 ⇒ 认前缀 + 分隔符，不认等号
+    const badge = out.match(/class="badge[\s"][^>]*>([^<]*)</);
+    expect(badge, "app tab 上没有小方块").not.toBeNull();
+    expect(badge?.[1]).toBe(catalogApp.badge);
+  });
+
+  it("blank tab **没有** badge（不编一个占位字）", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    expect(out).not.toMatch(/class="badge[\s"]/);
+  });
+
+  it("⭐ tab 指向的 app 不在目录里 ⇒ **也不编 badge**（跟名字同一条规矩：不编）", () => {
+    // `appTab` 指向 `withMcp`，而 `apps` 是 `WORKBENCHES` —— 找不到就该没东西，
+    // 不能随便拿个图标/首字母顶上。名字那边一直是这么做的（落回真 id）。
+    const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+    expect(out).not.toMatch(/class="badge[\s"]/);
+  });
 });
 
 /**
