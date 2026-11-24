@@ -1744,6 +1744,8 @@ mod registry_cmds;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
 mod todo_cmds;
+/// ⭐ 视频站的封面 + 标题（#719 第二刀）—— **纯翻译**，业务在 `legion_core::video`。
+mod video_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
 ///
@@ -2683,6 +2685,9 @@ fn main() {
             // ⭐ `/` 技能补全（#4 阶段 2）—— 数据源跟感知块同一份；
             // 前端拿它填面板，也拿 `path` 插附件卡
             skill_cmds::list_skills,
+            // ⭐ 视频站的封面 + 标题（#719 第二刀）—— 卡片上不再是白卡。
+            // ⚠️ 收 `provider + id`，**不收 URL**（域名写死在 core 里）。
+            video_cmds::video_meta,
             list_platform_tools,
             get_account,
             diagnose_llm_auth,

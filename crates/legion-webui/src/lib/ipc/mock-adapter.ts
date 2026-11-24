@@ -70,6 +70,33 @@ export const mockConfig = {
   saveText: "ok" as "ok" | "cancel" | "fail",
 };
 
+/**
+ * ⭐ **视频元信息的夹具**（#719 第二刀）—— 快通道里验「封面 + 半透明播放键」。
+ *
+ * ⚠️ 快通道（`npm run dev` 的浏览器）**拿不到真 API**：b 站那个接口没有
+ *    `Access-Control-Allow-Origin`（实测）。真数据只有 Tauri 壳里那条
+ *    `video_meta` 给得了。
+ *
+ * ⚠️ 但夹具必须是**真能加载的 URL** —— 否则改完卡片在快通道里看不到封面，
+ *    等于没验。下面这两个值是 2026-11-24 实测过的真封面 / 标题。
+ *
+ * ⚠️ `__calls` 记录**每一次调用**（`provider:id`）—— 快通道里验：
+ * · 「打开聊天不发任何请求」⇒ 应该一条都没有；
+ * · 「同一条视频只抓一次」⇒ 同一个 key 不该出现两次。
+ *   CDP: `__MOCK_VIDEO_META__.__calls`
+ */
+export const mockVideoMeta = {
+  title: "《蓝色星原：旅谣》涂山小玉PV | 一笺桃花",
+  author: "蓝色星原旅谣",
+  coverUrl:
+    "https://i0.hdslb.com/bfs/archive/507578558f1b39336c3c620275410f15065d6b77.jpg",
+  durationSecs: 356 as number | undefined,
+  /** 每次调用的 `provider:id`。验「有没有重复抓」就看它。 */
+  __calls: [] as string[],
+  /** 设成 true 就模拟「查不到」（封面和标题都空）。CDP: `__MOCK_VIDEO_META__.empty = true` */
+  empty: false,
+};
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const maybeDelay = () =>
   mockConfig.latency > 0 ? sleep(mockConfig.latency) : Promise.resolve();
@@ -1043,6 +1070,29 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     if (!mockClipboard.text) throw "剪贴板里没有文本";
     return mockClipboard.text;
+  },
+
+  /**
+   * ⭐ **视频元信息**（#719 第二刀）—— 假数据，见 `mockVideoMeta` 的注释。
+   *
+   * ⚠️ 返回形状必须跟 Rust 一致（**空串**而不是缺字段）：前端只判
+   *    `coverUrl === ""`，两边的失败形态得长得一模一样，否则
+   *    「快通道验过的」和「真机上跑的」就不是同一段代码。
+   */
+  videoMeta: async ({ provider, id }) => {
+    await maybeDelay();
+    mockVideoMeta.__calls.push(`${provider}:${id}`);
+    if (mockVideoMeta.empty) {
+      return { title: "", author: "", coverUrl: "" };
+    }
+    return {
+      title: mockVideoMeta.title,
+      author: mockVideoMeta.author,
+      coverUrl: mockVideoMeta.coverUrl,
+      ...(mockVideoMeta.durationSecs !== undefined
+        ? { durationSecs: mockVideoMeta.durationSecs }
+        : {}),
+    };
   },
 
   /**

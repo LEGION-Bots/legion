@@ -645,6 +645,31 @@ describe("视频站 URL 渲染成播放器占位（#719）", () => {
   });
 
   /**
+   * ⭐ 链接文字必须留在 `<a>` 里 —— 卡片的「**用户文字优先**」全靠它（第二刀）。
+   *
+   * `buildCard` 读的是 `placeholder.textContent`：有文字就当日标，没有
+   * （裸 URL 的 label 就是 URL 本身）才退回站方标题。
+   * ⇒ **文字丢了，那个优先级就静默失效** —— 卡片会显示站方标题，看上去
+   *    也没什么不对，只是用户给这条起的名字没了。
+   */
+  it("⭐ markdown 链接的文字要留在 `<a>` 里（卡片标题的第一优先级）", () => {
+    const html = renderBubbleMarkdown(`[我给它起的名字](${BILI})`);
+    expect(html).toContain(">我给它起的名字</a></span>");
+  });
+
+  /**
+   * ⚠️ 裸 URL 的 `<a>` 文字**就是 URL 本身** —— 这不是巧合，是
+   * `buildCard` 里 `rawLabel !== ref.originalUrl` 那条判断的**前提**。
+   *
+   * 哪天 marked 改成「裸 URL 只输出 href 不输出文字」，那张判断会变成
+   * 「永远拿不到 label」—— 卡片会默默丢失用户文字（如果有的话）。
+   */
+  it("裸 URL 的 `<a>` 文字就是 URL 本身", () => {
+    const html = renderBubbleMarkdown(BILI);
+    expect(html).toContain(`>${BILI}</a></span>`);
+  });
+
+  /**
    * ⭐ 裸 URL 也得出占位 —— 靠的是 marked 的 GFM autolink 把它变成 link token。
    *
    * ⚠️ 这条是**取证**，不是保险：哪天 marked 升级把 autolink 关了，

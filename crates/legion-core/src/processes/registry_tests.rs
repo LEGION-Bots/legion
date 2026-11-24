@@ -1180,3 +1180,122 @@ fn stall_message_says_so_when_there_was_no_output_at_all() {
         "没输出过就要说没输出过 —— 编一个时间出来是谎报：\n{msg}"
     );
 }
+
+// ============================================================================
+// #874 —— 没有护栏时「至少杀掉壳」
+//
+// ## 为什么这里的判据是「标记文件出没出现」，而不是 `row.status`
+//
+// `stop()` **无论杀没杀掉**都会把 status 写成 `Killed`（那个分支的语义是
+// 「这次 stop 之后它不再是活的」，不是「内核里真的没这个进程了」）。
+// 拿 `status == Killed` 当判据 = 拿代码自己的结论验代码自己，永远是绿的。
+//
+// 标记文件是**外部事实**：命令是 `sh -c 'sleep 2; touch <marker>'`，
+// `touch` 由 **shell 自己**执行 ⇒ shell 活着才会写，死了就永远不写。
+// 所以「marker 没出现」= shell 真死了。这是内核层面的事实，不是自证。
+//
+// ## 这三条测试的关系
+//
+// - `stop_...` / `close_all_...`：验降级生效（marker 不该出现）
+// - `marker_appears_when_nobody_kills_the_shell`：**正对照**，验这个判据
+//   本身有分辨力（没人杀时 marker 必须出现）
+//
+// 没有正对照的话，万一 helper 起错了命令（touch 根本没写），上面两条会
+// 「绿着通过」而什么都没验到 —— 那种绿是装饰。
+// ============================================================================
+
+/// 起 `sh -c 'sleep 2; touch <marker>'`，用指定护栏登记。
+///
+/// 返 `(id, marker, tempdir)` —— tempdir 要由调用方持有（drop 了目录就没了）。
+fn spawn_shell_that_marks_later(
+    group: ProcessGroup,
+) -> (ProcessId, std::path::PathBuf, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("建临时目录");
+    let marker = dir.path().join("shell-survived.marker");
+    let marker_for_sh = marker.display().to_string().replace('\\', "/");
+
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg(format!("sleep 2; touch {marker_for_sh}"));
+    // 和产品一样的形状：shell 自成进程组（`ProcessGroup::attach` 靠它拿 pgid）
+    crate::spawn::configure_process_group(&mut cmd);
+    let child = cmd.spawn().expect("起 sh 不该失败");
+
+    // ⚠️ `group` 由调用方给：传 `ProcessGroup::none()` 就是「护栏拿不到」，
+    //    也就是 #874 说的 Windows 上 `attach_handle` 失败那个分支。
+    let id = processes::register(
+        child,
+        group,
+        processes::ProcessMeta {
+            agent: "test-agent".to_string(),
+            kind: ProcessKind::Bash,
+            command: "sleep-then-touch".to_string(),
+            cwd: "/tmp".to_string(),
+            title: None,
+        },
+        None,
+    )
+    .id;
+
+    (id, marker, dir)
+}
+
+/// **正对照**：没人杀它的时候，标记**必须**出现。
+///
+/// 没有这条，另外两条 `!marker.exists()` 没有分辨力。
+#[test]
+fn marker_appears_when_nobody_kills_the_shell() {
+    let _guard = reset();
+    let (id, marker, _dir) = spawn_shell_that_marks_later(ProcessGroup::none());
+
+    // 什么都不做，只等（sleep 2 之后 touch）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < deadline && !marker.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    assert!(
+        marker.exists(),
+        "8 秒内 shell 没写出标记 —— **判据本身是坏的**（命令没跑起来 / touch 没执行）。\n\
+         这条红了说明另外两条「marker 不存在」的测试是假绿。"
+    );
+
+    // 收尾：这个 shell 还活着，停掉别留孤儿
+    let _ = processes::stop(&id);
+}
+
+/// #874 判据①：`stop()` 在**没有护栏**时至少杀掉直接子进程。
+#[test]
+fn stop_without_a_guard_still_kills_the_shell() {
+    let _guard = reset();
+    let (id, marker, _dir) = spawn_shell_that_marks_later(ProcessGroup::none());
+
+    let row = processes::stop(&id).expect("这行该还在");
+    assert_eq!(row.status, ProcessStatus::Killed, "停掉之后状态该是 Killed");
+
+    // ⭐ 真判据：壳到底死没死。等过 sleep 2 的窗口再查。
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    assert!(
+        !marker.exists(),
+        "`stop()` 说「已停止」，但 shell 还活着、把标记写出来了 ——\n\
+         **降级没生效，连壳都没杀**（#874）。用户会看到「已停止」而进程还在跑。"
+    );
+}
+
+/// #874 判据②：`close_all()` 在**没有护栏**时同样至少杀掉直接子进程。
+///
+/// 这条比 `stop()` 更严重：它在**宿主退出**时跑，杀掉的是所有后台任务；
+/// 一个都没杀掉 ⇒ 用户关掉 legion，后台那堆命令全都成了孤儿。
+#[test]
+fn close_all_without_a_guard_still_kills_the_shell() {
+    let _guard = reset();
+    let (_id, marker, _dir) = spawn_shell_that_marks_later(ProcessGroup::none());
+
+    let n = processes::close_all();
+    assert!(n >= 1, "至少停掉一个，实际 {n}");
+
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    assert!(
+        !marker.exists(),
+        "`close_all()` 之后 shell 还活着 —— 宿主退出时这个后台任务会变成孤儿（#874）"
+    );
+}
