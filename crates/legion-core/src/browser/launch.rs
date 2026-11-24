@@ -16,8 +16,12 @@ use super::{BrowserError, BrowserResult, BrowserSpec, CdpTarget, OpenOptions, Op
 const CDP_TIMEOUT_SECS: u64 = 15;
 
 /// 端口扫描范围起点（ides 用的同一个区间，避开常见端口）。
-const PORT_RANGE_START: u16 = 9333;
-const PORT_RANGE_END: u16 = 9433;
+///
+/// ⚠️ `pub(super)`：`test_lock` 要用它验「锁端口不在这个段里」——
+/// 那个不变量原本只活在 `test_lock` 的注释里，注释拦不住人改常量。
+/// 改成从这里引用，才能保证**只有一个来源**（而不是两边各写一份 9333/9433）。
+pub(super) const PORT_RANGE_START: u16 = 9333;
+pub(super) const PORT_RANGE_END: u16 = 9433;
 
 // ─────────────────────── 定位 ───────────────────────
 
