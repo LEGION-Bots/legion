@@ -84,9 +84,27 @@ pub struct ShowResult {
 /// 哪种文档错误不该让 `show` 失败（换一条路还能展示）。
 ///
 /// 判据：**"解析不了"是能力问题，"文件不存在"是用户问题** ——
-/// 前者可以退回外部窗口，后者必须如实报错。
+/// 前者退回右栏的「看不了」，后者必须如实报错。
 fn is_parse_failure(e: &DocError) -> bool {
     matches!(e, DocError::Open(_))
+}
+
+/// 「文件存不存在」的**唯一裁决点** —— 三条呈现路径进来都得先问它。
+///
+/// ⚠️ **为什么收成一个函数**（2026-11-24，#956）：
+/// 这段检查原来在 `show_embedded` / `show_external` 里**各抄了一份**，
+/// 而 `show_inline`（PDF）**没有** —— 它靠 `annotations::info` 的 IO 错误兜着。
+/// 以前 PDF 走的是 `show_external`，那份拷贝正好替它挡了；
+/// 现在 PDF 改走 `show_inline`，缺的那份立刻露出来：
+/// agent 看到的是「文件读写失败：No such file or directory (os error 2)」，
+/// 而不是「文件不存在：/path」—— 它不知道该去改路径。
+///
+/// 抓到它的是 `show_tool_e2e::missing_file_is_reported_to_the_agent`（真装配链）。
+fn ensure_exists(path: &str) -> DocResult<()> {
+    if !std::path::Path::new(path).is_file() {
+        return Err(DocError::Io(format!("文件不存在：{path}")));
+    }
+    Ok(())
 }
 
 /// ⭐ **打开一份文件给用户看** —— `legion_show({path})` 的**唯一入口**。
@@ -95,9 +113,11 @@ fn is_parse_failure(e: &DocError) -> bool {
 ///
 /// | 类型 | 走哪 | 为什么 |
 /// |---|---|---|
-/// | **HTML** | ⭐ **右栏文档 app**（`mode: embedded`） | 用户看报告时还要能聊天、能引句。真 Chromium 渲染，样式不漏 |
-/// | **PDF** | 内置 viewer（`mode: inline`）+ 开副本 | 要**标注**：我们控制写入时机。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 md5 都不变，只在内存） |
-/// | **其余** | 外部 `--app` 窗口（`mode: external`） | md / 图片 / 未知：交给浏览器，它比我们会渲染 |
+/// | **PDF** | `mode: inline`（内置 viewer）+ 开副本 | 要**标注**：我们控制写入时机。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 md5 都不变，只在内存） |
+/// | **其余全部**（html / md / 图片 / 纯文本 / 未知） | `mode: embedded`（⭐ **右栏文档 app**） | 用户看的时候还要能聊天、能引句。<br>html 是真 Chromium 渲染（样式不漏），其余由前端按 `kind` 选组件 |
+///
+/// ⚠️ 这张表是从 `viewers` 模块的 `mode` 列抄过来的 —— **真相在那边**，
+/// 这里只是让人不用跳文件就能看懂。改表时两边一起看。
 ///
 /// ⚠️ **为什么这个决策必须在 core**：
 /// agent 调 tool **不经过前端** —— 它直接调这个函数。
@@ -161,9 +181,7 @@ pub fn show_embedded(original_path: &str) -> DocResult<ShowResult> {
 ///
 /// ⚠️ 不为它写第二份实现：`show_embedded` 就是「kind 按后缀算」的那一个特例。
 pub fn show_embedded_as(original_path: &str, kind: viewers::ViewerId) -> DocResult<ShowResult> {
-    if !std::path::Path::new(original_path).is_file() {
-        return Err(DocError::Io(format!("文件不存在：{original_path}")));
-    }
+    ensure_exists(original_path)?;
     // ⭐ **记下「现在展示的是这份」**（issue #910 发现 2）。
     //
     // 以前这里一个字不写 ⇒ 空参 `legion_show()` 永远说「没有在展示」，
@@ -210,16 +228,21 @@ pub trait DocPresenter: Send + Sync {
     ///
     /// - `Ok(())` = 界面已经接下了（**不保证渲染成功** —— 读文件是界面自己做的）
     /// - `Err(why)` = 界面没接上，`why` 是**给人看的一句话**
-    fn present(&self, agent_id: &str, path: &str) -> Result<(), String>;
+    ///
+    /// ⚠️ **为什么交整个 `ShowResult` 而不只给一个路径**（2026-11-24，#956）：
+    /// 界面要知道的不止「是哪份」，还有「**该往哪份上写**」（`editing` = PDF 的副本）。
+    /// 那个副本是 core 在 `show_inline()` 里开的 —— 前端算不出，也不该算第二遍。
+    /// 只给 `path` 的话界面只能拿原件当可写件，那就是 #943 那个 P0（标注写进用户文件）。
+    fn present(&self, agent_id: &str, shown: &ShowResult) -> Result<(), String>;
 }
 
 /// ⭐ **内置 viewer 那条路**：开副本 + 读标注 + 记状态。
 ///
-/// ⚠️ `legion_show` **现在不再调它**（一律走外部浏览器窗口，2026-10-18 煊定）。
-/// 但它是**合法的公开入口**，有两个真实用途：
-/// 1. 外部 server 起不来时的退路
-/// 2. 「开副本 + 标注落副本」这套逻辑的正确性验证（`tests/document_show.rs`）
+/// 谁是它唯一的生产调用者：`show_in` 里 `viewers` 表算出 `mode == Inline` 的那一档
+/// （目前只有 PDF）。
 pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
+    ensure_exists(original_path)?;
+
     let info = match annotations::info(original_path) {
         Ok(i) => i,
         // ⚠️ 解析失败（"这个我们解析不了"）⇒ **退回右栏的「看不了」**，别直接失败。
@@ -259,7 +282,10 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
     })
 }
 
-/// ⭐ **外部浏览器窗口那条路**（现在**所有类型**都走这里）。
+/// ⭐ **外部浏览器窗口那条路**（⚠️ `viewers` 表里**已经没有类型走这里**）。
+///
+/// 留着它是因为 #914 ② 要一个「用户自己点按钮在系统里打开」的入口 ——
+/// 那个入口和「agent 调 `legion_show`」是两件事（后者一律进右栏）。
 ///
 /// 两种 URL：
 /// | renderer | 打开什么 | 谁渲染 |
@@ -269,9 +295,7 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
 /// | `Browser`（html/其他） | `file:///…` | 浏览器自己 |
 fn show_external(original_path: &str) -> DocResult<ShowResult> {
     // 先把"文件不存在"挡掉 —— 否则浏览器会开一个空白页，比报错难查
-    if !std::path::Path::new(original_path).is_file() {
-        return Err(DocError::Io(format!("文件不存在：{original_path}")));
-    }
+    ensure_exists(original_path)?;
 
     let target = match renderer_for(original_path) {
         Renderer::OurViewer => crate::local_server::url_for(original_path).ok_or_else(|| {
@@ -318,22 +342,23 @@ fn show_external(original_path: &str) -> DocResult<ShowResult> {
 ///
 /// ## 为什么按类型分（不是瞎猜，是"两种文件只有一种可行做法"）
 ///
+/// ⚠️ **真相在 `viewers::resolve()` 的 `mode` 列**，这段只是摘要：
+///
 /// | 类型 | 走哪 | 为什么 |
 /// |---|---|---|
-/// | **PDF** | 内置 viewer（Svelte + pdf.js） | 要**标注**：我们控制写入时机，用户标完立刻落盘。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 mtime/md5 都不变，只在内存） |
-/// | **HTML** | 外部 `--app` 窗口 | 报告的价值就在样式（KPI 卡片、并排表格、提示框）。<br>塞进 iframe 要处理隔离/脚本/CSP，而且显示不出它该有的样子 |
-///
-/// 其余类型（md / txt / 未知）⇒ 外部窗口：交给浏览器，它比我们会渲染。
+/// | **PDF** | `Inline`（内置 viewer + pdf.js） | 要**标注**：我们控制写入时机，用户标完立刻落盘。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 mtime/md5 都不变，只在内存） |
+/// | **其余全部** | `Embedded`（右栏） | HTML 的价值就在样式，而右栏那个 iframe 就是真 Chromium 渲染，样式一样不少，还不把用户踢出 legion；md / 图片 / 纯文本由前端按 `kind` 选组件 |
+/// | （无） | `External` | 没有类型走这条了 —— 留给 #914 ②「用户自己点按钮」那个入口 |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShowMode {
     /// 内置 viewer（能标注）
     Inline,
-    /// ⭐ **右栏的文档 app**（2026-11-23 加）——**HTML 报告走这条**：
+    /// ⭐ **右栏的文档 app** —— **除 PDF 以外全走这条**（html / md / 图片 / 纯文本 / 看不了）：
     /// 不弹浏览器窗口，用户在当前窗口的右栏里看，选中一段可以直接引用进输入框。
     ///
     /// ⚠️ 跟 [`Self::Inline`] 的区别不是「嵌不嵌」而是**标注**：
-    /// `Inline` 会开副本、读写 PDF 标准标注；`Embedded` **不碰文件**（HTML 我们不改）。
+    /// `Inline` 会开副本、读写 PDF 标准标注；`Embedded` **不碰文件**。
     Embedded,
     /// 外部浏览器窗口（`--app`，干净无边框）
     External,
@@ -347,10 +372,12 @@ pub enum ShowMode {
 /// | `.md` | **我们的 viewer** | ⚠️ 实测：Edge 把 `.md` 当**纯文本**显示源码，不渲染 |
 /// | `.html` / 其他 | **浏览器自己** | 浏览器渲染 HTML 是它的本职，我们别抢 |
 ///
-/// ⚠️ 注意这张表**不再决定"内置还是外部"** ——
-/// 用户已定：一律开外部浏览器窗口，内置 viewer 不再由 `legion_show` 用。
-/// 这份判断只决定**外部窗口打开的是哪种 URL**：
+/// ⚠️ 这张表**不决定"内置还是外部"** —— 那个判据在 `viewers` 表的 `mode` 列。
+/// 它只决定**外部窗口打开的是哪种 URL**：
 /// 我们的 viewer（`http://127.0.0.1:PORT/doc?file=…`）还是 `file://`。
+///
+/// ⚠️ 而且**目前没有任何类型的 `mode` 是 `External`** —— 所以这个函数眼下
+/// 只服务「用户自己点按钮用系统程序打开」那个入口（#914 ②），不服务 `legion_show`。
 pub fn renderer_for(path: &str) -> Renderer {
     // 判据在 `viewers` 模块的表 —— 这里只把表里那一列拿出来。
     viewers::resolve(path).renderer

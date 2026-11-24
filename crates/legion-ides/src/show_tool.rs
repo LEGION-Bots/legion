@@ -63,7 +63,8 @@ pub struct LegionShowTool {
     shower: Shower,
     /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没有界面。
     ///
-    /// 只在 `mode == embedded`（HTML）时用得上：那条路 core **不开任何窗口**，
+    /// **除了 `ShowMode::External`（core 自己开窗口）以外的每一档都要用它**：
+    /// `Inline`（PDF，右栏 + 标注副本）和 `Embedded`（其余全部）core 都不开窗口，
     /// 用户能不能看见全看这里。⇒ `None` 时必须如实告诉 agent。
     presenter: Option<Arc<dyn document::DocPresenter>>,
     /// 谁在展（给界面判断「该不该动当前会话的右栏」）。`None` = 探针/测试。
@@ -213,24 +214,40 @@ impl Tool for LegionShowTool {
 
                 match got {
                     Ok(shown) => {
-                        // ⭐ **HTML ⇒ 交给界面**（2026-11-23）：core 那条路
-                        // （`ShowMode::Embedded`）**不开任何窗口** —— 用户能不能
-                        // 看见全看这一下。
+                        // ⭐ **界面那一格**（2026-11-23 加，2026-11-24 放宽到 Inline）：
+                        // core 的 `show_in` 对**除 External 以外的所有档**都**不开任何窗口**
+                        // —— 用户能不能看见，全看这一下。
+                        //
+                        // | `mode` | core 做了什么 | 这里要做什么 |
+                        // |---|---|---|
+                        // | `Embedded`（md / html / 图 / 文本） | 只算出 `kind` | ⭐ 叫界面把右栏切过去 |
+                        // | `Inline`（PDF） | 还开了副本（`editing`） | ⭐ 同上，**而且必须把副本路径一起交下去** |
+                        // | `External` | 自己开了窗口 | 不用管 |
+                        //
+                        // ⚠️ `Inline` 漏掉的那段（#956）：PDF 以前走 `External`，
+                        //    core 自己开窗口，所以“不叫界面”是对的；改成右栏之后
+                        //    这里还只认 `Embedded` ⇒ agent 拿到「已开在用户能看见的地方」，
+                        //    **而屏幕上什么都没发生** —— 静默半成功。
                         //
                         // ⚠️ 界面没接上时**必须说出来**：否则 agent 会对用户说
-                        //    「报告已打开」，而屏幕上什么都没有（静默半成功，比报错贵得多）。
-                        let message = if shown.mode == document::ShowMode::Embedded {
-                            let path = shown.original.clone();
+                        //    「报告已打开」，而屏幕上什么都没有。
+                        let message = if shown.mode == document::ShowMode::External {
+                            // 目前表里没有类型走这条（留着给「用户自己点按钮」那个入口）
+                            "已开在用户能看见的地方。\n\
+                             ⚠️ 这是**给用户看**的，你自己要读文件请用文件读取能力。"
+                                .to_string()
+                        } else {
                             match &self.presenter {
                                 Some(p) => {
-                                    match p.present(self.agent_id.as_deref().unwrap_or(""), &path) {
+                                    match p.present(self.agent_id.as_deref().unwrap_or(""), &shown) {
                                         Ok(()) => format!(
-                                            "已打开在右栏的「文档」app 里（{path}）。\n\
-                                         ⚠️ 这是**给用户看**的，你自己要读文件请用文件读取能力。"
+                                            "已打开在右栏的「文档」app 里（{}）。\n\
+                                             ⚠️ 这是**给用户看**的，你自己要读文件请用文件读取能力。",
+                                            shown.original
                                         ),
                                         Err(why) => format!(
                                             "文件本身没问题，但**界面没能打开预览**：{why}\n\
-                                         ⚠️ 如实告诉用户「我没能把它打开」，**别说已打开**。"
+                                             ⚠️ 如实告诉用户「我没能把它打开」，**别说已打开**。"
                                         ),
                                     }
                                 }
@@ -239,10 +256,6 @@ impl Tool for LegionShowTool {
                                     "文件本身没问题，但**这个环境没有界面可以展示**".to_string()
                                 }
                             }
-                        } else {
-                            "已开在用户能看见的地方。\n\
-                             ⚠️ 这是**给用户看**的，你自己要读文件请用文件读取能力。"
-                                .to_string()
                         };
                         Ok(envelope(shown, Some(message)))
                     }
@@ -275,7 +288,12 @@ mod tests {
 
     fn fake_shown(path: &str) -> ShowResult {
         ShowResult {
+            // ⚠️ 这是**历史模式**的 fake：`mode: External` 在生产上已经不存在了
+            //    （#914 把表里的 mode 全改成 Inline/Embedded）。留它是为了守
+            //    「mode != Embedded 时不要叫 presenter」那条防御分支。
             mode: ShowMode::External,
+            // `kind` 交给唯一真相源算，不手写 —— 手写就是第二份后缀判据。
+            kind: document::viewers::resolve(path).id,
             original: path.to_string(),
             editing: None,
             pages: None,
@@ -475,9 +493,12 @@ mod tests {
     // ─────────── HTML ⇒ 界面（2026-11-23）───────────
 
     /// 造一个「记下被要求展示什么」的假界面。
+    ///
+    /// 记的是 `(agent_id, 原件, 可写件)` —— 最后一格是 #943 那个 P0 的命门，
+    /// 必须被断言看到，不能只看「叫了一次」。
     #[derive(Default)]
     struct FakePresenter {
-        calls: std::sync::Mutex<Vec<(String, String)>>,
+        calls: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
         /// `Some(_)` ⇒ 每次都返回这个错误（模拟「界面没接上」）
         fail_with: Option<String>,
     }
@@ -495,11 +516,12 @@ mod tests {
     }
 
     impl document::DocPresenter for FakePresenter {
-        fn present(&self, agent_id: &str, path: &str) -> Result<(), String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((agent_id.to_string(), path.to_string()));
+        fn present(&self, agent_id: &str, shown: &ShowResult) -> Result<(), String> {
+            self.calls.lock().unwrap().push((
+                agent_id.to_string(),
+                shown.original.clone(),
+                shown.editing.clone(),
+            ));
             match &self.fail_with {
                 Some(e) => Err(e.clone()),
                 None => Ok(()),
@@ -510,9 +532,23 @@ mod tests {
     fn embedded_shown(path: &str) -> ShowResult {
         ShowResult {
             mode: ShowMode::Embedded,
+            kind: document::viewers::resolve(path).id,
             original: path.to_string(),
             editing: None,
             pages: None,
+            annotations: Vec::new(),
+            external: None,
+        }
+    }
+
+    /// 造一份「PDF 打开了副本」的结果 —— `mode: Inline` + `editing: Some(副本)`。
+    fn inline_shown(path: &str, copy: &str) -> ShowResult {
+        ShowResult {
+            mode: ShowMode::Inline,
+            kind: document::viewers::ViewerId::Pdf,
+            original: path.to_string(),
+            editing: Some(copy.to_string()),
+            pages: Some(3),
             annotations: Vec::new(),
             external: None,
         }
@@ -534,8 +570,8 @@ mod tests {
 
         assert_eq!(
             p.calls.lock().unwrap().as_slice(),
-            [("t1".to_string(), "/tmp/report.html".to_string())],
-            "界面那边要收到（agent_id, path）两个值"
+            [("t1".to_string(), "/tmp/report.html".to_string(), None)],
+            "界面那边要收到（agent_id, 原件, 可写件）三个值"
         );
         assert_eq!(v["status"]["mode"], serde_json::json!("embedded"));
         let msg = v["message"].as_str().unwrap_or_default();
@@ -581,7 +617,7 @@ mod tests {
         assert!(msg.contains("没能打开"), "要说清失败：{msg}");
     }
 
-    /// ⚠️ **外部模式（PDF/MD）不走 present** —— 那条路浏览器窗口已经开了，
+    /// ⚠️ **外部模式不走 present** —— 那条路浏览器窗口已经开了，
     /// 再让界面去开一次就是「同一个动作做两遍」（右栏会冒出一份用户没要的文档）。
     #[tokio::test]
     async fn external_mode_does_not_touch_the_ui() {
@@ -598,6 +634,60 @@ mod tests {
             "外部模式不该再叫一遍界面"
         );
         assert_eq!(v["status"]["mode"], serde_json::json!("external"));
+    }
+
+    /// ⭐⭐ **PDF（`Inline`）也必须叫界面，而且要把副本路径带上**（#956）。
+    ///
+    /// 这条守的是两个**都已发生过**的错（它们是同一段代码的两半）：
+    ///
+    /// | 漏了什么 | 用户看到什么 |
+    /// |---|---|
+    /// | 只认 `Embedded`，`Inline` 不叫界面 | agent 说「已开在用户能看见的地方」，**屏幕上什么都没发生** |
+    /// | 叫了，但只给一个路径 | 右栏拿**原件**当可写件 ⇒ 标注写进用户文件（#943 换条路重演）|
+    ///
+    /// ⚠️ 为么它会漏：PDF 以前走 `External`，core 自己开窗口，所以
+    /// 「不叫界面」曾经是**对的**。改成右栏后那句话就变成了 bug ——
+    /// 而测试当时只钉了 `Embedded`，谁也没去问「那 Inline 呢」。
+    #[tokio::test]
+    async fn inline_mode_presents_the_copy_path_too() {
+        let p = FakePresenter::ok();
+        let scope = LegionScope::bare("/tmp").with_agent("t1");
+        let tool = LegionShowTool::with_shower(&scope, |path| {
+            Ok(inline_shown(path, "/tmp/legion-docs/副本.pdf"))
+        })
+        .with_presenter(p.clone() as Arc<dyn document::DocPresenter>);
+
+        let v = call(&tool, r#"{"path":"/tmp/a.pdf"}"#).await;
+
+        assert_eq!(
+            p.calls.lock().unwrap().as_slice(),
+            [(
+                "t1".to_string(),
+                "/tmp/a.pdf".to_string(),
+                Some("/tmp/legion-docs/副本.pdf".to_string())
+            )],
+            "PDF 要叫界面，且可写件必须是**副本**不是原件"
+        );
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("右栏"), "要告诉 agent 它开在哪：{msg}");
+        assert!(
+            !msg.contains("已开在用户能看见的地方"),
+            "不能再用外部那句含糊话：{msg}"
+        );
+    }
+
+    /// ⚠️ **PDF 且没界面时**也要如实说「没界面」，不能说「已打开」。
+    #[tokio::test]
+    async fn inline_without_presenter_says_so_instead_of_lying() {
+        let tool = LegionShowTool::with_shower(&LegionScope::bare("/tmp"), |path| {
+            Ok(inline_shown(path, "/tmp/legion-docs/副本.pdf"))
+        });
+
+        let v = call(&tool, r#"{"path":"/tmp/a.pdf"}"#).await;
+
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("没有界面"), "要说清「没界面」：{msg}");
+        assert!(!msg.contains("已打开"), "不能说自己打开了：{msg}");
     }
 
     /// 参数不是 JSON ⇒ 报错，且**把收到的原文带出来**（agent 好自查）。

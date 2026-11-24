@@ -266,6 +266,27 @@ fn html_not_found_is_an_error() {
     );
 }
 
+/// ⚠️ **PDF 那条路的同一道闸**（2026-11-24 补，#956）。
+///
+/// 为什么现在才补：`html_not_found_is_an_error` 只守了 `Embedded` 那条路，
+/// 而 PDF 走的是 `show_inline` —— 它原来没有这道检查，靠 `annotations::info` 的
+/// 裸 IO 错误兜着：agent 看到的是「文件读写失败：No such file or directory」，
+/// **少的就是「文件不存在」那四个字**，而那正是它去改路径的依据。
+///
+/// 以前没露出来是因为 PDF 走 `show_external`，那份拷贝正好替它挡了。
+/// 抓到它的是 `legion-ides` 的 `show_tool_e2e::missing_file_is_reported_to_the_agent`
+/// （真装配链）—— 但那个测试要起整个 host，慢。这里补个快的，别让它只能靠 e2e 守。
+#[test]
+fn pdf_not_found_is_an_error() {
+    let root = tmp_root("pdf-missing");
+    let missing = root.join("nope.pdf");
+    let err = document::show_in(&missing.to_string_lossy(), &root).expect_err("文件不存在必须报错");
+    assert!(
+        err.to_string().contains("文件不存在"),
+        "要说清是文件不存在：{err}"
+    );
+}
+
 /// ⭐ **表里没有任何一档走外部窗口了**（#914 ①，煊 2026-11-24：「我不想留外部模式了」）。
 ///
 /// ## 这条测试的前身是反过来的
