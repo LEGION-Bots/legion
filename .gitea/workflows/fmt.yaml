@@ -73,9 +73,14 @@
 #   实测拆解见下面「把 rust 工具链指到 runner 的共享缓存卷」那一步的注释
 #   （9 秒的正事，裹了 100~145 秒的外网依赖）。
 #
-# 现在做了两件事：
-#   1. **把工具链放进共享缓存卷** ⇒ 最贵的那 71~87s 只在**第一次**花
+# 现在做了三件事：
+#   1. ⭐ **整个 job 跑在烤好工具链的镜像里** ⇒ 装工具链那 71~87s 直接消失
+#      （2026-11-24，issue #906。此前是「放进共享缓存卷」—— 只在温启动时省得掉，
+#        而且判据选错了维度：`rustup` 这个二进制在 ≠ `1.99.0` 这个 toolchain 在。
+#        实测过两者同时为真：日志说「温启动（缓存里有 rust）」，下一行照样去下
+#        `channel-rust-1.99.0.toml`。）
 #   2. **失败时把「环境 vs 代码」的判据印在日志里** ⇒ 红点自己说清是哪一种
+#   3. **断言镜像里的工具链版本** ⇒ 「镜像白做且不报错」这种事变成红灯
 #
 # ⚠️ 只做了能做的：`docker pull` / `git clone action` 这两次往返**没法从
 #    workflow 里消掉**（runner 的 `force_pull: true` 是全局配置，要改 e3 的
@@ -100,6 +105,10 @@ jobs:
   rustfmt:
     name: rustfmt --check
     runs-on: ubuntu-latest
+    # ⭐ 整个 job 跑在烤好 Rust 1.99.0 + rustfmt 的镜像里（issue #906）。
+    # 此前这里没有 container，每轮都要 `dtolnay/rust-toolchain` 去
+    # static.rust-lang.org 装一遍 —— 那是本 job 唯一的外网依赖，也是它最常红的地方。
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
     timeout-minutes: 10
     env:
       # ⭐ 测试进程的数据根（issue #514）—— 统一口径，理由见 `ci.yaml`。
@@ -151,42 +160,34 @@ jobs:
       # 2. **卷可能被 `docker volume prune` 清掉**：`act-toolcache` 大部分时间没容器引用，
       #    属于「悬空卷」。被清之后本步仍然安全，只是下一次 run 重新装一遍（回到 71s）。
       #    ⚠️ 所以：**别在 e3 上随手跑 `docker volume prune`**（`docker container prune` 安全）。
-      - name: 把 rust 工具链指到 runner 的共享缓存卷
+      - name: 断言工具链版本（镜像烤的，不装）
+        # ⚠️ **必须显式 shell: bash**。容器里默认 shell 是 sh（dash），
+        #    不认 `set -o pipefail` —— 实测在 hermes-rs-ides 上撞过：
+        #    `set: Illegal option -o pipefail`，看起来像脚本坏了，其实是换镜像带来的。
+        shell: bash
         run: |
           set -euo pipefail
 
-          CACHE=/opt/hostedtoolcache
-          if [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
-            echo "✅ 共享缓存卷可用 ⇒ rust 工具链跨 run 复用（省掉 71~87s 的外网下载）"
-            # ⚠️ **必须在装之前**判一次温/冷：装完之后 $CACHE/cargo/bin/rustup 一定存在，
-            #    再判就是「永远命中」—— 那是**假绿**，日志会撒谎。
-            #    2026-10-28 第一版就踩了这个：冷启动那次的日志也打「✅ 命中共享卷」。
-            if [ -x "$CACHE/cargo/bin/rustup" ]; then WARM=yes; else WARM=no; fi
-            echo "RUST_CACHE_WARM=$WARM" >> "$GITHUB_ENV"
-            echo "RUSTUP_HOME=$CACHE/rustup" >> "$GITHUB_ENV"
-            echo "CARGO_HOME=$CACHE/cargo" >> "$GITHUB_ENV"
-            echo "$CACHE/cargo/bin" >> "$GITHUB_PATH"
-            echo "本次是 $([ "$WARM" = yes ] && echo '温启动（缓存里有 rust）' || echo '冷启动（缓存里没有 rust，这一轮要装）')"
-          else
-            echo "⚠️ 共享缓存卷不可用（不在 e3 上？）⇒ 退回容器内 HOME，每次重装（慢但正确）"
-            echo "RUST_CACHE_WARM=no-cache" >> "$GITHUB_ENV"
-          fi
+          # ⭐ 不装，只验 —— 工具链是镜像烤进去的。
+          echo "rustc:   $(rustc --version)"
+          echo "rustfmt: $(rustfmt --version)"
 
-      # ⚠️ **锁版本，不用 @stable**
-      #
-      # rustfmt 的默认风格随版本变（1.9 → 1.10 已经有过差异，
-      # 2024 style edition 又是一次）。用 @stable 的话，rust 一发版
-      # 闸门就可能**自己变红**，而代码一行没改 —— 没人能受得了这种闸门。
-      #
-      # 这里的 1.99.0 与主要开发机（PC-DENGXUAN，rustc 1.99.0 /
-      # rustfmt 1.10.0）对齐。升级步骤：改这一行 + 本地 `cargo fmt --all`
-      # 一起提交，别只改一头。
-      - name: 装 rustfmt 1.99.0
-        uses: dtolnay/rust-toolchain@1.99.0
-        with:
-          components: rustfmt
-
+          # ⚠️ 「镜像里版本不对」是**静默**的：ci/Dockerfile 的注释记过这个坑
+          #    （浮动的 `1.99-bookworm` 指向 1.99.1，rustup 认为不匹配就照样去下载 ——
+          #     镜像白做，而且不报错）。断言把这种事变成红灯。
+          got="$(rustc --version | cut -d' ' -f2)"
+          [ "$got" = "1.99.0" ] || {
+            echo "::error::镜像里的 rust 是 $got，不是 1.99.0（见 ci/Dockerfile 的版本锁）"
+            exit 1
+          }
+          grep -q 'channel = "1.99.0"' rust-toolchain.toml || {
+            echo "::error::rust-toolchain.toml 的 channel 与镜像不一致 ⇒ rustup 会去补下载"
+            exit 1
+          }
+          echo "✅ 工具链来自镜像（$got），本轮无外网依赖"
       - name: 检查格式
+        # 同上：容器里默认 shell 是 sh，不认 pipefail。
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -194,14 +195,10 @@ jobs:
           # 而耗时又受机器负载影响（本仓库栽过：拿绝对时间当判据全是 flaky）。
           echo "rustfmt: $(command -v rustfmt)"
           echo "版本:    $(rustfmt --version)"
-          # 温/冷用**装之前**的记录（`RUST_CACHE_WARM`），不是事后看文件在不在 ——
-          # 事后判永远是「命中」，那是假绿。
-          case "${RUST_CACHE_WARM:-未记录}" in
-            yes)      echo "缓存:    ✅ 温启动（工具链来自共享卷，本轮没下载）" ;;
-            no)       echo "缓存:    ⚠️ 冷启动（共享卷里还没有，本轮刚装的）" ;;
-            no-cache) echo "缓存:    ⚠️ 无共享卷（退回容器内 HOME，每轮都重装）" ;;
-            *)        echo "缓存:    ❓ 未记录（setup 步骤没跑到？）" ;;
-          esac
+          # 工具链来处必须**说得清**：以前这里打的是共享卷温/冷，
+          # 但那个判据选错了维度（`rustup` 在 ≠ `1.99.0` 在）—— 现在由镜像唯一决定，
+          # 日志直接写镜像，不再猜。
+          echo "工具链:  来自镜像（本节开头已断言版本与 rust-toolchain.toml 一致）"
 
           # ⚠️ 用 `-z` / `xargs -0` 传文件名，**不用 `$files` 展开**（2026-10-25 实测踩到）。
           #
