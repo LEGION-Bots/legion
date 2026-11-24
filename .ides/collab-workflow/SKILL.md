@@ -37,10 +37,11 @@ description: **legion 多 agent 协作的操作手册**（2026-11-09 从 AGENTS.
 | slug | 英文小写 + 连字符，说清这件事做什么 | `ci-frontend-gates` / `tracing-bridge` |
 | issue 号 | **不进分支名**，写在 commit message 末尾 `(#31)` | 现有习惯，别改 |
 
-**动手前先看一眼有没有人用了同一个 slug**：
+**动手前先看一眼有没有人用了同一个 slug**（不带过滤等于没查，§4.2 同理）：
 
 ```bash
-git ls-remote origin "refs/heads/*"
+git fetch origin --prune
+git ls-remote origin "refs/heads/*" | grep -i "<slug 关键词>"
 ```
 
 ### 1.3 代价：每个 worktree 是一套独立依赖
@@ -248,21 +249,28 @@ grep -n "<函数名>" <文件>                         # 引用到的行号还�
 **四道闸全过才能派**：边界清楚 · 不碰骨架 · 验收能自动化 · 不需要对方没有的能力。
 **label**：`确定` + `边角料` = 可派。三轴独立（成熟度 × 可派性 × `模块/<名>`）。
 
-### 4.2 认领三步（顺序不能反）
+### 4.2 认领四步（顺序不能反）
 
 ```bash
-git fetch origin && git ls-remote origin "refs/heads/*"   # 有人在做同名的事吗
-# 看 issue 的 assignee 和留言
-# 留言「我领了，分支 <type>/<slug>」+ 把 assignee 设成自己
+# ① 归不归我？—— 对照 AGENTS.md §一（按模块）/ §二（共同地盘）。不在我名下 ⇒ 先问人，别开工
+# ② 有人接了吗？—— issue 的 assignee + 评论
+# ③ 有人在开分支吗？—— 下面两条都查
+git fetch origin --prune
+git ls-remote origin "refs/heads/*" | grep -Ei "<issue号>|<关键词>"
+git log --all --oneline --grep="#<issue号>"
+# 任一命中 ⇒ 去接手或 review，别平行实现
+# 三样都干净 ⇒ 留言「我领了，分支 <type>/<slug>」+ 把 assignee 设成自己，再开 worktree
 ```
+
+⚠️ **第 ③ 步查不到 ≠ 没人做** —— 不带 issue 号的分支（如 `feat/memory-first-guidance`）、
+还躺在别人本地 worktree 没 push 的改动，两条命令都查不到。它**减少**撞车，不是锁。
 
 | 情况 | 怎么做 |
 |---|---|
-| 被 assign 给我 | 直接开工，留一句认领留言 |
-| 没 assign 但我想做 | **先留言问**，等人点头再动 |
-| 别人已认领 | **别碰**。有意见在 issue 里说，别 fork 平行实现 |
-
-⚠️ **这不是锁，是礼貌** —— 没有机制能阻止两个 agent 同时领同一个 issue。
+| 归我 + 被 assign 给我 | 直接开工，留一句认领留言 |
+| 归我 + 没 assign | **先留言问**，等人点头再动 |
+| 别人已认领 / 已在开分支 | **别碰**。有意见在 issue 里说，别 fork 平行实现；已有分支可以接手 |
+| 不归我 | **别开工**。交回模块负责人（AGENTS.md §一） |
 
 ### 4.2.1 ⚠️ 子代理不是伙伴
 
