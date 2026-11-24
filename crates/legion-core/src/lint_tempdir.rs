@@ -378,13 +378,53 @@ fn scan_masked(masked: &str) -> Vec<(usize, String)> {
 // 扫描整个仓库
 // ══════════════════════════════════════════════════════════════
 
+/// 仓库根。
+///
+/// ⚠️ **运行期优先，编译期常量只做退路**（#804，2026-11-24）。
+///
+/// 优先看 `cwd` 而不看 `env!("CARGO_MANIFEST_DIR")`，是因为后者是个**编译期写死的常量**：
+/// 它记的是「编这个二进制的那个 checkout」，不是「现在跑它的这个 checkout」。
+/// 本机 `CARGO_TARGET_DIR` 是全局共享的，于是这两个可以不是一回事：
+///
+/// | 形态 | 条件 | 现象 |
+/// |---|---|---|
+/// | 假红 | 编它的 checkout 已删 | `read_dir` 找不到 ⇒ 报「扫描路径写错」，实际是二进制来自别处 |
+/// | **假绿** | 编它的 checkout 还活着 | 扫的是**别人的源码树**，对当前代码给出 PASS |
+///
+/// 两种都实测复现过（A 编 → 删 A / 留 A，从 B 跑 A 的二进制）：
+/// 假绿那次 B 里放了一处真违规，闸门报 `7 passed; 0 failed`。
+///
+/// `cwd` 不会骗人 —— cargo 跑测试时把它固定成**当前包的目录**（两种跑法都实测过：
+/// 仓库根 `cargo test -p …` 与包目录里 `cargo test`，cwd 都是 `crates/legion-core`）。
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/ 的上级")
-        .parent()
-        .expect("仓库根")
-        .to_path_buf()
+    if let Ok(cwd) = std::env::current_dir() {
+        for dir in cwd.ancestors() {
+            // 用 `crates/legion-core` 而不是只有 `Cargo.toml` 当标记：
+            // 后者会让「随便一个 rust 仓库的根」也命中。
+            if dir.join("Cargo.toml").is_file() && dir.join("crates").join("legion-core").is_dir() {
+                return dir.to_path_buf();
+            }
+        }
+    }
+
+    // 退路：cwd 在仓库外（人为 chdir / 某些测试会换目录）。
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(root) = manifest.parent().and_then(|p| p.parent()) {
+        if root.join("crates").is_dir() {
+            return root.to_path_buf();
+        }
+    }
+
+    panic!(
+        "定位不到仓库根，两个来源都没给对地方：\n\
+         · cwd 向上找不到同时含 `Cargo.toml` 和 `crates/legion-core` 的目录（cwd={:?}）\n\
+         · CARGO_MANIFEST_DIR={}（{}）\n\
+         后者是**编译期**常量：在共享 `CARGO_TARGET_DIR` 下，它指向「编这个二进制的那个 checkout」。\n\
+         先试 `cargo clean -p legion-core` 重编；反复出现就换成独立的 CARGO_TARGET_DIR。",
+        std::env::current_dir().ok(),
+        env!("CARGO_MANIFEST_DIR"),
+        if manifest.exists() { "目录存在" } else { "目录不存在 ⇒ 基本可断定二进制来自别的 checkout" }
+    )
 }
 
 /// 收集 `crates/*/tests/**/*.rs` 与 `crates/*/examples/**/*.rs`。

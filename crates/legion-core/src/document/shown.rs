@@ -53,6 +53,29 @@ use super::ShowMode;
 /// 副本根目录（`legion_show` 的所有副本住这里）。
 pub const COPY_ROOT: &str = "/tmp/legion-docs";
 
+/// ⭐ 这个路径是不是**我们自己开的副本**（住在 [`COPY_ROOT`] 下）。
+///
+/// ## 为什么需要这个判据
+///
+/// `serve_view` 要对 PDF 开副本，然后把副本路径交给前端；前端用 302 绕一圈
+/// 回来时**必须知道"已经开过了"**，否则无限开副本。
+///
+/// 判据有两条路可选：
+///
+/// | 判据 | 能不能被伪造 |
+/// |---|---|
+/// | URL 里带个 `&copy=1` 标记 | ✅ 客户端随便加 |
+/// | **路径本身在 `COPY_ROOT` 下** | ❌ 路径不会撒谎 |
+///
+/// 选后者。能改 URL 的人本来就能直接改文件，但我们**不给他一个"让服务端
+/// 跳过保护"的开关** —— 那种开关迟早会被一次误传参打开。
+///
+/// ⚠️ 用 `starts_with` 而不是"父目录 == COPY_ROOT"：副本是
+/// `<root>/<fingerprint>/<name>`，多一层指纹目录。
+pub fn is_managed_copy(path: &str) -> bool {
+    Path::new(path).starts_with(COPY_ROOT)
+}
+
 /// 当前展示的文档。
 ///
 /// ## ⚠️ 为什么 `editing` / `pages` 是 `Option`（2026-11-23，issue #910 发现 2）

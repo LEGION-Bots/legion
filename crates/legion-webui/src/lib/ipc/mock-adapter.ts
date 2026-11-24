@@ -816,6 +816,7 @@ export const mockHandlers: MockHandlers = {
   //     ?pay=create-fail    下单失败
   //     ?pay=slow           轮询一直是 pending（停在「等待支付」那屏）
   //     ?pay=expired        轮询返回 expired
+  //     ?pay=poll-fail      查单一直失败（验 pollError，store 累计到阈值才切）
   //     ?pay=unknown        轮询返回没见过的状态（验 Unknown 兜底）
   //
   // 判据：**每个失败态都必须有办法在快通道里造出来**。造不出来的失败态
