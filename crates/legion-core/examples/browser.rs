@@ -28,13 +28,13 @@ fn main() {
     println!("  ✅ {} → {}", spec.name, spec.path.display());
 
     println!("\n=== 2. URL 转换 ===");
-    println!("  {} → {}", target, browser::to_file_url(target));
+    println!("  {} → {}", target, browser::to_file_url(target, None));
 
     println!("\n=== 3. 打开（{} 模式）===", mode);
     let mut opts = if mode == "app" {
         OpenOptions::app(target)
     } else {
-        OpenOptions::url(browser::to_file_url(target))
+        OpenOptions::url(browser::to_file_url(target, None))
     };
     opts.window = Some((1000, 900));
 

@@ -2825,7 +2825,57 @@ const mockToolCalls: Record<string, ToolCallBrief[]> = {
     // ⚠️ 三态里的第三态：**没结果**（请求发出去了，但没有回来）
     { seq: 46, turnId: "adai#7b2c#9", callId: "call_iL1f5", iter: 1, name: "legion_audit", elapsedMs: undefined, startedAt: "2026-10-26T21:41:15Z", argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30 },
     { seq: 45, turnId: "adai#5a1b#3", callId: "call_j8k1", iter: 1, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-25T14:01:50Z", argsPreview: '{"command": "cargo metadata --format-version 1"}', argsSize: 52 },
+    // #387 样本：轮次**已收尾**但正文不在 ⇒ 真丢了（和下面 seq 46 的「还没写完」是两件事）
+    { seq: 44, turnId: "adai#4c9d#1", callId: "call_k2m9", iter: 1, name: "legion_vision", ok: true, elapsedMs: 320, resultSize: 2048, startedAt: "2026-10-25T13:58:12Z", argsPreview: '{"image_path": ["/tmp/shot.png"]}', argsSize: 35 },
+    // #387 样本：**写入时就被截断**的超大结果（真库 105 条，A7）
+    { seq: 43, turnId: "adai#4c9d#1", callId: "call_l7n3", iter: 1, name: "bash", ok: true, elapsedMs: 900, resultSize: 43000, startedAt: "2026-10-25T13:57:40Z", argsPreview: '{"command": "cat big.log"}', argsSize: 22 },
   ],
+};
+
+/**
+ * 详情里「结果正文」那一块 —— 按 seq 造样本。
+ *
+ * ⚠️ 五条分支必须都有样本，否则快通道根本看不见那些文案：
+ *
+ * | seq | 该走的分支 |
+ * |---|---|
+ * | 54 | 大结果 ⇒ 折叠（A2/A3）|
+ * | 53 | 小结果 ⇒ 原样全显示（A1）|
+ * | 51 | 失败 + `detail` ⇒ 失败原因段（A5）|
+ * | 46 | `turnEnded: false` ⇒ 「这一轮还没写完」（**不是**丢了）|
+ * | 44 | `turnEnded: true` 且无正文 ⇒ 真丢了 |
+ * | 43 | 写入时就被截断（A7）|
+ */
+const mockToolCallResults: Record<number, { result?: string; turnEnded: boolean }> = {
+  // 大结果：300 行测试输出 ≈ 13 KB，远超 4 KB 阈值
+  54: {
+    turnEnded: true,
+    result:
+      "$ cargo test --workspace\n" +
+      Array.from(
+        { length: 300 },
+        (_, i) => `test result: ok. ${i} passed; 0 failed; 0 ignored; 0 measured`,
+      ).join("\n"),
+  },
+  53: {
+    turnEnded: true,
+    result:
+      "# legion AGENTS.md（前几行）\n\n这是所有 agent 共用的规程。⚠️ 进别人的地盘先问。\n",
+  },
+  51: { turnEnded: true, result: "Error: not_found — does-not-exist.txt 不存在" },
+  // ⚠️ 轮次没收尾 ⇒ 正文天然还没写
+  46: { turnEnded: false },
+  // ⚠️ 收尾了但正文不在 ⇒ 这才是真丢
+  44: { turnEnded: true },
+  43: {
+    turnEnded: true,
+    result:
+      "[tool output too large — 42.4 KiB, 1 lines; full content saved to file]\n" +
+      "path: /var/folders/vb/xxx/T/ides-tool-output-BNbDLo/out_call_00_67qj.txt\n" +
+      "Only the last 200 lines are shown below.\n\n" +
+      "--- last 200 lines ---\n" +
+      "2026-11-24T03:12:01Z INFO 运行到第 199 行\n2026-11-24T03:12:02Z INFO 运行到第 200 行\n",
+  },
 };
 
 const mockToolCallArgs: Record<number, string> = {
@@ -2895,6 +2945,10 @@ function mockToolCallDetail(agentId: string, seq: number): ToolCallDetail | null
     ...(brief.elapsedMs !== undefined ? { elapsedMs: brief.elapsedMs } : {}),
     ...(brief.detail !== undefined ? { detail: brief.detail } : {}),
     ...(brief.resultSize !== undefined ? { resultSize: brief.resultSize } : {}),
+    ...((mockToolCallResults[seq]?.result) !== undefined
+      ? { result: mockToolCallResults[seq].result }
+      : {}),
+    turnEnded: mockToolCallResults[seq]?.turnEnded ?? true,
     startedAt: brief.startedAt,
   };
 }

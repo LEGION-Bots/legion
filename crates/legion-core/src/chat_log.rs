@@ -47,7 +47,7 @@ use super::db::{Db, DbError};
 use super::domain::chat::{
     conclusion_of, AuditStatus, ChatMessage, ChatOrigin, ChatRole, ChatTurn, ChatTurnBrief,
     ChatTurnEnd, OkFilter, ReplyFinish, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
-    TurnQuery,
+    ToolCallWithResult, TurnQuery,
 };
 use chrono::{DateTime, Local, NaiveDate};
 use rusqlite::{params, OptionalExtension, Row};
@@ -1200,9 +1200,100 @@ fn preview(s: &str, max_bytes: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// 「工具调用 + 结果正文」的 JOIN 形状 —— **只此一处**。
+///
+/// 用的地方：[`dump_day`]（结果落档）和 [`get_tool_call_with_result`]（界面详情）。
+/// 抽出来的理由：这两处的 SQL 一旦各写一份，改一处忘另一处就会**静默漂** ——
+/// 而漂出来的症状是「档里有、界面上没有」，很难往 SQL 上想。
+///
+/// ## ⚠️ 两个 JOIN 都必须是 LEFT，一个都不能改成 INNER
+///
+/// | 若改成 INNER | 后果 |
+/// |---|---|
+/// | `chat_turn` | 轮次**还在跑**的调用**整条查不出来**（`chat_turn` 是 TurnEnd 才写）|
+/// | `chat_message` | 结果没写的调用消失 —— 而「没写」正是最需要看见的事实 |
+///
+/// 实测（2026-11-24，#387，真库）：37104 条调用里有 **238 条** `chat_turn` 行还不存在。
+/// 改成 INNER 之后这 238 条在界面上就是「不存在」，而不是「还没写完」。
+///
+/// 第二行那个 `t.agent_id = c.agent_id` 是**安全隔离**：
+/// 没有它，A 的 turn 能与 B 的 call 拼上，`seq` 一撞就串号。
+///
+/// ## ⚠️⚠️ 「这一轮收尾了没」的判据是 **`t.id` 在不在**，不是 `t.end_reason`
+///
+/// `end_reason` 的 NULL 有**两个不同含义**（写清楚在 `chat_log_hook::EndReason`）：
+///
+/// | 实际 | 落库 `end_reason` |
+/// |---|---|
+/// | 正常跑完 | **NULL** |
+/// | 中断 / 超迭代 / 失败 | `'aborted'` / `'max_iterations'` / `'failed'` |
+/// | 不知道怎么结束的（settle 没跑）| **NULL** |
+///
+/// ⇒ 拿 `end_reason IS NOT NULL` 当「收尾了」会**把每一个正常完成的轮次都判成「还没收尾」**，
+/// 于是所有正常结果都被说成「还没写」。我第一版就是这么写的，
+/// 直到在 `chat_log_hook.rs` 读到那张表才改（#387 实修记录）。
+///
+/// 真正的判据：`append_turn` 就跑在 TurnEnd hook 里 ⇒ **turn 行存在 = 已经 TurnEnd**。
+const TOOL_CALL_RESULT_JOIN: &str = "\
+   FROM chat_tool_call c
+   LEFT JOIN chat_turn    t ON t.id = c.turn_id   AND t.agent_id = c.agent_id
+   LEFT JOIN chat_message m ON m.turn_seq = t.seq AND m.tool_call_id = c.call_id
+                               AND m.role = 'tool'";
+
+/// 一条调用 **+ 结果正文**（**界面**详情抽屉用，不是 agent 侧 tool）。
+///
+/// # ⚠️ 为什么不做进 [`get_tool_call`]
+///
+/// `get_tool_call` 的生产消费者是 `legion_audit_detail`，而 `docs/tool-design.md`
+/// §9.5 定死了「详情 tool 只给参数全文、**不含结果正文**」（结果走调档）。
+/// 如果直接往共用结构上挂 `result`，agent 一次详情就会吃到几 MB。
+///
+/// 所以这里是**同一份数据的另一种投影**（issue #387 A4），各走各的门。
+pub fn get_tool_call_with_result(
+    db: &Db,
+    agent_id: &str,
+    seq: i64,
+) -> Result<Option<ToolCallWithResult>, DbError> {
+    let sql = format!(
+        "SELECT c.agent_id, c.turn_id, c.call_id, c.iter, c.name, c.arguments,
+                c.ok, c.elapsed_ms, c.detail, c.result_size, c.started_at,
+                m.content AS result,
+                (t.id IS NOT NULL) AS turn_ended
+         {TOOL_CALL_RESULT_JOIN}
+         WHERE c.agent_id = ?1 AND c.seq = ?2"
+    );
+    db.with(|conn| {
+        let row = conn
+            .query_row(&sql, params![agent_id, seq], |r| {
+                let ok: Option<i64> = r.get("ok")?;
+                Ok(ToolCallWithResult {
+                    call: ToolCallRecord {
+                        agent_id: r.get("agent_id")?,
+                        turn_id: r.get("turn_id")?,
+                        call_id: r.get("call_id")?,
+                        iter: r.get::<_, i64>("iter")? as u32,
+                        name: r.get("name")?,
+                        arguments: r.get("arguments")?,
+                        ok: ok.map(|v| v != 0),
+                        elapsed_ms: r.get("elapsed_ms")?,
+                        detail: r.get("detail")?,
+                        result_size: r.get("result_size")?,
+                        started_at: r.get("started_at")?,
+                    },
+                    result: r.get("result")?,
+                    turn_ended: r.get::<_, i64>("turn_ended")? != 0,
+                })
+            })
+            .optional()?;
+        Ok(row)
+    })
+}
+
 /// 读一条工具调用的**全文**（详情的活，列表不给全文）。
 ///
 /// ⚠️ 必须同时给 `agent_id` —— 否则「A 的界面能读到 B 的工具流水」。
+///
+/// ⭐ **不含结果正文** —— 要那个用 [`get_tool_call_with_result`]。
 pub fn get_tool_call(db: &Db, agent_id: &str, seq: i64) -> Result<Option<ToolCallRecord>, DbError> {
     db.with(|conn| {
         let row = conn
@@ -1317,18 +1408,14 @@ pub fn dump_day(
         // ⚠️ LEFT JOIN：**不允许**变成 INNER JOIN。
         //    孤儿（有调用记录、没有结果消息）必须**出现在档里并标出原因**，
         //    不能“查不到就静默消失” —— 那会让 agent 以为「这条没输出」。
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT c.seq, c.name, c.ok, c.arguments, c.result_size, c.started_at,
                     m.content AS result
-               FROM chat_tool_call c
-               LEFT JOIN chat_turn t
-                      ON t.id = c.turn_id AND t.agent_id = c.agent_id
-               LEFT JOIN chat_message m
-                      ON m.turn_seq = t.seq AND m.tool_call_id = c.call_id
+               {TOOL_CALL_RESULT_JOIN}
               WHERE c.agent_id = ?1
                 AND c.started_at >= ?2 AND c.started_at < ?3
-              ORDER BY c.seq ASC",
-        )?;
+              ORDER BY c.seq ASC"
+        ))?;
 
         struct CallRow {
             seq: i64,
@@ -3399,6 +3486,167 @@ mod tests {
         let p = &page.items[0].args_preview;
         assert!(p.ends_with('…'));
         assert!(p.chars().count() > 1, "不该切成空串");
+    }
+
+    // ─────────────── #387：详情里的结果正文 ───────────────
+
+    /// 造一条「turn 已写 + 调用已记 + 可选结果正文」的记录，返回那条的 seq。
+    ///
+    /// ⚠️ 不直接用 `dump_day_tests::seed_call` —— 那是另一个子模块的私有函数。
+    /// 这里的 `end_reason` 特意留 `None`：真实数据里「正常完成」就是这样。
+    fn seed_call_in_detail(db: &Db, turn_id: &str, call_id: &str, body: Option<&str>) -> i64 {
+        let plain = |role: ChatRole, content: &str, tool_call_id: Option<&str>| ChatMessage {
+            role,
+            origin: None,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: tool_call_id.map(String::from),
+        };
+        let mut messages = vec![plain(ChatRole::User, "跑一下", None)];
+        if let Some(r) = body {
+            messages.push(plain(ChatRole::Tool, r, Some(call_id)));
+        }
+        append_turn(
+            db,
+            &ChatTurn {
+                id: turn_id.into(),
+                agent_id: "t1".into(),
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+                elapsed_ms: Some(1000),
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages,
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: "t1".into(),
+                turn_id: turn_id.into(),
+                call_id: call_id.into(),
+                iter: 1,
+                name: "bash".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: "2026-11-19T01:00:00.000Z".into(),
+            },
+        )
+        .unwrap();
+
+        list_tool_calls(db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items[0]
+            .seq
+    }
+
+    /// ⭐ 结果正文原样读出来（不截）。后端给全文，截多少是渲染层的事（§9.5）。
+    #[test]
+    fn tool_call_with_result_returns_body_verbatim() {
+        let db = fresh();
+        let body = "第一行\n第二行\n{\"json\": true}";
+        let seq = seed_call_in_detail(&db, "t1#1", "c1", Some(body));
+
+        let w = get_tool_call_with_result(&db, "t1", seq)
+            .unwrap()
+            .expect("该有这条");
+        assert_eq!(w.result.as_deref(), Some(body), "正文必须逐字原样");
+        assert!(w.turn_ended, "turn 行存在 ⇒ 已收尾");
+        assert_eq!(w.call.name, "bash", "原有字段不能被新查询弄丢");
+    }
+
+    /// ⭐⭐ turn 行**不存在** ⇒ 还没 TurnEnd ⇒ `turn_ended = false`。
+    ///
+    /// 这条钉住 LEFT JOIN：`chat_tool_call` **没有外键**到 `chat_turn`
+    /// （工具事件在轮次中间就到，turn 要 TurnEnd 才写）。
+    /// 改成 INNER JOIN 这条就查不到了 —— 界面上会变成「这条不存在」
+    /// 而不是「还没写完」（真库实测 232 条这种）。
+    #[test]
+    fn tool_call_without_turn_row_is_unfinished_not_missing() {
+        let db = fresh();
+        // 只写 call，**不**写 turn
+        let mut r = tool_rec("c1", "bash");
+        r.started_at = "2026-11-19T01:00:00.000Z".into();
+        record_tool_start(&db, &r).unwrap();
+        let seq = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items[0]
+            .seq;
+
+        let w = get_tool_call_with_result(&db, "t1", seq)
+            .unwrap()
+            .expect("❌ 用 INNER JOIN 的话这条会凭空消失");
+        assert_eq!(w.result, None);
+        assert!(!w.turn_ended, "turn 行不存在 ⇒ 还没收尾");
+    }
+
+    /// ⭐⭐⭐ turn 行**存在**但正文不在 ⇒ 真丢了。
+    ///
+    /// ## ⚠️ 这条专门钉住那个差点写错的判据
+    ///
+    /// 真实数据里「正常跑完」的 turn，`end_reason` 也是 **NULL**
+    /// （`chat_log_hook::EndReason`：`Completed` 与 `Unknown` 都落 `None`）。
+    /// 所以 `end_reason IS NOT NULL` **不能**当「收尾了」用 ——
+    /// 那样每个正常轮次都会被说成「还没写完」。
+    ///
+    /// 这里 `seed_call` 造的正是 `end_reason = None` 的 turn：
+    /// 拿 `end_reason` 判 ⇒ `turn_ended = false`（错）；
+    /// 拿 turn 行在不在判 ⇒ `true`（对）。
+    #[test]
+    fn tool_call_with_turn_but_no_body_is_lost() {
+        let db = fresh();
+        let seq = seed_call_in_detail(&db, "t1#1", "c1", None);
+
+        // 前提：这个 turn 的 end_reason 确实是 NULL（否则这条测试就失去意义了）
+        let end_reason: Option<String> = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT end_reason FROM chat_turn WHERE id = 't1#1'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            end_reason, None,
+            "前提：正常完成的 turn，end_reason 就是 NULL"
+        );
+
+        let w = get_tool_call_with_result(&db, "t1", seq).unwrap().unwrap();
+        assert_eq!(w.result, None);
+        assert!(
+            w.turn_ended,
+            "⭐ turn 行在 ⇒ 已收尾（哪怕 end_reason 是 NULL）—— 判据不是 end_reason"
+        );
+    }
+
+    /// 越权：拿 alice 的名义读 bob 的调用 ⇒ 读不到（和 `get_tool_call` 同一条安全隔离）。
+    #[test]
+    fn tool_call_with_result_respects_agent_isolation() {
+        let db = fresh();
+        let mut r = tool_rec("c1", "bash");
+        r.agent_id = "bob".into();
+        r.turn_id = "bob#1".into();
+        record_tool_start(&db, &r).unwrap();
+        let seq = list_tool_calls(&db, "bob", &ToolCallQuery::default())
+            .unwrap()
+            .items[0]
+            .seq;
+
+        assert!(
+            get_tool_call_with_result(&db, "alice", seq)
+                .unwrap()
+                .is_none(),
+            "❌ 越权读到了别人的工具结果"
+        );
     }
 }
 

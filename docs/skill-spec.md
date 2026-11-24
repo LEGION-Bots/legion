@@ -23,6 +23,8 @@ agent 要细节时自己 `read`。**
 **判据**：`SKILL.md` 必须是**唯一入口**。不做 ⇒ agent 拿到一个目录不知道先看哪个文件，
 只能挨个读，那等于没有清单。
 
+⚠️ **本文与 `docs/skill-spec/` 同名并列**（文件 + 目录）—— 目录里放的是从本文搬出去的**论证**和**样例**。
+
 ## 2. 装在哪：两个根（`~/.legion/skills` + `~/.agents/skills`）
 
 | 根 | 谁装的 | 标题里的标签 | 允许嵌套 |
@@ -32,44 +34,17 @@ agent 要细节时自己 `read`。**
 
 **不许别处拼路径** —— 两个根各有一个 `paths.rs` 里的函数。
 
-### 为什么认 `~/.agents/skills`（#4，2026-11-23）
+> 为什么认生态架、为什么**必须**扫两层、为什么 legion 那个根不分组 —— 论证见 [`skill-spec/roots.md`](skill-spec/roots.md)。
 
-`npx -y skills add <owner>/<repo> -g` 把 skill 装到 `~/.agents/skills`，那是 npm 生态里
-大家共用的位置。不认它的代价是「用户在别处装过的东西 legion 看不见」—— 而他要做的
-补救是往 `~/.legion/skills` 再搬一份，两份就一定会漂。
-
-### 为什么允许嵌套（而且**必须**往下扫两层）
-
-`~/.agents/skills` 里的 `daisyui` 是嵌套结构：
-
-```
-daisyui/SKILL.md            ← 父
-  daisyui/usage/SKILL.md    ← 子（还有 colors / config / install）
-```
-
-2026-11-23 实测：**只扫一层拿 14 本，扫两层 18 本**。漏的 4 本**不报任何错** ——
-表现是「npx 明明装了，面板里就是少几本」。
-
-⇒ 两个根都用 `max_depth = 2`（`SkillRoot::primary` / `::ecosystem` 里写死）；
+**两个根都用 `max_depth = 2`**（`SkillRoot::primary` / `::ecosystem` 里写死）；
 `.` 开头的目录（`.git` / `.next`）不往下走。
 
 **判据**：深度是**根级参数**，不是「主根单层、生态根两层」两套规则 ——
 两套规则意味着换根时要记得改哪一套，而这种「记得」迟早会忘。
 
-**为什么 legion 自己那个根**不分组：分组会引入「这本属于哪一组」的日常决策成本，而
-manifest 里本来就有名字。真要分类，靠名字前缀（`gitea-ops` / `gitea-pr-loop`）。
-生态根不一样：那是**别人已经铺好的结构**，重排它等于维护一个别人的目录。
-
 ### 为什么在 `~/.legion` 而不是 `legion_home`
 
-判据是本仓自己的「**身份 vs 产出**」（`paths.rs` 文件头）：
-
-| 树 | 是什么 |
-|---|---|
-| `~/.legion` | 这个 agent **是谁**（人格 / 记忆 / 装进来的东西） |
-| `legion_home` | 这个 agent **干了什么**（产出区，丢了不心疼） |
-
-skill 是从踩坑里长出来的知识，丢了要人天重写 ⇒ **它是身份，不是产出**。
+> 「身份 vs 产出」那张表见 [`skill-spec/roots.md`](skill-spec/roots.md)。
 
 **判据**：卸载 legion 时 `~/.legion` 不删。skill 放错树 ⇒ 用户重装后 43 本工具书全没了，
 而他不会知道是「因为放在了产出区」。
@@ -123,25 +98,18 @@ description: 第一句必须自己说完整：干什么 + 什么时候用。后�
 
 ⚠️ **4.3 本版不做机器校验**（2026-11-22 定，推翻 #764 判据 3 的「进校验器」）。
 
-不是做不了 —— `sensor` 每轮已经在 warn 两条（缺 `description`、无 `---` 块），再挂一条字数检查就是同一位置加一行。
-是**做出来是纯噪音**：
-
-| 事实 | 数据 |
-|---|---|
-| 43 本真文件里首句 **> 40 字** | **32 本（74%）** |
-| 最长 | `gitea-pr-loop` **322 字** |
-| 清单怎么渲染长首句 | **不截断**（煊 2026-11-22 拍板「吃不了多少」）|
-| skill 写入路径 / CLI / doctor | **都不存在** —— 手写文件就是安装，校验器只能挂在 sensor 里 |
-
-⇒ 挂进 sensor 就是**每轮 TurnStart 刷 32 条 warn**，而清单照样渲染完整首句，作者也看不到（他在写文件，不在读 perception）。
+> 为什么不做机器校验（四行事实数据）见 [`skill-spec/rationale.md`](skill-spec/rationale.md)。
 
 **40 字仍然是目标**，只是本版不设检查。想让 32 本达标，那是回写 description 的活，不是加 lint 的活。
 
 清单**不截断**渲染完整首句 —— 硬截断会切出「……server——agen」这种断头句，比长更糟。
 
-⭐ **「触发词」不是一个字段。** Agent Skills 标准的 frontmatter 只有 `name` + `description`。
+⭐ **「触发词」不是一个字段。** Agent Skills 标准里**用来路由的**字段只有 `name` + `description`。
 要写触发场景就写进 description 正文（`**触发场景：**要开新分支干活、要提 PR 时 load`），
 sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态里装进来的 skill 一个都没有。**
+
+⚠️ frontmatter 里另有两个**可见性开关**（`user-invocable` / `metadata.internal`），
+它们**不参与路由**，但能让一本 skill 彻底隐身 —— 见《frontmatter 的两个可见性开关》。
 
 **判据**：不做 4.2 ⇒ 清单里 43 行看起来都差不多，agent 只能靠名字猜，
 猜错就去读错的书 —— 那清单就白做了。
@@ -181,6 +149,9 @@ sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态�
 **判据**：新来的 skill 必须是 `ls ~/.legion/skills` **一眼能看见的顶层目录**，
 不许藏进多层子目录或改名。用户偶然一看，能发现「这本不是我的」。
 
+**例外**：作者显式声明 `user-invocable: false` / `metadata.internal: true` 时允许隐身
+（见《frontmatter 的两个可见性开关》）—— 声明过的隐身有 `grep` 可查，比靠 `ls` 肉眼扫可靠。
+
 ⚠️ 这条**只管 legion 自己那个根**。生态架（`~/.agents/skills`）是别人铺的，
 里面 `daisyui/usage` 那种嵌套是它的正常形态 —— 对那边我们**只读不改**。
 
@@ -197,42 +168,37 @@ sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态�
 
 ## 附：清单长什么样
 
-主根那一段**逐字**跟 #765 时期一样（改它就等于给所有用户换一次 prompt 前缀）：
-
-```
-skills（43 本，根 ~/.legion/skills，`read <根>/<名字>/SKILL.md`）
-  - agent-data-mcp — 把「agent 想查某台服务器的数据」从 SSH 扒库/扒日志，升级成一个自托管的只读 MCP server
-  - antivirus-false-positive-triage — 杀软误报排查方法论——先查共性，再查单组件嫌疑
-  ...
-```
-
-生态架单独一段，**它自己的根写在它自己的标题里**（每行写一遍路径要每轮多付 ~2500 字符）：
-
-```
-skills ecosystem（18 本，根 ~/.agents/skills，`read <根>/<名字>/SKILL.md`）
-  - animate — Build an animation from scratch, making the decisions in the order that determines whether it feels right
-  - daisyui — Official daisyUI component-library skill for Tailwind CSS
-  - daisyui/usage — Usage rules that you must use with daisyUI 5
-  ...
-```
+> 渲染样例与成本实测见 [`skill-spec/listing.md`](skill-spec/listing.md)。
 
 **段是分开的，但 sensor 是同一个** —— 中间插进 `mcp` 的话，mcp 一变就把它顶掉。
-
-### 成本（2026-11-23 实测，61 本真文件，`cargo run -p legion-core --example skill_listing`）
-
-| 段 | 本数 | 字符 | 其中非 ASCII |
-|---|---|---|---|
-| `skills`（legion） | 43 | **4360** | 1819 |
-| `skills ecosystem` | 18 | **1334** | 28 |
-| **合计** | **61** | **5694** | 1847 |
-
-⚠️ **口径**：这两行是同一个探针跑出来的（同一份代码、同一台机器、同一时刻）；
-主根那个 4360 跟 #765 当时量的**完全一致** —— 那就是“主根渲染没变”的证据。
-这里**只报字符不报 token**：不同模型分词器不一样，换一个就错一个数。
-
-⚠️ 生态架那段 1334 字符里非 ASCII 只有 28 —— 那几本是英文 skill（remotion / daisyui / animate）。
-推给中文用户时反而便宜。
 
 排序**按 name 升序**，多根条目**合并后统一排**（不是一组排完接下一组）——
 `read_dir` 顺序跨文件系统不保证；顺序一变，从 skills 开始往后的整段 prompt cache 前缀
 全部失效 —— 这个 bug 的特征是**功能完全正常，只是账单悄悄变贵**。
+
+## 8. frontmatter 的两个可见性开关
+
+`user-invocable` / `metadata.internal` —— **不参与路由，只决定这本 skill 存不存在**。判定只有一处
+（`sensing.rs::read_skill`），感知块和 `/` 面板共用同一个结果。
+
+| 写法 | 认吗 |
+|---|---|
+| `user-invocable: false` / `False` / `FALSE` / `"false"` | ✅ 隐藏（大小写不敏感，剥内联引号）|
+| `user-invocable: no` / `0` / `off` | ❌ **不隐藏**（只比字符串 `false`）|
+| `user-invocable: true` / **根本不写** | ❌ 不隐藏（**缺省 = 可见**）|
+| `metadata:` 换行 + `  internal: true` | ✅ 隐藏 |
+| `metadata: {internal: true}`（流式）| ❌ **不隐藏**（只做逐行缩进解析）|
+| `metadata.internal: true`（点号扁平）| ❌ **不隐藏** |
+| `internal: true`（放顶层）| ❌ **不隐藏**（必须有 `metadata:` 父键）|
+
+⚠️ **流式 / 点号 / 顶层 internal 这三条「看起来像但不管用」的写法，失败时是静默的** —— 文件在、
+目录在、`ls` 看得见，agent 和 `/` 面板都列它。作者以为「藏好了」，实际没有。
+
+### legion 选的是**彻底隐身** —— 与 Claude 语义有别
+
+Claude 那边 `user-invocable: false` 通常只表示「用户不能从 `/` 菜单触发」，**不影响模型使用**；
+legion 是**彻底隐身**：感知块不列、`/` 面板也不列（`same_source_as_sensing` 守着两边一致）。
+
+**这是有意的差异，不是疏漏** —— 两个消费者必须看到同一份清单，否则 agent 会去 `read` 一本
+用户永远触发不了的书，而用户不知道为什么它答得出。⚠️ Claude 那边的准确定义我只到「影响 slash
+command 可见性」，**没核到一手文档** —— 所以写「有别」，不写「一致」。

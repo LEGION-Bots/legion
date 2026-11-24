@@ -958,11 +958,22 @@ export const en: Messages = {
     resultSize: "Result size",
     argsFull: "Arguments (full)",
     resultField: "Result",
-    noResult: "(No result received — the request was interrupted)",
-    resultNotStored: "Result {n} B — content not persisted, only the size",
-    resultNoteTitle: "Result content is not persisted",
-    resultNoteBody:
-      "Tool results can be several MB, so only the byte size is stored. To read the result, go back to that turn in the chat.",
+    /** Turn has not finished yet — `chat_message` is written at TurnEnd. */
+    resultUnfinished:
+      "This turn hasn't finished yet — results are persisted when the turn ends. This means \"not written yet\", not \"lost\".",
+    /** Turn ended but the body is not in the DB — only now is it lost. */
+    resultLost: "Result lost — this turn has ended, but its content is not in the database.",
+    /** `{n}` = declared byte size */
+    resultLostSized:
+      "Result lost — this turn has ended and declared {n} B, but the content is not in the database.",
+    /** `{n}` = omitted bytes, `{total}` = total bytes */
+    resultFolded: "… {n} B omitted in the middle (total {total} B) …",
+    resultWriteTruncated:
+      "⚠️ This content was truncated when it was written — only the tail is shown below, not the full text.",
+    /** `{p}` = the temp file path recorded at the time */
+    resultFileHint: "Temp file recorded then: {p} (in a temp dir — the system may have cleaned it up)",
+    /** Failure reason (only when `detail` has a value) */
+    failReason: "Failure reason",
     thisTurn: "This turn {d}",
     abnormalEnd: "Abnormal end",
     normalEnd: "Normal end",

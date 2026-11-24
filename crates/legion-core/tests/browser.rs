@@ -12,7 +12,7 @@ fn http_urls_pass_through_untouched() {
         "https://example.com/path?q=1#frag",
         "file:///tmp/x.html",
     ] {
-        assert_eq!(browser::to_file_url(u), u, "不该改写已有协议：{u}");
+        assert_eq!(browser::to_file_url(u, None), u, "不该改写已有协议：{u}");
     }
 }
 
@@ -32,7 +32,7 @@ fn absolute_path_becomes_file_url() {
         .tempdir()
         .expect("建临时目录");
     let file = dir.path().join("report.html");
-    let got = browser::to_file_url(&file.to_string_lossy());
+    let got = browser::to_file_url(&file.to_string_lossy(), None);
 
     // 断言的是**这件事本身**（绝对路径 → file URL），不是某个平台的前缀长什么样。
     // 顺序按**根因在前**排：反斜杠没归一时 `ends_with("/report.html")` 也会挂，
@@ -44,7 +44,7 @@ fn absolute_path_becomes_file_url() {
 
 #[test]
 fn relative_path_is_made_absolute() {
-    let got = browser::to_file_url("docs/design/main/v1-x.html");
+    let got = browser::to_file_url("docs/design/main/v1-x.html", None);
     assert!(got.starts_with("file:///"), "实际：{got}");
     assert!(got.ends_with("docs/design/main/v1-x.html"), "实际：{got}");
     // 不能出现 `..`（应该已经解析干净）
@@ -62,7 +62,7 @@ fn path_with_spaces_is_kept_as_is() {
         .tempdir()
         .expect("建临时目录");
     let file = dir.path().join("my report.html");
-    let got = browser::to_file_url(&file.to_string_lossy());
+    let got = browser::to_file_url(&file.to_string_lossy(), None);
     assert!(got.ends_with("my report.html"), "文件名丢了：{got}");
     assert!(!got.contains("%20"), "不该做百分号编码：{got}");
 }
@@ -70,7 +70,7 @@ fn path_with_spaces_is_kept_as_is() {
 #[test]
 fn windows_backslashes_become_slashes() {
     // 这个测试在 macOS 上跑，但转换逻辑是跨平台的
-    let got = browser::to_file_url(r"C:\Users\me\report.html");
+    let got = browser::to_file_url(r"C:\Users\me\report.html", None);
     // 在 macOS 上它会被当相对路径拼上 cwd，关键是**没有反斜杠了**
     assert!(!got.contains('\\'), "反斜杠没转：{got}");
 }
@@ -134,7 +134,7 @@ fn to_file_url_and_back_round_trips() {
     let file = dir.path().join("round-trip.html");
     let target = file.to_string_lossy();
 
-    let url = browser::to_file_url(&target);
+    let url = browser::to_file_url(&target, None);
     let back = browser::file_url_to_path(&url).expect("to_file_url 的产物必须能被解析回来");
 
     // 不锁平台前缀：Windows 盘符 / macOS 前导斜杠都通过，只要求「指向同一个文件」
@@ -147,6 +147,152 @@ fn to_file_url_and_back_round_trips() {
         std::path::Path::new(back).is_absolute(),
         "往返后必须仍是绝对路径：{back}"
     );
+}
+
+#[test]
+fn relative_path_uses_the_given_base_not_cwd() {
+    // ⭐ `#846` 的核心判据：同一个相对路径，在 `read`/`write`/`bash` 和
+    //    `browser` 下必须指到**同一个地方**。
+    //
+    // 造两个**确定不同**的目录 —— 这是关键：如果两个目录恰好一样，
+    // 旧代码（用 cwd）也能绿，那就测不出东西了。
+    let home = tempfile::Builder::new()
+        .prefix("legion-846-home-")
+        .tempdir()
+        .expect("建 home");
+    let other = tempfile::Builder::new()
+        .prefix("legion-846-other-")
+        .tempdir()
+        .expect("建 other");
+
+    let rel = "scratch/probe.html";
+    let from_home = browser::to_file_url(rel, Some(home.path()));
+    let from_other = browser::to_file_url(rel, Some(other.path()));
+
+    // ① 必须落在 base 下面
+    let home_tail = home.path().to_string_lossy().replace('\\', "/");
+    assert!(
+        from_home.contains(&home_tail),
+        "没按 base 解析：base={home_tail} got={from_home}"
+    );
+    assert!(
+        from_home.ends_with("scratch/probe.html"),
+        "相对部分丢了：{from_home}"
+    );
+
+    // ② 两个不同 base 必须给出**不同**结果 —— 否则说明 base 被忽略
+    assert_ne!(
+        from_home, from_other,
+        "两个不同 base 给出同一结果 ⇒ base 参数没生效"
+    );
+
+    // ③ 产物必须能被 `file_url_to_path` 还原（两侧形态不能各自漂）
+    assert!(
+        browser::file_url_to_path(&from_home).is_some(),
+        "产物不是合法 file URL：{from_home}"
+    );
+}
+
+/// `base = None` ⇒ 旧行为（进程 cwd）。这条锁住「不传就不变」。
+#[test]
+fn no_base_falls_back_to_cwd() {
+    let cwd = std::env::current_dir().expect("拿 cwd");
+    let got = browser::to_file_url("docs/x.html", None);
+    let cwd_tail = cwd.to_string_lossy().replace('\\', "/");
+    assert!(
+        got.contains(&cwd_tail),
+        "None 应该回退到 cwd：cwd={cwd_tail} got={got}"
+    );
+}
+
+/// `about:` / `data:` 这类**没有 `//` 的 scheme** 也是 URL，不能被当路径拼。
+///
+/// # 这条是 `#846` 实测发现的那张脸
+///
+/// 旧代码只认 `http://` / `https://` / `file://`，于是：
+///
+/// ```text
+/// legion_browser open about:blank
+/// → 要打开的文件不存在：G:/rust-target/legion/release/bundle/msi/about:blank
+/// ```
+///
+/// 报错看起来像「文件没找到」，实际是「它压根不是一个文件」。
+#[test]
+fn schemeless_urls_are_not_turned_into_paths() {
+    for u in [
+        "about:blank",
+        "about:srcdoc",
+        "data:text/html,<h1>hi</h1>",
+        "blob:http://localhost/uuid",
+        "chrome://settings",
+        "mailto:a@b.c",
+    ] {
+        assert_eq!(
+            browser::to_file_url(u, None),
+            u,
+            "带 scheme 的目标必须原样透传，不能被拼成 file:// 路径：{u}"
+        );
+        // 也不能被当成「本地文件」拿去查存在性
+        assert!(
+            browser::file_url_to_path(u).is_none(),
+            "它不是 file URL，不该被解析成路径：{u}"
+        );
+    }
+}
+
+/// Windows 盘符不能被当成 scheme —— 这是修 `about:` 时最容易造出来的错。
+///
+/// `C:\Users\me` 的 `C:` 长得就像个单字母 scheme。如果按 scheme 规则走，
+/// 盘符路径会被**原样透传**给浏览器（`C:\\Users\\me` 当 URL），结果是一个
+/// 浏览器找不到的地址。
+#[test]
+fn windows_drive_letters_are_paths_not_schemes() {
+    for p in [r"C:\Users\me\report.html", "C:/Users/me/report.html"] {
+        let got = browser::to_file_url(p, None);
+        assert!(
+            got.starts_with("file:///"),
+            "盘符路径必须转成 file URL，不能原样透传：{p} → {got}"
+        );
+        assert!(!got.contains('\\'), "反斜杠没归一：{got}");
+        assert!(
+            browser::file_url_to_path(&got).is_some(),
+            "产物必须是可还原的 file URL：{got}"
+        );
+    }
+}
+
+/// `base` 只能影响**相对**路径；绝对路径和 URL 必须不受它影响。
+///
+/// ⚠ 这条单独存在是因为：能响应的只有一条通路很容易被“加 base 时顺手也把
+/// 绝对路径拼了一道”这类改动破掉，而那种改动在只看「相对路径对不对」的
+/// 测试下是全绿的。
+#[test]
+fn base_does_not_affect_absolute_paths_or_urls() {
+    let base = tempfile::Builder::new()
+        .prefix("legion-846-base-")
+        .tempdir()
+        .expect("建 base");
+
+    // 绝对路径：带不带 base 都必须一样
+    let abs = if cfg!(windows) {
+        r"C:\Windows\x.html"
+    } else {
+        "/etc/x.html"
+    };
+    assert_eq!(
+        browser::to_file_url(abs, Some(base.path())),
+        browser::to_file_url(abs, None),
+        "base 不该影响绝对路径：{abs}"
+    );
+
+    // URL：原样
+    for u in ["https://example.com/x", "about:blank", "file:///x/y.html"] {
+        assert_eq!(
+            browser::to_file_url(u, Some(base.path())),
+            u,
+            "base 不该影响 URL：{u}"
+        );
+    }
 }
 
 #[test]

@@ -12,11 +12,21 @@
    *
    * 判据：一个 agent 攒几千条记录之后，一次 IPC 传所有参数全文会卡。
    *
-   * ## ⚠️ 结果内容没有落库
+   * ## ⚠️ 结果正文：三种「没有」不是一回事（#387）
    *
-   * `chat_tool_call` 只存 `result_size`（字节数），**不存内容** ——
-   * 工具结果可能几 MB，落库不划算。要看结果得回聊天记录里那一条。
-   * **这一点必须如实说**，不能让用户以为「界面还没做完」。
+   * 这个抽屉以前的文案是「结果 N B —— 内容没有落库」，而那是**三件事被拧成了一句**：
+   *
+   * | 真相 | 该说的话 |
+   * |---|---|
+   * | 轮次还在跑，`chat_message` 还没写 | 「这一轮还没写完」 |
+   * | 轮次收尾了，正文却不在 | 「结果丢了」 |
+   * | 有正文，只是很大 | 给头 ± 尾，并说清掐掉了多少 |
+   *
+   * 实测（2026-11-24 真库）：「无正文」238 条里 **232 条是第一类**（还没写），
+   * **6 条**是真丢。所以那句旧文案把绝大概率的情况说错了，
+   * 而它描述的那种情况才是少数。
+   *
+   * 区分逻辑全在 `./result-view.ts`（纯函数，`result-view.test.ts` 守住）。
    */
   import { ipc } from "$lib/ipc";
   import type { ToolCallDetail } from "$lib/ipc/contract";
@@ -24,6 +34,7 @@
   // 键盘契约（Tab 陷阱 / Esc / 焦点归还）—— 与 TurnDrawer、工作台浮层共用同一份实现
   import { modalTrap } from "$lib/ui/modal-trap";
   import { fmtDuration, localTime, SLOW_MS } from "./date";
+  import { presentResult } from "./result-view";
 
   let { agentId, seq, onClose }: {
     agentId: string;
@@ -118,16 +129,55 @@
       <p class="tw-sec">{t().records.argsFull}</p>
       <pre class="tw-code">{detail.arguments}</pre>
 
-      <p class="tw-sec">{t().records.resultField}</p>
-      <pre class="tw-code">{detail.resultSize === undefined
-          ? t().records.noResult
-          : t().records.resultNotStored.replace("{n}", String(detail.resultSize))}</pre>
+      <!--
+        ⚠️ A5：最该看原因的地方（详情）以前反而没画 ——
+        列表上有红字（RecordsDialog 的 .rd-detail），点进来就没了。
+        只在 detail 有值时才出现：36～37 条里才有，成功时不占空间。
+      -->
+      {#if detail.detail}
+        <p class="tw-sec tw-fail-sec">{t().records.failReason}</p>
+        <pre class="tw-code tw-fail">{detail.detail}</pre>
+      {/if}
 
-      <!-- ⚠️ 如实说：这是数据模型限制，不是界面没做完 -->
-      <div class="tw-note">
-        <strong>{t().records.resultNoteTitle}</strong>
-        <p>{t().records.resultNoteBody}</p>
-      </div>
+      {@const rv = presentResult({
+        result: detail.result,
+        turnEnded: detail.turnEnded,
+        declaredBytes: detail.resultSize,
+      })}
+
+      <p class="tw-sec">{t().records.resultField}</p>
+      {#if rv.kind === "unfinished"}
+        <p class="tw-hint">{t().records.resultUnfinished}</p>
+      {:else if rv.kind === "lost"}
+        <p class="tw-hint tw-lost">
+          {rv.declaredBytes === undefined
+            ? t().records.resultLost
+            : t().records.resultLostSized.replace("{n}", String(rv.declaredBytes))}
+        </p>
+      {:else}
+        {#if rv.writeTruncated}
+          <p class="tw-hint tw-warn">{t().records.resultWriteTruncated}</p>
+          {#if rv.filePath}
+            <p class="tw-hint tw-path">
+              {t().records.resultFileHint.replace("{p}", rv.filePath)}
+            </p>
+          {/if}
+        {/if}
+
+        {#if rv.kind === "whole"}
+          <!-- A1：默认全显示，不加展开/收起 -->
+          <pre class="tw-code">{rv.text}</pre>
+        {:else}
+          <!-- A2：头 ± 尾；A3：中间那句必须说清掉了多少 -->
+          <pre class="tw-code">{rv.head}</pre>
+          <p class="tw-fold">
+            {t().records.resultFolded
+              .replace("{n}", String(rv.omittedBytes))
+              .replace("{total}", String(rv.bytes))}
+          </p>
+          <pre class="tw-code">{rv.tail}</pre>
+        {/if}
+      {/if}
     {/if}
   </div>
 </div>
@@ -266,22 +316,45 @@
     word-break: break-word;
   }
 
-  .tw-note {
-    padding: var(--sp-2);
-    background: var(--info-bg);
-    border: 1px solid var(--info-line);
-    border-radius: var(--r-sm);
-    font-size: 11.5px;
+  /* ⚠️ 失败原因：列表上有红字，详情里以前反而没有（#387 §1.2 倒挂） */
+  .tw-fail-sec {
+    color: var(--danger);
+  }
+  .tw-fail {
+    color: var(--danger);
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+  }
+
+  .tw-hint {
+    margin: 0 0 var(--sp-4);
+    font-size: var(--fs-meta);
     line-height: 1.65;
-    color: var(--text-2);
+    color: var(--text-3);
   }
-  .tw-note strong {
-    display: block;
-    margin-bottom: var(--sp-1);
-    color: var(--info);
+  /* 「还没写完」是灰的 —— 它不是错误 */
+  .tw-hint.tw-lost {
+    color: var(--danger);
   }
-  .tw-note p {
-    margin: 0;
+  /* 「写入时就被截了」要说出来，但也不是错——是产物本身的形状（A7） */
+  .tw-hint.tw-warn {
+    color: var(--primary);
+  }
+  .tw-hint.tw-path {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-4);
+    word-break: break-all;
+  }
+
+  /* A3：折叠处那句「省略了多少」——居中的一道缝，不抢戏也不藏 */
+  .tw-fold {
+    margin: 0 0 var(--sp-2);
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-4);
+    user-select: none;
   }
 
   .tw-loading,

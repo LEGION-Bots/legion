@@ -124,6 +124,18 @@ pub struct ToolCallDetailDto {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_size: Option<i64>,
+    /// 结果正文（`chat_message.content` 原样，**不截**）。
+    ///
+    /// `None` 的原因看 [`Self::turn_ended`]：没收尾 = 还没写，收尾了 = 真丢了。
+    /// 截多少字是渲染层的事（`docs/tool-design.md` §9.5）—— 后端给全文。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// 这一轮收尾了没。
+    ///
+    /// ⚠️ `chat_message` 是 **TurnEnd 才写**的。轮次还在跑时，已跑完的工具调用
+    /// 天然是「`ok` 有值、正文不在」—— 界面上必须说「还没写完」，
+    /// 不能说成「内容没有落库」（那是两句完全不同的话）。
+    pub turn_ended: bool,
     pub started_at: String,
 }
 
@@ -206,21 +218,23 @@ pub fn agent_get_tool_call(
     seq: i64,
 ) -> Result<Option<ToolCallDetailDto>, String> {
     let db = db.arc()?;
-    let rec = chat_log::get_tool_call(&db, &agent_id, seq)
+    let rec = chat_log::get_tool_call_with_result(&db, &agent_id, seq)
         .map_err(|e| format!("读工具调用详情失败：{e}"))?;
 
-    Ok(rec.map(|r| ToolCallDetailDto {
+    Ok(rec.map(|w| ToolCallDetailDto {
         seq,
-        turn_id: r.turn_id,
-        call_id: r.call_id,
-        iter: r.iter,
-        name: r.name,
-        arguments: r.arguments,
-        ok: r.ok,
-        elapsed_ms: r.elapsed_ms,
-        detail: r.detail,
-        result_size: r.result_size,
-        started_at: r.started_at,
+        turn_id: w.call.turn_id,
+        call_id: w.call.call_id,
+        iter: w.call.iter,
+        name: w.call.name,
+        arguments: w.call.arguments,
+        ok: w.call.ok,
+        elapsed_ms: w.call.elapsed_ms,
+        detail: w.call.detail,
+        result_size: w.call.result_size,
+        result: w.result,
+        turn_ended: w.turn_ended,
+        started_at: w.call.started_at,
     }))
 }
 
@@ -316,5 +330,55 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"hasMore\":true"), "has_more 必须是 hasMore");
         assert!(!json.contains("\"has_more\""));
+    }
+
+    /// #387：详情多带了 `result` + `turnEnded` —— 两个键都得是 camelCase。
+    ///
+    /// ⚠️ 尤其是 `turnEnded`：前端拿它区分「还没写完」和「丢了」。
+    /// 如果它变成 `turn_ended`，前端读 `detail.turnEnded` 恒为 `undefined`
+    /// ⇒ **所有记录都会被说成「还没写」**，而这里不会报错。
+    #[test]
+    fn detail_dto_exposes_result_and_turn_ended() {
+        let dto = ToolCallDetailDto {
+            seq: 54,
+            turn_id: "t1#a3f8#12".into(),
+            call_id: "call_x".into(),
+            iter: 3,
+            name: "bash".into(),
+            arguments: r#"{"command":"cargo test"}"#.into(),
+            ok: Some(true),
+            elapsed_ms: Some(12),
+            detail: None,
+            result_size: Some(1224),
+            result: Some("完整输出".into()),
+            turn_ended: true,
+            started_at: "2026-10-28T02:14:23Z".into(),
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+
+        assert!(
+            json.contains("\"turnEnded\":true"),
+            "turn_ended 必须是 turnEnded"
+        );
+        assert!(json.contains("\"result\":"), "result 字段要在");
+        assert!(json.contains("完整输出"), "正文不能丢");
+        assert!(!json.contains("\"turn_ended\""), "❌ 混进了 snake_case");
+
+        // 没有正文时：`result` 整个键**不出现**（前端拿 undefined），
+        // 而 `turnEnded:false` 必须在 —— 否则前端没法区分三态
+        let lost = ToolCallDetailDto {
+            result: None,
+            turn_ended: false,
+            ..dto
+        };
+        let json = serde_json::to_string(&lost).unwrap();
+        assert!(
+            !json.contains("\"result\""),
+            "没有正文时 result 应整个不出现（skip_serializing_if）"
+        );
+        assert!(
+            json.contains("\"turnEnded\":false"),
+            "⭐ 没正文时 turnEnded 更必须在 —— 它是「还没写」和「丢了」的分界线"
+        );
     }
 }

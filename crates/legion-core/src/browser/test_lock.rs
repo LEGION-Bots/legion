@@ -75,7 +75,21 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 /// 不需要 `Drop` 实现：`TcpListener` 自己的 `Drop` 就会关掉它。
 #[derive(Debug)]
 pub struct BrowserTestLock {
-    _listener: TcpListener,
+    listener: TcpListener,
+}
+
+impl BrowserTestLock {
+    /// 这把锁实际占住的端口。
+    ///
+    /// ⭐ 存在的理由：`acquire_at(0, ..)` 让**系统**挑端口时，调用方只有拿回这个值
+    /// 才知道该验哪个端口（负向测试靠它，见 `tests::拿着锁的时候别人拿不到`）。
+    #[doc(hidden)]
+    pub fn port(&self) -> u16 {
+        self.listener
+            .local_addr()
+            .expect("刚 bind 成功过的监听器拿不到 local_addr")
+            .port()
+    }
 }
 
 /// 拿跨进程锁（**阻塞**，最多 [`DEFAULT_TIMEOUT`]）。
@@ -94,34 +108,48 @@ pub fn acquire_blocking() -> BrowserTestLock {
 #[doc(hidden)]
 pub fn acquire_uncontended() -> BrowserTestLock {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("拿一个随机端口当占位锁");
-    BrowserTestLock {
-        _listener: listener,
-    }
+    BrowserTestLock { listener }
 }
 
 /// 同 [`acquire_blocking`]，但可以指定等多久。
 pub fn acquire_with_timeout(timeout: Duration) -> BrowserTestLock {
+    acquire_at(LOCK_PORT, timeout)
+}
+
+/// 同 [`acquire_with_timeout`]，但可以**指定端口**。
+///
+/// # 为什么要有这个参数（#937 / #866）
+///
+/// 负向测试（「拿着的时候别人拿不到」）原来硬把 `LOCK_PORT` 写成常量，于是它
+/// 必须去抢**全机器共用**的那个端口。结果是两件事同时会把它弄红：
+///
+/// | 情况 | 旧结果 | 为什么错 |
+/// |---|---|---|
+/// | 另一个进程**合法持有** 9434（浏览器测试要 40~80s） | 红（等 5s 超时） | 锁工作正常却报错（#937）|
+/// | 刚 `drop` 后有个等待者每 200ms 重试 | 红（端口被抢走） | 释放正确却报错（#866）|
+///
+/// ⇒ **两个相反的原因给出同一个信号**。把端口变成参数后，负向测试可以传 `0`
+/// 让**系统原子地**挑一个空闲端口：没人会来抢，也没有 TOCTOU 窗口。
+///
+/// ⚠ `0` = 让系统挑端口，不是“端口 0”。这是 `TcpListener::bind` 自己的语义。
+pub fn acquire_at(port: u16, timeout: Duration) -> BrowserTestLock {
     let deadline = Instant::now() + timeout;
     let mut announced = false;
     loop {
-        match TcpListener::bind(("127.0.0.1", LOCK_PORT)) {
-            Ok(listener) => {
-                return BrowserTestLock {
-                    _listener: listener,
-                }
-            }
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return BrowserTestLock { listener },
             Err(e) => {
                 if Instant::now() >= deadline {
                     panic!(
-                        "等不到浏览器测试的跨进程锁（端口 {LOCK_PORT}，等了 {timeout:?}）。\n\
+                        "等不到浏览器测试的跨进程锁（端口 {port}，等了 {timeout:?}）。\n\
                          这说明**另一个测试进程**还占着它 —— 要么它卡住了，\n\
-                         要么有个非测试进程碰巧占了 {LOCK_PORT}。\n\
+                         要么有个非测试进程碰巧占了 {port}。\n\
                          上一次 bind 的错误：{e}"
                     );
                 }
                 if !announced {
                     eprintln!(
-                        "[browser-test-lock] 另一个进程正在跑浏览器测试，排队等锁（端口 {LOCK_PORT}，最多 {timeout:?}）"
+                        "[browser-test-lock] 另一个进程正在跑浏览器测试，排队等锁（端口 {port}，最多 {timeout:?}）"
                     );
                     announced = true;
                 }
@@ -139,22 +167,97 @@ mod tests {
     ///
     /// 不测「第一次能拿到」（那个必然成立，没有信息量），
     /// 测的是「拿着的时候别人拿不到」。
+    ///
+    /// # ⚠️ 为什么用 `acquire_at(0, ..)` 而不是 `acquire_with_timeout`（#937 / #866）
+    ///
+    /// 旧版在这条测试里硬邦邦地等着 `LOCK_PORT`（9434）—— 而那是**全机器共用**
+    /// 的端口，浏览器测试会合法地持有它 **40~80 秒**。于是：
+    ///
+    /// | 情况 | 旧结果 | 这一版 |
+    /// |---|---|---|
+    /// | 别人合法持锁中 | ❌ 红（等 5s 超时，#937）| ✅ 不碰 9434，绿 |
+    /// | 刚 drop 后等待者抢走端口 | ❌ 红（#866）| ✅ 随机端口没人抢，绿 |
+    ///
+    /// `0` ⇒ 系统在**同一次 bind 里**原子地挑一个空闲端口：没有 TOCTOU 窗口，
+    /// 也不会和任何进程撞。判据一字未改 —— 仍然验「持有期间别人拿不到」。
     #[test]
     fn 拿着锁的时候别人拿不到() {
-        let first = acquire_with_timeout(Duration::from_secs(5));
+        // 0 = 让系统挑一个确定空闲的端口（不是“端口 0”）
+        let first = acquire_at(0, Duration::from_secs(5));
+        let port = first.port();
+        assert_ne!(port, 0, "系统挑出来的端口不可能是 0");
 
         // 第二个也必须用**同一个端口**才叫互斥 —— 直接 bind 一次模拟「另一个进程」
-        let second = TcpListener::bind(("127.0.0.1", LOCK_PORT));
+        let second = TcpListener::bind(("127.0.0.1", port));
         assert!(
             second.is_err(),
-            "锁被持有时端口 {LOCK_PORT} 还能被绑上 ⇒ 这把锁是假的，\
+            "锁被持有时端口 {port} 还能被绑上 ⇒ 这把锁是假的，\
              两个进程会同时跑浏览器测试（#697 原样复发）"
         );
 
         drop(first);
 
         // 放掉之后必须能再拿到，否则「跑完一轮就再也跑不了」
-        let third = TcpListener::bind(("127.0.0.1", LOCK_PORT));
-        assert!(third.is_ok(), "锁放掉之后端口 {LOCK_PORT} 应该能被重新绑上");
+        let third = TcpListener::bind(("127.0.0.1", port));
+        assert!(third.is_ok(), "锁放掉之后端口 {port} 应该能被重新绑上");
+    }
+
+    /// `port()` 读的是 `local_addr()`，不是把入参原样返回。
+    ///
+    /// 如果哪天有人把它改成 `self.requested_port`，传 `0` 进去就会得到 `0`
+    /// —— 这条立刻红。
+    #[test]
+    fn 拿到的锁报的是它真占住的端口() {
+        let lock = acquire_at(0, Duration::from_secs(5));
+        let port = lock.port();
+        assert_ne!(
+            port, 0,
+            "port() 把入参 0 原样返回了 —— 它该读 listener 的 local_addr"
+        );
+    }
+
+    /// 锁只占**一个**端口，不是把整段都抓了。
+    ///
+    /// ⚠️ 这条盖的是「报的端口 = 真占的端口」这一层。上面的
+    /// `second.is_err()` 能红得**不够**：它验的是「某个端口绑不上」，
+    /// 如果 `port()` 撒谎（报 A 占 B），它也可能因巧合变绿（造红时实测到过：
+    /// 相邻测试占住了 A 那个端口，于是“错误地绿”）。这条从两个方向对账。
+    #[test]
+    fn 锁只占它自己那一个端口() {
+        let lock = acquire_at(0, Duration::from_secs(5));
+        let held = lock.port();
+
+        // ① 自己那个端口确实绑不上
+        assert!(
+            TcpListener::bind(("127.0.0.1", held)).is_err(),
+            "锁说自己占着 {held}，但那个端口还能被绑上"
+        );
+
+        // ② 别的端口必须能绑上（锁没把一整段都抓了）
+        let other = TcpListener::bind(("127.0.0.1", 0)).expect("换个端口该能绑上");
+        let other_port = other.local_addr().expect("local_addr").port();
+        assert_ne!(other_port, held, "系统给了两个一样的端口？");
+        drop(other);
+    }
+
+    /// `LOCK_PORT` 不能落在产品用端口段里。
+    ///
+    /// ⚠️ 这个不变量原本**只活在注释里**（「选在 `PORT_RANGE_START..PORT_RANGE_END`
+    /// 之外 —— 否则它会成为产品/测试端口分配的一个「永远被占用」的坑」）。
+    /// 注释拦不住任何人把 9434 改成 9400。现在它是一条闸门。
+    ///
+    /// ⚠️ **纯算术、零 IO**：不 bind 任何端口，所以永远不会因「有人占着」而假红。
+    /// （一开始我在这里加了「acquire_with_timeout 真的占 LOCK_PORT」的断言，
+    ///  但它必须 bind 9434 ⇒ 又把 #937 原样引回来了。删掉。
+    ///  `acquire_with_timeout` 现在是一行 `acquire_at(LOCK_PORT, t)`，
+    ///  唯一的漂移方式就是有人手动改那一行；为这个加一条会 flake 的断言不值。）
+    #[test]
+    fn 锁端口不在产品端口段里() {
+        use super::super::launch::{PORT_RANGE_END, PORT_RANGE_START};
+        assert!(
+            !(PORT_RANGE_START..PORT_RANGE_END).contains(&LOCK_PORT),
+            "LOCK_PORT={LOCK_PORT} 落在产品端口段 {PORT_RANGE_START}..{PORT_RANGE_END} 里 —— \
+             它会把那个端口永久占住，端口分配跑到那里就找不到空闲端口"
+        );
     }
 }

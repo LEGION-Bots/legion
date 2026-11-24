@@ -139,7 +139,7 @@ impl PlatformToolset {
                         "image_path": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "本地图片的绝对路径。一张或多张（多张可以互相对比）。"
+                            "description": "本地图片的绝对路径数组。一张或多张（多张可以互相对比）。"
                         },
                         "prompt": {
                             "type": "string",

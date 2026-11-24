@@ -5,6 +5,40 @@
 use ides_core::tool::Tool;
 use legion_ides::browser_tool::LegionBrowserTool;
 
+// ─────────── 纯数据判据（**不启浏览器**，所以总能跑）───────────
+
+/// ⭐ `#846`：相对路径的基准（“家”）真的被工具层存住了。
+///
+/// # 这条只盖到哪一段（诚实标注）
+///
+/// 盖到：`new(profile, home)` → 字段 → `home()` 能读回来。
+///
+/// ⚠️ **盖不到装配点那一步**（`tools.rs` 里真的把值传进去没）。
+///    `ToolSet::get()` 返回 `Arc<dyn Tool>`，而 `ides_core::tool::Tool`
+///    上没有 `as_any` ⇒ 拿不回具体类型做端到端断言。
+///    那一步只能靠读 `tools.rs`（PR 里写明了）。
+///
+/// ⚠️ 也不盖“相对路径按它解析” —— 那在 `legion-core/tests/browser.rs`
+///    的 `relative_path_uses_the_given_base_not_cwd`（纯函数、零浏览器）。
+///    两条分开是故意的：一条坏了，看名字就知道是哪层坏的。
+#[test]
+fn home_is_kept_and_readable() {
+    let home = std::env::temp_dir().join(format!("legion-846-home-read-{}", std::process::id()));
+    let tool = LegionBrowserTool::new(None, Some(home.clone()));
+    assert_eq!(
+        tool.home(),
+        Some(home.as_path()),
+        "home 没被存住（#846 的基准会在工具里丢掉）"
+    );
+
+    // 不传 ⇒ 旧行为（cwd），不能是“某个默认目录”
+    let bare = LegionBrowserTool::new(None, None);
+    assert!(
+        bare.home().is_none(),
+        "不传 home 时应该没有值（回落 cwd），而不是拿到一个默默默认的目录"
+    );
+}
+
 /// ⭐ open → eval → snapshot → close 整条链。
 #[tokio::test]
 async fn open_eval_snapshot_close_roundtrip() {
@@ -21,7 +55,7 @@ async fn open_eval_snapshot_close_roundtrip() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
 
     // 先收集所有结果（不中途 panic），确保 close 一定会被调、文件一定会被删
     let open_r = tool
@@ -53,7 +87,7 @@ async fn open_eval_snapshot_close_roundtrip() {
 /// 没 open 就 snapshot/eval ⇒ 明确报错「先 open」，不是空壳、不是 panic。
 #[tokio::test]
 async fn action_before_open_says_so() {
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
 
     let r = tool.call(r#"{"action":"snapshot"}"#).await;
     match r {
@@ -83,7 +117,7 @@ async fn screenshot_saves_file_and_reflows() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &file).await;
 
     let shot_r = tool.call(r#"{"action":"screenshot"}"#).await;
@@ -126,7 +160,7 @@ async fn screenshot_saves_file_and_reflows() {
 /// reflow 只在 screenshot 时触发；没截图就不回流。
 #[tokio::test]
 async fn reflow_only_for_screenshot_action() {
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     // 非 screenshot action 不回流
     assert!(tool.reflow(r#"{"action":"eval"}"#, "").await.is_none());
     // 没截图，last_shot 空 ⇒ 也不回流
@@ -326,7 +360,7 @@ async fn click_dispatches_a_real_trusted_event() {
     }
 
     let file = write_click_page("trusted");
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &file).await;
 
     let click_r = tool
@@ -388,7 +422,7 @@ async fn click_on_link_changes_url() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &page).await;
 
     let before = eval_raw(&tool, "location.href").await;
@@ -433,7 +467,7 @@ async fn click_with_wrong_selector_reports_not_found() {
     }
 
     let file = write_click_page("notfound");
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &file).await;
 
     let r = tool
@@ -475,7 +509,7 @@ async fn type_inserts_text_into_input() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &file).await;
 
     let type_r = tool
@@ -529,7 +563,7 @@ async fn type_without_selector_goes_to_focused_element() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     must_open(&tool, &file).await;
     // 先点一下拿焦点，再不带 selector 输入
     let _ = tool
@@ -604,7 +638,7 @@ async fn persistent_profile_survives_reopen() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(Some(profile.clone()));
+    let tool = LegionBrowserTool::new(Some(profile.clone()), None);
 
     // 第一次 open
     let r1 = tool
@@ -674,7 +708,7 @@ async fn persistent_profile_is_not_deleted_on_close() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(Some(profile.clone()));
+    let tool = LegionBrowserTool::new(Some(profile.clone()), None);
     must_open(&tool, &page).await;
     let _ = tool
         .call(&args(serde_json::json!({ "action": "close" })))
@@ -716,7 +750,7 @@ async fn guest_mode_still_uses_temp_profile() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new(None); // ← guest
+    let tool = LegionBrowserTool::new(None, None); // ← guest
     let r = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": page.display().to_string() }),
@@ -763,7 +797,7 @@ async fn open_默认无头() {
     ));
     std::fs::write(&file, "<html><body><h1>hi</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     let r = tool
         .call(&args(serde_json::json!({
             "action": "open",
@@ -799,7 +833,7 @@ async fn open_visible_true_才有窗口() {
     ));
     std::fs::write(&file, "<html><body><h1>看这里</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     let r = tool
         .call(&args(serde_json::json!({
             "action": "open",
@@ -847,7 +881,7 @@ async fn headless_下截图不是空白() {
         std::process::id()
     ));
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     let open_r = tool
         .call(&args(serde_json::json!({
             "action": "open",
@@ -901,7 +935,7 @@ async fn headless_是真的_headless_浏览器亲口说() {
     let file = std::env::temp_dir().join(format!("legion-browser-ua-{}.html", std::process::id()));
     std::fs::write(&file, "<html><body><h1>ua</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     let open_r = tool
         .call(&args(serde_json::json!({
             "action": "open",
@@ -991,7 +1025,7 @@ async fn drop_工具会关掉浏览器() {
 
     // ⚠️ 作用域包起来：出作用域时 tool 被 drop，**全程不调 close**
     let port = {
-        let tool = LegionBrowserTool::new(None);
+        let tool = LegionBrowserTool::new(None, None);
         let r = tool
             .call(&args(serde_json::json!({
                 "action": "open",
@@ -1055,7 +1089,7 @@ async fn 显式_close_之后_drop_不会卡住() {
 
     let t0 = std::time::Instant::now();
     {
-        let tool = LegionBrowserTool::new(None);
+        let tool = LegionBrowserTool::new(None, None);
         let r = tool
             .call(&args(serde_json::json!({
                 "action": "open",
@@ -1124,7 +1158,7 @@ async fn panic_之后浏览器也会被关掉() {
             .build()
             .expect("建 runtime 失败");
         rt.block_on(async move {
-            let tool = LegionBrowserTool::new(None);
+            let tool = LegionBrowserTool::new(None, None);
             let r = tool
                 .call(&args(serde_json::json!({
                     "action": "open",
@@ -1173,7 +1207,7 @@ async fn panic_之后浏览器也会被关掉() {
 async fn status_没开会话时报_open_false_不报错() {
     let _serial = browser_serial().await;
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
     let r = tool
         .call(r#"{"action":"status"}"#)
         .await
@@ -1200,7 +1234,7 @@ async fn status_的端口和指纹跟_open_那次一致() {
         std::env::temp_dir().join(format!("legion-browser-status-{}.html", std::process::id()));
     std::fs::write(&file, "<html><body><h1>status</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
 
     let open_r = tool
         .call(&args(serde_json::json!({
@@ -1264,7 +1298,7 @@ async fn status_close_之后不残留旧端口() {
     ));
     std::fs::write(&file, "<html><body><h1>bye</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(None);
+    let tool = LegionBrowserTool::new(None, None);
 
     let open_r = tool
         .call(&args(serde_json::json!({
@@ -1325,7 +1359,7 @@ async fn 持久_profile_落端口文件且指纹能验通() {
     let file = profile.join("page.html");
     std::fs::write(&file, "<html><body><h1>port probe</h1></body></html>").unwrap();
 
-    let tool = LegionBrowserTool::new(Some(profile.clone()));
+    let tool = LegionBrowserTool::new(Some(profile.clone()), None);
 
     let open_r = tool
         .call(&args(serde_json::json!({
