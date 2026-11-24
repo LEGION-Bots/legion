@@ -170,25 +170,27 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
     //
     // ⚠️ 每次打开都开一份新副本（旧的在 /tmp 里，系统会清）。
     //    这是「用户可能在别处改过原文件」的代价 —— 缓存副本才是第二份真相。
-    let file = if raw.to_ascii_lowercase().ends_with(".pdf") {
-        match crate::document::shown::copy_for_edit(
-            raw,
-            std::path::Path::new(crate::document::shown::COPY_ROOT),
-        ) {
-            Ok(p) => p.to_string_lossy().to_string(),
-            Err(e) => {
-                return reply(
-                    req,
-                    500,
-                    "text/plain",
-                    format!("开副本失败：{e}").into_bytes(),
-                    cors,
-                )
+    // ⚠️ 判据在 `viewers` 的表里（[`ViewerId::Pdf`] 那一行）—— 这里不写第二份 `ends_with`。
+    let file =
+        if crate::document::viewers::resolve(raw).id == crate::document::viewers::ViewerId::Pdf {
+            match crate::document::shown::copy_for_edit(
+                raw,
+                std::path::Path::new(crate::document::shown::COPY_ROOT),
+            ) {
+                Ok(p) => p.to_string_lossy().to_string(),
+                Err(e) => {
+                    return reply(
+                        req,
+                        500,
+                        "text/plain",
+                        format!("开副本失败：{e}").into_bytes(),
+                        cors,
+                    )
+                }
             }
-        }
-    } else {
-        raw.clone()
-    };
+        } else {
+            raw.clone()
+        };
     let q = {
         let mut m = q.clone();
         m.insert("file".to_string(), file);
@@ -473,15 +475,12 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 /// 文件类型（viewer 据此选渲染器）。
+///
+/// ⚠️ **判据不在这里** —— 在 [`crate::document::kind_of`]（最终来自 `viewers` 的那张表）。
+/// 这里只是把 `DocKind` 转成字符串。之前在这是**一份完整的 `ends_with` 副本**，
+/// 跟 `document::kind_of` 各算各的（#918 收掉）。
 pub fn kind_of(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
-        "pdf"
-    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
-        "md"
-    } else {
-        "other"
-    }
+    crate::document::kind_of(path).as_str()
 }
 
 fn parse_query(q: &str) -> Q {
