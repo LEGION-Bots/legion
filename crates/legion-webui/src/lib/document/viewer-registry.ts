@@ -45,8 +45,13 @@ export type ViewerEntry = {
    * 每个 viewer 要的数据不一样（`MarkdownView` 要 `source`，`DocViewer`
    * 自己从 store 读），所以不搞「统一 props」这种假一致 ——
    * 每档自己说清它是怎么取的。
+   *
+   * @param docked **在右栏里渲染**（`true`）还是**整页独占**（`false`）。
+   *   同一个组件两种宿主：`DocViewer` 在右栏里必须是普通块级元素，
+   *   在外部窗口里是全屏覆盖层。不给它这一格，它就只能猜 ——
+   *   猜错的表现是「右栏里那份 PDF 盖住了整个应用」。
    */
-  props: () => Record<string, unknown>;
+  props: (docked: boolean) => Record<string, unknown>;
   /**
    * 数据到位了没。`false` ⇒ 这一档先显示「加载中…」，**不渲染组件**。
    *
@@ -67,11 +72,12 @@ export type ViewerEntry = {
 export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
   pdf: {
     component: DocViewer,
-    props: () => ({}),
+    props: (docked) => ({ variant: docked ? "docked" : "overlay" }),
     ready: () => documentStore.visible,
   },
   markdown: {
     component: MarkdownView,
+    // markdown 两种宿主长得一样（都是流式文本），不吃 `docked`
     props: () => ({ source: documentStore.markdown ?? "" }),
     ready: () => documentStore.markdown !== null,
   },

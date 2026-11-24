@@ -422,10 +422,8 @@ export const zh = {
       open: "打开…",
       /** 「重读」按钮（文件被 agent 改写过之后） */
       reload: "重读",
-      /** 空态：怎么开始 */
-      empty: "还没有打开的文档 —— 点右上角「打开…」选一份 HTML 报告",
-      /** 打开的不是 HTML（**说清限制**，别硬解成一屏乱码） */
-      notHtml: "这个 app 现在只预览 HTML 报告（.html / .htm）",
+      /** 空态：怎么开始（#914：不再只有 HTML 了） */
+      empty: "还没有打开的文档 —— 点右上角「打开…」选一份文件",
       /** 读文件失败 */
       openFailed: (msg: string) => `打开失败：${msg}`,
       /** 引用了但输入框不在（必须说，否则像按钮坏了） */
@@ -486,8 +484,8 @@ export const zh = {
     writeFailed: (why: string) => `写入失败：${why}`,
     /** 文件是空的 */
     emptyFile: "文件读出来是空的（0 字节）",
-    /** core 回了 inline —— 但主界面已经没有内置 viewer 了 */
-    inlineGone: "core 回了 inline 模式，但主界面已不挂内置 viewer（见 browser-and-doc-viewer）",
+    /** 已经在右栏打开了（#914） */
+    openedInDock: "已在右栏打开",
   },
 
   /**

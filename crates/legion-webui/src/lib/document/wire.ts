@@ -54,8 +54,12 @@ export const DOC_SHOW_EVT = "doc:show";
 export type DocShowDeps = {
   /** 用户**现在**在看哪个 agent（`workbench` store 的 `activeAgentId`）。 */
   currentAgentId: () => string;
-  /** 让文档 app 看这一份（`docApp.open`）。 */
-  open: (path: string) => void;
+  /** 让文档 app 看这一份（`docApp.open`）。
+   *
+   * ⚠️ 第二个参数是**可写件**（PDF 的副本）—— `null` = 这份不能标注。
+   * 不给默认值、不在这里回退到 `path`：那个等号就是 #943（标注写进原件）。
+   */
+  open: (path: string, editing: string | null) => void;
   /** 把文档 app 摆到用户眼前（开右栏 + 激活/新建 tab）。 */
   showApp: () => void;
 };
@@ -74,7 +78,7 @@ export function applyDocShow(e: DocShowEvent, deps: DocShowDeps): DocShowOutcome
   if (path === "") return "ignored-empty-path";
   const owner = (e.agentId ?? "").trim();
   if (owner === "" || owner !== deps.currentAgentId()) return "ignored-other-agent";
-  deps.open(path);
+  deps.open(path, e.editing ?? null);
   deps.showApp();
   return "opened";
 }

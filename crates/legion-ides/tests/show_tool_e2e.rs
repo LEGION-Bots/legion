@@ -221,17 +221,24 @@ async fn missing_file_is_reported_to_the_agent() {
 // ══════════════════════════════════════════════════════════════
 
 /// 一个只记录「谁让我展示什么」的假界面。
+///
+/// 记 `(agent_id, 原件, 可写件)` —— 最后一格是 #943 的命门（PDF 要副本、不能是原件）。
 #[derive(Default)]
 struct RecordingPresenter {
-    calls: std::sync::Mutex<Vec<(String, String)>>,
+    calls: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
 }
 
 impl legion_core::document::DocPresenter for RecordingPresenter {
-    fn present(&self, agent_id: &str, path: &str) -> Result<(), String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((agent_id.to_string(), path.to_string()));
+    fn present(
+        &self,
+        agent_id: &str,
+        shown: &legion_core::document::ShowResult,
+    ) -> Result<(), String> {
+        self.calls.lock().unwrap().push((
+            agent_id.to_string(),
+            shown.original.clone(),
+            shown.editing.clone(),
+        ));
         Ok(())
     }
 }

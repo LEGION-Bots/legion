@@ -12,34 +12,41 @@
 
 use legion_core::document::{self, ShowMode};
 
-/// ⭐ **HTML 走右栏，其余仍走外部窗口**（2026-11-23 煊改）。
+/// ⭐ **一律右栏**（#914 ①，2026-11-24）。
 ///
-/// ## ⚠️ 这条的前身是 `show_mode_is_always_external_now`（2026-10-18 定）
+/// ## 这条改过两次，每次都是产品决定变了
 ///
-/// 那版钉的是「**一律**外部」—— 理由是内置 viewer 的标注路走不通。
-/// 2026-11-23 煊要求「legion_show 重做，HTML 改成在右栏的 app 里看」：
+/// | | 2026-10-18 | 2026-11-23 | **2026-11-24（现在）** |
+/// |---|---|---|---|
+/// | HTML | 外部 `--app` | 右栏 `Embedded` | 右栏 `Embedded` |
+/// | PDF | 外部 | 外部 | ⭐ 右栏 **`Inline`**（开副本 + 标注） |
+/// | MD / 图片 / 纯文本 / 看不了 | 外部 | 外部 | ⭐ 右栏 `Embedded` |
+/// | 外部窗口 | 全部 | 除 HTML | **一个都不走**（只剩「用户自己点按钮」，#914 ②） |
 ///
-/// | | 2026-10-18 | 2026-11-23 |
-/// |---|---|---|
-/// | HTML | 外部 `--app` 窗口 | ⭐ **右栏 doc app**（`Embedded`） |
-/// | PDF / MD | 外部窗口 | 不变 |
+/// ⇒ 判据从「HTML 之外一律 external」再收窄成「**一个 external 都没有**」。
 ///
-/// ⇒ 判据从「一律 external」收窄成「**HTML 之外一律 external**」。
-/// 不是为了让测试变绿而改 —— 是**产品决定变了**，判据跟着改。
+/// 不是为了让测试变绿而改 —— 是**产品决定变了**（煊：「我不想留外部模式了」），
+/// 判据跟着改。这条在这份文件里已经第三次了，每次都留下上表，别删。
 #[test]
-fn html_is_embedded_and_the_rest_stay_external() {
+fn everything_goes_to_the_dock_now() {
     for p in ["/tmp/a.html", "/tmp/A.HTML", "/tmp/a.htm"] {
         assert_eq!(
             document::show_mode_for(p),
             ShowMode::Embedded,
-            "{p} 该走右栏（用户看报告时还要能聊天、能引句）"
+            "{p} 走右栏（用户看报告时还要能聊天、能引句）"
         );
     }
-    for p in ["/tmp/a.pdf", "/tmp/a.md", "/tmp/a.txt", "/tmp/a.png"] {
+    // ⭐ PDF 是唯一的 `Inline` —— 只有它要开副本、读标注
+    assert_eq!(
+        document::show_mode_for("/tmp/a.pdf"),
+        ShowMode::Inline,
+        "PDF 要副本（否则标注写进原件 —— #943 那个 P0）"
+    );
+    for p in ["/tmp/a.md", "/tmp/a.markdown", "/tmp/a.txt", "/tmp/a.png"] {
         assert_eq!(
             document::show_mode_for(p),
-            ShowMode::External,
-            "{p} 仍走外部窗口"
+            ShowMode::Embedded,
+            "{p} 也进右栏了 —— 表里不该再有 External"
         );
     }
 }

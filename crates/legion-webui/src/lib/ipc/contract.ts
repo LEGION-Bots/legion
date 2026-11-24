@@ -3333,8 +3333,19 @@ export type DocShowEvent = {
    * t1 在后台展一份文档不该把他的布局改掉。
    */
   agentId: string;
-  /** 要看的文件（绝对路径） */
+  /** 要看的文件（绝对路径，**原件**） */
   path: string;
+  /**
+   * ⭐ **该读写的那份**（PDF 的副本）；`null` = 这份不需要副本。
+   *
+   * ⚠️ 只给 `path` 是不够的：右栏要知道「往哪份上写」。
+   * 副本是 core 在 `show_inline()` 里开的，前端**算不出来**，
+   * 也不许拿 `path` 充数 —— 那就是标注写进用户原件（#943）。
+   *
+   * ⚠️ 键名跟 `src-tauri/src/doc_presenter.rs` 的 `DocShowPayload` 是一对，
+   * 两边各有一条钉字面量的测试（那边 `payload_keys_are_camel_case`）。
+   */
+  editing: string | null;
 };
 
 /**

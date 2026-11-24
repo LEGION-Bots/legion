@@ -18,6 +18,7 @@
 import type { DocAnnotation, DocInfo, NewHighlight, OpenedBrowser } from "../ipc/contract";
 import { ipc } from "../ipc";
 import { toArrayBuffer } from "./bytes";
+import { docApp } from "./doc-app.svelte";
 import { t } from "../i18n/index.svelte";
 
 /** 当前展示的文档（`null` = 没在展示）。 */
@@ -105,7 +106,25 @@ export const documentStore = {
    *
    * ⚠️ 外部 viewer 里**不能**调 `show()` —— 那会又开一个新窗口（无限套娃）。
    */
-  async loadExternal(path: string): Promise<void> {
+  async loadExternal(
+    /**
+     * ⭐ 要读的那份。
+     *
+     * ⚠️ 两条路的语义**不一样**，所以必须由调用者说清是哪种：
+     * - 外部窗口（`ViewerApp`）：URL 里那份**已经是服务端开好的副本** ⇒ 两个参数同一个值
+     * - 右栏（`DocApp`）：这里是**原件**，副本在第二个参数里
+     */
+    path: string,
+    /**
+     * ⭐ **该读写的那份**。`null` = 这份不能标注（html / md / 图片…）。
+     *
+     * ⚠️ 没有默认值，故意的。以前这里写的是 `editing = path`，注释
+     * 「服务端已经保证这是副本」—— 那句话只对外部窗口成立。右栏传原件进来
+     * 就会把标注写进用户文件（#943 那个 P0 换条路重演）。
+     * 给个默认值就等于把那个错误变成「沉默的默认行为」。
+     */
+    editingPath: string | null,
+  ): Promise<void> {
     status = null;
     busy = true;
     external = null;
@@ -113,7 +132,7 @@ export const documentStore = {
       const meta = await ipc.call("docInfo", { path });
       info = meta;
       original = path;
-      editing = path; // 服务端已经保证这是副本（PDF）
+      editing = editingPath;
       visible = true;
 
       /**
@@ -161,20 +180,40 @@ export const documentStore = {
       // 前端只做一件事：把"已在 XX 里打开"告诉用户。
       const r = await ipc.call("showDoc", { path });
 
-      // ⭐ 现在只剩**外部浏览器窗口**这一条路（2026-10-18 煊定）。
+      // ⭐ **一律右栏**（#914 ①）。core 的 `show_in` 现在只回 `inline` / `embedded`，
+      // `external` 那条路留给「用户自己点按钮」（本 issue ②）。
       //
-      // `inline` 在 core 里还留着（`show_inline` = server 起不来时的退路 +
-      // 「开副本」正确性的测试基础），但**主界面已经不挂内置 viewer 了**
-      // （`App.svelte` 里没有 `<DocViewer />`）⇒ 收到 inline 就是一条走不通的路。
+      // ## 为什么这里只是「把内容交给 docApp」、不自己渲染
       //
-      // ⚠️ 这里**如实报错**，不假装打开：设个 `visible = true` 却没地方渲染
-      //    = 静默失败（用户点了没反应，还不知道为什么）。
+      // 右栏那个 tab 由 `workbench` 管、渲染由 `DocApp` 管。
+      // 这个 store 只负责**文件内容与标注**（`info` / `bytes` / `annotations`）。
+      // 让它去开 tab 就是「一个 store 管两件事」。
+      //
+      // ⚠️ 以前这里遇到非 external 是**抛错**（`inlineGone`）——
+      //    那是因为当时主界面确实没有内置 viewer。现在右栏有了，
+      //    继续抛错就是「agent 说已打开、用户屏幕上什么都没有」。
       if (r.mode !== "external") {
-        throw new Error(t().docViewer.inlineGone);
+        // 清掉上一份的残留（这几格是给工具卡 debug 面板看的；
+        // 右栏那份自己会重新读，两边不共用这几个字段）
+        info = null;
+        bytes = null;
+        markdown = null;
+        editing = null;
+        original = null;
+        annotations = [];
+        visible = false;
+        external = null;
+
+        // ⭐ **副本路径原样交下去**。`r.editing` 由 core 的 `show_inline` 给
+        // （PDF 才有）。这里**不许**退化成 `r.original` —— 那就是写原件。
+        docApp.open(r.original, r.editing ?? null);
+        setStatus(t().docViewer.openedInDock);
+        return;
       }
 
-      // 清掉上一份文档的残留状态（内置 viewer 没了，但 `editing` 还给
-      // 工具卡的 debug 面板用；留着旧值会显示上一次的副本路径）。
+      // ── 外部窗口：表里已经没有任何类型走这里了，留着给「用户点按钮」 ──
+      // 清掉上一份文档的残留状态（`editing` 还给工具卡的 debug 面板用；
+      // 留着旧值会显示上一次的副本路径）。
       info = null;
       bytes = null;
       markdown = null;

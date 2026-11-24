@@ -47,6 +47,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use super::viewers::ViewerId;
 use super::ShowMode;
 
 /// 副本根目录（`legion_show` 的所有副本住这里）。
@@ -106,6 +107,14 @@ pub struct ShownDoc {
     /// ⚠️ 少了这一格就会「读回一律说 inline」—— 那是**错的事实**，
     ///    比没有读回更糟（agent 会去读一个不存在的副本）。
     pub mode: ShowMode,
+    /// ⭐ **当时是哪个 viewer** —— 读回时原样还回去，**不重新算**。
+    ///
+    /// 为什么必须记、不能读回时 `resolve(original)` 再算一遍：
+    /// 有些情况「算出来的」跟「当时用的」不一样 ——
+    /// 一份后缀是 `.pdf` 但解析失败的文件，当时退回的是 `Unsupported`，
+    /// 而按后缀重新算会得到 `Pdf` ⇒ agent 读回后会以为它能标注，
+    /// 实际前端挂的却是「看不了」页。（#914 加这一格时发现的）
+    pub kind: ViewerId,
 }
 
 /// 复制/比对时用的原件指纹。

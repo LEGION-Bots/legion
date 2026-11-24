@@ -34,7 +34,7 @@
 
 use std::sync::OnceLock;
 
-use legion_core::document::DocPresenter;
+use legion_core::document::{DocPresenter, ShowResult};
 use tauri::{AppHandle, Emitter};
 
 /// 前端监听的事件名（`contract.ts` 的 `"doc:show"` 必须跟这个一致）。
@@ -46,8 +46,13 @@ pub const EVT_DOC_SHOW: &str = "doc:show";
 pub struct DocShowPayload {
     /// 谁展的（界面据此决定要不要动**当前会话**的右栏）。
     pub agent_id: String,
-    /// 要看的文件（绝对路径）。
+    /// 要看的文件（绝对路径，**原件**）。
     pub path: String,
+    /// ⭐ **该读写的那份**（PDF 的副本）；`None` = 这份不需要副本。
+    ///
+    /// ⚠️ 这一格必须由 core 给（`show_inline` 开了副本才知道落在哪）。
+    /// 界面**不许**把它退化成 `path` —— 那就是标注写进用户原件（#943）。
+    pub editing: Option<String>,
 }
 
 /// 壳的实现：把「展示一份文档」变成一条 `doc:show` 事件。
@@ -74,7 +79,7 @@ impl TauriDocPresenter {
 }
 
 impl DocPresenter for TauriDocPresenter {
-    fn present(&self, agent_id: &str, path: &str) -> Result<(), String> {
+    fn present(&self, agent_id: &str, shown: &ShowResult) -> Result<(), String> {
         let Some(app) = self.app.get() else {
             // ⚠️ 这条错误会原样进 agent 的工具返回 —— 所以要说人话，
             //    并且**不能说「已打开」**。
@@ -84,7 +89,10 @@ impl DocPresenter for TauriDocPresenter {
             EVT_DOC_SHOW,
             DocShowPayload {
                 agent_id: agent_id.to_string(),
-                path: path.to_string(),
+                path: shown.original.clone(),
+                // ⭐ 副本路径原样转达（PDF 才有）—— 界面拿它当可写件，
+                //    绝不自己拿 `path` 充数。
+                editing: shown.editing.clone(),
             },
         )
         .map_err(|e| format!("把「打开文档」发给界面失败：{e}"))
@@ -94,6 +102,26 @@ impl DocPresenter for TauriDocPresenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_core::document::viewers::ViewerId;
+    use legion_core::document::ShowMode;
+
+    /// 造一份「core 算完了」的结果 —— 外部传入（`editing` 就是 PDF 的副本）。
+    fn shown(path: &str, editing: Option<&str>) -> ShowResult {
+        ShowResult {
+            mode: if editing.is_some() {
+                ShowMode::Inline
+            } else {
+                ShowMode::Embedded
+            },
+            // ⚠️ 这里用真枚举、不手写字符串：`kind` 的真相在 `viewers` 表里。
+            kind: ViewerId::SandboxedHtml,
+            original: path.into(),
+            editing: editing.map(str::to_owned),
+            pages: None,
+            annotations: vec![],
+            external: None,
+        }
+    }
 
     /// ⭐ **没填句柄时必须报错，不能假装成功。**
     ///
@@ -102,7 +130,7 @@ mod tests {
     fn without_app_handle_it_fails_loudly() {
         let p = TauriDocPresenter::new();
         let err = p
-            .present("t1", "/tmp/x.html")
+            .present("t1", &shown("/tmp/x.html", None))
             .expect_err("没有窗口句柄时不该返回 Ok");
         assert!(err.contains("还没起来"), "要说清原因：{err}");
         assert!(!err.contains("已打开"), "不能说自己打开了：{err}");
@@ -115,10 +143,33 @@ mod tests {
         let json = serde_json::to_value(DocShowPayload {
             agent_id: "t1".into(),
             path: "/tmp/x.html".into(),
+            editing: None,
         })
         .unwrap();
         assert_eq!(json["agentId"], "t1");
         assert_eq!(json["path"], "/tmp/x.html");
+        // ⚠️ `editing` **必须一直在**（不适用时是 `null`，不是缺字段）：
+        //    键名一旦漂成 `copy` / `editingPath`，界面拿到的是 undefined ⇒ 默默当无副本。
+        assert!(
+            json.get("editing").is_some(),
+            "editing 这个键不能缺：{json}"
+        );
+        assert_eq!(json["editing"], serde_json::Value::Null);
+    }
+
+    /// ⭐ **副本路径必须原样过到负载里**（#943 那条 P0 的另一半）。
+    ///
+    /// 负载只带 `path` 的话，界面只能拿原件当可写件 ⇒ 标注写进用户文件。
+    #[test]
+    fn copy_path_goes_through_to_the_payload() {
+        let json = serde_json::to_value(DocShowPayload {
+            agent_id: "t1".into(),
+            path: "/tmp/原件.pdf".into(),
+            editing: Some("/tmp/legion-docs/副本.pdf".into()),
+        })
+        .unwrap();
+        assert_eq!(json["path"], "/tmp/原件.pdf");
+        assert_eq!(json["editing"], "/tmp/legion-docs/副本.pdf");
     }
 
     #[test]

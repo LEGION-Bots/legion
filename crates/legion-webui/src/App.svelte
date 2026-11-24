@@ -563,7 +563,9 @@ const drafts = createDraftStore();
           // ⚠️ 用 `view.agent`（= 当前会话）而不是 chat 那边的 `chat.agentId`：
           //    右栏 tab 归属**会话**，跟着 view 走才不会串台。
           currentAgentId: () => wb.view.agent?.id ?? "",
-          open: (p) => docApp.open(p),
+          // ⚠️ 第二个参数是**可写件**（PDF 的副本）—— 原样从事件转达，
+          //    这里**不**回退到 `p`：那个回退就是标注写进用户原件。
+          open: (p, editing) => docApp.open(p, editing),
           showApp: () => wb.openOrFocusApp(DOC_APP_ID),
         });
       });

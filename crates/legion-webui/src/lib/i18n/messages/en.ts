@@ -226,8 +226,7 @@ export const en: Messages = {
       reading: "Reading…",
       open: "Open…",
       reload: "Reload",
-      empty: "No document yet — hit \u201cOpen…\u201d and pick an HTML report",
-      notHtml: "This app previews HTML reports only (.html / .htm)",
+      empty: "No document yet — hit \u201cOpen…\u201d and pick a file",
       openFailed: (msg) => `Failed to open: ${msg}`,
       noInput: "The chat input isn't ready — open the chat first",
     },
@@ -260,8 +259,8 @@ export const en: Messages = {
       segments > 1 ? `Saved to file (${segments} segments)` : "Saved to file",
     writeFailed: (why) => `Could not save: ${why}`,
     emptyFile: "The file came back empty (0 bytes)",
-    inlineGone:
-      "core returned inline mode, but the main window no longer mounts the built-in viewer (see browser-and-doc-viewer)",
+    /** Opened it in the side panel (#914) */
+    openedInDock: "Opened in the side panel",
   },
 
   account: {

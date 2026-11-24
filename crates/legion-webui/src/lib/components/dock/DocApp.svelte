@@ -39,6 +39,9 @@
   import { ipc } from "$lib/ipc";
   import { toUtf8Text } from "$lib/document/bytes";
   import { docApp } from "$lib/document/doc-app.svelte";
+  import { documentStore } from "$lib/document/store.svelte";
+  import { viewerFor } from "$lib/document/viewer-registry";
+  import type { ViewerId } from "$lib/ipc/contract";
   import {
     DOC_IFRAME_SANDBOX,
     injectSelectionBridge,
@@ -53,6 +56,15 @@
 
   /** 报告正文（`null` = 还没打开）。 */
   let html = $state<string | null>(null);
+  /**
+   * ⭐ **这一份归哪个 viewer** —— 由 `docInfo` 给（判据在 Rust 那张表里）。
+   *
+   * ⚠️ 前端**不自己算后缀**：加了格式要改两处，忘一处就是静默错
+   * （#918 的全部动机）。这里只问一次。
+   */
+  let kind = $state<ViewerId | null>(null);
+  /** 这一档在表里有没有组件（`null` = 还没问出来；`false` = 没接）。 */
+  const entry = $derived(kind ? viewerFor(kind) : null);
   /** 已经加载出来的那一份（跟 `docApp.path` 可能短暂不同 —— 正在读文件时）。 */
   let loadedPath = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -101,22 +113,28 @@
   async function load(path: string): Promise<void> {
     sel = null;
     status = null;
-    if (!isHtmlPath(path)) {
-      error = t().dock.docApp.notHtml;
-      html = null;
-      loadedPath = path;
-      return;
-    }
+    html = null;
+    kind = null;
     busy = true;
     error = null;
+    loadedPath = path;
     try {
-      const raw = await ipc.call("readDocFile", { path });
-      html = toUtf8Text(raw);
-      loadedPath = path;
+      // ⭐ 先问「这份归谁」（判据在 Rust 的表里，前端不算后缀）
+      const meta = await ipc.call("docInfo", { path });
+      kind = meta.kind;
+
+      if (meta.kind === "sandboxedHtml") {
+        // HTML 报告：自己读文本、塞沙箱 iframe（这条路从 2026-11-23 就在跑）
+        const raw = await ipc.call("readDocFile", { path });
+        html = toUtf8Text(raw);
+      } else if (viewerFor(meta.kind)) {
+        // 其余已接的档：数据交给 documentStore（它管 bytes / markdown / 标注），
+        // 组件自己从 store 取 —— 跟外部窗口那条路**同一份取数逻辑**。
+        await documentStore.loadExternal(path, docApp.editing);
+      }
+      // 表里没接的档：不报错，模板里显示「这个格式在这个窗口里暂时看不了」
     } catch (e) {
       error = t().dock.docApp.openFailed(errText(e));
-      html = null;
-      loadedPath = path;
     } finally {
       busy = false;
     }
@@ -224,21 +242,43 @@
   <div class="stage" bind:this={stageEl}>
     {#if error}
       <p class="msg err" data-testid="doc-app-error">{error}</p>
-    {:else if html === null}
+    {:else if !loadedPath}
       <p class="msg hint" data-testid="doc-app-empty">{t().dock.docApp.empty}</p>
-    {:else}
+    {:else if kind === "sandboxedHtml"}
+      {#if html === null}
+        <p class="msg hint">{t().dock.docApp.reading}</p>
+      {:else}
+        <!--
+          ⚠️ `srcdoc` 而不是 blob URL：blob 的源是父窗口自己的
+          （`tauri://localhost`），等于把报告放进我们的源里；`srcdoc` + sandbox
+          没有 `allow-same-origin` ⇒ 不透明源，结构上碰不到父窗口。
+        -->
+        <iframe
+          bind:this={frame}
+          title={fileName}
+          class="frame"
+          sandbox={DOC_IFRAME_SANDBOX}
+          {srcdoc}
+        ></iframe>
+      {/if}
+    {:else if entry}
       <!--
-        ⚠️ `srcdoc` 而不是 blob URL：blob 的源是父窗口自己的
-        （`tauri://localhost`），等于把报告放进我们的源里；`srcdoc` + sandbox
-        没有 `allow-same-origin` ⇒ 不透明源，结构上碰不到父窗口。
+        ⭐ 其余各档走**同一张表**（`viewerFor(kind)`）—— 跟外部窗口的
+        `ViewerApp` 是同一份注册表、同一批组件。这里只是宿主不同。
+
+        ⚠️ `<svelte:component>` 在 Svelte 5 里已废弃：直接用变量名当标签，
+        首字母大写才会被当成组件（`entry.component` 拿到的就是这个）。
       -->
-      <iframe
-        bind:this={frame}
-        title={fileName}
-        class="frame"
-        sandbox={DOC_IFRAME_SANDBOX}
-        {srcdoc}
-      ></iframe>
+      <entry.component {...entry.props(true)} />
+    {:else if kind}
+      <!--
+        表里**没接**这一档（`PENDING_VIEWERS`）—— 说真话，
+        不是「文件坏了」。跟外部窗口那句是同一个意思、同一个 i18n key。
+      -->
+      <p class="msg" data-testid="doc-app-unsupported">{t().viewer.unsupported}</p>
+    {:else}
+      <!-- 还在问 `docInfo`（首帧）—— 别显示成「空态」，那是错的 -->
+      <p class="msg hint">{t().dock.docApp.reading}</p>
     {/if}
 
     {#if sel}
