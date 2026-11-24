@@ -42,11 +42,16 @@
     documentStore.info ? viewerFor(documentStore.info.kind) : null,
   );
   const ViewerComp = $derived(entry?.component ?? null);
-  const viewerProps = $derived(entry?.props() ?? {});
+  // ⚠️ 外部窗口是**整页独占** ⇒ docked = false（覆盖层形态）
+  const viewerProps = $derived(entry?.props(false) ?? {});
   const ready = $derived(entry?.ready() ?? false);
 
   onMount(() => {
-    if (file) void documentStore.loadExternal(file);
+    // ⚠️ 两个参数都是 `file`，这是**对的**、不是手滑：
+    // 外部窗口这条路上，URL 里那份**就是服务端开好的副本**
+    // （`serve_view` 保证 —— dev 走跳板页、打包版走 302，两条都验过）。
+    // 原件路径服务端没告诉这个页面，所以「来源」也只能显示副本。
+    if (file) void documentStore.loadExternal(file, file);
   });
 </script>
 

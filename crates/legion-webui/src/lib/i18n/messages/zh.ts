@@ -486,8 +486,8 @@ export const zh = {
     writeFailed: (why: string) => `写入失败：${why}`,
     /** 文件是空的 */
     emptyFile: "文件读出来是空的（0 字节）",
-    /** core 回了 inline —— 但主界面已经没有内置 viewer 了 */
-    inlineGone: "core 回了 inline 模式，但主界面已不挂内置 viewer（见 browser-and-doc-viewer）",
+    /** 已经在右栏打开了（#914） */
+    openedInDock: "已在右栏打开",
   },
 
   /**

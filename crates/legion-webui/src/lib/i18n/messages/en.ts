@@ -260,8 +260,8 @@ export const en: Messages = {
       segments > 1 ? `Saved to file (${segments} segments)` : "Saved to file",
     writeFailed: (why) => `Could not save: ${why}`,
     emptyFile: "The file came back empty (0 bytes)",
-    inlineGone:
-      "core returned inline mode, but the main window no longer mounts the built-in viewer (see browser-and-doc-viewer)",
+    /** Opened it in the side panel (#914) */
+    openedInDock: "Opened in the side panel",
   },
 
   account: {

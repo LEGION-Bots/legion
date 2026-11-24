@@ -94,6 +94,23 @@
     annotLayer?: HTMLDivElement;
   };
 
+  /**
+   * ⭐ **在哪儿渲染** —— 同一个组件两种宿主。
+   *
+   * | 值 | 宿主 | 定位 |
+   * |---|---|---|
+   * | `overlay`（默认） | 外部 viewer 窗口（`ViewerApp`） | `position: fixed` 铺满整页 |
+   * | `docked` | 右栏 app 容器（`DocApp`） | `position: absolute` 铺满**那个格子** |
+   *
+   * ⚠️ 这不是「两套渲染逻辑」—— JS 一个字没变（翻页 / 缩放 / 标注 / 选区
+   * 全走原来那些函数），只是外层盒子的包含块不同。
+   * 唯一跟着变的是 `mark-tip` 的落点（见 `tipPosition()`）。
+   */
+  let { variant = "overlay" }: { variant?: "overlay" | "docked" } = $props();
+  const docked = $derived(variant === "docked");
+
+  /** 根元素 —— 只用来给 `docked` 形态算相对坐标（见 `tipPos`）。 */
+  let rootEl = $state<HTMLDivElement>();
   let pagesEl: HTMLDivElement;
   let pageViews = $state<PageView[]>([]);
   let pdfDoc: any = null;
@@ -346,9 +363,26 @@
 
     // 浮出按钮：靠近选区右上
     const rr = sel.getRangeAt(0).getBoundingClientRect();
+    /**
+     * ⚠️ 两种形态的**包含块不同**，坐标必须跟着换：
+     *
+     * | 形态 | 包含块 | 边界 |
+     * |---|---|---|
+     * | `overlay`（`position: fixed`） | 视口 | `window.innerWidth` |
+     * | `docked`（`position: absolute`） | `.docviewer` 自己的盒子 | 那个盒子的宽 |
+     *
+     * 用同一个算式但取 `window.innerWidth` 的话，右栏窄、浮层会被夹到
+     * 右栏外面去（`min()` 取的是视口宽，比容器宽大得多）。
+     */
+    // ⚠️ `rootEl` 用 `$state` 是为了消掉 Svelte 的 non_reactive_update 警告；
+    //    它的初值确实可能是 `undefined`（首帧还没 mount），所以这里要判。
+    const host = docked && rootEl ? rootEl.getBoundingClientRect() : null;
+    const limitW = host ? host.width : window.innerWidth;
+    const dx = host ? host.left : 0;
+    const dy = host ? host.top : 0;
     tipPos = {
-      x: Math.min(window.innerWidth - 130, rr.right + 8),
-      y: Math.max(60, rr.top - 4),
+      x: Math.min(limitW - 130, rr.right - dx + 8),
+      y: Math.max(host ? 8 : 60, rr.top - dy - 4),
     };
   }
 
@@ -417,7 +451,13 @@
 </script>
 
 {#if documentStore.visible && documentStore.info}
-  <div class="docviewer" role="dialog" aria-label={documentStore.info.name}>
+  <div
+    bind:this={rootEl}
+    class="docviewer"
+    class:docked
+    role={docked ? "region" : "dialog"}
+    aria-label={documentStore.info.name}
+  >
     <!-- ── 顶部：文档栏 ── -->
     <header>
       <span class="name" title={documentStore.info.path}>{documentStore.info.name}</span>
@@ -501,6 +541,18 @@
     grid-template-rows: auto 1fr;
     background: var(--bg);
     color: var(--text-1);
+  }
+
+  /**
+   * 右栏里：铺满**那个格子**，不是整个窗口。
+   *
+   * ⚠️ `z-index: auto` 是必须的 —— 留着 500 会盖在右栏自己的 tab 条
+   * 和聊天区上面（`position: absolute` 的堆叠上下文跟着走）。
+   */
+  .docviewer.docked {
+    position: absolute;
+    inset: 0;
+    z-index: auto;
   }
 
   header {
@@ -702,6 +754,15 @@
   }
   .item.empty {
     color: var(--text-3);
+  }
+
+  /**
+   * ⚠️ 覆盖层形态下 `fixed` 是对的（相对视口）；右栏里必须 `absolute`
+   * （相对 `.docviewer`），否则浮层会飘到右栏外面去。
+   * 落点由 `tipPosition()` 按同一个包含块算 —— 两处必须一致。
+   */
+  .docviewer.docked .mark-tip {
+    position: absolute;
   }
 
   .mark-tip {
