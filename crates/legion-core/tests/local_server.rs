@@ -80,46 +80,32 @@ fn post_json(port: u16, path: &str, origin: &str, body: &str) -> Resp {
 }
 
 /// 造一个自包含的 markdown 文件（不依赖仓库外的东西）。
-fn fixture() -> (tempdir::Dir, PathBuf) {
-    let dir = tempdir::Dir::new();
-    let path = dir.path.join("a.md");
+///
+/// ## ⚠️ 目录唯一性**不能靠时钟**（issue #970）
+///
+/// 这里原来是自己拼 `legion-ls-test-{pid}-{纳秒}`：**同一进程里的测试 pid 相同**，
+/// 唯一的差异就是那串纳秒，而 macOS 的时钟粒度是 **1µs** ⇒ 并行跑的测试
+/// 会拿到同一个目录名。`create_dir_all` 对已存在的目录**不报错**，于是两个测试
+/// 共用一份夹具；先跑完的那条 `Drop` 把目录删掉，另一条正在 `copy` 的文件就没了，
+/// 报 `复制失败：No such file or directory (os error 2)`。
+///
+/// 实测（2000 次、12 线程，`--nocapture` 打印每次建的目录名）：
+///
+/// | | |
+/// |---|---|
+/// | 至少撞一次的 run | **1112 / 2000（55.6%）** |
+/// | 红 | **28 / 2000（1.40%）**，**28 次全部落在撞名的 run 里** |
+/// | 没撞名的 888 次 | **0 次红** |
+///
+/// ⇒ 交给 `tempfile`：它在**建目录失败时重试**，不靠时钟赌运气。
+fn fixture() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix("legion-ls-test-")
+        .tempdir()
+        .expect("建临时目录失败");
+    let path = dir.path().join("a.md");
     std::fs::write(&path, "# 标题\n\n正文\n").expect("写夹具失败");
     (dir, path)
-}
-
-/// 极简临时目录（用完 drop 就删）—— 不引 tempfile crate。
-mod tempdir {
-    use std::path::PathBuf;
-
-    pub struct Dir {
-        pub path: PathBuf,
-    }
-
-    impl Dir {
-        pub fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "legion-ls-test-{}-{:x}",
-                std::process::id(),
-                rand_suffix()
-            ));
-            std::fs::create_dir_all(&path).expect("建临时目录失败");
-            Self { path }
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn rand_suffix() -> u64 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    }
 }
 
 fn vite_server() -> Server {
@@ -419,7 +405,7 @@ fn asset_with_token_still_works() {
 #[test]
 fn pdf_view_serves_a_copy_while_markdown_keeps_the_original() {
     let (d, md) = fixture();
-    let pdf = d.path.join("fake.pdf");
+    let pdf = d.path().join("fake.pdf");
     // `copy_for_edit` 只复制字节、不解析 PDF ⇒ 假 PDF 够用
     std::fs::write(&pdf, b"%PDF-1.4\nfake body\n").expect("写 fake pdf 失败");
 
@@ -491,7 +477,7 @@ fn pdf_view_serves_a_copy_while_markdown_keeps_the_original() {
 #[test]
 fn embedded_view_hands_the_copy_path_to_the_frontend() {
     let (d, md) = fixture();
-    let pdf = d.path.join("fake.pdf");
+    let pdf = d.path().join("fake.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\nfake body\n").expect("写 fake pdf 失败");
 
     let s = embedded_server();
