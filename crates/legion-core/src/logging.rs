@@ -915,8 +915,18 @@ mod tests {
         c.max_total_bytes = 300;
 
         let today = today_from_iso(&now_iso8601());
+        // ⚠️ **相对日期，不许写死**（#150）。两条理由，都是实测出来的：
+        //
+        // ① 写死日期是定时炸弹 —— 同一条测试里另一个写死的日期 2026-10-30 就炸过。
+        // ② **必须落在 TTL 之内**。原来写的是「13 天前」，而 `keep_days = 7`，
+        //    于是 TTL 那一轮（`cleanup_dir` 的 ①② 段）先把老人家删了；进到容量检查时
+        //    总量已经在上限内，`if total > max_total_bytes` **永远为假**。
+        //    ⇒ 这条测试测的其实是 TTL，不是容量。验法：在那支里插 `panic!` 都不炸。
+        //
+        // 1 天前：TTL 不碰它，总量 400 > 300 ⇒ 容量逻辑**必须自己删一个**，
+        // 这才叫 `enforces_total_size_cap`。
         let old = {
-            let days = days_from_civil(2026, 10, 19) - 1;
+            let days = parse_date(&today).unwrap() - 1;
             let (y, m, d) = civil_from_days(days);
             format!("{y:04}-{m:02}-{d:02}")
         };
