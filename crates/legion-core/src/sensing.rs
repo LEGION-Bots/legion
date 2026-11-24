@@ -2185,6 +2185,51 @@ impl Sensor for LegionSensor {
     }
 }
 
+/// 构建身份（#963）：**这份二进制**是哪个 commit、什么时候编出来的。
+///
+/// ## 为什么版本号顶不上（2026-11-24 真机踩的）
+///
+/// 那天同一个 `0.5.1` 打了**两个**包。要判断「这个包里含不含刚合的 PR」，
+/// 版本号一条判据都没帮上忙（详见 `build.rs` 文件头）。
+///
+/// ⇒ 这一行存在的唯一理由，是让下面这条命令能成立：
+///
+/// ```text
+/// git merge-base --is-ancestor <某 PR 的 merge commit> <build 里的 sha>
+/// ```
+///
+/// ## ⚠️ 为什么 `env!` 不用 `option_env!`
+///
+/// `option_env!` 在「值没注入」时**静默**变成 `None` —— 表现是感知里少一行，
+/// 而「少一行」跟「这一版就是没这个功能」长得一模一样，没人会发现。
+/// `env!` 直接把构建打红 ⇒ **漏注入是编译错，不是少一行**。
+///
+/// 判据同 `SensingTarget` 那几个 `Option` 字段：**能静默漏掉的东西，
+/// 要么做成必填，要么在漏掉的地方喊一声**。这里选前者 —— 它真的没有合法缺省。
+///
+/// ## ⚠️ 时间那一半为什么是「构建脚本跑的那一刻」
+///
+/// 它要区分的是「**同一个 commit 打的两个包**」—— 那正是 `sha` 区分不了的。
+/// 重跑时机与实测代价见 `build.rs` 文件头。
+pub struct BuildSensor;
+
+impl Sensor for BuildSensor {
+    fn name(&self) -> &str {
+        "build"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        vec![("build".to_string(), BUILD_ID.to_string())]
+    }
+}
+
+/// 感知里 `build:` 那一行的值 —— `<sha> · <时间>`，**编译期常量、唯一来源**。
+///
+/// ⚠️ 两个半截都来自 `build.rs` 的 `cargo:rustc-env`；这里只做拼接。
+/// **不许在运行时读 git** —— 那是「现在」的仓库，不是「编这份二进制时」的仓库，
+/// 两个事实源、而且后者才是 agent 想知道的。
+pub const BUILD_ID: &str = concat!(env!("LEGION_BUILD_SHA"), " · ", env!("LEGION_BUILD_AT"));
+
 /// 平台（os / arch）。
 ///
 /// ⭐ 直接复用 [`crate::platform::os_info`] —— **同一个事实只有一个来源**，
@@ -3470,6 +3515,51 @@ mod tests {
         );
     }
 
+    /// #963：`build:` 行得**真的**能拿去判事，不是「有一行就行」。
+    ///
+    /// ⚠️ 不断言具体值（每次构建都变）—— 断言的是**能用的形状**：
+    /// 前半是 7 位以上 hex（或 `unknown`），后半是本地时间 `YYYY-MM-DD HH:MM:SS`。
+    /// 形状不对 = 没法直接喂给 `git merge-base --is-ancestor`，那这行就白写。
+    #[test]
+    fn build_sensor_reports_a_usable_sha_and_time() {
+        let out = BuildSensor.read();
+        assert_eq!(out.len(), 1, "一个 sensor 报一条：{out:?}");
+        assert_eq!(out[0].0, "build");
+
+        let (sha, at) = out[0]
+            .1
+            .split_once(" · ")
+            .unwrap_or_else(|| panic!("build 行少了 ` · ` 分隔：{:?}", out[0].1));
+
+        // `--short=7` 默认 7 位，冲突时会自动变长 ⇒ 只要求「不短于 7」
+        let bare = sha.trim_end_matches("-dirty");
+        assert!(
+            sha == "unknown" || (bare.len() >= 7 && bare.chars().all(|c| c.is_ascii_hexdigit())),
+            "sha 既不是「7 位以上 hex」也不是 `unknown`：{sha:?} —— \
+             这一行要能直接拿去 `git merge-base --is-ancestor`"
+        );
+
+        // 本地时间：`YYYY-MM-DD HH:MM:SS`（19 字符）。
+        // ⚠️ 只卡形状，不卡值 —— 卡值就只能卡住「今天」，明天就红了。
+        assert_eq!(
+            at.len(),
+            19,
+            "构建时间不是 `YYYY-MM-DD HH:MM:SS`：{at:?}\n\
+             用户对着 Finder 看的是本地时钟，故意用本地时间不用 UTC"
+        );
+        let b = at.as_bytes();
+        assert!(
+            b[4] == b'-' && b[7] == b'-' && b[10] == b' ' && b[13] == b':' && b[16] == b':',
+            "构建时间分隔符不对：{at:?}"
+        );
+        assert!(
+            b.iter()
+                .enumerate()
+                .all(|(i, c)| matches!(i, 4 | 7 | 10 | 13 | 16) || c.is_ascii_digit()),
+            "构建时间里除了分隔符不该有别的字符：{at:?}"
+        );
+    }
+
     #[test]
     fn platform_sensor_reports_os_and_arch() {
         let out = PlatformSensor.read();
@@ -3492,6 +3582,7 @@ mod tests {
         let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
         let all: Vec<Box<dyn Sensor>> = vec![
             Box::new(LegionSensor),
+            Box::new(BuildSensor),
             Box::new(TimeSensor),
             Box::new(PlatformSensor),
             Box::new(HostnameSensor),
@@ -3513,6 +3604,7 @@ mod tests {
         let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
         let all: Vec<Box<dyn Sensor>> = vec![
             Box::new(LegionSensor),
+            Box::new(BuildSensor),
             Box::new(TimeSensor),
             Box::new(PlatformSensor),
             Box::new(HostnameSensor),

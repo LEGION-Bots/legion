@@ -189,3 +189,16 @@ win32job = "2.0.3"
 
 [dev-dependencies]
 # （tempfile 已升为正式依赖 —— 独立浏览器 profile 要用）
+
+[build-dependencies]
+# ⭐ 只为 `build.rs` 算「构建时刻」（#963：感知里 `build:` 那一行的右半）。
+#
+# ⚠️ 本 crate 已经在 `[dependencies]` 里有 chrono（`TimeSensor` 用）——
+# 但 **build script 用不了本 crate 的依赖**，所以必须再列一次（同一个 lock 条目，不是第二份）。
+#
+# 为什么不用 `std::time::SystemTime` 自己格式化：那只能拿到 UTC 秒数，
+# 本地偏移得自己算；而用户对着 Finder / `ls -l` 看的是**本地**时钟。
+# 判据同 `TimeSensor`：给 UTC 会让人每次心算 8 小时（`timezone` 那个坑的形状）。
+#
+# ⚠️ 零新增下载（0.4.45 已在 lock）。将来升级前跑 `cargo tree -i chrono` 确认没变两份。
+chrono = "0.4"
