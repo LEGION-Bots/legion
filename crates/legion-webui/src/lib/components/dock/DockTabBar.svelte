@@ -39,6 +39,34 @@
    * ⚠️ 这一层 `div` 不破坏 bits-ui 的键盘导航：Trigger 是自己向 context 注册的，
    * 不看 DOM 父子层级，注册顺序 = DOM 顺序。真机验过左右方向键。
    *
+   * ## ⚠️⚠️ 2026-11-24 第二次返工：`overflow-x-auto` 是个**摆设**
+   *
+   * 煊贴了张 6 个 tab 的截图：「常见非常多的 tab 就溢出无法滚动了」。
+   * 量到的真数字（7 个 tab、视口 748）：
+   *
+   * | | 应有 | 实测 |
+   * |---|---|---|
+   * | `bar` 左边界 | 80 | **15** ← 整个抽屉被撑宽 65px |
+   * | `list` 宽 | ≤ 575（父容器） | **684**，溢出 109px |
+   * | `scrollWidth` / `clientWidth` | 应该不等 | **684 / 684，相等** |
+   * | `＋` 按钮 | x=707 | **x=642**，被 list 压在底下 |
+   *
+   * 根因：`tabs-list` 的 base 类里有 **`w-fit`**（`w-fit` = 宽度等于内容宽度）。
+   * 元素自己长到 684px ⇒ **永远不产生溢出** ⇒ `overflow-x-auto` 一次都没生效过。
+   * 我上一轮加的那个 class 从头到尾是个假的。
+   *
+   * ⇒ 必须显式覆盖：`w-full` + `min-w-0`。tailwind-merge 认这三个是同一组，后写的赢。
+   *
+   * ## ⚠️ × 的归属：DOM 上仍在外，但**视觉上在里**
+   *
+   * 煊第二条：「关闭按钮不在 tab 里面」。他说的是视觉归属 —— 这排 ✕ 和 tab 之间
+   * 没有任何边界，看起来像一串独立小叉，分不清谁是谁的。
+   *
+   * 但 `<button>` 套 `<button>` 是非法 HTML（`Tabs.Trigger` 渲染的就是 button），
+   * 所以 DOM 上**不能**把 ✕ 塞进 Trigger 里。
+   * ⇒ `.tab` 这层 wrapper 承担 tab 的**视觉盒子**（圆角 + hover/active 背景 + 右边距），
+   *    ✕ 绝对定位到盒子右端内侧。这样视觉上它在 tab 里，结构上仍是两个并列控件。
+   *
    * ## ＋ 为什么在 0 tab 时置灰
    *
    * 煊 2026-11-22 拍：0 tab 时画面**已经是启动台**，再开一个 blank tab
@@ -68,6 +96,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import * as Tabs from "$lib/components/ui/tabs/index.js";
+  import { scrollDelta, wheelScroll } from "./tabbar-scroll.js";
 
   interface Props {
     tabs: Tab[];
@@ -126,6 +155,68 @@
   function handleChange(next: string) {
     if (next && next !== activeId) onActivate(next);
   }
+
+  /*
+   * ## 横向滚动：tab 多到装不下时，三种人能滚得动
+   *
+   * `overflow-x-auto` 本身只是“允许滚”，但实际用起来有三种情况会卡住：
+   *
+   * | 场景 | 不加下面这些的话 |
+   * |---|---|
+   * | 切到一个在视野外的 tab | 人看不到自己在哪 |
+   * | 鼠标滚轮（只有 deltaY） | 竖滚被 `overflow-y-hidden` 吃掉，什么也不发生 |
+   * | 触控板横向 | 本来就行，不用管 |
+   */
+  let listEl = $state<HTMLElement | null>(null);
+
+  /*
+   * 两端渐隐：告诉人「那边还有 tab」。
+   *
+   * 煊的原话是「溢出了但无法滚动」。滚动本身修好后，还有一个隐形的坑：
+   * 如果右边什么都没变（看不到被切的 tab、也看不到任何提示），人会**以为已经到底了**
+   * ——那就等于还是“不能滚”。
+   *
+   * ⇒ 只在**真有内容**的那个方向渐隐。两侧都能滚时两侧都有。
+   */
+  let canLeft = $state(false);
+  let canRight = $state(false);
+
+  function syncOverflow() {
+    const el = listEl;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    // ⚠️ 容差 1px：`scrollLeft` 在缩放 / 亚像素布局下不一定刚好等于 max
+    canLeft = el.scrollLeft > 1;
+    canRight = el.scrollLeft < max - 1;
+  }
+
+  // active 一变就把它蹭进视野（切到第 9 个 tab 时，人得看得见它）
+  $effect(() => {
+    const id = activeId;
+    const el = listEl;
+    if (!id || !el) return;
+    const tab = el.querySelector<HTMLElement>(`[data-tab="${CSS.escape(id)}"]`);
+    if (!tab) return;
+    const d = scrollDelta(el.getBoundingClientRect(), tab.getBoundingClientRect());
+    if (d !== 0) el.scrollLeft += d;
+    syncOverflow();
+  });
+
+  // tab 数量变了（开关 tab）也要重算 —— 可能从“能滚”变成“不用滚”
+  $effect(() => {
+    tabs.length;
+    listEl;
+    syncOverflow();
+  });
+
+  function handleWheel(e: WheelEvent) {
+    const el = listEl;
+    if (!el) return;
+    const next = wheelScroll(el, e);
+    if (next === null) return;
+    e.preventDefault();
+    el.scrollLeft = next;
+  }
 </script>
 
 <div class="bar" data-testid="dock-tabbar">
@@ -147,17 +238,35 @@
     ⚠️ `Tabs.Root` 只包 tab 条 —— 内容区在 `DockPane` 里按 `activeApp` 分派。
        不把内容包进 `Tabs.Content`：那个分派是「启动台 / 住户」两支，
        跟 tab 是两件事（blank tab 也画启动台）。包进来会造出第二处判据。
+
+    ⚠️ 那个 `h-full` 也不是装饰：`bar` 是 `align-items:center`，flex 子项的默认高度
+       只等于**内容高**，不是 42px。Root 不撞满的话，里面 `!h-full` 的 list
+       和 `height:100%` 的 tab 块全跟着变小。实测链：Root 30 → list 30 → tab 块 24
+       （跟 ✕ 的 24px 一样高，于是看起来“关闭按钮不在 tab 里”）。
   -->
-  <Tabs.Root value={value} onValueChange={handleChange} class="min-w-0 flex-1">
+  <Tabs.Root value={value} onValueChange={handleChange} class="h-full min-w-0 flex-1">
     <!--
       ⚠️ 这层是**布局**（撑满 42px、内容宽、多了横向滚），所以走 utility 而不是 scoped CSS。
          scoped CSS 匹配不到：`class` 是传给 `Tabs.List` 子组件的，Svelte 静态分析
          看不到它被用（写 scoped 的话 svelte-check 直接报 unused selector，而且**真不生效**）。
       滚动条用 arbitrary variant 隐掉 —— tab 条上出现一条灰杠太吵。
+
+      ⚠️⚠️ `w-full` **不是可选的**：base 类里有 `w-fit`（=宽等于内容），
+         不覆盖的话元素自己长到内容宽，`overflow-x-auto` 永远不触发 —— 我上一版就栽在这。
+         `min-w-0` 同理：flex 子项默认 `min-width:auto` 不肯小于内容。
+
+      ⚠️ `!h-full` 那个 `!` 也不是装饰：base 里有 `group-data-horizontal/tabs:h-8`（32px），
+         带变体的规则在 tailwind 里排在后面，**光写 `h-full` 赢不了它**（实测 list 高 32px，
+         条高 42px，tab 块只剩 18px）。加 `!` 强制成 42px。
     -->
     <Tabs.List
       variant="line"
-      class="h-full items-stretch justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      bind:ref={listEl}
+      onwheel={handleWheel}
+      onscroll={syncOverflow}
+      data-can-left={canLeft}
+      data-can-right={canRight}
+      class="!h-full w-full min-w-0 items-stretch justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {#each tabs as tab (tab.id)}
         <div class="tab" role="presentation" data-tab={tab.id} data-kind={tab.target.kind}>
@@ -227,12 +336,85 @@
   /*
    * ⚠️ `Tabs.List` 自带 `h-8` / `gap-1` / `p-[3px]` —— 布局覆盖在模板的 class 里（见上）。
    */
-  /* 一个泊位 = Trigger（切） + ✕（关），两个并排的独立控件 */
+  /*
+   * 一个泊位 = Trigger（切） + ✕（关），DOM 上两个并列控件 ——
+   * 但 **.tab 这一层才是人看到的那个「tab」**（圆角 + 背景 + 间距），
+   * ✕ 落在它右边内侧，所以看起来就在 tab 里。
+   *
+   * ⚠️ 不把背景挂在 Trigger 上：Trigger 是子组件，它的 `class` 会被
+   *    variant 里那串 `group-data-[variant=line]/tabs-list:bg-transparent` 按住，
+   *    而且 Svelte 的 scoped CSS 匹配不到子组件内部。挂 wrapper 是唯一两条都满足的做法。
+   * ⚠️⚠️ `height: 100%` 装的是 list 的内容区（42 − 3×2 = 36px）。
+   *    第一版写 `calc(100% - var(--sp-2))` = 18px，而里面那颗 ✕ 是 `icon-xs`
+   *    = **24px** —— 按钮比 tab 块还高 6px，当然“不在 tab 里”。实测三个数：
+   *    list 32px / tab 块 18px / ✕ 24px。
+   */
   .tab {
+    position: relative;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
     max-width: 220px;
+    height: 100%;
+    /* ⚠️ 这两个间距必须走 token（`check:tokens` 管 `margin`/`padding` 的字面量）：
+       4px 的间隙既能分开两个 tab，又不至于把它们拆成一排孤岛。 */
+    margin-right: var(--sp-1);
+    padding-right: var(--sp-1);
+    border-radius: var(--radius-sm);
+    transition: background-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  /* 悬停：出现一点块边界，人就知道「这一整块是一个 tab」 */
+  .tab:hover {
+    background: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  /*
+   * 选中的 tab：实底 + 一圈细边。
+   *
+   * ⚠️ 为什么必须有那个 `box-shadow` 描边：`--accent` 跟 `--pane` 在**浅色**主题下
+   *    只差 11 个灰阶（#eef0f4 vs #f9f9fb），光靠底色几乎看不出来。描边是双保险。
+   *
+   *   而且描边必须用 `--border-hi`（浅 #b8b8c2 / 深 #3a3a45），**不能用 `--border`**：
+   *   实测 `var(--border)` 在浅色下是 `oklch(0.922 0 0)`（浅灰）、深色下是白色 10%，
+   *   压根不是 `app.css:60` 里定义的那个 `light-dark(#e2e2e7, #232329)`
+   *   —— shadcn 的默认主题把它盖掉了。那两条在各自主题下都太弱，当不了描边。
+   *   （这是仓库里既有的覆盖问题，不在本 PR 范围内改，只避开它。）
+   *
+   * ⚠️⚠️ 选对属性名：第一版写的是 `:has([data-active])`，**一次都没匹配上**。
+   *    bits-ui 打的属性是 `data-state="active"`（实测 [data-active] 元素数 = 0）。
+   *    而 svelte-check 当时已经报了 `Unused CSS selector`—— 我当成「跨组件的静态分析局限」，
+   *    其实它是**对的**。这里用 `aria-selected`（ARIA 标准）而不是 `data-state`（实现细节）。
+   *
+   * ⚠️ `:global()` 不是绕过检查：Trigger 是子组件，Svelte 无法静态分析它内部渲染什么，
+   *    不包 `:global()` 会一直报警（而警多了人就麻木了）。
+   */
+  .tab:has(:global([aria-selected="true"])) {
+    background: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--border-hi);
+  }
+
+  /*
+   * 靠左的那一条竖线：让人看清「tab 和 tab 的边界」在哪里。
+   * 放在 `.tab + .tab` 上，最左边那个 tab 不画。
+   */
+  .tab + .tab::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: 50%;
+    height: 14px;
+    width: 1px;
+    transform: translateY(-50%);
+    background: var(--border-soft);
+  }
+
+  /* 悬停 / 选中时，右边那条分隔线也一起退下 —— 不然边不离边 */
+  .tab:hover::before,
+  .tab:has(:global([aria-selected="true"]))::before,
+  .tab:hover + .tab::before,
+  .tab:has(:global([aria-selected="true"])) + .tab::before {
+    opacity: 0;
   }
 
   /*
@@ -288,5 +470,33 @@
   .bar :global(.add) {
     flex: 0 0 auto;
     margin-left: var(--sp-1);
+  }
+
+  /*
+   * 两端渐隐 —— 只在**真有内容**的那个方向。
+   *
+   * `mask-image` 挂在滚动的 list 上，遮罩是相**容器**固定的（不随内容跑），
+   * 正好就是「滚出视野的那一段渐隐」——这正是想要的。
+   *
+   * ⚠️ 必须先有 `data-can-left` / `data-can-right` 这个判据（见 script），
+   *    CSS 自己无法知道“能不能滚”。
+   */
+  .bar :global([data-slot="tabs-list"][data-can-left="true"]) {
+    mask-image: linear-gradient(to right, transparent, black var(--sp-5));
+  }
+
+  .bar :global([data-slot="tabs-list"][data-can-right="true"]) {
+    mask-image: linear-gradient(to left, transparent, black var(--sp-5));
+  }
+
+  /* 两边都有内容 ⇒ 两份渐变拼起来（后写的盖前写的，所以单独一条） */
+  .bar :global([data-slot="tabs-list"][data-can-left="true"][data-can-right="true"]) {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black var(--sp-5),
+      black calc(100% - var(--sp-5)),
+      transparent
+    );
   }
 </style>
