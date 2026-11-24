@@ -953,8 +953,33 @@ pub fn stop(id: &ProcessId) -> Option<ProcessRow> {
 
     let idx = t.iter().position(|e| &e.row.id == id)?;
 
-    // ① 先 kill 整组（此刻 child 还活着，护栏有效）
-    t[idx].group.kill();
+    // ① 先杀（此刻 child 还活着，护栏有效）
+    //
+    // ⚠️ 用 `kill_tree_or_child` 而不是裸 `group.kill()`（#874）：
+    //    后者在没有护栏时是**纯 no-op**，于是这里会「等 3 秒 → 放弃
+    //    → 标 Killed → child=None」—— 连壳都没杀，UI 却说已停止，
+    //    而且句柄丢掉之后**再也碰不到那个进程**（reap_locked 只要终态行）。
+    let whole_tree = {
+        // 拆开借：`group` 要 `&`、`child` 要 `&mut`，同一个 `t[idx]` 的两个字段
+        let Entry { group, child, .. } = &mut t[idx];
+        match child.as_mut() {
+            Some(c) => group.kill_tree_or_child(c),
+            None => {
+                // 没有 child 句柄（早先被 `take` 过）：只能靠护栏本身。
+                // 没护栏时这里确实是「杀不掉」—— 下面那条日志会说。
+                let ok = group.is_supported();
+                group.kill();
+                ok
+            }
+        }
+    };
+    if !whole_tree {
+        eprintln!(
+            "⚠️ processes::stop —— {} 没有整树回收护栏（Job/pgid 没挂上），\
+             只杀了直接子进程；它派生的孙进程可能还活着（#874）",
+            id
+        );
+    }
 
     // ② 再 wait 回收 —— 给一个上限，别无限等
     //
@@ -1027,8 +1052,24 @@ pub fn close_all() -> usize {
     };
 
     let n = drained.len();
+    let mut no_guard = 0usize;
     for mut e in drained {
-        e.group.kill();
+        // ⚠️ 同 `stop()`：裸 `group.kill()` 在无护栏时是 no-op（#874）。
+        //    退出流程里没人能看到返回值，所以这里**汇总**成一条日志。
+        let whole_tree = {
+            let Entry { group, child, .. } = &mut e;
+            match child.as_mut() {
+                Some(c) => group.kill_tree_or_child(c),
+                None => {
+                    let ok = group.is_supported();
+                    group.kill();
+                    ok
+                }
+            }
+        };
+        if !whole_tree {
+            no_guard += 1;
+        }
         // ⚠️ 给一点时间让 SIGKILL 生效并回收
         //
         // 这里**不用** `stop()` 那套 3 秒轮询：退出流程里宁可快，
@@ -1044,6 +1085,13 @@ pub fn close_all() -> usize {
                 }
             }
         }
+    }
+    if no_guard > 0 {
+        eprintln!(
+            "⚠️ processes::close_all —— {}/{} 个后台任务没有整树回收护栏，\
+             只杀了直接子进程（#874）",
+            no_guard, n
+        );
     }
     n
 }
