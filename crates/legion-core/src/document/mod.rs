@@ -52,8 +52,14 @@ pub mod viewers;
 // ⚠️ camelCase：前端契约用的就是 camelCase
 #[serde(rename_all = "camelCase")]
 pub struct ShowResult {
-    /// 怎么呈现的：`inline`（内置 viewer）/ `external`（外部浏览器窗口）
+    /// 怎么呈现的：`inline` / `embedded`（右栏）/ `external`（外部浏览器窗口）
     pub mode: ShowMode,
+    /// ⭐ **这份文件由哪个 viewer 渲染** —— 跨语言契约点（见 `viewers::ViewerId`）。
+    ///
+    /// 为什么放这里而不是让前端再问一次 `docInfo`：
+    /// `show_in()` **已经算过一遍 `resolve()` 了**，再让前端算第二遍就是
+    /// 两个真相源 —— 而且前端算不了（它不认识后缀表，判据在 Rust 侧）。
+    pub kind: viewers::ViewerId,
     /// 用户的原件（**我们永不动它**）
     pub original: String,
 
@@ -104,21 +110,25 @@ pub fn show(original_path: &str) -> DocResult<ShowResult> {
 }
 
 /// 同上，但**副本根目录可注入**（测试用 —— 不往真的 `/tmp/legion-docs` 写）。
-pub fn show_in(original_path: &str, _copy_root: &std::path::Path) -> DocResult<ShowResult> {
-    // ⭐ **HTML 报告 → 右栏的文档 app**（2026-11-23 煊定）。
+pub fn show_in(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
+    // ⭐ **一律右栏，不再弹外部窗口**（煊 2026-11-23：「我不想留外部模式了」）。
     //
-    // 判据（跟 2026-10-18 那条「一律走外部」的差异）：
-    // | | 那时为什么走外部 | 现在为什么改回来 |
+    // 判据在 `viewers` 的表里 —— **这里是唯一的分流点**，不再散判。
+    //
+    // | 表的 `mode` | 走哪 | 为什么 |
     // |---|---|---|
-    // | HTML | 「报告的价值就在样式」—— 怕 iframe 里显示不出该有的样子 | 右栏那个 iframe 就是**真 Chromium 渲染**，样式一样不少；
-    // |       |  | 而外部窗口把用户**从 legion 里踢出去**了（看不到聊天、引不了句） |
+    // | `Inline`（PDF） | [`show_inline`] | 要**开副本 + 读写标注**，唯一碰文件的类型 |
+    // | `Embedded`（html / md / 图片 / 纯文本 / 看不了） | [`show_embedded`] | 只把路径交给界面，**不碰文件** |
+    // | `External` | [`show_external`] | ⚠️ **表里已经没有类型走这条** —— 保留给「用户自己点按钮」那个入口（#914 ②）|
     //
-    // ⚠️ **PDF / MD 不改** —— 它们的 `Inline` 那条路要开副本读写标注，
-    //    跟「HTML 不改文件」是两件事（见 [`ShowMode::Embedded`]）。
-    if is_html(original_path) {
-        return show_embedded(original_path);
+    // ⚠️ 顺序依赖：`mode` 改成右栏和「PDF 开副本」**必须同一次改**。
+    //    只改前者 ⇒ 右栏拿到原件、`editing` 也等于原件 ⇒ 标注写进原件
+    //    （那是 #943 那个 P0 换条路重演）。
+    match viewers::resolve(original_path).mode {
+        ShowMode::Inline => show_inline(original_path, copy_root),
+        ShowMode::Embedded => show_embedded(original_path),
+        ShowMode::External => show_external(original_path),
     }
-    show_external(original_path)
 }
 
 /// 这份文件是不是我们往里栖的 HTML（`.html` / `.htm`）。
@@ -140,6 +150,17 @@ pub fn is_html(path: &str) -> bool {
 /// 界面拿到一个不存在的路径会显示「读不到」，而 agent 以为自己展示成功了。
 /// 那种「静默半成功」比直接报错贵得多。
 pub fn show_embedded(original_path: &str) -> DocResult<ShowResult> {
+    show_embedded_as(original_path, viewers::resolve(original_path).id)
+}
+
+/// [`show_embedded`] 的**指定 viewer** 版本。
+///
+/// 只有一个真实调用者：`show_inline` 解析失败时退回「看不了」页 ——
+/// 那时后缀仍是 `.pdf`，照着后缀算会得到 `Pdf`，而前端会拿 pdf.js
+/// 去读一份**解析不了**的文件。
+///
+/// ⚠️ 不为它写第二份实现：`show_embedded` 就是「kind 按后缀算」的那一个特例。
+pub fn show_embedded_as(original_path: &str, kind: viewers::ViewerId) -> DocResult<ShowResult> {
     if !std::path::Path::new(original_path).is_file() {
         return Err(DocError::Io(format!("文件不存在：{original_path}")));
     }
@@ -155,9 +176,11 @@ pub fn show_embedded(original_path: &str) -> DocResult<ShowResult> {
         editing: None,
         pages: None,
         mode: ShowMode::Embedded,
+        kind,
     });
     Ok(ShowResult {
         mode: ShowMode::Embedded,
+        kind,
         original: original_path.to_string(),
         editing: None,
         pages: None,
@@ -199,10 +222,17 @@ pub trait DocPresenter: Send + Sync {
 pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
     let info = match annotations::info(original_path) {
         Ok(i) => i,
-        // ⚠️ 解析失败（"这个我们解析不了"）⇒ **退回外部窗口**，别直接失败。
+        // ⚠️ 解析失败（"这个我们解析不了"）⇒ **退回右栏的「看不了」**，别直接失败。
         //    例：一份加密 PDF / 一个伪装成 .pdf 的 HTML。
         //    但"文件不存在"不在此列 —— 那种必须如实报错。
-        Err(e) if is_parse_failure(&e) => return show_external(original_path),
+        //
+        // ⚠️ 2026-11-24 改：以前退回的是**外部窗口**（弹个浏览器给你看）——
+        //    那正是这个 issue 要去掉的行为。现在退回右栏白页 + 「看不了」。
+        //    而且 `kind` 要**强制**成 `Unsupported`：后缀仍是 `.pdf`，
+        //    照着后缀会算出 `Pdf` ⇒ 前端挂 pdf.js 去读一份解析不了的文件。
+        Err(e) if is_parse_failure(&e) => {
+            return show_embedded_as(original_path, viewers::ViewerId::Unsupported)
+        }
         Err(e) => return Err(e),
     };
 
@@ -215,10 +245,12 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
         editing: Some(editing_str.clone()),
         pages: Some(info.pages),
         mode: ShowMode::Inline,
+        kind: viewers::ViewerId::Pdf,
     });
 
     Ok(ShowResult {
         mode: ShowMode::Inline,
+        kind: viewers::ViewerId::Pdf,
         original: info.path,
         editing: Some(editing_str),
         pages: Some(info.pages),
@@ -268,10 +300,12 @@ fn show_external(original_path: &str) -> DocResult<ShowResult> {
         editing: None,
         pages: None,
         mode: ShowMode::External,
+        kind: viewers::resolve(original_path).id,
     });
 
     Ok(ShowResult {
         mode: ShowMode::External,
+        kind: viewers::resolve(original_path).id,
         original: original_path.to_string(),
         editing: None,
         pages: None,
@@ -369,6 +403,7 @@ pub fn read_current() -> DocResult<Option<ShowResult>> {
         editing,
         pages,
         mode,
+        kind,
     } = cur;
     match mode {
         ShowMode::Inline => {
@@ -379,6 +414,7 @@ pub fn read_current() -> DocResult<Option<ShowResult>> {
             let annots = annotations::read(&editing)?;
             Ok(Some(ShowResult {
                 mode: ShowMode::Inline,
+                kind,
                 original,
                 editing: Some(editing),
                 pages,
@@ -389,6 +425,7 @@ pub fn read_current() -> DocResult<Option<ShowResult>> {
         // 右栏 HTML / 外部窗口：**没有副本、没有标注**，只有「是哪份」
         mode => Ok(Some(ShowResult {
             mode,
+            kind,
             original,
             editing: None,
             pages,

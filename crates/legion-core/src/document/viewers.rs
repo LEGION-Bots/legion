@@ -174,7 +174,9 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         &[".pdf"],
         ViewerSpec {
             id: ViewerId::Pdf,
-            mode: ShowMode::External,
+            // ⭐ 右栏，**且开副本**（`Inline` = 有副本、能标注）。
+            // 2026-11-24 改：以前是 External（弹外部窗口）。
+            mode: ShowMode::Inline,
             renderer: Renderer::OurViewer,
         },
     ),
@@ -182,7 +184,7 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         &[".md", ".markdown"],
         ViewerSpec {
             id: ViewerId::Markdown,
-            mode: ShowMode::External,
+            mode: ShowMode::Embedded,
             renderer: Renderer::OurViewer,
         },
     ),
@@ -190,7 +192,7 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         IMAGE_EXTS,
         ViewerSpec {
             id: ViewerId::Image,
-            mode: ShowMode::External,
+            mode: ShowMode::Embedded,
             renderer: Renderer::Browser,
         },
     ),
@@ -198,7 +200,7 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         TEXT_EXTS,
         ViewerSpec {
             id: ViewerId::PlainText,
-            mode: ShowMode::External,
+            mode: ShowMode::Embedded,
             renderer: Renderer::Browser,
         },
     ),
@@ -207,7 +209,7 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         &[],
         ViewerSpec {
             id: ViewerId::Unsupported,
-            mode: ShowMode::External,
+            mode: ShowMode::Embedded,
             renderer: Renderer::Browser,
         },
     ),

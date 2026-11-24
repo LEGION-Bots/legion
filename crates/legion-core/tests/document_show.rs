@@ -266,23 +266,42 @@ fn html_not_found_is_an_error() {
     );
 }
 
-/// ⭐ **PDF / MD 不走这条路** —— 它们仍是外部窗口（要标注 / 浏览器渲染比我们好）。
+/// ⭐ **表里没有任何一档走外部窗口了**（#914 ①，煊 2026-11-24：「我不想留外部模式了」）。
 ///
-/// ⚠️ 断言走的是 `show_mode_for`（纯函数、**不开窗口**）：
-/// 直接调 `show_in("x.pdf")` 会真的起浏览器，测试机上既看不见又要等超时。
+/// ## 这条测试的前身是反过来的
+///
+/// 原来叫 `non_html_still_external`，断言 pdf / md / png **都是** `External`。
+/// #914 ① 把表改完之后，那个断言会红 —— 而它红的地方**正是需求本身**。
+/// 所以不是删掉它，是把它翻过来：从「哪些走外部」变成「一个都不走」。
+///
+/// 这样下次有人想给某个类型加回 `External`，这条会红。
+///
+/// ⚠️ 断言走 `show_mode_for`（纯函数、**不开窗口**）：
+/// 直接调 `show_in("x.pdf")` 会真的起浏览器 + 开副本。
 #[test]
-fn non_html_still_external() {
-    for p in ["/tmp/x.pdf", "/tmp/x.md", "/tmp/x.markdown", "/tmp/x.png"] {
+fn no_type_goes_external_anymore() {
+    // PDF 是唯一 `Inline`：它要**开副本 + 读写标注**（碰文件的只有它）
+    assert_eq!(
+        document::show_mode_for("/tmp/x.pdf"),
+        document::ShowMode::Inline,
+        "PDF 要副本、要标注 ⇒ Inline"
+    );
+    // 其余全部右栏、且不碰文件
+    for p in [
+        "/tmp/x.md",
+        "/tmp/x.markdown",
+        "/tmp/x.png",
+        "/tmp/x.jpg",
+        "/tmp/a.txt",
+        "/tmp/a.docx",
+        "/tmp/报告.html",
+    ] {
         assert_eq!(
             document::show_mode_for(p),
-            document::ShowMode::External,
-            "{p} 不该被当成 HTML"
+            document::ShowMode::Embedded,
+            "{p} 该进右栏 —— 表里不该再有 External"
         );
     }
-    assert_eq!(
-        document::show_mode_for("/tmp/报告.html"),
-        document::ShowMode::Embedded
-    );
 }
 
 /// `is_html` 只看**结尾**：`report.html.bak` 不是 HTML（别把备份文件当报告展出去）。
@@ -341,6 +360,7 @@ fn read_current_understands_external_mode() {
         editing: None,
         pages: None,
         mode: document::ShowMode::External,
+        kind: document::viewers::ViewerId::Markdown,
     });
 
     let back = document::read_current().unwrap().unwrap();
@@ -351,6 +371,133 @@ fn read_current_understands_external_mode() {
     );
     assert!(back.editing.is_none());
     assert_eq!(back.original, "/tmp/笔记.md");
+
+    document::shown::clear();
+}
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ #914 ①：`show_in` 现在**自己分流**（一律右栏）
+// ══════════════════════════════════════════════════════════════
+//
+// 以前 `show_in(md)` 会**真弹一个浏览器窗口** ⇒ 这条端到端根本没法测
+// （只能测纯函数 `show_mode_for`）。现在 md 走 `show_embedded`、PDF 走
+// `show_inline`，两条都**不开窗口** ⇒ 终于能测「分流之后真实返回什么」。
+//
+// 为什么这组比纯函数测试值钱：纯函数只证明「表算得对」，
+// **证明不了 `show_in` 真的按表走了**。改回 `show_external` 那句，
+// `show_mode_for` 的测试全绿，而这条会红。
+
+/// ⭐ **PDF 走右栏时必须给出副本路径**（否则标注写进原件 —— #943 那个 P0）。
+///
+/// 这条守的是 #914 ① 最贵的那个失误：`mode` 改成右栏了，
+/// 但 `show_in` 没跟着开副本 ⇒ 前端拿到原件、`editing` = 原件。
+#[test]
+fn pdf_goes_dock_and_gets_an_editing_copy() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("914-pdf-dock");
+    let src = root.join("报告.pdf");
+    make_pdf(&src);
+
+    let before = std::fs::read(&src).expect("读原件");
+
+    let r = document::show_in(&src.to_string_lossy(), &root).expect("show_in(pdf) 不该失败");
+
+    assert_eq!(r.mode, document::ShowMode::Inline, "PDF 是唯一有副本的");
+    assert_eq!(r.kind, document::viewers::ViewerId::Pdf);
+
+    let editing = r
+        .editing
+        .as_deref()
+        .expect("PDF 必须给出该读写的那份（副本）");
+    assert_ne!(
+        editing,
+        src.to_string_lossy(),
+        "editing 不能等于原件！那是标注写进原件的直接原因"
+    );
+    // ⚠️ 断言「在**传进去的** copy_root 下」，不是全局 `COPY_ROOT` ——
+    //    这条测试传的是自己的 tmp 根做隔离。我第一次就写成了全局那个，
+    //    红得很有欺骗性（看着像代码错，其实是尺子错）。
+    assert!(
+        std::path::Path::new(editing).starts_with(&root),
+        "副本该住在传进去的 copy_root 下，实得 {editing}"
+    );
+
+    // 副本内容 == 原件内容（复制而不是清空）
+    let copied = std::fs::read(editing).expect("读副本");
+    assert_eq!(copied, before, "副本内容该跟原件一致");
+
+    // 原件一个字节没动
+    assert_eq!(std::fs::read(&src).unwrap(), before, "展示动作不该改原件");
+
+    document::shown::clear();
+}
+
+/// ⭐ **md / 图片 / 纯文本 / 看不了 一律右栏、且不给副本**。
+///
+/// 正对照：同一台机器、同一个 `show_in`，PDF 给副本、md 不给。
+/// 少了这条，「所有类型都开副本」也能让上面那条绿。
+#[test]
+fn non_pdf_goes_dock_without_a_copy() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("914-nonpdf-dock");
+    let md = root.join("笔记.md");
+    std::fs::write(&md, "# 标题\n\n正文\n").unwrap();
+    let png = root.join("图.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let docx = root.join("报告.docx");
+    std::fs::write(&docx, b"PK\x03\x04").unwrap();
+
+    for (path, want_kind) in [
+        (&md, document::viewers::ViewerId::Markdown),
+        (&png, document::viewers::ViewerId::Image),
+        (&docx, document::viewers::ViewerId::Unsupported),
+    ] {
+        let r = document::show_in(&path.to_string_lossy(), &root)
+            .unwrap_or_else(|e| panic!("{} 不该失败：{e}", path.display()));
+        assert_eq!(
+            r.mode,
+            document::ShowMode::Embedded,
+            "{} 该进右栏",
+            path.display()
+        );
+        assert_eq!(r.kind, want_kind, "{}", path.display());
+        assert!(
+            r.editing.is_none(),
+            "{} **不该**有副本 —— 我们不动用户文件。实得 {:?}",
+            path.display(),
+            r.editing
+        );
+    }
+
+    document::shown::clear();
+}
+
+/// ⭐ **读回的 kind 必须跟当时一致**（不是按后缀重算一遍）。
+///
+/// 场景：一份后缀是 `.pdf` 但解析不了的文件 —— 当时退回 `Unsupported`。
+/// 读回时若按后缀重算会得到 `Pdf` ⇒ agent 以为能标注，前端却挂「看不了」页。
+///
+/// ⚠️ 这条**只能靠 `set_shown` 直调**：真造一份「后缀 pdf 但解析失败」的文件
+/// 也行，但那条路依赖 lopdf 的具体报错分类（`is_parse_failure`），
+/// 换个 lopdf 版本可能就不是 `DocError::Open` 了 —— 那样这条会因为**夹具**红，
+/// 而不是因为被测逻辑红。所以分开测：解析失败的分支由下面那条单独钉。
+#[test]
+fn read_current_keeps_the_kind_it_was_shown_as() {
+    let _g = SERIAL.lock().unwrap();
+    document::shown::set_shown(document::shown::ShownDoc {
+        original: "/tmp/看着像pdf.pdf".into(),
+        editing: None,
+        pages: None,
+        mode: document::ShowMode::Embedded,
+        kind: document::viewers::ViewerId::Unsupported,
+    });
+
+    let back = document::read_current().unwrap().expect("该读得回来");
+    assert_eq!(
+        back.kind,
+        document::viewers::ViewerId::Unsupported,
+        "读回要原样还回去 —— 按后缀重算会得到 Pdf，那会让 agent 以为能标注"
+    );
 
     document::shown::clear();
 }
