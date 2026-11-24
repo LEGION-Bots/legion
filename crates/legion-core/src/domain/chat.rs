@@ -569,6 +569,30 @@ pub struct ToolCallRecord {
     pub started_at: String,
 }
 
+/// 一条调用 **+ 它的结果正文**（详情抽屉用）。
+///
+/// ## ⚠️ 为什么不往 [`ToolCallRecord`] 上加 `result`
+///
+/// `ToolCallRecord` 是 agent 侧 `legion_audit_detail` 的返回形状。
+/// 而 `docs/tool-design.md` §9.5 定死了：**详情 tool 只给参数全文，不含结果正文**
+/// —— 结果正文走 `legion_audit_dump` 调档（一天一档、只回路径）。
+/// 实测一天的结果正文 1.37 MB，塞进任何单次返回就是把 agent 上下文抽干。
+///
+/// ⇒ 结果正文单独一个形状，**只有界面（IPC）用**。同一个数据，两种投影（A4）。
+pub struct ToolCallWithResult {
+    pub call: ToolCallRecord,
+    /// `chat_message.content` 原样。`None` 时要看 [`Self::turn_ended`] 才知道为什么
+    pub result: Option<String>,
+    /// 这一轮收尾了没（`chat_turn` 行存在 = 已 TurnEnd）。
+    ///
+    /// ⚠️ **这是「结果没了」和「结果还没写」的唯一分界线**。
+    /// `chat_message` 是 **TurnEnd 才写**的 —— 轮次还在跑时，已跑完的工具调用
+    /// 天然是「`ok` 有值、正文不在」。把这种说成「内容没有落库」就是撒谎。
+    ///
+    /// ⚠️⚠️ 判据是 **turn 行在不在**，不是 `end_reason`（正常完成也落 NULL）。
+    pub turn_ended: bool,
+}
+
 // ─────────────── 工具审计：查询形状（docs/tool-design.md §9）───────────────
 
 /// 「结果如何」的三态筛选。

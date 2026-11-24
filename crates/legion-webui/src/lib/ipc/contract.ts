@@ -898,6 +898,24 @@ export type ToolCallDetail = {
   elapsedMs?: number;
   detail?: string;
   resultSize?: number;
+  /**
+   * 结果正文（`chat_message.content` 原样，**不截**）。
+   *
+   * ⚠️ `undefined` 时有**两种完全不同的含义**，看 {@link ToolCallDetail.turnEnded}：
+   * 轮次没收尾 = 还没写；轮次收尾了 = 真丢了。
+   * 区分逻辑在 `lib/records/result-view.ts`（纯函数，有单测）。
+   */
+  result?: string;
+  /**
+   * 这一轮收尾了没。
+   *
+   * ⚠️ `chat_message` 是 **TurnEnd 才写**的 —— 轮次还在跑时，
+   * 已跑完的工具调用天然是「`ok` 有值、正文不在」。
+   * 把这种说成「内容没有落库」就是撒谎（#387）。
+   *
+   * ⭐ 判据是 **`chat_turn` 行在不在**，不是 `end_reason`：正常完成也落 NULL。
+   */
+  turnEnded: boolean;
   startedAt: string;
 };
 
