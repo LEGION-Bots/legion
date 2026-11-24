@@ -799,9 +799,26 @@
     void refreshSkills();
   });
 
-  /** 给模板用的收窄视图（`$state` proxy 上直接窄化属性 TS 不认） */
+  /**
+   * 给模板用的收窄视图（`$state` proxy 上直接窄化属性 TS 不认）。
+   *
+   * ⚠️⚠️ **`"file"` 在这一层就被排掉了**（2026-11-24，#923），不是在模板里挡。
+   *
+   * 试过的两个错写法（都留在这里，别重踏）：
+   *
+   * | 写法 | 为何不行 |
+   * |---|---|
+   * | 只在模板里 `{#if ... mode !== "file"}` | 运行期守卫，任何一处忘写就“`@` 弹出写着「没有匹配的命令」的面板” |
+   * | 给 `TriggerPalette` 的 prop 收窄成 `Exclude<PaletteMode,"file">` | ✅ 对**字面量**有效，❌ 对**变量**无效 —— 实测 `mode={paletteView.mode}` 照样过检 |
+   *
+   * 最后选的是**源头收窄**：`paletteView.mode` 的类型就是 `"skill" | "command"`，
+   * 不管宿主传变量还是字面量，`"file"` 都进不来。
+   *
+   * 代价：`@` 模式下 `open` 也是 `false`（视图层根本不知道 `@` 存在）。
+   * 这是有意的 —— 面板要的是“候选列表”，`@` 要的是系统对话框。
+   */
   const paletteView = $derived(
-    paletteSnap.palette.open
+    paletteSnap.palette.open && paletteSnap.palette.mode !== "file"
       ? {
           open: true as const,
           mode: paletteSnap.palette.mode,
@@ -809,6 +826,68 @@
         }
       : { open: false as const, mode: "skill" as const, query: "" }
   );
+
+  /**
+   * `@` → **系统文件对话框** → 插绝对路径（#923，2026-11-24）。
+   *
+   * ## 跟 `/` 的根本区别
+   *
+   * `/` 弹的是**浮层**（注意力不离开输入框，用户继续打字筛）；
+   * `@` 弹的是**系统模态框**（抢走整个焦点）。
+   *
+   * ⇒ 两件事必须做，否则体验崩：
+   *   1. **无论选没选，都把 `@` 删掉** —— 不删的话取消后留一个孤零零的 `@`，
+   *      而且它会永久占着词首 ⇒ `paletteSnap.palette.open` 永远是 true
+   *      ⇒ 用户再打 `@` 也不会重弹（看起来就是「坏了」）。
+   *   2. **关掉对话框后把焦点还给编辑器** —— 不还的话用户接着打字会打空。
+   *
+   * ## 插什么
+   *
+   * **裸路径纯文本**，不是附件卡。
+   *
+   * `@` 通常是**嵌在句子里**用的（`帮我总结 @报告.md`）——
+   * 插 `read <路径>` 或插卡都会把句子拆坏：前者变成 `帮我总结 read C:/...`，
+   * 后者让 agent 拿到一张图片（卡片对 agent 是图片，不是「去读这个文件」）。
+   *
+   * ⇒ 只把那个占位符换成路径本身，其余一个字不动。
+   */
+  async function pickFileForAt() {
+    const snap = paletteSnap;
+    if (!snap.palette.open || snap.palette.mode !== "file" || !snap.span) return;
+    /*
+     * ⚠️ `from/to` 是在**弹对话框之前**算的，`await` 期间文档不会变
+     * （模态框挡着，用户改不了），所以这里直接用它。
+     * 要是以后改成非模态的选择器，这两行就必须重算。
+     */
+    const { from, to } = snap.span;
+
+    /** 删掉那个 `@`（可能还带着它后面已经打出来的字）。 */
+    const dropTrigger = () =>
+      withView((view) => {
+        if (from <= view.state.doc.content.size) {
+          view.dispatch(view.state.tr.delete(from, Math.min(to, view.state.doc.content.size)));
+        }
+      });
+
+    let paths: string[] = [];
+    try {
+      // 单选 —— 一次 @ 对应一个文件，多选用「＋」按钮
+      paths = await ipc.call("pickFiles", { multiple: false });
+    } catch {
+      // IPC 炸了也要把 `@` 删掉，否则用户看到一个「按了没反应」的 `@`
+      dropTrigger();
+      withView((view) => view.focus());
+      return;
+    }
+
+    dropTrigger();
+
+    const picked = paths[0];
+    if (picked) api.insertText(picked);
+    // ↑ 取消（空数组）= 什么都不插，`@` 已删 ⇒ 完全回到打 `@` 之前
+
+    withView((view) => view.focus());
+  }
 
   /**
    * 选中一条。
@@ -1248,21 +1327,37 @@
               paletteSnap = snap;
 
               /*
-               * ⭐ **只在「关 → 开」的边沿重拉技能清单。**
+               * ⭐ **只在「关 → 开」的边沿重拉技能清单 / 弹文件对话框。**
                *
                * 为什么不写在 `$effect` 里：`paletteSnap` 每敲一个字就被
                * **整体替换**一次（上面这个回调），effect 会跟着每键跑一次 ——
                * 那就是「打一个字一次 IPC」。这里拿的是 open 的**边沿**，
                * 打字期间 `wasOpen === true`，不会进来。
                */
-              if (!wasOpen && snap.palette.open) void refreshSkills();
+              if (wasOpen || !snap.palette.open) return;
+
+              /*
+               * `@`：弹系统对话框，**不拉技能清单、不渲染面板**。
+               * 它和 `/` 共用 `open` 这个推导结果，但做的是完全不同的事。
+               */
+              if (snap.palette.mode === "file") {
+                void pickFileForAt();
+                return;
+              }
+
+              void refreshSkills();
             },
             onKey: (key) => {
               if (!paletteOn) return false;
               return paletteComp?.handleKey(key) ?? false;
             },
-            // 阶段 3 只接 `/` —— `>` 的命令表是阶段 4（见 makeTriggerPalette 的注释）
-            enabledModes: ["skill"],
+            /*
+             * 只接 `/` 和 `@`：
+             * · `>` 的命令表是阶段 4（现在就接会让用户打 `>cd` 弹一个空面板）
+             * · `@` 不接管键盘（它弹的是系统对话框，没有「候选」要给方向键用），
+             *   但它**必须进 `onState`** —— 那个回调不看 `enabledModes`。
+             */
+            enabledModes: ["skill", "file"],
             isEnabled: () => !disabled,
           })
         )
@@ -1489,6 +1584,8 @@
 
     ⚠️ 它在 `.lg-md` **内部**，因为浮层要贴着输入框上沿（`.lg-md` 是 relative）。
     ⚠️ 面板**不监听键盘** —— 键走插件 → 本组件 → 组件的 `handleKey`（见 TriggerPalette 头注释）。
+    ⚠️ `@`（`mode === "file"`）在这里**进不来** —— `paletteView` 已经把 `"file"` 折成 `{ open: false }`
+       （见它的注释：源头收窄，不是靠这个 `{#if}` 挡）。
   -->
   {#if paletteOn}
     <TriggerPalette

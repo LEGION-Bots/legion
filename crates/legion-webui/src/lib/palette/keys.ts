@@ -1,7 +1,7 @@
 /**
  * 触发符识别 + 按键映射 —— 同样是纯函数（无 DOM、无 ProseMirror）。
  *
- * ⚠️ 这里有两条**真机才会显形**的硬约束，所以单独成层：
+ * ⚠️ 这里有**三条真机才会显形**的硬约束，所以单独成层：
  *
  * ① **`/` 不是空白键** —— `editor/plugins.ts:139` 已经拿 `startsWith("/")`
  *    当 macOS/Linux 绝对路径。所以「`/` 触发面板」必须限定在**词首**，
@@ -10,6 +10,16 @@
  *
  * ② **全角** —— 中文输入法下 `>` 常打成 `＞`、`/` 打成 `／`。
  *    只认半角的话用户只会觉得「按了没反应」（这个坑在 #4 的设计稿阶段已经量到）。
+ *
+ * ③ **`@` 反向依赖 ① 的规则，且代价更大**（2026-11-24，#923）。
+ *
+ *    `@` 本身是**词中合法**的（`报告@2025.pdf`、`xuan@example.com`），看起来
+ *    它不该像 `/` 那样限词首。但 `@` 触发的是**系统模态框**（`pickFiles`），
+ *    不是浮层面板：误触发一次 = 抢走整个焦点、用户必须先关掉才能继续打字。
+ *
+ *    ⇒ 两害相权，`@` **必须词首限定**（跟 `/` 同一条正则）。代价写在这里，
+ *    别让用户自己撞：行首打一个 `@` 符号（例如想说 `@someone`）**会弹对话框**。
+ *    取消即可，但那确实是一次打断 —— 若实测扰民，改成「`@` 后必须跟非空白才弹」。
  */
 
 import type { PaletteMode } from "./types";
@@ -20,11 +30,36 @@ export type PaletteIntent = "next" | "prev" | "pick" | "close" | "none";
 /** 触发符识别结果。 */
 export type Trigger = { mode: PaletteMode; query: string };
 
+/**
+ * 触发符字符类（半角 + 全角）—— `parseTrigger` / `locateTrigger` **共用一份**。
+ *
+ * ⚠️ 分开写两份字符类的话，加第三个触发符时必然只改一处，
+ * 于是「面板能开、但删不掉触发符」或反之 —— 两处看起来都对。
+ */
+const TRIGGER = "[/／>＞@＠]";
+
 /** 单个按键 → 触发符。全角半角都认。不是触发符返回 `null`。 */
-export function triggerOf(key: string): "/" | ">" | null {
+export function triggerOf(key: string): "/" | ">" | "@" | null {
 	if (key === "/" || key === "／") return "/";
 	if (key === ">" || key === "＞") return ">";
+	if (key === "@" || key === "＠") return "@";
 	return null;
+}
+
+/**
+ * 半角触发符 → 形态。
+ *
+ * ⚠️ 不可达分支 **必须抛** 而不是回落成某个默认值：
+ * 以后有人往 `TRIGGER` 里加了字符却忘了同步这里，静默当 `file` 的后果是
+ * 「打一个新触发符弹系统对话框」，而代码看上去完全正常。
+ */
+function modeOf(ch: string): PaletteMode {
+	const t = triggerOf(ch);
+	if (t === "/") return "skill";
+	if (t === ">") return "command";
+	if (t === "@") return "file";
+	// i18n-exempt: 开发者错误（不可达分支），只会在开发期炸出来，不会上屏给用户看。
+	throw new Error(`modeOf：${ch} 不是触发符（TRIGGER 与 modeOf 不同步了）`);
 }
 
 /**
@@ -39,15 +74,14 @@ export function triggerOf(key: string): "/" | ">" | null {
 export type LocatedTrigger = { mode: PaletteMode; query: string; start: number };
 
 export function locateTrigger(before: string): LocatedTrigger | null {
-	const m = /(?:^|\s)([/／>＞][^\s]*)$/.exec(before);
+	const m = new RegExp(`(?:^|\\s)(${TRIGGER}[^\\s]*)$`).exec(before);
 	if (!m) return null;
 	const tok = m[1];
 	// ⚠️ `m.index + m[0].length - tok.length` 而不是 `m.index` ——
 	// 前缀那个空白字符属于 `m[0]` 但不属于 token。
 	// 写成 `m.index` 的话「随便说点 /ver」的 start 会指向空格，删的时候连空格一起吃。
 	const start = m.index + m[0].length - tok.length;
-	const isSlash = tok[0] === "/" || tok[0] === "／";
-	return { mode: isSlash ? "skill" : "command", query: tok.slice(1), start };
+	return { mode: modeOf(tok[0]), query: tok.slice(1), start };
 }
 
 /**
@@ -67,11 +101,11 @@ export function locateTrigger(before: string): LocatedTrigger | null {
  */
 export function parseTrigger(before: string): Trigger | null {
 	// `(?:^|\s)` —— 词首才算；这是「路径不误触发」的唯一保证，别改成 anywhere。
-	const m = /(?:^|\s)([/／>＞][^\s]*)$/.exec(before);
+	// ⚠️ 对 `@` 同样成立且**更不能松**：它弹的是系统模态框，误触发 = 抢焦点。
+	const m = new RegExp(`(?:^|\\s)(${TRIGGER}[^\\s]*)$`).exec(before);
 	if (!m) return null;
 	const tok = m[1];
-	const isSlash = tok[0] === "/" || tok[0] === "／";
-	return { mode: isSlash ? "skill" : "command", query: tok.slice(1) };
+	return { mode: modeOf(tok[0]), query: tok.slice(1) };
 }
 
 /**

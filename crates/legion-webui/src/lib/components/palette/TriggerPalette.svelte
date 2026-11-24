@@ -18,9 +18,24 @@
 	import { detailOf, fallbackEntries, labelOf, rankEntries, segmentsOf } from "$lib/palette/match.js";
 	import type { PaletteEntry, PaletteMode } from "$lib/palette/types.js";
 
+	/**
+	 * ⚠️⚠️ `mode` 在这里**排除 `"file"`**（2026-11-24，#923）。
+	 *
+	 * `"file"` 的宿主行为是弹**系统文件对话框**，不是候选列表 —— 它**永远不该被渲染**。
+	 *
+	 * 那为什么不在运行时 `{#if}` 挡一下就行？因为下面每一处都是
+	 * `mode === "skill" ? A : B` 这种二元分支，`"file"` 会**静默落到 else**：
+	 * 标题显示成「命令」、空态显示成「没有匹配的命令」—— 编译全过、类型全过，
+	 * 只有眼睛看得出来。
+	 *
+	 * ⇒ 用 `Exclude` 把它从**类型层**排掉：以后谁想在 `"file"` 模式下渲染面板，
+	 * `svelte-check` 直接报错，不用靠记性。
+	 */
+	type PanelMode = Exclude<PaletteMode, "file">;
+
 	type Props = {
 		open: boolean;
-		mode?: PaletteMode;
+		mode?: PanelMode;
 		/** 触发符之后已经打出来的词（宿主从编辑器里读） */
 		query?: string;
 		/** 候选数据源。`/` = 技能（`listSkills` 的返回），`>` = 命令表 */
