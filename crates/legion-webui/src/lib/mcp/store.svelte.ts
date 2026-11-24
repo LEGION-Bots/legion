@@ -489,6 +489,53 @@ function createMcpStore() {
   }
 
   /**
+   * ⭐ **「在飞」那一列的轮询**（#858 补丁，2026-11-24）。
+   *
+   * ## 它修的是什么 —— 门槛写成了一个死结
+   *
+   * #925 里我写的是「有东西在飞才去拉」。可 `inFlight` 是**拉回来才知道的**：
+   *
+   * ```
+   *   没在飞  ⇒ 不拉            （省一次 IPC）
+   *           ⇒ 拿不到「现在有了」
+   *           ⇒ 条件永远不成立 ⇒ 永远不拉
+   * ```
+   *
+   * 症状是最阴的那种：**界面看上去一切正常**，因为那句提示从来没出现过。
+   * 用户看到的是「没有调用在飞」，事实是「界面根本没在看」。
+   * 真机上验过（2026-11-24 15:05，慢调用卡满 30 秒，那行字一次都没出现）。
+   *
+   * ## 判据换了
+   *
+   * 门槛从「有没有在飞」换成 **「有没有人在看这个视图」** ——
+   * 后者界面自己就知道，不需要先拉一次才知道。
+   *
+   * ## 代价说清楚（不是零成本，别当它是）
+   *
+   * `listMcpServers` 每次都 `sync_from_disk`（#524：8 个小 toml 逐个比内容），
+   * 实测 1ms。所以**只在这个视图活着的时候**每秒拉一次，切走就停。
+   *
+   * ## 为什么必须是「轮询」，而不是等后端推
+   *
+   * `oldestMs` 是**后端读的那一刻现算**的（`Instant::now() - started`）。
+   * 只拉一次的话数字会冻住：「已 3 秒」两分钟后还是「已 3 秒」——
+   * 一个冻住的数字比不报更糟，人会据此得出「没卡」。
+   * 而后端目前**没有** MCP 的事件通道（只有 `agent:stream` / `domain:changed`）。
+   *
+   * `loadInstalled` 内部有 `installedLoading` 防重入：上一次没回来就跳过这一拍
+   * （宁可掉一帧，也不要请求排成队）。
+   *
+   * @returns 停止轮询（组件卸载时调 —— 不然是个每秒醒一次、永远不死的定时器）
+   */
+  function startInFlightPolling(intervalMs = 1000): () => void {
+    const tick = setInterval(() => {
+      if (view !== "installed") return;
+      void loadInstalled();
+    }, intervalMs);
+    return () => clearInterval(tick);
+  }
+
+  /**
    * 搜索防抖 —— 官方 registry 一次请求 **76.7 KB / 3.2~3.9 秒**（2026-11-21 实测 3 次）。
    *
    * 不防抖的话打 `postgres` 是 8 次请求 ≈ 600 KB、接近 30 秒的网络占用，
@@ -811,6 +858,7 @@ function createMcpStore() {
     loadRegistries,
     setEnabled,
     setView,
+    startInFlightPolling,
     setSearch,
     setSourceFilter,
     setInstallFilter,
@@ -828,5 +876,13 @@ function createMcpStore() {
     remove,
   };
 }
+
+/**
+ * ⚠️ 工厂也导出（`store-polling.test.ts` 用它造隔离实例）。
+ *
+ * 真界面用的是下面那个单例；测试不能共用单例 —— 一个用例改了 `view`，
+ * 下一个用例就带着上一个的状态跑（那种测试绿了也不作数）。
+ */
+export { createMcpStore };
 
 export const mcpStore = createMcpStore();
