@@ -50,5 +50,17 @@ export type CommandEntry = {
 	description: string;
 };
 
-/** 面板形态：`/` 技能 / `>` 命令。决定标题，也决定兜底两条出不出现。 */
-export type PaletteMode = "skill" | "command";
+/**
+ * 触发符之后的**形态**：`/` 技能 / `>` 命令 / `@` 文件。
+ *
+ * ⚠️⚠️ `"file"` **不是面板的一种**（2026-11-24 加，别在 `TriggerPalette` 里给它写渲染分支）。
+ *
+ * `/` `>` 是「弹出候选列表、用户继续打字筛」；`@` 是「**弹一次系统文件对话框**、选完就结束」。
+ * 它借 `PaletteMode` 这一层，只是因为**开关从文本推导**这条铁律对两者同样成立
+ * （见 `palette/trigger.ts` 头注释）—— 宿主拿到 `mode === "file"` 该做的是
+ * 调 `pickFiles`，**不是**渲染面板。
+ *
+ * 三者共用同一条「词首才算」的正则：`/` 防止 `C:/Users/...` 误触发，
+ * `@` 防止 `xuan@example.com` 误触发（后者代价更大 —— 系统模态框会抢走焦点）。
+ */
+export type PaletteMode = "skill" | "command" | "file";
