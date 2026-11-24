@@ -179,11 +179,33 @@ jobs:
           Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
           Write-Output "workspace        = $ws"
 
-          # ⚠️⚠️ **每个 step 是一个新进程** —— `$env:` 只在本 step 内有效。
-          #     不写 GITHUB_ENV 的话，后面「归集产物」读到的是空值，
-          #     于是回落到 `target\release\bundle\msi`（不存在）⇒ 报「没找到 msi」。
-          #     这类失败最误导人：明明构建成功了，却卡在找产物。
-          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # ⚠️⚠️ **每个 step 是一个新进程** —— `$env:` 只在本 step 内有效，必须显式传给下一步。
+          #
+          # 🔴 2026-11-24 实测（run 7644）：这里原本是
+          #      `"CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV`
+          #    在 `shell: powershell`（= Windows PowerShell **5.1**）下，`-Encoding utf8` 会写 **UTF-8 BOM**。
+          #    act_runner v1.0.8 的 `parse_env_file.go` 用默认 `bufio.Scanner`，**不剥 BOM**，
+          #    于是第一行 key 变成 `\uFEFFCARGO_TARGET_DIR`（实测 17 字符、首字符 U+FEFF），
+          #    真正的 CARGO_TARGET_DIR **纹丝不动**，保持 runner 进程继承的用户级 `G:\rust-target`。
+          #    现象：tauri build 明明成功、msi 就在 F:，归集产物却去 G: 找 ⇒「没找到版本 X 的 .msi」。
+          #    ⚠️ 注意这里读到的**不是空值**，而是一个**非空但错误**的值 —— 只断言非空抓不住。
+          #    上游佐证：gitea/runner #552（Windows 上 $GITHUB_ENV 不工作），v6.0.1 才用
+          #    `unicode.BOMOverride` 修掉。这里改用 .NET API 显式写无 BOM 的 UTF-8，不依赖 runner 版本。
+          $envFile = $env:GITHUB_ENV
+          if ([string]::IsNullOrWhiteSpace($envFile)) {
+            Write-Output "❌ GITHUB_ENV 为空 —— runner 没注入，无法向后续 step 传 CARGO_TARGET_DIR"
+            exit 1
+          }
+          [System.IO.File]::AppendAllText(
+            $envFile,
+            "CARGO_TARGET_DIR=$($env:CARGO_TARGET_DIR)`r`n",
+            [System.Text.UTF8Encoding]::new($false))
+          # 写入必须可见地生效：0 字节 = 静默失败，绝不让它飘到最后一步才炸。
+          if ((Get-Item $envFile).Length -le 0) {
+            Write-Output "❌ 写 GITHUB_ENV 后文件仍为 0 字节：$envFile"
+            exit 1
+          }
+          Write-Output "env file         = $envFile ($((Get-Item $envFile).Length) 字节)"
 
           # 顺手清掉 2 小时前的旧目录（每 run 一份，不清理会一直堆）。
           # ⭐ 保留窗口 2h（2026-11-21 实测，issue #740）：单 job 目录「创建→最后写入」
@@ -217,6 +239,21 @@ jobs:
       - name: 归集产物
         shell: powershell
         run: |
+          # ⚠️ 上一步必须把 CARGO_TARGET_DIR 传过来。**只断言非空是不够的** ——
+          #    2026-11-24 run 7644 的现场就是「非空但错」：读到 runner 进程继承的
+          #    用户级 G:\rust-target，于是去 G 盘找一个根本没在那儿的包。
+          #    所以要断言**形状**：必须是本 run 独占的 F:-release 目录。
+          if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+            Write-Output "❌ CARGO_TARGET_DIR 没传过来（上一步写 GITHUB_ENV 失败？）"
+            exit 1
+          }
+          if ($env:CARGO_TARGET_DIR -notlike 'F:\rust-target-ci-runs\*-release') {
+            Write-Output "❌ CARGO_TARGET_DIR 不是本 run 的独占目录：$env:CARGO_TARGET_DIR"
+            Write-Output "   期望 F:\rust-target-ci-runs\<workspace-hash>-release（见 tauri build 步骤）"
+            exit 1
+          }
+          Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # 从 Cargo.toml 问版本号，不猜路径、不猜文件名
