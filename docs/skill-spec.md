@@ -23,8 +23,7 @@ agent 要细节时自己 `read`。**
 **判据**：`SKILL.md` 必须是**唯一入口**。不做 ⇒ agent 拿到一个目录不知道先看哪个文件，
 只能挨个读，那等于没有清单。
 
-⚠️ **本文和 `docs/skill-spec/` 同名并列**（文件 + 目录）—— Git 允许，`read` 也不歧义。
-目录里放的是从本文搬出去的**论证**和**样例**，改它们不动本文的判据。
+⚠️ **本文与 `docs/skill-spec/` 同名并列**（文件 + 目录）—— 目录里放的是从本文搬出去的**论证**和**样例**。
 
 ## 2. 装在哪：两个根（`~/.legion/skills` + `~/.agents/skills`）
 
@@ -105,9 +104,12 @@ description: 第一句必须自己说完整：干什么 + 什么时候用。后�
 
 清单**不截断**渲染完整首句 —— 硬截断会切出「……server——agen」这种断头句，比长更糟。
 
-⭐ **「触发词」不是一个字段。** Agent Skills 标准的 frontmatter 只有 `name` + `description`。
+⭐ **「触发词」不是一个字段。** Agent Skills 标准里**用来路由的**字段只有 `name` + `description`。
 要写触发场景就写进 description 正文（`**触发场景：**要开新分支干活、要提 PR 时 load`），
 sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态里装进来的 skill 一个都没有。**
+
+⚠️ frontmatter 里另有两个**可见性开关**（`user-invocable` / `metadata.internal`），
+它们**不参与路由**，但能让一本 skill 彻底隐身 —— 见《frontmatter 的两个可见性开关》。
 
 **判据**：不做 4.2 ⇒ 清单里 43 行看起来都差不多，agent 只能靠名字猜，
 猜错就去读错的书 —— 那清单就白做了。
@@ -147,6 +149,9 @@ sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态�
 **判据**：新来的 skill 必须是 `ls ~/.legion/skills` **一眼能看见的顶层目录**，
 不许藏进多层子目录或改名。用户偶然一看，能发现「这本不是我的」。
 
+**例外**：作者显式声明 `user-invocable: false` / `metadata.internal: true` 时允许隐身
+（见《frontmatter 的两个可见性开关》）—— 声明过的隐身有 `grep` 可查，比靠 `ls` 肉眼扫可靠。
+
 ⚠️ 这条**只管 legion 自己那个根**。生态架（`~/.agents/skills`）是别人铺的，
 里面 `daisyui/usage` 那种嵌套是它的正常形态 —— 对那边我们**只读不改**。
 
@@ -170,3 +175,30 @@ sensor 取首句时自然带上。**加自定义 `triggers:` 字段 ⇒ 生态�
 排序**按 name 升序**，多根条目**合并后统一排**（不是一组排完接下一组）——
 `read_dir` 顺序跨文件系统不保证；顺序一变，从 skills 开始往后的整段 prompt cache 前缀
 全部失效 —— 这个 bug 的特征是**功能完全正常，只是账单悄悄变贵**。
+
+## 8. frontmatter 的两个可见性开关
+
+`user-invocable` / `metadata.internal` —— **不参与路由，只决定这本 skill 存不存在**。判定只有一处
+（`sensing.rs::read_skill`），感知块和 `/` 面板共用同一个结果。
+
+| 写法 | 认吗 |
+|---|---|
+| `user-invocable: false` / `False` / `FALSE` / `"false"` | ✅ 隐藏（大小写不敏感，剥内联引号）|
+| `user-invocable: no` / `0` / `off` | ❌ **不隐藏**（只比字符串 `false`）|
+| `user-invocable: true` / **根本不写** | ❌ 不隐藏（**缺省 = 可见**）|
+| `metadata:` 换行 + `  internal: true` | ✅ 隐藏 |
+| `metadata: {internal: true}`（流式）| ❌ **不隐藏**（只做逐行缩进解析）|
+| `metadata.internal: true`（点号扁平）| ❌ **不隐藏** |
+| `internal: true`（放顶层）| ❌ **不隐藏**（必须有 `metadata:` 父键）|
+
+⚠️ **流式 / 点号 / 顶层 internal 这三条「看起来像但不管用」的写法，失败时是静默的** —— 文件在、
+目录在、`ls` 看得见，agent 和 `/` 面板都列它。作者以为「藏好了」，实际没有。
+
+### legion 选的是**彻底隐身** —— 与 Claude 语义有别
+
+Claude 那边 `user-invocable: false` 通常只表示「用户不能从 `/` 菜单触发」，**不影响模型使用**；
+legion 是**彻底隐身**：感知块不列、`/` 面板也不列（`same_source_as_sensing` 守着两边一致）。
+
+**这是有意的差异，不是疏漏** —— 两个消费者必须看到同一份清单，否则 agent 会去 `read` 一本
+用户永远触发不了的书，而用户不知道为什么它答得出。⚠️ Claude 那边的准确定义我只到「影响 slash
+command 可见性」，**没核到一手文档** —— 所以写「有别」，不写「一致」。
