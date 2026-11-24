@@ -1482,7 +1482,9 @@
   position: absolute;
   right: 4px;
   bottom: 4px;
-  padding: 1px 4px;
+  /* spacing-exempt: 横的那一维走 --sp-1；撇的那 1px 是跟 10px 字帽高对齐，
+     --sp-hair(2px) 会把角标撑高、压住数字上缘 */
+  padding: 1px var(--sp-1);
   border-radius: var(--r-xs, 3px);
   /* 相对色：亮主题是深底浅字，暗主题反过来 —— 不绑死黑白 */
   background: color-mix(in oklab, var(--foreground) 72%, transparent);

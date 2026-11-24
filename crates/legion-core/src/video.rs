@@ -142,9 +142,9 @@ impl std::fmt::Display for VideoError {
 fn is_bv_id(s: &str) -> bool {
     s.len() == 12
         && s.starts_with("BV")
-        && s[2..]
-            .chars()
-            .all(|c| matches!(c, '1'..='9' | 'A'..='H' | 'J'..='N' | 'P'..='Z' | 'a'..='k' | 'm'..='z'))
+        && s[2..].chars().all(
+            |c| matches!(c, '1'..='9' | 'A'..='H' | 'J'..='N' | 'P'..='Z' | 'a'..='k' | 'm'..='z'),
+        )
 }
 
 /// bilibili 的 av 号：`av` + 1~12 位数字。
@@ -157,7 +157,9 @@ fn is_av_id(s: &str) -> bool {
 
 /// YouTube 的 video id：11 位，字母数字 + `_` `-`。
 fn is_yt_id(s: &str) -> bool {
-    s.len() == 11 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    s.len() == 11
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// 查一条视频的元信息。**同步**（`ureq` 是阻塞客户端）—— 调用方负责

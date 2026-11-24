@@ -52,10 +52,7 @@ use legion_core::video::VideoMeta;
 /// 所以 core 必须**自己再校验一遍**格式 —— 见 `video.rs` 的 `is_bv_id` 等。
 /// 这里的 `String` 原样往下递，不做任何清洗（清洗在边界那一侧，只有一处）。
 #[tauri::command]
-pub async fn video_meta(
-    provider: String,
-    id: String,
-) -> Result<VideoMeta, String> {
+pub async fn video_meta(provider: String, id: String) -> Result<VideoMeta, String> {
     tauri::async_runtime::spawn_blocking(move || {
         legion_core::video::fetch_meta(&provider, &id).map_err(|e| e.to_string())
     })
