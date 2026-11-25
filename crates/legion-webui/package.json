@@ -32,6 +32,7 @@
     "sync:pdfjs": "node scripts/sync-pdfjs-assets.mjs",
     "tauri": "tauri",
     "check:hljs": "node scripts/check-hljs-coverage.mjs",
+    "check:tailwind-classes": "node scripts/check-tailwind-classes.mjs",
     "tauri:dev": "tauri dev --features byok"
   },
   "dependencies": {

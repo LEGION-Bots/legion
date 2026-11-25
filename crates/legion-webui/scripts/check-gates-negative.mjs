@@ -33,6 +33,7 @@ const FIXTURE = join(ROOT, "src", "__gate-negative-fixture.svelte");
 const CSS_FIXTURE = join(ROOT, "src", "__gate-negative-fixture.css");
 const GATE = join(ROOT, "scripts", "check-tokens.mjs");
 const ICONS_GATE = join(ROOT, "scripts", "check-icons.mjs");
+const TAILWIND_GATE = join(ROOT, "scripts", "check-tailwind-classes.mjs");
 
 /**
  * 跑一次闸门，返回 { code, out }
@@ -777,6 +778,231 @@ withFixture(
     );
   }
 );
+
+// ══════════════════════════════════════════════════════════
+// T1–T9：`check-tailwind-classes.mjs`（#446 / #451）
+//
+// 背景：#446 —— `tw-animate-css` 没装，59 处动画类**全是死的**。
+// 这类错是零成本的：不报错、不影响构建、tsc 也看不出，只有真渲染才看得见。
+//
+// ⚠️ 同样用假 root（脚本复制进 `<tmp>/scripts/` ⇒ `ROOT=<tmp>`），
+//    不去动真 node_modules、不给闸门加测试专用开关。
+//
+// ⚠️ T8 是这份测试**最值钱的一条**：它锁住「两个来源」这个事实。
+//    写第一版探针时只扫 `@utility`，`animate-in` 当场被判「找不到来源」——
+//    Tailwind 4 里 `--animate-<name>` 自动生成 `animate-<name>`，
+//    这一族**根本不在 `@utility` 里**。没 T8 的话，谁都可以把第二个来源
+//    删掉，而所有断言依旧全绿。
+// ══════════════════════════════════════════════════════════
+
+/** 一份「够用」的假包 CSS：两个来源各一族（`@utility fade-in-*` + `--animate-in`） */
+const TL_FULL_PKG = `
+@utility fade-in{--tw-enter-opacity: 0;}
+@utility fade-in-*{--tw-enter-opacity: calc(--value(number)/100);}
+@utility zoom-in{--tw-enter-scale: 0;}
+@utility zoom-in-*{--tw-enter-scale: calc(--value(number)*1%);}
+@theme inline{--animate-in: enter .15s ease;--animate-out: exit .15s ease;}
+`;
+
+function makeFakeTailwindRoot({ pkgCss = null, srcText = null, pkgDirNoCss = false, emptyNodeModules = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ct451-"));
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  mkdirSync(join(dir, "src"), { recursive: true });
+  copyFileSync(TAILWIND_GATE, join(dir, "scripts", "check-tailwind-classes.mjs"));
+  if (srcText !== null) writeFileSync(join(dir, "src", "x.svelte"), srcText, "utf8");
+
+  /**
+   * ⚠️ T11 用：`node_modules` **在、但里面没有 tw-animate-css**。
+   *
+   * 这是另一种「不全」—— `existsSync(NODE_MODULES)` 为真，所以 U1（整个不存在）
+   * 放行；真正拦住的必须是 U2（包没装）。
+   *
+   * 没这个用例的话，U1 和 U2 只能靠**文案**区分，而 T1/T3 只卡「判据不可用」——
+   * 两层兜底任一层都满足它 ⇒ **U1 被删了也不会红**（变异 M2 实测就是这么漏的）。
+   */
+  if (emptyNodeModules) mkdirSync(join(dir, "node_modules"), { recursive: true });
+
+  const pkgDir = join(dir, "node_modules", "tw-animate-css");
+  if (pkgCss !== null || pkgDirNoCss) {
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({
+        name: "tw-animate-css",
+        version: "1.4.0",
+        main: "./dist/tw-animate.css",
+        exports: { ".": { style: "./dist/tw-animate.css" } },
+      }),
+      "utf8"
+    );
+  }
+  if (pkgCss !== null) {
+    mkdirSync(join(pkgDir, "dist"), { recursive: true });
+    writeFileSync(join(pkgDir, "dist", "tw-animate.css"), pkgCss, "utf8");
+  }
+  return dir;
+}
+
+function runFakeTailwindGate(dir) {
+  const gate = join(dir, "scripts", "check-tailwind-classes.mjs");
+  const r = spawnSync(process.execPath, [gate], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env },
+  });
+  return { code: r.status ?? 1, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+/** T1–T3：包根本不在（新建 worktree 的常态） */
+{
+  const dir = makeFakeTailwindRoot({ srcText: `<div class="animate-in fade-in-0"></div>\n` });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect("T1 缺 node_modules ⇒ 报「判据不可用」", r.out.includes("判据不可用"), r.out.slice(-700));
+    expect(
+      "T10 缺 node_modules ⇒ 点名「node_modules 整个不存在」（U1 专属文案，与 U2 区分开）",
+      r.out.includes("node_modules 整个不存在"),
+      r.out.slice(-700)
+    );
+    expect(
+      "T2 缺依赖时**不**报「找不到来源」（那条是假红 —— #977 的 --shadow-sm 就是这么被冤枉的）",
+      // ⚠️ 卡 A1 的完整表头，不卡「找不到来源」四个字 —— 兜底文案里也写类似的话，
+      //    只卡关键词会被自己的文案满足（#977 的 G6b 第一次就是这么写废的）。
+      !r.out.includes("处动画类在 tw-animate-css 里找不到来源"),
+      r.out.slice(-700)
+    );
+    expect("T3 缺 node_modules ⇒ 退码 1", r.code === 1, `exit=${r.code}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T4：包在，但**缺一族** ⇒ A1 必须红（证明判据不是死代码） */
+{
+  const dir = makeFakeTailwindRoot({
+    pkgCss: `@utility fade-in{--tw-enter-opacity: 0;}\n@utility fade-in-*{--tw-enter-opacity: .5;}\n`,
+    srcText: `<div class="fade-in-0 zoom-in-95"></div>\n`,
+  });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T4 包缺 zoom-in 族、源码用 zoom-in-95 ⇒ 报违规（A1 真能红）",
+      r.code === 1 && r.out.includes("处动画类在 tw-animate-css 里找不到来源") && r.out.includes("zoom-in-95"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+    expect(
+      "T4b 同一份里 fade-in-0 有来源 ⇒ **不**冤枉它（只报缺的那一族）",
+      // ⚠️ 卡裸类名，不卡带行号的形式 —— 违规行是
+      //    `  x.svelte:1  ${BOLD}zoom-in-95${OFF}`，**中间夹着 ANSI 码**，
+      //    写 `includes("x.svelte:1  fade-in-0")` 会永远为真（永远不可能红的假断言）。
+      //    `fade-in-0` 只可能出现在违规列表里（绿的时候不打印类名），所以卡裸名是安全的。
+      !r.out.includes("fade-in-0"),
+      r.out.slice(-700)
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T5：包在，但 CSS 里一个族都解析不出来（包换了产物形态） */
+{
+  const dir = makeFakeTailwindRoot({ pkgCss: `/* nothing here */\n`, srcText: `<div class="fade-in-0"></div>\n` });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T5 包里一个族都解析不到 ⇒ 判「不可用」，不是「类不存在」",
+      r.code === 1 && r.out.includes("判据不可用") && r.out.includes("一个动画族都没解析出来"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T6：健康路径 —— 包完整 + 源码用的都是包里有的 ⇒ 绿 */
+{
+  const dir = makeFakeTailwindRoot({
+    pkgCss: TL_FULL_PKG,
+    srcText: `<div class="data-open:animate-in data-closed:fade-in-0 zoom-in-95"></div>\n`,
+  });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect("T6 包完整 + 类都有来源 ⇒ 绿（退码 0）", r.code === 0, `exit=${r.code}\n${r.out.slice(-700)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T7：判据失去对象（源码里一个动画类都没有） */
+{
+  const dir = makeFakeTailwindRoot({ pkgCss: TL_FULL_PKG, srcText: `<div class="p-4 text-sm"></div>\n` });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T7 源码里一个动画类都没有 ⇒ 报「判据失去对象」并退码 1（防#737 那种「扫了几千行却一条没匹配上」）",
+      r.code === 1 && r.out.includes("判据失去对象"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T8：**第二来源**（`--animate-*`）不能少 —— 锁住「两个来源」这个事实 */
+{
+  const dir = makeFakeTailwindRoot({
+    pkgCss: `@theme inline{--animate-in: enter .15s ease;}\n`,
+    srcText: `<div class="animate-in"></div>\n`,
+  });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T8 只在 @theme 里给 --animate-in、源码用 animate-in ⇒ 绿（只扫 @utility 会在这里假红）",
+      r.code === 0 && r.out.includes("动画类校验通过"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T9：包在，但 CSS 产物路径对不上（包升级改了 dist） */
+{
+  const dir = makeFakeTailwindRoot({ pkgDirNoCss: true, srcText: `<div class="fade-in-0"></div>\n` });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T9 包在但 CSS 产物找不到 ⇒ 报「判据不可用」并点名找过的路径",
+      r.code === 1 && r.out.includes("判据不可用") && r.out.includes("tw-animate.css"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** T11：`node_modules` 在、但包里没有 tw-animate-css（U2 分支的独立覆盖） */
+{
+  const dir = makeFakeTailwindRoot({
+    emptyNodeModules: true,
+    srcText: `<div class="fade-in-0"></div>\n`,
+  });
+  try {
+    const r = runFakeTailwindGate(dir);
+    expect(
+      "T11 node_modules 在但包不在 ⇒ 点名「tw-animate-css 不存在」（U2，不是 U1）",
+      r.code === 1 && r.out.includes("判据不可用") && r.out.includes("node_modules/tw-animate-css 不存在"),
+      `exit=${r.code}\n${r.out.slice(-700)}`
+    );
+    expect(
+      "T11b 同一份里不说「整个不存在」（那是 U1 的话，说错了会害人去重装整个 node_modules）",
+      !r.out.includes("node_modules 整个不存在"),
+      r.out.slice(-700)
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // ════════════════════════════════════════════════════════════
 // 报告

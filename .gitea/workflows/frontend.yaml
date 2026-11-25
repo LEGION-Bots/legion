@@ -193,6 +193,18 @@ jobs:
       - name: check:hljs
         run: npm run check:hljs
 
+      # ⭐ 动画类纪律（#446 / #451）—— 「用了 tw-animate-css 的族，但包里没那个族」
+      #
+      # 这类错是**零成本的**：不报错、不影响构建、tsc 也看不出，只有真渲染才看得见
+      # （#446：没装 tw-animate-css，59 处动画类全是死的，藏了很久没人发现）。
+      #
+      # ⚠️ 它自带缺依赖兜底（缺 node_modules / 缺包 ⇒ 报「判据不可用」且退码 1），
+      #    所以**故意没给它加 `precheck:` 钩子** —— check-deps 只查 node_modules/.bin，
+      #    而这条闸门只 readFileSync、不需要 .bin。`.bin` 没了它照样能工作，
+      #    加钩子就是把能跑的东西拦下来（假闸门比没闸门更坏，#977）。
+      - name: check:tailwind-classes
+        run: npm run check:tailwind-classes
+
       # 单测（纯函数 / store 状态机，L1 层）
       - name: test
         run: npm test
