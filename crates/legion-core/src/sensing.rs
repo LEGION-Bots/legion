@@ -4007,6 +4007,13 @@ mod tests {
         format!("---\nname: {name}\ndescription: {desc}\n---\n\n正文（不该进感知块）\n")
     }
 
+    /// `md()` 的变体：frontmatter 里多塞几行（可见性开关的样本用）。
+    ///
+    /// `extra` 要自带结尾换行 —— 它直接插在 `---` 之前。
+    fn md_fm(name: &str, desc: &str, extra: &str) -> String {
+        format!("---\nname: {name}\ndescription: {desc}\n{extra}---\n\n正文（不该进感知块）\n")
+    }
+
     /// 造一个临时 skills 根。**铺的顺序就是 `read_dir` 会看到的顺序**（多数文件系统）。
     fn skill_root(files: &[(&str, String)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
@@ -4020,6 +4027,29 @@ mod tests {
 
     fn skill_sensor(root: &std::path::Path) -> SkillSensor {
         SkillSensor::new(Arc::new(FsSkillSource::new(root)), "~/.legion/skills")
+    }
+
+    /// 这本 skill 有没有被列进感知块 —— **按行首精确匹配那一段**。
+    ///
+    /// ⚠️ 不许用 `body.contains(name)`：子串匹配是假绿和假红的高发区。
+    /// 比如 `contains("no")` 会命中 `no-name-here`、也会命中正文里的任何一个
+    /// `no`（`missing_name_field_still_lists_by_dir_path` 那本就叫 `no-name-here`）。
+    /// 渲染形状是 `- <名字> — <首句>`，所以用 `- <名字> ` 卡行首。
+    ///
+    /// ## ⚠️ 必须 `trim_start()` —— 多行值是缩进的
+    ///
+    /// 感知块是一行一个 key、下面是缩进的多行值：
+    ///
+    /// ```text
+    /// skills（1 本，根 ……）：
+    ///   - ctl-visible — 对照组：什么都没声明
+    /// ```
+    ///
+    /// 第一版没 trim，三条新测试全红在「对照组没出现」—— 红的是**这个辅助函数**，
+    /// 不是被测行为。假红比假绿安全，但它同样会让别人以为发现了 bug。
+    fn listed_in(body: &str, name: &str) -> bool {
+        let needle = format!("- {name} ");
+        body.lines().any(|l| l.trim_start().starts_with(&needle))
     }
 
     #[test]
@@ -4189,6 +4219,167 @@ mod tests {
         let d = skill_root(&[("plain", md("plain", "什么都没声明"))]);
         let body = &skill_sensor(d.path()).read()[0].1;
         assert!(body.contains("- plain"), "{body}");
+    }
+
+    /// ⭐⭐ **契约：`user-invocable` 只认字面量 `false` 这个词。**
+    ///
+    /// ## ⚠️ 这条守的不是「实现对」，是「实现不许偷偷变聪明」
+    ///
+    /// 判定只有一句（见 `hidden` 那段）：
+    ///
+    /// ```text
+    /// frontmatter_field(fm, "user-invocable").map(|v| v.eq_ignore_ascii_case("false"))
+    /// ```
+    ///
+    /// 于是 `no` / `0` / `off` —— YAML 里都是合法的假值、写的人真会这么写 ——
+    /// **不算隐藏**，那本 skill 照样出现在 prompt 里。失败还是静默的：
+    /// 文件在、目录在、`ls` 看得见，作者只会以为自己藏好了。
+    ///
+    /// 哪天有人「顺手改进」成 YAML 布尔解析（这个念头很自然），
+    /// `no` / `0` / `off` 这三条会立刻红 —— **那不是回归，是提醒
+    /// `docs/skill-spec.md` §8 那张表得跟着改，否则 spec 在骗人。**
+    ///
+    /// ## 反向验证（造过的假实现，实测过的）
+    ///
+    /// `.map(|v| v.eq_ignore_ascii_case("false"))` 改成
+    /// `.map(|v| matches!(v, "false" | "no" | "off" | "0"))`（往 YAML 布尔靠）
+    /// ⇒ 下面 `no` / `0` / `off` 三条直接红。
+    ///
+    /// ⚠️ 别拿 `starts_with('f')` 做这个验证 —— 那个假实现**不会让这条测试红**
+    /// （`no` / `off` 压根不以 `f` 开头），只会得出「测试没问题」的假结论。
+    #[test]
+    fn user_invocable_accepts_only_literal_false() {
+        let d = skill_root(&[
+            ("ctl-visible", md("ctl-visible", "对照组：什么都没声明")),
+            (
+                "uf-lower",
+                md_fm("uf-lower", "字面 false", "user-invocable: false\n"),
+            ),
+            (
+                "uf-title",
+                md_fm("uf-title", "首字母大写", "user-invocable: False\n"),
+            ),
+            (
+                "uf-upper",
+                md_fm("uf-upper", "全大写", "user-invocable: FALSE\n"),
+            ),
+            (
+                "uf-quoted",
+                md_fm("uf-quoted", "带引号", "user-invocable: \"false\"\n"),
+            ),
+            (
+                "nv-no",
+                md_fm("nv-no", "YAML 假值 no", "user-invocable: no\n"),
+            ),
+            (
+                "nv-zero",
+                md_fm("nv-zero", "YAML 假值 0", "user-invocable: 0\n"),
+            ),
+            (
+                "nv-off",
+                md_fm("nv-off", "YAML 假值 off", "user-invocable: off\n"),
+            ),
+            ("nv-true", md_fm("nv-true", "真", "user-invocable: true\n")),
+        ]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+
+        // ⚠️ 先立「这个函数会列人」。少了这一行，一个「全藏」的实现也能把
+        // 下面八条断言全变成绿的 —— 那就成了空转。
+        assert!(
+            listed_in(body, "ctl-visible"),
+            "对照组没出现，下面几条都是空转：{body}"
+        );
+
+        for n in ["uf-lower", "uf-title", "uf-upper", "uf-quoted"] {
+            assert!(
+                !listed_in(body, n),
+                "`{n}` 写的是字面 false（大小写 / 引号变体），必须藏：{body}"
+            );
+        }
+        for n in ["nv-no", "nv-zero", "nv-off"] {
+            assert!(
+                listed_in(body, n),
+                "`{n}` 不是 `false` 这个词 ⇒ spec §8 说它可见。要是它被藏了，说明判定变宽了，\
+                 spec 得跟着改：{body}"
+            );
+        }
+        // `true` 本来就不藏。它在这里是「另一面」的锚：判定一旦写成
+        // 「找不到 false 就藏」，只有它和 ctl-visible 会活下来，一眼看出改了哪。
+        assert!(listed_in(body, "nv-true"), "`true` 当然可见：{body}");
+    }
+
+    /// ⭐ **契约：流式写法 `metadata: {internal: true}` 不被认。**
+    ///
+    /// `nested_flag_true` 是逐行缩进解析（`metadata:` 单独一行，下一行缩进里找
+    /// `internal:`），所以 YAML 里很常见的流式写法**不生效**。
+    ///
+    /// ⚠️ 这条断言的方向是「**不许**认」—— 看着别扭，但它守的是：哪天有人给
+    /// `nested_flag_true` 加一条流式正则，这条会红，提醒他 §8 那张表和
+    /// 「静默的坑」那段得一起改（流式一旦被认，某些原本可见的 skill 会突然消失）。
+    #[test]
+    fn metadata_flow_style_is_not_recognized() {
+        let d = skill_root(&[
+            ("ctl-visible", md("ctl-visible", "对照组：什么都没声明")),
+            (
+                "ctl-block",
+                md_fm(
+                    "ctl-block",
+                    "块内写法（认）",
+                    "metadata:\n  internal: true\n",
+                ),
+            ),
+            (
+                "flow-style",
+                md_fm(
+                    "flow-style",
+                    "流式写法（不认）",
+                    "metadata: {internal: true}\n",
+                ),
+            ),
+        ]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+
+        assert!(listed_in(body, "ctl-visible"), "对照组：{body}");
+        assert!(
+            !listed_in(body, "ctl-block"),
+            "块内写法必须藏（`metadata:` 换行 + 缩进的 `internal: true`）：{body}"
+        );
+        assert!(
+            listed_in(body, "flow-style"),
+            "流式写法**不认** ⇒ 可见。它被藏了，说明解析变宽了，§8 那张表要改：{body}"
+        );
+    }
+
+    /// ⭐ **契约：点号扁平写法 `metadata.internal: true` 不被认。**
+    ///
+    /// 同上的另一面。`nested_flag_true` 只认「`metadata:` 单独一行 + 缩进子键」，
+    /// 点号把两层压成一行，`strip_prefix("metadata")` 拿到的是 `.internal: true`，
+    /// 不以 `:` 开头 ⇒ 这一节根本没进入。
+    #[test]
+    fn metadata_dotted_key_is_not_recognized() {
+        let d = skill_root(&[
+            ("ctl-visible", md("ctl-visible", "对照组：什么都没声明")),
+            (
+                "ctl-block",
+                md_fm(
+                    "ctl-block",
+                    "块内写法（认）",
+                    "metadata:\n  internal: true\n",
+                ),
+            ),
+            (
+                "dotted",
+                md_fm("dotted", "点号扁平（不认）", "metadata.internal: true\n"),
+            ),
+        ]);
+        let body = &skill_sensor(d.path()).read()[0].1;
+
+        assert!(listed_in(body, "ctl-visible"), "对照组：{body}");
+        assert!(!listed_in(body, "ctl-block"), "块内写法必须藏：{body}");
+        assert!(
+            listed_in(body, "dotted"),
+            "点号写法**不认** ⇒ 可见。它被藏了，说明解析变宽了，§8 那张表要改：{body}"
+        );
     }
 
     /// 一本都没装 ⇒ **一个字都不注入**（同 `mcp` 的空清单分支）。
