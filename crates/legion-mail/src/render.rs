@@ -96,6 +96,24 @@ pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
         opts.inbox_tool, pack.pack_id, opts.send_tool
     ));
 
+    // ⭐ 「**叫醒 ≠ 要你回**」—— 缺省是 `expects_reply = false`（知会），
+    //    所以「被叫醒但没人等你回」是**常态**。不说这句话，agent 会按
+    //    「被叫醒 = 有活」的直觉回一封，而缺省设计就白费了。
+    //
+    // ⚠️ 这句话只能由**发信人的声明**决定 —— 不能按 `to` / `cc` 推导。
+    //    那是替发信人做决定（渲染层没这个权），也跟 `VisibleMessage.expects_reply` 两套口径。
+    let asks = pack.items.iter().filter(|i| i.expects_reply).count();
+    out.push_str(&if asks == 0 {
+        "\n这批信都是**知会**：没有一封在等你的回信，读过就行。\n".to_string()
+    } else if asks == total {
+        format!("\n这 {asks} 封都在等你的回信。\n")
+    } else {
+        format!(
+            "\n其中 {asks} 封发信人在等你回信，其余 {} 封只是知会（不必回）。\n",
+            total - asks
+        )
+    });
+
     out
 }
 
@@ -171,7 +189,16 @@ mod tests {
             attempts: 0,
             next_try_at: None,
             last_error: None,
+            // 大部分测试只关心渲染形状，不管发信人要不要回
+            expects_reply: false,
         }
+    }
+
+    /// 发信人**在等回信**的那一封。
+    fn asking(from: &str, subject: &str, id: &str) -> PendingItem {
+        let mut it = item(from, subject, id);
+        it.expects_reply = true;
+        it
     }
 
     fn pack(items: Vec<PendingItem>) -> DeliveryPack {
@@ -258,5 +285,77 @@ mod tests {
         assert_eq!(MARKER, "【传呼】");
         let out = render_pack(&pack(vec![item("er@legion.local", "x", "m_1")]));
         assert!(out.starts_with(MARKER), "首行必须是标记：{out}");
+    }
+
+    /// ⭐ 「**叫醒 ≠ 要你回**」—— 摘要末尾必须说清这批里有几封在等人回。
+    ///
+    /// 缺省是 `expects_reply = false`，所以「被叫醒但没人等你回」是**常态**。
+    /// 不说这句话，agent 会按「被叫醒 = 有活」的直觉回一封，
+    /// 于是缺省不欠回的设计完全白费。
+    ///
+    /// ⚠️ **这条测试被负向验证打回过一次**（2026-11-25）。原版断言只查了
+    /// `contains("知会")` 和 `contains("不必回")` —— 而混合分支的输出
+    /// 「其中 0 封发信人在等你回信，其余 2 封只是知会（不必回）」两个词都有。
+    /// 于是「全是知会」那一支被删掉后输出变成「其中 0 封…」，句子已经坏了，
+    /// 测试却全绿。⇒ 断言必须能区分**哪一支**，不能只凑关键词。
+    #[test]
+    fn pack_says_how_many_are_asking() {
+        // ① 全是知会 —— 必须用「这批信都是」那一支
+        let out = render_pack(&pack(vec![
+            item("er@legion.local", "a", "m_1"),
+            item("er@legion.local", "b", "m_2"),
+        ]));
+        assert!(out.contains("这批信都是"), "全是知会时得用那一支：{out}");
+        assert!(
+            out.contains("不必回") || out.contains("读过就行"),
+            "得说清不用回：{out}"
+        );
+        // ⚠️ 反向断言：「其中 0 封…」是把全知会错落到混合支，句子已经坏了
+        assert!(
+            !out.contains("其中"),
+            "只有两封要么全知会要么全在等，不该用「其中」：{out}"
+        );
+        assert!(
+            !out.contains("0 封"),
+            "不该出现「0 封」这句——那是分支错的症状：{out}"
+        );
+
+        // ② 全在等
+        let out = render_pack(&pack(vec![
+            asking("er@legion.local", "a", "m_1"),
+            asking("er@legion.local", "b", "m_2"),
+        ]));
+        assert!(out.contains("2 封都在等你的回信"), "{out}");
+        assert!(!out.contains("知会"), "全是待回时不该反过来提知会：{out}");
+        assert!(!out.contains("其中"), "全是待回时不该用「其中」：{out}");
+
+        // ③ 混合 —— 两个数字都得对
+        let out = render_pack(&pack(vec![
+            asking("er@legion.local", "a", "m_1"),
+            item("er@legion.local", "b", "m_2"),
+        ]));
+        assert!(out.contains("其中 1 封发信人在等你回信"), "{out}");
+        assert!(out.contains("其余 1 封只是知会"), "{out}");
+        // ⚠️ 混合支必须真的说「其中」，不能掉回全知会那句
+        assert!(
+            !out.contains("这批信都是"),
+            "有 1 封在等就说不得「这批信都是知会」：{out}"
+        );
+    }
+
+    /// ⚠️ 这条守的是「**不能按 role 推导**」：
+    ///
+    /// 同一封信，`to` 的人与 `cc` 的人看到的那句话必须**一模一样** ——
+    /// 因为它是发信人的声明，不是我们对「你想不想让他回」的猜测。
+    ///
+    /// 曾经写过一版：`to` 算欠回、`cc` 不算。那叫**替发信人做决定**，
+    /// 而且它把一句元信息变成了规则。
+    #[test]
+    fn asking_count_does_not_depend_on_recipient_role() {
+        // 一封只有 cc 收件人的信，发信人说了在等回信 —— 照样算「在等」
+        let mut it = item("er@legion.local", "a", "m_1");
+        it.expects_reply = true;
+        let out = render_pack(&pack(vec![it]));
+        assert!(out.contains("都在等你的回信"), "cc 也照样算：{out}");
     }
 }

@@ -412,6 +412,67 @@ fn send_msg_schema_exposes_disposition() {
     }
 }
 
+/// `send_msg` 的 schema 里必须有 `expects_reply`，且它在 `required` 里。
+///
+/// ## 为什么「在 `required` 里」比「在 `properties` 里」重要
+///
+/// `properties` 只决定模型**能不能**填；`required` 决定它第**一遍**填不填。
+/// 缺了 `required`：模型第一次不写 → 工具报错 → 它才回头补，
+/// 每次发信都多一轮 turn（而且它可能把「多一轮」归因为「这个工具麻烦」）。
+///
+/// 而「必填」在这里的收益不只是填对了 —— 它**把决策定在写信那一刻**：
+/// 「你需不需要对方回信」是一个必须在发信前想清楚的问题，
+/// 允许缺省就等于允许不想。
+///
+/// ⚠️ 库层 `mail_message.expects_reply` 是有 `DEFAULT 0` 的（SQLite 的技术需要），
+/// 所以「库层有缺省」看起来跟「API 层必填」矛盾。它们不矛盾：
+/// 一个是 **DDL**（旧行得有值可填），一个是 **契约**（调用点得表态）。
+/// 这条测试守的是**契约**那边。
+#[test]
+fn send_msg_schema_requires_expects_reply() {
+    let home = std::env::temp_dir().join(format!("legion-coverage-er-{}", std::process::id()));
+    let set = legion_toolset(ToolDeps::new(full_scope(&home)));
+    let spec = set
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "send_msg")
+        .expect("send_msg 该在工具表里");
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&spec.parameters).expect("parameters 必须是合法 JSON");
+
+    let prop = schema
+        .get("properties")
+        .and_then(|p| p.get("expects_reply"))
+        .unwrap_or_else(|| panic!("schema 里没有 expects_reply —— agent 看不见这个参数：{schema}"));
+    assert_eq!(
+        prop.get("type").and_then(|t| t.as_str()),
+        Some("boolean"),
+        "它得是 boolean：{prop}"
+    );
+
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        required.contains(&"expects_reply"),
+        "`expects_reply` 必须在 required 里 —— 只写在 properties 里等于「可填可不填」，\
+         模型第一遍就不写，每次发信都多一轮报错才知道要填：{required:?}"
+    );
+
+    // 描述得说清它**不改投递**，否则 agent 会以为它跟 disposition 是一回事
+    let desc = prop
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or_default();
+    assert!(
+        desc.contains("不改投递") || desc.contains("不改投"),
+        "描述得区分两个控制点，否则 agent 会拿它当 disposition 的别名：{desc}"
+    );
+}
+
 ///
 /// 上面那几条测试验的是「集合关系」，这条验的是**具体名字**：
 /// 万一有人把两条声明一起删了，集合关系反而「一致」（都少了），

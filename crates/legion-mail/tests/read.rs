@@ -81,6 +81,7 @@ fn deliver(db: &Db, message_id: &str, addr: &str, pack_id: Option<&str>) {
                         attempts: 0,
                         next_try_at: None,
                         last_error: None,
+                        expects_reply: false,
                     })
                 },
             )?)

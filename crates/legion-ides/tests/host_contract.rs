@@ -1713,6 +1713,10 @@ mod prompt {
             ("disposition", "得说出参数名，否则 agent 不知道有这个开关"),
             ("over", "得说出「说完了」用哪个值"),
             ("needs_reply", "收件人靠这个判断要不要再回"),
+            (
+                "expects_reply",
+                "发信人得知道这个必填项 —— 不然只能从报错里现学，而那是本来可以提前说清的决策",
+            ),
         ] {
             assert!(
                 section.contains(word),

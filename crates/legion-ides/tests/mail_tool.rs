@@ -138,6 +138,7 @@ async fn from_is_filled_by_platform_not_by_argument() {
             serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "测试",
+                "expects_reply": false,
                 "body": "正文",
                 // ⚠️ 下面这个是攻击面：伪造的发件人必须被无视
                 "from": "someone-else@legion.local",
@@ -172,6 +173,7 @@ async fn group_send_writes_one_message_many_recipients() {
                 "cc": ["shi@legion.local"],
                 "bcc": ["yan@legion.local"],
                 "subject": "群发",
+                "expects_reply": false,
                 "body": "正文",
             }),
         )
@@ -221,6 +223,7 @@ async fn duplicate_recipient_is_merged_and_reported() {
             serde_json::json!({
                 "to": ["ADE@legion.local", "ade@legion.local"],
                 "subject": "重复",
+                "expects_reply": false,
                 "body": "正文",
             }),
         )
@@ -245,6 +248,7 @@ async fn to_wins_over_cc_for_the_same_person() {
             "to": ["ade@legion.local"],
             "cc": ["ade@legion.local"],
             "subject": "同时 to 和 cc",
+            "expects_reply": false,
             "body": "正文",
         }),
     )
@@ -270,6 +274,7 @@ async fn public_address_rejects_the_whole_letter() {
                 "to": ["ade@legion.local"],
                 "cc": ["someone@qq.com"],
                 "subject": "混了公网",
+                "expects_reply": false,
                 "body": "正文",
             })
             .to_string(),
@@ -295,6 +300,7 @@ async fn missing_to_is_an_error() {
             &serde_json::json!({
                 "cc": ["ade@legion.local"],
                 "subject": "没有 to",
+                "expects_reply": false,
                 "body": "正文",
             })
             .to_string(),
@@ -313,6 +319,7 @@ async fn unknown_parent_is_an_error() {
             &serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "回一封不存在的信",
+                "expects_reply": false,
                 "body": "正文",
                 "in_reply_to": "m_不存在",
             })
@@ -331,7 +338,7 @@ async fn reply_joins_the_same_thread() {
     let first = parse(
         &call(
             &send_tool(&me),
-            serde_json::json!({"to": ["ade@legion.local"], "subject": "话题", "body": "第一封"}),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "话题", "body": "第一封", "expects_reply": false}),
         )
         .await,
     );
@@ -341,6 +348,7 @@ async fn reply_joins_the_same_thread() {
             serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "re: 话题",
+                "expects_reply": false,
                 "body": "第二封",
                 "in_reply_to": first["message_id"],
             }),
@@ -356,7 +364,7 @@ async fn reply_joins_the_same_thread() {
 async fn bad_address_error_tells_you_the_shape() {
     let me = scope("xiaoyue");
     let err = send_tool(&me)
-        .call(&serde_json::json!({"to": ["ade"], "subject": "s", "body": "b"}).to_string())
+        .call(&serde_json::json!({"to": ["ade"], "subject": "s", "body": "b", "expects_reply": false}).to_string())
         .await
         .expect_err("`ade` 不是地址");
     let msg = format!("{err:#}");
@@ -378,12 +386,12 @@ async fn inbox_says_how_many_are_still_queued() {
     // 两封都还在排队
     let _ = call(
         &send_tool(&me),
-        serde_json::json!({"to": ["ade@legion.local"], "subject": "A", "body": "x"}),
+        serde_json::json!({"to": ["ade@legion.local"], "subject": "A", "body": "x", "expects_reply": false}),
     )
     .await;
     let _ = call(
         &send_tool(&me),
-        serde_json::json!({"to": ["ade@legion.local"], "subject": "B", "body": "y"}),
+        serde_json::json!({"to": ["ade@legion.local"], "subject": "B", "body": "y", "expects_reply": false}),
     )
     .await;
 
@@ -430,6 +438,7 @@ async fn inbox_never_leaks_bcc_to_to_recipients() {
             "to": ["ade@legion.local"],
             "bcc": ["yan@legion.local"],
             "subject": "有密送",
+            "expects_reply": false,
             "body": "正文",
         }),
     )
@@ -460,7 +469,7 @@ async fn inbox_returns_inline_body() {
 
     let _ = call(
         &send_tool(&me),
-        serde_json::json!({"to": ["ade@legion.local"], "subject": "S", "body": "正文在这"}),
+        serde_json::json!({"to": ["ade@legion.local"], "subject": "S", "body": "正文在这", "expects_reply": false}),
     )
     .await;
     deliver_all(&db, "ade@legion.local");
@@ -484,14 +493,14 @@ async fn pack_id_narrows_to_one_delivery() {
 
     let _ = call(
         &send_tool(&me),
-        serde_json::json!({"to": ["ade@legion.local"], "subject": "第一批", "body": "1"}),
+        serde_json::json!({"to": ["ade@legion.local"], "subject": "第一批", "body": "1", "expects_reply": false}),
     )
     .await;
     let _first_pack = deliver_all(&db, "ade@legion.local");
 
     let _ = call(
         &send_tool(&me),
-        serde_json::json!({"to": ["ade@legion.local"], "subject": "第二批", "body": "2"}),
+        serde_json::json!({"to": ["ade@legion.local"], "subject": "第二批", "body": "2", "expects_reply": false}),
     )
     .await;
     let second_pack = deliver_all(&db, "ade@legion.local");
@@ -537,7 +546,7 @@ async fn omitted_disposition_is_derived_and_reported() {
     let out = parse(
         &call(
             &send_tool(&me),
-            serde_json::json!({"to": ["ade@legion.local"], "subject": "s", "body": "b"}),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "s", "body": "b", "expects_reply": false}),
         )
         .await,
     );
@@ -558,7 +567,7 @@ async fn explicit_over_says_nobody_gets_woken() {
     let first = parse(
         &call(
             &send_tool(&me),
-            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗"}),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗", "expects_reply": false}),
         )
         .await,
     );
@@ -574,6 +583,7 @@ async fn explicit_over_says_nobody_gets_woken() {
             serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "回",
+                "expects_reply": false,
                 "body": "就这样",
                 "in_reply_to": parent,
                 "disposition": "over",
@@ -619,6 +629,7 @@ async fn over_without_parent_is_rejected() {
             &serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "s",
+                "expects_reply": false,
                 "body": "b",
                 "disposition": "over",
             })
@@ -654,6 +665,7 @@ async fn unknown_disposition_is_rejected() {
             &serde_json::json!({
                 "to": ["ade@legion.local"],
                 "subject": "s",
+                "expects_reply": false,
                 "body": "b",
                 "disposition": "overs",
             })
@@ -669,11 +681,16 @@ async fn unknown_disposition_is_rejected() {
     assert!(roster.is_empty(), "报错了就什么都不该落库：{roster:?}");
 }
 
-/// 读侧：收到 `over` 的信，`needs_reply` 必须是 false。
+/// 读侧：`needs_reply` 必须把**发信人声明的那句话**原样带出来。
 ///
 /// 这条跟上面 `explicit_over_says_nobody_gets_woken` 是**成对**的：
-/// 一条守「对方不被叫醒」，一条守「他醒来自己查时能看出不用回」。
+/// 一条守「对方不被叫醒」，一条守「他醒来自己查时能看出欠不欠回」。
 /// 只做前者，手动打开 inbox 的人/agent 仍然会把 `over` 当成一句待回的话。
+///
+/// ⚠️ **这条测试的断言看起来没变，含义变了**（2026-11-25）：
+/// 以前 `needs_reply: true` 是「`disposition` 推导出来的」；
+/// 现在是「发信人写了 `expects_reply: true`」。
+/// 两者不再联动 —— 四格组合的验证见 `needs_reply_follows_the_declaration_only`。
 #[tokio::test]
 async fn inbox_shows_disposition_and_needs_reply() {
     let me = scope("xiaoyue");
@@ -683,7 +700,8 @@ async fn inbox_shows_disposition_and_needs_reply() {
     let first = parse(
         &call(
             &send_tool(&me),
-            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗"}),
+            // 发信人明说「我在等你回」（`disposition` 缺省 ⇒ reply，照常叫醒）
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗", "expects_reply": true}),
         )
         .await,
     );
@@ -694,6 +712,7 @@ async fn inbox_shows_disposition_and_needs_reply() {
         serde_json::json!({
             "to": ["ade@legion.local"],
             "subject": "回",
+            "expects_reply": false,
             "body": "就这样",
             "in_reply_to": parent,
             "disposition": "over",
@@ -721,12 +740,213 @@ async fn inbox_shows_disposition_and_needs_reply() {
         .unwrap_or_else(|| panic!("没找到那封 over：{got}"));
 
     assert_eq!(over_one["disposition"], "over", "{over_one}");
-    assert_eq!(over_one["needs_reply"], false, "{over_one}");
+    assert_eq!(
+        over_one["needs_reply"], false,
+        "发信人声明了不欠回：{over_one}"
+    );
 
     let ask = msgs
         .iter()
         .find(|m| m["subject"] == "问")
         .expect("有那封问");
     assert_eq!(ask["disposition"], "reply", "{ask}");
-    assert_eq!(ask["needs_reply"], true, "{ask}");
+    assert_eq!(ask["needs_reply"], true, "发信人明说了他在等回信：{ask}");
+}
+
+/// ⚠️ `expects_reply` **必填**：不传就得停在这里重新想一下。
+///
+/// # 为什么这一条值得单独一条测试
+///
+/// 它有**两个**失败方向，而且都不是编译期的：
+///
+/// 1. 偷偷给了缺省（`unwrap_or(false)`）⇒ 遗忘的信静默变成「不必回」，
+///    事情悬着，而两边日志都是干净的；
+/// 2. 把 shape 写太窄（只收 `Bool`）⇒ 模型写 `"true"` 就报错，
+///    而那是它一直在用的写法 —— 多报两次之后它就 `expects_reply` 也不写了。
+///
+/// 第二种失败比第一种「好」：能看见。但它同样会让 agent 绕开这个字段。
+#[tokio::test]
+async fn expects_reply_is_required() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let tool = send_tool(&me);
+
+    // 不传 ⇒ 报错，且文案要问出那个**决定**，不能只说「缺参数」
+    let err = tool
+        .call(
+            &serde_json::json!({"to": ["ade@legion.local"], "subject": "s", "body": "b"})
+                .to_string(),
+        )
+        .await
+        .expect_err("不传 expects_reply 必须报错");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("expects_reply") && msg.contains("回信"),
+        "报错得点名这个字段、并问出那句话：{msg}"
+    );
+
+    // ⚠️ 报错就什么都不该落库 —— 否则就是「拒了但信已经到了」
+    let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
+    assert!(roster.is_empty(), "报错了就什么都不该落库：{roster:?}");
+
+    // 字符串 `"true"` / `"false"` 也收 —— 模型一直在这么写
+    for (raw, want) in [("true", true), ("false", false)] {
+        let got = parse(
+            &call(
+                &tool,
+                serde_json::json!({
+                    "to": ["er@legion.local"],
+                    "subject": "s",
+                    "body": "b",
+                    "expects_reply": raw,
+                }),
+            )
+            .await,
+        );
+        assert_eq!(got["expects_reply"], want, "字符串形式要收：{got}");
+    }
+
+    // 不认识的词 ⇒ 报错，**不默认成 false**
+    let bad = tool
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "s",
+                "body": "b",
+                "expects_reply": "maybe",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("认不出的值必须报错，不能默认成 false");
+    assert!(format!("{bad:#}").contains("maybe"), "得回显收到的值");
+}
+
+/// ⭐ 两个控制点**互相独立**：`disposition`（叫醒）与 `expects_reply`（欠不欠回）。
+///
+/// 四格都得有意义 —— 少一格就是「一个值回答两个问题」的病又回来了。
+///
+/// | disposition | expects_reply | 叫醒 | needs_reply | 意味 |
+/// |---|---|---|---|---|
+/// | 缺省（reply） | true | ✓ | true | 叫醒你，并且我在等你 |
+/// | 缺省（reply） | false | ✓ | false | **缺省格**：叫醒你，但你不欠回 |
+/// | ack | true | ✗ | true | 不急，但你打开 inbox 会看到我还等着 |
+/// | ack | false | ✗ | false | 不叫醒，也不欠回 |
+///
+/// ⚠️ 第三格是这次改动之前**不存在**的那一格：旧实现里「不叫醒」蕴含「不用回」，
+/// 于是「我说完了，但还有一个问题等你答」根本表达不出来。
+#[tokio::test]
+async fn needs_reply_follows_the_declaration_only() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let ade = other_scope("ade", &db);
+    let er = other_scope("er", &db);
+    let shi = other_scope("shi", &db);
+    let cet = other_scope("cet", &db);
+
+    // ① 缺省 disposition + true
+    let sent = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"], "subject": "A", "body": "x", "expects_reply": true
+            }),
+        )
+        .await,
+    );
+    assert_eq!(sent["disposition"], "reply", "{sent}");
+    assert_eq!(sent["wakes_recipient"], true, "{sent}");
+    assert_eq!(sent["expects_reply"], true, "{sent}");
+    // ⭐ 发信人当场看得见自己声明了什么 —— 填错就在这一秒发现
+    assert!(
+        sent["message"].as_str().unwrap().contains("我在等你回信"),
+        "返回值要回显刚声明的那句话：{sent}"
+    );
+
+    // ② 缺省 disposition + false（**缺省格**）
+    let sent = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["er@legion.local"], "subject": "B", "body": "x", "expects_reply": false
+            }),
+        )
+        .await,
+    );
+    assert_eq!(sent["disposition"], "reply", "{sent}");
+    assert_eq!(
+        sent["wakes_recipient"], true,
+        "⚠️ false 不改投递 —— 信照投、人照叫：{sent}"
+    );
+    assert!(
+        sent["message"].as_str().unwrap().contains("不必回"),
+        "{sent}"
+    );
+
+    // ③ ack + true（**之前不存在的那一格**）
+    let sent = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["shi@legion.local"], "subject": "C", "body": "x",
+                "disposition": "ack", "expects_reply": true
+            }),
+        )
+        .await,
+    );
+    assert_eq!(sent["wakes_recipient"], false, "{sent}");
+    assert_eq!(sent["expects_reply"], true, "{sent}");
+
+    // ④ ack + false
+    let _ = call(
+        &send_tool(&me),
+        serde_json::json!({
+            "to": ["cet@legion.local"], "subject": "D", "body": "x",
+            "disposition": "ack", "expects_reply": false
+        }),
+    )
+    .await;
+
+    // ── 投递：reply 两封进包，ack 两封静默送达 ──
+    //
+    // ⚠️ 泵名单只能有两个 —— `ack` 的信进去就等于叫醒，
+    //    而那封的 `expects_reply` 是不是 true 都**不能**影响这件事。
+    let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
+    assert_eq!(
+        roster.len(),
+        2,
+        "只有 reply 的两封进泵名单，ack+true 也不能进：{roster:?}"
+    );
+
+    for who in ["ade@legion.local", "er@legion.local"] {
+        let _ = deliver_all(&db, who);
+    }
+    let settled = legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs())
+        .expect("静默送达 ack");
+    assert_eq!(settled, 2, "ack 的两封要静默送达（「不叫醒」≠「不投」）");
+
+    // ── 四格逐个对 ──
+    for (viewer, subject, want_wakes, want_needs) in [
+        (&ade, "A", true, true),
+        (&er, "B", true, false),
+        (&shi, "C", false, true),
+        (&cet, "D", false, false),
+    ] {
+        let got = parse(&call(&inbox_tool(viewer), serde_json::json!({})).await);
+        let m = got["messages"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["subject"] == subject))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} 没收到 {subject}：{got}",
+                    viewer.agent_id().unwrap_or("?")
+                )
+            });
+        assert_eq!(
+            m["needs_reply"], want_needs,
+            "{subject} 这封的 needs_reply 只能是发信人声明的：{m}"
+        );
+        let wakes = m["disposition"] != "ack";
+        assert_eq!(wakes, want_wakes, "{subject} 的 disposition：{m}");
+    }
 }

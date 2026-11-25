@@ -53,6 +53,56 @@ fn req_str(v: &serde_json::Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("缺 `{key}`（必填，且不能是空串）"))
 }
 
+/// 必填的布尔 —— **没有缺省**。
+///
+/// # ⚠️ 为什么这个必须表态，`disposition` 却可以缺省
+///
+/// 两个字段错的代价不对称：
+///
+/// | 字段 | 缺省的后果 | 看得见吗 |
+/// |---|---|---|
+/// | `disposition` | 走结构推导（首发 / 回信），错了只是多一条噪音 | 可见 |
+/// | `expects_reply` | 当成「不必回」，**事情悬着没人回** | 不可见 |
+///
+/// 缺省只该给「最坏情况看得见」的字段。这个字段错了是**静默丢失**那一族。
+///
+/// 而且「必填」的收益不只是填对了 —— 它**把决策定在写信那一刻**：
+/// 模型先拿到一个「缺 `expects_reply`」的报错，被迫想一下要不要人回，
+/// 而不是事后再想起来。
+///
+/// ⚠️ 报错文案写成**决定句**，不写成**校验句** ——
+/// 「你要不要对方回信？」比「`expects_reply` 是必填项」快得多。
+fn req_bool(v: &serde_json::Value, key: &str) -> Result<bool> {
+    match v.get(key) {
+        Some(serde_json::Value::Bool(b)) => Ok(*b),
+        // ⚠️ 字符串 `"true"` / `"false"` 也收：模型经常这么写，
+        //    为形状报错等于罚一个合理的直觉。但**不认识的词报错**，
+        //    不默认成 false —— 那正是静默丢失那条路。
+        Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            other => anyhow::bail!(
+                "`{key}` 只能是 true 或 false，收到 {other:?}。\n\
+                 问自己一句：**我需要对方回信吗？**\n\
+                 · true  —— 我在等他回答（他会在 inbox 里看到 needs_reply=true）\n\
+                 · false —— 知会一下，他读过就行（needs_reply=false）"
+            ),
+        },
+        Some(other) => anyhow::bail!("`{key}` 应该是 true / false，收到 {other}"),
+        None => anyhow::bail!(
+            "缺 `{key}`（必填）。\n\
+             问自己一句：**我需要对方回信吗？**\n\
+             · true  —— 我在等他回答（他会在 inbox 里看到 needs_reply=true）\n\
+             · false —— 知会一下，他读过就行（needs_reply=false）\n\
+             ⚠️ 这一项没有缺省值：忘填了就得重新想一下。\n\
+             ⚠️ 它跟 `disposition` **不是一回事**：\n\
+             disposition 管「要不要叫醒他」（邮局的投递规则），\n\
+             expects_reply 管「他欠不欠你回信」（给他看的一句话）。\n\
+             「不叫醒」不等于「不用回」；「叫醒」也不等于「要你回」。"
+        ),
+    }
+}
+
 fn opt_str(v: &serde_json::Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -206,6 +256,8 @@ impl Tool for LegionSendMsgTool {
 
         let subject = req_str(&args, "subject")?;
         let body = req_str(&args, "body")?;
+        // ⭐ 必填，**没有缺省** —— 跟 `disposition` 不同（那个可以按结构推导）。
+        let expects_reply = req_bool(&args, "expects_reply")?;
         let in_reply_to = opt_str(&args, "in_reply_to");
         let disposition = opt_disposition(&args, "disposition")?;
 
@@ -256,6 +308,8 @@ impl Tool for LegionSendMsgTool {
         //    写成「一律 reply」的话，一封只抄送五人的回信会把五人全叫醒。
         //    `over` 无父信的情况由 `post::validate` 报 `OverWithoutParent`。
         msg.disposition = disposition;
+        // ⭐ 发信人的声明，原样落库。它**不参与**投递判断（见 `schema::V3`）
+        msg.expects_reply = expects_reply;
         msg.recipients = to_u
             .iter()
             .map(|a| NewRecipient::to(a.clone()))
@@ -293,12 +347,25 @@ impl Tool for LegionSendMsgTool {
             ""
         };
 
+        // ⭐ 把**刚声明的那句话**回显给发信人 —— 填错时当场看得见。
+        //
+        // ⚠️ 这跟 `wake_note` 是两个维度：
+        //    wake_note 说「他会不会被叫醒」，reply_note 说「他欠不欠你回信」。
+        //    合成一句的话，`disposition: ack` + `expects_reply: true`
+        //    （不叫醒、但我在等）这个合法组合就说不清楚了。
+        let reply_note = if outcome.expects_reply {
+            "\n⭐ 已声明「我在等你回信」—— 对方在 inbox 里会看到 needs_reply=true。"
+        } else {
+            "\n⭐ 已声明「不必回」—— 对方在 inbox 里会看到 needs_reply=false，读过就行。\n\
+             （如果你其实在等他答话，就是这里写错了。）"
+        };
+
         Ok(serde_json::json!({
             "item": null,
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{closed_note}",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -312,6 +379,8 @@ impl Tool for LegionSendMsgTool {
             //    agent 写错了/不写时能从这里看出「我这封到底算哪一种」。
             "disposition": outcome.disposition.as_str(),
             "wakes_recipient": outcome.disposition.wakes_recipient(),
+            // ⭐ 发信人声明的那一句（落库后的真实值，幂等命中时是库里原值）
+            "expects_reply": outcome.expects_reply,
             "closed_thread_now": outcome.closed_thread_now,
             "landed_in_closed_thread": outcome.landed_in_closed_thread,
         })
@@ -401,9 +470,14 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         // ⭐ 写侧能填 `ack`/`over`/`out`，读侧必须给出来 ——
         //    否则「他说完了」这件事收件人看不到，照样再回一封，闸门白装。
         "disposition": v.disposition.as_str(),
-        // 收件人视角的一句话：这封要不要我回？
-        // `reply` = 发件人声称在等我；`ack`/`over` = 抄收 / 说完了；`out` = 串关了。
-        "needs_reply": v.disposition.wakes_recipient(),
+        // ⭐ 收件人视角的一句话：发信人说他要不要我回。
+        //
+        // ⚠️ **原样转述，不做推导。** 这里错过两次：
+        //    第一版用 `disposition.wakes_recipient()`（拿投递规则回答声明）；
+        //    第二版按 `mine` 分三档（`to` 算欠回、`cc`/`bcc` 不算）——
+        //    那是替发信人做决定。`cc` 的人看到 true 之后回不回，是他的判断。
+        // ⚠️ 名字保留 `needs_reply`：它就是 `expects_reply`，不再另起名字。
+        "needs_reply": v.expects_reply,
         "to": v.to.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         "cc": v.cc.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         // ⚠️ 已经按 viewer 重算过 —— 见 `read` 模块文档那张表
