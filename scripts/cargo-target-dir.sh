@@ -106,7 +106,16 @@ case "${CARGO_TARGET_DIR}" in
 esac
 
 # ── 下面要算 worktree 名，先定位仓库顶层 ──────────────────────
-_legion_root="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+#
+# `_legion_has_repo` 只给下面的落标记用：非仓库目录里 source 本文件时，
+# `$PWD` 的 basename 是**任意目录名**，不能拿它宣告一个 target 落点
+# （否则会在 <root> 下建出一个假 worktree 目录 + 假标记）。
+if _legion_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  _legion_has_repo=1
+else
+  _legion_root="$PWD"
+  _legion_has_repo=0
+fi
 _legion_wt="$(basename "$_legion_root")"
 
 # 显式要求共享之二：`--share-target` 建的 <wt>/target 链接
@@ -121,9 +130,54 @@ esac
 
 # 去掉尾部分隔符（Windows 上继承来的值可能带 `\`）再拼
 _legion_ctd="${CARGO_TARGET_DIR%[/\\]}"
-CARGO_TARGET_DIR="${_legion_ctd}/${_legion_wt}"
+_legion_target_dir="${_legion_ctd}/${_legion_wt}"
+CARGO_TARGET_DIR="$_legion_target_dir"
 export CARGO_TARGET_DIR
 export LEGION_TARGET_SPLIT=1
+
+# ── 落标记：回收判据只认这个文件，不认目录名（issue #953）────────
+#
+# **为什么必须有文件**：`<root>` 下的 `debug` / `release` / `tmp` /
+# `flycheck0` 长得跟 worktree 名一模一样，但它们其实是**共享池自己的
+# 布局**。回收脚本若按名字推断，就会走到这条假因果：
+#
+#   <GitHub>/debug 不存在 ⇒ 判「孤儿」⇒ 删 G:\rust-target\debug ⇒ 共享池被清
+#
+# 所以标记是唯一可信的身份来源：只有「标记在 + 标记里的 repo_root 已
+# 经不存在」的目录才可回收。没有标记的一律永不删。
+#
+# **为什么在这里就 mkdir**：不建的话，「source 完去编译、编完不再
+# source」这条最常见的序列永远留不下标记（现在没人改 `cargo` 那层，
+# 见 #954）。mkdir 只建目标目录**本身**，不建 `debug/` —— 空目录 0 字节，
+# 不改变「不编译就不占盘」的性质。
+#
+# **幂等**：文件已存在就不碰。⚠️ 不能指望上面 `LEGION_TARGET_SPLIT=1`
+# 那条短路 —— 它只在**同一个 shell 进程内**有效，而 gate.sh / build-*.sh
+# 每次都是新进程，每次都会走到这里。所以真正的幂等保证是这一句。
+#
+# **写失败不能挂调用方**（gate.sh 里有 `set -euo pipefail`），但也不能
+# 静默：打一行警告，说清「这个目录将来不会被回收」。静默正是 #740 的
+# 病根 —— 没人知道 helper 到底生效了没有。
+#
+# 已知局限（如实写）：worktree 删掉后在**同一路径**重建，旧标记里的
+# repo_root 依然对得上，不会误判成孤儿。这是对的（那是同一个路径），
+# 但如果将来要区分「同名不同仓」，得再加 git 首次提交之类的身份位。
+if [ "${_legion_has_repo:-0}" = "1" ] && [ ! -f "$_legion_target_dir/.legion-target.json" ]; then
+  if mkdir -p "$_legion_target_dir" 2>/dev/null; then
+    # 纯 bash 参数替换，不调外部命令：反斜杠 / 双引号先转义再拼 JSON。
+    _legion_root_json="${_legion_root//\\/\\\\}"
+    _legion_root_json="${_legion_root_json//\"/\\\"}"
+    _legion_now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
+    if ! printf '{\n  "repo_root": "%s",\n  "created_at": "%s",\n  "by": "scripts/cargo-target-dir.sh"\n}\n' \
+           "$_legion_root_json" "$_legion_now" > "$_legion_target_dir/.legion-target.json" 2>/dev/null; then
+      printf '⚠️  target 标记写不进去：%s\n' "$_legion_target_dir/.legion-target.json" >&2
+      printf '    该目录将来不会被自动回收（#953 只认标记，不认目录名）\n' >&2
+    fi
+  else
+    printf '⚠️  建不了 target 目录：%s\n' "$_legion_target_dir" >&2
+    printf '    标记未落，该目录将来不会被自动回收（#953）\n' >&2
+  fi
+fi
 
 # 让调用方知道分到了哪：打印由调用方决定（source 时不污染输出）
 : "${LEGION_TARGET_SPLIT_LOG:=0}"
