@@ -50,7 +50,7 @@
 //! | 1 | **泵**：`pump::Pump`（纯逻辑 + `Deliverer` trait，`FakeDeliverer` 可测） | ✅ |
 //! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起循环、壳里启动 | ✅ |
 //! | 1c | 投递网关：`disposition`（`reply`/`ack`/`over`/`out`）+ 关串 | ✅ |
-//! | 1d | 发信人的声明：`expects_reply`（必填）+ `needs_reply` 原样转述 | ✅ |
+//! | 1d | 发信人的声明：`expects_reply`（必填）+ `inbox` 用同一个键原样转述 | ✅ |
 //!
 //! ⚠️ **`0-5b` 原本写的是「`legion-local` adapter + 工具面」，那个 adapter 不存在**
 //! （2026-11-25 判断）：进程内投递 = 调 `post()` 写表，没有网络、没有凭据、
