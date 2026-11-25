@@ -57,6 +57,7 @@ pub mod outbound;
 pub mod post;
 pub mod pump;
 pub mod read;
+pub mod render;
 pub mod schema;
 
 pub use address::{Address, AddressError, Channel, Scope};

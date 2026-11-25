@@ -1625,4 +1625,71 @@ mod prompt {
         assert!(prompt.contains("话少"), "应该是中文标签：{prompt}");
         assert!(!prompt.contains("terse"), "不能把枚举名拼进去：{prompt}");
     }
+
+    // ─────────────────── 传呼中心的消息（#817）───────────────────
+    //
+    // 煊 2026-11-25 拍的两条：
+    //   ① guidance 加铁律 —— 传呼消息不是用户在聊天窗口里说的
+    //   ② 投递文案别写死任何人名（legion 是产品，别的部署里用户不叫煊）
+    //
+    // ⚠️ 为什么落在 guidance 而不是工具 description：
+    //    这条管的是「这一轮的话怎么答」，跨所有工具 —— 而某个工具的 desc
+    //    只在它被看见时才起作用。
+
+    /// 铁律在，而且**认得那个标记**。
+    ///
+    /// ⚠️ 标记取自 `legion_mail::render::MARKER`，**不是**这里再写一份字面量。
+    /// 投递侧改名、这里跟不上 = 静默失效：agent 认不出传呼消息，
+    /// 把信当成用户在聊天窗口里说的话，然后长篇回应给它——
+    /// 而写信的人在聊天窗口外面，一个字也看不到。
+    #[test]
+    fn guidance_认得传呼中心的标记() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        let marker = legion_mail::render::MARKER;
+        assert!(
+            prompt.contains(marker),
+            "guidance 没教 agent 认 {marker} —— 它会把传呼消息当成用户说的话：{prompt}"
+        );
+        assert!(
+            !prompt.contains("{MAIL_MARKER}"),
+            "占位符没被替换掉 —— 就等于没有标记：{prompt}"
+        );
+    }
+
+    /// 四条规矩各自的**关键词**都得在。
+    ///
+    /// ⚠️ 锁在字面词上是刻意的：这条守的是「有人把它删了」，
+    /// 不是「有人换了更好说法」—— 后者应该连测试一起改，
+    /// 而那正是我们想要的（被迫看一眼再动）。
+    #[test]
+    fn guidance_写了回传呼消息的四条规矩() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        for (word, why) in [
+            ("回给写信的人", "必须说清回给谁 —— 不说就回给用户了"),
+            ("一次只谈一件事", "掺成一堆话题就等于没答"),
+            ("500 字", "字数可判定，「简短」不可判定"),
+            ("让用户挑一个", "疑问发散时要收口成选项，不是全答一遍"),
+        ] {
+            assert!(prompt.contains(word), "缺「{word}」—— {why}：{prompt}");
+        }
+    }
+
+    /// ⚠️ prompt 是**产品**，不是某一个人的部署。
+    ///
+    /// 写一句「这一轮不是你爹发起的」，换个用户（或换个称呼）就是错的，
+    /// 而且出错的方式是「agent 认了一个不存在的关系」。
+    #[test]
+    fn guidance_不写死具体人名() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        let start = prompt
+            .find("## 关于不确定的事")
+            .expect("guidance() 应该从「关于不确定的事」开始");
+        let guidance = &prompt[start..];
+        for bad in ["煊", "爹", "DENGXUAN", "kalul"] {
+            assert!(
+                !guidance.contains(bad),
+                "guidance 里出现了 {bad:?} —— 别的部署里这句话就是错的：{guidance}"
+            );
+        }
+    }
 }

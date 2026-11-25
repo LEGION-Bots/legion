@@ -16,6 +16,15 @@ anyhow = "1"
 #    只有这里同时认识。**绝不让 ides-core 依赖 legion-core**（方向反了就废）。
 legion-core = { path = "../legion-core" }
 
+# 传呼中心（#817）。
+# ⚠️ 为什么 guidance 要引它而不是写一份字面量：
+#    `【传呼】` 这个标记是**成对的事实** —— 投递侧写它
+#    （`legion_mail::render::MARKER`），guidance 按它教 agent 认出「这不是用户说的话」。
+#    两处各写一份字面量，改一边就是静默失效：agent 认不出传呼消息，
+#    于是把信当成用户在聊天里说的，接着在聊天窗口里长篇回应。
+#    取一个常量，测试才能**反向断言**两边对得上（`host_contract` 里那条）。
+legion-mail = { path = "../legion-mail" }
+
 # ⚠️ tokio 是**普通依赖**不是 dev-dep：`AgentHost::run` 是同步签名，
 #    而 ides-core 是异步的 ⇒ 这个 crate 必须自带一个 runtime 做桥。
 #    （legion-core 故意不引 tokio —— 它的契约是纯同步的，桥只存在于适配层。）
@@ -500,6 +509,9 @@ tracing = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"
+# ⭐ 集成测试要断言 guidance 里的传呼标记与投递文案是**同一个**常量。
+#    集成测试看不见普通 dependencies，所以这里再声明一次（同一个 path，不会拉两份）。
+legion-mail = { path = "../legion-mail" }
 # ⭐ 用法追踪的**端到端**测试要装一个真 subscriber，才能断言「日志里真的多了一行」。
 #    版本跟着 legion-core 走（它已经在用，不引入新东西）。
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
