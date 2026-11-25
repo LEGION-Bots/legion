@@ -52,7 +52,7 @@ pub mod router;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
@@ -242,6 +242,82 @@ pub fn origin_reachable(origin: &str) -> bool {
     }
 }
 
+// ───────────────────── 并发闸门（#992）─────────────────────
+
+/// 同时在飞的请求上限（#992）。
+///
+/// ## ⚠️ 为什么必须有个上限
+///
+/// 主循环原来是**串行**的：`router::handle` 直接在 accept 线程上跑完才转下一圈。
+/// 上游（真模型网关）一条要 1s，5 个并发请求就要 5s —— #992 实测 5032ms。
+/// 改成每请求一个线程能治这个，但**裸 spawn 是另一种病**：
+/// 上游挂死时「来多少请求就起多少线程」，而这条是所有对话和提炼的必经之路。
+///
+/// ## 超限时为什么**排队**而不是回 503
+///
+/// 排队就是**改动前的行为**（1 个名额的排队 ≡ 串行），所以这条路径不引入任何
+/// 新的拒绝语义 —— 调用方看到的东西跟以前一模一样，只是等待时间变短了。
+/// 回 503 的话调用方会读到「服务异常」，而真相是「上游慢」；
+/// 猜错原因比慢更难查。
+///
+/// ## 16 是怎么来的
+///
+/// **不是**按实测并发峰值算的（本地单用户，峰值是个位数）。
+/// 是给流式留余量：一条 SSE 会占住名额好几秒，一个对话窗口一条。
+/// 宁可比峰值宽，也不要在「开了几个窗口」时莫名其妙地排队。
+const MAX_IN_FLIGHT: usize = 16;
+
+/// 在飞请求的有界闸门 —— 满 [`MAX_IN_FLIGHT`] 时 [`Gate::acquire`] 阻塞。
+struct Gate {
+    /// 当前在飞数（只由本结构体加减）。
+    in_flight: Mutex<usize>,
+    /// 有人归还名额时唤醒一个等待者。
+    freed: Condvar,
+}
+
+/// 一个名额 —— **drop 就归还**，线程 panic 也走同一条路。
+struct Permit {
+    gate: Arc<Gate>,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            in_flight: Mutex::new(0),
+            freed: Condvar::new(),
+        })
+    }
+
+    /// 等到有名额为止，然后占一个。
+    ///
+    /// ⚠️ 锁 poisoning 用 `into_inner` 忽略：这里唯一的共享状态就是那个计数，
+    /// 持锁者 panic 时计数**没有变坏**（加是一行 `*n += 1`，减在 `Drop` 里）。
+    /// 而把 poison 传染给后来人，会让「一个请求炸了 ⇒ server 从此不接请求」。
+    fn acquire(self: &Arc<Self>) -> Permit {
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= MAX_IN_FLIGHT {
+            n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Permit {
+            gate: Arc::clone(self),
+        }
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut n = self
+            .gate
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *n -= 1;
+        // ⚠️ 放一个名额只叫醒一个 —— `notify_all` 会让 N 个等待者同时抢同一把锁再睡回去。
+        self.gate.freed.notify_one();
+    }
+}
+
 impl Server {
     /// ⭐ 起一个 server。
     ///
@@ -273,11 +349,34 @@ impl Server {
 
         let stop2 = stop.clone();
         let handle: JoinHandle<()> = std::thread::spawn(move || {
+            let gate = Gate::new();
             // ⚠️ 阻塞循环：`recv()` 会卡住等请求。
             //    用 `timeout` 版本才能周期性检查 stop（否则停不下来）。
             while !stop2.load(Ordering::Relaxed) {
                 match server.recv_timeout(std::time::Duration::from_millis(200)) {
-                    Ok(Some(req)) => router::handle(req, &ctx),
+                    // ⭐ 每个请求一条线程（#992）—— 之前是原地 `router::handle(req, &ctx)`，
+                    //    一条慢上游会把所有请求（含 viewer 的静态资源）卡在后面排队。
+                    //
+                    // ⚠️ **先占名额再起线程**：满了就在这里等，所以线程数不会超过
+                    //    `MAX_IN_FLIGHT`。反过来（先 spawn 再等）等于没有上限。
+                    Ok(Some(req)) => {
+                        let permit = gate.acquire();
+                        let ctx = Arc::clone(&ctx);
+                        if let Err(e) = std::thread::Builder::new()
+                            .name("legion-http".to_string())
+                            .spawn(move || {
+                                // 名额活到 `handle` 结束（panic 也算 —— `Drop` 兜住）。
+                                let _permit = permit;
+                                router::handle(req, &ctx);
+                            })
+                        {
+                            // 起不来只可能是资源耗尽。**这正是 `MAX_IN_FLIGHT` 要防的那件事**，
+                            // 所以必须说一声，不能静默丢。
+                            // `req` 已随闭包被丢弃 ⇒ 连接会关，客户端看到空响应，
+                            // 不会干等到超时；`permit` 同路归还。
+                            eprintln!("[local_server] 起不了请求线程：{e}");
+                        }
+                    }
                     Ok(None) => {} // 超时，继续转
                     Err(_) => break,
                 }
