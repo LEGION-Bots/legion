@@ -45,6 +45,9 @@ use crate::tools::platform_spec;
 ///
 /// 声明层是唯一真相源，执行层引用它。
 use legion_core::domain::fs_tools::DEFAULT_NOTIFY_AFTER_SECS as BASH_DEFAULT_NOTIFY_AFTER;
+use legion_core::domain::scope::Scope;
+use legion_core::paths::Roots;
+use legion_core::secrets;
 
 /// 文件系统的**作用域** —— 一个 agent 的家。
 ///
@@ -1594,6 +1597,227 @@ impl BashTool {
     }
 }
 
+// ══════════════════════════════════════════════════════════════
+//  `${secret:名字}` 展开（issue #825）
+// ══════════════════════════════════════════════════════════════
+
+/// 引用前缀 —— **唯一的事实源**（扫描、报错文案都读它）。
+const SECRET_PREFIX: &str = "${secret:";
+
+/// 后台命令的**两个**版本。
+///
+/// ## 为什么必须是两个、而且必须打包
+///
+/// `effective` 是真值（`${secret:x}` 已展开），`display` 是原文。
+/// 它们一路相邻传下去，而两个都是 `&str` —— 单看调用点
+/// `spawn_background(a, b, ...)` 根本看不出谁是谁，**传反了编译器一声不响**。
+///
+/// 传反的后果都是实打实的：
+///
+/// | 传反 | 后果 |
+/// |---|---|
+/// | `effective` 当 display | **明文 token 落进进程表 + 界面**，而且留在 `legion.db` 里 |
+/// | `display` 当 effective | shell 收到 `${secret:x}` 字面量 ⇒ `bad substitution` |
+///
+/// ⇒ 打包成结构体，让字段名替调用点说话。
+struct BackgroundCommand<'a> {
+    /// ⭐ 真值 —— **只**给 `spawn`。绝不进日志 / 进程表 / 返回信封。
+    effective: &'a str,
+    /// ⭐ 原文（引用原样）—— 给进程表（`ProcessMeta.command`）、界面、
+    /// 以及 agent 事后认领「这条任务是我起的」。
+    display: &'a str,
+}
+
+/// 展开命令里的 `${secret:名字}` —— **按本 agent 的归属解析**。
+///
+/// # 它治的是什么（#825）
+///
+/// MCP 通道里 `env = { TOKEN = "${secret:gitea}" }` 由平台按归属解析，
+/// 身份正确是**结构**保证的。而 bash 通道以前什么都不认 ⇒ agent 只能手搓
+/// 绝对路径，而候选路径不止一个：
+///
+/// ```text
+/// ~/.legion/secrets/gitea                    ← 公共兜底
+/// ~/.legion/profiles/<自己>/secrets/gitea    ← 自己的
+/// ```
+///
+/// 2026-11-21 我在 bash 里读了公共层那份，5 次写操作全记在别人名下，
+/// **事后不可追溯**（`get_run` 没有 actor 字段，admin audit 要管理员）。
+/// 记性不是防线 —— 11-19 我才亲手比过四个 agent 的 token 哈希。
+///
+/// # 语义：**比 MCP 更严格**（2026-11-25 煊拍板选 A）
+///
+/// | 通道 | 私有层 | 公共层 |
+/// |---|---|---|
+/// | MCP（[`secrets::resolve`]） | 优先 | **兜底** |
+/// | bash（本函数） | 优先 | **不兜底，命中即报错** |
+///
+/// ⚠️ 这两条**不一样** —— 别以为「一个入口」就是语义相同。
+/// 为什么 bash 这边更严：MCP 的 `env` 是**写死的配置**，谁配谁负责；
+/// 而 bash 的命令行是 agent 当场编的，走的是「我以为这是我的 token」那条路。
+/// 2026-11-21 的 5 次误记身份就发生在后者。
+///
+/// 代价说清楚：公共层那些共用品（现在只剩 `magpie-key`）在 bash 里用不了，
+/// agent 想用得在自己私有层放一份。这是刻意的 —— 公共凭据不一定是你的。
+///
+/// # ⚠️ 跟 #826 的「不改回落语义」**有张力**，说清楚为什么仍然这么做
+///
+/// #826 写了硬约束：「不许把 warn 直接升级成 error。**现网有部署依赖回落工作**，
+/// 改成 error 会当场打断别人的 MCP。」
+///
+/// 那条约束的**理由**在 bash 通道上不成立：
+///
+/// | | MCP 通道 | bash 通道 |
+/// |---|---|---|
+/// | 改动前有人用吗 | 有（10 个 `gitea.toml`） | **没有** —— 这个语法是本 PR 新加的 |
+/// | 改严了会打断谁 | 那些依赖回落的部署 | 零人 |
+///
+/// ⇒ 「私有优先、公共兜底」的 `/etc` 语义没被推翻（MCP 还是那样）；
+/// 这里只是**新开的一条路**选了更严的那档：它是新路、零存量依赖，
+/// 而它要治的正是「静默拿到别人的凭据」。
+///
+/// 要改成跟 MCP 一致（兜底 + 只警告），**只改下面 `match` 的第一个分支**
+/// （`Ok(r) if !r.is_public()` → `Ok(r)`），其余不动。
+///
+/// ⚠️ 「不许静默回落」是 #825 的负向判据：只做正向 = 假绿。
+/// 原来的 bug 恰恰是「正向永远成功」（公共兜底总在），而负向那条路没人走过。
+///
+/// # 它**不**做什么
+///
+/// - 不碰 shell 语法：纯文本替换，`'${secret:x}'` 单引号里也会被替换。
+/// - 不做转义：目前写不出字面量 `${secret:x}`（`$$` 在 bash 里是 PID，
+///   拿它当转义会撞车）。需要字面量的场合极少，先不加语法。
+/// - 不读环境变量 / `.env`：只认 `~/.legion/` 下那两层。
+/// - **没有引用时零动作**：一条 `contains` 都不命中的命令原样返回，
+///   连 `Roots::detect()` 都不碰 —— 不打断任何现有用法。
+fn expand_secret_refs(command: &str, agent: Option<&str>) -> Result<String, Vec<String>> {
+    if !command.contains(SECRET_PREFIX) {
+        return Ok(command.to_string());
+    }
+    expand_secret_refs_with(command, agent, &Roots::detect())
+}
+
+/// [`expand_secret_refs`] 的**可注入根版本** —— 测试能造一棵假目录树。
+///
+/// ⚠️ 跟 [`secrets::resolve_with_roots`] 同一个纪律：测试不该读用户真实的
+/// `~/.legion`，否则「你机器上有没有这个 secret」会决定单测红不红。
+fn expand_secret_refs_with(
+    command: &str,
+    agent: Option<&str>,
+    roots: &Roots,
+) -> Result<String, Vec<String>> {
+    if !command.contains(SECRET_PREFIX) {
+        return Ok(command.to_string());
+    }
+    // ⚠️ 没有身份 ⇒ **拒绝**，不猜、不退回 `Scope::Root`。
+    //    退回根域等于「读公共层冒充自己」—— 正是 #825 要治的病。
+    let Some(agent) = agent else {
+        return Err(vec![format!(
+            "命令里用了 `{SECRET_PREFIX}名字}}`，但这个 bash 不知道是谁在跑\
+             （装配时没绑 agent）—— 没身份就没法按归属解析。\
+             这是平台侧的问题，不是你的错：告诉用户。"
+        )]);
+    };
+    let scope = Scope::Agent(agent.to_string());
+    expand_with(command, |name| {
+        match secrets::resolve_with_roots(roots, name, &scope) {
+            // ⭐ 私有层命中 —— 这就是「我的」
+            Ok(r) if !r.is_public() => Ok(r.value),
+            // ⚠️ 命中了公共层 —— **A 语义下不许用**。
+            //
+            // 这里能给出比 `NotFound` 更有用的话：它告诉 agent
+            // 「东西在，但不是你的」，并直接给出该写到哪。
+            Ok(_) => Err(format!(
+                "只有公共层有（{}），而 bash 通道**不兜底公共层** —— 公共凭据不一定是你的。\
+                 要它就用你自己那份：写到 {}",
+                roots.secrets().join(name).display(),
+                roots.profile(agent).join("secrets").join(name).display()
+            )),
+            // 两层都没有 ⇒ `NotFound`（「去写一个」）/ `WrongScope`
+            // （「别写公共，它在别人房间里」）—— 后者的文案很重要，原样透传。
+            Err(e) => Err(e.to_string()),
+        }
+    })
+}
+
+/// 扫描 + 替换。**纯函数** —— 解析器由外面给，这是它能被测的原因。
+///
+/// # 为什么错误是 `Vec` 而不是第一个就返回
+///
+/// agent 一次写了三个名字、其中两个不存在 ⇒ 一次告诉它两个。
+/// 只报第一个，它得试错三轮才改完，而每轮都是一次工具调用。
+///
+/// # 为什么未闭合也要报错
+///
+/// 静默把 `${secret:` 原样交给 shell 的话，bash 会报 `bad substitution` ——
+/// 那个报错里**没有**「是 legion 的 secret 语法写错了」这层信息，
+/// agent 会去查 shell 方言。**错要报在能解释它的那一层。**
+fn expand_with<F>(command: &str, mut resolve: F) -> Result<String, Vec<String>>
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let mut out = String::with_capacity(command.len());
+    let mut errors: Vec<String> = Vec::new();
+    let mut rest = command;
+
+    while let Some(at) = rest.find(SECRET_PREFIX) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + SECRET_PREFIX.len()..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                match resolve(name) {
+                    Ok(value) => out.push_str(&value),
+                    Err(reason) => errors.push(format!("`{SECRET_PREFIX}{name}}}`：{reason}")),
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                // 没有 `}` 了 —— 剩下全算进这个没闭合的引用里。
+                errors.push(format!(
+                    "`{SECRET_PREFIX}{after}` 少了闭合的 `}}` —— 名字后面要有 `}}`"
+                ));
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+/// 展开失败时的返回信封。
+///
+/// ⚠️ **一条命令都不跑**。这是判据的一部分：名字写错了就全别动，
+/// 否则「错了一半的命令」会带着部分真值执行 —— 那比完全不动更糟。
+fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String {
+    let where_to_look = match agent {
+        Some(a) => format!("`~/.legion/profiles/{a}/secrets/`"),
+        None => "`~/.legion/profiles/<你的 id>/secrets/`".to_string(),
+    };
+    err_envelope(
+        "secret_ref_failed",
+        &format!(
+            "命令里的 secret 引用解析不了（{} 处）：\n{}",
+            errors.len(),
+            errors
+                .iter()
+                .map(|e| format!("  · {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        &format!(
+            "写法是 `{SECRET_PREFIX}名字}}`，按你自己的归属解析（私有优先、公共兜底）。\
+             查你有哪些：`ls {where_to_look}`（**只列文件名，别 cat**）。\
+             两层都没有就报这个 —— 它**不会**静默回落到别人的那份。"
+        ),
+    )
+}
+
 /// git 提交签名要注入的四个环境变量（issue #518）。
 ///
 /// # 它解决什么
@@ -1980,7 +2204,9 @@ impl BashTool {
     /// **已经存在的 1 秒 sweeper** 上 —— 同一拍顺手扫一遍，零新增线程。
     async fn spawn_background(
         &self,
-        command: &str,
+        // ⚠️ 传结构体不传两个 `&str` —— 见 [`BackgroundCommand`] 的文档，
+        //    `effective` / `display` 传反了编译器不会响。
+        command: BackgroundCommand<'_>,
         cwd: &std::path::Path,
         notify_after: Option<std::time::Duration>,
         title: Option<String>,
@@ -2030,7 +2256,7 @@ impl BashTool {
         });
 
         cmd.arg(shell_flag)
-            .arg(command)
+            .arg(command.effective)
             .current_dir(cwd)
             // ⚠️ 不设 PATH —— 继承主进程的（已由 `ensure_path()` 修好）。
             //    和前台同一个理由：显式覆盖会盖掉用户当场的 `export PATH=…`。
@@ -2082,7 +2308,7 @@ impl BashTool {
             legion_core::processes::ProcessMeta {
                 agent,
                 kind: legion_core::processes::ProcessKind::Bash,
-                command: command.to_string(),
+                command: command.display.to_string(),
                 cwd: cwd.display().to_string(),
                 title,
             },
@@ -2193,6 +2419,24 @@ impl Tool for BashTool {
         //    那 ~0.1s 是平台开销，不该记在用户的命令头上。
         ensure_path_ready().await;
 
+        // ⭐⭐ **`${secret:名字}` 展开**（issue #825）—— 位置是有理由的
+        //
+        // 三件事必须同时成立，只有这里满足：
+        //  ① 拿得到 `self.agent`（归属）；
+        //  ② **还没进任何持久层** —— 审计（`tool_audit`）记的是 `arguments`
+        //     原文（在 `Tool::call` 之外），进程表记的是 `display`；
+        //  ③ 出错时能**一条命令都不跑**。
+        //
+        // ⚠️ 也必须在 `started` 计时**之前** —— 解析耗时不该记在命令头上。
+        //
+        // ⚠️ 真值只出现在 `sh -c` 的 argv 里 ⇒ 同机 `ps` 可见。这**不是**
+        //    新增暴露面（同用户的进程本来就能 `cat` 那个 secret 文件），
+        //    但它防的是「用错身份」，**不是**防同机窥探。
+        let effective = match expand_secret_refs(command, self.agent.as_deref()) {
+            Ok(v) => v,
+            Err(errors) => return Ok(secret_refs_error_envelope(&errors, self.agent.as_deref())),
+        };
+
         // ⭐⭐ **后台形态**（issue #495 阶段 ②）—— 起进程、登记、**立刻返回**。
         //
         // 判据：agent 不该在一条长命令上卡死一整个 turn。它拿到 id + pid
@@ -2208,7 +2452,15 @@ impl Tool for BashTool {
             let notify_after = notify_after_from_args(&args);
             let title = title_from_args(&args);
             return Ok(self
-                .spawn_background(command, &cwd, notify_after, title)
+                .spawn_background(
+                    BackgroundCommand {
+                        effective: &effective,
+                        display: command,
+                    },
+                    &cwd,
+                    notify_after,
+                    title,
+                )
                 .await);
         }
 
@@ -2267,7 +2519,7 @@ impl Tool for BashTool {
         });
 
         cmd.arg(shell_flag)
-            .arg(command)
+            .arg(&effective)
             .current_dir(&cwd)
             // ⚠️ **不设 `.env("PATH", ...)`** —— 继承主进程的（已由
             //    `ensure_path()` 修好）。显式覆盖会盖掉用户在本 shell 里
@@ -2852,5 +3104,220 @@ mod spawn_stdin_gate_tests {
             "⚠️ `stdin_eof()` 变成了 `inherit` —— 那就是 issue #709 的 bug 本身：\
              子进程继承父进程的控制台，缺必选参数的命令会静默挂到超时。函数体：{body}"
         );
+    }
+}
+
+#[cfg(test)]
+mod secret_refs_tests {
+    //! `${secret:名字}` 展开（issue #825）。
+    //!
+    //! ## 两类判据分开测，别混
+    //!
+    //! | 层 | 测什么 | 它管不着什么 |
+    //! |---|---|---|
+    //! | [`expand_with`]（纯函数） | 扫描 / 替换 / 报错聚合 / 未闭合 | 不知道「谁是主人」 |
+    //! | [`expand_secret_refs_with`]（假目录树） | 归属 / 公共层 / 跨 agent | 文本形状 |
+    //!
+    //! 端到端那条（真 spawn、子进程真收到值）在 `crates/legion-ides/tests/fs_tools.rs`
+    //! —— 只有它在验「调用点接上了」。
+
+    use super::{expand_secret_refs_with, expand_with};
+    use legion_core::paths::Roots;
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+
+    /// 假目录树 + **自动清理**。
+    ///
+    /// ⚠️ 不清理的话 `temp_dir` 会攒垃圾 —— `paths.rs` 已经为这个付过一次
+    /// 代价（攒下 58 个 `legion-test-home-*`）。
+    struct FakeRoots {
+        base: PathBuf,
+        roots: Roots,
+    }
+
+    impl Drop for FakeRoots {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    /// 造一棵假的目录树：公共层 + 任意几个 agent 房间。
+    ///
+    /// ⚠️ 这里拼的 `profile(x)/secrets` 是**平台布局**（跟
+    /// `secrets::resolve_with_roots` 里同一处拼法）。布局变了，这里要跟着变 ——
+    /// 但它没有第二个可选事实源可用，只能照抄。
+    fn fake_roots(tag: &str, agents: &[&str]) -> FakeRoots {
+        let base = std::env::temp_dir().join(format!("legion-825-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let roots = Roots::from_home(&base);
+        std::fs::create_dir_all(roots.secrets()).unwrap();
+        for a in agents {
+            std::fs::create_dir_all(roots.profile(a).join("secrets")).unwrap();
+        }
+        FakeRoots { base, roots }
+    }
+
+    fn put(dir: &Path, name: &str, value: &str) {
+        legion_core::secrets::write_to(dir, name, value).unwrap();
+    }
+
+    // ── 纯函数层：扫描 / 替换 / 报错 ──
+
+    /// 没有引用 ⇒ 原样，且**解析器一次都不调**。
+    ///
+    /// 守的是「不打断现有用法」：绝大多数 bash 命令里没有这个语法，
+    /// 它们不该多一次文件系统探测，更不该因为 secret 系统出问题而失败。
+    #[test]
+    fn 没有引用时原样返回且不碰解析器() {
+        let calls = Cell::new(0);
+        let got = expand_with("echo hi && ls -la | grep x", |_| {
+            calls.set(calls.get() + 1);
+            Ok("不该被调用".to_string())
+        })
+        .expect("没有引用不该失败");
+        assert_eq!(got, "echo hi && ls -la | grep x");
+        assert_eq!(calls.get(), 0, "命令里没有引子，却调了解析器");
+    }
+
+    /// 单个引用被替换，前后文本原样保留。
+    #[test]
+    fn 单个引用被替换且保留前后文本() {
+        let got = expand_with(
+            "curl -H 'Authorization: token ${secret:gitea}' https://x",
+            |n| {
+                assert_eq!(n, "gitea", "传进来的名字不对");
+                Ok("REAL".to_string())
+            },
+        )
+        .unwrap();
+        assert_eq!(got, "curl -H 'Authorization: token REAL' https://x");
+    }
+
+    /// 多个引用**都要**换 —— 不能只换第一个。
+    #[test]
+    fn 多个引用都被替换() {
+        let got = expand_with("a=${secret:one} b=${secret:two}", |n| Ok(format!("<{n}>"))).unwrap();
+        assert_eq!(got, "a=<one> b=<two>");
+    }
+
+    /// ⭐ 多个失败**一次列全**。
+    ///
+    /// 只报第一个的话，agent 得试错三轮才改完，而每轮都是一次工具调用。
+    #[test]
+    fn 多个失败一次报全() {
+        let errs = expand_with("${secret:aaa} ${secret:bbb}", |n| {
+            Err(format!("找不到 {n}"))
+        })
+        .unwrap_err();
+        assert_eq!(
+            errs.len(),
+            2,
+            "两个都失败了却只报 {} 条：{errs:?}",
+            errs.len()
+        );
+        assert!(errs[0].contains("aaa"), "{errs:?}");
+        assert!(errs[1].contains("bbb"), "{errs:?}");
+    }
+
+    /// 未闭合 ⇒ 报错，**不静默把 `${secret:` 丢给 shell**。
+    ///
+    /// 丢给 shell 的话 bash 会报 `bad substitution` —— 那个报错里没有
+    /// 「是 legion 的语法写错了」这层信息，agent 会去查 shell 方言。
+    #[test]
+    fn 未闭合的引用报错() {
+        let errs = expand_with("echo ${secret:gitea", |_| Ok("X".to_string())).unwrap_err();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("gitea"), "要说清是哪一段：{errs:?}");
+        assert!(errs[0].contains('}'), "要告诉它缺了 `}}`：{errs:?}");
+    }
+
+    // ── 归属层（假目录树）──
+
+    /// ⭐ 正向：私有层有 ⇒ 用私有那份，**不因公共层也有而改变**。
+    #[test]
+    fn 私有层命中就用私有那份() {
+        let f = fake_roots("private", &["t2"]);
+        put(&f.roots.profile("t2").join("secrets"), "gitea", "MINE");
+        put(&f.roots.secrets(), "gitea", "PUBLIC");
+
+        let got = expand_secret_refs_with("echo ${secret:gitea}", Some("t2"), &f.roots).unwrap();
+        assert_eq!(got, "echo MINE", "私有层有一份，就不该拿公共的");
+    }
+
+    /// ⭐⭐ **负向（#825 的核心判据）：只有公共层有 ⇒ 报错，不许兜底。**
+    ///
+    /// 这正是 2026-11-21 那次事故的直接防线：公共层那份是别人的 token，
+    /// 静默用上去 = 借身份。
+    #[test]
+    fn 只有公共层有就报错不兜底() {
+        let f = fake_roots("public-only", &["t2"]);
+        put(&f.roots.secrets(), "shared", "NOT-YOURS");
+
+        let errs = expand_secret_refs_with("echo ${secret:shared}", Some("t2"), &f.roots)
+            .expect_err("只有公共层有，A 语义下必须报错");
+        let all = errs.join("\n");
+        assert!(all.contains("公共层"), "要说清「只有公共层有」：{all}");
+        assert!(
+            !all.contains("NOT-YOURS"),
+            "⚠️ 报错里**绝不能**把公共层的值打出来：{all}"
+        );
+    }
+
+    /// 两层都没有 ⇒ 报错（而不是把 `${secret:x}` 原样交给 shell）。
+    #[test]
+    fn 两层都没有就报错() {
+        let f = fake_roots("none", &["t2"]);
+        let errs =
+            expand_secret_refs_with("echo ${secret:nope}", Some("t2"), &f.roots).unwrap_err();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("nope"), "{errs:?}");
+    }
+
+    /// ⭐ **不许借别人的**：名字只在 t1 的房间里。
+    ///
+    /// 两条判据：① 报错；② 报错里**不能有 t1 的值** ——
+    /// 错误信息也是一条泄漏面，而且它会被 agent 原样转述给用户。
+    #[test]
+    fn 别人房间里的不许读() {
+        let f = fake_roots("other-agent", &["t1", "t2"]);
+        put(
+            &f.roots.profile("t1").join("secrets"),
+            "only-t1",
+            "T1-SECRET",
+        );
+
+        let errs = expand_secret_refs_with("echo ${secret:only-t1}", Some("t2"), &f.roots)
+            .expect_err("t2 不该读得到 t1 的");
+        let all = errs.join("\n");
+        assert!(
+            !all.contains("T1-SECRET"),
+            "⚠️ 报错把 t1 的值打印出来了：{all}"
+        );
+        assert!(
+            all.contains("t1"),
+            "该提示「它在 t1 那儿」，否则人会跑去公共层写一份：{all}"
+        );
+    }
+
+    /// 没身份 + 用了引用 ⇒ 报错。**不许退回根域**（那等于读公共层冒充自己）。
+    #[test]
+    fn 没身份时用引用就报错() {
+        let f = fake_roots("no-agent", &[]);
+        put(&f.roots.secrets(), "gitea", "PUBLIC");
+        let errs = expand_secret_refs_with("echo ${secret:gitea}", None, &f.roots).unwrap_err();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].contains("不知道是谁") || errs[0].contains("没绑 agent"),
+            "{errs:?}"
+        );
+    }
+
+    /// 没身份 + 没用引用 ⇒ 照常（不打扰）。
+    #[test]
+    fn 没身份但没用引用就照常() {
+        let f = fake_roots("no-agent-plain", &[]);
+        let got = expand_secret_refs_with("echo hi", None, &f.roots).unwrap();
+        assert_eq!(got, "echo hi");
     }
 }

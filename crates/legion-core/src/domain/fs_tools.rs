@@ -236,7 +236,7 @@ fn bash() -> ToolDescriptor {
                     //    决定的（平台默认 + `LEGION_SHELL_BACKEND` 覆盖）。
                     //    在描述里断言「就是 sh」= 让工具对自己的行为说谎。
                     //    真值走返回信封里的 `shellHint`。
-                    "description": "要执行的 shell 命令（支持管道和重定向）。⚠️ 具体语法看返回的 `shellHint` —— 它可能是 bash / zsh / pwsh / cmd，不是固定的 sh。"
+                    "description": "要执行的 shell 命令（支持管道和重定向）。`${secret:名字}` 按**你自己的归属**解析（只认你的私有层，不兜底公共层）—— 要凭据用它，别手拼 `~/.legion` 路径。⚠️ 具体语法看返回的 `shellHint` —— 它可能是 bash / zsh / pwsh / cmd，不是固定的 sh。"
                 },
                 "timeout_secs": {
                     "type": "integer",

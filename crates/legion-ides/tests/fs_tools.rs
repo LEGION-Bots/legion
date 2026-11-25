@@ -4015,3 +4015,131 @@ async fn bare_echo_on_powershell_returns_without_waiting_for_input() {
         elapsed.as_secs_f64()
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  `${secret:名字}` 展开（issue #825）
+// ══════════════════════════════════════════════════════════════
+
+/// 在**隔离根**（测试进程专用，不是真实 `~/.legion`）里给某个 agent 写一份私有 secret。
+///
+/// ⚠️ 为什么敢写隔离根：`paths.rs` 的 `is_test_process()` 看的是
+/// `current_exe` 的父目录是不是 `deps` —— integration test 也满足，
+/// 所以 `Roots::detect()` 在测试里指向 `temp_dir()/legion-test-home-<pid>`，
+/// 真实数据根一个字节都不会被碰。
+fn seed_private_secret(agent: &str, name: &str, value: &str) {
+    let roots = legion_core::paths::Roots::detect();
+    let dir = roots.profile(agent).join("secrets");
+    std::fs::create_dir_all(&dir).expect("建隔离根的私有 secrets 目录");
+    legion_core::secrets::write_to(&dir, name, value).expect("写 secret");
+}
+
+/// ⭐⭐ **子进程真的收到了展开后的值** —— 验「调用点接上了」的唯一判据。
+///
+/// 为什么非要有这一条：`src/fs_tools.rs` 里那些单测测的是 `expand_with` /
+/// `expand_secret_refs_with`，它们绿了只能证明**函数会替换**。
+/// 「调用点有没有把它接进 `cmd.arg(...)`」它们管不着 —— 那正是
+/// 「纯函数绿了但没接线」的假绿形态。
+///
+/// 判据选的是**子进程的 stdout**（真实现的产物），不是返回信封里的回显。
+#[tokio::test]
+async fn bash_expands_secret_into_the_real_command() {
+    seed_private_secret("e2e-825", "e2e_token", "E2E-TOKEN-VALUE");
+
+    let (_d, scope) = setup();
+    let out = call(
+        &bash_with_agent(scope, "e2e-825"),
+        // `echo` 三种 shell 家族都认（pwsh 里是 `Write-Output` 的别名，
+        // cmd 里是内置命令）。**别用 `printf`** —— PowerShell 没有它。
+        serde_json::json!({ "command": "echo ${secret:e2e_token}" }),
+    )
+    .await;
+
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "E2E-TOKEN-VALUE",
+        "子进程没收到展开后的值 —— 大概率是调用点没接上。信封：{out}"
+    );
+}
+
+/// ⭐⭐ **负向：只有公共层有 ⇒ 一条命令都不跑。**
+///
+/// 这条同时验两件事，缺一条就漏一半：
+///
+/// | 判据 | 漏了会怎样 |
+/// |---|---|
+/// | 返回 `secret_ref_failed` | agent 不知道为啥失败，会以为 shell 坏了 |
+/// | **副作用没发生** | 先 spawn 再报错 ⇒ agent 以为没跑，文件已经写出来了 |
+#[tokio::test]
+async fn bash_refuses_public_only_secret_without_running_anything() {
+    let roots = legion_core::paths::Roots::detect();
+    let dir = roots.secrets();
+    std::fs::create_dir_all(&dir).expect("建公共层");
+    legion_core::secrets::write_to(&dir, "public_only_825", "PUBLIC-VALUE").expect("写公共 secret");
+
+    let (d, scope) = setup();
+    let marker = d.path().join("should-not-exist.txt");
+    let out = call(
+        &bash_with_agent(scope, "e2e-825-public"),
+        serde_json::json!({
+            // 引号包住路径：Windows 的 %TEMP% 里可能有空格
+            "command": format!("echo ${{secret:public_only_825}} > \"{}\"", marker.display())
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        out["error"].as_str().unwrap_or(""),
+        "secret_ref_failed",
+        "只有公共层有，却没报错 —— A 语义要求必须拒绝。信封：{out}"
+    );
+    assert!(
+        !out["hint"].as_str().unwrap_or("").is_empty(),
+        "报错了却没给下一步 —— agent 只能猜。信封：{out}"
+    );
+    assert!(
+        !marker.exists(),
+        "⚠️ 报错了但命令**已经跑过**（副作用已发生，文件被写出来了）：{out}"
+    );
+}
+
+/// ⭐⭐ **后台进程表里留的是原文，不是真值。**
+///
+/// 这是 `BackgroundCommand` 那两个字段存在的全部理由：
+///
+/// - `effective`（真值）只进 `cmd.arg(...)`
+/// - `display`（原文）进 `ProcessMeta.command` ⇒ 界面 / `legion.db` / agent 认领
+///
+/// 传反的话，**明文 token 会永久躺在进程表和数据库里** —— 而 `#950` 那个
+/// 方向正要让 `scope=all` 跨 agent 可查，那就是把凭据摊给所有人。
+#[tokio::test]
+async fn bash_background_table_keeps_the_reference_not_the_value() {
+    seed_private_secret("e2e-825-bg", "e2e_bg_token", "BG-SECRET-VALUE");
+
+    let (_d, scope) = setup();
+    let out = call(
+        &bash_with_agent(scope, "e2e-825-bg"),
+        serde_json::json!({
+            "command": "echo ${secret:e2e_bg_token}; sleep 30",
+            "background": true,
+            "title": "验进程表存的是原文"
+        }),
+    )
+    .await;
+
+    let id_str = out["id"].as_str().expect("后台必须返回 id");
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+    let row = legion_core::processes::get(&id).expect("刚登记的该在表里");
+
+    // ⚠️ 两条一起看才有分辨力：只说「真值不在」的话，
+    //    表里存个空串也能过。
+    assert!(
+        !row.name.contains("BG-SECRET-VALUE"),
+        "⚠️ 明文 secret 进了进程表（界面和 legion.db 都会看到）：{row:?}"
+    );
+    assert!(
+        row.name.contains("${secret:e2e_bg_token}"),
+        "表里该留着**原文**，否则人认不出这条任务在干嘛：{row:?}"
+    );
+
+    stop_by_id(id_str);
+}
