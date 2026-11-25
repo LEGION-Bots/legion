@@ -69,7 +69,7 @@ git ls-remote origin "refs/heads/*" | grep -i "<slug 关键词>"
 想临时回到全共享：`LEGION_SHARED_TARGET=1 ./scripts/gate.sh`。
 ⚠️ 切换后**每个活跃 worktree 的首次全编要重来**（fingerprint 带源码路径，路径变了不能复用）。
 
-⛔ **共用 target 的第三个代价：测试结果串味 ⇒ 假绿**（2026-11-24 实测，adai 踩的）
+⛔ **共用 target 的第三个代价：测试结果串味 ⇒ 假绿**（2026-11-24 实测，**阿呆 `adai`** 踩的 —— macOS 侧；`adai` 是阿呆、`ade` 是阿德，两个人，见 AGENTS.md 零层）
 
 上面那两个代价（抢锁、增量失效）都不致命。致命的是第三个：**两棵源码树算出同一个测试二进制名**。
 

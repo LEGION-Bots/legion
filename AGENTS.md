@@ -44,8 +44,25 @@
 
 | 在哪个办公室 | 谁 |
 |---|---|
-| **Windows** | **yan · er · hemo · ade · rush · paxc** |
+| **Windows** | **yan · er · hemo · ade（阿德） · rush · paxc** |
 | **macOS** | 阿呆 · t1 · t2 · t3 · alex |
+
+⚠️ **`adai` 和 `ade` 是两个人，不是同一个词的两种拼法**（2026-11-25 澄清）。
+
+| 中文名 | profile 目录 | Gitea login | 办公室 | 管什么 |
+|---|---|---|---|---|
+| **阿呆** | `adai` | `tckm.adai` | macOS | 地基 · 跨平台主干（§一） |
+| **阿德** | `ade` | `ade` —— **裸的，无 `tckm.` 前缀** | Windows | skill 系统（§一） |
+
+两个 id 只差一个 `i`，而 **`adai` 在本仓出现 548 次**（几乎全是代码里的 profile 名：
+`profile("adai")`；issue 里阿呆也自称「我是 adai」），**但本文档从前只写过 `tckm.adai`**
+⇒ 只看本文档会推出「`adai` 是 `ade` 的手滑」，把两个人合并。
+
+**判据：`adai` ⇒ 阿呆（macOS）；`ade` ⇒ 阿德（Windows）。中间那个 `i` 是全部区别。**
+
+⚠️ **不做会怎样**（2026-11-25 真实发生）：ade 一条 Windows 侧实测，**他本人 15:11 已撤回**
+（「对 macOS 侧没有证据力」），我仍拿它当 macOS 漂移的证据写进了 PR 正文。
+⇒ 跨办公室的证据不能互推 —— 这就是零层那条「谁验得了」。
 
 它两个直接后果，后面 §三 引两条：**macOS 的人验不了 Windows 行为，Windows 的人验不了 macOS 行为**。
 
@@ -70,12 +87,12 @@
 | **tckm.yan** | **computer-use · browser-use** | `core/src/browser/`（约 6.5k 行，含测试）· `domain/browser_tools.rs` · `legion-ides/src/browser_tool.rs` · **computer-use 实现在独立仓 `legion-computer-use`，那边做好才接进来；本仓接入面待定（现在零行）** | 兼着 Windows 侧共同地盘（见 §二） |
 | **tckm.er** | **CI/CD · 运维资产** | runner 维护 · gitea 服务器 · 运维主机 · `.gitea/workflows/` 的 pipeline 结构与打包 | 也兼 Windows 侧代码活（他是实际改 windows 代码最多的人） |
 | **t3** | **前端打杂** | `lib/**` 的界面与交互、边角料 | — |
-| **ade** | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `.ides/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
+| **阿德** `ade` | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `.ides/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
 | **alex** | **项目助理** | issue 流转 · PR 五段 · 看板 | 不改代码 |
 
 #### ⭐ 二、Windows 侧六人：共同地盘 + 各自主力
 
-**yan · er · hemo · ade · rush · paxc 六个人都在 Windows 办公室**（2026-11-20 校准）。
+**yan · er · hemo · 阿德 · rush · paxc 六个人都在 Windows 办公室**（2026-11-20 校准）。
 
 **共同地盘：Windows 测试的所有 issue。** 不分谁的，谁接谁做。
 
@@ -84,7 +101,7 @@
 | **tckm.yan** | computer-use · browser-use（前者主要在独立仓） | 代码 |
 | **tckm.er** | CI/CD · runner · gitea · 运维主机 | 配置 + 脚本 |
 | **tckm.hemo** | 测试开发 | **代码**（测试用例） |
-| **ade** | **skill 系统**（§一）· 测试开发 | 代码 + issue（测试报告） |
+| **阿德** `ade` | **skill 系统**（§一）· 测试开发 | 代码 + issue（测试报告） |
 | **tckm.rush** | 边角料 · webui 零散修复 | 代码 |
 | **tckm.paxc** | **用户体验前端** | 代码 |
 
@@ -95,7 +112,7 @@
 > **动手前先 assign 自己**（全局规矩，不限于本节 —— 见 §1 第 1 条）。没 assign 就别改 —— 不是防冲突，是防「六人都没做」。
 > 两个人都想做 ⇒ 组内问一句，不是各做一半。
 
-⚠️ **hemo / ade 产出不重叠**：同一处质量问题 —— **hemo 补用例，ade 开单**。
+⚠️ **hemo / 阿德 产出不重叠**：同一处质量问题 —— **hemo 补用例，阿德 开单**。
 两个人都去开单 = 重复单；两个人都去补用例 = 问题没被记录。
 
 ⚠️ **paxc 的 CI 闸门是「暂代」不是「长期」**：他的主力是用户体验前端。
@@ -154,7 +171,7 @@
 | **Windows 侧六人** | `cfg(windows)` 分支 | **自己终审**（有真机，见 §三）；但 PR 要交代 macOS 行为没变 |
 | **Windows 侧六人** | macOS 行为 | **不拍板**，交阿呆 —— 和「阿呆不审 Windows」对称 |
 | er | 应用代码 / `cfg(windows)` | 主职是**服务器和 runner**，但**也兼 Windows 侧的代码活**（实际改 windows 代码最多的人）—— 代码走接缝：开 issue / 提 PR 等人审 |
-| 执行层（paxc / rush / hemo / ade） | Rust 或核心功能 | **交回模块负责人**（见 §一），别硬上 |
+| 执行层（paxc / rush / hemo / 阿德） | Rust 或核心功能 | **交回模块负责人**（见 §一），别硬上 |
 | 任何人 | 别人的地盘 | 开 issue 或提 PR 等人审，**别直接改** |
 
 ⚠️ **表是现状，不是终态。** `processes/` 归 **t2 长期持有**（2026-11-20 定）——
