@@ -66,7 +66,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { wireDomainChanges } from "$lib/platform/change-wire";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
   import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
-  import { docApp } from "$lib/document/doc-app.svelte";
+  import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
@@ -169,6 +169,40 @@ const drafts = createDraftStore();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
+  /*
+   * ⭐ **把「摆到右栏」这件事交给 workbench**（2026-11-25）。
+   *
+   * `documentStore.show()`（工具卡「打开文档」、右栏「打开…」）拿到 core 给的
+   * `original` / `editing` 后，需要有人开 tab —— 而 tab 属于 workbench 域。
+   *
+   * ⚠️ 为什么是注入而不是 `documentStore` 直接 import workbench store：
+   *   `wb` 是这里 `createWorkbenchStore()` 造出来的实例（测试可造两份），
+   *   模块级 import 拿不到“当前这一份”。见 `store.svelte.ts` 那段说明。
+   */
+  documentStore.bindDockOpener((path, editing) => wb.openDoc(path, editing));
+
+  /*
+   * ⭐ **右栏验收钩子**（2026-11-25）。
+   *
+   * ## 为什么需要
+   *
+   * 「多开 / 切 tab / 关 tab」只能**点着看**才验得到，而快通道（浏览器）里
+   * 没有任何入口能触发 `legion_show` —— mock 的 agent 是假的，不会调工具。
+   * 有这个钩子之后：`__legionOpenDoc("/tmp/a.pdf")` 就等于 agent 展了一份。
+   *
+   * ## ⚠️ `import.meta.env.DEV` 在这里的用途是**构建期裁剪**，不是判运行环境
+   *
+   * 项目纪律是「判是不是 dev 要问 Rust 的 `buildInfo`」（见 `main.ts` 那段）——
+   * 那条针对的是**运行时行为分岔**（登录门、错误文案）。这里要的是
+   * 「这行代码**要不要进打包产物**」，只有构建期能回答。
+   * release 构建里 `import.meta.env.DEV` 是字面量 `false`，整个 `if` 被 tree-shake 掉。
+   */
+  if (import.meta.env.DEV) {
+    (globalThis as unknown as Record<string, unknown>).__legionOpenDoc = (
+      path: string,
+      editing: string | null = null,
+    ) => wb.openDoc(path, editing);
+  }
   /**
    * ⭐ **伙伴置顶**（issue #527）—— 侧栏顺序的唯一来源。
    *
@@ -587,8 +621,9 @@ const drafts = createDraftStore();
           currentAgentId: () => wb.view.agent?.id ?? "",
           // ⚠️ 第二个参数是**可写件**（PDF 的副本）—— 原样从事件转达，
           //    这里**不**回退到 `p`：那个回退就是标注写进用户原件。
-          open: (p, editing) => docApp.open(p, editing),
-          showApp: () => wb.openOrFocusApp(DOC_APP_ID),
+          // ⭐ 一个动作：新开一格 / 聚焦已有的那格，都由 `wb.openDoc` 决定
+          //    （多开之后「哪一份」活在 tab 上，不再有第二条状态）
+          openDoc: (p, editing) => wb.openDoc(p, editing),
         });
       });
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）

@@ -43,7 +43,6 @@ import { ipc } from "$lib/ipc";
 import { t } from "$lib/i18n/index.svelte";
 import { toArrayBuffer, toUtf8Text } from "$lib/document/bytes";
 import { documentStore } from "$lib/document/store.svelte";
-import { docApp } from "$lib/document/doc-app.svelte";
 import DocViewer from "$lib/components/DocViewer.svelte";
 import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
@@ -101,8 +100,13 @@ export type ViewerEntry = {
    *   同一个组件两种宿主：`DocViewer` 在右栏里必须是普通块级元素，
    *   在外部窗口里是全屏覆盖层。不给它这一格，它就只能猜 ——
    *   猜错的表现是「右栏里那份 PDF 盖住了整个应用」。
+   *
+   * @param path **这一份原件的路径**（多开后它不再是个全局单例，
+   *   由当前 tab 给）。`unsupported` 档要它才能给「用系统程序打开」。
+   *   ⚠️ 不给默认值：默认成空串的话，那个按钮会拿着 `""` 去调 IPC，
+   *   报错又报得莫名其妙。
    */
-  props: (docked: boolean) => Record<string, unknown>;
+  props: (docked: boolean, path: string) => Record<string, unknown>;
   /**
    * 数据到位了没。`false` ⇒ 这一档先显示「加载中…」，**不渲染组件**。
    *
@@ -184,7 +188,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     //    读一份 docx 进来既画不出来，又白占内存。
     load: null,
     // `docked` 决定要不要给按钮：外部窗口走 HTTP，没有 `openWithDefault` 这个 IPC
-    props: (docked) => ({ docked, path: docApp.path ?? "" }),
+    props: (docked, path) => ({ docked, path }),
     ready: () => true,
   },
 };

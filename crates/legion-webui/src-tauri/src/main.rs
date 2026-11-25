@@ -868,9 +868,13 @@ async fn reveal_in_folder(path: String) -> Result<(), String> {
     tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| e.to_string())
 }
 
-/// ⭐ **另存为**（lightbox 的「下载」按钮，**仅本地图**）。
+/// ⭐ **把一份已存在的文件另存一份**（lightbox 的「下载」；右栏工具栏的「另存为」）。
 ///
 /// 弹系统保存对话框（默认文件名 = `file_name`），用户确认后复制过去。
+///
+/// ⚠️ 2026-11-25 从 `save_image_as` 改名：它一直是「文件另存」，只是当时
+///    唯一的调用方是图片。右栏的「另存为」接上来之后，名字里的 image 会让
+///    下一个人以为文档不能走这条路 —— 于是「再写一份」就是第二份实现。
 ///
 /// ## 为什么这里可以直接做（不往 legion-core 放）
 ///
@@ -888,7 +892,7 @@ async fn reveal_in_folder(path: String) -> Result<(), String> {
 /// 那要先 HTTP 拉取 / base64 解码，是另一条链路。前端已经把这两种情况
 /// 的按钮禁用了（见 `$lib/ui/lightbox.ts` 的 `openImageLightbox`）。
 #[tauri::command]
-async fn save_image_as(
+async fn save_file_as(
     app: tauri::AppHandle,
     src: String,
     file_name: String,
@@ -921,7 +925,7 @@ async fn save_image_as(
 
 /// ⭐ **把字节流存成文件**（#677）—— 给 mermaid 导 PNG 用。
 ///
-/// ## 为什么不能用 `save_image_as`
+/// ## 为什么不能用 `save_file_as`
 ///
 /// 那个是 `fs::copy(src, dest)` —— **需要一个已经存在的源文件**。
 /// 而 mermaid 图是运行时的 DOM `<svg>`，磁盘上根本没有这个东西。
@@ -937,7 +941,7 @@ async fn save_image_as(
 /// 能。`canvas.toDataURL("image/png")` 本来就产出 `data:image/png;base64,xxx`
 /// —— 前端**只需要把前缀切掉**，多一次编码都不用做。
 ///
-/// ⚠️ 跟 `save_image_as` 同一条契约：**用户取消 = `Ok(None)`**，不是错误。
+/// ⚠️ 跟 `save_file_as` 同一条契约：**用户取消 = `Ok(None)`**，不是错误。
 #[tauri::command]
 async fn save_bytes_as(
     app: tauri::AppHandle,
@@ -956,7 +960,7 @@ async fn save_bytes_as(
     }
 
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        // ⚠️ 两行不能合成一行：`app.dialog()` 返回**临时值**，`.file()` 借它（同 `save_image_as`）。
+        // ⚠️ 两行不能合成一行：`app.dialog()` 返回**临时值**，`.file()` 借它（同 `save_file_as`）。
         let dialog = app.dialog();
         let builder = dialog
             .file()
@@ -2728,7 +2732,7 @@ fn main() {
             open_external,
             open_with_default,
             reveal_in_folder,
-            save_image_as,
+            save_file_as,
             save_bytes_as,
             show_mode,
             doc_info,

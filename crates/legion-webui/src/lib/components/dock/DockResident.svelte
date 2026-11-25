@@ -40,7 +40,7 @@
    * 所以 `dock.test.ts` 只能验 DOM 形状；「sync 真被调用、iframe 真拿到内容」
    * 走真浏览器验（PR 里贴了截图 + 面板读数）。
    */
-  import type { Workbench } from "$lib/workbench/model";
+  import type { Workbench, DocRef } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
@@ -49,9 +49,18 @@
     app: Workbench;
     /** 实例所属会话。`null` = 还没选中 agent（新装 / profiles 目录空） */
     agentId: string | null;
+    /**
+     * ⭐ 这份 tab 指向的**具体文件**（`null` = 这是个空态文档 tab，
+     * 或者根本不是文档 tab）。
+     *
+     * ⚠️ 为什么从 tab 传下来、而不是让 `DocApp` 自己去读一个全局单例：
+     * 多开之后「当前显示哪份」只能是**当前 tab** 的属性。
+     * 放单例里的话，两个 tab 会看到同一份（第二个把第一个顶掉的那种 bug）。
+     */
+    doc: DocRef | null;
   }
 
-  let { app, agentId }: Props = $props();
+  let { app, agentId, doc }: Props = $props();
 
   const runtimes = getWorkbenchRuntimes();
 
@@ -108,7 +117,7 @@
       也不该出现「连接中」那种状态。加第二种内置 app ⇒ 这里多一支。
     -->
     {#if app.mount.app === "doc-viewer"}
-      <DocApp />
+      <DocApp {doc} />
     {/if}
   {:else}
     <header class="rs-head">

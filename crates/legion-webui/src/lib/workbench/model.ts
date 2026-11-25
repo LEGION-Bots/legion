@@ -127,6 +127,16 @@ export type AppMount =
 export type BuiltinApp = "doc-viewer";
 
 /**
+ * 文档 app 的 id —— **唯一一处字面量**。
+ *
+ * ⚠️ 从前它在 `document/wire.ts`。多开之后 `model.ts` 也要它
+ * （`appIdOfTarget` 要把 doc tab 算成「这个 app 的一个实例」），而
+ * `wire.ts` 依赖 `ipc` ⇒ 让 model 反向依赖它会成环。
+ * ⇒ 事实源放这（纯模块），`wire.ts` 重导出，老引用不断。
+ */
+export const DOC_VIEWER_APP_ID = "doc-viewer" satisfies BuiltinApp;
+
+/**
  * ⭐ **tab 的泊位 id** —— **不是 app id**（#239 · 2026-11-22）。
  *
  * 为什么必须是独立的 id：
@@ -147,9 +157,51 @@ export type TabId = string;
  * ⭐ `blank` 是**一个合法的、可持久的状态** —— 不是「没有 tab」。
  * 浏览器的新标签页就是这个东西：它在那儿，占着一个位置，能关，能变成别的东西。
  */
+/**
+ * **一份文档的引用** —— doc tab 的载荷（去掉 `kind` 那一层）。
+ *
+ * 为什么要单独一个类型：渲染层（`DockResident` → `DocApp`）只需要
+ * 「哪份、写哪份、第几次」，**不需要知道它来自哪种 tab**。
+ * 把它写成 `{kind:"doc"} & DocRef` 后，两边只用同一个形状对接。
+ */
+export type DocRef = {
+  /** 原件路径（展示、外部打开、定位都用它） */
+  path: string;
+  /** 可写件（PDF 的副本）；`null` = 这份不该被改 */
+  editing: string | null;
+  /** 第几次打开（+1 = 重读） */
+  seq: number;
+};
+
 export type TabTarget =
   | { kind: "blank" }
-  | { kind: "app"; appId: string };
+  | { kind: "app"; appId: string }
+  /**
+   * ⭐ **一份文档**（`legion_show` 开出来的那种 tab，2026-11-25）。
+   *
+   * ## 为什么它不是一个 `app` tab
+   *
+   * 加它之前，右栏永远**只有一个**「文档」tab：`legion_show` 走
+   * `openOrFocusApp("doc-viewer")`，第二份文档把第一份**换掉**。
+   * 用户要的是「开三份能来回切」—— 那就必须让「哪一份」活在 tab 上。
+   *
+   * 它跟 `{kind:"app", appId:"doc-viewer"}` 的区别是**有没有一份具体文件**：
+   * app tab 是「打开文档这个工作台」（空态，等你点「打开…」），
+   * doc tab 是「打开**这一份**」。两者并存是合法的（启动台开的那个空态 tab
+   * 不会因为 agent 展示了一份就被顶掉）。
+   *
+   * ## `path` / `editing` 为什么都在这里
+   *
+   * `editing` 是**可写件**（PDF 的副本），跟原件同源、同时刻由 core 给出。
+   * 分开存会让「原件 A + 副本 B」这种组合出现（#943：标注写进原件）。
+   *
+   * ## `seq` 为什么在数据里
+   *
+   * 「同一份再 show 一次」= agent 刚重写了文件，用户想看到新的。
+   * 只比 `path` 变没变的话第二次什么都不发生 —— 那看起来就是坏了。
+   * 聚焦时 `seq + 1`，渲染方拿它当 `$effect` 依赖就会重读。
+   */
+  | ({ kind: "doc" } & DocRef);
 
 /** 一个 tab（= 右栏里的一个泊位）。 */
 export type Tab = {
@@ -307,6 +359,117 @@ export function blankTab(id: TabId): Tab {
 }
 
 /**
+ * 造一个**文档 tab**（一份具体文件）。
+ *
+ * ⚠️ `seq` 由调用方给：`0` = 头一次打开。再 show 同一份时走
+ * [`bumpDocSeq`]（不是再造一个 tab）。
+ */
+export function docTab(
+  id: TabId,
+  path: string,
+  editing: string | null,
+  seq = 0,
+): Tab {
+  return { id, target: { kind: "doc", path, editing, seq } };
+}
+
+/**
+ * ⭐ **这个 tab 里的东西算哪个 app 的实例**（`null` = 不占任何 app）。
+ *
+ * ## 为什么要这个函数（而不是到处写 `target.kind === "app"`）
+ *
+ * doc tab 在**渲染**上就是文档 app 的一个实例（同一个 `DocApp`、同一条
+ * `mount.kind === "builtin"` 分派），只是多带了一份文件。
+ *
+ * 以前每个用到 tab 的地方都自己写 `t.target.kind === "app" && appId === …`
+ * —— 加了第三种 kind 之后，这些判据会**静默漏掉 doc tab**：
+ * 启动台会把「文档」当成没开过（于是能再开一个），MCP 引用计数也会算错。
+ * 不报错、不崩，只是行为慢慢不对。⇒ 收成这一个函数。
+ *
+ * ⚠️ 用 `switch` 不是 `if`：加第四种 kind 时 tsc 会因为「没返回」报错。
+ */
+export function appIdOfTarget(target: TabTarget): string | null {
+  switch (target.kind) {
+    case "blank":
+      return null;
+    case "app":
+      return target.appId;
+    case "doc":
+      return DOC_VIEWER_APP_ID;
+  }
+}
+
+/**
+ * 已经开着**这一份**的那个 tab（没有 ⇒ `null`）。
+ *
+ * 判据是**完整路径逐字相等**——不做规范化、不比较 `file://`、不忽略大小写。
+ * 两份不同的路径就是两份不同的东西；「看起来像同一个文件」这种猜测
+ * 一旦猜错，用户会在一个 tab 里看到另一份的内容（比多开一个 tab 贵得多）。
+ */
+export function findDocTab(tabs: Tab[], path: string): TabId | null {
+  const hit = tabs.find((t) => t.target.kind === "doc" && t.target.path === path);
+  return hit ? hit.id : null;
+}
+
+/**
+ * ⭐⭐ **「展示这一份」落到哪个 tab** —— 多开的全部判据（纯函数）。
+ *
+ * ## 三种情况
+ *
+ * | 已经开着这一份吗 | 当前 tab 是空白吗 | 结果 |
+ * |---|---|---|
+ * | 是 | — | 激活**那一格**，`seq + 1`（重读）—— 不新增 |
+ * | 否 | 是 | 空白 tab **就地变身** —— 不新增 |
+ * | 否 | 否 | **新开一格** —— 这就是「多开」 |
+ *
+ * ## ⚠️ 为什么「同一份」不是「每次都新开」
+ *
+ * agent 一趟话里可能连展三份同一份报告（写完又改、又改）。每次都新开 ⇒
+ * 一堆内容几乎一样的 tab，用户得自己分辨哪个是最新的。
+ *
+ * ## ⚠️ 为什么「不同份」必须新开
+ *
+ * 这就是这个 issue 的全部动机：以前右栏永远只有一个「文档」tab，
+ * 第二份把第一份顶掉（人要回去看第一份，只能重新让 agent 展一次）。
+ *
+ * ## `newId` 为什么由调用方给
+ *
+ * 纯函数不造全局计数器（同 `blankTab`）—— 否则测试没法断言 id。
+ */
+export function openDocInTabs(
+  tabs: Tab[],
+  path: string,
+  editing: string | null,
+  newId: TabId,
+  activeId: TabId | null,
+): { tabs: Tab[]; focus: TabId } {
+  const existing = findDocTab(tabs, path);
+  if (existing !== null) {
+    // 同一份：`seq + 1`（渲染方据此重读）**并且换上新的 `editing`** ——
+    // core 可能刚开了新副本（旧副本已经过时）。漏掉后者的话，用户的标注会
+    // 写进那个已经没人看的旧副本。
+    return {
+      tabs: tabs.map((t) =>
+        t.id === existing && t.target.kind === "doc"
+          ? { ...t, target: { ...t.target, editing, seq: t.target.seq + 1 } }
+          : t,
+      ),
+      focus: existing,
+    };
+  }
+
+  const cur = activeId === null ? null : (tabs.find((t) => t.id === activeId) ?? null);
+  if (cur !== null && cur.target.kind === "blank") {
+    return {
+      tabs: tabs.map((t) => (t.id === cur.id ? docTab(t.id, path, editing) : t)),
+      focus: cur.id,
+    };
+  }
+
+  return { tabs: [...tabs, docTab(newId, path, editing)], focus: newId };
+}
+
+/**
  * 把一个 tab 指向某个 app —— ⭐ **就地变身，不新建 tab**。
  *
  * 这是本轮修订的**核心动作**：`＋` 开出来的空白 tab，人点了一个 app，
@@ -338,12 +501,18 @@ export function closeTabById(tabs: Tab[], tabId: TabId): Tab[] {
  * ⚠️ 目录里没有也要返回 `null`，不能编一个 —— 那可能是一个已经被卸载的 app。
  */
 export function appOfTab(tab: Tab, workbenches: Workbench[]): Workbench | null {
-  return tab.target.kind === "app" ? byId(workbenches, tab.target.appId) : null;
+  return byId(workbenches, appIdOfTarget(tab.target));
 }
 
-/** 这个 app 现在被开了**几个 tab**（blank 不算）。 */
+/**
+ * 这个 app 现在被开了**几个 tab**（blank 不算；doc tab **算**）。
+ *
+ * ⚠️ doc tab 要算进去 —— 它就是文档 app 的一个实例（见 [`appIdOfTarget`]）。
+ * MCP 引用计数靠这个数（虽然 `doc-viewer` 是内建 app、根本不挂 server，
+ * 但「同一个判据全用一份」比「这里例外」安全）。
+ */
 export function openCount(tabs: Tab[], appId: string): number {
-  return tabs.filter((t) => t.target.kind === "app" && t.target.appId === appId).length;
+  return tabs.filter((t) => appIdOfTarget(t.target) === appId).length;
 }
 
 /**
@@ -361,9 +530,7 @@ export function openCount(tabs: Tab[], appId: string): number {
  * 那符合直觉：「原来那个」而不是「最近新建那个」。
  */
 export function findAppTab(tabs: Tab[], appId: string): TabId | null {
-  const hit = tabs.find(
-    (t) => t.target.kind === "app" && t.target.appId === appId,
-  );
+  const hit = tabs.find((t) => appIdOfTarget(t.target) === appId);
   return hit ? hit.id : null;
 }
 
@@ -451,7 +618,83 @@ export function deriveView(
  */
 export function openCandidates(tabs: Tab[], workbenches: Workbench[]): Workbench[] {
   const openAppIds = tabs
-    .map((t) => (t.target.kind === "app" ? t.target.appId : null))
+    .map((t) => appIdOfTarget(t.target))
     .filter((id): id is string => id !== null);
   return workbenches.filter((w) => !openAppIds.includes(w.id));
+}
+
+/**
+ * 路径的**文件名**（不含目录）。
+ *
+ * ⚠️ 两种分隔符都切：右栏要显示 Windows 路径的最后一个分段，
+ * 而它在 mac 上跑时 `\` 不是分隔符（`split("/")` 会整个吐回来）。
+ */
+export function fileNameOf(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+/**
+ * 路径的**后缀**（小写、不带点；没有后缀 ⇒ `""`）。
+ *
+ * ⚠️ 只看最后一个 `.` 之后 —— `报告.2026.11.pdf` 的后缀是 `pdf`。
+ * 名字以 `.` 开头（`.gitignore`）算**没有后缀**，不把 `gitignore` 当后缀。
+ */
+export function extOf(path: string): string {
+  const name = fileNameOf(path);
+  const i = name.lastIndexOf(".");
+  if (i <= 0) return "";
+  return name.slice(i + 1).toLowerCase();
+}
+
+/**
+ * tab 上显示的名字。
+ *
+ * | tab | 显示 |
+ * |---|---|
+ * | blank | 调用方给的「新标签页」（文案归 i18n，禁函数不管） |
+ * | app | 目录里的名字；目录里没有（被卸载）就显示 id |
+ * | doc | **文件名**（多开之后这是唯一能分清两个 tab 的信息） |
+ *
+ * ⚠️ 从 `DockTabBar` 搬过来的（2026-11-25）：那个组件原来自己在内部判
+ * `target.kind === "app"`，加了 doc 之后这条判据会静默退回 `appId`，
+ * 用户看到三个叫 `doc-viewer` 的 tab。搬到纯函数里才有单测能咬住它。
+ */
+export function labelOfTab(tab: Tab, apps: Workbench[], blankLabel: string): string {
+  const target = tab.target;
+  switch (target.kind) {
+    case "blank":
+      return blankLabel;
+    case "doc":
+      return fileNameOf(target.path);
+    case "app":
+      // ⚠️ 不编一个名字：目录里没有（被卸载）就显示 id，那是真实的标识
+      return apps.find((a) => a.id === target.appId)?.name ?? target.appId;
+  }
+}
+
+/**
+ * tab 上那个 Badge 里的字。
+ *
+ * | tab | Badge |
+ * |---|---|
+ * | blank | `null`（不编占位字符） |
+ * | app | app 自己的 `badge` |
+ * | doc | **后缀大写**（`PDF` / `MD` / `PNG`）—— 五个 doc tab 都写「文」的话它就没用了 |
+ *
+ * ⚠️ 超过 4 个字符的后缀截掉（`tar.gz` ⇒ `GZ` 已经够）；
+ * 没后缀的给 `?`，**不是空**：空着的 Badge 会让人以为布局坏了。
+ */
+export function badgeOfTab(tab: Tab, apps: Workbench[]): string | null {
+  const target = tab.target;
+  switch (target.kind) {
+    case "blank":
+      return null;
+    case "doc": {
+      const ext = extOf(target.path);
+      return ext ? ext.slice(0, 4).toUpperCase() : "?";
+    }
+    case "app":
+      return apps.find((a) => a.id === target.appId)?.badge ?? null;
+  }
 }

@@ -1164,9 +1164,9 @@ export const mockHandlers: MockHandlers = {
    *
    * 判据同 `openWithDefault`：不冒充。返回 `null` = 用户取消，跟真实实现一致。
    */
-  saveImageAs: async ({ src, fileName }) => {
+  saveFileAs: async ({ src, fileName }) => {
     await maybeDelay();
-    console.info("[mock] saveImageAs（快通道无系统保存框，未真实写入）:", src, "→", fileName);
+    console.info("[mock] saveFileAs（快通道无系统保存框，未真实写入）:", src, "→", fileName);
     return null;
   },
 

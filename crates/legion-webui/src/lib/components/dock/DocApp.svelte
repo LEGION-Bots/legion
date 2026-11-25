@@ -30,13 +30,27 @@
    */
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
-  import { docApp } from "$lib/document/doc-app.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { viewerFor } from "$lib/document/viewer-registry";
+  import type { DocRef } from "$lib/workbench/model";
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-  import { MoreHorizontal } from "@lucide/svelte";
+  import { Download, ExternalLink, FolderOpen, MoreHorizontal } from "@lucide/svelte";
+
+  /**
+   * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
+   *
+   * ## 2026-11-25：从单例改成 prop（多开）
+   *
+   * 以前这里是「去读 `docApp.path`」（一个模块级 `$state`）。
+   * 那个单例让整个右栏只能**同时**看一份文档 —— 第二份把第一份顶掉。
+   * 现在每个 doc tab 自己带着 path/editing/seq，本组件只回答：
+   * 「给我一份引用，我怎么把它画出来」。
+   *
+   * `null` = 这是个**空态文档 tab**（从启动台点「文档」开出来的那个）。
+   */
+  let { doc }: { doc: DocRef | null } = $props();
 
   /**
    * ⭐ **这一份归哪个 viewer** —— 由 `docInfo` 给（判据在 Rust 那张表里）。
@@ -52,7 +66,7 @@
    * （`<comp>` 就是造一个叫 `comp` 的未知标签，页面上什么也不画、控制台不报错）。
    */
   const ViewerComp = $derived(entry?.component ?? null);
-  const viewerProps = $derived(entry?.props(true) ?? {});
+  const viewerProps = $derived(entry?.props(true, doc?.path ?? "") ?? {});
   /** 数据到位了没（每档自己的判据，见 `VIEWERS[...].ready`）。 */
   const ready = $derived(entry ? entry.ready() : false);
 
@@ -65,12 +79,18 @@
 
   const fileName = $derived(loadedPath ? baseName(loadedPath) : "");
 
-  /** `docApp` 说要看某一份 ⇒ 读进来。`seq` 而不是 `path` 当依赖（同一份也能重读）。 */
+  /** `doc` 说要看某一份 ⇒ 读进来。`seq` 而不是 `path` 当依赖（同一份也能重读）。 */
   $effect(() => {
-    // ⚠️ 显式读一下 seq，让 effect 依赖它（`docApp.path` 单读会在「同一份重开」时不触发）
-    void docApp.seq;
-    const p = docApp.path;
-    if (p) void load(p);
+    const d = doc;
+    if (!d) {
+      // 空态：这一格没有文件。把上一份的残留清掉，否则切到空 tab 还看到旧内容。
+      kind = null;
+      loadedPath = null;
+      error = null;
+      actionError = null;
+      return;
+    }
+    void load(d.path, d.editing);
   });
 
   /**
@@ -78,8 +98,11 @@
    *
    * 三件事，顺序不能换：**问元信息 → 查表 → 按表里说的取数**。
    * 「取数」不在这里判（`v.load` 由每档自己给），所以这里没有 `if (kind …)`。
+   *
+   * ⚠️ `editing` 是**可写件**（PDF 的副本）—— 原样接上去，`null` 就是不能标注。
+   *    这里**不许**回退到 `path`：那个等号是 #943（标注写进用户原件）。
    */
-  async function load(path: string): Promise<void> {
+  async function load(path: string, editing: string | null): Promise<void> {
     error = null;
     actionError = null;
     kind = null;
@@ -91,7 +114,7 @@
       const v = viewerFor(meta.kind);
       // ⚠️ `v` 为 null = 表里没有这一档。六七档全接了，所以这是**契约漂了**
       //    （`VIEWER_IDS` 加了一项却没接）—— 模板里那格兜底是告示牌，不是正常路径。
-      if (v) await documentStore.loadExternal(meta, docApp.editing, v.load);
+      if (v) await documentStore.loadExternal(meta, editing, v.load);
     } catch (e) {
       // ⚠️ `loadExternal` 失败会抛（它自己也 setStatus，那是给外部窗口的通道）。
       //    这里显示**右栏自己的**错误 —— 用户看的不是工具卡上的状态。
@@ -109,7 +132,11 @@
       const paths = await ipc.call("pickFiles", { multiple: false });
       const p = paths[0];
       if (!p) return;
-      docApp.open(p);
+      // ⭐ 走 `documentStore.show`（= 跟 agent 调 `legion_show` 同一条路）：
+      //    副本路径由 core 给，前端算不出来。
+      //    ⚠️ 以前这里直接 `docApp.open(p)`（无副本）—— 用户自己打开的 PDF
+      //    根本不能标注，而且不开 tab。
+      await documentStore.show(p);
     } catch (e) {
       error = t().dock.docApp.openFailed(errText(e));
     }
@@ -151,47 +178,91 @@
     return parts[parts.length - 1] || p;
   }
 
+  /**
+   * ⭐ **另存为** —— 把这一份复制到用户选的位置。
+   *
+   * 走 `saveFileAs`（`fs::copy` + 系统保存框），**不是** `saveBytesAs`：
+   * 后者要先把字节编成 base64 过 IPC，大文件白耗一倍内存，而这里
+   * 磁盘上本来就有一份现成的文件。
+   *
+   * ⚠️ 存的是 **`loadedPath`（原件）**，不是 `doc.editing`（副本）——
+   * 用户点「另存为」要的是原始那份，不是 legion 用来写标注的工作副本。
+   *
+   * ⚠️ 用户取消 = `null`（正常返回），**不是错误**。当成错误会在用户
+   *    改主意时弹一条「另存为失败」。
+   */
+  async function saveAs(): Promise<void> {
+    if (!loadedPath) return;
+    actionError = null;
+    try {
+      await ipc.call("saveFileAs", { src: loadedPath, fileName: fileName });
+    } catch (e) {
+      actionError = t().docViewer.openFailed(errText(e));
+    }
+  }
+
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
 </script>
 
 <div class="docapp" data-testid="dock-doc-app" data-has-doc={kind ? "1" : "0"}>
-  <div class="bar">
-    <span class="name" title={loadedPath ?? ""}>
-      {#if busy}
-        {t().dock.docApp.reading}
-      {:else if loadedPath}
-        {fileName}
-      {:else}
-        {t().dock.docApp.noDoc}
-      {/if}
-    </span>
+  <!--
+    ⭐⭐ **工具栏**（2026-11-25，煊的规格）—— 所有 viewer 共有，只放「出口」。
+
+    | 按钮 | 干什么 | 为什么在共享层 |
+    |---|---|---|
+    | 外部打开 | 在浏览器里开这一份 | 任何格式都有「想看大窗口」的需求 |
+    | 打开到目录 | 在文件管理器里定位 | 同上 |
+    | 另存为 | 复制一份到别处 | 同上 |
+
+    ⚠️⚠️ **文件名不在这里了**：tab 上已经有了（多开后 tab 的 label 就是文件名）。
+    以前这里再写一遍 + 顶栏 tab 上一次，同一屏出现两次。
+
+    ⚠️ 「重读」「打开另一份」收进「⋯」—— 它们不是「出口」，
+       而且低频（重读只在 agent 改写过文件后才需要）。
+  -->
+  <div class="bar" data-testid="doc-app-bar">
     {#if loadedPath}
       <Button
-        size="xs"
+        size="icon-sm"
         variant="ghost"
-        data-testid="doc-app-reload"
-        onclick={() => loadedPath && load(loadedPath)}
-        disabled={busy}
+        data-testid="doc-app-open-in-browser"
+        aria-label={t().dock.docApp.openInBrowser}
+        title={t().dock.docApp.openInBrowser}
+        onclick={openInBrowser}
       >
-        {t().dock.docApp.reload}
+        <ExternalLink class="size-4" />
       </Button>
-    {/if}
-    {#if loadedPath}
-      <!--
-        ⭐ **两个出口收进菜单**（#914 ②），不摊在 bar 上。
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        data-testid="doc-app-reveal"
+        aria-label={t().dock.docApp.revealInFolder}
+        title={t().dock.docApp.revealInFolder}
+        onclick={reveal}
+      >
+        <FolderOpen class="size-4" />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        data-testid="doc-app-save-as"
+        aria-label={t().dock.docApp.saveAs}
+        title={t().dock.docApp.saveAs}
+        onclick={saveAs}
+      >
+        <Download class="size-4" />
+      </Button>
 
-        bar 已经有「重读」「打开…」，再加两个整宽按钮会把右栏 620px 的顶栏塞满
-        （文件名要放得下）。而「在浏览器打开」「在文件夹里显示」都是**低频**动作 ——
-        用 `ui/dropdown-menu`（shadcn 现成的），不手搓。
-      -->
+      <span class="grow"></span>
+
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
           {#snippet child({ props })}
             <Button
               {...props}
-              size="icon"
+              size="icon-sm"
               variant="ghost"
               data-testid="doc-app-more"
               aria-label={t().dock.docApp.more}
@@ -202,18 +273,25 @@
           {/snippet}
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end" sideOffset={4}>
-          <DropdownMenu.Item data-testid="doc-app-open-in-browser" onclick={openInBrowser}>
-            {t().dock.docApp.openInBrowser}
+          <DropdownMenu.Item
+            data-testid="doc-app-reload"
+            disabled={busy}
+            onclick={() => loadedPath && doc && load(loadedPath, doc.editing)}
+          >
+            {t().dock.docApp.reload}
           </DropdownMenu.Item>
-          <DropdownMenu.Item data-testid="doc-app-reveal" onclick={reveal}>
-            {t().dock.docApp.revealInFolder}
+          <DropdownMenu.Item data-testid="doc-app-open-another" onclick={pick}>
+            {t().dock.docApp.openAnother}
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Root>
+    {:else}
+      <!-- 空态：这一格还没有文件，只有一个动作可做 -->
+      <span class="name">{t().dock.docApp.noDoc}</span>
+      <Button size="xs" variant="outline" data-testid="doc-app-open" onclick={pick}>
+        {t().dock.docApp.open}
+      </Button>
     {/if}
-    <Button size="xs" variant="outline" data-testid="doc-app-open" onclick={pick}>
-      {t().dock.docApp.open}
-    </Button>
   </div>
 
   <div class="stage">
@@ -268,9 +346,15 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     padding: var(--sp-2) var(--sp-3);
     border-bottom: 1px solid var(--border-soft);
+  }
+
+  /* 把「⋯」推到右端。⚠️ 不用 `margin-left:auto` 在小屏上写第二次 —— 一个类一处判据 */
+  .grow {
+    flex: 1;
+    min-width: 0;
   }
 
   .name {

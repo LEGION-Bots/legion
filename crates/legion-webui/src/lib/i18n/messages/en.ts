@@ -228,6 +228,8 @@ export const en: Messages = {
       open: "Open…",
       reload: "Reload",
       empty: "No document yet — hit \u201cOpen…\u201d and pick a file",
+      saveAs: "Save as",
+      openAnother: "Open another…",
       openFailed: (msg) => `Failed to open: ${msg}`,
       more: "More actions",
       openInBrowser: "Open in browser",

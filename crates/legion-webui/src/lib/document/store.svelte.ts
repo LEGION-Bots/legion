@@ -18,7 +18,6 @@
 import type { DocAnnotation, DocInfo, NewHighlight, OpenedBrowser } from "../ipc/contract";
 import type { LoadedDoc, ViewerLoader } from "./viewer-registry";
 import { ipc } from "../ipc";
-import { docApp } from "./doc-app.svelte";
 import { t } from "../i18n/index.svelte";
 
 /** 当前展示的文档（`null` = 没在展示）。 */
@@ -58,7 +57,37 @@ let status = $state<{ text: string; error: boolean } | null>(null);
 /** 正在忙（写标注时禁用交互）。 */
 let busy = $state(false);
 
+/**
+ * ⭐ **「把这一份摆到右栏」的出口** —— 由 `App.svelte` 启动时绑一次。
+ *
+ * ## 为什么是回调，不是 `import { wb }`
+ *
+ * `document` 域管「文件内容与标注」，`workbench` 域管「tab / 右栏布局」。
+ * 让本模块直接拿 workbench store 有两个代价：
+ *
+ * | 问题 | 具体后果 |
+ * |---|---|
+ * | 单向依赖被破 | 两个域互引，拆分 / 单测都得拖另一域进来 |
+ * | **`wb` 不是模块级单例** | 它是 `createWorkbenchStore()` 造出来的（测试可造两份），本模块 import 不到“当前那一份” |
+ *
+ * 所以方向反过来：workbench 那边把「怎么开」交给本模块（同 `wire.ts` 的 deps 套路）。
+ *
+ * ## ⚠️ 没绑时的行为
+ *
+ * 不静默、也不崩：不调，但 `show()` 仍返回已拿到的那份、并在 console 留一条 warn。
+ * 「agent 说打开了、屏幕上什么都没有」已经够难查了，不能再多个静默分支。
+ */
+let dockOpener: ((path: string, editing: string | null) => void) | null = null;
+
 export const documentStore = {
+  /**
+   * 把「这份摆到右栏」这件外部的事绑进来（由 `App.svelte` 启动时调一次）。
+   *
+   * ⚠️ 第二个参数是**可写件**（PDF 的副本）—— 原样传，`null` = 这份不能标注。
+   */
+  bindDockOpener(fn: (path: string, editing: string | null) => void): void {
+    dockOpener = fn;
+  },
   get info() {
     return info;
   },
@@ -213,7 +242,11 @@ export const documentStore = {
 
         // ⭐ **副本路径原样交下去**。`r.editing` 由 core 的 `show_inline` 给
         // （PDF 才有）。这里**不许**退化成 `r.original` —— 那就是写原件。
-        docApp.open(r.original, r.editing ?? null);
+        if (dockOpener) dockOpener(r.original, r.editing ?? null);
+        else {
+          // 没绑 = 启动顺序出了问题（或单测里没装 UI）。留痕，不假装成功。
+          console.warn("[doc] 右栏出口未绑定，这份没有地方显示：", r.original);
+        }
         setStatus(t().docViewer.openedInDock);
         return;
       }

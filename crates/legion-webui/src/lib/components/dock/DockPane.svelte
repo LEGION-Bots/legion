@@ -235,7 +235,11 @@
 
     <div class="body">
       {#if activeApp}
-        <DockResident app={activeApp} {agentId} />
+        <DockResident
+          app={activeApp}
+          {agentId}
+          doc={active?.target.kind === "doc" ? active.target : null}
+        />
       {:else}
         <!--
           ⚠️ 0 个 tab 和 1 个 blank tab **都走这里** —— 同一个组件、同一份布局。

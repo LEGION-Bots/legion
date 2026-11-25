@@ -8,6 +8,13 @@
  * 屏幕上什么都没有」。
  *
  * 所以这里钉的是「**哪种事件该动界面、哪种不该**」，而不是渲染细节。
+ *
+ * ## 2026-11-25：从「两个回调」改成「一个回调」
+ *
+ * 多开之前这里是 `open` + `showApp` 两跳（先换内容再摆出来），那条「顺序」测试
+ * 也因此有意义。现在合成 `openDoc` 一跳 —— 顺序（先建 tab 再激活）搬进了
+ * `workbench/store.svelte.ts` 的 `openDoc`，由 `store.test.ts` 钉。
+ * 这里再留一条「顺序」测试就是**测一个已经不存在的接缝**。
  */
 
 import { describe, expect, it } from "vitest";
@@ -16,43 +23,31 @@ import { WORKBENCHES } from "$lib/workbench/fixtures";
 
 /** 造一份依赖：记录被调了什么，不碰真 store。 */
 function deps(currentAgentId = "t1"): DocShowDeps & {
-  opened: string[];
-  copies: Array<string | null>;
-  focusCount: () => number;
+  calls: Array<{ path: string; editing: string | null }>;
 } {
-  const opened: string[] = [];
-  const copies: Array<string | null> = [];
-  let focus = 0;
+  const calls: Array<{ path: string; editing: string | null }> = [];
   return {
     currentAgentId: () => currentAgentId,
-    open: (p, editing) => {
-      opened.push(p);
-      copies.push(editing);
+    openDoc: (path, editing) => {
+      calls.push({ path, editing });
     },
-    showApp: () => {
-      focus += 1;
-    },
-    opened,
-    copies,
-    focusCount: () => focus,
+    calls,
   };
 }
 
 describe("applyDocShow", () => {
-  it("自己这个 agent 展的 ⇒ 换内容 + 摆出来", () => {
+  it("自己这个 agent 展的 ⇒ 交下去", () => {
     const d = deps("t1");
     const out = applyDocShow({ agentId: "t1", path: "/tmp/报告.html", editing: null }, d);
     expect(out).toBe("opened");
-    expect(d.opened).toEqual(["/tmp/报告.html"]);
-    expect(d.focusCount()).toBe(1);
+    expect(d.calls).toEqual([{ path: "/tmp/报告.html", editing: null }]);
   });
 
   it("别的 agent 展的 ⇒ 一点都不碰（不串台）", () => {
     const d = deps("t2");
     const out = applyDocShow({ agentId: "t1", path: "/tmp/报告.html", editing: null }, d);
     expect(out).toBe("ignored-other-agent");
-    expect(d.opened).toEqual([]);
-    expect(d.focusCount()).toBe(0);
+    expect(d.calls).toEqual([]);
   });
 
   it("空路径 ⇒ 不打开（别去读一个空文件然后把界面搞成错误态）", () => {
@@ -60,7 +55,7 @@ describe("applyDocShow", () => {
       const d = deps("t1");
       const out = applyDocShow({ agentId: "t1", path, editing: null }, d);
       expect(out).toBe("ignored-empty-path");
-      expect(d.opened).toEqual([]);
+      expect(d.calls).toEqual([]);
     }
   });
 
@@ -69,13 +64,13 @@ describe("applyDocShow", () => {
     // 契约破了才会缺；运行时不崩，但要能说出来
     const out = applyDocShow({ agentId: "", path: "/tmp/x.html", editing: null }, d);
     expect(out).toBe("ignored-other-agent");
-    expect(d.opened).toEqual([]);
+    expect(d.calls).toEqual([]);
   });
 
   it("路径两边的空白被修掉（agent 拼路径时常见的多余空格）", () => {
     const d = deps("t1");
     applyDocShow({ agentId: "t1", path: "  /tmp/x.html  ", editing: null }, d);
-    expect(d.opened).toEqual(["/tmp/x.html"]);
+    expect(d.calls.map((c) => c.path)).toEqual(["/tmp/x.html"]);
   });
 
   /**
@@ -91,47 +86,27 @@ describe("applyDocShow", () => {
       { agentId: "t1", path: "/tmp/原件.pdf", editing: "/tmp/legion-docs/副本.pdf" },
       d,
     );
-    expect(d.opened).toEqual(["/tmp/原件.pdf"]);
-    expect(d.copies).toEqual(["/tmp/legion-docs/副本.pdf"]);
+    expect(d.calls).toEqual([{ path: "/tmp/原件.pdf", editing: "/tmp/legion-docs/副本.pdf" }]);
   });
 
   it("没有副本时给 null，**不许**回填成 path", () => {
     const d = deps("t1");
     applyDocShow({ agentId: "t1", path: "/tmp/报告.html", editing: null }, d);
-    expect(d.copies).toEqual([null]);
+    expect(d.calls.map((c) => c.editing)).toEqual([null]);
   });
 
   /**
    * ⚠️ 后端**漏了 `editing` 这个键**（契约漂了）⇒ 也当 `null`，不是 `undefined`。
    *
-   * 为什么这条值得写：`undefined` 会一路穿到 `docApp.open(p, undefined)`，
-   * 而 `open` 的默认值是 `null` —— 看上去一样；但只要哪天默认值被人改成
-   * `= p`（“方便调用”），这里就会默默把原件当副本。当 null 钉死。
+   * 为什么这条值得写：`undefined` 会一路穿到 tab 的 `editing` 上，
+   * 而它是 `string | null` —— 看上去「没有」；但只要哪天有人给它一个
+   * 默认值 `= path`（“方便调用”），这里就会默默把原件当副本。当 null 钉死。
    */
   it("后端漏了这个键 ⇒ 也当 null（不许退化成 path）", () => {
     const d = deps("t1");
     // @ts-expect-error 故意造一个缺 editing 的事件（模拟契约没跟上）
     applyDocShow({ agentId: "t1", path: "/tmp/a.pdf" }, d);
-    expect(d.copies).toEqual([null]);
-  });
-
-  /**
-   * ⭐ **先换内容，再摆出来** —— 顺序反了会闪一下上一份。
-   *
-   * 这条用调用序列钉住（不是用最终状态：两种顺序的最终状态**一样**，
-   * 那正是「测不出来」的典型）。
-   */
-  it("顺序是先 open 再 showApp", () => {
-    const seq: string[] = [];
-    applyDocShow(
-      { agentId: "t1", path: "/tmp/x.html", editing: null },
-      {
-        currentAgentId: () => "t1",
-        open: () => seq.push("open"),
-        showApp: () => seq.push("showApp"),
-      },
-    );
-    expect(seq).toEqual(["open", "showApp"]);
+    expect(d.calls.map((c) => c.editing)).toEqual([null]);
   });
 });
 

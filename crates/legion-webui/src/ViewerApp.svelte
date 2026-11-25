@@ -50,7 +50,8 @@
   /** ⚠️ 大写开头：Svelte 5 里小写标签会被当成 HTML 元素（不报错，也不画）。 */
   const ViewerComp = $derived(entry?.component ?? null);
   // ⚠️ 外部窗口是**整页独占** ⇒ docked = false（覆盖层形态 / 无 IPC 按钮）
-  const viewerProps = $derived(entry?.props(false) ?? {});
+  // 第二个参数：这一份的路径（外部窗口里就是 URL 里那个，服务端已保证是副本）
+  const viewerProps = $derived(entry?.props(false, file) ?? {});
   const ready = $derived(entry ? entry.ready() : false);
 
   onMount(() => {
