@@ -49,7 +49,7 @@
     PAGE_BASE_HEIGHT,
     PAGE_BASE_WIDTH,
     fitPageScale,
-    shouldFitNow,
+    shouldAutoFit,
   } from "$lib/document/page-fit";
   import { t } from "$lib/i18n/index.svelte";
   import { documentStore } from "$lib/document/store.svelte";
@@ -141,8 +141,13 @@
     return fitPageScale(pagesEl?.clientWidth ?? 0, BASE_SCALE);
   }
 
-  /** 这份文档在右栏里**第一次**搭页面时算一次 fit；之后尊重用户自己的缩放。 */
-  let fittedOnce = false;
+  /**
+   * 用户**手动**缩放过吗（点 `−` / `+`）。
+   *
+   * 一旦缩放过，自动 fit 就彻底让位 —— 自动覆盖用户操作是最气人的。
+   * 换一份文档时重置（新文档该按新容器重算）。
+   */
+  let userZoomed = false;
   let currentPage = $state(1);
   let observer: IntersectionObserver | null = null;
 
@@ -168,15 +173,10 @@
      * 两处判据 = 迟早不一致。
      */
     /*
-     * ⚠️ **量不到宽时不许置 `fittedOnce`** —— 否则「第一次没赶上布局」就变成
-     * 「永远不 fit」。实测踩过：HMR 之后第一次 mount，`pagesEl.clientWidth` 是 0，
-     * 于是 `fittedOnce = true` 落地、PDF 停在 125%（765px）横向滚动，
-     * 而**下一次 buildPages 不会再算**。
-     *
-     * ⇒ 量到宽才认账；量不到就留给 `observeFit()`（那个 ResizeObserver）下次补。
+     * 建页之前先自动 fit 一次（判据在 `page-fit.ts` 的 `shouldAutoFit`）。
+     * 宽量不到 / 用户手动缩放过 ⇒ 不动。
      */
-    if (shouldFitNow(fittedOnce, docked, pagesEl?.clientWidth ?? 0)) {
-      fittedOnce = true;
+    if (shouldAutoFit(userZoomed, docked, pagesEl?.clientWidth ?? 0)) {
       scale = fitPageScale(pagesEl!.clientWidth, BASE_SCALE);
     }
 
@@ -453,6 +453,8 @@
   // ─────────────────── 缩放 ───────────────────
 
   async function applyZoom(delta: number) {
+    // ⭐ 手动缩放 ⇒ 从此不再自动 fit（见 `userZoomed` 的注释）
+    userZoomed = true;
     scale = Math.max(0.6, Math.min(3, Number((scale + delta).toFixed(2))));
     await buildPages();
   }
@@ -473,8 +475,8 @@
     if (path !== lastPath && documentStore.bytes) {
       lastPath = path;
       currentPage = 1;
-      // 换了一份 ⇒ 重新按容器宽 fit 一次（上一份的缩放不该继承给这一份）
-      fittedOnce = false;
+      // 换了一份 ⇒ 重新按容器宽 fit（上一份的缩放和「用户缩放过」都不该继承）
+      userZoomed = false;
       void buildPages();
       observeFit();
     }
@@ -487,13 +489,18 @@
   });
 
   /**
-   * ⭐ **布局晚到时的补救**：`pagesEl` 量到非 0 宽、而还没 fit 过 ⇒ 补一次。
+   * ⭐ **容器宽变了就重新 fit**（一条 observer 兼管两种迟到）：
    *
-   * 为什么必须有它：`buildPages()` 跑在 `$effect` 里，可能早于布局。
-   * 只靠「下次 buildPages 再试」不行 —— 而用户什么都不做的时候，
-   * 那个「下次」可能永远不来。
+   * | 什么变了 | 不处理会怎样 |
+   * |---|---|
+   * | 布局尚未完成（`clientWidth = 0`） | 一次没赶上 ⇒ 永远不 fit，PDF 横向滚 |
+   * | 窗口拉窄（622 → 562，切到 drawer） | 页 743px 溢出容器，横向滚 |
    *
-   * ⚠️ 不担心循环：`fittedOnce` 一旦置真就不再进来。
+   * 后一种最容易漏：`DockPane` 在 1008px 上下切形态时**不会重新挂载**
+   * （同一个实例只切 CSS），所以任何「算过一次就立旗」的写法都跟不住。
+   *
+   * ⚠️ 不会循环：`fitPageScale` 的结果跟当前 `scale` 不同才重建，
+   * 而 fit 改的是 `.page` 的宽（在 `pagesEl` 内部），`pagesEl` 自己的宽不变。
    */
   let fitObserver: ResizeObserver | null = null;
   function observeFit() {
@@ -501,18 +508,11 @@
     if (!el || !docked) return;
     fitObserver?.disconnect();
     fitObserver = new ResizeObserver(() => {
-      if (fittedOnce) {
-        fitObserver?.disconnect();
-        fitObserver = null;
-        return;
-      }
-      if (el.clientWidth > 0) {
-        fittedOnce = true;
-        scale = fitPageScale(el.clientWidth, BASE_SCALE);
-        void buildPages();
-        fitObserver?.disconnect();
-        fitObserver = null;
-      }
+      if (!shouldAutoFit(userZoomed, docked, el.clientWidth)) return;
+      const next = fitPageScale(el.clientWidth, BASE_SCALE);
+      if (next === scale) return;
+      scale = next;
+      void buildPages();
     });
     fitObserver.observe(el);
   }

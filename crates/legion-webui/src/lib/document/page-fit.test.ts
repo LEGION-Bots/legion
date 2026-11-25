@@ -18,7 +18,7 @@ import {
   PAGE_BASE_WIDTH,
   PAGE_SIDE_PADDING,
   fitPageScale,
-  shouldFitNow,
+  shouldAutoFit,
 } from "./page-fit";
 
 /** 100% 对应的 scale（跟 `DocViewer` 的 `BASE_SCALE` 同值）。 */
@@ -69,27 +69,38 @@ describe("fitPageScale —— 右栏里把页压到装得下", () => {
   });
 });
 
-describe("shouldFitNow —— 什么时候才算「该 fit」", () => {
-  it("右栏 + 没算过 + 量到宽 ⇒ 算", () => {
-    expect(shouldFitNow(false, true, 622)).toBe(true);
+describe("shouldAutoFit —— 什么时候该替用户装进容器", () => {
+  it("右栏 + 没手动缩放过 + 量到宽 ⇒ 算", () => {
+    expect(shouldAutoFit(false, true, 622)).toBe(true);
   });
 
   it("⭐ 量不到宽（0）⇒ **不算**（否则「第一次没赶上布局」= 「永远不 fit」）", () => {
     /**
-     * 这条是真机抓到的：HMR 后第一次 mount，`pagesEl.clientWidth` 是 0，
-     * 而当时我把「算过了」的旗子无条件立起来 ⇒ PDF 停在 125%（765px）横向滚，
-     * 下一次 `buildPages()` 永远不会来。
+     * 真机抓到的：HMR 后第一次 mount，`pagesEl.clientWidth` 是 0。
+     * 当时我把「算过了」的旗子无条件立起来 ⇒ PDF 停在 125%（765px）横向滚，
+     * 而用户不操作的话下一次 `buildPages()` 永远不来。
      */
-    expect(shouldFitNow(false, true, 0)).toBe(false);
-    expect(shouldFitNow(false, true, -1)).toBe(false);
+    expect(shouldAutoFit(false, true, 0)).toBe(false);
+    expect(shouldAutoFit(false, true, -1)).toBe(false);
   });
 
-  it("算过了 ⇒ 不再算（用户的缩放不许被按回去）", () => {
-    expect(shouldFitNow(true, true, 622)).toBe(false);
-    expect(shouldFitNow(true, true, 0)).toBe(false);
+  it("⭐ 用户手动缩放过 ⇒ 不再动（自动覆盖用户操作最气人）", () => {
+    expect(shouldAutoFit(true, true, 622)).toBe(false);
+    expect(shouldAutoFit(true, true, 400)).toBe(false);
+  });
+
+  it("⭐ 容器宽变了也要**继续**算（窗口拉窄后不重新 fit 是另一个真机 bug）", () => {
+    /**
+     * `DockPane` 在 1008px 上下切形态时**不会重新挂载**（同一实例只切 CSS），
+     * 所以「算过一次就立旗」的写法跟不住 —— 622 → 562 之后页 743px 溢出容器。
+     * 判据改成「用户手动缩放过吗」才对容器宽变化免疫。
+     */
+    expect(shouldAutoFit(false, true, 622)).toBe(true);
+    expect(shouldAutoFit(false, true, 562)).toBe(true);
+    expect(shouldAutoFit(false, true, 380)).toBe(true);
   });
 
   it("外部窗口（overlay）⇒ 不 fit（那边 1100 宽，125% 正好）", () => {
-    expect(shouldFitNow(false, false, 1100)).toBe(false);
+    expect(shouldAutoFit(false, false, 1100)).toBe(false);
   });
 });

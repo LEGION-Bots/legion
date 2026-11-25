@@ -224,6 +224,18 @@ describe("DocViewer 的 docked 形态闸门（装修）", () => {
     expect(docViewerSrc).toContain("$state(untrack(() => !docked))");
   });
 
+  it("⭐ 自动 fit 的判据在纯函数里，且**跟得住容器宽变化**", () => {
+    /**
+     * 「算过一次就立旗」的写法有两个洞（都在真机上撞到）：
+     * 一次没赶上布局 ⇒ 永远不 fit；窗口拉窄 ⇒ 不重新 fit。
+     * ⇒ 判据必须是「用户手动缩放过吗」，不能是「算过没」。
+     */
+    expect(docViewerSrc).toContain("shouldAutoFit(");
+    expect(docViewerSrc).not.toContain("fittedOnce");
+    // 手动缩放要把旗子立起来，否则用户调完下一秒又被 fit 按回去
+    expect(docViewerSrc).toContain("userZoomed = true");
+  });
+
   it("⭐ 右栏里不做「fit 到容器」以外的缩放（初始 scale 走纯函数）", () => {
     // 判据搬去 `document/page-fit.ts` 了，组件里只该是转调
     expect(docViewerSrc).toContain("fitPageScale(");
