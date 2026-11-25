@@ -1,0 +1,277 @@
+//! **把信交出去** —— 泵（期 1）唯一会碰的那一层。
+//!
+//! ## 三件事，不是一个 `deliver_pack()`
+//!
+//! ```text
+//! pack()           挑出这一批 → 生成 pack_id → ⚠️ 一行都不改
+//!   ↓  （调用方把它交给宿主：Deliverer::submit）
+//! mark_delivered() 交成功了 → 打 pack_id + delivered_at + attempts+1
+//! mark_failed()    交失败了 → attempts+1 + next_try_at 退避 + last_error
+//! ```
+//!
+//! 拆成三个的原因只有一个：**「交出去」是宿主的事，不是库的事。**
+//! `legion-mail` 不依赖 `AgentHost`，所以它只能负责「挑」和「记账」；
+//! 中间那一步由泵做，而泵在 `legion-ides` 里 —— 这就是「可独立测试」那条判据的落点。
+//!
+//! ## ⚠️ 为什么是「先交出去，再标已投」，不是反过来
+//!
+//! 两种情况都可能在崩溃/断电时发生，只能选一个：
+//!
+//! | 顺序 | 崩在中间的后果 | 谁看得见 |
+//! |---|---|---|
+//! | 先标后交 | 行里写着 `delivered`，agent **从没见过**这封信 | ❌ 谁都看不见（静默丢失） |
+//! | **先交后标**（本实现） | agent 收到两次同一封信 | ✅ agent 自己看得见 |
+//!
+//! **选可见的那个。** 静默丢失是最坏的一类失败：界面、日志、`inbox` 全无异常，
+//! 而消息就是没了。重复投递则是自愈的 —— agent 读到两条一样的，自己就知道。
+//!
+//! 代价说清楚：同一批在「提交成功」到「标记落库」之间的极短窗口里崩溃，
+//! 下次会重投一次。这个窗口是进程内的两次函数调用，比一次网络往返小得多。
+//!
+//! ## `attempts` 的语义
+//!
+//! **成败都算一次。** 所以 `attempts = 3 && state = 'delivered'` 读作
+//! 「失败了两次、第三次投出去了」。只记失败次数会丢掉「投了几次才成」这个信息，
+//! 而排查投递问题时最想知道的恰好是这个。
+//!
+//! ## 退避与 `pending()`
+//!
+//! `mark_failed` 写 `next_try_at`，[`crate::read::pending_at`] 读它。
+//! 两边必须都动 —— 只写不读等于退避不存在（每轮立刻重试，退避名存实亡）；
+//! 只读不写等于第一次失败就永远卡住。这一对判据由 `backoff_blocks_retry` 钉住。
+
+use legion_core::db::{Db, DbError};
+use rusqlite::{params, Connection};
+
+use crate::address::Address;
+use crate::id::{after, new_id, now};
+use crate::read::{pending_at, PendingItem, ReadError};
+
+/// 一次最多打包多少封。
+///
+/// 泵叫醒 agent 时会把这些信的**摘要**塞进 turn，条数直接决定这一轮的上下文成本。
+pub const DEFAULT_PACK_LIMIT: usize = 20;
+
+/// 硬顶 —— 跟 [`crate::read::MAX_INBOX_LIMIT`] 同一个理由：
+/// 一次拉太多，事故发生的样子是「一次很正常的调用」。
+pub const MAX_PACK_LIMIT: usize = 200;
+
+/// `last_error` 最多存多少字符。
+///
+/// 错误串可能带着整段 SQL 和参数（几千字符）。不截的话，
+/// 一封反复失败的信会把这几个字段撑成几百 KB，而且每次重试都再写一遍。
+pub const MAX_ERROR_CHARS: usize = 500;
+
+// ─────────────────────── 投递包 ───────────────────────
+
+/// 一批「这次要交给某个 agent 的信」。
+///
+/// ⚠️ 它只是**快照**，不是认领 —— [`pack`] 生成它的时候没有改任何一行。
+#[derive(Debug, Clone)]
+pub struct DeliveryPack {
+    /// 这一批的标记，落到 `mail_recipient.pack_id`。
+    /// agent 被叫醒后可以凭它精确读出「这次带进来的那几封」。
+    pub pack_id: String,
+    /// 投给谁
+    pub addr: Address,
+    /// 打包时刻（UTC RFC3339）—— `pack_id` 是随机的，不承担时间语义，所以单独记
+    pub packed_at: String,
+    pub items: Vec<PendingItem>,
+}
+
+impl DeliveryPack {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// 这批里的消息 id（顺序跟 `items` 一致）。
+    pub fn message_ids(&self) -> Vec<&str> {
+        self.items.iter().map(|i| i.message_id.as_str()).collect()
+    }
+}
+
+// ─────────────────────── 错误 ───────────────────────
+
+#[derive(Debug)]
+pub enum DeliverError {
+    /// `pack()` 挑中的某一行，在标记时已经不是 `queued` 了。
+    ///
+    /// 只可能是：两个泵同时在不同窗口跑（legion 双开），或者有人手改了库。
+    /// **必须报出来** —— 静默跳过的话，这封信会从「待投」直接消失。
+    ClaimLost(String),
+    Db(DbError),
+    Read(ReadError),
+}
+
+impl std::fmt::Display for DeliverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeliverError::ClaimLost(id) => write!(
+                f,
+                "信 {id} 在标记投递时已经不在待投队列里 —— 有另一个泵在跑，或者库被人手改过"
+            ),
+            DeliverError::Db(e) => write!(f, "{e}"),
+            DeliverError::Read(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for DeliverError {}
+
+impl From<DbError> for DeliverError {
+    fn from(e: DbError) -> Self {
+        DeliverError::Db(e)
+    }
+}
+
+impl From<rusqlite::Error> for DeliverError {
+    fn from(e: rusqlite::Error) -> Self {
+        DeliverError::Db(DbError::from(e))
+    }
+}
+
+impl From<ReadError> for DeliverError {
+    fn from(e: ReadError) -> Self {
+        DeliverError::Read(e)
+    }
+}
+
+// ─────────────────────── ① 打包 ───────────────────────
+
+/// 挑出这个人当前该投的一批信，**不改任何一行**。
+///
+/// - 只挑 `queued`
+/// - 跳过还在退避期的（`next_try_at > at`）
+/// - 按 `created_at` 升序 —— 先来的先投，跟人读邮件的顺序一致
+///
+/// 返回空包不是错误：泵看到 `is_empty()` 就该什么都不做。
+pub fn pack(db: &Db, addr: &Address, at: &str, limit: usize) -> Result<DeliveryPack, DeliverError> {
+    let limit = limit.clamp(1, MAX_PACK_LIMIT);
+    let items = pending_at(db, addr, at, limit)?;
+    Ok(DeliveryPack {
+        pack_id: new_id("p_"),
+        addr: addr.clone(),
+        packed_at: at.to_string(),
+        items,
+    })
+}
+
+// ─────────────────────── ② 交成功 → 标记 ───────────────────────
+
+/// 这批已经交给宿主了 → 逐行标记 `delivered`。
+///
+/// **一个事务**：要么这一批全标上，要么一行都不动。
+/// 半批标上的话，重投时会出现「同一批里一半重复一半不重复」——
+/// 比整批重投更难查。
+///
+/// 返回标记的行数（应当等于 `pack.len()`）。
+pub fn mark_delivered(db: &Db, pack: &DeliveryPack) -> Result<usize, DeliverError> {
+    if pack.is_empty() {
+        return Ok(0);
+    }
+    db.with(|c| Ok(mark_delivered_tx(c, pack)))?
+}
+
+fn mark_delivered_tx(c: &Connection, pack: &DeliveryPack) -> Result<usize, DeliverError> {
+    let tx = c.unchecked_transaction()?;
+    let ts = now();
+    let mut n = 0usize;
+    for item in &pack.items {
+        let rows = tx.execute(
+            "UPDATE mail_recipient
+                SET state = 'delivered', delivered_at = ?1, pack_id = ?2,
+                    attempts = attempts + 1, last_error = NULL
+              WHERE message_id = ?3 AND addr = ?4 AND state = 'queued'",
+            params![ts, pack.pack_id, item.message_id, item.addr.key()],
+        )?;
+        if rows != 1 {
+            // ⚠️ 在事务里 return 会把 tx drop 掉 —— rusqlite 的默认 drop 行为是回滚，
+            //    所以这里不需要手写 rollback。但为了读代码的人不用猜，显式写一次。
+            tx.rollback()?;
+            return Err(DeliverError::ClaimLost(item.message_id.clone()));
+        }
+        n += 1;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+// ─────────────────────── ③ 交失败 → 退避 ───────────────────────
+
+/// 交给宿主失败 → 这批发回 `queued`，记一次失败和下次可重试时刻。
+///
+/// `state` 本来就是 `queued`（[`pack`] 没动过它），所以这里**只写记账字段**。
+/// 仍然带上 `state = 'queued'` 的守卫：万一这一批已经被别的泵投出去了，
+/// 不能被这条失败记录覆盖成「可重投」。
+pub fn mark_failed(
+    db: &Db,
+    pack: &DeliveryPack,
+    err: &str,
+    retry_after_secs: i64,
+) -> Result<usize, DeliverError> {
+    if pack.is_empty() {
+        return Ok(0);
+    }
+    db.with(|c| Ok(mark_failed_tx(c, pack, err, retry_after_secs)))?
+}
+
+fn mark_failed_tx(
+    c: &Connection,
+    pack: &DeliveryPack,
+    err: &str,
+    retry_after_secs: i64,
+) -> Result<usize, DeliverError> {
+    let tx = c.unchecked_transaction()?;
+    // 负数没有意义，而且会让 next_try_at 落到过去 —— 退避静默失效。夹到 0。
+    let next_try = after(retry_after_secs.max(0));
+    let err = truncate(err, MAX_ERROR_CHARS);
+    let mut n = 0usize;
+    for item in &pack.items {
+        let rows = tx.execute(
+            "UPDATE mail_recipient
+                SET attempts = attempts + 1, next_try_at = ?1, last_error = ?2
+              WHERE message_id = ?3 AND addr = ?4 AND state = 'queued'",
+            params![next_try, err, item.message_id, item.addr.key()],
+        )?;
+        if rows != 1 {
+            tx.rollback()?;
+            return Err(DeliverError::ClaimLost(item.message_id.clone()));
+        }
+        n += 1;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+/// 按**字符**截断，不是按字节 —— 按字节切会把中文切在半个字符上。
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_counts_chars_not_bytes() {
+        // 500 个汉字是 1500 字节。按字节切会切出半个字（派生出非法 UTF-8）。
+        let s = "错".repeat(600);
+        let cut = truncate(&s, MAX_ERROR_CHARS);
+        assert_eq!(cut.chars().count(), MAX_ERROR_CHARS + 1); // +1 是省略号
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn short_error_is_untouched() {
+        assert_eq!(truncate("连不上", 10), "连不上");
+    }
+}

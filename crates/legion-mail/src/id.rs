@@ -66,6 +66,18 @@ pub fn now() -> String {
     fmt_rfc3339(secs as i64)
 }
 
+/// 现在往后 `secs` 秒 —— UTC 的 RFC3339。
+///
+/// 给退避用（`next_try_at = after(60)`）。负数会被 `fmt_rfc3339` 正常算到过去，
+/// 但调用方（[`crate::deliver::mark_failed`]）已经先夹到 0 了。
+pub fn after(secs: i64) -> String {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    fmt_rfc3339(now_secs + secs)
+}
+
 /// 秒级时间戳 → RFC3339（UTC）。纯函数，可单测。
 ///
 /// 手算公历（不引 chrono：这里只需要一个方向的转换）。

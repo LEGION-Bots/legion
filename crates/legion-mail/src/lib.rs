@@ -45,9 +45,11 @@
 //! | 0-3 | 出站白名单 + channel 注册表 | ✅ |
 //! | 0-4a | 落信：thread + message + 收件人 + 附件（一个事务） | ✅ |
 //! | 0-4b | 收件人可见性重算 + `inbox` / `pending` 读取面 | ✅ |
-//! | 0-5 | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
+//! | 0-5a | 投递：`pack` / `mark_delivered` / `mark_failed`（泵只碰这一层） | ✅ |
+//! | 0-5b | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
 
 pub mod address;
+pub mod deliver;
 pub mod id;
 pub mod outbound;
 pub mod post;
@@ -55,6 +57,10 @@ pub mod read;
 pub mod schema;
 
 pub use address::{Address, AddressError, Channel, Scope};
+pub use deliver::{
+    mark_delivered, mark_failed, pack, DeliverError, DeliveryPack, DEFAULT_PACK_LIMIT,
+    MAX_PACK_LIMIT,
+};
 pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, OutboundError, OutboundPolicy, PolicyError};
 pub use post::{
@@ -62,6 +68,6 @@ pub use post::{
     PostError, PostOutcome, Role,
 };
 pub use read::{
-    inbox, pending, read_message, InboxQuery, Mine, PendingItem, ReadError, VisibleAttachment,
-    VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
+    inbox, pending, pending_at, read_message, InboxQuery, Mine, PendingItem, ReadError,
+    VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
 };

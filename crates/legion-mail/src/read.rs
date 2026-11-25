@@ -508,15 +508,36 @@ fn inbox_conn(conn: &Connection, q: &InboxQuery) -> Result<Vec<VisibleMessage>, 
 
 /// 某人还有哪些信没投出去 —— **只读 `queued`**。
 ///
+/// ⚠️ **跳过还在退避期的**（`next_try_at > 现在`）。
+/// 退避的写入方是 [`crate::deliver::mark_failed`]，两边必须成对 ——
+/// 只写不读等于每轮立刻重试（退避名存实亡），只读不写等于第一次失败就永远卡住。
+///
 /// 泵用这个决定「这一轮要送哪一批」。它看不到正文，也不需要。
 pub fn pending(db: &Db, addr: &Address, limit: usize) -> Result<Vec<PendingItem>, ReadError> {
+    pending_at(db, addr, &crate::now(), limit)
+}
+
+/// 同上，但**时刻由调用方给**。
+///
+/// 拆出来只为一个理由：测试要能问「这一刻该投什么」而不靠睡。
+pub fn pending_at(
+    db: &Db,
+    addr: &Address,
+    at: &str,
+    limit: usize,
+) -> Result<Vec<PendingItem>, ReadError> {
+    if !valid_rfc3339_utc(at) {
+        return Err(ReadError::BadSince(at.to_string()));
+    }
     let limit = limit.clamp(1, MAX_INBOX_LIMIT);
-    db.with(|c| Ok(pending_conn(c, addr, limit)))?
+    let at = at.to_string();
+    db.with(|c| Ok(pending_conn(c, addr, &at, limit)))?
 }
 
 fn pending_conn(
     c: &Connection,
     addr: &Address,
+    at: &str,
     limit: usize,
 ) -> Result<Vec<PendingItem>, ReadError> {
     let addr_key = addr.key();
@@ -528,10 +549,11 @@ fn pending_conn(
                FROM mail_recipient r
                JOIN mail_message m ON m.id = r.message_id
               WHERE r.addr = ?1 AND r.state = 'queued'
+                AND (r.next_try_at IS NULL OR r.next_try_at <= ?3)
               ORDER BY m.created_at ASC, m.id ASC
               LIMIT ?2",
         )?;
-        let iter = stmt.query_map(params![addr_key, limit], |r| {
+        let iter = stmt.query_map(params![addr_key, limit, at], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
