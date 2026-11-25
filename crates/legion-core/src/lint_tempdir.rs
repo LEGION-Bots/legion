@@ -88,6 +88,7 @@
 //!   （`paths.rs` 要的就是「进程内恒定」）。真正的问题是**同 binary 内并发** ——
 //!   那要靠「与文件名无关的隔离」（`tempfile`），不是再加一个进程内不变量。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 白名单：`(相对仓库根的路径, 理由)`。
@@ -107,7 +108,41 @@ struct Stats {
     files: usize,
     /// 扫到的 `temp_dir()` 出现次数 —— 这才是「扫描器真的在看东西」的证据。
     temp_dir_sites: usize,
+    /// 按 crate 目录名累积 `(files, temp_dir_sites)`。
+    ///
+    /// ⚠️ 总量兜底分辨不出「漏了哪一个 crate」—— 见 [`CRATE_FLOORS`]。
+    per_crate: BTreeMap<String, (usize, usize)>,
 }
+
+/// 每个**必须**被扫到的 crate 的下限：`(crate 目录名, 最少文件数, 最少 temp_dir() 处数)`。
+///
+/// # 为什么按 crate 断言，而不是只看总数（#971 实测的缺口）
+///
+/// 两条总量兜底（`files >= 30` / `temp_dir_sites >= 30`）对两个 crate 的**分辨力是单向的**：
+///
+/// | 漏扫谁 | 剩下来的 | files | `temp_dir()` | 闸门 |
+/// |---|---|---|---|---|
+/// | `legion-core` | `legion-ides` | 51 | 40 | ✅ **假绿** |
+/// | `legion-ides` | `legion-core` | 47 | 11 | ❌ 红 |
+///
+/// ⇒ 只有「漏掉 core」会静默。而 `candidate_files()` 的循环被改坏、某个
+/// `if dir.is_dir()` 写反、未来加 crate 忘了调阈值 —— 都会造成这一类漏扫。
+///
+/// # 下限怎么定
+///
+/// 取**实测值的一半左右**，不是贴近实测值：
+/// · 贴近实测值（方案 B）⇒ 删一个文件就红，脆；
+/// · 一半 ⇒ 日常增删不误伤，但「整个 crate 都被漏掉」(0) 和
+///   「只扫到一个文件」(1) 都必红。
+///
+/// ⚠️ 实测会漂（2026-11-24 core 是 45 files / 14 sites，11-25 是 47 / 11）——
+/// 所以下限不能写死成「今天的数」。
+///
+/// # 已知不覆盖
+///
+/// **漏掉一半以上但没漏光**的抖动（比如 20 个文件只扫到 8 个）。那需要按目录指纹比对，
+/// 不在本闸门承诺范围 —— 写在这里，免得下一个人把它当保证。
+const CRATE_FLOORS: &[(&str, usize, usize)] = &[("legion-core", 20, 5), ("legion-ides", 25, 20)];
 
 struct Violation {
     /// 相对仓库根的路径（`crates/xxx/tests/yyy.rs`）。
@@ -662,6 +697,21 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// 这个 crate 下有没有 `candidate_files()` **看得见**的 `.rs`（`tests/` / `examples/` 递归）。
+///
+/// 跟 [`candidate_files`] 用同一套规则 —— 判据要贴在同一段逻辑上，
+/// 不能自己另写一份「什么算候选」的定义（两份一旦不一致，闸门就会说你漏扫了不该漏的）。
+fn has_rs_candidates(crate_dir: &Path) -> bool {
+    let mut probe = Vec::new();
+    for sub in ["tests", "examples"] {
+        let dir = crate_dir.join(sub);
+        if dir.is_dir() {
+            collect_rs(&dir, &mut probe);
+        }
+    }
+    !probe.is_empty()
+}
+
 fn rel(path: &Path) -> String {
     path.strip_prefix(repo_root())
         .unwrap_or(path)
@@ -676,12 +726,25 @@ fn exempted(file: &str) -> bool {
 fn scan() -> (Stats, Vec<Violation>) {
     let mut stats = Stats::default();
     let mut violations = Vec::new();
+    let crates_dir = repo_root().join("crates");
     for path in candidate_files() {
         let Ok(src) = std::fs::read_to_string(&path) else {
             continue;
         };
+        let sites = src.matches("temp_dir()").count();
         stats.files += 1;
-        stats.temp_dir_sites += src.matches("temp_dir()").count();
+        stats.temp_dir_sites += sites;
+        // 按 crate 归账。取路径第一段，不靠 `rel()` 的字符串切分 ——
+        // `rel()` 在 cwd 落在仓库外时会返回绝对路径，那时切出来的是垃圾。
+        let crate_name = path
+            .strip_prefix(&crates_dir)
+            .ok()
+            .and_then(|p| p.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_else(|| "<不在 crates/ 下>".to_string());
+        let e = stats.per_crate.entry(crate_name).or_insert((0, 0));
+        e.0 += 1;
+        e.1 += sites;
         let file = rel(&path);
         let masked = mask_comments(&src);
         let raw_lines: Vec<&str> = src.lines().collect();
@@ -763,6 +826,86 @@ fn 测试与示例不许用固定名临时目录() {
             .map(|v| format!("  {}:{:<5} {}", v.file, v.line, v.snippet))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// 🔴 **每一个含有候选文件的 crate，都必须被扫到。**
+///
+/// 总量兜底（`files >= 30` / `temp_dir_sites >= 30`）分辨不出「漏了哪个 crate」——
+/// 实测：漏扫 `legion-core` 时剩下来的 `legion-ides` 是 51 files / 40 sites，
+/// **两条兜底都过线 ⇒ 假绿**；反过来漏扫 `legion-ides` 才会红。单向的分辨力等于没有。
+///
+/// 三道断言各防一种病：
+/// 1. 表里的 crate 必须真的还在 ⇒ 防表变成僵尸（crate 改名/删了，下限还挂着）；
+/// 2. 实际值 ≥ 下限 ⇒ 防漏扫（扫不到 ⇒ 0 ⇒ 红）；
+/// 3. 磁盘上每个有候选文件的 crate 都在表里 ⇒ 防新成员静默。
+///
+/// ⚠️ 第 3 道才是这条闸门跟「把数字调得更像真的」的真正区别：
+/// 新增 crate 会直接弄红，强迫人当面回答「这个要不要纳入闸门」。
+#[test]
+fn 每个crate都必须被扫到() {
+    let (stats, _) = scan();
+    let crates_dir = repo_root().join("crates");
+
+    // ① 表不能指向不存在的东西。
+    for (name, _, _) in CRATE_FLOORS {
+        assert!(
+            crates_dir.join(name).is_dir(),
+            "`CRATE_FLOORS` 里的 `{name}` 在 {} 下不存在 ⇒ 这个下限已经管不到任何东西了\
+             （crate 改名还是删了？）。\n\
+             不能就这么留着：一个指向空处的下限，给人「这个 crate 有人看着」的错觉。",
+            crates_dir.display()
+        );
+    }
+
+    // ② 每个入表的 crate，实际值不能低于下限。
+    for &(name, min_files, min_sites) in CRATE_FLOORS {
+        let (files, sites) = stats.per_crate.get(name).copied().unwrap_or((0, 0));
+        assert!(
+            files >= min_files,
+            "`{name}` 只扫到 {files} 个 .rs（预期 ≥{min_files}）⇒ 这个 crate 被漏扫了。\n\
+             不是「它都合规」，是闸门根本没看它。\n\
+             全集共 {} files / {} sites —— 总量兜底看不出这个缺口，\
+             这正是本闸门存在的理由。\n\
+             查 `candidate_files()` 里 `crates/*` 的循环，和那个 `if dir.is_dir()`。",
+            stats.files,
+            stats.temp_dir_sites
+        );
+        assert!(
+            sites >= min_sites,
+            "`{name}` 里只扫到 {sites} 处 `temp_dir()`（预期 ≥{min_sites}）⇒ \
+             文件数过线了，但 NEEDLE 在这个 crate 里看不见东西。\n\
+             全集共 {} 处，对比一下就知道是不是只有这里异常。",
+            stats.temp_dir_sites
+        );
+    }
+
+    // ③ 磁盘上有候选文件的 crate，一个都不能落在表外。
+    let entries = std::fs::read_dir(&crates_dir)
+        .unwrap_or_else(|e| panic!("read_dir({}) 失败：{e}", crates_dir.display()));
+    let mut missing: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.unwrap_or_else(|err| panic!("遍历 {} 时出错：{err}", crates_dir.display()));
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if CRATE_FLOORS.iter().any(|(n, _, _)| *n == name) {
+            continue;
+        }
+        if has_rs_candidates(&entry.path()) {
+            missing.push(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "这些 crate 有 tests/ 或 examples/ 下的 .rs，但不在 `CRATE_FLOORS` 里：{missing:?}\n\
+         它们现在**确实**被扫到了（`candidate_files()` 遍历 `crates/*`），\
+         但没有各自的下限 ⇒ 哪天漏扫了也没人知道。\n\n\
+         去 `CRATE_FLOORS` 里加上：`(\"<crate>\", 下限文件数, 下限 temp_dir() 处数)`。\n\
+         下限取实测值的一半左右 —— 别贴着实测值写，那样删一个文件就红。\n\n\
+         这条红不是错，是一个必须当面回答的问题：**新 crate 要不要纳入闸门？**"
     );
 }
 

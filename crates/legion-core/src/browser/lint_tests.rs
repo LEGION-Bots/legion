@@ -463,8 +463,42 @@ fn exempted(file: &str, test: &str) -> Option<&'static str> {
         .map(|(_, _, why)| *why)
 }
 
-/// 扫描整个 `src/browser/`，返回 `(全部 #[test] 数, 违规列表)`。
-fn scan() -> (usize, Vec<String>) {
+/// 每个文件至少该有多少个 `#[test]`：`(文件名, 下限)`。
+///
+/// **为什么光有一个总数兜底不够（#971）**：原来只有 [`碰进程表的测试都必须拿锁`]
+/// 里的 `total >= 38` 一道。2026-11-25（加这道闸门之前）实测各文件 `#[test]` 数：
+///
+/// | 文件 | 条数 | 漏读后剩 | 总数 38 还能过吗 |
+/// |---|---|---|---|
+/// | `launch.rs` | 16 | 36 | ❌ 红了（唯一能被抓到的一个）|
+/// | `reclaim_tests.rs` | 11 | 41 | ✅ 绿 ⇒ 静默 |
+/// | `lint_tests.rs` | 10 | 42 | ✅ 绿 ⇒ 静默 |
+/// | `portfile.rs` | 6 | 46 | ✅ 绿 ⇒ 静默 |
+/// | `test_lock.rs` | 5 | 47 | ✅ 绿 ⇒ 静默 |
+/// | `registry_tests.rs` | 4 | 48 | ✅ 绿 ⇒ 静默 |
+///
+/// 也就是说：**只有漏掉最大的那个文件才会红**，其余 5 个整块漏读一个都发现不了。
+///
+/// ⚠️ 下限取实测值的**一半左右**，用途是「抓整块漏读」，**不是「锁死当前数量」**：
+/// · 贴着实测值写 ⇒ 删一个测试就红，没人受得了，最后必然被调低成摆设；
+/// · 定得太低 ⇒ 「只扫到一个」（1）和「整个文件漏掉」（0）区分不开。
+///
+/// **不覆盖的**：漏掉一半以上但没漏光的改动（比如 20 个测试只切出 8 个）。
+/// 那要靠 [`tests_in`] 自己的自检，文件级下限拦不住 —— 写在这里免得被当成保证。
+const FILE_FLOORS: &[(&str, usize)] = &[
+    ("launch.rs", 8),
+    ("reclaim_tests.rs", 5),
+    ("lint_tests.rs", 5),
+    ("portfile.rs", 3),
+    ("test_lock.rs", 2),
+    ("registry_tests.rs", 2),
+];
+
+/// `src/browser/` 下所有 `.rs` 文件，按文件名排序。
+///
+/// ⚠️ **只此一份过滤。** [`scan`] 和 [`tests_per_file`] 都必须用它 ——
+/// 两边各写一份 ⇒ 「哪些文件算数」的口径会漂，文件级下限量的就不是总数量的那个集合。
+fn browser_src_files() -> Vec<PathBuf> {
     let dir = browser_src_dir();
     let entries =
         std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("读不到 {}：{e}", dir.display()));
@@ -475,10 +509,31 @@ fn scan() -> (usize, Vec<String>) {
         .filter(|p| p.extension().is_some_and(|x| x == "rs"))
         .collect();
     files.sort();
+    files
+}
 
+/// 每个文件的 `#[test]` 数，`(文件名, 条数)`，顺序同 [`browser_src_files`]。
+fn tests_per_file() -> Vec<(String, usize)> {
+    browser_src_files()
+        .into_iter()
+        .map(|path| {
+            let src = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
+            let file = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let n = tests_in(&file, &strip_noise(&src)).len();
+            (file, n)
+        })
+        .collect()
+}
+
+/// 扫描整个 `src/browser/`，返回 `(全部 #[test] 数, 违规列表)`。
+fn scan() -> (usize, Vec<String>) {
     let mut total = 0usize;
     let mut violations = Vec::new();
-    for path in files {
+    for path in browser_src_files() {
         let src = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
         let file = path
@@ -566,6 +621,70 @@ fn 白名单每一项都还活着而且写了理由() {
              过期白名单会让闸门静默失效。"
         );
     }
+}
+
+/// 🔴 **每个有测试的文件都必须被真的扫到。**
+///
+/// 三道断言，各守一个方向（缺任意一道，另两道都有绕过路径）：
+///
+/// 1. **表里每一项在磁盘上都还在** —— 防表变僵尸。文件改名/删了、下限还挂着，
+///    等于给一个不存在的文件签了个「已覆盖」。
+/// 2. **每个文件实际条数 ≥ 它的下限** —— 防整块漏读。扫描器瞎了 ⇒ 实际 0 ⇒ 红。
+///    这是本文件最要紧的一道：[`碰进程表的测试都必须拿锁`] 那个 `total >= 38`
+///    对 6 个文件里的 5 个是瞎的。
+/// 3. **磁盘上每个有测试的文件都在表里** —— 防新成员静默。
+///    加一个带测试的文件、不更新表 ⇒ 那个文件永远不受闸门保护，而总数上看不出来。
+///
+/// ⚠️ 不要求「没有测试的文件也进表」（`cdp.rs` / `mod.rs` / `reclaim.rs` / `registry.rs`）：
+/// 下限 0 什么都守不住，只是噪音。
+#[test]
+fn 每个文件都必须被扫到() {
+    let per_file = tests_per_file();
+    let count = |name: &str| {
+        per_file
+            .iter()
+            .find(|(f, _)| f.as_str() == name)
+            .map(|(_, n)| *n)
+    };
+
+    // 断言 1：表里的每一项在磁盘上都真实存在。
+    //
+    // ⚠️ 用 `is_file()` 而不是 `count(file).is_some()`：后者把「文件被删」和
+    //    「文件在、但扫描器的过滤坏了」混成同一个失败，报错会指错方向。
+    //    分开之后：①管磁盘存在性，②管扫描器真的读到了。
+    for &(file, _) in FILE_FLOORS {
+        let path = browser_src_dir().join(file);
+        assert!(
+            path.is_file(),
+            "FILE_FLOORS 里的 `{file}` 在 {} 下不存在了 ⇒ 删掉这一行。\n\
+             过期条目会让文件级闸门静默失效（跟 EXEMPT 过期同一条道理）。",
+            browser_src_dir().display()
+        );
+    }
+
+    // 断言 2：每个文件都真的被扫到了。
+    for &(file, floor) in FILE_FLOORS {
+        let got = count(file).unwrap_or(0);
+        assert!(
+            got >= floor,
+            "`{file}` 只扫到 {got} 个 #[test]（下限 {floor}）⇒ 这个文件被整块漏读了。\n\
+             这**不是**「这个文件的测试变少了」，是扫描器没读到它。\n\n\
+             真的把测试删了 ⇒ 把 FILE_FLOORS 里这一行删掉，\n\
+             并在 commit message 里写清为什么这个文件不再需要这道闸门。"
+        );
+    }
+
+    // 断言 3：有测试的文件一个都不能漏在表外。
+    let unlisted: Vec<&str> = per_file
+        .iter()
+        .filter(|(f, n)| *n > 0 && !FILE_FLOORS.iter().any(|&(name, _)| name == f.as_str()))
+        .map(|(f, _)| f.as_str())
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "这些文件有 #[test] 但不在 FILE_FLOORS 里：{unlisted:?} ⇒ 把它们加进去。\n\
+         不加 ⇒ 整个文件不受这道闸门保护，而总数上看不出来。"
+    );
 }
 
 // ══════════════════════════════════════════════════════════════
