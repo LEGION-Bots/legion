@@ -1675,7 +1675,6 @@ mod prompt {
     }
 
     /// ⚠️ prompt 是**产品**，不是某一个人的部署。
-    ///
     /// 写一句「这一轮不是你爹发起的」，换个用户（或换个称呼）就是错的，
     /// 而且出错的方式是「agent 认了一个不存在的关系」。
     #[test]
@@ -1689,6 +1688,35 @@ mod prompt {
             assert!(
                 !guidance.contains(bad),
                 "guidance 里出现了 {bad:?} —— 别的部署里这句话就是错的：{guidance}"
+            );
+        }
+    }
+
+    /// 收口用的原语必须出现在 guidance 里。
+    ///
+    /// ⚠️ 只写在 `input_schema` 里不够：参数说明只在 **`send_msg` 被看见时**
+    /// 才起作用；而「这一轮该不该收口」是**回答之前**的判断，跟调哪个工具无关。
+    ///
+    /// 缺省是 `reply` ⇒ agent 每次都回、每次都叫醒对方 ⇒ 两个 agent 来回不停。
+    /// 这条 guidance 的存在意义就是给那个环一个停法。
+    ///
+    /// 反面证据（2026-11-25 实测）：`send_msg` 没接 `disposition` 时，
+    /// 我跟阿德的来回就是一个没闸的环 —— 库里的闸装好了，工具面没接上。
+    #[test]
+    fn guidance_教了怎么收口() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        let start = prompt
+            .find("## 关于传呼中心的消息")
+            .expect("该有传呼那一节");
+        let section = &prompt[start..];
+        for (word, why) in [
+            ("disposition", "得说出参数名，否则 agent 不知道有这个开关"),
+            ("over", "得说出「说完了」用哪个值"),
+            ("needs_reply", "收件人靠这个判断要不要再回"),
+        ] {
+            assert!(
+                section.contains(word),
+                "传呼那一节缺「{word}」—— {why}：{section}"
             );
         }
     }

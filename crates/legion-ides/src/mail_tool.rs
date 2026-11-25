@@ -28,7 +28,7 @@ use ides_core::tool::{Tool, ToolSpec};
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::outbound::OutboundPolicy;
-use legion_mail::post::{post, BodyStorage, Direction, NewMessage, NewRecipient};
+use legion_mail::post::{post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient};
 use legion_mail::read::{inbox, queued_count, InboxQuery, Mine, VisibleAttachment, VisibleMessage};
 
 use crate::scope::LegionScope;
@@ -65,6 +65,29 @@ fn opt_str(v: &serde_json::Value, key: &str) -> Option<String> {
 ///
 /// ⚠️ 单字符串也收：模型经常把「一个收件人」写成 `"to": "ade@legion.local"`
 /// 而不是数组。为这个形状报错，等于用参数校验去惩罚一个合理的直觉。
+/// 解析 `disposition` —— 缺省交给邮局按结构推导。
+///
+/// ⚠️ 不认识的值**报错**，不默认成 `reply`。拼错（`over` 写成 `overs`）
+/// 当 `reply` 处理的话，症状是「我以为我说完了，对方又回了一封」，
+/// 而两边看着都正常。
+///
+/// 空串当没填（走推导）：模型把可选参数写成 `""` 是常见形状，
+/// 为这个报错等于用参数校验去惩罚一个合理的直觉。
+fn opt_disposition(v: &serde_json::Value, key: &str) -> Result<Option<Disposition>> {
+    let Some(raw) = opt_str(v, key) else {
+        return Ok(None);
+    };
+    Disposition::parse(&raw).map(Some).ok_or_else(|| {
+        anyhow::anyhow!(
+            "`{key}` 只能是 reply / ack / over / out，收到 {raw:?}。\n\
+             · reply —— 我等你回（会叫醒对方）\n\
+             · ack   —— 抄收，不用回\n\
+             · over  —— 我说完了，话筒还你（必须有 in_reply_to）\n\
+             · out   —— 这条串到此结，谁都不用再回"
+        )
+    })
+}
+
 fn addr_list(v: &serde_json::Value, key: &str) -> Result<Vec<Address>> {
     let Some(node) = v.get(key) else {
         return Ok(Vec::new());
@@ -184,6 +207,7 @@ impl Tool for LegionSendMsgTool {
         let subject = req_str(&args, "subject")?;
         let body = req_str(&args, "body")?;
         let in_reply_to = opt_str(&args, "in_reply_to");
+        let disposition = opt_disposition(&args, "disposition")?;
 
         // ── 出站两道闸：**整封拒**，不静默丢掉某个收件人 ──
         //
@@ -228,6 +252,10 @@ impl Tool for LegionSendMsgTool {
         msg.body_text = Some(body);
         msg.body_storage = BodyStorage::Inline;
         msg.in_reply_to = in_reply_to;
+        // ⚠️ `None` = 交给邮局按结构推导（首发 ⇒ reply；回信只 cc ⇒ ack）。
+        //    写成「一律 reply」的话，一封只抄送五人的回信会把五人全叫醒。
+        //    `over` 无父信的情况由 `post::validate` 报 `OverWithoutParent`。
+        msg.disposition = disposition;
         msg.recipients = to_u
             .iter()
             .map(|a| NewRecipient::to(a.clone()))
@@ -241,13 +269,36 @@ impl Tool for LegionSendMsgTool {
             .await
             .context("投递任务崩了")??;
 
+        // ⚠️ 文案必须按**实际生效的** disposition 分支 —— 否则就是假成功：
+        //    `ack` / `over` / `out` 的信永远不会叫醒对方，写成「对方空闲时会收到」
+        //    等于让 agent 真去等一个不会来的回音。
+        //
+        // `outcome.disposition` 是**落库后真实的值**（显式给的或推导出的），
+        // 不是我们传进去的那个 `Option` —— 推导结果也得说出来。
+        let wake_note = if outcome.landed_in_closed_thread {
+            "⚠️ 这条串已经关了 —— 信落进库里了，但**不会叫醒任何人**（不是投递失败）。".to_string()
+        } else if outcome.disposition.wakes_recipient() {
+            "⚠️ 还没送到 —— 对方空闲时才会收到摘要。要等回音，别在这一轮里空等。".to_string()
+        } else {
+            format!(
+                "⚠️ 这封**不会叫醒对方**（disposition={}）—— 信落在库里，\
+                 对方下次自己调 inbox 才看得到。别指望它主动回。",
+                outcome.disposition.as_str()
+            )
+        };
+
+        let closed_note = if outcome.closed_thread_now {
+            "\n⭐ 这条串到此关闭：之后的回信仍会落库，但不再叫醒任何人。"
+        } else {
+            ""
+        };
+
         Ok(serde_json::json!({
             "item": null,
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n\
-                 ⚠️ 还没送到 —— 对方空闲时才会收到摘要。要等回音，别在这一轮里空等。",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{closed_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -257,6 +308,12 @@ impl Tool for LegionSendMsgTool {
             //    怎么只到 2 个」就成了没处查的谜
             "deduplicated": deduped,
             "thread_created": outcome.thread_created,
+            // ⭐ **实际生效的** disposition（含推导结果）+ 它让人做什么。
+            //    agent 写错了/不写时能从这里看出「我这封到底算哪一种」。
+            "disposition": outcome.disposition.as_str(),
+            "wakes_recipient": outcome.disposition.wakes_recipient(),
+            "closed_thread_now": outcome.closed_thread_now,
+            "landed_in_closed_thread": outcome.landed_in_closed_thread,
         })
         .to_string())
     }
@@ -341,6 +398,12 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         "subject": v.subject,
         "created_at": v.created_at,
         "mine": mine_str(v.mine),
+        // ⭐ 写侧能填 `ack`/`over`/`out`，读侧必须给出来 ——
+        //    否则「他说完了」这件事收件人看不到，照样再回一封，闸门白装。
+        "disposition": v.disposition.as_str(),
+        // 收件人视角的一句话：这封要不要我回？
+        // `reply` = 发件人声称在等我；`ack`/`over` = 抄收 / 说完了；`out` = 串关了。
+        "needs_reply": v.disposition.wakes_recipient(),
         "to": v.to.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         "cc": v.cc.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         // ⚠️ 已经按 viewer 重算过 —— 见 `read` 模块文档那张表
