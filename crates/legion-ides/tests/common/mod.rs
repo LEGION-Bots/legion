@@ -336,6 +336,7 @@ pub fn agent_for_test(
         workbenches: None,
         memory_view: None,
         docs: None,
+        git_email: None,
     }
 }
 
@@ -360,6 +361,7 @@ pub fn streaming_agent_for_test(
         workbenches: None,
         memory_view: None,
         docs: None,
+        git_email: None,
     }
 }
 
@@ -379,6 +381,15 @@ pub struct TestAgent {
     memory_view: Option<legion_ides::memory_view::LegionMemoryView>,
     /// ⭐ 界面那边的文档展示口（`None` = 无头环境）
     docs: Option<std::sync::Arc<dyn legion_core::document::DocPresenter>>,
+    /// ⭐ git 提交签名邮箱（`None` = 没配，`bash` 回落 `{id}@legion.local`）。
+    ///
+    /// ## 为什么这个字段必须存在（而不只是硬编码 `None`）
+    ///
+    /// 「字段存在」和「值到了工具层」是两件事。它中间隔着
+    /// `TestAgent` → `AssembleOpts` → `LegionScope` → `BashTool` 四段，
+    /// 断任何一段都不会报错，只会静默回落。
+    /// ⇒ `tests/assembly.rs::装配链把_git_email_交给_bash_工具` 靠它走完整链。
+    git_email: Option<String>,
 }
 
 /// 测试用的默认身份 —— `home` 和 `workspace` 都从同一个目录派生。
@@ -457,6 +468,14 @@ impl TestAgent {
     }
 
     /// 工作台。
+    /// ⭐ 装上 git 提交签名邮箱（`AgentProfile::git_email`）。
+    ///
+    /// 存在的理由见字段注释：**为了能真的验「值到底走到工具层没有」**。
+    pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
+        self.git_email = Some(email.into());
+        self
+    }
+
     pub fn workbenches(mut self, binding: legion_ides::workbench_tool::WorkbenchBinding) -> Self {
         self.workbenches = Some(binding);
         self
@@ -491,6 +510,10 @@ impl TestAgent {
             websearch: None,
             datapro: None,
             docs: self.docs,
+            // ⚠️ 默认 `None` —— 测的是「装配出来的 agent 有什么」，
+            //    邮箱只有真的配了才有意义（见 `.with_git_email()`）。
+            //    走完整链的验证在 `tests/assembly.rs`。
+            git_email: self.git_email,
         };
 
         if self.streaming {

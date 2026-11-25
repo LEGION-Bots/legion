@@ -258,6 +258,8 @@ mod tests {
             provider: None,
             // 2026-11-17：加了 effort（#612，跟 model / provider 同属用户偏好）
             effort: None,
+            // 2026-11-25：加了 git_email（提交签名用，跟 effort 同属「用户偏好」层）
+            git_email: None,
         }
     }
 

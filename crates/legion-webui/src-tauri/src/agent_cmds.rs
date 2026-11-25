@@ -1569,6 +1569,15 @@ fn spec_for(
         .ok()
         .and_then(|all| all.into_iter().find(|p| p.id == agent_id));
     let personality = profile.as_ref().and_then(|p| p.personality.clone());
+    // ⭐⭐ **git 提交签名用的邮箱**（`legion.toml` 的 `git_email`）。
+    //
+    // 跟 `personality` 同一个来源、同一个判据：拿不到就是 `None`，
+    // **不编默认值** —— 编出来的地址在 Gitea 上没有账号认领，
+    // 提交会静默显示为**未关联**（没有头像、不计贡献图）。
+    //
+    // ⚠️ 它**不能从 `agent_id` 推**：`pax` ↔
+    //    `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`，中间没有规则。
+    let git_email = profile.as_ref().and_then(|p| p.git_email.clone());
     // ⚠️ **这里刻意不把 `model` 递给 `AgentSpec`**（#641 删掉的）。
     //
     // 那个字段曾经存在，注释写「模型（逻辑名）」——但它装的是 profile 里的
@@ -1579,7 +1588,7 @@ fn spec_for(
     // router 每请求现查（#548 第 2 步），逻辑名恒等于 agent id。
 
     let config = home.join("config.toml");
-    Ok(AgentSpec::new(
+    let spec = AgentSpec::new(
         legion_core::domain::AgentIdentity {
             id: agent_id.to_string(),
             home,
@@ -1593,7 +1602,13 @@ fn spec_for(
         workbenches,
         PlatformToolset::legion_default().tools().to_vec(),
         personality,
-    ))
+    );
+    // ⚠️ 走 builder 而不是第六个参数：**大多数测试/探针不需要邮箱**，
+    //    加成必填参数会逼所有调用点写一下（那些地方只能瞎填）。
+    Ok(match git_email {
+        Some(e) => spec.with_git_email(e),
+        None => spec,
+    })
 }
 
 /// ⭐ **告诉平台：用户现在在看哪个 agent**（issue #145 §9.2）。

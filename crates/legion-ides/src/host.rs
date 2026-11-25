@@ -1355,6 +1355,13 @@ impl AgentHost for IdesAgentHost {
                 // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
                 //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」
                 agent: spec.identity().clone(),
+                // ⭐⭐ **git 提交签名邮箱**（`legion.toml` 的 `git_email`）
+                //
+                // ⚠️ 它不是 `identity` 的一部分（那是「换掉 = 换人吗？」的边界）：
+                //    换邮箱不换人。它从 `AgentSpec` 来，跟 personality 归一类。
+                //
+                // `None` = 没配过 ⇒ `bash` 回落 `{id}@legion.local`（老行为）。
+                git_email: spec.git_email().map(str::to_string),
                 // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
                 chat_log: self.chat_log.as_ref().map(|t| ChatLogTarget {
                     db: t.db.clone(),

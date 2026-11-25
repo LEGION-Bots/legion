@@ -160,6 +160,48 @@ pub struct AgentProfile {
     /// 让上游用它的默认档）。**不编一个默认档** —— 同 `model: None` 的判据。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub effort: Option<crate::local_server::model_routes::ModelEffort>,
+    /// ⭐ **git 提交签名用的邮箱** —— 必须是这个 agent 在 Gitea 账号上**已验证**的那个。
+    ///
+    /// # 它治什么
+    ///
+    /// 以前 `BashTool` 无条件注入 `{agent}@legion.local`。那个地址在 Gitea 上
+    /// **没有任何账号认领**，于是每条提交的 `author.email` 都对不上
+    /// `email_address.is_activated=1` 那一行 ⇒ 网页上显示**未关联**：
+    /// 没有头像、不计入贡献图、`@` 提不到人。
+    ///
+    /// 2026-11-25 实测（`tckm.paxc` 账号，Gitea 1.28）：
+    ///
+    /// | commit email | Gitea 关联 |
+    /// |---|---|
+    /// | `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`（已验证） | ✅ `tckm.paxc` |
+    /// | `pax@legion.local` | ❌ 未关联 |
+    /// | `probe@legion.local`（加进账号但 `is_activated=0`） | ❌ 未关联 |
+    ///
+    /// ⇒ 判据是「**这行邮箱在 Gitea 上验过**」，不是「格式像个邮箱」。
+    ///
+    /// ## ⚠️ 它跟 `email`（传呼中心地址）不是一回事
+    ///
+    /// `legion-mail`（#817，目前只在分支 `feat/817-mail-skeleton` 上，还没进 main）
+    /// 把 `<agent>@legion.local` 定义成**进程内 agent ↔ agent
+    /// 的传呼地址** —— 那是内部路由，不走公网、不需要任何账号认领。
+    ///
+    /// 而 git 提交要的是**对外身份声明**：哪个外部账号对这行签名负责。
+    /// 两个语义被同一个字符串绑住过，这个字段就是把它们拆开：
+    /// **传呼继续用 `@legion.local`，git 签名走这个字段。**
+    ///
+    /// ## ⚠️ `None` = 没配过 ⇒ 回落 `{agent}@legion.local`
+    ///
+    /// 保留老行为是**故意的**：测试用 `test-agent` 这类不存在的 agent 名，
+    /// 它们没有 Gitea 账号，也没有必要造一个。
+    ///
+    /// 代价是「没配」和「配了但配错」在行为上分不开（都落不到关联）。
+    /// 所以只能靠**配置覆盖率**发现漏配 —— 查 `legion.toml` 里有没有这个键，
+    /// 而不是看运行时（运行时看不出来：两种情形的提交长得一模一样）。
+    ///
+    /// ⚠️ 不许回填成一个「看起来对」的域名 —— 那等于平台替 agent 编身份，
+    /// 同 `nickname: None` / `avatar: None` 的判据。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub git_email: Option<String>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

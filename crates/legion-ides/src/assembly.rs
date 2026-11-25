@@ -179,6 +179,23 @@ pub struct AssembleOpts {
     /// 工具在 ides 里跑，**不知道宿主是 Tauri / 命令行 / 测试**。
     /// core 只把结果说清（`ShowMode::Embedded`），"真让用户看见"是这个 trait 的事。
     pub docs: Option<Arc<dyn legion_core::document::DocPresenter>>,
+
+    /// ⭐ **git 提交签名用的邮箱**（`AgentProfile::git_email`）。
+    ///
+    /// ## 为什么它是 `AssembleOpts` 的字段，而不是塞进 `agent`（`AgentIdentity`）
+    ///
+    /// `AgentIdentity` 自己写着一条边界：「**只放身份，别放配置**」，
+    /// 判据是「换掉它 = 换人吗？」。换掉邮箱不换人 —— 所以它跟
+    /// `personality` / `workbenches` 归一类，**不**跟 `id`/`home` 归一类。
+    ///
+    /// ## ⚠️ 它必须走装配层，不能由 `BashTool` 自己去读
+    ///
+    /// 工具在 `Tool::call()` 里拿不到任何 turn 上下文，更拿不到 profile 文件。
+    /// 让工具自己去读 `legion.toml` 等于：每个工具一份解析逻辑 + 一次磁盘 IO
+    /// + 一条全新的「身份从哪来」的路径。**身份只有一个来源。**
+    ///
+    /// `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
+    pub git_email: Option<String>,
 }
 
 /// **一个付费能力的装配原料**（#855 联网 / #867 调研）—— 两者形状同构。
@@ -433,6 +450,7 @@ pub fn assemble_streaming_with_refresh(
         datapro,
         memory_view,
         docs,
+        git_email,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -463,6 +481,19 @@ pub fn assemble_streaming_with_refresh(
                 .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
         )
         .with_agent(agent.id.clone());
+    // ⭐⭐ **git 提交签名邮箱**（`legion.toml` 的 `git_email`）。
+    //
+    // ⚠️ 跟 `agent.id` **不是同一个值**：`pax` ↔
+    //    `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`。
+    //    不要从 id 推 —— 推出来的地址在 Gitea 上没有账号认领，
+    //    提交会静默显示为**未关联**（无头像、不计贡献图）。
+    //
+    // ⚠️ 没配过（`None`）就不调 —— 让 `BashTool` 回落成老行为
+    //    `{agent}@legion.local`。不在这里编默认值。
+    let scope = match git_email.clone() {
+        Some(e) => scope.with_git_email(e),
+        None => scope,
+    };
     // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：
     //   加能力 = 加字段，**不改函数签名**（下一站是 memory 工具）。
     let mut deps = crate::tools::ToolDeps::new(scope.clone());
@@ -973,6 +1004,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         datapro,
         memory_view,
         docs,
+        git_email,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -1003,6 +1035,19 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
                 .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
         )
         .with_agent(agent.id.clone());
+    // ⭐⭐ **git 提交签名邮箱**（`legion.toml` 的 `git_email`）。
+    //
+    // ⚠️ 跟 `agent.id` **不是同一个值**：`pax` ↔
+    //    `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`。
+    //    不要从 id 推 —— 推出来的地址在 Gitea 上没有账号认领，
+    //    提交会静默显示为**未关联**（无头像、不计贡献图）。
+    //
+    // ⚠️ 没配过（`None`）就不调 —— 让 `BashTool` 回落成老行为
+    //    `{agent}@legion.local`。不在这里编默认值。
+    let scope = match git_email.clone() {
+        Some(e) => scope.with_git_email(e),
+        None => scope,
+    };
     // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：
     //   加能力 = 加字段，**不改函数签名**（下一站是 memory 工具）。
     let mut deps = crate::tools::ToolDeps::new(scope.clone());

@@ -147,6 +147,20 @@ pub struct AgentSpec {
     /// prompt 里就**不提个性这一段** —— **不要编一组默认值**
     /// （那等于平台替它决定「你是谁」）。
     pub personality: Option<crate::domain::Personality>,
+    /// ⭐ **git 提交签名用的邮箱** —— 必须是这个 agent 在 Gitea 账号上已验证的那个。
+    ///
+    /// ## 为什么它在 `AgentSpec` 而不在 `AgentIdentity`
+    ///
+    /// `AgentIdentity` 自己的文档写着一条边界：「**只放身份，别放配置**」，
+    /// 判据是「换掉它 = 换人吗？」。
+    ///
+    /// 换掉 `git_email` **不换人** —— `pax` 还是 `pax`，只是他对外声明的
+    /// 那个外部账号地址变了。所以它跟 `personality` 归一类，不跟 `id`/`home` 归一类。
+    ///
+    /// ⚠️ `None` = 没配过 ⇒ `bash` 注入回落 `{id}@legion.local`（老行为）。
+    /// **不编默认值**（同 `personality: None`）—— 编出来的地址在 Gitea 上
+    /// 没有账号认领，提交会静默显示为**未关联**。
+    git_email: Option<String>,
 }
 
 impl AgentSpec {
@@ -166,7 +180,31 @@ impl AgentSpec {
             workbenches,
             platform_tools,
             personality,
+            // ⚠️ 默认不配 —— 要用就走 [`Self::with_git_email`]。
+            //    把它加成 `new()` 的第六个参数会让所有调用点都得写一下，
+            //    而大多数（测试 / 探针）根本不需要它。
+            git_email: None,
         }
+    }
+
+    /// ⭐ **带上 git 提交签名邮箱**（`AgentProfile::git_email`）。
+    ///
+    /// 为什么要单独一个 builder 而不加进 [`Self::new`]：
+    /// **加一个能力不该改函数签名** —— 这条纪律在 `AssembleOpts` /
+    /// `assemble_streaming_with_refresh` 那里已经写过两遍了。
+    ///
+    /// ⚠️ 这个值是**外部系统里的事实**（Gitea `email_address.is_activated=1`），
+    /// 不是从 `id` / `home` 谁推得出来的东西。别在这里拼一个。
+    pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
+        self.git_email = Some(email.into());
+        self
+    }
+
+    /// git 提交签名用的邮箱。
+    ///
+    /// ⚠️ `None` = **没配过** ⇒ `bash` 回落 `{id}@legion.local`。
+    pub fn git_email(&self) -> Option<&str> {
+        self.git_email.as_deref()
     }
 
     /// ⭐ **对话路由的逻辑名** —— **恒等于 agent id**。
