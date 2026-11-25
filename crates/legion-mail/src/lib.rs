@@ -43,13 +43,20 @@
 //! | 0-1 | crate 骨架 + `MODULE`/`MIGRATIONS`/`migrate` | ✅ |
 //! | 0-2 | 地址解析（纯函数，零 IO） | ✅ |
 //! | 0-3 | 出站白名单 + channel 注册表 | ✅ |
-//! | 0-4a | 落信：thread + message + attachment（一个事务） | ⬜ |
+//! | 0-4a | 落信：thread + message + 收件人 + 附件（一个事务） | ✅ |
 //! | 0-4b | 收件人 N 行 + 可见性视图（bcc 负向验证在这） | ⬜ |
 //! | 0-5 | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
 
 pub mod address;
+pub mod id;
 pub mod outbound;
+pub mod post;
 pub mod schema;
 
 pub use address::{Address, AddressError, Channel, Scope};
+pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, OutboundError, OutboundPolicy, PolicyError};
+pub use post::{
+    post, AttachStorage, BodyStorage, Direction, NewAttachment, NewMessage, NewRecipient,
+    PostError, PostOutcome, Role,
+};

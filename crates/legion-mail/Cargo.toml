@@ -19,3 +19,9 @@ description = "传呼中心（邮局）：地址原语 + 落信 + 投递队列"
 legion-core = { path = "../legion-core" }
 # ⚠️ 版本必须跟 legion-core 一致（同一份 Cargo.lock 条目，不会编两遍）
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+# ⚠️ **零新增下载**：`serde_json 1` 已经在 Cargo.lock（legion-core 直接依赖它）。
+#    用来存 `mail_message.refs`（数组）和 `.headers`（对象）两列。
+#    没选「自己拼 JSON 字符串」：那等于手写一个只在两种形状上正确的序列化器，
+#    而这两种形状的第一条真实数据就会带上引号、换行或非 ASCII。
+serde_json = "1"

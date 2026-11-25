@@ -49,7 +49,7 @@ const V1: &str = "
 CREATE TABLE IF NOT EXISTS mail_thread (
     id           TEXT PRIMARY KEY,
     channel      TEXT NOT NULL,
-    subject_norm TEXT NOT NULL DEFAULT '',
+    subject_norm TEXT NOT NULL DEFAULT '',  -- ⚠️ **只给展示/搜索用，不参与归串**（见 `post` 模块文档）
     external_key TEXT,                 -- 'gitea:issue:817' / 'imap:<msgid>'
     created_at   TEXT NOT NULL,
     last_at      TEXT NOT NULL,
@@ -61,7 +61,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_thread_key
 
 -- ═══════════════════════ 信：一份正文 ═══════════════════════
 CREATE TABLE IF NOT EXISTS mail_message (
-    id           TEXT PRIMARY KEY,     -- ULID（按时间可排）
+    id           TEXT PRIMARY KEY,     -- 由 `id::new_id` 生成（前缀 m_）；⚠️ **不靠它排序**，排序看 created_at
     thread_id    TEXT NOT NULL REFERENCES mail_thread(id) ON DELETE CASCADE,
     channel      TEXT NOT NULL,
     external_id  TEXT,                 -- adapter 侧稳定 id，幂等靠它
