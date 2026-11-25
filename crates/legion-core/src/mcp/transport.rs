@@ -349,7 +349,7 @@ impl StdioTransport {
             let ev = match self.lines.recv_timeout(left) {
                 Ok(ev) => ev,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(McpError::Transport(format!(
+                    return Err(McpError::Timeout(format!(
                         "stdio server 在 {} 内没有回应（这次不等了；进程没被杀，下次调用照常发）",
                         fmt_budget(self.call_timeout)
                     )))
@@ -734,7 +734,7 @@ impl HttpTransport {
             ureq::Error::Timeout(ureq::Timeout::Resolve) => {
                 McpError::Transport("连接失败：域名解析超时（查一下这个主机名对不对）".to_string())
             }
-            ureq::Error::Timeout(which) => McpError::Transport(format!(
+            ureq::Error::Timeout(which) => McpError::Timeout(format!(
                 "请求超时：{} 内 server 没回完响应（卡在「{}」）—— \n\
                  它接受了连接但不回包，或者这个工具本身就跑了这么久。\n\
                  ⚠️ 超时 ≠ 它没执行：写操作请先确认结果再重试",
@@ -831,10 +831,24 @@ impl Transport for HttpTransport {
 
 /// 从配置建一条传输。
 pub fn from_config(cfg: &McpTransport) -> Result<Box<dyn Transport>, McpError> {
+    from_config_with_timeout(cfg, STDIO_CALL_TIMEOUT)
+}
+
+/// 同 [`from_config`]，但换掉 **stdio 的一次调用预算**（只给测试用）。
+///
+/// ⚠️ HTTP **不读**这个参数 —— 它自己的 `timeout_global` 在 `HttpTransport` 里。
+///    所以短预算测试只能对 stdio 生效；这不是遗漏，是有意的（两边的预算来源不同）。
+pub fn from_config_with_timeout(
+    cfg: &McpTransport,
+    stdio_call_timeout: Duration,
+) -> Result<Box<dyn Transport>, McpError> {
     Ok(match cfg {
-        McpTransport::Stdio { command, args, env } => {
-            Box::new(StdioTransport::spawn(command, args, env)?)
-        }
+        McpTransport::Stdio { command, args, env } => Box::new(StdioTransport::spawn_with_timeout(
+            command,
+            args,
+            env,
+            stdio_call_timeout,
+        )?),
         McpTransport::Http { url, headers } => Box::new(HttpTransport::new(url, headers.clone())),
 
         // ⭐ 内置 server：不走子进程、不连网，查表拿到一个进程内 transport。
@@ -1537,11 +1551,13 @@ mod tests {
             msg.contains("没有回应"),
             "错误得说清是「不回应」，不是笼统的传输错：{msg}"
         );
-        // ⚠️ 必须是 `Transport` 而不是 `Protocol` —— 后者在
+        // ⚠️ 必须是 `Timeout` 而不是 `Protocol` —— 后者在
         //    `decide_after_failure` 里会被当成「server 说了话」直接上抛，不走保活。
+        // ⚠️ 也不能只是「反正不是 Protocol」：`Transport` 里的写失败也是非 Protocol。
+        //    #960 要靠 `is_timeout()` 数「连续超时」，这里钉住类型。
         assert!(
-            matches!(err, McpError::Transport(_)),
-            "错误分类不对（会让上面那层不走保活）：{err:?}"
+            err.is_timeout(),
+            "错误分类不对（#960 计数会静默失效）：{err:?}"
         );
     }
 

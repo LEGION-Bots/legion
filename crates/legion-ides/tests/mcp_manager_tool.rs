@@ -2312,10 +2312,142 @@ async fn list_条目该有的_key_一个都不能少() {
         "config_present",
         "cost",
         "in_flight",
+        "consecutive_timeouts",
     ] {
         assert!(
             s.get(key).is_some(),
             "🐛 list 条目少了 `{key}` 这个 key —— 下游（agent / 前端）会静默读不到：{s}"
+        );
+    }
+}
+
+// ═══════════════ list · 连续超时（#960）═══════════════
+//
+// #857/#959 之后调用有界了（最长 `STDIO_CALL_TIMEOUT` = 120s），但僵死的 server
+// 不会自愈 —— 每次调用都耗满、连着耗，而**没有任何一处把它记下来**。
+//
+// 本单只做「看得见」：`list` 报「连续几次调用都以超时收场、最近一次多久之前」，
+// **不自动重启**（重启有状态的 server = 清库）。判死/重启的决定留给人。
+//
+// ⚠️ 判据必须在「卡住那一刻」可验证 —— 不许用「重启 legion 之后看日志」代替。
+//    所以这里全程在同一个进程里：调 → 立刻 list 读。
+
+/// 起一个 **`tools/call` 永不回包** 的 server，并把一次调用的预算压到 `budget`。
+///
+/// ⚠️ 预算必须盖得住 python 冷启动（#857 CI 教训：400ms 预算在 CI 上把「冷启动慢」
+///    量成了「server 不吭声」）。所以这里用秒级预算 —— 它量的是「超时之后有没有计数」，
+///    不是「超时得多快」。
+fn 起一个会挂住的_server(
+    manager: &Arc<Mutex<legion_core::McpManager>>,
+    id: &str,
+    owner: &str,
+    budget: std::time::Duration,
+) {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/hang_mcp_server.py");
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: Some(owner.to_string()),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                // 挂 30s：比整条测试长，保证「测试期间它一定不回包」
+                env: vec![("LEGION_FIXTURE_HANG_SECS".to_string(), "30".to_string())],
+            },
+        })
+        .unwrap();
+    manager
+        .lock()
+        .unwrap()
+        .start_with_call_budget(id, budget)
+        .expect("探针起不来 / 握手超时 —— python3 在 PATH 里吗？");
+}
+
+/// ⭐⭐ **卡住之后「它已经连着超了 3 次」必须是一个看得见的事实，而且会涨。**
+///
+/// 三条缺一不可：
+/// - 只验「返回了错误」⇒ 一个**不计数**的实现也能绿（那就是 #960 的现状）
+/// - 只验「有个 count」⇒ 一个**把 1 写死**的实现也能绿（数字不涨 = 永远说「第一次超时」）
+/// - 没有反向控制 ⇒ 一个**把所有 server 都标成超时**的实现也能绿
+#[tokio::test]
+async fn list_连续三次超时要看得见_而且一次比一次多() {
+    let (tool, _registry, manager, _dir) = make("streak", Some("t1"));
+    // 预算 2500ms：冷启动有富余；hang 睡 30s ⇒ 差 12 倍，不存在「谁先到」的含糊
+    let 预算 = std::time::Duration::from_millis(2500);
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", 预算);
+    起一个_server(&manager, "t1.fine", "t1", 0);
+
+    for i in 1..=3u64 {
+        let started = std::time::Instant::now();
+        let err = manager
+            .lock()
+            .unwrap()
+            .handle("t1.stuck")
+            .expect("该拿得到句柄")
+            .call_tool("hang", serde_json::json!({}))
+            .expect_err("hang 永不回包，必须超时");
+        // ⚠️ 先钉「是超时」：如果它因为别的错（进程没了 / 锁中毒）返回，
+        //    「有界」和「计数」两件事都会变成假绿。
+        assert!(
+            err.is_timeout(),
+            "🐛 第 {i} 次的错误不是 Timeout（#960 计数会静默失效）：{err:?}"
+        );
+        assert!(
+            started.elapsed() < 预算 * 2,
+            "🐛 第 {i} 次等了 {:?}，远超预算 {预算:?}",
+            started.elapsed()
+        );
+
+        let out = call(&tool, serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        let s = 找_server(&out, "t1.stuck");
+        let t = s
+            .get("consecutive_timeouts")
+            .unwrap_or_else(|| panic!("🐛 list 没有 consecutive_timeouts 键：{s}"));
+        assert_eq!(
+            t["count"], i,
+            "🐛 第 {i} 次超时之后 list 报的是 {t} —— 这个数不涨，人/agent 就看不出它在「连着耗」"
+        );
+        assert!(
+            t["since_last_ms"].as_u64().is_some(),
+            "🐛 since_last_ms 必须是数字：{t}"
+        );
+
+        // ⭐ 反向控制（同一次输出里取样）：正常的 server 不许被标成连续超时
+        let fine = 找_server(&out, "t1.fine");
+        assert!(
+            fine["consecutive_timeouts"].is_null(),
+            "🐛 正常 server 也被标成「连续超时」了 —— 那不是观测，是噪声：{fine}"
+        );
+    }
+}
+
+/// 反向控制独立一条：**成功的调用（连做 3 次）始终不许把计数做上去。**
+///
+/// 上面那条只在「有个卡住邻居」时取样；这条防的是「计数按调用次数累加」那种实现 ——
+/// 它在上面的测试里也会绿（因为那个 server 每次都在超时）。
+#[tokio::test]
+async fn list_正常调用的_server_连续超时始终是_null() {
+    let (tool, _registry, manager, _dir) = make("streak-control", Some("t1"));
+    起一个_server(&manager, "t1.fine", "t1", 0);
+
+    let h = manager.lock().unwrap().handle("t1.fine").expect("句柄");
+    for _ in 0..3 {
+        h.call_tool("echo", serde_json::json!({"text": "ok"}))
+            .expect("echo 必须成功");
+        let out = call(&tool, serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(
+            找_server(&out, "t1.fine")["consecutive_timeouts"].is_null(),
+            "🐛 成功的调用被记成超时了：{out}"
         );
     }
 }

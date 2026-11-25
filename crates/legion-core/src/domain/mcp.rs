@@ -820,6 +820,18 @@ pub enum McpError {
     Protocol(String),
     /// 传输层的错（写不进去 / 读不出来 / HTTP 状态不对）
     Transport(String),
+    /// ⭐ **等太久**：一次往返超过了预算（`STDIO_CALL_TIMEOUT` / HTTP 的
+    /// `timeout_global`），而 server **还活着** —— 进程没被杀，下次调用照常发（#857）。
+    ///
+    /// # 为什么单列一个变体，而不是塞进 `Transport` 的一句文案（#960）
+    ///
+    /// 判「这个 server 已经连续超时 N 次」必须靠**类型**，不能靠
+    /// `msg.contains("超时")` —— 那是同一个字符串两个答案的经典形状：
+    /// 改一个字（「超时」→「逾时」）就静默不再计数，没有任何测试会红。
+    ///
+    /// ⚠️ 它**不等于**「这个 server 坏了」：一个真在跑 180s OCR 的 server
+    /// （#832）也会落在这里。慢 ≠ 死，这里只报事实。
+    Timeout(String),
     /// 没有这个 server（注册表里查不到）
     NoSuchServer(String),
     /// 一个实现细节没接上（**不是用户错误**，是开发期信号）
@@ -833,9 +845,19 @@ impl std::fmt::Display for McpError {
             Self::Handshake(w) => write!(f, "握手失败：{w}"),
             Self::Protocol(w) => write!(f, "协议错：{w}"),
             Self::Transport(w) => write!(f, "传输错：{w}"),
+            Self::Timeout(w) => write!(f, "超时：{w}"),
             Self::NoSuchServer(id) => write!(f, "没有这个 server：{id}"),
             Self::Unsupported(w) => write!(f, "没实现：{w}"),
         }
+    }
+}
+
+impl McpError {
+    /// 这次失败是不是「等太久」（server 还活着，只是没在预算内回包）。
+    ///
+    /// ⚠️ **这是全仓唯一的判据** —— 别在别处用文案匹配（见 [`Self::Timeout`]）。
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout(_))
     }
 }
 

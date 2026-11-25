@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::client::McpClient;
-use super::transport::from_config;
+use super::transport::{from_config_with_timeout, STDIO_CALL_TIMEOUT};
 use crate::domain::agent::WorkbenchMount;
 use crate::domain::mcp::{
     McpError, McpServerConfig, McpServerStatus, ServerCapability, UiResource,
@@ -77,6 +77,12 @@ struct Entry {
     /// 把「慢」标成 `Failed` 是用**假状态换掉静默**，比现状更糟
     /// （实测：同一个 OCR 调用一次 50s 报错、复测 7.8s 成功）。
     in_flight: Arc<Mutex<InFlightLog>>,
+    /// ⭐ **连续几次调用以超时收场**（#960）—— 见 [`TimeoutLog`]。
+    ///
+    /// ⚠️ 跟 `in_flight` 一样**不在** `status` 里：超时说明「这次没等到」，
+    /// 不说明「它坏了」。把超时标成 `Failed` 会让一个正在干活（只是慢）的 server
+    /// 看起来死了，下一步就会有人去重启它 —— 而重启有状态的 server = 清库。
+    timeouts: Arc<Mutex<TimeoutLog>>,
 }
 
 /// 一个 server 上「有几个调用压着、最老那个多久了」—— **看得到的执行中状态**。
@@ -174,6 +180,98 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// 一个 server 上「**连续几次调用都以超时收场**、最近一次是什么时候」（#960）。
+///
+/// # 为什么是「连续」而不是「累计」
+///
+/// 累计会把一个偶发慢的 server（比如每次都赶上一批大文件）永久标成可疑，
+/// 而且**永远降不下来**。连续 = 只要有一次调用**有结果**（成功，或非超时的错），
+/// 计数就归零 —— 那正是「它还活着并且在干活」的证据。
+///
+/// ⚠️ 但「连续超时 N 次」**不等于**它僵死了：一个真跑 180s 的 OCR 工具
+/// （#832）也会连续超时。所以这里只报事实，**不设「N 次判死」的阈值** ——
+/// 阈值会腐烂，而「该不该重启」得看着实际业务判断（重启有状态 server = 清库）。
+pub struct TimeoutStreak {
+    /// 连续多少次调用以超时收场（≥ 1）。
+    pub count: u32,
+    /// 最近一次超时距现在多久。
+    ///
+    /// ⚠️ 跟 `InFlight::oldest` 一样是**读的时候现算**的 —— 记死了就永远停在
+    /// 第一次的值上，那个数字不再涨，等于没报。
+    pub since_last: Duration,
+}
+
+impl std::fmt::Debug for TimeoutStreak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimeoutStreak")
+            .field("count", &self.count)
+            .field("since_last", &self.since_last)
+            .finish()
+    }
+}
+
+impl PartialEq for TimeoutStreak {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count
+    }
+}
+impl Eq for TimeoutStreak {}
+
+/// 「连续超时」计数器 —— 每次 `tools/call` 结束记一次结果。
+///
+/// ⚠️ 跟 `InFlightLog` 是**两条独立的轴**：那个是「正在飞」，这个是「已经掉下来了
+/// 几次」。两者也都不在 `status` 里 —— 跑着的 server 超时（慢）不是 `Failed`（坏）。
+#[derive(Default)]
+struct TimeoutLog {
+    streak: u32,
+    last: Option<Instant>,
+}
+
+impl TimeoutLog {
+    /// 记一次调用的**结果**（加锁入口 —— 跟 `InFlightLog::enter` 同形）。
+    ///
+    /// | 结果 | 对计数的影响 |
+    /// |---|---|
+    /// | 超时（`McpError::Timeout`）| +1，记下时刻 |
+    /// | 成功 | 归零 |
+    /// | 非超时的错（协议错 / 进程退了…）| 归零 |
+    ///
+    /// ⚠️ 非超时的错也归零：「连续**超时**」应该逐字成立。一个已经变成
+    ///    `Handshake`（进程退了）的 server 走的是收尸/重启那条路
+    ///    （`decide_after_failure`）；把它也算进来会让这个数字同时说两件事。
+    ///
+    /// ⚠️ 锁中毒用 `into_inner` 拿回来继续记 —— 观测手段不该把被观测的东西弄崩。
+    fn record(this: &Arc<Mutex<TimeoutLog>>, outcome: &Result<Value, McpError>) {
+        let mut log = this.lock().unwrap_or_else(|e| e.into_inner());
+        match outcome {
+            Err(e) if e.is_timeout() => {
+                log.streak = log.streak.saturating_add(1);
+                log.last = Some(Instant::now());
+            }
+            _ => {
+                log.streak = 0;
+                log.last = None;
+            }
+        }
+    }
+
+    /// `None` = 没有连续超时（0 次）。
+    fn snapshot(&self) -> Option<TimeoutStreak> {
+        if self.streak == 0 {
+            return None;
+        }
+        // 有 streak 时 `last` 一定被写过；真没有也不猜，报 0。
+        let since_last = self
+            .last
+            .map(|t| Instant::now().saturating_duration_since(t))
+            .unwrap_or_default();
+        Some(TimeoutStreak {
+            count: self.streak,
+            since_last,
+        })
+    }
+}
+
 /// ⭐ **MCP manager** —— 平台侧的"启动器 + 注册表"。
 ///
 /// ⚠️ 用 `&mut self`（不是内部可变 + `Sync`）—— 骨架期**不加并发假设**。
@@ -207,6 +305,7 @@ impl McpManager {
                 group: None,
                 // ⚠️ 每个 server 一份：**不共用**才不会把 A 的调用算到 B 头上
                 in_flight: Arc::new(Mutex::new(InFlightLog::default())),
+                timeouts: Arc::new(Mutex::new(TimeoutLog::default())),
             },
         );
         Ok(())
@@ -265,6 +364,28 @@ impl McpManager {
         let connected = connect_one(&cfg);
 
         // ③ 收编
+        self.adopt(id, connected)
+    }
+
+    /// ⚠️ **只给测试用**：跟 [`Self::start`] 一样，但把 stdio 的一次调用预算
+    /// 换成 `budget`（生产路径恒为 [`STDIO_CALL_TIMEOUT`] = 120s）。
+    ///
+    /// 存在的理由：「连续 3 次调用都以超时收场」用真预算验，一条测试得跑 6 分钟，
+    /// 而且 CI 上还得赌机器不抖 —— 那种测试不会有人跑，等于没有。
+    #[doc(hidden)]
+    pub fn start_with_call_budget(&mut self, id: &str, budget: Duration) -> Result<(), McpError> {
+        // 幂等短路跟 `start` 完全一样（Ready 就不重建 —— 有状态 server 重建 = 清库）
+        let cfg = {
+            let entry = self
+                .servers
+                .get(id)
+                .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+            if matches!(entry.status, McpServerStatus::Ready(_)) {
+                return Ok(());
+            }
+            entry.config.clone()
+        };
+        let connected = connect_one_with_budget(&cfg, budget);
         self.adopt(id, connected)
     }
 
@@ -362,6 +483,28 @@ impl McpManager {
                 .snapshot()
         })
     }
+
+    /// ⭐ **这个 server 连续几次调用都以超时收场、最近一次多久之前**（#960）。
+    ///
+    /// | 返回 | 含义 |
+    /// |---|---|
+    /// | `Some(t)` | 连续 `t.count` 次超时，最近一次在 `t.since_last` 之前 |
+    /// | `None` | **两种成因**：没有连续超时（最近一次调用有结果）/ **压根没这个 id** |
+    ///
+    /// ⚠️ 跟 `in_flight_of` 同一个坑：两个 `None` 长得一样，**别拿它判存在性**。
+    ///    现在唯一的调用方是 `list`，它遍历的本来就是注册表里已有的条目。
+    ///
+    /// ⚠️ 跟 `status` 是独立的轴：一个 `Ready` 的 server 可以连续超时（它在干活，
+    ///    只是每次都没在预算内回包）。把它折进 `status` 就是用假状态换静默。
+    pub fn timeouts_of(&self, id: &str) -> Option<TimeoutStreak> {
+        self.servers.get(id).and_then(|e| {
+            e.timeouts
+                .lock()
+                .unwrap_or_else(|x| x.into_inner())
+                .snapshot()
+        })
+    }
+
     /// 这个 server 在配置里**启用了吗**（`None` = 压根没注册）。
     ///
     /// ⚠️ `attach` 必须查它 —— 否则 agent 一 attach，`start` 就把一个
@@ -533,6 +676,7 @@ impl McpManager {
             id: id.to_string(),
             client: Arc::clone(client),
             in_flight: Arc::clone(&e.in_flight),
+            timeouts: Arc::clone(&e.timeouts),
         })
     }
 
@@ -706,6 +850,11 @@ pub struct ServerHandle {
     client: Arc<Mutex<McpClient>>,
     /// 跟 `Entry` **共用同一个**登记簿 —— 句柄活着的这段时间也要能登记（#858）。
     in_flight: Arc<Mutex<InFlightLog>>,
+    /// 跟 `Entry` **共用同一个**超时计数（#960）。
+    ///
+    /// ⚠️ 必须共用：生产路径拿句柄调工具时不经过 `McpManager::call_tool`，
+    /// 两份分开计的话，agent 看 `legion_mcp list` 永远是 0。
+    timeouts: Arc<Mutex<TimeoutLog>>,
 }
 
 impl ServerHandle {
@@ -723,13 +872,25 @@ impl ServerHandle {
         //
         // ⚠️ 要绑名（`_ticket`）。写成 `let _ = ...` 会**立刻 drop**，登记当场失效。
         let _ticket = InFlightLog::enter(&self.in_flight);
-        let mut c = self.client.lock().map_err(|_| {
-            McpError::Protocol(format!(
-                "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
-                self.id
-            ))
-        })?;
-        c.call_tool(tool, args)
+        // ⭐ 这次往返的结果记进「连续超时」（#960）。
+        //
+        // ⚠️ 记在**这个出口**，而不是 `McpManager::call_tool`：生产路径是
+        //    `handle().call_tool()`，压根不经过 manager 那个方法。
+        //    两处各记一份 = 两个出口，迟早有一边漂了。
+        //
+        // ⚠️ 只看 `tools/call`：`read_ui` 是读一份资源，不是「用这个 server 干活」
+        //    的信号，混进来会让「连续超时」同时说两件事。
+        let r = (|| {
+            let mut c = self.client.lock().map_err(|_| {
+                McpError::Protocol(format!(
+                    "{} 的连接锁中毒（之前有次调用 panic 了）—— 不敢在可能半截的协议流上接着发",
+                    self.id
+                ))
+            })?;
+            c.call_tool(tool, args)
+        })();
+        TimeoutLog::record(&self.timeouts, &r);
+        r
     }
 
     /// 读一份 UI 资源（同样是一次真往返）。
@@ -896,7 +1057,16 @@ fn restart_dead_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(), 
 /// ⚠️ 用它的人**必须**自己确认不持锁 —— 这是调用纪律，不是类型保证。
 ///    判据：调用点上看不到 `.lock()`。
 pub fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapability), McpError> {
-    let transport = from_config(&config.transport)?;
+    connect_one_with_budget(config, STDIO_CALL_TIMEOUT)
+}
+
+/// 同 [`connect_one`]，但换掉 **stdio 的一次调用预算**（只给测试用，见
+/// [`McpManager::start_with_call_budget`]）。
+pub fn connect_one_with_budget(
+    config: &McpServerConfig,
+    stdio_call_timeout: Duration,
+) -> Result<(McpClient, ServerCapability), McpError> {
+    let transport = from_config_with_timeout(&config.transport, stdio_call_timeout)?;
     let mut client = McpClient::new(transport);
 
     // ⭐⭐ **握手超时**（2026-11-13 实测撞的，见 [`CONNECT_TIMEOUT_SECS`]）
@@ -1350,6 +1520,91 @@ mod tests {
     fn 在飞登记_不存在的_server_是_none() {
         let m = McpManager::new();
         assert!(m.in_flight_of("压根没有").is_none());
+    }
+
+    // ── ⭐ 连续超时（#960）──
+    //
+    // 纯逻辑先在这一层验完（快、不用起进程）；「真 server 卡住 → list 里能看见」
+    // 那一段在 `legion-ides/tests/mcp_manager_tool.rs` 里。
+
+    fn 超时() -> Result<Value, McpError> {
+        Err(McpError::Timeout("等太久了".into()))
+    }
+    fn 成功() -> Result<Value, McpError> {
+        Ok(serde_json::json!({ "ok": true }))
+    }
+    fn 别的错() -> Result<Value, McpError> {
+        Err(McpError::Protocol("server 回了业务错".into()))
+    }
+
+    /// 一次都没超时 ⇒ `None`（不是 `Some(count=0)`）——「没有」和「零次」别分两个值。
+    #[test]
+    fn 连续超时_没超过时就是_none() {
+        let log = Arc::new(Mutex::new(TimeoutLog::default()));
+        assert!(log.lock().unwrap().snapshot().is_none(), "默认就是没有");
+        TimeoutLog::record(&log, &成功());
+        assert!(
+            log.lock().unwrap().snapshot().is_none(),
+            "成功不该被记成超时"
+        );
+    }
+
+    /// ⭐ 命门：连超三次 = 3，中间成功一次就回 `None`。
+    #[test]
+    fn 连续超时_连超三次是三次_中间成功就归零() {
+        let log = Arc::new(Mutex::new(TimeoutLog::default()));
+        for i in 1..=3 {
+            TimeoutLog::record(&log, &超时());
+            assert_eq!(
+                log.lock().unwrap().snapshot().unwrap().count,
+                i,
+                "第 {i} 次超时之后计数该是 {i}"
+            );
+        }
+        TimeoutLog::record(&log, &成功());
+        assert!(
+            log.lock().unwrap().snapshot().is_none(),
+            "🐛 成功之后计数没归零 —— 这个数字会只升不降，等于永久指控一个已经好了的 server"
+        );
+        // 归零之后再来一次，要从 1 数起（不是 4）
+        TimeoutLog::record(&log, &超时());
+        assert_eq!(log.lock().unwrap().snapshot().unwrap().count, 1);
+    }
+
+    /// 「连续**超时**」得逐字成立：别的错（业务错 / 进程退了）打断连续性。
+    #[test]
+    fn 连续超时_非超时的错也归零() {
+        let log = Arc::new(Mutex::new(TimeoutLog::default()));
+        TimeoutLog::record(&log, &超时());
+        TimeoutLog::record(&log, &超时());
+        assert_eq!(log.lock().unwrap().snapshot().unwrap().count, 2);
+        TimeoutLog::record(&log, &别的错());
+        assert!(
+            log.lock().unwrap().snapshot().is_none(),
+            "🐛 非超时的错被算进「连续超时」了 —— 这个数会同时说两件事"
+        );
+    }
+
+    /// ⭐ `since_last` 必须是**读的时候现算**的（跟 `InFlight::oldest` 同一个坑）。
+    #[test]
+    fn 连续超时_多久之前是读的时候现算的() {
+        let log = Arc::new(Mutex::new(TimeoutLog::default()));
+        TimeoutLog::record(&log, &超时());
+        let 第一次 = log.lock().unwrap().snapshot().unwrap().since_last;
+        std::thread::sleep(Duration::from_millis(30));
+        let 第二次 = log.lock().unwrap().snapshot().unwrap().since_last;
+        assert!(
+            第二次 >= 第一次 + Duration::from_millis(25),
+            "🐛 隔了 30ms 再读，since_last 只从 {第一次:?} 变成 {第二次:?} —— \
+             它被记死在超时那一刻了，这个数永远不会告诉人「已经多久没答上话了」"
+        );
+    }
+
+    /// ⚠️ 查不到这个 server ⇒ `None`（跟 `in_flight_of` 同一个坑，不 panic、不编造）。
+    #[test]
+    fn 连续超时_不存在的_server_是_none() {
+        let m = McpManager::new();
+        assert!(m.timeouts_of("压根没有").is_none());
     }
 
     // ── ⭐⭐ 握手超时（2026-11-13 17:03 实测撞的）──
