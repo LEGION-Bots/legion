@@ -14,13 +14,23 @@
  * 退出码：0 = 全部断言成立；1 = 有断言失败。
  */
 
-import { writeFileSync, unlinkSync, existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import {
+  writeFileSync,
+  unlinkSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  copyFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURE = join(ROOT, "src", "__gate-negative-fixture.svelte");
+const CSS_FIXTURE = join(ROOT, "src", "__gate-negative-fixture.css");
 const GATE = join(ROOT, "scripts", "check-tokens.mjs");
 const ICONS_GATE = join(ROOT, "scripts", "check-icons.mjs");
 
@@ -97,6 +107,16 @@ function withFixture(content, fn) {
     return fn();
   } finally {
     if (existsSync(FIXTURE)) unlinkSync(FIXTURE);
+  }
+}
+
+/** 写 css fixture → 跑闸门 → 删 fixture（变量的定义来源只从 `.css` 收，见 walk） */
+function withCssFixture(content, fn) {
+  writeFileSync(CSS_FIXTURE, content, "utf8");
+  try {
+    return fn();
+  } finally {
+    if (existsSync(CSS_FIXTURE)) unlinkSync(CSS_FIXTURE);
   }
 }
 
@@ -493,6 +513,149 @@ withFixture(
     );
   }
 );
+
+withCssFixture(
+  `/* @import "no-such-package-977/x.css"; */\n.g { box-shadow: var(--shadow-sm); }\n`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "G7 注释掉的 @import 不构成依赖边（否则闸门会白报「不可用」）",
+      !out.includes("判据**不可用**"),
+      out.slice(-800)
+    );
+  }
+);
+
+// ══════════════════════════════════════════════════════════
+// G6. 「不知道」≠「没有」（#977）
+//
+// 背景：缺 node_modules 时，闸门把 Tailwind 真提供的 --shadow-sm 报成
+// 「未定义变量增长」——一条口吻确定、结论全错的假红。照它修会把那个
+// **真变量**改成一个不存在的名字（比不动更坏）。
+//
+// ⚠️ 用**假 root** 测，而不是去动真 node_modules：
+//    把脚本复制到 <tmp>/scripts/ 后，闸门的 ROOT 就变成 <tmp>，
+//    NODE_MODULES = <tmp>/node_modules 自然不存在。
+//    这样不用给闸门加测试专用开关 —— 那种开关迟早会被误用成「绕过闸门」。
+// ══════════════════════════════════════════════════════════
+
+function makeFakeRoot({ emptyNodeModules = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ct977-"));
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  mkdirSync(join(dir, "src"), { recursive: true });
+  copyFileSync(GATE, join(dir, "scripts", "check-tokens.mjs"));
+  writeFileSync(
+    join(dir, "src", "tailwind.css"),
+    `@import "tailwindcss/theme.css" layer(theme);\n`,
+    "utf8"
+  );
+  // ⚠️ 这一行就是当年被误报的那个：Tailwind 真提供的变量
+  writeFileSync(join(dir, "src", "use.css"), `.g { box-shadow: var(--shadow-sm); }\n`, "utf8");
+  /**
+   * ⚠️ 必须**预先落一份空基线**。否则基线不存在时 `checkBaseline()` 走
+   *    「📝 已生成基线 → 直接通过」那条初始化路，**不会打印回归表头** ——
+   *    G6b 就变成一个永远不可能红的假断言。
+   *    （实测就是这么漏的：拆掉报告护栏后 G6e/G6f 红了，G6b 还绿着。）
+   */
+  writeFileSync(join(dir, "scripts", "undefined-vars-baseline.json"), "{}\n", "utf8");
+  /**
+   * G8 用：`node_modules` **在、但里面什么都没有**。
+   *
+   * 这是另一种「不全」——`existsSync(NODE_MODULES)` 为真，所以第一条判据（整个不存在）
+   * 放行；真正拦住的必须是 `unresolvedImports`（包被删了 / 装歪了 / 换了 import 写法）。
+   * 没这个用例的话，那一条分支在 CI 里**零覆盖**（真仓库里 unresolved 是空的）。
+   */
+  if (emptyNodeModules) mkdirSync(join(dir, "node_modules"), { recursive: true });
+  return dir;
+}
+
+function runFakeGate(dir, env, args = []) {
+  const gate = join(dir, "scripts", "check-tokens.mjs");
+  /**
+   * ⚠️ 用 `spawnSync` 而不是 `execFileSync` + try/catch：
+   *    后者只在**非零退出**时才能拿到 stderr，于是一个 exit 0 的运行
+   *    会丢掉全部 `console.error` 内容 ⇒ 断言变成「隐式依赖退出码」。
+   *    （实测踩过：M2 变异时 G6 跟着红了，原因不是 bug 而是这条。
+   *      G6c 已经单测了退出码，G6 不该被它绑住。）
+   */
+  const r = spawnSync(process.execPath, [gate, ...args], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  return { code: r.status ?? 1, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+{
+  const dir = makeFakeRoot();
+  try {
+    const blocking = runFakeGate(dir, { GATES_BLOCKING: "1" });
+    expect(
+      "G6 缺 node_modules ⇒ 报「判据不可用」",
+      blocking.out.includes("判据**不可用**"),
+      blocking.out.slice(-800)
+    );
+    expect(
+      "G6b 缺 node_modules ⇒ **不**报「未定义变量增长」（那条是假红， #977）",
+      // ⚠️ 这里必须卡 `checkBaseline()` 的真回归表头（带破折号那句），
+      //    不能只卡「未定义变量增长」六个字 —— 上面那段提示文案里就写着
+      //    「报成「未定义变量增长」」，只卡关键词的话断言会被**自己的文案**满足。
+      //    第一次就是这么写的，G6b 直接假红（自证陷阱）。
+      !blocking.out.includes("未定义变量增长 ——"),
+      blocking.out.slice(-800)
+    );
+    expect("G6c 缺 node_modules ⇒ 退出码 1", blocking.code === 1, `exit=${blocking.code}`);
+
+    // ⚠️ 报告模式（不设 GATES_BLOCKING）下也必须红：
+    //    BLOCKING 管的是「欠债」，环境坏掉不是欠债。
+    const report = runFakeGate(dir, { GATES_BLOCKING: "" });
+    expect(
+      "G6d 缺 node_modules ⇒ 报告模式也拦（不受 BLOCKING 豁免）",
+      report.code === 1,
+      `exit=${report.code}\n${report.out.slice(-500)}`
+    );
+
+    // ⚠️ G6e：缺依赖时刷基线会把 `undefined-vars-baseline.json` 刷成空的（债从此看不见），
+    //    且它长得像个成功的操作（「✅ 基线已重刷」）—— 必须拒绕。
+    const baseline = runFakeGate(dir, { GATES_BLOCKING: "1" }, ["--baseline"]);
+    expect(
+      "G6e 缺 node_modules ⇒ 拒绝刷基线（别把未定义变量基线刷成 0）",
+      baseline.code === 1 && baseline.out.includes("拒绝刷基线"),
+      `exit=${baseline.code}\n${baseline.out.slice(-600)}`
+    );
+    expect(
+      "G6f 缺 node_modules ⇒ 不报「基线已重刷」",
+      !baseline.out.includes("基线已重刷"),
+      baseline.out.slice(-600)
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * G8：`node_modules` 在但**是空的**（包装歪 / 包被删）—— 拦住它的必须是
+ * `unresolvedImports` 那条判据，不是「整个不存在」那条。
+ */
+{
+  const dir = makeFakeRoot({ emptyNodeModules: true });
+  try {
+    const r = runFakeGate(dir, { GATES_BLOCKING: "1" });
+    expect(
+      "G8 node_modules 在但 @import 解析不到 ⇒ 同样判「不可用」（不是只有「整个不存在」才算）",
+      r.out.includes("判据**不可用**") && r.out.includes("解析不到"),
+      r.out.slice(-800)
+    );
+    expect(
+      "G8b 解析不到时点名了那个 spec（帮下一个人分清「包错」和「写错」）",
+      r.out.includes("tailwindcss/theme.css"),
+      r.out.slice(-800)
+    );
+    expect("G8c 这条分支退出码也是 1", r.code === 1, `exit=${r.code}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // ══════════════════════════════════════════════════════════
 // H. `light-dark()` 的参数必须是颜色（#722 的尾巴）
