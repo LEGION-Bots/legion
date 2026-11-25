@@ -744,6 +744,20 @@ impl IdesAgentHost {
         })
     }
 
+    /// 传呼泵的出口 —— 把一批信交给某个 agent 的 runtime。
+    ///
+    /// 跟 [`Self::process_notifier`] 完全同一个形状：**拿同一份 `agents`
+    /// 的 `Arc`，不是拷贝**。所以「先建 host 还是先装泵」没有陷阱 ——
+    /// 装完之后才 `create` 的 agent 也在里面。
+    ///
+    /// ⚠️ `mail_pump` 里那个循环不假设谁调它（启动点还是 #817 的待拍项），
+    /// 但这个出口是确定的：泵只认 `Deliverer`，那头必须接在 host 上。
+    pub fn mail_deliverer(&self) -> Arc<HostDeliverer> {
+        Arc::new(HostDeliverer {
+            agents: Arc::clone(&self.agents),
+        })
+    }
+
     /// 建一个 host（内部持有一个 tokio runtime，供异步的 ides 侧跑）。
     ///
     /// LLM 客户端**从环境读**（`IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL`）。
@@ -2231,6 +2245,14 @@ fn guidance() -> String {
      同一轮里调多个 tool，它们**同时执行，不保证先后顺序**\
      （大多数 agent 是串行的，别按那个习惯写）。\n\
      有依赖的操作分两轮：先拿到前一个的结果，再发下一个。\n\
+     \n## 关于传呼中心的消息\n\n\
+     带{MAIL_MARKER}前缀的消息，是传呼中心把别人的信投给你的 —— 不是正在跟你说话的人写的。\n\
+     它在协议上仍然是一条用户消息（模型只能这样收），所以别按「用户在跟我聊」接住。\n\
+     \n\
+     - 回给写信的人，不要在这一轮里对用户长篇汇报。真要报给用户，一句话说清是哪封、要什么。\n\
+     - 一次只谈一件事。几封信就分开回，别掺成一段。\n\
+     - 短：先一行说你怎么处理，再给正文，500 字以内。\n\
+     - 冒出很多疑问就直接列出来，让用户挑一个展开 —— 别自己把所有疑问都答一遍。\n\
      \n## 关于回复里的图解\n\n\
      ```mermaid 是普通 markdown 的一环，跟代码块一样。\n\
      **不必等用户要求，也不需要谁的批准** ——\
@@ -2289,7 +2311,11 @@ fn guidance() -> String {
      让用户一眼看出哪个是你推荐的。**只标一个** —— 两个都标等于没推荐。\n\
      例：`[✅ 让我看 #72](legion://ask)`（emoji 写在**链接文案里**）\n";
 
+    // ⚠️ `{MAIL_MARKER}` 的值取自 `legion_mail::render::MARKER` —— **不是**在这里再写一份。
+    //    这个标记是成对的事实：投递文案写它，guidance 按它教 agent 认出传呼消息。
+    //    两边各写一份字面量 = 改一处就静默失效（agent 认不出 ⇒ 把信当成用户在聊天里说的）。
     text.replace("{PREFIX}", prefix)
+        .replace("{MAIL_MARKER}", legion_mail::render::MARKER)
 }
 
 /// ⭐ **`ProcessNotifier` 的实现**（issue #495 阶段 ④）—— 把「跑完了」插回 agent。
@@ -2316,6 +2342,65 @@ fn guidance() -> String {
 /// ⚠️ **不要**把这些改成 `panic!` / `unwrap`：它们跑在轮询线程上，
 /// 线程死掉 = **后续所有后台任务都不再通知**，而且没人会发现
 /// （表照常工作，只是没人被叫）。
+/// 泵的出口 —— [`legion_mail::pump::Deliverer`] 的真实实现。
+///
+/// ## ⚠️ 两条语义，都是刻意选的
+///
+/// | 情况 | `is_busy` | `submit` | 为什么 |
+/// |---|---|---|---|
+/// | 地址不是 `legion` 通道 | `false` | `Err(哪个通道)` | 做成「静默跳过」= 那封信永远不投、且没人知道 |
+/// | 这个人不在册 | `false` | `Err(没这个 agent)` | 沿用 `AgentHost::is_busy` 的既有语义（没有 ⇒ 不忙） |
+///
+/// 两条都会让泵走 `mark_failed` + 退避 60 秒，**不会死循环**，也不会把别人堵住。
+///
+/// ## 为什么 `submit` 只投一条系统消息
+///
+/// 正文不进 prompt（那是「有资格只发摘要」的落地），只投一句带 `pack_id` 的摘要。
+/// 文案在 `legion_mail::render`——放这儿就成了一份私有副本，
+/// 迟早跟 guidance 里「【传呼】是投递侧写的」那条漂。
+pub struct HostDeliverer {
+    agents: Arc<Mutex<HashMap<String, Entry>>>,
+}
+
+impl legion_mail::pump::Deliverer for HostDeliverer {
+    fn is_busy(&self, who: &legion_mail::address::Address) -> bool {
+        let Ok(id) = crate::mail_pump::agent_id_of(who) else {
+            // 外通道的地址不归本机泵投 —— 说「不忙」，让 `submit` 去报真原因。
+            return false;
+        };
+        let runtime = {
+            let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&id).map(|e| e.runtime.clone())
+        };
+        match runtime {
+            Some(rt) => rt.is_busy(),
+            None => false,
+        }
+    }
+
+    fn submit(
+        &self,
+        who: &legion_mail::address::Address,
+        pack: &legion_mail::deliver::DeliveryPack,
+    ) -> Result<(), String> {
+        let id = crate::mail_pump::agent_id_of(who).map_err(|e| e.to_string())?;
+
+        // ── ① 锁内只做「查表 + clone Arc」──
+        let runtime = {
+            let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&id).map(|e| e.runtime.clone())
+        };
+
+        let Some(runtime) = runtime else {
+            return Err(format!("没有这个 agent：{id}"));
+        };
+
+        // ── ② 锁外投递（持锁调外部方法容易埋死锁）──
+        runtime.submit(Input::system(legion_mail::render::render_pack(pack)));
+        Ok(())
+    }
+}
+
 pub struct HostProcessNotifier {
     /// ⚠️ 是**同一份** `Arc`，不是拷贝 —— 跟 host 共享同一个 Mutex
     agents: Arc<Mutex<HashMap<String, Entry>>>,

@@ -1618,6 +1618,15 @@ fn init_db() -> Result<Db, String> {
     //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
     //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
     legion_core::chat_log::migrate(&db).map_err(|e| format!("chat 迁移失败：{e}"))?;
+    // ⭐ 传呼中心的四张表（#817）。
+    //
+    // ⚠️ 跟上面 chat_log 完全是同一个坑：忘了这行**不会立刻报错** ——
+    //    `send_msg` 一调才报 `no such table: mail_thread`，而那个错会
+    //    包在工具返回里交给 agent，看起来像「工具坏了」。
+    //
+    // ⚠️ 这里**只管建表**。泵（投递循环）不在这里起 —— 它是「后台线程」，
+    //    按本文件顶那一段「壳归壳」的判据不该出现在壳里。
+    legion_mail::schema::migrate(&db).map_err(|e| format!("mail 迁移失败：{e}"))?;
 
     Ok(db)
 }

@@ -401,6 +401,29 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         &scope,
     )));
 
+    // ⭐⭐ 传呼中心（#817）—— 两个工具，执行体在 `mail_tool.rs`。
+    //
+    // ⚠️ 条件性（`None` 就不装），跟记忆三件套同一条判据：
+    //    没有身份 / 没有库的环境（测试、探针）装上去，agent 会调，
+    //    然后拿到「发不了」—— 而它会把这当成工具坏了去排查。
+    //
+    // ⚠️ **这一层只碰库，不碰唤醒**：`send_msg` 只写信，`inbox` 只读信。
+    //    投递循环在 `legion-mail/src/pump.rs`，它的启动点**不在**这里 ——
+    //    想让它真跑起来，得有人在装配点显式起泵（见 `pump` 模块文档）。
+    //    现在没人起 ⇒ 信会一直停在 `queued`；`inbox` 会明说「还有 N 封没送过来」，
+    //    不会假装没信。
+    //
+    // ⚠️ **撞名面**：`set.add` 是同名静默替换。我们这两个名字（`send_msg` / `inbox`）
+    //    很普通，如果将来某个 MCP 工作台也叫 `inbox`，它的会顶掉我们的。
+    //    真要防这个，得跟工作台那条一样先收齐再 `dedupe_names` —— 但那是
+    //    跨装配路径的事，不是这一层能关掉的（先在这里留一个可见的记号）。
+    if let Some(tool) = crate::mail_tool::LegionSendMsgTool::from_scope(&scope) {
+        set.add(Arc::new(tool));
+    }
+    if let Some(tool) = crate::mail_tool::LegionInboxTool::from_scope(&scope) {
+        set.add(Arc::new(tool));
+    }
+
     // ⭐⭐ 记忆三件套（issue #215）—— **接了记忆才装**
     //
     // ⚠️ 条件性（`None` 就不装）而不是装一个空壳：

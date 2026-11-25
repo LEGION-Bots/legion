@@ -2619,6 +2619,7 @@ dependencies = [
  "ides-llm-chat",
  "image",
  "legion-core",
+ "legion-mail",
  "libc",
  "serde",
  "serde_json",
@@ -2631,6 +2632,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "legion-mail"
+version = "0.5.2"
+dependencies = [
+ "legion-core",
+ "rusqlite",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "legion-webui"
 version = "0.5.2"
 dependencies = [
@@ -2639,6 +2650,7 @@ dependencies = [
  "dotenvy",
  "legion-core",
  "legion-ides",
+ "legion-mail",
  "serde",
  "serde_json",
  "signal-hook",

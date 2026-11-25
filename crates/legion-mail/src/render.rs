@@ -1,0 +1,262 @@
+//! 投递文案 —— 泵把一批信交给宿主时，agent 看到的那段文本。
+//!
+//! # 它为什么是一个纯函数
+//!
+//! 因为它有**三条必须成立的判据**，每条都能悄悄错：
+//!
+//! 1. **消息 id 必须是完整的** —— 截断成 `m_3f8a…` 很好看，
+//!    但 agent 拿它去 `send_msg(in_reply_to=…)` 就回不了信了。
+//!    回不了信是**静默**失败：agent 以为自己回了，发件人等不到。
+//! 2. **要标出这封信是哪个 adapter 送来的**（煊 2026-11-25）——
+//!    `来自email` / `来自weixin` / `来自legion` 决定了这封信的可信度和它的箱子在哪。
+//! 3. **不许写死任何人名**（同一轮拍板）—— legion 是产品，
+//!    别的部署里用户不叫煊。「这一轮不是你爹发起的」这种句子写进 prompt 就是事故。
+//!
+//! # 正文为什么不在里面
+//!
+//! 泵只搬摘要，不搬正文 —— 「源头有箱子，所以感知层敢只发摘要」
+//! （ides `layer.rs` 的原话，见 `arch/mail-skeleton.md` §3 判断 F）。
+//!
+//! ⚠️ 但**必须明确告诉 agent 正文在哪**。只给 subject 的话，
+//! 它会以为「主题」就是全文，读完就答 —— 那比不投递更糟。
+
+use crate::deliver::DeliveryPack;
+use crate::read::PendingItem;
+
+/// 投递消息的标记前缀。
+///
+/// ⚠️ **这个名字是成对的**：投递侧写它，`guidance()` 里读它
+/// （`host.rs` 的「关于传呼中心的消息」一节按这个前缀教 agent 认出它）。
+/// 改一边不改另一边 = agent 认不出传呼消息 ⇒ 它会把信当成用户说的话。
+pub const MARKER: &str = "【传呼】";
+
+/// 一次最多列几条摘要。
+///
+/// `pack_limit` 是 20（见 `deliver::MAX_PACK_LIMIT`），但**全列出来没人看得完**；
+/// 列 10 条 + 一句「还有 N 封」比列 20 条更可能被真的处理掉。
+pub const DEFAULT_MAX_LISTED: usize = 10;
+
+/// 渲染参数。
+///
+/// 工具名做成可覆盖的，是为了不在 crate 里写死一个**它并不拥有**的事实 ——
+/// `legion-mail` 不知道 `legion-ides` 最终把工具叫什么。
+/// 默认值取的是 2026-11-25 已经拍定的那两个名字。
+#[derive(Debug, Clone)]
+pub struct RenderOpts {
+    pub max_listed: usize,
+    pub inbox_tool: String,
+    pub send_tool: String,
+}
+
+impl Default for RenderOpts {
+    fn default() -> Self {
+        Self {
+            max_listed: DEFAULT_MAX_LISTED,
+            inbox_tool: "inbox".to_string(),
+            send_tool: "send_msg".to_string(),
+        }
+    }
+}
+
+/// 按默认参数渲染。
+pub fn render_pack(pack: &DeliveryPack) -> String {
+    render_pack_with(pack, &RenderOpts::default())
+}
+
+/// 渲染一批待投递的信。
+///
+/// 空包返回**空串** —— 泵不该拿空包去调 `submit`
+/// （`pump::tick` 的 `empty_pack_never_calls_submit` 守这条）。
+pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
+    if pack.is_empty() {
+        return String::new();
+    }
+
+    let total = pack.len();
+    let shown = total.min(opts.max_listed.max(1));
+    let mut out = String::with_capacity(256 + shown * 96);
+
+    out.push_str(MARKER);
+    out.push_str(&format!(" {total} 封信等你\n\n"));
+
+    for (i, item) in pack.items.iter().take(shown).enumerate() {
+        out.push_str(&format!("{} {}\n", circled(i + 1), line(item)));
+    }
+
+    if total > shown {
+        out.push_str(&format!(
+            "……还有 {} 封没列，{} 能看全\n",
+            total - shown,
+            opts.inbox_tool
+        ));
+    }
+
+    out.push_str(&format!(
+        "\n正文不在这里，调 {}（pack_id={}）看全文。\n回信：{}，带 in_reply_to = 那封的 id。\n",
+        opts.inbox_tool, pack.pack_id, opts.send_tool
+    ));
+
+    out
+}
+
+/// 一条摘要：`来自legion 主题 · 发件人 · 时间 · 完整 id`
+fn line(item: &PendingItem) -> String {
+    // ⚠️ 主题可能是空串（邮件允许无主题）。空主题要显式说出来，
+    //    不能留成两个连续的分隔符 —— 那读起来像渲染坏了。
+    let subject = if item.subject.trim().is_empty() {
+        "(无主题)".to_string()
+    } else {
+        item.subject.trim().to_string()
+    };
+
+    format!(
+        "来自{} {} · {} · {} · {}",
+        item.from.channel().as_str(),
+        one_line(&subject),
+        item.from,
+        short_time(&item.created_at),
+        // ⚠️ 完整 id，绝不截断 —— 截了 agent 就回不了信（见文件头判据 1）
+        item.message_id
+    )
+}
+
+/// 主题里如果有换行，会把「一条摘要」拆成两行，后面每条的编号就对不上了。
+fn one_line(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
+/// `2026-11-25T08:19:00Z` → `11-25 08:19`
+///
+/// ⚠️ **格式不对就原样返回**，不 panic 也不猜 —— 时间显示错了是小事，
+/// 让渲染把一个坏时刻吃掉、导致整批投递失败才是大事。
+fn short_time(rfc3339: &str) -> String {
+    let b = rfc3339.as_bytes();
+    // 至少要 `YYYY-MM-DDTHH:MM`
+    if b.len() < 16 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' {
+        return rfc3339.to_string();
+    }
+    // ⚠️ 按字节切的前提是上面已经确认过它全是 ASCII 分隔符；
+    //    非 ASCII 会在前面的 `b[..]` 比较里就落到原样返回那一支。
+    if !rfc3339.is_ascii() {
+        return rfc3339.to_string();
+    }
+    format!("{} {}", &rfc3339[5..10], &rfc3339[11..16])
+}
+
+/// 1..=20 → ①..⑳
+fn circled(n: usize) -> String {
+    const CIRCLED: [&str; 20] = [
+        "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱",
+        "⑲", "⑳",
+    ];
+    CIRCLED
+        .get(n.saturating_sub(1))
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{n}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address::Address;
+
+    fn item(from: &str, subject: &str, id: &str) -> PendingItem {
+        PendingItem {
+            message_id: id.to_string(),
+            thread_id: "th_1".to_string(),
+            addr: Address::parse("ade@legion.local").unwrap(),
+            subject: subject.to_string(),
+            from: Address::parse(from).unwrap(),
+            created_at: "2026-11-25T08:19:00Z".to_string(),
+            attempts: 0,
+            next_try_at: None,
+            last_error: None,
+        }
+    }
+
+    fn pack(items: Vec<PendingItem>) -> DeliveryPack {
+        DeliveryPack {
+            pack_id: "p_7d1e".to_string(),
+            addr: Address::parse("ade@legion.local").unwrap(),
+            packed_at: "2026-11-25T08:20:00Z".to_string(),
+            items,
+        }
+    }
+
+    /// ⚠️ 这条守的是「回信可能」：id 截断了 agent 就回不了信，而且没人会发现。
+    #[test]
+    fn full_message_id_is_never_truncated() {
+        let full = "m_3f8a1c2d-9e4b-4a11-8f22-7c5d6e0a1b2c";
+        let out = render_pack(&pack(vec![item("er@legion.local", "x", full)]));
+        assert!(out.contains(full), "完整 id 必须在文案里：{out}");
+    }
+
+    /// ⚠️ 这条守的是「别写死人名」：legion 是产品，别的部署里用户不叫煊。
+    #[test]
+    fn never_mentions_a_specific_person() {
+        let out = render_pack(&pack(vec![item("er@weixin.local", "x", "m_1")]));
+        for bad in ["煊", "爹", "DENGXUAN", "kalul"] {
+            assert!(!out.contains(bad), "投递文案不许出现 {bad:?}：{out}");
+        }
+    }
+
+    /// 每条摘要要标出 adapter 名（煊 2026-11-25 拍）。
+    #[test]
+    fn every_line_names_its_adapter() {
+        let out = render_pack(&pack(vec![
+            item("er@legion.local", "a", "m_1"),
+            item("er@weixin.local", "b", "m_2"),
+            item("someone@qq.com", "c", "m_3"),
+        ]));
+        assert!(out.contains("来自legion "), "域内消息要标 legion：{out}");
+        assert!(out.contains("来自weixin "), "微信消息要标 weixin：{out}");
+        assert!(out.contains("来自email "), "公网邮件要标 email：{out}");
+    }
+
+    /// 空包不该产出任何东西 —— 泵据此判断「没东西可投」。
+    #[test]
+    fn empty_pack_renders_nothing() {
+        assert_eq!(render_pack(&pack(vec![])), "");
+    }
+
+    /// 超过上限要截断，**并且明说还有几封** —— 悄悄删掉等于让 agent 以为什么都收到了。
+    #[test]
+    fn over_limit_says_how_many_are_left() {
+        let items: Vec<_> = (1..=13)
+            .map(|i| item("er@legion.local", &format!("s{i}"), &format!("m_{i}")))
+            .collect();
+        let out = render_pack(&pack(items));
+        assert!(out.contains("③"), "{out}");
+        assert!(!out.contains("⑪"), "第 11 条不该被列出：{out}");
+        assert!(out.contains("还有 3 封没列"), "截断必须说清剩几封：{out}");
+    }
+
+    /// 无主题要显式写出来，不能留成空档。
+    #[test]
+    fn empty_subject_is_spelled_out() {
+        let out = render_pack(&pack(vec![item("er@legion.local", "  ", "m_1")]));
+        assert!(out.contains("(无主题)"), "{out}");
+    }
+
+    /// 主题里的换行会把编号挤错行。
+    #[test]
+    fn subject_newlines_do_not_break_the_list() {
+        let out = render_pack(&pack(vec![item("er@legion.local", "a\nb", "m_1")]));
+        assert!(out.contains("来自legion a b"), "{out}");
+    }
+
+    /// 时刻格式不对就原样放过，不 panic、不产出半个时间。
+    #[test]
+    fn malformed_timestamp_is_passed_through() {
+        assert_eq!(short_time("not-a-time"), "not-a-time");
+        assert_eq!(short_time("2026-11-25T08:19:00Z"), "11-25 08:19");
+    }
+
+    /// 标记跟 guidance 那一段是**成对**的：这里改了名字，agent 就认不出传呼消息。
+    #[test]
+    fn marker_is_the_documented_one() {
+        assert_eq!(MARKER, "【传呼】");
+        let out = render_pack(&pack(vec![item("er@legion.local", "x", "m_1")]));
+        assert!(out.starts_with(MARKER), "首行必须是标记：{out}");
+    }
+}

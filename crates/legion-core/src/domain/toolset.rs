@@ -156,6 +156,87 @@ impl PlatformToolset {
                 ui_resource: None,
                 visibility: None,
             },
+            // ⭐⭐ 传呼中心（#817）—— 两个工具，执行体在 `legion-ides/src/mail_tool.rs`。
+            //
+            // ⚠️ 它们**成对**：`send_msg` 只写库（不投递），`inbox` 只读库（不发送）。
+            //    投这一半是泵的事（`legion-mail/src/pump.rs`）—— 工具这一层既不唤醒别人，
+            //    也不感知「对方在不在」。这条边界写进 desc 里，否则 agent 会以为 send_msg
+            //    就等于「对方已经看到了」。
+            ToolDescriptor {
+                icons: vec![],
+                name: "send_msg".to_string(),
+                description: Some(
+                    "给另一个 agent 发一封信（传呼中心）。⚠️ 只是放进邮局，**不是**即时聊天——\n\
+                     对方要等自己空闲时才会收到摘要，正文得它自己来取。\n\
+                     发件人由平台填，你写不了也不用写。"
+                        .to_string(),
+                ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "to": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "收件人地址，如 `ade@legion.local`。多人传数组。"
+                        },
+                        "subject": {
+                            "type": "string",
+                            "description": "一行主题。别把正文塞这里。"
+                        },
+                        "body": {
+                            "type": "string",
+                            "description": "正文。"
+                        },
+                        "cc": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "抄送（对方看得到，也知道别人看到了）。"
+                        },
+                        "bcc": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "密送（收件人之间互相看不到，to/cc 也看不到）。"
+                        },
+                        "in_reply_to": {
+                            "type": "string",
+                            "description": "回哪一封 —— 传那封信的 **完整 id**（投递摘要里给了）。"
+                        }
+                    },
+                    "required": ["to", "subject", "body"]
+                })),
+                ui_resource: None,
+                visibility: None,
+            },
+            ToolDescriptor {
+                icons: vec![],
+                name: "inbox".to_string(),
+                description: Some(
+                    "读别人发给你的信（传呼中心）。默认只看**已经投到你手上**的。\n\
+                     ⚠️ 排队中的信不在里面——返回里会明说还剩多少封没投。\n\
+                     ⚠️ 正文可能不在库里（邮件/issue 只存指针），那种情况会明说去哪拿。"
+                        .to_string(),
+                ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "pack_id": {
+                            "type": "string",
+                            "description": "只看这一次投递带进来的那批（叫醒你的那条摘要里有）。"
+                        },
+                        "since": {
+                            "type": "string",
+                            "description": "只要这个时刻之后落的信，格式 `YYYY-MM-DDTHH:MM:SSZ`。"
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 20,
+                            "description": "最多几封（封顶 200）。"
+                        }
+                    }
+                })),
+                ui_resource: None,
+                visibility: None,
+            },
         ];
 
         // ⭐⭐ todo 这一组（8 个）住在 `todo_tools.rs` ——

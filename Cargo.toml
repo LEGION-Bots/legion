@@ -7,6 +7,11 @@ members = [
     "crates/legion-ides",
     # webui = Tauri 桌面应用（前端 + src-tauri）
     "crates/legion-webui/src-tauri",
+    # legion-mail = 传呼中心（邮局）：地址原语 + 落信 + 投递队列。
+    # ⚠️ 它**依赖 legion-core**（要 `_schema` 记账表和内存库测试底座），
+    #    依赖方向是 mail → core，**core 不认识 mail**。
+    #    判据：`cargo test -p legion-mail` 能单跑（不起 legion、不开窗口）。
+    "crates/legion-mail",
 ]
 
 [workspace.package]

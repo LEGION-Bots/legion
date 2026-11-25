@@ -1,0 +1,85 @@
+//! **传呼中心**（邮局）—— 只做三件事：**寻址 → 落信 → 投递**。
+//!
+//! ## 它不是什么
+//!
+//! | 常见误解 | 实际 |
+//! |---|---|
+//! | 消息总线 / 事件总线 | ❌ 是**邮局**：有收件人、有信封、有投递状态 |
+//! | 历史数据源 | ❌ 是**管道**：历史留在源头（邮件服务器 / Gitea issue） |
+//! | todo 的一部分 | ❌ todo 在**外面**，它只是调 `send_msg` 的一个调用方 |
+//!
+//! ## 分层
+//!
+//! ```text
+//! adapter（可卸载的消耗品）  →  邮局（本体，进程级一份）  →  泵（投递到 agent）
+//!   微信 / 邮件 / Gitea（`legion.local` 自身**不需要** adapter —— 进程内投递就是调 `post()`）
+//! ```
+//!
+//! **adapter 是消息源，不是本体。** 它只负责把外部世界的东西翻译成信封；
+//! 换掉一个 adapter 不该动到邮局一行代码。
+//!
+//! ## 为什么不零依赖
+//!
+//! 设计里一度写「`legion-mail` 不依赖 `legion-core`」。核完代码之后这条不成立：
+//!
+//! | 需要什么 | 在哪 | 不依赖的代价 |
+//! |---|---|---|
+//! | `_schema` 记账表 | `legion-core::db::migrations` | 抄第二份 ⇒ 两份必然漂 |
+//! | 测试底座 `Db::open_in_memory()` | `legion-core::db` | 自己写一套建库逻辑 |
+//!
+//! **「独立可测」的判据本来是 `cargo test -p legion-mail` 能不能单跑，
+//! 不是零依赖。** 依赖 `legion-core` 之后这条仍然成立 ——
+//! 它本身不依赖 tauri（AGENTS.md 铁律），建库一行：
+//!
+//! ```text
+//! let db = Db::open_in_memory().unwrap();
+//! legion_mail::schema::migrate(&db).unwrap();
+//! ```
+//!
+//! ## 切片进度
+//!
+//! | 切片 | 内容 | 状态 |
+//! |---|---|---|
+//! | 0-1 | crate 骨架 + `MODULE`/`MIGRATIONS`/`migrate` | ✅ |
+//! | 0-2 | 地址解析（纯函数，零 IO） | ✅ |
+//! | 0-3 | 出站白名单 + channel 注册表 | ✅ |
+//! | 0-4a | 落信：thread + message + 收件人 + 附件（一个事务） | ✅ |
+//! | 0-4b | 收件人可见性重算 + `inbox` / `pending` 读取面 | ✅ |
+//! | 0-5a | 投递：`pack` / `mark_delivered` / `mark_failed`（泵只碰这一层） | ✅ |
+//! | 0-5b | 工具面 `send_msg` / `inbox`（住在 `legion-ides/src/mail_tool.rs`） | ✅ |
+//! | 1 | **泵**：`pump::Pump`（纯逻辑 + `Deliverer` trait，`FakeDeliverer` 可测） | ✅ |
+//! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起循环、壳里启动 | ✅ |
+//! | 1c | 投递网关：`disposition`（`reply`/`ack`/`over`/`out`）+ 关串 | ✅ |
+//!
+//! ⚠️ **`0-5b` 原本写的是「`legion-local` adapter + 工具面」，那个 adapter 不存在**
+//! （2026-11-25 判断）：进程内投递 = 调 `post()` 写表，没有网络、没有凭据、
+//! 没有游标 —— 没有需要 adapter 封装的边界。`Channel::LEGION` 内置就够。
+//! 真需要 adapter 实体的是期 2/3 的 gitea / imap。
+//!
+
+pub mod address;
+pub mod deliver;
+pub mod id;
+pub mod outbound;
+pub mod post;
+pub mod pump;
+pub mod read;
+pub mod render;
+pub mod schema;
+
+pub use address::{Address, AddressError, Channel, Scope};
+pub use deliver::{
+    mark_delivered, mark_delivered_at, mark_failed, mark_failed_at, pack, DeliverError,
+    DeliveryPack, DEFAULT_PACK_LIMIT, MAX_PACK_LIMIT,
+};
+pub use id::{new_id, now};
+pub use outbound::{ChannelRegistry, OutboundError, OutboundPolicy, PolicyError};
+pub use post::{
+    post, AttachStorage, BodyStorage, Direction, Disposition, NewAttachment, NewMessage,
+    NewRecipient, PostError, PostOutcome, Role,
+};
+pub use pump::{Delivered, Deliverer, Failed, Pump, PumpConfig, TickReport, TICK_SECS};
+pub use read::{
+    inbox, pending, pending_at, read_message, InboxQuery, Mine, PendingItem, ReadError,
+    VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
+};

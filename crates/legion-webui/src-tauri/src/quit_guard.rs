@@ -206,6 +206,13 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &tauri::menu::MenuId) {
 pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         /*
+         * ⭐⭐ **先关水龙头，再放水** —— 停传呼泵必须在 `drain_running` 之前。
+         *
+         * 泵是【新 turn 的唯一来源】，drain 是【等已有的 turn 结束】。
+         * 顺序反了就是「一边等水排空、一边还在放水」（理由见 [`stop_mail_pump`]）。
+         */
+        stop_mail_pump(&handle);
+        /*
          * ⭐⭐ **确认了也要留收尾时间**（用户 2026-11-11 重申）
          *
          * > 「真的被我确认了，也有余地可以做收尾 abort，至少不断片。」
@@ -226,6 +233,43 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
         close_agent_spawned();
         handle.exit(0);
     });
+}
+
+/// ⭐⭐ **关水龙头** —— 在 drain **之前**停传呼泵。
+///
+/// ## 为什么必须在 drain **之前**
+///
+/// 泵是「新 turn 的唯一来源」，drain 是「等已有的 turn 结束」。
+/// 顺序反了就是**一边等水排空、一边还在放水**：
+///
+/// | 顺序 | 症状 |
+/// |---|---|
+/// | 停泵 → drain | 泵不再叫醒谁，drain 等的是已有的那几轮 |
+/// | drain → 停泵 | drain 刚看到「没人忙」放行，泵在这两秒里投了一封 |
+/// | | ⇒ 新 turn 被 `exit(0)` 砍断，而日志里看不出是谁起的 |
+///
+/// 信不会因此丢（`state` 已经是 `delivered`，下次 `inbox` 还能看到），
+/// 但那一轮 agent 白醒了 —— **被人叫起来又被按回去**。
+///
+/// ## ⚠️ 为什么不能塞进 `drain_running` / `drain_blocking`
+///
+/// 那两份都有「没人忙 ⇒ 立刻 return」的早退。停泵塞在里面会被早退绕过 ——
+/// 而「没人忙」恰恰是**最常见**的退出路径（一个 agent 都没在跑）。
+///
+/// ## ⚠️ 停不下来也不拦退出
+///
+/// `stop()` 最坏等一轮 tick + 一个睡眠切片（100 ms 量级），失败也不真停死，
+/// 但 **壳自己会退**，线程随进程消失。跟 `drain` 的「超时也要退」同一条判据。
+pub fn stop_mail_pump<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<AgentState>() else {
+        return; // 没有 agent 状态（比如壳里的测试）⇒ 无事可做
+    };
+    // `Broken` 也算「没事可做」—— 服务都没起来，泵根本没被起过
+    let Ok(svc) = state.get() else {
+        return;
+    };
+    svc.stop_mail_pump();
 }
 
 /// ⭐⭐ **关掉所有我们 spawn 的东西** —— 浏览器 + 后台任务。
@@ -455,7 +499,12 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
             /*
              * ⚠️ 这里用**同步版** `drain_blocking`，不是 `.await` 那个 ——
              *    这是个普通线程，没有 tokio 上下文。阻塞它正好（业务就是"等"）。
+             *
+             * ⚠️ 同样**先停泵再 drain**（跟 `quit_after_drain` 同一条判据）。
+             *    两条路径的 drain 各写一份，但「关水龙头」这个动作
+             *    共用 [`stop_mail_pump`] 一处实现。
              */
+            stop_mail_pump(&app);
             drain_blocking(&app);
             // ⭐ 浏览器在 drain 之后关（理由见 `close_agent_spawned` 的注释）
             close_agent_spawned();
