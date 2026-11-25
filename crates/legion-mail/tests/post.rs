@@ -578,3 +578,77 @@ fn enum_strings_match_schema_check() {
     assert_eq!(Direction::In.as_str(), "in");
     assert_eq!(Direction::Out.as_str(), "out");
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// 唯一索引是幂等的**最后一道防线** —— 应用层「先查后插」挡不住的并发
+// ═══════════════════════════════════════════════════════════════════════
+//
+// ⚠️ 这两条测试是补上的：期 0 原文要求「删掉唯一索引 ⇒ 重发测试红」，
+//    而实测把 `ux_mail_message_ext` 从 UNIQUE 降成普通索引，`post` 那 24 条
+//    **一条都不红** —— 因为 `same_external_id_is_idempotent_not_an_error`
+//    验的是 `post()` 里「先查后插」，不是索引。
+//
+//    也就是说：索引这条防线此前没有任何闸门。它错过的样子不是「重复落信」，
+//    是**两个 legion 进程同时投同一条外部消息时**才重复 —— 而那种失败在
+//    单进程的测试里永远不会出现，也不会报错。
+
+fn insert_raw(db: &Db, id: &str, external_id: &str) -> Result<(), legion_core::db::DbError> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO mail_thread (id, channel, created_at, last_at)
+             VALUES ('th_raw', 'gitea', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+             ON CONFLICT DO NOTHING",
+            [],
+        )?;
+        c.execute(
+            "INSERT INTO mail_message
+                 (id, thread_id, channel, external_id, from_addr, created_at)
+             VALUES (?1, 'th_raw', 'gitea', ?2, 'ade@legion.local', '2026-01-01T00:00:00Z')",
+            [id, external_id],
+        )?;
+        Ok(())
+    })
+}
+
+/// 绕开 `post()` 的先查后插，直接插两次同一个 `(channel, external_id)`。
+/// 第二次必须被**数据库**拒 —— 这是并发下唯一还站得住的防线。
+#[test]
+fn external_id_unique_index_rejects_duplicate_outside_post() {
+    let db = fresh();
+    insert_raw(&db, "m_a", "issue:817:comment:1").unwrap();
+    let second = insert_raw(&db, "m_b", "issue:817:comment:1");
+
+    assert!(
+        second.is_err(),
+        "第二个同 (channel, external_id) 的行必须被唯一索引拒，实际插成功了"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM mail_message WHERE external_id = 'issue:817:comment:1'"
+        ),
+        1
+    );
+}
+
+/// 结构闸门：直接读 `PRAGMA`，确认那个索引**声明的就是 UNIQUE**。
+/// 跟行为闸门成对 —— 行为闸门红了不会告诉你是哪个索引掉了唯一性。
+#[test]
+fn external_id_index_is_declared_unique() {
+    let db = fresh();
+    let unique: i64 = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT \"unique\" FROM pragma_index_list('mail_message')
+                  WHERE name = 'ux_mail_message_ext'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+
+    assert_eq!(
+        unique, 1,
+        "ux_mail_message_ext 必须声明为 UNIQUE —— 它是并发的最后一道防线"
+    );
+}
