@@ -40,12 +40,20 @@
     return parts[parts.length - 1] || p;
   }
 
-  async function run(action: "openWithDefault" | "revealInFolder"): Promise<void> {
+  /**
+   * 交给系统默认程序打开。
+   *
+   * ⚠️ 2026-11-25：原来这里是 `run(action: "openWithDefault" | "revealInFolder")`。
+   * 右栏那个「在文件夹里显示」按钮摘掉之后（宿主工具栏已经有了），
+   * `revealInFolder` 就**没有任何调用者**了 —— 留着那个字面量联合类型，
+   * 会让下一个人以为还有个没找到的入口。
+   */
+  async function openWithSystem(): Promise<void> {
     if (!path) return;
     busy = true;
     error = null;
     try {
-      await ipc.call(action, { path });
+      await ipc.call("openWithDefault", { path });
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -62,24 +70,24 @@
   {/if}
 
   {#if docked && path}
+    <!--
+      ⚠️ 2026-11-25：右栏**只给「用系统程序打开」**一个按钮。
+
+      宿主（`DocApp`）的工具栏已经统一了三个出口（外部打开 / 打开到目录 / 另存为）。
+      「在文件夹里显示」在右栏里出现两次 —— 用户会问「这两个是不是不一样」。
+
+      而这个按钮工具栏里**没有**：它是「这份我解析不了，用你自己的程序看吧」，
+      跟「把它所在目录开给我」不是同一个意思。
+    -->
     <div class="actions">
       <Button
         size="sm"
         variant="outline"
         data-testid="unsupported-open-with-system"
         disabled={busy}
-        onclick={() => run("openWithDefault")}
+        onclick={openWithSystem}
       >
         {t().viewer.openWithSystem}
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        data-testid="unsupported-reveal"
-        disabled={busy}
-        onclick={() => run("revealInFolder")}
-      >
-        {t().viewer.revealInFolder}
       </Button>
     </div>
   {/if}

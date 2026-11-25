@@ -32,10 +32,17 @@ import UnsupportedView from "./UnsupportedView.svelte";
 describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
   const path = "/Users/x/合同.docx";
 
-  it("右栏（docked）⇒ 两个出口按钮都在", () => {
+  it("右栏（docked）⇒ 只给「用系统程序打开」一个按钮", () => {
+    /**
+     * ⚠️ 2026-11-25 从「两个都在」改的：宿主的工具栏已经统一了三个出口
+     * （外部打开 / 打开到目录 / 另存为），页面里再放一个「在文件夹里显示」
+     * 就是同一屏两个一样的按钮。
+     *
+     * 「用系统程序打开」**必须留** —— 工具栏里没有它，而它是这一档唯一的出路。
+     */
     const out = render(UnsupportedView, { props: { docked: true, path } }).body;
     expect(out).toContain('data-testid="unsupported-open-with-system"');
-    expect(out).toContain('data-testid="unsupported-reveal"');
+    expect(out).not.toContain('data-testid="unsupported-reveal"');
   });
 
   it("⭐ 外部窗口（docked = false）⇒ **一个按钮都不给**", () => {

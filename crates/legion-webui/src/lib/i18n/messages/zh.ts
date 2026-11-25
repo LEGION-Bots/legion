@@ -464,8 +464,6 @@ export const zh = {
     unsupported: "这个格式 legion 看不了",
     /** `unsupported` 页的出口按钮（= `openWithDefault`，交给系统默认程序） */
     openWithSystem: "用系统程序打开",
-    /** `unsupported` 页的出口按钮（= `revealInFolder`，文件管理器里选中它） */
-    revealInFolder: "在文件夹里显示",
     /** 纯文本太大只渲染前面一段 —— **必须说出来**，静默截断会被当成「文件就这么点」 */
     textTruncated: (total: number, limit: number) =>
       `文件较大（${total.toLocaleString()} 字符），这里只显示前 ${limit.toLocaleString()} 字符`,
