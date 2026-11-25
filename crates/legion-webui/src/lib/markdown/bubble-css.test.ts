@@ -420,3 +420,45 @@ describe("视频卡：横卡骨架 + 播放键盖在封面上（#719）", () => 
     expect(d["display"]).toBe("block");
   });
 });
+/**
+ * 视频**文件**卡的样式（#962，`lib/markdown/video-file.ts`）。
+ *
+ * ⚠️ 这里测不到「长多大」—— node 环境没有 `getBoundingClientRect`。
+ * 能测的只有**声明存不存在**，而下面这几条恰好都是「漏了会静默坏」的那种：
+ * 一块多出来的基线间隙、一张按比例算歪的盒子、一个什么都不说的黑框。
+ */
+describe("视频文件卡（#962）", () => {
+  /**
+   * ⚠️ `<video>` 是 inline 替换元素 ⇒ 不写 `display: block` 就会吃基线间隙
+   * （同 `.md-body img` 2026-10-31 那条、`.lg-video-frame` 那条）。
+   * 这个病没有报错、没有红，只有「底下一小条空隙」，靠看图才发现。
+   */
+  it("⭐ `<video>` 必须 display: block（否则吃基线间隙）", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-player");
+    expect(d["display"]).toBe("block");
+  });
+
+  it("`<video>` 按 16:9 算高，且有 max-height 兜住竖屏视频", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-player");
+    expect(d["aspect-ratio"]).toBe("16 / 9");
+    expect(d["max-height"]).toBe("60vh");
+  });
+
+  /**
+   * ⭐ 播不了时**不能留一块黑框**（三种现场：文件被删 / 扩展名对但容器是 mov /
+   * 远程 404 —— 黑框下长得一模一样，用户只会觉得「这软件的视频坏了」）。
+   */
+  it("⭐ 降级文字要 display: block（它替掉的是整块播放器）", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-failed");
+    expect(d["display"]).toBe("block");
+  });
+
+  /**
+   * ⚠️ 占位是 `inline` —— 它住在 `<p>` 里，跟旁边文字同一行。
+   * 写成 block 会让「一句话里夹个视频占位」把段落劈成两段。
+   */
+  it("占位保持 inline（它住在 `<p>` 里）", () => {
+    const d = declsOf(cssText, ".md-body [data-video-file]");
+    expect(d["display"]).toBe("inline");
+  });
+});

@@ -152,10 +152,17 @@ export const en: Messages = {
     actionFailed: "Action failed",
   },
 
-  /** "Click to play" card for video-site URLs (#719, `lib/markdown/video-embed.ts`). */
+  /**
+   * "Click to play" card for video-site URLs (#719, `lib/markdown/video-embed.ts`)
+   * and for video **files** (#962, `lib/markdown/video-file.ts`) — shared labels.
+   */
   video: {
     play: "Click to play",
     openOriginal: "Open on site",
+    openFile: "Open in system player",
+    local: "Local video",
+    remote: "Remote video",
+    failed: "Can't open (missing file or unsupported format)",
   },
 
   editor: {

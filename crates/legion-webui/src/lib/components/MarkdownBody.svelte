@@ -52,6 +52,7 @@
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
   import { attachVideoEmbeds } from "$lib/markdown/video-embed";
+  import { attachVideoFiles } from "$lib/markdown/video-file";
   import { mermaidFigureLabels } from "$lib/markdown/figure-labels";
   import { openImageLightbox } from "$lib/ui/lightbox";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
@@ -233,6 +234,22 @@
     }));
 
     /**
+     * ⭐ 视频**文件**（本地 mp4 / 网络直链）⇒ 同一个卡片、但播的是原生 `<video>`（#962）。
+     *
+     * ⚠️ 和 `videos` 是**两条并行的一支**，不是一个函数的两个参数：
+     * 占位标记不同（`data-video-file` / `data-video-embed`）、点击处理不同
+     * （建 `<video>` / 建 `<iframe>`），混在一起只能靠分支区分。
+     * 它们共用的是 **CSS 骨架**（同一套 `.lg-video-*`），不是实现。
+     */
+    const videoFiles = attachVideoFiles(node, () => ({
+      play: t().video.play,
+      openFile: t().video.openFile,
+      local: t().video.local,
+      remote: t().video.remote,
+      failed: t().video.failed,
+    }));
+
+    /**
      * ⭐ 点普通链接 ⇒ 系统 open（2026-10-31 加）。
      *
      * 之前前端**没有任何 `<a>` 点击拦截器** ⇒ 点一下就在主 webview 里真导航，
@@ -323,6 +340,13 @@
        * 同样幂等（同 figures）：`{@html}` 更新会把换好的卡片一起冲掉，必须重扫。
        */
       videos.sweep();
+      /**
+       * 视频文件卡最后扫 —— 同幂等同理由。
+       *
+       * ⚠️ 跟 `videos.sweep()` 谁先谁后**不影响结果**：两者认的占位标记不同
+       * （`data-video-file` / `data-video-embed`），换出来的卡片也不依赖对方。
+       */
+      videoFiles.sweep();
     };
     run();
 
@@ -352,6 +376,7 @@
         askChoice.dispose();
         figures.dispose();
         videos.dispose();
+        videoFiles.dispose();
       },
     };
   }

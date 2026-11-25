@@ -50,6 +50,7 @@
 import { marked, type Token, type Tokens } from "marked";
 import { isImagePath } from "$lib/editor/attachment";
 import { parseVideoUrl, VIDEO_EMBED_MARK } from "$lib/markdown/video-embed";
+import { parseVideoFileSrc, VIDEO_FILE_MARK } from "$lib/markdown/video-file";
 // ⚠️ 走 `$lib/ipc` 的 `assetUrl`，**不许**直接 import `@tauri-apps/api`
 //    （组件的硬约束：那样快通道就散架了）。这个文件本来就间接依赖它
 //    （`attachment.ts` 已用），不是新依赖。
@@ -610,6 +611,19 @@ function ensureMarked() {
           const src = needsAssetScheme(href) ? assetUrl(href) : href;
           return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt ?? "")}">`;
         }
+        // 视频**文件** ⇒ 播放器占位（#962）。
+        //
+        // ⚠️ 位置不能换：必须在 `isImagePath` 之后、文件卡之前。
+        //   放前面会抢走图片（两者扩展名不撞，但“先判谁”决定了将来加新
+        //   扩展名时谁能赢）；放后面就成了死代码。
+        //
+        // ⚠️ 占位里塞文件名（不是空壳）：`attachVideoFiles` 没跑时最差是
+        //   一段文字，而不是内容消失（判据同 video-embed 的占位）。
+        const vfile = parseVideoFileSrc(href);
+        if (vfile) {
+          const shown = alt || vfile.name;
+          return `<span ${VIDEO_FILE_MARK} data-href="${escapeAttr(vfile.original)}">${escapeHtml(shown)}</span>`;
+        }
         // 非图片 ⇒ 卡片占位（内容留空，交给 attachFileCards 填）
         const name = alt || href.split(/[\\/]/).pop() || "—";
         return `<span ${FILE_CARD_MARK}="${escapeAttr(name)}" data-href="${escapeAttr(href)}"></span>`;
@@ -712,6 +726,28 @@ function ensureMarked() {
           return `<span ${VIDEO_EMBED_MARK} data-video-href="${escapeAttr(video.originalUrl)}"><a href="${escapeAttr(href ?? "")}"${videoTitle}>${escapeHtml(text)}</a></span>`;
         }
         const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
+        /**
+         * ⭐ 视频**文件**同样出播放器占位（#962）。
+         *
+         * ## 为什么链接这条路也要管
+         *
+         * 这个仓里 agent 交付文件用的是 `[名字](绝对路径)`，**不是**
+         * `![]()`（那是图片）。而 #962 真正要堵的回路正是「agent 自己产的
+         * mp4」——只认 `![]()` 的话，它们还是只能递一个文件链接、等人用
+         * 系统播放器打开。
+         *
+         * ⚠️ 顺序：必须在 `parseVideoUrl` **之后** —— 视频站链接（如
+         *    `bilibili.com/video/BV…`）没有 `.mp4` 扩展名，两条不会撞；
+         *    但将来谁给视频站加个 `.mp4` 路由，先判的赢，得是 embed 那套
+         *    （它有 host 白名单），而不是扩展名。
+         *
+         * ⚠️ 占位里保留 `<a>`（跟 embed 那支一致）：增强没跑时它就是一条
+         *    普通链接，跟改之前一模一样。
+         */
+        const vfile = parseVideoFileSrc(href ?? "");
+        if (vfile) {
+          return `<span ${VIDEO_FILE_MARK} data-href="${escapeAttr(vfile.original)}"><a href="${escapeAttr(href ?? "")}"${titleAttr}>${escapeHtml(text)}</a></span>`;
+        }
         return `<a href="${escapeAttr(href ?? "")}"${titleAttr}>${escapeHtml(text)}</a>`;
       },
     },

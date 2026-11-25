@@ -728,3 +728,102 @@ describe("视频站 URL 渲染成播放器占位（#719）", () => {
     expect(html).toContain("<button");
   });
 });
+
+/**
+ * 视频**文件**（本地 mp4 / 网络直链）渲染成播放器占位（#962）。
+ *
+ * ⚠️ 这一组测的是**分派**，不是播放 —— 能不能播要真浏览器 + 真文件
+ * （project vitest 环境是 node，没有 jsdom，见 `bubble-css.test.ts` 头部）。
+ *
+ * 判据：**危险 / 认不出的地址必须落回原来的形态**（文件卡 / 普通链接 / 空），
+ * 不能凭空变成一块 `<video>`。
+ */
+describe("视频文件渲染成播放器占位（#962）", () => {
+  const LOCAL = "C:/Users/x/a.mp4";
+  const REMOTE = "https://cdn.x/a.mp4";
+
+  it("`![]()` + 本地路径 ⇒ 出占位，且 data-href 是原地址", () => {
+    const html = renderBubbleMarkdown(`![片](${LOCAL})`);
+    expect(html).toContain("data-video-file");
+    expect(html).toContain(`data-href="${LOCAL}"`);
+  });
+
+  it("`[]()` + 本地路径 ⇒ 也出占位（agent 交付文件走的就是这条）", () => {
+    const html = renderBubbleMarkdown(`[成片](${LOCAL})`);
+    expect(html).toContain("data-video-file");
+    /**
+     * ⚠️ 占位里必须**保留 `<a>`** —— 增强没跑时它就是一条普通链接，
+     * 跟改之前一模一样（判据同 embed 那支）。
+     */
+    expect(html).toContain(`<a href="${LOCAL}"`);
+    expect(html).toContain(">成片</a>");
+  });
+
+  it("远程直链 ⇒ 出占位", () => {
+    const html = renderBubbleMarkdown(`![片](${REMOTE})`);
+    expect(html).toContain("data-video-file");
+  });
+
+  /**
+   * ⭐ 占位里**要有文字**。
+   *
+   * `attachVideoFiles` 没跑（别的渲染器只调本函数、不挂增强）时，空壳就是
+   * **内容消失** —— 比没有这个功能更糟。最差应该是「一段文字 + 文件名」。
+   */
+  it("⭐ 没写 alt 时占位里是文件名，不是空壳", () => {
+    const html = renderBubbleMarkdown(`![](${LOCAL})`);
+    expect(html).toContain(">a.mp4</span>");
+  });
+
+  it("写了 alt 就用 alt（用户的话优先）", () => {
+    const html = renderBubbleMarkdown(`![我的录屏](${LOCAL})`);
+    expect(html).toContain(">我的录屏</span>");
+  });
+
+  /** ⚠️ 裸 HTML 一律转义、永不变活 DOM —— 视频这条路**不许**开这个口子。 */
+  it("⭐ 输出里不许出现 `<video` 标签（活 DOM 只能靠占位 + 增强长出来）", () => {
+    for (const md of [`![片](${LOCAL})`, `[成片](${LOCAL})`, `![片](${REMOTE})`]) {
+      expect(renderBubbleMarkdown(md)).not.toContain("<video");
+    }
+  });
+
+  it("负向：`mov` 不认（扩展名像但容器解不了）⇒ 仍走文件卡", () => {
+    const html = renderBubbleMarkdown(`![片](C:/Users/x/a.mov)`);
+    expect(html).not.toContain("data-video-file");
+    expect(html).toContain("data-file-card");
+  });
+
+  it("负向：相对路径不认（`<video>` 没有「失效」降级，只会黑框）⇒ 文件卡", () => {
+    const html = renderBubbleMarkdown("![片](bench/a.mp4)");
+    expect(html).not.toContain("data-video-file");
+    expect(html).toContain("data-file-card");
+  });
+
+  it("负向：`javascript:` 被闸 2 清成空串，既不出视频也不出文件卡", () => {
+    const html = renderBubbleMarkdown("![x](javascript:alert(1))");
+    expect(html).not.toContain("data-video-file");
+    expect(html).not.toContain("javascript:");
+  });
+
+  /**
+   * ⚠️ 顺序护栏：视频站链接**不许**被视频文件那一支抢走。
+   *
+   * 现在两者靠扩展名天然不撞（`bilibili.com/video/BV…` 没有 `.mp4`），
+   * 但这条钉的是「谁先判」——哪天有人给视频站加个 `.mp4` 路由，
+   * 先判的赢，而先判的必须是**有 host 白名单**的那一支。
+   */
+  it("⭐ 顺序：bilibili 链接仍走 embed 占位，不是文件占位", () => {
+    const html = renderBubbleMarkdown("https://www.bilibili.com/video/BV1xx411c7mD");
+    expect(html).toContain("data-video-embed");
+    expect(html).not.toContain("data-video-file");
+  });
+
+  /**
+   * ⚠️ 代码块里的路径也不许被认成视频（同 embed 那条，免费拿到但要钉住）：
+   * agent 讲「怎么贴本地视频」时会把路径放进代码块。
+   */
+  it("代码块里的 mp4 路径不出占位", () => {
+    const html = renderBubbleMarkdown("```\n" + LOCAL + "\n```");
+    expect(html).not.toContain("data-video-file");
+  });
+});
