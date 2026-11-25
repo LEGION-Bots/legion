@@ -46,21 +46,27 @@ fn server(id: &str, log: &std::path::Path, max_starts: Option<u32>) -> McpServer
     }
 }
 
-/// 一个**独立**的临时文件。
+/// 一个**独立**的标记文件路径（文件本身还不存在，由被测子进程创建）。
 ///
-/// ⚠️ 加 pid + 纳秒：同进程并行测试会撞（这正是 #319 那个病），
-/// 只有 tag 不一样是不够的。
-fn tmp_file(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "legion-keepalive-{tag}-{pid}-{n}.log",
-        tag = tag,
-        pid = std::process::id(),
-        n = nanos
-    ))
+/// ## ⚠️ 唯一性**不能靠时钟**（#958）
+///
+/// 这里原来是 `pid + 纳秒`，注释还写着「只有 tag 不一样是不够的」——
+/// 那半句对，但 `pid` 半是**假的**：同一 test binary 里的测试跑在**同一个进程**里，
+/// `std::process::id()` 恒定，唯一的变量就只剩那串纳秒。
+/// 而 `SystemTime::now()` 在同一进程内高频取样会拿到**重复值**
+/// （实测：Windows 上 6000 次取样仅 1246 个不同值，重复率 79.2%；
+/// macOS 时钟粒度 1µs，更粗）。
+///
+/// ⇒ 交给 `tempfile`：它建目录**失败时重试**，不靠时钟赌。
+///
+/// ⚠️ 要把返回的 `TempDir` **一起存住**（`let (_d, log) = …`）—— 它一 drop 目录就没了。
+fn tmp_file(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("legion-keepalive-{tag}-"))
+        .tempdir()
+        .expect("建临时目录失败");
+    let log = dir.path().join("starts.log");
+    (dir, log)
 }
 
 /// 数「它被起了几次」。
@@ -120,7 +126,7 @@ fn kill9(pid: u32) {
 /// ⭐ **主判据**：进程死了 ⇒ 救一次 ⇒ 这次调用还能成功。
 #[test]
 fn 进程被杀之后_调用会救活一次() {
-    let log = tmp_file("revive");
+    let (_d, log) = tmp_file("revive");
     let mut m = McpManager::new();
     m.register(server("probe", &log, None)).expect("注册失败");
     m.start("probe").expect("第一次起不来");
@@ -156,7 +162,7 @@ fn 进程被杀之后_调用会救活一次() {
 /// 如果实现写成「失败就重启重试」，这里会看到起 2 次。
 #[test]
 fn 业务错误不触发重启() {
-    let log = tmp_file("bizerr");
+    let (_d, log) = tmp_file("bizerr");
     let mut m = McpManager::new();
     m.register(server("probe", &log, None)).expect("注册失败");
     m.start("probe").expect("起不来");
@@ -178,7 +184,7 @@ fn 业务错误不触发重启() {
 /// ⭐ **救不活就如实报** —— 不许假装成功，也不许把状态留在假的 Ready。
 #[test]
 fn 救不活就如实报_不假装成功() {
-    let log = tmp_file("cantrevive");
+    let (_d, log) = tmp_file("cantrevive");
     let mut m = McpManager::new();
     // 只允许起 1 次：第一次成功，重启那次直接退出 ⇒ 握手失败
     m.register(server("probe", &log, Some(1)))

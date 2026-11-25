@@ -175,6 +175,21 @@ jobs:
       - name: 取代码
         uses: actions/checkout@v4
 
+      # ── skill 副本漂移闸门的**自证**（不是跑真闸门！）─────────────────────
+      # ⚠️ 为什么 CI 跑 --self-test 而不跑真检查：
+      #    CI runner 上**没有** `~/.legion/skills`（那是开发机的用户运行时目录）。
+      #    在 CI 上跑真闸门只有两种结局 —— 永远红，或者被人改成永远绿的空壳。
+      #    所以 CI 验的是「这个闸门真的会红吗」（7 条正负样本），
+      #    真闸门在本地 `./scripts/gate.sh` 里跑（--require-installed）。
+      # ⚠️ 容器的默认 shell 是 **`sh`（dash）**，脚本是 bash ⇒ 必须显式 `bash` 调。
+      - name: skill 漂移闸门自证（正负样本）
+        run: |
+          if ! command -v bash >/dev/null 2>&1; then
+            echo "❌ 容器里没有 bash，闸门自证无法运行 —— 别改成跳过，换镜像。"
+            exit 1
+          fi
+          bash scripts/check-skill-drift.sh --self-test
+
       # ⚠️ 前缀必须是 http://（legion 的 Cargo.toml 就是 http，默认 80）
       #    写成 https 会静默匹配不上 —— 见文件头。
       # ⚠️ 不写端口、不写路径：credential-store 按「scheme://host」前缀匹配，

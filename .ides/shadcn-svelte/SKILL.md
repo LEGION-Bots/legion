@@ -1,7 +1,6 @@
 ---
 name: shadcn-svelte
 description: Manages shadcn-svelte components and projects — adding, updating, fixing, debugging, styling, and composing UI. Provides project context, component docs, and usage examples. Applies when working with shadcn-svelte, the CLI, design-system presets, or any project with a components.json file. Also triggers for "shadcn-svelte init", "add component", registry URLs, building a design system, or applying a DESIGN.md or brand spec to shadcn-svelte. ⚠️ **legion 的 UI 标准技能**（AGENTS.md §2.3 铁律 4）—— 中文触发词：写界面 / 组件 / 控件 / 按钮 / 弹窗 / 表单 / 输入框 / 下拉菜单 / 侧栏 / 卡片 / 表格 / 徽章 / 主题色 / 暗色模式 / 间距 / 圆角 / 排版 / tailwind / utility 类 / 样式 / 视觉。**新 UI 一律先查这里有没有现成组件，再决定写不写。** 文件末尾有「legion 本地约定」一节（本项目 hand 配的 components.json + 四条踩过的坑）。
-user-invocable: false
 allowed-tools: Bash(npx shadcn-svelte@latest *), Bash(pnpm dlx shadcn-svelte@latest *), Bash(bunx --bun shadcn-svelte@latest *)
 ---
 

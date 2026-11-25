@@ -166,16 +166,15 @@ async fn missing_file_is_reported_to_the_agent() {
     // ⚠️ **名字必须唯一**（#697）：原来是一个固定文件名，先 `remove_file` 再断言
     //    「它不存在」。同一个 binary 里并行的测试会互抽底板，而且更阴的一种：
     //    哪天谁真往 `%TEMP%` 放了一个同名文件，这条会**假绿**（前提被破了，断言就没意义）。
-    //    带进程号 + 随机后缀，前提由构造保证，不靠清理。
-    let missing = std::env::temp_dir().join(format!(
-        "legion-no-such-file-113-{}-{}.pdf",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0)
-    ));
-    let _ = std::fs::remove_file(&missing);
+    //
+    // ⚠️ 但「带进程号」不算唯一（#958）：同一 test binary 里的测试跑在**同一个进程**里，
+    //    `process::id()` 恒定；`subsec_nanos()` 也会重复。交给 `tempfile` 建个新目录 ——
+    //    连 `remove_file` 都不需要了：「它不存在」这个前提由**构造**保证，不靠清理。
+    let dir = tempfile::Builder::new()
+        .prefix("legion-no-such-file-113-")
+        .tempdir()
+        .expect("建临时目录失败");
+    let missing = dir.path().join("no-such.pdf");
     let args = format!(r#"{{"path":{}}}"#, serde_json::json!(missing));
 
     let (db, agent) = run_script(
