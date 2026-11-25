@@ -100,59 +100,86 @@ on:
 # 我当时以为改了 `concurrency` 就够了 —— **不够**。两个 job 依旧并行，
 # 依旧会同时删同一批目录、同时踩进程树。第二层必须靠 `test` 的 `needs: [clippy]`。
 #
-# ## 以前 `group: windows-ci-${{ github.ref }}` 为什么不对
+# ## 2026-11-25：把 ref 加回 group（推翻 2026-11-15 的判断）
 #
-# 那是**按分支分组**：不同 ref = 不同组 = **互不阻塞**。
-# 但真正被共享的不是「分支」，是**这一台开发机**（host 模式、无隔离）：
+# ⭐ 结论先放这：group 改回带 ref，`cancel-in-progress` 保持 false。
+# 理由和三处更正见下。
 #
-# | 共享的东西 | 后果 |
+# ⚠️ 上一版这里写的是「不同 ref = 不同组 = 互不阻塞，但真正共享的是这一台开发机」，
+#    并列了三条理由。**那三条里两条已经被后来的修复消掉了**：
+#
+# | 当时的理由（2026-11-15，PR #543） | 现在 |
 # |---|---|
-# | `F:\rust-target-ci-runs` | 两个 job 同时跑清理命令 ⇒ check-then-act 竞态 |
-# | `LEGION_HOME: C:/act_runner-ci/legion-home` | 两个跑测试的 job 同时读写**同一份假数据根** ⇒ 互相污染（mcp loader 那几条「验完就删」的测试尤其敏感） |
-# | 整台机器的进程树 | 三个 job 同时起/杀子进程 ⇒ `could not be terminated` |
-# | CPU / 磁盘 | 开发机被吃满，人还在用 |
+# | `F:\rust-target-ci-runs` 清理 check-then-act 竞态 | ✅ 已修：每目录单独 try/catch，删不掉只打 `cleanup skipped`，**不影响退出码** |
+# | `LEGION_HOME` 共用一份假数据根 | ✅ 已修：`legion-home-${{ github.run_id }}-${{ github.run_attempt }}` 每 run 一份 |
+# | 整台机器的进程树互踩 | ⚠️ **没修，是物理限制** |
 #
-# ⚠️ **实测证据（2026-11-15，PR #543）**：
+# 当年那条实测是真的，留着当出处（不要把历史当现在，但也不删它）：
 #
 # ```text
 # job 11110 windows / clippy   cargo 步骤 07:03:12 开始 → 07:03:13 失败（1 秒）
 # job 11111 windows / cargo test cargo 步骤 07:03:11 开始
 # ```
 #
-# 同一秒。两个 job 开头都执行那句清理，cargo test 先把目录删了，
-# clippy 列出的目录已经没了 ⇒ `Remove-Item` 报
-# `The system cannot find the file specified` ⇒ **exit code 1** ⇒
-# `cargo clippy` 一个字都没跑。
+# 同一秒，两个 job 都执行清理，cargo test 先删了目录 ⇒ `Remove-Item` 报
+# `The system cannot find the file specified` ⇒ exit 1 ⇒ clippy 一个字没跑。
+# 同一时段还有 `spawn::tests::windows_job_reaps_grandchildren` 报
+# `The process with PID … could not be terminated`（进程树互踩）。
 #
-# 重跑就绿（这次两个 job 排队串行了）—— 这就是竞态的反证。
+# 第三条能不能忍 —— 用自然发生的数据答，不造实验：
 #
-# 同一时段还有另外两个 windows job 挂了，但根因不同：
-# `spawn::tests::windows_job_reaps_grandchildren` 报
-# `The process with PID … could not be terminated`（杀不掉孙进程）——
-# 那是**进程树互踩**，同样是「多个 job 共用一台机器」的另一面。
-# 两层串行（跨 run + 同 run 内）对这两类都有效。
+# ```text
+# 7610 cargo test × 7614 clippy   重叠 222s   两个都 success
+# 7622 cargo test × 7626 clippy   重叠 215s   两个都 success
+# 7570 cargo test × 7574 clippy   重叠 210s   两个都 success
+# 7626 cargo test × 7630 clippy   重叠 202s   两个都 success
+# ```
 #
-# ## ⚠️⚠️ 为什么 `cancel-in-progress` 必须同时改成 false
+# 真并行三分半、四次、零失败 ⇒ 进程树互踩**不再是必然**。
+# ⚠️ **未验**：4 对全是 test×clippy，没有 test×test 的样本
+#    （两个都起子进程，互踩风险更高）。
 #
-# 这是**改全局 group 时最容易踩的坑**：
+# ## ⚠️⚠️ `cancel-in-progress: false` 保不住排队（上一版在这里写错了）
 #
-# | 配置 | 后果 |
-# |---|---|
-# | group 全局 + `cancel-in-progress: true` | 新 job 进来会**取消正在跑的其他 ref** ⇒ PR 之间互相杀 CI，比现在更 flaky |
-# | group 全局 + `cancel-in-progress: false` | ✅ 排队，谁也不杀谁 |
+# 上一版表格里写着「group 全局 + `cancel-in-progress: false` ⇒ ✅ 排队，谁也不杀谁」。
+# **这是错的。** Gitea v28.4.0 `models/actions/run.go`：
 #
-# ⇒ 两者必须一起改。**只改 group 不改 cancel-in-progress 是一次事故。**
+# ```go
+# func getConcurrencyEntriesToReplace(..., cancelInProgress bool) {
+#     if !cancelInProgress { return GetConcurrencyWaiters(...) }   // false 走这
+#     // true 分支：Blocked + Waiting + Running + Cancelling 全杀
+# }
+# func GetConcurrencyWaiters(...) {
+#     return findConcurrencyGroupEntries(..., Blocked, ...)
+# }
+# ```
+#
+# ⇒ `false` 的真实语义：**不打断 Running，但清掉 Blocked**。
+#    一个 group 最多留 1 个 running + 1 个 blocked ——
+#    第 3 个进来就把那个 blocked 的踢掉。
+#
+# 实测（2026-11-25 10:09–10:17，main 被推 2 次 + 开了几张 PR，全挤进同一个全局 group）：
+#
+# | run | 事件 | attempt.cc | 结论 | 被杀时刻 |
+# |---|---|---|---|---|
+# | 7728 | PR #979 | 0 | cancelled | 10:09:53 |
+# | 7732 | PR #986 | 0 | cancelled | 10:13:15 |
+# | 7748 | push main | 0 | cancelled | 10:17:13 |
+#
+# `cc=0` ⇒ `false` **读到了、求值了**，不是解析失败。
+# 被杀时刻 == 同 group 下一个 run 的 created（三条一一对应）。
+# 逐条可查：`action_run_attempt` where run_id in (7728,7732,7748)。
+#
+# 所以 group 必须加 ref —— 让不同 PR / 不同分支各自排队，谁也踢不到谁。
 #
 # ## 代价（认了）
 #
-# 同一个 PR 连续推三次，三个 run 会排队跑完（不再互相取消）。
-# 慢一点，但**慢是确定的，flaky 是不确定的** —— 后者会让人开始怀疑绿灯。
-# 另外每个 job 都有 `timeout-minutes`（45 / 60），卡死的 job 不会永久堵住队列。
-#
-# ⚠️ 再加上 `test` 的 `needs: [clippy]`，一次 run 的总时长变成
-# clippy + test（≈6 min）而不是 max（≈4 min）。多两分钟买「不假红」。
+# 不同 ref 互不阻塞 ⇒ `capacity: 4` 下最多 4 个 windows job 真并行抢这台开发机。
+# 上面 4 次并行样本都绿，但那是「至今没出事」，**不是「不会出事」**。
+# 看到 `could not be terminated` 或 OOM 时：先看当时并行几个 job，
+# 再把 `C:\act_runner\config.yaml` 的 `runner.capacity` 降到 1。
 concurrency:
-  group: windows-ci
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
