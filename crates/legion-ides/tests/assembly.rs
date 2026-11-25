@@ -410,3 +410,64 @@ fn identity_reaches_scope() {
         "bare 的 scope 不该凭空有身份（那会让测试互相踩 profile 锁）"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  git 签名邮箱：装配链最后一公里（2026-11-25）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 为什么这一条必须走**完整装配链**
+//
+// `BashTool::new(scope).with_git_email(x)` 那两条测试（`tests/fs_tools.rs`）
+// 证明的是「工具拿到值会用它」—— 它们**绕过了装配层**。
+//
+// 于是装配层断线时它们照样全绿：
+//
+// ```
+// AssembleOpts { git_email: Some(..) }   ← 字段在
+//   → scope 没装（断线）                  ← 没人报错
+//   → 生产路径所有提交回落 @legion.local  ← Gitea 未关联
+// ```
+//
+// ⇒ 这正是「能力存在 ≠ 能力可见」：字段在，没接线。只有真调一次
+//   装配产出的那个 `bash` 工具，才能看见「值到底走到子进程没有」。
+//
+// ⚠️ 为什么这里能端到端、而 `identity_reaches_scope` 那段注释说不能：
+//    那边要验的是 `legion_browser` 绑的 profile（`Arc<dyn Tool>` 无法
+//    downcast）；这里只调 `Tool::call`，**不需要 downcast** —— 判据是
+//    子进程的 stdout，不是对象内部字段。
+
+#[tokio::test]
+async fn 装配链把_git_email_交给_bash_工具() {
+    let assembled = agent_for_test(
+        fake_llm(),
+        "测试用 system prompt",
+        open_memory_in_ram(fake_llm()),
+        tmp_ws(),
+    )
+    .with_git_email("tckm_paxc@configured.test")
+    .build();
+
+    let bash = assembled
+        .toolset
+        .get("bash")
+        .expect("装配出来的 toolset 里该有 bash 工具");
+
+    let raw = bash
+        .call(&serde_json::json!({ "command": "git var GIT_AUTHOR_IDENT" }).to_string())
+        .await
+        .expect("bash 该能跑 git var");
+    let out: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({ "raw": raw }));
+
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("test-agent <tckm_paxc@configured.test>"),
+        "⚠️ 装配链断了：`AssembleOpts.git_email` 有这个值，但没走到 bash 的子进程 —— {stdout:?}\n\
+         该看到 `test-agent <tckm_paxc@configured.test>`。\n\
+         查这四段：AssembleOpts → LegionScope → scoped_tools_for → BashTool"
+    );
+    assert!(
+        !stdout.contains("@legion.local"),
+        "⚠️ 配了 git_email 却还是注入了 @legion.local（Gitea 上未关联）—— {stdout:?}"
+    );
+}

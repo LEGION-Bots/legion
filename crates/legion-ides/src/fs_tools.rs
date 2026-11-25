@@ -1583,16 +1583,42 @@ pub struct BashTool {
     /// 登记一个 `agent: ""` 的空行 —— 进程表里出现无主的行，UI 和
     /// 「这个 agent 跑了几个任务」的计数全是错的。
     agent: Option<String>,
+    /// ⭐ **git 提交签名用的邮箱**（`AgentProfile::git_email`）。
+    ///
+    /// 来源只有一条：装配层从 `legion.toml` 读出来、经 `LegionScope` 传到这里。
+    /// 本文件**不解析任何配置**（没有 agent → 邮箱的映射表、不猜域名）。
+    ///
+    /// ⚠️ `None` = 没配过 ⇒ 注入回落成 `{agent}@legion.local`（老行为）。
+    ///
+    /// ## 为什么不像 `agent` 那样直接从 `FsScope` 取
+    ///
+    /// 同上：`FsScope` 只有 `root`（家目录）——那是路径，不是身份。
+    /// 而且邮箱是**外部系统的事实**（Gitea 里那行 `is_activated=1`），
+    /// 不是从路径推得出来的东西。
+    git_email: Option<String>,
 }
 
 impl BashTool {
     pub fn new(scope: FsScope) -> Self {
-        Self { scope, agent: None }
+        Self {
+            scope,
+            agent: None,
+            git_email: None,
+        }
     }
 
     /// 绑上 agent 身份（生产装配走这条）。
     pub fn with_agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+
+    /// 绑上 git 提交签名用的邮箱（生产装配走这条）。
+    ///
+    /// ⚠️ 它**不**影响 `GIT_AUTHOR_NAME` —— 名字仍是 agent id。
+    /// Gitea 关联只看邮箱，所以名字不必等于 Gitea 账号名。
+    pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
+        self.git_email = Some(email.into());
         self
     }
 }
@@ -1856,11 +1882,27 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// 谁要临时用别的身份，命令里显式写就行 —— git 的优先级是
 /// 「命令行 env > 环境变量 > config > GECOS」，实测仍然能盖掉。
-fn git_identity_env(agent: &str) -> [(&'static str, String); 4] {
+///
+/// # ⭐ `git_email`：为什么名字和邮箱是两个参数
+///
+/// `agent` 是 **profile 目录名**（= 房间名 = 领域 id），它决定 `GIT_AUTHOR_NAME`。
+/// `git_email` 是 **Gitea 上验证过的那个地址**，它决定 `*_EMAIL`。
+///
+/// 这两件事**不是同一个字符串**（`pax` ↔ `tckm_paxc@tachikoma-homebase...`）。
+/// 合成一个参数就必须在函数里查表，而查表需要 IO —— 那会把这个纯函数变成
+/// 要读配置的脏函数，也就没法单测了。
+///
+/// ⚠️ `None` = **这个 agent 没配过** ⇒ 回落老的 `{agent}@legion.local`。
+/// 那个地址在 Gitea 上没有账号认领（新提交会显示未关联），但它**无害**，
+/// 而且测试里的 `test-agent` 这类假名字靠它才能跑。
+fn git_identity_env(agent: &str, git_email: Option<&str>) -> [(&'static str, String); 4] {
     // ⚠️ `agent` 来自 profile 目录名（字母数字 / `-` / `_` / `.`），
     //    拼进 email 不会出非法字符。不在这里做校验/转义 ——
     //    那等于造第二套身份规则，真出问题应该在装配层拦。
-    let email = format!("{agent}@legion.local");
+    let email = match git_email {
+        Some(e) => e.to_string(),
+        None => format!("{agent}@legion.local"),
+    };
     [
         ("GIT_AUTHOR_NAME", agent.to_string()),
         ("GIT_AUTHOR_EMAIL", email.clone()),
@@ -1919,9 +1961,12 @@ enum EnvOp {
 ///
 /// ⚠️ 影响面很小：生产里每个 `BashTool` 都带着 agent；`None` 只出现在
 ///    测试 / 探针路径。
-fn git_identity_ops(agent: Option<&str>) -> [EnvOp; 4] {
+///
+/// ⚠️ `git_email` 只在 `agent` 是 `Some` 时有意义 —— `None` 分支把四个变量
+///    全清掉，那时候邮箱是什么都无所谓。
+fn git_identity_ops(agent: Option<&str>, git_email: Option<&str>) -> [EnvOp; 4] {
     match agent {
-        Some(agent) => git_identity_env(agent).map(|(k, v)| EnvOp::Set(k, v)),
+        Some(agent) => git_identity_env(agent, git_email).map(|(k, v)| EnvOp::Set(k, v)),
         None => GIT_IDENTITY_KEYS.map(EnvOp::Remove),
     }
 }
@@ -1942,11 +1987,11 @@ fn git_identity_ops(agent: Option<&str>) -> [EnvOp; 4] {
 /// ⚠️ **只有一个闭包参数**（不是「一个设、一个删」两个）：
 /// 两个闭包会同时可变借用 `cmd` —— 直接 E0499。
 /// 而两个 spawn 点的 `Command` 类型本来就不同，能共用的只有「做哪个动作」。
-fn apply_git_identity<F>(agent: Option<&str>, mut apply: F)
+fn apply_git_identity<F>(agent: Option<&str>, git_email: Option<&str>, mut apply: F)
 where
     F: FnMut(EnvOp),
 {
-    for op in git_identity_ops(agent) {
+    for op in git_identity_ops(agent, git_email) {
         apply(op);
     }
 }
@@ -2246,7 +2291,10 @@ impl BashTool {
         // 后台命令里所有 `git commit` 都记成「邓煊」，而且**不报错**。
         //
         // ⚠️ 前台那个 spawn 点也必须调（下文），漏一个就是「一种形态静默错」。
-        apply_git_identity(Some(&agent), |op| match op {
+        //
+        // ⚠️ 邮箱单独传 —— 它和 agent id 不是同一个字符串（`pax` ↔
+        //    `tckm_paxc@tachikoma-homebase...`）。`None` = 没配过 ⇒ 回落老行为。
+        apply_git_identity(Some(&agent), self.git_email.as_deref(), |op| match op {
             EnvOp::Set(key, value) => {
                 cmd.env(key, value);
             }
@@ -2509,14 +2557,18 @@ impl Tool for BashTool {
         //
         // ⚠️ `agent` 是 `None` 时（没身份的测试 / 探针）**把那 4 个变量清掉** ——
         //    不知道是谁就不编，也不让环境里的脏值冒充。详见 `git_identity_ops`。
-        apply_git_identity(self.agent.as_deref(), |op| match op {
-            EnvOp::Set(key, value) => {
-                cmd.env(key, value);
-            }
-            EnvOp::Remove(key) => {
-                cmd.env_remove(key);
-            }
-        });
+        apply_git_identity(
+            self.agent.as_deref(),
+            self.git_email.as_deref(),
+            |op| match op {
+                EnvOp::Set(key, value) => {
+                    cmd.env(key, value);
+                }
+                EnvOp::Remove(key) => {
+                    cmd.env_remove(key);
+                }
+            },
+        );
 
         cmd.arg(shell_flag)
             .arg(&effective)
@@ -2725,7 +2777,7 @@ impl Tool for BashTool {
 /// ⚠️ 每个 agent 调一次 —— 家不同，实例就不同。
 /// 它们不是「全局工具」，所以给全体 agent 不构成跨房间。
 pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
-    scoped_tools_for(scope, None)
+    scoped_tools_for(scope, None, None)
 }
 
 /// 同上，但**绑上 agent 身份**（生产装配走这条）。
@@ -2738,9 +2790,24 @@ pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
 /// ⚠️ `None` 的后果是**受限的**：后台模式会拒绝（`no_agent`），前台完全不受影响。
 /// 这比「让测试必须编个假 agent」诚实 —— 编出来的假 id 一旦真进了表，
 /// 就是无主的行。
-pub fn scoped_tools_for(scope: FsScope, agent: Option<&str>) -> Vec<Arc<dyn Tool>> {
+///
+/// ⚠️ `git_email` 跟 `agent` 是**两个独立的可选值**：
+/// 有 agent 但没配邮箱（老 profile）是**合法状态**（回落 `@legion.local`），
+/// 没 agent 有邮箱不可能（邮箱是从身份上长出来的）—— 那种组合也允许传入，
+/// 只是 `git_identity_ops` 的 `None` 分支会把四个变量全清掉，邮箱用不上。
+pub fn scoped_tools_for(
+    scope: FsScope,
+    agent: Option<&str>,
+    git_email: Option<&str>,
+) -> Vec<Arc<dyn Tool>> {
     let bash = match agent {
-        Some(a) => BashTool::new(scope.clone()).with_agent(a),
+        Some(a) => {
+            let b = BashTool::new(scope.clone()).with_agent(a);
+            match git_email {
+                Some(e) => b.with_git_email(e),
+                None => b,
+            }
+        }
         None => BashTool::new(scope.clone()),
     };
     vec![
@@ -2758,7 +2825,7 @@ mod git_identity_ops_tests {
     /// ⭐ **有身份 ⇒ 设那四个变量**（issue #518 的行为，不能变）。
     #[test]
     fn some_agent_sets_all_four() {
-        let ops = git_identity_ops(Some("t2"));
+        let ops = git_identity_ops(Some("t2"), None);
         assert_eq!(
             ops,
             [
@@ -2767,6 +2834,60 @@ mod git_identity_ops_tests {
                 EnvOp::Set("GIT_COMMITTER_NAME", "t2".into()),
                 EnvOp::Set("GIT_COMMITTER_EMAIL", "t2@legion.local".into()),
             ]
+        );
+    }
+
+    /// ⭐⭐ **配了 `git_email` ⇒ 用它，别拼 `@legion.local`**。
+    ///
+    /// ## 这条测的是什么
+    ///
+    /// Gitea 只认**账号上已验证**的那个地址。拼出来的 `pax@legion.local`
+    /// 在那台服务器上没有任何行认领 ⇒ 提交显示**未关联**（无头像、不计贡献图）。
+    ///
+    /// 2026-11-25 真机实测（`tckm.paxc` / Gitea 1.28）：
+    ///
+    /// | commit email | `author.username` |
+    /// |---|---|
+    /// | `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net` | `tckm.paxc` |
+    /// | `pax@legion.local` | 空 ⇒ 未关联 |
+    ///
+    /// ⚠️ 注意 `NAME` **不变** —— 名字仍是 agent id，Gitea 关联只看邮箱。
+    #[test]
+    fn configured_git_email_wins_over_default() {
+        let ops = git_identity_ops(Some("pax"), Some("tckm_paxc@example.test"));
+        assert_eq!(
+            ops,
+            [
+                EnvOp::Set("GIT_AUTHOR_NAME", "pax".into()),
+                EnvOp::Set("GIT_AUTHOR_EMAIL", "tckm_paxc@example.test".into()),
+                EnvOp::Set("GIT_COMMITTER_NAME", "pax".into()),
+                EnvOp::Set("GIT_COMMITTER_EMAIL", "tckm_paxc@example.test".into()),
+            ]
+        );
+    }
+
+    /// ⚠️ **负向：没配就是没配，不许编一个「看起来对」的域名。**
+    ///
+    /// 两条路都会错：
+    /// - 编一个（比如自动拼 `@tachikoma-homebase...`）⇒ 平台替 agent 编身份
+    /// - 直接不注入 ⇒ git 回落到 GECOS ⇒ 所有提交变「邓煊」
+    ///
+    /// 所以 `None` **必须** 回到老行为 `{agent}@legion.local`，且这个值
+    /// 必须能跟「配过的」区分开 —— 上一条测的就是那半边。
+    #[test]
+    fn without_git_email_falls_back_to_legion_local() {
+        let ops = git_identity_ops(Some("who-am-i"), None);
+        let emails: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                EnvOp::Set(k, v) if k.ends_with("_EMAIL") => Some(v.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            emails,
+            vec!["who-am-i@legion.local", "who-am-i@legion.local"],
+            "没配 git_email 时必须回落 {{agent}}@legion.local（不是编一个真实域名）"
         );
     }
 
@@ -2787,7 +2908,7 @@ mod git_identity_ops_tests {
     ///    产品自己清掉，机器就关上了。
     #[test]
     fn no_agent_removes_all_four() {
-        let ops = git_identity_ops(None);
+        let ops = git_identity_ops(None, None);
         assert_eq!(
             ops,
             [

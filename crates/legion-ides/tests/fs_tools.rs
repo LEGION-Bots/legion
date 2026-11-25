@@ -3486,6 +3486,77 @@ async fn bash_background_injects_git_identity() {
     );
 }
 
+/// ⭐⭐ **配了 `git_email` ⇒ 子进程看到的确实是那个邮箱**（前台 spawn 点）。
+///
+/// ## 为什么不靠 `git_identity_ops` 的单测就够
+///
+/// 单测证明「决定要设什么」对。它**不证明**那个决定真的落到了子进程的
+/// 环境块里 —— 中间还隔着 `with_git_email` → 字段 → `apply_git_identity`
+/// → `cmd.env()` 四段。任何一段断了，单测照样绿，提交默默回落到
+/// `@legion.local`（Gitea 上 = 未关联）。
+///
+/// 这是「能力存在 ≠ 能力可见」的同形状问题：字段在那儿，没接线。
+#[tokio::test]
+async fn bash_foreground_uses_configured_git_email() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope)
+            .with_agent("pax")
+            .with_git_email("tckm_paxc@configured.test"),
+        serde_json::json!({ "command": "git var GIT_AUTHOR_IDENT" }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0, "命令没跑成：{out}");
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("pax <tckm_paxc@configured.test>"),
+        "⚠️ 配了 git_email 但前台 spawn 点用的不是它 —— {stdout}\
+         该看到 `pax <tckm_paxc@configured.test>`\n\
+         （若看到 `pax@legion.local` ⇒ 字段没接到 apply_git_identity；\
+         若看到别的 ⇒ 命令里的覆盖优先了）"
+    );
+    assert!(
+        !stdout.contains("@legion.local"),
+        "⚠️ 配了 git_email 却还注入了 @legion.local —— {stdout:?}"
+    );
+}
+
+/// ⭐⭐ 同上，但守**后台** spawn 点（`std::process::Command`）。
+///
+/// ⚠️ 两个 spawn 点各一条：只接过一个不会报错，那个形态的提交静默回落。
+#[tokio::test]
+async fn bash_background_uses_configured_git_email() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope)
+            .with_agent("git-id-bg-pax")
+            .with_git_email("tckm_paxc@configured.test"),
+        serde_json::json!({
+            "command": "git var GIT_AUTHOR_IDENT",
+            "background": true
+        }),
+    )
+    .await;
+    let id = out["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("后台没返回 id：{out}"))
+        .to_string();
+
+    let text = wait_for_output(&id, "git-id-bg-pax", 10_000).await;
+
+    assert!(
+        text.contains("git-id-bg-pax <tckm_paxc@configured.test>"),
+        "⚠️ 配了 git_email 但后台 spawn 点用的不是它 —— {text:?}"
+    );
+    assert!(
+        !text.contains("@legion.local"),
+        "⚠️ 配了 git_email 却还注入了 @legion.local —— {text:?}"
+    );
+}
+
 /// ⭐ **端到端：真的 commit 一次，author 和 committer 都是 agent。**
 ///
 /// 单测证明「env 被设了」，不证明「git 真认了它」。

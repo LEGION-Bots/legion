@@ -239,6 +239,21 @@ struct LegionMeta {
     /// 老 `legion.toml` 没有这个键 ⇒ `None` ⇒ 行为完全不变。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     effort: Option<crate::local_server::model_routes::ModelEffort>,
+    /// ⭐ **git 提交签名用的邮箱**（见 [`AgentProfile::git_email`]）。
+    ///
+    /// ⚠️ 它必须是 **Gitea 账号上已验证**（`email_address.is_activated=1`）
+    /// 的那个地址 —— 写个「看起来像邮箱」的东西不会报错，但那条提交在网页上
+    /// 会静默显示为**未关联**。
+    ///
+    /// ⚠️ **不要**把它当传呼地址用。传呼（`legion-mail` / #817，目前在分支
+    /// `feat/817-mail-skeleton` 上）用的
+    /// `<agent>@legion.local` 是进程内路由，两件事不该互相污染。
+    ///
+    /// ⚠️ 本文件里 `update_*` 全部是「`read_meta` → 改字段 → 整文件覆盖写」
+    /// （同 `nickname` / `personality` / `avatar` 那三处反复警告的坑）。
+    /// 只要守住那个模式，这个字段就不会被别人的 update 静默清掉。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    git_email: Option<String>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -285,6 +300,8 @@ impl ProfileStore for FsProfileStore {
             // ⚠️ provider / effort 也要在 `meta` 被 move 掉之前取（同上一行的理由）
             let provider = meta.as_ref().and_then(|m| m.provider.clone());
             let effort = meta.as_ref().and_then(|m| m.effort);
+            // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
+            let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -302,6 +319,7 @@ impl ProfileStore for FsProfileStore {
                 model,
                 provider,
                 effort,
+                git_email,
             });
         }
 
@@ -367,6 +385,14 @@ impl ProfileStore for FsProfileStore {
             model,
             provider,
             effort,
+            // ⭐ 新建时不设 git 签名邮箱 —— 它必须对应一个**外部系统里已存在的
+            //    事实**（Gitea 账号上 `is_activated=1` 那行），
+            //    建 profile 的那一刻没有这个事实。
+            //
+            // ⚠️ 不编默认值（比如 `{id}@legion.local`）—— 那个地址在 Gitea
+            //    上没人认领，会把「没配」伪装成「配了」。
+            //    要用就事后写进 `legion.toml`。
+            git_email: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -740,6 +766,69 @@ mod tests {
         assert_eq!(after.nickname.as_deref(), Some("阿呆"), "昵称不能丢");
         assert_eq!(after.personality, Some(p), "人格不能丢");
         assert!(after.avatar.is_some(), "头像不能丢");
+    }
+
+    /// ⭐ **`git_email` 能从 `legion.toml` 读出来，且被任何一次 `update_*` 改文件时保住**。
+    ///
+    /// ## 为什么这一条比它看起来重要
+    ///
+    /// `legion.toml` 是**整文件覆盖写**（见 `write_meta_patched` 那段警告）。
+    /// 新加一个字段而有人在某条 update 里用 `..Default::default()` 重建对象，
+    /// 那个字段就**静默消失** —— 用户只是改了个名字，提交就全部回落成
+    /// `@legion.local`（Gitea 上 = 未关联），**没有任何报错**。
+    ///
+    /// 这正是 `update_model_不能弄丢昵称人格头像` 守的那个坑，
+    /// 新字段必须自己再守一遍（老测试不会替你盖）。
+    ///
+    /// ⚠️ 另一个方向的坑（本仓现在没能力防）：**旧版 legion** 读这个文件时
+    /// 不认识 `git_email`，反序列化丢掉、下次写回就真没了。
+    /// ⇒ 上线顺序必须是「代码进 main → 打新包 → 才写 toml」。
+    #[test]
+    fn git_email_能被任意_update_保住() {
+        let (_d, s) = store();
+        s.create("pax", "PAXC", None, None, None, None).unwrap();
+
+        // 模拟用户手写进 legion.toml（目前没有 update_git_email，写入靠手写 / 将来的 UI）
+        let home = s.root().join("pax");
+        std::fs::write(
+            home.join(LEGION_TOML),
+            "nickname = \"PAXC\"\n\
+             git_email = \"tckm_paxc@tachikoma-homebase.tailb3b369.ts.net\"\n",
+        )
+        .unwrap();
+
+        // ① 读得出来
+        let before = s.get("pax").unwrap().unwrap();
+        assert_eq!(
+            before.git_email.as_deref(),
+            Some("tckm_paxc@tachikoma-homebase.tailb3b369.ts.net"),
+            "legion.toml 里写了 git_email，list/get 就该拿到"
+        );
+
+        // ② 改别的字段不能把它弄丢
+        s.update_model("pax", Some("auto/x".into()), None, None)
+            .unwrap();
+        s.update_nickname("pax", "PAX-C").unwrap();
+
+        let after = s.get("pax").unwrap().unwrap();
+        assert_eq!(
+            after.git_email.as_deref(),
+            Some("tckm_paxc@tachikoma-homebase.tailb3b369.ts.net"),
+            "⚠️ update_model / update_nickname 把 git_email 静默抹掉了 —— \
+             那会让后续所有提交回落成 @legion.local（Gitea 未关联，无报错）"
+        );
+        assert_eq!(after.nickname.as_deref(), Some("PAX-C"), "昵称该改成功");
+    }
+
+    /// ⚠️ **没写就是没写，不许从 id 编一个。**
+    ///
+    /// `None` 的含义是「这个 agent 没配过」 ⇒ `bash` 回落老行为。
+    /// 若这里回填一个「看起来对」的域名，等于平台替 agent 编外部身份。
+    #[test]
+    fn 没写_git_email_就是_none() {
+        let (_d, s) = store();
+        s.create("t2", "T2", None, None, None, None).unwrap();
+        assert_eq!(s.get("t2").unwrap().unwrap().git_email, None);
     }
 
     /// `None` = **回到平台默认**，不是「设成一个叫 None 的值」。

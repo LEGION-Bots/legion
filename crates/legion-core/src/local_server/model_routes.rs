@@ -861,6 +861,7 @@ mod tests {
             model: model.map(str::to_string),
             provider: provider.map(str::to_string),
             effort: None,
+            git_email: None,
         }
     }
 
@@ -1069,6 +1070,7 @@ mod tests {
             model: Some("deepseek-flash".into()),
             provider: Some("dgc".into()),
             effort: Some(ModelEffort::High),
+            git_email: None,
         };
         load_from_profiles(&t, [&p]);
 
@@ -1099,6 +1101,7 @@ mod tests {
             model: Some("m".into()),
             provider: None,
             effort: Some(ModelEffort::Xhigh),
+            git_email: None,
         };
         load_from_profiles(&t, [&p]);
 

@@ -105,6 +105,14 @@ pub struct LegionScope {
     /// `None` 时工具必须**如实说「这个环境没有 agent 身份」**，
     /// 不能说成「你没有 MCP」（同 `audit` 的 0 vs 不知道）。
     agent_id: Option<String>,
+    /// ⭐ **git 提交签名用的邮箱** —— 从 `legion.toml` 的 `git_email` 来。
+    ///
+    /// ⚠️ 跟 `agent_id` **不是同一件事**，也不能互相推：
+    /// profile 名 `pax` ≠ Gitea 账号 `tckm.paxc` ≠ 已验证邮箱
+    /// `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`。
+    ///
+    /// ⚠️ `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
+    git_email: Option<String>,
     /// ⚠️ `None` = **没有库**（测试 / 没接落盘）。
     ///
     /// 这时 `legion_audit` 必须**如实说「看不到」**，不能说成「0 条」。
@@ -141,6 +149,7 @@ impl LegionScope {
         Self {
             workspace: workspace.into(),
             agent_id: None,
+            git_email: None,
             audit: None,
             mcp: None,
         }
@@ -156,6 +165,7 @@ impl LegionScope {
         Self {
             workspace: workspace.into(),
             agent_id: Some(agent_id.clone()),
+            git_email: None,
             audit: Some(AuditTarget::new(db, agent_id)),
             mcp: None,
         }
@@ -167,6 +177,25 @@ impl LegionScope {
     /// 场景：装了 MCP 能力但没接落盘的环境。
     pub fn with_agent(mut self, agent_id: impl Into<String>) -> Self {
         self.agent_id = Some(agent_id.into());
+        self
+    }
+
+    /// ⭐ **装上 git 提交签名用的邮箱**（`AgentProfile::git_email`）。
+    ///
+    /// ## 为什么要经过 scope 而不直接塞给 `BashTool`
+    ///
+    /// 因为**装配路径不止一条** —— 这就是 `with_mcp` 那段注释里写的同一条纪律：
+    /// 「放进 scope ⇒ 两条路径都从同一个 scope 造工具集，结构上不可能漏」。
+    ///
+    /// 如果 hosts 在每个造 `BashTool` 的地方各自调 `.with_git_email()`，
+    /// 漏一处不会报错 —— 那一路的提交就静默回落成 `@legion.local`（未关联），
+    /// 而本地测试**完全看不出来**（它只看得到 env 里有个像邮箱的值）。
+    ///
+    /// ⚠️ 它跟 `agent_id` 是**两个独立的值**：
+    /// `pax` ↔ `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net`。
+    /// 不要从 `agent_id` 推它 —— 推出来的那个在 Gitea 上没人认领。
+    pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
+        self.git_email = Some(email.into());
         self
     }
 
@@ -228,6 +257,15 @@ impl LegionScope {
     /// 不能说成「你没有 MCP」（同 `audit` 的 0 vs 不知道那条判据）。
     pub fn agent_id(&self) -> Option<&str> {
         self.agent_id.as_deref()
+    }
+
+    /// ⭐ git 提交签名用的邮箱。
+    ///
+    /// ⚠️ `None` = **这个 agent 没配过**（老 profile / 测试 / 探针）
+    /// ⇒ `BashTool` 回落成 `{agent}@legion.local`（老行为，未关联但无害）。
+    /// 不要在这里编一个默认值。
+    pub fn git_email(&self) -> Option<&str> {
+        self.git_email.as_deref()
     }
 
     pub fn audit_target(&self) -> Option<&AuditTarget> {

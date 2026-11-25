@@ -353,7 +353,12 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⭐ 带上 agent 身份（issue #495 阶段 ②）—— bash 的后台模式要把
     //    「谁起的这个进程」登记进进程表。没身份时后台模式会**拒绝**
     //    （而不是登记一个无主的行），前台完全不受影响。
-    for tool in crate::fs_tools::scoped_tools_for(scope.fs(), scope.agent_id()) {
+    //
+    // ⭐⭐ **git 提交签名邮箱也从这里过**（`AgentProfile::git_email`）——
+    //    它跟 `agent_id` 不是同一个值（`pax` ↔ `tckm_paxc@tachikoma-...`）。
+    //    ⚠️ 不要在这里从 `agent_id` 编一个邮箱：编出来的地址在 Gitea 上
+    //    没有账号认领，提交会静默显示为**未关联**。
+    for tool in crate::fs_tools::scoped_tools_for(scope.fs(), scope.agent_id(), scope.git_email()) {
         set.add(tool);
     }
     // ⭐ 后台任务的输出（issue #495 阶段 ③）—— **只能看自己的**
