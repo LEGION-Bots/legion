@@ -415,7 +415,57 @@ jobs:
               }
             }
 
-          cargo test --workspace
+          # ── test binary 是不是都跑完了（#788）──────────────────────────
+          #
+          # 为什么需要这道判据：这个 job 偶发「进程被外部杀掉」——
+          # 日志停在半截，`##[error]Process completed with exit code 1.`，
+          # 没有 `failures:`、没有 `test result:`、连 cargo 的 `error:` 都没有。
+          # 那种红看起来跟「代码坏了」一模一样，谁撞上都得先翻自己的 diff。
+          #
+          # 判据：`count(Running + Doc-tests) == count(test result: 完整格式)`
+          # 一句人话：cargo 每开一个块，libtest 就该吐一条结果；
+          # 不相等 = 有 binary 开了没结 ⇒ 报红，并指名是哪个 target。
+          #
+          # ⚠️ 三个必须写对的点 —— 2026-11-25 在本机 PS 5.1 上实测，别简化掉：
+          #
+          #   1. 落盘用 `cmd /c` 的 `>`，**不用** PowerShell 的 `*>`
+          #      `*>` 会把 cargo 的 stderr 包成 ErrorRecord 塞进文件
+          #      （`At line:4 char:1` / `+ ~~~~` / `CategoryInfo` 那一套），落盘还变成 UTF-16。
+          #      cargo 的 `Compiling` / `Finished` 全在 stderr ⇒ 真跑起来这种噪声有几百行。
+          #      `cmd` 的 `>` 是 handle 级重定向：cargo 写什么字节就落什么字节，零转换。
+          #
+          #   2. `[Console]::SetOut` 到 UTF-8
+          #      PS 5.1 的 `[Console]::OutputEncoding` 是 gb2312 ⇒ **PowerShell 自己输出的中文**
+          #      会按 GB2312 出站，而 act 按 UTF-8 解 job log ⇒ 全是乱码。
+          #      实测同一句「标记：跳过浏览器测试」的出站字节：
+          #        不设 = B1 EA BC C7 A3 BA …（GB2312）
+          #        设了 = E6 A0 87 E8 AE B0 EF BC 9A …（UTF-8）
+          #      （cargo 直写的字节不受影响 —— 它走原始 handle，不经过 PowerShell。）
+          #
+          #   3. 回放用 `Get-Content -Encoding UTF8`
+          #      落盘是 UTF-8 无 BOM，`Get-Content` 不指定编码时按 ANSI 解。
+          #
+          # ⚠️ 为什么「落盘再回放」而不是「直跑 + 事后翻 job log」：
+          #    act 的 job log 要调 API 才拿得到，判据必须当场看到内容。
+          $logPath = Join-Path (Get-Location) 'cargo-test.log'
+
+          $__enc = New-Object System.Text.UTF8Encoding($false)
+          $__out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $__enc)
+          $__out.AutoFlush = $true
+          try { [Console]::SetOut($__out) } catch { }
+
+          cmd /c "cargo test --workspace > `"$logPath`" 2>&1"
+          $cargoExit = $LASTEXITCODE
+
+          Get-Content -LiteralPath $logPath -Encoding UTF8
+
+          & .\scripts\check-cargo-test-log.ps1 -LogPath $logPath
+          $gateExit = $LASTEXITCODE
+
+          # 两个退出码都要报：gate 红要让「进程被杀」显形；
+          # cargo 红要保持原来的语义（断言失败的退出码是 101，别被压成 1）。
+          if ($gateExit -ne 0) { exit $gateExit }
+          if ($cargoExit -ne 0) { exit $cargoExit }
 
 # ## 已知边界（写在这里，别让后来人以为「接了矩阵就全覆盖了」）
 #
