@@ -116,6 +116,13 @@ step() {
   fi
 }
 
+# ── skill 副本漂移（早跑：秒级，且红了说明 agent 读的是旧手册）─────────
+# ⚠️ **`--require-installed` 不能去掉。** 不加它，`~/.legion/skills` 不存在时脚本
+#    会报「未安装，跳过」并 exit 0 —— 那等于给了一个「`mv` 走目录就全绿」的绕过口。
+#    在开发机上技能就该是装好的；没装 = agent 读不到任何技能，那是红不是跳过。
+step "skill 副本漂移（.ides ↔ ~/.legion/skills）" \
+  ./scripts/check-skill-drift.sh --require-installed
+
 # ── Rust ────────────────────────────────────────────────────────────
 # ⚠️ 与 .gitea/workflows/ci.yaml 的 `cargo test --workspace` 一致。
 #    别用 `-p <crate> --lib` 替代 —— 那样会漏掉集成测试和 doc test。

@@ -69,6 +69,31 @@ git ls-remote origin "refs/heads/*" | grep -i "<slug 关键词>"
 想临时回到全共享：`LEGION_SHARED_TARGET=1 ./scripts/gate.sh`。
 ⚠️ 切换后**每个活跃 worktree 的首次全编要重来**（fingerprint 带源码路径，路径变了不能复用）。
 
+⛔ **共用 target 的第三个代价：测试结果串味 ⇒ 假绿**（2026-11-24 实测，adai 踩的）
+
+上面那两个代价（抢锁、增量失效）都不致命。致命的是第三个：**两棵源码树算出同一个测试二进制名**。
+
+```
+main 仓:    target/debug/deps/legion_core-2b0b3d38af185b09
+worktree :  target/debug/deps/legion_core-2b0b3d38af185b09   ← 一模一样
+```
+
+谁最后编译谁覆盖。所以 `cargo test` **可能跑的是另一棵树的测试集** ——
+不报错、不少跑、数字看着完全正常。
+
+实测：我在 worktree 里新加了 9 条测试（分支应有 1008 条），共用 target 跑 `--lib` 报的是
+**999 passed / 0 failed** —— 999 正好是 main 的条数。**三次"全绿"全是跑在 main 上的假绿。**
+
+⇒ **判据：跑之前数一数"应该有我几条测试"。** 条数对不上就是跑的别人的。
+   - 快查：`cargo test -p <crate> --lib -- --list | grep <你的测试名>` —— 0 条就是没编进去
+   - 或看 `--no-run` 输出的 `Executable` 路径，跟另一棵树的比
+
+⇒ **手动 `cargo test` 想安全：`unset CARGO_TARGET_DIR`**（落 `<worktree>/target`，独占）。
+   代价是首次全编，但这个代价远小于「拿假绿去开 PR」。
+
+⚠️ 反过来：**假红是可信的**。如果 main 上根本没有你新加的文件，能红就一定跑的是你的代码。
+   只有"绿"需要怀疑。
+
 ### 1.4 收工必须清
 
 ```bash
