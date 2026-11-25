@@ -42,18 +42,60 @@ fn fanout(from: &str, to: &[&str], cc: &[&str], bcc: &[&str]) -> NewMessage {
 
 /// 模拟泵：把某一行的状态推到 `delivered`。
 ///
-/// ⚠️ 这一步**故意直接 UPDATE**，因为泵（期 1）还没写。
-/// 等泵真存在了，这个 helper 应该换成调泵的公开 API —— 否则测试和实况会漂。
+/// ## ⚠️ 走**生产 API**，不手写 UPDATE
+///
+/// 初版这里是直接 `UPDATE mail_recipient SET state='delivered' ...`（那时泵还没写）。
+/// 泵写完之后这就成了**静默漂**：`deliver::mark_delivered_tx` 除了改 `state`
+/// 还干了三件 helper 没干的事 ——
+///
+/// | 生产多做的一件事 | 漏掉会怎样 |
+/// |---|---|
+/// | `attempts = attempts + 1` | 测试验的库跟生产不一样，`inbox` 若读 `attempts` 就验不到 |
+/// | `last_error = NULL` | 上一条失败残留的错会带进「已投递」的行 |
+/// | `AND state = 'queued'` 守卫 | 重复投递在生产会 `ClaimLost`，测试里却静默成功 |
+///
+/// ⇒ 测试验的世界比生产简单，绿了也不代表生产对。
+///
+/// ## 元数据从库里读真实值
+///
+/// `mark_delivered` 只用 `pack_id` / `message_id` / `addr`，其余字段在
+/// `PendingItem` 里是死的 —— 但仍然从库查，不在 helper 里编造：
+/// 若哪天它们参与了判断，假值会静默得出错误结论。
 fn deliver(db: &Db, message_id: &str, addr: &str, pack_id: Option<&str>) {
-    db.with(|c| {
-        c.execute(
-            "UPDATE mail_recipient SET state = 'delivered', delivered_at = ?1, pack_id = ?2
-              WHERE message_id = ?3 AND addr = ?4",
-            rusqlite::params![legion_mail::now(), pack_id, message_id, a(addr).key()],
-        )?;
-        Ok(())
-    })
-    .unwrap();
+    let to = a(addr);
+    let item = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT thread_id, subject, from_addr, created_at
+                   FROM mail_message WHERE id = ?1",
+                rusqlite::params![message_id],
+                |r| {
+                    Ok(legion_mail::read::PendingItem {
+                        message_id: message_id.to_string(),
+                        thread_id: r.get(0)?,
+                        addr: to.clone(),
+                        subject: r.get(1)?,
+                        from: Address::parse(&r.get::<_, String>(2)?)
+                            .expect("库里的 from_addr 必须合法"),
+                        created_at: r.get(3)?,
+                        attempts: 0,
+                        next_try_at: None,
+                        last_error: None,
+                    })
+                },
+            )?)
+        })
+        .unwrap();
+
+    let pack = legion_mail::deliver::DeliveryPack {
+        pack_id: pack_id
+            .map(str::to_string)
+            .unwrap_or_else(|| legion_mail::new_id("p_")),
+        addr: to,
+        packed_at: legion_mail::now(),
+        items: vec![item],
+    };
+    legion_mail::deliver::mark_delivered(db, &pack).expect("标记投递失败");
 }
 
 /// 把 `created_at` 改成指定时刻（只有排序测试需要造时间差）。
