@@ -167,6 +167,14 @@ if [ "$MODE" != "fast" ]; then
     env SKIP_SLOW_CONTRACT=1 cargo test -p legion-ides --test shutdown_contract -- --nocapture
 fi
 
+# ── target 回收的判据自测（issue #953）─────────────────────────
+# 纯字符串判据，不编任何东西，秒级。放 fast 也能跑。
+#
+# ⚠️ 这一步是**闸门**，不是演示：不挂进 gate.sh 的测试等于没写，
+#    判据失效了也没人知道。
+step "cargo-target-reap 判据自测（#953）" \
+  bash scripts/cargo-target-reap-test.sh
+
 # ── fmt ────────────────────────────────────────────────────────────────
 # ⚠️ 与 CI **机制不同、结果等价**（fmt.yaml 里已论证）：
 #    CI 用 `rustfmt --check --edition 2021 <git 跟踪的 .rs>`，
