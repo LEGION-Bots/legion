@@ -555,12 +555,16 @@ async fn omitted_disposition_is_derived_and_reported() {
     assert_eq!(out["closed_thread_now"], false, "{out}");
 }
 
-/// `over`（说完了、交还话筒）⇒ **不叫醒**，而且文案不能骗人。
+/// `over`（说完了、交还话筒）⇒ **照样叫醒**，它不再拦投递。
 ///
-/// ⚠️ 文案是这条测试的重点：如果仍然说「对方空闲时会收到摘要」，
-/// agent 会去等一个**永远不会来的回音** —— 那是假成功。
+/// ⚠️ 2026-11-25 改：上一版这条叫 `explicit_over_says_nobody_gets_woken`，
+/// 守的是「over 静默送达、不进泵名单」。那条路径已删 —— 后果是
+/// **正在等答案的发信人被静默丢弃**：他声明了「我在等你回」，
+/// 对方用 `over` 答了，他永远不知道。
+///
+/// 现在 `over` 只剩一个意思：「我这边说完了」。它不是投递开关。
 #[tokio::test]
-async fn explicit_over_says_nobody_gets_woken() {
+async fn explicit_over_does_not_stop_waking() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
 
@@ -573,8 +577,8 @@ async fn explicit_over_says_nobody_gets_woken() {
     );
     let parent = first["message_id"].as_str().expect("有 id").to_string();
 
-    // ⚠️ 先把第一封（reply）投掉，否则它本来就在唤醒名单里，
-    //    断言就变成了「验别的信」。
+    // 先把第一封投掉，否则它本来就在唤醒名单里，
+    // 断言就变成了「验别的信」。
     let _ = deliver_all(&db, "ade@legion.local");
 
     let out = parse(
@@ -593,25 +597,28 @@ async fn explicit_over_says_nobody_gets_woken() {
     );
 
     assert_eq!(out["disposition"], "over", "{out}");
-    assert_eq!(out["wakes_recipient"], false, "over 不该叫醒任何人：{out}");
+    assert_eq!(
+        out["wakes_recipient"], true,
+        "over 照样叫醒（disposition 不再是投递开关）：{out}"
+    );
 
     let text = out["message"].as_str().expect("有文案");
     assert!(
-        text.contains("不会叫醒"),
-        "文案得说清这封不会叫人 —— 否则 agent 会干等：{text}"
+        text.contains("对方空闲时才会收到"),
+        "文案得跟事实一致：over 现在也会叫醒人 —— {text}"
     );
     assert!(
-        !text.contains("对方空闲时才会收到"),
-        "❌ 这是 reply 的文案。over 的信不叫醒任何人：{text}"
+        !text.contains("不会叫醒"),
+        "❌ 这句现在是假话（over 也进唤醒名单）：{text}"
     );
 
-    // ⭐ 这条才是真闸门：**泵的入口**也不该把这个人算进来。
-    //    只验 `wakes_recipient: false` 是验我们自己的返回字段，
+    // ⭐ 这条才是真闸门：**泵的入口**得把这个人算进来。
+    //    只验 `wakes_recipient: true` 是验我们自己的返回字段，
     //    验不到「泵真会不会叫他」。
     let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
     assert!(
-        !roster.iter().any(|a| a.to_string() == "ade@legion.local"),
-        "over 的信进了泵的唤醒名单：{roster:?}"
+        roster.iter().any(|a| a.to_string() == "ade@legion.local"),
+        "over 的信**必须**进泵的唤醒名单：{roster:?}"
     );
 }
 
@@ -720,17 +727,14 @@ async fn inbox_shows_disposition_and_expects_reply() {
     )
     .await;
 
-    // ⚠️ 两件事分开做，因为这正是设计：
-    //    · reply 的信走货包（`deliver_all`）—— 它会叫醒人
-    //    · over 的信走静默送达（`settle_silent`）—— 不叫醒，但**必须送达**
-    //
-    //    第一版我把「不叫醒」实现成了「不投」，结果 over 的信永远停在 queued，
-    //    而 `inbox` 只读 delivered ⇒ 收件人永远看不到「他说完了」。
-    //    这条测试就是那时候红的。
+    // ⚠️ 2026-11-25 改：两封**都**走货包 —— over 也照样叫醒人，
+    //    `settle_silent` 那条静默路径已停用（恒返回 0）。
+    //    这条测试的重点是 `inbox` 把 `disposition` 和 `expects_reply` 都显示对，
+    //    投递怎么走不是它守的东西。
     let _ = deliver_all(&db, "ade@legion.local");
     let settled =
         legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs()).expect("静默送达");
-    assert_eq!(settled, 1, "应该只有那封 over 被静默送达（另一封已经投了）");
+    assert_eq!(settled, 0, "静默送达路径已停用：两封都走货包");
 
     let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
     let msgs = got["messages"].as_array().expect("有数组");
@@ -829,12 +833,14 @@ async fn expects_reply_is_required() {
 /// | disposition | expects_reply | 叫醒 | expects_reply | 意味 |
 /// |---|---|---|---|---|
 /// | 缺省（reply） | true | ✓ | true | 叫醒你，并且我在等你 |
-/// | 缺省（reply） | false | ✓ | false | **缺省格**：叫醒你，但你不欠回 |
-/// | ack | true | ✗ | true | 不急，但你打开 inbox 会看到我还等着 |
-/// | ack | false | ✗ | false | 不叫醒，也不欠回 |
+/// | 缺省（reply） | false | ✓ | false | 叫醒你，但你不欠回 |
+/// | ack | true | ✓ | true | 叫醒你（ack 不再拦），并且我在等你 |
+/// | ack | false | ✓ | false | 叫醒你，但不欠回 |
 ///
-/// ⚠️ 第三格是这次改动之前**不存在**的那一格：旧实现里「不叫醒」蕴含「不用回」，
-/// 于是「我说完了，但还有一个问题等你答」根本表达不出来。
+/// ⚠️ 2026-11-25 改：第四列（叫醒）**四格全是 ✓** —— `disposition` 不再是投递开关。
+/// 这条测试现在守两件事：
+/// ① `expects_reply` 四格**原样转述**，不按 disposition / role 推导；
+/// ② 投递不再有第二个开关（四封全进泵名单）。
 #[tokio::test]
 async fn expects_reply_follows_the_declaration_only() {
     let me = scope("xiaoyue");
@@ -894,7 +900,10 @@ async fn expects_reply_follows_the_declaration_only() {
         )
         .await,
     );
-    assert_eq!(sent["wakes_recipient"], false, "{sent}");
+    assert_eq!(
+        sent["wakes_recipient"], true,
+        "ack 也照样叫醒（disposition 不再是投递开关）：{sent}"
+    );
     assert_eq!(sent["expects_reply"], true, "{sent}");
 
     // ④ ack + false
@@ -907,30 +916,31 @@ async fn expects_reply_follows_the_declaration_only() {
     )
     .await;
 
-    // ── 投递：reply 两封进包，ack 两封静默送达 ──
+    // ── 投递：四封**全部**进泵名单 ──
     //
-    // ⚠️ 泵名单只能有两个 —— `ack` 的信进去就等于叫醒，
-    //    而那封的 `expects_reply` 是不是 true 都**不能**影响这件事。
+    // ⚠️ 2026-11-25 改：上一版这里是「reply 两封进包，ack 两封静默送达」。
+    //    现在 `disposition` 不再影响投递 —— 四封都叫醒、都投。
     let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
-    assert_eq!(
-        roster.len(),
-        2,
-        "只有 reply 的两封进泵名单，ack+true 也不能进：{roster:?}"
-    );
+    assert_eq!(roster.len(), 4, "四封都该进泵名单（ack 也进）：{roster:?}");
 
-    for who in ["ade@legion.local", "er@legion.local"] {
+    for who in [
+        "ade@legion.local",
+        "er@legion.local",
+        "shi@legion.local",
+        "cet@legion.local",
+    ] {
         let _ = deliver_all(&db, who);
     }
-    let settled = legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs())
-        .expect("静默送达 ack");
-    assert_eq!(settled, 2, "ack 的两封要静默送达（「不叫醒」≠「不投」）");
+    let settled =
+        legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs()).expect("静默送达");
+    assert_eq!(settled, 0, "静默送达路径已停用");
 
-    // ── 四格逐个对 ──
-    for (viewer, subject, want_wakes, want_needs) in [
-        (&ade, "A", true, true),
-        (&er, "B", true, false),
-        (&shi, "C", false, true),
-        (&cet, "D", false, false),
+    // ── 四格逐个对：`expects_reply` 原样转述，`disposition` 值照记 ──
+    for (viewer, subject, want_disp, want_needs) in [
+        (&ade, "A", "reply", true),
+        (&er, "B", "reply", false),
+        (&shi, "C", "ack", true),
+        (&cet, "D", "ack", false),
     ] {
         let got = parse(&call(&inbox_tool(viewer), serde_json::json!({})).await);
         let m = got["messages"]
@@ -946,8 +956,10 @@ async fn expects_reply_follows_the_declaration_only() {
             m["expects_reply"], want_needs,
             "{subject} 这封的 expects_reply 只能是发信人声明的：{m}"
         );
-        let wakes = m["disposition"] != "ack";
-        assert_eq!(wakes, want_wakes, "{subject} 的 disposition：{m}");
+        assert_eq!(
+            m["disposition"], want_disp,
+            "{subject} 的 disposition 照记（只是不再影响投递）：{m}"
+        );
     }
 }
 

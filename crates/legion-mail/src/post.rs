@@ -183,12 +183,18 @@ impl Disposition {
         }
     }
 
-    /// 这封信该不该唤醒收件人。**只有 `Reply` 唤醒。**
-    pub fn wakes_recipient(&self) -> bool {
-        matches!(self, Disposition::Reply)
-    }
-
     /// 这封信会不会关掉串。**只有 `Out` 关。**
+    ///
+    /// ⚠️ 2026-11-25：这里**曾经**还有一个 `wakes_recipient()`，现已删除。
+    ///
+    ///    （`Reply` → 叫醒，其余三个 → 不叫醒）。
+    ///    那条规则已经**被判定为错的**：要不要唤醒是邮局的事，不是信里
+    ///    一个字段说了算 —— 所有信都会叫醒收件人，收件人靠 `expects_reply`
+    ///    自己决定回不回。留着那个方法，等于给未来的自己准备好一个陷阱：
+    ///    谁想加回过滤，一搜就搜到它，正好用上。
+    ///
+    ///    同一个动作今天犯了六次 —— 手里有一份描述，就想给它配一条判定。
+    ///    正确动作是删掉判定，**不是把判据换个变量**。
     pub fn closes_thread(&self) -> bool {
         matches!(self, Disposition::Out)
     }

@@ -416,7 +416,13 @@ fn cc_and_to_on_the_same_letter_wake_once() {
 /// ⇒ **收件人永远看不到「他说完了」**，于是照常再回一封。
 /// 闸门装了、白装。
 #[test]
-fn over_is_delivered_without_waking_anyone() {
+/// `over` 照样叫醒人 —— 它只是一条记录，不是投递开关。
+///
+/// ⚠️ 2026-11-25 改：上一版这条叫 `over_is_delivered_without_waking_anyone`。
+/// 那时 `over` 走静默送达、不进唤醒名单 —— 后果是**正在等答案的发信人被静默丢弃**：
+/// 他声明了「我在等你回」，对方用 `over` 答了，他永远不知道。
+/// 现在「叫不叫醒」不由信里的字段决定，`over` 也照样起一轮 turn。
+fn over_is_delivered_and_still_wakes_the_recipient() {
     let db = fresh();
     let parent = mail_to(&db, "ade@legion.local", "问");
     let mut pump = Pump::new(cfg());
@@ -430,32 +436,33 @@ fn over_is_delivered_without_waking_anyone() {
     // 写一封 over（同一个人）
     let over_id = over_mail_to(&db, "ade@legion.local", "回完了", &parent);
 
-    // 第 2 轮：这封**不该起 turn**，但要送达
+    // 第 2 轮：这封**照样起 turn**
     let fake2 = FakeDeliverer::default();
     let r = pump.tick(&db, &fake2, T0 + 100).unwrap();
 
-    assert_eq!(r.settled_silent, 1, "over 该被静默送达：{r:?}");
-    assert_eq!(r.delivered_count(), 0, "不该走货包：{r:?}");
-    assert!(
-        fake2.submitted().is_empty(),
-        "更不能调 submit —— 那等于叫醒"
-    );
-    // ⚠️ 连「你忙吗」都不该问：问了就说明它进了唤醒名单
-    assert!(
-        fake2.asked().is_empty(),
-        "over 的收件人不该进名单：{:?}",
+    assert_eq!(r.settled_silent, 0, "静默送达路径已停用：{r:?}");
+    assert_eq!(r.delivered_count(), 1, "over 照样走货包：{r:?}");
+    // ⚠️ 必须问「你忙吗」：问了才说明它进了唤醒名单
+    assert_eq!(
+        fake2.asked(),
+        vec![a("ade@legion.local").key()],
+        "over 的收件人**必须**进名单，实际：{:?}",
         fake2.asked()
     );
+    assert_eq!(fake2.submitted().len(), 1, "而且真的交出去了");
 
-    // 但 `inbox` 读得到，而且它自己说「不用回」
+    // `inbox` 两封都读得到，而且 `disposition` 值照记
     let got = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
     assert_eq!(got.len(), 2, "两封都该送达：{got:?}");
     let over = got
         .iter()
         .find(|m| m.id == over_id)
         .expect("那封 over 应该在 inbox 里");
-    assert_eq!(over.disposition, Disposition::Over);
-    assert!(!over.disposition.wakes_recipient(), "收件人得看出不用回");
+    assert_eq!(
+        over.disposition,
+        Disposition::Over,
+        "记录还在 —— 只是不再影响投递"
+    );
     assert_eq!(row_state(&db, "ade@legion.local").0, "delivered");
 }
 

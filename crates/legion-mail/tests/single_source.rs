@@ -66,11 +66,9 @@ fn 常量与_as_str_互相对得上() {
     use legion_mail::post::{Disposition, THREAD_CLOSED, THREAD_OPEN};
 
     assert_eq!(Disposition::Reply.as_str(), "reply");
-    assert!(Disposition::Reply.wakes_recipient());
-    // 另外三个都不唤醒 —— 少一个就会有人以为「over 也回个话吧」
-    assert!(!Disposition::Ack.wakes_recipient());
-    assert!(!Disposition::Over.wakes_recipient());
-    assert!(!Disposition::Out.wakes_recipient());
+    // ⚠️ 这里曾经有四条 `wakes_recipient()` 断言（只有 Reply 叫醒）。
+    // 那条规则跟 `wakes_recipient()` 一起被删了 —— 所有信都叫醒。
+    // 留着它们就是给仓库里放四句假话。
 
     assert_eq!(THREAD_OPEN, "open");
     assert_eq!(THREAD_CLOSED, "closed");

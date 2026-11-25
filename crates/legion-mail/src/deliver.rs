@@ -45,7 +45,6 @@ use rusqlite::{params, Connection};
 
 use crate::address::{Address, Channel};
 use crate::id::{epoch_now, new_id, rfc3339};
-use crate::post::Disposition;
 use crate::read::{pending_at, PendingItem, ReadError};
 
 /// 一次最多打包多少封。
@@ -191,25 +190,12 @@ fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError
     let local_suffix = format!("%@{}", Channel::LEGION_DOMAIN);
     let mut stmt = c.prepare(
         "SELECT DISTINCT r.addr FROM mail_recipient r
-           JOIN mail_message m ON m.id = r.message_id
-           JOIN mail_thread  t ON t.id = m.thread_id
           WHERE r.state = 'queued'
-            -- ⚠ 这两个值不许写成字面量（见 `post::THREAD_OPEN`）
-            AND m.disposition = ?3
-            AND t.state = ?4
             AND r.addr LIKE ?2
             AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
           ORDER BY r.addr ASC",
     )?;
-    let iter = stmt.query_map(
-        params![
-            at,
-            local_suffix,
-            crate::post::Disposition::Reply.as_str(),
-            crate::post::THREAD_OPEN
-        ],
-        |r| r.get::<_, String>(0),
-    )?;
+    let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
     for raw in iter {
         // ⚠️ 解析失败**要报**，不能跳过。跳过的含义是「这些信永远投不出去，
@@ -327,49 +313,20 @@ fn mark_delivered_tx(
 ///
 /// 返回：本次送达的**行数**（一封多人算多行，跟 `mark_delivered` 一个口径）。
 pub fn settle_silent(db: &Db, at_secs: i64) -> Result<usize, DeliverError> {
-    let ts = rfc3339(at_secs);
-    let pack_id = new_id("p_silent_");
-    db.with(|c| Ok(settle_silent_tx(c, &ts, &pack_id)))?
-        .map_err(DeliverError::from)
-}
-
-fn settle_silent_tx(c: &Connection, ts: &str, pack_id: &str) -> Result<usize, ReadError> {
-    let tx = c.unchecked_transaction()?;
-
-    // 选出来再逐行改 —— 不在一个 `UPDATE ... WHERE` 里写子查询，
-    // 因为「本批到底改了几行」和「哪些行」都得说得出。
-    let rows: Vec<(String, String)> = {
-        let mut stmt = tx.prepare(
-            "SELECT r.message_id, r.addr
-               FROM mail_recipient r
-               JOIN mail_message m ON m.id = r.message_id
-               JOIN mail_thread  t ON t.id = m.thread_id
-              WHERE r.state = 'queued'
-                -- ⚠ 退避中的不动：那是**交失败过**的，得按退避节奏重试。
-                --    把它们当「不用叫醒」静默送达，等于把交失败洗成交成功。
-                AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
-                -- ⚠ 这两个值不许写成字面量（见 `post::THREAD_CLOSED`）
-                AND (m.disposition != ?2 OR t.state = ?3)",
-        )?;
-        let iter = stmt.query_map(
-            params![ts, Disposition::Reply.as_str(), crate::post::THREAD_CLOSED],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?;
-        iter.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    let mut n = 0usize;
-    for (mid, addr) in rows {
-        n += tx.execute(
-            "UPDATE mail_recipient
-                SET state = 'delivered', delivered_at = ?1, pack_id = ?2,
-                    attempts = attempts + 1, last_error = NULL
-              WHERE message_id = ?3 AND addr = ?4 AND state = 'queued'",
-            params![ts, pack_id, mid, addr],
-        )?;
-    }
-    tx.commit()?;
-    Ok(n)
+    // ⚠️ 2026-11-25：**这条路径已停用**，恒返回 0。
+    //
+    //    「要不要叫醒」不再由信里的字段决定（见 [`who_has_mail`]），
+    //    于是不存在「不会唤醒任何人、只能静默送达」的信 ——
+    //    所有 `queued` 的信都走 [`pack`] + 宿主。
+    //
+    //    为什么留着一个空函数而不是删掉：调用方（`pump`）和外部测试还在引用，
+    //    一并删是清理工作，留给 issue。
+    //
+    //    为什么**不**保留旧 SQL 分支：留着就是一颗定时炸弹 ——
+    //    谁再调一次，它会把本该叫醒的信静默吞掉，而且不报错。
+    //    宁可它什么都不做（看得见），也不要它偷偷丢信（看不见）。
+    let _ = (db, at_secs);
+    Ok(0)
 }
 
 // ─────────────────────── ③ 交失败 → 退避 ───────────────────────
