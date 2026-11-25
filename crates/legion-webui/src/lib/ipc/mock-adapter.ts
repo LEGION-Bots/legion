@@ -774,32 +774,42 @@ export const mockHandlers: MockHandlers = {
     const lower = path.toLowerCase();
     const ours = lower.endsWith(".pdf") || lower.endsWith(".md") || lower.endsWith(".markdown");
     const name = path.split("/").pop() || "document";
+    const kind = mockViewerIdOf(path);
 
-    if (ours) {
-      // 形状对齐真环境：PDF 在 server 端会开副本，这里给个假副本路径
-      MOCK_CURRENT = {
-        mode: "external",
-        original: path,
-        editing: `/tmp/legion-docs/mock/${name}`,
-        pages: lower.endsWith(".pdf") ? 3 : 0,
-        annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
-        external: undefined,
-      };
-    }
+    /**
+     * ⭐ **跟 `document::show_in()` 一致**（#914 ① 之后）：
+     *
+     * | 档 | mode | 有没有副本 |
+     * |---|---|---|
+     * | `pdf` | `inline` | ✅ 有（真环境是 `copy_for_edit` 开的） |
+     * | 其余全部 | `embedded`（右栏） | ❌ 无 |
+     *
+     * ⚠️ **这段以前返回 `external`**（「已在 Edge 里打开」）—— 那是 #914 之前的事实。
+     * 漂了之后的后果是**快通道和真环境行为相反**：dev 里 agent 展一份文档，
+     * 右栏什么都不发生，只在工具卡上说「已在 Edge 里打开」。
+     * 而 `store.show()` 是靠 `mode !== "external"` 才把内容交给右栏的 ——
+     * 于是「右栏那条路」在快通道里**根本走不到**，等于没验过。
+     */
+    const isPdf = kind === "pdf";
+    const result: import("./contract").ShowResult = isPdf
+      ? {
+          mode: "inline",
+          kind,
+          original: path,
+          // 真环境里这是 `show_inline` 开出来的副本；这里给个形状相同的假路径
+          editing: `/tmp/legion-docs/mock/${name}`,
+          pages: 3,
+          annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
+        }
+      : {
+          mode: "embedded",
+          kind,
+          original: path,
+          annotations: [],
+        };
 
-    return {
-      mode: "external" as const,
-      original: path,
-      annotations: [],
-      external: {
-        browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
-        cdpPort: 9333,
-        profile: "/tmp/legion-browser-mock",
-        tempProfile: true,
-        pid: 0,
-        url: ours ? `http://127.0.0.1:64717/doc?file=${path}` : `file://${path}`,
-      },
-    };
+    MOCK_CURRENT = result;
+    return result;
   },
 
   /**
@@ -1177,17 +1187,7 @@ export const mockHandlers: MockHandlers = {
      * 往 Rust 的 `TEXT_EXTS` 加个 `.rst`，这里不会红（只会算成 `unsupported`）。
      * ⇒ 加后缀时记得问一句「快通道要不要跟」。
      */
-    const kind: ViewerId = /\.pdf$/i.test(path)
-      ? "pdf"
-      : /\.(md|markdown)$/i.test(path)
-        ? "markdown"
-        : /\.(html|htm)$/i.test(path)
-          ? "sandboxedHtml"
-          : /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i.test(path)
-            ? "image"
-            : /\.(txt|text|log|csv|tsv)$/i.test(path)
-              ? "plainText"
-              : "unsupported";
+    const kind: ViewerId = mockViewerIdOf(path);
     return {
       path,
       name: path.split("/").pop() || "sample.pdf",
@@ -1220,6 +1220,22 @@ export const mockHandlers: MockHandlers = {
      */
     if (/\.md$/i.test(path)) {
       return new TextEncoder().encode(MOCK_DOC_MD).buffer as ArrayBuffer;
+    }
+    /**
+     * `image` 档（#918 第 3 步）⇒ **一张真的 PNG**（96×60 棋盘 + 对角亮带）。
+     *
+     * ⚠️ 不给的话它会落到下面的 PDF 分支 —— `<img src="blob:…">` 拿 PDF 字节
+     * 解不出来，屏幕上是一个裂图图标。「假数据的错法要跟真数据一样才叫模拟」：
+     * 真环境里一份 png 不会解不开，快通道里也不该。
+     */
+    if (/\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i.test(path)) {
+      return MOCK_PNG.buffer.slice(0) as ArrayBuffer;
+    }
+    /**
+     * `plainText` 档 ⇒ 真文本。同理：不给就会把 PDF 字节当 UTF-8 解出来一屏乱码。
+     */
+    if (/\.(txt|text|log|csv|tsv)$/i.test(path)) {
+      return new TextEncoder().encode(MOCK_DOC_TXT).buffer as ArrayBuffer;
     }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
@@ -2153,7 +2169,60 @@ let MOCK_SIGNED_IN = false;
 let MOCK_IDENTIFIER: string | null = null;
 
 
+/**
+ * 快通道的「一张真图片」——96×60、棋盘 + 对角亮带（#918 第 3 步）。
+ *
+ * ⚠️ 换成纯色 / 1×1 就等于没验：看不出它到底渲染了没有、有没有被拉伸。
+ */
+const MOCK_PNG: Uint8Array = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAGAAAAA8CAIAAAAWtijjAAABdklEQVR42u2Zuw3DMAxEb86MmCFSp8kGGcJFipQxoM4xLOpHkTwBrGzLFJ6tB+GE2/N+qMfrvdf2+Z5WuvtfUZ/HP6DEaAG6ApRqAcoAOmVEB2i/d83ogIkRUCohJl5AQkbUgISYuACdXi2yUuylh4sBS94ZQEveIkDk8oZ8AKe8UTSgghEXoNSgCBMjIOFWIAiglhcxyBvtDWLLG10aBJY3OjYIKW90bxBM3hjRQMKIGlB1JMAFKEZsAoXGruUNtQk5lTc0J+RR3tCfkC95Y8oXcyRvTPylXWTemL7mjWfesCBFy7EJ7GzMbMobpnauBuUNg4mfKXnDbCRqRN6wnBlbkDfsh+pzM2+4OHWYmHnD0bHMlNgEm7eDPWV5+wOkLG+XgDTl7RiQjrx9A1KQdwRAQzPvOIAGZd6hAI2ITeAXhI68YwLqKO/IgLrIOz6gRnlTAGqRNxGgOkZcgCoyb0ZARbEJwoNolDc1IAmmBSjDaAHKyPsHO3MnbJiee9gAAAAASUVORK5CYII=",
+  ),
+  /*
+   * ⚠️ **第二个参数不能省**。`Uint8Array.from("iVBOR…")` 会把字符串当 iterable，
+   * 每个元素是一个**字符**，`ToNumber('i')` = NaN → 0 —— 得到一串全 0 的字节，
+   * 而 `<img>` 拿到它会静默裂图（`naturalWidth` = 0，**不报错**）。
+   * 2026-11-25 真机验的时候就是这么裂的（截图里只剩 alt 文本）。
+   */
+  (c) => c.charCodeAt(0),
+);
+
+/** 快通道的「一份真文本」——带缩进/制表符，验 `<pre>` 的换行与等宽。 */
+const MOCK_DOC_TXT = [
+  "2026-11-25 09:12:01  INFO   构建开始",
+  "2026-11-25 09:12:03  WARN   target 目录复用了别的 worktree",
+  "2026-11-25 09:12:44  ERROR  测试夹具目录撞名：/tmp/legion-test-1699",
+  "\t制表符\t也要\t能对齐",
+  "2026-11-25 09:13:02  INFO   完成",
+].join("\n");
+
 let MOCK_CURRENT: import("./contract").ShowResult | null = null;
+
+/**
+ * 快通道的「后缀 → viewer id」。
+ *
+ * ⚠️⚠️ **这是前端的第三份后缀判据**（Rust `viewers::TABLE` 是唯一真相）。
+ * 重复是快通道的代价：这里没有后端可问，只能自己算。
+ * 已知盲区：`viewer-registry.test.ts` 只对账 **id 集合**，对账不了**后缀集合** ——
+ * 往 Rust 的 `TEXT_EXTS` 加个 `.rst`，这里不会红（只会算成 `unsupported`）。
+ * ⇒ 加后缀时记得问一句「快通道要不要跟」。
+ *
+ * ⚠️ 抽成一个函数而不是让 `docInfo` / `showDoc` 各写一遍：两份判据迟早不一致，
+ * 而不一致的表现是「同一个文件在信息面板和展示结果里归到两档」。
+ */
+function mockViewerIdOf(path: string): ViewerId {
+  return /\.pdf$/i.test(path)
+    ? "pdf"
+    : /\.(md|markdown)$/i.test(path)
+      ? "markdown"
+      : /\.(html|htm)$/i.test(path)
+        ? "sandboxedHtml"
+        : /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i.test(path)
+          ? "image"
+          : /\.(txt|text|log|csv|tsv)$/i.test(path)
+            ? "plainText"
+            : "unsupported";
+}
 
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   {

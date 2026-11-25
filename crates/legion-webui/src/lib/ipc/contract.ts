@@ -450,12 +450,32 @@ export type OpenedBrowser = {
  */
 export type ShowResult = {
   /**
-   * ⭐ 怎么呈现的：`inline`（内置 viewer）/ `external`（外部浏览器窗口）。
+   * ⭐ 怎么呈现的（对应 Rust 的 `document::ShowMode`，**三档**）。
    *
-   * ⚠️ **这个决策在 Rust**（`document::show`）—— 因为 agent 调 tool
+   * | 值 | 谁在画 | 有没有副本 |
+   * |---|---|---|
+   * | `inline` | 内置 viewer（PDF） | ✅ 有（`editing`） |
+   * | `embedded` | ⭐ **右栏文档 app**（除 PDF 以外全部） | ❌ 无 |
+   * | `external` | 外部浏览器窗口 | ❌ 无 |
+   *
+   * ⚠️ **这个决策在 Rust**（`document::show_in`）—— 因为 agent 调 tool
    * 不经过前端，它直接调 core。前端只按 `mode` 呈现，不做判断。
+   *
+   * ⚠️ 2026-11-25 补 `embedded`：以前这里只有两档 —— #914 ① 让 `show_in`
+   * 只回 `inline` / `embedded`（`external` 一个类型都不走了），而 TS 这边
+   * 还写着两档旧值。`store.show()` 里那句 `r.mode !== "external"` 碰巧
+   * 仍然工作，所以**没有任何东西红过** —— 类型在说谎，编译器一声不响。
    */
-  mode: "inline" | "external";
+  mode: "inline" | "embedded" | "external";
+  /**
+   * ⭐ **这份文件由哪个 viewer 渲染** —— 跨语言契约点（见 `ViewerId`）。
+   *
+   * `show_in` 已经算过一遍后缀表了，前端**不再算第二遍**（#918）。
+   *
+   * ⚠️ 2026-11-25 补：Rust 的 `ShowResult` 从 #942 就有这个字段了，
+   * 这边一直没写 —— 于是 mock 想按它填都没处填。
+   */
+  kind: ViewerId;
   /** 用户的原件 —— **我们永不动它** */
   original: string;
 
