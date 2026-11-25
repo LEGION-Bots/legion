@@ -136,3 +136,94 @@ describe("ViewerApp 的接线（#918 第 2 步）", () => {
     expect(viewerAppSrc).toContain("<ViewerComp");
   });
 });
+
+/**
+ * ⭐ **第 3 步的闸门**：六档全接、每档说清了「要读什么」（#918 第 3 步）。
+ *
+ * ## 为什么 `load` 值得单独钉
+ *
+ * 它是**唯一**决定「这一档要读文件吗、读成字节还是文本」的地方。
+ * 它散回 store 里（`if (kind === "markdown") … else …`）就是原来那个病：
+ * 加一档要改两处，忘一处就是静默错 ——
+ * 拿字节去 `TextDecoder` 解码、或者拿文本去喂 pdf.js，**都不报错**。
+ */
+describe("viewer 注册表：六档全接 + 取数函数（#918 第 3 步）", () => {
+  it("⭐ `PENDING_VIEWERS` 是空的 —— 六档全接完了", () => {
+    /**
+     * 这条断言不是形式主义：空数组会让下面几条 `for (const id of PENDING)`
+     * **一条都不跑**（vacuous pass）。所以「必须为空」本身要钉一下，
+     * 否则以后谁往 PENDING 里加一项，另外几条照样绿 —— 那才是假绿。
+     *
+     * ⚠️ 机制没删：下一个新 viewer 先落 PENDING（= 明确地这轮不做）。
+     */
+    expect([...PENDING_VIEWERS]).toEqual([]);
+  });
+
+  it("⭐ `VIEWERS` 覆盖 `VIEWER_IDS` 全集（少一档就是某个格式没人画）", () => {
+    expect(Object.keys(VIEWERS).sort()).toEqual([...VIEWER_IDS].sort());
+  });
+
+  it("⭐ 每档都说清了「要读什么」：函数，或**明确的 null**", () => {
+    for (const id of Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]) {
+      const entry = viewerFor(id)!;
+      // `undefined` = 忘了写这一格（TypeScript 的 optional 会放过它）
+      expect(entry.load === undefined, `${id} 的 load 是 undefined`).toBe(false);
+      expect(["function", "object"], `${id} 的 load 既不是函数也不是 null`).toContain(
+        typeof entry.load,
+      );
+    }
+  });
+
+  it("⭐ 只有 `unsupported` 不读文件（读了也是白读：我们画不了它）", () => {
+    const noRead = (Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]).filter(
+      (id) => viewerFor(id)!.load === null,
+    );
+    expect(noRead).toEqual(["unsupported"]);
+  });
+
+  it("`props()` 两种宿主都调得通（docked / 整页）", () => {
+    for (const id of Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]) {
+      const entry = viewerFor(id)!;
+      expect(() => entry.props(true), `${id} docked 时 props 抛了`).not.toThrow();
+      expect(() => entry.props(false), `${id} 整页时 props 抛了`).not.toThrow();
+    }
+  });
+});
+
+/**
+ * ⭐ **`DocApp` 的接线**：右栏那个宿主**只查表**，不自己判格式。
+ *
+ * ## 为什么必须钉住这个
+ *
+ * #918 之前 `DocApp` 里有 `{#if kind === "sandboxedHtml"}` —— 也就是说
+ * HTML 走一条 `if`、其余查表，**两种路由并存**。并存期间 `sandboxedHtml`
+ * 一直没能进表（因为它被 `if` 拦在前面）。这类「半张表」比「没有表」更难发现：
+ * 加一个格式，你在表里加了一行，界面上却什么都没变。
+ *
+ * 判据是文本级的，粒度刻意最小：不断言行号、不断言格式。
+ */
+const docAppSrc = stripComments(read("../components/dock/DocApp.svelte"));
+
+describe("DocApp 的接线（#918 第 3 步）", () => {
+  it("前提：源码真的读到了（否则下面全是假绿）", () => {
+    expect(docAppSrc.length).toBeGreaterThan(500);
+    expect(docAppSrc).toContain("dock-doc-app");
+  });
+
+  it("⭐ 真的查了注册表 —— `viewerFor(` 一删就红", () => {
+    expect(docAppSrc).toContain("viewerFor(");
+  });
+
+  it("⭐ 不再自己判 `kind` 字符串（`if` 回来了就红）", () => {
+    expect(docAppSrc).not.toContain('=== "sandboxedHtml"');
+    expect(docAppSrc).not.toContain('=== "markdown"');
+    expect(docAppSrc).not.toContain('=== "pdf"');
+  });
+
+  it("⭐ 不再自己读文件 —— 取数只走表里的 `load`", () => {
+    // `ipc.call("docInfo")` 是允许的（宿主必须知道是哪一档）；
+    // `readDocFile` 不许 —— 那是各 viewer 的事，散在这里就是第 N 处判据。
+    expect(docAppSrc).not.toContain("readDocFile");
+    expect(docAppSrc).not.toContain("readDocAnnotations");
+  });
+});

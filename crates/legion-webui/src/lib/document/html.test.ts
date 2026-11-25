@@ -3,7 +3,6 @@ import {
   BRIDGE_MARKER,
   DOC_IFRAME_SANDBOX,
   injectSelectionBridge,
-  isHtmlPath,
   parseBridgeMessage,
   toolbarAt,
   SEL_BAR_HALF,
@@ -137,20 +136,5 @@ describe("DOC_IFRAME_SANDBOX —— 红哨兵", () => {
 
   it("要 allow-scripts（桥脚本自己得跑）", () => {
     expect(DOC_IFRAME_SANDBOX).toContain("allow-scripts");
-  });
-});
-
-describe("isHtmlPath —— 只认扩展名", () => {
-  it("html / htm 大小写都算", () => {
-    expect(isHtmlPath("/tmp/report.html")).toBe(true);
-    expect(isHtmlPath("/tmp/REPORT.HTM")).toBe(true);
-    expect(isHtmlPath("  /tmp/a.Html  ")).toBe(true);
-  });
-
-  it("负向：别的一律不算（包括 html 结尾但不是扩展名的）", () => {
-    expect(isHtmlPath("/tmp/a.pdf")).toBe(false);
-    expect(isHtmlPath("/tmp/a.html.bak")).toBe(false);
-    expect(isHtmlPath("/tmp/htm")).toBe(false);
-    expect(isHtmlPath("")).toBe(false);
   });
 });

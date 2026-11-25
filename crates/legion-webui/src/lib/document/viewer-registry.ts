@@ -1,16 +1,29 @@
 /**
- * ⭐ **前端那张表：`viewer id → 组件`**（#918 第 2 步）。
+ * ⭐ **前端那张表：`viewer id → 组件`**（#918 第 2 步、第 3 步）。
  *
  * ## 为什么要有两张表
  *
  * | | Rust `document/viewers.rs` | 本文件 |
  * |---|---|---|
- * | 知道什么 | 后缀 → viewer id | viewer id → Svelte 组件 |
+ * | 知道什么 | 后缀 → viewer id | viewer id → Svelte 组件 + **怎么取数据** |
  * | 不知道什么 | Svelte 组件名 | 后缀映射 |
  *
  * 两张表**只通过 `ViewerId` 这个字符串对接**。这么切是因为：判据必须在
  * Rust 侧（agent 直接调 `show_in()` 不经过前端，判据放前端那条路就是断的），
  * 而组件只能在前端。合在一起要么 Rust 认识 Svelte，要么前端认识后缀 —— 两头都脏。
+ *
+ * ## 一个 viewer 由四件事说清（第 3 步补的 `load`）
+ *
+ * | 字段 | 回答什么 | 放错地方的后果 |
+ * |---|---|---|
+ * | `component` | 谁来画 | — |
+ * | `load` | **要读什么**（字节 / 文本 / 标注 / 什么都不读） | 散在 store 里就是一堆 `if (kind === …)` |
+ * | `props` | 画的时候给它什么 | 组件自己去猜 ⇒ 同一份数据两种取法 |
+ * | `ready` | 数据到位了没 | `false` 不区分「还在读」和「真空白」，用户看到白屏 |
+ *
+ * ⚠️ 第 3 步之前 `load` **不在表里** —— `store.loadExternal()` 里有一段
+ * `if (meta.kind === "markdown") … else …` 的取数分支。那是同一个病的最后一处：
+ * 加一档就要去 store 里加一个 `if`。现在它在表里（每档一行）。
  *
  * ## 「加一个格式」要改几处
  *
@@ -25,10 +38,41 @@
  * 我们没有（也不想有 —— 动态加载是纯攻击面）。一个 id 只该有一个答案。
  */
 import type { Component } from "svelte";
-import type { ViewerId } from "$lib/ipc/contract";
+import type { DocAnnotation, DocInfo, ViewerId } from "$lib/ipc/contract";
+import { ipc } from "$lib/ipc";
+import { t } from "$lib/i18n/index.svelte";
+import { toArrayBuffer, toUtf8Text } from "$lib/document/bytes";
 import { documentStore } from "$lib/document/store.svelte";
+import { docApp } from "$lib/document/doc-app.svelte";
 import DocViewer from "$lib/components/DocViewer.svelte";
 import MarkdownView from "$lib/components/MarkdownView.svelte";
+import HtmlReportView from "$lib/components/HtmlReportView.svelte";
+import ImageView from "$lib/components/ImageView.svelte";
+import PlainTextView from "$lib/components/PlainTextView.svelte";
+import UnsupportedView from "$lib/components/UnsupportedView.svelte";
+
+/**
+ * ⭐ **一次加载拿回来的东西**。
+ *
+ * 三格全都是可选的 —— 每档只填自己要的那几格（`unsupported` 一格都不填）。
+ * `undefined` 与 `null` 在这里是同一件事（都当「没有」），store 统一 `?? null`。
+ */
+export type LoadedDoc = {
+  /** 原始字节（pdf.js / `<img>` 用） */
+  bytes?: ArrayBuffer | null;
+  /** 解码好的文本（markdown / 纯文本 / HTML 源码用） */
+  text?: string | null;
+  /** 文件里的标注（只有 PDF 有） */
+  annotations?: DocAnnotation[];
+};
+
+/**
+ * ⭐ **怎么取数据** —— 由每档自己说清。
+ *
+ * ⚠️ 它**不碰 store**（只读文件、返回数据），落库由 `store.loadExternal()` 做。
+ * 这样这张表是纯的：给定一个路径，回答「要读什么」，不产生副作用。
+ */
+export type ViewerLoader = (path: string) => Promise<LoadedDoc>;
 
 export type ViewerEntry = {
   /**
@@ -39,6 +83,13 @@ export type ViewerEntry = {
    * 在 `props()` 那个函数里**（每档自己说清怎么取）。
    */
   component: Component<any, any, any>;
+  /**
+   * 要读什么。`null` = **什么都不读**（`unsupported` 档：连字节都不需要）。
+   *
+   * ⚠️ `null` 和「读回来是空的」是两件事：前者是设计（这档不需要数据），
+   * 后者是异常（文件是空的）。store 不会为 `null` 造一个空对象。
+   */
+  load: ViewerLoader | null;
   /**
    * 组件要的 props —— **懒取**：调用时才读 store。
    *
@@ -62,24 +113,79 @@ export type ViewerEntry = {
   ready: () => boolean;
 };
 
+/** 读字节（pdf / image 两档要原始字节）。形状归一走 `toArrayBuffer`，别在这里再判一次。 */
+async function readBytes(path: string): Promise<ArrayBuffer> {
+  return toArrayBuffer(await ipc.call("readDocFile", { path }));
+}
+
+/** 读字节 + 解成 UTF-8 文本（markdown / 纯文本 / HTML 源码共用）。 */
+async function readText(path: string): Promise<string> {
+  return toUtf8Text(await ipc.call("readDocFile", { path }));
+}
+
 /**
- * 已经接上的档。
+ * 已经接上的档 —— **六档全接**（#918 第 3 步）。
  *
  * ⚠️ **没接的档不在这里，在 [`PENDING_VIEWERS`]** —— 两处都不许漏（测试钉着）。
  * 不写 `Record<ViewerId, ...>` 是故意的：写全了就得给没接的档硬凑一个组件，
  * 那是假实现；而 `Partial` + `PENDING` 是「明确的未完成」。
  */
 export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
+  sandboxedHtml: {
+    component: HtmlReportView,
+    // HTML 要的是**源码**（塞 srcdoc），不是字节
+    load: async (path) => ({ text: await readText(path) }),
+    // `title` 给 iframe 的 `title` 属性（无障碍/调试都看它）
+    props: () => ({
+      html: documentStore.text ?? "",
+      title: documentStore.info?.name ?? "",
+    }),
+    ready: () => documentStore.text !== null,
+  },
   pdf: {
     component: DocViewer,
+    // ⭐ 唯一读标注的一档：写入会**改文件**（改的是副本，见 `show_inline`）
+    load: async (path) => {
+      const bytes = await readBytes(path);
+      // ⚠️ 空文件在这里报：pdf.js 拿到 0 字节只会画一页空白，用户以为坏了
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+      const annotations = await ipc.call("readDocAnnotations", { path });
+      return { bytes, annotations };
+    },
     props: (docked) => ({ variant: docked ? "docked" : "overlay" }),
     ready: () => documentStore.visible,
   },
   markdown: {
     component: MarkdownView,
+    load: async (path) => ({ text: await readText(path) }),
     // markdown 两种宿主长得一样（都是流式文本），不吃 `docked`
-    props: () => ({ source: documentStore.markdown ?? "" }),
-    ready: () => documentStore.markdown !== null,
+    props: () => ({ source: documentStore.text ?? "" }),
+    ready: () => documentStore.text !== null,
+  },
+  image: {
+    component: ImageView,
+    // 只要字节 —— `<img>` 自己会解码，我们不解
+    load: async (path) => ({ bytes: await readBytes(path) }),
+    props: () => ({
+      bytes: documentStore.bytes,
+      name: documentStore.info?.name ?? "",
+    }),
+    ready: () => documentStore.bytes !== null,
+  },
+  plainText: {
+    component: PlainTextView,
+    load: async (path) => ({ text: await readText(path) }),
+    props: () => ({ text: documentStore.text ?? "" }),
+    ready: () => documentStore.text !== null,
+  },
+  unsupported: {
+    component: UnsupportedView,
+    // ⭐ **什么都不读**：这档不展示内容，只说真话 + 给一个出口。
+    //    读一份 docx 进来既画不出来，又白占内存。
+    load: null,
+    // `docked` 决定要不要给按钮：外部窗口走 HTTP，没有 `openWithDefault` 这个 IPC
+    props: (docked) => ({ docked, path: docApp.path ?? "" }),
+    ready: () => true,
   },
 };
 
@@ -87,17 +193,17 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
  * 这轮**还没接**的档，每一项都得说清为什么（否则删掉这行也没人知道缘由）。
  *
  * ⚠️ 往这里加一项 = 「明确地不做」，不是「忘了」。删掉一项 = 得先在 `VIEWERS` 里接上。
+ *
+ * ## 2026-11-25：六档全接完了，这里是空的
+ *
+ * 空数组是**结论**，不是忘了写（#918 第 3 步：`image` / `plainText` /
+ * `unsupported` / `sandboxedHtml` 四档一次补齐）。
+ *
+ * ⚠️ 这个机制**留着**：下一个新 viewer（docx？视频？）先落这里，
+ * 意味着「明确地这轮不做」；`viewer-registry.test.ts` 会钉住
+ * 「要么接了、要么在这里」，不会有第三种状态。
  */
-export const PENDING_VIEWERS: readonly ViewerId[] = [
-  /** 右栏 `DocApp` 的沙箱 iframe —— 今天 html 走右栏，**不经外部 viewer 窗口** */
-  "sandboxedHtml",
-  /** #914：右栏接 `<img>` */
-  "image",
-  /** #914：右栏接 `<pre>` */
-  "plainText",
-  /** #914：白页「这个格式看不了」+ 外部打开按钮 */
-  "unsupported",
-];
+export const PENDING_VIEWERS: readonly ViewerId[] = [];
 
 /**
  * 这份文档交给谁渲染。`null` = 这张表里还没有这一档。
@@ -105,7 +211,16 @@ export const PENDING_VIEWERS: readonly ViewerId[] = [
  * ⚠️ `null` **不代表「这份文件看不了」** —— 它代表「我们还没给它接组件」。
  * 两件事在用户眼里可能一样（都是没内容），但对开发者是两件事：
  * 前者该补代码，后者该显示「看不了」。
+ *
+ * ⚠️ 2026-11-25 之后 `null` 只在**表出问题**时才可能返回（六档全接了）。
+ * 所以 `DocApp` / `ViewerApp` 里那个兜底分支是「契约漂了的告示牌」，
+ * 不是正常路径。真跑进去说明 `VIEWER_IDS` 加了一项却没接 —— 测试会先红。
  */
 export function viewerFor(id: ViewerId): ViewerEntry | null {
   return VIEWERS[id] ?? null;
+}
+
+/** 这一份的元信息归哪个 viewer（`null` = 表里没有）。 */
+export function entryForInfo(info: DocInfo | null): ViewerEntry | null {
+  return info ? viewerFor(info.kind) : null;
 }
