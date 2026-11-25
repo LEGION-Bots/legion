@@ -1133,7 +1133,8 @@ mod tests {
     ///
     /// ⇒ 结论不是「再加点重试」，而是**这个判据不该依赖操作系统倒底吐哪个变体**。
     /// 下面用构造出来的错误直接砸 `classify`：确定、跳平台、毫秒级。
-    /// 真实 ureq 路径由 `unresolvable_host_*`（真 DNS 失败）和 `times_out_*`（真 TCP server）看着。
+    /// 真实 ureq 路径由 `times_out_*`（真 TCP server）看着 —— DNS 那侧不碰真网络，
+    /// 换成了注入 resolver 的替身（见下面 #888 那组，以及被删掉那条的说明）。
     #[test]
     fn connection_refused_is_not_reported_as_a_timeout() {
         // macOS 实测拒连走的是这个（**不是** `ConnectionFailed` 变体）
@@ -1188,25 +1189,20 @@ mod tests {
         assert!(!msg.contains("连接失败"), "HTTP 404 不是连不上：{msg}");
     }
 
-    /// **域名解析不到**也是「连不上」——这条走真实 ureq，不走合成错误。
-    ///
-    /// `.invalid` 是 RFC 2606 保留 TLD，保证解析不到，不靠外网也不靠端口。
-    /// 而且「地址打错」才是用户最常见的「连不上」—— 报「请求超时」会把人带到「等」而非「改地址」。
-    #[test]
-    fn unresolvable_host_is_reported_as_connection_failure() {
-        let mut t = HttpTransport::with_timeout(
-            "http://this-host-does-not-exist-812.invalid/mcp",
-            vec![],
-            Some(TEST_TIMEOUT),
-        );
-        let msg = t
-            .request(1, "tools/call", json!({}))
-            .expect_err("解析不到的域名不该成功")
-            .to_string();
-
-        assert!(msg.contains("连接失败"), "应说「连接失败」，实际：{msg}");
-        assert!(!msg.contains("请求超时"), "DNS 失败被报成「超时」了：{msg}");
-    }
+    // ── 这里原本有一条 `unresolvable_host_is_reported_as_connection_failure` ──
+    //
+    // 它拿 `.invalid` 真域名赌「DNS 一定解析不到」。2026-11-24 实测：这个前提在
+    // **跑着 fake-ip 代理的机器上不成立** —— Clash/Surge 一类会把 `.invalid`
+    // 解析成 `198.18.x.x`（RFC 2544 测试网段）的假 IP，于是 TCP「连上」了一个
+    // 不存在的对端，走的是「连上了但没回包」⇒ 报「请求超时」⇒ 红。
+    // 同一个 commit 隔 6 分钟重跑又绿：**它测的是这台机器的 DNS 心情，不是代码。**
+    //
+    // 语义没有净损失，三条替身都不碰真 DNS、毫秒级、必跑：
+    //   · 解析不到 → 连接失败   `resolver_that_cannot_resolve_*`（注入 HostNotFound）
+    //   · 解析卡住 → 连接失败   `hanging_dns_*`（注入会睡满预算的 resolver）
+    //   · Resolve 超时的文案    `resolve_timeout_says_lookup_timed_out`（纯 classify）
+    //
+    // ⚠️ 想加回「真 DNS」的测试之前先读 #788：那不是覆盖，是赌运气。
 
     // ───────────────────────────────────────────────────────────
     // #888：DNS **慢**的时候，报「请求超时」是错的文案
