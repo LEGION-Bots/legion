@@ -180,11 +180,12 @@ pub struct LlmUpstream {
 }
 
 impl LlmUpstream {
-    /// 构造，并**自动把尾部 `/v1` 削掉**。
+    /// 构造，只**削尾斜杠**，`/v1` 一个字不动（#902 / #946）。
     ///
-    /// ⚠️ 这一步不是「顺手规范化」，是防一个真会发生的错误：
-    /// 调用方手上拿到的是 `IDES_BASE_URL`（带 `/v1`），直接塞进来就 404。
-    /// 让构造函数负责，比让每个调用方记得强。
+    /// ⚠️ 这里以前会自动把尾部 `/v1` 削掉（为了让手上有 `IDES_BASE_URL`
+    /// 的调用方不至于 404）—— 那是在**猜上游的路径形状**，换个上游就再坏
+    /// 一次（方舟 Agent Plan 的根是 `.../api/plan/v3`，削了就错）。
+    /// 现在 base_url 原样透传，拼路径的活儿在 [`upstream_url`]。
     ///
     /// ## ⚠️ 默认模型**不在这里给**（#612）
     ///
@@ -850,7 +851,9 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         //    以前这里有一段 `Err(ureq::Error::StatusCode(code))`，它把正文丢了 ——
         //    那正是 #640 的成因。
         Err(e) => {
-            return reply_text(req, 502, &format!("连不上上游：{e}"));
+            // ⚠️ **把实际发出的 URL 一起报出来**（#946）：base_url 缺一段时，
+            //    `{e}` 只说「连不上」，看的人无从判断到底打到了哪。URL 自己说话。
+            return reply_text(req, 502, &format!("连不上上游：{e}\n请求的是：{url}"));
         }
     };
 
@@ -926,6 +929,7 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
             &format!(
                 "上游返回了 HTML 网页（Content-Type: {content_type}）而不是 API 响应。\n\
                  这不是「模型没说话」，是请求根本没到 LLM 接口。\n\
+                 请求的是：{url}\n\
                  常见原因：\n\
                  · base_url 少了 `/v1`（New API 会把非 /v1 路径交给 SPA 兜底，返回 200 + HTML）\n\
                  · 网关地址指错了（打到控制台 / 登录页）\n\
@@ -1058,7 +1062,7 @@ fn reply_text(req: Request, code: u16, msg: &str) {
 mod tests {
     use super::*;
 
-    /// 默认 provider 的 base_url —— 「削 /v1」那批用例只关心它。
+    /// 默认 provider 的 base_url —— base_url 语义那批用例只关心它。
     fn base_of(u: &LlmUpstream) -> String {
         u.target(DEFAULT_PROVIDER_ID)
             .expect("默认 provider 该存在（new 里面必插一条）")
@@ -1066,7 +1070,7 @@ mod tests {
     }
 
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
-        // ⚠️ 这些单测验的是「削 /v1」那类行为，跟模型解析无关
+        // ⚠️ 这些单验证的是 base_url 的规整（只削尾斜杠）
         //    ⇒ 表可以是空的（#648 之后没有「默认模型」要给了）。
         LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token)
     }
