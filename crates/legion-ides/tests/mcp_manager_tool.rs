@@ -2369,6 +2369,95 @@ fn 起一个会挂住的_server(
         .expect("探针起不来 / 握手超时 —— python3 在 PATH 里吗？");
 }
 
+/// 同 [`起一个会挂住的_server`]，但把**夹具自己的事件标记**接出来 ——
+/// `hang` 睡多久也由调用方定。返回标记文件路径。
+///
+/// ⚠️ 存在的理由：夹具是**单线程**的，`hang` 里的 `sleep` 会把 `echo` 一起堵住。
+/// 要验「中间夹一次成功」，就得知道它**真的**睡完了 —— 看它自己写的
+/// `hang-leaving`，而不是数秒。
+///
+/// ⚠️ 标记路径的唯一性靠**结构**（进程 id + 本进程内单调计数器），不靠
+///    「调用方记得传不同的 id」（#958：`temp_dir().join(format!("x-{id}"))` 那种
+///    写法只在 id 不重名时才安全，重名了就是**两条测试共用一个标记文件** ——
+///    等的会是别人的 `hang-leaving`，而且失败得很晚、看起来像超时）。
+///    计数器版在同一 binary 里并行跑也不会撞：每次调用拿到的号都不同。
+fn 起一个会挂住的_server_带标记(
+    manager: &Arc<Mutex<legion_core::McpManager>>,
+    id: &str,
+    owner: &str,
+    budget: std::time::Duration,
+    hang_secs: f64,
+) -> std::path::PathBuf {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/hang_mcp_server.py");
+    static 序号: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = 序号.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let 标记 =
+        std::env::temp_dir().join(format!("legion-hang-mark-{}-{n}.log", std::process::id()));
+    let _ = std::fs::remove_file(&标记);
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: Some(owner.to_string()),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![
+                    (
+                        "LEGION_FIXTURE_HANG_SECS".to_string(),
+                        hang_secs.to_string(),
+                    ),
+                    (
+                        "LEGION_FIXTURE_MARK".to_string(),
+                        标记.to_string_lossy().to_string(),
+                    ),
+                ],
+            },
+        })
+        .unwrap();
+    manager
+        .lock()
+        .unwrap()
+        .start_with_call_budget(id, budget)
+        .expect("探针起不来 / 握手超时 —— python3 在 PATH 里吗？");
+    标记
+}
+
+/// 等到标记文件里出现**第 `至少几次` 个** `what`（最多 `最多`）—— **超时就是测试失败**。
+///
+/// ⚠️ 「等够了就继续」会把「夹具压根没进 hang」变成一条假绿的测试：
+/// 没看见就是没有，不许当它看见过。
+///
+/// ⚠️ 为什么要数「第几次」：`hang-leaving` 每挂一次就写一行。只等第 1 个，
+///    在「挂了两次」的序列里等于**没等** —— 第 1 个早在第二次 hang 排队时
+///    就写好了，那时夹具正忙着睡第二次。
+fn 等到标记里有(
+    标记: &std::path::Path,
+    what: &str,
+    至少几次: usize,
+    最多: std::time::Duration,
+) {
+    let 起 = std::time::Instant::now();
+    loop {
+        let 内容 = std::fs::read_to_string(标记).unwrap_or_default();
+        let 见了几次 = 内容.lines().filter(|l| l.trim() == what).count();
+        if 见了几次 >= 至少几次 {
+            return;
+        }
+        assert!(
+            起.elapsed() < 最多,
+            "🐛 等了 {:?} 只见到 {见了几次}/{至少几次} 个 `{what}` —— 它到底进没进 hang？标记文件内容：{内容:?}",
+            最多
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// ⭐⭐ **卡住之后「它已经连着超了 3 次」必须是一个看得见的事实，而且会涨。**
 ///
 /// 三条缺一不可：
@@ -2450,4 +2539,147 @@ async fn list_正常调用的_server_连续超时始终是_null() {
             "🐛 成功的调用被记成超时了：{out}"
         );
     }
+}
+
+// ═══════════════ 超时错误里带「连续第几次」（#1005）═══════════════
+//
+// `list` 那条路是「事后查」用的；这条是给**正在被卡住的那个人**用的 ——
+// 一次 `tools/call` 超时了，agent 手里只有这个错误对象。它得在**那句话里**
+// 知道「这是第几次」才能决定要不要干预（#1005 之前那里只有一句「超时了」）。
+
+/// ⭐⭐ 连着超两次，第二次的错误里必须写得出「连续 2 次」，并且和 `list` 对得上。
+///
+/// 三条缺一不可：
+/// - 第一次就得报 **1**（报 0 或干脆不带 ⇒ agent 第一次超时还是一片空白）
+/// - 第二次得报 **2**（写死 1 ⇒ 永远说「第一次」，那正是 #1005 要修的静默失真）
+/// - 报告的数必须跟 `list` 报的一致（两处各算一份 ⇒ 迟早漂）
+#[tokio::test]
+async fn 超时错误里带得出连续第几次_而且和_list_对得上() {
+    let (tool, _registry, manager, _dir) = make("streak-in-error", Some("t1"));
+    // 预算 2500ms：盖得住 python 冷启动；hang 睡 30s ⇒ 差 12 倍
+    let 预算 = std::time::Duration::from_millis(2500);
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", 预算);
+
+    for i in 1..=2u32 {
+        let err = manager
+            .lock()
+            .unwrap()
+            .handle("t1.stuck")
+            .expect("该拿得到句柄")
+            .call_tool("hang", serde_json::json!({}))
+            .expect_err("hang 永不回包，必须超时");
+        // 先钉「是超时」：若是别的错（进程没了 / 锁中毒），计数和文案两件事都会假绿
+        assert!(err.is_timeout(), "🐛 第 {i} 次的错误不是 Timeout：{err:?}");
+
+        // ⚠️ 断**整串**（期望值在测试里独立写一份），不用 contains ——
+        //    实现里改一个字、或把数写死成 1，这里就该红。
+        let msg = err.to_string();
+        let 期望后缀 =
+            format!("（这个 server 已连续 {i} 次调用超时，含本次；慢 ≠ 坏，不会自动重启）");
+        assert!(
+            msg.ends_with(&期望后缀),
+            "🐛 第 {i} 次超时的错误里没有「连续 {i} 次」—— agent 只能看到一句「超时了」：{msg}"
+        );
+
+        // 和 `list` 对得上（同一个事实不许有两个答案）
+        let out = call(&tool, serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        let t = &找_server(&out, "t1.stuck")["consecutive_timeouts"];
+        assert_eq!(
+            t["count"], i,
+            "🐛 list 报 {t}，错误消息里却是第 {i} 次 —— 两处各算一份迟早漂"
+        );
+    }
+}
+
+/// ⭐ 「连续」得逐字成立：中间成功一次，下一个超时要报回 **1**（不是 3）。
+///
+/// 这条防的是「按调用次数累加」的实现 —— 上面那条它也能绿（那个 server 从没成功过）。
+///
+/// # ⚠️ 为什么不能直接「hang 超时 → echo 成功」
+///
+/// 夹具（`hang_mcp_server.py`）是**单线程**的：`hang` 里那个 `sleep` 把整个
+/// `for line in stdin` 循环堵住 ⇒ **`echo` 也得排在 sleep 后面**。
+/// （第一版就是这么写的，实测红了：`echo 必须成功: Timeout { streak: Some(3) }`
+/// —— 那次「成功」自己超时了，计数还照涨。**是测试的假设错了，不是产品错**。）
+///
+/// ⇒ 用夹具自己写的事件文件当同步点（`hang-entered` / `hang-leaving`，
+///    夹具注释里明说「测试要能实时看到它」）：等它真睡完了再发 echo。
+///    不靠「大概够久了吧」那种猜 —— 猜出来的绿不算绿。
+#[tokio::test]
+async fn 超时中间夹一次成功_下一个超时报回_1() {
+    let (_tool, _registry, manager, _dir) = make("streak-reset", Some("t1"));
+    let 预算 = std::time::Duration::from_millis(1500);
+    // 睡 2s：必须 **> 预算**（否则第一次压根不算超时）
+    //       且 **够短**（测试得等它睡完才发 echo）
+    let 标记 = 起一个会挂住的_server_带标记(&manager, "t1.stuck", "t1", 预算, 2.0);
+    let h = manager.lock().unwrap().handle("t1.stuck").expect("句柄");
+
+    let 后缀 =
+        |n: u32| format!("（这个 server 已连续 {n} 次调用超时，含本次；慢 ≠ 坏，不会自动重启）");
+
+    let e1 = h
+        .call_tool("hang", serde_json::json!({}))
+        .expect_err("该超时");
+    assert!(e1.to_string().ends_with(&后缀(1)), "第一次该报 1：{e1}");
+
+    let e2 = h
+        .call_tool("hang", serde_json::json!({}))
+        .expect_err("该超时");
+    assert!(e2.to_string().ends_with(&后缀(2)), "第二次该报 2：{e2}");
+
+    // ③ 等夹具把**两次** hang 都睡完（`hang-leaving` 是它自己写的，不是我数的秒）。
+    //
+    // ⚠️ 必须等到第 2 个：上面发了两次 hang，夹具每次睡完写一行。只等第 1 个
+    //    等于没等 —— 它写出第 1 个的时刻正是它开始睡第 2 个的时刻，此时发 echo
+    //    会排在第二次 sleep 后面，只剩「预算 − 已过」那点余量（实测 ~1.0s/1.5s）。
+    //    等第 2 个之后夹具已经回到读 stdin 的空闲状态，echo 立刻被处理 —— 两头
+    //    都是确定性的，不靠余量。
+    等到标记里有(&标记, "hang-leaving", 2, std::time::Duration::from_secs(20));
+
+    // ④ 同一个 server 上的快工具成功 ⇒ 连续性被打断（它还在干活，没僵死）
+    h.call_tool("echo", serde_json::json!({"text": "ok"}))
+        .expect("echo 必须成功（已经等它睡完了）");
+
+    // ⑤ 再超时 ⇒ 从 1 数起（不是 3）
+    let e4 = h
+        .call_tool("hang", serde_json::json!({}))
+        .expect_err("该超时");
+    assert!(
+        e4.to_string().ends_with(&后缀(1)),
+        "🐛 中间成功过一次，再超时该报回 1（连续被打断了），实际：{e4}"
+    );
+}
+
+/// 反向控制：**业务错不是超时** —— 不许带「连续超时」那句话，也不许把计数做上去。
+///
+/// 防的是「只要失败就都拼一句」那种实现：它在上面两条里也会绿。
+/// 业务错重启也解决不了，把它说成「连续超时」是错误引导。
+#[tokio::test]
+async fn 业务错不许被当成连续超时() {
+    let (tool, _registry, manager, _dir) = make("streak-biz", Some("t1"));
+    起一个_server(&manager, "t1.fine", "t1", 0);
+
+    // 夹具对不存在的工具回 JSON-RPC error ⇒ Protocol（业务错）
+    let err = manager
+        .lock()
+        .unwrap()
+        .handle("t1.fine")
+        .expect("句柄")
+        .call_tool("没有这个工具", serde_json::json!({}))
+        .expect_err("不存在的工具必须是错");
+    assert!(!err.is_timeout(), "🐛 业务错被当成超时了：{err:?}");
+    assert!(
+        !err.to_string().contains("次调用超时"),
+        "🐛 业务错里出现了「连续超时」的措辞 —— 重启解决不了业务错，这是误导：{err}"
+    );
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        找_server(&out, "t1.fine")["consecutive_timeouts"].is_null(),
+        "🐛 业务错把连续超时计数做上去了 —— 那个数字会同时说两件事：{out}"
+    );
 }

@@ -831,7 +831,20 @@ pub enum McpError {
     ///
     /// ⚠️ 它**不等于**「这个 server 坏了」：一个真在跑 180s OCR 的 server
     /// （#832）也会落在这里。慢 ≠ 死，这里只报事实。
-    Timeout(String),
+    Timeout {
+        /// 原始原因 —— 传输层写的（「stdio 在 120s 内没有回应」/「HTTP 请求超时」）。
+        detail: String,
+        /// 这是**连续第几次**超时（含本次）。
+        ///
+        /// `None` = 造这个错的那一层**不知道**计数：传输层只管一次往返，它手里
+        /// 没有「这个 server 最近掉了几次」这件事。计数由
+        /// [`crate::mcp::manager::ServerHandle::call_tool`] 在那一个出口补上（#1005）。
+        ///
+        /// ⚠️ 用 `Option` 而不是「0 = 不知道」：这次就是超时，所以「0 次」不可能。
+        /// 借 0 当哨兵会让「不知道」和「零次」合成一个值 —— 那个坑在
+        /// `TimeoutStreak` 那边刚踩过（`None` ≠ `Some(0)`）。
+        streak: Option<u32>,
+    },
     /// 没有这个 server（注册表里查不到）
     NoSuchServer(String),
     /// 一个实现细节没接上（**不是用户错误**，是开发期信号）
@@ -845,7 +858,18 @@ impl std::fmt::Display for McpError {
             Self::Handshake(w) => write!(f, "握手失败：{w}"),
             Self::Protocol(w) => write!(f, "协议错：{w}"),
             Self::Transport(w) => write!(f, "传输错：{w}"),
-            Self::Timeout(w) => write!(f, "超时：{w}"),
+            Self::Timeout { detail, streak } => {
+                write!(f, "超时：{detail}")?;
+                match streak {
+                    // ⚠️ 后缀只在**知道**次数时出现。不知道就不许编一句「连续 1 次」
+                    //    顶上 —— 「不知道」和「第一次」是两个事实。
+                    Some(n) => write!(
+                        f,
+                        "（这个 server 已连续 {n} 次调用超时，含本次；慢 ≠ 坏，不会自动重启）"
+                    ),
+                    None => Ok(()),
+                }
+            }
             Self::NoSuchServer(id) => write!(f, "没有这个 server：{id}"),
             Self::Unsupported(w) => write!(f, "没实现：{w}"),
         }
@@ -857,7 +881,7 @@ impl McpError {
     ///
     /// ⚠️ **这是全仓唯一的判据** —— 别在别处用文案匹配（见 [`Self::Timeout`]）。
     pub fn is_timeout(&self) -> bool {
-        matches!(self, Self::Timeout(_))
+        matches!(self, Self::Timeout { .. })
     }
 }
 
@@ -918,5 +942,54 @@ mod tests {
         };
         let s = serde_json::to_string(&http).unwrap();
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), http);
+    }
+
+    // ── ⭐ 超时消息里要带得出「连续第几次」（#1005）──
+    //
+    // 为什么要断**整串**而不是 `contains`：这句话是 agent 唯一的输入。
+    // 用 `contains("连续")` 的话，把后缀改成「连续 999 次」也照样绿 ——
+    // 判据就烂了，而且烂了没人知道（改一个字就静默不再计数）。
+
+    /// 不知道次数时**不许**编一句「连续 1 次」顶上 ——「不知道」和「第一次」是两个事实。
+    #[test]
+    fn 超时消息_不知道次数时只有原始原因() {
+        let e = McpError::Timeout {
+            detail: "stdio server 在 120s 内没有回应".into(),
+            streak: None,
+        };
+        assert_eq!(e.to_string(), "超时：stdio server 在 120s 内没有回应");
+        // 后缀只是附加信息，不是另一个变体 —— `is_timeout` 必须照样成立
+        assert!(e.is_timeout());
+    }
+
+    /// ⭐ 知道次数时，它必须出现在人/agent 读到的那句话里（不是只存在结构里）。
+    #[test]
+    fn 超时消息_带得出连续第几次() {
+        let e = McpError::Timeout {
+            detail: "stdio server 在 120s 内没有回应".into(),
+            streak: Some(2),
+        };
+        assert_eq!(
+            e.to_string(),
+            "超时：stdio server 在 120s 内没有回应（这个 server 已连续 2 次调用超时，含本次；慢 ≠ 坏，不会自动重启）"
+        );
+    }
+
+    /// 反向控制：换个数就换个数 —— 防「后缀里那个 1/2 是写死的」。
+    #[test]
+    fn 超时消息_次数变了消息就变() {
+        let mk = |n: u32| {
+            McpError::Timeout {
+                detail: "x".into(),
+                streak: Some(n),
+            }
+            .to_string()
+        };
+        assert!(
+            mk(7).ends_with("（这个 server 已连续 7 次调用超时，含本次；慢 ≠ 坏，不会自动重启）"),
+            "{}",
+            mk(7)
+        );
+        assert_ne!(mk(1), mk(2));
     }
 }
