@@ -53,6 +53,9 @@ pub mod capability_sync;
 /// ⚠️ 不是检索工具：分词 / 日期 query / 分页 / 按工具筛这些**都不做** ——
 /// `grep` 本来就有，而且不丢信息。
 pub mod chat_dump_tool;
+/// ⭐ 传呼泵的**驱动** —— 循环 + 地址→agent 映射。
+/// 策略（该叫谁 / 打包 / 退避 / 冷却）全在 `legion-mail`，这里只接真实宿主。
+pub mod mail_pump;
 pub mod mail_tool;
 /// **`legion_mcp` 的执行体** —— agent 自己装 / 卸 / 挂 / 摘 MCP（issue #175）。
 ///

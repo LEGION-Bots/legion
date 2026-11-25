@@ -43,7 +43,7 @@
 use legion_core::db::{Db, DbError};
 use rusqlite::{params, Connection};
 
-use crate::address::Address;
+use crate::address::{Address, Channel};
 use crate::id::{epoch_now, new_id, rfc3339};
 use crate::read::{pending_at, PendingItem, ReadError};
 
@@ -179,6 +179,15 @@ fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError
     // ⚠️ 这里必须跟 `read::pending_conn` **同一套过滤**。两条查询各自维护的话，
     //    症状是「泵把这个人叫醒，包里却一件东西都没有」—— 而 `skipped_idle`
     //    会被当成「两个泵同时在跑」的异常信号，排查方向完全错。
+    //
+    // ⚠️ **只取本机直投通道（`legion.local`）的地址。**
+    //
+    //    给 `shiguan@qq.com` 发一封信，那行也是 `queued` —— 但它该由 email adapter
+    //    投，不该由泵叫醒一个 email 服务器。不加这条过滤，泵会每 60 秒失败一次、
+    //    永远失败，而日志里看起来像「这封信投不出去」。
+    //
+    //    期 2 / 期 3 接 adapter 时，这条过滤要变成「按通道注册表选投递者」。
+    let local_suffix = format!("%@{}", Channel::LEGION_DOMAIN);
     let mut stmt = c.prepare(
         "SELECT DISTINCT r.addr FROM mail_recipient r
            JOIN mail_message m ON m.id = r.message_id
@@ -186,10 +195,11 @@ fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError
           WHERE r.state = 'queued'
             AND m.disposition = 'reply'
             AND t.state = 'open'
+            AND r.addr LIKE ?2
             AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
           ORDER BY r.addr ASC",
     )?;
-    let iter = stmt.query_map(params![at], |r| r.get::<_, String>(0))?;
+    let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
     for raw in iter {
         // ⚠️ 解析失败**要报**，不能跳过。跳过的含义是「这些信永远投不出去，

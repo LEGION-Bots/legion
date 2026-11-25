@@ -481,3 +481,30 @@ fn reply_mail_still_wakes_and_packs() {
     let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
     assert_eq!(p.items.len(), 1);
 }
+
+#[test]
+fn public_addresses_never_enter_the_pump_roster() {
+    // ⚠️ 给 shiguan@qq.com 发一封信，那行也是 queued —— 但它该由 email adapter 投。
+    //    泵去碰它只会每 60 秒失败一次、永远失败，而日志里看起来像「这封信投不出去」。
+    let db = fresh();
+    post(&db, one_to("xiaoyue@legion.local", "shiguan@qq.com")).unwrap();
+    post(&db, one_to("xiaoyue@legion.local", "er@weixin.local")).unwrap();
+
+    let woken = who_has_mail(&db, T0).unwrap();
+    assert!(
+        woken.is_empty(),
+        "外通道地址不该进泵名单，实际：{:?}",
+        woken.iter().map(|x| x.key()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn public_mail_still_lands_in_the_db() {
+    // 闸门只影响「谁被叫醒」，不影响「信落没落库」——别把信弄丢了。
+    let db = fresh();
+    post(&db, one_to("xiaoyue@legion.local", "shiguan@qq.com")).unwrap();
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT count(*) FROM mail_recipient", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 1);
+}
