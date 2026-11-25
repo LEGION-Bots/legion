@@ -615,7 +615,7 @@ fn pending_conn(
 
 // ─────────────────────── 小工具 ───────────────────────
 
-fn parse_addr(raw: &str) -> Result<Address, ReadError> {
+pub(crate) fn parse_addr(raw: &str) -> Result<Address, ReadError> {
     Address::parse(raw).map_err(|_| ReadError::BadAddress(raw.to_string()))
 }
 

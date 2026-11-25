@@ -24,6 +24,10 @@ struct FakeDeliverer {
     busy: HashSet<String>,
     fail_with: Option<String>,
     submitted: RefCell<Vec<(String, String, usize)>>, // (who, pack_id, count)
+    /// ⭐ 谁被**问过**「你忙吗」—— 泵的唤醒范围就是这份名单。
+    ///
+    /// 「只投该投的人」在外部只能这样验：不看投了几封，看**问了几个人**。
+    asked: RefCell<Vec<String>>,
 }
 
 impl FakeDeliverer {
@@ -40,10 +44,16 @@ impl FakeDeliverer {
     fn submitted(&self) -> Vec<(String, String, usize)> {
         self.submitted.borrow().clone()
     }
+
+    /// 被问过「你忙吗」的地址（按询问顺序）
+    fn asked(&self) -> Vec<String> {
+        self.asked.borrow().clone()
+    }
 }
 
 impl Deliverer for FakeDeliverer {
     fn is_busy(&self, who: &Address) -> bool {
+        self.asked.borrow_mut().push(who.key());
         self.busy.contains(&who.key())
     }
 
@@ -109,7 +119,7 @@ fn busy_agent_gets_nothing() {
 
     let fake = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
     let mut pump = Pump::new(cfg());
-    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
 
     assert_eq!(r.skipped_busy, 1);
     assert_eq!(r.delivered_count(), 0);
@@ -128,22 +138,21 @@ fn busy_agent_gets_nothing() {
 fn cooldown_after_she_was_busy() {
     let db = fresh();
     mail_to(&db, "ade@legion.local", "阿德，早");
-    let who = [a("ade@legion.local")];
     let mut pump = Pump::new(cfg());
 
     // 第 1 轮：她还在忙 → 记下「看到她在忙」
     let busy = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
-    pump.tick(&db, &busy, &who, T0).unwrap();
+    pump.tick(&db, &busy, T0).unwrap();
 
     // 第 2 轮：T0+3，她停了，但只过了 3 秒 ⇒ 还在冷却
     let idle = FakeDeliverer::default();
-    let r = pump.tick(&db, &idle, &who, T0 + 3).unwrap();
+    let r = pump.tick(&db, &idle, T0 + 3).unwrap();
     assert_eq!(r.skipped_cooling, 1, "刚停 3 秒不该立刻投");
     assert!(idle.submitted().is_empty());
     assert_eq!(row_state(&db, "ade@legion.local").0, "queued");
 
     // 第 3 轮：T0+8，冷却到点 ⇒ 投
-    let r = pump.tick(&db, &idle, &who, T0 + 8).unwrap();
+    let r = pump.tick(&db, &idle, T0 + 8).unwrap();
     assert_eq!(r.delivered_count(), 1);
     assert_eq!(idle.submitted().len(), 1);
     assert_eq!(row_state(&db, "ade@legion.local").0, "delivered");
@@ -158,22 +167,29 @@ fn first_ever_tick_does_not_wait_for_cooldown() {
     // ⚠️ 如果冷却按「上次 tick」算，重启后第一封信会白等 8 秒。
     let fake = FakeDeliverer::default();
     let mut pump = Pump::new(cfg());
-    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
     assert_eq!(r.delivered_count(), 1);
 }
 
-// ─────────────────── ③ 没信就别动 ───────────────────
+// ─────────────────── ③ 没信就不叫醒任何人 ───────────────────
 
 #[test]
-fn empty_pack_never_calls_submit() {
+fn no_mail_means_nobody_is_even_asked() {
     let db = fresh();
     let fake = FakeDeliverer::default();
     let mut pump = Pump::new(cfg());
-    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
 
-    assert_eq!(r.skipped_idle, 1);
-    // ⚠️ 调了 submit 就会起一轮 turn —— 那才是「空转烧钱」的真身。
+    // ⚠️ 这条比「没调 submit」更硬：连 `is_busy` 都不该问。
+    //    问一句就代表这个人进了唤醒范围 —— 而叫醒一个人 = 一次 LLM turn。
+    assert!(
+        fake.asked().is_empty(),
+        "没信的人不该被叫醒，被问过的是：{:?}",
+        fake.asked()
+    );
     assert!(fake.submitted().is_empty());
+    // 名单为空 ⇒ 压根没人被考虑，所以「包空了」也该是 0
+    assert_eq!(r.skipped_idle, 0, "没人有信 ≠ 有人的包空了");
 }
 
 // ─────────────────── ④ 交失败要退避 ───────────────────
@@ -182,11 +198,10 @@ fn empty_pack_never_calls_submit() {
 fn submit_failure_sets_backoff_and_is_not_retried_next_tick() {
     let db = fresh();
     mail_to(&db, "ade@legion.local", "阿德，早");
-    let who = [a("ade@legion.local")];
     let mut pump = Pump::new(cfg());
 
     let fake = FakeDeliverer::default().failing("宿主拒了");
-    let r = pump.tick(&db, &fake, &who, T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
     assert_eq!(r.failed.len(), 1);
     assert_eq!(r.delivered_count(), 0);
 
@@ -196,9 +211,14 @@ fn submit_failure_sets_backoff_and_is_not_retried_next_tick() {
     assert!(next_try.is_some(), "必须写退避时刻");
     assert_eq!(err.as_deref(), Some("宿主拒了"));
 
-    // 下一轮（2 秒后）：退避中 ⇒ 不该再调 submit
-    let r = pump.tick(&db, &fake, &who, T0 + 2).unwrap();
-    assert_eq!(r.skipped_idle, 1, "退避期内的信不该被重挑");
+    // 下一轮（2 秒后）：退避中 ⇒ 连名单都不该进（不问、不换）
+    let r = pump.tick(&db, &fake, T0 + 2).unwrap();
+    assert_eq!(
+        fake.asked().len(),
+        1,
+        "退避中的人第二轮不该再被问一次（第一轮问了一次）"
+    );
+    assert_eq!(r.skipped_idle, 0, "不在名单里的人不会产生 skipped_idle");
     assert!(inbox(&db, &InboxQuery::new(a("ade@legion.local")))
         .unwrap()
         .is_empty());
@@ -208,15 +228,14 @@ fn submit_failure_sets_backoff_and_is_not_retried_next_tick() {
 fn backoff_expires_and_then_it_goes_through() {
     let db = fresh();
     mail_to(&db, "ade@legion.local", "阿德，早");
-    let who = [a("ade@legion.local")];
     let mut pump = Pump::new(cfg());
 
-    pump.tick(&db, &FakeDeliverer::default().failing("暂时不行"), &who, T0)
+    pump.tick(&db, &FakeDeliverer::default().failing("暂时不行"), T0)
         .unwrap();
 
     // 退避 60 秒后 ⇒ 可以重试，而且这次宿主接了
     let ok = FakeDeliverer::default();
-    let r = pump.tick(&db, &ok, &who, T0 + 61).unwrap();
+    let r = pump.tick(&db, &ok, T0 + 61).unwrap();
     assert_eq!(r.delivered_count(), 1);
     // 失败一次 + 成功一次 = 2 次尝试
     assert_eq!(row_state(&db, "ade@legion.local").1, 2);
@@ -233,14 +252,7 @@ fn one_agent_failing_does_not_starve_the_others() {
     // 阿德忙，er 空闲
     let fake = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
     let mut pump = Pump::new(cfg());
-    let r = pump
-        .tick(
-            &db,
-            &fake,
-            &[a("ade@legion.local"), a("er@legion.local")],
-            T0,
-        )
-        .unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
 
     assert_eq!(r.skipped_busy, 1);
     assert_eq!(r.delivered_count(), 1);
@@ -259,7 +271,7 @@ fn delivered_pack_can_be_read_back_by_pack_id() {
 
     let fake = FakeDeliverer::default();
     let mut pump = Pump::new(cfg());
-    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
     assert_eq!(r.delivered_count(), 2, "一次打包应该带两封");
 
     let pack_id = r.delivered[0].pack_id.clone();
@@ -286,8 +298,80 @@ fn pack_respects_the_limit() {
     };
     let mut pump = Pump::new(c);
     let fake = FakeDeliverer::default();
-    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    let r = pump.tick(&db, &fake, T0).unwrap();
     assert_eq!(r.delivered_count(), 2);
     // 剩下的还在队列里，下一轮继续
     assert_eq!(fake.submitted()[0].2, 2);
+}
+
+// ────────────── 唤醒范围：只叫有信的人 ──────────────
+//
+// 这一节钉的是 2026-11-25 那次改动：tick 不再接调用方给的名单，
+// 改为问库要（deliver::who_has_mail）。判据一句话：
+// **叫醒一个人 = 一次 LLM turn**，所以「没信的人被问了一句」也是成本。
+
+#[test]
+fn wakes_only_who_has_mail() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "给阿德");
+    mail_to(&db, "er@legion.local", "给 er");
+    // shiguan 在册、但没人给他写信 —— 他不该被叫醒
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &fake, T0).unwrap();
+
+    assert_eq!(
+        fake.asked(),
+        vec![a("ade@legion.local").key(), a("er@legion.local").key()],
+        "只有有信的人该被问「你忙吗」"
+    );
+    assert_eq!(r.delivered_count(), 2);
+}
+
+#[test]
+fn delivered_mail_no_longer_wakes_anyone() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "给阿德");
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+
+    // 第一轮：投出去（冷却 8 秒，所以第二轮要跳到冷却之外）
+    let r = pump.tick(&db, &fake, T0).unwrap();
+    assert_eq!(r.delivered_count(), 1);
+    let asked_after_first = fake.asked().len();
+
+    // 第二轮：已经 delivered ⇒ 不该再进名单
+    let r = pump.tick(&db, &fake, T0 + 60).unwrap();
+    assert_eq!(
+        fake.asked().len(),
+        asked_after_first,
+        "投过的信不该再把人叫醒 —— 那是每 2 秒一次的空转"
+    );
+    assert_eq!(r.delivered_count(), 0);
+}
+
+#[test]
+fn cc_and_to_on_the_same_letter_wake_once() {
+    let db = fresh();
+    // 同一封信：ade 是 to，er 是 cc ⇒ 两个人各叫一次
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a("xiaoyue@legion.local"),
+        "群发",
+    );
+    m.body_text = Some("正文".to_string());
+    m.recipients = vec![
+        NewRecipient::to(a("ade@legion.local")),
+        NewRecipient::cc(a("er@legion.local")),
+    ];
+    post(&db, m).unwrap();
+
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+    pump.tick(&db, &fake, T0).unwrap();
+
+    let asked = fake.asked();
+    assert_eq!(asked.len(), 2, "两个收件人各叫一次，不多不少");
+    assert_eq!(asked[0], a("ade@legion.local").key());
+    assert_eq!(asked[1], a("er@legion.local").key());
 }

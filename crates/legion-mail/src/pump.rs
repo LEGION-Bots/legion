@@ -41,7 +41,8 @@ use legion_core::db::Db;
 
 use crate::address::Address;
 use crate::deliver::{
-    mark_delivered_at, mark_failed_at, pack, DeliverError, DeliveryPack, DEFAULT_PACK_LIMIT,
+    mark_delivered_at, mark_failed_at, pack, who_has_mail, DeliverError, DeliveryPack,
+    DEFAULT_PACK_LIMIT,
 };
 use crate::id::{epoch_now, rfc3339};
 
@@ -114,7 +115,10 @@ pub struct TickReport {
     pub skipped_busy: usize,
     /// 有几个刚干完活、还在冷却
     pub skipped_cooling: usize,
-    /// 有几个空闲但没信
+    /// 有信、但包空了 —— 几乎只可能是「同时有两个泵在跑，信被另一个抢走了」。
+    ///
+    /// ⚠️ 这个数**不应该**再被读作「这个人没信」：没信的人压根不会进名单
+    /// （名单是 [`who_has_mail`] 问库要的）。它现在是个异常信号。
     pub skipped_idle: usize,
 }
 
@@ -155,20 +159,28 @@ impl Pump {
     ///
     /// `now_secs` 由调用方给 —— 测试要能问「8 秒后这一轮该投什么」而不靠睡。
     ///
+    /// # ⚠️ 没有 `addrs` 参数（2026-11-25 改）
+    ///
+    /// 上一版由调用方传「投给谁」，而那件事调用方只能猜：遍历所有 profile 会把
+    /// 没信的人一起叫醒，只投「开着的」则要求用户手动切窗口 —— 那就把传呼中心
+    /// 退化成了传话筒。名单改为**问库要**（[`who_has_mail`]）：有多少封信、醒多少人。
+    ///
     /// 单个 agent 交失败**不会**中断整轮：记进 `report.failed` 接着下一个。
     /// 一个坏掉的 adapter / 一个不存在的 agent 不该把别人的信一起堵住。
     pub fn tick(
         &mut self,
         db: &Db,
         deliverer: &dyn Deliverer,
-        addrs: &[Address],
         now_secs: i64,
     ) -> Result<TickReport, DeliverError> {
         let cfg = self.cfg.clone();
         let at = rfc3339(now_secs);
         let mut report = TickReport::default();
 
-        for who in addrs {
+        // ⓪ 谁有信 —— **问库，不问调用方**（理由见 `who_has_mail` 的文档）
+        let addrs = who_has_mail(db, &at)?;
+
+        for who in &addrs {
             let key = who.key();
 
             // ① 忙 ⇒ 只记一笔，别的什么都不做

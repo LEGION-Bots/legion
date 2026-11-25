@@ -140,6 +140,59 @@ impl From<ReadError> for DeliverError {
     }
 }
 
+// ────────────────── ⓪ 谁该被叫醒 ──────────────────
+
+/// **谁现在有信可投** —— 泵自己问库，**不由调用方给名单**。
+///
+/// # 为什么这件事不能让调用方做
+///
+/// 上一版的 `tick(db, deliverer, addrs, now)` 把「投给谁」当参数。调用方只有
+/// 两种拿名单的办法，**两种都错，而且都不报错**：
+///
+/// | 做法 | 后果 |
+/// |---|---|
+/// | 遍历所有 profile | 没信的人也被叫醒 —— 一次 LLM turn 白烧 |
+/// | 只投「正开着的」（用户在看的） | **用户得手动切过去才收得到** ⇒ 传呼中心退化成一个传话筒 |
+///
+/// 而真正的语义是「**消息驱动行动**」：有多少封信、就醒多少个人。
+/// 这句话的仓储存量形式恰好是一句 SQL —— 不需要知道有几个人在册、谁在看谁。
+///
+/// # 口径
+///
+/// - 只取 `state = 'queued'`：投出去的（`delivered`）不该再把人叫醒
+/// - 跳过还在退避期的（`next_try_at > at`）：退避中的人第二轮不该被问第二次
+/// - `DISTINCT`：同一个人被 cc 了五封，只叫一次
+/// - 按 `addr` 升序：日志和测试要有确定顺序
+///
+/// ⚠️ 返回的地址是**规范化后的**（`Address::key()` 写进库的那份）。原样大小写
+/// 丢了 —— 但唤醒只要认得出是谁，显示用的原串在信头里。
+pub fn who_has_mail(db: &Db, at: &str) -> Result<Vec<Address>, DeliverError> {
+    if !crate::read::valid_rfc3339_utc(at) {
+        return Err(ReadError::BadSince(at.to_string()).into());
+    }
+    let at = at.to_string();
+    db.with(|c| Ok(who_has_mail_conn(c, &at)))?
+        .map_err(DeliverError::from)
+}
+
+fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError> {
+    let mut stmt = c.prepare(
+        "SELECT DISTINCT addr FROM mail_recipient
+          WHERE state = 'queued'
+            AND (next_try_at IS NULL OR next_try_at <= ?1)
+          ORDER BY addr ASC",
+    )?;
+    let iter = stmt.query_map(params![at], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for raw in iter {
+        // ⚠️ 解析失败**要报**，不能跳过。跳过的含义是「这些信永远投不出去，
+        //    而没人知道」——那就是我们一直在防的静默丢失。
+        //    这个串是 `post()` 从合法 Address 写进去的，解不出只能是库被人手改了。
+        out.push(crate::read::parse_addr(&raw?)?);
+    }
+    Ok(out)
+}
+
 // ─────────────────────── ① 打包 ───────────────────────
 
 /// 挑出这个人当前该投的一批信，**不改任何一行**。
