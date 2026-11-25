@@ -23,6 +23,13 @@
 //! api_key_secret = "magpie-key"      # ← 名字，真值在 ~/.legion/secrets/magpie-key
 //! ```
 //!
+//! ## ⚠️ `base_url` 写什么就是什么（#946）
+//!
+//! 它是**上游的完整前缀**，代码一个字不改：legion 只发 `/v1/chat/completions`
+//! 和 `/v1/models`，router 把开头的 `/v1` 剥掉、剩下那段接在你的值后面。
+//! 要不要带 `/v1` 由上游决定 —— 以前有代码“帮你补/削”，那是在猜，
+//! 换个上游就坏。规矩的完整版见 `providers.toml.example` 顶部。
+//!
 //! ⚠️ **两个都写 ⇒ [`validate`] 报错**，不是「一个优先」。
 //! 优先级会造出「我改了 `api_key`，但生效的是 `api_key_secret`」这种
 //! 查不出来的问题 —— 这个模块已经在为「同一个词三个意思」付代价了。

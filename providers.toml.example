@@ -56,7 +56,26 @@ kind = "dgc"
 # ⚠️ 改 `id` 等于让所有配了这个 provider 的 agent **回落到平台默认**
 #    （它们的 legion.toml 里存的是旧 id）。建的时候要当回事。
 #
-# ⚠️ `base_url` **不带 /v1**（带了也会被自动削掉，但写对更省事）。
+# ⚠️ `base_url` = **上游的完整前缀，代码一个字不改**（#946）
+#
+#    它是什么意思：legion 自己只发两个路径 —— `/v1/chat/completions`（对话）
+#    和 `/v1/models`（拉清单）；router 把它们开头的 `/v1` 剥掉，剩下那段
+#    接在你的值后面。所以这个值就是「`/chat/completions` 前面那一段」。
+#
+#    ⚠️ **别指望代码替你补 `/v1`**。以前会补（#902 之前），那是「猜」，
+#    换个上游就再坏一次（火山方舟 Agent Plan 的根是 `.../api/plan/v3`，
+#    没有 v1 段）。现在一律透传。
+#
+#    ⚠️ 写错的代价**可能不是报错**，是静默 200 + HTML（拿不到真回复，
+#    对话里回你一条空气泡）—— 实测 `https://tarkcloud.com/chat/completions`
+#    就是 200 text/html，而 `/v1/chat/completions` 是 403 JSON。
+#    所以 HTML 拦截和「连不上上游」的报错都会写出**实际发出的完整 URL**，
+#    看到那行就知道少什么。
+#
+#    例子：
+#      `https://api.deepseek.com/v1`  → 打 `/v1/chat/completions`  ✓
+#      `https://api.deepseek.com`     → 打 `/chat/completions`     ✗（少了 /v1）
+#      `https://ark.cn-beijing.volces.com/api/plan/v3` → 打 `.../api/plan/v3/chat/completions` ✓
 
 # 2A ── 明文（#630）
 # [[providers]]
@@ -79,7 +98,7 @@ kind = "dgc"
 # id = "openai"
 # display_name = "OpenAI"
 # kind = "custom"
-# base_url = "https://api.openai.com"
+# base_url = "https://api.openai.com/v1"
 # api_key = "sk-你的key"
 
 

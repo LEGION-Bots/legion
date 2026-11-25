@@ -484,8 +484,17 @@ fn resolve_base_url() -> DgcResult<String> {
 /// ⚠️ 去尾部 `/` 是**防双斜杠**，不是「顺手规范化」：
 /// `http://host/` + `/v1/auth/login` 会拼出 `http://host//v1/auth/login`，
 /// 有的服务端网关会把它当另一个路径 404。
-/// （跟 `LlmUpstream::new` 削 `/v1` 是同一条判据：让构造函数负责，
-///   比让每个调用方记得强。）
+///
+/// # ⚠️ 这里**只削斜杠，不碰 `/v1`**
+///
+/// `DGC_BASE_URL` 的语义就是「`/v1` 前那段根」：所有控制面路径
+/// （`/v1/auth/login`、`/v1/llm/token`、`/v1/llm/available-models`、
+/// `/v1/web-search/search`）都在调用处硬拼 `/v1/...`。
+/// 如果哪天有人把它配成带 `/v1` 的，会拼出 `/v1/v1/...` 404 ——
+/// 报错里写着完整 URL，一眼能看出来。**代码不替他猜**（#946）。
+///
+/// ⚠️ 历史：这里以前的注释说「跟 `LlmUpstream::new` 削 `/v1` 是同一条判据」——
+/// 那句在 #902 之后就不成立了（那里现在也只削尾部斜杠），已改。
 fn normalize_base_url(raw: &str) -> Option<String> {
     let t = raw.trim();
     if t.is_empty() {

@@ -1656,38 +1656,6 @@ impl AgentHost for IdesAgentHost {
 
 // ============ 组装细节 ============
 
-/// 让 `base_url` 以 `/v1` 结尾（给 `ChatClient` 用，它只会再拼 `/chat/completions`）。
-///
-/// # 为什么需要这个函数（#632）
-///
-/// `ChatClient` 的契约是「base_url 里已经含到 `/v1` 为止」。dgc 下发的地址
-/// （`https://…/llm-gw`）**不含** —— 少了它，请求会落到 New API 的 SPA 兜底
-/// （`200 + text/html`），而流式解析器会把 HTML 当 SSE 读成 **0 个事件** ⇒
-/// `Ok(空回复)` ⇒ agent 静默回空气泡，**全程没有任何错误**。
-///
-/// # 为什么不能简单 `format!("{b}/v1")`
-///
-/// 上游地址不一定没有 `/v1`（其他 provider 可能自带）。重复加成
-/// `/v1/v1/chat/completions` 一样是 404。所以要**先判断**。
-///
-/// ⚠️ 大小写与多重斜杠都要认（`/V1`、`/v1/`）—— 这不是洁癖：配置是人手写的，
-/// 写歪一种是常态，而写歪的后果是**静默空回复**（见上），排查成本极高。
-///
-/// # ⚠️ 跟 `llm_router::strip_v1()` 方向相反，别合并
-///
-/// | 函数 | 做什么 | 为什么 |
-/// |---|---|---|
-/// | `llm_router::strip_v1()` | **削掉**尾部 `/v1` | 转发时 `path` 自带 `/v1` |
-/// | `with_v1()`（本函数） | **补上**尾部 `/v1` | SDK 只拼 `/chat/completions` |
-fn with_v1(raw: String) -> String {
-    let base = raw.trim().trim_end_matches('/');
-    if base.to_ascii_lowercase().ends_with("/v1") {
-        base.to_string()
-    } else {
-        format!("{base}/v1")
-    }
-}
-
 /// `x-ides-agent` 的值能不能发出去（可见 ASCII、无空格）。
 ///
 /// 判据跟 ides-core 的 `validate_agent_tag` **同一条**（`0x21..=0x7E`），
@@ -1769,27 +1737,29 @@ fn build_llm(
         // `llm_endpoint()` 给的已经是 `http://127.0.0.1:PORT/v1`（带 /v1）。
         Some(ep) => (ep.base_url, ep.api_key),
         None => (
-            // ⭐⭐ **必须补 `/v1`**（#632）—— 这是「agent 静默空回复」的根因。
+            // ⭐ **原样用 dgc 下发的 `base_url`，一个字节都不加工**（#946，2026-11-25）
             //
-            // `ChatClient` 只会在 base_url 后面拼 `/chat/completions`，
-            // **它不知道 `/v1` 该不该有**。而 dgc 下发的 base_url 是
-            // `https://…/llm-gw`（**不含 `/v1`**，见 `normalize_base_url`）。
+            // # 这里以前有 `with_v1()` 会「帮」它补 `/v1`（#632）
             //
-            // 少一个 `/v1` 的后果**不是 404**：
-            // New API 的 `NoRoute` 兜底会把**任何非 /v1、/api 前缀的路径**
-            // 返回 SPA 首页（`200 + text/html`）。而流式解析器会把这页 HTML
-            // 当成 SSE 读 —— 里面没有 `data:` 行 ⇒ **0 个事件** ⇒
-            // `Ok(空回复)` ⇒ agent 静默回一条空气泡，**全程无错误**。
+            // 那时候 dgc 下发的是 `https://…/llm-gw`（**不含** `/v1`），
+            // 而 `ChatClient` 只会在 base_url 后面拼 `/chat/completions`，
+            // 于是请求落到 New API 的 SPA 兜底（`200 + text/html`）⇒ 流式解析器
+            // 把 HTML 当 SSE 读成 0 个事件 ⇒ `Ok(空回复)` ⇒ agent 静默空回复。
             //
-            // ⚠️ 这个坑极难查：`200` 看起来是成功的，日志里也只有
-            //    非流式路径（REM 提炼）会报 serde 失败，流式那条完全静默。
-            //    见 #632 的完整调查报告。
+            // 补 `/v1` **修对了现象，但修错了层**：它在猜测网关的路径形状，
+            // 而这个形状只有下发方知道。正确的修法是 dgc 下发**完整前缀**
+            // （`…/llm-gw/v1`，同 OpenAI SDK 的 `base_url` 惯例），
+            // 而在 dgc 侧修正（ten 的 `digitego-cloud de6fe24`：下发
+            // `…/llm-gw/v1` + 启动时末位不是 `/v1` 就 WARN）。
             //
-            // ⚠️ 别跟 `llm_router::strip_v1()` 搞混 —— **方向相反**：
-            //    那边是转发前**削掉**（因为转发的 `path` 自带 `/v1`），
-            //    这里是交给 SDK 前**补上**（因为 SDK 只拼 `/chat/completions`）。
-            //    两处都不能省，判据不同。
-            with_v1(creds.base_url),
+            // ⇒ 现在一律透传。如果 dgc 哪天又下发错，**客户端不会在这里把它
+            // 悄悄“修好”**，而是直接错在上游 —— 看到的就是上游原话。
+            //
+            // ⚠️ 「削」也不能做：`ChatClient` 要的是「能直接拼
+            // `/chat/completions` 的前缀」，形式约定由下发方保证 —— 客户端
+            // 任何一个 `format!("{base}/v1")` 或 `trim_end_matches("/v1")`
+            // 都是在替别人擦屁股，下次换个网关就再坏一次。
+            creds.base_url,
             creds.api_key,
         ),
     };
@@ -2385,74 +2355,6 @@ impl legion_core::ports::ProcessNotifier for HostProcessNotifier {
         };
 
         runtime.submit(Input::system(notice.message()));
-    }
-}
-
-#[cfg(test)]
-mod url_v1_tests {
-    use super::with_v1;
-
-    /// #632：`ChatClient` 只拼 `/chat/completions`，所以 base_url 必须以 `/v1` 结尾。
-    ///
-    /// ⚠️ 这些 case 不是「格式洁癖」：漏一个 `/v1` 的后果是请求落到 New API 的
-    /// SPA 兜底（`200 + HTML`）⇒ 流式解析成 0 事件 ⇒ **agent 静默空回复**，
-    /// 全程没有任何错误。排查成本极高，所以用测试钉死。
-    #[test]
-    fn 补上缺失的_v1() {
-        assert_eq!(
-            super::with_v1("https://x/llm-gw".into()),
-            "https://x/llm-gw/v1"
-        );
-    }
-
-    #[test]
-    fn 已经带_v1_的不重复加() {
-        assert_eq!(
-            super::with_v1("https://x/llm-gw/v1".into()),
-            "https://x/llm-gw/v1"
-        );
-    }
-
-    #[test]
-    fn 尾部斜杠要先削掉再判() {
-        assert_eq!(
-            super::with_v1("https://x/llm-gw/".into()),
-            "https://x/llm-gw/v1"
-        );
-        assert_eq!(
-            super::with_v1("https://x/llm-gw/v1/".into()),
-            "https://x/llm-gw/v1"
-        );
-    }
-
-    /// 配置是人手写的，`/V1` 这种大小写写歪是常态 —— 写歪的后果是静默空回复。
-    #[test]
-    fn 大写_v1_也认() {
-        assert_eq!(
-            super::with_v1("https://x/llm-gw/V1".into()),
-            "https://x/llm-gw/V1"
-        );
-    }
-
-    #[test]
-    fn 前后空白要吃掉() {
-        assert_eq!(
-            super::with_v1("  https://x/llm-gw  ".into()),
-            "https://x/llm-gw/v1"
-        );
-    }
-
-    /// ⚠️ 反向判据：**绝对不能**产出 `/v1/v1`。
-    /// 那会让本来正确的地址变 404 —— 修一个 bug 造一个 bug。
-    #[test]
-    fn 绝不产出双重_v1() {
-        for raw in ["https://x/v1", "https://x/v1/", "https://x/V1"] {
-            let out = with_v1(raw.into());
-            assert!(
-                !out.to_ascii_lowercase().contains("/v1/v1"),
-                "{raw} -> {out} 出现了双重 /v1"
-            );
-        }
     }
 }
 

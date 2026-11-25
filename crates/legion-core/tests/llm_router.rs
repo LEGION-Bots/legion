@@ -2,7 +2,7 @@
 //!
 //! ## 为什么不只测纯函数
 //!
-//! `llm_router.rs` 里那几条单测只证明「路径判断对」「/v1 只削一次」。
+//! `llm_router.rs` 里那几条单测只证明「路径判断对」「拼出来的 URL 是什么」。
 //! 但这一步的**验收判据是负向的**：
 //!
 //! > legion 行为跟现在完全一样。任何差异都是 bug。
@@ -180,8 +180,8 @@ fn router_server(upstream_port: u16) -> Server {
         llm: Some(Arc::new(
             LlmUpstream::new(
                 DEFAULT_PROVIDER_ID,
-                // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
-                //    验「构造函数自动削掉」这条在**集成路径上**也成立
+                // ⚠️ 故意带 `/v1` —— 它**原样留着**（#902 / #946 起不削），
+                //    所以上游收到的就是 `/v1/chat/completions`
                 format!("http://127.0.0.1:{upstream_port}/v1"),
                 UPSTREAM_KEY,
                 INBOUND_TOKEN,
@@ -701,6 +701,11 @@ fn write_chunk(s: &mut TcpStream, payload: &str) {
 /// | `LlmUpstream::new` 里不削 `/v1` | `forwards_body_to_upstream_and_returns_it` | 上游收到 `/v1/v1/chat/completions` |
 /// | 转发 `up.inbound_token` 而不是 `up.api_key` | `injects_upstream_key_and_never_leaks_client_token` | 「上游必须收到真 key」 |
 ///
+/// ⚠️ 第二行**现在重现不了**（#902 / #946 之后 `new` 压根不碰 `/v1`）——
+/// 它是有日期的事实记录（2026-11-15 当时确实削），不是今天的行为说明。
+/// 今天对应的负向验证是：删掉 [`upstream_url`] 里的 `strip_prefix("/v1")`
+/// ⇒ 上游收到 `/v1/v1/chat/completions`（同理，也是“猜”的错）。
+///
 /// 将来改这块时，**至少把第一条重跑一遍** —— 流式是最容易惄惄退化的那个。
 #[allow(dead_code)]
 fn negative_verification_playbook() {}
@@ -1207,6 +1212,36 @@ fn html_from_upstream_becomes_explicit_error() {
         }
         other => panic!("期望状态码错误，实际是 {other:?}"),
     }
+
+    srv.stop();
+}
+
+/// ⭐ 报错必须写出**实际发出的完整 URL**（#946）。
+///
+/// 这是「不替用户擦屁股」的后半句：既然不剥不补，就得让人一眼看到自己填的
+/// base_url 把请求带到了哪个地址 —— 只说「上游返回了 HTML」，用户仍然不知道
+/// 少的是一段 `/v1`、还是网关整个指错了。URL 自己说话，不用猜。
+#[test]
+fn html_guard_reports_the_actual_upstream_url() {
+    let (up_port, _seen) = fake_upstream(|_, s| {
+        response_with_ct(
+            s,
+            "200 OK",
+            "text/html; charset=utf-8",
+            "<!doctype html><html></html>",
+        )
+    });
+    let srv = router_server(up_port);
+
+    let (status, _ct, body) = post_completions_allow_error(&srv, INBOUND_TOKEN, "{}");
+    assert_eq!(status, 502, "200 + HTML 应转成 502，实际 {status}：{body}");
+
+    // base 是 `http://127.0.0.1:{up_port}/v1`，path 自己带 `/v1` ⇒ 丢掉 path 那个。
+    let expected = format!("http://127.0.0.1:{up_port}/v1/chat/completions");
+    assert!(
+        body.contains(&expected),
+        "报错里必须写出实际发出的 URL（{expected}），实际正文：{body}"
+    );
 
     srv.stop();
 }

@@ -475,14 +475,28 @@ impl AvailableModels {
 ///
 /// # 参数
 ///
-/// - `base_url` —— `DGC_BASE_URL`，**不带 `/v1`**（`dgc_account` 里同一条约定）
+/// - `base_url` —— `DGC_BASE_URL`，**原样用，一个字不改**（#946）。
+///   约定是「不含 `/v1` 的根」，所以这里直接拼 `/v1/llm/available-models`。
+///   如果配了带 `/v1` 的，会拼出 `/v1/v1/…` —— 报错里写着完整 URL，
+///   一眼就能看出来（约定由 `DGC_BASE_URL` 自己的文档负责，代码不替它猜）。
 pub fn fetch_available(
     base_url: &str,
     jwt: &str,
     timeout: std::time::Duration,
 ) -> Result<AvailableModels, String> {
-    let root = strip_v1(base_url);
-    if root.trim().is_empty() {
+    // ⭐ **不削 `/v1`，也不补**（#946，2026-11-25）。
+    //
+    // 这里以前有一段 `strip_v1()` 会把尾部的 `/v1` 削掉再拼 `/v1/llm/…`，
+    // 理由是「`DGC_BASE_URL` 不带 `/v1`」。但那是在**猜**：
+    // 同一个 `DGC_BASE_URL` 在 dgc 服务器的其他调用点（`dgc_account::call`）
+    // 是直接 `{base}/v1/...`，两条路会漂。
+    //
+    // 现在的规矩：`DGC_BASE_URL` 就是「`/v1` 前那段根」，所有控制面路径
+    // 统一拼 `/v1/...`。一个基址一个语义，grep 一次查得全。
+    //
+    // ⚠️ 尾部斜杠还是要削 —— 否则会拼出 `https://x//v1/llm/…`。
+    let root = base_url.trim().trim_end_matches('/');
+    if root.is_empty() {
         return Err("没有 DGC_BASE_URL ⇒ 拉不到商品清单".to_string());
     }
     let url = format!("{root}/v1/llm/available-models");
@@ -594,31 +608,6 @@ pub fn parse_available(body: &str) -> Result<AvailableModels, String> {
             .unwrap_or_default()
             .to_string(),
     })
-}
-
-/// 削掉尾部 `/v1`（可能多个斜杠 / 大写），**只给 [`fetch_available`] 用**。
-///
-/// # ⚠️ 这跟用户 provider 的 `base_url` **不是同一条约定**（#902）
-///
-/// 用户 provider 的地址现在是「完整前缀，不削不补」（见 [`fetch_from`]）。
-/// 而 [`fetch_available`] 打的是 **dgc 自己的** `{DGC_BASE_URL}/v1/llm/available-models`
-/// —— 那个 `/v1` 是平台内部 API 的固定路径，不是用户能配的。
-///
-/// 不要把这个函数再拿去做用户 `base_url` 的规整：那正是 #902 的病根。
-fn strip_v1(raw: &str) -> String {
-    let mut base = raw.trim().trim_end_matches('/').to_string();
-    loop {
-        let trimmed = base
-            .trim_end_matches('/')
-            .trim_end_matches("/v1")
-            .trim_end_matches("/V1")
-            .to_string();
-        if trimmed == base {
-            break;
-        }
-        base = trimmed;
-    }
-    base
 }
 
 #[cfg(test)]
@@ -842,16 +831,6 @@ mod tests {
             .collect();
         assert!(!names.iter().any(|n| n.contains("tmp")), "残留：{names:?}");
     }
-
-    #[test]
-    fn 削_v1_两种写法都对() {
-        assert_eq!(strip_v1("http://x:1/v1"), "http://x:1");
-        assert_eq!(strip_v1("http://x:1/v1/"), "http://x:1");
-        assert_eq!(strip_v1("http://x:1"), "http://x:1");
-        assert_eq!(strip_v1("http://x:1/V1"), "http://x:1");
-        // 中间的不动（否则把路径名削了）
-        assert_eq!(strip_v1("http://x:1/v1/proxy"), "http://x:1/v1/proxy");
-    }
 }
 
 #[cfg(test)]
@@ -955,8 +934,8 @@ mod fetch_tests {
     /// `https://ark.cn-beijing.volces.com/api/plan/v3` —— 路径里没有 v1 段。
     ///
     /// 以前这里会拼成 `.../api/plan/v3/v1/models`（必 404），而用户填带 `/v1`
-    /// 的又被 `strip_v1` 削掉再补回去 —— **两条路通到同一个 404**，
-    /// 用户改配置绕不过去，只能改代码。
+    /// 的又被当时那个 `strip_v1`（**#946 已删**）削掉再补回去
+    /// —— **两条路通到同一个 404**，用户改配置绕不过去，只能改代码。
     #[test]
     fn 地址里没有_v1_段时不能自己补_v1() {
         let (port, seen) = fake_models_server(
@@ -1134,6 +1113,59 @@ mod fetch_tests {
     fn 没配_base_url_时明确报错() {
         let e = fetch_from("p", "", "k", std::time::Duration::from_secs(1)).unwrap_err();
         assert!(e.contains("没有 base_url"), "实际：{e}");
+    }
+
+    /// ⭐ #946：`fetch_available` 的 `base_url` **原样用，不削 `/v1`**。
+    ///
+    /// 这条是**负向**判据 —— 钉住「不再有 `strip_v1`」这个契约：
+    /// 以前先把尾部 `/v1` 削掉再拼，于是 `DGC_BASE_URL` 写不写 `/v1`
+    /// 结果都一样（那是「猜」）；现在写什么就拼什么。
+    #[test]
+    fn available_的_base_url_一个字不改() {
+        let (port, seen) = fake_models_server("200 OK", r#"{"models":[{"model":"m1"}]}"#);
+
+        // ① 约定形态：根 + `/v1/llm/available-models`
+        let got = fetch_available(
+            &format!("http://127.0.0.1:{port}"),
+            "jwt-test",
+            std::time::Duration::from_secs(5),
+        )
+        .expect("该拉到");
+        assert_eq!(got.models.len(), 1);
+
+        // ② 带 `/v1` 的会被**原样**拼成 `/v1/v1/…` —— 故意不「修」它。
+        let _ = fetch_available(
+            &format!("http://127.0.0.1:{port}/v1"),
+            "jwt-test",
+            std::time::Duration::from_secs(5),
+        );
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "两次请求都该发出去");
+        assert_eq!(
+            seen[0].request_line, "GET /v1/llm/available-models HTTP/1.1",
+            "路径不对"
+        );
+        assert_eq!(
+            seen[1].request_line, "GET /v1/v1/llm/available-models HTTP/1.1",
+            "带 /v1 的 base 被削了 ⇒ `strip_v1` 又回来了（#946 明令删掉的东西）"
+        );
+    }
+
+    /// 尾部斜杠还是要削 —— 否则会拼出 `//v1/llm/…`。
+    #[test]
+    fn available_尾部斜杠要削() {
+        let (port, seen) = fake_models_server("200 OK", r#"{"models":[{"model":"m1"}]}"#);
+        let _ = fetch_available(
+            &format!("http://127.0.0.1:{port}///"),
+            "jwt-test",
+            std::time::Duration::from_secs(5),
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0].request_line, "GET /v1/llm/available-models HTTP/1.1",
+            "尾部斜杠没削 ⇒ 拼出了 `///v1/`"
+        );
     }
 }
 
