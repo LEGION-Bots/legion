@@ -1203,8 +1203,12 @@ mod tests {
                     "billing": {
                         "credits": 0,
                         "balance": 97,
-                        "free": false,
-                        "reason": "10 分钟内相同查询，不重复计费"
+                        // ⚠️ 与 dgc 权威一致（`services/datapro/billing.py`）：
+                        //    `credits == 0` 时 dgc **一定**回 `free: true`，文案也是原文。
+                        //    别在这里编文案 —— 编了就等于拿编的那句做断言，
+                        //    真文案改了测试也不会红。
+                        "free": true,
+                        "reason": "同一幂等窗口内已扣过，本次不重复扣费"
                     }
                 })
                 .to_string(),
@@ -1219,7 +1223,7 @@ mod tests {
                 "该如实说没扣：{billing}"
             );
             assert!(
-                billing.contains("不重复计费"),
+                billing.contains("本次不重复扣费"),
                 "⚠️ 不说 reason，用户会以为「免费」或「计费坏了」：{billing}"
             );
         });
