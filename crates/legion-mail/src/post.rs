@@ -135,6 +135,24 @@ impl Role {
 /// 它们要么是 reaction、要么就是「什么都不做」，**本来就不该产生消息**。
 /// 给它们开一个枚举值，等于给「收到」发一张通行证 —— 而「不产生新信息的回信不许发」
 /// 正是靠「收到没有出口」兜住的。
+/// 串的状态字面量 —— **唯一的两处真相**。
+///
+/// # ⚠️ 为什么要有常量
+///
+/// 「泵只投"开着且要回答"的信」这条判据，落在 SQL 里一共四个字面量：
+///
+/// | 判据 | 出现在 |
+/// |---|---|
+/// | `disposition = 'reply'` | `read::pending_at` + `deliver::who_has_mail` |
+/// | `state = 'open'` | 同上两处 |
+///
+/// 各写一份字面量就是四处真相 —— 改一处不改其余三处，**测试全绿、行为全变**。
+/// 那正是这个 crate 一直在治的一类病（成对的东西没成对写）。
+/// 现在两处 SQL 都绑参数，值只来自 `Disposition::Reply.as_str()` 和这两个常量。
+pub const THREAD_OPEN: &str = "open";
+/// 见 [`THREAD_OPEN`]。`post()` 在 `Disposition::Out` 时写它。
+pub const THREAD_CLOSED: &str = "closed";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
     Reply,
@@ -669,9 +687,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     if closed_thread_now {
         tx.execute(
             "UPDATE mail_thread
-                SET last_at = ?1, msg_count = msg_count + 1, state = 'closed', closed_at = ?1
+                SET last_at = ?1, msg_count = msg_count + 1, state = ?3, closed_at = ?1
               WHERE id = ?2",
-            params![ts, thread_id],
+            params![ts, thread_id, THREAD_CLOSED],
         )?;
     } else {
         tx.execute(

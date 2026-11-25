@@ -578,25 +578,35 @@ fn pending_conn(
                JOIN mail_message m ON m.id = r.message_id
                JOIN mail_thread  t ON t.id = m.thread_id
               WHERE r.addr = ?1 AND r.state = 'queued'
-                AND m.disposition = 'reply'
-                AND t.state = 'open'
+                -- ⚠ 这两个值不许写成字面量：改一处不改其余三处，测试全绿、行为全变
+                AND m.disposition = ?4
+                AND t.state = ?5
                 AND (r.next_try_at IS NULL OR r.next_try_at <= ?3)
               ORDER BY m.created_at ASC, m.id ASC
               LIMIT ?2",
         )?;
-        let iter = stmt.query_map(params![addr_key, limit, at], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            ))
-        })?;
+        let iter = stmt.query_map(
+            params![
+                addr_key,
+                limit,
+                at,
+                crate::post::Disposition::Reply.as_str(),
+                crate::post::THREAD_OPEN
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                ))
+            },
+        )?;
         let mut out = Vec::new();
         for it in iter {
             let (mid, tid, a, subj, from_raw, created, attempts, next_try, err) = it?;

@@ -193,13 +193,22 @@ fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError
            JOIN mail_message m ON m.id = r.message_id
            JOIN mail_thread  t ON t.id = m.thread_id
           WHERE r.state = 'queued'
-            AND m.disposition = 'reply'
-            AND t.state = 'open'
+            -- ⚠ 这两个值不许写成字面量（见 `post::THREAD_OPEN`）
+            AND m.disposition = ?3
+            AND t.state = ?4
             AND r.addr LIKE ?2
             AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
           ORDER BY r.addr ASC",
     )?;
-    let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
+    let iter = stmt.query_map(
+        params![
+            at,
+            local_suffix,
+            crate::post::Disposition::Reply.as_str(),
+            crate::post::THREAD_OPEN
+        ],
+        |r| r.get::<_, String>(0),
+    )?;
     let mut out = Vec::new();
     for raw in iter {
         // ⚠️ 解析失败**要报**，不能跳过。跳过的含义是「这些信永远投不出去，
