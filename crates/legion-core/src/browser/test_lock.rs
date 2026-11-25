@@ -180,6 +180,27 @@ mod tests {
     ///
     /// `0` ⇒ 系统在**同一次 bind 里**原子地挑一个空闲端口：没有 TOCTOU 窗口，
     /// 也不会和任何进程撞。判据一字未改 —— 仍然验「持有期间别人拿不到」。
+    ///
+    /// # ⚠️ 上面第三行是**假的**（2026-11-25 被 CI 打脸，`#866` 的第三次复发）
+    ///
+    /// 「随机端口没人抢」这句话只对了一半：`0` 让系统从**临时端口段**
+    /// （Linux 32768–60999）里挑一个，而同一套测试里的其它 1044 个测试
+    /// 正在并发跑，**任何 outbound 连接都会从这个段里拿端口**。
+    ///
+    /// 真实事故（run 7825）：
+    ///
+    /// ```
+    /// panicked at test_lock.rs:202: 锁放掉之后端口 34001 应该能被重新绑上
+    /// ```
+    ///
+    /// `34001` 就在临时端口段里。drop 到 rebind 之间被别的测试的 outbound
+    /// 连接抢走 ⇒ 这条断言红。**窗口从「TOCTOU bind」变成了「drop 后重绑」**，
+    /// 事情的形状没变。
+    ///
+    /// 修法：不再用裸 `bind` 验「能不能再拿到」，改用 `acquire_at(port, 5s)`
+    /// —— 它本来就有重试循环。真正要验的命题是「**能再拿到**」（否则跑完
+    /// 一轮就再也跑不了），不是「在微秒内立刻能拿到」。生产用的 9434 是固定
+    /// 端口、不在临时端口段，根本不会被抢。
     #[test]
     fn 拿着锁的时候别人拿不到() {
         // 0 = 让系统挑一个确定空闲的端口（不是“端口 0”）
@@ -197,9 +218,48 @@ mod tests {
 
         drop(first);
 
-        // 放掉之后必须能再拿到，否则「跑完一轮就再也跑不了」
-        let third = TcpListener::bind(("127.0.0.1", port));
-        assert!(third.is_ok(), "锁放掉之后端口 {port} 应该能被重新绑上");
+        // 放掉之后必须能再拿到，否则「跑完一轮就再也跑不了」。
+        //
+        // ⚠️ 用 acquire_at（带重试）而不是裸 bind：这个端口是从临时端口段挑的，
+        //    drop 之后可能被并发测试的 outbound 连接瞬抢（run 7825 实测）。
+        let third = acquire_at(port, Duration::from_secs(5));
+        assert_eq!(third.port(), port, "重拿到的不是同一个端口 ⇒ 锁没真放掉");
+    }
+
+    /// 端口被**短暂占着**时，`acquire_at` 会排队等到它放出来 —— 而不是立刻失败。
+    ///
+    /// 这是上面那条测试能稳定的**原因**：它重拿端口靠的就是这个重试循环。
+    /// 如果哪天有人把 `acquire_at` 改成「bind 一次失败就 panic」，这条立刻红。
+    ///
+    /// ⚠️ 不拿固定端口 9434 做实验（那会把 #937 引回来）。这里自己先 bind 一个
+    /// 临时端口得到的真实端口号，用 channel 递出来 —— 不靠猜、不靠碰运气。
+    #[test]
+    fn 端口被短暂占着时会排队等到放出来() {
+        use std::sync::mpsc;
+
+        let (tx, rx) = mpsc::channel::<u16>();
+        let holder = std::thread::spawn(move || {
+            let l = TcpListener::bind(("127.0.0.1", 0)).expect("挑一个空闲端口");
+            let p = l.local_addr().expect("读本地地址").port();
+            tx.send(p).expect("递出端口号");
+            std::thread::sleep(Duration::from_millis(600));
+            drop(l);
+        });
+
+        let port = rx.recv().expect("拿到被占住的端口");
+        let t0 = Instant::now();
+        let lock = acquire_at(port, Duration::from_secs(5));
+        let waited = t0.elapsed();
+
+        assert_eq!(lock.port(), port, "等到的不是被占住的那个端口");
+        assert!(
+            waited >= Duration::from_millis(400),
+            "只等了 {waited:?} 就拿到 {port} —— 第一次 bind 应该失败（它还被人占着），\
+             说明这条实验根本没造成「被别人占着」的状态，测了等于没测"
+        );
+
+        drop(lock);
+        holder.join().expect("占端口的线程应该正常结束");
     }
 
     /// `port()` 读的是 `local_addr()`，不是把入参原样返回。
