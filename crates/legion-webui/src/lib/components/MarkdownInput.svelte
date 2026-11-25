@@ -843,13 +843,18 @@
    *
    * ## 插什么
    *
-   * **裸路径纯文本**，不是附件卡。
+   * **跟「＋」同一种形态**：图片 → 图片节点，其余 → 附件卡。
    *
-   * `@` 通常是**嵌在句子里**用的（`帮我总结 @报告.md`）——
-   * 插 `read <路径>` 或插卡都会把句子拆坏：前者变成 `帮我总结 read C:/...`，
-   * 后者让 agent 拿到一张图片（卡片对 agent 是图片，不是「去读这个文件」）。
+   * ⚠️ 2026-11-25 改掉了原来「插裸路径纯文本」的做法。原来给的理由是
+   * 「插卡会把句子拆坏」—— 那条**是错的**：`attachment` 节点是
+   * `inline: true` + `atom: true`（见 `attachment.ts`），天生能跟文字混排，
+   * `帮我总结 [卡片]` 完全成立。
    *
-   * ⇒ 只把那个占位符换成路径本身，其余一个字不动。
+   * 留下的真实代价：卡片序列化成 markdown 是 `![name](href)` ——
+   * 模型看到的是图片语法而不是纯路径。但「＋」**早就在付这个代价**了
+   * （它不是图片也插卡），两个入口形态不一致只是让用户多疑惑一次。
+   *
+   * ⇒ 只把那个占位符换成节点本身，其余一个字不动。
    */
   async function pickFileForAt() {
     const snap = paletteSnap;
@@ -883,7 +888,10 @@
     dropTrigger();
 
     const picked = paths[0];
-    if (picked) api.insertText(picked);
+    if (picked) {
+      if (isImagePath(picked)) api.insertImage({ src: picked, alt: baseName(picked) });
+      else api.insertAttachment({ name: baseName(picked), href: picked });
+    }
     // ↑ 取消（空数组）= 什么都不插，`@` 已删 ⇒ 完全回到打 `@` 之前
 
     withView((view) => view.focus());
@@ -1116,11 +1124,31 @@
       if (!isRich) return;
       // ⚠️ 走 ipc 而不是 `<input type="file">`：浏览器只给 File 对象、**不给完整路径**。
       //    我们的设计是「插进去的就是那个真实文件的路径」，没路径这事就成立不了。
-      const paths = await ipc.call("pickFiles", { multiple: true });
+      let paths: string[] = [];
+      try {
+        paths = await ipc.call("pickFiles", { multiple: true });
+      } catch {
+        /*
+         * ⚠️ IPC 炸了也必须把焦点还回来（跟 `pickFileForAt` 对齐）。
+         * 不接的话这里是**未捕获的 rejection** —— 对话框已经关了、焦点留在按钮上，
+         * 用户看到的只有「我点了、什么都没发生」。
+         */
+        withView((view) => view.focus());
+        return;
+      }
       for (const p of paths) {
         if (isImagePath(p)) api.insertImage({ src: p, alt: baseName(p) });
         else api.insertAttachment({ name: baseName(p), href: p });
       }
+      /*
+       * ⭐ 取消（空数组）时上面循环一次都不跑 ⇒ **没有任何一处会调焦点**，
+       * 而浏览器点 `<button>` 时焦点已经跑到按钮上了（2026-11-25 实测：
+       * 取消后 `activeElement` 就是 `button[aria-label="添加文件"]`）。
+       *
+       * 选中文件时这条是**冗余的**（`insertAttachment` / `insertImage` 内部各自
+       * 调了 `view.focus()`），但取消那条路不是 —— 两条都得通，所以统一在这里收。
+       */
+      withView((view) => view.focus());
     },
   };
 
