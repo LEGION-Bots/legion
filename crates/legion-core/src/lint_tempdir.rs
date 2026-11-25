@@ -142,7 +142,21 @@ struct Stats {
 ///
 /// **漏掉一半以上但没漏光**的抖动（比如 20 个文件只扫到 8 个）。那需要按目录指纹比对，
 /// 不在本闸门承诺范围 —— 写在这里，免得下一个人把它当保证。
-const CRATE_FLOORS: &[(&str, usize, usize)] = &[("legion-core", 20, 5), ("legion-ides", 25, 20)];
+///
+/// # `legion-mail` 的 `temp_dir()` 下限为什么是 0
+///
+/// 它 2026-11-25 进 main（#1002）时是 **6 files / 0 sites** —— 那 6 个 `tests/*.rs`
+/// 全用内存库，一个临时目录都不落。下限只能写 0，于是**第二道断言对它暂时是空转**
+/// （`sites >= 0` 恒真）：它现在只靠第一道（`files >= 3`）防整个漏扫。
+///
+/// 这不是漏填，是它此刻的事实。哪天它开始落临时目录，把 0 抬到实测值的一半。
+///
+/// ⚠️ 别为了「好看」填一个大于 0 的数 —— 那会立刻红，然后有人把它调回 0。
+const CRATE_FLOORS: &[(&str, usize, usize)] = &[
+    ("legion-core", 20, 5),
+    ("legion-ides", 25, 20),
+    ("legion-mail", 3, 0),
+];
 
 struct Violation {
     /// 相对仓库根的路径（`crates/xxx/tests/yyy.rs`）。
