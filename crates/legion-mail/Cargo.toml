@@ -1,0 +1,21 @@
+[package]
+name = "legion-mail"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+description = "传呼中心（邮局）：地址原语 + 落信 + 投递队列"
+
+# ⚠️ 依赖 `legion-core` 是**有意的**，不是偷懒 —— 见 crate 文档「为什么不零依赖」。
+#    判据从来不是「零依赖」，是 **`cargo test -p legion-mail` 能不能单跑**
+#    （不起 legion、不开窗口、不碰 UI）。依赖 legion-core 之后这条仍然成立，
+#    因为 legion-core 本身不依赖 tauri（AGENTS.md 铁律）。
+#
+#    真要零依赖的代价：`_schema` 记账表 + 事务 + 版本检查要在这里抄第二份，
+#    然后两份必然漂 —— 那是把「编译期就能发现」变成「运行时才发现」。
+[dependencies]
+legion-core = { path = "../legion-core" }
+# ⚠️ 版本必须跟 legion-core 一致（同一份 Cargo.lock 条目，不会编两遍）
+rusqlite = { version = "0.40.2", features = ["bundled"] }

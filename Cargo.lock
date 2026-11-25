@@ -2631,6 +2631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "legion-mail"
+version = "0.5.2"
+dependencies = [
+ "legion-core",
+ "rusqlite",
+]
+
+[[package]]
 name = "legion-webui"
 version = "0.5.2"
 dependencies = [

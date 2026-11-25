@@ -1,0 +1,53 @@
+//! **传呼中心**（邮局）—— 只做三件事：**寻址 → 落信 → 投递**。
+//!
+//! ## 它不是什么
+//!
+//! | 常见误解 | 实际 |
+//! |---|---|
+//! | 消息总线 / 事件总线 | ❌ 是**邮局**：有收件人、有信封、有投递状态 |
+//! | 历史数据源 | ❌ 是**管道**：历史留在源头（邮件服务器 / Gitea issue） |
+//! | todo 的一部分 | ❌ todo 在**外面**，它只是调 `send_msg` 的一个调用方 |
+//!
+//! ## 分层
+//!
+//! ```text
+//! adapter（可卸载的消耗品）  →  邮局（本体，进程级一份）  →  泵（投递到 agent）
+//!   微信 / 邮件 / Gitea / legion-local
+//! ```
+//!
+//! **adapter 是消息源，不是本体。** 它只负责把外部世界的东西翻译成信封；
+//! 换掉一个 adapter 不该动到邮局一行代码。
+//!
+//! ## 为什么不零依赖
+//!
+//! 设计里一度写「`legion-mail` 不依赖 `legion-core`」。核完代码之后这条不成立：
+//!
+//! | 需要什么 | 在哪 | 不依赖的代价 |
+//! |---|---|---|
+//! | `_schema` 记账表 | `legion-core::db::migrations` | 抄第二份 ⇒ 两份必然漂 |
+//! | 测试底座 `Db::open_in_memory()` | `legion-core::db` | 自己写一套建库逻辑 |
+//!
+//! **「独立可测」的判据本来是 `cargo test -p legion-mail` 能不能单跑，
+//! 不是零依赖。** 依赖 `legion-core` 之后这条仍然成立 ——
+//! 它本身不依赖 tauri（AGENTS.md 铁律），建库一行：
+//!
+//! ```text
+//! let db = Db::open_in_memory().unwrap();
+//! legion_mail::schema::migrate(&db).unwrap();
+//! ```
+//!
+//! ## 切片进度
+//!
+//! | 切片 | 内容 | 状态 |
+//! |---|---|---|
+//! | 0-1 | crate 骨架 + `MODULE`/`MIGRATIONS`/`migrate` | ✅ |
+//! | 0-2 | 地址解析（纯函数，零 IO） | ✅ |
+//! | 0-3 | 出站白名单 + channel 注册表 | ⬜ |
+//! | 0-4a | 落信：thread + message + attachment（一个事务） | ⬜ |
+//! | 0-4b | 收件人 N 行 + 可见性视图（bcc 负向验证在这） | ⬜ |
+//! | 0-5 | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
+
+pub mod address;
+pub mod schema;
+
+pub use address::{Address, AddressError, Channel, Scope};
