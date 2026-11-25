@@ -34,6 +34,7 @@
  */
 
 import type { AssistantTurn } from "$lib/chat/reducer";
+import type { LiveProcess, ProcessKind, ProcessStatus } from "$lib/processes/model";
 
 /**
  * 六个状态 —— 跟 `open-bot-avatar` 的 `AvatarState` **一一对应**。
@@ -214,4 +215,119 @@ export function withPosition(base: AgentPhase, isCurrent: boolean): AgentPhase {
  */
 export function forSidebar(phase: AgentPhase): AgentPhase {
   return phase === "thinking" ? "working" : phase;
+}
+
+// ──────────────────────────────────────────────────────────────
+// ⭐ 第二路输入：后台任务（issue #972）
+// ──────────────────────────────────────────────────────────────
+
+/**
+ * ⭐ **哪几类后台任务算「还在干活」**。
+ *
+ * ## 为什么不看时间、不看输出
+ *
+ * 判据只有一句：**它现在还在跑吗**。「跑了多久」「多久没输出」都是别的
+ * 问题（见 `processes/model.ts` 里那些软观测的注释）—— 拿它们算忙，
+ * 就是在用「看着可疑」冒充「真的在干」。
+ *
+ * ## ⚠️ `cron` / `watchdog` 不算 —— 常驻 ≠ 此刻在干
+ *
+ * 装了定时任务的 agent，它那个环会**永远在转**。那不是「它忙着」，
+ * 那是「它有个闹钟」。这跟 `livePhaseOf` 里「`done` / `blocked` 不能由
+ * `turn.status` 直推，否则几十年后还在闪」是**同一类假话**：
+ * 拿一个恒为真的量去驱动一个「此刻」的指示器。
+ *
+ * 这两个 kind 今天在 Rust 侧还**没有 spawn 点**（`processes/types.rs` 写着
+ * 「规划中」），所以这条判据现在验不出差别 —— 但它不能等 cron 落地了再想：
+ * 落地那天才改，就是「装了定时任务的人环永远转」。
+ */
+export const BACKGROUND_KINDS: readonly ProcessKind[] = ["bash", "subagent"];
+
+/**
+ * 进程状态是不是**已经结束了**（不可能再干活）。
+ *
+ * ⚠️ 后端 `list_live` 已经滤过一遍（`registry.rs` 的 `!is_terminal()`）。
+ * 前端**再判一次**不是不信任它，是为了让判据自带区分力：
+ * 一条只靠「上游会滤」才成立的断言，在单测里根本没法做负向注入
+ * —— 你没法构造「上游不滤」的那一半。
+ *
+ * 两边同源：`ProcessStatus` 五个值里 `starting` / `running` 是活着的。
+ */
+function isTerminalStatus(status: ProcessStatus): boolean {
+  return status.state !== "starting" && status.state !== "running";
+}
+
+/**
+ * ⭐ **这个 agent 还有没有后台任务在跑** —— 侧栏那道环的**第二路输入**。
+ *
+ * ## 它回答的问题
+ *
+ * 「一轮聊完了，但 `background: true` 起的那个 bash 还活着」—— 这种时候
+ * agent **还在干活**，可 `isBusy(turn)` 已经是 `false` 了。界面说它闲了，
+ * 是在说假话。
+ *
+ * ## ⚠️ 为什么带 `agentId` 而不是只判「有没有活任务」
+ *
+ * 侧栏是**一排**头像。全量拉回来的行里混着所有 agent 的任务，
+ * 判错一个字段就是「别人在跑，我也跟着转」—— 那是把别人的活算在自己头上。
+ *
+ * ## ⚠️ 为什么 `rows` 允许 `null` / `undefined`
+ *
+ * 「还没拉到」（首帧、IPC 刚失败过）和「拉到了是空的」是**两件事**：
+ * 前者是「不知道」，后者是「确定没有」。两者都返回 `false`（环不转）——
+ * 因为「不知道」时转起来就是在编；**但这不等于两者相等**，所以入参
+ * 保留 `null` 的语义、不用空数组冒充未知。
+ */
+export function hasLiveBackground(
+  rows: readonly LiveProcess[] | null | undefined,
+  agentId: string,
+): boolean {
+  if (!rows || rows.length === 0) return false;
+  return rows.some(
+    (p) =>
+      p.row.agent === agentId &&
+      !isTerminalStatus(p.row.status) &&
+      BACKGROUND_KINDS.includes(p.row.kind),
+  );
+}
+
+/**
+ * ⭐⭐ **侧栏那道环转不转** —— 两路输入的**或**。
+ *
+ * ```
+ * isBusy(turn)                       ← 一轮还在跑（老判据）
+ *        ∨
+ * hasLiveBackground(rows, agentId)   ← 后台任务还活着（本 issue 加的）
+ *        =
+ * 环转不转
+ * ```
+ *
+ * ## ⚠️⚠️ 为什么它**必须**跟 `isBusy` 分成两个名字
+ *
+ * `LiveAgentAvatar` 的 `done` / `blocked` 靠**边沿**触发（`prevBusy && !busy`）。
+ * 如果把那个边沿也改成读这个「或」，那么「一轮跑完、后台还在跑」时
+ * 它会**恒为 `true`** ⇒ `done` 那 4 秒**永远不会演**，用户失去「这一轮完了」
+ * 这个唯一的即时反馈。
+ *
+ * ⇒ 分工：
+ *
+ * | 函数 | 驱动什么 | 谁能读 |
+ * |---|---|---|
+ * | `isBusy(turn)` | `done` / `blocked` 的**边沿** | 只该由 `LiveAgentAvatar` 的内部边沿用 |
+ * | `isRingBusy(...)` | 那道**转不转的环** | 侧栏（`App.svelte`） |
+ *
+ * 这跟 `phase.ts` 现有的分层（状态层 / 位置层 `withPosition`）是同一套做法：
+ * **一个维度一个函数**，不合并成「一个更大的忙」。
+ *
+ * ## 庆祝那 4 秒里环转不转
+ *
+ * 转 —— 如果后台任务还活着。两件事不冲突：表情在庆祝「这轮完了」，
+ * 环在陈述「我手上还有活」。**都是真的**，所以都显示。
+ */
+export function isRingBusy(
+  turn: AssistantTurn | null | undefined,
+  rows: readonly LiveProcess[] | null | undefined,
+  agentId: string,
+): boolean {
+  return isBusy(turn) || hasLiveBackground(rows, agentId);
 }

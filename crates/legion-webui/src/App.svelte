@@ -76,7 +76,8 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
-import { isBusy } from "$lib/avatar/phase";
+import { isRingBusy } from "$lib/avatar/phase";
+import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
 import { cn } from "$lib/utils.js";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
@@ -178,6 +179,18 @@ const drafts = createDraftStore();
   const pinnedAgents = getPinnedAgents();
   /** 外观设置 —— 侧栏忙碌环要不要转，听这里那个「头像动画」开关（见「忙碌环」那段注释） */
   const prefs = getAvatarPrefs();
+  /**
+   * ⭐ **侧栏那道环的第二路输入**（issue #972）
+   *
+   * 「一轮跑完了，但 `background: true` 起的那个 bash 还活着」—— agent 其实
+   * 还在干活，可 `isBusy(turn)` 已经是 false 了。这个 store 每 5 秒拉一次
+   * **全部 agent** 的活任务（`agent: null`），喂给 `isRingBusy`。
+   *
+   * ⚠️ 为什么单独一条轮询、不动 `processes` 那个 store：
+   *   那个的 `agentId` 绑在当前会话上，归 t2，且面板要 1 秒 + tail。
+   *   完整理由见 `$lib/avatar/background-ring.svelte.ts` 的头注释。
+   */
+  const bgRings = createBackgroundRings();
   const orderedAgents = $derived(orderAgents(wb.agents, pinnedAgents.value));
   /** 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界 */
   const showPinDivider = $derived(
@@ -467,6 +480,15 @@ const drafts = createDraftStore();
      */
     verifyHotkeyWiring();
 
+    /*
+     * ⭐ **侧栏环的后台任务轮询**（issue #972）
+     *
+     * 就起在这里，**不放进下面那个 async IIFE**：那个里面 `loadAgents()`
+     * 失败会 `return`，而「谁还有后台任务在跑」跟「扫到几个 agent」无关 ——
+     * 没扫到 agent 时环不该转，但轮询本身没理由跟着停。
+     */
+    bgRings.start();
+
     void (async () => {
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
       //
@@ -661,6 +683,8 @@ const drafts = createDraftStore();
     unwireChanges?.();
     unwireDoc?.();
     murmur.disconnect();
+    // ⚠️ 不起就没得停；起了不停 ⇒ 关窗后还在打 IPC（issue #972）
+    bgRings.stop();
   });
 
   /* ══════════════════════════════════════════
@@ -873,7 +897,7 @@ const drafts = createDraftStore();
                   ></li>
                 {/if}
                 <Sidebar.MenuItem>
-                  {@const busy = isBusy(chat.lastAssistant(a.id))}
+                  {@const busy = isRingBusy(chat.lastAssistant(a.id), bgRings.rows, a.id)}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
                     onclick={() => {
@@ -1215,9 +1239,39 @@ const drafts = createDraftStore();
 
                         ## 什么时候转（`busy`）
 
-                        `livePhaseOf(turn) !== "idle"` —— 即 `thinking` / `working`。
+                        两路输入的**或**（`isRingBusy`，见 `phase.ts`）：
+
+                        | 输入 | 含义 |
+                        |---|---|
+                        | `isBusy(turn)` | `thinking` / `working` —— 一轮还在跑 |
+                        | `hasLiveBackground(rows, a.id)` | 这个 agent 还有 `bash` / `subagent` 后台任务活着 |
+
                         `done` / `blocked` 是**演出来的事件**（见 `LiveAgentAvatar`），
                         不是「在干活」，所以不转。
+
+                        ## ⭐ 为什么还要看后台任务（issue #972，煊 2026-11-24）
+
+                        > 左侧栏 agent item 头像，如果 agent 已经空闲，但是还有后台任务在跑，
+                        > 那么那个转圈就继续转。
+
+                        一轮聊完 ≠ 干完活：`background: true` 起的 bash 还活着时，
+                        agent **仍在干活**。只按 turn 判就会说它闲了 —— 那是假话。
+
+                        ## ⚠️ 两处不能合并（合并了 `done` 那 4 秒会没）
+
+                        `LiveAgentAvatar` 的 `done` / `blocked` 靠 **忙→不忙** 的边沿。
+                        它内部读的仍然是 **`isBusy(turn)` 一个**，**没有**改成这个「或」——
+                        否则「一轮跑完、后台还在跑」时它永远等不到那个边沿，
+                        庆祝就永远不演了。
+
+                        所以「庆祝的 4 秒里环还在转」是对的：表情在说「这轮完了」，
+                        环在说「我手上还有活」，两句都是真的。
+
+                        ## 数据从哪来
+
+                        `bgRings`（`$lib/avatar/background-ring.svelte.ts`）——每 5 秒
+                        `listProcesses({ agent: null })` 拉**全部** agent 的活任务。
+                        不是 `ChatPane` 那个 store：它的 `agentId` 绑在当前会话上。
 
                         ⚠️ 这里**不用** `LiveAgentAvatar` 内部那个降级过的 phase：
                           `forSidebar` 会把 `thinking` 变成 `working` 只是为了**画得出来**，

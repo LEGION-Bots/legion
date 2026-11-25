@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantTurn, Iter, MessagePart } from "$lib/chat/reducer";
-import { endedWith, forSidebar, isBusy, livePhaseOf, withPosition } from "./phase";
+import type { LiveProcess, ProcessKind, ProcessStatus } from "$lib/processes/model";
+import {
+  BACKGROUND_KINDS,
+  endedWith,
+  forSidebar,
+  hasLiveBackground,
+  isBusy,
+  isRingBusy,
+  livePhaseOf,
+  withPosition,
+} from "./phase";
 
 /**
  * 判据测试 —— 每条对应 `phase.ts` 里的一个分支或一个**已经被咬过**的边界。
@@ -240,5 +250,162 @@ describe("isBusy：侧栏那道忙碌环要不要转", () => {
     // done 那条表情是**事件**（4 秒），环是**状态**。两件事不能混成一件。
     const finished = turn("done", [iter(1, [text("done"), tool("done")])]);
     expect(isBusy(finished)).toBe(false);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════
+// ⭐ 第二路输入：后台任务（issue #972）
+// ══════════════════════════════════════════════════════════════════
+
+/**
+ * 造一条「活任务」—— 只改要验的那个字段，其余给最普通的真值。
+ *
+ * ⚠️ 默认值刻意选 `bash` + `running` + `agent: "t3"`：这是今天**唯一**
+ * 真实存在的形态（`fs_tools.rs` 那个 spawn 点），拿它当基准才有意义。
+ */
+function live(
+  over: {
+    agent?: string;
+    kind?: ProcessKind;
+    status?: ProcessStatus;
+    id?: string;
+  } = {},
+): LiveProcess {
+  return {
+    row: {
+      id: over.id ?? "proc_0000002a",
+      agent: over.agent ?? "t3",
+      kind: over.kind ?? "bash",
+      name: "npm run dev",
+      title: null,
+      command: "npm run dev",
+      cwd: "/tmp",
+      pid: 4242,
+      startedAt: "2026-11-25T00:00:00Z",
+      endedAt: null,
+      status: over.status ?? { state: "running" },
+      lastOutputAt: null,
+    },
+    elapsedSecs: 12,
+  };
+}
+
+describe("hasLiveBackground：这个 agent 还有没有后台任务在跑", () => {
+  it("⭐ 有 bash 在跑 ⇒ true（本 issue 的那句话）", () => {
+    expect(hasLiveBackground([live()], "t3")).toBe(true);
+  });
+
+  it("`starting` 也算在跑 —— 刚 spawn 出来还没进入 running 的那一瞬", () => {
+    // 要是只认 running，拉任务到进入 running 之间环会**闪一下停**。
+    expect(hasLiveBackground([live({ status: { state: "starting" } })], "t3")).toBe(true);
+  });
+
+  it.each([
+    ["exited", { state: "exited", code: 0 }],
+    ["failed", { state: "failed", reason: "boom" }],
+    ["killed", { state: "killed" }],
+  ] as [string, ProcessStatus][
+  ])(
+    "⚠️ 终态（%s）⇒ false —— **即使上游没滤掉，这里也不能算忙**",
+    (_name, status) => {
+      // 后端 `list_live` 确实滤了（`registry.rs:867`），但判据不能只靠
+      // 「上游一定会滤」才成立 —— 那样的断言没法做负向注入。
+      expect(hasLiveBackground([live({ status })], "t3")).toBe(false);
+    },
+  );
+
+  it.each(["cron", "watchdog"] as const)(
+    "⚠️ %s 活着 ⇒ false —— 常驻 ≠ 此刻在干",
+    (kind) => {
+      // 装了定时任务的 agent，环会**永远在转**。那是「它有个闹钟」，不是「它忙着」。
+      // 这跟「`done`/`blocked` 不能由 `turn.status` 直推」是同一类假话。
+      expect(hasLiveBackground([live({ kind })], "t3")).toBe(false);
+    },
+  );
+
+  it("`subagent` ⇒ true —— 派出去的子 agent 是实打实在干活", () => {
+    expect(hasLiveBackground([live({ kind: "subagent" })], "t3")).toBe(true);
+  });
+
+  it("⚠️ 别人的任务不点亮自己（侧栏是一排，判错一个字段就是全员假忙）", () => {
+    const rows = [live({ agent: "t1" }), live({ agent: "t2" })];
+    expect(hasLiveBackground(rows, "t3")).toBe(false);
+    // 正对照 —— 证明上面的 false 不是「函数恒返回 false」
+    expect(hasLiveBackground(rows, "t1")).toBe(true);
+  });
+
+  it("多个 agent 各自独立（验收 6）", () => {
+    const rows = [live({ agent: "t1", id: "a" }), live({ agent: "t3", id: "b" })];
+    expect(hasLiveBackground(rows, "t1")).toBe(true);
+    expect(hasLiveBackground(rows, "t3")).toBe(true);
+    expect(hasLiveBackground(rows, "t2")).toBe(false);
+  });
+
+  it("⚠️ `null` / `undefined` / 空表 ⇒ false，但**不是同一个意思**", () => {
+    // `null` = 还没拉到（不知道）；`[]` = 拉到了，确实没有。
+    // 两者都让环不转（不知道时转起来就是在编），但入参保留这个区别。
+    expect(hasLiveBackground(null, "t3")).toBe(false);
+    expect(hasLiveBackground(undefined, "t3")).toBe(false);
+    expect(hasLiveBackground([], "t3")).toBe(false);
+  });
+
+  it("⚠️ agentId 大小写敏感 —— 不许做模糊匹配", () => {
+    expect(hasLiveBackground([live({ agent: "T3" })], "t3")).toBe(false);
+  });
+
+  it("BACKGROUND_KINDS 就是那两类，不多不少", () => {
+    // 钉死集合本身：将来有人手滑加个 `cron` 进来，这条会红。
+    expect([...BACKGROUND_KINDS]).toEqual(["bash", "subagent"]);
+  });
+});
+
+describe("isRingBusy：环转不转 —— 两路输入的或", () => {
+  const busyTurn = turn("streaming", [iter(1, [thinking("streaming")])]);
+  const idleTurn = turn("done", [iter(1, [text("done")])]);
+
+  it("⭐ 验收 1：一轮空闲 + 有 bash 后台任务 ⇒ 转", () => {
+    expect(isBusy(idleTurn)).toBe(false); // 老判据说它闲
+    expect(isRingBusy(idleTurn, [live()], "t3")).toBe(true); // 新的说它还在干
+  });
+
+  it("⭐ 验收 2：任务结束了 ⇒ 不转（环转是承诺「还忙着」，转不完就是假话）", () => {
+    const ended = [live({ status: { state: "exited", code: 0 } })];
+    expect(isRingBusy(idleTurn, ended, "t3")).toBe(false);
+    // 任务从表里消失（被 reap / 后端滤掉）也是同一个结果
+    expect(isRingBusy(idleTurn, [], "t3")).toBe(false);
+  });
+
+  it("⭐⭐ 验收 3：一轮刚跑完、后台还在跑 ⇒ `isBusy` 必须是 false", () => {
+    // ⚠️ 这条守的是「done 那 4 秒照演」。`LiveAgentAvatar` 的边沿读的是 `isBusy`：
+    // 如果这里返回 true，边沿永远等不到 ⇒ 庆祝永远不演。
+    expect(isBusy(idleTurn)).toBe(false);
+    // 同时环要在转 —— 两件事同时成立，不矛盾
+    expect(isRingBusy(idleTurn, [live()], "t3")).toBe(true);
+  });
+
+  it("⭐ 验收 4：没有任何后台任务 ⇒ 跟今天逐字一致（回归）", () => {
+    // 这条是**回归护栏**：把第二路输入整个拿掉，结果必须一模一样。
+    for (const t of [null, undefined, busyTurn, idleTurn, turn("error")]) {
+      expect(isRingBusy(t, [], "t3")).toBe(isBusy(t));
+      expect(isRingBusy(t, null, "t3")).toBe(isBusy(t));
+    }
+  });
+
+  it("⭐ 验收 5：cron / watchdog 存活时环不动", () => {
+    expect(isRingBusy(idleTurn, [live({ kind: "cron" })], "t3")).toBe(false);
+    expect(isRingBusy(idleTurn, [live({ kind: "watchdog" })], "t3")).toBe(false);
+  });
+
+  it("两路都忙 / 都不忙 / 只有一路忙，四种组合", () => {
+    // 或逻辑的四行真值表 —— 漏一行就是漏一种界面行为。
+    expect(isRingBusy(busyTurn, [live()], "t3")).toBe(true);
+    expect(isRingBusy(busyTurn, [], "t3")).toBe(true);
+    expect(isRingBusy(idleTurn, [live()], "t3")).toBe(true);
+    expect(isRingBusy(idleTurn, [], "t3")).toBe(false);
+  });
+
+  it("⚠️ 别人的后台任务不会让这一轮「忙起来」", () => {
+    expect(isRingBusy(idleTurn, [live({ agent: "t1" })], "t3")).toBe(false);
+    expect(isRingBusy(busyTurn, [live({ agent: "t1" })], "t3")).toBe(true);
   });
 });
