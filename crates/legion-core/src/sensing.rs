@@ -1162,6 +1162,39 @@ pub fn sort_skills<T: SkillNamed>(items: &mut [T]) {
 /// | `time` | 每分钟 |
 ///
 /// ⇒ skills 比 mcp 稳，必须插在它前面。详 [`super::sensing_hook`]……
+/// 清单顶部的**全局 guidance**（2026-11-25）。
+///
+/// ## 为什么需要它
+///
+/// 标题那句 `read <根>/<名字>/SKILL.md` 只回答了「**去哪**读」，没回答
+/// 「**什么时候**读」。`docs/skill-spec.md` §3 把「命中」这一格写成
+/// 「agent 自己判断要不要读」—— 但实测 43 本里**只有 3 本**的首句讲了
+/// 「什么时候用」，剩下 40 本全是「是什么」。**判断依据不存在，这句就是空话。**
+///
+/// ## 对标（2026-11-25 逐家实测，一手来源见 PR）
+///
+/// | 谁 | 全局 guidance | 靠什么路由 |
+/// |---|---|---|
+/// | claude.ai | ✅ 很硬（"required first step before writing any code"）| 5 本，每本 description 写满触发场景 |
+/// | Claude Code | ❌ 没有 | `description` + 专用 `when_to_use` 字段 |
+/// | Codex CLI | ❌ 没有 | `description` 独扛（官方："Include all when-to-use information here — Not in the body"）|
+/// | legion（本行之前）| ❌ 没有 | 40 本描述里没有「什么时候」 |
+///
+/// ⇒ **别家的「不写 guidance」是配套齐全下的选择，我们不是。** 抄后半截不抄前半截，
+/// 就是让 agent 每次去翻一本写不清的书、然后挑错 —— 比不查更贵。
+///
+/// ## 成本
+///
+/// 一行 ≈ 43 字符 ≈ 15 token/轮，是清单本身（≈2400 token）的 **1/160**。
+/// 省 token 不是不写的理由。
+///
+/// ## ⚠️ 放 body 不放 title
+///
+/// title 有逐字断言锁着（[`SkillSensor`] 的测试 + #765 的格式约定），
+/// 而且改它等于给全平台换一次 prompt cache 前缀。body 首行不影响任何已有断言。
+const SKILLS_GUIDANCE: &str =
+    "\n  ⚠️ 开工前先扫一遍这份清单：对得上主题就先 read 再动手，别凭经验直接写。";
+
 pub struct SkillSensor {
     source: Arc<dyn SkillSource>,
     /// 只用于渲染标题（告诉 agent 去哪读）。**不参与任何逻辑**。
@@ -1190,6 +1223,10 @@ impl Sensor for SkillSensor {
         // ⚠️ **顺序 = `scan_groups()` 给的顺序**（= 装根的顺序）：主根在前、生态根在后。
         // 不在这里重排 —— 排序的判据只有一个地方，而这里是「组之间」，
         // 不是「组内」。
+        // ⭐ guidance 只发一次 —— 第一个非空组（主根）。生态根不重复，
+        // 它说的是「这份清单」，发两遍等于每轮白付一次（见 [`SKILLS_GUIDANCE`]）。
+        let mut guidance_emitted = false;
+
         for group in self.source.scan_groups() {
             let mut entries = group.entries;
 
@@ -1211,6 +1248,10 @@ impl Sensor for SkillSensor {
             sort_skills(&mut entries);
 
             let mut body = String::new();
+            if !guidance_emitted {
+                body.push_str(SKILLS_GUIDANCE);
+                guidance_emitted = true;
+            }
             for e in &entries {
                 if e.summary.is_empty() {
                     body.push_str(&format!("\n  - {} —（SKILL.md 没写 description）", e.name));
@@ -4059,6 +4100,133 @@ mod tests {
     }
 
     /// 渲染形状：**单 key 多行值**，根只写一次，只取首句。
+    /// ⭐⭐ **契约：清单顶部必须有一行全局 guidance**（2026-11-25）。
+    ///
+    /// ## 为什么这条测试必须有
+    ///
+    /// 改之前标题只写了 `read <根>/<名字>/SKILL.md` —— 回答的是「**去哪**读」，
+    /// 没回答「**什么时候**读」。`docs/skill-spec.md` §3 把「命中」那格写成
+    /// 「agent 自己判断要不要读」，而实测 43 本里**只有 3 本**首句讲了
+    /// 「什么时候用」，剩下 40 本全是「是什么」。**判断依据不存在，那句就是空话。**
+    ///
+    /// ## 反向验证（必做）
+    ///
+    /// 把 `body.push_str(SKILLS_GUIDANCE)` 那一行删掉 → 本测试必须红。
+    /// 实测：删掉后 `cargo test -p legion-core --lib skills_list_carries` 失败。
+    #[test]
+    fn skills_list_carries_global_guidance() {
+        let d = skill_root(&[("alpha", md("alpha", "干第一件事"))]);
+        let out = skill_sensor(d.path()).read();
+        let (key, body) = &out[0];
+
+        assert!(body.contains("开工前先扫一遍"), "清单缺 guidance：{body}");
+        assert!(
+            body.starts_with("\n  ⚠️"),
+            "guidance 必须在 body **首行**（在清单之前，不是之后）：{body:?}"
+        );
+
+        // ⚠️ title 不许动 —— 它有逐字断言锁着（#765 的格式约定 + 上面那条
+        // `skills_render_name_and_first_sentence`），而且改它等于给全平台
+        // 换一次 prompt cache 前缀。
+        assert!(!key.contains("开工前"), "guidance 不许进 title：{key}");
+    }
+
+    /// ⚠️ **guidance 只发一次**（多组场景）。
+    ///
+    /// 主根 + 生态根两本清单：guidance 说的是「这份清单」，
+    /// 发两遍 = 每轮白付一次。金额小（~45 字符），但它是**每轮**，
+    /// 而且重复行在 prompt 前缀里是无意义噪音。
+    #[test]
+    fn guidance_is_emitted_only_once_across_groups() {
+        struct TwoGroups;
+        impl SkillSource for TwoGroups {
+            fn scan(&self) -> Vec<SkillEntry> {
+                vec![SkillEntry {
+                    name: "alpha".into(),
+                    summary: "a".into(),
+                }]
+            }
+            fn scan_groups(&self) -> Vec<SkillGroup> {
+                vec![
+                    SkillGroup {
+                        label: String::new(),
+                        root: "~/.legion/skills".into(),
+                        entries: self.scan(),
+                    },
+                    SkillGroup {
+                        label: "ecosystem".into(),
+                        root: "~/.agents/skills".into(),
+                        entries: vec![SkillEntry {
+                            name: "beta".into(),
+                            summary: "b".into(),
+                        }],
+                    },
+                ]
+            }
+        }
+
+        let out = SkillSensor::new(Arc::new(TwoGroups), "~/.legion/skills").read();
+        assert_eq!(out.len(), 2, "两个非空组 ⇒ 两个 key");
+
+        let total: usize = out
+            .iter()
+            .map(|(_, b)| b.matches("开工前先扫一遍").count())
+            .sum();
+        assert_eq!(total, 1, "guidance 只能出现一次（实测 {total} 次）");
+        assert!(
+            out[0].1.contains("开工前先扫一遍"),
+            "主根那组要有：{}",
+            out[0].1
+        );
+        assert!(
+            !out[1].1.contains("开工前先扫一遍"),
+            "生态根不该重复：{}",
+            out[1].1
+        );
+    }
+
+    /// ⚠️ **空组不许「吃掉」那一次 guidance**。
+    ///
+    /// 实现里 `entries.is_empty() => continue` 在 guidance **之前**。
+    /// 如果顺序写反（先发 guidance 再判空），主根空的时候 guidance 就发进了
+    /// 一个被丢弃的组，生态根反而一个字都没有。
+    /// **新机器上 `~/.legion/skills` 完全可能是空的。**
+    #[test]
+    fn empty_main_group_does_not_swallow_guidance() {
+        struct EmptyMain;
+        impl SkillSource for EmptyMain {
+            fn scan(&self) -> Vec<SkillEntry> {
+                vec![]
+            }
+            fn scan_groups(&self) -> Vec<SkillGroup> {
+                vec![
+                    SkillGroup {
+                        label: String::new(),
+                        root: "~/.legion/skills".into(),
+                        entries: vec![],
+                    },
+                    SkillGroup {
+                        label: "ecosystem".into(),
+                        root: "~/.agents/skills".into(),
+                        entries: vec![SkillEntry {
+                            name: "beta".into(),
+                            summary: "b".into(),
+                        }],
+                    },
+                ]
+            }
+        }
+
+        let out = SkillSensor::new(Arc::new(EmptyMain), "~/.legion/skills").read();
+        assert_eq!(out.len(), 1, "空组不注入，只剩生态根");
+        assert!(out[0].0.contains("ecosystem"), "{}", out[0].0);
+        assert!(
+            out[0].1.contains("开工前先扫一遍"),
+            "唯一非空的那组必须带上 guidance：{}",
+            out[0].1
+        );
+    }
+
     #[test]
     fn skills_render_name_and_first_sentence() {
         let d = skill_root(&[
