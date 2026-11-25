@@ -228,6 +228,8 @@ export const en: Messages = {
       open: "Open…",
       reload: "Reload",
       empty: "No document yet — hit \u201cOpen…\u201d and pick a file",
+      saveAs: "Save as",
+      openAnother: "Open another…",
       openFailed: (msg) => `Failed to open: ${msg}`,
       more: "More actions",
       openInBrowser: "Open in browser",
@@ -242,7 +244,6 @@ export const en: Messages = {
     loading: "Loading…",
     unsupported: "legion can't open this format",
     openWithSystem: "Open with default app",
-    revealInFolder: "Show in folder",
     textTruncated: (total: number, limit: number) =>
       `Large file (${total.toLocaleString()} characters) — showing the first ${limit.toLocaleString()}`,
   },

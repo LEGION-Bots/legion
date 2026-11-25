@@ -1,7 +1,7 @@
 /**
  * `doc:show` 事件 → 界面 —— **`legion_show` 的最后一公里**。
  *
- * ## 这条链现在长这样（2026-11-23）
+ * ## 这条链现在长这样（2026-11-25）
  *
  * ```text
  * agent 调 legion_show({path:"报告.html"})
@@ -9,7 +9,7 @@
  *   → legion-ides::show_tool               （调 DocPresenter）
  *   → src-tauri::doc_presenter             （emit "doc:show"）
  *   → 本文件                                （按归属过滤）
- *   → docApp.open(path) + 开右栏的文档 tab
+ *   → wb.openDoc(path, editing)            （新开一格 tab / 聚焦已有的那格）
  * ```
  *
  * 前面每一段都有自己的测试；这一段断掉的表现是 **agent 说「已打开」而屏幕上什么都没有**
@@ -28,18 +28,24 @@
  * | 只在自己看的时开（当前） | t1 的报告不自动弹 —— 但它的 `toolResult` 就在聊天里，切过去一目了然 |
  *
  * 后者错得轻且可解释。
+ *
+ * ## 2026-11-25：`open` + `showApp` 两跳合成一跳（`openDoc`）
+ *
+ * 多开之前是「先 `docApp.open` 换内容，再 `openOrFocusApp` 把它摆出来」——
+ * 两个动作、两处状态。多开之后「哪一份」活在 **tab** 上，所以只剩一个动作：
+ * `openDoc(path, editing)`。顺序（先建好 tab 再激活）收进 workbench store。
  */
 
 import { ipc, type DocShowEvent, type UnlistenFn } from "$lib/ipc";
+import { DOC_VIEWER_APP_ID } from "$lib/workbench/model";
 
 /**
  * 文档 app 的 id。
  *
- * ⚠️ 必须跟 `workbench/fixtures.ts` 里那条 `id` 逐字一致 ——
- * 拼错了不会报错，表现是「内容换了但 tab 没打开」（`openTab` 找不到这个 app，
- * 就按目录里没有它处理）。`wire.test.ts` 有一条对账断言。
+ * ⚠️ 事实源在 `workbench/model.ts`（`appIdOfTarget` 也要它），这里只是
+ * **重导出**给老引用。`wire.test.ts` 有一条对账断言钉着它跟目录里那条一致。
  */
-export const DOC_APP_ID = "doc-viewer";
+export const DOC_APP_ID = DOC_VIEWER_APP_ID;
 
 /**
  * 事件名 —— **跨语言契约**，必须跟 `src-tauri/src/doc_presenter.rs` 的
@@ -54,14 +60,16 @@ export const DOC_SHOW_EVT = "doc:show";
 export type DocShowDeps = {
   /** 用户**现在**在看哪个 agent（`workbench` store 的 `activeAgentId`）。 */
   currentAgentId: () => string;
-  /** 让文档 app 看这一份（`docApp.open`）。
+  /**
+   * ⭐ **把这一份摆到用户眼前**（`workbench` store 的 `openDoc`）。
+   *
+   * 至于「新开一格还是聚焦已有的那格」，那是 store 的判据 ——
+   * 这里只管把 `(哪一份, 写哪一份)` 交下去。
    *
    * ⚠️ 第二个参数是**可写件**（PDF 的副本）—— `null` = 这份不能标注。
    * 不给默认值、不在这里回退到 `path`：那个等号就是 #943（标注写进原件）。
    */
-  open: (path: string, editing: string | null) => void;
-  /** 把文档 app 摆到用户眼前（开右栏 + 激活/新建 tab）。 */
-  showApp: () => void;
+  openDoc: (path: string, editing: string | null) => void;
 };
 
 /** `applyDocShow` 做了什么 —— 三种结果都要能说出来（静默丢弃是最难查的）。 */
@@ -69,17 +77,13 @@ export type DocShowOutcome = "opened" | "ignored-empty-path" | "ignored-other-ag
 
 /**
  * 一条事件落到界面 —— **纯逻辑**（不碰 IPC、不碰 store 实例）。
- *
- * ⚠️ 先后顺序有意义：**先换内容，再摆出来**。反过来的话，用户会先看到
- * 上一份文档、下一帧才变成新的（一闪）。
  */
 export function applyDocShow(e: DocShowEvent, deps: DocShowDeps): DocShowOutcome {
   const path = (e.path ?? "").trim();
   if (path === "") return "ignored-empty-path";
   const owner = (e.agentId ?? "").trim();
   if (owner === "" || owner !== deps.currentAgentId()) return "ignored-other-agent";
-  deps.open(path, e.editing ?? null);
-  deps.showApp();
+  deps.openDoc(path, e.editing ?? null);
   return "opened";
 }
 

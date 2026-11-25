@@ -425,7 +425,11 @@ export const zh = {
       /** 「重读」按钮（文件被 agent 改写过之后） */
       reload: "重读",
       /** 空态：怎么开始（#914：不再只有 HTML 了） */
-      empty: "还没有打开的文档 —— 点右上角「打开…」选一份文件",
+      empty: "还没有打开的文档 —— 点上面的「打开…」选一份文件",
+      /** 工具栏：另存为（把这一份复制到用户选的位置） */
+      saveAs: "另存为",
+      /** 菜单项：打开另一份（换一份文件，同一格 tab） */
+      openAnother: "打开另一份…",
       /** 读文件失败 */
       openFailed: (msg: string) => `打开失败：${msg}`,
       /** 引用了但输入框不在（必须说，否则像按钮坏了） */
@@ -460,8 +464,6 @@ export const zh = {
     unsupported: "这个格式 legion 看不了",
     /** `unsupported` 页的出口按钮（= `openWithDefault`，交给系统默认程序） */
     openWithSystem: "用系统程序打开",
-    /** `unsupported` 页的出口按钮（= `revealInFolder`，文件管理器里选中它） */
-    revealInFolder: "在文件夹里显示",
     /** 纯文本太大只渲染前面一段 —— **必须说出来**，静默截断会被当成「文件就这么点」 */
     textTruncated: (total: number, limit: number) =>
       `文件较大（${total.toLocaleString()} 字符），这里只显示前 ${limit.toLocaleString()} 字符`,

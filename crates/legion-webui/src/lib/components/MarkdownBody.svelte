@@ -286,9 +286,9 @@
               },
               onSaveAs: async (path, fileName) => {
                 try {
-                  await ipc.call("saveImageAs", { src: path, fileName });
+                  await ipc.call("saveFileAs", { src: path, fileName });
                 } catch (e) {
-                  console.error("[saveImageAs]", path, e);
+                  console.error("[saveFileAs]", path, e);
                   alert(`${t().lightbox.actionFailed}\n\n${fileName}`);
                 }
               },

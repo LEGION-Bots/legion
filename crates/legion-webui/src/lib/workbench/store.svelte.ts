@@ -21,6 +21,7 @@
 import { ipc } from "$lib/ipc";
 import type { DiscoveredAgent, GrowthInfo } from "$lib/ipc/contract";
 import {
+  appIdOfTarget,
   attachmentDelta,
   blankTab,
   closeTabById as closeTabByIdPure,
@@ -28,6 +29,7 @@ import {
   findAppTab,
   openAppInTab as openAppInTabPure,
   openCandidates,
+  openDocInTabs,
   toAgent,
   type Agent,
   type Tab,
@@ -463,6 +465,54 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * ⭐⭐ **把一份具体文件摆到用户眼前**（= agent 调了 `legion_show`，2026-11-25）。
+   *
+   * ## 它跟 `openOrFocusApp` 的区别就是这个函数存在的理由
+   *
+   * | | `openOrFocusApp(appId)` | `openDoc(path, editing)` |
+   * |---|---|---|
+   * | 参数 | 哪个 app | **哪一份文件** |
+   * | 第二份文档 | 把第一份**顶掉**（同一个 tab） | **新开一格**，第一份还在 |
+   * | 同一份再来 | 重新激活 | 激活 **+ 重读**（`seq + 1`） |
+   *
+   * ## 为什么不“每次 show 都新开一格”
+   *
+   * agent 一趟话里可能连展三份同一份报告（写完又改、又改）。每次都新开
+   * ⇒ 一堆内容几乎一样的 tab，用户得自己分辨哪个是最新的。
+   * 同一份（**路径逐字相等**）只留一格。
+   *
+   * ## 为什么不每次新开 tab 也不清理
+   *
+   * 用户要的就是「开三份能来回切」（煊 2026-11-25）。关是**人**的行为（点 ✕），
+   * 不是我们的。
+   *
+   * ## `blank` 就地变身：沿用 `openTab` 那套
+   *
+   * 人点 `＋` 开了一个空白 tab，agent 随后展示了一份 —— 把它变成那份文档，
+   * 而不是又冒一个新 tab、还得手动关掉那个空白。
+   *
+   * ⚠️ **不调 `openTab("doc-viewer")` 再改 target**：那会先造一个 app tab、
+   * 再改成 doc tab，两次 commit、两套回调。一次算完再提交。
+   */
+  function openDoc(path: string, editing: string | null): void {
+    const before = tabsOfActive();
+    const curId = activeTabByAgent[activeAgentId] ?? null;
+    const { tabs: after, focus } = openDocInTabs(
+      before,
+      path,
+      editing,
+      newTabId(),
+      curId,
+    );
+
+    // ⚠️ 顺序：**先提交内容，再激活**。反过来的话，用户会先看到上一份、
+    //    下一帧才变成新的（一闪）。
+    commitTabs(after, []);
+    activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: focus };
+    wbOpen = true;
+  }
+
+  /**
    * ⭐ **关掉一个 app 的所有 tab**（= `disable`，**软收回**）。
    *
    * 这是**事件层**的语义（`workbench/close` 带 app id）。
@@ -593,8 +643,8 @@ export function createWorkbenchStore() {
     tabsOfAgent: (agentId: string): string[] => {
       const ts = tabs[agentId] ?? [];
       return ts
-        .filter((t) => t.target.kind === "app")
-        .map((t) => (t.target.kind === "app" ? t.target.appId : ""));
+        .map((t) => appIdOfTarget(t.target))
+        .filter((id): id is string => id !== null);
     },
     // 动作（事件层：参数是 **appId**）
     selectAgent,
@@ -602,6 +652,8 @@ export function createWorkbenchStore() {
     setPaneOpen,
     openTab,
     openOrFocusApp,
+    /** ⭐ 展示**一份具体文件**（`legion_show` / 工具卡 / 「打开…」都走它） */
+    openDoc,
     closeTab,
     activateTab,
     // 动作（组件层：参数是 **tabId**）

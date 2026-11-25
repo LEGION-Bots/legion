@@ -92,6 +92,7 @@
    */
   import { ChevronLeft, Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
+  import { badgeOfTab, labelOfTab } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
@@ -118,29 +119,16 @@
 
   let { tabs, activeId, apps, onActivate, onClose, onAddBlank, onBackToChat }: Props = $props();
 
-  /** tab 上显示的名字。blank 用「新标签页」；目录里找不到就老实显示 id。 */
-  function labelOf(tab: Tab): string {
-    // ⚠️ 先存局部变量：`tab.target` 在箭头函数里取，narrowing 不跨闭包
-    const target = tab.target;
-    if (target.kind === "blank") return t().dock.blankTab;
-    const app = apps.find((a) => a.id === target.appId);
-    // ⚠️ 不编一个名字：目录里没有（被卸载）就显示 id，那是真实的标识
-    return app?.name ?? target.appId;
-  }
-
   /**
-   * tab 上那个 Badge 里的字 —— 就是启动台卡片上的同一个 `app.badge`。
+   * tab 上显示的名字 / Badge —— **判据在 `model.ts` 的纯函数里**（可单测）。
    *
-   * 有了它，人在 tab 条上一眼就能认出「这条是哪份东西」，不必读文字
-   * （两个 tab 都叫「文档」时，文字本身也分不出区别）。
-   *
-   * ⚠️ blank tab **没有** app ⇒ 返回 `null`，不编一个占位字符。
+   * ⚠️ 2026-11-25：加 doc tab 时把这两个从组件内部搬走了。
+   * 原来这里自己 `apps.find(a => a.id === target.appId)` —— 第三种 kind 进来后
+   * 它会**静默退回 appId**（三个 tab 都叫 `doc-viewer`），而组件内函数
+   * 根本写不出单测去咬住它。
    */
-  function badgeOf(tab: Tab): string | null {
-    const target = tab.target;
-    if (target.kind === "blank") return null;
-    return apps.find((a) => a.id === target.appId)?.badge ?? null;
-  }
+  const labelOf = (tab: Tab) => labelOfTab(tab, apps, t().dock.blankTab);
+  const badgeOf = (tab: Tab) => badgeOfTab(tab, apps);
 
   const addDisabled = $derived(tabs.length === 0);
   const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);

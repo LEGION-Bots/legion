@@ -43,7 +43,6 @@ import { ipc } from "$lib/ipc";
 import { t } from "$lib/i18n/index.svelte";
 import { toArrayBuffer, toUtf8Text } from "$lib/document/bytes";
 import { documentStore } from "$lib/document/store.svelte";
-import { docApp } from "$lib/document/doc-app.svelte";
 import DocViewer from "$lib/components/DocViewer.svelte";
 import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
@@ -84,6 +83,14 @@ export type ViewerEntry = {
    */
   component: Component<any, any, any>;
   /**
+   * ⚠️ 组件**自带它自己的工具栏**（pdf 的页码/缩放、txt 的换行开关……），
+   * 宿主的工具栏只有「出口」三项（外部打开 / 打开到目录 / 另存为）。
+   *
+   * 这两层**故意不合并** —— 合并等于先定一份工具栏契约，让每个 viewer 按它
+   * 声明控件、宿主统一摆。代价与「真要合并时该怎么做」写在
+   * `components/dock/DocApp.svelte` 工具栏那段，改之前先读它。
+   */
+  /**
    * 要读什么。`null` = **什么都不读**（`unsupported` 档：连字节都不需要）。
    *
    * ⚠️ `null` 和「读回来是空的」是两件事：前者是设计（这档不需要数据），
@@ -101,8 +108,13 @@ export type ViewerEntry = {
    *   同一个组件两种宿主：`DocViewer` 在右栏里必须是普通块级元素，
    *   在外部窗口里是全屏覆盖层。不给它这一格，它就只能猜 ——
    *   猜错的表现是「右栏里那份 PDF 盖住了整个应用」。
+   *
+   * @param path **这一份原件的路径**（多开后它不再是个全局单例，
+   *   由当前 tab 给）。`unsupported` 档要它才能给「用系统程序打开」。
+   *   ⚠️ 不给默认值：默认成空串的话，那个按钮会拿着 `""` 去调 IPC，
+   *   报错又报得莫名其妙。
    */
-  props: (docked: boolean) => Record<string, unknown>;
+  props: (docked: boolean, path: string) => Record<string, unknown>;
   /**
    * 数据到位了没。`false` ⇒ 这一档先显示「加载中…」，**不渲染组件**。
    *
@@ -184,7 +196,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     //    读一份 docx 进来既画不出来，又白占内存。
     load: null,
     // `docked` 决定要不要给按钮：外部窗口走 HTTP，没有 `openWithDefault` 这个 IPC
-    props: (docked) => ({ docked, path: docApp.path ?? "" }),
+    props: (docked, path) => ({ docked, path }),
     ready: () => true,
   },
 };

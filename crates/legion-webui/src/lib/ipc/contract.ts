@@ -2405,13 +2405,18 @@ export interface Commands {
    * 弹一个系统保存对话框（默认文件名 = `fileName`），用户确认后把 `src` 复制过去。
    * 用户取消 ⇒ **正常返回**（不报错）—— 取消不是失败。
    *
-   * ⚠️ 名字叫 `saveImageAs` 却不说 image：将来若要支持「导出附件」可以复用，
-   * 但现在**只给图片用**（调用方保证 src 是本地文件路径）。
+   * ## 2026-11-25 从 `saveImageAs` 改名
+   *
+   * 它一直就是「文件另存」—— 只是当时唯一的调用方是图片（lightbox 的「下载」）。
+   * 右栏工具栏的「另存为」（pdf / md / docx 全都能存）接上来之后，名字里的
+   * image 会让下一个人以为文档不能走这条路，从而**写出第二份实现**。
+   *
+   * ⚠️ 调用方保证 `src` 是一个**已经存在的绝对路径**。
    *
    * ⚠️ **远程图 / data URL 不归它管** —— 那要先 HTTP 拉取 / 解码，是另一条链路。
    * 本轮（#542）先不做，前端已经把那两种情况禁用了。
    */
-  saveImageAs: {
+  saveFileAs: {
     args: { src: string; fileName: string };
     /** 用户选定的目标路径；取消时是 `null` */
     result: string | null;
@@ -2419,7 +2424,7 @@ export interface Commands {
   /**
    * ⭐ **把字节流存成文件**（#677）—— mermaid 图导 PNG 用。
    *
-   * 跟 `saveImageAs` 的区别：那个要一个**已经存在的源文件**（`fs::copy`），
+   * 跟 `saveFileAs` 的区别：那个要一个**已经存在的源文件**（`fs::copy`），
    * 而 mermaid 是运行时的 DOM `<svg>`，磁盘上没有它。
    * PNG 得先在前端生成（canvas），再把字节交给这里写出去。
    *

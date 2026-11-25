@@ -182,11 +182,20 @@ describe("viewer 注册表：六档全接 + 取数函数（#918 第 3 步）", (
   });
 
   it("`props()` 两种宿主都调得通（docked / 整页）", () => {
+    // ⚠️ 第二个参数是**这一份的路径**（2026-11-25 多开时才加的）：
+    //    `unsupported` 档要给「用系统程序打开」的按钮，得知道是哪份。
+    //    传一个真路径而不是空串 —— 空串会让那条「不该拿空串去调 IPC」的
+    //    负向判据在表这一层就绿了，测不到。
     for (const id of Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]) {
       const entry = viewerFor(id)!;
-      expect(() => entry.props(true), `${id} docked 时 props 抛了`).not.toThrow();
-      expect(() => entry.props(false), `${id} 整页时 props 抛了`).not.toThrow();
+      expect(() => entry.props(true, "/tmp/x.pdf"), `${id} docked 时 props 抛了`).not.toThrow();
+      expect(() => entry.props(false, "/tmp/x.pdf"), `${id} 整页时 props 抛了`).not.toThrow();
     }
+  });
+
+  it("`unsupported` 的 props 把路径原样传下去（空串 = 调用方没给）", () => {
+    const p = viewerFor("unsupported")!.props(true, "/tmp/合同.docx");
+    expect(p).toMatchObject({ docked: true, path: "/tmp/合同.docx" });
   });
 });
 

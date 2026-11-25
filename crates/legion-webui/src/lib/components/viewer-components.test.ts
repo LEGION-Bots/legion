@@ -32,10 +32,17 @@ import UnsupportedView from "./UnsupportedView.svelte";
 describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
   const path = "/Users/x/合同.docx";
 
-  it("右栏（docked）⇒ 两个出口按钮都在", () => {
+  it("右栏（docked）⇒ 只给「用系统程序打开」一个按钮", () => {
+    /**
+     * ⚠️ 2026-11-25 从「两个都在」改的：宿主的工具栏已经统一了三个出口
+     * （外部打开 / 打开到目录 / 另存为），页面里再放一个「在文件夹里显示」
+     * 就是同一屏两个一样的按钮。
+     *
+     * 「用系统程序打开」**必须留** —— 工具栏里没有它，而它是这一档唯一的出路。
+     */
     const out = render(UnsupportedView, { props: { docked: true, path } }).body;
     expect(out).toContain('data-testid="unsupported-open-with-system"');
-    expect(out).toContain('data-testid="unsupported-reveal"');
+    expect(out).not.toContain('data-testid="unsupported-reveal"');
   });
 
   it("⭐ 外部窗口（docked = false）⇒ **一个按钮都不给**", () => {
@@ -160,6 +167,55 @@ const stripComments = (src: string) =>
     .join("\n");
 
 const docViewerSrc = stripComments(read("../../lib/components/DocViewer.svelte"));
+
+/**
+ * ⭐⭐ **右栏工具栏**（2026-11-25，煊给的规格）。
+ *
+ * > 最上面是工具栏：外部打开 / 打开到目录 / 另存为，这里属于所有 viewer 类型都有的，
+ * > viewer 容器内部则是每个 viewer 自己的业务逻辑。
+ *
+ * ## ⚠️ 判据用**计数**，不是「源码里有没有这个字符串」
+ *
+ * 这个文件以前栽过：只查 `{#if !docked}` 在不在，而它有三处 ⇒ 摘掉一处照样绿。
+ * 这里三个 testid 各应**恰好出现一次** —— 删掉任意一颗按钮，对应那条一定红。
+ *
+ * ## 这里测不到什么
+ *
+ * 「点了之后真弹保存框 / 真开浏览器」只有真机（或快通道里看 mock 的 console）。
+ * 这里钉的是「按钮还在不在、文件名会不会又跑回来」。
+ */
+const docAppSrc = stripComments(read("../../lib/components/dock/DocApp.svelte"));
+
+describe("DocApp 的工具栏（装修）", () => {
+  it("前提：源码真的读到了（否则下面全是假绿）", () => {
+    expect(docAppSrc.length).toBeGreaterThan(5_000);
+    expect(docAppSrc).toContain('data-testid="doc-app-bar"');
+  });
+
+  it("⭐ 三个「出口」各一颗，一颗都不能少", () => {
+    for (const id of ["doc-app-open-in-browser", "doc-app-reveal", "doc-app-save-as"]) {
+      const n = docAppSrc.split(`data-testid="${id}"`).length - 1;
+      expect(n, `工具栏里 ${id} 应恰好 1 处`).toBe(1);
+    }
+  });
+
+  it("⭐ 文件名**不在**工具栏里（tab 上已经有了，一屏两次就是重复）", () => {
+    /**
+     * `{fileName}` 现在只该出现在 `saveFileAs` 的参数里（那个形态是
+     * `{ src: loadedPath, fileName }`，不含花括号包裹），
+     * 一旦有人在模板里把它渲染出来，这条就红。
+     */
+    const rendered = docAppSrc.split("{fileName}").length - 1;
+    expect(rendered, "{fileName} 不该在模板里被渲染").toBe(0);
+  });
+
+  it("⭐ 「另存为」走 `saveFileAs`（`fs::copy`），不是把字节编成 base64 过 IPC", () => {
+    expect(docAppSrc).toContain('"saveFileAs"');
+    expect(docAppSrc).not.toContain('"saveBytesAs"');
+    // ⚠️ 存原件，不是 PDF 的标注副本
+    expect(docAppSrc).toContain("src: loadedPath");
+  });
+});
 
 describe("DocViewer 的 docked 形态闸门（装修）", () => {
   it("前提：源码真的读到了（否则下面全是假绿）", () => {

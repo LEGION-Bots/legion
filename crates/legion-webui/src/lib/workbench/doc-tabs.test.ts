@@ -1,0 +1,196 @@
+/**
+ * ⭐ **多开文档 tab** 的全部判据（2026-11-25）。
+ *
+ * ## 为什么值得单独一个文件
+ *
+ * 这个功能之前不存在的**根因**是没有地方能表达「哪一份」：右栏只有一个
+ * 「文档」app tab，`legion_show` 每次把内容换掉。所以这里的判据都是
+ * 「**tab 数量与身份**」层面的，跟渲染无关 —— 渲染那边（`dock.test.ts`）
+ * 只负责把 target 画出来。
+ *
+ * | 判据 | 错了的表现 |
+ * |---|---|
+ * | 不同路径 ⇒ 各占一格 | 第二份顶掉第一份（旧行为） |
+ * | 同一路径 ⇒ 不新增、`seq + 1` | agent 连展三次同一份 ⇒ 三个重复 tab / 或屏幕上是旧内容 |
+ * | 当前是空白 ⇒ 就地变身 | 用户点 `＋` 再让 agent 展 ⇒ 多出一个空 tab |
+ * | doc tab 算 `doc-viewer` 的实例 | 启动台把「文档」当成没开过 / MCP 引用计数算错 |
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+  appIdOfTarget,
+  badgeOfTab,
+  blankTab,
+  closeTabById,
+  docTab,
+  extOf,
+  fileNameOf,
+  findAppTab,
+  findDocTab,
+  labelOfTab,
+  openCandidates,
+  openCount,
+  openDocInTabs,
+  type Tab,
+} from "./model";
+import { WORKBENCHES } from "./fixtures";
+
+const NEW = "tab-new";
+
+describe("openDocInTabs —— 多开的全部判据", () => {
+  it("⭐ 不同路径 ⇒ 各占一格（这就是「多开」）", () => {
+    const a = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
+    expect(a.tabs).toHaveLength(1);
+    expect(a.focus).toBe("t1");
+
+    const b = openDocInTabs(a.tabs, "/tmp/b.md", null, "t2", a.focus);
+    expect(b.tabs).toHaveLength(2);
+    expect(b.focus).toBe("t2");
+    // ⚠️ 第一份**还在**，不是被换掉
+    expect(b.tabs.map((t) => (t.target.kind === "doc" ? t.target.path : null))).toEqual([
+      "/tmp/a.pdf",
+      "/tmp/b.md",
+    ]);
+  });
+
+  it("⭐ 同一路径再来 ⇒ 不新增，聚焦原那一格，seq +1", () => {
+    const a = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
+    const again = openDocInTabs(a.tabs, "/tmp/a.pdf", "/tmp/copy.pdf", NEW, null);
+
+    expect(again.tabs).toHaveLength(1);
+    expect(again.focus).toBe("t1");
+    const target = again.tabs[0].target;
+    expect(target.kind).toBe("doc");
+    if (target.kind !== "doc") throw new Error("unreachable");
+    // seq 必须推 —— 否则 agent 重写了文件，用户看到的还是旧内容
+    expect(target.seq).toBe(1);
+    // 新的副本路径要覆盖旧的（core 可能换了副本）
+    expect(target.editing).toBe("/tmp/copy.pdf");
+  });
+
+  it("同一份只推 seq，别的 tab 一格都不动", () => {
+    const a = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
+    const b = openDocInTabs(a.tabs, "/tmp/b.md", null, "t2", "t1");
+    const again = openDocInTabs(b.tabs, "/tmp/a.pdf", null, NEW, "t2");
+
+    expect(again.tabs).toHaveLength(2);
+    expect(again.focus).toBe("t1");
+    // b.md 那格的 seq 还是 0
+    const bTab = again.tabs.find((t) => t.id === "t2")!;
+    expect(bTab.target.kind === "doc" && bTab.target.seq).toBe(0);
+  });
+
+  it("当前是空白 tab ⇒ 就地变身（不新增）", () => {
+    const tabs: Tab[] = [blankTab("b1")];
+    const r = openDocInTabs(tabs, "/tmp/a.pdf", null, NEW, "b1");
+    expect(r.tabs).toHaveLength(1);
+    expect(r.focus).toBe("b1");
+    expect(r.tabs[0].target).toMatchObject({ kind: "doc", path: "/tmp/a.pdf" });
+  });
+
+  it("当前是**别的 doc tab** ⇒ 新开一格（不是替换）", () => {
+    const a = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
+    const b = openDocInTabs(a.tabs, "/tmp/b.pdf", null, NEW, "t1");
+    expect(b.tabs).toHaveLength(2);
+  });
+
+  it("路径判据是**逐字相等**：不规范化、不忽略大小写", () => {
+    const a = openDocInTabs([], "/tmp/A.pdf", null, "t1", null);
+    const b = openDocInTabs(a.tabs, "/tmp/a.pdf", null, NEW, "t1");
+    // 两个 tab —— 「看起来像同一个文件」的猜测猜错一次就是灾难
+    expect(b.tabs).toHaveLength(2);
+  });
+
+  it("`editing` 原样落进 target（null 就是不能标注，不退化成 path）", () => {
+    const r = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
+    const target = r.tabs[0].target;
+    expect(target.kind === "doc" && target.editing).toBe(null);
+  });
+});
+
+describe("doc tab 在「按 app 计」的判据里算 doc-viewer", () => {
+  const tabs: Tab[] = [docTab("d1", "/tmp/a.pdf", null), docTab("d2", "/tmp/b.md", null)];
+
+  it("appIdOfTarget：doc ⇒ doc-viewer；blank ⇒ null", () => {
+    expect(appIdOfTarget({ kind: "doc", path: "/x", editing: null, seq: 0 })).toBe("doc-viewer");
+    expect(appIdOfTarget({ kind: "blank" })).toBeNull();
+    expect(appIdOfTarget({ kind: "app", appId: "w-1" })).toBe("w-1");
+  });
+
+  it("openCount 把 doc tab 算进去（否则 MCP 引用计数与启动台都会错）", () => {
+    expect(openCount(tabs, "doc-viewer")).toBe(2);
+  });
+
+  it("findAppTab 找得到 doc tab", () => {
+    expect(findAppTab(tabs, "doc-viewer")).toBe("d1");
+  });
+
+  it("启动台候选里**没有**文档 app（已经开着）", () => {
+    const ids = openCandidates(tabs, WORKBENCHES).map((w) => w.id);
+    expect(ids).not.toContain("doc-viewer");
+  });
+
+  it("关掉一格不误伤另一格", () => {
+    const after = closeTabById(tabs, "d1");
+    expect(after.map((t) => t.id)).toEqual(["d2"]);
+  });
+});
+
+describe("findDocTab", () => {
+  it("找不到 ⇒ null（不是 0，也不是空串）", () => {
+    expect(findDocTab([], "/tmp/a.pdf")).toBeNull();
+  });
+});
+
+describe("tab 上的名字 / Badge", () => {
+  it("doc tab 显示**文件名**（多开后这是唯一能分清两个 tab 的信息）", () => {
+    const tab = docTab("d1", "/Users/x/报告 2026-11.pdf", null);
+    expect(labelOfTab(tab, WORKBENCHES, "新标签页")).toBe("报告 2026-11.pdf");
+  });
+
+  it("app tab 仍显示目录里的名字；目录里没有就显示 id（不编）", () => {
+    const app = WORKBENCHES.find((w) => w.id === "doc-viewer")!;
+    expect(labelOfTab({ id: "t", target: { kind: "app", appId: "doc-viewer" } }, WORKBENCHES, "X")).toBe(
+      app.name,
+    );
+    expect(
+      labelOfTab({ id: "t", target: { kind: "app", appId: "gone" } }, WORKBENCHES, "X"),
+    ).toBe("gone");
+  });
+
+  it("blank 用调用方给的那句（文案归 i18n）", () => {
+    expect(labelOfTab(blankTab("b"), WORKBENCHES, "新标签页")).toBe("新标签页");
+  });
+
+  it("doc tab 的 Badge 是**后缀**，不是 app 的那个字", () => {
+    expect(badgeOfTab(docTab("d", "/tmp/a.pdf", null), WORKBENCHES)).toBe("PDF");
+    expect(badgeOfTab(docTab("d", "/tmp/a.MD", null), WORKBENCHES)).toBe("MD");
+  });
+
+  it("没后缀给 `?`，不是 null（空 Badge 看起来像布局坏了）", () => {
+    expect(badgeOfTab(docTab("d", "/tmp/Makefile", null), WORKBENCHES)).toBe("?");
+  });
+
+  it("blank 的 Badge 是 null（不编占位字符）", () => {
+    expect(badgeOfTab(blankTab("b"), WORKBENCHES)).toBeNull();
+  });
+});
+
+describe("fileNameOf / extOf", () => {
+  it("两种分隔符都认（Windows 路径在 mac 上也要切对）", () => {
+    expect(fileNameOf("C:\\Users\\x\\报告.pdf")).toBe("报告.pdf");
+    expect(fileNameOf("/Users/x/报告.pdf")).toBe("报告.pdf");
+  });
+
+  it("后缀只看最后一个点", () => {
+    expect(extOf("/tmp/报告.2026.11.pdf")).toBe("pdf");
+  });
+
+  it("点开头的名字算没有后缀（`.gitignore` 不是 `gitignore` 后缀）", () => {
+    expect(extOf("/tmp/.gitignore")).toBe("");
+  });
+
+  it("目录名里的点不算后缀", () => {
+    expect(extOf("/tmp/v1.2/README")).toBe("");
+  });
+});
