@@ -9,7 +9,7 @@ use legion_mail::post::{
     post, AttachStorage, BodyStorage, Direction, NewAttachment, NewMessage, NewRecipient, Role,
 };
 use legion_mail::read::{
-    inbox, pending, read_message, InboxQuery, Mine, ReadError, MAX_INBOX_LIMIT,
+    inbox, pending, queued_count, read_message, InboxQuery, Mine, ReadError, MAX_INBOX_LIMIT,
 };
 use legion_mail::schema::migrate;
 
@@ -600,4 +600,65 @@ fn outbound_direction_survives_round_trip() {
         .unwrap()
         .unwrap();
     assert_eq!(v.direction, Direction::Out);
+}
+
+// ─────────────────── queued_count（inbox 报「还有几封没投」用）───────────────────
+
+/// 落地就是 0 —— 「没人找你」和「读不到」必须能分开。
+#[test]
+fn queued_count_is_zero_when_nobody_wrote() {
+    let db = fresh();
+    assert_eq!(queued_count(&db, &a("ade@legion.local")).unwrap(), 0);
+}
+
+/// ⚠️ 这条守的是**静默丢失**：信已经进了邮局，但泵没投。
+/// 如果 `inbox` 只说「空」，agent 会得出「没人找我」——而信就躺在那儿。
+#[test]
+fn queued_count_counts_what_inbox_cannot_see() {
+    let db = fresh();
+    let out = post(
+        &db,
+        fanout("xiaoyue@legion.local", &["ade@legion.local"], &[], &[]),
+    )
+    .unwrap();
+
+    // 还没投 ⇒ inbox 空，但欠着一封
+    assert!(inbox(&db, &InboxQuery::new(a("ade@legion.local")))
+        .unwrap()
+        .is_empty());
+    assert_eq!(queued_count(&db, &a("ade@legion.local")).unwrap(), 1);
+
+    // 投了就变成 0
+    deliver(&db, &out.message_id, "ade@legion.local", Some("p_1"));
+    assert_eq!(
+        inbox(&db, &InboxQuery::new(a("ade@legion.local")))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(queued_count(&db, &a("ade@legion.local")).unwrap(), 0);
+}
+
+/// 只算自己的 —— 别人欠的不算在我头上。
+#[test]
+fn queued_count_is_per_address() {
+    let db = fresh();
+    post(
+        &db,
+        fanout(
+            "xiaoyue@legion.local",
+            &["ade@legion.local"],
+            &[],
+            &["er@legion.local"],
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(queued_count(&db, &a("ade@legion.local")).unwrap(), 1);
+    assert_eq!(
+        queued_count(&db, &a("er@legion.local")).unwrap(),
+        1,
+        "bcc 也要算"
+    );
+    assert_eq!(queued_count(&db, &a("stranger@legion.local")).unwrap(), 0);
 }

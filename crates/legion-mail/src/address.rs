@@ -66,6 +66,12 @@ pub enum Channel {
 impl Channel {
     /// `legion.local` 的通道名 —— agent ↔ agent
     pub const LEGION: &'static str = "legion";
+    /// `legion` 通道的**完整域** —— 拼地址用（`<id>@legion.local`）。
+    ///
+    /// ⚠️ 存在的理由只有一个：别让「拼地址」的地方各写一份字面量。
+    /// 它跟 [`Self::LEGION`] 必须满足 `LEGION_DOMAIN == LEGION + ".local"` ——
+    /// 下面 `legion_domain_matches_channel_name` 盯着。
+    pub const LEGION_DOMAIN: &'static str = "legion.local";
     /// `weixin.local` 的通道名
     pub const WEIXIN: &'static str = "weixin";
 
@@ -292,6 +298,21 @@ mod tests {
     }
 
     // ───────────────── 正常路径 ─────────────────
+
+    /// `LEGION_DOMAIN` 与 `LEGION` 不能漂。
+    ///
+    /// ⚠️ `send_msg` 拿它拼自己的发件人地址：拼错的话「我发出去的信，
+    /// 回信回到一个不存在的地址」—— 而两边都看不出异常。
+    #[test]
+    fn legion_domain_matches_channel_name() {
+        assert_eq!(
+            Channel::LEGION_DOMAIN,
+            format!("{}.local", Channel::LEGION),
+            "两个常量漂了 —— 拼出来的地址就不是 legion 通道"
+        );
+        let a = Address::parse(&format!("x@{}", Channel::LEGION_DOMAIN)).unwrap();
+        assert_eq!(a.channel(), &ch(Channel::LEGION));
+    }
 
     #[test]
     fn parses_legion_address() {

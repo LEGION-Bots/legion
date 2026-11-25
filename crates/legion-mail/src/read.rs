@@ -520,6 +520,34 @@ pub fn pending(db: &Db, addr: &Address, limit: usize) -> Result<Vec<PendingItem>
 /// 同上，但**时刻由调用方给**。
 ///
 /// 拆出来只为一个理由：测试要能问「这一刻该投什么」而不靠睡。
+/// 这个地址名下**还有多少封没投出去**（全部 `queued`，不看退避）。
+///
+/// # 为什么 `inbox` 需要它
+///
+/// `inbox` 只读 `delivered`。泵没接上（或者退避中）的时候，agent 看到的
+/// 就是一条空列表——它不会知道「其实有 3 封在排队」，只会以为没人找它。
+///
+/// 这是**静默丢失**那一类失败：界面、日志、返回全都正常，而东西就是没到。
+/// ⇒ 把数目说出来，让「没收到」和「没信」能分开。
+///
+/// ⚠️ 跟 [`pending_at`] 的口径差在**退避**：那个是「这一刻能投什么」（泵要的），
+///    这个是「总共欠我多少」（界面要的）。两个数不同不是 bug。
+pub fn queued_count(db: &Db, addr: &Address) -> Result<usize, ReadError> {
+    // ⚠️ 两层 Result（跟 `inbox` 同一套）：外层 DbError 是「拿不到连接」，
+    //    内层 ReadError 才是「这个地址/这行有问题」。
+    db.with(|c| Ok(queued_count_conn(c, addr)))?
+}
+
+fn queued_count_conn(c: &Connection, addr: &Address) -> Result<usize, ReadError> {
+    let addr_key = addr.key();
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM mail_recipient WHERE addr = ?1 AND state = 'queued'",
+        params![addr_key],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
 pub fn pending_at(
     db: &Db,
     addr: &Address,

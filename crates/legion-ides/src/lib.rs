@@ -53,6 +53,7 @@ pub mod capability_sync;
 /// ⚠️ 不是检索工具：分词 / 日期 query / 分页 / 按工具筛这些**都不做** ——
 /// `grep` 本来就有，而且不丢信息。
 pub mod chat_dump_tool;
+pub mod mail_tool;
 /// **`legion_mcp` 的执行体** —— agent 自己装 / 卸 / 挂 / 摘 MCP（issue #175）。
 ///
 /// ⚠️ 声明在 `legion_core::domain::mcp_tools`（唯一事实源），这里只实现，

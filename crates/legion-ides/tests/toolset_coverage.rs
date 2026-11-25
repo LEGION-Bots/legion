@@ -67,7 +67,19 @@ fn declared() -> BTreeSet<String> {
 /// 条件性本身另有一条测试（`legion_mcp_needs_mcp_access`）专门验。
 fn full_scope(home: &std::path::Path) -> LegionScope {
     use std::sync::{Arc, Mutex};
-    LegionScope::bare(home).with_agent("__probe__").with_mcp(
+    // ⚠️ **要给 db**（2026-11-25 加的，传呼中心 #817）。
+    //
+    // `send_msg` / `inbox` 跟 `legion_mcp` 一样是**条件性工具**：没身份或者
+    // 没库就不装（装上去 agent 会调，然后拿到「发不了」—— 它以为工具坏了）。
+    //
+    // 这里跟当年加 MCP 能力是同一条判据：**给一个能力齐备的 scope**，
+    // 让它真的有执行体 —— 不是把名字加进 `DEFERRED_PREFIX` 蒙过去。
+    // 条件性本身另有测试（`mail_tools_need_identity_and_db`）专门验。
+    //
+    // ⚠️ 内存库、不跑迁移：这条测试验的是「声明 ↔ 执行体对账」，
+    //    不是「能不能真发信」。碰磁盘会让它变慢、CI 上还可能撞锁。
+    let db = Arc::new(legion_core::db::Db::open_in_memory().expect("内存库都开不起来"));
+    LegionScope::with_audit(home, db, "__probe__").with_mcp(
         Arc::new(Mutex::new(legion_ides::mcp_registry::McpRegistry::new())),
         Arc::new(Mutex::new(legion_core::McpManager::new())),
         home.join("mcp"),

@@ -92,6 +92,16 @@ base64 = "0.21"# ⭐ agent 适配器（2026-10-24 接上）—— 壳也依赖�
 # 所以这里出现的每一行都该是「翻译」：create 时把 IPC 出口包装成一个 AgentEventSink，
 # submit 时把参数原样转过去。**一旦出现业务 `if`，就越线了。**
 legion-ides = { path = "../../legion-ides" }
+# ⭐ 传呼中心的**建表**（#817）。
+#
+# ⚠️ 只用到 `legion_mail::schema::migrate()` —— 一行。
+#    不在这里起泵、不在这里发信：泵的启动是「进程启动 + 后台线程」，
+#    按上面那条判据**不该出现在壳里**。
+#
+# ⚠️ 忘了这一行不会立刻报错（跟下面 chat_log 那条一模一样）：
+#    `send_msg` 一调才报 `no such table: mail_thread`，而且报在工具返回里
+#    ⇒ 用户看到的是「工具坏了」。
+legion-mail = { path = "../../legion-mail" }
 # ⭐ **退出前收尾要等**（`quit_guard::drain_running` 轮询 agent 状态）
 #
 # ⚠️ 只加 `time` 一个 feature —— 不要 `full`。

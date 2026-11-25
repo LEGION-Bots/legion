@@ -2650,6 +2650,7 @@ dependencies = [
  "dotenvy",
  "legion-core",
  "legion-ides",
+ "legion-mail",
  "serde",
  "serde_json",
  "signal-hook",
