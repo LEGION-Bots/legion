@@ -278,15 +278,33 @@ function packageStyleEntry(dir) {
   return null;
 }
 
+/**
+ * `@import` 链里**指向 node_modules 却解析不到**的 spec（spec → 首个引用它的文件）。
+ *
+ * ⚠️ 为什么要有这个集合（#977）：
+ *    「**解析不到**」和「**没有这个定义**」是两件事。把前者的失败当成后者的证据，
+ *    就得到一条口吻很确定、结论全错的报警：缺 node_modules 时
+ *    `tailwindcss/theme.css` 读不到 ⇒ `--shadow-sm` 被判「未定义变量增长」
+ *    ⇒ 有人会照着去改那个**真实存在**的变量（比不动更坏）。
+ *
+ * ⚠️ 只记**裸 spec**（`@import "tailwindcss/theme.css"`）：
+ *    相对路径 `@import "./x.css"` 解析不到是项目自己的 bug，不是依赖问题；
+ *    混进来会把两种完全不同的坏味道压平成同一条报警。
+ */
+const unresolvedImports = new Map();
+
 /** 把 `@import "spec"` 解析成真实文件路径（相对路径 or node_modules） */
 function resolveImportSpec(spec, fromFile) {
   if (spec.startsWith(".")) return resolve(dirname(fromFile), spec);
   const base = join(NODE_MODULES, spec);
+  let hit = null;
   if (existsSync(base)) {
-    return statSync(base).isDirectory() ? packageStyleEntry(base) : base;
+    hit = statSync(base).isDirectory() ? packageStyleEntry(base) : base;
+  } else if (existsSync(base + ".css")) {
+    hit = base + ".css";
   }
-  if (existsSync(base + ".css")) return base + ".css";
-  return null;
+  if (!hit && !unresolvedImports.has(spec)) unresolvedImports.set(spec, fromFile);
+  return hit;
 }
 
 /**
@@ -305,9 +323,54 @@ function harvestImportedDefs(entry, out, seen = new Set()) {
     const code = line.replace(/\/\*.*?\*\//g, "");
     for (const m of code.matchAll(VAR_DEF_RE)) out.add(m[1]);
   }
-  for (const m of text.matchAll(IMPORT_RE)) {
+  // ⚠️ `@import` 要在**去掉注释之后**再匹配：注释掉的那条不构成依赖边。
+  //    原来只有变量声明那一趟剥了单行注释，import 这一趟读的是原文 ——
+  //    于是 `tailwind.css:94` 那句 `/* @import "tailwindcss/preflight.css" */`
+  //    也被当成一条真依赖。它现在碰巧能解析到（包里确实有那个文件），
+  //    但“注释掉的 import 指向已删掉的包”会让闸门白报一次“判据不可用”。
+  const uncommented = text.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const m of uncommented.matchAll(IMPORT_RE)) {
     harvestImportedDefs(resolveImportSpec(m[1], entry), out, seen);
   }
+}
+
+/**
+ * 定义来源（`src` + 真实 `@import` 链）到底**齐不齐**。不齐 ⇒ 未定义变量判据不可用。
+ *
+ * ## 为什么必须单拎出来判（#977）
+ *
+ * 静态扫描能给的只有两句话之一：「这个变量有定义」/「我没找到它的定义」。
+ * 把第二句读成「它没有定义」，需要一个**从来没被校验过的前提**：
+ * 「我看过了所有可能有定义的地方」。
+ *
+ * 那个前提在缺 `node_modules` 时是假的 —— 而 `check-tokens` 恰好是唯一一条
+ * **判据本身依赖 node_modules** 的闸门（要读 Tailwind 的 `@theme` 定义）。
+ * 其余四条（色值 / 间距 / 圆角 / 裸元素）只看 `src`，不靠它。
+ *
+ * ⇒ 「不知道」必须和「没有」分开。不知道就报不知道，别给一个确定的错答案。
+ *
+ * ## 两种「不全」
+ *
+ * | 形态 | 判据 |
+ * |---|---|
+ * | `node_modules` 整个不存在（新建 worktree 的常态） | `existsSync(NODE_MODULES)` |
+ * | 有 node_modules，但链上某个包解析不到（包装歪 / 换了 import 写法） | `unresolvedImports` |
+ */
+function defSourceCompleteness() {
+  if (!existsSync(NODE_MODULES)) {
+    return {
+      ok: false,
+      why: "node_modules 整个不存在 —— `@import` 链上的 Tailwind token（--shadow-* / --radius-* / --font-*）一个都读不到",
+    };
+  }
+  if (unresolvedImports.size > 0) {
+    const list = [...unresolvedImports.keys()].slice(0, 5).join(" / ");
+    return {
+      ok: false,
+      why: `${unresolvedImports.size} 处 @import 解析不到：${list}`,
+    };
+  }
+  return { ok: true };
 }
 
 function walk(dir) {
@@ -813,6 +876,10 @@ for (const file of walk(SRC)) {
  * ⚠️ 这一轮不能省 —— 它就是 `--shadow-sm` 那次教训的落点。
  *    tailwindcss/theme.css 提供的 8 个 shadow / radius / font token
  *    全是合法的，只看 src 就会全判成「未定义」。
+ *
+ * ⚠️ 即使定义来源不全也照样跑：`harvestImportedDefs()` 有 `existsSync` 守卫，
+ *    缺依赖时它只是解析不到任何外部文件 —— 而这一步恰好把「哪几处 @import
+ *    解析不到」记进了 `unresolvedImports`，下面自检靠它。
  */
 for (const f of walk(SRC)) {
   if (f.endsWith(".css")) harvestImportedDefs(f, varDefs);
@@ -821,13 +888,24 @@ for (const f of walk(SRC)) {
 /**
  * ⚠️ 还要收 `.ts` / `.js` 里的 `setProperty` 定义 —— `walk()` 不跑这些文件。
  *    `mermaid-figure.ts` 的 `--figure-fit-h` 就是这么定的（见 walkScripts 注释）。
+ *
+ * 这一段**不依赖 node_modules**，所以无依赖时也照收（少收一条就多一条假红）。
  */
 for (const f of walkScripts(SRC)) {
   const text = readFileSync(f, "utf8");
   for (const m of text.matchAll(VAR_SETPROP_RE)) varDefs.add(m[1]);
 }
 
-const undefinedVarRefs = varRefDetails.filter((d) => !varDefs.has(d.tok));
+/**
+ * 🚨 判据可用性自检（#977）—— 必须在 harvest **之后**做，否则看不到解析失败的记录。
+ *
+ * 不齐时把 `undefinedVarRefs` 置空，且下面**不调** `checkBaseline()` ——
+ * 否则它会打印「✅ 未定义变量校验通过（现有基线 0 处，无增长）」，
+ * 而那正是本条 bug 的假绿面孔。
+ */
+const varDefSource = defSourceCompleteness();
+
+const undefinedVarRefs = varDefSource.ok ? varRefDetails.filter((d) => !varDefs.has(d.tok)) : [];
 const undefinedVarCounts = {};
 for (const d of undefinedVarRefs) {
   undefinedVarCounts[d.file] = (undefinedVarCounts[d.file] ?? 0) + 1;
@@ -862,6 +940,16 @@ for (const d of undefinedVarRefs) {
 const BLOCKING = process.env.GATES_BLOCKING === "1";
 
 let failed = false;
+
+/**
+ * 「**环境坏了**」和「**有欠债**」是两类问题，不能共用一个开关（#977）。
+ *
+ * `BLOCKING` 管的是欠债：大重构期间刻意降级成报告模式，「欠着但看得见」就够了。
+ * 而「判据自己算不出来」没有降级的含义 —— 报告模式只对「债」有意义，
+ * 对一个**不可用的判据**报「ℹ️ 不阻塞交付」等于把闸门默开关掉。
+ * ⇒ `gateUnusable` 不受 `BLOCKING` 影响，退码恒为 1。
+ */
+let gateUnusable = false;
 
 // ① 色值
 if (colorProblems.length > 0) {
@@ -1064,6 +1152,27 @@ function reportImproved(label, improved) {
  * `check-icons.mjs --baseline` 同一种用法 —— 两个脚本一套心智。
  */
 if (process.argv.includes("--baseline")) {
+  /**
+   * ⚠️ 定义来源不全时**拒绝刷基线**（#977）。
+   *
+   * 缺 node_modules 时 `undefinedVarCounts` 恒为 `{}`（见上面 `undefinedVarRefs`
+   * 的条件），于是这一步会把 `undefined-vars-baseline.json` **刷成空的** ——
+   * 那正是文件头禁止的第 ③ 种做法（「为了让闸门绿而手工改小数字」）的自动版，
+   * 只是它长得像个**成功的操作**（「✅ 基线已重刷」）。
+   *
+   * ⇒ 宁可拒绕这一回，也不要把债刷没。
+   */
+  if (!varDefSource.ok) {
+    console.error(`\n❌ 拒绝刷基线 —— 定义来源不全，刷出来的数字是假的\n`);
+    console.error(`  原因：${varDefSource.why}`);
+    console.error("");
+    console.error("  缺依赖时未定义变量的计数恒为空，会把基线刷成 0 —— 债从此看不见。");
+    console.error("");
+    console.error("怎么修（幂等，几秒）：");
+    console.error("  cd crates/legion-webui && npm ci");
+    console.error("");
+    process.exit(1);
+  }
   for (const p of [SPACING_BASELINE, RADIUS_BASELINE, BARE_BASELINE, VAR_BASELINE]) rmSync(p, { force: true });
   const s = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
   const r = Object.values(radiusCounts).reduce((a, b) => a + b, 0);
@@ -1168,17 +1277,52 @@ const bareResult = checkBaseline({
 failed ||= bareResult.failed;
 
 // ⑤ 未定义 CSS 变量
-const varResult = checkBaseline({
-  label: "未定义变量",
-  baselinePath: VAR_BASELINE,
-  counts: undefinedVarCounts,
-  details: undefinedVarRefs,
-  unit: "处",
-  renderDetail: (d) => `      L${d.line}  ${d.tok}  ${d.text}`,
-  guide: "新代码只能引用**真实存在**的变量",
-  help: {
-    short: "新代码只能引用真实存在的变量。",
-    text: `引用一个不存在的变量时，浏览器**不报错** —— 那条声明整个退化成 unset：
+/**
+ * ⚠️ 这里分两条路，**不是**「有没有债」而是「算不算得出来」（#977）。
+ *
+ * 以前只有一条路：无论如何都调 `checkBaseline()`。定义来源不全时
+ * `undefinedVarCounts` 会是全空的，于是它打印：
+ *
+ *     ✅ 未定义变量校验通过（现有基线 0 处，无增长）
+ *
+ * ——一条**看起来发了合格证**的假绿。（它的镜像面是假红：定义来源空 ⇒
+ *  Tailwind token 全部掉进“未定义”，两者都是同一个前提在错。）
+ */
+let varResult = { failed: false, improved: [] };
+if (!varDefSource.ok) {
+  gateUnusable = true;
+  console.error(`\n❌ 未定义变量判据**不可用** —— 定义来源不全，别拿这个结果当“没债”\n`);
+  console.error(`  原因：${varDefSource.why}`);
+  if (unresolvedImports.size > 0) {
+    for (const [spec, from] of [...unresolvedImports].slice(0, 8)) {
+      console.error(`    · @import "${spec}"  （首见于 ${relative(ROOT, from)}）`);
+    }
+  }
+  console.error("");
+  console.error("怎么修（幂等，几秒）：");
+  console.error("  cd crates/legion-webui && npm ci");
+  console.error("");
+  console.error("⚠️ 为什么不能直接当“无增长”放行：");
+  console.error("   Tailwind 的 --shadow-* / --radius-* / --font-* 就声明在 @import 链上的");
+  console.error("   node_modules/tailwindcss/theme.css 里。那个文件读不到时，闸门看到的");
+  console.error("   是一份**残缺**的定义表 —— 它会把它自己没读到的东西报成“不存在”。");
+  console.error("   实测（#977）：缺 node_modules 时它把 McpPanel.svelte 的 --shadow-sm");
+  console.error("   报成「未定义变量增长」，而那是 Tailwind 真提供的变量。");
+  console.error("");
+  console.error("⚠️ 这一条**不受报告模式豁免**：GATES_BLOCKING 管的是欠债，不是环境坏掉。");
+  console.error("");
+} else {
+  varResult = checkBaseline({
+    label: "未定义变量",
+    baselinePath: VAR_BASELINE,
+    counts: undefinedVarCounts,
+    details: undefinedVarRefs,
+    unit: "处",
+    renderDetail: (d) => `      L${d.line}  ${d.tok}  ${d.text}`,
+    guide: "新代码只能引用**真实存在**的变量",
+    help: {
+      short: "新代码只能引用真实存在的变量。",
+      text: `引用一个不存在的变量时，浏览器**不报错** —— 那条声明整个退化成 unset：
   font-size  → 继承父级      background  → 透明
   border-color → currentColor  border-radius → 0（直角）
   box-shadow → none
@@ -1192,8 +1336,9 @@ const varResult = checkBaseline({
 
 修法：换成真实存在的那个（--mono → --font-mono、--r-md → --radius-md）
       或去 app.css 补上定义。app.css 里到底有哪些：npm run probe:tokens`,
-  },
-});
+    },
+  });
+}
 failed ||= varResult.failed;
 
 // ⑤ 变好时提示（不失败）
@@ -1203,8 +1348,8 @@ reportImproved("裸元素", bareResult.improved);
 reportImproved("未定义变量", varResult.improved);
 
 // ⭐ 报告模式：有问题也 exit 0（只是打印）。见文件头 BLOCKING 的说明。
-if (failed && !BLOCKING) {
+if (failed && !BLOCKING && !gateUnusable) {
   console.log("\nℹ️  **报告模式**：上面这些不阻塞交付（GATES_BLOCKING=1 可切回阻塞）。");
   console.log("   大重构期间刻意降级 —— 但请随时看欠债是在涨还是在跌。\n");
 }
-process.exit(BLOCKING && failed ? 1 : 0);
+process.exit((BLOCKING && failed) || gateUnusable ? 1 : 0);
