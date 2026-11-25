@@ -730,7 +730,9 @@ fn inbox_returns_the_disposition_that_was_written() {
         "读侧把 disposition 读错了：{:?}",
         got[0]
     );
-    assert!(!got[0].disposition.wakes_recipient(), "ack 不该叫醒任何人");
+    // ⚠️ 这里曾有一句 `assert!(!got[0].disposition.wakes_recipient(), "ack 不该叫醒任何人")`。
+    // 那句断言**现在本身是假话**：ack 也会叫醒收件人。留着它，后来的人
+    // 会拿它当证据去加回投递过滤 —— 而那条过滤正是本轮删掉的东西。
 }
 
 /// 库里存了不认识的 `disposition` ⇒ **报 `BadDisposition`**，不默认成 `reply`。

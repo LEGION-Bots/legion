@@ -627,38 +627,29 @@ fn pending_conn(
                     r.attempts, r.next_try_at, r.last_error, m.expects_reply
                FROM mail_recipient r
                JOIN mail_message m ON m.id = r.message_id
-               JOIN mail_thread  t ON t.id = m.thread_id
               WHERE r.addr = ?1 AND r.state = 'queued'
-                -- ⚠ 这两个值不许写成字面量：改一处不改其余三处，测试全绿、行为全变
-                AND m.disposition = ?4
-                AND t.state = ?5
+                -- ⚠️ 2026-11-25：**不再**按 `disposition` / 串状态过滤。
+                --    「要不要叫醒」不是信说了算的（见 `deliver::who_has_mail`）。
+                --    留着这两行的话症状是：泵把人叫醒了，包里却一件东西都没有
+                --    —— 而 `skipped_idle` 会被当成「两个泵同时在跑」的异常信号。
                 AND (r.next_try_at IS NULL OR r.next_try_at <= ?3)
               ORDER BY m.created_at ASC, m.id ASC
               LIMIT ?2",
         )?;
-        let iter = stmt.query_map(
-            params![
-                addr_key,
-                limit,
-                at,
-                crate::post::Disposition::Reply.as_str(),
-                crate::post::THREAD_OPEN
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    r.get::<_, bool>(9)?,
-                ))
-            },
-        )?;
+        let iter = stmt.query_map(params![addr_key, limit, at], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, bool>(9)?,
+            ))
+        })?;
         let mut out = Vec::new();
         for it in iter {
             let (mid, tid, a, subj, from_raw, created, attempts, next_try, err, expects_reply) =

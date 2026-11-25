@@ -77,7 +77,6 @@ fn first_contact_wakes_even_if_only_cc() {
     .unwrap();
 
     assert_eq!(out.disposition, Disposition::Reply);
-    assert!(out.disposition.wakes_recipient());
     assert!(out.thread_created);
 }
 
@@ -116,7 +115,6 @@ fn reply_with_only_cc_is_ack() {
     .unwrap();
 
     assert_eq!(out.disposition, Disposition::Ack);
-    assert!(!out.disposition.wakes_recipient());
 }
 
 #[test]
@@ -165,7 +163,6 @@ fn explicit_over_wins_over_derivation() {
 
     let out = post(&db, m).unwrap();
     assert_eq!(out.disposition, Disposition::Over);
-    assert!(!out.disposition.wakes_recipient());
 }
 
 // ─────────────────── over vs out：混用即通信事故 ───────────────────
@@ -327,13 +324,17 @@ fn idempotent_hit_reports_the_stored_disposition_not_a_fresh_guess() {
 
 // ─────────────────── 枚举自身的语义 ───────────────────
 
+/// ⚠️ 这条测试**曾经叫** `only_reply_wakes_and_only_out_closes`，
+/// 守的是「只有 reply 叫醒」—— 那条规则已被删掉（所有信都叫醒）。
+///
+/// 拆开之后只留 `closes_thread()` 这半：串关闭**还真的在生效**
+/// （`post.rs:726` 写 `mail_thread.state`）。
+///
+/// `wakes_recipient()` 连同它的断言一起删了，不是改名 ——
+/// 断言 `assert!(!Disposition::Ack.wakes_recipient())` 留在仓库里，
+/// 后来的读者会以为「ack 不叫醒」，而那已经是假话了。
 #[test]
-fn only_reply_wakes_and_only_out_closes() {
-    assert!(Disposition::Reply.wakes_recipient());
-    assert!(!Disposition::Ack.wakes_recipient());
-    assert!(!Disposition::Over.wakes_recipient());
-    assert!(!Disposition::Out.wakes_recipient());
-
+fn only_out_closes_the_thread() {
     assert!(!Disposition::Reply.closes_thread());
     assert!(!Disposition::Ack.closes_thread());
     assert!(!Disposition::Over.closes_thread());
@@ -374,15 +375,24 @@ fn role_shortcuts_match_their_role() {
 
 // ─────────────── 泵必须真的读这个字段 ───────────────
 //
-// ⚠️ 光把 disposition 落库不算投递网关 ——「字段有了、测试绿了、行为没变」
-//    正是我们一直在防的假成功。下面四条验的是**泵的入口**。
+// ⚠️ 2026-11-25：下面这几条**反过来了**。
+//    上一版验的是「`disposition` 能拦住投递」（那时它就是网关）；
+//    现在验的是「`disposition` 拦不住投递，只剩记录」。同一条判据的两个方向，
+//    都值得守：谁把过滤加回去（或偷偷删掉），这里就得红。
+//
+//    别把这几条当「蹲着实现改测试」：新断言验的是一条**新的**事实
+//    —— `who_has_mail` / `pack` 里现在一个 `disposition` 字面量都没有。
 
 use legion_mail::deliver::{mark_delivered_at, pack, who_has_mail};
 
 const T0: &str = "2026-11-25T00:00:00Z";
 
 #[test]
-fn ack_mail_does_not_wake_its_recipient() {
+fn ack_mail_wakes_its_recipient_too() {
+    // `ack` 照样叫醒人 —— `disposition` 只是一条记录，不是投递开关。
+    //
+    // ⚠️ 上一版这条叫 `ack_mail_does_not_wake_its_recipient`，守的是
+    //    「ack 不进唤醒名单」。那条规则已经删了：叫不叫醒不是信里那个字段说了算。
     let db = fresh();
     let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
 
@@ -400,17 +410,18 @@ fn ack_mail_does_not_wake_its_recipient() {
         ),
     )
     .unwrap();
-    assert_eq!(out.disposition, Disposition::Ack);
+    // ⭐ 值照记 —— 这条没变
+    assert_eq!(out.disposition, Disposition::Ack, "`ack` 这个值还得写上");
 
     let woken = who_has_mail(&db, T0).unwrap();
     assert!(
-        !woken.iter().any(|x| x.key() == "ade@legion.local"),
-        "ack 不该把人叫醒，实际醒了：{woken:?}"
+        woken.iter().any(|x| x.key() == "ade@legion.local"),
+        "ack 也必须进唤醒名单（叫不叫醒不由 disposition 决定），实际醒了：{woken:?}"
     );
 }
 
 #[test]
-fn ack_mail_is_never_packed() {
+fn ack_mail_is_packed_too() {
     let db = fresh();
     let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
     let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
@@ -427,16 +438,15 @@ fn ack_mail_is_never_packed() {
     .unwrap();
 
     let p = pack(&db, &a("ade@legion.local"), T0, 10).unwrap();
-    assert!(
-        p.items.is_empty(),
-        "ack 的信不该进包，实际 {}",
-        p.items.len()
-    );
+    assert_eq!(p.items.len(), 1, "ack 的信也必须进包（不靠字段拦）");
 }
 
 #[test]
-fn closing_a_thread_stops_waking_everyone_in_it() {
-    // out 之后，同一条串里再来一封 reply 也不唤醒 —— 否则 out 形同虚设。
+fn closing_a_thread_does_not_stop_waking() {
+    // `out` 只把串标成「已结束」，**不再影响投递** —— 否则就是又一次
+    // 让一个字段替收件人决定「你能不能被叫醒」。
+    //
+    // ⚠️ 上一版这条叫 `closing_a_thread_stops_waking_everyone_in_it`。
     let db = fresh();
     let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
     let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
@@ -460,15 +470,19 @@ fn closing_a_thread_stops_waking_everyone_in_it() {
     )
     .unwrap();
     assert_eq!(late.disposition, Disposition::Reply, "这封自己算 reply");
-    assert!(late.landed_in_closed_thread, "但它落进了关掉的串");
+    // ⭐ 串状态照记 —— 这条没变
+    assert!(
+        late.landed_in_closed_thread,
+        "但它落进了关掉的串（记录仍然写上）"
+    );
 
     let woken = who_has_mail(&db, T0).unwrap();
     assert!(
-        !woken.iter().any(|x| x.key() == "xiaoyue@legion.local"),
-        "串关了就不该再叫醒里面的人"
+        woken.iter().any(|x| x.key() == "xiaoyue@legion.local"),
+        "关掉的串里**照样**要叫醒人：{woken:?}"
     );
     let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
-    assert!(p.items.is_empty(), "关掉的串里的信不该进包");
+    assert_eq!(p.items.len(), 1, "关掉的串里的信**照样**进包");
 }
 
 #[test]

@@ -145,10 +145,17 @@ CREATE INDEX IF NOT EXISTS idx_mail_attachment_msg ON mail_attachment(message_id
 ///
 /// ## 两列各管什么
 ///
-/// | 列 | 管 | 错了会怎样 |
+/// ⚠️ **2026-11-25 起，下表两列的投递语义全部作废，保留为历史。**
+///
+/// 邮局不再按任何信里的字段决定要不要叫醒收件人（见
+/// [`crate::deliver::who_has_mail`]）：所有 `queued` 的信都会叫醒人，
+/// 收件人靠 `expects_reply` 自己决定回不回。`disposition` 降级成纯记录，
+/// `mail_thread.state` 只记录、不影响投递。**不要照下表写代码。**
+///
+/// | 列 | 管（v2 当年的设计） | 错了会怎样（v2 当年） |
 /// |---|---|---|
-/// | `mail_message.disposition` | 这封信**要不要唤醒**收件人 | 当成新消息直接投 ⇒ agent 互回永不停止 |
-/// | `mail_thread.state` | 这条对话**还没完结** | 关了串还能继续叫醒人 ⇒ `out` 形同虚设 |
+/// | `mail_message.disposition` | 这封信要不要唤醒收件人 | 当成新消息直接投 ⇒ agent 互回永不停止 |
+/// | `mail_thread.state` | 这条对话还没完结 | 关了串还能继续叫醒人 ⇒ `out` 形同虚设 |
 ///
 /// ⚠️ `over`（交还话筒，线程仍开着）与 `out`（关链路，线程关闭）是两个不同语义，
 /// 混用即通信事故。
@@ -157,6 +164,8 @@ CREATE INDEX IF NOT EXISTS idx_mail_attachment_msg ON mail_attachment(message_id
 /// 和 v2 之前的行为（全都投）一致。
 const V2: &str = "
 -- ⭐ 这封信要不要唤醒收件人。reply 才唤醒，其余三档落库但不叫醒
+-- ⚠️ 2026-11-25：上句已失效（保留为历史）。现在所有信都叫醒收件人，
+--    disposition 只是一条记录。改 v2 的 SQL 对已跑过的库不重跑，所以不改它。
 ALTER TABLE mail_message ADD COLUMN disposition TEXT NOT NULL DEFAULT 'reply'
     CHECK (disposition IN ('reply','ack','over','out'));
 
@@ -173,12 +182,13 @@ CREATE INDEX IF NOT EXISTS idx_mail_thread_state ON mail_thread(state, last_at);
 ///
 /// `mail_message.expects_reply` —— 「发信人希望收件人回信」。
 ///
-/// # ⚠️ 它跟 `disposition` 是两个控制点，**不是同一个字段的两种值**
+/// # ⚠️ 它跟 `disposition` 是两回事：那个**不是**控制点
 ///
 /// | | `disposition` | `expects_reply` |
 /// |---|---|---|
-/// | 给谁看 | **邮局**（投递规则） | **收件人**（可见元信息） |
-/// | 改变投递吗 | 会（叫醒 / 静默送达 / 关串） | **不会** —— 信照投、人照叫 |
+/// | 给谁看 | 发信人自己（回读自己写了什么） | **收件人** |
+/// | 改变投递吗 | **不会**（2026-11-25 起） | **不会** —— 信照投、人照叫 |
+/// | 谁决定回不回 | 没人 | **收件人**，看到这句自己决定 |
 /// | 错了会怎样 | 多一条噪音，看得见 | 事情悬着没人回，**看不见** |
 /// | 缺省 | `reply`（可由结构推导） | 库层 `0`，**API 层必填** |
 ///

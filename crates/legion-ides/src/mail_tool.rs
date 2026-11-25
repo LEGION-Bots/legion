@@ -323,26 +323,14 @@ impl Tool for LegionSendMsgTool {
             .await
             .context("投递任务崩了")??;
 
-        // ⚠️ 文案必须按**实际生效的** disposition 分支 —— 否则就是假成功：
-        //    `ack` / `over` / `out` 的信永远不会叫醒对方，写成「对方空闲时会收到」
-        //    等于让 agent 真去等一个不会来的回音。
-        //
-        // `outcome.disposition` 是**落库后真实的值**（显式给的或推导出的），
-        // 不是我们传进去的那个 `Option` —— 推导结果也得说出来。
-        let wake_note = if outcome.landed_in_closed_thread {
-            "⚠️ 这条串已经关了 —— 信落进库里了，但**不会叫醒任何人**（不是投递失败）。".to_string()
-        } else if outcome.disposition.wakes_recipient() {
-            "⚠️ 还没送到 —— 对方空闲时才会收到摘要。要等回音，别在这一轮里空等。".to_string()
-        } else {
-            format!(
-                "⚠️ 这封**不会叫醒对方**（disposition={}）—— 信落在库里，\
-                 对方下次自己调 inbox 才看得到。别指望它主动回。",
-                outcome.disposition.as_str()
-            )
-        };
+        // ⚠️ 2026-11-25：「叫不叫醒」**不再由信里的字段决定** —— 所有信都会被叫醒。
+        //    所以这里只剩一句话，不再按 disposition 分支。
+        //    `landed_in_closed_thread` 也不再意味着「不会叫醒」。
+        let wake_note =
+            "⚠️ 还没送到 —— 对方空闲时才会收到摘要。要等回音，别在这一轮里空等。".to_string();
 
         let closed_note = if outcome.closed_thread_now {
-            "\n⭐ 这条串到此关闭：之后的回信仍会落库，但不再叫醒任何人。"
+            "\n⭐ 这条串标成了「已结束」（只是一条记录，不影响投递：回信照样会叫醒对方）。"
         } else {
             ""
         };
@@ -350,9 +338,8 @@ impl Tool for LegionSendMsgTool {
         // ⭐ 把**刚声明的那句话**回显给发信人 —— 填错时当场看得见。
         //
         // ⚠️ 这跟 `wake_note` 是两个维度：
-        //    wake_note 说「他会不会被叫醒」，reply_note 说「他欠不欠你回信」。
-        //    合成一句的话，`disposition: ack` + `expects_reply: true`
-        //    （不叫醒、但我在等）这个合法组合就说不清楚了。
+        //    wake_note 说「他会不会被叫醒」（现在恒是），reply_note 说「他欠不欠你回信」。
+        //    两个维度仍然独立：叫醒你，但你不欠我回 —— 这个组合天天在发生。
         let reply_note = if outcome.expects_reply {
             "\n⭐ 已声明「我在等你回信」—— 对方在 inbox 里会看到 expects_reply=true。"
         } else {
@@ -375,10 +362,11 @@ impl Tool for LegionSendMsgTool {
             //    怎么只到 2 个」就成了没处查的谜
             "deduplicated": deduped,
             "thread_created": outcome.thread_created,
-            // ⭐ **实际生效的** disposition（含推导结果）+ 它让人做什么。
-            //    agent 写错了/不写时能从这里看出「我这封到底算哪一种」。
+            // ⭐ **实际生效的** disposition（含推导结果）—— 现在它只是一条记录，
+            //    **不影响投递**：所有人都会被叫醒。留着是给发信人回读自己写了什么。
             "disposition": outcome.disposition.as_str(),
-            "wakes_recipient": outcome.disposition.wakes_recipient(),
+            // ⚠️ 恒 `true`，不再从 disposition 算：所有信都会叫醒收件人。
+            "wakes_recipient": true,
             // ⭐ 发信人声明的那一句（落库后的真实值，幂等命中时是库里原值）
             "expects_reply": outcome.expects_reply,
             "closed_thread_now": outcome.closed_thread_now,
