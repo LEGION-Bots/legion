@@ -162,6 +162,57 @@ _remove_dir() {
   rm -rf "$1"
 }
 
+# 把路径归一成同一种写法：小写 + 反斜杠变正斜杠 + 去尾分隔符。
+#
+# 不归一的话，同一目录在不同来源里长得完全不一样：
+#   mktemp 给的     /tmp/tmp.xxx/probe/target/wt-held        （MSYS）
+#   cargo 报的      C:/Users/kalul/AppData/Local/Temp/...     （Windows 正斜杠）
+#   CARGO_TARGET_DIR G:\rust-target\legion-wt-x                （反斜杠）
+# 直接子串比 ⇒ 永远匹配不到 ⇒ 永远判「没人拿」。
+_norm_path() {
+  local p="$1"
+  p="${p//\\//}"
+  while [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s' "$p" | tr 'A-Z' 'a-z'
+}
+
+# 命令行里有没有**作为一个路径出现**这个目录（或它的子目录）。
+#
+# ⚠️ 不能只用 `case $hay in *"$d"*)` —— 那会把 `.../wt-held2` 当成
+#    `.../wt-held` 的命中。要求后面跟的是边界：行尾 / 空格 / 斜杠 / 引号 / TAB。
+_cmdline_mentions_dir() {
+  local hay dir
+  hay="$(_norm_path "$1")"
+  dir="$(_norm_path "$2")"
+  [ -n "$dir" ] || return 1
+  case "$hay" in
+    *"$dir")           return 0 ;;
+    *"$dir "*)         return 0 ;;
+    *"$dir/"*)         return 0 ;;
+    *"$dir\""*)        return 0 ;;
+    *"$dir"$'\t'*)     return 0 ;;
+  esac
+  return 1
+}
+
+# 把 root 归一成 Windows 正斜杠形式（`C:/...`）。
+# 不归一的话，MSYS 给的 `/tmp/x` 和 cargo 报的 `C:/Users/.../Temp/x` 是
+# **同一个目录的两个名字**，任何字符串比较都不可能对上。
+_canon_root() {
+  local r="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*)
+        if _cg="$(cygpath -m "$r" 2>/dev/null)" && [ -n "$_cg" ]; then
+          printf '%s' "$_cg"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  printf '%s' "$r"
+}
+
 # 把「可能指向 target 的进程命令行」全部打出来（不判断，只取事实）。
 #
 # 单独抽出来是为了**能测**：测试里把它桩成「取不到」或「给一行假的」，
@@ -204,10 +255,10 @@ _dir_held() {
     return 2
   fi
   [ -n "$hay" ] || return 0
-  case "$hay" in
-    *"$d"*) return 1 ;;   # 有进程指着它
-    *)      return 0 ;;
-  esac
+  if _cmdline_mentions_dir "$hay" "$d"; then
+    return 1
+  fi
+  return 0
 }
 
 # ── 主流程 ──────────────────────────────────────────────────────────
@@ -233,6 +284,11 @@ main() {
     printf '没有 CARGO_TARGET_DIR，也没有 --root —— 无事可做。\n' >&2
     return 0
   fi
+  root="${root%/}"
+  # ⚠️ root 归一必须在**所有比较之前**做一次，只做一次。
+  #    否则同一个目录在「传进来的写法」和「cargo 命令行里的写法」之间
+  #    对不上，持有判据就会永远判「没人拿」。
+  root="$(_canon_root "$root")"
   root="${root%/}"
 
   # 闸门 ⑥：CI 的活目录不碰。
@@ -316,8 +372,13 @@ EOF
   local name2 held
   while IFS= read -r name2; do
     [ -n "$name2" ] || continue
-    _dir_held "$root/$name2"
-    held=$?
+    # ⚠️ `held=0; ... || held=$?` 不是冗长：本脚本头部有 `set -e`，
+    #    直接写 `_dir_held ...; held=$?` 的话，返回非零（= 有人拿）
+    #    那一行会把整个脚本掐掉 —— 现象是「检查进程持有…」后面什么都不打，
+    #    后面一个目录都没删，而退出码看着正常。
+    #    2026-11-25 真机探针当场踩到（前面的 wt-free 被连坐）。
+    held=0
+    _dir_held "$root/$name2" || held=$?
     case "$held" in
       0) : ;;
       1)

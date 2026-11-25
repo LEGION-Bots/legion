@@ -132,6 +132,45 @@ eq "_read_repo_root 还原 \\\\ 转义" \
   'C:\GitHub\wt-x' \
   "$(printf '{"repo_root": "C:\\\\GitHub\\\\wt-x"}' > "$TMP/m.json"; _read_repo_root "$TMP/m.json")"
 
+printf '\n\033[1m▶ 路径写法归一（真实世界的两种写法）\033[0m\n'
+
+# ⚠️ 这一节存在的理由：G8 系列曾经是**自证的** —— 桩里的 cmdline 是拿
+#    同一个 $ROOT 变量拼的，形式和被比对的完全一样，怎么都能对上。
+#    真机的 cargo 报的是 `C:/Users/.../Temp/...` 正斜杠形式，而 mktemp 给的是
+#    `/tmp/...`，于是真机**静默地把它删了**。
+#    ⇒ 这里的 hay 全部写成**字面量**，不碰被比对的那个变量。
+_WIN='C:\Users\kalul\AppData\Local\Temp\probe\target\WT-Held'
+_MSYS='C:/Users/kalul/AppData/Local/Temp/probe/target/wt-held'
+
+m() { if _cmdline_mentions_dir "$1" "$2"; then echo hit; else echo miss; fi; }
+
+eq "G9a 反斜杠+大写 vs 正斜杠小写 → 命中" hit \
+  "$(m "\"cargo.exe\" build --target-dir $_WIN" "$_MSYS")"
+eq "G9b 带引号的路径 → 命中" hit \
+  "$(m "\"cargo.exe\" build --target-dir \"$_MSYS\"" "$_MSYS")"
+eq "G9c 子目录（debug/deps）→ 命中" hit \
+  "$(m "rustc --out-dir $_MSYS/debug/deps" "$_MSYS")"
+eq "G9d 行尾结束 → 命中" hit \
+  "$(m "cargo build --target-dir $_MSYS" "$_MSYS")"
+
+# 前缀碰撞：wt-held 不能因为 wt-held2 而被当成「被占」
+eq "G9e wt-held2 不算 wt-held 命中" miss \
+  "$(m "cargo build --target-dir ${_MSYS}2" "$_MSYS")"
+eq "G9f 完全无关的目录 → 不命中" miss \
+  "$(m "cargo build --target-dir C:/other/target/x" "$_MSYS")"
+
+# _canon_root：MSYS 的 /tmp 和 Windows 的 C:/Users/.../Temp 是同一个目录
+_cr="$(_canon_root /tmp/x)"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    eq "G9g MSYS 的 /tmp/x 归一成盘符形式" yes \
+      "$(printf '%s' "$_cr" | grep -qE '^[A-Za-z]:/' && echo yes || echo no)"
+    ;;
+  *)
+    eq "G9g 非 Windows 上保持原样" "/tmp/x" "$_cr"
+    ;;
+esac
+
 printf '\n\033[1m▶ 进程持有判据（_dir_held）\033[0m\n'
 
 # ⚠️ 这几条验的是**失败放行**那个 bug：取不到进程表时，脚本到底删不删。
