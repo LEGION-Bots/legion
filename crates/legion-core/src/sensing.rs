@@ -1710,15 +1710,44 @@ pub struct PeerEntry {
 }
 
 impl PeerEntry {
+    /// id 压成一行，给**要拼地址**的地方用（通讯录 / busy 栏）。
+    ///
+    /// 空 id 返回 `None`（理论不可达 —— id 就是 `profiles/` 的目录名；
+    /// 真出现也不渲染成 `()` 那样的空组）。
+    ///
+    /// ⚠️ **不截断**（用 [`collapse_to_one_line`]，不是 `sanitize_for_hud`）。
+    /// 同 [`tool_lines`] 里「工具名逐字原样」的理由：截断的 id 会拼出一个
+    /// **错误地址**，而发错地址是**静默**的（`deliver.rs` 只查 `queued` 收件人，
+    /// 不校验 profile 是否存在），比多占几个字符危险得多。
+    fn id_for_hud(&self) -> Option<String> {
+        let id = collapse_to_one_line(&self.id);
+        if id.is_empty() {
+            None
+        } else {
+            Some(id)
+        }
+    }
+
     /// 渲染成 HUD 里的一行内容（**英文** —— HUD 是纯数据仪表盘）。
     ///
-    /// `- adai (self, chief, 开发)` / `- er (开发)` / `- xiaoyue`
+    /// `- adai (self, chief, 开发)` / `- er (开发, er)` / `- xiaoyue (xiaoyue)`
     ///
     /// ⚠️ 昵称 / 部门名是**用户数据**，必须 `sanitize_for_hud`
     /// （可能带换行，会把「一行一同事」的结构搞乱）。
     ///
-    /// ⚠️ 括号里**只放有的东西** —— 没部门、不是总管 ⇒ 什么都不加（`- xiaoyue`），
+    /// ⚠️ 括号里**只放有的东西** —— 没部门、不是总管 ⇒ 只剩 id，
     /// 不写「(member)」「(未分组)」那种占位。空的属性说出来只是噪音。
+    ///
+    /// ## 为什么非自己那行要带 id（2026-11-25 煊拍板 —— #1025）
+    ///
+    /// id **同时是发信地址的 local part**（`<id>@legion.local`，见
+    /// `legion-mail/src/address.rs:74`），而昵称跟 id **不是机械映射**
+    /// （本机实拍 11 个：李维斯 = `leevirs`、小月 = `xiaoyue`、史官 = `shi`）。
+    /// 不给 id，agent 要发信就得**猜**，而猜错是静默的：
+    /// `send_msg` 只看 outbound policy（域内默认放行），投递侧不校验 profile
+    /// ⇒ 「发送成功」+ 永远 `queued` + 没人被叫醒，两边日志都干净。
+    ///
+    /// 自己那行不带：自己的 id 在别处有，且给自己发信没有意义。
     fn render(&self, is_self: bool) -> String {
         let mut bits: Vec<String> = Vec::new();
         if is_self {
@@ -1731,6 +1760,9 @@ impl PeerEntry {
             if !sec.is_empty() {
                 bits.push(sec);
             }
+        }
+        if !is_self {
+            bits.extend(self.id_for_hud());
         }
 
         let name = sanitize_for_hud(&self.name);
@@ -1996,11 +2028,13 @@ impl Sensor for AgentStatusSensor {
             if act == AgentActivity::Idle {
                 continue; // ⭐ 只列非 idle
             }
-            body.push_str(&format!(
-                "\n  - {} ({})",
-                sanitize_for_hud(&p.name),
-                act.render()
-            ));
+            // ⭐ 带 id（同一根因 #1025）：这一栏是决定「要不要打扰他」的地方，
+            //    而打扰就是发信 ⇒ 地址必须就在手边，否则还得猜。
+            let bits = match p.id_for_hud() {
+                Some(id) => format!("{}, {id}", act.render()),
+                None => act.render().to_string(),
+            };
+            body.push_str(&format!("\n  - {} ({bits})", sanitize_for_hud(&p.name)));
         }
 
         // ⭐ 常态：没人在忙 ⇒ 一个字都不注入（对缓存最友好）
@@ -3723,7 +3757,8 @@ mod tests {
         assert_eq!(r[0].0, "agents");
         let body = &r[0].1;
         assert!(body.contains("- 阿呆 (self, 开发)"), "实际：{body}");
-        assert!(body.contains("- er"), "实际：{body}");
+        // ⭐ 非自己带 id（#1025）—— er 没有部门/不是总管，括号里就是 id
+        assert!(body.contains("- er (er)"), "实际：{body}");
     }
 
     #[test]
@@ -3773,9 +3808,70 @@ mod tests {
         assert!(body.contains("阿呆 (self)"), "实际：{body}");
         assert!(!body.contains("er (self"), "别人不该有 self，实际：{body}");
         assert!(
-            !body.starts_with("  - er ("),
-            "er 没有任何属性 ⇒ 不加括号，实际：{body}"
+            !body.starts_with("  - er (self"),
+            "别人不该有 self，实际：{body}"
         );
+        // 别人的括号里**只剩 id**（不是空括号、也不是 self）
+        assert!(body.contains("  - er (er)"), "实际：{body}");
+    }
+
+    #[test]
+    fn info_非自己那行带_id_因为昵称猜不出地址() {
+        // ⭐ #1025：昵称 → id **不是机械映射**（实拍：李维斯=leevirs / 小月=xiaoyue /
+        //    史官=shi）。不把 id 写出来，agent 要发信就只能猜 —— 而猜错是**静默**的：
+        //    `send_msg` 只看 outbound policy（域内默认放行），投递侧不校验 profile
+        //    ⇒ 「发送成功」+ 永远 queued + 没人被叫醒。
+        let r = info_of(
+            "ade",
+            vec![
+                peer("ade", "阿德", None, false),
+                peer("xiaoyue", "小月", None, false),
+                peer("leevirs", "李维斯", Some("开发"), false),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("  - 小月 (xiaoyue)"), "实际：{body}");
+        assert!(
+            body.contains("  - 李维斯 (开发, leevirs)"),
+            "有部门时 id 排在后面，实际：{body}"
+        );
+        // 自己那行不带 id（自己的 id 在别处有；给自己发信没意义）
+        assert!(body.contains("  - 阿德 (self)"), "实际：{body}");
+        assert!(!body.contains("阿德 (self, ade)"), "实际：{body}");
+    }
+
+    #[test]
+    fn info_id_里的空白压成一行_不会破坏一人一行() {
+        // id 来自 `profiles/` 目录名（用户可控）—— 真带空白时不能把结构搞乱。
+        // ⚠️ 但**不截断**：截断的 id 会拼出错误地址（见 `id_for_hud` 的注释）。
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, false),
+                peer("a  b", "X", None, false),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("(a b)"), "空白压成一个空格，实际：{body}");
+        assert_eq!(body.matches('\n').count(), 2, "仍然是两行，实际：{body}");
+    }
+
+    #[test]
+    fn info_id_太长也不截断_截了的_id_会拼出错误地址() {
+        // ⚠️ 这里**不能**用 `sanitize_for_hud`（自带 80 字符上限 + `…`）——
+        //    截断的 id 拼出来的地址是**错的且不报错**的。
+        //    （id 是 `profiles/` 目录名，长中文名 + 后缀真能超 80。）
+        let long_id = "a".repeat(120);
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, false),
+                peer(&long_id, "X", None, false),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains(&long_id), "id 必须逐字完整，实际：{body}");
+        assert!(!body.contains('…'), "绝不能出现截断标记，实际：{body}");
     }
 
     #[test]
@@ -3821,7 +3917,8 @@ mod tests {
                 peer("boss", "总管", None, true),
             ],
         );
-        assert!(r[0].1.contains("- 总管 (chief)"), "实际：{}", r[0].1);
+        // ⭐ 非自己带 id（#1025）—— chief 后面跟 id
+        assert!(r[0].1.contains("- 总管 (chief, boss)"), "实际：{}", r[0].1);
     }
 
     #[test]
@@ -3860,7 +3957,9 @@ mod tests {
             ],
         );
         let body = &r[0].1;
-        assert!(body.contains("- er (busy)"), "实际：{body}");
+        // ⭐ busy 栏也带 id（同一根因 #1025）—— 这一栏是决定「要不要打扰他」的地方，
+        //    而打扰就是发信。
+        assert!(body.contains("- er (busy, er)"), "实际：{body}");
         assert!(!body.contains("ten"), "⭐ idle 的必须不出现，实际：{body}");
     }
 
