@@ -18,7 +18,7 @@ members = [
 version = "0.5.2"
 edition = "2021"
 authors = ["kaluluosi"]
-license = "LicenseRef-proprietary"
+license = "BUSL-1.1"
 rust-version = "1.86"
 
 # ⚠️⚠️ 这份 patch 必须写在 **workspace 根**，写在 member crate 里会被忽略
@@ -57,9 +57,10 @@ codegen-units = 1
 
 # ⚠️⚠️ 这条最危险，必须显式关：cargo-release 的默认值是 `true`，
 #      意味着 `cargo release -x` 会去 `cargo publish`。
-#      本项目 license = "LicenseRef-proprietary"（`[workspace.package]`），
-#      是专有软件 —— 绝不能推上 crates.io。
-#      （crates.io 大概率会因 license 非法而拒，但**不能拿别人的校验当防线**。）
+#      本项目 license = "BUSL-1.1"（`[workspace.package]` / 全文见根目录 LICENSE）
+#      —— 源码可得，但**不是开源许可**；到 2030-11-25 才转 MPL-2.0。
+#      ⚠️ 注意：BUSL-1.1 是合法 SPDX id ⇒ crates.io 会**收下**，不再替我们挡。
+#      所以这道 `publish = false` 从「双保险」变成**唯一防线**，绝不能改。
 publish = false
 
 # 三个 crate 共用 workspace 的一个版本号 ⇒ 必须开，否则 bump 只动一个 crate。
