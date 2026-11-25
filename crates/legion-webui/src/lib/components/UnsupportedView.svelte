@@ -1,0 +1,133 @@
+<script lang="ts">
+  /**
+   * ⭐ **legion 真看不了** —— `unsupported` 档的 viewer（#918 第 3 步 / #914 ②）。
+   *
+   * ## 它为什么是一个 viewer，而不是「没有 viewer」
+   *
+   * 煊 2026-11-24 拍板（#914「已定」）：docx / 二进制这类 legion 真解析不了的格式，
+   * **右栏照样开**（不弹窗、不抢焦点 —— 这正是那个需求的动机），
+   * 里面显示「看不了」，**再给一个出口**。
+   *
+   * 所以它跟 pdf / markdown 走**完全同一条路**：`show_in` 算出 `Unsupported`
+   * ⇒ `Embedded` ⇒ 右栏 ⇒ 查表查到这个组件。没有特殊分支
+   * （没有特殊分支，就不会有「这条分支忘了改」）。
+   *
+   * ⚠️ 跟「没接组件」（`viewerFor()` 返回 `null`）是**两件事**：
+   * 那个是「我们还没写」，这个是「我们写不了」。用户看到的都是没内容，
+   * 但前者该补代码，后者该说真话 + 给出口。
+   *
+   * ## ⚠️ 按钮只在右栏给（`docked`）
+   *
+   * 外部窗口（`ViewerApp`）由 `local_server` 用 HTTP 供，走 `http-adapter` ——
+   * `openWithDefault` / `revealInFolder` 这两个命令**没有 HTTP 端点**，调了就是 throw。
+   * 「点一下弹个不支持」比「点了没反应」好，但两个都不如**不显示那个按钮**。
+   *
+   * 判据来自宿主（`props(docked)`），不是这里猜。
+   */
+  import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
+  import { Button } from "$lib/components/ui/button/index.js";
+
+  let { docked = false, path }: { docked?: boolean; path: string } = $props();
+
+  let busy = $state(false);
+  /** 失败原因（**必须显示**：点了没动静会被当成卡了）。 */
+  let error = $state<string | null>(null);
+
+  /** 文件名（只显示名字，完整路径放 `title`）。 */
+  function baseName(p: string): string {
+    const parts = p.split(/[\\/]/);
+    return parts[parts.length - 1] || p;
+  }
+
+  async function run(action: "openWithDefault" | "revealInFolder"): Promise<void> {
+    if (!path) return;
+    busy = true;
+    error = null;
+    try {
+      await ipc.call(action, { path });
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="wrap" data-testid="unsupported-view">
+  <p class="title">{t().viewer.unsupported}</p>
+  {#if path}
+    <!-- 完整路径放 title，正文只显示名字（右栏窄） -->
+    <p class="name" title={path}>{baseName(path)}</p>
+  {/if}
+
+  {#if docked && path}
+    <div class="actions">
+      <Button
+        size="sm"
+        variant="outline"
+        data-testid="unsupported-open-with-system"
+        disabled={busy}
+        onclick={() => run("openWithDefault")}
+      >
+        {t().viewer.openWithSystem}
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        data-testid="unsupported-reveal"
+        disabled={busy}
+        onclick={() => run("revealInFolder")}
+      >
+        {t().viewer.revealInFolder}
+      </Button>
+    </div>
+  {/if}
+
+  {#if error}
+    <p class="err" data-testid="unsupported-error">{error}</p>
+  {/if}
+</div>
+
+<style>
+  .wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    padding: var(--sp-4);
+    text-align: center;
+  }
+
+  .title {
+    margin: 0;
+    font-size: var(--fs-name);
+    color: var(--text-2);
+  }
+
+  .name {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--text-5);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .actions {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  .err {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--danger);
+    white-space: pre-wrap;
+  }
+</style>

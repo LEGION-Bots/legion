@@ -196,15 +196,15 @@ export function toolbarAt(rect: SelectionRect | null, stageW: number): ToolbarPo
   return { x: Math.round(x), y: Math.round(y), below };
 }
 
-/**
- * 这个路径能不能用 HTML 预览渲染。
+/*
+ * ⚠️ **这里曾经有 `isHtmlPath()`**（「这个路径能不能用 HTML 预览」）——
+ * 2026-11-25（#918 第 3 步）删掉了。
  *
- * ⚠️ 只看**扩展名**，不读文件内容。理由：读内容要先把整份文件塞进内存，
- * 而判错类型时我们反正什么也渲不了 —— 先看名字便宜得多。
- * （真实场景里 agent 生成的报告都带扩展名；不带的那种，说「只支持 HTML」
- * 是最有用的一句话。）
+ * 它是**前端第二份后缀判据**：Rust 的 `viewers::TABLE` 才是唯一真相源，
+ * 前端再算一遍意味着「加一个格式要改两处，忘一处就是静默错」——
+ * 那正是 #918 要治的病。收掉之后生产代码**零调用者**（只剩它自己那 8 条测试
+ * 在给它绿勾），于是连同测试一起删（`viewer-registry.test.ts` 里有一条
+ * 「DocApp 不许自己判后缀」的接线断言接着守这件事）。
+ *
+ * 判据在哪里：`document/viewers.rs` → `ipc` 的 `docInfo.kind` → 前端 `VIEWERS` 表。
  */
-export function isHtmlPath(p: string): boolean {
-  const lower = p.trim().toLowerCase();
-  return lower.endsWith(".html") || lower.endsWith(".htm");
-}

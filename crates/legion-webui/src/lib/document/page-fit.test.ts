@@ -1,0 +1,106 @@
+/**
+ * `fitPageScale` —— 「PDF 页在右栏里该多大」的判据（纯函数）。
+ *
+ * ## 为什么这条值得单独测
+ *
+ * 改之前右栏里 PDF 是**必然**横向滚动的：页 765px、正文区 322px（标注面板占列）。
+ * 修法是把 scale 压到装得下 —— 而这件事的失败模式**全是静默的**：
+ *
+ * - 缩太多 ⇒ 页面缩成一条缝，字看不见，但布局没坏、控制台不报错
+ * - 不缩 ⇒ 横向滚动，看起来像「文档太宽」，其实是我们的问题
+ * - 量不到宽时瞎算 ⇒ 0.6 钳位下限，看起来像个合法缩放值
+ *
+ * 所以这里钉的是**三条边界**：只缩不放、量不到不动、下限钳位。
+ */
+import { describe, expect, it } from "vitest";
+import {
+  MIN_SCALE,
+  PAGE_BASE_WIDTH,
+  PAGE_SIDE_PADDING,
+  fitPageScale,
+  shouldAutoFit,
+} from "./page-fit";
+
+/** 100% 对应的 scale（跟 `DocViewer` 的 `BASE_SCALE` 同值）。 */
+const BASE = 1.25;
+
+describe("fitPageScale —— 右栏里把页压到装得下", () => {
+  it("⭐ 右栏实测宽（622）⇒ 缩放后页宽**装得进**容器", () => {
+    const s = fitPageScale(622, BASE);
+    const pageW = PAGE_BASE_WIDTH * s;
+    expect(pageW).toBeLessThanOrEqual(622);
+    // 别缩得过分：至少占容器的一半（否则等于白占空间）
+    expect(pageW).toBeGreaterThan(622 / 2);
+  });
+
+  it("⭐ 只缩不放：容器再宽也不超过 BASE（外部窗口 1100 不该变 150%）", () => {
+    for (const w of [1100, 1600, 2400]) {
+      expect(fitPageScale(w, BASE)).toBe(BASE);
+    }
+  });
+
+  it("⭐ 量不到宽（0 / 负数）⇒ 原样返回，不瞎算", () => {
+    /**
+     * 这条防的是「首帧 layout 还没好」那种情况。真瞎算的话
+     * `(0 - 24) / 612` = -0.039 ⇒ 钳到 0.6 ⇒ PDF 缩成一条缝，
+     * 而且**没有任何东西报错**。
+     */
+    expect(fitPageScale(0, BASE)).toBe(BASE);
+    expect(fitPageScale(-100, BASE)).toBe(BASE);
+    expect(fitPageScale(Number.NaN, BASE)).toBe(BASE);
+  });
+
+  it("有下限：极窄容器不会缩到看不清（钳在 MIN_SCALE）", () => {
+    expect(fitPageScale(200, BASE)).toBe(MIN_SCALE);
+    expect(fitPageScale(1, BASE)).toBe(MIN_SCALE);
+  });
+
+  it("留下左右呼吸（页宽 = 容器宽 − 两侧 padding，不贴边）", () => {
+    const w = 700;
+    const s = fitPageScale(w, BASE);
+    const pageW = PAGE_BASE_WIDTH * s;
+    // 至少留出两侧 padding 的量（取整误差容 2px）
+    expect(w - pageW).toBeGreaterThanOrEqual(PAGE_SIDE_PADDING * 2 - 2);
+  });
+
+  it("结果保留两位小数（`zoomPct` 要显示整数，别带出 0.9771123）", () => {
+    const s = fitPageScale(622, BASE);
+    expect(Number(s.toFixed(2))).toBe(s);
+  });
+});
+
+describe("shouldAutoFit —— 什么时候该替用户装进容器", () => {
+  it("右栏 + 没手动缩放过 + 量到宽 ⇒ 算", () => {
+    expect(shouldAutoFit(false, true, 622)).toBe(true);
+  });
+
+  it("⭐ 量不到宽（0）⇒ **不算**（否则「第一次没赶上布局」= 「永远不 fit」）", () => {
+    /**
+     * 真机抓到的：HMR 后第一次 mount，`pagesEl.clientWidth` 是 0。
+     * 当时我把「算过了」的旗子无条件立起来 ⇒ PDF 停在 125%（765px）横向滚，
+     * 而用户不操作的话下一次 `buildPages()` 永远不来。
+     */
+    expect(shouldAutoFit(false, true, 0)).toBe(false);
+    expect(shouldAutoFit(false, true, -1)).toBe(false);
+  });
+
+  it("⭐ 用户手动缩放过 ⇒ 不再动（自动覆盖用户操作最气人）", () => {
+    expect(shouldAutoFit(true, true, 622)).toBe(false);
+    expect(shouldAutoFit(true, true, 400)).toBe(false);
+  });
+
+  it("⭐ 容器宽变了也要**继续**算（窗口拉窄后不重新 fit 是另一个真机 bug）", () => {
+    /**
+     * `DockPane` 在 1008px 上下切形态时**不会重新挂载**（同一实例只切 CSS），
+     * 所以「算过一次就立旗」的写法跟不住 —— 622 → 562 之后页 743px 溢出容器。
+     * 判据改成「用户手动缩放过吗」才对容器宽变化免疫。
+     */
+    expect(shouldAutoFit(false, true, 622)).toBe(true);
+    expect(shouldAutoFit(false, true, 562)).toBe(true);
+    expect(shouldAutoFit(false, true, 380)).toBe(true);
+  });
+
+  it("外部窗口（overlay）⇒ 不 fit（那边 1100 宽，125% 正好）", () => {
+    expect(shouldAutoFit(false, false, 1100)).toBe(false);
+  });
+});

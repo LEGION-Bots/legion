@@ -15,16 +15,21 @@
    *
    * ## 怎么知道要显示哪份文档
    *
-   * URL：`/view?file=<绝对路径>&token=<一次性>`
+   * URL：`/doc?file=<绝对路径>&token=<一次性>`
    * server 已经保证：PDF 的那个 `file` 是**副本**（原件不可能被改）。
    *
    * ## 怎么知道用哪个组件
    *
-   * ⭐ **不再自己 `if (kind === "md")`** —— 走 `viewerFor(id)`（#918 第 2 步）。
-   * 判据在 Rust 的那张表，组件在前端的那张表，这里只负责「查一下、渲染」。
-   * 以前这里写死 `kind === "md"`，Rust 那边一改值（`md` → `markdown`）就是静默错。
+   * ⭐ **不自己判 `kind`** —— 走 `viewerFor(id)`（#918 第 2/3 步）。
+   * 判据在 Rust 的那张表，组件 + 取数 + props 在前端的那张表，这里只负责
+   * 「问元信息 → 查一下 → 渲染」。
+   *
+   * ⚠️ 这里**没有** `legion_show` 那条 `showDoc` 命令：外部窗口是「展示结果」的
+   * 落点，不是「发起展示」的入口（发起会再开一个新窗口 —— 无限套娃）。
    */
   import { onMount } from "svelte";
+  import type { ViewerId } from "$lib/ipc/contract";
+  import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { viewerFor } from "$lib/document/viewer-registry";
@@ -32,33 +37,48 @@
   const params = new URLSearchParams(window.location.search);
   const file = params.get("file") ?? "";
 
+  /** 这份归哪个 viewer（`docInfo` 给，判据在 Rust）。`null` = 还没问出来。 */
+  let kind = $state<ViewerId | null>(null);
+
   /**
    * 这一档的注册项。`null` = **这张表里还没有它**（不是「文件看不了」）。
    *
    * ⚠️ `$derived` 而不是模板里现调：`props()` 每次读 store，模板里直接调
    * 拿不到响应性（store 变了不会重渲）。
    */
-  const entry = $derived(
-    documentStore.info ? viewerFor(documentStore.info.kind) : null,
-  );
+  const entry = $derived(kind ? viewerFor(kind) : null);
+  /** ⚠️ 大写开头：Svelte 5 里小写标签会被当成 HTML 元素（不报错，也不画）。 */
   const ViewerComp = $derived(entry?.component ?? null);
-  // ⚠️ 外部窗口是**整页独占** ⇒ docked = false（覆盖层形态）
+  // ⚠️ 外部窗口是**整页独占** ⇒ docked = false（覆盖层形态 / 无 IPC 按钮）
   const viewerProps = $derived(entry?.props(false) ?? {});
-  const ready = $derived(entry?.ready() ?? false);
+  const ready = $derived(entry ? entry.ready() : false);
 
   onMount(() => {
-    // ⚠️ 两个参数都是 `file`，这是**对的**、不是手滑：
+    // ⚠️ 第二个参数是 `file`，这是**对的**、不是手滑：
     // 外部窗口这条路上，URL 里那份**就是服务端开好的副本**
     // （`serve_view` 保证 —— dev 走跳板页、打包版走 302，两条都验过）。
     // 原件路径服务端没告诉这个页面，所以「来源」也只能显示副本。
-    if (file) void documentStore.loadExternal(file, file);
+    if (file) void load();
   });
+
+  async function load(): Promise<void> {
+    try {
+      const meta = await ipc.call("docInfo", { path: file });
+      kind = meta.kind;
+      const v = viewerFor(meta.kind);
+      if (v) await documentStore.loadExternal(meta, file, v.load);
+    } catch {
+      // ⚠️ 吞掉是**对的**：`loadExternal` 已经把原因写进 `documentStore.status`，
+      //    而这个页面唯一的报错通道就是它（下面 `{#if documentStore.status}`）。
+      //    再抛一次只会在控制台留一条 unhandled rejection。
+    }
+  }
 </script>
 
 <main class="viewer-root">
   {#if !file}
     <p class="v-msg">{t().viewer.missingFile}</p>
-  {:else if !documentStore.info}
+  {:else if !kind}
     {#if documentStore.status}
       <p class="v-msg" class:bad={documentStore.status.error}>
         {documentStore.status.text}
@@ -68,10 +88,8 @@
     {/if}
   {:else if !ViewerComp}
     <!--
-      这一档还没接组件（`PENDING_VIEWERS` 里）。
+      表里没有这一档。六档全接了 ⇒ 这是「契约漂了」的告示牌，不是正常路径。
       ⚠️ 说真话：不是「文件坏了」，是「这个窗口里暂时看不了」。
-      外部窗口只有 HTTP，`openWithDefault` 那个 IPC 这里没有 ——
-      所以这一版**不给**「用系统程序打开」的按钮（给了也是假的）。
     -->
     <p class="v-msg">{t().viewer.unsupported}</p>
   {:else if !ready}
@@ -87,6 +105,10 @@
     min-height: 100vh;
     background: var(--app-bg);
     overflow-y: auto;
+    /* ⚠️ viewer 组件按「自己在 flex 容器里」设计的（右栏那个 `.stage`）——
+       这里补上同样的上下文，不然 `<img>` 的 `flex: 1` 之类会失效。 */
+    display: flex;
+    flex-direction: column;
   }
 
   .v-msg {

@@ -450,12 +450,32 @@ export type OpenedBrowser = {
  */
 export type ShowResult = {
   /**
-   * ⭐ 怎么呈现的：`inline`（内置 viewer）/ `external`（外部浏览器窗口）。
+   * ⭐ 怎么呈现的（对应 Rust 的 `document::ShowMode`，**三档**）。
    *
-   * ⚠️ **这个决策在 Rust**（`document::show`）—— 因为 agent 调 tool
+   * | 值 | 谁在画 | 有没有副本 |
+   * |---|---|---|
+   * | `inline` | 内置 viewer（PDF） | ✅ 有（`editing`） |
+   * | `embedded` | ⭐ **右栏文档 app**（除 PDF 以外全部） | ❌ 无 |
+   * | `external` | 外部浏览器窗口 | ❌ 无 |
+   *
+   * ⚠️ **这个决策在 Rust**（`document::show_in`）—— 因为 agent 调 tool
    * 不经过前端，它直接调 core。前端只按 `mode` 呈现，不做判断。
+   *
+   * ⚠️ 2026-11-25 补 `embedded`：以前这里只有两档 —— #914 ① 让 `show_in`
+   * 只回 `inline` / `embedded`（`external` 一个类型都不走了），而 TS 这边
+   * 还写着两档旧值。`store.show()` 里那句 `r.mode !== "external"` 碰巧
+   * 仍然工作，所以**没有任何东西红过** —— 类型在说谎，编译器一声不响。
    */
-  mode: "inline" | "external";
+  mode: "inline" | "embedded" | "external";
+  /**
+   * ⭐ **这份文件由哪个 viewer 渲染** —— 跨语言契约点（见 `ViewerId`）。
+   *
+   * `show_in` 已经算过一遍后缀表了，前端**不再算第二遍**（#918）。
+   *
+   * ⚠️ 2026-11-25 补：Rust 的 `ShowResult` 从 #942 就有这个字段了，
+   * 这边一直没写 —— 于是 mock 想按它填都没处填。
+   */
+  kind: ViewerId;
   /** 用户的原件 —— **我们永不动它** */
   original: string;
 
@@ -2210,6 +2230,25 @@ export interface Commands {
   openExternal: {
     args: { path: string };
     result: OpenedBrowser;
+  };
+  /**
+   * ⭐ **在浏览器里打开这一份**（右栏「在浏览器打开」按钮，#914 ②）。
+   *
+   * ## 为什么不复用 `openExternal`
+   *
+   * `openExternal` 打开的是 `file://` —— 对 `.md` 那是**源码**（浏览器不渲染），
+   * 对 pdf 是系统阅读器。而用户点这个按钮要的是「同样的内容，但在大窗口里看」。
+   *
+   * 所以这条走 `document::show_external`：我们的文件给它 `/doc?file=…&token=…`
+   * （同一个 `ViewerApp`、同一份渲染代码），其余给 `file://`。
+   *
+   * ⚠️ **不经过展示决策**：`showDoc` 会把 pdf/md 算成「该进右栏」⇒
+   * 走那条路的话这个按钮点了什么都不会发生。这条是**直通**。
+   */
+  openInBrowser: {
+    args: { path: string };
+    /** `mode` 一定是 `"external"`；`external.url` 就是真打开的那个地址 */
+    result: ShowResult;
   };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {

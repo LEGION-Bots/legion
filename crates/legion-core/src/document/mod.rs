@@ -282,10 +282,23 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
     })
 }
 
-/// ⭐ **外部浏览器窗口那条路**（⚠️ `viewers` 表里**已经没有类型走这里**）。
+/// ⭐ **外部浏览器窗口那条路** —— **直通**，绕开展示决策。
 ///
-/// 留着它是因为 #914 ② 要一个「用户自己点按钮在系统里打开」的入口 ——
-/// 那个入口和「agent 调 `legion_show`」是两件事（后者一律进右栏）。
+/// ## 两个语义，两个调用者
+///
+/// | 调用者 | 含义 |
+/// |---|---|
+/// | `show_in` 的 `ShowMode::External` 分支 | ⚠️ 表里**已经没有类型走这里**（全部右栏） |
+/// | **`open_in_browser` IPC 命令**（#914 ②） | 用户在右栏点「在浏览器打开」—— **他自己要的** |
+///
+/// 后者是**直通**：它不走 `show_in` 那个 `match resolve().mode`。
+/// 走了的话 pdf/md 会被算成 `Inline`/`Embedded` ⇒ 又回到右栏 ⇒ 按钮点了「什么都不发生」。
+/// 这正是 #914 ② 里「绕开 resolve 的展示决策」那句话的意思。
+///
+/// 两档 URL:
+/// - `OurViewer`（pdf / md）⇒ `http://127.0.0.1:PORT/doc?file=…&token=…`（**我们的 viewer**，
+///   md 才有渲染；`file://` 在浏览器里是源码）
+/// - `Browser`（html / 图片 / 文本）⇒ `file://`（浏览器自己渲染）
 ///
 /// 两种 URL：
 /// | renderer | 打开什么 | 谁渲染 |
@@ -293,7 +306,7 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
 /// | `OurViewer`（pdf/md） | `http://127.0.0.1:PORT/doc?file=…&token=…` | 我们的 viewer |
 ///   （⚠️ 路由是 `/doc` 不是 `/view` —— 后者被根目录的 `view.html` 占了，见 `router.rs`）
 /// | `Browser`（html/其他） | `file:///…` | 浏览器自己 |
-fn show_external(original_path: &str) -> DocResult<ShowResult> {
+pub fn show_external(original_path: &str) -> DocResult<ShowResult> {
     // 先把"文件不存在"挡掉 —— 否则浏览器会开一个空白页，比报错难查
     ensure_exists(original_path)?;
 

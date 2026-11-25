@@ -1,0 +1,246 @@
+/**
+ * ⭐ **viewer 组件的渲染断言**（#918 第 3 步接的几档）。
+ *
+ * ## 为什么用 `svelte/server` 的 `render`
+ *
+ * 走的是**真的组件编译产物**，`body` 就是浏览器里会拿到的 HTML ——
+ * 测「表里有这一项」证明不了「画出来是对的」（`b0bbb7f` 那次数据层全绿、
+ * 界面上一个 tab 都没有）。
+ *
+ * ## ⚠️ 这里**测不到**的东西（别假装覆盖了）
+ *
+ * - **点击**：SSR 没有 DOM 事件。「点『用系统程序打开』真调了 `openWithDefault`」
+ *   只有真机（或有 DOM 的测试环境）能验 —— 这里钉的是「按钮**该出现时**出现、
+ *   不该出现时**不出现**」，出现之后的接线靠真机。
+ * - **`ImageView` 的 `<img>`**：它靠 `$effect` 造 `blob:` URL，而 **SSR 不跑
+ *   `$effect`** ⇒ 这里写断言只会得到一条永远绿的假绿。那一档的判据是真机截图
+ *   （PR 里贴），不是这个文件。
+ * - **iframe 里真渲染**：`srcdoc` 的**内容**是能断言的（下面第三条），
+ *   但 Chromium 拿它渲出来什么样、选区桥能不能来回，只有真浏览器能验。
+ */
+import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 dock.test.ts）
+import { readFileSync } from "node:fs";
+import { render } from "svelte/server";
+import { t } from "$lib/i18n/index.svelte";
+import { BRIDGE_MARKER } from "$lib/document/html";
+import { TEXT_RENDER_LIMIT } from "$lib/document/text-view";
+import HtmlReportView from "./HtmlReportView.svelte";
+import PlainTextView from "./PlainTextView.svelte";
+import UnsupportedView from "./UnsupportedView.svelte";
+
+describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
+  const path = "/Users/x/合同.docx";
+
+  it("右栏（docked）⇒ 两个出口按钮都在", () => {
+    const out = render(UnsupportedView, { props: { docked: true, path } }).body;
+    expect(out).toContain('data-testid="unsupported-open-with-system"');
+    expect(out).toContain('data-testid="unsupported-reveal"');
+  });
+
+  it("⭐ 外部窗口（docked = false）⇒ **一个按钮都不给**", () => {
+    /**
+     * 那条路走的是 `http-adapter`，`openWithDefault` / `revealInFolder`
+     * **根本没有 HTTP 端点**（调了就是 throw）。给人一个「点了报错」的按钮，
+     * 比不给他 —— 他会以为 legion 坏了。
+     *
+     * ⚠️ 负向验证：把组件的 `{#if docked && path}` 改成 `{#if path}`，这条必红。
+     */
+    const out = render(UnsupportedView, { props: { docked: false, path } }).body;
+    expect(out).not.toContain('data-testid="unsupported-open-with-system"');
+    expect(out).not.toContain('data-testid="unsupported-reveal"');
+  });
+
+  it("两种宿主都**说真话**（文案 + 文件名），不是白屏", () => {
+    for (const docked of [true, false]) {
+      const out = render(UnsupportedView, { props: { docked, path } }).body;
+      expect(out).toContain(t().viewer.unsupported);
+      // 文件名要露出来 —— 用户得知道看不了的是哪一份
+      expect(out).toContain("合同.docx");
+    }
+  });
+
+  it("没给路径时不画文件名（不显示一个空标题）", () => {
+    const out = render(UnsupportedView, { props: { docked: true, path: "" } }).body;
+    expect(out).not.toContain("<p class=\"name\"");
+    // 空路径也不给按钮（点了没目标）
+    expect(out).not.toContain('data-testid="unsupported-open-with-system"');
+  });
+});
+
+describe("PlainTextView —— `<pre>` + 截断要说出来", () => {
+  it("小文件：原文进 `<pre>`，不出现截断提示", () => {
+    const out = render(PlainTextView, { props: { text: "第一行\n第二行" } }).body;
+    expect(out).toContain('data-testid="plain-text-view"');
+    expect(out).toContain("第一行");
+    expect(out).not.toContain('data-testid="plain-text-truncated"');
+  });
+
+  it("⭐ 超上限：出现截断提示（静默截断会让用户以为文件就这么点）", () => {
+    const big = "x".repeat(TEXT_RENDER_LIMIT + 10);
+    const out = render(PlainTextView, { props: { text: big } }).body;
+    expect(out).toContain('data-testid="plain-text-truncated"');
+  });
+
+  it("⭐ 正好等于上限：**不**提示（边界是 `>`）", () => {
+    const exact = "x".repeat(TEXT_RENDER_LIMIT);
+    const out = render(PlainTextView, { props: { text: exact } }).body;
+    expect(out).not.toContain('data-testid="plain-text-truncated"');
+  });
+});
+
+describe("HtmlReportView —— 沙箱 iframe + 选区桥", () => {
+  it("iframe 的 `srcdoc` 里带着桥脚本（不然划词永远上不来）", () => {
+    const out = render(HtmlReportView, {
+      props: { html: "<h1>报告</h1>", title: "报告.html" },
+    }).body;
+    expect(out).toContain("<iframe");
+    expect(out).toContain(BRIDGE_MARKER);
+  });
+
+  it("⭐ 红哨兵：iframe 的 sandbox **不许**含 allow-same-origin", () => {
+    /**
+     * 跟 `html.test.ts` 那条同一判据，但这里断言的是**真渲染出来的属性** ——
+     * 常量对、组件没把常量用上也白搭（把 `sandbox={DOC_IFRAME_SANDBOX}` 写死成
+     * 一个更宽的字符串，那条常量测试照样绿）。
+     */
+    const out = render(HtmlReportView, { props: { html: "<p>x</p>", title: "" } }).body;
+    const m = out.match(/sandbox="([^"]*)"/);
+    expect(m, "没渲染出 sandbox 属性").not.toBeNull();
+    expect(m![1]).not.toContain("allow-same-origin");
+    expect(m![1]).toContain("allow-scripts");
+  });
+
+  it("`title` 落到 iframe 的 `title` 上（无障碍/调试都靠它）", () => {
+    const out = render(HtmlReportView, {
+      props: { html: "<p>x</p>", title: "月报.html" },
+    }).body;
+    expect(out).toContain('title="月报.html"');
+  });
+});
+
+/**
+ * ⭐⭐ **右栏形态（`docked`）跟外部窗口（`overlay`）不是同一份 UI**（2026-11-25 装修）。
+ *
+ * ## 这一组钉的是「哪些东西只该出现在宽的那个形态里」
+ *
+ * 三条都是真机上量出来的毛病，修法都是「docked 时不渲染」：
+ *
+ * | 东西 | 不这么做的后果（实测） |
+ * |---|---|
+ * | 文件名 + `legion_show` badge | 右栏 40px 内出现两次文件名（宿主 bar 一次 + viewer header 一次） |
+ * | 「关掉文档」✕ | 右栏点它 ⇒ 永远停在「读取中…」（`documentStore.close()` 清了 store 但没清 `docApp.path`） |
+ * | 标注面板占列 | 622px 里 aside 固定 300px ⇒ PDF 只剩 **322px** |
+ *
+ * ## ⚠️ 为什么是文本级断言而不是渲染断言
+ *
+ * `DocViewer` 依赖 pdf.js（`documentStore.bytes` 到位才渲染），SSR 里跑不起来，
+ * 而它至今零测试 —— 补一层真渲染是另一件事（要 mock pdfjs）。
+ *
+ * 所以这里钉的是**模板里的那一道闸门在不在**，粒度刻意最小：
+ * 不断言行号、不断言格式，**删掉那道 `{#if !docked}` 一定红**。
+ * 真正的观感由真机截图验（PR 里贴了两组对比）。
+ */
+/** ⚠️ 用 `import.meta.url` 相对定位，不用 `process.cwd()`（CI 里踩过）。 */
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+/**
+ * 剥掉注释再断言 —— **必须**。
+ *
+ * 这个仓的注释很厚，而且大段复述代码（`DocViewer.svelte` 里就写着
+ * `612 * scale`、`documentStore.close()`、「关掉文档」这些字样）。
+ * 不剥的话「注入后必须红」的断言会**命中注释**而永远绿 —— 自己骗自己。
+ */
+const stripComments = (src: string) =>
+  src
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+const docViewerSrc = stripComments(read("../../lib/components/DocViewer.svelte"));
+
+describe("DocViewer 的 docked 形态闸门（装修）", () => {
+  it("前提：源码真的读到了（否则下面全是假绿）", () => {
+    expect(docViewerSrc.length).toBeGreaterThan(5_000);
+    expect(docViewerSrc).toContain("docviewer");
+  });
+
+  it("⭐ 文件名与 badge 被 `{#if !docked}` 包住（右栏不重复显示）", () => {
+    /**
+     * ⚠️ **不能用「源码里有没有 `{#if !docked}`」当判据。**
+     *
+     * 这个文件里有**三处** `{#if !docked}`（文件名 / ✕ / 面板说明）。
+     * 只查字符串的话，把文件名那道闸门摘掉，另外两处还在 ⇒ 断言**照样绿**。
+     * 我第一次就是这么写的，负向验证当场抓出来（RC=0，没红）。
+     *
+     * ⇒ 判据改成**位置**：文件名前面最近的一个闸门必须是 `{#if !docked}`。
+     */
+    const guardCovers = (needle: string): boolean => {
+      const idx = docViewerSrc.indexOf(needle);
+      if (idx < 0) return false;
+      const before = docViewerSrc.slice(0, idx);
+      return before.lastIndexOf("{#if !docked}") > before.lastIndexOf("{/if}");
+    };
+
+    expect(docViewerSrc).toContain("{#if !docked}"); // 前提：闸门存在
+    expect(guardCovers('<span class="name"'), "文件名不在 `{#if !docked}` 里").toBe(true);
+    expect(
+      guardCovers('<span class="badge">legion_show</span>'),
+      "来源 badge 不在 `{#if !docked}` 里",
+    ).toBe(true);
+  });
+
+  it("⭐ 右栏不给「关掉文档」的 ✕（点了会永远卡在「读取中…」）", () => {
+    /**
+     * 判据：`documentStore.close()` 那个按钮必须在 `{#if !docked}` 里。
+     * 这条如果丢了，用户点一下右栏就废了 —— 而**没有任何测试会报错**，
+     * 因为 store 的行为是对的（它确实关了），错的是「右栏没有 tab 可关」这件事。
+     */
+    const m = docViewerSrc.match(/onclick=\{\(\) => documentStore\.close\(\)\}/);
+    expect(m, "找不到 close 按钮").not.toBeNull();
+    // 它前面最近的一个闸门必须是 `!docked`
+    const idx = docViewerSrc.indexOf("onclick={() => documentStore.close()}");
+    const before = docViewerSrc.slice(0, idx);
+    const lastGuard = before.lastIndexOf("{#if !docked}");
+    const lastEnd = before.lastIndexOf("{/if}");
+    expect(
+      lastGuard > lastEnd,
+      "close 按钮不在 `{#if !docked}` 里 —— 右栏会出现第二个关闭按钮，且点了会卡死",
+    ).toBe(true);
+  });
+
+  it("⭐ 右栏里标注面板是浮层（不占列，不挤 PDF）", () => {
+    expect(docViewerSrc).toContain(".docviewer.docked aside");
+    // `position: absolute` 是把 300px 从列里拿出来变成浮层的那一句
+    const block = docViewerSrc.slice(docViewerSrc.indexOf(".docviewer.docked aside"));
+    expect(block.slice(0, 200)).toContain("position: absolute");
+    // 落点靠 `.body` 当包含块 —— 少了它浮层会盖住 header
+    expect(docViewerSrc).toContain(".docviewer.docked .body");
+  });
+
+  it("⭐ 右栏里标注面板**默认收起**（收起才拿得回那 300px）", () => {
+    expect(docViewerSrc).toContain("$state(untrack(() => !docked))");
+  });
+
+  it("⭐ 自动 fit 的判据在纯函数里，且**跟得住容器宽变化**", () => {
+    /**
+     * 「算过一次就立旗」的写法有两个洞（都在真机上撞到）：
+     * 一次没赶上布局 ⇒ 永远不 fit；窗口拉窄 ⇒ 不重新 fit。
+     * ⇒ 判据必须是「用户手动缩放过吗」，不能是「算过没」。
+     */
+    expect(docViewerSrc).toContain("shouldAutoFit(");
+    expect(docViewerSrc).not.toContain("fittedOnce");
+    // 手动缩放要把旗子立起来，否则用户调完下一秒又被 fit 按回去
+    expect(docViewerSrc).toContain("userZoomed = true");
+  });
+
+  it("⭐ 右栏里不做「fit 到容器」以外的缩放（初始 scale 走纯函数）", () => {
+    // 判据搬去 `document/page-fit.ts` 了，组件里只该是转调
+    expect(docViewerSrc).toContain("fitPageScale(");
+    // 负向：硬编码的纸张尺寸不许回来（那是 page-fit 的常量的事）
+    expect(docViewerSrc).not.toContain("612 * scale");
+    expect(docViewerSrc).not.toContain("792 * scale");
+  });
+});

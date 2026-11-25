@@ -429,6 +429,14 @@ export const zh = {
       /** 读文件失败 */
       openFailed: (msg: string) => `打开失败：${msg}`,
       /** 引用了但输入框不在（必须说，否则像按钮坏了） */
+      /** 「⋯」菜单的 aria-label / title（图标按钮没有文字，必须给读屏一个名字） */
+      more: "更多操作",
+      /** 菜单项：在浏览器里打开（走 `openInBrowser`，不是系统默认程序） */
+      openInBrowser: "在浏览器打开",
+      /** 菜单项：在系统文件管理器里定位它 */
+      revealInFolder: "在文件夹里显示",
+      /** 数据没读出来（组件查到了、`ready()` 是假的）—— 必须说得出口，别一直「读取中」 */
+      notLoaded: "这一份没读出来 —— 点上面的「重读」再试一次",
       noInput: "聊天输入框还没准备好 —— 先把聊天区打开",
     },
   },
@@ -442,8 +450,21 @@ export const zh = {
   viewer: {
     missingFile: "缺少 ?file= 参数",
     loading: "加载中…",
-    /** 这一档还没接组件（`PENDING_VIEWERS`）——说真话，别说是文件坏了 */
-    unsupported: "这个格式在这个窗口里暂时看不了",
+    /**
+     * legion **真看不了**这个格式（`unsupported` 档）—— 说真话，别说是文件坏了。
+     *
+     * ⚠️ 2026-11-25 改：原文案是「这个窗口里暂时看不了」。「暂时」在
+     * 「还没接组件」（`PENDING_VIEWERS`）时是诚实的，但 `unsupported` 档是
+     * **我们解析不了**（docx / 二进制）—— 那不是暂时的，别说成暂时的。
+     */
+    unsupported: "这个格式 legion 看不了",
+    /** `unsupported` 页的出口按钮（= `openWithDefault`，交给系统默认程序） */
+    openWithSystem: "用系统程序打开",
+    /** `unsupported` 页的出口按钮（= `revealInFolder`，文件管理器里选中它） */
+    revealInFolder: "在文件夹里显示",
+    /** 纯文本太大只渲染前面一段 —— **必须说出来**，静默截断会被当成「文件就这么点」 */
+    textTruncated: (total: number, limit: number) =>
+      `文件较大（${total.toLocaleString()} 字符），这里只显示前 ${limit.toLocaleString()} 字符`,
   },
 
   docViewer: {

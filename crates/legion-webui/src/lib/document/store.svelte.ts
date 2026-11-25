@@ -16,8 +16,8 @@
  */
 
 import type { DocAnnotation, DocInfo, NewHighlight, OpenedBrowser } from "../ipc/contract";
+import type { LoadedDoc, ViewerLoader } from "./viewer-registry";
 import { ipc } from "../ipc";
-import { toArrayBuffer } from "./bytes";
 import { docApp } from "./doc-app.svelte";
 import { t } from "../i18n/index.svelte";
 
@@ -43,8 +43,14 @@ let original = $state<string | null>(null);
  * 这里只留着信息（浏览器名 / CDP 端口），方便界面提示"已经在 Edge 里打开了"。
  */
 let external = $state<OpenedBrowser | null>(null);
-/** markdown 原文（`kind === "markdown"` 时有值；由 MarkdownView 渲染）。 */
-let markdown = $state<string | null>(null);
+/**
+ * 解码好的**文本**（markdown 源码 / 纯文本 / HTML 源码由它来）。
+ *
+ * ⚠️ 2026-11-25 改名（原 `markdown`）：它现在喂三档（markdown / plainText /
+ * sandboxedHtml），叫 `markdown` 就是「名字说了不存在的限制」—— 下一档要文本时
+ * 会以为得再加一个字段。**一份数据一个格子**。
+ */
+let text = $state<string | null>(null);
 /** 面板是否可见。 */
 let visible = $state(false);
 /** 状态提示（写标注成功 / 失败）。 */
@@ -74,9 +80,9 @@ export const documentStore = {
   get external() {
     return external;
   },
-  /** markdown 原文；`null` = 当前不是 markdown。 */
-  get markdown() {
-    return markdown;
+  /** 文本（markdown / 纯文本 / HTML 源码）；`null` = 当前这一档不需要文本。 */
+  get text() {
+    return text;
   },
   get visible() {
     return visible;
@@ -108,13 +114,13 @@ export const documentStore = {
    */
   async loadExternal(
     /**
-     * ⭐ 要读的那份。
+     * ⭐ 这份文件的元信息（**调用方已经问过了**）。
      *
-     * ⚠️ 两条路的语义**不一样**，所以必须由调用者说清是哪种：
-     * - 外部窗口（`ViewerApp`）：URL 里那份**已经是服务端开好的副本** ⇒ 两个参数同一个值
-     * - 右栏（`DocApp`）：这里是**原件**，副本在第二个参数里
+     * ⚠️ **不在这里再问一次 `docInfo`**：调用方要 `kind` 才能选组件，它必然先问过。
+     * 两边各问一次只是多花一次 IPC —— 但那是「同一件事问两遍」的雏形，
+     * 将来 `docInfo` 多带一个字段（比如 md 的 `baseDir`）就会当场变成两个真相源。
      */
-    path: string,
+    meta: DocInfo,
     /**
      * ⭐ **该读写的那份**。`null` = 这份不能标注（html / md / 图片…）。
      *
@@ -124,44 +130,45 @@ export const documentStore = {
      * 给个默认值就等于把那个错误变成「沉默的默认行为」。
      */
     editingPath: string | null,
+    /**
+     * ⭐ **怎么取数据** —— 由 `viewer-registry` 那张表给（`entry.load`）。
+     * `null` = 这一档什么都不读（`unsupported`：连字节都不需要）。
+     *
+     * ## 为什么不在这里 `if (kind === …)`
+     *
+     * 这里原来有一段 `if (meta.kind === "markdown") … else …` 的取数分支，
+     * 那是「同一件事散成多处」的**最后一处**：加一档就得来这儿加一个 `if`，
+     * 忘一处就是静默错（拿字节去解码、或者拿文本去喂 pdf.js，都不报错）。
+     *
+     * 现在「要读什么」写在表里，每档一行（`#918` 第 3 步）。
+     */
+    load: ViewerLoader | null,
   ): Promise<void> {
     status = null;
     busy = true;
     external = null;
     try {
-      const meta = await ipc.call("docInfo", { path });
       info = meta;
-      original = path;
+      original = meta.path;
       editing = editingPath;
+      // ⚠️ **先清三格再读**：不清的话，换到新一份的空档里 `ready()` 会拿着
+      //    **上一份**的 `bytes` / `text` 返回 `true`，组件就会把上一份的内容
+      //    画在新文件名下面 —— 看着像坏了，其实是数据串了。
+      bytes = null;
+      text = null;
+      annotations = [];
       visible = true;
 
-      /**
-       * ⚠️ 这里是**前端第二处 kind 判据**（第一处是 `viewer-registry.ts` 的表）。
-       *
-       * 它判的是「要文本还是要字节」，跟「用哪个组件」不是同一件事 ——
-       * 但现在两件事都挂在 `kind` 上。将来接 `image` / `plainText` 时，
-       * 正确的做法是把「怎么取数据」也收进 `ViewerEntry`（`load` 函数），
-       * 而不是在这里再加 `if`。**别在这儿堆分支。**
-       */
-      if (meta.kind === "markdown") {
-        // markdown：拿原文（UTF-8 文本），交给 MarkdownView 渲染
-        const raw = await ipc.call("readDocFile", { path });
-        bytes = toArrayBuffer(raw);
-        markdown = new TextDecoder("utf-8").decode(bytes);
-        annotations = [];
-        return;
-      }
-
-      // PDF（或未知）：拿字节给 pdf.js
-      bytes = null;
-      const raw = await ipc.call("readDocFile", { path });
-      bytes = toArrayBuffer(raw);
-      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
-
-      annotations = await ipc.call("readDocAnnotations", { path });
-      markdown = null;
+      const got: LoadedDoc = load ? await load(meta.path) : {};
+      bytes = got.bytes ?? null;
+      text = got.text ?? null;
+      annotations = got.annotations ?? [];
     } catch (e) {
+      // ⭐ **抛出去**：调用方要能区分「读失败了」和「还没读完」——
+      //   不抛的话右栏只能显示 forever-loading，用户以为卡了。
+      //   `status` 也留着：外部窗口（`ViewerApp`）只有它这一条显示通道。
       setStatus(t().docViewer.openFailed(errText(e)), true);
+      throw e;
     } finally {
       busy = false;
     }
@@ -197,7 +204,7 @@ export const documentStore = {
         // 右栏那份自己会重新读，两边不共用这几个字段）
         info = null;
         bytes = null;
-        markdown = null;
+        text = null;
         editing = null;
         original = null;
         annotations = [];
@@ -216,7 +223,7 @@ export const documentStore = {
       // 留着旧值会显示上一次的副本路径）。
       info = null;
       bytes = null;
-      markdown = null;
+      text = null;
       editing = null;
       original = null;
       annotations = [];
