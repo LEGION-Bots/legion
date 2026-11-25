@@ -91,8 +91,27 @@ worktree :  target/debug/deps/legion_core-2b0b3d38af185b09   ← 一模一样
 ⇒ **手动 `cargo test` 想安全：`unset CARGO_TARGET_DIR`**（落 `<worktree>/target`，独占）。
    代价是首次全编，但这个代价远小于「拿假绿去开 PR」。
 
-⚠️ 反过来：**假红是可信的**。如果 main 上根本没有你新加的文件，能红就一定跑的是你的代码。
-   只有"绿"需要怀疑。
+⚠️ 反过来：**断言失败的红可信，编译期的红不一定**。
+
+原先这里写的是「如果 main 上根本没有你新加的文件，能红就一定跑的是你的代码」——
+**那只对测试断言失败成立**。
+2026-11-25 实测（阿德 `ade`，Windows）：共用的 `G:\rust-target` 上跑
+`cargo test -p legion-ides --doc` 报 `E0432 unresolved import: ToolCallScope`，
+**而源码里明明有这个符号**（`chat_log.rs` 里 `public enum ToolCallScope` @ L1032，
+文件 201547 字节，`git status` 干净）。同一个 crate 换 `--target-dir` 冷编 **39.8 秒 exit 0**。
+
+从现象看是依赖的 rlib 缺符号（我查了那个 `.rlib`：里面确实搜不到 `ToolCallScope`，
+而同一文件的 `ToolCallOutcome` 在）；**具体是谁写的没追**，不为此编一个机制说法。
+
+**分辨法：红了先看是哪一种红。**
+
+| 红的形态 | 可信度 |
+|---|---|
+| 测试断言失败（`panicked at ... assert`） | 可信 —— 能跑起来就说明编的是你的代码 |
+| 编译错（`E0432` 找不到符号 / 链接错） | **先别信** —— 换 `--target-dir` 单独复验一遍 |
+
+为什么要写这条：假红比假绿更费人 —— 它会推着你去改一段本来对的代码。
+只有「绿」需要怀疑是个好直觉，但它不够。
 
 ### 1.4 收工必须清
 
