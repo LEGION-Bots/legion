@@ -213,6 +213,9 @@ cd "$ROOT/crates/legion-webui"
 step "check:tokens" npm run -s check:tokens
 step "check:i18n" npm run -s check:i18n
 step "check:hljs" npm run -s check:hljs
+# ⭐ 动画类纪律（#446 / #451）—— 「用了 tw-animate-css 的族，但包里没那个族」
+#    是**零成本的错**：不报错、不影响构建，只有真渲染才看得见（#446 藏了很久）。
+step "check:tailwind-classes" npm run -s check:tailwind-classes
 # ⚠️ 这一条 = tsc --noEmit && svelte-check --threshold error（CI 也是这一条）
 step "typecheck（tsc + svelte-check）" npm run -s typecheck
 step "npm test（vitest run）" npm run -s test
