@@ -302,7 +302,7 @@ pub struct NewMessage {
 }
 
 impl NewMessage {
-    /// 内部消息（`legion-local`）的最小构造：入站、正文在库内。
+    /// 内部消息（`legion` 通道）的最小构造：入站、正文在库内。
     pub fn internal_in(channel: Channel, from: Address, subject: impl Into<String>) -> Self {
         Self {
             channel,

@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! adapter（可卸载的消耗品）  →  邮局（本体，进程级一份）  →  泵（投递到 agent）
-//!   微信 / 邮件 / Gitea / legion-local
+//!   微信 / 邮件 / Gitea（`legion.local` 自身**不需要** adapter —— 进程内投递就是调 `post()`）
 //! ```
 //!
 //! **adapter 是消息源，不是本体。** 它只负责把外部世界的东西翻译成信封；
@@ -46,9 +46,16 @@
 //! | 0-4a | 落信：thread + message + 收件人 + 附件（一个事务） | ✅ |
 //! | 0-4b | 收件人可见性重算 + `inbox` / `pending` 读取面 | ✅ |
 //! | 0-5a | 投递：`pack` / `mark_delivered` / `mark_failed`（泵只碰这一层） | ✅ |
-//! | 0-5b | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
+//! | 0-5b | 工具面 `send_msg` / `inbox`（住在 `legion-ides/src/mail_tool.rs`） | ✅ |
 //! | 1 | **泵**：`pump::Pump`（纯逻辑 + `Deliverer` trait，`FakeDeliverer` 可测） | ✅ |
-//! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起 `tokio` 循环、工具面 | ⬜ |
+//! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起循环、壳里启动 | ✅ |
+//! | 1c | 投递网关：`disposition`（`reply`/`ack`/`over`/`out`）+ 关串 | ✅ |
+//!
+//! ⚠️ **`0-5b` 原本写的是「`legion-local` adapter + 工具面」，那个 adapter 不存在**
+//! （2026-11-25 判断）：进程内投递 = 调 `post()` 写表，没有网络、没有凭据、
+//! 没有游标 —— 没有需要 adapter 封装的边界。`Channel::LEGION` 内置就够。
+//! 真需要 adapter 实体的是期 2/3 的 gitea / imap。
+//!
 
 pub mod address;
 pub mod deliver;
