@@ -90,7 +90,7 @@ git push origin v0.3.0        # * [new tag]  ← 它成功了！
 
 ### 2.7 `publish = false` 是硬线，别碰
 
-license 是 `LicenseRef-proprietary`。实测默认配置里就有 `publish=false` / `workspace-publish=false`，**别改**。改错就是往 crates.io 推私有代码。
+license 是 `BUSL-1.1`（全文在根目录 `LICENSE`）。实测默认配置里就有 `publish=false` / `workspace-publish=false`，**别改**。改错就是往 crates.io 推源码可得的代码——BUSL-1.1 是合法 SPDX id，crates.io 不会拒，没有第二道网。
 
 ---
 
