@@ -15,8 +15,30 @@
    *
    * ① rail 折叠用官方的 `collapsible="icon"`
    *    （手搓那 462 行 scoped CSS 退休；白拿动画 / cookie 持久化 / Cmd+B / tooltip）
-   * ② 内容区浮起卡片（`variant="inset"`）
+   * ② 内容区**不浮起**，跟 `sidebar-07` 一样直角铺满（2026-11-25 改）
    * ③ 宽度用 shadcn 默认 16rem / 3rem
+   *
+   * ## ⚠️ ② 曾经是 `variant="inset"`，为什么撤了（2026-11-25）
+   *
+   * > 煊：main 区域 sidebar-07 其实没有 card 圆角，而是直接直的。
+   * > 另外收起 rail 的时候左侧栏明显比 sidebar-07 要显得宽，尤其右边空隙更多。
+   *
+   * 抄 `sidebar-07` 时多了这一个 prop，代价是**两条同时偏掉**（真机量过）：
+   *
+   * | 量什么 | 官方（默认 variant） | 我们（inset） |
+   * |---|---|---|
+   * | 侧栏总占位（收起） | 48px | **66px** |
+   * | 图标条净宽 | 48px | **50px** |
+   * | 图标条 → main 空隙 | 0 | **14px** |
+   * | main 圆角 / margin | 无 | **14px / 8px** |
+   *
+   * 根因不在我们的 CSS，在 `sidebar.svelte` 的公式：`floating` / `inset` 变体为了
+   * 让浮起卡片对齐，收起宽度算成 `calc(--sidebar-width-icon + spacing(4) + 2px)`
+   * ⇒ 48 + 16 + 2 = 66，且 container 还挂 `p-2`、main 又叠 `ml-2`。
+   *
+   * 而 `sidebar-07` 的 `AppSidebar` **从来没传 variant** —— `Sidebar.Inset` 上那串
+   * `peer-data-[variant=inset]:m-2/rounded-xl/shadow-sm` 在官方那份里**永不触发**。
+   * 我们等于照着文档抄了 prop，却没抄到「官方没抄这个」。
    *
    * ## 接线范围（煊 2026-11-11 定）
    *
@@ -719,7 +741,14 @@ const drafts = createDraftStore();
   -->
   <HotkeyHost {shell} />
   <!-- ════════════ 左栏 ════════════ -->
-  <Sidebar.Root collapsible="icon" variant="inset">
+  <!--
+    ⚠️ **不传 `variant`** —— 跟 `sidebar-07` 一致（默认 `"sidebar"`）。
+
+    传 `inset` 会让 ① main 变成浮起卡片（`m-2 rounded-xl shadow-sm`）
+    ② 收起态侧栏宽度从 48px 变 66px、图标条右侧多 14px 空气。
+    细节和实测数字见本文件头部 ② 那段。
+  -->
+  <Sidebar.Root collapsible="icon">
     <Sidebar.Header>
       <!-- 团队切换（骨架阶段的设计，煊：「给了我新的启发，留着」） -->
       <Sidebar.Menu>
@@ -1676,7 +1705,7 @@ const drafts = createDraftStore();
         ⚠️ **没有 border**（2026-11-11 煊定的）
 
         聊天区本身就是内容区的全部，再套一圈描边等于「卡片里再画一个框」。
-        `Sidebar.Inset` 已经是浮起卡片（`m-2 rounded-xl shadow-sm`），
+        现在 `Sidebar.Inset` 是**直角铺满**（`variant` 已撤，见文件头 ② 那段），
         这里只需要一个底色把聊天区跟侧栏的底色分开，不需要第二层边界。
 
         原来的 `Element Plus` 式「每个面板都要有框」是老的视觉语言。
