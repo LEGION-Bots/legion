@@ -241,16 +241,26 @@ impl TimeoutLog {
     ///    （`decide_after_failure`）；把它也算进来会让这个数字同时说两件事。
     ///
     /// ⚠️ 锁中毒用 `into_inner` 拿回来继续记 —— 观测手段不该把被观测的东西弄崩。
-    fn record(this: &Arc<Mutex<TimeoutLog>>, outcome: &Result<Value, McpError>) {
+    ///
+    /// # 为什么返回 `u32`（#1005）
+    ///
+    /// 记完之后的连续次数，就是「这次超时是第几次」—— 超时那一刻，全世界只有
+    /// 这一层知道它。返回值让调用方能把那个数字写进**用户/agent 读到的那句错误**里；
+    /// 返回 `()` 的话它只活在一个私有 struct 里，错误消息就只能干吼一句「超时了」。
+    ///
+    /// `0` = 这次不是超时（计数已归零）。
+    fn record(this: &Arc<Mutex<TimeoutLog>>, outcome: &Result<Value, McpError>) -> u32 {
         let mut log = this.lock().unwrap_or_else(|e| e.into_inner());
         match outcome {
             Err(e) if e.is_timeout() => {
                 log.streak = log.streak.saturating_add(1);
                 log.last = Some(Instant::now());
+                log.streak
             }
             _ => {
                 log.streak = 0;
                 log.last = None;
+                0
             }
         }
     }
@@ -889,8 +899,22 @@ impl ServerHandle {
             })?;
             c.call_tool(tool, args)
         })();
-        TimeoutLog::record(&self.timeouts, &r);
-        r
+        // ⭐ 记进「连续超时」，并把次数**写回错误**（#960 记录 / #1005 上报）。
+        //
+        // ⚠️ 就在这一个出口补：`McpManager::call_tool` 也是走这里
+        //    （它内部 `self.handle(id)?.call_tool(..)`），所以两条调用路径（独占
+        //    manager / 短锁的 `call_tool_shared`）共用同一份计数，不会一边漂。
+        //
+        // ⚠️ 只改 `Timeout` 这一个变体：业务错（`Protocol`）失败时那个数字会归零，
+        //    但把它说成「连续超时」是错误引导 —— 重启解决不了业务错。
+        let streak = TimeoutLog::record(&self.timeouts, &r);
+        match r {
+            Err(McpError::Timeout { detail, .. }) if streak > 0 => Err(McpError::Timeout {
+                detail,
+                streak: Some(streak),
+            }),
+            other => other,
+        }
     }
 
     /// 读一份 UI 资源（同样是一次真往返）。
@@ -1528,7 +1552,11 @@ mod tests {
     // 那一段在 `legion-ides/tests/mcp_manager_tool.rs` 里。
 
     fn 超时() -> Result<Value, McpError> {
-        Err(McpError::Timeout("等太久了".into()))
+        Err(McpError::Timeout {
+            detail: "等太久了".into(),
+            // 纯逻辑层直接造的样本 —— 模拟「传输层刚造出来的那份」，还没有计数
+            streak: None,
+        })
     }
     fn 成功() -> Result<Value, McpError> {
         Ok(serde_json::json!({ "ok": true }))
@@ -1605,6 +1633,24 @@ mod tests {
     fn 连续超时_不存在的_server_是_none() {
         let m = McpManager::new();
         assert!(m.timeouts_of("压根没有").is_none());
+    }
+
+    /// ⭐ `record` 必须把「记完之后的连续次数」**交回给调用方**（#1005）。
+    ///
+    /// 为什么返回值要紧：超时那一刻，全世界只有这一层知道「这是第几次」，
+    /// 而它要写进 agent 读到的那句错误里。返回 `()` 的话，那个数字只活在一个
+    /// 私有 struct 里，消息只能干吼一句「超时了」（= #1005 修之前的样子）。
+    #[test]
+    fn 连续超时_记录时把次数交回来() {
+        let log = Arc::new(Mutex::new(TimeoutLog::default()));
+        assert_eq!(TimeoutLog::record(&log, &超时()), 1, "第一次超时该报 1");
+        assert_eq!(TimeoutLog::record(&log, &超时()), 2);
+        assert_eq!(TimeoutLog::record(&log, &超时()), 3);
+        // 成功之后归零 —— 返回值必须跟着归零（不是接着报 4）
+        assert_eq!(TimeoutLog::record(&log, &成功()), 0, "成功之后要从头数");
+        assert_eq!(TimeoutLog::record(&log, &超时()), 1);
+        // 别的错同样打断连续性
+        assert_eq!(TimeoutLog::record(&log, &别的错()), 0, "非超时的错也归零");
     }
 
     // ── ⭐⭐ 握手超时（2026-11-13 17:03 实测撞的）──

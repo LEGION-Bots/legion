@@ -349,10 +349,14 @@ impl StdioTransport {
             let ev = match self.lines.recv_timeout(left) {
                 Ok(ev) => ev,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(McpError::Timeout(format!(
-                        "stdio server 在 {} 内没有回应（这次不等了；进程没被杀，下次调用照常发）",
-                        fmt_budget(self.call_timeout)
-                    )))
+                    return Err(McpError::Timeout {
+                        detail: format!(
+                            "stdio server 在 {} 内没有回应（这次不等了；进程没被杀，下次调用照常发）",
+                            fmt_budget(self.call_timeout)
+                        ),
+                        // 传输层只管一次往返 —— 连了几次它不知道，由 manager 那一个出口补（#1005）
+                        streak: None,
+                    });
                 }
                 // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了
                 Err(RecvTimeoutError::Disconnected) => {
@@ -734,13 +738,17 @@ impl HttpTransport {
             ureq::Error::Timeout(ureq::Timeout::Resolve) => {
                 McpError::Transport("连接失败：域名解析超时（查一下这个主机名对不对）".to_string())
             }
-            ureq::Error::Timeout(which) => McpError::Timeout(format!(
-                "请求超时：{} 内 server 没回完响应（卡在「{}」）—— \n\
-                 它接受了连接但不回包，或者这个工具本身就跑了这么久。\n\
-                 ⚠️ 超时 ≠ 它没执行：写操作请先确认结果再重试",
-                self.timeout_desc(),
-                which
-            )),
+            ureq::Error::Timeout(which) => McpError::Timeout {
+                detail: format!(
+                    "请求超时：{} 内 server 没回完响应（卡在「{}」）—— \n\
+                     它接受了连接但不回包，或者这个工具本身就跑了这么久。\n\
+                     ⚠️ 超时 ≠ 它没执行：写操作请先确认结果再重试",
+                    self.timeout_desc(),
+                    which
+                ),
+                // 同上：HTTP 传输层也不持有「连续几次」
+                streak: None,
+            },
 
             // ——— 「server 回了，但是个错」———
             ureq::Error::StatusCode(code) => McpError::Transport(format!(
