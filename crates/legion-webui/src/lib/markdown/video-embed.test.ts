@@ -1,3 +1,9 @@
+// ⚠️ 本仓库**没装 `@types/node`**（项目既有取舍，同 `bubble-css.test.ts`）——
+//    运行时没问题，只是 tsc 不认识 `node:` 模块。
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在）
+import { readFileSync } from "node:fs";
+// @ts-expect-error —— TS2307：找不到模块 "node:url"（运行时存在）
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { formatDuration, parseVideoUrl } from "./video-embed";
 
@@ -224,5 +230,39 @@ describe("formatDuration", () => {
   it("小数四舍五入（不是截断）", () => {
     expect(formatDuration(59.6)).toBe("1:00");
     expect(formatDuration(59.4)).toBe("0:59");
+  });
+});
+
+/**
+ * 契约：**「认不出 URL 就先退，别 preventDefault」**（#962 起变成硬约束）。
+ *
+ * ## 为什么这条必须钉住
+ *
+ * #962 的视频**文件**卡**故意复用** `.lg-video-cover` / `.lg-video-embed`
+ * 这套骨架类（横卡 / 缩略图槽 / 播放键共用一套 CSS）。代价是那张卡的点击
+ * 也会进到本模块的 `onClick` —— 它靠 `data-video-href` 取地址，而文件卡挂的
+ * 是 `data-href` ⇒ 拿到空串 ⇒ `parseVideoUrl` 返回 `null` ⇒ **原样 return**。
+ *
+ * ⚠️ 这个 bail 一旦被挪到 `preventDefault()` 后面，文件卡的点击就被吞掉：
+ * 现象是「点了一点反应都没有」，而**两边各自的测试全是绿的**（各测各的一半）。
+ * 所以这里测的是**顺序**，不是行为 —— 行为在快通道里验（真 Chromium）。
+ */
+describe("契约：认不出 URL 时必须在 preventDefault 之前退出（#962）", () => {
+  const src = readFileSync(fileURLToPath(new URL("./video-embed.ts", import.meta.url)), "utf8");
+
+  it("`if (!ref) return;` 早于 `ev.preventDefault()`", () => {
+    const guard = src.indexOf("if (!ref) return;");
+    const prevent = src.indexOf("ev.preventDefault();");
+    expect(guard).toBeGreaterThan(-1);
+    expect(prevent).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(prevent);
+  });
+
+  it("⚠️ 前提：`onClick` 里真的是先 parse 再防默认 —— 顺序锚点都在同一个函数内", () => {
+    const onClickStart = src.indexOf("const onClick = (ev: MouseEvent) => {");
+    expect(onClickStart).toBeGreaterThan(-1);
+    const within = src.slice(onClickStart, onClickStart + 900);
+    expect(within).toContain("parseVideoUrl");
+    expect(within).toContain("preventDefault");
   });
 });
