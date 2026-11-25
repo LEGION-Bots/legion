@@ -461,6 +461,15 @@ pub struct AgentService {
     /// ⚠️ 用 `Mutex` 而不是 `RwLock`：这里的操作是「查一下、没有就建」，
     /// 本来就是串行的（建两次会炸），`RwLock` 反而要处理「升级锁」。
     created: Mutex<HashMap<String, ()>>,
+    /// ⭐ **传呼泵的把手**（#817 期 1）。
+    ///
+    /// 存它**不是**为了「随时能停」，是为了**不被 drop**（见 `new` 里那段
+    /// 「为什么必须存起来」）。
+    ///
+    /// ⚠️ 不新开一个 `State`：`tauri_state_types.rs` 那条结构性防线按类型名
+    /// 校验 managed state，而 `Arc<T>` 在它眼里只读到 `Arc` —— 加一个
+    /// `Arc<PumpHandle>` 就得往白名单里塞 `Arc`，那等于以后拦不住任何 `Arc<..>`。
+    mail_pump: Mutex<Option<legion_ides::mail_pump::PumpHandle>>,
 }
 
 impl AgentService {
@@ -646,6 +655,10 @@ impl AgentService {
             None => host,
         };
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
+        //
+        // ⚠️ 先留一份 `Arc`：下面那个 `match` 会把 `chat_log_db` move 走，
+        //    而传呼泵要的是**同一个库**（信就存在这里）。
+        let mail_db = chat_log_db.clone();
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
             None => {
@@ -673,11 +686,61 @@ impl AgentService {
         //    （AppState 起一次），真要支持多 host 得改成按 host 分发。
         legion_core::processes::set_notifier(host.process_notifier());
 
+        // ⭐ **传呼泵**（#817 期 1）—— 壳只调这一行
+        //
+        // 循环、策略、退避、冷却全在 `legion_ides::mail_pump`；这里只负责
+        // 「造好 host 之后起一次」和「退出前 stop」。
+        //
+        // ## ⚠️ 为什么必须**存起来**
+        //
+        // `PumpHandle` 的 `Drop` 只立旗子不 join —— 所以
+        // `start_mail_pump(..);` 这样丢掉返回值就等于**泵在 100 ms 内自己退**，
+        // 而表面上一切正常：工具在、信在排队、就是没人来叫。
+        // 存进 `self` 就没人能把它 drop 掉。
+        //
+        // ## ⚠️ 没有库时**不起泵，并且说出来**
+        //
+        // 信存在库里。库起不来时 `send_msg` 本身就调不通（表都没有），
+        // 所以「不起泵」不是降级，是本来就无意义 —— 但也不能静默：
+        // 将来有人从日志里找「为什么没人被叫醒」，应当能对上这一行。
+        let mail_pump = match mail_db {
+            Some(db) => Some(legion_ides::mail_pump::start_mail_pump(
+                db,
+                host.mail_deliverer(),
+            )),
+            None => {
+                eprintln!("[legion] 传呼泵没起（没有持久化库，信无处可存）");
+                None
+            }
+        };
+
         Ok(Self {
             host,
             doc_presenter: docs,
             created: Mutex::new(HashMap::new()),
+            mail_pump: Mutex::new(mail_pump),
         })
+    }
+
+    /// 停传呼泵（应用退出时调）。
+    ///
+    /// ⚠️ 不用 `Drop` 承担：`Drop` 里 join 会让「谁关了泵」变成隐式语义
+    /// （库内部 drop 一个临时值 = 泵悄悄停了，没人知道）——
+    /// 跟 `legion_mail::pump` 里那条纪律一致。
+    ///
+    /// 幂等：停两次不 panic；泵没起（没有库）时调也无害。
+    pub fn stop_mail_pump(&self) {
+        let taken = {
+            let mut guard = self.mail_pump.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut handle) = taken {
+            handle.stop();
+            // ⚠️ 这里**不打印** —— 壳里没接 `tracing` 宏（`logging_bridge`
+            //    只往外转 legion-core 的桥），而「泵停了」是正常退出路径，
+            //    不是异常证据。真要排「为什么没人被叫醒」，`stop_mail_pump`
+            //    是唯一调用点，看调用点就能对上。
+        }
     }
 
     /// ⭐ 把「用户在看谁」转给 host（issue #145 §9.2）。

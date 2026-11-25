@@ -31,6 +31,8 @@ use legion_mail::deliver::DeliverError;
 use legion_mail::id::epoch_now;
 use legion_mail::pump::{Deliverer, Pump, PumpConfig, TickReport};
 
+use crate::host::HostDeliverer;
+
 /// 一轮跑完之后睡多久。跟 `legion_mail::pump::TICK_SECS` 是同一个数。
 pub const TICK: Duration = Duration::from_secs(legion_mail::pump::TICK_SECS);
 
@@ -161,6 +163,44 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
             join: Some(join),
         }
     }
+}
+
+// ─────────────────────── 装配（壳只调这一行）───────────────────────
+
+/// 起传呼泵 —— **壳里那一行**。
+///
+/// 这就是「循环在 ides、启动点在壳」那条纪律的接口面：壳负责
+/// 「造好 host 之后调一次、退出前 `stop()`」，不写循环、不碰策略、
+/// 不认识 `DeliveryPack`。
+///
+/// ## ⚠️ 调用方必须**持有**返回值
+///
+/// [`PumpHandle`] 的 `Drop` 只立旗子、不 join（理由见那个类型）。
+/// 所以 `start_mail_pump(..);` 这样丢掉返回值 = 泵在 100 ms 内自己退，
+/// 而**表面上什么都正常**：工具在、信在排队、就是没人来叫。
+///
+/// 这也是为什么它不学 `legion_core::processes::set_notifier` 那种全局单例
+/// —— 那个 setter 自己起线程、自己管生命周期，调用方想丢都丢不掉；
+/// 这里返回把手，所有权是显式的。
+///
+/// ## ⚠️ `db` 必须是**信所在的那个库**
+///
+/// 传另一个库不会报错 —— 泵会每两秒安静地查到零封信。
+pub fn start_mail_pump(db: Arc<Db>, deliverer: Arc<HostDeliverer>) -> PumpHandle {
+    start_mail_pump_with(db, deliverer, PumpConfig::default(), TICK)
+}
+
+/// 同上，但节拍和策略可换。
+///
+/// ⚠️ 只给测试用：生产路径走 [`start_mail_pump`]。换成更短的 `interval`
+/// 能让测试在毫秒级看到「真的投出去了」。
+pub fn start_mail_pump_with(
+    db: Arc<Db>,
+    deliverer: Arc<HostDeliverer>,
+    cfg: PumpConfig,
+    interval: Duration,
+) -> PumpHandle {
+    MailPump::new(db, deliverer, cfg).spawn(interval)
 }
 
 /// 分片睡 —— 每 [`SLEEP_SLICE`] 醒来检查一次该不该停。
@@ -308,9 +348,13 @@ mod tests {
         }
     }
 
-    fn db_with_mail(to: &str) -> Arc<Db> {
+    fn empty_db() -> Arc<Db> {
         let db = Db::open_in_memory().unwrap();
         migrate(&db).unwrap();
+        Arc::new(db)
+    }
+
+    fn mail_to(db: &Db, to: &str) {
         let mut m = NewMessage::internal_in(
             Channel::Local(Channel::LEGION.to_string()),
             a("xiaoyue@legion.local"),
@@ -319,8 +363,13 @@ mod tests {
         m.direction = Direction::Out;
         m.body_text = Some("正文".to_string());
         m.recipients = vec![NewRecipient::to(a(to))];
-        post(&db, m).unwrap();
-        Arc::new(db)
+        post(db, m).unwrap();
+    }
+
+    fn db_with_mail(to: &str) -> Arc<Db> {
+        let db = empty_db();
+        mail_to(&db, to);
+        db
     }
 
     fn wait_until(f: impl Fn() -> bool, timeout: Duration) -> bool {
@@ -425,5 +474,42 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         h.stop();
         assert!(rec.seen().is_empty(), "在忙的 agent 被叫醒了");
+    }
+
+    /// ⚠️ **丢了句柄 = 泵会自己停。**
+    ///
+    /// 这条测的不是泵，是**调用方容易犯的那个错**：
+    /// 壳里写 `start_mail_pump(..);` 而不用变量接住——
+    /// 返回值立刻被 drop ⇒ 旗子立起来 ⇒ 泵在 100 ms 内自己退。
+    ///
+    /// 而那种状态**表面上一切正常**：工具在、信在排队、就是没人来叫。
+    /// 最坏的一类失败（静默失效）就是这么长出来的。
+    ///
+    /// 所以断言的方向是「**不该**被投」：
+    ///
+    /// | Drop | 这封新信 | 该红吗 |
+    /// |---|---|---|
+    /// | 真的立了旗子 | 永远不被投 | 不红 ✅ |
+    /// | 忘了立旗子 | 600 ms 内被投 | 红 ❌ |
+    #[test]
+    fn dropping_the_handle_stops_the_pump() {
+        let db = empty_db();
+        let rec = Recorder::new();
+        let h = MailPump::new(Arc::clone(&db), Arc::clone(&rec), PumpConfig::default())
+            .spawn(Duration::from_millis(20));
+        drop(h);
+
+        // 等线程真退出（最坏一轮 tick + 一个睡眠切片）。
+        // ⚠️ 这里 sleep 是为了**让被测对象先停下来**，不是为了「等它干活」——
+        //    所以慢一点只会让断言更不容易假红，不会引入 flaky。
+        std::thread::sleep(Duration::from_millis(300));
+
+        // 现在才有信 —— 句柄已经丢了，它不该被任何人碰
+        mail_to(&db, "ade@legion.local");
+
+        assert!(
+            !wait_until(|| !rec.seen().is_empty(), Duration::from_millis(600)),
+            "句柄都丢了泵还在投 —— `Drop` 没立旗子"
+        );
     }
 }
