@@ -371,3 +371,113 @@ fn role_shortcuts_match_their_role() {
     assert_eq!(NewRecipient::cc(a("x@legion.local")).role, Role::Cc);
     assert_eq!(NewRecipient::bcc(a("x@legion.local")).role, Role::Bcc);
 }
+
+// ─────────────── 泵必须真的读这个字段 ───────────────
+//
+// ⚠️ 光把 disposition 落库不算投递网关 ——「字段有了、测试绿了、行为没变」
+//    正是我们一直在防的假成功。下面四条验的是**泵的入口**。
+
+use legion_mail::deliver::{mark_delivered_at, pack, who_has_mail};
+
+const T0: &str = "2026-11-25T00:00:00Z";
+
+#[test]
+fn ack_mail_does_not_wake_its_recipient() {
+    let db = fresh();
+    let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
+
+    // 先把父信投掉，免得它把「有信」这件事算进结果
+    let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
+    mark_delivered_at(&db, &p, 0).unwrap();
+
+    // 回信只 cc ⇒ ack
+    let out = post(
+        &db,
+        reply_to(
+            "xiaoyue@legion.local",
+            vec![NewRecipient::cc(a("ade@legion.local"))],
+            &parent.message_id,
+        ),
+    )
+    .unwrap();
+    assert_eq!(out.disposition, Disposition::Ack);
+
+    let woken = who_has_mail(&db, T0).unwrap();
+    assert!(
+        !woken.iter().any(|x| x.key() == "ade@legion.local"),
+        "ack 不该把人叫醒，实际醒了：{woken:?}"
+    );
+}
+
+#[test]
+fn ack_mail_is_never_packed() {
+    let db = fresh();
+    let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
+    let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
+    mark_delivered_at(&db, &p, 0).unwrap();
+
+    post(
+        &db,
+        reply_to(
+            "xiaoyue@legion.local",
+            vec![NewRecipient::cc(a("ade@legion.local"))],
+            &parent.message_id,
+        ),
+    )
+    .unwrap();
+
+    let p = pack(&db, &a("ade@legion.local"), T0, 10).unwrap();
+    assert!(
+        p.items.is_empty(),
+        "ack 的信不该进包，实际 {}",
+        p.items.len()
+    );
+}
+
+#[test]
+fn closing_a_thread_stops_waking_everyone_in_it() {
+    // out 之后，同一条串里再来一封 reply 也不唤醒 —— 否则 out 形同虚设。
+    let db = fresh();
+    let parent = post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
+    let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
+    mark_delivered_at(&db, &p, 0).unwrap();
+
+    let mut close = reply_to(
+        "xiaoyue@legion.local",
+        vec![NewRecipient::to(a("ade@legion.local"))],
+        &parent.message_id,
+    );
+    close.disposition = Some(Disposition::Out);
+    post(&db, close).unwrap();
+
+    let late = post(
+        &db,
+        reply_to(
+            "ade@legion.local",
+            vec![NewRecipient::to(a("xiaoyue@legion.local"))],
+            &parent.message_id,
+        ),
+    )
+    .unwrap();
+    assert_eq!(late.disposition, Disposition::Reply, "这封自己算 reply");
+    assert!(late.landed_in_closed_thread, "但它落进了关掉的串");
+
+    let woken = who_has_mail(&db, T0).unwrap();
+    assert!(
+        !woken.iter().any(|x| x.key() == "xiaoyue@legion.local"),
+        "串关了就不该再叫醒里面的人"
+    );
+    let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
+    assert!(p.items.is_empty(), "关掉的串里的信不该进包");
+}
+
+#[test]
+fn reply_mail_still_wakes_and_packs() {
+    // 反向确认：别把闸门焊死了。
+    let db = fresh();
+    post(&db, one_to("ade@legion.local", "xiaoyue@legion.local")).unwrap();
+    let woken = who_has_mail(&db, T0).unwrap();
+    assert!(woken.iter().any(|x| x.key() == "xiaoyue@legion.local"));
+    let p = pack(&db, &a("xiaoyue@legion.local"), T0, 10).unwrap();
+    assert_eq!(p.items.len(), 1);
+}

@@ -576,7 +576,10 @@ fn pending_conn(
                     r.attempts, r.next_try_at, r.last_error
                FROM mail_recipient r
                JOIN mail_message m ON m.id = r.message_id
+               JOIN mail_thread  t ON t.id = m.thread_id
               WHERE r.addr = ?1 AND r.state = 'queued'
+                AND m.disposition = 'reply'
+                AND t.state = 'open'
                 AND (r.next_try_at IS NULL OR r.next_try_at <= ?3)
               ORDER BY m.created_at ASC, m.id ASC
               LIMIT ?2",

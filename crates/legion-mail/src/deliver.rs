@@ -176,11 +176,18 @@ pub fn who_has_mail(db: &Db, at: &str) -> Result<Vec<Address>, DeliverError> {
 }
 
 fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError> {
+    // ⚠️ 这里必须跟 `read::pending_conn` **同一套过滤**。两条查询各自维护的话，
+    //    症状是「泵把这个人叫醒，包里却一件东西都没有」—— 而 `skipped_idle`
+    //    会被当成「两个泵同时在跑」的异常信号，排查方向完全错。
     let mut stmt = c.prepare(
-        "SELECT DISTINCT addr FROM mail_recipient
-          WHERE state = 'queued'
-            AND (next_try_at IS NULL OR next_try_at <= ?1)
-          ORDER BY addr ASC",
+        "SELECT DISTINCT r.addr FROM mail_recipient r
+           JOIN mail_message m ON m.id = r.message_id
+           JOIN mail_thread  t ON t.id = m.thread_id
+          WHERE r.state = 'queued'
+            AND m.disposition = 'reply'
+            AND t.state = 'open'
+            AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
+          ORDER BY r.addr ASC",
     )?;
     let iter = stmt.query_map(params![at], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
