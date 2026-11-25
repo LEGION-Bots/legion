@@ -25,3 +25,15 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 #    没选「自己拼 JSON 字符串」：那等于手写一个只在两种形状上正确的序列化器，
 #    而这两种形状的第一条真实数据就会带上引号、换行或非 ASCII。
 serde_json = "1"
+
+# ⚠️ **零新增下载**：`uuid 1.28.0` 已在 Cargo.lock（`tauri-codegen` / `tauri-utils` /
+#    `schemars` / `zbus` / `cfb` 四处带进来的），`getrandom 0.4.3` 也已就位。
+#
+#    煊 2026-11-25 拍板：多 agent 高频通信下，id 唯一性不该手搓。
+#    手搓版的随机量只有 16 bit，且进程内序号跨进程不共享 ⇒ 两个 legion 进程
+#    同一纳秒生成 id 会真撞，而撞了是**静默**的（主键插入失败，或更糟：两封信变一封）。
+#
+#    ⚠️ 只要 **v4（纯随机）**，不要 v7 —— 理由见 `id.rs` 模块文档：
+#    v7 会重新引入「拿 id 排序」的诱惑，而它的时间戳就是调用方时钟，
+#    时钟回拨/跨机合并会让顺序悄悄错。排序该用显式的 created_at / last_at。
+uuid = { version = "1", features = ["v4"] }
