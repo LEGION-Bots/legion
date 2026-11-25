@@ -294,6 +294,35 @@ pub struct NewMessage {
     /// 推导出来是 `Ack` —— 落库、不叫人。写成「默认 reply」的话，
     /// 一个「抄送知会」会把五个人全叫醒。
     pub disposition: Option<Disposition>,
+
+    /// ⭐ 发信人的**声明**：「我希望你回信」。
+    ///
+    /// # ⚠️ 跟 `disposition` 是**两个独立控制点**，不是同一个字段的两种值
+    ///
+    /// | | `disposition` | `expects_reply` |
+    /// |---|---|---|
+    /// | 给谁看 | 邮局 | **收件人** |
+    /// | 改投递吗 | 会 | **不会**（信照投、人照叫） |
+    /// | 错了会怎样 | 多一条噪音 | 事情悬着没人回，**看不见** |
+    ///
+    /// 四种组合都有意义，没有一格是空的：
+    ///
+    /// | disposition | expects_reply | 意味 |
+    /// |---|---|---|
+    /// | `reply` | `false` | 叫醒你，但你不欠回（知会）| ← **缺省**
+    /// | `reply` | `true` | 叫醒你，并且我在等你回答 |
+    /// | `ack` / `over` / `out` | `true` | 不叫醒，但你打开 inbox 时会看到我还等着 |
+    /// | `ack` / `over` / `out` | `false` | 不叫醒，也不欠回 |
+    ///
+    /// # 为什么是 `bool` 不是 `Option<bool>`
+    ///
+    /// 调用点**必须表态**。写成 `Option` 会引诱人写 `None`，把缺省从后门放回来；
+    /// 而这个字段缺省的失败模式（没人回、谁都看不见）比多填一个字段贵得多。
+    /// 库层的 `DEFAULT 0` 是 SQLite 的技术需要（见 `schema::V3`），**不是 API 契约**。
+    ///
+    /// ⚠️ adapter 收外部邮件填 `false`：外部发信人**没通过这个协议声明过**，
+    /// 我们不替他声明。
+    pub expects_reply: bool,
     /// adapter 私货的逃生舱。⚠️ 只有一种源才有的东西才准放这里
     pub headers: serde_json::Value,
 
@@ -319,6 +348,9 @@ impl NewMessage {
             external_key: None,
             in_reply_to: None,
             disposition: None,
+            // ⚠️ adapter 从外部收的信：那边的发信人没走过这个协议，
+            //    没声明过「要人回」。替他声称 1 会让收件人真的去回一封。
+            expects_reply: false,
             refs: Vec::new(),
             headers: serde_json::json!({}),
             recipients: Vec::new(),
@@ -448,6 +480,9 @@ pub struct PostOutcome {
     pub disposition: Disposition,
     /// 这封信**自己**把串关掉了（即 `Out`）
     pub closed_thread_now: bool,
+    /// 最终落库的「发信人要不要求回信」—— 幂等命中时是**库里那条原值**，
+    /// 不是本次调用传进来的（同一封信不能因为重发的参数不同就变卦）。
+    pub expects_reply: bool,
     /// 落进了一条**本来就关着**的串 ⇒ 不会唤醒任何人。
     ///
     /// ⚠️ 不报错：adapter 拉进来的信必须落库（报错就是丢信）。
@@ -573,13 +608,14 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         if let Some(id) = existing {
             // 幂等命中：把库里那封信的实际情况报回去，**不重新推导** ——
             // 推导用的是「这一次」的输入，而事实在库里。两套结果迟早漂。
-            let (thread_id, disp_s, state): (String, String, String) = tx.query_row(
-                "SELECT m.thread_id, m.disposition, t.state
-                   FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
-                  WHERE m.id = ?1",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            let (thread_id, disp_s, state, expects_reply): (String, String, String, bool) = tx
+                .query_row(
+                    "SELECT m.thread_id, m.disposition, t.state, m.expects_reply
+                       FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
+                      WHERE m.id = ?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
             let disposition = Disposition::parse(&disp_s)
                 .ok_or_else(|| PostError::BadDisposition(disp_s.clone()))?;
             let outcome = PostOutcome {
@@ -590,6 +626,7 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
                 disposition,
                 closed_thread_now: false,
                 landed_in_closed_thread: state == "closed",
+                expects_reply,
             };
             tx.rollback()?;
             return Ok(outcome);
@@ -619,8 +656,8 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         "INSERT INTO mail_message
            (id, thread_id, channel, external_id, from_addr, from_name, reply_to, subject,
             body_text, body_html, body_ref, body_storage, direction, disposition, in_reply_to,
-            refs, headers, size_bytes, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            refs, headers, size_bytes, expects_reply, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             message_id,
             thread_id,
@@ -640,6 +677,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
             serde_json::to_string(&msg.refs).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&msg.headers).unwrap_or_else(|_| "{}".to_string()),
             msg.body_size(),
+            // ⚠️ 这个值**不影响投递** —— 它只是给收件人看的一句话。
+            //    写成「没有它就不投」就是把声明当成了规则。
+            msg.expects_reply as i64,
             ts,
         ],
     )?;
@@ -707,6 +747,7 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         disposition,
         closed_thread_now,
         landed_in_closed_thread,
+        expects_reply: msg.expects_reply,
     })
 }
 

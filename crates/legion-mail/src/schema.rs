@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// v1：四张表 + 索引。
 ///
@@ -169,8 +169,42 @@ ALTER TABLE mail_thread ADD COLUMN closed_at TEXT;
 CREATE INDEX IF NOT EXISTS idx_mail_thread_state ON mail_thread(state, last_at);
 ";
 
+/// ## v3：发信人的**声明**（不是邮局的规则）
+///
+/// `mail_message.expects_reply` —— 「发信人希望收件人回信」。
+///
+/// # ⚠️ 它跟 `disposition` 是两个控制点，**不是同一个字段的两种值**
+///
+/// | | `disposition` | `expects_reply` |
+/// |---|---|---|
+/// | 给谁看 | **邮局**（投递规则） | **收件人**（可见元信息） |
+/// | 改变投递吗 | 会（叫醒 / 静默送达 / 关串） | **不会** —— 信照投、人照叫 |
+/// | 错了会怎样 | 多一条噪音，看得见 | 事情悬着没人回，**看不见** |
+/// | 缺省 | `reply`（可由结构推导） | 库层 `0`，**API 层必填** |
+///
+/// 第一版实现把两者混成一个字段的两种值，四次栽在同一个动作上：
+/// **一个值被拿去回答两个问题**。这里分开写。
+///
+/// # 库层的 `DEFAULT 0` 是技术需要，不是契约
+///
+/// SQLite 的 `ALTER TABLE ADD COLUMN NOT NULL` **必须**给默认值 ——
+/// 老信、外部 adapter 收进来的信都没有这个字段，必须有值可填。
+///
+/// ⚠️ 但这**不是** API 契约：`NewMessage.expects_reply` 是 `bool` 不是 `Option`，
+/// 调用点必须表态。写成 `Option` 会引诱人写 `None`，把缺省从后门放回来 ——
+/// 而缺省 `false` 的失败模式（没人回、谁都看不见）比多填一个字段贵得多。
+///
+/// ⚠️ adapter 收外部邮件填 `false`：外部发信人**没通过这个协议声明过**，
+/// 我们不替他声明。这是语义准确，不是保守。
+const V3: &str = "
+-- ⭐ 发信人说他希不希望收件人回信。0 = 知会（缺省），1 = 我在等你回
+-- ⚠️ 这一列**不影响投递** —— 它只是给收件人看的信息
+ALTER TABLE mail_message ADD COLUMN expects_reply INTEGER NOT NULL DEFAULT 0
+    CHECK (expects_reply IN (0,1));
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -302,6 +336,93 @@ mod tests {
                     [],
                 )
                 .is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⚠️ **新代码 + 只跑过 v1/v2 的库** —— v3 版的同一道闸门。
+    ///
+    /// 老信（v3 之前落的）拿不到发信人的声明：`expects_reply = 0`（知会）。
+    ///
+    /// ⚠️ 这是**唯一**说得过去的老信取值：那些信的发信人从来没被问过
+    /// 「要不要人回」。默认成 1 等于替所有历史发信人声称「我在等你回」，
+    /// 而收件人会真的去回。
+    #[test]
+    fn v3_upgrade_keeps_existing_rows_as_plain_notice() {
+        let db = Db::open_in_memory().unwrap();
+        // 只跑到 v2：手工迁，不走 `migrate()`
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_v2', 'legion', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_v2', 'th_v2', 'legion', 'x@legion.local', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap(); // 只会跑 v3
+
+        db.with(|c| {
+            let n: i64 = c.query_row(
+                "SELECT expects_reply FROM mail_message WHERE id = 'm_v2'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 0, "老信必须是「知会」，不能替历史发信人声称他在等人回");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// v3 的列在，且 CHECK 拦得住 `2` / `-1`。
+    ///
+    /// ⚠️ 这条拦的不是「代码写错」——`bool` 转 i64 只会是 0/1。
+    /// 它拦的是**绕过应用层的写入**（adapter 直插、手工 UPDATE、将来的同步脚本）。
+    /// DDL 里的约束，如果没有一条测试绕过应用层撞它，它就只是一行注释。
+    #[test]
+    fn v3_column_rejects_values_beyond_bool() {
+        let db = fresh();
+        db.with(|c| {
+            let cols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_message)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert!(
+                cols.iter().any(|x| x == "expects_reply"),
+                "缺 expects_reply 列"
+            );
+
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_e', 'legion', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_e', 'th_e', 'legion', 'x@legion.local', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+
+            for bad in ["2", "-1"] {
+                assert!(
+                    c.execute(
+                        &format!("UPDATE mail_message SET expects_reply = {bad} WHERE id = 'm_e'"),
+                        [],
+                    )
+                    .is_err(),
+                    "expects_reply 只该收 0/1，却收下了 {bad}"
+                );
+            }
             Ok(())
         })
         .unwrap();

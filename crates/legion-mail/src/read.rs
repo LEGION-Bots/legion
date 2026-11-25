@@ -128,6 +128,22 @@ pub struct VisibleMessage {
     /// 闸门装了、白装。
     pub disposition: Disposition,
 
+    /// ⭐ 发信人的**声明**：「我希望你回信」—— **原样转述，不做推导**。
+    ///
+    /// # ⚠️ 这里曾经写错过两次
+    ///
+    /// 第一版是 `v.disposition.wakes_recipient()` —— 拿**投递规则**回答**声明**。
+    /// `reply` 确实会叫醒，但「叫醒」和「我等你回」是两件事。
+    ///
+    /// 第二版把它按 `mine` 分三档（`to` 算欠回、`cc`/`bcc` 不算）——
+    /// 那是**替发信人做决定**。`cc` 的人看到 `true` 之后回不回，是他的判断；
+    /// 渲染层没权先替他算掉。加一层系统裁决，就把元信息变成了规则。
+    ///
+    /// `expects_reply` 就是答案：一个值，所有人看到一样。
+    /// 发信人想让 `cc` 的人也回，就在 `expects_reply: true` 里说 ——
+    /// 那是他的声明，不是我们的推导。
+    pub expects_reply: bool,
+
     pub attachments: Vec<VisibleAttachment>,
 }
 
@@ -158,6 +174,11 @@ pub struct PendingItem {
     pub attempts: i64,
     pub next_try_at: Option<String>,
     pub last_error: Option<String>,
+    /// ⭐ 发信人说他要不要人回。
+    ///
+    /// ⚠️ 泵**不用它做任何过滤** —— 它只影响摘要里那句「这批有几封在等你回」。
+    /// `expects_reply=false` 的信照样要被叫醒（那只是「不欠回」，不是「不投」）。
+    pub expects_reply: bool,
 }
 
 // ─────────────────────── 查询参数 ───────────────────────
@@ -296,7 +317,7 @@ fn read_message_conn(
         .query_row(
             "SELECT id, thread_id, channel, from_addr, from_name, subject,
                     body_text, body_html, body_ref, body_storage, direction, created_at,
-                    disposition
+                    disposition, expects_reply
                FROM mail_message WHERE id = ?1",
             [message_id],
             MsgRow::from_row,
@@ -325,6 +346,7 @@ struct MsgRow {
     direction_raw: String,
     created_at: String,
     disposition_raw: String,
+    expects_reply: bool,
 }
 
 impl MsgRow {
@@ -345,6 +367,7 @@ impl MsgRow {
             // ⚠️ 加在**末尾**，不插在中间 —— 两处 SELECT 共用一个 `from_row`，
             //    插在中间就得改所有下标，而那类改动错一个位置不会编译报错（都是 String）。
             disposition_raw: r.get(12)?,
+            expects_reply: r.get(13)?,
         })
     }
 }
@@ -451,6 +474,8 @@ fn build_visible(
         mine,
         // ⚠️ 不认识的值报错，**不默认成 Reply** —— 默认等于「脏数据静默开闸」
         disposition: parse_disposition(&head.disposition_raw)?,
+        // ⚠️ 原样转述。别在这里加 role / 串状态之类的推导 —— 那是发信人的声明
+        expects_reply: head.expects_reply,
         attachments,
     })
 }
@@ -475,7 +500,7 @@ fn inbox_conn(conn: &Connection, q: &InboxQuery) -> Result<Vec<VisibleMessage>, 
     let mut sql = String::from(
         "SELECT m.id, m.thread_id, m.channel, m.from_addr, m.from_name, m.subject,
                 m.body_text, m.body_html, m.body_ref, m.body_storage, m.direction, m.created_at,
-                m.disposition
+                m.disposition, m.expects_reply
            FROM mail_recipient r
            JOIN mail_message m ON m.id = r.message_id
           WHERE r.addr = ?1 AND r.state = 'delivered'",
@@ -599,7 +624,7 @@ fn pending_conn(
     {
         let mut stmt = c.prepare(
             "SELECT m.id, m.thread_id, r.addr, m.subject, m.from_addr, m.created_at,
-                    r.attempts, r.next_try_at, r.last_error
+                    r.attempts, r.next_try_at, r.last_error, m.expects_reply
                FROM mail_recipient r
                JOIN mail_message m ON m.id = r.message_id
                JOIN mail_thread  t ON t.id = m.thread_id
@@ -630,12 +655,14 @@ fn pending_conn(
                     r.get::<_, i64>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    r.get::<_, bool>(9)?,
                 ))
             },
         )?;
         let mut out = Vec::new();
         for it in iter {
-            let (mid, tid, a, subj, from_raw, created, attempts, next_try, err) = it?;
+            let (mid, tid, a, subj, from_raw, created, attempts, next_try, err, expects_reply) =
+                it?;
             out.push(PendingItem {
                 message_id: mid,
                 thread_id: tid,
@@ -646,6 +673,7 @@ fn pending_conn(
                 attempts,
                 next_try_at: next_try,
                 last_error: err,
+                expects_reply,
             });
         }
         Ok(out)

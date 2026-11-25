@@ -50,11 +50,22 @@
 //! | 1 | **泵**：`pump::Pump`（纯逻辑 + `Deliverer` trait，`FakeDeliverer` 可测） | ✅ |
 //! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起循环、壳里启动 | ✅ |
 //! | 1c | 投递网关：`disposition`（`reply`/`ack`/`over`/`out`）+ 关串 | ✅ |
+//! | 1d | 发信人的声明：`expects_reply`（必填）+ `needs_reply` 原样转述 | ✅ |
 //!
 //! ⚠️ **`0-5b` 原本写的是「`legion-local` adapter + 工具面」，那个 adapter 不存在**
 //! （2026-11-25 判断）：进程内投递 = 调 `post()` 写表，没有网络、没有凭据、
 //! 没有游标 —— 没有需要 adapter 封装的边界。`Channel::LEGION` 内置就够。
 //! 真需要 adapter 实体的是期 2/3 的 gitea / imap。
+//!
+//! ## 两个控制点（别混）
+//!
+//! | | `disposition` | `expects_reply` |
+//! |---|---|---|
+//! | 给谁看 | **邮局**（投递规则） | **收件人**（可见元信息） |
+//! | 改变投递吗 | 会 | **不会**（信照投、人照叫） |
+//! | 缺省 | `reply`（结构推导） | 库层 `0`，**API 层必填** |
+//!
+//! 混成一个字段的两种值，就会反复载在同一个动作上：**一个值被拿去回答两个问题**。
 //!
 
 pub mod address;
