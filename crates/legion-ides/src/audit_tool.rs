@@ -15,8 +15,17 @@
 //! # ⚠️⚠️ 四条边界（写进 description，也是实现纪律）
 //!
 //! 1. **只读** —— 不能删、不能清空。清库是**人的动作**（`delete_agent_history` 不是工具）
-//! 2. **接口层只看自己** —— `agent_id` 在构造时绑死，查询条件里**没有**「查别人的」这个口子
-//!    （⚠️ 曾经这里写的是「**结构上**够不到」——**那句是吹的**，见下面第五条）
+//! 2. **默认只看自己，跨 agent 必须显式要** —— `agent_id` 在构造时绑死，`scope` 不传
+//!    就是它。要看别人的，得显式传 `scope: "all"` 或 `scope: "<id>"`，而且：
+//!    - 结果里**每行都带属主 `agent_id`**（`ToolCallBrief::agent_id`）
+//!    - `status.scope` 说明**这次实际查的是谁**
+//!    - 跨 agent 时 `message` 里点名一句「这些是**别的 agent** 的流水」
+//!    - `detail` 取到别人的，也在 `message` 里点名
+//!
+//!    ⚠️ **这同一条在 2026-11-25（#950）之前是反的**：那时写的是「查询条件里**没有**
+//!    『查别人的』这个口子（⚠️ 曾经写的是「**结构上**够不到」——**那句是吹的**，
+//!    见下面第五条）」。现在把这个口子开了，靠的就不是「没有入口」，而是
+//!    **「显式 + 逐行标注」** —— 这两件事不能只做一半。
 //! 3. **`ok` ≠ 业务成功** —— 上游 `ok = detail.is_none()`，`read` 一个不存在的文件也 `ok=true`
 //! 4. **没有库时如实说看不到** —— 不是「0 条」（0 和「不知道」是两件事）
 //! 5. **⚠️ `legion_audit_dump` 落盘的文件，文件系统层面挡不住别的 agent**
@@ -41,7 +50,7 @@ use async_trait::async_trait;
 use chrono::{Local, NaiveDate};
 use ides_core::tool::{Tool, ToolSpec};
 
-use legion_core::chat_log::{self, AUDIT_MAX_PAGE_SIZE};
+use legion_core::chat_log::{self, ToolCallScope, AUDIT_MAX_PAGE_SIZE};
 use legion_core::domain::chat::{OkFilter, ToolCallQuery};
 
 use crate::scope::{AuditTarget, LegionScope};
@@ -137,13 +146,38 @@ impl Tool for LegionAuditTool {
             cursor,
         };
 
+        // ── scope：**默认 self**（#950）──
+        //
+        // 三态：不传 / "self" ⇒ 自己；"all" ⇒ 全库；其他非空串 ⇒ 当 agent_id 用。
+        //
+        // ⚠️ **不校验那个 id 存不存在** —— 查不到就是 0 条 + 一句提示。
+        //    静默改成 self 会造出最坏的一种假：agent 以为「查了别人、结果 0 条」，
+        //    而实际上它查的是自己。
+        let me = target.agent_id().to_owned();
+        let scope_arg = opt_str(&args, "scope");
+        // 实际生效的 scope 标签 —— 写进 `status.scope`，让调用方一眼看到"这次查的是谁"
+        let scope_label = match scope_arg.as_deref() {
+            None | Some("self") => me.clone(),
+            Some("all") => "all".to_owned(),
+            Some(other) => other.to_owned(),
+        };
+
         // ⚠️ 必须 clone Arc 进 spawn_blocking —— 借 `&self` 的引用活不到任务里
         let db = target.db().clone();
-        let agent = target.agent_id().to_owned();
+        let query_agent = me.clone();
         // ⚠️ SQLite 是阻塞的 ⇒ 别卡在 async 线程上
-        let page = tokio::task::spawn_blocking(move || chat_log::list_tool_calls(&db, &agent, &q))
-            .await
-            .context("审计查询任务挂了")??;
+        let page = tokio::task::spawn_blocking(move || {
+            // ⚠️ `ToolCallScope` 借 agent id，所以得**在闭包里现造** ——
+            //    在外面造好再 move 进来会因为借用不满足 `'static` 被拒。
+            let scope = match scope_arg.as_deref() {
+                None | Some("self") => ToolCallScope::Agent(&query_agent),
+                Some("all") => ToolCallScope::All,
+                Some(other) => ToolCallScope::Agent(other),
+            };
+            chat_log::list_tool_calls_scoped(&db, scope, &q)
+        })
+        .await
+        .context("审计查询任务挂了")??;
 
         // ── 统一信封（docs/tool-design.md §0.5.4）：根 / status / changed ──
         //
@@ -157,6 +191,9 @@ impl Tool for LegionAuditTool {
         //   等于让另一条分支产生「缺省即否定」的歧义。
         let mut status = serde_json::to_value(&page.status).unwrap_or_default();
         status["available"] = serde_json::json!(true);
+        // ⚠️ 这条不能省：`scanned` 的分母随 scope 变（自己 vs 全库），
+        //    不给 `scope`，调用方没法知道那个数是什么的分母。
+        status["scope"] = serde_json::json!(scope_label);
 
         let mut out = serde_json::json!({
             "items": page.items,
@@ -165,14 +202,41 @@ impl Tool for LegionAuditTool {
             "nextCursor": page.next_cursor,
         });
 
+        // ── 提示语：可能同时命中多条，所以**收集再拼**，不互相覆盖 ──
+        let mut notes: Vec<String> = Vec::new();
+
         // ⚠️ limit 被夹了必须说 —— 不许让 agent 以为它看见了全部
         if page.status.limit_clamped() {
-            out["message"] = serde_json::json!(format!(
+            notes.push(format!(
                 "⚠️ 你要 {} 条，一次最多给 {} 条（已按 {} 条返回）。用 nextCursor 翻页。",
                 page.status.limit_requested.unwrap_or(0),
                 AUDIT_MAX_PAGE_SIZE,
                 page.status.limit_applied,
             ));
+        }
+
+        // ⚠️ 跨 agent 必须**在 message 里点明**，不能只靠调用方自己逐行看 `agentId`。
+        //    agent 读 message 的频率远高于逐行看字段；不说这一句，
+        //    它会把别人删的东西写进「我干过什么」的叙事里 —— 那正是 #950 要解决的问题本身。
+        let is_foreign = scope_label != me;
+        if is_foreign {
+            notes.push(format!(
+                "⚠️ 这些是**别的 agent** 的流水（scope = `{scope_label}`），不是你自己的。\
+                 \n每行的 `agentId` 是**这条的属主**，不是你。"
+            ));
+        }
+
+        // `0 条` 有两种含义（不存在 / 真没干过），**必须分开说，且明确不替你改 scope**
+        if is_foreign && scope_label != "all" && page.status.scanned == 0 {
+            notes.push(format!(
+                "⚠️ agent `{scope_label}` 在库里**一条流水都没有** —— \
+                 这个 id 可能不存在，也可能它真没调用过工具。\
+                 我没有把它换成你自己（没静默改 scope）。"
+            ));
+        }
+
+        if !notes.is_empty() {
+            out["message"] = serde_json::json!(notes.join("\n\n"));
         }
 
         Ok(out.to_string())
@@ -215,25 +279,43 @@ impl Tool for LegionAuditDetailTool {
         })?;
 
         // ⚠️ 必须 clone Arc 进 spawn_blocking —— 借 `&self` 的引用活不到任务里
+        //
+        // ⚠️⚠️ 这单（#950，煊 11-24 拍板）**取消了 agent 过滤**：`seq` 是
+        //    `AUTOINCREMENT` 主键、全库唯一，不存在串号。想看别人的，列表里
+        //    已经能拿到 seq 和 agentId，详情只是展开同一条。
+        //
+        //    多要一个 `scope` 参数就是多一个调用方会漏传的地方 —— 靠纪律兜，不是靠结构。
         let db = target.db().clone();
-        let agent = target.agent_id().to_owned();
-        let got = tokio::task::spawn_blocking(move || chat_log::get_tool_call(&db, &agent, id))
+        let me = target.agent_id().to_owned();
+        let got = tokio::task::spawn_blocking(move || chat_log::get_tool_call(&db, id))
             .await
             .context("审计详情任务挂了")??;
 
         match got {
-            Some(rec) => Ok(serde_json::json!({
-                "item": rec,
-                "changed": [],
-            })
-            .to_string()),
+            Some(rec) => {
+                // ⚠️ 先取属主再 move —— `rec` 进 `json!` 之后就拿不到了
+                let owner = rec.agent_id.clone();
+                let mut out = serde_json::json!({
+                    "item": rec,
+                    "changed": [],
+                });
+                // ⚠️ 取到别人的必须**点名**：这个工具现在故意不按 agent 过滤，
+                //    不说这一句，agent 会把它当成自己干过的事写进叙事里。
+                if owner != me {
+                    out["message"] = serde_json::json!(format!(
+                        "⚠️ 这条是 agent `{owner}` 的流水，**不是你的**。"
+                    ));
+                }
+                Ok(out.to_string())
+            }
             None => Ok(serde_json::json!({
                 "item": null,
                 "changed": [],
                 "status": { "available": true, "found": false },
                 "message": format!(
                     "没有 seq = {id} 的记录。\n\
-                     ⚠️ 两种可能：① 这个 id 不存在 ② 它属于别的 agent（你只能看自己的）"
+                     ⚠️ 详情**不按 agent 过滤**（#950），所以「属于别人」不再是理由 ——\n\
+                     seq 不连续，删库/换库都会跳号。"
                 ),
             })
             .to_string()),
@@ -599,8 +681,12 @@ mod tests {
 
     /// 详情读不到时返回 `null` + 解释，**不报错**。
     ///
-    /// ⚠️ 「不存在」和「越权」是两种可能，消息里都要提 ——
-    /// 否则 agent 会以为「这条记录没了」。
+    /// ⚠️ #950 之后这条的语义反过来了：详情**不再按 agent 过滤**，所以
+    /// 「可能是别人的」不再是查不到的理由 —— 再这么说就是**假话**，会让 agent
+    /// 以为「我得换个 scope 再试」，而它已经什么 scope 都不用传了。
+    ///
+    /// 所以判据从「两种可能都要提」改成三件：**点名是哪个 seq**、
+    /// **说清为什么不按 agent 过滤**、**禁止再暗示越权**（负向 —— 这才是本次改动的方向）。
     #[tokio::test]
     async fn detail_missing_returns_null_with_explanation() {
         let d = db();
@@ -609,8 +695,20 @@ mod tests {
             serde_json::from_str(&tool.call(r#"{"id":999}"#).await.unwrap()).unwrap();
         assert!(v["item"].is_null());
         let msg = v["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("不存在"), "{msg}");
-        assert!(msg.contains("别的 agent"), "要提「可能是别人的」：{msg}");
+        // ① 必须点名是哪个 seq —— 不点名，agent 无法判断是查错了还是真没了
+        assert!(msg.contains("999"), "要点名 seq：{msg}");
+        // ② 必须解释新语义：为什么这次查不到**不是**因为越权
+        assert!(
+            msg.contains("不按 agent 过滤"),
+            "要说清详情不按 agent 过滤，否则 agent 会以为换个 scope 就能查到：{msg}"
+        );
+        // ③ 负向：不许再出现「越权」类的旧解释
+        for stale in ["别的 agent", "只能看自己的", "越权"] {
+            assert!(
+                !msg.contains(stale),
+                "#950 之后详情跨 agent 可查，「{stale}」是过期解释，会误导 agent 去改 scope：{msg}"
+            );
+        }
     }
 
     /// 空参数串是**正当用法**（= 看最近几条），不是错误。

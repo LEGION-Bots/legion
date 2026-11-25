@@ -228,7 +228,7 @@ impl PlatformToolset {
             icons: vec![],
             name: "legion_audit".to_string(),
             description: Some(
-                "查**你自己**干过什么（工具调用流水：读了哪些文件、跑了哪些命令）。\n\
+                "查工具调用流水（读了哪些文件、跑了哪些命令）—— **默认只查你自己**。\n\
                  \n\
                  ⚠️ 关键词是子串匹配，不是语义搜索。按工具筛用 `name`。\n\
                  ⚠️ `ok` 是技术成功，不是业务成功 —— 别拿 `ok` 筛业务失败；业务结果读返回内容。\n\
@@ -238,6 +238,10 @@ impl PlatformToolset {
             input_schema: Some(serde_json::json!({
                 "type": "object",
                 "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "查谁。不传 = 你自己（和以前完全一样）；\"all\" = 全库所有 agent；其他 = 那个 agent 的 id（不校验存不存在，查不到就是 0 条，**不会静默改成你自己**）。跨 agent 时每行的 `agentId` 才是**属主**，`status.scope` 说明本次实际查的是谁"
+                    },
                     "name": {
                         "type": "string",
                         "description": "只看某个工具（精确匹配，如 \"read\" / \"bash\"）"

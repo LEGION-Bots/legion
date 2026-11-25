@@ -3020,21 +3020,21 @@ function shiftUtcDay(iso: string, tzOffsetMinutes: number): string {
  */
 const mockToolCalls: Record<string, ToolCallBrief[]> = {
   adai: [
-    { seq: 54, turnId: "adai#a3f8#12", callId: "call_aX9m2", iter: 3, name: "bash", ok: true, elapsedMs: 310400, resultSize: 1224, startedAt: "2026-10-26T09:12:20Z", argsPreview: '{"command": "cargo test --workspace"}', argsSize: 40 },
-    { seq: 53, turnId: "adai#a3f8#12", callId: "call_bY7n1", iter: 2, name: "read", ok: true, elapsedMs: 12, resultSize: 32768, startedAt: "2026-10-26T09:11:05Z", argsPreview: '{"path": "/Users/mima0000/Documents/legion/AGENTS.md"}', argsSize: 62 },
-    { seq: 52, turnId: "adai#a3f8#12", callId: "call_cZ3p4", iter: 1, name: "legion_audit", ok: true, elapsedMs: 8, resultSize: 891, startedAt: "2026-10-26T09:10:40Z", argsPreview: '{"limit": 5}', argsSize: 13 },
-    { seq: 51, turnId: "adai#a3f8#11", callId: "call_dW5q8", iter: 2, name: "read", ok: false, detail: "not_found", elapsedMs: 1, resultSize: 48, startedAt: "2026-10-26T09:06:12Z", argsPreview: '{"path": "does-not-exist.txt"}', argsSize: 31 },
-    { seq: 50, turnId: "adai#a3f8#11", callId: "call_eR2t6", iter: 1, name: "write", ok: true, elapsedMs: 24, resultSize: 22, startedAt: "2026-10-26T09:02:30Z", argsPreview: '{"path": "/tmp/probe.rs", "content": "fn main() {\\n    println!(...', argsSize: 412 },
-    { seq: 49, turnId: "adai#7b2c#9", callId: "call_fU9i3", iter: 4, name: "bash", ok: true, elapsedMs: 1840, resultSize: 512, startedAt: "2026-10-26T21:44:10Z", argsPreview: '{"command": "cargo clippy --workspace --all-targets"}', argsSize: 47 },
-    { seq: 48, turnId: "adai#7b2c#9", callId: "call_gO4s7", iter: 3, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-26T21:43:02Z", argsPreview: '{"command": "cargo fmt --all -- --check"}', argsSize: 36 },
-    { seq: 47, turnId: "adai#7b2c#9", callId: "call_hP8d2", iter: 2, name: "edit", ok: true, elapsedMs: 6, resultSize: 40, startedAt: "2026-10-26T21:42:40Z", argsPreview: '{"path": "crates/legion-core/src/chat_log.rs"}', argsSize: 44 },
+    { seq: 54, agentId: "adai", turnId: "adai#a3f8#12", callId: "call_aX9m2", iter: 3, name: "bash", ok: true, elapsedMs: 310400, resultSize: 1224, startedAt: "2026-10-26T09:12:20Z", argsPreview: '{"command": "cargo test --workspace"}', argsSize: 40 },
+    { seq: 53, agentId: "adai", turnId: "adai#a3f8#12", callId: "call_bY7n1", iter: 2, name: "read", ok: true, elapsedMs: 12, resultSize: 32768, startedAt: "2026-10-26T09:11:05Z", argsPreview: '{"path": "/Users/mima0000/Documents/legion/AGENTS.md"}', argsSize: 62 },
+    { seq: 52, agentId: "adai", turnId: "adai#a3f8#12", callId: "call_cZ3p4", iter: 1, name: "legion_audit", ok: true, elapsedMs: 8, resultSize: 891, startedAt: "2026-10-26T09:10:40Z", argsPreview: '{"limit": 5}', argsSize: 13 },
+    { seq: 51, agentId: "adai", turnId: "adai#a3f8#11", callId: "call_dW5q8", iter: 2, name: "read", ok: false, detail: "not_found", elapsedMs: 1, resultSize: 48, startedAt: "2026-10-26T09:06:12Z", argsPreview: '{"path": "does-not-exist.txt"}', argsSize: 31 },
+    { seq: 50, agentId: "adai", turnId: "adai#a3f8#11", callId: "call_eR2t6", iter: 1, name: "write", ok: true, elapsedMs: 24, resultSize: 22, startedAt: "2026-10-26T09:02:30Z", argsPreview: '{"path": "/tmp/probe.rs", "content": "fn main() {\\n    println!(...', argsSize: 412 },
+    { seq: 49, agentId: "adai", turnId: "adai#7b2c#9", callId: "call_fU9i3", iter: 4, name: "bash", ok: true, elapsedMs: 1840, resultSize: 512, startedAt: "2026-10-26T21:44:10Z", argsPreview: '{"command": "cargo clippy --workspace --all-targets"}', argsSize: 47 },
+    { seq: 48, agentId: "adai", turnId: "adai#7b2c#9", callId: "call_gO4s7", iter: 3, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-26T21:43:02Z", argsPreview: '{"command": "cargo fmt --all -- --check"}', argsSize: 36 },
+    { seq: 47, agentId: "adai", turnId: "adai#7b2c#9", callId: "call_hP8d2", iter: 2, name: "edit", ok: true, elapsedMs: 6, resultSize: 40, startedAt: "2026-10-26T21:42:40Z", argsPreview: '{"path": "crates/legion-core/src/chat_log.rs"}', argsSize: 44 },
     // ⚠️ 三态里的第三态：**没结果**（请求发出去了，但没有回来）
-    { seq: 46, turnId: "adai#7b2c#9", callId: "call_iL1f5", iter: 1, name: "legion_audit", elapsedMs: undefined, startedAt: "2026-10-26T21:41:15Z", argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30 },
-    { seq: 45, turnId: "adai#5a1b#3", callId: "call_j8k1", iter: 1, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-25T14:01:50Z", argsPreview: '{"command": "cargo metadata --format-version 1"}', argsSize: 52 },
+    { seq: 46, agentId: "adai", turnId: "adai#7b2c#9", callId: "call_iL1f5", iter: 1, name: "legion_audit", elapsedMs: undefined, startedAt: "2026-10-26T21:41:15Z", argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30 },
+    { seq: 45, agentId: "adai", turnId: "adai#5a1b#3", callId: "call_j8k1", iter: 1, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-25T14:01:50Z", argsPreview: '{"command": "cargo metadata --format-version 1"}', argsSize: 52 },
     // #387 样本：轮次**已收尾**但正文不在 ⇒ 真丢了（和下面 seq 46 的「还没写完」是两件事）
-    { seq: 44, turnId: "adai#4c9d#1", callId: "call_k2m9", iter: 1, name: "legion_vision", ok: true, elapsedMs: 320, resultSize: 2048, startedAt: "2026-10-25T13:58:12Z", argsPreview: '{"image_path": ["/tmp/shot.png"]}', argsSize: 35 },
+    { seq: 44, agentId: "adai", turnId: "adai#4c9d#1", callId: "call_k2m9", iter: 1, name: "legion_vision", ok: true, elapsedMs: 320, resultSize: 2048, startedAt: "2026-10-25T13:58:12Z", argsPreview: '{"image_path": ["/tmp/shot.png"]}', argsSize: 35 },
     // #387 样本：**写入时就被截断**的超大结果（真库 105 条，A7）
-    { seq: 43, turnId: "adai#4c9d#1", callId: "call_l7n3", iter: 1, name: "bash", ok: true, elapsedMs: 900, resultSize: 43000, startedAt: "2026-10-25T13:57:40Z", argsPreview: '{"command": "cat big.log"}', argsSize: 22 },
+    { seq: 43, agentId: "adai", turnId: "adai#4c9d#1", callId: "call_l7n3", iter: 1, name: "bash", ok: true, elapsedMs: 900, resultSize: 43000, startedAt: "2026-10-25T13:57:40Z", argsPreview: '{"command": "cat big.log"}', argsSize: 22 },
   ],
 };
 

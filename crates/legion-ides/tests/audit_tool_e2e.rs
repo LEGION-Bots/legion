@@ -188,7 +188,7 @@ async fn agent_can_query_its_own_audit_log() {
         "参数要原文照存（这条很短，不该被截）"
     );
     // 详情能给全文（列表只给摘要，§9.5 两级）
-    let full = chat_log::get_tool_call(&db, "t1", audit_call.seq)
+    let full = chat_log::get_tool_call(&db, audit_call.seq)
         .unwrap()
         .expect("详情该能查到");
     assert_eq!(full.arguments, r#"{"limit":5}"#);
@@ -409,5 +409,216 @@ async fn agent_can_dump_a_whole_day_into_a_file() {
         !other.exists(),
         "不该有别的 agent 的目录：{}",
         other.display()
+    );
+}
+
+// ───────────────────── #950：scope（跨 agent）─────────────────────
+
+/// 让 `me` 这个 agent 真调一次审计工具，返回 **(工具返回正文, 那条调用的 seq)**。
+///
+/// ⚠️ 为什么非要拿到**返回正文**：这个单子改的一大半是「说得对不对」
+/// （`message` 里有没有点明「这是别人的」）。只看 `ok` / `result_size`
+/// 验不到文案，而 agent 实际读的就是 `message`。
+///
+/// ⚠️ 结果正文要等 `TurnEnd` 才落库（`chat_message` 是这么写的），
+/// 所以第二个 `wait_until` 等的是 **`turn_ended && result.is_some()`**，
+/// 不是「有 result 就先拿」—— 那会拿到半截。
+async fn call_audit_tool(
+    db: &Arc<Db>,
+    dir: &tempfile::TempDir,
+    me: &str,
+    tool: &str,
+    arguments: &str,
+) -> (String, i64) {
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let llm = Arc::new(FakeLlm::new(vec![
+        AssistantReply::calls(
+            "查一下",
+            vec![ToolCall {
+                id: "call_audit_scope".into(),
+                name: tool.into(),
+                arguments: arguments.into(),
+            }],
+        ),
+        AssistantReply::text("查完了"),
+    ]));
+
+    let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), me))
+        .chat_log(db.clone(), me, "testrun")
+        .build();
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("查一下"));
+
+    wait_until(
+        || {
+            chat_log::list_tool_calls(db, me, &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .iter()
+                .any(|i| i.name == tool && i.ok.is_some())
+        },
+        "审计表里出现一条带结果的审计工具调用",
+    )
+    .await;
+
+    let seq = chat_log::list_tool_calls(db, me, &ToolCallQuery::default())
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| i.name == tool)
+        .expect("该有一条")
+        .seq;
+
+    wait_until(
+        || {
+            chat_log::get_tool_call_with_result(db, me, seq)
+                .unwrap()
+                .is_some_and(|w| w.turn_ended && w.result.is_some())
+        },
+        "这一轮的 turn 收尾、工具结果正文落库",
+    )
+    .await;
+
+    let w = chat_log::get_tool_call_with_result(db, me, seq)
+        .unwrap()
+        .expect("刚等到过");
+    (w.result.expect("刚等到过正文"), seq)
+}
+
+/// ⭐⭐⭐ `scope: "all"` 真能查到别人的，**且返回里明说这是别人的**。
+///
+/// 这是 #950 的目的本身：追「谁删了我关注的目录」。
+#[tokio::test]
+async fn scope_all_crosses_agents_and_says_so_in_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = in_memory_db();
+
+    seed_one(&db, "t1", "mine_1", "read", r#"{"path":"/tmp/a.rs"}"#);
+    seed_one(
+        &db,
+        "t3",
+        "theirs_1",
+        "bash",
+        r#"{"command":"rm -rf /data/xxx"}"#,
+    );
+
+    let (text, _) = call_audit_tool(
+        &db,
+        &dir,
+        "t1",
+        "legion_audit",
+        r#"{"scope":"all","limit":10}"#,
+    )
+    .await;
+
+    // ① 真看到了 t3 那条 —— 这是整个 issue 的目的
+    assert!(
+        text.contains("rm -rf /data/xxx"),
+        "❌ 看不到 t3 的调用 ⇒ 跨 agent 没生效。返回：{text}"
+    );
+    // ② 每行的属主（⚠️ JSON 键是 camelCase，`ToolCallBrief` 上有 rename_all）
+    assert!(
+        text.contains(r#""agentId":"t3""#),
+        "❌ 行里没有属主 agentId。返回：{text}"
+    );
+    // ③ status.scope 如实报「这次查的是 all」
+    assert!(
+        text.contains(r#""scope":"all""#),
+        "❌ status.scope 没写对。返回：{text}"
+    );
+    // ④ ⚠️ 文案判据：必须**明说**这些不是自己的。
+    //    这条绑文案 —— 改文案时它应该红，那是预期，不是 flake。
+    assert!(
+        text.contains("别的 agent"),
+        "❌ message 里没点明「这是别的 agent 的流水」—— \
+         agent 会把别人删的东西写进「我干过什么」的叙事里。返回：{text}"
+    );
+}
+
+/// ⭐⭐⭐ `scope: "<不存在的 id>"` ⇒ 0 条 + 提示，**绝不静默变成 self**。
+///
+/// 区分点在 `scanned`：静默回落成 self 的话它会变成 t1 自己的条数（> 0），
+/// 而 agent 会以为「查了别人，结果 0 条」—— 那是最坏的一种假。
+#[tokio::test]
+async fn unknown_scope_gives_zero_and_a_hint_instead_of_silently_becoming_self() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = in_memory_db();
+    seed_one(&db, "t1", "mine_1", "read", r#"{"path":"/tmp/a.rs"}"#);
+
+    let (text, _) = call_audit_tool(
+        &db,
+        &dir,
+        "t1",
+        "legion_audit",
+        r#"{"scope":"nobody-here","limit":10}"#,
+    )
+    .await;
+
+    // ① 一条都不该返回
+    assert!(
+        text.contains(r#""items":[]"#),
+        "❌ 不存在的 agent 却返回了 items。返回：{text}"
+    );
+    // ② ⭐ 区分点
+    assert!(
+        text.contains(r#""scanned":0"#),
+        "❌ scanned 不是 0 —— 大概静默回落成 self 了（那会数出 t1 自己的条数）。返回：{text}"
+    );
+    // ③ 明确告诉调用方「没替你改」
+    assert!(
+        text.contains("没静默改 scope"),
+        "❌ 没有说明「没有替你改 scope」。返回：{text}"
+    );
+}
+
+/// ⭐ `detail` 能取到**别人的** seq，且返回里的属主是那个人。
+///
+/// 光「能取到」不够 —— 属主写错成调用者，一样会让人把别人的行为当自己的。
+#[tokio::test]
+async fn detail_reaches_another_agents_seq_and_names_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = in_memory_db();
+
+    seed_one(
+        &db,
+        "t3",
+        "theirs_1",
+        "bash",
+        r#"{"command":"rm -rf /data/xxx"}"#,
+    );
+    // 拿 t3 那条的 seq（用 core 层直接查，不经工具）
+    let theirs = chat_log::list_tool_calls(&db, "t3", &ToolCallQuery::default())
+        .unwrap()
+        .items[0]
+        .seq;
+
+    let (text, _) = call_audit_tool(
+        &db,
+        &dir,
+        "t1",
+        "legion_audit_detail",
+        &format!(r#"{{"id":{theirs}}}"#),
+    )
+    .await;
+
+    // ① 取到了（不再按 agent 过滤）
+    assert!(
+        !text.contains(r#""item":null"#),
+        "❌ 取不到别人的 seq —— 说明 agent 过滤还在。返回：{text}"
+    );
+    // ② ⭐ 属主是 t3，不是调用者 t1
+    assert!(
+        text.contains(r#""agentId":"t3""#),
+        "❌ 属主写错了。返回：{text}"
+    );
+    // ③ 明确点明「这条不是你的」
+    assert!(
+        text.contains("不是你的"),
+        "❌ 没告诉 agent 这条不是它的。返回：{text}"
     );
 }

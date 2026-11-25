@@ -659,6 +659,15 @@ pub struct ToolCallQuery {
 pub struct ToolCallBrief {
     /// 游标锚点（单调递增，拿它当下一页的 `cursor`）
     pub seq: i64,
+    /// 这条流水**属于谁**（不是「谁在查」）。
+    ///
+    /// ⚠️ 2026-11-25 加（#950）：`legion_audit` 支持 `scope: "all"` 之后，
+    /// 一页里会混着多个 agent 的流水。没有这个字段，agent 会把别人删的
+    /// 东西写进「我干过什么」的叙事里。
+    ///
+    /// `scope: "self"`（默认）下它就是调用者自己 —— 一样给，别让调用方
+    /// 靠「只有 all 才有」去推。
+    pub agent_id: String,
     pub turn_id: String,
     pub call_id: String,
     pub iter: u32,
@@ -681,10 +690,13 @@ pub struct ToolCallBrief {
 pub struct AuditStatus {
     /// 命中条件的一共多少条（**不是**本页条数）
     pub matched: i64,
-    /// 这个 agent 一共有多少条（不带任何筛选）
+    /// 不带任何筛选的总数
     ///
     /// ⭐ 只给 `matched` 的话，agent 分不出「真的只有 12 条」还是
     /// 「筛条件太窄了」—— 那是「她不知道她不知道」那个病。
+    ///
+    /// ⚠️ 跟 `matched` 一样，它的分母随 scope 变：只看自己时是**这个 agent**
+    /// 的总数，跨 agent（`All`）时是**全库**总数。见 [`ToolCallScope`]。
     pub scanned: i64,
     /// 本页几条
     pub returned: usize,
