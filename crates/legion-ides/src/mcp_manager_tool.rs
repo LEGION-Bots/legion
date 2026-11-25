@@ -450,6 +450,8 @@ impl LegionMcpTool {
             // （OCR 实测同一个调用 50s 报错、复测 7.8s 成功，跨两个数量级）。
             // 一个 `Ready` 的 server 有调用在飞是**正常**的，不是故障。
             let in_flight = manager.in_flight_of(id);
+            // ⭐ **连续几次调用都以超时收场、最近一次多久之前**（#960）
+            let timeouts = manager.timeouts_of(id);
 
             let entry = serde_json::json!({
                 "id": id,
@@ -490,6 +492,30 @@ impl LegionMcpTool {
                     serde_json::json!({
                         "calls": f.calls,
                         "oldest_ms": f.oldest.as_millis() as u64,
+                    })
+                }),
+                // ⭐⭐ **连续几次调用都以超时收场**（#960）—— `null` = 没有连续超时
+                //
+                // ```json
+                // "consecutive_timeouts": {"count": 3, "since_last_ms": 240000}
+                // ```
+                //
+                // ## 为什么报「连续」而不是「累计」
+                //
+                // 累计会把一个偶发慢的 server 永久标成可疑，而且永远降不下来；
+                // 连续 = 只要有一次调用**有结果**（成功 / 非超时的错）就归零。
+                //
+                // ## ⚠️ 报事实，不报「它僵死了」
+                //
+                // 一个真跑 180s 的 OCR 工具（#832）也会连续超时。阈值（「N 次算死」）
+                // 会腐烂，而且判死的下一步天然是重启 —— 重启有状态的 server = 清库。
+                // 重不重启看业务，数字摆在这里让人/agent 自己判。
+                //
+                // ⚠️ `since_last_ms` 是**读的时候现算**的，所以它随每次 `list` 增长。
+                "consecutive_timeouts": timeouts.map(|t| {
+                    serde_json::json!({
+                        "count": t.count,
+                        "since_last_ms": t.since_last.as_millis() as u64,
                     })
                 }),
                 // ⭐ **装它要多少 token**（#341）
