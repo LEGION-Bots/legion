@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// v1：四张表 + 索引。
 ///
@@ -135,8 +135,42 @@ CREATE TABLE IF NOT EXISTS mail_attachment (
 CREATE INDEX IF NOT EXISTS idx_mail_attachment_msg ON mail_attachment(message_id);
 ";
 
+/// v2：投递网关 —— 无线电原语落成结构化字段。
+///
+/// ## 为什么要新增一个版本，不能改 v1
+///
+/// `db.migrate` 按版本号记账（`_schema` 表）—— **改 v1 的 SQL 对已经跑过 v1 的库不会重跑**。
+/// 症状是：新代码 + 老库 ⇒ 没有这两列，而那是运行时（第一次 `post()`）才炸。
+/// 所以新增列只能往后追加版本。
+///
+/// ## 两列各管什么
+///
+/// | 列 | 管 | 错了会怎样 |
+/// |---|---|---|
+/// | `mail_message.disposition` | 这封信**要不要唤醒**收件人 | 当成新消息直接投 ⇒ agent 互回永不停止 |
+/// | `mail_thread.state` | 这条对话**还没完结** | 关了串还能继续叫醒人 ⇒ `out` 形同虚设 |
+///
+/// ⚠️ `over`（交还话筒，线程仍开着）与 `out`（关链路，线程关闭）是两个不同语义，
+/// 混用即通信事故。
+///
+/// ⚠️ 两列都有 `DEFAULT`，所以对已有行是安全的：老库里的旧信全算 `reply` + `open`，
+/// 和 v2 之前的行为（全都投）一致。
+const V2: &str = "
+-- ⭐ 这封信要不要唤醒收件人。reply 才唤醒，其余三档落库但不叫醒
+ALTER TABLE mail_message ADD COLUMN disposition TEXT NOT NULL DEFAULT 'reply'
+    CHECK (disposition IN ('reply','ack','over','out'));
+
+-- ⭐ 这条串还开着没有。out ⇒ closed，谁都不用再回
+ALTER TABLE mail_thread ADD COLUMN state TEXT NOT NULL DEFAULT 'open'
+    CHECK (state IN ('open','closed'));
+ALTER TABLE mail_thread ADD COLUMN closed_at TEXT;
+
+-- 泵要避开已关的串
+CREATE INDEX IF NOT EXISTS idx_mail_thread_state ON mail_thread(state, last_at);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -173,6 +207,104 @@ mod tests {
         let db = fresh();
         migrate(&db).unwrap(); // 第二遍不该报错
         assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// ⚠️ **新代码 + 老库** —— 这是迁移设计最容易漏的一条。
+    ///
+    /// `db.migrate` 按版本记账，所以「只跑过 v1 的库」是真实存在的状态（用户手上升级前就是这个）。
+    /// 这里手造那个状态，再迁到最新，验证：
+    /// 1. 不报错（`ALTER TABLE ADD COLUMN` 能接上）
+    /// 2. 老行拿到默认值（`reply` / `open`）—— 即 **v2 之前的行为不变**
+    #[test]
+    fn v2_upgrade_keeps_existing_rows_as_reply_and_open() {
+        let db = Db::open_in_memory().unwrap();
+        // 只跑 v1：手工迁，不走 `migrate()`
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_old', 'legion', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_old', 'th_old', 'legion', 'x@legion.local', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 现在跑全部迁移（v1 已记账，只会跑 v2）
+        migrate(&db).unwrap();
+
+        db.with(|c| {
+            let disp: String = c.query_row(
+                "SELECT disposition FROM mail_message WHERE id = 'm_old'",
+                [],
+                |r| r.get(0),
+            )?;
+            let (state, closed): (String, Option<String>) = c.query_row(
+                "SELECT state, closed_at FROM mail_thread WHERE id = 'th_old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(disp, "reply", "老信必须保持 v2 之前的行为（都投）");
+            assert_eq!(state, "open");
+            assert_eq!(closed, None);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 两列都在，且 CHECK 真的拦得住。
+    #[test]
+    fn v2_columns_and_check_constraints() {
+        let db = fresh();
+        db.with(|c| {
+            // 先直接验列在（比「INSERT 能过」直接）
+            let cols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_message)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert!(cols.iter().any(|x| x == "disposition"), "缺 disposition 列");
+
+            let tcols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_thread)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert!(tcols.iter().any(|x| x == "state"), "缺 state 列");
+            assert!(tcols.iter().any(|x| x == "closed_at"), "缺 closed_at 列");
+
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_x', 'legion', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_x', 'th_x', 'legion', 'x@legion.local', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+
+            // CHECK 必须拦：没有这个值
+            assert!(c
+                .execute(
+                    "UPDATE mail_message SET disposition = 'roger' WHERE id = 'm_x'",
+                    [],
+                )
+                .is_err());
+            assert!(c
+                .execute(
+                    "UPDATE mail_thread SET state = 'maybe' WHERE id = 'th_x'",
+                    [],
+                )
+                .is_err());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

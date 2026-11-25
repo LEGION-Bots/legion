@@ -113,6 +113,69 @@ impl Role {
     }
 }
 
+/// 这封信要不要**唤醒**收件人 —— 无线电原语搬到了字段上，不靠 agent 记得说。
+///
+/// | 值 | 语义 | 唤醒收件人？ | 串 |
+/// |---|---|---|---|
+/// | `Reply` | 请求回答（欠一个动作） | ✅ | 开着 |
+/// | `Ack` | 抄收，不执行 | ❌ | 开着 |
+/// | `Over` | 说完了，交还话筒 | ❌ | 开着 |
+/// | `Out` | 本次通话终结 | ❌ | **关闭** |
+///
+/// ⚠️ `Over` 和 `Out` 是两个不同语义，混用即通信事故：`Over` 是「这次我说完了，
+/// 话筒给别人」—— 对话还在；`Out` 是「这条线到此为止」。
+///
+/// ## 为什么不叫 agent 用嘴说 `roger`
+///
+/// 那是自然语言，传呼中心读不懂；要「读懂」就得上正则或 LLM，两种都会误判。
+/// 字段由发信方显式填，自然语言（如果有）只是渲染。
+///
+/// ## `copy that` / `roger` / `standby` 故意不在这里
+///
+/// 它们要么是 reaction、要么就是「什么都不做」，**本来就不该产生消息**。
+/// 给它们开一个枚举值，等于给「收到」发一张通行证 —— 而「不产生新信息的回信不许发」
+/// 正是靠「收到没有出口」兜住的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    Reply,
+    Ack,
+    Over,
+    Out,
+}
+
+impl Disposition {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Disposition::Reply => "reply",
+            Disposition::Ack => "ack",
+            Disposition::Over => "over",
+            Disposition::Out => "out",
+        }
+    }
+
+    /// 从库里读回来。⚠️ 读到不认识的值要报错，不要默认成 `Reply` ——
+    /// 默认成 `Reply` 意味着「脏数据会自动开大闸」，那是静默的。
+    pub fn parse(s: &str) -> Option<Disposition> {
+        match s {
+            "reply" => Some(Disposition::Reply),
+            "ack" => Some(Disposition::Ack),
+            "over" => Some(Disposition::Over),
+            "out" => Some(Disposition::Out),
+            _ => None,
+        }
+    }
+
+    /// 这封信该不该唤醒收件人。**只有 `Reply` 唤醒。**
+    pub fn wakes_recipient(&self) -> bool {
+        matches!(self, Disposition::Reply)
+    }
+
+    /// 这封信会不会关掉串。**只有 `Out` 关。**
+    pub fn closes_thread(&self) -> bool {
+        matches!(self, Disposition::Out)
+    }
+}
+
 // ─────────────────────── 输入 ───────────────────────
 
 /// 一个收件人。
@@ -206,6 +269,13 @@ pub struct NewMessage {
 
     /// 引用的其它信（JSON 数组存）
     pub refs: Vec<String>,
+
+    /// ⭐ 这封信要不要唤醒收件人。`None` = 交给邮局按结构推导（见 [`NewMessage::resolve_disposition`]）。
+    ///
+    /// ⚠️ **缺省是推导，不是「一律 reply」。** 一封只 cc 给五个人的回信，
+    /// 推导出来是 `Ack` —— 落库、不叫人。写成「默认 reply」的话，
+    /// 一个「抄送知会」会把五个人全叫醒。
+    pub disposition: Option<Disposition>,
     /// adapter 私货的逃生舱。⚠️ 只有一种源才有的东西才准放这里
     pub headers: serde_json::Value,
 
@@ -230,10 +300,42 @@ impl NewMessage {
             external_id: None,
             external_key: None,
             in_reply_to: None,
+            disposition: None,
             refs: Vec::new(),
             headers: serde_json::json!({}),
             recipients: Vec::new(),
             attachments: Vec::new(),
+        }
+    }
+
+    /// 这封信最终算什么 disposition —— 邮局替 agent 做的那部分判断。
+    ///
+    /// 优先顺序**不能换**：
+    ///
+    /// 1. **显式字段**（agent 自己说了）—— 覆盖下面
+    /// 2. **结构推导**：首发 ⇒ `Reply`；回信且只有 `cc` / `bcc` ⇒ `Ack`
+    ///
+    /// ⚠️「首发 ⇒ Reply」不能省。一封 `cc` 给五个人的**首发**通知，
+    /// 若按回信的直觉判成 `Ack`，谁都不被叫醒 —— 而首发的语义就是「我找你有事」，
+    /// `cc` 只是「顺便告诉你」。只有**回信**才需要区分「我在回你」和「我抄收」。
+    ///
+    /// ⚠️ 推导不是「智慧」。它只读两个结构事实（有没有父信、有没有 `to`）。
+    /// 不去猜 subject、不去数收件人 —— 猜错了是静默的。
+    pub fn resolve_disposition(&self) -> Disposition {
+        if let Some(d) = self.disposition {
+            return d;
+        }
+        match self.in_reply_to {
+            // 首发：无父信 ⇒ 我找你有事
+            None => Disposition::Reply,
+            // 回信：有 to 才是「我在回你」，只 cc/bcc 是「我抄收」
+            Some(_) => {
+                if self.recipients.iter().any(|r| r.role == Role::To) {
+                    Disposition::Reply
+                } else {
+                    Disposition::Ack
+                }
+            }
         }
     }
 
@@ -293,6 +395,13 @@ impl NewMessage {
             return Err(PostError::NoRecipient);
         }
 
+        // ⚠️ `over` = 交还话筒。没有父信就没有话筒可交还 ——
+        //    允许它，等于允许一个凭空的「我说完了」，而收到的人不知道自己在等什么。
+        //    `out` 不限制：我可以主动把一条线关掉（包括自己刚开的那条）。
+        if self.disposition == Some(Disposition::Over) && self.in_reply_to.is_none() {
+            return Err(PostError::OverWithoutParent);
+        }
+
         // ⚠️ 按 `key()` 去重，不是按原文比较 ——
         //    `Xuan@weixin.local` 和 `xuan@weixin.local` 是同一个人。
         let mut seen: HashSet<String> = HashSet::new();
@@ -317,6 +426,15 @@ pub struct PostOutcome {
     pub inserted: bool,
     /// 本次是否新开了一条串
     pub thread_created: bool,
+    /// 最终生效的 disposition（显式给的，或邮局按结构推导出来的）
+    pub disposition: Disposition,
+    /// 这封信**自己**把串关掉了（即 `Out`）
+    pub closed_thread_now: bool,
+    /// 落进了一条**本来就关着**的串 ⇒ 不会唤醒任何人。
+    ///
+    /// ⚠️ 不报错：adapter 拉进来的信必须落库（报错就是丢信）。
+    /// 但它必须是个**看得见的返回位** —— 人以为信发出了、实际没人被叫醒。
+    pub landed_in_closed_thread: bool,
 }
 
 // ─────────────────────── 错误 ───────────────────────
@@ -339,6 +457,12 @@ pub enum PostError {
     NoRecipient,
     /// 同一个收件人出现两次（按规范化后的地址比较）
     DuplicateRecipient(String),
+    /// `over`（交还话筒）却没有 `in_reply_to` —— 没有话筒可交还
+    OverWithoutParent,
+    /// 库里存了一个不认识的 `disposition`。
+    ///
+    /// ⚠️ 不能默默当 `reply` —— 那意味着脏数据会自动开大闸，而没有任何提示。
+    BadDisposition(String),
     /// `in_reply_to` 指向一封不存在的信 —— 串断了，必须有人知道
     UnknownParent(String),
     Db(DbError),
@@ -366,6 +490,14 @@ impl std::fmt::Display for PostError {
             ),
             PostError::NoRecipient => write!(f, "一封信一个收件人都没有"),
             PostError::DuplicateRecipient(k) => write!(f, "收件人重复：{k}"),
+            PostError::OverWithoutParent => write!(
+                f,
+                "over 是「说完了，交还话筒」—— 必须有 in_reply_to；没有父信就没有话筒可交还"
+            ),
+            PostError::BadDisposition(v) => write!(
+                f,
+                "库里存了一个不认识的 disposition：{v}（不默认成 reply，否则脏数据会静默开闸）"
+            ),
             PostError::UnknownParent(id) => write!(
                 f,
                 "in_reply_to 指向一封不存在的信（{id}）；\
@@ -421,16 +553,25 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
             )
             .optional()?;
         if let Some(id) = existing {
-            let thread_id: String = tx.query_row(
-                "SELECT thread_id FROM mail_message WHERE id = ?1",
+            // 幂等命中：把库里那封信的实际情况报回去，**不重新推导** ——
+            // 推导用的是「这一次」的输入，而事实在库里。两套结果迟早漂。
+            let (thread_id, disp_s, state): (String, String, String) = tx.query_row(
+                "SELECT m.thread_id, m.disposition, t.state
+                   FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
+                  WHERE m.id = ?1",
                 [&id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
+            let disposition = Disposition::parse(&disp_s)
+                .ok_or_else(|| PostError::BadDisposition(disp_s.clone()))?;
             let outcome = PostOutcome {
                 message_id: id,
                 thread_id,
                 inserted: false,
                 thread_created: false,
+                disposition,
+                closed_thread_now: false,
+                landed_in_closed_thread: state == "closed",
             };
             tx.rollback()?;
             return Ok(outcome);
@@ -440,14 +581,28 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     // ② 归串
     let (thread_id, thread_created) = resolve_thread(&tx, msg, &ts)?;
 
+    // ②.5 串现在还开着吗（新开的串必然是 open）
+    //
+    // ⚠️ 落进已关的串**不报错** —— adapter 拉进来的信必须落库，报错就是丢信。
+    //    但它不能静默：只能落到 `landed_in_closed_thread` 上，让调用方去给回执。    //    也不自动重开串 —— 自动重开等于「out 从来没生效过」。
+    let thread_state: String = tx.query_row(
+        "SELECT state FROM mail_thread WHERE id = ?1",
+        [&thread_id],
+        |r| r.get(0),
+    )?;
+    let landed_in_closed_thread = thread_state == "closed";
+
+    // ②.6 判据：显式字段优先，否则按结构推导（见 `resolve_disposition`）
+    let disposition = msg.resolve_disposition();
+
     // ③ 落信
     let message_id = new_id("m_");
     tx.execute(
         "INSERT INTO mail_message
            (id, thread_id, channel, external_id, from_addr, from_name, reply_to, subject,
-            body_text, body_html, body_ref, body_storage, direction, in_reply_to,
+            body_text, body_html, body_ref, body_storage, direction, disposition, in_reply_to,
             refs, headers, size_bytes, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![
             message_id,
             thread_id,
@@ -462,6 +617,7 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
             msg.body_ref,
             msg.body_storage.as_str(),
             msg.direction.as_str(),
+            disposition.as_str(),
             msg.in_reply_to,
             serde_json::to_string(&msg.refs).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&msg.headers).unwrap_or_else(|_| "{}".to_string()),
@@ -505,10 +661,24 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     }
 
     // ④ 结账
-    tx.execute(
-        "UPDATE mail_thread SET last_at = ?1, msg_count = msg_count + 1 WHERE id = ?2",
-        params![ts, thread_id],
-    )?;
+    //
+    // ⚠️ 关串和计账必须**同一条语句**：分开两次 UPDATE，中途崩了就变成
+    //    「msg_count 加了但串没关」或「串关了但 last_at 没动」——两种都是
+    //    下一次读的人分不清的脏状态。
+    let closed_thread_now = disposition.closes_thread();
+    if closed_thread_now {
+        tx.execute(
+            "UPDATE mail_thread
+                SET last_at = ?1, msg_count = msg_count + 1, state = 'closed', closed_at = ?1
+              WHERE id = ?2",
+            params![ts, thread_id],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE mail_thread SET last_at = ?1, msg_count = msg_count + 1 WHERE id = ?2",
+            params![ts, thread_id],
+        )?;
+    }
 
     tx.commit()?;
     Ok(PostOutcome {
@@ -516,6 +686,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         thread_id,
         inserted: true,
         thread_created,
+        disposition,
+        closed_thread_now,
+        landed_in_closed_thread,
     })
 }
 
