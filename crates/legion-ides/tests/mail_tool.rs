@@ -531,7 +531,7 @@ async fn pack_id_narrows_to_one_delivery() {
 // |---|---|---|
 // | 写侧能表达 | `send_msg` 的 `disposition` 参数 | agent 想说「说完了」也说不出口 |
 // | 落库真生效 | `post` + 泵的过滤 | 字段落了、泵照样把人叫醒 |
-// | 读侧能看见 | `inbox` 的 `disposition` / `needs_reply` | 收到 `over` 看不出「不用回」，照样再回一封 |
+// | 读侧能看见 | `inbox` 的 `disposition` / `expects_reply` | 收到 `over` 看不出「不用回」，照样再回一封 |
 //
 // 上一轮我只做了中间一环（库里有、泵不叫醒），两头都没接 —— 写侧没有参数，
 // 读侧没有字段。它当时是绿的，因为没人从外面走过这条路。
@@ -681,18 +681,18 @@ async fn unknown_disposition_is_rejected() {
     assert!(roster.is_empty(), "报错了就什么都不该落库：{roster:?}");
 }
 
-/// 读侧：`needs_reply` 必须把**发信人声明的那句话**原样带出来。
+/// 读侧：`expects_reply` 必须把**发信人声明的那句话**原样带出来。
 ///
 /// 这条跟上面 `explicit_over_says_nobody_gets_woken` 是**成对**的：
 /// 一条守「对方不被叫醒」，一条守「他醒来自己查时能看出欠不欠回」。
 /// 只做前者，手动打开 inbox 的人/agent 仍然会把 `over` 当成一句待回的话。
 ///
 /// ⚠️ **这条测试的断言看起来没变，含义变了**（2026-11-25）：
-/// 以前 `needs_reply: true` 是「`disposition` 推导出来的」；
+/// 以前 `expects_reply: true` 是「`disposition` 推导出来的」；
 /// 现在是「发信人写了 `expects_reply: true`」。
-/// 两者不再联动 —— 四格组合的验证见 `needs_reply_follows_the_declaration_only`。
+/// 两者不再联动 —— 四格组合的验证见 `expects_reply_follows_the_declaration_only`。
 #[tokio::test]
-async fn inbox_shows_disposition_and_needs_reply() {
+async fn inbox_shows_disposition_and_expects_reply() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
     let ade = other_scope("ade", &db);
@@ -741,7 +741,7 @@ async fn inbox_shows_disposition_and_needs_reply() {
 
     assert_eq!(over_one["disposition"], "over", "{over_one}");
     assert_eq!(
-        over_one["needs_reply"], false,
+        over_one["expects_reply"], false,
         "发信人声明了不欠回：{over_one}"
     );
 
@@ -750,7 +750,7 @@ async fn inbox_shows_disposition_and_needs_reply() {
         .find(|m| m["subject"] == "问")
         .expect("有那封问");
     assert_eq!(ask["disposition"], "reply", "{ask}");
-    assert_eq!(ask["needs_reply"], true, "发信人明说了他在等回信：{ask}");
+    assert_eq!(ask["expects_reply"], true, "发信人明说了他在等回信：{ask}");
 }
 
 /// ⚠️ `expects_reply` **必填**：不传就得停在这里重新想一下。
@@ -826,7 +826,7 @@ async fn expects_reply_is_required() {
 ///
 /// 四格都得有意义 —— 少一格就是「一个值回答两个问题」的病又回来了。
 ///
-/// | disposition | expects_reply | 叫醒 | needs_reply | 意味 |
+/// | disposition | expects_reply | 叫醒 | expects_reply | 意味 |
 /// |---|---|---|---|---|
 /// | 缺省（reply） | true | ✓ | true | 叫醒你，并且我在等你 |
 /// | 缺省（reply） | false | ✓ | false | **缺省格**：叫醒你，但你不欠回 |
@@ -836,7 +836,7 @@ async fn expects_reply_is_required() {
 /// ⚠️ 第三格是这次改动之前**不存在**的那一格：旧实现里「不叫醒」蕴含「不用回」，
 /// 于是「我说完了，但还有一个问题等你答」根本表达不出来。
 #[tokio::test]
-async fn needs_reply_follows_the_declaration_only() {
+async fn expects_reply_follows_the_declaration_only() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
     let ade = other_scope("ade", &db);
@@ -943,10 +943,77 @@ async fn needs_reply_follows_the_declaration_only() {
                 )
             });
         assert_eq!(
-            m["needs_reply"], want_needs,
-            "{subject} 这封的 needs_reply 只能是发信人声明的：{m}"
+            m["expects_reply"], want_needs,
+            "{subject} 这封的 expects_reply 只能是发信人声明的：{m}"
         );
         let wakes = m["disposition"] != "ack";
         assert_eq!(wakes, want_wakes, "{subject} 的 disposition：{m}");
     }
+}
+
+/// 发信人写的那个键名，必须就是收件人读到的那个键名。
+///
+/// # 为什么这条值得单独一条（2026-11-25 实测）
+///
+/// 第一版：发信人写 `expects_reply`，收件人在 `inbox` 里读到 `needs_reply`
+/// —— **值原样转过去了，名字没有。** 阿德第一次实测就点出来了：
+/// 「`expects_reply` 这个键在 inbox 返回里根本不出现」。
+///
+/// 它能活下来的原因很具体：**测试断言里写的就是同一个字符串**
+/// （`m["needs_reply"]`）。改名时测试跟着实现一起改，永远绿。
+///
+/// ⇒ 这条**一个键名字面量都不写**：从 `send_msg` 的 schema 里把键名读出来，
+///   再拿它去发信、去读 `inbox`。四处只要有一处名字不一样，它就红。
+#[tokio::test]
+async fn the_key_senders_write_is_the_key_recipients_read() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let ade = other_scope("ade", &db);
+
+    // ① schema：这个键得在 `properties` 里，而且必须必填
+    let spec = send_tool(&me).spec();
+    let schema: serde_json::Value =
+        serde_json::from_str(&spec.parameters).expect("send_msg 的 schema 是 JSON");
+    let key = legion_core::EXPECTS_REPLY_KEY;
+    assert!(
+        schema["properties"].get(key).is_some(),
+        "schema 里没有 `{key}` 这个参数：{schema}"
+    );
+    assert!(
+        schema["required"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == key)),
+        "`{key}` 必须是必填项 —— 忘填了得当场报错，不能有缺省：{schema}"
+    );
+
+    // ② 用它发一封 —— 键名从上一步来，不写字面量
+    let mut args = serde_json::Map::new();
+    args.insert("to".to_string(), serde_json::json!(["ade@legion.local"]));
+    args.insert("subject".to_string(), serde_json::json!("键名一致"));
+    args.insert("body".to_string(), serde_json::json!("确认一下"));
+    args.insert(key.to_string(), serde_json::json!(true));
+    let sent = parse(&call(&send_tool(&me), serde_json::Value::Object(args)).await);
+    assert_eq!(
+        sent[key], true,
+        "`send_msg` 的返回里也得用同一个键回显刚声明的那句话：{sent}"
+    );
+
+    // ③ 收件人读到的，必须是**同一个**键、同一个值
+    let _ = deliver_all(&db, "ade@legion.local");
+    let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
+    let m = got["messages"]
+        .as_array()
+        .expect("有数组")
+        .iter()
+        .find(|m| m["subject"] == "键名一致")
+        .unwrap_or_else(|| panic!("没收到那封：{got}"));
+
+    assert_eq!(
+        m[key], true,
+        "发信人写的是 `{key}`，收件人读到的却不是这个键 —— 值转了、名字没转：{m}"
+    );
+    assert!(
+        m.get("needs_reply").is_none(),
+        "旧名字 `needs_reply` 还在 —— 两个名字并存比只有一个错名字更糟：{m}"
+    );
 }

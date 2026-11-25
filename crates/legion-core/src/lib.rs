@@ -232,7 +232,7 @@ pub use domain::mcp::{
     McpCost, McpError, McpServerConfig, McpServerStatus, McpTransport, ResourceRef,
     ServerCapability, ToolCost, UiResource,
 };
-pub use domain::toolset::PlatformToolset;
+pub use domain::toolset::{PlatformToolset, EXPECTS_REPLY_KEY};
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use mcp::{McpClient, McpManager};

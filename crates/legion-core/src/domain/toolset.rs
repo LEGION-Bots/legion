@@ -35,6 +35,27 @@
 
 use super::agent::ToolDescriptor;
 
+/// `send_msg` 里「发信人对收件人的声明」的键名 —— **唯一的来源**。
+///
+/// # 为什么给它一个名字（2026-11-25 实测）
+///
+/// 第一版里，发信人写的是 `expects_reply`，收件人在 `inbox` 里读到的却叫
+/// `needs_reply`：**值原样转过去了，名字没有。** 阿德第一次实测就点出来了 ——
+/// 「`expects_reply` 这个键在 inbox 返回里根本不出现」。
+///
+/// 而当时的测试断言的是 `m["needs_reply"]`：**改名字时测试跟着实现一起改，
+/// 永远绿。** 这才是它能活下来的原因。
+///
+/// ⇒ 收成一个常量，让「改名」必须先改到这里；四处绑定
+/// （schema 的 `required` / 参数解析 / `inbox` 返回值 / guidance）
+/// 由 `the_key_senders_write_is_the_key_recipients_read` 与
+/// `guidance_教了怎么收口` 两条测试盯着。
+///
+/// ⚠️ **`json!` 宏的键只能是字面量**，所以 `PlatformToolset` 里那份 schema
+/// 仍写着 `"expects_reply"`。那两份的一致性由上面第一条测试守 ——
+/// 改任一处不改另一处，它就红。
+pub const EXPECTS_REPLY_KEY: &str = "expects_reply";
+
 /// legion 内置的那一个平台工具集。
 ///
 /// ⚠️ **本集对所有 agent 免授权**（D8 准入线：不跨房间 ⇒ 无害）。
@@ -208,7 +229,7 @@ impl PlatformToolset {
                         },
                         "expects_reply": {
                             "type": "boolean",
-                            "description": "给**收件人**看的一句话：**你需不需要他回信？必填，没有缺省。**\n· true  —— 我在等他回答（他在 inbox 里看到 needs_reply=true，知道欠你一封）\n· false —— 知会一下，他读过就行（needs_reply=false）\n⚠️ 这个字段**不改投递**：信照投、人照叫。它只告诉对方欠不欠回。\n⚠️ 缺省不欠回，是为了不发回声震荡；真在等人答话就必须自己说。"
+                            "description": "给**收件人**看的一句话：**你需不需要他回信？必填，没有缺省。**\n· true  —— 我在等他回答（他在 inbox 里看到 expects_reply=true，知道欠你一封）\n· false —— 知会一下，他读过就行（expects_reply=false）\n⚠️ 这个字段**不改投递**：信照投、人照叫。它只告诉对方欠不欠回。\n⚠️ 缺省不欠回，是为了不发回声震荡；真在等人答话就必须自己说。"
                         }
                     },
                     "required": ["to", "subject", "body", "expects_reply"]

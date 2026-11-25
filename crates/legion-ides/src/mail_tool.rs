@@ -84,16 +84,16 @@ fn req_bool(v: &serde_json::Value, key: &str) -> Result<bool> {
             other => anyhow::bail!(
                 "`{key}` 只能是 true 或 false，收到 {other:?}。\n\
                  问自己一句：**我需要对方回信吗？**\n\
-                 · true  —— 我在等他回答（他会在 inbox 里看到 needs_reply=true）\n\
-                 · false —— 知会一下，他读过就行（needs_reply=false）"
+                 · true  —— 我在等他回答（他会在 inbox 里看到 expects_reply=true）\n\
+                 · false —— 知会一下，他读过就行（expects_reply=false）"
             ),
         },
         Some(other) => anyhow::bail!("`{key}` 应该是 true / false，收到 {other}"),
         None => anyhow::bail!(
             "缺 `{key}`（必填）。\n\
              问自己一句：**我需要对方回信吗？**\n\
-             · true  —— 我在等他回答（他会在 inbox 里看到 needs_reply=true）\n\
-             · false —— 知会一下，他读过就行（needs_reply=false）\n\
+             · true  —— 我在等他回答（他会在 inbox 里看到 expects_reply=true）\n\
+             · false —— 知会一下，他读过就行（expects_reply=false）\n\
              ⚠️ 这一项没有缺省值：忘填了就得重新想一下。\n\
              ⚠️ 它跟 `disposition` **不是一回事**：\n\
              disposition 管「要不要叫醒他」（邮局的投递规则），\n\
@@ -257,7 +257,7 @@ impl Tool for LegionSendMsgTool {
         let subject = req_str(&args, "subject")?;
         let body = req_str(&args, "body")?;
         // ⭐ 必填，**没有缺省** —— 跟 `disposition` 不同（那个可以按结构推导）。
-        let expects_reply = req_bool(&args, "expects_reply")?;
+        let expects_reply = req_bool(&args, legion_core::EXPECTS_REPLY_KEY)?;
         let in_reply_to = opt_str(&args, "in_reply_to");
         let disposition = opt_disposition(&args, "disposition")?;
 
@@ -354,9 +354,9 @@ impl Tool for LegionSendMsgTool {
         //    合成一句的话，`disposition: ack` + `expects_reply: true`
         //    （不叫醒、但我在等）这个合法组合就说不清楚了。
         let reply_note = if outcome.expects_reply {
-            "\n⭐ 已声明「我在等你回信」—— 对方在 inbox 里会看到 needs_reply=true。"
+            "\n⭐ 已声明「我在等你回信」—— 对方在 inbox 里会看到 expects_reply=true。"
         } else {
-            "\n⭐ 已声明「不必回」—— 对方在 inbox 里会看到 needs_reply=false，读过就行。\n\
+            "\n⭐ 已声明「不必回」—— 对方在 inbox 里会看到 expects_reply=false，读过就行。\n\
              （如果你其实在等他答话，就是这里写错了。）"
         };
 
@@ -457,7 +457,7 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         ),
     };
 
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "id": v.id,
         "thread_id": v.thread_id,
         "channel": v.channel,
@@ -476,8 +476,10 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         //    第一版用 `disposition.wakes_recipient()`（拿投递规则回答声明）；
         //    第二版按 `mine` 分三档（`to` 算欠回、`cc`/`bcc` 不算）——
         //    那是替发信人做决定。`cc` 的人看到 true 之后回不回，是他的判断。
-        // ⚠️ 名字保留 `needs_reply`：它就是 `expects_reply`，不再另起名字。
-        "needs_reply": v.expects_reply,
+        // ⚠️ 这个名字必须跟发信人写的那个**一模一样**，包括拼写。
+        //    第一版这里叫 `needs_reply`：值转了、名字没转 —— 阿德第一次实测
+        //    就发现了（「`expects_reply` 这个键在 inbox 返回里根本不出现」）。
+        //    现在键名来自 `legion_core::EXPECTS_REPLY_KEY`（在结构体外面插入）。
         "to": v.to.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         "cc": v.cc.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
         // ⚠️ 已经按 viewer 重算过 —— 见 `read` 模块文档那张表
@@ -487,7 +489,14 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         "body_ref": body_ref,
         "body_note": body_note,
         "attachments": v.attachments.iter().map(render_attachment).collect::<Vec<_>>(),
-    })
+    });
+
+    // ⭐ 发信人写的是哪个键，收件人读到的就是哪个键 —— **同一个常量**。
+    //
+    // ⚠️ `json!` 的键只能是字面量（宏限制），所以这一项单独插。
+    //    这不是多余的一步：它把「改名」逼成一个**只有一处**的动作。
+    out[legion_core::EXPECTS_REPLY_KEY] = serde_json::json!(v.expects_reply);
+    out
 }
 
 #[async_trait]
