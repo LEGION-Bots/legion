@@ -59,11 +59,18 @@ pub fn new_id(prefix: &str) -> String {
 /// ⚠️ 存储统一 UTC，显示时才转本地。混着存会在跨时区/夏令时炸。
 /// 秒级够用：UI 上展示到分钟，而泵的冷却判据用的是 `last_busy_at` + 秒级差。
 pub fn now() -> String {
-    let secs = SystemTime::now()
+    fmt_rfc3339(epoch_now())
+}
+
+/// 现在 —— epoch 秒。
+///
+/// 泵的冷却算的是「差几秒」，用整数秒比反复解字符串可靠；
+/// 发给库里的那一串一律用 [`rfc3339`] 重算。
+pub fn epoch_now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    fmt_rfc3339(secs as i64)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// 现在往后 `secs` 秒 —— UTC 的 RFC3339。
@@ -71,11 +78,12 @@ pub fn now() -> String {
 /// 给退避用（`next_try_at = after(60)`）。负数会被 `fmt_rfc3339` 正常算到过去，
 /// 但调用方（[`crate::deliver::mark_failed`]）已经先夹到 0 了。
 pub fn after(secs: i64) -> String {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
-    fmt_rfc3339(now_secs + secs)
+    fmt_rfc3339(epoch_now() + secs)
+}
+
+/// 秒级时间戳 → RFC3339（UTC）。给需要固定时刻的调用方（泵 / 测试）用。
+pub fn rfc3339(secs: i64) -> String {
+    fmt_rfc3339(secs)
 }
 
 /// 秒级时间戳 → RFC3339（UTC）。纯函数，可单测。

@@ -1,0 +1,293 @@
+//! 期 1 泵的验收 —— **用 `FakeDeliverer`，不起 legion、不跑 turn、不联网**。
+//!
+//! 这些测试钉的是四条判据：
+//! 忙的时候压住 / 刚干完活再等一会儿 / 没信就别调 submit / 交失败要退避。
+//!
+//! 它们全部**靠调时刻**验，不靠 `sleep` —— 睡出来的测试在 CI 上会时而过时而挂，
+//! 而且挂的时候长得像「代码坏了」。
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use legion_core::db::Db;
+use legion_mail::address::{Address, Channel};
+use legion_mail::deliver::DeliveryPack;
+use legion_mail::post::{post, NewMessage, NewRecipient};
+use legion_mail::pump::{Deliverer, Pump, PumpConfig};
+use legion_mail::read::{inbox, InboxQuery};
+use legion_mail::schema::migrate;
+use rusqlite::params;
+
+/// 一个什么都不做的宿主：忙闲由测试摆布，提交只记账（或按需报错）。
+#[derive(Default)]
+struct FakeDeliverer {
+    busy: HashSet<String>,
+    fail_with: Option<String>,
+    submitted: RefCell<Vec<(String, String, usize)>>, // (who, pack_id, count)
+}
+
+impl FakeDeliverer {
+    fn busy_agents(mut self, who: &[&str]) -> Self {
+        self.busy = who.iter().map(|s| a(s).key()).collect();
+        self
+    }
+
+    fn failing(mut self, reason: &str) -> Self {
+        self.fail_with = Some(reason.to_string());
+        self
+    }
+
+    fn submitted(&self) -> Vec<(String, String, usize)> {
+        self.submitted.borrow().clone()
+    }
+}
+
+impl Deliverer for FakeDeliverer {
+    fn is_busy(&self, who: &Address) -> bool {
+        self.busy.contains(&who.key())
+    }
+
+    fn submit(&self, who: &Address, pack: &DeliveryPack) -> Result<(), String> {
+        if let Some(e) = &self.fail_with {
+            return Err(e.clone());
+        }
+        self.submitted
+            .borrow_mut()
+            .push((who.key(), pack.pack_id.clone(), pack.len()));
+        Ok(())
+    }
+}
+
+fn fresh() -> Db {
+    let db = Db::open_in_memory().unwrap();
+    migrate(&db).unwrap();
+    db
+}
+
+fn a(s: &str) -> Address {
+    Address::parse(s).expect("测试里的地址必须合法")
+}
+
+fn mail_to(db: &Db, to: &str, subject: &str) {
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a("xiaoyue@legion.local"),
+        subject,
+    );
+    m.body_text = Some("正文".to_string());
+    m.recipients = vec![NewRecipient::to(a(to))];
+    post(db, m).unwrap();
+}
+
+fn cfg() -> PumpConfig {
+    PumpConfig {
+        cooldown_secs: 8,
+        pack_limit: 20,
+        retry_after_secs: 60,
+    }
+}
+
+fn row_state(db: &Db, addr: &str) -> (String, i64, Option<String>, Option<String>) {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT state, attempts, next_try_at, last_error FROM mail_recipient WHERE addr = ?1",
+            params![a(addr).key()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+const T0: i64 = 1_800_000_000;
+
+// ─────────────────── ① 忙就压住 ───────────────────
+
+#[test]
+fn busy_agent_gets_nothing() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "阿德，早");
+
+    let fake = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+
+    assert_eq!(r.skipped_busy, 1);
+    assert_eq!(r.delivered_count(), 0);
+    // ⚠️ 这条是核心：忙的时候**连 submit 都不能调**。
+    //    调了就等于「还是塞进去了」，只是账上写着没投。
+    assert!(fake.submitted().is_empty(), "忙的时候不该调 submit");
+    assert_eq!(row_state(&db, "ade@legion.local").0, "queued");
+    assert!(inbox(&db, &InboxQuery::new(a("ade@legion.local")))
+        .unwrap()
+        .is_empty());
+}
+
+// ─────────────────── ② 冷却 ───────────────────
+
+#[test]
+fn cooldown_after_she_was_busy() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "阿德，早");
+    let who = [a("ade@legion.local")];
+    let mut pump = Pump::new(cfg());
+
+    // 第 1 轮：她还在忙 → 记下「看到她在忙」
+    let busy = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
+    pump.tick(&db, &busy, &who, T0).unwrap();
+
+    // 第 2 轮：T0+3，她停了，但只过了 3 秒 ⇒ 还在冷却
+    let idle = FakeDeliverer::default();
+    let r = pump.tick(&db, &idle, &who, T0 + 3).unwrap();
+    assert_eq!(r.skipped_cooling, 1, "刚停 3 秒不该立刻投");
+    assert!(idle.submitted().is_empty());
+    assert_eq!(row_state(&db, "ade@legion.local").0, "queued");
+
+    // 第 3 轮：T0+8，冷却到点 ⇒ 投
+    let r = pump.tick(&db, &idle, &who, T0 + 8).unwrap();
+    assert_eq!(r.delivered_count(), 1);
+    assert_eq!(idle.submitted().len(), 1);
+    assert_eq!(row_state(&db, "ade@legion.local").0, "delivered");
+}
+
+#[test]
+fn first_ever_tick_does_not_wait_for_cooldown() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "阿德，早");
+
+    // 从没见过她忙（刚启动）⇒ 没有「刚干完活」这回事，立刻投。
+    // ⚠️ 如果冷却按「上次 tick」算，重启后第一封信会白等 8 秒。
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    assert_eq!(r.delivered_count(), 1);
+}
+
+// ─────────────────── ③ 没信就别动 ───────────────────
+
+#[test]
+fn empty_pack_never_calls_submit() {
+    let db = fresh();
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+
+    assert_eq!(r.skipped_idle, 1);
+    // ⚠️ 调了 submit 就会起一轮 turn —— 那才是「空转烧钱」的真身。
+    assert!(fake.submitted().is_empty());
+}
+
+// ─────────────────── ④ 交失败要退避 ───────────────────
+
+#[test]
+fn submit_failure_sets_backoff_and_is_not_retried_next_tick() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "阿德，早");
+    let who = [a("ade@legion.local")];
+    let mut pump = Pump::new(cfg());
+
+    let fake = FakeDeliverer::default().failing("宿主拒了");
+    let r = pump.tick(&db, &fake, &who, T0).unwrap();
+    assert_eq!(r.failed.len(), 1);
+    assert_eq!(r.delivered_count(), 0);
+
+    let (state, attempts, next_try, err) = row_state(&db, "ade@legion.local");
+    assert_eq!(state, "queued", "交失败要留在队列里");
+    assert_eq!(attempts, 1);
+    assert!(next_try.is_some(), "必须写退避时刻");
+    assert_eq!(err.as_deref(), Some("宿主拒了"));
+
+    // 下一轮（2 秒后）：退避中 ⇒ 不该再调 submit
+    let r = pump.tick(&db, &fake, &who, T0 + 2).unwrap();
+    assert_eq!(r.skipped_idle, 1, "退避期内的信不该被重挑");
+    assert!(inbox(&db, &InboxQuery::new(a("ade@legion.local")))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn backoff_expires_and_then_it_goes_through() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "阿德，早");
+    let who = [a("ade@legion.local")];
+    let mut pump = Pump::new(cfg());
+
+    pump.tick(&db, &FakeDeliverer::default().failing("暂时不行"), &who, T0)
+        .unwrap();
+
+    // 退避 60 秒后 ⇒ 可以重试，而且这次宿主接了
+    let ok = FakeDeliverer::default();
+    let r = pump.tick(&db, &ok, &who, T0 + 61).unwrap();
+    assert_eq!(r.delivered_count(), 1);
+    // 失败一次 + 成功一次 = 2 次尝试
+    assert_eq!(row_state(&db, "ade@legion.local").1, 2);
+}
+
+// ─────────────────── 多个 agent 互不影响 ───────────────────
+
+#[test]
+fn one_agent_failing_does_not_starve_the_others() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "给阿德");
+    mail_to(&db, "er@legion.local", "给 er");
+
+    // 阿德忙，er 空闲
+    let fake = FakeDeliverer::default().busy_agents(&["ade@legion.local"]);
+    let mut pump = Pump::new(cfg());
+    let r = pump
+        .tick(
+            &db,
+            &fake,
+            &[a("ade@legion.local"), a("er@legion.local")],
+            T0,
+        )
+        .unwrap();
+
+    assert_eq!(r.skipped_busy, 1);
+    assert_eq!(r.delivered_count(), 1);
+    let got = fake.submitted();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, a("er@legion.local").key());
+}
+
+// ─────────────────── 投出去的那批能被精确读回 ───────────────────
+
+#[test]
+fn delivered_pack_can_be_read_back_by_pack_id() {
+    let db = fresh();
+    mail_to(&db, "ade@legion.local", "第一封");
+    mail_to(&db, "ade@legion.local", "第二封");
+
+    let fake = FakeDeliverer::default();
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    assert_eq!(r.delivered_count(), 2, "一次打包应该带两封");
+
+    let pack_id = r.delivered[0].pack_id.clone();
+    let ib = inbox(
+        &db,
+        &InboxQuery::new(a("ade@legion.local")).pack(pack_id.clone()),
+    )
+    .unwrap();
+    assert_eq!(ib.len(), 2);
+
+    // 宿主拿到的那份和库里的是同一个 pack_id（不然 agent 醒来对不上）
+    assert_eq!(fake.submitted()[0].1, pack_id);
+}
+
+#[test]
+fn pack_respects_the_limit() {
+    let db = fresh();
+    for i in 0..5 {
+        mail_to(&db, "ade@legion.local", &format!("第 {i} 封"));
+    }
+    let c = PumpConfig {
+        pack_limit: 2,
+        ..cfg()
+    };
+    let mut pump = Pump::new(c);
+    let fake = FakeDeliverer::default();
+    let r = pump.tick(&db, &fake, &[a("ade@legion.local")], T0).unwrap();
+    assert_eq!(r.delivered_count(), 2);
+    // 剩下的还在队列里，下一轮继续
+    assert_eq!(fake.submitted()[0].2, 2);
+}

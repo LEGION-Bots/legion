@@ -47,19 +47,22 @@
 //! | 0-4b | 收件人可见性重算 + `inbox` / `pending` 读取面 | ✅ |
 //! | 0-5a | 投递：`pack` / `mark_delivered` / `mark_failed`（泵只碰这一层） | ✅ |
 //! | 0-5b | `legion-local` adapter + 工具面（`send_msg` / `inbox`） | ⬜ |
+//! | 1 | **泵**：`pump::Pump`（纯逻辑 + `Deliverer` trait，`FakeDeliverer` 可测） | ✅ |
+//! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起 `tokio` 循环、工具面 | ⬜ |
 
 pub mod address;
 pub mod deliver;
 pub mod id;
 pub mod outbound;
 pub mod post;
+pub mod pump;
 pub mod read;
 pub mod schema;
 
 pub use address::{Address, AddressError, Channel, Scope};
 pub use deliver::{
-    mark_delivered, mark_failed, pack, DeliverError, DeliveryPack, DEFAULT_PACK_LIMIT,
-    MAX_PACK_LIMIT,
+    mark_delivered, mark_delivered_at, mark_failed, mark_failed_at, pack, DeliverError,
+    DeliveryPack, DEFAULT_PACK_LIMIT, MAX_PACK_LIMIT,
 };
 pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, OutboundError, OutboundPolicy, PolicyError};
@@ -67,6 +70,7 @@ pub use post::{
     post, AttachStorage, BodyStorage, Direction, NewAttachment, NewMessage, NewRecipient,
     PostError, PostOutcome, Role,
 };
+pub use pump::{Delivered, Deliverer, Failed, Pump, PumpConfig, TickReport, TICK_SECS};
 pub use read::{
     inbox, pending, pending_at, read_message, InboxQuery, Mine, PendingItem, ReadError,
     VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,

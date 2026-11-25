@@ -44,7 +44,7 @@ use legion_core::db::{Db, DbError};
 use rusqlite::{params, Connection};
 
 use crate::address::Address;
-use crate::id::{after, new_id, now};
+use crate::id::{epoch_now, new_id, rfc3339};
 use crate::read::{pending_at, PendingItem, ReadError};
 
 /// 一次最多打包多少封。
@@ -170,15 +170,32 @@ pub fn pack(db: &Db, addr: &Address, at: &str, limit: usize) -> Result<DeliveryP
 ///
 /// 返回标记的行数（应当等于 `pack.len()`）。
 pub fn mark_delivered(db: &Db, pack: &DeliveryPack) -> Result<usize, DeliverError> {
+    mark_delivered_at(db, pack, epoch_now())
+}
+
+/// 同上，但**时刻由调用方给**。
+///
+/// ⚠️ 泵必须用这个而不是 [`mark_delivered`]：一轮 tick 里的所有时间戳要来自
+/// **同一个时刻**。混着用（挑信用参数、落账用墙钟）在测试里会变成
+/// 「模拟时间已过去 60 秒，而库里的退避时刻才刚开始」—— 测试于是验不了任何东西。
+pub fn mark_delivered_at(
+    db: &Db,
+    pack: &DeliveryPack,
+    at_secs: i64,
+) -> Result<usize, DeliverError> {
     if pack.is_empty() {
         return Ok(0);
     }
-    db.with(|c| Ok(mark_delivered_tx(c, pack)))?
+    db.with(|c| Ok(mark_delivered_tx(c, pack, at_secs)))?
 }
 
-fn mark_delivered_tx(c: &Connection, pack: &DeliveryPack) -> Result<usize, DeliverError> {
+fn mark_delivered_tx(
+    c: &Connection,
+    pack: &DeliveryPack,
+    at_secs: i64,
+) -> Result<usize, DeliverError> {
     let tx = c.unchecked_transaction()?;
-    let ts = now();
+    let ts = rfc3339(at_secs);
     let mut n = 0usize;
     for item in &pack.items {
         let rows = tx.execute(
@@ -213,21 +230,33 @@ pub fn mark_failed(
     err: &str,
     retry_after_secs: i64,
 ) -> Result<usize, DeliverError> {
+    mark_failed_at(db, pack, epoch_now(), err, retry_after_secs)
+}
+
+/// 同上，但**时刻由调用方给**（理由同 [`mark_delivered_at`]）。
+pub fn mark_failed_at(
+    db: &Db,
+    pack: &DeliveryPack,
+    at_secs: i64,
+    err: &str,
+    retry_after_secs: i64,
+) -> Result<usize, DeliverError> {
     if pack.is_empty() {
         return Ok(0);
     }
-    db.with(|c| Ok(mark_failed_tx(c, pack, err, retry_after_secs)))?
+    db.with(|c| Ok(mark_failed_tx(c, pack, at_secs, err, retry_after_secs)))?
 }
 
 fn mark_failed_tx(
     c: &Connection,
     pack: &DeliveryPack,
+    at_secs: i64,
     err: &str,
     retry_after_secs: i64,
 ) -> Result<usize, DeliverError> {
     let tx = c.unchecked_transaction()?;
     // 负数没有意义，而且会让 next_try_at 落到过去 —— 退避静默失效。夹到 0。
-    let next_try = after(retry_after_secs.max(0));
+    let next_try = rfc3339(at_secs + retry_after_secs.max(0));
     let err = truncate(err, MAX_ERROR_CHARS);
     let mut n = 0usize;
     for item in &pack.items {
