@@ -35,6 +35,8 @@
   import { viewerFor } from "$lib/document/viewer-registry";
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+  import { MoreHorizontal } from "@lucide/svelte";
 
   /**
    * ⭐ **这一份归哪个 viewer** —— 由 `docInfo` 给（判据在 Rust 那张表里）。
@@ -58,6 +60,8 @@
   let loadedPath = $state<string | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  /** 菜单里那两个出口失败了要说 —— 点了没反应会被当成卡了。 */
+  let actionError = $state<string | null>(null);
 
   const fileName = $derived(loadedPath ? baseName(loadedPath) : "");
 
@@ -77,6 +81,7 @@
    */
   async function load(path: string): Promise<void> {
     error = null;
+    actionError = null;
     kind = null;
     busy = true;
     loadedPath = path;
@@ -107,6 +112,36 @@
       docApp.open(p);
     } catch (e) {
       error = t().dock.docApp.openFailed(errText(e));
+    }
+  }
+
+  /**
+   * ⭐ **在浏览器里打开这份**（#914 ②）。
+   *
+   * 为什么必须有这个按钮：用户点「在浏览器打开」= 他想要**大窗口**看同一份内容。
+   * 走 `openInBrowser`（core 的 `show_external` 直通），不是 `openWithDefault`
+   * —— 后者给 `file://`，md 在浏览器里会变成**源码**、pdf 会变成系统阅读器。
+   *
+   * ⚠️ 不经过 `showDoc`：那条会把 pdf/md 算成「该进右栏」⇒ 点了什么都不发生。
+   */
+  async function openInBrowser(): Promise<void> {
+    if (!loadedPath) return;
+    actionError = null;
+    try {
+      await ipc.call("openInBrowser", { path: loadedPath });
+    } catch (e) {
+      actionError = t().docViewer.openFailed(errText(e));
+    }
+  }
+
+  /** 在系统文件管理器里定位它（`reveal_item_in_dir`：Finder 里选中、Explorer `/select,`）。 */
+  async function reveal(): Promise<void> {
+    if (!loadedPath) return;
+    actionError = null;
+    try {
+      await ipc.call("revealInFolder", { path: loadedPath });
+    } catch (e) {
+      actionError = t().docViewer.openFailed(errText(e));
     }
   }
 
@@ -143,6 +178,39 @@
         {t().dock.docApp.reload}
       </Button>
     {/if}
+    {#if loadedPath}
+      <!--
+        ⭐ **两个出口收进菜单**（#914 ②），不摊在 bar 上。
+
+        bar 已经有「重读」「打开…」，再加两个整宽按钮会把右栏 620px 的顶栏塞满
+        （文件名要放得下）。而「在浏览器打开」「在文件夹里显示」都是**低频**动作 ——
+        用 `ui/dropdown-menu`（shadcn 现成的），不手搓。
+      -->
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger>
+          {#snippet child({ props })}
+            <Button
+              {...props}
+              size="icon"
+              variant="ghost"
+              data-testid="doc-app-more"
+              aria-label={t().dock.docApp.more}
+              title={t().dock.docApp.more}
+            >
+              <MoreHorizontal class="size-4" />
+            </Button>
+          {/snippet}
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content align="end" sideOffset={4}>
+          <DropdownMenu.Item data-testid="doc-app-open-in-browser" onclick={openInBrowser}>
+            {t().dock.docApp.openInBrowser}
+          </DropdownMenu.Item>
+          <DropdownMenu.Item data-testid="doc-app-reveal" onclick={reveal}>
+            {t().dock.docApp.revealInFolder}
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+    {/if}
     <Button size="xs" variant="outline" data-testid="doc-app-open" onclick={pick}>
       {t().dock.docApp.open}
     </Button>
@@ -151,6 +219,8 @@
   <div class="stage">
     {#if error}
       <p class="msg err" data-testid="doc-app-error">{error}</p>
+    {:else if actionError}
+      <p class="msg err" data-testid="doc-app-action-error">{actionError}</p>
     {:else if !loadedPath}
       <p class="msg hint" data-testid="doc-app-empty">{t().dock.docApp.empty}</p>
     {:else if ViewerComp && ready}

@@ -813,6 +813,39 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * ⭐ **在浏览器里打开**（右栏那个按钮，#914 ②）。
+   *
+   * 形状必须跟 `document::show_external` 一致（快通道的纪律）：
+   *
+   * | 档 | url |
+   * |---|---|
+   * | `pdf` / `markdown`（我们的 viewer） | `/doc?file=…` |
+   * | 其余（浏览器自己渲染） | `file://…` |
+   *
+   * ⚠️ 判据在 mock 里必须**跟 `renderer_for` 一样** —— 否则快通道里这个按钮
+   * 看起来对（形状对），真机上 URL 是错的。
+   */
+  openInBrowser: async ({ path }) => {
+    await maybeDelay();
+    const kind = mockViewerIdOf(path);
+    const ours = kind === "pdf" || kind === "markdown";
+    return {
+      mode: "external" as const,
+      kind,
+      original: path,
+      annotations: [],
+      external: {
+        browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
+        cdpPort: 9334,
+        profile: "/tmp/legion-browser-mock",
+        tempProfile: true,
+        pid: 0,
+        url: ours ? `http://127.0.0.1:64717/doc?file=${docUrlEncode(path)}` : `file://${path}`,
+      },
+    };
+  },
+
+  /**
    * ⭐ 账户夹具 —— **三态可切**（看界面用，不改真数据）。
    *
    * | 怎么切 | 得到 |
@@ -2168,6 +2201,29 @@ const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
 let MOCK_SIGNED_IN = false;
 let MOCK_IDENTIFIER: string | null = null;
 
+
+/**
+ * ⚠️ **跟 core 的 `urlencode` 同口径**（`local_server/mod.rs`）—— 保留斜杠。
+ *
+ * 不能用 `encodeURIComponent`：它把 `/` 编成 `%2F`，而 core 白名单里有 `/`。
+ * 两种编码**功能上都对**（server 解出来一样），但 #914 的验收判据是
+ * 「这个按钮打开的 URL 与 core 给的**逐字相等**」—— 差一个 `%2F` 就不等。
+ *
+ * 白名单照抄 core：`A-Z a-z 0-9 - _ . ~ /`，其余 `%XX`（**大写十六进制**）。
+ */
+function docUrlEncode(path: string): string {
+  let out = "";
+  for (const ch of path) {
+    if (/[A-Za-z0-9\-_.~/]/.test(ch)) out += ch;
+    else {
+      // ⚠️ `Buffer` 不在浏览器里 —— `TextEncoder` 才是两边都有的（UTF-8 字节）
+      for (const b of new TextEncoder().encode(ch)) {
+        out += "%" + b.toString(16).toUpperCase().padStart(2, "0");
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * 快通道的「一张真图片」——96×60、棋盘 + 对角亮带（#918 第 3 步）。

@@ -2231,6 +2231,25 @@ export interface Commands {
     args: { path: string };
     result: OpenedBrowser;
   };
+  /**
+   * ⭐ **在浏览器里打开这一份**（右栏「在浏览器打开」按钮，#914 ②）。
+   *
+   * ## 为什么不复用 `openExternal`
+   *
+   * `openExternal` 打开的是 `file://` —— 对 `.md` 那是**源码**（浏览器不渲染），
+   * 对 pdf 是系统阅读器。而用户点这个按钮要的是「同样的内容，但在大窗口里看」。
+   *
+   * 所以这条走 `document::show_external`：我们的文件给它 `/doc?file=…&token=…`
+   * （同一个 `ViewerApp`、同一份渲染代码），其余给 `file://`。
+   *
+   * ⚠️ **不经过展示决策**：`showDoc` 会把 pdf/md 算成「该进右栏」⇒
+   * 走那条路的话这个按钮点了什么都不会发生。这条是**直通**。
+   */
+  openInBrowser: {
+    args: { path: string };
+    /** `mode` 一定是 `"external"`；`external.url` 就是真打开的那个地址 */
+    result: ShowResult;
+  };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {
     args: { path: string };

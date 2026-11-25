@@ -787,6 +787,33 @@ async fn open_external(path: String) -> Result<legion_core::browser::OpenedBrows
     .map_err(|e| format!("后台任务失败：{e}"))?
 }
 
+/// ⭐ **在浏览器里打开这一份**（右栏「在浏览器打开」按钮，#914 ②）。
+///
+/// ## 为什么不复用 `open_external`
+///
+/// `open_external` 打开的是 **`file://`**。对 `.md` 那意味着浏览器显示**源码**
+/// （`# 标题`、`**粗体**` 原样躺在等宽字体里）—— 那正是我们自己做 `MarkdownView` 的原因。
+/// PDF 更直接：`file://` 会用系统阅读器，而我们要的是自己的 viewer。
+///
+/// 所以走 `document::show_external`：它按 `renderer_for` 分两档 URL ——
+/// 我们的文件给 `http://127.0.0.1:PORT/doc?file=…&token=…`，其余给 `file://`。
+///
+/// ## ⚠️ 为什么是「直通」而不是再调一次 `document::show`
+///
+/// `show()` 会走 `match resolve().mode` —— pdf/md 被算成 `Inline`/`Embedded`
+/// ⇒ 又回到右栏 ⇒ 用户点了按钮**什么都没发生**（除了多一个副本）。
+/// 这条命令**只**做「开外部窗口」这一件事，不参与展示决策。
+///
+/// ⚠️ 重活进线程池：`browser::open` 要扫磁盘定位浏览器、轮询 CDP（最长 15s）。
+#[tauri::command]
+async fn open_in_browser(path: String) -> Result<legion_core::document::ShowResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        legion_core::document::show_external(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
 /// ⭐ 用**系统默认程序**打开一个文件或链接（用户点了聊天气泡里的附件卡片）。
 ///
 /// ## 跟 `open_external` 的区别（别混用）
@@ -2696,6 +2723,7 @@ fn main() {
             create_payment_order,
             payment_order,
             show_doc,
+            open_in_browser,
             read_current_doc,
             open_external,
             open_with_default,
