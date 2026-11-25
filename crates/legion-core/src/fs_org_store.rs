@@ -157,18 +157,18 @@ impl OrgStore for FsOrgStore {
 mod tests {
     use super::*;
 
-    /// 临时目录（drop 时自动删）
+    /// 临时目录（drop 时自动删 —— `TestDir` 负责，不用手写 `remove_dir_all`）
     /// 返回 (临时目录, org.toml 完整路径)
-    fn tmp_root() -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "legion-org-test-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    ///
+    /// ## ⚠️ 唯一性**不能靠时钟**（#958）
+    ///
+    /// 原来是 `pid + 纳秒`，而且目录**永不删除**（无 `Drop`）。
+    /// 两者叠起来更阴：不删 ⇒ 不互删，但两条测试会**共写同一个 `org.toml`** ——
+    /// 那是比“文件没了”更难查的一种（看到了别人的数据，断言可能恰好碰对）。
+    ///
+    /// ⇒ 用 [`crate::test_support::TestDir`]：随机后缀（不靠时钟）+ drop 自动删。
+    fn tmp_root() -> (crate::test_support::TestDir, PathBuf) {
+        let dir = crate::test_support::TestDir::new("legion-org-test-");
         let f = dir.join(ORG_TOML);
         (dir, f)
     }

@@ -1462,18 +1462,21 @@ mod tests {
         hang_secs: u32,
         budget: Duration,
         tag: &str,
-    ) -> (StdioTransport, std::path::PathBuf) {
+    ) -> (
+        StdioTransport,
+        crate::test_support::TestDir,
+        std::path::PathBuf,
+    ) {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/hang_mcp_server.py");
-        // ⚠️ 带 pid + 纳秒：并行跑的测试会撞同一个路径，那会等到**别人的**标记。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mark = std::env::temp_dir().join(format!(
-            "legion-857-{tag}-{}-{nanos}.mark",
-            std::process::id()
-        ));
+        // ⚠️ 唯一性**不能靠时钟**（#958）：同一 test binary 里的测试跑在**同一个进程**里，
+        //    `process::id()` 恒定；`SystemTime::now()` 高频取样会重复。
+        //    原来靠「每个测试传入不同的 tag」保证不撞 —— 那是靠人记得，不是靠结构。
+        //    现在 tag 只用来给人和日志看，唯一性由 `TestDir` 的随机后缀保证。
+        //
+        // ⚠️ `TestDir` 必须随返回值一起交出去 —— 它一 drop 目录就没了。
+        let dir = crate::test_support::TestDir::new(&format!("legion-857-{tag}-"));
+        let mark = dir.join("fixture.mark");
         let env = vec![
             (
                 "LEGION_FIXTURE_MARK".to_string(),
@@ -1506,7 +1509,7 @@ mod tests {
             wait_for_mark(&mark, "start ", Duration::from_secs(60)),
             "探针 60s 内没起来 ⇒ 这条测试没造出条件，不算数"
         );
-        (t, mark)
+        (t, dir, mark)
     }
 
     /// 等标记文件里出现某个词（最多 `within`）。
@@ -1526,7 +1529,7 @@ mod tests {
     #[test]
     fn silent_stdio_call_is_bounded() {
         // 预算 800ms vs hang 30s ⇒ 差 37 倍，不存在「谁先到」的含糊
-        let (mut t, mark) = hang_probe(30, Duration::from_millis(800), "bounded");
+        let (mut t, _d, mark) = hang_probe(30, Duration::from_millis(800), "bounded");
         let started = Instant::now();
         let err = t
             .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
@@ -1563,7 +1566,7 @@ mod tests {
     /// 这样两边都不靠卡时间：真挂了 ⇒ 5s 才返回 > 3s 判据，红；正常 ⇒ 毫秒级，绿。
     #[test]
     fn fast_stdio_call_is_not_affected() {
-        let (mut t, _mark) = hang_probe(30, Duration::from_secs(5), "fast");
+        let (mut t, _d, _mark) = hang_probe(30, Duration::from_secs(5), "fast");
         let started = Instant::now();
         let r = t
             .request(
@@ -1587,7 +1590,7 @@ mod tests {
     #[test]
     fn timeout_does_not_kill_the_server() {
         // 3s 回包 vs 1s 预算 ⇒ 第一次必超时（差 3 倍，不是挤在一起的两个毫秒数）
-        let (mut t, mark) = hang_probe(3, Duration::from_secs(1), "alive");
+        let (mut t, _d, mark) = hang_probe(3, Duration::from_secs(1), "alive");
         assert!(
             t.request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
                 .is_err(),
@@ -1621,7 +1624,7 @@ mod tests {
     /// 那条迟到的响应绝不能当成下一个请求的答案（否则调 A 工具拿到 B 工具的结果）。
     #[test]
     fn late_response_does_not_poison_the_next_call() {
-        let (mut t, mark) = hang_probe(3, Duration::from_secs(1), "late");
+        let (mut t, _d, mark) = hang_probe(3, Duration::from_secs(1), "late");
         // 1 号超时（探针还在睡）
         assert!(t
             .request(1, "tools/call", json!({"name": "hang", "arguments": {}}))
@@ -1649,7 +1652,7 @@ mod tests {
     /// 别的东西（探针自己崩了、管道断了）让它提前返回。
     #[test]
     fn without_a_budget_it_keeps_waiting() {
-        let (mut t, _mark) = hang_probe(5, Duration::from_secs(3600), "nobudget");
+        let (mut t, _d, _mark) = hang_probe(5, Duration::from_secs(3600), "nobudget");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(

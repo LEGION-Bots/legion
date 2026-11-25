@@ -33,6 +33,15 @@
 //! | `TestDir::new("prefix")` | ✅ 唯一性由随机后缀保证（`prefix` 只给人看） |
 //! | 注释里的 `temp_dir().join("x")` | ✅ 不算（先剥注释） |
 //!
+//! ## 形态 ③：名字里有变量，**但那个变量是时钟**（#958）
+//!
+//! | 代码 | 判定 |
+//! |---|---|
+//! | `join(format!("x-{}", SystemTime::now()…as_nanos()))` | 🔴 内联时钟 |
+//! | `let nanos = …as_nanos(); join(format!("x-{nanos}"))` | 🔴 引用了时钟变量 |
+//! | `join(format!("x-{}", std::process::id()))` | ✅ **故意不判**（见边界） |
+//! | `tempfile::Builder::…tempdir()` | ✅ |
+//!
 //! ## 两个容易写错的地方
 //!
 //! **① 注释必须剥掉再判。** `tests/browser.rs:26`、`tests/shutdown_contract.rs:214`、
@@ -55,18 +64,29 @@
 //! | [`扫描器不会被注释里的固定名骗过`] | 剥注释失效 ⇒ 把旧证据当新违规 |
 //! | [`扫描器不会冤枉带变量的样本`] | 无差别报违规 ⇒ 没有区分力 |
 //! | [`扫描器能抓到先拿目录再push的写法`] | 只认 `join` ⇒ `push` 那条路整个漏掉 |
+//! | [`扫描器能抓到拿时钟当唯一性的写法`] | 只看「字面量还是表达式」⇒ 时钟被放过去 |
+//! | [`扫描器能抓到短名的时钟变量`] | 用「名字长度」防误报 ⇒ 真实违规被漏掉 |
 //!
 //! 再加 `files >= 30` / `temp_dir_sites >= 30` 兜底：扫描路径写错的表现，
 //! 和「全部合规」**一模一样**。
 //!
 //! # 已知的边界（写清楚，免得当成保证）
 //!
-//! - **只管「名字是纯字面量」**。`format!("legion-x")`（一个变量都没有）判不出来 ——
-//!   要判得做数据流分析。这条闸门不承诺那个。
+//! - **只管「名字是纯字面量」与「拿时钟当唯一性」两类**。`format!("legion-x")`
+//!   （一个变量都没有）判不出来 —— 要判得做数据流分析。这条闸门不承诺那个。
 //! - **`push` 只认紧跟 `= temp_dir()` 的那个变量名**。中间转手
 //!   （`let q = p; q.push("x")`）漏。同样不承诺。
 //! - **不扫 `src/` 下的 `#[cfg(test)]` 单测** —— 那里能用 [`TestDir`]，判据不同。
 //! - **不扫 `/tmp/xxx` 这种硬编码绝对路径**。那是另一类问题（跨平台），不在 #801 ② 范围。
+//! - **时钟变量名不限长度**（`MIN_VAR_LEN = 1`）。第一版设成 3 防误报，实测发现
+//!   防误报的是 [`contains_word`] 的词边界，不是长度；而长度 3 会把
+//!   `let n = …as_nanos()` 这种真实违规漏掉。两条护栏**没被任何判据覆盖**时，
+//!   改回去也没人知道 —— 所以有了 [`扫描器能抓到短名的时钟变量`]。
+//! - **同一个时间点只取一个变量**。`let a = SystemTime…; let b = a; join(…{b})` 漏
+//!   （只看名字不看赋值链）。类数据流分析，不承诺。
+//! - **`process::id()` 本身不判**。它跳 test binary 是有效的，且有真实用例
+//!   （`paths.rs` 要的就是「进程内恒定」）。真正的问题是**同 binary 内并发** ——
+//!   那要靠「与文件名无关的隔离」（`tempfile`），不是再加一个进程内不变量。
 
 use std::path::{Path, PathBuf};
 
@@ -314,9 +334,157 @@ fn let_binding_before(masked: &str, pos: usize) -> Option<&str> {
     Some(name)
 }
 
+/// 时钟当唯一性的**指纹**。
+///
+/// 只收**墙钟**。⚠️ 故意**不收** `Instant::now()` —— 那是单调时钟，用于**计耗时**
+/// （`let t = Instant::now(); … t.elapsed()`），跟「名字唯一性」无关。
+/// 第一版收了它，结果 `examples/redb_open_floor.rs` / `chat_dump_probe.rs` 被误报 ——
+/// 因为 `let t = Instant::now()` 收进来一个叫 `t` 的变量名，而 `arg.contains("t")`
+/// 会命中 `forma**t**!` 里的那个 t。**误报比漏报更毒 —— 它会逼人写白名单。**
+///
+/// 同理不收 `as_millis()`：它在耗时代码里遍地都是。
+const CLOCK_TOKENS: &[&str] = &["SystemTime", "as_nanos", "subsec_nanos"];
+
+/// 变量名的**最小长度**。
+///
+/// ⚠️ **曾经是 3，现在是 1（等于不限）—— 那个护栏被删了。**
+///
+/// 删的理由不是「它没用」，是「它没用**而且有害**」：
+///
+/// | 它想防的 | 实际防住它的是 |
+/// |---|---|
+/// | `let t = …` 的 `t` 命中 `forma**t**!` | [`contains_word`] 的词边界（`t` 后面是 `!`、前面是 `m`）|
+///
+/// 实测（2026-11-25）：把它从 3 改成 1、把 `Instant::now` 加回 `CLOCK_TOKENS`，
+/// **闸门仍然是绿的** —— 说明这两条护栏根本没被任何判据覆盖，
+/// 真正在起作用的是词边界。
+///
+/// 而它造成的漏报是真的：`let n = …as_nanos(); join(format!("x-{n}"))` 在长度 3 下
+/// **抓不到**（有专门的自检 [`扫描器能抓到短名的时钟变量`] 盯着这个）。
+///
+/// 保留成常量是为了把这段教训留在原地，不要当它是个可调参数。
+const MIN_VAR_LEN: usize = 1;
+
+fn has_clock_token(s: &str) -> bool {
+    CLOCK_TOKENS.iter().any(|t| s.contains(t))
+}
+
+/// `hay` 里有没有**独立单词** `needle`（前后不是标识符字符）。
+///
+/// 不用裸 `contains`：`nanos` 在 `nanos_2` 里算不算？算（同一族）；
+/// 但 `id` 在 `process::id` 里不算时就得靠这个 —— 前后必须是边界。
+fn contains_word(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(needle) {
+        let at = from + rel;
+        let before_ok = hay[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let after = at + needle.len();
+        let after_ok = hay[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// 本文件里「被赋了时钟值」的变量名（`let nanos = … as_nanos();`）。
+///
+/// ## 为什么必须有这一层
+///
+/// 2026-11-25 实测：只看 `join(...)` 的参数区间，`tests/mcp_split_lock.rs` /
+/// `tests/mcp_keepalive.rs` / `src/mcp/transport.rs` **三处全漏了**。
+/// 因为它们的时钟在**上一段**：
+///
+/// ```rust,ignore
+/// let nanos = SystemTime::now().as_nanos();      // ← 时钟在这
+/// temp_dir().join(format!("x-{nanos}"))          // ← 这里只看得见变量名
+/// ```
+///
+/// 只看参数区间 ⇒ 判据只覆盖了「内联时钟」一半，而存量里**多数是变量形态**。
+/// 这和「判据只覆盖一半就下全称结论」是同一个坑。
+///
+/// ## 边界
+///
+/// 按 `;` 切语句、**文件内**收集，不追踪作用域。
+/// 误伤场景：同一文件里另有一个同名但无关的变量 —— 罕见，且名字本来就是为这个用途起的。
+fn clock_vars(masked: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for stmt in masked.split(';') {
+        if !has_clock_token(stmt) {
+            continue;
+        }
+        let Some(p) = stmt.find("let ") else { continue };
+        let t = stmt[p + 4..].trim_start();
+        let t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
+        let len = t
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .count();
+        if len == 0 || len < MIN_VAR_LEN {
+            continue;
+        }
+        let name = &t[..len];
+        if name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// 从 `(` 之后取到**配平的** `)` 之前，返回参数区间。
+///
+/// 为什么要配平而不是「取到行尾」：`format!` 的参数常跨多行
+/// （`tests/tracing_bridge_install.rs` 那段就是 8 行）。
+///
+/// 为什么配平在这里是**可靠**的：传进来的是 [`mask_comments`] 的输出 ——
+/// 字符串内容已被擦成空格，所以 `"("` 这种不会干扰计数。
+fn balanced_arg(after_paren: &str) -> Option<&str> {
+    let mut depth = 0i32;
+    for (i, c) in after_paren.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 {
+                    return Some(&after_paren[..i]);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// 扫描一份已掩码的文本，返回 `(行号, 说明)`。
-fn scan_masked(masked: &str) -> Vec<(usize, String)> {
+///
+/// `raw` 是同一份**未掩码**原文。两者**逐字节等长**（`mask_comments` 的保证），
+/// 所以偏移可以直接互用。
+///
+/// ## 为什么非需要 `raw` 不可
+///
+/// `format!("…{nanos}…")` 里的 `{nanos}` 是**字符串内容** —— 掩码会把它擦成空格。
+/// 只看掩码文本 ⇒ `tests/mcp_split_lock.rs` 那种「只在格式串里捕获变量」的写法
+/// **整个漏掉**（2026-11-25 实测：修前它不在违规列表里，而它明明是最典型的那个）。
+///
+/// 只拿 `raw` 做「变量名是否出现」这一件事 —— 不拿它判代码形态（那里必须用掩码，
+/// 否则注释里的旧代码会被当成违规）。
+fn scan_masked(masked: &str, raw: &str) -> Vec<(usize, String)> {
     const NEEDLE: &str = "temp_dir()";
+    let cvars = clock_vars(masked);
 
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(masked.match_indices('\n').map(|(i, _)| i + 1))
@@ -363,12 +531,36 @@ fn scan_masked(masked: &str) -> Vec<(usize, String)> {
         let Some(rest) = rest.strip_prefix('(') else {
             continue;
         };
+        let arg_pos = masked.len() - rest.len();
         if is_string_literal(rest) {
-            let arg_pos = masked.len() - rest.len();
             hits.push((
                 line_of(arg_pos),
                 "`temp_dir().join(字面量)` —— 目录名固定".to_string(),
             ));
+        } else if let Some(arg) = balanced_arg(rest) {
+            // ── 形态 ③：`join(format!(…))` ──
+            //
+            // 名字里有变量，所以形态 ①② 放它过去了。**但那个变量可能是时钟。**
+            // `SystemTime::now().as_nanos()` 在同一个进程里高频取样会拿到**重复值**
+            // （实测：Windows 上 6000 次取样仅 1246 个不同值，重复率 79.2%），
+            // 而 `cargo test` 的多条测试**跑在同一个进程里** ⇒ 并发启动的两条
+            // 测试拿到同一个目录名，先结束的那条 drop 时把另一条的夹具删了。
+            //
+            // 两种形态都判：内联时钟，以及**引用了时钟变量**（`let nanos = …`）。
+            let mut why: Option<&str> = None;
+            if has_clock_token(arg) {
+                why = Some("`join(format!())` 拿**时钟**当唯一性 —— 同进程内取样会重复");
+            } else if let Some(v) = cvars
+                .iter()
+                .find(|v| contains_word(&raw[arg_pos..arg_pos + arg.len()], v))
+            {
+                let _ = v;
+                why =
+                    Some("`join(format!())` 引用了一个**由时钟赋值**的变量 —— 同进程内取样会重复");
+            }
+            if let Some(w) = why {
+                hits.push((line_of(arg_pos), w.to_string()));
+            }
         }
     }
     hits
@@ -493,7 +685,7 @@ fn scan() -> (Stats, Vec<Violation>) {
         let file = rel(&path);
         let masked = mask_comments(&src);
         let raw_lines: Vec<&str> = src.lines().collect();
-        for (line, what) in scan_masked(&masked) {
+        for (line, what) in scan_masked(&masked, &src) {
             if exempted(&file) {
                 continue;
             }
@@ -523,9 +715,16 @@ fn scan() -> (Stats, Vec<Violation>) {
 /// 这条红了怎么修，按优先级：
 ///
 /// 1. `src/` 里的单测 ⇒ `let dir = TestDir::new("my-test");`（随机后缀 + drop 自动删）
-/// 2. `tests/` / `examples/` ⇒ 名字里带上进程号：
-///    `temp_dir().join(format!("legion-xxx-{}", std::process::id()))`
+/// 2. `tests/` / `examples/`（⚠️ `TestDir` 是 `#[cfg(test)]`，**集成测试看不见**）
+///    ⇒ `tempfile::Builder::new().prefix("legion-xxx-").tempdir()`
+///    （建目录**失败时重试**，不靠时钟赌）
 /// 3. 确实必须固定（比如要跨进程共享同一个目录）⇒ 进 [`EXEMPT`]，**写清为什么**。
+///
+/// ## ⚠️ 别写 `process::id()`
+///
+/// 这条本来是写「`tests/` / `examples/` ⇒ 名字里带上进程号」的 —— **那是错的**。
+/// 同一 test binary 里的多条测试**跑在同一个进程里**，pid 恒定。
+/// 等于把 pid 写进文件名当一个常量。
 #[test]
 fn 测试与示例不许用固定名临时目录() {
     let (stats, violations) = scan();
@@ -555,7 +754,8 @@ fn 测试与示例不许用固定名临时目录() {
          实测账（test_support.rs 模块文档）：%TEMP% 堆了 3614 个 legion* 条目 / 156 次测试跑。\n\n\
          修法：\n\
          · src/ 里的单测 ⇒ let dir = TestDir::new(\"my-test\");\n\
-         · tests/ examples/ ⇒ join(format!(\"legion-xxx-{{}}\", std::process::id()))\n\
+         · tests/ examples/ ⇒ tempfile::Builder::new().prefix(\"legion-xxx-\").tempdir()\n\
+         · ⚠️ 别写 format!(…, std::process::id()) —— 同一 binary 里 pid 恒定，等于没加\n\
          · 真要固定 ⇒ 进 EXEMPT 并写清理由",
         violations.len(),
         violations
@@ -644,6 +844,55 @@ fn files() -> Vec<std::path::PathBuf> {
 }
 "#;
 
+/// 🔴 正例：名字里有变量，**但那个变量是时钟** —— `tests/mcp_split_lock.rs` 的原文。
+///
+/// 故意写成**跳行**的，一举两得：既证明形态 ③ 能跨行配平，
+/// 又证明它真能把存量里的活样本拓下来。
+const FIXTURE_CLOCK_UNIQUENESS: &str = r#"
+fn mark_path(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "legion-splitlock-{tag}-{pid}-{nanos}.mark",
+        pid = std::process::id()
+    ))
+}
+"#;
+
+/// ✅ 负例：`tempfile` 的随机后缀 —— 必须先建好，不能抱上「名字里有个变量就算过」。
+const FIXTURE_TEMPFILE_OK: &str = r#"
+fn fixture() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("legion-ls-test-").tempdir().unwrap()
+}
+"#;
+
+/// ✅ 负例：只有 `process::id()`，没有时钟。
+///
+/// ⚠️ 这条是**故意不判**的（见模块头「已知的边界」）—— `examples/` 一个进程只跑一次，
+/// pid 跳 binary 是够用的；而 `src/paths.rs` 里那处要的就是「进程内恒定」。
+/// 判太宽会逼人把真实用例也全塞进白名单。
+const FIXTURE_PID_ONLY_OK: &str = r#"
+fn tmp() -> PathBuf {
+    std::env::temp_dir().join(format!("legion-visibility-probe-{}", std::process::id()))
+}
+"#;
+
+/// 🔴 正例：时钟变量叫一个**短名**（`n`）。
+///
+/// 守的是「`MIN_VAR_LEN` 不要再涨回去」。第一版把它设成 3，理由是「短名必误伤」——
+/// 实测证明误伤是 `contains_word` 的词边界在防，跟长度无关；而长度 3 会让这条**漏掉**。
+const FIXTURE_CLOCK_SHORT_NAME: &str = r#"
+fn tmp() -> PathBuf {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("legion-x-{n}"))
+}
+"#;
+
 #[test]
 fn 扫描器能抓到固定名样本() {
     for (label, src) in [
@@ -651,7 +900,7 @@ fn 扫描器能抓到固定名样本() {
         ("裸 temp_dir()", FIXTURE_FIXED_NAME_NO_PATH_PREFIX),
         ("raw string", FIXTURE_RAW_STRING),
     ] {
-        let hits = scan_masked(&mask_comments(src));
+        let hits = scan_masked(&mask_comments(src), src);
         assert_eq!(
             hits.len(),
             1,
@@ -663,7 +912,10 @@ fn 扫描器能抓到固定名样本() {
 
 #[test]
 fn 扫描器不会被注释里的固定名骗过() {
-    let hits = scan_masked(&mask_comments(FIXTURE_ONLY_IN_COMMENT));
+    let hits = scan_masked(
+        &mask_comments(FIXTURE_ONLY_IN_COMMENT),
+        FIXTURE_ONLY_IN_COMMENT,
+    );
     assert!(
         hits.is_empty(),
         "注释里的固定名被当成了违规 ⇒ 剥注释失效。\
@@ -674,13 +926,50 @@ fn 扫描器不会被注释里的固定名骗过() {
 }
 
 #[test]
+fn 扫描器能抓到拿时钟当唯一性的写法() {
+    let hits = scan_masked(
+        &mask_comments(FIXTURE_CLOCK_UNIQUENESS),
+        FIXTURE_CLOCK_UNIQUENESS,
+    );
+    assert_eq!(
+        hits.len(),
+        1,
+        "`join(format!(… as_nanos()))` 没被抓到 ⇒ 形态 ③ 漏了。\
+         后果：这个名字**看着唯一、实际会撞**（同进程内取样会重复），\
+         而形态 ①② 会放它过去 —— 闸门变成「教人写错」。实际抓到 {hits:?}"
+    );
+    assert!(
+        hits[0].1.contains("时钟"),
+        "抓到了但理由写错了（应该是「拿时钟当唯一性」）：{:?}",
+        hits[0]
+    );
+}
+
+#[test]
+fn 扫描器能抓到短名的时钟变量() {
+    let hits = scan_masked(
+        &mask_comments(FIXTURE_CLOCK_SHORT_NAME),
+        FIXTURE_CLOCK_SHORT_NAME,
+    );
+    assert_eq!(
+        hits.len(),
+        1,
+        "`let n = …as_nanos()` + `format!(\"…{{n}}\")` 没被抓到 ⇒ \
+         很可能 `MIN_VAR_LEN` 又被涨回去了。实测：词边界（`contains_word`）已经能防住 \
+         短名误伤，长度限制只会让这种真实违规漏掉。实际抓到 {hits:?}"
+    );
+}
+
+#[test]
 fn 扫描器不会冤枉带变量的样本() {
     for (label, src) in [
         ("join(format!)", FIXTURE_WITH_VAR),
         ("push(format!)", FIXTURE_PUSH_OK),
         ("对外层唯一目录再 join 子路径", FIXTURE_JOIN_SUBPATH_OK),
+        ("tempfile 随机后缀", FIXTURE_TEMPFILE_OK),
+        ("只有 process::id()（故意不判）", FIXTURE_PID_ONLY_OK),
     ] {
-        let hits = scan_masked(&mask_comments(src));
+        let hits = scan_masked(&mask_comments(src), src);
         assert!(
             hits.is_empty(),
             "{label} 被冤枉了 ⇒ 没有区分力（报得太宽等于逼人全写进白名单）。\
@@ -691,7 +980,7 @@ fn 扫描器不会冤枉带变量的样本() {
 
 #[test]
 fn 扫描器能抓到先拿目录再push的写法() {
-    let hits = scan_masked(&mask_comments(FIXTURE_PUSH_FIXED));
+    let hits = scan_masked(&mask_comments(FIXTURE_PUSH_FIXED), FIXTURE_PUSH_FIXED);
     assert_eq!(
         hits.len(),
         1,
