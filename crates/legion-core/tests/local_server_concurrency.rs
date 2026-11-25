@@ -1,0 +1,469 @@
+//! ⭐ #992：`local_server` 的**请求并发**。
+//!
+//! ## 改动前是什么样
+//!
+//! 主循环里 `router::handle(req, &ctx)` 是**原地同步调用** ——
+//! 一条上游慢 1s，后面所有请求（连 viewer 的静态资源都算）排队等它。
+//! 这是对话和提炼的**每一跳**都过的那条路。
+//!
+//! ## 判据怎么选（抄 #992 的，但装置是我自己的）
+//!
+//! 让假上游每条固定延迟 `UPSTREAM_DELAY`，然后同时发 N 条：
+//!
+//! | 实现 | 总墙钟 |
+//! |---|---|
+//! | 串行 | ≈ N × 延迟 |
+//! | 并行 | ≈ 延迟 |
+//!
+//! ⇒ 用「中点」判，跟机器快慢无关（只跟上游延迟有关）。
+//!
+//! ⚠️ **正对照必不可少**：先证「单条请求真的花了 ≈ 延迟」。
+//! 否则「N 条只用 1 份延迟」也可能是上游根本没慢 —— 那判据没有分辨力。
+//!
+//! ## ⚠️ 装置本身必须支持并发
+//!
+//! 假上游如果 `for stream in listener.incoming()` 里同步处理，
+//! **上游自己就是串行的** ⇒ router 再怎么并发，墙钟照样线性。
+//! 那就是拿一把卡住的尺子量长度，只会以为东西短。
+//! 所以这里每个连接起一条线程（`tiny_http` 的真实行为也是这样：#992 正文那句
+//! 「tiny_http 是每请求一线程」写错了，但它**确实**有内部 accept 线程 +
+//! 连接级 TaskPool，见 `tiny_http::lib` 的 `TaskPool`）。
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+use legion_core::local_server::llm_router::{LlmUpstream, DEFAULT_PROVIDER_ID};
+use legion_core::local_server::model_routes::ModelPreset;
+use legion_core::local_server::{AssetSource, Server, ServerOptions};
+
+const INBOUND_TOKEN: &str = "local-virtual-token-abc";
+/// 占位符引用 —— 这个 key 只在本文件的假上游眼里，永远不出本机。
+const UPSTREAM_KEY: &str = "fake-upstream-key-not-a-real-secret";
+const DEFAULT_MODEL: &str = "deepseek-flash";
+const REQ_BODY: &str = r#"{"model":"deepseek-flash","messages":[]}"#;
+
+/// 假上游每条请求的固定延迟。
+///
+/// ⚠️ 500ms 是**故意**选的：够长，能压过调度抖动；又不够长，
+/// 5 条串行 2.5s 不会让测试慢到让人想删掉它。
+const UPSTREAM_DELAY: Duration = Duration::from_millis(500);
+
+/// 串行（≈2500ms）与并行（≈500ms）的中点。
+const SERIAL_PARALLEL_MIDPOINT: Duration = Duration::from_millis(1500);
+
+// ─────────────────────── 假上游（**并发**的） ───────────────────────
+
+/// 起一个「每条请求慢 `delay`」的假上游，返回 `(端口, 收到的请求数)`。
+///
+/// 响应是一个形状合法的 chat.completions 信封，够 router 原样转发。
+fn slow_upstream(delay: Duration) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("假上游绑端口失败");
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits2 = Arc::clone(&hits);
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            // ⚠️ 每连接一条线程 —— 装置自己必须能并发，理由见文件头。
+            let hits = Arc::clone(&hits2);
+            std::thread::spawn(move || {
+                if !read_one_request(&mut s) {
+                    return;
+                }
+                hits.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(delay);
+                plain_response(&mut s, BODY_OK);
+            });
+        }
+    });
+
+    (port, hits)
+}
+
+const BODY_OK: &str = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+
+fn plain_response(s: &mut TcpStream, body: &str) {
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    let _ = s.flush();
+    // ✅ 让客户端看到 EOF，它才认为响应结束
+    let _ = s.shutdown(Shutdown::Both);
+}
+
+/// 把整条 HTTP 请求读完（头 + 按 `Content-Length` 读 body）。
+///
+/// ⚠️ 不读完 body 就回响应，客户端（`tiny_http`）那边可能还没发完 ——
+/// 在 TCP 上就是「响应和请求交叉」，那测的就不是我们要测的东西了。
+fn read_one_request(s: &mut TcpStream) -> bool {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        match s.read(&mut tmp) {
+            Ok(0) | Err(_) => return false,
+            Ok(k) => {
+                buf.extend_from_slice(&tmp[..k]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    let len = content_length(&head);
+                    let body_start = pos + 4;
+                    while buf.len() < body_start + len {
+                        match s.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(k) => buf.extend_from_slice(&tmp[..k]),
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+fn content_length(head: &str) -> usize {
+    for line in head.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            let _ = rest;
+            if let Some(n) = line.split(':').nth(1).and_then(|v| v.trim().parse().ok()) {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+// ─────────────────────── 我们这边的 server ───────────────────────
+
+fn router_server(upstream_port: u16) -> Server {
+    let srv = Server::start(ServerOptions {
+        // viewer 那半用不上，给个什么都不返回的 resolver
+        assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
+        llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
+            format!("http://127.0.0.1:{upstream_port}/v1"),
+            UPSTREAM_KEY,
+            INBOUND_TOKEN,
+        ))),
+    })
+    .expect("起 router server 失败");
+
+    // identity route：逻辑名 == 真模型名 ⇒ 短路 ⇒ body 原样转发
+    srv.routes().expect("有表").set(
+        DEFAULT_MODEL,
+        ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
+            model: DEFAULT_MODEL.into(),
+            effort: None,
+        },
+    );
+    srv
+}
+
+/// 发一条 `/v1/chat/completions`，返回状态码（连不上记 0）。
+fn one_request(port: u16) -> u16 {
+    ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {INBOUND_TOKEN}"))
+        .send(REQ_BODY)
+        .map(|r| r.status().as_u16())
+        .unwrap_or(0)
+}
+
+/// 同时发 `n` 条，返回 `(总墙钟, 各条状态码)`。
+///
+/// ⚠️ 用 `Barrier` 保证**真的同时放行**（`n + 1`：主线程也参与，
+/// 它从 `wait()` 返回的瞬间就是起跑线）。不起跑线的话，
+/// 线程起得慢一点就可能被误判成串行。
+fn run_concurrent(port: u16, n: usize) -> (Duration, Vec<u16>) {
+    let barrier = Arc::new(Barrier::new(n + 1));
+    let mut handles = Vec::with_capacity(n);
+
+    for _ in 0..n {
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            one_request(port)
+        }));
+    }
+
+    barrier.wait();
+    let t0 = Instant::now();
+    let codes: Vec<u16> = handles
+        .into_iter()
+        .map(|h| h.join().expect("客户端线程 panic"))
+        .collect();
+    (t0.elapsed(), codes)
+}
+
+// ─────────────────────── 测 ───────────────────────
+
+/// ⭐ 核心判据：N 条并发请求不能被串行排队。
+#[test]
+fn concurrent_requests_do_not_serialize() {
+    const N: usize = 5;
+
+    let (up_port, hits) = slow_upstream(UPSTREAM_DELAY);
+    let srv = router_server(up_port);
+
+    // ── 正对照：先证「上游真的在慢」 ──
+    // 没有这一条，下面的「5 条只用 1 份延迟」也可能是因为上游根本没慢，
+    // 那样这条测试对「串行/并行」零分辨力。
+    let t = Instant::now();
+    let code = one_request(srv.port);
+    let single = t.elapsed();
+    assert_eq!(code, 200, "单条请求就没成功，后面不用测了");
+    assert!(
+        single >= UPSTREAM_DELAY.mul_f64(0.8),
+        "⚠️ 正对照失败：单条请求只用了 {single:?}，上游那 {}ms 延迟没生效 —— \
+         这条判据此时没有分辨力，先修装置。",
+        UPSTREAM_DELAY.as_millis()
+    );
+
+    // ── 判据 ──
+    let (elapsed, codes) = run_concurrent(srv.port, N);
+    assert!(
+        codes.iter().all(|c| *c == 200),
+        "有请求失败：{codes:?}（全 200 才说明 N 条都走通了）"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        N + 1,
+        "上游收到的条数不对 —— 说明有请求没到上游"
+    );
+    // 实测数字无论红绿都打出来 —— 红了没有数字等于没用
+    println!(
+        "\n[N={N}] 单条 {single:?} ｜ {N} 条并发 {elapsed:?} ｜ \
+         串行预测 {:?} ｜ 并行预测 {single:?} ｜ 中点 {:?}",
+        UPSTREAM_DELAY * N as u32,
+        SERIAL_PARALLEL_MIDPOINT
+    );
+
+    assert!(
+        elapsed < SERIAL_PARALLEL_MIDPOINT,
+        "⚠️ {N} 条并发用了 {elapsed:?}（单条 {single:?}）。\n\
+         串行预测 ≈ {:?}，并行预测 ≈ {single:?}，中点 {:?}。\n\
+         ⇒ 超中点说明 router::handle 又被串行排队了（#992）。",
+        UPSTREAM_DELAY * N as u32,
+        SERIAL_PARALLEL_MIDPOINT
+    );
+
+    srv.stop();
+}
+
+/// 请求数**超过**在飞上限时：一条都不能丢（超限该排队，不是拒绝）。
+///
+/// ⚠️ 判据不用精确时间 —— 那是实现细节。用两件事：
+/// ① 全部拿到 200（不丢、不拒）；② 总墙钟**远小于串行**。
+///
+/// 20 条 / 上限 16 / 每条 500ms：
+/// - 串行 = 10s
+/// - 两批 = ≈1s
+///
+/// 判据取 5s（串行的一半）—— 宽到不怕机器慢，窄到串行必被抓到。
+#[test]
+fn more_requests_than_the_cap_all_complete() {
+    const N: usize = 20;
+
+    let (up_port, hits) = slow_upstream(UPSTREAM_DELAY);
+    let srv = router_server(up_port);
+
+    let (elapsed, codes) = run_concurrent(srv.port, N);
+
+    assert!(
+        codes.iter().all(|c| *c == 200),
+        "超上限时有请求被丢了/拒了：{codes:?}。\
+         超限应该**排队**（等于改动前的行为），不该回错误。"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), N, "上游收到的条数不对");
+    println!(
+        "\n[N={N}] 超上限（上限 16）｜ {N} 条并发 {elapsed:?} ｜ \
+         串行预测 10s ｜ 判据 5s"
+    );
+
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "⚠️ {N} 条并发用了 {elapsed:?}，串行预测 10s、判据 5s —— \
+         超上限那条路变成了串行或卡死。"
+    );
+
+    srv.stop();
+}
+
+/// ⭐ 流式并发**不会串台**（#992 正文的第 ③ 条）。
+///
+/// 两路 SSE 同时跑。上游按连接分给不同的「字」，每路吐 4 块。
+/// 判据：各自拼出来的全部内容里**只能有自己的字**。
+///
+/// ⚠️ 这条防的是「并发之后共用了一个 sink」那类 bug ——
+/// 现在结构上不可能（sink 来自各自的 `Request`），但它是**回归保护**：
+/// 谁将来为了省事在 `llm_router` 里塞个共享缓冲，这里会红。
+#[test]
+fn two_streams_do_not_cross() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("假上游绑端口失败");
+    let up_port = listener.local_addr().unwrap().port();
+    let seq = Arc::new(AtomicUsize::new(0));
+    let seq2 = Arc::clone(&seq);
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let letter = if seq2.fetch_add(1, Ordering::SeqCst) == 0 {
+                'A'
+            } else {
+                'Z'
+            };
+            std::thread::spawn(move || {
+                if !read_one_request(&mut s) {
+                    return;
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\n\
+                      Content-Type: text/event-stream\r\n\
+                      Transfer-Encoding: chunked\r\n\
+                      Connection: close\r\n\r\n",
+                );
+                for _ in 0..4 {
+                    // ⚠️ 长度用代码算 —— 手写十六进制算错了客户端不报错，会永远等下去
+                    let payload = format!("data: {letter}\n\n");
+                    let _ = s.write_all(format!("{:x}\r\n{payload}\r\n", payload.len()).as_bytes());
+                    let _ = s.flush();
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                let _ = s.write_all(b"0\r\n\r\n");
+                let _ = s.flush();
+                let _ = s.shutdown(Shutdown::Both);
+            });
+        }
+    });
+
+    let srv = router_server(up_port);
+
+    let barrier = Arc::new(Barrier::new(3));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let barrier = Arc::clone(&barrier);
+        let port = srv.port;
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let mut res = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", &format!("Bearer {INBOUND_TOKEN}"))
+                .send(REQ_BODY)
+                .expect("流式请求失败");
+            let mut body = String::new();
+            res.body_mut()
+                .as_reader()
+                .read_to_string(&mut body)
+                .expect("读流失败");
+            body
+        }));
+    }
+    barrier.wait();
+
+    let bodies: Vec<String> = handles
+        .into_iter()
+        .map(|h| h.join().expect("客户端线程 panic"))
+        .collect();
+
+    for (i, body) in bodies.iter().enumerate() {
+        let has_a = body.contains("data: A");
+        let has_z = body.contains("data: Z");
+        assert!(
+            has_a ^ has_z,
+            "⚠️ 第 {i} 路流里出现了两路的内容（A={has_a} Z={has_z}）—— 并发下串台了。\n\
+             实际内容：{body:?}"
+        );
+        let letter = if has_a { 'A' } else { 'Z' };
+        let n = body.matches(&format!("data: {letter}")).count();
+        assert_eq!(
+            n, 4,
+            "第 {i} 路流应该收到 4 块 {letter}，实际 {n} 块：{body:?}"
+        );
+    }
+
+    // 两路拿到的必须是**不同**的字（否则上面每条都能过，但其实是同一路被读了两次）
+    assert_ne!(
+        bodies[0], bodies[1],
+        "两路流拿到完全相同的内容 —— 说明它们读的是同一个上游连接"
+    );
+
+    srv.stop();
+}
+
+/// `stop()` 的语义（#992 正文第 ① 条）：**在飞的请求不截断，之后不再接新的**。
+///
+/// ## 为什么这条和「并发」有关
+///
+/// 改成每请求一线程之后，「谁负责收尾」变模糊了：以前请求就在 accept 线程上，
+/// stop 之后必然跟着那轮循环结束；现在请求在**别人**的线程上跑。
+///
+/// ## 判据为什么不用「线程数」
+///
+/// 「stop 之后没有存活的请求线程」最直接，但**没有跨平台手段数线程**
+/// （Linux 能读 `/proc/self/task`，macOS 不能）。所以拆成两条可观测的事实：
+///
+/// 1. 在飞的请求**正常拿到 200** —— 不截断（跟改动前的行为一致）；
+/// 2. stop 之后端口不再接新请求 —— 说明 accept 循环真的退出了。
+///
+/// ⚠️ 第 2 条是**外部观测**：`recv_timeout(200ms)` ⇒ 退出最多 200ms 后
+/// listener 随闭包 drop 掉。这里等 600ms 再试，留 3 倍余量。
+#[test]
+fn stop_does_not_truncate_in_flight_requests_and_stops_accepting() {
+    let (up_port, _hits) = slow_upstream(Duration::from_millis(800));
+    let srv = router_server(up_port);
+    let port = srv.port;
+
+    // 一条慢请求（800ms），在它飞着的时候 stop
+    let inflight = std::thread::spawn(move || one_request(port));
+    std::thread::sleep(Duration::from_millis(200));
+    srv.stop();
+
+    // ① 在飞的请求必须跑完，不是被截断
+    let code = inflight.join().expect("请求线程 panic");
+    assert_eq!(
+        code, 200,
+        "stop() 把在飞的请求截断了（拿到 {code}）—— 改动前不会这样"
+    );
+
+    // ② stop 之后（等 accept 循环退出）不再接新请求
+    std::thread::sleep(Duration::from_millis(600));
+    let served = try_one_request_raw(port);
+    assert!(
+        !served,
+        "stop() 之后端口还在服务新请求 —— accept 循环没退出（会泄漏线程）"
+    );
+}
+
+/// 原始套接字试一条请求：返回 `true` 表示**真的被服务了**（读到 HTTP 响应行）。
+///
+/// ⚠️ 不用 `ureq`：它自己带重试/超时逻辑，`stop` 之后的表现不好判。
+/// 这里只要「连不上 / 连上但读不到响应」都算「没被服务」。
+fn try_one_request_raw(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false; // 连不上 ⇒ 端口已关
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    let req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {INBOUND_TOKEN}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{REQ_BODY}",
+        REQ_BODY.len()
+    );
+    let _ = s.write_all(req.as_bytes());
+    let _ = s.flush();
+    let mut buf = [0u8; 64];
+    match s.read(&mut buf) {
+        Ok(n) => n > 0 && String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/"),
+        Err(_) => false,
+    }
+}
