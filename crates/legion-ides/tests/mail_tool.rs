@@ -22,24 +22,29 @@ use legion_mail::schema::migrate;
 use legion_ides::mail_tool::{LegionInboxTool, LegionSendMsgTool};
 use legion_ides::scope::LegionScope;
 
+/// 这个 test binary 专用的临时根。
+///
+/// ⚠️ **必须带进程号，不许写成固定名** —— 仓库里有一条全树扫描的闸门
+/// （`legion_core::lint_tempdir`）专门拦这个：固定名 ⇒ 两个 test binary
+/// 并行时互相删对方正在用的文件，或者上一次跑挂在中间、下一次在脏输入上跑。
+///
+/// 这条闸门是 2026-11-25 的 CI 抓出来的（`windows / cargo test` 红在
+/// `lint_tempdir::测试与示例不许用固定名临时目录`）—— 我本地只跑了
+/// `-p legion-ides --lib`，而这条闸门住在 `legion-core --lib` 里，没被跑到。
+fn probe_home() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("legion-mail-tool-probe-{}", std::process::id()))
+}
+
 /// 一个「满配」的 scope：有库（建好表）、有身份。
 fn scope(agent: &str) -> LegionScope {
     let db = Db::open_in_memory().expect("内存库");
     migrate(&db).expect("建表");
-    LegionScope::with_audit(
-        std::env::temp_dir().join("legion-mail-tool-probe"),
-        Arc::new(db),
-        agent,
-    )
+    LegionScope::with_audit(probe_home(), Arc::new(db), agent)
 }
 
 /// 同一个库、另一个身份 —— 模拟「两个人通信」。
 fn other_scope(agent: &str, db: &Arc<Db>) -> LegionScope {
-    LegionScope::with_audit(
-        std::env::temp_dir().join("legion-mail-tool-probe"),
-        Arc::clone(db),
-        agent,
-    )
+    LegionScope::with_audit(probe_home(), Arc::clone(db), agent)
 }
 
 fn db_of(scope: &LegionScope) -> Arc<Db> {
