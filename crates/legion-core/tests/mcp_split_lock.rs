@@ -39,19 +39,26 @@ fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hang_mcp_server.py")
 }
 
-/// 一个**独立**的标记文件。
+/// 一个**独立**的标记文件路径（文件本身还不存在，由被测子进程创建）。
 ///
-/// ⚠️ 带上 pid + 纳秒：同进程并行跑的测试会撞同一个路径，
-/// 那会让「等标记」等到**别人的**标记（#319 那类假绿）。
-fn mark_path(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "legion-splitlock-{tag}-{pid}-{nanos}.mark",
-        pid = std::process::id()
-    ))
+/// ## ⚠️ 唯一性**不能靠时钟**（#958）
+///
+/// 这里原来是 `pid + 纳秒 + tag`，注释还写着「带上 pid + 纳秒：同进程并行跑的测试会撞」——
+/// 结论对、**修法错**：同一 test binary 里的测试本来就跑在**同一个进程**里，
+/// `pid` 恒定，真正想防的那个撞它一点也没防住。
+/// 而 `SystemTime::now()` 在同一进程内高频取样会拿到**重复值**
+/// （实测：Windows 上 6000 次取样仅 1246 个不同值，重复率 79.2%）。
+///
+/// ⇒ 交给 `tempfile`：它建目录**失败时重试**，不靠时钟赌。
+///
+/// ⚠️ 要把返回的 `TempDir` **一起存住** —— 它一 drop 目录就没了。
+fn mark_path(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("legion-splitlock-{tag}-"))
+        .tempdir()
+        .expect("建临时目录失败");
+    let mark = dir.path().join("fixture.mark");
+    (dir, mark)
 }
 
 fn server(id: &str, mark: &std::path::Path, hang_secs: u32) -> McpServerConfig {
@@ -132,8 +139,8 @@ fn two_servers(
 /// ⭐ **一个 server 卡着的时候，别人不该跟着排队。**
 #[test]
 fn 一个server卡住时_别的server和list都不排队() {
-    let mark = mark_path("queue-hangy");
-    let brisk_mark = mark_path("queue-brisk");
+    let (_d1, mark) = mark_path("queue-hangy");
+    let (_d2, brisk_mark) = mark_path("queue-brisk");
     let shared = two_servers(&mark, &brisk_mark, 6);
 
     // 后台：调 hangy.hang —— 它会挂 6 秒
@@ -205,8 +212,8 @@ fn 一个server卡住时_别的server和list都不排队() {
 /// 那样测试全绿（它们调 `McpManager::call_tool`），而生产（走 shared）不救。
 #[test]
 fn 共享路径的保活还在_进程被杀之后救一次() {
-    let hangy_mark = mark_path("revive-hangy");
-    let mark = mark_path("revive-brisk");
+    let (_d1, hangy_mark) = mark_path("revive-hangy");
+    let (_d2, mark) = mark_path("revive-brisk");
     let shared = two_servers(&hangy_mark, &mark, 6);
 
     // 找到 **brisk** 的 pid 并硬杀（各用一份标记 ⇒ 不会杀错）
@@ -255,8 +262,8 @@ fn 共享路径的保活还在_进程被杀之后救一次() {
 /// （重复副作用是最贵的 bug：删两次、发两条。）
 #[test]
 fn 共享路径的业务错误不触发重启() {
-    let hangy_mark = mark_path("bizerr-hangy");
-    let mark = mark_path("bizerr-brisk");
+    let (_d1, hangy_mark) = mark_path("bizerr-hangy");
+    let (_d2, mark) = mark_path("bizerr-brisk");
     let shared = two_servers(&hangy_mark, &mark, 6);
     let before = lines_in(&mark)
         .iter()
@@ -288,8 +295,8 @@ fn 共享路径的业务错误不触发重启() {
 /// 所以 `shutdown` 显式 `kill()` 进程组（见 `Entry.group` 的注释）。
 #[test]
 fn 调用卡着的时候_停得掉而且进程真的没了() {
-    let mark = mark_path("stop-hangy");
-    let brisk_mark = mark_path("stop-brisk");
+    let (_d1, mark) = mark_path("stop-hangy");
+    let (_d2, brisk_mark) = mark_path("stop-brisk");
     let shared = two_servers(&mark, &brisk_mark, 20); // 挂久一点，确保我们停的时候它还在挂着
 
     let s2 = Arc::clone(&shared);

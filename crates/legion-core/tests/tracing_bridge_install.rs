@@ -17,14 +17,15 @@ fn install_succeeds_once_then_returns_false_without_panicking() {
         "本测试二进制里已经有全局 subscriber ⇒ 这条测试的前提不成立"
     );
 
-    let tmp = std::env::temp_dir().join(format!(
-        "legion-tracing-install-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // ⚠️ 目录唯一性**不能靠时钟**（#958）：同一 test binary 里的测试跑在
+    //    同一个进程里，`process::id()` 恒定；而 `SystemTime::now()` 高频取样会重复
+    //    （实测：Windows 上 6000 次仅 1246 个不同值）。
+    //    交给 `tempfile`：建目录失败时**重试**，不靠时钟赌。
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("legion-tracing-install-")
+        .tempdir()
+        .expect("建临时目录失败");
+    let tmp = tmp_dir.path().to_path_buf();
     let writer = std::sync::Arc::new(legion_core::logging::LogWriter::new(
         legion_core::logging::LogConfig {
             dir: tmp.clone(),
