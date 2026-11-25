@@ -168,6 +168,17 @@
         （`VIEWER_IDS` 加了项却没在 `VIEWERS` 里接）。说真话，别装成「文件坏了」。
       -->
       <p class="msg" data-testid="doc-app-unsupported">{t().viewer.unsupported}</p>
+    {:else if kind}
+      <!--
+        ⭐ **组件查到了、但数据没到位** —— 这跟「正在读」是两件事。
+
+        以前它和「首帧，还没问出 kind」共用最后那个 `读取中…` 分支，后果是
+        **永远停在「读取中…」**：`documentStore.close()`（右栏那个 ✕ 已经不给，
+        但 store 仍可能被别处清）之后 `ready()` 恒假，而不会有任何东西再触发一次 load。
+
+        说真话 + 指出出路（顶栏那个「重读」）。静默的「读取中」比明确失败贵得多。
+      -->
+      <p class="msg" data-testid="doc-app-no-data">{t().dock.docApp.notLoaded}</p>
     {:else}
       <!-- 还在问 `docInfo` / 数据还没到（首帧）—— 别显示成「空态」，那是错的 -->
       <p class="msg hint">{t().dock.docApp.reading}</p>

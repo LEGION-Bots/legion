@@ -44,7 +44,13 @@
   import { installWebPolyfills } from "$lib/polyfills";
   import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
   import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import {
+    PAGE_BASE_HEIGHT,
+    PAGE_BASE_WIDTH,
+    fitPageScale,
+    shouldFitNow,
+  } from "$lib/document/page-fit";
   import { t } from "$lib/i18n/index.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import {
@@ -116,6 +122,27 @@
   let pdfDoc: any = null;
   let scale = $state(1.25);
   const BASE_SCALE = 1.25;
+
+  /**
+   * ⭐ **右栏里把页宽压到容器宽**（只缩不放）。
+   *
+   * 页面按 `612 * scale` 排（US Letter 宽 612）。100% = 1.25 ⇒ 765px，
+   * 而右栏量到的正文区是 620 上下 —— 不缩的话每一页都要横向滚动，
+   * 用户看到的是「一条被裁掉的纸」。
+   *
+   * 判据是 `Math.min(BASE_SCALE, fit)`：**只缩不放**。
+   * 外部窗口 1100px ⇒ fit ≈ 1.76，取 1.25 不变；右栏 620 ⇒ fit ≈ 0.97。
+   * （放大到铺满也行，但那会让 zoomPct 显示 150% 起，用户以为哪里设错了。）
+   *
+   * ⚠️ 量不到宽（0）就原样返回 —— 首帧 / 还没布局时不能算出一个 0.6 的瞎值。
+   */
+  function fitScaleForDock(): number {
+    // 判据全在 `document/page-fit.ts`（只缩不放 / 量不到不动 / 缩放下限）—— 那里能单测
+    return fitPageScale(pagesEl?.clientWidth ?? 0, BASE_SCALE);
+  }
+
+  /** 这份文档在右栏里**第一次**搭页面时算一次 fit；之后尊重用户自己的缩放。 */
+  let fittedOnce = false;
   let currentPage = $state(1);
   let observer: IntersectionObserver | null = null;
 
@@ -132,6 +159,27 @@
    */
   async function buildPages() {
     if (!documentStore.bytes) return;
+
+    /*
+     * ⭐ 右栏里第一次搭页面时先 fit 一次（之后用户自己缩放，我们不再插手）。
+     *
+     * 放在这里而不是 `$effect` 里：`pagesEl.clientWidth` 要等 DOM 真的排好，
+     * 而 `buildPages` 本来就是这个组件里「唯一知道要不要重建页面」的地方。
+     * 两处判据 = 迟早不一致。
+     */
+    /*
+     * ⚠️ **量不到宽时不许置 `fittedOnce`** —— 否则「第一次没赶上布局」就变成
+     * 「永远不 fit」。实测踩过：HMR 之后第一次 mount，`pagesEl.clientWidth` 是 0，
+     * 于是 `fittedOnce = true` 落地、PDF 停在 125%（765px）横向滚动，
+     * 而**下一次 buildPages 不会再算**。
+     *
+     * ⇒ 量到宽才认账；量不到就留给 `observeFit()`（那个 ResizeObserver）下次补。
+     */
+    if (shouldFitNow(fittedOnce, docked, pagesEl?.clientWidth ?? 0)) {
+      fittedOnce = true;
+      scale = fitPageScale(pagesEl!.clientWidth, BASE_SCALE);
+    }
+
     observer?.disconnect();
     pagesEl.innerHTML = "";
     pageViews = [];
@@ -149,8 +197,8 @@
       const el = document.createElement("div");
       el.className = "page";
       el.dataset.page = String(n);
-      el.style.width = `${Math.round(612 * scale)}px`;
-      el.style.height = `${Math.round(792 * scale)}px`;
+      el.style.width = `${Math.round(PAGE_BASE_WIDTH * scale)}px`;
+      el.style.height = `${Math.round(PAGE_BASE_HEIGHT * scale)}px`;
       pagesEl.appendChild(el);
       pageViews.push({ no: n, el, rendered: false, pageHeight: 792 });
     }
@@ -425,7 +473,10 @@
     if (path !== lastPath && documentStore.bytes) {
       lastPath = path;
       currentPage = 1;
+      // 换了一份 ⇒ 重新按容器宽 fit 一次（上一份的缩放不该继承给这一份）
+      fittedOnce = false;
       void buildPages();
+      observeFit();
     }
   });
 
@@ -435,17 +486,64 @@
     drawAnnots();
   });
 
+  /**
+   * ⭐ **布局晚到时的补救**：`pagesEl` 量到非 0 宽、而还没 fit 过 ⇒ 补一次。
+   *
+   * 为什么必须有它：`buildPages()` 跑在 `$effect` 里，可能早于布局。
+   * 只靠「下次 buildPages 再试」不行 —— 而用户什么都不做的时候，
+   * 那个「下次」可能永远不来。
+   *
+   * ⚠️ 不担心循环：`fittedOnce` 一旦置真就不再进来。
+   */
+  let fitObserver: ResizeObserver | null = null;
+  function observeFit() {
+    const el = pagesEl;
+    if (!el || !docked) return;
+    fitObserver?.disconnect();
+    fitObserver = new ResizeObserver(() => {
+      if (fittedOnce) {
+        fitObserver?.disconnect();
+        fitObserver = null;
+        return;
+      }
+      if (el.clientWidth > 0) {
+        fittedOnce = true;
+        scale = fitPageScale(el.clientWidth, BASE_SCALE);
+        void buildPages();
+        fitObserver?.disconnect();
+        fitObserver = null;
+      }
+    });
+    fitObserver.observe(el);
+  }
+
   onMount(() => {
     document.addEventListener("mouseup", onMouseUp);
+    observeFit();
   });
 
   onDestroy(() => {
     document.removeEventListener("mouseup", onMouseUp);
     observer?.disconnect();
+    fitObserver?.disconnect();
   });
 
-  /** 侧栏开关（纯视图状态，按 §2.3 留在组件里） */
-  let showPanel = $state(true);
+  /**
+   * 标注侧栏开不开（纯视图状态，按 §2.3 留在组件里）。
+   *
+   * ⭐ **右栏默认收起**。实测：右栏 622px 里 aside 固定 300px ⇒ PDF 只剩 322px，
+   * 而页面按 100% 是 765px ⇒ 一进去就是「横向滚动的窄条」，等于没法看。
+   * 外部窗口（`overlay`，1100px+）默认展开 —— 那里两侧都够。
+   *
+   * ⚠️ 收起不等于藏起来：header 上「标注（N）」那个按钮一直在，数字就是提示。
+   */
+  /**
+   * ⚠️ `untrack` 不是仪式：这一格要的是**挂载那一刻**的形态，不是跟着 `docked` 变。
+   * 裸写 `$state(!docked)` svelte-check 会报「只捕获了初值」，而它报得对 ——
+   * 只是我们**确实只要初值**（`:docked` 在同一个实例里不会变：右栏那个实例
+   * 一直是 docked，外部窗口那个一直不是）。用 `untrack` 把「只要初值」写清楚。
+   */
+  let showPanel = $state(untrack(() => !docked));
 
   const zoomPct = $derived(Math.round((scale / BASE_SCALE) * 100));
 </script>
@@ -460,9 +558,19 @@
   >
     <!-- ── 顶部：文档栏 ── -->
     <header>
-      <span class="name" title={documentStore.info.path}>{documentStore.info.name}</span>
-      <span class="badge">legion_show</span>
-      <span class="sep"></span>
+      <!--
+        ⚠️ `docked`（右栏）**不显示文件名和来源 badge** —— 宿主 `DocApp` 顶上那条
+        bar 已经写了「这份是什么」。两条 bar 各写一遍名字，实测就是同一份文件名
+        在 40px 内出现两次，而且它吃掉的是 PDF 的纵向空间（87px 双顶栏 / 864px 面板）。
+
+        分工：**宿主说「这是哪一份」，viewer 说「这份怎么看」**。
+        外部窗口（`overlay`）没有宿主，所以那边照旧显示。
+      -->
+      {#if !docked}
+        <span class="name" title={documentStore.info.path}>{documentStore.info.name}</span>
+        <span class="badge">legion_show</span>
+        <span class="sep"></span>
+      {/if}
       <span class="muted">
         {t().docViewer.pageOf(currentPage, documentStore.info.pages)}
       </span>
@@ -479,7 +587,22 @@
       <button class="panel-btn" onclick={() => (showPanel = !showPanel)}>
         {t().docViewer.annotationsWithCount(documentStore.annotations.length)}
       </button>
-      <button onclick={() => documentStore.close()} aria-label={t().docViewer.close}>✕</button>
+      <!--
+        ⚠️ **右栏里不给这个 ✕。** 两个理由，都是实测出来的：
+
+        ① **它是歧义**：tab 条上已经有一个关闭按钮（关 tab），这里再来一个
+           「关掉文档」，两个 ✕ 在同一个角落，点错就换了个结果。
+        ② **它是 bug**：`documentStore.close()` 只把 store 清空（`visible = false`、
+           `info = null`），**没有清 `docApp.path`** ⇒ `DocApp` 仍然认为要显示这一份、
+           `ready()` 又因为 `visible = false` 返回假 ⇒ 掉进最后那个兜底，屏幕上
+           **永远停在「读取中…」**，而且没有任何东西会再触发一次 load。
+
+        右栏想清空就关 tab（那是 tab 的事）。外部窗口（`overlay`）没有 tab 条，
+        所以那边保留 ✕ —— `documentStore.close()` 现在只有它一个调用者。
+      -->
+      {#if !docked}
+        <button onclick={() => documentStore.close()} aria-label={t().docViewer.close}>✕</button>
+      {/if}
     </header>
 
     <!-- ── 中部：页面 + 侧栏 ── -->
@@ -489,7 +612,14 @@
       {#if showPanel}
         <aside>
           <h3>{t().docViewer.listTitle}</h3>
-          <div class="hint">{t().docViewer.listHint}</div>
+          <!--
+            ⚠️ 右栏里省掉这行说明：它占 40px 高，而右栏整条 aside 现在只有
+            260px 宽 —— 一句「这些标注是 agent 读到的」比它旁边的一条标注还显眼。
+            说明留给第一次用的人（外部窗口 / 宽屏），右栏靠标题「文件里的标注」就够。
+          -->
+          {#if !docked}
+            <div class="hint">{t().docViewer.listHint}</div>
+          {/if}
           <div class="list">
             {#each documentStore.annotations as a (a.id)}
               <div class="item">
@@ -705,6 +835,31 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  /**
+   * ⭐ **右栏里标注面板是浮层，不占列。**
+   *
+   * 实测（右栏 622px）：aside 固定 300px 占列 ⇒ PDF 只剩 **322px**，
+   * 而页面 100% 是 765px ⇒ 一进去就是横向滚动的窄条。
+   * 改成 `absolute` 之后 PDF 拿满 622，展开标注也不再把正文挤窄。
+   *
+   * ⚠️ 宽度收窄到 260：300 在 622 的容器里展开时正好盖掉近一半，
+   *    260 能同时看到「左边一列正文 + 右边标注」，够判断标在哪。
+   * ⚠️ `.body` 要 `position: relative` —— 不然 absolute 会往上找 `.docviewer`，
+   *    浮层就盖住 header 了。
+   */
+  .docviewer.docked .body {
+    position: relative;
+  }
+  .docviewer.docked aside {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 260px;
+    z-index: 2;
+    box-shadow: var(--shadow-side);
   }
   aside h3 {
     margin: 0;

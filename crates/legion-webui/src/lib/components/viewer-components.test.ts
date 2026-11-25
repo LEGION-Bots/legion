@@ -19,6 +19,8 @@
  *   但 Chromium 拿它渲出来什么样、选区桥能不能来回，只有真浏览器能验。
  */
 import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 dock.test.ts）
+import { readFileSync } from "node:fs";
 import { render } from "svelte/server";
 import { t } from "$lib/i18n/index.svelte";
 import { BRIDGE_MARKER } from "$lib/document/html";
@@ -114,5 +116,119 @@ describe("HtmlReportView —— 沙箱 iframe + 选区桥", () => {
       props: { html: "<p>x</p>", title: "月报.html" },
     }).body;
     expect(out).toContain('title="月报.html"');
+  });
+});
+
+/**
+ * ⭐⭐ **右栏形态（`docked`）跟外部窗口（`overlay`）不是同一份 UI**（2026-11-25 装修）。
+ *
+ * ## 这一组钉的是「哪些东西只该出现在宽的那个形态里」
+ *
+ * 三条都是真机上量出来的毛病，修法都是「docked 时不渲染」：
+ *
+ * | 东西 | 不这么做的后果（实测） |
+ * |---|---|
+ * | 文件名 + `legion_show` badge | 右栏 40px 内出现两次文件名（宿主 bar 一次 + viewer header 一次） |
+ * | 「关掉文档」✕ | 右栏点它 ⇒ 永远停在「读取中…」（`documentStore.close()` 清了 store 但没清 `docApp.path`） |
+ * | 标注面板占列 | 622px 里 aside 固定 300px ⇒ PDF 只剩 **322px** |
+ *
+ * ## ⚠️ 为什么是文本级断言而不是渲染断言
+ *
+ * `DocViewer` 依赖 pdf.js（`documentStore.bytes` 到位才渲染），SSR 里跑不起来，
+ * 而它至今零测试 —— 补一层真渲染是另一件事（要 mock pdfjs）。
+ *
+ * 所以这里钉的是**模板里的那一道闸门在不在**，粒度刻意最小：
+ * 不断言行号、不断言格式，**删掉那道 `{#if !docked}` 一定红**。
+ * 真正的观感由真机截图验（PR 里贴了两组对比）。
+ */
+/** ⚠️ 用 `import.meta.url` 相对定位，不用 `process.cwd()`（CI 里踩过）。 */
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+/**
+ * 剥掉注释再断言 —— **必须**。
+ *
+ * 这个仓的注释很厚，而且大段复述代码（`DocViewer.svelte` 里就写着
+ * `612 * scale`、`documentStore.close()`、「关掉文档」这些字样）。
+ * 不剥的话「注入后必须红」的断言会**命中注释**而永远绿 —— 自己骗自己。
+ */
+const stripComments = (src: string) =>
+  src
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+const docViewerSrc = stripComments(read("../../lib/components/DocViewer.svelte"));
+
+describe("DocViewer 的 docked 形态闸门（装修）", () => {
+  it("前提：源码真的读到了（否则下面全是假绿）", () => {
+    expect(docViewerSrc.length).toBeGreaterThan(5_000);
+    expect(docViewerSrc).toContain("docviewer");
+  });
+
+  it("⭐ 文件名与 badge 被 `{#if !docked}` 包住（右栏不重复显示）", () => {
+    /**
+     * ⚠️ **不能用「源码里有没有 `{#if !docked}`」当判据。**
+     *
+     * 这个文件里有**三处** `{#if !docked}`（文件名 / ✕ / 面板说明）。
+     * 只查字符串的话，把文件名那道闸门摘掉，另外两处还在 ⇒ 断言**照样绿**。
+     * 我第一次就是这么写的，负向验证当场抓出来（RC=0，没红）。
+     *
+     * ⇒ 判据改成**位置**：文件名前面最近的一个闸门必须是 `{#if !docked}`。
+     */
+    const guardCovers = (needle: string): boolean => {
+      const idx = docViewerSrc.indexOf(needle);
+      if (idx < 0) return false;
+      const before = docViewerSrc.slice(0, idx);
+      return before.lastIndexOf("{#if !docked}") > before.lastIndexOf("{/if}");
+    };
+
+    expect(docViewerSrc).toContain("{#if !docked}"); // 前提：闸门存在
+    expect(guardCovers('<span class="name"'), "文件名不在 `{#if !docked}` 里").toBe(true);
+    expect(
+      guardCovers('<span class="badge">legion_show</span>'),
+      "来源 badge 不在 `{#if !docked}` 里",
+    ).toBe(true);
+  });
+
+  it("⭐ 右栏不给「关掉文档」的 ✕（点了会永远卡在「读取中…」）", () => {
+    /**
+     * 判据：`documentStore.close()` 那个按钮必须在 `{#if !docked}` 里。
+     * 这条如果丢了，用户点一下右栏就废了 —— 而**没有任何测试会报错**，
+     * 因为 store 的行为是对的（它确实关了），错的是「右栏没有 tab 可关」这件事。
+     */
+    const m = docViewerSrc.match(/onclick=\{\(\) => documentStore\.close\(\)\}/);
+    expect(m, "找不到 close 按钮").not.toBeNull();
+    // 它前面最近的一个闸门必须是 `!docked`
+    const idx = docViewerSrc.indexOf("onclick={() => documentStore.close()}");
+    const before = docViewerSrc.slice(0, idx);
+    const lastGuard = before.lastIndexOf("{#if !docked}");
+    const lastEnd = before.lastIndexOf("{/if}");
+    expect(
+      lastGuard > lastEnd,
+      "close 按钮不在 `{#if !docked}` 里 —— 右栏会出现第二个关闭按钮，且点了会卡死",
+    ).toBe(true);
+  });
+
+  it("⭐ 右栏里标注面板是浮层（不占列，不挤 PDF）", () => {
+    expect(docViewerSrc).toContain(".docviewer.docked aside");
+    // `position: absolute` 是把 300px 从列里拿出来变成浮层的那一句
+    const block = docViewerSrc.slice(docViewerSrc.indexOf(".docviewer.docked aside"));
+    expect(block.slice(0, 200)).toContain("position: absolute");
+    // 落点靠 `.body` 当包含块 —— 少了它浮层会盖住 header
+    expect(docViewerSrc).toContain(".docviewer.docked .body");
+  });
+
+  it("⭐ 右栏里标注面板**默认收起**（收起才拿得回那 300px）", () => {
+    expect(docViewerSrc).toContain("$state(untrack(() => !docked))");
+  });
+
+  it("⭐ 右栏里不做「fit 到容器」以外的缩放（初始 scale 走纯函数）", () => {
+    // 判据搬去 `document/page-fit.ts` 了，组件里只该是转调
+    expect(docViewerSrc).toContain("fitPageScale(");
+    // 负向：硬编码的纸张尺寸不许回来（那是 page-fit 的常量的事）
+    expect(docViewerSrc).not.toContain("612 * scale");
+    expect(docViewerSrc).not.toContain("792 * scale");
   });
 });
