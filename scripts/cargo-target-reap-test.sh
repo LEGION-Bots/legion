@@ -132,6 +132,32 @@ eq "_read_repo_root 还原 \\\\ 转义" \
   'C:\GitHub\wt-x' \
   "$(printf '{"repo_root": "C:\\\\GitHub\\\\wt-x"}' > "$TMP/m.json"; _read_repo_root "$TMP/m.json")"
 
+printf '\n\033[1m▶ 进程持有判据（_dir_held）\033[0m\n'
+
+# ⚠️ 这几条验的是**失败放行**那个 bug：取不到进程表时，脚本到底删不删。
+#    第一版写的是「取不到 → 当成没人拿 → 照删」（G7 会红）。
+stub_fail()  { _proc_cmdlines() { return 1; }; }
+# ⚠️ 不能用 `"$1"` —— bash 是**动态作用域**，而 _proc_cmdlines 的调用链
+#    是 _dir_held → _proc_cmdlines，不经过 stub_holds，拿不到它的局部变量。
+stub_holds() { _proc_cmdlines() { printf 'cargo.exe test --target-dir %s\\debug\n' "$STUB_DIR"; }; }
+stub_other() { _proc_cmdlines() { printf 'cargo.exe build --target-dir C:/elsewhere\n'; }; }
+stub_empty() { _proc_cmdlines() { :; }; }
+
+# ⚠️ `x=0; _dir_held ... || x=$?` 不是冗长 —— 被 source 的脚本头部有
+# `set -e`，它会**漏进本测试 shell**。直接写 `_dir_held ...; eq "$?"`
+# 的话，返回非零那一行会把整个测试脚本掐掉（实测：exit 2，后面一条
+# 断言都不跑，而输出看起来像「刚刚开始新一节」）。
+held=0; stub_fail;              _dir_held "$ROOT/wt-dead" || held=$?
+eq "G7 取不到进程表 → 返回 2（不知道）" 2 "$held"
+held=0; STUB_DIR="$ROOT/wt-dead"; stub_holds; _dir_held "$ROOT/wt-dead" || held=$?
+eq "G8 有 cargo 指着它 → 返回 1" 1 "$held"
+held=0; stub_other;             _dir_held "$ROOT/wt-dead" || held=$?
+eq "G8b cargo 指的是别的目录 → 返回 0" 0 "$held"
+held=0; stub_empty;             _dir_held "$ROOT/wt-dead" || held=$?
+eq "G8c 进程表空 → 返回 0" 0 "$held"
+
+unset -f stub_fail stub_holds stub_other stub_empty
+
 printf '\n\033[1m▶ 汇总\033[0m\n'
 printf '  通过 %d，失败 %d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then

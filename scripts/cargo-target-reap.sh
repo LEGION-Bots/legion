@@ -162,24 +162,47 @@ _remove_dir() {
   rm -rf "$1"
 }
 
+# 把「可能指向 target 的进程命令行」全部打出来（不判断，只取事实）。
+#
+# 单独抽出来是为了**能测**：测试里把它桩成「取不到」或「给一行假的」，
+# 就能验 `_dir_held` 在两种输入下的行为（G7 / G8）。
+#
+# ⚠️ 取不到时返回 **1**，不是返回空串假装「没有进程」。
+_proc_cmdlines() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      command -v powershell >/dev/null 2>&1 || return 1
+      powershell -NoProfile -Command \
+        "Get-CimInstance Win32_Process -Filter \"Name='cargo.exe' OR Name='rustc.exe'\" | Select-Object -ExpandProperty CommandLine" \
+        2>/dev/null || return 1
+      ;;
+    *)
+      command -v ps >/dev/null 2>&1 || return 1
+      ps -eo args 2>/dev/null || return 1
+      ;;
+  esac
+}
+
 # 有没有进程正拿着这个目录。
+#
+# 返回：0 = 确定没人拿，1 = 有人拿，2 = **取不到进程表，不知道**
 #
 # ⚠️ 只看 cargo 不够：`rustc` 是 cargo 的**子进程**，它的 cmdline 里带
 # `--out-dir <dir>\debug\deps`。两者都要扫（#953 正文点了这条）。
-# ⚠️ 这条**不进纯函数** —— 它要读真实进程表，测不了。
+#
+# ⚠️⚠️ **不知道 → 按「有人拿」处理（fail-closed）**。
+#    第一版写的是「取不到就当空，照删」—— 那是个**失败放行**的安全检查：
+#    powershell 没装 / 被策略禁掉 / ps 挂在 NFS 上超时，脚本都会静默地
+#    把一道该拦的闸门变成放行，而输出看着一切正常。
+#    删错一个活着的 target 的代价是别人的编译白干（甚至报错排查半天），
+#    而「今天没删」的代价只是下次再跑一遍。
 _dir_held() {
-  local d="$1" hay
+  local d="$1" hay rc=0
   d="${d%/}"
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*)
-      hay="$(powershell -NoProfile -Command \
-        "Get-CimInstance Win32_Process -Filter \"Name='cargo.exe' OR Name='rustc.exe'\" | Select-Object -ExpandProperty CommandLine" \
-        2>/dev/null || true)"
-      ;;
-    *)
-      hay="$(ps -eo args 2>/dev/null | grep -E 'cargo|rustc' || true)"
-      ;;
-  esac
+  hay="$(_proc_cmdlines)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return 2
+  fi
   [ -n "$hay" ] || return 0
   case "$hay" in
     *"$d"*) return 1 ;;   # 有进程指着它
@@ -285,16 +308,29 @@ EOF
   fi
 
   # ── 真删之前最后一道：进程持有 ──────────────────────────────────
+  #
+  # ⚠️ 三种结果都要拦住：有人拿（1）、取不到进程表（2）。
+  #    只有确定没人拿（0）才继续。
   printf '\n检查进程持有…\n'
   local skipped=""
-  local name2
+  local name2 held
   while IFS= read -r name2; do
     [ -n "$name2" ] || continue
-    if ! _dir_held "$root/$name2"; then
-      printf '  %s跳过%s  %-32s 有 cargo/rustc 指着它\n' "$C_RED" "$C_RST" "$name2"
-      skipped="$skipped$name2
+    _dir_held "$root/$name2"
+    held=$?
+    case "$held" in
+      0) : ;;
+      1)
+        printf '  %s跳过%s  %-32s 有 cargo/rustc 指着它\n' "$C_RED" "$C_RST" "$name2"
+        skipped="$skipped$name2
 "
-    fi
+        ;;
+      *)
+        printf '  %s跳过%s  %-32s 取不到进程表，不知道有没有人在用\n' "$C_RED" "$C_RST" "$name2"
+        skipped="$skipped$name2
+"
+        ;;
+    esac
   done <<EOF
 $to_reap
 EOF
