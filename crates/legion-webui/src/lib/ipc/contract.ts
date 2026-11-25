@@ -938,6 +938,15 @@ export type TurnBrief = {
 export type ToolCallBrief = {
   /** 游标锚点（单调递增，拿它当下一页的 `cursor`） */
   seq: number;
+  /**
+   * 这条流水**属于谁**（不是「谁在查」）。
+   *
+   * ⚠️ 2026-11-25 加（#950）：`legion_audit` 支持 `scope: "all"` 之后，一页里会
+   * 混着多个 agent 的流水。没有这个字段，界面上就分不清是谁干的。
+   *
+   * `scope: "self"`（默认）下它就是调用者自己 —— 一样给，别靠「只有 all 才有」去推。
+   */
+  agentId: string;
   turnId: string;
   callId: string;
   /** 第几次迭代（1-based） */

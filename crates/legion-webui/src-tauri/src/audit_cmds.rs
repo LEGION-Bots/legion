@@ -59,6 +59,14 @@ pub struct ToolCallBriefDto {
 
 impl From<legion_core::domain::chat::ToolCallBrief> for ToolCallBriefDto {
     fn from(b: legion_core::domain::chat::ToolCallBrief) -> Self {
+        // ⚠️ `agent_id` **故意不带到这个 DTO**（#950）。
+        //
+        // 界面这边是「人切一个 agent 看」（`agent_get_tool_calls(agent_id, ..)` 的入参
+        // 就决定了整页的属主）。带进来反而会让前端以为「一页里可能混着多个人」
+        // —— 那是**工具侧** `scope: "all"` 的形态，不是界面的。
+        //
+        // ⇒ 加一个没人读的字段是噪音；将来界面真要混看时再加，那时它才有意义。
+        let _ = &b.agent_id;
         Self {
             seq: b.seq,
             turn_id: b.turn_id,

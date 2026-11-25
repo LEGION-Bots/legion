@@ -140,7 +140,7 @@ async fn a_real_tool_call_lands_in_audit_table() {
     assert_eq!(c.call_id, "call_read_1");
     // ⚠️ 全文走**详情**取（列表只给摘要，见 docs/tool-design.md §9.5）——
     //    「参数必须原文照存」这条判据验的是**详情里的那个字段**。
-    let full = chat_log::get_tool_call(&db, "t1", c.seq)
+    let full = chat_log::get_tool_call(&db, c.seq)
         .unwrap()
         .expect("这一行该在");
     assert_eq!(

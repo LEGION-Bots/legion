@@ -262,7 +262,7 @@ mod tests {
             "turn_key 拼法要跟 chat_log_hook 一致（含 run_id）"
         );
         // ⚠️ 全文要**走详情**去取（列表只给 args_preview，见 docs/tool-design.md §9.5）
-        let full = chat_log::get_tool_call(&db, "t1", after_start.items[0].seq)
+        let full = chat_log::get_tool_call(&db, after_start.items[0].seq)
             .unwrap()
             .expect("这一行该在");
         assert_eq!(full.arguments, r#"{"path":"a.rs"}"#);

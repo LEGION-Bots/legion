@@ -1024,21 +1024,76 @@ pub fn record_tool_complete(db: &Db, out: &ToolCallOutcome) -> Result<bool, DbEr
     })
 }
 
+/// 审计流水的**查询范围**。
+///
+/// ⚠️ 默认永远是 [`ToolCallScope::Agent`] —— `All` 只有调用方**显式**要才给。
+/// 这不是「可选优化」，是这条查询的安全边界：不给 scope 就拿不到别人的流水。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallScope<'a> {
+    /// 只看这一个 agent（**默认**，也是 2026-11-25 之前的唯一行为）
+    Agent(&'a str),
+    /// 全库所有 agent —— 每行都带 `agent_id`，否则分不清谁是谁
+    All,
+}
+
+/// 往 WHERE **片段**上接一个条件：**第一个用 `WHERE`，之后都用 `AND`**。
+///
+/// ⚠️ 只用于 [`build_filter`] 那种**从空串开始**的片段。判断依据是
+/// `sql.is_empty()` —— 传一段已经以 `SELECT ...` 开头的完整 SQL 进来，
+/// 它必然判成「已经有 WHERE 了」，拼出 `FROM chat_tool_call AND seq < ?1`。
+///
+/// ⚠️⚠️ 这不是假想：2026-11-25 我第一版就是这么用的，被
+/// `all_scope_pages_by_seq_without_gaps_or_repeats` 当场抓住（`near "AND": syntax error`）。
+/// 那次能抓住纯属运气 —— `all_scope_with_a_filter_and_cursor_still_pages`
+/// （带 name 筛选）同时绿着，因为它的 `filter_sql` 非空，裸 `AND` 恰好对。
+/// ⇒ **「无筛选 + 有 cursor」才是这个坑的区分点**，两条少一条都拓不到。
+fn push_condition(sql: &mut String, clause: &str) {
+    sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
+    sql.push_str(clause);
+}
+
 /// 列某个 agent 的工具调用流水（**新的在前**）。
+///
+/// ⭐ 这是 [`list_tool_calls_scoped`] 的薄包装：`scope` 恒为
+/// [`ToolCallScope::Agent`]，行为和 2026-11-25 之前**逐字节相同**。
+///
+/// 留着它不是为了兼容 —— 是「只看自己」这个形态占了绝大多数调用点
+/// （界面侧、40 多条测试），让它们不必写 `ToolCallScope::Agent(..)`。
 ///
 /// # 参数
 ///
-/// - `name`：只看某个工具（`None` = 全部）
-/// - `only_failed`：只看失败 / 没结果的
-/// - `limit`：`None` 用 [`DEFAULT_PAGE_SIZE`]
-///
-/// # ⚠️ `only_failed` 的语义
-///
-/// 包括 **`ok IS NULL`**（请求了没结果）—— 从审计角度那也是「不正常」，
-/// 和 `ok = 0` 一样需要被看见。
+/// 筛选条件全在 [`ToolCallQuery`] 里（`name` / `ok` / `q` / `from` / `to` /
+/// `limit` / `cursor`）。`limit` 为 `None` 时用 [`AUDIT_PAGE_SIZE`]，超
+/// [`AUDIT_MAX_PAGE_SIZE`] 会被夹并在 `status` 里如实报。
 pub fn list_tool_calls(
     db: &Db,
     agent_id: &str,
+    q: &ToolCallQuery,
+) -> Result<ToolCallPage, DbError> {
+    list_tool_calls_scoped(db, ToolCallScope::Agent(agent_id), q)
+}
+
+/// 列工具调用流水（**新的在前**），范围由 `scope` 决定。
+///
+/// # ⚠️ `scope = All` 时 `status.scanned` 的语义变了
+///
+/// `scanned` 是「不带任何筛选的总数」：
+///
+/// | scope | `scanned` |
+/// |---|---|
+/// | `Agent(id)` | **这个 agent** 一共多少条 |
+/// | `All` | **全库**一共多少条 |
+///
+/// ⇒ 拿 `scanned` 算「我这个 agent 的覆盖率」时，跨 agent 那次不能直接用。
+///
+/// # ⚠️ 每行必定带 `agent_id`
+///
+/// [`ToolCallBrief::agent_id`] 在 `Agent` 下也填（就是那一个 id），
+/// 但只有 `All` 下它是**必需**的 —— 没有它，几十行流水分不清是谁的，
+/// 会把别人删的东西写进「我干过什么」的叙事里。
+pub fn list_tool_calls_scoped(
+    db: &Db,
+    scope: ToolCallScope<'_>,
     q: &ToolCallQuery,
 ) -> Result<ToolCallPage, DbError> {
     // ── 切片参数：默认 / clamp / **如实记账**（§9.4：不静默夹）──
@@ -1051,7 +1106,7 @@ pub fn list_tool_calls(
         // ── ① 筛选条件（**参数化，绝不拼值**）──
         //
         // ⚠️ `cursor` 不在这里 —— 它只是「从哪往后看」，不该影响 matched 总数。
-        let (filter_sql, filter_binds) = build_filter(agent_id, q);
+        let (filter_sql, filter_binds) = build_filter(scope, q);
 
         // ── ② matched：**符合条件的一共多少**（不含 cursor）──
         let matched: i64 = conn.query_row(
@@ -1060,14 +1115,21 @@ pub fn list_tool_calls(
             |r| r.get(0),
         )?;
 
-        // ── ③ scanned：这个 agent 一共多少（不带任何筛选）──
+        // ── ③ scanned：不带任何筛选的总数 ──
         //
         // ⭐ 没有它，agent 分不出「真的只有 12 条」和「筛条件太窄了」。
-        let scanned: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM chat_tool_call WHERE agent_id = ?1",
-            [agent_id],
-            |r| r.get(0),
-        )?;
+        // ⚠️ `All` 下这里是**全库**总数，不是「某个 agent 的」—— 见函数文档。
+        //    语义变了就得在文档里说，否则调用方会拿它算错覆盖率。
+        let scanned: i64 = match scope {
+            ToolCallScope::Agent(id) => conn.query_row(
+                "SELECT COUNT(*) FROM chat_tool_call WHERE agent_id = ?1",
+                [id],
+                |r| r.get(0),
+            )?,
+            ToolCallScope::All => {
+                conn.query_row("SELECT COUNT(*) FROM chat_tool_call", [], |r| r.get(0))?
+            }
+        };
 
         // ── ④ 主查询：**多取一条**用来判断 has_more（比再跑一次 COUNT 便宜）──
         //
@@ -1075,13 +1137,24 @@ pub fn list_tool_calls(
         //   后者定不住一行（实测 54 条只有 39 个不同时间戳；同轮同 iter 最多 5 条）
         //   ⇒ 翻页必然重复/漏，且不报错。
         let mut sql = format!(
-            "SELECT seq, turn_id, call_id, iter, name, arguments,
+            "SELECT seq, agent_id, turn_id, call_id, iter, name, arguments,
                     ok, elapsed_ms, detail, result_size, started_at
                FROM chat_tool_call{filter_sql}"
         );
         let mut binds = filter_binds;
         if let Some(cursor) = q.cursor {
-            sql.push_str(&format!(" AND seq < ?{}", binds.len() + 1));
+            // ⚠️⚠️ 这里**不能**用 `push_condition` —— 它判的是「片段是否为空」，
+            //    而 `sql` 此时已经以 `SELECT ...` 开头了，永远非空，会拼出
+            //    `FROM chat_tool_call AND seq < ?1`（语法错误）。
+            //
+            // ⇒ 得看 **`filter_sql`**（那个片段）空不空：
+            //    `scope = All` 且一个筛选都没给时它是空串，cursor 得自己起个 WHERE。
+            let sep = if filter_sql.is_empty() {
+                " WHERE "
+            } else {
+                " AND "
+            };
+            sql.push_str(&format!("{sep}seq < ?{}", binds.len() + 1));
             binds.push(rusqlite::types::Value::Integer(cursor));
         }
         sql.push_str(&format!(" ORDER BY seq DESC LIMIT ?{}", binds.len() + 1));
@@ -1095,6 +1168,7 @@ pub fn list_tool_calls(
                 let ok: Option<i64> = r.get("ok")?;
                 Ok(ToolCallBrief {
                     seq: r.get("seq")?,
+                    agent_id: r.get("agent_id")?,
                     turn_id: r.get("turn_id")?,
                     call_id: r.get("call_id")?,
                     iter: r.get::<_, i64>("iter")? as u32,
@@ -1139,25 +1213,37 @@ pub fn list_tool_calls(
 /// 拼审计列表的 WHERE（不含 cursor）+ 它的绑定值。
 ///
 /// ⚠️ **只拼 SQL 结构，不拼值** —— 每个动态值都走占位符。
-fn build_filter(agent_id: &str, q: &ToolCallQuery) -> (String, Vec<rusqlite::types::Value>) {
+///
+/// ⚠️ `scope = All` 且无任何筛选条件时**返回空串**，下游接 cursor 的地方
+/// 必须走 [`push_condition`]，不能裸 `AND`。
+fn build_filter(
+    scope: ToolCallScope<'_>,
+    q: &ToolCallQuery,
+) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
 
     // ⚠️ 不维护一个手写的 `n` 计数器 —— 那是「忘加一次就静默错位」的形状。
     //    每次从 `binds.len()` 现算，加条件时**结构上**不可能错。
-    let mut sql = String::from(" WHERE agent_id = ?1");
-    let mut binds = vec![Value::Text(agent_id.to_owned())];
+    let mut sql = String::new();
+    let mut binds: Vec<Value> = Vec::new();
+
+    // ⚠️ `All` 这里**什么都不加** —— 不是「加了再删」，是根本没有这一段。
+    if let ToolCallScope::Agent(id) = scope {
+        push_condition(&mut sql, "agent_id = ?1");
+        binds.push(Value::Text(id.to_owned()));
+    }
 
     if let Some(name) = &q.name {
         let n = binds.len() + 1;
-        sql.push_str(&format!(" AND name = ?{n}"));
+        push_condition(&mut sql, &format!("name = ?{n}"));
         binds.push(Value::Text(name.clone()));
     }
 
     // ⚠️ 三态筛选：`Failed` 不能把 `NULL` 一起捞进来（那两件事意义相反）
     match q.ok {
-        Some(OkFilter::Succeeded) => sql.push_str(" AND ok = 1"),
-        Some(OkFilter::Failed) => sql.push_str(" AND ok = 0"),
-        Some(OkFilter::Pending) => sql.push_str(" AND ok IS NULL"),
+        Some(OkFilter::Succeeded) => push_condition(&mut sql, "ok = 1"),
+        Some(OkFilter::Failed) => push_condition(&mut sql, "ok = 0"),
+        Some(OkFilter::Pending) => push_condition(&mut sql, "ok IS NULL"),
         None => {}
     }
 
@@ -1166,21 +1252,22 @@ fn build_filter(agent_id: &str, q: &ToolCallQuery) -> (String, Vec<rusqlite::typ
         //    同一个占位符用三次（SQLite 允许 `?N` 重复引用同一个绑定值）
         let n = binds.len() + 1;
         let like = format!("%{kw}%");
-        sql.push_str(&format!(
-            " AND (name LIKE ?{n} OR arguments LIKE ?{n} OR IFNULL(detail, '') LIKE ?{n})"
-        ));
+        push_condition(
+            &mut sql,
+            &format!("(name LIKE ?{n} OR arguments LIKE ?{n} OR IFNULL(detail, '') LIKE ?{n})"),
+        );
         binds.push(Value::Text(like));
     }
 
     // ⚠️ 闭区间；`started_at` 是 ISO 8601（带 Z），**字符串比较即可**
     if let Some(from) = &q.from {
         let n = binds.len() + 1;
-        sql.push_str(&format!(" AND started_at >= ?{n}"));
+        push_condition(&mut sql, &format!("started_at >= ?{n}"));
         binds.push(Value::Text(from.clone()));
     }
     if let Some(to) = &q.to {
         let n = binds.len() + 1;
-        sql.push_str(&format!(" AND started_at <= ?{n}"));
+        push_condition(&mut sql, &format!("started_at <= ?{n}"));
         binds.push(Value::Text(to.clone()));
     }
 
@@ -1291,18 +1378,29 @@ pub fn get_tool_call_with_result(
 
 /// 读一条工具调用的**全文**（详情的活，列表不给全文）。
 ///
-/// ⚠️ 必须同时给 `agent_id` —— 否则「A 的界面能读到 B 的工具流水」。
+/// # ⚠️ 按 `seq` 取，**不按 agent 过滤**（2026-11-25 煊拍板，见 #950）
+///
+/// `seq` 是 `AUTOINCREMENT` 主键，**全库唯一** ⇒ 不存在串号。
+///
+/// 曾经这里是 `WHERE agent_id = ?1 AND seq = ?2`，理由是「A 的界面能读到 B 的
+/// 工具流水」。那个理由在 [`list_tool_calls_scoped`] 支持 [`ToolCallScope::All`]
+/// 之后**不再成立**：想看别人的流水，列表里已经能拿到 `seq` 和 `agent_id`，
+/// 详情只是展开同一条。多要一个 `scope` 参数就是多一个调用方会漏传的地方 ——
+/// 靠纪律兜，不是靠结构。
+///
+/// ⭐ 返回体里的 `agent_id` 是**这条记录的属主**，不是调用者。跨 agent 取时
+/// 靠它分辨是谁。
 ///
 /// ⭐ **不含结果正文** —— 要那个用 [`get_tool_call_with_result`]。
-pub fn get_tool_call(db: &Db, agent_id: &str, seq: i64) -> Result<Option<ToolCallRecord>, DbError> {
+pub fn get_tool_call(db: &Db, seq: i64) -> Result<Option<ToolCallRecord>, DbError> {
     db.with(|conn| {
         let row = conn
             .query_row(
                 "SELECT agent_id, turn_id, call_id, iter, name, arguments,
                         ok, elapsed_ms, detail, result_size, started_at
                    FROM chat_tool_call
-                  WHERE agent_id = ?1 AND seq = ?2",
-                params![agent_id, seq],
+                  WHERE seq = ?1",
+                params![seq],
                 |r| {
                     let ok: Option<i64> = r.get("ok")?;
                     Ok(ToolCallRecord {
@@ -3429,24 +3527,195 @@ mod tests {
         );
     }
 
-    /// ⭐⭐ **只看自己**：A 读不到 B 的流水。
+    /// ⭐⭐ **只看自己**（默认 scope）：`scanned` 只数自己那几笔。
+    ///
+    /// ⚠️ 2026-11-25 前这个测试叫 `agents_cannot_see_each_other`，后半还验了
+    /// 「拿 alice 名义读 bob 的 seq ⇒ 读不到」。那个断言在 #950 拍板后
+    /// **不再成立也不该成立**：`legion_audit` 支持 `scope: "all"` 之后，
+    /// 「跨 agent 读不到」已经不是不变量了（列表里就能拿到别人的 seq）。
+    ///
+    /// ⇒ 后半拆去了 `detail_takes_any_seq_and_reports_the_real_owner`，
+    /// 并且**换了个更硬的判据**：不是「读不到」，是「读到了、且属主写对了」。
+    /// 把一条安全闸门删掉而不给替代品，比一开始就没有它更糟。
     #[test]
-    fn agents_cannot_see_each_other() {
+    fn self_scope_sees_only_its_own() {
         let db = fresh();
         seed_tools(&db, "alice", 3);
         seed_tools(&db, "bob", 4);
 
         let a = list_tool_calls(&db, "alice", &ToolCallQuery::default()).unwrap();
         assert_eq!(a.status.scanned, 3, "alice 只有自己的 3 条");
+        assert_eq!(a.status.matched, 3, "没筛选 ⇒ matched 等于自己的总数");
+        assert!(
+            a.items.iter().all(|i| i.agent_id == "alice"),
+            "❌ 只看自己时混进了别人的行"
+        );
+    }
 
-        // 拿 alice 的名义去读 bob 的 seq ⇒ 读不到
+    /// ⭐⭐ `detail` 按 `seq` 取 —**任何agent的都能取到**，但属主必须写对。
+    ///
+    /// 判据不是「能取到就算过」（那只要不报错就绿），是
+    /// **`rec.agent_id == "bob"`** —— 实现在这里写成调用者就立刻红。
+    #[test]
+    fn detail_takes_any_seq_and_reports_the_real_owner() {
+        let db = fresh();
+        seed_tools(&db, "alice", 3);
+        seed_tools(&db, "bob", 4);
+
         let b_first = list_tool_calls(&db, "bob", &ToolCallQuery::default())
             .unwrap()
             .items[0]
             .seq;
+
+        let rec = get_tool_call(&db, b_first)
+            .unwrap()
+            .expect("按 seq 取时别人的流水也要能拿到（否则「谁删的」查不下去）");
+        assert_eq!(
+            rec.agent_id, "bob",
+            "❌ 属主写错了 —— 返回的必须是这条记录的 agent，不是调用者"
+        );
+    }
+
+    // ─────────────── #950：scope（self / 指定 agent / all）───────────────
+
+    /// ⭐⭐ `All` 能看到**每一个人**，且每行都带属主；`scanned` 变全库。
+    #[test]
+    fn all_scope_sees_every_agent_and_tags_each_row() {
+        let db = fresh();
+        seed_tools(&db, "alice", 3);
+        seed_tools(&db, "bob", 4);
+
+        let page =
+            list_tool_calls_scoped(&db, ToolCallScope::All, &ToolCallQuery::default()).unwrap();
+
+        assert_eq!(
+            page.status.scanned, 7,
+            "⚠️ 跨 agent 时 scanned 是**全库**总数，不是某个人的"
+        );
+        assert_eq!(page.status.matched, 7, "没筛选 ⇒ matched 也是全库");
+        assert_eq!(page.items.len(), 7, "两个 agent 的都要出来");
+
+        // 每行都得能说出「这是谁的」—— 这是 All 下的硬要求
+        for it in &page.items {
+            assert!(
+                it.agent_id == "alice" || it.agent_id == "bob",
+                "属主写错了：{:?}",
+                it.agent_id
+            );
+        }
+        let owners: std::collections::BTreeSet<&str> =
+            page.items.iter().map(|i| i.agent_id.as_str()).collect();
+        assert_eq!(
+            owners.len(),
+            2,
+            "❌ 两个 agent 都得出现，只剩一个说明筛选泄露了"
+        );
+    }
+
+    /// ⭐⭐⭐ `All` **不带任何筛选**，且**带 cursor** —— 这是全仓第一次跑到
+    /// `build_filter` 返回**空串**的那条路径。
+    ///
+    /// 没有 [`push_condition`] 的话，拼出来的 SQL 会是
+    /// `FROM chat_tool_call AND seq < ?1`（语法错误）—— 而 `Agent` 分支永远
+    /// 先塞一个 `agent_id = ?1` 挡在前面，所以**只测 self 的话它一直绿着**。
+    /// 这条测试的存在就是为了让那个坑当场现形。
+    #[test]
+    fn all_scope_pages_by_seq_without_gaps_or_repeats() {
+        let db = fresh();
+        seed_tools(&db, "alice", 5);
+        seed_tools(&db, "bob", 6);
+        seed_tools(&db, "t3", 6);
+
+        let mut seen: Vec<i64> = vec![];
+        let mut cursor = None;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds < 20, "翻页没收敛（死循环）");
+            let q = ToolCallQuery {
+                limit: Some(4),
+                cursor,
+                ..Default::default()
+            };
+            let page = list_tool_calls_scoped(&db, ToolCallScope::All, &q).unwrap();
+            assert_eq!(page.status.scanned, 17, "全库 17 条，跨页不变");
+            seen.extend(page.items.iter().map(|i| i.seq));
+            match page.next_cursor {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            seen.len(),
+            17,
+            "5+6+6 应当一条不多一条不少，实际 {}",
+            seen.len()
+        );
+        let mut uniq = seen.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(
+            uniq.len(),
+            17,
+            "❌ 跨 agent 翻页出现重复行 —— cursor 没定住"
+        );
         assert!(
-            get_tool_call(&db, "alice", b_first).unwrap().is_none(),
-            "❌ 越权读到了别人的工具流水"
+            seen.windows(2).all(|w| w[0] > w[1]),
+            "❌ 跨 agent 也必须严格 `seq DESC`（别改成 started_at）"
+        );
+    }
+
+    /// `All` + 筛选条件 + cursor：三个维度同时用。
+    #[test]
+    fn all_scope_with_a_filter_and_cursor_still_pages() {
+        let db = fresh();
+        seed_tools(&db, "alice", 6);
+        seed_tools(&db, "bob", 6);
+
+        let mut seen: Vec<i64> = vec![];
+        let mut cursor = None;
+        loop {
+            let q = ToolCallQuery {
+                name: Some("read".into()),
+                limit: Some(2),
+                cursor,
+                ..Default::default()
+            };
+            let page = list_tool_calls_scoped(&db, ToolCallScope::All, &q).unwrap();
+            // ⚠️ 两个数不能混：matched 是筛完的，scanned 是全库的
+            assert_eq!(page.status.matched, 6, "两个 agent 各 3 条 read");
+            assert_eq!(page.status.scanned, 12, "scanned 不受筛选影响");
+            seen.extend(page.items.iter().map(|i| i.seq));
+            match page.next_cursor {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+
+        assert_eq!(seen.len(), 6, "6 条 read 应当一条不少，实际 {}", seen.len());
+        let mut uniq = seen.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 6, "❌ 重复读");
+    }
+
+    /// `Agent` 分支：只看别人时，自己的不能混进来。
+    #[test]
+    fn agent_scope_pins_to_one_agent_and_ignores_others() {
+        let db = fresh();
+        seed_tools(&db, "alice", 3);
+        seed_tools(&db, "bob", 4);
+
+        let page =
+            list_tool_calls_scoped(&db, ToolCallScope::Agent("bob"), &ToolCallQuery::default())
+                .unwrap();
+
+        assert_eq!(page.status.scanned, 4, "只看 bob ⇒ scanned 数 bob 的 4 条");
+        assert_eq!(page.items.len(), 4);
+        assert!(
+            page.items.iter().all(|i| i.agent_id == "bob"),
+            "❌ 只看 bob 却混进了 alice 的行"
         );
     }
 
@@ -3469,7 +3738,7 @@ mod tests {
         assert_eq!(brief.args_size, big.len(), "原始大小要如实给");
 
         // ⭐ 详情一个字都不少
-        let full = get_tool_call(&db, "t1", brief.seq).unwrap().unwrap();
+        let full = get_tool_call(&db, brief.seq).unwrap().unwrap();
         assert_eq!(full.arguments, big, "详情必须是全文");
     }
 

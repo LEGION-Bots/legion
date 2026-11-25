@@ -101,7 +101,7 @@ fn find_call(db: &Db, agent: &str, name: &str) -> ToolCallRecord {
         .iter()
         .find(|i| i.name == name)
         .unwrap_or_else(|| panic!("该有一条 {name}"));
-    chat_log::get_tool_call(db, agent, item.seq)
+    chat_log::get_tool_call(db, item.seq)
         .unwrap()
         .expect("详情该能查到")
 }
