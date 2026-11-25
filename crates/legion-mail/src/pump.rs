@@ -41,8 +41,8 @@ use legion_core::db::Db;
 
 use crate::address::Address;
 use crate::deliver::{
-    mark_delivered_at, mark_failed_at, pack, who_has_mail, DeliverError, DeliveryPack,
-    DEFAULT_PACK_LIMIT,
+    mark_delivered_at, mark_failed_at, pack, settle_silent, who_has_mail, DeliverError,
+    DeliveryPack, DEFAULT_PACK_LIMIT,
 };
 use crate::id::{epoch_now, rfc3339};
 
@@ -120,6 +120,11 @@ pub struct TickReport {
     /// ⚠️ 这个数**不应该**再被读作「这个人没信」：没信的人压根不会进名单
     /// （名单是 [`who_has_mail`] 问库要的）。它现在是个异常信号。
     pub skipped_idle: usize,
+    /// 本次**静默送达**了多少行（`ack` / `over` / 串已关的信）。
+    ///
+    /// 这些信不该叫醒任何人，但**必须送达** —— 否则 `inbox` 永远读不到，
+    /// 收件人也就永远不知道「他说完了」。见 [`crate::deliver::settle_silent`]。
+    pub settled_silent: usize,
 }
 
 impl TickReport {
@@ -175,9 +180,21 @@ impl Pump {
     ) -> Result<TickReport, DeliverError> {
         let cfg = self.cfg.clone();
         let at = rfc3339(now_secs);
-        let mut report = TickReport::default();
 
-        // ⓪ 谁有信 —— **问库，不问调用方**（理由见 `who_has_mail` 的文档）
+        // ⓪-a 先把「不叫醒」的信静默送达（ack / over / 串已关）。
+        //
+        // ⚠️ 必须在 ⓪-b 之前：那些信不进唤醒名单（它们不该起 turn），
+        //    但得变成 `delivered` —— 否则 `inbox`（只读 delivered）永远看不到，
+        //    收件人也就永远不知道「他说完了」。
+        //
+        // 把这两件事写成一件（不叫醒 ⇒ 不投）的话，闸门装了白装：
+        // 对方下次醒来照样看不到那封 `over`，于是再回一封。
+        let mut report = TickReport {
+            settled_silent: settle_silent(db, now_secs)?,
+            ..Default::default()
+        };
+
+        // ⓪-b 谁有信 —— **问库，不问调用方**（理由见 `who_has_mail` 的文档）
         let addrs = who_has_mail(db, &at)?;
 
         for who in &addrs {

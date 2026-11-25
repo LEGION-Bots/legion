@@ -363,7 +363,55 @@ fn deferred_list_does_not_grow_silently() {
     );
 }
 
-/// `legion_show` / `legion_account` 必须在执行体里 —— 这两条是本 issue 补的。
+/// `send_msg` 的 schema 里必须有 `disposition`，且枚举四个值。
+///
+/// ## 为什么这条不能省
+///
+/// `guidance` 里写了「说完了就带 `over`」——它管的是**判断**：这一轮该不该收口。
+/// 但 `input_schema` 管的是**形状**：那个参数叫什么、能用哪几个值。
+///
+/// 缺了 schema 里那一块，agent 会知道「该收口」，然后写一个它自己编的参数名 ——
+/// 而工具层的反应是「不认识这个字段」（JSON 里多余字段被忽略）⇒ 静默退化成 `reply`。
+/// **声明、执行体、guidance 三处必须同时存在**，这是成对的东西里最容易被漏的一对。
+#[test]
+fn send_msg_schema_exposes_disposition() {
+    let home = std::env::temp_dir().join(format!("legion-coverage-{}", std::process::id()));
+    let set = legion_toolset(ToolDeps::new(full_scope(&home)));
+    let spec = set
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "send_msg")
+        .expect("send_msg 该在工具表里");
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&spec.parameters).expect("parameters 必须是合法 JSON");
+    let prop = schema
+        .get("properties")
+        .and_then(|p| p.get("disposition"))
+        .unwrap_or_else(|| panic!("schema 里没有 disposition —— agent 看不见这个参数：{schema}"));
+
+    let allowed: Vec<&str> = prop
+        .get("enum")
+        .and_then(|e| e.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    for want in ["reply", "ack", "over", "out"] {
+        assert!(
+            allowed.contains(&want),
+            "枚举缺 {want:?} —— agent 写不出来：{allowed:?}"
+        );
+    }
+
+    // ⚠️ 不能因为「反正有 enum」就不校验：写进 schema 的必须是真能落库的值。
+    //    这里对着库层的 `Disposition::parse` 反查一遍，两边不漂。
+    for v in &allowed {
+        assert!(
+            legion_mail::post::Disposition::parse(v).is_some(),
+            "schema 里的 {v:?} 库层不认识 —— 写进 schema 的每一个值都得能落库"
+        );
+    }
+}
+
 ///
 /// 上面那几条测试验的是「集合关系」，这条验的是**具体名字**：
 /// 万一有人把两条声明一起删了，集合关系反而「一致」（都少了），

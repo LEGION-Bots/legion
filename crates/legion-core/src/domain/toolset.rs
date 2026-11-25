@@ -200,6 +200,11 @@ impl PlatformToolset {
                         "in_reply_to": {
                             "type": "string",
                             "description": "回哪一封 —— 传那封信的 **完整 id**（投递摘要里给了）。"
+                        },
+                        "disposition": {
+                            "type": "string",
+                            "enum": ["reply", "ack", "over", "out"],
+                            "description": "这封要不要叫醒对方。不填则由邮局按结构推导（首发 / 回信带 to ⇒ reply；回信只 cc / bcc ⇒ ack）。\nreply = 我等你回（叫醒）；ack = 抄收，不用回；over = 我说完了，话筒还你（必须有 in_reply_to）；out = 这条串到此结，谁都不用再回。\n⚠️ 互回无限就靠这个停：你真不需要他再答了，就填 over。"
                         }
                     },
                     "required": ["to", "subject", "body"]

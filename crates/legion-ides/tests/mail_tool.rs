@@ -510,3 +510,223 @@ async fn pack_id_narrows_to_one_delivery() {
     assert_eq!(only["count"], 1, "pack_id 没筛住：{only}");
     assert_eq!(only["messages"][0]["subject"], "第二批", "{only}");
 }
+
+// ─────────────────────── disposition（无线电原语）───────────────────────
+//
+// 「两个 agent 会不会来回不停」不能靠**猜轮数**治 —— 那是把语义问题降级成计数。
+// 判据是「接下来该谁说」，由发件人声明。
+//
+// 这条链有三环，缺一环就等于没装闸：
+//
+// | 环 | 谁负责 | 漏了会怎样 |
+// |---|---|---|
+// | 写侧能表达 | `send_msg` 的 `disposition` 参数 | agent 想说「说完了」也说不出口 |
+// | 落库真生效 | `post` + 泵的过滤 | 字段落了、泵照样把人叫醒 |
+// | 读侧能看见 | `inbox` 的 `disposition` / `needs_reply` | 收到 `over` 看不出「不用回」，照样再回一封 |
+//
+// 上一轮我只做了中间一环（库里有、泵不叫醒），两头都没接 —— 写侧没有参数，
+// 读侧没有字段。它当时是绿的，因为没人从外面走过这条路。
+
+/// 首发不填 `disposition` ⇒ 推导成 `reply`，而且**返回里要说出来**。
+///
+/// ⚠️ 推导结果必须可见：agent 只写了 `to` / `subject` / `body`，
+/// 它不知道邮局给它判了哪一种。不说的话，「我这封到底会不会叫醒他」只能靠猜。
+#[tokio::test]
+async fn omitted_disposition_is_derived_and_reported() {
+    let me = scope("xiaoyue");
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "s", "body": "b"}),
+        )
+        .await,
+    );
+    assert_eq!(out["disposition"], "reply", "首发该推成 reply：{out}");
+    assert_eq!(out["wakes_recipient"], true, "{out}");
+    assert_eq!(out["closed_thread_now"], false, "{out}");
+}
+
+/// `over`（说完了、交还话筒）⇒ **不叫醒**，而且文案不能骗人。
+///
+/// ⚠️ 文案是这条测试的重点：如果仍然说「对方空闲时会收到摘要」，
+/// agent 会去等一个**永远不会来的回音** —— 那是假成功。
+#[tokio::test]
+async fn explicit_over_says_nobody_gets_woken() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    let first = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗"}),
+        )
+        .await,
+    );
+    let parent = first["message_id"].as_str().expect("有 id").to_string();
+
+    // ⚠️ 先把第一封（reply）投掉，否则它本来就在唤醒名单里，
+    //    断言就变成了「验别的信」。
+    let _ = deliver_all(&db, "ade@legion.local");
+
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "回",
+                "body": "就这样",
+                "in_reply_to": parent,
+                "disposition": "over",
+            }),
+        )
+        .await,
+    );
+
+    assert_eq!(out["disposition"], "over", "{out}");
+    assert_eq!(out["wakes_recipient"], false, "over 不该叫醒任何人：{out}");
+
+    let text = out["message"].as_str().expect("有文案");
+    assert!(
+        text.contains("不会叫醒"),
+        "文案得说清这封不会叫人 —— 否则 agent 会干等：{text}"
+    );
+    assert!(
+        !text.contains("对方空闲时才会收到"),
+        "❌ 这是 reply 的文案。over 的信不叫醒任何人：{text}"
+    );
+
+    // ⭐ 这条才是真闸门：**泵的入口**也不该把这个人算进来。
+    //    只验 `wakes_recipient: false` 是验我们自己的返回字段，
+    //    验不到「泵真会不会叫他」。
+    let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
+    assert!(
+        !roster.iter().any(|a| a.to_string() == "ade@legion.local"),
+        "over 的信进了泵的唤醒名单：{roster:?}"
+    );
+}
+
+/// `over` 没有父信 ⇒ 报错，**不落库**。
+///
+/// 没有话筒可交还 —— 允许它等于允许一个凭空的「我说完了」，
+/// 而收到的人不知道自己在等什么。
+#[tokio::test]
+async fn over_without_parent_is_rejected() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "s",
+                "body": "b",
+                "disposition": "over",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("over 没有 in_reply_to 应该报错");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("话筒"), "得说清为什么不行：{msg}");
+
+    assert_eq!(
+        legion_mail::read::queued_count(
+            &db,
+            &legion_mail::address::Address::parse("ade@legion.local").unwrap()
+        )
+        .expect("数排队"),
+        0,
+        "报错了就不该在库里留下一行"
+    );
+}
+
+/// 拼错的值 ⇒ 报错，**不默认成 reply**。
+///
+/// ⚠️ 默认成 reply 的代价不对称：agent 以为说完了，对方又一次被叫醒，
+/// 而两边日志都干净 —— 这正是「互回无限」本身。
+#[tokio::test]
+async fn unknown_disposition_is_rejected() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "s",
+                "body": "b",
+                "disposition": "overs",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("拼错的值应该报错");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("overs"), "得把收到的值回显出来：{msg}");
+    assert!(msg.contains("over"), "得告诉它能用哪些值：{msg}");
+
+    let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
+    assert!(roster.is_empty(), "报错了就什么都不该落库：{roster:?}");
+}
+
+/// 读侧：收到 `over` 的信，`needs_reply` 必须是 false。
+///
+/// 这条跟上面 `explicit_over_says_nobody_gets_woken` 是**成对**的：
+/// 一条守「对方不被叫醒」，一条守「他醒来自己查时能看出不用回」。
+/// 只做前者，手动打开 inbox 的人/agent 仍然会把 `over` 当成一句待回的话。
+#[tokio::test]
+async fn inbox_shows_disposition_and_needs_reply() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let ade = other_scope("ade", &db);
+
+    let first = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗"}),
+        )
+        .await,
+    );
+    let parent = first["message_id"].as_str().expect("有 id").to_string();
+
+    let _ = call(
+        &send_tool(&me),
+        serde_json::json!({
+            "to": ["ade@legion.local"],
+            "subject": "回",
+            "body": "就这样",
+            "in_reply_to": parent,
+            "disposition": "over",
+        }),
+    )
+    .await;
+
+    // ⚠️ 两件事分开做，因为这正是设计：
+    //    · reply 的信走货包（`deliver_all`）—— 它会叫醒人
+    //    · over 的信走静默送达（`settle_silent`）—— 不叫醒，但**必须送达**
+    //
+    //    第一版我把「不叫醒」实现成了「不投」，结果 over 的信永远停在 queued，
+    //    而 `inbox` 只读 delivered ⇒ 收件人永远看不到「他说完了」。
+    //    这条测试就是那时候红的。
+    let _ = deliver_all(&db, "ade@legion.local");
+    let settled =
+        legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs()).expect("静默送达");
+    assert_eq!(settled, 1, "应该只有那封 over 被静默送达（另一封已经投了）");
+
+    let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
+    let msgs = got["messages"].as_array().expect("有数组");
+    let over_one = msgs
+        .iter()
+        .find(|m| m["subject"] == "回")
+        .unwrap_or_else(|| panic!("没找到那封 over：{got}"));
+
+    assert_eq!(over_one["disposition"], "over", "{over_one}");
+    assert_eq!(over_one["needs_reply"], false, "{over_one}");
+
+    let ask = msgs
+        .iter()
+        .find(|m| m["subject"] == "问")
+        .expect("有那封问");
+    assert_eq!(ask["disposition"], "reply", "{ask}");
+    assert_eq!(ask["needs_reply"], true, "{ask}");
+}
