@@ -1798,6 +1798,27 @@ mod tests {
     ///
     /// 见 `fb_after_every_preceding_inherited_entry`（第六格）与
     /// `fb_inside_probed_but_not_first_is_still_checked`（第七格）。
+    ///
+    /// ## 🔴 第八格（er 独立枚举）：`fb` 正好是 `inherited[0]`，证据落在 `system` 的位置
+    ///
+    /// 这一格的取巧处：「继承段里在它前面的项」为空 ⇒ **只看继承段推不出门槛**。
+    /// 但越位后它被提到 `system` 首项之前，`/z` 从下标 0 退到 1 —— 值变了，
+    /// 可观测证据在 `system` 那一层，不在继承段。
+    ///
+    /// ```text
+    /// system = [/z]   inherited = [/a]   fallback = [/a]
+    ///
+    /// 合法  /z;/a      `/z` 在 0、`/a` 在 1
+    /// 越位  /a;/z      `/a` 被兜底层提到 0、`/z` 退到 1 ⇒ 值变了，旧判据返空
+    /// ```
+    ///
+    /// 按层精确算前驱**天然**覆盖它（它前面各层的**全部**项都进门槛）。
+    /// 实测：`22dd5a1` / `5a87f51` 两版都返空（红在「越位静默」这条断言上），
+    /// 现在返 `["/a"]`。
+    ///
+    /// ⚠️ 口径：本条判据在 800 组（可用 743）扫描里 `miss=0 fp=0`；
+    /// er 那个 315 组生成器上他报 `5a87f51` 漏 8 —— 两个生成器的空间不同，
+    /// 我没有在 `4d71610` 上重跑他那份扫描器，只逐个验了他的具体反例。
     fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
         // 按层精确算「该在 fb 前面的那些项」。
         //
@@ -2119,6 +2140,70 @@ mod tests {
             v.contains(&"/opt/homebrew/bin".to_string()),
             "越位但没点名 `/opt/homebrew/bin`：它在 probed 层第二项，被兜底层提到了 \
              `/usr/bin` 之前 ⇒ 位置真的变了。实得 {:?}",
+            v
+        );
+    }
+
+    /// 兜底项**正好是继承段第一项**、但前面还有 `system` 给了目录时，越位后的
+    /// 可观测证据落在 **`system` 的位置**上，而不在继承段的位置上。
+    ///
+    /// er 2026-11-26 10:30 独立枚举的这一族：`fb == inherited[0]` ⇒
+    /// 「继承段里在它前面的项」为空 ⇒ 只靠继承段推不出门槛；
+    /// 不把 `system` 整层补上，判据就返空。
+    ///
+    /// ```text
+    /// system = [/z]   inherited = [/a]   fallback = [/a]
+    ///
+    /// 合法  /z;/a      `/z` 在 0、`/a` 在 1
+    /// 越位  /a;/z      `/a` 被兜底层提到 0、`/z` 退到 1 ⇒ 值变了，旧判据返空
+    /// ```
+    ///
+    /// 负向验证（实测，同一探针换版本跑）：`22dd5a1` EXIT=101、`5a87f51` EXIT=101，
+    /// 两次都红在「越位静默」这条断言上；当前版本 EXIT=0。
+    ///
+    /// ⚠️ 前置断言不能省：两种层序合成值若相同，那就**不是**可观测 bug
+    /// （那种形状见 [`equals_start_mutation_is_invisible`]）。
+    #[test]
+    fn fb_at_inherited_head_still_checked_against_system_position() {
+        let sys_items = ["/z"];
+        let sys: Vec<String> = sys_items.iter().map(|s| s.to_string()).collect();
+        let inh_items = ["/a"];
+        let inh = join_path(&inh_items);
+        let fb: Vec<String> = ["/a"].iter().map(|s| s.to_string()).collect();
+
+        // 夹具自检：层数据必须真的切开（手拼 PATH_SEP 会让这个夹具静默变形）
+        assert_eq!(
+            split_path(&inh).collect::<Vec<_>>().join("|"),
+            inh_items.join("|"),
+            "夹具变形：`split_path(inherited)` 没按 PATH_SEP 切开（手拼分隔符了？）"
+        );
+
+        let good = merge_layers(None, &sys, &inh, &fb);
+        // 坏序：兜底段整段提到最前，其余层（system → inherited）按原序跟上
+        let mut merged = merge_paths("", &join_path(&fb));
+        merged = merge_paths(&merged, &join_path(&sys_items));
+        merged = merge_paths(&merged, &inh);
+        let bad = PathResolution {
+            value: merged,
+            probed: None,
+            system: sys.clone(),
+            inherited: inh.clone(),
+        };
+
+        assert_ne!(
+            good.value, bad.value,
+            "前置事实变了：两种层序合成值相同 ⇒ 不可观测，请重写本测试"
+        );
+        assert_eq!(
+            fallback_order_violations(&good, &fb),
+            Vec::<String>::new(),
+            "合法顺序被误报"
+        );
+        let v = fallback_order_violations(&bad, &fb);
+        assert!(
+            v.contains(&"/a".to_string()),
+            "越位但没点名 `/a`：它的位置由 `system` 那层推到 1，兜底越位把它提到 0 \
+             ⇒ 值真的变了。实得 {:?}",
             v
         );
     }
