@@ -186,16 +186,75 @@ def _startup_marker():
         f.write(f"{os.getpid()}\n")
 
 
+def _join_gate():
+    """⭐ 把「并发 vs 串行」变成**事件**判据，而不是耗时判据（#1001）。
+
+    ## 为什么不再用 sleep 造速差
+
+    以前（#314 批 1）是给每个 server 加 `LEGION_FIXTURE_STARTUP_DELAY_MS`，
+    再断言「两个各 400ms 的 server 总耗时 < 650ms」。那个判据在满载下**失效**：
+    实测并发 579–1091ms、串行 886–920ms，**区间互相穿过**（满载并发的最慢值
+    比空载串行的最快值还大），任何阈值都会在两头出错。详见 #1001。
+
+    ## 这个门闩怎么区分
+
+    每个进程启动后先往 `LEGION_FIXTURE_JOIN_DIR` 写一个以 pid 命名的 marker，
+    然后**轮询等目录里 marker 数 >= `LEGION_FIXTURE_JOIN_WAIT`** 才继续握手。
+
+    - **并发**：N 个进程几乎同时起，各自写 marker，各看到 N 个 ⇒ 都过关。
+    - **串行**：第一个起了就等人，第二个永远起不来（`start_all` 还没返回）
+      ⇒ 第一个等满超时后 `exit(1)` ⇒ 连接失败。
+
+    区分的是「**另一个进程存不存在**」这个**事件**（有/无），不是「快不快」这个
+    **度量** —— 负载推不动一个事件的有无。
+
+    ⚠️ 已知的一个假通过点：串行时第一个进程的 marker 会留在目录里，第二个起来
+    时数到 2 个就「立刻过关」。判据不受影响（串行下 `started.len() == 1`，照样
+    红），但**退化时这条测试会慢一个超时**。别把它读成「门闩没生效」。
+
+    三个 env 都不设 = 行为与以前完全一致（这个 fixture 被 6 个测试文件引用）。
+
+    ## 超时值为什么是 5 秒
+
+    两头都要卡住：
+    - **下界**：得让满载下两个 python 进程都能起来并写 marker（实测满载
+      CPU 96%、两个进程都在 1s 内写完）；
+    - **上界**：必须**小于** manager 侧的握手预算 `CONNECT_TIMEOUT_SECS = 30`
+      （`mcp/manager.rs`）。否则串行时会先撞 manager 的 30s 超时，红的那条
+      变成「connect 超时」而不是「门闩没等到第二个进程」—— 那又是另一条断言了。
+    5s 在中间，而且串行退化时也只多花 5s，不是 30s。
+    """
+    d = os.environ.get("LEGION_FIXTURE_JOIN_DIR")
+    if not d:
+        return
+    wait_for = int(os.environ.get("LEGION_FIXTURE_JOIN_WAIT", "2"))
+    timeout_ms = int(os.environ.get("LEGION_FIXTURE_JOIN_TIMEOUT_MS", "5000"))
+
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"{os.getpid()}.marker"), "w") as f:
+        f.write(f"{os.getpid()}\n")
+
+    seen = 0
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while True:
+        seen = sum(1 for x in os.listdir(d) if x.endswith(".marker"))
+        if seen >= wait_for:
+            log(f"[minimal] 门闩通过：目录里有 {seen} 个进程（要 {wait_for} 个）")
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+
+    log(
+        f"[minimal] ⚠️ 门闩超时：{timeout_ms}ms 内只看到 {seen} 个进程"
+        f"（要 {wait_for} 个）⇒ 这些 server 不是并发起来的，退出"
+    )
+    sys.exit(1)
+
+
 def main():
     _startup_marker()
-
-    # ⚠️ **只为测试用**：让「并发 vs 串行」能测出差别（#314 批 1）
-    #
-    # 不 sleep 的话内置/这个 fixture 都是毫秒级，串行和并发量不出差异，
-    # 那种测试就是假绿。给个可配的延迟，串行 2 个 ≈ 2×delay，并发 ≈ delay。
-    delay_ms = int(os.environ.get("LEGION_FIXTURE_STARTUP_DELAY_MS", "0"))
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
+    _join_gate()
 
     log("[minimal] 起来了，等握手")
     for line in sys.stdin:
