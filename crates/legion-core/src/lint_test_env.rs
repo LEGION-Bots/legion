@@ -49,7 +49,17 @@
 //!   测试写入**直接算违规**，哪怕没人 `env::var` 点名读它。
 //!   ⚠️ 登记要求「一定有前缀收窄」。真出现不过滤的遍历读（= 能读到一切），
 //!   登记不出来就红 —— 那时该改的是那段生产代码，不是闸门。
-//! - **跨 crate** 的污染不存在（各自一个进程），所以按 crate 分组算。
+//! - ⚠️ **读点是全仓并集，不是本 crate。**
+//!   原来这里写的是「跨 crate 的污染不存在（各自一个进程）」—— **那句是错的**：
+//!   `legion-ides` 的测试 binary 里跑的就是 `legion-core` 的代码（依赖方向
+//!   ides → core），那边测试写的 `TZ` 会直接生效在 `core/src/sensing.rs` 的
+//!   `env::var("TZ")` 上。2026-11-26 现场验过：同一个 `set_var("TZ", ..)` 写进
+//!   `legion-core/tests/` 立刻红，写进 `legion-ides/tests/` 则 16 绿 —— 差别只
+//!   在 crate 边界。
+//! - 但**遍历读的前缀仍然只算本 crate**：把前缀也全局化会让
+//!   `legion-ides/src/dgc_account.rs:2371/2389`（写 `IDES_BASE_URL` 验「它不生效」，
+//!   #487）变成违规，而那里的「改它」本身就是被测行为，只能进 `EXEMPT` ——
+//!   白名单归 review 人，所以先收窄、写在这里，不擅自全局化。
 //! - 本文件自身不参与扫描（下面的 `FIXTURE_*` 常量是给自检用的样本，
 //!   不排除的话会被自己抓成违规）。
 //! - ⚠️ **字符串字面量里出现的 `set_var(...)` 会被当成真代码。**
@@ -633,11 +643,36 @@ fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
 ///
 /// 只认带 `::` 的形式（`std::env::vars()` / `env::vars_os()`）：`foo.vars()` 那种
 /// 跟进程环境没关系，拿它当遍历读只会造假红。
+///
+/// ⚠️ 这条规则的**代价**：`use std::env::vars;` 之后写 `vars()`，行里就没有 `::vars()`
+/// 了 ⇒ 这个调用点看不见。2026-11-26 er 实测过（16/16 全绿），我也按代码结构确认
+/// 过：`contains("::vars()")` 不可能命中 `vars()`。
+/// 所以配套一条 [`遍历读不许起别名`]：别名 import 本身就直接红 —— 否则「把 env::vars
+/// 起个别名」就能把整个遍历读从闸门眼皮下拿走，而且是**改东西**而不是加东西才看得见。
 fn traversal_sites(masked: &str) -> Vec<usize> {
     masked
         .lines()
         .enumerate()
         .filter(|(_, l)| l.contains("::vars()") || l.contains("::vars_os()"))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// 把 `std::env::vars` **起别名**的行号（`use std::env::vars;` / `use std::env::{vars, ..};`）。
+///
+/// 为什么要它：[`traversal_sites`] 只认 `::vars()`，而别名之后调用点写作 `vars()`
+/// —— 行里没有 `::`，于是这个遍历读**整个从闸门眼皮下消失**。那不是「多报少报」
+/// 两可，是把已经收窄好的口径又开了个口子。
+///
+/// 判据就是「这行有 `use` + `env` + `vars`，但不是 `::vars()`」—— 剥注释之后扫，
+/// 所以文档里写别名不受影响。全仓 2026-11-26 实测 0 处，所以这条不改变当前判定。
+fn alias_import_sites(masked: &str) -> Vec<usize> {
+    masked
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            l.contains("use ") && l.contains("env") && l.contains("vars") && !l.contains("::vars()")
+        })
         .map(|(i, _)| i + 1)
         .collect()
 }
@@ -755,6 +790,8 @@ struct Report {
     /// 遍历读登记出问题：`(crate, file:line, 说明)`。
     ///
     /// 三类：新遍历点没登记 / 登记的 `const` 取不到 / 登记的遍历点已经不存在。
+    /// 第四类（2026-11-26）：把 `env::vars` 起别名 —— 调用点写作 `vars()`、行里没有
+    /// `::`，[`traversal_sites`] 看不见，等于整个遍历读从闸门眼皮下消失。
     traversal_problems: Vec<(String, String, String)>,
 }
 
@@ -774,6 +811,45 @@ fn scan_with(ignore_exempt: bool) -> Report {
     let mut report = Report::default();
     // 已经碰到过的**已登记**遍历点（用于「登记了但现在没了」的反向检）。
     let mut seen_registered: BTreeSet<&'static str> = BTreeSet::new();
+
+    // ⚠️ 2026-11-26：读点为什么是**全局**而不是本 crate。
+    //
+    // 被保护的东西是**进程环境**，它是进程级的；而依赖关系让它跨过 crate 边界：
+    // `legion-ides` 的测试 binary 里跑的就是 `legion-core` 的代码 —— 那边测试写的
+    // `TZ`，会直接生效在 `legion-core/src/sensing.rs` 的 `env::var("TZ")` 上。
+    //
+    // 原来每个 crate 只跟自己比交集，于是这种写入**整份看不见**。现场验过：
+    // 往 `crates/legion-ides/tests/hud_language.rs` 塞 `set_var("TZ", ..)`，
+    // 闸门 16 passed / 0 failed 全绿；同一个 `set_var` 写进 `legion-core/tests/`
+    // 就立刻红 —— 差别只在 crate 边界。
+    //
+    // 取**并集**而不是算依赖闭包，是故意的：并集是安全侧上近似（可能多报、绝不
+    // 漏报），而手写依赖表 / 半吊子 Cargo.toml 解析器都会**静默失准**，那种失准
+    // 和「全仓合规」长得一模一样。代价是可能多报一个「依赖不到它」的读点 —— 那时
+    // 改法是给它换名字或进 `EXEMPT`，不会变成假绿。
+    //
+    // 2026-11-26 量过：全仓测试区写到的 10 个变量里，**0 个**是跨 crate 才有人读的，
+    // 所以这个改动不改变今天的判定结果，只堵住以后的路。
+    let mut global_reads: BTreeSet<String> = BTreeSet::new();
+    // ⚠️ **遍历读的前缀仍然只算本 crate** —— 2026-11-26 实测后收窄的，理由不是省钱。
+    //
+    // 把前缀也全局化，立刻多出 2 条：`legion-ides/src/dgc_account.rs:2371/2389`
+    // 写 `IDES_BASE_URL`。A/B 验过，这 2 条**只**由跨 crate 前缀造成（把前缀并进
+    // 全局的红，把前缀留本 crate 的绿，字面量读全局不变）。
+    //
+    // 那两条写的意义恰恰是「验它**不生效**」（#487：云服务没给 base_url 时必须
+    // 明确报错、不许回退到本地环境变量）⇒ 属于「改它本身就是被测行为」，
+    // 按本文档的优先级只能进 `EXEMPT`。而**白名单归 review 人**（#1015 分工），
+    // 所以这里不擅自全局化，也不擅自加豁免。
+
+    // 每个 crate 的扫描中间结果，留给第二遍查写入。
+    // **前缀按 crate 带着走**（见上面那段）。
+    struct Pending {
+        name: String,
+        files: Vec<(String, String)>,
+        prefixes: Vec<String>,
+    }
+    let mut pending: Vec<Pending> = Vec::new();
 
     for (crate_name, files) in crate_files() {
         report.per_crate.push((crate_name.clone(), files.len()));
@@ -796,6 +872,17 @@ fn scan_with(ignore_exempt: bool) -> Report {
             }
             for line in traversal_sites(&masked) {
                 traversal.push((rel_path.clone(), line));
+            }
+            // 别名 import：调用点在后面写作 `vars()`，光看调用点抓不到 ⇒ 在这里拦。
+            for line in alias_import_sites(&masked) {
+                report.traversal_problems.push((
+                    crate_name.clone(),
+                    format!("{rel_path}:{line}"),
+                    "把 `env::vars` / `env::vars_os` 起了别名 —— 调用点会写成 `vars()`，\
+                     行里没有 `::`，闸门看不见这个遍历读。直接写 `std::env::vars()`，\
+                     别 import 进来"
+                        .to_string(),
+                ));
             }
             parsed.push((rel_path, masked));
         }
@@ -851,7 +938,24 @@ fn scan_with(ignore_exempt: bool) -> Report {
         // 合法环境变量名，但留着会让报错信息变脏）。
         prefixes.retain(|p| !p.starts_with('#'));
 
-        // 第二遍：测试区的写入点。名字解析不出来就进「未判定」，不静默忽略。
+        // 第一遍收尾：本 crate 的读点并进全局集合；**前缀不并**（见上面那段）。
+        global_reads.append(&mut reads);
+        pending.push(Pending {
+            name: crate_name,
+            files: parsed,
+            prefixes,
+        });
+    }
+
+    // 第二遍：**所有** crate 的测试区写入点，统一用全局读点判。名字解析不出来就进
+    // 「未判定」，不静默忽略。
+    for Pending {
+        name: crate_name,
+        files: parsed,
+        prefixes,
+        ..
+    } in pending
+    {
         //
         // 例外：集成测试文件 = **独立进程**，只要里面只有一个测试项就天然串行，
         // 谁也污染不到 —— 那正是 `spawn_path_e2e.rs` 2026-11-05 学到的做法
@@ -875,7 +979,7 @@ fn scan_with(ignore_exempt: bool) -> Report {
                     ));
                     continue;
                 };
-                if is_violation(&var, &reads, &prefixes)
+                if is_violation(&var, &global_reads, &prefixes)
                     && (ignore_exempt || !exempted(&w.file, &var))
                 {
                     report.violations.push((
@@ -1305,6 +1409,41 @@ fn 遍历读必须逐点登记() {
             .map(|(c, at, why)| format!("  · [{c}] {at}\n      {why}"))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// 别名 import 必须被拦。四个方向都验：
+///
+/// `use std::env::vars;` 之后调用点写作 `vars()`，行里没有 `::` ——
+/// [`traversal_sites`] **看不见它**（这正是起别名的代价）。所以别名本身就得红，
+/// 否则「把 `env::vars` 起个别名」就能把整个遍历读从闸门眼皮下拿走，
+/// 而且这是**改东西**而不是加东西才看得见（er 在 review #1041 里实测过：
+/// 别名版 16/16 全绿，字面版立刻红）。
+#[test]
+fn 遍历读不许起别名() {
+    // ① 别名要被抓到，而且同一行里调用点确实看不见（自证这条闸门为什么必须存在）。
+    let aliased = strip_comments("fn a() { use std::env::vars; let n = vars().count(); }");
+    assert_eq!(alias_import_sites(&aliased).len(), 1, "起别名没被抓到");
+    assert_eq!(
+        traversal_sites(&aliased).len(),
+        0,
+        "起别名之后遍历点仍被抓到 —— 那这条闸门就不需要了，样本也不对"
+    );
+
+    // ② 正常写法不能被误报（否则大家会去加 #[allow]，闸门就废了）。
+    let clean = strip_comments("fn a() { let n = std::env::vars().count(); }");
+    assert_eq!(alias_import_sites(&clean).len(), 0, "正常写法被误报");
+
+    // ③ 花括号形式同样算别名（`{vars, vars_os}` 两个名字都进来了）。
+    let braced = strip_comments("use std::env::{vars, vars_os};");
+    assert_eq!(alias_import_sites(&braced).len(), 1, "花括号形式没被抓到");
+
+    // ④ 注释里写别名不能被当成代码（剥注释之后应当什么都不剩）。
+    let commented = strip_comments("// use std::env::vars;\nfn a() {}");
+    assert_eq!(
+        alias_import_sites(&commented).len(),
+        0,
+        "注释里的别名被当成代码"
     );
 }
 
