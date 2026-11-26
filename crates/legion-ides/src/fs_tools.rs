@@ -1915,6 +1915,13 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 
 /// git 提交签名要注入的四个环境变量（issue #518）。
 ///
+/// ⚠️ **本注释里的输出对照块全都标了 `text`：不参与编译，也没有任何测试在守它们。**
+/// 它们是手核的（每条真跑过一遍才写进来），但**改了下面这段逻辑不会变红**——
+/// 那 6 块曾经是 doctest，CI 会编它们；改成 text 之后 CI 一眼都不看。
+/// 动了 git 身份 / 凭据作用域这块，请回来把这 6 块重跑一遍。
+/// 另：`cargo test -p legion-ides --doc` 现在的输出是 `0 passed; 2 ignored`——
+/// **零执行**。它绿不构成任何证据。
+///
 /// # 它解决什么
 ///
 /// 这台机器上 `git config` 三级（system / global / local）**全空**，
