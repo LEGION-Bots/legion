@@ -472,14 +472,59 @@ fn is_test_file(rel_path: &str) -> bool {
 /// 从来没被误跳过）。
 ///
 /// ⇒ 判据换成「任何带 `test` 的注解」（超集，偏保守：多算 = 多扫，漏算才是洞）。
+///
+/// ⚠️ 2026-11-26 改第二轮（hemo 在 #1038 review 里点的，分工到「谁被豁免」这一侧）：
+/// 判据从「逐**行**」换成「逐**注解组**」。
+///
+/// 逐行版被格式骗过去 —— 这一行
+///
+/// ```ignore
+/// #[cfg(test)] mod x { #[test] fn t() { … } }
+/// ```
+///
+/// 以 `#[cfg(test` 开头，被排除条件吞掉，里面的 `#[test]` 一个都不数 ⇒
+/// `test_count` 返回 0 ⇒ 「单测试 ⇒ 天然串行」放行 ⇒ 整份文件跳过。
+/// 这是我验自己补丁时撞到的：写成一行时闸门**绿**，拆成多行才红。
+///
+/// 新判据：`#[` 起头、括号内配对、`]` 收尾 = 一组。每组去掉尾部 `(...)`
+/// 之后看头 —— `cfg` / `cfg_attr` 开头不算（条件编译不是测试项），含 `test` 的算
+/// （`#[test]` / `#[tokio::test]` / `#[rstest]` / `#[test_case(…)]`）。
+///
+/// 全仓实测（67 个 `tests/*.rs`）：新旧规则**逐个文件完全一致**，0 个文件变化
+/// ⇒ 收紧零代价，只是把单行写法的洞补上。
 fn test_count(masked: &str) -> usize {
-    masked
-        .lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("#[") && !t.starts_with("#[cfg(test") && t.contains("test")
-        })
-        .count()
+    let b = masked.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] != b'#' || b[i + 1] != b'[' {
+            i += 1;
+            continue;
+        }
+        // 这一组的结尾 `]`；`(` `{` 让深度加一，`)` `}` 减一。
+        let start = i + 2;
+        let mut depth = 0i32;
+        let mut j = start;
+        while j < b.len() {
+            match b[j] {
+                b'(' | b'{' => depth += 1,
+                b')' | b'}' => depth -= 1,
+                b']' if depth <= 0 => break,
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            break; // 没闭合，不往下猜（剩下的当看不见，比编一个数诚实）
+        }
+        let inner = &masked[start..j];
+        let head = inner.split('(').next().unwrap_or("").trim();
+        if !head.starts_with("cfg") && inner.contains("test") {
+            n += 1;
+        }
+        i = j + 1;
+    }
+    n
 }
 
 /// 这个 `.rs` 是不是**独立测试 target 的 crate root**。
@@ -1386,5 +1431,46 @@ fn 只有独立进程的测试文件才配单测试豁免() {
     assert!(
         !exempt_as_single_test("crates/legion-core/src/foo_tests.rs", ""),
         "`*_tests.rs` 不是集成测试 target，不能靠豁免绕过扫描"
+    );
+}
+
+/// **把两个测试压成一行也要数到 2** —— 逐行的判据会被这种写法骗过去。
+///
+/// 这一行以 `#[cfg(test` 开头，逐行版把整行排除、里面的 `#[test]` 一个都不数
+/// ⇒ `test_count` 返回 0 ⇒ 「单测试 ⇒ 天然串行」放行 ⇒ 整份文件跳过。
+/// 拆成多行时会红、写成一行时绿 —— **格式把判据骗过去**，而绿的形态和「一切正常」
+/// 一模一样。这是我验自己补丁时撞到的真事，所以留成常驻样本，不是一次性注入。
+#[test]
+fn 压成一行的测试项也要数清() {
+    let one_line = "#[cfg(test)] mod x { #[test] fn a() {} #[test] fn b() {} }\n";
+    let two_line = "#[test]\nfn a() {}\n#[test]\nfn b() {}\n";
+
+    assert_eq!(
+        test_count(&strip_comments(one_line)),
+        2,
+        "一行里的两个 `#[test]` 都要数到（逐行判据会数出 0）"
+    );
+    assert_eq!(
+        test_count(&strip_comments(one_line)),
+        test_count(&strip_comments(two_line)),
+        "同一份代码的两种排版必须得同一个数 —— 否则判据是被格式决定的，不是被内容决定的"
+    );
+
+    // 单行的 tokio 测试也一样
+    let tokio_one = "#[cfg(test)] mod x { #[tokio::test] async fn a() {} }\n";
+    assert_eq!(test_count(&strip_comments(tokio_one)), 1);
+
+    // `#[cfg(test)]` 自己**不**占一格（它是条件编译，不是测试项）
+    assert_eq!(
+        test_count(&strip_comments("#[cfg(test)]\nmod x {}\n")),
+        0,
+        "`#[cfg(test)]` 加了组级判据也不能被当成一个测试项（否则把 0 测试的文件数成 1）"
+    );
+
+    // 嵌套括号的 cfg 同样不算
+    assert_eq!(
+        test_count(&strip_comments("#[cfg(all(unix, test))]\nfn f() {}\n")),
+        0,
+        "`cfg(...)` 里含 test 也不能算测试项"
     );
 }
