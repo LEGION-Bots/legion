@@ -2754,6 +2754,40 @@ const IMG_WEBP_PREFIX: &str = "data:image/webp;base64,";
 ///    全表一次读进内存峰值会到几十 MB（真库实测 481 张 / 57 MB base64）。
 const IMG_BATCH: usize = 20;
 
+/// 抓候选行的 SQL —— 单独提成常量是为了让它**可被测试直接跑**。
+///
+/// ⚠️ 必须用 **GLOB 而不是 LIKE**。
+///
+/// SQLite 的 `LIKE` 对 ASCII **不区分大小写**（实测
+/// `parts LIKE '%DATA:IMAGE/PNG;BASE64,%'` 同样命中 381 行），
+/// 而 [`shrink_parts`] 里的 `find(IMG_PNG_PREFIX)` 是**区分**的。
+/// 两者不一致的后果是**完全静默**：这种行被 SQL 每批都选中、
+/// 被 Rust 永不转换、也不计入 `images_failed`（连日志都没有）。
+/// `GLOB` 区分大小写，两边谓词才是同一件事。
+///
+/// ⚠️ `role = 'user'` 是个**前提**，不是过滤优化：
+/// 真库 381 行带图消息全在 `role='user'`（`content` 里那 28 处
+/// png 前缀是 tool 回显的文本，不是真图，合计 11.9 KB）。
+/// 哪天工具结果里出现真截图，它压不到 —— 这条前提变了要回来改。
+const IMG_CANDIDATES_SQL: &str = "SELECT turn_seq, seq, parts FROM chat_message \
+      WHERE role = 'user' \
+        AND parts GLOB '*data:image/png;base64,*' \
+        AND (turn_seq, seq) > (?1, ?2) \
+      ORDER BY turn_seq, seq \
+      LIMIT ?3";
+
+/// 转出来的 WebP 在**库里实际占的长度**是不是真的更小？
+///
+/// 治理的量是 base64 字符串长度（`4*ceil(n/3)`），不是二进制长度 ——
+/// `n = 3k+1` 与 `n = 3k+2` 编码后**同长**，只比二进制会放过
+/// 「二进制小了、base64 一样长」的情况（白写一次库、`images_converted` 虚高 1）。
+///
+/// 抽成纯函数是为了能直接测两边边界（见 `webp_b64_is_smaller_boundaries`）。
+fn webp_b64_is_smaller(new_raw_len: usize, orig_b64_len: usize) -> bool {
+    let b64_len = |n: usize| n.div_ceil(3) * 4;
+    b64_len(new_raw_len) < orig_b64_len
+}
+
 /// 关掉图片压缩的环境变量（设成 `0` / `off` / `false` / 空 都算关闭）。
 ///
 /// ⚠️ 留这个开关是**给自己留退路**：这是往用户数据里写东西的动作，
@@ -2851,7 +2885,14 @@ fn transcode_png_b64(b64: &str) -> Transcode {
 
     // ⚠️ **必须**有这条：真库里有 2 张转完变大（最差 1.223 倍）。
     //    不判就会把用户的图改大 —— 空间治理做出负收益。
-    if buf.len() >= raw.len() {
+    //
+    // ⚠️ 比的是 **base64 长度**，不是二进制长度。
+    //    真正被治理的量是库里存的那个 base64 字符串（长度 `4*ceil(n/3)`）。
+    //    `n = 3k+1` 与 `n = 3k+2` 编码后**同长** ⇒ 只比二进制度量会放过
+    //    「二进制小了、base64 一样长」的情况，结果是白写一次库、
+    //    `images_converted` 虚高 1。今天真库 0 张命中，但判据本身要对。
+    //    （er review 20446 提的；他用 481 张实测最小节省 112 字符、零收益 0 张。）
+    if !webp_b64_is_smaller(buf.len(), b64.len()) {
         return Transcode::NotSmaller;
     }
 
@@ -2948,14 +2989,7 @@ pub fn shrink_images(db: &Db) -> Result<ImageShrinkStats, DbError> {
     loop {
         // ① 只读地抓一批候选
         let batch: Vec<(i64, i64, String)> = db.with(|conn| {
-            let mut st = conn.prepare(
-                "SELECT turn_seq, seq, parts FROM chat_message \
-                  WHERE role = 'user' \
-                    AND parts LIKE '%data:image/png;base64,%' \
-                    AND (turn_seq, seq) > (?1, ?2) \
-                  ORDER BY turn_seq, seq \
-                  LIMIT ?3",
-            )?;
+            let mut st = conn.prepare(IMG_CANDIDATES_SQL)?;
             let rows = st.query_map(params![cursor.0, cursor.1, IMG_BATCH as i64], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -7214,5 +7248,107 @@ mod tool_ttl_tests {
                 );
             }
         }
+    }
+
+    /// ⚠️ 缺格 3：**没有任何一条测试看 SQL 谓词与 Rust 谓词是不是同一件事**。
+    ///
+    /// SQLite 的 `LIKE` 对 ASCII **不区分大小写**，而 `shrink_parts` 里的
+    /// `find(IMG_PNG_PREFIX)` 区分大小写。两者不一致时，大写前缀的行会被
+    /// SQL 每批都选中、被 Rust 永不转换、也不计入 `images_failed` —— **完全静默**。
+    ///
+    /// 这条跑的是产品真正用的 [`IMG_CANDIDATES_SQL`]（不是另手写一份），
+    /// 并用 LIKE 版做**正对照**：少了它，「GLOB 只命中 1 行」在夹具造错时也成立。
+    #[test]
+    fn images_sql_predicate_is_case_sensitive_like_rust() {
+        let db = db();
+        append_turn(&db, &turn_with_image("t-lower", &png_url_with(40))).unwrap();
+        let upper =
+            png_url_with(120).replacen("data:image/png;base64,", "DATA:IMAGE/PNG;BASE64,", 1);
+        append_turn(&db, &turn_with_image("t-upper", &upper)).unwrap();
+
+        let (glob_n, like_n): (i64, i64) = db
+            .with(|c| {
+                Ok((
+                    c.query_row(
+                        "SELECT COUNT(*) FROM chat_message \
+                          WHERE parts GLOB '*data:image/png;base64,*'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                    c.query_row(
+                        "SELECT COUNT(*) FROM chat_message \
+                          WHERE parts LIKE '%data:image/png;base64,%'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+
+        // ⭐ 正对照：LIKE 真的把大写那行也算进去（= 两者确实不是一回事）。
+        assert_eq!(
+            like_n, 2,
+            "前提失效：LIKE 没命中大写那行，「LIKE 有 bug」根本没被验到"
+        );
+        // ⭐ GLOB 与 Rust 的 find() 同为区分大小写。
+        assert_eq!(glob_n, 1, "GLOB 谓词也不区分大小写？两边还是不一致");
+        // ⭐ 产品代码真的在用这个常量（否则上面验的是测试自己写的 SQL）。
+        assert!(
+            IMG_CANDIDATES_SQL.contains("GLOB '*data:image/png;base64,*'"),
+            "产品 SQL 没走 GLOB：{IMG_CANDIDATES_SQL}"
+        );
+    }
+
+    /// 大写前缀的行：产品不该改它（Rust 认不出）、也不该把它算进失败（它压根不是候选）。
+    #[test]
+    fn images_leaves_uppercase_prefix_untouched() {
+        let db = db();
+        append_turn(&db, &turn_with_image("t-ok", &png_url_with(40))).unwrap();
+        let upper =
+            png_url_with(120).replacen("data:image/png;base64,", "DATA:IMAGE/PNG;BASE64,", 1);
+        append_turn(&db, &turn_with_image("t-upper", &upper)).unwrap();
+
+        let st = shrink_images(&db).unwrap();
+        assert_eq!(st.images_converted, 1, "只该转小写那张：{st:?}");
+        assert_eq!(st.images_failed, 0, "大写前缀不该算失败：{st:?}");
+
+        let got = get_turn(&db, "t-upper").unwrap().unwrap();
+        let url = match &got.messages[0].parts[0] {
+            crate::domain::chat::ChatPart::Image { url } => url.clone(),
+            _ => panic!("不是图片"),
+        };
+        assert_eq!(url, upper, "大写前缀的行被改动了");
+    }
+
+    /// ⚠️ 缺格 4：`NotSmaller` 判据原来比的是**二进制长度**，
+    /// 而治理的量是 base64 长度（`4*ceil(n/3)`）。
+    /// `n = 3k+1` 与 `n = 3k+2` 编码后**同长**。
+    #[test]
+    fn webp_b64_is_smaller_boundaries() {
+        // ① 真省：b64_len(100)=136 < 140
+        assert!(webp_b64_is_smaller(100, 140), "136 < 140 应该算更小");
+        // ② 同长：136 == 136 → 不划算（否则白写一次库）
+        assert!(!webp_b64_is_smaller(100, 136), "136 == 136 不该算更小");
+
+        // ③ ⭐ 关键格：原图 raw=101、新图 raw=100。
+        //    二进制确实小了 1 字节，但 b64_len 两者都是 136 ⇒ 库里一样长。
+        let new_raw = 100usize;
+        let orig_raw = 101usize;
+        let b64_of_101 = orig_raw.div_ceil(3) * 4;
+        let b64_of_100 = new_raw.div_ceil(3) * 4;
+        assert_eq!(
+            b64_of_101, b64_of_100,
+            "前提失效：这两个本该在 base64 上同长（{b64_of_100} vs {b64_of_101}）"
+        );
+        // 前提：二进制真的变小了（用表达式而不是字面量，否则 clippy 会报 always-true）
+        assert_eq!(
+            orig_raw.saturating_sub(new_raw),
+            1,
+            "前提失效：二进制并没有变小"
+        );
+        assert!(
+            !webp_b64_is_smaller(new_raw, b64_of_101),
+            "二进制小了 1 字节但 base64 一样长 —— 不该白写一次库"
+        );
     }
 }
