@@ -1635,6 +1635,29 @@ fn init_db() -> Result<Db, String> {
     //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
     //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
     legion_core::chat_log::migrate(&db).map_err(|e| format!("chat 迁移失败：{e}"))?;
+
+    // ⭐ 工具历史的 TTL（#1064）。桌面没有 cron ⇒ 启动时做一次（同 `logging` 的判据）。
+    //
+    // ⚠️ **必须在 `chat_log::migrate` 之后**：v7 在迁移里把 `tool_calls` 瘦成指针。
+    //    在它之前跑 TTL 会让「立墓碑」那一步空转 —— 消息里还带着 `arguments`，
+    //    等到流水被删掉之后才轮到读路径踩空。
+    //
+    // ⚠️ 失败**不拦启动**：清理是维护动作，不是启动的前置条件。
+    //    （反例：盘满了、库锁住了 —— 那些情况下把人拦在启动外面更糟。）
+    //
+    // ⚠️ 删了东西就要**说出来**（eprintln）：这是用户数据，不能静默。
+    //    什么都没删时保持安静（跟 `logging` 的 `Ok(0) => {}` 同口径）。
+    match legion_core::chat_log::prune_tool_history_on_startup(&db) {
+        Ok(None) => eprintln!(
+            "[legion] 工具历史 TTL 关闭（LEGION_TOOL_KEEP_DAYS 设成了关闭值）"
+        ),
+        Ok(Some((_, st))) if st.is_empty() => {}
+        Ok(Some((days, st))) => eprintln!(
+            "[legion] 工具历史 TTL {days} 天：删流水 {} 条 / 参数立碑 {} 条 / 结果立碑 {} 条（cutoff {}）",
+            st.tool_calls_deleted, st.messages_marked, st.results_tombstoned, st.cutoff
+        ),
+        Err(e) => eprintln!("[legion] 工具历史 TTL 清理失败（不影响启动）：{e}"),
+    }
     // ⭐ 传呼中心的四张表（#817）。
     //
     // ⚠️ 跟上面 chat_log 完全是同一个坑：忘了这行**不会立刻报错** ——
