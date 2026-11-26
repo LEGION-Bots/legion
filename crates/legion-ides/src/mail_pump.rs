@@ -148,6 +148,24 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
                                     "有人有信却没打包成功 —— 检查是否有第二个泵在跑"
                                 );
                             }
+                            // ⚠️ 保留期（默认关着）。烧掉的东西是**不可逆**的，
+                            //    所以只在本轮真动了东西时说一句 —— 每小时一条「扫了、什么都没烧」
+                            //    会把日志淹掉，而淹掉的日志等于没日志。
+                            if let Some(b) = &report.burned {
+                                if !b.is_noop() || b.capped {
+                                    tracing::info!(
+                                        bodies = b.bodies_gone,
+                                        attachments = b.attachments_gone,
+                                        capped = b.capped,
+                                        "保留期：烧到了一批到期的正文"
+                                    );
+                                }
+                            }
+                            // ⚠️ 清扫失败**不影响投递**（泵里已将它降级为字段），
+                            //    但也不能静默：烧不掉 = 别人的话在库里多躺一天。
+                            if let Some(e) = &report.burn_error {
+                                tracing::warn!(err = %e, "保留期清扫失败（这一轮没烧成，下一轮再试）");
+                            }
                         }
                         // ⚠️ **不 break**。线程死掉的话，之后谁都不再被叫，
                         //    而界面上完全看不出异常（这正是最坏的那类失败）。

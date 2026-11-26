@@ -108,6 +108,7 @@ fn cfg() -> PumpConfig {
         cooldown_secs: 8,
         pack_limit: 20,
         retry_after_secs: 60,
+        retention: legion_mail::retention::RetentionConfig::default(),
     }
 }
 
@@ -496,4 +497,138 @@ fn settle_silent_never_touches_backed_off_rows() {
     let (state, next_try) = row_of(&db, &over_id);
     assert_eq!(state, "queued", "退避中的 over 不该被改成 delivered");
     assert!(next_try.is_some(), "退避记录不该被抹掉");
+}
+
+// ─────────────────── ⓪ 保留期挂在这一轮 tick 上 ───────────────────
+
+fn cfg_with_retention(ttl_days: i64) -> PumpConfig {
+    PumpConfig {
+        retention: legion_mail::retention::RetentionConfig {
+            body_ttl_secs: Some(ttl_days * 86_400),
+            // ⚠️ 0 = 不节流：测试要每一轮都真扫，不然「第二次 tick 扫没扫」验不了
+            sweep_every_secs: 0,
+            ..Default::default()
+        },
+        ..cfg()
+    }
+}
+
+fn created_at(db: &Db, message_id: &str) -> String {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT created_at FROM mail_message WHERE id = ?1",
+            params![message_id],
+            |r| r.get::<_, String>(0),
+        )?)
+    })
+    .unwrap()
+}
+
+/// 把信做旧到 T0 之前的某一天
+fn age_to(db: &Db, message_id: &str, secs: i64) {
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE mail_message SET created_at = ?2 WHERE id = ?1",
+            params![message_id, legion_mail::id::rfc3339(secs)],
+        )?)
+    })
+    .unwrap();
+}
+
+fn mark_row_delivered(db: &Db, message_id: &str) {
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE mail_recipient SET state = 'delivered' WHERE message_id = ?1",
+            params![message_id],
+        )?)
+    })
+    .unwrap();
+}
+
+#[test]
+fn tick_会把到期的正文烧掉() {
+    let db = fresh();
+    let id = mail_to(&db, "ade@legion.local", "一封很老的信");
+    age_to(&db, &id, T0 - 400 * 86_400);
+    mark_row_delivered(&db, &id);
+
+    let mut pump = Pump::new(cfg_with_retention(30));
+    let r = pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
+
+    let burned = r.burned.clone().expect("配了天数 ⇒ 这一轮该扫");
+    assert_eq!(burned.bodies_gone, 1, "{r:?}");
+    assert_eq!(r.burn_error, None);
+    // 「烧了」的判据看库，不看返回值
+    let storage: String = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT body_storage FROM mail_message WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(storage, "gone");
+}
+
+#[test]
+fn 没配保留期时_tick_连扫都不扫() {
+    let db = fresh();
+    let id = mail_to(&db, "ade@legion.local", "一封很老的信");
+    age_to(&db, &id, T0 - 400 * 86_400);
+    mark_row_delivered(&db, &id);
+
+    // `cfg()` = 默认配置 ⇒ retention 全 None
+    let mut pump = Pump::new(cfg());
+    let r = pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
+
+    assert_eq!(r.burned, None, "没配天数 ⇒ 连 SQL 都不该发");
+    assert_eq!(r.burn_error, None);
+    let (storage, text) = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT body_storage, body_text FROM mail_message WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(storage, "inline", "没配天数 ⇒ 一个字都不能烧");
+    assert!(text.is_some());
+    assert!(!created_at(&db, &id).is_empty(), "信还在");
+}
+
+/// ⚠️ **清扫失败不许挡住投递**。
+///
+/// 判断方向：烧不掉 ⇒ 正文留着，信照投。
+/// 反过来的话，一个坏掉的清扫器会变成「邮局的信全不投」——
+/// 家务活把主路堵住，是最不该发生的事。
+#[test]
+fn 清扫失败不挡住这一轮的投递() {
+    let db = fresh();
+
+    // 一封老的（可烧）
+    let old = mail_to(&db, "ade@legion.local", "老信");
+    age_to(&db, &old, T0 - 400 * 86_400);
+    mark_row_delivered(&db, &old);
+
+    // 一封新的（待投）
+    let fresh_one = mail_to(&db, "ade@legion.local", "新信");
+
+    // 外科手术式地让「更新 body_storage」必失败 —— 只坏清扫，不坏投递
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "CREATE TRIGGER no_burn BEFORE UPDATE OF body_storage ON mail_message
+             BEGIN SELECT RAISE(ABORT, '清扫被测试挡住'); END;",
+        )?)
+    })
+    .unwrap();
+
+    let mut pump = Pump::new(cfg_with_retention(30));
+    let r = pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
+
+    assert!(r.burn_error.is_some(), "清扫失败要看得见：{r:?}");
+    assert!(r.burned.is_none(), "没扫成就不该给一份「扫过了」的报告");
+    assert_eq!(r.delivered_count(), 1, "⚠️ 这一轮的投递必须照常：{r:?}");
+    assert_eq!(row_of(&db, &fresh_one).0, "delivered");
 }
