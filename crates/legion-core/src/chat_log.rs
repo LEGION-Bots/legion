@@ -45,9 +45,9 @@
 
 use super::db::{Db, DbError};
 use super::domain::chat::{
-    conclusion_of, AuditStatus, ChatMessage, ChatOrigin, ChatRole, ChatTurn, ChatTurnBrief,
-    ChatTurnEnd, OkFilter, ReplyFinish, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
-    ToolCallWithResult, TurnQuery,
+    conclusion_of, AuditStatus, ChatMessage, ChatOrigin, ChatRole, ChatToolCall, ChatTurn,
+    ChatTurnBrief, ChatTurnEnd, OkFilter, ReplyFinish, ToolCallBrief, ToolCallPage, ToolCallQuery,
+    ToolCallRecord, ToolCallWithResult, TurnQuery,
 };
 use chrono::{DateTime, Local, NaiveDate};
 use rusqlite::{params, OptionalExtension, Row};
@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// 审计列表里 `args_preview` 最多留多少**字节**。
 ///
@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS chat_message (
     parts        TEXT,
     reasoning    TEXT,
     -- JSON 数组；NULL = 没调工具
+    -- ⚠️ v7 起**只存指针**（只留 id 和 name 两个字段），`arguments` 在
+    --    `chat_tool_call.arguments` 里（同一份数据，不存两遍）。
+    --    读的时候由 [`TOOL_CALLS_EXPR`] join 回来 —— 消费方（`ChatMessage`）看不到差别。
     tool_calls   TEXT,
     tool_call_id TEXT,
     PRIMARY KEY (turn_seq, seq)
@@ -376,7 +379,73 @@ CREATE INDEX IF NOT EXISTS idx_chat_message_tool_call
     ON chat_message(tool_call_id);
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
+/// v7：`chat_message.tool_calls` 只留 `[{"id":…,"name":…}]`，`arguments` 去重。
+///
+/// ## 为什么要去重（真库实测，2026-11-26，275.7 MB / 12 天数据）
+///
+/// | 列 | 实测 |
+/// |---|---|
+/// | `chat_message.tool_calls` | 28.8 MB |
+/// | `chat_tool_call.arguments` | 24.8 MB |
+///
+/// 两边是**同一份数据**，按 `call_id` join 后 33,841 条**全部逐字节相同**
+/// （即信息量为零的副本）。成因是两条独立写入路径：
+/// [`record_tool_start`] 写 `chat_tool_call`，[`record_turn`] 写 `chat_message`。
+///
+/// 落盘只留指针后，读的时候用 [`TOOL_CALLS_EXPR`] join 回来 ——
+/// 实现在 SQL 层重建出**和原来逐字节相同**的 JSON（见 `tool_calls` 往返测试）。
+///
+/// ## ⚠️ 迁移只改「磁盘上的形状」，**文件不会立刻变小**
+///
+/// UPDATE 之后旧页面进 freelist，文件大小不变；要回收得跑 `VACUUM`
+/// （实测 276.3 MB → 241.0 MB）。这里**不自动 VACUUM** ——
+/// 它会长时间独占写锁，那是维护动作该有的决定权，不是启动时该做的。
+///
+/// ## ⚠️ 幂等：靠「第一条元素还有没有 `arguments`」判断
+///
+/// 改写过的行，`tool_calls[0].arguments` 一定不存在 ⇒ 再跑一次不命中。
+/// 用 `json_array_length` 兜住空数组（虽然 [`to_json_or_null`] 已经把空 vec
+/// 存成 `NULL`，理论上不会有 `[]` —— 但迁移撞上脏数据时别让它变成 `NULL`）。
+///
+/// ## ⚠️⚠️ 只剥离「**每个** call_id 都能 join 到」的行
+///
+/// 这是安全阀。`chat_message.tool_calls` 里的引用**不保证**在
+/// `chat_tool_call` 里有对应行，已知两条真实路径：
+///
+/// 1. `tool_audit.rs` 里 `record_tool_start` 失败只 `tracing::error!`，**不中断**
+///    （那里自己的日志就写着「这条调用**没有记录**」）
+/// 2. 模型返回了 `tool_calls` 但工具**没执行**（`ToolStart` 事件根本没发）
+///
+/// 对这些行若也剥离 `arguments`，读的时候 join 不到 ⇒ `null` ⇒
+/// serde 反序列化 `String` 直接报错 ⇒ **整轮历史读不出来**。
+/// 宁可它们继续存全文，也不要一个孤儿引用把一整轮封死。
+const V7: &str = "
+UPDATE chat_message
+   SET tool_calls = (SELECT json_group_array(json_object(
+                            'id',   json_extract(j.value, '$.id'),
+                            'name', json_extract(j.value, '$.name')))
+                       FROM json_each(chat_message.tool_calls) j)
+ WHERE tool_calls IS NOT NULL
+   AND json_array_length(tool_calls) > 0
+   AND json_extract(tool_calls, '$[0].arguments') IS NOT NULL
+   AND NOT EXISTS (
+         SELECT 1 FROM json_each(chat_message.tool_calls) j
+          LEFT JOIN chat_turn      t2 ON t2.seq     = chat_message.turn_seq
+          LEFT JOIN chat_tool_call c  ON c.call_id  = json_extract(j.value, '$.id')
+                                    AND c.agent_id = t2.agent_id
+                                    AND c.turn_id  = t2.id
+          WHERE c.call_id IS NULL);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, V1),
+    (2, V2),
+    (3, V3),
+    (4, V4),
+    (5, V5),
+    (6, V6),
+    (7, V7),
+];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -487,7 +556,13 @@ fn row_to_message(r: &Row) -> rusqlite::Result<ChatMessage> {
                     rusqlite::types::Type::Text,
                     Box::new(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        format!("tool_calls 不是合法 JSON：{e}"),
+                        // ⚠️ 带上原文片段：v7 之后这列是**指针**，join 不到时
+                        //    `arguments` 会是 nul ⇒ serde 报错。光看 serde 的
+                        //    「invalid type: null」看不出是哪个 `call_id` 坏了。
+                        format!(
+                            "tool_calls 不是合法 JSON：{e}（原文：{}）",
+                            preview(&json, 200)
+                        ),
                     )),
                 )
             })?,
@@ -511,10 +586,13 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
 
         let Some(head) = head else { return Ok(None) };
 
-        let mut stmt = conn.prepare(
-            "SELECT role, content, parts, reasoning, tool_calls, tool_call_id, origin
-             FROM chat_message WHERE turn_seq = ?1 ORDER BY seq ASC",
-        )?;
+        // ⚠️ 别名 `m` 是 [`TOOL_CALLS_EXPR`] 的要求（它引用 `m.turn_seq`）
+        let msg_sql = format!(
+            "SELECT role, content, parts, reasoning,
+                    {TOOL_CALLS_EXPR} AS tool_calls, tool_call_id, origin
+               FROM chat_message m WHERE turn_seq = ?1 ORDER BY seq ASC"
+        );
+        let mut stmt = conn.prepare(&msg_sql)?;
         let messages = stmt
             .query_map([head.seq], row_to_message)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -728,8 +806,9 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
             .collect::<Vec<_>>()
             .join(", ");
         let msg_sql = format!(
-            "SELECT turn_seq, role, content, parts, reasoning, tool_calls, tool_call_id, origin
-               FROM chat_message
+            "SELECT turn_seq, role, content, parts, reasoning,
+                    {TOOL_CALLS_EXPR} AS tool_calls, tool_call_id, origin
+               FROM chat_message m
               WHERE turn_seq IN ({placeholders})
               ORDER BY turn_seq ASC, seq ASC"
         );
@@ -900,6 +979,19 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
 
         let turn_seq = tx.last_insert_rowid();
 
+        // 这轮有哪些 `call_id` **真的**落了流水 —— 决定 `tool_calls` 能不能只存指针。
+        //
+        // ⚠️ 不能假定「消息里声明的就一定在流水里」：
+        //    `tool_audit.rs` 里 `record_tool_start` 失败只记日志不中断；
+        //    模型返回了 `tool_calls` 但工具没执行（`ToolStart` 根本没发）也会缺行。
+        let known_calls: std::collections::HashSet<String> = {
+            let mut s = tx.prepare(
+                "SELECT call_id FROM chat_tool_call WHERE agent_id = ?1 AND turn_id = ?2",
+            )?;
+            let it = s.query_map(params![turn.agent_id, turn.id], |r| r.get::<_, String>(0))?;
+            it.collect::<rusqlite::Result<_>>()?
+        };
+
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO chat_message
@@ -909,7 +1001,7 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
             for (i, m) in turn.messages.iter().enumerate() {
                 // 空 vec 存 NULL（省空间，且读回来语义一样）
                 let parts = to_json_or_null(&m.parts)?;
-                let tool_calls = to_json_or_null(&m.tool_calls)?;
+                let tool_calls = tool_calls_json(&m.tool_calls, &known_calls)?;
                 // `None` 存 NULL —— 「不知道」如实落到库里，不编一个值。
                 let origin = m.origin.map(|o| match o {
                     ChatOrigin::User => "user",
@@ -941,6 +1033,65 @@ fn to_json_or_null<T: serde::Serialize>(v: &[T]) -> Result<Option<String>, DbErr
     }
     serde_json::to_string(v)
         .map(Some)
+        .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
+}
+
+/// `tool_calls` 列落盘：**能只存指针就只存指针**。
+///
+/// # 两种形状
+///
+/// | 情况 | 存什么 | 读的时候 |
+/// |---|---|---|
+/// | 每个 `call_id` 都在流水里 | `[{"id":…,"name":…}]` | [`TOOL_CALLS_EXPR`] join 回来 |
+/// | 有 `call_id` 不在流水里 | **全文**（`id` + `name` + `arguments`） | `COALESCE` 从存储拿 |
+///
+/// # ⚠️⚠️ 为什么不能无条件只存指针
+///
+/// 「消息里声明的调用」不保证「流水里有那行」—— 两条真实路径：
+///
+/// 1. `tool_audit.rs` 里 `record_tool_start` 失败只 `tracing::error!`，不中断
+/// 2. 模型返回了 `tool_calls` 但工具**没执行**（`ToolStart` 事件根本没发）
+///
+/// 对这种孤儿引用若也剥掉 `arguments`，读的时候 join 不到 ⇒ `null` ⇒
+/// `ChatToolCall.arguments` 是 `String`，serde 直接报错 ⇒ **整轮历史读不出来**。
+///
+/// ⇒ 判据：**去重只发生在「确定有副本」的地方**。
+/// 少省几行不可惜，丢了一轮历史才可惜。
+///
+/// # ⚠️ 别把 `arguments` 无条件加回来
+///
+/// 加回来就回到「同一事实存两份」：改一处不等于全改，两份副本永远会漂。
+fn tool_calls_json(
+    calls: &[ChatToolCall],
+    known: &std::collections::HashSet<String>,
+) -> Result<Option<String>, DbError> {
+    /// 落盘形状。字段名必须和 [`ChatToolCall`] 一致 ——
+    /// [`TOOL_CALLS_EXPR`] 按 `$.id` / `$.name` 取值。
+    #[derive(serde::Serialize)]
+    struct Ref<'a> {
+        id: &'a str,
+        name: &'a str,
+    }
+
+    if calls.is_empty() {
+        return Ok(None);
+    }
+
+    let json = if calls.iter().all(|c| known.contains(&c.id)) {
+        let refs: Vec<Ref<'_>> = calls
+            .iter()
+            .map(|c| Ref {
+                id: &c.id,
+                name: &c.name,
+            })
+            .collect();
+        serde_json::to_string(&refs)
+    } else {
+        // 孤儿引用：保留全文（这是**降级但正确**，不是静默 ——
+        // 读的时候 `COALESCE` 会优先用流水里的值，没流水才用这里的）。
+        serde_json::to_string(calls)
+    };
+    json.map(Some)
         .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
 }
 
@@ -1326,6 +1477,42 @@ const TOOL_CALL_RESULT_JOIN: &str = "\
    LEFT JOIN chat_turn    t ON t.id = c.turn_id   AND t.agent_id = c.agent_id
    LEFT JOIN chat_message m ON m.turn_seq = t.seq AND m.tool_call_id = c.call_id
                                AND m.role = 'tool'";
+
+/// 重建完整 `tool_calls` 的 SQL 表达式（`chat_message` 侧）。
+///
+/// # 干什么
+///
+/// `chat_message.tool_calls` 落盘只有 `[{"id":…,"name":…}]`（v7 起，见 [`V7`]），
+/// 这里把 `arguments` 从 `chat_tool_call` 按 `call_id` join 回来，
+/// 在 **SQL 层**重建出和 v7 之前**逐字节相同**的 JSON。
+///
+/// ⇒ [`row_to_message`] 一行不用改，消费方（`ChatMessage.tool_calls`）也不变。
+///
+/// # ⚠️ 引用方必须把 `chat_message` 别名成 `m`
+///
+/// 表达式里用了 `m.turn_seq`。
+///
+/// # ⚠️ 三列 join 条件都是必需的 —— 不是为了更严格，是索引必需
+///
+/// `(agent_id, turn_id, call_id)` 正好是 `chat_tool_call` 唯一索引的列序。
+/// 少一列就退化成全表扫描：实测把 `c.turn_id = t2.id` 写成 `= t2.seq` 后，
+/// 全库验证从秒级涨到 120 s 超时。
+///
+/// # ⚠️ `COALESCE` 是给「v7 迁移还没跑完的旧库」兜底，不是给 join 失败兜底
+///
+/// 旧行里还有 `arguments`，新行里没有。两种都能读 = 可以逐步迁移。
+/// 但**新行 join 不到**时 `COALESCE` 拿到 `NULL` ⇒
+/// `ChatToolCall.arguments` 是 `String` 不是 `Option`，serde 反序列化直接报错。
+/// 那是想要的行为：静默给空串等于把「查不了」伪装成「没参数」。
+const TOOL_CALLS_EXPR: &str = "(SELECT json_group_array(json_object(
+            'id',        json_extract(j.value, '$.id'),
+            'name',      COALESCE(c.name,      json_extract(j.value, '$.name')),
+            'arguments', COALESCE(c.arguments, json_extract(j.value, '$.arguments'))))
+       FROM json_each(m.tool_calls) j
+       LEFT JOIN chat_turn      t2 ON t2.seq     = m.turn_seq
+       LEFT JOIN chat_tool_call c  ON c.call_id  = json_extract(j.value, '$.id')
+                                 AND c.agent_id = t2.agent_id
+                                 AND c.turn_id  = t2.id)";
 
 /// 一条调用 **+ 结果正文**（**界面**详情抽屉用，不是 agent 侧 tool）。
 ///
@@ -1874,14 +2061,17 @@ pub fn dump_chat_day(
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         // ② 消息（一条 SQL 按轮的范围取回，不逐轮查 —— 那是 N+1）
-        let mut stmt = conn.prepare(
+        // ⚠️ 这里已经有 `chat_turn t` 别名，而 [`TOOL_CALLS_EXPR`] 内部用 `t2`
+        //    —— 两边不能撞名。
+        let msg_sql = format!(
             "SELECT m.turn_seq, m.role, m.origin, m.content, m.reasoning,
-                    m.tool_calls, m.tool_call_id, (m.parts IS NOT NULL) AS has_parts
+                    {TOOL_CALLS_EXPR} AS tool_calls, m.tool_call_id, (m.parts IS NOT NULL) AS has_parts
                FROM chat_turn t
                JOIN chat_message m ON m.turn_seq = t.seq
               WHERE t.agent_id = ?1 AND t.started_at >= ?2 AND t.started_at < ?3
-              ORDER BY t.seq ASC, m.seq ASC",
-        )?;
+              ORDER BY t.seq ASC, m.seq ASC"
+        );
+        let mut stmt = conn.prepare(&msg_sql)?;
         let msgs = stmt
             .query_map(params![agent_id, lo, hi], |r| {
                 Ok(MsgRow {
@@ -2887,6 +3077,376 @@ mod tests {
         assert!(get_turn(&db, "t1#1").unwrap().unwrap().messages[0]
             .parts
             .is_empty());
+    }
+
+    // ─────────── `tool_calls` 去重（v7）：同一事实不许存两份 ───────────
+
+    /// 先把 `chat_tool_call` 和 `chat_message` 两边写成一致（运行时就是这个形状）。
+    ///
+    /// 返回 (args, 已写入的 turn)。
+    fn turn_with_one_tool_call(db: &Db) -> (String, ChatTurn) {
+        let args = r#"{"path":"/etc/a.rs"}"#;
+        // 运行时顺序：工具**先开始执行**（写 chat_tool_call），TurnEnd 才落消息。
+        record_tool_start(db, &tool_rec("call_a", "bash")).unwrap();
+
+        let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
+        t.messages.push(ChatMessage {
+            role: ChatRole::Assistant,
+            origin: None,
+            content: "我查一下".into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![ChatToolCall {
+                id: "call_a".into(),
+                name: "bash".into(),
+                arguments: args.into(),
+            }],
+            tool_call_id: None,
+        });
+        append_turn(db, &t).unwrap();
+        (args.to_string(), t)
+    }
+
+    fn empty_turn_query() -> TurnQuery {
+        TurnQuery {
+            q: None,
+            from: None,
+            to: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+
+    /// 落盘只留指针，但**读回来必须和写入前一模一样**。
+    ///
+    /// 这是 v7 的及格线：省空间的前提是「信息一点不少」。
+    ///
+    /// ⚠️ 三处读各自的 SQL 是分开写的（不是共一个函数），所以两处都要过一遍。
+    #[test]
+    fn tool_calls_dedup_keeps_arguments_on_read_back() {
+        let db = fresh();
+        let (args, _) = turn_with_one_tool_call(&db);
+
+        // ① 落盘的是 slim —— `arguments` 不该再出现在这一列里
+        let raw: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT tool_calls FROM chat_message WHERE tool_calls IS NOT NULL \
+                     ORDER BY turn_seq, seq LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            !raw.contains("arguments"),
+            "落盘不该再有 arguments（那就没省下空间）：{raw}"
+        );
+        assert!(
+            raw.contains("call_a") && raw.contains("bash"),
+            "但指针必须留着（id + name）：{raw}"
+        );
+
+        // ② `get_turn` 读回来是 full
+        let got = get_turn(&db, "t1#1").unwrap().unwrap();
+        let one = got
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .expect("应该有一条带 tool_calls 的消息");
+        assert_eq!(one.tool_calls[0].id, "call_a");
+        assert_eq!(one.tool_calls[0].name, "bash");
+        assert_eq!(
+            one.tool_calls[0].arguments, args,
+            "arguments 必须逐字节回来"
+        );
+
+        // ③ `list_turns_full` 是**另一条 SQL**，也得一样
+        let list = list_turns_full(&db, "t1", &empty_turn_query()).unwrap();
+        assert_eq!(list.len(), 1);
+        let one2 = list[0]
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .expect("list_turns_full 也该把 arguments join 回来");
+        assert_eq!(one2.tool_calls[0].arguments, args);
+    }
+
+    /// `chat_tool_call` 那行不在了 ⇒ 读回来**报错**，不是静默空串。
+    ///
+    /// 判据：`ChatToolCall.arguments` 是 `String` 不是 `Option<String>` ——
+    /// 静默给空串等于把「查不了」伪装成「没参数」。
+    #[test]
+    fn missing_tool_call_row_fails_loudly_not_empty_arguments() {
+        let db = fresh();
+        turn_with_one_tool_call(&db);
+        // 模拟：崩掉了 / 迁移漏了 —— 调用流水那行不在
+        db.with(|c| {
+            c.execute("DELETE FROM chat_tool_call WHERE call_id = 'call_a'", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        let r = get_turn(&db, "t1#1");
+        let e = r.expect_err("缺行必须报错，不能静默返回空 arguments");
+        let msg = format!("{e}");
+        assert!(
+            msg.contains("tool_calls") || msg.contains("arguments"),
+            "报错得说清楚是 tool_calls 坏了，而不是一个看不懂的 SQL 错：{msg}"
+        );
+    }
+
+    /// v7 迁移：把**旧形状**（带 `arguments`）改成 slim，且跑两次结果不变。
+    ///
+    /// ⚠️ 幂等的判据是「第一条元素还有没有 `arguments`」——
+    /// 这里故意跑两遍，第二遍必须一行不改。
+    #[test]
+    fn v7_migration_slims_old_rows_and_is_idempotent() {
+        let db = fresh();
+        let (args, _) = turn_with_one_tool_call(&db);
+
+        // 把那一行改回**旧形状**（带 arguments），模拟升级前的库
+        let full = format!(
+            r#"[{{"id":"call_a","name":"bash","arguments":{}}}]"#,
+            serde_json::to_string(&args).unwrap()
+        );
+        db.with(|c| {
+            c.execute("UPDATE chat_message SET tool_calls = ?1", [&full])?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 迁移前：读得出来（旧形状直接反序列化）
+        assert_eq!(
+            get_turn(&db, "t1#1").unwrap().unwrap().messages[2].tool_calls[0].arguments,
+            args
+        );
+
+        // 跑 v7
+        db.with(|c| Ok(c.execute_batch(V7)?)).unwrap();
+        let after1: String = db
+            .with(|c| Ok(c.query_row("SELECT tool_calls FROM chat_message", [], |r| r.get(0))?))
+            .unwrap();
+        assert!(
+            !after1.contains("arguments"),
+            "v7 没把 arguments 剥掉：{after1}"
+        );
+
+        // 再跑一遍 —— 必须一模一样（幂等）
+        db.with(|c| Ok(c.execute_batch(V7)?)).unwrap();
+        let after2: String = db
+            .with(|c| Ok(c.query_row("SELECT tool_calls FROM chat_message", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(after1, after2, "v7 不幂等：第二遍又改了东西");
+
+        // 迁移后：读回来还是老样子（arguments 从 chat_tool_call join）
+        assert_eq!(
+            get_turn(&db, "t1#1").unwrap().unwrap().messages[2].tool_calls[0].arguments,
+            args
+        );
+    }
+
+    /// ⚠️ ADR 式护栏：加了迁移忘改 `SCHEMA_VERSION` ⇒ 这里先红。
+    #[test]
+    fn migrations_last_version_matches_schema_version() {
+        let last = MIGRATIONS.last().map(|(v, _)| *v).unwrap();
+        assert_eq!(
+            last, SCHEMA_VERSION,
+            "MIGRATIONS 的最后一项（v{last}）跟 SCHEMA_VERSION（v{SCHEMA_VERSION}）对不上"
+        );
+
+        // 版本号必须从 1 连续到 SCHEMA_VERSION，不跳版
+        let got: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        let want: Vec<i64> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(got, want, "迁移版本必须从 1 连续、不跳版、不重号");
+    }
+
+    /// 第三处 SQL（`dump_chat_day`）也得拿到 `arguments`。
+    ///
+    /// ## ⚠️ 测的必须是 `dump_chat_day`，不是 `dump_day`
+    ///
+    /// 我第一版这条测的是 `dump_day`，它读的是 `chat_tool_call` 的
+    /// `name` / `arguments`，**压根不碰 `chat_message.tool_calls`** ——
+    /// 改不改都绿，是条没有分辨力的测试。负向验证（摘掉 join 看红不红）
+    /// 当场把它打回来了，同时暴露出 `dump_chat_day` 这一处**零覆盖**。
+    ///
+    /// 分辨力在哪：摘掉 `dump_chat_day` 里的 `TOOL_CALLS_EXPR`，
+    /// `tool_calls` 就是 `[{"id":…,"name":…}]`，而
+    /// `Vec<ChatToolCall>` 的 `arguments` 是 `String` 不是 `Option` ⇒
+    /// 反序列化失败 ⇒ 档里冒出「tool_calls 不是合法 JSON」。
+    #[test]
+    fn dump_chat_day_still_sees_tool_calls_after_dedup() {
+        let db = fresh();
+        let (_args, _) = turn_with_one_tool_call(&db);
+        // turn 的 `started_at` = 2026-10-27T12:00:00Z，按 UTC 切天
+        let d = dump_chat_day(
+            &db,
+            "t1",
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 27).unwrap(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(d.calls, 1, "这一天应该有 1 次调用");
+        assert!(
+            !d.content.contains("不是合法 JSON"),
+            "消息侧 tool_calls 必须反序列化成功 —— 出现这行就说明 join 没接上：\n{}",
+            d.content
+        );
+        assert!(
+            !d.content.contains("模型消息里没声明"),
+            "`call_a` 是模型声明过的，不该走「流水里有、消息里没声明」的兜底 ——\n\
+             走兜底同样说明消息侧的 tool_calls 没被正确读出来：\n{}",
+            d.content
+        );
+        assert!(
+            d.content.contains("bash"),
+            "档里得出现工具名：\n{}",
+            d.content
+        );
+        assert!(
+            d.content.contains("/etc/a.rs"),
+            "参数正文也得在：\n{}",
+            d.content
+        );
+    }
+
+    /// 「模型声明了工具调用，但那个工具**没执行**」⇒ 这一条不能只存指针。
+    ///
+    /// 真实路径：`tool_audit.rs` 里 `record_tool_start` 失败只 `tracing::error!`
+    /// 不中断；模型返回的 `tool_calls` 也不一定都执行。
+    /// 对这些孤儿引用若剥掉 `arguments`，读的时候 join 不到 ⇒ 整轮历史读不出来。
+    #[test]
+    fn orphan_tool_call_keeps_full_arguments_and_stays_readable() {
+        let db = fresh();
+        // ⚠️ 故意**不**写 chat_tool_call —— 只有消息侧声明了这次调用
+        let args = r#"{"path":"/etc/orphan.rs"}"#;
+        let mut t = turn("t1#9", "t1", "2026-10-27T13:00:00Z");
+        t.messages.push(ChatMessage {
+            role: ChatRole::Assistant,
+            origin: None,
+            content: "我想想".into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![ChatToolCall {
+                id: "call_orphan".into(),
+                name: "read".into(),
+                arguments: args.into(),
+            }],
+            tool_call_id: None,
+        });
+        append_turn(&db, &t).unwrap();
+
+        // ① 落盘必须是**全文**
+        let raw: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT tool_calls FROM chat_message WHERE tool_calls IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            raw.contains("arguments"),
+            "孤儿引用必须保留 arguments，否则读回来就是 null：{raw}"
+        );
+
+        // ② 而且读得出来（这是重点：不能因为一个缺行把整轮封死）
+        let got = get_turn(&db, "t1#9").unwrap().unwrap();
+        let one = got
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .expect("带声明的消息必须在");
+        assert_eq!(one.tool_calls[0].arguments, args);
+    }
+
+    /// 一条消息里**有一个**孤儿就整体存全文 —— 不能一半 slim。
+    #[test]
+    fn one_orphan_among_known_calls_forces_full_shape() {
+        let db = fresh();
+        // call_known 有流水，call_orphan 没有
+        record_tool_start(&db, &tool_rec("call_known", "bash")).unwrap();
+
+        let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
+        t.messages.push(ChatMessage {
+            role: ChatRole::Assistant,
+            origin: None,
+            content: "两个都调".into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![
+                ChatToolCall {
+                    id: "call_known".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"path":"/etc/a.rs"}"#.into(),
+                },
+                ChatToolCall {
+                    id: "call_orphan".into(),
+                    name: "read".into(),
+                    arguments: r#"{"path":"/etc/b.rs"}"#.into(),
+                },
+            ],
+            tool_call_id: None,
+        });
+        append_turn(&db, &t).unwrap();
+
+        let raw: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT tool_calls FROM chat_message WHERE tool_calls IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            raw.contains("arguments"),
+            "其中有一个孤儿就得整体存全文：{raw}"
+        );
+
+        // 两个参数都得读得出来
+        let got = get_turn(&db, "t1#1").unwrap().unwrap();
+        let one = got
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .unwrap();
+        assert_eq!(one.tool_calls.len(), 2);
+        assert_eq!(one.tool_calls[0].arguments, r#"{"path":"/etc/a.rs"}"#);
+        assert_eq!(one.tool_calls[1].arguments, r#"{"path":"/etc/b.rs"}"#);
+    }
+
+    /// v7 迁移也守同一条规矩：**孤儿行不剥离**。
+    #[test]
+    fn v7_migration_leaves_orphan_rows_full() {
+        let db = fresh();
+        // 造一条**旧形状**且引用不存在的调用
+        let full = r#"[{"id":"call_ghost","name":"read","arguments":"{\"path\":\"/g\"}"}]"#;
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO chat_turn (id, agent_id, started_at) VALUES ('t9#1','t9','2026-10-27T00:00:00Z')",
+                [],
+            )?;
+            let seq = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO chat_message (turn_seq, seq, role, content, tool_calls)
+                 VALUES (?1, 0, 'assistant', 'x', ?2)",
+                params![seq, full],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        db.with(|c| Ok(c.execute_batch(V7)?)).unwrap();
+
+        let after: String = db
+            .with(|c| Ok(c.query_row("SELECT tool_calls FROM chat_message", [], |r| r.get(0))?))
+            .unwrap();
+        assert!(
+            after.contains("arguments"),
+            "v7 不该剥离孤儿行（剥了就再也读不出来）：{after}"
+        );
     }
 
     // ─────────── 工具调用流水（审计） ───────────

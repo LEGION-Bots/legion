@@ -23,6 +23,17 @@
 //! | `tool_calls` 全文 | 工具参数是排查依据，截断了就查不了了 |
 //! | `elapsed_ms` | 折叠条要用；不存的话将来想做就得回头补数据 |
 //!
+//! ## ⚠️ `tool_calls` 要分清两层
+//!
+//! - **内存里**（本文件这个类型）：`id` + `name` + `arguments` 全都有
+//! - **落盘**（`chat_message.tool_calls`，v7 起）：只存 `id` + `name`
+//!
+//! `arguments` 和 `chat_tool_call.arguments` 是**同一份数据**（按 `call_id` join
+//! 真库实测 33,841 条逐字节相同），存两遍是 24.8 MB 的纯副本。读的时候由
+//! `chat_log::TOOL_CALLS_EXPR` join 回来 —— **消费方看不到差别**。
+//!
+//! ⇒ 「存全文」这个承诺说的是**读得到全文**，不是「同一份字节存两处」。
+//!
 //! ## ⚠️ `Option` 和「零值」是两件事
 //!
 //! - `elapsed_ms: None` = **不知道**（不是 0 毫秒）
