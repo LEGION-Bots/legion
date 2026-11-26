@@ -3925,7 +3925,9 @@ async fn process_output_hint_mentions_the_stall_notice() {
 // - 它真正的价值在**真机**：用户在终端里跑起来的 legion，stdin 是控制台。
 //
 // ⇒ 所以另配了一条**结构闸门**（`spawn.rs` 那个），那个才是可靠的那一半。
-// 两条一起才完整：结构闸门保证「写了」，行为闸门保证「写了真的管用」。
+// 两条一起才完整：结构闸门保证「写了」，行为闸门保证「写了真的管用」
+// —— **但后者只在真终端下成立**：无控制台 stdin 时它恒绿，实测见
+// `a_command_reading_stdin_gets_eof_immediately` 的 docstring（2026-11-26 双负向验证）。
 
 /// 一条**会读 stdin 直到 EOF** 的命令，按产品实际用的方言写。
 ///
@@ -3950,22 +3952,79 @@ fn reads_stdin_command() -> &'static str {
 ///
 /// ## 判据
 ///
-/// 给 `timeout_secs: 8`，然后断言**没被 kill** 且耗时远小于它。
+/// 两道，各管一件事：
 ///
-/// - 修复前（stdin 继承自控制台）：`cat` 挂住 ⇒ 8 秒被 kill ⇒ 红
+/// 1. **没被 kill** —— 真挂住（stdin 继承控制台）会等到 `timeout_secs` 才被杀。
+///    这条不依赖机器快慢，是主判据。
+/// 2. **比同形状的裸子进程多花不到 `MAX_EXTRA`** —— 问「多花了多少」，不是「花了多少」。
+///
+/// - 修复前（stdin 继承自控制台）：`cat` 挂住 ⇒ 被 kill ⇒ 红
 /// - 修复后（stdin = null）：`cat` 立刻 EOF ⇒ 毫秒级绿
 ///
-/// ⚠️ 见本节开头那条局限：测试进程 stdin 本身是 EOF 时，修复前也绿。
+/// # ⚠️ 第二道为什么从绝对墙钟改成相对基线（2026-11-26）
+///
+/// 原版是 `elapsed < 6s`，而实测同一份代码（PR #1046 排查时量的）：
+///
+/// | 环境 | elapsed |
+/// |---|---|
+/// | 本机空载（load 21–45，两棵树各 12 次） | **228–449ms** |
+/// | 本机满载（load 100，两棵树各 12 次） | **559–2174ms** |
+/// | CI windows-latest（job 15022 / run 8243 / attempt 1） | **6131ms** ⇒ 红 |
+///
+/// 同一份代码，实测跨度 **228ms → 6131ms（27 倍）**，全部来自「此刻这台机器够不够快」。
+/// 而 CI 那台并不是另一颗星球的机器：同一次里 `fs_tools` 整个二进制 **27.48s**，
+/// 本机空载 **17.04s** —— 硬件只差 **1.6 倍**。把 400ms 推成 6s 的是**负载**，不是硬件。
+/// ⇒ 6s 在 CI 上**没有余量**。这正是 issue #666 的同一类问题：
+/// 绝对墙钟测的不是「代码对不对」，是「机器快不快」。
+///
+/// 同文件里另外两条「立刻返回」判据（`bash_does_not_wait_for_background_daemon`、
+/// `bash_background_returns_immediately`）早已改成相对基线，**这条当初漏了**。
+/// 现在三处同一个口径。
+///
+/// # ⚠️ 为什么 `timeout_secs` 从 8 提到 20
+///
+/// 8s 的余量在 CI 上只剩 **1.3 倍**（实测 6.131s / 8s）。机器再慢一点，
+/// 一条**合法**的命令就会被 kill ⇒ 第一道判据假红——而且假在最难查的地方
+/// （「被 kill」看上去像真 bug）。20s 把它变成 3 倍以上，
+/// 代价只是「真挂住时这条跑 20 秒」，而那是坏状态下才有的事。
+///
+/// # ⚠️ 实测过：这条在本机/CI 上**抓不到真 bug**（2026-11-26 双负向验证）
+///
+/// 把 `stdin_eof()` 改成 `Stdio::inherit()`（= issue #709 的 bug 本身）后：
+///
+/// | 闸门 | 结果 |
+/// |---|---|
+/// | 结构闸门 `stdin_eof_is_really_null_not_inherit` | **红** ✅ |
+/// | **本条行为闸门** | **绿（0.53s）** ❌ |
+///
+/// 原因就是本节开头那条局限：测试进程的 stdin 本身已经是 EOF，
+/// `inherit` 拿到的也还是 EOF ⇒ 孩子立刻返回。**守 #709 的是结构闸门，不是本条。**
+/// 本条只在「开发者从真终端跑 `cargo test`」时才真能咬住。
+///
+/// ⇒ 定位说清楚：**端到端冒烟 + 抓「命令自己变慢」**，不是抓 stdin 继承。
+/// 第二道判据能咬住「慢」是验过的：给命令加 `Start-Sleep -Seconds 8`，
+/// 红在「多花了 7.99s」（实耗 8.295s / 基线 301ms / 上界 5s），
+/// 而「没被 kill」那道仍绿 —— 说明第二道判据**自己**能独立地红，不是只能当兜底。
 #[tokio::test]
 async fn a_command_reading_stdin_gets_eof_immediately() {
+    // 跟同文件另外两条「立刻返回」判据同一个口径：判**差值**的上界，不判绝对墙钟。
+    // 5s 对真 bug 的量级（要跑满 timeout）差 4 倍，机器抖动交给基线抵掉。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_secs(5);
+
     let (_d, scope) = setup();
+
+    // ⚠️ 基线必须在起被测命令**之前**量 —— 它代表「这台机器此刻起一个同 shell
+    // 裸子进程要多久」。基线跟被测命令用同一个 shell（`light_subprocess_cost`
+    // 里注释说明过为什么不能写死 `sh`）。
+    let baseline = light_subprocess_cost().await;
+
     let started = std::time::Instant::now();
 
     let out = call(
         &bash_with_agent(scope, "test-agent"),
         serde_json::json!({
             "command": reads_stdin_command(),
-            "timeout_secs": 8
+            "timeout_secs": 20
         }),
     )
     .await;
@@ -3978,10 +4037,13 @@ async fn a_command_reading_stdin_gets_eof_immediately() {
          不是 EOF。生产里这条的代价是「一条 1 秒的命令跑 96 秒，而且 ok: true」，\
          查都没人会去查。信封：{out}"
     );
+    let extra = elapsed.saturating_sub(baseline);
     assert!(
-        elapsed < std::time::Duration::from_secs(6),
-        "读了 {:.1} 秒才返回 —— 它应该在拿到 EOF 之后**立刻**结束。信封：{out}",
-        elapsed.as_secs_f64()
+        extra < MAX_EXTRA,
+        "⚠️ 比同形状的裸子进程**多花 {extra:?}**（实耗 {elapsed:?}，基线 {baseline:?}，\
+         上界 {MAX_EXTRA:?}）—— 它应该在拿到 EOF 之后**立刻**结束。\n\
+         ⚠️ 先确认不是机器慢：等 30 秒清场再跑一次（同 `sample_daemon_command` 那段注释），\
+         不要先改判据。信封：{out}"
     );
 }
 
