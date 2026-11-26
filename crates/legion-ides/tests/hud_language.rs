@@ -25,6 +25,7 @@ use legion_core::sensing::{MemoryActiveAgent, MemoryUserPresence};
 mod common;
 
 use common::agent_for_test;
+use legion_core::skill_shelf::SkillShelf;
 use legion_ides::assembly::SensingTarget;
 use legion_ides::open_memory_in_ram;
 
@@ -62,8 +63,7 @@ async fn prompt_with_prefs(preferences_root: Option<std::path::PathBuf>) -> Stri
         agent_roster: None,
         agent_activity: None,
         agent_memory: None,
-        skills_root: None,
-        agents_skills_root: None,
+        skill_shelf: None,
         preferences_root,
     })
     .build();
@@ -163,8 +163,7 @@ async fn language_sits_before_skills_in_the_prompt() {
         agent_roster: None,
         agent_activity: None,
         agent_memory: None,
-        skills_root: Some(skills.path().to_path_buf()),
-        agents_skills_root: None,
+        skill_shelf: Some(SkillShelf::new(skills.path().to_path_buf())),
         preferences_root: Some(lang.path().to_path_buf()),
     })
     .build();

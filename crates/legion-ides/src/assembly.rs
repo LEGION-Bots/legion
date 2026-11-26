@@ -784,32 +784,28 @@ pub struct SensingTarget {
     /// **故意只有单点查询**，没有「列出所有人」—— 见那里关于坑①的注释。
     pub agent_memory: Option<Arc<dyn legion_core::sensing::AgentMemorySource>>,
 
-    /// ⭐ **skills 根目录**（#765）—— `~/.legion/skills`。
+    /// ⭐ **skill 架子**（#765 主根 / #4 生态 / 随包内置）—— 三组根的唯一真相源。
     ///
-    /// ## ⚠️ 为什么是 `Option`
+    /// ## ⚠️ 为什么是**一个**字段，不是「主根 + 生态根」两个
     ///
-    /// 测试路径（`host.create` 的替身）不应去扫真实的 43 本 skill ——
-    /// 那会让测试结果**依赖开发机上的文件**。
+    /// 以前是两个 `Option<PathBuf>`，然后在 `install_sensing` 里拼成
+    /// `Vec<SkillRoot>`；而 `/` 面板（`skill_cmds::list_skills`）在另一个
+    /// crate 里把同一段拼接又写了一遍。加第三个根要改两处，漏一处是静默的。
     ///
-    /// ## ⚠️⚠️ 但漏传的后果要留痕
+    /// ## ⚠️ 为什么不是 `Vec<SkillRoot>`
+    ///
+    /// 两个根**语义不同**：主根是 legion 自己的（每台机器上应该都在、
+    /// 漏装要 warn），生态根是外面工具的（**不存在是常态**、不 warn）。
+    /// 光看 `Vec` 分不出「没给」和「给了个空目录」，warn 判据就没了。
+    /// [`legion_core::skill_shelf::SkillShelf`] 里三个槽分开存，正是为了保住这个。
+    ///
+    /// ## ⚠️ 漏传的后果要留痕
     ///
     /// 表现是「agent 不知道自己装了哪些工具书」而**不报错** ——
     /// 跟 `mcp_inventory` / `agent_memory` 同一类。
     /// 判据也一样：**能静默漏掉的东西，要么做成必填，要么在漏掉的地方喊一声。**
-    /// ⇒ `install_sensing` 里对 `None` 发 warn。
-    pub skills_root: Option<std::path::PathBuf>,
-
-    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`（`npx skills -g` 的安装位置）。
-    ///
-    /// ## 为什么和 `skills_root` 分开而不是并成一个 `Vec`
-    ///
-    /// 两个根的**语义不同**：一个是 legion 自己的（每台机器上应该都在），
-    /// 一个是外面工具的（**不存在是常态**）。合成 `Vec` 后
-    /// 「装了但为空」和「根本没这个根」就分不出来了。
-    ///
-    /// ⚠️ `None` **不发 warn** —— 跟 `skills_root` 不一样：那台机器上没装
-    /// `npx skills` 是正常状态，为它刷一行日志只会淹掉真问题。
-    pub agents_skills_root: Option<std::path::PathBuf>,
+    /// ⇒ `install_sensing` 里对「没主根」发 warn。
+    pub skill_shelf: Option<legion_core::skill_shelf::SkillShelf>,
 
     /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
     ///
@@ -869,24 +865,23 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
             ),
         }
 
-        // ⭐⭐ **skills 清单**（#765，生态架见 #4）—— 插在 `mcp` **之前**。
+        // ⭐⭐ **skills 清单**（#765；生态架 #4；内置随包）—— 插在 `mcp` **之前**。
         //
         // 装一本 skill 是天级事件；mcp 开一个 tab 就变 ⇒ skills 更稳、排前面。
         // 定位按名字（不是下标），理由与排序判据见 `SensingHook::with_skills`。
         //
-        // ⚠️ 两个根装进**同一个 sensor**：它们必须在 prompt 里连着出现
-        // （中间插进 mcp 的话，mcp 一变就把生态架那段也顶掉）。
-        match t.skills_root {
-            Some(root) => {
-                let mut roots = vec![legion_core::sensing::SkillRoot::primary(root.clone())];
-                if let Some(eco) = &t.agents_skills_root {
-                    roots.push(legion_core::sensing::SkillRoot::ecosystem(eco.clone()));
-                }
+        // ⚠️ **所有根装进同一个 sensor**：它们必须在 prompt 里连着出现
+        // （中间插进 mcp 的话，mcp 一变就把下面那几段也顶掉）。
+        // ⚠️ **拼接在这里彻底消失**：三个根的顺序和标签都由 `SkillShelf::roots`
+        // 决定，这里只把它变成 sensor。壳里也装的是**同一个** shelf，
+        // 所以 `/` 面板和感知块构造上不会漂。
+        match t.skill_shelf.as_ref().filter(|s| s.has_primary()) {
+            Some(shelf) => {
                 sensors = super::sensing_hook::SensingHook::with_skills(
                     sensors,
                     Arc::new(legion_core::sensing::SkillSensor::new(
-                        Arc::new(legion_core::sensing::FsSkillSource::shelf(roots)),
-                        root.display().to_string(),
+                        Arc::new(shelf.source()),
+                        shelf.primary_hint(),
                     )),
                 );
             }
@@ -895,8 +890,8 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
             None => tracing::warn!(
                 target: "legion::sensing",
                 agent = %t.agent_id,
-                "SensingTarget 没带 skills_root —— 这个 agent 的感知里不会有 skills 清单。\
-                 生产路径应在 IdesAgentHost 上装 with_skills_root。"
+                "SensingTarget 没带 skill_shelf（或没主根）—— 这个 agent 的感知里不会有\
+                 skills 清单。生产路径应在 IdesAgentHost 上装 with_skill_shelf。"
             ),
         }
 
