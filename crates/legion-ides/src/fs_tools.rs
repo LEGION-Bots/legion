@@ -2019,13 +2019,21 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// 注释 tag 的 tag object 自己还带一份 `tagger`，`git for-each-ref` 打出来：
 ///
 /// ```
-/// v0.5.1/2/3  tagger = tckm.rush <tckm.rush@noreply.localhost>
-/// v0.3.0      tagger = tckm.xiaoyue <tckm_xiaoyue@…tailb3b369.ts.net>
-/// v0.4.0/0.5.0  objecttype=commit，**没有 tagger**（lightweight）
+/// v0.5.1/2/3     tagger = tckm.rush <tckm.rush@noreply.localhost>
+/// v0.3.0         tagger = tckm.xiaoyue <tckm_xiaoyue@…tailb3b369.ts.net>
+/// v0.1.0/0.2.0   tagger = tckm.dai <tckm.dai@tachikoma-homebase.local>
+/// v0.4.0/0.5.0   objecttype=commit，**没有 tagger**（lightweight）
 /// ```
 ///
+/// ⚠️ 这是**摘录不是全集** —— 没列出来的 tag 一律 `git for-each-ref` 现查。
+/// `v0.1.0/0.2.0` 就是被漏过的一行：它们是注释 tag、有 tagger，只是当时没写进来。
+/// **「不适用」和「有值但没列」在读的人眼里是同一种形状** —— 下面那节专门讲这个
+/// 三义性，这次出现在这张表自己身上。
+///
 /// ⇒ 「把 commit author 改成 dengxuan」只修一半，tag object 里的 tagger 还是
-/// `tckm.rush`。**真要清干净得重打 tag = 改历史**，不归这个 PR 顺手干。
+/// `tckm.rush`。真要清干净得重打 tag = 改历史。
+/// **已决定不重打**（2026-11-26，拍板口径转述自 leevirs）—— 这不是待办。
+/// 谁哪天顺手把 tag 重写了，历史一改更难收。
 ///
 /// ## 🧨 一个判据坑：空值不是「坏」，也不是「好」，是**这一格不适用**
 ///
@@ -2066,6 +2074,58 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// ⇒ 同一种病：**控组没被验，结论就是绿的**。谁做这个对照，先把四个变量
 /// `Remove-Item` 掉，再拿 `git var` 打一遍当「控组自检」。
+///
+/// ## 怎么复跑上面那张表（以及复跑本身会静默出错的三种形态）
+///
+/// 所有「Gitea 归属」结论都来自 API：
+/// `GET /api/v1/repos/{owner}/{repo}/git/commits/{sha}`，看 `author` 是不是 `null`。
+///
+/// ⚠️ 但这三种写法都会**给你一个看起来正常的错误答案**（实测 pwsh 7，2026-11-26）：
+///
+/// **① 失败不清变量** —— `$c = Invoke-RestMethod …` 抛异常时赋值不发生，`$c` 保留
+/// **上一轮**的值。循环里这一条最毒：这一行拿到的是上一行的 author。而且它不报错。
+///
+/// **② 别把 cmdlet 写在 `@()` 里面** —— `Invoke-RestMethod` 拿到 JSON 数组时当成
+/// **单个**对象吐出、不走管道枚举，于是：
+///
+/// ```
+/// $d  = Invoke-RestMethod …          → Count 5   Object[]
+/// @(Invoke-RestMethod …)             → Count 1   Object[]    ← [0] 是整包
+/// $d = Invoke-RestMethod … ; @($d)   → Count 5               ← ✅ 安全写法
+/// ```
+///
+/// `Count = 1` 不报错、不抛异常、`foreach` 只迭代一次 —— 它给出了一个数，
+/// 只是不是被测物的数。（同族的 `@($json | ConvertFrom-Json)` 反而没事：
+/// 走管道会被枚举。所以问题不在 `@()`，在**把 cmdlet 放进去**。）
+///
+/// **③ 死的错误分支** —— 最阴的一种。`$_` 在 `catch` 里是 `ErrorRecord`，
+/// **它没有 `StatusCode` 属性**（实测 `PSObject.Properties` 里就没有这一项），
+/// 状态码在 `$_.Exception.Response.StatusCode`：
+///
+/// ```
+/// catch { $err = $_.StatusCode }                        ← 永远 $null，里面那一支永不触发
+/// catch { $err = $_.Exception.Response.StatusCode }     ← NotFound / UnprocessableEntity
+/// ```
+///
+/// 后果：`$c` 保持 `$null`，`$c.commit.author` 输出空串 —— 「查不到」被渲染成
+/// 「查到了、值为空」，而 `null` 在归属判据里**恰好是个有含义的值**。
+/// 前两种会递给你**别人**的数，这一种连数都不给，直接安静地伪装成「未关联」。
+///
+/// ⇒ 别拿「`author` 是 null」当唯一判据，加一道状态码自检。干净写法：
+///
+/// ```
+/// $r = Invoke-WebRequest -SkipHttpErrorCheck …/git/commits/$sha -Headers $h
+/// if ($r.StatusCode -ne 200) { continue }    # 404 与「未关联」必须走不同分支
+/// ```
+///
+/// ⚠️ 状态码也不止一种：sha **格式不对**时 Gitea 给 `422`（`UnprocessableEntity`），
+/// **格式对但不存在**才给 `404`（`NotFound`）。只判 `-eq 404` 会把格式错的漏成
+/// 「不是 404 ⇒ 大概没问题」。
+///
+/// 顺手一条范围统计的坑：`git log --all --exclude=refs/stash` **不等于**排除 stash ——
+/// `--exclude` 只对**它后面**的 `--all` / `--glob` 生效，位置写反了它一声不响地
+/// 什么都不排除。实测：`--all --exclude=…` 命中 3 个 stash 提交，
+/// `--exclude=… --all` 命中 0 个。差出来的那几个数就是从这里来的。
 fn git_identity_env(
     agent: &str,
     git_email: Option<&str>,
