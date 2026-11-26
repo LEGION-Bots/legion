@@ -60,13 +60,27 @@
 //!   所以 `ides` 那些读点在 core 的进程里根本不会执行，却仍然算进 core 的判据 ——
 //!   以后在 core 侧看到「多报」不要以为判据坏了，这是并集的安全侧（2026-11-26 er 在
 //!   review #1048 指出、要求把方向写明白）。
-//! - **遍历读的前缀**按「这条遍历读会不会把读到的内容带进本进程」分流（`pollutes` 字段）：
+//! - **遍历读的前缀**按「**代码结果会不会因某前缀变量的值而改变**」分流（`pollutes` 字段）：
 //!   [`TRAVERSAL_READS`] 里今天唯一的实例在 `spawn.rs`，循环体只做 `cmd.env_remove(&k)`
 //!   （改的是**子进程**的 `Command` 环境表），本进程一个字没动 ⇒ `pollutes: false`，
 //!   前缀只在本 crate 生效。今天实测：前缀全局化会多报
 //!   `legion-ides/src/dgc_account.rs:2371/2389` 两条。
-//!   将来出现真写回本进程的遍历读（`std::env::remove_var(k)`），登记时写 `pollutes: true`，
-//!   前缀自动进全局集 —— **口径靠字段表达，不靠注释约定**。
+//!
+//!   ⚠️ **判据式而不是列举**（2026-11-26 er 在 review #1048 指出的）：
+//!   先写的是「写回进程环境 / 落盘 / 据值分支」，漏了最容易出现的那一类 —— **透传**。
+//!   `cmd.env_remove(&k)` 改成 `cmd.env(&k, &v)` 只有一字之差，而那时测试写的值
+//!   **真的**进了子进程 ⇒ 该写 `pollutes: true`。按列举式的清单，有人会照着写 `false`。
+//!   所以口径是：**代码结果（本进程的行为、子进程看得见的环境）会不会因为这个前缀变量的值而变**
+//!   —— 会（包括透传）⇒ `true`，不会（只读不用、剔掉不进子进程）⇒ `false`。
+//!   拿不准就往 `true` 倒：那只是多报，不会漏报。
+//!
+//!   ⚠️ **没有自动 tripwire，这个字段只能靠人声明。** “文件里出现 `set_var` 就算污染”
+//!   这种廉价判据被生产区自己的代码否掉了：`spawn.rs:595`（`ensure_path`）写 `set_var("PATH")`，
+//!   跟遍历读无关 ⇒ 会假红。常驻样本只钉住分流行为（[`pollutes_决定前缀进哪个集`]），
+//!   钉不住「这条登记该写 true 还是 false」—— 后者只能靠 review。
+//!
+//!   将来出现真会污染本进程的遍历读（`std::env::remove_var(k)` / `cmd.env(&k, &v)`），
+//!   登记时写 `pollutes: true`，前缀自动进全局集 —— **口径靠字段表达，不靠注释约定**。
 //! - 那两条 `dgc_account.rs:2371/2389` **不加 `EXEMPT`**：全仓 `IDES_BASE_URL` 零生产读点
 //!   （唯一一处是注释），它们今天绿是因为「今天没人读」；那里的写入是**反证条件**
 //!   （验它不生效，#487）。一旦有人加回 `std::env::var("IDES_BASE_URL")`，它们自己就红 ——
@@ -625,6 +639,8 @@ fn exempt_as_single_test(rel_path: &str, masked: &str) -> bool {
 /// 这条界线**偏保守**（多算测试区），因为漏算生产区的写入不会造成污染，
 /// 而漏算测试区的写入正是本闸门要抓的东西。
 fn writes_in(rel_path: &str, masked: &str) -> Vec<Write> {
+    let masked = fold_path_spaces(masked);
+    let masked = masked.as_str();
     let consts = str_consts(masked);
     let mut in_test = is_test_file(rel_path);
     let mut out = Vec::new();
@@ -650,8 +666,96 @@ fn writes_in(rel_path: &str, masked: &str) -> Vec<Write> {
     out
 }
 
+/// 把 `::` **两侧的行内空白**折叠掉：`std :: env :: var` → `std::env::var`。
+///
+/// 为什么需要：四处识别（[`reads_in`] / [`traversal_sites`] / [`writes_in`] /
+/// [`env_import_hazards`]）都靠字面 `::` 定位。Rust 允许 `::` 两侧留空白，于是
+/// `std :: env :: var("TZ")` 让点名读消失、`std :: env :: vars()` 让遍历读消失、
+/// `use std :: env :: set_var as sv` 让写入点消失 —— 换排版就能同时失明三处，
+/// **而排版不是语义**。2026-11-26 er 在 review #1048 报了 import 侧，我把调用点侧三种
+/// 也实测拓出来了。
+///
+/// 只折**行内**空白，不折换行：折换行会改变行号，而报红必须报准物理行。
+/// 代价是 `std::` `↵` `env`（把路径断在 `::` 之后的写法）仍看不见 —— 今天全仓 0 处，
+/// 记作边界而不是假装盖住了。
+///
+/// 跳过字符串字面量内部（含 `\"` 转义）：那里的 `::` 是数据不是路径，折了会让
+/// `resolve_name` 拿到不同的字符串。
+/// 在 `use` 语句里找 `env` **作为路径段**、后面（可留行内空白）紧跟 `::` 的位置，
+/// 返回 `::` 之后的部分。
+///
+/// 为什么不用 `split_once("env::")`：`fold_path_spaces` 只折 `::` **后**侧的空白
+/// （折前侧会把 `use ::std::env` 变成 `use::std::env`，关键字后的空格一没，
+/// `find("use ")` 当场失明）。于是 `std :: env :: set_var` 折出来是
+/// `std ::env ::set_var` —— `env` 和 `::` 之间那个空格还在，
+/// `split_once("env::")` 找不到。**判据这边容忍前侧空白**，比在 fold 里赌
+/// 哪个空格是关键字分隔符更稳。
+///
+/// 边界：`environment` 这种词里的 `env` 会被 find 命中，但后面不是 `::` ⇒ 不算。
+fn after_env_path(s: &str) -> Option<&str> {
+    let mut from = 0usize;
+    while let Some(p) = s[from..].find("env") {
+        let at = from + p;
+        let after = &s[at + 3..];
+        let trimmed = after.trim_start_matches([' ', '\t']);
+        if let Some(b) = trimmed.strip_prefix("::") {
+            return Some(b);
+        }
+        from = at + 3;
+    }
+    None
+}
+
+fn fold_path_spaces(src: &str) -> String {
+    let ch: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < ch.len() {
+        let c = ch[i];
+        if in_str {
+            out.push(c);
+            if c == '\\' && i + 1 < ch.len() {
+                out.push(ch[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        // ⚠️ 只折 `::` **后面**的空白，不折前面的。
+        //    `std ::env::var` 里 `::var` 照样能命中，够用；而折前面的会把
+        //    `use ::std::env::*` 变成 `use::std::env::*` —— 关键字和路径之间的
+        //    空格被吃掉，`line.find("use ")` 当场失明（2026-11-26 实测撞到，
+        //    19 形态表里 `use ::std::env::*` 那条红了）。
+        // `::`：原样输出，再吃掉后面的行内空白。
+        if c == ':' && i + 1 < ch.len() && ch[i + 1] == ':' {
+            out.push_str("::");
+            i += 2;
+            while i < ch.len() && (ch[i] == ' ' || ch[i] == '\t') {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// 一个文件里所有**被点名读取**的变量名（`env::var` / `var_os`）。
 fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
+    let masked = fold_path_spaces(masked);
+    let masked = masked.as_str();
     let consts = str_consts(masked);
     let mut out = Vec::new();
     for (idx, line) in masked.lines().enumerate() {
@@ -681,6 +785,7 @@ fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
 /// 所以配套一条 [`遍历读不许起别名`]：别名 import 本身就直接红 —— 否则「把 env::vars
 /// 起个别名」就能把整个遍历读从闸门眼皮下拿走，而且是**改东西**而不是加东西才看得见。
 fn traversal_sites(masked: &str) -> Vec<usize> {
+    let masked = fold_path_spaces(masked);
     masked
         .lines()
         .enumerate()
@@ -715,25 +820,49 @@ fn env_import_hazards(masked: &str) -> Vec<(usize, &'static str)> {
     const READ_ITEMS: [&str; 4] = ["var", "var_os", "vars", "vars_os"];
     const WRITE_ITEMS: [&str; 2] = ["set_var", "remove_var"];
 
+    // `std :: env :: set_var` 这种空格分隔先折掉（否则下面 `split_once("env::")` 找不到）。
+    let folded = fold_path_spaces(masked);
+    let lines: Vec<&str> = folded.lines().collect();
     let mut out = Vec::new();
-    for (idx, line) in masked.lines().enumerate() {
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        let start_line = idx + 1; // 拼合后报红仍报 use 语句的**起始**行
         let Some(at) = line.find("use ") else {
+            idx += 1;
             continue;
         };
-        let rest = &line[at..];
+        // ⚠️ use 语句可以写很多行：
+        //     use std::env::{
+        //         set_var as sv,
+        //     };
+        // 逐行判的话第一行拿到 `{`、token 为空 ⇒ 放走；后两行没有 `use ` ⇒ 不进来。
+        // 所以先把这条语句拼到 `;` 再判 —— **报红仍报起始行**（`idx + 1`）。
+        // 2026-11-26 er 在 review #1048 实测了这个形态，同一天我把 `std :: env :: …`
+        // 那族（`::` 两侧空白）也拓到调用点侧。
+        let mut stmt = line[at..].to_string();
+        let mut last = idx;
+        while !stmt.contains(';') && last + 1 < lines.len() {
+            last += 1;
+            stmt.push(' ');
+            stmt.push_str(lines[last].trim());
+        }
+        idx = last + 1;
+
+        let rest = stmt.as_str();
         // 认「`env` 作为路径段、后面还接着 `::`」的任何写法，**不要求 `std::env` 紧邻**：
         //   use std::env::var;   use std::{env::var};   use super::env::*;
         // ⚠️ 旧写法要求 `rest.contains("std::env") || rest.contains(" env::")`，于是
         //    `use std::{env::var};` / `use std::{env::*};` / `use std::{env::{self, var}};` /
         //    `use super::env::var;` / `use crate::env::*;` 五个形态全部放走（2026-11-26 实测漏 4 个）。
         //    这不是「少报一点」—— 它们让调用点写作 `var(…)` / `vars()`，三处识别同时失明。
-        let Some((_, body)) = rest.split_once("env::") else {
+        let Some(body) = after_env_path(rest) else {
             continue;
         };
         // ① glob：`env::*`（body 以 `*` 起头；`std::{env::*}` 也走这条）
         if body.trim_start().starts_with('*') {
             out.push((
-                idx + 1,
+                start_line,
                 "`use std::env::*`（glob）—— 调用点不带 `::`，点名读 / 遍历读 / 写入点\
                  三处同时从闸门眼里消失",
             ));
@@ -747,7 +876,7 @@ fn env_import_hazards(masked: &str) -> Vec<(usize, &'static str)> {
         for (i, t) in toks.iter().enumerate() {
             if READ_ITEMS.contains(t) {
                 out.push((
-                    idx + 1,
+                    start_line,
                     "`use std::env::var…` —— 调用点写作 `var(…)`，行里没有 `::var`，\
                      被点名读和遍历读都看不见",
                 ));
@@ -755,7 +884,7 @@ fn env_import_hazards(masked: &str) -> Vec<(usize, &'static str)> {
             }
             if WRITE_ITEMS.contains(t) && toks.get(i + 1) == Some(&"as") {
                 out.push((
-                    idx + 1,
+                    start_line,
                     "`use std::env::set_var as …` —— 调用点写作别名，行里没有 `set_var`，\
                      写入点从此看不见",
                 ));
@@ -813,6 +942,28 @@ fn str_slice_const(masked: &str, name: &str) -> Option<Vec<String>> {
 /// ⚠️ 第 2 条就是 review #1038 的 ②：只做第 1 条时，
 /// `set_var("MISE_DATA_DIR", …)` 在全部闸门测试下**全绿**（没人按名读它），
 /// 而生产代码的 `for (k, _) in std::env::vars()` 明明看得见它。
+/// 把一条遍历读登记解析出的前缀按 `pollutes` 分到两个集里。
+///
+/// 抽成函数是为了**能被常驻测试直接钉住**：字段本身若无样本，哪天它被改成死代码
+/// （恒 false，或干脆不再参与判定），没有任何测试会红 —— 而那时它的失效形态
+/// 和「全仓合规」一模一样。2026-11-26 er 在 review #1048 指出的就是这个：
+/// `pollutes` 当时只有手工实验（Y1）活着。
+fn route_traversal_prefixes(
+    pollutes: bool,
+    sentinel: String,
+    list: Vec<String>,
+    global: &mut Vec<String>,
+    local: &mut Vec<String>,
+) {
+    if pollutes {
+        global.push(sentinel);
+        global.extend(list);
+    } else {
+        local.push(sentinel);
+        local.extend(list);
+    }
+}
+
 fn is_violation(var: &str, reads: &BTreeSet<String>, prefixes: &[String]) -> bool {
     reads.contains(var) || prefixes.iter().any(|p| var.starts_with(p.as_str()))
 }
@@ -1023,13 +1174,13 @@ fn scan_with(ignore_exempt: bool) -> Report {
                     let sentinel = format!("#{}#{}", entry.file, entry.prefix_const);
                     // pollutes ⇒ 前缀进**全局**集（别的 crate 里写这些前缀就是污染）；
                     // 不 pollutes ⇒ 只进本 crate 集。
-                    if entry.pollutes {
-                        global_prefixes.push(sentinel);
-                        global_prefixes.extend(list);
-                    } else {
-                        prefixes.push(sentinel);
-                        prefixes.extend(list);
-                    }
+                    route_traversal_prefixes(
+                        entry.pollutes,
+                        sentinel,
+                        list,
+                        &mut global_prefixes,
+                        &mut prefixes,
+                    );
                 }
                 _ => report.traversal_problems.push((
                     crate_name.clone(),
@@ -1610,6 +1761,26 @@ fn env_读写名字不许弄进作用域() {
         "注释里的别名被当成代码"
     );
 
+    // ⑨ `::` 两侧留空白 —— 排版不是语义。
+    //    这一族 er 在 review #1048 报了 import 侧，我把**调用点侧**也拓出来了：
+    //    `std :: env :: var("TZ")` 让点名读消失、`std :: env :: vars()` 让遍历读消失。
+    //    注意写入点没这个洞：`set_var` 是裸名字，`calls(line, "set_var")` 照样命中
+    //    （我一开始把探针写成“它也该消失”，实测发现是我探针错了）。
+    let masked = strip_comments(
+        "fn a() {\n    let _ = std :: env :: var(\"TZ\");\n    let _ = std :: env :: vars();\n    std :: env :: set_var(\"P\", \"1\");\n}",
+    );
+    assert_eq!(reads_in(&masked).len(), 1, "`std :: env :: var` 没被抓到");
+    assert_eq!(
+        traversal_sites(&masked).len(),
+        1,
+        "`std :: env :: vars` 没被抓到"
+    );
+    assert_eq!(
+        writes_in("crates/x/tests/a.rs", &masked).len(),
+        1,
+        "写入点本来就靠裸名命中，不该消失"
+    );
+
     // ⑧ 路径换个写法不能把闸门绕开 —— `std::{env::var}` / `super::env::var` 这类。
     //    这五个不在 er 的 14 形态表里：他要求「`env` 作为独立路径段」，我原来要求 `std::env` 紧邻
     //    —— 两种写法讲同一件事，但只有后者会漏掉嵌套花括号。实测：旧判据在这五个里漏 4 个。
@@ -1637,7 +1808,7 @@ fn env_读写名字不许弄进作用域() {
 /// 两组期望值**都是人填的** ⇒ 它只证明「实现 == 我们共同的理解」；独立锚点只有语言规则。
 #[test]
 fn 别名_import_的形态表() {
-    let cases: [(&str, usize); 19] = [
+    let cases: [(&str, usize); 24] = [
         // —— er 的 14 形态（review #1048）——
         ("use std::env;", 0),
         ("use std::env ;", 0),
@@ -1653,6 +1824,12 @@ fn 别名_import_的形态表() {
         (r#"let x = std::env::var("A");"#, 0),
         ("use std::process::Command;", 0),
         ("use std::env; // 以后可能…", 0),
+        // —— er 在 review #1048 后续实测的两形态（跨行 / 空格）——
+        ("use std::env::{\n    set_var as sv,\n};", 1),
+        ("use std :: env :: set_var as sv;", 1),
+        ("use std::env::{\n    vars,\n};", 1),
+        ("use std::env::{\n    self,\n};", 0), // 只引模块名，不许误报
+        ("use ::std::env::*;", 1),             // 前侧空白不能被折掉（折了 `use ` 就没了）
         // —— 我补的五形态（嵌套花括号 / 前绕路径）——
         ("use std::{env::var};", 1),
         ("use std::{env::*};", 1),
@@ -1668,6 +1845,37 @@ fn 别名_import_的形态表() {
         }
     }
     assert!(wrong.is_empty(), "形态表不符：{wrong:#?}");
+}
+
+/// `pollutes` 字段的**常驻样本**：true 进全局集、false 只进本 crate 集。
+///
+/// 为什么单列一条：这个字段决定「别的 crate 里写这些前缀算不算污染」。
+/// 它一旦变成死代码（永远走 false 分支），`spawn.rs` 那条今天是对的、
+/// 将来有人加一条真写回本进程的遍历读时就会**静默漏掉**，
+/// 而漏掉的形态和「全仓合规」一模一样。手工实验（review #1048 的 Y1）不算常驻证据。
+#[test]
+fn pollutes_决定前缀进哪个集() {
+    let list = vec!["MISE_".to_string(), "IDES_".to_string()];
+    let sentinel = "#spawn.rs#HOST_INJECTED_ENV_PREFIXES".to_string();
+
+    // ① pollutes: true ⇒ 进全局集，本 crate 集里不该有（否则两个 crate 都会重复算）。
+    let (mut g, mut l) = (Vec::new(), Vec::new());
+    route_traversal_prefixes(true, sentinel.clone(), list.clone(), &mut g, &mut l);
+    assert_eq!(
+        g,
+        vec![sentinel.clone(), "MISE_".to_string(), "IDES_".to_string()]
+    );
+    assert!(l.is_empty(), "pollutes: true 的前缀不该同时进本 crate 集");
+
+    // ② pollutes: false ⇒ 只进本 crate 集。
+    let (mut g2, mut l2) = (Vec::new(), Vec::new());
+    route_traversal_prefixes(false, sentinel.clone(), list.clone(), &mut g2, &mut l2);
+    assert!(g2.is_empty(), "pollutes: false 的前缀不该进全局集");
+    assert_eq!(l2, vec![sentinel, "MISE_".to_string(), "IDES_".to_string()]);
+
+    // ③ 两个集加起来必须恰好是「一份哨兵 + 一份前缀」—— 不多不少。
+    //    （这条防的是「改坏」：把 push 改成 extend 两次、或漏掉哨兵，前两条都可能还绿。）
+    assert_eq!(g2.len() + l2.len(), 3, "分流的条目数不对");
 }
 
 /// 判据的**可执行样本**：前缀命中的写入要算违规，不命中的不算。
