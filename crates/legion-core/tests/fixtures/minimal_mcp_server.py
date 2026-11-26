@@ -223,6 +223,34 @@ def _join_gate():
       （`mcp/manager.rs`）。否则串行时会先撞 manager 的 30s 超时，红的那条
       变成「connect 超时」而不是「门闩没等到第二个进程」—— 那又是另一条断言了。
     5s 在中间，而且串行退化时也只多花 5s，不是 30s。
+
+    ## 为什么「通过」那行也要打 timeout_ms
+
+    因为**调大超时的动机就是让它变绿**：如果只有超时行带这个值，那么
+    「把它调到 15s 之后终于过了」这件事在日志里**一个字都不留**——绿的那条
+    路径正是最需要留下痕迹的地方。
+
+    抽成一般判据：**「自动留痕」要成立，必须让被改动的参数出现在成功路径的
+    日志里。只在失败路径打，等于「出事才说」—— 而调参的目的就是不让它出事。**
+
+    所以两边都带：通过行带「等待上限 N ms」，超时行带「Nms 内只看到几个」。
+    读日志的人不用去翻 yaml 就知道这一轮用的是哪个值。
+
+    ## 同一条判据指着本文件另外两个 knob —— **都还没修**
+
+    缺口写在这里而不是只留在对话里：三个月后只剩代码。两格都是**实测过**的
+    （同一断言谓词对「改值前 / 改值后」两次运行的 stderr 求值，不是读代码推的）：
+
+    - `LEGION_FIXTURE_CALL_DELAY_MS`（L116）：**两条路都不打日志**，只沉默
+      `sleep`。实测 `=0` 与 `=200` 的 stderr **逐字相同**，而三次 `tools/call`
+      的耗时差了 602ms —— 参数确实生效，只是不留痕。⇒ 谁把它从 200 改回 0，
+      #858 那条防假绿的测试会悄悄退回假绿，日志两头都不响。
+    - `LEGION_FIXTURE_MAX_STARTS`（L181）：只在**撞上限**那头说话
+      （`已经起过 N 次（上限 M），这次直接退出`）。成功那头静默：实测 `上限 3`
+      与 `上限 1` 的首次启动 stderr **逐字相同**，都没有「上限」二字。
+      ⇒ 把上限从 1 调到 3 让 keepalive 变绿，绿的那一刻日志里没有「上限 3」。
+
+    修法一样（成功路径也把值打出来），但那是独立一条，别塞进日志留痕那个改动里。
     """
     d = os.environ.get("LEGION_FIXTURE_JOIN_DIR")
     if not d:
@@ -239,7 +267,10 @@ def _join_gate():
     while True:
         seen = sum(1 for x in os.listdir(d) if x.endswith(".marker"))
         if seen >= wait_for:
-            log(f"[minimal] 门闩通过：目录里有 {seen} 个进程（要 {wait_for} 个）")
+            log(
+                f"[minimal] 门闩通过：目录里有 {seen} 个进程"
+                f"（要 {wait_for} 个，等待上限 {timeout_ms}ms）"
+            )
             return
         if time.monotonic() >= deadline:
             break
@@ -252,7 +283,26 @@ def _join_gate():
     sys.exit(1)
 
 
+def _env_overrides():
+    """把这一轮**被显式设过**的 `LEGION_FIXTURE_*` 键打成一行。
+
+    ⚠️ 别改成硬编码 dump（`f"TIMEOUT={timeout_ms} MAX={max_starts}"`）：
+    那是把默认值抄了第二份。哪天有人改了读取点的默认值、忘了改这行，
+    日志就开始说假话 —— **没日志你会去查，日志说错你就信了**。
+
+    这里从 `os.environ` 现读，默认值一次都不复制：
+    · 缺席 = 全默认 ⇒ 这一行本身就是「这轮有没有人调过」的答案
+    · 以后加第 7 个键自动覆盖，不用回来改
+    · 排序是为了两次运行能逐行 diff（Windows 上 os.environ 的顺序不稳定）
+    """
+    pre = "LEGION_FIXTURE_"
+    pairs = [f"{k[len(pre):]}={os.environ[k]}" for k in sorted(os.environ) if k.startswith(pre)]
+    return "，".join(pairs) or "无（全默认）"
+
+
 def main():
+    # ⭐ 最早打，连超时退出那条路径也留得下痕（门闩/启动标记都在后面）。
+    log(f"[minimal] env 覆盖：{_env_overrides()}")
     _startup_marker()
     _join_gate()
 
