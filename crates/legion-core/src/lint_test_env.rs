@@ -46,6 +46,13 @@
 //! - **跨 crate** 的污染不存在（各自一个进程），所以按 crate 分组算。
 //! - 本文件自身不参与扫描（下面的 `FIXTURE_*` 常量是给自检用的样本，
 //!   不排除的话会被自己抓成违规）。
+//! - ⚠️ **字符串字面量里出现的 `set_var(...)` 会被当成真代码。**
+//!   剥注释时字符串内容是**保留**的（不保留就读不到变量名），所以
+//!   `lint_tests.rs` 那类「把代码样本写成 raw string 常量」的文件会被误判。
+//!   目前全仓只有本文件这么做，而本文件被排除了。真要往别处写代码样本，
+//!   把变量名写成 `SETVAR_PROBE` 之类的占位，或者进白名单说明理由。
+//!   这条负向验证过：把 [`self_rel_path`] 改成指向一个不存在的路径 ⇒
+//!   闸门立刻红，报的正是本文件 `FIXTURE_*` 里那 5 处。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -211,8 +218,49 @@ const CRATE_FLOORS: &[(&str, usize)] = &[
     ("legion-webui", 10),
 ];
 
-/// 扫描时跳过自身（理由见模块文档最后一条）。
-const SELF: &str = "crates/legion-core/src/lint_test_env.rs";
+/// **本文件自己的仓库相对路径**（扫描时跳过它，理由见模块文档最后一条）。
+///
+/// ## 为什么是算出来的，不是一个 `const` 字符串
+///
+/// 第一版是个手写常量，还加了一条自检去比对它。自检**立刻红了** ——
+/// `file!()` 在 workspace 构建下已经是 `crates/legion-core/src/lint_test_env.rs`，
+/// 再拼 `CARGO_MANIFEST_DIR` 就成了 `.../crates/legion-core/crates/legion-core/...`。
+///
+/// 手写常量 + 比对自检，本质上是「同一个事实两处定义」；换文件名那天它就会漂，
+/// 而漂的后果不是多报：下面那些 `FIXTURE_*` 里**真的有** `set_var("PATH")`，
+/// 一旦不再跳过自身，闸门会把它自己的 fixture 判成真违规 —— **假红**。
+/// 看见假红的人很可能去改 fixture 而不是改路径。
+///
+/// ⇒ 直接用 `file!()`（编译期就定死，不会漂）。
+fn self_rel_path() -> String {
+    let f = file!().replace('\\', "/");
+    if f.starts_with("crates/") {
+        // workspace 构建：`file!()` 已经是仓库相对。
+        f
+    } else {
+        // crate 单独构建：`file!()` 是 crate 相对（`src/lint_test_env.rs`）。
+        format!("crates/legion-core/{f}")
+    }
+}
+
+/// ⭐ **`self_rel_path()` 必须真的指向本文件。**
+///
+/// 算出来的路径也可能算错（上面的分支就是猜的），所以还要验它**展开成一个存在的文件**。
+/// 不验的话，一旦算错，闸门会静默地把自身的 `FIXTURE_*` 当成真违规 ——
+/// 或者反过来，把一个真文件当成自身跳掉。
+#[test]
+fn 排除自身用的是真实路径() {
+    let p = self_rel_path();
+    assert!(
+        p.ends_with("src/lint_test_env.rs"),
+        "`self_rel_path()` 算出来 {p:?}，尾段不对"
+    );
+    assert!(
+        repo_root().join(&p).is_file(),
+        "`self_rel_path()` 算出来 {p:?}，但 {} 不是一个存在的文件 —— 跳过的就不是「自身」了",
+        repo_root().join(&p).display()
+    );
+}
 
 // ============================================================================
 // 提取
@@ -473,7 +521,7 @@ fn scan() -> Report {
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for path in &files {
             let rel_path = rel(path);
-            if rel_path == SELF {
+            if rel_path == self_rel_path() {
                 continue;
             }
             let masked = strip_comments(&read_file(path));
@@ -653,7 +701,7 @@ fn scan_ignoring_exempt() -> Report {
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for path in &files {
             let rel_path = rel(path);
-            if rel_path == SELF {
+            if rel_path == self_rel_path() {
                 continue;
             }
             let masked = strip_comments(&read_file(path));
