@@ -1596,7 +1596,7 @@ pub struct BashTool {
     /// 而且邮箱是**外部系统的事实**（Gitea 里那行 `is_activated=1`），
     /// 不是从路径推得出来的东西。
     git_email: Option<String>,
-    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    /// ⭐ **凭据库里的用户名**（#848）—— 决定 `git credential` 拿谁的凭据。
     ///
     /// ## 跟 `git_email` 是两件事，别合并
     ///
@@ -1673,7 +1673,7 @@ impl BashTool {
         self
     }
 
-    /// 绑上 Gitea 登录名（#848）—— 决定 `git credential` 拿谁的凭据。
+    /// 绑上凭据库里的用户名（#848）—— 决定 `git credential` 拿谁的凭据。
     ///
     /// ⚠️ 必须跟 [`Self::with_git_remote_base`] **一起配**才有用：
     /// 只有用户名、没有 host 段，就拼不出 `credential.<base>.username`。
@@ -3334,7 +3334,7 @@ pub struct GitIdentity<'a> {
     pub agent: Option<&'a str>,
     /// Gitea 已验证的邮箱 —— 决定 `*_EMAIL`。
     pub email: Option<&'a str>,
-    /// Gitea 登录名 —— 决定凭据拿谁的（#848）。
+    /// 凭据库里的用户名 —— 决定凭据拿谁的（#848）。
     pub username: Option<&'a str>,
     /// 凭据匹配用的 URL 基（**insteadOf 改写之后**的）—— #848。
     pub remote_base: Option<&'a str>,

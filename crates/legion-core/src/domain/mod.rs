@@ -202,16 +202,39 @@ pub struct AgentProfile {
     /// 同 `nickname: None` / `avatar: None` 的判据。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_email: Option<String>,
-    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    /// ⭐ **凭据库里的用户名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    ///
+    /// ## ⚠️ 不是「Gitea 登录名」
+    ///
+    /// 它是 `git credential` 去凭据库里**按 key 查**的那个名字，而凭据库的
+    /// key 是**注册凭据时那台机器上 git 用的用户名**——两者常常相同，但
+    /// 不是同一个东西。填成 Gitea 账号登录名（如 `pax`）而库里那条记录的
+    /// key 是别串（如 `tckm.paxc`）时，**查不到，且不报错**，静默回落成
+    /// 共享库里别人的那条。
+    ///
+    /// 「填什么才对」的判据只有一条：
+    /// `git credential fill` 之后 `username=` 后面是什么（配好之后用
+    /// `git config --get credential.<base>.username` 能看到自己填的值）。
     ///
     /// ## 为什么它跟 `git_email` 是两个字段
     ///
     /// 判据是「换掉它 = 换人吗？」——两个都不换人，所以都住这里（不进 `AgentIdentity`）。
-    /// 但它们**不可互推**：`pax` 的邮箱是 `tckm_paxc@…`、登录名是 `tckm.paxc`
+    /// 但它们**不可互推**：`pax` 的邮箱是 `tckm_paxc@…`、凭据用户名是 `tckm.paxc`
     /// （下划线 vs 点，前缀 vs 全名）。
     ///
-    /// ⚠️ `None` = 没配 ⇒ `bash` 注一个库里必然不存在的假名 ⇒ push 当场红。
-    /// **不编默认值**（同 `git_email`）—— 编出来的名字会静默借走别人的凭据。
+    /// ## ⚠️ `None` = 没配齐时**一条都不注**，后果是**静默借人**（不是当场红）
+    ///
+    /// 这里推翻过一个版本：最初写成「没配 ⇒ 注一个库里必然不存在的假名，
+    /// 让 push 当场红」。2026-11-26 被否掉——那种红**没有读者**（agent 拿到
+    /// `fatal: Cannot prompt because user interactivity has been disabled`，
+    /// 只会当网络问题重试），而且把「不想配凭据的大多数用户」整个废掉。
+    ///
+    /// 现行行为见 `legion-ides/src/fs_tools.rs` 的 `git_identity_env`：
+    /// `git_username` + `git_remote_base` **没配齐就一个 `GIT_CONFIG_*` 都不注**，
+    /// 而 `git_credential_warning` 在**工具 result 里**点出来。
+    ///
+    /// ⚠️ 所以**仍然不许编默认值**（同 `git_email`）—— 编出来的名字会静默
+    /// 命中共享库里别人的记录，比不配更糟：不配至少有警告，编了连警告都没有。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
@@ -222,7 +245,7 @@ pub struct AgentProfile {
     /// 所以段名写改写前的域名（`https://tachikoma-homebase...`）完全不生效，
     /// 而且**不报错**，只是静默回落成别人。
     ///
-    /// ⚠️ `None` = 拼不出段名 ⇒ 连「注假名」都无处可注（已知缺口）。
+    /// ⚠️ `None` = 拼不出段名 ⇒ 一条都不注 ⇒ 静默回落成共享库里别人那条。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_remote_base: Option<String>,
 }

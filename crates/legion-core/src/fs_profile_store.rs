@@ -254,7 +254,10 @@ struct LegionMeta {
     /// 只要守住那个模式，这个字段就不会被别人的 update 静默清掉。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     git_email: Option<String>,
-    /// ⭐ **Gitea 登录名**（#848）—— 见 [`AgentProfile::git_username`]。
+    /// ⭐ **凭据库里的用户名**（#848）—— 见 [`AgentProfile::git_username`]。
+    ///
+    /// ⚠️ 不是 Gitea 登录名。填错的后果是**静默借人**（查不到就回落），
+    /// 运行时的警告文案里也是这么说的，两处不要漂。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 见 [`AgentProfile::git_remote_base`]。
@@ -405,8 +408,9 @@ impl ProfileStore for FsProfileStore {
             //    要用就事后写进 `legion.toml`。
             git_email: None,
             // ⭐ 同理：#848 这两个也是**外部系统里的事实**
-            //    （Gitea 登录名 / 改写后的 gitea 地址），建 profile 时不存在。
-            //    ⚠️ 不编默认值 —— 编出来的登录名会静默借走别人的凭据。
+            //    （凭据库里那条记录的用户名 / 改写后的 gitea 地址），
+            //    建 profile 时不存在。
+            //    ⚠️ 不编默认值 —— 编出来的用户名会静默借走别人的凭据。
             git_username: None,
             git_remote_base: None,
         };
