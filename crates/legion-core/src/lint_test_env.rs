@@ -709,12 +709,17 @@ fn env_import_hazards(masked: &str) -> Vec<(usize, &'static str)> {
             continue;
         };
         let rest = &line[at..];
-        // 只认真正从 `env` 导入的：`use std::env…` / `use ::std::env…` / `use env::…`。
-        if !(rest.contains("std::env") || rest.contains(" env::")) {
+        // 认「`env` 作为路径段、后面还接着 `::`」的任何写法，**不要求 `std::env` 紧邻**：
+        //   use std::env::var;   use std::{env::var};   use super::env::*;
+        // ⚠️ 旧写法要求 `rest.contains("std::env") || rest.contains(" env::")`，于是
+        //    `use std::{env::var};` / `use std::{env::*};` / `use std::{env::{self, var}};` /
+        //    `use super::env::var;` / `use crate::env::*;` 五个形态全部放走（2026-11-26 实测漏 4 个）。
+        //    这不是「少报一点」—— 它们让调用点写作 `var(…)` / `vars()`，三处识别同时失明。
+        let Some((_, body)) = rest.split_once("env::") else {
             continue;
-        }
-        // ① glob：`env::*`
-        if rest.contains("env::*") {
+        };
+        // ① glob：`env::*`（body 以 `*` 起头；`std::{env::*}` 也走这条）
+        if body.trim_start().starts_with('*') {
             out.push((
                 idx + 1,
                 "`use std::env::*`（glob）—— 调用点不带 `::`，点名读 / 遍历读 / 写入点\
@@ -723,10 +728,6 @@ fn env_import_hazards(masked: &str) -> Vec<(usize, &'static str)> {
             continue;
         }
         // ②③ 逐个 token 看：读名字一律算，写名字只在后面跟 `as` 时算。
-        let body = match rest.split_once("env::") {
-            Some((_, b)) => b,
-            None => continue,
-        };
         let toks: Vec<&str> = body
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|t| !t.is_empty())
@@ -1596,6 +1597,65 @@ fn env_读写名字不许弄进作用域() {
         0,
         "注释里的别名被当成代码"
     );
+
+    // ⑧ 路径换个写法不能把闸门绕开 —— `std::{env::var}` / `super::env::var` 这类。
+    //    这五个不在 er 的 14 形态表里：他要求「`env` 作为独立路径段」，我原来要求 `std::env` 紧邻
+    //    —— 两种写法讲同一件事，但只有后者会漏掉嵌套花括号。实测：旧判据在这五个里漏 4 个。
+    for (src, expect) in [
+        ("use std::{env::var};", 1),
+        ("use std::{env::*};", 1),
+        ("use std::{env::{self, var}};", 1),
+        ("use super::env::var;", 1),
+        ("use crate::env::*;", 1),
+        ("use std::{env};", 0),
+        ("use std::env as e;", 0),
+    ] {
+        assert_eq!(h(src), expect, "形态表不符：{src}");
+    }
+}
+
+/// **形态表**：哪些 import 写法会让调用点从三处识别里蒸发。
+///
+/// 期望值不是「我实现的输出」，是 **Rust 名字解析规则**：
+/// `use std::env;` 引入模块名（调用必须写 `env::`，闸门看得见）；
+/// `use std::env::var;` 引入函数名本身（调用写 `var(…)`，闸门看不见）。
+/// 其余各行由这条规则推出。所以这条测试**不是自证**，是对着语言规则校的。
+///
+/// 表的来源：er 在 review #1048 给的 14 形态（他填的期望值）+ 我补的嵌套花括号 / 前缀路径五个。
+/// 两组期望值**都是人填的** ⇒ 它只证明「实现 == 我们共同的理解」；独立锚点只有语言规则。
+#[test]
+fn 别名_import_的形态表() {
+    let cases: [(&str, usize); 19] = [
+        // —— er 的 14 形态（review #1048）——
+        ("use std::env;", 0),
+        ("use std::env ;", 0),
+        ("    use std::env;", 0),
+        ("use std::env::var;", 1),
+        ("use std::env::var as r;", 1),
+        ("use std::env::vars;", 1),
+        ("use std::env::{vars, vars_os};", 1),
+        ("use std::env::{self, var_os};", 1),
+        ("use std::env::*;", 1),
+        ("use std::env::VarKind;", 0),
+        ("use std::env::var_os;", 1),
+        (r#"let x = std::env::var("A");"#, 0),
+        ("use std::process::Command;", 0),
+        ("use std::env; // 以后可能…", 0),
+        // —— 我补的五形态（嵌套花括号 / 前绕路径）——
+        ("use std::{env::var};", 1),
+        ("use std::{env::*};", 1),
+        ("use std::{env::{self, var}};", 1),
+        ("use super::env::var;", 1),
+        ("use crate::env::*;", 1),
+    ];
+    let mut wrong = Vec::new();
+    for (src, expect) in cases {
+        let got = env_import_hazards(&strip_comments(src)).len();
+        if got != expect {
+            wrong.push(format!("{src}  期望 {expect} 实得 {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "形态表不符：{wrong:#?}");
 }
 
 /// 判据的**可执行样本**：前缀命中的写入要算违规，不命中的不算。
