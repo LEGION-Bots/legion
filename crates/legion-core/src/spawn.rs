@@ -2070,8 +2070,18 @@ mod tests {
     /// 而不是变成一个永远绿的假测试。
     ///
     /// ⚠️ 断言整个结构体而不是只比 `entries`：判据只拿得到 `&PathResolution`，
-    /// **四个字段（`value` / `probed` / `system` / `inherited`）逐字段相同**才是
-    /// 「任何实现都不可能区分」的直接证据。只比 `entries` 弱了一层。
+    /// 四个字段全同才谈得上「任何实现都不可能区分」。只比 `entries` 弱一层。
+    ///
+    /// ⚠️ **但这句断言的强度要如实说**（er 指出，本 PR 修正）：
+    /// 夹具里 `good` 是 `merge_layers(None, &[], &inh, &fb)` 的产物、`bad` 是手写的
+    /// `PathResolution` 字面量 —— 两者 `probed` / `system` / `inherited`
+    /// 都是**同一批常量**。
+    ///
+    /// ⇒ 真正**测出来**的只有 `value`；另三个字段相等是**构造保证**，不是测量结果。
+    ///
+    /// `assert_eq!` 整结构体仍然留着，价值在别处：`PathResolution` 哪天加字段，
+    /// `bad` 那个字面量会**编译失败**（隐式 tripwire），逼人重新想这条边界。
+    /// 但它不能当成「四字段都验过了」的证据。
     #[test]
     fn equals_start_mutation_is_invisible() {
         let (good, bad, fb) = layers_with_fallback_promoted(&["/a", "/b"], &["/a"]);
