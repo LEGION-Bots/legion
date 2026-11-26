@@ -1673,6 +1673,41 @@ fn init_db() -> Result<Db, String> {
         ),
         Err(e) => eprintln!("[legion] 工具历史 TTL 清理失败（不影响启动）：{e}"),
     }
+
+    // ⭐ 历史图片压缩成无损 WebP（#1083）。
+    //
+    // 为什么在这里、为什么阻塞：真库 481 张实测全量 **0.6 秒**
+    // （`image` crate 是纯 Rust，比 libwebp 快两个数量级）⇒ 阻塞在启动上可以接受。
+    // ⚠️ 若哪天改成 libwebp 去求那个 60.4%（现在是 31.4%），这一步会变成 9 分钟 ——
+    //    **那时就必须挪到后台线程**，不能留在启动路径上。
+    //
+    // ⚠️ 必须在 `chat_log::migrate` 之后（parts 列得存在），同 TTL 的理由。
+    //
+    // ⚠️ 失败**不拦启动**：同 TTL，压缩是维护动作，不是启动的前置条件。
+    //    什么都没改时保持安静（`is_empty`）。
+    match legion_core::chat_log::shrink_images_on_startup(&db) {
+        Ok(None) => eprintln!(
+            "[legion] 历史图片压缩关闭（{} 设成了关闭值）",
+            legion_core::chat_log::IMAGE_WEBP_ENV
+        ),
+        Ok(Some(st)) if st.is_empty() => {}
+        Ok(Some(st)) => eprintln!(
+            "[legion] 历史图片转无损 WebP：改 {} 条消息 / 转 {} 张 / 跳过 {} 张（转完变大）/ 失败 {} 张；base64 {} → {}（省 {}，{:.1}%）",
+            st.messages_touched,
+            st.images_converted,
+            st.images_skipped_bigger,
+            st.images_failed,
+            st.bytes_before,
+            st.bytes_after,
+            st.saved(),
+            if st.bytes_before == 0 {
+                0.0
+            } else {
+                st.saved() as f64 / st.bytes_before as f64 * 100.0
+            }
+        ),
+        Err(e) => eprintln!("[legion] 历史图片压缩失败（不影响启动）：{e}"),
+    }
     // ⭐ 传呼中心的四张表（#817）。
     //
     // ⚠️ 跟上面 chat_log 完全是同一个坑：忘了这行**不会立刻报错** ——

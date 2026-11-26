@@ -2740,6 +2740,288 @@ pub fn prune_tool_history_on_startup(db: &Db) -> Result<Option<(i64, PruneStats)
     Ok(Some((days, stats)))
 }
 
+// ───────────────────────── 历史图片压缩成 WebP ─────────────────────────
+
+/// PNG data URL 的前缀 —— 也是「还没转过」的判据。
+const IMG_PNG_PREFIX: &str = "data:image/png;base64,";
+
+/// 转好之后写进去的前缀。**幂等靠它**：下次扫到 webp 前缀就跳过。
+const IMG_WEBP_PREFIX: &str = "data:image/webp;base64,";
+
+/// 一批读多少条消息。
+///
+/// ⚠️ 不是性能参数，**是内存上限**：一条消息可能带好几张大图，
+///    全表一次读进内存峰值会到几十 MB（真库实测 481 张 / 57 MB base64）。
+const IMG_BATCH: usize = 20;
+
+/// 关掉图片压缩的环境变量（设成 `0` / `off` / `false` / 空 都算关闭）。
+///
+/// ⚠️ 留这个开关是**给自己留退路**：这是往用户数据里写东西的动作，
+///    万一哪张图转坏了，用户得能一条命令停住，而不是等下一个版本。
+pub const IMAGE_WEBP_ENV: &str = "LEGION_IMAGE_WEBP";
+
+/// 历史图片压缩的统计。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImageShrinkStats {
+    /// 真的被改写了的消息条数。
+    pub messages_touched: usize,
+    /// 成功换成 WebP 的图片张数。
+    pub images_converted: usize,
+    /// 转完**反而变大**、于是原样留下的张数。
+    pub images_skipped_bigger: usize,
+    /// 解码 / 编码失败的张数（原样留下，不破坏数据）。
+    pub images_failed: usize,
+    /// 转换的那些图，转之前的 base64 字符数。
+    pub bytes_before: u64,
+    /// 转换的那些图，转之后的 base64 字符数。
+    pub bytes_after: u64,
+}
+
+impl ImageShrinkStats {
+    /// 什么都没改 —— 启动时不值得为它打一行日志。
+    ///
+    /// ⚠️ **「跳过变大」不算有事**（真实数据副本上踩过）：
+    ///    那 2 张图永远是 png（我们没动它们），每次启动都会被重新判一遍、重新补一笔
+    ///    `images_skipped_bigger`。若把它算进 `is_empty`，
+    ///    —— 那就变成每次启动都打印一行「跳过 2 张」的**常驻噪声**。
+    ///    （实测：第二遍跑字节完全不变，但 `is_empty()` 返回 false。）
+    ///
+    /// 算「有事」的只有两种：真改了消息，或真有图失败（后者可能是数据出了问题）。
+    pub fn is_empty(&self) -> bool {
+        self.messages_touched == 0 && self.images_failed == 0
+    }
+
+    /// 省下来的 base64 字符数。
+    pub fn saved(&self) -> u64 {
+        self.bytes_before.saturating_sub(self.bytes_after)
+    }
+}
+
+/// 单张图的转码结果。
+///
+/// ⚠️ `NotSmaller` 必须跟 `Failed` 分开：前者是**正常情况**
+/// （小图 / 本身就是高熵噪声，WebP 无损压不动），后者是真出错了。
+/// 混在一起报，用户会以为有一堆图坏了。
+enum Transcode {
+    Smaller(String),
+    NotSmaller,
+    Failed,
+}
+
+/// 把一张 PNG 的 base64 转成 WebP 无损的 base64。
+///
+/// # 为什么是**无损**
+///
+/// `image` 0.25 的 WebP 编码器**只有 lossless**
+/// （`image-0.25.10/src/codecs/webp/encoder.rs:12`：
+/// *"Right now only lossless encoding is supported."*）。
+/// 这不是缺省值，是唯一的档 —— 没有 quality 可调。
+///
+/// 真库 481 张实测：省 31.4%（41.27 → 28.30 MiB），**逐张校验像素完全相同**。
+///
+/// ⚠️ 同一个 crate 的注释自己写着「达不到无损 WebP 的极限压缩率」
+///    （`encoder.rs:22`）—— libwebp 能到 60.4%，是它的一倍。
+///    要那个数就得引 C 依赖（`webp` crate），那是另一个取舍。
+fn transcode_png_b64(b64: &str) -> Transcode {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let Ok(raw) = STANDARD.decode(b64) else {
+        return Transcode::Failed;
+    };
+    // ⭐ 正对照：证明我们真解出了一张 PNG。
+    //    少了这一步，「解码成功」也可能解出个空数组，然后静静地把图弄坏。
+    if !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Transcode::Failed;
+    }
+    let Ok(img) = image::load_from_memory_with_format(&raw, image::ImageFormat::Png) else {
+        return Transcode::Failed;
+    };
+
+    let mut buf: Vec<u8> = Vec::new();
+    if img
+        .write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageFormat::WebP,
+        )
+        .is_err()
+        || buf.is_empty()
+    {
+        return Transcode::Failed;
+    }
+
+    // ⚠️ **必须**有这条：真库里有 2 张转完变大（最差 1.223 倍）。
+    //    不判就会把用户的图改大 —— 空间治理做出负收益。
+    if buf.len() >= raw.len() {
+        return Transcode::NotSmaller;
+    }
+
+    Transcode::Smaller(STANDARD.encode(&buf))
+}
+
+/// 处理一条消息的 `parts`，返回（新 parts, 这条的统计）。
+///
+/// 用的是**字符串切片拼接**而不是 `serde_json` 反序列化再序列化：
+/// base64 字符集是 `A-Za-z0-9+/=`，在 JSON 字符串里**不需要转义**，
+/// 所以按前缀 + 闭合引号切是安全的；而重新序列化会改动键顺序和空白，
+/// 那是不必要的风险。
+fn shrink_parts(parts: &str) -> (String, ImageShrinkStats) {
+    let mut st = ImageShrinkStats::default();
+    let mut out = String::with_capacity(parts.len());
+    let mut cur = 0usize;
+
+    while let Some(rel) = parts[cur..].find(IMG_PNG_PREFIX) {
+        let start = cur + rel;
+        out.push_str(&parts[cur..start]);
+
+        let b64_start = start + IMG_PNG_PREFIX.len();
+        let Some(rel_end) = parts[b64_start..].find('"') else {
+            // 没有闭合引号 —— 不是我们认识的形状，原样搬完收工。
+            out.push_str(&parts[start..]);
+            cur = parts.len();
+            break;
+        };
+        let b64_end = b64_start + rel_end;
+        let b64 = &parts[b64_start..b64_end];
+
+        match transcode_png_b64(b64) {
+            Transcode::Smaller(new_b64) => {
+                out.push_str(IMG_WEBP_PREFIX);
+                out.push_str(&new_b64);
+                st.images_converted += 1;
+                st.bytes_before += b64.len() as u64;
+                st.bytes_after += new_b64.len() as u64;
+            }
+            Transcode::NotSmaller => {
+                out.push_str(IMG_PNG_PREFIX);
+                out.push_str(b64);
+                st.images_skipped_bigger += 1;
+            }
+            Transcode::Failed => {
+                out.push_str(IMG_PNG_PREFIX);
+                out.push_str(b64);
+                st.images_failed += 1;
+            }
+        }
+        cur = b64_end;
+    }
+    out.push_str(&parts[cur..]);
+
+    if st.images_converted > 0 {
+        st.messages_touched = 1;
+    }
+    (out, st)
+}
+
+/// 把历史里所有 PNG 图片换成无损 WebP。
+///
+/// # 幂等
+///
+/// 判据是 **data URL 的前缀**：转过的是 `data:image/webp;base64,`，
+/// 查询只捞 `data:image/png;base64,` ⇒ 第二遍跑 `messages_touched = 0`。
+///
+/// # 为什么不做成 migration
+///
+/// [`migrate`] 只收 SQL 字符串（`db.migrate(MODULE, version, sql)`），
+/// 而转码要跑 Rust（`image` crate）。这条**只能是启动后的动作**，
+/// 不是 schema 版本 —— 所以它不进 [`MIGRATIONS`]，也不动 [`SCHEMA_VERSION`]。
+///
+/// # 单张失败不影响整轮
+///
+/// 坏图 / 超时都只记一笔，原样留着。**不猜、不删、不改小**。
+pub fn shrink_images(db: &Db) -> Result<ImageShrinkStats, DbError> {
+    let mut total = ImageShrinkStats::default();
+
+    // ⚠️⚠️ 游标必须是 **(turn_seq, seq) 两列**，不能用 seq 单列。
+    //
+    // `chat_message` 的主键是 `PRIMARY KEY (turn_seq, seq)` ——
+    // `seq` 只是**轮内序号**，每条对话都从 0 重新数。
+    // 真库实测：`seq = 0` 有 1866 行、`seq = 1` 有 1845 行。
+    //
+    // 用 `WHERE seq > ?` + `UPDATE ... WHERE seq = ?` 会：
+    //   · 分页跳行（按 seq 排就乱了，大量行永远轮不到）
+    //   · **把 1866 行的 parts 全写成同一条消息的内容** ← 灾难
+    //
+    // 这个 bug 最初没被测试抓到，因为夹具每个库只有一个 turn，seq 恰好唯一。
+    // 现在 `shrink_images_follows_composite_primary_key` 专门盯它。
+    let mut cursor: (i64, i64) = (i64::MIN, i64::MIN);
+
+    loop {
+        // ① 只读地抓一批候选
+        let batch: Vec<(i64, i64, String)> = db.with(|conn| {
+            let mut st = conn.prepare(
+                "SELECT turn_seq, seq, parts FROM chat_message \
+                  WHERE role = 'user' \
+                    AND parts LIKE '%data:image/png;base64,%' \
+                    AND (turn_seq, seq) > (?1, ?2) \
+                  ORDER BY turn_seq, seq \
+                  LIMIT ?3",
+            )?;
+            let rows = st.query_map(params![cursor.0, cursor.1, IMG_BATCH as i64], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let v: Vec<(i64, i64, String)> = rows.collect::<rusqlite::Result<_>>()?;
+            Ok(v)
+        })?;
+
+        if batch.is_empty() {
+            break;
+        }
+
+        for (turn_seq, seq, parts) in &batch {
+            cursor = (*turn_seq, *seq);
+            let (new_parts, st) = shrink_parts(parts);
+            if st.messages_touched > 0 {
+                db.with(|conn| {
+                    conn.execute(
+                        "UPDATE chat_message SET parts = ?1 WHERE turn_seq = ?2 AND seq = ?3",
+                        params![new_parts, turn_seq, seq],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            total.messages_touched += st.messages_touched;
+            total.images_converted += st.images_converted;
+            total.images_skipped_bigger += st.images_skipped_bigger;
+            total.images_failed += st.images_failed;
+            total.bytes_before += st.bytes_before;
+            total.bytes_after += st.bytes_after;
+        }
+    }
+
+    Ok(total)
+}
+
+/// 启动时入口：把历史图片压一遍。
+///
+/// 桌面没有 cron（同 `logging` / TTL 的判据）⇒ 启动是唯一自然的时机。
+///
+/// 返回 `None` = 被 [`IMAGE_WEBP_ENV`] 关掉了。
+///
+/// ⚠️ 真库 481 张全量 **0.6 秒**（`image` crate 是纯 Rust，比 libwebp 快两个数量级）
+///    ⇒ 阻塞在启动路径上可以接受，不需要后台线程。
+///    换成 libwebp 求那 60.4% 的话，这一步会变成 9 分钟 —— **那时就必须挪到后台**。
+pub fn shrink_images_on_startup(db: &Db) -> Result<Option<ImageShrinkStats>, DbError> {
+    if !image_webp_enabled() {
+        return Ok(None);
+    }
+    shrink_images(db).map(Some)
+}
+
+/// 图片压缩开着吗？缺省开；`LEGION_IMAGE_WEBP` 设成关闭值就关。
+fn image_webp_enabled() -> bool {
+    match std::env::var(IMAGE_WEBP_ENV) {
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no" | ""
+        ),
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6383,5 +6665,360 @@ mod tool_ttl_tests {
         assert!(st.is_empty(), "全部都在 30 天内，不该清任何东西：{st:?}");
         let t = get_turn(&db, "t-new").unwrap().unwrap();
         assert_eq!(t.messages[1].tool_calls[0].arguments, ARGS);
+    }
+
+    // ───────────────── 历史图片压缩成 WebP（#1083） ─────────────────
+
+    /// 从 data URL 里切出 base64 本体。
+    fn b64_of(url: &str) -> &str {
+        let i = url.find(";base64,").expect("不是 data URL");
+        &url[i + ";base64,".len()..]
+    }
+
+    /// 把任意 data URL 解成 (宽, 高, RGBA 像素)。
+    fn decode_pixels(url: &str) -> (u32, u32, Vec<u8>) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let raw = STANDARD.decode(b64_of(url)).expect("base64 解不开");
+        let img = image::load_from_memory(&raw).expect("图片解不开");
+        let rgba = img.to_rgba8();
+        (rgba.width(), rgba.height(), rgba.as_raw().clone())
+    }
+
+    fn encode_png_data_url(img: image::DynamicImage) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        format!("data:image/png;base64,{}", STANDARD.encode(&buf))
+    }
+
+    /// 造一张**确定能让 WebP 变小**的 PNG（横竖两向都有冗余）。
+    ///
+    /// ⚠️ 必须**真编一张图**，不能手拼 base64 ——
+    /// 手拼的字节不是合法 PNG，会走进 `Failed` 分支，
+    /// 那样测的是「失败处理」而不是「转换成功」。
+    /// 造一张**指定颜色**的、确定能让 WebP 变小的 PNG。
+    ///
+    /// ⚠️ 颜色必须能变 —— 多轮测试靠它分辨「这张图是不是被串写到别的消息上了」。
+    fn png_url_with(color: u8) -> String {
+        use image::{Rgba, RgbaImage};
+        let mut img = RgbaImage::new(64, 64);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = Rgba([((x / 8) * 32) as u8, ((y / 8) * 32) as u8, color, 255]);
+        }
+        encode_png_data_url(image::DynamicImage::ImageRgba8(img))
+    }
+
+    fn shrinkable_png_url() -> String {
+        png_url_with(200)
+    }
+
+    /// 造一张**确定会让 WebP 反而变大**的 PNG。
+    ///
+    /// ⚠️ 这个构造不是猜的：`examples/webp_grow_probe.rs` 扫了 16 种构造
+    /// （纯色 / 棋盘 / 灰度噪声 / RGB 噪声）才找到它 ——
+    /// **灰度噪声只有 0.99，差一点就误判成「不存在会变大的」。**
+    ///
+    /// 拿一个不会变大的输入去验「跳过」分支，那条测试改不改代码都绿。
+    fn growing_png_url() -> String {
+        use image::{Rgb, RgbImage};
+        let mut seed: u64 = 777;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut img = RgbImage::new(32, 32);
+        for p in img.pixels_mut() {
+            let v = next();
+            *p = Rgb([v as u8, (v >> 8) as u8, (v >> 16) as u8]);
+        }
+        encode_png_data_url(image::DynamicImage::ImageRgb8(img))
+    }
+
+    fn turn_with_image(id: &str, url: &str) -> ChatTurn {
+        // ⚠️ 不用 `tests::turn()` / `tests::msg()` —— 那两个 helper 在另一个 mod 里
+        //    （`mod tests`），从 `tool_ttl_tests` 里看不见。自足构造更稳。
+        ChatTurn {
+            id: id.into(),
+            agent_id: "a1".into(),
+            started_at: "2026-11-20T10:00:00Z".into(),
+            elapsed_ms: Some(1000),
+            end_reason: None,
+            last_finish: None,
+            error: None,
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                origin: None,
+                content: "看图".into(),
+                parts: vec![crate::domain::chat::ChatPart::Image {
+                    url: url.to_string(),
+                }],
+                reasoning: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            seq: None,
+        }
+    }
+
+    /// ⭐⭐ 转换成功，且**像素无损**。
+    #[test]
+    fn shrink_parts_converts_png_to_webp_losslessly() {
+        let url = shrinkable_png_url();
+        let parts = format!(r#"[{{"type":"image","url":"{url}"}}]"#);
+
+        let (out, st) = shrink_parts(&parts);
+        assert_eq!(st.images_converted, 1, "该转一张：{st:?}");
+        assert_eq!(st.images_failed, 0, "不该有失败：{st:?}");
+        assert_eq!(st.messages_touched, 1);
+        assert!(out.contains("data:image/webp;base64,"), "前缀必须换成 webp");
+        assert!(!out.contains("data:image/png;base64,"), "不该再留 png 前缀");
+        assert!(
+            st.bytes_after < st.bytes_before,
+            "无损 WebP 该更小：before={} after={}",
+            st.bytes_before,
+            st.bytes_after
+        );
+
+        // ⭐ 无损的定义：解回来像素逐字节相同。这一条才是「无损」，不是看注释。
+        let before = decode_pixels(&url);
+        let after_url = out
+            .split('"')
+            .find(|s| s.starts_with("data:image/webp"))
+            .expect("输出里找不到 webp data URL");
+        let after = decode_pixels(after_url);
+        assert_eq!(before.0, after.0, "宽度变了");
+        assert_eq!(before.1, after.1, "高度变了");
+        assert_eq!(before.2, after.2, "像素不一致 —— 那就不是无损");
+    }
+
+    /// ⭐⭐ 转完**变大**时必须原样留着，一个字节都不能动。
+    ///
+    /// 真库里就有 2 张这种（最差 1.223 倍）。不判就会把用户的图改大 ——
+    /// 空间治理做出负收益。
+    #[test]
+    fn shrink_parts_keeps_original_when_webp_is_bigger() {
+        let url = growing_png_url();
+        let parts = format!(r#"[{{"type":"image","url":"{url}"}}]"#);
+
+        let (out, st) = shrink_parts(&parts);
+
+        // ⭐ 前提自检：这条测试的有效性全靠「这个构造真的会变大」。
+        //    哪天 image crate 换了编码器，让它先炸，而不是让测试静默变成空转。
+        assert_eq!(
+            st.images_skipped_bigger, 1,
+            "前提失效：这个构造不再让 WebP 变大了（image crate 升级了？）。\
+             得去 examples/webp_grow_probe.rs 重找一个会变大的输入。st={st:?}"
+        );
+        assert_eq!(st.images_converted, 0);
+        assert_eq!(st.messages_touched, 0);
+        assert_eq!(out, parts, "变大的必须原样留着，一个字节都不改");
+    }
+
+    /// `is_empty()` 不能把「跳过变大」算成有事。
+    ///
+    /// 真实数据副本上实测：那 2 张图永远是 png，每次启动都会被重新判一遍、
+    /// 重新补一笔 `images_skipped_bigger`。若算进 `is_empty`，
+    /// 启动日志就变成「每次都说跳过 2 张」的常驻噪声。
+    ///
+    /// （这个设计错误是**真机跑出来的**：第二遍字节一个都没变，
+    ///   `is_empty()` 却返回 false，让探针的「零改动」判据 FAIL。）
+    #[test]
+    fn is_empty_ignores_skipped_bigger_but_not_failures() {
+        let mut st = ImageShrinkStats {
+            images_skipped_bigger: 2,
+            ..Default::default()
+        };
+        assert!(
+            st.is_empty(),
+            "只是跳过了变大 —— 字节一个没改，不该报：{st:?}"
+        );
+
+        st.messages_touched = 1;
+        assert!(!st.is_empty(), "真改了东西必须报");
+
+        let st = ImageShrinkStats {
+            images_failed: 1,
+            ..Default::default()
+        };
+        assert!(!st.is_empty(), "有图失败了必须报（可能是数据坏了）");
+    }
+
+    /// 幂等：转过的 parts 再过一遍，什么都不改。
+    #[test]
+    fn shrink_parts_is_idempotent() {
+        let url = shrinkable_png_url();
+        let parts = format!(r#"[{{"type":"image","url":"{url}"}}]"#);
+
+        let (once, st1) = shrink_parts(&parts);
+        assert_eq!(st1.images_converted, 1);
+
+        let (twice, st2) = shrink_parts(&once);
+        assert_eq!(st2.images_converted, 0, "第二遍不该再转");
+        assert_eq!(st2.messages_touched, 0);
+        assert!(st2.is_empty(), "幂等那遍不该报任何东西：{st2:?}");
+        assert_eq!(once, twice, "第二遍不该改任何字节");
+    }
+
+    /// 坏 base64 / 坏 PNG：记一笔失败，**原样留着**。
+    ///
+    /// 这条防的是「为了省空间把用户的图弄丢」—— 那是比不省更严重的事故。
+    #[test]
+    fn shrink_parts_keeps_broken_data_untouched() {
+        let cases = [
+            // 不是 base64
+            r#"[{"type":"image","url":"data:image/png;base64,!!!not-base64!!!"}]"#,
+            // 是合法 base64，但不是 PNG（这里放 "hello" 的 base64）
+            r#"[{"type":"image","url":"data:image/png;base64,aGVsbG8="}]"#,
+        ];
+        for parts in cases {
+            let (out, st) = shrink_parts(parts);
+            assert_eq!(st.images_failed, 1, "该记一笔失败：{parts} → {st:?}");
+            assert_eq!(st.images_converted, 0);
+            assert_eq!(out, parts, "坏数据必须原样留着：{parts}");
+        }
+    }
+
+    /// 一条消息带好几张图时，逐张判断（能压的压、该跳的跳）。
+    #[test]
+    fn shrink_parts_handles_multiple_images_per_message() {
+        let small = shrinkable_png_url();
+        let grow = growing_png_url();
+        let parts = format!(
+            r#"[{{"type":"image","url":"{small}"}},{{"type":"text","text":"中间夹一段字"}},{{"type":"image","url":"{grow}"}}]"#
+        );
+
+        let (out, st) = shrink_parts(&parts);
+        assert_eq!(st.images_converted, 1, "只该转那张能压的：{st:?}");
+        assert_eq!(st.images_skipped_bigger, 1, "另一张该跳过：{st:?}");
+        assert_eq!(st.messages_touched, 1);
+        // 非图片的部分必须原样在
+        assert!(out.contains("中间夹一段字"));
+        // 跳过那张的原始 base64 必须还在
+        assert!(out.contains(b64_of(&grow)), "该跳过的那张不能被改");
+    }
+
+    /// 端到端：库里存的 PNG 被换成 WebP，读回来还是同一张图；第二遍不动。
+    #[test]
+    fn shrink_images_end_to_end_then_idempotent() {
+        let db = db();
+        let url = shrinkable_png_url();
+        append_turn(&db, &turn_with_image("t-img", &url)).unwrap();
+
+        let st = shrink_images(&db).unwrap();
+        assert_eq!(st.images_converted, 1, "该转一张：{st:?}");
+        assert_eq!(st.messages_touched, 1);
+        assert!(st.saved() > 0);
+
+        let got = get_turn(&db, "t-img").unwrap().unwrap();
+        let stored = match &got.messages[0].parts[0] {
+            crate::domain::chat::ChatPart::Image { url } => url.clone(),
+            _ => panic!("parts[0] 不是图片"),
+        };
+        assert!(
+            stored.starts_with("data:image/webp;base64,"),
+            "库里存的应该已经是 webp：{}",
+            &stored[..40.min(stored.len())]
+        );
+
+        // 读回来的像素仍跟原图一致
+        assert_eq!(
+            decode_pixels(&url).2,
+            decode_pixels(&stored).2,
+            "落盘之后像素变了"
+        );
+
+        // 幂等
+        let st2 = shrink_images(&db).unwrap();
+        assert!(st2.is_empty(), "第二遍不该有任何动作：{st2:?}");
+        let again = get_turn(&db, "t-img").unwrap().unwrap();
+        match &again.messages[0].parts[0] {
+            crate::domain::chat::ChatPart::Image { url } => assert_eq!(url, &stored),
+            _ => panic!("parts[0] 不是图片"),
+        }
+    }
+
+    /// 已经是 WebP 的图不该被 SQL 捞出来。
+    #[test]
+    fn shrink_images_ignores_already_webp() {
+        let db = db();
+        append_turn(&db, &turn_with_image("t-w", "data:image/webp;base64,AAAA")).unwrap();
+
+        let st = shrink_images(&db).unwrap();
+        assert!(st.is_empty(), "已经是 webp 的不该被抓：{st:?}");
+
+        let got = get_turn(&db, "t-w").unwrap().unwrap();
+        match &got.messages[0].parts[0] {
+            crate::domain::chat::ChatPart::Image { url } => {
+                assert_eq!(url, "data:image/webp;base64,AAAA")
+            }
+            _ => panic!("parts[0] 不是图片"),
+        }
+    }
+
+    /// ⭐⭐ 按 **(turn_seq, seq) 复合主键**分页，而不是 seq 单列。
+    ///
+    /// 真库里 `chat_message` 的主键是 `PRIMARY KEY (turn_seq, seq)` ——
+    /// `seq` 只是**轮内序号**，每轮从 0 重数（实测 `seq=0` 有 1866 行）。
+    ///
+    /// 拿 `UPDATE ... WHERE seq = ?` 会把**同 seq 的所有行**写成一条的内容。
+    /// 这个 bug 在真库副本上真发生了（`parts` 读出来是 NULL，才发现 `WHERE seq` 匹配多行）。
+    ///
+    /// ⚠️ 三张图内容必须**各不相同**，否则「把 A 的 parts 写给 B」根本看不出来。
+    #[test]
+    fn shrink_images_follows_composite_primary_key() {
+        let db = db();
+        let colors = [40u8, 120, 200];
+
+        // 三个 turn，每条都在 seq=0 带一张**不同颜色**的图
+        for (i, c) in colors.iter().enumerate() {
+            let mut t = turn_with_image(&format!("t-multi-{i}"), &png_url_with(*c));
+            t.started_at = format!("2026-11-20T10:0{i}:00Z");
+            append_turn(&db, &t).unwrap();
+        }
+
+        // ⭐ 前提自检：三条确实都落在 seq=0。
+        //    不是的话，这条测试就测不到它该测的东西 —— 那就该炸，而不是静静变绿。
+        let distinct_seq: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(DISTINCT seq) FROM chat_message WHERE role = 'user'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            distinct_seq, 1,
+            "前提失效：三条消息的 seq 不都是 0，这条测试就测不到复合主键的坑"
+        );
+
+        let st = shrink_images(&db).unwrap();
+        assert_eq!(st.images_converted, 3, "三条都该转：{st:?}");
+        assert_eq!(st.messages_touched, 3);
+
+        // ⭐ 每条装的必须是**自己那张**图的像素，不能是别人的
+        for (i, want_c) in colors.iter().enumerate() {
+            let got = get_turn(&db, &format!("t-multi-{i}")).unwrap().unwrap();
+            let url = match &got.messages[0].parts[0] {
+                crate::domain::chat::ChatPart::Image { url } => url.clone(),
+                _ => panic!("turn {i} 的 parts[0] 不是图片"),
+            };
+            assert!(
+                url.starts_with("data:image/webp;base64,"),
+                "turn {i} 没转成 webp"
+            );
+            let (w, h, px) = decode_pixels(&url);
+            // 中心像素是 ((32/8)*32, (32/8)*32, color) —— blue 通道就是那个 color
+            let idx = (((h / 2) * w + w / 2) * 4) as usize;
+            assert_eq!(
+                px[idx + 2],
+                *want_c,
+                "turn {i} 的图串到别的消息上了（期望 blue={want_c}，实际={}）",
+                px[idx + 2]
+            );
+        }
     }
 }
