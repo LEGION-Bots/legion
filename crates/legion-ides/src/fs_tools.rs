@@ -2218,26 +2218,57 @@ fn git_credential_warning(
 
 /// 这条命令看起来会碰 git 的**远程**吗？
 ///
-/// ## 为什么不判得更准
+/// ## 判据：子命令位置，不是「随便哪个 token」
 ///
 /// 想判准只能真解析 shell（引号、变量、函数、别名、`xargs git`……），
-/// 而 **误报的代价远小于漏报**：多提醒一句只是多一行字，
-/// 漏提醒的代价是继续默默借人。所以这里刻意粗。
+/// 所以这里**不**追求准。但有一种粗必须避开：
+/// 拿任意一个 token 去撞名单 —— 那么 `git commit -m "fix remote handling"`
+/// 也会报，因为提交信息里有个 `remote`。而那行警告对 agent 是「你可能在用别人的
+/// 凭据」，报在一个 commit 上就是纯噪音 —— **一个为了「不妨碍」而存在的功能，
+/// 死在噪音上就失去意义了**。
 ///
-/// ⚠️ 也不能只看 `git` 两个字：`git status` / `git log` / `git diff`
-/// 跟凭据毫无关系，拿它们当触发条件等于每轮都喷。只认真正会走
-/// `git credential` 的那几个子命令。
+/// ⇒ 只看 `git` 后面那个**子命令**（跳过开头的 option 及其值）。
+/// 认不得的形态（`xargs git push`、变量拼出来的）就认不得 —— 漏报可接受，
+/// 静默借人由「配齐了就没事」兜底；而误报会让真警告失去可信度。
 fn looks_like_git_remote_command(command: &str) -> bool {
     // 不含 git 字样的（绝大多数）直接早退 —— 不给下面几个循环白跑
     if !command.contains("git") {
         return false;
     }
     const REMOTE_SUBCOMMANDS: [&str; 6] = ["push", "pull", "fetch", "clone", "ls-remote", "remote"];
-    command.split_whitespace().any(|token| {
-        REMOTE_SUBCOMMANDS
-            .iter()
-            .any(|sub| token == *sub || token.starts_with(sub))
-    })
+    // 这些全局 option 会**吃一个值**，得连着跳过两个 token，
+    // 否则 `git -C /path push` 会被当成子命令 `/path`。
+    const OPTIONS_WITH_VALUE: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for i in 0..tokens.len() {
+        // 认 `git` / `git.exe` / `C:/...\git.exe`（Windows 上真有人写全路径）
+        let t = tokens[i].trim_matches('"').trim_matches('\'');
+        let is_git = t == "git"
+            || t == "git.exe"
+            || t.ends_with("/git")
+            || t.ends_with("/git.exe")
+            || t.ends_with("\\git.exe");
+        if !is_git {
+            continue;
+        }
+        // 往右走：跳过 option，第一个非 option 的 token 就是子命令
+        let mut j = i + 1;
+        while j < tokens.len() {
+            let tok = tokens[j].trim_matches('"').trim_matches('\'');
+            if OPTIONS_WITH_VALUE.contains(&tok) {
+                j += 2; // 跳 option + 它的值
+                continue;
+            }
+            if tok.starts_with('-') {
+                j += 1;
+                continue;
+            }
+            // 到子命令了
+            return REMOTE_SUBCOMMANDS.contains(&tok);
+        }
+    }
+    false
 }
 
 /// 把 warning 挂到 result 信封上。
@@ -3414,6 +3445,49 @@ mod git_identity_ops_tests {
                      不配就不碰，这是「不妨碍 bash」的底线"
                 );
             }
+        }
+    }
+
+    /// ⭐⭐ **提交信息里带「remote / push」不算碰到远程**（不误报）。
+    ///
+    /// 这是子命令判定的核心用例：一个为了「不妨碍」而存在的功能，
+    /// 死在噪音上就失去意义了。`git commit -m "fix remote handling"`
+    /// 是日常里最常见的一条，它**绝不能**带警告。
+    #[test]
+    fn warning_ignores_remote_words_inside_arguments() {
+        for cmd in [
+            "git commit -m 'fix remote handling'",
+            "git commit -m 'push 前先 rebase'",
+            "git log --grep=push",
+            "grep -r remote .",
+            "git remote",
+        ] {
+            // `git remote` 本身在名单里，单独拿出来说 —— 见下面那条断言
+            let got = super::git_credential_warning(Some("hemo"), None, None, cmd);
+            if cmd == "git remote" {
+                assert!(got.is_some(), "`git remote` 会读凭据，应该报：{cmd}");
+            } else {
+                assert_eq!(got, None, "`{cmd}` 不该报 —— 参数里的词不是子命令");
+            }
+        }
+    }
+
+    /// ⭐ **子命令前面带全局 option 也要认得出来**。
+    ///
+    /// `git -C /path push` 是最常见的形态之一（agent 很爱用）。
+    /// 如果不跳 option 及其值，子命令位置会被当成 `/path` ⇒ 漏报。
+    #[test]
+    fn warning_looks_past_global_options() {
+        for cmd in [
+            "git -C /srv/repo push",
+            "git -c core.autocrlf=false pull",
+            "git --git-dir=/srv/repo/.git fetch",
+            "git.exe push",
+        ] {
+            assert!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd).is_some(),
+                "`{cmd}` 应该报"
+            );
         }
     }
 
