@@ -1610,15 +1610,35 @@ mod tests {
                     r.value
                 )
             });
+        // ⚠️ 只检查「**仅由兜底层贡献**」的目录，不能直接拿 `position` 判。
+        // 同一个目录可能前面几层也给过（macOS 的 /usr/local/bin 就是 L1 给的），
+        // 那时它排在继承段之前是**上一层授权**的结果，不是兜底被继承段盖掉。
+        // 合并去重之后，它的位置仍指向第一次出现的那一层 —— 光看位置分不出是谁给的。
+        let mut earlier: Vec<String> = Vec::new();
+        if let Some(p) = &r.probed {
+            earlier.extend(split_path(p).map(str::to_string));
+        }
+        earlier.extend(r.system.iter().cloned());
+        earlier.extend(split_path(&r.inherited).map(str::to_string));
         for fb in fallback_path_entries() {
-            if let Some(pos_fb) = entries.iter().position(|e| *e == fb.as_str()) {
-                assert!(
-                    pos_fb > pos_inherited,
-                    "静态兜底 {fb} 排到了继承段**前面**（位置 {pos_fb} vs {pos_inherited}）—— \
-                     继承来的目录会盖掉 rustup / mise 落点：\n{}",
-                    r.value
-                );
+            if earlier.iter().any(|e| e == &fb) {
+                continue;
             }
+            let pos_fb = entries
+                .iter()
+                .position(|e| *e == fb.as_str())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "静态兜底 {fb} 在合并值里找不到（既没被前面层授权，也没进兜底段）：\n{}",
+                        r.value
+                    )
+                });
+            assert!(
+                pos_fb > pos_inherited,
+                "静态兜底 {fb} 排到了继承段**前面**（位置 {pos_fb} vs {pos_inherited}）—— \
+                 继承来的目录会盖掉 rustup / mise 落点：\n{}",
+                r.value
+            );
         }
     }
 
