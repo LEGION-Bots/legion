@@ -5,7 +5,7 @@
 //! 同 `todo_tools.rs` 的理由：**agent 的说明书很长**，混在 `toolset.rs` 里
 //! 会让「集的定义」变成杂物间。加新模块工具 = 在 `toolset.rs` extend 一行。
 //!
-//! # ⭐ 一个工具 + 五个 action（照 ides 的形状）
+//! # ⭐ 一个工具 + 六个 action（照 ides 的形状）
 //!
 //! | action | 干什么 |
 //! |---|---|
@@ -14,6 +14,7 @@
 //! | `remove` | 卸一个（停进程 → 配置移进回收站 → 清注册表 → 清开关记录） |
 //! | `attach` | **挂给我**（工具出现在我的 schema 里） |
 //! | `detach` | **从我身上摘掉**（工具消失，但 server 还在跑、别的 agent 还能用） |
+//! | `restart` | **重启一个僵死的**（收尸 + 重连；进程活着但不应答时唯一的自救手段）|
 //!
 //! # ⚠️⚠️ 没有 `enable` / `disable`（这是本 issue 的核心判据）
 //!
@@ -64,13 +65,13 @@ pub fn tools() -> Vec<ToolDescriptor> {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "install", "remove", "attach", "detach"],
-                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）。**没有 enable / disable**"
+                    "enum": ["list", "install", "remove", "attach", "detach", "restart"],
+                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）/ restart=重启一个僵死的（收尸 → 重连 → 验证握手）。**没有 enable / disable**"
                 },
                 "id": {
                     "type": "string",
                     "description": "server 的 id（= 配置文件名，只能是字母数字 `-` `_` `.`）。\
-                                   install / remove / attach / detach 都要"
+                                   install / remove / attach / detach / restart 都要"
                 },
                 "transport": {
                     "type": "string",

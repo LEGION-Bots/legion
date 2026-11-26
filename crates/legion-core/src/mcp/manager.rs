@@ -438,6 +438,15 @@ impl McpManager {
                 entry.group = client.group();
                 entry.status = McpServerStatus::Ready(cap);
                 entry.client = Some(Arc::new(Mutex::new(client)));
+                // ⭐ **新连接 = 新开始**：把「连续超时」归零（#1005）。
+                //
+                // 不清的话，`restart` 之后 agent 去看 `list` 会读到「连续 5 次超时」——
+                // 那是**上一个**进程的事，它已经不在了。agent 刚做完自救却得到
+                // 一句「还是 5 次」，会以为重启没用（而它其实成功了）。
+                //
+                // ⚠️ 只在 `Ok` 这条清：`Err` 那条（没起来）**保留**计数是对的 ——
+                //    那说明问题还在，把证据抹掉才是错的。
+                *entry.timeouts.lock().unwrap_or_else(|e| e.into_inner()) = TimeoutLog::default();
                 Ok(())
             }
             Err(e) => {
@@ -1047,7 +1056,20 @@ pub fn start_one_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(),
 }
 
 /// 收尸 + 重连 —— **锁外的同一个三段式**（`start_all` / `install` 用的那个）。
-fn restart_dead_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(), McpError> {
+///
+/// # ⭐ 为什么现在是 `pub`（#1005 方案 B）
+///
+/// `legion_mcp action=restart` 要重启一个**僵死**的 server（进程活着、stdin 收得下、
+/// 就是不应答）。它必须走这里，不能走 `McpManager::restart_dead`：那个要 `&mut self`
+/// ⇒ 调用方握着整把 manager 锁 ⇒ 又是「握锁 30 秒」，而这次触发它的正是
+/// 「有个 server 已经不吭声了」—— 最不该把平台搭进去的时刻。
+///
+/// ⚠️ 跟 [`start_one_shared`] 的分工：那个**幂等**（`Ready` 就短路，不重建），
+/// 这个**总是重连**（收尸 + 重连）。restart 要的是后者 —— 一个还写着 `Ready`
+/// 但已经僵死的 server，幂等短路会让它「重启成功」却什么都没做。
+///
+/// ⚠️ 用它的人**必须**自己确认不持锁（同 [`connect_one`] 的调用纪律）。
+pub fn restart_dead_shared(shared: &Arc<Mutex<McpManager>>, id: &str) -> Result<(), McpError> {
     let cfg = {
         let mut m = lock_manager(shared)?;
         // ⚠️ 收尸失败不该挡住重连（只是收尸，收不干净也照样要重连）

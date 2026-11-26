@@ -2683,3 +2683,288 @@ async fn 业务错不许被当成连续超时() {
         "🐛 业务错把连续超时计数做上去了 —— 那个数字会同时说两件事：{out}"
     );
 }
+
+// ═══════════════ restart（#1005 方案 B）═══════════════
+//
+// 这一节守的是「**僵死了之后有没有自救手段**」。
+//
+// ⚠️ 僵死 ≠ 进程死。进程活着、stdin 收得下、**就是不应答** —— 走的是
+//    `decide_after_failure` 的「还活着 ⇒ 如实上报，不重启」那一行。
+//    所以这里不能用「起不来」的夹具，必须是**能握手、然后不吭声**的那个
+//    （`hang_mcp_server.py`：`echo` 快回、`hang` 睡死）。
+//
+// ⚠️ 判据不能只看 `now_ready`：僵死时 `status` **也**是 `Ready`（进程还在）。
+//    能分出「活得好好的」和「活着但不动」的，只有「真发一次调用，它回不回」。
+
+/// 起一个 **`enabled = false`** 的 server（人的否决权）。
+///
+/// ⚠️ 跟 [`起一个会挂住的_server`] 只差一个字段 —— 但它守的是**完全不同**的
+/// 一件事（agent 绕过人的开关 = 提权），所以单独一个函数，别让两个判据共用一个夹具。
+fn 起一个被停用的_server(
+    manager: &Arc<Mutex<legion_core::McpManager>>,
+    id: &str,
+    owner: &str,
+) {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/hang_mcp_server.py");
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: Some(owner.to_string()),
+            enabled: false,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![("LEGION_FIXTURE_HANG_SECS".to_string(), "30".to_string())],
+            },
+        })
+        .unwrap();
+}
+
+/// ⭐⭐ 主判据：僵死的 server 能被 `restart` 救活。
+///
+/// 差分两头都在同一条测试里：
+///   - 救**之前**：连 `echo`（快工具）都调不通 —— 证明它真的僵住了
+///   - 救**之后**：同一个 `echo` 调得通 —— 证明救活了
+///
+/// 只验后半段是不够的：一个压根没僵的 server 上调 restart 也能「成功」。
+#[tokio::test]
+async fn 重启能救活一个僵死的_server() {
+    use std::time::Duration;
+    let (tool, _registry, manager, _dir) = make("restart-revive", Some("t1"));
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", Duration::from_millis(400));
+
+    // ① 弄僵：调 `hang` ⇒ 超时
+    let e1 = legion_core::mcp::manager::call_tool_shared(
+        &manager,
+        "t1.stuck",
+        "hang",
+        serde_json::json!({}),
+    )
+    .expect_err("hang 应该超时");
+    assert!(e1.is_timeout(), "第一次调用应该是超时（不是别的错）：{e1}");
+
+    // ② 僵死的第二证据：夹具是**单线程**的，`hang` 的 sleep 把 `echo` 一起堵住。
+    //    没有这一条，「restart 之后 echo 通了」可能是本来就通。
+    let e2 = legion_core::mcp::manager::call_tool_shared(
+        &manager,
+        "t1.stuck",
+        "echo",
+        serde_json::json!({"text": "before"}),
+    )
+    .expect_err("僵死时 echo 也该调不通（夹具单线程，被 hang 堵住）");
+    assert!(e2.is_timeout(), "僵死时 echo 也该超时：{e2}");
+
+    // ③ 自救
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t1.stuck"}),
+    )
+    .await
+    .expect("restart 应该成功");
+    assert_eq!(out["now_ready"], true, "重启后应该是 Ready：{out}");
+    assert_eq!(
+        out["was_ready"], true,
+        "重启前进程还活着 ⇒ was_ready 该是 true（僵死不是死）：{out}"
+    );
+
+    // ④ 救活了：**同一个** echo，现在调得通
+    let v = legion_core::mcp::manager::call_tool_shared(
+        &manager,
+        "t1.stuck",
+        "echo",
+        serde_json::json!({"text": "after"}),
+    )
+    .expect("重启后 echo 必须能调通");
+    assert!(
+        v.to_string().contains("after"),
+        "echo 要原样返回（证明那真的是一次正常往返）：{v}"
+    );
+}
+
+/// 别人的私人 server **不能**重启 —— 跟 `attach` 同一条规则。
+///
+/// ⚠️ 文案要带两样东西：**是谁的**（否则 agent 会去猜：改名冒充？换 id？）
+///    和**正确的动词**（说「不能挂」会让它以为 attach 一下就行）。
+#[tokio::test]
+async fn 重启别人的私有_server_被拒() {
+    use std::time::Duration;
+    let (tool, _registry, manager, _dir) = make("restart-owner", Some("t1"));
+    起一个会挂住的_server(&manager, "t2.stuck", "t2", Duration::from_millis(400));
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t2.stuck"}),
+    )
+    .await
+    .expect_err("别人的私人 server 不能重启");
+    assert!(err.contains("t2"), "要说清这是谁的：{err}");
+    assert!(
+        err.contains("不能重启"),
+        "动词要跟 action 对得上（说「不能挂」会把人引向 attach）：{err}"
+    );
+}
+
+/// 人明确停用的（`enabled = false`）**不能**由 agent 重启。
+///
+/// 不挡的话 `restart_dead_shared` 会把它拉起来跑 —— `enable/disable` 形同虚设。
+#[tokio::test]
+async fn 被人停用的_server_不能重启() {
+    let (tool, _registry, manager, _dir) = make("restart-disabled", Some("t1"));
+    起一个被停用的_server(&manager, "t1.off", "t1");
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t1.off"}),
+    )
+    .await
+    .expect_err("人关掉的不能重启");
+    assert!(
+        err.contains("停用") || err.contains("关") || err.contains("不可用"),
+        "要说清「是被人关掉的」，不是「不存在」：{err}"
+    );
+    // ⚠️ 反向断言：它不该被真的拉起来
+    assert!(
+        !matches!(
+            manager.lock().unwrap().status("t1.off"),
+            Some(legion_core::domain::mcp::McpServerStatus::Ready(_))
+        ),
+        "🐛 被拒了却还是把它拉起来了 —— 报错看起来拦住了，实际什么都没拦住"
+    );
+}
+
+/// ⭐ 重启之后「连续超时」必须归零。
+///
+/// 不归零的话，agent 刚做完自救、去看 `list` 还是「连续 5 次超时」——
+/// 那是**上一个**进程的事，它已经不在了。agent 会以为重启没用。
+#[tokio::test]
+async fn 重启之后连续超时归零() {
+    use std::time::Duration;
+    let (tool, _registry, manager, _dir) = make("restart-streak", Some("t1"));
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", Duration::from_millis(400));
+
+    // 攒到 2 次连续超时
+    for _ in 0..2 {
+        let _ = legion_core::mcp::manager::call_tool_shared(
+            &manager,
+            "t1.stuck",
+            "hang",
+            serde_json::json!({}),
+        );
+    }
+    let before = manager.lock().unwrap().timeouts_of("t1.stuck");
+    assert_eq!(before.map(|t| t.count), Some(2), "两次超时之后计数该是 2");
+
+    call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t1.stuck"}),
+    )
+    .await
+    .expect("restart 应该成功");
+
+    let after = manager.lock().unwrap().timeouts_of("t1.stuck");
+    assert!(
+        after.is_none(),
+        "🐛 重启后还挂着上一个进程的连续超时：{after:?} —— agent 会以为重启没用"
+    );
+}
+
+/// 反向控制：**正常的** server 上 `restart` 也得能用。
+///
+/// 没有这条的话，一个「只有在僵死时才不炸」的实现能过上面的判据。
+/// 而且这条要断言 `was_ready = true` —— 正常 server 重启前当然是 Ready。
+#[tokio::test]
+async fn 重启一个正常的_server_也能成功() {
+    use std::time::Duration;
+    let (tool, _registry, manager, _dir) = make("restart-healthy", Some("t1"));
+    // hang_secs 很小 ⇒ 它其实不挂，只是有这个工具
+    起一个会挂住的_server(&manager, "t1.fine", "t1", Duration::from_millis(400));
+
+    // 先确认它是健康的（echo 通）
+    legion_core::mcp::manager::call_tool_shared(
+        &manager,
+        "t1.fine",
+        "echo",
+        serde_json::json!({"text": "ok"}),
+    )
+    .expect("这个 server 本来就该是通的");
+
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t1.fine"}),
+    )
+    .await
+    .expect("正常 server 上 restart 不该失败");
+    assert_eq!(out["was_ready"], true, "重启前它就该是 Ready：{out}");
+    assert_eq!(out["now_ready"], true, "重启后也该是 Ready：{out}");
+    assert_eq!(
+        out["consecutive_timeouts_before"],
+        serde_json::Value::Null,
+        "健康的 server 不该有连续超时：{out}"
+    );
+}
+
+/// ⭐ restart 对「**根本起不来**的 server」必须如实报错，不许报假成功。
+///
+/// 这条守的是 agent 的自救路径本身会不会骗人。它调 `restart` 是因为**已经**
+/// 遇到问题了（连续超时 / 调不通）；如果这时返回「已重启」而实际什么都没起来，
+/// agent 会以为修好了、继续干活、继续失败 —— 那比不提供 restart 更糟：
+/// 它把一个「明显坏了」变成「看起来修好了但还是坏的」。
+///
+/// 造法跟 [`remove_之后_list_里真的没了`] 一致：`echo` 注册得上（配置合法），
+/// 但 `connect_one` 握手必然失败（echo 不是 MCP server）。
+///
+/// ⚠️ **反向控制不能省**：必须先断言 `list` 里看得见它。否则那个 `Err` 可能
+/// 只是 `NoSuchServer`（压根没这个 server），这条测试就什么都没验 ——
+/// 而且它照样绿，比没写更阴。
+#[tokio::test]
+async fn 起不来的_server_上_restart_必须如实报错() {
+    let (tool, ..) = make("restart-bootfail", Some("t1"));
+
+    // ① 造一个「注册上了但起不来」的：echo 不是 MCP server，握手必失败
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "ghost", "command": "echo", "args": []}),
+    )
+    .await;
+
+    // ② 反向控制：它**在** list 里（存在，只是起不来）
+    let list = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .expect("list 不该失败");
+    let mine = list["mine"].as_array().expect("mine 应该是数组");
+    assert_eq!(
+        mine.len(),
+        1,
+        "反向控制失败：这条测试要的是「存在但起不来」。现在它不在 list 里 —— \
+         那样下面那个 Err 会是因为「没这个 server」，验的不是同一件事：{list}"
+    );
+
+    // ③ 核心断言：restart 必须报错，不许假成功
+    let e = call(
+        &tool,
+        serde_json::json!({"action": "restart", "id": "t1.ghost"}),
+    )
+    .await
+    .expect_err("🐛 起不来的 server 上 restart 返回了成功 —— agent 会以为修好了、接着失败");
+
+    // ④ 归因要准：不是「没这个 server」，而是「重启失败」
+    assert!(
+        !e.contains("没有这个 server"),
+        "归因错了：它明明在 list 里，不该报 NoSuchServer：{e}"
+    );
+    // ⚠️ 这里**不能**只断言 `contains("失败")` —— 底层 `McpError::Handshake` 的
+    //    Display 就是「握手失败：…」，自带「失败」二字。那样写的话，把我们的
+    //    「重启 … 失败」前缀整个删掉，这条断言**照样绿**（变异 M6 实测 6/6 全绿）。
+    //    判据能被坏实现满足 = 判据无效：它本来要守的是「agent 知道刚试过重启」，
+    //    而「握手失败」只告诉它「一直连不上」。
+    assert!(
+        e.contains("重启") && e.contains("失败"),
+        "文案要说明这次是「重启 … 失败」，不能只把底层握手错误原样抛给 agent \
+         （那样它以为「一直连不上」，不知道「刚试过重启、还是不行」）：{e}"
+    );
+}
