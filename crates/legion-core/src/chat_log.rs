@@ -3261,17 +3261,25 @@ mod tests {
         assert_eq!(got, want, "迁移版本必须从 1 连续、不跳版、不重号");
     }
 
-    /// 第三处 SQL（`dump_day`）也得拿到 `arguments`。
+    /// 第三处 SQL（`dump_chat_day`）也得拿到 `arguments`。
     ///
-    /// 它虽然用 `chat_tool_call` 渲染正文，但 `chat_message.tool_calls`
-    /// 决定「这一轮声明了哪些调用」—— 反序列化失败会被整条跳过（走
-    /// `Err` 分支），所以这一处也必须 join 回来。
+    /// ## ⚠️ 测的必须是 `dump_chat_day`，不是 `dump_day`
+    ///
+    /// 我第一版这条测的是 `dump_day`，它读的是 `chat_tool_call` 的
+    /// `name` / `arguments`，**压根不碰 `chat_message.tool_calls`** ——
+    /// 改不改都绿，是条没有分辨力的测试。负向验证（摘掉 join 看红不红）
+    /// 当场把它打回来了，同时暴露出 `dump_chat_day` 这一处**零覆盖**。
+    ///
+    /// 分辨力在哪：摘掉 `dump_chat_day` 里的 `TOOL_CALLS_EXPR`，
+    /// `tool_calls` 就是 `[{"id":…,"name":…}]`，而
+    /// `Vec<ChatToolCall>` 的 `arguments` 是 `String` 不是 `Option` ⇒
+    /// 反序列化失败 ⇒ 档里冒出「tool_calls 不是合法 JSON」。
     #[test]
-    fn dump_day_still_sees_tool_calls_after_dedup() {
+    fn dump_chat_day_still_sees_tool_calls_after_dedup() {
         let db = fresh();
         let (_args, _) = turn_with_one_tool_call(&db);
         // turn 的 `started_at` = 2026-10-27T12:00:00Z，按 UTC 切天
-        let d = dump_day(
+        let d = dump_chat_day(
             &db,
             "t1",
             chrono::NaiveDate::from_ymd_opt(2026, 10, 27).unwrap(),
@@ -3280,13 +3288,24 @@ mod tests {
         .unwrap();
         assert_eq!(d.calls, 1, "这一天应该有 1 次调用");
         assert!(
+            !d.content.contains("不是合法 JSON"),
+            "消息侧 tool_calls 必须反序列化成功 —— 出现这行就说明 join 没接上：\n{}",
+            d.content
+        );
+        assert!(
+            !d.content.contains("模型消息里没声明"),
+            "`call_a` 是模型声明过的，不该走「流水里有、消息里没声明」的兜底 ——\n\
+             走兜底同样说明消息侧的 tool_calls 没被正确读出来：\n{}",
+            d.content
+        );
+        assert!(
             d.content.contains("bash"),
-            "档里得出现工具名（说明消息侧的反序列化没失败）：{}",
+            "档里得出现工具名：\n{}",
             d.content
         );
         assert!(
             d.content.contains("/etc/a.rs"),
-            "参数正文也得在：{}",
+            "参数正文也得在：\n{}",
             d.content
         );
     }
