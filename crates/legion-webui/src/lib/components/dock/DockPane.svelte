@@ -109,7 +109,6 @@
     agentId: string | null;
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
-    onAddBlank: () => void;
     onPickApp: (appId: string) => void;
     /** 内联一栏还是浮层抽屉（由 `App.svelte` 按窗口档位算） */
     presentation: DockPresentation;
@@ -125,7 +124,6 @@
     agentId,
     onActivate,
     onClose,
-    onAddBlank,
     onPickApp,
     presentation,
     onCloseOverlay,
@@ -229,7 +227,6 @@
       {apps}
       {onActivate}
       {onClose}
-      {onAddBlank}
       onBackToChat={isDrawer ? onCloseOverlay : undefined}
     />
 

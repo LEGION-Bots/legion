@@ -67,11 +67,21 @@
    * ⇒ `.tab` 这层 wrapper 承担 tab 的**视觉盒子**（圆角 + hover/active 背景 + 右边距），
    *    ✕ 绝对定位到盒子右端内侧。这样视觉上它在 tab 里，结构上仍是两个并列控件。
    *
-   * ## ＋ 为什么在 0 tab 时置灰
+   * ## ＋ 已经摘掉（2026-11-26，煊拍）
    *
-   * 煊 2026-11-22 拍：0 tab 时画面**已经是启动台**，再开一个 blank tab
-   * 是同义反复。是 `disabled` 不是 `hidden`（位置不能跳），
-   * 且必须带 `title` 说明 —— 否则它看起来就是个坏按钮。
+   * 煊：「右上角容器工具栏打开按钮可以去掉」。
+   *
+   * 它原来是「开一个空白 tab → 启动台」。现在两件事让它多余了：
+   * 打开文档后空态 tab **就地变身**成那份文档（见 `openDocInTabs`），
+   * tab 是由**内容**造出来的 —— 手造一个空白泊位没有任何东西可装。
+   *
+   * ⇒ tab 条上只剩两个控件：tab 本身（点击切换）、✕（关掉它）。
+   *
+   * ⚠️ `blank` 这个 kind 还在 `model.ts` 里，清不清是另一件事 ——
+   *   那要动 `openTab` / 启动台 / 一批测试，别在这一轮顺手做。
+   *
+   *   从前那条规矩（0 tab 时 ＋ 置灰，煊 2026-11-22 拍）随之作废：
+   *   它当时成立是因为「0 tab = 启动台、再开一个 blank 是同义反复」。
    *
    * ## pin 的界面 2026-11-22 摘掉了（煊拍）
    *
@@ -90,7 +100,7 @@
    * ⚠️ `Tab.pinned` / `togglePinById` / `workbench/pin` 事件那几层，2026-11-22 已由 #844 清干净了
    *   （界面这一层先落地：#843）。
    */
-  import { ChevronLeft, Plus, X } from "@lucide/svelte";
+  import { ChevronLeft, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
   import { badgeOfTab, labelOfTab } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
@@ -107,7 +117,6 @@
     apps: Workbench[];
     onActivate: (tabId: TabId) => void;
     onClose: (tabId: TabId) => void;
-    onAddBlank: () => void;
     /**
      * **抽屉形态专属**：点「返回聊天」= 收起抽屉（`undefined` = 内联栏形态，不渲染）。
      *
@@ -117,7 +126,7 @@
     onBackToChat?: () => void;
   }
 
-  let { tabs, activeId, apps, onActivate, onClose, onAddBlank, onBackToChat }: Props = $props();
+  let { tabs, activeId, apps, onActivate, onClose, onBackToChat }: Props = $props();
 
   /**
    * tab 上显示的名字 / Badge —— **判据在 `model.ts` 的纯函数里**（可单测）。
@@ -130,8 +139,6 @@
   const labelOf = (tab: Tab) => labelOfTab(tab, apps, t().dock.blankTab);
   const badgeOf = (tab: Tab) => badgeOfTab(tab, apps);
 
-  const addDisabled = $derived(tabs.length === 0);
-  const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);
 
   /**
    * 受控 value：`null`（0 tab）时给空串 —— `Tabs.Root` 的 `value` 不接受 null。
@@ -321,24 +328,11 @@
       {/each}
     </Tabs.List>
   </Tabs.Root>
-
-  <Button
-    variant="ghost"
-    size="icon-sm"
-    class="add"
-    aria-label={addLabel}
-    title={addLabel}
-    disabled={addDisabled}
-    data-add
-    onclick={onAddBlank}
-  >
-    <Plus data-icon="inline-start" />
-  </Button>
 </div>
 
 <style>
   /*
-   * 条本身是**布局**：高度对齐聊天头、横向可滚、把三类东西（返回 / tabs / ＋）排开。
+   * 条本身是**布局**：高度对齐聊天头、横向可滚、把两类东西（返回 / tabs）排开。
    * 颜色走 shadcn 的语义 token（`border-border`），不再自己点色值。
    */
   .bar {
@@ -412,11 +406,6 @@
     /* 抽屉形态里它和 tab 是两类东西（一个「离开这一栏」、一个「切 tab」）
        —— 靠一段间距分开，不要拿竖线（它会和圆角打架） */
     margin-right: var(--sp-1);
-  }
-
-  .bar :global(.add) {
-    flex: 0 0 auto;
-    margin-left: var(--sp-1);
   }
 
   /*

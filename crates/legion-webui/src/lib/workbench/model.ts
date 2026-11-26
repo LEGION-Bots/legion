@@ -186,9 +186,12 @@ export type TabTarget =
    * 用户要的是「开三份能来回切」—— 那就必须让「哪一份」活在 tab 上。
    *
    * 它跟 `{kind:"app", appId:"doc-viewer"}` 的区别是**有没有一份具体文件**：
-   * app tab 是「打开文档这个工作台」（空态，等你点「打开…」），
-   * doc tab 是「打开**这一份**」。两者并存是合法的（启动台开的那个空态 tab
-   * 不会因为 agent 展示了一份就被顶掉）。
+   * app tab 是「打开文档这个工作台」（空态，等你点「打开文档」），
+   * doc tab 是「打开**这一份**」。
+   *
+   * ⚠️ **2026-11-26 改了行为**：以前两者并存是合法的（启动台开的那个空态 tab
+   * 不会因为 agent 展示了一份就被顶掉）—— 煊当场指出那样会「点一下多出一个 tab」，
+   * 所以现在空态 tab 会被**就地变身**（判据 `canBecomeDoc`）。
    *
    * ## `path` / `editing` 为什么都在这里
    *
@@ -412,15 +415,53 @@ export function findDocTab(tabs: Tab[], path: string): TabId | null {
 }
 
 /**
+ * ⭐ **这个泊位是不是「已经开了文档 app、但还没装文件」**（能就地变成一份文档）。
+ *
+ * ## 两种空态，一个判据
+ *
+ * | 长出来的人 | target |
+ * |---|---|
+ * | 以前点 ＋ 开的空白 tab | `{kind:"blank"}` |
+ * | 启动台点「文档」 | `{kind:"app", appId:"doc-viewer"}` |
+ *
+ * 两种在屏幕上长得一模一样（都是 DocApp 的 `doc === null` 空态）。既然用户
+ * 看到的是一回事，判据就不能只认一种 —— 否则「点打开文档，结果冒出新 tab」
+ * （#1023 空白页那一条）。
+ *
+ * ⚠️ **别的 app 的 tab 不算**：它们装不了文档，那属于「新开一格」。
+ * ⚠️ 用 `switch` 不是 `if`：加第四种 kind 时 tsc 会因为没返回报错。
+ */
+export function canBecomeDoc(target: TabTarget): boolean {
+  switch (target.kind) {
+    case "blank":
+      return true;
+    case "app":
+      return target.appId === DOC_VIEWER_APP_ID;
+    case "doc":
+      return false;
+  }
+}
+
+/**
  * ⭐⭐ **「展示这一份」落到哪个 tab** —— 多开的全部判据（纯函数）。
  *
  * ## 三种情况
  *
- * | 已经开着这一份吗 | 当前 tab 是空白吗 | 结果 |
+ * | 已经开着这一份吗 | 当前 tab 能装一份文档吗 | 结果 |
  * |---|---|---|
  * | 是 | — | 激活**那一格**，`seq + 1`（重读）—— 不新增 |
- * | 否 | 是 | 空白 tab **就地变身** —— 不新增 |
- * | 否 | 否 | **新开一格** —— 这就是「多开」 |
+ * | 否 | 能 | 那个 tab **就地变身** —— 不新增 |
+ * | 否 | 不能 | **新开一格** —— 这就是「多开」 |
+ *
+ * ## ⚠️ 「能装一份文档」有两种（2026-11-26 加第二种）
+ *
+ * 以前只认 `blank` tab。但用户真正走的路是：启动台点「文档」→ 那一格是
+ * `{kind:"app", appId:"doc-viewer"}` 的空态（屏幕上写着「还没有打开的文档」）
+ * → 点「打开文档」→ **冒出一个新 tab**，而且原来那个空态 tab 还留着。
+ *
+ * 煊 2026-11-26：「打开文档后这个 app 就直接变成文档打开，而不是新建一个 tab」。
+ *
+ * ⇒ 判据收进 [`canBecomeDoc`]，两种空态一种待遇。
  *
  * ## ⚠️ 为什么「同一份」不是「每次都新开」
  *
@@ -459,7 +500,7 @@ export function openDocInTabs(
   }
 
   const cur = activeId === null ? null : (tabs.find((t) => t.id === activeId) ?? null);
-  if (cur !== null && cur.target.kind === "blank") {
+  if (cur !== null && canBecomeDoc(cur.target)) {
     return {
       tabs: tabs.map((t) => (t.id === cur.id ? docTab(t.id, path, editing) : t)),
       focus: cur.id,
