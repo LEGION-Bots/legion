@@ -9,7 +9,13 @@
 //!   3. 第二遍必须 0 改动（幂等）
 //!   4. 抽几张解码，像素必须跟原图一致（无损）
 //!
-//! 用法：cargo run --release --example shrink_db -- <副本.db 路径>
+//! 用法：cargo run --release --example shrink_db -- <副本.db 路径> [--expect-off]
+//!
+//! ⚠️ `--expect-off` 是**独立期望**，不能省。
+//!    没有它这个探针就没有分辨力：开关坏掉（恒为开）时，
+//!    设了 `LEGION_IMAGE_WEBP=0` 也照样走转换分支、照样全 PASS ——
+//!    **测不出来的东西等于没测**。带上它之后：
+//!    `--expect-off` + 真转换了 ⇒ FAIL + 退出码 1。
 
 use legion_core::chat_log;
 use legion_core::db::Db;
@@ -43,7 +49,11 @@ fn stat(db: &Db) -> (i64, i64, i64, i64) {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("用法: shrink_db <副本.db>");
+    let path = std::env::args()
+        .nth(1)
+        .expect("用法: shrink_db <副本.db> [--expect-off]");
+    // 期望开关是关的 —— 由**调用方**声明，不由被测函数自己判断（否则就是自己给自己打分）
+    let expect_off = std::env::args().any(|a| a == "--expect-off");
     let p = std::path::Path::new(&path);
     if !p.exists() {
         panic!("{path} 不存在");
@@ -85,9 +95,56 @@ fn main() {
         })
         .expect("取样本 parts 失败");
 
+    // ⚠️ 走**真实启动路径** `shrink_images_on_startup`（含 LEGION_IMAGE_WEBP 开关），
+    //    不直接调 `shrink_images` —— 否则验的不是产品实际跑的那条路。
+    let enabled = std::env::var(chat_log::IMAGE_WEBP_ENV)
+        .map(|v| format!("{v:?}"))
+        .unwrap_or_else(|_| "（未设）".into());
+    println!("\n{} = {enabled}", chat_log::IMAGE_WEBP_ENV);
+
     let t0 = std::time::Instant::now();
-    let st = chat_log::shrink_images(&db).expect("压缩失败");
+    let started = chat_log::shrink_images_on_startup(&db).expect("压缩失败");
     let elapsed = t0.elapsed();
+    // ⭐⭐ 两向对账。期望由**调用方**声明，不由被测函数自己判断。
+    //
+    // 只查「关掉时没动」不够：开关坏掉（恒为开）时它也「动了」，
+    // 而那时的输出跟正常转换**一模一样** ⇒ 零分辨力。
+    // 反之，没声明 expect-off 却拿到 None，也不能静静返回 0 ——
+    // 那也是「探针什么都没测到」。
+    match (&started, expect_off) {
+        (None, true) => {
+            // 这是期待的那一支：声明了关，也真关了。只差「一个字节没动」的实证。
+            let (_, bytes1, png1, webp1) = stat(&db);
+            println!("\n===== 开关关闭（返回 None）=====");
+            println!("  png 消息 {png1} 条   webp 消息 {webp1} 条   parts 总字节 {bytes1}");
+            let untouched = png1 == png0 && webp1 == webp0 && bytes1 == bytes0;
+            println!(
+                "  [{}] 关闭时一个字节都不该动：{bytes0} → {bytes1}，png {png0}→{png1}，webp {webp0}→{webp1}",
+                if untouched { "PASS" } else { "FAIL" }
+            );
+            if !untouched {
+                std::process::exit(1);
+            }
+            return;
+        }
+        (None, false) => {
+            println!(
+                "\n  [FAIL] 没声明 --expect-off，压缩却被关掉了 —— 开关/环境不对，探针什么都没测到"
+            );
+            println!("  结论：判据不过，不许当成功");
+            std::process::exit(1);
+        }
+        (Some(st), true) => {
+            println!(
+                "\n  [FAIL] 声明了 --expect-off，但压缩**真的跑了**（转 {} 张）—— 开关没关住",
+                st.images_converted
+            );
+            println!("  结论：判据不过，不许当成功");
+            std::process::exit(1);
+        }
+        (Some(_), false) => {}
+    }
+    let st = started.unwrap();
 
     let (rows1, bytes1, png1, webp1) = stat(&db);
     println!("\n===== 第一遍 ===== shot {:.2} 秒", elapsed.as_secs_f64());
@@ -111,7 +168,9 @@ fn main() {
     println!("  png 消息 {png1} 条   webp 消息 {webp1} 条");
 
     // ② 幂等
-    let st2 = chat_log::shrink_images(&db).expect("第二遍失败");
+    let st2 = chat_log::shrink_images_on_startup(&db)
+        .expect("第二遍失败")
+        .expect("开关不该在两次之间变");
     let (rows2, bytes2, _png2, _webp2) = stat(&db);
     println!("\n===== 第二遍（幂等）=====");
     println!(

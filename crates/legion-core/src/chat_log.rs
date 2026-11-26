@@ -3013,12 +3013,25 @@ pub fn shrink_images_on_startup(db: &Db) -> Result<Option<ImageShrinkStats>, DbE
 
 /// 图片压缩开着吗？缺省开；`LEGION_IMAGE_WEBP` 设成关闭值就关。
 fn image_webp_enabled() -> bool {
-    match std::env::var(IMAGE_WEBP_ENV) {
-        Ok(v) => !matches!(
+    image_webp_enabled_from(std::env::var(IMAGE_WEBP_ENV).ok().as_deref())
+}
+
+/// 开关判定的**纯函数**部分。
+///
+/// ⚠️ 为什么要拆出来：`std::env::var` 是**进程级全局**，
+///    Rust 测试跑在同一进程的多个线程里，在测试里 `set_var` 会互相干扰
+///    （同一个坑：并行跑时一个测试把开关关掉，另一个测试就绿不了）。
+///    拆成纯函数后，每一个分支都能直接测到，不碰环境变量。
+///
+/// 缺省（未设置）= 开。往用户数据里写东西，得缺省能用，
+/// 同时留一条命令能停住 —— 所以关闭值是「显式声明不要」。
+fn image_webp_enabled_from(v: Option<&str>) -> bool {
+    match v {
+        Some(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "0" | "off" | "false" | "no" | ""
         ),
-        Err(_) => true,
+        None => true,
     }
 }
 
@@ -6815,6 +6828,33 @@ mod tool_ttl_tests {
         assert_eq!(st.images_converted, 0);
         assert_eq!(st.messages_touched, 0);
         assert_eq!(out, parts, "变大的必须原样留着，一个字节都不改");
+    }
+
+    /// ⭐ 开关：关闭值的每一个写法都得真关掉，其余都得开。
+    ///
+    /// 这条盯的是 PR 正文里那句「`LEGION_IMAGE_WEBP=0` 可关」——
+    /// 写进 PR 的声明必须被测试盯住，否则就是过度声明。
+    #[test]
+    fn kill_switch_covers_every_spelling() {
+        // 缺省开
+        assert!(image_webp_enabled_from(None), "未设变量就该开");
+
+        // 关闭值：0 / off / false / no / 空串，不区分大小写、允许前后空格
+        for v in ["0", "off", "false", "no", "", " 0 ", "OFF", "False", "NO"] {
+            assert!(
+                !image_webp_enabled_from(Some(v)),
+                "`LEGION_IMAGE_WEBP={v}` 应该关掉"
+            );
+        }
+
+        // 其余任何值都是开 —— 包括容易误写的「yes」「1」「true」，
+        // 也包括 unintentional 的乱填（乱填不该静默关掉压缩，那会让人以为在省空间）
+        for v in ["1", "yes", "true", "on", "y", "garbage", "2"] {
+            assert!(
+                image_webp_enabled_from(Some(v)),
+                "`LEGION_IMAGE_WEBP={v}` 不该关掉（只有明确关闭值才关）"
+            );
+        }
     }
 
     /// `is_empty()` 不能把「跳过变大」算成有事。
