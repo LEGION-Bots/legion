@@ -1962,8 +1962,19 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// 要读配置的脏函数，也就没法单测了。
 ///
 /// ⚠️ `None` = **这个 agent 没配过** ⇒ 回落老的 `{agent}@legion.local`。
-/// 那个地址在 Gitea 上没有账号认领（新提交会显示未关联），但它**无害**，
-/// 而且测试里的 `test-agent` 这类假名字靠它才能跑。
+///
+/// 🧨 **2026-11-26 复测推翻了这里原先的说法**（原话：「那个地址在 Gitea 上
+/// 没有账号认领，新提交会显示未关联」）—— **错的**。实测：
+/// `pax@legion.local` 在账号上 `verified=true`，带这个邮箱的提交（如 `842d14d`）
+/// 在服务器上**归属到 paxc**。xiaoyue / ade / adai / rush 的 `@legion.local`
+/// 同样都关联得上。
+///
+/// ⇒ 回落**不丢身份**，只是「身份是猜的而不是配的」。真正未关联的只有
+/// 测试里的 `test-agent` 那类假名字 —— 那也无害。
+///
+/// ⚠️ 也记一笔机制：Gitea 的提交归属是**请求时按当前邮箱表解析**的，
+/// 不是提交时固化的 ⇒ 给账号补一个邮箱，历史提交会**追溯性**地认领上。
+/// 所以「未关联」是当下的快照，不是提交的属性；写进代码的实测结论要标日期。
 fn git_identity_env(
     agent: &str,
     git_email: Option<&str>,
@@ -3294,6 +3305,18 @@ mod git_identity_ops_tests {
     /// |---|---|
     /// | `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net` | `tckm.paxc` |
     /// | `pax@legion.local` | 空 ⇒ 未关联 |
+    ///
+    /// 🧨 **2026-11-26 复测：第二行不成立。**
+    /// `/api/v1/user/emails` 返回 `pax@legion.local` `verified=true`，
+    /// 带这个邮箱的提交（`842d14d` 等）归属到 `paxc`。xiaoyue / ade / adai / rush
+    /// 的 `@legion.local` 全部关联得上 ⇒ 「拼出来的地址一定未关联」是错的。
+    ///
+    /// ⇒ 这条测试**仍然成立**，但理由要换：不是「不配就丢身份」，是
+    /// **身份不能靠拼**——`{agent}@legion.local` 只在恰好注册过时才指向本 agent，
+    /// 换个 agent id / 换台服务器就不一定，那是碰运气。配了 `git_email` 才是确定的。
+    ///
+    /// ⚠️ 机制补充：归属是**请求时**按当前邮箱表解析的，不是提交时固化的 ——
+    /// 给账号补邮箱，历史提交会追溯性认领。所以「未关联」是快照不是属性。
     ///
     /// ⚠️ 注意 `NAME` **不变** —— 名字仍是 agent id，Gitea 关联只看邮箱。
     #[test]
