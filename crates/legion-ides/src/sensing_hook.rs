@@ -251,6 +251,25 @@ impl SensingHook {
         sensors
     }
 
+    /// 追加 `user-presence`（issue #155）。
+    ///
+    /// ## ⚠️ 位置：`session-focus` 之后、`agent-status` 之前
+    ///
+    /// 变化频率跟 `session-focus` 同档（都是「用户行为变了才变」）：
+    /// 只有 `Present`↔`Away` 切换、以及 `since` 跨档才变。
+    /// 比 `agent-status`（每轮都可能变）稳得多 ⇒ 必须在它前面。
+    ///
+    /// ## ⭐ 它是普通 `push`，不像 `mcp` 那样插中间
+    ///
+    /// 因为它本来就在末尾区域 —— 不需要「插在 time 之前」那种手段。
+    pub fn with_user_presence(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        sensors.push(sensor);
+        sensors
+    }
+
     /// 在 **`time` 之前**插入 `mcp` 清单（issue #173）。
     ///
     /// ## ⚠️ 为什么不能 append 到末尾

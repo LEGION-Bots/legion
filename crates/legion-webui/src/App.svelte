@@ -139,6 +139,8 @@ import { cn } from "$lib/utils.js";
   import HotkeyHost from "$lib/hotkeys/HotkeyHost.svelte";
   import { verifyHotkeyWiring } from "$lib/hotkeys/dispatcher";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
+  import { getUserPresenceStore } from "$lib/presence/user-presence.svelte";
+  import { formatDuration } from "$lib/presence/format";
   import { moduleFor } from "$lib/platform/registry";
   import {
     SquareTerminal,
@@ -150,6 +152,7 @@ import { cn } from "$lib/utils.js";
     Settings,
     Pin,
     LogOut,
+    Check,
   } from "@lucide/svelte";
   import { startupStep } from "$lib/startup-step";
 
@@ -513,6 +516,45 @@ const drafts = createDraftStore();
     if (!target) return;
     untrack(() => void loadMessages(target));
   });
+
+  /*
+   * ⭐ **用户在场感知**（issue #155）—— 全 app 一个 store 实例
+   * （设置页的通用节读的是**同一份**，见 `getUserPresenceStore` 的单例注释）。
+   */
+  const presence = getUserPresenceStore();
+
+  /*
+   * ⚠️ **独立一个 `onMount`**，不并进下面那个 giant 的。
+   *
+   * 下面那个有 `if (!first) return` 这类早退路径（全新安装走不到后面几步）——
+   * #886 踩过：旁路的东西被主路径的早退拦住，于是「点了没反应、也不报错」。
+   * 在场感知跟「有没有伙伴」「登录没登录」**完全无关**，
+   * 它只关心 DOM 事件 —— 必须无条件挂上。
+   *
+   * ⚠️ 返回值是清理函数（解绑监听 + 停轮询），Svelte 会自动在卸载时调。
+   */
+  onMount(() => presence.bind());
+
+  /**
+   * badge 的 tooltip —— 说清「凭什么」。两句话的差别就是可信度：
+   *
+   * | 来源 | 文案 | agent 该有多信 |
+   * |---|---|---|
+   * | 手动（用户自己设的） | 「你设了离开」 | 最高 |
+   * | 推断（超时） | 「你已离开 X」 | 一般 |
+   */
+  function presenceTooltip(): string {
+    const s0 = t().settings;
+    const v = presence.view;
+    if (v.manual) return s0.presenceBadgeAwayManual;
+    const secs = v.idleSecs ?? 0;
+    const { value, unit } = formatDuration(secs);
+    const dur =
+      unit === "m"
+        ? s0.presenceIdleMinutes.replace("{n}", String(value))
+        : s0.presenceIdleSecondsOnly.replace("{n}", String(value));
+    return s0.presenceBadgeAwayIdle.replace("{n}", dur);
+  }
 
   onMount(() => {
     /*
@@ -1598,13 +1640,53 @@ const drafts = createDraftStore();
                     （见按钮的 class），只剩 32px 的纯圆。状态全靠圈表达：
                     hover = 灰圈 `--ring`，选中 = 暖橙圈（这个位没有选中态）。
                   -->
-                  <Avatar.Root class="size-8 shrink-0">
-                    <Avatar.Fallback
-                      class="transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
-                    >
-                      {(account.info.name ?? "?").slice(0, 1)}
-                    </Avatar.Fallback>
-                  </Avatar.Root>
+                  <!--
+                    ⭐ **在场 badge**（issue #155）—— 头像右下角一个小圆点。
+
+                    判据（煊 2026-11-26）：**只在「离开」时显示**，
+                    在场 / 还不知道都**不显示**。
+
+                    ## ⚠️⚠️ 「沉默即正常」是刻意的
+
+                    badge 是**告警位**。常亮就没人看了 —— 如果它一直在，
+                    用户三分钟后就当它不存在，那它亮起来时也不会被注意到。
+
+                    ## ⚠️ 为什么包一层 `div.relative`
+
+                    `Avatar.Root` 是 `overflow-hidden` + `rounded-full`
+                    ⇒ 挂在它**里面**的角标会被圆角裁掉一半。
+                    挂在外层容器上才完整。
+
+                    ## ⚠️ 颜色用 `--muted-foreground`，**不用红**
+
+                    红在这个仓里已经被「未读红点」占了
+                    （见 `App.svelte` 里那句「别删这个 div，红点会飞掉」）。
+                    两处都用红，用户就分不清「有未读」和「你走了」——
+                    而且**离开不是错误**，不该用警告色。
+
+                    ## ⚠️ `ring-2 ring-sidebar` 是「挖孔」
+
+                    外圈那圈底色跟侧栏同色，让圆点看起来是**从头像上挖出来的**，
+                    不是贴上去的一个斑。收起态（纯圆头像）也一样成立。
+                  -->
+                  <div class="relative shrink-0">
+                    <Avatar.Root class="size-8">
+                      <Avatar.Fallback
+                        class="transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
+                      >
+                        {(account.info.name ?? "?").slice(0, 1)}
+                      </Avatar.Fallback>
+                    </Avatar.Root>
+                    {#if presence.badgeVisible}
+                      <span
+                        class="bg-muted-foreground ring-sidebar absolute end-0 bottom-0 size-2.5 rounded-full ring-2"
+                        title={presenceTooltip()}
+                        data-testid="presence-badge"
+                        data-presence={presence.view.presence}
+                        data-manual={presence.view.manual ? "true" : "false"}
+                      ></span>
+                    {/if}
+                  </div>
                   <div class="grid flex-1 text-start leading-tight">
                     <span class="truncate text-sm font-medium">
                       {account.info.name ?? t().account.signedOut}
@@ -1642,6 +1724,46 @@ const drafts = createDraftStore();
                 它是**第二个**入口（第一个在 设置 → 账户 底部那条整宽红条）。
                 两处都该有：「我想走」这个念头冒出来时，人不一定在设置里。
               -->
+              <!--
+                ⭐ **在场状态**（issue #155）—— 两项，互斥。
+
+                ## ⚠️ 为什么手动状态**不自动撤销**（煊 2026-11-26 拍板）
+
+                我曾建议「下一次真实交互自动撤销」（理由：legion 的收件人是 agent，
+                agent 不会来问你到底在不在，挂着跟事实相反的状态比没有更坏）。
+
+                ⚠️ **煊否了，按 Slack 的语义**：手动状态是人的明说，不该被系统猜回去。
+                他补的那个场景我漏了：用户设了「离开」之后**用鼠标滚屏看日志**,
+                那也是交互 —— 自动撤销就把「我走了」这句话悄悄收回，
+                而用户根本没打算回来。
+
+                ⇒ 只有他自己点「在场」才会撤销。
+
+                ## ⚠️ 勾选逻辑：勾的是**看到的**状态，不是**手动标记**
+
+                `presence.view.presence` 已经是 Rust 算好的结果
+                （手动 / 可见性 / 超时三者取优先级后的那个）——
+                所以「离开」会因为超时也亮，这是**如实**，不是 bug。
+                菜单底部那句 hint 说明「手动设的会一直留着」，
+                两者不冲突（一个是「现在算什么」，一个是「你设过什么」）。
+              -->
+              <DropdownMenu.Item
+                onclick={() => void presence.setManualAway(false)}
+                data-testid="presence-menu-present"
+              >
+                <Check
+                  class={presence.view.presence === "present" ? "opacity-100" : "opacity-0"}
+                />{t().settings.presenceMenuPresent}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onclick={() => void presence.setManualAway(true)}
+                data-testid="presence-menu-away"
+              >
+                <Check
+                  class={presence.view.presence === "away" ? "opacity-100" : "opacity-0"}
+                />{t().settings.presenceMenuAway}
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator />
               <DropdownMenu.Item onclick={() => openSettings()}>
                 <Settings />{t().nav.settings}
               </DropdownMenu.Item>

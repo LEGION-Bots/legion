@@ -36,7 +36,7 @@
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-  import { Download, ExternalLink, FolderOpen, MoreHorizontal } from "@lucide/svelte";
+  import { Download, ExternalLink, FileText, FolderOpen, MoreHorizontal } from "@lucide/svelte";
 
   /**
    * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
@@ -253,8 +253,18 @@
     宿主按 spec 摆 —— 契约是数据的，不是 UI 的。
     在那之前**别动这一层**：现在这样不是过渡态，是定稿。
   -->
-  <div class="bar" data-testid="doc-app-bar">
-    {#if loadedPath}
+  <!--
+    ⚠️ **没有文件时整条顶栏不画**（2026-11-26，煊的截图）。
+
+    以前空态时这条上写着「还没打开文档」+ 一个「打开…」，下面 stage 里再写一句
+    「还没有打开的文档 —— 点上面的「打开…」选一份文件」，中间还有一个按钮 ——
+    同一个动作说了**四遍**，而且四样东西都不在画面中央，人得先找到它们。
+
+    现在：空态只在**中央**说一次（见 stage 的 `doc-app-empty`），顶栏留着只会
+    占 41px 并重复一遍。等真有一份文件了，它才回来装那三个出口。
+  -->
+  {#if loadedPath}
+    <div class="bar" data-testid="doc-app-bar">
       <Button
         size="icon-sm"
         variant="ghost"
@@ -316,14 +326,8 @@
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Root>
-    {:else}
-      <!-- 空态：这一格还没有文件，只有一个动作可做 -->
-      <span class="name">{t().dock.docApp.noDoc}</span>
-      <Button size="xs" variant="outline" data-testid="doc-app-open" onclick={pick}>
-        {t().dock.docApp.open}
-      </Button>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
   <div class="stage">
     {#if error}
@@ -331,7 +335,20 @@
     {:else if actionError}
       <p class="msg err" data-testid="doc-app-action-error">{actionError}</p>
     {:else if !loadedPath}
-      <p class="msg hint" data-testid="doc-app-empty">{t().dock.docApp.empty}</p>
+      <!--
+        ⭐ **空态**（2026-11-26 重画）：一个图标、一句话、一个动作，居中。
+
+        ⚠️ 不要再往这儿加说明文字 —— 「打开文档」这四个字已经说清了要发生
+        什么。多一行解释只会让这块更小、更难找到按钮（煊的原图就是
+        center 一个按钮，别自己加戏）。
+      -->
+      <div class="empty" data-testid="doc-app-empty">
+        <FileText class="empty-icon" aria-hidden="true" />
+        <p class="empty-title">{t().dock.docApp.noDoc}</p>
+        <Button size="sm" data-testid="doc-app-open" onclick={pick}>
+          {t().dock.docApp.open}
+        </Button>
+      </div>
     {:else if ViewerComp && ready}
       <!--
         ⭐ 各档走**同一张表**（`viewerFor(kind)`）—— 跟外部窗口的 `ViewerApp`
@@ -388,27 +405,37 @@
     min-width: 0;
   }
 
-  .name {
+  /*
+   * ⭐ **空态**（2026-11-26）：一个图标、一句话、一个动作，居中。
+   *
+   * 居中而不是左对齐：它在一整块空白画布中央，左对齐会飘在一角，
+   * 读起来像“出错了”而不是“等你开始”。
+   */
+  .empty {
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    text-align: center;
+  }
+
+  /* 图标用**最弱**那档灰（`--text-5` 的语义注释自己写着“空态”）—— 它不是重点，按钮才是 */
+  .empty :global(.empty-icon) {
+    width: var(--sp-6);
+    height: var(--sp-6);
+    color: var(--text-5);
+    stroke-width: 1.5;
+  }
+
+  .empty-title {
+    margin: 0;
     font-size: var(--fs-name);
     font-weight: var(--fw-strong);
-    color: var(--text-1);
-    /* ⚠️ 这里**不能**用 `direction: rtl` 来「保后缀」。
-     *
-     * 早期写法是 `direction: rtl`（注释写「长路径截前面、保后缀」），但有两个问题：
-     * 1. 注释的意图已经不成立 —— 这个元素渲染的是 `baseName()` 的结果，
-     *    只有名字没有目录，没有「前面」可截。
-     * 2. 它是反作用：rtl 不只改对齐，还会让 Unicode 双向算法重排**字序**。
-     *    `956-smoke.png` 会被渲染成 `smoke.png-956`，
-     *    `2026-11-24-报告.pdf` 变成 `报告.pdf-2026-11-24`（真机 Chromium 实测）。
-     *
-     * 要保后缀就 elide 中间，别动 bidi 方向。
-     */
-    text-align: start;
+    color: var(--text-2);
   }
 
   /* viewer 的容器：各 viewer 自己决定怎么铺满它 */

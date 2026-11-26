@@ -426,16 +426,14 @@ export const zh = {
      * 两处说法必须一致，抄一份新的就会漂）。
      */
     docApp: {
-      /** 顶栏：还没打开任何文档 */
-      noDoc: "还没打开文档",
+      /** 空态：画面中央那句（顶栏空态已取消，只有这一处说） */
+      noDoc: "还没有打开的文档",
       /** 顶栏：正在读文件 */
       reading: "读取中…",
-      /** 「打开…」按钮 */
-      open: "打开…",
+      /** 空态里那个按钮 —— 说了就做，不写「打开…」这种半句 */
+      open: "打开文档",
       /** 「重读」按钮（文件被 agent 改写过之后） */
       reload: "重读",
-      /** 空态：怎么开始（#914：不再只有 HTML 了） */
-      empty: "还没有打开的文档 —— 点上面的「打开…」选一份文件",
       /** 工具栏：另存为（把这一份复制到用户选的位置） */
       saveAs: "另存为",
       /** 菜单项：打开另一份（换一份文件，同一格 tab） */
@@ -893,6 +891,40 @@ export const zh = {
 
     /** 外观页 */
     appearanceSub: "legion 界面的显示方式",
+
+    /* ── ⭐ 通用（#155）—— 专放「无法归类且影响全局」的设置 ──
+       ⚠️ 这一节的定位是「没有更好归属 + 影响全局」，**不是**「不好分类的都塞这」。
+          它天生是垃圾桶倾向的分类法，半年后会没人敢删里面的东西。
+          往里加东西之前先问：有没有更该去的地方？ */
+    generalSub: "不属于别处、但影响全局的设置",
+
+    /** 在场感知那一节 */
+    presenceSection: "在场感知",
+    presenceSectionHint:
+      "legion 多久没看到你的操作，就认为你离开了。agent 会据此决定能不能自己拍板。",
+    presenceIdleLabel: "多久没操作算离开",
+    presenceIdleUnit: "{n} 秒",
+    presenceIdleMinutes: "{n} 分钟",
+    presenceIdleSecondsOnly: "{n} 秒",
+
+    /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
+    presenceSelfCheck: "当前：{state} · {detail}",
+    presenceStatePresent: "在场",
+    presenceStateAway: "离开",
+    presenceStateUnknown: "还不知道",
+    presenceDetailIdle: "最后操作 {n}前",
+    presenceDetailManual: "手动设的",
+    presenceDetailNoSignal: "还没收到任何操作",
+    presenceThresholdSuffix: " · {n} 无操作算离开",
+
+    /** 左下角菜单里的两项 */
+    presenceMenuPresent: "在场",
+    presenceMenuAway: "离开",
+    presenceMenuHint: "手动设的「离开」会一直保留，直到你切回「在场」",
+
+    /** badge 的 tooltip */
+    presenceBadgeAwayManual: "你设了「离开」—— agent 会自己拍板",
+    presenceBadgeAwayIdle: "你已离开 {n} —— agent 会自己拍板",
 
     /* ── ⭐ 语言（#859）—— 三态：跟随系统 / 中文 / English ──
        ⚠️ `languageZh` / `languageEn` 两份表里写的是**同一个值**：
