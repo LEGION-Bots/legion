@@ -87,7 +87,7 @@ pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, OutboundError, OutboundPolicy, PolicyError};
 pub use post::{
     post, AttachStorage, BodyStorage, Direction, Disposition, NewAttachment, NewMessage,
-    NewRecipient, PostError, PostOutcome, Role,
+    NewRecipient, PostError, PostOrigin, PostOutcome, Role, HOP_MAX,
 };
 pub use pump::{Delivered, Deliverer, Failed, Pump, PumpConfig, TickReport, TICK_SECS};
 pub use read::{

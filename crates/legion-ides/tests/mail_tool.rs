@@ -1029,3 +1029,71 @@ async fn the_key_senders_write_is_the_key_recipients_read() {
         "旧名字 `needs_reply` 还在 —— 两个名字并存比只有一个错名字更糟：{m}"
     );
 }
+
+// ─────────────────── hop：上半扇门真的接上了吗 ───────────────────
+
+/// 泵叫醒的那一轮写出的信，`hop` 是「这一批里最深的父信 + 1」。
+///
+/// # ⚠️ 这条测的是**接线**，不是算术
+///
+/// 算术（三态 / max / 到顶）在 `legion-mail/tests/hop.rs` 里，那边是一层纯库测试。
+/// 这里要证的是另一件事：`send_msg` 真的把 `turn_origin` 读进了 `NewMessage.origin`。
+///
+/// 如果那一行没接，`hop` 永远是 `0` —— 而 `0` 是**合法值**（链根）。
+/// 不崩、不报错、别处也不红，症状要到「闸门永不触发」才看得见。
+/// 这正是上半扇门最容易漏的地方：读的时机在 `post()` 之前，不是之后。
+#[tokio::test]
+async fn woken_round_writes_hop_from_the_pack() {
+    use legion_ides::turn_origin::TurnOriginRuntime;
+
+    // ⚠️ `scope()` 的参数是 agent **名**不是地址（"xiaoyue" ⇒ `xiaoyue@legion.local`）
+    let me = scope("xiaoyue");
+
+    // ① 链根：人说话那一轮写的第一封 ⇒ hop 0
+    let root = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "起",
+                "body": "人起的那一跳",
+                "expects_reply": false,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(
+        root["hop"], 0,
+        "没接 turn_origin 时 hop 就是 0 —— 这是链根，合法：{root}"
+    );
+
+    // ② 泵叫醒的那一轮：mark_wake 之后再把信发出去
+    let rt = Arc::new(TurnOriginRuntime::new());
+    rt.mark_wake(
+        "pack-hop-1",
+        vec![root["message_id"].as_str().expect("有 id").to_string()],
+    );
+    rt.begin_turn(false);
+    let woken_tool = send_tool(&me).with_turn_origin(Arc::clone(&rt));
+
+    let next = parse(
+        &call(
+            &woken_tool,
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "回",
+                "body": "被叫醒那一跳",
+                "expects_reply": false,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(
+        next["hop"], 1,
+        "被叫醒的一轮写出的信是 hop 1。读到 0 说明 `post_origin()` 没接上（或者接在了 post 之后）: {next}"
+    );
+    assert_eq!(
+        next["turn_origin"], "woken:pack-hop-1",
+        "同一封信上这两样必须一致 —— 一个回显、一个判据，都从同一个 runtime 读: {next}"
+    );
+}
