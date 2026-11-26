@@ -547,9 +547,22 @@ fn test_count(masked: &str) -> usize {
 /// 判据用路径结构，不查「谁引用了我」—— 后者要解析 `mod` 树，写半吊子必然
 /// 静默漏读（跟 #1038 里拒掉「依赖闭包」是同一个理由）。
 fn is_test_crate_root(rel_path: &str) -> bool {
-    let Some((_, rest)) = rel_path.split_once("/tests/") else {
+    let Some((pre, rest)) = rel_path.split_once("/tests/") else {
         return false;
     };
+    // ⚠️ `/tests/` 前面那段必须是 **package 根**。
+    //
+    // `crates/x/src/tests/foo.rs` 字面上也含 `/tests/`、`rest` 也只有一段 ——
+    // 但它是 lib test binary 的**一部分**（被 `mod` 进去跟着整个 binary 并行跑），
+    // 不是独立进程，前提跟 `tests/common/mod.rs` 一样是假的。
+    //
+    // ⚠️ 按**段**判，不按子串判：`crates/legion-webui/src-tauri/tests/x.rs` 里
+    // `src-tauri` 是一段，不是 `src` —— 它确实是个独立 package 的 tests 目录。
+    // 写成 `pre.contains("src")` 就会把这种真 crate root 一起误杀（静默变成「多扫」，
+    // 表面上无害，但判据从此不再描述它声称描述的东西）。
+    if pre.split('/').any(|seg| seg == "src") {
+        return false;
+    }
     matches!(
         rest.split('/').collect::<Vec<_>>().as_slice(),
         [_] | [_, "main.rs"]
@@ -1418,6 +1431,25 @@ fn 只有独立进程的测试文件才配单测试豁免() {
     assert!(
         !exempt_as_single_test("crates/legion-ides/tests/common/helper.rs", ""),
         "tests/<dir>/<other>.rs 不是 crate root"
+    );
+
+    // `src/tests/` ⇒ lib test binary 的一部分，不是独立进程（hemo 在审 #1040 时摸到的）
+    assert!(
+        !exempt_as_single_test("crates/legion-core/src/tests/foo.rs", ""),
+        "`/tests/` 字面命中但前面是 `src` ⇒ 被 `mod` 进 lib test binary 并行跑，不配豁免"
+    );
+    assert!(
+        !exempt_as_single_test("crates/x/src/foo/tests/bar.rs", ""),
+        "`src` 不在紧邻位置也算 —— 判据是「路径里有 src 这段」，不是「ends_with"
+    );
+    // ⭐ 正对照：`src-tauri` 是一段、不是 `src` ⇒ 它确实是个独立 package 的 tests 目录。
+    // 写成 `pre.contains("src")` 会把这条真 crate root 一起误杀。
+    assert!(
+        exempt_as_single_test(
+            "crates/legion-webui/src-tauri/tests/tauri_state_types.rs",
+            ""
+        ),
+        "`src-tauri` 不是 `src` —— 按段判才不会误杀真实 crate root"
     );
 
     // crate root 但有 2 个测试项 ⇒ 不豁免（这是原有那条，别在修新洞时丢掉）
