@@ -1,0 +1,870 @@
+//! **静态闸门**：测试代码不许「写」一个会被读的进程环境变量（#1015）。
+//!
+//! # 现场（2026-11-25）
+//!
+//! CI 上 `processes::registry_tests::stop_does_not_rewrite_an_already_finished_status`
+//! 偶发红，报 `起 sh 不该失败: NotFound`。根因不是这条测试写错了：
+//!
+//! ```text
+//! thread A（spawn::tests）  set_var("PATH", "<注入值>:/usr/bin:/bin")
+//! thread B（registry_tests）Command::new("sh").spawn() → 按 PATH 找 sh → 找不到
+//! ```
+//!
+//! `std::env` 是**进程级**的，而 `cargo test` 默认多线程。原来 `spawn::tests`
+//! 里有一把私有的 `ENV_LOCK`，`processes` 有另一把 `TEST_SERIAL` —— **两把锁 = 没锁**
+//! （#385 在 `browser` 那边已经踩过同一个形状）。
+//!
+//! 修法不是「再加一把锁」（那要把 40 多处读方全串行化，且漏一个就复发），
+//! 而是**把写方归零**。这一条闸门守住「不许再长出来」。
+//!
+//! # 判据
+//!
+//! **按 crate 求交集**（不同 crate 是不同进程，环境不共享）：
+//!
+//! ```text
+//! 违规 ⇔ ∃ v ∈  测试区里 set_var / remove_var 的变量名
+//!            ∩  本 crate 全部 .rs 里 env::var / var_os 的变量名
+//! ```
+//!
+//! ## 为什么是「交集」而不是「一律禁止写」
+//!
+//! 一个**没有读者**的变量，写它谁也污染不到 —— 比如 `LEGION_TEST_MCP_TOKEN`
+//! 是测试自己造、自己读的一次性变量，禁掉它只是逼人加白名单。
+//!
+//! 反过来，凡是**有读者**的变量（`PATH` / `DGC_BASE_URL` / …）都可能踩到别人，
+//! 无论读者在测试里还是生产代码里 —— 生产代码也在同一个 binary 里跑。
+//!
+//! 这个口径是**算出来的**，不是列出来的：新增一处 `set_var` 不需要谁记得回来
+//! 更新白名单，闸门自己会去找「有没有人读它」。
+//!
+//! # 不覆盖的（写清楚，免得被当成全称保证）
+//!
+//! - **变量名不是字面量、也不是同文件 `const`** 的写入点（跨文件常量 / `format!` 拼的 /
+//!   函数返回的）**扫不出名字**。这种不进白名单，而是计进「未判定」并由
+//!   [`扫描器必须能判定绝大多数写入点`] 兜住 —— 判据是「未判定必须为 0」。
+//! - `env::vars()` 这类**遍历**读取不被识别（只认 `var` / `var_os` 这种点名读）。
+//! - **跨 crate** 的污染不存在（各自一个进程），所以按 crate 分组算。
+//! - 本文件自身不参与扫描（下面的 `FIXTURE_*` 常量是给自检用的样本，
+//!   不排除的话会被自己抓成违规）。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::lint_tempdir::{collect_rs, rel, repo_root};
+
+/// **只剥注释、保留字符串内容**的 mask。
+///
+/// ⚠️ 不能用 [`crate::lint_tempdir::mask_comments`]：那一把把**字符串内容**
+/// 也换成了空格（它关心的是「有没有调 `temp_dir()`」，代码里不放字符串也不影响），
+/// 而本闸门的判据全在字符串里（`set_var("PATH", …)` 的变量名）。
+/// 拿它扫，会得出一堆空白变量名 —— 闸门看起来在跑，实际什么都没看到。
+///
+/// 替掉注释的字节用空格（**保留换行**），行号不会漂。
+fn strip_comments(src: &str) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum St {
+        Code,
+        Line,
+        Block(u32),
+        Str,
+        Raw(usize),
+    }
+
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut st = St::Code;
+    let mut i = 0;
+
+    while i < n {
+        let c = b[i];
+        let next = if i + 1 < n { b[i + 1] } else { 0 };
+        match st {
+            St::Code => {
+                if c == b'/' && next == b'/' {
+                    st = St::Line;
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    continue;
+                }
+                if c == b'/' && next == b'*' {
+                    st = St::Block(1);
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    continue;
+                }
+                if c == b'"' {
+                    st = St::Str;
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                // raw string：`r"` / `r#"` / `r##"` …
+                if c == b'r' {
+                    let mut j = i + 1;
+                    let mut hashes = 0;
+                    while j < n && b[j] == b'#' {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if j < n && b[j] == b'"' {
+                        st = St::Raw(hashes);
+                        out.extend_from_slice(&b[i..=j]);
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                out.push(c);
+                i += 1;
+            }
+            St::Line => {
+                if c == b'\n' {
+                    st = St::Code;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            St::Block(depth) => {
+                if c == b'/' && next == b'*' {
+                    st = St::Block(depth + 1);
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    continue;
+                }
+                if c == b'*' && next == b'/' {
+                    st = if depth == 1 {
+                        St::Code
+                    } else {
+                        St::Block(depth - 1)
+                    };
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    continue;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            St::Str => {
+                if c == b'\\' && i + 1 < n {
+                    out.push(c);
+                    out.push(b[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if c == b'"' {
+                    st = St::Code;
+                }
+                out.push(c);
+                i += 1;
+            }
+            St::Raw(h) => {
+                if c == b'"' {
+                    let closes = if h == 0 {
+                        true
+                    } else {
+                        i + h < n && (1..=h).all(|k| b[i + k] == b'#')
+                    };
+                    if closes {
+                        let end = if h == 0 { i + 1 } else { i + 1 + h };
+                        out.extend_from_slice(&b[i..end]);
+                        i = end;
+                        st = St::Code;
+                        continue;
+                    }
+                }
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+
+    // 逐字节拼回来：多字节 UTF-8 在 Code / Str / Raw 下是原样 push 的，
+    // 只有在注释里才被换成了空格 —— 所以不会把汉字一分为二。
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 白名单：`(仓库相对路径, 变量名, 为什么它是安全的)`。
+///
+/// ⚠️ 每一项都必须**还活着**（[`白名单每一项都还活着而且写了理由`] 断言它此刻
+/// 真的还在违规清单里）—— 否则清理时忘了删这行，白名单会悄悄腐烂，
+/// 下一次真违规就这样被一条过期的豁免放过去。
+const EXEMPT: &[(&str, &str, &str)] = &[(
+    "crates/legion-ides/src/dgc_account.rs",
+    "DGC_BASE_URL",
+    "「都没配 ⇒ 报 NoBaseUrl」这条只能靠**真的清掉**环境变量来验（没有任何参数能表达
+     「环境里不存在它」）。已改为拿 crate 级 `serial()` 锁 + drop guard 恢复原值，
+     所以它不再泄漏给后面的测试。把 `resolve_base_url` 拆成显式传参可以彻底躲开这个豁免，
+     但那是另一个重构，不塞进 #1015。",
+)];
+
+/// 每个 crate 至少该被扫到多少个 `.rs`（抓「整块漏读」）。
+///
+/// ⚠️ 下限取实测值的**一半左右**，用途是「抓到 0」而不是「锁死当前数量」：
+/// 贴着实测值写 ⇒ 删一个文件就红，最后必然被调低成摆设。
+///
+/// 2026-11-26 实测：`legion-core` 112 · `legion-ides` 69 · `legion-mail` 16 ·
+/// `legion-webui` 21（`src-tauri/src`，排除 `examples` / `benches` / `build.rs`）。
+const CRATE_FLOORS: &[(&str, usize)] = &[
+    ("legion-core", 60),
+    ("legion-ides", 35),
+    ("legion-mail", 8),
+    ("legion-webui", 10),
+];
+
+/// 扫描时跳过自身（理由见模块文档最后一条）。
+const SELF: &str = "crates/legion-core/src/lint_test_env.rs";
+
+// ============================================================================
+// 提取
+// ============================================================================
+
+/// 一个「写进程环境」的点。
+#[derive(Debug, Clone)]
+struct Write {
+    file: String,
+    line: usize,
+    /// 解析出来的变量名（`None` ⇒ 静态判不出来，见模块文档）。
+    var: Option<String>,
+    /// 原文那一行，报错时贴出来让人一眼定位。
+    raw: String,
+}
+
+/// 从 `masked`（已剥注释）里挑出所有 `callee(...)` 调用，返回参数字符串。
+///
+/// `callee` **不带括号**；本函数负责确认它后面紧跟 `(`。
+fn calls(masked: &str, callee: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(found) = masked[from..].find(callee) {
+        let at = from + found;
+        let after = &masked[at + callee.len()..];
+        let trimmed = after.trim_start();
+        if trimmed.starts_with('(') {
+            let open = at + callee.len() + (after.len() - trimmed.len());
+            if let Some(arg) = first_arg(masked, open) {
+                out.push(arg);
+            }
+        }
+        from = at + callee.len();
+    }
+    out
+}
+
+/// 取 `open`（指向 `(`）之后到**顶层** `,` 或 `)` 之间的内容。
+///
+/// 认字符串（含转义），所以 `foo("a,b")` 不会被逗号切错。
+fn first_arg(text: &str, open: usize) -> Option<String> {
+    let b = text.as_bytes();
+    let mut depth = 0i32;
+    let mut start = None;
+    let mut i = open;
+    while i < b.len() {
+        match b[i] {
+            b'(' => {
+                depth += 1;
+                if depth == 1 {
+                    start = Some(i + 1);
+                }
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return start.map(|s| text[s..i].to_string());
+                }
+            }
+            b',' if depth == 1 => {
+                return start.map(|s| text[s..i].to_string());
+            }
+            b'"' => {
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 同文件里的 `const NAME: &str = "VALUE";`。
+///
+/// ⚠️ 只认同文件 —— 跨文件的常量要继续追 `use`，那是小型类型检查器了，
+/// 收益抵不上复杂度。判不出来的会进「未判定」被 [`扫描器必须能判定绝大多数写入点`] 拦住。
+fn str_consts(masked: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for line in masked.lines() {
+        let Some(pos) = line.find("const ") else {
+            continue;
+        };
+        let rest = &line[pos + "const ".len()..];
+        let Some(eq) = rest.find(" = \"") else {
+            continue;
+        };
+        let head = rest[..eq].trim();
+        let Some(colon) = head.find(':') else {
+            continue;
+        };
+        let ident = head[..colon].trim();
+        if ident.is_empty() {
+            continue;
+        }
+        let after = &rest[eq + " = \"".len()..];
+        let Some(endq) = after.find('"') else {
+            continue;
+        };
+        out.insert(ident.to_string(), after[..endq].to_string());
+    }
+    out
+}
+
+/// 把调用参数解析成变量名：字面量，或同文件 `const`。
+fn resolve_name(arg: &str, consts: &BTreeMap<String, String>) -> Option<String> {
+    let t = arg.trim();
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(inner.to_string());
+    }
+    consts.get(t).cloned()
+}
+
+/// 这个文件**整体**是不是测试代码（`tests/` 下的集成测试、`*_tests.rs`）。
+fn is_test_file(rel_path: &str) -> bool {
+    rel_path.contains("/tests/")
+        || rel_path.ends_with("_tests.rs")
+        || rel_path.ends_with("/tests.rs")
+}
+
+/// 文件里 `#[test]` 的个数。
+///
+/// 用途只有一个：集成测试文件是**独立进程**，单 `#[test]` ⇒ 天然串行。
+fn test_count(masked: &str) -> usize {
+    masked
+        .lines()
+        .filter(|l| l.trim_start().starts_with("#[test]"))
+        .count()
+}
+
+/// 一个文件里**测试区**的所有写入点。
+///
+/// 测试区的界线：整份文件是测试 ⇒ 全程；否则从第一次出现 `cfg(test` 的那行起。
+/// 这条界线**偏保守**（多算测试区），因为漏算生产区的写入不会造成污染，
+/// 而漏算测试区的写入正是本闸门要抓的东西。
+fn writes_in(rel_path: &str, masked: &str) -> Vec<Write> {
+    let consts = str_consts(masked);
+    let mut in_test = is_test_file(rel_path);
+    let mut out = Vec::new();
+
+    for (idx, line) in masked.lines().enumerate() {
+        if !in_test && line.contains("cfg(test") {
+            in_test = true;
+        }
+        if !in_test {
+            continue;
+        }
+        for callee in ["set_var", "remove_var"] {
+            for arg in calls(line, callee) {
+                out.push(Write {
+                    file: rel_path.to_string(),
+                    line: idx + 1,
+                    var: resolve_name(&arg, &consts),
+                    raw: line.trim().to_string(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 一个文件里所有**被点名读取**的变量名（`env::var` / `var_os`）。
+fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
+    let consts = str_consts(masked);
+    let mut out = Vec::new();
+    for (idx, line) in masked.lines().enumerate() {
+        for callee in ["::var", "::var_os"] {
+            for arg in calls(line, callee) {
+                out.push((idx + 1, resolve_name(&arg, &consts)));
+            }
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 收集
+// ============================================================================
+
+/// `crates/` 下每个 crate 的 `.rs`，`(crate 名, 文件表)`。
+///
+/// 跳过 `examples/` / `benches/` / `target/` / `node_modules/` / `build.rs`：
+/// 前三类是**独立进程**（各自一个 binary，环境不共享），`build.rs` 是编译期。
+fn crate_files() -> Vec<(String, Vec<PathBuf>)> {
+    let crates_dir = repo_root().join("crates");
+    let entries = std::fs::read_dir(&crates_dir).unwrap_or_else(|e| {
+        panic!(
+            "read_dir({}) 失败：{e}\nCARGO_MANIFEST_DIR={}\ncwd={:?}",
+            crates_dir.display(),
+            env!("CARGO_MANIFEST_DIR"),
+            std::env::current_dir().ok()
+        )
+    });
+
+    let mut out: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for e in entries {
+        let e = e.unwrap_or_else(|err| panic!("遍历 {} 时出错：{err}", crates_dir.display()));
+        if !e.path().is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let mut all = Vec::new();
+        collect_rs(&e.path(), &mut all);
+
+        let mut files: Vec<PathBuf> = all
+            .into_iter()
+            .filter(|p| {
+                let s = p.to_string_lossy().replace('\\', "/");
+                !s.contains("/examples/")
+                    && !s.contains("/benches/")
+                    && !s.contains("/target/")
+                    && !s.contains("/node_modules/")
+                    && p.file_name().is_some_and(|n| n != "build.rs")
+            })
+            .collect();
+        files.sort();
+        out.push((name, files));
+    }
+    out.sort();
+    out
+}
+
+fn read_file(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()))
+}
+
+// ============================================================================
+// 扫描
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct Report {
+    /// `(crate, 扫到的文件数)`。
+    per_crate: Vec<(String, usize)>,
+    /// 违规：`(crate, file:line, 变量名, 原文)`。
+    violations: Vec<(String, String, String, String)>,
+    /// 判不出变量名的写入点：`(crate, file:line, 原文)`。
+    unjudged: Vec<(String, String, String)>,
+}
+
+fn scan() -> Report {
+    let mut report = Report::default();
+
+    for (crate_name, files) in crate_files() {
+        report.per_crate.push((crate_name.clone(), files.len()));
+
+        // 第一遍：本 crate 的**全部**读点（生产 + 测试都算 —— 同一个 binary）。
+        let mut parsed = Vec::with_capacity(files.len());
+        let mut reads: BTreeSet<String> = BTreeSet::new();
+        for path in &files {
+            let rel_path = rel(path);
+            if rel_path == SELF {
+                continue;
+            }
+            let masked = strip_comments(&read_file(path));
+            for (_, var) in reads_in(&masked) {
+                if let Some(v) = var {
+                    reads.insert(v);
+                }
+            }
+            parsed.push((rel_path, masked));
+        }
+
+        // 第二遍：测试区的写入点。名字解析不出来就进「未判定」，不静默忽略。
+        for (rel_path, masked) in &parsed {
+            // 集成测试文件 = **独立进程**。只要里面只有一个 `#[test]`，就天然串行，
+            // 谁也污染不到 —— 那正是 `spawn_path_e2e.rs` 2026-11-05 学到的做法
+            // （它文件头写着「拆成三个测试 ⇒ 8 次跑 2 次红 ⇒ 合成一个」）。
+            //
+            // ⇒ 闸门把那条教训变成**可执行的东西**：再给它加第二个 `#[test]`，
+            // 这里立刻红，不用等 CI 偶发。
+            if rel_path.contains("/tests/") && test_count(masked) <= 1 {
+                continue;
+            }
+            for w in writes_in(rel_path, masked) {
+                let Some(var) = w.var else {
+                    report.unjudged.push((
+                        crate_name.clone(),
+                        format!("{}:{}", w.file, w.line),
+                        w.raw,
+                    ));
+                    continue;
+                };
+                if reads.contains(&var) && !exempted(&w.file, &var) {
+                    report.violations.push((
+                        crate_name.clone(),
+                        format!("{}:{}", w.file, w.line),
+                        var,
+                        w.raw,
+                    ));
+                }
+            }
+        }
+    }
+
+    report
+}
+
+fn exempted(file: &str, var: &str) -> bool {
+    EXEMPT.iter().any(|(f, v, _)| *f == file && *v == var)
+}
+
+// ============================================================================
+// 闸门
+// ============================================================================
+
+/// ⭐ **测试代码不许改一个「有读者」的进程环境变量。**
+///
+/// 它红了怎么改（按代价从低到高）：
+///
+/// 1. **把写方删掉** —— 绝大多数测试写 env 是为了「造一个场景」，而那个场景
+///    往往可以直接传参（#1015 的 `resolve_path_with_inherited` 就是这么来的）。
+/// 2. **换成一个没人读的变量名** —— 只在测试内部造数据时够用（`LEGION_TEST_*` 这类）。
+/// 3. **进 `EXEMPT` 并写清理由** —— 只有当「改动它」本身就是被测行为时才配得上。
+///    进白名单的代价是它对**所有**读者永久敞开，慎用。
+#[test]
+fn 测试不许改一个生产代码会读的环境变量() {
+    let r = scan();
+
+    assert!(
+        r.violations.is_empty(),
+        "有 {} 处测试代码改了「本 crate 里有人读」的环境变量：\n{}\n\n\
+         进程环境是全局的，同 binary 里并行跑的测试会互相踩（#1015：\n\
+         `registry_tests` 起 `sh` 拿到 NotFound）。\n\
+         改法见本测试的文档注释（优先「别写」，其次「换个没人读的名字」）。",
+        r.violations.len(),
+        r.violations
+            .iter()
+            .map(|(c, at, var, raw)| format!("  · [{c}] {at} 改 `{var}`\n      {raw}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// ⭐ **每个 crate 都必须被扫到**，而且每个 crate 至少扫到 [`CRATE_FLOORS`] 那么多文件。
+///
+/// 没有这一条，「扫描器一个文件都没读到」和「全仓都合规」长得一模一样
+/// （#804 / #801 的形状：0 == 0 不能报绿）。
+#[test]
+fn 每个crate都必须被扫到() {
+    let r = scan();
+    let dirs = crate_files();
+    assert!(
+        dirs.len() >= 4,
+        "只找到 {} 个 crate（{:?}）—— 仓库结构变了，或者 `crates/` 读不到",
+        dirs.len(),
+        dirs.iter().map(|(n, _)| n).collect::<Vec<_>>()
+    );
+
+    let got: BTreeMap<&str, usize> = r.per_crate.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+
+    for (name, _) in &dirs {
+        let n = *got
+            .get(name.as_str())
+            .unwrap_or_else(|| panic!("crate `{name}` 一个文件都没扫到"));
+        assert!(n > 0, "crate `{name}` 扫到 0 个 .rs");
+    }
+
+    for (name, floor) in CRATE_FLOORS {
+        let n = *got
+            .get(name)
+            .unwrap_or_else(|| panic!("`CRATE_FLOORS` 里列了 `{name}`，但没扫到这个 crate"));
+        assert!(
+            n >= *floor,
+            "crate `{name}` 只扫到 {n} 个 .rs（下限 {floor}）—— 有整块目录漏读了。\n\
+             实际扫到的：{got:?}"
+        );
+    }
+}
+
+/// ⭐ **判不出变量名的写入点必须为 0。**
+///
+/// 这不是「苛刻」，是「不许用动态名字绕过闸门」：`set_var(&format!("{k}"), v)`
+/// 这种写法扫不出名字，闸门就会静默放过它 —— 那正是「扫 0 个文件的闸门」的变体。
+/// 真需要动态名字时，把它写成字面量或同文件 `const`，或者进白名单并说明理由。
+#[test]
+fn 扫描器必须能判定绝大多数写入点() {
+    let r = scan();
+    assert!(
+        r.unjudged.is_empty(),
+        "有 {} 处写入点的变量名扫不出来（既不是字面量，也不是同文件 `const`）：\n{}",
+        r.unjudged.len(),
+        r.unjudged
+            .iter()
+            .map(|(c, at, raw)| format!("  · [{c}] {at}\n      {raw}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// 白名单每一项都必须（①）写了理由（②）此刻真的还在违规清单里。
+///
+/// 少了 ②，清理代码时忘了删白名单条目，就会留下一条**永久豁免**，
+/// 下一次真违规从这里溜过去。
+#[test]
+fn 白名单每一项都还活着而且写了理由() {
+    assert!(
+        EXEMPT
+            .iter()
+            .all(|(f, v, why)| !f.is_empty() && !v.is_empty() && why.trim().len() >= 10),
+        "白名单每项都要有文件、变量名，和一句说得清的理由（≥10 字）：{EXEMPT:?}"
+    );
+
+    let r = scan();
+    // 这里要的是「不看白名单」的原始违规集，否则白名单条目天然被过滤掉了。
+    let raw = scan_ignoring_exempt();
+    for (file, var, _) in EXEMPT {
+        assert!(
+            raw.violations
+                .iter()
+                .any(|(_, at, v, _)| at.starts_with(&format!("{file}:")) && v == var),
+            "白名单里的 `{file}` / `{var}` 现在**不违规**了 —— 要么代码已经改对了、\
+             要么扫描口径变了。无论哪种，这行豁免都该删掉（否则它会遮住下一次真违规）。\n\
+             当前原始违规：{:#?}",
+            raw.violations
+        );
+    }
+    // 提醒：白名单不该同时用来「凑数」—— 数量涨得比被测代码快就说明大家在绕过闸门。
+    let _ = r;
+}
+
+/// 同 [`scan`]，但**不看白名单**。
+fn scan_ignoring_exempt() -> Report {
+    // `EXEMPT` 是 `const`，不能临时改；这里直接重算一遍并且不做过滤。
+    let mut report = Report::default();
+    for (crate_name, files) in crate_files() {
+        report.per_crate.push((crate_name.clone(), files.len()));
+        let mut parsed = Vec::with_capacity(files.len());
+        let mut reads: BTreeSet<String> = BTreeSet::new();
+        for path in &files {
+            let rel_path = rel(path);
+            if rel_path == SELF {
+                continue;
+            }
+            let masked = strip_comments(&read_file(path));
+            for (_, var) in reads_in(&masked) {
+                if let Some(v) = var {
+                    reads.insert(v);
+                }
+            }
+            parsed.push((rel_path, masked));
+        }
+        for (rel_path, masked) in &parsed {
+            if rel_path.contains("/tests/") && test_count(masked) <= 1 {
+                continue;
+            }
+            for w in writes_in(rel_path, masked) {
+                if let Some(var) = w.var {
+                    if reads.contains(&var) {
+                        report.violations.push((
+                            crate_name.clone(),
+                            format!("{}:{}", w.file, w.line),
+                            var,
+                            w.raw,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
+// ============================================================================
+// 扫描器自检（fixture 不是「例子」，是判据的一部分）
+// ============================================================================
+
+/// 违规样本：测试区里改了 `PATH`，而 `PATH` 有人读。
+const FIXTURE_VIOLATION: &str = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        std::env::set_var("PATH", "/tmp/x");
+    }
+}
+
+fn read_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+"#;
+
+/// 生产区写入的样本：**不在**测试区，不该被算进违规。
+const FIXTURE_PROD_WRITE: &str = r#"
+pub fn ensure() {
+    std::env::set_var("PATH", "/tmp/x");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        assert_eq!(super::read_path_len() >= 0, true);
+    }
+}
+
+fn read_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+"#;
+
+/// 干净样本：改的变量没人读。
+const FIXTURE_CLEAN: &str = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        std::env::set_var("LEGION_TEST_ONLY_NOBODY_READS", "1");
+    }
+}
+
+fn read_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+"#;
+
+/// 只在**注释**里写了 `set_var("PATH")`：剥注释之后应当什么都不剩。
+const FIXTURE_COMMENT_ONLY: &str = r#"
+// 以前这里是 std::env::set_var("PATH", "/usr/bin:/bin") —— 删了（#1015）
+/// 文档里也提一句 `set_var("PATH", …)`，不该被当成代码
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        assert!(true);
+    }
+}
+
+fn read_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+"#;
+
+/// 同一份源码跑一遍「写 ∩ 读」，只返回**测试区**里的交集。
+fn fixture_violations(src: &str) -> Vec<String> {
+    let masked = strip_comments(src);
+    let mut reads = BTreeSet::new();
+    for (_, var) in reads_in(&masked) {
+        if let Some(v) = var {
+            reads.insert(v);
+        }
+    }
+    writes_in("crates/x/tests/fixture.rs", &masked)
+        .into_iter()
+        .filter_map(|w| w.var.filter(|v| reads.contains(v)))
+        .collect()
+}
+
+#[test]
+fn 扫描器能抓到违规样本() {
+    let got = fixture_violations(FIXTURE_VIOLATION);
+    assert_eq!(
+        got,
+        vec!["PATH".to_string()],
+        "测试区里 `set_var(\"PATH\")` 而有人读 PATH，扫描器必须报出来。实际：{got:?}"
+    );
+}
+
+#[test]
+fn 扫描器不会冤枉干净的样本() {
+    let got = fixture_violations(FIXTURE_CLEAN);
+    assert!(got.is_empty(), "改的是没人读的变量，不该报。实际：{got:?}");
+}
+
+#[test]
+fn 注释里的写入不算违规() {
+    let got = fixture_violations(FIXTURE_COMMENT_ONLY);
+    assert!(
+        got.is_empty(),
+        "`FIXTURE_COMMENT_ONLY` 里的 `set_var` 全在注释里，剥完应当什么都不剩。实际：{got:?}"
+    );
+}
+
+/// 生产区的写入不算违规（`ensure_path()` 是唯一一处、且它写的是**修好的** PATH）。
+///
+/// ⚠️ 这条断言是「界线划在哪里」的可执行版本：一旦有人把测试区判定改宽
+/// （比如把 `cfg(test` 匹配写成 `test`），`ensure_path` 的 `set_var("PATH")` 就会
+/// 立刻把整个仓库打成红的 —— 那说明界线错了，而不是代码错了。
+#[test]
+fn 生产区的写入不算违规() {
+    let masked = strip_comments(FIXTURE_PROD_WRITE);
+    let writes = writes_in("crates/x/src/spawn.rs", &masked);
+    assert!(
+        writes.is_empty(),
+        "生产区（`#[cfg(test)]` 之前）的 `set_var` 不该被算，实际抓到 {:?}",
+        writes.iter().map(|w| &w.raw).collect::<Vec<_>>()
+    );
+
+    // 反过来：同一份源码，如果它是在 `tests/` 下，**整份都是测试区** ⇒ 会抓到。
+    let as_test_file = writes_in("crates/x/tests/spawn.rs", &masked);
+    assert_eq!(
+        as_test_file.len(),
+        1,
+        "集成测试文件里整份都是测试区，应当抓到那 1 处"
+    );
+}
+
+/// 同文件 `const` 形式的变量名要能解开（`remove_var(BASE_URL_ENV)`）。
+#[test]
+fn 同文件常量形式的变量名能解开() {
+    let src = r#"
+const BASE_URL_ENV: &str = "DGC_BASE_URL";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        std::env::remove_var(BASE_URL_ENV);
+    }
+}
+
+fn read_it() -> Option<String> {
+    std::env::var("DGC_BASE_URL").ok()
+}
+"#;
+    let got = fixture_violations(src);
+    assert_eq!(
+        got,
+        vec!["DGC_BASE_URL".to_string()],
+        "`remove_var(BASE_URL_ENV)` 必须解成 `DGC_BASE_URL` 才算抓得到。实际：{got:?}"
+    );
+}
+
+/// 判不出变量名时，`var` 必须是 `None`（交给 [`扫描器必须能判定绝大多数写入点`] 去红），
+/// 而不是被当成「没违规」。
+#[test]
+fn 动态变量名不会被当成没违规() {
+    let src = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let k = String::from("PATH");
+        std::env::set_var(&k, "/tmp/x");
+    }
+}
+"#;
+    let masked = strip_comments(src);
+    let writes = writes_in("crates/x/tests/fixture.rs", &masked);
+    assert_eq!(writes.len(), 1, "应当抓到 1 处写入");
+    assert!(
+        writes[0].var.is_none(),
+        "动态名字解析不出来，必须标成 None，实际 {:?}（否则闸门会静默放过它）",
+        writes[0].var
+    );
+}
