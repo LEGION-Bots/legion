@@ -2,7 +2,7 @@
 //!
 //! | 约束 | 断言在哪 |
 //! |---|---|
-//! | **并发起，不串行** | `三个_server_同时连_总耗时小于串行和` |
+//! | **并发起，不串行** | `两个_server_是并发连的` |
 //! | **起不来不阻塞别人** | `一个起不来_其余照常起来` |
 //! | **enabled = false 不拉** | `停用的不拉起来` |
 //!
@@ -12,7 +12,6 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use legion_core::domain::mcp::{McpServerConfig, McpServerStatus, McpTransport};
 use legion_core::mcp::{spawn_start_all, start_all};
@@ -142,26 +141,36 @@ fn 已经在跑的不重建() {
     assert!(report.started.is_empty(), "不该重复起：{report:?}");
 }
 
-/// ⭐ **并发，不串行** —— 用一个**真的会慢**的 server 量出来。
+/// ⭐ **并发，不串行** —— 让两个 server **互相看得见**，判「事件」而不是「耗时」。
 ///
-/// ## 为什么必须让它慢
+/// ## 为什么不再量耗时
 ///
-/// 内置 server（stopwatch）握手是微秒级，串行和并发**量不出差别** ——
-/// 那种断言等于恒真（踩过：断言引用被测常量 = 自己骗自己）。
-/// 所以这里用 python fixture + `LEGION_FIXTURE_STARTUP_DELAY_MS`，
-/// 每个 server 起来前 sleep 400ms：
+/// 以前是「两个各 sleep 400ms 的 server，总耗时 < 650ms 就是并发」。
+/// 那个判据在 runner 满载时**假红**（#1001 实测：并发 579–1091ms、串行 886–920ms，
+/// **区间互相穿过** —— 满载并发的最慢值比空载串行的最快值还大，没有任何阈值能分开）。
 ///
-/// | 实现 | 预期总耗时 |
+/// ## 现在的判据
+///
+/// `minimal_mcp_server.py` 里加了一个**门闩**（见那边 `_join_gate` 的说明）：
+/// 每个 server 启动后先往同一个目录写一个 marker，等目录里出现 2 个才继续握手。
+///
+/// | 实现 | 结果 |
 /// |---|---|
-/// | 串行（`for` 循环） | ≥ 800ms |
-/// | **并发（`scope.spawn`）** | ≈ 400ms |
+/// | 并发（`scope.spawn`） | 两个进程互相看见 ⇒ 都握手 ⇒ `started.len() == 2` |
+/// | 串行（改回 `for` 循环） | 第一个等不到第二个、超时退出 ⇒ 只起得来一个 ⇒ `started.len() == 1` |
 ///
-/// ⚠️ 阈值取 650ms：离两边都留余量，但**方向是死的** ——
-/// 把 `scope.spawn` 改回 `for` 循环，这里必红。
+/// ⚠️ 方向是死的：把 `manager.rs` 的 `scope.spawn` 改回 `for` 循环，这里必红。
+/// 判的是「另一个进程当时**存不存在**」，负载推不动一个事件的有无。
 #[test]
 fn 两个_server_是并发连的() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimal_mcp_server.py");
+
+    // ⚠️ **每个测试自己一个目录** —— 共用会串味：上一个测试留下的 marker
+    //    会让门闩立刻通过，这条测试就变成恒绿了（比红更难发现）。
+    let join_dir = tempfile::tempdir().expect("建临时目录");
+    let dir = join_dir.path().to_string_lossy().to_string();
+
     let slow = |id: &str| McpServerConfig {
         owner: None,
         tools_filter: Default::default(),
@@ -171,11 +180,10 @@ fn 两个_server_是并发连的() {
         transport: McpTransport::Stdio {
             command: "python3".to_string(),
             args: vec![script.to_string_lossy().to_string()],
-            // ⚠️ 每个 server 自己一份 env ⇒ 延迟是**各自**的，不共享
-            env: vec![(
-                "LEGION_FIXTURE_STARTUP_DELAY_MS".to_string(),
-                "400".to_string(),
-            )],
+            env: vec![
+                ("LEGION_FIXTURE_JOIN_DIR".to_string(), dir.clone()),
+                ("LEGION_FIXTURE_JOIN_WAIT".to_string(), "2".to_string()),
+            ],
         },
     };
 
@@ -184,16 +192,32 @@ fn 两个_server_是并发连的() {
     m.register(slow("slow-2")).expect("注册失败");
     let shared = shared(m);
 
-    let t = Instant::now();
     let report = start_all(&shared);
-    let elapsed = t.elapsed();
 
-    assert_eq!(report.started.len(), 2, "两个都该起来：{report:?}");
-    // 串行至少 800ms；并发 ≈ 400ms。650ms 是分界线。
-    assert!(
-        elapsed < std::time::Duration::from_millis(650),
-        "start_all 应该是**并发**的：两个各 400ms 的 server 花了 {elapsed:?} \
-         （>650ms 说明退回成串行了）"
+    assert_eq!(
+        report.started.len(),
+        2,
+        "并发起的那两个 server 应该都过门闩：{report:?}\n\
+         （只起来 1 个通常意味着 start_all 退化成串行了 —— 门闩在等第二个进程，等不到就退出）"
+    );
+
+    // ⭐ **判据自身的判据**：门闩真的生效了吗？
+    //
+    // 若上面那两个 env 键名与 `minimal_mcp_server.py` 对不上（改了一边忘了另一边），
+    // fixture 里的 `_join_gate()` 会在第一行直接 return —— 两个 server 立刻握手，
+    // **串行也能过**，这条测试退化成恒绿。那种假绿比红难发现得多：它只有在
+    // 真退化成串行的那天才会红，而那天你会以为是偶发。
+    //
+    // 门闩生效的唯一直接证据：目录里真的躺了两个进程写的 marker。
+    let markers = std::fs::read_dir(join_dir.path())
+        .expect("读门闩目录")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".marker"))
+        .count();
+    assert_eq!(
+        markers, 2,
+        "门闩没生效：目录里只有 {markers} 个 marker —— 多半是 env 键名与 \
+         minimal_mcp_server.py 对不上，这条测试已经退化成恒绿了"
     );
 }
 
