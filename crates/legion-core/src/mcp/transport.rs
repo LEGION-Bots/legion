@@ -21,10 +21,10 @@
 //!
 //! ⚠️ 上面两条"坑"都是实测撞出来的（见 `examples/mcp_*_probe.rs`），不是照文档猜的。
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -46,6 +46,119 @@ fn fmt_budget(d: Duration) -> String {
         format!("{}s", d.as_secs())
     } else {
         format!("{}ms", d.as_millis())
+    }
+}
+
+/// 退出状态 → 人话（「退出码 3」/「被信号 9 杀掉」）。
+///
+/// ⚠️ 必须分这两种：`code()` 返回 `None` **不等于**「没退出」——它是
+/// 「被信号终止所以没有退出码」（unix）。混成一句「异常退出」就把
+/// 「自己 exit(3)」和「被 SIGKILL」又说成同一件事了。
+fn describe_exit(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("退出码 {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return format!("被信号 {sig} 杀掉（没有退出码）");
+        }
+    }
+    "异常终止（没有退出码）".to_string()
+}
+
+/// 子进程 stderr 的尾巴留多少 —— 死因可见（2026-11-26）。
+///
+/// 子进程的 stderr **必须被收着**（原来是 `inherit`，打包版没有终端 ⇒ 直接丢），
+/// 但**不能全收**：一个 chatty server 能吐几百 MB，攒下来等于把内存交给它决定。
+///
+/// ## 为什么是 2 KB
+///
+/// 判据不是「多少字节好看」，而是**它够不够回答一次失败**。实测的形状
+/// （见 `attach失败_证据链_20261126.md`）：uvx / uv 把失败原因打成**最后几行**
+/// （`No solution found when resolving dependencies` / `error: failed to download`
+/// / Python traceback 的末帧），每行几十到一百多字节 —— 2 KB 装得下 15~20 行，
+/// 而真正的「末帧」几乎总在那里面。
+///
+/// 真正的错误（uv 打的）历史上一个字都没进日志，所以不存在「以前够用」这个标准。
+const STDERR_TAIL_BYTES: usize = 2048;
+
+/// 进程**已退出**时，最多等 stderr 读线程多久读完剩下的字节。
+///
+/// ## 为什么需要等
+///
+/// 子进程「写完 stderr 就退」是最常见的死法：父进程可能先看到 **stdout** 的
+/// EOF、立刻来取尾巴 —— 那时 stderr 读线程可能才读了一半，
+/// **最有用的最后几行**（`error: ...` / traceback 末帧）反而丢了。
+///
+/// ## 值怎么定的
+///
+/// - **下界**：进程已退 ⇒ stderr 的写端已关 ⇒ 读完剩下的是**纯内存/管道搬运**，
+///   2KB 级别是微秒级。300ms 是三个数量级的余量。
+/// - **上界**：这条只在「已经失败」的路径上付出，用户此刻在等一条错误消息 ——
+///   超过半秒就会被感知成「卡了一下」。远小于任何握手预算（30s / 120s）。
+///
+/// ⚠️ 它等的是**事件**，不是「等这么久看看有没有」，而且**一个预算管两件事**：
+///   - 等进程被**回收**（见 `eof_error` ①）—— 「关 stdout」和「被回收」之间
+///     有一小段路，落在那里就会把崩溃报成「还活着」；
+///   - 已退之后再等 stderr 读线程读到 **EOF**（写端已关，必然发生）。
+///     第二件事用**剩下的**预算，不叠加 —— 一条失败文案的总代价就是这个常量。
+const STDERR_TAIL_WAIT: Duration = Duration::from_millis(300);
+
+/// 子进程 stderr 的**末尾 N 字节**。
+///
+/// ## 为什么自己写而不是 `Vec` + 满后 `drain`
+///
+/// `drain(0..n)` 每次都要搬剩下的字节。一个 chatty server 一次能写几千行，
+/// 搬字节的代价跟它的输出量成正比 —— 而那个量是**它**决定的，不是我。
+/// `VecDeque` 从尾部塞、从头部吐，每字节两下常数工夫。
+struct TailBuf {
+    buf: std::collections::VecDeque<u8>,
+}
+
+impl TailBuf {
+    fn new() -> Self {
+        Self {
+            buf: std::collections::VecDeque::with_capacity(STDERR_TAIL_BYTES),
+        }
+    }
+
+    /// 追加一段，只保留末尾 [`STDERR_TAIL_BYTES`] 字节。
+    fn push(&mut self, chunk: &[u8]) {
+        // 先砍掉自己这段里注定留不下的部分 —— chatty server 一次写 64KB 时，
+        // 逐字节挤出去等于白干 99%。
+        let skip = chunk.len().saturating_sub(STDERR_TAIL_BYTES);
+        for &b in &chunk[skip..] {
+            if self.buf.len() == STDERR_TAIL_BYTES {
+                self.buf.pop_front();
+            }
+            self.buf.push_back(b);
+        }
+    }
+
+    /// 当成一行文本取出来。
+    ///
+    /// ⚠️ **两件必做的事**：
+    ///
+    /// 1. **从一个字符的起点开始** —— 环形缓冲按字节切，第一字节很可能是个
+    ///    UTF-8 续字节（`0b10xxxxxx`）。不从边界起，中文日志的开头就是乱码。
+    ///    丢一个字符比 `from_utf8_lossy` 插一个 `�` 好：那是真的少掉半截，
+    ///    这是字面上「缓冲从中间开始」。
+    /// 2. **压成一行** —— 这串要进错误文案（会被喂回模型）和 jsonl 日志，
+    ///    多行在里面既难读也会被转义成 `\n`。` | ` 保留分段感。
+    fn text(&self) -> String {
+        let bytes: Vec<u8> = self.buf.iter().copied().collect();
+        let start = bytes
+            .iter()
+            .position(|&b| !(0x80..0xC0).contains(&b))
+            .unwrap_or(bytes.len());
+        let s = String::from_utf8_lossy(&bytes[start..]);
+        s.lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 }
 
@@ -178,6 +291,19 @@ pub struct StdioTransport {
     /// 生产路径恒为 [`STDIO_CALL_TIMEOUT`]；测试可以传小的（`spawn_with_timeout`）。
     /// 语义与「HTTP 的 `timeout_global`」同源：**一次工具调用的上限**。
     call_timeout: std::time::Duration,
+
+    /// 子进程 stderr 的**末尾**（环形缓冲，上限 [`STDERR_TAIL_BYTES`]）。
+    ///
+    /// 读线程写、[`Self::eof_error`] 读，所以要 `Arc<Mutex<_>>`。
+    stderr_tail: std::sync::Arc<std::sync::Mutex<TailBuf>>,
+
+    /// stderr 读线程**读到 EOF** 时发一次。
+    ///
+    /// 为什么需要它：进程刚写完 stderr 就退时，父进程可能先看到 **stdout** 的
+    /// EOF、立刻来取尾巴 —— 那时 stderr 线程还没读完全部字节，
+    /// 最有用的**最后几行**反而丢了。这里等的是「读完了」这个**事件**。
+    stderr_eof: Receiver<()>,
+    stderr_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Drop 里给 `SIGTERM` 多久。
@@ -210,10 +336,86 @@ const DROP_TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(30
 pub const STDIO_CALL_TIMEOUT: std::time::Duration = HTTP_TIMEOUT_GLOBAL;
 
 impl StdioTransport {
+    /// ⭐ **死因的唯一出口**（2026-11-26）。
+    ///
+    /// ## 为什么是一个出口
+    ///
+    /// 原来 `Disconnected` 和 `Eof` 两条读失败的路各自 `?` 出一模一样的一句
+    /// `server 关掉了 stdout（进程退了？）`。那两句里有一个**从没被回答过的问号**：
+    /// 代码既没查过进程死没死，也没取过退出码，更没读过 stderr。
+    ///
+    /// 实测（`attach失败_证据链_20261126.md`）那一句能盖住**四种完全不同的病**
+    /// —— `uvx` 找不到包 / 下载失败 / 进程自己崩 / 依赖冲突，
+    /// 而四种的下一步动作各不相同 ⇒ 一句话盖住四种，等于四种都没说。
+    ///
+    /// 规则只留一个出口：两条路都走这里，以后改文案只改一处。
+    ///
+    /// ## 它回答的三件事
+    ///
+    /// 1. **进程死没死** —— `try_wait()` 是三态的（退出 / 还在 / 查不到），
+    ///    「还在但关了 stdout」和「已退出」的下一步动作完全不同，不能混。
+    /// 2. **怎么死的** —— 退出码，或者被哪个信号杀的。
+    /// 3. **它自己说了什么** —— stderr 尾部（原来这里是彻底的空白）。
+    fn eof_error(&mut self) -> McpError {
+        // 整条失败文案允许花的总预算（**一个**常量，不叠第二个）。
+        let deadline = Instant::now() + STDERR_TAIL_WAIT;
+
+        // ① stdout 关了 ≠ 进程退了。要退的进程在「关 stdout」和「被回收」之间
+        //    有一小段路要走，此刻 `try_wait()` 还会说 `Ok(None)` ——
+        //    实测满载（91% user）下 20 次里有 5 次正好落在这个窗口里，
+        //    于是「进程已崩溃（退出码 3）」被报成「进程还在」，又是两种病说成一种。
+        //    ⇒ 等「它被回收」这个**事件**，上界仍是同一个预算。
+        //    ⚠️ 轮询不是为了「等够时间」：判据是 `try_wait()` 这个内核事实，
+        //       轮询只是 std 没有 `wait_timeout` 的替代。
+        let mut status = self.child.try_wait();
+        while matches!(status, Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            status = self.child.try_wait();
+        }
+
+        // ② 已退 ⇒ 等 stderr 读线程**读完**（写端已关是必然的，只是可能还差最后几 KB）。
+        //    同一条预算的**剩余部分**，不叠加。
+        if matches!(status, Ok(Some(_))) {
+            let _ = self
+                .stderr_eof
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+
+        let tail = match self.stderr_tail.lock() {
+            Ok(t) => t.text(),
+            Err(e) => e.into_inner().text(), // 锁中毒也照样读，别把死因再丢一次
+        };
+
+        let how = match status {
+            Ok(Some(st)) => format!("进程已退出（{}）", describe_exit(st)),
+            Ok(None) => "进程还在（只是 stdout 被关了，它没退出）".to_string(),
+            Err(e) => format!("查不到进程状态（{e}）"),
+        };
+
+        let msg = if tail.is_empty() {
+            format!("server 关掉了 stdout；{how}；stderr 没有输出")
+        } else {
+            format!("server 关掉了 stdout；{how}；stderr 尾部：{tail}")
+        };
+
+        // ③ 日志再落一份 —— 用户看的是日志文件，不是这条错误文案。
+        //    （错误文案会喂回模型；日志才是人排查时的入口。）
+        tracing::warn!(
+            target: "legion::mcp",
+            label = %self.label,
+            pid = self.child.id(),
+            died = %how,
+            stderr_tail_bytes = tail.len(),
+            "MCP server 的 stdout 关了 —— 死因见上一条字段"
+        );
+
+        McpError::Handshake(msg)
+    }
+
     /// spawn 一个 server 进程，拿到它的 stdin/stdout。
     ///
-    /// ⚠️ `stderr` **透传**（`inherit`）—— server 的日志走 stderr，
-    /// **不污染协议**（协议只在 stdout）。
+    /// ⚠️ `stderr` 的处置见 `spawn_with_timeout`：**收着末尾 2KB + 照旧透传**。
+    /// 早先是裸 `inherit`，打包版（没有终端）等于丢掉死因 —— 2026-11-26 改的。
     pub fn spawn(
         command: &str,
         args: &[String],
@@ -235,7 +437,7 @@ impl StdioTransport {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -268,6 +470,46 @@ impl StdioTransport {
             .stdout
             .take()
             .ok_or_else(|| McpError::Spawn("拿不到 stdout".into()))?;
+
+        // ⭐⭐ **收着 stderr，但不全收**（2026-11-26「死因可见」）
+        //
+        // 原来是 `Stdio::inherit()`：子进程日志直接进 legion 自己的 stderr。
+        // 终端里跑 `npm run dev` 时看得见，**但打包版没有终端** ——
+        // ⇒ 用户报「server 起不来」时，uv / node 打的那句原因**一个字都没留下**
+        //   （证据：`attach失败_证据链_20261126.md`）。
+        //
+        // 现在：piped + 一个读线程，只留末尾 [`STDERR_TAIL_BYTES`] 字节；
+        // **同时照旧透传**到 legion 的 stderr —— 不把「终端里能看见」改掉。
+        //
+        // ⚠️ 读线程**必须有**。改成 piped 却没有读线程，管道（64KB）写满之后
+        //    子进程会阻塞在 write 上 ⇒ 一个本来能握手的 server 变成永远握不上手，
+        //    **比原来的 bug 更糟**。判据：`tests/mcp_death_cause.rs` 里
+        //    `往_stderr_灌巨量数据不能把握手堵死`（512KB）那条。
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| McpError::Spawn("拿不到 stderr".into()))?;
+        let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(TailBuf::new()));
+        let (stderr_eof_tx, stderr_eof) = std::sync::mpsc::channel::<()>();
+        let tail_for_thread = std::sync::Arc::clone(&stderr_tail);
+        let stderr_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break, // 写端全关了
+                    Ok(n) => {
+                        if let Ok(mut t) = tail_for_thread.lock() {
+                            t.push(&chunk[..n]);
+                        }
+                        // 照旧让它可见（等价于原来的 inherit）
+                        let _ = std::io::stderr().write_all(&chunk[..n]);
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = stderr_eof_tx.send(());
+        });
 
         // ⭐⭐ **把读取挪到自己的线程**（#857）
         //
@@ -313,6 +555,9 @@ impl StdioTransport {
             label: format!("{command} {}", args.join(" ")),
             group,
             call_timeout,
+            stderr_tail,
+            stderr_eof,
+            stderr_thread: Some(stderr_thread),
         })
     }
 
@@ -359,19 +604,12 @@ impl StdioTransport {
                     });
                 }
                 // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(McpError::Handshake(
-                        "server 关掉了 stdout（进程退了？）".into(),
-                    ))
-                }
+                // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了 —— 死因走出口问
+                Err(RecvTimeoutError::Disconnected) => return Err(self.eof_error()),
             };
             let line = match ev {
                 ReadEvent::Line(l) => l,
-                ReadEvent::Eof => {
-                    return Err(McpError::Handshake(
-                        "server 关掉了 stdout（进程退了？）".into(),
-                    ))
-                }
+                ReadEvent::Eof => return Err(self.eof_error()),
                 ReadEvent::ReadErr(e) => {
                     return Err(McpError::Transport(format!("读管道失败：{e}")))
                 }
@@ -509,6 +747,12 @@ impl Drop for StdioTransport {
         //    所以那边直接 detach：`self.lines` 随后被 drop ⇒ 线程下次 `send` 失败就退。
         if outcome != crate::spawn::ReapOutcome::StillRunning {
             if let Some(h) = self.reader_thread.take() {
+                let _ = h.join();
+            }
+            // stderr 读线程同理：进程收干净了 ⇒ 写端全关 ⇒ 它必然读到 EOF 自己退。
+            // `StillRunning` 时它可能还阻塞在 read 上，join 会把 Drop 卡死 ——
+            // 那和上面 reader_thread 是同一个理由，不是两套规则。
+            if let Some(h) = self.stderr_thread.take() {
                 let _ = h.join();
             }
         }
@@ -906,6 +1150,98 @@ mod tests {
     fn skips_noise_lines() {
         let body = ": keep-alive\n\nevent: message\ndata: {\"a\":1}\n\n";
         assert_eq!(sse_data(body).unwrap()["a"], 1);
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // 死因可见：stderr 尾部的环形缓冲
+    // ═══════════════════════════════════════════════════════════
+    //
+    // 这组测的是**纯逻辑**（不进进程）。端到端那半在
+    // `tests/mcp_death_cause.rs`。
+
+    /// 超出预算时只留**末尾** —— 而且真的只留末尾。
+    ///
+    /// ⚠️ 两个断言缺一不可：「末尾在」不能区分「环形缓冲生效」和「全存了」。
+    #[test]
+    fn tail_buf_只保留末尾() {
+        let mut t = TailBuf::new();
+        t.push(b"BEGIN-MARK\n");
+        t.push(&vec![b'z'; 10_000]);
+        t.push(b"\nEND-MARK\n");
+
+        let s = t.text();
+        assert!(
+            s.contains("END-MARK"),
+            "末尾丢了：{}",
+            &s[..s.len().min(120)]
+        );
+        assert!(!s.contains("BEGIN-MARK"), "开头还在 —— 缓冲没有上限");
+        assert_eq!(t.buf.len(), STDERR_TAIL_BYTES, "缓冲区应当正好是上限");
+    }
+
+    /// 一次塞超大 chunk 时，`skip` 那条快路径必须仍然只留末尾。
+    ///
+    /// （这是 `push` 里唯一一处「跳过前 N 字节」的优化 —— 写错就是
+    /// 留了**开头** 2KB 而不是末尾，而「开头那份」看起来同样像一段日志。）
+    #[test]
+    fn tail_buf_超大_chunk_也只留末尾() {
+        let mut t = TailBuf::new();
+        let mut big = vec![b'a'; 65536];
+        let n = big.len();
+        big[n - 6..].copy_from_slice(b"TAIL!!");
+        t.push(&big);
+
+        assert_eq!(t.buf.len(), STDERR_TAIL_BYTES);
+        assert!(t.text().ends_with("TAIL!!"), "留下的不是末尾：{}", t.text());
+    }
+
+    /// ⭐ 截断之后**不能从半个字符开始**。
+    ///
+    /// 环形缓冲按字节切，起点很可能是个 UTF-8 续字节（`0b10xxxxxx`）。
+    /// 不从字符边界起，任何中文日志的**第一行**都是乱码 ——
+    /// 而这一串正是要给人看的那一段。
+    #[test]
+    fn tail_buf_从_utf8_字符边界开始() {
+        let mut t = TailBuf::new();
+        // 2047 个 ASCII + 683 个「中」= 2047 + 683*3 = 4096 字节
+        // ⇒ 丢掉开头 2048 字节 = 那 2047 个 A + **「中」的第 1 个字节**，
+        //    于是留在最前面的是「中」的第 2 个字节（`0xB8`，续字节）。
+        t.push(&vec![b'A'; 2047]);
+        for _ in 0..683 {
+            t.push("中".as_bytes());
+        }
+        assert_eq!(t.buf.len(), STDERR_TAIL_BYTES);
+        assert_eq!(
+            t.buf.front().copied(),
+            Some(0xB8),
+            "构造没落在续字节上，这条测不到想测的东西"
+        );
+
+        let s = t.text();
+        assert!(
+            !s.contains('\u{FFFD}'),
+            "从半个字符开始了：{}",
+            &s[..40.min(s.len())]
+        );
+        assert!(s.ends_with('中'), "末尾那个完整字符丢了");
+    }
+
+    /// 多行压成一行 —— 这串要进错误文案（喂回模型）和 jsonl。
+    #[test]
+    fn tail_buf_压成一行() {
+        let mut t = TailBuf::new();
+        t.push(b"line one\nline two\n\n  line three  \n");
+        let s = t.text();
+        assert!(!s.contains('\n'), "还有换行：{s:?}");
+        // ⚠️ 行首缩进**要留着**：traceback 的 `  File "..."` 靠它表示层级，
+        // 抹掉就把最有用的那一段读成平的了。只去行尾空白和全空行。
+        assert_eq!(s, "line one | line two |   line three");
+    }
+
+    /// 空缓冲 = 空串（不是 panic，也不是 "null"）。
+    #[test]
+    fn tail_buf_空的时候是空串() {
+        assert_eq!(TailBuf::new().text(), "");
     }
 
     // ═══════════════════════════════════════════════════════════
