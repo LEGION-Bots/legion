@@ -1994,13 +1994,78 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// ⇒ 那个老 `[user]` 真正的坑在**发版路径**：`.ides/release/SKILL.md` 的
 /// `cargo release X.Y.Z -x --no-tag --no-push` 若在**无注入的 shell** 里跑，
-/// 它就去读仓级 config。v0.5.1 / v0.5.2 / v0.5.3 三个 tag 全指向
-/// `tckm.rush <tckm.rush@noreply.localhost>`，Gitea 上 `author = null`。
+/// 它就去读仓级 config。
+///
+/// ## 范围（⚠️ 别写大 —— 写大了整条结论都会被拖掉）
+///
+/// 全仓 8 个 tag，**坏的只有连续三个**，起点 `v0.5.1`（11-23 13:39）：
+///
+/// | tag | commit 的 author | Gitea 归属 |
+/// |---|---|---|
+/// | v0.1.0 / v0.2.0 | `dengxuan` | ✅ |
+/// | v0.3.0 / v0.4.0 | `tckm.xiaoyue` | ✅ |
+/// | v0.5.0 | `dengxuan` | ✅ |
+/// | v0.5.1 / v0.5.2 / v0.5.3 | `tckm.rush <tckm.rush@noreply.localhost>` | ❌ `author = null` |
+///
+/// **不是「每发一次版多一个」** —— 前五个都好。谁照着一个更大的范围去查，
+/// 会先发现前面几个是干净的，然后把整条结论一起丢掉。
+///
+/// ⚠️ 顺带：这张表也再次坐实「`@legion.local` / 非 tailnet 地址**不是**未关联的原因」——
+/// `v0.4.0` 的 author 是 `xiaoyue@tachikoma-homebase.local`，照样归属到 xiaoyue。
+/// 全仓唯一未关联的形状是 `@noreply.localhost` 这一种。
+///
+/// ## 每个坏 tag 其实是**两个**身份
+///
+/// 注释 tag 的 tag object 自己还带一份 `tagger`，`git for-each-ref` 打出来：
+///
+/// ```
+/// v0.5.1/2/3  tagger = tckm.rush <tckm.rush@noreply.localhost>
+/// v0.3.0      tagger = tckm.xiaoyue <tckm_xiaoyue@…tailb3b369.ts.net>
+/// v0.4.0/0.5.0  objecttype=commit，**没有 tagger**（lightweight）
+/// ```
+///
+/// ⇒ 「把 commit author 改成 dengxuan」只修一半，tag object 里的 tagger 还是
+/// `tckm.rush`。**真要清干净得重打 tag = 改历史**，不归这个 PR 顺手干。
+///
+/// ## 🧨 一个判据坑：空值不是「坏」，也不是「好」，是**这一格不适用**
+///
+/// `v0.4.0` / `v0.5.0` 是 lightweight tag，**没有 tagger**。谁写扫描脚本：
+///
+/// - 「tagger 必须是已知用户」→ 这两版**假红**（拿到的字段根本不存在）
+/// - 「tagger 是 tckm.rush 就坏」→ 这两版**假绿**（那一格被跳过）
+///
+/// 别让下一个人把「不适用」和「两种结果」映成同一个形状。
 ///
 /// ⚠️ **别「优化」成只注一半**（比如只注 EMAIL 不注 NAME）：实测
 /// `git var GIT_AUTHOR_IDENT` 会得到 `tckm.rush <tckm_paxc@…>` —— 名字来自
 /// config、邮箱来自 env，**拼出一个两边都不认的混合身份**。四个要么全注，
 /// 要么不注。
+///
+/// ### ⚠️ 想复现上面这个对照实验的话：**控组默认是脏的**
+///
+/// 在 legion 的 `bash` 里，「不注入」那个臂**不存在** —— 本函数已经把四个变量
+/// 无条件写进子进程了。不先 scrub 就去读 `git var GIT_AUTHOR_IDENT`，
+/// 得到的是注入值，不是 config 的值。
+///
+/// 实测（不 scrub，环境里原本就带着）——是我刚在 `legion` 仓里量的：
+///
+/// ```
+/// Get-ChildItem Env:GIT_*          →  GIT_AUTHOR_NAME=pax  GIT_AUTHOR_EMAIL=pax@legion.local
+///                                     GIT_COMMITTER_NAME=pax  GIT_COMMITTER_EMAIL=pax@legion.local
+/// git var GIT_AUTHOR_IDENT         →  pax <pax@legion.local>
+/// git var GIT_COMMITTER_IDENT      →  pax <pax@legion.local>      ← 注入的，不是控组
+///
+/// 只拔掉 AUTHOR 两个：
+/// git var GIT_AUTHOR_IDENT         →  tckm.rush <tckm.rush@noreply.localhost>   ← config 说话
+/// git var GIT_COMMITTER_IDENT      →  pax <pax@legion.local>               ← 仍是被盖过的
+/// ```
+///
+/// 第二段最阴的一点：只拔 AUTHOR 那两个之后，**一个进程里同时存在两个身份** ——
+/// author 读 config、committer 读 env。拿它算「控组」或者拿来提交，签出来的东西
+/// 两个 owner 都不认。
+///
+/// ⇒ 同一种病：**控组没被验，结论就是绿的**。谁做这个对照，先把四个变量
+/// `Remove-Item` 掉，再拿 `git var` 打一遍当「控组自检」。
 fn git_identity_env(
     agent: &str,
     git_email: Option<&str>,
