@@ -603,7 +603,6 @@ impl StdioTransport {
                         streak: None,
                     });
                 }
-                // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了
                 // 读线程没了 ⇒ 它把 stdout 关了 / 自己退了 —— 死因走出口问
                 Err(RecvTimeoutError::Disconnected) => return Err(self.eof_error()),
             };

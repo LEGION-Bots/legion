@@ -324,8 +324,9 @@ impl Tool for LegionMcpTool {
             "remove" => self.action_remove(&args),
             "attach" => self.action_attach(&args),
             "detach" => self.action_detach(&args),
+            "restart" => self.action_restart(&args),
             other => Err(anyhow::anyhow!(
-                "不认识的 action {other:?}（可用：list / install / remove / attach / detach）"
+                "不认识的 action {other:?}（可用：list / install / remove / attach / detach / restart）"
             )),
         }
     }
@@ -828,6 +829,61 @@ impl LegionMcpTool {
         ))
     }
 
+    /// 「这个 server 我能不能动」—— **存在 + 人没关 + 归属是我的**。
+    ///
+    /// # 为什么抽成一份（而不是 attach / restart 各写一遍）
+    ///
+    /// 这两条都是**安全边界**：`enabled=false` 是人的否决权（#314 §11.2），
+    /// `owner` 是归属（#444 阶段 2）。各写一份的话，漂的方向永远是
+    /// 「有一条路径能绕过」—— 而且绕过去的那条不会有测试红，因为没人往那儿写。
+    ///
+    /// ⚠️ 调用方**必须**先 `sync_with_disk()` —— 这里读的是内存里那份 config，
+    ///    盘上改了 owner 而没对账的话，看到的是旧答案（#524 判据 A2）。
+    ///
+    /// ⚠️ 返回 `anyhow::Error` 而不是 `McpError`：这三道闸是**agent 域策略**
+    ///    （谁是「我」、人关没关），core 不该知道这些。
+    ///
+    /// `what` 是给文案用的动词（「挂」/「重启」）—— 拒绝理由要说得像人话，
+    /// 但**判据只有这一份**。
+    fn ensure_usable(
+        &self,
+        mgr: &McpManager,
+        id: &str,
+        agent: &str,
+        what: &str,
+    ) -> anyhow::Result<()> {
+        // ① 存在（报错带候选，不自动 fallback —— 见 `not_found`）
+        if mgr.status(id).is_none() {
+            return Err(self.not_found(id, mgr));
+        }
+        // ② 人关掉的不能由 agent 拉起 —— 否则 enable/disable 形同虚设
+        if !mgr.is_enabled(id).unwrap_or(false) {
+            return Err(anyhow::anyhow!(disabled_reason(id)));
+        }
+        // ③ 归属
+        //
+        // ⚠️ 拒绝时要把 owner 说出来：不说的话 agent 只知道「不行」，会去猜
+        //    （改名冒充？换个 id？）。说清了它就知道这是**别人的**，
+        //    该走的路是「找用户给你一份」。
+        match mgr.owner_of(id) {
+            // 公共（客厅）—— 谁都能用。这是 `owner = None` 的语义，不是「没设置」
+            Some(None) => Ok(()),
+            // 自己的
+            Some(Some(owner)) if owner == agent => Ok(()),
+            // 别人的私有 —— 拒
+            Some(Some(owner)) => Err(anyhow::anyhow!(
+                "server {id:?} 是 **{owner}** 的私人 server，你不能{what}。\n\
+                 \n\
+                 归属来自 `McpServerConfig.owner`（install 时从 scope 自动填的）——\n\
+                 这是**结构约束**，不是命名约定：改名 / 换 id / 传参都绕不过去。\n\
+                 \n\
+                 想用的话：让用户给你装一份（你自己 install 出来的就是你的），\n\
+                 或者用公共的那份（如果存在）。"
+            )),
+            None => Err(self.not_found(id, mgr)),
+        }
+    }
+
     // ─────────────── attach ───────────────
 
     fn action_attach(&self, args: &serde_json::Value) -> anyhow::Result<String> {
@@ -859,53 +915,13 @@ impl LegionMcpTool {
                 .manager
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
-            let Some(status) = mgr.status(&id) else {
-                // ⭐ 报错带候选（不自动 fallback，见 `not_found`）
-                return Err(self.not_found(&id, &mgr));
-            };
-            // ⚠️ **人关掉的不能 attach**（#314 §11.2 进程层）
+            // ⭐ 三道闸（存在 / 人没关 / 归属是我的）—— **跟 `restart` 共用一份**
             //
-            // 不挡的话，下面那行 `start` 会把一个**人明确 disable 的** server
-            // 拉起来 ⇒ enable/disable 形同虚设（agent 绕过人的开关 = 提权）。
-            if !mgr.is_enabled(&id).unwrap_or(false) {
-                return Err(anyhow::anyhow!(disabled_reason(&id)));
-            }
-
-            // ⭐⭐ **归属校验**（#444 阶段 2）—— 别人私有的不能挂
-            //
-            // ## ⚠️⚠️ 位置很关键：必须在 `start()` **之前**
-            //
-            // `start()` 有副作用（起进程 / 建连接）。先起再报错的话，
-            // 一个**本来不属于你**的 server 会被你拉起来跑着 ——
-            // 报错看起来拦住了，实际什么都没拦住（连接、成本、凭据全已经发生了）。
-            //
-            // ## 为什么拒绝时要把 owner 说出来
-            //
-            // 不说的话，agent 只知道「挂不上」，会去猜（改名冒充？换个 id？）。
-            // 说清了它就知道这是**别人的**，该走的路是「找用户给你一份」。
-            match mgr.owner_of(&id) {
-                // 公共（客厅）—— 谁都能挂。这是 `owner = None` 的语义，不是「没设置」
-                Some(None) => {}
-                // 自己的
-                Some(Some(owner)) if owner == agent => {}
-                // 别人的私有 —— 拒
-                Some(Some(owner)) => {
-                    return Err(anyhow::anyhow!(
-                        "server {id:?} 是 **{owner}** 的私人 server，你不能挂。\n\
-                         \n\
-                         归属来自 `McpServerConfig.owner`（install 时从 scope 自动填的）——\n\
-                         这是**结构约束**，不是命名约定：改名 / 换 id / 传参都绕不过去。\n\
-                         \n\
-                         想用的话：让用户给你装一份（你自己 install 出来的就是你的），\n\
-                         或者用公共的那份（如果存在）。"
-                    ));
-                }
-                // 没有这个 server
-                None => {
-                    return Err(self.not_found(&id, &mgr));
-                }
-            }
-            if matches!(status, McpServerStatus::Ready(_)) {
+            // ⚠️ 位置必须在下面 `start()` **之前**：`start()` 有副作用（起进程 / 建连接），
+            //    先起再报错的话，一个**本来不属于你**的 server 会被你拉起来跑着 ——
+            //    报错看起来拦住了，实际什么都没拦住（连接、成本、凭据全已经发生了）。
+            self.ensure_usable(&mgr, &id, &agent, "挂")?;
+            if matches!(mgr.status(&id), Some(McpServerStatus::Ready(_))) {
                 false
             } else {
                 // 兜底：正常情况启动时已经拉起（#314 批 1），这里只处理
@@ -1051,6 +1067,107 @@ impl LegionMcpTool {
             "config_still_on_disk": self.config_path_of(&id).exists(),
             "hint": "已从你身上摘掉（下一轮生效）。server 还在跑、配置还在 —— \
                      想彻底删掉用 remove。"
+        }))?)
+    }
+
+    // ─────────────── restart ───────────────
+
+    /// 重启一个 server：**收尸 → 重连 → 验证握手**（#1005 方案 B）。
+    ///
+    /// # 为什么需要它
+    ///
+    /// 僵死的 server（进程活着、stdin 收得下、**就是不应答**）走的是
+    /// [`decide_after_failure`] 的「进程还活着 ⇒ 如实上报，不重启」那一行 ——
+    /// 那是**对的**：有状态的 server 重启 = 清库，不能自动做（#1005 方案 C 明确不做）。
+    ///
+    /// 但在它之前，agent **没有任何手段**：只能 `detach` + `attach`（那两个的语义
+    /// 都不是「重启」，撞上去全靠运气），或者去改配置等人重启整个应用。
+    /// 「决定权交出去」得先有个东西能交。
+    ///
+    /// # 三条边界
+    ///
+    /// | # | 边界 | 为什么 |
+    /// |---|---|---|
+    /// | 1 | **握手在锁外** | 走 [`legion_core::mcp::manager::restart_dead_shared`]。不能走 `McpManager::restart_dead`：它要 `&mut self` ⇒ 调用方握着整把 manager 锁 ⇒ 最长 30 秒，而触发它的正是「已经有 server 不吭声了」—— **最不该把平台搭进去的时刻** |
+    /// | 2 | 别人的私有 / 人关掉的不能重启 | 跟 `attach` 共用 [`Self::ensure_usable`]，不写第二份 |
+    /// | 3 | **总是重连**，不做幂等短路 | 一个还写着 `Ready` 但已经僵死的 server，`start_one_shared` 那种幂等短路会让它「重启成功」却什么都没做（假成功） |
+    fn action_restart(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+        let agent = self.require_agent()?.to_string();
+
+        // 跟 attach 一致：先对账。不对账的话 `owner_of` 读的是**内存**里那份，
+        // 用户刚在盘上改了 `owner` 会得到旧答案（#524 判据 A2）。
+        self.sync_with_disk()?;
+
+        // ── 短锁：三道闸 + 记下重启**前**的事实 ──
+        //
+        // ⚠️ 为什么要记「前」：agent 之所以调 restart，是因为它看到了某个信号
+        //    （错误里那句话 / `list` 里的 `consecutive_timeouts`）。返回里给回
+        //    「重启前是什么样」，它才能确认「我救的是我以为的那个」。
+        let (was_ready, was_tool_count, before) = {
+            let mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            self.ensure_usable(&mgr, &id, &agent, "重启")?;
+            let was_ready = matches!(mgr.status(&id), Some(McpServerStatus::Ready(_)));
+            let was_tool_count = mgr.capability(&id).map(|c| c.tools.len()).unwrap_or(0);
+            let before = mgr.timeouts_of(&id);
+            (was_ready, was_tool_count, before)
+        }; // ← 锁必须在这里放掉，下面 `restart_dead_shared` 内部要再锁
+
+        // ── 锁外：收尸 + 重连 + 握手（这一步慢，最长 30 秒）──
+        legion_core::mcp::manager::restart_dead_shared(&self.manager, &id)
+            .map_err(|e| anyhow::anyhow!("重启 {id:?} 失败：{e}"))?;
+
+        // ── 短锁：读回来 ──
+        let (now_ready, tool_count, after) = {
+            let mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            let now_ready = matches!(mgr.status(&id), Some(McpServerStatus::Ready(_)));
+            let tool_count = mgr.capability(&id).map(|c| c.tools.len()).unwrap_or(0);
+            (now_ready, tool_count, mgr.timeouts_of(&id))
+        };
+
+        // ⚠️ hint 必须**如实说代价**：重启不是「无损修复」。
+        //
+        // 有状态 server（内存会话 / 索引 / 浏览器 profile）重启 = 清空。
+        // 不说的话，agent 会把 restart 当成「随时可以用的万能按钮」，
+        // 在一个正在跑长任务的 server 上按下去 —— 那才是真正的破坏。
+        let hint = if was_ready {
+            format!(
+                "已重启：收尸 → 重连 → 握手完成。⚠️ **它内存里的状态（会话 / 索引 / 浏览器）\
+                 跟着上一个进程走了** —— 有状态的 server 重启等于清空。\
+                 工具面如果有变（{} → {} 个），**下一个 turn** 才会进你的 schema。",
+                was_tool_count, tool_count
+            )
+        } else {
+            format!(
+                "已重新拉起（之前不在 Ready：进程没起 / 起不来）。现在 {} 个工具。",
+                tool_count
+            )
+        };
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "restarted": id,
+            "agent": agent,
+            // ⭐ 判据：这三个字段让调用方确认「我救的是我以为的那个」
+            "was_ready": was_ready,
+            "was_tool_count": was_tool_count,
+            "consecutive_timeouts_before": before.map(|t| serde_json::json!({
+                "count": t.count,
+                "since_last_ms": t.since_last.as_millis() as u64,
+            })),
+            "now_ready": now_ready,
+            "tool_count": tool_count,
+            // ⭐ 重启后必须归零 —— 归不了零说明 `adopt` 那条路漏了
+            "consecutive_timeouts_after": after.map(|t| serde_json::json!({
+                "count": t.count,
+                "since_last_ms": t.since_last.as_millis() as u64,
+            })),
+            "hint": hint
         }))?)
     }
 
