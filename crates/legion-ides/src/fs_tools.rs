@@ -2018,7 +2018,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// 注释 tag 的 tag object 自己还带一份 `tagger`，`git for-each-ref` 打出来：
 ///
-/// ```
+/// ```text
 /// v0.5.1/2/3     tagger = tckm.rush <tckm.rush@noreply.localhost>
 /// v0.3.0         tagger = tckm.xiaoyue <tckm_xiaoyue@…tailb3b369.ts.net>
 /// v0.1.0/0.2.0   tagger = tckm.dai <tckm.dai@tachikoma-homebase.local>
@@ -2057,7 +2057,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// 实测（不 scrub，环境里原本就带着）——是我刚在 `legion` 仓里量的：
 ///
-/// ```
+/// ```text
 /// Get-ChildItem Env:GIT_*          →  GIT_AUTHOR_NAME=pax  GIT_AUTHOR_EMAIL=pax@legion.local
 ///                                     GIT_COMMITTER_NAME=pax  GIT_COMMITTER_EMAIL=pax@legion.local
 /// git var GIT_AUTHOR_IDENT         →  pax <pax@legion.local>
@@ -2088,7 +2088,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// **② 别把 cmdlet 写在 `@()` 里面** —— `Invoke-RestMethod` 拿到 JSON 数组时当成
 /// **单个**对象吐出、不走管道枚举，于是：
 ///
-/// ```
+/// ```text
 /// $d  = Invoke-RestMethod …          → Count 5   Object[]
 /// @(Invoke-RestMethod …)             → Count 1   Object[]    ← [0] 是整包
 /// $d = Invoke-RestMethod … ; @($d)   → Count 5               ← ✅ 安全写法
@@ -2102,7 +2102,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// **它没有 `StatusCode` 属性**（实测 `PSObject.Properties` 里就没有这一项），
 /// 状态码在 `$_.Exception.Response.StatusCode`：
 ///
-/// ```
+/// ```text
 /// catch { $err = $_.StatusCode }                        ← 永远 $null，里面那一支永不触发
 /// catch { $err = $_.Exception.Response.StatusCode }     ← NotFound / UnprocessableEntity
 /// ```
@@ -2113,7 +2113,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// ⇒ 别拿「`author` 是 null」当唯一判据，加一道状态码自检。干净写法：
 ///
-/// ```
+/// ```text
 /// $r = Invoke-WebRequest -SkipHttpErrorCheck …/git/commits/$sha -Headers $h
 /// if ($r.StatusCode -ne 200) { continue }    # 404 与「未关联」必须走不同分支
 /// ```
@@ -2122,7 +2122,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 ///
 /// 实测（Gitea 1.2x，2026-11-26）逐臂隔离：
 ///
-/// ```
+/// ```text
 /// sha 格式错：zzz / 7 位 / 非 hex 40 位 / 空      → 404
 /// sha 格式对但不存在：40 位全 f                   → 404
 /// sha + 空格 + 任意内容（含 "-x"）                → 422 UnprocessableEntity
