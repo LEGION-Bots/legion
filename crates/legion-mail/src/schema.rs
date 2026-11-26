@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// v1：四张表 + 索引。
 ///
@@ -213,8 +213,47 @@ ALTER TABLE mail_message ADD COLUMN expects_reply INTEGER NOT NULL DEFAULT 0
     CHECK (expects_reply IN (0,1));
 ";
 
+/// ## v4：这一跳有多深（hop）
+///
+/// # 载体是「通话」（pack），不是 thread
+///
+/// 一条传呼链的深度按**跳**算，不按**串**算：
+///
+/// | 值 | 谁写出来的 |
+/// |---|---|
+/// | `0` | 人起的那一跳（`Fresh`）/ adapter 收进来的外部信 |
+/// | `N` | 泵叫醒的那一轮 ⇒ `1 + max(这一批里各封信的 hop)` |
+///
+/// ⚠️ **「通话」这个概念库里早就有了，不是这里新造的**：
+/// `mail_recipient.pack_id`（v1）记的就是「哪一次打包把它带进去的」，
+/// `deliver::mark_delivered_tx` 每批都写。这一列只是把那个批次的**深度**也记下来。
+///
+/// # 为什么不是 `mail_thread` 加计数列
+///
+/// thread 只负责**归串**，不参与计数。同一个 thread 下可以同时跑几条不同深度的链
+/// （人插一句、agent 回一句、再来一批），按 thread 记数会把它们压平成一个数。
+///
+/// ⚠️ 这也意味着：**新建 thread 和回已有 thread 在 hop 上一视同仁** ——
+/// 判据是这一跳的深度，不是「有没有开新串」。
+///
+/// # 值在 `post()` 时刻算，不在读的时刻回溯
+///
+/// 回溯算的话，父信被删 / 被 TTL 清掉之后深度会**变浅**，而闸门是拿它做停止判据的。
+/// 落库那一刻定下来，之后不变。
+///
+/// # `DEFAULT 0` 的语义
+///
+/// SQLite 的 `ADD COLUMN NOT NULL` 必须给默认值。老库里已经存在的信
+/// 全部算 `0`（链根）—— 那时候还没有 hop 这个概念，它们确实没有可考的深度。
+/// **这是历史事实，不是判定**：不要去「推算」那些老信的深度再回填。
+const V4: &str = "
+-- ⭐ 这一跳有多深。0 = 人起的那一跳 / 外部来信；N = 泵叫醒的那一轮
+-- ⚠️ 不影响投递 —— 它是 #817 §2.6 那道闸门的判据，不是邮局的规则
+ALTER TABLE mail_message ADD COLUMN hop INTEGER NOT NULL DEFAULT 0 CHECK (hop >= 0);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {

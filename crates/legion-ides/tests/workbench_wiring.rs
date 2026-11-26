@@ -219,6 +219,49 @@ async fn 两条装配路径都接上了工作台() {
     );
 }
 
+// ─────────────── ②b 「本轮起点」也接了两条路径 ───────────────
+
+/// ⭐ `turn_origin` 是**第 6 个**要接两条路径的东西。
+///
+/// 前五个（tools / chat_log / events / sensing / workbenches）都是「只装了一条，
+/// 另一条静默缺功能」，无一报错。这个更坏：`ToolDeps::turn_origin` 是
+/// `Option<Arc<_>>`，默认 `None` —— 漏接的症状**只是 `send_msg` 一直返回
+/// `null`**（「不知道这一轮是谁起的」），而 `null` 本来就是个合法返回值，
+/// 日志、测试、UI 全都不响。等 hop 计数长上去，症状才是「上限永远不触发」。
+///
+/// 所以这里不测行为（行为要真跑一轮 host），测**装配点数**：
+/// 源码里有几个 `Assembled {` 字面量，就必须有几处 `with_turn_origin`。
+/// 加第三条装配路径时这条会红，提醒把接线的计数一起改。
+#[test]
+fn 两条装配路径都接上了本轮起点() {
+    let src = include_str!("../src/assembly.rs");
+
+    // 只数**结构体字面量**（4 空格缩进）；`pub struct Assembled {` 不算。
+    let assembled_sites = src.matches("\n    Assembled {").count();
+    assert_eq!(
+        assembled_sites, 2,
+        "装配路径数量变了（现在是 {assembled_sites} 条）—— \
+         如果是新加了第三条，去把 `deps.with_turn_origin(...)` 也接上，\
+         再把这个期望值改成新数目；如果是删了一条，同理。\
+         别只改这个数字不接线：漏接只会在 `send_msg` 里表现为一直 `null`，不报错。"
+    );
+
+    let new_runtime = src
+        .matches("crate::turn_origin::TurnOriginRuntime::new()")
+        .count();
+    let wired = src
+        .matches("deps.with_turn_origin(std::sync::Arc::clone(&turn_origin))")
+        .count();
+
+    assert_eq!(
+        (new_runtime, wired),
+        (assembled_sites, assembled_sites),
+        "装配点和接线数对不上：{assembled_sites} 个 `Assembled {{` / \
+         {new_runtime} 个 `TurnOriginRuntime::new()` / {wired} 处 `with_turn_origin`。\
+         三者必须相等 —— 少一处就是有一条路径的 `send_msg` 会永远返回 `null`。"
+    );
+}
+
 // ───────────────────── ③ 真调一次 ─────────────────────
 
 /// 光在 `tool_specs()` 里不算数 —— 要真调到 caller。

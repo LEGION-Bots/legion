@@ -28,7 +28,9 @@ use ides_core::tool::{Tool, ToolSpec};
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::outbound::OutboundPolicy;
-use legion_mail::post::{post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient};
+use legion_mail::post::{
+    post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient, PostOrigin,
+};
 use legion_mail::read::{inbox, queued_count, InboxQuery, Mine, VisibleAttachment, VisibleMessage};
 
 use crate::scope::LegionScope;
@@ -216,6 +218,11 @@ pub struct LegionSendMsgTool {
     /// 回信会回到一个不存在的地址，而收件人那边看不出任何异常。
     me: Address,
     policy: OutboundPolicy,
+    /// ⭐ **本轮起点**（`turn_origin.rs`）—— `None` = 没接上（测试 / 探针）。
+    ///
+    /// 读法只有一种：`self.turn_origin.as_ref().and_then(|rt| rt.current())`。
+    /// `None` 说的是「不知道这一轮是谁起的」，**不是**「人起的」。
+    turn_origin: Option<std::sync::Arc<crate::turn_origin::TurnOriginRuntime>>,
 }
 
 impl LegionSendMsgTool {
@@ -231,7 +238,62 @@ impl LegionSendMsgTool {
             db: target.db().clone(),
             me,
             policy: OutboundPolicy::safe_default(),
+            turn_origin: None,
         })
+    }
+
+    /// ⭐ 接上「本轮起点」—— 装配点传的是跟两个 hook **同一个** `Arc`。
+    pub fn with_turn_origin(
+        mut self,
+        runtime: std::sync::Arc<crate::turn_origin::TurnOriginRuntime>,
+    ) -> Self {
+        self.turn_origin = Some(runtime);
+        self
+    }
+
+    /// 这一轮是怎么起的，渲染成返回里那个字串。
+    ///
+    /// | 值 | 含义 |
+    /// |---|---|
+    /// | `"fresh"` | 本轮有人说过话，或者起这一轮的是别的引擎注入 ⇒ 不是传呼链的延续 |
+    /// | `"woken:pack-xxx"` | 泵叫醒的，后面是那一批的 `pack_id` |
+    /// | `null` | **不知道**（没接上 / 当前没有轮在跑）|
+    ///
+    /// ⚠️ `null` 不能回落成 `"fresh"` —— 那是把「不知道」写成「没有」。
+    fn turn_origin_value(&self) -> serde_json::Value {
+        use crate::turn_origin::TurnOrigin;
+        match self.turn_origin.as_ref().and_then(|rt| rt.current()) {
+            Some(TurnOrigin::Fresh) => serde_json::json!("fresh"),
+            Some(TurnOrigin::Woken(w)) => serde_json::json!(format!("woken:{}", w.pack_id)),
+            None => serde_json::Value::Null,
+        }
+    }
+
+    /// 这一封落库时写进 `mail_message.hop` 的起点。
+    ///
+    /// 跟 [`Self::turn_origin_value`] 读的是**同一个值**，但用途不同：
+    /// 那个是回给发信人看的，这个是交给 `post()` 算深度的。两处分开写是故意的 ——
+    /// 把「回显」和「判据」收进一个函数，迟早有人拿显示格式去判东西。
+    ///
+    /// # ⚠️ `None` 那一支是**漏接**，不是事实
+    ///
+    /// `ToolDeps::turn_origin` 是 `Option`：测试 / 探针环境本来就是 `None`。
+    /// 生产装配里**不该**是 `None` —— 那由 `tests/workbench_wiring.rs`
+    /// 那条「两条装配路径都接上了本轮起点」守着（数装配点，不看行为）。
+    ///
+    /// 写 `Fresh`（hop = 0）意味着：**这里漏接，闸门就永远不会对这条链触发**。
+    /// 这是上半扇门唯一剩下的 fail-open，堵它的是那条装配点测试，不是这一行。
+    fn post_origin(&self) -> PostOrigin {
+        use crate::turn_origin::TurnOrigin;
+        match self.turn_origin.as_ref().and_then(|rt| rt.current()) {
+            Some(TurnOrigin::Woken(w)) => PostOrigin::Woken {
+                message_ids: w.message_ids,
+            },
+            // 人说话 / 引擎的其他注入 ⇒ 链根
+            Some(TurnOrigin::Fresh) => PostOrigin::Fresh,
+            // ⚠️ **不知道**（没接上 / 当前没有轮在跑）—— 见方法文档，不是「Fresh」这个事实
+            None => PostOrigin::Fresh,
+        }
     }
 }
 
@@ -310,6 +372,10 @@ impl Tool for LegionSendMsgTool {
         msg.disposition = disposition;
         // ⭐ 发信人的声明，原样落库。它**不参与**投递判断（见 `schema::V3`）
         msg.expects_reply = expects_reply;
+        // ⭐ 这一轮是怎么起的 —— 决定这封信的 `hop`（`schema::V4`）。
+        //   ⚠️ 必须在这里（`post()` 之前）读：`post()` 跑完再读是**另一个时刻**，
+        //     而且那时已经晚了（`mail_message.hop` 只能落一次）。
+        msg.origin = self.post_origin();
         msg.recipients = to_u
             .iter()
             .map(|a| NewRecipient::to(a.clone()))
@@ -369,8 +435,16 @@ impl Tool for LegionSendMsgTool {
             "wakes_recipient": true,
             // ⭐ 发信人声明的那一句（落库后的真实值，幂等命中时是库里原值）
             "expects_reply": outcome.expects_reply,
+            // ⭐ 这一封的**跳深度**（`0` = 链根）。落库的值，幂等命中时是库里原值。
+            //   ⚠️ 它**不影响投递**：到顶的信根本落不进来（`post` 返回 `HopExceeded`）。
+            "hop": outcome.hop,
             "closed_thread_now": outcome.closed_thread_now,
             "landed_in_closed_thread": outcome.landed_in_closed_thread,
+            // ⭐ **这一轮是谁起的**（`turn_origin.rs`）。
+            //
+            // 现在只是一条记录（发信人回读自己处在哪一种轮次里）；
+            // 下一步 hop 计数读的就是它。⚠️ `null` = 不知道，不是「fresh」。
+            "turn_origin": self.turn_origin_value(),
         })
         .to_string())
     }

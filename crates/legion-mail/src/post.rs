@@ -265,6 +265,48 @@ pub struct NewAttachment {
     pub storage: AttachStorage,
 }
 
+/// 这一跳的**上限**：允许几跳 agent → agent。
+///
+/// ⚠️ 数的是**跳**，不是**串**。`3` 意味着：人（或外部来信）起头之后，
+/// agent 之间最多再走三跳。跟 #817 §2.6 原来「上限 3 个 thread」**不是同一个基数** ——
+/// 这是换了口径，不是调了阈值。
+pub const HOP_MAX: i64 = 3;
+
+/// 写这封信的那一轮是**怎么起的**。
+///
+/// # ⚠️ 必填、无 `Default`、不是 `Option`
+///
+/// 少写一个变体是**编译错误**。做成 `Option` + 缺省的话，任何新调用点漏传
+/// 都会静默变成 `hop = 0`（= 链根 = 最小值）—— 闸门从此对那条链不生效，
+/// 而且什么都不响。这跟 `expects_reply` 必填是同一个理由（见 `schema::V3`）。
+///
+/// # 三态各是什么
+///
+/// | 变体 | 谁写 | hop |
+/// |---|---|---|
+/// | `Fresh` | 人说话了 / 引擎的其他注入（记忆提炼完成、abort 告知）| `0` |
+/// | `Woken` | 泵叫醒的那一轮 —— 带上这一跳读的那批信 | `1 + max(它们的 hop)` |
+/// | `External` | adapter 从外面收进来的信（gitea / imap）| `0` |
+///
+/// # ⚠️ `Fresh` 不是「不知道」
+///
+/// `TurnOriginRuntime::current()` 返回 `None`（hook 没装 / 没有轮在跑）
+/// **不能**当成 `Fresh` 传进来 —— 那是把「不知道」写成「没有」。
+/// 装配没接上时怎么处置是**接线层**的决定（`mail_tool` 那边会明说），
+/// 不是这个类型的缺省值。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PostOrigin {
+    /// 这一轮是人（或引擎的其他注入）起的 ⇒ 链根。
+    Fresh,
+    /// 泵叫醒的：这是下一跳，深度从这几封信里取。
+    Woken {
+        /// 这一跳读的那几封信（`DeliveryPack::message_ids()`）。
+        message_ids: Vec<String>,
+    },
+    /// adapter 收进来的外部信 ⇒ 链根。
+    External,
+}
+
 /// 一封待落的信。
 #[derive(Debug, Clone)]
 pub struct NewMessage {
@@ -329,6 +371,11 @@ pub struct NewMessage {
     /// ⚠️ adapter 收外部邮件填 `false`：外部发信人**没通过这个协议声明过**，
     /// 我们不替他声明。
     pub expects_reply: bool,
+    /// ⭐ 这一轮是怎么起的 —— 决定这封信的 `hop`（链的深度）。
+    ///
+    /// ⚠️ **必填，没有缺省**。见 [`PostOrigin`]。
+    pub origin: PostOrigin,
+
     /// adapter 私货的逃生舱。⚠️ 只有一种源才有的东西才准放这里
     pub headers: serde_json::Value,
 
@@ -357,6 +404,10 @@ impl NewMessage {
             // ⚠️ adapter 从外部收的信：那边的发信人没走过这个协议，
             //    没声明过「要人回」。替他声称 1 会让收件人真的去回一封。
             expects_reply: false,
+            // ⚠️ 这个构造器造的是**入站**信（外部来的）⇒ 链根。
+            //    造出站信的调用点必须显式改成 `Fresh` / `Woken` ——
+            //    构造器替不了那个决定（`mail_tool::send_msg` 就是这么改的）。
+            origin: PostOrigin::External,
             refs: Vec::new(),
             headers: serde_json::json!({}),
             recipients: Vec::new(),
@@ -494,6 +545,8 @@ pub struct PostOutcome {
     /// ⚠️ 不报错：adapter 拉进来的信必须落库（报错就是丢信）。
     /// 但它必须是个**看得见的返回位** —— 人以为信发出了、实际没人被叫醒。
     pub landed_in_closed_thread: bool,
+    /// ⭐ 这封信的**跳深度**（`0` = 链根）。落库的值，幂等命中时是库里那条原值。
+    pub hop: i64,
 }
 
 // ─────────────────────── 错误 ───────────────────────
@@ -524,6 +577,14 @@ pub enum PostError {
     BadDisposition(String),
     /// `in_reply_to` 指向一封不存在的信 —— 串断了，必须有人知道
     UnknownParent(String),
+    /// 这一跳超过上限 ⇒ **拒发**。
+    ///
+    /// ⚠️ 不是不叫醒、不是降级：是这封信根本落不进去。
+    /// 只写日志等于让发信人以为发出去了。
+    HopExceeded {
+        hop: i64,
+        max: i64,
+    },
     Db(DbError),
 }
 
@@ -562,6 +623,11 @@ impl std::fmt::Display for PostError {
                 "in_reply_to 指向一封不存在的信（{id}）；\
                  串断了必须报出来，不能静默新开一条串"
             ),
+            PostError::HopExceeded { hop, max } => write!(
+                f,
+                "这一封是第 {hop} 跳，超过上限 {max} —— 链停在这儿。\
+                 不是因为写错了，是因为再往下就是 agent 互回。"
+            ),
             PostError::Db(e) => write!(f, "{e}"),
         }
     }
@@ -584,6 +650,39 @@ impl From<rusqlite::Error> for PostError {
 }
 
 // ─────────────────────── 落信 ───────────────────────
+
+/// 这一跳的深度：链根 `0`，被叫醒的 = `1 + max(这一批各封信的 hop)`。
+///
+/// # 为什么是 `max`，不是逐条配对
+///
+/// 一批里可能混了两个不同发件人、不同深度的信。取最大值是**保守方向**：
+/// 多算会误停（看得见，人会问「这不该停」），少算才是漏（闸门永不触发，看不见）。
+/// 逐条配对还要求知道「回的是哪一封」，而一批投递不带这个信息。
+///
+/// # 为什么在事务里算
+///
+/// 要读父信们的 hop。同一个 `tx` 里读到的才是已提交的值 —— 不在事务里算，
+/// 可能读到一半被别的写入改了。
+fn hop_of(tx: &Connection, origin: &PostOrigin) -> Result<i64, PostError> {
+    let ids = match origin {
+        // 链根：人起的那一跳 / 外部来信
+        PostOrigin::Fresh | PostOrigin::External => return Ok(0),
+        PostOrigin::Woken { message_ids } => message_ids,
+    };
+    if ids.is_empty() {
+        // 空批次：没有父信可读。按「被叫醒就是跳了一步」算 1 —— 又是保守方向
+        // （算 0 会把这一跳洗成链根，那个方向的错看不见）。
+        return Ok(1);
+    }
+    // ⚠️ 逐条拼占位符，不用固定个数的 SQL：这批有几封信是运行时才知道的。
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT MAX(hop) FROM mail_message WHERE id IN ({placeholders})");
+    let max_hop: Option<i64> =
+        tx.query_row(&sql, rusqlite::params_from_iter(ids.iter()), |r| r.get(0))?;
+    // 父信一封都查不到（被删了 / id 写错）⇒ `1 + 0 = 1`，不是 0：
+    // 链确实往下走了一跳，只是父信的深度不可考。
+    Ok(1 + max_hop.unwrap_or(0))
+}
 
 /// 落一封信。**幂等**：同一个 `(channel, external_id)` 重复调用只会有一行。
 ///
@@ -614,14 +713,19 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         if let Some(id) = existing {
             // 幂等命中：把库里那封信的实际情况报回去，**不重新推导** ——
             // 推导用的是「这一次」的输入，而事实在库里。两套结果迟早漂。
-            let (thread_id, disp_s, state, expects_reply): (String, String, String, bool) = tx
-                .query_row(
-                    "SELECT m.thread_id, m.disposition, t.state, m.expects_reply
+            let (thread_id, disp_s, state, expects_reply, hop): (
+                String,
+                String,
+                String,
+                bool,
+                i64,
+            ) = tx.query_row(
+                "SELECT m.thread_id, m.disposition, t.state, m.expects_reply, m.hop
                        FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
                       WHERE m.id = ?1",
-                    [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?;
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
             let disposition = Disposition::parse(&disp_s)
                 .ok_or_else(|| PostError::BadDisposition(disp_s.clone()))?;
             let outcome = PostOutcome {
@@ -633,10 +737,20 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
                 closed_thread_now: false,
                 landed_in_closed_thread: state == "closed",
                 expects_reply,
+                hop,
             };
             tx.rollback()?;
             return Ok(outcome);
         }
+    }
+
+    // ①.5 这一跳有多深 —— 在同一个事务里算（读父信 hop 必须是已提交的值）
+    //
+    // ⚠️ 放在归串**之前**：到顶时直接拒，不留下一条空 thread 行
+    let hop = hop_of(&tx, &msg.origin)?;
+    if hop > HOP_MAX {
+        tx.rollback()?;
+        return Err(PostError::HopExceeded { hop, max: HOP_MAX });
     }
 
     // ② 归串
@@ -662,8 +776,8 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         "INSERT INTO mail_message
            (id, thread_id, channel, external_id, from_addr, from_name, reply_to, subject,
             body_text, body_html, body_ref, body_storage, direction, disposition, in_reply_to,
-            refs, headers, size_bytes, expects_reply, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            refs, headers, size_bytes, expects_reply, hop, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         params![
             message_id,
             thread_id,
@@ -686,6 +800,8 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
             // ⚠️ 这个值**不影响投递** —— 它只是给收件人看的一句话。
             //    写成「没有它就不投」就是把声明当成了规则。
             msg.expects_reply as i64,
+            // ⭐ 这一跳的深度。落库那一刻定下来，之后不变（不回溯，见 `schema::V4`）
+            hop,
             ts,
         ],
     )?;
@@ -754,6 +870,7 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         closed_thread_now,
         landed_in_closed_thread,
         expects_reply: msg.expects_reply,
+        hop,
     })
 }
 

@@ -255,6 +255,14 @@ pub struct Assembled {
     ///
     /// 带出来之后，测试可以直接断言 `assembled.scope.agent_id()`。
     pub scope: crate::scope::LegionScope,
+    /// ⭐ **本轮起点**的采集器（`turn_origin.rs`）—— 与工具集、两个 hook 同一个 `Arc`。
+    ///
+    /// ## 为什么要带出来
+    ///
+    /// 它的第二个写入方在**终点**：泵投递时要 `mark_wake`（`HostDeliverer::submit`
+    /// 手里正好有 `DeliveryPack`）。host 拿到 `Assembled` 后必须把同一个 `Arc`
+    /// 存进 `Entry`，否则就是「hook 写一个槽、泵写另一个槽」—— 永远对不上，而且**不报错**。
+    pub turn_origin: Arc<crate::turn_origin::TurnOriginRuntime>,
 }
 
 /// 打开（或新建）一个 agent 的记忆库。
@@ -574,6 +582,13 @@ pub fn assemble_streaming_with_refresh(
     if let Some(p) = docs.clone() {
         deps = deps.with_docs(p);
     }
+    // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
+    //    **工具集与两个 hook 必须是同一个 `Arc`**。
+    //
+    // ⚠️ 不跟任何开关走（没有「关掉」的说法）：它是采集，不是能力。
+    //    没接上时的语义是 `null`（不知道），不是「人起的」—— 工具那边自己说清。
+    let turn_origin = std::sync::Arc::new(crate::turn_origin::TurnOriginRuntime::new());
+    deps = deps.with_turn_origin(std::sync::Arc::clone(&turn_origin));
     let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
@@ -608,11 +623,18 @@ pub fn assemble_streaming_with_refresh(
     //    同 Stage 的其他 hook 看到。
     let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
 
+    // ⭐ 本轮起点（`turn_origin.rs`）—— **两条装配路径都装**。
+    //
+    // ⚠️ 只装一条的后果不报错：用那条路径建的 agent，`send_msg` 读到的永远是
+    //    `null`（「不知道」）—— 症状跟「这个功能没开工」一样。
+    let agent = install_turn_origin(agent, std::sync::Arc::clone(&turn_origin));
+
     Assembled {
         agent: Arc::new(agent),
         memory,
         toolset,
         scope,
+        turn_origin,
     }
 }
 
@@ -1175,6 +1197,13 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     if let Some(p) = docs.clone() {
         deps = deps.with_docs(p);
     }
+    // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
+    //    **工具集与两个 hook 必须是同一个 `Arc`**。
+    //
+    // ⚠️ 不跟任何开关走（没有「关掉」的说法）：它是采集，不是能力。
+    //    没接上时的语义是 `null`（不知道），不是「人起的」—— 工具那边自己说清。
+    let turn_origin = std::sync::Arc::new(crate::turn_origin::TurnOriginRuntime::new());
+    deps = deps.with_turn_origin(std::sync::Arc::clone(&turn_origin));
     let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
@@ -1210,11 +1239,18 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    同 Stage 的其他 hook 看到。
     let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
 
+    // ⭐ 本轮起点（`turn_origin.rs`）—— **两条装配路径都装**。
+    //
+    // ⚠️ 只装一条的后果不报错：用那条路径建的 agent，`send_msg` 读到的永远是
+    //    `null`（「不知道」）—— 症状跟「这个功能没开工」一样。
+    let agent = install_turn_origin(agent, std::sync::Arc::clone(&turn_origin));
+
     Assembled {
         agent: Arc::new(agent),
         memory,
         toolset,
         scope,
+        turn_origin,
     }
 }
 
@@ -1232,6 +1268,43 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
 /// 两个 runtime 的 `agent_id` 是**同一个值**（装配处都传 `agent.id`）。
 /// 这里优先取联网的、没有则取调研的 —— 不为这个写一个「俩必须相等」的断言，
 /// 因为那不是契约（测试里可以只给一个）。
+/// 装上「本轮起点」的两个 hook（`turn_origin.rs`）。
+///
+/// # 为什么无条件装
+///
+/// 它不是能力，是**采集**：没有开关、没有 `preferences.json` 可读、
+/// 也不花任何钱。不装的唯一理由是这个环境根本不跑 turn（例例 / 探针），
+/// 而那类环境本来就不会调 `send_msg`。
+///
+/// # ⚠️ 为什么两个都装
+///
+/// | 少装哪个 | 症状（不报错） |
+/// |---|---|
+/// | `start` | `current()` 永远是最后一轮的结论，停在那里不动 |
+/// | `end` | `current()` 恒 `None`——工具说「不知道」 |
+fn install_turn_origin(
+    agent: Agent,
+    runtime: std::sync::Arc<crate::turn_origin::TurnOriginRuntime>,
+) -> Agent {
+    let (start, end) = crate::turn_origin::TurnOriginHook::pair(runtime);
+    // ⚠️ `Hooks::add` 返回 `Option<被顶掉的>`：`None` = 装成功了。
+    //    顶掉了东西是 bug（名字撞了）—— 跟 `install_chat_log` 同一条断言。
+    for hook in [
+        std::sync::Arc::new(start) as std::sync::Arc<dyn ides_core::Hook>,
+        std::sync::Arc::new(end),
+    ] {
+        let hooked = hook.name().to_string();
+        if let Some(old) = agent.hooks().add(hook) {
+            panic!(
+                "装本轮起点 hook 时顶掉了同名的旧 hook（名字 = {hooked:?}，旧的是 {:?}）—— \
+                 两个 hook 名字撞了。这会静默丢功能，必须在名字上区分开。",
+                old.name()
+            );
+        }
+    }
+    agent
+}
+
 fn install_capability_sync(
     agent: Agent,
     websearch: Option<std::sync::Arc<crate::websearch_tool::WebSearchRuntime>>,
