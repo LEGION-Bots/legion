@@ -1792,10 +1792,7 @@ pub fn set_user_visible(
 
 /// 左下角菜单：用户手动选「离开 / 在场」。
 #[tauri::command]
-pub fn set_user_manual_away(
-    state: tauri::State<'_, AgentState>,
-    away: bool,
-) -> Result<(), String> {
+pub fn set_user_manual_away(state: tauri::State<'_, AgentState>, away: bool) -> Result<(), String> {
     let svc = state.get()?;
     svc.set_user_manual_away(away);
     Ok(())

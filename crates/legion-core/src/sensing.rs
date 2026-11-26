@@ -5510,10 +5510,7 @@ mod tests {
         })));
         assert_eq!(
             sensor.read(),
-            vec![(
-                "user_presence".to_string(),
-                "away (idle 5-30m)".to_string()
-            )]
+            vec![("user_presence".to_string(), "away (idle 5-30m)".to_string())]
         );
     }
 

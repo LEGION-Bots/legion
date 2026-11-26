@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex};
 use ides_core::hook::Stage;
 use ides_core::{FakeLlm, TurnCtx};
 use legion_core::domain::mcp::{McpServerConfig, McpTransport};
-use legion_core::sensing::{McpEntry, McpInventorySource, McpState, MemoryActiveAgent, MemoryUserPresence};
+use legion_core::sensing::{
+    McpEntry, McpInventorySource, McpState, MemoryActiveAgent, MemoryUserPresence,
+};
 use legion_core::McpManager;
 mod common;
 
@@ -70,8 +72,8 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
         .sensing(SensingTarget {
             agent_id: "t1".to_string(),
             active_agent: Arc::new(MemoryActiveAgent::new()),
-        // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
-        user_presence: Arc::new(MemoryUserPresence::new()),
+            // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
+            user_presence: Arc::new(MemoryUserPresence::new()),
             mcp_inventory: inventory,
             // #354：这个测试不测同事感知 ⇒ 两个都留空
             // （`AgentInfoSensor` 在 roster=None 时根本不装）
