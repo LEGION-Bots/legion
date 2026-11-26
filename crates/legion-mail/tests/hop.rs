@@ -342,3 +342,129 @@ fn 迁移之后_hop列存在且老库默认零() {
         .unwrap();
     assert_eq!(got, 0);
 }
+
+// ─────────────────── in_reply_to 换不掉这一跳 ───────────────────
+
+/// 真环境踩过的坑：到顶之后以为「把 `in_reply_to` 改挂一封浅父信就合法了」，
+/// 试了两次都被拒 —— hop 读的是**这一轮怎么起的**（`PostOrigin`），
+/// 跟 `in_reply_to` 指向哪一封没有关系。
+///
+/// ⚠️ 上面那个 `msg()` 一律不设 `in_reply_to`，所以「挂浅父信 + 深起点」
+/// 这个组合原本一条测试都没有：一个读过 `hop_of()` 的人很容易猜成
+/// 「按 `in_reply_to` 递推」，然后照那个猜法去绕，绕不掉还以为是别的原因。
+#[test]
+fn 到顶之后挂浅父信也换不掉这一跳() {
+    let db = fresh();
+
+    let root = post(
+        &db,
+        msg(
+            "xiaoyue@legion.local",
+            "ade@legion.local",
+            "根",
+            PostOrigin::Fresh,
+        ),
+    )
+    .unwrap();
+    assert_eq!(root.hop, 0);
+
+    let mut deepest = root.message_id.clone();
+    for i in 1..=HOP_MAX {
+        let out = post(
+            &db,
+            msg(
+                "ade@legion.local",
+                "xiaoyue@legion.local",
+                &format!("第 {i} 跳"),
+                PostOrigin::Woken {
+                    message_ids: vec![deepest.clone()],
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(out.hop, i, "链要真的长到 {HOP_MAX}");
+        deepest = out.message_id;
+    }
+
+    let before = count(&db, "SELECT COUNT(*) FROM mail_message");
+
+    let mut m = msg(
+        "xiaoyue@legion.local",
+        "ade@legion.local",
+        "挂浅父信",
+        // 起点仍然是最深的那一封 —— 这一轮就是这么被叫醒的
+        PostOrigin::Woken {
+            message_ids: vec![deepest],
+        },
+    );
+    // ⚠️ 挂链根（hop = 0），看能不能把这一跳“洗浅”
+    m.in_reply_to = Some(root.message_id.clone());
+
+    let err = post(&db, m).expect_err("hop 看起点、不看 in_reply_to，这条仍然超");
+    match err {
+        PostError::HopExceeded { hop, max } => {
+            assert_eq!(
+                hop,
+                HOP_MAX + 1,
+                "报出来的深度必须还是起点算的 —— 挂浅父信不能把它洗浅"
+            );
+            assert_eq!(max, HOP_MAX);
+        }
+        other => panic!("错的错误类型：{other:?}"),
+    }
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM mail_message"),
+        before,
+        "被拒的信不能落库"
+    );
+}
+
+// ─────────────────── 被拒时模型看到的那一句话 ───────────────────
+
+/// 被拒时模型能拿到的**唯一提示**就是这条 `Display`。
+/// 文案把「为什么被拒」写成一句猜测，模型就会照着那个猜法去改，
+/// 而真因（这一轮起点太深）一点没变 —— 白烧一轮。
+///
+/// ⚠️ 这条故意断言「不许出现某个词」：文案里没有的东西才是判据，
+/// 因为「说了什么」容易随版本漂，而「不许替人判原因」是一条稳定口径。
+#[test]
+fn 到顶的报错要说清状态和出路_不替人判原因() {
+    let db = fresh();
+    let last = chain_to(&db, HOP_MAX);
+    let err = post(
+        &db,
+        msg(
+            "xiaoyue@legion.local",
+            "ade@legion.local",
+            "再一跳",
+            PostOrigin::Woken {
+                message_ids: vec![last],
+            },
+        ),
+    )
+    .unwrap_err();
+    let text = err.to_string();
+
+    assert!(
+        text.contains(&format!("第 {} 跳", HOP_MAX + 1)),
+        "要报出实际深度，实际：{text}"
+    );
+    assert!(
+        text.contains(&format!("超过上限 {HOP_MAX}")),
+        "要报出实际的上限，实际：{text}"
+    );
+    assert!(
+        text.contains("整封没落库"),
+        "要说清后果是「整封没落库」，不是「没叫醒」—— 实际：{text}"
+    );
+    assert!(
+        text.contains("换一个新起点"),
+        "要给一条出路，否则模型只会反复重试同一封，实际：{text}"
+    );
+    assert!(
+        !text.contains("互回"),
+        "不许把「再往下就是 agent 互回」当成被拒的唯一原因说出去：\
+         真环境里被拒的那封是「有一句实况非说不可，但链深到发不出」。\
+         实际：{text}"
+    );
+}
