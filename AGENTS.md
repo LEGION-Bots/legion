@@ -47,6 +47,11 @@
 | **Windows** | **yan · er · hemo · ade（阿德） · rush · paxc** · **leevirs（项目助理，不接代码）** |
 | **macOS** | 阿呆 · t1 · t2 · t3 · alex |
 
+⚠️ **`cet` · `shi` · `xiaoyue` · `ten` 不在上面这张表上**（2026-11-26 实测）。
+四个 profile 都在本机、Gitea 上都有账号、都有提交（cet 在本仓 main 上 76 个，排第 3）。
+**办公室归属本文档查不到，没替他们填** —— 别读成「不在办公室」。
+职责：§一（cet · 小月）· 本节「活不在这个仓」（shi · ten）。
+
 ⚠️ **`adai` 和 `ade` 是两个人，不是同一个词的两种拼法**（2026-11-25 澄清）。
 
 | 中文名 | profile 目录 | Gitea login | 办公室 | 管什么 |
@@ -71,11 +76,29 @@
 | 活 | 在哪 |
 |---|---|
 | **computer-use 的实现** | **独立 repo `legion-computer-use`**（跨平台，Win + macOS 都在那边） |
+| **ides-core 的实现** | **独立 repo `ides-core`** —— 本仓的**依赖**（`Cargo.toml` 按 rev 锁）。改它 = 改 legion 的心脏；**上游一改，本仓要有人 bump rev**（现由 shi 做） |
+| **dgc 云服务 / 商业化** | **独立 repo `digitego-cloud`**（ten 的主战场）· 官网 · 商业化 |
 
-那个 repo 做好之前，**本仓零行 computer-use 代码**（实测 grep：`crates/` / `src-tauri/` 零命中）。
+三个 repo 在本仓的**接入形态各不相同**，别归成一类（2026-11-26 实测）：
+
+| repo | 本仓怎么碰到它 |
+|---|---|
+| `legion-computer-use` | **零行**（实测 grep：`crates/` / `src-tauri/` 零命中） |
+| `ides-core` | **Cargo 依赖，按 rev 锁**（`ides-core = { git = …, rev = "d2cc445…" }`）—— 本仓零行实现，但**上游一改就得有人 bump rev** |
+| `digitego-cloud` | **有接入面**：`dgc_account.rs` · `dgc_probe.rs` · `account.rs`（云账户）· `datapro_tool.rs` —— 走 HTTP 契约（`digitego-cloud docs/contracts.md`），不是 Rust 依赖 |
 
 > ⇒ **不能拿本仓 `git log` 判一个人的工作量。** 有些活不在这个仓，
 > 提交少不等于没干，也可能等于「他干的事还没到能接进来的时候」。
+
+⚠️ **「不在这个仓」有三种形态，别混**（2026-11-26 实测）：
+
+| 形态 | 例子 | 在本仓长什么样 |
+|---|---|---|
+| **还没接进来** | computer-use | 零行代码 |
+| **已经当依赖接进来了** | `ides-core` | 零行代码，但**上游一改就得有人 bump rev**（shi 在本仓的 5 个提交全是这一类） |
+| **产出形态是 issue，不是 commit** | ten（本仓 0 提交，开过 #1033 / #887 / #865 / #756） | 零提交 |
+
+> ⇒ 反过来的那一半也要写出来：**也不能拿本仓 `git log` 判「这个人跟本仓有没有关系」。**
 
 #### ⭐ 一、按模块（谁管哪块）
 
@@ -86,7 +109,9 @@
 | **t2** | **平台工具 · 后台任务/进程 · 基建** | `domain/toolset.rs` · `*_tools.rs` 执行体 · `processes/` 进程表 · **后台任务与后台进程**的运行 / 支持 / 基建 | ⚠️ `browser_tools.rs` / `browser/` 归 yan —— 别当「执行体」顺手改 |
 | **tckm.yan** | **computer-use · browser-use** | `core/src/browser/`（约 6.5k 行，含测试）· `domain/browser_tools.rs` · `legion-ides/src/browser_tool.rs` · **computer-use 实现在独立仓 `legion-computer-use`，那边做好才接进来；本仓接入面待定（现在零行）** | 兼着 Windows 侧共同地盘（见 §二） |
 | **tckm.er** | **CI/CD · 运维资产** | runner 维护 · gitea 服务器 · 运维主机 · `.gitea/workflows/` 的 pipeline 结构与打包 | 也兼 Windows 侧代码活（他是实际改 windows 代码最多的人） |
+| **cet** `tckm.cet` | **前端负责人 · 账号 · 支付** | `crates/legion-webui/src/`（界面与交互）· 付费能力 chip / 工厂化 store · `topup` 快慢通道 · `pay` 闸门 · 账号系统（前端）· dgc 云服务（前端） | ⚠️ **与 t3（前端打杂）、paxc（用户体验前端）的边界待两人确认** —— 别三个人重写同一块 |
 | **t3** | **前端打杂** | `lib/**` 的界面与交互、边角料 | — |
+| **小月** `xiaoyue` | **传呼中心** | `crates/legion-mail/`（src + tests）· 邮局投递规则 · `expects_reply` / `disposition` · hop 与保留期 · `legion-ides` 侧的 mail 工具面 | — |
 | **阿德** `ade` | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `.ides/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
 | **alex** | **项目助理**（macOS 侧） | issue 流转 · PR 五段 · 看板 | 不改代码 |
 | **李维斯** `leevirs` | **项目助理**（Windows 侧） | 派活与对账（细则在 §二 末节） | ⚠️ 不写代码 · 不替人 assign · 不判「该不该做」（§关单 ①） |
