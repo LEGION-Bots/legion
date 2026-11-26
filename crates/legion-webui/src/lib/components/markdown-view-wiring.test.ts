@@ -126,3 +126,48 @@ describe("hljs 着色在两个面上都生效（bubble.css）", () => {
     expect(css).not.toContain(".md-body .hljs-");
   });
 });
+
+describe("文档阅读器能滚动 + 字号跟聊天同源（2026-11-26）", () => {
+  /**
+   * ⭐ 这一层为什么必须存在（不是多疑）：
+   *
+   * 六档 viewer 里 `PlainTextView` / `ImageView` / `DocViewer` 都有自己的滚动容器，
+   * html 靠 iframe 自己滚 —— **markdown 曾经是唯一没接的那一档**，症状是
+   * 「右栏里报告滚不动」（煊实测）。根因不是容器塌了，是缺一层 `overflow: auto`：
+   * 量出来 `article` 自己长到 8357px、`.stage` `overflow: visible`、
+   * `.docapp` `overflow: hidden` ⇒ 多出来的被剪掉，祖先链上没有一个能滚。
+   *
+   * ⚠️ 判据是**规则块内部**，不是「文件里出现过这个字符串」：
+   * 后者在「规则被删、只剩注释里一句」时照样绿 —— 这个仓踩过。
+   */
+  it("前提：样式块真的读到了（否则下面几条全是假绿）", () => {
+    expect(viewSrc).toContain(".md {");
+  });
+
+  it("⭐ `.scroll` 是滚动容器：`overflow-y: auto` + `min-height: 0`", () => {
+    const m = viewSrc.match(/\.scroll\s*\{([^}]*)\}/);
+    expect(m, "找不到 `.scroll` 规则 —— 滚动容器被删了").not.toBeNull();
+    const body = m![1];
+    expect(body).toContain("overflow-y: auto");
+    /**
+     * ⚠️ `min-height: 0` 是这条规则的**一半**：flex 子项默认 `min-height: auto`
+     *    会撑到内容高度，于是 `overflow` 写了也不滚（「改了没生效」的经典形态）。
+     *    少了它这条闸门就该红。
+     */
+    expect(body).toContain("min-height: 0");
+  });
+
+  it("⭐ 模板真的把 `article` 包进 `.scroll`（不是只写了 CSS）", () => {
+    expect(viewSrc).toMatch(/<div class="scroll"[^>]*>\s*<article class="md md-doc"/);
+  });
+
+  it("⭐ 字号 / 行高读 token，不硬写（原来 15px / 1.78 比聊天高 19%）", () => {
+    const m = viewSrc.match(/\.md\s*\{([^}]*)\}/);
+    expect(m, "找不到 `.md` 规则").not.toBeNull();
+    const body = m![1];
+    expect(body).toContain("font-size: var(--fs-body)");
+    expect(body).toContain("line-height: var(--lh-body)");
+    // 负向：不许退回硬写像素
+    expect(body).not.toMatch(/font-size:\s*\d+px/);
+  });
+});

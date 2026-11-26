@@ -30,7 +30,29 @@
    * `http-adapter`，大部分命令**根本没有 HTTP 端点**（会 throw）。
    * 「点一下弹个「不支持」」比「点了没反应」好，但两个都不如**不挂**。
    *
-   * ## ⚠️ 安全（2026-11-23 变更）
+   * ## ⭐ 2026-11-26：滚动容器 + 排版尺度对齐聊天
+ *
+ * 煊实测两条：**右栏里的 md 滚不动**、**字比聊天里大**。
+ *
+ * ① 滚不动 —— 量出来的根因是「缺一层」，不是「容器塌了」：
+ *    真长 md（18KB，渲染 8357px）在右栏里，`article` 的 `scrollHeight == clientHeight
+ *    == 8357`（自己长到全高）、`.stage` 是 `clientHeight 419 / scrollHeight 8357 /
+ *    overflow visible`，而 `.docapp` 是 `overflow: hidden` ⇒ 多出来的被剪掉，
+ *    **整条祖先链上没有任何一个 `overflow: auto`**。
+ *    六档 viewer 里 `PlainTextView` / `ImageView` / `DocViewer` 都有自己的滚动容器，
+ *    html 靠 iframe 自己滚 —— **markdown 是唯一没接的那一档**。
+ *    正对照（同一 DOM、同一份内容、只加一行）：不加时 `scrollTop = 600` 仍是 0；
+ *    临时加 `overflow-y: auto` 后 `scrollTop = 600`、滚到底 `7946 == max`。
+ *    ⇒ 现在由 `.scroll` 承担滚动，**滚动条贴栏边**而不是贴 820px 版心边。
+ *
+ * ② 字大 —— 原来这里是**硬写的 15px / 1.78**，而聊天气泡用 `--fs-body`(14px) /
+ *    `--lh-body`(1.6) ⇒ 每行高 19%。同一份内容在聊天里和在文档里不一样大，
+ *    用户会以为「文档模式把字放大了」。现在两边**读同一对 token**，不再各写一份。
+ *
+ * ⚠️ 版心 `820px` 是照英文文档尺度定的（约 80 字符）。中文按 14px 算一行约 58 字，
+ *    偏长 —— 那是 **#1023 第 2 步**（中文行宽重算 + 纸面）要处理的，本 PR 不动。
+ *
+ * ## ⚠️ 安全（2026-11-23 变更）
    *
    * 原来这里**不清洗**（理由：渲染的是用户自己指定的本地文件）。
    * 现在走 `renderBubbleMarkdown`，它有**两道闸**（原始 HTML 一律转义 + 协议白名单），
@@ -121,23 +143,38 @@
 </script>
 
 <!--
+  ⚠️ `.scroll` 是**唯一的滚动容器**（见脚本头部 ①）：`article` 让它长到全高，
+     多出来的由这一层滚。不加它 = 内容被 `.docapp` 的 `overflow:hidden` 剪掉。
   ⚠️ 两个 class 各有分工：
   · `.md`     = 文档尺度的排版（本组件 `<style>` 里：820px / 大标题 / 40px 边距）
   · `.md-doc` = 让 `bubble.css` 里的 `.hljs-*` 着色认得出这里
                 （那边写的是 `:is(.md-body, .md-doc) .hljs-keyword`）
   ⚠️ `{@html}` 的内容必须经 `renderBubbleMarkdown`（见脚本头部「安全」）。
 -->
-<article class="md md-doc" use:enhance={html}>{@html html}</article>
+<div class="scroll" data-testid="markdown-scroll">
+  <article class="md md-doc" use:enhance={html}>{@html html}</article>
+</div>
 
 <style>
+  /*
+   * ⭐ 滚动容器（2026-11-26）。`min-height: 0` 不能省 —— flex 子项的默认
+   * `min-height: auto` 会让它撑到内容高度，滚动条永远不出现（「加了 overflow 却没反应」）。
+   */
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
   /* 前缀 md- 避免撞车；颜色走 token */
   .md {
     max-width: 820px;
     margin: 0 auto;
-    padding: 40px 32px 120px;
+    padding: var(--sp-6) var(--sp-5) calc(var(--sp-6) * 2);
     color: var(--text-1);
-    font-size: 15px;
-    line-height: 1.78;
+    /* ⚠️ 跟聊天气泡读**同一对 token**（原来是硬写 15px / 1.78，比聊天高 19%） */
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
     word-wrap: break-word;
   }
 
