@@ -2515,6 +2515,231 @@ pub fn delete_agent_history(db: &Db, agent_id: &str) -> Result<usize, DbError> {
     })
 }
 
+// ─────────────── 工具调用历史的 TTL（#1064） ───────────────
+
+/// 工具调用历史保留多少天。
+///
+/// ## 判据：「工具调用」= 请求 **+** 结果，是一个整体
+///
+/// 请求在 `chat_tool_call`（`arguments`）+ `chat_message.tool_calls`（v7 起只留指针），
+/// 结果在 `role = 'tool'` 那条消息的 `content` 里。
+/// **只清一半会留下一段「读得出来、但完全没意义」的历史。**
+///
+/// ## 为什么是 30 天
+///
+/// 日志 TTL 是 7 天（[`crate::logging`]），因为 99% 是噪音。
+/// tool 历史不是噪音 —— 但它的**查询热度**随时间掉得很快：出事基本在当天/当周查。
+/// 30 天是「留足复盘窗口」和「库别长成 8 GB」之间的折中。
+pub const TOOL_HISTORY_KEEP_DAYS: i64 = 30;
+
+/// 覆盖保留天数的环境变量。
+///
+/// | 值 | 行为 |
+/// |---|---|
+/// | 没设 | [`TOOL_HISTORY_KEEP_DAYS`] |
+/// | 正整数 | 用它 |
+/// | `0` / 负数 / 解析不了 | **不清理**（并 `eprintln` 一句）|
+///
+/// ⚠️ 表里最后一行是**故意**的：写错时回落到默认值，等于
+/// 「用户以为自己关掉了/改大了，实际照删」。
+/// 删数据这一步宁可不动 —— 少清一次只是多占点盘，多清一次是数据没了。
+pub const TOOL_TTL_ENV: &str = "LEGION_TOOL_KEEP_DAYS";
+
+/// TTL 清掉参数后写进 `arguments` 的墓碑。
+///
+/// # ⚠️ 为什么必须是**合法 JSON**
+///
+/// | 写成什么 | 读回时会发生什么 |
+/// |---|---|
+/// | `null`（join 不到又没兜底）| `ChatToolCall.arguments` 是 `String` 不是 `Option` ⇒ serde 报错 ⇒ **整轮历史读不出来** |
+/// | `[已清理]`（裸文字）| 现在能读（没人 `from_str` 它），但将来谁这么干就炸在一个跟 TTL 无关的地方 |
+/// | `{"_pruned":"ttl"}` ⇐ 现在这个 | 能读、能解析、一眼看出是被清掉的 |
+///
+/// 顺带：这个值是 `TOOL_CALLS_EXPR` 里 `COALESCE` 的**兜底分支**，
+/// 也是 [`V7`] 那条 `json_extract(tool_calls,'$[0].arguments') IS NOT NULL` 的拦路虎
+/// —— 墓碑非 `NULL` 且 `NOT EXISTS` 为假，所以 V7 不会把墓碑再「瘦」一遍。
+pub const PRUNED_ARGUMENTS: &str = r#"{"_pruned":"ttl"}"#;
+
+/// 工具结果正文墓碑的前缀（`printf` 拼在它后面）。
+///
+/// 用它判幂等：已经墓碑过的行不再改（否则每启动一次就把「原 N 字节」改小一圈）。
+const PRUNED_RESULT_PREFIX: &str = "[工具结果已按 TTL 清理";
+
+/// 一次 TTL 清理的战果。全 `0` = 今天没东西可清（**正常**，不是失败）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PruneStats {
+    /// 用的截止时间：`started_at < cutoff` 的才算过期。
+    pub cutoff: String,
+    /// 删掉的工具流水行数。
+    pub tool_calls_deleted: usize,
+    /// 参数被换成墓碑的消息数。
+    pub messages_marked: usize,
+    /// 结果正文被换成墓碑的消息数。
+    pub results_tombstoned: usize,
+}
+
+impl PruneStats {
+    /// 什么都没清 —— 启动时不值得为它打一行日志。
+    pub fn is_empty(&self) -> bool {
+        self.tool_calls_deleted == 0 && self.messages_marked == 0 && self.results_tombstoned == 0
+    }
+}
+
+/// `days` 天前的 UTC 时间，格式与 `chat_*.started_at` **逐字节同形**
+/// （`2026-11-14T07:02:36.501Z`：定宽 + 毫秒 + `Z`）。
+///
+/// # ⚠️ 为什么能直接做字符串比较
+///
+/// 同形 ⇒ 字典序 == 时间序。真库实测（13 天数据、34,254 行 `chat_tool_call`）：
+///
+/// | 检查 | 结果 |
+/// |---|---|
+/// | `started_at` 长度种类 | **1 种** |
+/// | 以 `Z` 结尾 | 34,254（全部）|
+/// | 不以 `Z` 结尾 | **0** |
+/// | `NULL` | **0** |
+///
+/// ⇒ 今天这批行全都会被正确比较。
+/// 但这条前提**没有闸门守着**：将来谁写进本地时间 / 省毫秒的串，那批行会被**静默漏掉**
+/// （不是「删错了」，是「该删的没删」，症状是库一直不缩小）。
+/// 见测试 `cutoff_shape_matches_stored_timestamps`。
+pub fn cutoff_days_ago(days: i64) -> String {
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
+    cutoff.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// 保留天数：环境变量优先，缺省 [`TOOL_HISTORY_KEEP_DAYS`]。
+///
+/// `None` = **不清理**（写错 / `0` / 负数都走这条，见 [`TOOL_TTL_ENV`] 的表）。
+pub fn tool_keep_days() -> Option<i64> {
+    let Ok(raw) = std::env::var(TOOL_TTL_ENV) else {
+        return Some(TOOL_HISTORY_KEEP_DAYS);
+    };
+    match raw.trim().parse::<i64>() {
+        Ok(d) if d > 0 => Some(d),
+        Ok(d) => {
+            eprintln!(
+                "[legion] {TOOL_TTL_ENV}={d} ⇒ 工具历史 TTL 关闭\
+                 （0/负数是「关」，不是「立刻全删」）"
+            );
+            None
+        }
+        Err(_) => {
+            eprintln!(
+                "[legion] {TOOL_TTL_ENV} 不是整数（收到 {raw:?}）⇒ 工具历史 TTL 关闭\
+                 （不回落默认值：写错时宁可不删）"
+            );
+            None
+        }
+    }
+}
+
+/// 清掉 `cutoff` 之前的工具历史。
+///
+/// # ① 顺序只能是「先立墓碑、再删流水」
+///
+/// [`TOOL_CALLS_EXPR`] 是 `COALESCE(c.arguments, json_extract(j.value,'$.arguments'))`。
+/// 流水行一删，`c.arguments` 就是 `NULL`；而 v7 之后消息里**没有** `arguments` 可兜底
+/// ⇒ `COALESCE` 得到 `NULL` ⇒ `ChatToolCall.arguments` 是 `String` 不是 `Option`
+/// ⇒ serde 报错 ⇒ **那一整轮历史读不出来**
+/// （不是「少了个参数」，是「这一轮没了」）。
+///
+/// 真库快照实测（v7 之后，同一轮同一条消息）：
+///
+/// ```text
+/// 删前: [{"id":"call_00_Ndz…","name":"process_output","arguments":"{\"id\": \"proc_00000013\"}"}]
+/// 删后: [{"id":"call_00_Ndz…","name":"process_output","arguments":null}]   ← 会 serde 报错
+/// ```
+///
+/// ⇒ 先把 `arguments` 换成墓碑（消息自己就能读），再删流水。
+/// 反过来做，中间那一刻库是**读不出来**的。
+///
+/// ⚠️ 注意这和 [`delete_agent_history`] 的顺序**恰好相反**：
+/// 那边「先删子」是为了「删一半崩了停在多留数据」；
+/// 这里「先删子」会停在**读不出来**，那不是多留数据，那是坏了。
+///
+/// # ② 三条语句在一个事务里
+///
+/// 桌面应用被强杀是常态（见 `logging` 的 crash 检测）⇒ 半清状态得靠事务挡住，
+/// 不能靠顺序。顺序那条是给「将来有人把事务拆了」留的注释。
+pub fn prune_tool_history(db: &Db, cutoff: &str) -> Result<PruneStats, DbError> {
+    db.with(|conn| {
+        let tx = conn.unchecked_transaction()?;
+
+        // ① 参数换成墓碑（此刻流水还在，读路径永远有兜底）
+        //
+        // ⚠️ 幂等门用 `json_extract(...) IS NOT ?2`，**不能用 `instr(tool_calls, ?2) = 0`**：
+        //    `json_object('arguments', ?2)` 会把碑文当**字符串值**存进去，
+        //    落盘是 `"arguments":"{\"_pruned\":\"ttl\"}"` —— 里面的引号全被转义。
+        //    拿未转义的摹本去 `instr` 是找不着的（实测：第二次跑 `messages_marked` 又变 1）。
+        //
+        // ⚠️ 也不能用 `<> ?2`：`arguments` 缺失时它是 `NULL`，`NULL <> 'x'` 是 `NULL` ⇒
+        //    那一行会被跳过，而它恰恰是要立碑的那一行（v7 瘦身之后就没有 `arguments`）。
+        //    `IS NOT` 把 `NULL` 当普通值比，才是这里需要的语义。
+        let messages_marked = tx.execute(
+            "UPDATE chat_message
+                SET tool_calls = (SELECT json_group_array(json_object(
+                                      'id',        json_extract(j.value, '$.id'),
+                                      'name',      json_extract(j.value, '$.name'),
+                                      'arguments', ?2))
+                                    FROM json_each(chat_message.tool_calls) j)
+              WHERE tool_calls IS NOT NULL
+                AND json_extract(tool_calls, '$[0].arguments') IS NOT ?2
+                AND turn_seq IN (SELECT seq FROM chat_turn WHERE started_at < ?1)",
+            params![cutoff, PRUNED_ARGUMENTS],
+        )?;
+
+        // ② 工具结果正文换成墓碑。
+        //    ⚠️ 带上「原是多少字节」：让翻到这一轮的人知道**丢了多少**，
+        //       而不是看到一段干净的占位以为自己记错了。
+        let results_tombstoned = tx.execute(
+            "UPDATE chat_message
+                SET content = printf('%s，原 %d 字节]', ?2, LENGTH(CAST(content AS BLOB)))
+              WHERE role = 'tool'
+                AND substr(content, 1, length(?2)) <> ?2
+                AND turn_seq IN (SELECT seq FROM chat_turn WHERE started_at < ?1)",
+            params![cutoff, PRUNED_RESULT_PREFIX],
+        )?;
+
+        // ③ 删流水。
+        //    按 agent 分组删 —— `idx_chat_tool_agent_time(agent_id, started_at DESC)`
+        //    的首列是 `agent_id`，直接 `WHERE started_at < ?` 用不上它（退化成全表扫）。
+        let mut tool_calls_deleted = 0usize;
+        let agents: Vec<String> = {
+            let mut st =
+                tx.prepare("SELECT DISTINCT agent_id FROM chat_tool_call WHERE started_at < ?1")?;
+            let rows = st.query_map(params![cutoff], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        for agent in &agents {
+            tool_calls_deleted += tx.execute(
+                "DELETE FROM chat_tool_call WHERE agent_id = ?1 AND started_at < ?2",
+                params![agent, cutoff],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(PruneStats {
+            cutoff: cutoff.to_string(),
+            tool_calls_deleted,
+            messages_marked,
+            results_tombstoned,
+        })
+    })
+}
+
+/// 启动时入口：按 TTL 清一次工具历史。
+///
+/// 桌面应用**没有 cron**（同 `logging` 的判据）⇒ 启动是唯一自然的时机。
+/// 返回 `None` = TTL 关闭；`Ok` 里的 [`PruneStats`] 全 `0` 也是正常的（今天没到期的）。
+pub fn prune_tool_history_on_startup(db: &Db) -> Result<Option<(i64, PruneStats)>, DbError> {
+    let Some(days) = tool_keep_days() else {
+        return Ok(None);
+    };
+    let stats = prune_tool_history(db, &cutoff_days_ago(days))?;
+    Ok(Some((days, stats)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5823,5 +6048,340 @@ mod chat_dump_tests {
             d.content.lines().filter(|l| l.starts_with("## ")).count() > 3,
             "用 '^## ' 当索引会被正文污染 —— 这个夹具必须能复现那个形状"
         );
+    }
+}
+
+/// `#1064` 的工具历史 TTL。
+///
+/// # ⚠️ 这组测试的支点是 `pruned_turn_stays_readable`
+///
+/// 它验的**不是**「删没删」，而是「删完之后那一轮还读不读得出来」。
+///
+/// 没有它，`prune_tool_history` 全实现成「无条件 DELETE」也能让其余几条全绿 ——
+/// 那正是最坏的一种「绿」：TTL 天天在跑，历史从某天起整轮整轮地读不出来。
+#[cfg(test)]
+mod tool_ttl_tests {
+    use super::*;
+
+    fn db() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    /// 造一轮：user 提问 → assistant 声明调 `read` → tool 返回结果。
+    fn turn_with_tool(id: &str, agent: &str, started: &str, call_id: &str) -> ChatTurn {
+        ChatTurn {
+            id: id.into(),
+            agent_id: agent.into(),
+            started_at: started.into(),
+            elapsed_ms: Some(1000),
+            end_reason: None,
+            last_finish: None,
+            error: None,
+            seq: None,
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    origin: None,
+                    content: "读那个文件".into(),
+                    parts: vec![],
+                    reasoning: None,
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    origin: None,
+                    content: String::new(),
+                    parts: vec![],
+                    reasoning: None,
+                    tool_calls: vec![ChatToolCall {
+                        id: call_id.into(),
+                        name: "read".into(),
+                        arguments: ARGS.into(),
+                    }],
+                    tool_call_id: None,
+                },
+                ChatMessage {
+                    role: ChatRole::Tool,
+                    origin: None,
+                    content: RESULT.into(),
+                    parts: vec![],
+                    reasoning: None,
+                    tool_calls: vec![],
+                    tool_call_id: Some(call_id.into()),
+                },
+            ],
+        }
+    }
+
+    const ARGS: &str = r#"{"path":"/tmp/a.rs"}"#;
+    const RESULT: &str = "文件内容 1234 —— 这段要在 TTL 之后变成墓碑";
+
+    fn record(db: &Db, agent: &str, turn_id: &str, call_id: &str, started: &str) {
+        record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: agent.into(),
+                turn_id: turn_id.into(),
+                call_id: call_id.into(),
+                iter: 1,
+                name: "read".into(),
+                arguments: ARGS.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: started.into(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// ⭐⭐ **先写流水、再落轮次** —— 生产就是这个顺序：
+    /// `record_tool_start` 在工具**开始**时写，`append_turn` 在 `TurnEnd` 才写。
+    ///
+    /// ⚠️ 顺序反了（先 `append_turn` 再 `record`），消息会落成
+    /// 「带 `arguments` 的旧形状」（[`tool_calls_json`] 发现流水里没有 ⇒ 保留全文），
+    /// 于是「删了流水也能读回来」—— 测试就测不到真实现场了。
+    ///
+    /// 这不是假设：第一版夹具就是那个顺序，负向验证时它红在了**错误的位置**
+    /// （红在「参数不是墓碑」，而不是「整轮读不出来」）。
+    fn seed_turn_with_call(db: &Db, turn_id: &str, agent: &str, at: &str, call_id: &str) {
+        record(db, agent, turn_id, call_id, at);
+        append_turn(db, &turn_with_tool(turn_id, agent, at, call_id)).unwrap();
+    }
+
+    /// 夹具自检：库里那条消息必须是**瘦**的（只有 `id` / `name`）。
+    ///
+    /// 它就是上面那段注释的机器版本。没这道自检时，夹具漂回「胖形状」也没人知道
+    /// —— 测试会继续绿，但它绿的理由（「有兜底所以读得出来」）在现场不存在。
+    fn assert_fixture_is_slim(db: &Db, turn_id: &str) {
+        let raw: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT tool_calls FROM chat_message
+                      WHERE turn_seq = (SELECT seq FROM chat_turn WHERE id = ?1)
+                        AND tool_calls IS NOT NULL",
+                    params![turn_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            !raw.contains("\"arguments\""),
+            "夹具不对：消息里还有 arguments（{raw}）⇒ 删了流水也能读回来，\
+             这条测试就测不到「先立墓碑」的必要性"
+        );
+    }
+
+    /// 截止时间的格式必须和库里的 `started_at` **逐字节同形**，否则字符串比较全错。
+    ///
+    /// ⚠️ 这条不是形式主义：比较是字典序，一旦格式漂了，
+    /// 症状是「该删的没删、库一直不缩小」，而不是「删错了」——
+    /// 前者没人会发现。
+    #[test]
+    fn cutoff_shape_matches_stored_timestamps() {
+        let c = cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS);
+        assert_eq!(
+            c.len(),
+            24,
+            "必须是定宽 24 字符（YYYY-MM-DDTHH:MM:SS.mmmZ），实际 {c:?}"
+        );
+        assert!(c.ends_with('Z'), "必须是 UTC + Z，实际 {c:?}");
+        assert_eq!(&c[4..5], "-");
+        assert_eq!(&c[10..11], "T");
+        assert_eq!(&c[19..20], ".");
+
+        // 能被 chrono 解析回来，且确实是「N 天前」（给 2 分钟容差）
+        let parsed = chrono::DateTime::parse_from_rfc3339(&c).expect("必须能被 rfc3339 解析");
+        let delta = chrono::Utc::now() - parsed.to_utc();
+        let expect = chrono::Duration::days(TOOL_HISTORY_KEEP_DAYS);
+        assert!(
+            (delta - expect).num_minutes().abs() < 2,
+            "算出来的不是 {TOOL_HISTORY_KEEP_DAYS} 天前：delta={delta}"
+        );
+    }
+
+    /// 墓碑必须是**合法 JSON** —— 这是 `arguments` 能被反序列化的前提。
+    ///
+    /// 改成裸文字（`[已清理]`）时这条红：那时今天能读，将来谁 `from_str` 它就炸。
+    #[test]
+    fn pruned_arguments_is_valid_json() {
+        let v: serde_json::Value =
+            serde_json::from_str(PRUNED_ARGUMENTS).expect("墓碑必须是合法 JSON");
+        assert_eq!(
+            v["_pruned"], "ttl",
+            "墓碑要能一眼看出是被 TTL 清掉的，实际 {v}"
+        );
+    }
+
+    /// 只删过期的，不碰新的。
+    #[test]
+    fn ttl_drops_only_expired() {
+        let db = db();
+        let old_at = cutoff_days_ago(40);
+        let new_at = cutoff_days_ago(1);
+
+        seed_turn_with_call(&db, "t-old", "a1", &old_at, "c-old");
+        seed_turn_with_call(&db, "t-new", "a1", &new_at, "c-new");
+
+        let cutoff = cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS);
+        let st = prune_tool_history(&db, &cutoff).unwrap();
+
+        assert_eq!(st.cutoff, cutoff);
+        assert_eq!(st.tool_calls_deleted, 1, "只该删过期的 1 条流水");
+        assert_eq!(st.messages_marked, 1, "只该给过期那轮的消息立墓碑");
+        assert_eq!(st.results_tombstoned, 1, "只该给过期那轮的结果立墓碑");
+
+        // 新那轮：流水还在、参数还是原文、结果没动
+        let kept = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM chat_tool_call WHERE call_id = 'c-new'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(kept, 1, "新那轮的流水不该被删");
+
+        let t = get_turn(&db, "t-new").unwrap().expect("新那轮必须还在");
+        assert_eq!(t.messages[1].tool_calls[0].arguments, ARGS);
+        assert_eq!(t.messages[2].content, RESULT);
+
+        // 过期那轮：流水没了
+        let gone = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM chat_tool_call WHERE call_id = 'c-old'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(gone, 0, "过期的流水该被删掉");
+    }
+
+    /// ⭐⭐ **支点**：TTL 清完之后，那一轮历史必须**还读得出来**。
+    ///
+    /// 这是 [`prune_tool_history`] 文档里那条「先立墓碑、再删流水」的机器版本。
+    ///
+    /// 改坏的方向（负向验证）：把 ①（立墓碑）去掉只留 ③（删流水）⇒
+    /// `TOOL_CALLS_EXPR` 的 `COALESCE` 两边都是 `NULL` ⇒
+    /// `ChatToolCall.arguments` 反序列化失败 ⇒ 这条红在「整轮读不出来」。
+    #[test]
+    fn pruned_turn_stays_readable() {
+        let db = db();
+        let old_at = cutoff_days_ago(40);
+        seed_turn_with_call(&db, "t-old", "a1", &old_at, "c-old");
+
+        // 前置①：夹具必须是生产的形状（瘦的 —— 消息自己不带 arguments）
+        assert_fixture_is_slim(&db, "t-old");
+
+        // 前置②：TTL 之前读得出来，参数是原文
+        let before = get_turn(&db, "t-old")
+            .unwrap()
+            .expect("前置：这轮本来就该在");
+        assert_eq!(before.messages[1].tool_calls[0].arguments, ARGS);
+
+        prune_tool_history(&db, &cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS)).unwrap();
+
+        // 关键断言：**读得出来**（不是 `None`、不是 `Err`）
+        let after = get_turn(&db, "t-old")
+            .expect("TTL 之后读这一轮不能报错 —— 报错就是整轮历史丢了")
+            .expect("TTL 不该删整轮，只该清工具细节");
+
+        assert_eq!(
+            after.messages[1].tool_calls[0].arguments, PRUNED_ARGUMENTS,
+            "参数应当变成墓碑（能读、能解析），而不是读不出来或者悄悄变成别的值"
+        );
+        assert_eq!(
+            after.messages[1].tool_calls[0].id, "c-old",
+            "墓碑要保住 id —— 不然模型视角里这条调用就凭空没了"
+        );
+        assert_eq!(after.messages[1].tool_calls[0].name, "read", "名字也该保住");
+        assert_eq!(
+            after.messages[0].content, "读那个文件",
+            "非工具消息一个字不该动"
+        );
+    }
+
+    /// 结果正文变成墓碑，**并且写出原来多大**（别让人以为这轮本来就没内容）。
+    #[test]
+    fn result_content_becomes_tombstone_with_original_size() {
+        let db = db();
+        let old_at = cutoff_days_ago(40);
+        seed_turn_with_call(&db, "t-old", "a1", &old_at, "c-old");
+
+        // ⚠️ `str::len()` 在 Rust 里就是**字节**数（不是字符数）—— 和 SQL 里
+        //    `LENGTH(CAST(content AS BLOB))` 同一个口径。
+        //    （SQLite 的 `LENGTH(text)` 才是字符数，那个坑我在 #1064 里踩过。）
+        let orig_bytes = RESULT.len();
+        prune_tool_history(&db, &cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS)).unwrap();
+
+        let t = get_turn(&db, "t-old").unwrap().unwrap();
+        let c = &t.messages[2].content;
+        assert!(
+            c.starts_with(PRUNED_RESULT_PREFIX),
+            "结果正文该变成墓碑，实际 {c:?}"
+        );
+        assert!(
+            c.contains(&orig_bytes.to_string()),
+            "墓碑要写出原字节数 {orig_bytes}，实际 {c:?}"
+        );
+        assert_eq!(
+            t.messages[2].tool_call_id.as_deref(),
+            Some("c-old"),
+            "配对 id 要留着"
+        );
+    }
+
+    /// 幂等：第二次跑什么都没得清，且墓碑**不会越改越短**。
+    ///
+    /// ⚠️ 这条防的是「墓碑吃自己」：如果 ② 没有 `substr(...) <> prefix` 那道门，
+    /// 第二次会把 `[工具结果已按 TTL 清理，原 51 字节]` 当成原文，
+    /// 再包一层、并且把「原 N 字节」写成墓碑自己的长度。
+    #[test]
+    fn ttl_is_idempotent_and_tombstone_does_not_eat_itself() {
+        let db = db();
+        let old_at = cutoff_days_ago(40);
+        seed_turn_with_call(&db, "t-old", "a1", &old_at, "c-old");
+
+        let cutoff = cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS);
+        let first = prune_tool_history(&db, &cutoff).unwrap();
+        assert!(
+            !first.is_empty(),
+            "第一次必须有东西可清（否则这条测试什么都没测到）"
+        );
+
+        let once = get_turn(&db, "t-old").unwrap().unwrap();
+        let content_once = once.messages[2].content.clone();
+
+        let second = prune_tool_history(&db, &cutoff).unwrap();
+        assert_eq!(second.tool_calls_deleted, 0);
+        assert_eq!(second.messages_marked, 0);
+        assert_eq!(second.results_tombstoned, 0);
+        assert!(second.is_empty());
+
+        let twice = get_turn(&db, "t-old").unwrap().unwrap();
+        assert_eq!(
+            twice.messages[2].content, content_once,
+            "第二次不该改墓碑 —— 改了说明墓碑在吃自己"
+        );
+    }
+
+    /// 一条都没过期时：`is_empty`，不报错。
+    #[test]
+    fn nothing_expired_is_not_an_error() {
+        let db = db();
+        let new_at = cutoff_days_ago(1);
+        seed_turn_with_call(&db, "t-new", "a1", &new_at, "c-new");
+
+        let st = prune_tool_history(&db, &cutoff_days_ago(TOOL_HISTORY_KEEP_DAYS)).unwrap();
+        assert!(st.is_empty(), "全部都在 30 天内，不该清任何东西：{st:?}");
+        let t = get_turn(&db, "t-new").unwrap().unwrap();
+        assert_eq!(t.messages[1].tool_calls[0].arguments, ARGS);
     }
 }
