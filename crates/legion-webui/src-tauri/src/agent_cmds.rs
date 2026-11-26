@@ -1862,7 +1862,34 @@ pub fn user_presence_state(state: tauri::State<'_, AgentState>) -> Result<Presen
 }
 
 /// `user_presence_state` 的返回形状。
+///
+/// ## ⚠️⚠️ `rename_all = "camelCase"` 是**契约**，不是风格（2026-11-26 真机翻车）
+///
+/// 少了这一行，JSON 出来是 `idle_secs` / `threshold_secs`，而契约
+/// （`contract.ts` 的 `userPresenceState.result`）和前端读的是
+/// `idleSecs` / `thresholdSecs` ⇒ **两个字段永远是 `undefined`**。
+///
+/// 后果（都不是报错，是静默错）：
+/// - `thresholdSecs` 是 `undefined` ⇒ `thresholdIndex(undefined) = -1`
+///   ⇒ 设置页六颗档位**一个都不选中** ⇒ 用户以为「没持久化」
+/// - `idleSecs` 是 `undefined` ⇒ `formatDuration(undefined)` 返回 `NaN`
+///   ⇒ 自检行显示「最后操作 **NaN** 分钟前」
+///
+/// ## 为什么所有测试全绿
+///
+/// **mock adapter 是手写的，它按契约吐 camelCase** ⇒ 快通道（vitest +
+/// Chromium）两边互相印证，一路绿灯；真 Rust 的 serde 从来没被比过。
+/// 这正是 `command-args.test.ts` 文件头写的「mock 只能对齐契约，看不到 Rust 签名」。
+///
+/// 同型前科：`#659`（`AccountInfo` 5 个字段静默 undefined）、
+/// `#774`（providers DTO 少一行，设置页填了却说没填）。
+///
+/// ⇒ 除了这一行本身，还配了两道闸门：
+/// 1. 本文件的 `presence_view_serializes_to_camel_case`（钉字面量）
+/// 2. `src/lib/ipc/ipc-result-shape.test.ts`（扫所有 IPC 返回类型，
+///    缺 `rename_all` 直接红）—— 挡下一处，不只是这一处
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PresenceView {
     /// `"present"` / `"away"` / `"unknown"` —— 用字符串而不是数字：
     /// 数字枚举在前后端之间改一次顺序就全错，字符串改不动。
@@ -1883,6 +1910,73 @@ fn pref_data_root() -> std::path::PathBuf {
 #[cfg(test)]
 mod serialize_tests {
     use super::*;
+
+    // ============ ⭐ 在场感知 IPC 返回形状（#155，2026-11-26 真机翻车）============
+
+    /// `PresenceView` 必须以 **camelCase** 落成 JSON。
+    ///
+    /// ## 这条测的是什么
+    ///
+    /// 不是「能不能序列化」（那个永远能），是**键名字面量**。
+    /// 2026-11-26 真机：漏了 `rename_all = "camelCase"` ⇒ JSON 是
+    /// `idle_secs` / `threshold_secs`，前端读 `idleSecs` / `thresholdSecs`
+    /// ⇒ 两个字段全是 `undefined` ⇒ 设置页六档一个不选中 + 自检行显示
+    /// 「最后操作 NaN 分钟前」。
+    ///
+    /// ## 为什么写全字面量而不是循环检查
+    ///
+    /// 断言要能**读出事故**：`assert_eq!(v, json!({...}))` 红了以后，
+    /// 报错里直接能看到「期望 `idleSecs`，实际 `idle_secs`」。
+    /// 用 `assert!(v.get("idleSecs").is_some())` 只能告诉你「少了」。
+    ///
+    /// ⚠️ 负向验证过：删掉 `#[serde(rename_all = "camelCase")]` 这行，这条红。
+    #[test]
+    fn presence_view_serializes_to_camel_case() {
+        let v = serde_json::to_value(PresenceView {
+            presence: "away".into(),
+            manual: false,
+            idle_secs: Some(47),
+            threshold_secs: 600,
+        })
+        .expect("PresenceView 应能序列化");
+
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "presence": "away",
+                "manual": false,
+                // ⚠️ 下面两个键就是事故现场 —— 少 `rename_all` 时会变
+                //    `idle_secs` / `threshold_secs`，而前端读的是这两个。
+                "idleSecs": 47,
+                "thresholdSecs": 600,
+            })
+        );
+    }
+
+    /// `idleSecs` 为 `None` 时必须是 **`null`**，不能整个键消失。
+    ///
+    /// ⚠️ 前端判据是 `v.idleSecs === null`（严格等于），用来区分
+    /// 「手动离开 ⇒ 没有空转概念」和「有值」。字段若被 serde 省掉，
+    /// 前端拿到的是 `undefined` ⇒ `undefined === null` 为假 ⇒ 会走到
+    /// `formatDuration(undefined)` ⇒ `NaN`。
+    /// 也就是 `skip_serializing_if` 一旦加到 `idle_secs` 上，就会重新造出
+    /// 一模一样的「NaN 分钟前」。
+    #[test]
+    fn presence_view_keeps_null_idle_secs() {
+        let v = serde_json::to_value(PresenceView {
+            presence: "away".into(),
+            manual: true,
+            idle_secs: None,
+            threshold_secs: 600,
+        })
+        .expect("PresenceView 应能序列化");
+
+        assert_eq!(v["idleSecs"], serde_json::Value::Null);
+        assert!(
+            v.as_object().unwrap().contains_key("idleSecs"),
+            "`idleSecs` 键不能消失 —— 前端用 `=== null` 区分手动离开"
+        );
+    }
 
     // ============ ⭐ 归属（issue #156）============
 
