@@ -33,6 +33,7 @@
   import ShortcutSection from "$lib/components/settings/ShortcutSection.svelte";
   import ToolsSection from "$lib/components/settings/ToolsSection.svelte";
   import PartnersSection from "$lib/components/settings/PartnersSection.svelte";
+  import GeneralSection from "$lib/components/settings/GeneralSection.svelte";
   import ProvidersSection from "$lib/components/settings/ProvidersSection.svelte";
 
   import {
@@ -44,6 +45,9 @@
     Server as IconProviders,
     Keyboard as IconShortcut,
     Wrench as IconTools,
+    /* ⭐ 通用（#155）—— `SlidersHorizontal` 是「滑杆」，而这一节里
+       唯一的一项是**阈值档位**，意象正好对上。 */
+    SlidersHorizontal as IconGeneral,
   } from "@lucide/svelte";
 
   /**
@@ -57,7 +61,10 @@
     | "appearance"
     | "providers"
     | "shortcut"
-    | "tools";
+    | "tools"
+    /* ⭐ 通用（#155）—— 「没有更好归属且影响全局」那些，第一个住民是
+       在场感知阈值。⚠️ 往里加东西前先问：有没有更该去的地方？ */
+    | "general";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -84,6 +91,11 @@
     { id: "providers", label: () => t().settings.navProviders, icon: IconProviders },
     { id: "shortcut", label: () => t().settings.navShortcut, icon: IconShortcut },
     { id: "tools", label: () => t().settings.navTools, icon: IconTools },
+    /*
+     * ⚠️ 「通用」放**最末**：它是「兜底分类」，用户不会一进来就找它。
+     *    放前面会让「账户在最上」那条（煊 2026-10-18 拍）变得不明显。
+     */
+    { id: "general", label: () => t().settings.navGeneral, icon: IconGeneral },
   ];
 
   /**
@@ -392,8 +404,10 @@
             <ProvidersSection />
           {:else if activeSection === "shortcut"}
             <ShortcutSection />
-          {:else}
+          {:else if activeSection === "tools"}
             <ToolsSection onDone={onClose} />
+          {:else}
+            <GeneralSection />
           {/if}
           </div>
         </main>

@@ -567,6 +567,36 @@ export const en: Messages = {
 
     appearanceSub: "How legion looks",
 
+    /* ── General (#155) — "no better home + global effect" ──
+       ⚠️ This section's charter is "no better home AND global", **not** "misc bucket".
+          It tends toward a junk drawer; ask first whether something belongs elsewhere. */
+    generalSub: "Settings that belong nowhere else but affect everything",
+
+    presenceSection: "Presence",
+    presenceSectionHint:
+      "How long legion waits without seeing any input before it decides you left. Agents use this to decide whether they may act on their own.",
+    presenceIdleLabel: "Away after no input for",
+    presenceIdleUnit: "{n}s",
+    presenceIdleMinutes: "{n} min",
+    presenceIdleSecondsOnly: "{n}s",
+
+    /** ⭐ Self-check line — the only way to tell this works, since silence is normal */
+    presenceSelfCheck: "Now: {state} · {detail}",
+    presenceStatePresent: "present",
+    presenceStateAway: "away",
+    presenceStateUnknown: "not known yet",
+    presenceDetailIdle: "last input {n} ago",
+    presenceDetailManual: "set manually",
+    presenceDetailNoSignal: "no input received yet",
+    presenceThresholdSuffix: " · away after {n} idle",
+
+    presenceMenuPresent: "Present",
+    presenceMenuAway: "Away",
+    presenceMenuHint: "Manual \"Away\" stays until you switch back to Present",
+
+    presenceBadgeAwayManual: "You set \"Away\" — agents act on their own",
+    presenceBadgeAwayIdle: "You\u2019ve been away {n} — agents act on their own",
+
     /* ⭐ Language (#859) — 中文 / English are **the same in both tables**:
        a language name must not be translated (whoever looks for it needs to find it). */
     languageSection: "Language",

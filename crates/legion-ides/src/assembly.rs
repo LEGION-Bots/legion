@@ -661,6 +661,26 @@ pub struct SensingTarget {
     ///
     /// ⚠️ 生产由壳（IPC）写入；测试可以塞一个内存实现。
     pub active_agent: Arc<dyn legion_core::sensing::ActiveAgentSource>,
+
+    /// ⭐ **用户在场状态源**（issue #155）—— 「用户还在电脑前吗」。
+    ///
+    /// ## ⚠️ 与 `active_agent` 是**两根正交的轴**
+    ///
+    /// | 轴 | 回答 |
+    /// |---|---|
+    /// | `active_agent` | 用户在我这儿，还是在别的 agent 那边 |
+    /// | `user_presence` | 用户还在电脑前吗 |
+    ///
+    /// 四格都能发生（在我这儿+走了 / 在别处+在场 / …）。
+    /// 合成一个就是拿两个自由度当一格，必然丢信息。
+    ///
+    /// ⚠️ **必需字段**（不是 `Option`）—— 理由：
+    /// 漏传的后果是「agent 不知道用户走了」，而 HUD 看起来完全正常，
+    /// 跟 `mcp_inventory`/`agent_memory` 同类。但那两个有「测试环境确实没有」
+    /// 这个合法场景，这里**没有** —— `MemoryUserPresence::new()` 在任何路径都能造，
+    /// 而且默认就是 `Unknown`（不注入、不骗人）。
+    /// 做成必填 = 漏装在**编译期**就被抓住，比 warn 强。
+    pub user_presence: Arc<dyn legion_core::sensing::UserPresenceSource>,
     /// ⭐ **MCP 清单来源**（issue #173）—— 「我身上挂了哪些 MCP、什么状态」。
     ///
     /// ## ⚠️ 为什么是 `Option`
@@ -930,6 +950,17 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
                 // ⚠️ clone 而不是 move —— 后面还要用它装 agent-status（#354）
                 t.agent_id.clone(),
                 t.active_agent,
+            )),
+        );
+
+        // ⭐ 用户在场（#155）—— 紧跟在 `session-focus` 后面，同档频率。
+        //
+        // ⚠️ 它与 `session-focus` 回答**不同的问题**（见 `SensingTarget::user_presence`）：
+        //    一个说「在谁的会话」，一个说「在不在场」。两条可以同时出现，不相矛。
+        sensors = super::sensing_hook::SensingHook::with_user_presence(
+            sensors,
+            Arc::new(legion_core::sensing::UserPresenceSensor::new(
+                t.user_presence,
             )),
         );
 
