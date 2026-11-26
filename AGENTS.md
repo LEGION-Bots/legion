@@ -84,7 +84,7 @@
 | repo | 本仓怎么碰到它 |
 |---|---|
 | `legion-computer-use` | **零行**（实测 grep：`crates/` / `src-tauri/` 零命中） |
-| `ides-core` | **Cargo 依赖，按 rev 锁**（`ides-core = { git = …, rev = "d2cc445…" }`）—— 本仓零行实现，但**上游一改就得有人 bump rev** |
+| `ides-core` | **Cargo 依赖，按 rev 锁**（`ides-core = { git = …, rev = "…" }`，当前值看 `crates/legion-ides/Cargo.toml`）—— 本仓零行实现，但**上游一改就得有人 bump rev** |
 | `digitego-cloud` | **有接入面**：`dgc_account.rs` · `dgc_probe.rs` · `account.rs`（云账户）· `datapro_tool.rs` —— 走 HTTP 契约（`digitego-cloud docs/contracts.md`），不是 Rust 依赖 |
 
 > ⇒ **不能拿本仓 `git log` 判一个人的工作量。** 有些活不在这个仓，

@@ -77,8 +77,11 @@ export function utf8Bytes(s: string): number {
  * ```text
  * [tool output too large — 42.4 KiB, 1 lines; full content saved to file]
  * path: /var/folders/.../T/ides-tool-output-xxxx/out_call_00_yyyy.txt
- * Only the last 200 lines are shown below. ...
+ * Up to 40 lines from the start and up to 200 from the end are shown below. ...
  *
+ * --- first 40 lines ---
+ * <开头>
+ * ... ... 中间省略 N 行 ... ...
  * --- last 200 lines ---
  * <尾巴>
  * ```
@@ -87,6 +90,19 @@ export function utf8Bytes(s: string): number {
  * `ides-core` 改文案它就失效，而且失效时不报错、只是不再提示。
  * 真失效时的表现是「明明只有尾巴，界面却当成全文」——所以下面
  * [`truncatedFilePath`] 那条 path 是第二道判据，两条一起看。
+ *
+ * ## 寿命已经免付一次（2026-11-26）
+ *
+ * `ides-core` #90（rev `d2cc445` → `7bee569`）把预览从「只取尾巴」改成
+ * 「头 + 尾」，header 那句 `Only the last 200 lines are shown below.`
+ * 换成了 `Up to 40 lines from the start and up to 200 from the end …`。
+ *
+ * ⇒ **前缀和 `path:` 行都没动 ⇒ 判据没失效，一行代码都不用改。**
+ * 这不是运气：上面两条判据故意只挂在**两种形状共同的部分**上，
+ * 而 header 那句一直在变（旧版本它本来就在编数字）。
+ *
+ * ⚠️ 但库里的**历史消息仍是旧文案**（升 rev 不会重写历史）
+ * ⇒ 两种形状**同时存在**，判据不能只认新的。
  *
  * 实测（2026-11-24 真库）：105 条，全部是这个前缀。
  */

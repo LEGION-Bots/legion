@@ -34,7 +34,10 @@ describe("utf8Bytes —— 字节数不是字符数", () => {
 });
 
 describe("isWriteTruncated / truncatedFilePath —— 写入时被截的标记", () => {
-  const real = [
+  // 两个真形状**同时存在**：2026-11-26 之前落库的是「只有尾巴」，
+  // 之后（ides-core #90 / rev 7bee569）产出的带上了头部。
+  // 升 rev 不会重写历史 ⇒ 判据必须两种都认。
+  const legacyTailOnly = [
     "[tool output too large — 42.4 KiB, 1 lines; full content saved to file]",
     "path: /var/folders/vb/xxx/T/ides-tool-output-BNbDLo/out_call_00_67qj.txt",
     "Only the last 200 lines are shown below.",
@@ -43,8 +46,27 @@ describe("isWriteTruncated / truncatedFilePath —— 写入时被截的标记",
     "尾巴内容",
   ].join("\n");
 
-  it("认得出真库里的形状", () => {
-    expect(isWriteTruncated(real)).toBe(true);
+  // 形状照 ides-core 的真实输出写（不是编的）：header 是 `Up to …`，
+  // 中间那行省略标记是 `… (N lines omitted; full content is in the file above) …`。
+  const headAndTail = [
+    "[tool output too large — 486.1 KiB, 10780 lines; full content saved to file]",
+    "path: /var/folders/vb/xxx/T/ides-tool-output-M0Vfyr/out_call_real.txt",
+    "Up to 40 lines from the start and up to 200 from the end are shown below. " +
+      "To inspect the rest, grep or read that file with an offset instead of reading it whole.",
+    "--- first 40 lines ---",
+    "url: https://www.rfc-editor.org/rfc/rfc9110.txt",
+    "status: 200",
+    "… (10540 lines omitted; full content is in the file above) …",
+    "--- last 200 lines ---",
+    "尾巴内容",
+  ].join("\n");
+
+  it("认得出真库里的形状（旧：只有尾巴）", () => {
+    expect(isWriteTruncated(legacyTailOnly)).toBe(true);
+  });
+
+  it("认得出真库里的形状（新：头 + 尾）—— header 文案变了判据不能跟着死", () => {
+    expect(isWriteTruncated(headAndTail)).toBe(true);
   });
 
   it("普通结果不误判", () => {
@@ -54,9 +76,12 @@ describe("isWriteTruncated / truncatedFilePath —— 写入时被截的标记",
     expect(isWriteTruncated("日志：[tool output too large 出现过]")).toBe(false);
   });
 
-  it("取回 path", () => {
-    expect(truncatedFilePath(real)).toBe(
+  it("取回 path（两种形状都要）", () => {
+    expect(truncatedFilePath(legacyTailOnly)).toBe(
       "/var/folders/vb/xxx/T/ides-tool-output-BNbDLo/out_call_00_67qj.txt",
+    );
+    expect(truncatedFilePath(headAndTail)).toBe(
+      "/var/folders/vb/xxx/T/ides-tool-output-M0Vfyr/out_call_real.txt",
     );
   });
 
