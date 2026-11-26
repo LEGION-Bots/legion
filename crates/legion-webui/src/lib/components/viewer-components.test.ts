@@ -217,6 +217,47 @@ describe("DocApp 的工具栏（装修）", () => {
   });
 });
 
+/**
+ * ⭐⭐ **DocApp 的空白页**（2026-11-26 重画）。
+ *
+ * 煊的截图：顶栏一行「还没打开文档 + 打开…」、下面一行灰字「点上面的『打开…』」、
+ * 中间一个按钮 —— **同一个动作说了四遍**，而真正的按钮在画面正中偏下。
+ *
+ * 现在：没有文件时顶栏整条不画，只在画面中央说一次。
+ *
+ * ⚠️ 判据必须是**位置 / 计数**。只查「源码里有没有 `doc-app-empty`」的话，
+ *    把顶栏那道 `{#if loadedPath}` 摘掉照样绿（旧文案那两个 testid 还在文件里）。
+ */
+describe("DocApp 的空白页（装修）", () => {
+  it("前提：源码真的读到了（否则下面全是假绿）", () => {
+    expect(docAppSrc.length).toBeGreaterThan(5_000);
+    expect(docAppSrc).toContain('data-testid="doc-app-empty"');
+  });
+
+  it("⭐⭐ 没有文件时**整条顶栏不画**（`{#if loadedPath}` 必须正好在 bar 前面）", () => {
+    const barAt = docAppSrc.indexOf('data-testid="doc-app-bar"');
+    expect(barAt, "找不到顶栏").toBeGreaterThan(-1);
+    const ifAt = docAppSrc.lastIndexOf("{#if", barAt);
+    expect(ifAt, "顶栏前面必须有闸门").toBeGreaterThan(-1);
+    // 位置判据：最近的那道闸门必须是 `{#if loadedPath}`，别的条件都不算
+    expect(docAppSrc.slice(ifAt, ifAt + "{#if loadedPath}".length)).toBe("{#if loadedPath}");
+  });
+
+  it("⭐ 空态只有一个入口（`doc-app-open` 恰好一颗，且在空态块里）", () => {
+    const n = docAppSrc.split('data-testid="doc-app-open"').length - 1;
+    expect(n, "「打开文档」按钮应恰好 1 处").toBe(1);
+    const emptyAt = docAppSrc.indexOf('data-testid="doc-app-empty"');
+    const openAt = docAppSrc.indexOf('data-testid="doc-app-open"');
+    expect(openAt, "按钮必须在空态块之后（= 在它里面）").toBeGreaterThan(emptyAt);
+  });
+
+  it("⭐ 空态的文案不许再指路（「点上面的…」那类话）", () => {
+    // 顶栏已经没了，还写着「点上面的打开」就是指向一个不存在的东西
+    const zh = read("../../lib/i18n/messages/zh.ts");
+    expect(zh).not.toContain("点上面的「打开…」");
+  });
+});
+
 describe("DocViewer 的 docked 形态闸门（装修）", () => {
   it("前提：源码真的读到了（否则下面全是假绿）", () => {
     expect(docViewerSrc.length).toBeGreaterThan(5_000);

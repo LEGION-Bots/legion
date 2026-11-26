@@ -230,11 +230,10 @@ export const en: Messages = {
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
     connecting: "Connecting…",
     docApp: {
-      noDoc: "No document open",
+      noDoc: "No document open yet",
       reading: "Reading…",
-      open: "Open…",
+      open: "Open document",
       reload: "Reload",
-      empty: "No document yet — hit \u201cOpen…\u201d and pick a file",
       saveAs: "Save as",
       openAnother: "Open another…",
       openFailed: (msg) => `Failed to open: ${msg}`,

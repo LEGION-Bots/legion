@@ -21,7 +21,9 @@ import {
   appIdOfTarget,
   badgeOfTab,
   blankTab,
+  canBecomeDoc,
   closeTabById,
+  DOC_VIEWER_APP_ID,
   docTab,
   extOf,
   fileNameOf,
@@ -88,6 +90,30 @@ describe("openDocInTabs —— 多开的全部判据", () => {
     expect(r.tabs[0].target).toMatchObject({ kind: "doc", path: "/tmp/a.pdf" });
   });
 
+  it("⭐⭐ 当前是**空态的文档 app tab** ⇒ 就地变身（2026-11-26，煊的截图）", () => {
+    /*
+     * 用户真实走的那条路：启动台点「文档」→ 屏幕上写着「还没有打开的文档」
+     * → 点「打开文档」→ 以前会**冒出一个新 tab**，空态那个还留着。
+     *
+     * 空态 tab 的 target 是 `{kind:"app", appId:"doc-viewer"}`（不是 blank），
+     * 所以只认 blank 的旧判据在这儿是空转的 —— 这条专门咬住它。
+     */
+    const tabs: Tab[] = [{ id: "a1", target: { kind: "app", appId: DOC_VIEWER_APP_ID } }];
+    const r = openDocInTabs(tabs, "/tmp/a.pdf", null, NEW, "a1");
+    expect(r.tabs).toHaveLength(1);
+    expect(r.focus).toBe("a1");
+    expect(r.tabs[0].target).toMatchObject({ kind: "doc", path: "/tmp/a.pdf" });
+  });
+
+  it("当前是**别的 app** 的 tab ⇒ 新开一格（不抢人家的泊位）", () => {
+    const tabs: Tab[] = [{ id: "x1", target: { kind: "app", appId: "wb-sample-mcp" } }];
+    const r = openDocInTabs(tabs, "/tmp/a.pdf", null, NEW, "x1");
+    expect(r.tabs).toHaveLength(2);
+    expect(r.focus).toBe(NEW);
+    // 原来那个 tab 一格都不许动
+    expect(r.tabs[0].target).toEqual({ kind: "app", appId: "wb-sample-mcp" });
+  });
+
   it("当前是**别的 doc tab** ⇒ 新开一格（不是替换）", () => {
     const a = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
     const b = openDocInTabs(a.tabs, "/tmp/b.pdf", null, NEW, "t1");
@@ -105,6 +131,24 @@ describe("openDocInTabs —— 多开的全部判据", () => {
     const r = openDocInTabs([], "/tmp/a.pdf", null, "t1", null);
     const target = r.tabs[0].target;
     expect(target.kind === "doc" && target.editing).toBe(null);
+  });
+});
+
+describe("canBecomeDoc —— 「这个泊位能装一份文档吗」", () => {
+  it("空白 tab 能（从前点 ＋ 开出来的那种）", () => {
+    expect(canBecomeDoc({ kind: "blank" })).toBe(true);
+  });
+
+  it("空态的文档 app tab 也能（启动台点「文档」那种）", () => {
+    expect(canBecomeDoc({ kind: "app", appId: DOC_VIEWER_APP_ID })).toBe(true);
+  });
+
+  it("别的 app 不能 —— 它有自己的一份界面，不能被文档顶掉", () => {
+    expect(canBecomeDoc({ kind: "app", appId: "wb-sample-mcp" })).toBe(false);
+  });
+
+  it("已经装着一份的 doc tab 不能（换文件=新开一格，这是「多开」）", () => {
+    expect(canBecomeDoc({ kind: "doc", path: "/tmp/a.pdf", editing: null, seq: 0 })).toBe(false);
   });
 });
 
