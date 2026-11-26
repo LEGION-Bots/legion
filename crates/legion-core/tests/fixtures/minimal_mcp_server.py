@@ -223,6 +223,18 @@ def _join_gate():
       （`mcp/manager.rs`）。否则串行时会先撞 manager 的 30s 超时，红的那条
       变成「connect 超时」而不是「门闩没等到第二个进程」—— 那又是另一条断言了。
     5s 在中间，而且串行退化时也只多花 5s，不是 30s。
+
+    ## 为什么「通过」那行也要打 timeout_ms
+
+    因为**调大超时的动机就是让它变绿**：如果只有超时行带这个值，那么
+    「把它调到 15s 之后终于过了」这件事在日志里**一个字都不留**——绿的那条
+    路径正是最需要留下痕迹的地方。
+
+    抽成一般判据：**「自动留痕」要成立，必须让被改动的参数出现在成功路径的
+    日志里。只在失败路径打，等于「出事才说」—— 而调参的目的就是不让它出事。**
+
+    所以两边都带：通过行带「等待上限 N ms」，超时行带「Nms 内只看到几个」。
+    读日志的人不用去翻 yaml 就知道这一轮用的是哪个值。
     """
     d = os.environ.get("LEGION_FIXTURE_JOIN_DIR")
     if not d:
@@ -239,7 +251,10 @@ def _join_gate():
     while True:
         seen = sum(1 for x in os.listdir(d) if x.endswith(".marker"))
         if seen >= wait_for:
-            log(f"[minimal] 门闩通过：目录里有 {seen} 个进程（要 {wait_for} 个）")
+            log(
+                f"[minimal] 门闩通过：目录里有 {seen} 个进程"
+                f"（要 {wait_for} 个，等待上限 {timeout_ms}ms）"
+            )
             return
         if time.monotonic() >= deadline:
             break
