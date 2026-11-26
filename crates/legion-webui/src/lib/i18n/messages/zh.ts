@@ -894,6 +894,40 @@ export const zh = {
     /** 外观页 */
     appearanceSub: "legion 界面的显示方式",
 
+    /* ── ⭐ 通用（#155）—— 专放「无法归类且影响全局」的设置 ──
+       ⚠️ 这一节的定位是「没有更好归属 + 影响全局」，**不是**「不好分类的都塞这」。
+          它天生是垃圾桶倾向的分类法，半年后会没人敢删里面的东西。
+          往里加东西之前先问：有没有更该去的地方？ */
+    generalSub: "不属于别处、但影响全局的设置",
+
+    /** 在场感知那一节 */
+    presenceSection: "在场感知",
+    presenceSectionHint:
+      "legion 多久没看到你的操作，就认为你离开了。agent 会据此决定能不能自己拍板。",
+    presenceIdleLabel: "多久没操作算离开",
+    presenceIdleUnit: "{n} 秒",
+    presenceIdleMinutes: "{n} 分钟",
+    presenceIdleSecondsOnly: "{n} 秒",
+
+    /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
+    presenceSelfCheck: "当前：{state} · {detail}",
+    presenceStatePresent: "在场",
+    presenceStateAway: "离开",
+    presenceStateUnknown: "还不知道",
+    presenceDetailIdle: "最后操作 {n}前",
+    presenceDetailManual: "手动设的",
+    presenceDetailNoSignal: "还没收到任何操作",
+    presenceThresholdSuffix: " · {n} 无操作算离开",
+
+    /** 左下角菜单里的两项 */
+    presenceMenuPresent: "在场",
+    presenceMenuAway: "离开",
+    presenceMenuHint: "手动设的「离开」会一直保留，直到你切回「在场」",
+
+    /** badge 的 tooltip */
+    presenceBadgeAwayManual: "你设了「离开」—— agent 会自己拍板",
+    presenceBadgeAwayIdle: "你已离开 {n} —— agent 会自己拍板",
+
     /* ── ⭐ 语言（#859）—— 三态：跟随系统 / 中文 / English ──
        ⚠️ `languageZh` / `languageEn` 两份表里写的是**同一个值**：
           语言名不该被翻译（中文用户找 English、英文用户找 中文，都得能找到）。 */

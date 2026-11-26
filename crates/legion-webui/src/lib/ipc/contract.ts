@@ -1806,6 +1806,98 @@ export interface Commands {
     result: void;
   };
 
+  // ───────────── 用户在场感知（issue #155）─────────────
+  //
+  // ## ⚠️ 这一组跟 `setActiveAgent` 是**两根正交的轴**
+  //
+  // | 轴 | 回答 | 命令 |
+  // |---|---|---|
+  // | 在谁的会话 | 用户在我这儿，还是在别的 agent 那边 | `setActiveAgent` |
+  // | 在不在场 | 用户还在电脑前吗 | 这一组 |
+  //
+  // ⚠️ **窗口失焦只喂这一组**，不调 `setActiveAgent(null)`。
+  // 理由：那会让 agent 同时收到「不知道在看谁」和「人走了」两句，
+  // 前一句还带着 #248 那条「别提问」的祈使句 —— 同一件事两个入口。
+
+  /**
+   * 用户刚有真实交互（`mousemove` / `keydown` / `wheel` …）。
+   *
+   * # ⚠️ 调用方必须节流
+   *
+   * `mousemove` 一秒能来几百个 —— 不节流会把 IPC 打爆。
+   * 节流在前端（`user-presence.svelte.ts`，最多 **5 秒一次**），不在这里。
+   *
+   * # ⚠️ 不传时间戳
+   *
+   * Rust 侧取 `Instant::now()`。让前端传时间会把两侧时钟混起来算。
+   */
+  reportUserActivity: {
+    args: Record<string, never>;
+    result: void;
+  };
+
+  /**
+   * 窗口可见性变了（`visibilitychange`）。
+   *
+   * ⚠️ 三态：`true` / `false` / `null`（= 又说不上来了）。
+   * **不要**在不知道的时候传 `false` —— 那会让刚启动的 app 一上来就「用户不在」。
+   */
+  setUserVisible: {
+    args: { visible: boolean | null };
+    result: void;
+  };
+
+  /**
+   * 左下角菜单：用户手动选「离开 / 在场」。
+   *
+   * ⚠️ **不自动撤销**（煊 2026-11-26 拍板，按 Slack 语义）：
+   * 之后用户有交互也不会把它清掉，直到他自己切回「在场」。
+   */
+  setUserManualAway: {
+    args: { away: boolean };
+    result: void;
+  };
+
+  /**
+   * 设置 → 通用：改「多久没交互算离开」（秒）。
+   *
+   * # ⭐ 一个入口做两件事
+   *
+   * 写内存（感知立刻用）+ 写 `preferences.json`（重启还在）。
+   * **不许**前端自己拼一份 preferences 再 `writePreferences` ——
+   * 那样绕过了钳制，而且两次 IPC 之间有漂移窗口。
+   *
+   * @returns **钳制后**的实际值（10–1800 秒）。前端拿它回写显示，
+   *          免得用户拖到 3 秒、界面显示 3 秒而感知按 10 秒算。
+   */
+  setUserIdleThreshold: {
+    args: { secs: number };
+    result: number;
+  };
+
+  /**
+   * 读回在场状态 —— **badge 和设置页自检行的唯一数据源**。
+   *
+   * # ⚠️⚠️ 前端不许自己算
+   *
+   * 前端有「最后交互时间」，看起来能自己推出 badge。**不行**：
+   * 那样就有两份判据（Rust 一份喂 agent、前端一份画界面），
+   * 迟早漂成「badge 说在场、agent 以为你走了」。
+   */
+  userPresenceState: {
+    args: Record<string, never>;
+    result: {
+      /** `"present"` / `"away"` / `"unknown"` —— 字符串不是数字枚举（改顺序会全错）。 */
+      presence: "present" | "away" | "unknown";
+      /** 是手动设的，还是推断出来的。 */
+      manual: boolean;
+      /** 推断出来的空转秒数；手动离开时是 `null`。 */
+      idleSecs: number | null;
+      /** 当前阈值（设置页自检行显示）。 */
+      thresholdSecs: number;
+    };
+  };
+
   /**
    * 这个 agent 现在有没有 turn 在跑。
    *

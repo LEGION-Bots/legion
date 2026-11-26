@@ -552,6 +552,19 @@ impl AgentService {
         //    走 `clone()` 而不是另一个 `*_in`：**根的布局还是只认 `paths.rs`**，
         //    这里只是「同一个根、第二个用途」。
         let preferences_root = data_root.clone();
+        // ⭐ **用户在场阈值**（#155）—— 在 `preferences_root` 被 move 进
+        //    `with_preferences_root` 之前先读出来。
+        //
+        // ⚠️ 读失败 / 没这个键 ⇒ `None` ⇒ 用 `DEFAULT_IDLE_THRESHOLD_SECS`（600）。
+        //    三种情况（文件不存在 / 老版本没这键 / JSON 坏了）后果一样：
+        //    用默认值 —— 这不是错误，是「用户没改过」。
+        //
+        // ⚠️ 不在每个 sensor 读的时候现读文件：那是一次磁盘 IO，
+        //    sensor 契约写着「不许阻塞太久」。
+        let idle_threshold_secs = legion_core::preferences::load(&preferences_root)
+            .ok()
+            .flatten()
+            .and_then(|p| p.user_idle_threshold_secs);
         let account = build_credential_source(data_root)?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
@@ -668,6 +681,12 @@ impl AgentService {
                 host
             }
         };
+        // ⭐ 把启动时读到的阈值灌进内存（#155）—— 在 `Arc::new` 之前，
+        //    因为 `set_user_idle_threshold` 要 `&self`（Arc 之后也能调，
+        //    但这里改了之后没有别的读者，早调少一次疑问）。
+        if let Some(secs) = idle_threshold_secs {
+            host.set_user_idle_threshold(secs);
+        }
         let host = Arc::new(host);
 
         // ⭐ **后台任务结束的投递口**（issue #495 阶段 ④）
@@ -757,6 +776,36 @@ impl AgentService {
     /// ⇒ 直接写 host，**不等 create**。写早了不会被丢，写晚了才是 bug。
     pub fn set_active_agent(&self, agent_id: Option<String>) {
         self.host.set_active_agent(agent_id);
+    }
+
+    // ─────────── 用户在场（issue #155）───────────
+    //
+    // ⚠️ 全部只转发。理由同 `set_active_agent`：判断在 core。
+    // ⚠️ 跟 `set_active_agent` 一样**不等 create** —— 用户还没进任何会话时
+    //    也可能离开（刚开 app 就去接电话了），那也要能记下来。
+
+    pub fn report_user_activity(&self) {
+        self.host.report_user_activity();
+    }
+
+    pub fn set_user_visible(&self, visible: Option<bool>) {
+        self.host.set_user_visible(visible);
+    }
+
+    pub fn set_user_manual_away(&self, away: bool) {
+        self.host.set_user_manual_away(away);
+    }
+
+    pub fn set_user_idle_threshold(&self, secs: u64) {
+        self.host.set_user_idle_threshold(secs);
+    }
+
+    pub fn user_idle_threshold_secs(&self) -> u64 {
+        self.host.user_idle_threshold_secs()
+    }
+
+    pub fn user_presence_snapshot(&self) -> legion_core::sensing::PresenceSnapshot {
+        self.host.user_presence_snapshot()
     }
 
     /// ⭐ 每个 agent 攒了多少条记忆（issue #443）—— **只转发，不判断**。
@@ -1702,6 +1751,136 @@ pub fn set_active_agent(
     let svc = state.get()?;
     svc.set_active_agent(agent_id);
     Ok(())
+}
+
+// ─────────────────── 用户在场（issue #155）───────────────────
+//
+// ⚠️ 跟 `set_active_agent` 同一条纪律：**只转发，不判断**。
+//    判断（多少算久、手动压不压推断）全在 `legion_core::sensing`。
+
+/// 前端报「用户刚有真实交互」。
+///
+/// # ⚠️ 前端必须节流
+///
+/// `mousemove` 那种事件一秒能来几百个 —— 不节流会把 IPC 打爆。
+/// 节流逻辑在 `user-presence.svelte.ts`（**最多 5 秒一次**），不在这一层：
+/// 壳不做业务判断，这是那条纪律的延伸。
+///
+/// # ⚠️ 参数名叫 `at` 还是不要参数
+///
+/// 不要参数 —— 时间戳在 Rust 侧取（`Instant::now()`）。
+/// 让前端传时间会把两侧的时钟混在一起算，而且前端传错了没法察觉。
+#[tauri::command]
+pub fn report_user_activity(state: tauri::State<'_, AgentState>) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.report_user_activity();
+    Ok(())
+}
+
+/// 前端报窗口可见性变化。
+///
+/// `visible` 三态：`true` / `false` / 不传（= 又不知道了）。
+#[tauri::command]
+pub fn set_user_visible(
+    state: tauri::State<'_, AgentState>,
+    visible: Option<bool>,
+) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.set_user_visible(visible);
+    Ok(())
+}
+
+/// 左下角菜单：用户手动选「离开 / 在场」。
+#[tauri::command]
+pub fn set_user_manual_away(
+    state: tauri::State<'_, AgentState>,
+    away: bool,
+) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.set_user_manual_away(away);
+    Ok(())
+}
+
+/// 设置页：改「多久没交互算离开」（秒）。
+///
+/// # ⭐ 一个入口做两件事（写盘 + 写内存）
+///
+/// | 写哪儿 | 为什么 |
+/// |---|---|
+/// | 内存（`MemoryUserPresence`） | 感知要**立刻**用新值 |
+/// | `preferences.json` | 重启后还在 |
+///
+/// ⚠️ **不能让前端调两次**（`write_preferences` + 这个）：
+/// 两次之间有个窗口，一侧成了另一侧没成 ⇒ 界面显示 A、感知用 B。
+/// 一个入口 = 不可能漂。
+///
+/// ⚠️ 返回值是**钳制后**的实际值 —— 前端拿它回写显示，
+/// 免得用户拖到 3 秒、界面显示 3 秒而感知按 10 秒算。
+#[tauri::command]
+pub fn set_user_idle_threshold(
+    state: tauri::State<'_, AgentState>,
+    secs: u64,
+) -> Result<u64, String> {
+    let svc = state.get()?;
+    svc.set_user_idle_threshold(secs);
+    let actual = svc.user_idle_threshold_secs();
+
+    // 落盘失败不影响本次生效（同 `write_preferences` 的判据）——
+    // 只在控制台留一行，并照常返回实际值。
+    let mut prefs = legion_core::preferences::load(&pref_data_root())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    prefs.user_idle_threshold_secs = Some(actual);
+    if let Err(e) = legion_core::preferences::save(&pref_data_root(), &prefs) {
+        eprintln!("[legion] 在场阈值保存失败（本次生效，重启后会丢）：{e}");
+    }
+
+    Ok(actual)
+}
+
+/// 读回在场状态 —— **badge 和设置页自检行的唯一数据源**。
+///
+/// # ⚠️ 为什么前端不自己算
+///
+/// 前端有「最后交互时间」，看起来能自己算出 badge。**不许**：
+/// 那样就有两份判据（Rust 一份喂 agent、前端一份画界面），
+/// 迟早漂成「badge 说在场、agent 以为你走了」。
+/// ⇒ 唯一的计算点在 Rust，前端只渲染。
+#[tauri::command]
+pub fn user_presence_state(state: tauri::State<'_, AgentState>) -> Result<PresenceView, String> {
+    let svc = state.get()?;
+    let snap = svc.user_presence_snapshot();
+    Ok(PresenceView {
+        presence: match snap.presence {
+            legion_core::sensing::UserPresence::Present => "present",
+            legion_core::sensing::UserPresence::Away => "away",
+            legion_core::sensing::UserPresence::Unknown => "unknown",
+        }
+        .to_string(),
+        manual: snap.manual,
+        idle_secs: snap.since.map(|d| d.as_secs()),
+        threshold_secs: svc.user_idle_threshold_secs(),
+    })
+}
+
+/// `user_presence_state` 的返回形状。
+#[derive(serde::Serialize)]
+pub struct PresenceView {
+    /// `"present"` / `"away"` / `"unknown"` —— 用字符串而不是数字：
+    /// 数字枚举在前后端之间改一次顺序就全错，字符串改不动。
+    pub presence: String,
+    /// 是手动设的，还是推断出来的（agent 的感知里也用这个区分可信度）。
+    pub manual: bool,
+    /// 推断出来的空转秒数；手动离开时是 `null`。
+    pub idle_secs: Option<u64>,
+    /// 当前阈值（设置页自检行显示）。
+    pub threshold_secs: u64,
+}
+
+/// 数据根 —— 同 `pref_cmds::data_root`。
+fn pref_data_root() -> std::path::PathBuf {
+    legion_core::paths::Roots::detect().data().to_path_buf()
 }
 
 #[cfg(test)]

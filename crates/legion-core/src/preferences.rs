@@ -167,6 +167,38 @@ pub struct Preferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 
+    /// ⭐ **多久没交互算「离开」**（秒，默认 600 = 10 分钟，issue #155）。
+    ///
+    /// ## 为什么住在这个文件（它不属于任何现有模块）
+    ///
+    /// 设置页里它住在**「通用」**节（煊 2026-11-26 定的：专门放这种无法归类的）。
+    /// 但落盘不能也搞一套新的 —— 那就变成第二个 preferences 文件，
+    /// 迟早「前端改了这个、那边没改」。
+    ///
+    /// ## 跟 `submit_mode` 的差别：这个是**数**，不是枚举
+    ///
+    /// 它没有「合法取值集合」，只有上下限 ⇒ 校验在
+    /// `sensing::clamp_threshold_secs`（那里定了 10s–1800s）。
+    /// 本模块**不管范围** —— 只负责如实存着（脏值钳制由消费侧做，
+    /// 同 `submit_mode` 的 `None = 用默认` 判据）。
+    ///
+    /// ## ⚠️ 写入只有**一个**入口
+    ///
+    /// `set_user_idle_threshold` 那个 IPC 命令：一次调用同时写内存和落盘。
+    /// **前端不许自己拼一份 `Preferences` 再 `write_preferences`** ——
+    /// 那条路绕过了钳制，而且两次 IPC 之间有漂移窗口。
+    ///
+    /// ## ⚠️ `rename` 不能省
+    ///
+    /// 落盘是 camelCase。漏了它就是「写进去了但永远读不回来」——
+    /// 跟 `submitMode` 那条实测踩过的坑同型。
+    #[serde(
+        default,
+        rename = "userIdleThresholdSecs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_idle_threshold_secs: Option<u64>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。

@@ -245,6 +245,412 @@ impl Sensor for SessionFocusSensor {
     }
 }
 
+// ────────────────── ③ 外来数据：用户在场（issue #155）──────────────────
+//
+// ⚠️⚠️ **与 [`SessionFocus`] 是两根正交的轴，不是一件事的两个精度。**
+//
+// | 轴 | 回答 | 状态 | 传感器 |
+// |---|---|---|---|
+// | 在**谁的**会话 | 「用户在我这儿，还是在别的 agent 那边」 | `Mine`/`Elsewhere`/`Unknown` | [`SessionFocusSensor`]（#145） |
+// | 在**不在**场 | 「用户还在电脑前吗」 | `Present`/`Away`/`Unknown` | [`UserPresenceSensor`]（#155） |
+//
+// 用户原话（2026-11-26）：「离开这个状态，目前的作用只有告知 agent 用户 afk 了
+// —— 不是在跟别的 agent 聊，而是真的不在场。」**正是这句话把两轴分开的。**
+//
+// ⇒ 四格都在（在我这儿 + 在场 / 在我这儿 + 走了 / 在别处 + 在场 / 在别处 + 走了），
+//    且**每一格都能发生**。合成一个枚举就是把两个自由度压成一个，必然丢信息。
+//
+// ## ⭐⭐ 一个信号只驱动一个传感器（否则两条路会互相打脸）
+//
+// 窗口失焦这个事件，**两个传感器都想要**：`SessionFocus` 想把它读成「不知道在看谁」，
+// `UserPresence` 想把它读成「人走了」。若两边都接：
+//
+// ```text
+// 用户 Alt-Tab 看一眼浏览器
+//   ⇒ session_focus: user is not watching this conversation（#248 那条祈使句）
+//   ⇒ user_presence: away
+// ```
+//
+// ⇒ agent 收到**两句话说的是同一件事**，其中一句还让它闭嘴。同一逻辑两个入口必然漂。
+//
+// **规则（2026-11-26 定）：窗口焦点/可见性只喂 `UserPresence`，
+// `set_active_agent(None)` 保持现状不用** —— 失焦时前端不调它，
+// `SessionFocus` 继续停在 `Mine`。这样「你在跟我聊、只是眼睛瞟了一眼浏览器」
+// 不会被判成「你不知道在看谁」。
+
+/// **用户在场状态**（#155）。
+///
+/// ⚠️ **三态，不是布尔** —— 同 [`SessionFocus`] 的老账：
+/// 「不知道」和「不在」后果相反。拿不准时 agent 该按默认行事（正常对话），
+/// 若塌缩成「不在」，一个正在跟用户聊天的人会被它当成空气。
+///
+/// ⚠️ **也不给 `Idle` 之类的细分**（设计过 `Active`/`Idle` 四态，2026-11-26 砍掉）：
+/// 对 agent 来说「在看但没动」和「在看也动了」**动作完全一样**（都别自作主张），
+/// 多一个态就多一份要解释的世界观。真正的差别在 `since` 那个时长里，不在状态名里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserPresence {
+    /// 用户在场。⭐ 这是**默认常态** —— 不注入（同 `SessionFocus::Mine` 的理由）。
+    Present,
+    /// 用户离开了。⭐ 这是唯一需要改变行为的。
+    Away,
+    /// 不知道（还没同步过 / 通道断）。⚠️ **不是「不在」**，不注入。
+    Unknown,
+}
+
+/// 一次在场判断的**完整结果** —— 不只是三态，还带着「凭什么」。
+///
+/// ## 为什么必须带 `manual`（这条是给 agent 的可信度信号）
+///
+/// 「大概走了」和「用户明确告诉我他走了」**可信度差一个档**，
+/// 而这个状态是**拿去做决定的**（用户原话：agent 可以自行决定一些自己能拍板的事）
+/// ⇒ 可信度必须可见，否则 agent 无从判断该不该押注。
+///
+/// 落地就是感知里差一个词：`away (idle 23m)` vs `away (set manually)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresenceSnapshot {
+    pub presence: UserPresence,
+    /// 离开是怎么来的（只在 `Away` 时有意义）。
+    pub manual: bool,
+    /// 距最后一次交互多久（只在 `Away` 推断出来的时有值）。
+    ///
+    /// ⚠️ 手动离开时是 `None` —— 手动设的「离开」**没有起点**，
+    /// 编一个「多久」出来就是撒谎。
+    pub since: Option<std::time::Duration>,
+}
+
+impl PresenceSnapshot {
+    fn present() -> Self {
+        Self {
+            presence: UserPresence::Present,
+            manual: false,
+            since: None,
+        }
+    }
+    fn unknown() -> Self {
+        Self {
+            presence: UserPresence::Unknown,
+            manual: false,
+            since: None,
+        }
+    }
+}
+
+/// 「用户在场状态」的**权威状态源**。
+///
+/// 形状同 [`ActiveAgentSource`]（③ 类：不是「读」，是别人往里写），
+/// 但**接口宽得多** —— 因为它要回答的不是一个 id，而是一个**带时长的判断**。
+///
+/// ⚠️ 判断（多少算久）留在 core（[`evaluate_presence`]，纯函数好测），
+/// 实现只管**存事实**（时间戳、可见性、手动标记）。
+pub trait UserPresenceSource: Send + Sync {
+    /// 此刻的在场判断。
+    fn snapshot(&self) -> PresenceSnapshot;
+}
+
+/// ⭐ **纯判断**：把「事实」换算成「结论」。
+///
+/// ## 为什么单独抽成自由函数
+///
+/// 这样 12 条规则可以**不设时钟、不碰锁**就测掉（传 `now` 进来）。
+/// 放进 impl 就只能 `MemoryUserPresence::new()` + `sleep` 着测 —— 那种测试会 flaky，
+/// 而且测的其实是「机器快不快」。
+///
+/// ## 规则（顺序即优先级）
+///
+/// | # | 条件 | 结论 | 为什么这个优先级 |
+/// |---|---|---|---|
+/// | 1 | `manual_away` | `Away{manual}` | 人的明说 > 一切推断 |
+/// | 2 | `visible == Some(false)` | `Away{inferred}` | 看不见就是走了，**不用等超时** |
+/// | 3 | `last_activity == None` | `Unknown` | 还没收到过信号 ⇒ 不知道，**绝不能当 Away** |
+/// | 4 | `now - last >= threshold` | `Away{inferred, since}` | 正常的超时推断 |
+/// | 5 | 其他 | `Present` | 默认常态 |
+///
+/// ⚠️ 第 2 条的 `since` 若拿不到 `last_activity` 就是 `None` —— 如实的「不知道多久」。
+pub fn evaluate_presence(
+    now: std::time::Instant,
+    last_activity: Option<std::time::Instant>,
+    visible: Option<bool>,
+    manual_away: bool,
+    threshold: std::time::Duration,
+) -> PresenceSnapshot {
+    // 1. 人明说的，最权威。
+    if manual_away {
+        return PresenceSnapshot {
+            presence: UserPresence::Away,
+            manual: true,
+            since: None,
+        };
+    }
+
+    let idle = last_activity.map(|t| now.saturating_duration_since(t));
+
+    // 2. 窗口不可见 ⇒ 立刻 Away，不等阈值。
+    //    ⚠️ 用 `idle` 而不是编一个 0 —— 刚切走那一刻 `since` 就该是真实的空转时长。
+    if visible == Some(false) {
+        return PresenceSnapshot {
+            presence: UserPresence::Away,
+            manual: false,
+            since: idle,
+        };
+    }
+
+    // 3. 一次信号都没收到过 ⇒ 不知道。
+    //    ⚠️⚠️ 这条必须排在 4 前面：`None` 若落到超时判断里，
+    //    `now - None` 只能编，编出来就是假的「离开」。
+    let Some(idle) = idle else {
+        return PresenceSnapshot::unknown();
+    };
+
+    // 4. 超时推断。
+    if idle >= threshold {
+        return PresenceSnapshot {
+            presence: UserPresence::Away,
+            manual: false,
+            since: Some(idle),
+        };
+    }
+
+    // 5. 默认常态。
+    PresenceSnapshot::present()
+}
+
+/// 内存版状态源 —— **生产就用它**（同 [`MemoryActiveAgent`]，这里没有第二版）。
+///
+/// ## 三格状态，一格都不许省
+///
+/// | 字段 | `None` 的意思 | 谁写 |
+/// |---|---|---|
+/// | `last_activity` | 还没收到过任何交互 | 前端 DOM 事件（节流后 `report_activity`） |
+/// | `visible` | 不知道（前端还没报过可见性） | 前端 `visibilitychange` |
+/// | `manual_away` | 用户没设过（≠ 设成了「在场」） | 左下角菜单 |
+///
+/// ⚠️ **`visible` 为什么是 `Option<bool>` 而不是 `bool`**：
+/// 默认 `true` 是猜（没证据），默认 `false` 会让刚启动的 app 一上来就「用户不在」。
+/// 不知道就存 `None`，由 `evaluate_presence` 落到 `Unknown`。
+#[derive(Debug)]
+pub struct MemoryUserPresence {
+    inner: RwLock<PresenceState>,
+}
+
+#[derive(Debug)]
+struct PresenceState {
+    last_activity: Option<std::time::Instant>,
+    visible: Option<bool>,
+    manual_away: bool,
+    threshold: std::time::Duration,
+}
+
+/// 默认阈值：10 分钟。
+///
+/// ⭐ 取 10 分钟的理由**不是**「跟 Slack 一样」（那是事后找的同类项），
+/// 是**错的代价不对称**：
+///
+/// | 错法 | 后果 | 代价 |
+/// |---|---|---|
+/// | 误判「不在」（人其实在） | agent 自作主张，做了用户不想做的事 | **高** |
+/// | 漏判「不在」（人真走了） | agent 白等一轮，多问一句 | **低** |
+///
+/// ⇒ 阈值该往长里取。2 分钟能过、但会频繁误伤「读长文/看代码」这种真实场景。
+pub const DEFAULT_IDLE_THRESHOLD_SECS: u64 = 600;
+
+/// 阈值的硬边界 —— 设置页滑块的上下限。
+///
+/// ⚠️ **下限 10 秒不是为了用户体验，是为了能验**：默认 600 秒的话，
+/// 要看到「离开」得干等十分钟，验收根本走不动（2026-11-26 煊：「不然我前端没法验收」）。
+pub const MIN_IDLE_THRESHOLD_SECS: u64 = 10;
+/// 上限 30 分钟：再长就等于关掉这个功能，不如让它可关（
+/// 但「关」是另一个功能，这版不给）。
+pub const MAX_IDLE_THRESHOLD_SECS: u64 = 1800;
+
+impl Default for MemoryUserPresence {
+    fn default() -> Self {
+        Self {
+            inner: RwLock::new(PresenceState {
+                last_activity: None,
+                visible: None,
+                manual_away: false,
+                threshold: std::time::Duration::from_secs(DEFAULT_IDLE_THRESHOLD_SECS),
+            }),
+        }
+    }
+}
+
+impl MemoryUserPresence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 前端报「用户刚有真实交互」⇒ 刷新时间戳。
+    ///
+    /// ⚠️ **不动 `manual_away`**（2026-11-26 煊拍板：手动离开要「按 Slack 那样」留着，
+    /// 直到用户自己切回「在场」）。
+    ///
+    /// ## 这条跟我自己的建议相反，记在这里免得下一个人「修」回去
+    ///
+    /// 我当时的理由是：「legion 的收件人是 agent，agent 不会来问你到底在不在，
+    /// 挂着跟事实相反的状态会让它拿错信息去决策，比没有更坏」⇒ 建议交互时自动撤销。
+    ///
+    /// **煊否了，按 Slack 的语义**：手动状态是人的明说，不该被系统猜回去。
+    /// 这个否决有道理 —— 我漏了一种真实场景：用户设「离开」之后**用鼠标滚屏看日志**，
+    /// 那也是交互，若自动撤销就会把「我走了」这句话悄悄收回，而用户根本没打算回来。
+    ///
+    /// ⚠️ 所以：**要改成自动撤销，先问煊**，别当 bug 修。
+    pub fn report_activity(&self) {
+        if let Ok(mut g) = self.inner.write() {
+            g.last_activity = Some(std::time::Instant::now());
+        }
+    }
+
+    /// 前端报窗口可见性。
+    ///
+    /// ⚠️ `None` = 「又说不上来了」（比如 webview 重建），不是 `false`。
+    pub fn set_visible(&self, visible: Option<bool>) {
+        if let Ok(mut g) = self.inner.write() {
+            g.visible = visible;
+        }
+    }
+
+    /// 用户从菜单里选「离开 / 在场」。
+    ///
+    /// ⚠️ 传 `true` **同时**把 `last_activity` 清成 `None`？**不。**
+    /// 清掉会让「切回在场」之后立刻变成 `Unknown` 而不是 `Present`，
+    /// 用户会看到一个刚点完就「不知道」的怪界面。保留时间戳即可，
+    /// 因为 `manual_away` 优先级更高，压得住它。
+    pub fn set_manual_away(&self, away: bool) {
+        if let Ok(mut g) = self.inner.write() {
+            g.manual_away = away;
+        }
+    }
+
+    /// 改阈值（设置页滑块）。**已经是钳制过的值**（见 [`clamp_threshold_secs`]）。
+    pub fn set_threshold_secs(&self, secs: u64) {
+        if let Ok(mut g) = self.inner.write() {
+            g.threshold = std::time::Duration::from_secs(secs);
+        }
+    }
+
+    /// 此刻的阈值（设置页显示「当前」用）。
+    pub fn threshold_secs(&self) -> u64 {
+        self.inner
+            .read()
+            .map(|g| g.threshold.as_secs())
+            .unwrap_or(DEFAULT_IDLE_THRESHOLD_SECS)
+    }
+
+    /// 手动标记（左下角菜单要画勾）。
+    pub fn manual_away(&self) -> bool {
+        self.inner.read().map(|g| g.manual_away).unwrap_or(false)
+    }
+}
+
+/// ⭐ **阈值钳制**（纯函数）：垃圾值归默认，不报错。
+///
+/// 同 [`crate::preferences::normalize_submit_mode`] 的判据：
+/// **设置读不到就用默认，别让界面因此打不开**。
+/// 但这里多一条：**超出上下限的钳到边界**，而不是归默认 ——
+/// 用户把滑块拖到底想要的就是「尽快」，不是「回到 10 分钟」。
+pub fn clamp_threshold_secs(raw: u64) -> u64 {
+    raw.clamp(MIN_IDLE_THRESHOLD_SECS, MAX_IDLE_THRESHOLD_SECS)
+}
+
+impl UserPresenceSource for MemoryUserPresence {
+    fn snapshot(&self) -> PresenceSnapshot {
+        match self.inner.read() {
+            Ok(g) => evaluate_presence(
+                std::time::Instant::now(),
+                g.last_activity,
+                g.visible,
+                g.manual_away,
+                g.threshold,
+            ),
+            // ⚠️ 锁中毒 ⇒ 「不知道」，不是「不在」。同 SessionFocus 那条老账。
+            Err(_) => PresenceSnapshot::unknown(),
+        }
+    }
+}
+
+/// 用户在场 sensor。
+///
+/// ## ⭐ 只在**确定离开**时产出内容
+///
+/// 同 [`SessionFocusSensor`] 的铁律：`Present` 是常态（不注入）、`Unknown` 拿不准（不注入）。
+/// ⇒ **零 token 成本**：用户一直在的时候，感知块里一个字都不多。
+///
+/// ## ⚠️⚠️ 口吻跟 [`SessionFocusSensor`] 不同，这是故意的
+///
+/// `SessionFocus` 注入的是**祈使句**（`don't ask them questions; finish the work and
+/// report via a notification instead` —— #248 煊拍板）。
+///
+/// 这条注入的是**陈述句 + 原始时长**（`user: away (idle 23m)`），不写「所以你该干什么」。
+///
+/// 理由（2026-11-26 煊）：「我们目前只做状态感知，不做『用户离开后 agent 可以做什么』这个规矩。
+/// **规矩是一个单独的功能**，用来给用户定义类似 AGENTS.md 的东西。」
+///
+/// ⇒ 规矩若写死在 sensor 里，它会变成一条**藏起来的、用户改不了的**规则 ——
+/// 而那正是将来那个功能的活。这里只给事实。
+pub struct UserPresenceSensor {
+    source: Arc<dyn UserPresenceSource>,
+}
+
+impl UserPresenceSensor {
+    pub fn new(source: Arc<dyn UserPresenceSource>) -> Self {
+        Self { source }
+    }
+
+    pub fn snapshot(&self) -> PresenceSnapshot {
+        self.source.snapshot()
+    }
+}
+
+/// ⭐ 时长分档（纯函数）—— `away (idle 23m)` 里的那个 `23m`。
+///
+/// ## 为什么分档而不是报精确秒数
+///
+/// 1. **信息量**：「23 分 41 秒」和「23 分」对 agent 的决策**毫无差别**（都是「走了」）。
+/// 2. **稳定性**：精确数每秒都在变 —— 虽然 tail 不破坏 system 缓存（见 `sensing_hook` 文档），
+///    但让 agent 看到一个小数一直在跳，会诱使它把注意力放到「时间」上。
+///
+/// 档位取粗粒度：`<1m` / `1-5m` / `5-30m` / `>30m`。**跨档才变**，一轮之内恒稳定。
+pub fn format_idle(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        "<1m".to_string()
+    } else if secs < 300 {
+        "1-5m".to_string()
+    } else if secs < 1800 {
+        "5-30m".to_string()
+    } else {
+        ">30m".to_string()
+    }
+}
+
+impl Sensor for UserPresenceSensor {
+    fn name(&self) -> &str {
+        "user-presence"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let snap = self.snapshot();
+        match snap.presence {
+            // 常态 / 拿不准 —— 都不占 token
+            UserPresence::Present | UserPresence::Unknown => vec![],
+            UserPresence::Away => {
+                let value = if snap.manual {
+                    // 人明说的 —— 不给时长（手动离开没有起点，编了就是撒谎）
+                    "away (set manually)".to_string()
+                } else {
+                    match snap.since {
+                        Some(d) => format!("away (idle {})", format_idle(d)),
+                        // 可见性丢了但不知道多久 —— 如实只说「走了」
+                        None => "away".to_string(),
+                    }
+                };
+                vec![("user_presence".to_string(), value)]
+            }
+        }
+    }
+}
+
 // ─────────────────── ③ 外来数据：MCP 清单（issue #173）───────────────────
 
 /// 「这个 agent 拥有哪些 MCP server、各自什么状态」的**权威来源**。
@@ -4951,5 +5357,235 @@ mod tests {
             "internal"
         ));
         assert!(!nested_flag_true("", "metadata", "internal"));
+    }
+
+    // ═══════════════════ 用户在场（#155） ═══════════════════
+
+    use std::time::{Duration, Instant};
+
+    fn eval(
+        idle_secs: Option<u64>,
+        visible: Option<bool>,
+        manual: bool,
+        threshold_secs: u64,
+    ) -> PresenceSnapshot {
+        let now = Instant::now();
+        evaluate_presence(
+            now,
+            idle_secs.map(|s| now - Duration::from_secs(s)),
+            visible,
+            manual,
+            Duration::from_secs(threshold_secs),
+        )
+    }
+
+    // ── 规则 1：手动最权威 ──
+
+    #[test]
+    fn manual_away_beats_everything() {
+        // 就算刚有交互（idle=0）、窗口可见，手动的「离开」也压得住
+        let s = eval(Some(0), Some(true), true, 600);
+        assert_eq!(s.presence, UserPresence::Away);
+        assert!(s.manual, "必须标记成手动 —— agent 要据此调可信度");
+        assert_eq!(s.since, None, "手动离开没有起点，编一个「多久」就是撒谎");
+    }
+
+    // ── 规则 2：不可见立刻 Away，不等阈值 ──
+
+    #[test]
+    fn invisible_is_away_immediately_even_below_threshold() {
+        // idle 只有 1 秒，远没到 600 秒阈值 —— 但窗口看不见了
+        let s = eval(Some(1), Some(false), false, 600);
+        assert_eq!(s.presence, UserPresence::Away);
+        assert!(!s.manual, "这是推断出来的，不是人说的");
+        assert_eq!(s.since, Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn invisible_without_activity_reports_away_without_duration() {
+        // 从没收到过交互 + 不可见 ⇒ 走了，但「多久」不知道
+        let s = eval(None, Some(false), false, 600);
+        assert_eq!(s.presence, UserPresence::Away);
+        assert_eq!(s.since, None);
+    }
+
+    // ── 规则 3：从没信号 ⇒ Unknown（这条最容易写错）──
+
+    #[test]
+    fn no_signal_ever_is_unknown_not_away() {
+        // ⚠️⚠️ 这是本单最重要的判据：`None` 若落进超时判断，
+        // 只能编一个「离开」，而真相是「还没同步过」。
+        let s = eval(None, None, false, 600);
+        assert_eq!(s.presence, UserPresence::Unknown);
+        assert_ne!(s.presence, UserPresence::Away);
+    }
+
+    #[test]
+    fn no_activity_but_visible_is_still_unknown() {
+        // 只看得到「窗口可见」也不够 —— 不知道多久没交互
+        let s = eval(None, Some(true), false, 600);
+        assert_eq!(s.presence, UserPresence::Unknown);
+    }
+
+    // ── 规则 4：超时 ──
+
+    #[test]
+    fn idle_over_threshold_is_away() {
+        let s = eval(Some(601), Some(true), false, 600);
+        assert_eq!(s.presence, UserPresence::Away);
+        assert_eq!(s.since, Some(Duration::from_secs(601)));
+    }
+
+    #[test]
+    fn exactly_at_threshold_is_away() {
+        // 边界取「大于等于」—— 阈值的语义是「到这个数就算走了」
+        let s = eval(Some(600), Some(true), false, 600);
+        assert_eq!(s.presence, UserPresence::Away);
+    }
+
+    // ── 规则 5：默认常态 ──
+
+    #[test]
+    fn recent_activity_while_visible_is_present() {
+        let s = eval(Some(5), Some(true), false, 600);
+        assert_eq!(s.presence, UserPresence::Present);
+        assert_eq!(s.since, None);
+    }
+
+    #[test]
+    fn just_below_threshold_is_present() {
+        let s = eval(Some(599), Some(true), false, 600);
+        assert_eq!(s.presence, UserPresence::Present);
+    }
+
+    // ── sensor：只有 Away 才产出 ──
+
+    fn read_presence(source: MemoryUserPresence) -> Vec<Reading> {
+        UserPresenceSensor::new(Arc::new(source)).read()
+    }
+
+    #[test]
+    fn sensor_silent_when_present() {
+        let m = MemoryUserPresence::new();
+        m.report_activity();
+        assert_eq!(read_presence(m), vec![], "常态不注入 —— 零 token");
+    }
+
+    #[test]
+    fn sensor_silent_when_unknown() {
+        assert_eq!(
+            read_presence(MemoryUserPresence::new()),
+            vec![],
+            "拿不准就不说 —— 绝不能把 Unknown 渲染成 away"
+        );
+    }
+
+    #[test]
+    fn sensor_reports_manual_away_without_duration() {
+        let m = MemoryUserPresence::new();
+        m.report_activity();
+        m.set_manual_away(true);
+        assert_eq!(
+            read_presence(m),
+            vec![(
+                "user_presence".to_string(),
+                "away (set manually)".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn sensor_reports_inferred_away_with_bucket() {
+        // 直接用假的 source，避免跟真实时钟赛跑
+        struct Fake(PresenceSnapshot);
+        impl UserPresenceSource for Fake {
+            fn snapshot(&self) -> PresenceSnapshot {
+                self.0
+            }
+        }
+        let sensor = UserPresenceSensor::new(Arc::new(Fake(PresenceSnapshot {
+            presence: UserPresence::Away,
+            manual: false,
+            since: Some(Duration::from_secs(23 * 60)),
+        })));
+        assert_eq!(
+            sensor.read(),
+            vec![(
+                "user_presence".to_string(),
+                "away (idle 5-30m)".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn user_presence_sensor_name_is_stable() {
+        // ⚠️ `Hooks::add` 按名字静默覆盖 —— 改名等于改契约
+        let s = UserPresenceSensor::new(Arc::new(MemoryUserPresence::new()));
+        assert_eq!(s.name(), "user-presence");
+    }
+
+    // ── 时长分档 ──
+
+    #[test]
+    fn idle_buckets() {
+        assert_eq!(format_idle(Duration::from_secs(0)), "<1m");
+        assert_eq!(format_idle(Duration::from_secs(59)), "<1m");
+        assert_eq!(format_idle(Duration::from_secs(60)), "1-5m");
+        assert_eq!(format_idle(Duration::from_secs(299)), "1-5m");
+        assert_eq!(format_idle(Duration::from_secs(300)), "5-30m");
+        assert_eq!(format_idle(Duration::from_secs(1799)), "5-30m");
+        assert_eq!(format_idle(Duration::from_secs(1800)), ">30m");
+        assert_eq!(format_idle(Duration::from_secs(99_999)), ">30m");
+    }
+
+    // ── 阈值钳制 ──
+
+    #[test]
+    fn threshold_clamps_to_bounds_not_to_default() {
+        assert_eq!(clamp_threshold_secs(0), MIN_IDLE_THRESHOLD_SECS);
+        assert_eq!(clamp_threshold_secs(5), 10);
+        assert_eq!(clamp_threshold_secs(600), 600);
+        assert_eq!(clamp_threshold_secs(u64::MAX), MAX_IDLE_THRESHOLD_SECS);
+    }
+
+    // ── 状态源的读写语义 ──
+
+    #[test]
+    fn report_activity_does_not_clear_manual_away() {
+        // ⚠️ 2026-11-26 煊拍板：手动「离开」要按 Slack 那样留着，
+        // 交互不自动撤销。这条测试是那条决定的守门人。
+        let m = MemoryUserPresence::new();
+        m.set_manual_away(true);
+        m.report_activity();
+        assert!(m.manual_away());
+        assert_eq!(
+            UserPresenceSource::snapshot(&m).presence,
+            UserPresence::Away
+        );
+    }
+
+    #[test]
+    fn clearing_manual_away_returns_to_present() {
+        let m = MemoryUserPresence::new();
+        m.report_activity();
+        m.set_manual_away(true);
+        m.set_manual_away(false);
+        assert_eq!(
+            UserPresenceSource::snapshot(&m).presence,
+            UserPresence::Present
+        );
+    }
+
+    #[test]
+    fn threshold_is_stored_and_readable() {
+        let m = MemoryUserPresence::new();
+        assert_eq!(m.threshold_secs(), DEFAULT_IDLE_THRESHOLD_SECS);
+        m.set_threshold_secs(10);
+        assert_eq!(m.threshold_secs(), 10);
+    }
+
+    #[test]
+    fn default_threshold_is_ten_minutes() {
+        assert_eq!(DEFAULT_IDLE_THRESHOLD_SECS, 600);
     }
 }

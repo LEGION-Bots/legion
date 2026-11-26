@@ -2792,6 +2792,17 @@ fn main() {
             hotkey_cmds::write_hotkeys,
             // ⭐ 偏好设置（#308 收编 submitMode）—— ~/.legion/preferences.json
             pref_cmds::read_preferences,
+            // ⭐ 用户在场（#155）—— 感知层的输入口 + badge 的读回口
+            //
+            // ⚠️ 五条命令分工：
+            //    3 个写入（activity / visible / manual）—— 前端往 Rust 推事实
+            //    1 个阈值（set_user_idle_threshold）—— 写内存 + 落盘，**一个入口**
+            //    1 个读回（user_presence_state）—— badge 和设置页自检行的唯一数据源
+            agent_cmds::report_user_activity,
+            agent_cmds::set_user_visible,
+            agent_cmds::set_user_manual_away,
+            agent_cmds::set_user_idle_threshold,
+            agent_cmds::user_presence_state,
             pref_cmds::write_preferences,
             // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
             //
