@@ -3606,15 +3606,23 @@ async fn bash_injects_credential_username_into_the_host_segment() {
     );
 }
 
-/// ⭐⭐ **没配 `git_username` ⇒ 子进程里看到的是个假名**（「没配就失败」）。
+/// ⭐⭐ **没配 `git_username` ⇒ 子进程里什么都看不到**（不配就不碰）。
 ///
-/// 为什么这是对的：不注就等于 store 按第一条应答 ⇒ **静默借走别人的凭据**。
-/// 假名在库里必然不存在 ⇒ `git credential fill` 匹配不到 ⇒ push 当场红。
+/// ## 为什么不再是「注一个假名让它失败」
+///
+/// 那是初版写法，被 user 否了：不是每个用户都懂得给 agent 配凭证，
+/// 硬拦截等于把这个功能对大多数机器直接废掉。而且那个红**没有读者** ——
+/// agent 拿到 `Cannot prompt because user interactivity has been disabled`
+/// 看不懂，只会当网络问题重试。
+///
+/// ⇒ 现在的契约：**不注**（按用户环境本来跑）+ result 里 `warnings` 点名。
+/// 两条都断言，少一条就等于只修了半边。
 #[tokio::test]
-async fn bash_injects_a_missing_name_when_username_is_unconfigured() {
+async fn bash_injects_nothing_when_username_is_unconfigured() {
     let (_d, scope) = setup();
     let out = call(
-        &BashTool::new(scope)
+        // 第一次就 clone：下面还要用同一个 scope 跑第二条命令
+        &BashTool::new(scope.clone())
             .with_agent("hemo")
             .with_git_remote_base("http://192.168.0.16:3000"),
         serde_json::json!({
@@ -3622,12 +3630,88 @@ async fn bash_injects_a_missing_name_when_username_is_unconfigured() {
         }),
     )
     .await;
-    assert_eq!(out["exitCode"], 0, "有 base 就必须注一个用户名：{out}");
-    let v = out["stdout"].as_str().unwrap_or("").trim().to_string();
-    assert_eq!(
-        v, "legion-unconfigured-hemo",
-        "没配时要注一个库里必然没有的名字"
+
+    // ① 没注 ⇒ `git config --get` 查不到，exit 非 0（这正是「什么都没碰」的证据）
+    assert_ne!(
+        out["exitCode"], 0,
+        "半配状态下不许注任何 credential 配置：{out}"
     );
+    // ⚠️ 这条命令本身就不在「碰远程」名单里，所以这里**不该**有警告 ——
+    //    跟下一段分开验，别把两件事绑在一条命令上。
+    assert!(
+        out.get("warnings").is_none(),
+        "`git config --get` 不读凭据，不该报警：{out}"
+    );
+
+    // ② 真的 push（在临时目录里 ⇒ 立刻 `not a git repository` 退出，
+    //    不连网、不弹窗）——这时必须点名警告，否则就是退回「静默借人」。
+    let out = call(
+        &BashTool::new(scope.clone())
+            .with_agent("hemo")
+            .with_git_remote_base("http://192.168.0.16:3000"),
+        serde_json::json!({ "command": "git push" }),
+    )
+    .await;
+    let warnings = out["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("没配 + 命令碰 git 远程却没警告，等于静默借人：{out}"));
+    let joined = warnings
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("hemo"), "警告要点名 agent：{joined}");
+    assert!(joined.contains("git_username"), "警告要说缺哪个：{joined}");
+}
+
+/// ⭐ **不碰 git 远程的命令 ⇒ result 里连 `warnings` 字段都不出现**。
+///
+/// 这是「不妨碍 agent bash」的端到端判据：绝大多数命令是 `ls` / `cargo` /
+/// `npm test`，它们不应该凭空多一个字段、多一行黄色噪音。
+#[tokio::test]
+async fn bash_adds_no_warnings_field_for_non_git_commands() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope).with_agent("hemo"),
+        serde_json::json!({ "command": "echo hi" }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "命令本身必须照跑：{out}");
+    assert!(
+        out.get("warnings").is_none(),
+        "不碰 git 的命令不该多出 warnings 字段：{out}"
+    );
+}
+
+/// ⭐ **后台形态同样要警告** —— 两个返回体都得挂，只挂前台等于漏一半。
+#[tokio::test]
+async fn bash_background_warns_when_unconfigured() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope).with_agent("hemo"),
+        serde_json::json!({
+            // 用 `git remote -v` 而不是真 push：这条**也走凭据判定**（`remote`
+            // 在名单里），但不会真去连网、也不会弹任何东西 —— 测试不该有网络依赖。
+            "command": "git remote -v",
+            "background": true,
+            "notify_after_secs": null
+        }),
+    )
+    .await;
+    assert_eq!(out["background"], true, "应该是后台形态：{out}");
+    let warnings = out["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("后台 push 没配也不报警 —— 那是漏一半：{out}"));
+    assert!(
+        warnings
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.contains("hemo")),
+        "后台警告也要点名：{warnings:?}"
+    );
+
+    // ⚠️ 必须收掉这个后台进程 —— 留一个 proc 在表里会污染后面的测试
+    stop_by_id(out["id"].as_str().unwrap_or_default());
 }
 
 /// ⚠️ **负向：没配 `git_remote_base` ⇒ 不许编一个 host 段出来**。

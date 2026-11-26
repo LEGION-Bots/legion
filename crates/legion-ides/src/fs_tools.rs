@@ -1608,13 +1608,15 @@ pub struct BashTool {
     /// 实测（2026-11-26）：`pax` 的邮箱是 `tckm_paxc@…`，登录名是
     /// `tckm.paxc` —— **下划线 vs 点、前缀 vs 全名，两个字符串推不出来**。
     ///
-    /// ## ⚠️ `None` = 「这个 agent 没配」 ⇒ **让它失败，不借人**
+    /// ## ⚠️ `None` = 「这个 agent 没配」 ⇒ **什么都不注入 + result 里警告**
     ///
-    /// 没配时注入一个**库里必然不存在的名字**（[`UNCONFIGURED_USER_PREFIX`]），
-    /// 于是 `git credential fill` 匹配不到 ⇒ push 当场红。
+    /// 不硬拦（煊 11-26 定）：不是每个用户都懂得给 agent 配凭据，把它们本来
+    /// 能用的 git 直接弄红等于废掉这个功能。没配 ⇒ `GIT_CONFIG_*` 一条不注，
+    /// git 照用户环境本来的样子跑；但 push/pull/clone 时
+    /// [`git_credential_warning`] 会在 result 里点名说「你可能借了别人」。
     ///
-    /// 不注入就等于**静默借走别人的凭据** —— 那正是 #848 要治的病，
-    /// 所以「没配」必须是**可见的失败**，不是「按老样子跑」。
+    /// ⚠️ 这意味着**没配的 agent 仍然会借人** —— #848 的那条病仍在，
+    /// 只是从「静默」变成「明说」。可见性交给 result，不交给 exit code。
     git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
     ///
@@ -1636,11 +1638,12 @@ pub struct BashTool {
     /// ⇒ 这里要配**改写后**那个。`profiles/<agent>/mcp/gitea.toml` 里的
     /// `GITEA_HOST` 是**改写前**的，照抄无效。
     ///
-    /// ## ⚠️ 没配则「不注入」，这一格做不到「失败」
+    /// ## ⚠️ 没配则 **整段不注入**（与 `git_username` 同一条规则）
     ///
-    /// 没有 base 就拼不出段名 ⇒ 连「注入假名」都无处可注。
-    /// 这条缺口是**刻意记下来**的，别当成漏写：
-    /// 它意味着「base 没配」的 agent 仍然会借人。见 [`git_identity_env`]。
+    /// 没 base 就拼不出段名 —— 这正好符合「不配就不碰」。
+    /// 注意：这也意味着 `credential.interactive=false` 不注（它不是
+    /// 无条件项），否则就是在用户没委托我们管凭据时改它的交互行为。
+    /// 见 [`git_identity_env`]。
     git_remote_base: Option<String>,
 }
 
@@ -1961,17 +1964,6 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// ⚠️ `None` = **这个 agent 没配过** ⇒ 回落老的 `{agent}@legion.local`。
 /// 那个地址在 Gitea 上没有账号认领（新提交会显示未关联），但它**无害**，
 /// 而且测试里的 `test-agent` 这类假名字靠它才能跑。
-/// ⚠️ 没配 `git_username` 时注入的用户名前缀（#848）。
-///
-/// 它必须是一个**在 credential store 里必然不存在**的名字：
-/// 匹配不到 ⇒ `git credential fill` 失败 ⇒ push 当场红。
-///
-/// ⚠️ 为什么不靠「关交互」实现失败：实测过，**挡不住借人**。
-/// `credential.interactive=false` 只阻止「问用户」，而 store 里有别人的
-/// 那条记录时会**直接应答**，根本不进 prompt —— 结果仍然是 `tckm.er`。
-/// ⇒ 失败只能靠「要一个不存在的名字」。
-const UNCONFIGURED_USER_PREFIX: &str = "legion-unconfigured";
-
 fn git_identity_env(
     agent: &str,
     git_email: Option<&str>,
@@ -1995,29 +1987,59 @@ fn git_identity_env(
 
     // ── ⭐⭐ 凭据（#848）───────────────────────────────────
     //
-    // 为什么要走 `GIT_CONFIG_*` 而不是写 `~/.gitconfig`：
-    // 那是**全机共享一份**（11 个 agent 同一个 Windows 用户），
-    // 写进去就是「谁最后写谁赢」，比不修还糟。
-    // `GIT_CONFIG_*` 是**进程环境块**，天然 per-agent 隔离。
+    // ## 铁律：**不配就不碰**
+    //
+    // 这条线的第一原则不是「拿到谁的凭据」，是**别妨碍 agent 干活**。
+    // 两类用户必须完全无感：
+    //   ① 机器上没有 git、用户也不用 git；
+    //   ② 有 git，但用户不知道要给 agent 配凭据 —— 现实里是大多数。
+    //
+    // ⇒ 只要 `git_username` + `git_remote_base` **没配齐**，就一条
+    //   `GIT_CONFIG_*` 都不注。bash 照跑，git 照用户环境本来的样子走。
+    //   代价：仍然可能借到共享 store 里别人的凭据 —— 那由
+    //   [`git_credential_warning`] 在 **result 里**点出来，**不硬拦**。
+    //
+    // ## ⚠️ 这里推翻过一个版本（2026-11-26，煊否掉）
+    //
+    // 早先的写法是「username 没配 ⇒ 注一个库里必然不存在的假名，
+    // 让 push 当场红」。理由听起来很硬（「可见的失败好过静默借人」）。
+    // 但它错了，错两层：
+    //
+    // · **产品层**：不是每个用户都懂得给 agent 配凭证。硬拦截等于把这个
+    //   功能对大多数机器直接废掉 —— 而他们本来用得好好的。
+    // · **诊断层**：它产生的红**没有读者**。agent 拿到的是
+    //   `fatal: Cannot prompt because user interactivity has been disabled`，
+    //   看不懂，只会当网络问题重试。红出现在没人看得懂的地方 =
+    //   跟绿色没区别。
+    //
+    // ⇒ 可见性交给 **result 里的 warning**，不交给 exit code。
     let mut cfg: Vec<(String, String)> = Vec::new();
-    if let Some(base) = git_remote_base {
-        let user = match git_username {
-            Some(u) => u.to_string(),
-            // ⭐ 「没配就失败」：注一个库里必然没有的名字
-            None => format!("{UNCONFIGURED_USER_PREFIX}-{agent}"),
-        };
+    if let (Some(base), Some(user)) = (git_remote_base, git_username) {
         // ⚠️ 必须是 **host 段**（`credential.<url>.username`），不能是
         //    catch-all（`credential.username`）—— 后者会把 github 一起改掉。
         //    实测：catch-all 使 `https://github.com` 从「拿到 kaluluosi 的
         //    40 字符 token」变成 `fatal: could not read Password for
         //    'https://<名字>@github.com'`。host 段则逐字无影响。
-        cfg.push((format!("credential.{base}.username"), user));
+        cfg.push((format!("credential.{base}.username"), user.to_string()));
+
+        // ⭐ 关交互**只在确实接管了凭据时**才注（两个字段都齐）。
+        //
+        // 它的作用**不是**「实现失败」—— 实测挡不住借人，store 里有别人
+        // 那条记录时会直接应答、根本不进 prompt。它唯一的作用是
+        // **失败时不要弹窗**：配错的 agent 一 push，GCM 会在用户屏幕上
+        // 跳一个要密码的窗口（实测遇到过，那就是一次事故）。
+        //
+        // ⚠️ 半配状态**不注**：那时候我们什么都没接管，凭什么改用户的
+        //    交互行为。宁可它按用户本来的配置弹窗，也不替用户做决定。
+        cfg.push(("credential.interactive".to_string(), "false".to_string()));
     }
-    // ⭐ 总是关交互。作用**不是**「实现失败」（上一段写了它挡不住），
-    //    而是「失败时不要弹窗」：没配 / 配错的 agent 一 push，
-    //    GCM 会直接在用户屏幕上跳个要密码的窗口 —— 实测遇到过。
-    //    ⚠️ 它对 github 无影响（实测 user / len / sha 全一样）。
-    cfg.push(("credential.interactive".to_string(), "false".to_string()));
+
+    // 什么都没配 ⇒ 一个 `GIT_CONFIG_*` 都不注（连 `COUNT` 都不注）。
+    // ⚠️ 别改成「注一个空的 COUNT」—— 那会把父进程可能带着的那组
+    //    `GIT_CONFIG_*` 整组摸掉（`COUNT` 是整组总数，见下）。
+    if cfg.is_empty() {
+        return out;
+    }
 
     // ⚠️ `COUNT` 必须跟 `KEY_n`/`VALUE_n` **一起**注。
     //    丢了 COUNT 整串被当垃圾忽略，静默回落别人（这个口子实测复现过）。
@@ -2146,9 +2168,89 @@ fn git_identity_ops(
     }
 }
 
-/// 把 git 签名注入到一个子进程命令上。
+/// 本 agent 的 git 凭据**没配齐**时，往 result 里塞的一句人话。
 ///
-/// # ⚠️ 任何新的 spawn 点都必须调它
+/// # 为什么是 warning，不是让 push 失败
+///
+/// 煊 11-26 定的口径：**硬拦截不行**。不是每个用户都懂得给 agent 配凭据，
+/// 把他们本来能用的 git 直接弄红，等于把这个功能对大多数机器废掉。
+///
+/// 但「不拦」不等于「不说」：不配就必然可能借到共享 store 里别人的
+/// 凭据（#848 的病根），agent 有权利知道自己正在以别人的身份 push。
+/// ⇒ **能跑，但跑得明白**。
+///
+/// # 什么时候不喷
+///
+/// ⚠️ `command` 看起来不碰 git 远程 ⇒ **一个字都不加**。
+/// 这条是「不妨碍 bash」的落地点：跑 `ls` / `cargo build` / `npm test`
+/// 的 agent 不应该每轮都顶着一条跟它无关的黄色警告（看多了就是背景噪音，
+/// 等于没警告）。只在**真的要 push / pull / clone** 的时候才提醒。
+///
+/// ⚠️ 两个字段齐了 ⇒ 也不喷（已经配了，警告没意义）。
+fn git_credential_warning(
+    agent: Option<&str>,
+    git_username: Option<&str>,
+    git_remote_base: Option<&str>,
+    command: &str,
+) -> Option<String> {
+    let agent = agent?;
+    // 配齐了就没什么可提醒的
+    if git_username.is_some() && git_remote_base.is_some() {
+        return None;
+    }
+    if !looks_like_git_remote_command(command) {
+        return None;
+    }
+    // 缺哪个说哪个 —— 笼统一句「没配」会让 agent 没法转述给用户去配
+    let missing = match (git_username, git_remote_base) {
+        (None, None) => "git_username / git_remote_base 都没配",
+        (None, Some(_)) => "缺 git_username",
+        (Some(_), None) => "缺 git_remote_base",
+        (Some(_), Some(_)) => unreachable!(),
+    };
+    Some(format!(
+        "⚠️ 本 agent（{agent}）的 git 凭据{missing}。这条命令可能借用了本机共享的默认凭据 \
+         —— 也就是说，**提交/推送可能以别人的身份完成**，而本地一点异样都看不出来。\
+         不拦你，命令照跑；但请把这一句转告用户：给这个 agent 配好 git_username 和 \
+         git_remote_base（前者是凭据库里的用户名，不是 Gitea 登录名）。"
+    ))
+}
+
+/// 这条命令看起来会碰 git 的**远程**吗？
+///
+/// ## 为什么不判得更准
+///
+/// 想判准只能真解析 shell（引号、变量、函数、别名、`xargs git`……），
+/// 而 **误报的代价远小于漏报**：多提醒一句只是多一行字，
+/// 漏提醒的代价是继续默默借人。所以这里刻意粗。
+///
+/// ⚠️ 也不能只看 `git` 两个字：`git status` / `git log` / `git diff`
+/// 跟凭据毫无关系，拿它们当触发条件等于每轮都喷。只认真正会走
+/// `git credential` 的那几个子命令。
+fn looks_like_git_remote_command(command: &str) -> bool {
+    // 不含 git 字样的（绝大多数）直接早退 —— 不给下面几个循环白跑
+    if !command.contains("git") {
+        return false;
+    }
+    const REMOTE_SUBCOMMANDS: [&str; 6] = ["push", "pull", "fetch", "clone", "ls-remote", "remote"];
+    command.split_whitespace().any(|token| {
+        REMOTE_SUBCOMMANDS
+            .iter()
+            .any(|sub| token == *sub || token.starts_with(sub))
+    })
+}
+
+/// 把 warning 挂到 result 信封上。
+///
+/// `None` ⇒ **不添字段**（不是添一个空数组）。
+/// 理由：老 agent / 老测试都会读到这个 JSON，凭空多一个 `warnings: []`
+/// 是没必要的形状变化；没话说的时候就当没这个字段。
+fn attach_warnings(mut envelope: serde_json::Value, warnings: &[String]) -> serde_json::Value {
+    if !warnings.is_empty() {
+        envelope["warnings"] = serde_json::json!(warnings);
+    }
+    envelope
+}
 ///
 /// 这个文件里有**两个**往 shell 里 spawn 的地方（后台 `std::process::Command`
 /// / 前台 `tokio::process::Command`），两个都调了。
@@ -2575,7 +2677,20 @@ impl BashTool {
         daemon_drain(stdout_pipe, row.id.clone(), "stdout");
         daemon_drain(stderr_pipe, row.id.clone(), "stderr");
 
-        json!({
+        // ⭐ 后台命令同样要能报「你可能在借人」—— 它跑的是同一条命令。
+        //    异步不是不说的理由，而且后台 push 反而更常见（agent 起一条就不管了，
+        //    等通知回来时才发现「怎么又是别人合进去的」）。
+        let warnings: Vec<String> = git_credential_warning(
+            self.agent.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
+            &row.command,
+        )
+        .into_iter()
+        .collect();
+
+        attach_warnings(
+            json!({
             "background": true,
             // ⭐ agent 后面靠它查输出 / 停掉
             "id": row.id.as_str(),
@@ -2607,7 +2722,9 @@ impl BashTool {
             //    LLM 的训练先验里 sleep 等后台太常见，不说清为什么它照睡。
             "hint": "⭐ **这条命令跑完会主动通知你** —— 平台会插一条消息回对话（带 id 和耗时），你不用等。\n⚠️ **千万别写 `sleep` 去等它**：通知走队列、**要等这一轮结束才进来**，\n你睡多久它都不会来，只是白占时间 —— 起完就去干别的，把这轮正常结束，通知会把你叫醒。\n⭐ **跑太久（默认 600 秒）也会叫你一次** —— 只叫一次，**不会 kill 它**；本来就该常驻的任务加 `notify_after_secs: null` 就别叫。\n输出用 `process_output` 增量取（读了就清），停掉用 `process_stop`。",
             "changed": []
-        })
+        }),
+            &warnings,
+        )
         .to_string()
     }
 }
@@ -2937,27 +3054,41 @@ impl Tool for BashTool {
 
         // ⚠️ 退出码非 0 **不算工具失败**（`grep` 没匹配到就是 1）。
         //    工具失败只有：超时 / 起不了进程 / cwd 不存在。
-        Ok(json!({
-            "exitCode": out.status.code(),
-            "stdout": stdout_t,
-            "stderr": stderr_t,
-            // ⭐ 常驻返回：**agent 事后看到自己用的是哪个 shell**（issue #391）
-            //
-            // 为什么不只在失败时给：agent 在**写**命令之前就该知道该用哪种
-            // 语法 / 路径写法。#385 修的是「踩了」，这个字段修的是「不用踩」。
-            //
-            // ⚠️ 与 `Command::new(&shell_name)` 用**同一个解析**（见上面）。
-            //    提示和执行不一致比没提示更糟 —— 那会让 agent 建立错误认知。
-            "shellHint": legion_core::platform::shell_hint(),
-            "cwd": cwd.display().to_string(),
-            "durationMs": duration_ms,
-            "status": {
-                "truncatedStdout": cut_out,
-                "truncatedStderr": cut_err,
-                "signaled": out.status.code().is_none()
-            },
-            "changed": []
-        })
+        // ⭐ 前台也一样：配不齐就在 result 里说一句，**不拦命令**。
+        //    只在命令真的碰 git 远程时才出现（跑 ls / cargo 的 agent 无感）。
+        let warnings: Vec<String> = git_credential_warning(
+            self.agent.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
+            command,
+        )
+        .into_iter()
+        .collect();
+
+        Ok(attach_warnings(
+            json!({
+                "exitCode": out.status.code(),
+                "stdout": stdout_t,
+                "stderr": stderr_t,
+                // ⭐ 常驻返回：**agent 事后看到自己用的是哪个 shell**（issue #391）
+                //
+                // 为什么不只在失败时给：agent 在**写**命令之前就该知道该用哪种
+                // 语法 / 路径写法。#385 修的是「踩了」，这个字段修的是「不用踩」。
+                //
+                // ⚠️ 与 `Command::new(&shell_name)` 用**同一个解析**（见上面）。
+                //    提示和执行不一致比没提示更糟 —— 那会让 agent 建立错误认知。
+                "shellHint": legion_core::platform::shell_hint(),
+                "cwd": cwd.display().to_string(),
+                "durationMs": duration_ms,
+                "status": {
+                    "truncatedStdout": cut_out,
+                    "truncatedStderr": cut_err,
+                    "signaled": out.status.code().is_none()
+                },
+                "changed": []
+            }),
+            &warnings,
+        )
         .to_string())
     }
 }
@@ -3040,7 +3171,7 @@ pub fn scoped_tools_for(scope: FsScope, git: GitIdentity<'_>) -> Vec<Arc<dyn Too
 
 #[cfg(test)]
 mod git_identity_ops_tests {
-    use super::{git_identity_ops, EnvOp, UNCONFIGURED_USER_PREFIX};
+    use super::{git_identity_ops, EnvOp};
 
     /// 只取签名那 4 条（把 `GIT_CONFIG_*` 滤掉）—— 老测试的判据。
     fn sig_ops(ops: &[EnvOp]) -> Vec<EnvOp> {
@@ -3267,64 +3398,174 @@ mod git_identity_ops_tests {
                 assert_ne!(k, "credential.username");
                 assert_ne!(k, "credential.helper");
             }
+            // ⚠️ 反空转：上面那些 `assert_ne!` 在「什么都没注」时 тоже 全绿，
+            //    所以这里必须分开说两句，而不是笼统一句「非空」。
+            //    （11-26 改了行为：半配不再注假名，所以这个分支从「全注」
+            //    变成「注 / 不注」两种，正好把新规则也锁住。）
+            if user.is_some() && base.is_some() {
+                assert!(
+                    !cfg_keys(&ops).is_empty(),
+                    "配齐时必须真的注入，否则上面的负向断言就是空转"
+                );
+            } else {
+                assert!(
+                    cfg_keys(&ops).is_empty(),
+                    "半配 / 没配时一条都不许注（user={user:?}, base={base:?}）—— \
+                     不配就不碰，这是「不妨碍 bash」的底线"
+                );
+            }
+        }
+    }
+
+    /// ⭐ **配置齐了 ⇒ 一句废话都不说**。
+    #[test]
+    fn warning_is_silent_when_fully_configured() {
+        let w = super::git_credential_warning(
+            Some("pax"),
+            Some("tckm.paxc"),
+            Some(BASE),
+            "git push origin main",
+        );
+        assert_eq!(w, None, "配齐了还喷，就是刷屏噪音");
+    }
+
+    /// ⭐ **没配 + 真的 push ⇒ 必须说，而且要说清缺哪个**。
+    #[test]
+    fn warning_fires_on_push_when_unconfigured() {
+        let cases = [
+            (None, None, "git_username / git_remote_base 都没配"),
+            (None, Some(BASE), "缺 git_username"),
+            (Some("tckm.paxc"), None, "缺 git_remote_base"),
+        ];
+        for (user, base, expect) in cases {
+            let w = super::git_credential_warning(Some("hemo"), user, base, "git push origin main")
+                .unwrap_or_else(|| panic!("没配 + push 必须警告（user={user:?}, base={base:?}）"));
+            assert!(w.contains(expect), "警告要说清缺什么，实际：{w}");
+            // ⚠️ 必须点名 agent —— 不然 agent 不知道这条是不是在说它
+            assert!(w.contains("hemo"), "警告要点名是哪个 agent：{w}");
+            // ⚠️ 必须给出可执行的下一步，不然「知道了」也没用
             assert!(
-                !cfg_keys(&ops).is_empty(),
-                "这个用例必须真的注入了东西，否则本断言就是空转"
+                w.contains("git_username") && w.contains("git_remote_base"),
+                "要告诉 agent 该让用户配什么：{w}"
             );
         }
     }
 
-    /// ⭐⭐ **没配 username ⇒ 注入一个库里必然不存在的名字（没配就失败）**。
+    /// ⭐⭐ **不碰 git 的命令 ⇒ 一个字都不能多**。
     ///
-    /// 为什么必须这样：`credential.interactive=false` **挡不住借人** ——
-    /// 实测它只阻止「问用户」，而 store 里有别人的记录时会**直接应答**，
-    /// 根本不进 prompt，结果仍然是 `tckm.er`。
-    /// ⇒ 失败只能靠「要一个不存在的名字」。
+    /// 这条就是「不能妨碍 agent bash」的判据：跑 `ls` / `cargo build` /
+    /// `npm test` 的 agent 不应该每轮都顶着一条跟它无关的黄色警告。
     #[test]
-    fn unconfigured_username_is_injected_as_a_missing_name() {
-        let ops = git_identity_ops(Some("hemo"), None, None, Some(BASE), 0);
-        let key = format!("credential.{BASE}.username");
-        let v = cfg_get(&ops, &key).expect("有 base 就必须注一个用户名，哪怕是个假的");
-        assert_eq!(v, format!("{UNCONFIGURED_USER_PREFIX}-hemo"));
-        assert!(
-            !v.starts_with("tckm") && !v.contains('@'),
-            "假名不能长得像真账号，否则将来真被人用了就变静默借人"
+    fn warning_is_silent_for_non_git_commands() {
+        for cmd in [
+            "ls -la",
+            "cargo build --release",
+            "npm test",
+            "cat README.md",
+            // ⚠️ 带 git 字样但不碰远程 —— 也是零噪音
+            "git status",
+            "git log --oneline -5",
+            "git diff HEAD~1",
+            "git commit -m 'wip'",
+        ] {
+            assert_eq!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd),
+                None,
+                "`{cmd}` 不该触发凭据警告（它是噪音，不是信息）"
+            );
+        }
+    }
+
+    /// ⭐ 没 agent（测试 / 探针路径）⇒ 不喷（不知道说谁）。
+    #[test]
+    fn warning_is_silent_without_agent() {
+        assert_eq!(
+            super::git_credential_warning(None, None, None, "git push"),
+            None
         );
     }
 
-    /// ⚠️ **没配 base ⇒ 拼不出段名 ⇒ 什么都不能注**（已知缺口，刻意记下）。
-    ///
-    /// 这一格做不到「失败」：没有段名就连「注假名」都无处可注。
-    /// 断言它至少**不诈**——不编一个假 host 出来。
+    /// 认识所有真正会走 `git credential` 的子命令。
     #[test]
-    fn missing_base_injects_no_credential_username() {
+    fn warning_covers_all_credential_subcommands() {
+        for cmd in [
+            "git push",
+            "git pull --rebase",
+            "git fetch origin",
+            "git clone https://x/y.git",
+            "git ls-remote origin",
+            "git remote -v",
+        ] {
+            assert!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd).is_some(),
+                "`{cmd}` 会读凭据，漏了就是静默借人"
+            );
+        }
+    }
+
+    /// ⭐ **没配 username ⇒ 一个 `credential.*.username` 都不注**（不硬拦）。
+    ///
+    /// 煊 11-26 定的口径：不是每个用户都懂得给 agent 配凭据，硬拦截
+    /// 等于把这个功能对大多数机器废掉。代价是仍然会借人 —— 但 push/pull
+    /// 时 [`super::git_credential_warning`] 会在 result 里明说。
+    ///
+    /// ⚠️ 反向断言：必须真的**没有** `credential.<base>.username`。
+    /// 如果哪天有人把「注假名」加回来，这条会红。
+    #[test]
+    fn unconfigured_username_injects_nothing_at_all() {
+        let ops = git_identity_ops(Some("hemo"), None, None, Some(BASE), 0);
+        let key = format!("credential.{BASE}.username");
+        assert_eq!(
+            cfg_get(&ops, &key),
+            None,
+            "没配 username 时不许注任何东西（含假名）—— 那不是「不配置」，是「替你失败」"
+        );
+        assert!(
+            cfg_get(&ops, "GIT_CONFIG_COUNT").is_none(),
+            "半配状态连 COUNT 都不该出现，否则就是在动用户环境"
+        );
+    }
+
+    /// ⚠️ **没配 base ⇒ 拼不出段名 ⇒ 整段都不注**（含 interactive）。
+    ///
+    /// 这一格是「不妨碍 bash」最硬的一条：什么字段都没配的机器
+    /// （包括装了没什么都不懂的用户的机器），环境里**多一个变量都不能有**。
+    #[test]
+    fn missing_base_injects_no_credential_config_at_all() {
         let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), None, 0);
         for k in cfg_keys(&ops) {
             assert!(
-                !k.starts_with("credential.") || k == "credential.interactive",
-                "没 base 时不许编一个 host 段：{k}"
+                !k.starts_with("credential.") && !k.starts_with("GIT_CONFIG_KEY"),
+                "没 base 时一条 `credential.*` / `GIT_CONFIG_KEY_*` 都不许有：{k}"
             );
         }
-        assert!(cfg_keys(&ops).iter().any(|k| k == "credential.interactive"));
+        assert!(
+            cfg_get(&ops, "credential.interactive").is_none(),
+            "我们没接管凭据，就没资格改用户的交互行为"
+        );
+        assert!(cfg_get(&ops, "GIT_CONFIG_COUNT").is_none());
     }
 
-    /// ⭐ **总是关交互** —— 作用不是「实现失败」，是「失败时不要弹窗」。
+    /// ⭐ **关交互只在两个字段都齐时才注**。
     ///
-    /// 2026-11-26 真机：探针往凭据链里塞了个不存在的用户名，GCM 直接
-    /// 在用户屏幕上弹了个要密码的窗口。没配 / 配错的 agent 一 push 就重演。
+    /// 作用不是「实现失败」（挡不住借人，store 直接应答），是
+    /// 「失败时不要弹窗」—— 配错的 agent 一 push，GCM 会在用户屏幕上
+    /// 弹要密码的窗口（2026-11-26 真机遇到过）。
+    ///
+    /// ⚠️ **半配不注**：那时候我们什么都没接管，凭什么改用户的交互行为。
     #[test]
-    fn interactive_is_always_disabled() {
-        for (user, base) in [
-            (Some("tckm.paxc"), Some(BASE)),
-            (None, Some(BASE)),
-            (Some("tckm.paxc"), None),
-            (None, None),
-        ] {
+    fn interactive_is_disabled_only_when_fully_configured() {
+        // 齐 ⇒ 注
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), 0);
+        assert_eq!(cfg_get(&ops, "credential.interactive"), Some("false"));
+
+        // 半配 / 全空 ⇒ 一律不注
+        for (user, base) in [(None, Some(BASE)), (Some("tckm.paxc"), None), (None, None)] {
             let ops = git_identity_ops(Some("pax"), None, user, base, 0);
             assert_eq!(
                 cfg_get(&ops, "credential.interactive"),
-                Some("false"),
-                "不关交互 ⇒ 没配的 agent 会直接在用户屏幕上弹窗"
+                None,
+                "没委托我们管凭据就不许改交互行为（user={user:?}, base={base:?}）"
             );
         }
     }
