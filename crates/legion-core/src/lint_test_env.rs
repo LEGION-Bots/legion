@@ -42,7 +42,13 @@
 //! - **变量名不是字面量、也不是同文件 `const`** 的写入点（跨文件常量 / `format!` 拼的 /
 //!   函数返回的）**扫不出名字**。这种不进白名单，而是计进「未判定」并由
 //!   [`扫描器必须能判定绝大多数写入点`] 兜住 —— 判据是「未判定必须为 0」。
-//! - `env::vars()` 这类**遍历**读取不被识别（只认 `var` / `var_os` 这种点名读）。
+//! - **遍历读**（`env::vars()` / `vars_os()`）一次读出全部变量，闸门没法从里面得到变量名 ——
+//!   所以**不猜，改成登记**：每个遍历点必须进 [`TRAVERSAL_READS`]，并写明它按什么前缀
+//!   收窄。前缀从代码里的 `const` **现算**（不抄值：抄了就会和代码漂开）。
+//!   后果两件：没登记的遍历点 ⇒ [`遍历读必须逐点登记`] 红；登记了 ⇒ 以该前缀开头的
+//!   测试写入**直接算违规**，哪怕没人 `env::var` 点名读它。
+//!   ⚠️ 登记要求「一定有前缀收窄」。真出现不过滤的遍历读（= 能读到一切），
+//!   登记不出来就红 —— 那时该改的是那段生产代码，不是闸门。
 //! - **跨 crate** 的污染不存在（各自一个进程），所以按 crate 分组算。
 //! - 本文件自身不参与扫描（下面的 `FIXTURE_*` 常量是给自检用的样本，
 //!   不排除的话会被自己抓成违规）。
@@ -53,6 +59,10 @@
 //!   把变量名写成 `SETVAR_PROBE` 之类的占位，或者进白名单说明理由。
 //!   这条负向验证过：把 [`self_rel_path`] 改成指向一个不存在的路径 ⇒
 //!   闸门立刻红，报的正是本文件 `FIXTURE_*` 里那 5 处。
+//! - 同理，字符串里出现的 `::vars()` 也会被算成一个**遍历读点** ⇒ 会要求你登记。
+//!   方向是保守的（多扫 ≠ 漏扫），但它确实是个假红源头；真撞上就把字符串拆开写。
+//! - 前缀匹配是 `starts_with`：`MISE_` 能盖住 `MISE_DATA_DIR`，盖不住 `X_MISE_`。
+//!   这条只能靠「前缀写对」保证，推不出来 —— 登记里的 `why` 就是给人看这个的。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -203,6 +213,40 @@ const EXEMPT: &[(&str, &str, &str)] = &[(
      所以它不再泄漏给后面的测试。把 `resolve_base_url` 拆成显式传参可以彻底躲开这个豁免，
      但那是另一个重构，不塞进 #1015。",
 )];
+
+/// 遍历读（`env::vars()` / `env::vars_os()`）的**登记表**。
+///
+/// 为什么不是「扫出来自动判」：遍历读返回的是 `(String, String)` 的迭代器，
+/// 静态拿不到变量名。能自动判的只有「它在哪」和「它按什么前缀收窄」——
+/// 而「它到底能看见哪些变量」只有写那段代码的人知道。
+///
+/// 所以这里把「不知道」变成一个**必须显式声明的事实**，并且两头都会红：
+/// 多了（文件里没遍历读了）红，少了（新遍历点没登记）红。
+struct TraversalRead {
+    /// 仓库相对路径。
+    file: &'static str,
+    /// 前缀列表从哪个 `const` 取。
+    ///
+    /// ⚠️ **不抄值**：把 `["MISE_", "IDES_"]` 抄在这里，代码改了这边不会红，
+    /// 而它红了也没人知道该改哪边（同一事实两处定义）。现算就不会漂：
+    /// `const` 改名 / 清空 / 挪走 ⇒ [`遍历读必须逐点登记`] 立刻红。
+    prefix_const: &'static str,
+    /// 为什么这个遍历点不会造成「测试写坏别人」：写清楚它看见什么、看不见什么。
+    why: &'static str,
+}
+
+const TRAVERSAL_READS: &[TraversalRead] = &[TraversalRead {
+    file: "crates/legion-core/src/spawn.rs",
+    prefix_const: "HOST_INJECTED_ENV_PREFIXES",
+    why: "只用于「剔除宿主 app 注入的变量」：`for (k, _) in std::env::vars()` 后只对
+           `MISE_` / `IDES_` 前缀调 `env_remove`，不把值带出去也不落盘。
+           所以它能«看见»的写入只有这两个前缀下的变量 —— 而它们里唯一被测试写的是
+           `tests/spawn_path_e2e.rs` 的 `MISE_DATA_DIR` / `IDES_HOME`，那个文件只有
+           一个 `#[test]`（文件头写着：拆成三个 ⇒ 8 次跑 2 次红），整份被「单测试 ⇒
+           天然串行」放行，且它是**独立 test binary**，与本 crate 的 lib 测试不同进程。
+           一旦那个文件加第二个测试，这两处写入就会变成违规 —— 那是对的，到时就该
+           把它们改掉，而不是把这条登记改宽。",
+}];
 
 /// 每个 crate 至少该被扫到多少个 `.rs`（抓「整块漏读」）。
 ///
@@ -481,6 +525,72 @@ fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
 // ============================================================================
 // 收集
 // ============================================================================
+/// 一个文件里所有**遍历读**的行号（`::vars()` / `::vars_os()`）。
+///
+/// 为什么要单独列：这种读**拿不到变量名**，但它能看见的变量比任何一个点名读都多 ——
+/// 正是闸门最容易被它绕过的地方（review #1038 的 er 提的 ②）。
+///
+/// 只认带 `::` 的形式（`std::env::vars()` / `env::vars_os()`）：`foo.vars()` 那种
+/// 跟进程环境没关系，拿它当遍历读只会造假红。
+fn traversal_sites(masked: &str) -> Vec<usize> {
+    masked
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains("::vars()") || l.contains("::vars_os()"))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// 把 `const NAME: &[&str] = &["A", "B"];` 里的 **字面量列表**取出来。
+///
+/// 只认同一行 / 同一个 `;` 之前的声明。取不到（改名、改成函数返回、挪到别的文件）
+/// 就返回 `None` —— 调用方把它当**登记失效**报红，不要猜一个默认值。
+fn str_slice_const(masked: &str, name: &str) -> Option<Vec<String>> {
+    let needle = format!("const {name}");
+    // ⚠️ 必须要求**名字边界**：`find("const NAME")` 会命中 `const NAME_RENAMED`，
+    // 于是「把常量改名」这种改动它照样能解析出旧值 —— 闸门看着有牙，实际
+    // 已经和代码漂开了。（验 N2 时现场拓到的：注入 `_RENAMED` 之后仍然绿。）
+    let at = {
+        let mut found = None;
+        let mut from = 0usize;
+        while let Some(i) = masked[from..].find(&needle) {
+            let p = from + i;
+            let next = masked[p + needle.len()..].chars().next();
+            if !next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                found = Some(p);
+                break;
+            }
+            from = p + needle.len();
+        }
+        found?
+    };
+    let decl = &masked[at..];
+    let decl = &decl[..decl.find(';')?];
+
+    let mut out = Vec::new();
+    // 按 `"` 切开之后，偶数位是「引号之间」，奇数位是「一对引号之间」。
+    // 用 `chunks(2)` 而不是 `while let Some(x) = it.next()`：后者 clippy 会报
+    // `while_let_on_iterator`（CI 是 `-D warnings`）。
+    for pair in decl.split('"').skip(1).collect::<Vec<_>>().chunks(2) {
+        if pair.len() == 2 {
+            out.push(pair[0].to_string());
+        }
+    }
+    Some(out)
+}
+
+/// 一个写入点是不是违规 —— **这条判定只有这一处**。
+///
+/// 两个来源：
+/// 1. 变量名被**点名读**（`env::var` / `var_os`）；
+/// 2. 变量名命中某个**已登记的遍历读**的前缀 —— 没人点名读它，但遍历会看见它。
+///
+/// ⚠️ 第 2 条就是 review #1038 的 ②：只做第 1 条时，
+/// `set_var("MISE_DATA_DIR", …)` 在全部闸门测试下**全绿**（没人按名读它），
+/// 而生产代码的 `for (k, _) in std::env::vars()` 明明看得见它。
+fn is_violation(var: &str, reads: &BTreeSet<String>, prefixes: &[String]) -> bool {
+    reads.contains(var) || prefixes.iter().any(|p| var.starts_with(p.as_str()))
+}
 
 /// `crates/` 下每个 crate 的 `.rs`，`(crate 名, 文件表)`。
 ///
@@ -541,6 +651,10 @@ struct Report {
     violations: Vec<(String, String, String, String)>,
     /// 判不出变量名的写入点：`(crate, file:line, 原文)`。
     unjudged: Vec<(String, String, String)>,
+    /// 遍历读登记出问题：`(crate, file:line, 说明)`。
+    ///
+    /// 三类：新遍历点没登记 / 登记的 `const` 取不到 / 登记的遍历点已经不存在。
+    traversal_problems: Vec<(String, String, String)>,
 }
 
 fn scan() -> Report {
@@ -557,6 +671,8 @@ fn scan() -> Report {
 /// ⇒ 合并成一个函数，用参数开关。
 fn scan_with(ignore_exempt: bool) -> Report {
     let mut report = Report::default();
+    // 已经碰到过的**已登记**遍历点（用于「登记了但现在没了」的反向检）。
+    let mut seen_registered: BTreeSet<&'static str> = BTreeSet::new();
 
     for (crate_name, files) in crate_files() {
         report.per_crate.push((crate_name.clone(), files.len()));
@@ -564,6 +680,8 @@ fn scan_with(ignore_exempt: bool) -> Report {
         // 第一遍：本 crate 的**全部**读点（生产 + 测试都算 —— 同一个 binary）。
         let mut parsed = Vec::with_capacity(files.len());
         let mut reads: BTreeSet<String> = BTreeSet::new();
+        // 本 crate 里的遍历读点：`(file, line)`。
+        let mut traversal: Vec<(String, usize)> = Vec::new();
         for path in &files {
             let rel_path = rel(path);
             if rel_path == self_rel_path() {
@@ -575,17 +693,72 @@ fn scan_with(ignore_exempt: bool) -> Report {
                     reads.insert(v);
                 }
             }
+            for line in traversal_sites(&masked) {
+                traversal.push((rel_path.clone(), line));
+            }
             parsed.push((rel_path, masked));
         }
 
+        // 第一遍半：遍历读**逐点登记**。前缀从代码里的 `const` 现算，不抄值。
+        //
+        // 没登记的遍历点、或登记的 `const` 取不到 ⇒ 进 `traversal_problems`（
+        // 由 [`遍历读必须逐点登记`] 报红）。**不静默忽略**：看不见的读点
+        // 比「没有读点」危险得多。
+        let mut prefixes: Vec<String> = Vec::new();
+        for (file, line) in &traversal {
+            let Some(entry) = TRAVERSAL_READS.iter().find(|t| t.file == file.as_str()) else {
+                report.traversal_problems.push((
+                    crate_name.clone(),
+                    format!("{file}:{line}"),
+                    "本 crate 有 `env::vars()` / `vars_os()` 遍历读，但没在 `TRAVERSAL_READS`\
+                     里登记 —— 闸门看不见它到底能读到哪些变量"
+                        .to_string(),
+                ));
+                continue;
+            };
+            seen_registered.insert(entry.file);
+
+            // 同一个文件多处遍历读只报一次。
+            if prefixes
+                .iter()
+                .any(|p| p == &format!("#{}#{}", entry.file, entry.prefix_const))
+            {
+                continue;
+            }
+            let resolved = parsed
+                .iter()
+                .find(|(f, _)| f == file)
+                .and_then(|(_, m)| str_slice_const(m, entry.prefix_const));
+            match resolved {
+                Some(list) if !list.is_empty() => {
+                    // 打一个哨兵（ `#file#const`）防止重复扩展同一份前缀。
+                    prefixes.push(format!("#{}#{}", entry.file, entry.prefix_const));
+                    prefixes.extend(list);
+                }
+                _ => report.traversal_problems.push((
+                    crate_name.clone(),
+                    format!("{file}:{line}"),
+                    format!(
+                        "登记里说前缀取 `{}`，但在 `{file}` 里取不到它（改名 / 删了 / 挪走了）\
+                         —— 这条登记已经和代码漂开了，闸门不知道该把哪些写入算违规",
+                        entry.prefix_const
+                    ),
+                )),
+            }
+        }
+        // 哨兵去掉：`is_violation` 只该看真前缀（哨兵以 `#` 开头，匹配不上任何
+        // 合法环境变量名，但留着会让报错信息变脏）。
+        prefixes.retain(|p| !p.starts_with('#'));
+
         // 第二遍：测试区的写入点。名字解析不出来就进「未判定」，不静默忽略。
+        //
+        // 例外：集成测试文件 = **独立进程**，只要里面只有一个测试项就天然串行，
+        // 谁也污染不到 —— 那正是 `spawn_path_e2e.rs` 2026-11-05 学到的做法
+        // （它文件头写着「拆成三个测试 ⇒ 8 次跑 2 次红 ⇒ 合成一个」）。
+        //
+        // ⇒ 闸门把那条教训变成**可执行的东西**：再给它加第二个测试，
+        // 这里立刻红，不用等 CI 偶发。
         for (rel_path, masked) in &parsed {
-            // 集成测试文件 = **独立进程**。只要里面只有一个 `#[test]`，就天然串行，
-            // 谁也污染不到 —— 那正是 `spawn_path_e2e.rs` 2026-11-05 学到的做法
-            // （它文件头写着「拆成三个测试 ⇒ 8 次跑 2 次红 ⇒ 合成一个」）。
-            //
-            // ⇒ 闸门把那条教训变成**可执行的东西**：再给它加第二个 `#[test]`，
-            // 这里立刻红，不用等 CI 偶发。
             if rel_path.contains("/tests/") && test_count(masked) <= 1 {
                 continue;
             }
@@ -598,7 +771,9 @@ fn scan_with(ignore_exempt: bool) -> Report {
                     ));
                     continue;
                 };
-                if reads.contains(&var) && (ignore_exempt || !exempted(&w.file, &var)) {
+                if is_violation(&var, &reads, &prefixes)
+                    && (ignore_exempt || !exempted(&w.file, &var))
+                {
                     report.violations.push((
                         crate_name.clone(),
                         format!("{}:{}", w.file, w.line),
@@ -607,6 +782,19 @@ fn scan_with(ignore_exempt: bool) -> Report {
                     ));
                 }
             }
+        }
+    }
+
+    // 全局：登记的遍历点必须**还在**。少一个说明代码改了，这条登记该重写而不是留着。
+    for t in TRAVERSAL_READS {
+        if !seen_registered.contains(t.file) {
+            report.traversal_problems.push((
+                "<全仓>".to_string(),
+                t.file.to_string(),
+                "`TRAVERSAL_READS` 里登记了这个遍历点，但现在那里**没有** `env::vars()` /\
+                 `vars_os()`（或者文件不在了）—— 删掉这条登记，它已经在遮东西了"
+                    .to_string(),
+            ));
         }
     }
 
@@ -983,5 +1171,125 @@ fn d() {}
     assert!(
         test_count(&masked) > 1,
         "这个文件有 4 个测试，绝不能被当成「单测试 ⇒ 天然串行」而整份跳过"
+    );
+}
+
+/// ⭐ **遍历读必须逐点登记**（review #1038 的 ②）。
+///
+/// 遍历读（`env::vars()`）一次拿到全部变量，闸门没法从里面得到名字。三种情况都要红：
+/// 新遍历点没登记 / 登记的 `const` 取不到 / 登记的遍历点已经不存在。
+///
+/// 为什么不能「只做点名读就够了」：`set_var("MISE_DATA_DIR", …)` 没人 `env::var` 读它，
+/// 但生产代码的 `for (k, _) in std::env::vars()` 明明看得见 —— 那正是「闸门静默失明」。
+#[test]
+fn 遍历读必须逐点登记() {
+    for t in TRAVERSAL_READS {
+        assert!(
+            t.why.trim().len() >= 10,
+            "`TRAVERSAL_READS` 每条登记都要写清「它看得见什么、看不见什么」，`{}` 没写",
+            t.file
+        );
+    }
+
+    let r = scan();
+    assert!(
+        r.traversal_problems.is_empty(),
+        "遍历读登记有问题（{} 条）：\n{}",
+        r.traversal_problems.len(),
+        r.traversal_problems
+            .iter()
+            .map(|(c, at, why)| format!("  · [{c}] {at}\n      {why}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// 判据的**可执行样本**：前缀命中的写入要算违规，不命中的不算。
+///
+/// 这条不调用 [`scan`]（那扫的是真仓库），而是直接用同一份 [`is_violation`] ——
+/// 判定只有一处实现，样本才不会验到一个「已经漂开的影子判据」。
+#[test]
+fn 遍历读登记的前缀能兜住写入() {
+    let src = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        std::env::set_var("MISE_DATA_DIR", "/injected");
+        std::env::set_var("LEGION_TEST_ONLY_NOBODY_READS", "1");
+    }
+}
+
+pub fn probe() {
+    for (k, _) in std::env::vars() {
+        if is_host_injected_env(&k) {}
+    }
+}
+"#;
+    let masked = strip_comments(src);
+
+    // 装置自检：这份样本里确实有 1 个遍历点、2 个写入点。
+    assert_eq!(
+        traversal_sites(&masked).len(),
+        1,
+        "样本里应当只有 1 个遍历读"
+    );
+    let writes = writes_in("crates/x/tests/fixture.rs", &masked);
+    assert_eq!(writes.len(), 2, "样本里应当有 2 个写入点");
+
+    let reads: BTreeSet<String> = BTreeSet::new(); // 没有任何点名读
+    let prefixes = vec!["MISE_".to_string(), "IDES_".to_string()];
+
+    let hit: Vec<_> = writes
+        .iter()
+        .filter_map(|w| w.var.as_deref())
+        .filter(|v| is_violation(v, &reads, &prefixes))
+        .collect();
+    assert_eq!(
+        hit,
+        vec!["MISE_DATA_DIR"],
+        "只有前缀命中的那个该算违规（`LEGION_TEST_*` 没人读、也不在前缀里）"
+    );
+
+    // 负向：前缀为空时，这处写入就**看不见**了 —— 这就是 ② 原来的形态。
+    let none: Vec<_> = writes
+        .iter()
+        .filter_map(|w| w.var.as_deref())
+        .filter(|v| is_violation(v, &reads, &[]))
+        .collect();
+    assert!(
+        none.is_empty(),
+        "对照组：不给前缀时应当一处都抓不到（说明上面的命中确实来自前缀那一条），实际：{none:?}"
+    );
+}
+
+/// `str_slice_const` 要能把前缀**现算**出来，而不是靠人抄。
+#[test]
+fn 前缀从代码里的常量现算() {
+    let src = r#"
+const HOST_INJECTED_ENV_PREFIXES: &[&str] = &["MISE_", "IDES_"];
+"#;
+    let got = str_slice_const(&strip_comments(src), "HOST_INJECTED_ENV_PREFIXES");
+    assert_eq!(
+        got,
+        Some(vec!["MISE_".to_string(), "IDES_".to_string()]),
+        "要按字面量顺序取出前缀列表"
+    );
+
+    // 常量改名 ⇒ 取不到，调用方必须据此报红（不许猜默认值）。
+    assert_eq!(str_slice_const(&strip_comments(src), "RENAMED"), None);
+
+    // ⭐ 名字**边界**：`NAME_RENAMED` 不能被当成 `NAME` 的子串命中。
+    //
+    // 这条是验 N2 时现场拓到的：第一版用 `find("const NAME")`，把常量改名成
+    // `NAME_RENAMED` 之后**仍然能解析出旧值** ⇒ 闸门看着有牙，实际已经和代码漂开了，
+    // 而且它绿的形态和「一切正常」一模一样。
+    let renamed = r#"
+const HOST_INJECTED_ENV_PREFIXES_RENAMED: &[&str] = &["MISE_", "IDES_"];
+"#;
+    assert_eq!(
+        str_slice_const(&strip_comments(renamed), "HOST_INJECTED_ENV_PREFIXES"),
+        None,
+        "改名后不能靠子串命中旧名 —— 那会让「登记和代码漂开」永远不红"
     );
 }
