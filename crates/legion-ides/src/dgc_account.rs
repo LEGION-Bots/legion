@@ -2766,6 +2766,27 @@ mod tests {
 
     #[test]
     fn 没配_base_url_时报_no_base_url_而不是默认打到某个地址() {
+        // ⚠️ 这条要**真的清掉**进程环境里的 `DGC_BASE_URL` —— 否则验不到「没配」。
+        //
+        // 2026-11-26 补了两道（#1015 挖出来的）：
+        //
+        // 1. **拿 crate 级串行锁** —— 原来没有。同一 binary 里其它测试也读/写
+        //    这个变量，不拿锁就是「我能看到你、你看不到我」。
+        // 2. **用 drop guard 恢复原值** —— 原来一句裸 `remove_var` 就没了：
+        //    删掉就不管，后面读到它的测试会得到另一个结果（隐形耦合，重跑就绿）。
+        let _g = serial();
+
+        struct RestoreBaseUrl(Option<String>);
+        impl Drop for RestoreBaseUrl {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var(BASE_URL_ENV, v),
+                    None => std::env::remove_var(BASE_URL_ENV),
+                }
+            }
+        }
+        let _restore = RestoreBaseUrl(std::env::var(BASE_URL_ENV).ok());
+
         // ⚠️ 默认一个地址是危险的：dev 请求会静默打到生产。
         std::env::remove_var(BASE_URL_ENV);
 
