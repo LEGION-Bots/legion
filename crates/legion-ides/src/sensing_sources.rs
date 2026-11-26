@@ -260,6 +260,9 @@ mod tests {
             effort: None,
             // 2026-11-25：加了 git_email（提交签名用，跟 effort 同属「用户偏好」层）
             git_email: None,
+            // 2026-11-26：加了 #848 的两个凭据字段（跟 git_email 同一层）
+            git_username: None,
+            git_remote_base: None,
         }
     }
 

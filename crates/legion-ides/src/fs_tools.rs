@@ -1596,6 +1596,55 @@ pub struct BashTool {
     /// 而且邮箱是**外部系统的事实**（Gitea 里那行 `is_activated=1`），
     /// 不是从路径推得出来的东西。
     git_email: Option<String>,
+    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    ///
+    /// ## 跟 `git_email` 是两件事，别合并
+    ///
+    /// | | 用途 | 谁消费 |
+    /// |---|---|---|
+    /// | `git_email` | **提交签名**（`%ae` / `%ce`） | git 本身 |
+    /// | `git_username` | **凭据查表**（`git credential fill` 的 username 字段） | credential store |
+    ///
+    /// 实测（2026-11-26）：`pax` 的邮箱是 `tckm_paxc@…`，登录名是
+    /// `tckm.paxc` —— **下划线 vs 点、前缀 vs 全名，两个字符串推不出来**。
+    ///
+    /// ## ⚠️ `None` = 「这个 agent 没配」 ⇒ **什么都不注入 + result 里警告**
+    ///
+    /// 不硬拦（煊 11-26 定）：不是每个用户都懂得给 agent 配凭据，把它们本来
+    /// 能用的 git 直接弄红等于废掉这个功能。没配 ⇒ `GIT_CONFIG_*` 一条不注，
+    /// git 照用户环境本来的样子跑；但 push/pull/clone 时
+    /// [`git_credential_warning`] 会在 result 里点名说「你可能借了别人」。
+    ///
+    /// ⚠️ 这意味着**没配的 agent 仍然会借人** —— #848 的那条病仍在，
+    /// 只是从「静默」变成「明说」。可见性交给 result，不交给 exit code。
+    git_username: Option<String>,
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
+    ///
+    /// ## 为什么必须有它（不能省成一个 catch-all）
+    ///
+    /// 试过 `credential.username = X`（不带 host 段），**硬否决**：
+    /// 它会把 github 也一起改掉，实测 `git credential fill` 对
+    /// `https://github.com` 从「拿到 kaluluosi 的 40 字符 token」变成
+    /// `fatal: could not read Password for 'https://<假名>@github.com'`。
+    ///
+    /// 带 host 段则逐字无影响（github 侧 user / len / sha 全一样）。
+    ///
+    /// ## ⚠️ 它必须是 **git 改写之后**的地址
+    ///
+    /// `~/.gitconfig` 里有 `url."http://192.168.0.16:3000/".insteadOf =
+    /// "https://tachikoma-homebase.../"`。git **先改写 remote URL，再问凭据**，
+    /// 所以段名写改写前的域名**完全不生效、也不报错** —— 实测仍然回落别人。
+    ///
+    /// ⇒ 这里要配**改写后**那个。`profiles/<agent>/mcp/gitea.toml` 里的
+    /// `GITEA_HOST` 是**改写前**的，照抄无效。
+    ///
+    /// ## ⚠️ 没配则 **整段不注入**（与 `git_username` 同一条规则）
+    ///
+    /// 没 base 就拼不出段名 —— 这正好符合「不配就不碰」。
+    /// 注意：这也意味着 `credential.interactive=false` 不注（它不是
+    /// 无条件项），否则就是在用户没委托我们管凭据时改它的交互行为。
+    /// 见 [`git_identity_env`]。
+    git_remote_base: Option<String>,
 }
 
 impl BashTool {
@@ -1604,6 +1653,8 @@ impl BashTool {
             scope,
             agent: None,
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
         }
     }
 
@@ -1619,6 +1670,24 @@ impl BashTool {
     /// Gitea 关联只看邮箱，所以名字不必等于 Gitea 账号名。
     pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
         self.git_email = Some(email.into());
+        self
+    }
+
+    /// 绑上 Gitea 登录名（#848）—— 决定 `git credential` 拿谁的凭据。
+    ///
+    /// ⚠️ 必须跟 [`Self::with_git_remote_base`] **一起配**才有用：
+    /// 只有用户名、没有 host 段，就拼不出 `credential.<base>.username`。
+    pub fn with_git_username(mut self, username: impl Into<String>) -> Self {
+        self.git_username = Some(username.into());
+        self
+    }
+
+    /// 绑上凭据匹配用的 URL 基（#848）—— 形如 `http://192.168.0.16:3000`。
+    ///
+    /// ⚠️ 要**改写之后**的地址，理由见字段文档（`insteadOf` 会在查凭据前
+    /// 把 tailscale 域名换成本机 IP）。
+    pub fn with_git_remote_base(mut self, base: impl Into<String>) -> Self {
+        self.git_remote_base = Some(base.into());
         self
     }
 }
@@ -1846,6 +1915,13 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 
 /// git 提交签名要注入的四个环境变量（issue #518）。
 ///
+/// ⚠️ **本注释里的输出对照块全都标了 `text`：不参与编译，也没有任何测试在守它们。**
+/// 它们是手核的（每条真跑过一遍才写进来），但**改了下面这段逻辑不会变红**——
+/// 那 6 块曾经是 doctest，CI 会编它们；改成 text 之后 CI 一眼都不看。
+/// 动了 git 身份 / 凭据作用域这块，请回来把这 6 块重跑一遍。
+/// 另：`cargo test -p legion-ides --doc` 现在的输出是 `0 passed; 2 ignored`——
+/// **零执行**。它绿不构成任何证据。
+///
 /// # 它解决什么
 ///
 /// 这台机器上 `git config` 三级（system / global / local）**全空**，
@@ -1893,9 +1969,195 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// 要读配置的脏函数，也就没法单测了。
 ///
 /// ⚠️ `None` = **这个 agent 没配过** ⇒ 回落老的 `{agent}@legion.local`。
-/// 那个地址在 Gitea 上没有账号认领（新提交会显示未关联），但它**无害**，
-/// 而且测试里的 `test-agent` 这类假名字靠它才能跑。
-fn git_identity_env(agent: &str, git_email: Option<&str>) -> [(&'static str, String); 4] {
+///
+/// 🧨 **2026-11-26 复测推翻了这里原先的说法**（原话：「那个地址在 Gitea 上
+/// 没有账号认领，新提交会显示未关联」）—— **错的**。实测：
+/// `pax@legion.local` 在账号上 `verified=true`，带这个邮箱的提交（如 `842d14d`）
+/// 在服务器上**归属到 paxc**。xiaoyue / ade / adai / rush 的 `@legion.local`
+/// 同样都关联得上。
+///
+/// ⇒ 回落**不丢身份**，只是「身份是猜的而不是配的」。真正未关联的只有
+/// 测试里的 `test-agent` 那类假名字 —— 那也无害。
+///
+/// ⚠️ 也记一笔机制：Gitea 的提交归属是**请求时按当前邮箱表解析**的，
+/// 不是提交时固化的 ⇒ 给账号补一个邮箱，历史提交会**追溯性**地认领上。
+/// 所以「未关联」是当下的快照，不是提交的属性；写进代码的实测结论要标日期。
+///
+/// ---
+///
+/// 🧨🧨 **另一条被实测推翻的说法（2026-11-26 晚）**：
+///
+/// 曾写过「worktree 共享那份 `.git/config` ⇒ 任何 agent 不覆盖身份就签成
+/// 它里面那个老 `[user]`」。**机制说反了 —— 恰恰相反：**
+///
+/// | 路径 | author 从哪来 |
+/// |---|---|
+/// | 走 `bash` 工具（本函数的 op 无条件注入四个变量） | **注入值** —— 仓级 config 一句都不说 |
+/// | 绕过 legion 的 git 进程（用户自己敲 / 别的脚本） | 仓级 config |
+///
+/// env **永远压过** config，而本函数是**无条件**注入的（见下面 `out` 的初始四项，
+/// `git_email = None` 也回落 `{agent}@legion.local`）。所以仓级 config 对
+/// **agent 自己提交**零影响，它只对「不经过 legion 的那条路」说话。
+///
+/// ⇒ 那个老 `[user]` 真正的坑在**发版路径**：`.ides/release/SKILL.md` 的
+/// `cargo release X.Y.Z -x --no-tag --no-push` 若在**无注入的 shell** 里跑，
+/// 它就去读仓级 config。
+///
+/// ## 范围（⚠️ 别写大 —— 写大了整条结论都会被拖掉）
+///
+/// 全仓 8 个 tag，**坏的只有连续三个**，起点 `v0.5.1`（11-23 13:39）：
+///
+/// | tag | commit 的 author | Gitea 归属 |
+/// |---|---|---|
+/// | v0.1.0 / v0.2.0 | `dengxuan` | ✅ |
+/// | v0.3.0 / v0.4.0 | `tckm.xiaoyue` | ✅ |
+/// | v0.5.0 | `dengxuan` | ✅ |
+/// | v0.5.1 / v0.5.2 / v0.5.3 | `tckm.rush <tckm.rush@noreply.localhost>` | ❌ `author = null` |
+///
+/// **不是「每发一次版多一个」** —— 前五个都好。谁照着一个更大的范围去查，
+/// 会先发现前面几个是干净的，然后把整条结论一起丢掉。
+///
+/// ⚠️ 顺带：这张表也再次坐实「`@legion.local` / 非 tailnet 地址**不是**未关联的原因」——
+/// `v0.4.0` 的 author 是 `xiaoyue@tachikoma-homebase.local`，照样归属到 xiaoyue。
+/// 全仓唯一未关联的形状是 `@noreply.localhost` 这一种。
+///
+/// ## 每个坏 tag 其实是**两个**身份
+///
+/// 注释 tag 的 tag object 自己还带一份 `tagger`，`git for-each-ref` 打出来：
+///
+/// ```text
+/// v0.5.1/2/3     tagger = tckm.rush <tckm.rush@noreply.localhost>
+/// v0.3.0         tagger = tckm.xiaoyue <tckm_xiaoyue@…tailb3b369.ts.net>
+/// v0.1.0/0.2.0   tagger = tckm.dai <tckm.dai@tachikoma-homebase.local>
+/// v0.4.0/0.5.0   objecttype=commit，**没有 tagger**（lightweight）
+/// ```
+///
+/// ⚠️ 这是**摘录不是全集** —— 没列出来的 tag 一律 `git for-each-ref` 现查。
+/// `v0.1.0/0.2.0` 就是被漏过的一行：它们是注释 tag、有 tagger，只是当时没写进来。
+/// **「不适用」和「有值但没列」在读的人眼里是同一种形状** —— 下面那节专门讲这个
+/// 三义性，这次出现在这张表自己身上。
+///
+/// ⇒ 「把 commit author 改成 dengxuan」只修一半，tag object 里的 tagger 还是
+/// `tckm.rush`。真要清干净得重打 tag = 改历史。
+/// **已决定不重打**（2026-11-26，拍板口径转述自 leevirs）—— 这不是待办。
+/// 谁哪天顺手把 tag 重写了，历史一改更难收。
+///
+/// ## 🧨 一个判据坑：空值不是「坏」，也不是「好」，是**这一格不适用**
+///
+/// `v0.4.0` / `v0.5.0` 是 lightweight tag，**没有 tagger**。谁写扫描脚本：
+///
+/// - 「tagger 必须是已知用户」→ 这两版**假红**（拿到的字段根本不存在）
+/// - 「tagger 是 tckm.rush 就坏」→ 这两版**假绿**（那一格被跳过）
+///
+/// 别让下一个人把「不适用」和「两种结果」映成同一个形状。
+///
+/// ⚠️ **别「优化」成只注一半**（比如只注 EMAIL 不注 NAME）：实测
+/// `git var GIT_AUTHOR_IDENT` 会得到 `tckm.rush <tckm_paxc@…>` —— 名字来自
+/// config、邮箱来自 env，**拼出一个两边都不认的混合身份**。四个要么全注，
+/// 要么不注。
+///
+/// ### ⚠️ 想复现上面这个对照实验的话：**控组默认是脏的**
+///
+/// 在 legion 的 `bash` 里，「不注入」那个臂**不存在** —— 本函数已经把四个变量
+/// 无条件写进子进程了。不先 scrub 就去读 `git var GIT_AUTHOR_IDENT`，
+/// 得到的是注入值，不是 config 的值。
+///
+/// 实测（不 scrub，环境里原本就带着）——是我刚在 `legion` 仓里量的：
+///
+/// ```text
+/// Get-ChildItem Env:GIT_*          →  GIT_AUTHOR_NAME=pax  GIT_AUTHOR_EMAIL=pax@legion.local
+///                                     GIT_COMMITTER_NAME=pax  GIT_COMMITTER_EMAIL=pax@legion.local
+/// git var GIT_AUTHOR_IDENT         →  pax <pax@legion.local>
+/// git var GIT_COMMITTER_IDENT      →  pax <pax@legion.local>      ← 注入的，不是控组
+///
+/// 只拔掉 AUTHOR 两个：
+/// git var GIT_AUTHOR_IDENT         →  tckm.rush <tckm.rush@noreply.localhost>   ← config 说话
+/// git var GIT_COMMITTER_IDENT      →  pax <pax@legion.local>               ← 仍是被盖过的
+/// ```
+///
+/// 第二段最阴的一点：只拔 AUTHOR 那两个之后，**一个进程里同时存在两个身份** ——
+/// author 读 config、committer 读 env。拿它算「控组」或者拿来提交，签出来的东西
+/// 两个 owner 都不认。
+///
+/// ⇒ 同一种病：**控组没被验，结论就是绿的**。谁做这个对照，先把四个变量
+/// `Remove-Item` 掉，再拿 `git var` 打一遍当「控组自检」。
+///
+/// ## 怎么复跑上面那张表（以及复跑本身会静默出错的三种形态）
+///
+/// 所有「Gitea 归属」结论都来自 API：
+/// `GET /api/v1/repos/{owner}/{repo}/git/commits/{sha}`，看 `author` 是不是 `null`。
+///
+/// ⚠️ 但这三种写法都会**给你一个看起来正常的错误答案**（实测 pwsh 7，2026-11-26）：
+///
+/// **① 失败不清变量** —— `$c = Invoke-RestMethod …` 抛异常时赋值不发生，`$c` 保留
+/// **上一轮**的值。循环里这一条最毒：这一行拿到的是上一行的 author。而且它不报错。
+///
+/// **② 别把 cmdlet 写在 `@()` 里面** —— `Invoke-RestMethod` 拿到 JSON 数组时当成
+/// **单个**对象吐出、不走管道枚举，于是：
+///
+/// ```text
+/// $d  = Invoke-RestMethod …          → Count 5   Object[]
+/// @(Invoke-RestMethod …)             → Count 1   Object[]    ← [0] 是整包
+/// $d = Invoke-RestMethod … ; @($d)   → Count 5               ← ✅ 安全写法
+/// ```
+///
+/// `Count = 1` 不报错、不抛异常、`foreach` 只迭代一次 —— 它给出了一个数，
+/// 只是不是被测物的数。（同族的 `@($json | ConvertFrom-Json)` 反而没事：
+/// 走管道会被枚举。所以问题不在 `@()`，在**把 cmdlet 放进去**。）
+///
+/// **③ 死的错误分支** —— 最阴的一种。`$_` 在 `catch` 里是 `ErrorRecord`，
+/// **它没有 `StatusCode` 属性**（实测 `PSObject.Properties` 里就没有这一项），
+/// 状态码在 `$_.Exception.Response.StatusCode`：
+///
+/// ```text
+/// catch { $err = $_.StatusCode }                        ← 永远 $null，里面那一支永不触发
+/// catch { $err = $_.Exception.Response.StatusCode }     ← NotFound / UnprocessableEntity
+/// ```
+///
+/// 后果：`$c` 保持 `$null`，`$c.commit.author` 输出空串 —— 「查不到」被渲染成
+/// 「查到了、值为空」，而 `null` 在归属判据里**恰好是个有含义的值**。
+/// 前两种会递给你**别人**的数，这一种连数都不给，直接安静地伪装成「未关联」。
+///
+/// ⇒ 别拿「`author` 是 null」当唯一判据，加一道状态码自检。干净写法：
+///
+/// ```text
+/// $r = Invoke-WebRequest -SkipHttpErrorCheck …/git/commits/$sha -Headers $h
+/// if ($r.StatusCode -ne 200) { continue }    # 404 与「未关联」必须走不同分支
+/// ```
+///
+/// **④ URL 里多一个空格 —— 这一条是我自己踩的，而且踩完还归因错了**
+///
+/// 实测（Gitea 1.2x，2026-11-26）逐臂隔离：
+///
+/// ```text
+/// sha 格式错：zzz / 7 位 / 非 hex 40 位 / 空      → 404
+/// sha 格式对但不存在：40 位全 f                   → 404
+/// sha + 空格 + 任意内容（含 "-x"）                → 422 UnprocessableEntity
+/// ```
+///
+/// 我当时拼的 URL 结尾多了一个 ` -x`（不知从哪条命令复制残留的），拿到 422，
+/// 然后把它归因成「sha 格式不对」。**完全反了 —— 格式错是 404，422 是
+/// 「这个 ref 名字非法」（空格是非法 ref 字符）。** leevirs 说他复现不出 422，
+/// 因为他测的是真格式错；我们测的不是同一个东西。
+///
+/// ⇒ 一条比前面三条都狠的教训：**探针自己带杂质时，你看到的现象会被你
+/// 归因给被测对象。** 状态码是 422 不等于「参数错」，也可能是 URL 本身坏了。
+/// 拿到 422 先打印一次完整 URL，别急着解释参数。
+///
+/// （同类："hex + 空格 + 内容" 给 422，"hex + `?` / `#` / `+`" 给 404 ——
+/// 因为后三者会被 URL 解析器吃掉/转义成查询串，路径里根本没多出东西。）
+///
+/// 顺手一条范围统计的坑：`git log --all --exclude=refs/stash` **不等于**排除 stash ——
+/// `--exclude` 只对**它后面**的 `--all` / `--glob` 生效，位置写反了它一声不响地
+/// 什么都不排除。实测：`--all --exclude=…` 命中 3 个 stash 提交，
+/// `--exclude=… --all` 命中 0 个。差出来的那几个数就是从这里来的。
+fn git_identity_env(
+    agent: &str,
+    git_email: Option<&str>,
+    git_username: Option<&str>,
+    git_remote_base: Option<&str>,
+    inherited: usize,
+) -> Vec<(String, String)> {
     // ⚠️ `agent` 来自 profile 目录名（字母数字 / `-` / `_` / `.`），
     //    拼进 email 不会出非法字符。不在这里做校验/转义 ——
     //    那等于造第二套身份规则，真出问题应该在装配层拦。
@@ -1903,20 +2165,124 @@ fn git_identity_env(agent: &str, git_email: Option<&str>) -> [(&'static str, Str
         Some(e) => e.to_string(),
         None => format!("{agent}@legion.local"),
     };
-    [
-        ("GIT_AUTHOR_NAME", agent.to_string()),
-        ("GIT_AUTHOR_EMAIL", email.clone()),
-        ("GIT_COMMITTER_NAME", agent.to_string()),
-        ("GIT_COMMITTER_EMAIL", email),
-    ]
+    let mut out: Vec<(String, String)> = vec![
+        ("GIT_AUTHOR_NAME".to_string(), agent.to_string()),
+        ("GIT_AUTHOR_EMAIL".to_string(), email.clone()),
+        ("GIT_COMMITTER_NAME".to_string(), agent.to_string()),
+        ("GIT_COMMITTER_EMAIL".to_string(), email),
+    ];
+
+    // ── ⭐⭐ 凭据（#848）───────────────────────────────────
+    //
+    // ## 铁律：**不配就不碰**
+    //
+    // 这条线的第一原则不是「拿到谁的凭据」，是**别妨碍 agent 干活**。
+    // 两类用户必须完全无感：
+    //   ① 机器上没有 git、用户也不用 git；
+    //   ② 有 git，但用户不知道要给 agent 配凭据 —— 现实里是大多数。
+    //
+    // ⇒ 只要 `git_username` + `git_remote_base` **没配齐**，就一条
+    //   `GIT_CONFIG_*` 都不注。bash 照跑，git 照用户环境本来的样子走。
+    //   代价：仍然可能借到共享 store 里别人的凭据 —— 那由
+    //   [`git_credential_warning`] 在 **result 里**点出来，**不硬拦**。
+    //
+    // ## ⚠️ 这里推翻过一个版本（2026-11-26，煊否掉）
+    //
+    // 早先的写法是「username 没配 ⇒ 注一个库里必然不存在的假名，
+    // 让 push 当场红」。理由听起来很硬（「可见的失败好过静默借人」）。
+    // 但它错了，错两层：
+    //
+    // · **产品层**：不是每个用户都懂得给 agent 配凭证。硬拦截等于把这个
+    //   功能对大多数机器直接废掉 —— 而他们本来用得好好的。
+    // · **诊断层**：它产生的红**没有读者**。agent 拿到的是
+    //   `fatal: Cannot prompt because user interactivity has been disabled`，
+    //   看不懂，只会当网络问题重试。红出现在没人看得懂的地方 =
+    //   跟绿色没区别。
+    //
+    // ⇒ 可见性交给 **result 里的 warning**，不交给 exit code。
+    let mut cfg: Vec<(String, String)> = Vec::new();
+    if let (Some(base), Some(user)) = (git_remote_base, git_username) {
+        // ⚠️ 必须是 **host 段**（`credential.<url>.username`），不能是
+        //    catch-all（`credential.username`）—— 后者会把 github 一起改掉。
+        //    实测：catch-all 使 `https://github.com` 从「拿到 kaluluosi 的
+        //    40 字符 token」变成 `fatal: could not read Password for
+        //    'https://<名字>@github.com'`。host 段则逐字无影响。
+        cfg.push((format!("credential.{base}.username"), user.to_string()));
+
+        // ⭐ 关交互**只在确实接管了凭据时**才注（两个字段都齐）。
+        //
+        // 它的作用**不是**「实现失败」—— 实测挡不住借人，store 里有别人
+        // 那条记录时会直接应答、根本不进 prompt。它唯一的作用是
+        // **失败时不要弹窗**：配错的 agent 一 push，GCM 会在用户屏幕上
+        // 跳一个要密码的窗口（实测遇到过，那就是一次事故）。
+        //
+        // ⚠️ 半配状态**不注**：那时候我们什么都没接管，凭什么改用户的
+        //    交互行为。宁可它按用户本来的配置弹窗，也不替用户做决定。
+        cfg.push(("credential.interactive".to_string(), "false".to_string()));
+    }
+
+    // 什么都没配 ⇒ 一个 `GIT_CONFIG_*` 都不注（连 `COUNT` 都不注）。
+    // ⚠️ 别改成「注一个空的 COUNT」—— 那会把父进程可能带着的那组
+    //    `GIT_CONFIG_*` 整组摸掉（`COUNT` 是整组总数，见下）。
+    if cfg.is_empty() {
+        return out;
+    }
+
+    // ⚠️ `COUNT` 必须跟 `KEY_n`/`VALUE_n` **一起**注。
+    //    丢了 COUNT 整串被当垃圾忽略，静默回落别人（这个口子实测复现过）。
+    //
+    // ⚠️⚠️ **`COUNT` 是「整组的总数」，不是「我要追加几条」**（2026-11-26 实测）：
+    //
+    // | 父进程 | 我写的 COUNT | 父进程那几条的下场 |
+    // |---|---|---|
+    // | 3 条 | 2 | **整组被替掉**，`other.setting` 直接消失 |
+    // | 1 条 | 5（只给 1 对） | `fatal: unable to parse command-line config` |
+    //
+    // ⇒ 直接写 `cfg.len()` 会**把父进程的配置全部抹掉** —— 不只是凭据，
+    //   `safe.directory` / `core.autocrlf` 这种也会一并消失，而且不报错。
+    //
+    // ⇒ 所以从 `inherited` 那个下标开始追加，COUNT 写总数。
+    let total = inherited + cfg.len();
+    out.push(("GIT_CONFIG_COUNT".to_string(), total.to_string()));
+    for (i, (k, v)) in cfg.into_iter().enumerate() {
+        out.push((format!("GIT_CONFIG_KEY_{}", inherited + i), k));
+        out.push((format!("GIT_CONFIG_VALUE_{}", inherited + i), v));
+    }
+    out
 }
 
-/// 那四个变量名 —— `None` 路径要按名字一个个清掉。
-const GIT_IDENTITY_KEYS: [&str; 4] = [
+/// 父进程已经注了几条 `GIT_CONFIG_*`（= 我的追加起点）。
+///
+/// ## ⚠️ 子进程会挂继父进程的环境块
+///
+/// legion 自己就可能被另一个 agent / 用户 shell 起，那层可能带着一组
+/// `GIT_CONFIG_*`（比如 `safe.directory`、`core.autocrlf`）。
+/// 直接写 `COUNT = 自己条数` 会把那组**整组摸掉**，实测不报错。
+///
+/// 当前仓里只有本文件一处注入（`git grep GIT_CONFIG_COUNT`），所以返回 0 是常态；
+/// 但这一层不应该是「今天恰好没人用」。
+fn inherited_git_config_count() -> usize {
+    std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// `None` 路径要按名字一个个清掉的那些键。
+///
+/// ⭐ 不只是那 4 个签名变量，还要清 `GIT_CONFIG_*`（#848）：
+/// 父进程（比如 legion 自己就是被另一个 agent 起的）可能带着
+/// 一套注入过的 `credential.<host>.username`，不清就是**継承来的冒充**。
+const GIT_IDENTITY_KEYS: [&str; 9] = [
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0",
+    "GIT_CONFIG_VALUE_0",
+    "GIT_CONFIG_KEY_1",
+    "GIT_CONFIG_VALUE_1",
 ];
 
 /// ⭐ **往子进程环境块里做的一个动作**。
@@ -1924,9 +2290,12 @@ const GIT_IDENTITY_KEYS: [&str; 4] = [
 /// 抽出这个枚举（而不是直接写 `cmd.env()`）的理由：
 /// 两个 spawn 点用的 `Command` 类型不同（`std` 的 / `tokio` 的），
 /// 但**决定做什么**是同一件事。分开之后那个决定是纯函数，能直接测。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 enum EnvOp {
-    Set(&'static str, String),
+    // ⚠️ 键名是 `String` 而不是 `&'static str` —— #848 之后键名是
+    //    **拼出来的**（`credential.<base>.username` / `GIT_CONFIG_KEY_0`），
+    //    不再是一组编译期常量。
+    Set(String, String),
     Remove(&'static str),
 }
 
@@ -1964,16 +2333,142 @@ enum EnvOp {
 ///
 /// ⚠️ `git_email` 只在 `agent` 是 `Some` 时有意义 —— `None` 分支把四个变量
 ///    全清掉，那时候邮箱是什么都无所谓。
-fn git_identity_ops(agent: Option<&str>, git_email: Option<&str>) -> [EnvOp; 4] {
+fn git_identity_ops(
+    agent: Option<&str>,
+    git_email: Option<&str>,
+    git_username: Option<&str>,
+    git_remote_base: Option<&str>,
+    inherited: usize,
+) -> Vec<EnvOp> {
     match agent {
-        Some(agent) => git_identity_env(agent, git_email).map(|(k, v)| EnvOp::Set(k, v)),
-        None => GIT_IDENTITY_KEYS.map(EnvOp::Remove),
+        Some(agent) => git_identity_env(agent, git_email, git_username, git_remote_base, inherited)
+            .into_iter()
+            .map(|(k, v)| EnvOp::Set(k, v))
+            .collect(),
+        // ⚠️ `None` 路径只需要删 `COUNT`：实测 `COUNT` 不在时，残留的
+        //    `KEY_n` 整组被忽略（不生效）。所以不用枚举到 100。
+        None => GIT_IDENTITY_KEYS
+            .iter()
+            .copied()
+            .map(EnvOp::Remove)
+            .collect(),
     }
 }
 
-/// 把 git 签名注入到一个子进程命令上。
+/// 本 agent 的 git 凭据**没配齐**时，往 result 里塞的一句人话。
 ///
-/// # ⚠️ 任何新的 spawn 点都必须调它
+/// # 为什么是 warning，不是让 push 失败
+///
+/// 煊 11-26 定的口径：**硬拦截不行**。不是每个用户都懂得给 agent 配凭据，
+/// 把他们本来能用的 git 直接弄红，等于把这个功能对大多数机器废掉。
+///
+/// 但「不拦」不等于「不说」：不配就必然可能借到共享 store 里别人的
+/// 凭据（#848 的病根），agent 有权利知道自己正在以别人的身份 push。
+/// ⇒ **能跑，但跑得明白**。
+///
+/// # 什么时候不喷
+///
+/// ⚠️ `command` 看起来不碰 git 远程 ⇒ **一个字都不加**。
+/// 这条是「不妨碍 bash」的落地点：跑 `ls` / `cargo build` / `npm test`
+/// 的 agent 不应该每轮都顶着一条跟它无关的黄色警告（看多了就是背景噪音，
+/// 等于没警告）。只在**真的要 push / pull / clone** 的时候才提醒。
+///
+/// ⚠️ 两个字段齐了 ⇒ 也不喷（已经配了，警告没意义）。
+fn git_credential_warning(
+    agent: Option<&str>,
+    git_username: Option<&str>,
+    git_remote_base: Option<&str>,
+    command: &str,
+) -> Option<String> {
+    let agent = agent?;
+    // 配齐了就没什么可提醒的
+    if git_username.is_some() && git_remote_base.is_some() {
+        return None;
+    }
+    if !looks_like_git_remote_command(command) {
+        return None;
+    }
+    // 缺哪个说哪个 —— 笼统一句「没配」会让 agent 没法转述给用户去配
+    let missing = match (git_username, git_remote_base) {
+        (None, None) => "git_username / git_remote_base 都没配",
+        (None, Some(_)) => "缺 git_username",
+        (Some(_), None) => "缺 git_remote_base",
+        (Some(_), Some(_)) => unreachable!(),
+    };
+    Some(format!(
+        "⚠️ 本 agent（{agent}）的 git 凭据{missing}。这条命令可能借用了本机共享的默认凭据 \
+         —— 也就是说，**提交/推送可能以别人的身份完成**，而本地一点异样都看不出来。\
+         不拦你，命令照跑；但请把这一句转告用户：给这个 agent 配好 git_username 和 \
+         git_remote_base（前者是凭据库里的用户名，不是 Gitea 登录名）。"
+    ))
+}
+
+/// 这条命令看起来会碰 git 的**远程**吗？
+///
+/// ## 判据：子命令位置，不是「随便哪个 token」
+///
+/// 想判准只能真解析 shell（引号、变量、函数、别名、`xargs git`……），
+/// 所以这里**不**追求准。但有一种粗必须避开：
+/// 拿任意一个 token 去撞名单 —— 那么 `git commit -m "fix remote handling"`
+/// 也会报，因为提交信息里有个 `remote`。而那行警告对 agent 是「你可能在用别人的
+/// 凭据」，报在一个 commit 上就是纯噪音 —— **一个为了「不妨碍」而存在的功能，
+/// 死在噪音上就失去意义了**。
+///
+/// ⇒ 只看 `git` 后面那个**子命令**（跳过开头的 option 及其值）。
+/// 认不得的形态（`xargs git push`、变量拼出来的）就认不得 —— 漏报可接受，
+/// 静默借人由「配齐了就没事」兜底；而误报会让真警告失去可信度。
+fn looks_like_git_remote_command(command: &str) -> bool {
+    // 不含 git 字样的（绝大多数）直接早退 —— 不给下面几个循环白跑
+    if !command.contains("git") {
+        return false;
+    }
+    const REMOTE_SUBCOMMANDS: [&str; 6] = ["push", "pull", "fetch", "clone", "ls-remote", "remote"];
+    // 这些全局 option 会**吃一个值**，得连着跳过两个 token，
+    // 否则 `git -C /path push` 会被当成子命令 `/path`。
+    const OPTIONS_WITH_VALUE: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for i in 0..tokens.len() {
+        // 认 `git` / `git.exe` / `C:/...\git.exe`（Windows 上真有人写全路径）
+        let t = tokens[i].trim_matches('"').trim_matches('\'');
+        let is_git = t == "git"
+            || t == "git.exe"
+            || t.ends_with("/git")
+            || t.ends_with("/git.exe")
+            || t.ends_with("\\git.exe");
+        if !is_git {
+            continue;
+        }
+        // 往右走：跳过 option，第一个非 option 的 token 就是子命令
+        let mut j = i + 1;
+        while j < tokens.len() {
+            let tok = tokens[j].trim_matches('"').trim_matches('\'');
+            if OPTIONS_WITH_VALUE.contains(&tok) {
+                j += 2; // 跳 option + 它的值
+                continue;
+            }
+            if tok.starts_with('-') {
+                j += 1;
+                continue;
+            }
+            // 到子命令了
+            return REMOTE_SUBCOMMANDS.contains(&tok);
+        }
+    }
+    false
+}
+
+/// 把 warning 挂到 result 信封上。
+///
+/// `None` ⇒ **不添字段**（不是添一个空数组）。
+/// 理由：老 agent / 老测试都会读到这个 JSON，凭空多一个 `warnings: []`
+/// 是没必要的形状变化；没话说的时候就当没这个字段。
+fn attach_warnings(mut envelope: serde_json::Value, warnings: &[String]) -> serde_json::Value {
+    if !warnings.is_empty() {
+        envelope["warnings"] = serde_json::json!(warnings);
+    }
+    envelope
+}
 ///
 /// 这个文件里有**两个**往 shell 里 spawn 的地方（后台 `std::process::Command`
 /// / 前台 `tokio::process::Command`），两个都调了。
@@ -1987,11 +2482,18 @@ fn git_identity_ops(agent: Option<&str>, git_email: Option<&str>) -> [EnvOp; 4] 
 /// ⚠️ **只有一个闭包参数**（不是「一个设、一个删」两个）：
 /// 两个闭包会同时可变借用 `cmd` —— 直接 E0499。
 /// 而两个 spawn 点的 `Command` 类型本来就不同，能共用的只有「做哪个动作」。
-fn apply_git_identity<F>(agent: Option<&str>, git_email: Option<&str>, mut apply: F)
-where
+fn apply_git_identity<F>(
+    agent: Option<&str>,
+    git_email: Option<&str>,
+    git_username: Option<&str>,
+    git_remote_base: Option<&str>,
+    mut apply: F,
+) where
     F: FnMut(EnvOp),
 {
-    for op in git_identity_ops(agent, git_email) {
+    // 只在这里读一次父进程的计数 —— 纯函数保持无 env 依赖，好测。
+    let inherited = inherited_git_config_count();
+    for op in git_identity_ops(agent, git_email, git_username, git_remote_base, inherited) {
         apply(op);
     }
 }
@@ -2294,14 +2796,20 @@ impl BashTool {
         //
         // ⚠️ 邮箱单独传 —— 它和 agent id 不是同一个字符串（`pax` ↔
         //    `tckm_paxc@tachikoma-homebase...`）。`None` = 没配过 ⇒ 回落老行为。
-        apply_git_identity(Some(&agent), self.git_email.as_deref(), |op| match op {
-            EnvOp::Set(key, value) => {
-                cmd.env(key, value);
-            }
-            EnvOp::Remove(key) => {
-                cmd.env_remove(key);
-            }
-        });
+        apply_git_identity(
+            Some(&agent),
+            self.git_email.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
+            |op| match op {
+                EnvOp::Set(key, value) => {
+                    cmd.env(key, value);
+                }
+                EnvOp::Remove(key) => {
+                    cmd.env_remove(key);
+                }
+            },
+        );
 
         cmd.arg(shell_flag)
             .arg(command.effective)
@@ -2387,7 +2895,20 @@ impl BashTool {
         daemon_drain(stdout_pipe, row.id.clone(), "stdout");
         daemon_drain(stderr_pipe, row.id.clone(), "stderr");
 
-        json!({
+        // ⭐ 后台命令同样要能报「你可能在借人」—— 它跑的是同一条命令。
+        //    异步不是不说的理由，而且后台 push 反而更常见（agent 起一条就不管了，
+        //    等通知回来时才发现「怎么又是别人合进去的」）。
+        let warnings: Vec<String> = git_credential_warning(
+            self.agent.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
+            &row.command,
+        )
+        .into_iter()
+        .collect();
+
+        attach_warnings(
+            json!({
             "background": true,
             // ⭐ agent 后面靠它查输出 / 停掉
             "id": row.id.as_str(),
@@ -2419,7 +2940,9 @@ impl BashTool {
             //    LLM 的训练先验里 sleep 等后台太常见，不说清为什么它照睡。
             "hint": "⭐ **这条命令跑完会主动通知你** —— 平台会插一条消息回对话（带 id 和耗时），你不用等。\n⚠️ **千万别写 `sleep` 去等它**：通知走队列、**要等这一轮结束才进来**，\n你睡多久它都不会来，只是白占时间 —— 起完就去干别的，把这轮正常结束，通知会把你叫醒。\n⭐ **跑太久（默认 600 秒）也会叫你一次** —— 只叫一次，**不会 kill 它**；本来就该常驻的任务加 `notify_after_secs: null` 就别叫。\n输出用 `process_output` 增量取（读了就清），停掉用 `process_stop`。",
             "changed": []
-        })
+        }),
+            &warnings,
+        )
         .to_string()
     }
 }
@@ -2560,6 +3083,8 @@ impl Tool for BashTool {
         apply_git_identity(
             self.agent.as_deref(),
             self.git_email.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
             |op| match op {
                 EnvOp::Set(key, value) => {
                     cmd.env(key, value);
@@ -2747,27 +3272,41 @@ impl Tool for BashTool {
 
         // ⚠️ 退出码非 0 **不算工具失败**（`grep` 没匹配到就是 1）。
         //    工具失败只有：超时 / 起不了进程 / cwd 不存在。
-        Ok(json!({
-            "exitCode": out.status.code(),
-            "stdout": stdout_t,
-            "stderr": stderr_t,
-            // ⭐ 常驻返回：**agent 事后看到自己用的是哪个 shell**（issue #391）
-            //
-            // 为什么不只在失败时给：agent 在**写**命令之前就该知道该用哪种
-            // 语法 / 路径写法。#385 修的是「踩了」，这个字段修的是「不用踩」。
-            //
-            // ⚠️ 与 `Command::new(&shell_name)` 用**同一个解析**（见上面）。
-            //    提示和执行不一致比没提示更糟 —— 那会让 agent 建立错误认知。
-            "shellHint": legion_core::platform::shell_hint(),
-            "cwd": cwd.display().to_string(),
-            "durationMs": duration_ms,
-            "status": {
-                "truncatedStdout": cut_out,
-                "truncatedStderr": cut_err,
-                "signaled": out.status.code().is_none()
-            },
-            "changed": []
-        })
+        // ⭐ 前台也一样：配不齐就在 result 里说一句，**不拦命令**。
+        //    只在命令真的碰 git 远程时才出现（跑 ls / cargo 的 agent 无感）。
+        let warnings: Vec<String> = git_credential_warning(
+            self.agent.as_deref(),
+            self.git_username.as_deref(),
+            self.git_remote_base.as_deref(),
+            command,
+        )
+        .into_iter()
+        .collect();
+
+        Ok(attach_warnings(
+            json!({
+                "exitCode": out.status.code(),
+                "stdout": stdout_t,
+                "stderr": stderr_t,
+                // ⭐ 常驻返回：**agent 事后看到自己用的是哪个 shell**（issue #391）
+                //
+                // 为什么不只在失败时给：agent 在**写**命令之前就该知道该用哪种
+                // 语法 / 路径写法。#385 修的是「踩了」，这个字段修的是「不用踩」。
+                //
+                // ⚠️ 与 `Command::new(&shell_name)` 用**同一个解析**（见上面）。
+                //    提示和执行不一致比没提示更糟 —— 那会让 agent 建立错误认知。
+                "shellHint": legion_core::platform::shell_hint(),
+                "cwd": cwd.display().to_string(),
+                "durationMs": duration_ms,
+                "status": {
+                    "truncatedStdout": cut_out,
+                    "truncatedStderr": cut_err,
+                    "signaled": out.status.code().is_none()
+                },
+                "changed": []
+            }),
+            &warnings,
+        )
         .to_string())
     }
 }
@@ -2777,7 +3316,35 @@ impl Tool for BashTool {
 /// ⚠️ 每个 agent 调一次 —— 家不同，实例就不同。
 /// 它们不是「全局工具」，所以给全体 agent 不构成跨房间。
 pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
-    scoped_tools_for(scope, None, None)
+    scoped_tools_for(scope, GitIdentity::none())
+}
+
+/// ⭐ **装配时传给 `bash` 的那一束 git 身份**（#848）。
+///
+/// ## 为什么不直接摊成 4 个 `Option<&str>` 参数
+///
+/// 那四个值的类型**完全一样**（`Option<&str>`），调用点写成
+/// `scoped_tools_for(scope, Some(a), Some(b), Some(c), Some(d))` 时
+/// **传反了编译器一声不响** —— 而错的后果都是实打实的：
+/// `username` 和 `email` 撞了会变成「用邮箱去查凭据」（查不到 ⇒ 静默借人）。
+/// 这是本文件里已经写过两遍的同一个纪律（`BackgroundCommand`）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GitIdentity<'a> {
+    /// profile 目录名（= 房间名）—— 决定 `GIT_AUTHOR_NAME`。
+    pub agent: Option<&'a str>,
+    /// Gitea 已验证的邮箱 —— 决定 `*_EMAIL`。
+    pub email: Option<&'a str>,
+    /// Gitea 登录名 —— 决定凭据拿谁的（#848）。
+    pub username: Option<&'a str>,
+    /// 凭据匹配用的 URL 基（**insteadOf 改写之后**的）—— #848。
+    pub remote_base: Option<&'a str>,
+}
+
+impl GitIdentity<'_> {
+    /// 什么都没有 —— 测试 / 探针路径。效果等于老行为，且 `agent` 是 `None`。
+    pub fn none() -> Self {
+        Self::default()
+    }
 }
 
 /// 同上，但**绑上 agent 身份**（生产装配走这条）。
@@ -2795,18 +3362,20 @@ pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
 /// 有 agent 但没配邮箱（老 profile）是**合法状态**（回落 `@legion.local`），
 /// 没 agent 有邮箱不可能（邮箱是从身份上长出来的）—— 那种组合也允许传入，
 /// 只是 `git_identity_ops` 的 `None` 分支会把四个变量全清掉，邮箱用不上。
-pub fn scoped_tools_for(
-    scope: FsScope,
-    agent: Option<&str>,
-    git_email: Option<&str>,
-) -> Vec<Arc<dyn Tool>> {
-    let bash = match agent {
+pub fn scoped_tools_for(scope: FsScope, git: GitIdentity<'_>) -> Vec<Arc<dyn Tool>> {
+    let bash = match git.agent {
         Some(a) => {
-            let b = BashTool::new(scope.clone()).with_agent(a);
-            match git_email {
-                Some(e) => b.with_git_email(e),
-                None => b,
+            let mut b = BashTool::new(scope.clone()).with_agent(a);
+            if let Some(e) = git.email {
+                b = b.with_git_email(e);
             }
+            if let Some(u) = git.username {
+                b = b.with_git_username(u);
+            }
+            if let Some(r) = git.remote_base {
+                b = b.with_git_remote_base(r);
+            }
+            b
         }
         None => BashTool::new(scope.clone()),
     };
@@ -2822,17 +3391,79 @@ pub fn scoped_tools_for(
 mod git_identity_ops_tests {
     use super::{git_identity_ops, EnvOp};
 
+    /// 只取签名那 4 条（把 `GIT_CONFIG_*` 滤掉）—— 老测试的判据。
+    fn sig_ops(ops: &[EnvOp]) -> Vec<EnvOp> {
+        ops.iter()
+            .filter(|op| match op {
+                EnvOp::Set(k, _) => k.starts_with("GIT_AUTHOR_") || k.starts_with("GIT_COMMITTER_"),
+                EnvOp::Remove(_) => true,
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 取所有 `Set` 的 (键, 值)，按插入顺序。
+    fn sets(ops: &[EnvOp]) -> Vec<(String, String)> {
+        ops.iter()
+            .filter_map(|op| match op {
+                EnvOp::Set(k, v) => Some((k.clone(), v.clone())),
+                EnvOp::Remove(_) => None,
+            })
+            .collect()
+    }
+
+    fn get<'a>(ops: &'a [EnvOp], key: &str) -> Option<&'a str> {
+        ops.iter().find_map(|op| match op {
+            EnvOp::Set(k, v) if k == key => Some(v.as_str()),
+            _ => None,
+        })
+    }
+
+    /// ⭐ **读一条 `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` 配对**。
+    ///
+    /// ## ⚠️ 为什么不能用 [`get`] 直接按配置键名找
+    ///
+    /// 注入的形状注定了「配置键名」**不是 `EnvOp` 的键**：
+    ///
+    /// ```text
+    /// EnvOp::Set("GIT_CONFIG_KEY_0",   "credential.http://…/username")  ← 键名在人家的**值**里
+    /// EnvOp::Set("GIT_CONFIG_VALUE_0", "tckm.paxc")
+    /// ```
+    ///
+    /// 按 `EnvOp` 键去找 `credential.…` 永远 `None` —— 那样的测试**永远是绿的**，
+    /// 什么也锁不住。（2026-11-26 第一版就是这样写的，三条测试当场红，才知道写的不是被测物。）
+    fn cfg_get<'a>(ops: &'a [EnvOp], key: &str) -> Option<&'a str> {
+        let n: usize = get(ops, "GIT_CONFIG_COUNT")?.parse().ok()?;
+        for i in 0..n {
+            if get(ops, &format!("GIT_CONFIG_KEY_{i}")) == Some(key) {
+                return get(ops, &format!("GIT_CONFIG_VALUE_{i}"));
+            }
+        }
+        None
+    }
+
+    /// 所有真正会被 git 当**配置项**看的东西（即 `KEY_n` 的值）。
+    fn cfg_keys(ops: &[EnvOp]) -> Vec<String> {
+        sets(ops)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("GIT_CONFIG_KEY_"))
+            .map(|(_, v)| v)
+            .collect()
+    }
+
     /// ⭐ **有身份 ⇒ 设那四个变量**（issue #518 的行为，不能变）。
+    ///
+    /// #848 之后多了 `GIT_CONFIG_*`，所以这里只比签名那四条。
     #[test]
     fn some_agent_sets_all_four() {
-        let ops = git_identity_ops(Some("t2"), None);
+        let ops = git_identity_ops(Some("t2"), None, None, None, 0);
         assert_eq!(
-            ops,
-            [
-                EnvOp::Set("GIT_AUTHOR_NAME", "t2".into()),
-                EnvOp::Set("GIT_AUTHOR_EMAIL", "t2@legion.local".into()),
-                EnvOp::Set("GIT_COMMITTER_NAME", "t2".into()),
-                EnvOp::Set("GIT_COMMITTER_EMAIL", "t2@legion.local".into()),
+            sig_ops(&ops),
+            vec![
+                EnvOp::Set("GIT_AUTHOR_NAME".into(), "t2".into()),
+                EnvOp::Set("GIT_AUTHOR_EMAIL".into(), "t2@legion.local".into()),
+                EnvOp::Set("GIT_COMMITTER_NAME".into(), "t2".into()),
+                EnvOp::Set("GIT_COMMITTER_EMAIL".into(), "t2@legion.local".into()),
             ]
         );
     }
@@ -2851,17 +3482,32 @@ mod git_identity_ops_tests {
     /// | `tckm_paxc@tachikoma-homebase.tailb3b369.ts.net` | `tckm.paxc` |
     /// | `pax@legion.local` | 空 ⇒ 未关联 |
     ///
+    /// 🧨 **2026-11-26 复测：第二行不成立。**
+    /// `/api/v1/user/emails` 返回 `pax@legion.local` `verified=true`，
+    /// 带这个邮箱的提交（`842d14d` 等）归属到 `paxc`。xiaoyue / ade / adai / rush
+    /// 的 `@legion.local` 全部关联得上 ⇒ 「拼出来的地址一定未关联」是错的。
+    ///
+    /// ⇒ 这条测试**仍然成立**，但理由要换：不是「不配就丢身份」，是
+    /// **身份不能靠拼**——`{agent}@legion.local` 只在恰好注册过时才指向本 agent，
+    /// 换个 agent id / 换台服务器就不一定，那是碰运气。配了 `git_email` 才是确定的。
+    ///
+    /// ⚠️ 机制补充：归属是**请求时**按当前邮箱表解析的，不是提交时固化的 ——
+    /// 给账号补邮箱，历史提交会追溯性认领。所以「未关联」是快照不是属性。
+    ///
     /// ⚠️ 注意 `NAME` **不变** —— 名字仍是 agent id，Gitea 关联只看邮箱。
     #[test]
     fn configured_git_email_wins_over_default() {
-        let ops = git_identity_ops(Some("pax"), Some("tckm_paxc@example.test"));
+        let ops = git_identity_ops(Some("pax"), Some("tckm_paxc@example.test"), None, None, 0);
         assert_eq!(
-            ops,
-            [
-                EnvOp::Set("GIT_AUTHOR_NAME", "pax".into()),
-                EnvOp::Set("GIT_AUTHOR_EMAIL", "tckm_paxc@example.test".into()),
-                EnvOp::Set("GIT_COMMITTER_NAME", "pax".into()),
-                EnvOp::Set("GIT_COMMITTER_EMAIL", "tckm_paxc@example.test".into()),
+            sig_ops(&ops),
+            vec![
+                EnvOp::Set("GIT_AUTHOR_NAME".into(), "pax".into()),
+                EnvOp::Set("GIT_AUTHOR_EMAIL".into(), "tckm_paxc@example.test".into()),
+                EnvOp::Set("GIT_COMMITTER_NAME".into(), "pax".into()),
+                EnvOp::Set(
+                    "GIT_COMMITTER_EMAIL".into(),
+                    "tckm_paxc@example.test".into()
+                ),
             ]
         );
     }
@@ -2876,7 +3522,7 @@ mod git_identity_ops_tests {
     /// 必须能跟「配过的」区分开 —— 上一条测的就是那半边。
     #[test]
     fn without_git_email_falls_back_to_legion_local() {
-        let ops = git_identity_ops(Some("who-am-i"), None);
+        let ops = git_identity_ops(Some("who-am-i"), None, None, None, 0);
         let emails: Vec<_> = ops
             .iter()
             .filter_map(|op| match op {
@@ -2891,7 +3537,7 @@ mod git_identity_ops_tests {
         );
     }
 
-    /// ⭐⭐ **没身份 ⇒ 把那四个变量清掉**（2026-11-16 改的）。
+    /// ⭐⭐ **没身份 ⇒ 把注入过的键全清掉**（2026-11-16 改的，2026-11-26 扩到 `GIT_CONFIG_*`）。
     ///
     /// ## 为什么「什么都不做」是错的
     ///
@@ -2907,16 +3553,378 @@ mod git_identity_ops_tests {
     ///    （每个人跑测试都得带 `env -u ...`），正是要避免的。
     ///    产品自己清掉，机器就关上了。
     #[test]
-    fn no_agent_removes_all_four() {
-        let ops = git_identity_ops(None, None);
+    fn no_agent_removes_every_injected_key() {
+        let ops = git_identity_ops(None, None, Some("whoever"), Some("http://h:1"), 0);
+        let removed: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                EnvOp::Remove(k) => Some(*k),
+                _ => None,
+            })
+            .collect();
+        for k in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+        ] {
+            assert!(removed.contains(&k), "`None` 分支必须清掉 {k}");
+        }
+        assert!(
+            sets(&ops).is_empty(),
+            "没身份时不能设任何值（继承来的也是冒充）"
+        );
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  #848：凭据归属
+    // ══════════════════════════════════════════════════════════════
+
+    const BASE: &str = "http://192.168.0.16:3000";
+
+    /// ⭐⭐ **配了 username + base ⇒ 注入 host 段的 `username`**。
+    ///
+    /// 判据不是「有 Set」而是「键名真的是 `credential.<base>.username`」——
+    /// 写成 catch-all 也会有 Set，而那会把 github 一起改掉。
+    #[test]
+    fn credential_username_lands_in_a_host_segment() {
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), 0);
+        let key = format!("credential.{BASE}.username");
         assert_eq!(
-            ops,
-            [
-                EnvOp::Remove("GIT_AUTHOR_NAME"),
-                EnvOp::Remove("GIT_AUTHOR_EMAIL"),
-                EnvOp::Remove("GIT_COMMITTER_NAME"),
-                EnvOp::Remove("GIT_COMMITTER_EMAIL"),
-            ]
+            cfg_get(&ops, &key),
+            Some("tckm.paxc"),
+            "username 必须落在 host 段里"
+        );
+    }
+
+    /// ⚠️⚠️ **永远不用 catch-all `credential.username`**。
+    ///
+    /// 2026-11-26 实测：catch-all 让 `https://github.com` 从「拿到 kaluluosi
+    /// 的 40 字符 token」变成
+    /// `fatal: could not read Password for 'https://<名字>@github.com'`。
+    /// ⇒ 这条是**负向锁**，不是风格偏好。
+    #[test]
+    fn never_uses_catch_all_credential_username() {
+        for (user, base) in [
+            (Some("tckm.paxc"), Some(BASE)),
+            (None, Some(BASE)),
+            (Some("tckm.paxc"), None),
+            (None, None),
+        ] {
+            let ops = git_identity_ops(Some("pax"), None, user, base, 0);
+            // ⚠️ 扒两处：`KEY_n` 的值（真正的配置名）和 `EnvOp` 的键
+            //    （防有人绕过 GIT_CONFIG_* 直接注）。
+            for k in cfg_keys(&ops) {
+                assert_ne!(
+                    k, "credential.username",
+                    "不许用 catch-all 改 github 的凭据"
+                );
+                assert_ne!(k, "credential.helper", "不许动 helper 链（会弄断 github）");
+            }
+            for (k, _) in sets(&ops) {
+                assert_ne!(k, "credential.username");
+                assert_ne!(k, "credential.helper");
+            }
+            // ⚠️ 反空转：上面那些 `assert_ne!` 在「什么都没注」时 тоже 全绿，
+            //    所以这里必须分开说两句，而不是笼统一句「非空」。
+            //    （11-26 改了行为：半配不再注假名，所以这个分支从「全注」
+            //    变成「注 / 不注」两种，正好把新规则也锁住。）
+            if user.is_some() && base.is_some() {
+                assert!(
+                    !cfg_keys(&ops).is_empty(),
+                    "配齐时必须真的注入，否则上面的负向断言就是空转"
+                );
+            } else {
+                assert!(
+                    cfg_keys(&ops).is_empty(),
+                    "半配 / 没配时一条都不许注（user={user:?}, base={base:?}）—— \
+                     不配就不碰，这是「不妨碍 bash」的底线"
+                );
+            }
+        }
+    }
+
+    /// ⭐⭐ **提交信息里带「remote / push」不算碰到远程**（不误报）。
+    ///
+    /// 这是子命令判定的核心用例：一个为了「不妨碍」而存在的功能，
+    /// 死在噪音上就失去意义了。`git commit -m "fix remote handling"`
+    /// 是日常里最常见的一条，它**绝不能**带警告。
+    #[test]
+    fn warning_ignores_remote_words_inside_arguments() {
+        for cmd in [
+            "git commit -m 'fix remote handling'",
+            "git commit -m 'push 前先 rebase'",
+            "git log --grep=push",
+            "grep -r remote .",
+            "git remote",
+        ] {
+            // `git remote` 本身在名单里，单独拿出来说 —— 见下面那条断言
+            let got = super::git_credential_warning(Some("hemo"), None, None, cmd);
+            if cmd == "git remote" {
+                assert!(got.is_some(), "`git remote` 会读凭据，应该报：{cmd}");
+            } else {
+                assert_eq!(got, None, "`{cmd}` 不该报 —— 参数里的词不是子命令");
+            }
+        }
+    }
+
+    /// ⭐ **子命令前面带全局 option 也要认得出来**。
+    ///
+    /// `git -C /path push` 是最常见的形态之一（agent 很爱用）。
+    /// 如果不跳 option 及其值，子命令位置会被当成 `/path` ⇒ 漏报。
+    #[test]
+    fn warning_looks_past_global_options() {
+        for cmd in [
+            "git -C /srv/repo push",
+            "git -c core.autocrlf=false pull",
+            "git --git-dir=/srv/repo/.git fetch",
+            "git.exe push",
+        ] {
+            assert!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd).is_some(),
+                "`{cmd}` 应该报"
+            );
+        }
+    }
+
+    /// ⭐ **配置齐了 ⇒ 一句废话都不说**。
+    #[test]
+    fn warning_is_silent_when_fully_configured() {
+        let w = super::git_credential_warning(
+            Some("pax"),
+            Some("tckm.paxc"),
+            Some(BASE),
+            "git push origin main",
+        );
+        assert_eq!(w, None, "配齐了还喷，就是刷屏噪音");
+    }
+
+    /// ⭐ **没配 + 真的 push ⇒ 必须说，而且要说清缺哪个**。
+    #[test]
+    fn warning_fires_on_push_when_unconfigured() {
+        let cases = [
+            (None, None, "git_username / git_remote_base 都没配"),
+            (None, Some(BASE), "缺 git_username"),
+            (Some("tckm.paxc"), None, "缺 git_remote_base"),
+        ];
+        for (user, base, expect) in cases {
+            let w = super::git_credential_warning(Some("hemo"), user, base, "git push origin main")
+                .unwrap_or_else(|| panic!("没配 + push 必须警告（user={user:?}, base={base:?}）"));
+            assert!(w.contains(expect), "警告要说清缺什么，实际：{w}");
+            // ⚠️ 必须点名 agent —— 不然 agent 不知道这条是不是在说它
+            assert!(w.contains("hemo"), "警告要点名是哪个 agent：{w}");
+            // ⚠️ 必须给出可执行的下一步，不然「知道了」也没用
+            assert!(
+                w.contains("git_username") && w.contains("git_remote_base"),
+                "要告诉 agent 该让用户配什么：{w}"
+            );
+        }
+    }
+
+    /// ⭐⭐ **不碰 git 的命令 ⇒ 一个字都不能多**。
+    ///
+    /// 这条就是「不能妨碍 agent bash」的判据：跑 `ls` / `cargo build` /
+    /// `npm test` 的 agent 不应该每轮都顶着一条跟它无关的黄色警告。
+    #[test]
+    fn warning_is_silent_for_non_git_commands() {
+        for cmd in [
+            "ls -la",
+            "cargo build --release",
+            "npm test",
+            "cat README.md",
+            // ⚠️ 带 git 字样但不碰远程 —— 也是零噪音
+            "git status",
+            "git log --oneline -5",
+            "git diff HEAD~1",
+            "git commit -m 'wip'",
+        ] {
+            assert_eq!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd),
+                None,
+                "`{cmd}` 不该触发凭据警告（它是噪音，不是信息）"
+            );
+        }
+    }
+
+    /// ⭐ 没 agent（测试 / 探针路径）⇒ 不喷（不知道说谁）。
+    #[test]
+    fn warning_is_silent_without_agent() {
+        assert_eq!(
+            super::git_credential_warning(None, None, None, "git push"),
+            None
+        );
+    }
+
+    /// 认识所有真正会走 `git credential` 的子命令。
+    #[test]
+    fn warning_covers_all_credential_subcommands() {
+        for cmd in [
+            "git push",
+            "git pull --rebase",
+            "git fetch origin",
+            "git clone https://x/y.git",
+            "git ls-remote origin",
+            "git remote -v",
+        ] {
+            assert!(
+                super::git_credential_warning(Some("hemo"), None, None, cmd).is_some(),
+                "`{cmd}` 会读凭据，漏了就是静默借人"
+            );
+        }
+    }
+
+    /// ⭐ **没配 username ⇒ 一个 `credential.*.username` 都不注**（不硬拦）。
+    ///
+    /// 煊 11-26 定的口径：不是每个用户都懂得给 agent 配凭据，硬拦截
+    /// 等于把这个功能对大多数机器废掉。代价是仍然会借人 —— 但 push/pull
+    /// 时 [`super::git_credential_warning`] 会在 result 里明说。
+    ///
+    /// ⚠️ 反向断言：必须真的**没有** `credential.<base>.username`。
+    /// 如果哪天有人把「注假名」加回来，这条会红。
+    #[test]
+    fn unconfigured_username_injects_nothing_at_all() {
+        let ops = git_identity_ops(Some("hemo"), None, None, Some(BASE), 0);
+        let key = format!("credential.{BASE}.username");
+        assert_eq!(
+            cfg_get(&ops, &key),
+            None,
+            "没配 username 时不许注任何东西（含假名）—— 那不是「不配置」，是「替你失败」"
+        );
+        assert!(
+            cfg_get(&ops, "GIT_CONFIG_COUNT").is_none(),
+            "半配状态连 COUNT 都不该出现，否则就是在动用户环境"
+        );
+    }
+
+    /// ⚠️ **没配 base ⇒ 拼不出段名 ⇒ 整段都不注**（含 interactive）。
+    ///
+    /// 这一格是「不妨碍 bash」最硬的一条：什么字段都没配的机器
+    /// （包括装了没什么都不懂的用户的机器），环境里**多一个变量都不能有**。
+    #[test]
+    fn missing_base_injects_no_credential_config_at_all() {
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), None, 0);
+        for k in cfg_keys(&ops) {
+            assert!(
+                !k.starts_with("credential.") && !k.starts_with("GIT_CONFIG_KEY"),
+                "没 base 时一条 `credential.*` / `GIT_CONFIG_KEY_*` 都不许有：{k}"
+            );
+        }
+        assert!(
+            cfg_get(&ops, "credential.interactive").is_none(),
+            "我们没接管凭据，就没资格改用户的交互行为"
+        );
+        assert!(cfg_get(&ops, "GIT_CONFIG_COUNT").is_none());
+    }
+
+    /// ⭐ **关交互只在两个字段都齐时才注**。
+    ///
+    /// 作用不是「实现失败」（挡不住借人，store 直接应答），是
+    /// 「失败时不要弹窗」—— 配错的 agent 一 push，GCM 会在用户屏幕上
+    /// 弹要密码的窗口（2026-11-26 真机遇到过）。
+    ///
+    /// ⚠️ **半配不注**：那时候我们什么都没接管，凭什么改用户的交互行为。
+    #[test]
+    fn interactive_is_disabled_only_when_fully_configured() {
+        // 齐 ⇒ 注
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), 0);
+        assert_eq!(cfg_get(&ops, "credential.interactive"), Some("false"));
+
+        // 半配 / 全空 ⇒ 一律不注
+        for (user, base) in [(None, Some(BASE)), (Some("tckm.paxc"), None), (None, None)] {
+            let ops = git_identity_ops(Some("pax"), None, user, base, 0);
+            assert_eq!(
+                cfg_get(&ops, "credential.interactive"),
+                None,
+                "没委托我们管凭据就不许改交互行为（user={user:?}, base={base:?}）"
+            );
+        }
+    }
+
+    /// ⭐⭐ **父进程已注过 `GIT_CONFIG_*` ⇒ 从它后面追加，不许抹掉**（2026-11-26 实测）。
+    ///
+    /// ## 实测出来的机制（这个不测就是静默事故）
+    ///
+    /// `GIT_CONFIG_COUNT` 是**整组的总数**，不是「我要追加几条」：
+    ///
+    /// | 父进程 | 我写的 COUNT | 结果 |
+    /// |---|---|---|
+    /// | 3 条 | 2 | **整组被替掉**，`other.setting` 直接消失 |
+    /// | 1 条 | 5（只给 1 对） | `fatal: unable to parse command-line config` |
+    ///
+    /// ⇒ 直接写 `cfg.len()` 会把父进程的 `safe.directory` / `core.autocrlf`
+    /// 一起抹掉，而且**不报错**。这就是那个“加能力踩别人脚”的形态。
+    #[test]
+    fn appends_after_inherited_config_instead_of_replacing() {
+        let inherited = 3;
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), inherited);
+
+        // COUNT = 继承的 3 条 + 我的 2 条
+        assert_eq!(
+            get(&ops, "GIT_CONFIG_COUNT"),
+            Some("5"),
+            "COUNT 必须写总数（继承 + 自己），写成自己的条数会抹掉父进程那组"
+        );
+
+        // ⚠️ 关键的负向：`KEY_0..KEY_2` 是**人家的**，我一个都不能写
+        for i in 0..inherited {
+            assert!(
+                get(&ops, &format!("GIT_CONFIG_KEY_{i}")).is_none(),
+                "KEY_{i} 属于父进程，写它就是静默踩掉别人的配置"
+            );
+            assert!(
+                get(&ops, &format!("GIT_CONFIG_VALUE_{i}")).is_none(),
+                "VALUE_{i} 属于父进程"
+            );
+        }
+
+        // 我的两条落在 KEY_3 / KEY_4，而且真的能按配置名读回来
+        let user_key = format!("credential.{BASE}.username");
+        assert_eq!(get(&ops, "GIT_CONFIG_KEY_3"), Some(user_key.as_str()));
+        assert_eq!(cfg_get(&ops, &user_key), Some("tckm.paxc"));
+        assert_eq!(cfg_get(&ops, "credential.interactive"), Some("false"));
+    }
+
+    /// ⚠️ **继承计数非法 / 不存在 ⇒ 当 0**（不让一个脏 env 把整组废掉）。
+    ///
+    /// `GIT_CONFIG_COUNT=abc` 这种值如果被原样拼进去，git 会
+    /// `fatal: unable to parse command-line config` —— 一 push 就挂，
+    /// 而原因在一个跟 git 毫无关系的环境变量上。
+    #[test]
+    fn inherited_zero_is_the_default_shape() {
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), 0);
+        assert_eq!(get(&ops, "GIT_CONFIG_COUNT"), Some("2"));
+        let user_key = format!("credential.{BASE}.username");
+        assert_eq!(get(&ops, "GIT_CONFIG_KEY_0"), Some(user_key.as_str()));
+    }
+
+    /// ⭐⭐ **`GIT_CONFIG_COUNT` 必须跟 `KEY_n`/`VALUE_n` 一起注**。
+    ///
+    /// 丢了 COUNT 整串被 git 当垃圾**静默忽略**，回落别人。
+    /// 这个口子 2026-11-25 实测复现过，所以这里把三者**配对**断言。
+    #[test]
+    fn count_matches_the_number_of_pairs() {
+        let ops = git_identity_ops(Some("pax"), None, Some("tckm.paxc"), Some(BASE), 0);
+        let n: usize = get(&ops, "GIT_CONFIG_COUNT")
+            .expect("必须注 COUNT")
+            .parse()
+            .expect("COUNT 必须是数字");
+        assert_eq!(n, 2, "host 段 username + interactive 两对");
+        for i in 0..n {
+            assert!(
+                get(&ops, &format!("GIT_CONFIG_KEY_{i}")).is_some(),
+                "缺 KEY_{i}"
+            );
+            assert!(
+                get(&ops, &format!("GIT_CONFIG_VALUE_{i}")).is_some(),
+                "缺 VALUE_{i} ⇒ 整串会静默失效"
+            );
+        }
+        assert!(
+            get(&ops, &format!("GIT_CONFIG_KEY_{n}")).is_none(),
+            "COUNT 之外不该再多注（否则 count 和实际条数对不上）"
         );
     }
 }

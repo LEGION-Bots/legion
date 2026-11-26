@@ -1466,6 +1466,14 @@ impl AgentHost for IdesAgentHost {
                 //
                 // `None` = 没配过 ⇒ `bash` 回落 `{id}@legion.local`（老行为）。
                 git_email: spec.git_email().map(str::to_string),
+                // ⭐⭐ **凭据归属**（#848）—— 跟着 `git_email` 走同一条链：
+                //    legion.toml → AgentSpec → AssembleOpts → LegionScope → BashTool
+                //
+                // ⚠️ 两个字段都**不能从 `git_email` 推**：
+                //    `tckm_paxc@…` 推不出登录名 `tckm.paxc`；
+                //    host 还得是 insteadOf 改写之后那个（写域名不生效）。
+                git_username: spec.git_username().map(str::to_string),
+                git_remote_base: spec.git_remote_base().map(str::to_string),
                 // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
                 chat_log: self.chat_log.as_ref().map(|t| ChatLogTarget {
                     db: t.db.clone(),

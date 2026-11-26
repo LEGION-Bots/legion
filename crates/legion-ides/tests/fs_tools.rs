@@ -3557,6 +3557,185 @@ async fn bash_background_uses_configured_git_email() {
     );
 }
 
+/// ⭐⭐ **端到端：凭据归属真的进了子进程的 git 配置**（#848）。
+///
+/// ## 为什么不靠 `git_identity_ops` 的单测就够
+///
+/// 单测只证明「决定要注什么」对。它**不证明**那串 `GIT_CONFIG_*` 真的
+/// 落到了子进程环境块里 —— 中间隔着 `with_git_username` → 字段 →
+/// `apply_git_identity` → `cmd.env()` 四段。断一处单测照样绿而凭据静默借人。
+///
+/// ## 判据用 `git config --get` 而不是 `echo $GIT_CONFIG_KEY_0`
+///
+/// 后者只能证明「环境变量存在」，证明不了「git 认它」。
+/// `git config --get` 是让 **git 自己**按那套 `COUNT`/`KEY_n`/`VALUE_n`
+/// 协议解析一遍 —— 那才是被测物（丢了 `COUNT` 就会 exit 1）。
+#[tokio::test]
+async fn bash_injects_credential_username_into_the_host_segment() {
+    let (_d, scope) = setup();
+    let tool = BashTool::new(scope)
+        .with_agent("pax")
+        .with_git_username("tckm.paxc")
+        .with_git_remote_base("http://192.168.0.16:3000");
+
+    let out = call(
+        &tool,
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "git 没看到那条配置：{out}");
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "tckm.paxc",
+        "⚠️ 配了 git_username 但子进程里取不到 —— {out}"
+    );
+
+    // 同一次 spawn 里验「关交互」也在（弹窗防线）
+    let out = call(
+        &tool,
+        serde_json::json!({ "command": "git config --get credential.interactive" }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "没注入 credential.interactive：{out}");
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "false",
+        "⚠️ 没关交互 ⇒ 没配 / 配错的 agent push 时会在用户屏幕上弹 GCM 窗口"
+    );
+}
+
+/// ⭐⭐ **没配 `git_username` ⇒ 子进程里什么都看不到**（不配就不碰）。
+///
+/// ## 为什么不再是「注一个假名让它失败」
+///
+/// 那是初版写法，被 user 否了：不是每个用户都懂得给 agent 配凭证，
+/// 硬拦截等于把这个功能对大多数机器直接废掉。而且那个红**没有读者** ——
+/// agent 拿到 `Cannot prompt because user interactivity has been disabled`
+/// 看不懂，只会当网络问题重试。
+///
+/// ⇒ 现在的契约：**不注**（按用户环境本来跑）+ result 里 `warnings` 点名。
+/// 两条都断言，少一条就等于只修了半边。
+#[tokio::test]
+async fn bash_injects_nothing_when_username_is_unconfigured() {
+    let (_d, scope) = setup();
+    let out = call(
+        // 第一次就 clone：下面还要用同一个 scope 跑第二条命令
+        &BashTool::new(scope.clone())
+            .with_agent("hemo")
+            .with_git_remote_base("http://192.168.0.16:3000"),
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+
+    // ① 没注 ⇒ `git config --get` 查不到，exit 非 0（这正是「什么都没碰」的证据）
+    assert_ne!(
+        out["exitCode"], 0,
+        "半配状态下不许注任何 credential 配置：{out}"
+    );
+    // ⚠️ 这条命令本身就不在「碰远程」名单里，所以这里**不该**有警告 ——
+    //    跟下一段分开验，别把两件事绑在一条命令上。
+    assert!(
+        out.get("warnings").is_none(),
+        "`git config --get` 不读凭据，不该报警：{out}"
+    );
+
+    // ② 真的 push（在临时目录里 ⇒ 立刻 `not a git repository` 退出，
+    //    不连网、不弹窗）——这时必须点名警告，否则就是退回「静默借人」。
+    let out = call(
+        &BashTool::new(scope.clone())
+            .with_agent("hemo")
+            .with_git_remote_base("http://192.168.0.16:3000"),
+        serde_json::json!({ "command": "git push" }),
+    )
+    .await;
+    let warnings = out["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("没配 + 命令碰 git 远程却没警告，等于静默借人：{out}"));
+    let joined = warnings
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("hemo"), "警告要点名 agent：{joined}");
+    assert!(joined.contains("git_username"), "警告要说缺哪个：{joined}");
+}
+
+/// ⭐ **不碰 git 远程的命令 ⇒ result 里连 `warnings` 字段都不出现**。
+///
+/// 这是「不妨碍 agent bash」的端到端判据：绝大多数命令是 `ls` / `cargo` /
+/// `npm test`，它们不应该凭空多一个字段、多一行黄色噪音。
+#[tokio::test]
+async fn bash_adds_no_warnings_field_for_non_git_commands() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope).with_agent("hemo"),
+        serde_json::json!({ "command": "echo hi" }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "命令本身必须照跑：{out}");
+    assert!(
+        out.get("warnings").is_none(),
+        "不碰 git 的命令不该多出 warnings 字段：{out}"
+    );
+}
+
+/// ⭐ **后台形态同样要警告** —— 两个返回体都得挂，只挂前台等于漏一半。
+#[tokio::test]
+async fn bash_background_warns_when_unconfigured() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope).with_agent("hemo"),
+        serde_json::json!({
+            // 用 `git remote -v` 而不是真 push：这条**也走凭据判定**（`remote`
+            // 在名单里），但不会真去连网、也不会弹任何东西 —— 测试不该有网络依赖。
+            "command": "git remote -v",
+            "background": true,
+            "notify_after_secs": null
+        }),
+    )
+    .await;
+    assert_eq!(out["background"], true, "应该是后台形态：{out}");
+    let warnings = out["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("后台 push 没配也不报警 —— 那是漏一半：{out}"));
+    assert!(
+        warnings
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.contains("hemo")),
+        "后台警告也要点名：{warnings:?}"
+    );
+
+    // ⚠️ 必须收掉这个后台进程 —— 留一个 proc 在表里会污染后面的测试
+    stop_by_id(out["id"].as_str().unwrap_or_default());
+}
+
+/// ⚠️ **负向：没配 `git_remote_base` ⇒ 不许编一个 host 段出来**。
+///
+/// 这一格是已知缺口（拼不出段名 ⇒ 连假名都无处可注），但必须锁住
+/// 「不许自己造一个 host」—— 那会让行为看着绿而指向一个不存在的地址。
+#[tokio::test]
+async fn bash_does_not_invent_a_host_segment_without_remote_base() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope)
+            .with_agent("pax")
+            .with_git_username("tckm.paxc"),
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+    assert_ne!(
+        out["exitCode"], 0,
+        "没配 base 却造出了 host 段 —— 那是编事实：{out}"
+    );
+}
+
 /// ⭐ **端到端：真的 commit 一次，author 和 committer 都是 agent。**
 ///
 /// 单测证明「env 被设了」，不证明「git 真认了它」。

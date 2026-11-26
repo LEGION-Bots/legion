@@ -161,6 +161,10 @@ pub struct AgentSpec {
     /// **不编默认值**（同 `personality: None`）—— 编出来的地址在 Gitea 上
     /// 没有账号认领，提交会静默显示为**未关联**。
     git_email: Option<String>,
+    /// ⭐ **Gitea 登录名**（#848）—— 见 [`AgentProfile::git_username`]。
+    git_username: Option<String>,
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 见 [`AgentProfile::git_remote_base`]。
+    git_remote_base: Option<String>,
 }
 
 impl AgentSpec {
@@ -184,6 +188,8 @@ impl AgentSpec {
             //    把它加成 `new()` 的第六个参数会让所有调用点都得写一下，
             //    而大多数（测试 / 探针）根本不需要它。
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
         }
     }
 
@@ -205,6 +211,30 @@ impl AgentSpec {
     /// ⚠️ `None` = **没配过** ⇒ `bash` 回落 `{id}@legion.local`。
     pub fn git_email(&self) -> Option<&str> {
         self.git_email.as_deref()
+    }
+
+    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    ///
+    /// ⚠️ 跟 [`Self::git_email`] 不可互推：`pax` ↔ `tckm.paxc` 是两回事。
+    pub fn with_git_username(mut self, username: impl Into<String>) -> Self {
+        self.git_username = Some(username.into());
+        self
+    }
+
+    /// Gitea 登录名。`None` = 没配 ⇒ push 会当场失败。
+    pub fn git_username(&self) -> Option<&str> {
+        self.git_username.as_deref()
+    }
+
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 必须是 insteadOf 改写之后的。
+    pub fn with_git_remote_base(mut self, base: impl Into<String>) -> Self {
+        self.git_remote_base = Some(base.into());
+        self
+    }
+
+    /// 凭据匹配用的 URL 基。`None` = 拼不出 host 段名。
+    pub fn git_remote_base(&self) -> Option<&str> {
+        self.git_remote_base.as_deref()
     }
 
     /// ⭐ **对话路由的逻辑名** —— **恒等于 agent id**。

@@ -358,7 +358,18 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     //    它跟 `agent_id` 不是同一个值（`pax` ↔ `tckm_paxc@tachikoma-...`）。
     //    ⚠️ 不要在这里从 `agent_id` 编一个邮箱：编出来的地址在 Gitea 上
     //    没有账号认领，提交会静默显示为**未关联**。
-    for tool in crate::fs_tools::scoped_tools_for(scope.fs(), scope.agent_id(), scope.git_email()) {
+    //
+    // ⭐ **凭据归属（#848）也走同一条路**：`git_username` 决定拿谁的凭据，
+    //    `git_remote_base` 决定往哪个 host 段里写。
+    //    ⚠️ 两者都只能从 `scope` 取 —— 这里编不出来（`pax` ↔ `tckm.paxc`
+    //    是下划线 vs 点的差别，host 还得是 insteadOf 改写之后的）。
+    let git = crate::fs_tools::GitIdentity {
+        agent: scope.agent_id(),
+        email: scope.git_email(),
+        username: scope.git_username(),
+        remote_base: scope.git_remote_base(),
+    };
+    for tool in crate::fs_tools::scoped_tools_for(scope.fs(), git) {
         set.add(tool);
     }
     // ⭐ 后台任务的输出（issue #495 阶段 ③）—— **只能看自己的**

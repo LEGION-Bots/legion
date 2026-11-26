@@ -862,6 +862,8 @@ mod tests {
             provider: provider.map(str::to_string),
             effort: None,
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
         }
     }
 
@@ -1071,6 +1073,8 @@ mod tests {
             provider: Some("dgc".into()),
             effort: Some(ModelEffort::High),
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
         };
         load_from_profiles(&t, [&p]);
 
@@ -1102,6 +1106,8 @@ mod tests {
             provider: None,
             effort: Some(ModelEffort::Xhigh),
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
         };
         load_from_profiles(&t, [&p]);
 
