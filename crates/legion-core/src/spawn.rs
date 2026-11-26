@@ -515,12 +515,32 @@ impl PathResolution {
     }
 }
 
-/// **纯计算**：把四层合成最终 PATH。不碰进程环境，可单测。
+/// **纯计算**：把四层合成最终 PATH，**继承的那一段由调用方给**。
 ///
 /// 顺序：**L3 探测结果**（用户意图最权威）→ **L1 系统注册表** → **继承的** → **静态兜底**。
 /// 全段去重、丢空段。
-pub fn resolve_path() -> PathResolution {
-    let inherited = std::env::var("PATH").unwrap_or_default();
+///
+/// ## 为什么 `inherited` 是入参而不是内部 `env::var("PATH")`（#1015）
+///
+/// 这个函数上一条注释原本就写着「不碰进程环境，可单测」，但实现里**偷读了**
+/// `std::env::var("PATH")` —— 于是它没法单测，测试只能 `set_var("PATH", …)`
+/// 来造场景。而 `std::env` 是**进程级**的、`cargo test` 默认多线程：
+///
+/// ```text
+/// thread A（spawn::tests）  set_var("PATH", 污染值)
+/// thread B（processes::registry_tests）Command::new("sh").spawn() → NotFound
+/// ```
+///
+/// 两边的锁域不相交（A 拿 `spawn::tests` 的私有锁，B 拿 `processes::TEST_SERIAL`），
+/// 所以护不住。同一个洞在 `browser` 那边已经踩过一次（「两把锁 = 没锁」）。
+///
+/// ⇒ 把「读进程环境」收成**唯一一处**（[`resolve_path`]），本函数只做纯合成。
+/// 测试给入参就行，**一行 `set_var` 都不用写**。
+///
+/// ⚠️ **仍然读** `HOME` / `SHELL`（经 [`fallback_path_entries`] / [`probe_user_shell_path`]）：
+/// 那是机器的属性，不是测试会改的量。真要较真，静态闸门
+/// [`crate::lint_test_env`] 会拦住「测试改了一个生产代码会读的变量」。
+pub fn resolve_path_with_inherited(inherited: &str) -> PathResolution {
     let probed = probe_user_shell_path();
     let system = system_path_entries();
 
@@ -530,15 +550,23 @@ pub fn resolve_path() -> PathResolution {
         merged = merge_paths(&merged, p);
     }
     merged = merge_paths(&merged, &join_path(&system));
-    merged = merge_paths(&merged, &inherited);
+    merged = merge_paths(&merged, inherited);
     merged = merge_paths(&merged, &join_path(&fallback_path_entries()));
 
     PathResolution {
         value: merged,
         probed,
         system,
-        inherited,
+        inherited: inherited.to_string(),
     }
+}
+
+/// 合成最终 PATH，继承段取自**当前进程环境**。
+///
+/// ⚠️ **这是本模块唯一读 `PATH` 的地方** —— 想改它先看 [`resolve_path_with_inherited`]
+/// 的文档（那里讲了为什么读环境必须只有一处）。
+pub fn resolve_path() -> PathResolution {
+    resolve_path_with_inherited(&std::env::var("PATH").unwrap_or_default())
 }
 
 static RESOLVED: OnceLock<PathResolution> = OnceLock::new();
@@ -1243,32 +1271,21 @@ pub fn pid_alive(pid: u32) -> bool {
 mod tests {
     use super::*;
 
-    /// 测试里碰 `std::env` 的**全局锁**。
-    ///
-    /// ## 为什么需要（2026-11-08 实测）
-    ///
-    /// `std::env` 是**进程级**的，而 `cargo test` 默认**多线程并发**跑。
-    /// 一个测试 `set_var("PATH", "/usr/bin:/bin")` 期间，另一个测试读到的
-    /// 就是这串脏值 —— 症状是**单跑绿、并发跑红**：
-    ///
-    /// ```text
-    /// cargo test ...resolve_path_every_segment   → ok
-    /// cargo test -p legion-core --lib spawn::    → FAILED（别的测试正在改 PATH）
-    /// ```
-    ///
-    /// 在 Windows 上更刺眼：`/usr/bin` 不是绝对路径，判据直接红。
-    ///
-    /// ⚠️ **别用 `--test-threads=1` 糊过去**：那只让本地不红，别人跑全量
-    /// 照样撞；而 CI 上碰巧绿更糟（又一个假绿）。
-    ///
-    /// ⚠️ `.lock()` 失败（poison）也要继续 —— 别的测试 panic 不该连坐这里。
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// 拿 env 锁跑一段。**所有读写进程环境的测试都要走它。**
-    fn with_env_lock<T>(f: impl FnOnce() -> T) -> T {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        f()
-    }
+    // ⚠️ 这里原本有一把 `ENV_LOCK`（+ `with_env_lock` wrapper），2026-11-26 删了（#1015）。
+    //
+    // 它当初是为了防「一个测试 `set_var("PATH", …)`、另一个测试读到的就是这串脏值」。
+    // 但它只能护住**自己模块内**的测试 —— `std::env` 是进程级的，真正的危险面是
+    // 「本 lib test binary 里**所有**按 PATH 找程序的测试」（`processes::registry_tests`
+    // 起 `sh`、`browser::*` 起 `ps` / `kill` / `cmd` ... 共 40 多处），而那些
+    // 测试拿的是**另一个模块的锁**。锁域不相交 ⇒ 等于没锁（#385 在 `browser` 那边已经
+    // 踩过同一个形状：「两把锁 = 没锁」）。
+    //
+    // 修法不是「再加一把锁」（那要把 40 多处读方全串行化，而且漏一个就复发），
+    // 而是**把写方归零**：`probe_bootstrap_path()` 压根不读 PATH（只读 `/etc/paths`
+    // 和 HOME），那条测试改用 [`resolve_path_with_inherited`] 显式传参，
+    // 于是本 binary 里**一行 `set_var` 都不用写**，污染窗口从「微秒级 × 高频」变成「不存在」。
+    //
+    // 纪律师：`crate::lint_test_env` 静态闸门守着「测试不许改一个生产代码会读的变量」。
 
     // ---------- extract_between ----------
 
@@ -1523,58 +1540,86 @@ mod tests {
     ///
     /// 新终端继承的是 **launchd 的极简 PATH**，不是「我们这个进程的 PATH」。
     /// ⇒ 起步只用 L1（`/etc/paths`）+ 静态兜底。
+    ///
+    /// # ⚠️ 2026-11-26 改写：**不再 `set_var`**（#1015）
+    ///
+    /// 原来靠 `set_var("PATH", 注入值)` 造场景。但 [`probe_bootstrap_path`] **压根不读
+    /// PATH**（只读 `/etc/paths` 和 `HOME`）—— 于是：
+    ///
+    /// | 写法 | 分辨力 | 代价 |
+    /// |---|---|---|
+    /// | `set_var` 后断言 `!boot.contains(注入)` | 与不 set_var **完全一样** | 整个 lib test binary 在这瞬间 PATH 是脏的 |
+    ///
+    /// 那行 `set_var` 一秒都没验到东西，代价却是 `processes::registry_tests`
+    /// 起 `sh` 拿到 `NotFound`（#1015 的真实现场）。⇒ 抹掉写入，改显式传参。
+    ///
+    /// ## 它验什么 / 不验什么（写清楚，免得被当成全称保证）
+    ///
+    /// - ✅ 起步 PATH 不含宿主注入，且 L1 / 兜底在
+    /// - ✅ 继承段被 merge 进来，且**排在静态兜底之前**（宿主注入不许盖掉 rustup 落点）
+    /// - ❌ **不验**「L3 探测用的是干净起步 PATH」—— 那要 mock 一个 shell。
+    ///   这一条归静态闸门 [`crate::lint_test_env`]：`probe_bootstrap_path` 的函数体
+    ///   不许出现 `env::var`。
     #[test]
     fn probe_bootstrap_does_not_inherit_current_path() {
-        with_env_lock(|| {
-            let saved = std::env::var("PATH").unwrap_or_default();
-            // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
-            const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
+        // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
+        const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
 
-            // ⚠️ 用 drop guard 恢复 PATH，**不要**在末尾手写 `set_var` 恢复：
-            //    中间任何一个 assert 失败 panic，手写那句就执行不到 ⇒ 脏 PATH
-            //    留给后面所有测试（在 Windows 上 `:/usr/bin:/bin` 还会让
-            //    「每段绝对路径」那条判据连锁红）。
-            struct RestorePath(String);
-            impl Drop for RestorePath {
-                fn drop(&mut self) {
-                    std::env::set_var("PATH", &self.0);
-                }
-            }
-            let _restore = RestorePath(saved);
+        let boot = probe_bootstrap_path();
 
-            std::env::set_var("PATH", format!("{HOST_INJECTED}:/usr/bin:/bin"));
-
-            let boot = probe_bootstrap_path();
-
+        assert!(
+            !boot.contains(HOST_INJECTED),
+            "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
+        );
+        // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
+        // ⚠️ 兜底目录按平台不同（issue #254）：Windows 不返回 unix 路径。
+        #[cfg(not(windows))]
+        assert!(
+            boot.contains("/usr/local/bin"),
+            "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
+        );
+        // ⚠️ 实质断言，不是「非空」（同上一处的说明）。
+        #[cfg(windows)]
+        {
+            let cargo_bin = fallback_path_entries()
+                .into_iter()
+                .find(|p| p.contains(".cargo"))
+                .expect("兜底必须有 rustup 落点");
             assert!(
-                !boot.contains(HOST_INJECTED),
-                "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
+                boot.contains(&cargo_bin),
+                "起步 PATH 缺静态兜底 {cargo_bin}：\n{boot}"
             );
-            // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
-            // ⚠️ 兜底目录按平台不同（issue #254）：Windows 不返回 unix 路径。
-            #[cfg(not(windows))]
-            assert!(
-                boot.contains("/usr/local/bin"),
-                "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
-            );
-            // ⚠️ 实质断言，不是「非空」（同上一处的说明）。
-            #[cfg(windows)]
-            {
-                let cargo_bin = fallback_path_entries()
-                    .into_iter()
-                    .find(|p| p.contains(".cargo"))
-                    .expect("兜底必须有 rustup 落点");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(
+            boot.contains("/usr/bin"),
+            "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
+        );
+
+        // ── 合成顺序：继承段必须被 merge 进来，且排在静态兜底**之前** ──
+        // 这一条护的是「cargo 找不到」那个远古 bug：宿主往 PATH 里塞了
+        // 一堆目录时，rustup 落点不能因此沉到后面去。
+        let r = resolve_path_with_inherited(HOST_INJECTED);
+        let entries = r.entries();
+        let pos_inherited = entries
+            .iter()
+            .position(|e| *e == HOST_INJECTED)
+            .unwrap_or_else(|| {
+                panic!(
+                    "继承段被丢了 —— 用户从终端 `export PATH=… && legion` 加的东西不见了：\n{}",
+                    r.value
+                )
+            });
+        for fb in fallback_path_entries() {
+            if let Some(pos_fb) = entries.iter().position(|e| *e == fb.as_str()) {
                 assert!(
-                    boot.contains(&cargo_bin),
-                    "起步 PATH 缺静态兜底 {cargo_bin}：\n{boot}"
+                    pos_fb > pos_inherited,
+                    "静态兜底 {fb} 排到了继承段**前面**（位置 {pos_fb} vs {pos_inherited}）—— \
+                     继承来的目录会盖掉 rustup / mise 落点：\n{}",
+                    r.value
                 );
             }
-            #[cfg(target_os = "macos")]
-            assert!(
-                boot.contains("/usr/bin"),
-                "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
-            );
-        });
+        }
     }
 
     // ---------- system_path_entries (L1) ----------
@@ -1770,70 +1815,64 @@ mod tests {
 
     #[test]
     fn resolve_path_keeps_inherited_and_adds_fallback() {
-        with_env_lock(|| {
-            let r = resolve_path();
-            // 继承来的必须留着：可能是用户从终端 `export PATH=... && legion` 加的。
-            let inherited_nonempty = !r.inherited.is_empty();
-            if inherited_nonempty {
-                for seg in split_path(&r.inherited) {
-                    assert!(r.contains(seg), "最终 PATH 丢了继承的 {seg}：\n{}", r.value);
-                }
+        let r = resolve_path();
+        // 继承来的必须留着：可能是用户从终端 `export PATH=... && legion` 加的。
+        let inherited_nonempty = !r.inherited.is_empty();
+        if inherited_nonempty {
+            for seg in split_path(&r.inherited) {
+                assert!(r.contains(seg), "最终 PATH 丢了继承的 {seg}：\n{}", r.value);
             }
-            // 静态兜底必须在（按平台：issue #254）。
-            //
-            // ⚠️ 这里原来是 `#[cfg(windows)] assert!(!r.value.is_empty())` ——
-            //    **弱断言**：只测到「没全丢」，没测到「兜底在不在」。
-            //    为了「通用」削弱判据比复制粘贴糟糕，因为它看起来是绿的。
-            //    ⇒ 两边各写**实质断言**（正确的期望值随平台变化 ⇒ `#[cfg]` 分叉）。
-            #[cfg(not(windows))]
-            assert!(r.contains("/usr/local/bin"), "最终 PATH 缺 /usr/local/bin");
-            #[cfg(windows)]
-            {
-                let cargo_bin = fallback_path_entries()
-                    .into_iter()
-                    .find(|p| p.contains(".cargo"))
-                    .expect("兜底必须有 rustup 落点");
-                assert!(
-                    r.contains(&cargo_bin),
-                    "最终 PATH 缺兜底 {cargo_bin}（cargo 找不到的根源）：\n{}",
-                    r.value
-                );
-            }
+        }
+        // 静态兜底必须在（按平台：issue #254）。
+        //
+        // ⚠️ 这里原来是 `#[cfg(windows)] assert!(!r.value.is_empty())` ——
+        //    **弱断言**：只测到「没全丢」，没测到「兜底在不在」。
+        //    为了「通用」削弱判据比复制粘贴糟糕，因为它看起来是绿的。
+        //    ⇒ 两边各写**实质断言**（正确的期望值随平台变化 ⇒ `#[cfg]` 分叉）。
+        #[cfg(not(windows))]
+        assert!(r.contains("/usr/local/bin"), "最终 PATH 缺 /usr/local/bin");
+        #[cfg(windows)]
+        {
+            let cargo_bin = fallback_path_entries()
+                .into_iter()
+                .find(|p| p.contains(".cargo"))
+                .expect("兜底必须有 rustup 落点");
+            assert!(
+                r.contains(&cargo_bin),
+                "最终 PATH 缺兜底 {cargo_bin}（cargo 找不到的根源）：\n{}",
+                r.value
+            );
+        }
 
-            // ⭐ 核心判据：即使探测失败，L1 那一层也必须在了。
-            // —— 这是「L1 保底」的可执行版本。
-            for seg in &r.system {
-                assert!(r.contains(seg), "最终 PATH 丢了 /etc/paths 里的 {seg}");
-            }
-        });
+        // ⭐ 核心判据：即使探测失败，L1 那一层也必须在了。
+        // —— 这是「L1 保底」的可执行版本。
+        for seg in &r.system {
+            assert!(r.contains(seg), "最终 PATH 丢了 /etc/paths 里的 {seg}");
+        }
     }
 
     #[test]
     fn resolve_path_has_no_duplicates() {
-        with_env_lock(|| {
-            let r = resolve_path();
-            let mut seen = std::collections::HashSet::new();
-            for seg in split_path(&r.value) {
-                assert!(seen.insert(seg), "PATH 里重复了 {seg}：\n{}", r.value);
-            }
-        });
+        let r = resolve_path();
+        let mut seen = std::collections::HashSet::new();
+        for seg in split_path(&r.value) {
+            assert!(seen.insert(seg), "PATH 里重复了 {seg}：\n{}", r.value);
+        }
     }
 
     #[test]
     fn resolve_path_has_no_empty_segments() {
-        with_env_lock(|| {
-            let r = resolve_path();
-            assert!(
-                // ⚠️ 用 `PATH_SEP` 拼出平台对应的「双分隔符」（issue #254）：
-                //    unix 是 `::`，Windows 是 `;;`。硬编码 `"::"` 在 Windows 上
-                //    等于永远判为通过（因为 `;` 分隔的串里不会出现 `::`）。
-                r.value
-                    .split(PATH_SEP)
-                    .all(|s| !s.is_empty() || r.value.is_empty()),
-                "PATH 里有空段（会被解释成当前目录）：\n{}",
-                r.value
-            );
-        });
+        let r = resolve_path();
+        assert!(
+            // ⚠️ 用 `PATH_SEP` 拼出平台对应的「双分隔符」（issue #254）：
+            //    unix 是 `::`，Windows 是 `;;`。硬编码 `"::"` 在 Windows 上
+            //    等于永远判为通过（因为 `;` 分隔的串里不会出现 `::`）。
+            r.value
+                .split(PATH_SEP)
+                .all(|s| !s.is_empty() || r.value.is_empty()),
+            "PATH 里有空段（会被解释成当前目录）：\n{}",
+            r.value
+        );
     }
 
     /// ⭐ 每一段都得是一个**干净的绝对路径**。
@@ -1863,25 +1902,23 @@ mod tests {
     /// 判据：**只断言「机制坏了会怎样」，不断言「环境长什么样」。**
     #[test]
     fn resolve_path_every_segment_is_a_clean_absolute_path() {
-        with_env_lock(|| {
-            let r = resolve_path();
-            for seg in split_path(&r.value) {
-                assert!(
-                    !seg.contains('"') && !seg.contains('\''),
-                    "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
-                    r.value
-                );
-                // ⚠️ 判据是 `is_absolute()`，**不是** `starts_with('/')`（issue #254）：
-                //    Windows 上 `/usr/local/bin` 是 rooted 但**不是** absolute（没有盘符），
-                //    而 `C:\Windows` 才是。拿 `'/'` 当头字符判，在 Windows 上
-                //    「全错」和「全对」看起来一模一样 —— 这条测试就白测了。
-                assert!(
-                    std::path::Path::new(seg).is_absolute(),
-                    "PATH 段不是绝对路径（会被当成相对当前目录）：{seg:?}\n完整 PATH：\n{}",
-                    r.value
-                );
-            }
-        });
+        let r = resolve_path();
+        for seg in split_path(&r.value) {
+            assert!(
+                !seg.contains('"') && !seg.contains('\''),
+                "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
+                r.value
+            );
+            // ⚠️ 判据是 `is_absolute()`，**不是** `starts_with('/')`（issue #254）：
+            //    Windows 上 `/usr/local/bin` 是 rooted 但**不是** absolute（没有盘符），
+            //    而 `C:\Windows` 才是。拿 `'/'` 当头字符判，在 Windows 上
+            //    「全错」和「全对」看起来一模一样 —— 这条测试就白测了。
+            assert!(
+                std::path::Path::new(seg).is_absolute(),
+                "PATH 段不是绝对路径（会被当成相对当前目录）：{seg:?}\n完整 PATH：\n{}",
+                r.value
+            );
+        }
     }
 
     /// 探测成功时，结果里必须有用户 shell 才有的东西（`~/.cargo/bin` 之类
@@ -1892,20 +1929,18 @@ mod tests {
     /// 但它能抓住「探测静默地什么都没拿到、而代码看起来在干活」。
     #[test]
     fn resolved_path_is_usable_when_probe_succeeds() {
-        with_env_lock(|| {
-            let r = resolve_path();
-            if !r.probe_succeeded() {
-                eprintln!("[skip] shell 探测失败（降级到 L1），跳过可执行性检查");
-                return;
-            }
-            // 探测成功 ⇒ 至少应该有一条 L1 之外的路径（用户 shell 自己加的）。
-            let outside_l1 = split_path(&r.value).any(|s| !r.system.iter().any(|l1| l1 == s));
-            assert!(
-                outside_l1,
-                "探测说成功了，但最终 PATH 里全是 /etc/paths 的内容（探测等于没干活）：\n{}",
-                r.value
-            );
-        });
+        let r = resolve_path();
+        if !r.probe_succeeded() {
+            eprintln!("[skip] shell 探测失败（降级到 L1），跳过可执行性检查");
+            return;
+        }
+        // 探测成功 ⇒ 至少应该有一条 L1 之外的路径（用户 shell 自己加的）。
+        let outside_l1 = split_path(&r.value).any(|s| !r.system.iter().any(|l1| l1 == s));
+        assert!(
+            outside_l1,
+            "探测说成功了，但最终 PATH 里全是 /etc/paths 的内容（探测等于没干活）：\n{}",
+            r.value
+        );
     }
 
     // ========================================================================

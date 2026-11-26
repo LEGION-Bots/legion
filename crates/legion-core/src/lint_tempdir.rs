@@ -179,7 +179,7 @@ struct Violation {
 /// 而擦掉内容 ⇒ 字符串里若出现 `temp_dir()` 字样不会被误当成代码。
 ///
 /// ⚠️ 输出与输入**逐字节等长**（换行也保留）—— 判据靠这个字节偏移算行号。
-fn mask_comments(src: &str) -> String {
+pub(crate) fn mask_comments(src: &str) -> String {
     #[derive(Clone, Copy, PartialEq)]
     enum St {
         Code,
@@ -637,7 +637,7 @@ fn scan_masked(masked: &str, raw: &str) -> Vec<(usize, String)> {
 ///
 /// `cwd` 不会骗人 —— cargo 跑测试时把它固定成**当前包的目录**（两种跑法都实测过：
 /// 仓库根 `cargo test -p …` 与包目录里 `cargo test`，cwd 都是 `crates/legion-core`）。
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         for dir in cwd.ancestors() {
             // 用 `crates/legion-core` 而不是只有 `Cargo.toml` 当标记：
@@ -697,7 +697,7 @@ fn candidate_files() -> Vec<PathBuf> {
     out
 }
 
-fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries =
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir({}) 失败：{e}", dir.display()));
     for e in entries {
@@ -726,7 +726,7 @@ fn has_rs_candidates(crate_dir: &Path) -> bool {
     !probe.is_empty()
 }
 
-fn rel(path: &Path) -> String {
+pub(crate) fn rel(path: &Path) -> String {
     path.strip_prefix(repo_root())
         .unwrap_or(path)
         .to_string_lossy()
