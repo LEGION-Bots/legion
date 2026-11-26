@@ -114,12 +114,13 @@ impl PlatformToolset {
                 icons: vec![],
                 name: "legion_show".to_string(),
                 description: Some(
-                    "把一份文档展示给用户看（PDF / markdown / HTML / 其他）。\n\
+                    "把文档展示给用户看（PDF / md / HTML / 其他）。\n\
                      \n\
-                     ⚠️ 给用户看的，不是给自己读的 —— 读文件用 read。\n\
-                     ⚠️ 没有标注按钮 ⇒ 别对用户说「您可以在里面标注」。\n\
+                     ⚠️ 是给用户看的，不是给自己读 —— 读文件用 read。\n\
+                     ⚠️ 没有标注按钮 ⇒ 别说「您可以在里面标注」。\n\
                      ⚠️ showing: true 不代表他真看到了 —— 要确认只能问。\n\
-                     · 场景：报告太长不适合刷屏聊天时；HTML 进右栏，PDF/md 开外部窗口。"
+                     · 报告 / 导出件 / 生成的文件 —— 用户要看就调它（HTML 进右栏，PDF 开窗），\n\
+                     产物的默认交付动作，别只贴路径。"
                         .to_string(),
                 ),
                 input_schema: Some(serde_json::json!({
