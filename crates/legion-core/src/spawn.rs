@@ -540,25 +540,53 @@ impl PathResolution {
 /// ⚠️ **仍然读** `HOME` / `SHELL`（经 [`fallback_path_entries`] / [`probe_user_shell_path`]）：
 /// 那是机器的属性，不是测试会改的量。真要较真，静态闸门
 /// [`crate::lint_test_env`] 会拦住「测试改了一个生产代码会读的变量」。
-pub fn resolve_path_with_inherited(inherited: &str) -> PathResolution {
-    let probed = probe_user_shell_path();
-    let system = system_path_entries();
-
+/// **纯计算**：四层**全部由调用方给**，一次合成。
+///
+/// 顺序：探测 → L1 → 继承 → 静态兜底（全段去重，保留第一次出现的那层）。
+///
+/// ## 为什么四层都要入参（#1053 的教训）
+///
+/// 原来只有 `inherited` 是入参（#1015 为了消掉 `set_var`），另外三层仍在函数里
+/// 现读 —— 于是一个**纯顺序问题**只能在那台机器上验：
+///
+/// ```text
+/// 本机（Windows/Linux）  system 恒空、兜底只有 rustup 落点 ⇒ 「层间重叠」这个前提不存在
+/// macOS              /usr/local/bin 同时属于 L1 和兜底 ⇒ 重叠才显形
+/// ```
+///
+/// ⇒ 四层拆开之后，Linux CI 也能喂 macOS 的层数据，**顺序语义在所有平台每次都跑**。
+/// 这不是洁癖：端到端那条测试在「探测成功且覆盖全部兜底」时**一条断言都不执行**
+/// （见 [`fallback_order_violations`] 的说明），必须另有纯函数测试兜住。
+fn merge_layers(
+    probed: Option<&str>,
+    system: &[String],
+    inherited: &str,
+    fallback: &[String],
+) -> PathResolution {
     // 一段一段叠：前面的优先。
     let mut merged = String::new();
-    if let Some(p) = &probed {
+    if let Some(p) = probed {
         merged = merge_paths(&merged, p);
     }
-    merged = merge_paths(&merged, &join_path(&system));
+    merged = merge_paths(&merged, &join_path(system));
     merged = merge_paths(&merged, inherited);
-    merged = merge_paths(&merged, &join_path(&fallback_path_entries()));
+    merged = merge_paths(&merged, &join_path(fallback));
 
     PathResolution {
         value: merged,
-        probed,
-        system,
+        probed: probed.map(str::to_string),
+        system: system.to_vec(),
         inherited: inherited.to_string(),
     }
+}
+
+pub fn resolve_path_with_inherited(inherited: &str) -> PathResolution {
+    merge_layers(
+        probe_user_shell_path().as_deref(),
+        &system_path_entries(),
+        inherited,
+        &fallback_path_entries(),
+    )
 }
 
 /// 合成最终 PATH，继承段取自**当前进程环境**。
@@ -1601,45 +1629,260 @@ mod tests {
         // 一堆目录时，rustup 落点不能因此沉到后面去。
         let r = resolve_path_with_inherited(HOST_INJECTED);
         let entries = r.entries();
-        let pos_inherited = entries
-            .iter()
-            .position(|e| *e == HOST_INJECTED)
-            .unwrap_or_else(|| {
-                panic!(
-                    "继承段被丢了 —— 用户从终端 `export PATH=… && legion` 加的东西不见了：\n{}",
-                    r.value
-                )
-            });
-        // ⚠️ 只检查「**仅由兜底层贡献**」的目录，不能直接拿 `position` 判。
-        // 同一个目录可能前面几层也给过（macOS 的 /usr/local/bin 就是 L1 给的），
-        // 那时它排在继承段之前是**上一层授权**的结果，不是兜底被继承段盖掉。
-        // 合并去重之后，它的位置仍指向第一次出现的那一层 —— 光看位置分不出是谁给的。
-        let mut earlier: Vec<String> = Vec::new();
+        assert!(
+            entries.contains(&HOST_INJECTED),
+            "继承段被丢了 —— 用户从终端 `export PATH=… && legion` 加的东西不见了：\n{}",
+            r.value
+        );
+        // ⚠️ 判据见 `fallback_order_violations`：只算「**仅由兜底层贡献**」的目录。
+        // 拿 `position()` 直接判会假红（#1053：macOS 的 /usr/local/bin 是 L1 给的）；
+        // 但它**也有盲区** —— 探测成功且覆盖全部兜底时一条也验不了，
+        // 所以顺序语义另有纯函数测试（`merge_layers_mac_…`），不靠这里。
+        let violations = fallback_order_violations(&r, &fallback_path_entries());
+        assert!(
+            violations.is_empty(),
+            "静态兜底没排在继承段**之后**（继承来的目录会盖掉 rustup / mise 落点）：\
+             {violations:?}\n{}",
+            r.value
+        );
+    }
+
+    // ---------- 层合成的顺序语义（纯函数，任何平台都跑） ----------
+
+    /// 静态兜底里**没有排在继承段之后**的目录（空 = 合规）。
+    ///
+    /// 判据换过一次（#1053），两次的差别值得留痕：
+    ///
+    /// | 判据 | macOS 上的表现 |
+    /// |---|---|
+    /// | 拿 `position()` 看这条兜底目录落在哪 | `/usr/local/bin` 被 L1 授权在**最前面** ⇒ **假红，挡人** |
+    /// | 只看「**仅由兜底层贡献**」的目录（本函数） | 那几条归上一层，跳过 ⇒ 假红消失 |
+    ///
+    /// ## ⚠️ 分辨力边界（必须知道，别把它当全称保证）
+    ///
+    /// 本函数能看见的只有「**没被前面三层覆盖**」的兜底目录：
+    ///
+    /// | L3 探测 | 兜底里有几条只由它贡献 | 本函数验几条 |
+    /// |---|---|---|
+    /// | 失败（只有 L1 + 兜底） | 4 | 4 |
+    /// | 成功且覆盖全部兜底 | 0 | **0 —— 空转，不是通过** |
+    ///
+    /// 空转这一格是**实测**的（#1070）：把 `probe_user_shell_path()` 注入成「返回兜底全集」，
+    /// 再故意把兜底合并到继承段之前 —— 端到端那条测试**仍然是绿的**，循环体一次都没进
+    /// （`ITER` 1 次、`SKIP` 1 次、`CHECK` 0 次）。
+    ///
+    /// ⇒ 顺序语义的守卫是下面 `merge_layers_…` 那几条（喂注入的 mac 层数据），不是这里。
+    /// 本函数只管「有没有被上一层授权」的归因。
+    ///
+    /// 继承段不在合并值里时返回空 —— 那是另一条判据的事（调用方自己断言）。
+    fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
+        let Some(inherited_first) = split_path(&r.inherited).next() else {
+            return Vec::new(); // 没有继承段，「兜底被继承段盖掉」无从谈起
+        };
+        let entries = r.entries();
+        let Some(pos_inherited) = entries.iter().position(|e| *e == inherited_first) else {
+            return Vec::new();
+        };
+
+        // 前面三层给过的目录：它们排在继承段之前，是那几层授权的结果。
+        let mut earlier: Vec<&str> = Vec::new();
         if let Some(p) = &r.probed {
-            earlier.extend(split_path(p).map(str::to_string));
+            earlier.extend(split_path(p));
         }
-        earlier.extend(r.system.iter().cloned());
-        earlier.extend(split_path(&r.inherited).map(str::to_string));
-        for fb in fallback_path_entries() {
-            if earlier.iter().any(|e| e == &fb) {
+        earlier.extend(r.system.iter().map(String::as_str));
+        earlier.extend(split_path(&r.inherited));
+
+        let mut out = Vec::new();
+        for fb in fallback {
+            if earlier.contains(&fb.as_str()) {
                 continue;
             }
-            let pos_fb = entries
+            let after = entries
                 .iter()
                 .position(|e| *e == fb.as_str())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "静态兜底 {fb} 在合并值里找不到（既没被前面层授权，也没进兜底段）：\n{}",
-                        r.value
-                    )
-                });
+                .map(|pos_fb| pos_fb > pos_inherited);
+            if !matches!(after, Some(true)) {
+                out.push(fb.clone());
+            }
+        }
+        out
+    }
+
+    /// macOS 的**典型**四层数据（注入的，不是这台机器的）。
+    ///
+    /// 三个特征缺一不可，缺了判据就空转：
+    ///
+    /// 1. `probed` 覆盖了**部分**兜底（`/opt/homebrew/bin`、`~/.cargo/bin`）
+    ///    —— 被覆盖的那部分本来就该跳过；
+    /// 2. `system`（`/etc/paths`）覆盖 `/usr/local/bin` —— 这正是 #1053 假红的来源；
+    /// 3. `inherited` 里有**前面三层都没有**的目录（`~/Library/pnpm`）——
+    ///    否则「兜底 vs 继承」谁先谁后改了，合并值一个字都不变，顺序 bug 照样静音。
+    ///
+    /// ⚠️ **拼接一律走 `join_path`，不要写死 `:`**（issue #254 就在本文件里写着）。
+    /// 第一次写这几行时手拼了 `"/a:/b"`，在 Windows 上 `PATH_SEP` 是 `;` ⇒
+    /// 整串只算**一个**段，测试直接红（实测：left 里是
+    /// `["/opt/homebrew/bin:/Users/x/.cargo/bin", …]`）。
+    fn mac_layers() -> (Option<String>, Vec<String>, String, Vec<String>) {
+        let probed = Some(join_path(&["/opt/homebrew/bin", "/Users/x/.cargo/bin"]));
+        let system: Vec<String> = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let inherited = join_path(&["/Users/x/Library/pnpm", "/usr/bin", "/bin"]);
+        let fallback: Vec<String> = [
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/Users/x/.cargo/bin",
+            "/Users/x/.local/bin",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        (probed, system, inherited, fallback)
+    }
+
+    /// 探针→L1→继承→兜底，去重保先出现的那层。
+    ///
+    /// ⭐ 这是**唯一一条在「mac + 探测成功」下也能抓住顺序回归**的断言：
+    /// 那时端到端那条一条断言都不执行（见 `fallback_order_violations` 的盲区说明）。
+    #[test]
+    fn merge_layers_mac_order_is_probed_system_inherited_fallback() {
+        let (probed, system, inherited, fallback) = mac_layers();
+        let r = merge_layers(probed.as_deref(), &system, &inherited, &fallback);
+        assert_eq!(
+            r.entries(),
+            vec![
+                "/opt/homebrew/bin",     // L3 探测
+                "/Users/x/.cargo/bin",   // L3 探测
+                "/usr/local/bin",        // L1（兜底也给了，但先被 L1 给）
+                "/usr/bin",              // L1
+                "/bin",                  // L1
+                "/usr/sbin",             // L1
+                "/sbin",                 // L1
+                "/Users/x/Library/pnpm", // 继承段（前面三层都没有）
+                "/Users/x/.local/bin",   // 只有兜底给的
+            ],
+            "四层合成顺序或去重变了：\n{}",
+            r.value
+        );
+    }
+
+    #[test]
+    fn fallback_order_violations_mac_correct_order_is_clean() {
+        let (probed, system, inherited, fallback) = mac_layers();
+        let r = merge_layers(probed.as_deref(), &system, &inherited, &fallback);
+        assert!(
+            fallback_order_violations(&r, &fallback).is_empty(),
+            "正常顺序被判成违规（假红）：\n{}",
+            r.value
+        );
+    }
+
+    /// 复刻「把兜底合并到继承段之前」这个 bug 的产物。
+    ///
+    /// 走的是产品自己的 `merge_paths`，只把层的顺序换掉 —— 不是手拼字符串。
+    fn reversed_mac() -> (PathResolution, Vec<String>) {
+        let (probed, system, inherited, fallback) = mac_layers();
+        let mut merged = String::new();
+        if let Some(p) = &probed {
+            merged = merge_paths(&merged, p);
+        }
+        merged = merge_paths(&merged, &join_path(&system));
+        merged = merge_paths(&merged, &join_path(&fallback)); // ← 顺序 bug
+        merged = merge_paths(&merged, &inherited);
+        (
+            PathResolution {
+                value: merged,
+                probed,
+                system,
+                inherited,
+            },
+            fallback,
+        )
+    }
+
+    #[test]
+    fn fallback_order_violations_mac_reversed_flags_only_fallback_only_dirs() {
+        let (r, fallback) = reversed_mac();
+        let v = fallback_order_violations(&r, &fallback);
+        // 只有「仅由兜底层贡献」的那条被抓；被 L1 / L3 授权的不许点名。
+        assert_eq!(
+            v,
+            vec!["/Users/x/.local/bin".to_string()],
+            "顺序 bug 的归因不精确：{v:?}\n{}",
+            r.value
+        );
+        for not_flagged in ["/usr/local/bin", "/opt/homebrew/bin", "/Users/x/.cargo/bin"] {
             assert!(
-                pos_fb > pos_inherited,
-                "静态兜底 {fb} 排到了继承段**前面**（位置 {pos_fb} vs {pos_inherited}）—— \
-                 继承来的目录会盖掉 rustup / mise 落点：\n{}",
-                r.value
+                !v.iter().any(|e| e == not_flagged),
+                "{not_flagged} 被上一层授权过，不该被点名：{v:?}"
             );
         }
+    }
+
+    /// ⚠️ **已知盲区，钉死在此**（不让它变成一个没人知道的静默失效）。
+    ///
+    /// 探测成功且覆盖**全部**兜底时，顺序判据一条也验不了 —— 反序也不报。
+    /// 这时守顺序的是 `merge_layers_mac_order_…`（它断言的是合成结果本身）。
+    ///
+    /// 哪天判据变强了（能看见这种情况），这条会红 —— 那就把它改成断言报红，
+    /// 并把上面的表改掉，别直接删。
+    #[test]
+    fn fallback_order_violations_is_blind_when_probe_covers_everything() {
+        let (_, system, inherited, fallback) = mac_layers();
+        let all: String = join_path(&fallback);
+        let mut merged = merge_paths("", &all);
+        merged = merge_paths(&merged, &join_path(&system));
+        merged = merge_paths(&merged, &join_path(&fallback)); // ← 反序
+        merged = merge_paths(&merged, &inherited);
+        let r = PathResolution {
+            value: merged,
+            probed: Some(all),
+            system,
+            inherited,
+        };
+        assert!(
+            fallback_order_violations(&r, &fallback).is_empty(),
+            "盲区变了 —— 若判据现在能看见这种情况，改成断言报红并删掉这条：\n{}",
+            r.value
+        );
+    }
+
+    /// Windows 的真实层数据：`system` 恒空（非 mac），兜底只有 rustup 落点。
+    #[cfg(windows)]
+    #[test]
+    fn fallback_order_violations_windows_data() {
+        let fallback = fallback_path_entries();
+        assert_eq!(
+            fallback.len(),
+            1,
+            "Windows 兜底应该只有 rustup 落点：{fallback:?}"
+        );
+        let inherited = "C:\\Windows\\system32;C:\\Users\\x\\bin";
+        let empty: Vec<String> = Vec::new();
+
+        let ok = merge_layers(None, &empty, inherited, &fallback);
+        assert!(
+            fallback_order_violations(&ok, &fallback).is_empty(),
+            "正序被判假红：\n{}",
+            ok.value
+        );
+
+        // 反序：兜底挪到继承段之前 —— 必须点名 rustup 落点（#1053 的 G2 格）
+        let mut merged = merge_paths("", &join_path(&fallback));
+        merged = merge_paths(&merged, inherited);
+        let bad = PathResolution {
+            value: merged,
+            probed: None,
+            system: empty,
+            inherited: inherited.to_string(),
+        };
+        assert_eq!(
+            fallback_order_violations(&bad, &fallback),
+            fallback,
+            "反序没被抓住：\n{}",
+            bad.value
+        );
     }
 
     // ---------- system_path_entries (L1) ----------
