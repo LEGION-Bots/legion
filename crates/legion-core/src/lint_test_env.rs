@@ -461,10 +461,15 @@ fn is_test_file(rel_path: &str) -> bool {
 ///
 /// ⚠️ 2026-11-26 改（review #1038）：原来只认**字面** `#[test]`，于是
 /// `#[tokio::test]` 一个都不数。后果不是「少报一点」，而是**放行的前提是假的**：
-/// 全仓实测 12 个 `tests/*.rs` 因此被判成「单测试」（`browser_tool.rs` 实际 24 个、
+/// 全仓实测 **11** 个 `tests/*.rs` 因此被判成「单测试」（`browser_tool.rs` 实际 24 个、
 /// `mcp_manager_tool.rs` 实际 61 个），它们**整份文件被跳过**。
 /// 现场验过：往 `browser_tool.rs` 的一个 tokio 测试里塞 `set_var("PATH", …)`，
 /// 11 条闸门测试全绿。
+///
+/// ⚠️ 数字口径（2026-11-26，hemo 复核后我改的）：`tests/` 下 `.rs` 共 **67** 个 ——
+/// 误跳过 **11** · 正确跳过（两条规则都 ≤1）**7** · 本来就在扫 **49**。
+/// 我第一版写「12」，是把 `account_tool_e2e.rs` 算进去了（它两条规则下都是 1，
+/// 从来没被误跳过）。
 ///
 /// ⇒ 判据换成「任何带 `test` 的注解」（超集，偏保守：多算 = 多扫，漏算才是洞）。
 fn test_count(masked: &str) -> usize {
@@ -475,6 +480,44 @@ fn test_count(masked: &str) -> usize {
             t.starts_with("#[") && !t.starts_with("#[cfg(test") && t.contains("test")
         })
         .count()
+}
+
+/// 这个 `.rs` 是不是**独立测试 target 的 crate root**。
+///
+/// cargo 只给下面两种路径生成 test target，其余都是**被 `mod` 进去**的子模块：
+///
+/// | 路径 | crate root？ | 谁在跑它 |
+/// |---|---|---|
+/// | `tests/<name>.rs` | ✅ | 自己一个进程 |
+/// | `tests/<name>/main.rs` | ✅ | 自己一个进程 |
+/// | `tests/common/mod.rs` | ❌ | 被 `mod` 进**别人的** binary |
+/// | `tests/<dir>/<other>.rs` | ❌ | 同上 |
+///
+/// ⚠️ 2026-11-26 修（这是 #1038 review 之后剩下的第四个洞）：原判据是
+/// `rel_path.contains("/tests/")`，于是 `crates/legion-ides/tests/common/mod.rs`
+/// 也被当成「独立进程」。它有 **0** 个测试项，天然满足「≤1」⇒ 整份文件被跳过。
+/// 但它被 **21 个** test 文件 `mod common;` 进去，跟着那 21 个 binary 各自并行跑。
+/// 现场验过：往它里面塞 `set_var("PATH", …)`，13 条闸门测试**全绿**。
+///
+/// 判据用路径结构，不查「谁引用了我」—— 后者要解析 `mod` 树，写半吊子必然
+/// 静默漏读（跟 #1038 里拒掉「依赖闭包」是同一个理由）。
+fn is_test_crate_root(rel_path: &str) -> bool {
+    let Some((_, rest)) = rel_path.split_once("/tests/") else {
+        return false;
+    };
+    matches!(
+        rest.split('/').collect::<Vec<_>>().as_slice(),
+        [_] | [_, "main.rs"]
+    )
+}
+
+/// 「集成测试文件只有一个测试项 ⇒ 天然串行，谁也污染不到」这条豁免。
+///
+/// 抽成函数**只为能测**：判据埋在 `scan_with` 的循环里就没法验，只能靠往真文件
+/// 注入 —— 而注入这件事本身会被「注入写错」骗过去（我这轮栽过一次：`Add-Content`
+/// 参数没转义，文件根本没改，13 条绿被我当成「洞在」的证据）。
+fn exempt_as_single_test(rel_path: &str, masked: &str) -> bool {
+    is_test_crate_root(rel_path) && test_count(masked) <= 1
 }
 
 /// 一个文件里**测试区**的所有写入点。
@@ -758,8 +801,11 @@ fn scan_with(ignore_exempt: bool) -> Report {
         //
         // ⇒ 闸门把那条教训变成**可执行的东西**：再给它加第二个测试，
         // 这里立刻红，不用等 CI 偶发。
+        //
+        // ⚠️ 前提是**独立进程**，所以必须是 crate root —— `tests/common/mod.rs`
+        // 看着也像「单测试文件」，实际被 21 个 binary `mod` 进去并行跑。
         for (rel_path, masked) in &parsed {
-            if rel_path.contains("/tests/") && test_count(masked) <= 1 {
+            if exempt_as_single_test(rel_path, masked) {
                 continue;
             }
             for w in writes_in(rel_path, masked) {
@@ -1291,5 +1337,54 @@ const HOST_INJECTED_ENV_PREFIXES_RENAMED: &[&str] = &["MISE_", "IDES_"];
         str_slice_const(&strip_comments(renamed), "HOST_INJECTED_ENV_PREFIXES"),
         None,
         "改名后不能靠子串命中旧名 —— 那会让「登记和代码漂开」永远不红"
+    );
+}
+
+/// **豁免的前提是「独立进程」，所以只有 crate root 配吃这条豁免。**
+///
+/// `crates/legion-ides/tests/common/mod.rs` 有 0 个测试项，看着完美符合
+/// 「单测试 ⇒ 天然串行」；但它被 21 个 test 文件 `mod common;` 进去，
+/// 跟着那 21 个 binary **各自并行**跑 —— 前提在它身上是假的。
+#[test]
+fn 只有独立进程的测试文件才配单测试豁免() {
+    // crate root（自己一个进程）+ 0/1 个测试项 ⇒ 确实天然串行
+    assert!(
+        exempt_as_single_test("crates/legion-core/tests/spawn_path_e2e.rs", ""),
+        "tests/<name>.rs 是 crate root，单测试项确实天然串行"
+    );
+    assert!(
+        exempt_as_single_test("crates/legion-core/tests/foo/main.rs", ""),
+        "tests/<name>/main.rs 也是 crate root"
+    );
+    assert!(
+        exempt_as_single_test(
+            "crates/legion-webui/src-tauri/tests/tauri_state_types.rs",
+            ""
+        ),
+        "嵌套 crate 的 tests/ 同样算 —— 判据看 `/tests/` 之后的结构，不看前面有几层"
+    );
+
+    // 子模块（被 `mod` 进别人的 binary）⇒ 不配
+    assert!(
+        !exempt_as_single_test("crates/legion-ides/tests/common/mod.rs", ""),
+        "tests/common/mod.rs 被 21 个 test 文件 `mod common;`，跟着那些 binary 并行跑 —— \
+         原判据 `contains(\"/tests/\")` 把它整份跳过了"
+    );
+    assert!(
+        !exempt_as_single_test("crates/legion-ides/tests/common/helper.rs", ""),
+        "tests/<dir>/<other>.rs 不是 crate root"
+    );
+
+    // crate root 但有 2 个测试项 ⇒ 不豁免（这是原有那条，别在修新洞时丢掉）
+    let two = "#[test]\nfn a() {}\n#[test]\nfn b() {}\n";
+    assert!(
+        !exempt_as_single_test("crates/legion-core/tests/x.rs", two),
+        "crate root 有两个测试就不叫「天然串行」了"
+    );
+
+    // 不在 tests/ 下的文件：本来就走扫描，豁免必须**恒** false
+    assert!(
+        !exempt_as_single_test("crates/legion-core/src/foo_tests.rs", ""),
+        "`*_tests.rs` 不是集成测试 target，不能靠豁免绕过扫描"
     );
 }
