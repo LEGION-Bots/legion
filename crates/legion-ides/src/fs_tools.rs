@@ -1975,6 +1975,32 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// ⚠️ 也记一笔机制：Gitea 的提交归属是**请求时按当前邮箱表解析**的，
 /// 不是提交时固化的 ⇒ 给账号补一个邮箱，历史提交会**追溯性**地认领上。
 /// 所以「未关联」是当下的快照，不是提交的属性；写进代码的实测结论要标日期。
+///
+/// ---
+///
+/// 🧨🧨 **另一条被实测推翻的说法（2026-11-26 晚）**：
+///
+/// 曾写过「worktree 共享那份 `.git/config` ⇒ 任何 agent 不覆盖身份就签成
+/// 它里面那个老 `[user]`」。**机制说反了 —— 恰恰相反：**
+///
+/// | 路径 | author 从哪来 |
+/// |---|---|
+/// | 走 `bash` 工具（本函数的 op 无条件注入四个变量） | **注入值** —— 仓级 config 一句都不说 |
+/// | 绕过 legion 的 git 进程（用户自己敲 / 别的脚本） | 仓级 config |
+///
+/// env **永远压过** config，而本函数是**无条件**注入的（见下面 `out` 的初始四项，
+/// `git_email = None` 也回落 `{agent}@legion.local`）。所以仓级 config 对
+/// **agent 自己提交**零影响，它只对「不经过 legion 的那条路」说话。
+///
+/// ⇒ 那个老 `[user]` 真正的坑在**发版路径**：`.ides/release/SKILL.md` 的
+/// `cargo release X.Y.Z -x --no-tag --no-push` 若在**无注入的 shell** 里跑，
+/// 它就去读仓级 config。v0.5.1 / v0.5.2 / v0.5.3 三个 tag 全指向
+/// `tckm.rush <tckm.rush@noreply.localhost>`，Gitea 上 `author = null`。
+///
+/// ⚠️ **别「优化」成只注一半**（比如只注 EMAIL 不注 NAME）：实测
+/// `git var GIT_AUTHOR_IDENT` 会得到 `tckm.rush <tckm_paxc@…>` —— 名字来自
+/// config、邮箱来自 env，**拼出一个两边都不认的混合身份**。四个要么全注，
+/// 要么不注。
 fn git_identity_env(
     agent: &str,
     git_email: Option<&str>,
