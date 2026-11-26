@@ -1,0 +1,89 @@
+# legion 的「PR 引用表态」闸门
+#
+# 只做一件事：**标题里挂了的 `#N`，正文里必须说清它怎么办（Closes / Refs）。**
+#
+# ## ⚠️ 为什么要有它（2026-11-26 实测）
+#
+# 近 150 个 PR 里只有 **50 个**（34%）正文写了 `Closes #N`。后果不是「单子没关」
+# 这么轻 —— **打版验收清单是残缺的**：手上没有一张「这个版本改了什么、要验哪几处」
+# 的表，只能靠回忆，看板和已合并的代码结构性对不上。
+#
+# 而「看到 PR 合了顺手去关单」已经证伪：同一天 16:11 有 19 张单被批量刷新过一次，
+# 到 17:00 一条都没动。**评论没有动作力。**
+#
+# ## 判据为什么只看标题里的号
+#
+# 「正文里每个 `#N` 都要表态」在 150 个历史 PR 上**红 70%** —— 必然被废掉：
+# 正文里的 `#N` 大多数是上下文引用（「#866 那次测出来的经验」）。
+# 只看标题号：**适用 94 个，红 39%**，且抽查过的红样本**没有一条是假红**。
+# 细节和两组数据都在 `scripts/check-pr-refs.sh` 的文件头。
+#
+# ## ⚠️ 这个 workflow 自己验两件事，顺序不能反
+#
+# ① `--self-test`（29 条正负样本）——验闸门**会不会红**。只跑真检查的话，
+#    闸门被改成永远 exit 0 的空壳，CI 照样绿。
+# ② 真检查 —— 验这个 PR。
+#
+# ## ⚠️ 没有 paths-ignore
+#
+# 跟 `fmt.yaml` / `ci.yaml` 同一个理由：workflow 被跳过 ⇒ 不创建 run ⇒
+# 分支保护上那个 status 永远不出现 ⇒ PR 永久 pending。而**纯文档 PR 恰恰最
+# 容易忘写 Closes**，它不能是唯一被放过的那一类。
+#
+# ## ⚠️ 容器的默认 shell 是 `sh`（dash）
+#
+# 脚本是 bash ⇒ 显式 `bash` 调。这里没有装 rust，也不用 legion 的 2.8GB 镜像
+# —— 这一步只跑 sed/grep/awk，秒级。跟 `fmt.yaml` 同一个取舍。
+
+name: pr-body
+
+on:
+  pull_request:
+    # ⚠️ 必须显式列 `edited`：默认类型里没有它，**改了正文不会重跑**，
+    #    于是「按报错把 Refs 补上」这一步在 CI 上看起来没生效。
+    # ⚠️ `ready_for_review` 是把 draft 转正的时刻 —— 见下面 draft 那段。
+    types: [opened, reopened, edited, synchronize, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  refs:
+    name: refs
+    runs-on: ubuntu-latest
+    # 这一步只跑 sed/grep/awk，秒级。给 5 分钟是防「卡住」而不是预期耗时。
+    timeout-minutes: 5
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 先自证闸门有效（正负样本）
+        run: |
+          if ! command -v bash >/dev/null 2>&1; then
+            echo "❌ 容器里没有 bash，闸门无法运行 —— 别改成跳过，换镜像。"
+            exit 1
+          fi
+          bash scripts/check-pr-refs.sh --self-test
+
+      - name: 检查标题里的 issue 号有没有表态
+        env:
+          # ⚠️ PR_PROBE 是**探针**：只要它拿到一个数字，就证明 `${{ }}` 在这个
+          #    Gitea 版本上真的被求值了。拿不到它，脚本会直接红 —— 因为那时候
+          #    我们看到的标题/正文不可信，报「通过」只能是假绿。
+          PR_PROBE: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          # draft 没有正文时不该拦人 —— 那不是「忘了表态」，是还没开始写。
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          # ⚠️ draft 跳过是**有意的**：草稿阶段正文常常是空的，
+          #    在那一刻拦人只会训练人忽略这条闸门。
+          #    ⚠️ 但 `ready_for_review` 必须能触发（见 on.types），
+          #    否则「转正」那一刻就漏检了。
+          if [ "${PR_DRAFT}" = "true" ]; then
+            echo "⏭  这是 draft PR —— 跳过（转正时 ready_for_review 会重跑）"
+            exit 0
+          fi
+          bash scripts/check-pr-refs.sh
