@@ -49,6 +49,19 @@
  *    `--lh-body`(1.6) ⇒ 每行高 19%。同一份内容在聊天里和在文档里不一样大，
  *    用户会以为「文档模式把字放大了」。现在两边**读同一对 token**，不再各写一份。
  *
+ * ## ⭐ 2026-11-26（第二批）：代码块 / 表格「没样式」+ 划词工具
+ *
+ * ③ 样式没了 —— **不是掉样式表，是颜色撞在一起**。右栏文档 app 的面板本身就是
+ *    `var(--sunken)`（`DockPane.svelte` 的 `.panel`），而 `pre` / `th` 的背景也是
+ *    `var(--sunken)` ⇒ **底和块差 0**（真机 `getComputedStyle` 两边都是
+ *    `rgb(240,240,243)`），只剩一根 1px 边框 —— 看起来就是「代码块糊进正文了」。
+ *    表格更隐蔽：格线 `--border-soft`(#ededf0) 对面板 #f0f0f3，**差 3/255**。
+ *    ⇒ 块浮起一档、格线用默认档，**口径全部拄到聊天那边**（不发明新色）。
+ *    聊天为什么没这个问题：它的消息区是 `--sunken`、卡片是 `--pane-2`，方向正好相反。
+ *
+ * ④ 划词引用 / 复制 —— md 是**普通 DOM**，不用走 html 那条 iframe `postMessage`
+ *    桥，`window.getSelection()` 直接接。组件和插入路径都跟聊天 / html 报告同一份。
+ *
  * ⚠️ 版心 `820px` 是照英文文档尺度定的（约 80 字符）。中文按 14px 算一行约 58 字，
  *    偏长 —— 那是 **#1023 第 2 步**（中文行宽重算 + 纸面）要处理的，本 PR 不动。
  *
@@ -71,6 +84,10 @@
    * 「一张图卡片长什么样」，跟放在哪个容器里无关。**不复制一份**（复制必然漂）。
    */
   import "$lib/markdown/bubble.css";
+  import SelectionToolbar from "$lib/components/SelectionToolbar.svelte";
+  import { quoteIntoInput } from "$lib/chat/insert";
+  import { copyText } from "$lib/ui/clipboard";
+  import { toolbarAt } from "$lib/document/html";
 
   let { source }: { source: string } = $props();
 
@@ -140,22 +157,176 @@
       },
     };
   }
+
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 划词工具栏（引用 / 复制）—— 2026-11-26
+
+     跟聊天（#716）、HTML 报告（#239）**同一个组件、同一条插入路径**：
+     `SelectionToolbar` + `quoteIntoInput`。md 是普通 DOM，不用走 iframe 那条
+     `postMessage` 桥（`document/html.ts`）—— 直接 `window.getSelection()`。
+     ⇒ 全应用仍然只有一份「怎么插进输入框」的判据（`chat/insert.ts` 头部写着为什么）。
+
+     ⚠️ **工具栏必须挂在 `.scroll` 外面**（`.md-wrap` 上），不能放进滚动容器：
+     `position: absolute` 放进 `overflow: auto` 会跟着内容滚走。聊天那边
+     `.msgs-wrap` 的注释里写死过同一个坑（浮层要贴谁，就 relative 到谁）。
+
+     ⚠️ 落点算法**不在这里** —— 复用 `document/html.ts` 的 `toolbarAt()`
+     （纯函数，`html.test.ts` 里 8 条盖着）：横向夹住、上方不够翻到下方、量不到贴顶。
+     在这里再手写一份就是第二个真相源。
+  */
+  let wrapEl = $state<HTMLElement | null>(null);
+  let scrollEl = $state<HTMLElement | null>(null);
+  /** 选中的文本 + 工具栏落点（相对 `.md-wrap`）；`null` = 不显示 */
+  let sel = $state<{ text: string; x: number; y: number; below: boolean } | null>(null);
+  let feedback = $state<"copied" | "copyFailed" | null>(null);
+  /**
+   * 引用了但**输入框不在**（外部窗口 `ViewerApp` 没有聊天区 ⇒ 句柄为 `null`）。
+   * ⚠️ 必须说出来 —— 点了「引用」什么都没发生，比按钮不存在更让人困惑。
+   */
+  let noInput = $state(false);
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function resetSel(): void {
+    sel = null;
+    noInput = false;
+  }
+
+  /**
+   * 松手时判一次「选中的是正文吗」。
+   *
+   * 三条判据跟聊天一致：选区**整个落在正文里**、有非空白文本、跟可视区有交集。
+   * 第三条防的是「键盘 / 程序把选区扩到视口外」—— 那时工具栏会被推到边界外
+   * 裁掉，宁可不弹也不浮一个半截的。
+   */
+  function onPointerUp(): void {
+    const host = scrollEl;
+    const wrap = wrapEl;
+    if (!host || !wrap) return;
+    const s = window.getSelection();
+    if (!s || s.rangeCount === 0) return resetSel();
+    const range = s.getRangeAt(0);
+    if (!host.contains(range.commonAncestorContainer)) return resetSel();
+    const text = s.toString();
+    if (!text.trim()) return resetSel();
+
+    const rect = range.getBoundingClientRect();
+    const base = wrap.getBoundingClientRect();
+    if (rect.bottom < base.top || rect.top > base.bottom) return resetSel();
+
+    feedback = null;
+    sel = {
+      text,
+      ...toolbarAt(
+        {
+          left: rect.left - base.left,
+          top: rect.top - base.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        base.width,
+      ),
+    };
+  }
+
+  /** 引用进输入框。**没插进去就说为什么**（`quoteIntoInput` 返回 `false` 的两种含义见 insert.ts）。 */
+  function quote(): void {
+    const s = sel;
+    if (!s) return;
+    if (quoteIntoInput(s.text)) {
+      resetSel();
+      return;
+    }
+    noInput = true;
+  }
+
+  /** 复制：走 `clipboard.ts` 的三层兜底，**成功才说成功**。 */
+  async function copy(): Promise<void> {
+    const s = sel;
+    if (!s) return;
+    const r = await copyText(s.text);
+    feedback = r.ok ? "copied" : "copyFailed";
+    clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => (feedback = null), 1500);
+  }
+
+  /** 点工具栏以外的地方 ⇒ 收起（工具栏自己靠 `closest` 排除） */
+  function onWindowPointerDown(e: PointerEvent): void {
+    if (!sel) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.('[data-testid="selection-toolbar"]')) return;
+    resetSel();
+  }
+
+  /**
+   * 正文区的两个监听器 + 全局那一个。
+   *
+   * ⚠️ 走 `addEventListener` 不用模板属性：`.scroll` 在这里只是**监听者**
+   * （看孩子被选中），不是交互控件 —— 写成模板属性会招一条 a11y 警告
+   * （"div with a handler must have a role"），给它捏个 `role` 反而是骗屏幕阅读器。
+   */
+  $effect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    const onScroll = () => resetSel();
+    el.addEventListener("pointerup", onPointerUp);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pointerdown", onWindowPointerDown);
+    return () => {
+      el.removeEventListener("pointerup", onPointerUp);
+      el.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pointerdown", onWindowPointerDown);
+      clearTimeout(feedbackTimer);
+    };
+  });
 </script>
 
 <!--
   ⚠️ `.scroll` 是**唯一的滚动容器**（见脚本头部 ①）：`article` 让它长到全高，
      多出来的由这一层滚。不加它 = 内容被 `.docapp` 的 `overflow:hidden` 剪掉。
+  ⚠️ `.md-wrap` 是**划词工具栏的定位上下文**（2026-11-26）：`.scroll` 是
+     `overflow: auto`，浮层放进去会跟着内容滚走 ⇒ 必须挂在外层。
   ⚠️ 两个 class 各有分工：
   · `.md`     = 文档尺度的排版（本组件 `<style>` 里：820px / 大标题 / 40px 边距）
   · `.md-doc` = 让 `bubble.css` 里的 `.hljs-*` 着色认得出这里
                 （那边写的是 `:is(.md-body, .md-doc) .hljs-keyword`）
   ⚠️ `{@html}` 的内容必须经 `renderBubbleMarkdown`（见脚本头部「安全」）。
 -->
-<div class="scroll" data-testid="markdown-scroll">
-  <article class="md md-doc" use:enhance={html}>{@html html}</article>
+<div class="md-wrap" bind:this={wrapEl}>
+  <div class="scroll" bind:this={scrollEl} data-testid="markdown-scroll">
+    <article class="md md-doc" use:enhance={html}>{@html html}</article>
+  </div>
+
+  {#if sel}
+    <SelectionToolbar
+      x={sel.x}
+      y={sel.y}
+      below={sel.below}
+      onQuote={quote}
+      onCopy={copy}
+      {feedback}
+    />
+  {/if}
+
+  {#if noInput}
+    <!-- 引用了但输入框不在（必须说，否则像按钮坏了） -->
+    <p class="status" data-testid="markdown-no-input">{t().dock.docApp.noInput}</p>
+  {/if}
 </div>
 
 <style>
+  /*
+   * ⭐ 外层（2026-11-26 划词）：**工具栏的定位上下文**。
+   *   `.scroll` 是 `overflow: auto`，`position: absolute` 的浮层放进去会跟着内容滚走
+   *   —— 聊天那边 `.msgs-wrap` 踩过同一个坑（浮层要贴谁，就 relative 到谁）。
+   */
+  .md-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   /*
    * ⭐ 滚动容器（2026-11-26）。`min-height: 0` 不能省 —— flex 子项的默认
    * `min-height: auto` 会让它撑到内容高度，滚动条永远不出现（「加了 overflow 却没反应」）。
@@ -164,6 +335,25 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+
+  /*
+   * 「聊天输入框还没准备好」—— 引用了但没插进去。浮在底部，不占排版。
+   */
+  .status {
+    position: absolute;
+    left: 50%;
+    bottom: var(--sp-3);
+    transform: translateX(-50%);
+    margin: 0;
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--popover);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-pop);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    white-space: nowrap;
   }
 
   /* 前缀 md- 避免撞车；颜色走 token */
@@ -212,15 +402,31 @@
     margin: 4px 0;
   }
 
+  /*
+   * ⚠️ **背景色不能用 `--sunken`**（2026-11-26 煊实测「代码块样式没了」）——
+   * 右栏文档 app 的面板本身就是 `var(--sunken)`（`DockPane.svelte` 的 `.panel`），
+   * 块也 `--sunken` ⇒ **底和块差 0**（实测两边都是 `rgb(240,240,243)`），
+   * 只剩一根 1px 边框，看起来就是「没样式」。
+   * 现在的口径跟聊天完全一致：`.md-body pre` 也是 `--pane-2`（浮起一档）。
+   */
   .md :global(code) {
     font-family: ui-monospace, Menlo, monospace;
     font-size: 13px;
-    background: var(--sunken);
+    /*
+     * ⚠️ **行内 code 不能直接抄聊天那行**（`--sunken` 底 + `--border-soft` 边）：
+     * 那个组合只在聊天的消息区里成立（卡片浮在 `--sunken` 上方）。文档面板本身
+     * 就是 `--sunken` ⇒ 实测底色差 **0/255**、边框差 **3/255**，等于没样式。
+     * ⇒ 下沉更深一档（`--sunken-2`）+ 描边用默认档（`--border`）：
+     *   亮色底差 5、边差 14；暗色底差 3、边差 19 —— 暗色靠边、亮色靠边+底。
+     * （行内 code 不“浮起”：嵌在正文里浮起会变成一堆小白块，比看不见还碎。）
+     */
+    background: var(--sunken-2);
+    border: 1px solid var(--border);
     padding: 2px 5px;
     border-radius: 4px;
   }
   .md :global(pre) {
-    background: var(--sunken);
+    background: var(--pane-2);
     border: 1px solid var(--border-soft);
     border-radius: 8px;
     padding: 14px 16px;
@@ -230,6 +436,7 @@
   .md :global(pre code) {
     background: none;
     padding: 0;
+    border: none;
     font-size: 12.5px;
     line-height: 1.6;
   }
@@ -241,6 +448,12 @@
     color: var(--text-2);
   }
 
+  /*
+   * ⚠️ 表格也踩了同一个色（原为 `--sunken` ⇒ 表头跟面板同色）：
+   * 单元格线原为 `--border-soft`(#ededf0)，面板 #f0f0f3 ⇒ 差 3/255，看不见。
+   * ⇒ 表头浮起一档（`--pane-2`），格线用**默认档** `--border`（四档里语义就是
+   *   「默认描边」，`--border-soft` 是最弱档，用在这个底上等于没有）。
+   */
   .md :global(table) {
     border-collapse: collapse;
     margin: 0 0 16px;
@@ -248,12 +461,12 @@
   }
   .md :global(th),
   .md :global(td) {
-    border: 1px solid var(--border-soft);
+    border: 1px solid var(--border);
     padding: 7px 12px;
     text-align: left;
   }
   .md :global(th) {
-    background: var(--sunken);
+    background: var(--pane-2);
     font-weight: 600;
   }
 

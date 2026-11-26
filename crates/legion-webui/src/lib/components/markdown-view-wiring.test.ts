@@ -171,3 +171,88 @@ describe("文档阅读器能滚动 + 字号跟聊天同源（2026-11-26）", () 
     expect(body).not.toMatch(/font-size:\s*\d+px/);
   });
 });
+
+describe("代码块 / 表格的颜色不能在文档面板上消失（2026-11-26）", () => {
+  /**
+   * ⭐ 这个 bug 长什么样：**不是掉样式表，是颜色撞在一起**。
+   *
+   * 右栏文档 app 的面板本身是 `var(--sunken)`（`DockPane.svelte` 的 `.panel`），
+   * 而 `pre` / `th` 的背景也是 `var(--sunken)` ⇒ 真机上两边都是 `rgb(240,240,243)`，
+   * **差 0**。表格更隐蔽：格线 `--border-soft`(#ededf0) 对面板 #f0f0f3 差 3/255。
+   * 用户看到的就是「代码块和表格的样式没了」（煊 2026-11-26 实测截图）。
+   *
+   * ⚠️ 判据是**规则块内部**（同上面那条）：只断言「文件里出现过 `--pane-2`」
+   *    在规则被改回去、只剩注释提一句时照样绿。
+   */
+  const rule = (sel: string): string => {
+    const re = new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}");
+    const m = viewSrc.match(re);
+    expect(m, `找不到规则 \`${sel}\` —— 规则被删/改名了`).not.toBeNull();
+    return m![1];
+  };
+
+  it("前提：能取到规则块（否则下面全是假绿）", () => {
+    expect(rule(".md :global(pre)")).toContain("background");
+  });
+
+  it("⭐ 代码块浮起一档（`--pane-2`），不是面板同色的 `--sunken`", () => {
+    const body = rule(".md :global(pre)");
+    expect(body).toContain("background: var(--pane-2)");
+    expect(body).not.toContain("background: var(--sunken)");
+  });
+
+  it("⭐ 表头同样浮起一档（原来是 `--sunken` ⇒ 跟面板同色）", () => {
+    const body = rule(".md :global(th)");
+    expect(body).toContain("background: var(--pane-2)");
+    expect(body).not.toContain("background: var(--sunken)");
+  });
+
+  it("⭐ 表格格线用默认档 `--border`（`--border-soft` 在这个底上差 3/255）", () => {
+    const m = viewSrc.match(/\.md :global\(th\),\s*\.md :global\(td\)\s*\{([^}]*)\}/);
+    expect(m, "找不到 `th, td` 规则").not.toBeNull();
+    expect(m![1]).toContain("border: 1px solid var(--border)");
+    expect(m![1]).not.toContain("var(--border-soft)");
+  });
+
+  it("⭐ 行内 code 下沉更深一档 + 描边（抄聊天那行在这里等于没有）", () => {
+    const body = rule(".md :global(code)");
+    expect(body).toContain("background: var(--sunken-2)");
+    expect(body).toContain("border: 1px solid var(--border)");
+    // `pre` 里的 code 要摘掉边框（否则每段代码块里套一层框）
+    expect(rule(".md :global(pre code)")).toContain("border: none");
+  });
+});
+
+describe("文档阅读器能划词引用 / 复制（2026-11-26）", () => {
+  /**
+   * ⭐ 判据只看**接线**：md 是普通 DOM，不走 html 那条 iframe `postMessage` 桥，
+   * 但组件（`SelectionToolbar`）和插入路径（`quoteIntoInput`）必须是**同一份**，
+   * 落点必须复用 `toolbarAt()`（`document/html.ts` 的纯函数，那边 8 条测试盖着）。
+   *
+   * ⚠️ 真实行为（拖选 → 工具栏浮出 → 引用插进输入框 / 复制出「已复制」）
+   *    在浏览器里人肉量过，不在这个文件里 —— 这里只防「有人把它拆了」。
+   */
+  it("用的是同一个工具栏 + 同一条插入路径", () => {
+    expect(viewSrc).toContain("<SelectionToolbar");
+    expect(viewSrc).toContain("quoteIntoInput(");
+    expect(viewSrc).toContain("copyText(");
+  });
+
+  it("落点复用 `toolbarAt(`，选区走 `window.getSelection()`（不手写第二份夹取逻辑）", () => {
+    expect(viewSrc).toContain("toolbarAt(");
+    expect(viewSrc).toContain("window.getSelection()");
+  });
+
+  it("⭐ 工具栏在滚动容器**外面**（放进 `overflow: auto` 会跟着内容滚走）", () => {
+    const m = viewSrc.match(/\.md-wrap\s*\{([^}]*)\}/);
+    expect(m, "找不到 `.md-wrap` 规则").not.toBeNull();
+    expect(m![1]).toContain("position: relative");
+    /** 模板顺序：article 收尾 → `.scroll` 收尾 → 工具栏。挪进去这条就红。 */
+    expect(viewSrc).toMatch(/<\/article>\s*<\/div>\s*\{#if sel\}\s*<SelectionToolbar/);
+  });
+
+  it("说了「输入框不在」的情况（外部窗口 `ViewerApp` 没有聊天区）", () => {
+    expect(viewSrc).toContain("markdown-no-input");
+    expect(viewSrc).toContain("dock.docApp.noInput");
+  });
+});

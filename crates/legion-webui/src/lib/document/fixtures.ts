@@ -177,7 +177,7 @@ export const MOCK_DOC_HTML = `<!doctype html>
  */
 export const MOCK_DOC_MD = `# 报告标题
 
-一段正文，用来确认文档尺度的字号和行高（15px / 1.78）。
+一段正文，用来确认文档尺度的字号和行高（跟聊天读同一对 token，14px / 1.6）。
 
 ## 一、代码着色
 
