@@ -1610,6 +1610,23 @@ fn init_db() -> Result<Db, String> {
         .ensure_dirs()
         .map_err(|e| format!("建目录失败（{}）：{e}", roots.data().display()))?;
 
+    // ⭐ **skills 根的现状**（#1034）—— 目录刚建好，正好是唯一能看清「新根空着」
+    //    而「旧根还有货」的时刻。
+    //
+    // ## 为什么非要有这一行
+    //
+    // `7ed9736` 把 skills 根从产出区搬进数据区，没写迁移代码。换根前
+    // `ensure_dirs()` 里就有 `self.skills()` ⇒ 老版本**每次启动**都把旧根建出来，
+    // 用户的几十本就装在那儿。换根后这里建的是新根**空壳**、旧根原地不动。
+    //
+    // 而感知层是「这一组空 ⇒ 一个字都不注入、也不打日志」⇒ 那些机器上
+    // `skills` 整段消失，跟「真的一本没装」完全同形，**用户和 agent 都没法发现**。
+    //
+    // ⇒ 这里补一行日志（常态 info / 残留 warn）。**零行为变化**：不碰感知、不碰渲染。
+    //   日志时机安全：`main.rs` 里 `logging_bridge::init` 在 `init_db()` 之前
+    //   （subscriber 先装好，这里的事件落得下去）。
+    legion_core::paths::log_skills_root(&roots);
+
     let db = Db::open(&roots.legion_db())
         .map_err(|e| format!("打开数据库失败（{}）：{e}", roots.legion_db().display()))?;
 

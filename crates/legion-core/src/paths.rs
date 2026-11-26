@@ -353,6 +353,121 @@ pub fn skills_root_in(data: &Path) -> PathBuf {
     data.join("skills")
 }
 
+/// 换根**之前**（#763 / `7ed9736` 以前）skills 住的地方 —— `~/Documents/legion_home/skills`。
+///
+/// ## 为什么需要它（#1034）
+///
+/// `7ed9736` 把 skills 根从产出区搬进数据区，**没写迁移代码** —— 那个 commit 的
+/// 注释是明说的：「旧根里的东西需要人工搬过去（一次性动作）」。
+///
+/// 但对**用户**来说这不是一次性动作，而是**静默失效**：换根前的 `ensure_dirs()`
+/// 目录表里就摆着 `self.skills()` ⇒ 老版本每次启动都把旧根建出来、用户的几十本
+/// 就装在那儿。换根后 `ensure_dirs()` 建的是新根**空壳**，旧根原地不动。
+///
+/// 而感知层是「这一组空 ⇒ 一个字都不注入」（[`crate::sensing`] 的 `SkillSensor::read`），
+/// 于是那些机器上 `skills` 整段消失、**且不打任何日志** —— 跟「真的一本没装」
+/// 长得一模一样。这个函数 + [`stale_skills_root`] 就是补那一行日志用的。
+///
+/// ⚠️ 它**只**用来做残留检测，不是布局的一部分 —— 别拿它去 `read` 或 `write`。
+pub fn legacy_skills_root(output: &Path) -> PathBuf {
+    output.join("skills")
+}
+
+/// 迁移残留的现场：旧根里有货、新根是空的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleSkills {
+    /// 旧根绝对路径（`~/Documents/legion_home/skills`）
+    pub root: PathBuf,
+    /// 旧根里数出来的本数（[`count_skill_dirs`] 的粗判口径）
+    pub count: usize,
+}
+
+/// 判断是不是「skills 换根之后没搬」的机器。
+///
+/// ## 三条全满足才报（缺一条都返回 `None`）
+///
+/// 1. 旧根是个目录
+/// 2. 旧根顶层含 `SKILL.md` 的子目录数 **> 0**
+/// 3. 新根同法计数 **== 0**
+///
+/// ## ⚠️ 为什么要求新根**为空**
+///
+/// 旧根有货、新根也有货 = 用户自己搬过、只是没删旧的。那种人**知道**发生了什么，
+/// 再 warn 一遍就是噪音 —— 而噪音会让人学会忽略 warn，那就把这条也一起废掉了。
+///
+/// 反过来「新装机器、两个根都没有」也是常态，同样不报（新根由 `ensure_dirs()` 建）。
+pub fn stale_skills_root(data: &Path, output: &Path) -> Option<StaleSkills> {
+    let legacy = legacy_skills_root(output);
+    if !legacy.is_dir() {
+        return None;
+    }
+    let count = count_skill_dirs(&legacy);
+    if count == 0 {
+        return None;
+    }
+    if count_skill_dirs(&skills_root_in(data)) > 0 {
+        return None;
+    }
+    Some(StaleSkills {
+        root: legacy,
+        count,
+    })
+}
+
+/// 启动时把 skills 根的**现状**打一行日志（#1034）。
+///
+/// ## 为什么这件事必须有人做（而不是「出问题时自己去看」）
+///
+/// 感知层是「这一组空 ⇒ 一个字都不注入而且不打日志」（`SkillSensor::read`）。
+/// 于是在「换根后没搬」的机器上，`skills` 整段消失 —— 用户（和 agent 自己）
+/// 看到的是**什么都没有**，跟「真的一本没装」完全同形。没有任何地方能区分它们。
+///
+/// ⇒ 启动时把根和本数吐出来，再对「旧根有货 / 新根空」发一条 warn。
+/// **零行为变化**：只写日志，不碰渲染、不碰感知（前缀稳定性是硬约束）。
+///
+/// ⚠️ 日志文案用**中文** —— 用英文关键词 grep 二进制会搜不到（#1034 里别人
+/// 就因为这个把一条真存在的 warn 当成不存在了）。
+///
+/// ⚠️ `count` 是 [`count_skill_dirs`] 的**粗判**（顶层含 `SKILL.md` 的目录数），
+/// 不是感知里真会出现的那份清单 —— 别拿这个数去对账。
+pub fn log_skills_root(roots: &Roots) {
+    let root = skills_root_in(roots.data());
+    let count = count_skill_dirs(&root);
+    tracing::info!(
+        target: "legion::paths",
+        root = %root.display(),
+        count,
+        "skills 根（启动时扫一次，粗判口径：顶层含 SKILL.md 的目录数）"
+    );
+
+    if let Some(stale) = stale_skills_root(roots.data(), roots.output()) {
+        tracing::warn!(
+            target: "legion::paths",
+            legacy = %stale.root.display(),
+            legacy_count = stale.count,
+            current = %root.display(),
+            "skills 换根后的迁移没做：旧根里有 {} 本，但当前根是空的 —— \
+             感知里不会有 skills 清单，且不会报错。把旧根里的**子目录**\
+             搬进当前根（不是搬整个目录）。",
+            stale.count
+        );
+    }
+}
+
+/// 数一个 skills 根下面「顶层含 `SKILL.md` 的目录」有几本。
+///
+/// ⚠️ **粗判，不是清单**：不处理 hidden / `nested` / 生态根要多扫一层 ——
+/// 那些规则在 `sensing` 里，这里是给日志用的，只回答一个问题：
+/// 「这个根里到底有没有东西」。读不到目录 ⇒ 0（不是错误：新根不存在是常态）。
+fn count_skill_dirs(root: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| e.path().is_dir() && e.path().join("SKILL.md").is_file())
+        .count()
+}
+
 /// `~/.agents/skills` —— **生态架**（`npx skills` 的全局安装位置，#4）。
 ///
 /// ## 为什么 legion 要认这个目录
@@ -1157,6 +1272,198 @@ mod tests {
         let r = roots();
         assert_eq!(r.data(), Path::new("/home/tester/.legion"));
         assert_eq!(r.output(), Path::new("/home/tester/Documents/legion_home"));
+    }
+
+    // ─────────── #1034：skills 换根遗漏的迁移检测 ───────────
+
+    /// 造 `n` 本「顶层含 `SKILL.md`」的目录（模拟真 skill）。
+    fn bench_skills(root: &Path, n: usize) {
+        std::fs::create_dir_all(root).unwrap();
+        for i in 0..n {
+            let d = root.join(format!("skill-{i}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        }
+    }
+
+    /// 正向：旧根有货（2 本）、新根空 ⇒ 报，且报的是旧根绝对路径 + 真切的本数。
+    ///
+    /// ⚠️ 这里断言 **root 是旧根**，不只是「返回了 Some」—— 日志里要把路径给人看，
+    ///    回一个空路径或新根路径的实现在只看 `is_some()` 的测试下也是绿的。
+    #[test]
+    fn stale_skills_reported_when_legacy_has_and_new_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("legion");
+        let output = tmp.path().join("legion_home");
+        bench_skills(&legacy_skills_root(&output), 2);
+        std::fs::create_dir_all(skills_root_in(&data)).unwrap();
+
+        let got = stale_skills_root(&data, &output).expect("旧有货/新空 —— 应该报");
+        assert_eq!(got.count, 2);
+        assert_eq!(got.root, legacy_skills_root(&output));
+        assert_eq!(got.root, output.join("skills"));
+    }
+
+    /// 反向 1：两边都有 ⇒ 不报（用户自己搬过、只是没删旧的，再 warn 就是噪音）。
+    #[test]
+    fn stale_skills_silent_when_both_roots_have_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("legion");
+        let output = tmp.path().join("legion_home");
+        bench_skills(&legacy_skills_root(&output), 2);
+        bench_skills(&skills_root_in(&data), 1);
+
+        assert!(stale_skills_root(&data, &output).is_none());
+    }
+
+    /// 反向 2：旧根不存在 ⇒ 不报（新装机器是常态）。
+    #[test]
+    fn stale_skills_silent_when_legacy_root_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("legion");
+        let output = tmp.path().join("legion_home");
+        std::fs::create_dir_all(skills_root_in(&data)).unwrap();
+
+        assert!(stale_skills_root(&data, &output).is_none());
+    }
+
+    /// 反向 3：旧根有目录但**没一本有 `SKILL.md`** ⇒ 不报。
+    ///
+    /// 这条拦的是「把『旧根非空』当成判据」 —— `logs/`、`workspace/` 这类
+    /// 空壳目录也会让旧根非空，而它们跟 skill 一点关系都没有。
+    #[test]
+    fn stale_skills_silent_when_legacy_dir_has_no_skill_md() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("legion");
+        let output = tmp.path().join("legion_home");
+        let legacy = legacy_skills_root(&output);
+        std::fs::create_dir_all(legacy.join("not-a-skill")).unwrap();
+        std::fs::write(legacy.join("not-a-skill").join("README.md"), "x").unwrap();
+
+        assert!(stale_skills_root(&data, &output).is_none());
+    }
+
+    // ─────── 日志那一层：不测它 = 重演「没人知道」那个病 ───────
+
+    /// 最小事件捕获层：只记 `(level, message+字段串)`。
+    ///
+    /// ⚠️ 手写而不是用 `tracing_subscriber::fmt` —— 本 crate 的
+    ///    `tracing-subscriber` 只开了 `registry` feature（没有 `fmt`），
+    ///    而这里也不需要格式化，只需要「到底有没有发生」。
+    #[derive(Clone, Default)]
+    struct EventProbe(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+    impl EventProbe {
+        fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+            use tracing_subscriber::layer::SubscriberExt;
+            let sub = tracing_subscriber::registry().with(self.clone());
+            tracing::subscriber::with_default(sub, f)
+        }
+
+        fn events(&self) -> Vec<(tracing::Level, String)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EventProbe {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Collect(String);
+            impl Collect {
+                fn push(&mut self, field: &tracing::field::Field, v: &str) {
+                    if field.name() == "message" {
+                        self.0 = v.to_string();
+                    } else {
+                        self.0.push_str(&format!(" {}={v}", field.name()));
+                    }
+                }
+            }
+            impl tracing::field::Visit for Collect {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.push(field, &format!("{value:?}"));
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.push(field, value);
+                }
+                fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                    self.push(field, &value.to_string());
+                }
+            }
+            let mut c = Collect(String::new());
+            event.record(&mut c);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), c.0));
+        }
+    }
+
+    /// ✅ 正向：有残留时 **必须真发出一条 WARN**，而且它得说清三件事 ——
+    /// 旧根路径、本数、当前根是空的。
+    ///
+    /// ⚠️ 断言「发了一条」而不是「函数返回 Some」：`stale_skills_root` 已经有
+    ///    自己的四条测试，这里守的是**它有没有被真的写进日志** —— 这正是
+    ///    #1034 里断掉的那一环（判定对了但没人打日志，等于没有）。
+    #[test]
+    fn log_skills_root_warns_when_migration_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::from_home(tmp.path());
+        bench_skills(&legacy_skills_root(roots.output()), 3);
+        std::fs::create_dir_all(skills_root_in(roots.data())).unwrap();
+
+        let probe = EventProbe::default();
+        probe.run(|| log_skills_root(&roots));
+        let ev = probe.events();
+
+        let infos: Vec<_> = ev
+            .iter()
+            .filter(|(l, _)| *l == tracing::Level::INFO)
+            .collect();
+        let warns: Vec<_> = ev
+            .iter()
+            .filter(|(l, _)| *l == tracing::Level::WARN)
+            .collect();
+        assert_eq!(infos.len(), 1, "常态那行 info 应该只有一条：{ev:?}");
+        assert!(
+            infos[0].1.contains(&roots.data().display().to_string()),
+            "info 得报当前根：{ev:?}"
+        );
+        assert_eq!(warns.len(), 1, "有残留时应当且只当一条 warn：{ev:?}");
+        let w = &warns[0].1;
+        assert!(
+            w.contains(&legacy_skills_root(roots.output()).display().to_string()),
+            "warn 得带上旧根绝对路径（人要靠它去搬）：{w}"
+        );
+        assert!(w.contains("legacy_count=3"), "warn 得报本数：{w}");
+        assert!(w.contains("3 本"), "正文里也得能读出本数：{w}");
+    }
+
+    /// ✅ 反向：新根里已经有 skill ⇒ **一条 warn 都不该有**（只有 info）。
+    ///
+    /// 这条与 `stale_skills_silent_when_both_roots_have_skills` 不同 ——
+    /// 它守的是「日志层没自作主张地一直叫」。
+    #[test]
+    fn log_skills_root_is_quiet_when_migration_already_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::from_home(tmp.path());
+        bench_skills(&legacy_skills_root(roots.output()), 3);
+        bench_skills(&skills_root_in(roots.data()), 2);
+
+        let probe = EventProbe::default();
+        probe.run(|| log_skills_root(&roots));
+        let ev = probe.events();
+
+        assert!(
+            ev.iter().all(|(l, _)| *l != tracing::Level::WARN),
+            "搬过的机器不该被 warn：{ev:?}"
+        );
     }
 
     #[test]
