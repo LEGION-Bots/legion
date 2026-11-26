@@ -254,6 +254,12 @@ struct LegionMeta {
     /// 只要守住那个模式，这个字段就不会被别人的 update 静默清掉。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     git_email: Option<String>,
+    /// ⭐ **Gitea 登录名**（#848）—— 见 [`AgentProfile::git_username`]。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    git_username: Option<String>,
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 见 [`AgentProfile::git_remote_base`]。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    git_remote_base: Option<String>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -302,6 +308,9 @@ impl ProfileStore for FsProfileStore {
             let effort = meta.as_ref().and_then(|m| m.effort);
             // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
             let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
+            // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
+            let git_username = meta.as_ref().and_then(|m| m.git_username.clone());
+            let git_remote_base = meta.as_ref().and_then(|m| m.git_remote_base.clone());
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -320,6 +329,8 @@ impl ProfileStore for FsProfileStore {
                 provider,
                 effort,
                 git_email,
+                git_username,
+                git_remote_base,
             });
         }
 
@@ -393,6 +404,11 @@ impl ProfileStore for FsProfileStore {
             //    上没人认领，会把「没配」伪装成「配了」。
             //    要用就事后写进 `legion.toml`。
             git_email: None,
+            // ⭐ 同理：#848 这两个也是**外部系统里的事实**
+            //    （Gitea 登录名 / 改写后的 gitea 地址），建 profile 时不存在。
+            //    ⚠️ 不编默认值 —— 编出来的登录名会静默借走别人的凭据。
+            git_username: None,
+            git_remote_base: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -768,7 +784,9 @@ mod tests {
         assert!(after.avatar.is_some(), "头像不能丢");
     }
 
-    /// ⭐ **`git_email` 能从 `legion.toml` 读出来，且被任何一次 `update_*` 改文件时保住**。
+    /// ⭐ **git 身份三字段能从 `legion.toml` 读出来，且被任何一次 `update_*` 改文件时保住**。
+    ///
+    /// （`git_email` / `git_username` / `git_remote_base` —— 后两个是 #848 加的。）
     ///
     /// ## 为什么这一条比它看起来重要
     ///
@@ -777,23 +795,26 @@ mod tests {
     /// 那个字段就**静默消失** —— 用户只是改了个名字，提交就全部回落成
     /// `@legion.local`（Gitea 上 = 未关联），**没有任何报错**。
     ///
-    /// 这正是 `update_model_不能弄丢昵称人格头像` 守的那个坑，
-    /// 新字段必须自己再守一遍（老测试不会替你盖）。
+    /// #848 之后更重：`git_username` 丢了 ⇒ 凭据注入回落成假名 ⇒
+    /// **push 直接红**（至少是可见的）；而 `git_remote_base` 丢了 ⇒
+    /// 拼不出 host 段 ⇒ **静默借人**（不可见）。后者才是最坏的。
     ///
     /// ⚠️ 另一个方向的坑（本仓现在没能力防）：**旧版 legion** 读这个文件时
-    /// 不认识 `git_email`，反序列化丢掉、下次写回就真没了。
+    /// 不认识新键，反序列化丢掉、下次写回就真没了。
     /// ⇒ 上线顺序必须是「代码进 main → 打新包 → 才写 toml」。
     #[test]
-    fn git_email_能被任意_update_保住() {
+    fn git_身份字段能被任意_update_保住() {
         let (_d, s) = store();
         s.create("pax", "PAXC", None, None, None, None).unwrap();
 
-        // 模拟用户手写进 legion.toml（目前没有 update_git_email，写入靠手写 / 将来的 UI）
+        // 模拟用户手写进 legion.toml（写入靠手写 / 将来的 UI）
         let home = s.root().join("pax");
         std::fs::write(
             home.join(LEGION_TOML),
             "nickname = \"PAXC\"\n\
-             git_email = \"tckm_paxc@tachikoma-homebase.tailb3b369.ts.net\"\n",
+             git_email = \"tckm_paxc@tachikoma-homebase.tailb3b369.ts.net\"\n\
+             git_username = \"tckm.paxc\"\n\
+             git_remote_base = \"http://192.168.0.16:3000\"\n",
         )
         .unwrap();
 
@@ -804,8 +825,13 @@ mod tests {
             Some("tckm_paxc@tachikoma-homebase.tailb3b369.ts.net"),
             "legion.toml 里写了 git_email，list/get 就该拿到"
         );
+        assert_eq!(before.git_username.as_deref(), Some("tckm.paxc"));
+        assert_eq!(
+            before.git_remote_base.as_deref(),
+            Some("http://192.168.0.16:3000")
+        );
 
-        // ② 改别的字段不能把它弄丢
+        // ② 改别的字段不能把它们弄丢
         s.update_model("pax", Some("auto/x".into()), None, None)
             .unwrap();
         s.update_nickname("pax", "PAX-C").unwrap();
@@ -816,6 +842,16 @@ mod tests {
             Some("tckm_paxc@tachikoma-homebase.tailb3b369.ts.net"),
             "⚠️ update_model / update_nickname 把 git_email 静默抹掉了 —— \
              那会让后续所有提交回落成 @legion.local（Gitea 未关联，无报错）"
+        );
+        assert_eq!(
+            after.git_username.as_deref(),
+            Some("tckm.paxc"),
+            "⚠️ update_* 把 git_username 抹掉了 —— 之后这个 agent 的 push 会全部变红"
+        );
+        assert_eq!(
+            after.git_remote_base.as_deref(),
+            Some("http://192.168.0.16:3000"),
+            "⚠️ update_* 把 git_remote_base 抹掉了 —— 拼不出 host 段 ⇒ **静默借人凭据**"
         );
         assert_eq!(after.nickname.as_deref(), Some("PAX-C"), "昵称该改成功");
     }

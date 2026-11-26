@@ -202,6 +202,29 @@ pub struct AgentProfile {
     /// 同 `nickname: None` / `avatar: None` 的判据。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_email: Option<String>,
+    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    ///
+    /// ## 为什么它跟 `git_email` 是两个字段
+    ///
+    /// 判据是「换掉它 = 换人吗？」——两个都不换人，所以都住这里（不进 `AgentIdentity`）。
+    /// 但它们**不可互推**：`pax` 的邮箱是 `tckm_paxc@…`、登录名是 `tckm.paxc`
+    /// （下划线 vs 点，前缀 vs 全名）。
+    ///
+    /// ⚠️ `None` = 没配 ⇒ `bash` 注一个库里必然不存在的假名 ⇒ push 当场红。
+    /// **不编默认值**（同 `git_email`）—— 编出来的名字会静默借走别人的凭据。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub git_username: Option<String>,
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
+    ///
+    /// ## ⚠️ 必须是 **insteadOf 改写之后**的地址
+    ///
+    /// git 先按 `url.<base>.insteadOf` 改写 remote URL，**再**去问凭据。
+    /// 所以段名写改写前的域名（`https://tachikoma-homebase...`）完全不生效，
+    /// 而且**不报错**，只是静默回落成别人。
+    ///
+    /// ⚠️ `None` = 拼不出段名 ⇒ 连「注假名」都无处可注（已知缺口）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub git_remote_base: Option<String>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

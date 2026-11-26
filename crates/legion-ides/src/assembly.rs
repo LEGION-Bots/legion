@@ -196,6 +196,17 @@ pub struct AssembleOpts {
     ///
     /// `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
     pub git_email: Option<String>,
+
+    /// ⭐ **Gitea 登录名**（`AgentProfile::git_username`，#848）—— 凭据拿谁的。
+    ///
+    /// 跟 `git_email` 是**两个独立事实**：`pax` 的邮箱是 `tckm_paxc@…`，
+    /// 登录名是 `tckm.paxc`（下划线 vs 点）。推不出来。
+    pub git_username: Option<String>,
+
+    /// ⭐ **凭据匹配用的 URL 基**（`AgentProfile::git_remote_base`，#848）。
+    ///
+    /// 形如 `http://192.168.0.16:3000`，必须是 **insteadOf 改写之后**的。
+    pub git_remote_base: Option<String>,
 }
 
 /// **一个付费能力的装配原料**（#855 联网 / #867 调研）—— 两者形状同构。
@@ -451,6 +462,8 @@ pub fn assemble_streaming_with_refresh(
         memory_view,
         docs,
         git_email,
+        git_username,
+        git_remote_base,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -492,6 +505,20 @@ pub fn assemble_streaming_with_refresh(
     //    `{agent}@legion.local`。不在这里编默认值。
     let scope = match git_email.clone() {
         Some(e) => scope.with_git_email(e),
+        None => scope,
+    };
+    // ⭐⭐ **凭据归属**（#848）—— `git_username` 决定拿谁的，
+    //    `git_remote_base` 决定往哪个 host 段里写。
+    //
+    // ⚠️ 两个值都只能从 `legion.toml` 读，这里**不能编**：
+    //    `pax` ↔ `tckm.paxc` 是下划线 vs 点的差别，
+    //    host 还得是 `insteadOf` 改写之后的（写域名完全不生效）。
+    let scope = match git_username.clone() {
+        Some(u) => scope.with_git_username(u),
+        None => scope,
+    };
+    let scope = match git_remote_base.clone() {
+        Some(b) => scope.with_git_remote_base(b),
         None => scope,
     };
     // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：
@@ -1005,6 +1032,8 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         memory_view,
         docs,
         git_email,
+        git_username,
+        git_remote_base,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -1046,6 +1075,20 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    `{agent}@legion.local`。不在这里编默认值。
     let scope = match git_email.clone() {
         Some(e) => scope.with_git_email(e),
+        None => scope,
+    };
+    // ⭐⭐ **凭据归属**（#848）—— `git_username` 决定拿谁的，
+    //    `git_remote_base` 决定往哪个 host 段里写。
+    //
+    // ⚠️ 两个值都只能从 `legion.toml` 读，这里**不能编**：
+    //    `pax` ↔ `tckm.paxc` 是下划线 vs 点的差别，
+    //    host 还得是 `insteadOf` 改写之后的（写域名完全不生效）。
+    let scope = match git_username.clone() {
+        Some(u) => scope.with_git_username(u),
+        None => scope,
+    };
+    let scope = match git_remote_base.clone() {
+        Some(b) => scope.with_git_remote_base(b),
         None => scope,
     };
     // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：

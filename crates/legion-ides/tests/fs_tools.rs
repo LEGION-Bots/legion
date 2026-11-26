@@ -3557,6 +3557,101 @@ async fn bash_background_uses_configured_git_email() {
     );
 }
 
+/// ⭐⭐ **端到端：凭据归属真的进了子进程的 git 配置**（#848）。
+///
+/// ## 为什么不靠 `git_identity_ops` 的单测就够
+///
+/// 单测只证明「决定要注什么」对。它**不证明**那串 `GIT_CONFIG_*` 真的
+/// 落到了子进程环境块里 —— 中间隔着 `with_git_username` → 字段 →
+/// `apply_git_identity` → `cmd.env()` 四段。断一处单测照样绿而凭据静默借人。
+///
+/// ## 判据用 `git config --get` 而不是 `echo $GIT_CONFIG_KEY_0`
+///
+/// 后者只能证明「环境变量存在」，证明不了「git 认它」。
+/// `git config --get` 是让 **git 自己**按那套 `COUNT`/`KEY_n`/`VALUE_n`
+/// 协议解析一遍 —— 那才是被测物（丢了 `COUNT` 就会 exit 1）。
+#[tokio::test]
+async fn bash_injects_credential_username_into_the_host_segment() {
+    let (_d, scope) = setup();
+    let tool = BashTool::new(scope)
+        .with_agent("pax")
+        .with_git_username("tckm.paxc")
+        .with_git_remote_base("http://192.168.0.16:3000");
+
+    let out = call(
+        &tool,
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "git 没看到那条配置：{out}");
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "tckm.paxc",
+        "⚠️ 配了 git_username 但子进程里取不到 —— {out}"
+    );
+
+    // 同一次 spawn 里验「关交互」也在（弹窗防线）
+    let out = call(
+        &tool,
+        serde_json::json!({ "command": "git config --get credential.interactive" }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "没注入 credential.interactive：{out}");
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "false",
+        "⚠️ 没关交互 ⇒ 没配 / 配错的 agent push 时会在用户屏幕上弹 GCM 窗口"
+    );
+}
+
+/// ⭐⭐ **没配 `git_username` ⇒ 子进程里看到的是个假名**（「没配就失败」）。
+///
+/// 为什么这是对的：不注就等于 store 按第一条应答 ⇒ **静默借走别人的凭据**。
+/// 假名在库里必然不存在 ⇒ `git credential fill` 匹配不到 ⇒ push 当场红。
+#[tokio::test]
+async fn bash_injects_a_missing_name_when_username_is_unconfigured() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope)
+            .with_agent("hemo")
+            .with_git_remote_base("http://192.168.0.16:3000"),
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "有 base 就必须注一个用户名：{out}");
+    let v = out["stdout"].as_str().unwrap_or("").trim().to_string();
+    assert_eq!(
+        v, "legion-unconfigured-hemo",
+        "没配时要注一个库里必然没有的名字"
+    );
+}
+
+/// ⚠️ **负向：没配 `git_remote_base` ⇒ 不许编一个 host 段出来**。
+///
+/// 这一格是已知缺口（拼不出段名 ⇒ 连假名都无处可注），但必须锁住
+/// 「不许自己造一个 host」—— 那会让行为看着绿而指向一个不存在的地址。
+#[tokio::test]
+async fn bash_does_not_invent_a_host_segment_without_remote_base() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope)
+            .with_agent("pax")
+            .with_git_username("tckm.paxc"),
+        serde_json::json!({
+            "command": "git config --get \"credential.http://192.168.0.16:3000.username\""
+        }),
+    )
+    .await;
+    assert_ne!(
+        out["exitCode"], 0,
+        "没配 base 却造出了 host 段 —— 那是编事实：{out}"
+    );
+}
+
 /// ⭐ **端到端：真的 commit 一次，author 和 committer 都是 agent。**
 ///
 /// 单测证明「env 被设了」，不证明「git 真认了它」。

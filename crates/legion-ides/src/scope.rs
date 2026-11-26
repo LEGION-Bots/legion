@@ -113,6 +113,15 @@ pub struct LegionScope {
     ///
     /// ⚠️ `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
     git_email: Option<String>,
+    /// ⭐ **Gitea 登录名**（#848）—— 凭据查表时用。
+    ///
+    /// ⚠️ `None` = 没配 ⇒ `bash` 注一个**库里必然不存在**的假名，
+    /// 让 push 当场红。不注就是静默借别人的凭据。
+    git_username: Option<String>,
+    /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
+    ///
+    /// ⚠️ 必须是 **insteadOf 改写之后**的地址（git 先改写再问凭据）。
+    git_remote_base: Option<String>,
     /// ⚠️ `None` = **没有库**（测试 / 没接落盘）。
     ///
     /// 这时 `legion_audit` 必须**如实说「看不到」**，不能说成「0 条」。
@@ -150,6 +159,8 @@ impl LegionScope {
             workspace: workspace.into(),
             agent_id: None,
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
             audit: None,
             mcp: None,
         }
@@ -166,6 +177,8 @@ impl LegionScope {
             workspace: workspace.into(),
             agent_id: Some(agent_id.clone()),
             git_email: None,
+            git_username: None,
+            git_remote_base: None,
             audit: Some(AuditTarget::new(db, agent_id)),
             mcp: None,
         }
@@ -196,6 +209,24 @@ impl LegionScope {
     /// 不要从 `agent_id` 推它 —— 推出来的那个在 Gitea 上没人认领。
     pub fn with_git_email(mut self, email: impl Into<String>) -> Self {
         self.git_email = Some(email.into());
+        self
+    }
+
+    /// ⭐ **装上 Gitea 登录名**（`AgentProfile::git_username`，#848）。
+    ///
+    /// 为什么不直接塞给 `BashTool`：同 [`Self::with_git_email`] 的理由 ——
+    /// 装配路径不止一条，放进 scope 就**结构上不可能漏**。
+    pub fn with_git_username(mut self, username: impl Into<String>) -> Self {
+        self.git_username = Some(username.into());
+        self
+    }
+
+    /// ⭐ **装上凭据匹配用的 URL 基**（`AgentProfile::git_remote_base`，#848）。
+    ///
+    /// ⚠️ 要 **insteadOf 改写之后**的地址：git 先改写 remote URL 再问凭据，
+    /// 写改写前的域名完全不生效（实测，而且不报错）。
+    pub fn with_git_remote_base(mut self, base: impl Into<String>) -> Self {
+        self.git_remote_base = Some(base.into());
         self
     }
 
@@ -266,6 +297,16 @@ impl LegionScope {
     /// 不要在这里编一个默认值。
     pub fn git_email(&self) -> Option<&str> {
         self.git_email.as_deref()
+    }
+
+    /// ⭐ Gitea 登录名（#848）。`None` = 没配 ⇒ push 会当场失败。
+    pub fn git_username(&self) -> Option<&str> {
+        self.git_username.as_deref()
+    }
+
+    /// ⭐ 凭据匹配用的 URL 基（#848）。`None` = 没配 ⇒ 不注 host 段。
+    pub fn git_remote_base(&self) -> Option<&str> {
+        self.git_remote_base.as_deref()
     }
 
     pub fn audit_target(&self) -> Option<&AuditTarget> {

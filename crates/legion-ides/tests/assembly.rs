@@ -436,6 +436,60 @@ fn identity_reaches_scope() {
 //    downcast）；这里只调 `Tool::call`，**不需要 downcast** —— 判据是
 //    子进程的 stdout，不是对象内部字段。
 
+/// ⭐⭐ **装配链把凭据归属交给 `bash` 工具**（#848）。
+///
+/// 跟下面那条 `git_email` 同形状、同一个坑：四段
+/// （`AssembleOpts → LegionScope → scoped_tools_for → BashTool`）
+/// 断任何一段都不报错，只会静默退回「没配」。
+///
+/// ⚠️ 这里的后果比邮箱那条更重：
+///
+/// | 丢了 | 后果 | 可见吗 |
+/// |---|---|---|
+/// | `git_email` | 提交显示未关联 | 网页上看得出 |
+/// | `git_username` | push 当场红（注假名） | ✅ 看得见 |
+/// | **`git_remote_base`** | **拼不出 host 段 ⇒ 静默借人凭据** | ❌ **看不见** |
+#[tokio::test]
+async fn 装配链把凭据归属交给_bash_工具() {
+    let base = "http://192.168.0.16:3000";
+    let assembled = agent_for_test(
+        fake_llm(),
+        "测试用 system prompt",
+        open_memory_in_ram(fake_llm()),
+        tmp_ws(),
+    )
+    .with_git_credential("tckm.paxc", base)
+    .build();
+
+    let bash = assembled
+        .toolset
+        .get("bash")
+        .expect("装配出来的 toolset 里该有 bash 工具");
+
+    let raw = bash
+        .call(
+            &serde_json::json!({
+                "command": format!("git config --get \"credential.{base}.username\"")
+            })
+            .to_string(),
+        )
+        .await
+        .expect("bash 该能跑 git config");
+    let out: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({ "raw": raw }));
+
+    assert_eq!(
+        out["exitCode"], 0,
+        "⚠️ 装配链断了：`AssembleOpts.git_username` 有这个值，但没走到 bash 的子进程 —— {out}\n\
+         查这四段：AssembleOpts → LegionScope → scoped_tools_for → BashTool"
+    );
+    assert_eq!(
+        out["stdout"].as_str().unwrap_or("").trim(),
+        "tckm.paxc",
+        "⚠️ 子进程里的 username 不是配的那个 —— {out}"
+    );
+}
+
 #[tokio::test]
 async fn 装配链把_git_email_交给_bash_工具() {
     let assembled = agent_for_test(

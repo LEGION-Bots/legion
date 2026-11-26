@@ -337,6 +337,8 @@ pub fn agent_for_test(
         memory_view: None,
         docs: None,
         git_email: None,
+        git_username: None,
+        git_remote_base: None,
     }
 }
 
@@ -362,6 +364,8 @@ pub fn streaming_agent_for_test(
         memory_view: None,
         docs: None,
         git_email: None,
+        git_username: None,
+        git_remote_base: None,
     }
 }
 
@@ -390,6 +394,10 @@ pub struct TestAgent {
     /// 断任何一段都不会报错，只会静默回落。
     /// ⇒ `tests/assembly.rs::装配链把_git_email_交给_bash_工具` 靠它走完整链。
     git_email: Option<String>,
+    /// ⭐ Gitea 登录名（#848）—— 同理，它必须能走完整链到 `BashTool`。
+    git_username: Option<String>,
+    /// ⭐ 凭据匹配用的 URL 基（#848）—— 同理。
+    git_remote_base: Option<String>,
 }
 
 /// 测试用的默认身份 —— `home` 和 `workspace` 都从同一个目录派生。
@@ -476,6 +484,20 @@ impl TestAgent {
         self
     }
 
+    /// ⭐ 装上凭据归属（#848）—— 两个必须一起配。
+    ///
+    /// 判据：`tests/assembly.rs` 里那两条「装配链把 … 交给 bash 工具」
+    /// 验的是**值到底走到工具层没有** —— 四段中间断一段都不会报错。
+    pub fn with_git_credential(
+        mut self,
+        username: impl Into<String>,
+        remote_base: impl Into<String>,
+    ) -> Self {
+        self.git_username = Some(username.into());
+        self.git_remote_base = Some(remote_base.into());
+        self
+    }
+
     pub fn workbenches(mut self, binding: legion_ides::workbench_tool::WorkbenchBinding) -> Self {
         self.workbenches = Some(binding);
         self
@@ -514,6 +536,8 @@ impl TestAgent {
             //    邮箱只有真的配了才有意义（见 `.with_git_email()`）。
             //    走完整链的验证在 `tests/assembly.rs`。
             git_email: self.git_email,
+            git_username: self.git_username,
+            git_remote_base: self.git_remote_base,
         };
 
         if self.streaming {
