@@ -116,6 +116,7 @@ docs/research/
 | 2026-10-30 | `tech/` | [Grok Bot：多 agent 之间怎么隔离（MCP/记忆/计算）](tech/2026-10-30-grokbot-agent-isolation.md) | ⚠️ **推翻了一个假设**：Grok Bot **不是** per-agent 独立实例，恰恰相反 —— **MCP server / App 连接是账号级共享**（原文明说「a server started by a command is available to your other Bots too」）。隔离是 **per-USER 不是 per-BOT**；per-Bot 分开的只有**记忆/对话**和「屏幕」（且屏幕明说「不是安全边界」）。xAI 自己把「**不要拿 Bot 当安全边界**」写成纪律，并把清理责任推给用户（没有 per-Bot 撤销） |
 | 2026-10-30 | `tech/` | [MCP Apps 操作归属（谁改的）上游现状](tech/2026-10-30-mcp-app-attribution.md) | 规范**主动把 User 和 Agent 合并成同一 actor**；`#738` 补「调用来源」但仍 open，且明说**不是认证/授权用的**；`update-model-context` 的 MVP **只做覆盖、历史明确推迟**（社区提过 `diff object` / `from·to` 但没进）；⚠️ **「让 agent 知道哪些是用户操作」两个仓库零讨论** |
 | 2026-10-27 | `tech/` | [主流 agent 的 edit/patch 工具设计对比](tech/2026-10-27-agent-edit-tool-designs.md) | 全行业都在解「怎么让模型指准一个位置」：**字符串锚点派**（Claude Code/Pi/Anthropic API/Codex）vs **行号+哈希锚点派**（pi-hashline-edit）；两派共识 = **锚点唯一、多处就拒绝**、**对着同一快照校验 + 从后往前应用**；分歧 = 要不要容错（严格 vs Cline 4 层 / OpenCode 9 层 / pi-semantic-edit 10 层）。⚠️ **没有任何一家公布过真实仓库上的编辑成功率** |
+| 2026-11-26 | `tech/` | [AG-UI 协议 + 与 ides-core 事件流的逐条对照](tech/2026-11-26-ag-ui-protocol.md) | 「agent ↔ 前端」的跨进程事件协议，31 种正式事件。**骨架 8 条对上 6 条**：run/step/工具/增量/结束原因都能一一对应，两边独立长成同构 ⇒ 这是这类系统的自然形状。多出的三块（**快照-增量状态同步**、**interrupt/resume**、**子 agent 归属**）全部服务于「前端随时从零接入」，legion 走查库不复放事件，无此需求。⚠️ 但对照照出两个洞：**正文全文在 `Done` 被有意丢掉且落库只在 `TurnEnd`**（刷新丢半截，推断未实测）、**`E::UserInput` 在 legion 侧是空臂** |
 
 ## 7. 与 business.md 的关系（2026-10-19 拆分完成）
 
