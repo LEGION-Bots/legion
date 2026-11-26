@@ -220,6 +220,8 @@ export const en: Messages = {
     launchTitle: "Open an app",
     launchHint: "Pick an app to open it in this column",
     launchEmpty: "No apps available yet",
+    addTab: "New tab",
+    addTabDisabled: "You're already on the launchpad — just pick an app below",
     closeTab: "Close this tab",
     blankTab: "New tab",
     resize: "Drag to resize the right dock",

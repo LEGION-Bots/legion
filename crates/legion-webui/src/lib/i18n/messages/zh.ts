@@ -400,6 +400,10 @@ export const zh = {
     /** 目录为空（连夹具都没有 —— 正常不会发生，但不能编） */
     launchEmpty: "还没有可用的应用",
     /** 启动台里每个 app 卡片上没有额外文案，靠 name + src */
+    /** tab 条右侧的 ＋ */
+    addTab: "新标签页",
+    /** ⚠️ 0 tab 时 ＋ 置灰的原因 —— 必须能解释，否则像个坏按钮 */
+    addTabDisabled: "当前已经是启动台，直接在下面点一个应用",
     /** tab 上的 ✕ */
     closeTab: "关掉这个标签页",
     /** blank tab 在 tab 条上的名字 */

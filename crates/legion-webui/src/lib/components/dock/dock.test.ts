@@ -69,6 +69,7 @@ function renderDock(over: {
       presentation: over.presentation ?? "column",
       onActivate: noop,
       onClose: noop,
+      onAddBlank: noop,
       onPickApp: noop,
       onCloseOverlay: noop,
     },
@@ -245,27 +246,29 @@ describe("右栏容器 —— tab 条", () => {
     expect(hits.length).toBe(2);
   });
 
-  it("⭐⭐ tab 条上**没有** ＋（2026-11-26 摘掉）", () => {
+  it("⭐⭐ 0 个 tab 时 ＋ 是 **disabled**（煊 11:58 拍：0 tab 时画面已经是启动台）", () => {
+    const out = renderDock({ tabs: [], active: null });
+    // 拿出 data-add 那个按钮的整个开标签，断言里面有 disabled
+    const tag = out.match(/<button[^>]*data-add[^>]*>/)?.[0] ?? "";
+    expect(tag, "找不到 data-add 按钮").not.toBe("");
     /*
-     * 煊：「右上角容器工具栏打开按钮可以去掉」。
-     *
-     * 它原来是「开一个空白 tab → 启动台」。现在打开文档会让空态 tab
-     * 就地变身（`canBecomeDoc`）⇒ 手造一个空白泊位没有东西可装。
-     *
-     * ⚠️ 判据用**计数**：加回来一颗就红。以前这里验的是「0 tab 时 disabled」
-     *   —— 那条随按钮一起作废（理由消失：0 tab 时就是启动台，不需要 ＋）。
+     * ⚠️ 必须匹配**属性**（Svelte SSR 出的是 `disabled=""`，所以认 `=` 或空格）。
+     *    写成 `toContain("disabled")` 会是假绿 —— `Button` 基元的 class 串里
+     *    永远带着 `disabled:pointer-events-none disabled:opacity-50`，
+     *    那条断言不加 `disabled` 属性也照样通过。（写完第一版就这么撞的。）
      */
-    for (const out of [
-      renderDock({ tabs: [], active: null }),
-      renderDock({ tabs: [blank], active: blank }),
-    ]) {
-      expect(out.split("data-add").length - 1, "tab 条上不该再有 ＋").toBe(0);
-    }
+    expect(tag).toMatch(/\sdisabled(=|\s|>)/);
+    // 且必须解释为什么不可点（否则看起来就是个坏按钮）
+    expect(out).toContain(t().dock.addTabDisabled);
   });
 
-  it("⭐ 0 个 tab 时画面是启动台（现在它是**唯一**的开 app 入口）", () => {
-    const out = renderDock({ tabs: [], active: null });
-    expect(out).toContain('data-testid="dock-launchpad"');
+  it("有 tab 时 ＋ 可点，且禁用理由不再出现在 DOM 里", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    const tag = out.match(/<button[^>]*data-add[^>]*>/)?.[0] ?? "";
+    expect(tag).not.toBe("");
+    // ⚠️ 同上：只认属性，不认 class 里的 `disabled:` utility
+    expect(tag).not.toMatch(/\sdisabled(=|\s|>)/);
+    expect(out).not.toContain(t().dock.addTabDisabled);
   });
 
   it("⭐ pin 的界面 2026-11-22 摘了，pin 本身 #844 也清了：**没有任何图钉**", () => {
@@ -387,8 +390,7 @@ describe("右栏容器 —— 窄屏降级（一栏 ↔ 抽屉）", () => {
     });
     expect(out).toContain('data-testid="dock-tabbar"');
     expect(out).toContain('data-testid="dock-resident"');
-    // ＋ 已摘（见上面那条）：抽屉形态里也不该冒出来
-    expect(out).not.toContain("data-add");
+    expect(out).toContain("data-add");
   });
 });
 

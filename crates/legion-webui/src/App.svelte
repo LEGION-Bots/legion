@@ -1872,6 +1872,7 @@ const drafts = createDraftStore();
           presentation={dockMode}
           onActivate={(id) => wb.activateTabById(id)}
           onClose={(id) => wb.closeTabById(id)}
+          onAddBlank={() => wb.addBlankTab()}
           onPickApp={(appId) => wb.openAppInTab(appId)}
           onCloseOverlay={() => bus.emit({ type: "workbench/toggle" })}
         />
