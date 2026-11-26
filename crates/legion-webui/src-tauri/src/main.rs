@@ -2112,18 +2112,42 @@ fn navigates_within_legion(url: &tauri::Url, is_dev: bool) -> bool {
         return true;
     }
 
+    // ② `srcdoc` iframe 的文档 URL —— **不是离开 legion，是 legion 里的一块内容**
+    //
+    // HTML 报告档（`HtmlReportView.svelte`）用 `<iframe srcdoc>` 装报告，
+    // 而 srcdoc iframe 的文档 URL 恒为 `about:srcdoc`。它**没有 host**，
+    // 所以会掉进下面那条「没有 host 一律不放行」⇒ Cancel ⇒ iframe 停在
+    // `about:blank`，用户看到**整片白**。
+    //
+    // 2026-11-26 真机复现：日志里 11 条「拦下 webview 导航：about:srcdoc」，
+    // 而前 7 天的日志里这条串出现 **0 次** —— 不是新引入的 bug，是这条路
+    // 从没在真机上验过。
+    //
+    // ⚠️ 为什么非得在这里放行：wry 的 `navigation_policy`
+    //    （macOS 侧 `wkwebview/navigation.rs`）**不区分主 frame 和子 frame**，
+    //    子 frame 的导航同样问到这里，返回 false 就 `WKNavigationActionPolicy::Cancel`。
+    //    判据只拿到一个 URL 字符串，拿不到 isMainFrame。
+    //
+    // ⚠️ 只放行这**一个** URL，不是整个 `about:` 前缀 —— `about:blank` 必须继续拦
+    //    （见 `blocks_external_pages`）。大小写不敏感是因为这里放行的东西没有
+    //    第二种含义：`about:srcdoc` 只有在 `<iframe srcdoc>` 的语境里才有内容，
+    //    主 frame 导航过去是一条空白页（它没有 srcdoc 属性可读），顶不掉界面。
+    if url.scheme() == "about" && url.path().eq_ignore_ascii_case("srcdoc") {
+        return true;
+    }
+
     let Some(host) = url.host_str() else {
         // 没有 host 的（`about:blank` / `data:` / `file:`）一律不放行 ——
         // 那些都意味着「已经离开 legion 了」。
         return false;
     };
 
-    // ② Windows 的生产形态（`http://tauri.localhost/...`）
+    // ③ Windows 的生产形态（`http://tauri.localhost/...`）
     if host == "tauri.localhost" {
         return true;
     }
 
-    // ③ 开发：vite dev server
+    // ④ 开发：vite dev server
     //
     // ⚠️ **只在 dev 放行**。release 里如果也放行 localhost，等于给
     //    「本地有个服务占了这个端口」开后门 —— 那可能不是 vite（是别的程序，也可能是攻击者）。
@@ -3291,6 +3315,42 @@ mod navigation_tests {
             assert!(
                 !navigates_within_legion(&u(bad), false),
                 "外部页面必须拦下来，否则 legion 界面会被顶掉：{bad}"
+            );
+        }
+    }
+
+    /// ⭐ **`srcdoc` iframe 的文档 URL 必须放行** —— HTML 报告档全指着它。
+    ///
+    /// 这条的判据不是「函数返回什么」，是「真机上 HTML 报告能不能显出来」：
+    /// 拦下它 ⇒ iframe 停在 `about:blank` ⇒ 整片白
+    /// （2026-11-26 真机，日志里 11 条「拦下 webview 导航：about:srcdoc」）。
+    #[test]
+    fn allows_srcdoc_iframe_document_url() {
+        for dev in [false, true] {
+            assert!(
+                navigates_within_legion(&u("about:srcdoc"), dev),
+                "HTML 报告靠 srcdoc iframe，拦了就是整片白（dev={dev}）"
+            );
+        }
+        // URL 的 path 大小写不由我们控制，而「放行 srcdoc」只有一种含义 ⇒ 不必敏感。
+        assert!(navigates_within_legion(&u("about:SRCDOC"), false));
+    }
+
+    /// ⚠️ 放行 `about:srcdoc` **不能顺带放开 `about:` 整个前缀**。
+    ///
+    /// 这条是上面那条的守卫：判据写成 `url.scheme() == "about"` 这一条照样绿，
+    /// 但 `about:blank` 就漏进去了 —— 靠 `blocks_external_pages` 那条把它拉红。
+    #[test]
+    fn only_srcdoc_is_allowed_among_about_urls() {
+        for bad in [
+            "about:blank",
+            "about:srcdoc-x",
+            "about:srcdoc/evil",
+            "about:config",
+        ] {
+            assert!(
+                !navigates_within_legion(&u(bad), false),
+                "只许放行 about:srcdoc 本身，别的 about: 一律不放：{bad}"
             );
         }
     }
