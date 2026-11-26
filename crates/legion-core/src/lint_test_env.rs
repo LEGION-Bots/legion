@@ -280,7 +280,24 @@ struct Write {
 /// 从 `masked`（已剥注释）里挑出所有 `callee(...)` 调用，返回参数字符串。
 ///
 /// `callee` **不带括号**；本函数负责确认它后面紧跟 `(`。
-fn calls(masked: &str, callee: &str) -> Vec<String> {
+///
+/// ⚠️ 返回值是 `Option<String>`：`None` 表示「**找到了调用点，但括号没在本行闭合**」
+/// （跨行写法）。
+///
+/// 2026-11-26 实测（review #1038）：原来这种写法被 `if let Some(arg)` **静默丢掉**，
+/// 于是
+///
+/// ```text
+/// std::env::set_var(
+///     "PATH",
+///     "/x",
+/// );
+/// ```
+///
+/// 在 11 条闸门测试下**全绿** —— 不是「放行」，是「看不见」。而它连
+/// [`扫描器必须能判定绝大多数写入点`] 都躲过了（那条只管 `var: None`，
+/// 而这里根本没产出 `Write`）。跨行是 rustfmt 对长参数的自然结果，迟早会出现。
+fn calls(masked: &str, callee: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
     let mut from = 0usize;
     while let Some(found) = masked[from..].find(callee) {
@@ -290,7 +307,11 @@ fn calls(masked: &str, callee: &str) -> Vec<String> {
         if trimmed.starts_with('(') {
             let open = at + callee.len() + (after.len() - trimmed.len());
             if let Some(arg) = first_arg(masked, open) {
-                out.push(arg);
+                out.push(Some(arg));
+            } else {
+                // 括号跨了行 —— 记成「有这个写入点但判不出名字」，交给
+                // [`扫描器必须能判定绝大多数写入点`] 去红。
+                out.push(None);
             }
         }
         from = at + callee.len();
@@ -390,13 +411,25 @@ fn is_test_file(rel_path: &str) -> bool {
         || rel_path.ends_with("/tests.rs")
 }
 
-/// 文件里 `#[test]` 的个数。
+/// 文件里**测试项**的个数（`#[test]` / `#[tokio::test]` / `#[rstest]` / `#[test_case]` …）。
 ///
-/// 用途只有一个：集成测试文件是**独立进程**，单 `#[test]` ⇒ 天然串行。
+/// 用途只有一个：集成测试文件是**独立进程**，只有一个测试项 ⇒ 天然串行。
+///
+/// ⚠️ 2026-11-26 改（review #1038）：原来只认**字面** `#[test]`，于是
+/// `#[tokio::test]` 一个都不数。后果不是「少报一点」，而是**放行的前提是假的**：
+/// 全仓实测 12 个 `tests/*.rs` 因此被判成「单测试」（`browser_tool.rs` 实际 24 个、
+/// `mcp_manager_tool.rs` 实际 61 个），它们**整份文件被跳过**。
+/// 现场验过：往 `browser_tool.rs` 的一个 tokio 测试里塞 `set_var("PATH", …)`，
+/// 11 条闸门测试全绿。
+///
+/// ⇒ 判据换成「任何带 `test` 的注解」（超集，偏保守：多算 = 多扫，漏算才是洞）。
 fn test_count(masked: &str) -> usize {
     masked
         .lines()
-        .filter(|l| l.trim_start().starts_with("#[test]"))
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("#[") && !t.starts_with("#[cfg(test") && t.contains("test")
+        })
         .count()
 }
 
@@ -422,7 +455,7 @@ fn writes_in(rel_path: &str, masked: &str) -> Vec<Write> {
                 out.push(Write {
                     file: rel_path.to_string(),
                     line: idx + 1,
-                    var: resolve_name(&arg, &consts),
+                    var: arg.as_deref().and_then(|a| resolve_name(a, &consts)),
                     raw: line.trim().to_string(),
                 });
             }
@@ -437,7 +470,7 @@ fn reads_in(masked: &str) -> Vec<(usize, Option<String>)> {
     let mut out = Vec::new();
     for (idx, line) in masked.lines().enumerate() {
         for callee in ["::var", "::var_os"] {
-            for arg in calls(line, callee) {
+            for arg in calls(line, callee).into_iter().flatten() {
                 out.push((idx + 1, resolve_name(&arg, &consts)));
             }
         }
@@ -511,6 +544,18 @@ struct Report {
 }
 
 fn scan() -> Report {
+    scan_with(false)
+}
+
+/// 同 [`scan_with`]，但**不看白名单**。
+///
+/// ⚠️ 2026-11-26（review #1038）：这里原来是一份 `scan()` 的**手抄副本**，
+/// 两边只差一个 `!exempted(..)` 判断。同一份逻辑写两份必然漂 —— 而且它已经漂了：
+/// 副本里 `if let Some(var) = w.var` 把「未判定」写入点直接丢了（`unjudged` 恒空）。
+/// 更危险的是：以后改 `scan()`（比如加上「遍历读」口径）忘了同步这里，
+/// [`白名单每一项都还活着而且写了理由`] 就会拿一个**过期的模型**去验证白名单。
+/// ⇒ 合并成一个函数，用参数开关。
+fn scan_with(ignore_exempt: bool) -> Report {
     let mut report = Report::default();
 
     for (crate_name, files) in crate_files() {
@@ -553,7 +598,7 @@ fn scan() -> Report {
                     ));
                     continue;
                 };
-                if reads.contains(&var) && !exempted(&w.file, &var) {
+                if reads.contains(&var) && (ignore_exempt || !exempted(&w.file, &var)) {
                     report.violations.push((
                         crate_name.clone(),
                         format!("{}:{}", w.file, w.line),
@@ -691,46 +736,9 @@ fn 白名单每一项都还活着而且写了理由() {
     let _ = r;
 }
 
-/// 同 [`scan`]，但**不看白名单**。
+/// 同 [`scan`]，但**不看白名单**（白名单自检要用原始违规集）。
 fn scan_ignoring_exempt() -> Report {
-    // `EXEMPT` 是 `const`，不能临时改；这里直接重算一遍并且不做过滤。
-    let mut report = Report::default();
-    for (crate_name, files) in crate_files() {
-        report.per_crate.push((crate_name.clone(), files.len()));
-        let mut parsed = Vec::with_capacity(files.len());
-        let mut reads: BTreeSet<String> = BTreeSet::new();
-        for path in &files {
-            let rel_path = rel(path);
-            if rel_path == self_rel_path() {
-                continue;
-            }
-            let masked = strip_comments(&read_file(path));
-            for (_, var) in reads_in(&masked) {
-                if let Some(v) = var {
-                    reads.insert(v);
-                }
-            }
-            parsed.push((rel_path, masked));
-        }
-        for (rel_path, masked) in &parsed {
-            if rel_path.contains("/tests/") && test_count(masked) <= 1 {
-                continue;
-            }
-            for w in writes_in(rel_path, masked) {
-                if let Some(var) = w.var {
-                    if reads.contains(&var) {
-                        report.violations.push((
-                            crate_name.clone(),
-                            format!("{}:{}", w.file, w.line),
-                            var,
-                            w.raw,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    report
+    scan_with(true)
 }
 
 // ============================================================================
@@ -914,5 +922,66 @@ mod tests {
         writes[0].var.is_none(),
         "动态名字解析不出来，必须标成 None，实际 {:?}（否则闸门会静默放过它）",
         writes[0].var
+    );
+}
+
+/// **跨行调用不许变成「看不见」**（review #1038 现场：原来 11 条测试全绿）。
+fn writes_multiline() -> Vec<Write> {
+    let src = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        std::env::set_var(
+            "PATH",
+            "/tmp/x",
+        );
+    }
+}
+"#;
+    writes_in("crates/x/tests/fixture.rs", &strip_comments(src))
+}
+
+#[test]
+fn 跨行调用必须进未判定而不是消失() {
+    let w = writes_multiline();
+    assert_eq!(
+        w.len(),
+        1,
+        "跨行写的 set_var 必须仍然产出一个写入点（否则它连「未判定」都躲过了），实际抓到 {} 处",
+        w.len()
+    );
+    assert!(
+        w[0].var.is_none(),
+        "跨行写法的变量名在本行内判不出来，必须标 None（交给「未判定必须为 0」去红）"
+    );
+}
+
+/// **`#[tokio::test]` 也算测试项** —— 否则 `tests/*.rs` 的「单测试 ⇒ 天然串行」放行
+/// 就会放掉一个 61 条并发测试的文件（review #1038 实测）。
+#[test]
+fn 非字面test注解也要计入测试项数量() {
+    let src = r#"
+#[tokio::test]
+async fn a() {}
+
+#[tokio::test]
+async fn b() {}
+
+#[rstest]
+fn c() {}
+
+#[test]
+fn d() {}
+"#;
+    let masked = strip_comments(src);
+    assert_eq!(
+        test_count(&masked),
+        4,
+        "`#[tokio::test]` / `#[rstest]` 都要计数（原来只数 `#[test]` ⇒ 得 1）"
+    );
+    assert!(
+        test_count(&masked) > 1,
+        "这个文件有 4 个测试，绝不能被当成「单测试 ⇒ 天然串行」而整份跳过"
     );
 }
