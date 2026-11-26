@@ -283,7 +283,26 @@ def _join_gate():
     sys.exit(1)
 
 
+def _env_overrides():
+    """把这一轮**被显式设过**的 `LEGION_FIXTURE_*` 键打成一行。
+
+    ⚠️ 别改成硬编码 dump（`f"TIMEOUT={timeout_ms} MAX={max_starts}"`）：
+    那是把默认值抄了第二份。哪天有人改了读取点的默认值、忘了改这行，
+    日志就开始说假话 —— **没日志你会去查，日志说错你就信了**。
+
+    这里从 `os.environ` 现读，默认值一次都不复制：
+    · 缺席 = 全默认 ⇒ 这一行本身就是「这轮有没有人调过」的答案
+    · 以后加第 7 个键自动覆盖，不用回来改
+    · 排序是为了两次运行能逐行 diff（Windows 上 os.environ 的顺序不稳定）
+    """
+    pre = "LEGION_FIXTURE_"
+    pairs = [f"{k[len(pre):]}={os.environ[k]}" for k in sorted(os.environ) if k.startswith(pre)]
+    return "，".join(pairs) or "无（全默认）"
+
+
 def main():
+    # ⭐ 最早打，连超时退出那条路径也留得下痕（门闩/启动标记都在后面）。
+    log(f"[minimal] env 覆盖：{_env_overrides()}")
     _startup_marker()
     _join_gate()
 
