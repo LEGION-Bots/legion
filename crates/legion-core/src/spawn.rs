@@ -1702,6 +1702,35 @@ mod tests {
     /// 继承段**全部**被前面两层覆盖时，起点不存在 ⇒ 返回空。
     /// 此时继承段一个目录也没贡献，「继承的目录盖掉兜底」无从谈起 —— 空转，不是通过。
     /// 见 `fallback_order_violations_is_blind_when_covered_reaches_all`。
+    ///
+    /// ## ⚠️ 第四格边界（曾经是真漏报，#1070 follow-up 修掉）
+    ///
+    /// **兜底项也出现在继承段里、但不是继承段真起点**时，兜底段被提到继承段之前
+    /// 是**可观测**的顺序 bug（合成值从 `/a;/b` 变 `/b;/a`），但老实现一声不响。
+    ///
+    /// 根因：`earlier` 里含 `inherited` 自己 ⇒ `earlier.contains(beta)` ⇒ `continue`
+    /// ⇒ 位置判据根本没跑。
+    ///
+    /// ⚠️ 这个形状**不是构造出来的**：用户从 Terminal 启动、`probe_user_shell_path()`
+    /// 拿不到时，PATH 里本来就有 `~/.cargo/bin` / `/opt/homebrew/bin`，正好是兜底清单那几条。
+    ///
+    /// 修法：① `earlier` 只装 probed / system；② 比较符改 `>=`（兜底项正好等于
+    /// 真起点时它占的就是 `start` 那一位，是**合法**顺序，用 `>` 会假报）。
+    /// 两者**必须成对**：只改 ① 会让 S_A 恒报（好序坏序同一个输出 ⇒ 零分辨力）；
+    /// 只改 ② 与修前完全一致（毫无作用）。
+    ///
+    /// 见 `fb_in_inherited_promotion` / `fb_equals_start_no_false_alarm`。
+    ///
+    /// ## ⚠️ 第五格：信息不可得（数学上救不了，别白费力气）
+    ///
+    /// 兜底项**正好等于**继承段真起点时，兜底段越位后合成值**一个字都不变**
+    /// （`/a` 怎么排都在第一位）⇒ `PathResolution` 四个字段全等 ⇒ 纯函数同输入同输出。
+    ///
+    /// ⇒ **不存在任何实现能让它对坏序报而对好序不报。** 这不是设计缺陷，是信息不可得：
+    /// 「这个目录是谁贡献的」根本没存。要盖它得让 `merge_layers` 输出「每段贡献了哪几条」
+    /// 的元数据，代价远大于收益（本函数零生产调用）。
+    ///
+    /// 见 `equals_start_mutation_is_invisible`（它先断言这个前提，前提破了先红）。
     fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
         // 「前面两层」—— 只算 probed / system，**不含 inherited 自己**：
         // 这里是找继承段自己的起点，把 inherited 算进覆盖里就永远找不到。
@@ -1719,10 +1748,21 @@ mod tests {
             return Vec::new();
         };
 
-        // 前面三层给过的目录：它们排在继承段之前，是那几层授权的结果。
-        // ⚠️ 这里**要**含 inherited 自己的全部（判断「谁授权了它」用的）。
-        let mut earlier = covered.clone();
-        earlier.extend(split_path(&r.inherited));
+        // 前面两层（probed / system）给过的目录：它们排在继承段之前，
+        // 是那两层的授权结果，跳过它们是对的。
+        //
+        // ⚠️ **这里不能含 inherited 自己** —— 含了就会把「兜底项被提前到
+        // 继承段之前」这个**可观测**的顺序 bug 一起跳过：
+        //
+        // ```text
+        // inherited = [alpha, beta]   fallback = [beta]
+        // 正确顺序 → "alpha;beta"     beta 的位置来自继承段
+        // 兜底越位 → "beta;alpha"     合成值**变了**，不是「无法归因」
+        // ```
+        //
+        // 含 inherited 时 `earlier.contains(beta)` ⇒ `continue` ⇒ 位置判据根本
+        // 没跑（见 `fb_in_inherited_promotion`）。
+        let earlier = covered;
 
         let mut out = Vec::new();
         for fb in fallback {
@@ -1732,7 +1772,11 @@ mod tests {
             let after = entries
                 .iter()
                 .position(|e| *e == fb.as_str())
-                .map(|pos_fb| pos_fb > pos_inherited);
+                // ⚠️ 是 `>=` 不是 `>`：上面对 `earlier` 去掉 inherited 之后，
+                // 兜底项**正好等于**继承段真起点时它在 entries 里就占 `start` 那一位，
+                // `pos_fb == pos_inherited` 是**合法**顺序，用 `>` 会假报。
+                // （只改上面那处而不改这里，等于拿一个静默失效换一个吵闹失效。）
+                .map(|pos_fb| pos_fb >= pos_inherited);
             if !matches!(after, Some(true)) {
                 out.push(fb.clone());
             }
@@ -1850,6 +1894,112 @@ mod tests {
                 "{not_flagged} 被上一层授权过，不该被点名：{v:?}"
             );
         }
+    }
+
+    /// 复刻「兜底段整段提到继承段之前」—— 好序/坏序都走产品自己的 `merge_paths`。
+    ///
+    /// 与 [`reversed_mac`] 的区别：那个是 mac 的四层真实数据，这个是**可调的小夹具**，
+    /// 专供「兜底项与继承段重叠」这一类形状（`inherited` / `fallback` 由调用方给）。
+    fn layers_with_fallback_promoted(
+        inherited: &[&str],
+        fallback: &[&str],
+    ) -> (PathResolution, PathResolution, Vec<String>) {
+        let inh = join_path(inherited);
+        let fb: Vec<String> = fallback.iter().map(|s| s.to_string()).collect();
+        let good = merge_layers(None, &[], &inh, &fb);
+        let mut merged = merge_paths("", &join_path(&fb)); // ← 兜底段越位
+        merged = merge_paths(&merged, &inh);
+        let bad = PathResolution {
+            value: merged,
+            probed: None,
+            system: Vec::new(),
+            inherited: inh,
+        };
+        (good, bad, fb)
+    }
+
+    /// 兜底项**也出现在继承段里**、但**不是**继承段真起点时，兜底段越位是
+    /// **可观测**的顺序 bug（合成值从 `a;b` 变 `b;a`），判据必须抓住。
+    ///
+    /// 回归守卫：`earlier` 曾经含 `inherited` 自己 ⇒ `earlier.contains(beta)`
+    /// ⇒ `continue` ⇒ 位置判据根本没跑 ⇒ 这一格声不响（#1070 评论 20334/20339）。
+    ///
+    /// ⚠️ 前置断言不能省：两种层序合成值若相同，这就**不是**可观测 bug，
+    /// 判据跳过是对的（那种形状见 [`equals_start_mutation_is_invisible`]）。
+    #[test]
+    fn fb_in_inherited_promotion() {
+        let (good, bad, fb) = layers_with_fallback_promoted(&["/a", "/b"], &["/b"]);
+        assert_ne!(
+            good.value, bad.value,
+            "前置事实变了：两种层序合成值相同 ⇒ 这个形状已不可观测，请重写本测试"
+        );
+        assert_eq!(good.entries(), vec!["/a", "/b"]);
+        assert_eq!(
+            bad.entries(),
+            vec!["/b", "/a"],
+            "兜底段没被提到前面？夹具坏了"
+        );
+        assert!(
+            fallback_order_violations(&good, &fb).is_empty(),
+            "合法顺序被误报：{:?}",
+            fallback_order_violations(&good, &fb)
+        );
+        assert_eq!(
+            fallback_order_violations(&bad, &fb),
+            vec!["/b".to_string()],
+            "兜底项 /b 被提前到继承段之前（合成值 {}）却没被点名",
+            bad.value
+        );
+    }
+
+    /// 兜底项**正好等于**继承段真起点时，合法顺序不许报 —— 这就是
+    /// `pos_fb > pos_inherited` 要写成 `>=` 的理由。
+    ///
+    /// 只把 `earlier` 里的 `inherited` 去掉、不改比较符，这一格会**恒报**：
+    /// 好序坏序都报同一个值 ⇒ 零分辨力 —— 比假报更糟（假报至少还能被看见）。
+    #[test]
+    fn fb_equals_start_no_false_alarm() {
+        let (good, _bad, fb) = layers_with_fallback_promoted(&["/a", "/b"], &["/a"]);
+        assert_eq!(good.entries(), vec!["/a", "/b"]);
+        assert!(
+            fallback_order_violations(&good, &fb).is_empty(),
+            "兜底项等于继承段真起点，合法顺序被误报：{:?}",
+            fallback_order_violations(&good, &fb)
+        );
+    }
+
+    /// ⚠️ **结构性边界，不是缺陷**：兜底项正好等于继承段真起点时，
+    /// 兜底段越位**合成值一个字都不变**（`/a` 怎么排都在第一位）。
+    ///
+    /// ⇒ 「这个目录是谁贡献的」这条信息在 `PathResolution` 里根本不存在，
+    /// 任何只看 `value` / `entries` 的判据都不可能看见 —— 比较符怎么改都一样。
+    /// 要盖它得让 `merge_layers` 输出「每段贡献了哪几条」的元数据，
+    /// 代价远大于收益（零生产调用，见 `fallback_order_violations` 的文档）。
+    ///
+    /// 这条**故意断言看不见**，但它先断言**前提**（整个 `PathResolution` 相同）：
+    /// 哪天 `merge_paths` 的保留首现语义变了、前提不成立，这里会先红，
+    /// 提示「这条边界已消失，请改成断言报红」——
+    /// 而不是变成一个永远绿的假测试。
+    ///
+    /// ⚠️ 断言整个结构体而不是只比 `entries`：判据只拿得到 `&PathResolution`，
+    /// **四个字段（`value` / `probed` / `system` / `inherited`）逐字段相同**才是
+    /// 「任何实现都不可能区分」的直接证据。只比 `entries` 弱了一层。
+    #[test]
+    fn equals_start_mutation_is_invisible() {
+        let (good, bad, fb) = layers_with_fallback_promoted(&["/a", "/b"], &["/a"]);
+        assert_eq!(
+            good, bad,
+            "前提变了：fb==start 时两种层序现在 PathResolution 不同了 \
+             ⇒ 这条边界已消失，请改成断言报红"
+        );
+        // 结构体完全相同 ⇒ 同一个纯函数在同一输入上必然同一个输出。
+        // 下面这两句其实等价，留着是为了把「返空不是漏报、是必然」写成可读的断言。
+        assert!(fallback_order_violations(&good, &fb).is_empty());
+        assert!(
+            fallback_order_violations(&bad, &fb).is_empty(),
+            "判据看见了这条 —— 说明有人给了它「谁贡献的」信息，是**改进**；\
+             请更新本测试与盲区清单，不要直接删"
+        );
     }
 
     /// ⚠️ **已知盲区，钉死在此**（不让它变成一个没人知道的静默失效）。
