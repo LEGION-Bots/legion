@@ -149,7 +149,11 @@ check_pr() {
     echo "❌ 标题里挂了号，正文里没说它怎么办："
     printf '%s\n' "$missing" | sed 's/^/     #/'
     echo
-    echo "   （正文里能识别到的表态：$(printf '%s\n' "${covered:-(一个都没有)}" | sed 's/^/#/' | paste -sd ' ' -)）"
+    if [ -n "$covered" ]; then
+        echo "   （正文里能识别到的表态：$(printf '%s\n' "$covered" | sed 's/^/#/' | paste -sd ' ' -)）"
+    else
+        echo "   （正文里一个能识别的表态都没有）"
+    fi
     echo
     cat <<'HINT'
 在正文里二选一，别留裸的 `#N`：
