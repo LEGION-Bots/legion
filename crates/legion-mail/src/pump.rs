@@ -1,8 +1,9 @@
 //! **泵** —— 把「已经落到邮局里」的信，等 agent 空闲冷却后打包投给她。
 //!
-//! ## 它只做三件判断，而且每一件都必须能单独验
+//! ## 它只做四件判断，而且每一件都必须能单独验
 //!
 //! ```text
+//! ⓪ 到期的正文该烧了没   没配天数 ⇒ 连 SQL 都不发（见 `crate::retention`）
 //! ① 忙不忙      忙 ⇒ 什么都不做，只记一笔「她刚才还在干活」
 //! ② 冷却到没到   刚干完活 ⇒ 再等一会儿（别在她一停就噎一封新信）
 //! ③ 有没有信     没信 ⇒ 连 submit 都不调
@@ -45,6 +46,7 @@ use crate::deliver::{
     DeliveryPack, DEFAULT_PACK_LIMIT,
 };
 use crate::id::{epoch_now, rfc3339};
+use crate::retention::{BurnReport, RetentionConfig, Sweeper};
 
 /// 泵的参数。
 #[derive(Debug, Clone)]
@@ -58,6 +60,8 @@ pub struct PumpConfig {
     pub pack_limit: usize,
     /// 交失败之后隔多久重试
     pub retry_after_secs: i64,
+    /// 保留期（到期焚正文）—— **缺省不焚**，见 [`crate::retention`]。
+    pub retention: RetentionConfig,
 }
 
 impl Default for PumpConfig {
@@ -66,6 +70,7 @@ impl Default for PumpConfig {
             cooldown_secs: 8,
             pack_limit: DEFAULT_PACK_LIMIT,
             retry_after_secs: 60,
+            retention: RetentionConfig::default(),
         }
     }
 }
@@ -125,6 +130,17 @@ pub struct TickReport {
     /// ⚠️ 2026-11-25 起**恒为 0**：那条路径已停用，所有 `queued` 的信都会叫醒人。
     /// 字段留着只为不打断日志和报告的形状，见 [`crate::deliver::settle_silent`]。
     pub settled_silent: usize,
+    /// 这一轮扫了保留期没有。
+    ///
+    /// `None` = **没扫**（没配天数，或者没到间隔）—— 跟
+    /// `Some(空报告)`（扫了、一行没烧）是两件事，别合成一个。
+    pub burned: Option<BurnReport>,
+    /// 清扫失败的原因（`Some` = 这一轮没烧成）。
+    ///
+    /// ⚠️ **清扫失败不影响投递** —— 它是家务，不是主路。
+    /// 但也不能静默吞：烧不掉就是把“别人的话”多留一天，这件事得看得见。
+    /// 所以它落在这个字段上，由调用方写日志。
+    pub burn_error: Option<String>,
 }
 
 impl TickReport {
@@ -146,18 +162,26 @@ struct Seen {
 pub struct Pump {
     cfg: PumpConfig,
     seen: HashMap<String, Seen>,
+    sweeper: Sweeper,
 }
 
 impl Pump {
     pub fn new(cfg: PumpConfig) -> Self {
+        let sweeper = Sweeper::new(cfg.retention.clone());
         Self {
             cfg,
             seen: HashMap::new(),
+            sweeper,
         }
     }
 
     pub fn config(&self) -> &PumpConfig {
         &self.cfg
+    }
+
+    /// 清扫器（测试想看它扫过没有）
+    pub fn sweeper(&self) -> &Sweeper {
+        &self.sweeper
     }
 
     /// 跑一轮。
@@ -193,6 +217,18 @@ impl Pump {
             settled_silent: settle_silent(db, now_secs)?,
             ..Default::default()
         };
+
+        // ⓪-0 到期的正文该烧了没（2026-11-26 加，见 `crate::retention`）
+        //
+        // 放在投递**之前**：清扫失败不能让这一轮的信投不出去，所以它是一个
+        // 自行消化的错误（落进 `burn_error`），不往上抛。
+        //
+        // ⚠️ 方向判定：烧不掉 ⇒ **正文留着**。fail-open 在这边是对的 ——
+        //    反过来的话，一个坏掉的清扫器会变成「邮件全不投」。
+        match self.sweeper.maybe_sweep(db, now_secs) {
+            Ok(r) => report.burned = r,
+            Err(e) => report.burn_error = Some(e.to_string()),
+        }
 
         // ⓪-b 谁有信 —— **问库，不问调用方**（理由见 `who_has_mail` 的文档）
         let addrs = who_has_mail(db, &at)?;

@@ -76,6 +76,7 @@ pub mod post;
 pub mod pump;
 pub mod read;
 pub mod render;
+pub mod retention;
 pub mod schema;
 
 pub use address::{Address, AddressError, Channel, Scope};
@@ -94,3 +95,4 @@ pub use read::{
     inbox, pending, pending_at, read_message, InboxQuery, Mine, PendingItem, ReadError,
     VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
 };
+pub use retention::{BurnReport, RetentionConfig, Sweeper};
