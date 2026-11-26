@@ -113,10 +113,14 @@ pub struct LegionScope {
     ///
     /// ⚠️ `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
     git_email: Option<String>,
-    /// ⭐ **Gitea 登录名**（#848）—— 凭据查表时用。
+    /// ⭐ **凭据库里的用户名**（#848）—— 拼 `credential.<base>.username` 时用。
     ///
-    /// ⚠️ `None` = 没配 ⇒ `bash` 注一个**库里必然不存在**的假名，
-    /// 让 push 当场红。不注就是静默借别人的凭据。
+    /// ⚠️ `None` / 半配 ⇒ 一条 `GIT_CONFIG_*` 都不注（铁律：不配就不碰），
+    /// 后果是**静默借共享库里别人的凭据**，由 `git_credential_warning`
+    /// 在 result 里点出来。
+    ///
+    /// ⚠️ 2026-11-26 否掉过一版「注个必然不存在的假名让 push 当场红」——
+    /// 那种红没有读者，见 `fs_tools.rs::git_identity_env` 的注释。
     git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
     ///
@@ -212,7 +216,7 @@ impl LegionScope {
         self
     }
 
-    /// ⭐ **装上 Gitea 登录名**（`AgentProfile::git_username`，#848）。
+    /// ⭐ **装上凭据库里的用户名**（`AgentProfile::git_username`，#848）。
     ///
     /// 为什么不直接塞给 `BashTool`：同 [`Self::with_git_email`] 的理由 ——
     /// 装配路径不止一条，放进 scope 就**结构上不可能漏**。
@@ -299,7 +303,7 @@ impl LegionScope {
         self.git_email.as_deref()
     }
 
-    /// ⭐ Gitea 登录名（#848）。`None` = 没配 ⇒ push 会当场失败。
+    /// ⭐ 凭据库里的用户名（#848）。`None` / 半配 ⇒ 一条都不注 ⇒ 静默借人。
     pub fn git_username(&self) -> Option<&str> {
         self.git_username.as_deref()
     }

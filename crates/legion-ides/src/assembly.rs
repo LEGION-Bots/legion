@@ -197,10 +197,12 @@ pub struct AssembleOpts {
     /// `None` = 没配过 ⇒ `bash` 注入回落 `{agent}@legion.local`（老行为）。
     pub git_email: Option<String>,
 
-    /// ⭐ **Gitea 登录名**（`AgentProfile::git_username`，#848）—— 凭据拿谁的。
+    /// ⭐ **凭据库里的用户名**（`AgentProfile::git_username`，#848）—— 凭据拿谁的。
     ///
     /// 跟 `git_email` 是**两个独立事实**：`pax` 的邮箱是 `tckm_paxc@…`，
-    /// 登录名是 `tckm.paxc`（下划线 vs 点）。推不出来。
+    /// 凭据用户名是 `tckm.paxc`（下划线 vs 点）。推不出来。
+    ///
+    /// ⚠️ 不是 Gitea 登录名 —— 它是凭据库的查找键，填错静默借人。
     pub git_username: Option<String>,
 
     /// ⭐ **凭据匹配用的 URL 基**（`AgentProfile::git_remote_base`，#848）。

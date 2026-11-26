@@ -161,7 +161,8 @@ pub struct AgentSpec {
     /// **不编默认值**（同 `personality: None`）—— 编出来的地址在 Gitea 上
     /// 没有账号认领，提交会静默显示为**未关联**。
     git_email: Option<String>,
-    /// ⭐ **Gitea 登录名**（#848）—— 见 [`AgentProfile::git_username`]。
+    /// ⭐ **凭据库里的用户名**（#848）—— 见 [`AgentProfile::git_username`]。
+    /// ⚠️ 不是 Gitea 登录名（见 `AgentProfile::git_username` 那段）。
     git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 见 [`AgentProfile::git_remote_base`]。
     git_remote_base: Option<String>,
@@ -213,15 +214,17 @@ impl AgentSpec {
         self.git_email.as_deref()
     }
 
-    /// ⭐ **Gitea 登录名**（#848）—— 决定 `git credential` 拿谁的凭据。
+    /// ⭐ **凭据库里的用户名**（#848）—— 决定 `git credential` 拿谁的凭据。
     ///
     /// ⚠️ 跟 [`Self::git_email`] 不可互推：`pax` ↔ `tckm.paxc` 是两回事。
+    /// ⚠️ 也不是 Gitea 登录名 —— 填错的后果是静默借人，不是报错。
     pub fn with_git_username(mut self, username: impl Into<String>) -> Self {
         self.git_username = Some(username.into());
         self
     }
 
-    /// Gitea 登录名。`None` = 没配 ⇒ push 会当场失败。
+    /// 凭据库里的用户名。`None` / 半配 = 一条 `GIT_CONFIG_*` 都不注 ⇒
+    /// **静默借人**（在 result 里 warning，不拦）。不是「push 当场失败」。
     pub fn git_username(&self) -> Option<&str> {
         self.git_username.as_deref()
     }

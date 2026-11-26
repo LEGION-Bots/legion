@@ -394,7 +394,7 @@ pub struct TestAgent {
     /// 断任何一段都不会报错，只会静默回落。
     /// ⇒ `tests/assembly.rs::装配链把_git_email_交给_bash_工具` 靠它走完整链。
     git_email: Option<String>,
-    /// ⭐ Gitea 登录名（#848）—— 同理，它必须能走完整链到 `BashTool`。
+    /// ⭐ 凭据库里的用户名（#848）—— 同理，它必须能走完整链到 `BashTool`。
     git_username: Option<String>,
     /// ⭐ 凭据匹配用的 URL 基（#848）—— 同理。
     git_remote_base: Option<String>,
