@@ -74,6 +74,7 @@ pub mod tool_audit;
 pub mod tools;
 /// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。
 pub mod translate;
+pub mod turn_origin;
 /// LLM 调用的缓存命中观测 —— **release 里也在，但默认不落盘**。
 ///
 /// ⚠️ **release 里也编进去**（不再用 `#[cfg(debug_assertions)]`）。

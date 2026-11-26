@@ -153,6 +153,15 @@ pub struct ToolDeps {
     /// | 生产（`assemble_*` 装上了） | HTML 展示 → 右栏自动打开 |
     /// | 测试 / `ToolDeps::new(scope)` | HTML 展示 → 工具返回**「这个环境没有界面」**（不假装成功） |
     pub docs: Option<Arc<dyn legion_core::document::DocPresenter>>,
+    /// ⭐ **本轮起点**（`turn_origin.rs`）—— `None` = 这个环境没有 collector
+    /// （测试 / 探针），那时 `send_msg` 会如实说「不知道这一轮是谁起的」。
+    ///
+    /// ## 为什么走 `ToolDeps` 而不是直接给 `LegionSendMsgTool::new` 加参数
+    ///
+    /// 同 `websearch` / `datapro`：`Tool::call` 拿不到 turn 上下文，所以这个
+    /// `Arc` 必须在**装配时**绑进执行体，而且必须跟两个 hook 持的是**同一个**。
+    /// 装配点只有一个（`assembly.rs`），漏传就是「工具读的槽没人写」。
+    pub turn_origin: Option<Arc<crate::turn_origin::TurnOriginRuntime>>,
 }
 
 impl ToolDeps {
@@ -165,6 +174,7 @@ impl ToolDeps {
             datapro: None,
             memory: None,
             docs: None,
+            turn_origin: None,
         }
     }
 
@@ -195,6 +205,15 @@ impl ToolDeps {
     /// （`tests/toolset_coverage.rs`）。
     pub fn with_datapro(mut self, runtime: Arc<crate::datapro_tool::DataproRuntime>) -> Self {
         self.datapro = Some(runtime);
+        self
+    }
+
+    /// ⭐ 接上「本轮起点」（`turn_origin.rs`）。
+    ///
+    /// ⚠️ **必须是跟两个 hook 同一个 `Arc`** —— 传两份就变成「hook 写了一个槽、
+    /// 工具读的是另一个」，两边永远对不上（同 `WebSearchRuntime` 那条判据）。
+    pub fn with_turn_origin(mut self, runtime: Arc<crate::turn_origin::TurnOriginRuntime>) -> Self {
+        self.turn_origin = Some(runtime);
         self
     }
 
@@ -274,6 +293,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         datapro,
         memory,
         docs,
+        turn_origin,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -428,7 +448,14 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     //    很普通，如果将来某个 MCP 工作台也叫 `inbox`，它的会顶掉我们的。
     //    真要防这个，得跟工作台那条一样先收齐再 `dedupe_names` —— 但那是
     //    跨装配路径的事，不是这一层能关掉的（先在这里留一个可见的记号）。
-    if let Some(tool) = crate::mail_tool::LegionSendMsgTool::from_scope(&scope) {
+    if let Some(mut tool) = crate::mail_tool::LegionSendMsgTool::from_scope(&scope) {
+        // ⭐ 本轮起点（`turn_origin.rs`）—— **接上才读得到**。
+        //
+        // ⚠️ 没接时 `send_msg` 返回的 `turn_origin` 是 `null`（不知道），
+        //    不是 `"fresh"` —— 「0 和不知道是两件事」。
+        if let Some(rt) = &turn_origin {
+            tool = tool.with_turn_origin(Arc::clone(rt));
+        }
         set.add(Arc::new(tool));
     }
     if let Some(tool) = crate::mail_tool::LegionInboxTool::from_scope(&scope) {

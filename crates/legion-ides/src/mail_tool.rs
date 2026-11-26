@@ -216,6 +216,11 @@ pub struct LegionSendMsgTool {
     /// 回信会回到一个不存在的地址，而收件人那边看不出任何异常。
     me: Address,
     policy: OutboundPolicy,
+    /// ⭐ **本轮起点**（`turn_origin.rs`）—— `None` = 没接上（测试 / 探针）。
+    ///
+    /// 读法只有一种：`self.turn_origin.as_ref().and_then(|rt| rt.current())`。
+    /// `None` 说的是「不知道这一轮是谁起的」，**不是**「人起的」。
+    turn_origin: Option<std::sync::Arc<crate::turn_origin::TurnOriginRuntime>>,
 }
 
 impl LegionSendMsgTool {
@@ -231,7 +236,35 @@ impl LegionSendMsgTool {
             db: target.db().clone(),
             me,
             policy: OutboundPolicy::safe_default(),
+            turn_origin: None,
         })
+    }
+
+    /// ⭐ 接上「本轮起点」—— 装配点传的是跟两个 hook **同一个** `Arc`。
+    pub fn with_turn_origin(
+        mut self,
+        runtime: std::sync::Arc<crate::turn_origin::TurnOriginRuntime>,
+    ) -> Self {
+        self.turn_origin = Some(runtime);
+        self
+    }
+
+    /// 这一轮是怎么起的，渲染成返回里那个字串。
+    ///
+    /// | 值 | 含义 |
+    /// |---|---|
+    /// | `"fresh"` | 本轮有人说过话，或者起这一轮的是别的引擎注入 ⇒ 不是传呼链的延续 |
+    /// | `"woken:pack-xxx"` | 泵叫醒的，后面是那一批的 `pack_id` |
+    /// | `null` | **不知道**（没接上 / 当前没有轮在跑）|
+    ///
+    /// ⚠️ `null` 不能回落成 `"fresh"` —— 那是把「不知道」写成「没有」。
+    fn turn_origin_value(&self) -> serde_json::Value {
+        use crate::turn_origin::TurnOrigin;
+        match self.turn_origin.as_ref().and_then(|rt| rt.current()) {
+            Some(TurnOrigin::Fresh) => serde_json::json!("fresh"),
+            Some(TurnOrigin::Woken(w)) => serde_json::json!(format!("woken:{}", w.pack_id)),
+            None => serde_json::Value::Null,
+        }
     }
 }
 
@@ -371,6 +404,11 @@ impl Tool for LegionSendMsgTool {
             "expects_reply": outcome.expects_reply,
             "closed_thread_now": outcome.closed_thread_now,
             "landed_in_closed_thread": outcome.landed_in_closed_thread,
+            // ⭐ **这一轮是谁起的**（`turn_origin.rs`）。
+            //
+            // 现在只是一条记录（发信人回读自己处在哪一种轮次里）；
+            // 下一步 hop 计数读的就是它。⚠️ `null` = 不知道，不是「fresh」。
+            "turn_origin": self.turn_origin_value(),
         })
         .to_string())
     }

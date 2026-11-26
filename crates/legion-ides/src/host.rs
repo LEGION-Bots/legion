@@ -490,6 +490,17 @@ struct Entry {
     /// ⚠️ 别为了方便把它换成 `Arc<GnmMemory>` —— 那等于把 `append_rem` /
     ///    `write_self` 一起交给平台。
     memory: crate::memory_view::LegionMemoryView,
+    /// ⭐ **本轮起点**的采集器（`turn_origin.rs`）——跟工具集、两个 hook 同一个 `Arc`。
+    ///
+    /// ## 为什么 host 也要拿一份
+    ///
+    /// 因为这个采集器的**第二个写入方在泵这边**：`HostDeliverer::submit`
+    /// 手里正好有 `DeliveryPack`，投递的那一刻就是「谁叫醒了它」的事实来源
+    /// （`mark_wake`）。没有这一份，工具那边读到的永远是 `Fresh`。
+    ///
+    /// ⚠️ **必须是装配时那个同一个 `Arc`**，不能新建一个
+    /// （同 `WebSearchRuntime` / `DataproRuntime` 那条判据）。
+    turn_origin: Arc<crate::turn_origin::TurnOriginRuntime>,
 }
 
 /// 「怎么给一个 agent 造 LLM 客户端」—— 抽成可注入的，**主要为了测试**。
@@ -1687,6 +1698,7 @@ impl AgentHost for IdesAgentHost {
                 home: spec.home().to_path_buf(),
                 runtime: Arc::new(maintenance),
                 memory: opened.view,
+                turn_origin: assembled.turn_origin.clone(),
             },
         );
 
@@ -2496,17 +2508,31 @@ impl legion_mail::pump::Deliverer for HostDeliverer {
         let id = crate::mail_pump::agent_id_of(who).map_err(|e| e.to_string())?;
 
         // ── ① 锁内只做「查表 + clone Arc」──
-        let runtime = {
+        let (runtime, turn_origin) = {
             let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
-            guard.get(&id).map(|e| e.runtime.clone())
+            match guard.get(&id) {
+                Some(entry) => (entry.runtime.clone(), entry.turn_origin.clone()),
+                None => return Err(format!("没有这个 agent：{id}")),
+            }
         };
 
-        let Some(runtime) = runtime else {
-            return Err(format!("没有这个 agent：{id}"));
-        };
-
-        // ── ② 锁外投递（持锁调外部方法容易埋死锁）──
-        runtime.submit(Input::system(legion_mail::render::render_pack(pack)));
+        // ── ② **先记「这一批叫醒了谁」，再投** ──
+        //
+        // ⚠️⚠️ 顺序不能反。`runtime.submit` 一旦把输入塞进队列，agent 空闲时
+        //    **立刻**开始跑 turn，`TurnStart` hook 会去认领这批 ——
+        //    晚一行就是「那个轮读到一个空槽」⇒ 永远 `Fresh`，而**不报错**。
+        //
+        // ⚠️ 光靠这段注释守不住，所以两件事收进了 `mark_then_deliver`，
+        //    它旁边有一条测试断言「闭包跑的时候槽已经满了」。
+        //
+        // ⚠️ 只记「是泵叫醒的」还不够：`pack` 里那几封信就是下一跳读链号的东西。
+        crate::turn_origin::mark_then_deliver(
+            &turn_origin,
+            &pack.pack_id,
+            pack.message_ids().into_iter().map(str::to_owned).collect(),
+            // ── ③ 锁外投递（持锁调外部方法容易埋死锁）──
+            || runtime.submit(Input::system(legion_mail::render::render_pack(pack))),
+        );
         Ok(())
     }
 }
