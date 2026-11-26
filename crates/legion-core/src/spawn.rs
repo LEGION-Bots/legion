@@ -1763,46 +1763,84 @@ mod tests {
     /// ⇒ 改成**逐条判相对位置**：兜底项必须排在「按原序该在它之前的那些项」之后。
     /// 一个基准点换成一整段门槛，第六格消失、第三格顺带也能看见了。
     ///
-    /// 见 `fb_after_every_preceding_inherited_entry`。
+    /// ⚠️ **但这一版仍不完整** —— 「该在它前面的那些项」当时只取了 `inherited`
+    /// 里在它前面的，外加一个 `covered.contains(fb) ⇒ continue` 的豁免。
+    /// 那个豁免只在 `fb` 是该层**第一个**时才成立（第七格）。
+    ///
+    /// ⇒ **「第六格修完」不等于「整类盲区没了」**。实测：修完第六格那一版
+    /// 在 743 个「两种层序合成值确实不同」的样本里仍漏 165；er 的补法漏 50；
+    /// 现在是 0（fp 全程 0 —— 这条判据从来没假报过，只漏判）。
+    ///
+    /// ## 🔴 第七格：`fb` 在 `probed`/`system` 里，但**不是那一层的第一个**
+    ///
+    /// 上一版对「前面两层给过的目录」一律 `continue`。层内靠后时，兜底越位会把
+    /// `fb` 提前到它**层内前驱之前**，合成值真的变了：
+    ///
+    /// ```text
+    /// probed = /usr/bin:/opt/homebrew/bin   ← 它是第二项
+    /// system = []        inherited = /usr/bin:/sbin
+    /// fallback = /opt/homebrew/bin, /usr/local/bin
+    ///
+    /// 合法  /usr/bin;/opt/homebrew/bin;/sbin;/usr/local/bin
+    /// 越位  /opt/homebrew/bin;/usr/local/bin;/usr/bin;/sbin
+    ///       ↑ 从下标 1 掉到 0、`/usr/bin` 从 0 挪到 2 ⇒ 值变了，判据返空
+    /// ```
+    ///
+    /// 可达性：非 Windows 上 `probed` 非空、`/opt/homebrew/bin` 在 PATH 里但
+    /// **不在最前面**（zsh 下 `/usr/bin` 常排在它前面）就够，`system` 空也没关系；
+    /// Windows 上兜底只有 `~\\.cargo\\bin` 一项，它排在 `C:\\Windows\\system32`
+    /// 之后是常态 ⇒ 同形状。**不需要构造。**
+    ///
+    /// 与第五格的区别：这里合成值变了（信息可得）；第五格一个字不变。
+    ///
+    /// ⇒ 改成**按层精确算前驱**：`fb` 的首现在哪一层，就只看那一层里在它前面的项
+    /// + 它前面所有层的**全部**项。第四、六、七格一次关掉。
+    ///
+    /// 见 `fb_after_every_preceding_inherited_entry`（第六格）与
+    /// `fb_inside_probed_but_not_first_is_still_checked`（第七格）。
     fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
-        // 「前面两层」—— 只算 probed / system，**不含 inherited 自己**：
-        // 这里是找继承段自己的起点，把 inherited 算进覆盖里就永远找不到。
-        let mut covered: Vec<&str> = Vec::new();
-        if let Some(p) = &r.probed {
-            covered.extend(split_path(p));
-        }
-        covered.extend(r.system.iter().map(String::as_str));
-
+        // 按层精确算「该在 fb 前面的那些项」。
+        //
+        // 合并语义是**保留首现**、层序固定 `probed → system → inherited → fallback`：
+        // `fb` 的首次出现在哪一层，就决定它必须排在哪些项之后。
+        //
+        //   在 `probed` 里   ⇒ 只需晚于 `probed` 里在它前面的项
+        //   在 `system` 里   ⇒ 晚于**全部** `probed` + `system` 里在它前面的项
+        //   在 `inherited` 里 ⇒ 晚于全部 `probed`/`system` + `inherited` 里在它前面的项
+        //   都不在           ⇒ 晚于前三层**全部**
+        //
+        // 上一版用 `covered.contains(fb) ⇒ continue` 豁免「前面两层给过的目录」，
+        // 理由写的是「它的位置由那两层决定，兜底提前与否都不改变可观测结果」——
+        // **只有 `fb` 是该层最前一项时成立**。层内靠后时，兜底越位会把它提前到
+        // 它**层内前驱之前**，合成值真的变了 ⇒ 可观测 ⇒ 必须判（第七格）。
+        let probed_items: Vec<&str> = match &r.probed {
+            Some(p) => split_path(p).collect(),
+            None => Vec::new(),
+        };
+        let system_items: Vec<&str> = r.system.iter().map(String::as_str).collect();
+        let inherited_items: Vec<&str> = split_path(&r.inherited).collect();
         let entries = r.entries();
-
-        // 基准点不再取「继承段起点」：单个基准只能保证「兜底**不早于起点**」，
-        // 管不了「不早于继承段的**每一项**」—— 那就是第六格（见函数文档）。
-        //
-        // 改成逐条判相对位置：兜底项 `fb` 必须排在
-        // 「`inherited` 里按原序在它之前的那些项」**之后**：
-        //
-        // - `fb` 在 `inherited` 里 ⇒ 门槛 = 它**前面那几项**的最大位置；
-        // - `fb` 不在 `inherited` 里 ⇒ 门槛 = **全部** `inherited` 项的最大位置
-        //   （兜底段整段必须落在继承段之后）。
-        //
-        // 这与 `merge_paths` 的「保留首现」一致：先出现的说了算，所以兜底越位时
-        // 它自己的位置会**小于**门槛；合法顺序下不会。
         let pos_of = |e: &str| entries.iter().position(|x| *x == e);
-        let inherited: Vec<&str> = split_path(&r.inherited).collect();
 
         let mut out = Vec::new();
         for fb in fallback {
-            // 被前面两层（probed / system）授权过的目录：它的位置由那两层决定，
-            // 兜底层提前与否都不改变可观测结果 ⇒ 不判。
-            // 这不是漏判 —— 是「这个目录是谁给的」无从归因。
-            if covered.contains(&fb.as_str()) {
-                continue;
+            let mut pre: Vec<&str> = Vec::new();
+            if let Some(i) = probed_items.iter().position(|e| *e == fb.as_str()) {
+                pre.extend(&probed_items[..i]);
+            } else {
+                pre.extend(&probed_items[..]);
+                if let Some(i) = system_items.iter().position(|e| *e == fb.as_str()) {
+                    pre.extend(&system_items[..i]);
+                } else {
+                    pre.extend(&system_items[..]);
+                    if let Some(i) = inherited_items.iter().position(|e| *e == fb.as_str()) {
+                        pre.extend(&inherited_items[..i]);
+                    } else {
+                        pre.extend(&inherited_items[..]);
+                    }
+                }
             }
-            let must_precede: &[&str] = match inherited.iter().position(|e| *e == fb.as_str()) {
-                Some(i) => &inherited[..i],
-                None => &inherited[..],
-            };
-            let bound = must_precede.iter().filter_map(|e| pos_of(e)).max();
+            let bound = pre.iter().filter_map(|e| pos_of(e)).max();
             let ok = match (pos_of(fb.as_str()), bound) {
                 // 门槛不存在（它前面那些项一条都没落进合并值）⇒ 无从判
                 (_, None) => true,
@@ -2003,6 +2041,85 @@ mod tests {
             ],
             "兜底三项都被提到 /usr/bin 之前（合成值 {}）却没被点名",
             bad.value
+        );
+    }
+
+    /// 🔴 **第七格回归守卫**：`fb` 在 `probed` / `system` 里，但**不是那一层的第一个**。
+    ///
+    /// 上一版的豁免是 `covered.contains(fb) ⇒ continue` —— 那只在 `fb` 正好是该层
+    /// 最前项时成立。层内靠后时，兜底越位会把它**提前到它层内前驱之前**，
+    /// 合成值变了 ⇒ 可观测 ⇒ 必须判。
+    ///
+    /// ```text
+    /// probed = [/usr/bin, /opt/homebrew/bin]     ← 它是第二项
+    /// system = []        inherited = [/usr/bin, /sbin]
+    /// fallback = [/opt/homebrew/bin, /usr/local/bin]
+    ///
+    /// 合法  /usr/bin;/opt/homebrew/bin;/sbin;/usr/local/bin
+    /// 越位  /opt/homebrew/bin;/usr/local/bin;/usr/bin;/sbin
+    /// ```
+    ///
+    /// 可达性：非 Windows 上 `probed` 非空而 `/opt/homebrew/bin` 不在最前面就够；
+    /// Windows 上兜底只有 `~\\.cargo\\bin` 一项，排在 `C:\\Windows\\system32` 之后
+    /// 是常态 ⇒ 同形状。**不是缩到一条才造出来的个例。**
+    ///
+    /// ⚠️ **夹具必须用 `join_path` 拼，不能手写分隔符**：Windows 的 `PATH_SEP` 是
+    /// `;`，手拼 `"/a:/b"` 在 Windows 上 `split_path` 一条都切不开，夹具整条变形，
+    /// 测试会在**旧实现上假绿**（本文件已经栽过两次）。下面两道夹具自检兜住这点。
+    #[test]
+    fn fb_inside_probed_but_not_first_is_still_checked() {
+        let probed_items = ["/usr/bin", "/opt/homebrew/bin"];
+        let probed = join_path(&probed_items);
+        let inh_items = ["/usr/bin", "/sbin"];
+        let inh = join_path(&inh_items);
+        let sys: Vec<String> = Vec::new();
+        let fb: Vec<String> = ["/opt/homebrew/bin", "/usr/local/bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        // 夹具自检：层数据必须真的切成预期段数，否则下面所有断言都是空转。
+        assert_eq!(
+            split_path(&probed).collect::<Vec<_>>().join("|"),
+            probed_items.join("|"),
+            "夹具变形：`split_path(probed)` 没按 PATH_SEP 切开（手拼分隔符了？）"
+        );
+        assert_eq!(
+            split_path(&inh).collect::<Vec<_>>().join("|"),
+            inh_items.join("|"),
+            "夹具变形：`split_path(inherited)` 没按 PATH_SEP 切开"
+        );
+
+        let good = merge_layers(Some(probed.as_str()), &sys, &inh, &fb);
+        // 坏序：兜底段整段提到最前，其余层按原序跟上
+        let mut merged = merge_paths("", &join_path(&fb));
+        merged = merge_paths(&merged, &probed);
+        merged = merge_paths(&merged, &inh);
+        let bad = PathResolution {
+            value: merged,
+            probed: Some(probed.clone()),
+            system: sys,
+            inherited: inh.clone(),
+        };
+
+        // 前置事实：合成值真的变了 ⇒ 可观测，不是第五格那种「信息不可得」
+        assert_ne!(
+            good.value, bad.value,
+            "前置事实变了：两种层序合成值相同 ⇒ 不可观测，请重写本测试"
+        );
+
+        assert_eq!(
+            fallback_order_violations(&good, &fb),
+            Vec::<String>::new(),
+            "合法顺序被误报"
+        );
+
+        let v = fallback_order_violations(&bad, &fb);
+        assert!(
+            v.contains(&"/opt/homebrew/bin".to_string()),
+            "越位但没点名 `/opt/homebrew/bin`：它在 probed 层第二项，被兜底层提到了 \
+             `/usr/bin` 之前 ⇒ 位置真的变了。实得 {:?}",
+            v
         );
     }
 
