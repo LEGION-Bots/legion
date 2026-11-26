@@ -461,20 +461,121 @@ fn is_test_file(rel_path: &str) -> bool {
 ///
 /// ⚠️ 2026-11-26 改（review #1038）：原来只认**字面** `#[test]`，于是
 /// `#[tokio::test]` 一个都不数。后果不是「少报一点」，而是**放行的前提是假的**：
-/// 全仓实测 12 个 `tests/*.rs` 因此被判成「单测试」（`browser_tool.rs` 实际 24 个、
+/// 全仓实测 **11** 个 `tests/*.rs` 因此被判成「单测试」（`browser_tool.rs` 实际 24 个、
 /// `mcp_manager_tool.rs` 实际 61 个），它们**整份文件被跳过**。
 /// 现场验过：往 `browser_tool.rs` 的一个 tokio 测试里塞 `set_var("PATH", …)`，
 /// 11 条闸门测试全绿。
 ///
+/// ⚠️ 数字口径（2026-11-26，hemo 复核后我改的）：`tests/` 下 `.rs` 共 **67** 个 ——
+/// 误跳过 **11** · 正确跳过（两条规则都 ≤1）**7** · 本来就在扫 **49**。
+/// 我第一版写「12」，是把 `account_tool_e2e.rs` 算进去了（它两条规则下都是 1，
+/// 从来没被误跳过）。
+///
 /// ⇒ 判据换成「任何带 `test` 的注解」（超集，偏保守：多算 = 多扫，漏算才是洞）。
+///
+/// ⚠️ 2026-11-26 改第二轮（hemo 在 #1038 review 里点的，分工到「谁被豁免」这一侧）：
+/// 判据从「逐**行**」换成「逐**注解组**」。
+///
+/// 逐行版被格式骗过去 —— 这一行
+///
+/// ```ignore
+/// #[cfg(test)] mod x { #[test] fn t() { … } }
+/// ```
+///
+/// 以 `#[cfg(test` 开头，被排除条件吞掉，里面的 `#[test]` 一个都不数 ⇒
+/// `test_count` 返回 0 ⇒ 「单测试 ⇒ 天然串行」放行 ⇒ 整份文件跳过。
+/// 这是我验自己补丁时撞到的：写成一行时闸门**绿**，拆成多行才红。
+///
+/// 新判据：`#[` 起头、括号内配对、`]` 收尾 = 一组。每组去掉尾部 `(...)`
+/// 之后看头 —— `cfg` / `cfg_attr` 开头不算（条件编译不是测试项），含 `test` 的算
+/// （`#[test]` / `#[tokio::test]` / `#[rstest]` / `#[test_case(…)]`）。
+///
+/// 全仓实测（67 个 `tests/*.rs`）：新旧规则**逐个文件完全一致**，0 个文件变化
+/// ⇒ 收紧零代价，只是把单行写法的洞补上。
 fn test_count(masked: &str) -> usize {
-    masked
-        .lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("#[") && !t.starts_with("#[cfg(test") && t.contains("test")
-        })
-        .count()
+    let b = masked.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] != b'#' || b[i + 1] != b'[' {
+            i += 1;
+            continue;
+        }
+        // 这一组的结尾 `]`；`(` `{` 让深度加一，`)` `}` 减一。
+        let start = i + 2;
+        let mut depth = 0i32;
+        let mut j = start;
+        while j < b.len() {
+            match b[j] {
+                b'(' | b'{' => depth += 1,
+                b')' | b'}' => depth -= 1,
+                b']' if depth <= 0 => break,
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            break; // 没闭合，不往下猜（剩下的当看不见，比编一个数诚实）
+        }
+        let inner = &masked[start..j];
+        let head = inner.split('(').next().unwrap_or("").trim();
+        if !head.starts_with("cfg") && inner.contains("test") {
+            n += 1;
+        }
+        i = j + 1;
+    }
+    n
+}
+
+/// 这个 `.rs` 是不是**独立测试 target 的 crate root**。
+///
+/// cargo 只给下面两种路径生成 test target，其余都是**被 `mod` 进去**的子模块：
+///
+/// | 路径 | crate root？ | 谁在跑它 |
+/// |---|---|---|
+/// | `tests/<name>.rs` | ✅ | 自己一个进程 |
+/// | `tests/<name>/main.rs` | ✅ | 自己一个进程 |
+/// | `tests/common/mod.rs` | ❌ | 被 `mod` 进**别人的** binary |
+/// | `tests/<dir>/<other>.rs` | ❌ | 同上 |
+///
+/// ⚠️ 2026-11-26 修（这是 #1038 review 之后剩下的第四个洞）：原判据是
+/// `rel_path.contains("/tests/")`，于是 `crates/legion-ides/tests/common/mod.rs`
+/// 也被当成「独立进程」。它有 **0** 个测试项，天然满足「≤1」⇒ 整份文件被跳过。
+/// 但它被 **21 个** test 文件 `mod common;` 进去，跟着那 21 个 binary 各自并行跑。
+/// 现场验过：往它里面塞 `set_var("PATH", …)`，13 条闸门测试**全绿**。
+///
+/// 判据用路径结构，不查「谁引用了我」—— 后者要解析 `mod` 树，写半吊子必然
+/// 静默漏读（跟 #1038 里拒掉「依赖闭包」是同一个理由）。
+fn is_test_crate_root(rel_path: &str) -> bool {
+    let Some((pre, rest)) = rel_path.split_once("/tests/") else {
+        return false;
+    };
+    // ⚠️ `/tests/` 前面那段必须是 **package 根**。
+    //
+    // `crates/x/src/tests/foo.rs` 字面上也含 `/tests/`、`rest` 也只有一段 ——
+    // 但它是 lib test binary 的**一部分**（被 `mod` 进去跟着整个 binary 并行跑），
+    // 不是独立进程，前提跟 `tests/common/mod.rs` 一样是假的。
+    //
+    // ⚠️ 按**段**判，不按子串判：`crates/legion-webui/src-tauri/tests/x.rs` 里
+    // `src-tauri` 是一段，不是 `src` —— 它确实是个独立 package 的 tests 目录。
+    // 写成 `pre.contains("src")` 就会把这种真 crate root 一起误杀（静默变成「多扫」，
+    // 表面上无害，但判据从此不再描述它声称描述的东西）。
+    if pre.split('/').any(|seg| seg == "src") {
+        return false;
+    }
+    matches!(
+        rest.split('/').collect::<Vec<_>>().as_slice(),
+        [_] | [_, "main.rs"]
+    )
+}
+
+/// 「集成测试文件只有一个测试项 ⇒ 天然串行，谁也污染不到」这条豁免。
+///
+/// 抽成函数**只为能测**：判据埋在 `scan_with` 的循环里就没法验，只能靠往真文件
+/// 注入 —— 而注入这件事本身会被「注入写错」骗过去（我这轮栽过一次：`Add-Content`
+/// 参数没转义，文件根本没改，13 条绿被我当成「洞在」的证据）。
+fn exempt_as_single_test(rel_path: &str, masked: &str) -> bool {
+    is_test_crate_root(rel_path) && test_count(masked) <= 1
 }
 
 /// 一个文件里**测试区**的所有写入点。
@@ -758,8 +859,11 @@ fn scan_with(ignore_exempt: bool) -> Report {
         //
         // ⇒ 闸门把那条教训变成**可执行的东西**：再给它加第二个测试，
         // 这里立刻红，不用等 CI 偶发。
+        //
+        // ⚠️ 前提是**独立进程**，所以必须是 crate root —— `tests/common/mod.rs`
+        // 看着也像「单测试文件」，实际被 21 个 binary `mod` 进去并行跑。
         for (rel_path, masked) in &parsed {
-            if rel_path.contains("/tests/") && test_count(masked) <= 1 {
+            if exempt_as_single_test(rel_path, masked) {
                 continue;
             }
             for w in writes_in(rel_path, masked) {
@@ -1291,5 +1395,114 @@ const HOST_INJECTED_ENV_PREFIXES_RENAMED: &[&str] = &["MISE_", "IDES_"];
         str_slice_const(&strip_comments(renamed), "HOST_INJECTED_ENV_PREFIXES"),
         None,
         "改名后不能靠子串命中旧名 —— 那会让「登记和代码漂开」永远不红"
+    );
+}
+
+/// **豁免的前提是「独立进程」，所以只有 crate root 配吃这条豁免。**
+///
+/// `crates/legion-ides/tests/common/mod.rs` 有 0 个测试项，看着完美符合
+/// 「单测试 ⇒ 天然串行」；但它被 21 个 test 文件 `mod common;` 进去，
+/// 跟着那 21 个 binary **各自并行**跑 —— 前提在它身上是假的。
+#[test]
+fn 只有独立进程的测试文件才配单测试豁免() {
+    // crate root（自己一个进程）+ 0/1 个测试项 ⇒ 确实天然串行
+    assert!(
+        exempt_as_single_test("crates/legion-core/tests/spawn_path_e2e.rs", ""),
+        "tests/<name>.rs 是 crate root，单测试项确实天然串行"
+    );
+    assert!(
+        exempt_as_single_test("crates/legion-core/tests/foo/main.rs", ""),
+        "tests/<name>/main.rs 也是 crate root"
+    );
+    assert!(
+        exempt_as_single_test(
+            "crates/legion-webui/src-tauri/tests/tauri_state_types.rs",
+            ""
+        ),
+        "嵌套 crate 的 tests/ 同样算 —— 判据看 `/tests/` 之后的结构，不看前面有几层"
+    );
+
+    // 子模块（被 `mod` 进别人的 binary）⇒ 不配
+    assert!(
+        !exempt_as_single_test("crates/legion-ides/tests/common/mod.rs", ""),
+        "tests/common/mod.rs 被 21 个 test 文件 `mod common;`，跟着那些 binary 并行跑 —— \
+         原判据 `contains(\"/tests/\")` 把它整份跳过了"
+    );
+    assert!(
+        !exempt_as_single_test("crates/legion-ides/tests/common/helper.rs", ""),
+        "tests/<dir>/<other>.rs 不是 crate root"
+    );
+
+    // `src/tests/` ⇒ lib test binary 的一部分，不是独立进程（hemo 在审 #1040 时摸到的）
+    assert!(
+        !exempt_as_single_test("crates/legion-core/src/tests/foo.rs", ""),
+        "`/tests/` 字面命中但前面是 `src` ⇒ 被 `mod` 进 lib test binary 并行跑，不配豁免"
+    );
+    assert!(
+        !exempt_as_single_test("crates/x/src/foo/tests/bar.rs", ""),
+        "`src` 不在紧邻位置也算 —— 判据是「路径里有 src 这段」，不是「ends_with"
+    );
+    // ⭐ 正对照：`src-tauri` 是一段、不是 `src` ⇒ 它确实是个独立 package 的 tests 目录。
+    // 写成 `pre.contains("src")` 会把这条真 crate root 一起误杀。
+    assert!(
+        exempt_as_single_test(
+            "crates/legion-webui/src-tauri/tests/tauri_state_types.rs",
+            ""
+        ),
+        "`src-tauri` 不是 `src` —— 按段判才不会误杀真实 crate root"
+    );
+
+    // crate root 但有 2 个测试项 ⇒ 不豁免（这是原有那条，别在修新洞时丢掉）
+    let two = "#[test]\nfn a() {}\n#[test]\nfn b() {}\n";
+    assert!(
+        !exempt_as_single_test("crates/legion-core/tests/x.rs", two),
+        "crate root 有两个测试就不叫「天然串行」了"
+    );
+
+    // 不在 tests/ 下的文件：本来就走扫描，豁免必须**恒** false
+    assert!(
+        !exempt_as_single_test("crates/legion-core/src/foo_tests.rs", ""),
+        "`*_tests.rs` 不是集成测试 target，不能靠豁免绕过扫描"
+    );
+}
+
+/// **把两个测试压成一行也要数到 2** —— 逐行的判据会被这种写法骗过去。
+///
+/// 这一行以 `#[cfg(test` 开头，逐行版把整行排除、里面的 `#[test]` 一个都不数
+/// ⇒ `test_count` 返回 0 ⇒ 「单测试 ⇒ 天然串行」放行 ⇒ 整份文件跳过。
+/// 拆成多行时会红、写成一行时绿 —— **格式把判据骗过去**，而绿的形态和「一切正常」
+/// 一模一样。这是我验自己补丁时撞到的真事，所以留成常驻样本，不是一次性注入。
+#[test]
+fn 压成一行的测试项也要数清() {
+    let one_line = "#[cfg(test)] mod x { #[test] fn a() {} #[test] fn b() {} }\n";
+    let two_line = "#[test]\nfn a() {}\n#[test]\nfn b() {}\n";
+
+    assert_eq!(
+        test_count(&strip_comments(one_line)),
+        2,
+        "一行里的两个 `#[test]` 都要数到（逐行判据会数出 0）"
+    );
+    assert_eq!(
+        test_count(&strip_comments(one_line)),
+        test_count(&strip_comments(two_line)),
+        "同一份代码的两种排版必须得同一个数 —— 否则判据是被格式决定的，不是被内容决定的"
+    );
+
+    // 单行的 tokio 测试也一样
+    let tokio_one = "#[cfg(test)] mod x { #[tokio::test] async fn a() {} }\n";
+    assert_eq!(test_count(&strip_comments(tokio_one)), 1);
+
+    // `#[cfg(test)]` 自己**不**占一格（它是条件编译，不是测试项）
+    assert_eq!(
+        test_count(&strip_comments("#[cfg(test)]\nmod x {}\n")),
+        0,
+        "`#[cfg(test)]` 加了组级判据也不能被当成一个测试项（否则把 0 测试的文件数成 1）"
+    );
+
+    // 嵌套括号的 cfg 同样不算
+    assert_eq!(
+        test_count(&strip_comments("#[cfg(all(unix, test))]\nfn f() {}\n")),
+        0,
+        "`cfg(...)` 里含 test 也不能算测试项"
     );
 }
