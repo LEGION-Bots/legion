@@ -1675,21 +1675,53 @@ mod tests {
     /// 本函数只管「有没有被上一层授权」的归因。
     ///
     /// 继承段不在合并值里时返回空 —— 那是另一条判据的事（调用方自己断言）。
+    ///
+    /// ## 🔴 基准点必须是「真继承段起点」（#1070 的第二个盲区）
+    ///
+    /// 基准点原来取 `split_path(inherited).next()` —— 继承段的**第一项**。
+    /// 但去重是保先出现的，若那一项**同时被 L1 / L3 给过**，它的位置落在**前面那层**：
+    ///
+    /// ```text
+    /// probed   /opt/homebrew/bin
+    /// system   /usr/local/bin, /usr/bin, …
+    /// inherited /usr/local/bin, ~/mydir        ← brew shellenv 就是这样
+    ///
+    /// 合并值   … /usr/local/bin(下标 1, 来自 L1) … ~/mydir(下标 6)
+    /// 老基准   pos_inherited = 1   ← 指到了 L1 的目录，不是继承段真正的起点
+    /// ```
+    ///
+    /// ⇒ 兜底插到 `~/mydir` 之前（下标 5）也算 `5 > 1`，**假绿**。
+    /// 实测（`fallback_order_violations_brew_shellenv_reversed_is_caught`）：
+    /// 老实现返 `[]`，真数该是 `["~/.cargo/bin"]`。
+    ///
+    /// 修法：起点取 inherited 里**第一个不被 probed / system 覆盖**的目录 ——
+    /// 那才是继承段真正带来的东西。
+    ///
+    /// ## ⚠️ 第三格边界（空转，同样钉在测试里）
+    ///
+    /// 继承段**全部**被前面两层覆盖时，起点不存在 ⇒ 返回空。
+    /// 此时继承段一个目录也没贡献，「继承的目录盖掉兜底」无从谈起 —— 空转，不是通过。
+    /// 见 `fallback_order_violations_is_blind_when_covered_reaches_all`。
     fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
-        let Some(inherited_first) = split_path(&r.inherited).next() else {
-            return Vec::new(); // 没有继承段，「兜底被继承段盖掉」无从谈起
+        // 「前面两层」—— 只算 probed / system，**不含 inherited 自己**：
+        // 这里是找继承段自己的起点，把 inherited 算进覆盖里就永远找不到。
+        let mut covered: Vec<&str> = Vec::new();
+        if let Some(p) = &r.probed {
+            covered.extend(split_path(p));
+        }
+        covered.extend(r.system.iter().map(String::as_str));
+
+        let Some(start) = split_path(&r.inherited).find(|e| !covered.contains(e)) else {
+            return Vec::new(); // 继承段没贡献任何新目录 → 没有「真起点」可判
         };
         let entries = r.entries();
-        let Some(pos_inherited) = entries.iter().position(|e| *e == inherited_first) else {
+        let Some(pos_inherited) = entries.iter().position(|e| *e == start) else {
             return Vec::new();
         };
 
         // 前面三层给过的目录：它们排在继承段之前，是那几层授权的结果。
-        let mut earlier: Vec<&str> = Vec::new();
-        if let Some(p) = &r.probed {
-            earlier.extend(split_path(p));
-        }
-        earlier.extend(r.system.iter().map(String::as_str));
+        // ⚠️ 这里**要**含 inherited 自己的全部（判断「谁授权了它」用的）。
+        let mut earlier = covered.clone();
         earlier.extend(split_path(&r.inherited));
 
         let mut out = Vec::new();
@@ -1844,6 +1876,106 @@ mod tests {
         assert!(
             fallback_order_violations(&r, &fallback).is_empty(),
             "盲区变了 —— 若判据现在能看见这种情况，改成断言报红并删掉这条：\n{}",
+            r.value
+        );
+    }
+
+    /// macOS 的**另一种**真实形状：继承段第一项**也是 L1 给的**。
+    ///
+    /// `eval "$(/opt/homebrew/bin/brew shellenv)"` 把 `/usr/local/bin`、`/opt/homebrew/bin`
+    /// 塞进 PATH 的最前面 —— 于是 `inherited` 的第一项往往不是「继承段自己的新目录」，
+    /// 而是 L1 / L3 已经给过的。
+    ///
+    /// ⚠️ 这一格是 #1070 的第一个**修正**：`mac_layers()` 把 `~/Library/pnpm`
+    /// 放在第一个，正好绕开了这个形状。
+    fn mac_layers_brew_shellenv() -> (Option<String>, Vec<String>, String, Vec<String>) {
+        let probed = Some(join_path(&["/opt/homebrew/bin"]));
+        let system: Vec<String> = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // ← 第一项 /usr/local/bin 同时被 L1 给过
+        let inherited = join_path(&["/usr/local/bin", "/Users/x/mydir"]);
+        let fallback: Vec<String> = ["/usr/local/bin", "/opt/homebrew/bin", "/Users/x/.cargo/bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        (probed, system, inherited, fallback)
+    }
+
+    /// ⚠️ 这条守的是「继承段第一项被前面层覆盖」时的基准点。
+    ///
+    /// 老判据拿 `split_path(inherited).next()`（= `/usr/local/bin`）当基准，
+    /// 而它在合并值里第一次出现在 L1 那层（下标 1）⇒ 兜底插到真继承段 `~/mydir`
+    /// 之前也能过。**这是第二个盲区**（hemo 推演，本测试实测）。
+    #[test]
+    fn fallback_order_violations_brew_shellenv_reversed_is_caught() {
+        let (probed, system, inherited, fallback) = mac_layers_brew_shellenv();
+
+        // 先确认正序合规（不然下面的红可能是别的原因）
+        let ok = merge_layers(probed.as_deref(), &system, &inherited, &fallback);
+        assert!(
+            fallback_order_violations(&ok, &fallback).is_empty(),
+            "正序被判成违规：\n{}",
+            ok.value
+        );
+
+        // 再把兜底插到继承段之前 —— 必须被抓
+        let mut merged = String::new();
+        if let Some(p) = &probed {
+            merged = merge_paths(&merged, p);
+        }
+        merged = merge_paths(&merged, &join_path(&system));
+        merged = merge_paths(&merged, &join_path(&fallback)); // ← 顺序 bug
+        merged = merge_paths(&merged, &inherited);
+        let bad = PathResolution {
+            value: merged,
+            probed,
+            system,
+            inherited,
+        };
+
+        let v = fallback_order_violations(&bad, &fallback);
+        assert_eq!(
+            v,
+            vec!["/Users/x/.cargo/bin".to_string()],
+            "兜底插到真继承段 `~/mydir` 之前没被抓住（第二个盲区）：{v:?}\n{}",
+            bad.value
+        );
+    }
+
+    /// ⚠️ **第三格边界，钉死在此**：继承段**全部**被前面两层覆盖时同样空转。
+    ///
+    /// 起因是修第二个盲区：起点取「inherited 里第一个不被 probed/system 覆盖的目录」。
+    /// 如果继承段一个目录也没贡献，起点就不存在 ⇒ 返回空。
+    /// 语义上确实没东西可判（继承段没带来任何目录，谈不上「被它盖掉」），
+    /// 但它**与「通过」无法区分** —— 所以写在这里，不靠人记住。
+    #[test]
+    fn fallback_order_violations_is_blind_when_covered_reaches_all() {
+        let system: Vec<String> = ["/usr/local/bin", "/usr/bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let fallback: Vec<String> = ["/usr/local/bin", "/Users/x/.cargo/bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // 继承段两项**全在 system 里** —— 真起点不存在
+        let inherited = join_path(&["/usr/local/bin", "/usr/bin"]);
+
+        // 连病态的「兜底插最前」也不报（预期：空转）
+        let mut merged = merge_paths("", &join_path(&fallback));
+        merged = merge_paths(&merged, &join_path(&system));
+        merged = merge_paths(&merged, &inherited);
+        let r = PathResolution {
+            value: merged,
+            probed: None,
+            system,
+            inherited,
+        };
+        assert!(
+            fallback_order_violations(&r, &fallback).is_empty(),
+            "空转格变了 —— 若判据现在能看见这种形状，改成断言报红并更新文档：\n{}",
             r.value
         );
     }
