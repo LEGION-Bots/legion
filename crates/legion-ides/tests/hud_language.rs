@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use ides_core::hook::Stage;
 use ides_core::{FakeLlm, TurnCtx};
-use legion_core::sensing::MemoryActiveAgent;
+use legion_core::sensing::{MemoryActiveAgent, MemoryUserPresence};
 mod common;
 
 use common::agent_for_test;
@@ -56,6 +56,8 @@ async fn prompt_with_prefs(preferences_root: Option<std::path::PathBuf>) -> Stri
     .sensing(SensingTarget {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
+        // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
+        user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: None,
         agent_roster: None,
         agent_activity: None,
@@ -155,6 +157,8 @@ async fn language_sits_before_skills_in_the_prompt() {
     .sensing(SensingTarget {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
+        // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
+        user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: None,
         agent_roster: None,
         agent_activity: None,

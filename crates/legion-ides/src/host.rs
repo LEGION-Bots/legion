@@ -578,6 +578,25 @@ pub struct IdesAgentHost {
     /// ⚠️ `None` 表示**不知道**（还没同步过），不是「用户不在」——
     /// 边界由 `SessionFocus::Unknown` 兜住。
     active_agent: Arc<legion_core::sensing::MemoryActiveAgent>,
+    /// ⭐ **用户在场状态**（issue #155）—— 「用户还在电脑前吗」。
+    ///
+    /// ## 为什么也是**平台级一份**（跟 `active_agent` 同理由）
+    ///
+    /// 「煊走了没」是全局事实，不可能每个 agent 各算一份。
+    /// 而且它要喂**所有** agent 的感知块 ⇒ 必须共享。
+    ///
+    /// ## 谁写它
+    ///
+    /// | 写入者 | 方法 | 频率 |
+    /// |---|---|---|
+    /// | 前端 DOM 交互（节流后） | [`Self::report_user_activity`] | 最多 5 秒一次 |
+    /// | 前端 `visibilitychange` | [`Self::set_user_visible`] | 只切的时候 |
+    /// | 左下角菜单 | [`Self::set_user_manual_away`] | 用户点的时候 |
+    /// | 设置页滑块 | [`Self::set_user_idle_threshold`] | 拖完一次 |
+    ///
+    /// ⚠️ **这些写入没一条打 info 日志** —— 交互上报是高频的，
+    /// 打日志会淹没 `set_active_agent` 那行（那行是排查「前端上报到没到」的唯一证据）。
+    user_presence: Arc<legion_core::sensing::MemoryUserPresence>,
     /// ⭐ **同事名册**（#354）—— 「有哪些 agent」。
     ///
     /// `None` = 没装（测试路径默认）。生产由壳调 [`Self::with_agent_roster`] 装进来。
@@ -837,6 +856,10 @@ impl IdesAgentHost {
             //    `Unknown` 时感知不注入任何 session 信息，agent 按默认行事（正常对话），
             //    这才是安全的 fallback。
             active_agent: Arc::new(legion_core::sensing::MemoryActiveAgent::new()),
+            // ⚠️ 初始 `Unknown`（不注入）—— 同 active_agent 那条：
+            //    不要初始化成「在场」或「不在」，那都是编事实。
+            //    收到第一条 `report_activity` 之后才会变成 Present。
+            user_presence: Arc::new(legion_core::sensing::MemoryUserPresence::new()),
             llm_factory: Box::new(move |spec, role| factory(&*creds_for_factory, spec, role)),
         })
     }
@@ -1161,6 +1184,73 @@ impl IdesAgentHost {
         self.active_agent.active_agent_id()
     }
 
+    // ───────────── 用户在场（issue #155） ─────────────
+
+    /// ⭐ 前端报「用户刚有真实交互」（DOM 事件节流后）。
+    ///
+    /// ## ⚠️⚠️ 什么算「真实交互」—— 这条界得写死
+    ///
+    /// | 来源 | 算不算 | 为什么 |
+    /// |---|---|---|
+    /// | 用户真按键 / 真点鼠标 / 真滚轮 | ✅ | 这就是人 |
+    /// | **agent 自己发的合成事件**（CDP / `dispatchEvent`） | ✅ **也算了** | 见下 |
+    ///
+    /// 合成事件在**应用层**发，浏览器一律照常触发 DOM 监听 ⇒ 前端分不出。
+    /// 但这**不是漏洞**：合成事件也意味着「有个 agent 在驱动这个窗口」，
+    /// 而这只在有人在用 legion 时才会发生（实测：CDP 打字 22 字符，
+    /// `HIDIdleTime` 增量 13.46s 与墙钟完全一致 ⇒ 系统层没被骗）。
+    ///
+    /// ⚠️ 真正的边界是**另一个方向**：本方法**不覆盖**「用户在前台别的 app 里打字」
+    /// —— 那正是这个功能要判成 `Away` 的事。
+    ///
+    /// ⚠️ 不打日志：高频（最多 5 秒一次），会淹没 `set_active_agent` 那行。
+    pub fn report_user_activity(&self) {
+        self.user_presence.report_activity();
+    }
+
+    /// 前端报窗口可见性（`visibilitychange`）。
+    ///
+    /// ⚠️ `None` = 「又说不上来了」，不是 `false`。
+    pub fn set_user_visible(&self, visible: Option<bool>) {
+        self.user_presence.set_visible(visible);
+    }
+
+    /// 用户从菜单里选「离开 / 在场」。
+    ///
+    /// ⚠️ **不自动撤销**（煊 2026-11-26 拍板，按 Slack 语义）——
+    /// 之后 `report_user_activity` 不会把它清掉，详见
+    /// `MemoryUserPresence::report_activity` 的注释。
+    pub fn set_user_manual_away(&self, away: bool) {
+        self.user_presence.set_manual_away(away);
+        tracing::info!(target: "legion::sensing", away, "用户手动设置在场状态");
+    }
+
+    /// 改「多久没交互算离开」。
+    ///
+    /// ⚠️ **内部再钳一次**（`clamp_threshold_secs`）—— 不信任调用方。
+    /// 这条不是洁癖：设置页滑块将来换成手填输入框时，
+    /// 传个 `0` 进来会让用户一动不动的瞬间就被判成离开。
+    pub fn set_user_idle_threshold(&self, secs: u64) {
+        let clamped = legion_core::sensing::clamp_threshold_secs(secs);
+        self.user_presence.set_threshold_secs(clamped);
+    }
+
+    /// 此刻的在场快照（调试 / 测试 / IPC 读回用）。
+    pub fn user_presence_snapshot(&self) -> legion_core::sensing::PresenceSnapshot {
+        use legion_core::sensing::UserPresenceSource;
+        self.user_presence.snapshot()
+    }
+
+    /// 手动「离开」标记（菜单画勾用）。
+    pub fn user_manual_away(&self) -> bool {
+        self.user_presence.manual_away()
+    }
+
+    /// 当前阈值秒数（设置页显示用）。
+    pub fn user_idle_threshold_secs(&self) -> u64 {
+        self.user_presence.threshold_secs()
+    }
+
     /// ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
     ///
     /// ## 为什么走这里，而不是另开一条「去数一下」的路
@@ -1391,6 +1481,8 @@ impl AgentHost for IdesAgentHost {
                 sensing: Some(crate::assembly::SensingTarget {
                     agent_id: spec.id().to_string(),
                     active_agent: self.active_agent.clone(),
+                    // ⭐ 用户在场（#155）—— 同样是**共享的**（`clone`）。
+                    user_presence: self.user_presence.clone(),
                     // ⭐ skills 清单（#765）。`None` = 测试路径，install_sensing 会 warn。
                     skills_root: self.skills_root.clone(),
                     // ⭐ 生态架（#4）。`None` 不 warn —— 那台机器没装 npx 是常态。

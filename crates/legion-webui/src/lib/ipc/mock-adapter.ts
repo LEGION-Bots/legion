@@ -607,6 +607,84 @@ export const mockHandlers: MockHandlers = {
     (globalThis as { __ACTIVE_AGENT__?: string | null }).__ACTIVE_AGENT__ = agentId;
   },
 
+  // ⭐ 用户在场感知（issue #155）。
+  //
+  // ## ⚠️⚠️ 这一段是**测试替身**，不是判据
+  //
+  // 真判据在 `legion_core::sensing::evaluate_presence`（20 条单测 + 6 组负向注入验过）。
+  // 这里的「自动推断」只是为了让**快通道里界面能演起来** —— 它跟 Rust 漂了
+  // 只会让快通道验收失真，**不影响真机**（真机走真 Rust）。
+  //
+  // ## ⭐ 验收靠两条路
+  //
+  // | 要验的东西 | 用哪条 |
+  // |---|---|
+  // | 界面按 4 种状态渲染对不对（badge 亮不亮、菜单勾谁） | `__mockSetPresence(...)` **显式驱动** |
+  // | 「超时自动变 away」这个**产品行为** | 把阈值拖到 10 秒、别动鼠标等一会儿 |
+  //
+  // 显式驱动优先于自动推断 —— 显式设了就照它返回，直到 `__mockResetPresence()`。
+  reportUserActivity: async () => {
+    const g = globalThis as { __USER_LAST_ACTIVITY__?: number; __USER_ACTIVITY_CALLS__?: number };
+    g.__USER_LAST_ACTIVITY__ = Date.now();
+    g.__USER_ACTIVITY_CALLS__ = (g.__USER_ACTIVITY_CALLS__ ?? 0) + 1;
+  },
+
+  setUserVisible: async ({ visible }) => {
+    (globalThis as { __USER_VISIBLE__?: boolean | null }).__USER_VISIBLE__ = visible;
+  },
+
+  setUserManualAway: async ({ away }) => {
+    (globalThis as { __USER_MANUAL_AWAY__?: boolean }).__USER_MANUAL_AWAY__ = away;
+  },
+
+  setUserIdleThreshold: async ({ secs }) => {
+    // 跟 Rust 的 `clamp_threshold_secs` 同边界 —— 但要记得这是**抄来的**，
+    // 真值在 Rust（那边是唯一入口，连落盘都在同一次调用里）。
+    const clamped = Math.min(1800, Math.max(10, Math.floor(secs)));
+    (globalThis as { __USER_IDLE_THRESHOLD__?: number }).__USER_IDLE_THRESHOLD__ = clamped;
+    return clamped;
+  },
+
+  userPresenceState: async () => {
+    type G = {
+      __USER_MOCK_PRESENCE__?: {
+        presence: "present" | "away" | "unknown";
+        manual: boolean;
+        idleSecs: number | null;
+      };
+      __USER_LAST_ACTIVITY__?: number;
+      __USER_VISIBLE__?: boolean | null;
+      __USER_MANUAL_AWAY__?: boolean;
+      __USER_IDLE_THRESHOLD__?: number;
+    };
+    const g = globalThis as G;
+    const thresholdSecs = g.__USER_IDLE_THRESHOLD__ ?? 600;
+
+    // ① 显式驱动优先（验收用）
+    const forced = g.__USER_MOCK_PRESENCE__;
+    if (forced) {
+      return { ...forced, thresholdSecs };
+    }
+
+    // ② 自动推断（演示用）
+    const manual = g.__USER_MANUAL_AWAY__ ?? false;
+    if (manual) {
+      return { presence: "away" as const, manual: true, idleSecs: null, thresholdSecs };
+    }
+    const last = g.__USER_LAST_ACTIVITY__;
+    const idleSecs = last === undefined ? null : Math.floor((Date.now() - last) / 1000);
+    if (g.__USER_VISIBLE__ === false) {
+      return { presence: "away" as const, manual: false, idleSecs, thresholdSecs };
+    }
+    if (idleSecs === null) {
+      return { presence: "unknown" as const, manual: false, idleSecs: null, thresholdSecs };
+    }
+    if (idleSecs >= thresholdSecs) {
+      return { presence: "away" as const, manual: false, idleSecs, thresholdSecs };
+    }
+    return { presence: "present" as const, manual: false, idleSecs, thresholdSecs };
+  },
+
   agentSubmitMessage: async ({ agentId, text, origin }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
