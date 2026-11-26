@@ -1697,11 +1697,12 @@ mod tests {
     /// 修法：起点取 inherited 里**第一个不被 probed / system 覆盖**的目录 ——
     /// 那才是继承段真正带来的东西。
     ///
-    /// ## ⚠️ 第三格边界（空转，同样钉在测试里）
+    /// ## ✅ 第三格（原「空转」格，改成逐条判之后已能看见）
     ///
-    /// 继承段**全部**被前面两层覆盖时，起点不存在 ⇒ 返回空。
-    /// 此时继承段一个目录也没贡献，「继承的目录盖掉兜底」无从谈起 —— 空转，不是通过。
-    /// 见 `fallback_order_violations_is_blind_when_covered_reaches_all`。
+    /// 继承段**全部**被前面两层覆盖时，「真起点」不存在 —— 老实现直接返回空。
+    /// 但门槛取的是「全部 `inherited` 项的最大位置」，与「继承段有没有贡献新目录」
+    /// 无关 ⇒ 兜底段整段越位照样咬得住。
+    /// 见 `fallback_order_violations_caught_when_covered_reaches_all`。
     ///
     /// ## ⚠️ 第四格边界（曾经是真漏报，#1070 follow-up 修掉）
     ///
@@ -1714,10 +1715,13 @@ mod tests {
     /// ⚠️ 这个形状**不是构造出来的**：用户从 Terminal 启动、`probe_user_shell_path()`
     /// 拿不到时，PATH 里本来就有 `~/.cargo/bin` / `/opt/homebrew/bin`，正好是兜底清单那几条。
     ///
-    /// 修法：① `earlier` 只装 probed / system；② 比较符改 `>=`（兜底项正好等于
-    /// 真起点时它占的就是 `start` 那一位，是**合法**顺序，用 `>` 会假报）。
+    /// 修法（#1077 当时）：① `earlier` 只装 probed / system；② 比较符改 `>=`
+    /// （兜底项正好等于真起点时它占的就是 `start` 那一位，用 `>` 会假报）。
     /// 两者**必须成对**：只改 ① 会让 S_A 恒报（好序坏序同一个输出 ⇒ 零分辨力）；
     /// 只改 ② 与修前完全一致（毫无作用）。
+    ///
+    /// ⚠️ 现在是**逐条门槛**（见下面第六格），`start` / `>=` 已不在实现里 ——
+    /// 上面这两句是历史，说清「为什么当时那样改」，不是现在的形状。
     ///
     /// 见 `fb_in_inherited_promotion` / `fb_equals_start_no_false_alarm`。
     ///
@@ -1731,6 +1735,35 @@ mod tests {
     /// 的元数据，代价远大于收益（本函数零生产调用）。
     ///
     /// 见 `equals_start_mutation_is_invisible`（它先断言这个前提，前提破了先红）。
+    ///
+    /// ## 🔴 第六格：**一个基准点**管不了一整段（#1077 之后发现）
+    ///
+    /// 第四格修完，判据仍然只有一个基准 `pos_inherited`（继承段真起点的位置），
+    /// 逐条比较 `pos_fb >= pos_inherited`。于是它只能保证
+    /// 「兜底**不早于起点**」，保证不了「不早于继承段的**每一项**」。
+    ///
+    /// `fb[0] == start` 时兜底整段越位**没有任何位移**（第一项还在下标 0）
+    /// ⇒ `pos_inherited` 仍是 0 ⇒ 后面每条都 `>= 0` ⇒ 一声不响：
+    ///
+    /// ```text
+    /// system = []（非 mac 恒空）   inherited = /usr/local/bin:/usr/bin:/bin
+    /// fallback = /usr/local/bin, /opt/homebrew/bin, ~/.cargo/bin, ~/.local/bin
+    ///
+    /// 合法  /usr/local/bin;/usr/bin;/bin;/opt/homebrew/bin;…
+    /// 越位  /usr/local/bin;/opt/homebrew/bin;…;/usr/bin;/bin
+    ///       ↑ /usr/bin 从下标 1 掉到 4，**合成值变了**，判据仍返空
+    /// ```
+    ///
+    /// ⚠️ 这不是构造出来的：Linux 上 `system` 恒空（[`system_path_entries`]），
+    /// 而 [`fallback_path_entries`] 的前两项就是 `/usr/local/bin` / `/opt/homebrew/bin`，
+    /// 典型 PATH 的首项又正好是 `/usr/local/bin` ⇒ 生产目录数据直接就落进这个形状。
+    ///
+    /// 与第五格的区别：第五格合成值**一个字不变**（信息不可得）；这里变了。
+    ///
+    /// ⇒ 改成**逐条判相对位置**：兜底项必须排在「按原序该在它之前的那些项」之后。
+    /// 一个基准点换成一整段门槛，第六格消失、第三格顺带也能看见了。
+    ///
+    /// 见 `fb_after_every_preceding_inherited_entry`。
     fn fallback_order_violations(r: &PathResolution, fallback: &[String]) -> Vec<String> {
         // 「前面两层」—— 只算 probed / system，**不含 inherited 自己**：
         // 这里是找继承段自己的起点，把 inherited 算进覆盖里就永远找不到。
@@ -1740,50 +1773,50 @@ mod tests {
         }
         covered.extend(r.system.iter().map(String::as_str));
 
-        let Some(start) = split_path(&r.inherited).find(|e| !covered.contains(e)) else {
-            return Vec::new(); // 继承段没贡献任何新目录 → 没有「真起点」可判
-        };
         let entries = r.entries();
-        let Some(pos_inherited) = entries.iter().position(|e| *e == start) else {
-            return Vec::new();
-        };
 
-        // 前面两层（probed / system）给过的目录：它们排在继承段之前，
-        // 是那两层的授权结果，跳过它们是对的。
+        // 基准点不再取「继承段起点」：单个基准只能保证「兜底**不早于起点**」，
+        // 管不了「不早于继承段的**每一项**」—— 那就是第六格（见函数文档）。
         //
-        // ⚠️ **这里不能含 inherited 自己** —— 含了就会把「兜底项被提前到
-        // 继承段之前」这个**可观测**的顺序 bug 一起跳过：
+        // 改成逐条判相对位置：兜底项 `fb` 必须排在
+        // 「`inherited` 里按原序在它之前的那些项」**之后**：
         //
-        // ```text
-        // inherited = [alpha, beta]   fallback = [beta]
-        // 正确顺序 → "alpha;beta"     beta 的位置来自继承段
-        // 兜底越位 → "beta;alpha"     合成值**变了**，不是「无法归因」
-        // ```
+        // - `fb` 在 `inherited` 里 ⇒ 门槛 = 它**前面那几项**的最大位置；
+        // - `fb` 不在 `inherited` 里 ⇒ 门槛 = **全部** `inherited` 项的最大位置
+        //   （兜底段整段必须落在继承段之后）。
         //
-        // 含 inherited 时 `earlier.contains(beta)` ⇒ `continue` ⇒ 位置判据根本
-        // 没跑（见 `fb_in_inherited_promotion`）。
-        let earlier = covered;
+        // 这与 `merge_paths` 的「保留首现」一致：先出现的说了算，所以兜底越位时
+        // 它自己的位置会**小于**门槛；合法顺序下不会。
+        let pos_of = |e: &str| entries.iter().position(|x| *x == e);
+        let inherited: Vec<&str> = split_path(&r.inherited).collect();
 
         let mut out = Vec::new();
         for fb in fallback {
-            if earlier.contains(&fb.as_str()) {
+            // 被前面两层（probed / system）授权过的目录：它的位置由那两层决定，
+            // 兜底层提前与否都不改变可观测结果 ⇒ 不判。
+            // 这不是漏判 —— 是「这个目录是谁给的」无从归因。
+            if covered.contains(&fb.as_str()) {
                 continue;
             }
-            let after = entries
-                .iter()
-                .position(|e| *e == fb.as_str())
-                // ⚠️ 是 `>=` 不是 `>`：上面对 `earlier` 去掉 inherited 之后，
-                // 兜底项**正好等于**继承段真起点时它在 entries 里就占 `start` 那一位，
-                // `pos_fb == pos_inherited` 是**合法**顺序，用 `>` 会假报。
-                // （只改上面那处而不改这里，等于拿一个静默失效换一个吵闹失效。）
-                .map(|pos_fb| pos_fb >= pos_inherited);
-            if !matches!(after, Some(true)) {
+            let must_precede: &[&str] = match inherited.iter().position(|e| *e == fb.as_str()) {
+                Some(i) => &inherited[..i],
+                None => &inherited[..],
+            };
+            let bound = must_precede.iter().filter_map(|e| pos_of(e)).max();
+            let ok = match (pos_of(fb.as_str()), bound) {
+                // 门槛不存在（它前面那些项一条都没落进合并值）⇒ 无从判
+                (_, None) => true,
+                // 必须**严格**在后面：位置相等意味着它占的就是前面那项的位置
+                (Some(p), Some(b)) => p > b,
+                // 兜底项在合并值里根本找不到 ⇒ 兜底层丢了，是违约
+                (None, Some(_)) => false,
+            };
+            if !ok {
                 out.push(fb.clone());
             }
         }
         out
     }
-
     /// macOS 的**典型**四层数据（注入的，不是这台机器的）。
     ///
     /// 三个特征缺一不可，缺了判据就空转：
@@ -1918,6 +1951,61 @@ mod tests {
         (good, bad, fb)
     }
 
+    /// 🔴 **第六格回归守卫**：`fb[0] == start` 时兜底整段越位，
+    /// 老实现一个基准点管不了 —— 合成值变了却一声不响。
+    ///
+    /// 层数据就是 **Linux 生产目录**：`system` 恒空、兜底头两项是
+    /// `/usr/local/bin` + `/opt/homebrew/bin`、`PATH` 首项也是 `/usr/local/bin`。
+    ///
+    /// 两个断言缺一不可：
+    /// - 合法顺序返空（否则是拿一个静默失效换了一个吵闹失效）；
+    /// - 越位时**三条**都被点名（这才是与老实现的分界）。
+    #[test]
+    fn fb_after_every_preceding_inherited_entry() {
+        let fb = [
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/Users/x/.cargo/bin",
+            "/Users/x/.local/bin",
+        ];
+        let (good, bad, fbv) =
+            layers_with_fallback_promoted(&["/usr/local/bin", "/usr/bin", "/bin"], &fb);
+
+        // 前置事实：两种层序合成值确实不同 ⇒ 这是可观测 bug，不是第五格那种「信息不可得」
+        assert_ne!(
+            good.value, bad.value,
+            "前置事实变了：两种层序合成值相同 ⇒ 这个形状已不可观测，请重写本测试"
+        );
+        assert_eq!(
+            bad.entries(),
+            vec![
+                "/usr/local/bin",
+                "/opt/homebrew/bin",
+                "/Users/x/.cargo/bin",
+                "/Users/x/.local/bin",
+                "/usr/bin",
+                "/bin"
+            ],
+            "兜底段没被整段提到继承段之前？夹具坏了"
+        );
+
+        assert!(
+            fallback_order_violations(&good, &fbv).is_empty(),
+            "合法顺序被误报：{:?}",
+            fallback_order_violations(&good, &fbv)
+        );
+        assert_eq!(
+            fallback_order_violations(&bad, &fbv),
+            vec![
+                "/opt/homebrew/bin".to_string(),
+                "/Users/x/.cargo/bin".to_string(),
+                "/Users/x/.local/bin".to_string()
+            ],
+            "兜底三项都被提到 /usr/bin 之前（合成值 {}）却没被点名",
+            bad.value
+        );
+    }
+
     /// 兜底项**也出现在继承段里**、但**不是**继承段真起点时，兜底段越位是
     /// **可观测**的顺序 bug（合成值从 `a;b` 变 `b;a`），判据必须抓住。
     ///
@@ -1953,7 +2041,7 @@ mod tests {
     }
 
     /// 兜底项**正好等于**继承段真起点时，合法顺序不许报 —— 这就是
-    /// `pos_fb > pos_inherited` 要写成 `>=` 的理由。
+    /// 门槛要按「它前面那几项」算、且必须**严格**在后的理由。
     ///
     /// 只把 `earlier` 里的 `inherited` 去掉、不改比较符，这一格会**恒报**：
     /// 好序坏序都报同一个值 ⇒ 零分辨力 —— 比假报更糟（假报至少还能被看见）。
@@ -2094,14 +2182,16 @@ mod tests {
         );
     }
 
-    /// ⚠️ **第三格边界，钉死在此**：继承段**全部**被前面两层覆盖时同样空转。
+    /// 兜底段整段越位、且继承段两项**全被 `system` 给过**时，判据照样咬得住。
     ///
-    /// 起因是修第二个盲区：起点取「inherited 里第一个不被 probed/system 覆盖的目录」。
-    /// 如果继承段一个目录也没贡献，起点就不存在 ⇒ 返回空。
-    /// 语义上确实没东西可判（继承段没带来任何目录，谈不上「被它盖掉」），
-    /// 但它**与「通过」无法区分** —— 所以写在这里，不靠人记住。
+    /// ⚠️ 这条**曾经是「空转」格**（断言「看不见」）。改成逐条判相对位置之后
+    /// 它能看见了 —— 按原注释的约定改成断言报红，不把旧断言留着。
+    ///
+    /// 历史：旧基准是「`inherited` 里第一个不被 probed/system 覆盖的目录」，
+    /// 继承段一个目录也不贡献时它不存在 ⇒ 直接返回空。
+    /// 现在的门槛是「全部 `inherited` 项的最大位置」，与「谁贡献了目录」无关。
     #[test]
-    fn fallback_order_violations_is_blind_when_covered_reaches_all() {
+    fn fallback_order_violations_caught_when_covered_reaches_all() {
         let system: Vec<String> = ["/usr/local/bin", "/usr/bin"]
             .iter()
             .map(|s| s.to_string())
@@ -2110,10 +2200,19 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        // 继承段两项**全在 system 里** —— 真起点不存在
+        // 继承段两项**全在 system 里** —— 老实现里「真起点」不存在
         let inherited = join_path(&["/usr/local/bin", "/usr/bin"]);
 
-        // 连病态的「兜底插最前」也不报（预期：空转）
+        // 合法顺序：不许误报
+        let good = merge_layers(None, &system, &inherited, &fallback);
+        assert!(
+            fallback_order_violations(&good, &fallback).is_empty(),
+            "合法顺序被误报：{:?}\n{}",
+            fallback_order_violations(&good, &fallback),
+            good.value
+        );
+
+        // 病态的「兜底插最前」：必须报
         let mut merged = merge_paths("", &join_path(&fallback));
         merged = merge_paths(&merged, &join_path(&system));
         merged = merge_paths(&merged, &inherited);
@@ -2123,9 +2222,10 @@ mod tests {
             system,
             inherited,
         };
-        assert!(
-            fallback_order_violations(&r, &fallback).is_empty(),
-            "空转格变了 —— 若判据现在能看见这种形状，改成断言报红并更新文档：\n{}",
+        assert_eq!(
+            fallback_order_violations(&r, &fallback),
+            vec!["/Users/x/.cargo/bin".to_string()],
+            "兜底段整段越位却没被点名：\n{}",
             r.value
         );
     }
