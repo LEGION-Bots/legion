@@ -3154,9 +3154,13 @@ const mockToolCallResults: Record<number, { result?: string; turnEnded: boolean 
   43: {
     turnEnded: true,
     result:
-      "[tool output too large — 42.4 KiB, 1 lines; full content saved to file]\n" +
+      "[tool output too large — 42.4 KiB, 1003 lines; full content saved to file]\n" +
       "path: /var/folders/vb/xxx/T/ides-tool-output-BNbDLo/out_call_00_67qj.txt\n" +
-      "Only the last 200 lines are shown below.\n\n" +
+      "Up to 40 lines from the start and up to 200 from the end are shown below. " +
+      "To inspect the rest, grep or read that file with an offset instead of reading it whole.\n" +
+      "--- first 40 lines ---\n" +
+      "2026-11-24T03:10:01Z INFO 启动\n2026-11-24T03:10:02Z INFO 载入配置\n" +
+      "\n… (999 lines omitted; full content is in the file above) …\n\n" +
       "--- last 200 lines ---\n" +
       "2026-11-24T03:12:01Z INFO 运行到第 199 行\n2026-11-24T03:12:02Z INFO 运行到第 200 行\n",
   },

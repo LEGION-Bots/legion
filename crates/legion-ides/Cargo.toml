@@ -46,9 +46,56 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = d2cc445（2026-11-23），按时间顺序：
+# 当前 rev = 7bee569（2026-11-26），按时间顺序：
 #
-#   ✅ fa351cb → d2cc445（2026-11-23）—— **本次**（纯新增、零行为变化：`+106/-0`）
+#   ✅ d2cc445 → 7bee569（2026-11-26）—— **本次**（行为变化：spill 预览加头部：`+293/-22`）
+#
+#     · 7bee569（ides-core #90 / PR #90；t2 提，shi review 时补一刀 ac324cd）
+#       ⭐⭐ **spill 预览从「只取尾巴」改成「头 + 尾」**
+#
+#       病：工具输出超阈值落盘后，预览只有**一个尾部窗口**（200 行 / 8 KiB）。
+#           尾部是给 terminal 挑的（报错、失败摘要在最后）—— 但工具输出不只有
+#           terminal 一种形状：`fetch` 把结构化元信息放在**最前面**，
+#           `url` / `status` / `title` / `extracted` / `compression` 等 11 行。
+#
+#           实测（2026-11-26，抓 rfc9110.txt，486.1 KiB / 10780 行）：回显只剩
+#           最后 200 行（RFC 的 XYZ 索引段），那 11 行**整个被裁掉** ⇒ 模型连
+#           「我刚抓的是哪个 URL、抽没抽到正文」都得从自己的参数反推。
+#           **工具不知道自己的头部被裁了** —— 静默失效，不是报错。
+#
+#       改法：头 40 行 / 2 KiB + 尾 200 行 / 8 KiB 原样，中间一行省略标记。
+#             总预览 8 KiB → 10 KiB（+25%），换掉的是一类静默失效。
+#
+#       两条细节：
+#         · 省略量不说谎：两头都退到字节窗口时行数算不清，标记就不写数字
+#           （写「省略 0 行」而实际丢了 5 MB 就是文案在说谎）。
+#         · 单行巨无霸（5 MB minified JS）头尾各露一段，不是只有尾巴。
+#
+#     · ac324cd（同一个 PR，**shi review 时改的**，作者是 shi 不是 t2）
+#       **header 的预览行数改成上界**：`The first 40 and last 200` → `Up to 40 … up to 200`
+#
+#       那两个数字是**配置值**，不是**实际值**。头只有 2 KiB 预算，比尾部更容易
+#       被挤掉；尾部的 200 行也常被 8 KiB 字节预算先卡住 —— 实测（1000 行输入）：
+#       49 字节/行 ⇒ 尾部只给 **167** 行；44 字节/行 ⇒ **186** 行；10 字节/行 ⇒ 200 行。
+#       ⚠️ 这三行是 2026-11-26 在升级**之前**跑探针量的（探针跑完删了，没进库）。
+#       ⇒ 实际给了几行由分隔线 `--- first N lines ---` / `--- last M lines ---` 报，
+#         那才是算得出来、对得上账的那个数。
+#       这跟同一次改动里「算不清就不许编数字」的规矩对齐 —— 而旧的
+#       `Only the last 200 lines` 本来就在编，这次只是别再往前传。
+#
+#       为什么 legion 必须知道这条：legion 的**全部**工具（read / write / bash /
+#       fetch / MCP）都靠 ides-core 的 spill 防爆，而 legion 侧**零装配代码**
+#       —— 见 `tests/assembly.rs::agent_ships_with_tool_output_spill_enabled`。
+#       上游改的是**默认行为**，legion 自动继承 ⇒ 升级前必须知道它改了什么。
+#
+#       **legion 侧零代码改动**：`result-view.ts` 只认前缀 `[tool output too large`
+#       和 `path:` 行，两者都没动。但它注释里抄的那句旧文案已经过期（legion 仓的事，
+#       不在上游范围）。
+#
+#       ⚠️ **生产效果要重启壳才生效** —— legion 加载的是编译产物：
+#          升 rev + 编译 ≠ 正在跑的那个进程换掉了。
+#
+#   ✅ fa351cb → d2cc445（2026-11-23）—— 纯新增、零行为变化：`+106/-0`
 #
 #     · d2cc445（ides-core #88 / PR #89，shi 修的）
 #       ⭐⭐ **补 `Store` / `MemoryQuery` 签名里 8 个类型的 re-export**
@@ -476,11 +523,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d2cc445fa94f67b554bc4cb53d2d1c78b699fe67" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "7bee569ed8dd8b9f117337260f837a335f56b99b" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d2cc445fa94f67b554bc4cb53d2d1c78b699fe67" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "7bee569ed8dd8b9f117337260f837a335f56b99b" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
