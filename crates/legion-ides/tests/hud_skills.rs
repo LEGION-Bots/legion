@@ -27,6 +27,7 @@ use legion_core::sensing::{MemoryActiveAgent, MemoryUserPresence};
 mod common;
 
 use common::agent_for_test;
+use legion_core::skill_shelf::SkillShelf;
 use legion_ides::assembly::SensingTarget;
 use legion_ides::open_memory_in_ram;
 
@@ -56,14 +57,14 @@ fn skills_dir(specs: &[(&str, &str)]) -> tempfile::TempDir {
 /// ⚠️ 用 `for_request()` 而不是 `system_prompt()` —— 理由见 `hud_mcp.rs` 里同名函数：
 /// 感知块走 `push_tail`，盯 `system_prompt()` 会漏掉整条 tail。
 async fn prompt_with_skills(skills_root: Option<std::path::PathBuf>) -> String {
-    prompt_with_roots(skills_root, None).await
+    prompt_with_shelf(skills_root.map(SkillShelf::new)).await
 }
 
-/// 同上，但把**生态架根**也传进去（#4）。
-async fn prompt_with_roots(
-    skills_root: Option<std::path::PathBuf>,
-    agents_skills_root: Option<std::path::PathBuf>,
-) -> String {
+/// 同上，但传的是整个**架子**（#4 生态根 / 随包内置根都从这里进）。
+///
+/// ⚠️ 参数从「两个根」改成一个架子：`SensingTarget` 自己也只剩一个
+/// `skill_shelf` 字段了 —— 拼接发生在 `legion_core::skill_shelf`，不在这里。
+async fn prompt_with_shelf(skill_shelf: Option<SkillShelf>) -> String {
     let memory = open_memory_in_ram(fake_llm());
     let assembled = agent_for_test(
         fake_llm(),
@@ -81,8 +82,7 @@ async fn prompt_with_roots(
         agent_roster: None,
         agent_activity: None,
         agent_memory: None,
-        skills_root,
-        agents_skills_root,
+        skill_shelf,
         // #859：这个测试不测语言 ⇒ 留空（`install_sensing` 会 warn，不影响断言）
         preferences_root: None,
     })
@@ -175,8 +175,7 @@ async fn skills_sit_before_mcp_in_the_prompt() {
         agent_roster: None,
         agent_activity: None,
         agent_memory: None,
-        skills_root: Some(d.path().to_path_buf()),
-        agents_skills_root: None,
+        skill_shelf: Some(SkillShelf::new(d.path().to_path_buf())),
         // #859：这个测试不测语言 ⇒ 留空
         preferences_root: None,
     })
@@ -215,7 +214,7 @@ async fn skills_sit_before_mcp_in_the_prompt() {
 ///
 /// ## ⚠️ 这条守的是「接线断了不报错」
 ///
-/// `SensingTarget.agents_skills_root` 漏传的表现是 **少一段 prompt** ——
+/// `SensingTarget.skill_shelf` 漏传的表现是 **少一段 prompt** ——
 /// HUD 里跟「那台机器真的一本生态 skill 都没装」**完全一样**。
 /// 也就是坑⑦ 的老形状：零件绿 ≠ 装配通。
 #[tokio::test]
@@ -223,10 +222,9 @@ async fn agents_shelf_reaches_the_prompt_as_its_own_section() {
     let main = skills_dir(&[("legion-one", "主根的")]);
     let eco = skills_dir(&[("animate", "生态的")]);
 
-    let p = prompt_with_roots(
-        Some(main.path().to_path_buf()),
-        Some(eco.path().to_path_buf()),
-    )
+    let p = prompt_with_shelf(Some(
+        SkillShelf::new(main.path().to_path_buf()).with_ecosystem(eco.path().to_path_buf()),
+    ))
     .await;
 
     assert!(p.contains("skills（1 本"), "主根那一段没了。\n实际：\n{p}");
@@ -245,6 +243,47 @@ async fn agents_shelf_reaches_the_prompt_as_its_own_section() {
     assert!(
         p.contains("- animate — 生态的"),
         "生态架里的那本没列出来。\n实际：\n{p}"
+    );
+}
+
+/// ⭐⭐ **内置根**（随安装包附赠）—— 它跟生态根是**两个槽**，各出自己那一段。
+///
+/// ## ⚠️ 这条守的是「内置那一批静默不出现」
+///
+/// 内置根只由壳能算（`resource_dir()/skills`），所以壳里漏装
+/// `with_builtin` 时，agent 那边看到的就是「没有说明书」—— 跟「这一版真的
+/// 没附书」长得一模一样，不报错。
+///
+/// ⚠️ 同时守一件事：内置根和生态根**不合并成一段**。合并了的话 agent 会
+/// 跑到 `~/.agents/skills` 去找一本只在 resource 里的书，而那本书
+/// 安装完才不会变。
+#[tokio::test]
+async fn builtin_shelf_reaches_the_prompt_as_its_own_section() {
+    let main = skills_dir(&[("legion-one", "主根的")]);
+    let builtin = skills_dir(&[("how-to-use-legion", "内置的")]);
+
+    let p = prompt_with_shelf(Some(
+        SkillShelf::new(main.path().to_path_buf()).with_builtin(builtin.path().to_path_buf()),
+    ))
+    .await;
+
+    assert!(
+        p.contains("skills builtin（1 本"),
+        "内置根那段没进 prompt —— `SkillShelf::with_builtin` 或\
+         `SkillRoot::builtin` 的标签错了？\n实际：\n{p}"
+    );
+    assert!(
+        p.contains(&builtin.path().display().to_string()),
+        "内置根的路径没写进去。\n实际：\n{p}"
+    );
+    assert!(
+        p.contains("- how-to-use-legion — 内置的"),
+        "内置那本没列出来。\n实际：\n{p}"
+    );
+    // ⚠️ 不能跟主根混成一段（那会让 agent 去错目录找）。
+    assert!(
+        p.contains("skills（1 本") && p.contains("skills builtin（1 本"),
+        "主根和内置必须各占一段。\n实际：\n{p}"
     );
 }
 

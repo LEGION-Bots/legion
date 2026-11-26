@@ -19,26 +19,30 @@
 //! 跟生产路径同源。
 
 use legion_core::paths::Roots;
-use legion_core::sensing::SkillRoot;
 use legion_core::skill_catalog::catalog_of;
+use legion_core::skill_shelf::SkillShelf;
 
 fn main() {
-    let main_root = Roots::detect().skills();
-    let eco_root = legion_core::paths::agents_skills_root();
+    // ⚠️ 根的拼接/标签/顺序**不在这里决定** —— `SkillShelf` 是唯一真相源。
+    //    以前这个 example 自己也拼了一遍 `vec![primary] + push(eco)`，
+    //    加内置根时数出来全仓是四处。
+    let shelf = SkillShelf::from_home(Roots::detect().skills());
 
-    let mut roots = vec![SkillRoot::primary(&main_root)];
-    if let Some(eco) = &eco_root {
-        roots.push(SkillRoot::ecosystem(eco));
-    }
-
-    println!("主根：{}", main_root.display());
-    match &eco_root {
+    println!(
+        "主根：{}",
+        shelf
+            .primary()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    );
+    match shelf.ecosystem() {
         Some(p) => println!("生态根：{}", p.display()),
         None => println!("生态根：取不到家目录（跳过）"),
     }
 
-    let t0 = std::time::Instant::now();
+    let roots = shelf.roots();
     let owned = roots.clone();
+    let t0 = std::time::Instant::now();
     let catalog = catalog_of(roots);
     let elapsed = t0.elapsed();
 
@@ -100,17 +104,10 @@ fn main() {
     //    token 估算按中文 ~1.5 字符/token 那套会高估 —— 这里**只报字符**，
     //    不报 token（不同模型分词器不一样，换一个就错一个数）。
     {
-        use legion_core::sensing::{FsSkillSource, Sensor, SkillSensor};
+        use legion_core::sensing::{Sensor, SkillSensor};
         use std::sync::Arc;
 
-        let mut shelf = vec![SkillRoot::primary(&main_root)];
-        if let Some(eco) = &eco_root {
-            shelf.push(SkillRoot::ecosystem(eco));
-        }
-        let sensor = SkillSensor::new(
-            Arc::new(FsSkillSource::shelf(shelf)),
-            main_root.display().to_string(),
-        );
+        let sensor = SkillSensor::new(Arc::new(shelf.source()), shelf.primary_hint());
         let readings = sensor.read();
 
         println!();

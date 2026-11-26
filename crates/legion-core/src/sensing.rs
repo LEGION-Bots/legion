@@ -1270,7 +1270,20 @@ impl SkillRoot {
     /// 生态根（`~/.agents/skills`，`npx skills -g` 装的）—— 标题带 `ecosystem`。
     pub fn ecosystem(path: impl Into<std::path::PathBuf>) -> Self {
         Self {
-            label: "ecosystem".to_string(),
+            label: crate::skill_shelf::ECOSYSTEM_LABEL.to_string(),
+            path: path.into(),
+            max_depth: 2,
+        }
+    }
+
+    /// 内置根（随安装包附赠，`<resource_dir>/skills`）—— 标题带 `builtin`。
+    ///
+    /// ⚠️ 跟生态根同一个深度（2）：内置那批是顶层平铺的
+    /// （`skills/how-to-use-legion/SKILL.md`），但用一个值而不是两套规则 ——
+    /// 将来谁往里分了一层也不用改代码。
+    pub fn builtin(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            label: crate::skill_shelf::BUILTIN_LABEL.to_string(),
             path: path.into(),
             max_depth: 2,
         }

@@ -98,6 +98,17 @@ pub mod sensing;
 /// 只是多带一个 `SKILL.md` 绝对路径。
 pub mod skill_catalog;
 
+/// ⭐ **skill 架子的唯一真相源** —— 「有哪些根、按什么顺序」。
+///
+/// ## ⚠️ 这个模块答的问题，以前散在四处
+///
+/// 加生态架（#4）那次，`vec![primary] + push(ecosystem)` 这个动作在感知装配、
+/// `/` 面板、两个 example 里各写了一遍。每处都对，但「加第三个根」要改四处，
+/// 漏一处的后果是**静默的**（agent 看不见书 / 面板里搜不到，都不报错）。
+///
+/// 现在只有 [`skill_shelf::SkillShelf`] 知道根有哪些，消费方只问它。
+pub mod skill_shelf;
+
 /// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。
 ///
 /// | 原语 | 是什么 | 不是什么 |

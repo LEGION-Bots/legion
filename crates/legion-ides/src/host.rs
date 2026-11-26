@@ -616,28 +616,28 @@ pub struct IdesAgentHost {
     /// 跟 `chat_log` 同一个理由 —— 不动现有构造函数签名，
     /// 又不让「忘了装」变成静默丢功能（漏装时 HUD 里就是没有同事名单）。
     agent_roster: Option<Arc<dyn legion_core::sensing::AgentRoster>>,
-    /// ⭐ **skills 根目录**（#765）—— `~/.legion/skills`。
+    /// ⭐ **skill 架子**（#765 主根 / #4 生态根 / 随包内置）—— 三组根的唯一真相源。
     ///
-    /// `None` = 没装（测试路径默认如此）。生产由壳调 [`Self::with_skills_root`]。
+    /// `None` = 没装（测试路径默认如此）。生产由壳调 [`Self::with_skill_shelf`]。
     ///
-    /// ⚠️ 走「可选 + 链式装配」跟 `chat_log` / `agent_roster` 同一个理由：
-    /// 不动现有构造函数签名。
-    /// ⚠️ **漏装 ⇒ 感知块里没 skills 行**，agent 不知道有 43 本工具书，
-    /// 而 HUD 看起来完全正常 —— 所以 `install_sensing` 对 `None` 会 warn。
-    skills_root: Option<std::path::PathBuf>,
-    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`。
+    /// ## ⚠️ 为什么是**一个**字段，不是两个
     ///
-    /// `None` = 没装（也**包括**「这台机器没装 npx skills」）。
-    /// 生产由壳调 [`Self::with_agents_skills_root`]。
+    /// 以前这里是 `skills_root` + `agents_skills_root` 两个 `Option<PathBuf>`，
+    /// 然后在 `install_sensing` 里拼成一个 `Vec<SkillRoot>`；而 `/` 面板
+    /// （`skill_cmds::list_skills`）在**另一个 crate** 里把同一段拼接又写了一遍。
     ///
-    /// ⚠️ 跟 `skills_root` 不一样：**漏装不 warn**。那台机器上没装
-    /// `npx skills` 是常态，为它刷日志只会淹没真问题。
-    agents_skills_root: Option<std::path::PathBuf>,
+    /// 两处都得对，而且没有机制保证 —— 加第三个根（内置）时就要改两处。
+    /// 现在拼接只发生在 [`legion_core::skill_shelf::SkillShelf::roots`] 一处，
+    /// 这里只存它。
+    ///
+    /// ⚠️ **漏装 ⇒ 感知块里没 skills 行**，agent 不知道有工具书可读，
+    /// 而 HUD 看起来完全正常 —— 所以 `install_sensing` 对「没主根」会 warn。
+    skill_shelf: Option<legion_core::skill_shelf::SkillShelf>,
     /// ⭐ **偏好文件所在目录**（#859）—— `~/.legion`（`preferences.json` 就在这层）。
     ///
     /// `None` = 没装（测试路径默认）。生产由壳调 [`Self::with_preferences_root`]。
     ///
-    /// ⚠️ 走「可选 + 链式装配」跟 `skills_root` 同一个理由：不动构造函数签名。
+    /// ⚠️ 走「可选 + 链式装配」跟 `skill_shelf` 同一个理由：不动构造函数签名。
     /// ⚠️ **漏装 ⇒ 感知块里没 `language_fallback` 行**，`install_sensing` 会 warn。
     preferences_root: Option<std::path::PathBuf>,
     /// 造 LLM client 的工厂。
@@ -847,10 +847,8 @@ impl IdesAgentHost {
             chat_log: None,
             // 默认不装名册；生产路径由壳显式调 `with_agent_roster`
             agent_roster: None,
-            // 默认不扫 skills；生产路径由壳显式调 `with_skills_root`
-            skills_root: None,
-            // 默认不扫生态架；生产路径由壳显式调 `with_agents_skills_root`
-            agents_skills_root: None,
+            // 默认不扫 skills；生产路径由壳显式调 `with_skill_shelf`
+            skill_shelf: None,
             // 默认不读 preferences；生产路径由壳显式调 `with_preferences_root`
             preferences_root: None,
             workbench_caller: None,
@@ -910,23 +908,31 @@ impl IdesAgentHost {
     /// 每轮渲染时现扫（实测 43 本 1.6 ms）—— 因为 agent 会自己往目录里下载，
     /// 缓存会让「新装的 skill」静默不出现。理由见
     /// [`legion_core::sensing::SkillSource`]。
-    pub fn with_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.skills_root = Some(root.into());
-        self
-    }
-
-    /// ⭐ **生态架根**（#4）—— `~/.agents/skills`（`npx skills -g` 装的）。
+    /// ⭐ **skill 架子**（#765 主根 / #4 生态根 / 随包内置）—— 「装了哪些工具书」。
     ///
     /// ## ⚠️ 漏调这一行会怎样
     ///
-    /// 用户在别处装过的 skill **看不见** —— 而 HUD 里完全正常（只是少一段）。
-    /// 这跟「一台真的什么都没装的机器」长得一模一样，**没有任何区分信号**。
+    /// 感知块里没有 `skills（…）` 那一段 ⇒ agent 不知道自己有工具书，
+    /// 也不会去 `read` 它们。**不报错**，HUD 看起来完全正常。
+    /// （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
     ///
-    /// 所以不从「漏装就 warn」入手（不在每台机器上装 npx 是合法的），
-    /// 而是把它当成 **`~/.agents/skills` 不存在就是空** 的正常分支：
-    /// `None` 和「路径不存在」在感知块里表现一致（都不出那一段）。
-    pub fn with_agents_skills_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.agents_skills_root = Some(root.into());
+    /// ## ⚠️ 传的是**架子**，不是扫描结果
+    ///
+    /// 每轮渲染时现扫（实测 43 本 1.6 ms）—— 因为 agent 会自己往目录里下载，
+    /// 缓存会让「新装的 skill」静默不出现。理由见
+    /// [`legion_core::sensing::SkillSource`]。
+    ///
+    /// ## ⚠️ 为什么收成一个参数（原 `with_skills_root` + `with_agents_skills_root`）
+    ///
+    /// 两个 builder 各自只能加一个根，而**根与根之间的拼接**（谁排前面、
+    /// 哪几个算漏装）散在 `install_sensing` 和另一侧的 `list_skills` 里。
+    /// 加第三个根时两处都得改，漏一处的后果是静默的（见
+    /// [`legion_core::skill_shelf`] 模块文档）。
+    ///
+    /// ⇒ 现在壳里**构造一次** [`legion_core::skill_shelf::SkillShelf`]，
+    /// 感知块和 `/` 面板都问它。
+    pub fn with_skill_shelf(mut self, shelf: legion_core::skill_shelf::SkillShelf) -> Self {
+        self.skill_shelf = Some(shelf);
         self
     }
 
@@ -1502,10 +1508,9 @@ impl AgentHost for IdesAgentHost {
                     active_agent: self.active_agent.clone(),
                     // ⭐ 用户在场（#155）—— 同样是**共享的**（`clone`）。
                     user_presence: self.user_presence.clone(),
-                    // ⭐ skills 清单（#765）。`None` = 测试路径，install_sensing 会 warn。
-                    skills_root: self.skills_root.clone(),
-                    // ⭐ 生态架（#4）。`None` 不 warn —— 那台机器没装 npx 是常态。
-                    agents_skills_root: self.agents_skills_root.clone(),
+                    // ⭐ skills 架子（#765 主根 / #4 生态 / 内置）。
+                    //    `None` = 测试路径，install_sensing 会 warn。
+                    skill_shelf: self.skill_shelf.clone(),
                     // ⭐ 语言偏好（#859）。同样是 `None` = 测试路径。
                     preferences_root: self.preferences_root.clone(),
                     // ⭐ HUD 的 MCP 清单（issue #173）

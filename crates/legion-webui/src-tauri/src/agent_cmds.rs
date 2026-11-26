@@ -523,6 +523,14 @@ impl AgentService {
         // ⚠️ 由 `main.rs` 造、`setup` 里填窗口句柄（见 `doc_presenter` 的文件头：
         //    为什么是懒绑定）。这里只是**转手给 host**。
         docs: Arc<crate::doc_presenter::TauriDocPresenter>,
+        // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
+        // **唯一真相源**，由 `main.rs` 构造一次。
+        //
+        // ⚠️ 为什么不在这里算：内置根在 `resource_dir()` 里，而那是
+        //    tauri 的概念（`legion-core` 不许 import tauri）；而生态根虽然
+        //    core 能算（`agents_skills_root`），但一旦在这里算就又变成
+        //    「两个地方各拼一次」。壳里构造一次，这里和 `/` 面板都用它。
+        skill_shelf: legion_core::skill_shelf::SkillShelf,
     ) -> Result<Self, String> {
         // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
@@ -541,10 +549,10 @@ impl AgentService {
         // ⚠️ `data_root` 紧接着就被 move 进 `build_credential_source` 了 ——
         //    skills 根必须在它之前算好。
         //
-        // ⭐ 走 `skills_root_in` 而不是手拼 `data_root.join("skills")`：
-        //    路径布局只认 `paths.rs` 一处 —— 换根那天才不会漏掉这里
-        //    （漏了不报错：目录不存在 ⇒ 静默没有 skill）。
-        let skills_root = legion_core::paths::skills_root_in(&data_root);
+        // ⭐ skill 根（以及内置/生态根）**不在这里算** —— 见参数 `skill_shelf` 的注释。
+        //    以前这里调 `skills_root_in(&data_root)`，靠注释提醒「另一个消费者在
+        //    `skill_cmds` 里也得改」—— 加第三个根时发现那是四处拼接，
+        //    现在是 `legion_core::skill_shelf` 一处。
         // ⭐ **语言偏好**（#859）—— 要的也是 data 根（`preferences.json` 就在那一层）。
         //
         // ⚠️ 必须在 `build_credential_source(data_root)` **之前**拿走 ——
@@ -637,7 +645,7 @@ impl AgentService {
             // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `skills（43 本…）` 那段，
             //    agent 不知道有工具书可读，也不会去 `read`。**不报错**。
             //    （`install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。）
-            .with_skills_root(skills_root)
+            .with_skill_shelf(skill_shelf.clone())
             // ⭐ **语言偏好**（#859）—— 告诉 agent「用户的界面语言」。
             //
             // ⚠️ 漏掉这一行 ⇒ 感知块里没有 `language_fallback` 行，
@@ -655,18 +663,12 @@ impl AgentService {
                 Arc::clone(&docs) as Arc<dyn legion_core::document::DocPresenter>
             );
 
-        // ⭐⭐ **生态架**（#4）—— `~/.agents/skills`（`npx skills -g` 装的）。
+        // ⭐⭐ **生态架**（#4）`~/.agents/skills` —— **不在这里拼**。
         //
-        // ⚠️ 用 `match` 而不是链式调用：`agents_skills_root()` 返回 `Option`，
-        //    `None` = 取不到家目录。那种情况**不该**把整个 agent 造不出来 ——
-        //    没装 npx 的机器本来就是常态。
-        //
-        // ⚠️ 只能接在链尾（链尾在上面那行 `;`）—— 接中间会跟
-        //    `with_document_presenter`（2026-11-23 合 main 时）争同一个位置。
-        let host = match legion_core::paths::agents_skills_root() {
-            Some(eco) => host.with_agents_skills_root(eco),
-            None => host,
-        };
+        // 它已经在 `skill_shelf` 里了（`SkillShelf::from_home` 会去问
+        // `agents_skills_root()`，取不到家目录就不加那个槽）。
+        // 以前这一整段 match 自己和上面那行 `with_skills_root` 组成了一个
+        // 「两个根」的形状，而 `/` 面板另有一份；加内置根时发现是四处。
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         //
         // ⚠️ 先留一份 `Arc`：下面那个 `match` 会把 `chat_log_db` move 走，

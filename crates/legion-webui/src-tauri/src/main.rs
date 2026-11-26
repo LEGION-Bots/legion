@@ -43,6 +43,21 @@ struct PlatformState {
     /// ⚠️ 不用 `Roots::detect()` 每次现拿：那要读环境变量拼路径，
     /// 而 `list_mcp_servers` 是界面刷新时反复调的。
     roots: legion_core::Roots,
+    /// ⭐⭐ **skill 架子的唯一真相源**（2026-11-26 重构）—— 主根 / 内置 / 生态三组根。
+    ///
+    /// ## ⚠️ 为什么它在这里（而不是各处现算）
+    ///
+    /// 两个消费者：感知块（`agent_cmds` → `IdesAgentHost`）和 `/` 补全面板
+    /// （`skill_cmds::list_skills`）。前者以前在 `AgentService::new` 里拼，
+    /// 后者在本文件另一个模块里拼了一模一样的一段 —— 加第三个根（随包内置）
+    /// 时发现那是四处，而漏一处的后果是**静默的**。
+    ///
+    /// ⇒ `run()` 里构造一次，`list_skills` 和 `AgentService::new` 拿的是
+    /// **同一个值**（`SkillShelf` 是 `Clone`，克隆只是几个 `PathBuf`）。
+    ///
+    /// ⚠️ 内置根（`resource_dir()/skills`）只有壳能算，所以必须在这一层补进
+    /// `SkillShelf`（`from_home` 只管主根 + 生态根）。
+    skill_shelf: legion_core::skill_shelf::SkillShelf,
 }
 
 /// ⭐ **工作台工具的执行通道** —— `legion_core::WorkbenchCaller` 的 Tauri 侧实现。
@@ -2567,6 +2582,47 @@ fn main() {
     //    详见 `doc_presenter` 的文件头。
     let doc_presenter = Arc::new(doc_presenter::TauriDocPresenter::new());
 
+    // ⭐⭐ **skill 架子的唯一构造点**（2026-11-26 重构）
+    //
+    // ## ⚠️ 为什么只能在这里构造
+    //
+    // 三个根有两个来源：主根和生态根是 `legion_core::paths` 的事（纯路径），
+    // 而内置根在 `resource_dir()` 里 —— 那是 **tauri 的概念**，`legion-core`
+    // 不许 import tauri（铁律）。所以 core 能做两个、做不了第三个，
+    // 而「拼成一组」这个动作必须在两者都能看到的地方 —— 就是这里。
+    //
+    // ## ⚠️ 以前是四处拼接
+    //
+    // 感知装配、`/` 面板、两个 example 各拼了一遍 `vec![primary] + push(eco)`。
+    // 加内置根时数出来是四处，而漏掉任何一处的后果都是静默的
+    // （agent 看不见书 / 面板里搜不到，都不报错）。详见
+    // `legion_core::skill_shelf` 模块文档。
+    //
+    // ## ⚠️ `generate_context!()` 从下面 `.build(..)` 处**提前**到这里
+    //
+    // 为了拿 `package_info()` 算 `resource_dir()`。它只能调一次
+    // （它会把资源嵌进来），所以下面那个 `.build()` 改成接这个变量。
+    let app_ctx = tauri::generate_context!();
+    let skill_shelf = {
+        let shelf = legion_core::skill_shelf::SkillShelf::from_home(roots.skills());
+        // ⚠️ `.filter(is_dir)` 不是多余：`resource_dir()` 在 dev（exe 在
+        //    `target/debug/`）和打包后（`<程序目录>` / `Contents/Resources`）
+        //    的**路径不同但都成立** —— 靠 `is_dir` 判断「这一次有没有真资源」，
+        //    不靠 cfg(debug_assertions)。源码跑的 CLI / 测试没有这个目录，
+        //    那是常态（内置书架为空，不是错误）。
+        let builtin = tauri::utils::platform::resource_dir(
+            app_ctx.package_info(),
+            &tauri::utils::Env::default(),
+        )
+        .ok()
+        .map(|dir| dir.join("skills"))
+        .filter(|dir| dir.is_dir());
+        match builtin {
+            Some(dir) => shelf.with_builtin(dir),
+            None => shelf,
+        }
+    };
+
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
         Arc::clone(&mcp),
@@ -2581,6 +2637,8 @@ fn main() {
         roots.data().to_path_buf(),
         // ⭐ 文档展示口（HTML → 右栏）。Service 留一份，`setup` 靠它填窗口句柄。
         Arc::clone(&doc_presenter),
+        // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
+        skill_shelf.clone(),
     ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
@@ -2726,7 +2784,11 @@ fn main() {
         // ⚠️ 用上面那个 `mcp`（不是再造一个）—— agent 那边的 caller 和
         //    这里的命令必须操作**同一批**连接，否则「命令能列出 server、
         //    agent 调工具却找不到」（两个 manager 实例）。
-        .manage(PlatformState { mcp, roots })
+        .manage(PlatformState {
+            mcp,
+            roots,
+            skill_shelf,
+        })
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
         //    但**不让整个 app 起不来**（用户还能用别的功能，且能看到日志）。
@@ -2888,7 +2950,7 @@ fn main() {
             process_cmds::process_tail,
             process_cmds::stop_process
         ])
-        .build(tauri::generate_context!())
+        .build(app_ctx)
         .expect("error while building tauri application");
 
     // ⭐ **起本地 HTTP server**（给外部浏览器窗口供 viewer 页面 + 文件 API）。
