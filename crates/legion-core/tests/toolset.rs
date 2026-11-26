@@ -115,3 +115,43 @@ fn audit_description_says_what_ok_cannot_be_used_for() {
         "否认一个用法之后必须给出替代方案，不然读的人无所适从"
     );
 }
+
+/// ⭐⭐ **`legion_show` 的 desc 把「产物默认要展示」说出来**（2026-11-26）
+///
+/// # 守的是什么
+///
+/// 同一条规矩在 `guidance()` 里也有一份（`host_contract.rs` 的
+/// `prompt_tells_agent_to_show_artifacts_not_just_link`）—— 两份不是重复：
+/// guidance 是「每次会话都注入的整体纪律」，desc 是「这一行工具」；
+/// **agent 挑工具时看的是 desc，不会回头翻 guidance**。
+///
+/// # ⚠️ 为什么只查关键词、不抄全文
+///
+/// desc 有 200 字硬上限（`toolset_desc_rules.rs`），调措辞是常态。
+/// 抄全文 ⇒ 改一个字就双份维护，最后一定有人为了让它绿而放宽成 `contains("")`。
+/// 判据只锁「意思在不在」：① 这是**默认**动作 ② 别只贴路径。
+///
+/// # ⚠️ 这是字符串级断言，为什么可以
+///
+/// 一般反对「文件里出现过这个串」—— 同串多处、改别处照样绿。
+/// 这里不同：判的就是**一段面向 agent 的文案**，文案本身就是唯一交付物；
+/// 而且它被 200 字闸门夹着，不存在「加一段更长的把关键词遮掉」这种走法。
+#[test]
+fn legion_show_的_desc_说了产物默认要展示() {
+    let set = PlatformToolset::legion_default();
+    let t = set
+        .tools()
+        .iter()
+        .find(|t| t.name == "legion_show")
+        .expect("该有 legion_show");
+    let desc = t.description.as_deref().unwrap_or_default();
+
+    assert!(
+        desc.contains("默认交付动作"),
+        "desc 没写清「这是产物的默认交付动作」—— agent 会继续以为 show 只是可选项：{desc}"
+    );
+    assert!(
+        desc.contains("别只贴路径"),
+        "desc 没说「别只贴路径」—— 只给链接等于把「看」留在外面：{desc}"
+    );
+}

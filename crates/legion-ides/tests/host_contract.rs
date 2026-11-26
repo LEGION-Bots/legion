@@ -1307,6 +1307,76 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **告知 agent「产物要用 `legion_show` 交付，不是只贴路径」**
+    ///
+    /// # 守的是什么
+    ///
+    /// 上一条测试（`prompt_tells_agent_it_can_deliver_files_with_links`）教的是
+    /// 「用 `[名字](路径)` 给链接」—— 那在 2026-11-19 是对的：**当时 `legion_show`
+    /// 根本不能用**。html 那条路在真机上是整片白的（`about:srcdoc` 被导航守卫拦掉，#1052），
+    /// md 滚不动、字号比聊天大 19%（#1051），代码块跟面板同色、差 0（#1055）。
+    ///
+    /// ⇒ 那时候教 show 等于教人去撞一道白墙。**先修能力、再立纪律**，顺序不能反。
+    /// 四样都修好了，规矩才能立：**要看的东西先 show，链接是补充**。
+    ///
+    /// # ⚠️ 为什么判据是三分而不是「一律 show」
+    ///
+    /// 一刀切会造出两个新毛病：
+    ///
+    /// | 一刀切 | 后果 |
+    /// |---|---|
+    /// | 什么都 show | 探针 / 测试输出 / 日志也开窗口 —— 噪音，而且那些本来就该贴原文 |
+    /// | 图也 show | 聊天里 `![]()` 已经渲染出来了，再 show 一次是重复 |
+    ///
+    /// ⇒ 断言要同时锁住**该 show 的**和**不该 show 的**。只锁一边 = 只堵了一个口。
+    ///
+    /// # ⚠️ 段内不许有 ⚠️
+    ///
+    /// 那一条由上面 `prompt_tells_agent_it_can_deliver_files_with_links` 的 ⑥ 把守
+    /// （它的 `section` 是 `find("关于交付文件")` 到**末尾**）—— 这里不再写第二份。
+    #[test]
+    fn prompt_tells_agent_to_show_artifacts_not_just_link() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        let start = prompt.find("## 关于交付文件").expect("该有交付段");
+        let end = prompt
+            .find("## 关于回复末尾的反问")
+            .expect("该有反问段（交付段排在它前面）");
+        assert!(end > start, "交付段应在反问段之前：{start} .. {end}");
+        let section = &prompt[start..end];
+
+        // ① 能力本身：不点名 `legion_show`，agent 只会继续贴路径
+        assert!(
+            section.contains("legion_show"),
+            "交付段没点名 `legion_show` —— agent 只会继续贴路径：{section}"
+        );
+
+        // ② 关系得说清：链接是**补充**。
+        //
+        // ⚠️ 判据是「补充」+「替代」两个词**各自**存在，不是一个短语。
+        //    第一版想查 `"是补充，不是替代"` —— 而它中间夹着一个换行
+        //    （源码里是 `是补充，\n不是替代`），`contains` 直接假红。
+        assert!(
+            section.contains("补充") && section.contains("替代"),
+            "没说清「链接是补充、不是替代」—— agent 会拿链接当已经交付了：{section}"
+        );
+
+        // ③ 反向：不该 show 的那一半。
+        //
+        //    只锁「要 show」会让探针 / 测试输出 / 日志也各开一个窗口。
+        assert!(
+            section.contains("证据"),
+            "没排除「证据」这一档 —— agent 会把探针/测试输出/日志也 show 一遍：{section}"
+        );
+
+        // ④ `legion_browser` 是最像替代品的那个错解：它**真有窗口**，但默认无头。
+        //    不说清这一条，agent 会用无头浏览器「交付」完就以为用户看见了。
+        assert!(
+            section.contains("legion_browser"),
+            "没说清「无头浏览器顶替不了」—— agent 会用它「交付」完就以为用户看到了：{section}"
+        );
+    }
+
     /// ⭐⭐ **告知 agent 「末尾选项可以写成可点按钮」**（#157）
     ///
     /// # 守的是什么
