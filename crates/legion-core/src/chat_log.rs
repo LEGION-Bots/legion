@@ -3001,9 +3001,13 @@ pub fn shrink_images(db: &Db) -> Result<ImageShrinkStats, DbError> {
 ///
 /// 返回 `None` = 被 [`IMAGE_WEBP_ENV`] 关掉了。
 ///
-/// ⚠️ 真库 481 张全量 **0.6 秒**（`image` crate 是纯 Rust，比 libwebp 快两个数量级）
+/// ⚠️ 真库 481 张全量实测 **2.2～2.7 秒**（首跑）/ **0.1～0.2 秒**（稳态：没东西可转时只扫一遍）
+///    （`image` crate 是纯 Rust，比 libwebp 快两个数量级）
 ///    ⇒ 阻塞在启动路径上可以接受，不需要后台线程。
 ///    换成 libwebp 求那 60.4% 的话，这一步会变成 9 分钟 —— **那时就必须挪到后台**。
+///
+/// ⚠️ 早先这里写的「0.6 秒」**复现不出来**（2026-11-26 release 构建在真库副本上
+///    多次实测：2.26 / 2.67 秒，独立复核 2.27 秒），已作废。结论（阻塞可接受）不变。
 pub fn shrink_images_on_startup(db: &Db) -> Result<Option<ImageShrinkStats>, DbError> {
     if !image_webp_enabled() {
         return Ok(None);
@@ -7059,6 +7063,156 @@ mod tool_ttl_tests {
                 "turn {i} 的图串到别的消息上了（期望 blue={want_c}，实际={}）",
                 px[idx + 2]
             );
+        }
+    }
+
+    /// 造一轮里**多条**带图消息的 turn（每条一张不同颜色的图）。
+    ///
+    /// `turn_with_image` 只能造单条 —— 而真库每轮 39 条消息。
+    fn turn_with_images(id: &str, urls: &[String]) -> ChatTurn {
+        let mut t = turn_with_image(id, &urls[0]);
+        t.messages = urls
+            .iter()
+            .enumerate()
+            .map(|(i, u)| ChatMessage {
+                role: ChatRole::User,
+                origin: None,
+                content: format!("看图 {i}"),
+                parts: vec![crate::domain::chat::ChatPart::Image { url: u.clone() }],
+                reasoning: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+            })
+            .collect();
+        t
+    }
+
+    /// ⭐⭐ 末尾有一条「转完变大」的行时，`shrink_images` 必须仍然**终止**。
+    ///
+    /// # 这条盯的是什么
+    ///
+    /// 游标如果只在「写成功」时才前进，末尾那条永远写不成功的行会让游标原地不动
+    /// ⇒ 每一轮重新捞到同一批 ⇒ **启动时死循环**。
+    ///
+    /// # 为什么它必须真跑一次
+    ///
+    /// 2026-11-26 实测：把 `cursor = ...` 挪进 `if st.messages_touched > 0` 之后，
+    /// 现有 8 条 `shrink_*` 测试**全绿** —— 因为夹具里没有一条「不写库」的行排在末尾。
+    /// 真库今天不触发（2 张跳过的不在末尾），但「末尾一条小截图」就够。
+    ///
+    /// # 为什么要线程 + 超时
+    ///
+    /// 死循环的失败形态是「不返回」，不是「返回错值」。没有超时的话，
+    /// 这条测试本身就变成挂死的那一个 —— 判据必须能把「不返回」表达成红色。
+    #[test]
+    fn shrink_images_terminates_when_last_row_is_skipped() {
+        let db = std::sync::Arc::new(db());
+
+        // 8 条能转的，最后一条「转完变大」—— 它永远不会被写。
+        for i in 0..8u8 {
+            let mut t = turn_with_image(&format!("t-ok-{i}"), &png_url_with(40 + i * 20));
+            t.started_at = format!("2026-11-20T10:0{i}:00Z");
+            append_turn(&db, &t).unwrap();
+        }
+        let mut last = turn_with_image("t-last-grow", &growing_png_url());
+        last.started_at = "2026-11-20T11:00:00Z".into();
+        append_turn(&db, &last).unwrap();
+
+        // ⭐ 前提自检：末尾那条确实会被「跳过」，不是转成更小。
+        //    不然这条测试测不到死循环条件 —— 那就该炸，而不是静静变绿。
+        let (_, probe) = shrink_parts(&format!(
+            r#"[{{"type":"image","url":"{}"}}]"#,
+            growing_png_url()
+        ));
+        assert_eq!(
+            probe.images_skipped_bigger, 1,
+            "前提失效：末尾那条不再是「转完变大」，测不到死循环：{probe:?}"
+        );
+
+        let db2 = std::sync::Arc::clone(&db);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = shrink_images(&db2);
+            let _ = tx.send(r.map(|s| s.messages_touched));
+        });
+
+        match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok(Ok(touched)) => assert_eq!(touched, 8, "8 条该转的都得转（末尾那条跳过不算）"),
+            Ok(Err(e)) => panic!("shrink_images 报错：{e}"),
+            Err(_) => panic!(
+                "❌ shrink_images 20 秒没返回 —— 末尾那条「转完变大」的行让游标原地不动，\
+                 死循环了。游标必须**无条件**前进，不能只在写成功时前进。"
+            ),
+        }
+    }
+
+    /// ⭐⭐ 一轮里有多条带图消息时，分页不能跳行。
+    ///
+    /// # 这条盯的是什么
+    ///
+    /// 查询用 `(turn_seq, seq) > cursor` 做 row-value 比较，那么 `ORDER BY` 必须是
+    /// `turn_seq, seq` —— 两者字典序一致。换成 `ORDER BY seq, turn_seq` 之后，
+    /// 游标位置与排序顺序不一致 ⇒ **静默少转**（不报错，就是有几张永远轮不到）。
+    ///
+    /// # 为什么现有测试守不住
+    ///
+    /// `shrink_images_follows_composite_primary_key` 是 3 轮 × 1 条（全 seq=0），
+    /// 一批就捞完，永远不翻页。2026-11-26 实测：换序后现有 8 条 `shrink_*` 全绿，
+    /// 而这条会红。真库每轮 39 条消息。
+    #[test]
+    fn shrink_images_pages_when_a_turn_has_many_messages() {
+        let db = db();
+        const PER_TURN: u8 = 15;
+
+        // 2 轮 × 15 条 = 30 条 > IMG_BATCH ⇒ 必然翻页，且跨轮。
+        for t in 0..2u8 {
+            let urls: Vec<String> = (0..PER_TURN).map(|i| png_url_with(8 + i * 8 + t)).collect();
+            let mut turn = turn_with_images(&format!("t-many-{t}"), &urls);
+            turn.started_at = format!("2026-11-20T1{t}:00:00Z");
+            append_turn(&db, &turn).unwrap();
+        }
+
+        // ⭐ 前提自检：夹具必须真的是「一轮多条 + 多轮 + 跨批」。
+        //    只断言 `total > IMG_BATCH` 不够强 —— 它分不出「一轮 30 条」和「30 轮各一条」，
+        //    而后者根本不验「轮内多条」。三个数一起钉（取自 er 在 #1088 评论 20446 的建议）。
+        let (msgs, turns, max_seq): (i64, i64, i64) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*), COUNT(DISTINCT turn_seq), MAX(seq) FROM chat_message \
+                      WHERE role = 'user' AND parts LIKE '%data:image/png;base64,%'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            (msgs, turns, max_seq),
+            (30, 2, (PER_TURN - 1) as i64),
+            "前提失效：夹具不是「一轮多条消息 + 多轮」（IMG_BATCH={IMG_BATCH}）"
+        );
+        let total = msgs;
+
+        let st = shrink_images(&db).unwrap();
+        assert_eq!(
+            st.images_converted, total as usize,
+            "一共 {total} 条，只转了 {} —— 翻页跳行了（ORDER BY 与 row-value 游标的字典序不一致？）",
+            st.images_converted
+        );
+
+        // 每一条都必须转成 webp —— 漏一行就是「有几张永远轮不到」。
+        for t in 0..2u8 {
+            let got = get_turn(&db, &format!("t-many-{t}")).unwrap().unwrap();
+            assert_eq!(got.messages.len(), PER_TURN as usize, "t{t} 的消息条数变了");
+            for (i, m) in got.messages.iter().enumerate() {
+                let url = match &m.parts[0] {
+                    crate::domain::chat::ChatPart::Image { url } => url.clone(),
+                    _ => panic!("t{t} 第 {i} 条不是图片"),
+                };
+                assert!(
+                    url.starts_with("data:image/webp;base64,"),
+                    "t{t} 第 {i} 条没转成 webp —— 翻页把它漏掉了"
+                );
+            }
         }
     }
 }

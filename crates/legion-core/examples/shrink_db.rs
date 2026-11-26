@@ -20,6 +20,33 @@
 use legion_core::chat_log;
 use legion_core::db::Db;
 
+/// 从 parts JSON 里按出现顺序抽出所有 data URL。
+///
+/// ⚠️ 不能只 `.contains("data:image/webp")` —— 一条消息里可能有**多张**图，
+/// 那样比的是“存在性”，不是“这一张还是那一张”。
+fn image_urls(parts: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = parts;
+    while let Some(i) = rest.find("data:image/") {
+        let s = &rest[i..];
+        let end = s.find('"').unwrap_or(s.len());
+        out.push(s[..end].to_string());
+        rest = &s[end..];
+    }
+    out
+}
+
+/// 解成 (宽, 高, RGBA)。**解不开返回 None** ——
+/// 探针必须能区分「解不开」和「像素相同」，否则坏数据会伪装成无损。
+fn decode_rgba(url: &str) -> Option<(u32, u32, Vec<u8>)> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let i = url.find(";base64,")?;
+    let raw = STANDARD.decode(&url[i + ";base64,".len()..]).ok()?;
+    let img = image::load_from_memory(&raw).ok()?;
+    let rgba = img.to_rgba8();
+    Some((rgba.width(), rgba.height(), rgba.as_raw().clone()))
+}
+
 fn stat(db: &Db) -> (i64, i64, i64, i64) {
     // (消息行数, parts 总字节, png 图数, webp 图数)
     db.with(|c| {
@@ -72,28 +99,33 @@ fn main() {
         panic!("没有 png 可转 —— 探针可能坏了");
     }
 
-    // 抽一张原图存指纹，跑完比对
+    // 抽样：跑前存下 8 条的 (turn_seq, seq, parts)，跑完逐条**真解码**比对像素。
+    //
     // ⚠️ 必须按 (turn_seq, seq) 取 —— seq 只是轮内序号，单列不唯一
-    let (sample_turn, sample_seq): (i64, i64) = db
+    // ⚠️ 2026-11-26 修正：原来只抽 1 条、且**从头到尾没解码**，
+    //    末了拿 `!was_png || now_webp || now_png`（恒真）当“像素守恒”报 PASS。
+    //    那不是自证无损，那条判据红不了。现在改成真解码逐字节比。
+    let samples: Vec<(i64, i64, String)> = db
         .with(|c| {
-            Ok(c.query_row(
-                "SELECT turn_seq, seq FROM chat_message \
+            let mut st = c.prepare(
+                "SELECT turn_seq, seq, parts FROM chat_message \
                  WHERE parts LIKE '%data:image/png;base64,%' \
-                 ORDER BY turn_seq, seq LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?)
+                 ORDER BY turn_seq, seq LIMIT 8",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .expect("取样本失败");
-    let before_parts: String = db
-        .with(|c| {
-            Ok(c.query_row(
-                "SELECT parts FROM chat_message WHERE turn_seq = ?1 AND seq = ?2",
-                [sample_turn, sample_seq],
-                |r| r.get(0),
-            )?)
-        })
-        .expect("取样本 parts 失败");
+    if samples.is_empty() {
+        // 探针自检：一条样本都抽不到，“像素守恒”就是空转。
+        println!("  [FAIL] 库里一条 png 都抽不到 —— 探针什么都没测到");
+        println!("  结论：判据不过，不许当成功");
+        std::process::exit(1);
+    }
+    println!(
+        "\n抽样 {} 条（跑前存原图，跑后真解码比对像素）",
+        samples.len()
+    );
 
     // ⚠️ 走**真实启动路径** `shrink_images_on_startup`（含 LEGION_IMAGE_WEBP 开关），
     //    不直接调 `shrink_images` —— 否则验的不是产品实际跑的那条路。
@@ -178,16 +210,47 @@ fn main() {
         st2.messages_touched, st2.images_converted, st2.images_skipped_bigger, st2.images_failed
     );
 
-    // ④ 像素守恒：同一个 seq，跑前跑后各解一次
-    let after_parts: String = db
-        .with(|c| {
-            Ok(c.query_row(
-                "SELECT parts FROM chat_message WHERE turn_seq = ?1 AND seq = ?2",
-                [sample_turn, sample_seq],
-                |r| r.get(0),
-            )?)
-        })
-        .expect("取样本 parts 失败");
+    // ④ 像素守恒：跑前跑后逐条**真解码**，逐字节比 RGBA。
+    let mut cmp_total = 0usize;
+    let mut cmp_same = 0usize;
+    let mut cmp_fail: Vec<String> = Vec::new();
+    for (t, s, before_parts) in &samples {
+        let after_parts: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT parts FROM chat_message WHERE turn_seq = ?1 AND seq = ?2",
+                    [t, s],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("取样本 parts 失败");
+
+        let before_urls = image_urls(before_parts);
+        let after_urls = image_urls(&after_parts);
+        if before_urls.len() != after_urls.len() {
+            cmp_fail.push(format!(
+                "({t},{s}) 图片张数 {} → {}（有图被弄丢了）",
+                before_urls.len(),
+                after_urls.len()
+            ));
+            continue;
+        }
+        for (k, (bu, au)) in before_urls.iter().zip(after_urls.iter()).enumerate() {
+            cmp_total += 1;
+            match (decode_rgba(bu), decode_rgba(au)) {
+                (Some((w0, h0, p0)), Some((w1, h1, p1))) => {
+                    if w0 == w1 && h0 == h1 && p0 == p1 {
+                        cmp_same += 1;
+                    } else {
+                        cmp_fail.push(format!(
+                            "({t},{s}) 第 {k} 张像素变了（{w0}x{h0} → {w1}x{h1}）"
+                        ));
+                    }
+                }
+                _ => cmp_fail.push(format!("({t},{s}) 第 {k} 张解不开")),
+            }
+        }
+    }
 
     println!("\n===== 判据 =====");
     let mut ok = true;
@@ -205,11 +268,35 @@ fn main() {
         rows0 == rows1 && rows1 == rows2,
         format!("{rows0} → {rows1} → {rows2}"),
     );
+    // ⚠️ 下面几条是**增量判据**：只在「这次真转了东西」时适用。
+    //
+    // 适用条件取自**运行事实** `images_converted`（这次转了几张），
+    // 不取“库里还有没有 png”——后者永远是 2（那两张转完变大的永远留着），
+    // 恒为真 ⇒ 在已经转过的库上恒报 FAIL，**假红跟真红分不开就是零分辨力**。
+    //
+    // 也不能取 bytes/png/webp 的变化作条件 —— 那是要判定的结论，拿它当条件就是循环论证。
+    let converted_something = st.images_converted > 0;
+    let mut skipped: usize = 0;
+
+    // 这条恒适用：不管转没转，一个字节都不许变大。
     ok &= check(
-        "parts 总字节下降",
-        bytes1 < bytes0,
-        format!("{bytes0} → {bytes1}（省 {}）", bytes0 - bytes1),
+        "parts 总字节不许变大",
+        bytes1 <= bytes0,
+        format!("{bytes0} → {bytes1}"),
     );
+
+    if converted_something {
+        ok &= check(
+            "parts 总字节下降",
+            bytes1 < bytes0,
+            format!("{bytes0} → {bytes1}（省 {}）", bytes0 - bytes1),
+        );
+    } else {
+        skipped += 1;
+        println!(
+            "  [SKIP] parts 总字节下降：这次一张都没转（converted=0），增量判据不适用（取上面那条「不许变大」）"
+        );
+    }
     // ⚠️ 判据不能用 `is_empty()` —— 那 2 张「转完变大」的图永远是 png，
     //    每次都会重新判一遍并补一笔 skipped_bigger（正常现象，不是改动）。
     ok &= check(
@@ -225,25 +312,43 @@ fn main() {
         bytes2 == bytes1,
         format!("{bytes1} → {bytes2}"),
     );
-    ok &= check("png 消息减少", png1 < png0, format!("{png0} → {png1}"));
-    ok &= check("webp 消息增加", webp1 > webp0, format!("{webp0} → {webp1}"));
+    if converted_something {
+        ok &= check("png 消息减少", png1 < png0, format!("{png0} → {png1}"));
+        ok &= check("webp 消息增加", webp1 > webp0, format!("{webp0} → {webp1}"));
+    } else {
+        skipped += 2;
+        println!(
+            "  [SKIP] png 减少 / webp 增加：converted=0 时的正常状态（png {png0}→{png1}，webp {webp0}→{webp1}）"
+        );
+    }
 
-    // 样本：跑前是 png，跑后应该是 webp（除非它正好是被跳过的那张）
-    let was_png = before_parts.contains("data:image/png;base64,");
-    let now_webp = after_parts.contains("data:image/webp;base64,");
-    let now_png = after_parts.contains("data:image/png;base64,");
     ok &= check(
-        "样本前缀变了或原样留着",
-        !was_png || now_webp || now_png,
-        format!("was_png={was_png} now_webp={now_webp} now_png={now_png}"),
+        "抽样像素守恒（真解码）",
+        cmp_fail.is_empty() && cmp_total > 0 && cmp_same == cmp_total,
+        format!(
+            "{cmp_same}/{cmp_total} 张逐字节相同，不符 {}",
+            cmp_fail.len()
+        ),
     );
+    for f in &cmp_fail {
+        println!("     ✗ {f}");
+    }
+
+    if skipped > 0 {
+        println!(
+            "\n⚠️ {skipped} 条增量判据**不适用**（这份副本已经转过）—— 本次只验了幂等与像素守恒。"
+        );
+        println!("   要验增量请用还没转换过的副本。这不是失败，也不能当「全部验过」。");
+    }
 
     println!(
         "\n结论：{}",
-        if ok {
-            "全部通过"
-        } else {
+        if !ok {
             "有判据没过，不许当成功"
+        } else if skipped > 0 {
+            "通过的范围内全部通过（有判据不适用，见上）"
+        } else {
+            "全部通过"
         }
     );
     if !ok {
