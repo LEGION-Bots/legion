@@ -220,8 +220,22 @@ jobs:
               catch { Write-Output "cleanup skipped: $($_.FullName) -- $($_.Exception.Message)" }
             }
 
-          # 与本机 `scripts/build-windows.sh` **同一条命令**。
+          # ⚠️⚠️ 这是**抄**自本机 `scripts/build-windows.sh` 的命令，不是调用它。
+          #
+          #    抄一遍就会漂，而且真漂了 —— 2026-11-26 实测（v0.5.3 发完第二天）：
+          #    ① `--features byok` 只有脚本有 ⇒ CI 出的包 `BYOK_ENABLED = false`，
+          #       用户配了 `providers.toml` 但模型选择器里什么都没有。而同一个
+          #       版本号用本机脚本打又是开的 —— 同版本两种行为，最难查。
+          #       （根因：阿呆 11-18 的 f0159bc 只改了脚本，这里一个字没动。）
+          #    ② `DGC_BASE_URL` 校验强度不同（这里比脚本严，无害，不修）。
+          #
+          #    ⇒ 两边一致性由 `scripts/check-build-parity.sh` 在 `ci.yaml` 里拦。
+          #    改这里必须同步改脚本，反之亦然 —— 闸门会告诉你。
+          #
           # `--bundles msi`：legion 只出 msi（煊拍板 2026-11-16，版本号只用标准增量）。
+          # `--features byok`：`legion-webui` 和 `legion-core` 两个 Cargo.toml 都是
+          #    `default = []` ⇒ feature 只可能来自命令行。漏了就**静默**
+          #    变成 byok 关闭的包（不报错、不警告，装完才发现功能不见）。
           # `--config` 清空 beforeBuildCommand：前端上一步已经构建过，再跑一次纯浪费。
           cd crates/legion-webui
           $tauriJs = Join-Path (Get-Location).Path "node_modules\@tauri-apps\cli\tauri.js"
@@ -229,7 +243,7 @@ jobs:
             Write-Output "❌ 找不到 $tauriJs"
             exit 1
           }
-          node $tauriJs build --bundles msi --config '{\"build\":{\"beforeBuildCommand\":\"\"}}'
+          node $tauriJs build --bundles msi --features byok --config '{\"build\":{\"beforeBuildCommand\":\"\"}}'
           if ($LASTEXITCODE -ne 0) {
             Write-Output "❌ tauri build 失败（exit $LASTEXITCODE）"
             exit 1
