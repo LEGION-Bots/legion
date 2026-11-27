@@ -282,9 +282,14 @@
   ⚠️ **也别按 IP 子串数条目** —— `192.168.0.16` 会把 `ssh@192.168.0.16:22/*` 那几条 SSH key 一起算进来。按 **protocol + host:port** 精确匹配；SSH key 是另一条通道，不混算
   自测（只读，别让 password 进 stdout）：`git config --get-all credential.helper` / `Select-String '<host>' $env:USERPROFILE\.git-credentials` / `cmdkey /list | Select-String 'git:http://<host>'`
 - ⛔ **PR / issue / CI 状态只走 `gitea-mcp`** —— 不用 curl、不自己拼 API URL、不写包装器脚本
+  **先挂上再说话**：`legion_mcp action=attach id=<你的 id>.gitea`。没挂不等于平台没有 —— 实测 11 个 agent 里 **10 个是 0 attach 起步**（那就是「手里没工具」的真原因）
   **MCP 缺能力 ⇒ 开 issue 补工具，别在自己工作区补。** 「通道不给，人就会自己造」—— 这是机理，不是道德
-- ⛔ **API token 各用自己 profile 里的 `secrets/gitea_access_token`** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
-  判据：`secrets/gitea_access_token` 这个**路径字符串**在**工作区可执行文件**里出现次数 = **0**（它一出现，说明脚本在自己读 token 造通道 —— 那正是纪律 3 要杀的形状，这条给它一个可数的入口）
+- ⛔ **API token 各用自己 profile 里的 secret** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
+  ⚠️ **文件名别写死**：11 家里 **9 家用 `gitea_access_token`、2 家用 `gitea_token`**（`hemo` / `paxc`）。锚死一个名字，那两家从出生就是 0 —— 实测报出来是「0 处 / 127 个脚本」，**绿得很好看，因为分母挺大**
+  判据两条，都要跑，且**都要先证明它会红**（造样本 → 1 → 删回 0，不动过手脚就别信它的 0）：
+  ① **形状**（主）：`Invoke-RestMethod|Invoke-WebRequest|curl |urllib|requests\.` 在**脚本**里的命中数 —— 只收 `.ps1/.sh/.py/.cmd/.bat`，**不收 `.js/.ts/.mjs/.cjs`**（打包产物里 `api/v1` 满街都是，纯噪声）。再加一层 `-Method (POST|PUT|PATCH|DELETE)` 筛「会写」的那批，会写的没得辩
+  ② **入口**（辅）：`secrets[/\\]` 这个**目录**锚在脚本里的命中数 —— 抓「准备去读 token」这一步，不管它读的是哪个文件名
+  ⚠️ **回执报三栏**：命中数 / 脚本数 / 判据会不会红。只写「0 处 / 0 个脚本」分不开「干净」和「空转」
   ⚠️ 别拿「40 位 hex 字面值」当判据 —— git commit sha 也是 40 位 hex，假阳性满天飞。看到可疑长串只能当线索，人工读上下文
   ⚠️ 也别把 token 真值读进命令行去 grep —— 它会进 audit 流水，等于换个地方泄漏
   ⚠️ **每个 agent 一个 Gitea 账号是设计，不是违规** —— 现库 11 个 agent 各有账号（`leevirs` 是 id=27、非管理员），审计靠它追到「谁写的」。要禁的是 **token 落盘**，不是账号分离（#1128 原先写的「不给自己开 Gitea 账号」与现实冲突：走 `gitea-mcp` 就必须有账号和 token，那句恒红，已删）
