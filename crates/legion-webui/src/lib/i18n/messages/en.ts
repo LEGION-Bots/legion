@@ -1308,8 +1308,6 @@ export const en: Messages = {
 
     removeServer: "Remove",
     addServer: "Add server",
-    toolBoundary:
-      "To expose fewer tools from a server, add `exclude = [\"*_delete\"]` to its toml — it applies to every agent, a hard boundary, not just hidden.",
 
     // ── Discover sidebar (#473 / 2026-11-21) ──
     /**

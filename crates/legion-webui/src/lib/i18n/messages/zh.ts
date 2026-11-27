@@ -1825,9 +1825,6 @@ export const zh = {
 
     removeServer: "删除",
     addServer: "添加服务器",
-    /** 工具过滤的**唯一**入口：toml 里写 exclude（core 真过滤）—— ⚠️ 不能写成「只是不显示」 */
-    toolBoundary:
-      "想少给一些工具：在这个 server 的 toml 里加一行 `exclude = [\"*_delete\"]`，对所有 agent 生效 —— 这是硬边界，不是「只是不显示」。",
 
     // ── 发现页侧栏（#473 / 2026-11-21）──
     /**
