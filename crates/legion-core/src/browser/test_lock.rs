@@ -47,7 +47,7 @@
 //!
 //! # 用法
 //!
-//! ```rust,ignore
+//! ```text
 //! // 同步测试
 //! let _lock = legion_core::browser::test_lock::acquire_blocking();
 //!

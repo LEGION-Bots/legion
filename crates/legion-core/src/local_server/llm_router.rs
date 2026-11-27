@@ -39,7 +39,7 @@
 //!
 //! 第一版用的是「官方姿势」：
 //!
-//! ```ignore
+//! ```text
 //! let reader = res.body_mut().as_reader();      // 惰性，看着很对
 //! let resp = Response::new(status, .., reader, None, None);
 //! req.respond(resp);                            // ❌ 全部攒完才吐
@@ -56,7 +56,7 @@
 //!
 //! `Response::write_back` 里是：
 //!
-//! ```ignore
+//! ```text
 //! let mut writer = Encoder::new(writer);
 //! io::copy(&mut reader, &mut writer)?;   // ← 不 flush
 //! ```
@@ -69,7 +69,7 @@
 //!
 //! `Request::into_writer()` 给一个 `Box<dyn Write + Send>`，**自己控制 flush**：
 //!
-//! ```ignore
+//! ```text
 //! let mut w = req.into_writer();
 //! w.write_all(head)?; w.flush()?;
 //! loop { w.write_all(chunk_frame)?; w.flush()?; }   // ← 每块都 flush
@@ -253,7 +253,7 @@ impl LlmUpstream {
     ///
     /// 以前 `main.rs` 是这么写的：
     ///
-    /// ```ignore
+    /// ```text
     /// let sources = resolve_sources();       // dgc 要登录才拿得到
     /// match sources.split_first() {
     ///     None => None,                       // ← 首次安装的用户必然走这条

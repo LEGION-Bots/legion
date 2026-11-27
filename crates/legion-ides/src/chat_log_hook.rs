@@ -97,7 +97,7 @@ impl ChatLogHook {
     ///
     /// # 用法
     ///
-    /// ```ignore
+    /// ```text
     /// let (start, end) = ChatLogHook::pair(db, agent_id);
     /// agent.hooks().add(Arc::new(start));   // Stage::TurnStart
     /// agent.hooks().add(Arc::new(end));     // Stage::TurnEnd

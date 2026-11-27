@@ -455,7 +455,7 @@ pub struct TakenOutput {
     ///
     /// 以前调用方（`process_tools::process_output`）是这么写的：
     ///
-    /// ```ignore
+    /// ```text
     /// let row = processes::get(&id)?;        // ← 快照 ①
     /// let taken = processes::take_output(&id)?;  // ← 快照 ②（中间 reconcile 过一次）
     /// // 信封里 status 来自 ①、outputComplete 来自 ②

@@ -487,7 +487,7 @@ pub trait WorkbenchCaller: Send + Sync {
 ///
 /// [`AgentHost`] 的 `submit` 签名是：
 ///
-/// ```rust,ignore
+/// ```text
 /// fn submit(&self, handle: &Self::Handle, input: impl Into<Input>) -> Result<(), HostError>;
 /// ```
 ///
