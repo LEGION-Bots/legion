@@ -214,14 +214,32 @@ describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", (
  * ⇒ **换背景做了、纸面感没做**，而两者在代码里只差一条
  * `padding` —— 所以它必须在这里被钉住，不能只活在注释里。
  *
- * ## 判据是「四边都 > 0」，不是「等于 14」
+ * ## 判据是「四边都 > 0」，不是「等于 14」 * ## 判据是「四边都 > 0」，不是「等于 12」
  *
- * 14 是设计值（详见 `DocApp.svelte` 里那条注释），但这里不钉具体数字：
+ * 具体值属设计（详见 `DocApp.svelte` 里那条注释），但这里不钉数字：
  * 调宽度不该连测试一起改（那会让测试变成「改完顺手改」的东西）。
  * 钉的是**性质**：四边都得留出底色，否则阴影被裁、纸浮不起来。
+ *
+ * ## ⚠️ 为什么得认 `var(--sp-N)`
+ *
+ * 第一版只认 `\d+px`，而真正合规矩的写法是 `var(--sp-4) var(--sp-3) var(--sp-6)`
+ * （`check:tokens` 的间距闸门要求新代码走阶梯）。写死 px 会红 frontend 四闸门 ——
+ * 尺子要是只认 px，就会把**正确的写法**判成格式错，那是假红。
+ *
+ * 所以阶梯值从 `app.css` 读（那是唯一真相源，不在这里抄第二份）。
  */
 describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
-  /** 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到别的写法就报错，不静默过。 */
+  /** 从 `app.css` 读 `--sp-*` 的值。读到空 = 阶梯表没了，下面会红。 */
+  function spacingLadder(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const line of appCss.split("\n")) {
+      const m = line.match(/(--sp-[a-z0-9]+):\s*(\d+)px/);
+      if (m) out.set(m[1], Number(m[2]));
+    }
+    return out;
+  }
+
+  /** 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到不认识的写法就报错，不静默过。 */
   function paddingSides(block: string): Record<string, number> {
     const decl = block
       .split("\n")
@@ -230,17 +248,22 @@ describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
     expect(decl, "`.stage[data-paper=\"1\"]` 里没有 `padding` ⇒ 纸会贴边").toBeDefined();
     const raw = (decl as string).replace("padding:", "").replace(";", "").trim().split(/\s+/);
     expect([1, 2, 3, 4], `padding 简写只有 1~4 个值，读到的是 ${JSON.stringify(raw)}`).toContain(raw.length);
+    const ladder = spacingLadder();
+    /**
+     * `0` / `0px` ⇒ 0（真正的问题值）；纯 px ⇒ 字面量（能算，但`check:tokens` 会拦）；
+     * `var(--sp-N)` ⇒ 去阶梯表里查。其它一律报错：不猜。
+     */
     const px = raw.map((v) => {
-      /**
-       * ⚠️ `0` 是合法值（本仓样式规范里唯一的非阶梯值）—— **不能当格式错**。
-       *
-       * 第一版只写了 `/^\d+px$/`，注入 `padding: 0 14px 60px` 时红在
-       * 「只认 px，读到 `0`」：**红了，但红在错的地方** —— 真正的问题是
-       * 「顶边没留边」，却被报成「写法不合规」。那种红会把人引去改格式，
-       * 而不是改值。（自己踩到：负向验证 ② 第一轮就红在这个错位上。）
-       */
-      expect(v, `只认 px 或 0，读到 \`${v}\``).toMatch(/^(\d+px|0)$/);
-      return v === "0" ? 0 : Number(v.replace("px", ""));
+      if (v === "0" || v === "0px") return 0;
+      const lit = v.match(/^(\d+)px$/);
+      if (lit) return Number(lit[1]);
+      const tok = v.match(/^var\((--sp-[a-z0-9]+)\)$/);
+      if (tok) {
+        const n = ladder.get(tok[1]);
+        expect(n, `\`${tok[1]}\` 不在阶梯表里（拼错，或者阶梯表没读到）`).toBeDefined();
+        return n as number;
+      }
+      throw new Error(`不认识的 padding 分量 \`${v}\`：只认 0 / px / var(--sp-N)`);
     });
     const [t, r = t, b = t, l = r] = px;
     return { top: t, right: r, bottom: b, left: l };
