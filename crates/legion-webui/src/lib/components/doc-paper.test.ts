@@ -91,22 +91,29 @@ describe("前提 —— 源码真的读到了（否则下面全是假绿）", ()
   });
 });
 
-describe("① 版心 640（#1023：中文行宽重算）", () => {
-  it("⭐ `.md` 的 max-width 是 640px", () => {
+describe("① 纸宽跟容器走（#1023 用户验收：「md这个页面宽度被定死了」）", () => {
+  it("⭐ `.md` 不设固定版心 —— 横向留白全交给 `.stage` 的 padding", () => {
     const block = ruleBlock(mdSrc, ".md");
     expect(block).not.toBeNull();
-    expect(block).toContain("max-width: 640px;");
+    // ⚠️ 判据是「这个属性不存在」，不是「不等于某个值」：
+    //    断 `not.toContain("640px")` 的话，改成 820px 就绕过去了。
+    //    宽栏下重新出现「一张又窄又飘的纸」正是这个属性回来导致的。
+    expect(block).not.toContain("max-width");
+    // 横向 margin 也必须是 0：`auto` 会再造一份横向留白，
+    // 跟 `.stage` 的 padding 各管一半 —— 调一个另一个不跟。
+    expect(block).toContain("margin: var(--sp-4) 0;");
   });
 
-  it("⚠️ 820px **一处都不许留**（含注释；它是英文 80 字符尺度，中文会一行 55 字）", () => {
-    // 剔注释后整个文件都不该出现 820px —— 注释里的也算（说明文档没跟上）
-    expect(mdSrc).not.toContain("820px");
-  });
-
-  it("纯文本那档跟 md 对齐到同一个宽度（两档都是「一页文本」）", () => {
+  it("纯文本那档跟 md 同形：也不设固定版心", () => {
     const block = ruleBlock(txtSrc, ".wrap pre");
     expect(block).not.toBeNull();
-    expect(block).toContain("max-width: 640px;");
+    expect(block).not.toContain("max-width");
+  });
+
+  it("⚠️ 已取消的固定版心一处都不许留（注释里也算 —— 留了说明文档没跟上）", () => {
+    expect(mdSrc).not.toContain("max-width: 640px");
+    expect(txtSrc).not.toContain("max-width: 640px");
+    expect(mdSrc).not.toContain("820px");
   });
 });
 
@@ -207,14 +214,14 @@ describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", (
  * ## 这一条是补一个真的漏掉的验收
  *
  * 2026-11-27 第一版交付（#1103）只做了「`--doc-bg` 托底 + 纸铺 `--doc-sheet`」，
- * 验收时发现**纸贴着栏边**：纸宽是 `max-width: 640px` + `margin: … auto`，
+ * 验收时发现**纸贴着栏边**：那时纸宽是固定版心 + `margin: … auto`，
  * 而默认右栏只有 620 ⇒ 容器比版心窄 ⇒ `auto` 算出 0。
  *
  * 后果是阴影（`0 4px 18px`）全被裁在纸外，屏幕上不是「一张纸」，是「一块矩形铺满」。
  * ⇒ **换背景做了、纸面感没做**，而两者在代码里只差一条
  * `padding` —— 所以它必须在这里被钉住，不能只活在注释里。
  *
- * ## 判据是「四边都 > 0」，不是「等于 14」 * ## 判据是「四边都 > 0」，不是「等于 12」
+ * ## 判据是「四边都 > 0」，不是「等于 16」
  *
  * 具体值属设计（详见 `DocApp.svelte` 里那条注释），但这里不钉数字：
  * 调宽度不该连测试一起改（那会让测试变成「改完顺手改」的东西）。

@@ -41,11 +41,12 @@
   }
 
   .wrap pre {
-    margin: var(--sp-4) auto;
+    margin: var(--sp-4) 0;
     /* ⚠️ 不能写 `flex: 1`：那就拉成整栏高，纸的上边缘和下边缘都看不见了 */
     width: 100%;
-    /* 纸宽跟 md 版心对齐（640）—— 两档都是「一页文本」，没理由不一样宽 */
-    max-width: 640px;
+    /* 纸宽跟 md 对齐：两档都是「一页文本」，都不设固定版心、都跟容器走。
+       ⚠️ 横向边距不在这里写 —— 唯一一处是 `DocApp.svelte` 的 `.stage[data-paper]`
+       padding（#1023 同日：固定版心 640 改成固定外边距）。 */
     padding: var(--sp-5);
     /* ⭐ 纸面：跟 md 的 `.md` 同一对声明（`app.css` 里 `--doc-sheet` 上方写了分工） */
     background: var(--doc-sheet);
