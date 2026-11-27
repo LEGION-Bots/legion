@@ -3592,17 +3592,16 @@ async fn bash_injects_credential_username_into_the_host_segment() {
         "⚠️ 配了 git_username 但子进程里取不到 —— {out}"
     );
 
-    // 同一次 spawn 里验「关交互」也在（弹窗防线）
+    // ⚠️ 同一次 spawn 里验「关交互」**不存在**（2026-11-27 把那条 `false` 拆了）
+    //    —— 它是唯一的自救路径（弹出来输密码），配错时得有地方输。
     let out = call(
         &tool,
         serde_json::json!({ "command": "git config --get credential.interactive" }),
     )
     .await;
-    assert_eq!(out["exitCode"], 0, "没注入 credential.interactive：{out}");
-    assert_eq!(
-        out["stdout"].as_str().unwrap_or("").trim(),
-        "false",
-        "⚠️ 没关交互 ⇒ 没配 / 配错的 agent push 时会在用户屏幕上弹 GCM 窗口"
+    assert_ne!(
+        out["exitCode"], 0,
+        "`credential.interactive` 不许注 —— 它会把用户自救的唯一入口关掉：{out}"
     );
 }
 
@@ -3615,8 +3614,8 @@ async fn bash_injects_credential_username_into_the_host_segment() {
 /// agent 拿到 `Cannot prompt because user interactivity has been disabled`
 /// 看不懂，只会当网络问题重试。
 ///
-/// ⇒ 现在的契约：**不注**（按用户环境本来跑）+ result 里 `warnings` 点名。
-/// 两条都断言，少一条就等于只修了半边。
+/// ⇒ 现在的契约：**不注**（按用户环境本来跑），而且**一句话也不说**。
+/// agent 不需要知道、也不需要管这件事 —— push 归用户就是预期行为。
 #[tokio::test]
 async fn bash_injects_nothing_when_username_is_unconfigured() {
     let (_d, scope) = setup();
@@ -3636,15 +3635,15 @@ async fn bash_injects_nothing_when_username_is_unconfigured() {
         out["exitCode"], 0,
         "半配状态下不许注任何 credential 配置：{out}"
     );
-    // ⚠️ 这条命令本身就不在「碰远程」名单里，所以这里**不该**有警告 ——
-    //    跟下一段分开验，别把两件事绑在一条命令上。
     assert!(
         out.get("warnings").is_none(),
-        "`git config --get` 不读凭据，不该报警：{out}"
+        "根本没这个字段了，更不该凭空冒出来：{out}"
     );
 
     // ② 真的 push（在临时目录里 ⇒ 立刻 `not a git repository` 退出，
-    //    不连网、不弹窗）——这时必须点名警告，否则就是退回「静默借人」。
+    //    不连网、不弹窗）——同样不许出现任何警告。
+    //    ⚠️ 这条是**反向断言**：哪天有人把「你可能借了别人」加回来，
+    //    这里会红 —— 那个功能把正确行为（push 归用户）报成了异常。
     let out = call(
         &BashTool::new(scope.clone())
             .with_agent("hemo")
@@ -3652,16 +3651,10 @@ async fn bash_injects_nothing_when_username_is_unconfigured() {
         serde_json::json!({ "command": "git push" }),
     )
     .await;
-    let warnings = out["warnings"]
-        .as_array()
-        .unwrap_or_else(|| panic!("没配 + 命令碰 git 远程却没警告，等于静默借人：{out}"));
-    let joined = warnings
-        .iter()
-        .filter_map(|w| w.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(joined.contains("hemo"), "警告要点名 agent：{joined}");
-    assert!(joined.contains("git_username"), "警告要说缺哪个：{joined}");
+    assert!(
+        out.get("warnings").is_none(),
+        "没配不是错误（它 = 用用户自己的凭据），不许警告：{out}"
+    );
 }
 
 /// ⭐ **不碰 git 远程的命令 ⇒ result 里连 `warnings` 字段都不出现**。
@@ -3683,15 +3676,19 @@ async fn bash_adds_no_warnings_field_for_non_git_commands() {
     );
 }
 
-/// ⭐ **后台形态同样要警告** —— 两个返回体都得挂，只挂前台等于漏一半。
+/// ⭐ **后台信封同样没有 `warnings` 字段** —— 两个返回体形状一致。
+///
+/// ⚠️ 历史：这里原本是 `bash_background_warns_when_unconfigured`。
+/// 那条警告已于 2026-11-27 拆除（push 归用户是设计意图，不是异常），
+/// 但**两个 spawn 点都要验**这条纪律没变 —— 只改前台、漏后台 = 形状不一致。
 #[tokio::test]
-async fn bash_background_warns_when_unconfigured() {
+async fn bash_background_has_no_warnings_field() {
     let (_d, scope) = setup();
     let out = call(
         &BashTool::new(scope).with_agent("hemo"),
         serde_json::json!({
-            // 用 `git remote -v` 而不是真 push：这条**也走凭据判定**（`remote`
-            // 在名单里），但不会真去连网、也不会弹任何东西 —— 测试不该有网络依赖。
+            // 用 `git remote -v` 而不是真 push：这条也走凭据判定，
+            // 但不会真去连网、也不会弹任何东西 —— 测试不该有网络依赖。
             "command": "git remote -v",
             "background": true,
             "notify_after_secs": null
@@ -3699,15 +3696,13 @@ async fn bash_background_warns_when_unconfigured() {
     )
     .await;
     assert_eq!(out["background"], true, "应该是后台形态：{out}");
-    let warnings = out["warnings"]
-        .as_array()
-        .unwrap_or_else(|| panic!("后台 push 没配也不报警 —— 那是漏一半：{out}"));
     assert!(
-        warnings
-            .iter()
-            .filter_map(|w| w.as_str())
-            .any(|w| w.contains("hemo")),
-        "后台警告也要点名：{warnings:?}"
+        out.get("warnings").is_none(),
+        "后台信封也不许有 warnings：{out}"
+    );
+    assert!(
+        out.get("id").is_some(),
+        "反空转：信封本身得正常，不然上面那条断言是空转：{out}"
     );
 
     // ⚠️ 必须收掉这个后台进程 —— 留一个 proc 在表里会污染后面的测试
