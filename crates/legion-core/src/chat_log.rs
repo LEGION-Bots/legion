@@ -7357,4 +7357,100 @@ mod tool_ttl_tests {
             "二进制小了 1 字节但 base64 一样长 —— 不该白写一次库"
         );
     }
+
+    /// 人工核查（不进 CI）：拿**真库里那几张一直是 png 的行**，问产品函数
+    /// 「你为什么跳过它」—— 是「转完变大」，还是「解码/编码失败」？
+    ///
+    /// 为什么要这条：真机验收只能看到「png 还剩 2 张」，看不到原因。
+    /// 而「跳过」和「失败」在库里完全同形（都是没动、还是 png 前缀）。
+    /// 用 PIL 去判也靠不住 —— PIL 的 lossless webp 和 `image` crate 的不是同一个编码器，
+    /// 产物大小能差一倍（实测同一批图：PIL 16.33 MiB / image 28.30 MiB）。
+    /// **只有走产品自己那条路，量到的才是产品的行为。**
+    ///
+    /// 跑法：
+    /// ```text
+    /// $env:HEMO_REAL_DB='C:\Users\...\legion.db'
+    /// cargo test -p legion-core --lib -- --ignored --nocapture real_db_png_skip_report
+    /// ```
+    #[test]
+    #[ignore = "人工核查：需要 HEMO_REAL_DB 指向真实 legion.db"]
+    fn real_db_png_skip_report() {
+        let path = std::env::var("HEMO_REAL_DB")
+            .expect("跑这条核查，必须设 HEMO_REAL_DB=<真实 legion.db 路径>");
+        let conn = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .expect("打不开真库（只读）");
+
+        // 正对照：先证明探针看得见东西
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            n > 0,
+            "正对照失败：sqlite_master 0 条 —— URI 没打开文件，探针是瞎的"
+        );
+
+        // 产品那条 SQL 带三个参数（行值游标 + LIMIT），按产品的方式给。
+        // 游标用 (-1,-1) 而不是 (0,0)：rowid 类主键从 0 开始时 (0,0) 会把那一行漏掉。
+        let mut stmt = conn.prepare(IMG_CANDIDATES_SQL).unwrap();
+        let rows: Vec<(i64, i64, String)> = stmt
+            .query_map(params![-1i64, -1i64, i64::MAX], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "库里没有 png 候选行了 —— 这条核查没有对象"
+        );
+
+        println!("\n候选行 {} 条（含 png 前缀的 chat_message）", rows.len());
+        let mut n_conv = 0usize;
+        let mut n_skip = 0usize;
+        let mut n_fail = 0usize;
+
+        for (turn_seq, seq, parts) in &rows {
+            let (_, st) = shrink_parts(parts);
+            n_conv += st.images_converted;
+            n_skip += st.images_skipped_bigger;
+            n_fail += st.images_failed;
+
+            // 逐张把原因打出来（只读不写库）
+            let v: serde_json::Value = serde_json::from_str(parts).unwrap_or_default();
+            for item in v.as_array().cloned().unwrap_or_default() {
+                let Some(url) = item.get("url").and_then(|u| u.as_str()) else {
+                    continue;
+                };
+                if !url.starts_with(IMG_PNG_PREFIX) {
+                    continue;
+                }
+                let b64 = &url[IMG_PNG_PREFIX.len()..];
+                let orig = b64.len();
+                match transcode_png_b64(b64) {
+                    Transcode::Smaller(new) => println!(
+                        "  turn={turn_seq} seq={seq} 转换：b64 {orig} → {}（省 {}）",
+                        new.len(),
+                        orig as i64 - new.len() as i64
+                    ),
+                    Transcode::NotSmaller => println!(
+                        "  turn={turn_seq} seq={seq} **跳过**：b64 {orig} 字符，转完不比它小"
+                    ),
+                    Transcode::Failed => {
+                        println!(
+                            "  turn={turn_seq} seq={seq} **失败**：b64 {orig} 字符解不开/编不出"
+                        )
+                    }
+                }
+            }
+        }
+
+        println!("\n汇总：转 {n_conv} / 跳过变大 {n_skip} / 失败 {n_fail}");
+        assert_eq!(
+            n_fail, 0,
+            "真库里有 {n_fail} 张图失败 —— 那不是「变大跳过」，是数据或编码出了问题"
+        );
+    }
 }
