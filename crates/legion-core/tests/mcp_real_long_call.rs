@@ -40,7 +40,7 @@
 //! |---|---|---|---|---|
 //! | 200 页扫件 | 42.3 MB | text_recognition | 经 magpie | **50.005s ❌ 被 magpie 掐断** |
 //! | 同上 | 42.3 MB | text_recognition | 直连 | 35.9s ✅ |
-//! | 200 页密集标注图 | 33.3 MB | rich_layout_recognition | 直连 | 38.5s ✅ |
+//! | 200 页密集标注图 | 33.3 MB | rich_layout_recognition | 直连 | 39.2s ✅ |
 //! | 160 页密集标注图 | 41.0 MB | rich_layout_recognition | 直连 | 46.5s ✅ |
 //! | 600 页文字版 PDF | 7.1 MB | text_recognition | 直连 | 44.2s ✅ |
 //! | 200 页密集标注图 | 65.1 MB | — | 直连 | 22.9s ❌ `413 Request Entity Too Large` |

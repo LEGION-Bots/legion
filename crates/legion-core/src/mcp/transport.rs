@@ -779,7 +779,7 @@ impl Drop for StdioTransport {
 /// | 现有最慢的一类工具（`scan_website` 真去抓网站）| 5.9s / 10.2s（2026-11-22）|
 /// | gitea 的读写类工具 | 亚秒 ~ 几秒 |
 /// | `deepseek_ocr`：200 页扫件（42 MB）**直连** | 35.9s |
-/// | `deepseek_ocr`：200 页密集标注图（33 MB）**直连** | 38.5s |
+/// | `deepseek_ocr`：200 页密集标注图（33 MB）**直连** | 39.2s |
 /// | `deepseek_ocr`：160 页密集标注图（41 MB）**直连** | **46.5s** |
 /// | `deepseek_ocr`：600 页文字版 PDF（7.1 MB）**直连** | 44.2s |
 ///
