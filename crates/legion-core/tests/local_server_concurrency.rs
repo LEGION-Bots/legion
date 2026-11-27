@@ -417,22 +417,58 @@ fn two_streams_do_not_cross() {
 ///
 /// ⚠️ 第 2 条是**外部观测**：`recv_timeout(200ms)` ⇒ 退出最多 200ms 后
 /// listener 随闭包 drop 掉。这里等 600ms 再试，留 3 倍余量。
+///
+/// ## ⚠️ 为什么**不能**用 `sleep` 猜「请求已经在飞」（#1016，2026-11-27）
+///
+/// 这条原来写的是 `spawn(请求)` → `sleep(200ms)` → `stop()`，即**假设** 200ms 后
+/// 请求已经送达。它在 CI 上假红过：`left: 0`，于是一口咬定「stop() 截断了
+/// 在飞的请求」—— 而 `0` 根本不是 HTTP 状态码，是 `one_request` 里
+/// `.unwrap_or(0)` 兜住的 `ureq` 发送错误，也就是**请求还没送到**。
+///
+/// 机制：`Server::stop()` 只写一个 `AtomicBool`，accept 循环用
+/// `recv_timeout(200ms)` 轮询它（`local_server/mod.rs`）⇒ flag 生效最多晚 200ms。
+/// 「线程起来 → TCP connect → 被 accept → 转发到上游」在满载机器上花掉 200ms
+/// 完全可能，请求就敲到一扇已经关上的 listener 上了。
+///
+/// 现在改成等**上游真的收到请求**（`hits`）再 stop。这样两种成因分得开：
+///
+/// | 观测 | 结论 |
+/// |---|---|
+/// | `hits >= 1` 且 `code != 200` | **真的被截断** —— 产品 bug |
+/// | 10 秒内 `hits == 0` | **装置/环境问题**，跟 `stop()` 无关 |
+///
+/// 这样也**对机器速度不敏感**：只要 10 秒内能连上 127.0.0.1 就行，
+/// 不再要求「200ms 内连上」。上游那 800ms 延迟保证等到 `hits` 之后请求仍在飞。
 #[test]
 fn stop_does_not_truncate_in_flight_requests_and_stops_accepting() {
-    let (up_port, _hits) = slow_upstream(Duration::from_millis(800));
+    let (up_port, hits) = slow_upstream(Duration::from_millis(800));
     let srv = router_server(up_port);
     let port = srv.port;
 
     // 一条慢请求（800ms），在它飞着的时候 stop
     let inflight = std::thread::spawn(move || one_request(port));
-    std::thread::sleep(Duration::from_millis(200));
+
+    // ⚠️ 等「请求真的到了上游」这个**事实**，而不是 sleep 一个猜出来的时长。
+    //    `hits` 是假上游**读完请求之后**才自增的 ⇒ 非零就意味着请求已经在飞。
+    //    等不到就说清是装置问题，别让它继续冒充产品 bug。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while hits.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "装置失败，**不是**产品失败：10 秒内请求没到假上游 —— \
+             连接没建立/没被 accept，跟 stop() 无关。\
+             满载的 CI 机器上这属于环境问题。"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     srv.stop();
 
     // ① 在飞的请求必须跑完，不是被截断
     let code = inflight.join().expect("请求线程 panic");
     assert_eq!(
         code, 200,
-        "stop() 把在飞的请求截断了（拿到 {code}）—— 改动前不会这样"
+        "stop() 把在飞的请求截断了（拿到 {code}）—— \
+         注意前置条件已满足（hits>=1，上游真的收到了请求），所以这不是装置问题"
     );
 
     // ② stop 之后（等 accept 循环退出）不再接新请求
