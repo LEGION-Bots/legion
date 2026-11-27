@@ -694,6 +694,11 @@ v1 更早。三份都留档不删（版本只增不改）。
 - **Svelte 集成**：Milkdown 不是受控组件（文档状态在它自己手里）⇒ `onSend(text)` 要改成
   「从 `getMarkdown()` 取一次值再发」。**md 字符串仍是唯一真相**（正合「状态不能只活在组件里」）
 - ⚠️ `assetProtocol` 的 scope 该多大：ides 配 `["**"]` = 放开**整盘**读；legion 要不要收紧到 cwd + 临时目录，**待拍**
+  > **2026-11-27 已定（#1097 / P1）**：`allow = ["**", "**/.legion/attachments/**"]` + `deny = ["**/.legion/profiles/*/secrets/**"]`。
+  > 为什么 allow 里必须点名 `.legion`（unix 的 `require_literal_leading_dot`）、
+  > 以及哪些写法会静默漏掉 deny，见 `crates/legion-webui/src-tauri/tests/asset_scope.rs` 文件头。
+  > 实测探针：`G:\hemo-probe\globdots` 的 `bin/faithful`（逐行复制 tauri 的 `push_pattern`）。
+  > ⚠️ 收紧 `**` 会被历史图片卡住：老图散在 `%TEMP%` / 工作区 / 任意盘，删了它们立刻变失效 chip。
 
 > 参照实现：`ides` 的 `read_clipboard_files` / `read_clipboard_image`（`clipboard-rs` + `tempfile.keep()`）
 > 已把「拿到剪贴板里文件的路径」这条路走通，**卡片是新的部分，取路径那半可以照抄**。

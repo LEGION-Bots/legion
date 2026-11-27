@@ -16,9 +16,12 @@
         "enable": true,
         "scope": {
           "allow": [
-            "**"
+            "**",
+            "**/.legion/attachments/**"
           ],
-          "deny": []
+          "deny": [
+            "**/.legion/profiles/*/secrets/**"
+          ]
         }
       }
     }
