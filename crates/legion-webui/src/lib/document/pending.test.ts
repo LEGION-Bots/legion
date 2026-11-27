@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { countOf, drop, enqueue, groupByAgent, type PendingDoc } from "./pending";
+import { agoOf, countOf, drop, enqueue, groupByAgent, type PendingDoc } from "./pending";
 
 const doc = (agentId: string, path: string, at = 1_000): PendingDoc => ({
   agentId,
@@ -125,5 +125,42 @@ describe("groupByAgent", () => {
 
   it("空队列 ⇒ 空数组（界面上不该多出一块空壳）", () => {
     expect(groupByAgent([])).toEqual([]);
+  });
+});
+
+/**
+ * ⭐ `agoOf` —— 界面那条「多久以前」（2026-11-27 分组形态一起加的）。
+ *
+ * ⚠️ 为什么它在纯模块里而不是组件里：**边界是判据**。`59_999ms` 和 `60_000ms`
+ * 在界面上是两种说法（「刚刚」/「1 分钟前」），写成组件里的内联表达式就只能靠
+ * 人肉点一遍才知道对不对。
+ */
+describe("agoOf", () => {
+  const T0 = 1_700_000_000_000;
+
+  it("一分钟以内 ⇒ 刚刚", () => {
+    expect(agoOf(T0 - 59_999, T0)).toEqual({ unit: "now" });
+    expect(agoOf(T0, T0)).toEqual({ unit: "now" });
+  });
+
+  it("正好一分钟 ⇒ 1 分钟前（边界归上一档）", () => {
+    expect(agoOf(T0 - 60_000, T0)).toEqual({ unit: "min", n: 1 });
+    expect(agoOf(T0 - 59 * 60_000, T0)).toEqual({ unit: "min", n: 59 });
+  });
+
+  it("整点进位：60 分钟 ⇒ 1 小时，24 小时 ⇒ 1 天（不是 60 分 / 24 小时）", () => {
+    expect(agoOf(T0 - 60 * 60_000, T0)).toEqual({ unit: "hour", n: 1 });
+    expect(agoOf(T0 - 23 * 60 * 60_000, T0)).toEqual({ unit: "hour", n: 23 });
+    expect(agoOf(T0 - 24 * 60 * 60_000, T0)).toEqual({ unit: "day", n: 1 });
+  });
+
+  /**
+   * ⚠️ **未来时间当「刚刚」**，不是负分钟。
+   *
+   * `at > now` 只可能来自时钟回拨 / 跨进程基准不同。显示「-3 分钟前」
+   * 比显示「刚刚」更糟 —— 用户会以为界面坏了。
+   */
+  it("入队时刻在未来 ⇒ 刚刚（不显示负数）", () => {
+    expect(agoOf(T0 + 5 * 60_000, T0)).toEqual({ unit: "now" });
   });
 });

@@ -412,9 +412,22 @@ export const zh = {
     resize: "拖动调整右栏宽度",
     /** 抽屉形态（窄屏）tab 条左侧的返回按钮 */
     backToChat: "返回聊天",
-    /** ⭐ 「有 N 份待看」那条（#1116）—— 用户不在那些会话时 agent 展示的文档 */
-    pendingTitle: "有 {n} 份待看",
-    /** 那条的悬浮说明：讲清「为什么它们没直接弹出来」 */
+    /** ⭐ 「… 交付 N 份」那条（#1116）—— 用户不在那些会话时 agent 展示的文档 */
+    pendingSummary: "{names} 交付 {n} 份",
+    /** 摘要 / 组头里多个 agent 名字的分隔符（英文是「, 」） */
+    pendingNameSep: "、",
+    /** 名字超过三个时：「4 位交付 8 份」（不列名字—— 四个以上列出来就成噪音） */
+    pendingSummaryMany: "{k} 位交付 {n} 份",
+    /** 分组头的份数：「阿德 交付 3」 */
+    pendingGroupCount: "交付 {n}",
+    /** 条目悬浮时的动作提示（平时让位给「多久以前」） */
+    pendingOpen: "打开",
+    /** 条目右侧的「多久以前」—— 四档 */
+    pendingAgoNow: "刚刚",
+    pendingAgoMin: "{n} 分钟前",
+    pendingAgoHour: "{n} 小时前",
+    pendingAgoDay: "{n} 天前",
+    /** 那个展开/收起按钮的悬浮说明：讲清「为什么它们没直接弹出来」 */
     pendingHint: "你没在看那些会话时，agent 展示的文档会先放在这里（不抢你的界面）",
     /** 住户：这个 app 没有对应的 MCP server（目录占位，不是能用的应用） */
     needsMount: "这个工作台还没有对应的 MCP server —— 目录里的占位，不是能用的应用",

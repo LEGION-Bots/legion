@@ -128,6 +128,16 @@ export function createWorkbenchStore() {
 
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
+  /**
+   * agentId → 头像主色（`#rrggbb`）。`undefined` = **没设过**。
+   *
+   * ⚠️ 跟 `nameOf` 同一个口子：**只读不编**。没设过头像色的老 profile 返回
+   *    `undefined`，调用方（待看那条的色点）用它自己的默认色 —— 不在这里
+   *    造一个假颜色，那跟编一个「离线」状态同族。
+   */
+  const colorOf = (id: string) =>
+    agents.find((a) => a.id === id)?.avatarSpec?.color;
+
   // ---- 动作（组件只调这些）----
 
   /**
@@ -624,6 +634,8 @@ export function createWorkbenchStore() {
     },
     // 小工具
     nameOf,
+    /** 头像主色 —— 待看那条的色点用它（`undefined` = 没设过） */
+    colorOf,
     /**
      * ⭐ **任意 agent** 打开着哪些 app（#354）。
      *

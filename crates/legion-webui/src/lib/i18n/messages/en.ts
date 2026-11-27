@@ -226,9 +226,17 @@ export const en: Messages = {
     blankTab: "New tab",
     resize: "Drag to resize the right dock",
     backToChat: "Back to chat",
-    /** ⭐ 「有 N 份待看」那条（#1116） */
-    pendingTitle: "{n} waiting to be seen",
-    /** 那条的悬浮说明 */
+    /** ⭐ 「… delivered N」那条（#1116） */
+    pendingSummary: "{names} delivered {n}",
+    pendingNameSep: ", ",
+    pendingSummaryMany: "{k} people delivered {n}",
+    pendingGroupCount: "delivered {n}",
+    pendingOpen: "Open",
+    pendingAgoNow: "just now",
+    pendingAgoMin: "{n} min ago",
+    pendingAgoHour: "{n} h ago",
+    pendingAgoDay: "{n} d ago",
+    /** Hover text of the expand/collapse row */
     pendingHint:
       "Docs an agent showed while you were in another session wait here — they never steal your view",
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
