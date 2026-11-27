@@ -480,6 +480,29 @@ fn send_msg_schema_requires_expects_reply() {
     //
     //    这里喂两份**必须被判 false** 的样本：判据一旦变恒真，这两条先红。
     //    注意这是判**函数**的区分力，不是判文案 —— 文案本身由上面那条守。
+    // ⭐⭐⭐ 第零组自检：**两张表都不许缩水**，而且必须**第一个跑**。
+    //
+    //    xiaoyue 在 review 里实测出来的洞：自检原来只喂 `WRONG_CLAIMS[0]` 那一条，
+    //    于是「把表从 4 项删到只剩第 1 项」会**静默全绿** —— 闸门无声地少守三道。
+    //
+    //    两条都必须有：只断言长度，`any()` 被改坏了照样测不出来（见下面逐条喂的那段）；
+    //    只逐条喂，表缩水后循环只跑剩下的项，照样绿。**成对的东西必须成对写。**
+    //
+    //    ⚠️ **位置也是判据的一部分**：放后面的话，删表项会被下面几条硬编码样本
+    //    （「这个字段决定投递」「它会影响叫醒」）先红掉，长度断言永远轮不到执行 ——
+    //    那就成了一条不可达的护栏（V-H' 实测：放后面时删项红在「否定式打掩护」那条，
+    //    归因错了一个位置）。挪到最前面之后 V-H' 红在这里，V-L（加项）也红在这里。
+    assert_eq!(
+        WRONG_CLAIMS.len(),
+        4,
+        "WRONG_CLAIMS 只许增不许减 —— 删一项就是给那条错话开绿灯：{WRONG_CLAIMS:?}"
+    );
+    assert_eq!(
+        NEGATIONS.len(),
+        4,
+        "NEGATIONS 只许增不许减 —— 删一个就是让「没/未/无」这类正确措辞开始假红：{NEGATIONS:?}"
+    );
+
     let without_fact = desc.replace(DELIVERY_FACT, "");
     assert!(
         !describes_delivery_fact(&without_fact),
@@ -497,13 +520,15 @@ fn send_msg_schema_requires_expects_reply() {
     //
     //    反面判据查的是「影响投递」这类肯定式，而「不影响投递」把它当子串包着。
     //    直接 contains 会把**正确**的同义措辞判成错话 —— V-E 就是这么红的。
-    //    这条样本守着「紧前一个字是『不』就跳过」那段剥离逻辑别被删掉。
-    let synonym_negated = format!("{desc}\n（它不影响投递。）");
-    assert!(
-        describes_delivery_fact(&synonym_negated),
-        "判据开始假红了：同义的正确措辞「不影响投递」被判成错话 —— \
-         反面判据把否定式当成了肯定式"
-    );
+    //    逐条过整张表（不只测一条）：这样「NEGATIONS 被缩成只剩『不』」也会被看见。
+    for w in WRONG_CLAIMS {
+        let negated = format!("{desc}\n（它不{w}。）");
+        assert!(
+            describes_delivery_fact(&negated),
+            "判据开始假红了：正确措辞「不{w}」被判成夹带错话 —— \
+             反面判据把否定式当成了肯定式"
+        );
+    }
 
     // 反面：否定式不能给它打掩护 —— 「不影响投递」+「但它会影响叫醒」里，后半句是错话。
     let negated_then_wrong = format!("{desc}\n它不影响投递，但它会影响叫醒。");
@@ -511,6 +536,15 @@ fn send_msg_schema_requires_expects_reply() {
         !describes_delivery_fact(&negated_then_wrong),
         "判据被否定式骗过去了：同一段里既有「不影响投递」又有「会影响叫醒」，仍然通过"
     );
+
+    // （长度断言已经在自检最前面跑过 —— 不重复写，免得两处各自漂）。
+    for w in WRONG_CLAIMS {
+        let probe = format!("{desc}\n这个字段{w}。");
+        assert!(
+            !describes_delivery_fact(&probe),
+            "判据失去区分力：`{w}` 在表里却不被判红 —— 反面判据没读这张表"
+        );
+    }
 }
 
 /// 这条断言要求的**行为事实**：投递不看 `expects_reply`。
@@ -533,33 +567,43 @@ const DELIVERY_FACT: &str = "信照投、人照叫";
 /// 「把 `expects_reply` 当成投递开关」的几种写法 —— 肯定式的，一个都不许出现。
 ///
 /// 这几个都不是正确的等价表述，出现即说明两个控制点又粘回一个了。
+///
+/// ⚠️ **只许增不许减**：删一项就等于给那条错话开绿灯。自检里有一条断言守着这张表的长度
+/// —— 没有它的话，把表从 4 项删到只剩 1 项会**静默全绿**（自检喂的样本恰好是第一项）。
 const WRONG_CLAIMS: &[&str] = &["决定投递", "影响投递", "决定是否叫醒", "影响叫醒"];
+
+/// 这些字紧挨在被禁短语**前面**时，那句是否定式（正确），不算夹带错话。
+///
+/// 「不决定投递」「没影响投递」都是合法措辞，而它们把肯定式当子串包着。
+/// 这个集合也只许增不许减（自检守着长度）。
+const NEGATIONS: &[char] = &['不', '没', '未', '无'];
 
 /// 描述里是否陈述了投递的真实行为（且没夹带错话）。
 fn describes_delivery_fact(desc: &str) -> bool {
-    desc.contains(DELIVERY_FACT) && !has_wrong_claim(desc)
+    desc.contains(DELIVERY_FACT) && !mentions_wrong_claim(desc)
 }
 
 /// 描述里有没有出现「把 `expects_reply` 当投递开关」的**肯定式**断言。
 ///
 /// ⚠️ **不能写成 `desc.contains(w)`** —— 否定形式把肯定形式当子串包住了：
 /// 「不影响投递」里有「影响投递」。V-E 实测过：直接 contains 会让正确的同义措辞
-/// 假红 —— 那正是这条断言被重写的原因，重写的时候又踩一次。
+/// 假红 —— 那正是这条断言被重写的原因，重写的时候又踩一次（xiaoyue 在 review 里
+/// 对第一版又提了一次）。
 ///
-/// 所以看每个命中位置**紧前一个字**是不是「不」：是 ⇒ 这是否定式，跳过。
-/// 局限：这个剥离只认紧邻的「不」。写成「不会影响投递」（中间隔一个字）还是会被判错话 ——
+/// 所以逐个命中位置看**紧前一个字**是不是否定词：是 ⇒ 这一处是「不X」，跳过；
+/// 但同一段里另一处肯定式仍然要红（「不影响投递，但它会影响叫醒」必须判错）。
+///
+/// 局限：只认**紧邻**一个否定词。写成「不会影响投递」（中间隔一个字）还是会被判错话 ——
 /// 那种措辞会红，人来确认一次即可（宁可假红一次，也不要假绿）。
-fn has_wrong_claim(desc: &str) -> bool {
+fn mentions_wrong_claim(desc: &str) -> bool {
     WRONG_CLAIMS.iter().any(|w| {
-        let mut from = 0;
-        while let Some(rel) = desc[from..].find(w) {
-            let at = from + rel;
-            if !desc[..at].ends_with('不') {
-                return true;
-            }
-            from = at + w.len();
-        }
-        false
+        desc.match_indices(w).any(|(at, _)| {
+            // `match_indices` 给的是合法 UTF-8 边界，切片安全。
+            !desc[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| NEGATIONS.contains(&c))
+        })
     })
 }
 
