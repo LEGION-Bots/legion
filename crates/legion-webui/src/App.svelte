@@ -100,6 +100,7 @@ import { createDraftStore } from "$lib/chat/drafts";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { isRingBusy } from "$lib/avatar/phase";
 import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
+import { createLiveAgents } from "$lib/avatar/live-agents.svelte";
 import { cn } from "$lib/utils.js";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
@@ -250,6 +251,16 @@ const drafts = createDraftStore();
    *   完整理由见 `$lib/avatar/background-ring.svelte.ts` 的头注释。
    */
   const bgRings = createBackgroundRings();
+  /**
+   * ⭐ **不靠 chatStore 也知道谁在跑**（issue #1109）。
+   *
+   * 侧栏那道环的第三个输入：`chatStore` 对**从没打开过**的 agent 不收事件
+   * （`chatStore.svelte.ts:305` 的早退），而传呼中心叫醒的正是这种 agent。
+   * 这条路自己订 `agent:stream`、**只读类型不读正文**，给环一个「它在跑」。
+   *
+   * 完整理由见 `$lib/avatar/live-agents.ts` 的文件头。
+   */
+  const liveAgents = createLiveAgents();
   const orderedAgents = $derived(orderAgents(wb.agents, pinnedAgents.value));
   /** 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界 */
   const showPinDivider = $derived(
@@ -586,6 +597,11 @@ const drafts = createDraftStore();
      * 没扫到 agent 时环不该转，但轮询本身没理由跟着停。
      */
     bgRings.start();
+    /*
+     * ⭐ 订阅 `agent:stream`（issue #1109）。
+     * 同样起在这个位置：它跟「扫到几个 agent」无关，没扫到也不该停订阅。
+     */
+    void liveAgents.start();
 
     void (async () => {
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
@@ -784,6 +800,8 @@ const drafts = createDraftStore();
     murmur.disconnect();
     // ⚠️ 不起就没得停；起了不停 ⇒ 关窗后还在打 IPC（issue #972）
     bgRings.stop();
+    // 同上（issue #1109）：不停就是关窗后还在收事件
+    liveAgents.stop();
   });
 
   /* ══════════════════════════════════════════
@@ -1003,7 +1021,13 @@ const drafts = createDraftStore();
                   ></li>
                 {/if}
                 <Sidebar.MenuItem>
-                  {@const busy = isRingBusy(chat.lastAssistant(a.id), bgRings.rows, a.id)}
+                  {@const busy = isRingBusy(
+                    chat.lastAssistant(a.id),
+                    bgRings.rows,
+                    a.id,
+                    /* 第三条输入：没打开过的会话只能靠它（issue #1109） */
+                    liveAgents.phaseOf(a.id),
+                  )}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
                     onclick={() => {

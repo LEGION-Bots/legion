@@ -67,6 +67,18 @@ export type AgentPhase = "idle" | "thinking" | "working" | "waiting" | "blocked"
 export type LivePhase = "idle" | "thinking" | "working";
 
 /**
+ * 哪几个档算「忙」—— ⭐ **唯一一处定义**。
+ *
+ * `isBusy` / `isRingBusy` / `live-agents` 那条兜底全调它。
+ * 别在各处写 `phase === "thinking" || phase === "working"`：
+ * 将来加档位（比如 #1109 之后可能出现的 `waiting`）时，抄开的那几份必漏一处，
+ * 而漏掉的表现是「多了一个档，环却不转」—— 不报错。
+ */
+export function isBusyPhase(phase: LivePhase | null | undefined): boolean {
+  return phase === "thinking" || phase === "working";
+}
+
+/**
  * 这一轮**此刻**在干什么（还在进行中的话）。
  *
  * ## 判定顺序（顺序本身是判据，别调换）
@@ -328,6 +340,16 @@ export function isRingBusy(
   turn: AssistantTurn | null | undefined,
   rows: readonly LiveProcess[] | null | undefined,
   agentId: string,
+  /**
+   * 本路的档位（`$lib/avatar/live-agents`，issue #1109）。
+   *
+   * ⚠️ **为什么它是「或」而不是「没条目才用它」**：
+   * 用户点开会话那一刻 `chatStore` 才建条目，而正在跑的那一轮**还没落库**
+   * ⇒ 条件切换必然在那一下闪一下停。或没有这条缝（详见 `live-agents.ts` 文件头）。
+   *
+   * 省略 / `undefined` ⇒ 行为与 #972 时**逐字一致**（老调用点不受影响）。
+   */
+  livePhase?: LivePhase | null,
 ): boolean {
-  return isBusy(turn) || hasLiveBackground(rows, agentId);
+  return isBusy(turn) || hasLiveBackground(rows, agentId) || isBusyPhase(livePhase);
 }
