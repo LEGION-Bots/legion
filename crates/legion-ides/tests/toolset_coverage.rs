@@ -495,12 +495,14 @@ fn send_msg_schema_requires_expects_reply() {
     assert_eq!(
         WRONG_CLAIMS.len(),
         4,
-        "WRONG_CLAIMS 只许增不许减 —— 删一项就是给那条错话开绿灯：{WRONG_CLAIMS:?}"
+        "WRONG_CLAIMS 期望 4 项，对不上了（见上面的 left/right）—— 删一项是给那条错话开绿灯，\
+         加一项是新判据、要连文档和这个期望值一起改：{WRONG_CLAIMS:?}"
     );
     assert_eq!(
         NEGATIONS.len(),
         4,
-        "NEGATIONS 只许增不许减 —— 删一个就是让「没/未/无」这类正确措辞开始假红：{NEGATIONS:?}"
+        "NEGATIONS 期望 4 个，对不上了（见上面的 left/right）—— 删一个是让「没/未/无」这类\
+         正确措辞开始假红，加一个是新的否定词、要确认它真的能当否定词：{NEGATIONS:?}"
     );
 
     let without_fact = desc.replace(DELIVERY_FACT, "");
@@ -535,6 +537,20 @@ fn send_msg_schema_requires_expects_reply() {
     assert!(
         !describes_delivery_fact(&negated_then_wrong),
         "判据被否定式骗过去了：同一段里既有「不影响投递」又有「会影响叫醒」，仍然通过"
+    );
+
+    // ⭐ 第四条自检：同一个词条**先否定、后肯定**。
+    //
+    //    上面那条用的是**两个不同**词条（影响投递 / 影响叫醒），所以它钉不住
+    //    「只看第一处命中」的退化：把 `match_indices().any()` 换成 `.next()`
+    //    或 `find()`，第一处「影响投递」被「不」放过，第二个词条另有肯定式仍然会红，
+    //    整套自检 10 passed 全绿 —— 变异存活（xiaoyue 二轮实测）。
+    //    同词条先否定后肯定，才只有「挨个看每一处命中」这一种写法能判红。
+    let same_word_negated_then_wrong = format!("{desc}\n它不影响投递，但它真的影响投递。");
+    assert!(
+        !describes_delivery_fact(&same_word_negated_then_wrong),
+        "判据只看第一处命中：同一个词条先被否定、后面又肯定了一遍，仍然通过 —— \
+         否定式只在它自己那一处算数，同一段里别处的肯定式照样是错话"
     );
 
     // （长度断言已经在自检最前面跑过 —— 不重复写，免得两处各自漂）。
