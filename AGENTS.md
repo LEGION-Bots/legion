@@ -287,9 +287,12 @@
 - ⛔ **API token 各用自己 profile 里的 secret** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
   ⚠️ **文件名别写死**：11 家里 **9 家用 `gitea_access_token`、2 家用 `gitea_token`**（`hemo` / `paxc`）。锚死一个名字，那两家从出生就是 0 —— 实测报出来是「0 处 / 127 个脚本」，**绿得很好看，因为分母挺大**
   判据两条，都要跑，且**都要先证明它会红**（造样本 → 1 → 删回 0，不动过手脚就别信它的 0）：
-  ① **形状**（主）：`Invoke-RestMethod|Invoke-WebRequest|curl |urllib|requests\.` 在**脚本**里的命中数 —— 只收 `.ps1/.sh/.py/.cmd/.bat`，**不收 `.js/.ts/.mjs/.cjs`**（打包产物里 `api/v1` 满街都是，纯噪声）。再加一层 `-Method (POST|PUT|PATCH|DELETE)` 筛「会写」的那批，会写的没得辩
+  ① **形状**（主）：`Invoke-RestMethod|Invoke-WebRequest|curl\s|urllib|requests\.|fetch\s*\(|axios|node:https` 在**脚本**里的命中数 —— 收 `.ps1/.sh/.py/.cmd/.bat/.mjs/.cjs`，**只排 `.js/.ts`**（打包产物里 `api/v1` 满街都是；但把 `.mjs/.cjs` 一起排掉 = 对 node 脚本全瞎，实测自家就有 2 个 `.mjs` 在发 HTTP）
+  「会写」那层要三种写法**并集**：`-Method (POST|PUT|PATCH|DELETE)` / `-X (POST|PUT|PATCH|DELETE)` / `--data-binary|--data-raw` —— 只写一种就只覆盖一半（实测有人写 `curl.exe -X POST`，一个 `-Method` 都没有）
   ② **入口**（辅）：`secrets[/\\]` 这个**目录**锚在脚本里的命中数 —— 抓「准备去读 token」这一步，不管它读的是哪个文件名
   ⚠️ **回执报三栏**：命中数 / 脚本数 / 判据会不会红。只写「0 处 / 0 个脚本」分不开「干净」和「空转」
+  ⚠️ **命中可能来自注释，不是调用**：实测有一个文件被判据命中，4 行全是注释里的「curl」二字，真调用行 `["curl","-sS",…]` 反而不匹配 —— 删掉注释判据就瞎。**判据只当线索，命中那几行必须人工读**
+  ⚠️ **判据有寿命**：这条已经是 v3。v1 锚 `secrets/gitea_access_token` 文件名（那两家叫 `gitea_token`，从出生就是 0）；v2 漏 `fetch(`/`axios`/`node:https`。**每换一次写法它就安静地失效一次，所以「先证明它会红」比「它报了几」值钱**
   ⚠️ 别拿「40 位 hex 字面值」当判据 —— git commit sha 也是 40 位 hex，假阳性满天飞。看到可疑长串只能当线索，人工读上下文
   ⚠️ 也别把 token 真值读进命令行去 grep —— 它会进 audit 流水，等于换个地方泄漏
   ⚠️ **每个 agent 一个 Gitea 账号是设计，不是违规** —— 现库 11 个 agent 各有账号（`leevirs` 是 id=27、非管理员），审计靠它追到「谁写的」。要禁的是 **token 落盘**，不是账号分离（#1128 原先写的「不给自己开 Gitea 账号」与现实冲突：走 `gitea-mcp` 就必须有账号和 token，那句恒红，已删）
