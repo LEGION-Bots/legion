@@ -1399,6 +1399,44 @@ export type GrowthInfo = {
   remaining: number;
 };
 
+/**
+ * ⭐ **谁是总管 —— 三态，不是一个 `string | null`**（#1111，镜像 `ChiefView`）。
+ *
+ * | kind | 意思 | 界面 |
+ * |---|---|---|
+ * | `chief` | 有总管，且这个人**确实在** | 皇冠实心 + 启动默认进他的会话 |
+ * | `vacant` | 还没有总管（刚装 / 从没设过） | 无标记，退回 `agents[0]` |
+ * | `stale` | 配了个人，但**那人已经没了** | 提示用户「总管位指向一个已经不在的伙伴」 |
+ *
+ * ## ⚠️ 为什么 `null` 不够
+ *
+ * `null` 会把 `vacant` 和 `stale` 压成一件事。而它们的处置完全相反：
+ * 前者是**正常状态**（静默回退），后者是**坏了**（得让用户知道，否则
+ * `org.toml` 里那个死 id 永远没人清）。
+ *
+ * ⚠️ 前端读它一律走 `lib/agent/chief.svelte.ts` 的 `chiefIdOf` / `staleIdOf`，
+ * **别在这里就地 `kind === "chief"`** —— 那是第二份判定，将来加第四态就漏了。
+ */
+export type ChiefView =
+  | { kind: "chief"; id: string }
+  | { kind: "vacant" }
+  | { kind: "stale"; id: string };
+
+/** 一次 `orgGet` 的完整回执（镜像 Rust 侧 `OrgView`）。 */
+export type OrgView = {
+  /** 部门 → 成员 id。⚠️ Rust 用 `BTreeMap`，出去已按部门名有序，前端**不用再排** */
+  sections: Record<string, string[]>;
+  /** 谁是总管（三态） */
+  chief: ChiefView;
+  /**
+   * `org.toml` 在磁盘哪儿。
+   *
+   * ⚠️ 文件可能**还不存在**（从没设过总管 / 部门），这时仍然给出路径。
+   * 技术细节，不直接显示给用户。
+   */
+  path: string;
+};
+
 export interface Commands {
   /** 骨架探针：验证 IPC 链路 */
   greet: {
@@ -1545,6 +1583,51 @@ export interface Commands {
   listAgents: {
     args: Record<string, never>;
     result: { agents: DiscoveredAgent[]; root: string };
+  };
+  /**
+   * ⭐ **读组织关系 + 谁是总管**（#1111，Rust 侧 `org_cmds::org_get`）。
+   *
+   * ## 读的是两份事实，不是一份
+   *
+   * `org.toml`（谁是）+ `profiles/`（这人在不在）—— 单独读第一份会拿到一个
+   * 可能指向死人的 id，所以「有效总督」只能由后端算。前端拿到的已经是三态
+   * （见 {@link ChiefView}）。
+   *
+   * ## ⚠️ 失败**不能挡启动**
+   *
+   * 它只是「启动时选谁」的一个偏好来源。拿不到 ⇒ 退回 `agents[0]`，
+   * 并记日志。别让它把整个启动链卡死（那是 `listAgents` 的位置）。
+   */
+  orgGet: {
+    args: Record<string, never>;
+    result: OrgView;
+  };
+  /**
+   * ⭐ **设 / 清总管**（#1111，Rust 侧 `org_cmds::org_set_chief`）。
+   *
+   * · `agentId: "er"` ⇒ 把 er 设为总管（**覆盖**，总管全局唯一）
+   * · `agentId: null` ⇒ 清空总管（回到 `vacant`）
+   *
+   * 返回**完整 `OrgView`**（不是 `void`）—— 设完一次刷新到位，
+   * 不用「设完再 get 一次」（那是两次 IPC、两个可能不同步的快照）。
+   *
+   * ## ⚠️⚠️ 参数名必须是 `agentId`，不能写成 `agent_id`
+   *
+   * Tauri 按 **camelCase** 取参数（`rename_all = "camelCase"`）。
+   * 写成 `agent_id` ⇒ Rust 侧找不到 key ⇒ `Option` **静默变成 `None`**
+   * ⇒ 不报错、返回成功、**总管被清空**。
+   *
+   * 这不是假设 —— `moveTodoList` 的 `groupId` 踩过一次，代价是写错数据而全绿
+   * （`naming.ts` 里有完整实测记录）。
+   *
+   * ## ⚠️ 校验在后端
+   *
+   * 「这个人必须存在」由 core 判。前端传一个不存在的 id 会拿到 reject，
+   * **不要**因此在前端再写一遍白名单（那就是第二份规则）。
+   */
+  orgSetChief: {
+    args: { agentId: string | null };
+    result: OrgView;
   };
   /**
    * ⭐ **创建一个 agent**（= 在 `~/.legion/profiles/` 下建一个新房间）。

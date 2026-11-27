@@ -10,11 +10,13 @@ import {
 import type {
   Agent,
   AvatarSpec,
+  ChiefView,
   DiscoveredAgent,
   HubCacheInfo,
   McpCost,
   McpServerConfig,
   McpServerView,
+  OrgView,
   RegistryInfo,
   StoredMessage,
   StoredToolCall,
@@ -68,6 +70,16 @@ export const mockConfig = {
    * 只模拟成功的话，快通道对这一条毫无证据。
    */
   saveText: "ok" as "ok" | "cancel" | "fail",
+  /**
+   * ⭐ **谁是这个 mock 组织的总管**（#1111）—— `null` = 没有。
+   *
+   * CDP 里可直接改：
+   * · `__MOCK_CONFIG__.chief = null` → 演 `vacant`（启动应退回第一个）
+   * · `__MOCK_CONFIG__.chief = "不存在的"` → 演 `stale`（界面应提示）
+   *
+   * ⚠️ 改完要刷新页面：启动时的「选谁」只在 `loadAgents` 那一次读它。
+   */
+  chief: "er" as string | null,
 };
 
 /**
@@ -415,6 +427,34 @@ export const mockHandlers: MockHandlers = {
       root: MOCK_PROFILES_ROOT,
       agents: mockDiscovered.map((a) => withModelPrefs(a)),
     };
+  },
+  /**
+   * ⭐ mock 版的「组织关系」（#1111）。
+   *
+   * ⚠️ **三态要真算**，不能永远回 `chief`：`vacant` / `stale` 两条
+   * 分支在快通道里得能演出来，否则「没有总管 ⇒ 退回第一个」和
+   * 「总管位指错人 ⇒ 得提示用户」这两条永远只是 code path，不是证据。
+   *
+   * 想演 `stale`：CDP 里 `__MOCK_CONFIG__.chief = "不存在的"`，页面刷新。
+   */
+  orgGet: async () => {
+    await maybeDelay();
+    return mockOrgView();
+  },
+  /**
+   * ⭐ mock 版的「设 / 清总管」。
+   *
+   * ⚠️ **不存在的 id 要真的抛错** —— 跟真后端对齐（core 里
+   * `set_chief` 会拒）。永远成功的话，「设了个已经走了的伙伴」那条
+   * 分支就永远没被验过。
+   */
+  orgSetChief: async ({ agentId }) => {
+    await maybeDelay();
+    if (agentId !== null && !mockDiscovered.some((a) => a.id === agentId)) {
+      throw new Error(`agent "${agentId}" not found`);
+    }
+    mockConfig.chief = agentId;
+    return mockOrgView();
   },
   /**
    * ⭐ mock 版的「创建 agent」。
@@ -2615,6 +2655,33 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
   // ⭐ 样例头像（见 MOCK_AVATARS 的说明）
   ...(MOCK_AVATARS[a.id] ? { avatar: MOCK_AVATARS[a.id] } : {}),
 }));
+
+/**
+ * ⭐ **把 `mockConfig.chief` 算成三态 `OrgView`**（#1111）。
+ *
+ * ## ⚠️ 这里"算三态"跟真后端是**同一份判据**（两个事实源对一遍）
+ *
+ * ```text
+ * mockConfig.chief === null            → vacant
+ * mockDiscovered 里找得到            → chief
+ * 写了个名单里没有的          → stale
+ * ```
+ *
+ * ⚠️ 但**判定代码不是同一份**（一个 TS 一个 Rust）—— 这是 mock 的已知代价。
+ * 能接受的前提：两边判据简单到不可能漂移（就上面三行）。
+ * 哪天后端加第四态，这里必须同步 —— 否则快通道会演一个现实里不存在的形状。
+ */
+function mockOrgView(): OrgView {
+  const id = mockConfig.chief;
+  const chief: ChiefView =
+    id === null
+      ? { kind: "vacant" }
+      : mockDiscovered.some((a) => a.id === id)
+        ? { kind: "chief", id }
+        : { kind: "stale", id };
+
+  return { sections: {}, chief, path: "~/.legion/org.toml" };
+}
 
 /**
  * 把「刚改过的模型偏好」拼回 agent 夹具（#619）。

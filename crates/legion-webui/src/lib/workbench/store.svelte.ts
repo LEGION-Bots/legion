@@ -20,6 +20,8 @@
 
 import { ipc } from "$lib/ipc";
 import type { DiscoveredAgent, GrowthInfo } from "$lib/ipc/contract";
+// ⭐ 启动时「先总管、否则第一个」的判定（#1111）—— 纯函数，在 `agent/chief.svelte.ts`
+import { pickInitialAgentId } from "$lib/agent/chief.svelte";
 import {
   appIdOfTarget,
   attachmentDelta,
@@ -149,8 +151,23 @@ export function createWorkbenchStore() {
    *
    * **不兜底造假数据** —— 记下错误，让界面显示「扫不出来：<原因>」。
    * （判据：假数据比空界面危险，用户会以为那就是真实情况。）
+   *
+   * # `preferId` 是干什么的（issue #1111）
+   *
+   * 启动时要**默认进总管的会话**，但「谁是总管」是**另一个**异步源
+   * （`orgGet`）。两个都回来了才知道该选谁 ⇒ 由调用方先拿到总管再传进来。
+   *
+   * ⚠️ 它**只在本函数自己要做自动选中时**才起作用（`stillThere` 为假）。
+   * 用户已经手动选过别人时，这里不会把他拽走 —— 自动选中永远抢不过人的点击。
+   *
+   * ⚠️ 传进来的 id 还要再校一遍「在不在 `agents` 里」：
+   * 那是**两个快照**，中间有窗口（后端删了人、这边列表还是旧的）。
+   * 校一次是 O(n)，选一个不存在的 id 会让会话区全空 —— 看起来像应用坏了。
+   *
+   * ⚠️ 其余调用点（`PartnersSection` 改完资料刷新、单测）**不传**它，
+   * 行为跟改之前逐字一致（默认 `null`）。
    */
-  async function loadAgents() {
+  async function loadAgents(preferId: string | null = null) {
     try {
       const r = await ipc.call("listAgents", {});
       profilesRoot = r.root;
@@ -159,10 +176,12 @@ export function createWorkbenchStore() {
       agents = profiles.map(toAgent);
       agentsLoaded = true;
 
-      // 选第一个（如果还没选过，或者选中的那个已经不存在了）
+      // 选谁（如果还没选过，或者选中的那个已经不存在了）
       const stillThere = agents.some((a) => a.id === activeAgentId);
       if (!stillThere) {
-        activeAgentId = agents[0]?.id ?? "";
+        // ⭐ 总管优先，否则第一个（#1111）。判定在 `primary-store` 的
+        //    `pickInitialAgentId` 里，不在这里重写一遍。
+        activeAgentId = pickInitialAgentId(agents, preferId);
         // ⚠️ 这里**也要上报** —— 它是「自动选中」，没走 `selectAgent`。
         //
         // 漏了它的后果：应用启动后平台一直以为「用户没在看任何 agent」
