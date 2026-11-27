@@ -111,7 +111,7 @@ pub struct AgentProfile {
     ///
     /// **那是错的。** 看 `model_routes::load_from_profiles`：
     ///
-    /// ```ignore
+    /// ```text
     /// map.insert(p.id.clone(), ModelPreset { model: model.clone(), .. });
     /// ```
     ///

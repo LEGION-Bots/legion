@@ -17,7 +17,7 @@
 //!
 //! `Transport::request` 是**同步阻塞 + `&mut self`**：
 //!
-//! ```ignore
+//! ```text
 //! fn request(&mut self, id: i64, method: &str, params: Value) -> Result<Value, McpError>;
 //! ```
 //!

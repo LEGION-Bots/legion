@@ -78,7 +78,7 @@ pub(crate) fn platform_spec(name: &str) -> ToolSpec {
 ///
 /// **memory 工具**（agent 要查自己的记忆）—— 加一个字段：
 ///
-/// ```ignore
+/// ```text
 /// pub memory: Option<Arc<dyn MemoryQuery>>,
 /// ```
 ///
