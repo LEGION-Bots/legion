@@ -585,6 +585,35 @@ fn chat_dump_root_production() -> PathBuf {
     std::env::temp_dir().join("legion-chat-dump")
 }
 
+/// `legion_fetch` 把超大正文落盘时的根 —— **数据根下**的 `fetch-spill/`（issue #1086）。
+///
+/// # ⚠️ 为什么不跟上面两个调档根同一个位置
+///
+/// 上面两个（[`audit_dump_root`] / [`chat_dump_root`]）的生产路径都是
+/// `std::env::temp_dir()` —— macOS 上是 `/var/folders/.../T/`，**重启即清**。
+/// 它们付得起：丢了再 `dump(date)` 一次，27 毫秒。
+///
+/// 本目录付不起：回显里给 agent 的是 `body_path`，它后面**真的会去 `read` 它**。
+/// 「抓完给你一个路径、你回头去读已经没了」正是 #1086 要治的那种静默失效
+/// （ides-core 的 spill 用 `TempDir`，同一个坑已经踩过一次）。
+///
+/// ⇒ 落在数据根下，跟 `browser/` / `build/` 同级：进程重启、机器重启都还在，
+///    也不会被 `git clean -fdx` 碰到（cwd 是 workspace，不是这里）。
+///
+/// # 谁清
+///
+/// 谁也不清 —— 这是**工具缓存**，整个目录删掉是安全的，代价只是老回显里的
+/// `body_path` 失效（那些调用早就结束了）。不写 prune 的理由跟 `audit_dump_root`
+/// 那条一样：先让它长，量过实际量级再决定。
+pub fn fetch_spill_root() -> PathBuf {
+    fetch_spill_root_in(Roots::detect().data())
+}
+
+/// 纯函数核 —— 测试直接打在「给定数据根算出哪个目录」上，不跟环境变量打架。
+fn fetch_spill_root_in(data: &Path) -> PathBuf {
+    data.join("fetch-spill")
+}
+
 /// 两个调档根共用的「隔离 vs 生产」选择 —— **只写一处**。
 fn dump_root(dir: &str, production: fn() -> PathBuf) -> PathBuf {
     if should_isolate_test_home() {
@@ -2101,5 +2130,35 @@ mod chat_dump_root_tests {
             dump_root("chat-dump", chat_dump_root_production),
             dump_root("audit-dump", audit_dump_root_production)
         );
+    }
+}
+
+/// `legion_fetch` 落盘根的位置策略 —— **必须在数据根下，不在临时目录**（issue #1086）。
+#[cfg(test)]
+mod fetch_spill_root_tests {
+    use super::*;
+
+    /// ⭐ 这条守的正是 #1086 的判据：回显里的 `body_path` 是给 agent **后面**去
+    /// `read` 的，所以它不能落在「重启即清」的地方。
+    #[test]
+    fn spills_under_the_data_root_not_the_temp_dir() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let p = fetch_spill_root_in(roots.data());
+        assert!(p.starts_with(roots.data()), "{}", p.display());
+        assert!(p.ends_with("fetch-spill"), "{}", p.display());
+        assert!(
+            !p.starts_with(std::env::temp_dir()),
+            "落盘根不该在临时目录里：{}",
+            p.display()
+        );
+    }
+
+    /// 别跟两个调档根撞成一个目录（它们之间已经踩过一次同名覆盖，见上）。
+    #[test]
+    fn is_not_any_of_the_dump_roots() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let p = fetch_spill_root_in(roots.data());
+        assert_ne!(p, roots.data().join("audit-dump"));
+        assert_ne!(p, roots.data().join("chat-dump"));
     }
 }
