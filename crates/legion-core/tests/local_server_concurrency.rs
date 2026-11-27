@@ -435,7 +435,20 @@ fn two_streams_do_not_cross() {
 /// | 观测 | 结论 |
 /// |---|---|
 /// | `hits >= 1` 且 `code != 200` | **真的被截断** —— 产品 bug |
-/// | 10 秒内 `hits == 0` | **装置/环境问题**，跟 `stop()` 无关 |
+/// | 10 秒内 `hits == 0` | **请求没到假上游** —— 本条分不开下面两种成因 |
+///
+/// ⚠️ `hits == 0` 有**两种**成因（alex 在 #1121 review 时指出：这张表原来只写了第一种，
+/// 等于给第二种盖了「不是产品失败」的章）：
+///
+/// 1. **环境慢**：线程起来 → connect → 被 accept 花掉太久，`stop()` 先关上了 listener
+/// 2. **产品在 accept 之前就坏了**：那也不是 `stop()` 的问题，但它**是**产品问题
+///
+/// 本条测试自己分不开这两种。归属靠**本文件另外三条**测试：
+/// `concurrent_requests_do_not_serialize`（正对照：单条请求必须 200）、
+/// `more_requests_than_the_cap_all_complete`（全部 200 + 上游条数对）、
+/// `two_streams_do_not_cross`。
+/// 它们也红 ⇒ 第 2 种；它们全绿 ⇒ 第 1 种。
+/// **别把那三条当冗余删掉** —— 它们是这条测试的分类依据。
 ///
 /// 这样也**对机器速度不敏感**：只要 10 秒内能连上 127.0.0.1 就行，
 /// 不再要求「200ms 内连上」。上游那 800ms 延迟保证等到 `hits` 之后请求仍在飞。
@@ -455,9 +468,10 @@ fn stop_does_not_truncate_in_flight_requests_and_stops_accepting() {
     while hits.load(Ordering::SeqCst) == 0 {
         assert!(
             Instant::now() < deadline,
-            "装置失败，**不是**产品失败：10 秒内请求没到假上游 —— \
-             连接没建立/没被 accept，跟 stop() 无关。\
-             满载的 CI 机器上这属于环境问题。"
+            "10 秒内请求没到假上游（连接没建立 / 没被 accept）—— \
+             本条**分不开**是『环境慢』还是『产品在 accept 之前就坏了』。\
+             看本文件另外三条测试是否也红了才能定位：\
+             都绿 ⇒ 环境问题（满载 CI 上正常）；也红 ⇒ 产品侧，别当成 stop() 的 bug 结案。"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
