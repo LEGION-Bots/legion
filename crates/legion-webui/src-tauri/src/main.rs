@@ -1712,6 +1712,31 @@ fn init_db() -> Result<Db, String> {
         ),
         Err(e) => eprintln!("[legion] 历史图片压缩失败（不影响启动）：{e}"),
     }
+    // ⭐ 会话附件（贴图）的过期清理（#1097）。
+    //
+    // 贴图以前落系统临时目录、交给 OS 清 —— 实测 103 个里 28 个不可预期地没了，
+    // 而且没人能说清是哪一天、因为什么。现在落 `~/.legion/attachments/<日期>/`，
+    // 保留期自己管：到期删掉整天的目录，不涨。
+    //
+    // ⚠️ **只动磁盘，不碰 `chat_message`**：图没了之后那段 markdown 仍指向
+    //    一个不存在的文件，渲染侧 `img-fallback.ts` 把它降级成「文件已失效」占位。
+    //    反过来（去改消息正文）就是**篡改历史**，而且不可逆 —— 用户哪天把
+    //    保留期调大也回不来了。
+    //
+    // ⚠️ 失败**不拦启动**：同 TTL / WebP，清理是维护动作。
+    // ⚠️ 删了东西就要说出来（同 TTL 的口径；`eprintln` 目前的痛点见 #1095）。
+    match legion_core::attachment_store::prune_attachments_on_startup(&roots.attachments()) {
+        None => eprintln!(
+            "[legion] 附件清理关闭（{} 设成了关闭值）",
+            legion_core::attachment_store::ATTACHMENT_TTL_ENV
+        ),
+        Some((_, st)) if st.is_empty() => {}
+        Some((days, st)) => eprintln!(
+            "[legion] 附件清理 {days} 天：删 {} 天目录 / {} 个文件 / {} 字节（cutoff {}，失败 {} 天）",
+            st.days_removed, st.files_removed, st.bytes_freed, st.cutoff, st.failures
+        ),
+    }
+
     // ⭐ 传呼中心的四张表（#817）。
     //
     // ⚠️ 跟上面 chat_log 完全是同一个坑：忘了这行**不会立刻报错** ——
