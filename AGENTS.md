@@ -272,8 +272,9 @@
 - ⛔ **不在日志里写敏感信息** —— 路径 / token / 记忆内容，日志会被贴进 issue
 
 **通道与凭据（平台有入口，就别自己造一个）**
-- ⛔ **远端凭据只用煊那一份** —— agent 不为自己认证：不写 keychain、不改 credential helper、不给自己开 Gitea 账号。要凭据就停下来问
-  判据：该 host 下 keychain 条目**恒为 1**，acct 是用户那个。
+- ⛔ **git push 的远端凭据只用煊那一份** —— agent 不为自己认证：不把 token 嵌进 remote URL、不写 keychain、不改 credential helper、不往 `.git-credentials` 加行。要凭据就停下来问
+  判据（mac）：该 host 下 keychain 条目**恒为 1**，acct 是用户那个。
+  ⚠️ 这条**只管 git 传输层**（HTTPS / SSH 的 credential）。PR / issue / CI 走的 API token 是**另一条通道**，见下面那条 —— 两者存储位置、泄漏面、归属判据全不同。混算会得出相反结论：拿 11 个 agent 各自的 token 去撞「只用一份」，会误判成违纪，而那一份一份本来就是设计
   ⚠️ `osxkeychain` 在认证成功后**自己会 `approve` 写回** —— 那不是谁主动做的，但和「自己认证」写出来的东西一模一样。所以判据只能是「恒为 1」，不能是「我没动过」
   （`.ides/ci-and-probe/SKILL.md` 里在 **CI 容器内**配凭据是另一回事，那条不用禁：CI 里的 token 是一次性的、用完即弃）
   ⚠️ **Windows 上没有 keychain 这个对象**，「入口」分成三处，判据要落到这三处，别照抄「恒为 1」：`.git-credentials`（`credential.helper=store` 的**明文**文件 —— 该 host 行数必须为 **0**）/ 凭据管理器 + GCM（wincred，该 host 的 **HTTP** 条目 ≤ 1）/ `gh auth` 的 keyring（只管 github.com）
@@ -282,6 +283,11 @@
   自测（只读，别让 password 进 stdout）：`git config --get-all credential.helper` / `Select-String '<host>' $env:USERPROFILE\.git-credentials` / `cmdkey /list | Select-String 'git:http://<host>'`
 - ⛔ **PR / issue / CI 状态只走 `gitea-mcp`** —— 不用 curl、不自己拼 API URL、不写包装器脚本
   **MCP 缺能力 ⇒ 开 issue 补工具，别在自己工作区补。** 「通道不给，人就会自己造」—— 这是机理，不是道德
+- ⛔ **API token 各用自己 profile 里的 `secrets/gitea_access_token`** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
+  判据：`secrets/gitea_access_token` 这个**路径字符串**在**工作区可执行文件**里出现次数 = **0**（它一出现，说明脚本在自己读 token 造通道 —— 那正是纪律 3 要杀的形状，这条给它一个可数的入口）
+  ⚠️ 别拿「40 位 hex 字面值」当判据 —— git commit sha 也是 40 位 hex，假阳性满天飞。看到可疑长串只能当线索，人工读上下文
+  ⚠️ 也别把 token 真值读进命令行去 grep —— 它会进 audit 流水，等于换个地方泄漏
+  ⚠️ **每个 agent 一个 Gitea 账号是设计，不是违规** —— 现库 11 个 agent 各有账号（`leevirs` 是 id=27、非管理员），审计靠它追到「谁写的」。要禁的是 **token 落盘**，不是账号分离（#1128 原先写的「不给自己开 Gitea 账号」与现实冲突：走 `gitea-mcp` 就必须有账号和 token，那句恒红，已删）
 - ⛔ **不自造提交 / PR / 轮询脚本** —— 允许**一次性**只读诊断（`git` / `grep` / `cargo test` / 单次查询），不允许把流程封成可复用的可执行文件。想复用就进仓库，当统一工具（#1128）
   判据：工作区里 gitea 通道的可执行文件数为 **0**
 
