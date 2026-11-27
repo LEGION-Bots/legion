@@ -580,6 +580,14 @@ export const en: Messages = {
     presenceIdleMinutes: "{n} min",
     presenceIdleSecondsOnly: "{n}s",
 
+    /* MCP tool mounting (#1135) — attach TTL */
+    mcpTtlSection: "MCP tool mounting",
+    mcpTtlSectionHint:
+      "After an agent attaches an MCP server, how long it may sit unused before being detached. Detaching leaves the server running — it only stops occupying the agent's context.",
+    mcpTtlLabel: "Detach after unused for",
+    mcpTtlForever: "Never",
+    mcpTtlHintForever: "Default: stays attached until you detach it or restart legion.",
+
     /** ⭐ Self-check line — the only way to tell this works, since silence is normal */
     presenceSelfCheck: "Now: {state} · {detail}",
     presenceStatePresent: "present",

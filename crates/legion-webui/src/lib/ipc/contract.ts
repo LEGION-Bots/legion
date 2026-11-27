@@ -1876,6 +1876,27 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **设置 MCP attach 的 TTL**（#1135）—— `null` = 永久不摘（默认）。
+   *
+   * # ⚠️ 为什么不复用 `writePreferences`
+   *
+   * 那条要求传**整份** `Preferences`：前端得先读、改一个字段、再整份写回。
+   * 两次 IPC 之间就有漂移窗口（别的进程刚写过的东西会被旧快照覆盖）。
+   * ⇒ 一个规则一个出口，跟 `setUserIdleThreshold` 同一条判据。
+   *
+   * # 生效时机
+   *
+   * 消费侧（`workbench_refresh`）**每 turn 现读盘** ⇒ 改完下一个 turn 就生效，
+   * **不用重启**。
+   *
+   * @returns 落盘后的实际值（`null` = 永久）。前端拿它回写显示，不自己猜。
+   */
+  setMcpAttachTtlSecs: {
+    args: { secs: number | null };
+    result: number | null;
+  };
+
+  /**
    * 读回在场状态 —— **badge 和设置页自检行的唯一数据源**。
    *
    * # ⚠️⚠️ 前端不许自己算
@@ -3559,6 +3580,14 @@ export type HotkeyBindings = Record<string, string | null>;
  */
 export type PreferencesFile = {
   submitMode?: SubmitModeValue;
+
+  /**
+   * ⭐ **MCP attach 的 TTL**（秒，#1135）—— `null` / 缺省 = **永久不摘**（默认）。
+   *
+   * ⚠️ 落盘键名是 `mcpAttachTtlSecs`（camelCase）。Rust 侧漏了 `rename`
+   * 就会变成「写进去了永远读不回来」，`submitMode` 那条实测踩过。
+   */
+  mcpAttachTtlSecs?: number | null;
 
   /**
    * ⭐ **头像显示偏好**（2026-11-12，煊定）—— 五个开关。

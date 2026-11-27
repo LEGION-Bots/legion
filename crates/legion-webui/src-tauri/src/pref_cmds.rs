@@ -75,3 +75,45 @@ pub fn write_preferences(prefs: Preferences) -> bool {
         }
     }
 }
+
+/// ⭐ **设置 MCP attach 的 TTL**（#1135）—— `null` = **永久不摘**（默认）。
+///
+/// # 为什么需要一条专用命令（`read/write_preferences` 已经在了）
+///
+/// 前端**不许**自己拼一份 `Preferences` 再 `write_preferences`：
+/// 那样要先把整份读上来、改一个字段、再整份写回去 —— 两次 IPC 之间有漂移窗口，
+/// 而且别的 agent 进程刚写过的东西会被这份旧快照覆盖。
+/// 同一个判据见 `set_user_idle_threshold`（在场阈值）。
+///
+/// # ⚠️ 只有**一个**写入入口
+///
+/// 消费侧（`workbench_refresh`）**每 turn 现读盘** ⇒ 改完下一个 turn 就生效，
+/// 不需要重启，也不需要另写一份内存态 —— **没有第二份就没有能漂的东西**。
+///
+/// # ⚠️ 读不出来时**拒绝写入**，不要拿默认值覆盖
+///
+/// 这个文件里可能还有用户的其它设置（`submitMode` / 在场阈值 / 各种开关）。
+/// 如果 `load` 失败就用 `Preferences::default()` 接着写，等于**把手改坏的文件
+/// 整份抹掉**，而用户只是点了一下 TTL 档位。
+/// ⇒ 宁可这次改不成，也不静默毁掉别的设置。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**（`null` = 永久）。前端拿它回写显示，不自己猜。
+#[tauri::command]
+pub fn set_mcp_attach_ttl_secs(secs: Option<u64>) -> Result<Option<u64>, String> {
+    let root = data_root();
+    let mut prefs = match preferences::load(&root) {
+        Ok(Some(p)) => p,
+        // 文件不存在 / 空 —— 新装或用户从没改过任何设置，从默认起步是安全的
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    prefs.mcp_attach_ttl_secs = secs;
+    preferences::save(&root, &prefs)?;
+    Ok(prefs.mcp_attach_ttl_secs)
+}

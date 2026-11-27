@@ -645,6 +645,16 @@ export const mockHandlers: MockHandlers = {
     return clamped;
   },
 
+  /**
+   * 快通道里的 MCP attach TTL —— 跟 `setUserIdleThreshold` 一样**只存内存**
+   * （判据见 `readPreferences`：刷新即失效）。
+   */
+  setMcpAttachTtlSecs: async ({ secs }) => {
+    (globalThis as { __MCP_ATTACH_TTL_SECS__?: number | null }).__MCP_ATTACH_TTL_SECS__ =
+      secs;
+    return secs;
+  },
+
   userPresenceState: async () => {
     type G = {
       __USER_MOCK_PRESENCE__?: {

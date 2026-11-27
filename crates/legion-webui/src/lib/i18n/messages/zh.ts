@@ -907,6 +907,14 @@ export const zh = {
     presenceIdleMinutes: "{n} 分钟",
     presenceIdleSecondsOnly: "{n} 秒",
 
+    /** MCP 工具挂载（#1135）—— attach 的 TTL */
+    mcpTtlSection: "MCP 工具挂载",
+    mcpTtlSectionHint:
+      "agent 挂上一个 MCP server 之后，多久没被调用就自动摘掉它。摘掉不影响 server 本身，只是不再占 agent 的上下文。",
+    mcpTtlLabel: "多久没用到就摘掉",
+    mcpTtlForever: "永久",
+    mcpTtlHintForever: "默认：挂上就一直挂着，直到你手动摘掉或重启 legion。",
+
     /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
     presenceSelfCheck: "当前：{state} · {detail}",
     presenceStatePresent: "在场",

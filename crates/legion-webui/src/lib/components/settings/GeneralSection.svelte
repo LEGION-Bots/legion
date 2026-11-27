@@ -25,13 +25,51 @@
    * 精度无意义、档位自带合法性、能一眼看出可选范围。
    * ⚠️ 而且第一档 **10 秒**是**验收必需** —— 否则要等 10 分钟才看得到「离开」。
    */
+  import { onMount } from "svelte";
+  import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { getUserPresenceStore } from "$lib/presence/user-presence.svelte";
-  import { formatDuration, THRESHOLD_PRESETS, thresholdIndex } from "$lib/presence/format";
+  import {
+    formatDuration,
+    MCP_ATTACH_TTL_PRESETS,
+    mcpTtlFromValue,
+    mcpTtlValue,
+    THRESHOLD_PRESETS,
+    thresholdIndex,
+  } from "$lib/presence/format";
 
   const presence = getUserPresenceStore();
+
+  /**
+   * MCP attach 的 TTL（秒；`null` = 永久，就是默认）—— #1135。
+   *
+   * ⚠️ 真值在 `preferences.json`（落盘名 `mcpAttachTtlSecs`），而且**消费侧
+   * 每 turn 现读盘**。这个变量只是界面显示用的副本 —— 写入一律走
+   * `setMcpAttachTtlSecs` 那条 IPC（一个规则一个出口），不许自己拼
+   * `writePreferences` 整份写回。
+   */
+  let attachTtl = $state<number | null>(null);
+
+  onMount(() => {
+    void (async () => {
+      // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
+      const prefs = await ipc.call("readPreferences", {}).catch(() => null);
+      attachTtl = prefs?.mcpAttachTtlSecs ?? null;
+    })();
+  });
+
+  /** 改 TTL —— 返回值是**落盘后的实际值**，直接用它回写显示。 */
+  async function pickTtl(secs: number | null): Promise<void> {
+    attachTtl = await ipc.call("setMcpAttachTtlSecs", { secs });
+  }
+
+  /** 档位文案：`null` 走「永久」，其余复用在场感知那套 `formatDuration`。 */
+  function ttlText(secs: number | null): string {
+    if (secs === null) return t().settings.mcpTtlForever;
+    return durationText(secs);
+  }
 
   /** 把 `{ value, unit }` 变成当前语言的说法。 */
   function durationText(secs: number): string {
@@ -126,6 +164,51 @@
         data-testid="presence-self-check"
       >
         {selfCheckText()}
+      </div>
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ⭐ MCP 工具挂载（#1135）—— attach 的 TTL。
+
+    ⚠️ 默认是「永久」（第一档），这是 owner 2026-11-27 定的：
+        TTL 存在的理由是「占着 context」，而默认不该替用户收回能力。
+    ⚠️ 1 分钟那一档是**验收必需**（同在场阈值第一档 10 秒的判据）。
+    ⚠️ 抄的是上面在场阈值那套离散档位 —— 理由见 `format.ts` 的
+        `MCP_ATTACH_TTL_PRESETS` 注释，别改成滑块。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="mcp-ttl-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.mcpTtlSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.mcpTtlSectionHint}</span>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-muted-foreground text-xs">{t().settings.mcpTtlLabel}</span>
+        <ToggleGroup.Root
+          type="single"
+          value={mcpTtlValue(attachTtl)}
+          onValueChange={(v) => v && void pickTtl(mcpTtlFromValue(v))}
+          spacing={2}
+          class="grid w-full grid-cols-3 gap-2.5 rounded-none"
+          data-testid="mcp-ttl-cards"
+        >
+          {#each MCP_ATTACH_TTL_PRESETS as secs (mcpTtlValue(secs))}
+            <ToggleGroup.Item
+              value={mcpTtlValue(secs)}
+              data-ttl-secs={secs === null ? "forever" : secs}
+              class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+            >
+              <span class="text-[12px] font-medium whitespace-normal">{ttlText(secs)}</span>
+            </ToggleGroup.Item>
+          {/each}
+        </ToggleGroup.Root>
+        {#if attachTtl === null}
+          <span class="text-muted-foreground text-[11.5px] leading-snug">
+            {t().settings.mcpTtlHintForever}
+          </span>
+        {/if}
       </div>
     </Card.Content>
   </Card.Root>
