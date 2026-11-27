@@ -95,6 +95,7 @@ pub mod read;
 pub mod render;
 pub mod retention;
 pub mod schema;
+pub mod trust;
 
 pub use adapter::{
     fake_address, poll_into, AdapterError, AdapterStatus, Cursor, CursorState, FakeAdapter,
@@ -117,3 +118,4 @@ pub use read::{
     VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
 };
 pub use retention::{BurnReport, RetentionConfig, Sweeper};
+pub use trust::{forget, remember, resolve, resolve_checked, FromTrust, TrustError, CONTACT_TABLE};

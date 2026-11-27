@@ -46,6 +46,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::address::Address;
 use crate::post::{BodyStorage, Direction, Disposition, Role};
+use crate::trust::FromTrust;
 
 /// `inbox` 一次最多给多少条。
 ///
@@ -100,6 +101,24 @@ pub struct VisibleMessage {
     pub direction: Direction,
     pub from: Address,
     pub from_name: Option<String>,
+
+    /// ⭐ 这个发信人是谁、我信他到哪一步 —— **读取时算**，不是存下来的。
+    ///
+    /// # ⚠️ 它跟 `from_name` 没有任何关系
+    ///
+    /// | | 从哪来 | 可信吗 |
+    /// |---|---|---|
+    /// | `from_name` | 发信人**自称** | **不可信**，只给人看 |
+    /// | `from_trust` | 地址域 + 用户登记表 | 这就是判断本身 |
+    ///
+    /// 所以「自称煊哥的陌生人」会同时是 `from_name = Some("煊哥")`
+    /// 和 `from_trust = Unknown` —— 那正是这两个字段该有的样子。
+    ///
+    /// # ⚠️ 它是「现在」的判断，不是「当时」的判断
+    ///
+    /// 登记表改了，历史信也跟着改（单一真相，见 [`crate::trust`] 模块文档）。
+    /// 将来拿老信的 `Registered` 当「我当时就知道他是谁」的证据是错的。
+    pub from_trust: FromTrust,
     pub subject: String,
     pub created_at: String,
 
@@ -170,6 +189,9 @@ pub struct PendingItem {
     pub addr: Address,
     pub subject: String,
     pub from: Address,
+    /// 同上：读取时算的授信态。泵不需要它来决策，但**渲染摘要需要** ——
+    /// 那就是 agent 看到的第一行字。
+    pub from_trust: FromTrust,
     pub created_at: String,
     pub attempts: i64,
     pub next_try_at: Option<String>,
@@ -455,6 +477,10 @@ fn build_visible(
         }
     }
 
+    // ⚠️ 先算授信态，再 move `from` 进结构体 ——
+    //    写在字面量里会变成「先 move 后借用」（E0382）。
+    let from_trust = crate::trust::resolve(conn, &from);
+
     Ok(VisibleMessage {
         id: head.id,
         thread_id: head.thread_id,
@@ -462,6 +488,7 @@ fn build_visible(
         direction: parse_direction(&head.direction_raw),
         from,
         from_name: head.from_name,
+        from_trust,
         subject: head.subject,
         created_at: head.created_at,
         body_storage: parse_storage(&head.body_storage_raw),
@@ -654,12 +681,14 @@ fn pending_conn(
         for it in iter {
             let (mid, tid, a, subj, from_raw, created, attempts, next_try, err, expects_reply) =
                 it?;
+            let from = parse_addr(&from_raw)?;
             out.push(PendingItem {
                 message_id: mid,
                 thread_id: tid,
                 addr: parse_addr(&a)?,
                 subject: subj,
-                from: parse_addr(&from_raw)?,
+                from_trust: crate::trust::resolve(c, &from),
+                from,
                 created_at: created,
                 attempts,
                 next_try_at: next_try,

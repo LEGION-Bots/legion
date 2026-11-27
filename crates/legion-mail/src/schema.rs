@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// v1：四张表 + 索引。
 ///
@@ -294,8 +294,50 @@ CREATE TABLE IF NOT EXISTS mail_adapter_state (
 );
 ";
 
+/// ## v6：授信名单（`mail_contact`）
+///
+/// # 它不是白名单
+///
+/// #1062 定的口径：**登记 = 可信，没登记 = 陌生；不做入站拒绝，陌生人照常叫醒。**
+/// 这张表只影响**打出来那个标记**，不影响信收不收、人叫不叫。
+///
+/// 为什么不拦，是不对称：入站拒了**发信人不知道**（退信且不提示），
+/// 出站拒了 agent 当场看见（`PublicNotAllowed`）。叫醒不构成危害，发出去才有危害。
+///
+/// # ⚠️ 只有两态，不要照旧稿加「三级」
+///
+/// 「trusted / known / unknown 三级授信」和「通配符只能给陌生人级」是
+/// **11-26 15:52 我自己提的、已被否掉的版本**。煊 15:56 / 16:00 的原话是
+/// 「仅仅只是个信息，不做任何硬门」「仅仅标明，不硬拦」。
+///
+/// ⇒ **这张表里没有「等级」列，也不该有。** 有 `label` 就是登记过，
+///   没有这一行就是陌生。加一列 `tier` 的那天，先回去读 #1062 的现行口径。
+///
+/// # 为什么 `label` 不是 `from_name`
+///
+/// | | 谁说的 | 能不能拿来判断 |
+/// |---|---|---|
+/// | `mail_message.from_name` | 发信人**自称**（`From: 煊哥` 谁都能填） | **不能** |
+/// | `mail_contact.label` | **用户**给的名字 | 这就是登记本身 |
+///
+/// 两者**永远不互相推导**。
+///
+/// # `addr` 存 `Address::key()`，不存原文
+///
+/// 跟 v1 的 `mail_recipient.addr` 同一条纪律：规范化之后的串。
+/// 存原文的话 `Someone@QQ.COM` 和 `someone@qq.com` 会是两行 ——
+/// 症状是「明明登记了，却还显示未登记」。
+const V6: &str = "
+CREATE TABLE IF NOT EXISTS mail_contact (
+    addr       TEXT PRIMARY KEY,   -- Address::key() 规范化后的串
+    label      TEXT NOT NULL,      -- ⚠️ 用户给的名字，不是发信人自称的 from_name
+    note       TEXT,               -- 人给自己看的备注（「产品群里的那个」）
+    created_at TEXT NOT NULL
+);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -375,6 +417,78 @@ mod tests {
             Ok(())
         })
         .expect("v5 的表必须能写，而且只给 channel 就该能写进去");
+    }
+
+    /// ⚠️ **v6：新代码 + 老库（v5）** —— 用户手上升级前就是这个状态。
+    ///
+    /// `migrate()` 每次启动无条件执行，写错第一个中招的是**用户正在用的真库**。
+    /// 这条验三件：不报错 / 老数据一行不少 / 新表能用且只给必要列就能写。
+    #[test]
+    fn v6_upgrade_from_v5_creates_contact_table() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [(1i64, V1), (2, V2), (3, V3), (4, V4), (5, V5)] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // 老库里有东西（空库升上来能过，不代表有数据的库能过）
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_old', 'legion', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_old', 'th_old', 'legion', 'x@legion.local', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+        db.with(|c| {
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM mail_thread", [], |r| r.get(0))?;
+            assert_eq!(n, 1, "迁移不能动老数据");
+            // 只给必要列就该能写进去（`note` 可空）
+            c.execute(
+                "INSERT INTO mail_contact (addr, label, created_at)
+                 VALUES ('someone@qq.com', '某人', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("v6 的表必须能写，而且 note 可空");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⚠️ v6 的表里**不该有「授信等级」列** —— #1062 的现行口径只有两态。
+    ///
+    /// 这条是防「照旧稿加三级」的护栏：加了 `tier` / `level` / `trust` 这类列，
+    /// 这里先红。带子域的通配符同理没地方存。
+    #[test]
+    fn v6_contact_has_no_tier_column() {
+        let db = fresh();
+        db.with(|c| {
+            let cols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_contact)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for banned in ["tier", "level", "trust", "trusted", "grade"] {
+                assert!(
+                    !cols.iter().any(|x| x == banned),
+                    "mail_contact 不该有 {banned} 列 —— #1062 只有「登记 / 没登记」两态"
+                );
+            }
+            // 正向：这四列在
+            for want in ["addr", "label", "note", "created_at"] {
+                assert!(cols.iter().any(|x| x == want), "mail_contact 缺 {want} 列");
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// ⚠️ **新代码 + 老库** —— 这是迁移设计最容易漏的一条。

@@ -22,6 +22,7 @@
 
 use crate::deliver::DeliveryPack;
 use crate::read::PendingItem;
+use crate::trust::FromTrust;
 
 /// 投递消息的标记前缀。
 ///
@@ -118,6 +119,18 @@ pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
 }
 
 /// 一条摘要：`来自legion 主题 · 发件人 · 时间 · 完整 id`
+///
+/// # 授信标记只对「外面的人」打
+///
+/// | 态 | 渲染 | 为什么 |
+/// |---|---|---|
+/// | `Local` | **不追加** | 前面那句 `来自legion` 已经说了是自己家，再说一遍是噪音 |
+/// | `Registered` | `（登记：老婆）` | 用户给的名字，比地址好认 |
+/// | `Unknown` | `（未登记）` | ⭐ **必须显式** —— 这就是这个字段存在的理由 |
+///
+/// ⚠️ 不要为了「统一」给 `Local` 也加一个 `（家里人）`：
+/// 摘要每多一个字符，agent 就多看一眼；而这条线**本该是零噪音的**。
+/// 真要紧的是那个「未登记」—— 它一眼就能看见，就够了。
 fn line(item: &PendingItem) -> String {
     // ⚠️ 主题可能是空串（邮件允许无主题）。空主题要显式说出来，
     //    不能留成两个连续的分隔符 —— 那读起来像渲染坏了。
@@ -127,11 +140,18 @@ fn line(item: &PendingItem) -> String {
         item.subject.trim().to_string()
     };
 
+    // 家里人不说第二遍；外面的人必须标出来
+    let trust = match &item.from_trust {
+        FromTrust::Local { .. } => String::new(),
+        other => format!("（{}）", other.label()),
+    };
+
     format!(
-        "来自{} {} · {} · {} · {}",
+        "来自{} {} · {}{} · {} · {}",
         item.from.channel().as_str(),
         one_line(&subject),
         item.from,
+        trust,
         short_time(&item.created_at),
         // ⚠️ 完整 id，绝不截断 —— 截了 agent 就回不了信（见文件头判据 1）
         item.message_id
@@ -179,12 +199,25 @@ mod tests {
     use crate::address::Address;
 
     fn item(from: &str, subject: &str, id: &str) -> PendingItem {
+        let from = Address::parse(from).unwrap();
+        // ⚠️ `from_trust` 现在是必填字段。这里只复刻 `trust::resolve` 的
+        //    **第一步**（按域判）—— 这些渲染测试没有登记表，
+        //    所以非 legion.local 一律 `Unknown`。
+        //    要验登记表的那几条在 `trust.rs` 自己的测试里，不走这个 helper。
+        let from_trust = if from.domain() == crate::Channel::LEGION_DOMAIN {
+            FromTrust::Local {
+                agent: from.local_part().to_string(),
+            }
+        } else {
+            FromTrust::Unknown
+        };
         PendingItem {
             message_id: id.to_string(),
             thread_id: "th_1".to_string(),
             addr: Address::parse("ade@legion.local").unwrap(),
             subject: subject.to_string(),
-            from: Address::parse(from).unwrap(),
+            from,
+            from_trust,
             created_at: "2026-11-25T08:19:00Z".to_string(),
             attempts: 0,
             next_try_at: None,
@@ -238,6 +271,65 @@ mod tests {
         assert!(out.contains("来自legion "), "域内消息要标 legion：{out}");
         assert!(out.contains("来自weixin "), "微信消息要标 weixin：{out}");
         assert!(out.contains("来自email "), "公网邮件要标 email：{out}");
+    }
+
+    /// ⭐ 授信标记的渲染：三种态各长什么样（#1062）。
+    ///
+    /// 判据是**成对的** —— 只验「陌生人要出现 `未登记`」那半边的话，
+    /// 把三种态全渲染成 `未登记` 也能过。
+    ///
+    /// | 态 | 必须 | 必须不 |
+    /// |---|---|---|
+    /// | `Local` | — | `未登记` **和** `家里人：` |
+    /// | `Registered` | `登记：<label>` | `未登记` |
+    /// | `Unknown` | `未登记` | `登记：` |
+    #[test]
+    fn trust_marker_distinguishes_the_three_states() {
+        // ── 家里人：不追加任何标记（`来自legion` 已经说了） ──
+        let local = render_pack(&pack(vec![item("er@legion.local", "x", "m_1")]));
+        assert!(local.contains("来自legion x"), "渲染形状变了：{local}");
+        assert!(!local.contains("未登记"), "家里人不是「未登记」：{local}");
+        assert!(
+            !local.contains("家里人："),
+            "家里人不该重复标 —— 前面已有「来自legion」：{local}"
+        );
+        assert!(!local.contains("登记："), "家里人不是「登记过」：{local}");
+
+        // ── 陌生人：必须显式说出来 ──
+        let unknown = render_pack(&pack(vec![item("someone@qq.com", "x", "m_2")]));
+        assert!(
+            unknown.contains("未登记"),
+            "陌生人必须标「未登记」（这是这个字段存在的理由）：{unknown}"
+        );
+        assert!(
+            !unknown.contains("登记："),
+            "陌生人不该显示成登记过：{unknown}"
+        );
+
+        // ── 登记过：显示**用户给的名字**，不是地址、不是自称 ──
+        let mut registered = item("laopo@qq.com", "x", "m_3");
+        registered.from_trust = FromTrust::Registered {
+            label: "老婆".to_string(),
+        };
+        let out = render_pack(&pack(vec![registered]));
+        assert!(
+            out.contains("登记：老婆"),
+            "登记过的人要显示用户给的 label：{out}"
+        );
+        assert!(!out.contains("未登记"), "登记过的不许显示「未登记」：{out}");
+    }
+
+    /// ⚠️ 授信标记排在地址**后面**，且中间不能把分隔符弄丢。
+    ///
+    /// 这条守的是排版：`xiaoyue@qq.com（未登记）· 11-25 08:19`
+    /// —— 滑到 `xiaoyue@qq.com未登记` 上就是两个字段糊在一起了。
+    #[test]
+    fn trust_marker_sits_after_the_address() {
+        let out = render_pack(&pack(vec![item("someone@qq.com", "x", "m_1")]));
+        assert!(
+            out.contains("someone@qq.com（未登记） · "),
+            "标记该紧跟在地址后面（带全角括号），后接分隔符：{out}"
+        );
     }
 
     /// 空包不该产出任何东西 —— 泵据此判断「没东西可投」。
