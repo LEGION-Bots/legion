@@ -492,6 +492,25 @@ fn send_msg_schema_requires_expects_reply() {
         "判据失去区分力：描述里加了一句「把 `expects_reply` 当投递开关」的错话，\
          断言仍然通过 —— 反面那道判据被删掉了"
     );
+
+    // ⭐ 第三条自检：**不假红**。
+    //
+    //    反面判据查的是「影响投递」这类肯定式，而「不影响投递」把它当子串包着。
+    //    直接 contains 会把**正确**的同义措辞判成错话 —— V-E 就是这么红的。
+    //    这条样本守着「紧前一个字是『不』就跳过」那段剥离逻辑别被删掉。
+    let synonym_negated = format!("{desc}\n（它不影响投递。）");
+    assert!(
+        describes_delivery_fact(&synonym_negated),
+        "判据开始假红了：同义的正确措辞「不影响投递」被判成错话 —— \
+         反面判据把否定式当成了肯定式"
+    );
+
+    // 反面：否定式不能给它打掩护 —— 「不影响投递」+「但它会影响叫醒」里，后半句是错话。
+    let negated_then_wrong = format!("{desc}\n它不影响投递，但它会影响叫醒。");
+    assert!(
+        !describes_delivery_fact(&negated_then_wrong),
+        "判据被否定式骗过去了：同一段里既有「不影响投递」又有「会影响叫醒」，仍然通过"
+    );
 }
 
 /// 这条断言要求的**行为事实**：投递不看 `expects_reply`。
@@ -511,14 +530,37 @@ fn send_msg_schema_requires_expects_reply() {
 /// 是否仍说清了行为（文案是给模型看的，改它本来就该有人看一眼）。
 const DELIVERY_FACT: &str = "信照投、人照叫";
 
-/// 「把 `expects_reply` 当成投递开关」的几种写法 —— 一个都不许出现。
+/// 「把 `expects_reply` 当成投递开关」的几种写法 —— 肯定式的，一个都不许出现。
 ///
 /// 这几个都不是正确的等价表述，出现即说明两个控制点又粘回一个了。
 const WRONG_CLAIMS: &[&str] = &["决定投递", "影响投递", "决定是否叫醒", "影响叫醒"];
 
 /// 描述里是否陈述了投递的真实行为（且没夹带错话）。
 fn describes_delivery_fact(desc: &str) -> bool {
-    desc.contains(DELIVERY_FACT) && !WRONG_CLAIMS.iter().any(|w| desc.contains(w))
+    desc.contains(DELIVERY_FACT) && !has_wrong_claim(desc)
+}
+
+/// 描述里有没有出现「把 `expects_reply` 当投递开关」的**肯定式**断言。
+///
+/// ⚠️ **不能写成 `desc.contains(w)`** —— 否定形式把肯定形式当子串包住了：
+/// 「不影响投递」里有「影响投递」。V-E 实测过：直接 contains 会让正确的同义措辞
+/// 假红 —— 那正是这条断言被重写的原因，重写的时候又踩一次。
+///
+/// 所以看每个命中位置**紧前一个字**是不是「不」：是 ⇒ 这是否定式，跳过。
+/// 局限：这个剥离只认紧邻的「不」。写成「不会影响投递」（中间隔一个字）还是会被判错话 ——
+/// 那种措辞会红，人来确认一次即可（宁可假红一次，也不要假绿）。
+fn has_wrong_claim(desc: &str) -> bool {
+    WRONG_CLAIMS.iter().any(|w| {
+        let mut from = 0;
+        while let Some(rel) = desc[from..].find(w) {
+            let at = from + rel;
+            if !desc[..at].ends_with('不') {
+                return true;
+            }
+            from = at + w.len();
+        }
+        false
+    })
 }
 
 ///
