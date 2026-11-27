@@ -1308,6 +1308,53 @@ struct PublicSecretUse {
     secret: String,
 }
 
+// 测试专用：`warn_public_fallbacks` **打算**发 warn 的次数（按线程）。
+//
+// ## 为什么这个计数器有必要（#1013）
+//
+// 现场是：值对（`Bearer PUBLIC`），但 `catch_warns` 收到 **0 条** warn。
+// 而「业务压根没打算发」和「打算发、投递丢了」在**只看捕获侧时长得一模一样** ——
+// 这正是本仓反复撞的那个病根：`看见 0` 和 `没看见` 不可分。
+//
+// 计数放在 `tracing::warn!` 之前，于是两个数互相独立：
+//
+// | attempts 增量 | caught | 结论 |
+// |---|---|---|
+// | 0 | 0 | 业务没走到 warn（真逻辑 bug，不是投递问题） |
+// | 1 | 0 | **投递丢了**（callsite `Interest` 缓存 / subscriber 槽位被占） |
+// | 1 | 1 | 正常 |
+//
+// ⚠️ **位置实测过：放宏之前还是之后都行（这条原本我猜错了）。**
+//
+//    我一开始写的是「必须在宏之前，因为 `Interest::never()` 时宏会提前 return，
+//    把计数一起跳过」——然后做了变异验证：把计数挪到宏**之后**，重跑 secret_origin
+//    整组，**5 条全绿**（包括那条自检）。⇒ `tracing::warn!` 只是个条件块，
+//    拒收时跳过的是**事件创建**，不是整个函数。
+//
+//    所以位置不是判据，这里保留在宏之前纯属读起来贴着 warn 源。
+//    真正被测试守住的是「计数**不挂在投递成功上**」（见
+//    `探针自检_投递被拒时发出侧仍然记数`）。
+//
+// ## 为什么是 thread-local 而不是全局 atomic
+//
+// 测试并行跑，别的线程也会调 `warn_public_fallbacks`。全局计数会被它们
+// 污染，读出来的「增量」不可信。而 `catch_warns` 本身就是线程局部的
+// （`tracing::subscriber::with_default`），所以「本线程的打算发」正好对上
+// 「本线程的捕获」。
+//
+// ⚠️ 写窗口极窄（单条语句），不做原子性保证；它只服务于「同一线程内
+// 一增一读」这一种用法。
+#[cfg(test)]
+thread_local! {
+    static WARN_PUBLIC_FALLBACKS_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 本线程累计「打算发」的次数。**只在 `#[cfg(test)]` 下存在。**
+#[cfg(test)]
+fn warn_public_fallbacks_attempts() -> usize {
+    WARN_PUBLIC_FALLBACKS_ATTEMPTS.with(|c| c.get())
+}
+
 /// 一个 server 的配置展开完，把「哪些槽位其实用的是公共层」**攒成一条**警告。
 ///
 /// ## 为什么是汇总不是逐条
@@ -1345,6 +1392,11 @@ fn warn_public_fallbacks(agent: &str, server: &str, uses: &[PublicSecretUse], pu
         .iter()
         .map(|u| format!("{}←${{secret:{}}}", u.key, u.secret))
         .collect();
+
+    #[cfg(test)]
+    {
+        WARN_PUBLIC_FALLBACKS_ATTEMPTS.with(|c| c.set(c.get() + 1));
+    }
 
     tracing::warn!(
         agent = %agent,
@@ -3676,6 +3728,10 @@ mod secret_origin {
     /// 这里用 `with_default` 挂**线程局部**默认，测试之间互不抢。
     struct WarnCatcher {
         events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+        /// 让 `enabled()` **一律返回 false** —— 专门用来构造「打算发、没人收」的现场。
+        ///
+        /// 只有 `探针自检_投递被拒时发出侧仍然记数` 会置 true。生产测试路径恒为 false。
+        deaf: bool,
     }
 
     #[derive(Default)]
@@ -3694,7 +3750,8 @@ mod secret_origin {
 
     impl tracing::Subscriber for WarnCatcher {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() <= tracing::Level::WARN
+            // 桩子：自检要的现场是「宏跑了、事件被拒收」，不是「宏没跑」。
+            !self.deaf && *metadata.level() <= tracing::Level::WARN
         }
         fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
             tracing::span::Id::from_u64(1)
@@ -3718,6 +3775,21 @@ mod secret_origin {
         let events = Arc::new(Mutex::new(Vec::new()));
         let catcher = WarnCatcher {
             events: Arc::clone(&events),
+            deaf: false,
+        };
+        let out = tracing::subscriber::with_default(catcher, f);
+        let got = events.lock().unwrap().clone();
+        (out, got)
+    }
+
+    /// 跟 `catch_warns` 一样，但订阅者**拒收一切**。
+    ///
+    /// 只服务于变异自检：证明「发出侧计数」在「捕获侧为空」时**仍然会 +1**。
+    fn catch_warns_deaf<T>(f: impl FnOnce() -> T) -> (T, Vec<BTreeMap<String, String>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let catcher = WarnCatcher {
+            events: Arc::clone(&events),
+            deaf: true,
         };
         let out = tracing::subscriber::with_default(catcher, f);
         let got = events.lock().unwrap().clone();
@@ -3838,15 +3910,61 @@ mod secret_origin {
                 ("C", "${secret:shared}"),
             ],
         );
+        let attempts_before = warn_public_fallbacks_attempts();
         let (out, warns) = catch_warns(|| expand_secrets_scoped(&cfg, &roots, &agent_scope("t1")));
+        let attempted = warn_public_fallbacks_attempts() - attempts_before;
         assert_eq!(env_of(&out.unwrap(), "B"), "Bearer PUBLIC");
-        assert_eq!(warns.len(), 1, "三格回落 = 一条警告：{warns:#?}");
+        // ⚠️ 顺序有意义：先证「打算发」，再证「收到了」。
+        //    反过来断言（先查 warns.len()）的话，失败时看不出是哪一层坏的 ——
+        //    这正是 #1013 那个「值对、警告 0 条」的现场分不清根因的原因。
+        assert_eq!(
+            attempted, 1,
+            "发出侧：应当打算发 1 条汇总。0 条 ⇒ 业务没走到 warn_public_fallbacks（真逻辑 bug），不是投递问题"
+        );
+        assert_eq!(
+            warns.len(),
+            1,
+            "捕获侧：打算发 {attempted} 条、只收到 {} 条 ⇒ 投递丢了（#1013：callsite Interest 缓存 / subscriber 槽位）：{warns:#?}",
+            warns.len()
+        );
         assert_eq!(
             warns[0].get("keys").map(String::as_str),
             Some("A,B,C"),
             "三个槽位都得在里面：{:#?}",
             warns[0]
         );
+    }
+
+    /// ⚠️ 这是给上面那对「发出侧 / 捕获侧」断言做的**变异自检**，不是业务测试。
+    ///
+    /// 它证明 `attempted = 1` 与 `caught = 0` 这个组合**真能同时出现**。
+    /// 没这一条的话，那对断言可能只是「两个永远相等的数」—— 那等于没加，
+    /// 而且比没加更坏（它看上去像有区分力）。
+    ///
+    /// 构造方式：拿一个 `enabled()` 恒 false 的订阅者包住调用 ⇒ `tracing::warn!`
+    /// 宏本身会跑到底（所以计数器 +1），但事件一发出就被拒收（所以 captures = 0）。
+    #[test]
+    fn 探针自检_投递被拒时发出侧仍然记数() {
+        let (_dir, roots) = fake_roots("probe-deaf");
+        crate::secrets::write_to(&roots.secrets(), "shared", "PUBLIC").unwrap();
+        let cfg = config_with_env("t1.gitea", Some("t1"), &[("A", "${secret:shared}")]);
+
+        let attempts_before = warn_public_fallbacks_attempts();
+        let (out, warns) =
+            catch_warns_deaf(|| expand_secrets_scoped(&cfg, &roots, &agent_scope("t1")));
+        let attempted = warn_public_fallbacks_attempts() - attempts_before;
+
+        assert!(out.is_ok(), "展开本身应当成功（拒收只影响日志，不影响值）");
+        assert_eq!(
+            env_of(&out.unwrap(), "A"),
+            "PUBLIC",
+            "值仍然得是对的 —— 否则这个自检测的就不是投递那一层"
+        );
+        assert_eq!(
+            attempted, 1,
+            "发出侧必须看见这 1 次。看不见 ⇒ 计数器挂在「投递成功」上，那就分不出「没打算发」和「发丢了」"
+        );
+        assert_eq!(warns.len(), 0, "捕获侧必须是 0 —— 否则这个自检没有区分力");
     }
 
     /// 根域（没有 owner）读到的**只能是**公共层 —— 那不是回落，报了就刷屏。
