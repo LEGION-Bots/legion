@@ -70,13 +70,24 @@ fn deliver(db: &Db, message_id: &str, addr: &str, pack_id: Option<&str>) {
                    FROM mail_message WHERE id = ?1",
                 rusqlite::params![message_id],
                 |r| {
+                    let from =
+                        Address::parse(&r.get::<_, String>(2)?).expect("库里的 from_addr 必须合法");
+                    // ⚠️ 这里手造 PendingItem（不带登记表），只按域判 ——
+                    //    跟 `trust::resolve` 第一步同一条判据。
+                    let from_trust = if from.domain() == legion_mail::Channel::LEGION_DOMAIN {
+                        legion_mail::FromTrust::Local {
+                            agent: from.local_part().to_string(),
+                        }
+                    } else {
+                        legion_mail::FromTrust::Unknown
+                    };
                     Ok(legion_mail::read::PendingItem {
                         message_id: message_id.to_string(),
                         thread_id: r.get(0)?,
                         addr: to.clone(),
                         subject: r.get(1)?,
-                        from: Address::parse(&r.get::<_, String>(2)?)
-                            .expect("库里的 from_addr 必须合法"),
+                        from,
+                        from_trust,
                         created_at: r.get(3)?,
                         attempts: 0,
                         next_try_at: None,
@@ -769,4 +780,134 @@ fn unknown_disposition_in_db_is_an_error_not_a_reply() {
         ReadError::BadDisposition(v) => assert_eq!(v, "roger", "得把脏值原样回显"),
         other => panic!("该报 BadDisposition，实际：{other}"),
     }
+}
+
+// ─────────────── 授信态（#1062 / v6 的 `mail_contact`）───────────────
+
+// ⚠️ 下面两条走**完整链路**：`post()` 落库 → 泵投递 → `inbox()` 读出。
+//
+// 只在 `trust.rs` 的单元测试里验 `resolve()` 不够（B1 的教训：
+// 断言必须走 `inbox()`）—— 打标可能写在 `resolve` 里对，但
+// **`build_visible` 忘了调它**，那时候单元测试全绿、agent 还是看不到标记。
+
+/// 一封从指定地址来的信，投给 `ade`。
+fn mail_from(db: &Db, from: &str) -> String {
+    let out = post(db, fanout(from, &["ade@legion.local"], &[], &[])).expect("落信失败");
+    deliver(db, &out.message_id, "ade@legion.local", None);
+    out.message_id
+}
+
+/// ⭐ 授信态要真的从 `inbox()` 里出来。
+///
+/// # 三态各一条（同一批信）
+///
+/// | 发信人 | 期望 |
+/// |---|---|
+/// | `xiaoyue@legion.local` | `Local { agent: "xiaoyue" }` |
+/// | `someone@qq.com` | `Unknown` |
+/// | `xuan@weixin.local` | **`Unknown`** —— `Scope::Local` 但**不是**家里人 |
+///
+/// ⚠️ 最后一条是这条测试真正守的东西：拿 `is_local()` 当判据就会把它升成
+/// `Local`（微信 adapter 的正常来信被当成自己人）。
+#[test]
+fn inbox_carries_from_trust_three_states() {
+    let db = fresh();
+    mail_from(&db, "xiaoyue@legion.local");
+    mail_from(&db, "someone@qq.com");
+    mail_from(&db, "xuan@weixin.local");
+
+    let got = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
+    assert_eq!(got.len(), 3, "三封都该在收件箱里");
+
+    // ⚠️ 按 from 找，不按顺序 —— 排序是按 created_at DESC，同一秒内不稳定
+    let trust_of = |addr: &str| -> legion_mail::FromTrust {
+        got.iter()
+            .find(|m| m.from.key() == addr)
+            .unwrap_or_else(|| panic!("收件箱里没有来自 {addr} 的信"))
+            .from_trust
+            .clone()
+    };
+
+    assert_eq!(
+        trust_of("xiaoyue@legion.local"),
+        legion_mail::FromTrust::Local {
+            agent: "xiaoyue".to_string()
+        },
+        "家里人是 Local"
+    );
+    assert_eq!(
+        trust_of("someone@qq.com"),
+        legion_mail::FromTrust::Unknown,
+        "没登记的公网地址是 Unknown"
+    );
+    assert_eq!(
+        trust_of("xuan@weixin.local"),
+        legion_mail::FromTrust::Unknown,
+        "⚠️ weixin.local 不是家里人 —— 拿 is_local() 当判据会把它升成 Local"
+    );
+}
+
+/// ⭐ 登记之后**同一封老信**改口成 `Registered` —— 「读取时算」的直接后果。
+///
+/// 这条同时钉住了 C1 的代价：**历史信显示的是现在的 label**，不是当时的。
+/// 谁想要「当时的判断」，得另存快照（现在没做，见 `trust` 模块文档）。
+#[test]
+fn registering_someone_changes_existing_mail() {
+    let db = fresh();
+    mail_from(&db, "laopo@qq.com");
+
+    let before = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].from_trust,
+        legion_mail::FromTrust::Unknown,
+        "还没登记时是陌生人"
+    );
+
+    // 用户登记她
+    db.with(|c| {
+        legion_mail::remember(c, &a("laopo@qq.com"), "老婆", None, "2026-11-27T00:00:00Z")?;
+        Ok(())
+    })
+    .unwrap();
+
+    let after = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
+    assert_eq!(after.len(), 1, "登记不该动老信");
+    assert_eq!(
+        after[0].from_trust,
+        legion_mail::FromTrust::Registered {
+            label: "老婆".to_string()
+        },
+        "登记后同一封老信改口成 Registered（读取时算，不是落库快照）"
+    );
+}
+
+/// ⚠️ 登记表**不存在**时 `inbox()` 照旧能读，全员 `Unknown`。
+///
+/// 这是 #1062 的 E 条，而且是**最贵的那类回归**：读信不该
+/// 因为一张新表没建好而整个挂掉。
+#[test]
+fn inbox_still_works_without_contact_table() {
+    let db = fresh();
+    // 造「表不在」的状态。两种造成它的事真实存在：
+    //   ① 用户还没升级（只跑到 v5）② 库被嵌了别的工具改过
+    // 从外面造不出「只跑到 v5」（`V1..V5` 是私有的），
+    // 而 `migrate()` 是幂等的 —— 把表删了就是同一个故障面。
+    db.with(|c| {
+        c.execute("DROP TABLE mail_contact", [])?;
+        Ok(())
+    })
+    .expect("drop 失败则这条测试等于没跑");
+
+    let mid = mail_from(&db, "someone@qq.com");
+    assert!(!mid.is_empty());
+
+    let got =
+        inbox(&db, &InboxQuery::new(a("ade@legion.local"))).expect("登记表不在时 inbox 不该失败");
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0].from_trust,
+        legion_mail::FromTrust::Unknown,
+        "表不在 ⇒ 全员 Unknown，不是 panic 也不是拒收"
+    );
 }
