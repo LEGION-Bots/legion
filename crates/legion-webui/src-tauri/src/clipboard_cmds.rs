@@ -59,38 +59,43 @@ pub fn read_clipboard_files() -> Result<Vec<String>, String> {
     }
 }
 
-/// 读剪贴板里的**图片**，落盘成临时文件，返回**绝对路径**。
+/// 读剪贴板里的**图片**，落盘成附件文件，返回**绝对路径**。
 ///
 /// 为什么要落盘：`attachment` 的哲学是「引用真实路径」（`attachment.ts` 明写
 /// 「插进去的就是磁盘上的那个文件，不落盘不复制」）。但**截图在磁盘上不存在**
 /// ⇒ 必须给它造一个可引用的文件，否则卡片没有 href 可存进 markdown。
 ///
-/// ## 落哪儿、谁来清
+/// ## 落哪儿、谁来清（#1097）
 ///
-/// `tempfile` 落**系统临时目录**（`/var/folders/.../T/` 或 `/tmp`），`.keep()` 让它
-/// 不随 `TempFile` 的 drop 被删。**OS 自己会清临时目录** ⇒ 不用我们写清理策略。
+/// `~/.legion/attachments/<YYYY-MM-DD>/`，保留期见
+/// [`legion_core::attachment_store`]（缺省 30 天，可用
+/// `LEGION_ATTACHMENT_KEEP_DAYS` 改）。
 ///
-/// ⚠️ 诚实的代价：临时目录被系统清掉之后，**历史消息里的粘贴图会失效**。
-/// 这是有意的取舍（比「往用户家目录悄悄堆几个 G」好），且由渲染侧的
-/// `img.onerror` 兜底成文字角标，属**优雅降级**而不是崩。
+/// 以前是 `tempfile` 落**系统临时目录** + 「交给 OS 自己清」。实测结果：
+/// 103 个唯一贴图里 28 个在某个时点之后就不在了，而且**没人知道是哪一天、
+/// 因为什么** —— 把清理权交给 OS 的代价不是「会被清」，是「不可预期、不可解释」。
+///
+/// ⚠️ 诚实的代价仍然存在：保留期到了之后，**历史消息里的粘贴图会失效**。
+/// 这是有意取舍（贴图是缓存，不是用户资产），由渲染侧的
+/// `img-fallback.ts`（`attachImageFallback`）兜底成「文件已失效」占位角标，
+/// 属**优雅降级**而不是崩。
 ///
 /// ⚠️ `.png` 后缀不能省：`agent` 侧的 vision 工具**按扩展名**认图片。
-fn write_temp_png(img: &clipboard_rs::common::RustImageData) -> Result<String, String> {
-    let file = tempfile::Builder::new()
-        .prefix("legion-paste-")
-        .suffix(".png")
-        .tempfile()
-        .map_err(|e| format!("临时文件创建失败：{e}"))?;
-    let path_str = file.path().to_string_lossy().into_owned();
+fn save_paste_png(img: &clipboard_rs::common::RustImageData) -> Result<String, String> {
+    use legion_core::attachment_store;
+
+    // ⚠️ 目录与名字都从 `attachment_store` 拿，**不在这里自己拼** ——
+    //    日期格式是那边的判据（`is_date_dir_name` 认的形态），
+    //    这里拼错一格（`2026_11_27`）就造出一个永远不被清理的目录，且全程不报错。
+    let root = legion_core::paths::Roots::detect().attachments();
+    let dir = attachment_store::ensure_today_dir(&root)
+        .map_err(|e| format!("附件目录创建失败（{}）：{e}", root.display()))?;
+    let path = dir.join(attachment_store::new_paste_file_name());
+    let path_str = path.to_string_lossy().into_owned();
     // `save_to_path` 按扩展名编码 —— 截图可能是 PNG/JPEG/TIFF，统一落成 png。
     img.save_to_path(&path_str)
-        .map_err(|e| format!("图片写盘失败：{e}"))?;
-    // `.keep()`：保留文件（不随 drop 删除），返回持久路径。
-    let path = file
-        .into_temp_path()
-        .keep()
-        .map_err(|e| format!("临时文件保留失败：{e}"))?;
-    Ok(path.to_string_lossy().into_owned())
+        .map_err(|e| format!("图片写盘失败（{path_str}）：{e}"))?;
+    Ok(path_str)
 }
 
 #[tauri::command]
@@ -101,7 +106,7 @@ pub fn read_clipboard_image() -> Result<String, String> {
     let img = ctx
         .get_image()
         .map_err(|e| format!("剪贴板里没有图片：{e}"))?;
-    write_temp_png(&img)
+    save_paste_png(&img)
 }
 
 /// 读剪贴板里的**纯文本**。
