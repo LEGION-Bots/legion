@@ -2518,6 +2518,51 @@ async fn list_连续三次超时要看得见_而且一次比一次多() {
     }
 }
 
+/// #832「顺带确认」的那条：**一次超时之后，`list` 里的 entry 长什么样**。
+///
+/// 2026-11-27 在 `origin/main` 上实测的事实：进程还活着（僵死不是死）⇒
+/// `error` 仍是 `null`，唯一变化是 `consecutive_timeouts.count` 加一。
+///
+/// 为什么值得单独钉一条：把「等太久」顺手写进 `error` 是很自然的"更直观"改法 ——
+/// 而它会把**慢**说成**坏**。agent 看到 `error` 会去 restart 这个 server，
+/// 有状态的 server 一重启就清库（#960 决定不做自动重启，正是同一个理由）。
+///
+/// 与 `list_连续三次超时要看得见…` 的区别：那条在「顺手写了 error」的实现下**照样绿**。
+#[tokio::test]
+async fn 一次超时之后不写_error_只记连续超时() {
+    let (tool, _registry, manager, _dir) = make("timeout-entry", Some("t1"));
+    // 预算 2500ms：盖得住 python 冷启动；hang 睡 30s ⇒ 不存在「谁先到」的含糊
+    let 预算 = std::time::Duration::from_millis(2500);
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", 预算);
+
+    let err = manager
+        .lock()
+        .unwrap()
+        .handle("t1.stuck")
+        .expect("该拿得到句柄")
+        .call_tool("hang", serde_json::json!({}))
+        .expect_err("hang 永不回包，必须超时");
+    assert!(
+        err.is_timeout(),
+        "不该是别的错（进程没了 / 锁中毒）：{err:?}"
+    );
+
+    let out = call(&tool, serde_json::json!({ "action": "list" }))
+        .await
+        .unwrap();
+    let s = 找_server(&out, "t1.stuck");
+    assert!(
+        s["error"].is_null(),
+        "🐛 一次超时被写成了 `error`：{s}\n\
+         慢 ≠ 坏 —— 写进 error 会让人/agent 去重启一个只是慢的 server（有状态的一重启就清库）。\n\
+         「它连着耗了几次」是 `consecutive_timeouts` 该说的话。"
+    );
+    assert_eq!(
+        s["consecutive_timeouts"]["count"], 1,
+        "🐛 超时之后 streak 该是 1（#1005 的观测口径）：{s}"
+    );
+}
+
 /// 反向控制独立一条：**成功的调用（连做 3 次）始终不许把计数做上去。**
 ///
 /// 上面那条只在「有个卡住邻居」时取样；这条防的是「计数按调用次数累加」那种实现 ——
