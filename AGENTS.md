@@ -283,7 +283,31 @@
 
 理由不是洁癖，是**审计**：bash 的 `for` 循环里做六次写操作，审计只留一条 `bash`；MCP 一次调用一条记录。而且各写各的判据，A 认为绿了 B 认为红了 —— 今天实测过这两种代价。
 
-⚠️ **「我这没有」不等于「MCP 没有」** —— 能力取决于**你自己 profile 的 `-O` 白名单**。先确认白名单里有没有拼错名字，再看别人有没有。反例：alex 的白名单里 3 个工具名根本不存在（实际只有 10 个可用），于是去造了 68 个脚本 —— 而 `actions_run_read` 一直都在。
+⚠️ **「我这没有」不等于「MCP 没有」** —— 能力取决于**你自己 profile 的 `-O` 白名单**。先确认白名单里有没有拼错名字，再看别人有没有。反例：alex 的白名单里 3 个工具名是**废弃别名**（见下），能力被静默窄化，于是去造了 68 个脚本 —— 而 `actions_run_read` 一直都在。
+
+**`-O` 的两种失败都不报错，只 WARN 到 stderr（面板看不见）：**
+
+```
+Unknown tools in --tools allowlist (ignored): totally_bogus_xyz      ← 真拼错 ⇒ 静默丢弃
+Tool "list_commits" ... is deprecated, enabling "commit_read" methods list   ← 别名 ⇒ 静默窄化
+```
+
+**别名窄化是更阴的那种：工具出来了，但只开别名对应的那一个 method。** 2026-11-27 实测（`tools/list` 数 `inputSchema.method.enum`）：
+
+| 白名单写法 | 拿到的 `commit_read` methods |
+|---|---|
+| `commit_read` | `list` / `get` / `get_status` / `compare` |
+| `list_commits,get_commit` | **只有** `list` / `get` |
+
+⇒ 少了 `get_status` / `compare` 但工具看得见，所以现象不是「没有这个工具」，是「调用某个 method 被拒」—— 人很容易把它归因成「MCP 不支持」。
+
+**校验白名单的正确口径（两条都要）：**
+
+```bash
+# ① 名字数 == 实际工具数（不等就是有拼错或别名）    #1128
+# ② 逐个数 inputSchema.<参数>.enum                  #1128
+#    数一遍 tools/list，别抄任何文档 —— 文档会过期
+```
 
 ## 3. 知识放哪：注释本位
 
