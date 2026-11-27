@@ -200,3 +200,64 @@ describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", (
     expect(block).not.toContain("background");
   });
 });
+
+/**
+ * ⑤ 页面区底有了还不够 —— **纸四周得看得见那一圈**。
+ *
+ * ## 这一条是补一个真的漏掉的验收
+ *
+ * 2026-11-27 第一版交付（#1103）只做了「`--doc-bg` 托底 + 纸铺 `--doc-sheet`」，
+ * 验收时发现**纸贴着栏边**：纸宽是 `max-width: 640px` + `margin: … auto`，
+ * 而默认右栏只有 620 ⇒ 容器比版心窄 ⇒ `auto` 算出 0。
+ *
+ * 后果是阴影（`0 4px 18px`）全被裁在纸外，屏幕上不是「一张纸」，是「一块矩形铺满」。
+ * ⇒ **换背景做了、纸面感没做**，而两者在代码里只差一条
+ * `padding` —— 所以它必须在这里被钉住，不能只活在注释里。
+ *
+ * ## 判据是「四边都 > 0」，不是「等于 14」
+ *
+ * 14 是设计值（详见 `DocApp.svelte` 里那条注释），但这里不钉具体数字：
+ * 调宽度不该连测试一起改（那会让测试变成「改完顺手改」的东西）。
+ * 钉的是**性质**：四边都得留出底色，否则阴影被裁、纸浮不起来。
+ */
+describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
+  /** 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到别的写法就报错，不静默过。 */
+  function paddingSides(block: string): Record<string, number> {
+    const decl = block
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.startsWith("padding:"));
+    expect(decl, "`.stage[data-paper=\"1\"]` 里没有 `padding` ⇒ 纸会贴边").toBeDefined();
+    const raw = (decl as string).replace("padding:", "").replace(";", "").trim().split(/\s+/);
+    expect([1, 2, 3, 4], `padding 简写只有 1~4 个值，读到的是 ${JSON.stringify(raw)}`).toContain(raw.length);
+    const px = raw.map((v) => {
+      /**
+       * ⚠️ `0` 是合法值（本仓样式规范里唯一的非阶梯值）—— **不能当格式错**。
+       *
+       * 第一版只写了 `/^\d+px$/`，注入 `padding: 0 14px 60px` 时红在
+       * 「只认 px，读到 `0`」：**红了，但红在错的地方** —— 真正的问题是
+       * 「顶边没留边」，却被报成「写法不合规」。那种红会把人引去改格式，
+       * 而不是改值。（自己踩到：负向验证 ② 第一轮就红在这个错位上。）
+       */
+      expect(v, `只认 px 或 0，读到 \`${v}\``).toMatch(/^(\d+px|0)$/);
+      return v === "0" ? 0 : Number(v.replace("px", ""));
+    });
+    const [t, r = t, b = t, l = r] = px;
+    return { top: t, right: r, bottom: b, left: l };
+  }
+
+  it("⭐ `.stage[data-paper=\"1\"]` 四边都有 padding（> 0）", () => {
+    const block = ruleBlock(dockSrc, '.stage[data-paper="1"]');
+    expect(block, "页面区底那一条没了 ⇒ 纸浮不起来").not.toBeNull();
+    const sides = paddingSides(block as string);
+    for (const [side, v] of Object.entries(sides)) {
+      expect(v, `${side} 没留边 ⇒ 纸贴到栏边，阴影被裁掉`).toBeGreaterThan(0);
+    }
+  });
+
+  it("⚠️ padding **不能**挂在裸 `.stage` 上（空态 / 报错也得跟着缩，那是没要求过的观感变动）", () => {
+    const block = ruleBlock(dockSrc, ".stage");
+    expect(block).not.toBeNull();
+    expect(block).not.toContain("padding");
+  });
+});
