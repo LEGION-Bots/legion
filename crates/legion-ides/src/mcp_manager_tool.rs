@@ -1270,22 +1270,34 @@ use legion_core::mcp::loader::to_toml;
 ///
 /// 静默当空 = 全量暴露，而写的人以为自己限制了范围 ——
 /// 那是**假绿灯**，比报错危险得多（同一个判据见 #314 §11.5 的 `Failed` 处理）。
-/// ⭐ **`include` 一个都没匹配上就报错** —— 不静默（issue #471）。
+/// ⭐ **`include` 里的每一个 pattern 都必须至少命中一个工具**（issue #471 / #1139）。
 ///
-/// ## 为什么必须报错
+/// ## 为什么「任意命中」不够（#1139）
 ///
-/// `attach` 返回成功 + `tool_count: 0` 是**最难查的形态**：注册表挂上了、
-/// hint 说「已生效」，而 agent 下一轮发现自己一个工具都没有 ——
-/// 它**分不清是名字写错还是被策略挡了**，只能反复试名字。
+/// 第一版判的是「这堆 pattern 里有没有**任意一个**命中」。于是：
+///
+/// | 写法 | 结果 | 反馈 |
+/// |---|---|---|
+/// | 全错（`nope_xyz`） | 挂 0 个 | ✅ 报错 |
+/// | 全对 | 挂 N 个 | ✅ 正常 |
+/// | **对 19 个 + 错 1 个** | **挂 19 个** | ❌ **全绿，零提示** |
+///
+/// 第三行才是日常 —— 人是一次列一串的，列得越长越容易错一个，而错一个的表现是
+/// 「少一个工具」不是「报错」。agent 下一轮调它看到「未知工具」，那读起来像
+/// 「这个能力本来就不存在」，实际是「你上一步拼错了」。
+///
+/// ⇒ 现在**逐 pattern** 判定，并且**点名是哪几个**没匹配上。只报「有 2 个没匹配」
+/// 等于把「改一个字」变成「二分查找」。
 ///
 /// ## 为什么要分两种「空」
 ///
 /// | 成因 | agent 该做什么 |
 /// |---|---|
-/// | include 在全量工具面里**就没沾边** | 改名字（它能自己解决）|
+/// | include 在**全量工具面**里就没沾边 | 改名字（它能自己解决）|
 /// | 沾边了，但被**平台域 exclude** 挡掉 | 找用户（它写什么都拿不回来）|
 ///
 /// 混成一句「没匹配上」会让 agent 在第二种上白折腾 —— 那是硬边界。
+/// 两层各判一遍、各点各的名（`#1139`），因为它们要 agent 做的事完全不同。
 ///
 /// ## ⚠️ 拿不到工具面时**不拦**
 ///
@@ -1301,13 +1313,31 @@ fn ensure_include_matches(
     if include.is_empty() || all.is_empty() {
         return Ok(());
     }
-    let hit = |names: &[String]| {
-        names
+
+    // ⭐ 逐 pattern 判定（#1139）—— 见函数文档「为什么任意命中不够」。
+    //
+    // 一个 pattern 的命中有三种落点，两种是「意图没被满足」：
+    //   ① 全量工具面里就没沾边          ⇒ 名字/scope 写错了，agent 能自己改
+    //   ② 沾边了但平台域一条都没放行    ⇒ 人的开关，agent 改什么都没用
+    //   ③ 平台域放行了至少一条          ⇒ 满足
+    let hits_in = |names: &[String]| -> Vec<String> {
+        include
             .iter()
-            .any(|t| include.iter().any(|p| glob_match(p, t)))
+            .filter(|p| names.iter().any(|t| glob_match(p, t)))
+            .cloned()
+            .collect()
     };
 
-    if !hit(all) {
+    // ① 全量工具面里没沾边的
+    let matched_in_all = hits_in(all);
+    let unmatched: Vec<String> = include
+        .iter()
+        .filter(|p| !matched_in_all.iter().any(|h| h == *p))
+        .cloned()
+        .collect();
+
+    if unmatched.len() == include.len() {
+        // 全都没沾边 —— 保持 #471 那条文案（已在真机上被读过，别改坏）
         return Err(anyhow::anyhow!(
             "include {:?} 一个工具都没匹配上 —— 什么都没挂上。\n\n\
              它现在有这 {} 个工具：\n  {}\n\n\
@@ -1318,8 +1348,32 @@ fn ensure_include_matches(
         ));
     }
 
+    if !unmatched.is_empty() {
+        return Err(anyhow::anyhow!(
+            "include 里有 {} 个 pattern 一个工具都没匹配上：{:?}\n\n\
+             整次 attach 失败 —— 这次**没有改动任何东西**\n\
+             （错的那个名字代表一个没被满足的意图；挂上一半会让你以为要的都在）。\n\
+             如果你之前挂过这个 server，**旧清单仍然生效**；没挂过就一个都没有。\n\
+             其余 {} 个 pattern 是对的，改完重试就行。\n\n\
+             它现在有这 {} 个工具：\n  {}\n\n\
+             （glob 只支持 `*` 和 `?`；多个模式用逗号分隔）",
+            unmatched.len(),
+            unmatched,
+            include.len() - unmatched.len(),
+            all.len(),
+            preview_tool_names(all),
+        ));
+    }
+
     if let Some(kept) = platform_kept {
-        if !hit(kept) {
+        let kept_hits = hits_in(kept);
+        // ② 全量面里沾边，但平台域一条都没放行
+        let blocked: Vec<String> = include
+            .iter()
+            .filter(|p| !kept_hits.iter().any(|h| h == *p))
+            .cloned()
+            .collect();
+        if blocked.len() == include.len() {
             let matched: Vec<String> = all
                 .iter()
                 .filter(|t| include.iter().any(|p| glob_match(p, t)))
@@ -1331,6 +1385,17 @@ fn ensure_include_matches(
                  想用的话得让用户改那个 server 的平台配置。",
                 include,
                 preview_tool_names(&matched),
+            ));
+        }
+        if !blocked.is_empty() {
+            return Err(anyhow::anyhow!(
+                "include 里有 {} 个 pattern 命中了、但**全被平台域 exclude 挡掉**：{:?}\n\n\
+                 整次 attach 失败 —— 这次**没有改动任何东西**\n\
+                 （之前挂过的旧清单仍然生效）。\n\
+                 那是**人的开关**（server 配置里的 `exclude`），agent 写什么都拿不回来 ——\n\
+                 想用的话得让用户改那个 server 的平台配置。",
+                blocked.len(),
+                blocked,
             ));
         }
     }
