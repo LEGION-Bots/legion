@@ -336,8 +336,19 @@
               {/each}
             </div>
 
-            <!-- 硬边界：toml 里写 exclude，对所有 agent 生效（core 真过滤，不是只是不显示） -->
-            <p class="boundary">{t().mcp.toolBoundary}</p>
+            <!--
+              工具级过滤（平台域 `ToolFilter.exclude`）**本版没有 UI 入口，已搁置**
+              （owner 2026-11-27 拍板：将来做成 UI 开关，不让用户手写 toml）。
+
+              ⚠️ 这里曾教用户「在 toml 里加一行 `exclude = [...]`」。删掉不是因为它描述的技术
+              不对（core 真过滤、有单测），而是**照做的人拿不到答案**：`list` 反映的是原始工具
+              面、不是过滤后的面（实测 exclude=["get_me"] 时 list 说 48、attach 说 47）——
+              挡掉了什么，对外没有任何字段说；`mount()` 里也没有命中计数，所以 pattern 写错就是
+              个空操作、不会报也不会提醒。教一条使用者自己无法验证的操作，比不给入口更坏。
+
+              机制事实留档：`exclude` 是平台域（对所有 agent 生效、持久），在 `mount()` 里过滤；
+              与 attach 的 `include`（agent 域、内存态、带 TTL）是两层，别混。
+            -->
           {/if}
 
           <!--
@@ -859,17 +870,6 @@
     max-height: 16rem;
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
-
-  .boundary {
-    margin-top: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    background: var(--brand-soft);
-    border: 1px solid var(--brand-line);
-    border-radius: var(--r-sm);
-    font-size: var(--fs-meta);
-    color: var(--text-2);
-    line-height: 1.6;
   }
 
   .off-note {
