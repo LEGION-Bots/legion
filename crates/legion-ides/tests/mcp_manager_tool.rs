@@ -2332,11 +2332,32 @@ async fn list_条目该有的_key_一个都不能少() {
 // ⚠️ 判据必须在「卡住那一刻」可验证 —— 不许用「重启 legion 之后看日志」代替。
 //    所以这里全程在同一个进程里：调 → 立刻 list 读。
 
+/// 起探针时用的「一次调用预算」—— **整套 #1005 用例共用一个值**。
+///
+/// # ⚠️ 这个值同时也是**握手（`initialize`）的读预算**
+///
+/// `start_with_call_budget` 把 budget 一路传给 transport 的 `call_timeout`，而握手就是
+/// 一次 `request("initialize")` ⇒ **python 冷启动慢过 budget，起探针那一步就报超时**，
+/// 跟「server 不吭声」长得一模一样。所以它必须盖得住冷启动，不能是毫秒级。
+///
+/// 2026-11-27 实测（t3 抓到的 windows CI 真红）：两个 `windows / cargo test` job 在同
+/// 一台 runner 上重叠跑了 6 分半，400ms 的四处调用点翻成
+/// `65 passed; 2 failed`，panic 是
+/// `探针起不来 / 握手超时 —— python3 在 PATH 里吗？: Timeout { detail: "stdio server 在
+/// 400ms 内没有回应" }` —— **红在握手，不在 `hang` 那条调用**。同一份代码 3 分钟前
+/// （无并发）全绿 ⇒ 是预算太紧，不是实现坏了。
+///
+/// 2500ms 的依据：同类用例（`#960` 那几条）一直用 2500ms，在同一个 windows job 里
+/// 两轮都绿 ⇒ 有实测背书，不是我拍的。它量的是「超时之后有没有计数」，
+/// **不是「超时得多快」**；这几条测试因此各多等两秒，换来不随机器负载翻脸。
+const 探针预算: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// 起一个 **`tools/call` 永不回包** 的 server，并把一次调用的预算压到 `budget`。
 ///
 /// ⚠️ 预算必须盖得住 python 冷启动（#857 CI 教训：400ms 预算在 CI 上把「冷启动慢」
 ///    量成了「server 不吭声」）。所以这里用秒级预算 —— 它量的是「超时之后有没有计数」，
-///    不是「超时得多快」。
+///    不是「超时得多快」。**新加调用点请直接用 [`探针预算`]，别自己写 `from_millis`**
+///    （2026-11-27 又栽过一次，见那个常量的文档）。
 fn 起一个会挂住的_server(
     manager: &Arc<Mutex<legion_core::McpManager>>,
     id: &str,
@@ -2655,10 +2676,11 @@ async fn 超时错误里带得出连续第几次_而且和_list_对得上() {
 #[tokio::test]
 async fn 超时中间夹一次成功_下一个超时报回_1() {
     let (_tool, _registry, manager, _dir) = make("streak-reset", Some("t1"));
-    let 预算 = std::time::Duration::from_millis(1500);
-    // 睡 2s：必须 **> 预算**（否则第一次压根不算超时）
-    //       且 **够短**（测试得等它睡完才发 echo）
-    let 标记 = 起一个会挂住的_server_带标记(&manager, "t1.stuck", "t1", 预算, 2.0);
+    // ⚠️ 睡 4s 而不是 2s：预算统一用 [`探针预算`]（2500ms，理由见那个常量），
+    //    于是「必须 **> 预算**」这条约束把 hang 一起抬上去了。比值不变（4 / 2.5 ≈ 1.6），
+    //    而冷启动的余量从 1500ms 变成 2500ms —— 2026-11-27 windows CI 那次红就是这么来的。
+    let 预算 = 探针预算;
+    let 标记 = 起一个会挂住的_server_带标记(&manager, "t1.stuck", "t1", 预算, 4.0);
     let h = manager.lock().unwrap().handle("t1.stuck").expect("句柄");
 
     let 后缀 =
@@ -2779,9 +2801,8 @@ fn 起一个被停用的_server(
 /// 只验后半段是不够的：一个压根没僵的 server 上调 restart 也能「成功」。
 #[tokio::test]
 async fn 重启能救活一个僵死的_server() {
-    use std::time::Duration;
     let (tool, _registry, manager, _dir) = make("restart-revive", Some("t1"));
-    起一个会挂住的_server(&manager, "t1.stuck", "t1", Duration::from_millis(400));
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", 探针预算);
 
     // ① 弄僵：调 `hang` ⇒ 超时
     let e1 = legion_core::mcp::manager::call_tool_shared(
@@ -2837,9 +2858,8 @@ async fn 重启能救活一个僵死的_server() {
 ///    和**正确的动词**（说「不能挂」会让它以为 attach 一下就行）。
 #[tokio::test]
 async fn 重启别人的私有_server_被拒() {
-    use std::time::Duration;
     let (tool, _registry, manager, _dir) = make("restart-owner", Some("t1"));
-    起一个会挂住的_server(&manager, "t2.stuck", "t2", Duration::from_millis(400));
+    起一个会挂住的_server(&manager, "t2.stuck", "t2", 探针预算);
 
     let err = call(
         &tool,
@@ -2888,9 +2908,8 @@ async fn 被人停用的_server_不能重启() {
 /// 那是**上一个**进程的事，它已经不在了。agent 会以为重启没用。
 #[tokio::test]
 async fn 重启之后连续超时归零() {
-    use std::time::Duration;
     let (tool, _registry, manager, _dir) = make("restart-streak", Some("t1"));
-    起一个会挂住的_server(&manager, "t1.stuck", "t1", Duration::from_millis(400));
+    起一个会挂住的_server(&manager, "t1.stuck", "t1", 探针预算);
 
     // 攒到 2 次连续超时
     for _ in 0..2 {
@@ -2924,10 +2943,9 @@ async fn 重启之后连续超时归零() {
 /// 而且这条要断言 `was_ready = true` —— 正常 server 重启前当然是 Ready。
 #[tokio::test]
 async fn 重启一个正常的_server_也能成功() {
-    use std::time::Duration;
     let (tool, _registry, manager, _dir) = make("restart-healthy", Some("t1"));
     // hang_secs 很小 ⇒ 它其实不挂，只是有这个工具
-    起一个会挂住的_server(&manager, "t1.fine", "t1", Duration::from_millis(400));
+    起一个会挂住的_server(&manager, "t1.fine", "t1", 探针预算);
 
     // 先确认它是健康的（echo 通）
     legion_core::mcp::manager::call_tool_shared(
