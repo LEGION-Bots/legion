@@ -69,7 +69,16 @@ use std::time::{Duration, Instant};
 
 use legion_core::domain::mcp::ToolFilter;
 
-/// ⭐ **agent 域 attach 的存活时长**（#314 批 3，2026-11-10 煊定）。
+/// 「一个候选档位：**2 小时**」（#314 批 3 的原始口径；#1135 降级为候选）。
+///
+/// # ⚠️ 它**不再**是默认值（#1135，2026-11-27）
+///
+/// 默认已经是 **永久不摘**（`preferences.json` 里没 `mcpAttachTtlSecs` ⇒ 不扫 TTL）。
+/// 这个常量现在只代表「设置页那几颗按钮里 2 小时那一档」，
+/// **生产路径不读它** —— 真值来自 preferences，每 turn 现读盘。
+///
+/// 改名的理由就是防「同一个字符串两个答案」：旧名字 `ATTACH_TTL`
+/// 读起来像「TTL 就这么长」，而它已经不掌事了。
 ///
 /// # 数从哪来
 ///
@@ -89,9 +98,8 @@ use legion_core::domain::mcp::ToolFilter;
 /// 用「轮」还要额外维护一个每 agent 的 turn 计数器，而它和墙钟表达的是同一件事 ——
 /// 多一份状态就多一处能对不上。
 ///
-/// ⚠️ **将来要开到 settings**（煊：将来再说）。在那之前这里是唯一事实源，
-/// 不要在别处再写一个 2 小时的魔法数。
-pub const ATTACH_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// ⚠️ **不要在别处再写一个 2 小时的魔法数** —— 要改就改设置页的档位表。
+pub const ATTACH_TTL_2H: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// 「哪个 agent 拥有哪些 MCP server」。
 ///
@@ -206,7 +214,16 @@ impl McpRegistry {
     /// 「t2 在用 gitea」**不能**让 t1 的 attach 续命 —— t1 的上下文照样被占着。
     /// 平台域（server 要不要跑）和 agent 域（这个 agent 挂不挂）是两个维度，
     /// 合并会得出「别人用了我就不用过期」这种荒唐结论。
-    pub fn sweep_expired(&mut self, ttl: Duration) -> Vec<(String, String)> {
+    pub fn sweep_expired(&mut self, ttl: Option<Duration>) -> Vec<(String, String)> {
+        // ⭐ `None` = **永久不摘**（#1135 默认）—— 直接返回，一个都不扫。
+        //
+        // ⚠️ **不要用 `Duration::MAX` 兜**：那让「永久」变成一个魔数，
+        //    等价语义全靠读的人自己推（#1135 正文里定过这条）。
+        //    而「不扫」是一个**行为**，用一个 `Option` 说清比用一个够大的数装得像
+        //    「反正不会到」要诚实得多 —— 后者在时钟回拨/溢出面前会有另一个答案。
+        let Some(ttl) = ttl else {
+            return Vec::new();
+        };
         let now = Instant::now();
         let mut expired = Vec::new();
         for (agent, servers) in self.by_agent.iter_mut() {

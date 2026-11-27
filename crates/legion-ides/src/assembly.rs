@@ -82,6 +82,14 @@ pub struct RefreshSpec {
     pub agent_id: String,
     pub registry: Arc<std::sync::Mutex<crate::mcp_registry::McpRegistry>>,
     pub source: Arc<dyn crate::workbench_refresh::MountSource>,
+    /// 偏好目录（`~/.legion`）—— hook 每 turn 现读 attach TTL（#1135）。
+    ///
+    /// ⚠️ 这里放**目录**而不是读好的值：装配发生在 `create` 时，而用户改设置
+    /// 发生在之后。存目录 = 「每次问一遍」，存值 = 「装配那一刻的快照」，
+    /// 后者会让设置页改成「必须重启」。
+    ///
+    /// `None` = 没装（测试路径 / 壳漏装）⇒ 永久不摘。
+    pub prefs_root: Option<std::path::PathBuf>,
 }
 
 /// 装配一个 agent 需要的**全部原料**。
@@ -1384,6 +1392,7 @@ fn install_workbench_refresh(agent: Agent, spec: Option<RefreshSpec>, toolset: &
             toolset.clone(),
             spec.registry,
             spec.source,
+            spec.prefs_root,
         ));
 
     // ⚠️ `Hooks::add` 返回**被顶掉的旧 hook**（`None` 才表示装成功，反直觉）。

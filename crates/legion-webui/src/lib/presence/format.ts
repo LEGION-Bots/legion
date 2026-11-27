@@ -26,6 +26,68 @@
  */
 export const THRESHOLD_PRESETS: readonly number[] = [10, 30, 60, 300, 600, 1800];
 
+/**
+ * **MCP attach 的 TTL 档位**（秒；`null` = 永久）—— #1135。
+ *
+ * ## ⚠️ `null` 是**默认**，不是「没选」
+ *
+ * TTL 的默认值是「永久不摘」—— 挂上就一直挂着，直到手动 `detach` 或重启。
+ * TTL 存在的理由是「占着 context」，而现在默认是「不替用户收回能力」。
+ * 所以第一档是 `null`，用户不选也有明确语义。
+ *
+ * ## 为什么跟 `THRESHOLD_PRESETS` 同一套理由
+ *
+ * 同样见上：口味参数、无精度需求、档位自带合法性、一眼看出可选范围。
+ *
+ * ## ⚠️ 1 分钟那一档是**验收必需**
+ *
+ * 没有它就得等 30 分钟才看得到一个「到期摘掉」。
+ * 先例是 `THRESHOLD_PRESETS` 的第一档 10 秒（煊 2026-11-26 要的）。
+ *
+ * ⚠️ 单位别混：这里是**秒**，写盘也是秒（`mcpAttachTtlSecs`）。
+ */
+export const MCP_ATTACH_TTL_PRESETS: readonly (number | null)[] = [
+  null, // 永久（默认）
+  60, // 1 分钟 —— 验收用
+  1800, // 30 分钟
+  7200, // 2 小时（#314 批 3 的原始口径）
+  28800, // 8 小时（一个工作日）
+];
+
+/** 档位 → ToggleGroup 的 value 字符串（`null` 需要一个不会跟数字撞的哨兵）。 */
+export function mcpTtlValue(secs: number | null): string {
+  return secs === null ? "forever" : String(secs);
+}
+
+/**
+ * ToggleGroup 的 value → 档位。**认不出来的 ⇒ `null`（= 永久）**。
+ *
+ * ## ⚠️ 为什么必须显式挡空串（这条是自己写错后被测试抓出来的）
+ *
+ * `Number("")` 是 **`0`**，而 `0` 在这个字段里是一个**有语义的真值**：
+ * Rust 侧 `Duration::from_secs(0)` ⇒ `duration_since >= 0` 恒真
+ * ⇒ 下一个 turn 就把工具全摘掉。
+ *
+ * ⇒ 如果不挡空串，「ToggleGroup 取消选中」（value = `""`）会被理解成
+ * 「立刻摘掉」，而用户的意思是「我没选」。**同一个空字符串两个答案。**
+ *
+ * | 输入 | 结果 | 为什么 |
+ * |---|---|---|
+ * | `"forever"` | `null` | 永久（哨兵） |
+ * | `""` / 空白 | `null` | 取消选中 ⇒ 回到默认（永久），不要读成 0 |
+ * | `"-1"` | `null` | Rust 侧 `Option<u64>` 收不了负数 ⇒ 那边也是永久，这里保持一致 |
+ * | `"0"` | `0` | **照字面**：Rust 会当「立刻到期」，这里不能偷偷改成永久 |
+ * | `"7200"` | `7200` | 正常档位 |
+ */
+export function mcpTtlFromValue(v: string): number | null {
+  if (v === "forever") return null;
+  if (v.trim() === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  if (n < 0) return null;
+  return n;
+}
+
 /** 当前值落在哪一档（对不上任何档 ⇒ `-1`，见 `thresholdIndex`）。 */
 export function thresholdIndex(secs: number): number {
   return THRESHOLD_PRESETS.indexOf(secs);

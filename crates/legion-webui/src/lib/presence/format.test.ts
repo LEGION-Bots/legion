@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatDuration, THRESHOLD_PRESETS, thresholdIndex } from "./format";
+import {
+  formatDuration,
+  MCP_ATTACH_TTL_PRESETS,
+  mcpTtlFromValue,
+  mcpTtlValue,
+  THRESHOLD_PRESETS,
+  thresholdIndex,
+} from "./format";
 
 /**
  * 在场感知的格式化层（#155）。
@@ -67,5 +74,58 @@ describe("thresholdIndex", () => {
   it("不在档位里的值返回 -1（设置页据此不选中任何一项，而不是假装选第一个）", () => {
     expect(thresholdIndex(587)).toBe(-1);
     expect(thresholdIndex(0)).toBe(-1);
+  });
+});
+
+/**
+ * MCP attach 的 TTL 档位（#1135）。
+ *
+ * ⚠️ 这里守的是**哨兵不撞车**：`null`（永久）要被映射成 `"forever"`，
+ * 而 ToggleGroup 的 value 是字符串 —— 如果拿 `String(null)`（= `"null"`）
+ * 或者 `""` 当哨兵，会跟「认不出来的值」混成同一个，于是
+ * 「用户选了永久」和「读到一个坏值」在界面上长得一样。
+ */
+describe("MCP attach TTL 档位", () => {
+  it("第一档是 null（永久），而且它是默认", () => {
+    expect(MCP_ATTACH_TTL_PRESETS[0]).toBeNull();
+  });
+
+  it("有一档 1 分钟 —— 没有它就没法验收「到期摘掉」", () => {
+    expect(MCP_ATTACH_TTL_PRESETS).toContain(60);
+  });
+
+  it("秒数都是正整数秒", () => {
+    for (const v of MCP_ATTACH_TTL_PRESETS) {
+      if (v === null) continue;
+      expect(Number.isInteger(v)).toBe(true);
+      expect(v).toBeGreaterThan(0);
+    }
+  });
+
+  it("null ↔ \"forever\" 往返，且哨兵不等于任何数字字符串", () => {
+    expect(mcpTtlValue(null)).toBe("forever");
+    expect(mcpTtlFromValue("forever")).toBeNull();
+    for (const v of MCP_ATTACH_TTL_PRESETS) {
+      if (v === null) continue;
+      expect(mcpTtlValue(v)).not.toBe("forever");
+      expect(mcpTtlFromValue(mcpTtlValue(v))).toBe(v);
+    }
+  });
+
+  it("认不出来的值归 null（= 永久，跟 Rust 侧「读不出来按永久」同判据）", () => {
+    expect(mcpTtlFromValue("")).toBeNull();
+    expect(mcpTtlFromValue("   ")).toBeNull();
+    expect(mcpTtlFromValue("abc")).toBeNull();
+    expect(mcpTtlFromValue("null")).toBeNull();
+    // Rust 侧 `Option<u64>` 收不了负数 ⇒ 它也归永久，这里必须一致
+    expect(mcpTtlFromValue("-1")).toBeNull();
+  });
+
+  it("⭐ 空串必须是 null，不能是 0（Number(\"\") === 0 这条坑）", () => {
+    // 「ToggleGroup 取消选中」传的是 ""，它的意思是「没选」（⇒ 默认永久）。
+    // 读成 0 的话，Rust 侧 `Duration::from_secs(0)` ⇒ 下一个 turn 就把工具全摘掉。
+    expect(mcpTtlFromValue("")).toBeNull();
+    // 而字面写 0 是**另一个意思**，要照字面传下去（Rust 当「立刻到期」）
+    expect(mcpTtlFromValue("0")).toBe(0);
   });
 });

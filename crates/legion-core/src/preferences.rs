@@ -199,11 +199,90 @@ pub struct Preferences {
     )]
     pub user_idle_threshold_secs: Option<u64>,
 
+    /// ⭐ **MCP attach 的 TTL**（秒，#1135）—— 「挂上多久没被调过就自动摘掉」。
+    ///
+    /// ## ⭐ `None` = **永久不摘**（这就是默认）
+    ///
+    /// 用户没设过 ⇒ `None` ⇒ 不扫 TTL，挂上就一直挂着，直到手动 `detach`
+    /// 或 agent 重启。这是 owner 2026-11-27 定的产品选择：TTL 存在的理由是
+    /// 「占着 context」，而默认应该是「不要替用户做决定地收回能力」。
+    ///
+    /// ## ⚠️ 这个耦合必须在改默认值那天被想起来
+    ///
+    /// `None` 现在同时背两个意思：
+    ///
+    /// | `None` 意味着 | 为什么现在是安全的 |
+    /// |---|---|
+    /// | 用户没设 | 默认就是永久 |
+    /// | 永久 | 同上 —— 两件事刚好是一件事 |
+    ///
+    /// ⇒ **将来若把默认改回某个时长，这两件事就必须拆成三态**（`None` = 没设 /
+    /// `Some(0)` 或新增的枚举 = 永久），否则改默认值会**静默把已经选了「永久」的人
+    /// 改成 2 小时** —— 那是「用户没设」和「用户明确选了永久」变成同一个值，
+    /// 正是本仓记过的那类「同一个字符串两个答案」。
+    ///
+    /// ## 写入只有一个入口
+    ///
+    /// `set_mcp_attach_ttl_secs` 那个 IPC 命令（壳侧）。**前端不许自己拼一份
+    /// `Preferences` 再 `write_preferences`** —— 同在场阈值那条判据。
+    ///
+    /// 消费是**每 turn 现读盘**（`workbench_refresh`），所以改完下一个 turn 就生效，
+    /// 不需要重启，也不需要另写一份内存态（没有第二份就能漂的东西）。
+    ///
+    /// ## ⚠️ `rename` 不能省 + 反序列化必须**宽进**
+    ///
+    /// 落盘是 camelCase。漏了 `rename` 就是「写进去了但永远读不回来」
+    /// —— 跟 `submitMode` 那条实测踩过的坑同型。
+    ///
+    /// 另：这个字段用 [`de_ttl_secs_lenient`] 而不是直接 `Option<u64>` ——
+    /// 因为这个文件对**整份** JSON 是一次性反序列化的，一个字段类型不对会让
+    /// **整份** `load` 失败（用户的其余设置一起读不回来）。判据同
+    /// [`normalize_submit_mode`]：垃圾值归 `None`，不报错。
+    #[serde(
+        default,
+        rename = "mcpAttachTtlSecs",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_ttl_secs_lenient"
+    )]
+    pub mcp_attach_ttl_secs: Option<u64>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
+}
+
+/// 宽进地读 `mcpAttachTtlSecs`：**垃圾值归 `None`，不报错**（#1135）。
+///
+/// ## 为什么不能直接 `Option<u64>`
+///
+/// `Preferences` 是**整份**一次性反序列化的。一个字段类型不对（手改错了、
+/// 旧版本写过、前端传了字符串），serde 会直接失败 ⇒ `load` 返回 `Err` ⇒
+/// **用户的所有设置一起读不回来**（不只是这一个）。
+///
+/// 而本仓对值类偏好的既有判据是「垃圾值归默认」（`normalize_submit_mode` /
+/// `normalize_language`）。这里没有字符串归一那一步，所以把宽进放在反序列化。
+///
+/// ## 接受什么
+///
+/// | JSON | 结果 |
+/// |---|---|
+/// | `7200` | `Some(7200)` |
+/// | 缺失 / `null` | `None` |
+/// | `"7200"`（字符串）/ 负数 / 小数 / 对象 | `None` |
+///
+/// ⚠️ **不把 `"7200"` 当 7200**：那是在猜用户意图。`None` = 永久 =
+/// 默认值，猜错了后果最小（跟「没设」同效）。
+fn de_ttl_secs_lenient<'de, D>(d: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match raw {
+        Some(serde_json::Value::Number(n)) => n.as_u64(),
+        _ => None,
+    })
 }
 
 /// 校验并规范化 submitMode。
@@ -574,5 +653,81 @@ mod tests {
             p.data_pro.is_none(),
             "缺键 ⇒ None（区分「没动过」和「动过但都关」）"
         );
+    }
+
+    // ═══════════ #1135：MCP attach TTL ═══════════
+
+    /// 落盘名必须是 `mcpAttachTtlSecs`，而且**读得回来**。
+    ///
+    /// ⚠️ 这条测的是「`rename` 在不在」—— 漏了它文件里就是 `mcp_attach_ttl_secs`，
+    /// 而 `default` 会让读回来永远是 `None`（`submitMode` 那条实测踩过同型的坑）。
+    #[test]
+    fn mcp_ttl_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("mcp-ttl");
+        let root = dir.path();
+
+        let p = Preferences {
+            mcp_attach_ttl_secs: Some(7200),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"mcpAttachTtlSecs\"") && text.contains("7200"),
+            "落盘名错了（读回来会永远是 None）：{text}"
+        );
+        assert!(
+            !text.contains("mcp_attach_ttl_secs"),
+            "落盘漏成 snake_case 了：{text}"
+        );
+
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(back.mcp_attach_ttl_secs, Some(7200), "写进去要读得回来");
+    }
+
+    /// 没这个键（老文件 / 新装）⇒ `None` = 永久不摘。
+    #[test]
+    fn 没配过_mcp_ttl_就是_none_即永久() {
+        let dir = tmp_root("mcp-ttl-missing");
+        let root = dir.path();
+        std::fs::write(path(root), r#"{"submitMode":"send"}"#).unwrap();
+
+        let p = load(root).unwrap().unwrap();
+        assert_eq!(p.mcp_attach_ttl_secs, None, "缺键 ⇒ 永久（默认）");
+        assert_eq!(p.submit_mode.as_deref(), Some("send"), "别的设置照常");
+    }
+
+    /// ⭐ 垃圾值归 `None`，**且不能让整份文件读不出来**（#1135 判据 5）。
+    ///
+    /// ## 为什么要单独一条
+    ///
+    /// `Preferences` 是整份一次性反序列化的。如果这个字段是裸 `Option<u64>`，
+    /// 一个 `"abc"` 会让 `load` 直接 `Err` ⇒ **用户的其余设置一起消失**。
+    /// 这条同时断言「归 None」和「别的不丢」，两个都要，少一个就是另一种事故。
+    #[test]
+    fn mcp_ttl_垃圾值归_none_且不拖累别的设置() {
+        for bad in [r#""abc""#, r#""7200""#, "-1", "1.5", "{}", "[1]"] {
+            let dir = tmp_root("mcp-ttl-bad");
+            let root = dir.path();
+            std::fs::write(
+                path(root),
+                format!(r#"{{"submitMode":"send","mcpAttachTtlSecs":{bad}}}"#),
+            )
+            .unwrap();
+
+            let p = load(root)
+                .unwrap_or_else(|e| panic!("垃圾值 {bad} 不该让整份文件读不出来：{e}"))
+                .unwrap();
+            assert_eq!(
+                p.mcp_attach_ttl_secs, None,
+                "垃圾值 {bad} 该归 None（= 永久 = 默认）"
+            );
+            assert_eq!(
+                p.submit_mode.as_deref(),
+                Some("send"),
+                "垃圾值 {bad} 把别的设置拖没了 —— 那比这一个字段读不出来更贵"
+            );
+        }
     }
 }

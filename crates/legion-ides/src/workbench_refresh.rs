@@ -85,6 +85,13 @@ pub struct WorkbenchRefreshHook {
     registry: Arc<Mutex<McpRegistry>>,
     source: Arc<dyn MountSource>,
     last: Arc<Mutex<RefreshReport>>,
+    /// 偏好目录（`~/.legion`）—— 用来每 turn 现读 `mcpAttachTtlSecs`（#1135）。
+    ///
+    /// ⚠️ **`None` = 没装 = 永久不摘**（跟「用户没设」同效）。
+    /// 生产路径由壳 `with_preferences_root` 装；测试默认不装。
+    ///
+    /// 存**目录**而不是解析好的值：用户刚在设置页改完，下一个 turn 就得生效。
+    prefs_root: Option<std::path::PathBuf>,
 }
 
 /// 上次刷新的结果（诊断 / 测试用）。
@@ -129,6 +136,7 @@ impl WorkbenchRefreshHook {
         toolset: ToolSet,
         registry: Arc<Mutex<McpRegistry>>,
         source: Arc<dyn MountSource>,
+        prefs_root: Option<std::path::PathBuf>,
     ) -> Self {
         Self {
             agent_id: agent_id.into(),
@@ -136,6 +144,44 @@ impl WorkbenchRefreshHook {
             registry,
             source,
             last: Arc::new(Mutex::new(RefreshReport::default())),
+            prefs_root,
+        }
+    }
+
+    /// 当前生效的 attach TTL：`None` = **永久不摘**（#1135）。
+    ///
+    /// # ⭐ 为什么**每 turn 现读盘**
+    ///
+    /// 用户在设置页改完，下一个 turn 就该生效 —— 不要求重启。
+    /// 跟 `websearch_tool.rs` 的 `enabled()` / `FsLanguageSource` 同一条判据：
+    /// 这个文件很小（微秒级），而缓存就等于「点了没反应」。
+    ///
+    /// # ⚠️ 读不出来时全部归「永久」
+    ///
+    /// | 情况 | 结果 | 为什么不摘另一个默认 |
+    /// |---|---|---|
+    /// | 没装 `prefs_root` | 永久 | 测试路径 / 壳漏装 ⇒ 跟「用户没设」同效 |
+    /// | 文件不存在 / 没这个键 | 永久 | 这就是默认 |
+    /// | JSON 坏 / 读盘失败 | 永久 + `warn` | 摘错的代价不对称：默认就是永久，
+    /// 而归「2小时」会**替用户摘掉他自己挂上的能力**，而且他不会被告知 |
+    ///
+    /// ⚠️ 值本身不做范围钳制 —— `0` 就按 `0` 算（下一个 turn 就摘掉，
+    /// 等于「延时 detach」）。**不要偷偷把 0 当永久**，那是另一个「同一个值两个意思」。
+    fn attach_ttl(&self) -> Option<std::time::Duration> {
+        let Some(root) = &self.prefs_root else {
+            return None;
+        };
+        match legion_core::preferences::load(root) {
+            Ok(Some(p)) => p.mcp_attach_ttl_secs.map(std::time::Duration::from_secs),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(
+                    target: "legion::mcp",
+                    agent = %self.agent_id,
+                    "读 preferences.json 失败，attach TTL 按【永久】处理：{e}"
+                );
+                None
+            }
         }
     }
 
@@ -164,7 +210,7 @@ impl WorkbenchRefreshHook {
             .registry
             .lock()
             .unwrap()
-            .sweep_expired(crate::mcp_registry::ATTACH_TTL);
+            .sweep_expired(self.attach_ttl());
         for (agent, server) in &expired {
             // ⚠️ 只报**自己**的 —— 扫的是全局表，但别的 agent 过期跟这个 hook 无关
             if agent == &self.agent_id {
@@ -502,7 +548,8 @@ mod tests {
         registry: &Arc<Mutex<McpRegistry>>,
         source: Arc<dyn MountSource>,
     ) -> WorkbenchRefreshHook {
-        WorkbenchRefreshHook::new(agent, toolset.clone(), Arc::clone(registry), source)
+        // 测试默认不装 prefs_root ⇒ 永不摘（#1135）。要验 TTL 的用例自己装。
+        WorkbenchRefreshHook::new(agent, toolset.clone(), Arc::clone(registry), source, None)
     }
 
     fn names(t: &ToolSet) -> Vec<String> {
@@ -539,6 +586,7 @@ mod tests {
                 tools,
                 broken: vec![],
             }),
+            None,
         );
         (t, reg, h)
     }
@@ -814,6 +862,157 @@ mod tests {
         reg.lock().unwrap().detach("t1", "stopwatch");
         h.refresh();
         assert!(names(&t).is_empty(), "注销后该卸载");
+    }
+
+    // ═══════════════ #1135：TTL 来自 preferences，**每 turn 现读** ═══════════════
+
+    fn prefs_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("legion-1135-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_ttl(root: &std::path::Path, secs: Option<u64>) {
+        let p = legion_core::preferences::Preferences {
+            mcp_attach_ttl_secs: secs,
+            ..Default::default()
+        };
+        legion_core::preferences::save(root, &p).unwrap();
+    }
+
+    /// 挂着 stopwatch 的 hook，`prefs_root` 指到 `dir`。
+    fn hook_with_prefs(
+        dir: &std::path::Path,
+    ) -> (ToolSet, Arc<Mutex<McpRegistry>>, WorkbenchRefreshHook) {
+        let t = ToolSet::new();
+        let reg = Arc::new(Mutex::new(McpRegistry::new()));
+        reg.lock().unwrap().attach(
+            "t1",
+            "stopwatch",
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "stopwatch".to_string(),
+            vec!["mcp_stopwatch__start".to_string()],
+        );
+        let h = WorkbenchRefreshHook::new(
+            "t1",
+            t.clone(),
+            Arc::clone(&reg),
+            Arc::new(FakeSource {
+                tools,
+                broken: vec![],
+            }),
+            Some(dir.to_path_buf()),
+        );
+        (t, reg, h)
+    }
+
+    /// 判据 2：设了 60 秒 + 把起点往前推 ⇒ 下一个 turn 刷新就摘掉。
+    #[test]
+    fn prefs_设了_ttl_到点就摘掉() {
+        let dir = prefs_dir("ttl60");
+        write_ttl(&dir, Some(60));
+        let (t, reg, h) = hook_with_prefs(&dir);
+
+        h.refresh();
+        assert_eq!(names(&t), vec!["mcp_stopwatch__start"], "刚挂上还在");
+
+        reg.lock().unwrap().backdate_for_test(
+            "t1",
+            "stopwatch",
+            std::time::Duration::from_secs(61),
+        );
+        h.refresh();
+
+        assert!(
+            names(&t).is_empty(),
+            "60s TTL、61s 没用过 ⇒ 该摘掉（工具集里还有：{:?}）",
+            names(&t)
+        );
+        assert!(
+            reg.lock().unwrap().servers_of("t1").is_empty(),
+            "注册表里也该没了"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 判据 1：**没设** ⇒ 永不摘（这就是现在的默认）。
+    #[test]
+    fn prefs_没这个键_永远不会摘() {
+        let dir = prefs_dir("ttlnone");
+        // ⚠️ 文件都不建 —— 模拟新装 / 老用户
+        let (t, reg, h) = hook_with_prefs(&dir);
+
+        h.refresh();
+        reg.lock().unwrap().backdate_for_test(
+            "t1",
+            "stopwatch",
+            std::time::Duration::from_secs(100 * 365 * 24 * 3600),
+        );
+        h.refresh();
+
+        assert_eq!(
+            names(&t),
+            vec!["mcp_stopwatch__start"],
+            "没有设置 ⇒ 永久，100 年也不该摘"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 判据 3：**改设置不用重启** —— 同一个 hook 实例，下一个 turn 就生效。
+    ///
+    /// ⚠️ 这条专治「在 `create` 时读一次就缓存」那种实现：
+    /// 那样写的话，用户改完必须重启 legion 才看见效果，而设置页看起来已经改好了。
+    #[test]
+    fn 改设置不用重启_下一个_turn_就生效() {
+        let dir = prefs_dir("ttlhot");
+        let (t, reg, h) = hook_with_prefs(&dir);
+
+        // ① 一开始没设 ⇒ 挂着
+        h.refresh();
+        assert_eq!(names(&t), vec!["mcp_stopwatch__start"]);
+
+        // ② 用户在设置页改成 60 秒（只写盘，不重建 hook、不重启）
+        write_ttl(&dir, Some(60));
+        reg.lock().unwrap().backdate_for_test(
+            "t1",
+            "stopwatch",
+            std::time::Duration::from_secs(61),
+        );
+
+        // ③ 同一个实例再刷一次
+        h.refresh();
+        assert!(
+            names(&t).is_empty(),
+            "改完下一个 turn 就该生效（每 turn 现读盘）—— 还挂着说明读了缓存"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 读盘失败 ⇒ 按**永久**处理，不要误摘用户自己挂上的能力。
+    #[test]
+    fn prefs_读坏了按永久处理_不误摘() {
+        let dir = prefs_dir("ttlbad");
+        std::fs::write(legion_core::preferences::path(&dir), "{ bad").unwrap();
+        let (t, reg, h) = hook_with_prefs(&dir);
+
+        h.refresh();
+        reg.lock().unwrap().backdate_for_test(
+            "t1",
+            "stopwatch",
+            std::time::Duration::from_secs(100 * 365 * 24 * 3600),
+        );
+        h.refresh();
+
+        assert_eq!(
+            names(&t),
+            vec!["mcp_stopwatch__start"],
+            "文件坏了 ⇒ 永久；「不知道策略」时不要替用户摘能力"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// ⚠️ 一个 server 挂了，不该影响别的，也不该上抛

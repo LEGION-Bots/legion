@@ -1460,6 +1460,9 @@ impl AgentHost for IdesAgentHost {
                 agent_id: spec.id().to_string(),
                 registry: self.mcp_registry.clone(),
                 source: src.clone(),
+                // ⚠️ 传的是**目录**：hook 每 turn 现读 attach TTL（#1135）。
+                //    漏装（None）⇒ 永久不摘，跟「用户没设」同效。
+                prefs_root: self.preferences_root.clone(),
             });
 
         let assembled = assemble_streaming_with_refresh(

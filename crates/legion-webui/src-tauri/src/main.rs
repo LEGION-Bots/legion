@@ -3002,6 +3002,8 @@ fn main() {
             agent_cmds::set_user_idle_threshold,
             agent_cmds::user_presence_state,
             pref_cmds::write_preferences,
+            // ⭐ MCP attach 的 TTL（#1135）—— 一个入口，只写盘；消费侧每 turn 现读
+            pref_cmds::set_mcp_attach_ttl_secs,
             // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
             //
             // ⚠️ 四条命令**都在这里**是故意的：它们构成一个完整的「配置面」。
