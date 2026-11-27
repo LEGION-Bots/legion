@@ -228,8 +228,26 @@
    * ⚠️ 纸白（--doc-paper）在深色主题下也**偏白**：那是 PDF 纸面，
    *    不是我们的界面底 —— 阅读器的习惯是纸永远白（跟 iframe 的默认白底同理）。
    */
-  --doc-paper: light-dark(#ffffff, #f2f2f5); /* PDF 纸面 */
+  --doc-paper: light-dark(#ffffff, #f2f2f5); /* PDF 纸面（画布，见下） */
   --doc-bg: light-dark(#e6e6ea, #0a0a0d); /* 页面区背景（比纸暗） */
+  /*
+   * ⭐ **DOM 文本的纸面**（2026-11-27 #1023）—— 跟 `--doc-paper` 是**两个东西**。
+   *
+   * | token | 谁用 | 深色下 | 为什么不同 |
+   * |---|---|---|---|
+   * | `--doc-paper` | PDF 的 `.page`（canvas） | `#f2f2f5` 偏白 | PDF 的字**在图像里**，不吃 `--text-1` ⇒ 纸永远偏白是安全的 |
+   * | `--doc-sheet` | md / txt 的 DOM 纸面 | `#1c1c23` 深色 | 这两档的字是 **DOM 文本**，吃 `--text-1`（深色下 `#e6e6ec`） |
+   *
+   * ⚠️ **用 `--doc-paper` 铺 md 会白纸白字**：深色下 `--doc-paper` #f2f2f5 对上
+   * `--text-1` #e6e6ec，亮度差 12/255 —— 等于看不见。这不是假设，是把纸推广到
+   * DOM 文本时**必然**撞上的（PDF 那档不会，所以一直没暴露）。
+   *
+   * ⇒ 纸面分两类：**图像内容的纸跟内容走**（永远偏白），**文本内容的纸跟主题走**。
+   *
+   * ⚠️ 别合并成一对：合并就得给文字再加一套「纸内文字色」，那是拿 token 换 token，
+   * 而且 pdf.js 的页和正文就没有共同语言了。
+   */
+  --doc-sheet: light-dark(#ffffff, #1c1c23);
   --doc-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.6));
   /* 分段控件「选中段」浮起来的微阴影（三态按钮 / 主题切换用） */
   --shadow-seg: 0 1px 3px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.5));

@@ -195,16 +195,29 @@ describe("代码块 / 表格的颜色不能在文档面板上消失（2026-11-26
     expect(rule(".md :global(pre)")).toContain("background");
   });
 
-  it("⭐ 代码块浮起一档（`--pane-2`），不是面板同色的 `--sunken`", () => {
+  it("⭐ 代码块**下沉**一档（`--sunken`），不是跟纸同色的 `--pane-2`", () => {
+    /**
+     * ⚠️ **2026-11-27 方向反转**（#1023 纸面）。
+     *
+     * 判据没变 —— **块不能跟底同色**。变的是坐标系：
+     *
+     * | | 底是什么 | `--pane-2` 相对底 | 结论 |
+     * |---|---|---|---|
+     * | 11-26 | 面板 `--sunken` | 更亮（差 15） | 浮起一档 |
+     * | 现在 | 纸 `--doc-sheet`（#ffffff） | **同值（差 0）** | 只能往下沉 |
+     *
+     * 所以这不是「改测试迁就实现」，是同一个判据在新坐标系下换个方向。
+     * 纸已是最亮那一档，`--pane-2` 没地方可浮。
+     */
     const body = rule(".md :global(pre)");
-    expect(body).toContain("background: var(--pane-2)");
-    expect(body).not.toContain("background: var(--sunken)");
+    expect(body).toContain("background: var(--sunken)");
+    expect(body).not.toContain("background: var(--pane-2)");
   });
 
-  it("⭐ 表头同样浮起一档（原来是 `--sunken` ⇒ 跟面板同色）", () => {
+  it("⭐ 表头同样下沉一档（`--pane-2` 跟纸同值）", () => {
     const body = rule(".md :global(th)");
-    expect(body).toContain("background: var(--pane-2)");
-    expect(body).not.toContain("background: var(--sunken)");
+    expect(body).toContain("background: var(--sunken)");
+    expect(body).not.toContain("background: var(--pane-2)");
   });
 
   it("⭐ 表格格线用默认档 `--border`（`--border-soft` 在这个底上差 3/255）", () => {

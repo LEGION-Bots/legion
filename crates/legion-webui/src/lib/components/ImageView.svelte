@@ -53,8 +53,12 @@
     /* 小图居中，大图从左上开始滚 —— `center` 会把超大图的左边缘推到滚动区外 */
     align-items: flex-start;
     justify-content: center;
-    padding: var(--sp-3);
-    background: var(--sunken);
+    padding: var(--sp-4);
+    /*
+     * ⚠️ **这里不铺底色**（2026-11-27 #1023）：页面区底由宿主 `.stage` 的
+     * `--doc-bg` 铺（一处），viewer 只负责自己的纸。
+     * 原来这里铺的 `--sunken` 是**界面色**，跟文档纸面不是一套。
+     */
   }
 
   .wrap img {
@@ -62,6 +66,17 @@
     max-width: 100%;
     height: auto;
     object-fit: contain;
-    border-radius: var(--r-sm);
+    /*
+     * ⭐ **相纸白边**：图自己那张纸。
+     *
+     * 图不像 md / txt 那样有“一页”可铺 —— 纸只能跟着图走。给它一圈白边 +
+     * 同一道投影，观感跟 PDF 的 `.page` 对齐：**挑出来的东西放在一张纸上**。
+     *
+     * ⚠️ 圆角也去掉了（原 `--r-sm`）：PDF 的纸是直角，图要还是圆角，两者
+     * 在同一栏里就是两种“纸”。纸只有一种形状。
+     */
+    background: var(--doc-sheet);
+    padding: var(--sp-3);
+    box-shadow: 0 4px 18px var(--doc-shadow);
   }
 </style>

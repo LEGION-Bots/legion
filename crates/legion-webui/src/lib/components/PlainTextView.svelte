@@ -41,9 +41,15 @@
   }
 
   .wrap pre {
-    margin: 0;
-    padding: var(--sp-3);
-    flex: 1;
+    margin: var(--sp-4) auto;
+    /* ⚠️ 不能写 `flex: 1`：那就拉成整栏高，纸的上边缘和下边缘都看不见了 */
+    width: 100%;
+    /* 纸宽跟 md 版心对齐（640）—— 两档都是「一页文本」，没理由不一样宽 */
+    max-width: 640px;
+    padding: var(--sp-5);
+    /* ⭐ 纸面：跟 md 的 `.md` 同一对声明（`app.css` 里 `--doc-sheet` 上方写了分工） */
+    background: var(--doc-sheet);
+    box-shadow: 0 4px 18px var(--doc-shadow);
     /* token-exempt: 文本文件的行宽由内容决定，别让 flex 把它压成一列 */
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
