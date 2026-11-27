@@ -329,7 +329,7 @@
     </div>
   {/if}
 
-  <div class="stage">
+  <div class="stage" data-paper={ViewerComp && ready ? "1" : "0"}>
     {#if error}
       <p class="msg err" data-testid="doc-app-error">{error}</p>
     {:else if actionError}
@@ -445,6 +445,24 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  /*
+   * ⭐ **页面区底**（2026-11-27 #1023）—— 纸浮在它上面。
+   *
+   * `--doc-bg` 是「比纸暗」的那一档，跟 pdf 的 `.pages` 同一个底（`DocViewer` 自己
+   * 已经铺了它）⇒ pdf 那一档铺不铺看不见差别，md / txt / image 三档才靠它把
+   * 纸的边缘托出来。
+   *
+   * ⚠️ **只在真有 viewer 时铺**（`data-paper`）：空态 / 报错 / 「读取中」也在
+   * `.stage` 里，给它们也换一块深一档的底，是没要求过的观感变动。
+   * 那几种状态一个像素都不该变。
+   *
+   * ⚠️ 别把它改成无条件 `background`：那就得为「没有文档时」再写一条覆盖规则
+   * —— 两条规则抢同一个属性，谁赢看顺序，是隐形的优先级。
+   */
+  .stage[data-paper="1"] {
+    background: var(--doc-bg);
   }
 
   .msg {

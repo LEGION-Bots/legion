@@ -1,0 +1,202 @@
+/**
+ * ⭐ **文档纸面 + 版心**的护栏闸门（#1023 第 2 步）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 这个文件守的是什么
+ * ══════════════════════════════════════════════════════════════
+ * 两条判据，都是「看起来对、量起来不对」那一类：
+ *
+ * | # | 判据 | 坏了长什么样 |
+ * |---|---|---|
+ * | ① | md 版心 **640**（不是 820） | 不报错，只是中文一行 55 字、读着累 |
+ * | ② | DOM 文本的纸用 `--doc-sheet`，**不用 `--doc-paper`** | 深色主题下白纸白字，**看不见** |
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ ② 为什么必须是一条闸门（不是写在文档里就够）
+ * ══════════════════════════════════════════════════════════════
+ * `--doc-paper` 是 **PDF 画布的纸**：深色下是 `#f2f2f5`（偏白）。
+ * PDF 的字在 canvas 图像里，不吃 `--text-1`，所以偏白是安全的 —— 它一直没事。
+ *
+ * 而 md / txt 的字是 **DOM 文本**，吃 `--text-1`（深色下 `#e6e6ec`）。
+ * 拿 `--doc-paper` 给它们铺底 ⇒ `#f2f2f5` 底 + `#e6e6ec` 字 ⇒ 亮度差 12/255。
+ *
+ * 这个错**不会让任何测试变红**，也不会让 `check:tokens` 报错（token 存在、
+ * 语法也对），只会让深色主题下那一栏变成一片糊。⇒ 得变成会红的东西。
+ *
+ * ⚠️ 反过来也钉着：`--doc-sheet` 必须真的存在（`app.css` 定义）。
+ *    否则 `var(--doc-sheet)` 指向空气 ⇒ 整条 `background` 声明失效 ⇒
+ *    纸消失，而 `check:tokens` 的 ⑤ 只在**基线为零**时才抓得住。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 判据的粒度：**规则块内部**，不是「文件里出现过这个字符串」
+ * ══════════════════════════════════════════════════════════════
+ * 「文件里有 `.md` 和 `640px`」在注释里就能满足 —— 那是假绿。
+ * 下面 `ruleBlock()` 取的是**花括号之间**那段，只有真声明才算。
+ * 同样必须先 `stripComments`：这个仓的注释里写满了 `--doc-paper` / `820px`
+ * （就是解释「为什么不用它」），不剔注释，② 那条会**假红**。
+ */
+
+import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 markdown-view-wiring.test.ts）
+import { readFileSync } from "node:fs";
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+/** 剔注释（块注释 + 行注释）—— 见文件头「为什么必须剔」 */
+const stripComments = (src: string) =>
+  src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+/**
+ * 取一个 CSS 规则块的**声明部分**（`选择器 { … }` 里 `…` 那一段）。
+ *
+ * ⚠️ 按花括号配对扫，不用正则 —— 正则写不出「嵌套」这层
+ * （`@media` 里套规则，或者 `:global(...)` 本身带括号）。
+ *
+ * ⚠️ 找不到返回 `null` 而**不是空串**：空串会让「这个属性不存在」和
+ * 「这个选择器根本没了」长得一样，而后者才是更常见的错。
+ */
+function ruleBlock(src: string, selector: string): string | null {
+  const at = src.indexOf(`${selector} {`);
+  if (at < 0) return null;
+  const open = src.indexOf("{", at);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  return null;
+}
+
+const mdSrc = stripComments(read("./MarkdownView.svelte"));
+const txtSrc = stripComments(read("./PlainTextView.svelte"));
+const imgSrc = stripComments(read("./ImageView.svelte"));
+const dockSrc = stripComments(read("./dock/DocApp.svelte"));
+const appCss = stripComments(read("../../app.css"));
+
+describe("前提 —— 源码真的读到了（否则下面全是假绿）", () => {
+  it("五个文件都有内容，且各自有一个只属于它的锚点", () => {
+    expect(dockSrc.length).toBeGreaterThan(1_000);
+    expect(dockSrc).toContain("dock-doc-app");
+    expect(mdSrc).toContain("md md-doc");
+    expect(txtSrc).toContain("plain-text-view");
+    expect(imgSrc).toContain("image-view");
+    expect(appCss).toContain("--doc-sheet:");
+  });
+});
+
+describe("① 版心 640（#1023：中文行宽重算）", () => {
+  it("⭐ `.md` 的 max-width 是 640px", () => {
+    const block = ruleBlock(mdSrc, ".md");
+    expect(block).not.toBeNull();
+    expect(block).toContain("max-width: 640px;");
+  });
+
+  it("⚠️ 820px **一处都不许留**（含注释；它是英文 80 字符尺度，中文会一行 55 字）", () => {
+    // 剔注释后整个文件都不该出现 820px —— 注释里的也算（说明文档没跟上）
+    expect(mdSrc).not.toContain("820px");
+  });
+
+  it("纯文本那档跟 md 对齐到同一个宽度（两档都是「一页文本」）", () => {
+    const block = ruleBlock(txtSrc, ".wrap pre");
+    expect(block).not.toBeNull();
+    expect(block).toContain("max-width: 640px;");
+  });
+});
+
+describe("② 纸面：DOM 文本用 `--doc-sheet`，不用 `--doc-paper`", () => {
+  /**
+   * ⚠️ 这一组是**同一个判据的三个使用点**，不是三条独立规矩 ——
+   * 加一档新的文本 viewer，就在 `CASES` 里加一行。
+   */
+  const CASES: Array<[name: string, src: string, selector: string]> = [
+    ["markdown", mdSrc, ".md"],
+    ["plainText", txtSrc, ".wrap pre"],
+    ["image", imgSrc, ".wrap img"],
+  ];
+
+  for (const [name, src, selector] of CASES) {
+    it(`${name} —— \`${selector}\` 铺 \`var(--doc-sheet)\``, () => {
+      const block = ruleBlock(src, selector);
+      expect(block).not.toBeNull();
+      expect(block).toContain("background: var(--doc-sheet);");
+    });
+
+    it(`${name} —— ⚠️ 绝不能是 \`var(--doc-paper)\`（深色下白纸白字）`, () => {
+      const block = ruleBlock(src, selector);
+      expect(block).not.toBeNull();
+      expect(block).not.toContain("--doc-paper");
+    });
+  }
+
+  it("⭐ `--doc-sheet` 真的定义在 app.css 里，且双主题", () => {
+    const line = appCss.split("\n").find((l) => l.includes("--doc-sheet:"));
+    expect(line, "--doc-sheet 未定义 ⇒ 所有纸面一起消失").toBeDefined();
+    expect(line).toContain("light-dark(");
+  });
+
+  it("`--doc-paper` 仍然是 PDF 的纸（没被改名 / 没被删）", () => {
+    expect(appCss).toContain("--doc-paper: light-dark(");
+    // pdf 那一档继续用它 —— 这是「两类纸」分工的一半，动了就只剩一半
+    const pdfSrc = stripComments(read("./DocViewer.svelte"));
+    expect(ruleBlock(pdfSrc, ".pages :global(.page)")).toContain("var(--doc-paper)");
+  });
+});
+
+describe("③ 纸变白之后，代码块必须跟着改方向（否则 0/255）", () => {
+  /**
+   * ⚠️ 这一组守的是「同一类病的第三次」：
+   * 纸 = `--doc-sheet`（浅色 `#ffffff`）之后，`pre` / `th` 要是还用 `--pane-2`
+   * （浅色也是 `#ffffff`）⇒ 底色差 **0/255** —— 代码块和表格直接隐形，
+   * 不报错、不掉样式表，看起来就是「没样式」。
+   */
+  const PANEL_SIZED = ["pre", "th"] as const;
+
+  for (const tag of PANEL_SIZED) {
+    it(`\`.md :global(${tag})\` 下沉到 \`--sunken\`，不是 \`--pane-2\``, () => {
+      const block = ruleBlock(mdSrc, `.md :global(${tag})`);
+      expect(block).not.toBeNull();
+      expect(block).toContain("background: var(--sunken);");
+      expect(block).not.toContain("var(--pane-2)");
+    });
+  }
+
+  it("行内 code 仍下沉一档（`--sunken-2`）", () => {
+    expect(ruleBlock(mdSrc, ".md :global(code)")).toContain("background: var(--sunken-2);");
+  });
+});
+
+describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", () => {
+  it("`.stage` 自己**不**铺底色", () => {
+    const block = ruleBlock(dockSrc, ".stage");
+    expect(block).not.toBeNull();
+    expect(block).not.toContain("background");
+  });
+
+  it("⭐ 底色挂在 `.stage[data-paper=\"1\"]` 上，用 `--doc-bg`", () => {
+    const block = ruleBlock(dockSrc, '.stage[data-paper="1"]');
+    expect(block, "页面区底那一条没了 ⇒ 纸浮不起来").not.toBeNull();
+    expect(block).toContain("background: var(--doc-bg);");
+  });
+
+  it("⚠️ `data-paper` 由「有 viewer 且数据到位」控制（空态 / 报错不许跟着变）", () => {
+    /**
+     * 判据是**模板里那处绑定**，不是「文件里出现过 data-paper」。
+     * 改成无条件 `"1"` 的话，空态、报错、读取中会一起换底 —— 那是没要求过的观感变动。
+     */
+    expect(dockSrc).toContain('data-paper={ViewerComp && ready ? "1" : "0"}');
+  });
+
+  it("viewer **自己**不铺页面区底（一处判据，不然两处互相覆盖）", () => {
+    // image 那档原来铺的是界面色 `--sunken`，纸面之后由宿主统一铺 `--doc-bg`
+    const block = ruleBlock(imgSrc, ".wrap");
+    expect(block).not.toBeNull();
+    expect(block).not.toContain("background");
+  });
+});
