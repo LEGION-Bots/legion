@@ -276,6 +276,10 @@
   判据：该 host 下 keychain 条目**恒为 1**，acct 是用户那个。
   ⚠️ `osxkeychain` 在认证成功后**自己会 `approve` 写回** —— 那不是谁主动做的，但和「自己认证」写出来的东西一模一样。所以判据只能是「恒为 1」，不能是「我没动过」
   （`.ides/ci-and-probe/SKILL.md` 里在 **CI 容器内**配凭据是另一回事，那条不用禁：CI 里的 token 是一次性的、用完即弃）
+  ⚠️ **Windows 上没有 keychain 这个对象**，「入口」分成三处，判据要落到这三处，别照抄「恒为 1」：`.git-credentials`（`credential.helper=store` 的**明文**文件 —— 该 host 行数必须为 **0**）/ 凭据管理器 + GCM（wincred，该 host 的 **HTTP** 条目 ≤ 1）/ `gh auth` 的 keyring（只管 github.com）
+  ⚠️ **别拿 `git credential fill` 当判据** —— helper 链是**第一个答上的就赢**，它永远只回一份，分不开「只有一份」和「五份里挑了一份」。这种判据**永远绿**
+  ⚠️ **也别按 IP 子串数条目** —— `192.168.0.16` 会把 `ssh@192.168.0.16:22/*` 那几条 SSH key 一起算进来。按 **protocol + host:port** 精确匹配；SSH key 是另一条通道，不混算
+  自测（只读，别让 password 进 stdout）：`git config --get-all credential.helper` / `Select-String '<host>' $env:USERPROFILE\.git-credentials` / `cmdkey /list | Select-String 'git:http://<host>'`
 - ⛔ **PR / issue / CI 状态只走 `gitea-mcp`** —— 不用 curl、不自己拼 API URL、不写包装器脚本
   **MCP 缺能力 ⇒ 开 issue 补工具，别在自己工作区补。** 「通道不给，人就会自己造」—— 这是机理，不是道德
 - ⛔ **不自造提交 / PR / 轮询脚本** —— 允许**一次性**只读诊断（`git` / `grep` / `cargo test` / 单次查询），不允许把流程封成可复用的可执行文件。想复用就进仓库，当统一工具（#1128）
