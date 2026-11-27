@@ -382,6 +382,20 @@ impl McpManager {
     ///
     /// 存在的理由：「连续 3 次调用都以超时收场」用真预算验，一条测试得跑 6 分钟，
     /// 而且 CI 上还得赌机器不抖 —— 那种测试不会有人跑，等于没有。
+    ///
+    /// # ⚠️⚠️ 这个 budget **也是握手（`initialize`）的读预算**
+    ///
+    /// 它一路传到 transport 的 `call_timeout`，而握手本身就是一次
+    /// `request("initialize")` ⇒ **budget 比子进程冷启动还短时，「起 server」这一步
+    /// 会报超时**，症状跟「server 不吭声」一模一样（同一个 `McpError::Timeout`）。
+    ///
+    /// 2026-11-27 实测（windows CI 真红，`65 passed; 2 failed`）：四处调用点传
+    /// `400ms`，两个 `cargo test` job 在同一台 runner 重叠跑时 python 冷启动超过 400ms
+    /// ⇒ panic 在 `.expect("探针起不来 / 握手超时")` 上，而**不是**在 `hang` 那条调用上。
+    ///
+    /// ⇒ **别传毫秒级**。要短就短到「够冷启动」，用秒级（现有用例统一 2500ms）。
+    /// 这是一处真实的两职合一：账面上的「调用预算」实际还管握手；要拆成两个参数，
+    /// 得让 `connect` 走一份独立的读预算（`Transport` 目前只有一个 `call_timeout`）。
     #[doc(hidden)]
     pub fn start_with_call_budget(&mut self, id: &str, budget: Duration) -> Result<(), McpError> {
         // 幂等短路跟 `start` 完全一样（Ready 就不重建 —— 有状态 server 重建 = 清库）
@@ -1108,6 +1122,10 @@ pub fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapabil
 
 /// 同 [`connect_one`]，但换掉 **stdio 的一次调用预算**（只给测试用，见
 /// [`McpManager::start_with_call_budget`]）。
+///
+/// ⚠️ 这个预算**同时是握手（`initialize`）的读预算** —— 握手走的是同一个 transport 的
+///    `request()`，读的是同一个 `call_timeout`。所以它必须盖得住子进程冷启动；
+///    毫秒级的值会把「启动慢」报成「server 不吭声」（2026-11-27 CI 实测）。
 pub fn connect_one_with_budget(
     config: &McpServerConfig,
     stdio_call_timeout: Duration,
