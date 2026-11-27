@@ -116,8 +116,8 @@ pub struct LegionScope {
     /// ⭐ **凭据库里的用户名**（#848）—— 拼 `credential.<base>.username` 时用。
     ///
     /// ⚠️ `None` / 半配 ⇒ 一条 `GIT_CONFIG_*` 都不注（铁律：不配就不碰），
-    /// 后果是**静默借共享库里别人的凭据**，由 `git_credential_warning`
-    /// 在 result 里点出来。
+    /// 后果是走**用户自己的凭据** —— 那就是预期行为（push 归用户），
+    /// 所以连一句提示都没有。详见 `fs_tools.rs::git_identity_env`。
     ///
     /// ⚠️ 2026-11-26 否掉过一版「注个必然不存在的假名让 push 当场红」——
     /// 那种红没有读者，见 `fs_tools.rs::git_identity_env` 的注释。

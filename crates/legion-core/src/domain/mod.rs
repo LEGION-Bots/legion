@@ -222,19 +222,25 @@ pub struct AgentProfile {
     /// 但它们**不可互推**：`pax` 的邮箱是 `tckm_paxc@…`、凭据用户名是 `tckm.paxc`
     /// （下划线 vs 点，前缀 vs 全名）。
     ///
-    /// ## ⚠️ `None` = 没配齐时**一条都不注**，后果是**静默借人**（不是当场红）
+    /// ## ⚠️ `None` = 没配齐时**一条都不注**，也不说一句
     ///
-    /// 这里推翻过一个版本：最初写成「没配 ⇒ 注一个库里必然不存在的假名，
-    /// 让 push 当场红」。2026-11-26 被否掉——那种红**没有读者**（agent 拿到
-    /// `fatal: Cannot prompt because user interactivity has been disabled`，
-    /// 只会当网络问题重试），而且把「不想配凭据的大多数用户」整个废掉。
+    /// 这里推翻过**两个**版本：
     ///
-    /// 现行行为见 `legion-ides/src/fs_tools.rs` 的 `git_identity_env`：
-    /// `git_username` + `git_remote_base` **没配齐就一个 `GIT_CONFIG_*` 都不注**，
-    /// 而 `git_credential_warning` 在**工具 result 里**点出来。
+    /// · **版本一（2026-11-26 被否）**：没配 ⇒ 注一个库里必然不存在的假名，
+    ///   让 push 当场红。那种红**没有读者**（agent 拿到
+    ///   `fatal: Cannot prompt because user interactivity has been disabled`，
+    ///   只会当网络问题重试），而且把「不想配凭据的大多数用户」整个废掉。
+    /// · **版本二（2026-11-27 被否）**：在工具 result 里给一条
+    ///   `warnings`（「你可能借了别人」）。它把**正确行为报成了异常** ——
+    ///   没配 = 用用户自己的凭据，push 归用户本就是设计意图。细节见
+    ///   `legion-ides/src/fs_tools.rs` 的 `git_identity_env`。
+    ///
+    /// 现行行为：`git_username` + `git_remote_base` **没配齐就一个
+    /// `GIT_CONFIG_*` 都不注**，一个字也不说。这是**默认且正确**的状态；
+    /// per-agent 独立凭据是高级特性，只在用户主动配了才生效。
     ///
     /// ⚠️ 所以**仍然不许编默认值**（同 `git_email`）—— 编出来的名字会静默
-    /// 命中共享库里别人的记录，比不配更糟：不配至少有警告，编了连警告都没有。
+    /// 命中共享库里别人的记录，把一个错误身份变成看起来“配了”的样子。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_username: Option<String>,
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 形如 `http://192.168.0.16:3000`。
