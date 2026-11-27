@@ -16,6 +16,7 @@
 	import type { PaletteIntent } from "$lib/palette/keys.js";
 	import { mapKey } from "$lib/palette/keys.js";
 	import { detailOf, fallbackEntries, labelOf, rankEntries, segmentsOf } from "$lib/palette/match.js";
+	import { scrollDeltaY } from "$lib/palette/scroll.js";
 	import type { PaletteEntry, PaletteMode } from "$lib/palette/types.js";
 
 	/**
@@ -71,6 +72,44 @@
 	});
 
 	let activeIndex = $state(0);
+
+	/**
+	 * 滚动区（`CommandList` 那个 `max-h-72 overflow-y-auto` 的 div）。
+	 *
+	 * ⚠️ 用 `bind:ref` 拿 DOM —— 组件上的 `bind:this` 拿到的是**组件实例**，不是元素。
+	 */
+	let listEl = $state<HTMLElement | null>(null);
+
+	/**
+	 * **选中项跟着滚**（2026-11-27 煊报的：键盘往下走，列表不动）。
+	 *
+	 * 列表 `max-h-72`（288px）只装得下 6 条，真机有 53 本技能。
+	 * 没这段时按到第 7 次 ↓ 选中项就整条滑出可视区 ——
+	 * 用户看到的是「按了没反应」，其实 `activeIndex` 一直在变。
+	 *
+	 * ⚠️ 自己算 `scrollTop`，**不用 `scrollIntoView()`**：它会连带滚动所有祖先
+	 * （外层是聊天消息列表）。判据层在 `$lib/palette/scroll.ts`，能用数字测。
+	 */
+	$effect(() => {
+		// 依赖：选中项 / 条目集合 / 滚动区 —— 三者任一变了都得重算
+		void activeIndex;
+		void shown.length;
+		const list = listEl;
+		if (!list) return;
+
+		const sel = list.querySelector<HTMLElement>('[data-slot="command-item"][data-selected="true"]');
+		if (!sel) return;
+
+		// 跟 `CommandList` 的 `scroll-py-1`（4px）对齐：贴边太紧看着像被裁掉
+		const pad = 4;
+		const lb = list.getBoundingClientRect();
+		const ir = sel.getBoundingClientRect();
+		const delta = scrollDeltaY(
+			{ top: lb.top + pad, bottom: lb.top + Math.max(pad, list.clientHeight - pad) },
+			{ top: ir.top, bottom: ir.bottom }
+		);
+		if (delta !== 0) list.scrollTop += delta;
+	});
 
 	/** query 一变就回到第一条：用户多打一个字，选中项应该是**最相关**那个，不是上一条。 */
 	$effect(() => {
@@ -168,7 +207,7 @@
 				{/if}
 			</div>
 
-			<CommandList>
+			<CommandList bind:ref={listEl}>
 				{#if shown.length === 0}
 					<CommandEmpty>{mode === "skill" ? m.emptySkill : m.emptyCommand}</CommandEmpty>
 				{:else}
