@@ -23,6 +23,7 @@ import {
   blankTab,
   canBecomeDoc,
   closeTabById,
+  deriveView,
   DOC_VIEWER_APP_ID,
   docTab,
   extOf,
@@ -34,6 +35,7 @@ import {
   openCount,
   openDocInTabs,
   type Tab,
+  type UiState,
 } from "./model";
 import { WORKBENCHES } from "./fixtures";
 
@@ -236,5 +238,71 @@ describe("fileNameOf / extOf", () => {
 
   it("目录名里的点不算后缀", () => {
     expect(extOf("/tmp/v1.2/README")).toBe("");
+  });
+});
+
+/**
+ * ⭐⭐ **#1098：「展示落到哪一格」和「界面渲染哪一格」用的是两个源。**
+ *
+ * ## 错位的形状（2026-11-27 实测）
+ *
+ * | 环节 | 用哪个 id | 越界时 |
+ * |---|---|---|
+ * | 过滤（`applyDocShow` 比 `wb.view.agent.id`） | `deriveView` 的 `agent.id` | **fallback 到 `agents[0]`** |
+ * | 落位（`wb.openDoc` → `tabsOfActive()`） | 裸 `activeAgentId` | 原样用，不校验 |
+ *
+ * 两个源一旦岔开（`activeAgentId` 指向一个不在 `agents` 里的 id），tab 会建进
+ * 一个**没人渲染**的格子 —— 右栏被 `wbOpen = true` 强行展开，里面是空的。
+ *
+ * 用户看到的就是：「它说打开了，我看到右栏弹出来，可是没有文档」。
+ *
+ * ## ⚠️ 这两条是**现状的钉子**，不是契约
+ *
+ * 第一条现在是**绿的** —— 它钉住的是 bug 的形状。把它写成「期望 tabs 为空」是
+ * 故意的：改的时候它会红，红的时候**不要改断言去迁就**，而是把这条翻成
+ * `expect(v.tabs).toHaveLength(1)`（那才是修好之后该有的读数）。
+ *
+ * 第二条是对照：同一个 id 在列表里时两处看到同一格 ⇒ 证明上面那条不是
+ * 「openDocInTabs 本身坏了」，是**两个源**的事。
+ *
+ * ## ⚠️ 可达性（如实标注）
+ *
+ * 这条只证了「岔开之后会怎样」，**没有**证「真机上岔开是怎么发生的」。
+ * 全仓写 `activeAgentId` 的只有两处：`loadAgents()`（有 `stillThere` 校验）
+ * 和 `selectAgent()`（**零校验**，调用方 `events/wire.ts` 的 `agent/select`）。
+ * 所以真实窗口是「选中的那个人已经不在列表里、而列表还没重扫」——
+ * 具体哪条路径能撞上，没实测。
+ */
+describe("⭐⭐ #1098 —— 落位与渲染是不是同一个源", () => {
+  const AGENTS = [
+    { id: "a1", name: "阿呆", avatar: "呆", preview: "", openTabs: [] },
+    { id: "a2", name: "er", avatar: "er", preview: "", openTabs: [] },
+  ];
+
+  it("岔开时：tab 建出来了，但 deriveView 看不见它（右栏是空的）", () => {
+    // 用户当时的处境：激活的会话 id 已经不在 agents 列表里
+    const ui: UiState = { activeAgentId: "ghost", wbOpen: true, tabs: {}, activeTabByAgent: {} };
+    // openDoc 的落位：裸 activeAgentId（= "ghost"）
+    const opened = openDocInTabs(ui.tabs["ghost"] ?? [], "/tmp/a.md", null, "d1", "ghost");
+    expect(opened.tabs).toHaveLength(1);
+
+    // deriveView 的渲染：fallback 到 agents[0]（= "a1"），看不见 ghost 那一格
+    const v = deriveView({ ...ui, tabs: { ghost: opened.tabs } }, AGENTS, WORKBENCHES);
+    expect(v.agent?.id).toBe("a1");
+    // ⚠️ 现状（bug 的形状）：屏幕上什么都没有。修好后改成长度 1。
+    expect(v.tabs).toEqual([]);
+  });
+
+  it("对照：id 在列表里时，两处看到的是同一格（证明上面不是 openDocInTabs 坏了）", () => {
+    const ui: UiState = {
+      activeAgentId: "a1",
+      wbOpen: true,
+      tabs: {},
+      activeTabByAgent: {},
+    };
+    const opened = openDocInTabs([], "/tmp/a.md", null, "d1", "a1");
+    const v = deriveView({ ...ui, tabs: { a1: opened.tabs } }, AGENTS, WORKBENCHES);
+    expect(v.agent?.id).toBe("a1");
+    expect(v.tabs).toHaveLength(1);
   });
 });

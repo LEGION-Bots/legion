@@ -72,3 +72,36 @@ describe("右栏开合（#836 验收判据 ②）", () => {
     expect(store.view.collapsed).toBe(false);
   });
 });
+
+/**
+ * ⭐ **#1098 —— 岔开之后，用户屏幕上是什么。**
+ *
+ * `doc-tabs.test.ts` 那条纯函数版证的是「tab 建在一个 deriveView 看不见的格子里」。
+ * 这里补的是**观感那一半**：右栏被 `wbOpen = true` 强行展开、里面空着 ——
+ * 「它说打开了，我看右栏弹出来，可是没有文档」。
+ *
+ * ⚠️ 跟那边一样，这条是**现状的钉子**，不是契约。修好之后 `view.tabs` 会是 1，
+ *    那时把这条翻过来 —— 别把断言改回去迁就实现。
+ *
+ * ⚠️ `selectAgent("ghost…")` 是**人为造出岔开**（store 的 `selectAgent` 零校验，
+ *    这正是 `events/wire.ts` 那条 `agent/select` 的入口）。真机上什么时候会撞上，
+ *    这里不证 —— 见 `doc-tabs.test.ts` 末尾「可达性」那段。
+ */
+describe("#1098 —— 岔开时右栏的观感", () => {
+  it("激活的 id 不在列表里 ⇒ openDoc 展开了右栏，里面却是空的", async () => {
+    const store = createWorkbenchStore();
+    await store.loadAgents();
+    const first = store.view.agent?.id;
+    expect(first, "至少要扫到一个 agent").toBeTruthy();
+
+    store.selectAgent("ghost-not-in-list");
+    store.openDoc("/tmp/a.md", null);
+
+    // ① 渲染源 fallback 生还：界面还在画第一个 agent
+    expect(store.view.agent?.id).toBe(first);
+    // ② 右栏被打开了（用户看得见这一下）
+    expect(store.view.collapsed).toBe(false);
+    // ③ 但里面什么都没开 —— 现状（bug 的形状）
+    expect(store.view.tabs).toEqual([]);
+  });
+});
