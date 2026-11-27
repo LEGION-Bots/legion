@@ -48,7 +48,7 @@
 //! 让调用方另外传一个通道名 ⇒ 两个来源回答同一件事 ⇒ 迟早有一天不相等，
 //! 而且是**静默**不相等（两条游标各自推进，谁也不报错）。
 //!
-//! ## 契约里两条要 adapter 实现方自己守的（不是建议）
+//! ## 契约里三条要 adapter 实现方自己守的（不是建议）
 //!
 //! 1. **`send` 必须按 [`OutboundItem::message_id`] 幂等。** 我们重投时
 //!    message_id 不变；adapter 不认这个键，微信用户就收到两遍 ——
@@ -56,8 +56,25 @@
 //! 2. **`status().ready == false` 时自己也要拒 `poll` / `send`**，
 //!    不能只靠调用方守纪律。调用方守的是「别白跑」，adapter 守的是
 //!    「别在未登录时把失败当成功」。
+//! 3. **`poll` 不许产出 `from` 是 `@legion.local` 的条目。**
+//!    `legion.local` 只有一条合法来源：**进程内 `post()`**（邮局自己不需要
+//!    adapter，见 `lib.rs`）。adapter 是外部消息源，它造出来的
+//!    `@legion.local` 一定是编的。
 //!
-//! 这两条在 `tests/adapter_conformance.rs` 里有对应用例（8 / 6 / 7）。
+//!    ⚠️ **这一条是双保险的一半，两半都得有：**
+//!    - adapter 侧：自己在 poll 前就拒（这一条）
+//!    - 邮局侧：[`poll_into`] 整批扫描后拒掉（[`PollError::Impersonation`]）
+//!
+//!    **哪一半都不能删**。只靠 adapter 侧 ⇒ 把「谁是家里人」托付给一个
+//!    可卸载的消耗品（可能是第三方写的、可能有 bug、可能被攻破）；
+//!    只靠邮局侧 ⇒ 坏 adapter 会把整条通道卡死而不是自己报错，人找不到原因。
+//!
+//!    判据是 `domain() == Channel::LEGION_DOMAIN`（精确相等）——
+//!    **不是 `is_local()`**：`xuan@weixin.local` 也是 `Scope::Local`，
+//!    拿它当判据会把微信通道的每条正常来信全拒掉。
+//!
+//! 前两条在 `tests/adapter_conformance.rs` 里有对应用例（8 / 6 / 7）；
+//! 第 3 条是邮局侧那半（`poll_into_*` 那组）。
 //!
 //! ## 这轮不做什么
 //!

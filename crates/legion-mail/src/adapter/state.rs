@@ -4,9 +4,14 @@
 //! ① status()        没就绪 ⇒ 连 poll 都不调（adapter 自己也会拒，那是双保险）
 //! ② 读游标          库里的已提交值；NULL ⇒ 交给 adapter 当 initial
 //! ③ poll()          拿到一批
+//! ③.5 冒名闸门      任何一条自称 @legion.local ⇒ 整批拒、不推游标
 //! ④ post() × N      ⚠️ 逐条落库，任一条失败 ⇒ 整批不推游标，返回 Err
 //! ⑤ 写游标          ← 只有第 ④ 步全部成功才走到这里
 //! ```
+//!
+//! ③.5 为什么在 ④ 之前**整批**扫，而不是在 ④ 里逐条发现：判据不碰库，扫一遍免费；
+//! 逐条发现的话，第 3 条冒名时前 2 条已经落库了 —— 那就不叫「整批拒」。
+//! 详见 [`PollError::Impersonation`]。
 //!
 //! ④ 和 ⑤ 的顺序反了就是**静默丢信**：拉到了、没落库、游标已过。
 //! 用户那边看到的是「这条我没收到」，而我们这边一切正常 —— 没有任何一处会报错。
@@ -140,6 +145,37 @@ pub enum PollError {
     /// ⚠️ 出现 `what == "post"` 意味着游标没推、这条通道会一直卡在这一批上。
     /// 「跳过它」= 丢信，那是另一个判断，不在这层偷偷做。
     Internal { what: &'static str, detail: String },
+    /// adapter 交上来的这一批里，**有人声称自己的发信人是本机的家里人**。
+    ///
+    /// `@legion.local` 只有一条合法来源：**进程内的 `post()`**。
+    /// 邮局自己不需要 adapter（`lib.rs`：「`legion.local` 自身**不需要** adapter ——
+    /// 进程内投递就是调 `post()`」）。所以 adapter 吐出来的发信人
+    /// **不可能是** `@legion.local` 的人 —— 出现了就是编的。
+    ///
+    /// 为什么单开一态，而不是塞进另外三个：
+    ///
+    /// | 状态 | 判据 | 这里为什么不适用 |
+    /// |---|---|---|
+    /// | `NotReady` | adapter 还没就绪 | adapter 好着，是它给的数据不可信 |
+    /// | `Adapter` | 上游那边出错了 | 上游没出错 |
+    /// | `Internal` | 我们这边坏了 | 我们没坏 |
+    ///
+    /// ⚠️ **整批拒、游标一步不动**：这一批里只要有一条冒名，`inserted = 0`。
+    /// 逐条发现的话，第 3 条冒名时前 2 条已经落库了 —— 往一批里掺正常信
+    /// 就能把冒名的夹带进去。
+    ///
+    /// 代价跟 `Internal { what: "post" }` 一样：游标不推 ⇒ 下一轮重拉同一批 ⇒
+    /// **这条通道会一直卡住**。这个方向是故意的（宁可停，也不放一个假的
+    /// 「自己人」进来），但它必须**看得见**：`last_error` 里有原话，
+    /// 返回的 Err 里带 `external_id` + `from`，人能定位到是哪一条。
+    Impersonation {
+        /// 这一批里**第一条**冒名的 `external_id` —— 定位用
+        external_id: String,
+        /// 那一条声称的发信人（原样，便于核对）
+        from: String,
+        /// 这一批里一共几条冒名
+        count: usize,
+    },
 }
 
 impl PollError {
@@ -148,6 +184,7 @@ impl PollError {
             PollError::NotReady { .. } => "not_ready",
             PollError::Adapter(e) => e.kind(),
             PollError::Internal { .. } => "internal",
+            PollError::Impersonation { .. } => "impersonation",
         }
     }
 }
@@ -161,6 +198,18 @@ impl std::fmt::Display for PollError {
             },
             PollError::Adapter(e) => write!(f, "{e}"),
             PollError::Internal { what, detail } => write!(f, "内部错误（{what}）：{detail}"),
+            // ⚠️ 这句要能让**没读过这个模块的人**直接动手：说清「谁冒充谁」、
+            //    「为什么这一定不是真的」、「整批到哪去了」。别写成「冒名校验失败」。
+            PollError::Impersonation {
+                external_id,
+                from,
+                count,
+            } => write!(
+                f,
+                "adapter 声称发信人是家里人：{count} 条自称 @{domain}（首条 external_id={external_id}、from={from}）\
+                 —— @{domain} 只能由进程内 post() 产生，adapter 给的一定是编的；整批一条没落库、游标未推进",
+                domain = Channel::LEGION_DOMAIN,
+            ),
         }
     }
 }
@@ -245,6 +294,46 @@ pub fn poll_into(
             return Err(PollError::Adapter(e));
         }
     };
+
+    // ③.5 **冒名闸门** —— 这一批里任何一条声称发信人是 `@legion.local`，
+    //       整批不落、游标不推。理由见 [`PollError::Impersonation`]。
+    //
+    // ⚠️ 判据是 `domain() == LEGION_DOMAIN`（**精确相等**），
+    //    **不是 `is_local()`**：`Scope::Local` 认的是整个 `*.local`，
+    //    `xuan@weixin.local` 也是 `Local`（见 `address.rs` 的
+    //    `parses_weixin_address`）。拿 `is_local()` 当判据 ⇒ 微信 adapter 的
+    //    **每一条正常来信**都被拒，整条通道当场瘫痪，而且看起来像「adapter 坏了」。
+    //    这种「包含关系用反了」的判据不会报错，只会静默挡错对象。
+    //
+    // ⚠️ 为什么在落库**之前整批扫**，而不是逐条发现：
+    //    判据不碰库，扫一遍是免费的。逐条发现的话，第 3 条冒名时前 2 条
+    //    已经落库了 —— 那就不叫「整批拒」，往一批里掺正常信就能夹带。
+    //
+    // ⚠️ 这只是**双保险的一半**。另一半在 adapter 侧（poll 之前自己就不许
+    //    产出 `@legion.local` 的 from）。但那一半不能代替这一半：
+    //    adapter 是**可卸载的消耗品**，可能是第三方写的、可能有 bug、
+    //    可能被攻破 —— 把守住「谁是家里人」这件事托付给消耗品，本身就是错的。
+    let impersonated: Vec<&InboundItem> = batch
+        .items
+        .iter()
+        .filter(|it| it.from.domain() == Channel::LEGION_DOMAIN)
+        .collect();
+    if let Some(first) = impersonated.first() {
+        let line = format!(
+            "冒名：{} 条自称 @{}（首条 external_id={}、from={}）—— 整批未落库、游标未推",
+            impersonated.len(),
+            Channel::LEGION_DOMAIN,
+            first.external_id,
+            first.from
+        );
+        // 留痕：下一轮会再试一遍（游标没动），但 last_error 能回答「它到底卡在哪」
+        let _ = CursorState::record_attempt(db, &channel, &now, &line);
+        return Err(PollError::Impersonation {
+            external_id: first.external_id.clone(),
+            from: first.from.to_string(),
+            count: impersonated.len(),
+        });
+    }
 
     // ④ 逐条落库（显式遍历，不用迭代器链：出错要能立刻停下来说清是哪条）
     let mut inserted = 0usize;
