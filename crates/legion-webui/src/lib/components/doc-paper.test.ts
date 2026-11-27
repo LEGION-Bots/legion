@@ -200,3 +200,87 @@ describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", (
     expect(block).not.toContain("background");
   });
 });
+
+/**
+ * ⑤ 页面区底有了还不够 —— **纸四周得看得见那一圈**。
+ *
+ * ## 这一条是补一个真的漏掉的验收
+ *
+ * 2026-11-27 第一版交付（#1103）只做了「`--doc-bg` 托底 + 纸铺 `--doc-sheet`」，
+ * 验收时发现**纸贴着栏边**：纸宽是 `max-width: 640px` + `margin: … auto`，
+ * 而默认右栏只有 620 ⇒ 容器比版心窄 ⇒ `auto` 算出 0。
+ *
+ * 后果是阴影（`0 4px 18px`）全被裁在纸外，屏幕上不是「一张纸」，是「一块矩形铺满」。
+ * ⇒ **换背景做了、纸面感没做**，而两者在代码里只差一条
+ * `padding` —— 所以它必须在这里被钉住，不能只活在注释里。
+ *
+ * ## 判据是「四边都 > 0」，不是「等于 14」 * ## 判据是「四边都 > 0」，不是「等于 12」
+ *
+ * 具体值属设计（详见 `DocApp.svelte` 里那条注释），但这里不钉数字：
+ * 调宽度不该连测试一起改（那会让测试变成「改完顺手改」的东西）。
+ * 钉的是**性质**：四边都得留出底色，否则阴影被裁、纸浮不起来。
+ *
+ * ## ⚠️ 为什么得认 `var(--sp-N)`
+ *
+ * 第一版只认 `\d+px`，而真正合规矩的写法是 `var(--sp-4) var(--sp-3) var(--sp-6)`
+ * （`check:tokens` 的间距闸门要求新代码走阶梯）。写死 px 会红 frontend 四闸门 ——
+ * 尺子要是只认 px，就会把**正确的写法**判成格式错，那是假红。
+ *
+ * 所以阶梯值从 `app.css` 读（那是唯一真相源，不在这里抄第二份）。
+ */
+describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
+  /** 从 `app.css` 读 `--sp-*` 的值。读到空 = 阶梯表没了，下面会红。 */
+  function spacingLadder(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const line of appCss.split("\n")) {
+      const m = line.match(/(--sp-[a-z0-9]+):\s*(\d+)px/);
+      if (m) out.set(m[1], Number(m[2]));
+    }
+    return out;
+  }
+
+  /** 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到不认识的写法就报错，不静默过。 */
+  function paddingSides(block: string): Record<string, number> {
+    const decl = block
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.startsWith("padding:"));
+    expect(decl, "`.stage[data-paper=\"1\"]` 里没有 `padding` ⇒ 纸会贴边").toBeDefined();
+    const raw = (decl as string).replace("padding:", "").replace(";", "").trim().split(/\s+/);
+    expect([1, 2, 3, 4], `padding 简写只有 1~4 个值，读到的是 ${JSON.stringify(raw)}`).toContain(raw.length);
+    const ladder = spacingLadder();
+    /**
+     * `0` / `0px` ⇒ 0（真正的问题值）；纯 px ⇒ 字面量（能算，但`check:tokens` 会拦）；
+     * `var(--sp-N)` ⇒ 去阶梯表里查。其它一律报错：不猜。
+     */
+    const px = raw.map((v) => {
+      if (v === "0" || v === "0px") return 0;
+      const lit = v.match(/^(\d+)px$/);
+      if (lit) return Number(lit[1]);
+      const tok = v.match(/^var\((--sp-[a-z0-9]+)\)$/);
+      if (tok) {
+        const n = ladder.get(tok[1]);
+        expect(n, `\`${tok[1]}\` 不在阶梯表里（拼错，或者阶梯表没读到）`).toBeDefined();
+        return n as number;
+      }
+      throw new Error(`不认识的 padding 分量 \`${v}\`：只认 0 / px / var(--sp-N)`);
+    });
+    const [t, r = t, b = t, l = r] = px;
+    return { top: t, right: r, bottom: b, left: l };
+  }
+
+  it("⭐ `.stage[data-paper=\"1\"]` 四边都有 padding（> 0）", () => {
+    const block = ruleBlock(dockSrc, '.stage[data-paper="1"]');
+    expect(block, "页面区底那一条没了 ⇒ 纸浮不起来").not.toBeNull();
+    const sides = paddingSides(block as string);
+    for (const [side, v] of Object.entries(sides)) {
+      expect(v, `${side} 没留边 ⇒ 纸贴到栏边，阴影被裁掉`).toBeGreaterThan(0);
+    }
+  });
+
+  it("⚠️ padding **不能**挂在裸 `.stage` 上（空态 / 报错也得跟着缩，那是没要求过的观感变动）", () => {
+    const block = ruleBlock(dockSrc, ".stage");
+    expect(block).not.toBeNull();
+    expect(block).not.toContain("padding");
+  });
+});
