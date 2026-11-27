@@ -481,11 +481,19 @@ fn create_agent(
     // ⚠️ #653 之后它从「静默用错模型」升级成了**硬故障**：
     //    router 查不到逻辑名就报 400，不再落默认。所以这个缺口更严重了。
     let roots = legion_core::Roots::detect();
-    crate::model_cmds::apply_agent_write(&roots, |store| {
+    let created = crate::model_cmds::apply_agent_write(&roots, |store| {
         store
             .create(&id, &nickname, personality, model, provider, effort)
             .map_err(|e| e.to_string())
-    })
+    })?;
+
+    // ⭐ 组织里还没有总管 ⇒ 刚建的这个顶上（#1102，煊 2026-11-27）。
+    //
+    // ⚠️ 这一步**失败不影响创建** —— 建 agent 是主操作，写组织文件是附带收尾。
+    //    （这条只在「组织本来就没总管」时才真写盘。）
+    crate::org_cmds::ensure_chief_after_create(&id);
+
+    Ok(created)
 }
 
 /// ⭐⭐ **新建 agent 时用什么模型** —— 用户没传就补平台默认（#649）。
@@ -530,10 +538,18 @@ fn resolve_new_agent_model(
 #[tauri::command]
 fn delete_agent(id: String) -> Result<String, String> {
     let store = FsProfileStore::new(default_profiles_root());
-    store
-        .delete(&id)
-        .map(|p| p.display().to_string())
-        .map_err(|e| e.to_string())
+    let path = store.delete(&id).map_err(|e| e.to_string())?;
+
+    // ⭐ **人没了是个事件** —— `org.toml` 里也得抹掉他（#1102）。
+    //
+    // ⚠️ 为什么不靠「下次创建 agent 时顺手修」：那样中间这段时间里
+    //    `chief_of_staff` 指向一个死人，读到的是 `Stale`，而当时没人知道为什么。
+    //    见 `OrgChart::forget_agent` 的文档。
+    //
+    // ⚠️ 同样只 warn 不上抛：删人是主操作，组织文件收尾失败不该把它回滚。
+    crate::org_cmds::forget_agent_in_org(&id);
+
+    Ok(path.display().to_string())
 }
 
 /// ⭐ **改昵称** —— 纯显示层，可改（#360 后续）。
@@ -1772,6 +1788,12 @@ mod logging_bridge;
 /// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
 mod model_cmds;
 
+/// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
+///
+/// ⚠️ 它跳两个 store：`org.toml` 记「谁是总管」、`profiles/` 记「有没有这个人」。
+/// 只读前者会得到一个可能指向死人的 id —— 具体见文件头。
+mod org_cmds;
+
 /// ⭐ **provider → 已解析的凭据**（#487 / #622）。
 ///
 /// # ⚠️⚠️ 为什么它是独立函数，不是 `main()` 里的闭包
@@ -2890,6 +2912,9 @@ fn main() {
             list_agents,
             create_agent,
             delete_agent,
+            // ⭐ 组织关系（#1102）—— 「谁是总管」的真相源出口 + 设/清总管
+            org_cmds::org_get,
+            org_cmds::org_set_chief,
             update_agent_nickname,
             update_agent_avatar,
             // ⭐ 评价标签可改（issue #772）—— 只放开 tags，四轴锁死
