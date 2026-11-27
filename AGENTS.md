@@ -282,9 +282,24 @@
   ⚠️ **也别按 IP 子串数条目** —— `192.168.0.16` 会把 `ssh@192.168.0.16:22/*` 那几条 SSH key 一起算进来。按 **protocol + host:port** 精确匹配；SSH key 是另一条通道，不混算
   自测（只读，别让 password 进 stdout）：`git config --get-all credential.helper` / `Select-String '<host>' $env:USERPROFILE\.git-credentials` / `cmdkey /list | Select-String 'git:http://<host>'`
 - ⛔ **PR / issue / CI 状态只走 `gitea-mcp`** —— 不用 curl、不自己拼 API URL、不写包装器脚本
+  **先挂上再说话**：`legion_mcp action=attach id=<你的 id>.gitea`。没挂不等于平台没有 —— 实测 11 个 agent 里 **10 个是 0 attach 起步**（那就是「手里没工具」的真原因）
   **MCP 缺能力 ⇒ 开 issue 补工具，别在自己工作区补。** 「通道不给，人就会自己造」—— 这是机理，不是道德
-- ⛔ **API token 各用自己 profile 里的 `secrets/gitea_access_token`** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
-  判据：`secrets/gitea_access_token` 这个**路径字符串**在**工作区可执行文件**里出现次数 = **0**（它一出现，说明脚本在自己读 token 造通道 —— 那正是纪律 3 要杀的形状，这条给它一个可数的入口）
+- ⛔ **API token 各用自己 profile 里的 secret** —— 不共用别人那份、不把明文写进可执行文件 / 日志 / shell 历史
+  ⚠️ **文件名别写死**：11 家里 **9 家用 `gitea_access_token`、2 家用 `gitea_token`**（`hemo` / `paxc`）。锚死一个名字，那两家从出生就是 0 —— 实测报出来是「0 处 / 127 个脚本」，**绿得很好看，因为分母挺大**
+  判据两条，都要跑，且**都要先证明它会红**（造样本 → 1 → 删回 0，不动过手脚就别信它的 0）：
+  ① **形状**（主）：`Invoke-RestMethod|Invoke-WebRequest|\bcurl\b|urllib\.request|urlopen|requests\.|fetch\s*\(|axios|node:https|https?\.(get|request)\s*\(` 在**脚本**里的命中数
+     **分层报，别混成一个数**：T1 = `.ps1/.sh/.py/.cmd/.bat/.mjs/.cjs`（主判据，这几类几乎不会是第三方）；T2 = `.js/.ts`（**也扫，但单列** —— 排掉等于「整类不扫」，实测有人的真违规就在 `.js` 里）
+     **排除靠路径、不靠扩展名**，且必须带**路径边界**：`(^|[\\/])(node_modules|target|\.git|dist|assets|vendor|\.next|coverage|out)([\\/]|$)`。⚠️ 实测没边界的写法（`node_modules|\\target\\`）会把 `tmp/my-node_modules-probe/x.ps1` 静默排掉——少扫 1 个文件，不报错
+  「会写」那层要三种写法**并集**：`-Method (POST|PUT|PATCH|DELETE)` / `-X (POST|PUT|PATCH|DELETE)` / `--data-binary|--data-raw` —— 只写一种就只覆盖一半（实测有人写 `curl.exe -X POST`，一个 `-Method` 都没有）
+  ⚠️ **`curl\s` 抓不到 `curl.exe`** —— 而这行自己就举了 `curl.exe -X POST` 当例子。`curl\s` 要求 curl 后面紧跟空白，`.exe` 挡掉；带路径的 `"C:\Windows\System32\curl.exe"` 也挡掉。用 `\bcurl\b`（实测 12 样本：`curl\s` 错判 4、`curl(\.exe)?\s` 错判 2（`scurl` 误中）、`\bcurl\b` 错判 0）。**形状层不命中，「会写」层就永远看不到它——两层是串联的**
+  ⚠️ **无扩展名脚本整类不扫**（已知边界，不修）：`bin/deploy`（shebang python）、`bin/task`（sh）都不在 T1 里。要补就把「`-Extension ''` 且首行 `#!`」算进来，但会让命令多一趟枚举，且 `Dockerfile`/`Makefile` 这种会带来噪声。**当已知边界记，不当已清**
+  ⚠️ **`\burllib\b` 是假阳性**：`import urllib.parse` 不发请求。要写 `urllib\.request|urlopen`
+  ⚠️ **文件判据看不见「没落盘」的违规**：一次性 bash 里发一个 `Invoke-WebRequest -Method POST`，不写成文件→判据永远是 0，只有 `legion_audit` 抓得到（args 里那串 URL）。**所以判据 0 ≠ 今天没发生过写操作**，它只能说「工作区里没有可复用的通道」
+  ② **入口**（辅）：`secrets[/\\]` 这个**目录**锚在脚本里的命中数 —— 抓「准备去读 token」这一步，不管它读的是哪个文件名
+  ⚠️ **回执报三栏**：命中数 / 脚本数 / 判据会不会红。只写「0 处 / 0 个脚本」分不开「干净」和「空转」
+  ⚠️ **命中可能来自注释，不是调用**：实测有一个文件被判据命中，4 行全是注释里的「curl」二字，真调用行 `["curl","-sS",…]` 反而不匹配 —— 删掉注释判据就瞎。**判据只当线索，命中那几行必须人工读**
+  ⚠️ **判据有寿命**：这条已经是 v5。v1 锚 `secrets/gitea_access_token` 文件名（那两家叫 `gitea_token`，从出生就是 0）；v2 漏 `fetch(`/`axios`/`node:https`；v3 的排除规则没路径边界、`\burllib\b` 吃 `urllib.parse`、`.js/.ts` 整类不扫；v4 的 `curl\s` 抓不到文档自己举例的 `curl.exe`。**每换一次写法它就安静地失效一次，所以「先证明它会红」比「它报了几」值钱**
+  ⚠️ **删前先立墓碑**（清单 + sha256 **+ 当时验它的判据版本**），删完拿墓碑喂判据——**删了不等于验不了**。这是目前唯一能给判据提供「已知答案」的办法。⚠️ 版本那栏不能省：判据升版之后拿旧墓碑去喂，抓不到时你分不清「墓碑过期」还是「新判据更瞎」
   ⚠️ 别拿「40 位 hex 字面值」当判据 —— git commit sha 也是 40 位 hex，假阳性满天飞。看到可疑长串只能当线索，人工读上下文
   ⚠️ 也别把 token 真值读进命令行去 grep —— 它会进 audit 流水，等于换个地方泄漏
   ⚠️ **每个 agent 一个 Gitea 账号是设计，不是违规** —— 现库 11 个 agent 各有账号（`leevirs` 是 id=27、非管理员），审计靠它追到「谁写的」。要禁的是 **token 落盘**，不是账号分离（#1128 原先写的「不给自己开 Gitea 账号」与现实冲突：走 `gitea-mcp` 就必须有账号和 token，那句恒红，已删）
