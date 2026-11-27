@@ -115,17 +115,27 @@ const STDERR_TAIL_WAIT: Duration = Duration::from_millis(300);
 /// `VecDeque` 从尾部塞、从头部吐，每字节两下常数工夫。
 struct TailBuf {
     buf: std::collections::VecDeque<u8>,
+    /// 累计**收到过**多少字节（不是「留下的」多少）。
+    ///
+    /// ⭐ 超时文案要用它来分病：卡在 ≈64KB（管道容量）⇒ 写端被堵住；
+    /// 一路涨到 512KB 以上 ⇒ 子进程早写完了，慢的是别的地方。
+    /// 只看「留下的字节」永远只有 2048，什么都分不出来。
+    total: u64,
 }
 
 impl TailBuf {
     fn new() -> Self {
         Self {
             buf: std::collections::VecDeque::with_capacity(STDERR_TAIL_BYTES),
+            total: 0,
         }
     }
 
     /// 追加一段，只保留末尾 [`STDERR_TAIL_BYTES`] 字节。
     fn push(&mut self, chunk: &[u8]) {
+        // ⚠️ 累计量在**裁剪之前**加 —— 它数的是「读线程收到过多少」，
+        //    不是「缓冲里还剩多少」。
+        self.total = self.total.saturating_add(chunk.len() as u64);
         // 先砍掉自己这段里注定留不下的部分 —— chatty server 一次写 64KB 时，
         // 逐字节挤出去等于白干 99%。
         let skip = chunk.len().saturating_sub(STDERR_TAIL_BYTES);
@@ -412,6 +422,38 @@ impl StdioTransport {
         McpError::Handshake(msg)
     }
 
+    /// 超时那一刻的现场，拼成一段人话（[`Self::read_response`] 的超时文案用它）。
+    ///
+    /// ## 为什么这三项值得进错误文案
+    ///
+    /// 「超时了」至少是三种**不同**的病，改之前它们在日志里长得一模一样 ——
+    /// 2026-11-27 alex 为了把前两种分开，翻了 4 个 CI run：
+    ///
+    /// | 病 | 现场长什么样 |
+    /// |---|---|
+    /// | 机器忙 / 冷启动慢 | `stderr` 累计字节**一路涨**（涨过夹具该写的量），进程还在 |
+    /// | drain 线程没读（本仓最怕的那个）| 累计字节卡在**管道容量附近**（≈64KB，正好写满那一下） |
+    /// | 子进程死了没回包 | 进程**已退出**（还带得出退出码） |
+    ///
+    /// ⚠️ 只报**累计字节**，不报尾部内容 —— 尾部（2KB）留给 [`Self::eof_error`]。
+    ///    这条文案会进模型上下文，超时的时候有用的不是「它说了什么」，
+    ///    是「它走到了哪一步」。
+    fn timeout_scene(&mut self, started: Instant) -> String {
+        let bytes = match self.stderr_tail.lock() {
+            Ok(t) => t.total,
+            Err(e) => e.into_inner().total, // 锁中毒也别把现场再丢一次
+        };
+        let how = match self.child.try_wait() {
+            Ok(None) => "进程还在".to_string(),
+            Ok(Some(st)) => format!("进程已退出（{}）", describe_exit(st)),
+            Err(e) => format!("查不到进程状态（{e}）"),
+        };
+        format!(
+            "实等 {:.3}s；stderr 已收 {bytes} 字节；{how}",
+            started.elapsed().as_secs_f64()
+        )
+    }
+
     /// spawn 一个 server 进程，拿到它的 stdin/stdout。
     ///
     /// ⚠️ `stderr` 的处置见 `spawn_with_timeout`：**收着末尾 2KB + 照旧透传**。
@@ -588,15 +630,28 @@ impl StdioTransport {
     /// ⚠️ 预算盖的是**整次** `read_response`（含中途跳过的 notification），
     /// 不是「每读一行重新计时」—— 否则一个每秒推一条通知的 server 能让它永不超时。
     fn read_response(&mut self, want_id: i64) -> Result<Value, McpError> {
-        let deadline = std::time::Instant::now() + self.call_timeout;
+        let started = std::time::Instant::now();
+        let deadline = started + self.call_timeout;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             let ev = match self.lines.recv_timeout(left) {
                 Ok(ev) => ev,
                 Err(RecvTimeoutError::Timeout) => {
+                    // ⭐ 现场三项（实等多久 / stderr 收到多少 / 进程还在不在）。
+                    //   没有它们时「机器慢」和「drain 线程没读」在日志里同一句话，
+                    //   判的人只能去翻 run（2026-11-27 真翻了 4 个）。
+                    let scene = self.timeout_scene(started);
+                    tracing::warn!(
+                        target: "legion::mcp",
+                        label = %self.label,
+                        pid = self.child.id(),
+                        budget = %fmt_budget(self.call_timeout),
+                        scene = %scene,
+                        "MCP stdio 一次往返超时 —— 现场见 scene 字段"
+                    );
                     return Err(McpError::Timeout {
                         detail: format!(
-                            "stdio server 在 {} 内没有回应（这次不等了；进程没被杀，下次调用照常发）",
+                            "stdio server 在 {} 内没有回应（{scene}；这次不等了；进程没被杀，下次调用照常发）",
                             fmt_budget(self.call_timeout)
                         ),
                         // 传输层只管一次往返 —— 连了几次它不知道，由 manager 那一个出口补（#1005）
@@ -1232,6 +1287,30 @@ mod tests {
 
         assert_eq!(t.buf.len(), STDERR_TAIL_BYTES);
         assert!(t.text().ends_with("TAIL!!"), "留下的不是末尾：{}", t.text());
+    }
+
+    /// ⭐ 累计字节数的是「**收到过**多少」，不是「留下的多少」。
+    ///
+    /// 少了它，「卡在 64KB（管道写满，写端被堵）」和「涨过 512KB（子进程早写完了，
+    /// 慢的是别处）」在超时文案里就是同一个数（2048）—— 而分开这两种
+    /// 正是这条信息**唯一**的理由（2026-11-27 为了分开它翻了 4 个 CI run）。
+    ///
+    /// ⚠️ 坏实现长什么样：把增量改成 `self.buf.len()`（裁剪之后的长度），
+    ///    或者 `total` 直接返回 `buf.len()` —— 两种都让文案永远说 2048，
+    ///    而且**别的用例一条都不会红**。这条就是为那种改法准备的。
+    #[test]
+    fn tail_buf_累计字节_数的是收到过多少() {
+        let mut t = TailBuf::new();
+        let chunk = vec![b'x'; 4096];
+        for _ in 0..128 {
+            t.push(&chunk); // 512 KB
+        }
+        assert_eq!(
+            t.total,
+            512 * 1024,
+            "累计量被缓冲上限压住了 —— 超时文案从此分不出「被堵住」和「写得慢」"
+        );
+        assert_eq!(t.buf.len(), STDERR_TAIL_BYTES, "尾部仍然只有上限那么多");
     }
 
     /// ⭐ 截断之后**不能从半个字符开始**。
