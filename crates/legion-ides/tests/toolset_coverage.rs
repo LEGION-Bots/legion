@@ -462,15 +462,63 @@ fn send_msg_schema_requires_expects_reply() {
          模型第一遍就不写，每次发信都多一轮报错才知道要填：{required:?}"
     );
 
-    // 描述得说清它**不改投递**，否则 agent 会以为它跟 disposition 是一回事
+    // 描述得说清它**不改投递**，否则 agent 会以为它跟 disposition 是一回事。
     let desc = prop
         .get("description")
         .and_then(|d| d.as_str())
         .unwrap_or_default();
     assert!(
-        desc.contains("不改投递") || desc.contains("不改投"),
-        "描述得区分两个控制点，否则 agent 会拿它当 disposition 的别名：{desc}"
+        describes_delivery_fact(desc),
+        "描述得陈述投递的真实行为（{DELIVERY_FACT}）—— \
+         只说「不改投递」这类否定短语不够：同义的「不影响投递」会被误判成红，\
+         而一句把 `expects_reply` 当投递开关的错话照样能过：{desc}"
     );
+
+    // ⭐ **判据自身的判据**：上面那条 assert 有可能退化成一个恒真的东西
+    //    （#1104 的原始版本就是 `contains(\"不改投递\") || contains(\"不改投\")` ——
+    //    后者是前者的子串，第一个分支永远轮不到生效）。
+    //
+    //    这里喂两份**必须被判 false** 的样本：判据一旦变恒真，这两条先红。
+    //    注意这是判**函数**的区分力，不是判文案 —— 文案本身由上面那条守。
+    let without_fact = desc.replace(DELIVERY_FACT, "");
+    assert!(
+        !describes_delivery_fact(&without_fact),
+        "判据失去区分力：把行为事实句（{DELIVERY_FACT}）抠掉之后仍然通过 —— \
+         这条断言现在恒真，等于没有闸门"
+    );
+    let with_wrong_claim = format!("{desc}\n这个字段决定投递。");
+    assert!(
+        !describes_delivery_fact(&with_wrong_claim),
+        "判据失去区分力：描述里加了一句「把 `expects_reply` 当投递开关」的错话，\
+         断言仍然通过 —— 反面那道判据被删掉了"
+    );
+}
+
+/// 这条断言要求的**行为事实**：投递不看 `expects_reply`。
+///
+/// ## 为什么不是查「不改投递」
+///
+/// `contains("不改投递")` 只能证明**某个否定短语在**，证不了「那句话说的是真的」：
+/// - 文案换成同义的「不影响投递」⇒ 红，而意思完全对（#1031 亲历，那一版的 guidance
+///   断言就是这么假红了一次，修法见 `host_contract::guidance_教了怎么收口`）；
+/// - 文案换成一句「它决定要不要叫醒对方」⇒ **照样绿**，而那是错话。
+///
+/// 所以改成查**行为事实**：描述里必须陈述「投递照旧」这件事
+/// （只有投递真的不看这个字段，这句话才是真的），并且不许出现把它当投递开关的说法。
+///
+/// ⚠️ 局限先写在前面：这仍然是措辞匹配，只是方向从「禁止说错」翻成了「必须说对」。
+/// 文案改成一个**新的**等价措辞时会红 —— 那不是假红，是需要人来确认新措辞
+/// 是否仍说清了行为（文案是给模型看的，改它本来就该有人看一眼）。
+const DELIVERY_FACT: &str = "信照投、人照叫";
+
+/// 「把 `expects_reply` 当成投递开关」的几种写法 —— 一个都不许出现。
+///
+/// 这几个都不是正确的等价表述，出现即说明两个控制点又粘回一个了。
+const WRONG_CLAIMS: &[&str] = &["决定投递", "影响投递", "决定是否叫醒", "影响叫醒"];
+
+/// 描述里是否陈述了投递的真实行为（且没夹带错话）。
+fn describes_delivery_fact(desc: &str) -> bool {
+    desc.contains(DELIVERY_FACT) && !WRONG_CLAIMS.iter().any(|w| desc.contains(w))
 }
 
 ///
