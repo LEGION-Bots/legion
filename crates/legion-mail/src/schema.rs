@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// v1：四张表 + 索引。
 ///
@@ -252,8 +252,50 @@ const V4: &str = "
 ALTER TABLE mail_message ADD COLUMN hop INTEGER NOT NULL DEFAULT 0 CHECK (hop >= 0);
 ";
 
+/// ## v5：adapter 的游标归邮局
+///
+/// # 为什么是邮局的表，不是 adapter 的文件
+///
+/// 游标记的是「我把上游读到哪了」。如果它住在 adapter 侧，那么下面这条判据
+/// 就没人能守：**先落库、后推游标**。
+///
+/// 顺序反了 ⇒ 拉到了、没落库、游标已过 ⇒ **静默丢信**（用户那边显得「这条我没收到」）。
+/// 选的反方向是 at-least-once：重复靠 `mail_message` 上
+/// `(channel, external_id)` 唯一索引吃掉 —— 重复看得见，丢看不见。
+///
+/// ⇒ 所以推进游标这件事必须和「落库成功」在同一边，也就是邮局这边。
+///
+/// # `cursor IS NULL` 不是空串
+///
+/// | 值 | 含义 |
+/// |---|---|
+/// | `NULL` | **从没成功拉过** —— 交给 adapter 当 initial |
+/// | `''` | 拉过，上游说「从空开始」 |
+///
+/// 跟「0 和不知道是两件事」同一条账：合成一个值之后，再想问
+/// 「这个 adapter 到底连通过没有」就只能靠猜。
+///
+/// # `last_error` 成功时清成 NULL
+///
+/// 不清的话，一周后翻这张表会看到一条三天前的错，以为它现在坏了。
+/// 坏掉的东西要显眼 —— 但同时**好了也必须看得出来**，否则这个字段就没有读的价值。
+///
+/// # 这轮故意不加的列
+///
+/// `fail_streak`（连续失败次数，给退避用）：现在还没有 poll 循环去消费它。
+/// 加了没人写的列就是设计债 —— 等真写退避那天再加。
+const V5: &str = "
+CREATE TABLE IF NOT EXISTS mail_adapter_state (
+    channel      TEXT PRIMARY KEY,   -- 通道名（Channel::as_str）
+    cursor       TEXT,               -- 已提交的游标；NULL = 从没成功拉过
+    last_poll_at TEXT,               -- 最近一次尝试（成功失败都写）
+    last_ok_at   TEXT,               -- 最近一次成功 = 游标推进的时刻
+    last_error   TEXT                -- 最近一次失败；成功时清成 NULL
+);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -290,6 +332,49 @@ mod tests {
         let db = fresh();
         migrate(&db).unwrap(); // 第二遍不该报错
         assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// ⚠️ **v5：新代码 + 老库** —— 用户手上升级前就是这个状态（只跑到 v4）。
+    ///
+    /// `migrate()` 每次启动都无条件执行，写错第一个中招的是**用户正在用的真库**，
+    /// 不是 CI。所以「已有一个装了数据的 v4 库，升到 v5」必须单独验：
+    /// 1. 不报错
+    /// 2. 老数据一行不少
+    /// 3. 新表能用
+    #[test]
+    fn v5_upgrade_from_v4_creates_adapter_state() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [(1i64, V1), (2, V2), (3, V3), (4, V4)] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // 老库里确实有东西（空库升上来能过，不代表有数据的库能过）
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_old', 'weixin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+        let threads: i64 = db
+            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_thread", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(threads, 1, "迁移不能动老数据");
+
+        // 游标表的 `cursor` 必须是可空的 —— NULL「从没拉过」这条语义就住在那里
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_adapter_state (channel) VALUES ('weixin')",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("v5 的表必须能写，而且只给 channel 就该能写进去");
     }
 
     /// ⚠️ **新代码 + 老库** —— 这是迁移设计最容易漏的一条。

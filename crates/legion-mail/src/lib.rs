@@ -51,11 +51,27 @@
 //! | 1b | 接线：`legion-ides` 实现 `Deliverer`、起循环、壳里启动 | ✅ |
 //! | 1c | 投递网关：`disposition`（`reply`/`ack`/`over`/`out`）+ 关串 | ✅ |
 //! | 1d | 发信人的声明：`expects_reply`（必填）+ `inbox` 用同一个键原样转述 | ✅ |
+//! | 2-0 | **adapter 契约**：`MailAdapter` 三面 / `FakeAdapter` / `poll_into` + 16 条 conformance（#1059） | ✅ |
 //!
 //! ⚠️ **`0-5b` 原本写的是「`legion-local` adapter + 工具面」，那个 adapter 不存在**
 //! （2026-11-25 判断）：进程内投递 = 调 `post()` 写表，没有网络、没有凭据、
 //! 没有游标 —— 没有需要 adapter 封装的边界。`Channel::LEGION` 内置就够。
 //! 真需要 adapter 实体的是期 2/3 的 gitea / imap。
+//!
+//! ## 2-0：契约先落成 trait，MCP / 内置都只是派生
+//!
+//! 2026-11-27 加的 [`adapter`] 模块：**一个抽象 + N 个派生**。
+//!
+//! ```text
+//! trait MailAdapter { channel / status / poll / send }
+//!       ├─ FakeAdapter     ← 第一个实现，契约的载体（造得出三种失败态）
+//!       ├─ McpAdapter      ← 派生：同一个 trait 转成 MCP tool call（未开工）
+//!       └─ NativeAdapter   ← 派生：直接写进 Rust（未开工）
+//! ```
+//!
+//! 两条地基：**游标归邮局**（`mail_adapter_state`，v5）—— poll 只读不写，
+//! `post()` 成功之后才推游标，中途崩了靠 `(channel, external_id)` 幂等去重；
+//! **poll 失败必须 `Err`** —— 把「adapter 坏了」静默成「今天没人找我」是最贵的失败。
 //!
 //! ## 两个控制点（别混）
 //!
@@ -68,6 +84,7 @@
 //! 混成一个字段的两种值，就会反复载在同一个动作上：**一个值被拿去回答两个问题**。
 //!
 
+pub mod adapter;
 pub mod address;
 pub mod deliver;
 pub mod id;
@@ -79,6 +96,10 @@ pub mod render;
 pub mod retention;
 pub mod schema;
 
+pub use adapter::{
+    fake_address, poll_into, AdapterError, AdapterStatus, Cursor, CursorState, FakeAdapter,
+    InboundItem, MailAdapter, Need, OutboundItem, PollBatch, PollError, PollReport, SendReceipt,
+};
 pub use address::{Address, AddressError, Channel, Scope};
 pub use deliver::{
     mark_delivered, mark_delivered_at, mark_failed, mark_failed_at, pack, DeliverError,

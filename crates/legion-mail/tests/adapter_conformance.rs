@@ -1,0 +1,401 @@
+//! **adapter 契约的 conformance 套件**。
+//!
+//! 每条用例是一个「实现方必须满足的性质」，不是「FakeAdapter 的行为不错」。
+//! **每个实现都该跑同一套** —— 包括将来的 `McpAdapter` / `NativeAdapter`。
+//!
+//! > 判据：如果只有 MCP 一条路，我们永远不知道契约里哪些部分是 MCP 强加的。
+//! > 拿第二版实现去满足同一个 trait 时，**如果需要改 trait 才能实现**，
+//! > 说明契约里藏了私货 —— 那才是要讨论的地方。
+//!
+//! 编号对齐 issue #1059 的 12 条。跑法：`cargo test -p legion-mail --test adapter_conformance`
+//!
+//! ## ⚠️ 全绿不等于在验东西
+//!
+//! 「12 条全过」这件事本身不说明任何问题 —— 一个什么都没实现的 adapter 也能
+//! 让 12 条里一大半变绿（比如返回空批次）。所以这一版做了一次反向验证：
+//! 故意写坏三处（先推游标 / 删掉 ready 门 / 去掉 send 的幂等），看对应条目是否变红。
+//! 具体见 PR 描述。
+
+use legion_core::db::Db;
+use legion_mail::adapter::{
+    fake_address, poll_into, AdapterError, Cursor, FakeAdapter, InboundItem, MailAdapter, Need,
+    OutboundItem,
+};
+use legion_mail::address::Address;
+
+// ─────────────────────── 底座 ───────────────────────
+
+fn db() -> Db {
+    let db = Db::open_in_memory().unwrap();
+    legion_mail::schema::migrate(&db).unwrap();
+    db
+}
+
+/// 外部消息落到谁的信箱 —— 真实装配里由用户策略决定。
+fn owner() -> Address {
+    Address::parse("xiaoyue@legion.local").unwrap()
+}
+
+fn item(id: &str) -> InboundItem {
+    InboundItem::new(id, fake_address("xuan"), format!("第 {id} 条"))
+}
+
+fn out(message_id: &str) -> OutboundItem {
+    OutboundItem {
+        message_id: message_id.to_string(),
+        to: fake_address("xuan"),
+        subject: "回信".to_string(),
+        text: "收到".to_string(),
+        reply_to_ext: None,
+    }
+}
+
+fn message_count(db: &Db) -> i64 {
+    db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap()
+}
+
+/// 库里已提交的游标。`None` = 没这一行 **或** 值是 NULL（本文件里两者同义）。
+fn stored_cursor(db: &Db, channel: &str) -> Option<String> {
+    db.with(|c| {
+        let mut stmt = c.prepare("SELECT cursor FROM mail_adapter_state WHERE channel = ?1")?;
+        let mut rows = stmt.query([channel])?;
+        match rows.next()? {
+            None => Ok(None),
+            Some(r) => Ok(r.get::<_, Option<String>>(0)?),
+        }
+    })
+    .unwrap()
+}
+
+/// 把游标打回去 —— 模拟「落库成功了，但推游标之前进程崩了」。
+/// 这是 at-least-once 唯一要防的那个窗口。
+fn force_cursor(db: &Db, channel: &str, cursor: &str) {
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_adapter_state SET cursor = ?2 WHERE channel = ?1",
+            [channel, cursor],
+        )?;
+        Ok(())
+    })
+    .unwrap()
+}
+
+// ─────────────────────── 12 条 ───────────────────────
+
+/// 1. poll 拉回来的每条都必须有幂等键。
+///
+/// 没有 external_id ⇒ 重投时落成新信 ⇒ 用户看到两遍。
+#[test]
+fn c01_poll_items_all_have_external_id() {
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
+    let batch = a.poll(&Cursor::initial()).unwrap();
+    assert_eq!(batch.items.len(), 3);
+    for it in &batch.items {
+        assert!(
+            !it.external_id.is_empty(),
+            "拉回来的每条都必须有幂等键，否则重投会落成新信：{it:?}"
+        );
+    }
+}
+
+/// 2. 同一批拉两遍 ⇒ 邮局只落一份（at-least-once 的重复被唯一索引吃掉）。
+///
+/// 这里用 `force_cursor` 制造真实的崩溃窗口：**落库成功、游标没推**。
+/// 不做这一步，第二遍自然拉到空批次 —— 那条测试什么也没验。
+#[test]
+fn c02_polling_same_batch_twice_inserts_once() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
+
+    let first = poll_into(&db, &mut a, &owner()).unwrap();
+    assert_eq!(first.inserted, 3);
+    assert_eq!(first.duplicated, 0);
+    assert_eq!(message_count(&db), 3);
+
+    // 崩溃窗口：库里有信，游标还在原地
+    force_cursor(&db, "fake", "");
+
+    let second = poll_into(&db, &mut a, &owner()).unwrap();
+    assert_eq!(second.inserted, 0, "同一批重拉不该落新行");
+    assert_eq!(second.duplicated, 3, "3 条都该被幂等吃掉");
+    assert_eq!(message_count(&db), 3, "库里仍然是 3 行");
+}
+
+/// 3. 游标不动时 poll 返回空 —— 不是重拉全量。
+///
+/// 这条守的是「adapter 真的在看游标」，而不只是「每次都给全部」。
+#[test]
+fn c03_same_cursor_returns_empty() {
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
+    let first = a.poll(&Cursor::initial()).unwrap();
+    assert_eq!(first.items.len(), 2);
+
+    let again = a.poll(&first.next_cursor).unwrap();
+    assert!(
+        again.items.is_empty(),
+        "游标没动时不该重拉全量：{:?}",
+        again.items
+    );
+    assert_eq!(again.next_cursor, first.next_cursor);
+}
+
+/// 4. poll 报 `Retryable` ⇒ 游标**不**前进。
+///
+/// 反了就是静默丢信：拉到了、没落库、游标已过。
+#[test]
+fn c04_retryable_poll_error_does_not_advance_cursor() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
+    let ok = poll_into(&db, &mut a, &owner()).unwrap();
+    assert_eq!(ok.cursor_after.as_str(), "2");
+    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("2"));
+
+    let mut a = a.fail_next_poll(AdapterError::Retryable {
+        detail: "网络抖了".to_string(),
+    });
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    assert_eq!(err.kind(), "retryable");
+    assert_eq!(
+        stored_cursor(&db, "fake").as_deref(),
+        Some("2"),
+        "poll 报错时游标一步都不能动"
+    );
+}
+
+/// 5. poll 报 `NotReady` ⇒ 游标不前进（同一条判据，另一种来路）。
+#[test]
+fn c05_not_ready_poll_error_does_not_advance_cursor() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
+    let _ = poll_into(&db, &mut a, &owner()).unwrap();
+    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
+
+    // 掉线：status 仍是 ready（还没被问到），但 poll 自己发现要重新登录
+    let mut a = a.fail_next_poll(AdapterError::NotReady { need: Need::Login });
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    assert_eq!(err.kind(), "not_ready");
+    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
+}
+
+/// 6. `ready=false` ⇒ poll 被**拒**（`Err`），不是返回空批次。
+///
+/// 这是整个契约里最贵的一条：「adapter 坏了」和「今天没人找我」
+/// 一旦同形，后面所有排查都从这里开始歪。
+#[test]
+fn c06_not_ready_rejects_poll_instead_of_returning_empty() {
+    let mut a = FakeAdapter::new()
+        .not_ready(Need::Login)
+        .with_messages(vec![item("w1")]);
+
+    match a.poll(&Cursor::initial()) {
+        Err(AdapterError::NotReady { need }) => assert_eq!(need, Need::Login),
+        Ok(batch) => panic!(
+            "未就绪必须报 Err(NotReady)，不能返回「空批次」—— 那就跟「没新消息」分不开了：{batch:?}"
+        ),
+        Err(other) => panic!("未就绪应该报 NotReady，实际是：{other}"),
+    }
+}
+
+/// 7. `ready=false` ⇒ send 被拒。
+///
+/// 未登录时「发成功」是假的：消息进不了上游，而我们的状态机会记成已投递。
+#[test]
+fn c07_not_ready_rejects_send() {
+    let mut a = FakeAdapter::new().not_ready(Need::Reauth);
+    let err = a.send(&out("m_1")).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::NotReady { need: Need::Reauth }),
+        "未就绪时 send 必须被拒：{err}"
+    );
+    assert!(a.sends().is_empty(), "被拒的 send 不能算真发出去");
+}
+
+/// 8. 同一个 `message_id` 发两次 ⇒ adapter 侧只真发一次。
+///
+/// 我们重投时不换 id，adapter 不认这个键 ⇒ 微信用户收到两遍。
+/// 我们库里有幂等键，adapter 那边没有，所以这个责任只能压在 adapter 身上。
+#[test]
+fn c08_send_is_idempotent_on_message_id() {
+    let mut a = FakeAdapter::new();
+    let r1 = a.send(&out("m_1")).unwrap();
+    let r2 = a.send(&out("m_1")).unwrap();
+
+    assert_eq!(a.sends().len(), 1, "同一个 message_id 重投不许真发第二遍");
+    assert_eq!(r1, r2, "第二次必须返回第一次的回执，否则对不上账");
+}
+
+/// 9. send 报 `Retryable` ⇒ 允许重投，且失败**不能**污染幂等表。
+///
+/// 失败后把 id 记成「已发」是最难查的一类 bug：库里显示投递成功，
+/// 用户那边永远没收到。
+#[test]
+fn c09_retryable_send_error_allows_redelivery() {
+    let mut a = FakeAdapter::new().fail_next_send(AdapterError::Retryable {
+        detail: "超时".to_string(),
+    });
+
+    let err = a.send(&out("m_1")).unwrap_err();
+    assert!(err.is_retryable(), "网络抖了必须可重试：{err}");
+    assert!(a.sends().is_empty(), "失败不算发出去");
+
+    let receipt = a.send(&out("m_1")).expect("可重试失败之后，重投必须成功");
+    assert!(!receipt.external_id.is_empty());
+    assert_eq!(a.sends().len(), 1, "重投成功只该留下一条");
+}
+
+/// 10. send 报 `Fatal` ⇒ 不可重试。
+///
+/// ⚠️ 这条**只验错误分类**。「真的不再重投」是出站循环的行为，
+/// 那个循环这一轮没写 —— 等它写出来，这条要升级成行为断言。
+#[test]
+fn c10_fatal_send_error_is_not_retryable() {
+    let mut a = FakeAdapter::new().fail_next_send(AdapterError::Fatal {
+        detail: "对方把我拉黑了".to_string(),
+    });
+    let err = a.send(&out("m_1")).unwrap_err();
+    assert!(!err.is_retryable(), "「被拉黑」不是可重试的：{err}");
+    assert_eq!(err.kind(), "fatal");
+}
+
+/// 11. `OutboundItem.message_id` 必带 —— **空串算错**。
+///
+/// 空串不是「没填」，是「填了但填错了」。允许它过去的后果：
+/// 每一条空 id 的消息在 adapter 侧都是同一条 ⇒ 第二条起被当成重投吞掉。
+#[test]
+fn c11_empty_message_id_is_rejected() {
+    let mut a = FakeAdapter::new();
+    let err = a.send(&out("")).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Fatal { .. }),
+        "空 message_id 是调用方的错，不能当成正常消息发出去：{err}"
+    );
+    assert!(a.sends().is_empty());
+}
+
+/// 12. send 成功 ⇒ 返回非空 `external_id`。
+#[test]
+fn c12_successful_send_returns_external_id() {
+    let mut a = FakeAdapter::new();
+    let receipt = a.send(&out("m_1")).unwrap();
+    assert!(
+        !receipt.external_id.is_empty(),
+        "发出去了就得能对上账，空 external_id 等于查不到是哪条"
+    );
+    assert!(!receipt.sent_at.is_empty());
+}
+
+// ─────────────────────── poll_into 自己的行为 ───────────────────────
+//
+// 上面 12 条是 **trait 的**契约（每个实现都该满足）。
+// 下面几条是 **邮局侧那半**（`poll_into`）的行为 —— 实现方不用管，但它是
+// 「先落库后推游标」这条判据的另一半，缺了就是只验了一半。
+
+/// 未就绪 ⇒ 连 poll 都不打 —— 别白跑一趟上游。
+#[test]
+fn poll_into_skips_poll_when_not_ready() {
+    let db = db();
+    let mut a = FakeAdapter::new()
+        .not_ready(Need::Login)
+        .with_messages(vec![item("w1")]);
+
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    assert_eq!(err.kind(), "not_ready");
+    assert!(
+        a.poll_calls().is_empty(),
+        "未就绪时不该去打 poll（省一次上游往返）：{:?}",
+        a.poll_calls()
+    );
+    assert_eq!(stored_cursor(&db, "fake"), None, "不该写出一行游标");
+}
+
+/// 成功后 `last_error` 必须清空 —— 否则一周后翻表会看到三天前的错。
+#[test]
+fn poll_into_clears_last_error_after_success() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
+
+    let mut failing = FakeAdapter::new().fail_next_poll(AdapterError::Retryable {
+        detail: "网络抖了".to_string(),
+    });
+    let _ = poll_into(&db, &mut failing, &owner()).unwrap_err();
+    let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
+    assert!(row.last_error.is_some(), "失败要留痕");
+    assert!(row.last_ok_at.is_none(), "从没成功过");
+
+    let ok = poll_into(&db, &mut a, &owner()).unwrap();
+    assert_eq!(ok.inserted, 1);
+
+    let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
+    assert!(
+        row.last_error.is_none(),
+        "成功之后必须把上一次的错清掉，否则这个字段永远显示坏的：{:?}",
+        row.last_error
+    );
+    assert!(row.last_ok_at.is_some());
+    assert_eq!(row.cursor.as_ref().map(|c| c.as_str()), Some("1"));
+}
+
+/// 落库失败 ⇒ 游标**一步都不能动**。
+///
+/// 这是「先落库后推游标」那条判据真正要防的窗口 —— 而不是「poll 报错」。
+/// poll 报错天生就不会推游标（代码在 return 之后），所以在那里验等于什么都没验。
+///
+/// 造失败的办法是真把信表拿掉（`PostError::Db`）。真实世界里对应的是
+/// 库满 / 被锁 / 磁盘坏 —— 那几件事会发生，而且恰好是「最不该丢信」的时候。
+#[test]
+fn poll_into_does_not_advance_cursor_when_post_fails() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
+    let channel = a.channel();
+
+    // 把信表拿掉（外键先关，否则 DROP 被拒绝）
+    db.with(|c| {
+        c.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE mail_message;")?;
+        Ok(())
+    })
+    .unwrap();
+
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    assert_eq!(
+        err.kind(),
+        "internal",
+        "落库失败必须是自己这一侧的错，不是 adapter 的：{err}"
+    );
+
+    let row = legion_mail::adapter::CursorState::load(&db, &channel).unwrap();
+    assert!(
+        row.cursor.is_none(),
+        "落库失败时游标必须还是 NULL（没推进过），实际：{:?}",
+        row.cursor
+    );
+    assert!(
+        row.last_error.as_deref().unwrap_or("").contains("落库失败"),
+        "失败要留痕：{:?}",
+        row.last_error
+    );
+}
+
+/// 每轮都拿到的是**库里那个**游标 —— 不是 adapter 自己记的。
+///
+/// 这条是「游标归邮局」最直接的证据：把库里的值改掉，adapter 下一轮收到的
+/// 就是改过之后的值。
+#[test]
+fn poll_into_feeds_adapter_the_cursor_from_db() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
+
+    let _ = poll_into(&db, &mut a, &owner()).unwrap();
+    let _ = poll_into(&db, &mut a, &owner()).unwrap();
+
+    // 库里回退一格 ⇒ adapter 下一轮必须从 2 开始（而不是它自己记的 3）
+    force_cursor(&db, "fake", "2");
+    let report = poll_into(&db, &mut a, &owner()).unwrap();
+
+    assert_eq!(report.cursor_before.as_ref().map(|c| c.as_str()), Some("2"));
+    assert_eq!(report.fetched, 1, "从第 2 条之后只有一条");
+    assert_eq!(report.duplicated, 1, "那一条之前收过");
+
+    let last = a.poll_calls().last().cloned().unwrap();
+    assert_eq!(last.as_str(), "2", "adapter 必须收到库里那个游标");
+}
