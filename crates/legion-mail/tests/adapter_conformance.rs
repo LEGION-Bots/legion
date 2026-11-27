@@ -19,9 +19,9 @@
 use legion_core::db::Db;
 use legion_mail::adapter::{
     fake_address, poll_into, AdapterError, Cursor, FakeAdapter, InboundItem, MailAdapter, Need,
-    OutboundItem,
+    OutboundItem, PollError,
 };
-use legion_mail::address::Address;
+use legion_mail::address::{Address, Channel};
 
 // ─────────────────────── 底座 ───────────────────────
 
@@ -38,6 +38,19 @@ fn owner() -> Address {
 
 fn item(id: &str) -> InboundItem {
     InboundItem::new(id, fake_address("xuan"), format!("第 {id} 条"))
+}
+
+/// 造一条**指定发信人**的入站信 —— 冒名闸门的用例靠它。
+///
+/// ⚠️ 故意用 `Address::parse` 而不是 `fake_address`：闸门的判据建在
+/// `Address` 的域字段上，测试必须走跟生产同一条解析路径，
+/// 否则验的是「我自己拼的字符串」，不是「真实解析结果」。
+fn from_addr(id: &str, raw: &str) -> InboundItem {
+    InboundItem::new(
+        id,
+        Address::parse(raw).expect("测试地址必须能解析"),
+        format!("第 {id} 条"),
+    )
 }
 
 fn out(message_id: &str) -> OutboundItem {
@@ -398,4 +411,128 @@ fn poll_into_feeds_adapter_the_cursor_from_db() {
 
     let last = a.poll_calls().last().cloned().unwrap();
     assert_eq!(last.as_str(), "2", "adapter 必须收到库里那个游标");
+}
+
+// ─────────────────────── 冒名闸门（#1062） ───────────────────────
+//
+// `@legion.local` 只有一条合法来源：**进程内的 `post()`**（`lib.rs`：
+// 「`legion.local` 自身不需要 adapter」）。adapter 是外部消息源，
+// 它吐出来的 `@legion.local` **一定是编的**。
+//
+// 下面四条分开验四件事，每一条对应闸门的一个独立判据：
+//   1. 整批拒 + 游标不动 + 留痕（位置：冒名在**中间**）
+//   2. **粒度**：`weixin.local` 也是 `Local`，但**不是**家里人 —— 不许误伤
+//   3. **大小写**：`LEGION.LOCAL` 绕不过（验 `parse` 的归一真的存在）
+//   4. **计数**：一批里两条冒名 ⇒ `count == 2`
+
+/// adapter 交上来一条自称家里人的信 ⇒ **整批**拒、一条不落、游标不动。
+///
+/// ⚠️ 冒名那条刻意放在**中间**。如果实现是「在落库循环里逐条发现」，
+/// 排在前面的 `w1` 已经落库了，这条测试会红 —— **位置本身就是判据的一部分**。
+#[test]
+fn poll_into_rejects_impersonation_as_a_whole_batch() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![
+        item("w1"),
+        from_addr("w2", "laopo@legion.local"),
+        item("w3"),
+    ]);
+    let channel = a.channel();
+
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+
+    assert_eq!(
+        err.kind(),
+        "impersonation",
+        "adapter 好着、上游没出错、我们库也没坏 —— 这是第四种情况，不许塞进另外三个：{err}"
+    );
+    match &err {
+        PollError::Impersonation {
+            external_id,
+            from,
+            count,
+        } => {
+            assert_eq!(external_id.as_str(), "w2", "要能定位到是哪一条");
+            assert_eq!(from.as_str(), "laopo@legion.local");
+            assert_eq!(*count, 1);
+        }
+        other => panic!("应该是 Impersonation，实际：{other:?}"),
+    }
+
+    assert_eq!(
+        message_count(&db),
+        0,
+        "整批拒意味着连排在前面的正常信也不落 —— 只验 kind() 抓不到「逐条发现」这种实现"
+    );
+    assert_eq!(stored_cursor(&db, "fake"), None, "游标一步都不能动");
+
+    let row = legion_mail::adapter::CursorState::load(&db, &channel).unwrap();
+    assert!(
+        row.last_error.as_deref().unwrap_or("").contains("冒名"),
+        "卡住了就必须留痕，否则这条通道会无声停摆、没人知道为什么：{:?}",
+        row.last_error
+    );
+}
+
+/// ⚠️ **判据粒度**：`xuan@weixin.local` 的 `scope` 也是 `Scope::Local`，
+/// 但它**不是**家里人 —— 它就是个正常的外部来信。
+///
+/// 这条是反过来验的：闸门若拿 `is_local()` 当判据，微信 adapter 的
+/// **每一条正常来信**都会被拒，整条通道当场瘫痪，而且看起来像「adapter 坏了」。
+/// 这种错不会报错，只会静默挡错对象。
+#[test]
+fn poll_into_does_not_mistake_weixin_for_a_family_member() {
+    let db = db();
+    let mut a = FakeAdapter::new()
+        .with_channel(Channel::Local("weixin".to_string()))
+        .with_messages(vec![from_addr("wx1", "xuan@weixin.local")]);
+
+    let report = poll_into(&db, &mut a, &owner()).expect("微信来信是正常来信，不许拒");
+    assert_eq!(report.inserted, 1);
+    assert_eq!(message_count(&db), 1);
+}
+
+/// 大小写绕不过 —— 闸门依赖的归一必须真的存在。
+///
+/// `Address::parse` 在解析时就把 domain 转小写了（`address.rs:153`）。
+/// 这条把那个前提固定住：哪天有人把归一删了，冒名闸门会静默失效，
+/// 而这条测试会先红。
+#[test]
+fn poll_into_rejects_uppercase_legion_domain() {
+    let db = db();
+    let mut a =
+        FakeAdapter::new().with_messages(vec![item("w1"), from_addr("w2", "X@LEGION.LOCAL")]);
+
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    assert_eq!(
+        err.kind(),
+        "impersonation",
+        "大写是同一个域，不许绕过：{err}"
+    );
+    assert_eq!(message_count(&db), 0);
+}
+
+/// 一批里两条冒名 ⇒ `count` 要报准。
+///
+/// 只说「有一条」会让人修完一条又被下一条卡住 —— 报错要给全貌。
+#[test]
+fn poll_into_counts_every_impersonation() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![
+        from_addr("w1", "laopo@legion.local"),
+        item("w2"),
+        from_addr("w3", "xuan@legion.local"),
+    ]);
+
+    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    match &err {
+        PollError::Impersonation {
+            external_id, count, ..
+        } => {
+            assert_eq!(external_id.as_str(), "w1", "报第一条，方便定位");
+            assert_eq!(*count, 2, "两条就是两条：{err}");
+        }
+        other => panic!("应该是 Impersonation，实际：{other:?}"),
+    }
+    assert_eq!(message_count(&db), 0);
 }
