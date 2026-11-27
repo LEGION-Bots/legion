@@ -481,8 +481,8 @@ export const zh = {
       /** 引用了但输入框不在（必须说，否则像按钮坏了） */
       /** 「⋯」菜单的 aria-label / title（图标按钮没有文字，必须给读屏一个名字） */
       more: "更多操作",
-      /** 菜单项：在浏览器里打开（走 `openInBrowser`，不是系统默认程序） */
-      openInBrowser: "在浏览器打开",
+      /** 工具栏：用**系统默认程序**打开（`openWithDefault`）。以前叫「在浏览器打开」、走 `openInBrowser`，已改 */
+      openWithDefault: "用系统程序打开",
       /** 菜单项：在系统文件管理器里定位它 */
       revealInFolder: "在文件夹里显示",
       /** 数据没读出来（组件查到了、`ready()` 是假的）—— 必须说得出口，别一直「读取中」 */

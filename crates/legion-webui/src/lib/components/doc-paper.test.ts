@@ -80,6 +80,50 @@ const imgSrc = stripComments(read("./ImageView.svelte"));
 const dockSrc = stripComments(read("./dock/DocApp.svelte"));
 const appCss = stripComments(read("../../app.css"));
 
+/** 从 `app.css` 读 `--sp-*` 的值。读到空 = 阶梯表没了，用它的地方会红。 */
+function spacingLadder(): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of appCss.split("\n")) {
+    const m = line.match(/(--sp-[a-z0-9]+):\s*(\d+)px/);
+    if (m) out.set(m[1], Number(m[2]));
+  }
+  return out;
+}
+
+/**
+ * 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到不认识的写法就报错，不静默过。
+ *
+ * `label` 只用来写报错文案 —— 这条函数服务好几条规则（`.stage` / `.md` / `.pre`）。
+ */
+function paddingSides(block: string, label: string): Record<string, number> {
+  const decl = block
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.startsWith("padding:"));
+  expect(decl, `\`${label}\` 里没有 \`padding\``).toBeDefined();
+  const raw = (decl as string).replace("padding:", "").replace(";", "").trim().split(/\s+/);
+  expect([1, 2, 3, 4], `padding 简写只有 1~4 个值，读到的是 ${JSON.stringify(raw)}`).toContain(raw.length);
+  const ladder = spacingLadder();
+  /**
+   * `0` / `0px` ⇒ 0（真正的问题值）；纯 px ⇒ 字面量（能算，但`check:tokens` 会拦）；
+   * `var(--sp-N)` ⇒ 去阶梯表里查。其它一律报错：不猜。
+   */
+  const px = raw.map((v) => {
+    if (v === "0" || v === "0px") return 0;
+    const lit = v.match(/^(\d+)px$/);
+    if (lit) return Number(lit[1]);
+    const tok = v.match(/^var\((--sp-[a-z0-9]+)\)$/);
+    if (tok) {
+      const n = ladder.get(tok[1]);
+      expect(n, `\`${tok[1]}\` 不在阶梯表里（拼错，或者阶梯表没读到）`).toBeDefined();
+      return n as number;
+    }
+    throw new Error(`不认识的 padding 分量 \`${v}\`：只认 0 / px / var(--sp-N)`);
+  });
+  const [t, r = t, b = t, l = r] = px;
+  return { top: t, right: r, bottom: b, left: l };
+}
+
 describe("前提 —— 源码真的读到了（否则下面全是假绿）", () => {
   it("五个文件都有内容，且各自有一个只属于它的锚点", () => {
     expect(dockSrc.length).toBeGreaterThan(1_000);
@@ -101,7 +145,13 @@ describe("① 纸宽跟容器走（#1023 用户验收：「md这个页面宽度�
     expect(block).not.toContain("max-width");
     // 横向 margin 也必须是 0：`auto` 会再造一份横向留白，
     // 跟 `.stage` 的 padding 各管一半 —— 调一个另一个不跟。
-    expect(block).toContain("margin: var(--sp-4) 0;");
+    //
+    // ⚠️ 2026-11-27：这里原来钉的是 `margin: var(--sp-4) 0;`（上一版的写法）。
+    //    那个值本身上下就不为 0，跟 `⑤/⑥` 那条「四边一样粗」直接矛盾 ——
+    //    现在改成完全不出 margin。判据仍是「横向为 0」，不是钉死某个字符串
+    //    （拉 `margin: 0 auto` 依旧要红）。
+    expect(block).not.toContain("auto");
+    expect(block).not.toMatch(/margin:\s*[^;]*var\(--sp-/);
   });
 
   it("纯文本那档跟 md 同形：也不设固定版心", () => {
@@ -237,49 +287,11 @@ describe("④ 页面区底：只有宿主管，且只在真有 viewer 时铺", (
  */
 describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
   /** 从 `app.css` 读 `--sp-*` 的值。读到空 = 阶梯表没了，下面会红。 */
-  function spacingLadder(): Map<string, number> {
-    const out = new Map<string, number>();
-    for (const line of appCss.split("\n")) {
-      const m = line.match(/(--sp-[a-z0-9]+):\s*(\d+)px/);
-      if (m) out.set(m[1], Number(m[2]));
-    }
-    return out;
-  }
-
-  /** 把 CSS `padding` 简写展开成四边（1 / 2 / 3 / 4 值）。看到不认识的写法就报错，不静默过。 */
-  function paddingSides(block: string): Record<string, number> {
-    const decl = block
-      .split("\n")
-      .map((l) => l.trim())
-      .find((l) => l.startsWith("padding:"));
-    expect(decl, "`.stage[data-paper=\"1\"]` 里没有 `padding` ⇒ 纸会贴边").toBeDefined();
-    const raw = (decl as string).replace("padding:", "").replace(";", "").trim().split(/\s+/);
-    expect([1, 2, 3, 4], `padding 简写只有 1~4 个值，读到的是 ${JSON.stringify(raw)}`).toContain(raw.length);
-    const ladder = spacingLadder();
-    /**
-     * `0` / `0px` ⇒ 0（真正的问题值）；纯 px ⇒ 字面量（能算，但`check:tokens` 会拦）；
-     * `var(--sp-N)` ⇒ 去阶梯表里查。其它一律报错：不猜。
-     */
-    const px = raw.map((v) => {
-      if (v === "0" || v === "0px") return 0;
-      const lit = v.match(/^(\d+)px$/);
-      if (lit) return Number(lit[1]);
-      const tok = v.match(/^var\((--sp-[a-z0-9]+)\)$/);
-      if (tok) {
-        const n = ladder.get(tok[1]);
-        expect(n, `\`${tok[1]}\` 不在阶梯表里（拼错，或者阶梯表没读到）`).toBeDefined();
-        return n as number;
-      }
-      throw new Error(`不认识的 padding 分量 \`${v}\`：只认 0 / px / var(--sp-N)`);
-    });
-    const [t, r = t, b = t, l = r] = px;
-    return { top: t, right: r, bottom: b, left: l };
-  }
 
   it("⭐ `.stage[data-paper=\"1\"]` 四边都有 padding（> 0）", () => {
     const block = ruleBlock(dockSrc, '.stage[data-paper="1"]');
     expect(block, "页面区底那一条没了 ⇒ 纸浮不起来").not.toBeNull();
-    const sides = paddingSides(block as string);
+    const sides = paddingSides(block as string, '.stage[data-paper="1"]');
     for (const [side, v] of Object.entries(sides)) {
       expect(v, `${side} 没留边 ⇒ 纸贴到栏边，阴影被裁掉`).toBeGreaterThan(0);
     }
@@ -289,5 +301,88 @@ describe("⑤ 纸四周留边（没有它，纸面感只剩一半）", () => {
     const block = ruleBlock(dockSrc, ".stage");
     expect(block).not.toBeNull();
     expect(block).not.toContain("padding");
+  });
+});
+
+/**
+ * ⑥ 四边一样粗（2026-11-27 用户第二次验收：「md 纸张上下边距比左右两边粗... 希望能一样」）
+ *
+ * ## 当时真实长什么样
+ *
+ * | 档 | 纸到栏边 上/左右/下 | 原因 |
+ * |---|---|---|
+ * | md  | 32 / 16 / 48 | `.stage` 的 16/16/32 **再叠**上 `.md` 的 `margin: 16 0 16` |
+ * | txt | 32 / 16 / 32 | 同上 |
+ *
+ * 所以问题不是「某个数写错了」，是**同一个距离有两个来源**。这里判的是这条性质，
+ * 不是具体数值 —— 钉数值的话换个 token 就绕过去了。
+ */
+describe("⑥ 纸的四周距离：一处来源、四边相等", () => {
+  /** `margin` 声明展开后四边都是 0 就算「没写」。没声明也算。其它形状返回四边值。 */
+  function marginSides(block: string, label: string): Record<string, number> | null {
+    const decl = block
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.startsWith("margin:"));
+    if (!decl) return null;
+    const raw = decl.replace("margin:", "").replace(";", "").trim().split(/\s+/);
+    expect([1, 2, 3, 4], `\`${label}\` 的 margin 简写只有 1~4 个值，读到 ${JSON.stringify(raw)}`).toContain(raw.length);
+    const ladder = spacingLadder();
+    const px = raw.map((v) => {
+      if (v === "0" || v === "0px") return 0;
+      const lit = v.match(/^(\d+)px$/);
+      if (lit) return Number(lit[1]);
+      const tok = v.match(/^var\((--sp-[a-z0-9]+)\)$/);
+      if (tok) {
+        const n = ladder.get(tok[1]);
+        expect(n, `\`${tok[1]}\` 不在阶梯表里`).toBeDefined();
+        return n as number;
+      }
+      throw new Error(`\`${label}\` 的 margin 有不认识的写法 \`${v}\``);
+    });
+    const [t, r = t, b = t, l = r] = px;
+    return { top: t, right: r, bottom: b, left: l };
+  }
+
+  it("前提：两个选择器都真的找到了", () => {
+    expect(ruleBlock(mdSrc, ".md"), "`.md` 那条规则没了").not.toBeNull();
+    expect(ruleBlock(txtSrc, ".wrap pre"), "`.wrap pre` 那条规则没了").not.toBeNull();
+    expect(ruleBlock(dockSrc, '.stage[data-paper="1"]')).not.toBeNull();
+  });
+
+  it("⭐ `.stage[data-paper=\"1\"]` 四边**相等**（用户：「希望能一样」）", () => {
+    const block = ruleBlock(dockSrc, '.stage[data-paper="1"]');
+    const s = paddingSides(block as string, '.stage[data-paper="1"]');
+    expect(
+      { top: s.top, right: s.right, bottom: s.bottom, left: s.left },
+      `四边不相等 ⇒ 上下跟左右不一样粗：${JSON.stringify(s)}`,
+    ).toEqual({ top: s.top, right: s.top, bottom: s.top, left: s.top });
+  });
+
+  it("⭐ md / txt 的纸**不再自己写 margin**（纸外距离只留 `.stage` 一处来源）", () => {
+    for (const [label, src, sel] of [
+      ["md", mdSrc, ".md"],
+      ["txt", txtSrc, ".wrap pre"],
+    ] as const) {
+      const block = ruleBlock(src, sel);
+      const m = marginSides(block as string, label);
+      if (m === null) continue;
+      expect(
+        m,
+        `\`${label}\` 自己写了非零 margin ⇒ 跟 \`.stage\` 的 padding 叠在一起，上下会比左右粗`,
+      ).toEqual({ top: 0, right: 0, bottom: 0, left: 0 });
+    }
+  });
+
+  it("⭐ md / txt 的纸**内**边距四边相等，且两档一致", () => {
+    const md = paddingSides(ruleBlock(mdSrc, ".md") as string, "md");
+    const txt = paddingSides(ruleBlock(txtSrc, ".wrap pre") as string, "txt");
+    expect(md, `md 纸内上下跟左右不一样粗：${JSON.stringify(md)}`).toEqual({
+      top: md.top, right: md.top, bottom: md.top, left: md.top,
+    });
+    expect(txt, `txt 纸内上下跟左右不一样粗：${JSON.stringify(txt)}`).toEqual({
+      top: txt.top, right: txt.top, bottom: txt.top, left: txt.top,
+    });
+    expect(md, "md 和 txt 都是「一页文本」，纸内边距该一样").toEqual(txt);
   });
 });

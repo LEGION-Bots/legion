@@ -41,7 +41,11 @@
   }
 
   .wrap pre {
-    margin: var(--sp-4) 0;
+    /* ⚠️ 纸外不留 margin（2026-11-27）：纸到栏边的距离只有一处来源 ——
+       `DocApp.svelte` 的 `.stage[data-paper]` padding。原来这里是
+       `margin: var(--sp-4) 0`，只往上下加 ⇒ 上下比左右粗。具体理由见
+       `MarkdownView.svelte` 的 `.md` 那段注释（两档同一个问题）。 */
+    margin: 0;
     /* ⚠️ 不能写 `flex: 1`：那就拉成整栏高，纸的上边缘和下边缘都看不见了 */
     width: 100%;
     /* 纸宽跟 md 对齐：两档都是「一页文本」，都不设固定版心、都跟容器走。

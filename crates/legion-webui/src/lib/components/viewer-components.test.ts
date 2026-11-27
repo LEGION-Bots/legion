@@ -193,10 +193,27 @@ describe("DocApp 的工具栏（装修）", () => {
   });
 
   it("⭐ 三个「出口」各一颗，一颗都不能少", () => {
-    for (const id of ["doc-app-open-in-browser", "doc-app-reveal", "doc-app-save-as"]) {
+    for (const id of ["doc-app-open-with-default", "doc-app-reveal", "doc-app-save-as"]) {
       const n = docAppSrc.split(`data-testid="${id}"`).length - 1;
       expect(n, `工具栏里 ${id} 应恰好 1 处`).toBe(1);
     }
+  });
+
+  /**
+   * ⭐ **那颗按钮用的是系统默认程序，不是我们自己的浏览器**（2026-11-27）。
+   *
+   * 用户当初提的原话：「左上角的浏览器打开改成 外部工具打开（直接用 open 系统
+   * 默认的工具就可以了），不要用我们的浏览器了」。
+   *
+   * 判据是**字符串字面量不存在**，不是「注释里提到了旧名」——
+   * `docAppSrc` 是 `stripComments` 之后的，所以解释历史的注释不会让这条假红。
+   * 反过来！只看 `toContain("openWithDefault")` 的话，两个 IPC 都调一遍也照样
+   * 绿 —— 必须同时断言旧的那条消失了。
+   */
+  it("⭐ 「用系统程序打开」调 `openWithDefault`，不再调 `openInBrowser`", () => {
+    expect(docAppSrc).toContain('"openWithDefault"');
+    expect(docAppSrc, "不该再走我们的浏览器（那是 `show_external`，md/pdf 还由我们的 viewer 渲染）")
+      .not.toContain('"openInBrowser"');
   });
 
   it("⭐ 文件名**不在**工具栏里（tab 上已经有了，一屏两次就是重复）", () => {

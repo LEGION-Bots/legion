@@ -398,8 +398,20 @@
      * （`DocViewer.svelte`）**同一个形状**：图像内容的纸和文本内容的纸长得一样，
      * 只是跟着各自的约束选颜色。
      */
-    margin: var(--sp-4) 0;
-    padding: var(--sp-6) var(--sp-5) calc(var(--sp-6) * 2);
+    /*
+     * ⚠️ **纸外不留 margin**（2026-11-27）：纸到栏边的距离**只有一处来源** ——
+     * `DocApp.svelte` 里 `.stage[data-paper="1"]` 的 padding。
+     *
+     * 这里原来写的是 `margin: var(--sp-4) 0`（上下 16、左右 0），是个**第二份来源**：
+     * 它只往上下加，所以没人注意，直到用户量出「上下比左右粗一倍多」（实测
+     * 32/16/48）。上面那段注释自己写着「边距只有一处，别在这条规则里再写一份」
+     * —— 而这份 margin 就是违反它的那个。
+     *
+     * 纸内边距跟 `PlainTextView` 的 `.wrap pre` 取同一个值（`--sp-5`）：两档都是
+     * 「一页文本」，用户看到的边距该一样。
+     */
+    margin: 0;
+    padding: var(--sp-5);
     background: var(--doc-sheet);
     box-shadow: 0 4px 18px var(--doc-shadow);
     color: var(--text-1);
