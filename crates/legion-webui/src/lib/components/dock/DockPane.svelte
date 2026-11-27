@@ -129,6 +129,8 @@
     onOpenPending: (doc: PendingDoc) => void;
     /** agentId → 名字（待看列表里要显示「这是谁展的」） */
     agentName: (id: string) => string;
+    /** agentId → 头像主色（待看那条的色点；`undefined` = 没设过 ⇒ 用默认色） */
+    agentColor?: (id: string) => string | undefined;
   }
 
   let {
@@ -146,6 +148,7 @@
     pending,
     onOpenPending,
     agentName,
+    agentColor,
   }: Props = $props();
 
   const isDrawer = $derived(presentation === "drawer");
@@ -258,7 +261,7 @@
 
       ⚠️ 0 份时组件自己整个不渲染（不是 display:none）—— 见那个组件的文件头。
     -->
-    <PendingDocsBar {pending} agentName={agentName} onOpen={onOpenPending} />
+    <PendingDocsBar {pending} {agentName} {agentColor} onOpen={onOpenPending} />
 
     <div class="body">
       {#if activeApp}

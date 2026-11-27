@@ -2036,6 +2036,7 @@ const drafts = createDraftStore();
           onCloseOverlay={() => bus.emit({ type: "workbench/toggle" })}
           pending={getPendingDocsStore()}
           agentName={wb.nameOf}
+          agentColor={wb.colorOf}
           onOpenPending={(doc) => {
             // ⭐ 「待看」点开（#1116）：**先切到那个会话，再打开**。
             //

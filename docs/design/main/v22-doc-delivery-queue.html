@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v22 右栏「交付队列」—— agent 给你的东西不再凭空消失（#1116）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════════
+   v22 · 交付队列（2026-11-27，煊三句话定形状）
+
+   > 1. 有队列的时候就显示那个交付列表 / 没有就不用显示
+   > 2. 不用默认展开
+   > 3. 让用户自己去点这个列表就可以了 / 点开就消除
+
+   ## 这一版跟已合的实现（#1146）差在哪
+
+   |  | 现在的 `PendingDocsBar` | 这一版 |
+   |---|---|---|
+   | 收起那一行 | 「有 N 份待看」—— **不知道是谁** | 「阿德、李维斯 交付 6 份」 |
+   | 分组头 | 展开后才出现，没有份数 | 每族一头，**名字 + 份数** |
+   | 条目 | 只有文件名 | 文件名 + **多久以前** + agent 色点 |
+   | 点条目 | 切会话 → 打开 → 出队 | 一样，但加一个**看得见的消失** |
+
+   ## 判据（issue #1116 正文）
+
+   | # | 判据 | 这一版怎么落 |
+   |---|---|---|
+   | 2 | 用户回来能直接看到 | 那一行**一直在**，不用 agent 重发 |
+   | 3 | 在场时行为不变 | 队列为空 ⇒ 整块不渲染（**不是** display:none） |
+   | 5 | 不打扰 | 不自动弹、不切 tab、不抢焦点 —— 用户点了才动右栏 |
+
+   ## ⚠️ 三个刻意的「不做」
+
+   ① **不给「全部打开」按钮** —— 一键开 6 个 tab 会瞬间把右栏塞满；
+      「我看完了」该由用户逐条决定，这正是队列存在的意思。
+   ② **切到那个会话不清空这一族** —— 只有两种情况出队：
+      用户点了那条，或他在那边手动打开了同一份。
+      「切过去看一眼聊天」不等于「我看过这三份交付」——
+      那样做就跟 #1116 要修的「回执撒谎」是同一类事，只换了个地方发生。
+   ③ **不做未读红点/角标** —— 它不是消息，是交付。红点会催人。
+
+   ## ⚠️ 点完最后一条 ⇒ 整块消失
+   这是判据 3 的自然结果（0 份不渲染），但要给一个过渡：
+   直接「啪」没了，人会以为点错了。缩高度 + 淡出，200ms。
+   ════════════════════════════════════════════════════════════════════ */
+
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --card: light-dark(#ffffff, #1c1c23);
+  --accent: light-dark(#eef0f4, #23232b);
+
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+
+  --primary: light-dark(#9c6400, #f5a524);
+  --primary-foreground: light-dark(#ffffff, #1a1207);
+  --brand-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+
+  --ok: light-dark(#1e7a44, #4fb87a);
+  --info: light-dark(#2f6fbf, #6fa8e8);
+  --grp-2: light-dark(#8a5cc4, #b28fe8);
+
+  --shadow-card: 0 1px 2px light-dark(rgba(0,0,0,.06), rgba(0,0,0,.4)),
+                 0 8px 24px light-dark(rgba(0,0,0,.05), rgba(0,0,0,.25));
+  --shadow-paper: 0 1px 2px light-dark(rgba(0,0,0,.05), rgba(0,0,0,.45)),
+                  0 10px 30px light-dark(rgba(0,0,0,.06), rgba(0,0,0,.3));
+
+  --w-side: 232px;
+  --h-head: 42px;
+  --w-dock: 620px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text-2);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding-bottom: 70px;
+}
+
+/* ─────────── 稿子外壳 ─────────── */
+.doc { max-width: 1520px; margin: 0 auto; padding: 26px 32px 16px; border-bottom: 1px solid var(--border); }
+.doc-kicker { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-5); margin-bottom: 10px; }
+.doc h1 { font-size: 22px; color: var(--text-1); font-weight: 600; letter-spacing: -.2px; }
+.doc .lede { margin-top: 8px; max-width: 980px; color: var(--text-3); font-size: 13.5px; }
+.doc .lede b { color: var(--text-1); font-weight: 600; }
+.doc .lede code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  background: var(--sunken); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 5px; color: var(--text-2);
+}
+.toolbar { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; align-items: center; }
+.tb-label { font-size: 11px; color: var(--text-5); letter-spacing: .6px; }
+.tb-btn {
+  font: inherit; font-size: 12px; line-height: 1; padding: 7px 11px; border-radius: 7px;
+  cursor: pointer; background: var(--pane); color: var(--text-2); border: 1px solid var(--border);
+}
+.tb-btn:hover { background: var(--accent); }
+.tb-btn.on { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-weight: 600; }
+.tb-hint { font-size: 11.5px; color: var(--text-4); }
+
+.notes { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 11px; max-width: 1520px; margin: 20px auto 0; padding: 0 32px; }
+.note { border: 1px solid var(--border); border-radius: 10px; background: var(--pane); padding: 11px 13px; font-size: 12px; color: var(--text-3); line-height: 1.62; }
+.note h3 { font-size: 11.5px; color: var(--text-1); font-weight: 600; margin-bottom: 6px; }
+.note b { color: var(--text-1); font-weight: 600; }
+.note em { font-style: normal; color: var(--primary); }
+.note code { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; background: var(--sunken); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
+
+/* ─────────── 机箱 ─────────── */
+.framewrap { display: flex; justify-content: center; padding: 24px 32px 0; }
+.frame {
+  width: 1440px; flex: 0 0 1440px; height: 820px; border-radius: 11px; overflow: hidden;
+  border: 1px solid var(--border-strong); box-shadow: 0 24px 60px rgba(0,0,0,.28);
+  background: var(--app-bg); display: flex; flex-direction: column;
+}
+.titlebar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--sunken-2); border-bottom: 1px solid var(--border); }
+.lights { display: flex; gap: 7px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; display: block; opacity: .85; }
+.lights i:nth-child(1) { background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+.app-title { flex: 1; text-align: center; font-size: 12px; color: var(--text-4); letter-spacing: .3px; }
+.app-body { flex: 1; display: flex; min-height: 0; }
+
+/* ─────────── 侧栏 ─────────── */
+.sidebar { width: var(--w-side); flex: 0 0 var(--w-side); background: var(--sunken-2); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; padding: 10px 8px; }
+.ws { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; }
+.ws-mark { width: 29px; height: 29px; border-radius: 8px; flex: 0 0 29px; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+.ws-txt { display: flex; flex-direction: column; line-height: 1.25; }
+.ws-txt b { font-size: 13px; color: var(--text-1); font-weight: 600; }
+.ws-txt span { font-size: 11px; color: var(--text-5); }
+.sec-label { font-size: 10.5px; letter-spacing: .8px; color: var(--text-5); padding: 14px 10px 5px; text-transform: uppercase; }
+.nav-item { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
+.nav-item .ic { width: 15px; text-align: center; color: var(--text-4); font-size: 12px; }
+.agent { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
+.agent.on { background: var(--accent); color: var(--text-1); }
+.av { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 22px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600; background: var(--brand-soft); color: var(--primary); }
+.av.b { background: color-mix(in oklch, var(--info) 16%, transparent); color: var(--info); }
+.av.c { background: color-mix(in oklch, var(--grp-2) 16%, transparent); color: var(--grp-2); }
+.agent .badges { margin-left: auto; display: flex; gap: 3px; }
+.mini-badge { font-size: 9.5px; line-height: 1; padding: 3px 4px; border-radius: 4px; background: var(--sunken); border: 1px solid var(--border); color: var(--text-4); }
+
+/* ─────────── 主区 ─────────── */
+.stage { flex: 1; min-width: 0; display: flex; padding: 8px; }
+.pane-card { flex: 1; min-width: 0; display: flex; background: var(--pane); border-radius: 11px; box-shadow: var(--shadow-card); overflow: hidden; }
+.chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-head { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: center; gap: 9px; padding: 0 14px; border-bottom: 1px solid var(--border-soft); }
+.chat-head .av { width: 20px; height: 20px; flex: 0 0 20px; font-size: 10px; }
+.chat-title { font-size: 13px; color: var(--text-1); font-weight: 600; }
+.chat-head .sp { flex: 1; }
+.head-btn { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 13px; }
+.msgs { flex: 1; overflow: hidden; padding: 16px 22px; display: flex; flex-direction: column; gap: 13px; }
+.row { display: flex; gap: 9px; }
+.row .av { width: 22px; height: 22px; flex: 0 0 22px; font-size: 10px; margin-top: 2px; }
+.body { flex: 1; min-width: 0; }
+.who { font-size: 11.5px; color: var(--text-4); margin-bottom: 3px; }
+.txt { font-size: 13px; color: var(--text-1); line-height: 1.68; }
+.txt code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; background: var(--sunken); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; color: var(--text-2); }
+.composer { padding: 10px 14px 12px; border-top: 1px solid var(--border-soft); }
+.cbox { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 9px 11px; }
+.ph { font-size: 13px; color: var(--text-5); }
+
+/* ═══════════════════ 右栏 ═══════════════════ */
+.dock { width: var(--w-dock); flex: 0 0 var(--w-dock); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--sunken); }
+.dock-head { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--sunken-2); }
+.dock-title { font-size: 12.5px; color: var(--text-1); font-weight: 600; letter-spacing: .2px; }
+.dock-head .sp { flex: 1; }
+.dock-btn { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 12px; }
+.dock-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+
+.tabbar { height: var(--h-head); flex: 0 0 var(--h-head); display: flex; align-items: stretch; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--border); background: var(--sunken-2); min-width: 0; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 7px 0 10px; margin: 5px 0; border-radius: 6px; min-width: 0; max-width: 172px; font-size: 12px; color: var(--text-3); }
+.tab.active { background: var(--card); color: var(--text-1); border: 1px solid var(--border); font-weight: 500; }
+.tab .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .ic { color: var(--text-5); flex: 0 0 auto; }
+.tab-add { width: 24px; align-self: center; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 15px; }
+.tabbar .sp { flex: 1; min-width: 6px; }
+.collapse { align-self: center; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-4); font-size: 13px; }
+
+/* ══════════════════════════════════════════════════════════════════
+   ⭐ 交付队列 —— 这一版真正在画的东西
+   ══════════════════════════════════════════════════════════════════
+   位置：tab 条**下面**、内容区上面（跟已合的实现一致）。
+   为什么不在 tab 条里：tab 是常驻泊位，这一块是**偶尔出现**的；
+   塞进去会把常驻的 tab 推来推去。
+*/
+.delivery {
+  flex: 0 0 auto;
+  background: var(--sunken-2);
+  border-bottom: 1px solid var(--border);
+  /* 进出场：高度 + 透明度。没有这个，点完最后一条会「啪」地消失 */
+  transition: opacity .2s ease, max-height .2s ease;
+  max-height: 340px;
+  overflow: hidden;
+}
+.delivery[hidden] { display: none; }
+.delivery.leaving { opacity: 0; max-height: 0; }
+
+/* ── 收起态：一行摘要 ── */
+.summary {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; background: transparent; border: 0;
+  font: inherit; font-size: 12.5px; color: var(--text-2);
+  cursor: pointer; text-align: left;
+}
+.summary:hover { background: var(--accent); color: var(--text-1); }
+.dots { display: flex; gap: 3px; flex: 0 0 auto; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+.sum-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sum-text b { color: var(--text-1); font-weight: 600; }
+/* 箭头：收起时朝下（点它往下翻开），展开时朝上 */
+.chev { flex: 0 0 auto; color: var(--text-5); font-size: 9px; transition: transform .16s ease; }
+.delivery.open .chev { transform: rotate(180deg); }
+
+/* ── 展开态：一族一块，整体一个滚动容器 ── */
+.queuescroll {
+  max-height: 300px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0 0 6px;
+}
+.group { padding: 2px 0 0; }
+.group + .group { margin-top: 2px; border-top: 1px solid var(--border-soft); padding-top: 4px; }
+.group-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 10px 3px; font-size: 11.5px; color: var(--text-3);
+}
+/* 分组头的小色点：跟左栏 agent 头像、收起态那三个点同一套颜色 ——
+   扫一眼就知道是谁给的，不用读字 */
+.group-head .gdot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }
+.group-head .gname { color: var(--text-1); font-weight: 600; }
+.group-head .gn { color: var(--text-3); }
+.group-head .sp { flex: 1; }
+
+.item {
+  width: 100%; display: flex; align-items: center; gap: 7px;
+  padding: 6px 10px 6px 20px; background: transparent; border: 0;
+  font: inherit; font-size: 12px; color: var(--text-1);
+  cursor: pointer; text-align: left;
+  transition: opacity .18s ease, transform .18s ease, max-height .18s ease;
+  max-height: 40px; overflow: hidden;
+}
+.item:hover { background: var(--card); }
+.item:hover .go { opacity: 1; }
+.item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .ago { flex: 0 0 auto; font-size: 10.5px; color: var(--text-4); font-variant-numeric: tabular-nums; }
+.item .go { flex: 0 0 auto; font-size: 10.5px; color: var(--primary); opacity: 0; transition: opacity .14s; }
+/* 点掉时的动效 —— 「它去哪了」必须有交代 */
+.item.gone { opacity: 0; transform: translateX(-6px); max-height: 0; padding-top: 0; padding-bottom: 0; }
+
+/* ── 内容区：纸面（沿用 #1023 那一版的口径） ── */
+.docarea { flex: 1; min-height: 0; display: flex; background: var(--sunken); padding: 12px; }
+.docscroll { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.paper {
+  flex: 1; min-height: 0; background: var(--card); border-radius: 8px;
+  box-shadow: var(--shadow-paper); padding: 22px 24px; overflow: hidden;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.paper .ph-kicker { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-5); }
+.paper h2 { font-size: 15px; color: var(--text-1); font-weight: 600; }
+.paper p { font-size: 12.5px; color: var(--text-2); line-height: 1.7; }
+.paper .faux-table { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-size: 11.5px; }
+.paper .faux-table div { display: grid; grid-template-columns: 90px 1fr; gap: 0; border-bottom: 1px solid var(--border-soft); }
+.paper .faux-table div:last-child { border-bottom: 0; }
+.paper .faux-table span { padding: 5px 9px; color: var(--text-2); }
+.paper .faux-table span:first-child { color: var(--text-4); background: var(--sunken); border-right: 1px solid var(--border-soft); }
+
+/* launch 页（队列为空且没文档时） */
+.launch { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-4); font-size: 12.5px; }
+.launch .big { font-size: 26px; color: var(--text-5); }
+
+.state-tag {
+  position: absolute; right: 14px; top: -1px;
+  font-size: 10px; letter-spacing: .6px; text-transform: uppercase;
+  color: var(--text-5);
+}
+.framewrap { position: relative; }
+.frame-cap {
+  max-width: 1520px; margin: 10px auto 0; padding: 0 32px;
+  font-size: 12px; color: var(--text-4); display: flex; gap: 10px; align-items: baseline;
+}
+.frame-cap b { color: var(--text-1); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="doc">
+  <div class="doc-kicker">design / main / v22 · 2026-11-27</div>
+  <h1>右栏「交付队列」—— agent 给你的东西不再凭空消失</h1>
+  <p class="lede">
+    <code>legion_show</code> 以前只在「用户正在看这个 agent 的会话」时生效，否则<b>静默丢弃</b>：
+    产物没了，agent 拿到的回执照样是绿的（<code>showing: true</code>）。
+    实测日志 11 条 <code>ignored-other-agent</code>，横跨四个 agent。
+    <b>#1146 已合</b>——丢的那条路变成了入队。这一版把队列的样子定下来：
+    <b>不是当前会话的交付，就排在这里等你自己来点。</b>
+  </p>
+
+  <div class="toolbar">
+    <span class="tb-label">主题</span>
+    <button class="tb-btn on" data-theme="light">浅色</button>
+    <button class="tb-btn" data-theme="dark">深色</button>
+    <span style="width:14px"></span>
+    <span class="tb-label">试一下</span>
+    <button class="tb-btn" id="btn-reset">① 重置成 6 份交付</button>
+    <button class="tb-btn" id="btn-push">② 再模拟一份新的交付</button>
+    <button class="tb-btn" id="btn-clear">③ 一次点光（看它怎么消失）</button>
+    <span class="tb-hint">点摘要展开 → 点条目打开并消除 → 点完最后一条整块缩走</span>
+  </div>
+</div>
+
+<div class="notes">
+  <div class="note">
+    <h3>① 有就显示，没有就整块不渲染</h3>
+    0 份时组件<b>整个不在 DOM 里</b>，不是 <code>display:none</code>。
+    看不见但存在的东西仍然会吃点击，而且空壳看着像坏了。
+  </div>
+  <div class="note">
+    <h3>② 不默认展开</h3>
+    收起时只占<b>一行</b>：谁 + 多少份。展开是用户的动作——
+    右栏正开着一份文档时，顶上再挂一坨列表会挤阅读区。
+  </div>
+  <div class="note">
+    <h3>③ 点开就消除</h3>
+    点条目 ⇒ <b>切到那个会话 + 打开 + 这一条出队</b>。
+    出队要有动效（淡出 + 缩高），不然“它去哪了”没交代。
+  </div>
+  <div class="note">
+    <h3>三个刻意的「不做」</h3>
+    不给「全部打开」按钮 · 切到那个会话<b>不清空</b>这一族 ·
+    不做未读红点。<b>它是交付，不是消息</b>——红点会催人。
+  </div>
+</div>
+
+<div class="framewrap">
+  <div class="frame">
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="app-title">legion</div>
+    </div>
+    <div class="app-body">
+
+      <!-- 侧栏 -->
+      <aside class="sidebar">
+        <div class="ws">
+          <div class="ws-mark">L</div>
+          <div class="ws-txt"><b>legion</b><span>tachikoma-homebase</span></div>
+        </div>
+        <div class="sec-label">会话</div>
+        <div class="nav-item"><span class="ic">◈</span>我的待办</div>
+        <div class="nav-item"><span class="ic">▦</span>资料库</div>
+        <div class="sec-label">agents</div>
+        <div class="agent on"><span class="av">呆</span>阿呆</div>
+        <div class="agent"><span class="av b">德</span>阿德</div>
+        <div class="agent"><span class="av c">历</span>阿历</div>
+        <div class="agent"><span class="av">t1</span>t1</div>
+      </aside>
+
+      <!-- 主区 -->
+      <div class="stage">
+        <div class="pane-card">
+          <div class="chat">
+            <div class="chat-head">
+              <div class="av">呆</div>
+              <div class="chat-title">阿呆</div>
+              <div class="sp"></div>
+              <div class="head-btn">⋯</div>
+            </div>
+            <div class="msgs">
+              <div class="row">
+                <div class="av">呆</div>
+                <div class="body">
+                  <div class="who">阿呆</div>
+                  <div class="txt">队列改造完事了。这会儿阿德、李维斯、阿历各展了几份东西，你当时都在我这边的会话里，所以<b>全进队列了</b>，右栏顶上那条能看到。</div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="av">呆</div>
+                <div class="body">
+                  <div class="who">阿呆</div>
+                  <div class="txt">你回来点一下那条，展开就能看见是谁给的、给的什么、多久以前。</div>
+                </div>
+              </div>
+            </div>
+            <div class="composer">
+              <div class="cbox"><div class="ph">说点什么…</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右栏 -->
+      <aside class="dock">
+        <div class="dock-head">
+          <div class="dock-title">文档</div>
+          <div class="sp"></div>
+          <div class="dock-btn">▾</div>
+        </div>
+        <div class="dock-body">
+          <div class="tabbar">
+            <div class="tab active"><span class="ic">▤</span><span class="nm">启动台</span></div>
+            <div class="tab-add">＋</div>
+            <div class="sp"></div>
+            <div class="collapse">»</div>
+          </div>
+
+          <!-- ⭐ 交付队列 -->
+          <div class="delivery" id="delivery">
+            <button class="summary" id="summary" aria-expanded="false">
+              <span class="dots" id="dots"></span>
+              <span class="sum-text" id="sumtext"></span>
+              <span class="chev">▾</span>
+            </button>
+            <div class="queuescroll" id="queuescroll" hidden>
+              <div id="grouplist"></div>
+            </div>
+          </div>
+
+          <!-- 内容区 -->
+          <div class="docarea">
+            <div class="docscroll">
+              <div class="paper" id="paper">
+                <div class="launch">
+                  <div class="big">▣</div>
+                  <div>点上面那一条，看看是谁给你留了东西</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+    </div>
+  </div>
+</div>
+<div class="frame-cap">
+  <b>这是真能点的。</b>点摘要 → 列表展开；点条目 → 右栏换成那份文档，同时这一条从列表里消失。
+  全点完以后看一眼它怎么退场——不是“啪”地没了。
+</div>
+
+<script>
+/* ── 数据：三位 agent 的六份交付 ──
+   ⚠️ `at` 大 = 新。跟 `ago` 必须反比 —— 第一版我把它们写正了,
+   结果「31 分钟前」那组排到了最前面。图上不违和，但它是错的。 */
+const AGENTS = {
+  ade:  { name: "阿德",   short: "德", color: "var(--primary)", cls: "" },
+  lev:  { name: "李维斯", short: "李", color: "var(--info)",    cls: "b" },
+  alex: { name: "阿历",   short: "历", color: "var(--grp-2)",   cls: "c" },
+};
+
+const SEED = [
+  { a: "ade",  nm: "v10-right-dock-app-tabs.html",   dir: "docs/arch/",          ago: "2 分钟前",  at: 6 },
+  { a: "ade",  nm: "doc-paper-offset.md",            dir: "docs/design/",        ago: "2 分钟前",  at: 5 },
+  { a: "ade",  nm: "验收总图.png",                    dir: "workspace/",          ago: "6 分钟前",  at: 4 },
+  { a: "lev",  nm: "#1116-回执三态.html",            dir: "workspace/leevirs/",  ago: "14 分钟前", at: 3 },
+  { a: "lev",  nm: "presence-vs-activeAgent.md",     dir: "workspace/leevirs/",  ago: "14 分钟前", at: 2 },
+  { a: "alex", nm: "1129-读数核对.html",             dir: "workspace/alex/",     ago: "31 分钟前", at: 1 },
+];
+
+let items = SEED.slice();
+let open = false;
+let seq = 100;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; };
+
+/* 按 agent 分组，组内新的在前；组间也按最新那条倒序 */
+function group() {
+  const m = new Map();
+  for (const it of items) {
+    if (!m.has(it.a)) m.set(it.a, []);
+    m.get(it.a).push(it);
+  }
+  for (const arr of m.values()) arr.sort((x, y) => y.at - x.at);
+  const gs = [...m.entries()].map(([a, docs]) => ({ a, docs }));
+  gs.sort((x, y) => (y.docs[0]?.at ?? 0) - (x.docs[0]?.at ?? 0));
+  return gs;
+}
+
+/* ── 收起那一行写什么 ──
+   一个人： 「阿德 交付 3 份」
+   二/三个人： 全部列名「阿德、李维斯、阿历 交付 6 份」
+   四个人以上：「阿德、李维斯 等 5 位 交付 9 份」
+   ⚠️ 三位以内必须全列 —— 说「等 3 位」却只写出两个名字，
+      读起来就像在数错，而且收起态本来就只有这一行信息。
+   顺序按「谁最新」排，不是按名字排：用户先想看刚给他东西的那个人。 */
+function summaryText(gs, total) {
+  const all = gs.map((g) => AGENTS[g.a].name);
+  if (all.length <= 3) {
+    return { who: all.join("、"), tail: ` 交付 ${total} 份` };
+  }
+  return { who: all.slice(0, 2).join("、"), tail: ` 等 ${all.length} 位 交付 ${total} 份` };
+}
+
+function render() {
+  const box = $("delivery");
+  const gs = group();
+  const total = items.length;
+
+  if (total === 0) {
+    if (!box.hidden) {
+      /* ⚠️ 退场：先缩再摘。直接 hidden 会「啪」地没 */
+      box.classList.add("leaving");
+      setTimeout(() => { box.hidden = true; box.classList.remove("leaving"); }, 210);
+    }
+    return;
+  }
+  box.hidden = false;
+  box.classList.remove("leaving");
+  box.classList.toggle("open", open);
+
+  /* 摘要 */
+  const s = summaryText(gs, total);
+  $("dots").innerHTML = "";
+  for (const g of gs.slice(0, 3)) {
+    const d = document.createElement("i");
+    d.style.background = AGENTS[g.a].color;
+    $("dots").appendChild(d);
+  }
+  const st = $("sumtext");
+  st.innerHTML = "";
+  const b = el("b", null, s.who);
+  st.appendChild(b);
+  st.appendChild(document.createTextNode(s.tail));
+  $("summary").setAttribute("aria-expanded", String(open));
+
+  /* 展开列表 */
+  $("queuescroll").hidden = !open;
+  if (!open) return;
+
+  const gl = $("grouplist");
+  gl.innerHTML = "";
+  for (const g of gs) {
+    const wrap = el("div", "group");
+    const head = el("div", "group-head");
+    const gdot = el("i", "gdot");
+    gdot.style.background = AGENTS[g.a].color;
+    head.appendChild(gdot);
+    head.appendChild(el("span", "gname", AGENTS[g.a].name));
+    head.appendChild(el("span", "gn", `交付 ${g.docs.length}`));
+    head.appendChild(el("span", "sp"));
+    wrap.appendChild(head);
+
+    for (const d of g.docs) {
+      const btn = el("button", "item");
+      btn.type = "button";
+      btn.title = `/${d.dir}${d.nm}`;
+      btn.appendChild(el("span", "nm", d.nm));
+      btn.appendChild(el("span", "ago", d.ago));
+      btn.appendChild(el("span", "go", "打开"));
+      btn.addEventListener("click", () => pick(d, btn));
+      wrap.appendChild(btn);
+    }
+    gl.appendChild(wrap);
+  }
+}
+
+/* 右栏此刻开着的那份文档 —— 初始就有一份，不然内容区空一大块，
+   看不出「队列挂在文档上方」是什么观感（这才是「不默认展开」的理由）。 */
+function initialPaper() {
+  const paper = $("paper");
+  paper.innerHTML = "";
+  paper.appendChild(el("div", "ph-kicker", "文档 · 内置"));
+  paper.appendChild(el("h2", null, "AGENTS.md"));
+  const t = el("div", "faux-table");
+  for (const [k, v] of [
+    ["§1", "前端：Svelte 5 + Vite，组件走 shadcn-svelte 基元"],
+    ["§2", "合并纪律：骨架文档要人点头"],
+    ["§5.3", "不可信输入：图标 URI、agent 自报字段"],
+  ]) {
+    const row = el("div");
+    row.appendChild(el("span", null, k));
+    row.appendChild(el("span", null, v));
+    t.appendChild(row);
+  }
+  paper.appendChild(t);
+  paper.appendChild(el("p", null, "右栏此刻开着一份文档。展开队列会占掉一截高度——这就是「不默认展开」的代价与理由：收起时它只占一行，展开是用户自己要看的动作。"));
+}
+
+function pick(d, btn) {
+  /* ① 这一条出队（点开就消除）*/
+  items = items.filter((x) => !(x.a === d.a && x.nm === d.nm));
+  /* ② 这一条消失的动效 */
+  btn.classList.add("gone");
+  setTimeout(render, 190);
+  /* ③ 右栏换成那份文档 */
+  showPaper(d);
+}
+
+function showPaper(d) {
+  const ag = AGENTS[d.a];
+  const paper = $("paper");
+  paper.innerHTML = "";
+  paper.appendChild(el("div", "ph-kicker", AGENTS[d.a].name + " 交付"));
+  paper.appendChild(el("h2", null, d.nm));
+  const t = el("div", "faux-table");
+  for (const [k, v] of [["来源", "/" + d.dir + d.nm], ["入队", d.ago], ["归属", ag.name]]) {
+    const row = el("div");
+    row.appendChild(el("span", null, k));
+    row.appendChild(el("span", null, v));
+    t.appendChild(row);
+  }
+  paper.appendChild(t);
+  paper.appendChild(el("p", null, "真实实现里这里是文档纸面（#1023 那一版：留边、投影、深浅各自的纸色）。点上面那条待看，切到那个会话再打开。"));
+}
+
+/* ── 交互 ── */
+$("summary").addEventListener("click", () => { open = !open; render(); });
+
+$("btn-reset").addEventListener("click", () => {
+  items = SEED.slice(); open = false;
+  $("delivery").hidden = true;
+  $("delivery").classList.remove("leaving");
+  initialPaper();
+  render();
+});
+
+$("btn-push").addEventListener("click", () => {
+  seq++;
+  items = items.concat([{
+    a: "ade", nm: `新交付-${seq}.html`, dir: "workspace/ade/", ago: "刚刚", at: seq,
+  }]);
+  render();
+});
+
+$("btn-clear").addEventListener("click", () => {
+  open = true;
+  render();
+  const btns = [...document.querySelectorAll(".item")];
+  btns.forEach((b, i) => setTimeout(() => b.click(), i * 130));
+});
+
+/* 主题 */
+for (const b of document.querySelectorAll("[data-theme]")) {
+  b.addEventListener("click", () => {
+    for (const x of document.querySelectorAll("[data-theme]")) x.classList.toggle("on", x === b);
+    document.documentElement.style.colorScheme = b.dataset.theme;
+  });
+}
+
+render();
+initialPaper();
+</script>
+</body>
+</html>

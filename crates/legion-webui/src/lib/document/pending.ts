@@ -87,6 +87,34 @@ export function countOf(list: readonly PendingDoc[], agentId?: string): number {
 }
 
 /**
+ * 「多久以前」—— **结构化**，文案留给界面。
+ *
+ * ⚠️ 这里不回字符串：本模块是纯逻辑，不碰 i18n（同一个值在中/英下是两句话，
+ *    而且「3 分钟」这种复数在英文里还得分单复数 —— 那是界面的活）。
+ */
+export type Ago =
+  | { unit: "now" }
+  | { unit: "min"; n: number }
+  | { unit: "hour"; n: number }
+  | { unit: "day"; n: number };
+
+/**
+ * `at` 到 `now` 之间多久。
+ *
+ * ⚠️ **负数当「刚刚」**：`at > now` 只可能来自两处 —— 时钟回拨，或者
+ *    跨进程的时间基准不一样。那时显示「-3 分钟前」比显示「刚刚」更糟。
+ */
+export function agoOf(at: number, now: number): Ago {
+  const ms = Math.max(0, now - at);
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return { unit: "now" };
+  if (min < 60) return { unit: "min", n: min };
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return { unit: "hour", n: hour };
+  return { unit: "day", n: Math.floor(hour / 24) };
+}
+
+/**
  * 按 agent 分组，组内按入队时刻**新的在前**。
  *
  * ⚠️ 组之间也按「最新那条」倒序 —— 用户回来先想知道「谁刚给我东西了」。
