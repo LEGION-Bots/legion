@@ -170,3 +170,39 @@ describe("#1116 —— 点开待看时的会话落点", () => {
     expect(store.tabsOfAgent("t2")).toHaveLength(0);
   });
 });
+
+/**
+ * ⭐ **启动时默认选谁**（issue #1111）。
+ *
+ * 判据从「`agents[0]`」变成「**总管优先，否则 `agents[0]`**」。
+ *
+ * ## ⚠️ 为什么这三条必须都在
+ *
+ * | 场景 | 不测会怎样 |
+ * |---|---|
+ * | 传了总管 | 「默认进总管的会话」这条需求压根没被证 |
+ * | 不传 | 其余调用点（`PartnersSection` 改完资料刷新）行为变了没人发现 |
+ * | 传了个不在列表里的 | 选一个不存在的 id ⇒ 会话区全空，看着像应用坏了 |
+ *
+ * ⚠️ 这里用的是 mock 的 agent 夹具（`adai` / `er`，id 字典序第一个是 `adai`），
+ * 所以「选了 `er`」不能是碰巧 —— 它正好是字典序第二个。
+ */
+describe("启动默认选中（#1111）", () => {
+  it("传了总管的 id ⇒ 选他，不是字典序第一个", async () => {
+    const store = createWorkbenchStore();
+    await store.loadAgents("er");
+    expect(store.view.agent?.id).toBe("er");
+  });
+
+  it("不传 ⇒ 仍然是第一个（其余调用点行为不变）", async () => {
+    const store = createWorkbenchStore();
+    await store.loadAgents();
+    expect(store.view.agent?.id).toBe("adai");
+  });
+
+  it("传了一个不在列表里的 id ⇒ 回落第一个，不选一个不存在的", async () => {
+    const store = createWorkbenchStore();
+    await store.loadAgents("查无此人");
+    expect(store.view.agent?.id).toBe("adai");
+  });
+});

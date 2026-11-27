@@ -98,6 +98,11 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
+  /*
+   * ⭐ **总管**（issue #1111）：启动默认进他的会话 + 左栏给他一顶皇冠。
+   * 三态判定全在 `chief.svelte.ts`，这里只消费 `id` / `stale`。
+   */
+  import { getChiefStore } from "$lib/agent/chief.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { isRingBusy } from "$lib/avatar/phase";
 import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
@@ -153,6 +158,7 @@ import { cn } from "$lib/utils.js";
     Plus,
     Settings,
     Pin,
+    Crown,
     LogOut,
     Check,
   } from "@lucide/svelte";
@@ -238,6 +244,46 @@ const drafts = createDraftStore();
    * 两个消费者两个顺序 ⇒ 各取所需，源头只有一份数据。
    */
   const pinnedAgents = getPinnedAgents();
+  /**
+   * ⭐ **总管**（issue #1111）：左栏皇冠 + 启动默认选中。
+   *
+   * ⚠️ 它是**另一条异步源**（`orgGet`），跟 `loadAgents` 并发不串行 ——
+   * 但「选谁」要在两者都到齐之后才能定，所以 onMount 里是先 `await chief.load()`
+   * 再 `loadAgents(chief.id)`。理由见那段的注释。
+   */
+  const chief = getChiefStore();
+  /**
+   * 总管位指错人的提示（`null` = 没指错）。
+   *
+   * ⚠️ 只用 `stale`，**不用 `!chief.id`** —— 后者会把 `vacant`
+   * （正常状态）当成「要报警」。理由见 `chief.svelte.ts` 的三态说明。
+   */
+  const chiefStale = $derived(chief.stale);
+
+  /**
+   * ⭐ **点皇冠 = 设 / 清总管**（issue #1111）。
+   *
+   * ## ⚠️ 点自己 ⇒ 取消（回到 `vacant`）
+   *
+   * 「一个组织必须有总管」这个约束**强制不住**（`org.toml` 手改一行就破了），
+   * 所以不假装它在。而 `vacant` 本来就是合法三态之一（刚装就是它）。
+   *
+   * ⚠️ 但有个要知道的自愈互动：「清空后新建一个 agent ⇒ 新的会顶上」
+   * （阶段一 `ensure_chief_after_create`）。那是**有意的**：没总管的组织
+   * 总要有人收尾，而用户恰好叮在新建那一刻。
+   *
+   * ## ⚠️ 失败只能靠 `chief.error` 上屏
+   *
+   * 全仓没有 toast 机制（`AccountSection.svelte:75` 写着）。
+   * 所以 store 里那个 `error` 必须被真的画出来，否则就是「点了没反应」。
+   */
+  async function toggleChief(agentId: string): Promise<void> {
+    try {
+      await chief.setChief(chief.isChief(agentId) ? null : agentId);
+    } catch {
+      /* 已经存进 `chief.error`，界面会显示 —— 这里不再重复处理 */
+    }
+  }
   /** 外观设置 —— 侧栏忙碌环要不要转，听这里那个「头像动画」开关（见「忙碌环」那段注释） */
   const prefs = getAvatarPrefs();
   /**
@@ -605,6 +651,19 @@ const drafts = createDraftStore();
     void liveAgents.start();
 
     void (async () => {
+      // ① **先问一句「谁是总管」**（issue #1111，不阻塞启动）
+      //
+      // ## ⚠️ 为什么要在 `loadAgents()` **之前** await 它
+      //
+      // 「该选谁」是 `loadAgents` 内部做决定的（那里才知道当前选中的还在不在），
+      // 而总管是另一个异步源。两个都到齐才能决定 ⇒ 先拿到总管，再当参数传进去。
+      // 代价是启动多一个 IPC 往返（读一个几十行的 toml + 列一下 profiles，微秒级），
+      // 换来的是**不存在「先选了别人再跳走」那一瞬**。
+      //
+      // ⚠️ `chief.load()` 内部吞掉所有异常（永不 reject）——
+      //    `org.toml` 坏掉只该导致「默认选第一个」，不该让应用起不来。
+      await chief.load();
+
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
       //
       // ⚠️ 这一步**不**放进 `startupStep`：它是整条链的唯一数据源，
@@ -612,7 +671,7 @@ const drafts = createDraftStore();
       //    所以这里单独处理 —— 报出来 + 明确中止，而不是伪装成
       //    「扫到 0 个 agent」（那是另一件事，下面那条 warn 才是它）。
       try {
-        await wb.loadAgents();
+        await wb.loadAgents(chief.id);
       } catch (e) {
         console.error("[app2] 扫描 agent 目录失败，启动链中止：", e);
         return;
@@ -1001,6 +1060,40 @@ const drafts = createDraftStore();
               </Sidebar.MenuItem>
             {:else}
               <!--
+                ⭐⭐ **总协调的两条异常态**（issue #1111）
+
+                ## 为什么这两条要画在列表**上面**
+
+                ## ① `chiefStale` —— 配了个人，那人已经不在了
+
+                `org.toml` 里留着一个死 id。它不报错、不影响任何东西运行，
+                但**磁盘上持续存在一个没人清的错**。不提示就永远没人管。
+
+                ## ② `chief.error` —— 读/写组织关系失败
+
+                ⚠️ 全仓没有 toast 机制，而点皇冠失败必须有反馈 ——
+                否则就是「点了没反应」。
+
+                ## ⚠️ 两条不共存：先报错、后报旧
+
+                `chief.error` 有值时，`stale` 是**上一次成功读回来的旧快照**，
+                拿它提示「指错人了」可能已经不真了。
+              -->
+              {#if chief.error}
+                <Sidebar.MenuItem>
+                  <div class="text-destructive px-2 py-1.5 text-xs">{chief.error}</div>
+                </Sidebar.MenuItem>
+              {:else if chiefStale}
+                <Sidebar.MenuItem>
+                  <div
+                    class="text-[var(--text-3)] px-2 py-1.5 text-xs"
+                    data-testid="chief-stale"
+                  >
+                    {t().partners.chiefStale}
+                  </div>
+                </Sidebar.MenuItem>
+              {/if}
+              <!--
                 ⭐ **顺序 = `orderedAgents`**（issue #527）
 
                 置顶按用户定的顺序在前，其余按 id 字典序在后 ——
@@ -1079,7 +1172,7 @@ const drafts = createDraftStore();
                        */
                       class: "max-w-72 break-words",
                     }}
-                    class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent! group-data-[collapsible=icon]:data-active:bg-transparent!"
+                    class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent! group-data-[collapsible=icon]:data-active:bg-transparent! group-has-data-[sidebar=menu-action]/menu-item:pr-12!"
                   >
                     <!--
                       ⭐ **tooltip = 「名字: 咕哝」**（issue #433，煊 2026-11-12 定）
@@ -1561,6 +1654,66 @@ const drafts = createDraftStore();
                       </span>
                     </div>
                   </Sidebar.MenuButton>
+                  <!--
+                    ⭐⭐ **总管**（issue #1111，阶段二）
+
+                    ## 为什么是皇冠，而不是右键菜单
+
+                    原方案是「左栏加右键菜单，放『设为总管』『置顶』两项」。
+                    但 #527 已经明确否掉右键（rush 2026-11-15，煊拍板）：
+
+                    > 全库只有 `TodoPanel` 用（重命名），而它自己配了 `ondblclick`
+                    > + `title` 两道兜底 —— 作者知道右键难发现。
+
+                    而「置顶」已于 #527 上线（就是下面那个钉）⇒ 右键菜单里只剩
+                    **一项**。一个只有一项的右键菜单，本身就说明入口选错了。
+                    ⇒ 复用同一个 `MenuAction`，加第二个图标。
+
+                    ## 布局：两个图标**并排**（实测约束，不是猜的）
+
+                    `MenuAction` 自带 `absolute right-1 aspect-square w-5`。
+                    两个都 `right-1` 会**完全重叠**（后者盖住前者）。
+                    ⇒ 皇冠占 `right-7`（28px），置顶保持 `right-1`。
+
+                    对应地把 MenuButton 右 padding 从 `pr-8`(32px) 加到 `pr-12`(48px)
+                    （见下面 MenuButton 的 class），否则文字会钻到第二个图标底下。
+
+                    ## 一个形状扛两种状态（跟置顶同一套视觉语言）
+
+                    | 状态 | 图形 | 颜色 | 出现 |
+                    |---|---|---|---|
+                    | 不是总管 | 皇冠**描边** | `--text-3` | 只在 hover |
+                    | 是总管 | 皇冠**实心** | `--primary` | 常驻 |
+
+                    ⚠️ 没有「另加一个角标」—— 形状 = 动作，颜色 = 状态。
+
+                    ## ⚠️ rail 态不给入口
+
+                    `MenuAction` 自带 `group-data-[collapsible=icon]:hidden`。
+                    判据同 #527：「rail 是快速切换，不是管理模式」。
+                  -->
+                  <Sidebar.MenuAction
+                    showOnHover={!chief.isChief(a.id)}
+                    onclick={(e: MouseEvent) => {
+                      // ⚠️ 同置顶：MenuAction 是 MenuButton 的**兄弟**节点，
+                      //    正常不会冒到按钮的 onclick（切会话）上去；
+                      //    但 Tauri 里这点不保证 —— 显式挡一下。
+                      e.stopPropagation();
+                      void toggleChief(a.id);
+                    }}
+                    class={cn(
+                      "right-7",
+                      chief.isChief(a.id)
+                        ? "text-[var(--primary)]! hover:text-[var(--primary)]! hover:bg-[var(--brand-soft)]"
+                        : "text-[var(--text-3)]! hover:text-[var(--text-1)]!",
+                    )}
+                    title={chief.isChief(a.id) ? t().partners.unchief : t().partners.makeChief}
+                    aria-label={chief.isChief(a.id) ? t().partners.unchief : t().partners.makeChief}
+                    aria-pressed={chief.isChief(a.id)}
+                  >
+                    <!-- 同置顶：lucide 默认 `fill="none"`，实心靠 `fill="currentColor"` -->
+                    <Crown fill={chief.isChief(a.id) ? "currentColor" : "none"} />
+                  </Sidebar.MenuAction>
                   <!--
                     ⭐⭐ **置顶**（issue #527，UE 定稿 2026-11-15）
 

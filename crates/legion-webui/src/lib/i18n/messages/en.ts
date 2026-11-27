@@ -69,6 +69,16 @@ export const en: Messages = {
      */
     pin: "Pin to top",
     unpin: "Unpin",
+    /**
+     * Chief of staff (issue #1111).
+     *
+     * ⚠️ Chinese UI says **总协调**; the domain field stays `chief_of_staff`.
+     * Same split as "Partner" vs `Agent`.
+     */
+    makeChief: "Make chief of staff",
+    unchief: "Remove chief of staff",
+    /** Shown when `org.toml` points at a partner that no longer exists */
+    chiefStale: "The chief of staff is a partner that no longer exists — click a crown to pick another",
     /** Sidebar second line when the agent isn't talking (was a bare em-dash) */
     idle: "Idle…",
     /** Screen-reader label for the `·23` iter counter (issue #582) */
