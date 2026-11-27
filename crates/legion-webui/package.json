@@ -15,6 +15,8 @@
     "precheck:tokens": "node scripts/check-deps.mjs",
     "check:deps": "node scripts/check-deps.mjs",
     "check:tokens": "node scripts/check-tokens.mjs",
+    "theme:export": "npx vite-node scripts/export-theme-preset.ts",
+    "theme:check": "npx vite-node scripts/export-theme-preset.ts --check",
     "check:gates": "node scripts/check-gates-negative.mjs",
     "check:icons": "node scripts/check-icons.mjs",
     "probe:tokens": "node scripts/token-probe.mjs",
