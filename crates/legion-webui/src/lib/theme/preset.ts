@@ -254,6 +254,12 @@ export function buildRegistryItem(
  *   （典型：用户贴了 React 压缩 code，或者贴了只有扩展族的自定义文件）
  *
  * ⚠️ 别把后两种合并成"导入失败，请检查" —— 用户没有任何线索该改哪儿。
+ *
+ * ## ⚠️ `detail` 是**开发者诊断**，不是界面文案
+ *
+ * 它用英文、面向写代码的人（console / 测试断言）。界面要显示时**必须按
+ * `reason` 查消息表**（`check:i18n` 也拦着：纯逻辑层不许产出用户文案）——
+ * 这样加一门语言不用回来翻这里。
  */
 export type ParseResult =
   | {
@@ -328,7 +334,7 @@ export function parsePreset(input: unknown): ParseResult {
     try {
       data = JSON.parse(input);
     } catch (e) {
-      return { ok: false, reason: "shape", detail: `不是合法 JSON：${(e as Error).message}` };
+      return { ok: false, reason: "shape", detail: `not valid JSON: ${(e as Error).message}` };
     }
   }
 
@@ -337,7 +343,7 @@ export function parsePreset(input: unknown): ParseResult {
     return {
       ok: false,
       reason: "shape",
-      detail: "找不到 cssVars.light / cssVars.dark（也不是裸的 {light, dark}）",
+      detail: "no cssVars.light / cssVars.dark (and not a bare {light, dark})",
     };
   }
 
@@ -387,8 +393,8 @@ export function parsePreset(input: unknown): ParseResult {
       reason: "no-standard-tokens",
       detail:
         seen.size === 0
-          ? "cssVars 里一个槽都没有"
-          : `认得 ${seen.size} 个键，但没有一个是 shadcn 标准槽（白名单 ${STANDARD_COLOR_TOKENS.length} 个）`,
+          ? "cssVars has no entries at all"
+          : `${seen.size} key(s) found, none of them a standard shadcn token (whitelist has ${STANDARD_COLOR_TOKENS.length})`,
     };
   }
 
