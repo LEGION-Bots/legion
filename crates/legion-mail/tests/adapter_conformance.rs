@@ -22,6 +22,7 @@ use legion_mail::adapter::{
     OutboundItem, PollError,
 };
 use legion_mail::address::{Address, Channel};
+use legion_mail::read::{inbox, InboxQuery};
 
 // ─────────────────────── 底座 ───────────────────────
 
@@ -66,6 +67,33 @@ fn out(message_id: &str) -> OutboundItem {
 fn message_count(db: &Db) -> i64 {
     db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
         .unwrap()
+}
+
+/// 直接读库里那一列 —— 验的是「翻译层有没有丢」，不是「投递之后才看得见」。
+fn stored_from_name(db: &Db) -> Option<String> {
+    db.with(|c| {
+        Ok(c.query_row("SELECT from_name FROM mail_message", [], |r| {
+            r.get::<_, Option<String>>(0)
+        })?)
+    })
+    .unwrap()
+}
+
+/// 模拟泵把信投出去：把排队中的收件人标成已投出。
+///
+/// ⚠️ `inbox()` 只列 `mail_recipient.state = 'delivered'` 的收件人，而
+/// `poll_into` 落库后收件人是 `queued`（投递是泵的活，不是 adapter 的）。
+/// 所以「用户看得见」这条判据必须跳越投递这一步，否则验的是
+/// 「信躺在库里」，不是「人读得到」。
+fn deliver_all(db: &Db, addr: &Address) {
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_recipient SET state = 'delivered' WHERE addr = ?1 AND state = 'queued'",
+            [addr.key()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// 库里已提交的游标。`None` = 没这一行 **或** 值是 NULL（本文件里两者同义）。
@@ -535,4 +563,114 @@ fn poll_into_counts_every_impersonation() {
         other => panic!("应该是 Impersonation，实际：{other:?}"),
     }
     assert_eq!(message_count(&db), 0);
+}
+
+// ─────────────────────── from_name：自称的名字不能丢 ───────────────────────
+
+/// `InboundItem.from_name` 落库之后**读得出来**。
+///
+/// 这条守的不是「一个字段被赋值了」，是整条链路：
+/// `InboundItem` → `NewMessage` → `mail_message.from_name` → `read::inbox`
+/// → `VisibleMessage.from_name`。任何一个环节断了，用户就看不到发信人叫什么。
+///
+/// ⚠️ 断言必须走 `inbox()` 而不是直接 `SELECT from_name`：
+/// 直接查库只能证明「列里有值」，证明不了「读路径把它带出来了」。
+#[test]
+fn poll_into_carries_adapter_reported_from_name() {
+    let db = db();
+    let mut it = item("w1");
+    it.from_name = Some("张三".to_string());
+    let mut a = FakeAdapter::new().with_messages(vec![it]);
+
+    poll_into(&db, &mut a, &owner()).unwrap();
+
+    // 分两段断言，是为了让红的时候能直接指出断在哪一段：
+    // 第一段红了 = 翻译层丢掉（`inbound_message` 没赋）；
+    // 第二段红了 = 库里有值但读路径没带出来。两者修法完全不同。
+    assert_eq!(
+        stored_from_name(&db).as_deref(),
+        Some("张三"),
+        "翻译层就丢了：adapter 报的名字没进 mail_message.from_name"
+    );
+
+    deliver_all(&db, &owner());
+    let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
+    assert_eq!(got.len(), 1, "一封信没落下来");
+    assert_eq!(
+        got[0].from_name.as_deref(),
+        Some("张三"),
+        "adapter 报的名字丢了 —— 外面来封信署名「张三」，用户只能看到一个地址"
+    );
+}
+
+/// adapter 没给名字 ⇒ 库里是 `NULL`，不是空串。
+///
+/// 「没给名字」和「名字是空」不是两件事，不该是两个值。
+/// 存成两种值时，读的人只能猜到底哪个是真的。
+#[test]
+fn poll_into_leaves_from_name_null_when_adapter_gives_none() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
+
+    poll_into(&db, &mut a, &owner()).unwrap();
+
+    deliver_all(&db, &owner());
+    let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(
+        got[0].from_name.is_none(),
+        "adapter 没给名字，写进去却变成了 {:?} —— 空串和「没名字」被混成了一个值",
+        got[0].from_name
+    );
+}
+
+/// 空串 / 纯空白 ⇒ 跟「没给」一样是 `NULL`。
+///
+/// 真实上游经常给空串（微信没设昵称 / 邮件只有 `<addr>` 没有显示名）。
+/// 照搬下去的话，界面上一行「名字：」后面什么都没有，而实际是「没名字」。
+#[test]
+fn poll_into_normalizes_blank_from_name_to_null() {
+    let db = db();
+    let mut blank = item("w1");
+    blank.from_name = Some(String::new());
+    let mut spaces = item("w2");
+    spaces.from_name = Some(" \t\n ".to_string());
+    let mut a = FakeAdapter::new().with_messages(vec![blank, spaces]);
+
+    poll_into(&db, &mut a, &owner()).unwrap();
+
+    deliver_all(&db, &owner());
+    let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
+    assert_eq!(got.len(), 2);
+    for m in &got {
+        assert!(
+            m.from_name.is_none(),
+            "空白名字该归为「没给名字」，实际落了 {:?}",
+            m.from_name
+        );
+    }
+}
+
+/// 名字里的非空白字符一律原样搬，不静默改写。
+///
+/// 剥掉首尾空白是归一；除此之外改任何东西（截断、剔字、换编码）都是
+/// 拿自己的猜测替换上游的事实。
+#[test]
+fn poll_into_keeps_from_name_bytes_except_outer_whitespace() {
+    let db = db();
+    let mut it = item("w1");
+    // 内嵌空格、内部空白、标点、非 ASCII —— 一个都不该被动
+    it.from_name = Some("  张三 丰 b\u{00e9}ta  ".to_string());
+    let mut a = FakeAdapter::new().with_messages(vec![it]);
+
+    poll_into(&db, &mut a, &owner()).unwrap();
+
+    deliver_all(&db, &owner());
+    let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0].from_name.as_deref(),
+        Some("张三 丰 b\u{00e9}ta"),
+        "只剥外层空白，里面的字一个都不该动"
+    );
 }

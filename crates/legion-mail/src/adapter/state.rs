@@ -388,15 +388,47 @@ pub fn poll_into(
 /// | `expects_reply` | `false` | 外部发信人没走过这个协议，**不替他声明**「我要人回」 |
 /// | `disposition` | `None` | 交给邮局按结构推导（cc 抄送不该把五个人全叫醒） |
 ///
+/// 一个字段这里**必须**搬，不能让它默认掉：
+///
+/// | 字段 | 值 | 为什么 |
+/// |---|---|---|
+/// | `from_name` | `item.from_name` 归一后 | 发信人**自称**的名字。它是给人看的，不是判据 |
+///
+/// ⚠️ `from_name` 曾经在这里被静默丢掉：契约里有、库里有一列、写库函数也收，
+/// 唯独这一层没赋 —— 于是外面来署名「张三」的信，落库之后永远没有名字。
+/// 没有任何测试能发现，因为没人写过断言。本 PR 补的就是这一行。
+///
 /// 文字进 `Inline`：外部正文我们确实存了（有 IMAP 箱子那种「本来就不该我存」
 /// 是 `Ref`，但 adapter 送来的是**内容**不是指针）。要变成 `Ref` 得 adapter
 /// 明确给 `body_ref` —— 这一版契约没有这个字段，等 imap adapter 那天再加。
 fn inbound_message(item: &InboundItem, channel: &Channel, owner: &Address) -> NewMessage {
     let mut msg = NewMessage::internal_in(channel.clone(), item.from.clone(), item.subject.clone());
+    // 发信人**自称**的名字 —— 只落到 `mail_message.from_name`，不参与任何判断。
+    // 空白等于没给：`Some("")` 在库里是一行「有名字但空白」，跟「没有名字」不是一回事。
+    msg.from_name = item.from_name.as_deref().and_then(normalize_from_name);
     msg.body_text = Some(item.text.clone());
     msg.body_storage = BodyStorage::Inline;
     msg.external_id = Some(item.external_id.clone());
     msg.headers = item.raw.clone();
     msg.recipients = vec![NewRecipient::to(owner.clone())];
     msg
+}
+
+/// 发信人**自称**的名字归一。
+///
+/// 只做一件事：**空白 ⇒ `None`**。
+///
+/// 为什么不能直接把 `Some("")` 照搬下去：库里那一列一个空串在界面上
+/// 会渲染成「有名字、但名字是空白」，跟「压根没给名字」长得不同，语义是一回事。
+/// 两个语义不同的值存在同一列里，读的人就只能猜。
+///
+/// ⚠️ 这里**不**校验长度、不剔控制字符、不猜编码。那些是另一个决定（adapter
+/// 侧该不该限制），不是翻译层能替它拍的 —— 这一层只负责「不丢」和「不混」。
+fn normalize_from_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
