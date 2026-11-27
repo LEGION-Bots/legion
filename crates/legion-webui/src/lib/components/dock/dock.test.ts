@@ -7,6 +7,7 @@ import { blankTab } from "$lib/workbench/model";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
 import { t } from "$lib/i18n/index.svelte";
 import DockPane from "./DockPane.svelte";
+import { createPendingDocsStore } from "$lib/document/pending.svelte";
 
 /**
  * ⭐⭐ **右栏 dock 容器 —— 渲染断言**（#239 第二步）。
@@ -52,6 +53,8 @@ function renderDock(over: {
   activeApp?: (typeof WORKBENCHES)[number] | null;
   agentId?: string | null;
   presentation?: "column" | "drawer";
+  /** ⭐ #1116：待看队列（省略 = 空队列，那条不渲染） */
+  pending?: ReturnType<typeof createPendingDocsStore>;
 }): string {
   const tabs = over.tabs ?? [];
   const active = "active" in over ? (over.active ?? null) : null;
@@ -72,6 +75,10 @@ function renderDock(over: {
       onAddBlank: noop,
       onPickApp: noop,
       onCloseOverlay: noop,
+      // ⭐ #1116：「待看」队列（空队列 ⇒ 那条整个不渲染，不影响现有用例）
+      pending: over.pending ?? createPendingDocsStore(),
+      onOpenPending: noop,
+      agentName: (id: string) => id,
     },
   }).body;
 }
@@ -586,5 +593,55 @@ describe("右栏容器 —— 宽度落盘走 persistRightWidth（#851）", () =
      * 这条**结构上可失败** —— 谁把裸写加回来（不先改这条）立刻红。
      */
     expect(src).not.toMatch(/RIGHT_WIDTH_KEY,\s*String\(Math\.round\(desired\)\)/);
+  });
+});
+
+/**
+ * ⭐ #1116：**「有 N 份待看」那条**。
+ *
+ * | 队列 | 该画什么 |
+ * |---|---|
+ * | 空 | **整个元素不渲染**（不是 `display:none`）—— 空壳看着像坏了，而且会吃点击 |
+ * | 非空 | 那条 + 份数（用户回来靠它知道有东西等着） |
+ *
+ * ⚠️ 这是 issue 判据 2「用户回来后能直接看到」的地基：队列里有东西，
+ * 界面上就**一定**有一条，不需要 agent 重发一次。
+ */
+describe("#1116 —— 待看那条", () => {
+  it("空队列 ⇒ 整个不渲染（不是画个空壳）", () => {
+    const body = renderDock({});
+    expect(body).not.toContain('data-testid="pending-docs"');
+  });
+
+  it("有 1 份 ⇒ 出现，且份数写在 data-count 上", () => {
+    const pending = createPendingDocsStore();
+    pending.enqueue({ agentId: "t1", path: "/tmp/报告.html", editing: null, at: 1_000 });
+    const body = renderDock({ pending });
+    expect(body).toContain('data-testid="pending-docs"');
+    expect(body).toContain('data-count="1"');
+    // 那条文案里的份数也要对（`{n}` 被替换掉，不能把占位符直接上屏）
+    expect(body).not.toContain("{n}");
+  });
+
+  it("有 3 份 ⇒ data-count 是 3（不是按 tab 数算的）", () => {
+    const pending = createPendingDocsStore();
+    pending.enqueue({ agentId: "t1", path: "/tmp/a.html", editing: null, at: 1 });
+    pending.enqueue({ agentId: "t1", path: "/tmp/b.html", editing: null, at: 2 });
+    pending.enqueue({ agentId: "t2", path: "/tmp/c.html", editing: null, at: 3 });
+    const body = renderDock({ pending });
+    expect(body).toContain('data-count="3"');
+  });
+
+  /**
+   * ⚠️ 同一份入队两次 ⇒ **算 1 份**（去重在 `pending.ts`，这里验它真的接到了 UI 上）。
+   *
+   * 不验的话，用户可能看到「有 3 份待看」点开只有 1 条 —— 那个数字他一秒就不再信了。
+   */
+  it("同一份入队两次 ⇒ 还是 1 份", () => {
+    const pending = createPendingDocsStore();
+    pending.enqueue({ agentId: "t1", path: "/tmp/a.html", editing: null, at: 1 });
+    pending.enqueue({ agentId: "t1", path: "/tmp/a.html", editing: null, at: 2 });
+    const body = renderDock({ pending });
+    expect(body).toContain('data-count="1"');
   });
 });

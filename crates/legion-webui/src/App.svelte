@@ -88,6 +88,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { wireDomainChanges } from "$lib/platform/change-wire";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
   import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
+  import { getPendingDocsStore } from "$lib/document/pending.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
@@ -703,7 +704,19 @@ const drafts = createDraftStore();
           //    这里**不**回退到 `p`：那个回退就是标注写进用户原件。
           // ⭐ 一个动作：新开一格 / 聚焦已有的那格，都由 `wb.openDoc` 决定
           //    （多开之后「哪一份」活在 tab 上，不再有第二条状态）
-          openDoc: (p, editing) => wb.openDoc(p, editing),
+          openDoc: (p, editing) => {
+            wb.openDoc(p, editing);
+            // ⭐ 用户**真的看到它了** ⇒ 从待看出队（#1116）。
+            //    走到这里说明 `owner === currentAgentId`（判据在 `applyDocShow`），
+            //    所以出队用当前会话 id 就对了。
+            // ⚠️ 幂等 —— 队列里本来没有它也照样调，不用先查。
+            getPendingDocsStore().drop(wb.view.agent?.id ?? "", p);
+          },
+          // ⭐ **不是当前会话 ⇒ 进待看**（#1116）—— 不抢焦点、不切 tab。
+          //    以前这里什么都不做，产物就凭空消失了（见 `wire.ts` 文件头）。
+          enqueue: (doc) => getPendingDocsStore().enqueue(doc),
+          // ⚠️ 注入时钟而不是在里面 `Date.now()` —— 队列的去重 / 排序要能单测。
+          now: () => Date.now(),
         });
       });
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
@@ -2021,6 +2034,19 @@ const drafts = createDraftStore();
           onAddBlank={() => wb.addBlankTab()}
           onPickApp={(appId) => wb.openAppInTab(appId)}
           onCloseOverlay={() => bus.emit({ type: "workbench/toggle" })}
+          pending={getPendingDocsStore()}
+          agentName={wb.nameOf}
+          onOpenPending={(doc) => {
+            // ⭐ 「待看」点开（#1116）：**先切到那个会话，再打开**。
+            //
+            // ⚠️ 顺序不能反：`openDoc` 把 tab 开在 `activeAgentId` 名下，
+            //    先开再切的话，那份文档会落到**用户当前会话**的 tab 里 ——
+            //    用户点 t2 的待看，结果 t1 的右栏多出一份文档。
+            wb.selectAgent(doc.agentId);
+            wb.openDoc(doc.path, doc.editing);
+            // ⚠️ 用户真的看到它了 ⇒ 出队。
+            getPendingDocsStore().drop(doc.agentId, doc.path);
+          }}
         />
       {/if}
     </div>

@@ -226,6 +226,11 @@ export const en: Messages = {
     blankTab: "New tab",
     resize: "Drag to resize the right dock",
     backToChat: "Back to chat",
+    /** ⭐ 「有 N 份待看」那条（#1116） */
+    pendingTitle: "{n} waiting to be seen",
+    /** 那条的悬浮说明 */
+    pendingHint:
+      "Docs an agent showed while you were in another session wait here — they never steal your view",
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
     connecting: "Connecting…",

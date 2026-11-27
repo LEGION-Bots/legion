@@ -105,3 +105,68 @@ describe("#1098 —— 岔开时右栏的观感", () => {
     expect(store.view.tabs).toEqual([]);
   });
 });
+
+/**
+ * ⭐⭐ **点开「待看」时，那份文档必须落到它自己那个会话的 tab 里**（#1116）。
+ *
+ * # 这条守的是 `App.svelte` 里那两行的**顺序**
+ *
+ * ```ts
+ * wb.selectAgent(doc.agentId);        // ← 先切
+ * wb.openDoc(doc.path, doc.editing);  // ← 再开
+ * ```
+ *
+ * 反过来的 bug 用户直接看得见：**点 t2 的待看，结果你正在看的 t1 右栏
+ * 多出一份文档**，而 t2 那边什么都没发生（那份文档再也不会出现在 t2 的右栏，
+ * 因为 tab 已经开在 t1 名下了）。
+ *
+ * # ⚠️ 为什么不用 `view.tabs` 断言
+ *
+ * `view.tabs` 要 `view.agent` 非 null —— 那要求那个 id **在扫到的 agent 列表里**。
+ * 测试环境扫到几个是环境的事（mock / 真目录），拿它当判据就是让一条
+ * 「顺序对不对」的测试去依赖「有多少个 agent」。用 `tabsOfAgent(id)`
+ * 直接按 id 读，判据跟着它约束的东西走。
+ *
+ * # ⚠️ 为什么这条值得写
+ *
+ * 那两行看着可以随便排（都是同步调用），实际不行：`openDoc` 内部读
+ * `activeAgentId` 决定写进谁的 `tabs`。这类「两个同步调用之间的隐式依赖」
+ * 读代码看不出来，改的人也不会觉得有问题。
+ */
+describe("#1116 —— 点开待看时的会话落点", () => {
+  it("先 selectAgent 再 openDoc ⇒ 落到**切过去那个**会话，原会话不受影响", () => {
+    const store = createWorkbenchStore();
+
+    store.selectAgent("t1");
+    store.openDoc("/tmp/t1.html", null);
+    expect(store.tabsOfAgent("t1")).toHaveLength(1);
+
+    // 用户点了 t2 的待看：**先切，再开**
+    store.selectAgent("t2");
+    store.openDoc("/tmp/t2.html", null);
+
+    expect(store.tabsOfAgent("t2")).toHaveLength(1);
+    // ⭐ 关键：t1 还是 1 个 —— t2 那份**没串过来**
+    expect(store.tabsOfAgent("t1")).toHaveLength(1);
+  });
+
+  /**
+   * ⚠️ **反例**：不切会话直接 `openDoc` ⇒ 落到**原**会话。
+   *
+   * 这条不是重复判据 —— 它把「顺序反了会怎样」变成可执行的形状。
+   * 没有它的话，上面那条只证明「先切再开是对的」，证不出「反过来是错的」
+   * （也许两者都落到 t2？那顺序就无所谓，那两行注释就是废话）。
+   */
+  it("反例：不切会话直接 openDoc ⇒ 落到**原**会话（所以顺序不能反）", () => {
+    const store = createWorkbenchStore();
+    store.selectAgent("t1");
+
+    // 想开 t2 的那份，但忘了先切
+    store.openDoc("/tmp/t2.html", null);
+
+    // t1 名下多了一份 t2 的文档 —— 这就是那个 bug 的形状
+    expect(store.tabsOfAgent("t1")).toHaveLength(1);
+    // 而 t2 那边什么都没有
+    expect(store.tabsOfAgent("t2")).toHaveLength(0);
+  });
+});

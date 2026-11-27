@@ -93,6 +93,9 @@
   import DockTabBar from "./DockTabBar.svelte";
   import DockResident from "./DockResident.svelte";
   import LaunchPad from "./LaunchPad.svelte";
+  import PendingDocsBar from "./PendingDocsBar.svelte";
+  import type { PendingDoc } from "$lib/document/pending";
+  import type { PendingDocsStore } from "$lib/document/pending.svelte";
 
   interface Props {
     tabs: Tab[];
@@ -115,6 +118,17 @@
     presentation: DockPresentation;
     /** 抽屉形态下「返回聊天」/ 点遮罩 —— 收起抽屉（内联形态不用） */
     onCloseOverlay: () => void;
+    /**
+     * ⭐ **「待看」队列**（#1116）—— 用户不在那些会话时 agent 展示的文档。
+     *
+     * ⚠️ 传**整个 store** 而不是算好的数组：`grouped` 是 getter，
+     *    在父组件里求值再传下来就是那一刻的快照 —— 响应性丢了。
+     */
+    pending: PendingDocsStore;
+    /** 用户点了某一份待看（切会话 + 打开，职责在 `App.svelte`） */
+    onOpenPending: (doc: PendingDoc) => void;
+    /** agentId → 名字（待看列表里要显示「这是谁展的」） */
+    agentName: (id: string) => string;
   }
 
   let {
@@ -129,6 +143,9 @@
     onPickApp,
     presentation,
     onCloseOverlay,
+    pending,
+    onOpenPending,
+    agentName,
   }: Props = $props();
 
   const isDrawer = $derived(presentation === "drawer");
@@ -232,6 +249,16 @@
       {onAddBlank}
       onBackToChat={isDrawer ? onCloseOverlay : undefined}
     />
+
+    <!--
+      ⭐ 「有 N 份待看」（#1116）—— 挂在 tab 条**下面**、内容区上面。
+
+      ⚠️ 为什么在 tab 条下面而不是右边：右栏默认只有 620 宽，tab 条本来就挤；
+         而且这条是**偶尔出现**的，挤在 tab 里会把常驻的 tab 推来推去。
+
+      ⚠️ 0 份时组件自己整个不渲染（不是 display:none）—— 见那个组件的文件头。
+    -->
+    <PendingDocsBar {pending} agentName={agentName} onOpen={onOpenPending} />
 
     <div class="body">
       {#if activeApp}
