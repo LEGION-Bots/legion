@@ -261,7 +261,7 @@ export const en: Messages = {
       openAnother: "Open another…",
       openFailed: (msg) => `Failed to open: ${msg}`,
       more: "More actions",
-      openInBrowser: "Open in browser",
+      openWithDefault: "Open with default app",
       revealInFolder: "Show in folder",
       notLoaded: "Couldn\u2019t load this one \u2014 hit \u201cReload\u201d above to retry",
       noInput: "The chat input isn't ready — open the chat first",

@@ -36,7 +36,7 @@
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-  import { Download, ExternalLink, FileText, FolderOpen, MoreHorizontal } from "@lucide/svelte";
+  import { AppWindow, Download, FileText, FolderOpen, MoreHorizontal } from "@lucide/svelte";
 
   /**
    * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
@@ -143,19 +143,37 @@
   }
 
   /**
-   * ⭐ **在浏览器里打开这份**（#914 ②）。
+   * ⭐ **用系统默认程序打开这份**（2026-11-27 用户定案，改掉了原来走 `openInBrowser`）。
    *
-   * 为什么必须有这个按钮：用户点「在浏览器打开」= 他想要**大窗口**看同一份内容。
-   * 走 `openInBrowser`（core 的 `show_external` 直通），不是 `openWithDefault`
-   * —— 后者给 `file://`，md 在浏览器里会变成**源码**、pdf 会变成系统阅读器。
+   * ## 为什么不是「在我们的浏览器里打开」
+   *
+   * 原来这里调 `openInBrowser`（core 的 `show_external`）—— 那是**我们自己控制的
+   * Edge 窗口**，md/pdf 还走本地 HTTP 让**我们的 viewer** 渲染。理由曾经是：
+   * 「用户点这个按钮 = 想要大窗口看同一份内容」。
+   *
+   * 用户 2026-11-27 的原话：**「直接用 open 系统默认的工具就可以了，不要用我们的
+   * 浏览器了」**。所以「md 交给用户关联的编辑器、pdf 交给 Preview、html 交给默认
+   * 浏览器」是要的结果，不是副作用 —— 别拿旧的「md 会变成源码」当理由挡回去。
+   *
+   * 判据跟 `open_with_default` 那段注释（`src-tauri/src/main.rs`）本来就同一条：
+   * **用户点一个 pdf，期望的是「用我平时看 pdf 的那个程序」，不是「legion 再弹一个
+   * Edge 窗口」。** 这个按钮当初违反的就是这一条。
+   *
+   * ## ⚠️ 它不再记「已展示」
+   *
+   * `show_external()` 成功后会 `shown::set_shown(...)`；`openWithDefault` 是纯 IPC、
+   * 不经过 document 层 ⇒ 这条链在这里就断了。**这是有意的**：`legion_show` 无参读回
+   * 回答的是「legion 自己正在给你看什么」，而这里是把文件交给外部程序、legion 既
+   * 不拥有那个窗口也不知道它在显示什么。硬记进去会让那条读回说出一个 legion 根本没
+   * 在展示的文档。
    *
    * ⚠️ 不经过 `showDoc`：那条会把 pdf/md 算成「该进右栏」⇒ 点了什么都不发生。
    */
-  async function openInBrowser(): Promise<void> {
+  async function openWithSystem(): Promise<void> {
     if (!loadedPath) return;
     actionError = null;
     try {
-      await ipc.call("openInBrowser", { path: loadedPath });
+      await ipc.call("openWithDefault", { path: loadedPath });
     } catch (e) {
       actionError = t().docViewer.openFailed(errText(e));
     }
@@ -268,12 +286,12 @@
       <Button
         size="icon-sm"
         variant="ghost"
-        data-testid="doc-app-open-in-browser"
-        aria-label={t().dock.docApp.openInBrowser}
-        title={t().dock.docApp.openInBrowser}
-        onclick={openInBrowser}
+        data-testid="doc-app-open-with-default"
+        aria-label={t().dock.docApp.openWithDefault}
+        title={t().dock.docApp.openWithDefault}
+        onclick={openWithSystem}
       >
-        <ExternalLink class="size-4" />
+        <AppWindow class="size-4" />
       </Button>
       <Button
         size="icon-sm"
@@ -477,18 +495,31 @@
      * 那件事的唯一旋钮。横向从 `--sp-3` 提到 `--sp-4`（12 → 16）是 2026-11-27 用户
      * 验收时定的：纸宽放开之后，边距得稍宽一点才托得住阴影。
      *
-     * ## 数字怎么来的
+     * ## 数字怎么来的（2026-11-27 第二次验收后改成四边相等）
      *
-     * 口径抄 PDF 的 `.pages`（那边是 `20px 0 90px`，已在基线里）：上边跟它同档，
-     * 横向留够「阴影 18px + 一圈底色」都看得见又不浪费宽度的量，下边让滚到底时
-     * 纸的下边缘不贴栏底。
+     * 用户当时的原话：**「md 纸张上下边距比左右两边粗... 希望能一样」**。
      *
-     * ⚠️ **必须是 `var(--sp-N)`，不能写字面量**（`16px 12px 32px`）——
+     * 旧值是 `16 / 16 / 32`（上下不一致也不对称），而且 md / txt 外面还**各自叠加**了一份
+     * `margin: var(--sp-4) 0`（在 `MarkdownView` / `PlainTextView` 里）⇒ 实测纸到栏边
+     * 是 `32 / 16 / 48`，上下比左右粗一倍多。
+     *
+     * 现在：**四边同一个 token，且纸外距离只由这一处提供**。纸自己的 `margin` 已改成
+     * `0`（那本来就是第二份来源，只是它只管上下，所以没人注意）。
+     *
+     * 为什么选 `--sp-4`（16）而不是 `--sp-5`（24）：它是上一轮用户验收时定下的横向值
+     * ——「纸宽放开之后，边距得稍宽一点才托得住阴影」，而这个宽度已经够了。
+     * ⇒ **横向宽度不变，只把上下收到同一个值**，用户看到的纸宽不会变。
+     *
+     * ⚠️ 代价（已知）：滚到底时纸下沿离栏底从 md 48 / txt 32 收到 16。
+     * 如果哪天觉得贴得太近，改 `var(--sp-4) var(--sp-4) var(--sp-5)`（下边 24）——
+     * 但那就不再是「四边一样」了。
+     *
+     * ⚠️ **必须是 `var(--sp-N)`，不能写字面量**（`16px`）——
      * `check:tokens` 的间距闸门会报「0 → 1 多了 1 处」并红掉 frontend 四闸门。
      * 第一版就是写死的 20/14/60，CI 上真红了一次（本地没设 `GATES_BLOCKING=1`，
      * 看到的只是报告模式，那是假绿）。
      *
-     * ⚠️ 代价：默认 620 右栏下 md 内容宽减掉这 32px。换来的是一张**看得出是纸**的东西。
+     * ⚠️ 代价：默认 620 右栏下 md 内容宽减掉这 32px（左右各 16）。换来的是一张**看得出是纸**的东西。
      *
      * ## ⚠️ 它管不到 PDF，这是对的，别去「修平」
      *
@@ -500,7 +531,7 @@
      *
      * ⇒ md / txt / image / html 四档在这里拿边，PDF 自己那套不动。
      */
-    padding: var(--sp-4) var(--sp-4) var(--sp-6);
+    padding: var(--sp-4);
   }
 
   .msg {
