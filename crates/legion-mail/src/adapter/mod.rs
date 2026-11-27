@@ -84,9 +84,11 @@
 //! 真 adapter 造不出来（你没法让微信恰好断网、恰好被拉黑）。
 
 mod fake;
+mod route;
 mod state;
 
 pub use fake::{fake_address, FakeAdapter};
+pub use route::{chief_inbox_owner, RouteError};
 pub use state::{poll_into, CursorState, PollError, PollReport};
 
 use std::fmt;
