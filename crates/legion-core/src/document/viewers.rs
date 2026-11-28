@@ -73,6 +73,12 @@ pub enum ViewerId {
     /// 跟 `.docx` 的 OOXML 是两种完全不同的容器，`docx-preview` 读不了。
     /// 老 `.doc` 继续落 `Unsupported` —— 那是**诚实的边界**，不是漏了。
     Docx,
+    /// PowerPoint（2026-11-28）—— `@aiden0z/pptx-renderer` 渲染成 DOM。
+    ///
+    /// ⚠️ **只认 `.pptx`，不认 `.ppt`**：后者是 OLE 复合二进制（PowerPoint 97-2003），
+    /// 跟 `.pptx` 的 OOXML 是两种容器，`pptx-renderer` 读不了。
+    /// `.ppsx`（放映版）/ `.pptm`（宏）也不在这里 —— 没验过就不能因为「看起来像」写进来。
+    Pptx,
     /// 图片 —— 浏览器天生会显示
     Image,
     /// 纯文本 —— `<pre>` 就够
@@ -93,6 +99,7 @@ impl ViewerId {
             Self::Markdown => "markdown",
             Self::Code => "code",
             Self::Docx => "docx",
+            Self::Pptx => "pptx",
             Self::Image => "image",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
@@ -112,6 +119,7 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::Markdown,
     ViewerId::Code,
     ViewerId::Docx,
+    ViewerId::Pptx,
     ViewerId::Image,
     ViewerId::PlainText,
     ViewerId::Unsupported,
@@ -201,6 +209,13 @@ const CODE_EXTS: &[&str] = &[
 /// 用户点开一份 `.doc` 得到一个空右栏，而不是一句「看不了」。
 const DOCX_EXTS: &[&str] = &[".docx"];
 
+/// PowerPoint 后缀 —— 走 [`ViewerId::Pptx`]（`@aiden0z/pptx-renderer` 在右栏渲染成 DOM）。
+///
+/// ⚠️ **只有 `.pptx`**。理由同 `DOCX_EXTS`：`.ppt` 是 OLE 复合二进制，
+/// `.ppsx` / `.pptm` / `.potx` 没验过。没验过的后缀不写进来 ——
+/// 写进来就是「点开得到空右栏」，而不是一句「看不了」。
+const PPTX_EXTS: &[&str] = &[".pptx"];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
@@ -255,6 +270,16 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
             // 右栏（能边看边聊）+ 不弹外部窗口
             mode: ShowMode::Embedded,
             // 我们自己的 viewer 页面只有 pdf / md；docx 走前端组件（同 code）
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        PPTX_EXTS,
+        ViewerSpec {
+            id: ViewerId::Pptx,
+            // 右栏（能边看边聊）+ 不弹外部窗口
+            mode: ShowMode::Embedded,
+            // 同 docx / code：走前端组件，不是「我们的 viewer 页面」
             renderer: Renderer::Browser,
         },
     ),
@@ -459,11 +484,19 @@ mod tests {
     /// 换成 `.doc` —— **老 Word 格式仍然看不了**，这条现在钉的是一个更值钱的边界：
     /// `.doc`（OLE 复合二进制）跟 `.docx`（OOXML）不是一回事，
     /// `docx-preview` 读不了它。哪天有人把 `.doc` 也塞进 `DOCX_EXTS`，这里会红。
+    ///
+    /// 同一天 `.pptx` 升到 `Pptx` 档，`.ppt` / `.ppsx` / `.pptm` / `.potx`
+    /// 一并钉在这里 —— 它们长得像，但没一个验过。
     #[test]
     fn unknown_falls_back_to_unsupported() {
         for p in [
             "/tmp/a.doc",
             "/tmp/a.docm",
+            "/tmp/a.ppt",
+            "/tmp/a.PPT",
+            "/tmp/a.ppsx",
+            "/tmp/a.pptm",
+            "/tmp/a.potx",
             "/tmp/a",
             "/tmp/a.xyz",
             "",
@@ -480,6 +513,19 @@ mod tests {
             let spec = resolve(p);
             assert_eq!(spec.id, ViewerId::Docx, "{p}");
             // 右栏渲染：agent 调 show 进来也得是 embedded，不然人看不到
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
+        }
+    }
+
+    /// PowerPoint 落 `pptx` 档，大小写无关。
+    ///
+    /// ⚠️ 别以为 `.pptx` 会被代码档抢走 —— `.xml` 在 `CODE_EXTS` 里，
+    /// 但 `.pptx` 不是 `.xml`，后缀匹配是 `ends_with` 整段比，不是包含。
+    #[test]
+    fn pptx_resolves_to_pptx() {
+        for p in ["/tmp/a.pptx", "/tmp/a.PPTX", "/tmp/带 空格/的 演示.pptx"] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Pptx, "{p}");
             assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
         }
     }

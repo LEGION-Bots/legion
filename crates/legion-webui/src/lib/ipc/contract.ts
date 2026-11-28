@@ -382,6 +382,7 @@ export const VIEWER_IDS = [
   "markdown",
   "code",
   "docx",
+  "pptx",
   "image",
   "plainText",
   "unsupported",

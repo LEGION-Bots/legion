@@ -49,6 +49,7 @@ import HtmlReportView from "$lib/components/HtmlReportView.svelte";
 import ImageView from "$lib/components/ImageView.svelte";
 import CodeView from "$lib/components/CodeView.svelte";
 import DocxView from "$lib/components/DocxView.svelte";
+import PptxView from "$lib/components/PptxView.svelte";
 import PlainTextView from "$lib/components/PlainTextView.svelte";
 import UnsupportedView from "$lib/components/UnsupportedView.svelte";
 
@@ -214,6 +215,29 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
      * `path` 要传下去：渲染失败时降级用的 `UnsupportedView` 靠它给
      * 「用系统程序打开」。`docked` 同理（外部窗口没有那个 IPC）。
      */
+    props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
+    ready: () => documentStore.bytes !== null,
+  },
+  /**
+   * ⭐ **PowerPoint**（2026-11-28，#1173）—— `@aiden0z/pptx-renderer` 渲染成 DOM。
+   *
+   * 跟 `docx` 一样只读、不读标注。跟 `pdf` 一样有「页」的概念，但区别在于
+   * pptx 的页是**容器自带**的（一个 slide 文件一页），不需要伪造分页。
+   *
+   * ⚠️ 库失败时会**静默少页**（登记 6 解析 4）或**把坏页渲染成白纸** ——
+   * 对账在 `PptxView` 里做，判据在 `pptx-audit.ts`。改之前先读那两个文件头。
+   */
+  pptx: {
+    component: PptxView,
+    load: async (path) => {
+      const bytes = await readBytes(path);
+      // ⚠️ 空文件在这里报：走到 zip 解析只会抛一个 JSZip 内部错误，
+      //    用户看到的是一串 zip 术语，而不是「这个文件是空的」。
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+      return { bytes };
+    },
+    // `path` / `docked` 都是降级用：整份读不出来时换成 `UnsupportedView`，
+    // 它靠 `path` 给「用系统程序打开」，`docked` 决定要不要给那个按钮
     props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
     ready: () => documentStore.bytes !== null,
   },

@@ -307,6 +307,18 @@ export const en: Messages = {
       segments > 1 ? `Saved to file (${segments} segments)` : "Saved to file",
     writeFailed: (why) => `Could not save: ${why}`,
     emptyFile: "The file came back empty (0 bytes)",
+    pptxMissing: (n, declared) =>
+      `${n} slide${n === 1 ? "" : "s"} could not be read (the file has ${declared})`,
+    pptxBroken: (pages) =>
+      pages.length === 1
+        ? `Slide ${pages[0]} could not be read`
+        : `Slides ${pages.join(", ")} could not be read`,
+    pptxEmpty: "None of the slides in this presentation could be read",
+    pptxSlideCount: (n) => `${n} slide${n === 1 ? "" : "s"} total`,
+    pptxAndMore: (total) => `, ${total} slides in all`,
+    pptxXmlBroken: "Malformed XML",
+    pptxNotZip:
+      "This is not a valid pptx (its zip structure could not be read — it may be truncated or misnamed)",
     /** Opened it in the side panel (#914) */
     openedInDock: "Opened in the side panel",
   },
