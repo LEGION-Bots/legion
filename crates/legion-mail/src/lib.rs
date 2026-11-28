@@ -105,7 +105,7 @@ pub use adapter::{
 pub use address::{Address, AddressError, Channel, Scope};
 pub use deliver::{
     mark_delivered, mark_delivered_at, mark_failed, mark_failed_at, pack, DeliverError,
-    DeliveryPack, DEFAULT_PACK_LIMIT, MAX_PACK_LIMIT,
+    DeliveryPack, RetryPolicy, DEFAULT_PACK_LIMIT, MAX_PACK_LIMIT,
 };
 pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, LocalRoster, OutboundError, OutboundPolicy, PolicyError};

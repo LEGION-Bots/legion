@@ -6,7 +6,7 @@
 
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
-use legion_mail::deliver::{mark_delivered, mark_failed, pack, DeliverError};
+use legion_mail::deliver::{mark_delivered, mark_failed, pack, DeliverError, RetryPolicy};
 use legion_mail::post::{post, NewMessage, NewRecipient};
 use legion_mail::read::{inbox, pending, pending_at, InboxQuery};
 use legion_mail::schema::migrate;
@@ -202,7 +202,10 @@ fn mark_empty_pack_is_a_noop() {
     let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
     assert!(p.is_empty());
     assert_eq!(mark_delivered(&db, &p).unwrap(), 0);
-    assert_eq!(mark_failed(&db, &p, "不该发生", 60).unwrap(), 0);
+    assert_eq!(
+        mark_failed(&db, &p, "不该发生", &RetryPolicy::default()).unwrap(),
+        0
+    );
 }
 
 // ─────────────────── mark_failed + 退避 ───────────────────
@@ -213,7 +216,10 @@ fn mark_failed_keeps_it_queued_and_sets_backoff() {
     let mid = one_msg(&db, "ade@legion.local");
 
     let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
-    assert_eq!(mark_failed(&db, &p, "宿主没接住", 60).unwrap(), 1);
+    assert_eq!(
+        mark_failed(&db, &p, "宿主没接住", &RetryPolicy::default()).unwrap(),
+        1
+    );
 
     let (state, attempts, pack_id, next_try, err) = row(&db, &mid, "ade@legion.local");
     assert_eq!(
@@ -246,7 +252,12 @@ fn attempts_counts_successes_too_and_clears_last_error() {
     let mid = one_msg(&db, "ade@legion.local");
 
     let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
-    mark_failed(&db, &p, "第一次没接住", 0).unwrap(); // 0 秒退避 = 可以立刻重试
+    // 0 秒退避 = 可以立刻重试
+    let no_wait = RetryPolicy {
+        base_secs: 0,
+        ..Default::default()
+    };
+    mark_failed(&db, &p, "第一次没接住", &no_wait).unwrap();
 
     let p2 = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
     assert_eq!(p2.len(), 1, "退避 0 秒后应该能立刻重挑");
@@ -271,7 +282,7 @@ fn mark_failed_after_delivered_is_claim_lost() {
     mark_delivered(&db, &p).unwrap();
 
     // 另一个泵报「失败」时，不能把已经投出去的信重新变成可重投 —— 那会重复投递。
-    match mark_failed(&db, &p, "另一个泵的失败", 60) {
+    match mark_failed(&db, &p, "另一个泵的失败", &RetryPolicy::default()) {
         Err(DeliverError::ClaimLost(_)) => {}
         other => panic!("已投出的信再报失败应当 ClaimLost，实际 {other:?}"),
     }
@@ -283,10 +294,220 @@ fn negative_retry_after_is_clamped_to_now() {
     one_msg(&db, "ade@legion.local");
     let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
     // 负数会让 next_try_at 落到过去 ⇒ 退避静默失效。夹到 0。
-    mark_failed(&db, &p, "负退避", -3600).unwrap();
+    let negative = RetryPolicy {
+        base_secs: -3600,
+        ..Default::default()
+    };
+    mark_failed(&db, &p, "负退避", &negative).unwrap();
     assert_eq!(
         pending(&db, &a("ade@legion.local"), 10).unwrap().len(),
         1,
         "负退避必须等价于「立刻可重试」，而不是写一个过去的时刻"
+    );
+}
+
+// ─────────────── 死信到顶要自己停下来（#1189） ───────────────
+
+/// 把这一行的 `attempts` 直接改成 `n`（造「已经失败过 n 次」这个现场）。
+///
+/// ⚠️ 为什么不走真实路径跑 20 轮：每一轮都要等退避，测试会变成
+///    「靠时钟骗自己」——要么很慢，要么 fake 一个时钟把退避绕开，
+///    而那样就验不到退避了。`attempts` 是记账字段，直接改它是**造现场**，
+///    被测的 `mark_failed` 仍然走完整的 SQL 与判定。
+fn set_attempts(db: &Db, mid: &str, addr: &str, n: i64) {
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_recipient SET attempts = ?1 WHERE message_id = ?2 AND addr = ?3",
+            params![n, mid, a(addr).key()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// 把这一行的 `state` / `next_try_at` 直接改成给定值（造「线上长什么样」这个现场）。
+///
+/// 用在 `failed_row_with_empty_next_try_is_still_not_picked` 里：那条测的不是
+/// 「我们怎么写这两列」（那是 `mark_failed` 的事），而是「`pending_at` 怎么读它们」。
+fn set_state_and_next_try(db: &Db, mid: &str, addr: &str, state: &str, next_try: &str) {
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_recipient SET state = ?1, next_try_at = ?2
+              WHERE message_id = ?3 AND addr = ?4",
+            params![state, next_try, mid, a(addr).key()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn failure_at_the_cap_turns_the_row_into_failed() {
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        ..Default::default()
+    };
+
+    // 已经失败过 2 次（attempts=2），这一次是第 3 次 ⇒ 到顶
+    set_attempts(&db, &mid, "ade@legion.local", 2);
+    let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
+    assert_eq!(p.len(), 1);
+    assert_eq!(mark_failed(&db, &p, "第 3 次还不行", &policy).unwrap(), 1);
+
+    let (state, attempts, _, next_try, err) = row(&db, &mid, "ade@legion.local");
+    assert_eq!(state, "failed", "到上限必须转 failed，不能继续 queued");
+    assert_eq!(attempts, 3);
+    assert!(
+        next_try.is_none(),
+        "放弃了就该是 NULL —— `Some(\"\")` 说明写成了空串；`Option` 骗不过去"
+    );
+    assert_eq!(err.as_deref(), Some("第 3 次还不行"), "放弃的原因要留着");
+}
+
+#[test]
+fn failure_just_below_the_cap_stays_queued() {
+    // ⚠️ 这条是上一条的反面：证明不是「每次失败都转 failed」。
+    //    少了它，把 `max_attempts` 写成 1 也能让上一条绿。
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        ..Default::default()
+    };
+
+    set_attempts(&db, &mid, "ade@legion.local", 1); // 这次是第 2 次
+    let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
+    assert_eq!(mark_failed(&db, &p, "第 2 次", &policy).unwrap(), 1);
+
+    let (state, attempts, _, next_try, _) = row(&db, &mid, "ade@legion.local");
+    assert_eq!(state, "queued", "没到上限就该继续重试");
+    assert_eq!(attempts, 2);
+    assert!(next_try.is_some(), "没到上限就必须排下一次");
+}
+
+#[test]
+fn failed_row_with_empty_next_try_is_still_not_picked() {
+    // ⚠️ 这条钉的是 `pending_at` 里 `state = 'queued'` **那一道守卫**。
+    //
+    //    空串的算术是真的：`'' <= now` 恒真（下面第二半实测它）。但挡住它的是
+    //    `state`，**不是 NULL** —— 别把「NULL vs 空串」挂在这条头上，那件事由
+    //    `failure_at_the_cap_turns_the_row_into_failed` 的 `next_try.is_none()` 钉。
+    //
+    //    分两半，互为对照：
+    //      第一半 state='failed' ⇒ 同样的空串也挑不出来（这是 state 守卫的回归闸：
+    //              哪天有人拿掉那行 WHERE，它就会红）
+    //      第二半 state='queued' ⇒ 同样的空串立刻挑得出来（证明「空串恒真」是真的，
+    //              也证明第一半的绿不是因为空串无害）
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+    let now = legion_mail::now();
+
+    // 第一半：failed + 空串 ⇒ 挑不出来
+    set_state_and_next_try(&db, &mid, "ade@legion.local", "failed", "");
+    assert!(
+        pending_at(&db, &a("ade@legion.local"), &now, 10)
+            .unwrap()
+            .is_empty(),
+        "failed 的行就算 next_try_at 是空串也不该被挑出来 —— 挡住它的是 state"
+    );
+
+    // 第二半（对照）：queued + 同样的空串 ⇒ 立刻可投
+    set_state_and_next_try(&db, &mid, "ade@legion.local", "queued", "");
+    assert_eq!(
+        pending_at(&db, &a("ade@legion.local"), &now, 10)
+            .unwrap()
+            .len(),
+        1,
+        "queued + 空串 ⇒ 立刻可投（`'' <= now` 恒真）—— 这就是 state 挡住的那个形状"
+    );
+}
+
+#[test]
+fn failed_row_is_never_picked_again() {
+    // 闭环：转成 failed 之后，泵再也挑不出来 —— 这就是「不再空转」本身。
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+    let policy = RetryPolicy {
+        max_attempts: 1,
+        ..Default::default()
+    };
+
+    let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
+    mark_failed(&db, &p, "一次就放弃", &policy).unwrap();
+    assert_eq!(row(&db, &mid, "ade@legion.local").0, "failed");
+
+    // 哪怕退避期早就过去了（10 天后），也不该再被挑出来。
+    //
+    // ⚠️ 这条钉的是 `pending_at` 里 `state = 'queued'` **那一道守卫**，
+    //    不是 `next_try_at` 的取值 —— state 排在 next_try_at 前面。
+    //    （2026-11-28 实测：把 `next_try` 改成 `Some("")` 后这条仍然绿。
+    //      别把「NULL vs 空串」挂在这条头上，那件事由
+    //      `failure_at_the_cap_turns_the_row_into_failed` 钉。）
+    let far = legion_mail::id::after(10 * 86_400);
+    assert!(
+        pending_at(&db, &a("ade@legion.local"), &far, 10)
+            .unwrap()
+            .is_empty(),
+        "failed 的行不能再进待投队列"
+    );
+}
+
+#[test]
+fn backoff_doubles_with_each_failure() {
+    let policy = RetryPolicy::default();
+    // 第 1 次失败就是 60 秒 —— 改指数退避不能把瞬时故障的恢复时间拖长。
+    assert_eq!(policy.delay_secs(1), 60);
+    assert_eq!(policy.delay_secs(2), 120);
+    assert_eq!(policy.delay_secs(3), 240);
+    assert_eq!(policy.delay_secs(4), 480);
+}
+
+#[test]
+fn backoff_stops_at_the_cap() {
+    let policy = RetryPolicy {
+        base_secs: 60,
+        cap_secs: 300,
+        max_attempts: 20,
+    };
+    // 60 → 120 → 240 → 300（到顶不再涨）
+    assert_eq!(policy.delay_secs(1), 60);
+    assert_eq!(policy.delay_secs(2), 120);
+    assert_eq!(policy.delay_secs(3), 240);
+    assert_eq!(policy.delay_secs(4), 300);
+    assert_eq!(policy.delay_secs(19), 300);
+    // 极端值不能溢出成负数（负数会让 next_try_at 落到过去 ⇒ 退避静默失效）
+    assert_eq!(policy.delay_secs(i64::MAX), 300);
+}
+
+#[test]
+fn next_try_at_follows_the_policy_curve() {
+    // ⚠️ 这条与 `backoff_doubles_with_each_failure` 的分工：
+    //    那条验算术，这条验「SQL 里真的用上了那个算术」。
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+
+    // ⚠️ 顺序不能反：`pack()` 把 `attempts` **快照**进 `PendingItem`，
+    //    `mark_failed` 用的是快照里的值。先 pack 再改库 ⇒ 它看到的还是 0，
+    //    这条就会按「第 1 次失败」去算 60 秒而假绿/假红。
+    set_attempts(&db, &mid, "ade@legion.local", 3); // 这次是第 4 次 ⇒ 480 秒
+    let p = pack(&db, &a("ade@legion.local"), &legion_mail::now(), 10).unwrap();
+    assert_eq!(p.items[0].attempts, 3, "快照里应该是 3");
+    mark_failed(&db, &p, "第 4 次", &RetryPolicy::default()).unwrap();
+
+    let at = |secs: i64| legion_mail::id::after(secs);
+    assert!(
+        pending_at(&db, &a("ade@legion.local"), &at(470), 10)
+            .unwrap()
+            .is_empty(),
+        "第 4 次失败该等 480 秒，470 秒时还没到点"
+    );
+    assert_eq!(
+        pending_at(&db, &a("ade@legion.local"), &at(490), 10)
+            .unwrap()
+            .len(),
+        1,
+        "480 秒过后必须能重新挑出来"
     );
 }

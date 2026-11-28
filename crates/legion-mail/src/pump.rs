@@ -43,7 +43,7 @@ use legion_core::db::Db;
 use crate::address::Address;
 use crate::deliver::{
     mark_delivered_at, mark_failed_at, pack, settle_silent, who_has_mail, DeliverError,
-    DeliveryPack, DEFAULT_PACK_LIMIT,
+    DeliveryPack, RetryPolicy, DEFAULT_PACK_LIMIT,
 };
 use crate::id::{epoch_now, rfc3339};
 use crate::retention::{BurnReport, RetentionConfig, Sweeper};
@@ -58,8 +58,11 @@ pub struct PumpConfig {
     pub cooldown_secs: i64,
     /// 一次最多带几封（见 [`DEFAULT_PACK_LIMIT`]）
     pub pack_limit: usize,
-    /// 交失败之后隔多久重试
-    pub retry_after_secs: i64,
+    /// 交失败之后怎么重试：退避曲线 + 到第几次放弃。
+    ///
+    /// ⚠️ 它管的是**一封具体失败的信**，不是整轮 tick ——
+    /// 同一个包里有的刚失败一次、有的已经失败二十次，各走各的曲线。
+    pub retry: RetryPolicy,
     /// 保留期（到期焚正文）—— **缺省不焚**，见 [`crate::retention`]。
     pub retention: RetentionConfig,
 }
@@ -69,7 +72,7 @@ impl Default for PumpConfig {
         Self {
             cooldown_secs: 8,
             pack_limit: DEFAULT_PACK_LIMIT,
-            retry_after_secs: 60,
+            retry: RetryPolicy::default(),
             retention: RetentionConfig::default(),
         }
     }
@@ -274,7 +277,7 @@ impl Pump {
                 Err(reason) => {
                     // ⚠️ 必须先 mark_failed 再记报告：反过来会让人以为
                     //    「这次失败被记住了」，其实库里下一次 tick 会立刻重投。
-                    mark_failed_at(db, &p, now_secs, &reason, cfg.retry_after_secs)?;
+                    mark_failed_at(db, &p, now_secs, &reason, &cfg.retry)?;
                     report.failed.push(Failed {
                         who: who.clone(),
                         pack_id: p.pack_id,
