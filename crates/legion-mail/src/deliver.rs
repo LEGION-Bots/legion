@@ -470,9 +470,23 @@ fn mark_failed_tx(
         //    所以还能走到这里的行，它的 `attempts` 没有一次是「成功」。
         let failed_times = item.attempts + 1;
         let give_up = policy.gives_up_at(failed_times);
-        // 到顶：`NULL` 而不是空串。`pending_at` 的判据是
-        // `next_try_at IS NULL OR <= now` —— 空串永远 `<= now`，
-        // 会被当成「立刻可重试」，等于没放弃。
+        // 到顶：`NULL` 而不是空串。
+        //
+        // ⚠️ **它不是「唯一防线」，别这么读。** `pending_at` 的 WHERE 里
+        //    `state = 'queued'` 排在 `next_try_at` **前面** —— failed 的行不管
+        //    `next_try_at` 写什么（`NULL` / 空串 / 一年后）都挑不出来。
+        //    钉那道 state 守卫的是 `failed_row_is_never_picked_again` 与
+        //    `failed_row_with_empty_next_try_is_still_not_picked`。
+        //
+        //    写 `NULL` 是为了让「没有下一次」在**数据上**就是真的，而不是靠另一列
+        //    挡住 —— 纵深防御。真正会因为「写成空串」变红的是
+        //    `failure_at_the_cap_turns_the_row_into_failed` 里的
+        //    `assert!(next_try.is_none())`：`row()` 用 `Option<String>` 读，
+        //    空串读回来是 `Some("")` 而不是 `None`。
+        //
+        //    （2026-11-28 实测两次：把这里改成 `Some(String::new())` 后，
+        //      只有 `failure_at_the_cap_turns_the_row_into_failed` 红，
+        //      另外两条仍然绿。）
         let next_try = if give_up {
             None
         } else {

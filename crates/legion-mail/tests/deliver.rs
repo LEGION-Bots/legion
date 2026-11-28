@@ -325,6 +325,22 @@ fn set_attempts(db: &Db, mid: &str, addr: &str, n: i64) {
     .unwrap();
 }
 
+/// 把这一行的 `state` / `next_try_at` 直接改成给定值（造「线上长什么样」这个现场）。
+///
+/// 用在 `failed_row_with_empty_next_try_is_still_not_picked` 里：那条测的不是
+/// 「我们怎么写这两列」（那是 `mark_failed` 的事），而是「`pending_at` 怎么读它们」。
+fn set_state_and_next_try(db: &Db, mid: &str, addr: &str, state: &str, next_try: &str) {
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_recipient SET state = ?1, next_try_at = ?2
+              WHERE message_id = ?3 AND addr = ?4",
+            params![state, next_try, mid, a(addr).key()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn failure_at_the_cap_turns_the_row_into_failed() {
     let db = fresh();
@@ -345,7 +361,7 @@ fn failure_at_the_cap_turns_the_row_into_failed() {
     assert_eq!(attempts, 3);
     assert!(
         next_try.is_none(),
-        "放弃了就不该再排下一次 —— 留着 next_try_at 就是又一个心跳"
+        "放弃了就该是 NULL —— `Some(\"\")` 说明写成了空串；`Option` 骗不过去"
     );
     assert_eq!(err.as_deref(), Some("第 3 次还不行"), "放弃的原因要留着");
 }
@@ -372,6 +388,43 @@ fn failure_just_below_the_cap_stays_queued() {
 }
 
 #[test]
+fn failed_row_with_empty_next_try_is_still_not_picked() {
+    // ⚠️ 这条钉的是 `pending_at` 里 `state = 'queued'` **那一道守卫**。
+    //
+    //    空串的算术是真的：`'' <= now` 恒真（下面第二半实测它）。但挡住它的是
+    //    `state`，**不是 NULL** —— 别把「NULL vs 空串」挂在这条头上，那件事由
+    //    `failure_at_the_cap_turns_the_row_into_failed` 的 `next_try.is_none()` 钉。
+    //
+    //    分两半，互为对照：
+    //      第一半 state='failed' ⇒ 同样的空串也挑不出来（这是 state 守卫的回归闸：
+    //              哪天有人拿掉那行 WHERE，它就会红）
+    //      第二半 state='queued' ⇒ 同样的空串立刻挑得出来（证明「空串恒真」是真的，
+    //              也证明第一半的绿不是因为空串无害）
+    let db = fresh();
+    let mid = one_msg(&db, "ade@legion.local");
+    let now = legion_mail::now();
+
+    // 第一半：failed + 空串 ⇒ 挑不出来
+    set_state_and_next_try(&db, &mid, "ade@legion.local", "failed", "");
+    assert!(
+        pending_at(&db, &a("ade@legion.local"), &now, 10)
+            .unwrap()
+            .is_empty(),
+        "failed 的行就算 next_try_at 是空串也不该被挑出来 —— 挡住它的是 state"
+    );
+
+    // 第二半（对照）：queued + 同样的空串 ⇒ 立刻可投
+    set_state_and_next_try(&db, &mid, "ade@legion.local", "queued", "");
+    assert_eq!(
+        pending_at(&db, &a("ade@legion.local"), &now, 10)
+            .unwrap()
+            .len(),
+        1,
+        "queued + 空串 ⇒ 立刻可投（`'' <= now` 恒真）—— 这就是 state 挡住的那个形状"
+    );
+}
+
+#[test]
 fn failed_row_is_never_picked_again() {
     // 闭环：转成 failed 之后，泵再也挑不出来 —— 这就是「不再空转」本身。
     let db = fresh();
@@ -386,8 +439,12 @@ fn failed_row_is_never_picked_again() {
     assert_eq!(row(&db, &mid, "ade@legion.local").0, "failed");
 
     // 哪怕退避期早就过去了（10 天后），也不该再被挑出来。
-    // ⚠️ 如果 `next_try_at` 写成空串而不是 NULL，这条会红 —— 而线上就是
-    //    「failed 的行仍然每小时发一次心跳」那个形状。
+    //
+    // ⚠️ 这条钉的是 `pending_at` 里 `state = 'queued'` **那一道守卫**，
+    //    不是 `next_try_at` 的取值 —— state 排在 next_try_at 前面。
+    //    （2026-11-28 实测：把 `next_try` 改成 `Some("")` 后这条仍然绿。
+    //      别把「NULL vs 空串」挂在这条头上，那件事由
+    //      `failure_at_the_cap_turns_the_row_into_failed` 钉。）
     let far = legion_mail::id::after(10 * 86_400);
     assert!(
         pending_at(&db, &a("ade@legion.local"), &far, 10)
