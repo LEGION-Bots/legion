@@ -114,7 +114,7 @@ fn ensure_exists(path: &str) -> DocResult<()> {
 /// | 类型 | 走哪 | 为什么 |
 /// |---|---|---|
 /// | **PDF** | `mode: inline`（内置 viewer）+ 开副本 | 要**标注**：我们控制写入时机。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 md5 都不变，只在内存） |
-/// | **其余全部**（html / md / 图片 / 纯文本 / 未知） | `mode: embedded`（⭐ **右栏文档 app**） | 用户看的时候还要能聊天、能引句。<br>html 是真 Chromium 渲染（样式不漏），其余由前端按 `kind` 选组件 |
+/// | **其余全部**（html / md / 代码 / 图片 / 纯文本 / 未知） | `mode: embedded`（⭐ **右栏文档 app**） | 用户看的时候还要能聊天、能引句。<br>html 是真 Chromium 渲染（样式不漏），其余由前端按 `kind` 选组件 |
 ///
 /// ⚠️ 这张表是从 `viewers` 模块的 `mode` 列抄过来的 —— **真相在那边**，
 /// 这里只是让人不用跳文件就能看懂。改表时两边一起看。
@@ -360,14 +360,14 @@ pub fn show_external(original_path: &str) -> DocResult<ShowResult> {
 /// | 类型 | 走哪 | 为什么 |
 /// |---|---|---|
 /// | **PDF** | `Inline`（内置 viewer + pdf.js） | 要**标注**：我们控制写入时机，用户标完立刻落盘。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 mtime/md5 都不变，只在内存） |
-/// | **其余全部** | `Embedded`（右栏） | HTML 的价值就在样式，而右栏那个 iframe 就是真 Chromium 渲染，样式一样不少，还不把用户踢出 legion；md / 图片 / 纯文本由前端按 `kind` 选组件 |
+/// | **其余全部** | `Embedded`（右栏） | HTML 的价值就在样式，而右栏那个 iframe 就是真 Chromium 渲染，样式一样不少，还不把用户踢出 legion；md / 代码 / 图片 / 纯文本由前端按 `kind` 选组件 |
 /// | （无） | `External` | 没有类型走这条了 —— 留给 #914 ②「用户自己点按钮」那个入口 |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShowMode {
     /// 内置 viewer（能标注）
     Inline,
-    /// ⭐ **右栏的文档 app** —— **除 PDF 以外全走这条**（html / md / 图片 / 纯文本 / 看不了）：
+    /// ⭐ **右栏的文档 app** —— **除 PDF 以外全走这条**（html / md / 代码 / 图片 / 纯文本 / 看不了）：
     /// 不弹浏览器窗口，用户在当前窗口的右栏里看，选中一段可以直接引用进输入框。
     ///
     /// ⚠️ 跟 [`Self::Inline`] 的区别不是「嵌不嵌」而是**标注**：

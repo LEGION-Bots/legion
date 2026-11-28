@@ -47,6 +47,7 @@ import DocViewer from "$lib/components/DocViewer.svelte";
 import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
 import ImageView from "$lib/components/ImageView.svelte";
+import CodeView from "$lib/components/CodeView.svelte";
 import PlainTextView from "$lib/components/PlainTextView.svelte";
 import UnsupportedView from "$lib/components/UnsupportedView.svelte";
 
@@ -188,6 +189,22 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     component: PlainTextView,
     load: async (path) => ({ text: await readText(path) }),
     props: () => ({ text: documentStore.text ?? "" }),
+    ready: () => documentStore.text !== null,
+  },
+  /**
+   * ⭐ **源码 / 配置**（2026-11-28）—— 行号 + 语法着色 + 不折行。
+   *
+   * ⚠️ 跟 `plainText` 的实际区别只有两层，别合并：
+   * `plainText` 给**日志 / 纯文本**（该折行、没有行号 —— 日志折行才好读），
+   * `code` 给**按行组织的源码**（折行就毁了缩进与对齐，行号又比折行重要）。
+   *
+   * `path` 要传下去：语言由**后缀**算（`$lib/code/hljs` 的 `languageOfPath`），
+   * 组件不二次判 kind。
+   */
+  code: {
+    component: CodeView,
+    load: async (path) => ({ text: await readText(path) }),
+    props: (_docked, path) => ({ text: documentStore.text ?? "", path }),
     ready: () => documentStore.text !== null,
   },
   unsupported: {

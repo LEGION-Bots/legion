@@ -58,7 +58,15 @@ describe("viewer 注册表：前后端 id 对账（#918 第 2 步）", () => {
 
   it("前提：真从 Rust 里抽出了 id（不是空数组对空数组）", () => {
     const ids = rustViewerIds();
-    expect(ids.length).toBe(6);
+    /**
+     * ⚠️ 下界而不是写死数字（2026-11-28 改）。
+     *
+     * 原来这里是 `toBe(6)`。加 `code` 档时它红了 —— 红得对（它确实在提醒「契约变了」），
+     * 但它要守的是「**抽出来的不是空壳**」，不是「永远只有六档」。
+     * 真正的契约钉在下面那条 `VIEWER_IDS` 对比上（一个字面量不多不少），
+     * 所以这里写死数字只会变成「加一档就要改两处」的重复事实源。
+     */
+    expect(ids.length).toBeGreaterThanOrEqual(6);
     expect(ids).toContain("sandboxedHtml");
   });
 

@@ -194,51 +194,56 @@
    取值在 app.css 的 `--hl-*`（专用 token，不借用 --ok/--info，
    否则调 UI 语义色会意外改到代码配色）。
 
-   ⚠️ **为什么选择器是 `:is(.md-body, .md-doc)`**（2026-11-23，#910 发现 3）：
+   ⚠️ **为什么选择器是 `:is(.md-body, .md-doc, .code-view)`**（2026-11-23，#910 发现 3）：
       `.md-body` = 聊天气泡 / 我的待办（`MarkdownBody.svelte`）；
-      `.md-doc`  = 文档阅读器（`MarkdownView.svelte`，viewer 页）。
-      两个面用的是**同一个渲染函数**，着色当然也得是同一套 ——
+      `.md-doc`  = 文档阅读器（`MarkdownView.svelte`，viewer 页）；
+      `.code-view` = 代码视图（`CodeView.svelte`，看整份源码文件）。
+      三个面用的是**同一套 hljs class**，着色当然也得是同一套 ——
       再抄一份就是第二个真相源（而漂掉的表现是「文档里代码全是黑白的」，不报错）。
+
+      ⚠️ 代码视图**为什么不自带一份配色**：它跟 md 代码块是同一类东西，
+      同一段 Rust 在一块 md 里和在一份 `.rs` 文件里应该是同一个颜色 ——
+      用户会并排看（左栏聊天里的代码块 / 右栏打开的源码）。
    ══════════════════════════════════════════════════════════════ */
-:is(.md-body, .md-doc) .hljs-keyword,
-:is(.md-body, .md-doc) .hljs-selector-tag,
-:is(.md-body, .md-doc) .hljs-literal,
-:is(.md-body, .md-doc) .hljs-section,
-:is(.md-body, .md-doc) .hljs-doctag {
+:is(.md-body, .md-doc, .code-view) .hljs-keyword,
+:is(.md-body, .md-doc, .code-view) .hljs-selector-tag,
+:is(.md-body, .md-doc, .code-view) .hljs-literal,
+:is(.md-body, .md-doc, .code-view) .hljs-section,
+:is(.md-body, .md-doc, .code-view) .hljs-doctag {
   color: var(--hl-kw);
 }
 
-:is(.md-body, .md-doc) .hljs-string,
-:is(.md-body, .md-doc) .hljs-regexp,
-:is(.md-body, .md-doc) .hljs-addition,
-:is(.md-body, .md-doc) .hljs-attribute,
-:is(.md-body, .md-doc) .hljs-meta .hljs-string {
+:is(.md-body, .md-doc, .code-view) .hljs-string,
+:is(.md-body, .md-doc, .code-view) .hljs-regexp,
+:is(.md-body, .md-doc, .code-view) .hljs-addition,
+:is(.md-body, .md-doc, .code-view) .hljs-attribute,
+:is(.md-body, .md-doc, .code-view) .hljs-meta .hljs-string {
   color: var(--hl-str);
 }
 
-:is(.md-body, .md-doc) .hljs-number,
-:is(.md-body, .md-doc) .hljs-symbol,
-:is(.md-body, .md-doc) .hljs-bullet,
-:is(.md-body, .md-doc) .hljs-variable,
-:is(.md-body, .md-doc) .hljs-template-variable,
-:is(.md-body, .md-doc) .hljs-link,
-:is(.md-body, .md-doc) .hljs-selector-attr {
+:is(.md-body, .md-doc, .code-view) .hljs-number,
+:is(.md-body, .md-doc, .code-view) .hljs-symbol,
+:is(.md-body, .md-doc, .code-view) .hljs-bullet,
+:is(.md-body, .md-doc, .code-view) .hljs-variable,
+:is(.md-body, .md-doc, .code-view) .hljs-template-variable,
+:is(.md-body, .md-doc, .code-view) .hljs-link,
+:is(.md-body, .md-doc, .code-view) .hljs-selector-attr {
   color: var(--hl-num);
 }
 
-:is(.md-body, .md-doc) .hljs-title,
-:is(.md-body, .md-doc) .hljs-title.function_,
-:is(.md-body, .md-doc) .hljs-title.class_,
-:is(.md-body, .md-doc) .hljs-selector-id,
-:is(.md-body, .md-doc) .hljs-selector-class {
+:is(.md-body, .md-doc, .code-view) .hljs-title,
+:is(.md-body, .md-doc, .code-view) .hljs-title.function_,
+:is(.md-body, .md-doc, .code-view) .hljs-title.class_,
+:is(.md-body, .md-doc, .code-view) .hljs-selector-id,
+:is(.md-body, .md-doc, .code-view) .hljs-selector-class {
   color: var(--hl-fn);
 }
 
-:is(.md-body, .md-doc) .hljs-type,
-:is(.md-body, .md-doc) .hljs-built_in,
-:is(.md-body, .md-doc) .hljs-attr,
-:is(.md-body, .md-doc) .hljs-property,
-:is(.md-body, .md-doc) .hljs-params {
+:is(.md-body, .md-doc, .code-view) .hljs-type,
+:is(.md-body, .md-doc, .code-view) .hljs-built_in,
+:is(.md-body, .md-doc, .code-view) .hljs-attr,
+:is(.md-body, .md-doc, .code-view) .hljs-property,
+:is(.md-body, .md-doc, .code-view) .hljs-params {
   color: var(--hl-type);
 }
 
@@ -246,29 +251,29 @@
    ⚠️ 这两个（`tag` / `name`）漏了会让**整个 HTML 块看起来没高亮**
       （2026-10-26 实测发现：`<div class="x">` 全是正文色）。
       漏的原因是凭记忆补 class —— 正确的是**把各语言真正产出的 class 收集起来对差集**。 */
-:is(.md-body, .md-doc) .hljs-tag,
-:is(.md-body, .md-doc) .hljs-name {
+:is(.md-body, .md-doc, .code-view) .hljs-tag,
+:is(.md-body, .md-doc, .code-view) .hljs-name {
   color: var(--hl-kw);
 }
 
 /* bash 的 `$var` 变量替换 */
-:is(.md-body, .md-doc) .hljs-subst {
+:is(.md-body, .md-doc, .code-view) .hljs-subst {
   color: var(--hl-num);
 }
 
 /* bash 的 `$(cmd)` 命令替换 */
-:is(.md-body, .md-doc) .hljs-code {
+:is(.md-body, .md-doc, .code-view) .hljs-code {
   color: var(--hl-type);
 }
 
 /* 函数（部分语言单独用这个 class，不是 title.function_） */
-:is(.md-body, .md-doc) .hljs-function {
+:is(.md-body, .md-doc, .code-view) .hljs-function {
   color: var(--hl-fn);
 }
 
-:is(.md-body, .md-doc) .hljs-comment,
-:is(.md-body, .md-doc) .hljs-quote,
-:is(.md-body, .md-doc) .hljs-deletion {
+:is(.md-body, .md-doc, .code-view) .hljs-comment,
+:is(.md-body, .md-doc, .code-view) .hljs-quote,
+:is(.md-body, .md-doc, .code-view) .hljs-deletion {
   color: var(--hl-comment);
   font-style: italic;
 }
@@ -280,10 +285,10 @@
 /* ⚠️ `hljs-emphasis` / `hljs-strong` 只出现在 markdown 语言的块里（`*斜*` / `**粗**`），
    它们**不该被染色** —— 代码块里出现粗体已经是内容本身的语义，再叠一层颜色就是噪音。
    保留粗体，不保留斜体（等宽字体的斜体很难看）。 */
-:is(.md-body, .md-doc) .hljs-strong {
+:is(.md-body, .md-doc, .code-view) .hljs-strong {
   font-weight: 600;
 }
-:is(.md-body, .md-doc) .hljs-emphasis {
+:is(.md-body, .md-doc, .code-view) .hljs-emphasis {
   font-style: normal;
 }
 

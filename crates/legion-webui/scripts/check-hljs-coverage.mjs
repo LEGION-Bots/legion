@@ -30,6 +30,8 @@ import { fileURLToPath } from "node:url";
 import hljs from "highlight.js/lib/core";
 
 import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
 import css from "highlight.js/lib/languages/css";
 import diff from "highlight.js/lib/languages/diff";
 import go from "highlight.js/lib/languages/go";
@@ -49,7 +51,6 @@ import yaml from "highlight.js/lib/languages/yaml";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BUBBLE_CSS = join(ROOT, "src/lib/markdown/bubble.css");
-const RENDER_TS = join(ROOT, "src/lib/markdown/render-bubble.ts");
 
 /**
  * ⚠️ **故意不染色**的 class —— 保持正文色。
@@ -64,6 +65,8 @@ const INTENTIONALLY_PLAIN = new Set([
 
 const LANGS = {
   bash,
+  c,
+  cpp,
   css,
   diff,
   go,
@@ -85,6 +88,8 @@ const LANGS = {
 /** 每种语言一段**有代表性**的样本（要能触发该语言的主要 token 类型） */
 const SAMPLES = {
   bash: '#!/bin/bash\n# c\nfor f in *.txt; do echo "$f"; done\nx=42\nr=$(date)',
+  c: '#include <stdio.h>\nint main(void) { int x = 42; /* c */ return x; }',
+  cpp: '#include <vector>\nclass A { public: int f() { return 1; } };',
   css: ".a { color: #fff; margin: 0; }\n/* c */\n@media (min-width: 10px) {}",
   diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new",
   go: 'package main\nimport "fmt"\nfunc main() { var x int = 42 }',
@@ -148,6 +153,12 @@ const dead = [...defined]
   .sort();
 
 // 注册表 vs 实际 import（防止「加了语言忘了注册」）
+//
+// ⚠️ 2026-11-28：注册表从 `markdown/render-bubble.ts` 挪到了 `$lib/code/hljs.ts`
+//    （代码视图和 md 代码块要共用同一份）。这个路径**必须跟着走** ——
+//    不改的话下面的 `notRegistered` 会对一个已经不存在的注册表做比对，
+//    而表现是「检查通过」：它抽出来的是一个空集，跟谁都能对齐。
+const RENDER_TS = join(ROOT, "src/lib/code/hljs.ts");
 const renderSrc = readFileSync(RENDER_TS, "utf8");
 const registeredInSrc = new Set(
   [...renderSrc.matchAll(/\["(\w+)",\s*\w+\]/g)].map((m) => m[1]),
