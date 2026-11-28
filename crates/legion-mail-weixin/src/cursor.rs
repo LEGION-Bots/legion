@@ -10,8 +10,8 @@
 //!
 //! ```text
 //! 0a 09  08 00 18 f0 ad b3 87 a2 34         ← field 1：一个内嵌小消息（位置）
-//! 12 3a  37 38 66 65 38 61 36 61 ...        ← field 2：58 字节 ASCII —
-//!                                              "78fe8a6aa06e@im.bot:060000af56d7c5..."
+//! 12 3a  <58 字节 ASCII>                     ← field 2：58 字节 token（原文不录）
+//!                                              "xxxxxxxxxxxx@im.bot:060000..."
 //! ```
 //!
 //! ⇒ 「游标归邮局」= bot token 明文落进 SQLite。三条连带后果：
@@ -179,7 +179,7 @@ mod tests {
         let mut bytes = vec![
             0x0a, 0x09, 0x08, 0x00, 0x18, 0xf0, 0xad, 0xb3, 0x87, 0xa2, 0x34,
         ];
-        let token = b"deadbeefcafe@im.bot:060000af56d7c5b8117e140f682c3b3f6ac967";
+        let token = b"deadbeefcafe@im.bot:060000cccccccccccccccccccccccccccccccc";
         assert_eq!(token.len(), 58, "测试样本的长度必须跟实测一致");
         bytes.push(0x12);
         bytes.push(0x3a);

@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn debug_never_prints_the_token() {
-        let cfg = WeixinConfig::new("78fe8a6aa06e@im.bot:060000deadbeef");
+        let cfg = WeixinConfig::new("0123456789ab@im.bot:060000deadbeef");
         let printed = format!("{cfg:?}");
         assert!(
             !printed.contains("deadbeef"),

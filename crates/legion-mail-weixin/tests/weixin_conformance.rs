@@ -55,7 +55,7 @@ fn wire(message_id: i64, from: &str, text: &str) -> WireMessage {
         seq: Some(1),
         message_id: Some(message_id),
         from_user_id: from.to_string(),
-        to_user_id: "78fe8a6aa06e@im.bot".to_string(),
+        to_user_id: "0123456789ab@im.bot".to_string(),
         client_id: format!("mmassistant_bypmsg_inbox_deadbeef_118_{message_id}"),
         create_time_ms: 1_795_848_869_000,
         update_time_ms: None,
@@ -101,7 +101,7 @@ fn cursor_with_credential() -> String {
     let mut bytes = vec![
         0x0a, 0x09, 0x08, 0x00, 0x18, 0xf0, 0xad, 0xb3, 0x87, 0xa2, 0x34,
     ];
-    let token = b"78fe8a6aa06e@im.bot:060000af56d7c5b8117e140f682c3b3f6ac967";
+    let token = b"0123456789ab@im.bot:000000c0ffeec0ffeec0ffeec0ffeec0ffeec0";
     assert_eq!(token.len(), 58);
     bytes.push(0x12);
     bytes.push(0x3a);
