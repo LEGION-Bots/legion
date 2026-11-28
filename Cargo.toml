@@ -12,6 +12,19 @@ members = [
     #    依赖方向是 mail → core，**core 不认识 mail**。
     #    判据：`cargo test -p legion-mail` 能单跑（不起 legion、不开窗口）。
     "crates/legion-mail",
+
+    # legion-mail-weixin = 微信 iLink 通道的 adapter —— `MailAdapter` 的第一个
+    # **真**实现。⚠️ 它**故意**独立成一个 crate，不是拆太细：
+    #
+    #   · `legion-mail` 立过「零新增下载」的纪律，而这条通道要拖进 reqwest /
+    #     aes / md-5 / base64 / rand / thiserror 一整套，且跟主仓现有版本
+    #     **并行编两份**。
+    #   · 更要命的是 tokio：邮局的契约是纯同步的（`legion-core` 故意不引），
+    #     而 iLink 的传输是异步的。桥必须有，但桥不该建在邮局里 ——
+    #     跟 `legion-ides` 是同一个模式（同步契约在外，runtime 在里）。
+    #
+    #   依赖方向：weixin → mail，跟 ides → mail 同向。邮局不认识它。
+    "crates/legion-mail-weixin",
 ]
 
 [workspace.package]

@@ -1,0 +1,71 @@
+[package]
+name = "legion-mail-weixin"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+description = "微信 iLink 通道的 adapter —— `MailAdapter` 的第一个真实现"
+
+# ⚠️⚠️ 为什么这是一个**独立 crate**，而不是写进 `legion-mail`：
+#
+#   1. `legion-mail` 的 Cargo.toml 立过一条纪律叫「零新增下载」，两次专门
+#      在注释里点为 serde_json / uuid 开过口子。而这条通道要拖进来的东西
+#      远超那个量级：`wechat-ilink` 自带 reqwest 0.12 / aes 0.8 / md-5 0.10 /
+#      base64 0.22 / rand 0.10 / thiserror 2 —— 跟主仓现有版本**并行编两份**。
+#      塞进 `legion-mail` ⇒ 邮局本体背上一整套 HTTP + 加密栈。
+#
+#   2. 更要命的是 tokio。`adapter/mod.rs` 的 trait 文档第 366 行写死了
+#      这条判据：「纯同步 —— `legion-core` 故意不引 tokio，这个 crate 全是
+#      同步 rusqlite」。邮局的契约是同步的，而 iLink 的传输是异步的。
+#
+#      这个落差**已经有先例**，而且是同一个形状：`legion-ides` 的
+#      `AgentHost::run` 也是同步签名，而 ides-core 是异步的，它的解法是
+#      「这个 crate 自带一个 runtime 做桥」（见 legion-ides/Cargo.toml:28-30）。
+#      本 crate 完全照抄那个模式：同步契约在外，runtime 在里。
+#
+#   3. 依赖方向：weixin → mail（跟 ides → mail 同向）。邮局不认识任何
+#      具体 adapter，这条不许反过来。
+#
+#   判据仍然是 `cargo test -p legion-mail` 能单跑 —— 现在多一条等价判据：
+#   `cargo test -p legion-mail-weixin` 也能单跑，而且**不拖累上面那条**。
+[dependencies]
+legion-mail = { path = "../legion-mail" }
+
+# ⚠️ 版本钉到 0.6。下面这份行为依赖是**读过源码核实过的**
+#    （2026-11-28，源码 5080 行，`cargo test` 111 passed / 0 failed）：
+#
+#    ✅ 用它的 `protocol` 层：`ILinkClient` 是**无状态单次请求** ——
+#       `get_updates(&self, base_url, token, cursor)` 游标是入参，
+#       一次往返、不自己记。跟 `MailAdapter::poll(&Cursor)` 同一个形状。
+#    ✅ `api_post` 同时查 `errcode` 和 `ret`（两个字段都当错误码）——
+#       这正是我们实测到的「服务端用 200 表达认证失败」那个坑的正解。
+#    ✅ `is_session_expired()` 直接认 `errcode: -14`。
+#    ✅ `X-WECHAT-UIN` 每请求随机生成（Python 那份源码用固定值，是错的）。
+#
+#    ❌ **不用**它的 `bot::WechatIlinkClient`：`bot.rs:767` 拿到
+#       `get_updates_buf` 就立刻推进内层游标，而我们的契约要求
+#       「`next_cursor` 返回后还没生效，邮局落库成功才写库，中途崩了要能重拉」。
+#       缝起来就是静默丢信：库里游标没动、它内部已经跑到前面了，日志全绿。
+wechat-ilink = "0.6"
+
+# ⚠️ 只开 `rt-multi-thread` + `time`。**不引 `macros`** —— 这个 crate 里
+#    没有 `#[tokio::main]` / `#[tokio::test]` 的需求（测试用同步写法，
+#    跟 `MailAdapter` 的同步契约一致）。
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+# 游标脱敏要 base64 编解码（`get_updates_buf` 是 base64 包着的 protobuf）。
+# 0.22 —— 跟 `wechat-ilink` 同一版，不额外拉一份。
+base64 = "0.22"
+
+# `InboundItem.raw` 要装原样 JSON（上游原始结构，排障用）。
+serde_json = "1"
+
+# 脱敏退化、被吞的超时、非文本消息被跳过 —— 这三类都必须留痕。
+tracing = "0.1"
+
+[dev-dependencies]
+# 内存库底座：验证「adapter → poll_into → 库」这条完整链路，而不是只测 adapter 自己。
+# 同一个 path 不会拉两份。
+legion-core = { path = "../legion-core" }

@@ -1,0 +1,702 @@
+//! 微信 iLink 通道 —— [`MailAdapter`] 的第一个**真**实现。
+//!
+//! 在这之前全仓只有一个 `FakeAdapter`。而「一个由契约作者写的 Fake 必然通过」
+//! —— 那证明的是契约自洽，不是契约够用。这个 crate 是第一个拿外部世界
+//! 来撞契约的东西。
+//!
+//! # 它是什么、不是什么
+//!
+//! ```text
+//!   微信服务端
+//!       │  HTTP 长轮询（实测：有消息 0.3s 秒回 / 没消息 18.2s 自己返回）
+//!       ▼
+//!   wechat-ilink::protocol::ILinkClient    ← 第三方，会讲协议（无状态单次请求）
+//!       │  GetUpdatesResponse { ret, errcode, msgs, get_updates_buf, .. }
+//!       ▼
+//!   WeixinAdapter（本文件）                 ← 会翻译：错误分类 / 抽文本 / 拼地址 /
+//!       │                                     去重 / 剥凭据 / 给游标
+//!       ▼
+//!   MailAdapter::poll → PollBatch          ← 邮局的语言
+//! ```
+//!
+//! **client 在内层，不在外层之上**：不是 client 转发给 adapter，而是 adapter
+//! 内部调用 client。`ILinkClient` 只会说协议，一个 `InboundItem` 都不认识。
+//!
+//! # 同步契约 × 异步传输（这个 crate 存在的主要理由）
+//!
+//! `MailAdapter` 是**纯同步**的（`legion-core` 故意不引 tokio），而 iLink 是
+//! 异步 HTTP。解法照抄 `legion-ides` 同一个模式：**自带一个 runtime 做桥**
+//! （见 `legion-ides/Cargo.toml:28-30`）。桥放在 [`ILinkTransport`] 里，
+//! 不放在 `WeixinAdapter` 里 —— 那样测试就能换成假传输，不用真起 HTTP。
+//!
+//! ⚠️ 代价必须说清楚：`poll()` 会**阻塞最长约 45 秒**（服务端实测 18.2 秒
+//!    一轮，SDK 内层超时 45 秒）。调用它的 tick 循环在这期间做不了别的事。
+//!    这不是疏漏 —— 契约就是同步的，要改得先改契约。
+//!
+//! # 实测出来的六条硬约束（2026-11-28，真 token / 真消息）
+//!
+//! | # | 事实 | 落在哪 |
+//! |---|---|---|
+//! | 1 | 认证失败是 **HTTP 200** + `errcode:-14`，`raise_for_status` 不触发 | [`ILinkTransport`] 靠 SDK 的 `api_post`（它同时查 `errcode`/`ret`），[`WeixinAdapter::classify`] 认 `-14` |
+//! | 2 | 两个端点两种成功字段：qrcode 用 `ret`、getupdates/sendmessage 用 `errcode` | SDK 已处理；本文件不自己解 JSON |
+//! | 3 | 长轮询**有消息 0.3s 秒回，没消息 18.2s 自己返回**（4+2 个样本 18.2±0.1s） | [`SUSPICIOUS_ELAPSED`] |
+//! | 4 | 游标是**纯 cursor 不是 pop**，给旧游标能重放 ⇒ 服务端无 ack，重试安全 | `poll` 的重拉语义 |
+//! | 5 | `get_updates_buf` 里**原样嵌着 bot token**（base64 包 protobuf） | [`cursor::scrub`] |
+//! | 6 | 损坏的游标**静默退化成一次正常空轮询**（`200` + 18.2s + 0 条） | `poll` 的脱敏自检 |
+//!
+//! # 已知的 fail-open（写在明处，不是漏了）
+//!
+//! `wechat-ilink` 的 `get_updates` 在**内层 45 秒超时时返回 `Ok(空批次)`**
+//! （`protocol.rs:216-220`）。也就是说「网断了」会长得跟「今天没人找我」一样。
+//! 本文件用**耗时**把这格补回来：空批次但耗时 ≥ [`SUSPICIOUS_ELAPSED`]
+//! ⇒ 判 `Retryable` 而不是「没消息」。这是启发式，不是硬判据 ——
+//! 它只能分开「18 秒的正常空轮询」和「45 秒的超时」，分不开「服务端某天
+//! 真的 hold 了 40 秒」。
+
+mod config;
+mod cursor;
+mod translate;
+
+pub use config::{WeixinConfig, DEFAULT_BASE_URL, TOKEN_FILE_NAME};
+pub use cursor::{contains_credential, scrub};
+pub use translate::WEIXIN_DOMAIN;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use legion_mail::adapter::{
+    AdapterError, AdapterStatus, Cursor, InboundItem, MailAdapter, Need, OutboundItem, PollBatch,
+    SendReceipt,
+};
+use legion_mail::{Address, Channel};
+use serde_json::Value;
+use wechat_ilink::protocol::{build_text_message_with_client_id, GetUpdatesResponse, ILinkClient};
+use wechat_ilink::WechatIlinkError;
+
+/// 一次 `poll` 里最多收多少条。
+///
+/// **定得很大是有意的**：截断的代价是丢信（契约要求「给的是这一批末尾的位置」，
+/// 而上游只给一个 `get_updates_buf`，截断后拿不到「第 N 条之后」的位置）。
+/// iLink 是私聊通道，一次真给上万条说明游标坏了 —— 那时候该看日志，
+/// 而不是静默截断。
+const MAX_ITEMS_PER_BATCH: usize = 10_000;
+
+/// 空批次 + 耗时超过这个值 ⇒ 判可疑，报 `Retryable`。
+///
+/// 依据：正常空轮询实测 18.2 秒（4+2 个样本，18.17–18.30），SDK 内层超时 45 秒。
+/// 取 40 秒留了 2 倍余量，又不至于把 45 秒的超时放过去。
+const SUSPICIOUS_ELAPSED: Duration = Duration::from_secs(40);
+
+/// `context_token` 缓存的容量上限。
+///
+/// 只活在内存里（不落库 —— 凭据级的东西不进 SQLite）。超出就整体清空重攒，
+/// 比实现 LRU 简单，代价是极偶发地「要多收一条消息才能回复某人」。
+const CONTEXT_CACHE_CAP: usize = 256;
+
+// ─────────────────────── 传输层（可替换） ───────────────────────
+
+/// adapter 需要的那两项传输能力。
+///
+/// 抽这一层不是为了「可测试」这个泛泛的理由，是因为一个具体的教训：
+/// **`FakeAdapter` 只证明契约自洽，不证明契约够用。** 而如果把 adapter 直接
+/// 焊死在 `ILinkClient` 上，那 adapter 自己的逻辑（错误分类、游标剥离、
+/// 去重、截断）就只能靠真网测 —— 而那些分支里有几条（超时被吞、4xx、
+/// 限流）在真网上**造不出来**。
+///
+/// ⚠️ 但它仍然只是**更靠近真实现的假货**，不是真实现。真实现那半由
+///    `wechat-ilink` 自己的 111 条测试 + 2026-11-28 的实测覆盖。
+pub trait Transport: Send {
+    fn get_updates(
+        &self,
+        base_url: &str,
+        token: &str,
+        cursor: &str,
+    ) -> Result<GetUpdatesResponse, WechatIlinkError>;
+
+    fn send_message(
+        &self,
+        base_url: &str,
+        token: &str,
+        msg: &Value,
+    ) -> Result<Value, WechatIlinkError>;
+}
+
+/// 真传输：`wechat-ilink` 的 `protocol::ILinkClient` + 一个自带 runtime。
+///
+/// ⚠️ **只用它的 `protocol` 层**（无状态单次请求），不用 `bot::WechatIlinkClient`。
+///    后者的 `bot.rs:767` 拿到 `get_updates_buf` 就立刻推进内层游标，而契约要求
+///    「`next_cursor` 返回后还没生效，邮局落库成功才写库，中途崩了要能重拉」。
+///    缝起来就是静默丢信：库里游标没动、它内部已经跑到前面了，日志全绿。
+pub struct ILinkTransport {
+    rt: tokio::runtime::Runtime,
+    client: ILinkClient,
+}
+
+impl ILinkTransport {
+    pub fn new() -> Result<Self, AdapterError> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("legion-mail-weixin")
+            .build()
+            .map_err(|e| AdapterError::Fatal {
+                detail: format!("建 tokio runtime 失败：{e}"),
+            })?;
+        Ok(Self {
+            rt,
+            client: ILinkClient::new(),
+        })
+    }
+}
+
+impl Transport for ILinkTransport {
+    fn get_updates(
+        &self,
+        base_url: &str,
+        token: &str,
+        cursor: &str,
+    ) -> Result<GetUpdatesResponse, WechatIlinkError> {
+        self.rt
+            .block_on(self.client.get_updates(base_url, token, cursor))
+    }
+
+    fn send_message(
+        &self,
+        base_url: &str,
+        token: &str,
+        msg: &Value,
+    ) -> Result<Value, WechatIlinkError> {
+        self.rt
+            .block_on(self.client.send_message(base_url, token, msg))
+    }
+}
+
+// ─────────────────────── 健康 ───────────────────────
+
+/// adapter 自己对自己健康的判断。**只在 `poll`/`send` 之后更新** ——
+/// `status()` 不许发起网络请求（它是被高频调用的状态查询）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Health {
+    /// 从没成功过、也没有确定的坏消息。
+    Untested,
+    Ready,
+    NeedLogin {
+        detail: String,
+    },
+    NeedReauth {
+        detail: String,
+    },
+    Broken {
+        detail: String,
+    },
+}
+
+impl Health {
+    fn detail(&self) -> &str {
+        match self {
+            Health::Untested => "尚未成功拉取过（配置看起来齐全）",
+            Health::Ready => "已连上",
+            Health::NeedLogin { detail }
+            | Health::NeedReauth { detail }
+            | Health::Broken { detail } => detail,
+        }
+    }
+}
+
+// ─────────────────────── adapter ───────────────────────
+
+pub struct WeixinAdapter {
+    transport: Box<dyn Transport>,
+    cfg: WeixinConfig,
+    health: Health,
+    /// 「空批次但耗时超过这个值 ⇒ 判可疑」的阈值。
+    ///
+    /// 生产恒为 [`SUSPICIOUS_ELAPSED`]（40s）。**可写不是因为可配，是因为**
+    /// 那个分支（SDK 把 45s 超时吞成空批次）在测试里没法真等 40 秒 ——
+    /// 不可测的分支等于没有分支。
+    suspicious_elapsed: Duration,
+    /// `OutboundItem.message_id` → 已经发成功的那张回执。
+    ///
+    /// ⚠️ **进程内**。重启就空 —— 契约要求的是「重投不重发」，而重投发生在
+    /// 同一个进程的泵里（落库成功、推队列失败那种窗口）。跨进程去重由
+    /// 邮局自己的 `mail_message` 状态机负责，不是 adapter 的责任。
+    sent: HashMap<String, SendReceipt>,
+    /// `from_user_id` → 最近一条消息的 `context_token`。出站要用它
+    /// （官方文档：回复必须回传）。实测裸发也能到，所以是「有就带」。
+    context: HashMap<String, String>,
+}
+
+impl WeixinAdapter {
+    /// 生产构造：真的会连网。
+    pub fn new(cfg: WeixinConfig) -> Result<Self, AdapterError> {
+        let transport = ILinkTransport::new()?;
+        Ok(Self::with_transport(cfg, Box::new(transport)))
+    }
+
+    /// 注入传输（测试注入点）。
+    ///
+    /// ⚠️ 装配层**不该**用它 —— 那是测试和「将来接别的传输」用的口子。
+    pub fn with_transport(cfg: WeixinConfig, transport: Box<dyn Transport>) -> Self {
+        // token 空 = 没登录过。这是**状态**不是失败（扫码是人在环的常态）。
+        let health = if cfg.token.trim().is_empty() {
+            Health::NeedLogin {
+                detail: format!(
+                    "没有 bot token —— 需要扫码登录后写进 {}",
+                    config::TOKEN_FILE_NAME
+                ),
+            }
+        } else if cfg.base_url.trim().is_empty() {
+            // 契约里 `Need::Config` 的场景：改配置，不是重试能好的。
+            // 走 `Retryable` 会变成「一直重试、永远失败、日志全是网络错」。
+            Health::Broken {
+                detail: "base_url 是空的 —— 先修配置，重试无用".to_string(),
+            }
+        } else {
+            Health::Untested
+        };
+        Self {
+            transport,
+            cfg,
+            health,
+            suspicious_elapsed: SUSPICIOUS_ELAPSED,
+            sent: HashMap::new(),
+            context: HashMap::new(),
+        }
+    }
+
+    /// 只给测试用：把「超时被吞」的阈值调小，好让那条分支能在毫秒里跑到。
+    #[doc(hidden)]
+    pub fn with_suspicious_elapsed(mut self, d: Duration) -> Self {
+        self.suspicious_elapsed = d;
+        self
+    }
+
+    /// 现在缓存了几个发信人的 `context_token`（诊断用）。
+    pub fn known_contexts(&self) -> usize {
+        self.context.len()
+    }
+
+    fn reject_if_not_ready(&self) -> Option<AdapterError> {
+        match &self.health {
+            Health::NeedLogin { .. } => Some(AdapterError::NotReady { need: Need::Login }),
+            Health::NeedReauth { .. } => Some(AdapterError::NotReady { need: Need::Reauth }),
+            Health::Broken { .. } => Some(AdapterError::NotReady { need: Need::Config }),
+            Health::Untested | Health::Ready => None,
+        }
+    }
+
+    /// 上游错误 → (健康判断, 契约错误)。`None` = 健康状态不动。
+    ///
+    /// 三态的判据来自实测，不是猜：
+    /// - `-14`（session timeout）= **要人重新授权**，不是网络抖动。
+    ///   实测它带着 `HTTP 200` 回来 —— 靠 HTTP 状态码永远看不见它。
+    /// - `-2`（rate limit）= 上游自己说「等 90 秒」，可重试，且不是坏了。
+    /// - 其余 ⇒ 看 http_status：4xx 是参数/权限（重试无用），其余可重试。
+    fn classify(e: &WechatIlinkError) -> (Option<Health>, AdapterError) {
+        if e.is_session_expired() {
+            let detail = format!("bot token 已失效（errcode -14）：{e} —— 需要重新扫码");
+            return (
+                Some(Health::NeedReauth {
+                    detail: detail.clone(),
+                }),
+                AdapterError::NotReady { need: Need::Reauth },
+            );
+        }
+        if e.is_rate_limited() {
+            return (
+                None,
+                AdapterError::Retryable {
+                    detail: format!("被 iLink 限流：{e}"),
+                },
+            );
+        }
+        match e {
+            WechatIlinkError::Api { http_status, .. } if (400..500).contains(http_status) => (
+                None,
+                AdapterError::Fatal {
+                    detail: format!("上游拒收（不再重试）：{e}"),
+                },
+            ),
+            _ => (
+                None,
+                AdapterError::Retryable {
+                    detail: e.to_string(),
+                },
+            ),
+        }
+    }
+}
+
+impl MailAdapter for WeixinAdapter {
+    fn channel(&self) -> Channel {
+        // ⚠️ 走 `Channel::WEIXIN` 常量而不是字面量 —— 地址空间的判据在邮局
+        //    那边（`address.rs:76`），adapter 只引用不重定义。
+        Channel::Local(Channel::WEIXIN.to_string())
+    }
+
+    fn status(&mut self) -> AdapterStatus {
+        let detail = self.health.detail().to_string();
+        match &self.health {
+            Health::Ready | Health::Untested => AdapterStatus::ready(detail),
+            Health::NeedLogin { .. } => AdapterStatus::blocked(Need::Login, detail),
+            Health::NeedReauth { .. } => AdapterStatus::blocked(Need::Reauth, detail),
+            Health::Broken { .. } => AdapterStatus::blocked(Need::Config, detail),
+        }
+    }
+
+    fn poll(&mut self, cursor: &Cursor) -> Result<PollBatch, AdapterError> {
+        // ① 未就绪就不发请求。`poll_into` 也会先问 status()，这是双保险的一半。
+        if let Some(err) = self.reject_if_not_ready() {
+            return Err(err);
+        }
+
+        // ② 拉。内层超时 45s；正常空轮询 18.2s 自己返回。
+        let started = Instant::now();
+        let resp = self
+            .transport
+            .get_updates(&self.cfg.base_url, &self.cfg.token, cursor.as_str());
+        let elapsed = started.elapsed();
+
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                if let (Some(health), err) = Self::classify(&e) {
+                    self.health = health;
+                    return Err(err);
+                }
+                // 限流 / 4xx / 网络：健康状态不动，但错误照样上报
+                return Err(Self::classify(&e).1);
+            }
+        };
+
+        // ③ **补 SDK 的 fail-open**：它把 45 秒超时吞成了 `Ok(空批次)`。
+        //    「拉超时」和「没人找我」在库和日志里必须不同形。
+        if resp.msgs.is_empty() && elapsed >= self.suspicious_elapsed {
+            return Err(AdapterError::Retryable {
+                detail: format!(
+                    "getupdates 空返回但耗时 {:.1}s（≥{}s）—— 判为超时被吞，不是「没消息」",
+                    elapsed.as_secs_f64(),
+                    self.suspicious_elapsed.as_secs()
+                ),
+            });
+        }
+        self.health = Health::Ready;
+
+        // ④ 顺带攒 context_token（出站要用）。**不进 raw、不进库。**
+        for m in &resp.msgs {
+            if m.context_token.is_empty() || m.from_user_id.is_empty() {
+                continue;
+            }
+            if self.context.len() >= CONTEXT_CACHE_CAP {
+                tracing::warn!(
+                    target: "legion_mail_weixin",
+                    cap = CONTEXT_CACHE_CAP,
+                    "context_token 缓存满了 —— 整体清空重攒（旧的那批回复时会缺上下文）"
+                );
+                self.context.clear();
+            }
+            self.context
+                .insert(m.from_user_id.clone(), m.context_token.clone());
+        }
+
+        // ⑤ 翻译。非文本 / 没发信人 / 没幂等键的会被跳过（各自留了 warn）。
+        let mut items: Vec<InboundItem> = resp.msgs.iter().filter_map(translate::inbound).collect();
+
+        // ⑥ 截断（见 MAX_ITEMS_PER_BATCH：这条路径正常不走）。
+        if items.len() > MAX_ITEMS_PER_BATCH {
+            let dropped = items.len() - MAX_ITEMS_PER_BATCH;
+            tracing::warn!(
+                target: "legion_mail_weixin",
+                dropped,
+                "一批超过上限，截断 —— 有 {dropped} 条会被游标跳过（不是静默，是明确报出来的丢）"
+            );
+            items.truncate(MAX_ITEMS_PER_BATCH);
+        }
+
+        // ⑦ 游标。三条不许动的规矩：
+        //  a. **上游没给就别动** —— 空串意味着「位置没变」，写进去等于把游标清零。
+        //  b. **绝不返回空游标**（除非本来就是空的）—— 服务端对空游标的解释
+        //     实测自相矛盾（两次观测打架），不赌。
+        //  c. **剥掉凭据段** —— 它会原样落进 `mail_adapter_state.cursor`。
+        let raw_next = if resp.get_updates_buf.is_empty() {
+            cursor.as_str().to_string()
+        } else {
+            resp.get_updates_buf.clone()
+        };
+        let clean = scrub(&raw_next);
+
+        // ⑧ 自检：剥完还带凭据 ⇒ scrub 退化了（形状变了）。留痕但不拦。
+        if contains_credential(&clean) {
+            tracing::warn!(
+                target: "legion_mail_weixin",
+                "游标脱敏退化：这条游标里仍含 `@im.bot` 凭据段，它会被写进 \
+                 mail_adapter_state。不是故障，但库文件从此是凭据级资产。"
+            );
+        }
+
+        Ok(PollBatch {
+            items,
+            next_cursor: Cursor::new(clean),
+        })
+    }
+
+    fn send(&mut self, item: &OutboundItem) -> Result<SendReceipt, AdapterError> {
+        // ① 未就绪 ⇒ 自己拒。**不能返回「成功」** —— 那会让状态机记成已投递。
+        if let Some(err) = self.reject_if_not_ready() {
+            return Err(err);
+        }
+
+        // ② 幂等：同一个 `message_id` 只真发一次（conformance 第 8 条）。
+        if let Some(receipt) = self.sent.get(&item.message_id) {
+            return Ok(receipt.clone());
+        }
+        if item.message_id.trim().is_empty() {
+            // conformance 第 11 条：空串算错。没有幂等键就不该发。
+            return Err(AdapterError::Fatal {
+                detail: "OutboundItem.message_id 是空的 —— 没有幂等键，拒绝发送".to_string(),
+            });
+        }
+
+        // ③ 地址 → 上游 user_id。
+        let Some(user_id) = upstream_user_id(&item.to) else {
+            return Err(AdapterError::Fatal {
+                detail: format!(
+                    "收件人 {} 不在 weixin.local 通道上 —— 这个 adapter 只发微信",
+                    item.to
+                ),
+            });
+        };
+        let user_id = user_id.to_string();
+
+        // ④ context_token：有就带（官方要求），没有也发（实测裸发能到）但留痕。
+        let context = self.context.get(&user_id).cloned().unwrap_or_default();
+        if context.is_empty() {
+            tracing::warn!(
+                target: "legion_mail_weixin",
+                user_id,
+                "没有这个人的 context_token（还没收到过他的消息）—— 裸发。\
+                 实测能到，但官方文档要求回传，这条可能在某天后失效。"
+            );
+        }
+
+        // ⑤ 发。`client_id` 用我们自己的幂等键 —— 实测服务端不做 client_id 去重，
+        //    所以不能指望它，但带上无害（万一以后认了）。
+        let msg =
+            build_text_message_with_client_id(&user_id, &context, &item.text, &item.message_id);
+        let resp = match self
+            .transport
+            .send_message(&self.cfg.base_url, &self.cfg.token, &msg)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if let (Some(health), err) = Self::classify(&e) {
+                    self.health = health;
+                    return Err(err);
+                }
+                return Err(Self::classify(&e).1);
+            }
+        };
+
+        // ⑥ 上游给的 id。取不到 ⇒ `Fatal`，**不是** Retryable：
+        //    消息很可能已经发出去了，重试就是在真人群里刷屏。
+        //
+        //    ⚠️ 这里同时记一条账：「返回了 message_id」只等于**已提交**，
+        //       不等于**已送达**（腾讯云社区有对照实验：sendmessage 返回 ret=0，
+        //       消息从未到手机，换号立刻正常 —— 账号级绑定残留 bug）。
+        //       契约里 `SendReceipt` 的语义就是「事后能对上账的凭据」，不是送达证明。
+        let external_id = match resp.get("message_id") {
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => {
+                return Err(AdapterError::Fatal {
+                    detail: format!(
+                        "上游返回成功但没有 message_id（响应：{resp}）—— 查不到这条，\
+                         不重试（重试会重复投递）"
+                    ),
+                })
+            }
+        };
+
+        let receipt = SendReceipt {
+            external_id,
+            sent_at: legion_mail::now(),
+        };
+        self.sent.insert(item.message_id.clone(), receipt.clone());
+        Ok(receipt)
+    }
+}
+
+/// `<id>@weixin.local` → `<id>`。别的一律 `None`（这个 adapter 只发微信）。
+///
+/// ⚠️ 判据是 `domain() == "weixin.local"`（**精确相等**），不是 `is_local()`：
+///    `is_local()` 认整个 `*.local`，用它就等于「谁都能从这个路过」。
+fn upstream_user_id(addr: &Address) -> Option<&str> {
+    if addr.domain() == WEIXIN_DOMAIN {
+        Some(addr.local_part())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(token: &str) -> WeixinConfig {
+        WeixinConfig {
+            base_url: DEFAULT_BASE_URL.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// 只用来构造 adapter，不做任何调用。
+    struct NoopTransport;
+    impl Transport for NoopTransport {
+        fn get_updates(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<GetUpdatesResponse, WechatIlinkError> {
+            unreachable!("这些用例不该真的拉")
+        }
+        fn send_message(&self, _: &str, _: &str, _: &Value) -> Result<Value, WechatIlinkError> {
+            unreachable!("这些用例不该真的发")
+        }
+    }
+
+    fn adapter(token: &str) -> WeixinAdapter {
+        WeixinAdapter::with_transport(cfg(token), Box::new(NoopTransport))
+    }
+
+    #[test]
+    fn channel_is_weixin_and_not_legion() {
+        let a = adapter("t");
+        assert_eq!(a.channel(), Channel::Local("weixin".to_string()));
+        assert_eq!(a.channel().as_str(), Channel::WEIXIN);
+        assert_ne!(a.channel().as_str(), Channel::LEGION);
+    }
+
+    #[test]
+    fn no_token_is_not_ready_for_login() {
+        // 「没登录」是状态不是故障 —— 扫码是人在环的常态。
+        let mut a = adapter("  ");
+        let s = a.status();
+        assert!(!s.ready);
+        assert_eq!(s.need, Some(Need::Login));
+        assert!(
+            s.detail.contains("token"),
+            "detail 要说清缺什么：{}",
+            s.detail
+        );
+    }
+
+    #[test]
+    fn no_token_rejects_poll_and_send() {
+        // conformance 第 6/7 条的形状：未就绪 ⇒ Err，**不是** 空批次。
+        let mut a = adapter("");
+        assert_eq!(
+            a.poll(&Cursor::initial()).unwrap_err(),
+            AdapterError::NotReady { need: Need::Login }
+        );
+        let out = OutboundItem {
+            message_id: "m_1".into(),
+            to: Address::parse("wxid@weixin.local").unwrap(),
+            subject: String::new(),
+            text: "hi".into(),
+            reply_to_ext: None,
+        };
+        assert_eq!(
+            a.send(&out).unwrap_err(),
+            AdapterError::NotReady { need: Need::Login }
+        );
+    }
+
+    #[test]
+    fn session_expired_maps_to_reauth_not_retryable() {
+        // 这条是整个错误分类的支点：-14 带着 HTTP 200 回来，
+        // 归错三态就会「一直重试、永远失败、日志全绿」。
+        let (health, err) = WeixinAdapter::classify(&WechatIlinkError::Api {
+            message: "session timeout".into(),
+            http_status: 200,
+            errcode: -14,
+        });
+        assert!(matches!(health, Some(Health::NeedReauth { .. })));
+        assert_eq!(err, AdapterError::NotReady { need: Need::Reauth });
+        assert!(!err.is_retryable(), "重新扫码不是重试能解决的");
+    }
+
+    #[test]
+    fn rate_limit_is_retryable_and_keeps_health() {
+        let (health, err) = WeixinAdapter::classify(&WechatIlinkError::RateLimited {
+            retry_after: Duration::from_secs(90),
+            message: "rate".into(),
+            http_status: 200,
+            errcode: -2,
+        });
+        assert!(health.is_none(), "限流不是坏，健康状态不该动");
+        assert!(err.is_retryable());
+    }
+
+    #[test]
+    fn upstream_4xx_is_fatal_not_retryable() {
+        let (_, err) = WeixinAdapter::classify(&WechatIlinkError::Api {
+            message: "bad param".into(),
+            http_status: 400,
+            errcode: -1,
+        });
+        assert!(matches!(err, AdapterError::Fatal { .. }), "4xx 重试无用");
+    }
+
+    #[test]
+    fn upstream_user_id_only_accepts_weixin_domain() {
+        let ok = Address::parse("wxid_abc@weixin.local").unwrap();
+        assert_eq!(upstream_user_id(&ok), Some("wxid_abc"));
+
+        // ⚠️ 这条守的是「is_local() 当判据」那个家族病：
+        //    legion.local 也是 Local，但它不该从这个 adapter 出去。
+        let legion = Address::parse("xiaoyue@legion.local").unwrap();
+        assert!(legion.is_local(), "前置条件：legion.local 确实是 Local");
+        assert_eq!(
+            upstream_user_id(&legion),
+            None,
+            "但绝不能从这个 adapter 出去"
+        );
+
+        let email = Address::parse("a@b.com").unwrap();
+        assert_eq!(upstream_user_id(&email), None);
+    }
+
+    #[test]
+    fn empty_message_id_is_refused() {
+        // conformance 第 11 条：空串算错。
+        let mut a = adapter("t");
+        let out = OutboundItem {
+            message_id: "   ".into(),
+            to: Address::parse("wxid@weixin.local").unwrap(),
+            subject: String::new(),
+            text: "hi".into(),
+            reply_to_ext: None,
+        };
+        assert!(matches!(
+            a.send(&out).unwrap_err(),
+            AdapterError::Fatal { .. }
+        ));
+    }
+
+    #[test]
+    fn send_to_non_weixin_address_is_fatal() {
+        let mut a = adapter("t");
+        let out = OutboundItem {
+            message_id: "m_1".into(),
+            to: Address::parse("xiaoyue@legion.local").unwrap(),
+            subject: String::new(),
+            text: "hi".into(),
+            reply_to_ext: None,
+        };
+        assert!(matches!(
+            a.send(&out).unwrap_err(),
+            AdapterError::Fatal { .. }
+        ));
+    }
+}
