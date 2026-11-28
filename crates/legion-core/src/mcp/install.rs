@@ -46,7 +46,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::domain::mcp::{McpServerConfig, McpTransport};
+use crate::domain::mcp::{McpError, McpServerConfig, McpTransport, ServerCapability};
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
 
@@ -97,10 +97,64 @@ pub struct Installed {
     /// 永远反映不了「替换了旧注册」这件事。
     pub replaced: bool,
     /// 握手拿到的工具数 / 工具名。
+    ///
+    /// ⚠️ **只在 `capability.fetched == true` 时有意义** —— 取不到工具面时
+    /// 这里也是 `0`，但那是「不知道」而不是「没有」。判就判 [`Self::capability`]，
+    /// 别用 `tool_count == 0` 反推（#1058 阶段 0.5）。
     pub tool_count: usize,
     pub tools: Vec<String>,
+    /// ⭐ **能力面到底怎么了**（#1058 阶段 0.5）。
+    ///
+    /// `None` = **没尝试连**（server 是 `enabled = false`）—— 那是「不知道」，
+    /// 不是「没工具」。
+    ///
+    /// ⚠️ 有了它，「装好并握手成功（0 个工具）」那句话才能被换成真话：
+    /// 2026-11-28 实测，`initialize` 通 / `tools/list` 401 的 server 走完全文文案，
+    /// 人看不出要登录。
+    pub capability: Option<CapabilityOutcome>,
     /// 明文密钥警告（**只警告不拦**，临时调试有正当用法）。
     pub warnings: Vec<String>,
+}
+
+/// 握手之后，能力面那一步的结果（`Installed::capability` 的值）。
+///
+/// ⚠️ 四个字段一起看，不要只读一个：
+///
+/// | `fetched` | `needs_auth` | 含义 |
+/// |---|---|---|
+/// | `true` | `false` | 拿到了（`tool_count` 可以是 0，那是真没工具） |
+/// | `false` | `true` | **要登录** —— `login_entry` 是它给的入口 |
+/// | `false` | `false` | 没拿到，且不是登录问题（超时 / 协议错 / 5xx） |
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityOutcome {
+    /// 工具面取到了没有
+    pub fetched: bool,
+    /// 没取到，而且 server 说了要先登录
+    pub needs_auth: bool,
+    /// server **自己在 `initialize` 里说**它支持 `tools`（`capabilities.tools`）。
+    ///
+    /// ⚠️ 只在 `fetched == true && tool_count == 0` 时有用：那时它区分
+    ///     「它说自己有工具却一个都没给」（可疑）和「它本来就没这个能力」（正常）。
+    pub declares_tools: bool,
+    /// 登录入口（RFC 9728 受保护资源元数据地址）—— `needs_auth` 时一定有
+    pub login_entry: Option<String>,
+    /// 没取到的原始原因（取到了就是 `None`）
+    pub error: Option<String>,
+}
+
+impl CapabilityOutcome {
+    /// 从注册表里那份 capability 投影出来。
+    fn from_cap(cap: &ServerCapability) -> Self {
+        let reason = cap.probe.reason();
+        Self {
+            fetched: cap.probe.fetched(),
+            needs_auth: cap.probe.is_needs_auth(),
+            declares_tools: cap.declared.tools,
+            login_entry: reason.and_then(McpError::login_entry).map(str::to_string),
+            error: reason.map(ToString::to_string),
+        }
+    }
 }
 
 /// install 失败的四种时机 —— **每一种的「盘上留下了什么」都不同**。
@@ -411,6 +465,8 @@ fn commit(
             // ⚠️ 没连就是「不知道它有几个工具」，不能填 0 冒充（同 `cost: None` 的理由）
             tool_count: 0,
             tools: Vec::new(),
+            // ⚠️ `None` = **没尝试连**（`enabled = false`），不是「取到了 0 个」
+            capability: None,
             warnings,
         });
     }
@@ -433,6 +489,9 @@ fn commit(
                 tools: cap
                     .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
                     .unwrap_or_default(),
+                // ⭐ 这就是「装好并握手成功（0 个工具）」那句话的替代品：
+                //    取不到工具面时它说得出「为什么」，而且「要登录」是个**类型**。
+                capability: cap.map(CapabilityOutcome::from_cap),
                 warnings,
             })
         }

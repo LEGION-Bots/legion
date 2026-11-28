@@ -632,31 +632,37 @@ impl LegionMcpTool {
         // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
         // 不回显的话，它下一步 `attach gitea` 会失败，而**不知道为什么会失败**
         // —— 那正是今天一直在修的那类静默失效。
+        // ⭐⭐ **第一句必须说真话**（#1058 阶段 0.5）。
+        //
+        // 2026-11-28 实测：`initialize` 通、`tools/list` 401 的 server，全程报
+        // 「装好并握手成功（0 个工具）」，注册表绿点 —— 人看不出要登录。
+        // 现在按能力面四态分流，「要登录」是**类型**（`capability.needsAuth`）而不是文案。
+        let status_line = install_status_line(&out);
         let hint = if is_public {
             // ⚠️ 公共这条必须说清「凭据只看公共层」：现在的开启成本低了，
             //    任何 agent 都能装公共，而它手里往往只有自己的私人 secret。
             //    不说的话，症状是「装好了、握手失败、但看不出是凭据作用域错了」。
             format!(
-                "装好并握手成功（{} 个工具）。这是**公共** server：id 就是 `{}`\
+                "{}这是**公共** server：id 就是 `{}`\
                  （所有 agent 共用这个名字，不带前缀），任何 agent 都能 attach。\n\n\
                  ⚠️ 公共配置里的 `${{secret:x}}` 只读公共凭据层（`~/.legion/secrets/`），\
                  **读不到任何 agent 的私有 secrets**。要用自己的凭据就**去掉 shared**重装成私有。\n\
                  还有一步：调 action=attach id={} 才会出现在你的 schema 里。",
-                out.tool_count, out.id, out.id
+                status_line, out.id, out.id
             )
         } else if out.id != short {
             format!(
-                "装好并握手成功（{} 个工具）。\n\n\
+                "{}\n\n\
                  ⚠️ 注册名是 **{}**（不是 {}）—— 私有 MCP 自动带 \"<agent>.\" 前缀，\
                  这样不同 agent 可以各叫 {} 而不撞车。\n\
                  调 action=attach id={} 才会出现在你的 schema 里。",
-                out.tool_count, out.id, short, short, out.id
+                status_line, out.id, short, short, out.id
             )
         } else {
             format!(
-                "装好并握手成功（{} 个工具）。\
+                "{}\
                  ⚠️ 还没挂给你 —— 调 action=attach id={} 才会出现在你的 schema 里。",
-                out.tool_count, out.id
+                status_line, out.id
             )
         };
 
@@ -668,6 +674,10 @@ impl LegionMcpTool {
             "replaced_existing": out.replaced,
             "tool_count": out.tool_count,
             "tools": out.tools,
+            // ⭐ 能力面到底怎么了（#1058 阶段 0.5）—— 调用方一律看这个，
+            //    别再用 `tool_count == 0` 反推（那有两个答案）。
+            "capability": out.capability,
+            "needs_auth": out.capability.as_ref().map(|c| c.needs_auth).unwrap_or(false),
             "warnings": out.warnings,
             "hint": hint,
         }))?)
@@ -1251,6 +1261,68 @@ fn disabled_reason(id: &str) -> String {
         "server {id:?} 已被停用（enabled = false）—— \
          这是**人的**开关，agent 改不了；要用来得让用户先启用它"
     )
+}
+
+/// install 的**第一句** —— 按能力面四态分流（#1058 阶段 0.5）。
+///
+/// # 它替代的那句话
+///
+/// 原来是写死的 `装好并握手成功（{N} 个工具）`。2026-11-28 实测，一个
+/// `initialize` 通、`tools/list` 回 401 + 登录挑战头的 server，全程报的就是
+/// 这句 + `tool_count: 0` + 注册表绿点 —— **整条链上没有一处提到登录**。
+///
+/// # 五态
+///
+/// | `capability` | 说什么 |
+/// |---|---|
+/// | `None`（没尝试连） | 「没连，工具面未知」—— 不是 0 个 |
+/// | `needs_auth` | 「取不到工具面：要你先登录」+ 入口 + 现在只能怎么办 |
+/// | 没取到、非登录 | 「取不到工具面（不是登录问题）」+ 原原因 |
+/// | 取到了但 0 个、且它自报有 tools | 「它说它有工具，却一个都没给」—— **可疑** |
+/// | 取到了、0 个、没自报 tools | 「它本来就没有工具」—— 正常 |
+///
+/// ⚠️ 判的是 `capability` 这个**结构**，不是文案匹配 —— 所以「要登录」这条
+///    在类型层就跑不掉（[`legion_core::McpError::NeedsAuth`]）。
+fn install_status_line(out: &legion_core::mcp::install::Installed) -> String {
+    let Some(cap) = out.capability.as_ref() else {
+        return "装上了配置，但**没有连接**（这个 server 现在 `enabled = false`）\
+                —— 所以还不知道它有几个工具。"
+            .to_string();
+    };
+    if cap.needs_auth {
+        let mut s =
+            String::from("装上了配置，握手也通了，但**取不到工具面：这个 server 要你先登录**。");
+        if let Some(entry) = cap.login_entry.as_ref() {
+            s.push_str(&format!("\n登录入口（RFC 9728 受保护资源元数据）：{entry}"));
+        } else {
+            // ⚠️ 不该发生（NeedsAuth 一定带着入口），但**不许静默**：
+            //    真要出现，说明类型层被改坏了，得看得见。
+            s.push_str(
+                "\n⚠️ 但没拿到登录入口地址 —— 这是个 bug（NeedsAuth 必带 resource_metadata）。",
+            );
+        }
+        s.push_str(
+            "\n⚠️ legion 还没接 OAuth（#1058），现在只能手动：\
+             去那个服务拿 token，填进 headers 重装。",
+        );
+        return s;
+    }
+    if !cap.fetched {
+        return format!(
+            "装上了配置，握手也通了，但**取不到工具面**（不是登录问题）：{}",
+            cap.error.as_deref().unwrap_or("(它没给原因)")
+        );
+    }
+    if out.tool_count == 0 && cap.declares_tools {
+        return "装好并握手成功，但它**自己声明了有工具能力，却一个工具都没给** \
+                —— 这通常意味着授权不完整或 server 有 bug，不是「它本来就没工具」。"
+            .to_string();
+    }
+    if out.tool_count == 0 {
+        return "装好并握手成功 —— 它**本来就没有工具**（server 没声明 `tools` 能力）。"
+            .to_string();
+    }
+    format!("装好并握手成功（{} 个工具）。", out.tool_count)
 }
 
 fn read_str_map(args: &serde_json::Value, key: &str) -> anyhow::Result<BTreeMap<String, String>> {

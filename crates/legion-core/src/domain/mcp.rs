@@ -768,6 +768,97 @@ pub struct ServerCapability {
     ///
     /// 顺带：`restart`（#314 批 2 保活）会重建 capability ⇒ 成本自动重算。
     pub cost: McpCost,
+    /// ⭐ server 在 `initialize` 里**自报**有哪些能力（`capabilities` 字段）。
+    ///
+    /// ## 为什么要留这个
+    ///
+    /// 「`tools/list` 回来 0 个」有**两个**答案，而光看 `tools` 分不出来：
+    ///
+    /// | server 自报 | `tools` 空 | 含义 |
+    /// |---|---|---|
+    /// | 有 `tools` | 是 | 它说它有能力，却一个都没暴露 —— **可疑** |
+    /// | 没有 `tools` | 是 | 它本来就没这个能力 —— **正常** |
+    ///
+    /// 这也是 #1058 阶段 0.5 的判据来源之一：拿「自报」对「实到」，
+    /// 而不是拿 `tools.is_empty()` 单独猜。
+    pub declared: DeclaredCapabilities,
+    /// ⭐ **能力面到底取到了没有**（#1058 阶段 0.5）。
+    ///
+    /// ⚠️ 这一条是 `tools` 那个字段**说不了**的事：`tools: []` 既可能是
+    /// 「真没有工具」，也可能是「`tools/list` 401 / 超时 / 协议错」。
+    /// 后者被 `unwrap_or_default()` 抹成了前者，于是「要登录」一路显示成
+    /// 「握手成功（0 个工具）」+ 注册表绿点。
+    pub probe: CapabilityProbe,
+}
+
+/// server 自报的能力面（`initialize` result 的 `capabilities`）。
+///
+/// ⚠️ 这是 **server 自己说的**，跟 [`ServerCapability::description`] 一样属于
+/// 「不可信输入」—— 但这里的用途不是显示，而是**对照**：拿它跟实到的工具面比，
+/// 不一致时能说出「它说自己有工具，却一个都没给」。
+///
+/// ⚠️ 老 server 可以一个字段都不给（全 false）—— 那不是错，只是不知道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeclaredCapabilities {
+    /// server 自报有 `tools` 能力
+    pub tools: bool,
+    /// server 自报有 `resources` 能力
+    pub resources: bool,
+}
+
+/// `tools/list` 取到了没有 —— 四态里的后两态（#1058 阶段 0.5）。
+///
+/// ## 为什么不是 `Result`
+///
+/// 「server 可以没有工具」是**合法的**（`connect()` 原注释说得对），所以
+/// 取不到 ≠ 连不上。但「取不到」本身必须能表达，否则：
+///
+/// ```text
+/// 真有 0 个工具        ─┐
+///                       ├─→ 都是 tools: [] ─→ 「握手成功（0 个工具）」
+/// 401「要登录」        ─┘
+/// ```
+///
+/// ⇒ 两态（`Vec` / `Err`）装不下四个答案，这是**类型装不下**，不是文案问题。
+///
+/// ## 四态
+///
+/// | `probe` | `tools` | 含义 |
+/// |---|---|---|
+/// | `Fetched` | 非空 | 正常 |
+/// | `Fetched` | 空 | 真没有工具（`declared.tools` 说该有 ⇒ 可疑） |
+/// | `Unavailable` | 空 | **没取到** —— 原因在 `reason` 里（可能是 [`McpError::NeedsAuth`]） |
+/// | （连不上） | —— | `connect()` 整个 `Err`，走不到这里 |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapabilityProbe {
+    /// 取到了。`tools` 空不空是另一件事，见上表。
+    Fetched,
+    /// 没取到。**`tools` 现在是空的，但那不代表它没有工具。**
+    Unavailable { reason: McpError },
+}
+
+impl CapabilityProbe {
+    /// 能力面取到了没有。
+    ///
+    /// ⚠️ **全仓唯一判据** —— 别在别处 `tools.is_empty()` 反推（同
+    /// [`McpError::is_timeout`] 的理由：一个布尔被两个字段共同决定时，
+    /// 只读其中一个就是在猜）。
+    pub fn fetched(&self) -> bool {
+        matches!(self, Self::Fetched)
+    }
+
+    /// 没取到的原因（取到了就是 `None`）。
+    pub fn reason(&self) -> Option<&McpError> {
+        match self {
+            Self::Fetched => None,
+            Self::Unavailable { reason } => Some(reason),
+        }
+    }
+
+    /// 没取到，而且 server 说了要先登录。
+    pub fn is_needs_auth(&self) -> bool {
+        matches!(self.reason(), Some(McpError::NeedsAuth { .. }))
+    }
 }
 
 /// 一条资源的引用（**没读内容**，只列出来）。
@@ -845,6 +936,36 @@ pub enum McpError {
         /// `TimeoutStreak` 那边刚踩过（`None` ≠ `Some(0)`）。
         streak: Option<u32>,
     },
+    /// ⭐ **server 说了要先登录，才肯给东西**（#1058 阶段 0.5）。
+    ///
+    /// # 为什么单列一个变体，而不是塞进 `Transport` 的一句文案
+    ///
+    /// 跟 [`Self::Timeout`] 完全同一个理由（#960）：要判「这是不是登录挑战」
+    /// 必须靠**类型**，不能靠 `msg.contains("需要登录")` —— 阶段 0 就是那样
+    /// 写的（文案在 `status_error` 里拼），改一个字就静默不再识别，
+    /// 没有任何测试会红。
+    ///
+    /// ⇒ 阶段 0.5 把「要登录」从文案里提出来变成类型，`Display` 仍然输出
+    /// 那段人话（阶段 0 的文案一字不改），但**决策只认变体**。
+    ///
+    /// ## 认得的形状（RFC 9728 / RFC 6750）
+    ///
+    /// ```text
+    /// HTTP/1.1 401
+    /// WWW-Authenticate: Bearer resource_metadata="https://…/_oauth-protected-resource"
+    /// ```
+    ///
+    /// ⚠️ `Bearer` 但没带 `resource_metadata` ⇒ **不是**它。说「要登录」却拿不出
+    /// 入口，等于把人推去找一个不存在的按钮（阶段 0 已定的口径，这里不变）。
+    NeedsAuth {
+        /// 登录入口（RFC 9728 受保护资源元数据地址）—— 从挑战头里抠出来的原值。
+        resource_metadata: String,
+        /// 给人看的完整文案（就是阶段 0 拼好的那段）。
+        ///
+        /// ⚠️ 显式存一份而不是在 `Display` 里现拼：两者的生命周期不同 ——
+        /// 文案随版本变，而 `resource_metadata` 是**数据**，会进将来的 OAuth 发现链。
+        detail: String,
+    },
     /// 没有这个 server（注册表里查不到）
     NoSuchServer(String),
     /// 一个实现细节没接上（**不是用户错误**，是开发期信号）
@@ -871,6 +992,9 @@ impl std::fmt::Display for McpError {
                 }
             }
             Self::NoSuchServer(id) => write!(f, "没有这个 server：{id}"),
+            // ⚠️ `detail` 里已经带着 `"传输错："` 以外的全部人话（阶段 0 拼的），
+            //    这里不再叠一层前缀 —— 叠了就会出现「登录要：传输错：HTTP 401」。
+            Self::NeedsAuth { detail, .. } => write!(f, "{detail}"),
             Self::Unsupported(w) => write!(f, "没实现：{w}"),
         }
     }
@@ -882,6 +1006,23 @@ impl McpError {
     /// ⚠️ **这是全仓唯一的判据** —— 别在别处用文案匹配（见 [`Self::Timeout`]）。
     pub fn is_timeout(&self) -> bool {
         matches!(self, Self::Timeout { .. })
+    }
+
+    /// 这次失败是不是「server 要你先登录」（#1058 阶段 0.5）。
+    ///
+    /// ⚠️ **全仓唯一判据** —— 别在别处用文案匹配（同 [`Self::is_timeout`]）。
+    pub fn is_needs_auth(&self) -> bool {
+        matches!(self, Self::NeedsAuth { .. })
+    }
+
+    /// 登录入口（RFC 9728 受保护资源元数据地址）—— 不是 [`Self::NeedsAuth`] 就是 `None`。
+    pub fn login_entry(&self) -> Option<&str> {
+        match self {
+            Self::NeedsAuth {
+                resource_metadata, ..
+            } => Some(resource_metadata),
+            _ => None,
+        }
     }
 }
 

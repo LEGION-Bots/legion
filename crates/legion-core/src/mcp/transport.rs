@@ -1170,6 +1170,10 @@ impl HttpTransport {
     ///
     /// ⚠️ 只有「Bearer **且** 带 resource_metadata」才改说法。见测试
     /// `http_401_挑战头里没有资源元数据_也退回原文案`：`Bearer realm="x"` 不是登录挑战。
+    ///
+    /// ⚠️ **阶段 0.5 起返回 [`McpError::NeedsAuth`]，不再是 `Transport`** ——
+    /// 文案一字不改（还是下面那段），但带着 `resource_metadata` 这个**数据**
+    /// 一起走，让上层能 `matches!` 而不是 `contains("需要登录")`。
     fn status_error(code: u16, www_authenticate: Option<&str>) -> McpError {
         if code == 401 {
             if let Some(prm) = www_authenticate.and_then(prm_url_from_www_authenticate) {
@@ -1184,7 +1188,10 @@ impl HttpTransport {
                 msg.push_str(
                     "\n⚠️ legion 还没接 OAuth（#1058），现在只能手动：去那个服务拿 token，再填进 headers。",
                 );
-                return McpError::Transport(msg);
+                return McpError::NeedsAuth {
+                    resource_metadata: prm,
+                    detail: msg,
+                };
             }
         }
         McpError::Transport(Self::plain_status_message(code))

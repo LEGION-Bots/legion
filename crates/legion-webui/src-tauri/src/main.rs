@@ -3595,7 +3595,9 @@ mod navigation_tests {
 mod mcp_view_tests {
     use super::{view_of, McpServerView};
     use legion_core::domain::agent::ToolDescriptor;
-    use legion_core::{McpCost, McpServerConfig, McpServerStatus, McpTransport, ServerCapability};
+    use legion_core::{
+        CapabilityProbe, McpCost, McpServerConfig, McpServerStatus, McpTransport, ServerCapability,
+    };
 
     fn tool(name: &str) -> ToolDescriptor {
         ToolDescriptor {
@@ -3621,6 +3623,8 @@ mod mcp_view_tests {
             cost: McpCost::probe(&tools),
             tools,
             resources: vec![],
+            declared: Default::default(),
+            probe: CapabilityProbe::Fetched,
         }
     }
 
