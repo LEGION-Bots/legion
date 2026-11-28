@@ -1681,20 +1681,36 @@
    * 它自己就是 `<input>`，rich 档它是包着 `.ProseMirror` 的那个 div）。
    * 拖拽手柄有自己的指示线（`:1806` 的 `::before`）。
    *
-   * ⚠️ **别把 `:has()` 的参数写成「`.lg-md-content` 之后再走一跳」** —— Svelte 的
-   *   **剪枝（prune）**按**模板静态结构**判命中（`:has()` 参数是 FORWARD 从宿主元素往下走，
-   *   见 `svelte/src/compiler/phases/2-analyze/css/css-prune.js` 的 `:has` 分支），
-   *   而 rich 档的 `.lg-md-content` 在模板里是个**空 div**（`:1541-1548` 的
-   *   `<div class="lg-md-content" bind:this={mountEl}></div>`，ProseMirror 由 Milkdown
-   *   运行时注入）⇒ 那一跳在静态树里没有落点，**整支被当 unused 静默删掉**。
-   *   2026-11-28 实测（Svelte 5.57.2，编译真实组件、产物剥注释后数分支）：
-   *   `:has(…:focus, .lg-md-content :focus)` · 两支都 `:focus-within` ·
-   *   `:has(…, .lg-md-content > div:focus)` · `:has(…, .lg-md :global(.ProseMirror):focus)`
-   *   —— **产物都只剩 1 支**（`:global()` 救不了中间那一跳）；
-   *   换成 `:has(.lg-md-content:focus, .lg-md-tools button:focus)` 就两支全留。
-   *   ⇒ 病根**不是**「逗号列表被 Svelte 拆坏」，是「某一支在模板静态树里走不通」。
-   *   表现是「编辑器聚焦不出环、但按钮聚焦出环」—— 两个方向都反了，而源码看着完全正常。
-   *   **判据：这条 CSS 生效了没，要看编译产物，不是看源码。** 单选择器就没这个问题。
+   * ⚠️ **怎么写 `:has()` 的参数才不会被 Svelte 悄悄改掉** —— 两个**不同**的机制，
+   *   别混成一句（两者都让源码看着正常、行为不对）：
+   *
+   *   **A · 整支被剪掉（产物里直接消失）** —— `css-prune.js:477` 原话
+   *   "we're treating `.x:has(.y)` as `.x .y`"：每一支都被当**后代选择器**，从宿主元素
+   *   沿**模板静态树**往下走，走不通就整支剪。静态树里走不通的三种长相：
+   *     · 锚点在模板里**没有静态后代** —— rich 档 `.lg-md-content` 是空 div
+   *       （`:1541-1548` 的 `<div class="lg-md-content" bind:this={mountEl}></div>`，
+   *       ProseMirror 由 Milkdown 运行时注入）⇒ `.lg-md-content :focus`、
+   *       `.lg-md-content > div:focus` 都被剪；
+   *     · 锚点**要求自己是自己的后代** —— `.lg-md :focus` 要求 `.lg-md` 底下还有
+   *       一个 `.lg-md` ⇒ 必剪。**这条跟 `:global()` 无关**，我一开始归因错了；
+   *     · `>` 要求的是**静态子元素**，不是「文件里出现过这个标签」——
+   *       `.lg-md-content > input:focus` 被剪，因为 `<input>`（`:1553`）自己带
+   *       `.lg-md-content`，是**兄弟**不是子元素。
+   *   **B · 保留但主体被粘 `:where(.s-xxx)`** —— 纯伪类不剪（裸 `:focus` →
+   *   `:where(.s-xxx):focus`），但粘完就只能中**带 scope 类的模板元素**，
+   *   **中不了运行时注入的元素**（`.ProseMirror` 没有 scope 类）。
+   *
+   *   ⇒ **可执行的三条**：
+   *     1. 每一支都要有**模板里真实存在的锚点**；末端可以落在 `:global()` 上
+   *        （`css-prune.js:540`：碰到 `:global` 之后算潜在匹配）——
+   *        `.lg-md-content :global(.ProseMirror):focus` **编译、运行都成立**；
+   *     2. 别把带 scope 的元素写成**第一跳**（`.lg-md :focus`、`.lg-md[x] :focus`）；
+   *     3. 主体别是裸 compound（`:focus`）：要么带模板类（`:focus-within` /
+   *        `.lg-md-tools button`），要么带 `:global()`。
+   *
+   *   ⚠️ **判据：这条 CSS 生效了没，要看编译产物，不是看源码**（Svelte 5.57.2 实测，
+   *   编译真实组件、产物**先剥注释**再数分支 —— 不剥会匹配到源码注释里的同名串）。
+   *   单选择器就没这些问题，而 `:has(.lg-md-content:focus-within)` 一支同时覆盖两个档位。
    *
    * ## 为什么用 `:focus` 而不是 `:focus-visible`
    * 按钮的「只在键盘聚焦时亮」是对的（鼠标点按钮不该亮）；但**文本输入 / 可编辑区不一样** ——
