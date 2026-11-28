@@ -222,6 +222,8 @@
   export type Variant = "chat" | "todo" | "note";
   /** 布局 —— stack: 内容在上工具栏在下；inline: 内容在左按钮在右 */
   export type Layout = "stack" | "inline";
+  /** 焦点环画在哪一层 —— 见下面 `focusRing` 那段注释 */
+  export type FocusRing = "self" | "host";
 
   /** 暴露给父组件的命令式接口 */
   export type MarkdownInputApi = {
@@ -336,6 +338,24 @@
      * 判据：只在「这块区域真的是附件输入区」的地方开（聊天输入框）。
      */
     acceptDrop = false,
+    /**
+     * 焦点环画在哪一层。
+     *
+     * · `"self"`（默认）—— 画在 `.lg-md` 这一层。适用于**本组件自己就是最外层可见边界**的档位：
+     *   待办新建（`.compose` 只有一条 `border-top`）、笔记抽屉（只有 `.d-foot` 的 `border-top`）。
+     * · `"host"` —— 本组件**不画**，交给宿主画在宿主的壳上。适用于**宿主在外面又套了一个
+     *   圆角框**的档位（聊天：`InputGroup.Root` 那层 14px 圆角 + `px-3 py-2`）。
+     *
+     * ## 为什么必须是显式开关，不能自动判
+     * CSS 选不了祖先 —— `.lg-md` 不知道自己外面有没有壳、壳的圆角多大。
+     * 而 `.lg-md` **没有边框、没有背景**（见 `.lg-md` 那条），它只是内层布局容器：
+     * 环画在它身上，外面再有一个圆角框，就是「框里套框」——
+     * 实测聊天那档环 452×78 @8px、壳 478×96 @14px，横向内缩 13px、纵向 9px，
+     * 四角半径还对不上（2026-11-28 煊：「输入框 focus 有个不匹配大小的 outline」）。
+     *
+     * 判据：**环必须跟用户看见的那条框同一条边。** 谁是可见边界，谁画环。
+     */
+    focusRing = "self",
   }: {
     placeholder: string;
     mode?: Mode;
@@ -353,6 +373,7 @@
     onescape?: () => void;
     toolbar?: import("svelte").Snippet<[{ submit: () => void; pickFiles: () => void; hasContent: boolean }]>;
     acceptDrop?: boolean;
+    focusRing?: FocusRing;
   } = $props();
 
   const isRich = $derived(mode === "rich");
@@ -1500,6 +1521,7 @@
   data-manual={manualHeight !== null}
   data-dock={dock}
   data-drop-active={dropActive}
+  data-focus-ring={focusRing}
   bind:this={rootEl}
   data-testid="markdown-input"
 >
@@ -1666,11 +1688,17 @@
    * ⭐ 键盘焦点环（#1160 B2）—— 输入区里两个可编辑元素（`.lg-plain` / `.lg-md :global(.ProseMirror)`）
    *    都是 `outline: none`（见下面两处注释），环**统一画在整个输入区这一层**。
    *
-   * ## 为什么是这一层，不是里面那层
-   * 1. 这三处（聊天 / 待办新建 / 笔记抽屉）用的是**同一个组件**，环也就只有一处定义 ——
-   *    以后加第四处不用再想「这里要不要环」。
-   * 2. 环画在里面那层，会在圆角框里再套一个**直角**圈（`.lg-md` 自己没有 border-radius），
-   *    看着像两个控件叠着。
+   * ## 画在哪一层：`focusRing` prop（2026-11-28 修）
+   * 环**只有一处定义**是好的（三处共用），但「这一层」不总等于「用户看见的那条框」——
+   * `.lg-md` 自己没有边框、没有背景，它只是内层布局容器：
+   *   · 待办新建 / 笔记抽屉 —— `.lg-md` 就是可见边界（外面只有一条 `border-top`）⇒ `self`（默认）
+   *   · 聊天 —— 宿主的 `InputGroup.Root` 又套了一层圆角框（14px 圆角 + `px-3 py-2` 内边距）
+   *     ⇒ 环必须画在**那一层**（`focusRing="host"`，规则在 ChatPane），否则就是
+   *     「框里套框」：实测环 452×78 @8px 缩在壳 478×96 @14px 里，横内缩 13px、纵 9px，
+   *     四角半径还对不上（煊 2026-11-28：「输入框 focus 有个不匹配大小的 outline」）。
+   *
+   * ⇒ 判据：**环必须跟用户看见的那条框同一条边。谁是可见边界，谁画环。**
+   *   为什么只能显式选、不能自动判：CSS 选不了祖先（见 `focusRing` prop 那段）。
    *
    * ## 为什么是 `:has(.lg-md-content:focus-within)` 而不是 `:focus-within`
    * 输入区里除了编辑区，还有一排工具栏按钮和一个拖拽手柄（模板末尾那个
@@ -1733,7 +1761,7 @@
    *   （#604 / #605 / #806 三次都是这个形状：#1160 §四 的原话是「offset 越大裁剪面越大」）。
    * · 颜色 / 宽度跟全项目其他焦点环一致（2px `--primary`，见 `TodoPanel` 的 `.row:focus-visible`）。
    */
-  .lg-md:has(.lg-md-content:focus-within):not([data-drop-active="true"]) {
+  .lg-md[data-focus-ring="self"]:has(.lg-md-content:focus-within):not([data-drop-active="true"]) {
     outline: 2px solid var(--primary);
     outline-offset: -2px;
     border-radius: var(--r-sm);

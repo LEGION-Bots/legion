@@ -1350,7 +1350,7 @@
     -->
     <InputGroup.Root
       class={cn(
-        "h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2",
+        "h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2 composer-shell",
         agent && "has-disabled:opacity-100",
       )}
       data-resize-edge
@@ -1359,6 +1359,12 @@
         placeholder={t().chat.placeholder}
         mode="rich"
         variant="chat"
+        /*
+         * ⭐ 焦点环画在**壳**这一层（本组件的 `InputGroup.Root`），不在 `MarkdownInput` 里 ——
+         * 环必须跟用户看见的那条框同一条边（见 MarkdownInput 的 `focusRing` prop）。
+         * 壳有 `px-3 py-2` 内边距，环画在里层就会「框里套框」（煊 2026-11-28 报的）。
+         */
+        focusRing="host"
         layout="stack"
         submitMode={submitMode.value}
         resizable
@@ -1804,6 +1810,26 @@
      */
     padding: var(--sp-3) 0 var(--sp-4);
   }
+
+  /*
+   * ⭐ 输入框焦点环（2026-11-28）—— 画在**壳**上，不在 `.lg-md` 上。
+   *
+   * `MarkdownInput` 那条环画的是 `.lg-md`（内层布局容器，无边框无背景），
+   * 而聊天这档的外壳是 `InputGroup.Root`：14px 圆角 + `px-3 py-2` 内边距。
+   * 环缩在里面（实测 452×78 @8px vs 壳 478×96 @14px，横内缩 13px、纵 9px），
+   * 圆角也对不上 ⇒ 「框里套框」。煊 2026-11-28：「输入框 focus 有个不匹配大小的 outline」。
+   *
+   * 判据：**环必须跟用户看见的那条框同一条边。** ⇒ 本档传 `focusRing="host"`，
+   * 环由这里画；待办 / 笔记那两档仍是 `MarkdownInput` 自己画（它们外面没有框）。
+   *
+   * ⚠️ 只认编辑区（`.lg-md-content`），不是 `:focus-within` —— 工具栏按钮 / 拖拽手柄
+   *    聚焦时不该点亮整圈（两圈不同颜色的环，原因见 `MarkdownInput` 里那条规则的注释）。
+   */
+  .composer :global(.composer-shell:has(.lg-md-content:focus-within)) {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+  }
+
 /* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——
      三处共用一份，不再靠注释同步。这里只剩外壳的 padding 与分隔线。 */
 </style>
