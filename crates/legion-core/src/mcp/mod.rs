@@ -37,6 +37,10 @@ pub mod inprocess;
 pub mod install;
 pub mod loader;
 pub mod manager;
+/// ⭐ **OAuth**（#1058）—— 发现链 / 动态注册 / PKCE / 授权 URL。
+///
+/// 见模块顶部那张「做 / 不做」表：这里**不**起监听、**不**收回调、**不**存 token。
+pub mod oauth;
 pub mod state;
 pub mod transport;
 

@@ -157,6 +157,16 @@ tungstenite = "0.30"
 #    ⚠️ 已在 Cargo.lock 里（传递依赖）⇒ 升为直接依赖**不会新增下载**。
 base64 = "0.21"
 
+# ⭐ **SHA-256**（#1058 的 PKCE S256 —— `code_challenge = BASE64URL(SHA256(verifier))`）。
+#
+# ⚠️ 已在 Cargo.lock 里（0.10.9，传递依赖）⇒ 升为直接依赖**不会新增下载**。
+#
+# ⚠️ 为什么不用手写：一个自己写的 SHA-256 看起来只有 60 行，但它的错法很安静 ——
+#    「大部分输入都对，个别长度上差一位」。而 PKCE 的判据只能用 RFC 7636 的
+#    **官方测试向量**去碰，碰不到的长度谁也保证不了。
+#    RustCrypto 这份是纯 Rust、无 C 依赖 —— 符合本文件顶部那条「别把 tauri 拖进来」。
+sha2 = "0.10"
+
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # ⭐ 杀**整个进程组**用（2026-11-03，t1 在慢通道发现的孤儿进程）。
