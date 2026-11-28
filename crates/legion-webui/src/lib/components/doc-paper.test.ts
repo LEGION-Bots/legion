@@ -77,6 +77,7 @@ function ruleBlock(src: string, selector: string): string | null {
 const mdSrc = stripComments(read("./MarkdownView.svelte"));
 const txtSrc = stripComments(read("./PlainTextView.svelte"));
 const imgSrc = stripComments(read("./ImageView.svelte"));
+const xlsxSrc = stripComments(read("./XlsxView.svelte"));
 const dockSrc = stripComments(read("./dock/DocApp.svelte"));
 const appCss = stripComments(read("../../app.css"));
 
@@ -176,6 +177,13 @@ describe("② 纸面：DOM 文本用 `--doc-sheet`，不用 `--doc-paper`", () =
     ["markdown", mdSrc, ".md"],
     ["plainText", txtSrc, ".wrap pre"],
     ["image", imgSrc, ".wrap img"],
+    /**
+     * ⚠️ xlsx 是 2026-11-28 补进来的 —— 它原来**不在** CASES 里，
+     * 所以带着 `--doc-paper` 上线了（深色下量到 240,240,240 的亮白纸），
+     * 而这条闸门当时是绿的。漏的不是判据，是**覆盖面**。
+     * 加一档新的 DOM 文本 viewer，就在这里加一行——这是这条注释自己的要求。
+     */
+    ["xlsx", xlsxSrc, "table"],
   ];
 
   for (const [name, src, selector] of CASES) {
@@ -203,6 +211,51 @@ describe("② 纸面：DOM 文本用 `--doc-sheet`，不用 `--doc-paper`", () =
     // pdf 那一档继续用它 —— 这是「两类纸」分工的一半，动了就只剩一半
     const pdfSrc = stripComments(read("./DocViewer.svelte"));
     expect(ruleBlock(pdfSrc, ".pages :global(.page)")).toContain("var(--doc-paper)");
+  });
+
+  /**
+   * ⚠️ 第三档：字色也不能用 `--doc-ink`。
+   *
+   * 2026-11-28 在真机上量到的：xlsx 的单元格文字是 `rgb(103,164,255)` ——
+   * 一整张表全是蓝字。因为 `--doc-ink` 是**手绘墨迹**的色（深色 `#5b9dff`），
+   * 那是 markdown 笔迹用的，不是正文色。
+   *
+   * 这个错比白纸更隐蔽：蓝字配浅底**看得见**，所以不报错、不黑屏，
+   * 只是很难读，而且没人会想到去查「为什么字是蓝的」。
+   */
+  it("⭐ xlsx 单元格字色是 `--text-1`，不是 `--doc-ink`（否则整表蓝字）", () => {
+    /**
+     * ⚠️ 这里**不用** `ruleBlock(xlsxSrc, "td")`。
+     *
+     * 因为 XlsxView 里有两个块都含 `td`：
+     *
+     * ```css
+     *   th,
+     *   td { … }          ← indexOf("td {") 命中这个
+     *
+     *   td { color: … }   ← 而真正的字色在这儿
+     * ```
+     *
+     * 实测就是这么红的（2026-11-28）：命中后缀块，里面没 color。
+     * 跟裁 pptx 时 `<Relationship` 命中 `<Relationships` 是**同一个形状**
+     * —— 前缀匹配没防。
+     *
+     * 所以判据改成全文件级：`--doc-ink` 在剥过注释的源码里**一处都不许有**，
+     * 且 `color: var(--text-1)` 得真的声明过。注释已经被 `stripComments`
+     * 剥了，不会因为「注释里写了为什么不用它」而假红。
+     */
+    expect(xlsxSrc).not.toContain("--doc-ink");
+    expect(xlsxSrc).toContain("color: var(--text-1);");
+  });
+
+  /**
+   * ⚠️ 表格是网格，外面**不该**再套一圈纸张留白。
+   * 行号列和列头已经是天然边距；再套一圈，观感是「一张纸里贴了个表格」。
+   */
+  it("xlsx 的 `.tablewrap` 没有纸张留白（padding 为 0）", () => {
+    const wrap = ruleBlock(xlsxSrc, ".tablewrap");
+    expect(wrap).not.toBeNull();
+    expect(wrap).toContain("padding: 0;");
   });
 });
 

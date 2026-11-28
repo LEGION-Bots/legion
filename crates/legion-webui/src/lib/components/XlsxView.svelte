@@ -47,7 +47,7 @@
   } from "$lib/document/xlsx-grid";
   import { type CellDisplay, displayValue } from "$lib/document/xlsx-cell";
   import UnsupportedView from "$lib/components/UnsupportedView.svelte";
-  import { Select } from "$lib/components/ui/select/index.js";
+  import * as Select from "$lib/components/ui/select/index.js";
 
   let {
     bytes,
@@ -220,8 +220,17 @@
     notice = parts.length > 0 ? parts.join(" · ") : null;
   }
 
-  function onSheetChange(e: Event): void {
-    const i = Number((e.currentTarget as HTMLSelectElement).value);
+  /**
+   * 切工作表。
+   *
+   * ⚠️ 参数是 **字符串** —— bits-ui 的 `Select.Item` 值一律是 string。
+   * 所以 `String(i)` 进、`Number()` 出，中间那层不能省：`Number("")` 是 0，
+   * 会让「什么也没选」静默变成「第 1 张表」。
+   */
+  function onSheetChange(v: string): void {
+    if (v === "") return;
+    const i = Number(v);
+    if (!Number.isInteger(i) || i < 0 || i >= sheetNames.length) return;
     active = i;
     renderSheet(i);
   }
@@ -290,20 +299,36 @@
 
     {#if sheetNames.length > 1}
       <!--
-        多张表必须能切（#1172）。用原生 `<select>` 而不是 tab 条：
+        多张表必须能切（#1172）。用下拉而不是 tab 条：
         一份 30 个 sheet 的工作簿，tab 条会横向溢出成第二条滚动轴。
+
+        ⚠️ 用的是 bits-ui 的 Select（2026-11-28 换的），**不是原生 `<select>`**。
+        原生那个在 WKWebView 里 `appearance` 是 auto，系统外观（Aqua 的
+        渐变 + 上下双三角）会盖掉 `border` / `background` / `rounded`，
+        而且**不报错**——写的样式静默失效。
       -->
       <div class="sheetbar">
-        <Select
-          value={active}
-          aria-label={t().docViewer.xlsxSheetLabel}
-          onchange={onSheetChange}
-          data-testid="xlsx-sheet-picker"
+        <Select.Root
+          type="single"
+          value={String(active)}
+          onValueChange={onSheetChange}
         >
-          {#each sheetNames as name, i (name)}
-            <option value={i}>{name}</option>
-          {/each}
-        </Select>
+          <Select.Trigger
+            aria-label={t().docViewer.xlsxSheetLabel}
+            data-testid="xlsx-sheet-picker"
+          >
+            <!--
+              ⚠️ 必须显式给文字。裸 `<Select.Value />` 显示的是 **value 原文**，
+              实测就是在按钮上写了个「0」——这是实测抓到的（2026-11-28 截图）。
+            -->
+            <Select.Value>{sheetNames[active] ?? ""}</Select.Value>
+          </Select.Trigger>
+          <Select.Content>
+            {#each sheetNames as name, i (name)}
+              <Select.Item value={String(i)} label={name}>{name}</Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
       </div>
     {/if}
 
@@ -408,13 +433,17 @@
   /* 选择器本身的样式在基元里（`$lib/components/ui/select`）—— 别在这里再写一份 */
 
   /*
-   * 表格本身的四周留白 —— 让网格不贴着栏边。
+   * ⚠️ **没有四周留白**（2026-11-28 定的，实测纠的）。
    *
-   * ⚠️ 这里**没有** `.sheet` 那种台子（`--doc-bg` 底板 + 居中 + 缩放）：
+   * 表格本身就是网格：行号列和列头已经是天然的边距。外面再套一圈
+   * 纸张边距，观感是「一张纸里贴了个表格」，不像 Excel ——
+   * 而且那圈留白（`--sp-3`）跟纸张视图的边距长得一样，会让人误以为这也是纸。
+   *
+   * ⚠️ 这里也**没有** `.sheet` 那种台子（`--doc-bg` 底板 + 居中 + 缩放）：
    * xlsx 不进纸面外壳，这是 #1172 的定案。
    */
   .tablewrap {
-    padding: var(--sp-3);
+    padding: 0;
     /* 表格宽度是显式的，容器不用 flex 居中 —— 窄表靠左，跟 Excel 一致 */
     display: block;
   }
@@ -432,8 +461,17 @@
      */
     border-collapse: separate;
     border-spacing: 0;
-    background: var(--doc-paper);
-    color: var(--doc-ink);
+    /*
+     * ⚠️ `--doc-sheet`，**不是** `--doc-paper`（2026-11-28 实测纠正）。
+     *
+     * `--doc-paper` 是给 PDF 画布和图片用的，深色下也偏白（#f2f2f5）——
+     * 那是对的，因为 PDF 的字在 canvas **图像里**，不吃 `--text-1`。
+     * 但 xlsx 的格子是 **DOM 文本**，用 `--doc-paper` 就得到
+     * 「深色主题里一张亮白纸」（实测取色 240,240,240）。
+     * 同一条规矩在 `app.css` 里写着，md 踩过一次，xlsx 又踩了一次。
+     */
+    background: var(--doc-sheet);
+    color: var(--text-1);
     font-size: var(--fs-meta);
     /* 数字竖着比大小要靠等宽；中文在等宽下也能读 */
     font-variant-numeric: tabular-nums;
@@ -453,9 +491,15 @@
     line-height: 1.5;
   }
 
-  /* 单元格**不吃主题色**：白纸黑字（跟 docx/pptx 同一条理由，作者意图优先） */
+  /*
+   * ⚠️ `--text-1`，**不是** `--doc-ink`（2026-11-28 实测纠正）。
+   *
+   * `--doc-ink` 是「手绘墨迹」的蓝（深色下 #5b9dff），那是 markdown 里
+   * 笔迹的颜色。拿它铺单元格，得到的是「一整张表都是蓝字」——
+   * 实测取色 103,164,255。单元格文字该跟主题走：浅色深字、深色浅字。
+   */
   td {
-    color: var(--doc-ink);
+    color: var(--text-1);
   }
 
   td.bold {
