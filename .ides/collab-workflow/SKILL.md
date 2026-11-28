@@ -362,3 +362,5 @@ git log --all --oneline --grep="#<issue号>"
 | `git ls-remote` 看不到新分支 | 没 `git fetch` | 推完即同步 |
 | 本地 worktree 分支攒一堆 | 删 worktree 时没删分支 | `--rm` 会连带删；定期清理非 main 的遗留分支 |
 | watchdog 报「没等到」，但 PR 早就合了 | `command` 里内联了引号套引号的 python，被重写成永远输出 `PR_OPEN` 的空壳 | 只调脚本（`scripts/check-pr-state.py`），见 §2.4.1。**踩过三次** |
+| 信发出去了、`send_msg` 回「已放进邮局」，55 小时对方一封没收到 | 收件人地址不在册：gitea 用户名 + `@legion.local` ≠ 传呼地址（`t1@` 这类在 `profiles/` 下没有）。`send_msg` 永远返绿，失败只写 `mail_recipient.last_error`，没有任何读取路径（#1183） | **事实性内容落 issue，信只做通知** —— 这样信丢了内容也不丢。域内地址只认 `profiles/` 下真在册的那些（#1185 已上闸，写错名字当场被拒） |
+| 查一个明明存在的用户 / 集合，返回 0 个 | 集合被包装成 `{"ok":true,"data":[…]}` 再返回，读 `$r.Count` 得到 1（单对象）而不是真数量，数据在 `.data` 里 | 先解 `.data` 再 `Count`；**拿一个已知存在的名字做正对照**（查 `t` 命中 15 个），正对照也空 ⇒ 是探针坏了，不是东西没有 |
