@@ -28,7 +28,10 @@ use serde_json::{json, Value};
 
 use super::transport::Transport;
 use crate::domain::agent::ToolDescriptor;
-use crate::domain::mcp::{Icon, McpCost, McpError, ResourceRef, ServerCapability, UiResource};
+use crate::domain::mcp::{
+    CapabilityProbe, DeclaredCapabilities, Icon, McpCost, McpError, ResourceRef, ServerCapability,
+    UiResource,
+};
 
 /// 我们支持的协议版本。
 ///
@@ -235,7 +238,24 @@ impl McpClient {
             .notify("notifications/initialized", Value::Null)?;
 
         // ③ 拉能力面 —— ⚠️ 拉不到**不算连不上**（server 可以没有工具/资源）
-        let tools = self.list_tools().unwrap_or_default();
+        //
+        // ⚠️⚠️ 但「拉不到」和「本来没有」是**两件事**（#1058 阶段 0.5）。
+        //
+        // 2026-11-28 实测的真事：一个 `initialize` 正常、`tools/list` 回 401 + 登录
+        // 挑战头的 server，走到这里是 `Ok`、`tools: []` —— 上层就报「装好并握手成功
+        // （0 个工具）」+ 注册表绿点。整条链上没有一处提到登录，而**我们手里
+        // 其实握着证据**（挑战头读到了），当场扔掉。
+        //
+        // ⇒ `Vec` / `Err` 两态**装不下四个答案**，加一层 `CapabilityProbe`：
+        //    有 N 个 / 有 0 个 / 没取到（原因在 reason 里）。
+        let (tools, probe) = match self.list_tools() {
+            Ok(t) => (t, CapabilityProbe::Fetched),
+            Err(reason) => (Vec::new(), CapabilityProbe::Unavailable { reason }),
+        };
+        // ⚠️ `resources/list` 失败**不改变 probe** —— 这是**有意的取舍**，不是遗漏：
+        //    决定「这个 server 能不能被用」的是 tools 面；resources 面只影响
+        //    `ui://`（MCP App 的界面）能不能列出来。两者同时 401 是常态（同一把授权），
+        //    只保 resources 不保 tools 的 server 我没见过。
         let resources = self.list_resources().unwrap_or_default();
 
         // ⭐ `serverInfo` 的三个新字段（2025-11-25）。
@@ -288,6 +308,18 @@ impl McpClient {
         //    但量级足够让人做「装不装」的决策 —— 那正是它的用途。
         let cost = McpCost::probe(&tools);
 
+        // ⭐ server 自报的能力面（`initialize` result 的 `capabilities`）。
+        //
+        // ⚠️ 读它不是为了相信它，是为了**对照**：「它说自己有 tools，实到却是 0」
+        //    和「它本来就没 tools」是两件事，而 `tools.is_empty()` 单独分不出来。
+        // ⚠️ `capabilities` 整个缺失 ⇒ `Value::Null` ⇒ 两个 `.get()` 都是 `None`
+        //    ⇒ 全 `false`（老的 / 精简的 server 常见，不是错）。
+        let caps = &res["capabilities"];
+        let declared = DeclaredCapabilities {
+            tools: caps.get("tools").is_some(),
+            resources: caps.get("resources").is_some(),
+        };
+
         Ok(ServerCapability {
             server_name,
             server_version,
@@ -300,6 +332,8 @@ impl McpClient {
             tools,
             resources,
             cost,
+            declared,
+            probe,
         })
     }
 
