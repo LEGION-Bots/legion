@@ -1837,6 +1837,50 @@ const drafts = createDraftStore();
             {@render agentRow(chiefAgent, false, false)}
           </Sidebar.Menu>
         </Sidebar.Group>
+
+        <!--
+          ───── `rail` 收起态的两组分界缝（煊 2026-11-28）─────
+
+          > rail 收起　总协调和伙伴　中间加一个分割线就可以区分了。
+
+          ## 为什么只有收起态需要它
+
+          展开态的两组各自有一行标题（「总协调」「伙伴」），已经分开了。
+          收起态则不是：`sidebar-group-label.svelte` 用的是
+          `group-data-[collapsible=icon]:-mt-8` + `opacity-0` ——
+          **标题不是被移出文档流，是被负边距吃掉高度**。
+          于是收起后总协调的头像和伙伴的头像直接贴成一条图标带，
+          看不出是「一个人」还是「一列表里的人」。
+
+          ## ⚠️ 为什么是 `hidden ... group-data-[collapsible=icon]:block`
+
+          不写 `{#if}`，因为展开/收起切换是**同一个组件树**里的状态，
+          用 CSS 变体跟着 `data-collapsible` 走就行 —— 不需要 Svelte 重渲染，
+          也不会在切换的一瞬闪一下（`transition-[width]` 是 200ms）。
+
+          ## ⚠️ 为什么不直接在 `Sidebar.Content` 里给 Group 加边框
+
+          `Sidebar.Group` 是 `p-2`，给它 `border-t` 会紧贴头像顶部，
+          而且 `Content` 是滚动容器，滚动时那条线会跟着走 —— 这里要的是
+          「两组之间的一条静线」。
+
+          ## ⚠️ 颜色用 `--border-strong`
+
+          跟 #527 那条置顶缝同一个理由（见 `agentRow` 头注释）：
+          `--border`（#232329）铺在 sidebar（#1b1b1b）上只差 8 个灰阶，
+          深色下**看不出来**。两条线放在同一个侧栏里，不能一条看得见一条看不见。
+
+          ## 宽度为什么是 `mx-2`
+
+          组自己 `p-2`，所以 `mx-2` 让这条线跟头像左右边界对齐（48px - 16px = 32px，
+          正好一个头像宽）。上下不加 margin：两组各自的 `p-2` 已经各给了 8px，
+          线插在中间刚刚好，不会把间距撑大。
+        -->
+        <div
+          class="bg-[var(--border-strong)] mx-2 hidden h-px shrink-0 group-data-[collapsible=icon]:block"
+          role="presentation"
+          data-slot="chief-partner-divider"
+        ></div>
       {/if}
 
       <!-- ───── 伙伴（真实数据）───── -->
