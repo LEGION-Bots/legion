@@ -261,25 +261,41 @@ const drafts = createDraftStore();
   const chiefStale = $derived(chief.stale);
 
   /**
-   * ⭐ **点皇冠 = 设 / 清总管**（issue #1111）。
+   * ⭐ **点皇冠 = 把总协调转给他**（issue #1111；**只能转移，不能取消** —— 煊 2026-11-28）
    *
-   * ## ⚠️ 点自己 ⇒ 取消（回到 `vacant`）
+   * > 这个 总协调 皇冠 我们改成 无法取消 只能转移。
    *
-   * 「一个组织必须有总管」这个约束**强制不住**（`org.toml` 手改一行就破了），
-   * 所以不假装它在。而 `vacant` 本来就是合法三态之一（刚装就是它）。
+   * ## 「取消」这条路是结构性消失的，不是被 if 挡住的
    *
-   * ⚠️ 但有个要知道的自愈互动：「清空后新建一个 agent ⇒ 新的会顶上」
-   * （阶段一 `ensure_chief_after_create`）。那是**有意的**：没总管的组织
-   * 总要有人收尾，而用户恰好叮在新建那一刻。
+   * 因为 #1170 之后**总协调根本不在伙伴列表里** —— 他独占「总协调」那一组。
+   * 于是伙伴列表里每一行的皇冠，点击对象的语义天然只有一种：**「换他当」**。
+   * 没有一个「取消」按钮藏在某处，也没有一条 `setChief(null)` 的调用点。
+   *
+   * ⚠️ 这跟原来那个 `toggleChief` 的区别是本质的：
+   * 旧版靠**判断**（`isChief(id) ? null : id`）决定这一下是设还是清，
+   * 那么「点错一下就把组织搞成 vacant」永远是个可达状态。
+   * 判据：**机制 > 纪律** —— 让那条路径不存在，比写个 if 拦住它可靠。
+   *
+   * ## ⚠️ 幂等保护不是功能，是兜底
+   *
+   * 万一两个 IPC 快照之间有窗口、总管那一刻还留在列表里（毫秒级），
+   * 点他自己的皇冠 => `setChief(他自己)` —— 幂等，不会把组织清空。
+   * 不靠它做正确性，只靠它**不制造错误状态**。
+   *
+   * ## 后端仍然能清（故意保留）
+   *
+   * `orgSetChief(null)` 和 `org.toml` 手改仍然是通的 —— 那是后端能力，
+   * 也是出问题时唯一的人工逃生口。**界面不提供入口 ≠ 能力不存在**。
+   * 新建 agent 时「没总管就顶上」那条钩子（阶段一）也照旧。
    *
    * ## ⚠️ 失败只能靠 `chief.error` 上屏
    *
    * 全仓没有 toast 机制（`AccountSection.svelte:75` 写着）。
    * 所以 store 里那个 `error` 必须被真的画出来，否则就是「点了没反应」。
    */
-  async function toggleChief(agentId: string): Promise<void> {
+  async function transferChief(agentId: string): Promise<void> {
     try {
-      await chief.setChief(chief.isChief(agentId) ? null : agentId);
+      await chief.setChief(agentId);
     } catch {
       /* 已经存进 `chief.error`，界面会显示 —— 这里不再重复处理 */
     }
@@ -308,10 +324,53 @@ const drafts = createDraftStore();
    * 完整理由见 `$lib/avatar/live-agents.ts` 的文件头。
    */
   const liveAgents = createLiveAgents();
-  const orderedAgents = $derived(orderAgents(wb.agents, pinnedAgents.value));
-  /** 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界 */
+  /**
+   * ⭐ **当前总协调这个人**（`null` = 没有 / 还没读到 / 指向一个已经不在了的人）。
+   *
+   * 只从 `wb.agents` 里取 —— `chief.id` 是后端**跟 `profiles/` 对过**之后的
+   * 「有效 id」，但前端这份 `agents` 是另一次 IPC 的快照，两个快照之间有窗口。
+   *
+   * 取不到就当没有：让 `chiefAgent` 为 `null`、那个分组整体不渲染。
+   * **不要** 拿一个可能不存在的 id 硬画一行 —— 那会是点了没反应的幽灵行（#527 同款）。
+   */
+  const chiefAgent = $derived(
+    chief.id === null ? null : (wb.agents.find((a) => a.id === chief.id) ?? null),
+  );
+
+  /**
+   * ⭐⭐ **伙伴列表 = 所有伙伴 − 总协调**（issue #1170，煊 2026-11-28）
+   *
+   * > 左侧伙伴上面再开一个分组…… 谁是总管谁进去，然后脱离伙伴列表，
+   * > 就不用担心排序了。
+   *
+   * ## 这不是「多加一条判断」，是**把冲突从结构上消掉**
+   *
+   * #1150 落地时留过一条遗留：「置顶优先」和「默认选中」是两件事 ——
+   * 因为总协调**站在列表里**，就必然要回答「他跟置顶谁先」。
+   * 他不在列表里之后，这个问题不存在了：没有第一名，就没有争第一名。
+   *
+   * ## ⚠️ 这里动了 `orderAgents` 的一条旧基线，但不是坏事
+   *
+   * `orderAgents` 在「一个都没置顶」时原样返回**同一个数组引用**（#527 判据 3）。
+   * 上游先 `filter` 过 ⇒ 引用一定变了。那条基线的用意是
+   * 「不置顶时顺序跟原来完全一致」——**说的是顺序，不是引用**。顺序仍然一致。
+   * `orderAgents` 自己的单测还在用引用相等做断言，别以为这边把它弄坏了。
+   */
+  const partnerAgents = $derived(
+    chiefAgent ? wb.agents.filter((a) => a.id !== chiefAgent.id) : wb.agents,
+  );
+  const orderedAgents = $derived(orderAgents(partnerAgents, pinnedAgents.value));
+  /**
+   * 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界。
+   *
+   * ⚠️ 前半句从 `pinnedAgents.value.length > 0` 改成「**列表里**真的有置顶项」：
+   * 置顶记录可以有、列表里却没有 —— 两条途径都会造成这种局面：
+   * ① 悬空 id（人删了，按 #527 方案 B 跳过不渲染）
+   * ② 总协调被抽出去（#1170），而他还是置顶的
+   * 拿「记录里有几条」判会在这两种情况下说「该画缝」，但缝根本画不出来。
+   */
   const showPinDivider = $derived(
-    pinnedAgents.value.length > 0 &&
+    orderedAgents.some((a) => pinnedAgents.isPinned(a.id)) &&
       orderedAgents.some((a) => !pinnedAgents.isPinned(a.id)),
   );
   const account = getAccountStore();
@@ -896,213 +955,43 @@ const drafts = createDraftStore();
   它改成走命令表（`panel.toggleSidebar`），执行体在 `<HotkeyHost>` 里。
   原来 Provider 自己挂过 `<svelte:window onkeydown>` —— 那是两条路径听同一个键，已删。
 -->
-<Sidebar.Provider>
-  <!--
-    热键的**组件上下文命令执行体注册区**（#741）。
+      <!--
+        ⭐⭐ **伙伴行 / 总协调行 —— 同一个人只画一遍**（issue #1170）
 
-    ⚠️ 必须是 Provider 的**子孙**：它内部调 `useSidebar()`（`getContext`）。
-    也必须是 App 的**子组件**：`shell` 是 App 的局部实例，`main.ts` 拿不到。
+        ## 为什么必须抽成 snippet，而不是给总协调另写一份
 
-    换壳时**这行要跟着搬**，否则 `Ctrl+,` 和 `Ctrl+B` 会静默失效 ——
-    `main.ts` 里的 `verifyHotkeyWiring()` 会在控制台点名。
-  -->
-  <HotkeyHost {shell} />
-  <!-- ════════════ 左栏 ════════════ -->
-  <!--
-    ⚠️ **不传 `variant`** —— 跟 `sidebar-07` 一致（默认 `"sidebar"`）。
+        这两行的内容不止是「头像 + 名字」：还有未读环（三条输入）、murmur 及其
+        `·N` 跳数、tooltip 全文、isActive、rail 态降级…… 另写一份 = 两份实现，
+        下一次改这里的人只会改到一份，然后「总协调那行跟别人长得不一样」。
 
-    传 `inset` 会让 ① main 变成浮起卡片（`m-2 rounded-xl shadow-sm`）
-    ② 收起态侧栏宽度从 48px 变 66px、图标条右侧多 14px 空气。
-    细节和实测数字见本文件头部 ② 那段。
-  -->
-  <Sidebar.Root collapsible="icon">
-    <Sidebar.Header>
-      <!-- 团队切换（骨架阶段的设计，煊：「给了我新的启发，留着」） -->
-      <Sidebar.Menu>
-        <Sidebar.MenuItem>
-          <!--
-            ⚠️ 工作区切换还没设计（2026-11-18 煊：「组件留着，只是不下拉」）。
+        ## 三个参数
 
-            这里原来套着 `DropdownMenu.Root / Trigger / Content`，现在摘掉了 ——
-            只留卡片本体：hover 高亮照旧，点它、敲键盘都不弹任何东西。
+        | 参数 | 作用 |
+        |---|---|
+        | `a` | 画谁 |
+        | `dividerBefore` | 这一行**上面**要不要画置顶分界缝（#527）|
+        | `withActions` | 要不要那两个 hover 动作（皇冠 / 置顶）|
 
-            故意**不用** `disabled`：MenuButton 的 base 里有
-            `disabled:pointer-events-none disabled:opacity-50`，真禁用会变半透明、
-            hover 也不亮，看着像「坏了」而不是「还没做」。
+        ## 为什么总协调行 `withActions = false`
 
+        - **皇冠**：分组标题已经写着「总协调」。他一个组里就一个人，
+          再挂一颗皇冠是把同一句话说第二遍。
+        - **置顶**：置顶的语义是「让他排到最前面」—— 他本来就在最前面。
+          留着入口只会让用户点一下发现毫无反应。
 
-            ## 为什么连双箭头也藏了、光标也改成默认
+        ⚠️ 但管理动作**没有消失**：换成谁仍然在伙伴行的皇冠上（hover 出来）。
+        总协调那块只负责「他在」，「换人」是对别人做的动作。
 
-            > 煊 2026-11-18：「藏掉吧。。。 功能还没有 显示出来也不好。」
+        ## ⚠️ 缩进没重排
 
-            `ChevronsUpDown` 在这是「能展开」的承诺，`cursor: pointer`（来自 app.css 的
-            base 层，不是 MenuButton）是「能点」的承诺 —— 两者都是**给还没有的功能做的预告**。
-            卡片现在什么都不做，就该长得什么都不做。
-
-            接回设计时：把 DropdownMenu 那层包回来、把箭头和 `cursor-pointer` 加回来；
-            注意原来菜单里那两项（legion / 新建伙伴）**都没有 onclick** ——
-            别只包回去，得先想清楚点了干什么。
-          -->
-          <Sidebar.MenuButton size="lg" class="cursor-default">
-            <!--
-              ⚠️ 这位置是**工作区头像位**，不是产品 logo 位（2026-11-21 煊拍板）。
-
-              shadcn TeamSwitcher 里这儿放的是「当前团队的头像」，右边两行是
-              团队名 + 套餐名（对应 legion / Local）。所以它将来该换成**当前工作区
-              的标识**，legion 本体只算「默认工作区」那一格。
-
-              2026-11-21 换过一版 `LEGION_MARK`（`$lib/components/icons`），煊看到后
-              撤回：「我以为那个东西是产品 LOGO ICON」—— 既然语义是工作区头像，
-              占位图形反而比品牌标记诚实：现在还没有第二个工作区可切。
-              真正该放产品 logo 的登录页左上角已经有真标记了（`LoginPage.svelte`）。
-            -->
-            <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-              <GalleryVerticalEnd class="size-4" />
-            </div>
-            <div class="grid flex-1 text-start text-sm leading-tight">
-              <span class="truncate font-medium">legion</span>
-              <span class="text-muted-foreground truncate text-xs">Local</span>
-            </div>
-          </Sidebar.MenuButton>
-        </Sidebar.MenuItem>
-      </Sidebar.Menu>
-    </Sidebar.Header>
-
-    <Sidebar.Content>
-      <!-- ───── 系统导航（只留两项）───── -->
-      <Sidebar.Group>
-        <Sidebar.GroupLabel>{t().sidebar.system}</Sidebar.GroupLabel>
-        <Sidebar.Menu>
-          {#each navMain as item (item.title)}
-            {#if item.items.length > 0}
-              <Collapsible.Root open={shell.activeNav === item.id} class="group/collapsible">
-                {#snippet child({ props })}
-                  <Sidebar.MenuItem {...props}>
-                    <Collapsible.Trigger>
-                      {#snippet child({ props })}
-                        <Sidebar.MenuButton {...props} tooltipContent={item.title}>
-                          <item.icon />
-                          <span>{item.title}</span>
-                          <ChevronRight class="ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
-                        </Sidebar.MenuButton>
-                      {/snippet}
-                    </Collapsible.Trigger>
-                    <Collapsible.Content>
-                      <Sidebar.MenuSub>
-                        {#each item.items as sub (sub.title)}
-                          <Sidebar.MenuSubItem>
-                            <Sidebar.MenuSubButton>
-                              <span>{sub.title}</span>
-                            </Sidebar.MenuSubButton>
-                          </Sidebar.MenuSubItem>
-                        {/each}
-                      </Sidebar.MenuSub>
-                    </Collapsible.Content>
-                  </Sidebar.MenuItem>
-                {/snippet}
-              </Collapsible.Root>
-            {:else}
-              <Sidebar.MenuItem>
-                <!--
-                  ⭐⭐ **入口接线**（2026-11-14 修）
-
-                  ## 之前漏了什么
-
-                  `2288c0a feat(shell)!: App2 转正` 那次三栏重构把这行写成了只有
-                  `tooltipContent` —— **没有 `onclick`**。后果：左栏「MCP」和
-                  「我的待办」渲染得出来、点了没反应，`McpPanel` + 3 个视图 +
-                  约 1700 行代码**从 UI 完全不可达**。
-
-                  ⚠️ 这类 bug 不会报错也不会变红 —— 它只是**静静地不工作**。
-                  判据只能是「真点一次看主区变不变成那个面板」。
-                -->
-                <Sidebar.MenuButton
-                  tooltipContent={item.title}
-                  isActive={shell.activeNav === item.id}
-                  onclick={() => shell.selectNav(item.id)}
-                >
-                  <item.icon />
-                  <span>{item.title}</span>
-                </Sidebar.MenuButton>
-              </Sidebar.MenuItem>
-            {/if}
-          {/each}
-        </Sidebar.Menu>
-      </Sidebar.Group>
-
-      <!-- ───── 伙伴（真实数据）───── -->
-      <Sidebar.Group>
-        <Sidebar.GroupLabel>{t().partners.title}</Sidebar.GroupLabel>
-        <Sidebar.GroupAction title={t().partners.newPartner} onclick={openPartnerSettings}>
-          <Plus />
-        </Sidebar.GroupAction>
-        <Sidebar.GroupContent>
-          <!--
-            ⚠️ 加 `gap-1`（2026-11-11 煊：「两个 agent 的 item 没有 space 挨太近」）
-
-            `Sidebar.Menu` 默认是 `gap-0`（官方值）—— 导航项那样一行一个图标时够用，
-            但伙伴项在 **rail 态**会变成 32px 的纯头像，`p-0` 之后两个头像直接贴住，
-            看着像一块。留 4px 才分得清是「两个伙伴」。
-          -->
-          <Sidebar.Menu class="gap-1">
-            {#if !wb.agentsLoaded}
-              <!-- 还在扫 profiles 目录 —— 不假装「没有伙伴」 -->
-              <Sidebar.MenuItem>
-                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.loading}</div>
-              </Sidebar.MenuItem>
-            {:else if wb.agentsError}
-              <Sidebar.MenuItem>
-                <div class="text-destructive px-2 py-1.5 text-xs">{wb.agentsError}</div>
-              </Sidebar.MenuItem>
-            {:else if wb.agents.length === 0}
-              <Sidebar.MenuItem>
-                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.empty}</div>
-              </Sidebar.MenuItem>
-            {:else}
-              <!--
-                ⭐⭐ **总协调的两条异常态**（issue #1111）
-
-                ## 为什么这两条要画在列表**上面**
-
-                ## ① `chiefStale` —— 配了个人，那人已经不在了
-
-                `org.toml` 里留着一个死 id。它不报错、不影响任何东西运行，
-                但**磁盘上持续存在一个没人清的错**。不提示就永远没人管。
-
-                ## ② `chief.error` —— 读/写组织关系失败
-
-                ⚠️ 全仓没有 toast 机制，而点皇冠失败必须有反馈 ——
-                否则就是「点了没反应」。
-
-                ## ⚠️ 两条不共存：先报错、后报旧
-
-                `chief.error` 有值时，`stale` 是**上一次成功读回来的旧快照**，
-                拿它提示「指错人了」可能已经不真了。
-              -->
-              {#if chief.error}
-                <Sidebar.MenuItem>
-                  <div class="text-destructive px-2 py-1.5 text-xs">{chief.error}</div>
-                </Sidebar.MenuItem>
-              {:else if chiefStale}
-                <Sidebar.MenuItem>
-                  <div
-                    class="text-[var(--text-3)] px-2 py-1.5 text-xs"
-                    data-testid="chief-stale"
-                  >
-                    {t().partners.chiefStale}
-                  </div>
-                </Sidebar.MenuItem>
-              {/if}
-              <!--
-                ⭐ **顺序 = `orderedAgents`**（issue #527）
-
-                置顶按用户定的顺序在前，其余按 id 字典序在后 ——
-                排序在 `$lib/agent/pinned-agents.svelte.ts` 里做，**不在这里**。
-
-                ⚠️ 不能改回去用 `wb.agents`：那是原始的字母序，
-                    设置里的「伙伴」列表还要用它。
-              -->
-              {#each orderedAgents as a, i (a.id)}
+        这段原来住在 `{#each}` 里（缩进比这里深 10 格）。搬出来时**没有重排缩进**，
+        为的是让 `git diff` 只显示真正改动的那几行 —— 别按缩进判断层级。
+      -->
+      {#snippet agentRow(
+        a: (typeof wb.agents)[number],
+        dividerBefore: boolean,
+        withActions: boolean,
+      )}
                 <!--
                   ⭐ **分界：一条缝**（煊 2026-11-15 定稿）
                   画在「第一个没被置顶的项」上面，而且只在「既有置顶、也有没置顶的」时画。
@@ -1119,7 +1008,7 @@ const drafts = createDraftStore();
                   这一条是**列表内部的排版缝**，不是两个区块之间的分隔
                   （整个列表仍然是一层平铺的 item）。
                 -->
-                {#if showPinDivider && i > 0 && !pinnedAgents.isPinned(a.id) && pinnedAgents.isPinned(orderedAgents[i - 1].id)}
+                {#if dividerBefore}
                   <li
                     class="bg-[var(--border-strong)] mx-1 my-1.5 h-px shrink-0 list-none"
                     role="presentation"
@@ -1654,6 +1543,7 @@ const drafts = createDraftStore();
                       </span>
                     </div>
                   </Sidebar.MenuButton>
+                {#if withActions}
                   <!--
                     ⭐⭐ **总管**（issue #1111，阶段二）
 
@@ -1699,7 +1589,10 @@ const drafts = createDraftStore();
                       //    正常不会冒到按钮的 onclick（切会话）上去；
                       //    但 Tauri 里这点不保证 —— 显式挡一下。
                       e.stopPropagation();
-                      void toggleChief(a.id);
+                      /* ⭐ **只有转移，没有取消**（煊 2026-11-28）
+                         总协调不在这个列表里（#1170），所以每一行的皇冠
+                         语义就一种：「换他当」。理由见 `transferChief`。*/
+                      void transferChief(a.id);
                     }}
                     class={cn(
                       "right-7",
@@ -1707,8 +1600,13 @@ const drafts = createDraftStore();
                         ? "text-[var(--primary)]! hover:text-[var(--primary)]! hover:bg-[var(--brand-soft)]"
                         : "text-[var(--text-3)]! hover:text-[var(--text-1)]!",
                     )}
-                    title={chief.isChief(a.id) ? t().partners.unchief : t().partners.makeChief}
-                    aria-label={chief.isChief(a.id) ? t().partners.unchief : t().partners.makeChief}
+                    /*
+                      ⚠️ `title` 只有一个值（不再有 `unchief` 分支）。
+                      总管本来就不在列表里；万一快照窗口里还在，点他 = 转移给自己 = 幂等，
+                      说「设为总协调」也不算错（他确实还是）。状态交给 `aria-pressed`。
+                    */
+                    title={t().partners.makeChief}
+                    aria-label={t().partners.makeChief}
                     aria-pressed={chief.isChief(a.id)}
                   >
                     <!-- 同置顶：lucide 默认 `fill="none"`，实心靠 `fill="currentColor"` -->
@@ -1783,7 +1681,245 @@ const drafts = createDraftStore();
                     -->
                     <Pin fill={pinnedAgents.isPinned(a.id) ? "currentColor" : "none"} />
                   </Sidebar.MenuAction>
+                {/if}
                 </Sidebar.MenuItem>
+      {/snippet}
+
+<Sidebar.Provider>
+  <!--
+    热键的**组件上下文命令执行体注册区**（#741）。
+
+    ⚠️ 必须是 Provider 的**子孙**：它内部调 `useSidebar()`（`getContext`）。
+    也必须是 App 的**子组件**：`shell` 是 App 的局部实例，`main.ts` 拿不到。
+
+    换壳时**这行要跟着搬**，否则 `Ctrl+,` 和 `Ctrl+B` 会静默失效 ——
+    `main.ts` 里的 `verifyHotkeyWiring()` 会在控制台点名。
+  -->
+  <HotkeyHost {shell} />
+  <!-- ════════════ 左栏 ════════════ -->
+  <!--
+    ⚠️ **不传 `variant`** —— 跟 `sidebar-07` 一致（默认 `"sidebar"`）。
+
+    传 `inset` 会让 ① main 变成浮起卡片（`m-2 rounded-xl shadow-sm`）
+    ② 收起态侧栏宽度从 48px 变 66px、图标条右侧多 14px 空气。
+    细节和实测数字见本文件头部 ② 那段。
+  -->
+  <Sidebar.Root collapsible="icon">
+    <Sidebar.Header>
+      <!-- 团队切换（骨架阶段的设计，煊：「给了我新的启发，留着」） -->
+      <Sidebar.Menu>
+        <Sidebar.MenuItem>
+          <!--
+            ⚠️ 工作区切换还没设计（2026-11-18 煊：「组件留着，只是不下拉」）。
+
+            这里原来套着 `DropdownMenu.Root / Trigger / Content`，现在摘掉了 ——
+            只留卡片本体：hover 高亮照旧，点它、敲键盘都不弹任何东西。
+
+            故意**不用** `disabled`：MenuButton 的 base 里有
+            `disabled:pointer-events-none disabled:opacity-50`，真禁用会变半透明、
+            hover 也不亮，看着像「坏了」而不是「还没做」。
+
+
+            ## 为什么连双箭头也藏了、光标也改成默认
+
+            > 煊 2026-11-18：「藏掉吧。。。 功能还没有 显示出来也不好。」
+
+            `ChevronsUpDown` 在这是「能展开」的承诺，`cursor: pointer`（来自 app.css 的
+            base 层，不是 MenuButton）是「能点」的承诺 —— 两者都是**给还没有的功能做的预告**。
+            卡片现在什么都不做，就该长得什么都不做。
+
+            接回设计时：把 DropdownMenu 那层包回来、把箭头和 `cursor-pointer` 加回来；
+            注意原来菜单里那两项（legion / 新建伙伴）**都没有 onclick** ——
+            别只包回去，得先想清楚点了干什么。
+          -->
+          <Sidebar.MenuButton size="lg" class="cursor-default">
+            <!--
+              ⚠️ 这位置是**工作区头像位**，不是产品 logo 位（2026-11-21 煊拍板）。
+
+              shadcn TeamSwitcher 里这儿放的是「当前团队的头像」，右边两行是
+              团队名 + 套餐名（对应 legion / Local）。所以它将来该换成**当前工作区
+              的标识**，legion 本体只算「默认工作区」那一格。
+
+              2026-11-21 换过一版 `LEGION_MARK`（`$lib/components/icons`），煊看到后
+              撤回：「我以为那个东西是产品 LOGO ICON」—— 既然语义是工作区头像，
+              占位图形反而比品牌标记诚实：现在还没有第二个工作区可切。
+              真正该放产品 logo 的登录页左上角已经有真标记了（`LoginPage.svelte`）。
+            -->
+            <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+              <GalleryVerticalEnd class="size-4" />
+            </div>
+            <div class="grid flex-1 text-start text-sm leading-tight">
+              <span class="truncate font-medium">legion</span>
+              <span class="text-muted-foreground truncate text-xs">Local</span>
+            </div>
+          </Sidebar.MenuButton>
+        </Sidebar.MenuItem>
+      </Sidebar.Menu>
+    </Sidebar.Header>
+
+    <Sidebar.Content>
+      <!-- ───── 系统导航（只留两项）───── -->
+      <Sidebar.Group>
+        <Sidebar.GroupLabel>{t().sidebar.system}</Sidebar.GroupLabel>
+        <Sidebar.Menu>
+          {#each navMain as item (item.title)}
+            {#if item.items.length > 0}
+              <Collapsible.Root open={shell.activeNav === item.id} class="group/collapsible">
+                {#snippet child({ props })}
+                  <Sidebar.MenuItem {...props}>
+                    <Collapsible.Trigger>
+                      {#snippet child({ props })}
+                        <Sidebar.MenuButton {...props} tooltipContent={item.title}>
+                          <item.icon />
+                          <span>{item.title}</span>
+                          <ChevronRight class="ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+                        </Sidebar.MenuButton>
+                      {/snippet}
+                    </Collapsible.Trigger>
+                    <Collapsible.Content>
+                      <Sidebar.MenuSub>
+                        {#each item.items as sub (sub.title)}
+                          <Sidebar.MenuSubItem>
+                            <Sidebar.MenuSubButton>
+                              <span>{sub.title}</span>
+                            </Sidebar.MenuSubButton>
+                          </Sidebar.MenuSubItem>
+                        {/each}
+                      </Sidebar.MenuSub>
+                    </Collapsible.Content>
+                  </Sidebar.MenuItem>
+                {/snippet}
+              </Collapsible.Root>
+            {:else}
+              <Sidebar.MenuItem>
+                <!--
+                  ⭐⭐ **入口接线**（2026-11-14 修）
+
+                  ## 之前漏了什么
+
+                  `2288c0a feat(shell)!: App2 转正` 那次三栏重构把这行写成了只有
+                  `tooltipContent` —— **没有 `onclick`**。后果：左栏「MCP」和
+                  「我的待办」渲染得出来、点了没反应，`McpPanel` + 3 个视图 +
+                  约 1700 行代码**从 UI 完全不可达**。
+
+                  ⚠️ 这类 bug 不会报错也不会变红 —— 它只是**静静地不工作**。
+                  判据只能是「真点一次看主区变不变成那个面板」。
+                -->
+                <Sidebar.MenuButton
+                  tooltipContent={item.title}
+                  isActive={shell.activeNav === item.id}
+                  onclick={() => shell.selectNav(item.id)}
+                >
+                  <item.icon />
+                  <span>{item.title}</span>
+                </Sidebar.MenuButton>
+              </Sidebar.MenuItem>
+            {/if}
+          {/each}
+        </Sidebar.Menu>
+      </Sidebar.Group>
+
+      <!--
+        ───── 总协调（独占一格，不参与下面的伙伴排序）─────
+
+        issue #1170。煊 2026-11-28：
+        > 左侧伙伴上面再开一个分组…… 谁是总管谁进去，然后脱离伙伴列表，
+        > 就不用担心排序了。
+
+        ⚠️ **vacant 时整块不渲染**（`chiefAgent` 为 `null`）。
+        「谁是总管谁进去」—— 没人就没有这一组，不留一个空标题占位。
+        发现性（怎么设第一个总协调）不在这里解决。
+      -->
+      {#if chiefAgent}
+        <Sidebar.Group>
+          <Sidebar.GroupLabel>{t().sidebar.chiefGroup}</Sidebar.GroupLabel>
+          <Sidebar.Menu>
+            {@render agentRow(chiefAgent, false, false)}
+          </Sidebar.Menu>
+        </Sidebar.Group>
+      {/if}
+
+      <!-- ───── 伙伴（真实数据）───── -->
+      <Sidebar.Group>
+        <Sidebar.GroupLabel>{t().partners.title}</Sidebar.GroupLabel>
+        <Sidebar.GroupAction title={t().partners.newPartner} onclick={openPartnerSettings}>
+          <Plus />
+        </Sidebar.GroupAction>
+        <Sidebar.GroupContent>
+          <!--
+            ⚠️ 加 `gap-1`（2026-11-11 煊：「两个 agent 的 item 没有 space 挨太近」）
+
+            `Sidebar.Menu` 默认是 `gap-0`（官方值）—— 导航项那样一行一个图标时够用，
+            但伙伴项在 **rail 态**会变成 32px 的纯头像，`p-0` 之后两个头像直接贴住，
+            看着像一块。留 4px 才分得清是「两个伙伴」。
+          -->
+          <Sidebar.Menu class="gap-1">
+            {#if !wb.agentsLoaded}
+              <!-- 还在扫 profiles 目录 —— 不假装「没有伙伴」 -->
+              <Sidebar.MenuItem>
+                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.loading}</div>
+              </Sidebar.MenuItem>
+            {:else if wb.agentsError}
+              <Sidebar.MenuItem>
+                <div class="text-destructive px-2 py-1.5 text-xs">{wb.agentsError}</div>
+              </Sidebar.MenuItem>
+            {:else if wb.agents.length === 0}
+              <Sidebar.MenuItem>
+                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.empty}</div>
+              </Sidebar.MenuItem>
+            {:else}
+              <!--
+                ⭐⭐ **总协调的两条异常态**（issue #1111）
+
+                ## 为什么这两条要画在列表**上面**
+
+                ## ① `chiefStale` —— 配了个人，那人已经不在了
+
+                `org.toml` 里留着一个死 id。它不报错、不影响任何东西运行，
+                但**磁盘上持续存在一个没人清的错**。不提示就永远没人管。
+
+                ## ② `chief.error` —— 读/写组织关系失败
+
+                ⚠️ 全仓没有 toast 机制，而点皇冠失败必须有反馈 ——
+                否则就是「点了没反应」。
+
+                ## ⚠️ 两条不共存：先报错、后报旧
+
+                `chief.error` 有值时，`stale` 是**上一次成功读回来的旧快照**，
+                拿它提示「指错人了」可能已经不真了。
+              -->
+              {#if chief.error}
+                <Sidebar.MenuItem>
+                  <div class="text-destructive px-2 py-1.5 text-xs">{chief.error}</div>
+                </Sidebar.MenuItem>
+              {:else if chiefStale}
+                <Sidebar.MenuItem>
+                  <div
+                    class="text-[var(--text-3)] px-2 py-1.5 text-xs"
+                    data-testid="chief-stale"
+                  >
+                    {t().partners.chiefStale}
+                  </div>
+                </Sidebar.MenuItem>
+              {/if}
+              <!--
+                ⭐ **顺序 = `orderedAgents`**（issue #527）
+
+                置顶按用户定的顺序在前，其余按 id 字典序在后 ——
+                排序在 `$lib/agent/pinned-agents.svelte.ts` 里做，**不在这里**。
+
+                ⚠️ 不能改回去用 `wb.agents`：那是原始的字母序，
+                    设置里的「伙伴」列表还要用它。
+              -->
+              {#each orderedAgents as a, i (a.id)}
+                {@render agentRow(
+                  a,
+                  showPinDivider &&
+                    i > 0 &&
+                    !pinnedAgents.isPinned(a.id) &&
+                    pinnedAgents.isPinned(orderedAgents[i - 1].id),
+                  true,
+                )}
               {/each}
             {/if}
           </Sidebar.Menu>

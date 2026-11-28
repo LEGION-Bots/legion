@@ -42,6 +42,7 @@ export const en: Messages = {
 
   sidebar: {
     system: "System",
+    chiefGroup: "Chief",
     /** 顶部团队切换下拉的分组标签 */
     workspace: "Workspace",
   },
@@ -74,9 +75,12 @@ export const en: Messages = {
      *
      * ⚠️ Chinese UI says **总协调**; the domain field stays `chief_of_staff`.
      * Same split as "Partner" vs `Agent`.
+     *
+     * ⚠️ No "remove chief" string exists — the crown only transfers
+     * (煊 2026-11-28). The backend can still clear it via `orgSetChief(null)`,
+     * but the UI offers no such action.
      */
     makeChief: "Make chief of staff",
-    unchief: "Remove chief of staff",
     /** Shown when `org.toml` points at a partner that no longer exists */
     chiefStale: "The chief of staff is a partner that no longer exists — click a crown to pick another",
     /** Sidebar second line when the agent isn't talking (was a bare em-dash) */
