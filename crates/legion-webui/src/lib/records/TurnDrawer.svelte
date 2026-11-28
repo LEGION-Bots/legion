@@ -169,6 +169,10 @@
     background: var(--pane-2);
     border-left: 1px solid var(--border);
     box-shadow: var(--shadow-side);
+    /*
+     * ⭐ `outline: none` 故意的（#1160 B2）：容器是 `role="dialog" tabindex="-1"`（`:90-96`），
+     *   只被程序聚焦（开抽屉时收焦点），Tab 到不了它 ⇒ 不画环。
+     */
     outline: none;
   }
 

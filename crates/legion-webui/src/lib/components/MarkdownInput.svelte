@@ -1662,6 +1662,47 @@
     box-shadow: inset 0 0 0 2px var(--brand-soft);
   }
 
+  /*
+   * ⭐ 键盘焦点环（#1160 B2）—— 输入区里两个可编辑元素（`.lg-plain` / `.lg-md :global(.ProseMirror)`）
+   *    都是 `outline: none`（见下面两处注释），环**统一画在整个输入区这一层**。
+   *
+   * ## 为什么是这一层，不是里面那层
+   * 1. 这三处（聊天 / 待办新建 / 笔记抽屉）用的是**同一个组件**，环也就只有一处定义 ——
+   *    以后加第四处不用再想「这里要不要环」。
+   * 2. 环画在里面那层，会在圆角框里再套一个**直角**圈（`.lg-md` 自己没有 border-radius），
+   *    看着像两个控件叠着。
+   *
+   * ## 为什么是 `:has(.lg-md-content:focus-within)` 而不是 `:focus-within`
+   * 输入区里除了编辑区，还有一排工具栏按钮和一个拖拽手柄（`:1521-1537`）。
+   * `:focus-within` 会让**它们**被聚焦时也点亮整圈环 —— 2026-11-28 实测：
+   * 焦点落到附件按钮时 `.lg-md` 也是 `2px solid var(--primary)`，而那个按钮
+   * 自带一圈 shadcn 的灰色 `ring` ⇒ 同一时刻两圈不同颜色的环。
+   * 环要表达的是「你现在在哪儿打字」，所以只认编辑区（`.lg-md-content` —— plain 档
+   * 它自己就是 `<input>`，rich 档它是包着 `.ProseMirror` 的那个 div）。
+   * 拖拽手柄有自己的指示线（`:1806` 的 `::before`）。
+   *
+   * ⚠️ **别把 `:has()` 的参数写成逗号列表**：Svelte 的 CSS scoping 会把它拆坏 ——
+   *   实测我写过 `:has(.lg-md-content:focus, .lg-md-content :focus)`，编译产物
+   *   只剩第一支（`:has(.lg-md-content:where(.s-xxx):focus)`），后代那一支直接消失，
+   *   表现是「编辑器聚焦不出环、但按钮聚焦出环」——两个方向都反了。单选择器就没这个问题。
+   *
+   * ## 为什么用 `:focus` 而不是 `:focus-visible`
+   * 按钮的「只在键盘聚焦时亮」是对的（鼠标点按钮不该亮）；但**文本输入 / 可编辑区不一样** ——
+   * 鼠标点进去也得知道「我现在在哪儿打字」，而那恰好是浏览器默认 outline 唯一还在起作用的地方，
+   * 现在被 `outline: none` 收掉了 ⇒ 环要补回来。
+   *
+   * ## ⚠️ 三个坑
+   * · `data-drop-active` 时**不覆盖**那圈虚线 —— 拖文件进来是另一个状态，优先级更高。
+   * · `outline-offset` 取**负值**：正 offset 的环画在盒子外面，会被祖先的 `overflow` 裁掉
+   *   （#604 / #605 / #806 三次都是这个形状：#1160 §四 的原话是「offset 越大裁剪面越大」）。
+   * · 颜色 / 宽度跟全项目其他焦点环一致（2px `--primary`，见 `TodoPanel` 的 `.row:focus-visible`）。
+   */
+  .lg-md:has(.lg-md-content:focus-within):not([data-drop-active="true"]) {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+    border-radius: var(--r-sm);
+  }
+
   .lg-md[data-layout="stack"] {
     flex-direction: column;
   }
@@ -1876,6 +1917,7 @@
     font: inherit;
     font-size: var(--fs-body);
     line-height: 1.84;
+    /* 环见 `.lg-md:focus-within` —— 补 `outline: none` 收掉的浏览器默认环（#1160 B2） */
     outline: none;
     resize: none;
   }
@@ -1965,6 +2007,7 @@
         所以必须 :global() 才管得到。
      ═══════════════════════════════════════════════════════════ */
   .lg-md :global(.ProseMirror) {
+    /* 环见 `.lg-md:focus-within` —— 同上，这条收掉的是浏览器给 contenteditable 的默认环 */
     outline: none;
     line-height: 1.84;
     word-break: break-word;

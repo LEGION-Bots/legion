@@ -770,6 +770,10 @@
     border-left: 1px solid var(--border-strong);
     box-shadow: var(--shadow-side);
     animation: drawer-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    /*
+     * ⭐ `outline: none` 故意的（#1160 B2）：容器是 `role="dialog" tabindex="-1"`（`:413-419`），
+     *   只被程序聚焦，Tab 到不了它 ⇒ 不画环。抽屉里的控件各自有环（含下面新增的标题输入框）。
+     */
     outline: none;
   }
 
@@ -852,6 +856,12 @@
     font-size: 14px;
     font-weight: var(--fw-strong);
     line-height: 1.4;
+    /*
+     * ⭐ `outline: none` 故意的（#1160 B2 逐条判定）：编辑态这个输入框**失焦即卸载**
+     *   ——2026-11-28 实测：`blur()` 后 250ms 内 DOM 里 `.d-title-input` 就已消失，
+     *   焦点跑到 body 而不是旁边的控件。即它**可见的整段时间里它就是焦点元素**，
+     *   那条 `--primary` 边框就是真实的焦点指示，不需要再叠一圈环。
+     */
     outline: none;
   }
 

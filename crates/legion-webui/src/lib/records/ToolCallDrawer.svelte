@@ -201,6 +201,10 @@
     background: var(--pane-2);
     border-left: 1px solid var(--border);
     box-shadow: var(--shadow-side);
+    /*
+     * ⭐ `outline: none` 故意的（#1160 B2）：容器是 `role="dialog" tabindex="-1"`（`:75-80`），
+     *   只被 `modalTrap` 程序聚焦，Tab 到不了它 ⇒ 不画环。框内控件各自有环。
+     */
     outline: none;
   }
 

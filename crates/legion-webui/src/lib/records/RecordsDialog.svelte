@@ -615,6 +615,12 @@
     border: 1px solid var(--border);
     border-radius: var(--r-pane);
     box-shadow: var(--shadow-card), var(--shadow-seg);
+    /*
+     * ⭐ `outline: none` 是**故意的，不是漏了环**（#1160 B2 逐条判定）：
+     *   这个容器是 `tabindex="-1"` 的对话框壳（`:287-291`），只会被**代码**聚焦
+     *   （开框时把焦点收进来），Tab 到不了它 ⇒ 给它画环只会添一圈噪音。
+     *   真正的焦点在框内的控件上，它们各自有环。
+     */
     outline: none;
   }
 
@@ -735,6 +741,7 @@
     flex: 1;
     min-width: 60px;
     border: 0;
+    /* 环在父级 `:724 .rd-searchbox:focus-within`（边框变色 + 底色变浅）—— #1160 B2 */
     outline: 0;
     background: transparent;
     color: var(--text-1);

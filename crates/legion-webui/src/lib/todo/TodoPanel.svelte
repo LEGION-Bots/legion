@@ -2020,6 +2020,7 @@
     font: inherit;
     font-size: var(--fs-name);
     line-height: 18px;
+    /* 环在父级 `.titem.editing` / `.tgrp.editing` 的 `--brand-line` 边框（`:1991-2002`）—— #1160 B2 */
     outline: none;
     padding: 0 2px;
   }
@@ -2055,6 +2056,11 @@
     /* ⚠️ 15px 必须跟 `.ct` 一致 —— 用 --fs-title(12.5) 会比静态小 2.5px */
     font-size: 15px;
     font-weight: var(--fw-strong);
+    /*
+     * ⭐ `outline: none` 故意的（#1160 B2 逐条判定）：跟 `TodoDrawer.svelte` 的
+     *   `.d-title-input` 同一个行为 —— 失焦即卸载（那里写了 2026-11-28 的实测），
+     *   所以可见期内它一直是焦点元素，`--primary` 边框就是焦点指示，不叠环。
+     */
     outline: none;
   }
 
