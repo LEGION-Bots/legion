@@ -319,6 +319,28 @@ export const en: Messages = {
     pptxXmlBroken: "Malformed XML",
     pptxNotZip:
       "This is not a valid pptx (its zip structure could not be read — it may be truncated or misnamed)",
+    /** xlsx: sheet picker (multiple sheets must be switchable, never flattened) */
+    xlsxSheetLabel: "Sheet",
+    /** xlsx: parsing state — a >500KB file blocks the main thread for a second */
+    xlsxParsing: "Parsing spreadsheet…",
+    /** xlsx: rows were cut — always say how many the file has */
+    xlsxTruncated: (shown, total) =>
+      `Showing the first ${shown} rows (the file has ${total})`,
+    /** xlsx: cut because of the cell cap (different reason: the table is wide) */
+    xlsxTruncatedWide: (shown, total) =>
+      `The table is too wide — showing the first ${shown} rows (the file has ${total})`,
+    /** xlsx: formulas with no cached value (shown as the formula text) */
+    xlsxPending: (n) =>
+      `${n} formula${n === 1 ? "" : "s"} had no cached value (shown as the formula)`,
+    /** xlsx: this sheet has nothing in it */
+    xlsxEmptySheet: "This sheet is empty",
+    /** xlsx: the whole workbook has no sheets */
+    xlsxNoSheets: "This workbook has no sheets",
+    /** xlsx: row-number column header (screen readers only) */
+    xlsxRowHeader: "Row",
+    /** xlsx: the package itself will not parse (also hits .xls renamed to .xlsx) */
+    xlsxNotZip:
+      "This is not a valid xlsx (its zip structure could not be read — it may be truncated, misnamed, or an old .xls)",
     /** Opened it in the side panel (#914) */
     openedInDock: "Opened in the side panel",
   },

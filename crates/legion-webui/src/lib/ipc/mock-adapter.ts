@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
@@ -1417,6 +1417,10 @@ export const mockHandlers: MockHandlers = {
     if (/\.pptx$/i.test(path)) {
       return MOCK_DOC_PPTX.buffer.slice(0) as ArrayBuffer;
     }
+    // ⚠️ xlsx 同理：exceljs 拿到文本会抛 JSZip 的内部错，屏幕上是 zip 术语
+    if (/\.xlsx$/i.test(path)) {
+      return MOCK_DOC_XLSX.buffer.slice(0) as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 
@@ -2541,7 +2545,9 @@ function mockViewerIdOf(path: string): ViewerId {
       ? "docx"
       : /\.pptx$/i.test(path)
         ? "pptx"
-        : /\.(md|markdown)$/i.test(path)
+        : /\.xlsx$/i.test(path)
+          ? "xlsx"
+          : /\.(md|markdown)$/i.test(path)
       ? "markdown"
       : /\.(html|htm)$/i.test(path)
         ? "sandboxedHtml"

@@ -611,6 +611,37 @@ export const zh = {
      * ⚠️ 放在**英文原文之前**：用户先看到人话，再看到可搜索的原文。
      */
     pptxNotZip: "文件不是有效的 pptx（zip 结构读不出来，可能被截断或改过扩展名）",
+    /**
+     * xlsx：工作表选择器。
+     *
+     * ⚠️ 多张表时**必须给切换入口**（#1172）：铺平所有 sheet 会让 65 行的表
+     * 变成几千行，用户找不到自己在看哪张。
+     */
+    xlsxSheetLabel: "工作表",
+    /** xlsx：正在解析（>500KB 的文件主线程要卡 1 秒以上，不能让它假死） */
+    xlsxParsing: "正在解析表格…",
+    /** xlsx：行数被截断（说了「一共多少行」，用户才知道少了） */
+    xlsxTruncated: (shown: number, total: number) =>
+      `只显示前 ${shown} 行（文件里一共 ${total} 行）`,
+    /** xlsx：因为格子数超上限而截断（理由跟上面不一样：不是行多，是表宽） */
+    xlsxTruncatedWide: (shown: number, total: number) =>
+      `表太宽，只显示前 ${shown} 行（文件里一共 ${total} 行）`,
+    /**
+     * xlsx：公式没有缓存值。
+     *
+     * ⚠️ 必须说出来 —— 那种格子界面上显示的是 `=公式原文`，不解释的话
+     * 用户以为 legion 把公式当文本显示了。
+     */
+    xlsxPending: (n: number) => `有 ${n} 格公式没有缓存值（显示成公式原文）`,
+    /** xlsx：当前这张工作表是空的 */
+    xlsxEmptySheet: "这张工作表里没有内容",
+    /** xlsx：整份工作簿一张表都没有 */
+    xlsxNoSheets: "这份工作簿里一张工作表都没有",
+    /** xlsx：行号列的表头（屏幕阅读器用，视觉上只有一个 #） */
+    xlsxRowHeader: "行号",
+    /** xlsx：整包解析不出来（也用于 .xls 这种老格式被改名的情形） */
+    xlsxNotZip:
+      "文件不是有效的 xlsx（zip 结构读不出来 —— 可能被截断、改过扩展名，或是老的 .xls）",
     /** 已经在右栏打开了（#914） */
     openedInDock: "已在右栏打开",
   },

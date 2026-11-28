@@ -79,6 +79,17 @@ pub enum ViewerId {
     /// 跟 `.pptx` 的 OOXML 是两种容器，`pptx-renderer` 读不了。
     /// `.ppsx`（放映版）/ `.pptm`（宏）也不在这里 —— 没验过就不能因为「看起来像」写进来。
     Pptx,
+    /// Excel 表格（2026-11-28）—— 纯前端 `exceljs` 读成**网格**，不是纸面。
+    ///
+    /// ⚠️ **表格没有「页」这个概念**。硬给 xlsx 套纸张分页，做出来是错的 ——
+    /// Excel 自己的「分页预览」是按打印设置切的，跟屏幕上看的表格没关系。
+    /// 所以这一档**故意不用**纸面外壳（`--doc-surface`）和 `page-fit.ts`，
+    /// 用的是网格 + 自己的横向滚动。这是设计，不是漏做。
+    ///
+    /// ⚠️ **只认 `.xlsx`，不认 `.xls`**：后者是 Excel 97-2003 的 OLE 复合二进制，
+    /// `exceljs` 明确不支持。`.xlsm`（宏）/ `.xlsb`（二进制工作簿）/ `.csv`
+    /// 也不在这里 —— csv 走 `PlainText`（它本来就是个文本文件）。
+    Xlsx,
     /// 图片 —— 浏览器天生会显示
     Image,
     /// 纯文本 —— `<pre>` 就够
@@ -100,6 +111,7 @@ impl ViewerId {
             Self::Code => "code",
             Self::Docx => "docx",
             Self::Pptx => "pptx",
+            Self::Xlsx => "xlsx",
             Self::Image => "image",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
@@ -120,6 +132,7 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::Code,
     ViewerId::Docx,
     ViewerId::Pptx,
+    ViewerId::Xlsx,
     ViewerId::Image,
     ViewerId::PlainText,
     ViewerId::Unsupported,
@@ -216,10 +229,18 @@ const DOCX_EXTS: &[&str] = &[".docx"];
 /// 写进来就是「点开得到空右栏」，而不是一句「看不了」。
 const PPTX_EXTS: &[&str] = &[".pptx"];
 
+/// Excel 后缀 —— 走 [`ViewerId::Xlsx`]（`exceljs` 读成 `<table>` 网格）。
+///
+/// ⚠️ **只有 `.xlsx`**。`.xls` 是 OLE 复合二进制，`exceljs` 不支持（会抛
+/// 「不是一个 zip」），假装能读的后果是用户点开一份老表格得到一句 zip 术语。
+/// `.xlsm` / `.xlsb` 同理没验过。`.csv` 不在这里 —— 它是纯文本，`TEXT_EXTS` 已经接了。
+const XLSX_EXTS: &[&str] = &[".xlsx"];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
-/// 不在表里的（docx / xlsx / 二进制）会落到兜底行 —— 那是**有意的**。
+/// 不在表里的（`.doc` / `.ppt` / `.xls` 这些 OLE 老格式、各种二进制）
+/// 会落到兜底行 —— 那是**有意的**。
 const TEXT_EXTS: &[&str] = &[".txt", ".text", ".log", ".csv", ".tsv"];
 
 /// ⭐ **表**。加一个格式 = 这里加一行（#918 的唯一目的，有负向测试守着）。
@@ -280,6 +301,16 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
             // 右栏（能边看边聊）+ 不弹外部窗口
             mode: ShowMode::Embedded,
             // 同 docx / code：走前端组件，不是「我们的 viewer 页面」
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        XLSX_EXTS,
+        ViewerSpec {
+            id: ViewerId::Xlsx,
+            // 右栏（能边看边聊）+ 不弹外部窗口
+            mode: ShowMode::Embedded,
+            // 同 docx / pptx / code：走前端组件，不是「我们的 viewer 页面」
             renderer: Renderer::Browser,
         },
     ),
@@ -487,6 +518,10 @@ mod tests {
     ///
     /// 同一天 `.pptx` 升到 `Pptx` 档，`.ppt` / `.ppsx` / `.pptm` / `.potx`
     /// 一并钉在这里 —— 它们长得像，但没一个验过。
+    ///
+    /// 2026-11-28 再加一条：`.xlsx` 升到 `Xlsx` 档后，**`.xls` 仍在这里** ——
+    /// 它是 OLE 复合二进制，`exceljs` 明确不支持（抛的是一句 zip 术语）。
+    /// 哪天有人把 `.xls` 塞进 `XLSX_EXTS`，这里会红。
     #[test]
     fn unknown_falls_back_to_unsupported() {
         for p in [
@@ -497,6 +532,10 @@ mod tests {
             "/tmp/a.ppsx",
             "/tmp/a.pptm",
             "/tmp/a.potx",
+            "/tmp/a.xls",
+            "/tmp/a.XLS",
+            "/tmp/a.xlsm",
+            "/tmp/a.xlsb",
             "/tmp/a",
             "/tmp/a.xyz",
             "",
@@ -528,6 +567,23 @@ mod tests {
             assert_eq!(spec.id, ViewerId::Pptx, "{p}");
             assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
         }
+    }
+
+    /// Excel 表格落 `xlsx` 档，大小写无关。
+    ///
+    /// ⚠️ 同时钉两条**不该被它抢走**的：`.csv` 是纯文本（`PlainText`），
+    /// `.xls` 是 OLE 二进制（`Unsupported`）—— 三个都带「x」，含义完全不同。
+    #[test]
+    fn xlsx_resolves_to_xlsx() {
+        for p in ["/tmp/a.xlsx", "/tmp/a.XLSX", "/tmp/带 空格/的 表格.xlsx"] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Xlsx, "{p}");
+            // 右栏渲染：agent 调 show 进来也得是 embedded，不然人看不到
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
+        }
+        // 负向：这两个不许被 xlsx 档抢走
+        assert_eq!(resolve("/tmp/a.csv").id, ViewerId::PlainText);
+        assert_eq!(resolve("/tmp/a.xls").id, ViewerId::Unsupported);
     }
 
     /// 表里每一行都真的能被命中（没有够不着的死行）。

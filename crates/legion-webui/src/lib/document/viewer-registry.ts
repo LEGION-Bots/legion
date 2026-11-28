@@ -50,6 +50,7 @@ import ImageView from "$lib/components/ImageView.svelte";
 import CodeView from "$lib/components/CodeView.svelte";
 import DocxView from "$lib/components/DocxView.svelte";
 import PptxView from "$lib/components/PptxView.svelte";
+import XlsxView from "$lib/components/XlsxView.svelte";
 import PlainTextView from "$lib/components/PlainTextView.svelte";
 import UnsupportedView from "$lib/components/UnsupportedView.svelte";
 
@@ -238,6 +239,29 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     },
     // `path` / `docked` 都是降级用：整份读不出来时换成 `UnsupportedView`，
     // 它靠 `path` 给「用系统程序打开」，`docked` 决定要不要给那个按钮
+    props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
+    ready: () => documentStore.bytes !== null,
+  },
+  /**
+   * ⭐ **Excel 表格**（2026-11-28，#1172）—— `exceljs` 读成**网格**。
+   *
+   * ⚠️ 跟 docx / pptx 的根区别：**它不进纸面外壳**。表格没有「页」这个概念，
+   * 硬套纸张分页得到的是「打印分页预览」，跟屏幕上看的表格没关系（#1172 定案）。
+   * 所以这一档**不用** `--doc-surface` 和 `page-fit.ts` —— 那是设计，不是漏做。
+   *
+   * 跟 `docx` / `pptx` 一样只读、不读标注。判据（列宽 / 合并 / 截断）在
+   * `xlsx-grid.ts`，单元格文本在 `xlsx-cell.ts`，都有单测。
+   */
+  xlsx: {
+    component: XlsxView,
+    load: async (path) => {
+      const bytes = await readBytes(path);
+      // ⚠️ 空文件在这里报：走到 zip 解析只会抛一个 JSZip 内部错误，
+      //    用户看到的是一串 zip 术语，而不是「这个文件是空的」。
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+      return { bytes };
+    },
+    // `path` / `docked` 是降级用：整份读不出来时换成 `UnsupportedView`
     props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
     ready: () => documentStore.bytes !== null,
   },
