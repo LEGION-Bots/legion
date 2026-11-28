@@ -66,7 +66,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "action": {
                     "type": "string",
                     "enum": ["list", "install", "remove", "attach", "detach", "restart"],
-                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）/ restart=重启一个僵死的（收尸 → 重连 → 验证握手）。**没有 enable / disable**"
+                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；**默认装给自己**，`shared=true` 装到公共；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）/ restart=重启一个僵死的（收尸 → 重连 → 验证握手）。**没有 enable / disable**"
                 },
                 "id": {
                     "type": "string",
@@ -104,6 +104,13 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "name": {
                     "type": "string",
                     "description": "install 用：显示名（可中文）。省略时用 id"
+                },
+                "shared": {
+                    "type": "boolean",
+                    "description": "install 用：`true` = 装到**公共**（`~/.legion/mcp/`，id 不带前缀，所有 agent 都能 attach）；\
+                                   **默认 false** = 只装给自己（注册名 `<agent>.<id>`）。\
+                                   ⚠️ 公共配置里的 `${secret:x}` 只读公共凭据层，**读不到任何 agent 的私有 secret** ——\
+                                   要 per-agent 凭据就别装公共（会当场报错，不会静默写成空值）"
                 },
                 "include": {
                     "type": "string",
@@ -173,5 +180,51 @@ mod tests {
         );
         // ③ 也要说清它绕不过平台 exclude —— 不然 agent 会以为这是权限边界
         assert!(desc.contains("平台"), "必须说清它拿不回平台排除的：{desc}");
+    }
+
+    /// ⭐⭐ **#1159：`shared` 必须在声明里看得见。**
+    ///
+    /// 跟 `include` 那条同一个病根：`mcp_manager_tool` 里读 `args["shared"]`
+    /// 只是代码路径通；模型看到的那份 schema 里没有它，就**永远生成不出来** ——
+    /// 「代码有 ≠ 我拿到」。
+    ///
+    /// ⚠️ 同时守默认语义：`shared` 不传 = 私有。说明里必须说清，
+    /// 否则模型会以为「大家默认都装公共」。
+    #[test]
+    fn install_的_shared_在声明里看得见() {
+        let mcp = tools()
+            .into_iter()
+            .find(|t| t.name == "legion_mcp")
+            .expect("应该有 legion_mcp 这个工具");
+
+        let props = mcp
+            .input_schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("legion_mcp 应该有 properties");
+
+        let shared = props
+            .get("shared")
+            .expect("⚠️ schema 里没有 shared —— agent 永远装不了公共 MCP（#1159）");
+
+        assert_eq!(
+            shared.get("type").and_then(|t| t.as_str()),
+            Some("boolean"),
+            "shared 该声明成 boolean：{shared}"
+        );
+
+        let desc = shared
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
+        assert!(
+            desc.contains("默认"),
+            "必须说清缺省语义（不传 = 私有）：{desc}"
+        );
+        assert!(
+            desc.contains("公共"),
+            "必须说清 true 是装到公共（谁都能 attach）：{desc}"
+        );
     }
 }

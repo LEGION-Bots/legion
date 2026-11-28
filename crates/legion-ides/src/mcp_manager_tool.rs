@@ -598,18 +598,29 @@ impl LegionMcpTool {
         // ⭐⭐ **业务在 core**（`legion_core::mcp::install`）—— 这里只做两件事：
         //
         // 1. 把 JSON 参数解析成 `InstallRequest`（**壳的活**）
-        // 2. **归属从身份来**（`self.agent_id`）—— 这是 tool 层的策略
+        // 2. **归属从身份 + 意图来** —— 这是 tool 层的策略
         //
-        // 为什么归属不放 core 的参数上：带 `to=` 的原语是假原语（#444）——
-        // t1 写 `to=t2` 就当场失效，而且比没有更糟（多一层假安全）。
-        // 归属必须跟身份一样从 `LegionScope` 来：构造时绑定，agent 不能自称。
+        // ⭐ #1159（煊 2026-11-28 拍板）：**不限总管**。默认所有人装到自己私有，
+        //    `shared=true` 才进公共。理由：公共 MCP 是常态、私人是例外，
+        //    而「谁能装公共」不是安全边界（能调什么最终由 server 自己的凭据决定）。
+        //
+        // ⚠️ 但 `shared` **不是 `to=`**（那种假原语在 #444 已否）：它只能选
+        //    「自己 / 公共」两位，**换不来别人的私有区** —— owner 要么是自己，要么是 None。
+        //    所以它不伪造身份，只表达意图。
         //
         // ⚠️ 短名带 `.` 的拦截、id 拼前缀、覆盖语义、三段式锁 —— 全在 core，
         //    因为**界面装的时候也要同一套**。抄一遍一定会分叉。
+        let shared = read_bool(args, "shared")?;
+        let owner = if shared { None } else { self.agent_id.clone() };
+        // 「装成公共」有两条路：显式 `shared=true`，或**根本没有 agent 身份**
+        // （人 / 探针 —— `agent_id` 本身是 `None`）。两者落盘完全一样，
+        // 提示文案也该一样；否则无身份那条会以为「装的是自己的」。
+        let is_public = owner.is_none();
+
         let req = legion_core::mcp::install::InstallRequest {
             short: short.clone(),
             name: args.get("name").and_then(|v| v.as_str()).map(String::from),
-            owner: self.agent_id.clone(),
+            owner,
             transport,
         };
 
@@ -621,7 +632,19 @@ impl LegionMcpTool {
         // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
         // 不回显的话，它下一步 `attach gitea` 会失败，而**不知道为什么会失败**
         // —— 那正是今天一直在修的那类静默失效。
-        let hint = if out.id != short {
+        let hint = if is_public {
+            // ⚠️ 公共这条必须说清「凭据只看公共层」：现在的开启成本低了，
+            //    任何 agent 都能装公共，而它手里往往只有自己的私人 secret。
+            //    不说的话，症状是「装好了、握手失败、但看不出是凭据作用域错了」。
+            format!(
+                "装好并握手成功（{} 个工具）。这是**公共** server：id 就是 `{}`\
+                 （所有 agent 共用这个名字，不带前缀），任何 agent 都能 attach。\n\n\
+                 ⚠️ 公共配置里的 `${{secret:x}}` 只读公共凭据层（`~/.legion/secrets/`），\
+                 **读不到任何 agent 的私有 secrets**。要用自己的凭据就**去掉 shared**重装成私有。\n\
+                 还有一步：调 action=attach id={} 才会出现在你的 schema 里。",
+                out.tool_count, out.id, out.id
+            )
+        } else if out.id != short {
             format!(
                 "装好并握手成功（{} 个工具）。\n\n\
                  ⚠️ 注册名是 **{}**（不是 {}）—— 私有 MCP 自动带 \"<agent>.\" 前缀，\
@@ -1241,6 +1264,27 @@ fn read_str_map(args: &serde_json::Value, key: &str) -> anyhow::Result<BTreeMap<
         }
     }
     Ok(out)
+}
+
+/// 读一个布尔参数（`shared` 用）。
+///
+/// ## ⚠️ 类型不对**必须报错**，不能 `unwrap_or(false)`
+///
+/// 模型写 `"shared": "true"`（字符串）很常见。静默当 `false` 的话：
+/// 它以为装到公共了，实际装成了自己那份 —— **没有任何迹象**，
+/// 下一个人（或它的下一个 turn）只会看到「公共里没有它」。
+/// 这正是 `include`（#471）那条同一个形状：要求一个归属/筛选意图，静默忽略比报错危险。
+///
+/// ⚠️ `null` 当「没传」（缺省 = 私有）：模型把可选参数显式写成 null 是常见行为，
+///    那不是「给了非法值」，是「没给」。
+fn read_bool(args: &serde_json::Value, key: &str) -> anyhow::Result<bool> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(anyhow::anyhow!(
+            "{key} 只能是 true / false（不传 = 私有），收到的是：{other}"
+        )),
+    }
 }
 
 /// [`McpServerConfig`] → 磁盘上的扁平 toml 形状。

@@ -3031,3 +3031,257 @@ async fn 起不来的_server_上_restart_必须如实报错() {
          （那样它以为「一直连不上」，不知道「刚试过重启、还是不行」）：{e}"
     );
 }
+
+// ═══════════════ #1159：install 到公共 ═══════════════
+//
+// 煊 2026-11-28 拍板：**不限总管**。默认所有人装到自己私有，`shared=true` 才进公共。
+// ⇒ 纯策略改动 —— core 的 `InstallRequest.owner: Option<String>` 一行不动。
+//
+// ⚠️ 这组判据守的是「**装到哪**」，不是「install 返回什么」：
+//    握手失败（`/bin/true` 不是 MCP server）是这批测试的已知形状，
+//    所以断言全部打在**磁盘 + 注册表**上，不看 `call()` 成不成功。
+
+/// 起一个装了假 home 的 tool（有 / 没有 agent 身份由调用方给）。
+fn shared_tool(
+    tag: &str,
+    agent: Option<&str>,
+) -> (
+    LegionMcpTool,
+    Arc<Mutex<McpManager>>,
+    legion_core::Roots,
+    std::path::PathBuf,
+) {
+    let home = tmpdir(tag);
+    let roots = legion_core::Roots::from_home(&home);
+    std::fs::create_dir_all(roots.mcp()).unwrap();
+    let manager = Arc::new(Mutex::new(McpManager::new()));
+    let tool = LegionMcpTool::new(
+        agent,
+        Arc::new(Mutex::new(McpRegistry::new())),
+        Arc::clone(&manager),
+        roots.mcp(),
+    )
+    .with_roots(roots.clone());
+    (tool, manager, roots, home)
+}
+
+/// 注册表里的所有 id。
+fn registered_ids(manager: &Arc<Mutex<McpManager>>) -> Vec<String> {
+    manager
+        .lock()
+        .unwrap()
+        .list()
+        .into_iter()
+        .map(|(id, _, _)| id.to_string())
+        .collect()
+}
+
+/// ⭐⭐ **`shared=true` ⇒ 落公共目录、注册名不带前缀、文件里不写 `owner`。**
+#[tokio::test]
+async fn install_shared_装成公共_落公共目录_注册名不带前缀() {
+    let (tool, manager, roots, home) = shared_tool("install-shared-pub", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install", "id": "pubprobe",
+            "command": "/bin/true", "args": [], "shared": true
+        }),
+    )
+    .await;
+
+    // ① 落公共目录
+    let pub_path = roots.mcp().join("pubprobe.toml");
+    assert!(
+        pub_path.is_file(),
+        "🐛 shared=true 没写公共目录 {} —— agent 还是只能装私有",
+        pub_path.display()
+    );
+
+    // ② 不该同时往私有目录留一份（否则「公共」只是多了个副本）
+    let priv_path = roots.profile_mcp("t1").join("pubprobe.toml");
+    assert!(
+        !priv_path.exists(),
+        "🐛 shared=true 同时写了私有目录 {}：装成公共了就不该再有自己那份",
+        priv_path.display()
+    );
+
+    // ③ 文件里不含 `owner` —— 公共 ⇔ None ⇔ 字段省略
+    let written = std::fs::read_to_string(&pub_path).unwrap();
+    assert!(
+        !written.contains("owner"),
+        "🐛 公共配置里写了 owner，重载就会变回私人：{written}"
+    );
+
+    // ④ 注册名**不带前缀**（判据打在注册表上，不是只打在文件路径上）
+    let ids = registered_ids(&manager);
+    assert!(
+        ids.iter().any(|i| i == "pubprobe"),
+        "🐛 注册表里没有短名 pubprobe（该是公共的 key）：{ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|i| i == "t1.pubprobe"),
+        "🐛 注册成了 t1.pubprobe —— 公共的 key 不该带前缀：{ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐⭐ **不传 `shared` ⇒ 仍是自己的私有**（默认值，不能因为加了参数就变）。
+#[tokio::test]
+async fn install_不传_shared_仍是自己的私有() {
+    let (tool, manager, roots, home) = shared_tool("install-default-private", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install", "id": "privprobe",
+            "command": "/bin/true", "args": []
+        }),
+    )
+    .await;
+
+    let priv_path = roots.profile_mcp("t1").join("privprobe.toml");
+    assert!(
+        priv_path.is_file(),
+        "🐛 不传 shared 应该装成自己的私有：{}",
+        priv_path.display()
+    );
+    assert!(
+        !roots.mcp().join("privprobe.toml").exists(),
+        "🐛 不传 shared 却写了公共目录 —— 默认值被改成了公共"
+    );
+
+    let ids = registered_ids(&manager);
+    assert!(
+        ids.iter().any(|i| i == "t1.privprobe"),
+        "🐛 注册名该带前缀（私有）：{ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐ **显式 `shared=false` 跟不传同义** —— 模型经常把默认值写全。
+#[tokio::test]
+async fn install_shared_false_等同不传() {
+    let (tool, manager, roots, home) = shared_tool("install-shared-false", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install", "id": "falseprobe",
+            "command": "/bin/true", "args": [], "shared": false
+        }),
+    )
+    .await;
+
+    assert!(
+        roots.profile_mcp("t1").join("falseprobe.toml").is_file(),
+        "`shared=false` 应该走私有"
+    );
+    assert!(
+        !roots.mcp().join("falseprobe.toml").exists(),
+        "`shared=false` 不该写公共目录"
+    );
+    let ids = registered_ids(&manager);
+    assert!(ids.iter().any(|i| i == "t1.falseprobe"), "{ids:?}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐ **`shared` 类型不对 ⇒ 报错，不能静默当私有。**
+///
+/// 模型写 `"shared": "true"`（字符串）很常见。`unwrap_or(false)` 的话：
+/// 它以为装到公共了，实际装成了自己那份 —— 而**没有任何迹象**。
+/// 判据不能只看「返回 Err」：还要断言**两边都没写文件**（没装成任何一边）。
+#[tokio::test]
+async fn install_shared_类型不对要报错() {
+    let (tool, _manager, roots, home) = shared_tool("install-shared-badtype", Some("t1"));
+
+    let e = call(
+        &tool,
+        serde_json::json!({
+            "action": "install", "id": "badshared",
+            "command": "/bin/true", "args": [], "shared": "true"
+        }),
+    )
+    .await
+    .expect_err("shared 给了字符串必须报错，不能静默当成 false");
+
+    assert!(e.contains("shared"), "报错要点名是 shared 这个参数：{e}");
+    assert!(
+        !roots.mcp().join("badshared.toml").exists()
+            && !roots.profile_mcp("t1").join("badshared.toml").exists(),
+        "🐛 参数非法却装了一半（公共或私有目录里有文件）"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐⭐⭐ **公共配置引用私有 secret ⇒ 报错，且一个字节都不写盘。**
+///
+/// 放开「任何 agent 都能装公共」之后这是**最容易踩的坑**：
+/// 总管（现在是任何 agent）以为自己的 `gitea` token 能用在公共配置上。
+/// 实际展开域是 `Scope::Root`，只读 `~/.legion/secrets/`。
+///
+/// ⚠️ 不能只断言 Err（任何错都能满足）：必须断言**公共目录里没有那个文件** ——
+/// 否则「先写盘后展开」的实现照样绿。
+#[tokio::test]
+async fn install_shared_引用私有secret_报错且不写盘() {
+    let home = tmpdir("install-shared-secret");
+    let roots = legion_core::Roots::from_home(&home);
+    std::fs::create_dir_all(roots.mcp()).unwrap();
+    std::fs::create_dir_all(roots.secrets()).unwrap();
+
+    // ⚠️ 只放 t1 的私人 secret，公共层**没有**
+    let t1dir = roots.profile("t1").join("secrets");
+    std::fs::create_dir_all(&t1dir).unwrap();
+    legion_core::secrets::write_to(&t1dir, "gitea", "T1-OWN-TOKEN").unwrap();
+
+    let manager = Arc::new(Mutex::new(McpManager::new()));
+    let tool = LegionMcpTool::new(
+        Some("t1"),
+        Arc::new(Mutex::new(McpRegistry::new())),
+        Arc::clone(&manager),
+        roots.mcp(),
+    )
+    .with_roots(roots.clone());
+
+    // ⚠️⚠️ 这里**不能直接写那个字面量** —— 写文件时会被平台的 secret 展开
+    //    原地换成真值（实测：落盘的是 40 位 hex token），于是这条测试
+    //    验的就变成「平台展开」而不是「core 按哪个域解析」。用拼接构造。
+    //    （同一个坑：判据匹配的对象不是你写的那个对象。）
+    let secret_ref = format!("${{secret:{}}}", "gitea");
+
+    let e = call(
+        &tool,
+        serde_json::json!({
+            "action": "install", "id": "sharedcreat",
+            "command": "/bin/true", "args": [],
+            "env": { "GITEA_ACCESS_TOKEN": secret_ref },
+            "shared": true
+        }),
+    )
+    .await
+    .expect_err("公共配置引用私有 secret 必须报错");
+
+    // ① 报错要点出「它在 t1 的私人域」—— 否则人去公共层瞎找
+    assert!(
+        e.contains("t1") && (e.contains("私人") || e.contains("作用域")),
+        "文案要点名它在谁的私人域，不能只说「找不到 secret」：{e}"
+    );
+
+    // ② 一个字节都不许写盘
+    assert!(
+        !roots.mcp().join("sharedcreat.toml").exists(),
+        "🐛 展开失败却写了公共配置：{}",
+        roots.mcp().join("sharedcreat.toml").display()
+    );
+    let ids = registered_ids(&manager);
+    assert!(
+        !ids.iter().any(|i| i == "sharedcreat"),
+        "🐛 展开失败却进了注册表：{ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
