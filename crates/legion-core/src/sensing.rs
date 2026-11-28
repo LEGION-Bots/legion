@@ -4340,6 +4340,25 @@ mod tests {
         assert!(r[0].1.contains("- 总管 (chief, boss)"), "实际：{}", r[0].1);
     }
 
+    /// 总管自己那一行带不带 `chief`（煊 2026-11-28：「总调度是不是不知道自己是总调度？」）
+    ///
+    /// ⚠️ 这条以前**没人测过**。`render()` 里 `is_self` 和 `chief` 是两个**并列**的 if，
+    /// 但之前只有「别人是总管」那一种受覆盖：
+    /// 如果哪天有人把 `chief` 分支挪到 `if !is_self` 下面，测试全绿、
+    /// 而**总管自己那份感知里就再也看不到自己是总管** —— 静默、不报错。
+    #[test]
+    fn info_自己是总管也带_chief() {
+        let r = info_of(
+            "boss",
+            vec![
+                peer("boss", "总管", None, true),
+                peer("adai", "阿呆", None, false),
+            ],
+        );
+        // self 不带 id，但 chief 必须在
+        assert!(r[0].1.contains("- 总管 (self, chief)"), "实际：{}", r[0].1);
+    }
+
     #[test]
     fn info_name_是唯一名字() {
         let s = AgentInfoSensor::new("a", Arc::new(FakeRoster(vec![])));
