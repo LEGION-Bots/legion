@@ -970,17 +970,32 @@ const drafts = createDraftStore();
         |---|---|
         | `a` | 画谁 |
         | `dividerBefore` | 这一行**上面**要不要画置顶分界缝（#527）|
-        | `withActions` | 要不要那两个 hover 动作（皇冠 / 置顶）|
+        | `variant` | 这一行是「伙伴行」还是「总协调行」—— 决定它带什么标记 |
 
-        ## 为什么总协调行 `withActions = false`
+        ## 两种行，各带一种皇冠（煊 2026-11-28）
 
-        - **皇冠**：分组标题已经写着「总协调」。他一个组里就一个人，
-          再挂一颗皇冠是把同一句话说第二遍。
-        - **置顶**：置顶的语义是「让他排到最前面」—— 他本来就在最前面。
-          留着入口只会让用户点一下发现毫无反应。
+        | variant | 皇冠 | 置顶 | 位置 |
+        |---|---|---|---|
+        | `partner` | **动作**：hover 出来，点了 = 换他当总协调 | 有 | `right-7`（让开置顶）|
+        | `chief` | **标记**：常驻实心，不可点 | 无 | `right-7` |
 
-        ⚠️ 但管理动作**没有消失**：换成谁仍然在伙伴行的皇冠上（hover 出来）。
-        总协调那块只负责「他在」，「换人」是对别人做的动作。
+        同一个形状扛两种语义，跟置顶那套视觉语言一致：**实心常驻 = 状态，描边 hover = 动作**。
+        位置都用 `right-7`：两行上下相邻，皇冠不在同一条竖线上会很扎眼。
+
+        ## ⚠️ 为什么总协调那颗不是按钮
+
+        煊 2026-11-28：**只能转移，不能取消**。总协调已经不在伙伴列表里（#1170），
+        所以伙伴行上每颗皇冠的语义天然只剩「换他当」—— 取消这条路**在 DOM 里就不存在**。
+        总协调那一行若也渲染成可点的 `MenuAction`，等于凭空造一个「点了没反应」的入口。
+        ⇒ 用 `MenuAction` 的 `child` 把它渲染成 `<span>`：**没有 onclick、没有 tabindex、
+          点它 = 点这一行 = 切会话**（跟点名字同一件事）。
+
+        ⚠️ 这个 span 仍带 `data-sidebar="menu-action"` —— 借的是**布局槽位**（MenuButton 的
+        `group-has-data-[sidebar=menu-action]/menu-item:pr-12!` 靠它给图标让 48px），
+        不是交互语义。总协调行只有一颗图标也照样让 48px：两行文字右边界对齐。
+
+        ⚠️ rail 态它跟着 `group-data-[collapsible=icon]:hidden` 一起消失（48px 里塞不下），
+        同「rail 是快速切换，不是管理模式」那条老判据。        总协调那块只负责「他在」，「换人」是对别人做的动作。
 
         ## ⚠️ 缩进没重排
 
@@ -990,7 +1005,7 @@ const drafts = createDraftStore();
       {#snippet agentRow(
         a: (typeof wb.agents)[number],
         dividerBefore: boolean,
-        withActions: boolean,
+        variant: "partner" | "chief",
       )}
                 <!--
                   ⭐ **分界：一条缝**（煊 2026-11-15 定稿）
@@ -1543,7 +1558,7 @@ const drafts = createDraftStore();
                       </span>
                     </div>
                   </Sidebar.MenuButton>
-                {#if withActions}
+                {#if variant === "partner"}
                   <!--
                     ⭐⭐ **总管**（issue #1111，阶段二）
 
@@ -1681,6 +1696,27 @@ const drafts = createDraftStore();
                     -->
                     <Pin fill={pinnedAgents.isPinned(a.id) ? "currentColor" : "none"} />
                   </Sidebar.MenuAction>
+                {:else}
+                  <!--
+                    ⭐ 总协调那一行：皇冠是**标记**，不是动作（煊 2026-11-28）
+
+                    用 `MenuAction` 的 `child` 渲染成 `<span>` —— 零交互属性：
+                    没有 onclick、没有 tabindex，点它跟点这行其他地方一样是切会话。
+                    `data-sidebar="menu-action"` 留着只为让 MenuButton 让出 48px
+                    （布局槽位，不是交互语义）。理由见 `agentRow` 头注释。
+                  -->
+                  {#snippet chiefBadge({ props }: { props: any })}
+                    <span
+                      {...props}
+                      class={cn(props.class, "right-7 text-[var(--primary)]! pointer-events-none")}
+                      aria-hidden="true"
+                      title={t().sidebar.chiefGroup}
+                      data-chief-badge
+                    >
+                      <Crown fill="currentColor" />
+                    </span>
+                  {/snippet}
+                  <Sidebar.MenuAction child={chiefBadge} />
                 {/if}
                 </Sidebar.MenuItem>
       {/snippet}
@@ -1834,7 +1870,7 @@ const drafts = createDraftStore();
         <Sidebar.Group>
           <Sidebar.GroupLabel>{t().sidebar.chiefGroup}</Sidebar.GroupLabel>
           <Sidebar.Menu>
-            {@render agentRow(chiefAgent, false, false)}
+            {@render agentRow(chiefAgent, false, "chief")}
           </Sidebar.Menu>
         </Sidebar.Group>
 
@@ -1962,7 +1998,7 @@ const drafts = createDraftStore();
                     i > 0 &&
                     !pinnedAgents.isPinned(a.id) &&
                     pinnedAgents.isPinned(orderedAgents[i - 1].id),
-                  true,
+                  "partner",
                 )}
               {/each}
             {/if}
