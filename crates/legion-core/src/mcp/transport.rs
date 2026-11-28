@@ -1815,6 +1815,43 @@ mod tests {
     /// 存在的理由：真实的 `202 Accepted` **没有 body**，而"没有 body"正是
     /// `notify()` 那条路的判据 —— 夹具要是偷偷塞一个 `{}`，
     /// 「把通知当请求解析」这种错法就永远撞不出来（绿得毫无意义）。
+    /// 把一个 HTTP 请求**读到完整为止**（头 + `Content-Length` 指定的 body）。
+    ///
+    /// 为什么需要它：见 `responding_server_with_body` 里那段 Windows 10054 的注释。
+    /// 「读一次就算读过」在 Windows 上会以 RST 的形式惩罚我们，而症状看起来像
+    /// **我们的实现连不上** —— 一个把夹具 bug 伪装成产品 bug 的坑。
+    fn read_full_request(s: &mut std::net::TcpStream) {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        // ① 读到 header 结束
+        loop {
+            match s.read(&mut tmp) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        // ② 按 Content-Length 把剩下的 body 读干净
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let want = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let mut have = buf.len() - (pos + 4);
+                        while have < want {
+                            match s.read(&mut tmp) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => have += n,
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     fn responding_server_with_body(status_line: &str, headers: &[(&str, &str)], body: &str) -> u16 {
         use std::io::{Read as _, Write as _};
         let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
@@ -1827,21 +1864,64 @@ mod tests {
         let body = body.to_string();
         std::thread::spawn(move || {
             if let Ok((mut s, _)) = l.accept() {
-                // 先把请求读掉（不读就回包，某些平台上会 RST）
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                // ⚠️ **必须把整个请求（含 body）读完再回包**。
+                //
+                // 第一版只 `read()` 一次就把响应写回去然后 drop —— macOS/Linux 绿，
+                // **Windows 红**（PR #1175 的 9276 那个 run）：
+                //
+                //     连接失败：发不出去 / 连不上（不是超时）—— io:
+                //     远程主机强迫关闭了一个现有的连接。 (os error 10054)
+                //
+                // 根因：请求体还没被读走就 `closesocket`，Windows 会发 **RST**
+                // 而不是 FIN ⇒ 对端手上那份**已经写好的响应**被连接重置吃掉，
+                // 于是报「连不上」。一次 `read()` 拿到的可能只有请求头
+                // （请求体和头常在不同 TCP 段里），那个窗口就是这条 RST。
+                //
+                // ⇒ 读到 `\r\n\r\n` 之后按 `Content-Length` 把 body 也读干净，
+                //    回包后再 `shutdown(Write)` + 排空到 EOF，让对端先见到 FIN。
+                read_full_request(&mut s);
+
                 let mut resp = format!("HTTP/1.1 {status_line}\r\n");
                 for (k, v) in &headers {
                     resp.push_str(&format!("{k}: {v}\r\n"));
                 }
                 resp.push_str(&format!("Content-Length: {}\r\n", body.len()));
-                resp.push_str("Content-Type: application/json\r\n\r\n");
+                // 回完就关，明说一声 —— 不给对端「这条连接还能复用」的错觉。
+                resp.push_str("Content-Type: application/json\r\nConnection: close\r\n\r\n");
                 resp.push_str(&body);
                 let _ = s.write_all(resp.as_bytes());
                 let _ = s.flush();
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                // 排空：带上限，别为一个不关连接的对端把线程挂死。
+                let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut sink = [0u8; 512];
+                while let Ok(n) = s.read(&mut sink) {
+                    if n == 0 {
+                        break;
+                    }
+                }
             }
         });
         port
+    }
+
+    /// 这几个用例的报错文案 —— **带诊断方向的**。
+    ///
+    /// 一个夹具问题（夹具提前 `close`、端口被抢、防火墙拦 loopback）在
+    /// `HttpTransport` 眼里和「产品连不上」是**同一句话**：`连接失败：…`。
+    /// PR #1175 的 Windows job 就这么红过一次（os error 10054），当时第一反应
+    /// 是去查产品代码 —— 而真凶是夹具没读完请求体就 close。
+    ///
+    /// 所以断言失败时多带一句：看到「连接失败」先怀疑夹具/平台，别去改实现。
+    fn describe_failure(msg: &str) -> String {
+        let mut s = msg.to_string();
+        if msg.contains("连接失败") {
+            s.push_str(
+                "\n⚠️ 这条是「连接失败」—— 先怀疑**夹具/平台**（夹具没读完请求体就 close、\n\
+                 端口被抢、防火墙拦了 127.0.0.1），别急着改实现。见 `read_full_request`。",
+            );
+        }
+        s
     }
 
     const PRM_URL: &str = "https://mcp.example.com/.well-known/oauth-protected-resource";
@@ -1865,15 +1945,18 @@ mod tests {
 
         assert!(
             msg.contains("需要登录"),
-            "401 带 resource_metadata 应说「需要登录」，实际：{msg}"
+            "401 带 resource_metadata 应说「需要登录」，实际：{}",
+            describe_failure(&msg)
         );
         assert!(
             msg.contains(PRM_URL),
-            "必须把「去哪登录」的地址带出来（用户下一步就靠它），实际：{msg}"
+            "必须把「去哪登录」的地址带出来（用户下一步就靠它），实际：{}",
+            describe_failure(&msg)
         );
         assert!(
             !msg.contains("拒了这个请求"),
-            "这就是被压成一句话的那条文案 —— 说明没认出这是登录挑战：{msg}"
+            "这就是被压成一句话的那条文案 —— 说明没认出这是登录挑战：{}",
+            describe_failure(&msg)
         );
     }
 
@@ -1894,11 +1977,13 @@ mod tests {
 
         assert!(
             msg.contains("拒了这个请求"),
-            "认不出挑战时应保留原文案，实际：{msg}"
+            "认不出挑战时应保留原文案，实际：{}",
+            describe_failure(&msg)
         );
         assert!(
             !msg.contains("需要登录"),
-            "没有挑战头却说「需要登录」—— 这是猜的，会把人推去找一个不存在的按钮：{msg}"
+            "没有挑战头却说「需要登录」—— 这是猜的，会把人推去找一个不存在的按钮：{}",
+            describe_failure(&msg)
         );
     }
 
@@ -1920,8 +2005,16 @@ mod tests {
             .expect_err("401 不该成功")
             .to_string();
 
-        assert!(msg.contains("拒了这个请求"), "应退回原文案，实际：{msg}");
-        assert!(!msg.contains("需要登录"), "不该说「需要登录」：{msg}");
+        assert!(
+            msg.contains("拒了这个请求"),
+            "应退回原文案，实际：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "不该说「需要登录」：{}",
+            describe_failure(&msg)
+        );
     }
 
     /// 回归：为了读响应头而关掉 `http_status_as_error` 之后，
@@ -1937,9 +2030,21 @@ mod tests {
             .expect_err("500 不该成功")
             .to_string();
 
-        assert!(msg.contains("HTTP 500"), "应带上状态码：{msg}");
-        assert!(!msg.contains("需要登录"), "500 不是登录问题：{msg}");
-        assert!(!msg.contains("找不到 JSON"), "500 被当成正常回包了：{msg}");
+        assert!(
+            msg.contains("HTTP 500"),
+            "应带上状态码：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "500 不是登录问题：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("找不到 JSON"),
+            "500 被当成正常回包了：{}",
+            describe_failure(&msg)
+        );
     }
 
     /// 判据 J1（边界）：**非 401** 即使带了同样的挑战头，也不算「需要登录」。
@@ -1963,10 +2068,15 @@ mod tests {
             .expect_err("500 不该成功")
             .to_string();
 
-        assert!(msg.contains("HTTP 500"), "应带上状态码：{msg}");
+        assert!(
+            msg.contains("HTTP 500"),
+            "应带上状态码：{}",
+            describe_failure(&msg)
+        );
         assert!(
             !msg.contains("需要登录"),
-            "500 上的挑战头不该被当成登录入口（真正坏的是那个 server）：{msg}"
+            "500 上的挑战头不该被当成登录入口（真正坏的是那个 server）：{}",
+            describe_failure(&msg)
         );
     }
 
@@ -1980,6 +2090,26 @@ mod tests {
         let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
         t.notify("notifications/initialized", json!({}))
             .expect("202 是成功，不是错误");
+    }
+
+    /// `describe_failure` 自己也要有判据 —— 否则它可能是个恒定的空操作，
+    /// 而「诊断提示没生效」和「诊断提示生效但没触发」在失败时长得一样。
+    ///
+    /// 两侧都断言：连接类错误**要**带提示，别的错误**不许**带
+    /// （否则每次红都多一段噪音，人就不读了）。
+    #[test]
+    fn describe_failure_只给连接类错误加提示() {
+        let conn = describe_failure("传输错：连接失败：发不出去 / 连不上（不是超时）—— io: x");
+        assert!(
+            conn.contains("先怀疑"),
+            "连接类错误应带「先怀疑夹具」的提示：{conn}"
+        );
+
+        let plain = describe_failure("传输错：HTTP 401：这个 server **需要登录**");
+        assert_eq!(
+            plain, "传输错：HTTP 401：这个 server **需要登录**",
+            "非连接类错误不该被加戏"
+        );
     }
 
     /// 解析器本身：大小写、引号（RFC 7235 允许 token 形式不带引号）、
