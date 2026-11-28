@@ -2690,6 +2690,7 @@ dependencies = [
  "legion-core",
  "rusqlite",
  "serde_json",
+ "tracing",
  "uuid",
 ]
 

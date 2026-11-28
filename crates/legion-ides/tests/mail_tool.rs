@@ -32,7 +32,31 @@ use legion_ides::scope::LegionScope;
 /// `lint_tempdir::测试与示例不许用固定名临时目录`）—— 我本地只跑了
 /// `-p legion-ides --lib`，而这条闸门住在 `legion-core --lib` 里，没被跑到。
 fn probe_home() -> std::path::PathBuf {
+    enroll_fixtures();
     std::env::temp_dir().join(format!("legion-mail-tool-probe-{}", std::process::id()))
+}
+
+/// 让这道测试进程的隔离 profiles 目录里**在册**这几个 agent。
+///
+/// ## ⚠️ 为什么必须造（而且这不是 fixture 偷懒）
+///
+/// `send_msg` 的域内闸（#1182）读的是 `Roots::detect().profiles()`。
+/// 测试进程的 `Roots` 是隔离的（`temp_dir/legion-test-home-<pid>`），
+/// 那里**一个 profile 目录都没有** ⇒ 所有人都不在册 ⇒ 任何内部发信都被拒。
+///
+/// **那就是闸真的生效了的样子**，不是 bug。测试要发信给谁，就得先让它在册。
+///
+/// 名单写在这里而不是逐条测试里 enroll：这个 binary 的每一条发信测试
+/// 都会过 `probe_home()`，集中一份好处是「一改全改」、漏一个一目了然。
+/// 以后新测试要发信给新名字，在这里加一个就行。
+fn enroll_fixtures() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = legion_core::paths::Roots::detect().profiles();
+        for id in ["xiaoyue", "ade", "er", "shi", "yan", "cet", "hemo", "paxc"] {
+            std::fs::create_dir_all(root.join(id)).expect("造 profile 目录");
+        }
+    });
 }
 
 /// 一个「满配」的 scope：有库（建好表）、有身份。
@@ -1096,4 +1120,145 @@ async fn woken_round_writes_hop_from_the_pack() {
         next["turn_origin"], "woken:pack-hop-1",
         "同一封信上这两样必须一致 —— 一个回显、一个判据，都从同一个 runtime 读: {next}"
     );
+}
+
+// ─────────────── 闸 3：域内在册（#1182）───────────────
+
+/// ⭐ 这封信发给一个**这台机器上没有的** agent ⇒ 发都发不出去，库里零行。
+///
+/// #1182 的现实形状：`t1@legion.local` / `adai@legion.local` / `alex@legion.local`
+/// 这些地址曾经能过闸、落库、然后每分钟重试一次、空转 54.8 小时。
+///
+/// 判据是**库里零行**，不是「返回了一个错」——
+/// 只报错但落了库，等于僵尸队列照旧。
+#[tokio::test]
+async fn unknown_local_recipient_is_rejected_before_it_lands() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    // `enroll_fixtures()` 里没有 `t1` —— 它真的不在册
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["t1@legion.local"],
+                "subject": "发给空气",
+                "expects_reply": false,
+                "body": "正文",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("不在册的收件人不该发出去");
+
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("不在册"),
+        "得说清是「人没有」而不是「路没接」：{msg}"
+    );
+    assert!(
+        msg.contains("ade"),
+        "得把在册的都有谁带出来，不然排查还得翻目录：{msg}"
+    );
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "被拒之后还落了信 —— 那正是 #1182 的僵尸队列");
+}
+
+/// ⭐ 一封信里既有在册的也有不在册的 ⇒ **整封都不发**。
+///
+/// 跟 `public_address_rejects_the_whole_letter` 同一条纪律：
+/// 「丢掉一个收件人」是最坏的形状 —— 发件人看到成功，那一个人永远收不到。
+#[tokio::test]
+async fn mixed_known_and_unknown_local_is_rejected_as_a_whole() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local", "t1@legion.local"],
+                "subject": "一半人在一半人不在",
+                "expects_reply": false,
+                "body": "正文",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("有一个不在册就该整封拒");
+    assert!(format!("{err:#}").contains("t1@legion.local"), "{err:#}");
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "半封信落了库");
+}
+
+/// ⭐ 闸装上了 —— 不是 `safe_default()` 那个 fail-open。
+///
+/// ⚠️ 这是给**装配点**的守护：`from_scope()` 哪天把 `with_local_roster` 掉了，
+/// 这条必须变红。
+///
+/// 第一版这条验的是「发给真在册的人能成功」—— **那样验抓不住掉链子**：
+/// 没闸的时候它照样绿。改成验一次**真的该被拦的**。
+#[tokio::test]
+async fn from_scope_always_connects_the_local_roster() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["t1@legion.local"],
+                "subject": "守护装配点",
+                "expects_reply": false,
+                "body": "正文",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("`from_scope()` 没接在册名单的话这封会发出去 —— 那就是 #1182");
+    assert!(
+        format!("{err:#}").contains("不在册"),
+        "接上了但接错了：{err:#}"
+    );
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "掉链子了：信落了库");
+}
+
+/// ⭐ 这道闸答的是「**房间在**」，不是「**人在**」—— 把这条限制钉成测试。
+///
+/// `FsProfileStore::list()` 只列目录名、**不解析 config.toml**
+/// （`fs_profile_store.rs:269` 原文），所以一个空目录照样算在册。
+///
+/// ⚠️ 这条测试不是在庆祝一个缺陷，是**防止将来有人拿它当存活检查**。
+/// 真要判「人在不在」得去读 `config.toml`，是另一件事。
+#[tokio::test]
+async fn empty_room_counts_as_enrolled() {
+    let me = scope("xiaoyue");
+    // 造一个**空的** profile 目录 —— 没有 config.toml，什么都没有
+    let root = legion_core::paths::Roots::detect().profiles();
+    std::fs::create_dir_all(root.join("empty_room")).expect("造空房间");
+
+    let out = call(
+        &send_tool(&me),
+        serde_json::json!({
+            "to": ["empty_room@legion.local"],
+            "subject": "发给一个空房间",
+            "expects_reply": false,
+            "body": "正文",
+        }),
+    )
+    .await;
+    assert_eq!(
+        parse(&out)["recipients"],
+        1,
+        "闸只判目录在不在 —— 空目录也算在册（这是已知边界，不是 bug）: {out}"
+    );
+
+    // 收尾：别把空目录留给别的测试（同一个进程里 Roots 是共享的）
+    let _ = std::fs::remove_dir(root.join("empty_room"));
 }

@@ -110,7 +110,31 @@ enum AllowRule {
     Domain(String),
 }
 
-/// 出站策略 = 通道注册表 + 公网白名单。
+/// 域内收件人的**在册名单来源**。
+///
+/// ⚠️ **每次 `check` 现调一次，不是快照。** 建 agent / 删 agent 之后不用重启进程。
+///
+/// 用闭包不用 `Arc<dyn ProfileStore>`：`ProfileStore` 不满足 `Send + Sync`
+/// （它服务单线程装配路径），而这里只需要「列一下名字」一个能力。
+/// 同一个判据在 `legion-ides::sensing_sources` 已经立过。
+///
+/// ## 它答的是「**房间在**」，不是「**人在**」
+///
+/// 名单的生产来源是 `~/.legion/profiles/` 下的**目录名**。
+/// `fs_profile_store.rs:269` 写死了：「目录名 = agent 标识（**不解析 config.toml**）」，
+/// 只跳过 `.` 开头的目录。
+///
+/// ⇒ 一个**空的 / 坏的 / 废弃的**目录照样算在册。
+///
+/// 这不妨碍本闸的目的（建一个空目录比发一封信费劲），
+/// 但**别拿它当 agent 存活检查** —— 那会变成又一个「看起来在检查其实没检查」。
+/// 要判「人在不在」得去读 `config.toml`，是另一件事、另一张单。
+///
+/// 返回 `Err` 的含义是**读不到**，不是**没有人** —— 两者必须分开，
+/// 见 [`OutboundError::RosterUnavailable`]。
+pub type LocalRoster = std::sync::Arc<dyn Fn() -> Result<BTreeSet<String>, String> + Send + Sync>;
+
+/// 出站策略 = 通道注册表 + 公网白名单 + 域内在册名单。
 ///
 /// ```text
 /// let mut p = OutboundPolicy::safe_default();      // legion 通，公网全拒
@@ -119,10 +143,48 @@ enum AllowRule {
 /// p.check(&Address::parse("xiaoyue@legion.local")?)?; // ✅ 域内默认通
 /// p.check(&Address::parse("xuan@weixin.lcoal")?)?;    // ❌ PublicNotAllowed
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundPolicy {
     channels: ChannelRegistry,
     public_rules: Vec<AllowRule>,
+    /// ⚠️ **`None` = 域内收件人不校在册**（fail-open）。
+    ///
+    /// 只有拿不到 profiles 的地方才允许这样（纯单测 / 探针）。
+    /// 生产装配点必须 [`with_local_roster`](Self::with_local_roster)，
+    /// 否则 `t1@legion.local` 这种写错的名字照样能落库、然后空转到天荒地老（#1182）。
+    ///
+    /// `None` 时的每一次 `check` 都会 `warn!` —— 让 fail-open 有声响，不静默。
+    local_roster: Option<LocalRoster>,
+}
+
+impl std::fmt::Debug for OutboundPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // ⚠️ 手写不用 derive：`LocalRoster` 是 `Arc<dyn Fn>`，没有 `Debug`。
+        f.debug_struct("OutboundPolicy")
+            .field("channels", &self.channels)
+            .field("public_rules", &self.public_rules)
+            .field(
+                "local_roster",
+                &if self.local_roster.is_some() {
+                    "Some(<fn>)"
+                } else {
+                    "None (域内不校在册)"
+                },
+            )
+            .finish()
+    }
+}
+
+// ⚠️ 只 `Clone`，**不 `PartialEq`** —— 两个 `Arc<dyn Fn>` 相不相等没有意义，
+//    写一个永远返回 true/false 的 `PartialEq` 只会让人误以为它在比较策略。
+//    clone 要它是真的：`LegionSendMsgTool` 会把它搬进工具实例。
+impl Clone for OutboundPolicy {
+    fn clone(&self) -> Self {
+        Self {
+            channels: self.channels.clone(),
+            public_rules: self.public_rules.clone(),
+            local_roster: self.local_roster.clone(),
+        }
+    }
 }
 
 impl OutboundPolicy {
@@ -131,14 +193,33 @@ impl OutboundPolicy {
         Self {
             channels,
             public_rules: Vec::new(),
+            local_roster: None,
         }
     }
 
     /// **安全默认** —— `legion` 通道通着，公网一个人都不放。
     ///
     /// 期 0 用它：agent ↔ agent 能跑，全部外发被挡住。
+    ///
+    /// ⚠️ **它不校域内在册名单**（`local_roster` 是 `None`）。
+    /// 生产装配点必须再接 [`with_local_roster`](Self::with_local_roster)，
+    /// 否则写错名字的域内地址会静默落库 —— 见 `local_roster` 字段注释与 #1182。
     pub fn safe_default() -> Self {
         Self::new(ChannelRegistry::with_builtins())
+    }
+
+    /// 接上**域内在册名单** —— 第三个参数，`legion.local` 的 `local_part` 必须在里面。
+    ///
+    /// 没接时（[`safe_default`](Self::safe_default)）：`t1@legion.local`
+    /// 这种名字能通过两道闸、落库、然后每分钟重试一次、无穷无尽（#1182）。
+    pub fn with_local_roster(mut self, roster: LocalRoster) -> Self {
+        self.local_roster = Some(roster);
+        self
+    }
+
+    /// 现在接上在册名单了吗（给守护测试与诊断用）
+    pub fn has_local_roster(&self) -> bool {
+        self.local_roster.is_some()
     }
 
     /// 注册表（读）
@@ -234,7 +315,99 @@ impl OutboundPolicy {
             });
         }
 
+        // ── 闸 3：域内有没有这个人 ──
+        //
+        // ⚠️ 必须在前两道之后：名字写错也得好通道已经装对了才能判断。
+        self.check_local_roster(to)?;
+
         Ok(())
+    }
+
+    /// 域内那扇门：`legion.local` 的 `local_part` 必须在册。
+    ///
+    /// ## 前两道是**策略**，这道是**事实**
+    ///
+    /// | 闸 | 问什么 | 类型 |
+    /// |---|---|---|
+    /// | 闸 1 授权 | 这个人我认不认 | 策略（配置）|
+    /// | 闸 2 可达 | 这条路通不通 | 策略（装没装）|
+    /// | **闸 3 在册** | **磁盘上有没有这个房间** | **事实** |
+    ///
+    /// 塞在同一个 `check()` 里没问题，但**它们失效后的动作完全不同**，
+    /// 所以不合并成一个 `Denied`（同模块注释「两道闸是两件事」那条家族病）。
+    ///
+    /// ## 为什么不和闸 2 混成一闸
+    ///
+    /// 闸 2 问「这条路通不通」，本闸问「这个人有没有」。失效后的动作完全不同：
+    /// 前者去装 adapter，后者去查名字写错了还是 agent 真没了。
+    ///
+    /// ## 只盖 `legion.local`
+    ///
+    /// 其他通道（`xxx@weixin.local`）本地无法知道那个人存不存在，只能等投递失败。
+    /// 那半边靠 attempts 上限兜（#1182）。
+    ///
+    /// ## 大小写 —— **跟 `key()` 走，不跟 `local_part()` 走**
+    ///
+    /// `Address::local_part` 保留原样（它的注释说「大小写写错了就该报错不该纠正」），
+    /// 但**那一条在本路径上已经被下游绕开了**：
+    ///
+    /// ```text
+    /// post.rs:820   params![message_id, r.addr.key(), r.role.as_str()]
+    ///               ⇒ mail_recipient.addr 存的是**小写归一后的形态**
+    /// ```
+    ///
+    /// ⇒ `ADE@legion.local` 落库后变成 `ade@legion.local`，
+    /// `agent_id_of` 拿到的是小写，**它能投出去**。
+    /// 闸如果比它更严，就是拦了一封本来能到的信 —— 严也严错了方向。
+    ///
+    /// ⚠️ 这是一条**已有的不一致**（`local_part` 说原样，落库路却归一），
+    /// 不在本单修，但要标出来。
+    fn check_local_roster(&self, to: &Address) -> Result<(), OutboundError> {
+        if !to.channel().is_legion() {
+            return Ok(()); // `legion` 以外的本地通道不归这道门管
+        }
+
+        let Some(roster_fn) = &self.local_roster else {
+            // ⚠️ fail-open，但**不静默**：每个进程只喊一次，不刷屏。
+            //    喊的理由：这种状态下写错名字会重演 #1182（落库 + 空转）。
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    target: "legion::mail::outbound",
+                    "域内收件人**没有在册校验**（OutboundPolicy::local_roster 为 None）。\
+                     写错一个名字就能落库并无限重试（#1182）。\
+                     生产装配点请接 OutboundPolicy::with_local_roster。"
+                );
+            });
+            return Ok(());
+        };
+
+        // ⭐⭐ **`list()` 失败 ⇒ fail-closed，往"响"的那边倒。**
+        //
+        // 两个方向都错，但错法不等价：
+        //
+        // | 方向 | 后果 |
+        // |---|---|
+        // | fail-open（读不到就放行）| **又一个永远的绿** —— 跟没这道闸一样，而且看不出 |
+        // | fail-closed（读不到就拒发）| 邮局静不下来，但**发件人当场看得见** |
+        //
+        // 往前者倒，闸可以靠「让名单读失败」绕过；往后者倒，代价是本机读目录坏了时
+        // 发不了内部信 —— 而那本来就是个罕见事件，且路的是 `bail!`，
+        // 不像投递失败那样静默躺在 `last_error` 里。
+        //
+        // 同一根判据：**失败要往"响"的那边倒，不往"静"的那边倒。**
+        let roster = roster_fn().map_err(|reason| OutboundError::RosterUnavailable { reason })?;
+        // ⭐ 跟 `Address::key()` 同一个口径（见方法注释「大小写」）
+        if roster.contains(&to.local_part().to_ascii_lowercase()) {
+            return Ok(());
+        }
+
+        // ⚠️ 把名单带出去。跟 `ChannelNotInstalled.installed` 同一个理由：
+        //    warn 日志不给上下文的话，排查时还得自己去翻 profiles 目录 —— 而那一刻不是本人。
+        Err(OutboundError::NotInRoster {
+            key: to.to_string(),
+            roster: roster.into_iter().collect(),
+        })
     }
 
     fn is_public_allowed(&self, addr: &Address) -> bool {
@@ -286,6 +459,22 @@ pub enum OutboundError {
         /// 排查时还得自己去翻配置 —— 而那一刻通常不是本人。
         installed: Vec<String>,
     },
+    /// 域内收件人**不在册** —— 名字写错了，或者那个 agent 已经不在了
+    ///
+    /// ⚠️ 跟 [`ChannelNotInstalled`](Self::ChannelNotInstalled) 必须分开：
+    /// 那个是「路没接」，这个是「人没有」。混成一个值之后日志里分不清。
+    NotInRoster {
+        /// 被拒的地址（原样，含大小写 —— 大小写也可能是错因）
+        key: String,
+        /// 在册的都有谁（字典序）。同上：让日志自己说清
+        roster: Vec<String>,
+    },
+    /// 在册名单**读不到** —— 磁盘坏了 / 目录权限不对
+    ///
+    /// ⚠️ 宁可报错也不放行。放行等于闸可以靠「让名单读失败」绕过；
+    /// 而真到这一步，下游 `submit` 也一定交不出去（找不到 agent），
+    /// 早报清楚比落库后空转好。
+    RosterUnavailable { reason: String },
 }
 
 impl std::fmt::Display for OutboundError {
@@ -304,6 +493,25 @@ impl std::fmt::Display for OutboundError {
                 };
                 write!(f, "出站被拒：通道 {channel:?} 没装（已装：{have}）")
             }
+            Self::NotInRoster { key, roster } => {
+                // ⚠️ 把名字框出来：`t1@legion.local` 和 `ti@legion.local`（字母 i vs 数字 1）
+                //    肉眼几乎看不出——而它是这张单里事故的真实形状。
+                let have = if roster.is_empty() {
+                    "一个 agent 都没有".to_string()
+                } else {
+                    roster.join(" / ")
+                };
+                write!(
+                    f,
+                    "出站被拒：{key} 不在册（这台机器上没有这个 agent）。\
+                     在册的是：{have}"
+                )
+            }
+            Self::RosterUnavailable { reason } => write!(
+                f,
+                "出站被拒：域内在册名单**读不到**（{reason}）—— \
+                 不是「没有这个人」，是名单本身读不出来。去查 profiles 目录"
+            ),
         }
     }
 }
@@ -572,6 +780,152 @@ mod tests {
         assert!(matches!(
             policy.check(&p("xiaoyue@legion.local")).unwrap_err(),
             OutboundError::ChannelNotInstalled { .. }
+        ));
+    }
+
+    // ───────────────── 闸 3：域内在册（#1182）─────────────────
+
+    /// 造一个固定的名单（不读盘）
+    fn roster_of(names: &[&str]) -> crate::outbound::LocalRoster {
+        let set: std::collections::BTreeSet<String> = names.iter().map(|s| s.to_string()).collect();
+        std::sync::Arc::new(move || Ok(set.clone()))
+    }
+
+    /// 名单读不出来
+    fn broken_roster(reason: &'static str) -> crate::outbound::LocalRoster {
+        std::sync::Arc::new(move || Err(reason.to_string()))
+    }
+
+    fn policy_with_roster(names: &[&str]) -> OutboundPolicy {
+        OutboundPolicy::safe_default().with_local_roster(roster_of(names))
+    }
+
+    #[test]
+    fn in_roster_passes() {
+        let policy = policy_with_roster(&["xiaoyue", "ade"]);
+        assert_eq!(policy.check(&p("xiaoyue@legion.local")), Ok(()));
+        assert_eq!(policy.check(&p("ade@legion.local")), Ok(()));
+    }
+
+    #[test]
+    fn not_in_roster_is_rejected_with_the_list() {
+        // ⭐ #1182 的真实形状：`t1` 不是这台机器上的 agent
+        let policy = policy_with_roster(&["xiaoyue", "ade"]);
+        let err = policy.check(&p("t1@legion.local")).unwrap_err();
+        match &err {
+            OutboundError::NotInRoster { key, roster } => {
+                assert_eq!(key, "t1@legion.local");
+                assert_eq!(roster, &vec!["ade".to_string(), "xiaoyue".to_string()]);
+            }
+            other => panic!("应该是 NotInRoster，实际：{other:?}"),
+        }
+        // 报错文案必须把「在册的有谁」带出去 —— 否则排查时还得自己翻目录
+        let msg = err.to_string();
+        assert!(msg.contains("不在册"), "{msg}");
+        assert!(msg.contains("xiaoyue"), "{msg}");
+    }
+
+    #[test]
+    fn roster_is_read_on_every_check_not_snapshotted() {
+        // ⚠️ 建 agent / 删 agent 之后不该要重启进程
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let has_new = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&has_new);
+        let roster: crate::outbound::LocalRoster = std::sync::Arc::new(move || {
+            let mut s = std::collections::BTreeSet::new();
+            s.insert("xiaoyue".to_string());
+            if flag.load(Ordering::SeqCst) {
+                s.insert("brand_new".to_string());
+            }
+            Ok(s)
+        });
+        let policy = OutboundPolicy::safe_default().with_local_roster(roster);
+
+        assert!(matches!(
+            policy.check(&p("brand_new@legion.local")).unwrap_err(),
+            OutboundError::NotInRoster { .. }
+        ));
+        has_new.store(true, Ordering::SeqCst);
+        assert_eq!(policy.check(&p("brand_new@legion.local")), Ok(()));
+    }
+
+    #[test]
+    fn broken_roster_is_an_error_not_a_pass() {
+        // ⚠️ 关键一格：名单读不到 ≠ 没有人。
+        //    放行的话，闸可以靠「让名单读失败」绕过 —— 那就回到 #1182 了。
+        let policy = OutboundPolicy::safe_default().with_local_roster(broken_roster("盘坏了"));
+        let err = policy.check(&p("xiaoyue@legion.local")).unwrap_err();
+        assert!(
+            matches!(&err, OutboundError::RosterUnavailable { reason } if reason == "盘坏了"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("读不到"), "{err}");
+    }
+
+    #[test]
+    fn empty_roster_rejects_everyone_but_reports_it_honestly() {
+        // 空集合 = 「这台机器上一个 agent 都没有」—— 跟「读不到」是两件事
+        let policy = policy_with_roster(&[]);
+        let err = policy.check(&p("xiaoyue@legion.local")).unwrap_err();
+        assert!(matches!(err, OutboundError::NotInRoster { .. }));
+        assert!(err.to_string().contains("一个 agent 都没有"), "{err}");
+    }
+
+    #[test]
+    fn roster_gate_does_not_touch_other_channels() {
+        // `legion` 以外的本地通道：本地无法知道那个人存不存在，这道闸不接
+        let mut policy = policy_with_roster(&["xiaoyue"]);
+        policy.channels_mut().install(Channel::WEIXIN);
+        // weixin 装了 ⇒ 名字不在域内名单里也放行（同一格：闸 3 不越界）
+        assert_eq!(policy.check(&p("xuan@weixin.local")), Ok(()));
+        // gitea 没装 ⇒ 报的必须是**通道**，不是名单
+        //   ⚠️ 这两条错混成一个值就分不清「路没接」和「人没有」
+        assert!(matches!(
+            policy.check(&p("xiaoyue@gitea.local")).unwrap_err(),
+            OutboundError::ChannelNotInstalled { .. }
+        ));
+    }
+
+    #[test]
+    fn roster_gate_follows_key_normalisation_not_local_part() {
+        // ⚠️ 这一条是施工时**自己扛出来**的：第一版闸用的是 `local_part()`（保留大小写），
+        //    结果 `ADE@legion.local` 被拦 —— 而它其实能到：
+        //    `post.rs:820` 入库用 `addr.key()`（小写归一），下游拿到的就是 `ade`。
+        //
+        //    闸比下游更严 = 拦了一封本来能到的信，严也严错了方向。
+        let policy = policy_with_roster(&["xiaoyue"]);
+        assert_eq!(
+            policy.check(&p("Xiaoyue@legion.local")),
+            Ok(()),
+            "`key()` 归一小写 —— 闸该跟落库路同一个口径"
+        );
+    }
+
+    #[test]
+    fn safe_default_does_not_check_the_roster() {
+        // ⚠️ 把这个 fail-open **固定成已知事实**，而不是靠记性。
+        //    哪天 `safe_default` 真接上了名单，这条会红，提醒改掉它。
+        let policy = OutboundPolicy::safe_default();
+        assert!(!policy.has_local_roster());
+        assert_eq!(policy.check(&p("t1@legion.local")), Ok(()));
+    }
+
+    #[test]
+    fn with_local_roster_flips_has_local_roster() {
+        // 给装配层的守护测试提供一个可靠的判据（`from_scope` 必须让它变 true）
+        assert!(!OutboundPolicy::safe_default().has_local_roster());
+        assert!(policy_with_roster(&["xiaoyue"]).has_local_roster());
+    }
+
+    #[test]
+    fn clone_keeps_the_roster_connected() {
+        // ⚠️ 工具实例是 clone 出来的 —— clone 掉链子等于闸静默失效
+        let policy = policy_with_roster(&["xiaoyue"]);
+        let cloned = policy.clone();
+        assert!(cloned.has_local_roster());
+        assert!(matches!(
+            cloned.check(&p("t1@legion.local")).unwrap_err(),
+            OutboundError::NotInRoster { .. }
         ));
     }
 }

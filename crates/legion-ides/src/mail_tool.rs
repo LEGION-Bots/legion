@@ -209,6 +209,35 @@ fn dedupe(
 
 // ─────────────────────── send_msg ───────────────────────
 
+/// 域内在册名单的**生产来源**：`~/.legion/profiles/` 下每个目录 = 一个 agent。
+///
+/// ## 为什么是闭包而不是一份快照
+///
+/// 建 agent / 删 agent 之后**不用重启进程** —— 每次 `check` 现读一遍。
+/// `FsProfileStore::list()` 就是一次 `read_dir` + 列目录名，不是热路径。
+///
+/// ## ⚠️ 读不到 = `Err`，**不返回空集合**
+///
+/// 空集合的含义是「这台机器上一个 agent 都没有」，跟「目录读不出来」是两件事。
+/// 混成一个值会让闸从「拒」变成「放」—— 那就又回到了 #1182 的病：
+/// 写错的名字能落库、然后空转到天荒地老。
+///
+/// ## 名字小写化
+///
+/// 跟 `Address::key()` 同一个口径（闸那侧也会小写化再比）。
+/// 目录名在生产里就是小写，但**不拿「应该是小写」当前提** —— 那是两个判据。
+fn default_local_roster() -> legion_mail::outbound::LocalRoster {
+    std::sync::Arc::new(|| {
+        let roots = legion_core::paths::Roots::try_detect().map_err(|e| e.to_string())?;
+        let store = legion_core::FsProfileStore::new(roots.profiles());
+        let profiles = legion_core::ProfileStore::list(&store).map_err(|e| e.to_string())?;
+        Ok(profiles
+            .into_iter()
+            .map(|p| p.id.to_ascii_lowercase())
+            .collect())
+    })
+}
+
 /// `send_msg` —— 把一封信放进邮局。
 pub struct LegionSendMsgTool {
     db: std::sync::Arc<Db>,
@@ -237,7 +266,9 @@ impl LegionSendMsgTool {
         Some(Self {
             db: target.db().clone(),
             me,
-            policy: OutboundPolicy::safe_default(),
+            // ⭐ 域内在册校验（#1182）—— **必须接**。
+            //   不接的话 `t1@legion.local` 这类写错的名字能过闸、落库、然后每分钟重试一次。
+            policy: OutboundPolicy::safe_default().with_local_roster(default_local_roster()),
             turn_origin: None,
         })
     }
