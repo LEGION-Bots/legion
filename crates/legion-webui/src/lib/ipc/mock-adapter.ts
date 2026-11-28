@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
@@ -1413,6 +1413,10 @@ export const mockHandlers: MockHandlers = {
     if (/\.docx$/i.test(path)) {
       return MOCK_DOC_DOCX.buffer.slice(0) as ArrayBuffer;
     }
+    // ⚠️ pptx 同理：必须给**真 zip 字节**，否则 parseZip 报的是一句 zip 术语
+    if (/\.pptx$/i.test(path)) {
+      return MOCK_DOC_PPTX.buffer.slice(0) as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 
@@ -2535,7 +2539,9 @@ function mockViewerIdOf(path: string): ViewerId {
     ? "pdf"
     : /\.docx$/i.test(path)
       ? "docx"
-      : /\.(md|markdown)$/i.test(path)
+      : /\.pptx$/i.test(path)
+        ? "pptx"
+        : /\.(md|markdown)$/i.test(path)
       ? "markdown"
       : /\.(html|htm)$/i.test(path)
         ? "sandboxedHtml"

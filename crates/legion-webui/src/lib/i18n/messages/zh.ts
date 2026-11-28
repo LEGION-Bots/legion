@@ -582,6 +582,35 @@ export const zh = {
     writeFailed: (why: string) => `写入失败：${why}`,
     /** 文件是空的 */
     emptyFile: "文件读出来是空的（0 字节）",
+    /**
+     * pptx：整页丢掉了几页（`presentation.xml` 登记数 > 真解析出的页数）。
+     *
+     * ⚠️ 必须说「登记了多少」—— 单说「丢了 2 页」用户不知道原有多少页，
+     * 会以为是这个功能本身不完整。
+     */
+    pptxMissing: (n: number, declared: number) =>
+      `有 ${n} 页没读出来（文件里一共 ${declared} 页）`,
+    /**
+     * pptx：这几页的 XML 坏了，库会静默渲染成白纸。
+     *
+     * @param pages 页序号（**从 1 数**，最多 5 个）
+     */
+    pptxBroken: (pages: number[]) =>
+      pages.length === 1 ? `第 ${pages[0]} 页读不了` : `第 ${pages.join("、")} 页读不了`,
+    /** pptx：一页都没解析出来（整份降级，不渲染空壳） */
+    pptxEmpty: "这份演示文稿里一页都读不出来",
+    /** pptx：提示条右侧的页数（只列了坏页时用户需要知道总数） */
+    pptxSlideCount: (n: number) => `共 ${n} 页`,
+    /** pptx：坏页超过 5 个时那句「等 N 页」（`N` 是总坏页数，不是剩下的） */
+    pptxAndMore: (total: number) => ` 等 ${total} 页`,
+    /** pptx：`DOMParser` 没给出具体报错时的兜底（报错文本本身是英文，不翻） */
+    pptxXmlBroken: "XML 解析失败",
+    /**
+     * pptx：整包读不出来（zip 结构坏了）。
+     *
+     * ⚠️ 放在**英文原文之前**：用户先看到人话，再看到可搜索的原文。
+     */
+    pptxNotZip: "文件不是有效的 pptx（zip 结构读不出来，可能被截断或改过扩展名）",
     /** 已经在右栏打开了（#914） */
     openedInDock: "已在右栏打开",
   },
