@@ -273,6 +273,36 @@ impl LegionSendMsgTool {
         })
     }
 
+    /// ⭐ 换掉「域内在册」名单的来源 —— **给测试注入用**。
+    ///
+    /// # 为什么必须有这个口子（2026-11-28 CI 实测，不是预防性设计）
+    ///
+    /// 闸 3 的三条测试原来靠「`t1` 不在真实 `profiles/` 目录里」当**否定**判据。
+    /// 那是个**不确定的判据**：CI 的 `LEGION_HOME` 是整个
+    /// `cargo test --workspace` **所有测试二进制共享**的一份
+    /// （`.gitea/workflows/windows.yaml`：`legion-home-<run_id>-<attempt>`），
+    /// 只要**任何一个**别的测试造出了 `profiles/t1/`，我这三条就集体放行。
+    ///
+    /// 实测就是这么红的：**同一份代码本地 30 passed、CI 27 passed / 3 failed**，
+    /// 而失败的样子恰恰是「信发出去了」。
+    ///
+    /// ⇒ 判据不能建立在「别的测试没造这个名字」上。
+    /// 测试要判「不在册」，就自己给一份**只含它认识的人**的名单 ——
+    /// 判据自己造，不跟别人抢同一份全局状态。
+    pub fn with_local_roster(mut self, roster: legion_mail::outbound::LocalRoster) -> Self {
+        let policy = std::mem::replace(&mut self.policy, OutboundPolicy::safe_default());
+        self.policy = policy.with_local_roster(roster);
+        self
+    }
+
+    /// 闸 3 到底接没接上 —— **结构判据**，跟行为判据分开。
+    ///
+    /// 给装配点测试用：`from_scope()` 哪天把 `with_local_roster` 掉了，
+    /// 这条直接变红，不用等某封信真的发错地方。
+    pub fn has_local_roster(&self) -> bool {
+        self.policy.has_local_roster()
+    }
+
     /// ⭐ 接上「本轮起点」—— 装配点传的是跟两个 hook **同一个** `Arc`。
     pub fn with_turn_origin(
         mut self,

@@ -59,6 +59,24 @@ fn enroll_fixtures() {
     });
 }
 
+/// 一份**自己造的**在册名单 —— 只含这几个名字。
+///
+/// 闸 3 的「不在册」类断言必须用它，**不能靠真实 `profiles/` 目录里没有某个名字**。
+/// 理由（2026-11-28 CI 实测）：`LEGION_HOME` 是整个 `cargo test --workspace`
+/// 所有测试二进制共享的一份，别的测试随时可能造出 `profiles/t1/` ——
+/// 那时「t1 不在册」这个前提就没了，而失败的样子是「信发出去了」，
+/// 看起来像闸根本没接。
+///
+/// 判据自己造，不跟别人抢同一份全局状态。
+fn roster_of(names: &'static [&'static str]) -> legion_mail::outbound::LocalRoster {
+    std::sync::Arc::new(move || {
+        Ok(names
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>())
+    })
+}
+
 /// 一个「满配」的 scope：有库（建好表）、有身份。
 fn scope(agent: &str) -> LegionScope {
     let db = Db::open_in_memory().expect("内存库");
@@ -1136,8 +1154,11 @@ async fn unknown_local_recipient_is_rejected_before_it_lands() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
 
-    // `enroll_fixtures()` 里没有 `t1` —— 它真的不在册
+    // 名单是**自己给的**：只有 ade / xiaoyue，`t1` 真的不在里面。
+    // （不加注释的话下一个人会以为「t1 不在真实目录里」—— 那个前提并不成立，
+    //   CI 的共享 LEGION_HOME 里真有一个 profiles/t1/，见 `roster_of`。）
     let err = send_tool(&me)
+        .with_local_roster(roster_of(&["ade", "xiaoyue"]))
         .call(
             &serde_json::json!({
                 "to": ["t1@legion.local"],
@@ -1176,6 +1197,7 @@ async fn mixed_known_and_unknown_local_is_rejected_as_a_whole() {
     let db = db_of(&me);
 
     let err = send_tool(&me)
+        .with_local_roster(roster_of(&["ade", "xiaoyue"]))
         .call(
             &serde_json::json!({
                 "to": ["ade@legion.local", "t1@legion.local"],
@@ -1200,33 +1222,31 @@ async fn mixed_known_and_unknown_local_is_rejected_as_a_whole() {
 /// ⚠️ 这是给**装配点**的守护：`from_scope()` 哪天把 `with_local_roster` 掉了，
 /// 这条必须变红。
 ///
-/// 第一版这条验的是「发给真在册的人能成功」—— **那样验抓不住掉链子**：
-/// 没闸的时候它照样绿。改成验一次**真的该被拦的**。
-#[tokio::test]
-async fn from_scope_always_connects_the_local_roster() {
+/// # 为什么只验结构，不验行为（2026-11-28 CI 红完重写）
+///
+/// 第一版这条发一封信给 `t1`、期望被拒。它有两个毛病，第二个是致命的：
+///
+/// 1. 更早一版验「发给在册的人能成功」—— 没闸的时候也绿，抓不住掉链子。
+/// 2. 改用 `t1` 当「不在册」之后，判据变成了
+///    「真实 `profiles/` 目录里没有 `t1`」。**这个前提不受我控制**：
+///    CI 的 `LEGION_HOME` 是整个 `cargo test --workspace` 共享的，
+///    别的测试造了 `profiles/t1/` 于是这条路就红了（真发生了）。
+///
+/// ⇒ 拆成两条各管一事：
+///
+/// | 判据 | 验什么 | 稳定性 |
+/// |---|---|---|
+/// | **本条**（结构）| 装配点接上了名单 | 不碰文件系统，稳定 |
+/// | `unknown_local_recipient_is_rejected_before_it_lands`（行为）| 接上后真的会拦 | 用自己注入的名单，稳定 |
+///
+/// 两条合起来 = 原来的意图，而且都是确定性判据。
+#[test]
+fn from_scope_always_connects_the_local_roster() {
     let me = scope("xiaoyue");
-    let db = db_of(&me);
-    let err = send_tool(&me)
-        .call(
-            &serde_json::json!({
-                "to": ["t1@legion.local"],
-                "subject": "守护装配点",
-                "expects_reply": false,
-                "body": "正文",
-            })
-            .to_string(),
-        )
-        .await
-        .expect_err("`from_scope()` 没接在册名单的话这封会发出去 —— 那就是 #1182");
     assert!(
-        format!("{err:#}").contains("不在册"),
-        "接上了但接错了：{err:#}"
+        send_tool(&me).has_local_roster(),
+        "`from_scope()` 没接 `with_local_roster` —— 写错一个名字就能落库然后无限重试（#1182）"
     );
-
-    let n: i64 = db
-        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
-        .unwrap();
-    assert_eq!(n, 0, "掉链子了：信落了库");
 }
 
 /// ⭐ 这道闸答的是「**房间在**」，不是「**人在**」—— 把这条限制钉成测试。
