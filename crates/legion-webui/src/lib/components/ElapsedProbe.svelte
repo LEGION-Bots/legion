@@ -54,7 +54,8 @@
   <p class="sub">三种状态一次看全。执行中那个<b>应该真的在走</b>（每秒 +1）。</p>
 
   <h2>A · 组件本身（三种状态）</h2>
-  <table class="tbl">
+  <div class="tbl-scroll">
+    <table class="tbl">
     <thead>
       <tr><th>状态</th><th>传入</th><th>渲染结果</th></tr>
     </thead>
@@ -83,7 +84,8 @@
         <td><span data-probe="fallback-only"><ElapsedTicker fallbackMs={12500} /></span></td>
       </tr>
     </tbody>
-  </table>
+    </table>
+  </div>
 
   <button onclick={restart}>重新计时（30s → 0s）</button>
 
@@ -134,6 +136,15 @@
     width: 100%;
     border-collapse: collapse;
     font-size: 12.5px;
+  }
+  /*
+   * ⭐ 表格横向滚动兜底（#1160 §五 minor · ui-craft `tables/no-overflow-handling`）。
+   *   这个探针页固定 `max-width: 860px`，但窗口拉窄时三列表格仍会被内容顶开；
+   *   给它一个能滚的容器，而不是让内容溢出到页边。
+   */
+  .tbl-scroll {
+    min-width: 0;
+    overflow-x: auto;
   }
   .tbl th,
   .tbl td {

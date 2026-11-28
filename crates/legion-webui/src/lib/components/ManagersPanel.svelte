@@ -62,21 +62,23 @@
       <span class="tag">运维档</span>
     </div>
     <div class="kv"><span class="k">list()</span><span class="v ok">{rows.length} 个</span></div>
-    <table>
-      <thead>
-        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>开着</th></tr>
-      </thead>
-      <tbody>
-        {#each rows as r (r.instance.id)}
-          <tr>
-            <td>{r.instance.name}</td>
-            <td class="dim">{r.instance.profileId}</td>
-            <td class="dim">{r.preview.slice(0, 10) || "—"}</td>
-            <td class="dim">{r.openTabs.length}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <div class="tbl-scroll">
+      <table>
+        <thead>
+          <tr><th>agent</th><th>profile</th><th>最后一条</th><th>开着</th></tr>
+        </thead>
+        <tbody>
+          {#each rows as r (r.instance.id)}
+            <tr>
+              <td>{r.instance.name}</td>
+              <td class="dim">{r.instance.profileId}</td>
+              <td class="dim">{r.preview.slice(0, 10) || "—"}</td>
+              <td class="dim">{r.openTabs.length}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
     <div class="note">❌ 不做（压根不是工具）：创建 agent / 改门牌 / 装工作台</div>
   </div>
 
@@ -91,17 +93,19 @@
       <span class="v ok">{discovered?.agents.length ?? "…"} 个房间</span>
     </div>
     <div class="root" title={discovered?.root}>{discovered?.root ?? "…"}</div>
-    <table>
-      <thead><tr><th>房间（= agent 标识）</th><th>在哪</th></tr></thead>
-      <tbody>
-        {#each discovered?.agents ?? [] as a (a.id)}
-          <tr><td>{a.id}</td><td class="dim">{a.home}</td></tr>
-        {/each}
-        {#if discovered && discovered.agents.length === 0}
-          <tr><td colspan="2" class="dim">（还没有 agent —— mkdir 一个就有）</td></tr>
-        {/if}
-      </tbody>
-    </table>
+    <div class="tbl-scroll">
+      <table>
+        <thead><tr><th>房间（= agent 标识）</th><th>在哪</th></tr></thead>
+        <tbody>
+          {#each discovered?.agents ?? [] as a (a.id)}
+            <tr><td>{a.id}</td><td class="dim">{a.home}</td></tr>
+          {/each}
+          {#if discovered && discovered.agents.length === 0}
+            <tr><td colspan="2" class="dim">（还没有 agent —— mkdir 一个就有）</td></tr>
+          {/if}
+        </tbody>
+      </table>
+    </div>
     <div class="note">
       通路：<b style="color:{mode === "tauri" ? "#6fae86" : "#8fc6e0"}">{mode}</b>
       {mode === "tauri" ? "· 真扫 ~/.legion/profiles/" : "· 浏览器快通道（夹具）"}
@@ -115,20 +119,22 @@
       <span class="tag">运维档</span>
     </div>
     <div class="kv"><span class="k">list()</span><span class="v ok">{defs.length} 个</span></div>
-    <table>
-      <thead>
-        <tr><th>工作台</th><th>入口工具</th><th>被谁开着</th></tr>
-      </thead>
-      <tbody>
-        {#each defs as d (d.id)}
-          <tr>
-            <td>{d.title}</td>
-            <td class="dim">{d.tool}</td>
-            <td class="dim">{d.openedBy.length ? d.openedBy.join(", ") : "（没人开）"}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <div class="tbl-scroll">
+      <table>
+        <thead>
+          <tr><th>工作台</th><th>入口工具</th><th>被谁开着</th></tr>
+        </thead>
+        <tbody>
+          {#each defs as d (d.id)}
+            <tr>
+              <td>{d.title}</td>
+              <td class="dim">{d.tool}</td>
+              <td class="dim">{d.openedBy.length ? d.openedBy.join(", ") : "（没人开）"}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
     <div class="note">❌ 不做（压根不是工具）：mount / unmount（装 = 分配 = 平台 UI 动作）</div>
   </div>
 </div>
@@ -215,6 +221,22 @@
     border-collapse: collapse;
     margin-top: 8px;
     font-size: var(--fs-meta);
+  }
+
+  /*
+   * ⭐ 表格横向滚动兜底（#1160 §五 minor · ui-craft `tables/no-overflow-handling`）。
+   *
+   * 病：`.mgrs` 是三列并排 flex，每列 `min-width: 0`。窄窗口下一条 agent home
+   * 那种长路径会把 `width: 100%` 的表格撑到溢出，而内容区的滚动不在这一层 ——
+   * 溢出部分直接画到卡片外面（面板外层是 `overflow: hidden`，看着就是「被切掉」）。
+   *
+   * ⚠️ 用 `overflow-x: auto` 而不是 `hidden`：宁可让它自己能滚，也别默默切内容。
+   * ⚠️ `min-width: 0` 是必须的 —— 滚动容器自己的 flex 默认按内容撑，不给它宽度上限
+   *    就会把兄弟列挤窄，等于把病换了个地方。
+   */
+  .tbl-scroll {
+    min-width: 0;
+    overflow-x: auto;
   }
 
   th {
