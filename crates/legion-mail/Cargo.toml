@@ -37,3 +37,9 @@ serde_json = "1"
 #    v7 会重新引入「拿 id 排序」的诱惑，而它的时间戳就是调用方时钟，
 #    时钟回拨/跨机合并会让顺序悄悄错。排序该用显式的 created_at / last_at。
 uuid = { version = "1", features = ["v4"] }
+
+# ⚠️ **零新增下载**：`tracing 0.1.44` 已在 `Cargo.lock`（`legion-core` 直接依赖它）。
+#    加它是为了让「域内没有在册校验」这件 fail-open 事**有声响** ——
+#    `OutboundPolicy::safe_default()` 不校在册（#1182），
+#    静默的 fail-open 正是那张单的病根，不能在这层再复制一次。
+tracing = "0.1"

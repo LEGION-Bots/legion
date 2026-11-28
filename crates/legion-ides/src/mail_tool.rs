@@ -209,6 +209,35 @@ fn dedupe(
 
 // ─────────────────────── send_msg ───────────────────────
 
+/// 域内在册名单的**生产来源**：`~/.legion/profiles/` 下每个目录 = 一个 agent。
+///
+/// ## 为什么是闭包而不是一份快照
+///
+/// 建 agent / 删 agent 之后**不用重启进程** —— 每次 `check` 现读一遍。
+/// `FsProfileStore::list()` 就是一次 `read_dir` + 列目录名，不是热路径。
+///
+/// ## ⚠️ 读不到 = `Err`，**不返回空集合**
+///
+/// 空集合的含义是「这台机器上一个 agent 都没有」，跟「目录读不出来」是两件事。
+/// 混成一个值会让闸从「拒」变成「放」—— 那就又回到了 #1182 的病：
+/// 写错的名字能落库、然后空转到天荒地老。
+///
+/// ## 名字小写化
+///
+/// 跟 `Address::key()` 同一个口径（闸那侧也会小写化再比）。
+/// 目录名在生产里就是小写，但**不拿「应该是小写」当前提** —— 那是两个判据。
+fn default_local_roster() -> legion_mail::outbound::LocalRoster {
+    std::sync::Arc::new(|| {
+        let roots = legion_core::paths::Roots::try_detect().map_err(|e| e.to_string())?;
+        let store = legion_core::FsProfileStore::new(roots.profiles());
+        let profiles = legion_core::ProfileStore::list(&store).map_err(|e| e.to_string())?;
+        Ok(profiles
+            .into_iter()
+            .map(|p| p.id.to_ascii_lowercase())
+            .collect())
+    })
+}
+
 /// `send_msg` —— 把一封信放进邮局。
 pub struct LegionSendMsgTool {
     db: std::sync::Arc<Db>,
@@ -237,9 +266,41 @@ impl LegionSendMsgTool {
         Some(Self {
             db: target.db().clone(),
             me,
-            policy: OutboundPolicy::safe_default(),
+            // ⭐ 域内在册校验（#1182）—— **必须接**。
+            //   不接的话 `t1@legion.local` 这类写错的名字能过闸、落库、然后每分钟重试一次。
+            policy: OutboundPolicy::safe_default().with_local_roster(default_local_roster()),
             turn_origin: None,
         })
+    }
+
+    /// ⭐ 换掉「域内在册」名单的来源 —— **给测试注入用**。
+    ///
+    /// # 为什么必须有这个口子（2026-11-28 CI 实测，不是预防性设计）
+    ///
+    /// 闸 3 的三条测试原来靠「`t1` 不在真实 `profiles/` 目录里」当**否定**判据。
+    /// 那是个**不确定的判据**：CI 的 `LEGION_HOME` 是整个
+    /// `cargo test --workspace` **所有测试二进制共享**的一份
+    /// （`.gitea/workflows/windows.yaml`：`legion-home-<run_id>-<attempt>`），
+    /// 只要**任何一个**别的测试造出了 `profiles/t1/`，我这三条就集体放行。
+    ///
+    /// 实测就是这么红的：**同一份代码本地 30 passed、CI 27 passed / 3 failed**，
+    /// 而失败的样子恰恰是「信发出去了」。
+    ///
+    /// ⇒ 判据不能建立在「别的测试没造这个名字」上。
+    /// 测试要判「不在册」，就自己给一份**只含它认识的人**的名单 ——
+    /// 判据自己造，不跟别人抢同一份全局状态。
+    pub fn with_local_roster(mut self, roster: legion_mail::outbound::LocalRoster) -> Self {
+        let policy = std::mem::replace(&mut self.policy, OutboundPolicy::safe_default());
+        self.policy = policy.with_local_roster(roster);
+        self
+    }
+
+    /// 闸 3 到底接没接上 —— **结构判据**，跟行为判据分开。
+    ///
+    /// 给装配点测试用：`from_scope()` 哪天把 `with_local_roster` 掉了，
+    /// 这条直接变红，不用等某封信真的发错地方。
+    pub fn has_local_roster(&self) -> bool {
+        self.policy.has_local_roster()
     }
 
     /// ⭐ 接上「本轮起点」—— 装配点传的是跟两个 hook **同一个** `Arc`。
