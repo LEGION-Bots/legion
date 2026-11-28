@@ -18,6 +18,7 @@ import {
   PAGE_BASE_WIDTH,
   PAGE_SIDE_PADDING,
   fitPageScale,
+  fitScaleFor,
   shouldAutoFit,
 } from "./page-fit";
 
@@ -102,5 +103,61 @@ describe("shouldAutoFit —— 什么时候该替用户装进容器", () => {
 
   it("外部窗口（overlay）⇒ 不 fit（那边 1100 宽，125% 正好）", () => {
     expect(shouldAutoFit(false, false, 1100)).toBe(false);
+  });
+});
+
+/**
+ * `fitScaleFor` —— **按实测纸宽**算，不写死纸张规格（2026-11-28，docx 落地时抽的）。
+ *
+ * ## 为什么这条非抽不可
+ *
+ * `fitPageScale` 把 `PAGE_BASE_WIDTH`（612pt，US Letter）写死在公式里。
+ * PDF 只有这一种纸，所以一直没事 —— docx 进来就不行了：**同一批真 Word 文件的
+ * 纸宽就不一样**（实测 A4 794px / Letter 708px / 719px）。
+ *
+ * 写死一个数的失败模式又是静默的：缩多了只是「字小一点」，缩少了是「横向滚动」，
+ * 两种都不报错。所以这里钉的是**「纸宽进公式」这件事本身**。
+ */
+describe("fitScaleFor —— 纸宽是入参，不是常数", () => {
+  it("⭐ 同样的容器，纸越宽缩得越小（纸宽真的进了公式）", () => {
+    const s708 = fitScaleFor(708, 622, 1);
+    const s794 = fitScaleFor(794, 622, 1);
+    const s900 = fitScaleFor(900, 622, 1);
+    expect(s708).toBeGreaterThan(s794);
+    expect(s794).toBeGreaterThan(s900);
+  });
+
+  it("⭐ 三条真样本纸宽都要**装得进** 622（这是它存在的理由）", () => {
+    for (const paperW of [708, 719, 794]) {
+      const s = fitScaleFor(paperW, 622, 1);
+      const shown = paperW * s;
+      expect(shown).toBeLessThanOrEqual(622);
+      // 别缩得过分：至少占容器一半以上（否则等于白占空间）
+      expect(shown).toBeGreaterThan(622 / 2);
+    }
+  });
+
+  it("只缩不放：容器比纸宽也不超过 baseScale", () => {
+    for (const w of [900, 1200, 2000]) {
+      expect(fitScaleFor(794, w, 1)).toBe(1);
+    }
+  });
+
+  it("量不到纸宽 / 容器宽 ⇒ **原样返回**（宁可不动，也不给一个看起来合法的瞎值）", () => {
+    expect(fitScaleFor(0, 622, 1)).toBe(1);
+    expect(fitScaleFor(-1, 622, 1)).toBe(1);
+    expect(fitScaleFor(794, 0, 1)).toBe(1);
+    expect(fitScaleFor(794, -1, 1)).toBe(1);
+    expect(fitScaleFor(Number.NaN, 622, 1)).toBe(1);
+  });
+
+  it("下限钳位：窄到离谱也不低于 MIN_SCALE（低于它字就没法读了）", () => {
+    expect(fitScaleFor(794, 40, 1)).toBe(MIN_SCALE);
+  });
+
+  it("⭐ 跟 `fitPageScale` 是同一条公式（PDF 的行为不因为它被抽出来而变）", () => {
+    for (const w of [380, 562, 622, 765, 1100]) {
+      expect(fitPageScale(w, BASE)).toBe(fitScaleFor(PAGE_BASE_WIDTH, w, BASE));
+    }
   });
 });

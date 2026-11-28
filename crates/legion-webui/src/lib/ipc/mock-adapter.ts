@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_HTML, MOCK_DOC_MD } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
@@ -1407,6 +1407,11 @@ export const mockHandlers: MockHandlers = {
     if (MOCK_CODE_EXT.test(path)) {
       return new TextEncoder().encode(MOCK_DOC_CODE).buffer as ArrayBuffer;
     }
+    // ⚠️ docx 必须是**真 zip 字节** —— 给文本的话 docx-preview 会抛一个 JSZip 内部错，
+    //    屏幕上是一句 zip 术语，看着像「组件坏了」而不是「夹具给错了」。
+    if (/\.docx$/i.test(path)) {
+      return MOCK_DOC_DOCX.buffer.slice(0) as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 
@@ -2446,7 +2451,9 @@ const MOCK_DOC_CODE = [
 function mockViewerIdOf(path: string): ViewerId {
   return /\.pdf$/i.test(path)
     ? "pdf"
-    : /\.(md|markdown)$/i.test(path)
+    : /\.docx$/i.test(path)
+      ? "docx"
+      : /\.(md|markdown)$/i.test(path)
       ? "markdown"
       : /\.(html|htm)$/i.test(path)
         ? "sandboxedHtml"

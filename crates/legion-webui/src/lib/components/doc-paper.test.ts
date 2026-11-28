@@ -386,3 +386,82 @@ describe("⑥ 纸的四周距离：一处来源、四边相等", () => {
     expect(md, "md 和 txt 都是「一页文本」，纸内边距该一样").toEqual(txt);
   });
 });
+
+/**
+ * ⭐ **docx 的纸面判据**（2026-11-28，#1022）。
+ *
+ * ## 它为什么跟 md / txt **相反**
+ *
+ * md / txt 的字是纯 DOM 文本，吃 `--text-1`，所以纸必须跟主题走（`--doc-sheet`）。
+ * docx **不是**：它的字色由 `docx-preview` 的 `.docx { color: black }` 钉死，
+ * 而且文档自己的 `w:color` 会以内联样式盖上来 —— `drawing.docx` 实测：
+ * **112 个 span 里 20 个带内联 color，全是深色**（有纯蓝 `rgb(0,0,255)`）。
+ *
+ * 把那 20 个铺在深色纸上 ⇒ 深色字压深灰底，**读不清**。
+ * 所以 docx 用 `--doc-paper`（白纸）+ 不覆盖字色 —— 跟 PDF 页面视图同一个视觉家族。
+ *
+ * ## 这里钉的三条
+ *
+ * | # | 判据 | 坏了长什么样 |
+ * |---|---|---|
+ * | ① | 纸面必须是 `--doc-paper` | 换成 `--doc-sheet` ⇒ 深色下 20 个 span 消失 |
+ * | ② | **不许**在这里声明 `color` | 一改 `color: var(--text-1)` ⇒ 白纸白字，且**所有测试照绿** |
+ * | ③ | 覆盖 `.docx-wrapper` 的样式得带前缀 | 特异性不够 ⇒ 被库注入的灰底覆盖，深色下一块浅灰 |
+ *
+ * ⚠️ ② 是最容易「顺手改坏」的一条：它看着像「跟主题站队」，
+ * 实际是把 18% 的文字变成不可读。没有任何运行时断言会挂 —— 只有这条会。
+ */
+const docxSrc = stripComments(read("./DocxView.svelte"));
+
+describe("docx 的纸面：白纸黑字，不跟主题走（#1022）", () => {
+  it("前提：DocxView 源码真的读到了", () => {
+    expect(docxSrc.length).toBeGreaterThan(1_000);
+    expect(docxSrc).toContain('data-testid="docx-view"');
+  });
+
+  it("① ⭐ 纸面是 `--doc-paper`（白纸），**不是** `--doc-sheet`", () => {
+    /**
+     * 找 `section.docx` 那条覆盖规则里的 background。
+     *
+     * ⚠️ 不写死选择器全串（`:global(.docx-wrapper > section.docx)` 里空格/箭头
+     * 改一次就误红）。取「含 `section.docx` 且含 `background`」那条块就够。
+     */
+    const blocks = docxSrc.split("}").filter((b) => b.includes("section.docx") && b.includes("background"));
+    expect(blocks.length, "找不到给 `section.docx` 铺底的规则 —— 纸面没人管了").toBeGreaterThan(0);
+    const joined = blocks.join("}");
+    expect(joined).toContain("var(--doc-paper)");
+    expect(joined, "纸面用了 `--doc-sheet`：深色下文档自带的 20/112 个深色 span 会消失").not.toContain(
+      "var(--doc-sheet)",
+    );
+  });
+
+  it("② ⭐ 这里**不许**声明字色 —— docx 的字必须保持 `docx-preview` 的黑", () => {
+    /**
+     * 只要出现 `color: var(--text-…)` 或 `color: var(--doc-…)`，
+     * 就是把文档内容的颜色交给主题。那条路实测过：读不清。
+     *
+     * 白名单只有 `background` / `border-…` / `box-shadow` / `fill` 之类 ——
+     * 本组件也不该有 `color:` 开头的声明。
+     */
+    const colorDecls = docxSrc
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^color\s*:/.test(l));
+    expect(
+      colorDecls,
+      "DocxView 声明了字色 —— 文档自带的深色文字会跟主题打架（见本块注释 ②）",
+    ).toEqual([]);
+  });
+
+  it("③ ⭐ 覆盖库的样式时带 `.sheet` 前缀（否则被注入的灰底反超）", () => {
+    /**
+     * `docx-preview` 在运行时往容器里插 `<style>`，里面有
+     * `.docx-wrapper { background: gray }` 和 `.docx-wrapper>section.docx { background: white }`。
+     *
+     * 注入的排在后面 ⇒ **同等特异性下它赢**。所以我们的每条覆盖都必须多带一层前缀
+     * （`.sheet :global(...)`），否则会「看起来写了却没生效」。
+     */
+    const overrides = [...docxSrc.matchAll(/(\.sheet\s+:global\([^)]*\.docx[^)]*\))/g)].map((m) => m[1]);
+    expect(overrides.length, "找不到带 `.sheet` 前缀的 docx 覆盖规则").toBeGreaterThan(0);
+  });
+});

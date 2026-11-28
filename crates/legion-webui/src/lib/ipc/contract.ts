@@ -381,6 +381,7 @@ export const VIEWER_IDS = [
   "pdf",
   "markdown",
   "code",
+  "docx",
   "image",
   "plainText",
   "unsupported",
@@ -404,6 +405,7 @@ export type DocInfo = {
    * | `markdown` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份**）|
    * | `sandboxedHtml` | 沙箱 iframe（右栏 `DocApp`） |
    * | `code` | `CodeView.svelte`（行号 + hljs 着色，跟 md 代码块**同一套**配色） |
+   * | `docx` | `DocxView.svelte`（`docx-preview` 渲染成 DOM，**白纸黑字**见组件注释） |
    * | `image` | `<img>` |
    * | `plainText` | `<pre>` |
    * | `unsupported` | 白页：「这个格式看不了」+ 外部打开按钮 |

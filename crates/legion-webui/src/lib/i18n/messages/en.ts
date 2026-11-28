@@ -283,6 +283,7 @@ export const en: Messages = {
       `${total.toLocaleString()} lines — showing the first ${limit.toLocaleString()}`,
     codeTooLargeToHighlight: "Large file — syntax highlighting skipped (content shown in full)",
     codeNoHighlighter: "No syntax highlighter for this file type (content still shown)",
+    parseFailed: "Couldn't open this document",
   },
 
   docViewer: {

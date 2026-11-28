@@ -453,7 +453,7 @@ fn pdf_goes_dock_and_gets_an_editing_copy() {
     document::shown::clear();
 }
 
-/// ⭐ **md / 图片 / 纯文本 / 看不了 一律右栏、且不给副本**。
+/// ⭐ **md / 图片 / docx / 看不了 一律右栏、且不给副本**。
 ///
 /// 正对照：同一台机器、同一个 `show_in`，PDF 给副本、md 不给。
 /// 少了这条，「所有类型都开副本」也能让上面那条绿。
@@ -467,11 +467,16 @@ fn non_pdf_goes_dock_without_a_copy() {
     std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
     let docx = root.join("报告.docx");
     std::fs::write(&docx, b"PK\x03\x04").unwrap();
+    // `.doc` 仍然看不了 —— 留着它，这条测试才继续覆盖 Unsupported 那一档
+    // （#1022 之后 `.docx` 已经是 `Docx` 档，不能再拿它当「看不了」的例子）
+    let doc = root.join("老报告.doc");
+    std::fs::write(&doc, b"\xd0\xcf\x11\xe0").unwrap();
 
     for (path, want_kind) in [
         (&md, document::viewers::ViewerId::Markdown),
         (&png, document::viewers::ViewerId::Image),
-        (&docx, document::viewers::ViewerId::Unsupported),
+        (&docx, document::viewers::ViewerId::Docx),
+        (&doc, document::viewers::ViewerId::Unsupported),
     ] {
         let r = document::show_in(&path.to_string_lossy(), &root)
             .unwrap_or_else(|e| panic!("{} 不该失败：{e}", path.display()));
