@@ -1,0 +1,348 @@
+//! 上游形状 → 邮局语言。
+//!
+//! 这一层是 adapter 存在的全部理由：`WireMessage` 是「iLink 说了什么」，
+//! `InboundItem` 是「这封信是什么」。中间这几步翻译**只有本通道知道怎么做**，
+//! 换个通道全不一样 —— 所以它在 adapter 里，不在邮局里。
+//!
+//! 实测依据（2026-11-28，真 token，一条真消息）：
+//!
+//! ```text
+//! { "seq": 1, "message_id": <i64>, "from_user_id": "...", "to_user_id": "...",
+//!   "client_id": "mmassistant_bypmsg_inbox_...", "create_time_ms": <i64>,
+//!   "context_token": "...", "item_list": [ { "type": 1,
+//!      "text_item": { "text": "我又发了一条了，小月收到吗" } } ] }
+//! ```
+//!
+//! ⚠️ 文本在 **`item_list[].text_item.text`**，不在消息对象上。我第一版探针
+//! 读的是 `msg.text_item`，打出 `<no-text>` —— 那是读法错，不是接口没有文本。
+
+use legion_mail::adapter::InboundItem;
+use legion_mail::Address;
+use serde_json::{json, Value};
+use wechat_ilink::types::{MessageItemType, WireMessage};
+
+/// 本通道的地址后缀。跟 `legion_mail::Channel::WEIXIN` 是同一个名字
+/// （`WEIXIN + ".local"`），下面有一条测试盯着它俩不漂。
+pub const WEIXIN_DOMAIN: &str = "weixin.local";
+
+/// 翻译一条上游消息。`None` = 这条不该变成一封信（不是故障）。
+///
+/// 三种 `None`，每一种都留了 `warn!`（静默跳过是这里最危险的形态：
+/// 用户发了张图，我们这边什么都没有，日志也什么都没有）：
+/// - 没发信人 ⇒ 拼不出地址
+/// - 全是非文本 item ⇒ 本轮只支持文本
+/// - 没有可用幂等键 ⇒ 落库会变成两条
+pub fn inbound(m: &WireMessage) -> Option<InboundItem> {
+    let external_id = external_id_of(m)?;
+    let from = address_of(m)?;
+    let text = text_of(m)?;
+
+    Some(InboundItem {
+        external_id,
+        from,
+        // iLink 的 WireMessage 里没有「昵称」字段（实测 JSON 里就没有）。
+        // 不是我们没取 —— 是这个协议不提供。留 `None`，将来有字段再填。
+        from_name: None,
+        // 微信没有 subject 这个概念，契约里也写了「微信没有 ⇒ 空串」
+        subject: String::new(),
+        text,
+        timestamp: rfc3339_from_ms(m.create_time_ms),
+        reply_to: reply_target_of(m),
+        raw: redacted_raw(m),
+    })
+}
+
+/// 幂等键。**这是整条通道唯一防重复的支点**，所以优先级写死在这里：
+///
+/// `message_id`（服务端给，稳定）> `client_id`（发送端生成，稳定）> `seq`
+/// （**批内序号，重投会变** —— 用它只能保证「不会更糟」，不能保证不重）。
+///
+/// ⚠️ 实测的 `client_id` 形如 `mmassistant_bypmsg_inbox_<hex>_118_1795848869`，
+///    里面带发送端时间；`message_id` 是纯数字 i64。
+fn external_id_of(m: &WireMessage) -> Option<String> {
+    if let Some(id) = m.message_id {
+        return Some(id.to_string());
+    }
+    if !m.client_id.is_empty() {
+        return Some(m.client_id.clone());
+    }
+    if let Some(seq) = m.seq {
+        tracing::warn!(
+            target: "legion_mail_weixin::translate",
+            seq,
+            "消息既没有 message_id 也没有 client_id —— 退化成用批内序号 seq 当幂等键。\
+             重投时这条可能落成第二封信。"
+        );
+        return Some(format!("seq:{seq}"));
+    }
+    tracing::warn!(
+        target: "legion_mail_weixin::translate",
+        "消息没有任何可用幂等键（message_id / client_id / seq 全空）—— 跳过，\
+         否则重投时会落成两封信"
+    );
+    None
+}
+
+/// `from_user_id` → `<id>@weixin.local`。
+///
+/// ⚠️ 走 `Address::parse`（**跟生产同一条解析路径**），不是自己拼个 struct：
+///    地址里装的东西必须已经过校验，否则邮局每一处用到它的地方都要重新怀疑。
+fn address_of(m: &WireMessage) -> Option<Address> {
+    if m.from_user_id.is_empty() {
+        tracing::warn!(
+            target: "legion_mail_weixin::translate",
+            seq = m.seq,
+            "消息没有 from_user_id —— 拼不出合法地址，跳过"
+        );
+        return None;
+    }
+    let raw = format!("{}@{}", m.from_user_id, WEIXIN_DOMAIN);
+    match Address::parse(&raw) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            // 上游给的 id 里带了 `@`、空白或控制字符 —— 我们不许猜它到底是谁
+            tracing::warn!(
+                target: "legion_mail_weixin::translate",
+                raw = %raw,
+                error = %e,
+                "from_user_id 拼不出合法地址 —— 跳过（不猜身份）"
+            );
+            None
+        }
+    }
+}
+
+/// 取文本：`item_list` 里第一个 `type == Text` 且 `text` 非空的。
+fn text_of(m: &WireMessage) -> Option<String> {
+    let mut saw_item = false;
+    for item in &m.item_list {
+        saw_item = true;
+        if item.item_type == MessageItemType::Text {
+            if let Some(t) = item.text_item.as_ref().and_then(|t| t.text.as_ref()) {
+                if !t.trim().is_empty() {
+                    return Some(t.clone());
+                }
+            }
+        }
+    }
+    tracing::warn!(
+        target: "legion_mail_weixin::translate",
+        seq = m.seq,
+        items = m.item_list.len(),
+        saw_item,
+        "这条消息里没有可用文本（图片 / 语音 / 文件，或空文本）—— 本轮只支持文本，跳过"
+    );
+    None
+}
+
+/// 「在回哪一条」。取第一个带 `message_id` 的 `ref_msg`。
+fn reply_target_of(m: &WireMessage) -> Option<String> {
+    m.item_list.iter().find_map(|item| {
+        item.ref_msg
+            .as_ref()
+            .and_then(|r| r.message_id.map(|id| id.to_string()))
+    })
+}
+
+/// 落 `mail_message.headers` 的那份原样 JSON。
+///
+/// ⚠️ **必须剥 `context_token`。** 它是逐条消息的回复凭据（官方文档里
+///    「出站必须回传」的那个字段）—— 跟游标里嵌 bot token 是同一类问题：
+///    这列会进 SQLite，凭据不该跟着进去。排障要的是「上游说了什么形状」，
+///    不是那串凭据本身。
+fn redacted_raw(m: &WireMessage) -> Value {
+    let mut v = match serde_json::to_value(m) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                target: "legion_mail_weixin::translate",
+                error = %e,
+                "WireMessage 序列化失败 —— raw 退化成空对象（不影响落库）"
+            );
+            return json!({});
+        }
+    };
+    if let Value::Object(map) = &mut v {
+        if map.contains_key("context_token") {
+            map.insert("context_token".to_string(), json!("<redacted>"));
+        }
+    }
+    v
+}
+
+/// 毫秒 epoch → RFC3339（UTC，带毫秒）。
+///
+/// 不引 chrono：只要这一个函数，而 chrono 会为一行格式化拖进整个时区库。
+/// 算法是 Howard Hinnant 的 `civil_from_days`（公历，无闰秒 —— 跟
+/// `mail_message.created_at` 那边的取舍一致）。
+///
+/// `create_time_ms <= 0` ⇒ 空串（契约里空串的意思是「上游没给」）。
+fn rfc3339_from_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let secs = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (y, mo, d) = civil_from_days(days);
+    let (h, mi, s) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{millis:03}Z")
+}
+
+/// 1970-01-01 起的天数 → (年, 月, 日)。Howard Hinnant, `civil_from_days`。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wechat_ilink::types::TextItem;
+
+    fn msg_with(message_id: Option<i64>, from: &str, text: Option<&str>) -> WireMessage {
+        WireMessage {
+            seq: Some(1),
+            message_id,
+            from_user_id: from.to_string(),
+            to_user_id: "bot".to_string(),
+            client_id: "mmassistant_bypmsg_inbox_deadbeef_118_1795848869".to_string(),
+            create_time_ms: 1_795_848_869_000,
+            update_time_ms: None,
+            delete_time_ms: None,
+            session_id: None,
+            group_id: None,
+            message_type: Default::default(),
+            message_state: Default::default(),
+            context_token: "CTX-TOKEN-MUST-NOT-LEAK".to_string(),
+            item_list: text
+                .map(|t| {
+                    vec![wechat_ilink::types::WireMessageItem {
+                        item_type: MessageItemType::Text,
+                        create_time_ms: None,
+                        update_time_ms: None,
+                        is_completed: None,
+                        msg_id: Some("item-1".to_string()),
+                        text_item: Some(TextItem {
+                            text: Some(t.to_string()),
+                        }),
+                        image_item: None,
+                        voice_item: None,
+                        file_item: None,
+                        video_item: None,
+                        ref_msg: None,
+                    }]
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn text_is_read_from_item_list() {
+        // 这条守的是我自己踩过的坑：第一版读 `msg.text_item`，永远拿不到。
+        let m = msg_with(Some(42), "wxid_abc", Some("我又发了一条了，小月收到吗"));
+        let it = inbound(&m).expect("应该能翻译出来");
+        assert_eq!(it.text, "我又发了一条了，小月收到吗");
+    }
+
+    #[test]
+    fn address_lands_in_weixin_domain() {
+        let m = msg_with(Some(42), "wxid_abc", Some("hi"));
+        let it = inbound(&m).expect("应该能翻译出来");
+        assert_eq!(it.from.to_string(), "wxid_abc@weixin.local");
+        // ⚠️ 判据是精确等于 weixin.local，**不是** is_local()：
+        //    is_local() 认整个 *.local，写错了会让 poll_into 的冒名闸门
+        //    把每一条正常来信都当冒名（见 adapter/state.rs ③.5 的注释）
+        assert_eq!(it.from.domain(), WEIXIN_DOMAIN);
+        assert_ne!(
+            it.from.domain(),
+            legion_mail::Channel::LEGION_DOMAIN,
+            "绝不能落进 legion.local —— 那是冒名"
+        );
+    }
+
+    #[test]
+    fn external_id_prefers_message_id() {
+        let m = msg_with(Some(7_532_336_678_267_677_576), "wxid", Some("hi"));
+        assert_eq!(
+            inbound(&m).unwrap().external_id,
+            "7532336678267677576",
+            "有 message_id 就必须用它，不许用 client_id / seq"
+        );
+    }
+
+    #[test]
+    fn external_id_falls_back_to_client_id() {
+        let m = msg_with(None, "wxid", Some("hi"));
+        assert_eq!(
+            inbound(&m).unwrap().external_id,
+            "mmassistant_bypmsg_inbox_deadbeef_118_1795848869"
+        );
+    }
+
+    #[test]
+    fn context_token_never_reaches_raw() {
+        // context_token 会随 raw 落进 mail_message.headers（SQLite）。
+        // 这跟「游标里嵌 bot token」是同一类问题。
+        let m = msg_with(Some(42), "wxid", Some("hi"));
+        let it = inbound(&m).unwrap();
+        let raw = it.raw.to_string();
+        assert!(
+            !raw.contains("CTX-TOKEN-MUST-NOT-LEAK"),
+            "context_token 泄露进了 raw：{raw}"
+        );
+        assert!(raw.contains("<redacted>"), "应该留下「这里剥过东西」的痕迹");
+    }
+
+    #[test]
+    fn non_text_message_is_skipped_not_faked() {
+        let m = msg_with(Some(42), "wxid", None);
+        assert!(inbound(&m).is_none(), "没有文本就不该造出一封空信");
+    }
+
+    #[test]
+    fn missing_sender_is_skipped() {
+        let m = msg_with(Some(42), "", Some("hi"));
+        assert!(inbound(&m).is_none(), "拼不出地址就不许猜");
+    }
+
+    #[test]
+    fn timestamp_is_rfc3339() {
+        // 1795848869000 ms = 2026-11-28T06:54:29Z
+        // ⚠️ 这个期望值是用系统时间库核过的（`[DateTimeOffset]::FromUnixTimeMilliseconds`），
+        //    不是我自己算的 —— 第一版我凭手写写成了 07:14，实跑直接红了。
+        assert_eq!(
+            rfc3339_from_ms(1_795_848_869_000),
+            "2026-11-28T06:54:29.000Z"
+        );
+        assert_eq!(rfc3339_from_ms(0), "", "上游没给就是空串，不是 1970");
+        assert_eq!(rfc3339_from_ms(-1), "");
+    }
+
+    #[test]
+    fn civil_from_days_known_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        // 闰日
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+    }
+
+    #[test]
+    fn domain_matches_channel_constant() {
+        // Channel::WEIXIN = "weixin"，完整域是 "weixin.local"。
+        // 这两处各写一份字面量就会漂 —— 这条测试盯着。
+        assert_eq!(
+            format!("{}.local", legion_mail::Channel::WEIXIN),
+            WEIXIN_DOMAIN
+        );
+    }
+}
