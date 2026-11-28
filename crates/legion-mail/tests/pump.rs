@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
-use legion_mail::deliver::DeliveryPack;
+use legion_mail::deliver::{DeliveryPack, RetryPolicy};
 use legion_mail::post::{post, Disposition, NewMessage, NewRecipient};
 use legion_mail::pump::{Deliverer, Pump, PumpConfig};
 use legion_mail::read::{inbox, InboxQuery};
@@ -107,7 +107,7 @@ fn cfg() -> PumpConfig {
     PumpConfig {
         cooldown_secs: 8,
         pack_limit: 20,
-        retry_after_secs: 60,
+        retry: legion_mail::deliver::RetryPolicy::default(),
         retention: legion_mail::retention::RetentionConfig::default(),
     }
 }
@@ -631,4 +631,40 @@ fn 清扫失败不挡住这一轮的投递() {
     assert!(r.burned.is_none(), "没扫成就不该给一份「扫过了」的报告");
     assert_eq!(r.delivered_count(), 1, "⚠️ 这一轮的投递必须照常：{r:?}");
     assert_eq!(row_of(&db, &fresh_one).0, "delivered");
+}
+
+// ─────────────── 死信到顶要自己停下来（#1189） ───────────────
+
+#[test]
+fn pump_stops_retrying_after_max_attempts() {
+    // ⚠️ 这条验的是**接线**：`PumpConfig.retry` 真的传到了 `mark_failed`。
+    //    只验 `mark_failed` 自己（tests/deliver.rs）证明不了这件事 ——
+    //    泵那边传错字段、或者干脆传默认值，那些测试照样全绿。
+    let db = fresh();
+    let mid = mail_to(&db, "ade@legion.local", "给阿德");
+    let c = PumpConfig {
+        retry: RetryPolicy {
+            // 0 秒退避：每一轮都能立刻重挑。不为 0 的话第二轮还卡在退避里，
+            // 这个循环就变成「等 60 秒 × 3」了。
+            base_secs: 0,
+            max_attempts: 3,
+            ..Default::default()
+        },
+        ..cfg()
+    };
+    let mut pump = Pump::new(c);
+    let fake = FakeDeliverer::default().failing("宿主拒了");
+
+    for round in 1..=3 {
+        let r = pump.tick(&db, &fake, T0).unwrap();
+        assert_eq!(r.failed.len(), 1, "第 {round} 轮应该失败：{r:?}");
+    }
+
+    let (state, next_try) = row_of(&db, &mid);
+    assert_eq!(state, "failed", "3 次失败之后必须停下来");
+    assert!(next_try.is_none(), "停下来就不该再排下一次");
+
+    // 第 4 轮：它已经不在「谁有信」的名单里了 —— 这就是不再空转本身。
+    let r = pump.tick(&db, &fake, T0).unwrap();
+    assert_eq!(r.failed.len(), 0, "failed 的行不该再被挑出来：{r:?}");
 }

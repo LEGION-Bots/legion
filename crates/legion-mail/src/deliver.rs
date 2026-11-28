@@ -6,7 +6,7 @@
 //! pack()           挑出这一批 → 生成 pack_id → ⚠️ 一行都不改
 //!   ↓  （调用方把它交给宿主：Deliverer::submit）
 //! mark_delivered() 交成功了 → 打 pack_id + delivered_at + attempts+1
-//! mark_failed()    交失败了 → attempts+1 + next_try_at 退避 + last_error
+//! mark_failed()    交失败了 → attempts+1 + next_try_at 退避；到上限转 failed
 //! ```
 //!
 //! 拆成三个的原因只有一个：**「交出去」是宿主的事，不是库的事。**
@@ -39,6 +39,23 @@
 //! `mark_failed` 写 `next_try_at`，[`crate::read::pending_at`] 读它。
 //! 两边必须都动 —— 只写不读等于退避不存在（每轮立刻重试，退避名存实亡）；
 //! 只读不写等于第一次失败就永远卡住。这一对判据由 `backoff_blocks_retry` 钉住。
+//!
+//! ## 死信必须自己停下来
+//!
+//! 光有退避**不够**：一封永远投不出去的信会以固定心跳一直重试，永不停止，
+//! 也永不告诉任何人。2026-11-28 清出来的那批就是这个形状 ——
+//! 最早一封空转了 **54.8 小时 / 2079 次**，全程没人知道（#1182 / #1189）。
+//!
+//! 所以 `mark_failed` 除了排下一次，还要问一句：**这封是不是该放弃了**
+//!（[`RetryPolicy::max_attempts`]）。到顶就同一条 UPDATE 里把 `state` 写 `failed`
+//! 并把 `next_try_at` 置 `NULL`。
+//!
+//! ⚠️ **转 `failed` 之后没人会因此收到通知** —— 那是 #1183（失败对发件人可见），
+//! 不在本层。本层只负责「不再空转」，以及把原因留在 `last_error` 里可查。
+//!
+//! ⚠️ `local` 域内的信现在在 `send_msg` 那一刻就被地址闸拒了（#1182），
+//! 到不了这一层。**这一层是外部通道（weixin / imap / 未来的 IM）唯一的兜底** ——
+//! 那些通道本地无法知道收件人是否存在，只能等 send 失败。
 
 use legion_core::db::{Db, DbError};
 use rusqlite::{params, Connection};
@@ -61,6 +78,77 @@ pub const MAX_PACK_LIMIT: usize = 200;
 /// 错误串可能带着整段 SQL 和参数（几千字符）。不截的话，
 /// 一封反复失败的信会把这几个字段撑成几百 KB，而且每次重试都再写一遍。
 pub const MAX_ERROR_CHARS: usize = 500;
+
+// ─────────────────────── 重试策略 ───────────────────────
+
+/// 一封交不出去的信：**等多久再试、试到第几次放弃**。
+///
+/// 两个数字分开管两件不同的事：
+///
+/// | 旋钮 | 管什么 | 不管什么 |
+/// |---|---|---|
+/// | [`Self::delay_secs`] | 别把上游打疼，也别让瞬时故障的恢复被拖长 | 什么时候停 |
+/// | [`Self::max_attempts`] | 什么时候停（转 `failed`，不再排期） | 停下来之后谁知道（那是 #1183） |
+///
+/// ⚠️ 只有退避没有上限 = 「每两小时一次、永不停止、永不告诉人」的心跳。
+/// 那正是 #1189 要灭的那个形状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// 第 1 次失败后等多久（秒）。之后每次**翻倍**。
+    pub base_secs: i64,
+    /// 翻倍的上限（秒）。翻到这里就不再涨。
+    pub cap_secs: i64,
+    /// 失败到第几次就转 `failed` 并停止重试。
+    pub max_attempts: i64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            // 60s 起，跟改之前一样。真实网络抖动（本机切换网、对端重启）
+            // 通常几十秒内自己好，第一轮就等 2 分钟只是把恢复时间拉长。
+            base_secs: 60,
+            // 1 小时封顶：再长已经没有意义 —— 那时候应该有人知道「这封没送到」，
+            // 而不是让它以每几小时一次的心跳继续空转。
+            cap_secs: 3600,
+            // 20 次 ⇒ 60/120/240/480/960/1920/3600/3600/…
+            // 前 6 次快速（累计约 63 分钟）覆盖绝大多数瞬时故障；
+            // 之后每小时一次，累计约 **15 小时** 才放弃。
+            //
+            // 这把尺子是「一个晚上的故障窗口」，不是算出来的最优值：
+            // 短于它，一次通宵的外网断开会把信全废成 failed；
+            // 长于它，一封真死的信要空转一整天。
+            max_attempts: 20,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// 第 `failed_times` 次失败（**1-based**）之后该等多少秒。
+    ///
+    /// `base × 2^(failed_times-1)`，夹到 [`Self::cap_secs`]。
+    ///
+    /// ⚠️ 第 1 次失败就是 `base`（不是 `base/2`、也不是 `base×2`）：
+    /// 改指数退避**不能把第一次失败变慢** —— 瞬时故障是绝大多数，
+    /// 把它们一起拖慢等于对所有正常情况征税。只有**反复**失败才该拉开间隔。
+    pub fn delay_secs(&self, failed_times: i64) -> i64 {
+        let n = failed_times.max(1);
+        // 指数先夹到 20：`base × 2^20` 早就超过任何合理的 cap，
+        // 再往上算只是给自己造溢出风险。
+        let shift = (n - 1).min(20) as u32;
+        self.base_secs
+            .max(0)
+            .saturating_mul(1i64 << shift)
+            .min(self.cap_secs.max(0))
+    }
+
+    /// 失败到第 `failed_times` 次时，该不该放弃。
+    pub fn gives_up_at(&self, failed_times: i64) -> bool {
+        // `max_attempts <= 0` 按 1 算：那意思是「第一次失败就放弃」，
+        // 而不是「永不放弃」—— 配错了要倒在**响**的那边。
+        failed_times >= self.max_attempts.max(1)
+    }
+}
 
 // ─────────────────────── 投递包 ───────────────────────
 
@@ -331,18 +419,23 @@ pub fn settle_silent(db: &Db, at_secs: i64) -> Result<usize, DeliverError> {
 
 // ─────────────────────── ③ 交失败 → 退避 ───────────────────────
 
-/// 交给宿主失败 → 这批发回 `queued`，记一次失败和下次可重试时刻。
+/// 交给宿主失败 → 排下一次重试；失败次数到上限的那封转 `failed`。
 ///
-/// `state` 本来就是 `queued`（[`pack`] 没动过它），所以这里**只写记账字段**。
+/// 每一封**各自**看 `attempts` 决定退避和是否放弃 —— 同一批里可能有的刚失败一次、
+/// 有的已经失败二十次，它们不该共用一条曲线。
+///
 /// 仍然带上 `state = 'queued'` 的守卫：万一这一批已经被别的泵投出去了，
-/// 不能被这条失败记录覆盖成「可重投」。
+/// 不能被这条失败记录覆盖成「可重投」或「已失败」。
+///
+/// 返回改动的行数（每封一行）；到顶转 `failed` 的也在里面 ——
+/// 它们确实被这一笔改了，只是不再排期。
 pub fn mark_failed(
     db: &Db,
     pack: &DeliveryPack,
     err: &str,
-    retry_after_secs: i64,
+    policy: &RetryPolicy,
 ) -> Result<usize, DeliverError> {
-    mark_failed_at(db, pack, epoch_now(), err, retry_after_secs)
+    mark_failed_at(db, pack, epoch_now(), err, policy)
 }
 
 /// 同上，但**时刻由调用方给**（理由同 [`mark_delivered_at`]）。
@@ -351,12 +444,12 @@ pub fn mark_failed_at(
     pack: &DeliveryPack,
     at_secs: i64,
     err: &str,
-    retry_after_secs: i64,
+    policy: &RetryPolicy,
 ) -> Result<usize, DeliverError> {
     if pack.is_empty() {
         return Ok(0);
     }
-    db.with(|c| Ok(mark_failed_tx(c, pack, at_secs, err, retry_after_secs)))?
+    db.with(|c| Ok(mark_failed_tx(c, pack, at_secs, err, policy)))?
 }
 
 fn mark_failed_tx(
@@ -364,19 +457,43 @@ fn mark_failed_tx(
     pack: &DeliveryPack,
     at_secs: i64,
     err: &str,
-    retry_after_secs: i64,
+    policy: &RetryPolicy,
 ) -> Result<usize, DeliverError> {
     let tx = c.unchecked_transaction()?;
-    // 负数没有意义，而且会让 next_try_at 落到过去 —— 退避静默失效。夹到 0。
-    let next_try = rfc3339(at_secs + retry_after_secs.max(0));
     let err = truncate(err, MAX_ERROR_CHARS);
     let mut n = 0usize;
     for item in &pack.items {
+        // 这一封是第几次失败：`pack()` 拿到它时 `attempts` 是 k，这次失败就是第 k+1 次。
+        //
+        // ⚠️ 前置条件：`queued` 状态下 `attempts` 就等于失败次数。
+        //    `mark_delivered` 只会把行推出 `queued`（见模块文档），
+        //    所以还能走到这里的行，它的 `attempts` 没有一次是「成功」。
+        let failed_times = item.attempts + 1;
+        let give_up = policy.gives_up_at(failed_times);
+        // 到顶：`NULL` 而不是空串。`pending_at` 的判据是
+        // `next_try_at IS NULL OR <= now` —— 空串永远 `<= now`，
+        // 会被当成「立刻可重试」，等于没放弃。
+        let next_try = if give_up {
+            None
+        } else {
+            Some(rfc3339(at_secs + policy.delay_secs(failed_times)))
+        };
+        // 一条 UPDATE 同时管三件事（自增 / 转 failed / 排下次），
+        // 不引入「先读 attempts 再写」那种竞态。
         let rows = tx.execute(
             "UPDATE mail_recipient
-                SET attempts = attempts + 1, next_try_at = ?1, last_error = ?2
-              WHERE message_id = ?3 AND addr = ?4 AND state = 'queued'",
-            params![next_try, err, item.message_id, item.addr.key()],
+                SET attempts    = attempts + 1,
+                    state       = CASE WHEN ?1 THEN 'failed' ELSE state END,
+                    next_try_at = ?2,
+                    last_error  = ?3
+              WHERE message_id = ?4 AND addr = ?5 AND state = 'queued'",
+            params![
+                i64::from(give_up),
+                next_try,
+                err,
+                item.message_id,
+                item.addr.key()
+            ],
         )?;
         if rows != 1 {
             tx.rollback()?;
