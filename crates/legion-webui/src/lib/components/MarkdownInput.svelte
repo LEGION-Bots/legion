@@ -1673,40 +1673,50 @@
    *    看着像两个控件叠着。
    *
    * ## 为什么是 `:has(.lg-md-content:focus-within)` 而不是 `:focus-within`
-   * 输入区里除了编辑区，还有一排工具栏按钮和一个拖拽手柄（`:1521-1537`）。
+   * 输入区里除了编辑区，还有一排工具栏按钮和一个拖拽手柄（模板末尾那个
+   * `.lg-md-handle` 的 `<div>`）。
    * `:focus-within` 会让**它们**被聚焦时也点亮整圈环 —— 2026-11-28 实测：
    * 焦点落到附件按钮时 `.lg-md` 也是 `2px solid var(--primary)`，而那个按钮
    * 自带一圈 shadcn 的灰色 `ring` ⇒ 同一时刻两圈不同颜色的环。
    * 环要表达的是「你现在在哪儿打字」，所以只认编辑区（`.lg-md-content` —— plain 档
    * 它自己就是 `<input>`，rich 档它是包着 `.ProseMirror` 的那个 div）。
-   * 拖拽手柄有自己的指示线（`:1806` 的 `::before`）。
+   * 拖拽手柄有自己的指示线（`.lg-md-handle::before` 那几条规则，不止一条）。
    *
    * ⚠️ **怎么写 `:has()` 的参数才不会被 Svelte 悄悄改掉** —— 两个**不同**的机制，
    *   别混成一句（两者都让源码看着正常、行为不对）：
    *
-   *   **A · 整支被剪掉（产物里直接消失）** —— `css-prune.js:477` 原话
+   *   **A · 整支被剪掉（产物里直接消失）** —— Svelte 5.57.2 的 `css-prune.js` 里那句原话
    *   "we're treating `.x:has(.y)` as `.x .y`"：每一支都被当**后代选择器**，从宿主元素
    *   沿**模板静态树**往下走，走不通就整支剪。静态树里走不通的三种长相：
    *     · 锚点在模板里**没有静态后代** —— rich 档 `.lg-md-content` 是空 div
-   *       （`:1541-1548` 的 `<div class="lg-md-content" bind:this={mountEl}></div>`，
+   *       （模板里那个 `<div class="lg-md-content" bind:this={mountEl}>`，
    *       ProseMirror 由 Milkdown 运行时注入）⇒ `.lg-md-content :focus`、
    *       `.lg-md-content > div:focus` 都被剪；
    *     · 锚点**要求自己是自己的后代** —— `.lg-md :focus` 要求 `.lg-md` 底下还有
    *       一个 `.lg-md` ⇒ 必剪。**这条跟 `:global()` 无关**，我一开始归因错了；
    *     · `>` 要求的是**静态子元素**，不是「文件里出现过这个标签」——
-   *       `.lg-md-content > input:focus` 被剪，因为 `<input>`（`:1553`）自己带
+   *       `.lg-md-content > input:focus` 被剪，因为单行档那个 `<input>` 自己带
    *       `.lg-md-content`，是**兄弟**不是子元素。
    *   **B · 保留但主体被粘 `:where(.s-xxx)`** —— 纯伪类不剪（裸 `:focus` →
-   *   `:where(.s-xxx):focus`），但粘完就只能中**带 scope 类的模板元素**，
-   *   **中不了运行时注入的元素**（`.ProseMirror` 没有 scope 类）。
+   *   `:where(.s-xxx):focus`）。⚠️ 粘完的射程不是「变窄」，是**换了对象**：
+   *   它匹配**本组件里任何带 scope 类的可聚焦元素**，不再指向「编辑区」。
+   *   产物级核对（Svelte 5.57.2，编译真实组件，剥注释后看规则）：`.lg-md-handle`
+   *   的 class 是 `lg-md-handle` 拼上本组件的 scope 哈希（形如 `svelte-xxxxxxx`），
+   *   且带 `tabindex="0"`（不写具体哈希：改一行 CSS 它就变，与行号同类的漂移源）；默认工具栏那两个
+   *   `<button class="lg-round">` 也带 scope 类（且没有任何调用点传 `toolbar`
+   *   snippet ⇒ 所有实例都走这个默认分支）⇒ 写 `:has(…, :focus)` 就变成
+   *   「聚焦手柄 / 点发送 ⇒ 整个输入区亮环」，正是本 PR 要避开的那一圈。
+   *   至于「中不了 `.ProseMirror`」（运行时注入、没有 scope 类）—— 那是次要的：
+   *   **主要问题是误亮，不是不亮**。
    *
    *   ⇒ **可执行的三条**：
    *     1. 每一支都要有**模板里真实存在的锚点**；末端可以落在 `:global()` 上
-   *        （`css-prune.js:540`：碰到 `:global` 之后算潜在匹配）——
+   *        （`css-prune.js` 里「碰到 `:global` 之后算潜在匹配」那段）——
    *        `.lg-md-content :global(.ProseMirror):focus` **编译、运行都成立**；
    *     2. 别把带 scope 的元素写成**第一跳**（`.lg-md :focus`、`.lg-md[x] :focus`）；
    *     3. 主体别是裸 compound（`:focus`）：要么带模板类（`:focus-within` /
-   *        `.lg-md-tools button`），要么带 `:global()`。
+   *        `.lg-md-tools button`），要么带 `:global()`。裸 `:focus` **不剪**，
+   *        但粘出来的 `:where(.s-x):focus` 会误亮 —— 理由见上面 B。
    *
    *   ⚠️ **判据：这条 CSS 生效了没，要看编译产物，不是看源码**（Svelte 5.57.2 实测，
    *   编译真实组件、产物**先剥注释**再数分支 —— 不剥会匹配到源码注释里的同名串）。
