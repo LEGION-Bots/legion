@@ -51,6 +51,7 @@
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import type { HubEntry } from "./hub/types";
   import type {
+    McpCapability,
     McpConfigView,
     McpInstallRequest,
     McpTransport,
@@ -115,6 +116,18 @@
     tools: number;
     toml: string;
     edit: boolean;
+    /**
+     * ⭐ **能力面到底怎么了**（#1058 阶段 0.6）。
+     *
+     * ## 为什么回执上必须有它
+     *
+     * 回执原来只说「已装好：x（0 个工具）」。对一个 `tools/list` 回 401 的
+     * server，那句话把一个「要你去登录」说成了「装好了但没工具」——
+     * 人看到这个会去查命令、查网络，就是不会想到要登录。
+     *
+     * `null` = 没尝试连（保存一个 `enabled = false` 的配置时）。
+     */
+    capability: McpCapability | null;
     /**
      * 保存时这条是**关着的**。
      *
@@ -372,6 +385,7 @@
         tools: res.result.toolCount,
         toml: res.result.toml,
         edit: true,
+        capability: res.result.capability ?? null,
         wasDisabled: editServer.enabled === false,
       };
       return;
@@ -397,6 +411,7 @@
       tools: res.result.toolCount,
       toml: res.result.toml,
       edit: false,
+      capability: res.result.capability ?? null,
       wasDisabled: false,
     };
   }
@@ -453,7 +468,18 @@
     <Dialog.Header>
       <Dialog.Title>
         {#if done}
-          {#if done.edit}
+          <!--
+            ⭐ **回执先说「还差登录」，再说「装好了」**（#1058 阶段 0.6）。
+
+            顺序不能反：原来那句「已装好：x（0 个工具）」对 401 的 server
+            是**误导**（人会去查命令 / 网络，不会想到登录）。先认能力面，
+            再回退到旧文案 —— 旧文案本身没错，错的是它被当成唯一结论。
+          -->
+          {#if done.capability?.needsAuth}
+            {t().mcp.installNeedsAuth(done.id)}
+          {:else if done.capability && !done.capability.fetched}
+            {t().mcp.installCapabilityFailed(done.id)}
+          {:else if done.edit}
             {done.wasDisabled
               ? t().mcp.settingsSavedDisabled(done.id)
               : t().mcp.settingsSaved(done.id, done.tools)}
@@ -477,6 +503,29 @@
       <div class="flex flex-col gap-1 py-2 text-sm" data-testid="mcp-install-done">
         <span class="font-medium">{done.id}</span>
         <span class="text-muted-foreground text-xs">{done.toml}</span>
+        <!--
+          ⭐ **能力面的一句话**（#1058 阶段 0.6）。
+
+          `data-testid` 分开给：快通道 / 真机都能直接断言「这一行出来了」，
+          不用靠文案匹配（文案会改，`needsAuth` 不会）。
+        -->
+        {#if done.capability?.needsAuth}
+          <p class="text-primary text-xs break-all" data-testid="mcp-install-needs-auth">
+            {t().mcp.needsAuthNote(done.capability.loginEntry ?? "—")}
+          </p>
+        {:else if done.capability && !done.capability.fetched}
+          <p class="text-primary text-xs break-all" data-testid="mcp-install-unavailable">
+            {t().mcp.unavailableNote(done.capability.error ?? "—")}
+          </p>
+        {:else if done.capability?.declaresTools && done.tools === 0}
+          <!--
+            它自报有工具、却一个都没给。**不是错误**，但得说一句 ——
+            否则人只看到「0 个工具」会当成正常。
+          -->
+          <p class="text-muted-foreground text-xs" data-testid="mcp-install-suspicious">
+            {t().mcp.declaresToolsButEmpty}
+          </p>
+        {/if}
       </div>
       <Dialog.Footer>
         <!-- ⚠️ 成功回执上不能写「取消」：东西已经装上了，没有可取消的 -->

@@ -19,6 +19,7 @@ import {
   nextPageQuery,
   parseMcpJson,
   searchEntries,
+  serverHeadline,
   shortNameFromRegistry,
   sourceIds,
   splitCommand,
@@ -658,5 +659,110 @@ describe("parseMcpJson", () => {
     expect(parseMcpJson("{oops")).toEqual({ ok: false, reason: "syntax" });
     expect(parseMcpJson("[1,2,3]")).toEqual({ ok: false, reason: "shape" });
     expect(parseMcpJson('{"a":1}')).toEqual({ ok: false, reason: "shape" });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════
+   serverHeadline —— #1058 阶段 0.6
+   ══════════════════════════════════════════════════════════ */
+
+describe("serverHeadline", () => {
+  /** 造一条 serverHeadline 真的会看的字段 */
+  const s = (
+    over: Partial<Parameters<typeof serverHeadline>[0]> = {}
+  ): Parameters<typeof serverHeadline>[0] => ({
+    enabled: true,
+    status: "ready",
+    tools: [],
+    capability: null,
+    ...over,
+  });
+
+  /** 一个「tools/list 回 401」的 capability —— 这是本 issue 的主角 */
+  const needsAuth = {
+    fetched: false,
+    needsAuth: true,
+    declaresTools: true,
+    loginEntry: "https://as.example.com/.well-known/oauth-protected-resource",
+    error: "HTTP 401，需要登录",
+  };
+
+  /**
+   * ⚠️ **这是回归判据本身。**
+   *
+   * 修复前：`tools.length === 0` 且 `status === "ready"` ⇒ 界面说「0 个工具」，
+   * 绿点。要登录这件事在界面上**一个字都没有**。
+   */
+  it("要登录 ⇒ 说「要登录」+ 给入口，不许说成「0 个工具」", () => {
+    const h = serverHeadline(s({ capability: needsAuth }));
+    expect(h.kind).toBe("needsAuth");
+    if (h.kind === "needsAuth") {
+      expect(h.loginEntry).toBe(
+        "https://as.example.com/.well-known/oauth-protected-resource"
+      );
+    }
+  });
+
+  it("取不到但非登录 ⇒ unavailable，原因带出来（也不许说 0 个）", () => {
+    const h = serverHeadline(
+      s({
+        capability: {
+          fetched: false,
+          needsAuth: false,
+          declaresTools: false,
+          loginEntry: null,
+          error: "超时：等 30s 没回包",
+        },
+      })
+    );
+    expect(h.kind).toBe("unavailable");
+    if (h.kind === "unavailable") expect(h.reason).toContain("超时");
+  });
+
+  it("真取到了 0 个、它也没自报 ⇒ 正常的「0 个工具」", () => {
+    const h = serverHeadline(
+      s({
+        capability: {
+          fetched: true,
+          needsAuth: false,
+          declaresTools: false,
+          loginEntry: null,
+          error: null,
+        },
+      })
+    );
+    expect(h).toEqual({ kind: "tools", count: 0, suspicious: false });
+  });
+
+  it("它说自己有工具却一个没给 ⇒ 标可疑（但不是错误）", () => {
+    const h = serverHeadline(
+      s({
+        capability: {
+          fetched: true,
+          needsAuth: false,
+          declaresTools: true,
+          loginEntry: null,
+          error: null,
+        },
+      })
+    );
+    expect(h).toEqual({ kind: "tools", count: 0, suspicious: true });
+  });
+
+  it("人关掉的优先于「要登录」—— 否则一个关着的东西会被催去登录", () => {
+    const h = serverHeadline(s({ enabled: false, capability: needsAuth }));
+    expect(h.kind).toBe("disabled");
+  });
+
+  it("没起 / 挂了 走各自的分支，不说成「取不到」（那时根本没有 capability）", () => {
+    expect(serverHeadline(s({ status: "stopped" })).kind).toBe("stopped");
+    expect(serverHeadline(s({ status: "failed" })).kind).toBe("failed");
+  });
+
+  it("老后端不发 capability ⇒ 降级成数工具数，不许说成「取不到」", () => {
+    const h = serverHeadline(
+      s({ capability: undefined, tools: [{ name: "a" } as never] })
+    );
+    expect(h).toEqual({ kind: "tools", count: 1, suspicious: false });
   });
 });

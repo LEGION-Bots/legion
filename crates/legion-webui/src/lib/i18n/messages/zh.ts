@@ -1930,6 +1930,43 @@ export const zh = {
     dominantShare: (pct: number) => "（最贵的那条占 " + pct + "%）",
     /** 停用说明 —— 不占 context，成本是「不知道」不是 0 */
     disabledNote: "不占任何 context，也没有成本可算。",
+
+    /* ══ 能力面（#1058 阶段 0.6）══════════════════════════
+     *
+     * 这六个键回答同一个问题：**这一行到底该说哪句话**。
+     * 判据在 `model.ts` 的 `serverHeadline()`（有单测），文案只在这里。
+     *
+     * ⚠️ 它们存在的理由：原来这些分支根本不存在 —— 组件只会说
+     * 「N 个工具」。`tools.length === 0` 有两个答案，而界面只说了其中一个。
+     */
+    /** 人关掉了（开关在关位）—— 跟「没启动」是两件事；键本身在 `disabled` */
+    /** 开着，但进程没起（还没 start 或刚 shutdown） */
+    headlineStopped: "未启动",
+    /** 装着、想跑，但起不来 */
+    headlineFailed: "起不来",
+    /** 握手通了，但 server 要你先登录才给工具 */
+    needsAuthBadge: "要登录",
+    /** 取不到工具面，而且不是登录问题（超时 / 协议错 / 5xx） */
+    headlineUnavailable: "取不到工具",
+    /** 它自报有 tools 能力，却一个都没给 */
+    headlineSuspicious: "自报有工具却没给",
+    /**
+     * 要登录的展开说明。
+     *
+     * ⚠️ **必须说「授权流程还没实现」** —— 否则那个 URL 看起来像个能点的
+     * 登录按钮，人点进去只会看到一段 JSON。承诺一个不存在的按钮是最糟的引导。
+     */
+    needsAuthNote: (entry: string) =>
+      "它要求先登录才给工具。授权流程还没实现，现在只有入口地址：\n" + entry,
+    /** 取不到工具面的展开说明（原因原样摆出来，不译成模糊词） */
+    unavailableNote: (reason: string) => "没取到工具面：" + reason,
+    /** 装完的回执：装上了，但还差登录 */
+    installNeedsAuth: (id: string) => "已装上：" + id + "（还差登录才有工具）",
+    /** 装完的回执：装上了，但工具面没取到（非登录问题） */
+    installCapabilityFailed: (id: string) => "已装上：" + id + "（工具面没取到）",
+    /** 自报有 tools 能力却列不出工具 —— 说可疑，不说坏 */
+    declaresToolsButEmpty:
+      "它说自己有 tools 能力，却一个工具都没列出来 —— 大概是它那边的问题。",
     /** 工具行的字数说明 */
     toolChars: (desc: number, schema: number) =>
       desc + " 字描述 · " + schema + " 字 schema",

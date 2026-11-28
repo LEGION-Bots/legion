@@ -1372,6 +1372,40 @@ export const en: Messages = {
     // ── cost details ──
     dominantShare: (pct: number) => " (the priciest one is " + pct + "%)",
     disabledNote: "Takes no context at all, so there is no cost to report.",
+
+    /* ══ Capability surface (#1058 phase 0.6) ══════════════
+     *
+     * Same keys, same shape as zh.ts — the type checker enforces it.
+     * The predicate lives in `serverHeadline()` (`model.ts`); only text is here.
+     */
+    /** Enabled but the process isn't up (never started, or just shut down) */
+    headlineStopped: "Not started",
+    /** Configured and wanted, but it won't come up */
+    headlineFailed: "Failed to start",
+    /** Handshake succeeded, but the server wants a sign-in before exposing tools */
+    needsAuthBadge: "Needs login",
+    /** Tool surface unavailable and it's not an auth problem (timeout / protocol / 5xx) */
+    headlineUnavailable: "Tools unavailable",
+    /** It declares the tools capability but exposed none */
+    headlineSuspicious: "Declares tools, exposes none",
+    /**
+     * ⚠️ Must say the sign-in flow **isn't implemented yet** — otherwise that URL
+     * looks like a login button, and clicking it only shows some JSON.
+     * Promising a button that doesn't exist is the worst kind of guidance.
+     */
+    needsAuthNote: (entry: string) =>
+      "This server requires signing in before it will expose tools. " +
+      "The sign-in flow isn't implemented yet — for now here is the entry address:\n" +
+      entry,
+    /** Expanded note for an unavailable tool surface (reason verbatim) */
+    unavailableNote: (reason: string) => "Couldn't fetch the tool surface: " + reason,
+    /** Install receipt: installed, but a sign-in is still missing */
+    installNeedsAuth: (id: string) => "Installed: " + id + " (still needs a sign-in)",
+    /** Install receipt: installed, but the tool surface wasn't fetched */
+    installCapabilityFailed: (id: string) => "Installed: " + id + " (tool surface unavailable)",
+    /** Declares tools, lists none — say suspicious, not broken */
+    declaresToolsButEmpty:
+      "It declares the tools capability but listed no tools — likely on its side.",
     toolChars: (desc: number, schema: number) =>
       desc + " chars of description · " + schema + " chars of schema",
     /**
