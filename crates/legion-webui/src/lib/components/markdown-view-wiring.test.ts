@@ -107,7 +107,7 @@ describe("文档阅读器的 DOM 增强接上了", () => {
   });
 });
 
-describe("hljs 着色在两个面上都生效（bubble.css）", () => {
+describe("hljs 着色在三个面上都生效（bubble.css）", () => {
   /**
    * ⚠️ 必须走 `node:fs`：`import css from "*.css?raw"` 在本项目的
    *    tailwind vite 插件下**返回空串**（四种写法都踩过，详见 `bubble-css.test.ts`）。
@@ -118,8 +118,18 @@ describe("hljs 着色在两个面上都生效（bubble.css）", () => {
     expect(css.length).toBeGreaterThan(10_000);
   });
 
-  it("⭐ 着色规则覆盖 `.md-doc`（文档阅读器）", () => {
-    expect(css).toContain(":is(.md-body, .md-doc) .hljs-keyword");
+  /**
+   * ⭐ 三个面共用同一份着色规则：聊天气泡、md 阅读器、代码视图。
+   *
+   * ⚠️ 2026-11-28 加第三面（`.code-view`）：代码视图是「从 md 代码块里长出来的」
+   * 一档，配色必须跟 md 里那段一模一样 —— 用户左栏看 md、右栏看 `legion_show`
+   * 打开的同一份 `.rs`，两个颜色不一致就是错。
+   *
+   * 断言写**完整选择器字面量**：只查 `.md-doc` 在不在的话，`CodeView` 那半漏了
+   * 也不会红（而漏了的表现是「代码视图里全是黑白」，不报错）。
+   */
+  it("⭐ 着色规则覆盖 `.md-doc`（文档阅读器）和 `.code-view`（代码视图）", () => {
+    expect(css).toContain(":is(.md-body, .md-doc, .code-view) .hljs-keyword");
   });
 
   it("⭐ 负向：不许留只覆盖 `.md-body` 的 hljs 规则（改一半＝文档里全是黑白）", () => {

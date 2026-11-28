@@ -1398,6 +1398,15 @@ export const mockHandlers: MockHandlers = {
     if (/\.(txt|text|log|csv|tsv)$/i.test(path)) {
       return new TextEncoder().encode(MOCK_DOC_TXT).buffer as ArrayBuffer;
     }
+    /**
+     * `code` 档（2026-11-28）⇒ 一段真 Rust。同上：不给就会把 PDF 字节当 UTF-8 解。
+     *
+     * ⚠️ 不分语言给不同样本：这里要验的是「代码视图能不能把东西画出来 +
+     * 着色有没有生效」，一份 rust 就够（而样子里 keyword/string/comment/type 都齐）。
+     */
+    if (MOCK_CODE_EXT.test(path)) {
+      return new TextEncoder().encode(MOCK_DOC_CODE).buffer as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 
@@ -2383,6 +2392,46 @@ const MOCK_DOC_TXT = [
 let MOCK_CURRENT: import("./contract").ShowResult | null = null;
 
 /**
+ * 快通道认的代码后缀 —— **第四份后缀清单**（Rust `CODE_EXTS` 才是真相）。
+ *
+ * ⚠️ 这里只需要「像不像代码」，不需要跟 Rust 那份一格不差：漂了的代价是
+ * 快通道把某个新后缀算成 `unsupported`（**看得见**，不是静默错）。
+ * 真正的对账在 `viewer-registry.test.ts`（id 集合），后缀集合对账不了。
+ */
+const MOCK_CODE_EXT =
+  /\.(rs|go|py|java|kt|kts|swift|c|h|cc|cpp|cxx|hpp|hxx|cs|rb|php|lua|dart|scala|m|mm|sh|bash|zsh|fish|ps1|ts|tsx|mts|cts|js|jsx|mjs|cjs|svelte|vue|css|scss|less|sql|json|jsonc|json5|toml|yaml|yml|ini|conf|cfg|xml|plist|diff|patch)$/i;
+
+/**
+ * 快通道的「代码文件」样本 —— 故意掺齐 keyword / string / number / comment / type，
+ * 一眼能看出着色到底有没有生效（一眼全是黑白的就能定罪）。
+ */
+const MOCK_DOC_CODE = [
+  "//! 快通道样例：这份文件是假的，但长得像真的",
+  "//! 高亮没生效的话，这一行会是纯黑/纯白",
+  "",
+  "use std::collections::HashMap;",
+  "",
+  "/// 数一数每个字符出现几次",
+  "pub fn count(text: &str) -> HashMap<char, usize> {",
+  "    let mut out: HashMap<char, usize> = HashMap::new();",
+  "    for ch in text.chars() {",
+  "        *out.entry(ch).or_insert(0) += 1; // 行尾注释",
+  "    }",
+  "    out",
+  "}",
+  "",
+  "#[cfg(test)]",
+  "mod tests {",
+  "    use super::*;",
+  "",
+  "    #[test]",
+  "    fn counts_chars() {",
+  "        assert_eq!(count(\"aab\").get(&'a'), Some(&2));",
+  "    }",
+  "}",
+].join("\n");
+
+/**
  * 快通道的「后缀 → viewer id」。
  *
  * ⚠️⚠️ **这是前端的第三份后缀判据**（Rust `viewers::TABLE` 是唯一真相）。
@@ -2405,7 +2454,9 @@ function mockViewerIdOf(path: string): ViewerId {
           ? "image"
           : /\.(txt|text|log|csv|tsv)$/i.test(path)
             ? "plainText"
-            : "unsupported";
+            : MOCK_CODE_EXT.test(path)
+              ? "code"
+              : "unsupported";
 }
 
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [

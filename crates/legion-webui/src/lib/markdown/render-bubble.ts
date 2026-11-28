@@ -55,80 +55,12 @@ import { parseVideoFileSrc, VIDEO_FILE_MARK } from "$lib/markdown/video-file";
 //    （组件的硬约束：那样快通道就散架了）。这个文件本来就间接依赖它
 //    （`attachment.ts` 已用），不是新依赖。
 import { assetUrl } from "$lib/ipc";
-import hljs from "highlight.js/lib/core";
+import { highlightToHtml, languageFor } from "$lib/code/hljs";
 
-/**
- * 只注册**认识的**语言 —— 不整包引 `highlight.js`（那是 386 种语言 / 近 1MB）。
- *
- * ⚠️ 注册表就是白名单：没注册的语言走「转义 + 原样输出」，
- *    不会报错、也不会整块消失（见 `codeBlock()`）。
- * ⚠️ 加语言 = 在这里补一行 import + 一行 register（**按需**，别整包引）。
- */
-import bash from "highlight.js/lib/languages/bash";
-import css from "highlight.js/lib/languages/css";
-import diff from "highlight.js/lib/languages/diff";
-import go from "highlight.js/lib/languages/go";
-import ini from "highlight.js/lib/languages/ini"; // toml 用它
-import java from "highlight.js/lib/languages/java";
-import javascript from "highlight.js/lib/languages/javascript";
-import json from "highlight.js/lib/languages/json";
-import kotlin from "highlight.js/lib/languages/kotlin";
-import markdown from "highlight.js/lib/languages/markdown";
-import python from "highlight.js/lib/languages/python";
-import rust from "highlight.js/lib/languages/rust";
-import sql from "highlight.js/lib/languages/sql";
-import swift from "highlight.js/lib/languages/swift";
-import typescript from "highlight.js/lib/languages/typescript";
-import xml from "highlight.js/lib/languages/xml"; // html
-import yaml from "highlight.js/lib/languages/yaml";
-
-/**
- * ⭐ 语言别名 —— md 里写的是 ```` ```ts ````，但 hljs 的注册名是 `typescript`。
- *
- * 不映射的话，一个最常见的 ```ts 块会掉进「不认识 ⇒ 不高亮」那条路，
- * 而用户看不出为什么有时候高亮有时候不高亮（**这最难查**）。
- */
-const LANG_ALIASES: Record<string, string> = {
-  ts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  sh: "bash",
-  shell: "bash",
-  zsh: "bash",
-  py: "python",
-  rs: "rust",
-  yml: "yaml",
-  md: "markdown",
-  toml: "ini",
-  html: "xml",
-  vue: "xml",
-  golang: "go",
-  kt: "kotlin",
-};
-
-function registerLanguages() {
-  const langs: [string, typeof typescript][] = [
-    ["bash", bash],
-    ["css", css],
-    ["diff", diff],
-    ["go", go],
-    ["ini", ini],
-    ["java", java],
-    ["javascript", javascript],
-    ["json", json],
-    ["kotlin", kotlin],
-    ["markdown", markdown],
-    ["python", python],
-    ["rust", rust],
-    ["sql", sql],
-    ["swift", swift],
-    ["typescript", typescript],
-    ["xml", xml],
-    ["yaml", yaml],
-  ];
-  for (const [name, def] of langs) hljs.registerLanguage(name, def);
-}
+// ⚠️ 语言注册表 / 别名 / 高亮函数**都在 `$lib/code/hljs.ts`**（2026-11-28 抽走）。
+//    它能同时服务两个面：这里（md 里的代码块）和 `CodeView.svelte`（整份源码）。
+//    以前注册表长在这个文件里，代码视图要用就只剩两个选择：抄一份（两份真相源）
+//    或者让代码视图 import 这个 md 渲染器（依赖方向反了）。
 
 /**
  * 渲染一个代码块。
@@ -149,8 +81,8 @@ function codeBlock(
   withHighlight = true,
 ): string {
   const raw = lang?.trim().toLowerCase() ?? "";
-  // 别名归一（ts → typescript）；不认识的保持原样，下面 getLanguage 会失败
-  const name = LANG_ALIASES[raw] ?? raw;
+  // 别名归一（ts → typescript）；不认识的保持原样，高亮时自然降级
+  const name = languageFor(raw);
 
   // ⭐ 流式时跳过 hljs（issue #134）—— **结构保持一致**，只省掉着色：
   //
@@ -165,17 +97,13 @@ function codeBlock(
   //   - 30 个代码块（5450 字）：带高亮 2.74ms / 不带 0.47ms ⇒ **hljs 占 2.27ms**
   //   - 60 个代码块（10910 字）：带 4.63ms / 不带 0.75ms ⇒ hljs 占 3.87ms
   // 而一帧预算 16.7ms（60fps）⇒ 不带高亮时**每帧渲染都绰绰有余**。
-  if (withHighlight && name && hljs.getLanguage(name)) {
-    try {
-      const { value } = hljs.highlight(text, {
-        language: name,
-        // 半截代码 / 语法没写完不能炸（agent 的输出经常不完整）
-        ignoreIllegals: true,
-      });
+  if (withHighlight) {
+    // 降级路径在 `highlightToHtml` 里（语言不认识 / 高亮抛错 ⇒ 返回 null）。
+    // ⚠️ 绝不能让它抛到这里外面 —— 整块代码消失就是丢用户内容。
+    const html = highlightToHtml(text, name);
+    if (html !== null) {
       // ⚠️ `language-xxx` class 必须留：CSS 的语言标签要读它
-      return `<pre><code class="hljs language-${escapeAttr(name)}">${value}</code></pre>`;
-    } catch {
-      // 落到下面走纯文本 —— 高亮失败不该让整块代码消失
+      return `<pre><code class="hljs language-${escapeAttr(name)}">${html}</code></pre>`;
     }
   }
   // 降级：不认识的语言 / 裸块 / 高亮失败
@@ -489,10 +417,8 @@ let currentAskButtons = true;
 
 function ensureMarked() {
   if (configured) return;
-  // ⚠️ 必须先注册语言，否则 `hljs.getLanguage()` 全返回 undefined
-  //    ⇒ 每个代码块都静默走降级路径 ⇒ **看起来只是"没高亮"，不报错**
-  //    （第一版就漏了这行，症状正是「class 对了但里面是纯文本」）
-  registerLanguages();
+  // ⚠️ 语言注册已经挪到 `$lib/code/hljs.ts` 的**模块加载期**（import 进去就必然注过），
+  //    这里不再需要显式调用 —— 以前漏掉那一行的症状是「class 对了但里面是纯文本」。
   marked.use({
     renderer: {
       /**
