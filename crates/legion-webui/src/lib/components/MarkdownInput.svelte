@@ -1662,6 +1662,73 @@
     box-shadow: inset 0 0 0 2px var(--brand-soft);
   }
 
+  /*
+   * ⭐ 键盘焦点环（#1160 B2）—— 输入区里两个可编辑元素（`.lg-plain` / `.lg-md :global(.ProseMirror)`）
+   *    都是 `outline: none`（见下面两处注释），环**统一画在整个输入区这一层**。
+   *
+   * ## 为什么是这一层，不是里面那层
+   * 1. 这三处（聊天 / 待办新建 / 笔记抽屉）用的是**同一个组件**，环也就只有一处定义 ——
+   *    以后加第四处不用再想「这里要不要环」。
+   * 2. 环画在里面那层，会在圆角框里再套一个**直角**圈（`.lg-md` 自己没有 border-radius），
+   *    看着像两个控件叠着。
+   *
+   * ## 为什么是 `:has(.lg-md-content:focus-within)` 而不是 `:focus-within`
+   * 输入区里除了编辑区，还有一排工具栏按钮和一个拖拽手柄（`:1521-1537`）。
+   * `:focus-within` 会让**它们**被聚焦时也点亮整圈环 —— 2026-11-28 实测：
+   * 焦点落到附件按钮时 `.lg-md` 也是 `2px solid var(--primary)`，而那个按钮
+   * 自带一圈 shadcn 的灰色 `ring` ⇒ 同一时刻两圈不同颜色的环。
+   * 环要表达的是「你现在在哪儿打字」，所以只认编辑区（`.lg-md-content` —— plain 档
+   * 它自己就是 `<input>`，rich 档它是包着 `.ProseMirror` 的那个 div）。
+   * 拖拽手柄有自己的指示线（`:1806` 的 `::before`）。
+   *
+   * ⚠️ **怎么写 `:has()` 的参数才不会被 Svelte 悄悄改掉** —— 两个**不同**的机制，
+   *   别混成一句（两者都让源码看着正常、行为不对）：
+   *
+   *   **A · 整支被剪掉（产物里直接消失）** —— `css-prune.js:477` 原话
+   *   "we're treating `.x:has(.y)` as `.x .y`"：每一支都被当**后代选择器**，从宿主元素
+   *   沿**模板静态树**往下走，走不通就整支剪。静态树里走不通的三种长相：
+   *     · 锚点在模板里**没有静态后代** —— rich 档 `.lg-md-content` 是空 div
+   *       （`:1541-1548` 的 `<div class="lg-md-content" bind:this={mountEl}></div>`，
+   *       ProseMirror 由 Milkdown 运行时注入）⇒ `.lg-md-content :focus`、
+   *       `.lg-md-content > div:focus` 都被剪；
+   *     · 锚点**要求自己是自己的后代** —— `.lg-md :focus` 要求 `.lg-md` 底下还有
+   *       一个 `.lg-md` ⇒ 必剪。**这条跟 `:global()` 无关**，我一开始归因错了；
+   *     · `>` 要求的是**静态子元素**，不是「文件里出现过这个标签」——
+   *       `.lg-md-content > input:focus` 被剪，因为 `<input>`（`:1553`）自己带
+   *       `.lg-md-content`，是**兄弟**不是子元素。
+   *   **B · 保留但主体被粘 `:where(.s-xxx)`** —— 纯伪类不剪（裸 `:focus` →
+   *   `:where(.s-xxx):focus`），但粘完就只能中**带 scope 类的模板元素**，
+   *   **中不了运行时注入的元素**（`.ProseMirror` 没有 scope 类）。
+   *
+   *   ⇒ **可执行的三条**：
+   *     1. 每一支都要有**模板里真实存在的锚点**；末端可以落在 `:global()` 上
+   *        （`css-prune.js:540`：碰到 `:global` 之后算潜在匹配）——
+   *        `.lg-md-content :global(.ProseMirror):focus` **编译、运行都成立**；
+   *     2. 别把带 scope 的元素写成**第一跳**（`.lg-md :focus`、`.lg-md[x] :focus`）；
+   *     3. 主体别是裸 compound（`:focus`）：要么带模板类（`:focus-within` /
+   *        `.lg-md-tools button`），要么带 `:global()`。
+   *
+   *   ⚠️ **判据：这条 CSS 生效了没，要看编译产物，不是看源码**（Svelte 5.57.2 实测，
+   *   编译真实组件、产物**先剥注释**再数分支 —— 不剥会匹配到源码注释里的同名串）。
+   *   单选择器就没这些问题，而 `:has(.lg-md-content:focus-within)` 一支同时覆盖两个档位。
+   *
+   * ## 为什么用 `:focus` 而不是 `:focus-visible`
+   * 按钮的「只在键盘聚焦时亮」是对的（鼠标点按钮不该亮）；但**文本输入 / 可编辑区不一样** ——
+   * 鼠标点进去也得知道「我现在在哪儿打字」，而那恰好是浏览器默认 outline 唯一还在起作用的地方，
+   * 现在被 `outline: none` 收掉了 ⇒ 环要补回来。
+   *
+   * ## ⚠️ 三个坑
+   * · `data-drop-active` 时**不覆盖**那圈虚线 —— 拖文件进来是另一个状态，优先级更高。
+   * · `outline-offset` 取**负值**：正 offset 的环画在盒子外面，会被祖先的 `overflow` 裁掉
+   *   （#604 / #605 / #806 三次都是这个形状：#1160 §四 的原话是「offset 越大裁剪面越大」）。
+   * · 颜色 / 宽度跟全项目其他焦点环一致（2px `--primary`，见 `TodoPanel` 的 `.row:focus-visible`）。
+   */
+  .lg-md:has(.lg-md-content:focus-within):not([data-drop-active="true"]) {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+    border-radius: var(--r-sm);
+  }
+
   .lg-md[data-layout="stack"] {
     flex-direction: column;
   }
@@ -1876,6 +1943,9 @@
     font: inherit;
     font-size: var(--fs-body);
     line-height: 1.84;
+    /* 环见下面那条 `.lg-md:has(.lg-md-content:focus-within)` —— 这里补 `outline: none`
+       收掉的浏览器默认环（#1160 B2）。⚠️ 别写成 `.lg-md:focus-within`：那是更宽的形式，
+       工具栏按钮聚焦时也会亮，本组件特意避开。 */
     outline: none;
     resize: none;
   }
@@ -1965,6 +2035,9 @@
         所以必须 :global() 才管得到。
      ═══════════════════════════════════════════════════════════ */
   .lg-md :global(.ProseMirror) {
+    /* 环见上面那条 `.lg-md:has(.lg-md-content:focus-within)` —— 同上，这条收掉的是
+       浏览器给 contenteditable 的默认环。rich 档 `.lg-md-content` 就是包着 ProseMirror 的
+       那个 div，所以环落在它这一层。 */
     outline: none;
     line-height: 1.84;
     word-break: break-word;
