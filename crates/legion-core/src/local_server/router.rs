@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(kind_of("/tmp/a.pdf"), "pdf");
         assert_eq!(kind_of("/tmp/A.PDF"), "pdf");
         assert_eq!(kind_of("/tmp/A.MD"), "markdown");
-        // 七档全集，一档不少
+        // 八档全集，一档不少
         assert_eq!(kind_of("/tmp/a.md"), "markdown");
         assert_eq!(kind_of("/tmp/a.markdown"), "markdown");
         assert_eq!(kind_of("/tmp/a.rs"), "code");
@@ -636,7 +636,10 @@ mod tests {
         assert_eq!(kind_of("/tmp/a.htm"), "sandboxedHtml");
         assert_eq!(kind_of("/tmp/a.png"), "image");
         assert_eq!(kind_of("/tmp/a.txt"), "plainText");
-        assert_eq!(kind_of("/tmp/a.docx"), "unsupported");
+        assert_eq!(kind_of("/tmp/a.docx"), "docx");
+        assert_eq!(kind_of("/tmp/A.DOCX"), "docx");
+        // ✗ `.doc` 是老 OLE 格式，docx 档**不许**把它抢走（那会得到一个空右栏）
+        assert_eq!(kind_of("/tmp/a.doc"), "unsupported");
         assert_eq!(kind_of("/tmp/无后缀"), "unsupported");
     }
 

@@ -67,6 +67,12 @@ pub enum ViewerId {
     /// 跨文件差异时走 show diff（同一个组件，diff 就是一种带高亮的文本），
     /// 而不是长出一棵文件树。
     Code,
+    /// Word 文档（2026-11-28）—— 纯前端 `docx-preview` 渲染成 DOM。
+    ///
+    /// ⚠️ **只认 `.docx`，不认 `.doc`**：后者是 OLE 复合二进制（Word 97-2003），
+    /// 跟 `.docx` 的 OOXML 是两种完全不同的容器，`docx-preview` 读不了。
+    /// 老 `.doc` 继续落 `Unsupported` —— 那是**诚实的边界**，不是漏了。
+    Docx,
     /// 图片 —— 浏览器天生会显示
     Image,
     /// 纯文本 —— `<pre>` 就够
@@ -86,6 +92,7 @@ impl ViewerId {
             Self::Pdf => "pdf",
             Self::Markdown => "markdown",
             Self::Code => "code",
+            Self::Docx => "docx",
             Self::Image => "image",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
@@ -104,6 +111,7 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::Pdf,
     ViewerId::Markdown,
     ViewerId::Code,
+    ViewerId::Docx,
     ViewerId::Image,
     ViewerId::PlainText,
     ViewerId::Unsupported,
@@ -185,6 +193,14 @@ const CODE_EXTS: &[&str] = &[
     ".yaml", ".yml", ".ini", ".conf", ".cfg", ".xml", ".plist", ".diff", ".patch",
 ];
 
+/// Word 文档后缀 —— 走 [`ViewerId::Docx`]（`docx-preview` 在右栏渲染成 DOM）。
+///
+/// ⚠️ **只有 `.docx`**。`.doc`（Word 97-2003 的 OLE 复合文档）、`.docm`
+/// （宏文档）、`.dotx`（模板）都**不在这里** —— 它们要么是另一种容器，
+/// 要么没验过。没验过的后缀不能因为「看起来像」就写进来：写进来的后果是
+/// 用户点开一份 `.doc` 得到一个空右栏，而不是一句「看不了」。
+const DOCX_EXTS: &[&str] = &[".docx"];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
@@ -229,6 +245,16 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
             // 右栏（能边看边聊）+ 不弹外部窗口
             mode: ShowMode::Embedded,
             // 「我们的 viewer 页面」只有 pdf / md 两档；代码走前端组件
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        DOCX_EXTS,
+        ViewerSpec {
+            id: ViewerId::Docx,
+            // 右栏（能边看边聊）+ 不弹外部窗口
+            mode: ShowMode::Embedded,
+            // 我们自己的 viewer 页面只有 pdf / md；docx 走前端组件（同 code）
             renderer: Renderer::Browser,
         },
     ),
@@ -428,10 +454,33 @@ mod tests {
     }
 
     /// 未知后缀落兜底，不 panic。
+    ///
+    /// ⚠️ 2026-11-28：`.docx` 从这条里拿掉了（它现在是 `Docx` 档）。
+    /// 换成 `.doc` —— **老 Word 格式仍然看不了**，这条现在钉的是一个更值钱的边界：
+    /// `.doc`（OLE 复合二进制）跟 `.docx`（OOXML）不是一回事，
+    /// `docx-preview` 读不了它。哪天有人把 `.doc` 也塞进 `DOCX_EXTS`，这里会红。
     #[test]
     fn unknown_falls_back_to_unsupported() {
-        for p in ["/tmp/a.docx", "/tmp/a", "/tmp/a.xyz", "", "/tmp/报告"] {
+        for p in [
+            "/tmp/a.doc",
+            "/tmp/a.docm",
+            "/tmp/a",
+            "/tmp/a.xyz",
+            "",
+            "/tmp/报告",
+        ] {
             assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
+        }
+    }
+
+    /// Word 文档落 `docx` 档，而且**大小写无关**（`.DOCX` 也得认）。
+    #[test]
+    fn docx_resolves_to_docx() {
+        for p in ["/tmp/a.docx", "/tmp/a.DOCX", "/tmp/带 空格/的 文件.docx"] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Docx, "{p}");
+            // 右栏渲染：agent 调 show 进来也得是 embedded，不然人看不到
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
         }
     }
 

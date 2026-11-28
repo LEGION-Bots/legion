@@ -48,6 +48,7 @@ import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
 import ImageView from "$lib/components/ImageView.svelte";
 import CodeView from "$lib/components/CodeView.svelte";
+import DocxView from "$lib/components/DocxView.svelte";
 import PlainTextView from "$lib/components/PlainTextView.svelte";
 import UnsupportedView from "$lib/components/UnsupportedView.svelte";
 
@@ -190,6 +191,31 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     load: async (path) => ({ text: await readText(path) }),
     props: () => ({ text: documentStore.text ?? "" }),
     ready: () => documentStore.text !== null,
+  },
+  /**
+   * ⭐ **Word 文档**（2026-11-28，#1022）—— `docx-preview` 在右栏渲染成 DOM。
+   *
+   * 跟 `pdf` 要的都是字节，但**不读标注**：docx 是只读的，我们不写它。
+   * （pdf 之所以要副本 + 标注，是因为它能标；docx 没有这个能力，也不该假装有。）
+   *
+   * ⚠️ 白纸黑字、分页只认显式分页符 —— 两条都有实测撑着的设计理由，
+   * 写在 `DocxView.svelte` 文件头，改之前先读。
+   */
+  docx: {
+    component: DocxView,
+    load: async (path) => {
+      const bytes = await readBytes(path);
+      // ⚠️ 空文件在这里报：docx-preview 拿到 0 字节只会抛一个 JSZip 的内部错误，
+      //    用户看到的是一串 zip 术语，而不是「这个文件是空的」。
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+      return { bytes };
+    },
+    /**
+     * `path` 要传下去：渲染失败时降级用的 `UnsupportedView` 靠它给
+     * 「用系统程序打开」。`docked` 同理（外部窗口没有那个 IPC）。
+     */
+    props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
+    ready: () => documentStore.bytes !== null,
   },
   /**
    * ⭐ **源码 / 配置**（2026-11-28）—— 行号 + 语法着色 + 不折行。

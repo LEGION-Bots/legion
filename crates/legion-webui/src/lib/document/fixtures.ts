@@ -217,3 +217,49 @@ flowchart LR
 
 [我来看看 PR](legion://ask)
 `;
+
+/**
+ * ⭐ **快通道的 Word 样本**（2026-11-28，docx 档上来的那天加的）。
+ *
+ * 1.4KB 的真 OOXML zip（手写的 `[Content_Types].xml` + `document.xml`），
+ * 内容是**故意设计成一眼能定罪**的：
+ *
+ * | 里面有什么 | 坏了长什么样 |
+ * |---|---|
+ * | 一个红字 run + 一个蓝字 run | 彩色丢了 → 只剩黑字 |
+ * | 一个 2×2 表格 | 表格没了 / 变成一坨文本 |
+ * | 一个 `w:br w:type="page"` | 不断页 → 只有一张 3000px 的长纸 |
+ * | 一行粗体 + 一行普通 | 粗体没生效 |
+ *
+ * ⚠️ 它验的是 **UI 跑得通 + 纸面/分页/颜色有没有生效**；
+ * 验不了「docx-preview 对真实 Word 文件的兼容性」—— 那必须真样本
+ * （`probe-1022/` 里那 12 份 POI 样本）和慢通道。
+ */
+const DOCX_BASE64 =
+  "UEsDBBQAAAAIAHB2fF0XmADX6wAAALIBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbH1QyU4DMQy98xWRr2gmAweEUKc9sByBQ/kA" +
+  "K/HMRM2mOC3t3+NpoQdUONpvs99itQ9e7aiwS7GHm7YDRdEk6+LYw8f6pbkHxRWjRZ8i9XAghtXyarE+ZGIl4sg9TLXmB63ZTBSQ" +
+  "25QpCjKkErDKWEad0WxwJH3bdXfapFgp1qbOHiBmTzTg1lf1vJf96ZJCnkE9nphzWA+Ys3cGq+B6F+2vmOY7ohXlkcOTy3wtBNCX" +
+  "I2bo74Qf4ZuUU5wl9Y6lvmIQmv5MxWqbzDaItP3f58KlaRicobN+dsslGWKW1oNvz0hAF88f6GPlyy9QSwMEFAAAAAgAcHZ8XT+t" +
+  "/vqvAAAALAEAAAsAAABfcmVscy8ucmVsc43POw7CMAwA0J1TRN5pWgaEUEMXhNQVlQNEiZtWNB/F4dPbk4EBKgZG/57tunnaid0x" +
+  "0uidgKoogaFTXo/OCLh0p/UOGCXptJy8QwEzEjSHVX3GSaY8Q8MYiGXEkYAhpbDnnNSAVlLhA7pc6X20MuUwGh6kukqDfFOWWx4/" +
+  "DVigrNUCYqsrYN0c8B/c9/2o8OjVzaJLP3YsOrIso8Ek4OGj5vqdLjILPJ/Dv548vABQSwMEFAAAAAgAcHZ8XREAGLB/AgAAqQcA" +
+  "ABEAAAB3b3JkL2RvY3VtZW50LnhtbMVVS0/bQBD+K6u9l01CFYUIB8Eh6rFSX2c/lsSS7bW8LiE5BXrgQECqQASqUJGoL4lHEGrV" +
+  "NKXlv7Sx45z6Fzp+JAGJPKiEalmz9vrb+eabnR3PL6zqGlqhFleZIeD4TAwjashMUY2cgJ89zT5IYcRt0VBEjRlUwEXK8UJmvpBW" +
+  "mPxSp4aNwIHB0wUB523bTBPC5TzVRT7DTGrAt2Vm6aINr1aOFJilmBaTKefgX9dIIhZLEl1UDey7lJhS9EfTN1ZgHgeDRHzLS6iQ" +
+  "XhE1Ac8mMcyQwfcgiDQ3RRkiNC3KqbVCcQZCXEXO1XGv/Ka3tuMefXVrJ/4qO1wbWPMm4QhP3tVBp1X26hV3v+kenPkOv792Tqu/" +
+  "y+vd2mantQXW+Vn1Pq4hAXXbrd5hw2l+g3mwgJlAGqmQmcasvsRsNgbXVDKvB9dtN8Kw/oHSJ8xm70zp7RzehVK6s6SLaufHjnPZ" +
+  "9s5fjWKxJS0aIreS9gJkQVHO+VmER7toAoOyKmISAZagGKHugzdm9pPgF6ZG/RW8JOCHIVqjy/ZYgMRsm+ljIZaay493ohpcVeij" +
+  "KTDPx2DITXHkelZCK4c2mpOjRM3eligyBE48I9cPmlf/hBbjt2wVGfLfTxRLY1jJIAX3mojFxH8RPoY1Ek4GB2Wit05rE3qYu9Xo" +
+  "1b+gX+VduJHT3vWa752Ndnf7vHty0mlXnMsjaHaTj75kDZSZYo72W8yELnGj4yem6kthWBDz5JhGVfGHdfdtDfpPb6PiXtTdvVPw" +
+  "9uey4jU/u/vbKNASKPGFIEB4jWPv7N0oPk5lO9rA3JNSuNXx+Fws6e91Hp6TqdlUJK2PJf0/IRn+ZTN/AVBLAQIUAxQAAAAIAHB2" +
+  "fF0XmADX6wAAALIBAAATAAAAAAAAAAAAAACAAQAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQDFAAAAAgAcHZ8XT+t/vqvAAAA" +
+  "LAEAAAsAAAAAAAAAAAAAAIABHAEAAF9yZWxzLy5yZWxzUEsBAhQDFAAAAAgAcHZ8XREAGLB/AgAAqQcAABEAAAAAAAAAAAAAAIAB" +
+  "9AEAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAADAAMAuQAAAKIEAAAAAA==";
+
+/** 快通道的 Word 样本字节（惰性解码，别在模块顶层做正则拆 base64）。 */
+export const MOCK_DOC_DOCX: Uint8Array = (() => {
+  const bin = atob(DOCX_BASE64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+})();

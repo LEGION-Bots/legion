@@ -28,7 +28,20 @@
   import { ipc } from "$lib/ipc";
   import { Button } from "$lib/components/ui/button/index.js";
 
-  let { docked = false, path }: { docked?: boolean; path: string } = $props();
+  let {
+    docked = false,
+    path,
+    /**
+     * ⭐ **为什么打不开**（2026-11-28 加的，给 docx 降级用）。
+     *
+     * `null` = 这个格式 legion 本来就不支持（原来的语义）。
+     * 有值 = 格式支持，但**这一份**解析不了（文案换成「这份文档打不开」+ 这个原因）。
+     *
+     * ⚠️ 两件事不要用同一句话：「我们没写这个功能」和「你这个文件坏了」，
+     * 用户该做的事完全不同（一个只能找系统程序，一个可以换个文件试试）。
+     */
+    reason = null,
+  }: { docked?: boolean; path: string; reason?: string | null } = $props();
 
   let busy = $state(false);
   /** 失败原因（**必须显示**：点了没动静会被当成卡了）。 */
@@ -63,7 +76,11 @@
 </script>
 
 <div class="wrap" data-testid="unsupported-view">
-  <p class="title">{t().viewer.unsupported}</p>
+  <p class="title">{reason ? t().viewer.parseFailed : t().viewer.unsupported}</p>
+  {#if reason}
+    <!-- 具体原因：不给的话用户只能看见「打不开」，没法判断要不要换个文件 -->
+    <p class="reason" data-testid="unsupported-reason" title={reason}>{reason}</p>
+  {/if}
   {#if path}
     <!-- 完整路径放 title，正文只显示名字（右栏窄） -->
     <p class="name" title={path}>{baseName(path)}</p>
@@ -124,6 +141,26 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* 解析失败的具体原因：比标题弱一档，但要能读清（可能带路径） */
+  .reason {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: center;
+    /*
+     * ⚠️ 限两行 —— 库的错误串可能很长（JSZip 会附一个文档网址）。
+     * 全文在 `title` 里：想排查的人悬停能看全，不想看的人不必被一整段技术栈术语占满屏。
+     */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    /* 标准属性：只写 `-webkit-` 那份会触发 svelte-check 的兼容性警告 */
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .actions {

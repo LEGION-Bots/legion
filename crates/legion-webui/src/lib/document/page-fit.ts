@@ -35,18 +35,47 @@ export const PAGE_SIDE_PADDING = 12;
 export const MIN_SCALE = 0.6;
 
 /**
+ * ⭐ **一张纸该缩到多大** —— 按**实际纸宽**算，不写死纸张规格。
+ *
+ * ## 为什么要这一个（2026-11-28，docx 落地时抽的）
+ *
+ * 原来只有 [`fitPageScale`]，它把 `PAGE_BASE_WIDTH`（612pt，US Letter）写死在
+ * 公式里。PDF 只有这一种纸，所以一直没事。docx 进来就不行了 —— 实测同一批
+ * 真 Word 文件的纸宽就不一样：
+ *
+ * | 样本 | 纸宽 |
+ * |---|---|
+ * | `drawing.docx`（A4） | **794px** |
+ * | `saut_page.docx` | **708px** |
+ * | `60316.docx` | **719px** |
+ *
+ * 写死一个数，另外两种就缩错 —— 而且**不报错**，只是要么溢出、要么多缩一截。
+ *
+ * ## 判据跟 PDF 那条一模一样：**只缩不放**
+ *
+ * 放大会让初始缩放显示成「123%」起步，用户以为哪里设错了。
+ *
+ * @param pageW      这张纸的基准宽（px）。`<= 0` = 还没量到 → 原样返回 `baseScale`
+ * @param containerW 容器宽度（`clientWidth`）。`<= 0` = 还没量到 → 原样返回
+ * @param baseScale  100% 对应的 scale
+ */
+export function fitScaleFor(pageW: number, containerW: number, baseScale: number): number {
+  // 量不到任何一边就**不动**：算出来的 fit 会是一个看起来合法、实际瞎的值
+  if (!(pageW > 0) || !(containerW > 0)) return baseScale;
+  const usable = containerW - PAGE_SIDE_PADDING * 2;
+  const fit = usable / pageW;
+  const next = Math.min(baseScale, fit);
+  return Math.max(MIN_SCALE, Number(next.toFixed(2)));
+}
+
+/**
  * 右栏里该用多大缩放。
  *
  * @param containerW 正文区宽度（`clientWidth`）。`<= 0` = 还没量到。
  * @param baseScale  100% 对应的 scale（`BASE_SCALE`）
  */
 export function fitPageScale(containerW: number, baseScale: number): number {
-  if (!(containerW > 0)) return baseScale;
-  const usable = containerW - PAGE_SIDE_PADDING * 2;
-  // 可用宽连一页的 60% 都放不下时别硬缩 —— 那种窄度下横向滚动才是对的
-  const fit = usable / PAGE_BASE_WIDTH;
-  const next = Math.min(baseScale, fit);
-  return Math.max(MIN_SCALE, Number(next.toFixed(2)));
+  return fitScaleFor(PAGE_BASE_WIDTH, containerW, baseScale);
 }
 
 /**

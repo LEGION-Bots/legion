@@ -533,6 +533,13 @@ export const zh = {
     codeTooLargeToHighlight: "文件较大，未做语法高亮（内容完整显示）",
     /** 代码视图：这门语言我们没注册高亮器（如 .cs / .rb）—— 说清楚，别让人以为坏了 */
     codeNoHighlighter: "这个文件类型暂未支持语法高亮（内容照常显示）",
+    /**
+     * 格式是支持的，但**这一份**解析不了（docx / 以后的 xlsx、pptx）。
+     *
+     * ⚠️ 跟 `unsupported` 是两件事：「我们没写这个功能」vs「你这个文件坏了」。
+     * 用户该做的事不同（一个只能找系统程序，一个可以换个文件试试）。
+     */
+    parseFailed: "这份文档打不开",
   },
 
   docViewer: {
