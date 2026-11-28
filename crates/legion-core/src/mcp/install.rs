@@ -145,7 +145,12 @@ pub struct CapabilityOutcome {
 
 impl CapabilityOutcome {
     /// 从注册表里那份 capability 投影出来。
-    fn from_cap(cap: &ServerCapability) -> Self {
+    ///
+    /// ⭐ `pub` 而不是私有：**UI 也要看这个**（#1058 阶段 0.6）。
+    /// 列表页的 `McpServerView` 和 install 的回执是**同一个问题的两个出口**
+    /// ——「这个 server 的工具面到底怎么了」。两边各写一份投影，就会出现
+    /// 「install 说要登录、列表页说 0 个工具」那种自相矛盾（同一个字符串两个答案）。
+    pub fn from_cap(cap: &ServerCapability) -> Self {
         let reason = cap.probe.reason();
         Self {
             fetched: cap.probe.fetched(),

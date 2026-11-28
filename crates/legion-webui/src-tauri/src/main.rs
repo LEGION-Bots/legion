@@ -132,7 +132,34 @@ struct McpServerView {
     ///
     /// 只有 `Ready` 时才有 —— 没起拿不到 `tools/list`，就无从算起。
     /// 界面上必须明说「装完才知道」，不拿 0 冒充「不花钱」。
+    ///
+    /// ⚠️ 这条注释里的「不拿 0 冒充」原来只做到了「没起（`Stopped`）时是
+    /// `None`」—— **漏了「起了但取不到工具面」那种**（#1058 阶段 0.6 修）：
+    /// `tools/list` 回 401 时 `cap.cost` 是“空工具面”算出来的 **0**，
+    /// 界面就会显示「0 tok」= 不花钱。现在跟着 `capability` 一起判：
+    /// 没取到（`probe` 不是 `Fetched`）也是 `None`。
     cost: Option<legion_core::McpCost>,
+    /// ⭐⭐ **能力面到底怎么了**（#1058 阶段 0.6）。
+    ///
+    /// ## 为什么列表页也要它
+    ///
+    /// 阶段 0.5 把 `tools/list` 拉不到从「0 个工具」里分出来了，但只改到
+    /// `legion_mcp` 工具的返回 —— **UI 那一路一个字没变**。于是
+    /// `Ready(_) => "ready"` 这个通配把「要登录」写成绿点 +「0 个工具」。
+    ///
+    /// 直接复用 [`legion_core::mcp::install::CapabilityOutcome`]（`pub` 过了），
+    /// **不在这里另投影一份** —— 同一个事实两个出口各写一遍，就会漂。
+    ///
+    /// | 值 | 什么情况 |
+    /// |---|---|
+    /// | `None` | `Stopped` / `Failed` / 没尝试连（`enabled = false`）—— **不知道** |
+    /// | `Some(fetched: true)` | 拿到了（`tools` 空不空是另一件事） |
+    /// | `Some(needsAuth: true)` | **要登录** —— `loginEntry` 是入口 |
+    /// | `Some(fetched:false, needsAuth:false)` | 没拿到且不是登录问题（超时 / 5xx） |
+    ///
+    /// ⚠️ **判据只能是序列化出来的 JSON 里有没有**（同 `owner` 那次 #473）——
+    /// 结构体里有、`view_of` 不抄，前端 grep 就是 0 命中。
+    capability: Option<legion_core::mcp::install::CapabilityOutcome>,
     /// ⭐⭐ **盘上真有这份配置文件吗**（#473 / S3，煊 2026-11-14 定的判据）
     ///
     /// 界面**只显示 `true` 的** —— 因为 hub 的语义就是
@@ -278,6 +305,7 @@ fn view_of(
         tools: vec![],
         ui_resources: vec![],
         cost: None,
+        capability: None,
         config_present: legion_core::mcp::config_path(cfg, roots).exists(),
         endpoint: endpoint_of(&cfg.transport),
     };
@@ -302,7 +330,14 @@ fn view_of(
             //    理由是「两个来源会不同步」—— **那个理由是猜的，而且反了**：
             //    `cap.cost` 和 `cap.tools` 是**同一次 `connect()` 一起造出来的**，
             //    不可能不同步；而现算才是引入第二个口径。
-            v.cost = Some(cap.cost.clone());
+            //
+            // ⭐ **但「没取到工具面」时这个数不算数**（#1058 阶段 0.6）：
+            //    `tools/list` 回 401 ⇒ `cap.tools` 是空的 ⇒ `cap.cost` 是 0。
+            //    0 在界面上读作「不花钱」，而真相是「不知道它要花多少钱」。
+            //    跟 `Stopped` 一样给 `None`，界面上显示「未检测」。
+            v.cost = cap.probe.fetched().then(|| cap.cost.clone());
+            // ⭐ 能力面到底怎么了 —— 交给 UI 自己说人话（不在后端拼文案）
+            v.capability = Some(legion_core::mcp::install::CapabilityOutcome::from_cap(cap));
         }
         McpServerStatus::Failed { why } => v.error = Some(why.clone()),
         // ⚠️ Stopped / Failed 时 **cost 保持 None** —— 没起就没拿到 tools/list。
@@ -3596,7 +3631,8 @@ mod mcp_view_tests {
     use super::{view_of, McpServerView};
     use legion_core::domain::agent::ToolDescriptor;
     use legion_core::{
-        CapabilityProbe, McpCost, McpServerConfig, McpServerStatus, McpTransport, ServerCapability,
+        CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig, McpServerStatus,
+        McpTransport, ServerCapability,
     };
 
     fn tool(name: &str) -> ToolDescriptor {
@@ -3626,6 +3662,43 @@ mod mcp_view_tests {
             declared: Default::default(),
             probe: CapabilityProbe::Fetched,
         }
+    }
+
+    /// 一个「`tools/list` 回了 401，但手上有登录入口」的 capability。
+    ///
+    /// ⚠️ **`tools` 是空的，`cost` 也是 0** —— 正是这个组合让旧界面
+    /// 把它渲染成「0 个工具 / 0 tok」，看着像「装好了但没工具」。
+    fn cap_needs_auth(entry: &str) -> ServerCapability {
+        let mut c = cap_with(vec![]);
+        c.probe = CapabilityProbe::Unavailable {
+            reason: McpError::NeedsAuth {
+                resource_metadata: entry.into(),
+                detail: "HTTP 401，需要登录".into(),
+            },
+        };
+        c
+    }
+
+    /// 一个「取不到、但不是登录问题」的 capability（超时）。
+    fn cap_timed_out() -> ServerCapability {
+        let mut c = cap_with(vec![]);
+        c.probe = CapabilityProbe::Unavailable {
+            reason: McpError::Timeout {
+                detail: "等 30s 没回包".into(),
+                streak: None,
+            },
+        };
+        c
+    }
+
+    /// server 自报「我有 tools 能力」的 capability（用来看 `declaresTools`）。
+    fn cap_declaring_tools(tools: Vec<ToolDescriptor>) -> ServerCapability {
+        let mut c = cap_with(tools);
+        c.declared = DeclaredCapabilities {
+            tools: true,
+            resources: false,
+        };
+        c
     }
 
     fn cfg(owner: Option<&str>) -> McpServerConfig {
@@ -3806,6 +3879,147 @@ mod mcp_view_tests {
                 j["cost"].is_null(),
                 "{why} 时 cost 必须是 null（0 会被读成「不花钱」）：{j}"
             );
+        }
+    }
+
+    /* ═══════════════════════════════════════════════════
+    #1058 阶段 0.6 —— 五态接到 UI
+
+    判据全部打在**序列化出来的 JSON** 上，不看结构体：
+    前端只看得到 JSON（2026-11-14 #473 那次就是「结构体里有、view_of
+    没抄 ⇒ 前端 grep owner 0 命中」）。
+    ═══════════════════════════════════════════════════ */
+
+    /// ⭐⭐ **「要登录」必须传到 UI，连入口一起。**
+    ///
+    /// 红的样子（修复前的真实现）：`capability` 不存在 ⇒ 前端只能看
+    /// `status == "ready"` + `tools == []` ⇒ 绿点 +「0 个工具」，
+    /// 那句「要登录」永远不会出现在界面上。
+    #[test]
+    fn needs_auth_要传到_ui_连入口一起() {
+        let (r, _home) = fake_roots("probe-auth");
+        let cap = cap_needs_auth("https://as.example.com/.well-known/oauth-protected-resource");
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
+
+        let c = &j["capability"];
+        assert!(!c.is_null(), "capability 必须出现在 JSON 里：{j}");
+        assert_eq!(c["needsAuth"], true, "要登录：{j}");
+        assert_eq!(c["fetched"], false, "没取到工具面：{j}");
+        assert_eq!(
+            c["loginEntry"], "https://as.example.com/.well-known/oauth-protected-resource",
+            "入口地址是数据，不能在后端拼文案时丢掉：{j}"
+        );
+        // ⚠️ `status` 不改：「它连得上吗」的答案是连上了（握手通了，只是 tools 被拒）。
+        //    改它会把「要登录」伪装成「挂了」，那是另一种谎。
+        assert_eq!(j["status"], "ready", "握手是通的，状态不变：{j}");
+    }
+
+    /// ⚠️⚠️ **取不到工具面时，成本必须是 `null` 不能是 0。**
+    ///
+    /// `tools/list` 回 401 ⇒ `cap.tools` 空 ⇒ `cap.cost` 是 0 ⇒ 界面显示
+    /// 「0 tok」，读作「不花钱」。真相是「不知道它要花多少钱」。
+    /// 跟 `Stopped` 同一口径（`None` = 未检测）。
+    #[test]
+    fn 取不到工具面时成本也是_null() {
+        let (r, _home) = fake_roots("probe-nocost");
+        for (cap, why) in [
+            (cap_needs_auth("https://x/rm"), "要登录"),
+            (cap_timed_out(), "超时"),
+        ] {
+            let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
+            assert!(
+                j["cost"].is_null(),
+                "{why} 时 cost 必须是 null（0 会被读成「不花钱」）：{j}"
+            );
+        }
+    }
+
+    /// ⚠️ **反向控制：不是登录问题的不许说成登录。**
+    ///
+    /// 守的是「入口只能从挑战头里拿」—— 超时那个错上根本没有
+    /// `resource_metadata`，不能编一个出来，也不能顺手把 `needsAuth` 置真。
+    ///
+    /// 没这条的话，把 `needs_auth` 写成恒 `true` 也能过上面两条。
+    #[test]
+    fn 不是登录问题的不许说要登录() {
+        let (r, _home) = fake_roots("probe-notauth");
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap_timed_out()),
+            &r,
+            None,
+        ));
+        let c = &j["capability"];
+        assert_eq!(c["needsAuth"], false, "超时不是登录问题：{j}");
+        assert!(c["loginEntry"].is_null(), "没入口就是没入口，不许编：{j}");
+        assert_eq!(c["fetched"], false, "它确实没取到：{j}");
+        assert!(
+            c["error"].as_str().is_some_and(|s| s.contains("超时")),
+            "要能看出到底是什么原因：{j}"
+        );
+    }
+
+    /// ⭐ **「取到了但零个工具」和「取不到」是两个不同的值。**
+    ///
+    /// 再加上 `declaresTools`，就能把「它说自己有工具却一个没给」（可疑）
+    /// 和「它本来就没这个能力」（正常）也分开 —— 这里验的是**数据都在**，
+    /// 怎么措辞是 UI 的事。
+    #[test]
+    fn 取到了零个和取不到不是同一个值() {
+        let (r, _home) = fake_roots("probe-zero");
+
+        // 真拿到了，只是 0 个工具，而且它自己说没 tools 能力 → 正常
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap_with(vec![])),
+            &r,
+            None,
+        ));
+        assert_eq!(j["capability"]["fetched"], true, "确实取到了：{j}");
+        assert_eq!(j["capability"]["declaresTools"], false, "它没说自己有：{j}");
+        assert!(
+            j["cost"].is_object(),
+            "真取到就算 0 个也要给成本（0 是合法的）：{j}"
+        );
+
+        // 自报有 tools 能力，却一个都没给 → 可疑
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap_declaring_tools(vec![])),
+            &r,
+            None,
+        ));
+        assert_eq!(j["capability"]["fetched"], true, "取到了：{j}");
+        assert_eq!(
+            j["capability"]["declaresTools"], true,
+            "它说自己有工具，这个事实要传下去：{j}"
+        );
+    }
+
+    /// **没起 / 挂了的时候，`capability` 必须是 `null`** —— 那是「不知道」，
+    /// 不是「没问题」。
+    ///
+    /// 恒填一个 `fetched: true` 会让「没启动」也看起来像「工具面已确认」。
+    ///
+    /// ⚠️⚠️ **这条必须罚「字段缺失」，不能只看 `is_null()`**：
+    /// 第一版写的就是 `j["capability"].is_null()` —— 它在**修复前也绿**
+    /// （旧实现根本没这个字段，`j["capability"]` 照样是 `Null`），
+    /// 也就是一条被坏实现满足的无效断言。要用 `get()` 分开
+    /// 「没这个字段」和「字段是 null」。
+    #[test]
+    fn 停止和失败时_capability_字段在且为_null() {
+        let (r, _home) = fake_roots("probe-none");
+        let failed = McpServerStatus::Failed {
+            why: "connection refused".into(),
+        };
+        for (st, why) in [(McpServerStatus::Stopped, "没起"), (failed, "挂了")] {
+            let j = to_json(&view_of(&cfg(None), &st, &r, None));
+            let c = j.get("capability");
+            assert!(
+                c.is_some(),
+                "{why} 时字段本身必须在（缺字段 = 前端拿不到这个键，跟 null 不是一回事）：{j}"
+            );
+            assert!(c.unwrap().is_null(), "{why} 时是「不知道」，必须 null：{j}");
         }
     }
 

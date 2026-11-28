@@ -13,6 +13,7 @@ import type {
   ChiefView,
   DiscoveredAgent,
   HubCacheInfo,
+  McpCapability,
   McpCost,
   McpServerConfig,
   McpServerView,
@@ -1476,10 +1477,21 @@ export const mockHandlers: MockHandlers = {
     }
     const id = req.owner ? `${req.owner}.${req.short}` : req.short;
     const replaced = mockMcpRegistry.has(id);
+    /*
+     * ⚠️ **mock 专用约定**：HTTP 地址里带 `oauth` ⇒ 这个 server 握手通、
+     * 但 `tools/list` 要登录（真实现里 #1058 阶段 0.5 才分得出来）。
+     *
+     * 为什么需要这个开关：这一态**在真环境里很难造**（要一个真 OAuth server），
+     * 而它是本单的主要交付物。没有它，「要登录」那段界面文案只能在
+     * 单测里存在，没人能在屏幕上看见它 —— 那就验不了它「看起来是不是能点的」。
+     */
+    const looksOauth =
+      req.transport.kind === "http" && /oauth/i.test(req.transport.url);
     mockMcpRegistry.set(id, {
       config: { id, name: req.name ?? req.short, transport: req.transport },
       status: "stopped",
       enabled: true,
+      capability: looksOauth ? MOCK_NEEDS_AUTH : null,
     });
     return {
       id,
@@ -1492,6 +1504,9 @@ export const mockHandlers: MockHandlers = {
       replaced,
       toolCount: 0,
       tools: [],
+      // ⭐ 回执也要带（#1058 阶段 0.6）—— 否则快通道里装完那一屏永远
+      //    显示「已装好（0 个工具）」，而阶段 0.6 改的就是那句话。
+      capability: looksOauth ? MOCK_NEEDS_AUTH : MOCK_FETCHED_EMPTY,
       warnings: [],
     };
   },
@@ -1542,6 +1557,8 @@ export const mockHandlers: MockHandlers = {
       replaced: true,
       toolCount: 0,
       tools: [],
+      // 编辑不重连（见上面那段注释）⇒ 能力面沿用夹具里存的那份
+      capability: e.capability ?? MOCK_FETCHED_EMPTY,
       warnings: [],
     };
   },
@@ -1854,10 +1871,46 @@ type MockMcpEntry = {
    * 不然快通道验出来的「对」是假的。
    */
   enabled: boolean;
+  /**
+   * ⭐ **能力面到底怎么了**（#1058 阶段 0.6）。
+   *
+   * 真实现里这是 Rust 算完传过来的（`CapabilityOutcome`）；夹具里只存一个
+   * 「像是握手完发现的事」。不填 ⇒ 默认「取到了，N 个工具」。
+   *
+   * ⚠️ **快通道怎么看到「要登录」那一态**：装一个 HTTP server，
+   * 地址里带 `oauth` 三个字母（见 `installMcpServer`）。
+   * 没有真 OAuth 流程可跑，但这个**渲染分支**必须能在浏览器里看见 ——
+   * 否则那段文案永远只有单测验过，没人见过它长什么样。
+   */
+  capability?: McpCapability | null;
 };
 
 /** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
 const mockMcpRegistry = new Map<string, MockMcpEntry>();
+
+/**
+ * 两个能力面夹具（#1058 阶段 0.6）—— 形状跟 Rust 的 `CapabilityOutcome` 逐字对齐。
+ *
+ * ⚠️ `MOCK_NEEDS_AUTH` 的 `loginEntry` 用的是真 RFC 9728 形状的地址，
+ * 不是 `/login` 这种假路由 —— 因为界面要能看出「这是个陌生地址」而不是
+ * 「这是个按钮」。
+ */
+const MOCK_NEEDS_AUTH: McpCapability = {
+  fetched: false,
+  needsAuth: true,
+  declaresTools: true,
+  loginEntry: "https://as.example.com/.well-known/oauth-protected-resource",
+  error: "HTTP 401，需要登录",
+};
+
+/** 握手通了、真没工具（非错误）—— 对照用，证明两种零不一样 */
+const MOCK_FETCHED_EMPTY: McpCapability = {
+  fetched: true,
+  needsAuth: false,
+  declaresTools: false,
+  loginEntry: null,
+  error: null,
+};
 
 /**
  * ⚠️ **mock 专用**：从 id 反推归属（`t1.gitea` → `t1`）。
@@ -2033,7 +2086,29 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
   const ready = e.status === "ready";
   const isStopwatch = e.config.id === "stopwatch";
   const uri = isStopwatch ? STOPWATCH_UI_URI : MOCK_UI_URI;
-  const tools = ready ? mockToolsOf(e) : [];
+  /*
+   * ⭐ 能力面（#1058 阶段 0.6）—— **在算 tools / cost 之前就要定下来**。
+   *
+   * ⚠️ 我第一版把它放在 `return` 里，`tools` / `cost` 还是旧的算法
+   * ⇒ 快通道里「要登录」那一行**同时显示「要登录」和「6 tok」**，
+   * 而真实现里那种情况 cost 是 `null`（不知道它要花多少）。
+   * 这就是夹具和产品漂了：**快通道会给出一个真环境里不可能出现的组合**，
+   * 而且在浏览器里看着挺像真的。判据：夹具的**派生关系**也要跟实现对齐，
+   * 不只是字段名对齐。
+   */
+  const rawTools = ready ? mockToolsOf(e) : [];
+  const capability: McpCapability | null = ready
+    ? (e.capability ?? {
+        fetched: true,
+        needsAuth: false,
+        declaresTools: rawTools.length > 0,
+        loginEntry: null,
+        error: null,
+      })
+    : null;
+  // 没取到工具面 ⇒ 工具是空的，成本是「不知道」（真实现同一条判据）
+  const fetched = capability?.fetched ?? false;
+  const tools = fetched ? rawTools : [];
   return {
     id: e.config.id,
     name: e.config.name,
@@ -2048,13 +2123,20 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
     enabled: e.enabled,
     status: e.status,
     tools,
-    uiResources: ready ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],
+    uiResources: fetched ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],
     /*
      * ⭐ 成本照样算：用跟 Rust `McpCost::probe` **同一套估法**太重了，
      * 这里只要**形状对**（UI 才能验渲染），数字是假的。
      * 判据：形状错了接真数据那天要重写 UI；值错了没人看得出来。
      */
-    cost: ready ? mockCostOf(tools) : null,
+    cost: fetched ? mockCostOf(tools) : null,
+    /*
+     * ⭐ 能力面（#1058 阶段 0.6）。
+     *
+     * `ready` 才有 —— 没起的时候真实现给的是 `null`（不知道），
+     * 夹具要跟着，否则快通道会验出一个真的环境里不存在的组合。
+     */
+    capability,
     /*
      * 快通道（`npm run dev`）里所有 server 都当作「有配置文件」——
      * 夹具里它们本来就是人加进来的。

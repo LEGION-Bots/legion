@@ -204,6 +204,58 @@ export function groupByOwner(servers: McpServerView[]): OwnerGroup[] {
   return groups;
 }
 
+/* ══════════════════════════════════════════════════════════
+   一行该显示什么（#1058 阶段 0.6）
+   ══════════════════════════════════════════════════════════ */
+
+/**
+ * ⭐ **一个 server 在一行里该说哪句话**。
+ *
+ * ## 为什么抽成纯函数
+ *
+ * 它原来散在组件的 `{#if s.enabled}{toolCount(s.tools.length)}{:else}已停用{/if}` 里，
+ * 而这**恰好是那个 bug 的现场**：`tools.length === 0` 有两个答案，
+ * 组件只会说「0 个工具」。把分支搬到组件里就永远验不了
+ * 「要登录的那个有没有真的说成要登录」—— 在浏览器里点不到那种 server。
+ *
+ * ## 顺序是有意义的（不能乱调）
+ *
+ * 1. 人关掉的 —— 最优先，否则「已停用」会被说成「要登录」
+ * 2. 没起 / 挂了 —— 那时根本没有 `capability`（不知道），不能说成「取不到」
+ * 3. 要登录 —— `needsAuth` 是**类型给的事实**，不是从工具数猜的
+ * 4. 取不到但非登录 —— 也不能说成「0 个工具」
+ * 5. 剩下的才是「真有 N 个工具」
+ *
+ * ⚠️ **降级：老后端不发 `capability`** ⇒ `undefined` ⇒ 直接走第 5 条。
+ * 不能因为缺字段就说「取不到」—— 那是拿「不知道」冒充「坏消息」。
+ */
+export type ServerHeadline =
+  | { kind: "disabled" }
+  | { kind: "stopped" }
+  | { kind: "failed" }
+  | { kind: "needsAuth"; loginEntry: string | null }
+  | { kind: "unavailable"; reason: string | null }
+  | { kind: "tools"; count: number; suspicious: boolean };
+
+export function serverHeadline(
+  s: Pick<McpServerView, "enabled" | "status" | "tools" | "capability">
+): ServerHeadline {
+  if (!s.enabled) return { kind: "disabled" };
+  if (s.status === "stopped") return { kind: "stopped" };
+  if (s.status === "failed") return { kind: "failed" };
+
+  const cap = s.capability ?? null;
+  if (cap?.needsAuth) return { kind: "needsAuth", loginEntry: cap.loginEntry };
+  if (cap && !cap.fetched) return { kind: "unavailable", reason: cap.error };
+
+  return {
+    kind: "tools",
+    count: s.tools.length,
+    // 「它说自己有工具，却一个都没给」—— 值得说一句可疑，但不能当错误
+    suspicious: Boolean(cap?.declaresTools) && s.tools.length === 0,
+  };
+}
+
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1000) return String(Math.round(n));

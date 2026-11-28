@@ -546,6 +546,43 @@ export type McpInstallRequest = {
   transport: McpTransport;
 };
 
+/**
+ * ⭐ **一个 server 的能力面到底怎么了**（#1058 阶段 0.5 → 0.6）。
+ *
+ * ## 为什么需要这个类型
+ *
+ * `tools: []` 有两个答案：「它真没工具」和「`tools/list` 拉不到」
+ * （401 / 超时 / 5xx）。光看 `tools.length` 分不出来。
+ *
+ * ⚠️ **不要用 `tools.length === 0` 反推「要登录」** —— 那正是 #1058 修掉的
+ * 那个 bug：两种相反的处境说了同一句话。
+ *
+ * ## 字段全部来自 Rust（`CapabilityOutcome`，serde `camelCase`）
+ *
+ * | `fetched` | `needsAuth` | 含义 |
+ * |---|---|---|
+ * | `true` | `false` | 拿到了（工具数可以是 0，那是真没工具）|
+ * | `false` | `true` | **要登录** —— `loginEntry` 是入口地址 |
+ * | `false` | `false` | 没拿到且不是登录问题（超时 / 协议错 / 5xx）|
+ */
+export type McpCapability = {
+  /** 工具面取到了没有 */
+  fetched: boolean;
+  /** 没取到，而且 server 说了要先登录 */
+  needsAuth: boolean;
+  /**
+   * server **自己说**它支持 `tools` 能力。
+   *
+   * ⚠️ 只在 `fetched && 工具数 === 0` 时有用：那时它区分
+   * 「它说自己有工具却一个都没给」（可疑）和「它本来就没这个能力」（正常）。
+   */
+  declaresTools: boolean;
+  /** 登录入口（RFC 9728 受保护资源元数据地址）—— `needsAuth` 时一定有 */
+  loginEntry: string | null;
+  /** 没取到的原始原因（取到了就是 `null`） */
+  error: string | null;
+};
+
 /** 装成了。 */
 export type McpInstallResult = {
   /** 完整 id（含 `<owner>.` 前缀）—— **必须回显**，它才是 attach / remove 要的 */
@@ -556,6 +593,15 @@ export type McpInstallResult = {
   replaced: boolean;
   toolCount: number;
   tools: string[];
+  /**
+   * ⭐ **能力面到底怎么了**（#1058 阶段 0.6）。
+   *
+   * `null` / `undefined` = **没尝试连**（server 是 `enabled = false`）—— 那是「不知道」。
+   *
+   * ⚠️ 它在 `toolCount` 旁边：`toolCount === 0` 单独看是假的
+   * （「本来没工具」和「要登录」都是 0）。判就判这个。
+   */
+  capability?: McpCapability | null;
   /** 明文密钥警告（**只警告不拦**） */
   warnings: string[];
 };
@@ -751,6 +797,26 @@ export type McpServerView = {
    * 界面上要显示「未检测」/「开一下才知道」。
    */
   cost: McpCost | null;
+  /**
+   * ⭐⭐ **能力面到底怎么了**（#1058 阶段 0.6）。
+   *
+   * ## 为什么列表页也需要它
+   *
+   * `status === "ready"` 只回答「握手通了」—— 一个 `tools/list` 回 401 的 server
+   * **握手是通的**，于是它照样是绿点 +「0 个工具」+「0 tok」。三个谎叠在一起，
+   * 而「要登录」那句永远不会出现在界面上。
+   *
+   * | 值 | 什么情况 |
+   * |---|---|
+   * | `undefined` / `null` | 没起 / 挂了 / 没尝试连 —— **不知道** |
+   * | `{fetched: true}` | 拿到了 |
+   * | `{needsAuth: true}` | **要登录**（`loginEntry` 是入口）|
+   * | `{fetched: false, needsAuth: false}` | 没拿到且不是登录问题 |
+   *
+   * ⚠️ 老版本后端（< 0.5.6）不发这个字段 ⇒ 前端要**降级到只数工具数**，
+   * 不能因此崩掉或显示「取不到」。判据在 `serverHeadline()`（`model.ts`）。
+   */
+  capability?: McpCapability | null;
 };
 
 /**

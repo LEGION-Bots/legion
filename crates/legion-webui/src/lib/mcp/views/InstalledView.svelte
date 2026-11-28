@@ -71,7 +71,7 @@
     totalEnabledCost,
     windowShare,
   } from "../model";
-  import { breakdown, groupByOwner } from "../model";
+  import { breakdown, groupByOwner, serverHeadline } from "../model";
   /**
    * ⭐ **分组头的头像**（#473，2026-11-21 煊：「每个 agent 分组显示 头像 + 名字。
    * 也就是左侧栏联系人的那种」）。
@@ -182,6 +182,17 @@
       {#each g.servers as s (s.id)}
         {@const open = mcpStore.expandedId === s.id}
         {@const bd = s.cost ? breakdown(s.cost) : null}
+        <!--
+          ⭐ `serverHeadline()` 回答「这一行该说哪句话」（#1058 阶段 0.6）。
+
+          ## 为什么不能在这里写 `{#if s.enabled}` + `toolCount(s.tools.length)`
+
+          那正是原来那个 bug：`tools.length === 0` 有两个答案
+          （「它真没工具」/「`tools/list` 回 401 要登录」），这一行只会说
+          「0 个工具」。而那种 server 在浏览器里**点不到** ⇒ 文本分支放在
+          组件里就永远验不了。逻辑在 `model.ts`，有单测。
+        -->
+        {@const hd = serverHeadline(s)}
     <div class="srv" class:open class:off={!s.enabled}>
       <!--
         ⚠️ **开关不能放在 `.row` 那个 button 里面** —— `<button>` 里嵌 `<button>`
@@ -192,11 +203,35 @@
         <button class="row" onclick={() => mcpStore.toggleExpanded(s.id)}>
           <span class="nm">
             {s.name}
-            <span class="dot" class:off={!s.enabled}></span>
-            {#if s.enabled}
-              <span class="cnt">{t().mcp.toolCount(s.tools.length)}</span>
-            {:else}
+            <span
+              class="dot"
+              class:off={!s.enabled}
+              class:attn={hd.kind === "needsAuth" || hd.kind === "unavailable"}
+            ></span>
+            {#if hd.kind === "disabled"}
               <span class="cnt">{t().mcp.disabled}</span>
+            {:else if hd.kind === "stopped"}
+              <span class="cnt">{t().mcp.headlineStopped}</span>
+            {:else if hd.kind === "failed"}
+              <span class="cnt">{t().mcp.headlineFailed}</span>
+            {:else if hd.kind === "needsAuth"}
+              <!--
+                ⚠️ 这一行就是 #1058 的验收点：之前它是「0 个工具」。
+                `title` 里放入口 —— 展开后还有一行完整的原因（见下面 `.body`）。
+              -->
+              <span class="cnt attn" title={hd.loginEntry ?? ""}>{t().mcp.needsAuthBadge}</span>
+            {:else if hd.kind === "unavailable"}
+              <span class="cnt attn" title={hd.reason ?? ""}>{t().mcp.headlineUnavailable}</span>
+            {:else}
+              <span class="cnt">{t().mcp.toolCount(hd.count)}</span>
+              {#if hd.suspicious}
+                <!--
+                  「它说自己有工具，却一个都没给」—— **说可疑，不说错**。
+                  可能是它自己 bug，也可能是我们没读懂它的响应；
+                  用户看到这句该去查，不该被断言“坏了”。
+                -->
+                <span class="cnt attn">{t().mcp.headlineSuspicious}</span>
+              {/if}
             {/if}
           </span>
 
@@ -291,6 +326,15 @@
                 <span><em class="b-json"></em>json {formatTokens(bd.jsonOverhead)}</span>
               </div>
             </div>
+          {:else if hd.kind === "needsAuth"}
+            <!--
+              ⚠️ 这里**不能**落到下面那句 `disabledNote`（「不占任何 context，也没有
+              成本可算」）—— 对一个要登录的 server，那句话是**全错的**：
+              它占不占 context、要花多少，我们**根本不知道**。
+            -->
+            <p class="off-note attn">{t().mcp.needsAuthNote(hd.loginEntry ?? "—")}</p>
+          {:else if hd.kind === "unavailable"}
+            <p class="off-note attn">{t().mcp.unavailableNote(hd.reason ?? "—")}</p>
           {:else}
             <p class="off-note">
               {t().mcp.disabledNote}
@@ -667,10 +711,24 @@
     background: var(--text-4);
   }
 
+  /*
+   * 「要登录 / 取不到」的点：用 accent 而不是 danger。
+   *
+   * 要登录不是错误（server 就是在正常工作），取不到也未必是坏（可能超时）。
+   * 红点会让人以为坏了而后台一切正常 —— 那是另一种谎。
+   */
+  .dot.attn {
+    background: var(--primary);
+  }
+
   .cnt {
     font-size: var(--fs-meta);
     color: var(--text-4);
     font-weight: normal;
+  }
+
+  .cnt.attn {
+    color: var(--primary);
   }
 
   .bdg {
@@ -876,6 +934,10 @@
     font-size: var(--fs-meta);
     color: var(--text-3);
     line-height: 1.7;
+  }
+
+  .off-note.attn {
+    color: var(--primary);
   }
 
   .acts {
