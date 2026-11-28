@@ -994,6 +994,11 @@ impl HttpTransport {
                 .timeout_global(timeout)
                 .timeout_connect(connect)
                 .timeout_resolve(resolve)
+                // ⚠️ **必须关掉**（#1058 阶段 0）：默认 `true` 时非 2xx 直接变成
+                //    `ureq::Error::StatusCode(code)`，而那个错误**不带任何响应头** ⇒
+                //    读不到 `WWW-Authenticate`，也就永远分不清「要登录」和「header 填错」。
+                //    关掉之后状态码由 `post()` 自己判（见那里的说明）。
+                .http_status_as_error(false)
                 .build(),
             ureq::unversioned::transport::DefaultConnector::default(),
             resolver,
@@ -1034,6 +1039,24 @@ impl HttpTransport {
         let mut res = req
             .send(body.to_string().as_str())
             .map_err(|e| self.classify(e))?;
+
+        // 非 2xx：原来由 `ureq` 抛 `Error::StatusCode(code)`，但那个错误里
+        // **没有响应头**，`WWW-Authenticate` 就到不了我们手上（#1058）。
+        // ⇒ 关掉 `http_status_as_error` 后在这里自己判，错误文案一字不改地
+        //   交给 `status_error`（它只在认得出登录挑战时才换说法）。
+        //
+        // ⚠️ 这条分支**不读 body**：一个 401 的 body 完全可能永不结束，
+        //    读它会把「要登录」拖成「请求超时」—— 又是归错因。
+        let code = res.status().as_u16();
+        if !(200..300).contains(&code) {
+            let www = res
+                .headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            return Err(Self::status_error(code, www.as_deref()));
+        }
+
         let sid = res
             .headers()
             .get("mcp-session-id")
@@ -1100,9 +1123,12 @@ impl HttpTransport {
             },
 
             // ——— 「server 回了，但是个错」———
-            ureq::Error::StatusCode(code) => McpError::Transport(format!(
-                "HTTP {code}：地址通了，server 拒了这个请求（这个码不是超时，是它回的）"
-            )),
+            //
+            // ⚠️ 走正常路径时**这里到不了**：`http_status_as_error(false)` 之后
+            //    状态码由 `post()` 自己判（#1058 阶段 0，因为它要读响应头）。
+            //    留着是防有人把那行配置改回去 —— 那时候 4xx/5xx 会掉进下面
+            //    「发不出去 / 连不上」的兜底，文案就错了。
+            ureq::Error::StatusCode(code) => McpError::Transport(Self::plain_status_message(code)),
 
             // ——— 其余：发不出去 / 连不上 ———
             ureq::Error::ConnectionFailed => {
@@ -1117,6 +1143,53 @@ impl HttpTransport {
         }
     }
 
+    /// 「server 回了个错状态码」的**基准文案** —— 认不出登录挑战时就是说这句。
+    ///
+    /// 单独抽出来是因为它现在有两个出口（`post()` 与 `classify`），
+    /// 两处各写一份迟早漂。
+    fn plain_status_message(code: u16) -> String {
+        format!("HTTP {code}：地址通了，server 拒了这个请求（这个码不是超时，是它回的）")
+    }
+
+    /// 把一个非 2xx 响应翻成**能决定下一步动作**的话（#1058 阶段 0）。
+    ///
+    /// ## 它解决的那个坑
+    ///
+    /// 401 原来只有一句话，而它其实是**四种不同的处境**：
+    ///
+    /// | 真实原因 | 该做什么 |
+    /// |---|---|
+    /// | 从没登录过（这 server 走 OAuth） | 去登录 |
+    /// | 登录过期了 | 重新登录 |
+    /// | header 名写错 | 改 header |
+    /// | header 值写错 | 换值 |
+    ///
+    /// 协议把「该去哪登录」写在 `WWW-Authenticate` 里（RFC 9728 的
+    /// `Bearer resource_metadata="…"`）。读到它 ⇒ 这是登录挑战，说「需要登录」
+    /// 并把那个地址带出来；**读不到/认不出 ⇒ 老实退回基准文案**，不猜。
+    ///
+    /// ⚠️ 只有「Bearer **且** 带 resource_metadata」才改说法。见测试
+    /// `http_401_挑战头里没有资源元数据_也退回原文案`：`Bearer realm="x"` 不是登录挑战。
+    fn status_error(code: u16, www_authenticate: Option<&str>) -> McpError {
+        if code == 401 {
+            if let Some(prm) = www_authenticate.and_then(prm_url_from_www_authenticate) {
+                // ⚠️ 文案要**能照着做**：说清楚是什么问题（登录）、入口在哪（prm）、
+                //    以及现在我们只能怎么办（手贴 token）—— 这三件缺一件，
+                //    用户就得自己猜，而猜错方向就是 #1058 那条 issue 的由来。
+                let mut msg = String::from(
+                    "HTTP 401：这个 server **需要登录**才能用（它自己在 WWW-Authenticate 里这么说的）",
+                );
+                msg.push_str(&format!("\n登录入口（RFC 9728 受保护资源元数据）：{prm}"));
+                msg.push_str("\n所以不是「地址写错了」。多半是从没登录过，或者登录过期了。");
+                msg.push_str(
+                    "\n⚠️ legion 还没接 OAuth（#1058），现在只能手动：去那个服务拿 token，再填进 headers。",
+                );
+                return McpError::Transport(msg);
+            }
+        }
+        McpError::Transport(Self::plain_status_message(code))
+    }
+
     /// 错误文案里该写多少秒 —— **写实际配置的那个值**，不是常量。
     fn timeout_desc(&self) -> String {
         match self.timeout {
@@ -1128,6 +1201,42 @@ impl HttpTransport {
     fn fmt_connect_timeout() -> String {
         format!("{:?}", HTTP_TIMEOUT_CONNECT)
     }
+}
+
+/// 从 `WWW-Authenticate` 里抠出 RFC 9728 的受保护资源元数据地址（#1058）。
+///
+/// 认的形状（大小写不敏感，值可带引号可不带 —— RFC 7235 的 auth-param 两种都合法）：
+///
+/// ```text
+/// Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource"
+/// bearer resource_metadata=https://example.com/.well-known/oauth-protected-resource
+/// ```
+///
+/// **认不出就返回 `None`**，绝不猜：
+/// - `Basic realm="x"` —— 不是 OAuth 那次挑战
+/// - `Bearer realm="x"` —— 是 Bearer，但没给登录入口（老实现可能这样），
+///   说「需要登录」却拿不出地址，等于把人推去自己找
+///
+/// ⚠️ 只取第一个 `resource_metadata`；多个挑战（按逗号分隔的多段）里
+/// 后面那段不认 —— 真实 server 的 401 都只发一个 Bearer 挑战，
+/// 认多了反而会挑一个错的地址给用户。
+fn prm_url_from_www_authenticate(h: &str) -> Option<String> {
+    // `to_ascii_lowercase` 只改 ASCII 字节、不改变长度 ⇒ 拿它的下标去切原文是安全的。
+    let lower = h.to_ascii_lowercase();
+    if !lower.trim_start().starts_with("bearer") {
+        return None;
+    }
+    const KEY: &str = "resource_metadata";
+    let idx = lower.find(KEY)?;
+    let rest = h[idx + KEY.len()..].trim_start();
+    let rest = rest.strip_prefix('=')?.trim_start();
+    let val = if let Some(q) = rest.strip_prefix('"') {
+        q.split('"').next()?
+    } else {
+        rest.split(|c: char| c == ',' || c.is_whitespace()).next()?
+    };
+    let val = val.trim();
+    (!val.is_empty()).then(|| val.to_string())
 }
 
 /// 从可能带 SSE 的响应体里抠出 JSON。
@@ -1172,13 +1281,14 @@ impl Transport for HttpTransport {
             body["params"] = params;
         }
         // 通知**不需要响应体** —— server 一般回 `202 Accepted`（`curl` 实测过 202）。
-        // ⚠️ `ureq` 把 2xx 都算成功，所以正常路径是 `Ok`；
-        //    万一它把空体的 202 当错报出来，也**不该因此判定"通知失败"**（它已经送到了）。
-        match self.post(&body) {
-            Ok(_) => Ok(()),
-            Err(McpError::Transport(w)) if w.contains("202") => Ok(()),
-            Err(e) => Err(e),
-        }
+        //
+        // ⚠️ 202 是 2xx，`post()` 现在**正常返回 `Ok`**，所以这里不必再特判。
+        //    （#1058 阶段 0 之前这里有一句 `Err(w) if w.contains("202") => Ok(())`，
+        //     那是 `ureq` 把 202 当错误抛出来的补丁。关掉 `http_status_as_error`
+        //     之后它永远进不来，却仍然会把「**任何**文案里带 202 的真错误」当成成功 ——
+        //     一个只在别处出错时才隐身的假绿灯。摘掉，由
+        //     `notify_收到_202_没有_body_也算成功` 守着 202 这条路。）
+        self.post(&body).map(|_| ())
     }
 
     fn describe(&self) -> String {
@@ -1677,6 +1787,364 @@ mod tests {
         assert!(msg.contains("HTTP 404"), "应带上状态码：{msg}");
         assert!(!msg.contains("请求超时"), "HTTP 404 不是超时：{msg}");
         assert!(!msg.contains("连接失败"), "HTTP 404 不是连不上：{msg}");
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // #1058 阶段 0：401 说真话
+    // ═══════════════════════════════════════════════════════════
+    //
+    // 现在 401 被压成一句「地址通了，server 拒了这个请求」。**四种原因同一句话**：
+    // token 过期 / 从没登录过 / header 名写错 / header 值写错。
+    // 前两种该做的是「去登录」，后两种该做的是「改 header」—— 现在全靠猜。
+    //
+    // 协议把「该去哪登录」写在 `WWW-Authenticate` 里（RFC 9728）。**我们一个字都没读。**
+    // 下面这组判据走的是**完整调用路径**（`request()` → `post()` → 真 TCP server），
+    // 不是只砸 `classify`：`classify` 拿到的 `ureq::Error::StatusCode(code)` 里
+    // **根本没有响应头** —— 光测它永远测不到「我们读没读 header」。
+
+    /// 一个**真的回一个状态码 + 指定响应头**的 server（写完就关）。
+    ///
+    /// 用真 TCP 而不是 mock：判据要证明的是「我们真的从响应里读到了
+    /// `WWW-Authenticate`」，mock 一个 Response 只能证明解析函数写得对。
+    fn responding_server(status_line: &str, headers: &[(&str, &str)]) -> u16 {
+        responding_server_with_body(status_line, headers, "{}")
+    }
+
+    /// 同 [`responding_server`]，但**指定 body**。
+    ///
+    /// 存在的理由：真实的 `202 Accepted` **没有 body**，而"没有 body"正是
+    /// `notify()` 那条路的判据 —— 夹具要是偷偷塞一个 `{}`，
+    /// 「把通知当请求解析」这种错法就永远撞不出来（绿得毫无意义）。
+    /// 把一个 HTTP 请求**读到完整为止**（头 + `Content-Length` 指定的 body）。
+    ///
+    /// 为什么需要它：见 `responding_server_with_body` 里那段 Windows 10054 的注释。
+    /// 「读一次就算读过」在 Windows 上会以 RST 的形式惩罚我们，而症状看起来像
+    /// **我们的实现连不上** —— 一个把夹具 bug 伪装成产品 bug 的坑。
+    fn read_full_request(s: &mut std::net::TcpStream) {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        // ① 读到 header 结束
+        loop {
+            match s.read(&mut tmp) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        // ② 按 Content-Length 把剩下的 body 读干净
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let want = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let mut have = buf.len() - (pos + 4);
+                        while have < want {
+                            match s.read(&mut tmp) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => have += n,
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn responding_server_with_body(status_line: &str, headers: &[(&str, &str)], body: &str) -> u16 {
+        use std::io::{Read as _, Write as _};
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
+        let port = l.local_addr().unwrap().port();
+        let status_line = status_line.to_string();
+        let headers: Vec<(String, String)> = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                // ⚠️ **必须把整个请求（含 body）读完再回包**。
+                //
+                // 第一版只 `read()` 一次就把响应写回去然后 drop —— macOS/Linux 绿，
+                // **Windows 红**（PR #1175 的 9276 那个 run）：
+                //
+                //     连接失败：发不出去 / 连不上（不是超时）—— io:
+                //     远程主机强迫关闭了一个现有的连接。 (os error 10054)
+                //
+                // 根因：请求体还没被读走就 `closesocket`，Windows 会发 **RST**
+                // 而不是 FIN ⇒ 对端手上那份**已经写好的响应**被连接重置吃掉，
+                // 于是报「连不上」。一次 `read()` 拿到的可能只有请求头
+                // （请求体和头常在不同 TCP 段里），那个窗口就是这条 RST。
+                //
+                // ⇒ 读到 `\r\n\r\n` 之后按 `Content-Length` 把 body 也读干净，
+                //    回包后再 `shutdown(Write)` + 排空到 EOF，让对端先见到 FIN。
+                read_full_request(&mut s);
+
+                let mut resp = format!("HTTP/1.1 {status_line}\r\n");
+                for (k, v) in &headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                // 回完就关，明说一声 —— 不给对端「这条连接还能复用」的错觉。
+                resp.push_str("Content-Type: application/json\r\nConnection: close\r\n\r\n");
+                resp.push_str(&body);
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                // 排空：带上限，别为一个不关连接的对端把线程挂死。
+                let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut sink = [0u8; 512];
+                while let Ok(n) = s.read(&mut sink) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+        port
+    }
+
+    /// 这几个用例的报错文案 —— **带诊断方向的**。
+    ///
+    /// 一个夹具问题（夹具提前 `close`、端口被抢、防火墙拦 loopback）在
+    /// `HttpTransport` 眼里和「产品连不上」是**同一句话**：`连接失败：…`。
+    /// PR #1175 的 Windows job 就这么红过一次（os error 10054），当时第一反应
+    /// 是去查产品代码 —— 而真凶是夹具没读完请求体就 close。
+    ///
+    /// 所以断言失败时多带一句：看到「连接失败」先怀疑夹具/平台，别去改实现。
+    fn describe_failure(msg: &str) -> String {
+        let mut s = msg.to_string();
+        if msg.contains("连接失败") {
+            s.push_str(
+                "\n⚠️ 这条是「连接失败」—— 先怀疑**夹具/平台**（夹具没读完请求体就 close、\n\
+                 端口被抢、防火墙拦了 127.0.0.1），别急着改实现。见 `read_full_request`。",
+            );
+        }
+        s
+    }
+
+    const PRM_URL: &str = "https://mcp.example.com/.well-known/oauth-protected-resource";
+
+    /// 判据 J1（正向）：401 + `WWW-Authenticate: Bearer resource_metadata="…"`
+    /// ⇒ 文案必须说**要登录**，并且把「去哪登录」的那个地址带出来。
+    ///
+    /// ⚠️ 断言里必须有 PRM 地址（不只是「提到登录」）：只断言一句话
+    /// 会很容易被「随手加一句‘也可能需要登录’」满足，而那是把四种原因
+    /// 又压成一句 —— 判据就白写了。
+    #[test]
+    fn http_401_带_资源元数据_就要说需要登录() {
+        let challenge = format!("Bearer resource_metadata=\"{PRM_URL}\"");
+        let port = responding_server("401 Unauthorized", &[("WWW-Authenticate", &challenge)]);
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("401 不该成功")
+            .to_string();
+
+        assert!(
+            msg.contains("需要登录"),
+            "401 带 resource_metadata 应说「需要登录」，实际：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            msg.contains(PRM_URL),
+            "必须把「去哪登录」的地址带出来（用户下一步就靠它），实际：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("拒了这个请求"),
+            "这就是被压成一句话的那条文案 —— 说明没认出这是登录挑战：{}",
+            describe_failure(&msg)
+        );
+    }
+
+    /// 判据 J1（**反向控制**）：同样 401，但**不带** `WWW-Authenticate`
+    /// ⇒ 文案必须还是老那句（header 可能填错了）。
+    ///
+    /// 没有这一条，正向那条可以被「凡是 401 都说要登录」满足 ——
+    /// 那是把猜错了方向：token 填错的人会被推去点一个根本不存在的登录按钮。
+    #[test]
+    fn http_401_没有挑战头_仍是原来那句() {
+        let port = responding_server("401 Unauthorized", &[]);
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("401 不该成功")
+            .to_string();
+
+        assert!(
+            msg.contains("拒了这个请求"),
+            "认不出挑战时应保留原文案，实际：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "没有挑战头却说「需要登录」—— 这是猜的，会把人推去找一个不存在的按钮：{}",
+            describe_failure(&msg)
+        );
+    }
+
+    /// 判据 J1（边界）：**有** `WWW-Authenticate`，但里面没有 `resource_metadata`
+    /// （比如只有 `Bearer realm="x"`）⇒ 也退回原文案。
+    ///
+    /// 只有「Bearer + resource_metadata」才是 RFC 9728 说的登录挑战；
+    /// 认成别的什么都会给出错的下一步动作。
+    #[test]
+    fn http_401_挑战头里没有资源元数据_也退回原文案() {
+        let port = responding_server(
+            "401 Unauthorized",
+            &[("WWW-Authenticate", "Bearer realm=\"example\"")],
+        );
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("401 不该成功")
+            .to_string();
+
+        assert!(
+            msg.contains("拒了这个请求"),
+            "应退回原文案，实际：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "不该说「需要登录」：{}",
+            describe_failure(&msg)
+        );
+    }
+
+    /// 回归：为了读响应头而关掉 `http_status_as_error` 之后，
+    /// **别的非 2xx 不许变成成功**（否则 500 会被当成一次正常的空响应，
+    /// 上层报「响应里找不到 JSON」—— 又是一个归错因）。
+    #[test]
+    fn http_500_仍然是错误_且不说需要登录() {
+        let port = responding_server("500 Internal Server Error", &[]);
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("500 不该成功")
+            .to_string();
+
+        assert!(
+            msg.contains("HTTP 500"),
+            "应带上状态码：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "500 不是登录问题：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("找不到 JSON"),
+            "500 被当成正常回包了：{}",
+            describe_failure(&msg)
+        );
+    }
+
+    /// 判据 J1（边界）：**非 401** 即使带了同样的挑战头，也不算「需要登录」。
+    ///
+    /// RFC 9728 的登录挑战是**401** 那一次。500 上夹一个 `Bearer resource_metadata`
+    /// 是真有的坏 server（反代把认证头的模板抄到错误页上）。把它说成「需要登录」，
+    /// 人就跑去登录了 —— 而真正坏的是那个 server。
+    ///
+    /// 没有这条，`status_error` 里那句 `code == 401` 就没有任何东西守着。
+    #[test]
+    fn http_非401_带挑战头也不算需要登录() {
+        let challenge = format!("Bearer resource_metadata=\"{PRM_URL}\"");
+        let port = responding_server(
+            "500 Internal Server Error",
+            &[("WWW-Authenticate", &challenge)],
+        );
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+
+        let msg = t
+            .request(1, "tools/call", json!({}))
+            .expect_err("500 不该成功")
+            .to_string();
+
+        assert!(
+            msg.contains("HTTP 500"),
+            "应带上状态码：{}",
+            describe_failure(&msg)
+        );
+        assert!(
+            !msg.contains("需要登录"),
+            "500 上的挑战头不该被当成登录入口（真正坏的是那个 server）：{}",
+            describe_failure(&msg)
+        );
+    }
+
+    /// 通知只回 `202 Accepted`（无 JSON body）也算发成功了。
+    ///
+    /// 这条守的是 `notify()` 那条路：`request()` 会把 body 当 JSON 抠（`sse_data`），
+    /// 而通知的 202 里**没有** JSON —— 走错分支就会把「已经送到了」报成「找不到 JSON」。
+    #[test]
+    fn notify_收到_202_没有_body_也算成功() {
+        let port = responding_server_with_body("202 Accepted", &[], "");
+        let mut t = HttpTransport::with_timeout(&url_of(port), vec![], Some(TEST_TIMEOUT));
+        t.notify("notifications/initialized", json!({}))
+            .expect("202 是成功，不是错误");
+    }
+
+    /// `describe_failure` 自己也要有判据 —— 否则它可能是个恒定的空操作，
+    /// 而「诊断提示没生效」和「诊断提示生效但没触发」在失败时长得一样。
+    ///
+    /// 两侧都断言：连接类错误**要**带提示，别的错误**不许**带
+    /// （否则每次红都多一段噪音，人就不读了）。
+    #[test]
+    fn describe_failure_只给连接类错误加提示() {
+        let conn = describe_failure("传输错：连接失败：发不出去 / 连不上（不是超时）—— io: x");
+        assert!(
+            conn.contains("先怀疑"),
+            "连接类错误应带「先怀疑夹具」的提示：{conn}"
+        );
+
+        let plain = describe_failure("传输错：HTTP 401：这个 server **需要登录**");
+        assert_eq!(
+            plain, "传输错：HTTP 401：这个 server **需要登录**",
+            "非连接类错误不该被加戏"
+        );
+    }
+
+    /// 解析器本身：大小写、引号（RFC 7235 允许 token 形式不带引号）、
+    /// 多个逗号分隔参数都要认。
+    ///
+    /// ⚠️ 这组是**纯函数**测试，只能证明「解析写得对」；
+    /// 「调用点有没有接上」由上面那几条真 TCP 的用例守。
+    #[test]
+    fn prm_url_解析() {
+        let cases: [(&str, Option<&str>); 6] = [
+            (
+                "Bearer resource_metadata=\"https://a.example/prm\"",
+                Some("https://a.example/prm"),
+            ),
+            (
+                "bearer resource_metadata=\"https://a.example/prm\"",
+                Some("https://a.example/prm"),
+            ),
+            (
+                "Bearer resource_metadata=https://a.example/prm",
+                Some("https://a.example/prm"),
+            ),
+            ("Bearer realm=\"x\"", None),
+            ("Basic realm=\"x\"", None),
+            // ⭐ 守住「只认 Bearer 那一段」这道闸：Basic 挑战里就算夹了
+            //    resource_metadata，也不是 OAuth 的登录入口（RFC 9728 的挑战是 Bearer 的）。
+            ("Basic resource_metadata=\"https://a.example/prm\"", None),
+        ];
+        for (h, want) in cases {
+            assert_eq!(
+                prm_url_from_www_authenticate(h),
+                want.map(str::to_string),
+                "解析 {h:?}"
+            );
+        }
     }
 
     // ── 这里原本有一条 `unresolvable_host_is_reported_as_connection_failure` ──
