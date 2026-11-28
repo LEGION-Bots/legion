@@ -1681,10 +1681,20 @@
    * 它自己就是 `<input>`，rich 档它是包着 `.ProseMirror` 的那个 div）。
    * 拖拽手柄有自己的指示线（`:1806` 的 `::before`）。
    *
-   * ⚠️ **别把 `:has()` 的参数写成逗号列表**：Svelte 的 CSS scoping 会把它拆坏 ——
-   *   实测我写过 `:has(.lg-md-content:focus, .lg-md-content :focus)`，编译产物
-   *   只剩第一支（`:has(.lg-md-content:where(.s-xxx):focus)`），后代那一支直接消失，
-   *   表现是「编辑器聚焦不出环、但按钮聚焦出环」——两个方向都反了。单选择器就没这个问题。
+   * ⚠️ **别把 `:has()` 的参数写成「`.lg-md-content` 之后再走一跳」** —— Svelte 的
+   *   **剪枝（prune）**按**模板静态结构**判命中（`:has()` 参数是 FORWARD 从宿主元素往下走，
+   *   见 `svelte/src/compiler/phases/2-analyze/css/css-prune.js` 的 `:has` 分支），
+   *   而 rich 档的 `.lg-md-content` 在模板里是个**空 div**（`:1541-1548` 的
+   *   `<div class="lg-md-content" bind:this={mountEl}></div>`，ProseMirror 由 Milkdown
+   *   运行时注入）⇒ 那一跳在静态树里没有落点，**整支被当 unused 静默删掉**。
+   *   2026-11-28 实测（Svelte 5.57.2，编译真实组件、产物剥注释后数分支）：
+   *   `:has(…:focus, .lg-md-content :focus)` · 两支都 `:focus-within` ·
+   *   `:has(…, .lg-md-content > div:focus)` · `:has(…, .lg-md :global(.ProseMirror):focus)`
+   *   —— **产物都只剩 1 支**（`:global()` 救不了中间那一跳）；
+   *   换成 `:has(.lg-md-content:focus, .lg-md-tools button:focus)` 就两支全留。
+   *   ⇒ 病根**不是**「逗号列表被 Svelte 拆坏」，是「某一支在模板静态树里走不通」。
+   *   表现是「编辑器聚焦不出环、但按钮聚焦出环」—— 两个方向都反了，而源码看着完全正常。
+   *   **判据：这条 CSS 生效了没，要看编译产物，不是看源码。** 单选择器就没这个问题。
    *
    * ## 为什么用 `:focus` 而不是 `:focus-visible`
    * 按钮的「只在键盘聚焦时亮」是对的（鼠标点按钮不该亮）；但**文本输入 / 可编辑区不一样** ——
@@ -1917,7 +1927,9 @@
     font: inherit;
     font-size: var(--fs-body);
     line-height: 1.84;
-    /* 环见 `.lg-md:focus-within` —— 补 `outline: none` 收掉的浏览器默认环（#1160 B2） */
+    /* 环见下面那条 `.lg-md:has(.lg-md-content:focus-within)` —— 这里补 `outline: none`
+       收掉的浏览器默认环（#1160 B2）。⚠️ 别写成 `.lg-md:focus-within`：那是更宽的形式，
+       工具栏按钮聚焦时也会亮，本组件特意避开。 */
     outline: none;
     resize: none;
   }
@@ -2007,7 +2019,9 @@
         所以必须 :global() 才管得到。
      ═══════════════════════════════════════════════════════════ */
   .lg-md :global(.ProseMirror) {
-    /* 环见 `.lg-md:focus-within` —— 同上，这条收掉的是浏览器给 contenteditable 的默认环 */
+    /* 环见上面那条 `.lg-md:has(.lg-md-content:focus-within)` —— 同上，这条收掉的是
+       浏览器给 contenteditable 的默认环。rich 档 `.lg-md-content` 就是包着 ProseMirror 的
+       那个 div，所以环落在它这一层。 */
     outline: none;
     line-height: 1.84;
     word-break: break-word;
