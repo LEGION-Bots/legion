@@ -383,6 +383,7 @@ export const VIEWER_IDS = [
   "code",
   "docx",
   "pptx",
+  "xlsx",
   "image",
   "plainText",
   "unsupported",
