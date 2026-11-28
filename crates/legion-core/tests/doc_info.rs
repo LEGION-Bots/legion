@@ -86,11 +86,16 @@ fn long_markdown_extension_is_markdown_too() {
     std::fs::remove_file(&p).ok();
 }
 
-/// 真看不了的格式（docx / 二进制 …）⇒ `other`，同样不许因为「不是 PDF」就报错。
+/// 真看不了的格式（`.doc` 老 Word / 二进制 …）⇒ `other`，同样不许因为「不是 PDF」就报错。
 /// 报错会让前端只能说「打开失败」，而它其实该说「这个格式看不了」。
+///
+/// ⚠️ 2026-11-28（#1022）：样本从 `.docx` 换成 `.doc`。`.docx` 现在是 `Docx` 档，
+/// 继续拿它当「看不了」的例子，这里会红 —— 红的地方**正是需求本身**。
+/// 换成 `.doc` 之后钉的是一个更值钱的边界：OLE 复合二进制 ≠ OOXML，
+/// `docx-preview` 读不了它；哪天有人把 `.doc` 塞进 `DOCX_EXTS`，这里会红。
 #[test]
 fn unviewable_extension_is_unsupported_not_error() {
-    let p = tmp("d.docx", b"PK\x03\x04 not really a docx");
+    let p = tmp("d.doc", b"\xd0\xcf\x11\xe0 not really a doc");
     let info = document::annotations::info(p.to_str().unwrap()).expect("不该报错");
     assert_eq!(info.kind, ViewerId::Unsupported);
     assert_eq!(info.pages, 0);
