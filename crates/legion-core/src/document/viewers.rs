@@ -60,6 +60,13 @@ pub enum ViewerId {
     Pdf,
     /// Markdown 源码（浏览器只显示源码不渲染，所以必须我们自己来）
     Markdown,
+    /// 源码 / 配置（2026-11-28）—— 带行号 + 语法高亮，**不是** IDE：
+    /// 只读一份文件，没有目录树、没有跳转、没有编辑。
+    ///
+    /// ⚠️ 「浏览一个仓库」这件事**定案不做**：那等于自己造 IDE。真需要看
+    /// 跨文件差异时走 show diff（同一个组件，diff 就是一种带高亮的文本），
+    /// 而不是长出一棵文件树。
+    Code,
     /// 图片 —— 浏览器天生会显示
     Image,
     /// 纯文本 —— `<pre>` 就够
@@ -78,6 +85,7 @@ impl ViewerId {
             Self::SandboxedHtml => "sandboxedHtml",
             Self::Pdf => "pdf",
             Self::Markdown => "markdown",
+            Self::Code => "code",
             Self::Image => "image",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
@@ -95,6 +103,7 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::SandboxedHtml,
     ViewerId::Pdf,
     ViewerId::Markdown,
+    ViewerId::Code,
     ViewerId::Image,
     ViewerId::PlainText,
     ViewerId::Unsupported,
@@ -151,6 +160,31 @@ const IMAGE_EXTS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".ico",
 ];
 
+/// 源码 / 配置后缀 —— 走 [`ViewerId::Code`]（行号 + 语法高亮 + 不折行）。
+///
+/// ## ⚠️ 这里只管「是不是代码」，不管「认不认识它的语法」
+///
+/// 前端那张表（`src/lib/code/lang.ts`）决定用哪种语言着色。认不出 = **不着色
+/// 但照样显示**（行号、等宽、不折行都在）—— 降级不是丢内容。
+///
+/// 为什么不在 Rust 侧按「hljs 认不认识」筛：那就等于让 core 认识 highlight.js，
+/// 而且加一门语言要同时动两边。判据只有一条：**这是人写的、按行组织的文本**。
+///
+/// ⚠️ **不许出现在别行**（`.md` / `.html` / `.svg` 已经在前面几行）——
+/// `no_duplicate_extension_across_rows` 守着：同一个后缀出现在两行，
+/// 「命中哪行」就变成隐形的优先级。
+///
+/// ⚠️ 顺序**只是分组，不是优先级**（表里命中第一行就返回，而这一行本身是同一档）：
+/// 语言 → 脚本 → 前端 → 样式/数据/配置 → 补丁。
+/// （不写行内分类注释：`cargo fmt` 会把它们当成上一行的尾注释，读起来正好错位。）
+const CODE_EXTS: &[&str] = &[
+    ".rs", ".go", ".py", ".java", ".kt", ".kts", ".swift", ".c", ".h", ".cc", ".cpp", ".cxx",
+    ".hpp", ".hxx", ".cs", ".rb", ".php", ".lua", ".dart", ".scala", ".m", ".mm", ".sh", ".bash",
+    ".zsh", ".fish", ".ps1", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ".svelte", ".vue", ".css", ".scss", ".less", ".sql", ".json", ".jsonc", ".json5", ".toml",
+    ".yaml", ".yml", ".ini", ".conf", ".cfg", ".xml", ".plist", ".diff", ".patch",
+];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
@@ -186,6 +220,16 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
             id: ViewerId::Markdown,
             mode: ShowMode::Embedded,
             renderer: Renderer::OurViewer,
+        },
+    ),
+    (
+        CODE_EXTS,
+        ViewerSpec {
+            id: ViewerId::Code,
+            // 右栏（能边看边聊）+ 不弹外部窗口
+            mode: ShowMode::Embedded,
+            // 「我们的 viewer 页面」只有 pdf / md 两档；代码走前端组件
+            renderer: Renderer::Browser,
         },
     ),
     (
@@ -355,6 +399,32 @@ mod tests {
             "错误信息得说清是什么：{err}"
         );
         assert!(err.contains("other"), "错误信息得带上那个坏值：{err}");
+    }
+
+    /// ⭐ 代码后缀落到 `code` 档，且**不影响**原来是别档的那几个。
+    ///
+    /// 第二条断言是重点：`.html` 还是「渲染成网页」、`.md` 还是 markdown ——
+    /// 它们长得像源码，但用户期望的是**成品**。把 `.html` 塞进代码档是
+    /// 「看起来更专业」的退步（报告类文件从此只剩源码可看）。
+    #[test]
+    fn code_extensions_resolve_to_code() {
+        for p in [
+            "/tmp/a.rs",
+            "/tmp/A.RS",
+            "/tmp/a.tsx",
+            "/tmp/a.py",
+            "/tmp/a.json",
+            "/tmp/a.toml",
+            "/tmp/a.yml",
+            "/tmp/a.diff",
+            "/tmp/带 空格/的 文件.go",
+        ] {
+            assert_eq!(resolve(p).id, ViewerId::Code, "{p}");
+        }
+        // 负向：这三种**不许**被代码档抢走
+        assert_eq!(resolve("/tmp/a.html").id, ViewerId::SandboxedHtml);
+        assert_eq!(resolve("/tmp/a.md").id, ViewerId::Markdown);
+        assert_eq!(resolve("/tmp/a.txt").id, ViewerId::PlainText);
     }
 
     /// 未知后缀落兜底，不 panic。

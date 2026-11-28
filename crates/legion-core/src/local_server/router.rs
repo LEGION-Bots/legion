@@ -611,7 +611,7 @@ fn encode(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// `/api/docMeta` 的 `kind` 值域 —— **六档全集**。
+    /// `/api/docMeta` 的 `kind` 值域 —— **七档全集**。
     ///
     /// ⚠️ 期望值写**字面量**，不写 `ViewerId::Pdf.as_str()`：那样是自证
     /// （期望值跟被测值同源，改了表也不会红）。这里是**跨语言契约**，
@@ -626,9 +626,12 @@ mod tests {
         assert_eq!(kind_of("/tmp/a.pdf"), "pdf");
         assert_eq!(kind_of("/tmp/A.PDF"), "pdf");
         assert_eq!(kind_of("/tmp/A.MD"), "markdown");
-        // 六档全集，一档不少
+        // 七档全集，一档不少
         assert_eq!(kind_of("/tmp/a.md"), "markdown");
         assert_eq!(kind_of("/tmp/a.markdown"), "markdown");
+        assert_eq!(kind_of("/tmp/a.rs"), "code");
+        assert_eq!(kind_of("/tmp/a.json"), "code");
+        // ✗ 代码档**不许**把「渲染成网页 / 成排版」的两种抢走
         assert_eq!(kind_of("/tmp/a.html"), "sandboxedHtml");
         assert_eq!(kind_of("/tmp/a.htm"), "sandboxedHtml");
         assert_eq!(kind_of("/tmp/a.png"), "image");

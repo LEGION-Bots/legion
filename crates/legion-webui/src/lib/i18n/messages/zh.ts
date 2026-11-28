@@ -513,6 +513,18 @@ export const zh = {
     /** 纯文本太大只渲染前面一段 —— **必须说出来**，静默截断会被当成「文件就这么点」 */
     textTruncated: (total: number, limit: number) =>
       `文件较大（${total.toLocaleString()} 字符），这里只显示前 ${limit.toLocaleString()} 字符`,
+    /**
+     * 代码视图：行数超上限只画前面一段（`$lib/code/code-view.ts` 的 `CODE_LINE_LIMIT`）。
+     *
+     * ⚠️ 这里是**行**不是字符 —— 代码视图的闸是行数（每行一个 DOM 节点），
+     * 跟纯文本那个字符闸不是同一个判据，文案不能借用。
+     */
+    codeTruncated: (total: number, limit: number) =>
+      `文件共 ${total.toLocaleString()} 行，这里只显示前 ${limit.toLocaleString()} 行`,
+    /** 代码视图：这份文件太大，**不送高亮**（内容还是全的，只是没颜色） */
+    codeTooLargeToHighlight: "文件较大，未做语法高亮（内容完整显示）",
+    /** 代码视图：这门语言我们没注册高亮器（如 .cs / .rb）—— 说清楚，别让人以为坏了 */
+    codeNoHighlighter: "这个文件类型暂未支持语法高亮（内容照常显示）",
   },
 
   docViewer: {

@@ -380,6 +380,7 @@ export const VIEWER_IDS = [
   "sandboxedHtml",
   "pdf",
   "markdown",
+  "code",
   "image",
   "plainText",
   "unsupported",
@@ -402,6 +403,7 @@ export type DocInfo = {
    * | `pdf` | pdf.js（能标注） |
    * | `markdown` | `MarkdownView.svelte`（走 `renderBubbleMarkdown`，**跟聊天气泡同一份**）|
    * | `sandboxedHtml` | 沙箱 iframe（右栏 `DocApp`） |
+   * | `code` | `CodeView.svelte`（行号 + hljs 着色，跟 md 代码块**同一套**配色） |
    * | `image` | `<img>` |
    * | `plainText` | `<pre>` |
    * | `unsupported` | 白页：「这个格式看不了」+ 外部打开按钮 |
