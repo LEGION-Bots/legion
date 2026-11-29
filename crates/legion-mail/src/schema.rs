@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// v1：四张表 + 索引。
 ///
@@ -408,6 +408,39 @@ const V8: &str = "
 ALTER TABLE mail_message ADD COLUMN from_raw TEXT;
 ";
 
+/// **v9：`mail_adapter_state.identity` —— 游标属于哪个上游账号。**
+///
+/// # 为什么游标必须记身份（2026-11-29 真机撞出来的）
+///
+/// 实测现场：微信重新扫码会注册一个**新的 bot**（token 里的 bot id 变了），
+/// 而 `mail_adapter_state` 里留着上一个 bot 跑出来的游标。拿旧游标去问新 bot：
+///
+/// ```text
+/// HTTP 200 · ret=0 · errcode 空 · 18 秒正常超时 · 0 条 · last_ok_at 照常刷新
+/// ```
+///
+/// **每一处都说「好着」，只有消息永远不来。** 库里 `last_error` 为 NULL、
+/// 界面上「已绑定」、进程每 19 秒成功一轮 —— 这是最坏的失败形态：静默且自证健康。
+///
+/// 上游对「不认识的位置」不给错，它返回自己记的位置 + 0 条。所以判据不能指望
+/// 上游发难，只能自己比：**这个游标是谁的**。
+///
+/// # 为什么不是「绑定时清一次游标」就够
+///
+/// 绑定动作只覆盖「用户点了绑定」这一条路。还有：手改 secrets 里的 token、
+/// 把整个 profile 目录拷贝给别人、回滚到旧版本再升上来。身份写在库里，
+/// poll 每轮自己比对，这几条路一起被兜住，而且不依赖调用方记得清。
+///
+/// # 老库升上来会怎样
+///
+/// `identity` 是 NULL，而游标非 NULL ⇒ 判为「不知道是谁的」⇒ **作废重拉一次**。
+/// 代价是重放上游还留着的那一批（幂等键 `message_id` 会把已落库的挡掉，
+/// `PollReport::duplicated` 会如实计数）；收益是不把可能的脏游标永久认领。
+/// **往响的那边倒**：重放看得见，静默收不到信看不见。
+const V9: &str = "
+ALTER TABLE mail_adapter_state ADD COLUMN identity TEXT;
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -418,6 +451,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, V6),
     (7, V7),
     (8, V8),
+    (9, V9),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
@@ -677,6 +711,80 @@ mod tests {
                 [],
             )
             .expect("v8 的列必须能写");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⚠️ **v9：新代码 + 老库（v8）** —— 游标列旁边多一个「这游标是谁的」。
+    ///
+    /// 验四件：
+    ///
+    /// 1. 老行升上来**不报错**，老游标**原封不动**（迁移不替人清游标）
+    /// 2. 老行的 `identity` 是 **NULL** —— 语义是「不知道这个游标是谁留下的」，
+    ///    跟「知道、但没有」不是一回事：`poll_into` 靠这个 NULL 决定作废重拉
+    /// 3. 新值能写 `identity`
+    /// 4. 迁移幂等（启动时无条件调）
+    #[test]
+    fn v9_upgrade_from_v8_adds_nullable_identity() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [
+            (1i64, V1),
+            (2, V2),
+            (3, V3),
+            (4, V4),
+            (5, V5),
+            (6, V6),
+            (7, V7),
+            (8, V8),
+        ] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // v8 时期的现场：一个属于「某个 bot」的游标，没有身份可记
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_adapter_state (channel, cursor, last_poll_at, last_ok_at, last_error)
+                 VALUES ('weixin', 'ChAICRD0/bK0ojQYhqbbrqI0',
+                         '2026-11-29T09:56:58Z', '2026-11-29T09:56:58Z', NULL)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+        db.with(|c| {
+            let (n, cursor, identity): (i64, Option<String>, Option<String>) = c.query_row(
+                "SELECT COUNT(*), MAX(cursor), MAX(identity) FROM mail_adapter_state",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(n, 1, "迁移不能动老的游标行");
+            assert_eq!(
+                cursor.as_deref(),
+                Some("ChAICRD0/bK0ojQYhqbbrqI0"),
+                "迁移不许顺手清游标 —— 清游标是 poll_into 的判断，不是迁移的事"
+            );
+            assert_eq!(
+                identity, None,
+                "老行的 identity 必须是 NULL（不知道是谁的），不是空串"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        // 幂等：启动时会再调一次
+        migrate(&db).unwrap();
+
+        // 新值能写
+        db.with(|c| {
+            c.execute(
+                "UPDATE mail_adapter_state SET identity = '735a7cad61e3' WHERE channel = 'weixin'",
+                [],
+            )
+            .expect("v9 的列必须能写");
             Ok(())
         })
         .unwrap();

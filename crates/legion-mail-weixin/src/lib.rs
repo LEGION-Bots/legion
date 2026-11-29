@@ -415,6 +415,18 @@ impl MailAdapter for WeixinAdapter {
         Channel::Local(Channel::WEIXIN.to_string())
     }
 
+    /// 微信这份身份 = **token 里的 bot id**。
+    ///
+    /// 重扫码换来的是一个**新的 bot**（实测：旧 `78fe8a6aa06e` → 新 `735a7cad61e3`），
+    /// 不是「给同一个 bot 换了一张票」。所以旧游标对新 bot 毫无意义 —— 邮局
+    /// 拿这个值比对，不等就当脏的作废。
+    ///
+    /// ⚠️ 从 `cfg` 现算，不缓存：token 是可以换的（重绑 / 手改文件），
+    /// 缓存一份就等于把「换了账号」这件事藏在一个忘刷新的字段里。
+    fn identity(&self) -> Option<String> {
+        self.cfg.bot_id()
+    }
+
     fn status(&mut self) -> AdapterStatus {
         let st = self.st();
         let detail = st.health.detail().to_string();

@@ -91,6 +91,42 @@ impl WeixinConfig {
         self.base_url = b.trim_end_matches('/').to_string();
         self
     }
+
+    /// token 里的 **bot id** —— 这个 adapter 现在代表微信侧的哪个机器人。
+    ///
+    /// 它是 [`MailAdapter::identity`] 的返回值，也是「库里那个游标还能不能用」
+    /// 的唯一判据。
+    ///
+    /// 实测形态（2026-11-29 真 token）：
+    ///
+    /// ```text
+    /// 735a7cad61e3@im.bot:0600005481f7a0b4de7ea2e72c439e202b6c0
+    /// └── bot id ──┘└──────────── 后半段是凭据，不能外传 ────────┘
+    /// ```
+    ///
+    /// **只取 `@` 前那一段**：重扫码换的是整个 token，但 bot id 只在前半段 ——
+    /// 把后半段带进库（`mail_adapter_state.identity`）就等于把凭据存了第二份。
+    pub fn bot_id(&self) -> Option<String> {
+        parse_bot_id(&self.token)
+    }
+}
+
+/// 从 token 里抽出 bot id。解析不出来就是 `None`，**不猜**。
+///
+/// # 为什么宁可 `None` 也不“尽量抽一个”
+///
+/// 这个值拿去做「换了账号吗」的比对。拿一段瞎猜的字符串当身份，
+/// 会把「换了」判成「没换」—— 那比不做这道闸门更糟（至少现在它不声称自己验过了）。
+///
+/// 要求 `@` 后以 `im.bot` 开头：这是实测见过的唯一形态。哪天上游换域名，
+/// 这里会静默退化成「不声明身份」，闸门失效但不会误判。
+pub fn parse_bot_id(token: &str) -> Option<String> {
+    let (id, rest) = token.trim().split_once('@')?;
+    let id = id.trim();
+    if id.is_empty() || !rest.starts_with("im.bot") {
+        return None;
+    }
+    Some(id.to_string())
 }
 
 impl std::fmt::Debug for WeixinConfig {
@@ -177,5 +213,56 @@ mod tests {
     fn scheme_only_is_rejected() {
         assert!(parse_base_url("https://").is_err());
         assert!(parse_base_url("https:///").is_err());
+    }
+
+    /// 实测形态（真 token 前半段，后半段凭据已换成假值）。
+    const REAL_SHAPED: &str = "735a7cad61e3@im.bot:0600005481f7a0b4de7ea2e72c439e202b6c0";
+
+    #[test]
+    fn bot_id_is_taken_from_the_real_shaped_token() {
+        let c = WeixinConfig::new(REAL_SHAPED);
+        assert_eq!(c.bot_id().as_deref(), Some("735a7cad61e3"));
+    }
+
+    #[test]
+    fn bot_id_never_carries_the_credential_half() {
+        // 这个值会落进 `mail_adapter_state.identity`（库里的明文）。
+        // 把它后半段带进去 = 把凭据存了第二份。
+        let id = WeixinConfig::new(REAL_SHAPED).bot_id().unwrap();
+        assert!(
+            !id.contains("0600005481f7a0b4"),
+            "bot id 不能带凭据段：{id}"
+        );
+        assert!(!id.contains('@'), "bot id 不能带 @：{id}");
+    }
+
+    #[test]
+    fn bot_id_is_none_when_the_token_does_not_fit_the_shape() {
+        // 拿瞎抽的值去比「换了账号吗」，会把「换了」判成「没换」——
+        // 那比不做这道闸门更糟。所以解析不出来就必须说不知道。
+        for t in ["", "   ", "nodomain", "@im.bot:abc", "abc@other.bot:x"] {
+            assert_eq!(
+                WeixinConfig::new(t).bot_id(),
+                None,
+                "这个 token 不该抽出身份：{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_id_survives_a_trailing_newline() {
+        // secrets 文件是从磁盘读来的，行尾会带 `\r\n`。
+        let c = WeixinConfig::new(format!("{REAL_SHAPED}\r\n"));
+        assert_eq!(c.bot_id().as_deref(), Some("735a7cad61e3"));
+    }
+
+    #[test]
+    fn the_two_bots_from_todays_drill_are_distinguishable() {
+        // 今天现场的两把 token：旧 78fe8a6aa06e → 新 735a7cad61e3。
+        // 游标作废的全部依据就是这两个值不相等。
+        let old = WeixinConfig::new("78fe8a6aa06e@im.bot:060000af56d7c5b0000000000000000000");
+        let new = WeixinConfig::new(REAL_SHAPED);
+        assert_ne!(old.bot_id(), new.bot_id());
+        assert_eq!(old.bot_id().as_deref(), Some("78fe8a6aa06e"));
     }
 }

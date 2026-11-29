@@ -49,6 +49,8 @@ pub struct FakeAdapter {
     receipts: BTreeMap<String, SendReceipt>,
     /// 每次 poll 收到的游标 —— 用来验「邮局真的把库里的值递进来了」
     poll_calls: Vec<Cursor>,
+    /// 这个 adapter 宣称自己代表的上游账号（`None` = 不声明）
+    identity: Option<String>,
 }
 
 impl Default for FakeAdapter {
@@ -70,7 +72,14 @@ impl FakeAdapter {
             sends: Vec::new(),
             receipts: BTreeMap::new(),
             poll_calls: Vec::new(),
+            identity: None,
         }
+    }
+
+    /// 声称自己代表哪个上游账号。游标身份闸门的用例靠它。
+    pub fn with_identity(mut self, id: impl Into<String>) -> Self {
+        self.identity = Some(id.into());
+        self
     }
 
     /// 换一个通道名（`fake.local` → `weixin.local` 之类）。
@@ -145,6 +154,10 @@ impl FakeAdapter {
 impl MailAdapter for FakeAdapter {
     fn channel(&self) -> Channel {
         self.channel.clone()
+    }
+
+    fn identity(&self) -> Option<String> {
+        self.identity.clone()
     }
 
     fn status(&mut self) -> AdapterStatus {

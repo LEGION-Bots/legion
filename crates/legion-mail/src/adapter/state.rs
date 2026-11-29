@@ -46,6 +46,11 @@ use crate::post::{post, BodyStorage, NewMessage, NewRecipient};
 pub struct CursorState {
     pub channel: String,
     pub cursor: Option<Cursor>,
+    /// 这个游标属于**上游的哪个账号**（`MailAdapter::identity`）。
+    ///
+    /// ⚠️ `None` 是「不知道这个游标是谁留下的」，不是「它不属于任何人」。
+    /// v9 之前的库升上来就是 `None` —— [`poll_into`] 会因此把它当脏的作废一次。
+    pub identity: Option<String>,
     /// 最近一次**尝试**（成功失败都写）—— 用来回答「它到底在试吗」
     pub last_poll_at: Option<String>,
     /// 最近一次**成功**（= 游标推进的时刻）
@@ -60,7 +65,7 @@ impl CursorState {
         let name = channel.as_str().to_string();
         db.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT cursor, last_poll_at, last_ok_at, last_error
+                "SELECT cursor, last_poll_at, last_ok_at, last_error, identity
                    FROM mail_adapter_state WHERE channel = ?1",
             )?;
             let mut rows = stmt.query([name.as_str()])?;
@@ -71,6 +76,7 @@ impl CursorState {
                     last_poll_at: r.get(1)?,
                     last_ok_at: r.get(2)?,
                     last_error: r.get(3)?,
+                    identity: r.get(4)?,
                 }),
                 None => Ok(CursorState {
                     channel: name.clone(),
@@ -78,6 +84,7 @@ impl CursorState {
                     last_poll_at: None,
                     last_ok_at: None,
                     last_error: None,
+                    identity: None,
                 }),
             }
         })
@@ -108,18 +115,51 @@ impl CursorState {
     }
 
     /// 记一次成功并**推进游标** —— 只有 [`poll_into`] 第 ④ 步全过了才该调。
-    fn record_ok(db: &Db, channel: &Channel, at: &str, cursor: &Cursor) -> Result<(), DbError> {
+    ///
+    /// `identity` 顺带记下「这个游标是谁的」。传 `None`（adapter 不声明身份）时
+    /// **保留库里原值**：不能因为一轮没带就把它抹掉，那会让一个已记好的身份
+    /// 隔一轮就失效，闸门反复触发。
+    fn record_ok(
+        db: &Db,
+        channel: &Channel,
+        at: &str,
+        cursor: &Cursor,
+        identity: Option<&str>,
+    ) -> Result<(), DbError> {
         let name = channel.as_str().to_string();
         db.with(|conn| {
             conn.execute(
-                "INSERT INTO mail_adapter_state (channel, cursor, last_poll_at, last_ok_at, last_error)
-                 VALUES (?1, ?2, ?3, ?3, NULL)
+                "INSERT INTO mail_adapter_state (channel, cursor, last_poll_at, last_ok_at, last_error, identity)
+                 VALUES (?1, ?2, ?3, ?3, NULL, ?4)
                  ON CONFLICT(channel) DO UPDATE SET
                      cursor       = excluded.cursor,
                      last_poll_at = excluded.last_poll_at,
                      last_ok_at   = excluded.last_ok_at,
-                     last_error   = NULL",
-                rusqlite::params![name, cursor.as_str(), at],
+                     last_error   = NULL,
+                     identity     = COALESCE(excluded.identity, mail_adapter_state.identity)",
+                rusqlite::params![name, cursor.as_str(), at, identity],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// 把游标作废（置 NULL ⇒ 下一轮从空游标重拉），**不动**别的记账列。
+    ///
+    /// 两个调用方：
+    ///
+    /// 1. [`poll_into`] —— 发现游标属于另一个上游账号时自己调
+    /// 2. 绑定动作（`weixin_cmds`）—— 新凭据落盘之后立刻调，用户不用等下一轮
+    ///
+    /// `identity` 一并清掉：清完的库对下一轮说的是「**不知道**这游标是谁的」，
+    /// 而不是「知道、但它的值是 NULL」—— 后者会让闸门判不出来。
+    pub fn reset_cursor(db: &Db, channel: &Channel) -> Result<(), DbError> {
+        let name = channel.as_str().to_string();
+        db.with(|conn| {
+            conn.execute(
+                "UPDATE mail_adapter_state
+                    SET cursor = NULL, identity = NULL
+                  WHERE channel = ?1",
+                rusqlite::params![name],
             )?;
             Ok(())
         })
@@ -284,7 +324,37 @@ pub fn poll_into(
         what: "db",
         detail: e.to_string(),
     })?;
-    let cursor = before.cursor_or_initial();
+
+    // ②.5 **身份闸门** —— 游标是「某个账号的时间线」上的位置。
+    //
+    // ⚠️ 这一条不是「防手滑」的补充，它是今天真机撞出来的主因（2026-11-29）：
+    //    微信重新扫码会注册一个**新的 bot**（token 里的 bot id 换了），而库里
+    //    留着上一个 bot 的游标。拿旧游标去问新 bot 的结果是：
+    //
+    //        HTTP 200 · ret=0 · errcode 空 · 18 秒正常超时 · 0 条 · last_ok_at 照刷
+    //
+    //    **每一处都说「好着」，只有消息永远不来。** 上游不认识的位置不发错，
+    //    它返回自己记的位置 + 0 条 —— 所以判据只能自己造：这游标是谁的。
+    let identity = adapter.identity();
+    let mut cursor = before.cursor_or_initial();
+    if let Some(who) = identity.as_deref() {
+        // `before.cursor.is_some()` 才需要判：没有游标就没什么可作废的。
+        if before.cursor.is_some() && before.identity.as_deref() != Some(who) {
+            let was = before.identity.as_deref().unwrap_or("(未记录)");
+            tracing::warn!(
+                channel = %channel,
+                was,
+                now = who,
+                "绑定的上游账号变了 —— 旧游标作废，这轮从空游标重拉。\
+                 （上游对陌生游标不报错，只静静返回 0 条；不主动作废就会永久收不到信）"
+            );
+            CursorState::reset_cursor(db, &channel).map_err(|e| PollError::Internal {
+                what: "db",
+                detail: e.to_string(),
+            })?;
+            cursor = Cursor::initial();
+        }
+    }
 
     // ③ 拉
     let batch = match adapter.poll(&cursor) {
@@ -359,13 +429,13 @@ pub fn poll_into(
         }
     }
 
-    // ⑤ **全部落库之后**才推游标
-    CursorState::record_ok(db, &channel, &now, &batch.next_cursor).map_err(|e| {
-        PollError::Internal {
+    // ⑤ **全部落库之后**才推游标（顺带把「这游标是谁的」记下）
+    CursorState::record_ok(db, &channel, &now, &batch.next_cursor, identity.as_deref()).map_err(
+        |e| PollError::Internal {
             what: "db",
             detail: e.to_string(),
-        }
-    })?;
+        },
+    )?;
 
     Ok(PollReport {
         channel: channel.as_str().to_string(),
