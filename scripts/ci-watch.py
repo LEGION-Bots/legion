@@ -64,6 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_HOST = "http://tachikoma-homebase.tailb3b369.ts.net"
+DEFAULT_OWNER = "tachikoma-big-family"
 LEGION_HOME = Path.home() / ".legion"
 NEEDED_TOOLS = ("pull_request_read", "actions_run_read")
 
@@ -400,6 +401,35 @@ def render(snap: Snapshot, verdict: str, who: str, cred_src: str) -> None:
 
 # ---------------------------------------------------------------- 自测
 
+def split_repo_arg(owner: str | None, repo: str) -> tuple[str, str]:
+    """把 `--repo owner/repo` 这种最自然的写法接住 —— 团队工具没资格挑用户的输入格式。
+
+    ⚠️ 这条是本工具上线后第一个真 bug：作者自己写成了
+       `--repo tachikoma-big-family/legion`，结果拼出
+       `tachikoma-big-family/tachikoma-big-family/legion` → ERR_api not found。
+       那种「照直觉用一次就死」的工具，人用一次就绕回去自己写脚本了。
+
+    规则（宁可报错，也不静默改写）：
+      · repo 里没有 `/`            → 原样；owner 缺省填 DEFAULT_OWNER
+      · repo 是 `a/b`              → 拆成 owner=a, repo=b
+      · 同时显式给了 --owner 且与 a 不一致 → 报错（不覆盖别人的显式输入）
+      · 段数不是 2 / 有空段        → 报错
+    """
+    if "/" not in repo:
+        return (owner or DEFAULT_OWNER), repo
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ProbeError(
+            f"ERR_bad_repo: --repo {repo!r} 不是 owner/repo 形状（拆出 {len(parts)} 段）"
+        )
+    r_owner, r_repo = parts
+    if owner is not None and owner != r_owner:
+        raise ProbeError(
+            f"ERR_conflict: --owner {owner!r} 和 --repo {repo!r} 里的 owner {r_owner!r} 打架；只给一个"
+        )
+    return r_owner, r_repo
+
+
 def selftest() -> int:
     """判据自测 —— 不需要网络、不需要凭据。
 
@@ -475,7 +505,25 @@ def selftest() -> int:
         fails += 0 if ok else 1
         print(f"{'✅' if ok else '❌'} {desc}（实际 {got}）")
 
-    total = len(cases) + 4
+    arg_cases = [
+        ("不给 owner、repo 只是名字 ⇒ 填默认 owner", (None, "legion"), (DEFAULT_OWNER, "legion"), None),
+        ("repo 写成 owner/repo ⇒ 拆开（团队工具必须吃这个）", (None, "a/b"), ("a", "b"), None),
+        ("owner 和 repo 前缀一致 ⇒ 不报错", ("a", "a/b"), ("a", "b"), None),
+        ("owner 和 repo 前缀打架 ⇒ 报错，不静默挑一个", ("x", "a/b"), None, "ERR_conflict"),
+        ("段数多于 2 ⇒ 报错", (None, "a/b/c"), None, "ERR_bad_repo"),
+        ("空段 ⇒ 报错", (None, "a/"), None, "ERR_bad_repo"),
+        ("负对照：repo 里带 / 但只有一段内容也不许当合法", (None, "/b"), None, "ERR_bad_repo"),
+    ]
+    for desc, a_in, want, want_err in arg_cases:
+        try:
+            got, err = split_repo_arg(*a_in), None
+        except ProbeError as e:
+            got, err = None, str(e)
+        ok = (want_err in (err or "")) if want_err else (err is None and got == want)
+        fails += 0 if ok else 1
+        print(f"{'✅' if ok else '❌'} {desc}\n     实际 {err or got}")
+
+    total = len(cases) + 4 + len(arg_cases)
     print(f"\n=== {total - fails}/{total} 过 ===")
     return 1 if fails else 0
 
@@ -486,8 +534,9 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--pr", type=int, help="PR 号")
     src.add_argument("--sha", help="commit sha")
     ap.add_argument("--selftest", action="store_true", help="跑判据自测（不需要网络 / 凭据）")
-    ap.add_argument("--owner", default="tachikoma-big-family")
-    ap.add_argument("--repo", default="legion")
+    ap.add_argument("--owner", default=None,
+                    help=f"仓库 owner（默认 {DEFAULT_OWNER}；也可以直接写进 --repo）")
+    ap.add_argument("--repo", default="legion", help="仓库名，或直接写 owner/repo")
     ap.add_argument("--agent", help="用谁的凭据 / gitea-mcp 配置（默认按环境或 cwd 推）")
     ap.add_argument("--oneshot", action="store_true", help="只打一行结论（给 watchdog 用）")
     ap.add_argument("--watch", action="store_true", help="循环等到终态")
@@ -505,6 +554,12 @@ def main(argv: list[str] | None = None) -> int:
         print("ERR_unsupported: --sha 还没实现（先做 --pr）—— 不给它一个假装能用的出口")
         return 2
 
+    try:
+        owner, repo = split_repo_arg(args.owner, args.repo)
+    except ProbeError as e:
+        print(str(e))
+        return 2
+
     def once() -> tuple[int, str]:
         token, cred_src, agent_name = resolve_credential(args.agent)
         exe = resolve_executable(agent_name)
@@ -514,11 +569,11 @@ def main(argv: list[str] | None = None) -> int:
             if missing:
                 raise ProbeError(f"ERR_missing_tools: 缺 {missing}；实有 {len(mcp.tools)} 个")
             who, _is_admin = whoami(mcp)
-            snap = fetch_pr(mcp, args.owner, args.repo, args.pr)
+            snap = fetch_pr(mcp, owner, repo, args.pr)
 
             def job_fetcher(job_id: int) -> dict:
-                return mcp.call("actions_run_read", {"method": "get_job", "owner": args.owner,
-                                                     "repo": args.repo, "job_id": job_id})
+                return mcp.call("actions_run_read", {"method": "get_job", "owner": owner,
+                                                     "repo": repo, "job_id": job_id})
 
             verdict = classify(snap, job_fetcher)
             if args.oneshot:
