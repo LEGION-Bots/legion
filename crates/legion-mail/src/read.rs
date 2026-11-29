@@ -259,6 +259,18 @@ pub enum ReadError {
     NotVisible(String),
     /// `since` 的格式不对 —— 见 [`valid_rfc3339_utc`]
     BadSince(String),
+    /// `undelivered` 的参照时刻 `at` 格式不对。
+    ///
+    /// ⚠️ **不复用 `BadSince`**：错误文案里写着「since 必须是…」，
+    /// 而调用方传的是 `at`。名字和文案对不上，读的人会去改错参数。
+    BadAt(String),
+    /// 库里存了一个解析不了的 `mail_message.created_at`。
+    ///
+    /// ⚠️ **必须报错，不许当成 age=0 跳过。** 一行算不出年龄的 queued 信
+    /// 如果被静默算成「刚发出去」，它就从 `Stuck` 里消失了 ——
+    /// 而它恰恰最可疑（手改库 / 迁移写坏了时间列）。
+    /// 这是「看见 0 和没看见长得一样」那一类里最贵的一格。
+    BadCreatedAt(String),
     /// 库里存了一个解析不了的地址（只可能是手改库或迁移出错）
     BadAddress(String),
     /// 库里存了一个不认识的 `disposition`。
@@ -281,6 +293,17 @@ impl std::fmt::Display for ReadError {
                 f,
                 "since 必须是 YYYY-MM-DDTHH:MM:SSZ（UTC），收到的是 {s:?}；\
                  格式不对会让字符串比较静默给出『全部』或『一条也没有』"
+            ),
+            ReadError::BadAt(s) => write!(
+                f,
+                "投递状态查询的参照时刻 at 必须是 YYYY-MM-DDTHH:MM:SSZ（UTC），收到的是 {s:?}；\
+                 算不出 age 就会把『排太久了』静默成『刚发出去』"
+            ),
+            ReadError::BadCreatedAt(s) => write!(
+                f,
+                "库里有一行 created_at 解析不了：{s:?}；\
+                 ⚠️ 它的年龄算不出来，所以**没把它算进『排太久了』** —— \
+                 这不是『它没问题』，是『这条验不了』。去看库。"
             ),
             ReadError::BadAddress(s) => write!(f, "库里有一个解析不了的地址：{s:?}"),
             ReadError::BadDisposition(s) => write!(
@@ -626,6 +649,163 @@ fn queued_count_conn(c: &Connection, addr: &Address) -> Result<usize, ReadError>
     Ok(n as usize)
 }
 
+// ──────────────── 投递状态总览（#1207） ────────────────
+
+/// 一封「没投出去」的信是**哪种病**。
+///
+/// ⚠️ 这两格是**两种病**，处置方式完全不同：
+///
+/// | kind | 库里长什么样 | 病因 | 该看哪里 |
+/// |---|---|---|---|
+/// | [`Failed`](UndeliveredKind::Failed) | `state='failed'`，`last_error` 有值 | 投过、被拒了 | `last_error` 说为什么 |
+/// | [`Stuck`](UndeliveredKind::Stuck) | `state='queued'`，`attempts` 可能 **0**，`last_error` 可能 **NULL** | **从来没人碰过它** | `last_error` 是空的，因为根本没走到那一步 |
+///
+/// 合成一句「有 N 封没投出去」等于把第二种病藏进第一种里，而第二种最贵：
+/// #1206 实测 `wxid_abc@weixin.local` 落库后跑 5 轮 tick，
+/// 仍是 `queued / attempts=0 / last_error=NULL / next_try_at=NULL` —— 零痕迹。
+/// 它在库里跟「一切正常」长得**一模一样**，区别只在时间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndeliveredKind {
+    /// 投过，失败了（`state = 'failed'`）。
+    Failed,
+    /// 还在排队，但已经排太久了（`state = 'queued'` 且 `age > stuck_secs`）。
+    Stuck,
+}
+
+impl UndeliveredKind {
+    /// 给返回 JSON / 日志用的一行串。**两个值不许混。**
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UndeliveredKind::Failed => "failed",
+            UndeliveredKind::Stuck => "stuck",
+        }
+    }
+}
+
+/// 一封**没投出去**的信 —— 一行 = 一个收件人 × 一封信。
+#[derive(Debug, Clone)]
+pub struct UndeliveredRow {
+    /// 收件人，库里的原文（`Address::key()` 规范化后的串）。
+    ///
+    /// ⚠️ 这里**不** `parse_addr` 成 `Address`：外通道地址（如
+    /// `wxid_*@weixin.local`）恰恰是本查询的重点对象，而让它经过
+    /// 一遍地址解析只会在库里有脏地址时整个查询 `BadAddress` 失败 ——
+    /// 那时你想要的正是看见那个脏地址的原文。
+    pub addr: String,
+    /// 发信人，库里的原文。
+    ///
+    /// ⚠️ **工具层靠它回答「我发的信送到了没有」** —— 那是本功能最原始的
+    /// 需求（`send_msg` 返回「已放进邮局」之后，发件人想知道下文）。
+    /// 没有这一列，工具层只能给「整个邮局的未投递」，那既不是 agent 要的，
+    /// 也没法区分「这是我该管的那封」。
+    pub from_addr: String,
+    pub message_id: String,
+    pub subject: String,
+    pub kind: UndeliveredKind,
+    /// 库里那一列的**原文**，不归一：`"failed"` / `"queued"`
+    pub state: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    /// 从信落库（`mail_message.created_at`）到 `at` 的秒数。
+    /// 可能是负数（`at` 早于落库时刻 —— 测试会造这种数据）。
+    pub age_secs: i64,
+}
+
+/// 「哪些收件人的信还没投出去」—— **只读**：不投递、不重试、不改任何一行。
+///
+/// # 两个参数的用意
+///
+/// - `at`：参照时刻（RFC3339 UTC）。**调用方给**，不是取 `now()` ——
+///   这样判据 4「不靠睡」成立：时钟推进靠造数据。
+/// - `stuck_secs`：多大的「排队年龄」算异常。**只作用于 `queued`**，
+///   不作用于 `failed`（见下面的判据表）。
+///
+/// # 判据（写错了它就是一个「看起来在查其实没查」）
+///
+/// | 行的情况 | 必须 |
+/// |---|---|
+/// | `state='delivered'` | **不出现**（负向，证明它不是「列出所有收件人」）|
+/// | `state='failed'` | 出现，`kind=Failed`，**与 `age` / `stuck_secs` 无关** |
+/// | `state='queued'` 且 `age > stuck_secs` | 出现，`kind=Stuck` —— **不看 `attempts`，不看 `last_error`** |
+/// | `state='queued'` 且 `age <= stuck_secs` | **不出现**（刚发出去的信不该报警）|
+///
+/// ⚠️ 第二行那个「与 `stuck_secs` 无关」很容易写错：把两点写成
+/// `... AND age > stuck_secs`，一封三个月前失败的信就消失了 ——
+/// 而它恰恰**还在欠投**（终态不会自己好）。
+///
+/// ⚠️ 第三行不许写成 `WHERE last_error IS NOT NULL` —— 那会让
+/// `attempts=0 / last_error=NULL` 那一格整格消失，而它是本单存在的理由。
+///
+/// ⚠️ **不加任何域过滤。** 外通道的 stuck 行是本查询最重要的客户，
+/// 加 `addr LIKE '%@legion.local'` 就是把它删掉。
+pub fn undelivered(db: &Db, at: &str, stuck_secs: i64) -> Result<Vec<UndeliveredRow>, ReadError> {
+    if !valid_rfc3339_utc(at) {
+        return Err(ReadError::BadAt(at.to_string()));
+    }
+    let at_secs = parse_rfc3339_secs(at).ok_or_else(|| ReadError::BadAt(at.to_string()))?;
+    db.with(|c| Ok(undelivered_conn(c, at_secs, stuck_secs)))?
+}
+
+fn undelivered_conn(
+    c: &Connection,
+    at_secs: i64,
+    stuck_secs: i64,
+) -> Result<Vec<UndeliveredRow>, ReadError> {
+    // ⚠️ 取值范围**只有两种状态**。`delivered` 不进 SELECT ——
+    //    这是「它不是列出所有收件人」的**结构**保证，不是事后过滤。
+    //
+    // ⚠️⚠️ 没有 `addr LIKE '%@legion.local'`，**故意没有**（见函数文档）。
+    let mut stmt = c.prepare(
+        "SELECT r.addr, r.message_id, m.subject, r.state, r.attempts,\n                r.last_error, m.created_at, m.from_addr\n           FROM mail_recipient r\n           JOIN mail_message   m ON m.id = r.message_id\n          WHERE r.state IN ('failed','queued')\n          ORDER BY m.created_at ASC, r.message_id ASC, r.addr ASC",
+    )?;
+    let iter = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+        ))
+    })?;
+
+    let mut out = Vec::new();
+    for it in iter {
+        let (addr, message_id, subject, state, attempts, last_error, created_at, from_addr) = it?;
+
+        // ⚠️ 算不出年龄 ⇒ **报错**，不当 0 跳过（见 `ReadError::BadCreatedAt`）。
+        let created_secs = parse_rfc3339_secs(&created_at)
+            .ok_or_else(|| ReadError::BadCreatedAt(created_at.clone()))?;
+        let age_secs = at_secs - created_secs;
+
+        // 阈值只判 `queued`（SQL 已保证只有 failed / queued 两种）。
+        let kind = if state == "failed" {
+            // ⭐ 终态：不看 age，也不看 stuck_secs
+            UndeliveredKind::Failed
+        } else if age_secs > stuck_secs {
+            UndeliveredKind::Stuck
+        } else {
+            // 刚发出去、还在正常排队
+            continue;
+        };
+
+        out.push(UndeliveredRow {
+            addr,
+            from_addr,
+            message_id,
+            subject,
+            kind,
+            state,
+            attempts,
+            last_error,
+            age_secs,
+        });
+    }
+    Ok(out)
+}
+
 pub fn pending_at(
     db: &Db,
     addr: &Address,
@@ -769,6 +949,52 @@ pub fn valid_rfc3339_utc(s: &str) -> bool {
         }
     }
     true
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`（UTC）→ epoch 秒。
+///
+/// # 判据：**解出来再拼回去必须是同一串**
+///
+/// 只查「各段是数字」不够 —— `2026-02-30T00:00:00Z` 每段都是数字，
+/// 能算出个值，但那天不存在（会算成 3 月 2 日）。所以最后一步拿
+/// [`crate::id::rfc3339`] 反算比对：只有**往返一致**的串才算解析成功。
+/// 这一条自动盖住所有范围问题（月份 0/13、日 32、时 24、秒 60……），
+/// 不用再写一串手抄的上界。
+///
+/// # ⚠️ 这条自校验的局限（认领）
+///
+/// 它跟 `id::fmt_rfc3339` 共用同一套公历算术 —— **两个实现同时错的时候
+/// 往返仍然一致**。所以测试里另有一条**独立口径**的正对照：
+/// SQLite 的 `strftime('%s', …)` 给同一个答案。
+/// （测量独立 ≠ 发现独立：同一份算法验两遍不算两个证据。）
+pub fn parse_rfc3339_secs(s: &str) -> Option<i64> {
+    if !valid_rfc3339_utc(s) {
+        return None;
+    }
+    // 形状已被 `valid_rfc3339_utc` 卡死（20 字节、分隔符位置固定、
+    // 其余全是 ASCII 数字），所以字节切片一定落在 char 边界上。
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let (hour, min, sec) = (n(11, 13)?, n(14, 16)?, n(17, 19)?);
+
+    // days_from_civil（Howard Hinnant）—— `fmt_rfc3339` 那条的逆运算。
+    // ⚠️ 用 `div_euclid` 跟 `fmt_rfc3339` 保持同一个 floor 除法口径；
+    //    Rust 的 `/` 对负数是向零截断，两处口径一变就回不去了。
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+
+    // ⭐ 往返校验：能算 ≠ 对
+    if crate::id::rfc3339(secs) == s {
+        Some(secs)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

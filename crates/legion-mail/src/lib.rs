@@ -115,8 +115,9 @@ pub use post::{
 };
 pub use pump::{Delivered, Deliverer, Failed, Pump, PumpConfig, TickReport, TICK_SECS};
 pub use read::{
-    inbox, pending, pending_at, read_message, InboxQuery, Mine, PendingItem, ReadError,
-    VisibleAttachment, VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
+    inbox, pending, pending_at, read_message, undelivered, InboxQuery, Mine, PendingItem,
+    ReadError, UndeliveredKind, UndeliveredRow, VisibleAttachment, VisibleMessage,
+    DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
 };
 pub use retention::{BurnReport, RetentionConfig, Sweeper};
 pub use trust::{forget, remember, resolve, resolve_checked, FromTrust, TrustError, CONTACT_TABLE};

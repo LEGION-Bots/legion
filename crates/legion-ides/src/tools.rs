@@ -461,6 +461,14 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     if let Some(tool) = crate::mail_tool::LegionInboxTool::from_scope(&scope) {
         set.add(Arc::new(tool));
     }
+    // ⭐ 投递状态只读口（#1207）—— 「我发出去的信送到了没」。
+    //
+    // ⚠️ 它跟上面两个**不成对**：那两个是「现在」（发 / 收），
+    //    这个是「过去到现在」（我放进去的那些后来怎样了）。
+    //    少装它不会报错，只会让 agent 以为「send_msg 返回成功」就是终态。
+    if let Some(tool) = crate::mail_tool::LegionDeliveryStatusTool::from_scope(&scope) {
+        set.add(Arc::new(tool));
+    }
 
     // ⭐⭐ 记忆三件套（issue #215）—— **接了记忆才装**
     //
