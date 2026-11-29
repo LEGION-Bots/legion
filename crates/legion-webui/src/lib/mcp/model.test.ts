@@ -5,6 +5,12 @@ import type { CostBreakdown } from "./model";
 import {
   ALL_INSTALLS,
   ALL_SOURCES,
+  authExpiryKind,
+  authVsCapabilityNote,
+  canConnect,
+  canDisconnectAuth,
+  canRetryAuth,
+  shouldReconnect,
   groupByOwner,
   breakdownPercent,
   costLevel,
@@ -764,5 +770,213 @@ describe("serverHeadline", () => {
       s({ capability: undefined, tools: [{ name: "a" } as never] })
     );
     expect(h).toEqual({ kind: "tools", count: 1, suspicious: false });
+  });
+});
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * OAuth 授权四态（#1058 阶段 3a-2）
+ *
+ * ## 这一组在钉什么
+ *
+ * 授权在界面上有**两个轴**：`capability`（对方这次给不给工具）和
+ * `auth`（票在我们盘上有没有）。四支后端状态 × 六种 headline 组合起来
+ * 是 24 种，界面最容易犯的错是「拿一个顶替另一个」：
+ *
+ * - 「已连接」被当成「工具能用了」 ⇒ 票过期了人还在一头雾水
+ * - 「0 个工具」被当成「不用登录」 ⇒ 那正是 #1058 的起点
+ *
+ * ⇒ 逻辑全在 `model.ts` 的纯函数里，组件只渲染。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+describe("canConnect —— 「连接」按钮出不出现（判据只有一个来源）", () => {
+  const needsAuth = {
+    fetched: false,
+    needsAuth: true,
+    declaresTools: true,
+    loginEntry: "https://as.example.com/.well-known/oauth-protected-resource",
+    error: "HTTP 401，需要登录",
+  };
+
+  const row = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "s",
+      name: "s",
+      endpoint: "https://x/mcp",
+      enabled: true,
+      status: "ready",
+      tools: [],
+      uiResources: [],
+      cost: null,
+      capability: null,
+      configPresent: true,
+      ...over,
+    }) as never;
+
+  it("要登录 ⇒ 给按钮（这是唯一的入口）", () => {
+    expect(canConnect(row({ capability: needsAuth }))).toBe(true);
+  });
+
+  /*
+   * ⚠️ 这条是负控，也是最重要的那条。
+   *
+   * 「0 个工具」有两个答案：它真没工具 / 它要登录。`fetched: true` +
+   * `tools: []` 是**前者**，绝不能在界面上长出「连接」按钮 ——
+   * 那会让用户对着一个不需要登录的 server 白点一趟。
+   */
+  it("取到了但一个工具都没有 ⇒ 不给按钮（0 个工具 ≠ 要登录）", () => {
+    const cap = {
+      fetched: true,
+      needsAuth: false,
+      declaresTools: false,
+      loginEntry: null,
+      error: null,
+    };
+    expect(canConnect(row({ capability: cap }))).toBe(false);
+  });
+
+  it("人关掉的 / 没起 / 挂了 ⇒ 一律不给按钮", () => {
+    expect(canConnect(row({ enabled: false, capability: needsAuth }))).toBe(false);
+    expect(canConnect(row({ status: "stopped", capability: needsAuth }))).toBe(false);
+    expect(canConnect(row({ status: "failed", capability: needsAuth }))).toBe(false);
+  });
+
+  it("取不到但非登录（超时 / 5xx）⇒ 不给按钮（重登治不了它）", () => {
+    const cap = {
+      fetched: false,
+      needsAuth: false,
+      declaresTools: false,
+      loginEntry: null,
+      error: "超时：等 30s 没回包",
+    };
+    expect(canConnect(row({ capability: cap }))).toBe(false);
+  });
+});
+
+describe("canRetryAuth / canDisconnectAuth —— 按钮只出现在它真能起作用的时候", () => {
+  it("失败但可重试 ⇒ 给「重新授权」", () => {
+    expect(
+      canRetryAuth({ state: "failed", stage: "waiting", message: "人没点完", retryable: true })
+    ).toBe(true);
+  });
+
+  /*
+   * ⚠️ 不可重试时**不给按钮**：再点一百次也是一样的结果。
+   * 给一个注定失败的按钮，比不给更坏 —— 人会以为「是我点得不对」。
+   */
+  it("失败且不可重试（对方文档不对 / 我们内部坏了）⇒ 不给按钮", () => {
+    expect(
+      canRetryAuth({ state: "failed", stage: "discovery", message: "文档不对", retryable: false })
+    ).toBe(false);
+  });
+
+  it("没失败（空 / 在飞 / 已连接）⇒ 不给重试按钮", () => {
+    expect(canRetryAuth(null)).toBe(false);
+    expect(canRetryAuth({ state: "idle" })).toBe(false);
+    expect(canRetryAuth({ state: "starting" })).toBe(false);
+    expect(canRetryAuth({ state: "connected", expiresAt: null })).toBe(false);
+  });
+
+  it("只有 connected 才给「断开」", () => {
+    expect(canDisconnectAuth({ state: "connected", expiresAt: null })).toBe(true);
+    expect(canDisconnectAuth({ state: "idle" })).toBe(false);
+    expect(canDisconnectAuth({ state: "pending", authUrl: "u", expiresInSecs: 9 })).toBe(false);
+    expect(canDisconnectAuth(null)).toBe(false);
+  });
+});
+
+describe("shouldReconnect —— 拿到票之后要不要重连一次", () => {
+  /*
+   * ⚠️ **为什么需要这条**：`store` 里拿到票 ≠ 已经连上的那条连接会换票。
+   * 那条连接的 transport 是**授权前**建的（手里没 token），
+   * 所以工具还是取不到。界面必须在「刚变成 connected」那一次重连，
+   * 否则用户看到的是「已连接」+「取不到工具」—— 两个都对，但合起来像坏了。
+   *
+   * 判据：**边沿触发**（上一次不是 connected，这一次是），不是电平触发 ——
+   * 电平触发会在每秒轮询里反复重连，那是刷屏式的重启。
+   */
+  it("从未连接变成已连接 ⇒ 重连一次", () => {
+    expect(shouldReconnect(null, { state: "connected", expiresAt: null })).toBe(true);
+    expect(shouldReconnect({ state: "idle" }, { state: "connected", expiresAt: null })).toBe(true);
+    expect(
+      shouldReconnect({ state: "pending", authUrl: "u", expiresInSecs: 9 }, { state: "connected", expiresAt: null })
+    ).toBe(true);
+  });
+
+  it("已经是已连接、又读到已连接 ⇒ 不重连（每秒轮询不许刷屏重启）", () => {
+    expect(
+      shouldReconnect({ state: "connected", expiresAt: null }, { state: "connected", expiresAt: 123 })
+    ).toBe(false);
+  });
+
+  it("断开 / 在飞 / 失败 ⇒ 不重连", () => {
+    expect(shouldReconnect({ state: "connected", expiresAt: null }, { state: "idle" })).toBe(false);
+    expect(shouldReconnect(null, { state: "starting" })).toBe(false);
+    expect(shouldReconnect(null, { state: "failed", stage: "bind", message: "x", retryable: true })).toBe(false);
+  });
+});
+
+describe("authExpiryKind —— 票还剩多久（不知道就说不知道）", () => {
+  /*
+   * ⚠️ `expiresAt: null` 是**对方没给 `expires_in`**，不是「永不过期」。
+   * 说成「永久有效」是编事实 —— 最贵的谎。
+   */
+  it("对方没给有效期 ⇒ unknown，不许说成永不过期", () => {
+    expect(authExpiryKind(null, 1000)).toBe("unknown");
+  });
+
+  it("已经过了 ⇒ expired（界面不许只写「已连接」）", () => {
+    expect(authExpiryKind(999, 1000)).toBe("expired");
+    expect(authExpiryKind(1000, 1000)).toBe("expired");
+  });
+
+  it("5 分钟内到期 ⇒ soon", () => {
+    expect(authExpiryKind(1001, 1000)).toBe("soon");
+    expect(authExpiryKind(1299, 1000)).toBe("soon");
+  });
+
+  it("还早 ⇒ ok", () => {
+    expect(authExpiryKind(1300, 1000)).toBe("ok");
+  });
+});
+
+describe("authVsCapabilityNote —— 票有了，对方还认吗", () => {
+  /*
+   * ⚠️ 这是本组最要紧的一条：`connected` **不等于**工具就能用了。
+   *
+   * 真会发生的场景：用户在别处撤了授权、或者票过期了而对方不看 expires_in
+   * ⇒ 我们盘上还有一张票，对方照样 401。界面若只说「已连接」，
+   * 用户找不到任何线索说明为什么工具是空的。
+   */
+  it("票在、对方还是 401 ⇒ expired（必须说出来）", () => {
+    expect(
+      authVsCapabilityNote({ state: "connected", expiresAt: null }, {
+        fetched: false,
+        needsAuth: true,
+        declaresTools: true,
+        loginEntry: "https://as.example.com/prm",
+        error: "HTTP 401",
+      })
+    ).toBe("expired");
+  });
+
+  it("票在、工具也取到了 ⇒ ok", () => {
+    expect(
+      authVsCapabilityNote({ state: "connected", expiresAt: null }, {
+        fetched: true,
+        needsAuth: false,
+        declaresTools: true,
+        loginEntry: null,
+        error: null,
+      })
+    ).toBe("ok");
+  });
+
+  it("没探测过（capability 缺失）⇒ null，不猜", () => {
+    expect(authVsCapabilityNote({ state: "connected", expiresAt: null }, null)).toBe(null);
+    expect(authVsCapabilityNote({ state: "connected", expiresAt: null }, undefined)).toBe(null);
+  });
+
+  it("还没连上 ⇒ null（这时「票在不在」还没意义）", () => {
+    expect(authVsCapabilityNote({ state: "idle" }, { fetched: false, needsAuth: true, declaresTools: true, loginEntry: "x", error: "401" })).toBe(null);
   });
 });

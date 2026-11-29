@@ -9,7 +9,7 @@
  */
 
 import type { HubEntry } from "./hub/types";
-import type { McpCost, McpServerView } from "$lib/ipc/contract";
+import type { McpAuthState, McpCapability, McpCost, McpServerView } from "$lib/ipc/contract";
 
 /* ══════════════════════════════════════════════════════════
    来源筛选
@@ -254,6 +254,146 @@ export function serverHeadline(
     // 「它说自己有工具，却一个都没给」—— 值得说一句可疑，但不能当错误
     suspicious: Boolean(cap?.declaresTools) && s.tools.length === 0,
   };
+}
+
+/* ══════════════════════════════════════════════════════════
+   OAuth 授权（#1058 阶段 3a-2）
+
+   ## 两个轴，不许互相顶替
+
+   | 轴 | 回答 | 住哪 |
+   |---|---|---|
+   | `serverHeadline` | 「工具这次拿得到吗」 | 对方怎么回的 |
+   | 下面这组 | 「票在我们盘上有没有」 | 我们自己的 secrets 目录 |
+
+   「已连接」绝**不等于**「工具能用了」—— 票过期 / 被对方撤了，
+   照样 401。两条都必须显示，见 `authVsCapabilityNote`。
+   ══════════════════════════════════════════════════════════ */
+
+/**
+ * **「连接」按钮出不出现** —— 判据只有一个来源：`serverHeadline()`。
+ *
+ * ## ⚠️ 为什么不用 `authStatus === "idle"`
+ *
+ * `idle` 只回答「现在没人授权过」，**不回答「它要不要登录」**。
+ * 拿它当判据 ⇒ 每个 `stopped` 的 server 都会长出一个「连接」按钮，
+ * 而点击它只会得到一句「这个 server 现在没有登录入口」。
+ *
+ * `needsAuth` 才是「它真的要登录」这个事实（401 + 挑战头探测出来的）。
+ * 而且走同一个函数 ⇒ 徽标说「要登录」而按钮不出现的情况结构上不可能。
+ *
+ * ## ⚠️ 代价：用户得先点「启动」撞上 401，才看得见这个按钮
+ *
+ * 那是真的，也是本阶段有意选的（煊 2026-11-29 拍的 A 方案）。
+ * 另一种写法（只要 `idle` 就给）会让不需要登录的 server 也长出按钮 ——
+ * 那比多一步更坏：人会去点一个永远失败的按钮。
+ */
+export function canConnect(
+  s: Pick<McpServerView, "enabled" | "status" | "tools" | "capability">
+): boolean {
+  return serverHeadline(s).kind === "needsAuth";
+}
+
+/**
+ * **「重新授权」出不出现** —— 只在 `retryable` 时。
+ *
+ * ⚠️ `retryable` 是**后端按阶段算好的**（`Stage::Discovery` / `Internal` ⇒ false），
+ * 界面别自己按 `stage` 推：两个出口早晚会不一致。
+ *
+ * 给一个注定失败的按钮比不给更坏 —— 人会以为「是我点得不对」。
+ */
+export function canRetryAuth(a: McpAuthState | null | undefined): boolean {
+  return a?.state === "failed" && a.retryable === true;
+}
+
+/** **「断开」出不出现** —— 只有真有一张票的时候。 */
+export function canDisconnectAuth(a: McpAuthState | null | undefined): boolean {
+  return a?.state === "connected";
+}
+
+/**
+ * **拿到票之后要不要重连一次**（边沿触发）。
+ *
+ * ## ⚠️ 为什么必须有这条
+ *
+ * 授权成功只是**盘上多了一张票**。此刻那条已经连上的连接，
+ * transport 是**授权前**建的（手里没 token）⇒ 工具照样取不到。
+ * 不重连的话，用户看到的是「已连接」+「取不到工具」——
+ * 两个都对，合起来像坏了。
+ *
+ * ## ⚠️ 为什么是边沿而不是电平
+ *
+ * 界面每秒轮询一次。电平触发（`next === connected` 就重连）
+ * 等于每秒重启一次 server —— 那是刷屏式的重启，比不重连更糟。
+ * 只有「上一次不是 connected、这一次是」那一下才是新拿到票。
+ */
+export function shouldReconnect(
+  prev: McpAuthState | null | undefined,
+  next: McpAuthState | null | undefined
+): boolean {
+  return next?.state === "connected" && prev?.state !== "connected";
+}
+
+/** 票还剩多久 —— 四档，`unknown` 单独一档。 */
+export type AuthExpiryKind = "unknown" | "expired" | "soon" | "ok";
+
+/** 快到期的阈值（5 分钟）。 */
+const AUTH_EXPIRY_SOON_SECS = 300;
+
+/**
+ * 票的有效期离现在多远。
+ *
+ * ## ⚠️ `null` 是 `unknown`，不是「永不过期」
+ *
+ * 那是**对方没给 `expires_in`** —— 我们不知道。说成永不过期是编事实，
+ * 而人会据此放心地把一个会过期的票当永久票用。
+ *
+ * ## ⚠️ `expired` 必须说出来
+ *
+ * 盘上有票、按我们自己记的时间已经过期了 —— 界面不能只写「已连接」。
+ * 用户看到「已连接」而工具是空的，找不到任何线索。
+ *
+ * @param nowSecs 现在（unix 秒）—— **传进来而不是内部读时钟**，否则无法单测
+ */
+export function authExpiryKind(
+  expiresAt: number | null | undefined,
+  nowSecs: number
+): AuthExpiryKind {
+  if (expiresAt === null || expiresAt === undefined) return "unknown";
+  if (expiresAt <= nowSecs) return "expired";
+  if (expiresAt - nowSecs < AUTH_EXPIRY_SOON_SECS) return "soon";
+  return "ok";
+}
+
+/** 「票在、工具在不在」的交叉判定。 */
+export type AuthVsCapability = "expired" | "ok" | null;
+
+/**
+ * **票有了，对方还认吗** —— 两个轴的交叉点。
+ *
+ * | 返回值 | 含义 | 界面该做什么 |
+ * |---|---|---|
+ * | `"expired"` | 盘上有票，但对方仍然 401 | **必须说出来**：票过期或被撤了 |
+ * | `"ok"` | 票在、工具也取到了 | 正常 |
+ * | `null` | 没连上 / 没探测过 / 取不到但不是登录问题 | 不说（那是另一轴的事）|
+ *
+ * ## ⚠️ 为什么 `null` 不等于「正常」
+ *
+ * `capability === null` 是「这次没探测」—— 拿「不知道」冒充「没问题」
+ * 是我们反复踩的那个坑。这里返回 `null` = **这一轴无话可说**，
+ * 界面别拿它当「一切正常」。
+ */
+export function authVsCapabilityNote(
+  auth: McpAuthState | null | undefined,
+  cap: McpCapability | null | undefined
+): AuthVsCapability {
+  if (!auth || auth.state !== "connected") return null;
+  if (!cap) return null;
+  // 票在、对方还是要登录 ⇒ 这张票废了（过期 / 被撤）
+  if (cap.needsAuth) return "expired";
+  if (cap.fetched) return "ok";
+  // 取不到但不是登录问题 —— 那是 capability 那一轴的事，这里不插嘴
+  return null;
 }
 
 export function formatTokens(n: number): string {
