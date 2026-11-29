@@ -222,7 +222,10 @@ pub fn start_mail_pump_with(
 }
 
 /// 分片睡 —— 每 [`SLEEP_SLICE`] 醒来检查一次该不该停。
-fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
+///
+/// ⚠️ `pub(crate)`：`mail_ingress` 也用它。两边各写一份的话，「按停多久真停」
+///    这条纪律就变成两个可以漂的数 —— 而漂了之后没有任何测试会红。
+pub(crate) fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     let mut left = total;
     while !left.is_zero() && !stop.load(Ordering::Relaxed) {
         let chunk = left.min(SLEEP_SLICE);

@@ -2718,6 +2718,7 @@ dependencies = [
  "legion-core",
  "legion-ides",
  "legion-mail",
+ "legion-mail-weixin",
  "serde",
  "serde_json",
  "signal-hook",

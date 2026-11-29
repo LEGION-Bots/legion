@@ -211,6 +211,7 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
          * 泵是【新 turn 的唯一来源】，drain 是【等已有的 turn 结束】。
          * 顺序反了就是「一边等水排空、一边还在放水」（理由见 [`stop_mail_pump`]）。
          */
+        stop_mail_ingress(&handle);
         stop_mail_pump(&handle);
         /*
          * ⭐⭐ **确认了也要留收尾时间**（用户 2026-11-11 重申）
@@ -270,6 +271,31 @@ pub fn stop_mail_pump<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     svc.stop_mail_pump();
+}
+
+/// ⭐⭐ **关更上游的水龙头** —— 停微信入站循环。
+///
+/// ## 为什么它比 `stop_mail_pump` 更早
+///
+/// 入站 → 库 → 泵 → agent。入站是最上游：它落一封，泵才有一封可投。
+/// 先停泵、再停入站的话，中间那个窗口里新落进来的信已经不会被投了
+/// —— 它留在库里等下次启动，这倒不丢；但更坑的是入站线程还在跑，
+/// 而壳已经认为「传呼停了」。
+///
+/// ## ⚠️ 它不会等那一轮 `poll()` 跑完
+///
+/// `IngressHandle::stop()` 只立旗子（理由见 `legion_ides::mail_ingress`
+/// 模块文档：一个长轮询 45 秒，关闭应用不能等）。
+/// 最坏情况线程还活一个周期，不会再拉新的一轮，进程退出时被 OS 收走。
+pub fn stop_mail_ingress<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<AgentState>() else {
+        return;
+    };
+    let Ok(svc) = state.get() else {
+        return;
+    };
+    svc.stop_mail_ingress();
 }
 
 /// ⭐⭐ **关掉所有我们 spawn 的东西** —— 浏览器 + 后台任务。
@@ -504,6 +530,7 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
              *    两条路径的 drain 各写一份，但「关水龙头」这个动作
              *    共用 [`stop_mail_pump`] 一处实现。
              */
+            stop_mail_ingress(&app);
             stop_mail_pump(&app);
             drain_blocking(&app);
             // ⭐ 浏览器在 drain 之后关（理由见 `close_agent_spawned` 的注释）

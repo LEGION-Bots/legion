@@ -470,6 +470,15 @@ pub struct AgentService {
     /// 校验 managed state，而 `Arc<T>` 在它眼里只读到 `Arc` —— 加一个
     /// `Arc<PumpHandle>` 就得往白名单里塞 `Arc`，那等于以后拦不住任何 `Arc<..>`。
     mail_pump: Mutex<Option<legion_ides::mail_pump::PumpHandle>>,
+    /// ⭐ **微信入站循环的把手**（#1195）。
+    ///
+    /// 跟 `mail_pump` 同一条账：存它**不是为了「随时能停」，是为了不被 drop**
+    /// （`IngressHandle` 的 `Drop` 只立旗子，丢返回值 = 下一轮自己退，而表面
+    /// 一切正常）。
+    ///
+    /// 两个把手**不同命**：泵停了 = 信不再被叫醒（可恢复）；入站停了 = 外部来信
+    /// 再也不会进库（丢了就是丢了）—— 所以两个都得存。
+    mail_ingress: Mutex<Option<legion_ides::mail_ingress::IngressHandle>>,
 }
 
 impl AgentService {
@@ -674,6 +683,8 @@ impl AgentService {
         // ⚠️ 先留一份 `Arc`：下面那个 `match` 会把 `chat_log_db` move 走，
         //    而传呼泵要的是**同一个库**（信就存在这里）。
         let mail_db = chat_log_db.clone();
+        // ⚠️ 入站要**另一个**句柄：下面 `match mail_db` 会把上面那个 move 给泵。
+        let ingress_db = mail_db.clone();
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
             None => {
@@ -735,11 +746,37 @@ impl AgentService {
             }
         };
 
+        // ⭐⭐ **微信 iLink 入站**（#1195）—— `poll_into` 的**第一个生产调用点**
+        //
+        // ## 在这之前是什么样子
+        //
+        // 邮局有入海口（`poll_into`）、有冒名闸门、有翻译层，全都有测试 ——
+        // 而 `git grep poll_into crates/legion-mail/src/` 在生产代码里只找到它
+        // 自己的定义。⇒「微信上来一封信」这件事在真环境里一次都没发生过。
+        //
+        // ## 为什么是**另一个线程**
+        //
+        // `poll()` 一轮阻塞到长轮询返回（iLink 实测 18.2 秒，SDK 内层超时
+        // 45 秒）。并进泵的 2 秒节拍 = 每一轮投递被卡 18 秒。
+        // 两个循环、两条线程、两个节拍 —— 判据写在 `mail_ingress` 模块头。
+        //
+        // ⚠️ 必须用**另一个**库句柄：上面那个 `match mail_db` 已经把 `Arc`
+        //    move 给泵了。传错库不报错，只会每 19 秒安静地拉到 0 条
+        //    （信落到泵看不见的那一边）。
+        let mail_ingress = match ingress_db {
+            Some(db) => start_weixin_ingress(db),
+            None => {
+                eprintln!("[legion] 微信入站没起（没有持久化库，信无处可存）");
+                None
+            }
+        };
+
         Ok(Self {
             host,
             doc_presenter: docs,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
+            mail_ingress: Mutex::new(mail_ingress),
         })
     }
 
@@ -761,6 +798,34 @@ impl AgentService {
             //    只往外转 legion-core 的桥），而「泵停了」是正常退出路径，
             //    不是异常证据。真要排「为什么没人被叫醒」，`stop_mail_pump`
             //    是唯一调用点，看调用点就能对上。
+        }
+    }
+
+    /// 停微信入站循环（应用退出时调）。
+    ///
+    /// ## ⚠️ 为什么在 `drain` **之前**停，而且比停泵更早
+    ///
+    /// 入站是**新风信的唯一来源**。不停就 drain 的话：drain 看到「没人忙」
+    /// 放行 → 入站这一轮正好落下一封 → 泵把它投出去 → `exit(0)` 砍断那一轮。
+    /// 跟停泵是同一条「先关水龙头再放水」的理由。
+    ///
+    /// 两个都要停，而且入站先停（它是上游：泵只能投已经有信）。
+    ///
+    /// ## ⚠️ 它**不会等**那一轮长轮询跑完
+    ///
+    /// `IngressHandle::stop()` 只立旗子（理由：`poll()` 可能卡 45 秒，
+    /// 关闭应用不能等那么久），所以最坏情况下线程还活一个 `poll()` 周期——
+    /// 它**不会再拉新的一轮**，进程退出时被 OS 收走。
+    /// 这跟 `stop_mail_pump` 不同（那个 join 一下也就是 100 ms 量级）。
+    ///
+    /// 幂等：停两次不 panic；没起也无害。
+    pub fn stop_mail_ingress(&self) {
+        let taken = {
+            let mut guard = self.mail_ingress.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut handle) = taken {
+            handle.stop();
         }
     }
 
@@ -1967,6 +2032,124 @@ pub struct PresenceView {
 /// 数据根 —— 同 `pref_cmds::data_root`。
 fn pref_data_root() -> std::path::PathBuf {
     legion_core::paths::Roots::detect().data().to_path_buf()
+}
+
+// ─────────────────────── 微信 iLink 入站装配 ───────────────────────
+
+/// 把「哪个伙伴的微信」→ `WeixinAdapter` → 入站循环 串起来。
+///
+/// # 它只做三件事，而且每件失败都说人话
+///
+/// ```text
+/// ① 找主人     扫 profiles/*/secrets/ilink_bot_token，必须**恰好一个**
+/// ② 造 adapter  WeixinConfig（base_url 用默认值）+ WeixinAdapter::new
+/// ③ 递循环      owner 闭包每轮现算一次（org.toml 里的总管会换）
+/// ```
+///
+/// 返 `None` 而不是 `Err`：调用方（`AgentService::new`）只有「起 / 不起」
+/// 两种反应，错误文本就去 `eprintln!` —— 跟传呼泵那边同一个形状。
+///
+/// # ⚠️ 为什么找主人是**扫文件**而不是 `secrets::resolve`
+///
+/// `resolve` 会**兜底到公共层**（`~/.legion/secrets/`）。一旦那份 token
+/// 存在，每个 agent 都会“持有”它 —— 「一个微信只能绑一个伙伴」当场失效，
+/// 而且失效得很安静：11 个房间都能读到同一把钥匙，谁都以为自己是主人。
+///
+/// 所以这里只看**它自己房间里那份文件**。「账号归谁」这个问题的答案就是
+/// 「文件在谁的房间里」—— 等 token 搬到 host 级那天，这个函数的扫法要换，
+/// 而换的时候只有这一处。
+///
+/// # ⚠️ 多个 token ⇒ 不起，不选一个
+///
+/// 静默选第一个 = 后半辈子没人发现自己抢了别人的号。报错里列出名字，
+/// 让用户自己决定删哪个。
+fn start_weixin_ingress(
+    db: Arc<legion_core::db::Db>,
+) -> Option<legion_ides::mail_ingress::IngressHandle> {
+    use legion_core::ProfileStore as _;
+
+    let profiles_root = legion_core::default_profiles_root();
+    let profiles = match FsProfileStore::new(profiles_root.clone()).list() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[legion] 微信入站没起（列不出 profile：{e}）");
+            return None;
+        }
+    };
+
+    // ① 找主人。空文件 = 没登录（而不是“登录了但 token 是空的”）。
+    let mut holders: Vec<(String, String)> = Vec::new();
+    for p in &profiles {
+        let path = p.home.join(legion_mail_weixin::TOKEN_FILE_NAME);
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => {
+                let token = raw.trim();
+                if !token.is_empty() {
+                    holders.push((p.id.clone(), token.to_string()));
+                }
+            }
+            // 「没这个文件」= 这个伙伴没登录微信 —— 正常，不是错误
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                // ⚠️ 读不了 ≠ 没登录。静默跳过的话，一个权限问题会变成
+                //    「微信入站没起来但没人知道为什么」。
+                eprintln!("[legion] 微信入站没起（读 {} 失败：{e}）", path.display());
+                return None;
+            }
+        }
+    }
+
+    let (owner_id, token) = match holders.len() {
+        0 => {
+            eprintln!("[legion] 微信入站没起（还没有任何伙伴登录过微信 —— 扫码登录后重启）");
+            return None;
+        }
+        1 => holders.into_iter().next().expect("len==1"),
+        n => {
+            let names: Vec<&str> = holders.iter().map(|(id, _)| id.as_str()).collect();
+            eprintln!(
+                "[legion] 微信入站没起（{n} 个伙伴都有 iLink token：{} —— 一个微信只能绑一个伙伴，删掉多出来的那些）",
+                names.join("、")
+            );
+            return None;
+        }
+    };
+
+    // ② 造 adapter。`WeixinAdapter::new` 会连网（建自己的 runtime）。
+    let cfg = legion_mail_weixin::WeixinConfig::new(token);
+    let adapter = match legion_mail_weixin::WeixinAdapter::new(cfg) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("[legion] 微信入站没起（造 adapter 失败：{e}）");
+            return None;
+        }
+    };
+
+    // ③ owner —— **每轮现算**。org.toml 里的总管换了之后，下一轮就跟着换。
+    //
+    // ⚠️ 不能用启动时算好的 `Address`：那样「换了总管但信还投给前一个」
+    //    会无声无息地持续到重启，而收件人以为自己在处理新消息。
+    let org_path = legion_core::default_org_toml_path();
+    let roster_root = profiles_root.clone();
+    let owner: legion_ides::mail_ingress::OwnerSource = Arc::new(move || {
+        let roster = FsProfileStore::new(roster_root.clone())
+            .list()
+            .map_err(|e| format!("列不出 profile：{e}"))?;
+        let org = legion_core::fs_org_store::FsOrgStore::new(org_path.clone())
+            .read()
+            .map_err(|e| format!("读 org.toml 失败：{e}"))?;
+        legion_mail::adapter::chief_inbox_owner(&org, |id| roster.iter().any(|p| p.id == id))
+            .map_err(|e| e.to_string())
+    });
+
+    let handle = legion_ides::mail_ingress::start(
+        db,
+        Box::new(adapter),
+        owner,
+        legion_ides::mail_ingress::IngressConfig::default(),
+    );
+    eprintln!("[legion] 微信入站已起（账号：{owner_id} 的 token，收件人每轮按 org.toml 的总管算）");
+    Some(handle)
 }
 
 #[cfg(test)]
