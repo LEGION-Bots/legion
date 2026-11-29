@@ -36,6 +36,11 @@ fn probe_home() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("legion-mail-tool-probe-{}", std::process::id()))
 }
 
+/// 「空房间」夹具的名字 —— 见 [`enroll_fixtures`] 与 `empty_room_counts_as_enrolled`（#1193）。
+///
+/// ⚠️ 它是**常驻夹具**：造一次、永不删。别在哪条测试里给它加 `remove_dir`。
+const EMPTY_ROOM: &str = "empty_room";
+
 /// 让这道测试进程的隔离 profiles 目录里**在册**这几个 agent。
 ///
 /// ## ⚠️ 为什么必须造（而且这不是 fixture 偷懒）
@@ -56,6 +61,10 @@ fn enroll_fixtures() {
         for id in ["xiaoyue", "ade", "er", "shi", "yan", "cet", "hemo", "paxc"] {
             std::fs::create_dir_all(root.join(id)).expect("造 profile 目录");
         }
+        // ⭐ 空房间也是**常驻**的（造一次、永不删）—— 理由见 #1193：
+        // 在这个 binary 里删 profiles 下的条目，就会和别的测试的
+        // `FsProfileStore::list()` 抢同一个目录，撞上就是整份名单读不到。
+        std::fs::create_dir_all(root.join(EMPTY_ROOM)).expect("造空房间");
     });
 }
 
@@ -1256,12 +1265,52 @@ fn from_scope_always_connects_the_local_roster() {
 ///
 /// ⚠️ 这条测试不是在庆祝一个缺陷，是**防止将来有人拿它当存活检查**。
 /// 真要判「人在不在」得去读 `config.toml`，是另一件事。
+///
+/// ## 为什么房间是常驻的，不在这里造删（#1193）
+///
+/// 原来这条测试自己在 `Roots::detect().profiles()` 下 `create_dir_all` → 发信
+/// → `remove_dir`。而**这个 binary 里几乎所有发信测试**都会经过
+/// `default_local_roster()` → `FsProfileStore::list()`（一次 `read_dir` +
+/// 逐条 `DirEntry::metadata()`）读**同一个目录**。
+///
+/// 两边一撞，`list()` 里那行
+/// `entry.metadata().map_err(ProfileError::Entry)?`
+/// 就拿到 ENOENT ⇒ **整份名单 Err** ⇒ `check_local_roster` fail-closed ⇒
+/// 那封信被拒发 ⇒ 正在跑的另一条测试炸在 `call()` 上。失败的是**随机的另一条**
+/// 测试、报错逐字相同 —— macOS 上实测 12 轮红 3 轮（#1193）。
+///
+/// ⇒ 房间改成「造一次、永不删」（在 [`enroll_fixtures`] 里）：**没有任何删除
+/// 窗口**，竞态从根上不存在；而这条测试要验的东西（一个没有 `legion.toml` 的
+/// 空目录算在册）一个字没变。
+///
+/// ⚠️ **别把 `remove_dir` 加回来。** 要清理就清整个临时根（进程退出后系统会清
+/// `temp_dir`），**不许在共享的 `profiles/` 下删条目**。
+///
+/// ⚠️ **Windows 上这条 flaky 结构上不会红**（不是「概率低」）：Windows 的
+/// `DirEntry::metadata()` 是 `Ok(self.data.into())`，拿的是 `FindNextFileW`
+/// 早已返回的缓存，不发 syscall；只有 unix 的 `statx(fd, name)` 才会 ENOENT。
+/// ⇒ 验证这个修复必须在 Linux/macOS 上跑，Windows 全绿什么都证明不了。
 #[tokio::test]
 async fn empty_room_counts_as_enrolled() {
     let me = scope("xiaoyue");
-    // 造一个**空的** profile 目录 —— 没有 config.toml，什么都没有
-    let root = legion_core::paths::Roots::detect().profiles();
-    std::fs::create_dir_all(root.join("empty_room")).expect("造空房间");
+    let room = legion_core::paths::Roots::detect()
+        .profiles()
+        .join(EMPTY_ROOM);
+
+    // 夹具的**前提自检** —— 房间常驻之后，不能再靠「刚建的一定是空的」；
+    // 得显式把「它真的是空的」钉住，否则哪天别人往夹具里塞了东西，
+    // 这条测试会变成「验一个完整 profile」，名字还在骗人。
+    //
+    // ⚠️ 判据用「目录里 0 个条目」而不是「没有 legion.toml」：后者会随
+    // `fs_profile_store.rs` 里那个文件名常量漂移（改名后就成恒真断言）。
+    assert!(room.is_dir(), "夹具没造出空房间：{}", room.display());
+    let entries = std::fs::read_dir(&room).expect("读空房间");
+    assert_eq!(
+        entries.count(),
+        0,
+        "空房间必须真的空（0 个条目）—— 这条测试验的就是「空」也算在册：{}",
+        room.display()
+    );
 
     let out = call(
         &send_tool(&me),
@@ -1278,7 +1327,4 @@ async fn empty_room_counts_as_enrolled() {
         1,
         "闸只判目录在不在 —— 空目录也算在册（这是已知边界，不是 bug）: {out}"
     );
-
-    // 收尾：别把空目录留给别的测试（同一个进程里 Roots 是共享的）
-    let _ = std::fs::remove_dir(root.join("empty_room"));
 }
