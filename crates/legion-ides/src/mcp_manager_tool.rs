@@ -410,10 +410,29 @@ impl LegionMcpTool {
                     // ⚠️ 只标「停用」，**不能**把这个分支整个填上：
                     //    真停用的定义在 `cfg.enabled`，不是「没起」本身。
                     let why = (!cfg.enabled).then(|| disabled_reason(id));
+                    // ⚠️ 没起来 ⇒ `capability` 是 `None`（**没尝试连**），
+                    //    不是「取到了 0 个」—— 那是两件事，见 `Installed::capability`。
                     (0, why, None, None)
                 }
                 // ⭐ **成本也一起报**（#341）：装它的代价，跟「有几个工具」并列
-                McpServerStatus::Ready(cap) => (cap.tools.len(), None, Some(&cap.cost), Some(cap)),
+                //
+                // ⚠️⚠️ **工具面没取到时成本是 `None`（JSON `null`），不是 0**
+                // （#1058，2026-11-29 真机量的）。
+                //
+                // `cap.cost` 是拿 `cap.tools` 算出来的 —— 没取到时它是个**空 vec
+                // 算出来的 0**，而这个 0 在界面上读作「装它不花钱」，真相是
+                // 「不知道它有几个工具、所以不知道要花多少」。
+                //
+                // 这跟 `Stopped` 给 `None` 是同一条口径：「没标注 ≠ 标注为零」。
+                // 2026-11-29 实测：`tools/list` 401 的 server 在 `list` 里报
+                // `{"tools":0,"cost":{"tools_tokens_est":0}}` + `error:null` ——
+                // 三处都像「这 server 什么都没有」，而它其实在等一次登录。
+                McpServerStatus::Ready(cap) => (
+                    cap.tools.len(),
+                    None,
+                    cap.probe.fetched().then_some(&cap.cost),
+                    Some(cap),
+                ),
                 McpServerStatus::Failed { why } => (0, Some(why.clone()), None, None),
             };
             // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
@@ -458,6 +477,30 @@ impl LegionMcpTool {
                 "id": id,
                 "name": cfg.name,
                 "tools": tools,
+                // ⭐⭐ **工具面到底怎么了**（#1058，2026-11-29 补）
+                //
+                // ## 为什么这条漏了
+                //
+                // `install` 的回执和这里报的是**同一个事实**，但各写了一份投影：
+                // 回执那份在 #1180/#1184 修过了（五态 + 登录入口），**工具这条路没人看**。
+                //
+                // 2026-11-29 真机实测（0.5.6 包，假 `tools/list`=401 的 server）：
+                //
+                // ```text
+                // install → needs_auth: true + 登录入口 + 「要你先登录」   ← 对
+                // list    → {"tools":0, "error":null, "cost":{…0…}}      ← 三个谎
+                // ```
+                //
+                // agent 平时不是靠 `install` 知道有这个 server 的 —— 它 `list` 一眼扫过去。
+                // 那一眼里「要登录」和「本来就没工具」**一字不差**。
+                //
+                // ## 只有 `Ready` 才有它
+                //
+                // `null` = **没连接过**（`Stopped` / `Failed`）⇒ 没握手就没探测，
+                // 工具面未知 —— 跟 `cost` / `title` 同一个语义。
+                //
+                // ⚠️ 别用 `tools == 0` 反推工具面：取不到时它也是 0。判就判这里。
+                "capability": cap.map(legion_core::mcp::install::CapabilityOutcome::from_cap),
                 // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
                 "error": why,
                 // ⭐⭐ **server 自己说的「我是干嘛的」**（#315 的剩下那一半）

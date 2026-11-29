@@ -473,3 +473,232 @@ async fn 正常三个工具_install_文案不变() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ═══════════════════════════════════════════════════════════
+// ⭐⭐ `list` —— 同一个事实的**第二个出口**
+// ═══════════════════════════════════════════════════════════
+//
+// 上面那一组守的是 `install` 的回执。但 agent 不是只在「装」的那一刻才知道
+// 有这么个 server —— 更多时候它是 `list` 一眼扫过去。
+//
+// 2026-11-29 实测（真机 0.5.6 包 + 假 OAuth server，同一个 server）：
+//
+// ```text
+// install → needs_auth: true + 登录入口 + 「要你先登录」     ← #1180/#1184 修好的
+// list    → {"tools":0,"error":null,"cost":{"tools_tokens_est":0,…}}
+//            ↑ 没有 needs_auth；cost 是 0 不是 null
+// ```
+//
+// UI 那一路（`view_of`）在 #1184 已经修了同一处，**工具这一路漏了**。
+// 「同一个事实三个出口各写一份投影」就是这个漏法：修了两处，
+// 第三处只是没人去看。
+//
+// ⇒ 这一组的判据全部打在 **`list` 序列化出来的 JSON** 上，不走结构体。
+
+fn find_in<'a>(list: &'a Value, seg: &str, id: &str) -> &'a Value {
+    list[seg]
+        .as_array()
+        .unwrap_or_else(|| panic!("list.{seg} 该是数组：{list}"))
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap_or_else(|| panic!("list.{seg} 里没有 {id}：{list}"))
+}
+
+/// 装一个 server，再 `list` 一次 —— 返回 (install 回执, list 里那一条, 临时家目录)。
+///
+/// 走的是 agent 的真实顺序：先 install，之后每次看都是 list。
+async fn install_then_list(
+    tag: &'static str,
+    face: ToolsFace,
+    declares: Declares,
+    short: &str,
+) -> (Value, Value, std::path::PathBuf) {
+    let (url, _seen) = fake_mcp(tag, face, declares);
+    let (tool, _mgr, home) = probe_tool(tag);
+
+    let mut args = http_transport(&url);
+    args["action"] = json!("install");
+    args["id"] = json!(short);
+    let installed = call(&tool, args).await.expect("装上配置本身是成功的");
+
+    let list = call(&tool, json!({ "action": "list" }))
+        .await
+        .expect("list 该能跑");
+    let full = format!("t1.{short}");
+    let entry = find_in(&list, "mine", &full).clone();
+    (installed, entry, home)
+}
+
+/// ⭐⭐ **要登录的 server，`list` 必须说出来。**
+///
+/// 这是本单的全部目的：`list` 是 agent 最常用的那一眼，它说「0 个工具」时
+/// 人（和 agent）会去查命令、查地址，就是不会想到要登录。
+#[tokio::test]
+async fn list_要登录的_server_必须带_needs_auth() {
+    const PRM: &str = "https://example.test/.well-known/oauth-protected-resource";
+    let (installed, entry, home) = install_then_list(
+        "list-needs-login",
+        ToolsFace::NeedsLogin {
+            prm: PRM.to_string(),
+        },
+        Declares::Tools,
+        "oauthlist",
+    )
+    .await;
+
+    // 前提：install 那一路已经是对的（#1180）。这条绿着而下面红，才是本单的锅。
+    assert_eq!(
+        installed["needs_auth"], true,
+        "前提：install 回执该说要登录：{installed}"
+    );
+
+    // ⚠️ 用 `get(...)` 而不是 `entry["capability"]`：**字段缺失**和**值为 null**
+    //    在 `j["capability"]` 上是同一个 `Null` —— #1184 里就有人写过一条
+    //    「旧实现也绿」的无效断言。缺字段是「这个出口还没修」，值为 null 是
+    //    「没取到握手信息」，两件事。
+    let cap = entry.get("capability").unwrap_or_else(|| {
+        panic!("🐛 list 里没有 capability 字段 —— 这个 server 要登录，list 却说不出：{entry}")
+    });
+    assert_eq!(cap["needsAuth"], true, "🐛 list 没说要登录：{entry}");
+    assert_eq!(
+        cap["fetched"], false,
+        "🐛 工具面没取到，fetched 不能是 true：{entry}"
+    );
+    assert_eq!(
+        cap["loginEntry"], PRM,
+        "🐛 入口没给出来 —— agent 只能自己猜去哪登录：{entry}"
+    );
+    // `tools` 仍是 0（保留它，跟 `Installed::tool_count` 同一口径），
+    // 但**判「怎么回事」要看 `capability`，不是看这个 0**。
+    assert_eq!(entry["tools"], 0, "工具数本身不变：{entry}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐⭐ **取不到工具面时 `cost` 是 `null`，不是 `0`。**
+///
+/// 0 在界面上读作「不花钱」，面在 agent 眼里读作「装它免费」—— 真相是
+/// 「不知道它要花多少钱」。这跟 `Stopped` 给 `None` 是同一条口径。
+#[tokio::test]
+async fn list_取不到工具面时_cost_必须是_null() {
+    const PRM: &str = "https://example.test/.well-known/oauth-protected-resource";
+    let (_installed, entry, home) = install_then_list(
+        "list-cost-null",
+        ToolsFace::NeedsLogin {
+            prm: PRM.to_string(),
+        },
+        Declares::Tools,
+        "oauthcost",
+    )
+    .await;
+
+    let cost = entry.get("cost").unwrap_or_else(|| {
+        panic!("🐛 list 里没有 cost 字段 —— 它该一直在（没有就是 null）：{entry}")
+    });
+    assert!(
+        cost.is_null(),
+        "🐛 取不到工具面，cost 却是 {cost} —— 0 会被读成「不花钱」，真相是「不知道」。\
+         跟 `Stopped` 同一口径：没标注就是 null。整条：{entry}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐ **反向控制 1：真取到了工具 ⇒ `cost` 必须还是个数字。**
+///
+/// 没有这一条，上一条可以被「`cost` 恒 `null`」的实现满足 —— 那会把
+/// 「装它要花多少 context」这个本来就有的信息整个抹掉（#341 的初衷）。
+#[tokio::test]
+async fn list_真取到了工具_cost_仍然是个数字() {
+    let (_installed, entry, home) = install_then_list(
+        "list-cost-real",
+        ToolsFace::Ok(vec!["alpha".into(), "beta".into()]),
+        Declares::Tools,
+        "oauthok",
+    )
+    .await;
+
+    let cap = entry
+        .get("capability")
+        .unwrap_or_else(|| panic!("🐛 取到了工具面也该带 capability（同一套字段）：{entry}"));
+    assert_eq!(cap["fetched"], true, "🐛 这次是真取到了：{entry}");
+    assert_eq!(
+        cap["needsAuth"], false,
+        "🐛 正常 server 不是登录问题：{entry}"
+    );
+
+    let cost = entry.get("cost").expect("取到了就该报成本");
+    assert!(
+        !cost.is_null(),
+        "🐛 取到了工具面，cost 不该是 null —— 这条守的是「别为了修上一条把 cost 恒设成 null」：{entry}"
+    );
+    let tokens = cost["tools_tokens_est"].as_u64().unwrap_or(0);
+    assert!(
+        tokens > 0,
+        "🐛 两个工具的成本估不出 0 token 来 —— cost 是不是没真算：{entry}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐ **反向控制 2：取不到、但不是登录问题 ⇒ 不许说要登录。**
+///
+/// 没有这一条，上面可以靠「只要没取到就说要登录」满足 —— 那会让一个
+/// 501 的 server 把人赶去找一个根本不存在的 token。
+#[tokio::test]
+async fn list_不是登录问题的取不到_不许说要登录() {
+    let (_installed, entry, home) =
+        install_then_list("list-501", ToolsFace::Http501, Declares::Tools, "oauth501").await;
+
+    let cap = entry
+        .get("capability")
+        .unwrap_or_else(|| panic!("🐛 取不到就该带 capability：{entry}"));
+    assert_eq!(cap["fetched"], false, "前提：这次确实没取到：{entry}");
+    assert_eq!(
+        cap["needsAuth"], false,
+        "🐛 501 不是登录问题，报成要登录会让人去找不存在的 token：{entry}"
+    );
+    assert!(
+        cap["error"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "🐛 取不到要说明原因（原样给出，不加工）：{entry}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ⭐ **两个出口说的是同一件事。**
+///
+/// `install` 的回执和 `list` 的一行是同一个事实的两个出口。实现上两边
+/// 都走 `CapabilityOutcome::from_cap`，但这条判的是**行为**：哪天有人在一个
+/// 出口多读一个字段，这里会红。
+#[tokio::test]
+async fn list_和_install_对同一个_server_说的是同一件事() {
+    const PRM: &str = "https://example.test/.well-known/oauth-protected-resource";
+    let (installed, entry, home) = install_then_list(
+        "list-vs-install",
+        ToolsFace::NeedsLogin {
+            prm: PRM.to_string(),
+        },
+        Declares::Tools,
+        "oauthboth",
+    )
+    .await;
+
+    let a = &installed["capability"];
+    let b = entry
+        .get("capability")
+        .unwrap_or_else(|| panic!("🐛 list 那一路还没修：{entry}"));
+    for field in ["fetched", "needsAuth", "declaresTools", "loginEntry"] {
+        assert_eq!(
+            a.get(field),
+            b.get(field),
+            "🐛 两个出口对 `{field}` 说的不一样 —— install 说 {a}，list 说 {b}。\
+             同一个事实两个出口各写一份投影，就会漂。"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
