@@ -766,6 +766,23 @@ fn token_落盘能读回_且权限是_600() {
     };
 
     let path = store::save(&dir, "fakeoauth401", &rec).expect("写失败");
+
+    // ⚠️ 这两行不是凑数 —— 它们是**唯一**让 `path` 在非 unix 平台被用到的地方。
+    //    之前这里只有下面那个 `#[cfg(unix)]` 块用 `path`，于是 Windows 上
+    //    `-D warnings` 直接报 unused variable: path（#1219 的 CI 就是这么红的）。
+    //    修法**不是**加 `_path` 或 `allow(unused)` —— 那样等于把跨平台警告盖掉；
+    //    而是补一条两个平台都成立的判据：`save` 返回的路径必须就是真落盘的那个。
+    assert!(
+        path.exists(),
+        "save 返回的路径必须真的落盘了：{}",
+        path.display()
+    );
+    assert_eq!(
+        path.file_name().and_then(|s| s.to_str()),
+        Some("fakeoauth401"),
+        "落盘文件名就是 server id 本身（`store::path_for` 不做扩展名 —— 我在这里先入为主写过 `.json`，被这条断言抓了）"
+    );
+
     let back = store::load(&dir, "fakeoauth401")
         .expect("读失败")
         .expect("刚写进去却读不到");
