@@ -132,6 +132,47 @@ impl OauthHttp {
         self.parse(url, &text)
     }
 
+    /// `POST url`（**form** body），把状态码和正文**原样**交回。
+    ///
+    /// ## ⚠️ 为什么不在这里判 2xx / 解 JSON
+    ///
+    /// token 端点的失败 body 里有 RFC 6749 §5.2 的 `error` 码，而**那个码就是下一步动作**：
+    ///
+    /// - `invalid_grant` ⇒ 这 credential 没了，**重新授权**；
+    /// - `invalid_request` ⇒ 我们的参数跟它的要求不一致，查参数；
+    /// - `invalid_client` ⇒ client 不被认，重新注册。
+    ///
+    /// 在这一层判 2xx 会把它压成一句「HTTP 400」—— 那正是阶段 0 花一整单
+    /// 修掉的毛病（四种 401 压成一句）换了层皮。
+    ///
+    /// ## ⚠️ 这是全仓唯一一个 form 请求
+    ///
+    /// 发现链（RFC 8414 / 9728）和动态注册（RFC 7591）都是 JSON。
+    /// token 端点按 §4.1.3 规定是 `application/x-www-form-urlencoded` ——
+    /// 拿 JSON 去发最典型的结局是 400 `invalid_request`，而那个文案看起来
+    /// 像「我们的 code 有问题」，于是人往完全错的方向查。
+    pub fn post_form_raw(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, String), OAuthError> {
+        let body = form_body(fields);
+        let mut res = self
+            .agent
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json")
+            .send(body.as_str())
+            .map_err(|e| self.classify(url, e))?;
+
+        let status = res.status().as_u16();
+        let text = res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| self.classify(url, e))?;
+        Ok((status, text))
+    }
+
     fn parse(&self, url: &str, text: &str) -> Result<Value, OAuthError> {
         serde_json::from_str(text).map_err(|e| OAuthError::BadDocument {
             url: url.to_string(),
@@ -162,6 +203,37 @@ impl OauthHttp {
     }
 }
 
+/// 把字段拼成 `application/x-www-form-urlencoded` 的 body。
+///
+/// ⚠️ 跟 `auth_url.rs` 里那个 `form_encode` **不是同一个东西**，别合并：
+/// 那个拼的是**查询串**（空格编成 `%20`），这个拼的是 **body**
+/// （空格编成 `+`）。两种编码各自都是对的，混用会在带空格的 scope 上出错。
+fn form_body(fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", pct_encode(k), pct_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// `application/x-www-form-urlencoded` 的百分号编码。
+///
+/// 保留字照该 type 的定义：字母数字 + `-_.~` 原样，空格编成 `+`，
+/// 其余 `%XX`（大写十六进制）。
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// 截断到 [`DETAIL_LIMIT`] **字节**，并保证切在字符边界上。
 ///
 /// ⚠️ 不能直接 `&s[..200]` —— 对方 body 里有中文时会在字符中间切，
@@ -179,11 +251,33 @@ fn truncate(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate;
+    use super::{form_body, pct_encode, truncate};
 
     #[test]
     fn 短的不动() {
         assert_eq!(truncate("abc"), "abc");
+    }
+
+    /// ⚠️ 这条守的是「body 的编码」而不是「查询串的编码」——
+    ///    `&` / `=` / 空格不编码，body 就被拆错字段（值里的 `=` 会把后半截
+    ///    变成一个不存在的字段名）。这类错在真机上表现为「AS 说参数不对」。
+    #[test]
+    fn form_body_把分隔符和空格都编掉() {
+        assert_eq!(pct_encode("a b"), "a+b");
+        assert_eq!(pct_encode("a&b=c"), "a%26b%3Dc");
+        assert_eq!(pct_encode("https://x/y:1"), "https%3A%2F%2Fx%2Fy%3A1");
+        assert_eq!(pct_encode("读"), "%E8%AF%BB");
+        assert_eq!(
+            form_body(&[("grant_type", "authorization_code")]),
+            "grant_type=authorization_code"
+        );
+        // ⚠️ 这一条守的是**接线**，不是编码器本身。
+        //    （第一版只断 `pct_encode`，于是「form_body 忘了调它」这个变异
+        //      完全测不出来 —— 编码器没坏，是没人用它。）
+        assert_eq!(
+            form_body(&[("redirect_uri", "http://x/a?b=c&d=e f")]),
+            "redirect_uri=http%3A%2F%2Fx%2Fa%3Fb%3Dc%26d%3De+f"
+        );
     }
 
     /// ⚠️ 这条防的是 `&s[..200]` 那个写法：中文 body 会在字符中间切，直接 panic。

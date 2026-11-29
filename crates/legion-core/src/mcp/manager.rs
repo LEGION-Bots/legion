@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::client::McpClient;
-use super::transport::{from_config_with_timeout, STDIO_CALL_TIMEOUT};
+use super::transport::STDIO_CALL_TIMEOUT;
 use crate::domain::agent::WorkbenchMount;
 use crate::domain::mcp::{
     McpError, McpServerConfig, McpServerStatus, ServerCapability, UiResource,
@@ -1130,7 +1130,9 @@ pub fn connect_one_with_budget(
     config: &McpServerConfig,
     stdio_call_timeout: Duration,
 ) -> Result<(McpClient, ServerCapability), McpError> {
-    let transport = from_config_with_timeout(&config.transport, stdio_call_timeout)?;
+    // ⭐ #1058 阶段 2：这一个函数里拿到的是**整个 server 配置**（有 `id` / `owner`），
+    //    所以 OAuth 会话能在这里挂上 —— 不必改任何调用方的签名。
+    let transport = super::transport::from_server_config(config, stdio_call_timeout)?;
     let mut client = McpClient::new(transport);
 
     // ⭐⭐ **握手超时**（2026-11-13 实测撞的，见 [`CONNECT_TIMEOUT_SECS`]）

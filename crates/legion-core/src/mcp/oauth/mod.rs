@@ -39,16 +39,25 @@
 pub mod auth_url;
 pub mod discovery;
 pub mod error;
+pub mod exchange;
+pub mod flow;
 pub mod http;
+pub mod loopback;
 pub mod pkce;
 pub mod registration;
+pub mod session;
+pub mod store;
 
 pub use auth_url::{build, AuthRequest};
 pub use discovery::{discover, AuthServer, DiscoverySource};
 pub use error::OAuthError;
+pub use exchange::{exchange_code, refresh, TokenSet};
+pub use flow::{begin, PendingAuth};
 pub use http::OauthHttp;
+pub use loopback::{Callback, LoopbackListener};
 pub use pkce::Pkce;
 pub use registration::dynamic_register;
+pub use store::TokenRecord;
 
 /// 授权服务器地址允许的形态（判据 J6）。
 ///

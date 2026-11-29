@@ -24,6 +24,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -937,6 +938,13 @@ pub struct HttpTransport {
     /// ⚠️ 留着它是为了**报错时说真话**：测试用 800ms、生产用 120s，
     /// 错误文案里不能永远写 120。
     timeout: Option<Duration>,
+    /// ⭐ OAuth 的活 token（#1058 阶段 2）—— `None` = 这个 server 不走 OAuth。
+    ///
+    /// ⚠️ **不能把 token 拼进 `headers`**：那份是构造时拷的定值，而 OAuth 的
+    /// token 会在**一次连接期间**变（刷新）。拼进去的后果是「刷新成功了，
+    /// 但这条连接还在用旧的那把」—— 日志上写着刷新成功，行为上一直 401。
+    /// ⇒ 存**句柄**，每次发请求现读（[`Self::apply_headers`]）。
+    auth: Option<Arc<crate::mcp::oauth::session::OAuthSession>>,
 }
 
 impl HttpTransport {
@@ -1009,7 +1017,17 @@ impl HttpTransport {
             session: None,
             agent,
             timeout,
+            auth: None,
         }
+    }
+
+    /// 挂上 OAuth 会话（builder）—— 让这条连接能带 Bearer、并在 401 时刷新一次。
+    pub fn with_auth(
+        mut self,
+        auth: Option<Arc<crate::mcp::oauth::session::OAuthSession>>,
+    ) -> Self {
+        self.auth = auth;
+        self
     }
 
     /// 发给 server 的公共头。
@@ -1023,7 +1041,16 @@ impl HttpTransport {
         let mut req = req
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
+        // ⭐ 每次请求**现读** Bearer —— 刷过之后这里立刻拿到新值（见 `auth` 字段的说明）。
+        //    同时挡住一条很隐蔽的错：配置里已经手写了 `Authorization`，这里再叠一个
+        //    ⇒ 两个头。所以手写的那个在下面循环里**跳过**，以后者为准。
+        if let Some(token) = self.auth.as_ref().and_then(|a| a.bearer()) {
+            req = req.header("Authorization", &format!("Bearer {token}"));
+        }
         for (k, v) in &self.headers {
+            if self.auth.is_some() && k.eq_ignore_ascii_case("authorization") {
+                continue;
+            }
             req = req.header(k, v);
         }
         if let Some(s) = &self.session {
@@ -1032,13 +1059,65 @@ impl HttpTransport {
         req
     }
 
+    /// 发一次，**带一层 OAuth 刷新**（#1058 阶段 2）。
+    ///
+    /// # ⚠️ 只重试**一次**，且只认 401
+    ///
+    /// 写成循环的后果很具体：一个总回 401 的 server（token 被吊销、或它压根
+    /// 不认 OAuth）会变成**每次调用都刷一次 token、再 401 一次** ——
+    /// 对授权服务器是一串无效刷新，对我们是从不返回。
+    ///
+    /// ⇒ `retried` 不存在，因为这里**根本不复用这条路**：刷新之后直接调
+    /// [`Self::post_once`]，它再 401 就把那个 401 原样交上去。
+    ///
+    /// # ⚠️ 刷新失败要说清「刷新失败」，不能报回原来那个 401
+    ///
+    /// 两者下一步动作不同：401 ⇒ 重新授权；刷新失败（网络 / AS 挂了）⇒ 等一下再试。
+    /// 报成 401 会让人去重新点登录，而真正的问题是连不上授权服务器。
     fn post(&mut self, body: &Value) -> Result<(Option<String>, String), McpError> {
+        let (code, err) = match self.post_once(body) {
+            Ok(v) => return Ok(v),
+            Err((code, err)) => (code, err),
+        };
+        // ⚠️ **触发条件是「401 且我们手里有授权记录」，不是「错误是 NeedsAuth」**。
+        //
+        //    第一版写成认 `NeedsAuth` 变体，于是漏掉了一整类真 server：
+        //    阶段 0 定的口径是「挑战头没带 `resource_metadata` ⇒ 不算登录挑战」
+        //    （有道理：说「要登录」却拿不出入口，等于把人推去找一个不存在的按钮）。
+        //    但一条 token 过期的 401 完全可能只回 `Bearer error="invalid_token"` ——
+        //    那时我们**本来就知道**自己在走 OAuth 流程、手里有 refresh token，
+        //    却因为它在错误类型上落到了 `Transport` 而不去刷新。
+        //    症状：token 一过期就永远 401，用户被要求「重新登录」。
+        let Some(auth) = self.auth.clone().filter(|_| code == 401) else {
+            return Err(err);
+        };
+
+        match auth.refresh_now() {
+            // 刷新成功 ⇒ 重发**一次**。它再 401 就把那个 401 原样交上去（不再递归）。
+            Ok(()) => self.post_once(body).map_err(|(_, e)| e),
+            Err(e) => Err(McpError::NeedsAuth {
+                resource_metadata: String::new(),
+                detail: format!(
+                    "{err}\n\n（我们手里有授权记录，试着刷新它，但刷新失败了：{e}。\
+                     这是**刷新**这一路的问题，不是「你还没登录」——{}）",
+                    e.advice()
+                ),
+            }),
+        }
+    }
+
+    /// 真发那一次请求（不刷新、不重试）。
+    ///
+    /// 错误额外带上**状态码** —— 因为「要不要刷新」只看 401 这一次判断，
+    /// 而错误类型里「401 但是挑战头没入口」会退化成 `Transport`（不是 `NeedsAuth`）。
+    /// 用类型表达不了「真的是 401」，那就把码带出来。
+    fn post_once(&mut self, body: &Value) -> Result<(Option<String>, String), (u16, McpError)> {
         // ⚠️ `self.agent.post()`，不是 `ureq::post()` —— 后者走全局默认 agent，
         //    配不了 timeout（#812）。
         let req = self.apply_headers(self.agent.post(&self.url));
         let mut res = req
             .send(body.to_string().as_str())
-            .map_err(|e| self.classify(e))?;
+            .map_err(|e| (0, self.classify(e)))?;
 
         // 非 2xx：原来由 `ureq` 抛 `Error::StatusCode(code)`，但那个错误里
         // **没有响应头**，`WWW-Authenticate` 就到不了我们手上（#1058）。
@@ -1054,7 +1133,7 @@ impl HttpTransport {
                 .get("www-authenticate")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            return Err(Self::status_error(code, www.as_deref()));
+            return Err((code, Self::status_error(code, www.as_deref())));
         }
 
         let sid = res
@@ -1065,7 +1144,7 @@ impl HttpTransport {
         let text = res
             .body_mut()
             .read_to_string()
-            .map_err(|e| self.classify(e))?;
+            .map_err(|e| (0, self.classify(e)))?;
         Ok((sid, text))
     }
 
@@ -1306,6 +1385,52 @@ impl Transport for HttpTransport {
 /// 从配置建一条传输。
 pub fn from_config(cfg: &McpTransport) -> Result<Box<dyn Transport>, McpError> {
     from_config_with_timeout(cfg, STDIO_CALL_TIMEOUT)
+}
+
+/// 从一个 **server 配置**建传输 —— 比 [`from_config`] 多一件事：把 OAuth 会话挂上去。
+///
+/// # 为什么需要单独一个函数（而不是给 `from_config` 加参数）
+///
+/// `from_config` 收的是 [`McpTransport`]（"怎么连"），而 OAuth 的 token 归属
+/// 取决于 [`McpServerConfig::id`] 和 `owner` —— 那两个字段在上层。
+/// 硬塞进 `McpTransport` 等于把「这个 server 是谁的」搬进传输层，层次就乱了。
+///
+/// # ⚠️ 凭据文件坏了要**报错**，不能当成「没有 OAuth」
+///
+/// 退化成 `None` 的后果：不带 Bearer ⇒ 401 ⇒ 界面说「要登录」⇒ 用户重新授权，
+/// 而真相（文件被截断 / 权限不对）一次都没说出来。
+pub fn from_server_config(
+    server: &crate::domain::mcp::McpServerConfig,
+    stdio_call_timeout: Duration,
+) -> Result<Box<dyn Transport>, McpError> {
+    from_server_config_with_roots(server, &crate::paths::Roots::detect(), stdio_call_timeout)
+}
+
+/// 同 [`from_server_config`]，但**数据根由外面给**。
+///
+/// ⚠️ 存在的理由跟 `secrets::resolve_with_roots` 一模一样：
+/// **测试不该读用户真实的 `~/.legion`** —— 否则「你机器上有没有那个文件」
+/// 会决定一条判据红不红，而且会往真实目录里写东西。
+pub fn from_server_config_with_roots(
+    server: &crate::domain::mcp::McpServerConfig,
+    roots: &crate::paths::Roots,
+    stdio_call_timeout: Duration,
+) -> Result<Box<dyn Transport>, McpError> {
+    let auth = crate::mcp::oauth::session::OAuthSession::load(roots, server).map_err(|e| {
+        McpError::Transport(format!(
+            "server「{}」的 OAuth 凭据读不出来（{}）：{e}",
+            server.id,
+            e.advice()
+        ))
+    })?;
+
+    match &server.transport {
+        McpTransport::Http { url, headers } => Ok(Box::new(
+            HttpTransport::new(url, headers.clone()).with_auth(auth),
+        )),
+        // 其余传输类型跟 OAuth 无关 —— 原样走老路。
+        other => from_config_with_timeout(other, stdio_call_timeout),
+    }
 }
 
 /// 同 [`from_config`]，但换掉 **stdio 的一次调用预算**（只给测试用）。
