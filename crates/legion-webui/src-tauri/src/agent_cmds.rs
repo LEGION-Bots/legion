@@ -489,6 +489,35 @@ pub struct AgentService {
     /// 不共用的话出站看不见入站攒的 `context_token`（回复裸发），
     /// 幂等记录也各一份（重投会真发第二遍）。
     mail_outbound: Mutex<Option<legion_ides::mail_outbound::OutboundHandle>>,
+    /// ⭐⭐ **微信循环的库句柄**（2026-11-29「绑定后不用重启」）。
+    ///
+    /// ## 为什么它必须住在 `self` 里
+    ///
+    /// 装配这两个循环要一个库句柄，而原来那份 `ingress_db` 在 `new` 里被
+    /// move 掉了。要想**重新**装配一次（`reload_weixin_loops`），就得留一份。
+    ///
+    /// ⚠️ 克隆 `Arc` 不等于「第二个库」—— 底下还是同一个 `Db`。
+    ///    真·第二个库会撞 `Database already open. Cannot acquire lock.`
+    ///    （`new` 头部那段注释说的就是这个）。
+    weixin_db: Option<Arc<legion_core::db::Db>>,
+    /// 切换绑定的门闩 —— 同一时刻只允许一次 reload。
+    ///
+    /// ## ⚠️ 为什么非有不可
+    ///
+    /// reload = 「停两个循环 → join → 重新装配」。没有门闩时两次并发：
+    ///
+    /// ```text
+    /// A: 停 → join 中 ……
+    /// B: take 到 None（A 已经拿走了）→ 起了一套新的
+    /// A: join 完 → 又起一套            ⇒ 两套循环、两个 adapter、一个游标
+    /// ```
+    ///
+    /// 两套循环同时 poll 同一个游标 = **游标被推两次，中间那批信永久丢失**，
+    /// 而日志里两条线各自都是绿的。
+    ///
+    /// 用 `try_lock` 而不是 `lock`：拿不到就直接告诉调用方「正在切换」，
+    /// 让它排队重试 —— 阻塞在这里会让 UI 卡几十秒（`join` 要等一轮长轮询）。
+    weixin_reload: Mutex<()>,
 }
 
 impl AgentService {
@@ -695,6 +724,9 @@ impl AgentService {
         let mail_db = chat_log_db.clone();
         // ⚠️ 入站要**另一个**句柄：下面 `match mail_db` 会把上面那个 move 给泵。
         let ingress_db = mail_db.clone();
+        // ⚠️ 再来一个：`ingress_db` 紧接着会被 move 进 `start_weixin_loops`，
+        //    而「绑定后不用重启」要能**再装配一次** —— 那份得留在 `self` 里。
+        let weixin_db = ingress_db.clone();
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
             None => {
@@ -774,9 +806,16 @@ impl AgentService {
         //    move 给泵了。传错库不报错，只会每 19 秒安静地拉到 0 条
         //    （信落到泵看不见的那一边）。
         let (mail_ingress, mail_outbound) = match ingress_db {
+            // ⚠️ `Ok(None)` 是「没有任何伙伴登录过微信」—— **正常状态**，不是错误。
+            //    和 `Err` 分开是本单的关键：不分开的话，用户点「断开」之后那次
+            //    热重载会报一个臭长的假错误（"还没有任何伙伴登录过微信"）。
             Some(db) => match start_weixin_loops(db) {
-                Some((i, o)) => (Some(i), Some(o)),
-                None => (None, None),
+                Ok(Some((_owner, i, o))) => (Some(i), Some(o)),
+                Ok(None) => (None, None),
+                Err(why) => {
+                    eprintln!("[legion] 微信没起：{why}");
+                    (None, None)
+                }
             },
             None => {
                 eprintln!("[legion] 微信入站没起（没有持久化库，信无处可存）");
@@ -791,6 +830,8 @@ impl AgentService {
             mail_pump: Mutex::new(mail_pump),
             mail_ingress: Mutex::new(mail_ingress),
             mail_outbound: Mutex::new(mail_outbound),
+            weixin_db,
+            weixin_reload: Mutex::new(()),
         })
     }
 
@@ -869,6 +910,130 @@ impl AgentService {
         };
         if let Some(mut handle) = taken {
             handle.stop();
+        }
+    }
+
+    /// ⭐⭐ **换绑之后热生效**（2026-11-29）—— 把旧循环停干净，再装配一套新的。
+    ///
+    /// 返回「现在绑给谁、在跑」：
+    ///
+    /// | 返回 | 含义 |
+    /// |---|---|
+    /// | `Ok(Some(owner))` | 循环已重新起来，来信投给 `owner` |
+    /// | `Ok(None)` | 一个也没绑 —— 循环已停，这是正常状态（用户点了「断开」）|
+    /// | `Err(why)` | 真弄不成（多个 token / 读不了 / adapter 建不起来）|
+    ///
+    /// # ⚠️⚠️ 地基：**先 `join` 再起，不能只 `stop`**
+    ///
+    /// `IngressHandle::stop()` 只立旗子（它里面可能还卡着一轮 18–45 秒的长轮询）。
+    /// 「stop 完立刻 start」看着快，实际是：
+    ///
+    /// ```text
+    /// 旧线程：……还在 poll（拿旧 token）
+    /// 新线程：已经开始 poll（拿新 token）
+    ///        ⇒ 两个 adapter 抢同一个游标；推两次 —— 中间那批信永久丢
+    /// ```
+    ///
+    /// 而丢消息这件事**不会有任何报错**：两条线各自都是绿的。
+    /// 所以我们宁愿多等一轮（就是join 的钱），换「起之前旧的一定死透了」。
+    ///
+    /// # ⚠️ 这是**阻塞**的，最长一个 `poll()` 周期（实测 18 秒，内层超时 45 秒）
+    ///
+    /// **不要在 IPC 命令里直接调**（那会把 tokio worker 摁住）。
+    /// 所有生产调用点都是「后台线程 + 完成后 emit 事件」。
+    ///
+    /// # ⚠️ 不摘域名路由登记（**只限切换期间**）
+    ///
+    /// 切换期间 `register_domain_route("im.wechat", "weixin")` **留着**。
+    /// 理由是它是「这个域名归 weixin 通道」的身份声明，不是「此刻有人能投」的
+    /// 在线状态。摘掉的话，切换那几十秒里 `send_msg` 会直接报「通道没装」——
+    /// 而信其实只是没来得及发。留着的话，信落 `queued`，新循环起来自己发。
+    ///
+    /// ## ⚠️⚠️ 但**最终没人起**时必须摘（2026-11-29 自查补）
+    ///
+    /// 「切换期间留着」和「切换完了没人投还留着」是两件事，后果差很远：
+    ///
+    /// ```text
+    /// 留着但没人投：
+    ///   send_msg → 闸放行 → 落库 queued → 永远没人发
+    ///   （日志一个字都没有 —— 就是 `outbound.rs` 自己属的那一格 #1206）
+    ///
+    /// 摘掉：
+    ///   send_msg → 「通道 "weixin" 没装」—— 立刻就看得见
+    /// ```
+    ///
+    /// 所以下面 `Ok(None)`（一个也没绑）和 `Err`（弄不成）两条路都要
+    /// `unregister_domain_route`。分界线是**「本进程里到底有没有一个 adapter
+    /// 在投这个域名」** —— 没有就得 fail-closed。
+    pub fn reload_weixin_loops(&self) -> Result<Option<String>, String> {
+        // ① 门闩：同时只允许一次。拿不到就说清楚，不阻塞。
+        let _gate = self
+            .weixin_reload
+            .try_lock()
+            .map_err(|_| "微信正在切换绑定，稍等一下再试".to_string())?;
+
+        let Some(db) = self.weixin_db.clone() else {
+            return Err("没有持久化库，微信循环起不来".to_string());
+        };
+
+        // ② 先**全部立旗子**，再**逐个 join**。
+        //
+        // 顺序有讲究：先 stop 两个（两个线程都能尽快看到旗子），
+        // 再 join。反过来的话，等入站 join 完才去叫出站，白等一轮。
+        //
+        // ⚠️ 锁只在 take 那一瞬持有 —— join 可能几十秒，持锁会把
+        //    退出路径的 `stop_mail_ingress` 一起卡住。
+        let (mut ingress, mut outbound) = {
+            let i = self
+                .mail_ingress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let o = self
+                .mail_outbound
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            (i, o)
+        };
+        if let Some(h) = ingress.as_mut() {
+            h.stop();
+        }
+        if let Some(h) = outbound.as_mut() {
+            h.stop();
+        }
+        if let Some(mut h) = ingress {
+            h.join();
+        }
+        if let Some(mut h) = outbound {
+            h.join();
+        }
+
+        // ③ 重新装配。现读盘、现建 adapter —— 拿到的就是刚写下去的那把 token。
+        //
+        // ⚠️ `?` 出去时两个把手已经是 `None` 了，这是对的：失败就该没循环在跑，
+        //    而不是把旧的那个偷偷放回去（旧的那把 token 已经被顶掉了）。
+        //
+        // ⚠️ 但**失败必须连路由登记一起摘** —— 否则就是「闸放行、信落库、
+        //    永远没人发」。见上面那段文档的对照表。
+        let started = match start_weixin_loops(db) {
+            Ok(v) => v,
+            Err(why) => {
+                settle_weixin_route(false);
+                return Err(why);
+            }
+        };
+        match started {
+            Some((owner, i, o)) => {
+                *self.mail_ingress.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
+                *self.mail_outbound.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
+                Ok(Some(owner))
+            }
+            None => {
+                // 「一个也没绑」—— 正常，但**确实没人投这个域名了**。
+                settle_weixin_route(false);
+                Ok(None)
+            }
         }
     }
 
@@ -2090,8 +2255,21 @@ fn pref_data_root() -> std::path::PathBuf {
 /// ④ 起两个循环  share_state() 造第二个门，下面同一份 health/sent/context
 /// ```
 ///
-/// 返 `None` 而不是 `Err`：调用方（`AgentService::new`）只有「起 / 不起」
-/// 两种反应，错误文本就去 `eprintln!` —— 跟传呼泵那边同一个形状。
+/// # 返回值：`Ok(Some)` / `Ok(None)` / `Err` 三态（2026-11-29 改）
+///
+/// | | 含义 |
+/// |---|---|
+/// | `Ok(Some(..))` | 两个循环起来了 |
+/// | `Ok(None)` | **一个也没绑 —— 正常状态**，调用方安静接受 |
+/// | `Err(why)` | 真弄不成（多个 token / 读不了 / adapter 建不起来）|
+///
+/// ⚠️ 「一个也没绑」**绝不能报成 `Err`**：用户点「断开」之后热重载会走到
+///    这里，报成错误的话界面会弹一条看着像出事的红条。分界线是
+///    **「这是不是需要人处理的事」** —— 「没人绑」不需要。
+///
+/// （以前是 `Option`：两种结局描不成三件事，而 `AgentService::new`
+///   当年只需要「起 / 不起」，错误文本走 `eprintln!` 就够。热重载把这个
+///   假设推翻了 —— 现在有调用方能把原因交给用户。）
 ///
 /// # ⚠️ 为什么找主人是**扫文件**而不是 `secrets::resolve`
 ///
@@ -2107,22 +2285,70 @@ fn pref_data_root() -> std::path::PathBuf {
 ///
 /// 静默选第一个 = 后半辈子没人发现自己抢了别人的号。报错里列出名字，
 /// 让用户自己决定删哪个。
+/// 「扫到的 token 名单」→ 「该怎么办」—— 纯函数，为了能测。
+///
+/// 抽出来的理由就是本单引入的三态语义：零个 / 一个 / 多个 三条分支的真机
+/// 入口（`start_weixin_loops`）要读真实 `profiles` 目录、要连网，测不了。
+/// 而判断本身不需要那些 —— 把它留在那里，等于本单最关键的那个分叉没判据。
+fn pick_owner(
+    holders: Vec<(String, String, PathBuf)>,
+) -> Result<Option<(String, String, PathBuf)>, String> {
+    match holders.len() {
+        0 => Ok(None),
+        1 => Ok(holders.into_iter().next()),
+        n => {
+            let names: Vec<&str> = holders.iter().map(|(id, ..)| id.as_str()).collect();
+            Err(format!(
+                "{n} 个伙伴都有 iLink token：{} —— 一个微信只能绑一个伙伴，删掉多出来的那些",
+                names.join("、")
+            ))
+        }
+    }
+}
+
+/// 「本进程里还有没有 adapter 在投 `im.wechat`」→「路由登记该留着还是摘掉」。
+///
+/// 抽出来的理由跟 [`pick_owner`] 是同一个：判据要能测。
+///
+/// # 判据是「有没有人在投」，不是「这个域名归谁」
+///
+/// 登记表读成「`im.wechat` 是 weixin 通道的」，那没人投时也该留着；读成
+/// 「**此刻有一条路能把它发出去**」，那没人投就必须摘。要命的是这两种读法
+/// 在「有 adapter」时表现完全一样，只在没人投时分岔：
+///
+/// ```text
+/// 留着但没人投：
+///   send_msg → 两道闸放行 → 落库 queued → 永远没人发（日志一个字都没有）
+/// 摘掉：
+///   send_msg → 「通道 "weixin" 没装」—— 立刻就看得见
+/// ```
+///
+/// ⇒ fail-closed。让人当场看见报错，好过让人以为发出去了。
+///
+/// ⚠️ **只在「切换结束」时调**，不要在切换中途调 —— 切换那几十秒里信落
+/// `queued` 等新循环起来发，是正常路径，不是「没人投」。
+fn settle_weixin_route(listening: bool) {
+    if !listening {
+        legion_mail::outbound::unregister_domain_route(legion_mail_weixin::UPSTREAM_DOMAIN);
+    }
+}
+
 fn start_weixin_loops(
     db: Arc<legion_core::db::Db>,
-) -> Option<(
-    legion_ides::mail_ingress::IngressHandle,
-    legion_ides::mail_outbound::OutboundHandle,
-)> {
+) -> Result<
+    Option<(
+        String,
+        legion_ides::mail_ingress::IngressHandle,
+        legion_ides::mail_outbound::OutboundHandle,
+    )>,
+    String,
+> {
     use legion_core::ProfileStore as _;
 
     let profiles_root = legion_core::default_profiles_root();
-    let profiles = match FsProfileStore::new(profiles_root.clone()).list() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("[legion] 微信入站没起（列不出 profile：{e}）");
-            return None;
-        }
-    };
+    let profiles = FsProfileStore::new(profiles_root.clone())
+        .list()
+        .map_err(|e| format!("列不出 profile：{e}"))?;
 
     // ① 找主人。空文件 = 没登录（而不是“登录了但 token 是空的”）。
     let mut holders: Vec<(String, String, PathBuf)> = Vec::new();
@@ -2140,26 +2366,13 @@ fn start_weixin_loops(
             Err(e) => {
                 // ⚠️ 读不了 ≠ 没登录。静默跳过的话，一个权限问题会变成
                 //    「微信入站没起来但没人知道为什么」。
-                eprintln!("[legion] 微信入站没起（读 {} 失败：{e}）", path.display());
-                return None;
+                return Err(format!("读 {} 失败：{e}", path.display()));
             }
         }
     }
 
-    let (owner_id, token, owner_home) = match holders.len() {
-        0 => {
-            eprintln!("[legion] 微信入站没起（还没有任何伙伴登录过微信 —— 扫码登录后重启）");
-            return None;
-        }
-        1 => holders.into_iter().next().expect("len==1"),
-        n => {
-            let names: Vec<&str> = holders.iter().map(|(id, ..)| id.as_str()).collect();
-            eprintln!(
-                "[legion] 微信入站没起（{n} 个伙伴都有 iLink token：{} —— 一个微信只能绑一个伙伴，删掉多出来的那些）",
-                names.join("、")
-            );
-            return None;
-        }
+    let Some((owner_id, token, owner_home)) = pick_owner(holders)? else {
+        return Ok(None);
     };
 
     // ①′ 接入点。`config.rs` 自己写着「登录时返回的 `baseurl` 可能不是这个」——
@@ -2202,10 +2415,7 @@ fn start_weixin_loops(
     // ② 造 adapter。`WeixinAdapter::new` 会连网（建自己的 runtime）。
     let adapter = match legion_mail_weixin::WeixinAdapter::new(cfg) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("[legion] 微信入站没起（造 adapter 失败：{e}）");
-            return None;
-        }
+        Err(e) => return Err(format!("造 adapter 失败：{e}")),
     };
 
     // ③ 收件人 = **token 的持有者**（iLink 是 per-agent 的，煊爷 2026-11-29 拍）。
@@ -2285,7 +2495,85 @@ fn start_weixin_loops(
     eprintln!(
         "[legion] 微信已起（账号：{owner_id} 的 token；来信投给 {owner_id}，回信由出站循环发给对方）"
     );
-    Some((ingress, outbound))
+    Ok(Some((owner_id, ingress, outbound)))
+}
+
+/// 微信循环装配的**三态语义**（2026-11-29 · 热重载引入）。
+///
+/// ## 这三条测的是**那条分界线**，不是「函数能不能跑」
+///
+/// ```text
+/// 零个  → Ok(None)  「没人绑」，不需要人管
+/// 一个  → Ok(Some)  正常
+/// 多个  → Err       坏了，要人删
+/// ```
+///
+/// ⚠️ 把「零个」测成 `Err` 是本单最容易犯的错 —— 症状：用户点「断开」之后
+/// 界面弹一条红条，写着「还没有任何伙伴登录过微信」。看着像出事，
+/// 其实他刚刚做的就是那件事。
+#[cfg(test)]
+mod weixin_owner_tests {
+    use super::*;
+
+    /// 登记表是**进程级全局状态**，所以这一条必须在一次运行里把两个方向都跑完
+    /// —— 拆成两条并行测试会互相踩（一条摘掉时另一条正好在断言它还在）。
+    #[test]
+    fn the_route_survives_only_while_someone_listens() {
+        let d = legion_mail_weixin::UPSTREAM_DOMAIN;
+        legion_mail::outbound::register_domain_route(d, legion_mail::Channel::WEIXIN);
+
+        // ① 有 adapter 在投 ⇒ 留着（摘了就是假故障：发得出去的信会报「通道没装」）。
+        settle_weixin_route(true);
+        assert_eq!(
+            legion_mail::outbound::channel_for_domain(d),
+            Some(legion_mail::Channel::WEIXIN.to_string()),
+            "有 adapter 在投时摘掉登记 ⇒ send_msg 报「通道没装」，是假故障"
+        );
+
+        // ② 没人投 ⇒ 必须摘。
+        settle_weixin_route(false);
+        assert_eq!(
+            legion_mail::outbound::channel_for_domain(d),
+            None,
+            "没人投却还登记着 ⇒ 闸放行、信落 queued、永远不发，日志一个字都没有"
+        );
+    }
+
+    fn holder(id: &str) -> (String, String, PathBuf) {
+        (
+            id.to_string(),
+            format!("token-of-{id}"),
+            PathBuf::from(format!("C:/profiles/{id}")),
+        )
+    }
+
+    #[test]
+    fn nobody_bound_is_ok_none_not_an_error() {
+        match pick_owner(vec![]) {
+            Ok(None) => {}
+            Ok(Some((who, ..))) => panic!("空名单不该挑出人，却挑出了 {who}"),
+            Err(why) => panic!("「没人绑」是正常状态，不该报错：{why}"),
+        }
+    }
+
+    #[test]
+    fn exactly_one_is_ok_some_and_carries_its_home() {
+        let got = pick_owner(vec![holder("leevirs")]).expect("一个 token 不该报错");
+        let (who, token, home) = got.expect("一个 token 应该挑出人来");
+        assert_eq!(who, "leevirs");
+        assert_eq!(token, "token-of-leevirs");
+        // home 必须跟着走 —— 装配时要它那里的 `secrets/ilink_base_url`
+        assert_eq!(home, PathBuf::from("C:/profiles/leevirs"));
+    }
+
+    #[test]
+    fn two_is_an_error_that_names_both() {
+        let err = pick_owner(vec![holder("xiaoyue"), holder("leevirs")])
+            .expect_err("多个 token 必须报错，不能静默选一个");
+        assert!(err.contains("xiaoyue"), "报错要点名，实际：{err}");
+        assert!(err.contains("leevirs"), "报错要点名，实际：{err}");
+        assert!(err.contains("2 个"), "报错要说几个，实际：{err}");
+    }
 }
 
 #[cfg(test)]

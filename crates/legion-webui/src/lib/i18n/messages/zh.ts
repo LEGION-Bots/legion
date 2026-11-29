@@ -1249,7 +1249,9 @@ export const zh = {
 
        1. **绑给谁** —— 用户是在「阿德」的页上点的，号就归阿德。
           不说的话他会以为「登了就是我的」，然后发现微信息跑到阿德那去了。
-       2. **要重启** —— 扫码成功那一刻只是文件写好了，跑着的进程不会去读它。
+       2. **什么时候能收** —— 扫完就直接热重载（停旧循环→起新的），
+          但中间要 join 一轮长轮询（最多几十秒），所以得说「在让它生效」。
+          只有热重载**失败**时才退回「重启」那句 —— 不静默退回。
        3. **断开只影响本机** —— 上游那边没变。不说的话他以为「我的微信解绑了」。
     */
     partnersTabDetail: "详情",
@@ -1273,6 +1275,8 @@ export const zh = {
     channelDisconnect: "断开连接",
     channelDisconnectConfirm: "断开之后这台机器就不再收、也不再发这个微信。微信那边不会变。确定吗？",
     channelCustomEndpoint: "（用了自定义接入点）",
+    /** 解绑后的热重载失败 —— 文件没了但旧循环还在跑，必须说出来 */
+    channelApplyFailed: (why: string) => `绑定改动已落盘，但收发循环没切过来：${why}。重启 Legion 一下。`,
 
     /* ── 扫码 dialog ── */
     loginTitle: "扫码登录微信",
@@ -1283,7 +1287,11 @@ export const zh = {
     loginExpired: "二维码过期了。",
     loginExpiredRetry: "换一张",
     loginConfirmed: "登录成功",
-    loginRestartNote: "重启 Legion 之后才生效 —— 现在跑着的还是旧配置。",
+    /** ⚠️ **只在热生效失败时** 才出现 —— 成功那条路径不给用户看到「重启」两个字 */
+    loginRestartNote: "已保存，但没自动生效 —— 重启 Legion 之后才生效。",
+    loginApplying: "在让它生效…（最多几十秒，别关窗口）",
+    loginApplied: "已生效 —— 现在就能收发微信了。",
+    loginApplyFailed: (why: string) => `已保存，但没自动生效：${why}`,
     loginCancel: "取消",
     loginNeedVerifyCode: "微信要求输入数字验证码。这个版本还没做这个输入框。",
     loginAlreadyBound: "这个微信号已经绑在别处了。",

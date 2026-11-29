@@ -23,12 +23,20 @@
 //! （它 `return None`，只 `eprintln!`）。UI 上如果还显示「已连接」，
 //! 那就是「界面说绿、实际全断」，本次接入最难查的形状。
 //!
-//! # ⚠️ 登录成功后**必须重启**才生效
+//! # ⭐ 登录成功后**不用重启**（2026-11-29 热生效）
 //!
-//! `start_weixin_loops` 只在 `AgentService::new` 里装配一次。扫码成功那一刻
-//! 只是文件写好了，**在跑的进程里没有任何东西会去读它**。
-//! 所以 `done` 事件里带 `needsRestart: true`，UI 必须说出来 —— 不说的话
-//! 用户看到「已连接」，然后发微信没反应。
+//! 早期这一层只会两句：写文件 + 回一句 `needsRestart: true`。实事是
+//! `start_weixin_loops` 只在 `AgentService::new` 里装配一次 —— 用户扫完码
+//! 看着界面写「已连接」，发微信没反应，然后要自己去找重启。
+//!
+//! 现在写盘之后直接调 [`crate::agent_cmds::AgentService::reload_weixin_loops`]：
+//! 停旧循环（**join 到底，不是只立旗子**）→ 现读盘装配新的一套。
+//!
+//! ⚠️ **它是阻塞的**（最长一个 `poll()` 周期，iLink 实测 18 秒、内层超时 45 秒），
+//! 所以只能在本模块的**后台线程**里调 —— 见 [`spawn_reload`]。
+//!
+//! 热生效失败时 `done` 事件里仍然是 `needsRestart: true` + 一条 `applyError`：
+//! 把「为什么没热成功」原样交给用户，不静默退回「你去重启吧」。
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -41,6 +49,24 @@ use tauri::{AppHandle, Emitter};
 ///
 /// `:` 分隔是 Tauri 事件名的惯例（跟 `agent:stream` 一致）。
 const EVENT: &str = "weixin:login";
+
+/// 热重载跑完之后发的事件（**不带 `loginId`** —— 解绑也有它）。
+///
+/// ## 为什么不用 `weixin:login` 的某一种 kind
+///
+/// `weixin:login` 的所有事件都必须带 `loginId`（可能同时开着两个会话）。
+/// 而「解绑后的重载」根本不属于任何登录会话 —— 硬塞一个假 `loginId` 进去，
+/// 会让前端那个「只认第一个 id」的匹配逻辑去拿它当自己的事件。
+const APPLIED_EVENT: &str = "weixin:applied";
+
+/// 热重载的结果，只给这个模块内部用。
+#[derive(Debug)]
+enum Applied {
+    /// 现在绑给谁、在跑（`None` = 一个也没绑，循环已停）。
+    Ok(Option<String>),
+    /// 弄不成。文案直接给用户看。
+    Failed(String),
+}
 
 // ─────────────────────── 绑定状态 ───────────────────────
 
@@ -336,14 +362,25 @@ fn run_login(
             legion_mail_weixin::PollOutcome::Confirmed(creds) => {
                 match write_credentials(&home, &creds) {
                     Ok(()) => {
+                        // ⭐ 先告诉前端「在让它生效」—— 热重载要 join 一轮长轮询，
+                        //    最坏几十秒。不说的话，前端会以为扫完就全好了。
+                        send("status", serde_json::json!({ "status": "applying" }));
+
+                        // ⚠️ 已经在 `weixin-login-*` 自己的线程上了，直接阻塞没问题。
+                        let applied = apply_now(&app);
+                        let (needs_restart, apply_error) = match &applied {
+                            Applied::Ok(_) => (false, None),
+                            Applied::Failed(why) => (true, Some(why.clone())),
+                        };
                         send(
                             "done",
                             serde_json::json!({
                                 "agentId": agent_id,
                                 "userId": creds.user_id,
                                 "botId": creds.bot_id,
-                                // ⚠️ 这句话是给用户看的，也是这个流程最容易误解的一格。
-                                "needsRestart": true,
+                                // ⚠️ 只在**热生效失败**时才为 true —— 那时候真的得重启。
+                                "needsRestart": needs_restart,
+                                "applyError": apply_error,
                             }),
                         );
                     }
@@ -401,6 +438,62 @@ fn write_credentials(
     Ok(())
 }
 
+/// 从 `AppHandle` 里取 agent 服务，把微信循环停干净再起一遍。
+///
+/// ⚠️ **阻塞**（最长一个 `poll()` 周期，iLink 实测 18 秒、内层超时 45 秒）。
+/// 只能在后台线程调 —— 见 [`spawn_reload`]。
+fn apply_now(app: &AppHandle) -> Applied {
+    use tauri::Manager as _;
+
+    // ⚠️ 先把 `Arc` 克隆出来再调：`reload_weixin_loops` 会阻塞几十秒，
+    //    不该让 `State` 的借用活那么久。
+    let svc = {
+        let st = app.state::<crate::agent_cmds::AgentState>();
+        match st.inner().get() {
+            Ok(s) => Arc::clone(s),
+            Err(why) => return Applied::Failed(why),
+        }
+    };
+
+    match svc.reload_weixin_loops() {
+        Ok(owner) => Applied::Ok(owner),
+        Err(why) => Applied::Failed(why),
+    }
+}
+
+/// 把「停旧循环 + 起新循环」丢到后台线程，跑完 emit [`APPLIED_EVENT`]。
+///
+/// # ⚠️ 只有**解绑**走这里
+///
+/// | 调用点 | 在什么线程上 | 怎么调它 |
+/// |---|---|---|
+/// | 扫码成功 | `weixin-login-*`（自己起的） | **直接 `apply_now`** —— 它本来就不在主线程，而且结果要写进 `done` 事件 |
+/// | 解绑 | **tokio worker** | 走这里 —— 直接阻塞会几十秒内把同一个 runtime 上别的命令全挂住 |
+///
+/// ⚠️ 扫码那条不能改成走这里：它是“发出去就不管”，拿不到结果；而 `done`
+///    里必须带上「到底生没生效」。
+fn spawn_reload(app: &AppHandle) -> Result<(), String> {
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("weixin-reload".to_string())
+        .spawn(move || {
+            let payload = match apply_now(&app) {
+                Applied::Ok(owner) => serde_json::json!({ "ok": true, "boundTo": owner }),
+                Applied::Failed(why) => serde_json::json!({ "ok": false, "error": why }),
+            };
+            // emit 失败只有一种原因：窗口已经关了。不是静默的理由 ——
+            // 否则「热生效到底成没成」就变成无迹可查。
+            if let Err(e) = app.emit(APPLIED_EVENT, payload) {
+                eprintln!("[weixin] 热重载结果发不出去（窗口关了？）：{e}");
+            }
+        })
+        .map_err(|e| format!("起热重载线程失败：{e}"))
+        // ⚠️ 丢掉的 `JoinHandle` **是故意的**：这是“发出去就不管”的后台任务，
+        //    handler 里要的只是「线程起得来」，不是「等它跑完」。
+        //    （对比：`mail_ingress` 的 handle 必须存 —— 那个 drop 会停循环。）
+        .map(|_| ())
+}
+
 /// 取消一次登录。
 ///
 /// 幂等：不存在的 `loginId` 直接返回成功（用户连点两次关闭不该报错）。
@@ -430,7 +523,7 @@ pub async fn weixin_login_cancel(login_id: String) -> Result<(), String> {
 /// 所以我们能做到的是「本机不再用它」。这句话必须让用户知道 ——
 /// 否则他以为「断开 = 我的微信不再绑在这个软件上」。
 #[tauri::command]
-pub async fn weixin_unbind(agent_id: String) -> Result<(), String> {
+pub async fn weixin_unbind(app: AppHandle, agent_id: String) -> Result<(), String> {
     let root = legion_core::default_profiles_root();
     let profiles = FsProfileStore::new(root)
         .list()
@@ -443,10 +536,18 @@ pub async fn weixin_unbind(agent_id: String) -> Result<(), String> {
 
     let path = home.join(legion_mail_weixin::TOKEN_FILE_NAME);
     match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("删 {} 失败：{e}", path.display())),
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("删 {} 失败：{e}", path.display())),
     }
+
+    // ⭐ **删了文件就热重载**：不重载的话，正在跑的那套循环还拿着刚才那把
+    //    token 在收发 —— 界面上写「已断开」，实际消息还在跑，这是最坏的形状。
+    //
+    // ⚠️ 走后台线程（关 join 几十秒），所以这里是**“已开始”而不是“已生效”**：
+    //    真正的结果走 `weixin:applied` 事件。文件已经删了，UI 现在就能刷到「未绑定」。
+    spawn_reload(&app)?;
+    Ok(())
 }
 
 #[cfg(test)]

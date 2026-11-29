@@ -848,6 +848,8 @@ export const en: Messages = {
     channelDisconnectConfirm:
       "After disconnecting, this machine won't receive or send for this WeChat account anymore. Nothing changes on WeChat's side. Continue?",
     channelCustomEndpoint: "(custom endpoint)",
+    channelApplyFailed: (why: string) =>
+      `The change was saved, but the send/receive loop didn't switch over: ${why}. Restart Legion once.`,
 
     loginTitle: "Scan to sign in to WeChat",
     loginBindNote: (name: string) => `This account will be bound to “${name}” — its messages will only go there.`,
@@ -857,7 +859,11 @@ export const en: Messages = {
     loginExpired: "The QR code expired.",
     loginExpiredRetry: "Get a new one",
     loginConfirmed: "Signed in",
-    loginRestartNote: "Takes effect after restarting Legion — the running process still uses the old config.",
+    /** ⚠️ Only shown when hot-apply **failed** — the success path never says "restart". */
+    loginRestartNote: "Saved, but it didn't take effect automatically — restart Legion to apply it.",
+    loginApplying: "Applying… (up to a minute, don't close the window)",
+    loginApplied: "Live — you can send and receive on WeChat now.",
+    loginApplyFailed: (why: string) => `Saved, but couldn't apply automatically: ${why}`,
     loginCancel: "Cancel",
     loginNeedVerifyCode: "WeChat wants a numeric verification code. This version has no input for it yet.",
     loginAlreadyBound: "This WeChat account is already bound somewhere else.",

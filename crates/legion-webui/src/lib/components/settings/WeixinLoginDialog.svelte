@@ -21,11 +21,18 @@
   不说的话他会以为「登了就是我的」，然后发现消息跑到别的伙伴那去了，
   而这**不会报任何错**。
 
-  # ⚠️ 登录成功 ≠ 生效
+  # ⭐ 登录成功 → **不用重启**（2026-11-29）
 
-  扫码成功那一刻只是 `secrets/ilink_bot_token` 写好了。`start_weixin_loops`
-  只在进程启动时装配一次 ⇒ **跑着的进程里没有任何东西会去读这个文件**。
-  所以 `done` 之后必须让用户看到「重启才生效」，否则他扫完发微信没反应。
+  扫码成功那一刻 `secrets/ilink_bot_token` 写好了，然后后端直接热重载：
+  停旧循环（join 到底）→ 现读盘装配新的。所以 `done` 之后有两种结局：
+
+  | `needsRestart` | 界面 |
+  |---|---|
+  | `false` | 「已生效 —— 现在就能收发微信了」 |
+  | `true` | 「已保存，但没自动生效 —— 重启才生效」+ `applyError` 原话 |
+
+  ⚠️ **两种都要说**：只写「登录成功」然后静默不生效，就是本单要修的那个 bug；
+     只写「已生效」而不告诉失败的真相，就是另一种静默。
 -->
 <script lang="ts">
   import { onDestroy } from "svelte";
@@ -58,7 +65,9 @@
     | "starting" // 正在要二维码
     | "qr" // 有二维码，等人扫
     | "scanned" // 扫了，等他点确认
-    | "confirmed" // 成了，token 已落盘
+    | "applying" // 凭据已落盘，正在停旧循环 + 起新的（最长几十秒）
+    | "applied" // 热生效成功 —— 现在真能收发了
+    | "confirmed" // 落盘了，但热生效失败 ⇒ 得重启
     | "expired"
     | "needVerifyCode"
     | "alreadyBound"
@@ -67,6 +76,8 @@
   let phase = $state<Phase>("starting");
   let qrDataUrl = $state<string | null>(null);
   let errorText = $state<string | null>(null);
+  /** 热生效失败的原因（只有 `confirmed` 那一格用）。 */
+  let applyError = $state<string | null>(null);
   /** 会话 id。⚠️ 收到第一条事件才认下来 —— 见下面 `start()` 的注释。 */
   let loginId: string | null = null;
   let unlisten: (() => void) | null = null;
@@ -88,6 +99,7 @@
     phase = "starting";
     qrDataUrl = null;
     errorText = null;
+    applyError = null;
     loginId = null;
   }
 
@@ -130,6 +142,9 @@
             case "scaned":
               phase = "scanned";
               break;
+            case "applying":
+              phase = "applying";
+              break;
             case "expired":
               phase = "expired";
               break;
@@ -145,10 +160,18 @@
               break;
           }
           break;
-        case "done":
-          phase = "confirmed";
+        case "done": {
+          const d = payload as { needsRestart?: boolean; applyError?: string | null };
+          if (d.needsRestart) {
+            // 落盘了，但热生效失败 —— 那句「重启」现在才是真的
+            phase = "confirmed";
+            applyError = d.applyError ?? null;
+          } else {
+            phase = "applied";
+          }
           onDone?.();
           break;
+        }
         case "error":
           phase = "error";
           errorText = p.message ?? t().settings.loginQrFailed;
@@ -207,8 +230,13 @@
         return t().settings.loginWaiting;
       case "scanned":
         return t().settings.loginScanned;
+      case "applying":
+        return t().settings.loginApplying;
+      case "applied":
+        return t().settings.loginApplied;
       case "confirmed":
-        return t().settings.loginConfirmed;
+        // 落盘了，但热生效失败 —— 原因优先于笼统的「重启吧」
+        return applyError ? t().settings.loginApplyFailed(applyError) : t().settings.loginRestartNote;
       case "expired":
         return t().settings.loginExpired;
       case "needVerifyCode":
@@ -246,17 +274,34 @@
         <span class="text-muted-foreground text-[12.5px]">{t().settings.loginScanHint}</span>
       {/if}
 
-      {#if phase === "confirmed"}
+      {#if phase === "applied"}
         <div
           class="flex w-full flex-col gap-1 rounded-lg bg-emerald-500/10 px-3 py-2.5"
-          data-testid="weixin-login-done"
+          data-testid="weixin-login-applied"
         >
           <span class="text-[13px] font-medium text-emerald-600 dark:text-emerald-400">
             {t().settings.loginConfirmed}
           </span>
-          <!-- ⚠️ 这一句是这个对话框最重要的一句，别省 -->
+          <!-- ⚠️ 这是常态路径 —— 不出现「重启」两个字 -->
           <span class="text-muted-foreground text-[12px] leading-relaxed">
-            {t().settings.loginRestartNote}
+            {t().settings.loginApplied}
+          </span>
+        </div>
+      {/if}
+
+      {#if phase === "confirmed"}
+        <div
+          class="flex w-full flex-col gap-1 rounded-lg bg-amber-500/10 px-3 py-2.5"
+          data-testid="weixin-login-done"
+        >
+          <span class="text-[13px] font-medium text-amber-600 dark:text-amber-400">
+            {t().settings.loginConfirmed}
+          </span>
+          <!-- ⚠️ 只有热生效真的失败时才走到这里，而且把原因一并给出来 -->
+          <span class="text-muted-foreground text-[12px] leading-relaxed">
+            {applyError
+              ? t().settings.loginApplyFailed(applyError)
+              : t().settings.loginRestartNote}
           </span>
         </div>
       {/if}

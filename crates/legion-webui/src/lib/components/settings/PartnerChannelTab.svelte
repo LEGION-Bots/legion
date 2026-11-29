@@ -45,6 +45,14 @@
   let error = $state<string | null>(null);
   let loginOpen = $state(false);
   let disconnecting = $state(false);
+  /**
+   * 热重载（停旧循环 + 起新的）失败的原因。
+   *
+   * ⚠️ 为什么这里也要管：解绑后重载失败 = **文件没了但旧循环还活着**，
+   *    正在拿着那把 token 收发 —— 界面上写「未连接」，微信息还在跑。
+   *    这是「说了假话」，必须显式报出来。
+   */
+  let applyError = $state<string | null>(null);
 
   /** 绑着的那个伙伴的显示名。查不到就用 id（`owner` 是 id）。 */
   let ownerLabel = $derived(bind?.owner ?? "");
@@ -65,6 +73,28 @@
     void refresh();
   });
 
+  // 后端把新旧循环切完之后会发这个 —— 不管成没成都重查一次。
+  //
+  // ⚠️ `alive` 标志不是装饰：`ipc.listen` 是异步的，设好之前组件可能已经销毁，
+  //    那样监听器会挂到后面的实例上（一个永远不会被摘的泄漏）。
+  $effect(() => {
+    let stop: (() => void) | null = null;
+    let alive = true;
+    void (async () => {
+      const un = await ipc.listen("weixin:applied", (payload: unknown) => {
+        const p = payload as { ok?: boolean; error?: string };
+        applyError = p?.ok ? null : (p?.error ?? null);
+        void refresh();
+      });
+      if (!alive) un();
+      else stop = un;
+    })();
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  });
+
   async function disconnect() {
     if (!confirm(t().settings.channelDisconnectConfirm)) return;
     disconnecting = true;
@@ -81,6 +111,15 @@
 
 <div class="flex flex-col gap-3" data-testid="channel-tab">
   <!-- ⚠️ 坏状态顶到最上面：多个 token 时微信**一条都不通** -->
+  {#if applyError}
+    <div
+      class="border-destructive/40 bg-destructive/5 rounded-lg border px-3 py-2.5 text-[12.5px] leading-relaxed"
+      data-testid="channel-apply-error"
+    >
+      {t().settings.channelApplyFailed(applyError)}
+    </div>
+  {/if}
+
   {#if bind && bind.conflicts.length > 0}
     <div
       class="border-destructive/40 bg-destructive/5 flex flex-col gap-1 rounded-lg border px-3 py-2.5"
@@ -103,8 +142,7 @@
       <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" onclick={() => void refresh()}>
         {t().settings.channelRetry}
       </Button>
-    </div>
-  {:else if bind === undefined}
+    </div>  {:else if bind === undefined}
     <!-- 加载中：什么都不画（画「未连接」会让用户误点） -->
     <div class="text-muted-foreground text-[12.5px]">{t().settings.partnersLoading}</div>
   {:else if bind}

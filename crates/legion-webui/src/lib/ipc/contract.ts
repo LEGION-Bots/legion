@@ -3794,7 +3794,21 @@ export type WeixinLoginEvent =
   | {
       loginId: string;
       kind: "status";
-      status: "wait" | "scaned" | "expired" | "bindedRedirect" | "needVerifyCode" | "unknown";
+      /**
+       * ⚠️ `applying` = 扫码已经成了、凭据已经落盘，**正在把它跑起来**。
+       *
+       * 为什么单独一个状态：热生效要先把旧循环 `join` 到底（可能还卡在
+       * 一轮 18–45 秒的长轮询上）再起新的。不说的话，用户会看着「登录成功」
+       * 发呆十几秒，以为卡死了。
+       */
+      status:
+        | "wait"
+        | "scaned"
+        | "expired"
+        | "bindedRedirect"
+        | "needVerifyCode"
+        | "applying"
+        | "unknown";
       /** `status=unknown` 时上游给的原串 —— 不认识也要能看见。 */
       raw?: string;
     }
@@ -3805,8 +3819,17 @@ export type WeixinLoginEvent =
       /** 这个微信的 `ilink_user_id` = 以后来信的 `from_user_id`（**大小写敏感**）。 */
       userId: string | null;
       botId: string | null;
-      /** ⚠️ 恒为 `true` —— 装配只在进程启动时做一次。保留这个字段是为了让 UI **被迫**处理它。 */
+      /**
+       * ⚠️ **只在热生效失败时才为 `true`**（2026-11-29 改）。
+       *
+       * 以前这里恒为 `true`（装配只在进程启动时做一次），UI 就永远要写
+       * 「重启才生效」。现在扫完直接热重载 —— 成功的话那句白字根本不该出现。
+       *
+       * 失败时把 `applyError` 一起显示，不静默退回「你去重启吧」。
+       */
       needsRestart: boolean;
+      /** `needsRestart` 为 `true` 时，为什么没热成功。 */
+      applyError?: string | null;
     }
   | { loginId: string; kind: "error"; message: string }
   | { loginId: string; kind: "cancelled" };
@@ -3932,6 +3955,29 @@ export interface Events {
    *    `WeixinLoginDialog.svelte` 里 `start()` 的注释。
    */
   "weixin:login": WeixinLoginEvent;
+
+  /**
+   * 微信绑定的热重载跑完了（**不带 `loginId`** —— 解绑也有它）。
+   *
+   * ## 为什么不是 `weixin:login` 的某一种 kind
+   *
+   * `weixin:login` 的所有事件都必须带 `loginId`（可能同时开着两个会话）。
+   * 而「解绑后的重载」根本不属于任何登录会话。
+   *
+   * ## 两个调用点
+   *
+   * | 什么时候 | 收到 `ok: true` 意味着 |
+   * |---|---|
+   * | 扫码成功（`apply_now` 同步做，结果也在 `done` 里）| 这时 `done` 已经先到了，这个事件是冗余的 |
+   * | 解绑（`spawn_reload` 异步）| 旧循环真的停了，界面可以放心报「已断开」|
+   */
+  "weixin:applied": {
+    ok: boolean;
+    /** `ok` 时：现在绑给谁（`null` = 一个也没绑，循环已停）。 */
+    boundTo?: string | null;
+    /** `ok: false` 时：为什么没弄成。直接给用户看。 */
+    error?: string;
+  };
 }
 
 /**
