@@ -105,6 +105,28 @@ impl Ask {
 /// 下面那个 `match` 不写 `_`，加一类编译器就报错。
 /// 代数闭合由「每个 item 恰好落一个桶」这个**构造**保证 ——
 /// 没有减法，也就没有「减出来的穷尽性」可以骗自己。
+///
+/// # 那条「三桶之和 == items.len()」的断言守什么、不守什么（#1244）
+///
+/// ⚠️ 它**不是**穷尽性的判据。`match` 穷尽 ⇒ 每个 item 恰好 +1 到一个桶
+/// ⇒ 三桶和**构造上恒等** `items.len()`，跟分类对不对无关。
+/// 它能红的条件很窄，只有这一种：
+///
+///   谁给 `match` 加了 `_` 臂、且那个臂不计数 —— 部分 item 没进桶 → 和 < len。
+///
+/// 想加第四类：**先被 E0004 拦，跑不到那条断言**（`_` 还不存在的时候）。
+/// 所以顺序是：`E0004` 是第一道门，三桶和是第二道 —— 只在第一道
+/// 被人为拆掉之后才起作用。**别把第二道当主判据。**
+/// 真正守「分类对不对」的是 `every_item_lands_in_exactly_one_bucket` 里
+/// 那句 `(2, 2, 1)`：分类改坏了，它红；三桶和照样绿。
+///
+/// # 实测（2026-11-29，两轮成对，`tools/mutate.ps1`）
+///
+/// · 只给 `match` 加 `_ => {}`（三臂仍在，`_` 不可达）→ 16 passed，**绿**
+/// · 加第四变体 + `of()` 返回它 + `_` 接住不计数 → **红**在下面那条 `assert_eq!`
+///   （`render.rs:410` `asks=2 undeclared=0 declined=1 total=5`）
+///
+/// 绿/红两边都验过，才能说「它只在后面那个组合下才会红」。
 fn count_asks(pack: &DeliveryPack) -> (usize, usize, usize) {
     let (mut asked, mut undeclared, mut declined) = (0usize, 0usize, 0usize);
     for item in &pack.items {
@@ -388,12 +410,16 @@ mod tests {
             asking("ade@legion.local", "e", "m_5"),
         ]);
         let (asks, undeclared, declined) = count_asks(&p);
+        // ⚠️ 这条守的是「遍历没漏 item」，**不是**「分类对不对」：
+        //    `match` 穷尽 ⇒ 每个 item 恰好 +1 → 三桶和构造上恒等于 len，
+        //    分类改坏了它照样绿。它只在「加了 `_` 臂且那个臂不计数」时才红。
         assert_eq!(
             asks + undeclared + declined,
             p.len(),
             "有信没落进任何一个桶：asks={asks} undeclared={undeclared} declined={declined} total={}",
             p.len()
         );
+        // ⭐ 分类的判据在这一句：改坏分类它红，上面那条不会。
         assert_eq!((asks, undeclared, declined), (2, 2, 1));
     }
 
