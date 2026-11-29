@@ -824,6 +824,47 @@ export const en: Messages = {
     partnersPickOne: "Pick a partner",
     partnerRemove: "Remove",
 
+    /* ══════════════════════════════════════════════════════════
+       Partner detail · "Channel" tab (2026-11-29) — WeChat iLink binding
+       ══════════════════════════════════════════════════════════ */
+    partnersTabDetail: "Details",
+    partnersTabChannel: "Channels",
+
+    channelWeixin: "WeChat",
+    channelWeixinDesc: "Once connected, this partner can talk to you through WeChat.",
+    channelNotBound: "Not connected",
+    channelConnect: "Connect WeChat",
+    channelBoundTo: (name: string) => `Bound to “${name}”`,
+    channelBoundToSelf: "Connected",
+    channelBoundToOtherHint: (name: string) =>
+      `One WeChat account can only bind to one partner. To move it here, disconnect it from “${name}” first.`,
+    channelConflictTitle: "Several partners store WeChat credentials",
+    channelConflictBody: (names: string) =>
+      `${names} all have a WeChat token. One account can only bind to one partner — WeChat is not working at all right now. Remove the extra ones.`,
+    channelNoAgents: "No partners yet. Create one, then bind WeChat to it.",
+    channelLoadFailed: (why: string) => `Couldn't read binding state: ${why}`,
+    channelRetry: "Retry",
+    channelDisconnect: "Disconnect",
+    channelDisconnectConfirm:
+      "After disconnecting, this machine won't receive or send for this WeChat account anymore. Nothing changes on WeChat's side. Continue?",
+    channelCustomEndpoint: "(custom endpoint)",
+
+    loginTitle: "Scan to sign in to WeChat",
+    loginBindNote: (name: string) => `This account will be bound to “${name}” — its messages will only go there.`,
+    loginScanHint: "Scan this code with WeChat on your phone",
+    loginWaiting: "Waiting for scan…",
+    loginScanned: "Scanned. Tap “Confirm” on your phone.",
+    loginExpired: "The QR code expired.",
+    loginExpiredRetry: "Get a new one",
+    loginConfirmed: "Signed in",
+    loginRestartNote: "Takes effect after restarting Legion — the running process still uses the old config.",
+    loginCancel: "Cancel",
+    loginNeedVerifyCode: "WeChat wants a numeric verification code. This version has no input for it yet.",
+    loginAlreadyBound: "This WeChat account is already bound somewhere else.",
+    loginFailed: (why: string) => `Sign-in failed: ${why}`,
+    loginQrFailed: "Couldn't fetch the QR code. Try again.",
+    loginUnknownStatus: (raw: string) => `Unexpected sign-in status from upstream (${raw}).`,
+
     avatarPickTitle: "Change avatar",
     toastAvatarAfterCreateFailed: (why: string) =>
       `Partner created, but the avatar didn't save: ${why}. Click its avatar in the detail pane to retry`,

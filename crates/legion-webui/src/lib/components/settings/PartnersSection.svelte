@@ -80,6 +80,7 @@
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
+  import PartnerChannelTab from "./PartnerChannelTab.svelte";
   import TagInput from "./TagInput.svelte";
 
   /**
@@ -202,6 +203,16 @@
   let selected = $state<string | null>(null);
 
   /**
+   * 详情区现在是哪一个 tab（2026-11-29）。
+   *
+   * ⚠️ 切伙伴时**要回到「详情」**：用户点另一个人几乎总是想先看他是什么样，
+   *    而不是继续看上一个伙伴的通信设置。不重置的话，「换个人」和「看他的微信」
+   *    两个动作会黏在一起。
+   */
+  let detailTab = $state<"detail" | "channel">("detail");
+  let lastSelectedForTab: string | null = null;
+
+  /**
    * 容器宽度（像素）+ 窄屏判定。
    *
    * ⚠️ 用 ResizeObserver 而不是媒体查询：判据是「**这个面板自己多宽**」，
@@ -241,6 +252,17 @@
   /** 右栏要显示谁 —— 选中的人（或 null）。
    *  ⚠️ 选中的人被移除后会返回 null（安静退回空态，不留幽灵）。 */
   const detail = $derived(resolveSelected(agents, selected));
+
+  // 切伙伴 ⇒ 回到「详情」tab（理由见 `detailTab` 那段的注释）。
+  //
+  // ⚠️ `lastSelectedForTab` 是普通变量不是 `$state` —— 它只用来「记住上次是谁」，
+  //    写成 `$state` 会让这个 effect 自己触发自己。
+  $effect(() => {
+    if (selected !== lastSelectedForTab) {
+      lastSelectedForTab = selected;
+      detailTab = "detail";
+    }
+  });
 
   const loaded = $derived(wb.agentsLoaded);
   const loadError = $derived(wb.agentsError || null);
@@ -1169,6 +1191,54 @@
         </div>
 
         <!--
+          ⭐⭐ **详情 / 通信 两个 tab**（2026-11-29）
+
+          ## 为什么是 tab 而不是另开一个「设置 → 通信」顶级项
+
+          用户的心智是「**这个**伙伴会不会发微信」，所以他会在伙伴页上找。
+          另开一个顶级项的话，「给阿德接微信」得先去另一个地方选阿德 ——
+          中间多一步，而这一步不产生任何信息。
+
+          ⚠️ 但**一个微信只能绑一个伙伴**（上游只认最后一把 token）。
+             这个真相由 `PartnerChannelTab` 负责说清：别的伙伴页上
+             也会显示「已由 X 绑定」，不是空白。
+
+          ## 为什么用两个 Button 而不是 Tabs 组件
+
+          这里的 tab 只切「一块内容」，不改 URL、不可关闭、不带图标 ——
+          `Tabs` 那套（`Tabs.Root` + `Tabs.List` + `Tabs.Trigger`）
+          在这个尺寸上是三层包裹换一层。而且 `role="tablist"` 的键盘
+          语义这里只需要「Tab 能到、回车能切」，`Button` 天然就有。
+        -->
+        <div class="mb-3 flex items-center gap-1" role="tablist" aria-label={t().settings.navPartners}>
+          <Button
+            variant={detailTab === "detail" ? "secondary" : "ghost"}
+            size="sm"
+            class="h-7 px-2.5 text-xs"
+            role="tab"
+            aria-selected={detailTab === "detail"}
+            data-testid="partner-tab-detail"
+            onclick={() => (detailTab = "detail")}
+          >
+            {t().settings.partnersTabDetail}
+          </Button>
+          <Button
+            variant={detailTab === "channel" ? "secondary" : "ghost"}
+            size="sm"
+            class="h-7 px-2.5 text-xs"
+            role="tab"
+            aria-selected={detailTab === "channel"}
+            data-testid="partner-tab-channel"
+            onclick={() => (detailTab = "channel")}
+          >
+            {t().settings.partnersTabChannel}
+          </Button>
+        </div>
+
+        {#if detailTab === "channel"}
+          <PartnerChannelTab agentId={detail.id} agentName={name} />
+        {:else}
+          <!--
           ⭐⭐ **等级 / 经验条**（issue #443，2026-11-13 煊定）
 
           > 我认为经验条只出现在详情页就行了。
@@ -1296,6 +1366,8 @@
             </div>
           {/if}
         </div>
+
+        {/if}
 
         <!-- 动作（底部右下角） -->
         <div class="mt-auto flex justify-end pt-5">

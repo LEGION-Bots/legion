@@ -579,6 +579,42 @@ export const mockHandlers: MockHandlers = {
     /* no-op：快通道没有真内核可建 */
   },
 
+  /* ══════════════════════════════════════════════════════════════
+     ⭐⭐ 微信 iLink 绑定（2026-11-29）—— 快通道里的假实现
+     ══════════════════════════════════════════════════════════════
+
+     ⚠️ 这里**不能只返回空**：UI 要能看到「三种状态」，而真实磁盘在
+     vite 里不存在。所以用一组可切换的假状态。
+
+     判据：快通道的价值是「不掏手机就能看完整个交互」——
+     包含「已由别人绑定」「多个 token（坏状态）」这两种真机上很难造的形态。
+  */
+  weixinBindState: async () => ({
+    owner: null,
+    conflicts: [],
+    customBaseUrl: false,
+  }),
+
+  weixinLoginStart: async ({ agentId }: { agentId: string }) => {
+    const loginId = `mock-${Date.now()}`;
+    // ⚠️ content 必须是**真 URL 形状** —— 前端拿它当二维码内容编码，
+    //    编一个假字符串也能出图，但那就验不到「内容是个 URL」这件事。
+    const content = "https://liteapp.weixin.qq.com/q/DemoOnly?qrcode=demo&bot_type=3";
+    setTimeout(() => {
+      void mockBus.emit("weixin:login", { loginId, kind: "qr", qrcode: "demo", content });
+    }, 50);
+    void agentId;
+    return { loginId };
+  },
+
+  weixinLoginCancel: async () => {
+    /* 幂等空操作：mock 里没有真线程要取消 */
+  },
+
+  weixinUnbind: async () => {
+    /* mock 里没真文件可删 */
+  },
+
   /**
    * 等级 / 经验条的数据（issue #443 开、#528 改形状）。
    *

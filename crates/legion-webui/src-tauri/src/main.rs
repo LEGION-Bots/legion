@@ -2159,6 +2159,12 @@ mod skill_cmds;
 mod todo_cmds;
 /// ⭐ 视频站的封面 + 标题（#719 第二刀）—— **纯翻译**，业务在 `legion_core::video`。
 mod video_cmds;
+// ⭐ 微信 iLink 的绑定入口（扫码登录 / 绑定状态 / 解绑）—— 2026-11-29
+//
+// ⚠️ 它跟 `agent_cmds::start_weixin_loops` 是一对：那个负责**用** token
+//    （进程启动时的装配），这个负责**拿** token（用户扫码）。两件事的失败
+//    形态完全不同，混在一起会让「登录失败」和「adapter 起不来」共用一条日志。
+mod weixin_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
 ///
@@ -3242,6 +3248,18 @@ fn main() {
             agent_cmds::set_user_manual_away,
             agent_cmds::set_user_idle_threshold,
             agent_cmds::user_presence_state,
+            // ⭐⭐ 微信 iLink 绑定入口（#1227 前端 tab 的后端）—— 2026-11-29
+            //
+            // 四个命令：一个读（现在谁绑着）+ 一个开登录 + 一个取消 + 一个解绑。
+            //
+            // ⚠️ 三条判据都落在 Rust 侧，前端不重算：
+            //   • 「谁绑着」= **扫盘**，不是界面上次显示什么
+            //   • 「能不能绑」= 先看别人绑没绑，已绑就直接拒
+            //   • 「活跃值」= 落盘只写 token / base_url（不写 bot_id、user_id）
+            weixin_cmds::weixin_bind_state,
+            weixin_cmds::weixin_login_start,
+            weixin_cmds::weixin_login_cancel,
+            weixin_cmds::weixin_unbind,
             pref_cmds::write_preferences,
             // ⭐ MCP attach 的 TTL（#1135）—— 一个入口，只写盘；消费侧每 turn 现读
             pref_cmds::set_mcp_attach_ttl_secs,

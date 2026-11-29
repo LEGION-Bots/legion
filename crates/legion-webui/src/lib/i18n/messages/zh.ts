@@ -1241,6 +1241,56 @@ export const zh = {
     partnersPickOne: "选一个伙伴看看",
     partnerRemove: "移除",
 
+    /* ══════════════════════════════════════════════════════════
+       ⭐⭐ 伙伴详情 · 「通信」tab（2026-11-29）—— 微信 iLink 绑定入口
+       ══════════════════════════════════════════════════════════
+
+       ## 文案里必须说清的三件事（少一件小白就卡住）
+
+       1. **绑给谁** —— 用户是在「阿德」的页上点的，号就归阿德。
+          不说的话他会以为「登了就是我的」，然后发现微信息跑到阿德那去了。
+       2. **要重启** —— 扫码成功那一刻只是文件写好了，跑着的进程不会去读它。
+       3. **断开只影响本机** —— 上游那边没变。不说的话他以为「我的微信解绑了」。
+    */
+    partnersTabDetail: "详情",
+    partnersTabChannel: "通信",
+
+    channelWeixin: "微信",
+    channelWeixinDesc: "连上之后，这个伙伴能通过微信跟你说话。",
+    channelNotBound: "未连接",
+    channelConnect: "连接微信",
+    /** 绑给别的伙伴时显示 —— ⚠️ **不能显示成空白**，空白等于「不存在」 */
+    channelBoundTo: (name: string) => `已由「${name}」绑定`,
+    channelBoundToSelf: "已连接",
+    channelBoundToOtherHint: (name: string) =>
+      `一个微信只能绑一个伙伴。要改绑到这个伙伴，先去「${name}」那里断开。`,
+    channelConflictTitle: "有多个伙伴都存着微信登录信息",
+    channelConflictBody: (names: string) =>
+      `${names} 都有微信 token。一个微信只能绑一个伙伴 —— 现在微信一条都不通。去这些伙伴里删掉多余的。`,
+    channelNoAgents: "还没有伙伴。先建一个，再把微信绑给它。",
+    channelLoadFailed: (why: string) => `读不出绑定状态：${why}`,
+    channelRetry: "重试",
+    channelDisconnect: "断开连接",
+    channelDisconnectConfirm: "断开之后这台机器就不再收、也不再发这个微信。微信那边不会变。确定吗？",
+    channelCustomEndpoint: "（用了自定义接入点）",
+
+    /* ── 扫码 dialog ── */
+    loginTitle: "扫码登录微信",
+    loginBindNote: (name: string) => `这个微信会绑给「${name}」—— 以后它的来信只送到这里。`,
+    loginScanHint: "用手机微信扫这个码",
+    loginWaiting: "等扫描…",
+    loginScanned: "扫到了。在手机上点「确认登录」。",
+    loginExpired: "二维码过期了。",
+    loginExpiredRetry: "换一张",
+    loginConfirmed: "登录成功",
+    loginRestartNote: "重启 Legion 之后才生效 —— 现在跑着的还是旧配置。",
+    loginCancel: "取消",
+    loginNeedVerifyCode: "微信要求输入数字验证码。这个版本还没做这个输入框。",
+    loginAlreadyBound: "这个微信号已经绑在别处了。",
+    loginFailed: (why: string) => `登录失败：${why}`,
+    loginQrFailed: "二维码没请求下来，重试一下。",
+    loginUnknownStatus: (raw: string) => `上游给了个没见过的登录状态（${raw}）。`,
+
     /* ── ⭐ 换头像 dialog（2026-11-12） ── */
     avatarPickTitle: "换个头像",
     toastAvatarAfterCreateFailed: (why: string) =>

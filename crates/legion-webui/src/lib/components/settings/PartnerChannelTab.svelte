@@ -1,0 +1,184 @@
+<!--
+  ⭐⭐ 伙伴详情 · 「通信」tab —— 微信 iLink 的绑定入口（2026-11-29）
+
+  # 为什么这个入口在伙伴身上，但真相不在伙伴身上
+
+  用户的心智是「**这个**伙伴会发微信」，所以入口必须在这里（他要能在阿德的
+  页面上把阿德接上微信）。但上游只认最后一把 token ⇒ **一个微信只能绑一个
+  伙伴**，这是全楼共享的一件事。
+
+  两者都要照顾到，于是有这张表（`contract.ts` 的 `weixinBindState` 也是这张）：
+
+  | 磁盘 | `owner` | UI |
+  |---|---|---|
+  | 没有 token | `null` | 每个伙伴都显示「连接微信」 |
+  | 恰好一个 | `"xiaoyue"` | **所有**伙伴都显示「已由小月绑定」 |
+  | 多于一个 | `conflicts` 非空 | 红条报警 |
+
+  ⚠️ 第二行是这个组件最容易做错的地方：**别人的页上那一行不能消失**。
+     消失 = 用户以为「这个伙伴也能连」，点进去再被拒一次；
+     或者更糟 —— 以为连上了，其实微信息全跑到小月那去。
+
+  ⚠️ 第三行必须**报红**，不能显示「已连接」：那种状态下
+     `start_weixin_loops` 直接拒起（多个 token 它不选），微信一条都不通。
+     界面说绿、实际全断 —— 这是本次接入最难查的形状。
+-->
+<script lang="ts">
+  import { ipc } from "$lib/ipc";
+  import { t } from "$lib/i18n/index.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import WeixinLoginDialog from "./WeixinLoginDialog.svelte";
+
+  let { agentId, agentName }: { agentId: string; agentName: string } = $props();
+
+  /**
+   * 绑定状态。`undefined` = 还没查；`null` = 查失败。
+   *
+   * ⚠️ 三者必须分开：拿 `undefined` 当「没绑」会让界面在加载瞬间闪一下
+   *    「连接微信」按钮，用户手快点下去就是一个假的登录会话。
+   */
+  let bind = $state<
+    | { owner: string | null; conflicts: string[]; customBaseUrl: boolean }
+    | undefined
+    | null
+  >(undefined);
+  let error = $state<string | null>(null);
+  let loginOpen = $state(false);
+  let disconnecting = $state(false);
+
+  /** 绑着的那个伙伴的显示名。查不到就用 id（`owner` 是 id）。 */
+  let ownerLabel = $derived(bind?.owner ?? "");
+
+  async function refresh() {
+    error = null;
+    try {
+      bind = await ipc.call("weixinBindState", {} as never);
+    } catch (e) {
+      bind = null;
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // ⚠️ 每次进这个 tab 都**现查盘**（后端的 `weixin_bind_state` 也是现扫的）。
+  //    不缓存：另一个窗口可能刚绑完，缓存会让这里一直显示旧结论。
+  $effect(() => {
+    void refresh();
+  });
+
+  async function disconnect() {
+    if (!confirm(t().settings.channelDisconnectConfirm)) return;
+    disconnecting = true;
+    try {
+      await ipc.call("weixinUnbind", { agentId });
+      await refresh();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      disconnecting = false;
+    }
+  }
+</script>
+
+<div class="flex flex-col gap-3" data-testid="channel-tab">
+  <!-- ⚠️ 坏状态顶到最上面：多个 token 时微信**一条都不通** -->
+  {#if bind && bind.conflicts.length > 0}
+    <div
+      class="border-destructive/40 bg-destructive/5 flex flex-col gap-1 rounded-lg border px-3 py-2.5"
+      data-testid="channel-conflict"
+    >
+      <span class="text-destructive text-[13px] font-medium">
+        {t().settings.channelConflictTitle}
+      </span>
+      <span class="text-muted-foreground text-[12.5px] leading-relaxed">
+        {t().settings.channelConflictBody(bind.conflicts.join("、"))}
+      </span>
+    </div>
+  {/if}
+
+  {#if error}
+    <div class="flex items-center gap-2">
+      <span class="text-destructive text-[12.5px]">
+        {t().settings.channelLoadFailed(error)}
+      </span>
+      <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" onclick={() => void refresh()}>
+        {t().settings.channelRetry}
+      </Button>
+    </div>
+  {:else if bind === undefined}
+    <!-- 加载中：什么都不画（画「未连接」会让用户误点） -->
+    <div class="text-muted-foreground text-[12.5px]">{t().settings.partnersLoading}</div>
+  {:else if bind}
+    <!-- 一行一个通道。现在只有微信；以后企微 / 飞书 / telegram 各一行 -->
+    <div
+      class="ring-border flex items-start justify-between gap-3 rounded-lg px-3 py-3 ring-1"
+      data-testid="channel-weixin"
+    >
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <span class="flex items-center gap-1.5 text-[13.5px] font-medium">
+          {t().settings.channelWeixin}
+          {#if bind.customBaseUrl}
+            <span class="text-muted-foreground text-[11px] font-normal">
+              {t().settings.channelCustomEndpoint}
+            </span>
+          {/if}
+        </span>
+        <span class="text-muted-foreground text-[12px] leading-relaxed">
+          {t().settings.channelWeixinDesc}
+        </span>
+        {#if bind.owner === agentId}
+          <span class="text-[12px] font-medium" data-testid="channel-bound-self">
+            {t().settings.channelBoundToSelf}
+          </span>
+        {:else if bind.owner}
+          <!--
+            ⚠️ 绑给别人时**不是空白**，也不是「连接」按钮：
+               说清「被谁占了」+ 怎么改绑。空白等于「这里没有微信这回事」。
+          -->
+          <span class="text-[12px] font-medium" data-testid="channel-bound-other">
+            {t().settings.channelBoundTo(ownerLabel)}
+          </span>
+          <span class="text-muted-foreground text-[11.5px] leading-relaxed">
+            {t().settings.channelBoundToOtherHint(ownerLabel)}
+          </span>
+        {:else}
+          <span class="text-muted-foreground text-[12px]" data-testid="channel-not-bound">
+            {t().settings.channelNotBound}
+          </span>
+        {/if}
+      </div>
+
+      <div class="shrink-0">
+        {#if bind.owner === agentId}
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 px-2 text-xs"
+            data-testid="channel-disconnect"
+            disabled={disconnecting}
+            onclick={() => void disconnect()}
+          >
+            {t().settings.channelDisconnect}
+          </Button>
+        {:else if !bind.owner && bind.conflicts.length === 0}
+          <Button
+            size="sm"
+            class="h-7 px-2.5 text-xs"
+            data-testid="channel-connect"
+            onclick={() => (loginOpen = true)}
+          >
+            {t().settings.channelConnect}
+          </Button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</div>
+
+{#if loginOpen}
+  <WeixinLoginDialog
+    bind:open={loginOpen}
+    {agentId}
+    {agentName}
+    onDone={() => void refresh()}
+  />
+{/if}

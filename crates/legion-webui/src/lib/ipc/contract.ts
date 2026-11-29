@@ -1972,6 +1972,83 @@ export interface Commands {
     result: void;
   };
 
+  /* ══════════════════════════════════════════════════════════════
+     ⭐⭐ 微信 iLink 绑定（2026-11-29）—— 「通信」tab 的后端
+     ══════════════════════════════════════════════════════════════
+
+     ## 为什么绑在选择伙伴的页而不是一个全局入口
+
+     用户的心智是「这个伙伴会发微信」，所以入口在这里。
+
+     ⚠️ 但真相**不在伙伴身上**：上游只认最后一把 token，一个微信只能绑
+     一个伙伴。所以：
+
+     | 磁盘 | `owner` | `conflicts` | 界面 |
+     |---|---|---|---|
+     | 没有 token | `null` | `[]` | 每个伙伴都能「连接」 |
+     | 恰好一个 | `"xiaoyue"` | `[]` | **所有**伙伴都显示「已由小月绑定」 |
+     | 多于一个 | `null` | `["a","b"]` | 报错（进站循环会拒起，微信一条不通）|
+
+     ⚠️ 第三行的 UI **不能显示「已连接」** —— 那是「界面说绿、实际全断」。
+  */
+
+  /**
+   * 现在谁绑着微信。
+   *
+   * ⚠️ **每次现扫盘**，不缓存 —— 判据是「文件在谁家」，不是界面上次显示什么。
+   */
+  weixinBindState: {
+    args: Record<string, never>;
+    result: {
+      /** 绑在哪个伙伴上。`null` = 谁都没绑。 */
+      owner: string | null;
+      /** 多于一个 token 时的名单 —— **非空就是坏状态**。 */
+      conflicts: string[];
+      /** 接入点被改过（存在 `secrets/ilink_base_url`）。只显示，不读内容。 */
+      customBaseUrl: boolean;
+    };
+  };
+
+  /**
+   * 开一次扫码登录。
+   *
+   * 返回之后所有进展走 `weixin:login` 事件（**不是**返回值 ——
+   * 登录要等用户掏手机，可能两分钟，不能拿一个不返回的 Promise 杵着）。
+   *
+   * ⚠️ 已经绑给别人时**直接 reject**（不自动改绑）：那等于用户点一下
+   * 就把别人的号挑走了，而界面上可能只写着那个人的名字。
+   */
+  weixinLoginStart: {
+    args: { agentId: string };
+    result: { loginId: string };
+  };
+
+  /**
+   * 取消一次登录。
+   *
+   * ⚠️ 必须有：`poll` 一次最长阻塞 35 秒，不取消的话用户关掉对话框之后
+   * 那个线程还在打上游，最长等到二维码过期。
+   *
+   * **幂等** —— 不存在的 `loginId` 也返回成功。
+   */
+  weixinLoginCancel: {
+    args: { loginId: string };
+    result: void;
+  };
+
+  /**
+   * 断开这个伙伴的微信。
+   *
+   * ⚠️ 只删本地 token 文件，**上游那边没变** —— 意思是「这台机器不再用它」，
+   * 不是「我的微信解绑了」。UI 必须说清楚这一层。
+   *
+   * ⚠️ 不删 `secrets/ilink_base_url`：那是网络环境，不是账号。
+   */
+  weixinUnbind: {
+    args: { agentId: string };
+    result: void;
+  };
+
   /**
    * ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
    *
@@ -3692,6 +3769,48 @@ export type DragDropPayload = {
   position?: { x: number; y: number };
 };
 
+/**
+ * 微信扫码登录流里的一条事件（`weixin:login` 的 payload）。
+ *
+ * ⚠️ **用判别联合而不是一堆可选字段**：`kind` 决定哪些字段存在，
+ *    写成 `content?: string` 的话，读 `done` 事件时 TS 也不拦你读 `content` ——
+ *    而那个值永远是 `undefined`，症状是「二维码一闪就没了」这种没人查得动的事。
+ */
+export type WeixinLoginEvent =
+  | {
+      loginId: string;
+      kind: "qr";
+      /** 轮询用的一次性 code（**不是凭据**）。 */
+      qrcode: string;
+      /**
+       * 手机要扫的东西。
+       *
+       * ⚠️⚠️ **是 URL，不是图片内容** —— 上游字段名叫 `qrcode_img_content`，
+       * 但里面装的是 `https://liteapp.weixin.qq.com/q/…`。直接 `<img src>` 会
+       * 渲染成一片空白（而且不报错）。前端用 `qrcode` 包重新编成图。
+       */
+      content: string;
+    }
+  | {
+      loginId: string;
+      kind: "status";
+      status: "wait" | "scaned" | "expired" | "bindedRedirect" | "needVerifyCode" | "unknown";
+      /** `status=unknown` 时上游给的原串 —— 不认识也要能看见。 */
+      raw?: string;
+    }
+  | {
+      loginId: string;
+      kind: "done";
+      agentId: string;
+      /** 这个微信的 `ilink_user_id` = 以后来信的 `from_user_id`（**大小写敏感**）。 */
+      userId: string | null;
+      botId: string | null;
+      /** ⚠️ 恒为 `true` —— 装配只在进程启动时做一次。保留这个字段是为了让 UI **被迫**处理它。 */
+      needsRestart: boolean;
+    }
+  | { loginId: string; kind: "error"; message: string }
+  | { loginId: string; kind: "cancelled" };
+
 export interface Events {
   "agent:stream": AgentStreamEvent;
 
@@ -3788,6 +3907,31 @@ export interface Events {
    * 这边 `wire.test.ts`）。
    */
   "doc:show": DocShowEvent;
+
+  /**
+   * ⭐ **微信扫码登录的进展**（2026-11-29）
+   *
+   * ## 为什么是事件而不是命令的返回值
+   *
+   * 登录要等用户掉出手机扫码 + 在手机上点确认，可能两分钟。
+   * 做成「一个不返回的 Promise」的话：没地方显示中间状态（扫了没）、
+   * 也没地方取消。
+   *
+   * ## 一条连接上会有多条
+   *
+   * ```text
+   * qr      → status(scaned) → done
+   * qr      → status(expired)                       ← 结束了，得换一张
+   * qr      → status(bindedRedirect)                ← 号在别处
+   * qr      → status(needVerifyCode)                ← 这个版本没做输入框
+   * error                                           ← 要二维码时就挂了
+   * ```
+   *
+   * ⚠️ 都带 `loginId`，因为可能同时开着两个（上一次没取消干净的）。
+   *    前端**只认第一个看到的那个 id**，之后严格比对 —— 见
+   *    `WeixinLoginDialog.svelte` 里 `start()` 的注释。
+   */
+  "weixin:login": WeixinLoginEvent;
 }
 
 /**
