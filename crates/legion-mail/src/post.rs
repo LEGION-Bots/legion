@@ -677,10 +677,21 @@ impl From<rusqlite::Error> for PostError {
 fn known_raw_for(tx: &Connection, addr: &Address) -> rusqlite::Result<String> {
     let key = addr.key();
     // ── 来源 1：这个人是某封信的**收件人**，那一行已经有原文 ──
+    //
+    //    ⚠️ `addr_raw <> addr` 这个条件**不能省**（v9 修的，真机撞出来的）。
+    //    `addr_raw IS NOT NULL` 只说明「这一列有值」，不说明「值里有原文」：
+    //    v7 那个包落下的行，`addr_raw` 抄的就是 `key()`，非 NULL 但等于 `addr`。
+    //    真机上那个人恰好有一行这种脏数据（早于 v8、早于本列有正确值的任何行），
+    //    于是这里命中它、直接 return 小写 —— **永远走不到下面的来源 2**，
+    //    症状就是「v8 明明写了 `from_raw`，`addr_raw` 却还是小写」。
+    //
+    //    原文恰好等于 `key()`（email、或本来就全小写的 openid）⇒ 这一列不携带
+    //    额外信息 ⇒ 当作没有，回落到别处，结果与直接用它完全一致。所以排掉
+    //    它是无损的；反之留着它会**冒充**一份原文，把真原文挡在后面。
     let from_recipient: Option<String> = tx
         .query_row(
             "SELECT addr_raw FROM mail_recipient
-              WHERE addr = ?1 AND addr_raw IS NOT NULL
+              WHERE addr = ?1 AND addr_raw IS NOT NULL AND addr_raw <> addr
               ORDER BY rowid LIMIT 1",
             params![key],
             |r| r.get(0),

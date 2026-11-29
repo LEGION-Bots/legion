@@ -344,14 +344,19 @@ fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadE
     //    永远不会出现在收件人行里，只作为发件人存在 —— 这是 v7 漏掉的那条。
     //    两处都没有才回落 `addr`。那些行没有原文了，发不到就是发不到 ——
     //    但**看得见**（会退避到 `failed`），不是静默。
-    //    ⚠️ 选哪个：**非 NULL 里最早的那一条**（`rowid` 升序）。
-    //    不用 `MAX` —— 字符串比较里 `'o'(111) > 'O'(79)`，刚好会让**小写赢**，
+    //    ⚠️ `r2.addr_raw <> r2.addr` **不能省**（v9 修的，真机撞出来的）：
+    //    v7 那个包落下的行，`addr_raw` 抄的就是 `key()` —— 「非 NULL」不等于
+    //    「有原文」。不排掉它，它就在这里冒充原文，把后面的 `from_raw`
+    //    （真原文）挡在原地，症状是「库里 `from_raw` 明明是大写，发出去还是小写」。
+    //
+    //    ⚠️ 选哪个：**非 NULL 里最早的那一条**（`rowid` 升序）。    //    不用 `MAX` —— 字符串比较里 `'o'(111) > 'O'(79)`，刚好会让**小写赢**，
     //    正好把这一列的效果抵消掉（而且看着很像对的）。
     //    不用 `MIN` 同理：它是「ASCII 小的赢」，不是「原文赢」。
     let mut stmt = c.prepare(
         "SELECT COALESCE(
                    (SELECT r2.addr_raw FROM mail_recipient r2
                      WHERE r2.addr = r.addr AND r2.addr_raw IS NOT NULL
+                       AND r2.addr_raw <> r2.addr
                      ORDER BY r2.rowid LIMIT 1),
                    (SELECT m.from_raw FROM mail_message m
                      WHERE m.from_addr = r.addr AND m.from_raw IS NOT NULL

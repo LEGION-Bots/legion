@@ -207,3 +207,76 @@ fn from_addr_stays_a_key_even_though_from_raw_is_original() {
     assert_eq!(from_raw.as_deref(), Some(OPENID), "原文只放在 from_raw");
     assert_ne!(from_addr, from_raw.unwrap(), "两列不能是同一个串");
 }
+
+// ───── ⑥ v7 的脏行不得冒充原文（v8 在真机上就是死在这一格） ─────
+
+/// **真机现场**（2026-11-29 16:44，v8 那个包）：
+///
+/// ```text
+/// rowid 269  addr=小写openid  addr_raw=小写openid  ← v7 那个包落的（当时没有原文）
+/// rowid 271  addr=小写openid  addr_raw=小写openid  ← v8 回信时写的，还是小写
+/// m_98f1…    from_raw=大写openid                    ← v8 写侧完全正常
+/// ```
+///
+/// 写侧是对的，但 `known_raw_for` 的来源 1 先命中了 rowid 269 那行：
+/// `addr_raw IS NOT NULL` 为真 ⇒ 直接 return 小写 ⇒ **永远走不到 `from_raw`**。
+///
+/// 同样地，读侧 `who_has_outbound` 的 COALESCE 第一个子查询也先命中它。
+/// 那句「库里 `from_raw` 明明是大写，发出去还是小写」就是这一条。
+#[test]
+fn a_v7_leftover_row_must_not_shadow_the_real_original() {
+    let db = fresh();
+
+    // ① v7 时代的形状：先主动发一封（那时没有来源可查，`addr_raw` 抄了 key）
+    post(&db, reply_with_lowercase_to("v7 时代发的一封")).unwrap();
+    let dirty = addr_raw_of(&db, OPENID_KEY);
+    assert_eq!(
+        dirty.as_deref(),
+        Some(OPENID_KEY),
+        "前提：这一步必须产出「`addr_raw` == `addr`」的脏行，否则这条测试没测到东西"
+    );
+
+    // ② v8 入站：原文终于落库了
+    post(&db, inbound_from_weixin("在吗")).unwrap();
+    assert_eq!(from_raw_of(&db, "在吗").as_deref(), Some(OPENID));
+
+    // ③ 回信：脏行在库里、真原文也在库里
+    post(&db, reply_with_lowercase_to("re: 在吗")).unwrap();
+
+    assert_eq!(
+        addr_raw_of(&db, OPENID_KEY).as_deref(),
+        Some(OPENID),
+        "那行脏数据不能把 `from_raw` 挡住 —— 否则症状是「写侧明明对的，发出去还是小写」"
+    );
+    assert_eq!(
+        raw_of_outbound(&db),
+        vec![OPENID.to_string()],
+        "出站这条路径（COALESCE）同样不能被脏行挡住"
+    );
+}
+
+// ───── ⑦ 原文恰好等于 key 时，行为与以前完全一致（不要误伤 email） ─────
+
+/// email 域本来就该小写归一，「原文」与 `key()` 是同一个串。
+/// 修复后这类行会被当成「不携带额外信息」而跳过 —— 回落结果必须仍然是它自己。
+#[test]
+fn an_address_whose_original_equals_its_key_is_untouched() {
+    let db = fresh();
+
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::WEIXIN.to_string()),
+        a(ME),
+        "发给小写地址",
+    );
+    m.direction = Direction::Out;
+    m.body_text = Some("测试".to_string());
+    // 一个「原文就是全小写」的地址（email 的常态）
+    m.recipients = vec![NewRecipient::to(a("someone@example.com"))];
+    post(&db, m).unwrap();
+
+    assert_eq!(
+        raw_of_outbound(&db),
+        vec!["someone@example.com".to_string()],
+        "原文 == key 的地址不能被跳过掉，必须照旧拿它自己"
+    );
+}
