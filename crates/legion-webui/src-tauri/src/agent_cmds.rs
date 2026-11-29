@@ -24,6 +24,7 @@
 //! ⇒ **壳里零线程、零阻塞**。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
@@ -2124,14 +2125,14 @@ fn start_weixin_loops(
     };
 
     // ① 找主人。空文件 = 没登录（而不是“登录了但 token 是空的”）。
-    let mut holders: Vec<(String, String)> = Vec::new();
+    let mut holders: Vec<(String, String, PathBuf)> = Vec::new();
     for p in &profiles {
         let path = p.home.join(legion_mail_weixin::TOKEN_FILE_NAME);
         match std::fs::read_to_string(&path) {
             Ok(raw) => {
                 let token = raw.trim();
                 if !token.is_empty() {
-                    holders.push((p.id.clone(), token.to_string()));
+                    holders.push((p.id.clone(), token.to_string(), p.home.clone()));
                 }
             }
             // 「没这个文件」= 这个伙伴没登录微信 —— 正常，不是错误
@@ -2145,14 +2146,14 @@ fn start_weixin_loops(
         }
     }
 
-    let (owner_id, token) = match holders.len() {
+    let (owner_id, token, owner_home) = match holders.len() {
         0 => {
             eprintln!("[legion] 微信入站没起（还没有任何伙伴登录过微信 —— 扫码登录后重启）");
             return None;
         }
         1 => holders.into_iter().next().expect("len==1"),
         n => {
-            let names: Vec<&str> = holders.iter().map(|(id, _)| id.as_str()).collect();
+            let names: Vec<&str> = holders.iter().map(|(id, ..)| id.as_str()).collect();
             eprintln!(
                 "[legion] 微信入站没起（{n} 个伙伴都有 iLink token：{} —— 一个微信只能绑一个伙伴，删掉多出来的那些）",
                 names.join("、")
@@ -2161,8 +2162,44 @@ fn start_weixin_loops(
         }
     };
 
+    // ①′ 接入点。`config.rs` 自己写着「登录时返回的 `baseurl` 可能不是这个」——
+    //     那是适配层的默认值，真值只有登录响应知道。登录（扫码）还没实现，所以现在
+    //     没人写这个文件；但消费侧得先接上，否则扫码接好那天还得再改一次装配层。
+    //
+    //     三种结局分开处理（`parse_base_url` 的文档里那张表）：没有文件 → 默认值，
+    //     这是绝大多数情况，不许说话；写坏了 → **用默认值，但要说出来**。
+    let base_url_path = owner_home.join(legion_mail_weixin::BASE_URL_FILE_NAME);
+    let mut cfg = legion_mail_weixin::WeixinConfig::new(token);
+    match std::fs::read_to_string(&base_url_path) {
+        Ok(raw) => match legion_mail_weixin::parse_base_url(&raw) {
+            Ok(Some(url)) => {
+                eprintln!(
+                    "[legion] 微信接入点用 {} 里的 {}（不是默认的 {}）",
+                    base_url_path.display(),
+                    url,
+                    legion_mail_weixin::DEFAULT_BASE_URL
+                );
+                cfg = cfg.with_base_url(url);
+            }
+            Ok(None) => {}
+            Err(why) => eprintln!(
+                "[legion] 微信接入点文件不合法，退回默认值 {}（{}：{why}）",
+                legion_mail_weixin::DEFAULT_BASE_URL,
+                base_url_path.display()
+            ),
+        },
+        // 没这个文件 = 用默认值。这不是错误，绝大多数伙伴都没这文件。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // 读不了 ≠ 没有。跟 token 那边同一个口径：静默跳过会把权限问题
+        // 变成「连着别的地方但没人知道」。
+        Err(e) => eprintln!(
+            "[legion] 微信接入点文件读不了，退回默认值 {}（{}：{e}）",
+            legion_mail_weixin::DEFAULT_BASE_URL,
+            base_url_path.display()
+        ),
+    }
+
     // ② 造 adapter。`WeixinAdapter::new` 会连网（建自己的 runtime）。
-    let cfg = legion_mail_weixin::WeixinConfig::new(token);
     let adapter = match legion_mail_weixin::WeixinAdapter::new(cfg) {
         Ok(a) => a,
         Err(e) => {

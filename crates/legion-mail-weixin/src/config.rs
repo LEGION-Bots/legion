@@ -16,6 +16,55 @@ pub const DEFAULT_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 /// 看到报错就知道下一步该干什么 —— 一句「未就绪」等于什么都没说。
 pub const TOKEN_FILE_NAME: &str = "secrets/ilink_bot_token";
 
+/// 接入点覆盖文件名（相对 agent 的 `secrets/` 目录）。**可选** —— 文件不存在就是默认值。
+///
+/// 为什么它跟 token 分两个文件，而不是合并成一个 json：
+///
+/// - token 那一份已经在跑，格式一动就要迁移真库真盘上的东西；
+/// - `ilink_bot_id` / `ilink_user_id` 现在没有任何消费方，合进去只是多两个没人读的字段。
+///
+/// 等真需要存那几个字段时再合并 —— 那时是一次「文件合并」，不是改协议。
+pub const BASE_URL_FILE_NAME: &str = "secrets/ilink_base_url";
+
+/// 解析 `BASE_URL_FILE_NAME` 的内容。
+///
+/// 三种结局，**调用方要能分开处理**：
+///
+/// | 返回 | 含义 | 装配层该做什么 |
+/// |---|---|---|
+/// | `Ok(None)` | 空文件 / 全空白 | 用 `DEFAULT_BASE_URL`。这是常态，不是错误 |
+/// | `Ok(Some(url))` | 有值且合法 | 用它（尾斜杠已去掉） |
+/// | `Err(why)` | 有内容但不合法 | **用默认值，但要把 `why` 说出来** |
+///
+/// # ⚠️ 为什么必须校验 scheme
+///
+/// `ILinkClient` 是 `format!("{base_url}{endpoint}")` 拼的。写文件的人很容易写成
+/// `ilinkai.weixin.qq.com`（漏了 `https://`）—— 拼出来是
+/// `ilinkai.weixin.qq.com/ilink/bot/getupdates`，那是个**相对路径**，reqwest 报的是
+/// 「builder error」，长得完全不像「地址写错了」。
+///
+/// 静默接受它 = 把一次配置错误变成一条看不懂的网络错误。所以宁可拒掉并说话。
+pub fn parse_base_url(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    // 多行 = 文件被写坏了（贴了带换行的东西）。`trim` 只去首尾，中间那个换行会
+    // 跟着拼进 URL，拼出来的地址里带 `\n`。宁可拒。
+    if t.lines().count() > 1 {
+        return Err(format!("有 {} 行，只允许一行", t.lines().count()));
+    }
+    let lower = t.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(format!("不是 http(s) 地址：{t}"));
+    }
+    let stripped = t.trim_end_matches('/');
+    if stripped.len() <= "https://".len() {
+        return Err(format!("只有 scheme，没有主机：{t}"));
+    }
+    Ok(Some(stripped.to_string()))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct WeixinConfig {
     /// 不带尾斜杠。`ILinkClient` 内部是 `format!("{base_url}{endpoint}")` 拼的。
@@ -90,5 +139,43 @@ mod tests {
     #[test]
     fn default_base_url_is_the_one_we_measured_against() {
         assert_eq!(DEFAULT_BASE_URL, "https://ilinkai.weixin.qq.com");
+    }
+
+    #[test]
+    fn empty_file_means_use_the_default() {
+        // 常态：绝大多数 agent 没有这个文件。它必须是「正常」，不是「配置错误」。
+        assert_eq!(parse_base_url("").unwrap(), None);
+        assert_eq!(parse_base_url("  \r\n\t ").unwrap(), None);
+    }
+
+    #[test]
+    fn a_plain_url_is_accepted_and_deslashed() {
+        assert_eq!(
+            parse_base_url("https://other.example.com\r\n").unwrap(),
+            Some("https://other.example.com".to_string())
+        );
+        assert_eq!(
+            parse_base_url("  https://other.example.com///  ").unwrap(),
+            Some("https://other.example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn missing_scheme_is_rejected_not_silently_used() {
+        // 这一条是整段最重要的：漏 scheme 拼出来是相对路径，报错长得像别的东西。
+        let e = parse_base_url("ilinkai.weixin.qq.com").unwrap_err();
+        assert!(e.contains("http"), "报错要说清缺 scheme：{e}");
+    }
+
+    #[test]
+    fn multiline_is_rejected() {
+        let e = parse_base_url("https://a.example.com\nhttps://b.example.com").unwrap_err();
+        assert!(e.contains("2 行"), "报错要说出实际行数：{e}");
+    }
+
+    #[test]
+    fn scheme_only_is_rejected() {
+        assert!(parse_base_url("https://").is_err());
+        assert!(parse_base_url("https:///").is_err());
     }
 }

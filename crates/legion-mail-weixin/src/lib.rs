@@ -57,7 +57,9 @@ mod config;
 mod cursor;
 mod translate;
 
-pub use config::{WeixinConfig, DEFAULT_BASE_URL, TOKEN_FILE_NAME};
+pub use config::{
+    parse_base_url, WeixinConfig, BASE_URL_FILE_NAME, DEFAULT_BASE_URL, TOKEN_FILE_NAME,
+};
 pub use cursor::{contains_credential, scrub};
 pub use translate::{UPSTREAM_DOMAIN, WEIXIN_DOMAIN};
 
