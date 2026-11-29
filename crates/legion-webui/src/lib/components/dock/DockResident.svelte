@@ -121,7 +121,17 @@
     {/if}
   {:else}
     <header class="rs-head">
-      <span class="rs-badge" aria-hidden="true">{app.badge}</span>
+      <!--
+        ⭐ 图标优先，字是降级 —— 跟启动台 / tab 条同一套判据（`Workbench.icon`）。
+        ⚠️ 这一支目前**只有 MCP app 会走到**（内建 app 自己画界面，不画这条 header）。
+           而 MCP app 来自外部、目前没一个给得出图标 ⇒ 实际跑的都是 `rs-badge` 那一支。
+      -->
+      {#if app.icon}
+        {@const Icon = app.icon}
+        <span class="rs-icon" aria-hidden="true"><Icon size={14} /></span>
+      {:else if app.badge}
+        <span class="rs-badge" aria-hidden="true">{app.badge}</span>
+      {/if}
       <span class="rs-name">{app.name}</span>
       {#if app.mount?.kind === "mcp"}
         <span class="rs-src" title={app.mount.serverId}>{app.mount.serverId}</span>
@@ -185,6 +195,15 @@
     color: var(--text-2);
     background: var(--sunken);
     border-radius: var(--radius-sm);
+  }
+
+  /* 图标版的同一位置 —— 容器尺寸跟 `.rs-badge` 一致，两者切换时名字不横向游 */
+  .rs-icon {
+    display: grid;
+    place-items: center;
+    width: var(--sp-5);
+    height: var(--sp-5);
+    color: var(--text-2);
   }
 
   .rs-name {

@@ -70,8 +70,27 @@
 export type Workbench = {
   id: string;
   name: string;
-  /** 1-2 字的角标（tab / 会话行图标用） */
-  badge: string;
+  /**
+   * app 的图标（lucide 组件）。
+   *
+   * ## 为什么图标和 `badge` 是两个字段（2026-11-29）
+   *
+   * `badge` 一个字段里原来装着**两件不同的事**：
+   * - app 的标记（原来写「文」这个字）
+   * - **doc tab 的后缀**（`PDF` / `MD`，`badgeOfTab` 算出来的）
+   *
+   * 后者是文字、前者是图标 —— 形状不同。硬塞进一个字段，渲染处就得判类型。
+   * ⇒ 分开装：`icon` 给 app，`badge` 只在**没有 icon 时**降级用。
+   */
+  icon?: Component;
+  /**
+   * 1-2 字的角标 —— **没有 `icon` 时的降级**。
+   *
+   * ⚠️ 别给内建 app 只填这个（它就是 2026-11-29 之前「方框里一个『文』字」
+   * 的那种样子，说的是「这里有个东西」，没说是什么）。MCP app 来自外部、
+   * 不一定给得出图标，那条路才用得上它。
+   */
+  badge?: string;
   /** 来源条文字（MCP App 标识） */
   src: string;
   // ⚠️ 曾经有个 `demo?: WorkbenchDemo`（内建演示内容：sub / stats / rows）。
@@ -219,6 +238,7 @@ export type Tab = {
  * （单一事实源）。这里只重导出，免得出现第二份（曾经三份：`Session` /
  * `Agent` / `AgentInstance` 都在说同一个东西）。
  */
+import type { Component } from "svelte";
 export type { Agent } from "$lib/ipc/contract";
 import type { Agent, DiscoveredAgent } from "$lib/ipc/contract";
 
@@ -716,15 +736,19 @@ export function labelOfTab(tab: Tab, apps: Workbench[], blankLabel: string): str
 
 /**
  * tab 上那个 Badge 里的字。
+ * tab 上那个 **Badge 里的字**。
  *
  * | tab | Badge |
  * |---|---|
  * | blank | `null`（不编占位字符） |
- * | app | app 自己的 `badge` |
  * | doc | **后缀大写**（`PDF` / `MD` / `PNG`）—— 五个 doc tab 都写「文」的话它就没用了 |
+ * | app | app 的 `badge` —— ⚠️ **只在没有 `icon` 时的降级**，见 `iconOfTab` |
  *
  * ⚠️ 超过 4 个字符的后缀截掉（`tar.gz` ⇒ `GZ` 已经够）；
  * 没后缀的给 `?`，**不是空**：空着的 Badge 会让人以为布局坏了。
+ *
+ * ⚠️ **渲染处必须先问 `iconOfTab`**，有图标就画图标。两个都问才是完整判据：
+ * 只看这个函数会漏掉「有 icon 的 app」——那个字本来就不该再画出来。
  */
 export function badgeOfTab(tab: Tab, apps: Workbench[]): string | null {
   const target = tab.target;
@@ -737,5 +761,28 @@ export function badgeOfTab(tab: Tab, apps: Workbench[]): string | null {
     }
     case "app":
       return apps.find((a) => a.id === target.appId)?.badge ?? null;
+  }
+}
+
+/**
+ * tab 上那个 **图标**（app tab 才有）。
+ *
+ * | tab | 图标 |
+ * |---|---|
+ * | app | app 的 `icon`；没有就 `null`（降级到 `badgeOfTab` 的字） |
+ * | doc | `null` —— **doc tab 用后缀文字**，不是图标（`PDF` / `MD` 比图标信息量大） |
+ * | blank | `null` |
+ *
+ * ⚠️ 跟 `labelOfTab` / `badgeOfTab` 同一个理由呆在纯函数里：两个 tab 共用一份判断，
+ * 写在组件里就会漂。app 被卸载（目录里找不到）⇒ `null`，**不编一个默认图标**。
+ */
+export function iconOfTab(tab: Tab, apps: Workbench[]): Component | null {
+  const target = tab.target;
+  switch (target.kind) {
+    case "blank":
+    case "doc":
+      return null;
+    case "app":
+      return apps.find((a) => a.id === target.appId)?.icon ?? null;
   }
 }

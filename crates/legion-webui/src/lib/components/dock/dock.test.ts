@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import type { Tab, Workbench } from "$lib/workbench/model";
-import { blankTab } from "$lib/workbench/model";
+import { blankTab, docTab } from "$lib/workbench/model";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
 import { t } from "$lib/i18n/index.svelte";
 import DockPane from "./DockPane.svelte";
@@ -51,6 +51,8 @@ function renderDock(over: {
   tabs?: Tab[];
   active?: Tab | null;
   activeApp?: (typeof WORKBENCHES)[number] | null;
+  /** 目录（默认 `WORKBENCHES`）—— 验「有 badge 没 icon」的降级链时要换掉它 */
+  apps?: Workbench[];
   agentId?: string | null;
   presentation?: "column" | "drawer";
   /** ⭐ #1116：待看队列（省略 = 空队列，那条不渲染） */
@@ -63,7 +65,7 @@ function renderDock(over: {
       tabs,
       active,
       activeApp: over.activeApp ?? null,
-      apps: WORKBENCHES,
+      apps: over.apps ?? WORKBENCHES,
       // ⚠️ 默认给一个 id：住户挂 iframe 要它（runtimes 的实例是 (会话, 工作台) 各一份）
       //    ⚠️ 不能用 `?? "adai"` —— 那会把**显式传的 null**（“没选中会话”那个用例）
       //    换回 “adai”，后面那条断言就变成验一个永远不会进的分支。
@@ -303,39 +305,72 @@ describe("右栏容器 —— tab 条", () => {
   });
 
   /**
-   * 装修 2026-11-24：tab 从「纯文字」变成「Badge + 文字」。
+   * 装修 2026-11-29：tab 上的标记从「Badge 里的字」变成「图标」（app tab）。
    *
    * 为什么值得一条测试守：两个都叫「文档」的 tab **只能靠读文字区分**，
    * 而文字还一样 —— 那个标记是唯一能一眼认出来的东西。
    *
-   * ⚠️ 锚用 `data-slot="badge"`（Badge 组件自带）而不是 class ——
-   *   这样同时钉住「**用了 shadcn 的 Badge**，不是手搓 span」。
-   *   第一版手搓时写的是 `class="badge"`，被煊当场纠正（铁律 4）。
+   * ⚠️ 锚用 `.tab-icon` 容器 + 里面必须是 `<svg>` —— 后者同时钉住
+   *   「**画的是真图标**，不是又塞了一个字」。
    */
-  it("⭐ app tab 上带 app 的 badge（用 Badge 组件，字跟启动台同一个）", () => {
+  it("⭐ app tab 上带 app 的**图标**（有 icon 就画 svg，不画字）", () => {
     // ⚠️ 必须用**目录里真有**的 app：`appTab` 指向的样本不在 `WORKBENCHES` 里，
     //    那条走的是下面「找不到就不编」的分支（第一版就拿它测，直接红）
     const catalogTab: Tab = { id: "tab-3", target: { kind: "app", appId: catalogApp.id } };
     const out = renderDock({ tabs: [catalogTab], active: catalogTab, activeApp: catalogApp });
-    // ⚠️ 锚用 `data-tab-badge`（tab 条上那个 Badge 专属）—— 不能用 `data-slot="badge"`：
-    //    blank tab 会画启动台，而启动台卡片上**也有**一个 Badge（同一个组件），
-    //    第一版就是这么撞的。
-    // ⚠️ 文本两侧夹着 Svelte 的注释节点 `<!---->`，所以要跳过它们
-    const slot = out.match(/data-tab-badge="true">(?:<!---->)*([^<]+)</);
-    expect(slot, "app tab 上没有 Badge（手搓 span 不算）").not.toBeNull();
-    expect(slot?.[1]).toBe(catalogApp.badge);
-  });
-
-  it("blank tab **没有** badge（不编一个占位字）", () => {
-    const out = renderDock({ tabs: [blank], active: blank });
+    const box = out.match(/class="tab-icon[^"]*"[\s\S]{0,2000}?<\/span>/);
+    expect(box, "app tab 上没有图标容器").not.toBeNull();
+    // ⚠️ 锚用 lucide 的 class 名：它同时钉住「画的是 FileText 这个图标」
+    //    和「真的渲染成 svg」（手塞一个 `<span>文</span>` 会红）。
+    expect(box?.[0], "图标容器里不是 FileText 的 svg").toContain("lucide-file-text");
+    // 负向：有图标就不该再画那个 Badge
     expect(out).not.toContain("data-tab-badge");
   });
 
-  it("⭐ tab 指向的 app 不在目录里 ⇒ **也不编 badge**（跟名字同一条规矩：不编）", () => {
+  /**
+   * 降级链：`icon` → `badge` → 什么都不画。
+   *
+   * MCP app 来自外部，不一定给得出图标 —— 那时退回 1-2 字的角标。
+   * ⚠️ 这条必须用**自己的目录**（`over.apps`）：`WORKBENCHES` 里那一个是有图标的。
+   */
+  it("⭐ 有 badge 没 icon 的 app ⇒ 降级回 Badge（字）", () => {
+    const tab: Tab = { id: "tab-4", target: { kind: "app", appId: withMcp.id } };
+    const out = renderDock({ tabs: [tab], active: tab, activeApp: withMcp, apps: [withMcp] });
+    expect(out, "降级后没有 Badge").toContain("data-tab-badge");
+    expect(out).toContain(withMcp.badge);
+    // 负向：没有图标就别画一个
+    expect(out).not.toContain("tab-icon");
+  });
+
+  /**
+   * ⭐ doc tab **永远**走 Badge —— 它对图标免疫。
+   *
+   * 五个 doc tab 都画同一个图标就等于没有标记，`PDF` / `MD` 才是信息。
+   * ⚠️ 这条同时钉住 `iconOfTab` 对 doc 返回 null —— 否则上面那条
+   *   「有 icon 就不画 Badge」会把它一起干掉。
+   */
+  it("⭐ doc tab 走**后缀 Badge**，不画图标", () => {
+    // ⚠️ 用 `docTab()` 造样本，不手写对象字面量 —— `DocRef` 是 `path / editing / seq`
+    //    三个字段，手写很容易只写 path（第一版就是这么 typecheck 才红的）。
+    const t = docTab("tab-5", "/tmp/报告.pdf", null);
+    const out = renderDock({ tabs: [t], active: t });
+    expect(out, "doc tab 上没有后缀 Badge").toContain("data-tab-badge");
+    expect(out).toContain("PDF");
+    expect(out).not.toContain("tab-icon");
+  });
+
+  it("blank tab **没有** badge、也没有图标（不编一个占位字）", () => {
+    const out = renderDock({ tabs: [blank], active: blank });
+    expect(out).not.toContain("data-tab-badge");
+    expect(out).not.toContain("tab-icon");
+  });
+
+  it("⭐ tab 指向的 app 不在目录里 ⇒ **也不编图标/badge**（跟名字同一条规矩：不编）", () => {
     // `appTab` 指向 `withMcp`，而 `apps` 是 `WORKBENCHES` —— 找不到就该没东西，
     // 不能随便拿个图标/首字母顶上。名字那边一直是这么做的（落回真 id）。
     const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
     expect(out).not.toContain("data-tab-badge");
+    expect(out).not.toContain("tab-icon");
   });
 });
 

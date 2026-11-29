@@ -92,7 +92,7 @@
    */
   import { ChevronLeft, Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
-  import { badgeOfTab, labelOfTab } from "$lib/workbench/model";
+  import { badgeOfTab, iconOfTab, labelOfTab } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
@@ -129,6 +129,7 @@
    */
   const labelOf = (tab: Tab) => labelOfTab(tab, apps, t().dock.blankTab);
   const badgeOf = (tab: Tab) => badgeOfTab(tab, apps);
+  const iconOf = (tab: Tab) => iconOfTab(tab, apps);
 
   const addDisabled = $derived(tabs.length === 0);
   const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);
@@ -283,6 +284,7 @@
         -->
         {#snippet trigger({ props }: { props: any })}
           {@const mergedClass = `${props.class ?? ""} tab-name`}
+          {@const TabIcon = iconOf(tab)}
           <div
             {...props}
             class={mergedClass}
@@ -291,7 +293,14 @@
             aria-label={labelOf(tab)}
             title={labelOf(tab)}
           >
-            {#if badgeOf(tab)}
+            <!--
+              ⭐ 图标优先，字是降级（2026-11-29）。
+              ⚠️ **doc tab 永远走 Badge**（`iconOfTab` 对它返回 null）——
+                 五个 doc tab 都画同一个图标就等于没有标记，`PDF` / `MD` 才是信息。
+            -->
+            {#if TabIcon}
+              <span class="tab-icon" aria-hidden="true"><TabIcon size={13} /></span>
+            {:else if badgeOf(tab)}
               <Badge variant="secondary" class="tab-badge" data-tab-badge>{badgeOf(tab)}</Badge>
             {/if}
             <span class="label">{labelOf(tab)}</span>
@@ -387,6 +396,15 @@
     padding: 0 var(--sp-1);
     font-size: var(--fs-label);
     font-weight: var(--fw-strong);
+    line-height: 1.4;
+  }
+
+  /* 图标版的同一位置标记 —— 尺寸对齐 Badge 的行高，不把 42px 的条撑高 */
+  .tab-name :global(.tab-icon) {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    color: var(--text-3);
     line-height: 1.4;
   }
 
