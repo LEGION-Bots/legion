@@ -999,10 +999,24 @@ const drafts = createDraftStore();
         | variant | 皇冠 | 置顶 | 位置 |
         |---|---|---|---|
         | `partner` | **动作**：hover 出来，点了 = 换他当总协调 | 有 | `right-7`（让开置顶）|
-        | `chief` | **标记**：常驻实心，不可点 | 无 | `right-7` |
+        | `chief` | **标记**：常驻实心，不可点 | 无 | `right-1`（**最右**，跟置顶同列）|
 
         同一个形状扛两种语义，跟置顶那套视觉语言一致：**实心常驻 = 状态，描边 hover = 动作**。
-        位置都用 `right-7`：两行上下相邻，皇冠不在同一条竖线上会很扎眼。
+
+        ## ⚠️ 两种行的皇冠**故意不在同一条竖线**上（煊 2026-11-29 纠）
+
+        早先两行都用 `right-7`，理由是「上下相邻，皇冠不在一条线上会很扎眼」。
+        **实测那张理由站不住**（截图对比，见 PR）：
+
+        - `partner` 行的 `right-7` 是**被逼的** —— 它旁边常驻一颗 `right-1` 的置顶钉，
+          两个都 `right-1` 会完全重叠（comment 见对应分支）。所以它让开。
+        - `chief` 行**没有置顶**，那个 `right-7` 是空的 —— 24px 的留白没换任何东西，
+          看着就是「右边空一格」。
+
+        ⇒ 每行的皇冠对齐的是**同一行里真正挨着它的东西**：
+          伙伴行有钉 ⇒ 皇冠让钉；总协调行没钉 ⇒ 皇冠贴最右。
+          静态看（不 hover）两条竖线是：皇冠 ↔ 钉（`right-1`）、hover 皇冠（`right-7`）。
+          而**常驻**的那个标记两行都在 `right-1` —— 这才是用户日常看到的那条线。
 
         ## ⚠️ 为什么总协调那颗不是按钮
 
@@ -1728,9 +1742,14 @@ const drafts = createDraftStore();
                     （布局槽位，不是交互语义）。理由见 `agentRow` 头注释。
                   -->
                   {#snippet chiefBadge({ props }: { props: any })}
+                    <!--
+                      ⚠️ **不覆盖 `right`**（煊 2026-11-29）：这一行没有置顶钉，
+                      不用让位 ⇒ 直接用 `MenuAction` 自带的 `right-1`，跟伙伴行的
+                      常驻标记（置顶钉）同一条竖线。理由见 `agentRow` 头注释。
+                    -->
                     <span
                       {...props}
-                      class={cn(props.class, "right-7 text-[var(--primary)]! pointer-events-none")}
+                      class={cn(props.class, "text-[var(--primary)]! pointer-events-none")}
                       aria-hidden="true"
                       title={t().sidebar.chiefGroup}
                       data-chief-badge
