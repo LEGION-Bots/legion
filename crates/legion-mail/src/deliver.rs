@@ -339,8 +339,11 @@ fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadE
     //    `MAX(addr_raw)` 只是从同一组里挑一个（v7 起 `post()` 会让同 key 的 raw
     //    保持一致，所以它本来就是同一个值；MAX 只是给 SQL 一个确定的说法）。
     //
-    // ⚠️ 老行（v6 及以前落的）`addr_raw` 是 NULL ⇒ 回落 `addr`。那些行没有原文了，
-    //    发不到就是发不到 —— 但**看得见**（会退避到 `failed`），不是静默。
+    // ⚠️ 老行（v6 及以前落的）`addr_raw` 是 NULL ⇒ 再去看这个人的
+    //    **发件人原文**（`mail_message.from_raw`，v8）。入站信的微信地址
+    //    永远不会出现在收件人行里，只作为发件人存在 —— 这是 v7 漏掉的那条。
+    //    两处都没有才回落 `addr`。那些行没有原文了，发不到就是发不到 ——
+    //    但**看得见**（会退避到 `failed`），不是静默。
     //    ⚠️ 选哪个：**非 NULL 里最早的那一条**（`rowid` 升序）。
     //    不用 `MAX` —— 字符串比较里 `'o'(111) > 'O'(79)`，刚好会让**小写赢**，
     //    正好把这一列的效果抵消掉（而且看着很像对的）。
@@ -350,7 +353,11 @@ fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadE
                    (SELECT r2.addr_raw FROM mail_recipient r2
                      WHERE r2.addr = r.addr AND r2.addr_raw IS NOT NULL
                      ORDER BY r2.rowid LIMIT 1),
-                   r.addr)
+                   (SELECT m.from_raw FROM mail_message m
+                     WHERE m.from_addr = r.addr AND m.from_raw IS NOT NULL
+                     ORDER BY m.rowid LIMIT 1),
+                   r.addr),
+                r.addr
            FROM mail_recipient r
           WHERE r.state = 'queued'
             AND r.addr NOT LIKE ?2
@@ -358,11 +365,31 @@ fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadE
           GROUP BY r.addr
           ORDER BY r.addr ASC",
     )?;
-    let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
+    let iter = stmt.query_map(params![at, local_suffix], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut out = Vec::new();
-    for raw in iter {
+    for row in iter {
+        let (raw, key) = row?;
+        // ⭐ 这一行是「冷启动能不能发」的直接判据：
+        //    raw != key ⇒ 拿到了原文（不是 `key()` 小写那个）；
+        //    raw == key ⇒ 库里没有原文，回落了 —— 外通道大概发不到。
+        if raw == key {
+            tracing::debug!(
+                target: "legion_mail::deliver",
+                addr = %key,
+                "出站地址没有原文可用 —— 回落 key()（大小写敏感的外通道可能发不到）"
+            );
+        } else {
+            tracing::debug!(
+                target: "legion_mail::deliver",
+                addr = %key,
+                raw = %raw,
+                "出站用原文（取自库，不依赖进程内缓存）"
+            );
+        }
         // 同 `who_has_mail`：解析失败要报，不能跳过 —— 跳过就是静默丢失。
-        out.push(crate::read::parse_addr(&raw?)?);
+        out.push(crate::read::parse_addr(&raw)?);
     }
     Ok(out)
 }
