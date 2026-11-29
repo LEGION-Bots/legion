@@ -102,6 +102,13 @@ legion-ides = { path = "../../legion-ides" }
 #    `send_msg` 一调才报 `no such table: mail_thread`，而且报在工具返回里
 #    ⇒ 用户看到的是「工具坏了」。
 legion-mail = { path = "../../legion-mail" }
+# ⭐ **微信 iLink 的 adapter**（#1195）—— 入站循环的实体。
+#
+# ⚠️ 这一段只放**壳里的装配**（读 token / 造 adapter / 递给循环）：
+#    循环本体在 `legion_ides::mail_ingress`，它只认 `MailAdapter` 契约，
+#    所以 `legion-ides` **不**背 `wechat-ilink` / `reqwest` 那一套。
+#    真用得着它的只有这个二进制。
+legion-mail-weixin = { path = "../../legion-mail-weixin" }
 # ⭐ **退出前收尾要等**（`quit_guard::drain_running` 轮询 agent 状态）
 #
 # ⚠️ 只加 `time` 一个 feature —— 不要 `full`。
