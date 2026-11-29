@@ -123,6 +123,7 @@ async fn mcp_inventory_reaches_system_prompt() {
                 id: "github".to_string(),
                 state: McpState::Failed {
                     why: "connection refused".to_string(),
+                    auth: None,
                 },
                 attached: 0,
                 owner: None,

@@ -300,6 +300,54 @@ pub(crate) fn enabled_by_default() -> bool {
 /// ⚠️ 什么时候该回头把它改成 `Ready(Box<ServerCapability>)`：
 /// **一旦有人开始 `clone()` 这个 enum**（比如缓存多份状态快照）。
 /// 那时箱子就是真的省内存了，而不是白增一层间接。
+/// 「这个 server 要你先登录」—— 从 401 + `WWW-Authenticate` 挑战头里
+/// 拿到的**结构化事实**（RFC 9728）。
+///
+/// # 为什么需要这个类型（2026-11-29 真机撞的）
+///
+/// 「要登录」在 [`McpError`] 里早就是类型了（[`McpError::NeedsAuth`]），但
+/// **它到不了注册表**：`adopt` 收到 `Err(NeedsAuth)` 之后写的是
+/// `Failed { why: e.to_string() }` —— 一句人话字符串。类型在建模层就丢了。
+///
+/// 后果在 Sentry 上现场可见：
+///
+/// | 读者 | 读到什么 | 结论 |
+/// |---|---|---|
+/// | `legion-mcp list` | `capability: null` | 不像「要登录」，像「不知道」 |
+/// | 界面 [`canConnect`] | `needsAuth == false` | **不画「连接」按钮** |
+/// | `begin` 命令 | `login_entry_of(Failed) == None` | 就算点了也报错 |
+///
+/// 而 Sentry 的 401 落在 **`initialize`**，不是 `tools/list` —— 走的是
+/// `adopt` 的 `Err` 分支，永远到不了 `Ready(cap)` 里那条 `CapabilityProbe`。
+/// 也就是说：整条授权链对**这一类 server** 是死的，而判据全打在假 AS 上没照到。
+///
+/// ⇒ 把类型留在 `Failed` 里，别压成字符串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthChallenge {
+    /// 登录入口（RFC 9728 受保护资源元数据地址）—— 挑战头里的原值。
+    ///
+    /// ⚠️ **不拼不猜**：拿 `mcp.url` 或 origin 拼一个出来会被对方的
+    /// audience restriction 拒（#1220 修的就是这个）。
+    pub resource_metadata: String,
+}
+
+impl AuthChallenge {
+    /// 从一个错误里抽 —— **只有 [`McpError::NeedsAuth`] 才有**。
+    ///
+    /// """唯一构造入口"""：调用方拿不到别的形状，所以「Failed 里塞了个
+    /// 假的挑战」在类型上表达不出来。
+    pub fn from_error(e: &McpError) -> Option<Self> {
+        match e {
+            McpError::NeedsAuth {
+                resource_metadata, ..
+            } => Some(Self {
+                resource_metadata: resource_metadata.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpServerStatus {
@@ -308,7 +356,36 @@ pub enum McpServerStatus {
     /// 起了、握手完了 —— 下面这些是**从 server 那儿问来的**
     Ready(ServerCapability),
     /// 起不来 / 中途挂了 —— 为什么在这儿（**不猜**，是它给的）
-    Failed { why: String },
+    Failed {
+        /// 给人看的完整原因（`Display` 那段人话）
+        why: String,
+        /// ⭐ 失败的**结构化那一半**：它是不是「要登录」、入口在哪。
+        ///
+        /// ⚠️ 只留 `why` 的话，「要登录」在建模层就丢了 —— 见
+        /// [`AuthChallenge`] 的文档。用 `Option` 而不是给它一个「空挑战」
+        /// 哨兵值：「不是登录问题」和「是登录问题但入口是空的」是两个事实，
+        /// 后者不该存在（`NeedsAuth` 必带入口），所以只留前者。
+        auth: Option<AuthChallenge>,
+    },
+}
+
+impl McpServerStatus {
+    /// 这个状态是不是「要登录」—— 有它就是，没它就是 `None`。
+    ///
+    /// ⚠️ 只回答 `Failed` 这一支。`Ready(cap)` 的「要登录」在
+    /// [`ServerCapability::probe`] 里（那条是 `tools/list` 401）。两个位置
+    /// 是**两个不同的观测点**，不是同一件事的两种写法：
+    ///
+    /// | 401 出现在 | 状态 | 为什么 |
+    /// |---|---|---|
+    /// | `initialize` | `Failed { auth: Some(_) }` | 握手就没过，没有 capability 可言 |
+    /// | `tools/list` | `Ready(cap)` + `probe: Unavailable{NeedsAuth}` | 握手过了，工具面没拿到 |
+    pub fn auth_challenge(&self) -> Option<&AuthChallenge> {
+        match self {
+            Self::Failed { auth, .. } => auth.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// 一个**已就绪**的 server 的能力面（`initialize` 之后问出来的）。

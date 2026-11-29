@@ -9,7 +9,13 @@
  */
 
 import type { HubEntry } from "./hub/types";
-import type { McpAuthState, McpCapability, McpCost, McpServerView } from "$lib/ipc/contract";
+import type {
+  McpAuthState,
+  McpCapability,
+  McpCost,
+  McpRevocation,
+  McpServerView,
+} from "$lib/ipc/contract";
 
 /* ══════════════════════════════════════════════════════════
    来源筛选
@@ -242,10 +248,37 @@ export function serverHeadline(
 ): ServerHeadline {
   if (!s.enabled) return { kind: "disabled" };
   if (s.status === "stopped") return { kind: "stopped" };
-  if (s.status === "failed") return { kind: "failed" };
 
   const cap = s.capability ?? null;
+
+  /*
+   * ⭐⭐ **「要登录」优先于「失败」**（2026-11-29 真机撞的）
+   *
+   * ## 为什么必须这个顺序
+   *
+   * 401 会出现在**两个不同阶段**，落到两个不同 status：
+   *
+   * | 401 出现在 | status | capability |
+   * |---|---|---|
+   * | `tools/list` | `ready` | `needsAuth: true` |
+   * | `initialize` | **`failed`** | `needsAuth: true`（后端 2026-11-29 补上）|
+   *
+   * 第二行就是 Sentry。以前这条永远是假的 —— 后端把 `Failed` 压成一句话，
+   * `capability` 是 `null`，于是「failed 先返回」这个顺序**看不出问题**。
+   *
+   * 后端一填上 capability，这个顺序就变成瓶颈：`kind` 仍是 `failed` ⇒
+   * `canConnect()` 仍 false ⇒ **按钮仍然不出现**，而修的人会以为“修了没用”。
+   *
+   * ⇒ `needsAuth` 比 `failed` **更具体**：它们都说“它现在不可用”，
+   *    但前者还说“而且你知道该怎么治”。界面优先说具体那个。
+   *
+   * ⚠️ `disabled` / `stopped` 仍然优先：
+   * • 人关掉的 ⇒ 不该催他去登录（那就是他没开）
+   * • `stopped` ⇒ 后端不会给它填 capability，真出现也是脏数据，不当依据
+   */
   if (cap?.needsAuth) return { kind: "needsAuth", loginEntry: cap.loginEntry };
+
+  if (s.status === "failed") return { kind: "failed" };
   if (cap && !cap.fetched) return { kind: "unavailable", reason: cap.error };
 
   return {
@@ -309,6 +342,50 @@ export function canRetryAuth(a: McpAuthState | null | undefined): boolean {
 /** **「断开」出不出现** —— 只有真有一张票的时候。 */
 export function canDisconnectAuth(a: McpAuthState | null | undefined): boolean {
   return a?.state === "connected";
+}
+
+/**
+ * **授权那一块整块出不出现**。
+ *
+ * ## 三条任一成立就出现
+ *
+ * | 条件 | 为什么 |
+ * |---|---|
+ * | `canConnect(s)` | 它要登录 —— 得给入口 |
+ * | `auth` 不是 `idle` | 票在 / 在飞 / 失败 —— 得让人看见并操作 |
+ * | **有撤销消息** | 断开之后「对方那边撤没撤」只有这里知道 |
+ *
+ * ## ⚠️ 第三条是快通道真点出来的
+ *
+ * 点完「断开」之后，重连会把 `capability` 刷成 `fetched: true, needsAuth: false`，
+ * 而 `auth` 已经是 `idle` —— 前两条**同时不成立**，整块消失。
+ * 于是这一单新加的那句话（「对方那边可能还挂着这个应用」）一次都显示不出来：
+ * 我写了一个永远看不见的提示，而**单元测试全绿**。
+ *
+ * ⇒ 这里抽成纯函数，就是为了让「块在不在」这件事能被判据守住。
+ */
+export function shouldShowAuthBlock(
+  s: Pick<McpServerView, "enabled" | "status" | "tools" | "capability">,
+  a: McpAuthState | null | undefined,
+  revocation: McpRevocation | null | undefined
+): boolean {
+  if (canConnect(s)) return true;
+  if (a != null && a.state !== "idle") return true;
+  return revocation != null;
+}
+
+/**
+ * **「取消」出不出现** —— 有在飞的授权时。
+ *
+ * ## ⚠️ `starting` 也算
+ *
+ * 草图里我只画了 `pending` 那一支（因为那时它是最明显的）。但发现链本身
+ * 是一串网络请求（真机上几百毫秒到十几秒），这段时间用户看到的是
+ * 「正在联系对方…」—— **一个字都点不动的十几秒**。
+ * 后端两条支都支持取消（信号在占位时就建好），所以这里也放出来。
+ */
+export function canCancelAuth(a: McpAuthState | null | undefined): boolean {
+  return a?.state === "pending" || a?.state === "starting";
 }
 
 /**

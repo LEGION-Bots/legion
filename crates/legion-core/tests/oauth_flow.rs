@@ -120,6 +120,9 @@ impl FakeAs {
             authorization_endpoint: format!("{}/authorize", self.base),
             token_endpoint: Some(self.token_endpoint()),
             registration_endpoint: Some(format!("{}/register", self.base)),
+            // ⚠️ 夹具**不声明**撤销端点 ⇒ 断开时如实报「没法撤」，
+            //    不会真的去打网络（跑得干净、可重放）。
+            revocation_endpoint: None,
             code_challenge_methods: vec!["S256".to_string()],
             scopes_supported: vec![],
             source: DiscoverySource::AuthorizationServerMetadata {
@@ -400,7 +403,13 @@ fn 回调收得到_code_并且给浏览器一句人话() {
     let addr = format!("127.0.0.1:{}", listener.port());
     let state = "state-abc";
 
-    let h = std::thread::spawn(move || listener.wait(state, Duration::from_secs(5)));
+    let h = std::thread::spawn(move || {
+        listener.wait(
+            state,
+            Duration::from_secs(5),
+            &legion_core::mcp::oauth::loopback::CancelSignal::new(),
+        )
+    });
     let (status, body) = http_get(
         &addr,
         &format!("{CALLBACK_PATH}?code=CODE-X&state=state-abc"),
@@ -425,7 +434,13 @@ fn 回调_state_不匹配_只回_4xx_继续等真回调() {
     let listener = LoopbackListener::bind().expect("bind 失败");
     let addr = format!("127.0.0.1:{}", listener.port());
 
-    let h = std::thread::spawn(move || listener.wait("state-right", Duration::from_secs(5)));
+    let h = std::thread::spawn(move || {
+        listener.wait(
+            "state-right",
+            Duration::from_secs(5),
+            &legion_core::mcp::oauth::loopback::CancelSignal::new(),
+        )
+    });
 
     let (bad_status, _) = http_get(
         &addr,
@@ -460,7 +475,13 @@ fn 浏览器顺手要的_favicon_不终止等待() {
     let listener = LoopbackListener::bind().expect("bind 失败");
     let addr = format!("127.0.0.1:{}", listener.port());
 
-    let h = std::thread::spawn(move || listener.wait("state-1", Duration::from_secs(5)));
+    let h = std::thread::spawn(move || {
+        listener.wait(
+            "state-1",
+            Duration::from_secs(5),
+            &legion_core::mcp::oauth::loopback::CancelSignal::new(),
+        )
+    });
 
     let (fav_status, _) = http_get(&addr, "/favicon.ico");
     assert_eq!(
@@ -482,7 +503,11 @@ fn 回调一直不来_到点报超时_不许裸等() {
     let listener = LoopbackListener::bind().expect("bind 失败");
     let t0 = Instant::now();
     let err = listener
-        .wait("nobody", Duration::from_millis(300))
+        .wait(
+            "nobody",
+            Duration::from_millis(300),
+            &legion_core::mcp::oauth::loopback::CancelSignal::new(),
+        )
         .expect_err("没人回调却返回了成功");
     let waited = t0.elapsed();
 
@@ -766,6 +791,7 @@ fn token_落盘能读回_且权限是_600() {
         token_endpoint: "https://as.example/token".to_string(),
         client_id: "client-1".to_string(),
         resource: "https://mcp.example/mcp".to_string(),
+        revocation_endpoint: None,
     };
 
     let path = store::save(&dir, "fakeoauth401", &rec).expect("写失败");
@@ -824,6 +850,7 @@ fn token_文件被改坏_要报错_不许当成没登录() {
         token_endpoint: "https://as.example/token".to_string(),
         client_id: "c".to_string(),
         resource: "https://mcp.example/mcp".to_string(),
+        revocation_endpoint: None,
     };
     let path = store::save(&dir, "broken", &rec).expect("写失败");
 
@@ -892,6 +919,7 @@ fn server_id_里的路径穿越被拒() {
         token_endpoint: "https://as.example/token".to_string(),
         client_id: "c".to_string(),
         resource: "https://mcp.example/mcp".to_string(),
+        revocation_endpoint: None,
     };
 
     for bad in ["../evil", "a/b", "a\\b", ".", "..", ""] {
@@ -915,7 +943,13 @@ fn 用户点取消_要报_denied_不是超时也不是坏回调() {
     let listener = LoopbackListener::bind().expect("bind 失败");
     let addr = format!("127.0.0.1:{}", listener.port());
 
-    let h = std::thread::spawn(move || listener.wait("state-d", Duration::from_secs(5)));
+    let h = std::thread::spawn(move || {
+        listener.wait(
+            "state-d",
+            Duration::from_secs(5),
+            &legion_core::mcp::oauth::loopback::CancelSignal::new(),
+        )
+    });
     let (status, _) = http_get(
         &addr,
         &format!(

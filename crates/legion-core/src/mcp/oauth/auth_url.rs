@@ -149,6 +149,7 @@ mod tests {
             authorization_endpoint: endpoint.into(),
             token_endpoint: Some("https://as.example.com/token".into()),
             registration_endpoint: None,
+            revocation_endpoint: None,
             code_challenge_methods: vec!["S256".into()],
             scopes_supported: vec![],
             source: DiscoverySource::AuthorizationServerMetadata {

@@ -1805,7 +1805,37 @@ export const mockHandlers: MockHandlers = {
 
   mcpDisconnectAuth: async ({ id }) => {
     await maybeDelay();
-    return mockAuth.delete(id);
+    const removed = mockAuth.delete(id);
+    /*
+     * 快通道里让撤销结果可演：`?revoke=ok|none|fail`。
+     *
+     * ⚠️ 不演的话，界面上那句「对方那边撤了吗」永远只有一种样子 ——
+     * 而那恰好是这一单加的东西，看不到就等于没验。
+     */
+    const scenario = new URLSearchParams(window.location.search).get("revoke");
+    const revocation =
+      scenario === "none"
+        ? ({ kind: "notAttempted", detail: "这张票里没有撤销端点（演练）" } as const)
+        : scenario === "fail"
+          ? ({ kind: "failed", detail: "对方回了 HTTP 500（演练）" } as const)
+          : ({ kind: "revoked" } as const);
+    return { removed, revocation };
+  },
+
+  /**
+   * 取消在飞的那次授权。
+   *
+   * ⚠️ 它必须**真的把状态清掉** —— 只返回 `{kind:"cancelled"}` 而状态还是
+   * `pending` 的话，快通道里「点了取消界面没反应」会被演成正常。
+   */
+  mcpCancelAuth: async ({ id }) => {
+    await maybeDelay();
+    const cur = mockAuth.get(id);
+    if (cur && (cur.state === "starting" || cur.state === "pending")) {
+      mockAuth.delete(id);
+      return { kind: "cancelled" } as const;
+    }
+    return { kind: "notInFlight" } as const;
   },
 
   /**

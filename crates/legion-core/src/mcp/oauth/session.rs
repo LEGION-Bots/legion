@@ -48,6 +48,12 @@ pub struct OAuthSession {
     token_endpoint: String,
     client_id: String,
     resource: String,
+    /// ⚠️ 刷新写回时必须**原样带上**。
+    ///
+    /// 丢掉的后果不是报错，而是：票用过一次刷新之后，「断开」就再也撤销不了
+    /// —— 而界面上看起来一切正常（本地票删了），对方那边的授权却一直在。
+    /// 这是「同一件事两个出口」的典型形态，所以它必须穿过刷新这条路径。
+    revocation_endpoint: Option<String>,
     /// 落盘位置 —— 刷新轮转之后要写回去，否则下一次启动用的还是旧 refresh token。
     dir: PathBuf,
     server_id: String,
@@ -84,6 +90,7 @@ impl OAuthSession {
             token_endpoint: rec.token_endpoint,
             client_id: rec.client_id,
             resource: rec.resource,
+            revocation_endpoint: rec.revocation_endpoint,
             dir,
             server_id,
         }
@@ -150,6 +157,7 @@ impl OAuthSession {
             token_endpoint: self.token_endpoint.clone(),
             client_id: self.client_id.clone(),
             resource: self.resource.clone(),
+            revocation_endpoint: self.revocation_endpoint.clone(),
         };
         store::save(&self.dir, &self.server_id, &rec)?;
 

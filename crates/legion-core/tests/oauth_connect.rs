@@ -503,9 +503,9 @@ fn 断开之后_在飞那条线程不许把状态写回来() {
         "等到有地址",
     );
 
-    let removed = c.disconnect(&roots, &scope, "srv").expect("断开不该报错");
+    let outcome = c.disconnect(&roots, &scope, "srv").expect("断开不该报错");
     assert!(
-        !removed,
+        !outcome.removed,
         "这时候还一份记录都没有 ⇒ 返回 false 是幂等的正确语义，不是失败"
     );
     assert_eq!(c.status(&roots, &scope, "srv"), AuthState::Idle);
@@ -591,7 +591,7 @@ fn 断开真的删掉落盘记录() {
     assert!(path.exists(), "先得真有这份记录");
 
     assert!(
-        c.disconnect(&roots, &scope, "srv").unwrap(),
+        c.disconnect(&roots, &scope, "srv").unwrap().removed,
         "这次真的有记录，该返回 true"
     );
     assert!(
@@ -602,7 +602,7 @@ fn 断开真的删掉落盘记录() {
     assert_eq!(c.status(&roots, &scope, "srv"), AuthState::Idle);
 
     // 幂等：再断开一次不报错，返回 false
-    assert!(!c.disconnect(&roots, &scope, "srv").unwrap());
+    assert!(!c.disconnect(&roots, &scope, "srv").unwrap().removed);
 }
 
 /// **断开发生在「正在准备」那一段时，那条线程不许把它变回「授权中」**。

@@ -46,6 +46,15 @@ pub struct AuthServer {
     pub token_endpoint: Option<String>,
     /// 动态注册端点（RFC 7591）。`None` ⇒ 只能走预注册。
     pub registration_endpoint: Option<String>,
+    /// 撤销端点（RFC 7009）。`None` ⇒ 对方没声明，断开时撤不掉授权。
+    ///
+    /// ## ⚠️ 不能从 `token_endpoint` 推
+    ///
+    /// RFC 7009 §2 定义为**另一个**端点；但真实世界里两者可能是同一地址
+    /// （2026-11-29 实测 Sentry：`revocation_endpoint` 就等于它的 `token_endpoint`）。
+    /// 那看似冗余，但**那是它自己说的** —— 我们从元数据里读，不按「应该不一样」
+    /// 去猜一个地址出来（那会让请求打到一个没人处理的路径上）。
+    pub revocation_endpoint: Option<String>,
     /// 对方**声明**支持的 PKCE 方法。
     ///
     /// ⚠️ **空 = 没声明，不是不支持**（RFC 8414 §2 说这个字段是 OPTIONAL）。
@@ -267,6 +276,12 @@ fn build_auth_server(
         .get("registration_endpoint")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // ⚠️ 只读、不推。缺了就是 `None` —— 断开时如实报「对方没提供撤销端点」，
+    //    而不是拿 `token_endpoint` 顶上（那是猜，而且失败时文案会指向错的地方）。
+    let revocation_endpoint = doc
+        .get("revocation_endpoint")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     let mut scopes: Vec<String> = prm_scopes.to_vec();
     for s in string_array(&doc, "scopes_supported") {
@@ -280,6 +295,7 @@ fn build_auth_server(
         authorization_endpoint,
         token_endpoint,
         registration_endpoint,
+        revocation_endpoint,
         code_challenge_methods,
         scopes_supported: scopes,
         source,

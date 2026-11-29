@@ -355,7 +355,21 @@ fn view_of(
             // ⭐ 能力面到底怎么了 —— 交给 UI 自己说人话（不在后端拼文案）
             v.capability = Some(legion_core::mcp::install::CapabilityOutcome::from_cap(cap));
         }
-        McpServerStatus::Failed { why } => v.error = Some(why.clone()),
+        // ⭐⭐ **`initialize` 就 401 的那类：能力面也得填上**（2026-11-29 真机撞的）
+        //
+        // 以前就这一句 `v.error = Some(why)` ⇒ `capability` 留在 `None` ⇒
+        // 前端的 `canConnect()` 读到 `needsAuth === false` ⇒ **不画「连接」按钮**。
+        // 而 Sentry 正是这一类（`initialize` 回 401，永远到不了 `Ready`）。
+        //
+        // ⇒ 两个 401 观测点（`initialize` / `tools/list`）投影到**同一个类型**，
+        //    界面不必写两套判断。
+        McpServerStatus::Failed { why, auth } => {
+            v.error = Some(why.clone());
+            if let Some(c) = auth {
+                v.capability =
+                    Some(legion_core::mcp::install::CapabilityOutcome::from_auth_challenge(c, why));
+            }
+        }
         // ⚠️ Stopped / Failed 时 **cost 保持 None** —— 没起就没拿到 tools/list。
         //    界面上要显示「未检测」而不是 0，0 会被读成「不花钱」。
         McpServerStatus::Stopped => {}
@@ -1658,24 +1672,32 @@ async fn read_mcp_ui_resource(
  * | 值 | 权威处 | 为什么不从参数来 |
  * |---|---|---|
  * | `owner` | `McpServerConfig.owner` | 前端的 `view.owner` 是一段**可能过期的**缓存；票落错域（公共 vs 私人）是静默的 |
- * | `prmUrl` | 注册表里 `Ready(cap)` 的 probe | `capability.loginEntry` 是**上一次探测**的结果；拿旧地址去授权会被对方拒 |
+ * | `prmUrl` | 注册表里的挑战类型（`Ready` 走 `cap.probe`；`Failed` 走 `auth`）| `capability.loginEntry` 是**上一次探测**的结果；拿旧地址去授权会被对方拒 |
  *
  * 拿不到就**报错**，不猜（#1220 删 `resource` 参数的理由）。
  * ════════════════════════════════════ */
 
 /// 从一个 server 的注册表状态里取「登录入口」（RFC 9728 受保护资源元数据地址）。
 ///
-/// ## ⚠️ 只有 `Ready` 有
+/// ## 两个观测点，不是一条路
 ///
-/// `login_entry` 是** `tools/list` 回 401 时对方挑战头里给的**，而 `Failed { why }`
-/// 只剩下一句人话字符串 —— 信息已经在建模时丢了。
+/// 「对方要登录」有两个地方能观测到，取决于 401 落在哪一步：
 ///
-/// 所以：一个 `stopped` / `failed` 的 server 拿不到入口 ⇒ `begin` 会**报错**，
-/// 而不是拿 `mcp.url` 或 origin 拼一个（那是猜，而且猜出来的会被 audience restrict 拒）。
+/// | 401 出现在 | 状态 | 入口在 |
+/// |---|---|---|
+/// | `tools/list` | `Ready(cap)` | `cap.probe` 里的 `NeedsAuth` |
+/// | `initialize` | `Failed { auth: Some(_) }` | 那个 `AuthChallenge` |
+///
+/// ⚠️ **第二个是 2026-11-29 真机才撞出来的**：以前 `Failed` 只剩一句人话字符串
+/// （见 [`legion_core::mcp::domain::AuthChallenge`]），于是 Sentry 类 server
+/// 的 `begin` 必定报错——「按钮就算出现了也点不动」。
+///
+/// 两个都没有 ⇒ `begin` 报错，**不拿 `mcp.url` / origin 拼**（猜出来的会被 audience restrict 拒）。
 fn login_entry_of(st: &McpServerStatus) -> Option<String> {
     match st {
         McpServerStatus::Ready(cap) => CapabilityOutcome::from_cap(cap).login_entry,
-        McpServerStatus::Stopped | McpServerStatus::Failed { .. } => None,
+        McpServerStatus::Failed { auth: Some(c), .. } => Some(c.resource_metadata.clone()),
+        McpServerStatus::Failed { auth: None, .. } | McpServerStatus::Stopped => None,
     }
 }
 
@@ -1762,7 +1784,20 @@ async fn mcp_begin_auth(
 
 /// **断开** —— 删掉落盘的那张票。
 ///
-/// 返回 `true` = 真删了，`false` = 本来就没票（**幂等，不是错误**）。
+/// 返回一个 [`DisconnectOutcome`] —— **不是一个 bool**。
+///
+/// | 字段 | 回答 |
+/// |---|---|
+/// | `removed` | 本地那张票删了吗（`false` = 本来就没票，**幂等，不是错误**）|
+/// | `revocation` | **对方那边撤了吗**（`Revoked` / `NotAttempted` / `Failed`）|
+///
+/// ## ⚠️ 为什么不能只返回 `removed`
+///
+/// 「删掉本地票」和「撤销授权」是两件事。只做前一件时，用户以为断开了，
+/// 去 provider 的授权列表里一看，`legion` 还挂在那儿 —— 而他不知道去哪删。
+///
+/// ⚠️ 撤销要打一次网络（RFC 7009），所以整条丢 `spawn_blocking`。
+/// 顺序是「先删本地、再尽力撤销」（见 [`legion_core::mcp::oauth::connect`]）。
 ///
 /// ⚠️ 删票之后**旧线程手里的内存副本还在也没关系** —— `OAuthSession` 每次请求现读盘，
 /// 下一拍就取不到票了。
@@ -1770,7 +1805,7 @@ async fn mcp_begin_auth(
 async fn mcp_disconnect_auth(
     id: String,
     state: tauri::State<'_, PlatformState>,
-) -> Result<bool, String> {
+) -> Result<legion_core::mcp::oauth::DisconnectOutcome, String> {
     let (scope, roots, auth) = scope_of(&state, id.clone()).await?;
     tauri::async_runtime::spawn_blocking(move || {
         auth.disconnect(&roots, &scope, &id)
@@ -1778,6 +1813,32 @@ async fn mcp_disconnect_auth(
     })
     .await
     .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// ⭐⭐ **取消一条在飞的授权** —— `Pending` 那个「取消」按钮。
+///
+/// ## 它真的会停东西
+///
+/// 不只是把状态表里的槽删掉，还会**按下去那个取消信号** ——
+/// 后台那条线程从 `LoopbackListener::wait` 里立刻退出来，端口跟着释放。
+/// 只改状态的话，界面写着「已取消」而端口还占着、线程还活着（最多再等 5 分钟）。
+///
+/// ## ⚠️ 纯内存操作，不进 `spawn_blocking`
+///
+/// 它只碰一把 `Mutex` 和一个 `AtomicBool`，比进线程池的调度开销还小。
+///
+/// ## 返回三分，不是 bool
+///
+/// `Cancelled`（真停了）/ `NotInFlight`（压根没有在飞的，**幂等**）/
+/// `Internal`（我们自己的状态坏了，该报）。压成一个布尔的话，
+/// 一个真实的 bug 会安静地表现成「本来就没有在跑的」。
+#[tauri::command]
+async fn mcp_cancel_auth(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<legion_core::mcp::oauth::CancelOutcome, String> {
+    let (_, _, auth) = scope_of(&state, id.clone()).await?;
+    Ok(auth.cancel(&id))
 }
 
 /// ⭐⭐ **重启一个 server（收尸 + 重连，不幂等）** —— 授权成功后调它。
@@ -3217,6 +3278,7 @@ fn main() {
             // ⭐ OAuth 授权（#1058 阶段 3a-2）—— 界面上「连接 / 断开」走这三条
             mcp_auth_status,
             mcp_begin_auth,
+            mcp_cancel_auth,
             mcp_disconnect_auth,
             // ⚠️ 第四条：授权成功后**重连**。不能复用 `start_mcp_server` ——
             //    它对 `Ready` 的 server 直接短路，而要登录的 server 恰好就是 Ready。
@@ -3852,11 +3914,11 @@ mod navigation_tests {
 /// 判据只能是**序列化出来的那个 JSON 里有没有** —— 那才是前端收到的。
 #[cfg(test)]
 mod mcp_view_tests {
-    use super::{view_of, McpServerView};
+    use super::{login_entry_of, view_of, McpServerView};
     use legion_core::domain::agent::ToolDescriptor;
     use legion_core::{
-        CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig, McpServerStatus,
-        McpTransport, ServerCapability,
+        AuthChallenge, CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig,
+        McpServerStatus, McpTransport, ServerCapability,
     };
 
     fn tool(name: &str) -> ToolDescriptor {
@@ -4096,6 +4158,7 @@ mod mcp_view_tests {
         let stopped = McpServerStatus::Stopped;
         let failed = McpServerStatus::Failed {
             why: "connection refused".into(),
+            auth: None,
         };
         for (st, why) in [(stopped, "未启动"), (failed, "起不来")] {
             let j = to_json(&view_of(&cfg(None), &st, &r, None));
@@ -4235,6 +4298,7 @@ mod mcp_view_tests {
         let (r, _home) = fake_roots("probe-none");
         let failed = McpServerStatus::Failed {
             why: "connection refused".into(),
+            auth: None,
         };
         for (st, why) in [(McpServerStatus::Stopped, "没起"), (failed, "挂了")] {
             let j = to_json(&view_of(&cfg(None), &st, &r, None));
@@ -4255,6 +4319,62 @@ mod mcp_view_tests {
     ///
     /// ⚠️ 红的样子：全 `true` ⇒ 界面把 stopwatch / demo 也列出来（10 个而不是 8 个）；
     ///    或者全 `false` ⇒ 界面一个都不显示（更糟，而且看着像「没装」）。
+    /// ⭐⭐ **`initialize` 就 401：界面上必须长得出来「连接」按钮**（2026-11-29 真机）
+    ///
+    /// 跟上面那条是一对：上面守「非登录失败 ⇒ null」，这条守
+    /// 「登录失败 ⇒ **不是** null，而且带着入口」。
+    ///
+    /// # 为什么判 JSON 而不判结构体
+    ///
+    /// 前端读的就是这串东西。中间的 `camelCase` 改名、`Option` 序列化
+    /// 都是能默默错的地方 —— 结构体字段对、JSON 键名错，界面上照样没按钮。
+    ///
+    /// # 这条红的样子（修复前就长这样）
+    ///
+    /// ```text
+    /// capability: null  ⇒  canConnect() == false  ⇒  不画「连接」
+    /// ```
+    #[test]
+    fn 握手就_401_时_capability_要说要登录且带入口() {
+        let (r, _home) = fake_roots("probe-needs-auth");
+        let entry = "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp";
+        let st = McpServerStatus::Failed {
+            why: "HTTP 401：这个 server 需要登录才能用".into(),
+            auth: Some(AuthChallenge {
+                resource_metadata: entry.into(),
+            }),
+        };
+
+        let j = to_json(&view_of(&cfg(None), &st, &r, None));
+        let c = j.get("capability").expect("字段必须在");
+        assert!(
+            !c.is_null(),
+            "要登录不是「不知道」—— 填 null 的话界面 `canConnect()` 就是 false：{j}"
+        );
+        assert_eq!(
+            c.get("needsAuth").and_then(|x| x.as_bool()),
+            Some(true),
+            "界面判的就是这个字段：{j}"
+        );
+        assert_eq!(
+            c.get("loginEntry").and_then(|x| x.as_str()),
+            Some(entry),
+            "入口必须是挑战头原值（拼出来的会被 audience restrict 拒）：{j}"
+        );
+        assert_eq!(
+            c.get("fetched").and_then(|x| x.as_bool()),
+            Some(false),
+            "没握手成功 —— 不许冒充「取到了 0 个」：{j}"
+        );
+
+        // `begin` 的前置也是同一个事实 —— 两个出口一起钉住
+        assert_eq!(
+            login_entry_of(&st).as_deref(),
+            Some(entry),
+            "`begin` 读不到入口的话，「连接」点了只会报错"
+        );
+    }
+
     #[test]
     fn config_present_按真实文件判断() {
         let (r, _home) = fake_roots("present");

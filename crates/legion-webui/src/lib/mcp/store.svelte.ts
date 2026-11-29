@@ -26,7 +26,13 @@ import { nextPageQuery, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
-import type { DiscoveredAgent, McpAuthState, McpServerView, RegistryInfo } from "$lib/ipc/contract";
+import type {
+  DiscoveredAgent,
+  McpAuthState,
+  McpRevocation,
+  McpServerView,
+  RegistryInfo,
+} from "$lib/ipc/contract";
 import type {
   McpConfigView,
   McpInstallRequest,
@@ -555,6 +561,20 @@ function createMcpStore() {
   let authError = $state<string | null>(null);
 
   /**
+   * ⭐ **断开之后，对方那边到底撤了没有** —— 按 server id 存。
+   *
+   * ## 为什么这个得单独存一份
+   *
+   * 断开之后 `authStates[id]` 变成 `idle`，那一块 UI 又变回一个「连接」按钮。
+   * 「对方那边的授权撤没撤」这个事实**在状态机里没有位置**（它不是授权状态），
+   * 但它恰恰是用户看不到的那一半。不留下来就只能静默丢掉。
+   *
+   * ⚠️ 什么时候清：**下一次 `beginAuth`**。不清的话，用户重新连上之后
+   * 界面还在说「上次断开时对方那边没撤掉」—— 那是上辈子的消息。
+   */
+  let authRevocation = $state<Record<string, McpRevocation>>({});
+
+  /**
    * 「这个地址已经交给系统浏览器过了」
    *
    * ⚠️ 按 **URL** 记，不按 id 记：重新授权会算出一个**新地址**（新 state / 新
@@ -567,6 +587,11 @@ function createMcpStore() {
 
   function authOf(id: string): McpAuthState | null {
     return authStates[id] ?? null;
+  }
+
+  /** 上一次断开的撤销结果（没断过 / 已清 = `null`） */
+  function revocationOf(id: string): McpRevocation | null {
+    return authRevocation[id] ?? null;
   }
 
   /** 内存里正在飞的授权（要每秒问一次的那些） */
@@ -683,6 +708,11 @@ function createMcpStore() {
     if (authingId) return; // 防连点（后端幂等，但没必要白请求）
     authingId = id;
     authError = null;
+    // ⚠️ 清掉上一次断开的遗留消息 —— 用户已经重新发起了，那话说的是上辈子。
+    if (authRevocation[id]) {
+      const { [id]: _gone, ...rest } = authRevocation;
+      authRevocation = rest;
+    }
     try {
       await ipc.call("mcpBeginAuth", { id });
       /*
@@ -712,19 +742,57 @@ function createMcpStore() {
     }
   }
 
-  /** ⭐ **点「断开」** —— 删掉落盘的那张票。 */
+  /** ⭐ **点「断开」** —— 删掉落盘的那张票，并尽力撤销对方的授权。 */
   async function disconnectAuth(id: string) {
     if (authingId) return;
     authingId = id;
     authError = null;
     try {
-      await ipc.call("mcpDisconnectAuth", { id });
+      const outcome = await ipc.call("mcpDisconnectAuth", { id });
+      /*
+       * ⚠️ 把「对方那边撤了没」留下来 —— 它是这一次动作里**唯一用户看不见**的
+       * 那一半。存进状态机的话会变成第六种状态（它不是授权状态），所以单独存。
+       */
+      authRevocation = { ...authRevocation, [id]: outcome.revocation };
       // 票删了，但那条连接内存里还握着旧 token ⇒ 重连一次让它真的失效
       await reconnectAfterAuth(id);
       await refreshAuth(id);
     } catch (e) {
       authError = e instanceof Error ? e.message : String(e);
       console.error("[mcp] 断开失败", { id, error: e });
+    } finally {
+      authingId = null;
+    }
+  }
+
+  /**
+   * ⭐⭐ **点「取消」** —— 停掉一条在飞的授权。
+   *
+   * ## ⚠️ 为什么不能只在前端「隐藏」那一块
+   *
+   * 隐藏它不会让后台停下来：端口还占着、线程还在等回调（最多 5 分钟），
+   * 而用户下次点「连接」会看到一个新的地址 —— 旧那条回调一旦真来了，
+   * 它会往盘上写一张**你不知道存在**的票。
+   *
+   * ## ✅ 取消之后界面靠轮询自己回到「要登录」
+   *
+   * 这里不手写 `authStates[id] = {state:"idle"}` —— 写入只有 `refreshAuth`
+   * 一个出口（快通道抓到的那个 bug 就是因为开了第二个出口）。
+   */
+  async function cancelAuth(id: string) {
+    if (authingId) return;
+    authingId = id;
+    authError = null;
+    try {
+      const outcome = await ipc.call("mcpCancelAuth", { id });
+      if (outcome.kind === "internal") {
+        // ⚠️ 我们自己的状态坏了 —— 不许静默当成「本来就没在跑」。
+        authError = outcome.detail;
+      }
+      await refreshAuth(id);
+    } catch (e) {
+      authError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 取消授权失败", { id, error: e });
     } finally {
       authingId = null;
     }
@@ -1077,8 +1145,10 @@ function createMcpStore() {
     startInFlightPolling,
     startAuthPolling,
     authOf,
+    revocationOf,
     refreshAuth,
     beginAuth,
+    cancelAuth,
     disconnectAuth,
     reopenAuth,
     setSearch,

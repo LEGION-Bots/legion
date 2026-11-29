@@ -5,7 +5,7 @@
 //! 中间必须插进**用户**：他要看见浏览器、点同意。而这件事发生在我们进程之外。
 //!
 //! ```text
-//! begin()   : 发现 → bind → 注册 → 拼 URL  ⇒ 返回一个能直接丢给浏览器的地址
+//! begin()   : 发现 → bind → （复用 or 注册）→ 拼 URL  ⇒ 返回一个能直接丢给浏览器的地址
 //!            ↓（人去看、去点；这段时间我们**不能握着任何锁**）
 //! complete(): 等回调 → 换 token → 落盘  ⇒ 返回落盘记录
 //! ```
@@ -21,18 +21,27 @@
 //! 界面上就是「一直在授权中」。
 //!
 //! ⇒ [`begin`] 里的顺序不能调：`discover` → `bind` → `register` → `build`。
+//!
+//! # ⭐ 复用上一次的 client（2026-11-29，阶段 3a-3）
+//!
+//! 每次授权都 DCR 一个新 client 的后果不是「多一条记录」而是**用户在
+//! 授权服务器的应用列表里越堆越多**（真机实测：断开重连一次就多一条 `legion`）。
+//!
+//! 复用要同时满足两条（见 [`store::ClientRecord`]）：同一个 `issuer`、
+//! 能把上次那个端口绑回来。任一不满足就降级成「新端口 + 重新注册」——
+//! 那条路一直是正确的，只是成本高。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::auth_url::{build, AuthRequest};
-use super::discovery::discover;
+use super::discovery::{discover, AuthServer};
 use super::error::OAuthError;
 use super::exchange::exchange_code;
 use super::http::OauthHttp;
-use super::loopback::{Callback, LoopbackListener};
+use super::loopback::{Callback, CancelSignal, LoopbackListener};
 use super::registration::dynamic_register;
-use super::store::{self, TokenRecord};
+use super::store::{self, ClientRecord, TokenRecord};
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
 
@@ -52,9 +61,14 @@ pub struct PendingAuth {
     req: AuthRequest,
     auth_url: String,
     token_endpoint: String,
+    /// RFC 7009 的撤销端点。**只从元数据读**，缺了就是 `None`。
+    /// 记进 [`TokenRecord`]，好让「断开」知道去哪撤。
+    revocation_endpoint: Option<String>,
     resource: String,
     dir: PathBuf,
     server_id: String,
+    /// 用户点「取消」时按下去 —— 贯穿到 `wait` 的循环里（见 [`CancelSignal`]）。
+    cancel: CancelSignal,
 }
 
 impl PendingAuth {
@@ -78,12 +92,22 @@ impl PendingAuth {
         &self.req.state
     }
 
+    /// 那个「叫停」的开关 —— 状态机拿它一份，用户点取消时按下去。
+    ///
+    /// ⚠️ 返回**克隆**而不是引用：状态表和等回调的线程要各持一份，
+    /// 生命期不同（状态表那份活得比这条线程久）。
+    pub fn cancel_signal(&self) -> CancelSignal {
+        self.cancel.clone()
+    }
+
     /// 等用户点完，然后换 token 并落盘。
+    ///
+    /// `cancel` 被按下去 ⇒ [`OAuthError::Cancelled`]（用户自己的动作，不是故障）。
     pub fn complete(self, timeout: Duration) -> Result<TokenRecord, OAuthError> {
         // ⚠️ 先取出 redirect_uri —— `wait` 会消费掉监听器，而换 token 时
         //    还得带上它（RFC 6749 §4.1.3 要求 `redirect_uri` 与授权请求**逐字相同**）。
         let redirect_uri = self.listener.redirect_uri().to_string();
-        let cb = self.listener.wait(&self.req.state, timeout)?;
+        let cb = self.listener.wait(&self.req.state, timeout, &self.cancel)?;
 
         let code = match cb {
             Callback::Code(code) => code,
@@ -103,13 +127,27 @@ impl PendingAuth {
             &redirect_uri,
             self.req.pkce.verifier(),
             Some(&self.resource),
-        )?;
+        )
+        .inspect_err(|e| {
+            // ⭐ **自愈**：对方说 `invalid_client` ⇒ 我们存的那个 client_id 它不认
+            // （注册记录被清理了、或者是别的 issuer 的记录）。
+            //
+            // 这里清掉本地记录，下次点「连接」就会**重新注册**。
+            // 不清的话，用户会陷在一个永远失败的循环里，而界面上只会说
+            // 「授权服务器拒绝了这个 client」——他没有任何地方能修。
+            if let OAuthError::TokenRejected { error, .. } = e {
+                if error == "invalid_client" {
+                    let _ = store::clear_client(&self.dir, &self.server_id);
+                }
+            }
+        })?;
 
         let rec = TokenRecord {
             tokens,
             token_endpoint: self.token_endpoint,
             client_id: self.req.client_id,
             resource: self.resource,
+            revocation_endpoint: self.revocation_endpoint,
         };
         store::save(&self.dir, &self.server_id, &rec)?;
         Ok(rec)
@@ -135,20 +173,36 @@ pub fn begin(
     scope: &Scope,
     server_id: &str,
     prm_url: &str,
+    cancel: CancelSignal,
 ) -> Result<PendingAuth, OAuthError> {
     let http = OauthHttp::new();
 
+    // ⚠️ 发现链是一串网络请求（最壞能挂十几秒），每一步之间检查一次取消。
+    //    不在每步内部判：那是 `http` 层的事，而它现在没有超时之外的中断机制。
+    //    十几秒的尾巴可以接受 —— 比「必须等完」强。
+    if cancel.is_cancelled() {
+        return Err(OAuthError::Cancelled);
+    }
+
     // ① 发现
     let server = discover(prm_url, &http)?;
+    if cancel.is_cancelled() {
+        return Err(OAuthError::Cancelled);
+    }
 
-    // ② **先 bind** —— 端口是后面两步的输入（见模块注释那条硬约束）
-    let listener = LoopbackListener::bind()?;
+    let dir = store::dir_for(roots, scope);
+
+    // ② **先 bind** —— 端口是后面两步的输入（见模块注释那条硬约束）。
+    //    这里可能复用上次的 client，所以 bind 和注册绑在一起做。
+    let (listener, client_id) = obtain_client(&dir, server_id, &server, &http, &cancel)?;
     let redirect_uri = listener.redirect_uri().to_string();
+    if cancel.is_cancelled() {
+        // ⚠️ 这里返回后，`listener` 被 Drop —— 端口会立刻释放。
+        //    这就是「取消要贯穿到底层」的意义。
+        return Err(OAuthError::Cancelled);
+    }
 
-    // ③ 注册（把带端口的地址交给授权服务器记下来）
-    let client_id = dynamic_register(&server, &redirect_uri, &http)?;
-
-    // ④ 拼 URL（state + PKCE 在这里生成）
+    // ③ 拼 URL（state + PKCE 在这里生成）
     //
     // ⚠️ `resource` 只能取 `server.resource` —— 它是 PRM 文档说的那个值。
     //    这里如果换成调用方传的、或者自己拼的，就是拿一把 audience 不对的票
@@ -171,8 +225,66 @@ pub fn begin(
         req,
         auth_url,
         token_endpoint,
+        revocation_endpoint: server.revocation_endpoint,
         resource: server.resource,
-        dir: store::dir_for(roots, scope),
+        dir,
         server_id: server_id.to_string(),
+        cancel,
     })
+}
+
+/// 拿到「一个绑好端口的监听」+「一个对这个 AS 有效的 client_id」。
+///
+/// 两步的耦合是结构性的：`redirect_uri` 里带端口，而它必须与注册时逐字相同。
+///
+/// ```text
+/// 读本地 client 记录
+///   ├─ 有，且 issuer 一样 → 试 bind 回那个端口
+///   │                        ├─ 成 → 复用 client_id（省掉 DCR）
+///   │                        └─ 败 → 端口被占 ⇒ 降级
+///   └─ 没有 / issuer 变了 → 降级
+/// 降级：bind 随机端口 → DCR → 存 client 记录
+/// ```
+///
+/// ## ⚠️ 读记录失败时**降级**，不报错
+///
+/// 记录坏了（被手改坏 / 旧格式）⇒ 重新注册一个就是了，用户不该为此跑一趟。
+/// 而如果目录本身写不进去，下面 `save_client` 会当场报错 —— 那种真问题不会被吞掉。
+fn obtain_client(
+    dir: &Path,
+    server_id: &str,
+    server: &AuthServer,
+    http: &OauthHttp,
+    cancel: &CancelSignal,
+) -> Result<(LoopbackListener, String), OAuthError> {
+    if let Ok(Some(prior)) = store::load_client(dir, server_id) {
+        // ⚠️ issuer 必须一样：换了一个授权服务器，这个 client_id 是**给别人的证件**，
+        //    拿去用等于拿别人的身份证办事 —— 对方要么拒，要么把票签给错的人。
+        if prior.issuer == server.issuer {
+            if let Ok(listener) = LoopbackListener::bind_port(prior.port) {
+                return Ok((listener, prior.client_id));
+            }
+            // 端口绑不回来（被别的进程占了）⇒ 走降级，不报错。
+        }
+    }
+
+    let listener = LoopbackListener::bind()?;
+    // ⚠️ 注册之前再看一眼：DCR 是在**别人服务器上**留东西的副作用，
+    //    用户已经改主意了就不该留。
+    if cancel.is_cancelled() {
+        return Err(OAuthError::Cancelled);
+    }
+    let client_id = dynamic_register(server, listener.redirect_uri(), http)?;
+    // ⚠️ 注册成功后**立刻**存，不等拿到票：用户这次点了「取消」，
+    //    注册在 AS 那边已经发生了。现在存下来，下次才能复用。
+    store::save_client(
+        dir,
+        server_id,
+        &ClientRecord {
+            client_id: client_id.clone(),
+            issuer: server.issuer.clone(),
+            port: listener.port(),
+        },
+    )?;
+    Ok((listener, client_id))
 }

@@ -7,9 +7,11 @@ import {
   ALL_SOURCES,
   authExpiryKind,
   authVsCapabilityNote,
+  canCancelAuth,
   canConnect,
   canDisconnectAuth,
   canRetryAuth,
+  shouldShowAuthBlock,
   shouldReconnect,
   groupByOwner,
   breakdownPercent,
@@ -834,10 +836,50 @@ describe("canConnect —— 「连接」按钮出不出现（判据只有一个�
     expect(canConnect(row({ capability: cap }))).toBe(false);
   });
 
-  it("人关掉的 / 没起 / 挂了 ⇒ 一律不给按钮", () => {
+  it("人关掉的 / 没起 ⇒ 不给按钮", () => {
     expect(canConnect(row({ enabled: false, capability: needsAuth }))).toBe(false);
     expect(canConnect(row({ status: "stopped", capability: needsAuth }))).toBe(false);
-    expect(canConnect(row({ status: "failed", capability: needsAuth }))).toBe(false);
+  });
+
+  /*
+   * ⭐⭐ **`failed` + needsAuth ⇒ 给按钮**（2026-11-29 真机 Sentry 撞的）
+   *
+   * ## 这是一条**改过**的判据，说清为什么
+   *
+   * 它以前是这一条：
+   *
+   * ```js
+   * expect(canConnect(row({ status: "failed", capability: needsAuth }))).toBe(false);
+   * ```
+   *
+   * 那时它**恒真** —— 后端 `McpServerStatus::Failed` 只剩一句人话字符串，
+   * `capability` 永远是 `null`，所以「failed + needsAuth」这个组合
+   * **在真实数据里不存在**。它守的是一个永远不会发生的情况。
+   *
+   * 而真机上它发生得很频繁：Sentry 的 401 落在 **`initialize`**（不是
+   * `tools/list`），所以它 status = `failed`、capability = `needsAuth`。
+   *
+   * ⇒ 旧断言一改成「后端把类型留住」之后，就会把一个**该给按钮**的场景
+   *    判成「不给」—— 那不是它想守的东西，是它没预料到的东西。
+   *
+   * ⚠️ 下面那条负控仍在：`failed` 但**没有**登录挑战（连接被拒 / 协议错）
+   *    一律不给按钮 —— 那是旧断言真正的本意。
+   */
+  it("挂了但确实要登录（initialize 就 401）⇒ 给按钮", () => {
+    expect(canConnect(row({ status: "failed", capability: needsAuth }))).toBe(true);
+  });
+
+  it("挂了但**不是**登录问题 ⇒ 不给按钮（重登治不了它）", () => {
+    const notAuth = {
+      fetched: false,
+      needsAuth: false,
+      declaresTools: false,
+      loginEntry: null,
+      error: "connection refused",
+    };
+    expect(canConnect(row({ status: "failed", capability: notAuth }))).toBe(false);
+    // ⚠️ 连 capability 都没有的 failed（老后端 / 没探测过）也不给
+    expect(canConnect(row({ status: "failed", capability: null }))).toBe(false);
   });
 
   it("取不到但非登录（超时 / 5xx）⇒ 不给按钮（重登治不了它）", () => {
@@ -849,6 +891,96 @@ describe("canConnect —— 「连接」按钮出不出现（判据只有一个�
       error: "超时：等 30s 没回包",
     };
     expect(canConnect(row({ capability: cap }))).toBe(false);
+  });
+});
+
+describe("shouldShowAuthBlock —— 整块出不出现", () => {
+  /** 最小 server 夹具 —— 只要 `shouldShowAuthBlock` 实际读的那几个字段 */
+  type SrvArg = Parameters<typeof shouldShowAuthBlock>[0];
+  const srv = (capability: unknown, over: Record<string, unknown> = {}) =>
+    ({ enabled: true, status: "ready", tools: [], capability, ...over }) as unknown as SrvArg;
+
+  const NEEDS = {
+    fetched: false,
+    needsAuth: true,
+    declaresTools: true,
+    loginEntry: "https://as.example.com/.well-known/oauth-protected-resource",
+  };
+  const NO_NEED = { fetched: true, needsAuth: false, declaresTools: true, loginEntry: null };
+
+  /*
+   * ⚠️⚠️ 这几条守的是**一个真的写错过的东西**。
+   *
+   * 第一版组件里写的是 `canConnect(s) || (auth && auth.state !== "idle")`。
+   * 点完「断开」之后：重连把 `capability` 刷成 `fetched:true / needsAuth:false`，
+   * `auth` 又已经是 `idle` ⇒ 两个条件同时不成立 ⇒ 整块消失。
+   * 于是「对方那边可能还挂着这个应用」那句**一次都显示不出来** ——
+   * 而当时所有单元测试都是绿的（它们测的是纯函数，不是「块在不在」）。
+   */
+  it("断开之后（idle + 有撤销消息）⇒ 还得显示", () => {
+    expect(
+      shouldShowAuthBlock(
+        srv(NO_NEED),
+        { state: "idle" },
+        { kind: "notAttempted", detail: "对方没提供撤销端点" }
+      )
+    ).toBe(true);
+  });
+
+  it("要登录 ⇒ 显示（给入口）", () => {
+    expect(shouldShowAuthBlock(srv(NEEDS), null, null)).toBe(true);
+  });
+
+  it("票在 / 在飞 / 失败 ⇒ 显示", () => {
+    const s = srv(NEEDS);
+    expect(shouldShowAuthBlock(s, { state: "connected", expiresAt: null }, null)).toBe(true);
+    expect(shouldShowAuthBlock(s, { state: "starting" }, null)).toBe(true);
+    expect(
+      shouldShowAuthBlock(s, { state: "failed", stage: "store", message: "x", retryable: true }, null)
+    ).toBe(true);
+  });
+
+  /* 反面控制：什么都不成立时**不许**留一块空壳。 */
+  it("不需要登录 + idle + 没撤销消息 ⇒ 不显示", () => {
+    expect(
+      shouldShowAuthBlock(
+        srv(NO_NEED),
+        { state: "idle" },
+        null
+      )
+    ).toBe(false);
+    expect(
+      shouldShowAuthBlock(
+        srv(NO_NEED),
+        null,
+        null
+      )
+    ).toBe(false);
+  });
+});
+
+describe("canCancelAuth —— 只有真有一条在飞的授权时才有「取消」", () => {
+  it("starting / pending ⇒ 给「取消」", () => {
+    expect(canCancelAuth({ state: "starting" })).toBe(true);
+    expect(
+      canCancelAuth({ state: "pending", authUrl: "https://as/a?x=1", expiresInSecs: 120 })
+    ).toBe(true);
+  });
+
+  /*
+   * ⚠️ **没有在飞的授权时不许给按钮。**
+   *
+   * `connected` 时给一个「取消」，用户点下去只会得到一句
+   * 「本来就没有在跑的」—— 而他会怀疑是自己点错了。
+   */
+  it("idle / connected / failed / null ⇒ 不给", () => {
+    expect(canCancelAuth({ state: "idle" })).toBe(false);
+    expect(canCancelAuth({ state: "connected", expiresAt: null })).toBe(false);
+    expect(
+      canCancelAuth({ state: "failed", stage: "waiting", message: "人没点完", retryable: true })
+    ).toBe(false);
+    expect(canCancelAuth(null)).toBe(false);
+    expect(canCancelAuth(undefined)).toBe(false);
   });
 });
 

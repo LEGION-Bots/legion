@@ -50,9 +50,55 @@ pub struct TokenRecord {
     /// 刷新时要打的那个端点。
     pub token_endpoint: String,
     /// DCR 注册下来的 client（`token_endpoint_auth_method: none`，公共客户端）。
+    ///
+    /// ⚠️ 它跟票分两个文件存（[`ClientRecord`]），这里留着是**刷新要用**的副本。
+    /// 断开时整个文件删掉，但 client 记录还在 ⇒ 下次连接不必重新注册。
     pub client_id: String,
     /// RFC 8707 的 `resource` —— 刷新时**也要带**，否则拿到的 token 可能不认这个 server。
     pub resource: String,
+    /// 撤销端点（RFC 7009）。**只从授权服务器元数据里读，不猜**。
+    ///
+    /// ## 为什么 `None` 不能当场当"对方不支持"
+    ///
+    /// 两种 `None` 得分清：
+    ///
+    /// | 情况 | 含义 | 界面该说 |
+    /// |---|---|---|
+    /// | 元数据里没这个字段 | 对方真的没实现 | 「对方没有提供撤销端点」|
+    /// | 这份记录是**旧版写的**（没这个字段） | 我们没存过 | 「这张票是旧版记的，不知道去哪撤销」|
+    ///
+    /// ⇒ 所以撤销结果是个多态的枚举，不是一个布。
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
+}
+
+/// DCR 注册下来的那个 client —— **跟票分两个文件**，断开时不删它。
+///
+/// # 为什么值得单独存
+///
+/// 票被删掉之后，client 注册在授权服务器那边**仍然存在**。把它也丢掉的话，
+/// 下次点「连接」会再 DCR 一个，用户在 AS 的授权列表里就会看到一串
+/// 同名的 `legion`——这是真实发生过的（2026-11-29 真机：断开重连一次就多一条）。
+///
+/// # ⚠️ 复用它是**有条件**的
+///
+/// | 条件 | 不满足时 |
+/// |---|---|
+/// | `issuer` 一样 | 换了个授权服务器 ⇒ 这个 client_id 是给别人的证件，不能用 |
+/// | 能把 `port` 绑回来 | 授权服务器逐字比对 `redirect_uri`（RFC 6749 §3.1.2）；端口变了地址就变了 |
+///
+/// 两条任一不满足 ⇒ 降级成「随机端口 + 重新注册」。那条路一直是对的，只是成本高。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRecord {
+    pub client_id: String,
+    /// 注册时的授权服务器。复用前必须跟当前发现到的那个比。
+    pub issuer: String,
+    /// 注册时提交的 `redirect_uri` 里的端口。
+    ///
+    /// ⚠️ 存端口而不是整串地址：`redirect_uri` 由
+    /// [`super::loopback::LoopbackListener`] 根据端口算出来，只留一个源。
+    /// 两处各存一份的话，`CALLBACK_PATH` 一改就会不一致。
+    pub port: u16,
 }
 
 /// 某个作用域的 token 目录（`<那个域的 secrets>/mcp-oauth`）。
@@ -85,7 +131,16 @@ pub fn save(dir: &Path, server_id: &str, rec: &TokenRecord) -> Result<PathBuf, O
     // ⚠️ 先写临时文件再 rename：写一半崩掉（磁盘满 / 被 kill）时，
     //    旧记录还在。直接覆写的话那一刻就两条都没了 —— 用户被踢出登录，
     //    而原因是一行读不出来的 JSON。
-    let tmp = path.with_extension("tmp");
+    // ⚠️ 临时文件的名字**不能用 `with_extension`**：那是**替换**扩展名。
+    //
+    //    `t1.sentry` 会变成 `t1.tmp` —— 于是同一作用域里 `t1.a` 和 `t1.b`
+    //    的临时文件是**同一个路径**，两个 server 同时授权就会互相踩
+    //    （A 写了一半、B rename 走，结果 A 的票消失或 B 的票是坏的）。
+    //    而 server id 带点是常态（`t1.fakeoauth401`）。
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
     write_600(&tmp, &json)?;
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -163,6 +218,84 @@ fn path_for(dir: &Path, server_id: &str) -> Result<PathBuf, OAuthError> {
         });
     }
     Ok(dir.join(server_id))
+}
+
+/// client 记录的文件名 —— **票的旁边**加一个后缀，不同目录。
+///
+/// ⚠️ 为什么要加后缀而不是放另一个目录：两者生命周期不同却总是一起被读，
+/// 放同一个目录里「删票不删 client」才看得清楚（而且 `ls` 一眼能对上号）。
+/// ⚠️ 同样过 [`path_for`] 那道防线 —— 不要在别的地方拼路径。
+pub const CLIENT_SUFFIX: &str = ".client";
+
+fn client_path_for(dir: &Path, server_id: &str) -> Result<PathBuf, OAuthError> {
+    let p = path_for(dir, server_id)?;
+    Ok(p.with_file_name(format!(
+        "{}{CLIENT_SUFFIX}",
+        p.file_name().unwrap_or_default().to_string_lossy()
+    )))
+}
+
+/// 存 client 注册（注册成功后**立刻**存，不等拿到票）。
+///
+/// ⚠️ 不等拿到票才存：用户在那次授权里点了「取消」，注册在 AS 那边**已经发生了**。
+/// 现在存下来，下次点「连接」才能复用它，而不是再注册一个。
+pub fn save_client(dir: &Path, server_id: &str, rec: &ClientRecord) -> Result<PathBuf, OAuthError> {
+    let path = client_path_for(dir, server_id)?;
+    std::fs::create_dir_all(dir).map_err(|e| OAuthError::TokenStore {
+        path: dir.display().to_string(),
+        detail: format!("建目录失败：{e}"),
+    })?;
+    let json = serde_json::to_string_pretty(rec).map_err(|e| OAuthError::TokenStore {
+        path: path.display().to_string(),
+        detail: format!("序列化失败：{e}"),
+    })?;
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    write_600(&tmp, &json)?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        OAuthError::TokenStore {
+            path: path.display().to_string(),
+            detail: format!("替换失败：{e}"),
+        }
+    })?;
+    Ok(path)
+}
+
+/// 读 client 记录。三态同 [`load`]。
+pub fn load_client(dir: &Path, server_id: &str) -> Result<Option<ClientRecord>, OAuthError> {
+    let path = client_path_for(dir, server_id)?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(OAuthError::TokenStore {
+                path: path.display().to_string(),
+                detail: format!("读失败：{e}"),
+            })
+        }
+    };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| OAuthError::TokenStore {
+            path: path.display().to_string(),
+            detail: format!("文件在，但内容读不出来：{e}"),
+        })
+}
+
+/// 抹掉 client 记录（对方说 `invalid_client` 时用 —— 下次重新注册）。
+pub fn clear_client(dir: &Path, server_id: &str) -> Result<bool, OAuthError> {
+    let path = client_path_for(dir, server_id)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(OAuthError::TokenStore {
+            path: path.display().to_string(),
+            detail: format!("删失败：{e}"),
+        }),
+    }
 }
 
 /// 以 600 写文件。

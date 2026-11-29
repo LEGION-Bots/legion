@@ -204,7 +204,7 @@ fn 不认识的内置_server_起不来且说明原因() {
 
     // 状态也要是 Failed，不能停在 Stopped（否则界面显示「未启动」而不是「起不来」）
     match status_of(&m, "ghost") {
-        McpServerStatus::Failed { why } => assert!(why.contains("no-such-builtin")),
+        McpServerStatus::Failed { why, .. } => assert!(why.contains("no-such-builtin")),
         other => panic!("状态该是 Failed，实际：{other:?}"),
     }
 }

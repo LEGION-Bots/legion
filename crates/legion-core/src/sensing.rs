@@ -852,7 +852,17 @@ pub enum McpState {
     /// 注册了但没起（还没 `start`，或已经 `shutdown`）。
     Stopped,
     /// 起不来 / 中途挂了。`why` 是 server 给的原话，**不加工**。
-    Failed { why: String },
+    ///
+    /// ⚠️ `auth` 是同一件事实的**结构化那一半**，与 [`McpServerStatus::Failed`]
+    ///    的 `auth` 是**同一句真话的两个出口**（那个类型丢过，这里不许再丢）。
+    Failed {
+        why: String,
+        /// 挂了的原因里是不是「要登录」、入口在哪。
+        ///
+        /// ⚠️ 文案仍然是 `failed: {why}`（这单不改措辞），但 agent 能靠
+        ///    类型判「要登录」而不是 `why.contains("登录")`。
+        auth: Option<crate::domain::mcp::AuthChallenge>,
+    },
 }
 
 impl McpState {
@@ -863,7 +873,10 @@ impl McpState {
             McpServerStatus::Ready(cap) => Self::Ready {
                 tools: cap.tools.len(),
             },
-            McpServerStatus::Failed { why } => Self::Failed { why: why.clone() },
+            McpServerStatus::Failed { why, auth } => Self::Failed {
+                why: why.clone(),
+                auth: auth.clone(),
+            },
         }
     }
 
@@ -917,7 +930,10 @@ impl McpState {
             //    所以不报数字 —— 编一个比不报更坑。
             //    ⚠️ 但也**不报「停了」** —— 那是平台域的事。
             Self::Stopped => format!("{attached} attach"),
-            Self::Failed { why } => format!("failed: {why}"),
+            // ⚠️ `auth` 暂不进这条文案 —— 改措辞会改动 agent 看到的文本，
+            //    那是另一件事。但 `why` 里那段人话会随 `transport.rs` 一起修正
+            //    （不再说「只能手动填 headers」）。
+            Self::Failed { why, .. } => format!("failed: {why}"),
         }
     }
 }
@@ -3328,6 +3344,7 @@ mod tests {
                 "github",
                 McpState::Failed {
                     why: "connection refused".to_string(),
+                    auth: None,
                 },
                 0,
             ),
@@ -3687,6 +3704,7 @@ mod tests {
             "broken",
             McpState::Failed {
                 why: "handshake timeout".to_string(),
+                auth: None,
             },
             0,
         )])
@@ -3736,6 +3754,7 @@ mod tests {
             "x",
             McpState::Failed {
                 why: raw.to_string(),
+                auth: None,
             },
             0,
         )])
@@ -3809,7 +3828,8 @@ mod tests {
         assert_eq!(McpState::Stopped.attached_count(), 0);
         assert_eq!(
             McpState::Failed {
-                why: "boom".to_string()
+                why: "boom".to_string(),
+                auth: None,
             }
             .attached_count(),
             0
@@ -3824,10 +3844,12 @@ mod tests {
         );
         assert_eq!(
             McpState::from_status(&McpServerStatus::Failed {
-                why: "boom".to_string()
+                why: "boom".to_string(),
+                auth: None,
             }),
             McpState::Failed {
-                why: "boom".to_string()
+                why: "boom".to_string(),
+                auth: None,
             }
         );
     }

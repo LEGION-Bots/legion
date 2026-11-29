@@ -44,7 +44,39 @@ use crate::paths::Roots;
 
 use super::error::OAuthError;
 use super::flow::{begin as begin_flow, CALLBACK_TIMEOUT};
+use super::http::OauthHttp;
+use super::loopback::CancelSignal;
+use super::revoke::{self, Revocation};
 use super::store;
+
+/// 「取消」的结果 —— **三分**，不是布。
+///
+/// | | 含义 | 界面 |
+/// |---|---|---|
+/// | `Cancelled` | 真停了一条在飞的 | 回到「要登录」 |
+/// | `NotInFlight` | 没有在飞的（已连接 / 早就失败了） | 什么也不用说 |
+/// | `Internal` | 我们自己的状态坏了 | 该报 |
+///
+/// ⚠️ 把 `Internal` 并进 `NotInFlight` 的话，一个真实的 bug 会安静地
+/// 表现成「本来就没有在跑的」—— 而用户看到的是「我点了取消，它没反应」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CancelOutcome {
+    Cancelled,
+    NotInFlight,
+    Internal { detail: String },
+}
+
+/// 一次「断开」的完整交代。
+///
+/// ⚠️ 光一个 `bool removed` 不够：删掉本地票**不等于**撤销了授权（见 [`super::revoke`]）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DisconnectOutcome {
+    /// 本地那张票真删了（`false` = 本来就没有，**幂等，不是错误**）。
+    pub removed: bool,
+    /// 对方那边撤掉了没有。
+    pub revocation: Revocation,
+}
 
 /// 一条授权断在**哪一步**。
 ///
@@ -85,9 +117,9 @@ impl OAuthError {
             | Self::UnsupportedPkce { .. }
             | Self::DisallowedUrl { .. } => Stage::Discovery,
             Self::LoopbackBind { .. } => Stage::Bind,
-            // ⚠️ 这两个都是**人**那边没走完：一个没点，一个点了不同意。
+            // ⚠️ 这三个都是**人**那边没走完：一个没点，一个点了不同意，一个主动叫停。
             //    都不是对方的故障，也都值得再点一次。
-            Self::CallbackTimeout { .. } | Self::Denied { .. } => Stage::Waiting,
+            Self::CallbackTimeout { .. } | Self::Denied { .. } | Self::Cancelled => Stage::Waiting,
             Self::TokenRejected { .. } => Stage::Exchange,
             Self::TokenStore { .. } => Stage::Store,
         }
@@ -177,12 +209,20 @@ impl AuthState {
 #[derive(Debug, Clone)]
 enum Slot {
     /// 已发起，还在发现链上（网络慢时能挂十几秒）。
-    Starting { gen: u64, since: Instant },
+    Starting {
+        gen: u64,
+        since: Instant,
+        /// 用户可能在这十几秒里就改主意了 —— 也得能停。
+        cancel: CancelSignal,
+    },
     /// 地址算出来了，等用户点。
     Pending {
         gen: u64,
         auth_url: String,
         deadline: Instant,
+        /// ⚠️ 状态表**必须**拿一份：用户点「取消」时按下去，
+        /// 等回调的那条线程才会从 `wait` 里立刻退出来。
+        cancel: CancelSignal,
     },
     Failed {
         gen: u64,
@@ -341,7 +381,16 @@ impl Inner {
     }
 
     /// 换成 `Pending`；**代号不对就返回 `false`**（判据 4）。
-    fn mark_pending(&self, server_id: &str, gen: u64, auth_url: String) -> bool {
+    ///
+    /// `cancel` 是后台那条线程交出来的同一个信号 —— 存进槽里，用户点「取消」
+    /// 时才能按下去（状态表自己造一个新的就按不到那条线程了）。
+    fn mark_pending(
+        &self,
+        server_id: &str,
+        gen: u64,
+        auth_url: String,
+        cancel: CancelSignal,
+    ) -> bool {
         let Ok(mut slots) = self.slots.lock() else {
             return false;
         };
@@ -353,6 +402,7 @@ impl Inner {
                         gen,
                         auth_url,
                         deadline: Instant::now() + self.callback_timeout,
+                        cancel,
                     },
                 );
                 true
@@ -379,6 +429,15 @@ impl Inner {
     }
 
     fn fail(&self, server_id: &str, gen: u64, e: &OAuthError) {
+        // ⚠️ 这里**不需要**为「取消」开特例。
+        //
+        // 看起来应该挡一下（否则用户主动停一把，界面上多一条 Failed），
+        // 但实际上取消走的两条路（`cancel` / `disconnect`）**都先把槽删了**，
+        // 于是下面那个 `slots.get` 直接返回 `None`，什么也写不进去。
+        //
+        // 我最初写了个 `if matches!(e, Cancelled) { return }`，然后发现
+        // 把它删掉之后所有判据都还是绿的 —— 那就是一条**永远不会执行**的分支。
+        // 没有判据能守的防御，等于一段没人验证的代码。
         let Ok(mut slots) = self.slots.lock() else {
             return;
         };
@@ -506,7 +565,7 @@ impl AuthCoordinator {
         let inner = Arc::clone(&self.inner);
 
         // ── ① 幂等判定 + 占位：**同一把锁里做完**，否则两次连点会各起一条线程
-        let gen = {
+        let (gen, cancel) = {
             let Ok(mut slots) = inner.slots.lock() else {
                 return AuthState::poisoned();
             };
@@ -514,14 +573,18 @@ impl AuthCoordinator {
                 return state;
             }
             let gen = inner.seq.fetch_add(1, Ordering::SeqCst);
+            // ⚠️ 信号在**占位时**就建好：用户可以在发现链还没跑完时就点取消，
+            //    那条线程拿着同一个信号，一进 `wait` 就立刻看到它。
+            let cancel = CancelSignal::new();
             slots.insert(
                 server_id.to_string(),
                 Slot::Starting {
                     gen,
                     since: Instant::now(),
+                    cancel: cancel.clone(),
                 },
             );
-            gen
+            (gen, cancel)
         };
 
         // ── ② 后台跑（发现链是网络活，不能堵着 IPC 线程）
@@ -530,15 +593,49 @@ impl AuthCoordinator {
             let prm = prm_url.to_string();
             let roots = roots.clone();
             let scope = scope.clone();
-            move || run(inner, roots, scope, id, prm, gen)
+            move || run(inner, roots, scope, id, prm, gen, cancel)
         });
 
         AuthState::Starting
     }
 
-    /// **断开** —— 删掉落盘记录，并把内存里那份抹掉。
+    /// **取消**一条在飞的授权 —— 用户点了「取消」。
     ///
-    /// 返回 `true` = 真删了，`false` = 本来就没有（**幂等，不是错误**）。
+    /// # 它真的做了两件事
+    ///
+    /// 1. 把槽删掉（界面马上回到「要登录」）；
+    /// 2. **按下去那个信号** —— 后台那条线程从 `LoopbackListener::wait` 里立刻退出来，
+    ///    端口跟着 `Drop` 释放。
+    ///
+    /// ⚠️ 只做 ① 的后果：界面写着「已取消」，而端口还占着、线程还活着、最多再等 5 分钟。
+    /// 那就是「界面说的和实际干的两件事」。
+    pub fn cancel(&self, server_id: &str) -> CancelOutcome {
+        let Ok(mut slots) = self.inner.slots.lock() else {
+            return CancelOutcome::Internal {
+                detail: "授权状态表被毒化了（上一个线程在持锁时崩了）".to_string(),
+            };
+        };
+        match slots.remove(server_id) {
+            Some(Slot::Pending { cancel, .. }) | Some(Slot::Starting { cancel, .. }) => {
+                cancel.cancel();
+                CancelOutcome::Cancelled
+            }
+            // 已失败 / 压根没有 —— 没有在飞的东西可停（**幂等，不是错误**）。
+            _ => CancelOutcome::NotInFlight,
+        }
+    }
+
+    /// **断开** —— 删掉落盘记录、抹掉内存里那份、并**尽力撤销**对方的授权。
+    ///
+    /// # 三个动作，顺序不能反
+    ///
+    /// ```text
+    /// ① 读票（撤销要用它的 token）
+    /// ② 删本地 + 停掉在飞的 + 通知边界   ← 断开是用户的意图，不等网络
+    /// ③ 尽力撤销（失败只影响报告，不影响「已断开」这个事实）
+    /// ```
+    ///
+    /// ⚠️ 反过来的问题：网络一慢，用户点了「断开」界面却一直停在「已连接」。
     ///
     /// ⚠️ 删文件**不会**让已经连上的那条连接失效（它内存里还握着 token）；
     /// 所以这里必须 `notify` 一次，让边界把连接重建 —— 否则界面上写着
@@ -548,20 +645,74 @@ impl AuthCoordinator {
         roots: &Roots,
         scope: &Scope,
         server_id: &str,
-    ) -> Result<bool, OAuthError> {
+    ) -> Result<DisconnectOutcome, OAuthError> {
         let dir = store::dir_for(roots, scope);
+
+        // ① 先读票 —— 撤销要用它的 token。
+        //
+        // ⚠️ 读不出来 **不能** 就断不掉了：文件坏了正是最该断开的时候。
+        //    所以这里的错误不往外抛，而是换成一句如实的「没法撤销」。
+        let (rec, notes) = match store::load(&dir, server_id) {
+            Ok(r) => (r, None),
+            Err(e) => (None, Some(format!("落盘记录读不出来（{e}）"))),
+        };
+
+        // ② 删本地 + 停掉在飞的 + 通知边界
         let removed = store::clear(&dir, server_id)?;
         if let Ok(mut slots) = self.inner.slots.lock() {
-            slots.remove(server_id);
+            // 顺便把一条在飞的也停掉 —— 否则「断开」之后那条线程还在等回调，
+            // 而它等到了会把票又写回去（用户刚说不要）。
+            if let Some(Slot::Pending { cancel, .. }) | Some(Slot::Starting { cancel, .. }) =
+                slots.remove(server_id)
+            {
+                cancel.cancel();
+            }
         }
         self.inner.fire(server_id);
-        Ok(removed)
+
+        // ③ 尽力撤销
+        let revocation = match (notes, rec) {
+            // 票没读到：删是删了，但不知道里面写了什么，也就没法去撤。
+            (Some(note), _) => Revocation::NotAttempted {
+                detail: format!("{note}；本地票已删掉，但没法帮你撤销——去对方那边手动删掉这个应用"),
+            },
+            (None, None) => Revocation::NotAttempted {
+                detail: "本来就没有票（幂等）".to_string(),
+            },
+            (None, Some(rec)) => match rec.revocation_endpoint {
+                None => Revocation::NotAttempted {
+                    detail:
+                        "这张票里没有撤销端点（旧版记的，或对方没提供）——去对方那边手动删掉应用"
+                            .to_string(),
+                },
+                Some(endpoint) => {
+                    let (token, hint) = revoke::pick_token(
+                        &rec.tokens.access_token,
+                        rec.tokens.refresh_token.as_deref(),
+                    );
+                    revoke::revoke(&OauthHttp::new(), &endpoint, &rec.client_id, token, hint)
+                }
+            },
+        };
+
+        Ok(DisconnectOutcome {
+            removed,
+            revocation,
+        })
     }
 }
 
 /// 后台那条线程：发起 → 等回调 → 换 token → 落盘。
-fn run(inner: Arc<Inner>, roots: Roots, scope: Scope, id: String, prm: String, gen: u64) {
-    let pending = match begin_flow(&roots, &scope, &id, &prm) {
+fn run(
+    inner: Arc<Inner>,
+    roots: Roots,
+    scope: Scope,
+    id: String,
+    prm: String,
+    gen: u64,
+    cancel: CancelSignal,
+) {
+    let pending = match begin_flow(&roots, &scope, &id, &prm, cancel) {
         Ok(p) => p,
         Err(e) => {
             inner.fail(&id, gen, &e);
@@ -571,15 +722,26 @@ fn run(inner: Arc<Inner>, roots: Roots, scope: Scope, id: String, prm: String, g
 
     // ⚠️ 先登记地址，再进 `complete` —— 界面必须能在**用户点头之前**拿到
     //    那个 URL（这正是「两段式」的全部意义）。
-    if !inner.mark_pending(&id, gen, pending.auth_url().to_string()) {
-        // 被换代了 / 被 disconnect 抹掉了。丢掉 `pending`（Drop 会关端口），
-        // 别再等回调 —— 否则就有一条线程白占端口和 5 分钟。
+    //
+    //    顺便把线程自己手里的取消信号交出去：状态表拿着它，用户点「取消」
+    //    时才能把下面那句 `complete` 从阻塞里叫醒。
+    if !inner.mark_pending(
+        &id,
+        gen,
+        pending.auth_url().to_string(),
+        pending.cancel_signal(),
+    ) {
+        // 被换代了 / 被 disconnect 抹掉了 / 被 cancel 了。丢掉 `pending`
+        // （Drop 会关端口），别再等回调 —— 否则就有一条线程白占端口和 5 分钟。
         return;
     }
 
     // ⚠️ 比状态表那个上限多等 `callback_grace` —— 见 [`CALLBACK_GRACE`] 的说明。
     match pending.complete(inner.callback_timeout + inner.callback_grace) {
         Ok(_rec) => inner.succeeded(&id, gen),
+        // ⚠️ 取消单独写一支，不是为了「改行为」（走 `fail` 也一样，槽已经没了），
+        //    而是为了让人一眼看出「用户主动停掉」在这里是条正常路。
+        Err(OAuthError::Cancelled) => {}
         Err(e) => inner.fail(&id, gen, &e),
     }
 }
@@ -624,6 +786,7 @@ mod tests {
             Slot::Starting {
                 gen: 1,
                 since: Instant::now(),
+                cancel: CancelSignal::new(),
             },
         );
         // 用户重点一次 ⇒ 换代成 2
@@ -632,11 +795,12 @@ mod tests {
             Slot::Starting {
                 gen: 2,
                 since: Instant::now(),
+                cancel: CancelSignal::new(),
             },
         );
 
         assert!(
-            !me.mark_pending("srv", 1, "http://old".into()),
+            !me.mark_pending("srv", 1, "http://old".into(), CancelSignal::new()),
             "gen 1 的线程不许写进 gen 2 的槽"
         );
         let slots = me.slots.lock().unwrap();
@@ -659,9 +823,10 @@ mod tests {
             Slot::Starting {
                 gen: 2,
                 since: Instant::now(),
+                cancel: CancelSignal::new(),
             },
         );
-        assert!(me.mark_pending("srv", 2, "http://new".into()));
+        assert!(me.mark_pending("srv", 2, "http://new".into(), CancelSignal::new()));
 
         me.fail("srv", 1, &OAuthError::CallbackTimeout { waited_secs: 1 });
 
@@ -687,9 +852,10 @@ mod tests {
             Slot::Starting {
                 gen: 2,
                 since: Instant::now(),
+                cancel: CancelSignal::new(),
             },
         );
-        assert!(me.mark_pending("srv", 2, "http://new".into()));
+        assert!(me.mark_pending("srv", 2, "http://new".into(), CancelSignal::new()));
 
         me.succeeded("srv", 1);
 

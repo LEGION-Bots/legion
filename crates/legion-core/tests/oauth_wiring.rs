@@ -202,6 +202,9 @@ fn record(token_endpoint: &str, access: &str) -> TokenRecord {
         token_endpoint: token_endpoint.to_string(),
         client_id: "client-1".to_string(),
         resource: "https://mcp.example/mcp".to_string(),
+        // ⚠️ `None` 是**有意的**：这条用例的票不记撤销端点，于是断开时
+        //    不会真的发网络请求（跑得干净、可重放）。
+        revocation_endpoint: None,
     }
 }
 
@@ -390,6 +393,7 @@ fn 整条旅程_begin_到_连上真_server() {
         &legion_core::domain::scope::Scope::Root,
         "journey",
         &as_.prm_url(),
+        legion_core::mcp::oauth::loopback::CancelSignal::new(),
     )
     .expect("begin 失败");
 
@@ -487,6 +491,7 @@ fn prm_说的_resource_才是授权_url_里那个() {
         &legion_core::domain::scope::Scope::Root,
         "r1",
         &as_.prm_url(),
+        legion_core::mcp::oauth::loopback::CancelSignal::new(),
     )
     .expect("begin 失败");
 
@@ -518,6 +523,7 @@ fn prm_说的_resource_才是换_token_带上的那个() {
         &legion_core::domain::scope::Scope::Root,
         "r2",
         &as_.prm_url(),
+        legion_core::mcp::oauth::loopback::CancelSignal::new(),
     )
     .expect("begin 失败");
 
@@ -561,6 +567,7 @@ fn prm_没有_resource_要报错并点名() {
         &legion_core::domain::scope::Scope::Root,
         "r3",
         &as_.prm_url(),
+        legion_core::mcp::oauth::loopback::CancelSignal::new(),
     )
     .err()
     .expect("PRM 缺 resource 时必须失败，不能静默猜一个");
@@ -599,6 +606,7 @@ fn prm_的_resource_不是绝对_uri_要报错() {
         &legion_core::domain::scope::Scope::Root,
         "r4",
         &as_.prm_url(),
+        legion_core::mcp::oauth::loopback::CancelSignal::new(),
     )
     .err()
     .expect("resource 不是绝对 URI 时必须失败");

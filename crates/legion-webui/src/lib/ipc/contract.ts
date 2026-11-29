@@ -653,6 +653,56 @@ export type McpAuthState =
       retryable: boolean;
     };
 
+/**
+ * 断开的另一半：**对方那边撤掉了没有**（RFC 7009）。
+ *
+ * ## ⚠️ 为什么这不是一个布尔
+ *
+ * 三种人话，三种下一步：
+ *
+ * | | 人话 | 下一步 |
+ * |---|---|---|
+ * | `revoked` | 对方确认撤销了 | 完事 |
+ * | `notAttempted` | 压根没法撤（对方没端点 / 旧版记的票 / 本来就没票） | **去对方那边手动删** |
+ * | `failed` | 去撤了，失败了（网络 / 非 200） | 可以再试，也可以去手动删 |
+ *
+ * ⇒ `notAttempted` 和 `failed` 压成一个的话，一个「没救了」和一个「重试可能行」
+ * 会长得一模一样。
+ */
+export type McpRevocation =
+  | { kind: "revoked" }
+  | { kind: "notAttempted"; detail: string }
+  | { kind: "failed"; detail: string };
+
+/**
+ * 一次「断开」的完整交代。
+ *
+ * ⚠️ `removed` 只说「本地这张票删了没」，`revocation` 才说「对方那边撤了没」。
+ * 只看前一个的话，用户以为断开了，去 provider 的授权列表里一看 `legion` 还在。
+ */
+export type McpDisconnectOutcome = {
+  /** 本地那张票真删了（`false` = 本来就没票，**幂等，不是错误**） */
+  removed: boolean;
+  revocation: McpRevocation;
+};
+
+/**
+ * 取消一条在飞的授权 —— **三分，不是布尔**。
+ *
+ * | | 含义 |
+ * |---|---|
+ * | `cancelled` | 真停了一条在飞的（后台线程被打断，端口释放） |
+ * | `notInFlight` | 没有在飞的（已连接 / 早就失败了）—— **幂等，不是错误** |
+ * | `internal` | 我们自己的状态坏了，该报 |
+ *
+ * ⚠️ 把 `internal` 并进 `notInFlight` 的话，一个真实的 bug 会安静地
+ * 表现成「本来就没有在跑的」—— 而用户看到的是「我点了取消，它没反应」。
+ */
+export type McpCancelOutcome =
+  | { kind: "cancelled" }
+  | { kind: "notInFlight" }
+  | { kind: "internal"; detail: string };
+
 /** 装成了。 */
 export type McpInstallResult = {
   /** 完整 id（含 `<owner>.` 前缀）—— **必须回显**，它才是 attach / remove 要的 */
@@ -3079,17 +3129,36 @@ export interface Commands {
   };
 
   /**
-   * **断开** —— 删掉落盘的那张票（界面上「已连接」旁边那个按钮）。
+   * **断开** —— 删掉落盘的那张票，并尽力撤销对方的授权。
    *
-   * 返回 `true` = 真删了，`false` = 本来就没有（**幂等，不是错误**）。
+   * 返回 [`McpDisconnectOutcome`] —— **不是一个布尔**（见那个类型的注释）。
    *
    * ⚠️ 删票**不会**让已经连上的那条连接失效（它内存里还握着 token）
-   * ⇒ 后端必须通知边界重建连接。不然界面上写着「未连接」，
+   * ⇒ 后端会通知边界重建连接。不然界面上写着「未连接」，
    * 实际那条连接还能用，下次刷新又是一头雾水。
    */
   mcpDisconnectAuth: {
     args: { id: string };
-    result: boolean;
+    result: McpDisconnectOutcome;
+  };
+
+  /**
+   * ⭐⭐ **取消一条在飞的授权** —— `pending` / `starting` 时那个「取消」按钮。
+   *
+   * ## 它真的会停东西
+   *
+   * 不只是把后端状态表里的槽删掉，还会让等回调那条后台线程**立刻退出来**
+   * （端口跟着释放）。只改状态的话，界面写着「已取消」而端口还占着、
+   * 线程还活着，最多再等 5 分钟 —— 「界面说的和实际干的两件事」。
+   *
+   * ## ⚠️ 不收任何「状态」参数
+   *
+   * 后端自己知道哪条在飞（按 id）。传一个前端以为的状态过去，等于给
+   * 真相开第二个出口。
+   */
+  mcpCancelAuth: {
+    args: { id: string };
+    result: McpCancelOutcome;
   };
 
   /**
