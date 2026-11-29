@@ -44,6 +44,80 @@ pub const DEFAULT_MAX_LISTED: usize = 10;
 /// 将来有人想改措辞，改一处就都变了；改一处改漏了就是两套口径。
 const UNDERDECLARED_TAIL: &str = "「没说」**不等于**「不必回」，正文里有事要办得自己看。";
 
+/// 一封信在「要不要回」这件事上，属于哪一类。
+///
+/// ⚠️ 是 `enum` 不是 `bool`，为的是让「三类」变成**编译期**的事：
+///    [`count_asks`] 里那个 `match` **不写 `_` 分支**，将来谁加一类，
+///    编译器当场报 `non-exhaustive patterns`，逼他在计数和文案里都表态。
+///    换成 `bool` + 两个 `filter` 就没有这道门 —— 加一类照样编过。
+enum Ask {
+    /// 发信人明确说了在等回信（内部通道的 `expects_reply == true`）
+    Asked,
+    /// 外部通道来的：那头的人没地方声明（`false` 的意思是「**没机会说**」）
+    Undeclared,
+    /// 内部来的、明确说了不用回（`send_msg` 的 `expects_reply` 必填，#1028）
+    Declined,
+}
+
+impl Ask {
+    /// ⚠️ 三类之间的**边界只在这里定义一处**；计数和下面每一支文案都从它派生。
+    ///
+    /// 判据用 `is_legion()`（这条边是不是 agent ↔ agent），不用通道名字符串：
+    /// 将来加 telegram / 企微，它们一样没有声明入口，一样该落 `Undeclared`。
+    /// ⚠️ 也**不要**改成「加字段让 adapter 声明」—— 那是替陌生人做决定。
+    fn of(item: &PendingItem) -> Self {
+        if item.expects_reply {
+            Ask::Asked
+        } else if item.from.channel().is_legion() {
+            Ask::Declined
+        } else {
+            Ask::Undeclared
+        }
+    }
+}
+
+/// 数出三类各有多少封。（`asks`, `undeclared`, `declined`）
+///
+/// # 为什么不是「总数减去前两类」（#1244）
+///
+/// 原来写的是 `let declined = total - asks - undeclared;`，后面跟一条
+/// `debug_assert_eq!(asks + undeclared + declined, total)`。那条断言
+/// **代数上恒真** —— `declined` 是减出来的，代回去等号必然成立 ——
+/// 所以它一次都没可能炸，不是我写它时以为的那道守护。
+/// 减出来的穷尽性守护不了任何东西：它能证明的只有「减法算得对」。
+///
+/// # 为什么也不是把 `debug_assert!` 换成真 `assert!`
+///
+/// `Cargo.toml` 的 `[profile.release]` 写着 `panic = "abort"`；而
+/// `render_pack` 唯一的生产调用点在泵线程的投递闭包里
+/// （`legion-ides/src/host.rs` 的 `mark_then_deliver(.., || runtime.submit(
+/// Input::system(legion_mail::render::render_pack(pack))))`，线程起于
+/// `mail_pump.rs` 的 `std::thread::Builder::spawn`），这条链上**没有**
+/// `catch_unwind`。所以断言失败 = **整个 legion 进程 abort**，不是这一批
+/// 渲染失败：那批信还在 `queued`，重启再捡再 abort —— 用户每次开 legion
+/// 都崩在收信。
+///
+/// `catch_unwind` 也救不了：`panic = "abort"` 下它不 unwind。
+/// 所以「包一层再 assert」不是退路。
+///
+/// # 真正的守护是编译期穷尽
+///
+/// 下面那个 `match` 不写 `_`，加一类编译器就报错。
+/// 代数闭合由「每个 item 恰好落一个桶」这个**构造**保证 ——
+/// 没有减法，也就没有「减出来的穷尽性」可以骗自己。
+fn count_asks(pack: &DeliveryPack) -> (usize, usize, usize) {
+    let (mut asked, mut undeclared, mut declined) = (0usize, 0usize, 0usize);
+    for item in &pack.items {
+        // ⚠️ 故意**不写** `_ =>` —— 见本函数文档「真正的守护是编译期穷尽」。
+        match Ask::of(item) {
+            Ask::Asked => asked += 1,
+            Ask::Undeclared => undeclared += 1,
+            Ask::Declined => declined += 1,
+        }
+    }
+    (asked, undeclared, declined)
+}
+
 /// 渲染参数。
 ///
 /// 工具名做成可覆盖的，是为了不在 crate 里写死一个**它并不拥有**的事实 ——
@@ -110,8 +184,6 @@ pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
     //
     // ⚠️ 这句话只能由**发信人的声明**决定 —— 不能按 `to` / `cc` 推导。
     //    那是替发信人做决定（渲染层没这个权），也跟 `VisibleMessage.expects_reply` 两套口径。
-    let asks = pack.items.iter().filter(|i| i.expects_reply).count();
-
     // ⭐ 「0 封声明要回」只对**有声明入口**的通道等于「0 封在等」（#1240）。
     //
     //    外部通道（weixin / email）那头的人就是直接打字，没有 header、没有协议位；
@@ -130,21 +202,7 @@ pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
     // ⚠️ 「没声明」的口径 = `expects_reply == false` **且** 不是 agent 之间的那条边。
     //   两个条件都要：光看 `!expects_reply` 会把「内部明确说了不必回」也算进来，
     //   那是**它说了**，不是没说。混着算两个口径会打架。
-    let undeclared = pack
-        .items
-        .iter()
-        .filter(|i| !i.expects_reply && !i.from.channel().is_legion())
-        .count();
-
-    // 内部那半边：`send_msg` 的 `expects_reply` 是必填的（#1028），
-    // 所以 `false` 是「他说了不用回」，这句对内部是真话。
-    let declined = total - asks - undeclared;
-
-    debug_assert_eq!(
-        asks + undeclared + declined,
-        total,
-        "三类必须穷尽且互斥：在等 {asks} + 没声明(外部) {undeclared} + 说了不用回(内部) {declined} ≠ {total}"
-    );
+    let (asks, undeclared, declined) = count_asks(pack);
 
     out.push_str(&if asks == 0 {
         if undeclared == 0 {
@@ -311,6 +369,32 @@ mod tests {
             packed_at: "2026-11-25T08:20:00Z".to_string(),
             items,
         }
+    }
+
+    /// ⚠️ 这条守的是「三类互斥且**穷尽**」（#1244）。
+    ///
+    /// 它守的不是「这三个数算得对」—— 那是 `count_asks` 自己就该保证的；
+    /// 它守的是**有没有信被漏在两个桶之间**。
+    /// `declined` 从 `total` 减出来的年代，这类泄漏在数值上不可能被发现：
+    /// 减出来的数会让「三桶之和 == total」永远成立。
+    /// 所以这条测试直接数桶、并且让三桶之和对上 `pack.len()`。
+    #[test]
+    fn every_item_lands_in_exactly_one_bucket() {
+        let p = pack(vec![
+            asking("er@legion.local", "a", "m_1"), // 内部明确要回
+            item("er@legion.local", "b", "m_2"),   // 内部明确说了不用回
+            item("o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat", "c", "m_3"), // 外部（真机地址形态）
+            item("x@weixin.local", "d", "m_4"),    // 外部（`Local("weixin")`）
+            asking("ade@legion.local", "e", "m_5"),
+        ]);
+        let (asks, undeclared, declined) = count_asks(&p);
+        assert_eq!(
+            asks + undeclared + declined,
+            p.len(),
+            "有信没落进任何一个桶：asks={asks} undeclared={undeclared} declined={declined} total={}",
+            p.len()
+        );
+        assert_eq!((asks, undeclared, declined), (2, 2, 1));
     }
 
     /// ⚠️ 这条守的是「回信可能」：id 截断了 agent 就回不了信，而且没人会发现。
