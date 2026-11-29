@@ -137,25 +137,19 @@ fn domain_routes() -> &'static RwLock<BTreeMap<String, String>> {
 ///
 /// 企业微信 / 飞书 / telegram 以后就是这里多一行，不改地址解析。
 pub fn register_domain_route(domain: &str, channel: &str) {
-    let mut w = domain_routes()
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut w = domain_routes().write().unwrap_or_else(|e| e.into_inner());
     w.insert(domain.trim().to_ascii_lowercase(), channel.to_string());
 }
 
 /// adapter 放下时调。返回它之前登记的是什么。
 pub fn unregister_domain_route(domain: &str) -> Option<String> {
-    let mut w = domain_routes()
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut w = domain_routes().write().unwrap_or_else(|e| e.into_inner());
     w.remove(&domain.trim().to_ascii_lowercase())
 }
 
 /// 这个域名的信该交给哪个通道。没登记 ⇒ `None`（调用方退回后缀推断）。
 pub fn channel_for_domain(domain: &str) -> Option<String> {
-    let r = domain_routes()
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
+    let r = domain_routes().read().unwrap_or_else(|e| e.into_inner());
     r.get(&domain.trim().to_ascii_lowercase()).cloned()
 }
 
