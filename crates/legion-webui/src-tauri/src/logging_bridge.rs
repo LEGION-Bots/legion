@@ -176,14 +176,36 @@ pub fn init(roots: &Roots, session: &str) -> Arc<LogWriter> {
 
 /// 装 panic hook：崩溃现场写一条 **crash 日志**（独立文件，独立 TTL）。
 ///
-/// ⚠️ hook 里**绝不能再 panic**（磁盘满 / 权限错）⇒ 所有操作都用 `let _ =` 吞掉。
+/// ## 记什么（2026-11-29 补）
+///
+/// | 字段 | 为什么 |
+/// |---|---|
+/// | `msg` = `panic: {info}` | **原有格式，没动** —— 现有的排查习惯按它 grep |
+/// | `fields.thread` | 崩在哪个线程（tokio worker 与主线程区别很大） |
+/// | `fields.panicLocation` | 源码位置（`信息` 里也有，但那条是给人看的，这个是给机器看的） |
+/// | `fields.backtrace` | **强制采集**的栈（口径见 `capture_backtrace`）|
+///
+/// ⚠️ hook 里**绝不能再 panic**（磁盘满 / 权限错）⇒ 所有落盘操作都不用 `?`、不 `unwrap`。
+/// ⚠️ 但「吞掉错」不等于「不留痕」：两级落点都失败时 `eprintln!` 兑最后一句。
+///    Windows 发布版没有 stderr（`windows_subsystem = "windows"`）⇒ 那只是**第三级**，
+///    不指望它 —— 但它至少不会把错吞进黑洞。
 pub fn install_panic_hook(log: Arc<LogWriter>, session: String) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = log.write_crash(
-            LogRecord::new(LogSource::Rust, LogLevel::Error, format!("panic: {info}"))
-                .with_session(session.clone()),
-        );
+        // ⚠️ 先把栈采集完、把记录组好，再动文件 —— 落盘失败也别丢现场。
+        let rec = LogRecord::new(LogSource::Rust, LogLevel::Error, format!("panic: {info}"))
+            .with_session(session.clone())
+            .with_fields(serde_json::json!({
+                "thread": std::thread::current().name().unwrap_or("<unnamed>"),
+                "panicLocation": info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())),
+                "backtrace": legion_core::logging::capture_backtrace(),
+            }));
+
+        if let Err(e) = log.write_crash(rec) {
+            eprintln!("[legion] crash 日志无路可写（主目录与临时目录都失败）：{e}");
+        }
         default_hook(info);
     }));
 }

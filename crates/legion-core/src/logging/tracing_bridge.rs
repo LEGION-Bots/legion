@@ -241,6 +241,8 @@ mod tests {
     fn writer(dir: &std::path::Path, level: LogLevel) -> Arc<LogWriter> {
         Arc::new(LogWriter::new(LogConfig {
             dir: dir.to_path_buf(),
+            // ⚠️ 兜底目录不能落到真实的 `%TEMP%/legion-crash`（那是真机数据）
+            fallback_dir: dir.join("fallback"),
             level,
             max_file_bytes: 10 * 1024 * 1024,
             keep_days: 7,
