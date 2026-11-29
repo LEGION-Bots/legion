@@ -180,19 +180,25 @@ impl OrgChart {
         found
     }
 
-    /// 这个 agent 是不是总管。
-    pub fn is_chief_of_staff(&self, agent_id: &str) -> bool {
-        self.chief_of_staff.as_deref() == Some(agent_id)
-    }
-
-    /// ⭐ **谁是总管** —— 反向查询，返回三态（#1102）。
+    /// ⭐ **谁是总管** —— 唯一的查询入口，返回三态（#1102 / #1203）。
     ///
-    /// 跟 [`Self::is_chief_of_staff`] 是**两个方向**：
+    /// | 输入 | 输出 | 谁用 |
+    /// |---|---|---|
+    /// | 不知道问谁 | [`ChiefLookup`] 三态 | 感知（遍历名单时给人打标记）、邮局（默认投给谁）、UI（默认打开谁） |
     ///
-    /// | 方法 | 输入 | 输出 | 谁用 |
-    /// |---|---|---|---|
-    /// | `is_chief_of_staff` | 已经知道问谁 | true / false | 感知（遍历名单时给人打标记） |
-    /// | `resolve_chief` | 不知道问谁 | 三态 | 邮局（默认投给谁）、UI（默认打开谁） |
+    /// ## ⚠️ 为什么**没有** `is_chief_of_staff(id) -> bool` 了（2026-11-29 / #1203）
+    ///
+    /// 那个 getter 的名字说「是不是总管」，实现却是拿配置裸比较
+    /// （`chief_of_staff == Some(id)`）—— 它回答的是**「配置里写的是不是你」**。
+    /// 拿一个已经不存在的 id 去问，它会答 `true`。
+    ///
+    /// 它没造成过事故（因为唯一的调用方传的 id 来自名册，两条路恰好同结果），
+    /// 但那是一个**随时会出错的接口**：下一个人从配置 / 界面 / 邮局路由拿个 id
+    /// 进来，它就撒谎。⇒ 删掉它，只留三态，**那个错法无处发生**。
+    ///
+    /// 代价：问「这个人是不是总管」要写成
+    /// `matches!(resolve_chief(is_known), ChiefLookup::Chief(id) if id == 他)`。
+    /// 代价是真的，但比一个会说谎的 getter 便宜。
     ///
     /// ## ⚠️ `is_known` 为什么是闭包而不是这里去查盘
     ///
@@ -313,13 +319,6 @@ mod tests {
         assert_eq!(c.section_of("adai"), Some("开发"));
         assert_eq!(c.section_of("xiaoyue"), Some("QA"));
         assert_eq!(c.section_of("不存在"), None);
-    }
-
-    #[test]
-    fn is_chief_of_staff_只对那一个人为真() {
-        let c = chart();
-        assert!(c.is_chief_of_staff("adai"));
-        assert!(!c.is_chief_of_staff("er"));
     }
 
     #[test]
@@ -449,8 +448,12 @@ mod tests {
     fn set_chief_成功设置() {
         let mut c = chart();
         c.set_chief(Some("er"), known).expect("er 在名单里");
-        assert!(c.is_chief_of_staff("er"));
-        assert!(!c.is_chief_of_staff("adai"), "旧总管得下台（全局唯一）");
+        assert_eq!(c.resolve_chief(known).id(), Some("er"));
+        assert!(
+            !matches!(c.resolve_chief(known), ChiefLookup::Chief(id) if id == "adai"),
+            "旧总管得下台（全局唯一）"
+        );
+        assert_eq!(c.chief_of_staff.as_deref(), Some("er"), "落盘的只有一个人");
     }
 
     #[test]
@@ -464,12 +467,16 @@ mod tests {
     #[test]
     fn forget_agent_删的是总管_总管位就空出来() {
         let mut c = chart();
-        assert!(c.is_chief_of_staff("adai"));
+        assert_eq!(c.resolve_chief(known).id(), Some("adai"));
 
         let cleaned = c.forget_agent("adai");
 
         assert!(cleaned, "返回值告诉壳「顺手清掉了总管」");
-        assert!(c.chief_of_staff.is_none(), "不能留一个指向死人的 id");
+        assert_eq!(
+            c.resolve_chief(known),
+            ChiefLookup::Vacant,
+            "不能留一个指向死人的 id"
+        );
         assert_eq!(c.section_of("adai"), None, "部门里也得摘掉");
     }
 
@@ -479,7 +486,11 @@ mod tests {
         let cleaned = c.forget_agent("er");
 
         assert!(!cleaned);
-        assert!(c.is_chief_of_staff("adai"), "删同事不该把总管撸了");
+        assert_eq!(
+            c.resolve_chief(known).id(),
+            Some("adai"),
+            "删同事不该把总管撸了"
+        );
         assert_eq!(c.section_of("er"), None);
     }
 }
