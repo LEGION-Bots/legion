@@ -1081,12 +1081,52 @@ mod tests {
     }
 
     /// ⚠️ 同一分钟内的读数必须**逐字节相同**（否则 prompt 缓存永远不命中）。
+    ///
+    /// ## 这条断言有个前置条件（#1213）
+    ///
+    /// `read()` 是**分钟精度**（`format_minute_local` 把秒归零），而这里两个读数相隔 5ms。
+    /// 两次读只要**跨过整分边界**，读数就差一分钟 ⇒ 必然红。起跑时刻随机，
+    /// 概率 ≈ 5ms/60000ms ≈ 0.008%/次 —— 低，但它随机落在别人身上，
+    /// 红的人第一反应是先怀疑自己的改动（#1213 就是这么撞上 t3 的）。
+    ///
+    /// ⇒ 取样前先把自己挪出危险区（离边界不足 3s 就等到下一分钟开始），
+    ///   取完再**核对前置条件真的成立**。不核的话，哪天等待逻辑失效了，
+    ///   报出来的会是「感知不一致」，把人往完全错误的方向引。
+    ///
+    /// ⚠️ 别改成「比较分钟相等」—— 那等于把判据放宽成同义反复，
+    ///   「缓存能命中」这条原意就没了；也别靠重跑过日子。
     #[test]
     fn time_readings_are_stable_within_a_minute() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        // 「epoch 第几毫秒」——整除 60_000 就是「第几分钟」，正好是被格式化的那个单位。
+        let now_ms = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        };
+        const SAFE_AHEAD_MS: u128 = 3_000;
+
         let s = TimeSensor;
-        let a = s.read();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let b = s.read();
+        let mut pair = None;
+        for _ in 0..3 {
+            let into = now_ms() % 60_000;
+            if into >= 60_000 - SAFE_AHEAD_MS {
+                std::thread::sleep(Duration::from_millis((60_000 - into) as u64 + 1));
+            }
+            let before = now_ms();
+            let a = s.read();
+            std::thread::sleep(Duration::from_millis(5));
+            let b = s.read();
+            if before / 60_000 == now_ms() / 60_000 {
+                pair = Some((a, b));
+                break;
+            }
+            // 只有线程被抢占超过 3s 才会走到这里 —— 那个取样无效，重来，不是被测行为出错。
+        }
+
+        let (a, b) = pair.expect("三次取样都没落进同一分钟（墙钟被跳了？）—— 前置条件建立不起来");
         assert_eq!(a, b, "同一分钟内感知必须完全一致");
     }
 }
