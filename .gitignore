@@ -14,6 +14,19 @@ target
 .DS_Store
 ._*
 
+# ---- Python 缓存（跑 Python fixture 会生成）----
+#
+# ⚠️ 2026-11-29 真踩过（#1199）：`crates/legion-core/tests/fixtures/dying_mcp_server.py`
+#   里有 `from minimal_mcp_server import handle`，跑测试时解释器就在旁边生成
+#   `__pycache__/minimal_mcp_server.cpython-314.pyc`。
+#   谁跑完全仓测试再 `git add -A`，就把它带进提交了 —— PR #1197 提交前手工清过一次。
+#
+# ⚠️ 判据是**行为**不是声明：「有没有这两行」不说明问题，
+#   「生成 .pyc 之后 `git status` 干不干净」才说明问题。
+#   （注意 `git status` 默认把未跟踪目录折叠成一行，要看文件级得加 `-uall`）
+__pycache__/
+*.pyc
+
 # ---- 编辑器 / 工具 ----
 .vscode/
 .idea/
