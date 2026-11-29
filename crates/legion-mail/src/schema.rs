@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// v1：四张表 + 索引。
 ///
@@ -336,8 +336,56 @@ CREATE TABLE IF NOT EXISTS mail_contact (
 );
 ";
 
+/// **v7：`mail_recipient.addr_raw` —— 发出去的时候用原文，别用 `key()` 归一后的串。**
+///
+/// # 为什么 `addr` 不够
+///
+/// `addr` 存的是 `Address::key()`，local part **小写归一**。这个纪律对 email
+/// 是对的（`Someone@QQ.COM` 和 `someone@qq.com` 是同一个人），对微信 openid 是错的：
+///
+/// | 通道 | local part | 大小写敏感 |
+/// |---|---|---|
+/// | `qq.com` 这类 | 人名 | 否 |
+/// | 微信 `im.wechat` | `o9cq80yv5ZBbqGSbubDsA0Th88QE` | **是**，它是 base64 类编码 |
+///
+/// 2026-11-29 真机实测（同脚本、同 payload，只差大小写）：
+///
+/// | `to_user_id` | 上游 |
+/// |---|---|
+/// | `…5ZBbqG…` 原样 | `{"message_id":…}` ✅ |
+/// | `…5zbbqg…` 小写 | `{"ret":-3,"errmsg":"invalid arguments"}` ❌ |
+///
+/// 症状特别坏：上游返回 `http=200`，我们记 `Retryable`，退避 20 次后 `failed`，
+/// **全程没人知道**（失败对发件人可见还没做）。用户体感是「消息没到，也没提示」。
+///
+/// # 为什么不改 `key()`
+///
+/// `key()` 是整个邮局的比较口径（inbox / 未读 / 去重全走它），改它要动的是
+/// 地址的统一约定。这一次的判据只到「出站时要原文」——所以只加一列，
+/// 比较口径一动不动。哪天要做「按域声明大小写敏感」，那是域名注册表的活，
+/// 跟本列不冲突（这列到时候仍然是对的那一半）。
+///
+/// ⚠️ **可空**。老行（v6 及以前落的）没有原文，信息已经丢了 ——
+/// 它们回落到 `addr`（小写）。那不是 bug，是历史，出站时照旧可能发不到，
+/// 只有「这个人又写过信」之后才自愈。
+///
+/// ⚠️ **去重仍然按 `addr`**。同一人两种写法是同一个 `addr`，
+/// 读的人要按 `addr` 分组取 `addr_raw`（见 `deliver::who_has_outbound_conn`）——
+/// 直接 `DISTINCT addr_raw` 会让同一个人出现两次，泵会判成「两个泵同时在跑」。
+const V7: &str = "
+ALTER TABLE mail_recipient ADD COLUMN addr_raw TEXT;
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, V1),
+    (2, V2),
+    (3, V3),
+    (4, V4),
+    (5, V5),
+    (6, V6),
+    (7, V7),
+];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -458,6 +506,75 @@ mod tests {
                 [],
             )
             .expect("v6 的表必须能写，而且 note 可空");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⚠️ **v7：新代码 + 老库（v6）** —— 用户手上升级前就是这个状态。
+    ///
+    /// 这条的判据跟 v5 / v6 不同：v7 **没建表**，只给已有的
+    /// `mail_recipient` 加一列。所以真正要验的是三件：
+    ///
+    /// 1. 老行（v6 里没有 `addr_raw` 这回事）升上来**不报错**
+    /// 2. 老行的 `addr_raw` 是 **NULL** —— 不是空串、也不是抄出来的
+    ///    （空串会让 `COALESCE` 认为「有原文」，出站就拿空串去发）
+    /// 3. 新行能写 `addr_raw`
+    #[test]
+    fn v7_upgrade_from_v6_adds_nullable_addr_raw() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [(1i64, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // v6 时期的数据：那时想存原文也没地方存
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_v6', 'weixin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_v6', 'th_v6', 'weixin', 'someone@im.wechat', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_recipient (message_id, addr, role)
+                 VALUES ('m_v6', 'o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat', 'to')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+        db.with(|c| {
+            let (n, raw): (i64, Option<String>) = c.query_row(
+                "SELECT COUNT(*), MAX(addr_raw) FROM mail_recipient",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(n, 1, "迁移不能动老数据");
+            assert_eq!(
+                raw, None,
+                "老行必须是 NULL（不是空串）—— NULL 才会回落 addr"
+            );
+
+            // 新行：写原文这条路要通
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_v7', 'th_v6', 'weixin', 'someone@im.wechat', '2026-01-02T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_recipient (message_id, addr, addr_raw, role)
+                 VALUES ('m_v7', 'o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat',
+                         'o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat', 'to')",
+                [],
+            )
+            .expect("v7 的列必须能写");
             Ok(())
         })
         .unwrap();

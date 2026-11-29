@@ -659,6 +659,34 @@ impl From<rusqlite::Error> for PostError {
 
 // ─────────────────────── 落信 ───────────────────────
 
+/// 这个收件人的**原文形态** —— 就是最后交给适配器的那一个串。
+///
+/// ## 两个来源，优先顺序有讲究
+///
+/// 1. 库里**已经记过**同一个 `key()` 的原文 ⇒ 沿用
+/// 2. 否则用这次给的串（`Display` 原样；入站适配器给的就是上游原文）
+///
+/// 为什么 1 排在 2 前面：agent 回信时 `to=` 往往是从 `inbox` 里抄下来的，
+/// 那里是 `key()` 的形态（小写）。只看本次入参的话，回信那一行会把原文
+/// 覆盖成小写，症状是「入站那一次对、回信那次错」—— 比全错更难查。
+///
+/// 这不影响 email：那个域大小写本来就该归一，沿用哪个都是同一个地址。
+///
+/// ⚠️ 读的是**已提交**的行。同一批里先落的那一行读不到（事务里逐条 execute，
+/// 能读到 —— 但循环内 `seen` 已经去重了，同一个 key 一批只出现一次）。
+fn known_raw_for(tx: &Connection, addr: &Address) -> rusqlite::Result<String> {
+    let known: Option<String> = tx
+        .query_row(
+            "SELECT addr_raw FROM mail_recipient
+              WHERE addr = ?1 AND addr_raw IS NOT NULL
+              LIMIT 1",
+            params![addr.key()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(known.unwrap_or_else(|| addr.to_string()))
+}
+
 /// 这一跳的深度：链根 `0`，被叫醒的 = `1 + max(这一批各封信的 hop)`。
 ///
 /// # 为什么是 `max`，不是逐条配对
@@ -815,9 +843,18 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     )?;
 
     for r in &msg.recipients {
+        // ⭐ v7：**发出去的时候用原文**。`addr` 永远是 `key()`（比较口径，小写），
+        //    `addr_raw` 是给适配器看的原文（openid 大小写敏感，见 `schema::V7`）。
+        //
+        //    ⚠️ 「同一把钥匙的原文已经知道了吗」这一步不能省。agent 回信时
+        //    `to=` 往往是从 inbox 里抄下来的 —— 那里已经是 `key()` 的形态（小写）。
+        //    如果每一行只看自己那个串，回信就会把原文又覆盖回小写，
+        //    这一列就白加了（而且更难查：入站对、回信错）。
+        //    所以：这个 key 以前落过原文 ⇒ 沿用那一个。
+        let addr_raw = known_raw_for(&tx, &r.addr)?;
         tx.execute(
-            "INSERT INTO mail_recipient (message_id, addr, role) VALUES (?1,?2,?3)",
-            params![message_id, r.addr.key(), r.role.as_str()],
+            "INSERT INTO mail_recipient (message_id, addr, addr_raw, role) VALUES (?1,?2,?3,?4)",
+            params![message_id, r.addr.key(), addr_raw, r.role.as_str()],
         )?;
     }
 
