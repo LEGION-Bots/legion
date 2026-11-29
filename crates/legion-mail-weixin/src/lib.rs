@@ -59,7 +59,7 @@ mod translate;
 
 pub use config::{WeixinConfig, DEFAULT_BASE_URL, TOKEN_FILE_NAME};
 pub use cursor::{contains_credential, scrub};
-pub use translate::WEIXIN_DOMAIN;
+pub use translate::{UPSTREAM_DOMAIN, WEIXIN_DOMAIN};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -230,6 +230,24 @@ struct AdapterState {
     /// `from_user_id` → 最近一条消息的 `context_token`。出站要用它
     /// （官方文档：回复必须回传）。实测裸发也能到，所以是「有就带」。
     context: HashMap<String, String>,
+    /// **小写归一后的地址 → 上游给的原始形态**。
+    ///
+    /// ## 为什么非得记这一张表
+    ///
+    /// 邮局落库用 `Address::key()`（`address.rs:233`），它把 local part
+    /// **无条件小写化**：`o9cq80yv5ZBbqGSbubDsA0Th88QE` 落库后变成
+    /// `o9cq80yv5zbbbqgsbubdsa0th88qe`。
+    ///
+    /// 而微信的 openid 是 **大小写敏感** 的（它是 base64 类编码，
+    /// `Z`/`G`/`S` 这些字母都是信息）。出站时若拿库里的小写去发，
+    /// 运气不好就是「发给了一个不存在的号」—— 或更糟，发给了另一个人。
+    ///
+    /// ⇒ **入站时把原始形态记下来，出站时还原**。这是唯一一个不碰邮局
+    ///   落库语义、也不给上游 id 编码的做法。
+    ///
+    /// ⚠️ 进程内缓存，重启就空。空的时候出站用库里的小写形态
+    ///    （并留一条 `warn`）—— 那个情况下真发失败了上游会报错，不会静默。
+    known_ids: HashMap<String, String>,
 }
 
 pub struct WeixinAdapter {
@@ -281,6 +299,7 @@ impl WeixinAdapter {
                 health,
                 sent: HashMap::new(),
                 context: HashMap::new(),
+                known_ids: HashMap::new(),
             })),
             suspicious_elapsed: SUSPICIOUS_ELAPSED,
         }
@@ -445,10 +464,22 @@ impl MailAdapter for WeixinAdapter {
         //
         // ⚠️ 整段持锁：它只碰内存，不碰网。逐条拿锁的写法会让
         //    「满了就 clear」那个判断在并发下失效（两轮同时判到 255）。
+        //
+        // ⚠️ **`known_ids` 不受 `context_token` 条件约束** —— 它记的是「上游
+        //    这个人叫什么」（大小写敏感），而不是「能不能带回上下文」。一棵
+        //    没带 context_token 的消息，它的发起人依然得被记住，否则出站就
+        //    得拿库里那个被小写过的 openid 去发。
         {
             let mut st = self.st();
             for m in &resp.msgs {
-                if m.context_token.is_empty() || m.from_user_id.is_empty() {
+                if m.from_user_id.is_empty() {
+                    continue;
+                }
+                st.known_ids.insert(
+                    translate::canonical_key_of(&m.from_user_id),
+                    m.from_user_id.clone(),
+                );
+                if m.context_token.is_empty() {
                     continue;
                 }
                 if st.context.len() >= CONTEXT_CACHE_CAP {
@@ -528,10 +559,10 @@ impl MailAdapter for WeixinAdapter {
         }
 
         // ③ 地址 → 上游 user_id。
-        let Some(user_id) = upstream_user_id(&item.to) else {
+        let Some(user_id) = self.upstream_user_id(&item.to) else {
             return Err(AdapterError::Fatal {
                 detail: format!(
-                    "收件人 {} 不在 weixin.local 通道上 —— 这个 adapter 只发微信",
+                    "收件人 {} 不在 weixin 通道上 —— 这个 adapter 只发微信",
                     item.to
                 ),
             });
@@ -598,15 +629,43 @@ impl MailAdapter for WeixinAdapter {
     }
 }
 
-/// `<id>@weixin.local` → `<id>`。别的一律 `None`（这个 adapter 只发微信）。
-///
-/// ⚠️ 判据是 `domain() == "weixin.local"`（**精确相等**），不是 `is_local()`：
-///    `is_local()` 认整个 `*.local`，用它就等于「谁都能从这个路过」。
-fn upstream_user_id(addr: &Address) -> Option<&str> {
-    if addr.domain() == WEIXIN_DOMAIN {
-        Some(addr.local_part())
-    } else {
-        None
+impl WeixinAdapter {
+    /// 收件人地址 → 上游要的 `user_id`。别的一律 `None`（只发本通道）。
+    ///
+    /// ## 两种域都得认
+    ///
+    /// | 域 | 上游 user_id | 来历 |
+    /// |---|---|---|
+    /// | [`UPSTREAM_DOMAIN`]（`im.wechat`）| 整条地址 | 真机收到的格式 |
+    /// | [`WEIXIN_DOMAIN`]（`weixin.local`）| 只要 local part | 历史行 / 测试 |
+    ///
+    /// ## 大小写
+    ///
+    /// 邮局落库用 `Address::key()`，local part **已小写**；而上游的 openid
+    /// 是大小写敏感的。所以这里先看入站攒的 [`AdapterState::known_ids`]：
+    /// 有原始形态就用它，没有就用库里那个（并留一条 `debug`）。
+    ///
+    /// ⚠️ 锁**只包查表那一行**，绝不拿进下面的网络调用。
+    fn upstream_user_id(&self, addr: &Address) -> Option<String> {
+        let as_sent = if addr.domain() == UPSTREAM_DOMAIN {
+            format!("{}@{}", addr.local_part(), addr.domain())
+        } else if addr.domain() == WEIXIN_DOMAIN {
+            addr.local_part().to_string()
+        } else {
+            return None;
+        };
+
+        let key = translate::canonical_key_of(&as_sent);
+        let restored = self.st().known_ids.get(&key).cloned();
+        if restored.is_none() {
+            tracing::debug!(
+                target: "legion_mail_weixin",
+                user_id = %as_sent,
+                "没有这个人的原始形态（入站没收到过他的消息）—— 用库里的形态发\
+                 （已经过 key() 小写归一，上游若区分大小写可能发不到）"
+            );
+        }
+        Some(restored.unwrap_or(as_sent))
     }
 }
 
@@ -721,22 +780,61 @@ mod tests {
     }
 
     #[test]
-    fn upstream_user_id_only_accepts_weixin_domain() {
+    fn upstream_user_id_only_accepts_this_channel_domains() {
+        let a = adapter("t");
+
+        // 真机格式：整条地址就是 user_id。
+        let im = Address::parse("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat").unwrap();
+        assert_eq!(
+            a.upstream_user_id(&im),
+            Some("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat".to_string()),
+            "大小写必须原样带回去 —— openid 是大小写敏感的，而库里那条已被 key() 小写"
+        );
+
+        // 历史格式：只要 local part。
         let ok = Address::parse("wxid_abc@weixin.local").unwrap();
-        assert_eq!(upstream_user_id(&ok), Some("wxid_abc"));
+        assert_eq!(a.upstream_user_id(&ok), Some("wxid_abc".to_string()));
 
         // ⚠️ 这条守的是「is_local() 当判据」那个家族病：
         //    legion.local 也是 Local，但它不该从这个 adapter 出去。
         let legion = Address::parse("xiaoyue@legion.local").unwrap();
         assert!(legion.is_local(), "前置条件：legion.local 确实是 Local");
         assert_eq!(
-            upstream_user_id(&legion),
+            a.upstream_user_id(&legion),
             None,
             "但绝不能从这个 adapter 出去"
         );
 
+        // 公网邮件也不归它。⚠️ 跟 `im.wechat` 一样是 `Scope::Public`、
+        // 一样被归到 `Channel::Email` —— 区别只在**域名注册表**里有没有它。
+        // 所以判据不能是 `channel()` / `scope()`。
         let email = Address::parse("a@b.com").unwrap();
-        assert_eq!(upstream_user_id(&email), None);
+        assert_eq!(a.upstream_user_id(&email), None);
+    }
+
+    #[test]
+    fn known_ids_restore_original_case_on_send() {
+        // 库里那条地址是 key() 小写过的形态（`post.rs:820`），
+        // 而入站记下的原始 openid 带大写。出站必须用后者。
+        let a = adapter("t");
+        a.st().known_ids.insert(
+            "o9cq80yv5zbbbqgsbubdsa0th88qe@im.wechat".to_string(),
+            "o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat".to_string(),
+        );
+
+        let from_db = Address::parse("o9cq80yv5zbbbqgsbubdsa0th88qe@im.wechat").unwrap();
+        assert_eq!(
+            a.upstream_user_id(&from_db),
+            Some("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat".to_string()),
+            "必须还原成入站时的原始大小写"
+        );
+
+        // 没收到过他的消息 ⇒ 只能用库里那个，但不能报错（裸发是允许的）。
+        let never_seen = Address::parse("someoneelse@im.wechat").unwrap();
+        assert_eq!(
+            a.upstream_user_id(&never_seen),
+            Some("someoneelse@im.wechat".to_string())
+        );
     }
 
     #[test]

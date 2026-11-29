@@ -21,9 +21,37 @@ use legion_mail::Address;
 use serde_json::{json, Value};
 use wechat_ilink::types::{MessageItemType, WireMessage};
 
-/// 本通道的地址后缀。跟 `legion_mail::Channel::WEIXIN` 是同一个名字
+/// 本通道「老格式」的地址后缀。跟 `legion_mail::Channel::WEIXIN` 是同一个名字
 /// （`WEIXIN + ".local"`），下面有一条测试盯着它俩不漂。
+///
+/// ⚠️ **新收到的消息不走它** —— 见 [`UPSTREAM_DOMAIN`]。
+/// 留着是因为历史库里已经有 `@weixin.local` 的行，出站还得认。
 pub const WEIXIN_DOMAIN: &str = "weixin.local";
+
+/// 上游**自己的**地址域名。
+///
+/// iLink 的 `from_user_id` 实测长这样（2026-11-29 真机）：
+///
+/// ```text
+/// o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat
+/// ```
+///
+/// ⇒ 它**已经是一条完整地址**，local part 是 openid、域是 `im.wechat`。
+///
+/// ## 为什么不拼成 `<id>@weixin.local`（旧做法）
+///
+/// 旧做法 `format!("{from_user_id}@{WEIXIN_DOMAIN}")` 在真机上直接炸：
+/// 拼出来是 `…@im.wechat@weixin.local`，`Address::parse` 报「多个 `@`」，
+/// **整条消息被跳过**（2026-11-29 14:49:56 实测，用户发的那句就这么丢的）。
+///
+/// 而且就算能拼，把上游的 id 塞进我们的命名空间也是错的：
+/// `.local` 是 mDNS 保留域、是**本地通道专用**的标记，上游的 openid 不是本地人。
+///
+/// ⚠️ 它**不是** `*.local` ⇒ 解析后落 `Scope::Public`。
+///    这不是 bug：这个地址本来就要发到外面去。可达性由出站白名单的
+///    「域名 → 通道」路由管（`legion_mail::outbound::register_domain_route`），
+///    不靠「它叫什么后缀」猜。
+pub const UPSTREAM_DOMAIN: &str = "im.wechat";
 
 /// 翻译一条上游消息。`None` = 这条不该变成一封信（不是故障）。
 ///
@@ -83,7 +111,12 @@ fn external_id_of(m: &WireMessage) -> Option<String> {
     None
 }
 
-/// `from_user_id` → `<id>@weixin.local`。
+/// `from_user_id` → 一条合法地址。
+///
+/// ## 判据：**含 `@` 就是完整地址，原样用**
+///
+/// 上游给的是 `<openid>@im.wechat`（完整地址）。**不猜、不拼后缀、不编码** ——
+/// 它是什么就用什么。裸 id（历史形态 / 别的上游实现）才补 `@weixin.local`。
 ///
 /// ⚠️ 走 `Address::parse`（**跟生产同一条解析路径**），不是自己拼个 struct：
 ///    地址里装的东西必须已经过校验，否则邮局每一处用到它的地方都要重新怀疑。
@@ -96,7 +129,12 @@ fn address_of(m: &WireMessage) -> Option<Address> {
         );
         return None;
     }
-    let raw = format!("{}@{}", m.from_user_id, WEIXIN_DOMAIN);
+    // 含 `@` ⇒ 上游已经给了完整地址。再拼一次后缀就会得到「多个 @」而整条丢掉。
+    let raw = if m.from_user_id.contains('@') {
+        m.from_user_id.clone()
+    } else {
+        format!("{}@{}", m.from_user_id, WEIXIN_DOMAIN)
+    };
     match Address::parse(&raw) {
         Ok(a) => Some(a),
         Err(e) => {
@@ -110,6 +148,20 @@ fn address_of(m: &WireMessage) -> Option<Address> {
             None
         }
     }
+}
+
+/// 上游 `from_user_id` → 邮局里那条地址的 [`Address::key`] 形态（local part 小写）。
+///
+/// 入站记原始形态、出站还原，两边都用这个当键 —— **一处来源**。
+/// 两边各写一份的话，只会在「裸 id 补不补后缀」这种细节上分叉，
+/// 而分叉的表现是「发到了一个不存在的号」，不是报错。
+pub(crate) fn canonical_key_of(user_id: &str) -> String {
+    let full = if user_id.contains('@') {
+        user_id.to_string()
+    } else {
+        format!("{}@{}", user_id, WEIXIN_DOMAIN)
+    };
+    full.to_ascii_lowercase()
 }
 
 /// 取文本：`item_list` 里第一个 `type == Text` 且 `text` 非空的。
@@ -267,6 +319,39 @@ mod tests {
             it.from.domain(),
             legion_mail::Channel::LEGION_DOMAIN,
             "绝不能落进 legion.local —— 那是冒名"
+        );
+    }
+
+    #[test]
+    fn real_upstream_id_with_at_sign_is_used_as_is() {
+        // 2026-11-29 14:49:56 真机：iLink 给的 `from_user_id` 已经是一条完整地址
+        // `o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat`。
+        //
+        // 旧代码无条件拼 `@weixin.local` ⇒ `…@im.wechat@weixin.local` ⇒
+        // `Address::parse` 报「多个 @」⇒ **整条消息被丢掉**（日志里确实有 warn，
+        // 但信就是没了，用户那边一句都没收到）。
+        let m = msg_with(
+            Some(42),
+            "o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat",
+            Some("小月在吗"),
+        );
+        let it = inbound(&m).expect("真机形态必须能翻译出来");
+        assert_eq!(
+            it.from.to_string(),
+            "o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat",
+            "上游给什么就是什么 —— 不拼后缀、不编码、不改大小写"
+        );
+        assert_eq!(it.from.domain(), UPSTREAM_DOMAIN);
+        assert_eq!(it.from.local_part(), "o9cq80yv5ZBbqGSbubDsA0Th88QE");
+    }
+
+    #[test]
+    fn bare_id_still_gets_the_legacy_suffix() {
+        // 裸 id（历史形态 / 别的上游实现）不能因为上面那一改而挂掉。
+        let m = msg_with(Some(42), "wxid_abc", Some("hi"));
+        assert_eq!(
+            inbound(&m).unwrap().from.to_string(),
+            "wxid_abc@weixin.local"
         );
     }
 
