@@ -154,6 +154,7 @@ mod tests {
             source: DiscoverySource::AuthorizationServerMetadata {
                 url: "https://as.example.com/.well-known/oauth-authorization-server".into(),
             },
+            resource: "https://as.example.com/mcp".into(),
         }
     }
 

@@ -121,6 +121,13 @@ impl PendingAuth {
 /// `prm_url` 是**数据**：阶段 0.5 从 `WWW-Authenticate` 的
 /// `resource_metadata` 里读出来的那个地址，不是我们拼的。
 ///
+/// ## ⚠️ 没有 `resource` 参数（2026-11-29 改的）
+///
+/// 上一版多一个 `resource: &str`，让调用方把「这张票是给谁的」传进来。
+/// 可是调用方只有 PRM 的**地址** —— `resource` 的值在 PRM 文档里，不 GET 就不知道。
+/// 于是一个必填参数变成了「存在但无法正确填写」：传什么都能编译，且都能错。
+/// 现在这个值由 [`discover`] 自己从文档里读 —— 只有一个来源，没有填错的余地。
+///
 /// `owner` 决定 token 落哪个域（`None` = 公共）。跟 `secrets::resolve`
 /// 的「私有优先、公共兜底」**方向相反** —— 那里是查找，这里是归属。
 pub fn begin(
@@ -128,7 +135,6 @@ pub fn begin(
     scope: &Scope,
     server_id: &str,
     prm_url: &str,
-    resource: &str,
 ) -> Result<PendingAuth, OAuthError> {
     let http = OauthHttp::new();
 
@@ -143,7 +149,11 @@ pub fn begin(
     let client_id = dynamic_register(&server, &redirect_uri, &http)?;
 
     // ④ 拼 URL（state + PKCE 在这里生成）
-    let req = AuthRequest::new(client_id, redirect_uri, Some(resource.to_string()));
+    //
+    // ⚠️ `resource` 只能取 `server.resource` —— 它是 PRM 文档说的那个值。
+    //    这里如果换成调用方传的、或者自己拼的，就是拿一把 audience 不对的票
+    //    去撞目标 server。
+    let req = AuthRequest::new(client_id, redirect_uri, Some(server.resource.clone()));
     let auth_url = build(&server, &req)?;
 
     let token_endpoint = server
@@ -161,7 +171,7 @@ pub fn begin(
         req,
         auth_url,
         token_endpoint,
-        resource: resource.to_string(),
+        resource: server.resource,
         dir: store::dir_for(roots, scope),
         server_id: server_id.to_string(),
     })

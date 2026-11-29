@@ -446,15 +446,36 @@ fn 没有凭据记录的_server_照常能连() {
 struct FakeFullAs {
     base: String,
     codes: Arc<Mutex<HashMap<String, String>>>,
+    /// token 端点收到的 form（按到达顺序）—— 用来断言 `resource` 真的发出去了。
+    ///
+    /// ⚠️ 只记「有没有带」是不够的：`resource` 的值有两个可能来源（调用方猜的
+    /// vs PRM 文档说的），**必须能看见值**才分得清是哪一个。
+    forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
 }
 
 impl FakeFullAs {
     fn start() -> Self {
+        Self::start_with_prm(|base| {
+            json!({ "resource": format!("{base}/mcp"),
+                    "authorization_servers": [base] })
+        })
+    }
+
+    /// 同一个假 AS，但 **PRM 文档由调用方决定**。
+    ///
+    /// 存在的理由：要验「PRM 说了算」就得能造出 PRM 说的和调用方能猜到的不一样、
+    /// 或者 PRM 干脆没说。用默认那个夹具是验不出来的 —— 它两边恰好都能凑上。
+    fn start_with_prm<F>(prm: F) -> Self
+    where
+        F: Fn(&str) -> Value + Send + 'static,
+    {
         let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
         let port = l.local_addr().unwrap().port();
         let base = format!("http://127.0.0.1:{port}");
         let codes: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
         let c2 = Arc::clone(&codes);
+        let forms: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let f2 = Arc::clone(&forms);
         let base2 = base.clone();
 
         std::thread::spawn(move || {
@@ -471,9 +492,7 @@ impl FakeFullAs {
 
                 match path.as_str() {
                     "/.well-known/oauth-protected-resource" => {
-                        let b = json!({ "resource": format!("{base2}/mcp"),
-                                        "authorization_servers": [base2] })
-                        .to_string();
+                        let b = prm(&base2).to_string();
                         write_response(&mut s, 200, "OK", &[], &b);
                     }
                     "/.well-known/oauth-authorization-server" => {
@@ -498,6 +517,7 @@ impl FakeFullAs {
                     }
                     "/token" => {
                         let f = parse_form(&body);
+                        f2.lock().unwrap().push(f.clone());
                         let code = f.get("code").cloned().unwrap_or_default();
                         let verifier = f.get("code_verifier").cloned().unwrap_or_default();
                         let want = c2.lock().unwrap().remove(&code);
@@ -517,11 +537,16 @@ impl FakeFullAs {
             }
         });
 
-        FakeFullAs { base, codes }
+        FakeFullAs { base, codes, forms }
     }
 
     fn prm_url(&self) -> String {
         format!("{}/.well-known/oauth-protected-resource", self.base)
+    }
+
+    /// token 端点收到的所有 form。
+    fn forms(&self) -> Vec<HashMap<String, String>> {
+        self.forms.lock().unwrap().clone()
     }
 
     fn issue(&self, code: &str, challenge: &str) {
@@ -605,8 +630,13 @@ fn q(url: &str, key: &str) -> String {
 #[test]
 fn 整条旅程_begin_到_连上真_server() {
     let tmp = tempfile::tempdir().unwrap();
-    let as_ = FakeFullAs::start();
+    // ⚠️ 先起 MCP、再起 AS：这样 PRM 里的 `resource` 可以就是 MCP 自己的地址
+    //    —— 这是真实世界的样子（R1/R2 那两条则**故意**让两者不同，用来分辨来源）。
     let mcp = FakeMcp::start("Bearer AT-JOURNEY");
+    let mcp_url = mcp.url.clone();
+    let as_ = FakeFullAs::start_with_prm(
+        move |base| json!({ "resource": mcp_url, "authorization_servers": [base] }),
+    );
     let roots = Roots::from_home(tmp.path());
 
     // ① 发起
@@ -615,7 +645,6 @@ fn 整条旅程_begin_到_连上真_server() {
         &legion_core::domain::scope::Scope::Root,
         "journey",
         &as_.prm_url(),
-        &mcp.url,
     )
     .expect("begin 失败");
 
@@ -671,5 +700,172 @@ fn 整条旅程_begin_到_连上真_server() {
         mcp.seen_auth().contains(&"Bearer AT-JOURNEY".to_string()),
         "必须带着刚换到的 token 去请求，实际：{:?}",
         mcp.seen_auth()
+    );
+}
+
+// ==================== `resource` 的来源（3a-1） ====================
+//
+// # 这一组量的是什么
+//
+// RFC 8707 的 `resource` 是**授权服务器用来 audience-restrict 的标识符**：
+// 它必须出现在授权 URL 里、也必须出现在换 token / 刷新的 form 里。传错的话，
+// 签出来的 token 可能不被那个 MCP server 认。
+//
+// # 为什么单独量它
+//
+// `flow::begin` 的签名原来要求**调用方传 `resource`**。可是调用方手里只有
+// `login_entry`（PRM 地址）—— `resource` 是 PRM 文档里的字段，不 GET 就不知道。
+// 于是「这个参数」就变成了一个**存在但无法正确填写**的参数：传 MCP server 的
+// URL 能编译、传空串也能编译，两种都错。
+//
+// 正确的来源只有一个：**PRM 文档自己说的 `resource`**（RFC 9728 §2 把它列为
+// REQUIRED）。下面四条判据钉的就是「只有这一个来源」。
+//
+// ⚠️ 上一单的夹具让这件事**看不见**：默认 PRM 说的 `resource` 是
+// `{假AS的base}/mcp`，而测试传的是 `&mcp.url`（假 MCP 的 base，另一个端口）——
+// 两个不同的字符串，但假 AS 只检查 `resource` 非空、不检查值，所以全绿。
+
+/// **判据 R1**：授权 URL 里的 `resource` 必须是 **PRM 说的那个**。
+///
+/// 夹具里 PRM 说的和调用方能猜到的是**两个不同端口**，所以这条能分辨来源。
+#[test]
+fn prm_说的_resource_才是授权_url_里那个() {
+    let tmp = tempfile::tempdir().unwrap();
+    let as_ = FakeFullAs::start();
+    let mcp = FakeMcp::start("Bearer X");
+    let roots = Roots::from_home(tmp.path());
+
+    let prm_resource = format!("{}/mcp", as_.base);
+
+    let pending = legion_core::mcp::oauth::flow::begin(
+        &roots,
+        &legion_core::domain::scope::Scope::Root,
+        "r1",
+        &as_.prm_url(),
+    )
+    .expect("begin 失败");
+
+    let got = q(pending.auth_url(), "resource");
+    assert_eq!(
+        got, prm_resource,
+        "\n授权 URL 里的 resource 必须是 PRM 文档说的那个。\n\
+         拿到：{got}\n\
+         该是：{prm_resource}（PRM 说的）\n\
+         另一个可能：{}（调用方传的 mcp.url）\n\
+         ⇒ 两者不同说明这个值是**猜的**，不是文档说的",
+        mcp.url
+    );
+}
+
+/// **判据 R2**：换 token 的 form 里，`resource` 也必须是 PRM 说的那个。
+///
+/// ⚠️ R1 绿而 R2 红是可能发生的：URL 是 `build` 拼的，form 是 `exchange` 拼的，
+/// 两处各接一遍。「同一个字符串几个出口」就是这种形状。
+#[test]
+fn prm_说的_resource_才是换_token_带上的那个() {
+    let tmp = tempfile::tempdir().unwrap();
+    let as_ = FakeFullAs::start();
+    let roots = Roots::from_home(tmp.path());
+    let prm_resource = format!("{}/mcp", as_.base);
+
+    let pending = legion_core::mcp::oauth::flow::begin(
+        &roots,
+        &legion_core::domain::scope::Scope::Root,
+        "r2",
+        &as_.prm_url(),
+    )
+    .expect("begin 失败");
+
+    let auth_url = pending.auth_url().to_string();
+    let state = pending.state().to_string();
+    let port = pending.port();
+    as_.issue("CODE-R2", &q(&auth_url, "code_challenge"));
+
+    let h = std::thread::spawn(move || pending.complete(Duration::from_secs(15)));
+    std::thread::sleep(Duration::from_millis(50));
+
+    let addr = format!("127.0.0.1:{port}");
+    let (status, _) = http_get(&addr, &format!("/callback?code=CODE-R2&state={state}"));
+    assert_eq!(status, 200, "回调那一页该是 2xx");
+    let _ = h.join().expect("complete 线程挂了").expect("complete 失败");
+
+    let forms = as_.forms();
+    assert_eq!(forms.len(), 1, "假 AS 该收到 1 次 token 请求");
+    let got = forms[0].get("resource").map(String::as_str);
+    assert_eq!(
+        got,
+        Some(prm_resource.as_str()),
+        "\n换 token 的 form 里 resource 必须是 PRM 说的那个，实际 {got:?}"
+    );
+}
+
+/// **判据 R3**：PRM 里**没有** `resource` ⇒ 报错，而且要把缺的字段点名。
+///
+/// 反向控制的价值：没有这一条，「读不到就随便用个值」也是绿的。
+/// RFC 9728 §2 把它列为 REQUIRED，没有就是对方文档不合格 —— 我们没有
+/// 依据去猜一个（猜错了是拿着别人的 audience 去要 token）。
+#[test]
+fn prm_没有_resource_要报错并点名() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 只有 authorization_servers，没有 resource
+    let as_ = FakeFullAs::start_with_prm(|base| json!({ "authorization_servers": [base] }));
+    let roots = Roots::from_home(tmp.path());
+
+    let err = legion_core::mcp::oauth::flow::begin(
+        &roots,
+        &legion_core::domain::scope::Scope::Root,
+        "r3",
+        &as_.prm_url(),
+    )
+    .err()
+    .expect("PRM 缺 resource 时必须失败，不能静默猜一个");
+
+    // ⚠️ 判据不能只 `contains("resource")` —— PRM 的 URL 里本来就带
+    //    `oauth-protected-resource`，那个词会把这条件蒙成真（2026-11-29
+    //    变异 M5 抓到的：把 detail 从文案里去掉，这条照样绿）。
+    //    所以要断言 **detail 独有的说法**，URL 里不可能出现的那句。
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("`resource` 不存在"),
+        "错误文案里必须说清是 `resource` 缺失（不能只有「对方的文档不对」），实际：{msg}"
+    );
+    assert!(
+        msg.contains("RFC 9728"),
+        "要给出去哪儿查的依据（RFC 9728 §2 要求它必须有），实际：{msg}"
+    );
+}
+
+/// **判据 R4**：PRM 的 `resource` 不是绝对 URI ⇒ 报错。
+///
+/// 为什么要有这条：2026-11-29 真机试 Linear 时，我把 `resource` 传成 `"Linear"`，
+/// 对方回 **HTTP 200**，正文却是「resource must be a valid absolute URI」。
+/// **状态码会骗人** —— 所以这种值我们在发出去之前就该拒，且报错要能看出
+/// 是「对方文档里那个值不合法」，不是「我们网络有问题」。
+#[test]
+fn prm_的_resource_不是绝对_uri_要报错() {
+    let tmp = tempfile::tempdir().unwrap();
+    let as_ = FakeFullAs::start_with_prm(
+        |base| json!({ "resource": "Linear", "authorization_servers": [base] }),
+    );
+    let roots = Roots::from_home(tmp.path());
+
+    let err = legion_core::mcp::oauth::flow::begin(
+        &roots,
+        &legion_core::domain::scope::Scope::Root,
+        "r4",
+        &as_.prm_url(),
+    )
+    .err()
+    .expect("resource 不是绝对 URI 时必须失败");
+
+    // 同 R3：`contains("resource")` 会被 URL 蒙对，必须断言「绝对 URI」那句。
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("不是绝对 URI"),
+        "错误文案里必须说清「不是绝对 URI」（不是随便一句文档不对），实际：{msg}"
+    );
+    assert!(
+        msg.contains("Linear"),
+        "要把对方给的那个坏值原样带出来，否则人不明白是哪个字段出了问题，实际：{msg}"
     );
 }

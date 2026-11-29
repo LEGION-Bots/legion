@@ -125,6 +125,9 @@ impl FakeAs {
             source: DiscoverySource::AuthorizationServerMetadata {
                 url: format!("{}/.well-known/oauth-authorization-server", self.base),
             },
+            // ⚠️ 这个夹具只服务 DCR / 换 token 那几条，不读 resource；
+            //    真值由 `discover` 从 PRM 填（见 `oauth_wiring.rs` 的 R1/R2）。
+            resource: String::new(),
         }
     }
 
