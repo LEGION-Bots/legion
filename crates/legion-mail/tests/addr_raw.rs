@@ -153,12 +153,21 @@ fn a_reply_written_in_lowercase_inherits_the_known_original() {
 
 /// v6 及以前落的行没有原文（信息已经丢了）。它们必须**回落 `addr`**，
 /// 不是报错、也不是消失 —— 出站失败会退避到 `failed`，在 `undelivered()` 里看得见。
+///
+/// ⚠️ **v8 之后这条的前提变了**：v6 老行的真实形状是「两处都没有原文」
+/// （`mail_recipient.addr_raw` 与 `mail_message.from_raw` 双双 NULL）。
+/// 只清 `addr_raw` 不再等于「没有原文」—— 那恰好是 v8 要解决的情况
+/// （见 `v8_from_raw.rs::cold_start_finds_the_original_without_any_addr_raw`）。
 #[test]
 fn historical_rows_without_addr_raw_fall_back_to_the_key() {
     let db = fresh();
     post(&db, weixin_msg(OPENID, "老信")).unwrap();
-    db.with(|c| Ok(c.execute("UPDATE mail_recipient SET addr_raw = NULL", [])?))
-        .unwrap();
+    db.with(|c| {
+        c.execute("UPDATE mail_recipient SET addr_raw = NULL", [])?;
+        c.execute("UPDATE mail_message SET from_raw = NULL", [])?;
+        Ok(())
+    })
+    .unwrap();
 
     assert_eq!(
         raw_of_outbound(&db),

@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// v1：四张表 + 索引。
 ///
@@ -376,6 +376,38 @@ const V7: &str = "
 ALTER TABLE mail_recipient ADD COLUMN addr_raw TEXT;
 ";
 
+/// **v8：`mail_message.from_raw` —— 入站时把发件人的原文存下来。**
+///
+/// # v7 为什么不够（2026-11-29 真机撞出来的）
+///
+/// v7 给 `mail_recipient.addr_raw` 加了原文列，但那一列的来源是
+/// 「同一个 `key()` 在**收件人行**里出现过原文」。而入站信的微信地址
+/// **从不在收件人行里** —— 那封信的收件人是 `xiaoyue@legion.local`，
+/// 微信那个人是**发件人**，只躺在 `mail_message.from_addr`，而那一列
+/// 存的是 `key()`（小写）。
+///
+/// 于是 `addr_raw` 的写入路径是空的：`known_raw_for` 查不到任何原文 ⇒
+/// 回落本次入参 ⇒ agent 回信时 `to=` 是从 inbox 抄的（小写）⇒
+/// **`addr_raw` 写进去就是小写，这一列等于没起作用**。
+///
+/// 真机实测（v7 已上线的那个包）：`addr_raw` 与 `addr` 逐字节相同，
+/// 发送成功靠的是 adapter 进程内的 `known_ids` 缓存 —— 进程一重启就没了。
+///
+/// # 这一列解决什么
+///
+/// 原文在 `post()` 手里就有（`Address` 的 local part 不做小写化，见
+/// `address.rs` 的字段注释；入站适配器给的就是上游原文）。入站时把它落进
+/// `from_raw`，出站时按 `key()` 找回来 —— 原文第一次有了
+/// **不随进程重启消失**的家。
+///
+/// ⚠️ **可空**。v7 及以前落的信没有原文，信息已经丢了。它们照旧可能发不到
+/// （这是历史，不是 bug）；某个人再写一封信就自愈。
+///
+/// ⚠️ 比较口径**仍然是 `key()`**：本列只给「交给适配器的那一个串」用。
+const V8: &str = "
+ALTER TABLE mail_message ADD COLUMN from_raw TEXT;
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -385,6 +417,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, V5),
     (6, V6),
     (7, V7),
+    (8, V8),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
@@ -575,6 +608,75 @@ mod tests {
                 [],
             )
             .expect("v7 的列必须能写");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⚠️ **v8：新代码 + 老库（v7）** —— 用户手上升级前就是这个状态。
+    ///
+    /// 跟 v7 一样只加一列，所以验三件：
+    ///
+    /// 1. 老行升上来**不报错**（v7 里没有 `from_raw` 这回事）
+    /// 2. 老行的 `from_raw` 是 **NULL** —— 不是空串。空串会被
+    ///    `SELECT ... WHERE from_raw IS NOT NULL` 当成「有原文」，
+    ///    于是拿空串去发，比早落回小写还难查
+    /// 3. 新行能写 `from_raw`
+    #[test]
+    fn v8_upgrade_from_v7_adds_nullable_from_raw() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [
+            (1i64, V1),
+            (2, V2),
+            (3, V3),
+            (4, V4),
+            (5, V5),
+            (6, V6),
+            (7, V7),
+        ] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // v7 时期的数据：那时想存发件人原文也没地方存
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at)
+                 VALUES ('th_v7', 'weixin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, created_at)
+                 VALUES ('m_v7b', 'th_v7', 'weixin',
+                         'o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+        db.with(|c| {
+            let (n, raw): (i64, Option<String>) = c.query_row(
+                "SELECT COUNT(*), MAX(from_raw) FROM mail_message",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(n, 1, "迁移不能动老数据");
+            assert_eq!(
+                raw, None,
+                "老行必须是 NULL（不是空串）—— 空串会被当成「有原文」拿去发"
+            );
+
+            // 新行：写发件人原文这条路要通
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, from_raw, created_at)
+                 VALUES ('m_v8', 'th_v7', 'weixin',
+                         'o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat',
+                         'o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat', '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("v8 的列必须能写");
             Ok(())
         })
         .unwrap();

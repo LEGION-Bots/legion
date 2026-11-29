@@ -675,16 +675,42 @@ impl From<rusqlite::Error> for PostError {
 /// ⚠️ 读的是**已提交**的行。同一批里先落的那一行读不到（事务里逐条 execute，
 /// 能读到 —— 但循环内 `seen` 已经去重了，同一个 key 一批只出现一次）。
 fn known_raw_for(tx: &Connection, addr: &Address) -> rusqlite::Result<String> {
-    let known: Option<String> = tx
+    let key = addr.key();
+    // ── 来源 1：这个人是某封信的**收件人**，那一行已经有原文 ──
+    let from_recipient: Option<String> = tx
         .query_row(
             "SELECT addr_raw FROM mail_recipient
               WHERE addr = ?1 AND addr_raw IS NOT NULL
-              LIMIT 1",
-            params![addr.key()],
+              ORDER BY rowid LIMIT 1",
+            params![key],
             |r| r.get(0),
         )
         .optional()?;
-    Ok(known.unwrap_or_else(|| addr.to_string()))
+    if let Some(raw) = from_recipient {
+        return Ok(raw);
+    }
+
+    // ── 来源 2：这个人是某封信的**发件人**，`from_raw` 里存着原文 ──
+    //
+    //    ⚠️ v7 漏的正是这条。入站信的微信地址**永远不会出现在收件人行里**
+    //    （那封信的收件人是 `xiaoyue@legion.local`），它只作为发件人存在。
+    //    没有这一条，`addr_raw` 就只能回落到本次入参（agent 从 inbox 抄的
+    //    大小写），等于白加一列（见 `schema::V8`）。
+    let from_message: Option<String> = tx
+        .query_row(
+            "SELECT from_raw FROM mail_message
+              WHERE from_addr = ?1 AND from_raw IS NOT NULL
+              ORDER BY rowid LIMIT 1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(raw) = from_message {
+        return Ok(raw);
+    }
+
+    // ── 都没有：用这次给的串（`Display` 原样；若调用方从 inbox 抄的就只有小写）──
+    Ok(addr.to_string())
 }
 
 /// 这一跳的深度：链根 `0`，被叫醒的 = `1 + max(这一批各封信的 hop)`。
@@ -812,8 +838,8 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         "INSERT INTO mail_message
            (id, thread_id, channel, external_id, from_addr, from_name, reply_to, subject,
             body_text, body_html, body_ref, body_storage, direction, disposition, in_reply_to,
-            refs, headers, size_bytes, expects_reply, hop, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            refs, headers, size_bytes, expects_reply, hop, created_at, from_raw)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             message_id,
             thread_id,
@@ -839,6 +865,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
             // ⭐ 这一跳的深度。落库那一刻定下来，之后不变（不回溯，见 `schema::V4`）
             hop,
             ts,
+            // ⭐ v8：发件人的**原文**。这是原文第一次不随进程重启消失的落点。
+            //    `from_addr` 永远是 `key()`（小写）；出站时按 `key()` 把本列找回来。
+            msg.from.to_string(),
         ],
     )?;
 
