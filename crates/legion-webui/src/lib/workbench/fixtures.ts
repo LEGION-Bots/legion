@@ -27,6 +27,8 @@
  * ⚠️ **别往这里补「看起来能用」的条目**。要让某个 app 出现，先让它真有界面。
  */
 
+import { FileText } from "@lucide/svelte";
+
 import type { Agent, Workbench } from "./model";
 
 /** 工作台（= 会话打开的一个"店"） */
@@ -34,9 +36,15 @@ export const WORKBENCHES: Workbench[] = [
   {
     id: "doc-viewer",
     name: "文档",
-    badge: "文",
-    // ⚠️ 这行字会显示在启动台的卡片上 —— 说真话，别写成营销词
-    src: "内置 · HTML 预览，选中一段可引用到输入框",
+    // ⭐ 图标，不是字（2026-11-29）—— 原来这里是 `badge: "文"`，方框里一个字
+    //    只说了「这里有个东西」，没说是什么。
+    icon: FileText,
+    // ⚠️ 这行字会显示在启动台的卡片上 —— 说真话，别写成营销词。
+    //    清单按 `legion-core/src/document/viewers.rs` 的 TABLE 写：
+    //    html / pdf / md / 代码 / docx / pptx / xlsx / 图片 / 纯文本。
+    //    ⚠️ **只认 `.docx` / `.pptx` / `.xlsx`** —— 老的 `.doc` / `.ppt` / `.xls`
+    //    是 OLE 二进制，还是落 `unsupported`。描述里不报它们。
+    src: "内置 · 文档 / 幻灯片 / 表格 / PDF / 网页 / 图片 / 代码，选中一段可引用到输入框",
     mount: { kind: "builtin", app: "doc-viewer" },
   },
 ];

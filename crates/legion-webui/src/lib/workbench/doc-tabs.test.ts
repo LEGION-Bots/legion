@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import {
   appIdOfTarget,
   badgeOfTab,
+  iconOfTab,
   blankTab,
   canBecomeDoc,
   closeTabById,
@@ -219,6 +220,35 @@ describe("tab 上的名字 / Badge", () => {
 
   it("blank 的 Badge 是 null（不编占位字符）", () => {
     expect(badgeOfTab(blankTab("b"), WORKBENCHES)).toBeNull();
+  });
+
+  /**
+   * 图标（2026-11-29）—— app tab 才有，而且**只有目录里那个 app 自己的**。
+   *
+   * ⚠️ 这三条一起才有意义：
+   *   · app 有 ⇒ 拿到它（不是随便一个）
+   *   · doc 没 ⇒ 后缀字才是信息（五个 doc tab 同一个图标等于没标记）
+   *   · 目录里没有 ⇒ null，**不编一个默认图标**（跟名字同一条规矩）
+   */
+  it("app tab 的图标 = 目录里那个 app 的 `icon`", () => {
+    const app = WORKBENCHES.find((w) => w.id === "doc-viewer")!;
+    const tab = { id: "t", target: { kind: "app" as const, appId: "doc-viewer" } };
+    expect(iconOfTab(tab, WORKBENCHES)).toBe(app.icon);
+    // 正对照：这个 app 真的带图标（否则上面一句是 `undefined === undefined`，假绿）
+    expect(app.icon, "doc-viewer 没有 icon —— 这条测试就失去意义了").toBeTruthy();
+  });
+
+  it("doc tab **没有**图标（它用后缀字，见 `badgeOfTab`）", () => {
+    expect(iconOfTab(docTab("d", "/tmp/a.pdf", null), WORKBENCHES)).toBeNull();
+  });
+
+  it("blank **没有**图标", () => {
+    expect(iconOfTab(blankTab("b"), WORKBENCHES)).toBeNull();
+  });
+
+  it("app 不在目录里 ⇒ **null**（不编一个默认图标）", () => {
+    const tab = { id: "t", target: { kind: "app" as const, appId: "gone" } };
+    expect(iconOfTab(tab, WORKBENCHES)).toBeNull();
   });
 });
 

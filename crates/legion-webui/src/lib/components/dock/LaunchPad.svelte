@@ -25,29 +25,30 @@
    * 煊 2026-11-22 砍的：侧载暂不设计、应用管理归将来的 app hub。
    * 本步只有**一个平铺列表** —— 别顺手把分组加回来。
    *
-   * ## ⚠️⚠️ 2026-11-24 返工：原来是**手搓的** `Button` 拼卡片
+   * ## 演进史（两次返工都记在这儿，别走回头路）
    *
-   * 煊当场纠正：「不是 shadcn-svelte 的组件样式」。他是对的 ——
-   * 仓库里 `ui/card`（六个 part 齐）和 `ui/badge` 都在，我却用
-   * `Button` + 自己写的 `.lp-badge` / `.lp-name` / `.lp-src` 拼了一张假卡。
+   * **① 2026-11-24：手搓的 `Button` 拼卡片** ⇒ 煊当场纠正「不是 shadcn 的组件样式」。
+   *    改成 `Card.Root` + `Card.Header` / `Card.Title` / `Card.Description`。
    *
-   * 现在：`Card.Root size="sm"` + `Card.Header` / `Card.Title` / `Card.Description`
-   * + `Badge`。**卡片自己不长按钮的样子**（原来那个 Button 让整张卡有 hover 底色，
-   * 看着像一颗大按钮）。
+   * **② 2026-11-29：换成 `Item`。** `ui/item` 的形状（media + title + description）
+   *    就是「一条可选中的东西」，比 Card 准。关键收益：
+   *    - `Item.Description` 自带 `line-clamp-2` —— 长描述折行现在**有上限**了
+   *      （Card 那版是裸 `<p>`，两行以上会把卡片撑高、第二行只剩几个字）
+   *    - 可选中态、focus ring、`[a]:hover:bg-muted` 都是组件自带的
    *
-   * ## 卡片为什么是「可点的 Card」而不是「装了 Card 的 Button」
+   * ## ⚠️ 为什么是 `<a>` 而不是 `<button>`
    *
-   * `Button` 基元是 `inline-flex items-center justify-center h-8` ——
-   * 里面塞一张 Card 会被压成一横行高，且 `h-8` 会裁掉描述。
-   * ⇒ 用 `<a role="button" tabindex>`？那是手搓交互控件，更糟。
+   * `Item.Description` 渲染成 `<p>`，而 HTML 规定 `<button>` 里只能放 phrasing
+   * content —— `<p>` 是 flow content，**无效嵌套**。`<a>` 是 transparent 的，
+   * 包块级元素合法，官方 link 示例也正是这么用。
    *
-   * ⇒ `Card.Root` 上挂 `onclick` + `role="button"` + `tabindex="0"` +
-   *   `onkeydown`（Enter / Space）。这是本仓库里唯一一处「手动补键盘语义」，
-   *   理由写在这里：shadcn 没有「可点卡片」组件，而 `<button>` 套 Card 会坏布局。
+   * 代价：`<a>` 没有 `href` 时**不可聚焦**。所以 `tabindex={0}` + `role="button"`
+   * + `keyPick` 手动补键盘语义 —— 这是本仓库里唯一一处手搓交互的地方，
+   * 理由就是上面这条 HTML 约束，不是图省事。
    */
   import type { Workbench } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
-  import * as Card from "$lib/components/ui/card/index.js";
+  import * as Item from "$lib/components/ui/item/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
 
   interface Props {
@@ -88,29 +89,62 @@
       ⇒ 每个 app 占满整行宽度：1 个不显空，10 个往下排也不挤。
       别改回网格 —— 除非目录里真的出现了十几个 app。
     -->
-    <ul class="lp-list">
+    <Item.Group class="lp-list">
       {#each apps as app (app.id)}
-        <li>
-          <Card.Root
-            size="sm"
-            class="lp-card"
-            role="button"
-            tabindex={0}
-            data-app={app.id}
-            onclick={() => onPick(app.id)}
-            onkeydown={(e) => keyPick(e, app.id)}
-          >
-            <Card.Header class="lp-card-head">
-              <Badge variant="secondary" class="lp-badge" aria-hidden="true">{app.badge}</Badge>
-              <div class="lp-text">
-                <Card.Title class="lp-name">{app.name}</Card.Title>
-                <Card.Description class="lp-src">{app.src}</Card.Description>
-              </div>
-            </Card.Header>
-          </Card.Root>
-        </li>
+        {@const Icon = app.icon}
+        <!--
+          ⚠️ 不传 `size`：默认档是 `px-3 py-2.5`，跟原来 Card 版的留白一致；
+             `sm` 在这版 nova 里跟 `default` 完全同值，传了只会误导下一个人。
+
+          ⚠️ `variant="outline"` 才有边框 —— 默认档 `border-transparent`，
+             启动台是「能开什么」的清单，没有边界会散成一坨文字。
+        -->
+        <Item.Root variant="outline" class="lp-item">
+          {#snippet child({ props })}
+            <a
+              {...props}
+              role="button"
+              tabindex={0}
+              data-app={app.id}
+              title={app.src}
+              onclick={() => onPick(app.id)}
+              onkeydown={(e) => keyPick(e, app.id)}
+            >
+              <!--
+                ⭐ 图标优先，字是降级（2026-11-29）—— 原来的「文」字只说「有东西」，
+                   没说是什么。MCP app 来自外部、不一定给得出图标，那条路才用 badge。
+                ⚠️ 两者都没有就**什么都不画**，不编一个占位方块。
+
+                ⚠️ 尺寸走 utility（`size-10` = 40px，跟 `avatar` 的 lg 同档），
+                   **不再在 scoped 里写 width/height** —— `--sp-5` 是 24px，而它那档的
+                   语义是「大块分隔 / 页面边距」，不是图标尺寸；拿它当图标尺寸只是在借用。
+
+                ⚠️ 图标写 `size-5`（20px）不是「第二个源」：`Item.Media` 自己那条是
+                   `[&_svg:not([class*='size-'])]:size-4` —— 带 `size-` 的 svg 它不管，
+                   这是组件留的出口，不是绕过。40px 块 + 20px 图标 = 0.5，与附件卡同比例。
+              -->
+              {#if Icon}
+                <Item.Media variant="icon" class="lp-icon size-10 rounded-md">
+                  <Icon class="size-5" />
+                </Item.Media>
+              {:else if app.badge}
+                <Badge variant="secondary" class="lp-badge" aria-hidden="true">{app.badge}</Badge>
+              {/if}
+              <Item.Content>
+                <Item.Title>{app.name}</Item.Title>
+                <!--
+                  ⚠️ `line-clamp-1` 必须**显式传**：`Item.Description` 自带 `line-clamp-2`，
+                     而 `truncate` 跟它不在同一个 tailwind-merge 分组里 —— 两者会共存，
+                     `display:-webkit-box` 一在，`text-overflow` 就不生效，还是折两行。
+                     传同组的 `line-clamp-1` 才会把 `line-clamp-2` 顶掉。
+                -->
+                <Item.Description class="line-clamp-1">{app.src}</Item.Description>
+              </Item.Content>
+            </a>
+          {/snippet}
+        </Item.Root>
       {/each}
-    </ul>
+    </Item.Group>
   {/if}
 </div>
 
@@ -135,7 +169,7 @@
     color: var(--text-1);
   }
 
-  /* 标题下那行说明 —— 把标题和卡片隔开，同时降低一档 */
+  /* 标题下那行说明 —— 把标题和条目隔开，同时降低一档 */
   .lp-hint {
     margin: 0;
     font-size: var(--fs-meta);
@@ -149,42 +183,30 @@
   }
 
   .lp-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    margin: var(--sp-4) 0 0;
-    padding: 0;
-    list-style: none;
+    margin-top: var(--sp-4);
   }
 
   /*
-   * ⚠️ `Card.Root` 自带的 `ring-1` 是 shadcn 的「卡片边框」。这里**不覆盖颜色**，
-   *   只补三样它管不到的东西：整行宽、手型光标、键盘焦点环。
+   * ⚠️⚠️ `child` 片段会把 `Item` 的 class **整个搬到那个 `<a>` 上** —— 也就是说
+   *    DOM 里**没有** `div.lp-item > a` 这种结构，`<a>` 自己就是 `.lp-item`。
+   *    第一版写的 `.lp-item > a` 一条都没命中（表现是 `cursor: auto`、没有焦点环）。
+   *
+   * ⚠️ 这里只补 **Item 管不到的**四样：光标、去下划线、继承字色、焦点环。
+   *    别在这里写 `display / align-items / gap / width` —— Item 的 base 已经带了
+   *    `flex flex-wrap items-center w-full gap-2.5`，而 scoped 样式是**无层**的，
+   *    无层 > utilities（skill §2②），写上去就是静默压死组件自己的布局。
    */
-  .lp :global(.lp-card) {
-    width: 100%;
-    text-align: start;
+  .lp :global(.lp-item) {
     cursor: pointer;
-    border-radius: var(--radius-md);
+    text-align: start;
+    color: inherit;
+    text-decoration: none;
   }
 
-  .lp :global(.lp-card):hover {
-    /* ⚠️ 悬停浅灰底现在的名字是 `--accent`（2026-11-20 从 `--hover` 改名，
-       原来的 `--hover` 已经不存在 —— 引用它会静默退化成透明，闸门 ⑤ 就是查这个）*/
-    background: var(--accent);
-  }
-
-  .lp :global(.lp-card):focus-visible {
+  /* `<a>` 没有 href，浏览器的默认焦点框不一定出现，自己补一个 */
+  .lp :global(.lp-item:focus-visible) {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
-  }
-
-  /* 图标在左、两行字在右 —— `Card.Header` 默认是竖向 grid，这里改成横排 */
-  .lp :global(.lp-card-head) {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--sp-3);
   }
 
   .lp :global(.lp-badge) {
@@ -193,17 +215,55 @@
     font-weight: var(--fw-strong);
   }
 
-  .lp-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    gap: var(--sp-hair);
+  /*
+   * 图标给一块**块面**底 —— 40px 的块用 `--sunken-2`，**不用 `--sunken`**
+   * （2026-11-29 实测改的）。
+   *
+   * ⭐ 为什么要深一档：条目 hover 时整行变 `--muted`（浅色下 rgb(245,245,245)），
+   *    而 `--sunken` 是 rgb(240,240,243) —— 每通道只差 5/5/2，**块边界直接消失**，
+   *    40px 的图标底看上去像没渲染。`--sunken-2` 是 rgb(235,235,238)，差 10，看得住。
+   *    （这不是白卡底上的问题：白底上 `--sunken` 差 15，很清楚；只有 hover 才露。）
+   *
+   * ⚠️ 所以别拿它跟 `DockResident` 的 `.rs-badge` 对齐：那个块 24px、住在 `--pane`
+   *    (#f9f9fb) 上、那一层不 hover，差 9 就够 —— 两个位置的前提不一样。
+   *
+   * ⚠️⚠️ 这里只剩四样，其余都别加：
+   *
+   *   ① `align-self: center` / `translate: none` —— **必须压死组件自己那两条**。
+   *      `Item.Media` 的 base 里有
+   *        `group-has-data-[slot=item-description]/item:self-start`
+   *      —— 只要条目里有 description（我们每条都有），它就**主动贴顶对齐标题**，
+   *      再补一个 `translate-y-0.5` 微调。这是 shadcn 有意的（图标对齐首行字），
+   *      但不是我们要的。scoped 是无层的，压得动；如果哪天把这两条删了，
+   *      表现是「图标又跑回顶上去了」而不报错。
+   *
+   *   ② 尺寸 / 圆角 / 居中**不在这里写** —— 它们是 `size-10`、`rounded-md` 两个 utility
+   *      和 `Item.Media` base 自带的 `flex items-center justify-center`。
+   *      在这里重写一遍就是无层压 utilities（skill §2② 的老坑）。
+   *
+   * ⚠️ 40px 块比文字块（46.3px）矮，所以卡片高度**不跟着变**（实测 66.3 → 66.3）。
+   */
+  .lp :global(.lp-icon) {
+    align-self: center;
+    translate: none;
+    background: var(--sunken-2);
+    color: var(--text-3);
   }
 
-  /* 描述会很长（「内置 · HTML 预览，选中一段可引用到输入框」）—— 允许折两行 */
-  .lp :global(.lp-src) {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    overflow-wrap: anywhere;
-  }
+  /*
+   * ⚠️ 描述是**单行省略**（`line-clamp-1` 由组件那边传），这里**不要再写** `line-clamp`
+   *    —— scoped 样式是无层的，会静默压死组件自带的 utilities（skill §2②）。
+   *
+   * 全文靠 `<a>` 上的 `title` 展示：
+   *   · 不额外占一个 tab 停靠点 —— 用 `Tooltip.Trigger` 包描述会给每条多一个焦点位，
+   *     而整条 `<a>` 已经是 `tabindex={0}` 了，键盘 Tab 会停在同一个东西上两次
+   *   · 不必套 `Tooltip.Provider`，也不制造第二个 `data-slot`
+   *   · hover 整行任意位置都出，不用恰好悬在字上
+   *
+   * ⚠️ **字号 / 颜色也跟组件走**（`text-sm` + `text-muted-foreground`）—— 原来这里有个
+   *    `.lp-src { font-size: var(--fs-meta); color: var(--text-4); }`（12px / 很弱），
+   *    2026-11-29 换 Item 时一并删了。要改回 12px 就得在同一处盖掉组件自带的那两个
+   *    utility，而那正是上面说的「无层压 utilities」。这是**有意的字号变化**（12 → 14），
+   *    不是漏写。
+   */
 </style>
