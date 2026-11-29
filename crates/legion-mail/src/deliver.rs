@@ -327,11 +327,35 @@ pub fn who_has_outbound(db: &Db, at: &str) -> Result<Vec<Address>, DeliverError>
 
 fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError> {
     let local_suffix = format!("%@{}", Channel::LEGION_DOMAIN);
+    // ⚠️ 这里取的是 **`addr_raw`（原文），不是 `addr`（`key()` 归一后的串）。**
+    //
+    //    外通道里有大小写敏感的身份（微信 openid：`o9cq80yv5ZBbqGSbubDsA0Th88QE`）。
+    //    `addr` 会把它小写掉，而拿小写去发，上游直接 `ret=-3`（见 `schema::V7`）。
+    //    本函数是「交给 adapter 前的最后一个取地址的地方」，原文只能在这里被原谅。
+    //
+    // ⚠️ **去重仍按 `addr`**（`GROUP BY`），不按 `addr_raw`：
+    //    同一个人两种写法是同一个 `addr`，按 raw 去重会让同一个人出现两次 ——
+    //    症状是泵把它当成「两个泵同时在跑」的异常信号，排查方向完全错。
+    //    `MAX(addr_raw)` 只是从同一组里挑一个（v7 起 `post()` 会让同 key 的 raw
+    //    保持一致，所以它本来就是同一个值；MAX 只是给 SQL 一个确定的说法）。
+    //
+    // ⚠️ 老行（v6 及以前落的）`addr_raw` 是 NULL ⇒ 回落 `addr`。那些行没有原文了，
+    //    发不到就是发不到 —— 但**看得见**（会退避到 `failed`），不是静默。
+    //    ⚠️ 选哪个：**非 NULL 里最早的那一条**（`rowid` 升序）。
+    //    不用 `MAX` —— 字符串比较里 `'o'(111) > 'O'(79)`，刚好会让**小写赢**，
+    //    正好把这一列的效果抵消掉（而且看着很像对的）。
+    //    不用 `MIN` 同理：它是「ASCII 小的赢」，不是「原文赢」。
     let mut stmt = c.prepare(
-        "SELECT DISTINCT r.addr FROM mail_recipient r
+        "SELECT COALESCE(
+                   (SELECT r2.addr_raw FROM mail_recipient r2
+                     WHERE r2.addr = r.addr AND r2.addr_raw IS NOT NULL
+                     ORDER BY r2.rowid LIMIT 1),
+                   r.addr)
+           FROM mail_recipient r
           WHERE r.state = 'queued'
             AND r.addr NOT LIKE ?2
             AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
+          GROUP BY r.addr
           ORDER BY r.addr ASC",
     )?;
     let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
