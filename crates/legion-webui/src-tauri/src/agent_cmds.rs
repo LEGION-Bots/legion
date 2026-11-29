@@ -2226,6 +2226,25 @@ fn start_weixin_loops(
         legion_ides::mail_outbound::OutboundConfig::default(),
     );
 
+    // ⑤ 「这个域名归我投」—— 登记到出站白名单的运行时路由。
+    //
+    // ## 为什么非得登记
+    //
+    // 上游给的地址是 `o9cq…@im.wechat`，后缀不是 `.local` ⇒ `Address::parse`
+    // 把它归成 `Scope::Public` + `Channel::Email`。而 `send_msg` 的两道闸都按
+    // `channel()` 判 ⇒ 回信一封都发不出去（2026-11-29 探针实测：
+    // 「通道 "weixin" 没装（已装：legion）」）。
+    //
+    // 判据：**哪条路能投只有 adapter 自己知道**。所以由它起来之后登记，
+    // 不是配置里手写一行 `install` —— 手写会有「登记了但没人投」的状态：
+    // 闸放行、信落库、然后永远躺在 `queued`，日志里一个字都没有（#1206）。
+    //
+    // ⚠️ 位置就在两个循环真的起来之后：这两个 `start` 不 panic 才算它活。
+    legion_mail::outbound::register_domain_route(
+        legion_mail_weixin::UPSTREAM_DOMAIN,
+        legion_mail::Channel::WEIXIN,
+    );
+
     eprintln!(
         "[legion] 微信已起（账号：{owner_id} 的 token；来信投给 {owner_id}，回信由出站循环发给对方）"
     );

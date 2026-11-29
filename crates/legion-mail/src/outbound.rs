@@ -43,7 +43,8 @@
 //! 半年后翻配置，看到一堆「已授权」的域内地址，
 //! 会以为域内是靠白名单放行的，于是不敢删，也不敢改那条例外。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{OnceLock, RwLock};
 
 use crate::address::{Address, Channel, Scope};
 
@@ -97,6 +98,65 @@ impl ChannelRegistry {
     pub fn installed(&self) -> Vec<&str> {
         self.installed.iter().map(String::as_str).collect()
     }
+}
+
+// ─────────────── 运行时「域名 → 通道」路由 ───────────────
+
+/// 上游自己带的域名 → 本机哪个通道能投。**进程级、运行时可写。**
+///
+/// ## 为什么不能从后缀推
+///
+/// [`Address::parse`] 的**唯一**判据是「后缀是不是 `.local`」：
+///
+/// | 地址 | scope | channel |
+/// |---|---|---|
+/// | `x@weixin.local` | Local | `Local("weixin")` |
+/// | `x@im.wechat` | **Public** | **`Email`** |
+///
+/// iLink 真机给的 `from_user_id` 是 `o9cq…@im.wechat`（2026-11-29 实测）——
+/// 它落进「公网邮件」那一格。于是两道闸全错：
+///
+/// - 闸 1 拿它当公网邮件拦（`PublicNotAllowed`）
+/// - 闸 2 去白名单找 `"email"`，永远找不到（实际是 `"weixin"`）
+///
+/// ⇒ **后缀不是通道身份**。哪条路能投，只有 adapter 自己知道，
+///   所以由 adapter 起成功后登记，见 [`register_domain_route`]。
+///
+/// ⚠️ **fail-closed**：没登记的域名走原来的后缀推断，不自动放行。
+static DOMAIN_ROUTES: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
+
+fn domain_routes() -> &'static RwLock<BTreeMap<String, String>> {
+    DOMAIN_ROUTES.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+/// adapter 起成功后调：**这个域名归我投**。
+///
+/// 判据是「adapter 真的起来了」，不是配置文件里手写一行 install ——
+/// 手写会有「登记了但没人投」的状态：闸放行、信落库、然后永远躺在 `queued`，
+/// 而日志里一个字都没有（就是 #1206 撞上的那一格）。
+///
+/// 企业微信 / 飞书 / telegram 以后就是这里多一行，不改地址解析。
+pub fn register_domain_route(domain: &str, channel: &str) {
+    let mut w = domain_routes()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    w.insert(domain.trim().to_ascii_lowercase(), channel.to_string());
+}
+
+/// adapter 放下时调。返回它之前登记的是什么。
+pub fn unregister_domain_route(domain: &str) -> Option<String> {
+    let mut w = domain_routes()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    w.remove(&domain.trim().to_ascii_lowercase())
+}
+
+/// 这个域名的信该交给哪个通道。没登记 ⇒ `None`（调用方退回后缀推断）。
+pub fn channel_for_domain(domain: &str) -> Option<String> {
+    let r = domain_routes()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    r.get(&domain.trim().to_ascii_lowercase()).cloned()
 }
 
 /// 一条放行规则。
@@ -293,25 +353,50 @@ impl OutboundPolicy {
     /// 先问授权：一个从没授权的公网地址，报「通道没装」是误导 ——
     /// 装上了也照样不该发。
     pub fn check(&self, to: &Address) -> Result<(), OutboundError> {
+        // 这个域名有没有**活着的 adapter** 认领它。`None` ⇒ 退回后缀推断。
+        //
+        // ⚠️ 它比 `to.channel()` 准：`x@im.wechat` 被后缀判成 `Channel::Email`，
+        //    而实际投它的是 weixin adapter。后缀只是语法，不是通道身份。
+        let routed = channel_for_domain(to.domain());
+
         // ── 闸 1：授权（只对公网）──
         //
         // ⚠️ `.local` 跳过这一闸，见模块注释：没有代码路径能把 `*.local`
         //    交给 SMTP，那条边根本没接。
-        if to.scope() == Scope::Public && !self.is_public_allowed(to) {
+        //
+        // ⚠️ **有 adapter 认领的域名也跳过**。白名单拦的是「往任意外部邮箱发信」，
+        //    而 `x@im.wechat` 不是邮箱 —— 它是 adapter 的地址空间，发给谁是
+        //    adapter 的事。它的可达性由闸 2 管（adapter 在不在），不是由白名单管。
+        if to.scope() == Scope::Public && routed.is_none() && !self.is_public_allowed(to) {
             return Err(OutboundError::PublicNotAllowed(to.key()));
         }
 
         // ── 闸 2：可达 ──
-        let name = to.channel().as_str();
-        if !self.channels.is_installed(name) {
+        //
+        // 两条通路合起来才算「可达」：
+        //   ① 白名单里显式 install 过（配置层）
+        //   ② 有活着的 adapter 登记了这个域（运行时事实）
+        //
+        // ② 不能省：`register_domain_route` 的语义就是「我起来了、这个域归我」，
+        // 那时白名单里没有它才是正常的（没人手写 install 过）。
+        let name = routed
+            .clone()
+            .unwrap_or_else(|| to.channel().as_str().to_string());
+        if !self.channels.is_installed(&name) && routed.is_none() {
+            let mut installed: Vec<String> = self
+                .channels
+                .installed()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            if let Some(r) = &routed {
+                if !installed.contains(r) {
+                    installed.push(r.clone());
+                }
+            }
             return Err(OutboundError::ChannelNotInstalled {
-                channel: name.to_string(),
-                installed: self
-                    .channels
-                    .installed()
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                channel: name,
+                installed,
             });
         }
 
@@ -770,6 +855,56 @@ mod tests {
         let policy = OutboundPolicy::safe_default();
         assert_eq!(policy.channels().installed(), vec!["legion"]);
         assert_eq!(policy.public_rule_count(), 0);
+    }
+
+    #[test]
+    fn adapter_domain_route_decides_reachability_not_suffix() {
+        // 判据：**哪条路能投只有 adapter 自己知道**，不该从后缀推。
+        //
+        // 用只在本测试出现的域名 —— `DOMAIN_ROUTES` 是进程级的，
+        // 拿 `im.wechat` 测会污染别的测试（cargo test 同进程并行）。
+        const D: &str = "route-test.example";
+        let addr = Address::parse(&format!("o9cq80yv5ZBbqGSbubDsA0Th88QE@{D}")).unwrap();
+
+        // 前置条件：后缀推断给的是「公网邮件」，两道闸都按它判。
+        assert_eq!(addr.scope(), Scope::Public);
+        assert_eq!(addr.channel(), &Channel::Email);
+
+        let policy = OutboundPolicy::safe_default();
+
+        // 没登记 ⇒ 白名单先拦（先问授权，后问可达）。
+        assert!(
+            matches!(policy.check(&addr), Err(OutboundError::PublicNotAllowed(_))),
+            "没登记的域必须 fail-closed"
+        );
+
+        // adapter 起来之后登记 ⇒ **同一份 policy 立刻放行**。
+        // 这条是关键：判据读的是登记表的当前值，不是构造时的快照。
+        register_domain_route(D, Channel::WEIXIN);
+        assert_eq!(policy.check(&addr), Ok(()), "adapter 认领之后必须放行");
+
+        // 收回 ⇒ 重新拦。
+        assert_eq!(
+            unregister_domain_route(D),
+            Some(Channel::WEIXIN.to_string())
+        );
+        assert!(policy.check(&addr).is_err(), "收回之后必须重新拦");
+    }
+
+    #[test]
+    fn domain_route_is_case_insensitive_and_trimmed() {
+        // 上游给的域大小写不确定（`im.wechat` 小写，但不能指望）。
+        register_domain_route("  Route-Case.Example  ", Channel::WEIXIN);
+        assert_eq!(
+            channel_for_domain("route-case.example"),
+            Some(Channel::WEIXIN.to_string())
+        );
+        assert_eq!(
+            channel_for_domain("ROUTE-CASE.EXAMPLE"),
+            Some(Channel::WEIXIN.to_string())
+        );
+        unregister_domain_route("route-case.example");
+        assert_eq!(channel_for_domain("route-case.example"), None);
     }
 
     #[test]
