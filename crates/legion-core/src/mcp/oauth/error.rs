@@ -68,6 +68,53 @@ pub enum OAuthError {
 
     /// 地址不合规（[`super::is_allowed_auth_endpoint`] 拒绝）。
     DisallowedUrl { url: String, why: String },
+
+    /// ⭐ 换 token / 刷新时，授权服务器**明确拒绝**了（RFC 6749 §5.2）。
+    ///
+    /// ## ⚠️ 为什么不能压回 [`Self::Http`]
+    ///
+    /// 对方给的 `error` 码本身就是下一步动作：
+    ///
+    /// | `error` | 真实含义 | 该做什么 |
+    /// |---|---|---|
+    /// | `invalid_grant` | 这把 credential 已经失效（code 用过 / refresh 被轮转 / 过期） | **重新授权** |
+    /// | `invalid_request` | 我们的参数跟它的要求不一致 | 查参数，别急着重登 |
+    /// | `invalid_client` | client 不被认（注册那步的问题） | 重新注册 |
+    ///
+    /// 压成「HTTP 400」之后，上表三行在界面上是同一句 —— 这正是阶段 0
+    /// 花一整单修掉的毛病（四种 401 压成一句）换了层皮。
+    TokenRejected {
+        endpoint: String,
+        /// 对方 `error` 字段的原文（**不改写** —— 它是判据要断的那个字符串）。
+        error: String,
+        description: Option<String>,
+    },
+
+    /// ⭐ 等回调等到超时。
+    ///
+    /// ⚠️ 跟 [`Self::Timeout`] 不是一回事：那个是「请求发出去对方不答」，
+    /// 这个是「**人**那边没走完」（关了标签页 / 没点同意 / 中途去干别的了）。
+    /// 两者的下一步完全不同，所以必须分开。
+    CallbackTimeout { waited_secs: u64 },
+
+    /// 本机回环端口绑不上。
+    LoopbackBind { detail: String },
+
+    /// ⭐ 用户**自己**点了不同意 / 关掉了授权页（不是故障）。
+    ///
+    /// ⚠️ 必须跟其它错误分开：它既不是「等太久了」，也不是「对方出错」。
+    /// 文案要让人知道**这不怪他**，以及「想用就再点一次」。
+    Denied {
+        /// AS 给的原因（`access_denied` 之类），原样带出，不改写。
+        error: String,
+        description: Option<String>,
+    },
+
+    /// token 落盘 / 读取失败（含「文件在但内容坏了」）。
+    ///
+    /// ⚠️ **读不出来不能退化成「没登录」** —— 那样用户会去重新授权，
+    /// 而真相（文件被截断 / 权限不对 / 磁盘坏了）永远不会被说出来。
+    TokenStore { path: String, detail: String },
 }
 
 impl OAuthError {
@@ -85,6 +132,20 @@ impl OAuthError {
                 format!("这个授权服务器不支持 PKCE S256（{issuer}），我们不能安全地发起授权")
             }
             Self::DisallowedUrl { url, .. } => format!("拒绝在这个地址上授权（{url}）"),
+            Self::TokenRejected {
+                endpoint, error, ..
+            } => {
+                format!("授权服务器拒绝了换 token（{endpoint}）：{error}")
+            }
+            Self::CallbackTimeout { waited_secs } => {
+                format!("等了 {waited_secs} 秒，浏览器那一步没走完")
+            }
+            Self::LoopbackBind { detail } => format!("本机回环端口监听不上（{detail}）"),
+            Self::TokenStore { path, .. } => format!("token 存不下来 / 读不出来（{path}）"),
+            Self::Denied { error, description } => match description {
+                Some(d) => format!("授权没有完成（{error}：{d}）"),
+                None => format!("授权没有完成（{error}）"),
+            },
         }
     }
 
@@ -107,6 +168,24 @@ impl OAuthError {
                 "换一个支持 S256 的授权服务器（OAuth 2.1 要求必须支持）。"
             }
             Self::DisallowedUrl { .. } => "这个地址会把授权码发到不安全的地方，不要在它上面登录。",
+            Self::TokenRejected { error, .. } if error == "invalid_grant" => {
+                "这把授权已经失效了 —— 重新连接一次（点「连接」走完整授权）。"
+            }
+            Self::TokenRejected { .. } => {
+                "授权服务器说我们发的参数不对 —— 看它的 error_description，别急着重登。"
+            }
+            Self::CallbackTimeout { .. } => {
+                "浏览器那一步没走完 —— 重新点「连接」，这次别中途关掉那个标签页。"
+            }
+            Self::LoopbackBind { .. } => {
+                "本机没能监听回环端口 —— 看有没有程序占满端口、或安全软件拦了本地监听。"
+            }
+            Self::TokenStore { .. } => {
+                "token 文件读不出来 —— 删掉它重新授权一次；反复出现就是磁盘或权限的问题。"
+            }
+            Self::Denied { .. } => {
+                "这一步需要你本人在浏览器里同意 —— 想用这个 server 就再点一次「连接」。"
+            }
         }
     }
 }
@@ -155,6 +234,28 @@ mod tests {
             OAuthError::DisallowedUrl {
                 url: "http://evil".into(),
                 why: String::new(),
+            },
+            OAuthError::TokenRejected {
+                endpoint: "https://as/token".into(),
+                error: "invalid_grant".into(),
+                description: None,
+            },
+            OAuthError::TokenRejected {
+                endpoint: "https://as/token".into(),
+                error: "invalid_request".into(),
+                description: None,
+            },
+            OAuthError::CallbackTimeout { waited_secs: 300 },
+            OAuthError::LoopbackBind {
+                detail: String::new(),
+            },
+            OAuthError::TokenStore {
+                path: "/x".into(),
+                detail: String::new(),
+            },
+            OAuthError::Denied {
+                error: "access_denied".into(),
+                description: None,
             },
         ];
         let mut seen = std::collections::HashSet::new();
