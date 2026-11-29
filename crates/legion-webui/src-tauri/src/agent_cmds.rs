@@ -479,6 +479,15 @@ pub struct AgentService {
     /// 两个把手**不同命**：泵停了 = 信不再被叫醒（可恢复）；入站停了 = 外部来信
     /// 再也不会进库（丢了就是丢了）—— 所以两个都得存。
     mail_ingress: Mutex<Option<legion_ides::mail_ingress::IngressHandle>>,
+    /// ⭐ **出站循环的把手**（#1206 的第一步）。
+    ///
+    /// 存的理由跟上面两个一样：`OutboundHandle` 的 `Drop` 只立旗子，
+    /// 丢掉返回值 = 线程下一轮醒来就退，而表面上「通道在、信在等、就是没人发」。
+    ///
+    /// ⚠️ 它跟入站**共用一份 adapter 状态**（`WeixinAdapter::share_state`），
+    /// 不共用的话出站看不见入站攒的 `context_token`（回复裸发），
+    /// 幂等记录也各一份（重投会真发第二遍）。
+    mail_outbound: Mutex<Option<legion_ides::mail_outbound::OutboundHandle>>,
 }
 
 impl AgentService {
@@ -763,11 +772,14 @@ impl AgentService {
         // ⚠️ 必须用**另一个**库句柄：上面那个 `match mail_db` 已经把 `Arc`
         //    move 给泵了。传错库不报错，只会每 19 秒安静地拉到 0 条
         //    （信落到泵看不见的那一边）。
-        let mail_ingress = match ingress_db {
-            Some(db) => start_weixin_ingress(db),
+        let (mail_ingress, mail_outbound) = match ingress_db {
+            Some(db) => match start_weixin_loops(db) {
+                Some((i, o)) => (Some(i), Some(o)),
+                None => (None, None),
+            },
             None => {
                 eprintln!("[legion] 微信入站没起（没有持久化库，信无处可存）");
-                None
+                (None, None)
             }
         };
 
@@ -777,6 +789,7 @@ impl AgentService {
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
             mail_ingress: Mutex::new(mail_ingress),
+            mail_outbound: Mutex::new(mail_outbound),
         })
     }
 
@@ -822,6 +835,35 @@ impl AgentService {
     pub fn stop_mail_ingress(&self) {
         let taken = {
             let mut guard = self.mail_ingress.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut handle) = taken {
+            handle.stop();
+        }
+    }
+
+    /// 停微信**出站**循环（应用退出时调）。
+    ///
+    /// ## 为什么它排在入站之后、泵之前
+    ///
+    /// ```text
+    /// 入站（上游：新信从这来）  → 出站（把手里的发出去）  → 泵（投给 agent）
+    /// ```
+    ///
+    /// 先停入站：不再有新信进来。
+    /// 再停出站：它手上那一封跑完就退，**不会**因为进程被砍而发一半。
+    /// 最后停泵：agent 那边的投递收尾。
+    ///
+    /// ## ⚠️ 它也不会等
+    ///
+    /// 跟入站同一条账：`stop()` 只立旗子。最坏情况是线程正在一次
+    /// `send_message` 的网络往返里，进程退出时被 OS 收走 ——
+    /// 而那封信会停在 `queued`，下次启动照常发（账没记上就不会丢）。
+    ///
+    /// 幂等：停两次不 panic；没起也无害。
+    pub fn stop_mail_outbound(&self) {
+        let taken = {
+            let mut guard = self.mail_outbound.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
         };
         if let Some(mut handle) = taken {
@@ -2036,14 +2078,15 @@ fn pref_data_root() -> std::path::PathBuf {
 
 // ─────────────────────── 微信 iLink 入站装配 ───────────────────────
 
-/// 把「哪个伙伴的微信」→ `WeixinAdapter` → 入站循环 串起来。
+/// 把「哪个伙伴的微信」→ `WeixinAdapter` → **入站 + 出站两条循环** 串起来。
 ///
-/// # 它只做三件事，而且每件失败都说人话
+/// # 它只做四件事，而且每件失败都说人话
 ///
 /// ```text
 /// ① 找主人     扫 profiles/*/secrets/ilink_bot_token，必须**恰好一个**
 /// ② 造 adapter  WeixinConfig（base_url 用默认值）+ WeixinAdapter::new
-/// ③ 递循环      owner 闭包每轮现算一次（org.toml 里的总管会换）
+/// ③ 收件人      = token 的持有者（**不 fallback 到总管**，见下面那段）
+/// ④ 起两个循环  share_state() 造第二个门，下面同一份 health/sent/context
 /// ```
 ///
 /// 返 `None` 而不是 `Err`：调用方（`AgentService::new`）只有「起 / 不起」
@@ -2063,9 +2106,12 @@ fn pref_data_root() -> std::path::PathBuf {
 ///
 /// 静默选第一个 = 后半辈子没人发现自己抢了别人的号。报错里列出名字，
 /// 让用户自己决定删哪个。
-fn start_weixin_ingress(
+fn start_weixin_loops(
     db: Arc<legion_core::db::Db>,
-) -> Option<legion_ides::mail_ingress::IngressHandle> {
+) -> Option<(
+    legion_ides::mail_ingress::IngressHandle,
+    legion_ides::mail_outbound::OutboundHandle,
+)> {
     use legion_core::ProfileStore as _;
 
     let profiles_root = legion_core::default_profiles_root();
@@ -2125,31 +2171,65 @@ fn start_weixin_ingress(
         }
     };
 
-    // ③ owner —— **每轮现算**。org.toml 里的总管换了之后，下一轮就跟着换。
+    // ③ 收件人 = **token 的持有者**（iLink 是 per-agent 的，煊爷 2026-11-29 拍）。
     //
-    // ⚠️ 不能用启动时算好的 `Address`：那样「换了总管但信还投给前一个」
-    //    会无声无息地持续到重启，而收件人以为自己在处理新消息。
-    let org_path = legion_core::default_org_toml_path();
+    // ## 为什么不是「总管」
+    //
+    // 上游只认最后一次绑定的 token。legion 管不了上游只认哪个，所以唯一自洽的
+    // 判据是：**adapter 用哪份 token，就投给哪个人**。换成总管就是把
+    // 「号的主人」和「收件人」掰成两件事 —— 而日志里两个名字各说各的，谁也不报错。
+    //
+    // ## 为什么没有 fallback
+    //
+    // 那个伙伴被删了 ⇒ 真收不到，不转给总管。用户的账号不应该在她不知情时
+    // 流到别人那里 —— 「没人收」是可见的，「别人默默收了」是不可见的。
+    //
+    // ## 为什么每轮重算
+    //
+    // 不重算的话，「人在运行中被删」会持续到重启：每轮拉到一批、落库、然后
+    // 投给一个不存在的地址 —— 而日志全绿。地址本身必须现拼（重启不了）。
     let roster_root = profiles_root.clone();
+    let owner_for_loop = owner_id.clone();
     let owner: legion_ides::mail_ingress::OwnerSource = Arc::new(move || {
         let roster = FsProfileStore::new(roster_root.clone())
             .list()
             .map_err(|e| format!("列不出 profile：{e}"))?;
-        let org = legion_core::fs_org_store::FsOrgStore::new(org_path.clone())
-            .read()
-            .map_err(|e| format!("读 org.toml 失败：{e}"))?;
-        legion_mail::adapter::chief_inbox_owner(&org, |id| roster.iter().any(|p| p.id == id))
-            .map_err(|e| e.to_string())
+        if !roster.iter().any(|p| p.id == owner_for_loop) {
+            return Err(format!(
+                "微信绑在 `{owner_for_loop}` 上，但这个伙伴已经不在楼里了 —— \
+                 这封来信没有收件人（把 iLink token 交给别的伙伴后重启）"
+            ));
+        }
+        legion_mail::Address::parse(&format!(
+            "{owner_for_loop}@{}",
+            legion_mail::Channel::LEGION_DOMAIN
+        ))
+        .map_err(|e| format!("主人 id `{owner_for_loop}` 拼不成地址：{e}"))
     });
 
-    let handle = legion_ides::mail_ingress::start(
-        db,
+    // ④ 两个循环、一份状态。
+    //
+    // `share_state()` 造的是**第二个门**，不是第二个 adapter ——
+    // 入站持一个、出站持一个，底下是同一份 `health` / `sent` / `context`。
+    // 入站的长轮询（18.2s）因此不会把出站锁住。
+    let outbound_adapter = adapter.share_state();
+
+    let ingress = legion_ides::mail_ingress::start(
+        Arc::clone(&db),
         Box::new(adapter),
         owner,
         legion_ides::mail_ingress::IngressConfig::default(),
     );
-    eprintln!("[legion] 微信入站已起（账号：{owner_id} 的 token，收件人每轮按 org.toml 的总管算）");
-    Some(handle)
+    let outbound = legion_ides::mail_outbound::start(
+        db,
+        Box::new(outbound_adapter),
+        legion_ides::mail_outbound::OutboundConfig::default(),
+    );
+
+    eprintln!(
+        "[legion] 微信已起（账号：{owner_id} 的 token；来信投给 {owner_id}，回信由出站循环发给对方）"
+    );
+    Some((ingress, outbound))
 }
 
 #[cfg(test)]

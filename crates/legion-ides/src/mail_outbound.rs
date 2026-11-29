@@ -1,0 +1,570 @@
+//! **出站** —— 把库里「要发到外部世界」的信交出去。
+//!
+//! 跟 [`crate::mail_ingress`] 是一对：
+//!
+//! ```text
+//! 入站：上游 → poll_into → 库        （外部世界的信落进来）
+//! 出站：库 → adapter.send → 上游      （我们的信发出去）   ← 本模块
+//! 泵  ：库 → submit → agent          （只投 @legion.local）
+//! ```
+//!
+//! # 为什么不并进泵（`mail_pump`）
+//!
+//! 泵的三个判断 —— **忙不忙 / 冷却 / 打包给谁** —— 全是给 agent 的语义。
+//! 一个微信地址没有「忙」，也不该等 agent 的 8 秒冷却。把它塞进泵的循环里，
+//! 要么给 `Deliverer` 加一组方法再到处 `if`，要么就要接受「外发跟着 agent 的
+//! 节奏走」这个错语义。
+//!
+//! 所以这里是一条**自己的循环**。它跟泵唯一的交汇点是 `mail_recipient` 表，
+//! 而分工由 [`who_has_outbound`] 和 [`who_has_mail`] 这一对互补谓词保证全序 ——
+//! 一封信只可能被一边捡走。
+//!
+//! # 记账复用 `deliver::`，不自己写一套
+//!
+//! `pack` / `mark_delivered_at` / `mark_failed_at` / `RetryPolicy` 全部照用。
+//! 自己再写一套 `UPDATE mail_recipient SET state=...` 的话，两条路各有一份
+//! 状态机，「这封信到底投没投」就有了两个答案。
+//!
+//! # ⚠️ 一条一包，不是一包多条
+//!
+//! `pack(db, addr, at, 1)` —— 每轮只取一封。理由：**部分失败时账算得清**。
+//! 一个包三条、前两条发出去、第三条上游拒收，那整包该标 delivered 还是 failed？
+//! 标 delivered 会让第三条静默丢；标 failed 会让前两条重发（adapter 的 `sent`
+//! 只在同进程有效，重启就重发一遍）。一条一包没有这个两难。
+//!
+//! 代价是每封信多一次 SELECT。以今天的量（人跟 agent 聊天）不值一提。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use legion_core::db::Db;
+use legion_mail::adapter::{AdapterError, MailAdapter, OutboundItem};
+use legion_mail::deliver::{
+    mark_delivered_at, mark_failed_at, pack, who_has_outbound, RetryPolicy,
+};
+use legion_mail::id::{epoch_now, rfc3339};
+use legion_mail::post::BodyStorage;
+use legion_mail::read::read_message;
+use legion_mail::Address;
+
+/// 库里没东西发时睡多久。
+///
+/// 跟泵的 `TICK_SECS`（2 秒）同一个量级：这就是「人跟 agent 聊天」的节奏。
+pub const IDLE_WHEN_EMPTY: Duration = Duration::from_secs(2);
+
+/// 出过错之后睡多久。
+///
+/// 比空转长一点，但**不能长到 60 秒**：一条坏掉的地址不该把别的地址一起拖慢。
+/// 真正的长退避由 `mark_failed_at` 写进 `next_try_at`（那是**每条信**的），
+/// 这个只是**这一轮**的呼吸。
+pub const IDLE_AFTER_ERROR: Duration = Duration::from_secs(5);
+
+/// 出站循环的参数。
+#[derive(Debug, Clone)]
+pub struct OutboundConfig {
+    pub idle_when_empty: Duration,
+    pub idle_after_error: Duration,
+    /// 跟泵同一套曲线 —— 别人算出来的「几次放弃、退多久」不该有两个版本。
+    pub retry: RetryPolicy,
+}
+
+impl Default for OutboundConfig {
+    fn default() -> Self {
+        Self {
+            idle_when_empty: IDLE_WHEN_EMPTY,
+            idle_after_error: IDLE_AFTER_ERROR,
+            retry: RetryPolicy::default(),
+        }
+    }
+}
+
+/// 一轮 tick 干了什么。**给日志和测试用。**
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OutboundTick {
+    /// 真发出去的条数
+    pub sent: usize,
+    /// 发失败、记了一笔退避的条数
+    pub failed: usize,
+    /// 因为 adapter 未就绪而**没发也没记账**的条数
+    ///
+    /// ⚠️ 它跟 `failed` 必须分开：`failed` 会推进 `attempts` 和 `next_try_at`
+    /// （最终转 `failed` 终态），而「token 还没登录」期间的信**不该被烧掉**——
+    /// 登录好了就该照常发出去。
+    pub held: usize,
+}
+
+struct LoopState {
+    adapter: Box<dyn MailAdapter + Send>,
+    db: Arc<Db>,
+    cfg: OutboundConfig,
+    stop: Arc<AtomicBool>,
+}
+
+impl LoopState {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// 睡一会儿，但按 100 ms 切片醒来检查旗子。
+    fn sleep(&self, d: Duration) {
+        let deadline = std::time::Instant::now() + d;
+        while std::time::Instant::now() < deadline {
+            if self.stopped() {
+                return;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
+    fn tick(&mut self) -> (Duration, OutboundTick) {
+        let at = rfc3339(epoch_now());
+        let mut report = OutboundTick::default();
+
+        let addrs = match who_has_outbound(&self.db, &at) {
+            Ok(v) => v,
+            Err(e) => {
+                // ⚠️ 这一句是**唯一**能让「查库失败」被看见的地方。
+                //    静默返回空列表的话，症状是「出站永远空转，日志全绿」。
+                tracing::warn!(detail = %e, "出站：列不出待发地址，这一轮空转");
+                return (self.cfg.idle_after_error, report);
+            }
+        };
+
+        for addr in &addrs {
+            if self.stopped() {
+                break;
+            }
+            self.drain(addr, &at, &mut report);
+        }
+
+        (self.cfg.idle_when_empty, report)
+    }
+
+    /// 把**一个**收件人名下的待发信排空。
+    ///
+    /// 三条出口：包空了 / 停了 / 发失败（记完退避就 break —— 退避期间再试
+    /// 只会连打上游）。
+    fn drain(&mut self, addr: &Address, at: &str, report: &mut OutboundTick) {
+        loop {
+            if self.stopped() {
+                return;
+            }
+
+            let p = match pack(&self.db, addr, at, 1) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(to = %addr, detail = %e, "出站：打包失败");
+                    return;
+                }
+            };
+            if p.is_empty() {
+                return;
+            }
+
+            let pending = &p.items[0];
+            let now = epoch_now();
+
+            match self.send_one(&pending.message_id, addr) {
+                Ok(()) => match mark_delivered_at(&self.db, &p, now) {
+                    Ok(_) => {
+                        report.sent += 1;
+                        tracing::info!(
+                            to = %addr,
+                            message_id = %pending.message_id,
+                            "出站已发"
+                        );
+                    }
+                    Err(e) => {
+                        // 已经发出去了，但账没记上 —— 下次会重发。
+                        // 这条必须响：它是「用户会收到两遍」的唯一线索。
+                        tracing::warn!(
+                            to = %addr,
+                            message_id = %pending.message_id,
+                            detail = %e,
+                            "出站发出去了但没记上账 —— 下次可能重发"
+                        );
+                        return;
+                    }
+                },
+
+                Err(SendFailure::NotReady(why)) => {
+                    // 不记账：信留在 queued，登录好了照发。
+                    report.held += 1;
+                    tracing::info!(
+                        to = %addr,
+                        detail = %why,
+                        "出站：adapter 未就绪，信先压着（不记失败）"
+                    );
+                    return;
+                }
+
+                Err(SendFailure::Rejected(why)) => {
+                    match mark_failed_at(&self.db, &p, now, &why, &self.cfg.retry) {
+                        Ok(_) => report.failed += 1,
+                        Err(e) => tracing::warn!(
+                            to = %addr,
+                            detail = %e,
+                            "出站失败，而且退避没记上 —— 下一轮会立刻重试"
+                        ),
+                    }
+                    tracing::warn!(to = %addr, detail = %why, "出站失败，已记一笔退避");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 发**一条**。
+    ///
+    /// 正文要现读：`PendingItem` 故意不带正文（它给泵用的，泵不该知道信里写了什么）。
+    fn send_one(&mut self, message_id: &str, to: &Address) -> Result<(), SendFailure> {
+        let msg = read_message(&self.db, message_id, to)
+            .map_err(|e| SendFailure::Rejected(format!("读不到这封信（{message_id}）：{e}")))?
+            .ok_or_else(|| SendFailure::Rejected(format!("信 {message_id} 已经不在库里了")))?;
+
+        // ⚠️ 正文三态必须分开判。混成 `body_text.unwrap_or_default()` 的话，
+        //    `Ref`（正文在源头）和 `Gone`（按保留期烧了）都会变成「发一条空消息」——
+        //    用户那边收到一个空的，而我们这边记成「已发」。
+        let text = match msg.body_storage {
+            BodyStorage::Inline => msg
+                .body_text
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| msg.body_html.clone())
+                .ok_or_else(|| {
+                    SendFailure::Rejected(format!("信 {message_id} 有正文槽但是空的"))
+                })?,
+            BodyStorage::Ref => {
+                return Err(SendFailure::Rejected(format!(
+                    "信 {message_id} 的正文不在库里（ref={:?}）—— 外通道发送需要正文在内",
+                    msg.body_ref
+                )))
+            }
+            BodyStorage::Gone => {
+                return Err(SendFailure::Rejected(format!(
+                    "信 {message_id} 的正文已按保留期烧掉 —— 发不出去了"
+                )))
+            }
+        };
+
+        let item = OutboundItem {
+            message_id: msg.id.clone(),
+            to: to.clone(),
+            subject: msg.subject.clone(),
+            text,
+            // 微信不需要「在回哪一条」，但结构上留着 —— 别的通道要用。
+            reply_to_ext: None,
+        };
+
+        match self.adapter.send(&item) {
+            Ok(_receipt) => Ok(()),
+            // ⚠️ `NotReady` 与 `Retryable` 的区分是刻意的：
+            //    未就绪（没登录 / token 要重扫）是**人的动作没做**，
+            //    重试不会好，而把信烧成 failed 更不对 —— 登录完就该发。
+            Err(AdapterError::NotReady { need, .. }) => {
+                Err(SendFailure::NotReady(format!("{need:?}")))
+            }
+            Err(e) => Err(SendFailure::Rejected(e.to_string())),
+        }
+    }
+}
+
+/// 一条发不出去的理由 —— 分两档，因为**记账方式不同**。
+enum SendFailure {
+    /// 人的动作没做（没登录 / 要重扫）。**不记账**，信留在 `queued`。
+    NotReady(String),
+    /// 这封真的发不出去（上游拒收 / 正文没了 / 地址不对）。记账并退避。
+    Rejected(String),
+}
+
+/// 出站循环的把手。`Drop` 只立旗子不 join（跟 `IngressHandle` / `PumpHandle` 同一条账）。
+pub struct OutboundHandle {
+    channel: String,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl OutboundHandle {
+    /// 标记：`start(...)` 的返回值必须被持有。
+    ///
+    /// 丢掉的后果跟入站一样 —— 线程在下一轮醒来时看到旗子立着就退了，
+    /// 而表面上「通道在、信在等、就是没人发」。
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    /// 立旗子，立刻返回。
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// 等线程真退出（测试要确定性时才用）。
+    pub fn join(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for OutboundHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 起一条出站循环。
+///
+/// ## ⚠️ `db` 必须是**信要发出去的那个库**
+///
+/// 传另一个库不会报错：查出来永远是空的，而信原封不动躺在原来那个库的
+/// `queued` 里 —— 没有一行日志说哪里不对。
+///
+/// ## ⚠️ adapter 必须是**跟入站共享状态的那个**（`WeixinAdapter::share_state`）
+///
+/// 两个各造一个 adapter 的后果：出站看不见入站攒的 `context_token`（回复裸发），
+/// 幂等记录两边各一份（重投会真发第二遍）。
+pub fn start(
+    db: Arc<Db>,
+    adapter: Box<dyn MailAdapter + Send>,
+    cfg: OutboundConfig,
+) -> OutboundHandle {
+    let channel = adapter.channel();
+    if channel.is_legion() {
+        // `legion.local` 是进程内投递，它那一半归泵。真递进来一个的话，
+        // 每一封都会被 adapter 自己拒（"不在 xxx.local 通道上"），
+        // 于是每封信退避到 failed —— 在这里就说清楚。
+        tracing::warn!(
+            "出站被塞了一个 `legion` 通道的 adapter —— 内部投递归泵，这个循环会把它全记成失败"
+        );
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let state = LoopState {
+        adapter,
+        db,
+        cfg,
+        stop: Arc::clone(&stop),
+    };
+
+    let thread_channel = channel.as_str().to_string();
+    let name = format!("legion-mail-outbound-{thread_channel}");
+    let mut st = state;
+    let join = std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            while !st.stopped() {
+                let (nap, report) = st.tick();
+                if report.sent > 0 || report.failed > 0 || report.held > 0 {
+                    tracing::debug!(
+                        sent = report.sent,
+                        failed = report.failed,
+                        held = report.held,
+                        "出站一轮"
+                    );
+                }
+                if st.stopped() {
+                    break;
+                }
+                st.sleep(nap);
+            }
+            tracing::info!(channel = %thread_channel, "出站循环退出");
+        })
+        .expect("起不了 legion-mail-outbound 线程");
+
+    OutboundHandle {
+        channel: channel.as_str().to_string(),
+        stop,
+        join: Some(join),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legion_mail::adapter::FakeAdapter;
+    use legion_mail::post::{post, Direction, Disposition, NewMessage, NewRecipient, PostOrigin};
+    use legion_mail::schema;
+
+    fn empty_db() -> Arc<Db> {
+        let db = Db::open_in_memory().expect("内存库");
+        schema::migrate(&db).expect("建表");
+        Arc::new(db)
+    }
+
+    fn wait_until(f: impl Fn() -> bool, timeout: Duration) -> bool {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < timeout {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        f()
+    }
+
+    fn fast_cfg() -> OutboundConfig {
+        OutboundConfig {
+            idle_when_empty: Duration::from_millis(20),
+            idle_after_error: Duration::from_millis(20),
+            retry: RetryPolicy::default(),
+        }
+    }
+
+    /// 落一封「给外部世界」的信，返回 message_id。
+    ///
+    /// ⚠️ `channel` 是 **`legion`** 而不是 `weixin`：这封信是楼里发出的，
+    ///    它属于 `legion` 通道；只是**收件人**在 `weixin.local` 上。
+    ///    通道跟地址域是两个字段，别地把它们往一起揉。
+    fn seed_outbound(db: &Db, to: &str, text: &str) -> String {
+        let to_addr = Address::parse(to).expect("合法地址");
+        let from = Address::parse("xiaoyue@legion.local").expect("合法地址");
+        let msg = NewMessage {
+            channel: legion_mail::Channel::Local(legion_mail::Channel::LEGION.to_string()),
+            direction: Direction::Out,
+            from,
+            from_name: None,
+            reply_to: None,
+            subject: "回信".to_string(),
+            body_text: Some(text.to_string()),
+            body_html: None,
+            body_ref: None,
+            body_storage: BodyStorage::Inline,
+            external_id: None,
+            external_key: None,
+            in_reply_to: None,
+            disposition: Some(Disposition::Reply),
+            expects_reply: false,
+            origin: PostOrigin::Fresh,
+            refs: Vec::new(),
+            headers: serde_json::json!({}),
+            recipients: vec![NewRecipient::to(to_addr)],
+            attachments: Vec::new(),
+        };
+        post(db, msg).expect("落库").message_id
+    }
+
+    // FakeAdapter 的 send 默认成功；这里要一个能「拒收」的。
+    struct RefusingAdapter {
+        inner: FakeAdapter,
+    }
+
+    impl MailAdapter for RefusingAdapter {
+        fn channel(&self) -> legion_mail::Channel {
+            self.inner.channel()
+        }
+        fn status(&mut self) -> legion_mail::adapter::AdapterStatus {
+            self.inner.status()
+        }
+        fn poll(
+            &mut self,
+            cursor: &legion_mail::Cursor,
+        ) -> Result<legion_mail::adapter::PollBatch, AdapterError> {
+            self.inner.poll(cursor)
+        }
+        fn send(
+            &mut self,
+            _item: &OutboundItem,
+        ) -> Result<legion_mail::adapter::SendReceipt, AdapterError> {
+            Err(AdapterError::Fatal {
+                detail: "上游拒收（测试）".to_string(),
+            })
+        }
+    }
+
+    fn recipient_state(db: &Db, message_id: &str) -> (String, i64) {
+        db.with(|c| {
+            Ok(c.query_row(
+                "SELECT state, attempts FROM mail_recipient WHERE message_id = ?1",
+                [message_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )?)
+        })
+        .expect("查收件人行")
+    }
+
+    /// 一条外通道信 → 循环真的把它发出去并记成 delivered。
+    ///
+    /// 这是本模块存在的理由：在这之前，`x@weixin.local` 的信躺在 `queued`
+    /// 里，泵不认（`who_has_mail` 只取 `@legion.local`），没有任何东西碰它。
+    #[test]
+    fn one_tick_sends_the_outbound_mail() {
+        let db = empty_db();
+        let id = seed_outbound(&db, "wxid_abc@weixin.local", "在的");
+
+        let a = FakeAdapter::new();
+        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+
+        // 等它发出去（最多 2 秒）
+        let ok = wait_until(
+            || recipient_state(&db, &id).0 == "delivered",
+            Duration::from_secs(2),
+        );
+        h.stop();
+        h.join();
+
+        assert!(ok, "外通道的信应该被发出去并记成 delivered");
+        assert_eq!(recipient_state(&db, &id).1, 1, "attempts = 1（一次成功）");
+    }
+
+    /// 上游拒收 ⇒ **记账并退避**，不是绕圈子重试。
+    ///
+    /// ⚠️ 这里只断言「进了退避」而不断言「变成 failed」：`max_attempts` 是给
+    ///    退避曲线的，第一次失败就转终态会让「上游抖一下」变成永久丢信。
+    ///    真正到顶转 `failed` 那条由 `legion-mail` 自己的`gives_up_at` 测试盯。
+    #[test]
+    fn a_refused_send_is_recorded_not_silently_retried() {
+        let db = empty_db();
+        let id = seed_outbound(&db, "wxid_abc@weixin.local", "在的");
+        let a = RefusingAdapter {
+            inner: FakeAdapter::new(),
+        };
+        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+
+        let ok = wait_until(|| recipient_state(&db, &id).1 >= 1, Duration::from_secs(2));
+        h.stop();
+        h.join();
+
+        assert!(ok, "拒收要记一笔（attempts 要涨）");
+        let (state, attempts) = recipient_state(&db, &id);
+        assert_eq!(state, "queued", "第一次失败还在退避中，不是终态");
+        assert_eq!(attempts, 1, "一次失败 = attempts 1");
+
+        // 退避时刻要写下来 —— 只写 attempts 不写 next_try_at 等于「退避不存在」
+        let next: Option<String> = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT next_try_at FROM mail_recipient WHERE message_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("查退避时刻");
+        assert!(next.is_some(), "next_try_at 必须写下来，不然下一轮立刻重试");
+    }
+
+    /// 外发查询**不碰** `@legion.local` —— 那是泵的地盘，两边不能重叠。
+    ///
+    /// 这条守的是「按通道分工是**全序**的」：重叠的后果是同一封信被两个循环
+    /// 同时领走，一个 `mark_delivered`、一个 `mark_failed`，而库里最后是哪个
+    /// 取决于谁后写 —— 没人能从状态里看出出过这件事。
+    #[test]
+    fn outbound_query_ignores_local_addresses() {
+        let db = empty_db();
+        seed_outbound(&db, "xiaoyue@legion.local", "给自己的");
+        seed_outbound(&db, "wxid_abc@weixin.local", "给微信的");
+
+        let at = rfc3339(epoch_now());
+        let addrs = who_has_outbound(&db, &at).expect("查得出来");
+
+        assert_eq!(addrs.len(), 1, "只该有一个外通道地址，得到 {addrs:?}");
+        assert_eq!(addrs[0].domain(), "weixin.local");
+    }
+}

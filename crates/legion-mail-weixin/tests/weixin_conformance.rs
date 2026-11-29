@@ -604,3 +604,72 @@ fn adapter_channel_matches_what_poll_into_writes() {
 fn initial_cursor_is_empty_string() {
     assert_eq!(Cursor::initial().as_str(), "");
 }
+
+// ─────────────────────── 一个账号、两个实例（入站 + 出站） ───────────────────────
+
+/// `share_state()` 造的是**同一份状态**，不是副本。
+///
+/// ## 这条守的是什么
+///
+/// 入站是 18.2 秒的长轮询（2026-11-29 实测 18.54s / 18.12s），出站是毫秒级
+/// —— 两者必须能同时活着。方案不是 `Arc<Mutex<dyn MailAdapter>>`：出站等锁时
+/// 无法区分「再等 200ms」和「永远抽不到」，而那种失败是**静默的**（信留在
+/// `queued`，日志全绿）。而是两个实例共享一份 `AdapterState`。
+/// 这条测的就是「真的共享了」。
+///
+/// ## 判据为什么是「入站再发一遍」
+///
+/// `known_contexts()` 只能证明 context 缓存共享。`sent`（幂等记录）那半更关键：
+/// 出站实例发过的信，入站实例必须也认得 —— 否则重投会真发第二次，用户在
+/// 微信里收到两条一模一样的话。
+///
+/// 所以：出站发一次（上游收到 1 条），**入站拿同一个 `message_id` 再发**，
+/// 上游计数必须还是 1。如果 `share_state` 被改成深拷贝，入站那份 `sent` 会是
+/// 空的 ⇒ 它真发第二次 ⇒ 计数 2 ⇒ 这条红。
+#[test]
+fn share_state_is_one_state_not_a_copy() {
+    let t = FakeTransport::new();
+    t.push(Ok(ok_updates(
+        vec![wire(2001, "wxid_abc", "在吗")],
+        "buf-2",
+    )));
+    let (mut inbound, h) = adapter_with(t);
+
+    // 入站拉一轮：攒下 wxid_abc 的 context_token
+    inbound.poll(&Cursor::initial()).expect("poll 该成功");
+    assert_eq!(inbound.known_contexts(), 1, "入站自己攒到了");
+
+    // 出站实例：同一个账号的第二个门
+    let mut outbound = inbound.share_state();
+    assert_eq!(
+        outbound.known_contexts(),
+        1,
+        "share_state 必须共享 context，不是拷贝"
+    );
+
+    let item = OutboundItem {
+        message_id: "m_shared_1".into(),
+        to: Address::parse("wxid_abc@weixin.local").unwrap(),
+        subject: String::new(),
+        text: "在的".into(),
+        reply_to_ext: None,
+    };
+
+    outbound.send(&item).expect("出站该发成功");
+    assert_eq!(h.sent_count(), 1);
+
+    // ⭐ 关键一行：入站也认得这条幂等键（同一份 `sent`）
+    inbound.send(&item).expect("入站该命中幂等，直接返回回执");
+    assert_eq!(
+        h.sent_count(),
+        1,
+        "入站看得见出站发过的那条 —— 没真发第二遍（深拷贝会变成 2）"
+    );
+
+    // 健康状态也共享：两头看到的是同一个值
+    assert_eq!(
+        outbound.status().detail,
+        inbound.status().detail,
+        "health 是同一份"
+    );
+}

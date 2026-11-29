@@ -62,6 +62,7 @@ pub use cursor::{contains_credential, scrub};
 pub use translate::WEIXIN_DOMAIN;
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use legion_mail::adapter::{
@@ -105,7 +106,7 @@ const CONTEXT_CACHE_CAP: usize = 256;
 ///
 /// ⚠️ 但它仍然只是**更靠近真实现的假货**，不是真实现。真实现那半由
 ///    `wechat-ilink` 自己的 111 条测试 + 2026-11-28 的实测覆盖。
-pub trait Transport: Send {
+pub trait Transport: Send + Sync {
     fn get_updates(
         &self,
         base_url: &str,
@@ -205,16 +206,21 @@ impl Health {
 
 // ─────────────────────── adapter ───────────────────────
 
-pub struct WeixinAdapter {
-    transport: Box<dyn Transport>,
-    cfg: WeixinConfig,
+/// adapter 的**可变**部分。
+///
+/// 入站与出站是两个 [`WeixinAdapter`] 实例，底下是**同一份** `AdapterState`
+/// —— 见 [`WeixinAdapter::share_state`]。
+///
+/// ## 为什么非得拆出来
+///
+/// `poll` 的 `getupdates` 一次要占 18.2 秒（2026-11-29 实测，两轮 18.54s / 18.12s），
+/// 而 `send` 是毫秒级的 HTTP。两个动作挤在同一个 `&mut self` 后面 ⇒
+/// 出站不是「慢」，是**可能永远抢不到锁**：入站长轮询一轮接一轮，中间
+/// 没有一段「保证会放锁」的窗口，公平性不成立。
+///
+/// 所以锁只包住**读改这几行内存**，绝不包住网络调用。
+struct AdapterState {
     health: Health,
-    /// 「空批次但耗时超过这个值 ⇒ 判可疑」的阈值。
-    ///
-    /// 生产恒为 [`SUSPICIOUS_ELAPSED`]（40s）。**可写不是因为可配，是因为**
-    /// 那个分支（SDK 把 45s 超时吞成空批次）在测试里没法真等 40 秒 ——
-    /// 不可测的分支等于没有分支。
-    suspicious_elapsed: Duration,
     /// `OutboundItem.message_id` → 已经发成功的那张回执。
     ///
     /// ⚠️ **进程内**。重启就空 —— 契约要求的是「重投不重发」，而重投发生在
@@ -224,6 +230,20 @@ pub struct WeixinAdapter {
     /// `from_user_id` → 最近一条消息的 `context_token`。出站要用它
     /// （官方文档：回复必须回传）。实测裸发也能到，所以是「有就带」。
     context: HashMap<String, String>,
+}
+
+pub struct WeixinAdapter {
+    transport: Arc<dyn Transport>,
+    cfg: WeixinConfig,
+    state: Arc<Mutex<AdapterState>>,
+    /// 「空批次但耗时超过这个值 ⇒ 判可疑」的阈值。
+    ///
+    /// 生产恒为 [`SUSPICIOUS_ELAPSED`]（40s）。**可写不是因为可配，是因为**
+    /// 那个分支（SDK 把 45s 超时吞成空批次）在测试里没法真等 40 秒 ——
+    /// 不可测的分支等于没有分支。
+    ///
+    /// ⚠️ 它不进 `AdapterState`：它是构造参数，运行期只读，没有共享的需求。
+    suspicious_elapsed: Duration,
 }
 
 impl WeixinAdapter {
@@ -255,13 +275,51 @@ impl WeixinAdapter {
             Health::Untested
         };
         Self {
-            transport,
+            transport: Arc::from(transport),
             cfg,
-            health,
+            state: Arc::new(Mutex::new(AdapterState {
+                health,
+                sent: HashMap::new(),
+                context: HashMap::new(),
+            })),
             suspicious_elapsed: SUSPICIOUS_ELAPSED,
-            sent: HashMap::new(),
-            context: HashMap::new(),
         }
+    }
+
+    /// 造第二个实例，跟 `self` **共享传输与全部可变状态**（健康 / 幂等记录 / context 缓存）。
+    ///
+    /// ## 干什么用的
+    ///
+    /// 入站循环持一个、出站循环持一个。两个的 `&mut self` 各管各的引用，
+    /// 底下是同一份 [`AdapterState`] —— 这才是「一个账号一个 adapter」的落地形态：
+    /// 账号级单例不是「一个对象」，是**一份状态**。
+    ///
+    /// ## 为什么不直接 `Arc<Mutex<dyn MailAdapter>>`
+    ///
+    /// `MailAdapter` 的文档自己提议过这条路（「哪天真要并发，外面套
+    /// `Arc<Mutex<dyn MailAdapter>>`，不改 trait」）。**对短调用它成立，
+    /// 对长轮询不成立**：`poll` 一次占 18.2 秒，出站等锁时无法区分
+    /// 「再等 200ms」和「永远抽不到」。
+    ///
+    /// 而错就错在于：那个失败**看不起来** —— 用户的信就留在 `queued`，
+    /// 日志全绿。
+    pub fn share_state(&self) -> Self {
+        Self {
+            transport: Arc::clone(&self.transport),
+            cfg: self.cfg.clone(),
+            state: Arc::clone(&self.state),
+            suspicious_elapsed: self.suspicious_elapsed,
+        }
+    }
+
+    /// 锁一下。
+    ///
+    /// ⚠️ **不因 poison 而 panic**：另一个线程在临界区里 panic 不该让整条通道
+    ///    从此什么都干不了 —— 它拿到的可能是半改的状态，但那是可恢复的
+    ///    （每轮 poll 会用上游返回值重写 `health`；`sent` / `context` 最坏是
+    ///    多发一条 / 少带一个 context）。而一个毒掉的通道是永久停机。
+    fn st(&self) -> MutexGuard<'_, AdapterState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 只给测试用：把「超时被吞」的阈值调小，好让那条分支能在毫秒里跑到。
@@ -273,11 +331,11 @@ impl WeixinAdapter {
 
     /// 现在缓存了几个发信人的 `context_token`（诊断用）。
     pub fn known_contexts(&self) -> usize {
-        self.context.len()
+        self.st().context.len()
     }
 
     fn reject_if_not_ready(&self) -> Option<AdapterError> {
-        match &self.health {
+        match &self.st().health {
             Health::NeedLogin { .. } => Some(AdapterError::NotReady { need: Need::Login }),
             Health::NeedReauth { .. } => Some(AdapterError::NotReady { need: Need::Reauth }),
             Health::Broken { .. } => Some(AdapterError::NotReady { need: Need::Config }),
@@ -335,8 +393,9 @@ impl MailAdapter for WeixinAdapter {
     }
 
     fn status(&mut self) -> AdapterStatus {
-        let detail = self.health.detail().to_string();
-        match &self.health {
+        let st = self.st();
+        let detail = st.health.detail().to_string();
+        match &st.health {
             Health::Ready | Health::Untested => AdapterStatus::ready(detail),
             Health::NeedLogin { .. } => AdapterStatus::blocked(Need::Login, detail),
             Health::NeedReauth { .. } => AdapterStatus::blocked(Need::Reauth, detail),
@@ -361,7 +420,7 @@ impl MailAdapter for WeixinAdapter {
             Ok(r) => r,
             Err(e) => {
                 if let (Some(health), err) = Self::classify(&e) {
-                    self.health = health;
+                    self.st().health = health;
                     return Err(err);
                 }
                 // 限流 / 4xx / 网络：健康状态不动，但错误照样上报
@@ -380,23 +439,29 @@ impl MailAdapter for WeixinAdapter {
                 ),
             });
         }
-        self.health = Health::Ready;
+        self.st().health = Health::Ready;
 
         // ④ 顺带攒 context_token（出站要用）。**不进 raw、不进库。**
-        for m in &resp.msgs {
-            if m.context_token.is_empty() || m.from_user_id.is_empty() {
-                continue;
+        //
+        // ⚠️ 整段持锁：它只碰内存，不碰网。逐条拿锁的写法会让
+        //    「满了就 clear」那个判断在并发下失效（两轮同时判到 255）。
+        {
+            let mut st = self.st();
+            for m in &resp.msgs {
+                if m.context_token.is_empty() || m.from_user_id.is_empty() {
+                    continue;
+                }
+                if st.context.len() >= CONTEXT_CACHE_CAP {
+                    tracing::warn!(
+                        target: "legion_mail_weixin",
+                        cap = CONTEXT_CACHE_CAP,
+                        "context_token 缓存满了 —— 整体清空重攒（旧的那批回复时会缺上下文）"
+                    );
+                    st.context.clear();
+                }
+                st.context
+                    .insert(m.from_user_id.clone(), m.context_token.clone());
             }
-            if self.context.len() >= CONTEXT_CACHE_CAP {
-                tracing::warn!(
-                    target: "legion_mail_weixin",
-                    cap = CONTEXT_CACHE_CAP,
-                    "context_token 缓存满了 —— 整体清空重攒（旧的那批回复时会缺上下文）"
-                );
-                self.context.clear();
-            }
-            self.context
-                .insert(m.from_user_id.clone(), m.context_token.clone());
         }
 
         // ⑤ 翻译。非文本 / 没发信人 / 没幂等键的会被跳过（各自留了 warn）。
@@ -447,8 +512,13 @@ impl MailAdapter for WeixinAdapter {
         }
 
         // ② 幂等：同一个 `message_id` 只真发一次（conformance 第 8 条）。
-        if let Some(receipt) = self.sent.get(&item.message_id) {
-            return Ok(receipt.clone());
+        //
+        // ⚠️ 锁只包住这一行。**不能把 guard 一直拿到 ⑥ 的 insert** ——
+        //    中间隔着一次网络调用，那样入站/出站又会互相饿死。
+        //    代价是两个线程同时发同一个 `message_id` 时可能双发；今天只有一个
+        //    出站循环（单线程），这个窗口是空的。真要多线程先加「在发」标记。
+        if let Some(receipt) = self.st().sent.get(&item.message_id).cloned() {
+            return Ok(receipt);
         }
         if item.message_id.trim().is_empty() {
             // conformance 第 11 条：空串算错。没有幂等键就不该发。
@@ -469,7 +539,7 @@ impl MailAdapter for WeixinAdapter {
         let user_id = user_id.to_string();
 
         // ④ context_token：有就带（官方要求），没有也发（实测裸发能到）但留痕。
-        let context = self.context.get(&user_id).cloned().unwrap_or_default();
+        let context = self.st().context.get(&user_id).cloned().unwrap_or_default();
         if context.is_empty() {
             tracing::warn!(
                 target: "legion_mail_weixin",
@@ -490,7 +560,7 @@ impl MailAdapter for WeixinAdapter {
             Ok(v) => v,
             Err(e) => {
                 if let (Some(health), err) = Self::classify(&e) {
-                    self.health = health;
+                    self.st().health = health;
                     return Err(err);
                 }
                 return Err(Self::classify(&e).1);
@@ -521,7 +591,9 @@ impl MailAdapter for WeixinAdapter {
             external_id,
             sent_at: legion_mail::now(),
         };
-        self.sent.insert(item.message_id.clone(), receipt.clone());
+        self.st()
+            .sent
+            .insert(item.message_id.clone(), receipt.clone());
         Ok(receipt)
     }
 }
