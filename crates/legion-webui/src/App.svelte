@@ -126,6 +126,7 @@ import { cn } from "$lib/utils.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import LiveAgentAvatar from "$lib/components/LiveAgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
+  import { LEGION_MARK } from "$lib/components/icons";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   /**
@@ -152,7 +153,6 @@ import { cn } from "$lib/utils.js";
   import {
     SquareTerminal,
     Plug,
-    GalleryVerticalEnd,
     ChevronsUpDown,
     ChevronRight,
     Plus,
@@ -651,6 +651,28 @@ const drafts = createDraftStore();
    * ⚠️ 返回值是清理函数（解绑监听 + 停轮询），Svelte 会自动在卸载时调。
    */
   onMount(() => presence.bind());
+
+  /**
+   * 侧栏头部卡片上那个版本号（#1158）。
+   *
+   * ⚠️ **mock 模式（浏览器快通道）不显示**：那边 `getVersion` 返回的是
+   *    `mock-adapter.ts` 故意写死的 `0.0.0-mock`。摆在产品名旁边，
+   *    等于让看的人以为真版本叫这个。
+   * ⚠️ 拿不到 / 报错就保持 `null`、**不渲染** —— 别用 `…` 占位，
+   *    一个省略号在 11px 里比没有更像 bug。
+   * ⚠️ 真版本只有一条路：`ipc.call("getVersion")` → Rust
+   *    `env!("CARGO_PKG_VERSION")`。老的 `__APP_VERSION__`（vite 注入）
+   *    从 #285 起恒为 undefined，别回去捡。
+   */
+  let appVersion = $state<string | null>(null);
+  onMount(async () => {
+    if (window.__IPC_MODE__ === "mock") return;
+    try {
+      appVersion = await ipc.call("getVersion", {});
+    } catch {
+      appVersion = null;
+    }
+  });
 
   /**
    * badge 的 tooltip —— 说清「凭什么」。两句话的差别就是可信度：
@@ -1770,22 +1792,42 @@ const drafts = createDraftStore();
           -->
           <Sidebar.MenuButton size="lg" class="cursor-default">
             <!--
-              ⚠️ 这位置是**工作区头像位**，不是产品 logo 位（2026-11-21 煊拍板）。
+              ⚠️ 这个位置现在是**产品标识位**（2026-11-27 煊拍板，#1158）。
 
-              shadcn TeamSwitcher 里这儿放的是「当前团队的头像」，右边两行是
-              团队名 + 套餐名（对应 legion / Local）。所以它将来该换成**当前工作区
-              的标识**，legion 本体只算「默认工作区」那一格。
+              ## 语义怎么翻过来的（必须留着，否则下个人会当成“写错了”）
 
-              2026-11-21 换过一版 `LEGION_MARK`（`$lib/components/icons`），煊看到后
-              撤回：「我以为那个东西是产品 LOGO ICON」—— 既然语义是工作区头像，
-              占位图形反而比品牌标记诚实：现在还没有第二个工作区可切。
-              真正该放产品 logo 的登录页左上角已经有真标记了（`LoginPage.svelte`）。
+              2026-11-21 它被定成「工作区头像位」：shadcn TeamSwitcher 里这儿放
+              的是「当前团队的头像」，右边两行是团队名 + 套餐名。按那个说法，
+              legion 本体只算「默认工作区」那一格 ⇒ 当时把品牌标记撤回、换回 lucide
+              的 `GalleryVerticalEnd` 占位图，理由是「占位图比品牌标记诚实」。
+
+              2026-11-27 煊改了主意：要 logo + 版本号。⇒ 这一格的语义整体翻成
+              **产品标识位**，撤回的前提（「这不是产品 logo 位」）没了，改动就成立。
+
+              ⇒ **将来若真有第二个工作区，这一格要重新设计** —— 产品标识和
+               工作区标识不是一回事，别把两个语义又塞回同一个位置。
+
+              ## 图形
+
+              `LEGION_MARK`（`$lib/components/icons`）从应用图标
+              `src-tauri/icons/legion-icon.svg` 等比推导，跟登录页左上角那颗同源。
+
+              ⚠️ 必须走 `{@html}` + 静态字符串常量：`scripts/check-icons.mjs`
+                 禁止手写 <svg> 进 `.svelte`；`{@html}` 里只能是受信常量（XSS）。
+              ⚠️ `size-5` 不是 `size-4`：16px 下六边形只剩 11.5px，32px 的圆角块里
+                 会显得空。
+              ⚠️ 颜色走 `currentColor`：图形只描述形状，颜色由 `text-*`（这里是
+                 `text-sidebar-primary-foreground`）决定，橙底上自然是深色。
             -->
             <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-              <GalleryVerticalEnd class="size-4" />
+              <span class="size-5 [&>svg]:size-full">{@html LEGION_MARK}</span>
             </div>
             <div class="grid flex-1 text-start text-sm leading-tight">
-              <span class="truncate font-medium">legion</span>
+              <span class="truncate font-medium">
+                <span class="tracking-wide">LEGION</span>{#if appVersion}<span
+                  class="text-muted-foreground ml-1 text-xs font-normal">v{appVersion}</span
+                >{/if}
+              </span>
               <span class="text-muted-foreground truncate text-xs">Local</span>
             </div>
           </Sidebar.MenuButton>
