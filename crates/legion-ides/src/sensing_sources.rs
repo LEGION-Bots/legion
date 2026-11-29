@@ -12,10 +12,11 @@
 //! ⇒ core 依然能 `cargo test -p legion-core` 单跑（不依赖 tauri / 不依赖 ides_core）。
 
 use legion_core::domain::{AgentProfile, ProfileError};
-use legion_core::org::OrgChart;
+use legion_core::org::{ChiefLookup, OrgChart};
 use legion_core::sensing::{
     AgentActivity, AgentActivitySource, AgentMemorySource, AgentRoster, PeerEntry,
 };
+use legion_mail::address::{Address, Channel};
 
 /// **同事名册** = 磁盘上的 profiles（`~/.legion/profiles/`）。
 ///
@@ -46,7 +47,7 @@ where
     ///
     /// ```text
     /// profiles（这个人是谁：id / 昵称）  ─┐
-    ///                                     ├─→ PeerEntry { id, name, section, chief }
+    ///                                     ├─→ PeerEntry { id, name, section, chief, address }
     /// org.toml（他在组织里的位置）        ─┘
     /// ```
     ///
@@ -112,9 +113,32 @@ where
             OrgChart::default()
         });
 
+        /*
+         * ⭐ 总管**只解一次**，而且在这里解 —— 三态需要「这个 id 还在不在名册里」，
+         * 而这个信息只有本层有（profile 清单刚读到）。
+         *
+         * ⚠️ 为什么不再用 `is_chief_of_staff`（那东西已删，2026-11-29 / #1203）：
+         *    它的名字说「是不是总管」，实现却是「配置里写的是不是你」——
+         *    拿一个已经不存在的 id 去问，它会答 `true`。
+         *
+         *    逐行渲染时两条路恰好得出同样的布尔（因为 `p.id` 本身来自名册），
+         *    所以这不是一个已经被触发的 bug，是**一个随时会出错的接口**：
+         *    下一个人从别处（配置 / 界面 / 邮局路由）传个 id 进来，它就撒谎。
+         *    ⇒ 只留一个方向（三态），那个错法无处发生。
+         */
+        let chief = org.resolve_chief(|id| profiles.iter().any(|p| p.id == id));
+        if let ChiefLookup::Stale(id) = &chief {
+            // 三态里唯一**只能在这里变响亮**的那个：HUD 是 bool，压不下「配置烂了」。
+            tracing::warn!(
+                target: "legion::sensing",
+                stale_chief = %id,
+                "org.toml 的 chief_of_staff 指向一个不在名册里的 agent —— 没人会被标成总管"
+            );
+        }
+
         profiles
             .iter()
-            .map(|p| to_peer(p, &org))
+            .map(|p| to_peer(p, &org, &chief))
             .collect::<Vec<_>>()
     }
 
@@ -123,13 +147,43 @@ where
     }
 }
 
+/// `agent_id → 发信地址`（`<id>@legion.local`）—— 拼不出来就 `None`。
+///
+/// ⚠️ 为什么判「合不合法」必须走 `Address::parse`：目录名是用户随便起的
+/// （中文 / 空格 / 点号都可能），地址的 local part 不许有空白。
+/// 这条规则的真源在 `legion-mail::address`，而 `legion-core` **依赖不了它**
+/// （是 mail 依赖 core）⇒ 只能在这一层拼好再交给 `PeerEntry`。
+///
+/// ⚠️ 拼不出就 `None`，**不硬拼** —— 让 HUD 退回裸 id。硬拼一个非法地址，
+/// agent 会以为能发，到 `send_msg` 那里当场报错，白跑一轮。
+fn agent_address(agent_id: &str) -> Option<String> {
+    let raw = format!("{agent_id}@{}", Channel::LEGION_DOMAIN);
+    match Address::parse(&raw) {
+        Ok(addr) => Some(addr.to_string()),
+        Err(e) => {
+            // 不静默：这也是「列表里为什么没有地址」的唯一线索
+            tracing::warn!(
+                target: "legion::sensing",
+                agent = %agent_id,
+                error = %e,
+                "这个 id 拼不出合法发信地址 —— HUD 里退回裸 id"
+            );
+            None
+        }
+    }
+}
+
 /// 把「这个人」和「他在组织里的位置」拼成 HUD 的一行。
-fn to_peer(p: &AgentProfile, org: &OrgChart) -> PeerEntry {
+///
+/// ⚠️ `chief` 是**已经解好的三态**（不是布尔）：只有它真的指向这个人时才算。
+/// 传布尔进来的话，本函数就没机会区分「空位」和「配了个死人」。
+fn to_peer(p: &AgentProfile, org: &OrgChart, chief: &ChiefLookup) -> PeerEntry {
     PeerEntry {
         id: p.id.clone(),
         name: p.name.clone(),
         section: org.section_of(&p.id).map(|s| s.to_string()),
-        chief_of_staff: org.is_chief_of_staff(&p.id),
+        chief_of_staff: matches!(chief, ChiefLookup::Chief(id) if id == &p.id),
+        address: agent_address(&p.id),
     }
 }
 
@@ -278,6 +332,30 @@ mod tests {
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[0].id, "adai");
         assert_eq!(peers[0].name, "阿呆");
+    }
+
+    #[test]
+    fn peer_带合法发信地址() {
+        // 「怎么联系」不是拍脑袋拼的 —— 走的是 legion-mail 那份校验
+        let r = roster_of(vec![prof("adai", "阿呆")]);
+        let peers = r.peers();
+        assert_eq!(peers[0].address.as_deref(), Some("adai@legion.local"));
+    }
+
+    #[test]
+    fn id_拼不出合法地址时给空_且不影响别人() {
+        // 目录名是用户起的，可以带空白 ⇒ 那不是一个合法的 local part。
+        // 硬拼出来会让 agent 以为能发，到 send_msg 那里才报错。
+        let r = roster_of(vec![prof("小 月", "小月"), prof("adai", "阿呆")]);
+        let peers = r.peers();
+        let bad = peers.iter().find(|p| p.id == "小 月").unwrap();
+        assert_eq!(bad.address, None, "带空白的 id 拼不出合法地址");
+        let ok = peers.iter().find(|p| p.id == "adai").unwrap();
+        assert_eq!(
+            ok.address.as_deref(),
+            Some("adai@legion.local"),
+            "一个人拼不出来不该拖累别人"
+        );
     }
 
     #[test]

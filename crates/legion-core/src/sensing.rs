@@ -2116,8 +2116,17 @@ pub struct PeerEntry {
     ///
     /// ⚠️ `None` = **没有被分到任何部门**（默认状态，不是错误）。
     /// 别回填成「未分组」之类的假值 —— 那是 UI 的词，不是数据。
+    ///
+    /// ⚠️ **部门只回答「他是谁」，不回答「能不能联系他」**（煊 2026-11-29，#1203）：
+    /// 可达性的唯一判据是 profile 名册。**别拿这个字段去筛收件人** ——
+    /// 「只发给同部门」那种过滤会把一条干净的名册查询变成一条带组织偏见的。
     pub section: Option<String>,
-    /// **是不是总管** —— `~/.legion/org.toml` 里的 `chief_of_staff`。
+    /// **是不是总管** —— 由**三态**解出来的（`OrgChart::resolve_chief`）。
+    ///
+    /// ⚠️ 这个 `bool` 只能回答「是不是这一个」。**它分不出「空位」和「配了个死人」** ——
+    /// 两种情况都长成「没人带标」。#1203 的做法是：
+    /// - 界面 / 邮局走三态，看得见区别（`org_cmds` 早就是）；
+    /// - 感知层只能靠警告日志（`legion::sensing` 那边 Stale 会 warn）。
     ///
     /// ⭐ 用 `bool` 不用角色枚举（煊 2026-11-10）：
     /// > role 大概不需要。agent 是什么职位，由 profile `legion.toml`
@@ -2126,47 +2135,70 @@ pub struct PeerEntry {
     /// 而且「只有一个总管」是**全局约束**，靠 [`crate::org::OrgChart`] 保证 ——
     /// 这里只需要回答「是不是那一个」。
     pub chief_of_staff: bool,
+    /// **发信地址**（`<id>@legion.local`）—— 照着它发信就行，不用再拼。
+    ///
+    /// ⚠️ `None` = 这个 id 拼不出**合法地址**（目录名可能带空白 / 控制字符，
+    /// 目录名是用户随便起的）。不硬拼一个非法地址出来 —— 那会让 agent 以为能发，
+    /// 而 `send_msg` 那边当场报错，白跑一轮。
+    ///
+    /// ⚠️ 为什么是**外面算好的**字段、不在这里现拼：判「合不合法」的规则只有
+    /// `legion-mail::address` 知道，而 `legion-core` **依赖不了它**（是 mail 依赖 core）。
+    /// 在 core 里手写一份 local part 校验 = 第二份事实源，两份必然漂。
+    pub address: Option<String>,
 }
 
 impl PeerEntry {
-    /// id 压成一行，给**要拼地址**的地方用（通讯录 / busy 栏）。
+    /// 压成一行；空串 ⇒ `None`（不渲染成 `()` 那样空组）。
     ///
-    /// 空 id 返回 `None`（理论不可达 —— id 就是 `profiles/` 的目录名；
-    /// 真出现也不渲染成 `()` 那样的空组）。
-    ///
-    /// ⚠️ **不截断**（用 [`collapse_to_one_line`]，不是 `sanitize_for_hud`）。
-    /// 同 [`tool_lines`] 里「工具名逐字原样」的理由：截断的 id 会拼出一个
-    /// **错误地址**，而发错地址是**静默**的（`deliver.rs` 只查 `queued` 收件人，
-    /// 不校验 profile 是否存在），比多占几个字符危险得多。
-    fn id_for_hud(&self) -> Option<String> {
-        let id = collapse_to_one_line(&self.id);
-        if id.is_empty() {
+    /// ⚠️ **不截断**（用 [`collapse_to_one_line`]，不是 `sanitize_for_hud`）：
+    /// 截断的 id / 地址会拼出一个**错误地址**，而发错地址是**静默**的
+    /// （`deliver.rs` 只查 `queued` 收件人，不校验 profile 是否存在）。
+    fn one_line(v: &str) -> Option<String> {
+        let v = collapse_to_one_line(v);
+        if v.is_empty() {
             None
         } else {
-            Some(id)
+            Some(v)
         }
+    }
+
+    /// id 压成一行 —— 两个用处：**没有合法地址时兜底**（见 [`Self::address`]），
+    /// 以及 busy 栏（那儿只需要「谁」，不需要地址）。
+    fn id_for_hud(&self) -> Option<String> {
+        Self::one_line(&self.id)
     }
 
     /// 渲染成 HUD 里的一行内容（**英文** —— HUD 是纯数据仪表盘）。
     ///
-    /// `- adai (self, chief, 开发)` / `- er (开发, er)` / `- xiaoyue (xiaoyue)`
+    /// `- adai (self, chief, 开发, adai@legion.local)` /
+    /// `- er (开发, er@legion.local)` / `- xiaoyue (xiaoyue@legion.local)`
+    ///
+    /// ## 每行都带地址（2026-11-29 煊拍板 —— #1203）
+    ///
+    /// 「知不知道家里有谁可以通信」有两层：**有谁**（名单）和**怎么联系**（地址）。
+    /// 以前只回答前者 —— 域是 `legion-mail` 里的编译期常量，感知里一个字都不出。
+    /// 而正确写法**只出现在拼错时的报错文案里**：正确路径不留痕、错误路径才留痕。
+    ///
+    /// 地址的 local part 就是 id，所以**出了地址就不再单独出 id**（同一件事说两遍）。
+    /// 拼不出合法地址时退回裸 id（见 [`Self::address`]）。
+    ///
+    /// ⚠️ 自己那行**也带**（#1203）：自己的地址也得知道 —— `mail_tool` 里的
+    /// `self_address()` 就是专门拼它的。以前跳过自己的理由是「给自己发信没意义」，
+    /// 那不成立：知道自己的地址不只是为了给自己发。
     ///
     /// ⚠️ 昵称 / 部门名是**用户数据**，必须 `sanitize_for_hud`
     /// （可能带换行，会把「一行一同事」的结构搞乱）。
     ///
-    /// ⚠️ 括号里**只放有的东西** —— 没部门、不是总管 ⇒ 只剩 id，
+    /// ⚠️ 括号里**只放有的东西** —— 没部门、不是总管 ⇒ 不出那两项，
     /// 不写「(member)」「(未分组)」那种占位。空的属性说出来只是噪音。
     ///
-    /// ## 为什么非自己那行要带 id（2026-11-25 煊拍板 —— #1025）
+    /// ## 为什么 id 必须出（2026-11-25 煊拍板 —— #1025）
     ///
-    /// id **同时是发信地址的 local part**（`<id>@legion.local`，见
-    /// `legion-mail/src/address.rs:74`），而昵称跟 id **不是机械映射**
+    /// id **同时是发信地址的 local part**，而昵称跟 id **不是机械映射**
     /// （本机实拍 11 个：李维斯 = `leevirs`、小月 = `xiaoyue`、史官 = `shi`）。
     /// 不给 id，agent 要发信就得**猜**，而猜错是静默的：
     /// `send_msg` 只看 outbound policy（域内默认放行），投递侧不校验 profile
     /// ⇒ 「发送成功」+ 永远 `queued` + 没人被叫醒，两边日志都干净。
-    ///
-    /// 自己那行不带：自己的 id 在别处有，且给自己发信没有意义。
     fn render(&self, is_self: bool) -> String {
         let mut bits: Vec<String> = Vec::new();
         if is_self {
@@ -2180,8 +2212,14 @@ impl PeerEntry {
                 bits.push(sec);
             }
         }
-        if !is_self {
-            bits.extend(self.id_for_hud());
+        // 地址优先（自己那行也一样）；拼不出合法地址才退回裸 id。
+        if let Some(who) = self
+            .address
+            .as_deref()
+            .and_then(Self::one_line)
+            .or_else(|| self.id_for_hud())
+        {
+            bits.push(who);
         }
 
         let name = sanitize_for_hud(&self.name);
@@ -2193,7 +2231,10 @@ impl PeerEntry {
     }
 }
 
-/// **通讯录 sensor** —— 「有哪些同事」（**稳定块**）。
+/// **通讯录 sensor** —— 「有哪些同事、怎么联系」（**稳定块**）。
+///
+/// 每行 = `昵称 (self / chief / 部门 / 发信地址)` —— 只出有的那几项。
+/// 地址是 `2026-11-29 / #1203` 加的：以前只回答「有谁」，不回答「怎么发」。
 ///
 /// ## ⚠️ 常态不注入
 ///
@@ -4147,13 +4188,29 @@ mod tests {
         }
     }
 
-    /// 造一个同事。`section` = 部门，`chief` = 是不是总管。
+    /// 测试里用的域。
+    ///
+    /// ⚠️ 真源是 `legion-mail` 的 `Channel::LEGION_DOMAIN`，但 `legion-core`
+    /// **依赖不了它**（是 mail 依赖 core）⇒ 这里只能是个字面量。
+    /// 「拼出来的地址真能发」由 `legion-ides` 那边（走 `Address::parse`）钉住。
+    const TEST_DOMAIN: &str = "legion.local";
+
+    /// 造一个同事。`section` = 部门，`chief` = 是不是总管（地址由 id 推）。
     fn peer(id: &str, name: &str, section: Option<&str>, chief: bool) -> PeerEntry {
         PeerEntry {
             id: id.into(),
             name: name.into(),
             section: section.map(Into::into),
             chief_of_staff: chief,
+            address: Some(format!("{id}@{TEST_DOMAIN}")),
+        }
+    }
+
+    /// 同 [`peer`]，但这个 id **拼不出合法地址**（目录名带空白）。
+    fn peer_no_address(id: &str, name: &str, section: Option<&str>, chief: bool) -> PeerEntry {
+        PeerEntry {
+            address: None,
+            ..peer(id, name, section, chief)
         }
     }
 
@@ -4175,9 +4232,50 @@ mod tests {
         assert_eq!(r.len(), 1, "单 key、多行值（同 McpSensor）");
         assert_eq!(r[0].0, "agents");
         let body = &r[0].1;
-        assert!(body.contains("- 阿呆 (self, 开发)"), "实际：{body}");
-        // ⭐ 非自己带 id（#1025）—— er 没有部门/不是总管，括号里就是 id
-        assert!(body.contains("- er (er)"), "实际：{body}");
+        assert!(
+            body.contains("- 阿呆 (self, 开发, adai@legion.local)"),
+            "实际：{body}"
+        );
+        // ⭐ 非自己带地址（#1203）—— er 没有部门/不是总管，括号里就是地址
+        assert!(body.contains("- er (er@legion.local)"), "实际：{body}");
+    }
+
+    #[test]
+    fn info_每行都带发信地址() {
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", Some("开发"), false),
+            ],
+        );
+        let body = &r[0].1;
+        // 别人：部门 + 地址
+        assert!(
+            body.contains("- er (开发, er@legion.local)"),
+            "实际：{body}"
+        );
+        // ⚠️ 自己那行也带（#1203）—— 把自己的地址藏起来没有道理
+        assert!(
+            body.contains("- 阿呆 (self, adai@legion.local)"),
+            "实际：{body}"
+        );
+    }
+
+    #[test]
+    fn info_拼不出合法地址时退回裸_id_不硬拼() {
+        // 目录名是用户随便起的，可能带空白 ⇒ `小 月@legion.local` 不是合法地址。
+        // 硬拼出来会让 agent 以为能发，而 send_msg 当场报错 —— 不如退回裸 id。
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, false),
+                peer_no_address("小 月", "小月", None, false),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("- 小月 (小 月)"), "实际：{body}");
+        assert!(!body.contains("小 月@"), "不许硬拼一个非法地址：{body}");
     }
 
     #[test]
@@ -4224,22 +4322,25 @@ mod tests {
             ],
         );
         let body = &r[0].1;
-        assert!(body.contains("阿呆 (self)"), "实际：{body}");
+        assert!(body.contains("阿呆 (self"), "实际：{body}");
         assert!(!body.contains("er (self"), "别人不该有 self，实际：{body}");
         assert!(
             !body.starts_with("  - er (self"),
             "别人不该有 self，实际：{body}"
         );
-        // 别人的括号里**只剩 id**（不是空括号、也不是 self）
-        assert!(body.contains("  - er (er)"), "实际：{body}");
+        // 别人的括号里**只剩地址**（不是空括号、也不是 self）
+        assert!(body.contains("  - er (er@legion.local)"), "实际：{body}");
     }
 
     #[test]
-    fn info_非自己那行带_id_因为昵称猜不出地址() {
+    fn info_地址里带着_id_所以昵称猜不出也能联系() {
         // ⭐ #1025：昵称 → id **不是机械映射**（实拍：李维斯=leevirs / 小月=xiaoyue /
         //    史官=shi）。不把 id 写出来，agent 要发信就只能猜 —— 而猜错是**静默**的：
         //    `send_msg` 只看 outbound policy（域内默认放行），投递侧不校验 profile
         //    ⇒ 「发送成功」+ 永远 queued + 没人被叫醒。
+        //
+        // #1203 把这个保证**往前推了一步**：不再给裸 id，直接给能用的地址。
+        // 判据还是同一个 —— 「昵称猜不出联系地址」这件事必须被堵上。
         let r = info_of(
             "ade",
             vec![
@@ -4249,25 +4350,32 @@ mod tests {
             ],
         );
         let body = &r[0].1;
-        assert!(body.contains("  - 小月 (xiaoyue)"), "实际：{body}");
         assert!(
-            body.contains("  - 李维斯 (开发, leevirs)"),
-            "有部门时 id 排在后面，实际：{body}"
+            body.contains("  - 小月 (xiaoyue@legion.local)"),
+            "实际：{body}"
         );
-        // 自己那行不带 id（自己的 id 在别处有；给自己发信没意义）
-        assert!(body.contains("  - 阿德 (self)"), "实际：{body}");
-        assert!(!body.contains("阿德 (self, ade)"), "实际：{body}");
+        assert!(
+            body.contains("  - 李维斯 (开发, leevirs@legion.local)"),
+            "有部门时地址排在后面，实际：{body}"
+        );
+        assert!(
+            body.contains("  - 阿德 (self, ade@legion.local)"),
+            "自己那行也带地址，实际：{body}"
+        );
     }
 
     #[test]
     fn info_id_里的空白压成一行_不会破坏一人一行() {
         // id 来自 `profiles/` 目录名（用户可控）—— 真带空白时不能把结构搞乱。
-        // ⚠️ 但**不截断**：截断的 id 会拼出错误地址（见 `id_for_hud` 的注释）。
+        //
+        // ⚠️ 这种 id **拼不出合法地址**（local part 不许有空白），所以生产路径上
+        //    它走的是「无地址 ⇒ 退回裸 id」那条分支 —— 夹具必须一样，
+        //    否则测的是一个真实世界不存在的行。
         let r = info_of(
             "adai",
             vec![
                 peer("adai", "阿呆", None, false),
-                peer("a  b", "X", None, false),
+                peer_no_address("a  b", "X", None, false),
             ],
         );
         let body = &r[0].1;
@@ -4336,8 +4444,12 @@ mod tests {
                 peer("boss", "总管", None, true),
             ],
         );
-        // ⭐ 非自己带 id（#1025）—— chief 后面跟 id
-        assert!(r[0].1.contains("- 总管 (chief, boss)"), "实际：{}", r[0].1);
+        // ⭐ 非自己带地址（#1203，接 #1025）—— chief 后面跟地址
+        assert!(
+            r[0].1.contains("- 总管 (chief, boss@legion.local)"),
+            "实际：{}",
+            r[0].1
+        );
     }
 
     /// 总管自己那一行带不带 `chief`（煊 2026-11-28：「总调度是不是不知道自己是总调度？」）
@@ -4355,8 +4467,12 @@ mod tests {
                 peer("adai", "阿呆", None, false),
             ],
         );
-        // self 不带 id，但 chief 必须在
-        assert!(r[0].1.contains("- 总管 (self, chief)"), "实际：{}", r[0].1);
+        // self 后面还跟着地址，但 chief 必须在
+        assert!(
+            r[0].1.contains("- 总管 (self, chief, boss@legion.local)"),
+            "实际：{}",
+            r[0].1
+        );
     }
 
     #[test]
