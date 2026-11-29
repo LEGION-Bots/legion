@@ -124,6 +124,15 @@ impl OAuthError {
             Self::Network { url, .. } => format!("连不上授权服务器（{url}）"),
             Self::Timeout { url, .. } => format!("授权服务器没回话（{url}）"),
             Self::Http { url, status, .. } => format!("授权服务器返回 HTTP {status}（{url}）"),
+            // ⚠️ `detail` **必须进最终文案**（2026-11-29 修）。
+            //
+            //
+            // 它里面写的是「缺的是哪个字段」—— 那是这个错误唯一的可行动信息
+            // （报给对方作者时得指名道姓）。“对方的文档不对（url）”单独一句
+            // 只会让人来问我们，而我们手上也只有同一句。
+            Self::BadDocument { url, detail } if !detail.is_empty() => {
+                format!("对方的文档不对（{url}）：{detail}")
+            }
             Self::BadDocument { url, .. } => format!("对方的文档不对（{url}）"),
             Self::NoRegistration { issuer } => {
                 format!("这个授权服务器不支持动态注册（{issuer}），需要预先注册 client_id")

@@ -59,6 +59,19 @@ pub struct AuthServer {
     pub scopes_supported: Vec<String>,
     /// 这份元数据是**从哪个 URL 读到的** —— 诊断用，也是「别猜」这条原则的物证。
     pub source: DiscoverySource,
+    /// ⭐ **受保护资源的标识符**（RFC 8707 的 `resource`）。
+    ///
+    /// 它决定授权服务器签出来的 token **是给谁的**。必须出现在两处，且值一样：
+    /// 授权请求的 `resource` 参数、换 token / 刷新的 form。
+    ///
+    /// ## 为什么放在这里、而不让调用方传
+    ///
+    /// 唯一正确的来源是 **PRM 文档里的 `resource`**（RFC 9728 §2 列为 REQUIRED）。
+    /// 调用方手里只有 PRM 的**地址** —— 不 GET 就不知道这个值。
+    /// 上一版让它做参数，结果是「存在但无法正确填写」：传 MCP server 的 URL
+    /// 能编译、传空串也能编译，**两种都错**（2026-11-29 实测：Linear 对
+    /// `resource=Linear` 回 HTTP 200，正文却是“must be a valid absolute URI”）。
+    pub resource: String,
 }
 
 /// 元数据的来源。
@@ -97,6 +110,14 @@ pub fn discover(prm_url: &str, http: &OauthHttp) -> Result<AuthServer, OAuthErro
 
     let prm_scopes = string_array(&prm, "scopes_supported");
 
+    // ⭐ `resource` 只能来自这里（RFC 9728 §2 列为 REQUIRED）。
+    //
+    // ⚠️ 缺了**不猜**：没有任何依据能从这里推出一个正确的值 —— 猜一个
+    //    「大概是 MCP server 的地址吧」在对方启用了 audience restriction 时
+    //    会签出一把不被目标 server 认的票，界面上表现成「登了但用不了」，
+    //    而这种错要查很久。
+    let resource = prm_resource(&prm, prm_url)?;
+
     // 逐个位置试。**404 才算「这里没有」**，其它错误立刻返回 ——
     // 一个 500 或连不上，说明这个 origin 本身有问题，换路径也一样。
     let candidates = metadata_urls(&issuer);
@@ -117,7 +138,9 @@ pub fn discover(prm_url: &str, http: &OauthHttp) -> Result<AuthServer, OAuthErro
                     Kind::As => DiscoverySource::AuthorizationServerMetadata { url: url.clone() },
                     Kind::Oidc => DiscoverySource::OpenIdConfiguration { url: url.clone() },
                 };
-                return build_auth_server(&issuer, &url, doc, source, &prm_scopes);
+                let mut s = build_auth_server(&issuer, &url, doc, source, &prm_scopes)?;
+                s.resource = resource.clone();
+                return Ok(s);
             }
             Err(OAuthError::Http { status: 404, .. }) => {
                 last_404 = Some(url);
@@ -260,7 +283,66 @@ fn build_auth_server(
         code_challenge_methods,
         scopes_supported: scopes,
         source,
+        // 真实的 `resource` 由 [`discover`] 从 PRM 填 —— 这个默认值只是让
+        // 构造点少一个必填字段的噪音；**没人读它**（`discover` 一定覆盖）。
+        resource: String::new(),
     })
+}
+
+/// 从 PRM 文档里取 `resource`，**不猜**。
+///
+/// 两个失败分开报，因为它们对「该找谁」的指向不同：都没有是该 server 的实现
+/// 缺字段，值不合法是它填错了 —— 都属于「报给它那边」，但文案要能让人
+/// 一眼看出是哪一种。
+fn prm_resource(prm: &Value, prm_url: &str) -> Result<String, OAuthError> {
+    let bad = |detail: String| OAuthError::BadDocument {
+        url: prm_url.to_string(),
+        detail,
+    };
+
+    match prm.get("resource").and_then(Value::as_str) {
+        None => Err(bad(
+            "`resource` 不存在（RFC 9728 §2 要求它必须有）—— 它是授权时告诉授权服务器\
+             “这张票是给谁的”的唯一依据，我们不拿别的值去猜"
+                .to_string(),
+        )),
+        Some(v) if !is_absolute_uri(v) => Err(bad(format!(
+            "`resource` 不是绝对 URI：{v}（RFC 8707 要求 `scheme://host[/path]`）\
+             —— 原样发出去对方会拒绝签票，或者签出一把不被目标 server 认的票"
+        ))),
+        Some(v) => Ok(v.to_string()),
+    }
+}
+
+/// `scheme://authority` 形状就够 —— 这里**不**限定 https。
+///
+/// 为什么不复用 [`super::is_allowed_auth_endpoint`]：那条守的是「授权码会被送到
+/// 哪里」，所以必须 https 或字面量回环；`resource` 只是一个**标识符**，
+/// 对方怎么写是它的事（RFC 8707 §2 只要求绝对 URI）。把两条判据合并会让
+/// 两条各自的意图都模糊掉。
+fn is_absolute_uri(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    if scheme.is_empty() || rest.is_empty() {
+        return false;
+    }
+    // scheme 只允许 RFC 3986 的字符集，且不能以数字开头
+    if !scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    if !scheme
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    // authority 不能是空的（`https:///x` 这种）
+    !rest.starts_with('/')
 }
 
 /// 读一个「字符串数组」字段。
