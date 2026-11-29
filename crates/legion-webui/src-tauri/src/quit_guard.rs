@@ -212,6 +212,7 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
          * 顺序反了就是「一边等水排空、一边还在放水」（理由见 [`stop_mail_pump`]）。
          */
         stop_mail_ingress(&handle);
+        stop_mail_outbound(&handle);
         stop_mail_pump(&handle);
         /*
          * ⭐⭐ **确认了也要留收尾时间**（用户 2026-11-11 重申）
@@ -296,6 +297,34 @@ pub fn stop_mail_ingress<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     svc.stop_mail_ingress();
+}
+
+/// ⭐⭐ **停微信出站循环** —— 排在入站之后、泵之前。
+///
+/// ## 顺序为什么是这个
+///
+/// ```text
+/// 入站（新信从这来） → 出站（把手里的发出去） → 泵（投给 agent）
+/// ```
+///
+/// 先停入站：不再有新信。
+/// 再停出站：手上那一封跑完就退，不会因为进程被砍而发一半。
+/// 最后停泵：agent 那边的投递收尾。
+///
+/// ## ⚠️ 它不会等
+///
+/// `OutboundHandle::stop()` 只立旗子。正在一次 `send_message` 里的话，
+/// 进程退出时被 OS 收走 —— 而那个收件人行会停在 `queued`，
+/// 下次启动照常发（账没记上就不会丢）。
+pub fn stop_mail_outbound<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<AgentState>() else {
+        return;
+    };
+    let Ok(svc) = state.get() else {
+        return;
+    };
+    svc.stop_mail_outbound();
 }
 
 /// ⭐⭐ **关掉所有我们 spawn 的东西** —— 浏览器 + 后台任务。
@@ -531,6 +560,7 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
              *    共用 [`stop_mail_pump`] 一处实现。
              */
             stop_mail_ingress(&app);
+            stop_mail_outbound(&app);
             stop_mail_pump(&app);
             drain_blocking(&app);
             // ⭐ 浏览器在 drain 之后关（理由见 `close_agent_spawned` 的注释）

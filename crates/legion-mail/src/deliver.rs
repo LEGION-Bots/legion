@@ -294,6 +294,55 @@ fn who_has_mail_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError
     Ok(out)
 }
 
+// ── ⓪-b' 谁有**外通道**的待发信 ──
+
+/// **谁现在有要发到外部世界的信** —— [`who_has_mail`] 的另一半。
+///
+/// # 两半的关系
+///
+/// | | 管哪些地址 | 谁去处理 |
+/// |---|---|---|
+/// | [`who_has_mail`] | `@legion.local` | 泵 → 叫醒 agent |
+/// | 本函数 | **其余全部** | 出站循环 → `adapter.send()` |
+///
+/// 两半合起来是全集，且不重叠（一个 `LIKE` 一个 `NOT LIKE`，同一个后缀）
+/// —— 所以「按通道分工」这件事是**全序**的：一封信只可能被一边处理。
+/// 这是「一个判据一处来源」在投递侧的形态：不是两个循环各写一份过滤，
+/// 而是同一个谓词的两面。
+///
+/// ⚠️ 后缀拼接必须用 `Channel::LEGION_DOMAIN`，不写字面量 —— 跟 `who_has_mail`
+/// 同源。两边各自写字面量的话，哪天常量改了，两边会**同时**漏掉同一批地址。
+///
+/// ⚠️ 没有任何 adapter 的通道（比如今天的 `shiguan@qq.com`）也会被返回：
+/// 这**是有意的**。它会拿到 `Fatal` → `mark_failed` → 退避到上限 → `failed`，
+/// 在 `undelivered()` 里看得见。比永远躺在 `queued`、日志全绿好。
+pub fn who_has_outbound(db: &Db, at: &str) -> Result<Vec<Address>, DeliverError> {
+    if !crate::read::valid_rfc3339_utc(at) {
+        return Err(ReadError::BadSince(at.to_string()).into());
+    }
+    let at = at.to_string();
+    db.with(|c| Ok(who_has_outbound_conn(c, &at)))?
+        .map_err(DeliverError::from)
+}
+
+fn who_has_outbound_conn(c: &Connection, at: &str) -> Result<Vec<Address>, ReadError> {
+    let local_suffix = format!("%@{}", Channel::LEGION_DOMAIN);
+    let mut stmt = c.prepare(
+        "SELECT DISTINCT r.addr FROM mail_recipient r
+          WHERE r.state = 'queued'
+            AND r.addr NOT LIKE ?2
+            AND (r.next_try_at IS NULL OR r.next_try_at <= ?1)
+          ORDER BY r.addr ASC",
+    )?;
+    let iter = stmt.query_map(params![at, local_suffix], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for raw in iter {
+        // 同 `who_has_mail`：解析失败要报，不能跳过 —— 跳过就是静默丢失。
+        out.push(crate::read::parse_addr(&raw?)?);
+    }
+    Ok(out)
+}
+
 // ─────────────────────── ① 打包 ───────────────────────
 
 /// 挑出这个人当前该投的一批信，**不改任何一行**。
