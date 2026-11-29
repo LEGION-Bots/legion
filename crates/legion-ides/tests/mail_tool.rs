@@ -19,7 +19,7 @@ use ides_core::Tool;
 use legion_core::db::Db;
 use legion_mail::schema::migrate;
 
-use legion_ides::mail_tool::{LegionInboxTool, LegionSendMsgTool};
+use legion_ides::mail_tool::{LegionDeliveryStatusTool, LegionInboxTool, LegionSendMsgTool};
 use legion_ides::scope::LegionScope;
 
 /// 这个 test binary 专用的临时根。
@@ -1326,5 +1326,305 @@ async fn empty_room_counts_as_enrolled() {
         parse(&out)["recipients"],
         1,
         "闸只判目录在不在 —— 空目录也算在册（这是已知边界，不是 bug）: {out}"
+    );
+}
+
+// ═══════════════════ delivery_status（#1207） ═══════════════════
+
+fn delivery_tool(scope: &LegionScope) -> LegionDeliveryStatusTool {
+    LegionDeliveryStatusTool::from_scope(scope).expect("满配 scope 该装得上 delivery_status")
+}
+
+/// 把一封已落的信的 `created_at` 往前推 `secs_ago` 秒 —— 造「排了很久」的形状。
+///
+/// ⚠️ 只改**时间列**，不碰 `state` / `attempts` / `last_error` ——
+/// 那三列正是被测对象要看的东西，动了就等于自己画靶子。
+fn backdate(db: &Db, message_id: &str, secs_ago: i64) {
+    let ts = legion_mail::id::after(-secs_ago);
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_message SET created_at = ?1 WHERE id = ?2",
+            // ⚠️ 不用 `rusqlite::params!` —— 这个 test binary 不直接依赖 rusqlite，
+            //    数组已经实现了 `Params`，而且 `ts` 是我们自己生成的合法时刻。
+            [ts.as_str(), message_id],
+        )?;
+        Ok(())
+    })
+    .unwrap()
+}
+
+/// 发一封，返回 `message_id`。
+async fn send_get_id(scope: &LegionScope, to: &str, subject: &str) -> String {
+    let out = parse(
+        &call(
+            &send_tool(scope),
+            serde_json::json!({
+                "to": [to],
+                "subject": subject,
+                "expects_reply": false,
+                "body": "正文",
+            }),
+        )
+        .await,
+    );
+    out["message_id"]
+        .as_str()
+        .expect("send_msg 该回 message_id")
+        .to_string()
+}
+
+/// 走**生产路径**把排队给 `to` 的信标成失败（`max_attempts: 1` ⇒ 第一次就到顶）。
+fn fail_all(db: &Db, to: &str, err: &str) {
+    let addr = legion_mail::address::Address::parse(to).expect("合法地址");
+    let p = legion_mail::deliver::pack(db, &addr, &legion_mail::now(), 20).expect("挑信");
+    let policy = legion_mail::deliver::RetryPolicy {
+        max_attempts: 1,
+        ..Default::default()
+    };
+    legion_mail::deliver::mark_failed_at(db, &p, legion_mail::pump::now_secs(), err, &policy)
+        .expect("标失败");
+}
+
+/// **默认只看自己发的** —— 别人发的卡信不许混进我的结果。
+///
+/// 这条是「作用域」判据。写成全局查询它也「确实能找到卡住的信」，
+/// 但一个 agent 拿到的清单里混着别人的信，它会去关心不属于它的那几行。
+#[tokio::test]
+async fn delivery_status_defaults_to_my_own_mail() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let other = other_scope("ade", &db);
+
+    let mine = send_get_id(&me, "er@legion.local", "我发的卡住了").await;
+    backdate(&db, &mine, 3600);
+
+    let theirs = send_get_id(&other, "er@legion.local", "别人发的卡住了").await;
+    backdate(&db, &theirs, 3600);
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({})).await);
+    assert_eq!(out["scope"], "mine", "默认作用域该是 mine：{out}");
+    assert_eq!(
+        out["counts"]["total"], 1,
+        "默认只该看我发的（实际拿到：{out}）"
+    );
+    let rows = out["rows"].as_array().expect("rows 该是数组");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["subject"], "我发的卡住了");
+    // ⚠️ 钉住 `from_addr` 的形态假设：库里存的是 `key()`（local part 小写归一）。
+    //    工具层按同一个形态比才对得上；哪天 `post` 改成存原文，这条先红。
+    assert_eq!(
+        rows[0]["from"], "xiaoyue@legion.local",
+        "from_addr 应该是 key() 形态"
+    );
+}
+
+/// `all=true` 才看全邮局 —— 而且那时候两个人的都要在。
+#[tokio::test]
+async fn delivery_status_all_shows_everyone() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let other = other_scope("ade", &db);
+
+    let mine = send_get_id(&me, "er@legion.local", "我发的").await;
+    backdate(&db, &mine, 3600);
+    let theirs = send_get_id(&other, "er@legion.local", "别人发的").await;
+    backdate(&db, &theirs, 3600);
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({"all": true})).await);
+    assert_eq!(out["scope"], "all");
+    assert_eq!(out["counts"]["total"], 2, "all=true 该看到两个人的：{out}");
+    let subs: Vec<String> = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["subject"].as_str().unwrap().to_string())
+        .collect();
+    assert!(subs.contains(&"我发的".to_string()), "少了我的：{subs:?}");
+    assert!(
+        subs.contains(&"别人发的".to_string()),
+        "少了别人的：{subs:?}"
+    );
+}
+
+/// **我加的判据（小月 2026-11-29 揪出的盲区）**：`from_addr` 的比较必须走 `key()`
+/// （local part 小写归一），不是 `to_string()`（原样）。
+///
+/// # 为什么单独一条 —— 上一版的判据没有分辨力
+///
+/// 上一版只用 `scope("xiaoyue")` 造数据，那种情况下 `key() == to_string()`，
+/// **实现改成 `to_string()` 也照样绿**。小月核出来的：
+///
+/// ```text
+/// key()     = local_part.to_ascii_lowercase()@domain   （address.rs:233）
+/// Display   = local_part@domain                        （原样还原）
+/// ```
+///
+/// 两者只在 **local part 含大写** 时分叉。所以真实形状是
+/// 「**大小写不一致时静默漏一格**」，不是「永远漏」—— 我上一版说「永远命中 0 条」
+/// 是错的，这里更正。
+///
+/// 本测试用 `Xiaoyue` 当 agent id：`me.key()` 与库里 `from_addr`
+/// （`post` 写的是 `msg.from.key()`）一致，而 `me.to_string()` 带大写、不一致。
+/// ⇒ 实现若比 `to_string()`，这条红；比 `key()`，这条绿。
+#[tokio::test]
+async fn from_addr_matching_is_case_insensitive() {
+    // ── 前提自检：分叉必须真的存在 ──
+    //
+    // ⚠️ 没有这一段，这条测试**可能变成假测试**：哪年 `Address::parse` 开始
+    //    归一 local_part（或者 Display 改成小写），`key() == to_string()`，
+    //    于是「比 to_string() 也命中」——测试照样绿，而它守的东西已经没了。
+    //    前提错的时候该红，不该静默通过。
+    let probe = legion_mail::address::Address::parse("Xiaoyue@legion.local").expect("合法地址");
+    assert_eq!(
+        probe.key(),
+        "xiaoyue@legion.local",
+        "前提：key() 必须把 local part 归一成小写"
+    );
+    assert_eq!(
+        probe.to_string(),
+        "Xiaoyue@legion.local",
+        "前提：Display 必须原样保留大写"
+    );
+    assert_ne!(
+        probe.key(),
+        probe.to_string(),
+        "前提：含大写时 key() 与 to_string() 必须分叉 —— \
+         否则这条测试测不出任何东西"
+    );
+
+    // ── 造一行：发信人身份全小写（在册），库里 from_addr 就是小写 ──
+    let sender = scope("xiaoyue");
+    let db = db_of(&sender);
+    let id = send_get_id(&sender, "er@legion.local", "大小写要能对上").await;
+    backdate(&db, &id, 3600);
+
+    // 库里真的是小写形态（钉住 `post` 写 `key()` 这个假设）
+    let stored_from: String = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT from_addr FROM mail_message WHERE id = ?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(stored_from, "xiaoyue@legion.local", "库里该存 key() 形态");
+
+    // ── 同一个库、**local part 带大写** 的身份来查 ──
+    let cased = other_scope("Xiaoyue", &db);
+    let tool = LegionDeliveryStatusTool::from_scope(&cased)
+        .expect("带大写的 agent id 也该装得上（address.rs 允许大写）");
+
+    let out = parse(&call(&tool, serde_json::json!({})).await);
+    assert_eq!(
+        out["counts"]["total"], 1,
+        "`me.key()` 是小写、库里也是小写 ⇒ 必须命中。\
+         拿到 0 说明实现比的是 `to_string()`（带大写）：{out}"
+    );
+    assert_eq!(out["rows"][0]["subject"], "大小写要能对上");
+}
+
+/// 两类**分开计数、分开可读** —— 不许合成一句「有 N 封没投出去」。
+#[tokio::test]
+async fn delivery_status_separates_the_two_pains() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    // ① failed
+    let f = send_get_id(&me, "ade@legion.local", "失败的那封").await;
+    fail_all(&db, "ade@legion.local", "no such user");
+
+    // ② stuck（从来没人碰过：attempts=0 / last_error=NULL）
+    let s = send_get_id(&me, "er@legion.local", "没人碰过的那封").await;
+    backdate(&db, &s, 3600);
+    let _ = f;
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({})).await);
+    assert_eq!(out["counts"]["failed"], 1, "失败数不对：{out}");
+    assert_eq!(out["counts"]["stuck"], 1, "卡住数不对：{out}");
+    assert_eq!(out["counts"]["total"], 2);
+
+    let rows = out["rows"].as_array().unwrap();
+    let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"failed"), "少了 failed：{kinds:?}");
+    assert!(kinds.contains(&"stuck"), "少了 stuck：{kinds:?}");
+
+    let stuck_row = rows.iter().find(|r| r["kind"] == "stuck").unwrap();
+    assert_eq!(stuck_row["attempts"], 0);
+    assert!(
+        stuck_row["last_error"].is_null(),
+        "它没失败过 —— last_error 该是 null，而不是空串或一句假话"
+    );
+    // 那句人话里两类都要提到，且不能混成一句
+    let msg = out["message"].as_str().unwrap();
+    assert!(msg.contains("投递失败"), "message 该点明 failed：{msg}");
+    assert!(msg.contains("卡在排队"), "message 该点明 stuck：{msg}");
+}
+
+/// **「没有异常」必须说成「查了、真的没有」**，不是返回个空数组让调用方自己猜。
+///
+/// 这条钉的是「看见 0 和没看见长得一样」—— 一个空的 `rows` 既可能是
+/// 「全送到了」也可能是「查询坏了」。工具层必须把这句话说出来。
+#[tokio::test]
+async fn delivery_status_clean_answer_says_it_was_checked() {
+    let me = scope("xiaoyue");
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({})).await);
+
+    assert_eq!(out["counts"]["total"], 0);
+    let msg = out["message"].as_str().expect("必须有一句人话");
+    assert!(
+        msg.contains("查了") && msg.contains("真的没有"),
+        "「没有」和「没查成」必须分开 —— 现在的 message 是：{msg}"
+    );
+}
+
+/// 负阈值被拒 —— 否则 `age >= 0 恒 > -1` 会让「有没有卡住的」变成恒真。
+#[tokio::test]
+async fn delivery_status_rejects_negative_threshold() {
+    let me = scope("xiaoyue");
+    let err = delivery_tool(&me)
+        .call(&serde_json::json!({"stuck_secs": -1}).to_string())
+        .await
+        .expect_err("负阈值该报错，不该静默夹到 0");
+    assert!(
+        err.to_string().contains("不能是负数"),
+        "报错文案该说清楚为什么：{err}"
+    );
+}
+
+/// 行数被 limit 截断时，**必须明说还剩多少** —— 不许让人以为看到的就是全部。
+#[tokio::test]
+async fn delivery_status_says_how_many_rows_were_hidden() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    for i in 0..4 {
+        let id = send_get_id(&me, "er@legion.local", &format!("第 {i} 封")).await;
+        backdate(&db, &id, 3600);
+    }
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({"limit": 2})).await);
+    assert_eq!(out["counts"]["total"], 4, "总数该是 4：{out}");
+    assert_eq!(out["shown"], 2);
+    assert_eq!(out["hidden"], 2);
+    let msg = out["message"].as_str().unwrap();
+    assert!(
+        msg.contains("2 行没列出来"),
+        "被截断时必须明说，否则「看到 2 行」会被读成「只有 2 封」：{msg}"
+    );
+}
+
+/// 负向：已送达的信**永远不出现**（哪怕很老）。
+#[tokio::test]
+async fn delivery_status_never_lists_delivered_mail() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let id = send_get_id(&me, "er@legion.local", "已经送到了").await;
+    backdate(&db, &id, 86_400); // 一天前落的，但已送达
+    deliver_all(&db, "er@legion.local");
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({})).await);
+    assert_eq!(
+        out["counts"]["total"], 0,
+        "已送达的不许出现 —— 它不是「列出所有收件人」：{out}"
     );
 }

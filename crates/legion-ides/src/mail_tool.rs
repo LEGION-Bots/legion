@@ -31,7 +31,10 @@ use legion_mail::outbound::OutboundPolicy;
 use legion_mail::post::{
     post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient, PostOrigin,
 };
-use legion_mail::read::{inbox, queued_count, InboxQuery, Mine, VisibleAttachment, VisibleMessage};
+use legion_mail::read::{
+    inbox, queued_count, undelivered, InboxQuery, Mine, UndeliveredKind, VisibleAttachment,
+    VisibleMessage,
+};
 
 use crate::scope::LegionScope;
 use crate::tools::platform_spec;
@@ -684,5 +687,198 @@ impl Tool for LegionInboxTool {
             "messages": rendered,
         })
         .to_string())
+    }
+}
+
+// ═══════════════════ delivery_status（#1207） ═══════════════════
+
+/// `delivery_status` 的执行体 —— 「**我发出去的信**，哪些还没送到」。
+///
+/// # 三个传呼工具的时间视角
+///
+/// | 工具 | 回答的时刻 | 问的是 |
+/// |---|---|---|
+/// | `send_msg` | 现在 | 「我把它放进邮局了」 |
+/// | `inbox` | 现在 | 「哪些信已经到我手上了」 |
+/// | `delivery_status` | **过去 → 现在** | 「我放进去的那些，到底送到了没」 |
+///
+/// # ⚠️ 它不修任何东西
+///
+/// 只读：不重投、不碰 `attempts`、不清 `last_error`。
+/// 「failed 的那封要不要重发」和「stuck 的那条腿怎么接」都是人的判断，
+/// 不是一次查询该顺手做的事。
+///
+/// # ⚠️ 默认只看自己发的
+///
+/// 一个 agent 关心的是「我发出去的信送到没」，不是「整个邮局卡了几封」。
+/// 后者是排障视角，用 `all=true` 显式要。
+pub struct LegionDeliveryStatusTool {
+    db: std::sync::Arc<Db>,
+    me: Address,
+}
+
+impl LegionDeliveryStatusTool {
+    pub fn from_scope(scope: &LegionScope) -> Option<Self> {
+        let target = scope.audit_target()?;
+        let agent_id = scope.agent_id()?;
+        let me = self_address(agent_id).ok()?;
+        Some(Self {
+            db: target.db().clone(),
+            me,
+        })
+    }
+}
+
+/// 一次最多列几行（封顶）。跟 `inbox` 同一个理由：
+/// 一次拉一万行会把 turn 上下文直接撑爆，而那在调用点看着就是一次成功调用。
+const MAX_DELIVERY_ROWS: usize = 200;
+const DEFAULT_DELIVERY_ROWS: usize = 50;
+
+#[async_trait]
+impl Tool for LegionDeliveryStatusTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("delivery_status")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args = parse_args(arguments)?;
+
+        let stuck_secs = args
+            .get("stuck_secs")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(180);
+        // ⚠️ 负阈值会让**所有** queued 行都算 stuck（age >= 0 恒 > -1）——
+        //    那不是「更严格」，是把「有没有卡住的」这个判断变成恒真。
+        //    拒绝，不静默夹到 0：夹了之后调用方会以为自己传的是一个有效阈值。
+        if stuck_secs < 0 {
+            anyhow::bail!(
+                "stuck_secs 不能是负数（收到 {stuck_secs}）—— 负阈值会让所有排队中的信都算卡住，\
+                 让「有没有卡住的」变成恒真"
+            );
+        }
+        let all = args.get("all").and_then(|x| x.as_bool()).unwrap_or(false);
+        let limit = args
+            .get("limit")
+            .and_then(|x| x.as_u64())
+            .map(|n| (n as usize).clamp(1, MAX_DELIVERY_ROWS))
+            .unwrap_or(DEFAULT_DELIVERY_ROWS);
+
+        // ⚠️ `at` 由**这里**取，不由 agent 传 —— agent 不知道现在几点，
+        //    让它编一个「现在」只会得到一次静默的错判。
+        //    时钟可注入的那一半在库层（`undelivered(db, at, …)`，给测试用）。
+        let at = legion_mail::now();
+        let db = self.db.clone();
+        let at_for_query = at.clone();
+        let rows = tokio::task::spawn_blocking(move || undelivered(&db, &at_for_query, stuck_secs))
+            .await
+            .context("查投递状态的任务崩了")??;
+
+        // ── 默认只看自己发的 ──
+        // ⚠️ 比的是 `key()`（local part 小写归一）—— 库里 `from_addr` 存的
+        //    就是这个形态（`post` 写的是 `msg.from.key()`）。
+        //    拿 `to_string()` 比会永远命中 0 条，而「0 条」和「没有异常」长得一样。
+        let my_key = self.me.key();
+        let rows: Vec<_> = if all {
+            rows
+        } else {
+            rows.into_iter().filter(|r| r.from_addr == my_key).collect()
+        };
+
+        let failed = rows
+            .iter()
+            .filter(|r| r.kind == UndeliveredKind::Failed)
+            .count();
+        let stuck = rows
+            .iter()
+            .filter(|r| r.kind == UndeliveredKind::Stuck)
+            .count();
+        let total = rows.len();
+        let shown: Vec<_> = rows.iter().take(limit).collect();
+        let hidden = total.saturating_sub(shown.len());
+
+        let rendered: Vec<_> = shown
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "kind": r.kind.as_str(),
+                    "addr": r.addr,
+                    "from": r.from_addr,
+                    "subject": r.subject,
+                    "state": r.state,
+                    "attempts": r.attempts,
+                    "last_error": r.last_error,
+                    "age_secs": r.age_secs,
+                    // 人读得懂的年龄，省得调用方自己除
+                    "age_human": human_age(r.age_secs),
+                })
+            })
+            .collect();
+
+        // ⭐ 「没有」和「没查成」必须分开。
+        //    查不成的话上面已经 `?` 出去了 —— 走到这里一定是「真查过」。
+        let scope = if all { "全邮局" } else { "你发出的" };
+        let message = if total == 0 {
+            format!(
+                "{scope}信里**没有投递异常的**。\n\
+                 ⚠️ 这是「查了、真的没有」—— 查询失败会报错，不会返回这个空结果。"
+            )
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            if failed > 0 {
+                parts.push(format!(
+                    "**{failed} 封投递失败**（看 `last_error` 说为什么）"
+                ));
+            }
+            if stuck > 0 {
+                parts.push(format!(
+                    "**{stuck} 封卡在排队**（`attempts` 可能是 0、`last_error` 可能是空 —— \
+                     那是「从来没人碰过它」，不是「重试失败」）"
+                ));
+            }
+            let mut m = format!("{scope}信里：{}。", parts.join("；"));
+            if hidden > 0 {
+                m.push_str(&format!(
+                    "\n⚠️ 另有 {hidden} 行没列出来（limit={limit}）—— 不是说没有。"
+                ));
+            }
+            m
+        };
+
+        Ok(serde_json::json!({
+            "item": null,
+            "status": { "available": true },
+            "changed": [],
+            "message": message,
+            "at": at,
+            "stuck_secs": stuck_secs,
+            "scope": if all { "all" } else { "mine" },
+            "counts": { "failed": failed, "stuck": stuck, "total": total },
+            "shown": shown.len(),
+            "hidden": hidden,
+            "rows": rendered,
+        })
+        .to_string())
+    }
+}
+
+/// 秒数 → 一句人话（`3h 20m` / `2d 4h` / `45s`）。
+///
+/// ⚠️ 只给「多久以前」，不给「哪一刻」—— 后者要时区，而这里只要量级。
+fn human_age(secs: i64) -> String {
+    if secs < 0 {
+        // `at` 早于落库时刻（测试会造）—— 如实说，不夹成 0
+        return format!("{secs}s（参照时刻早于落信）");
+    }
+    let d = secs / 86_400;
+    let h = (secs % 86_400) / 3600;
+    let m = (secs % 3600) / 60;
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m {}s", secs % 60)
+    } else {
+        format!("{secs}s")
     }
 }

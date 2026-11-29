@@ -268,6 +268,44 @@ impl PlatformToolset {
                 ui_resource: None,
                 visibility: None,
             },
+            ToolDescriptor {
+                icons: vec![],
+                name: "delivery_status".to_string(),
+                description: Some(
+                    // ⚠️ desc 只回答「该不该用我」，上限 200 字 / 首行 100 字
+                    //    （`toolset_desc_rules.rs::descriptions_follow_the_rules`）。
+                    //    参数形状 / 默认值归 `input_schema`，返回值字段说明归 toolresult。
+                    //    第一版 298 字被打回：我把参数和返回都塞进来了。
+                    "查「我发出去的信，哪些还没送到」—— 只读，不改任何一行、不重试。\n\
+                     ⚠️ 两种病分开说：`failed` = 投过被拒（看 `last_error`）；\
+                     `stuck` = 排太久了，`attempts` 可能 0、`last_error` 可能空 —— \
+                     那是从没被碰过，不是重试失败。合成一句会藏掉后者。\n\
+                     ⚠️ 默认只看你自己发的。返回「没有投递异常」= 查过、真没有。"
+                        .to_string(),
+                ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "stuck_secs": {
+                            "type": "integer",
+                            "default": 180,
+                            "description": "排队多久算「卡住了」（秒）。默认 180。只作用于 queued，不作用于 failed。"
+                        },
+                        "all": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "true = 看全邮局的未投递（包含别人发的）。默认 false = 只看自己发的。"
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 50,
+                            "description": "最多列几行（封顶 200）。超出的会明说还剩多少行没列。"
+                        }
+                    }
+                })),
+                ui_resource: None,
+                visibility: None,
+            },
         ];
 
         // ⭐⭐ todo 这一组（8 个）住在 `todo_tools.rs` ——
