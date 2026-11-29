@@ -10,6 +10,8 @@
 //! | `non_blocking` 的 channel 缓冲，强杀就丢 | **同步直写**，用户态零缓冲 |
 //! | 日志分散，前后端时间轴对不上 | **单一写入者**（Rust），`ts` 统一由 Rust 打点 |
 //! | 崩溃后不知道上次是怎么死的 | **session 哨兵**：有 start 无 end ⇒ 上次异常退出 |
+//! | 崩场日志**写不进去就没有了**（Windows 发布版没有 stderr ⇒ 静默） | **两级落点**：主目录失败退到 `%TEMP%/legion-crash`，并把失败原因写进那条记录 |
+//! | 只记「崩了」，不知道崩在哪一行 | panic hook **强制采 backtrace**（不看 `RUST_BACKTRACE` —— 用户机器上那变量不存在）|
 //!
 //! ## ⭐ 核心判据（2026-10-19 实测，见 issue #6）
 //!
@@ -224,6 +226,23 @@ impl LogRecord {
 pub struct LogConfig {
     /// 日志目录（`~/.legion/logs`，**不进 OneDrive**）
     pub dir: PathBuf,
+    /// ⭐ **crash 日志的第二落点**（默认 `%TEMP%/legion-crash`）。
+    ///
+    /// ## 为什么必须有（2026-11-29）
+    ///
+    /// 主目录写失败，在 macOS 上只是「少一个文件」—— stderr 还在，人还看得见。
+    /// Windows 发布版不一样：`windows_subsystem = "windows"`（没有 stderr）、
+    /// panic hook 又只能吞掉错误 ⇒ 目录不可写 / 杀软拦 / 家目录解析错时
+    /// **百分之百静默**：没文件、没输出、没线索。那正是「Windows 那边 crash 日志丢了」。
+    ///
+    /// ## 为什么是临时目录
+    ///
+    /// 主目录失败通常是**它自己或它的父目录**不可写；同一个父目录下的兄弟目录
+    /// （`logs-fallback` 之类）会一起失败。临时目录是唯一「另一个所有者 / 另一套 ACL」的地方。
+    ///
+    /// ⚠️ 代价说清：`%TEMP%` 会被系统 / 清理工具回收 ⇒ 它是**救急落点，不是正常落点**。
+    /// ⚠️ 可配不是为了给人配，是为了测试能有一个干净的兜底目录（见 `tests::cfg`）。
+    pub fallback_dir: PathBuf,
     /// 低于这个级别不写
     pub level: LogLevel,
     /// 单文件上限（超了就切下一个序号）
@@ -237,10 +256,11 @@ pub struct LogConfig {
 }
 
 impl LogConfig {
-    /// 默认值（10MB / 7 天 / 30 天 / 50MB）。
+    /// 默认值（10MB / 7 天 / 30 天 / 50MB / `%TEMP%/legion-crash`）。
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
+            fallback_dir: crash_fallback_dir(),
             level: LogLevel::resolve(),
             max_file_bytes: 10 * 1024 * 1024,
             keep_days: 7,
@@ -264,6 +284,14 @@ fn legion_file_name(day: &str, seq: u32) -> String {
     }
 }
 
+/// 兜底的 crash 目录（`%TEMP%/legion-crash`）—— 见 [`LogConfig::fallback_dir`]。
+///
+/// ⚠️ 目录名带 `legion-` 前缀：临时目录是公共的，出问题时得一眼看出「这是我们的文件」；
+/// 清理也只动这个目录里的 `crash-*.jsonl`（`date_of` 认不出来的一律不碰）。
+pub fn crash_fallback_dir() -> PathBuf {
+    std::env::temp_dir().join("legion-crash")
+}
+
 /// `crash-2026-10-19T11-30-00.jsonl`（`:` 换成 `-`，Windows 文件名不允许冒号）
 pub fn crash_file_name(ts: &str) -> String {
     // clippy::collapsible_str_replace —— 一次 replace 传字符集合，少一次中间 String 分配
@@ -285,6 +313,66 @@ fn date_of(file_name: &str) -> Option<String> {
         return Some(rest.split('T').next()?.to_string());
     }
     None
+}
+
+// ─────────────────────── panic 现场 ────────────────────────────
+
+/// crash 记录里最多留多少行 backtrace。
+///
+/// ⚠️ 栈是**从内往外**排的：前几帧永远是 `std::backtrace` 自己的框架、
+/// 真正有用的是中段（我们的代码）⇒ **截尾不截头**，宁可丢最外层的 runtime 起始帧。
+pub const CRASH_BACKTRACE_MAX_LINES: usize = 100;
+
+/// 采一份 backtrace —— **强制采集**，不看 `RUST_BACKTRACE`。
+///
+/// ## 为什么必须 `force_capture`（2026-11-29）
+///
+/// `Backtrace::capture()` 尊重 `RUST_BACKTRACE`：用户机器上那个变量**不存在**
+/// ⇒ 它返回 `disabled`，一条帧都没有。而「用户机器上崩了」正是唯一需要它的场景 ——
+/// 让它依赖一个没人会设的环境变量，等于这个字段永远为空。
+///
+/// ## 发布版会掉符号（本函数在那种情况下**主动声明**，不冒充有栈）
+///
+/// `[profile.release] strip = true` ⇒ 符号表被剥掉。实测（同一份源码 `rustc -O -C strip=…`
+/// 三次编译，2026-11-29）：
+///
+/// | strip | 帧名 | 帧数 |
+/// |---|---|---|
+/// | `none` | 正常（含内联帧） | 24 |
+/// | `debuginfo` | 正常（**无**内联帧） | 13 |
+/// | `symbols`（= 我们的 release） | **12 / 13 是 `__mh_execute_header`** | 13 |
+///
+/// ⇒ 这里先数一下未解析帧，把「这份栈没用」写在**第一行**。
+///
+/// ⚠️ 以上是 `-O` 构建的结论：**dev 构建（无优化）能出 `函数名 + 文件:行`**，
+/// 实测探针里能看到 `crash_probe::deep at ...:8:9`。
+pub fn capture_backtrace() -> String {
+    let text = std::backtrace::Backtrace::force_capture().to_string();
+    if text.trim().is_empty() {
+        return "<unavailable>".to_string();
+    }
+
+    let unresolved = text
+        .lines()
+        .filter(|l| l.trim_end().ends_with("__mh_execute_header"))
+        .count();
+
+    let mut out = String::new();
+    if unresolved > 0 {
+        out.push_str(&format!(
+            "⚠️ {unresolved} 帧无符号（release 剥了符号表，只剩地址）—— \
+             要能读请用 dev 包，或重新考虑 `[profile.release] strip`\n"
+        ));
+    }
+    for (i, line) in text.lines().enumerate() {
+        if i >= CRASH_BACKTRACE_MAX_LINES {
+            out.push_str("... <截断，要完整栈调大 CRASH_BACKTRACE_MAX_LINES>\n");
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 // ───────────────────────── 写入器 ─────────────────────────
@@ -381,18 +469,40 @@ impl LogWriter {
     /// 写一条 **crash 日志**（独立文件名 + 独立 TTL，不吃普通轮转）。
     ///
     /// 用在 panic hook / 前端致命的错误现场 —— 那条记录值得单独留 30 天。
-    pub fn write_crash(&self, mut record: LogRecord) -> std::io::Result<()> {
+    ///
+    /// ## 两级落点（2026-11-29）：**写不进去不是结束**
+    ///
+    /// ① `cfg.dir` → ② `cfg.fallback_dir`（临时目录）。
+    /// 主目录失败时把原因写进那条记录（`legionCrashWriteError` +
+    /// `legionCrashPrimaryDir`）再退到兜底目录 ⇒ 「为什么这份在 temp 里」当场可答。
+    ///
+    /// 返回的 `PathBuf` 是**实际**落盘的路径，不是「我们以为它会去的那个」。
+    /// 两级都失败才返回 `Err`，且错误里带两边的原因。
+    pub fn write_crash(&self, record: LogRecord) -> std::io::Result<PathBuf> {
         let now = now_iso8601();
-        record.ts = now.clone();
-        let mut line = serde_json::to_string(&record)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        line.push('\n');
-
-        std::fs::create_dir_all(&self.cfg.dir)?;
-        let path = self.cfg.dir.join(crash_file_name(&now));
-        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-        f.write_all(line.as_bytes())?;
-        Ok(())
+        match write_crash_into(&self.cfg.dir, &record, &now) {
+            Ok(path) => Ok(path),
+            Err(primary) => {
+                let mut rec = record;
+                rec.fields = Some(merge_fields(
+                    rec.fields.take(),
+                    serde_json::json!({
+                        "legionCrashWriteError": primary.to_string(),
+                        "legionCrashPrimaryDir": self.cfg.dir.to_string_lossy(),
+                    }),
+                ));
+                write_crash_into(&self.cfg.fallback_dir, &rec, &now).map_err(|secondary| {
+                    std::io::Error::new(
+                        secondary.kind(),
+                        format!(
+                            "crash 日志无路可写：{} 失败（{primary}），兜底 {} 也失败（{secondary}）",
+                            self.cfg.dir.display(),
+                            self.cfg.fallback_dir.display(),
+                        ),
+                    )
+                })
+            }
+        }
     }
 
     /// ⭐ **启动时清理**（桌面没有 cron，这是唯一自然的时机）。
@@ -406,8 +516,40 @@ impl LogWriter {
 }
 
 /// 清理实现 —— 拆成自由函数，好单测（不需要先构造 writer）。
+///
+/// ⚠️ **两个目录各清各的**（主目录 + 兜底目录，2026-11-29）：兜底目录里的
+/// crash 文件也是我们写的，不扫它就成了「临时目录里慢慢攒垃圾，谁也不知道」。
+/// 各目录**各自算**自己的总量上限（不合并计数）—— 两个目录的预算本来就该分开。
 pub fn cleanup_dir(cfg: &LogConfig) -> std::io::Result<usize> {
-    let entries = match std::fs::read_dir(&cfg.dir) {
+    // ⚠️ 两个目录都要**尝试**：主目录读不了（权限/被文件挡住）时直接 `?` 返回，
+    //    会连兜底目录一起放弃 —— 那就成了「静默不清理」。
+    //    所以这里两边都跑，成功的先算上，错误最后合并报。
+    let mut removed = 0usize;
+    let mut errs: Vec<String> = Vec::new();
+    let mut dirs: Vec<&std::path::Path> = vec![&cfg.dir];
+    // 同一个目录别清两遍
+    if cfg.fallback_dir != cfg.dir {
+        dirs.push(&cfg.fallback_dir);
+    }
+    for dir in dirs {
+        match cleanup_one(dir, cfg) {
+            Ok(n) => removed += n,
+            Err(e) => errs.push(format!("{}（{e}）", dir.display())),
+        }
+    }
+    if errs.is_empty() {
+        Ok(removed)
+    } else {
+        Err(std::io::Error::other(format!(
+            "日志清理失败：{}",
+            errs.join("；")
+        )))
+    }
+}
+
+/// 清一个目录：三步 ① 普通日志超 TTL 删 ② crash 超自己的 TTL 删 ③ 总量超硬上限，删最旧。
+fn cleanup_one(dir: &Path, cfg: &LogConfig) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e),
@@ -465,6 +607,48 @@ pub fn cleanup_dir(cfg: &LogConfig) -> std::io::Result<usize> {
     }
 
     Ok(removed)
+}
+
+/// 往指定目录写一份 crash 记录，返回**实际**路径。
+///
+/// ⚠️ 这里不吞错：`write_crash` 靠 `Err` 判断要不要退到兜底目录。
+fn write_crash_into(dir: &Path, record: &LogRecord, now: &str) -> std::io::Result<PathBuf> {
+    let mut rec = record.clone();
+    rec.ts = now.to_string();
+    let mut line = serde_json::to_string(&rec)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(crash_file_name(now));
+    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    f.write_all(line.as_bytes())?;
+    Ok(path)
+}
+
+/// 把 `extra` 合进已有 fields（不丢原本的东西）。
+///
+/// ⚠️ 已有 fields **不是对象**时（前端可能塞字符串 / 数组）不能直接盖掉 ——
+/// 包成 `originalFields` 一起留着。丢报错信息比没有字段更坏。
+fn merge_fields(
+    existing: Option<serde_json::Value>,
+    extra: serde_json::Value,
+) -> serde_json::Value {
+    let mut out = match existing {
+        Some(serde_json::Value::Object(m)) => m,
+        Some(other) => {
+            let mut m = serde_json::Map::new();
+            m.insert("originalFields".to_string(), other);
+            m
+        }
+        None => serde_json::Map::new(),
+    };
+    if let serde_json::Value::Object(e) = extra {
+        for (k, v) in e {
+            out.insert(k, v);
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 // ───────────────────────── session 哨兵 ─────────────────────────
@@ -674,6 +858,9 @@ mod tests {
     fn cfg(dir: &Path) -> LogConfig {
         LogConfig {
             dir: dir.to_path_buf(),
+            // ⚠️ 兜底目录**必须**指进临时目录树里：默认值是真实的 `%TEMP%/legion-crash`，
+            //    测试往里写（或调 cleanup）就是污染真机数据 —— 而 cleanup 会真的删文件。
+            fallback_dir: dir.join("fallback"),
             level: LogLevel::Trace,
             max_file_bytes: 1024,
             keep_days: 7,
@@ -831,6 +1018,254 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 1);
         assert!(names[0].starts_with(CRASH_PREFIX), "got {:?}", names);
+    }
+
+    // ─────────── 兜底落点（2026-11-29）───────────
+
+    /// ⭐⭐⭐ **主目录写不进去时，crash 日志必须退到兜底目录。**
+    ///
+    /// ## 为什么这条最要紧
+    ///
+    /// Windows 发布版没有 stderr（`windows_subsystem = "windows"`），而 hook 里写失败
+    /// 只能吞掉 ⇒ 崩场**百分之百消失**。「Windows 那边 crash 日志丢了」的候选解释里，
+    /// 这条最难从现场反推：少一个文件，看不出是「没崩」「崩了但没机会写」还是
+    /// 「写了但写不进去」。
+    /// 读一个 crash 文件里的**所有**记录。
+    ///
+    /// ⚠️ 不能直接把整个文件当一个 JSON 解：文件名是**毫秒**精度，
+    /// 同一毫秒内的两次 panic 会 append 进**同一个文件**（这正是本函数存在的原因 ——
+    /// 第一版测试就是这么挂的：读到两行、`from_str` 整文件直接报错）。
+    fn read_crash_records(path: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// 只取 `msg` 对得上的那条（同毫秒多条时用来定位）。
+    fn read_crash_by_msg(path: &Path, msg: &str) -> serde_json::Value {
+        read_crash_records(path)
+            .into_iter()
+            .find(|v| v["msg"] == msg)
+            .unwrap_or_else(|| panic!("文件 {path:?} 里没有 msg={msg} 的记录"))
+    }
+
+    #[test]
+    fn crash_log_falls_back_when_primary_dir_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 让主目录「建不出来」：路径上挡一个**同名文件** ⇒ `create_dir_all` 报错。
+        //
+        // ⚠️ 不用 chmod 000：Windows 上它不生效（也不是管理员就全通），
+        //    那种测试会**静默地变成「其实什么都没验」** —— 绿得毫无意义。
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, "i am a file, not a dir").unwrap();
+
+        let mut c = cfg(&blocked);
+        c.fallback_dir = tmp.path().join("fallback");
+        let w = LogWriter::new(c);
+
+        let path = w
+            .write_crash(LogRecord::new(LogSource::Rust, LogLevel::Error, "panic!"))
+            .expect("主目录失败不该让崩场整个丢掉");
+
+        let fb = tmp.path().join("fallback");
+        assert!(path.starts_with(&fb), "必须落在兜底目录，实际 {path:?}");
+
+        let recs = read_crash_records(&path);
+        assert_eq!(recs.len(), 1, "一次 panic 只该一条记录");
+        let v = &recs[0];
+        assert_eq!(v["msg"], "panic!");
+        assert!(
+            v["fields"]["legionCrashWriteError"].is_string(),
+            "必须记下主目录为什么失败（否则「为什么这份在 temp 里」永远查不出来）：{v}"
+        );
+        assert_eq!(
+            v["fields"]["legionCrashPrimaryDir"],
+            blocked.to_string_lossy().as_ref(),
+            "得知道它本来想写去哪"
+        );
+    }
+
+    /// 退到兜底目录时，**原本的 fields 一个不能丢**。
+    ///
+    /// ⚠️ `merge_fields` 里那段「原 fields 不是对象就包成 originalFields」
+    /// 看着多余 —— 正好用这条钉死：宁可多一层，不能盖掉崩场自带的信息。
+    #[test]
+    fn fallback_record_keeps_original_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, "file").unwrap();
+        let mut c = cfg(&blocked);
+        c.fallback_dir = tmp.path().join("fallback");
+        let w = LogWriter::new(c);
+
+        // ① 对象型 fields
+        let p1 = w
+            .write_crash(
+                LogRecord::new(LogSource::Rust, LogLevel::Error, "obj")
+                    .with_fields(serde_json::json!({"thread": "tokio-1"})),
+            )
+            .unwrap();
+        let v1 = read_crash_by_msg(&p1, "obj");
+        assert_eq!(v1["fields"]["thread"], "tokio-1", "原字段丢了：{v1}");
+        assert!(v1["fields"]["legionCrashWriteError"].is_string());
+
+        // ② 非对象型 fields（前端可能传字符串）也不能丢
+        let p2 = w
+            .write_crash(
+                LogRecord::new(LogSource::Rust, LogLevel::Error, "str")
+                    .with_fields(serde_json::json!("原始字符串")),
+            )
+            .unwrap();
+        let v2 = read_crash_by_msg(&p2, "str");
+        assert_eq!(v2["fields"]["originalFields"], "原始字符串");
+        assert!(v2["fields"]["legionCrashWriteError"].is_string());
+    }
+
+    /// 同一毫秒内两次崩溃 —— 文件名一样，**两条都得在**（append，不覆盖）。
+    ///
+    /// ⚠️ 这条是写上面那个 helper 时发现的真形状：文件名只到毫秒，
+    /// 「一次 panic 一个文件」只在跨毫秒时成立。
+    #[test]
+    fn same_millisecond_crashes_append_to_one_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = LogWriter::new(cfg(tmp.path()));
+
+        let mut paths = std::collections::HashSet::new();
+        for i in 0..3 {
+            let p = w
+                .write_crash(LogRecord::new(
+                    LogSource::Rust,
+                    LogLevel::Error,
+                    format!("p{i}"),
+                ))
+                .unwrap();
+            paths.insert(p);
+        }
+
+        let total: usize = paths.iter().map(|p| read_crash_records(p).len()).sum();
+        assert_eq!(total, 3, "三条记录必须都在（文件数 {}）", paths.len());
+    }
+
+    /// 两级都写不进去 —— 必须报错，且**两边的路径与原因都在错误里**。
+    ///
+    /// 静默返回 `Ok` 就是最坏的那种失败：调用方以为留住了现场。
+    #[test]
+    fn crash_log_reports_both_sinks_when_none_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("blocked");
+        let also_blocked = tmp.path().join("also-blocked");
+        std::fs::write(&blocked, "file").unwrap();
+        std::fs::write(&also_blocked, "file").unwrap();
+
+        let mut c = cfg(&blocked);
+        c.fallback_dir = also_blocked.clone();
+        let w = LogWriter::new(c);
+
+        let err = w
+            .write_crash(LogRecord::new(LogSource::Rust, LogLevel::Error, "panic!"))
+            .expect_err("两级都失败必须报错，不能静默")
+            .to_string();
+        let b = blocked.to_string_lossy().to_string();
+        let ab = also_blocked.to_string_lossy().to_string();
+        assert!(err.contains(&b), "错误里要有主目录：{err}");
+        assert!(err.contains(&ab), "错误里也要有兜底目录：{err}");
+    }
+
+    /// 兜底目录里的 crash 日志也要按 TTL 清 —— 否则「退到 temp」= 慢慢攒垃圾。
+    #[test]
+    fn cleanup_expires_crash_logs_in_fallback_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 主目录不存在（= 启动时目录还没建）也不能让清理失败
+        let mut c = cfg(&tmp.path().join("main"));
+        let fb = tmp.path().join("fallback");
+        c.fallback_dir = fb.clone();
+        std::fs::create_dir_all(&fb).unwrap();
+
+        // ⚠️ 相对 `today` 往前推，**不写死日期**（写死日期是定时炸弹，见上面那条测试）
+        let today = today_from_iso(&now_iso8601());
+        let days = parse_date(&today).expect("today 必须能解析") - 40;
+        let (y, m, d) = civil_from_days(days);
+        let old = format!("{y:04}-{m:02}-{d:02}");
+        let expired = fb.join(format!("crash-{old}T10-00-00.jsonl"));
+        std::fs::write(&expired, "{}").unwrap();
+        // 临时目录是公共的 —— 别人的文件绝不能碰
+        let stranger = fb.join("not-ours.txt");
+        std::fs::write(&stranger, "keep me").unwrap();
+
+        cleanup_dir(&c).unwrap();
+
+        assert!(
+            !expired.exists(),
+            "兜底目录里过期的 crash（40 天 > 30）要清"
+        );
+        assert!(stranger.exists(), "不是我们的文件绝不能碰");
+    }
+
+    /// 主目录**读不了**时，兜底目录仍然要被清 —— 不能因为主目录报错就两边都不管。
+    ///
+    /// ⚠️ 失败构造用「同名文件挡目录」而不是 `chmod 000`：后者在 Windows 上不生效，
+    /// 那种测试会静默变成「什么都没验」。
+    #[test]
+    fn cleanup_still_cleans_fallback_when_primary_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, "file").unwrap(); // 主目录是个文件 ⇒ read_dir 报错
+        let fb = tmp.path().join("fallback");
+        std::fs::create_dir_all(&fb).unwrap();
+        let mut c = cfg(&blocked);
+        c.fallback_dir = fb.clone();
+
+        let today = today_from_iso(&now_iso8601());
+        let days = parse_date(&today).expect("today 必须能解析") - 40;
+        let (y, m, d) = civil_from_days(days);
+        let old = format!("{y:04}-{m:02}-{d:02}");
+        let expired = fb.join(format!("crash-{old}T10-00-00.jsonl"));
+        std::fs::write(&expired, "{}").unwrap();
+
+        let err = cleanup_dir(&c).expect_err("主目录读不了必须报错，不能静默当成功");
+        assert!(
+            err.to_string().contains("blocked"),
+            "错误里要说清是哪个目录：{err}"
+        );
+        assert!(
+            !expired.exists(),
+            "主目录报错不能连累兜底目录 —— 它的过期文件照样得清"
+        );
+    }
+
+    // ─────────── backtrace ───────────
+
+    /// backtrace 必须**强制采集** —— 不能依赖 `RUST_BACKTRACE`。
+    ///
+    /// ## 这条测试的分辨力有限，认了
+    ///
+    /// 若 CI 恰好设了 `RUST_BACKTRACE=1`，`capture()` 也能过这里。
+    /// 真正的保险是代码那一行（`force_capture`）+ CI 不设它。
+    /// 但「返回 disabled」这个失败形状仍能被 `contains("disabled")` 抓住 ——
+    /// 而它正是用户机器上的真实形状（那里没人设环境变量）。
+    #[test]
+    fn backtrace_is_captured_forcibly() {
+        let bt = capture_backtrace();
+        assert!(!bt.trim().is_empty());
+        assert_ne!(bt.trim(), "<unavailable>");
+        assert!(
+            !bt.contains("disabled"),
+            "栈被 RUST_BACKTRACE 掐成了 disabled —— 用错 API（capture 而不是 force_capture）？\n{bt}"
+        );
+        assert!(bt.lines().count() > 1, "至少要有一帧：{bt}");
+    }
+
+    /// 截断上限生效 —— 栈不能把一条 crash 记录撑成几百 KB。
+    #[test]
+    fn backtrace_is_capped() {
+        let bt = capture_backtrace();
+        assert!(
+            bt.lines().count() <= CRASH_BACKTRACE_MAX_LINES + 1,
+            "超过上限了（+1 给可能的无符号提示）：{} 行",
+            bt.lines().count()
+        );
     }
 
     #[test]

@@ -29,6 +29,8 @@ fn install_succeeds_once_then_returns_false_without_panicking() {
     let writer = std::sync::Arc::new(legion_core::logging::LogWriter::new(
         legion_core::logging::LogConfig {
             dir: tmp.clone(),
+            // ⚠️ 兜底目录不能落到真实的 `%TEMP%/legion-crash`（那是真机数据）
+            fallback_dir: tmp.join("fallback"),
             level: legion_core::logging::LogLevel::Trace,
             max_file_bytes: 10 * 1024 * 1024,
             keep_days: 7,
