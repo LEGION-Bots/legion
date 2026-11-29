@@ -1,23 +1,29 @@
-//! **MCP 的 OAuth：发现链 + 客户端注册 + PKCE + 授权 URL**（#1058 阶段 1/2 的无状态那一半）。
+//! **MCP 的 OAuth：从「401」一路到「盘上有 token」**（#1058 阶段 1 / 2 / 3a-1）。
 //!
-//! # 这一模块到哪为止（**没做的别当成做了**）
+//! # 三层，各回答一件事（**没做的那层别当成做了**）
 //!
-//! 输入是一个**已经拿到的** PRM 地址（`401` 的 `WWW-Authenticate` 里读出来的，
-//! 见 [`super::transport`] 里读挑战头那一段），
-//! 输出是一个**可以让人去点的授权 URL**。
+//! | 层 | 模块 | 输入 → 输出 | 有状态吗 |
+//! |---|---|---|---|
+//! | ① 积木 | [`discovery`] / [`registration`] / [`pkce`] / [`auth_url`] | PRM 地址 → 能点的授权 URL | 无 |
+//! | ② 一次授权的全过程 | [`flow`]（`begin` + `complete`）/ [`loopback`] / [`exchange`] / [`store`] | 并发起 → token 落盘 | 有（端口、pending） |
+//! | ③ 能被界面轮询的状态机 | [`connect`] | server id → 「现在到哪了」 | 有（一张按 id 的表） |
 //!
-//! | 做 | 不做 |
+//! ## ⚠️ 到这里为止，**包里还点不出登录**
+//!
+//! | 有 | 还没有 |
 //! |---|---|
-//! | 取 PRM 文档（RFC 9728） | **不起** loopback 监听 |
-//! | 取授权服务器元数据（RFC 8414 / OIDC） | **不收**回调、**不换** token |
-//! | DCR 现场注册 client（RFC 7591） | **不落盘**任何凭据 |
-//! | PKCE S256（RFC 7636） | 不弹浏览器（那是 UI 层的事） |
-//! | 拼授权 URL（含 RFC 8707 的 `resource`） | 不刷新 token |
+//! | 发现链、DCR、PKCE、回环回调、换 token、刷新、落盘 | **IPC 命令**（界面上那个按钮）|
+//! | 401 → 刷新 → 重试一次（[`super::client`] / [`super::transport`]）| **界面四态**（连接 / 授权中 / 已连接 / 断开）|
+//! | 按 id 的状态机（[`connect`]）| **打开系统浏览器**（`open_with_default`，在 `src-tauri`）|
 //!
-//! ⇒ 这一层的产物是**积木**，全程无端口、无状态机、无落盘 ⇒ 判据可以离线跑。
-//! 「起监听 → 开浏览器 → 收 code → 换 token」是下一单（阶段 2 的另一半），
-//! 它调的就是这里的 [`discovery::discover`] / [`registration::dynamic_register`] /
-//! [`auth_url::build`]。
+//! ⇒ 用户真正看见「浏览器弹出来让我登录」要等阶段 3a-2。在那之前，
+//! 界面上只有一句「要登录」（#1198 修的 `list`/`install` 那个出口）。
+//!
+//! ## 为什么 agent 不能替人点「同意」
+//!
+//! 浏览器里那个同意页要的是**用户自己的登录态**，agent 没有、也不该有。
+//! 所以 `install` 只报 `needs_auth` + 入口地址，**不弹浏览器、不阻塞** ——
+//! 那不是省事，是结构必然。
 //!
 //! # 为什么不放在 `legion-ides`
 //!
@@ -37,6 +43,8 @@
 //!    预算（120s），拿它去等一个元数据文档会让「对方不答」拖成两分钟。
 
 pub mod auth_url;
+/// ⭐ 阶段 3a-1：把 `begin` / `complete` 装成**能被界面轮询的状态机**。
+pub mod connect;
 pub mod discovery;
 pub mod error;
 pub mod exchange;
@@ -49,6 +57,7 @@ pub mod session;
 pub mod store;
 
 pub use auth_url::{build, AuthRequest};
+pub use connect::{AuthCoordinator, AuthState, Stage};
 pub use discovery::{discover, AuthServer, DiscoverySource};
 pub use error::OAuthError;
 pub use exchange::{exchange_code, refresh, TokenSet};
