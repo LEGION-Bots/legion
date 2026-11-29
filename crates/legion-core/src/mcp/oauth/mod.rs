@@ -53,20 +53,22 @@ pub mod http;
 pub mod loopback;
 pub mod pkce;
 pub mod registration;
+pub mod revoke;
 pub mod session;
 pub mod store;
 
 pub use auth_url::{build, AuthRequest};
-pub use connect::{AuthCoordinator, AuthState, Stage};
+pub use connect::{AuthCoordinator, AuthState, CancelOutcome, DisconnectOutcome, Stage};
 pub use discovery::{discover, AuthServer, DiscoverySource};
 pub use error::OAuthError;
 pub use exchange::{exchange_code, refresh, TokenSet};
 pub use flow::{begin, PendingAuth};
 pub use http::OauthHttp;
-pub use loopback::{Callback, LoopbackListener};
+pub use loopback::{Callback, CancelSignal, LoopbackListener};
 pub use pkce::Pkce;
 pub use registration::dynamic_register;
-pub use store::TokenRecord;
+pub use revoke::Revocation;
+pub use store::{ClientRecord, TokenRecord};
 
 /// 授权服务器地址允许的形态（判据 J6）。
 ///

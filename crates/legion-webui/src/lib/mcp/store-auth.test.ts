@@ -31,6 +31,10 @@ const h = vi.hoisted(() => ({
   restarted: {} as Record<string, unknown>,
   /** 每次 `openWithDefault` 收到的 path */
   opened: [] as string[],
+  /** `mcpDisconnectAuth` 按 id 返回什么（撤销结果） */
+  disconnected: {} as Record<string, unknown>,
+  /** `mcpCancelAuth` 返回什么 */
+  cancelOutcome: { kind: "cancelled" } as unknown,
 }));
 
 vi.mock("$lib/ipc", () => ({
@@ -46,7 +50,9 @@ vi.mock("$lib/ipc", () => ({
         case "mcpBeginAuth":
           return h.status[String(args?.id)] ?? { state: "idle" };
         case "mcpDisconnectAuth":
-          return true;
+          return h.disconnected[String(args?.id)] ?? { removed: true, revocation: { kind: "revoked" } };
+        case "mcpCancelAuth":
+          return h.cancelOutcome;
         case "mcpRestartServer":
           return h.restarted[String(args?.id)] ?? { id: String(args?.id) };
         case "openWithDefault":
@@ -406,6 +412,107 @@ describe("断开", () => {
      */
     expect(count("mcpRestartServer")).toBe(beforeRestart + 1);
     expect(store.authOf("a")).toEqual({ state: "idle" });
+  });
+
+  /*
+   * ⭐ **「对方那边撤了没」必须留下来。**
+   *
+   * 断开之后 `authOf` 已经是 `idle` —— 那个状态机里**没有位置**放这件事。
+   * 不留的话，一个「本地删了、对方那边还挂着」的断开在界面上看起来
+   * 跟「彻底断干净」一模一样，用户永远不会知道该去 provider 那边手动删。
+   */
+  it("断开把撤销结果留下来（对方没撤掉时要能说出来）", async () => {
+    const store = createMcpStore();
+    h.installed = [server("a", { capability: NEEDS_AUTH })];
+    h.status["a"] = { state: "connected", expiresAt: null };
+    h.disconnected["a"] = {
+      removed: true,
+      revocation: { kind: "notAttempted", detail: "这张票里没有撤销端点" },
+    };
+
+    store.setView("installed");
+    await vi.advanceTimersByTimeAsync(0);
+    await store.refreshAuth("a");
+
+    h.status["a"] = { state: "idle" };
+    await store.disconnectAuth("a");
+
+    expect(store.revocationOf("a")).toEqual({
+      kind: "notAttempted",
+      detail: "这张票里没有撤销端点",
+    });
+  });
+
+  /* ⚠️ 反面控制：重新发起之后那句「上辈子」的消息必须消失。 */
+  it("重新发起会清掉上一次断开的撤销消息", async () => {
+    const store = createMcpStore();
+    h.installed = [server("a", { capability: NEEDS_AUTH })];
+    h.status["a"] = { state: "connected", expiresAt: null };
+
+    store.setView("installed");
+    await vi.advanceTimersByTimeAsync(0);
+    await store.refreshAuth("a");
+    h.status["a"] = { state: "idle" };
+    await store.disconnectAuth("a");
+    expect(store.revocationOf("a")).not.toBe(null);
+
+    h.status["a"] = { state: "starting" };
+    await store.beginAuth("a");
+
+    expect(store.revocationOf("a")).toBe(null);
+  });
+});
+
+describe("cancelAuth", () => {
+  /*
+   * ⚠️ **这条守的是「界面别自己编状态」。**
+   *
+   * `authStates` 的写入只有一个出口（`refreshAuth`）—— 快通道实测那次
+   * 「已连接但工具是空的」就是因为在 `beginAuth` 里多开了一个出口。
+   * 取消如果手写一句 `authStates[id] = {state:"idle"}`，同样的形状会再来一次：
+   * 后端其实没停（端口还占着），而界面已经假装回到了「要登录」。
+   */
+  it("取消 = 调后端 + 重新读状态，读不到时**不许**手写一个 idle", async () => {
+    const store = createMcpStore();
+    h.installed = [server("a", { capability: NEEDS_AUTH })];
+    h.status["a"] = { state: "pending", authUrl: "https://as/authorize?x=1", expiresInSecs: 120 };
+
+    store.setView("installed");
+    await vi.advanceTimersByTimeAsync(0);
+    await store.refreshAuth("a");
+    expect(store.authOf("a")?.state).toBe("pending");
+
+    /*
+     * ⚠️ 关键在「读不到」这一步。
+     *
+     * 手写 `authStates[id] = {state:"idle"}` 在**能读到时**是无害的
+     * （下一拍就被 `refreshAuth` 覆盖），所以一条只看「最终状态」的用例
+     * 抓不住它 —— 我第一版就是这么写的，变异打上去照样绿。
+     *
+     * 让它露头的是**读不到**：那一刻 `refreshAuth` 保持原值（不拿「不知道」
+     * 冒充「没登录」），而手写那一行已经把界面翻成了「要登录」。
+     * 于是后端还在等回调、界面说没有在跑的 —— 用户点了「连接」，
+     * 后端幂等地返回同一个 pending，他会以为按钮坏了。
+     */
+    h.throwing.add("mcpAuthStatus");
+    await store.cancelAuth("a");
+
+    expect(count("mcpCancelAuth")).toBe(1);
+    expect(store.authOf("a")?.state).toBe("pending");
+  });
+
+  /* ⚠️ `internal` 不许静默吞掉 —— 那是我们自己的 bug，用户该看见。 */
+  it("取消撞上后端状态坏了 ⇒ 报出来，不当成「本来就没在跑」", async () => {
+    const store = createMcpStore();
+    h.installed = [server("a", { capability: NEEDS_AUTH })];
+    h.cancelOutcome = { kind: "internal", detail: "状态表被毒化了" };
+
+    store.setView("installed");
+    await vi.advanceTimersByTimeAsync(0);
+
+    await store.cancelAuth("a");
+
+    expect(store.authError).toContain("状态表被毒化了");
   });
 });
 

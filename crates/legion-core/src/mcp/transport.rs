@@ -1257,15 +1257,20 @@ impl HttpTransport {
         if code == 401 {
             if let Some(prm) = www_authenticate.and_then(prm_url_from_www_authenticate) {
                 // ⚠️ 文案要**能照着做**：说清楚是什么问题（登录）、入口在哪（prm）、
-                //    以及现在我们只能怎么办（手贴 token）—— 这三件缺一件，
-                //    用户就得自己猜，而猜错方向就是 #1058 那条 issue 的由来。
+                //    以及**现在该怎么办** —— 三件缺一件，用户就得自己猜。
+                //
+                // ⚠️ 这里以前写的是「legion 还没接 OAuth，只能手动去拿 token 填进
+                //    headers」—— **2026-11-29 起那是错的**（3a-1/3a-2 合了，界面
+                //    上已经有「连接」按钮）。而错的方向很贵：它会把人引到
+                //    手拼 token 那条路，而手拼的票**会过期、没人能刷新**。
                 let mut msg = String::from(
                     "HTTP 401：这个 server **需要登录**才能用（它自己在 WWW-Authenticate 里这么说的）",
                 );
                 msg.push_str(&format!("\n登录入口（RFC 9728 受保护资源元数据）：{prm}"));
                 msg.push_str("\n所以不是「地址写错了」。多半是从没登录过，或者登录过期了。");
                 msg.push_str(
-                    "\n⚠️ legion 还没接 OAuth（#1058），现在只能手动：去那个服务拿 token，再填进 headers。",
+                    "\n→ 在 legion 的 MCP 面板里点「连接」，用系统浏览器走一次 OAuth 就行。\
+                     \n  **不要手拼 token 塞进 headers** —— 会过期，而且我们没办法帮你刷新。",
                 );
                 return McpError::NeedsAuth {
                     resource_metadata: prm,

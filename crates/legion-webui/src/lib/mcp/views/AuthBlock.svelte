@@ -23,9 +23,11 @@
   import {
     authExpiryKind,
     authVsCapabilityNote,
+    canCancelAuth,
     canConnect,
     canDisconnectAuth,
     canRetryAuth,
+    shouldShowAuthBlock,
   } from "../model";
   import { mcpStore } from "../store.svelte";
 
@@ -34,6 +36,13 @@
   const auth = $derived(mcpStore.authOf(server.id));
   const busy = $derived(mcpStore.authingId === server.id);
   const beginError = $derived(mcpStore.authError);
+  /**
+   * 上一次断开的撤销结果。
+   *
+   * ⚠️ 它是**独立于 `auth` 的一条信息**：断开之后 `auth` 已经是 `idle`，
+   * 而「对方那边撤没撤」只有这里知道。不显示的话，用户以为断干净了。
+   */
+  const revoked = $derived(mcpStore.revocationOf(server.id));
 
   /**
    * 这块要不要出现。
@@ -41,8 +50,15 @@
    * `canConnect()` 回答「它要不要登录」，`auth` 回答「票在不在」——
    * 两者任一成立都该显示：只靠前者的话，一个**刚连上**（capability 已刷新成
    * fetched）的 server 会突然把「已连接 / 断开」整块藏掉，用户想断开都找不到入口。
+   *
+   * ⚠️⭐ **第三条：有撤销消息要报。**
+   *
+   * 这一条是快通道真点出来的：点完「断开」之后，重连把 `capability` 刷成
+   * `fetched: true, needsAuth: false`，而 `auth` 已经是 `idle` ⇒ 前两条都不成立
+   * ⇒ **整块消失**。于是「对方那边可能还挂着这个应用」那句——这一单加的唯一
+   * 一条用户自己看不到的信息——**一次都显示不出来**。
    */
-  const show = $derived(canConnect(server) || (auth !== null && auth.state !== "idle"));
+  const show = $derived(shouldShowAuthBlock(server, auth, revoked));
 
   /** 票在、对方还认不认（两个轴的交叉点） */
   const crossNote = $derived(authVsCapabilityNote(auth, server.capability));
@@ -107,8 +123,38 @@
       >
         {busy ? t().mcp.authStarting : t().mcp.authConnect}
       </Button>
+      {#if revoked}
+        <!--
+          ⭐ 断开之后的那句话 —— **一定要说**。
+          「本地断开了」不等于「对方那边的授权没了」，而后者用户自己看不到。
+        -->
+        {#if revoked.kind === "revoked"}
+          <p class="note ok" data-testid="mcp-auth-revoked">{t().mcp.authRevoked}</p>
+        {:else if revoked.kind === "notAttempted"}
+          <p class="note attn" data-testid="mcp-auth-revoke-not-attempted">
+            {t().mcp.authRevokeNotAttempted(revoked.detail)}
+          </p>
+        {:else}
+          <p class="note attn" data-testid="mcp-auth-revoke-failed">
+            {t().mcp.authRevokeFailed(revoked.detail)}
+          </p>
+        {/if}
+      {/if}
     {:else if auth.state === "starting"}
       <p class="note" data-testid="mcp-auth-starting">{t().mcp.authStarting}</p>
+      {#if canCancelAuth(auth)}
+        <div class="acts">
+          <Button
+            variant="ghost"
+            size="default"
+            data-testid="mcp-auth-cancel"
+            disabled={busy}
+            onclick={() => mcpStore.cancelAuth(server.id)}
+          >
+            {t().mcp.authCancel}
+          </Button>
+        </div>
+      {/if}
     {:else if auth.state === "pending"}
       <p class="note" data-testid="mcp-auth-pending">
         {t().mcp.authPending(auth.expiresInSecs)}
@@ -121,6 +167,19 @@
           onclick={() => mcpStore.reopenAuth(auth.authUrl)}
         >
           {t().mcp.authContinue}
+        </Button>
+        <!--
+          ⚠️ 没有它，用户关掉浏览器标签页就只能干等 5 分钟超时 ——
+          界面上一个能点的东西都没有。后端会真的停掉后台线程并释放端口。
+        -->
+        <Button
+          variant="ghost"
+          size="default"
+          data-testid="mcp-auth-cancel"
+          disabled={busy}
+          onclick={() => mcpStore.cancelAuth(server.id)}
+        >
+          {t().mcp.authCancel}
         </Button>
       </div>
       <!--

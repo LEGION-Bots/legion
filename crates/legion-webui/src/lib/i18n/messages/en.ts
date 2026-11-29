@@ -1510,6 +1510,12 @@ export const en: Messages = {
     authStageInternal: "our own state",
     authRetry: "Re-authorize",
     authDisconnect: "Disconnect",
+    authCancel: "Cancel",
+    authRevoked: "Disconnected — the authorization was revoked on their side too.",
+    authRevokeNotAttempted: (detail: string) =>
+      "Disconnected locally, but the app may still be listed on their side: " + detail,
+    authRevokeFailed: (detail: string) =>
+      "Disconnected locally, but revoking it didn't work: " + detail + " (you can remove the app on their side manually)",
     authStaleNote:
       "There is a token on disk, but the server still asks for a sign-in — it expired or was revoked.",
     authBeginError: (msg: string) => "Couldn't start authorization: " + msg,

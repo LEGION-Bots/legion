@@ -119,6 +119,13 @@ pub struct FakeFullAs {
     /// ⚠️ 只记「有没有带」是不够的：`resource` 的值有两个可能来源（调用方猜的
     /// vs PRM 文档说的），**必须能看见值**才分得清是哪一个。
     forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// **撤销端点**收到的 form（按到达顺序）。
+    ///
+    /// ⚠️ 跟 `forms` 分开记：两者都是 form，但「换 token 发了几次」和
+    /// 「撤销发了几次」回答的是完全不同的问题，混在一起就没法各自断言。
+    revokes: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// 撤销端点回什么状态码 —— 验「对方拒了」那条路要用。
+    revoke_status: Arc<std::sync::atomic::AtomicU16>,
 }
 
 impl FakeFullAs {
@@ -137,6 +144,24 @@ impl FakeFullAs {
     where
         F: Fn(&str) -> Value + Send + 'static,
     {
+        Self::start_full(prm, true)
+    }
+
+    /// 同上，但**不声明** `revocation_endpoint` —— 验「对方没这个能力」那条路。
+    pub fn start_without_revocation() -> Self {
+        Self::start_full(
+            |base| {
+                json!({ "resource": format!("{base}/mcp"),
+                        "authorization_servers": [base] })
+            },
+            false,
+        )
+    }
+
+    fn start_full<F>(prm: F, declare_revocation: bool) -> Self
+    where
+        F: Fn(&str) -> Value + Send + 'static,
+    {
         let l = TcpListener::bind("127.0.0.1:0").expect("bind 失败");
         let port = l.local_addr().unwrap().port();
         let base = format!("http://127.0.0.1:{port}");
@@ -146,6 +171,10 @@ impl FakeFullAs {
         let f2 = Arc::clone(&forms);
         let regs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let r2 = Arc::clone(&regs);
+        let revokes: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let rv2 = Arc::clone(&revokes);
+        let revoke_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+        let rs2 = Arc::clone(&revoke_status);
         let base2 = base.clone();
 
         std::thread::spawn(move || {
@@ -166,15 +195,31 @@ impl FakeFullAs {
                         write_response(&mut s, 200, "OK", &[], &b);
                     }
                     "/.well-known/oauth-authorization-server" => {
-                        let b = json!({
+                        let mut doc = json!({
                             "issuer": base2,
                             "authorization_endpoint": format!("{base2}/authorize"),
                             "token_endpoint": format!("{base2}/token"),
                             "registration_endpoint": format!("{base2}/register"),
                             "code_challenge_methods_supported": ["S256"]
-                        })
-                        .to_string();
+                        });
+                        if declare_revocation {
+                            // ⚠️ 刻意跟 `token_endpoint` **不是**同一个地址：
+                            //    真 Sentry 那两处恰好相等，所以拿它做夹具会把
+                            //    「读字段」和「复用 token 端点」两种情况混在一起。
+                            doc["revocation_endpoint"] = json!(format!("{base2}/revoke"));
+                        }
+                        let b = doc.to_string();
                         write_response(&mut s, 200, "OK", &[], &b);
+                    }
+                    "/revoke" => {
+                        let f = parse_form(&body);
+                        rv2.lock().unwrap().push(f);
+                        let st = rs2.load(std::sync::atomic::Ordering::SeqCst);
+                        if st == 200 {
+                            write_response(&mut s, 200, "OK", &[], "");
+                        } else {
+                            write_response(&mut s, st, "Nope", &[], "{\"error\":\"server_error\"}");
+                        }
                     }
                     "/register" => {
                         r2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -213,7 +258,21 @@ impl FakeFullAs {
             registers: regs,
             codes,
             forms,
+            revokes,
+            revoke_status,
         }
+    }
+
+    /// 撤销端点收到的所有 form。
+    pub fn revokes(&self) -> Vec<HashMap<String, String>> {
+        self.revokes.lock().unwrap().clone()
+    }
+
+    /// 让撤销端点回一个非 200 —— 验「对方拒了」那条路必须是 `Failed`，
+    /// 而不是安静地当成撤销成功。
+    pub fn set_revoke_status(&self, s: u16) {
+        self.revoke_status
+            .store(s, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn prm_url(&self) -> String {

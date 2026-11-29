@@ -38,7 +38,7 @@ use super::client::McpClient;
 use super::transport::STDIO_CALL_TIMEOUT;
 use crate::domain::agent::WorkbenchMount;
 use crate::domain::mcp::{
-    McpError, McpServerConfig, McpServerStatus, ServerCapability, UiResource,
+    AuthChallenge, McpError, McpServerConfig, McpServerStatus, ServerCapability, UiResource,
 };
 
 /// 注册表里的一个条目 —— **配置 + 状态 + （起了的话）连接**。
@@ -465,7 +465,15 @@ impl McpManager {
             }
             Err(e) => {
                 entry.group = None;
-                entry.status = McpServerStatus::Failed { why: e.to_string() };
+                // ⚠️ **先抽 `auth` 再 move `e`** —— `e.to_string()` 会借它。
+                //
+                // ⭐ 这一行就是 #1058 那个洞的补丁：只写 `why` 的话，
+                //    Sentry 那类「`initialize` 就回 401」的 server 会永远停在
+                //    一句人话里，界面上的「连接」按钮结构上不可能出现。
+                entry.status = McpServerStatus::Failed {
+                    why: e.to_string(),
+                    auth: AuthChallenge::from_error(&e),
+                };
                 Err(e)
             }
         }
@@ -642,7 +650,20 @@ impl McpManager {
                     tools: kept,
                 })
             }
-            McpServerStatus::Failed { why } => Err(McpError::Handshake(why.clone())),
+            // ⚠️ **别把「要登录」说成「握手失败」**——这是同一个真相的第二个出口。
+            //
+            // mount 是 agent 挂工作台那条路。它以前不管 `why` 里装的是什么，
+            // 一律 `Handshake(why)`；`NeedsAuth` 也走这里，于是 agent 拿到的
+            // 是一句「握手失败：<401 那段人话>」—— 类型又丢一次。
+            //
+            // ⇒ `auth` 在就复现原类型（agent 能 `matches!` 而不是读字符串）。
+            McpServerStatus::Failed { why, auth } => Err(match auth {
+                Some(c) => McpError::NeedsAuth {
+                    resource_metadata: c.resource_metadata.clone(),
+                    detail: why.clone(),
+                },
+                None => McpError::Handshake(why.clone()),
+            }),
             McpServerStatus::Stopped => Err(McpError::Handshake(format!(
                 "server {id} 还没启动 —— 先 start 再 mount"
             ))),
@@ -1338,7 +1359,8 @@ pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
 
     // ② 并发连（**锁已经放掉了**）
     let mut connected: Vec<(String, McpClient, ServerCapability)> = Vec::new();
-    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut failed: Vec<(String, McpError)> = Vec::new();
+    let mut panicked: Vec<String> = Vec::new();
     std::thread::scope(|scope| {
         let handles: Vec<_> = todo
             .iter()
@@ -1347,9 +1369,10 @@ pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
         for h in handles {
             match h.join() {
                 Ok((id, Ok((client, cap)))) => connected.push((id, client, cap)),
-                Ok((id, Err(e))) => failed.push((id, e.to_string())),
+                // ⚠️ **保住类型**，不要在这里 `to_string()` —— 见下面 ③ 收编
+                Ok((id, Err(e))) => failed.push((id, e)),
                 // 线程 panic 了 —— 别把 panic 吞成「没起来」，要说清是崩了
-                Err(_) => failed.push(("<unknown>".to_string(), "连接线程 panic".to_string())),
+                Err(_) => panicked.push("连接线程 panic".to_string()),
             }
         }
     });
@@ -1364,6 +1387,39 @@ pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
                     report.started.push(id);
                 }
             }
+
+            /*
+             * ⭐⭐ **失败也要走 `adopt`** —— 2026-11-29 真机撞的第五章出口
+             *
+             * ## 以前这里是什么样
+             *
+             * ```rust
+             * Ok((id, Err(e))) => failed.push((id, e.to_string())),  // 只剩一句话
+             * ...
+             * report.failed.extend(failed);                          // 只进报告
+             * ```
+             *
+             * 后果很具体：**启动时**没起来的 server，注册表里状态还是**初始的
+             * `Stopped`**，`why` 一个字都没有。而 `Stopped` 的投影是
+             * `capability: None` ⇒ 界面不亮「要登录」、不出「连接」按钮、
+             * `legion_mcp list` 说 `error: null` —— 看起来像“什么都没发生”。
+             *
+             * ## 为什么上一单没修到
+             *
+             * 上一单把 `adopt` 的 `Err` 分支补成了保留类型，判据打在
+             * `install` → `adopt` 那条路上。但 **启动探测根本不走 `adopt`** ——
+             * `install` 会，重启 app 后不会。两条路，以前只修了一条。
+             *
+             * ⇒ 真机上（Sentry）: install 时看得到「要登录」，
+             *    重启后就什么都没有 —— 用户以为“它修好了”或者“它坏了”，
+             *    两种都错。
+             */
+            for (id, e) in failed {
+                let why = e.to_string();
+                // 收编失败（比如配置在这期间被删了）不影响报告 —— 报告照记
+                let _ = mgr.adopt(&id, Err(e));
+                report.failed.push((id, why));
+            }
         }
         Err(_) => {
             report
@@ -1371,7 +1427,9 @@ pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
                 .push(("<manager>".to_string(), "MCP manager 锁中毒".to_string()));
         }
     }
-    report.failed.extend(failed);
+    for p in panicked {
+        report.failed.push(("<unknown>".to_string(), p));
+    }
     report
 }
 
@@ -1486,6 +1544,136 @@ mod tests {
         m.register(慢_cfg("slow")).unwrap();
         m.adopt("slow", Ok(慢_server(delay))).unwrap();
         Arc::new(Mutex::new(m))
+    }
+
+    /// ⭐⭐ **`initialize` 就 401：「要登录」必须留在注册表里**（2026-11-29 真机撞的）
+    ///
+    /// # 这条守的是哪个现场
+    ///
+    /// Sentry 的 401 落在 `initialize`，不是 `tools/list` —— 它永远到不了
+    /// `Ready(cap)`，走的是 `adopt` 的 `Err` 分支。而那一步以前写的是：
+    ///
+    /// ```ignore
+    /// entry.status = McpServerStatus::Failed { why: e.to_string() };  // 类型丢了
+    /// ```
+    ///
+    /// 后果链（真机上逐条发生过）：
+    ///
+    /// ```text
+    /// capability = null  ⇒  list 说「不知道」
+    ///                    ⇒  界面 canConnect() == false  ⇒  不画「连接」按钮
+    ///                    ⇒  begin 的 login_entry_of() == None  ⇒  点了也报错
+    /// ```
+    ///
+    /// ⇒ 判据打在 `auth_challenge()` 上，**不是**打在 `why` 的文案上。
+    #[test]
+    fn 握手就_401_要登录_注册表里必须留着挑战() {
+        let mut m = McpManager::new();
+        m.register(慢_cfg("sentry")).unwrap();
+        let entry = "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp";
+        let err = McpError::NeedsAuth {
+            resource_metadata: entry.to_string(),
+            detail: "HTTP 401：这个 server 需要登录才能用".to_string(),
+        };
+        assert!(m.adopt("sentry", Err(err)).is_err(), "要登录就是没上去");
+
+        let st = m.status("sentry").expect("注册表里该有它");
+        let c = st
+            .auth_challenge()
+            .expect("Failed 必须带着挑战 —— 类型一丢，界面就没有「连接」按钮");
+        assert_eq!(
+            c.resource_metadata, entry,
+            "入口必须是挑战头里的原值，**不许**拿 mcp.url / origin 拼"
+        );
+        // ⚠️ 人话也得还在 —— 两层信息不是二选一
+        match st {
+            McpServerStatus::Failed { why, .. } => {
+                assert!(why.contains("需要登录"), "人话也要留着：{why}")
+            }
+            other => panic!("该是 Failed，实际：{other:?}"),
+        }
+    }
+
+    /// ⭐⭐ **启动探测（`start_all`）也要收编失败** —— 2026-11-29 真机的第五个出口
+    ///
+    /// # 为什么单独一条
+    ///
+    /// 上面那条打的是 `adopt`。而 `start_all` 以前**根本不调 `adopt`**：
+    /// 失败只进 `report.failed`，注册表停在初始的 `Stopped`。
+    ///
+    /// 两个投影后果（都在真机上撞到了）：
+    /// • `legion_mcp list` ⇒ `capability: null`、`error: null`
+    /// • 界面 ⇒ 不亮「要登录」、不出「连接」按钮
+    ///
+    /// ⇒ 用户重启 app 后看到的是「什么都没发生」，而它明明 401 了。
+    #[test]
+    fn start_all_遇到要登录_注册表里也要留着挑战() {
+        use std::io::Write as _;
+
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 失败");
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        let entry = "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp";
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = [0u8; 8192];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let body = r#"{"error":"unauthorized"}"#;
+                let head = format!(
+                    "HTTP/1.1 401 Unauthorized\r\n\
+                     Content-Type: application/json\r\n\
+                     WWW-Authenticate: Bearer resource_metadata=\"{entry}\"\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+                let _ = s.flush();
+            }
+        });
+
+        let shared = Arc::new(Mutex::new(McpManager::new()));
+        {
+            let mut m = shared.lock().unwrap();
+            let mut cfg = 慢_cfg("startall401");
+            cfg.transport = McpTransport::Http {
+                url: format!("{addr}/mcp"),
+                headers: vec![],
+            };
+            m.register(cfg).unwrap();
+        }
+
+        let report = start_all(&shared);
+        assert!(
+            report.failed.iter().any(|(id, _)| id == "startall401"),
+            "报告里得有它：{report:?}"
+        );
+
+        let m = shared.lock().unwrap();
+        let st = m.status("startall401").expect("注册表里该有它");
+        let c = st
+            .auth_challenge()
+            .expect("start_all 走完以后状态还是 Stopped ⇒ 这就是那个洞：界面永远不出「连接」按钮");
+        assert_eq!(c.resource_metadata, entry, "入口必须是挑战头里的原值");
+    }
+
+    /// 负控：**不是**登录问题的失败，不许长出挑战。
+    ///
+    /// 没有这条的话，「auth 永远是 Some」这种写错法也能让正控变红 —— 而
+    /// 那种错在界面上的后果是：每个起不来的 server 都长出一个「连接」按钮，
+    /// 点了之后会在发现链里死得更难看。
+    #[test]
+    fn 不是登录问题的失败_不许带挑战() {
+        let mut m = McpManager::new();
+        m.register(慢_cfg("broken")).unwrap();
+        let err = McpError::Handshake("协议不对".to_string());
+        assert!(m.adopt("broken", Err(err)).is_err());
+
+        let st = m.status("broken").unwrap();
+        assert!(
+            st.auth_challenge().is_none(),
+            "非登录失败不许有挑战 —— 否则界面会长出一个点了会死的按钮：{st:?}"
+        );
     }
 
     /// 进一次、出一次 —— 数字要对得上

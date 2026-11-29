@@ -397,7 +397,7 @@ impl LegionMcpTool {
             //
             // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
             //    去掉它，agent 会以为这是个空 server，而不是坏了。
-            let (tools, why, cost, cap) = match status {
+            let (tools, why, cost, cap, auth) = match status {
                 // ⭐ 「被人停用」也要说清（#837）—— `Stopped` 是 **三种** 成因的合集：
                 //
                 //   ① 配置在、只是还没起   ⇒ attach 起得来
@@ -412,7 +412,7 @@ impl LegionMcpTool {
                     let why = (!cfg.enabled).then(|| disabled_reason(id));
                     // ⚠️ 没起来 ⇒ `capability` 是 `None`（**没尝试连**），
                     //    不是「取到了 0 个」—— 那是两件事，见 `Installed::capability`。
-                    (0, why, None, None)
+                    (0, why, None, None, None)
                 }
                 // ⭐ **成本也一起报**（#341）：装它的代价，跟「有几个工具」并列
                 //
@@ -432,8 +432,11 @@ impl LegionMcpTool {
                     None,
                     cap.probe.fetched().then_some(&cap.cost),
                     Some(cap),
+                    None,
                 ),
-                McpServerStatus::Failed { why } => (0, Some(why.clone()), None, None),
+                McpServerStatus::Failed { why, auth } => {
+                    (0, Some(why.clone()), None, None, auth.as_ref())
+                }
             };
             // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
             //
@@ -500,7 +503,25 @@ impl LegionMcpTool {
                 // 工具面未知 —— 跟 `cost` / `title` 同一个语义。
                 //
                 // ⚠️ 别用 `tools == 0` 反推工具面：取不到时它也是 0。判就判这里。
-                "capability": cap.map(legion_core::mcp::install::CapabilityOutcome::from_cap),
+                //
+                // ⭐⭐ **`initialize` 就 401 的那类 server 也要能说「要登录」**
+                //
+                // 以前这里只有 `cap.map(from_cap)`，而 `cap` 只从 `Ready` 来 ⇒
+                // 停在一句话里的 `Failed` 一律投影成 `null`。2026-11-29 真机实测：
+                // Sentry 在 `list` 里报 `capability: null`，而它明明已经带着入口地址。
+                //
+                // ⇒ 两个来源投影到**同一个类型**（`CapabilityOutcome`），
+                //    界面和 agent 都不必写两套判断。
+                "capability": cap
+                    .map(legion_core::mcp::install::CapabilityOutcome::from_cap)
+                    .or_else(|| {
+                        auth.map(|a| {
+                            legion_core::mcp::install::CapabilityOutcome::from_auth_challenge(
+                                a,
+                                why.as_deref().unwrap_or(""),
+                            )
+                        })
+                    }),
                 // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
                 "error": why,
                 // ⭐⭐ **server 自己说的「我是干嘛的」**（#315 的剩下那一半）
@@ -1345,8 +1366,8 @@ fn install_status_line(out: &legion_core::mcp::install::Installed) -> String {
             );
         }
         s.push_str(
-            "\n⚠️ legion 还没接 OAuth（#1058），现在只能手动：\
-             去那个服务拿 token，填进 headers 重装。",
+            "\n→ 在 legion 的 MCP 面板里点「连接」走 OAuth。\
+             \n  **别手拼 token 塞进 headers** —— 会过期，而且我们没办法帮你刷新。",
         );
         return s;
     }

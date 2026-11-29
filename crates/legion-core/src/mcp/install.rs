@@ -46,7 +46,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::domain::mcp::{McpError, McpServerConfig, McpTransport, ServerCapability};
+use crate::domain::mcp::{
+    AuthChallenge, McpError, McpServerConfig, McpTransport, ServerCapability,
+};
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
 
@@ -160,6 +162,36 @@ impl CapabilityOutcome {
             error: reason.map(ToString::to_string),
         }
     }
+
+    /// 从注册表 `Failed { auth: Some(_) }` 投影 —— **`initialize` 就 401 那条路**。
+    ///
+    /// # 为什么需要第二个构造入口
+    ///
+    /// [`Self::from_cap`] 拿的是 `ServerCapability`，而那个东西只在
+    /// **握手成功**之后才存在。「`initialize` 就回 401」的 server（Sentry
+    /// 2026-11-29 实测）永远到不了那里 —— 它停在 `Failed`。
+    ///
+    /// 不给第二个入口的话，同一个事实（"要你先登录"）在界面上有两种形状：
+    ///
+    /// | 401 出现在 | 投影出来的 |
+    /// |---|---|
+    /// | `tools/list` | `{needsAuth: true, loginEntry: "…"}` |
+    /// | `initialize` | `null`（看着像「能力面未知」）|
+    ///
+    /// ⇒ 两个出口必须是**同一个类型**，否则界面必须写两套判断，然后它们早晚不一致。
+    ///
+    /// ⚠️ `declares_tools = false` 的语义：「握手都没完，没问到它声明了什么」——
+    /// 不是「它说它没有」。这个字段只在 `fetched == true` 时有意义，
+    /// 而这里 `fetched = false`。
+    pub fn from_auth_challenge(challenge: &AuthChallenge, why: &str) -> Self {
+        Self {
+            fetched: false,
+            needs_auth: true,
+            declares_tools: false,
+            login_entry: Some(challenge.resource_metadata.clone()),
+            error: Some(why.to_string()),
+        }
+    }
 }
 
 /// install 失败的四种时机 —— **每一种的「盘上留下了什么」都不同**。
@@ -192,6 +224,17 @@ pub enum InstallError {
         id: String,
         path: PathBuf,
         reason: String,
+        /// ⭐ 失败的**结构化那一半**：是不是「要登录」、入口在哪。
+        ///
+        /// # 为什么这也要有
+        ///
+        /// 这是同一个事实的**第四个出口**（前三个：`McpError` / 注册表 / List JSON）。
+        /// 没有它，`Display` 会把「要登录」解释成「握手失败」，然后列出它的
+        /// 三条常见原因 —— **PATH / token / 网络**。
+        ///
+        /// 2026-11-29 真机：Sentry `install` 后 agent 看到的就是那三条。
+        /// 对一个明明是 401 的 server，那是在把人往三个错方向推。
+        auth: Option<crate::domain::mcp::AuthChallenge>,
     },
     /// 共享锁中毒（别的线程 panic 过）。
     Poisoned,
@@ -229,8 +272,34 @@ impl std::fmt::Display for InstallError {
                  不想要了就 remove id={id}。",
                 path.display()
             ),
-            Self::Handshake { id, path, reason } => write!(
+            // ⭐ **两种「握手没过」，两种说法**（#1058，2026-11-29）
+            //
+            // 以前不管为什么没过，都说「握手失败」+ 列三条常见原因。
+            // 但对「对方 401 / 要你先登录」的 server，那三条**全是错的**：
+            // 命令在 PATH 里、token 我们没在用（走 OAuth）、网络好好的。
+            // 它们会把 agent 往三个错方向推，而真正的动作是「点连接」。
+            Self::Handshake {
+                id,
+                path,
+                reason,
+                auth: Some(c),
+            } => write!(
                 f,
+                "装上了配置，但**这个 server 要你先登录**：{reason}\n\n\
+                 配置文件留着：{}\n\
+                 注册名：{id}（状态是 Failed，HUD 看得见）\n\
+                 登录入口（RFC 9728 受保护资源元数据）：{}\n\n\
+                 → 到 legion 的 MCP 面板「已安装」里点「连接」，用系统浏览器走一次 OAuth。\n\
+                 ⚠️ **不要**手拼 token 塞进 headers —— 会过期，而且我们没办法帮你刷新。",
+                path.display(),
+                c.resource_metadata
+            ),
+            Self::Handshake {
+                id,
+                path,
+                reason,
+                auth: None,
+            } => write!(f,
                 "装上了配置但**握手失败**：{reason}\n\n\
                  配置文件留着：{}\n\
                  注册名：{id}（状态是 Failed，HUD 看得见）\n\n\
@@ -504,6 +573,8 @@ fn commit(
             id: full_id,
             path,
             reason: e.to_string(),
+            // ⚠️ 先抽再 move（`to_string()` 借它）—— 与 `adopt` 里同一个顺序
+            auth: crate::domain::mcp::AuthChallenge::from_error(&e),
         }),
     }
 }
@@ -759,6 +830,87 @@ pub struct Removed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐⭐ **`install` 遇到「要登录」时，不许把它解释成「握手失败 + 查 PATH」**
+    ///
+    /// # 这条守的是第四个出口
+    ///
+    /// 「要登录」这个事实有四个出口，2026-11-29 之前四个全丢：
+    ///
+    /// | # | 出口 | 丢了之后 |
+    /// |---|---|---|
+    /// | 1 | `McpError::NeedsAuth` | ——（源头，本来就是类型）|
+    /// | 2 | 注册表 `McpServerStatus` | 界面无「连接」按钮 |
+    /// | 3 | `legion-mcp list` 的 JSON | agent 以为「0 个工具」 |
+    /// | 4 | **`InstallError::Handshake`** | **叫 agent 去查 PATH / token / 网络** |
+    ///
+    /// 第 4 个最贵：它不只漏报，还**主动指三个错方向**。而真机上
+    /// install 是第一步 —— agent 看到的就是这三句。
+    ///
+    /// ⇒ 判据分两半：该说的要说（要登录 + 入口 + 动作），
+    ///    不该说的**一条都不许出现**（负控）。
+    #[test]
+    fn install_遇到要登录_不许叫人去查_path() {
+        use std::io::Write as _;
+
+        let (roots, home) = tmp_roots("needs-auth-msg");
+
+        // 一个只回 401 + 挑战头的假 MCP server
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 失败");
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = [0u8; 8192];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let prm = "http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp";
+                let body = r#"{"error":"unauthorized"}"#;
+                let head = format!(
+                    "HTTP/1.1 401 Unauthorized\r\n\
+                     Content-Type: application/json\r\n\
+                     WWW-Authenticate: Bearer resource_metadata=\"{prm}\"\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+                let _ = s.flush();
+            }
+        });
+
+        let mut req = stdio_req("sentryish", None);
+        req.transport = McpTransport::Http {
+            url: format!("{addr}/mcp"),
+            headers: vec![],
+        };
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let msg = match install(&mgr, &roots, req) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("401 不该算装成功"),
+        };
+
+        // ── 该说的 ──
+        assert!(msg.contains("要你先登录"), "得说是登录问题：{msg}");
+        assert!(
+            msg.contains("well-known/oauth-protected-resource"),
+            "得带出登录入口：{msg}"
+        );
+        assert!(msg.contains("点「连接」"), "得给出该做的动作：{msg}");
+
+        // ── 不该说的（负控）──
+        // 这三条对「要登录」全是错的：命令在、我们不拼 token、网络好好的。
+        assert!(
+            !msg.contains("命令不在 PATH"),
+            "不许叫 agent 去查 PATH —— 它会把一个 401 当成环境问题：{msg}"
+        );
+        assert!(
+            !msg.contains("token 没设"),
+            "不许叫 agent 去查环境变量 —— 我们走的是 OAuth：{msg}"
+        );
+        assert!(!msg.contains("网络不通"), "不许说是网络问题：{msg}");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn tmp_roots(tag: &str) -> (Roots, PathBuf) {
         let home = std::env::temp_dir().join(format!(

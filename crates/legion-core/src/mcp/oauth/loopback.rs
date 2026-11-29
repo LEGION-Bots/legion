@@ -33,6 +33,8 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::error::OAuthError;
@@ -75,6 +77,37 @@ pub enum Callback {
     },
 }
 
+/// **叫停「等回调」的开关** —— 用户点了「取消」时按下去。
+///
+/// # 为什么必须贯穿到 `accept` 那一层
+///
+/// 只把状态表里的槽删掉是不够的：后台那条线程仍然卡在 [`LoopbackListener::wait`]
+/// 里，白占端口和最多 5 分钟。用户看到「已取消」，而端口还开着、线程还活着 ——
+/// 这就是「界面说的和实际干的两件事」。
+///
+/// # 为什么是 `Arc<AtomicBool>` 而不是 channel
+///
+/// 这里只有一个信号、且是「一次性的、幂等的」：按下去就对，按多少次都一样。
+/// channel 要处理「发送端没了」「接收端还没建」两种边角，换不来任何好处。
+/// 而它必须**可克隆**：状态表要留一份，等回调的那条线程手里拿另一份。
+#[derive(Debug, Clone, Default)]
+pub struct CancelSignal(Arc<AtomicBool>);
+
+impl CancelSignal {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// 按下去。**幂等** —— 已经按过再按不会出错。
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// 一个已经 bind 好的回环监听。
 ///
 /// 构造即占端口 ⇒ [`Self::redirect_uri`] 立刻可用（这就是「先 bind 再注册」那条约束的落点）。
@@ -87,9 +120,32 @@ pub struct LoopbackListener {
 impl LoopbackListener {
     /// 绑一个随机端口（`127.0.0.1:0` 由内核分配）。
     pub fn bind() -> Result<Self, OAuthError> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| OAuthError::LoopbackBind {
-            detail: format!("bind 127.0.0.1:0 失败：{e}"),
-        })?;
+        Self::from_listener(TcpListener::bind("127.0.0.1:0").map_err(|e| {
+            OAuthError::LoopbackBind {
+                detail: format!("bind 127.0.0.1:0 失败：{e}"),
+            }
+        })?)
+    }
+
+    /// 绑**指定**端口 —— 复用上次那个 client 时必须走这条。
+    ///
+    /// # 为什么复用 client_id 就得复用端口
+    ///
+    /// 授权服务器把 `redirect_uris` 逐字记住，回调时**逐字符**比对（RFC 6749 §3.1.2）。
+    /// 而我们注册时提交的地址里带着端口 ⇒ 换一个端口就等于换一个 `redirect_uri`
+    /// ⇒ 那个 `client_id` 用不了。
+    ///
+    /// ⇒ 想「断开之后不用再注册一个新 client」，就必须能绑回同一个端口。
+    /// 绑不上（端口被别人占了）也不致命：调用方降级成随机端口 + 重新注册。
+    pub fn bind_port(port: u16) -> Result<Self, OAuthError> {
+        Self::from_listener(TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+            OAuthError::LoopbackBind {
+                detail: format!("bind 127.0.0.1:{port} 失败（上次那个端口被占了？）：{e}"),
+            }
+        })?)
+    }
+
+    fn from_listener(listener: TcpListener) -> Result<Self, OAuthError> {
         let port = listener
             .local_addr()
             .map_err(|e| OAuthError::LoopbackBind {
@@ -123,11 +179,25 @@ impl LoopbackListener {
     ///
     /// - `state` 不匹配 ⇒ 回 400，继续等；
     /// - 路径不是 [`CALLBACK_PATH`] ⇒ 回 404，继续等；
-    /// - 到点没等到 ⇒ [`OAuthError::CallbackTimeout`]。
-    pub fn wait(self, expected_state: &str, timeout: Duration) -> Result<Callback, OAuthError> {
+    /// - 到点没等到 ⇒ [`OAuthError::CallbackTimeout`]；
+    /// - **`cancel` 被按下去 ⇒ [`OAuthError::Cancelled`]**（用户主动停的，不是超时）。
+    ///
+    /// ## ⚠️ 取消判在超时之前
+    ///
+    /// 两个条件同时成立时（用户在第 300 秒点取消），正确答案是「取消」——
+    /// 因为那是**他的动作**。反过来报「等超时了」，等于把人的选择说成机器的故障。
+    pub fn wait(
+        self,
+        expected_state: &str,
+        timeout: Duration,
+        cancel: &CancelSignal,
+    ) -> Result<Callback, OAuthError> {
         let deadline = Instant::now() + timeout;
 
         loop {
+            if cancel.is_cancelled() {
+                return Err(OAuthError::Cancelled);
+            }
             if Instant::now() >= deadline {
                 return Err(OAuthError::CallbackTimeout {
                     waited_secs: timeout.as_secs(),

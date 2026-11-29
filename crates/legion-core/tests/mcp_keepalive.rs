@@ -208,7 +208,7 @@ fn 救不活就如实报_不假装成功() {
         .map(|(_, _, s)| s.clone())
         .expect("注册表里应该有它");
     match st {
-        McpServerStatus::Failed { why } => {
+        McpServerStatus::Failed { why, .. } => {
             assert!(!why.trim().is_empty(), "Failed 必须带原因");
         }
         other => panic!("救不活之后应该是 Failed，实际：{:?}", other),
