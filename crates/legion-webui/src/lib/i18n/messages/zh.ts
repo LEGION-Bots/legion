@@ -2017,7 +2017,7 @@ export const zh = {
      * 登录按钮，人点进去只会看到一段 JSON。承诺一个不存在的按钮是最糟的引导。
      */
     needsAuthNote: (entry: string) =>
-      "它要求先登录才给工具。授权流程还没实现，现在只有入口地址：\n" + entry,
+      "它要求先登录才给工具。它是怎么要求的（RFC 9728 入口）：\n" + entry,
     /** 取不到工具面的展开说明（原因原样摆出来，不译成模糊词） */
     unavailableNote: (reason: string) => "没取到工具面：" + reason,
     /** 装完的回执：装上了，但还差登录 */
@@ -2030,6 +2030,59 @@ export const zh = {
     /** 工具行的字数说明 */
     toolChars: (desc: number, schema: number) =>
       desc + " 字描述 · " + schema + " 字 schema",
+
+    /* ══ OAuth 授权四态（#1058 阶段 3a-2）═════════════════════
+     *
+     * 判据在 `model.ts`（`canConnect` / `canRetryAuth` / `authExpiryKind` /
+     * `authVsCapabilityNote`，都有单测），这里只管字。
+     *
+     * ⚠️ 这一组有一个反复踩过的要求：**不猜**。
+     * 不知道有效期就说不知道，别写成「永不过期」。
+     */
+    /** 那个唯一的入口按钮 */
+    authConnect: "连接",
+    /** 发起后、还没算出地址（发现链在跑） */
+    authStarting: "正在联系对方…",
+    /** 已经算出地址，等人在浏览器里点 */
+    authPending: (secs: number) => "等你在浏览器里完成 · 还剩 " + secs + " 秒",
+    /** 浏览器被误关了 / 想用别的浏览器 */
+    authContinue: "在浏览器里继续",
+    /** 已连接（后面还可能跟一段有效期） */
+    authConnected: "已连接",
+    /** 有效期：具体到几点 */
+    authExpiresAt: (hhmm: string) => " · 票有效期到 " + hhmm,
+    /** 有效期快到了 */
+    authExpiresSoon: (hhmm: string) => " · 快到期了（" + hhmm + "）",
+    /**
+     * ⚠️ 按我们自己记的时间已经过期了 —— **必须说出来**。
+     * 只写「已连接」的话，用户对着一排空工具找不到任何线索。
+     */
+    authExpired: " · 票已过期，点「重新授权」",
+    /** 对方没给 `expires_in` —— 不知道，不许写成永不过期 */
+    authExpiresUnknown: " · 对方没给有效期",
+    /** 失败了：断在哪一步 + 对方/我们的一句人话 */
+    authFailedAt: (stage: string, msg: string) => "断在「" + stage + "」：" + msg,
+    /** 断在哪一步的标签 */
+    authStageDiscovery: "发现对方文档",
+    authStageBind: "开本机端口",
+    authStageWaiting: "等你确认",
+    authStageExchange: "换票",
+    authStageStore: "存票",
+    authStageInternal: "我们自己的状态",
+    /** 可重试时的按钮 */
+    authRetry: "重新授权",
+    /** 已连接时的按钮 */
+    authDisconnect: "断开",
+    /**
+     * ⚠️ **两个轴的交叉点**：票在、对方还是 401。
+     *
+     * 这是「已连接」最会骗人的地方 —— 盘上确实有票，工具确实取不到。
+     * 两句话都必须显示，不能一个盖掉另一个。
+     */
+    authStaleNote:
+      "盘上有票，但对方仍然要求登录 —— 这张票已经过期或被对方撤了。",
+    /** 点「连接」本身失败（不是授权断在某一步，是我们调不动后端） */
+    authBeginError: (msg: string) => "发起授权失败：" + msg,
     /** 「… 其余 N 个工具」 */
     /**
      * ⚠️ 已废弃（#473, 2026-11-21）：工具列表现在全部展开 + 内部滚动，

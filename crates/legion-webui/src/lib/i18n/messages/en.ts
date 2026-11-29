@@ -1429,7 +1429,7 @@ export const en: Messages = {
      */
     needsAuthNote: (entry: string) =>
       "This server requires signing in before it will expose tools. " +
-      "The sign-in flow isn't implemented yet — for now here is the entry address:\n" +
+      "How it asked (the RFC 9728 entry):\n" +
       entry,
     /** Expanded note for an unavailable tool surface (reason verbatim) */
     unavailableNote: (reason: string) => "Couldn't fetch the tool surface: " + reason,
@@ -1442,6 +1442,36 @@ export const en: Messages = {
       "It declares the tools capability but listed no tools — likely on its side.",
     toolChars: (desc: number, schema: number) =>
       desc + " chars of description · " + schema + " chars of schema",
+
+    /* ══ OAuth four states (#1058 phase 3a-2) ═══════════════
+     *
+     * Same keys, same shape as zh.ts — the type checker enforces it.
+     * Predicates live in `model.ts` (unit-tested); only text is here.
+     *
+     * ⚠️ One rule runs through all of these: **don't guess**.
+     * If we don't know the expiry, say unknown — never "never expires".
+     */
+    authConnect: "Connect",
+    authStarting: "Contacting the server…",
+    authPending: (secs: number) => "Finish in your browser · " + secs + "s left",
+    authContinue: "Continue in browser",
+    authConnected: "Connected",
+    authExpiresAt: (hhmm: string) => " · token valid until " + hhmm,
+    authExpiresSoon: (hhmm: string) => " · expiring soon (" + hhmm + ")",
+    authExpired: " · token expired — click Re-authorize",
+    authExpiresUnknown: " · the server didn't give an expiry",
+    authFailedAt: (stage: string, msg: string) => "Failed at \"" + stage + "\": " + msg,
+    authStageDiscovery: "reading their metadata",
+    authStageBind: "opening a local port",
+    authStageWaiting: "waiting for you",
+    authStageExchange: "exchanging the code",
+    authStageStore: "storing the token",
+    authStageInternal: "our own state",
+    authRetry: "Re-authorize",
+    authDisconnect: "Disconnect",
+    authStaleNote:
+      "There is a token on disk, but the server still asks for a sign-in — it expired or was revoked.",
+    authBeginError: (msg: string) => "Couldn't start authorization: " + msg,
     /**
      * ⚠️ Removed (#473, 2026-11-21): the tool list is no longer truncated —
      * it renders every tool in an inner scroll area. The old 「… N more tools」

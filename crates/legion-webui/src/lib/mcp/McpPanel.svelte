@@ -115,7 +115,23 @@
      * effect 里调 `loadInstalled()` 会自激（读 `installedLoading` 又写它），
      * 129% CPU、点一下整页卡死。**定时器是时间驱动的，不依赖状态。**
      */
-    return mcpStore.startInFlightPolling();
+    const stopInFlight = mcpStore.startInFlightPolling();
+
+    /*
+     * ⭐ **授权状态也轮询**（#1058 阶段 3a-2）——
+     * 用户点了「连接」之后，地址是后台线程稍后算出来的，
+     * 界面必须自己来问（后端没有 MCP 的事件通道）。
+     *
+     * ⚠️ 两个定时器都要用返回值清 —— 少清一个就是「面板关了还在每秒醒」。
+     * ⚠️ 它跟 inFlight 那条共用「面板活着才转」的纪律，但**分开两个定时器**：
+     * inFlight 是每秒拉全表，auth 只拉在飞的那几个，混在一起会让
+     * 「列表重拉」和「票查询」的节奏绑死（将来想给任意一个调频率就得拆）。
+     */
+    const stopAuth = mcpStore.startAuthPolling();
+    return () => {
+      stopInFlight();
+      stopAuth();
+    };
   });
 
   /*

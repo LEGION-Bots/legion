@@ -16,6 +16,9 @@
 use std::sync::{Arc, Mutex};
 
 use legion_core::domain::mcp::{McpServerStatus, McpTransport};
+use legion_core::domain::scope::Scope;
+use legion_core::mcp::install::CapabilityOutcome;
+use legion_core::mcp::oauth::connect::{AuthCoordinator, AuthState};
 use legion_core::{
     default_profiles_root, AgentProfile, Db, FsProfileStore, McpManager, McpServerConfig,
     PlatformToolset, ProfileStore,
@@ -58,6 +61,19 @@ struct PlatformState {
     /// ⚠️ 内置根（`resource_dir()/skills`）只有壳能算，所以必须在这一层补进
     /// `SkillShelf`（`from_home` 只管主根 + 生态根）。
     skill_shelf: legion_core::skill_shelf::SkillShelf,
+    /// ⭐⭐ **一台按 server id 记住「授权走到哪了」的机器**（#1058 阶段 3a-2）。
+    ///
+    /// ## ⚠️ 必须是进程内**单例**（放在这里、只 `new()` 一次）
+    ///
+    /// 每次新建一个的话，曾经那条判据不成立：
+    /// **`pending` 期间再点一次「连接」要返回同一个地址、不重新注册** ——
+    /// 两张表各记各的，连点两下就会各绑一个端口、启两条等待线程，
+    /// 而浏览器那次回调只会打中其中一条（另一条白等到超时）。
+    ///
+    /// ## ⚠️ 它自己就是 `Clone`（里面是 `Arc`）
+    ///
+    /// 所以命令里可以 `state.auth.clone()` 带走，不必把 `State` 拖进 `spawn_blocking`。
+    auth: AuthCoordinator,
 }
 
 /// ⭐ **工作台工具的执行通道** —— `legion_core::WorkbenchCaller` 的 Tauri 侧实现。
@@ -1624,6 +1640,187 @@ async fn read_mcp_ui_resource(
     .await
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * OAuth 授权（#1058 阶段 3a-2）
+ *
+ * ## 三条命令的分工
+ *
+ * | 命令 | 干什么 | 改盘吗 | 能每秒调吗 |
+ * |---|---|---|---|
+ * | `mcp_auth_status` | 问「票在不在」 | ❌ | ✅ （界面轮询它）|
+ * | `mcp_begin_auth` | 发起一次 | 成功后写 | ❌ （幂等，但不该白调）|
+ * | `mcp_disconnect_auth` | 删票 | ✅ | ❌ |
+ *
+ * ## ⚠️ 三条都只收 `id`
+ *
+ * `owner` 和 `prmUrl` 都由**后端自己从权威处读**：
+ *
+ * | 值 | 权威处 | 为什么不从参数来 |
+ * |---|---|---|
+ * | `owner` | `McpServerConfig.owner` | 前端的 `view.owner` 是一段**可能过期的**缓存；票落错域（公共 vs 私人）是静默的 |
+ * | `prmUrl` | 注册表里 `Ready(cap)` 的 probe | `capability.loginEntry` 是**上一次探测**的结果；拿旧地址去授权会被对方拒 |
+ *
+ * 拿不到就**报错**，不猜（#1220 删 `resource` 参数的理由）。
+ * ════════════════════════════════════ */
+
+/// 从一个 server 的注册表状态里取「登录入口」（RFC 9728 受保护资源元数据地址）。
+///
+/// ## ⚠️ 只有 `Ready` 有
+///
+/// `login_entry` 是** `tools/list` 回 401 时对方挑战头里给的**，而 `Failed { why }`
+/// 只剩下一句人话字符串 —— 信息已经在建模时丢了。
+///
+/// 所以：一个 `stopped` / `failed` 的 server 拿不到入口 ⇒ `begin` 会**报错**，
+/// 而不是拿 `mcp.url` 或 origin 拼一个（那是猜，而且猜出来的会被 audience restrict 拒）。
+fn login_entry_of(st: &McpServerStatus) -> Option<String> {
+    match st {
+        McpServerStatus::Ready(cap) => CapabilityOutcome::from_cap(cap).login_entry,
+        McpServerStatus::Stopped | McpServerStatus::Failed { .. } => None,
+    }
+}
+
+/// 先去注册表里把这个 id 的「归属域」弄清楚 —— 三条命令都要它。
+///
+/// 拿 manager 锁很矩（只遍历内存注册表），但 **`status` / `begin` / `disconnect`
+/// 都会读盘** ⇒ 那一部分丢给 `spawn_blocking`，不堵 IPC。
+async fn scope_of(
+    state: &tauri::State<'_, PlatformState>,
+    id: String,
+) -> Result<(Scope, legion_core::Roots, AuthCoordinator), String> {
+    let ai = state.auth.clone();
+    let roots = state.roots.clone();
+    // ⚠️ 先拿 id 的副本 —— `with_mcp` 的闭包要 `'static`
+    let scope = with_mcp(state, move |m| {
+        let (_, cfg, _) = m
+            .list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .ok_or_else(|| format!("注册表里没有 {id}"))?;
+        Ok(Scope::from_agent(cfg.owner.clone()))
+    })
+    .await?;
+    Ok((scope, roots, ai))
+}
+
+/// ⭐⭐ **这个 server 的票在不在** —— 界面轮询的那一条。
+///
+/// 五支状态原样返回（`AuthState` 自己带 `#[serde(tag = "state")]`），
+/// **不在壳里重新旋一个形状** —— 那就是给真相开两个出口。
+#[tauri::command]
+async fn mcp_auth_status(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<AuthState, String> {
+    let (scope, roots, auth) = scope_of(&state, id.clone()).await?;
+    // 读盘（一个小 JSON）—— 丢线程池，不堵 IPC
+    tauri::async_runtime::spawn_blocking(move || auth.status(&roots, &scope, &id))
+        .await
+        .map_err(|e| format!("后台任务失败：{e}"))
+}
+
+/// ⭐⭐ **发起一次授权** —— 界面点「连接」走的就是它。
+///
+/// ## 立刻返回，不等用户
+///
+/// `begin` 只做「占位 + spawn 后台线程」（发现链在那个线程里跑），
+/// 所以它不阻塞。返回时通常是 `Starting`；一两秒后界面轮询到 `Pending`
+/// 才拿到 `authUrl`（那一刻才该开浏览器）。
+///
+/// ## ⚠️ 幂等
+///
+/// 已在 `Starting` / `Pending` 就返回现在这个状态，**不重新注册**
+/// （重登会再绑一个端口、再开一条等待线程，而回调只会打中其中一条）。
+#[tauri::command]
+async fn mcp_begin_auth(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<AuthState, String> {
+    let (scope, roots, auth) = scope_of(&state, id.clone()).await?;
+
+    // ① 拿登录入口（短锁）
+    let prm = with_mcp(&state, {
+        let id = id.clone();
+        move |m| {
+            let (_, _, st) = m
+                .list()
+                .into_iter()
+                .find(|(sid, _, _)| *sid == id)
+                .ok_or_else(|| format!("注册表里没有 {id}"))?;
+            login_entry_of(st).ok_or_else(|| {
+                format!(
+                    "{id} 现在没有登录入口 —— 要登录是 `tools/list` 回 401 时探测到的，\
+                     先启动它（让它撞一次 401）再点连接"
+                )
+            })
+        }
+    })
+    .await?;
+
+    // ② 发起（这里会 spawn 后台线程，不该在 manager 锁里做）
+    Ok(auth.begin(&roots, &scope, &id, &prm))
+}
+
+/// **断开** —— 删掉落盘的那张票。
+///
+/// 返回 `true` = 真删了，`false` = 本来就没票（**幂等，不是错误**）。
+///
+/// ⚠️ 删票之后**旧线程手里的内存副本还在也没关系** —— `OAuthSession` 每次请求现读盘，
+/// 下一拍就取不到票了。
+#[tauri::command]
+async fn mcp_disconnect_auth(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<bool, String> {
+    let (scope, roots, auth) = scope_of(&state, id.clone()).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        auth.disconnect(&roots, &scope, &id)
+            .map_err(|e| e.summary().to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// ⭐⭐ **重启一个 server（收尸 + 重连，不幂等）** —— 授权成功后调它。
+///
+/// # ⚠️⚠️ 为什么不能用已有的 `start_mcp_server`
+///
+/// `start_one_shared` 的幂等短路是「**只有 `Ready` 不重建**」
+/// （有状态 server 重建 = 清库，那是对的）。
+///
+/// 可一个「要登录」的 server **恰好就是 `Ready`** ——
+/// 握手（`initialize`）通、只有 `tools/list` 回 401。
+/// 于是授权成功后调 `startMcpServer` 会走短路：**返回成功，什么都没做**，
+/// 而工具依旧取不到。那正是本仓库反复踩的那个坑 ——
+/// **调用返回成功 ≠ 你要的事情发生了**。
+///
+/// 所以这里用 [`legion_core::mcp::manager::restart_dead_shared`]：
+/// 它**总是**收尸 + 重连。`legion_mcp action=restart` 走的也是它。
+///
+/// ## ⚠️ 代价（说清楚，不是零成本）
+///
+/// 一个健康的 server 被误调时会白白重连一次（毫秒到几秒）。
+/// 调用方限在「刚拿到票」那一个边沿上（`shouldReconnect`，有单测）。
+#[tauri::command]
+async fn mcp_restart_server(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<McpServerView, String> {
+    let roots = state.roots.clone();
+    with_mcp_shared(&state, move |mcp| {
+        // ⚠️ spawn + 握手最长 30 秒，**在锁外**做（同 `start_mcp_server`）
+        legion_core::mcp::manager::restart_dead_shared(mcp, &id).map_err(|e| e.to_string())?;
+        let m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
+        let (sid, cfg, st) = m
+            .list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .ok_or_else(|| format!("刚重启就找不到了：{id}"))?;
+        let f = m.in_flight_of(sid);
+        Ok(view_of(cfg, st, &roots, f))
+    })
+    .await
+}
+
 /// ⭐ **启动持久化层** —— 一个 `legion.db` 实例，全应用共用（v6 纪律①）。
 ///
 /// ## 顺序：先建目录，再开库，再迁表
@@ -2909,6 +3106,8 @@ fn main() {
             mcp,
             roots,
             skill_shelf,
+            // ⚠️ **这里 `new()` 一次就是全部**（见字段注释：连点幂等靠它）
+            auth: AuthCoordinator::new(),
         })
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
@@ -3009,6 +3208,13 @@ fn main() {
             stop_mcp_server,
             call_mcp_tool,
             read_mcp_ui_resource,
+            // ⭐ OAuth 授权（#1058 阶段 3a-2）—— 界面上「连接 / 断开」走这三条
+            mcp_auth_status,
+            mcp_begin_auth,
+            mcp_disconnect_auth,
+            // ⚠️ 第四条：授权成功后**重连**。不能复用 `start_mcp_server` ——
+            //    它对 `Ready` 的 server 直接短路，而要登录的 server 恰好就是 Ready。
+            mcp_restart_server,
             // ⭐ MCP 订阅源 + hub 缓存（#355 P2）—— 落盘 `~/.legion/registries.toml`
             //    和 `~/.legion/mcp/hub-cache/<id>.json`，业务全在 legion-core
             registry_cmds::list_mcp_registries,

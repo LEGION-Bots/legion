@@ -13,6 +13,7 @@ import type {
   ChiefView,
   DiscoveredAgent,
   HubCacheInfo,
+  McpAuthState,
   McpCapability,
   McpCost,
   McpServerConfig,
@@ -1736,6 +1737,62 @@ export const mockHandlers: MockHandlers = {
     return { html: MOCK_UI_HTML(uri), mime: "text/html;profile=mcp-app" };
   },
 
+  // ---------- ⭐ OAuth 授权（#1058 阶段 3a-2）----------
+  //
+  // ## ⚠️ 快通道能验什么、不能验什么
+  //
+  // | 能验 | 不能验 |
+  // |---|---|
+  // | 四态长什么样、按钮在不在、轮询转不转 | 真 OAuth 流程（发现链 / PKCE / 回调）|
+  // | 拿到票之后工具真的出来了 | 票落盘、按 owner 分域、600 权限 |
+  //
+  // 后者必须走真机（Rust），快通道里一个字节都验不到。
+
+  mcpAuthStatus: async ({ id }) => {
+    await maybeDelay();
+    return mockAuth.get(id) ?? { state: "idle" };
+  },
+
+  mcpBeginAuth: async ({ id }) => {
+    await maybeDelay();
+    /*
+     * 幂等（真实现同一条）：已经在飞就返回现在这个，不重新发起。
+     * 连点两下是必然事件 —— 真实现里它意味着两次 DCR 注册、两个端口，
+     * 而浏览器那次回调只会打中其中一条。
+     */
+    const cur = mockAuth.get(id);
+    if (cur && (cur.state === "starting" || cur.state === "pending")) return cur;
+    const next = mockAuthScenarioState();
+    mockAuth.set(id, next);
+    return next;
+  },
+
+  mcpDisconnectAuth: async ({ id }) => {
+    await maybeDelay();
+    return mockAuth.delete(id);
+  },
+
+  /**
+   * 重连 —— mock 里它**真的把工具变出来**。
+   *
+   * ⚠️ 这是这个 mock 唯一有价值的地方：如果它只改个 status、工具数不变，
+   * 「授权后工具出来了」这条链在快通道里就验不到 —— 而那正是整单的目的。
+   */
+  mcpRestartServer: async ({ id }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (!e) throw new Error(`没有这个 server：${id}`);
+    e.status = "ready";
+    e.capability = {
+      fetched: true,
+      needsAuth: false,
+      declaresTools: true,
+      loginEntry: null,
+      error: null,
+    };
+    return mockMcpView(e);
+  },
+
   // ---------- ⭐ Todo（假实现在 `lib/todo/mock.ts`，这里只转发）----------
   //
   // ⚠️ 逻辑不写在 adapter 里 —— 那里已经够长了，而且 todo 的假实现
@@ -1919,6 +1976,86 @@ const MOCK_FETCHED_EMPTY: McpCapability = {
   loginEntry: null,
   error: null,
 };
+
+/* ══════════════════════════════════════════════════════════════════
+ * 授权四态的夹具（#1058 阶段 3a-2）
+ *
+ * ## 为什么要场景参数，而不是让 mock 自己跑一遍流程
+ *
+ * 真流程要一个真 OAuth server（发现链 → DCR → 浏览器 → 回调），
+ * 浏览器里跑不了。但**四态长什么样**必须能在屏幕上看见 ——
+ * 否则那几段文案永远只有单测验过，没人见过它到底能不能点。
+ *
+ * `?auth=starting|pending|connected|denied|discovery` 直接指定 begin 之后停在哪。
+ * 判据：**夹具不装成真流程**，它只摆出状态。
+ * ══════════════════════════════════════════════════════════════════ */
+
+/** mock 的票表 —— 只活在内存（刷新页面就没了，夹具该有的样子） */
+const mockAuth = new Map<string, McpAuthState>();
+
+/** 那个不会真的打开的授权地址（形状是真的：RFC 6749 §4.1.1 的授权端点） */
+const MOCK_AUTH_URL =
+  "https://as.example.com/authorize?response_type=code&client_id=mock-client" +
+  "&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&code_challenge=mock-challenge" +
+  "&code_challenge_method=S256&state=mock-state&resource=https%3A%2F%2Fmcp.example.com";
+
+/**
+ * ⭐ **快通道夹具：一个「要登录」的 server**（`?seed=mcp-oauth`）。
+ *
+ * ## 为什么需要它
+ *
+ * mock 的已安装列表初始是空的 —— 要看「要登录」那个分支得先走一遍安装表单
+ * （名字 / 地址 / 归属，好几次输入）。而**四态长什么样**是要反复看的东西
+ * （改一次文案就要再看一遍）。
+ *
+ * ⚠️ 只在带了 seed 参数时才塞 —— 默认环境必须还是「什么都没装」，
+ * 否则就变成「夹具改掉了默认场景」，那种假环境比没有更难查。
+ */
+if (
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).get("seed") === "mcp-oauth"
+) {
+  mockMcpRegistry.set("oauth-demo", {
+    config: {
+      id: "oauth-demo",
+      name: "OAuth 演示",
+      transport: { kind: "http", url: "https://mcp.example.com/oauth", headers: [] },
+    },
+    // `ready` = 握手（initialize）通，只有 tools/list 回 401 —— 这正是真那一路
+    status: "ready",
+    enabled: true,
+    capability: MOCK_NEEDS_AUTH,
+  });
+}
+
+function mockAuthScenarioState(): McpAuthState {
+  const s =
+    typeof location === "undefined"
+      ? "pending"
+      : (new URLSearchParams(location.search).get("auth") ?? "pending");
+  switch (s) {
+    case "starting":
+      return { state: "starting" };
+    case "connected":
+      return { state: "connected", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+    case "denied":
+      return {
+        state: "failed",
+        stage: "waiting",
+        message: "你在浏览器里点了不同意（access_denied）",
+        retryable: true,
+      };
+    case "discovery":
+      return {
+        state: "failed",
+        stage: "discovery",
+        message: "对方的受保护资源元数据不是合法 JSON",
+        retryable: false,
+      };
+    default:
+      return { state: "pending", authUrl: MOCK_AUTH_URL, expiresInSecs: 300 };
+  }
+}
 
 /**
  * ⚠️ **mock 专用**：从 id 反推归属（`t1.gitea` → `t1`）。

@@ -585,6 +585,74 @@ export type McpCapability = {
   error: string | null;
 };
 
+/**
+ * 授权断在**哪一步** —— 后端的 `Stage` 原样过来。
+ *
+ * ## ⚠️ 为什么必须分类，不能只给一句话
+ *
+ * 同一句「授权没成功」背后是五种不同的下一步：
+ *
+ * | 阶段 | 典型成因 | 下一步 |
+ * |---|---|---|
+ * | `discovery` | PRM / AS 元数据拿不到 | 查对方文档，别急着重登 |
+ * | `bind` | 本机端口绑不上 | 重试一次 |
+ * | `waiting` | 用户关了标签页 / 点了不同意 | **再点一次**（不怪他）|
+ * | `exchange` | code 过期、`invalid_grant` | 重新授权 |
+ * | `store` | 文件写不进 / 读不出来 | 查磁盘和权限 |
+ * | `internal` | 我们自己的状态坏了 | 重试没用 |
+ */
+export type McpAuthStage =
+  | "discovery"
+  | "bind"
+  | "waiting"
+  | "exchange"
+  | "store"
+  | "internal";
+
+/**
+ * ⭐⭐ **这个 server 的票在不在** —— 界面轮询的就是它（#1058 阶段 3a-2）。
+ *
+ * ## ⚠️⚠️ 它和 `capability` 是**两个轴**，别拿一个顶替另一个
+ *
+ * | 轴 | 回答 | 来源 |
+ * |---|---|---|
+ * | `McpServerView.capability` | 「工具**这次**拿得到吗」 | 对方怎么回的（401 就是 401）|
+ * | `McpAuthState`（本类型） | 「票**我们盘上**有没有」 | 我们自己的 secrets 目录 |
+ *
+ * 四种组合都真实存在：
+ *
+ * | capability | auth | 意思 |
+ * |---|---|---|
+ * | `needsAuth` | `idle` | 要登录，还没登 —— 「连接」按钮出现 |
+ * | `needsAuth` | `connected` | 盘上有票但对方还是 401 —— **票过期或被撤了** |
+ * | `fetched` | `connected` | 正常 |
+ * | `fetched` | `idle` | 正常（这个 server 不需要登录）|
+ *
+ * ⇒ `connected` **绝不等于**「工具就能用了」。界面两个都要说。
+ *
+ * ## 五支，不是四支
+ *
+ * `starting`（发现链在跑，还没有地址）和 `pending`（有地址了，等人在浏览器点）
+ * 在界面上都显示成「授权中」，但**按钮不一样** —— 前者没有可点的东西。
+ */
+export type McpAuthState =
+  /** 内存里没有在飞的授权，盘上也没有记录。⚠️ **不等于**「它不需要登录」 */
+  | { state: "idle" }
+  /** 发现链在跑（网络活，几百毫秒到十几秒）。**还没有地址可给** */
+  | { state: "starting" }
+  /** 已经在等用户在浏览器里点。`expiresInSecs` 是**读的时候现算**的 */
+  | { state: "pending"; authUrl: string; expiresInSecs: number }
+  /** 盘上有 token。⚠️ `expiresAt: null` = 对方没给 `expires_in`，**不代表不会过期** */
+  | { state: "connected"; expiresAt: number | null }
+  /** 上一次断在哪一步 + 一句人话 */
+  | {
+      state: "failed";
+      stage: McpAuthStage;
+      message: string;
+      /** 「再点一次有没有意义」—— **由后端按阶段算好**，界面别自己推 */
+      retryable: boolean;
+    };
+
 /** 装成了。 */
 export type McpInstallResult = {
   /** 完整 id（含 `<owner>.` 前缀）—— **必须回显**，它才是 attach / remove 要的 */
@@ -2884,6 +2952,89 @@ export interface Commands {
   readMcpUiResource: {
     args: { id: string; uri: string };
     result: { html: string; mime: string };
+  };
+
+  // ============ ⭐ OAuth 授权（#1058 阶段 3a-2）============
+  //
+  // ## ⚠️ 为什么只有 `id`，没有 `owner` / `prmUrl`
+  //
+  // #1220 那单刚删掉一个 `resource` 参数，理由一模一样：
+  // **调用方手里没有正确的值、但传什么都能编译** ⇒ 那不是参数，是陷阱。
+  //
+  // | 值 | 前端手里有吗 | 塞进参数会怎样 |
+  // |---|---|---|
+  // | `owner` | 只有一段**可能过期的**缓存视图 | 票会被落在错的域（公共 vs 私人）|
+  // | `prmUrl` | `capability.loginEntry`，但那是**上一次探测**的缓存 | 拿它去授权 = 用旧地址 |
+  //
+  // ⇒ 后端自己从权威处读：`owner` 读 `McpServerConfig.owner`，
+  // `prmUrl` 读注册表里那份 `Ready(cap)` 的 probe（**刚探测到的**，不是缓存）。
+  // 拿不到就报错，不猜。
+
+  /**
+   * ⭐⭐ **这个 server 的票在不在** —— 界面轮询的那一条。
+   *
+   * ⚠️ 它**只读**：不发起授权、不弹浏览器、不改盘。
+   * 所以它可以被每秒调一次（切走就停）。
+   */
+  mcpAuthStatus: {
+    args: { id: string };
+    result: McpAuthState;
+  };
+
+  /**
+   * ⭐⭐ **发起一次授权** —— 点「连接」走的就是它。
+   *
+   * ## 它**立刻返回**，不等用户
+   *
+   * 返回时通常是 `{state:"starting"}`（发现链在后台跑）；
+   * 一两秒内再轮询 `mcpAuthStatus` 就会变成
+   * `{state:"pending", authUrl:"…"}`，**那时候才**能开浏览器。
+   *
+   * ## 幂等
+   *
+   * 已经在 `starting` / `pending` 就返回现在这个状态，**不重新注册**。
+   * 用户连点两下是必然事件，不是边角 —— 两次注册会各绑一个端口，
+   * 而浏览器那次回调只会打中其中一条。
+   */
+  mcpBeginAuth: {
+    args: { id: string };
+    result: McpAuthState;
+  };
+
+  /**
+   * **断开** —— 删掉落盘的那张票（界面上「已连接」旁边那个按钮）。
+   *
+   * 返回 `true` = 真删了，`false` = 本来就没有（**幂等，不是错误**）。
+   *
+   * ⚠️ 删票**不会**让已经连上的那条连接失效（它内存里还握着 token）
+   * ⇒ 后端必须通知边界重建连接。不然界面上写着「未连接」，
+   * 实际那条连接还能用，下次刷新又是一头雾水。
+   */
+  mcpDisconnectAuth: {
+    args: { id: string };
+    result: boolean;
+  };
+
+  /**
+   * ⭐⭐ **重启一个 server（收尸 + 重连，不幂等）** —— 拿到票之后调它。
+   *
+   * ## ⚠️⚠️ 为什么不用 `startMcpServer`
+   *
+   * `startMcpServer` 对 **`Ready` 的 server 直接短路**（幂等：有状态 server
+   * 重建 = 清库）。而一个「要登录」的 server **恰好就是 `Ready`** ——
+   * `initialize` 通、只有 `tools/list` 回 401。
+   *
+   * ⇒ 拿 `startMcpServer` 做「授权后重连」会返回成功、**什么都没做**，
+   * 工具依旧取不到。界面表现为「已连接 + 取不到工具」，两个都对但合起来像坏了。
+   *
+   * ## ⚠️ 调用时机只能是一个边沿
+   *
+   * 它**总是**重连（健康的 server 也会被白重连一次）。
+   * 所以只能调在「票刚从无到有」那一下 —— `shouldReconnect()` 有单测。
+   */
+  mcpRestartServer: {
+    args: { id: string };
+    result: McpServerView;
   };
 
   /**

@@ -63,6 +63,7 @@
    * 不是 bug，是“用了基元”这个决定的代价。
    */
   import { Button } from "$lib/components/ui/button/index.js";
+  import AuthBlock from "./AuthBlock.svelte";
   import {
     breakdownPercent,
     costLevel,
@@ -306,6 +307,20 @@
 
       {#if open}
         <div class="body">
+          <!--
+            ⭐⭐ **授权那一块放在所有分支之外**（#1058 阶段 3a-2）。
+
+            ## ⚠️ 为什么不能放进 `hd.kind === "needsAuth"` 那个分支
+
+            授权成功后 `capability.needsAuth` 会变成 `false`（重连之后工具出来了），
+            `hd.kind` 就从 `needsAuth` 变成 `tools` —— 那一块**当场消失**，
+            用户想点「断开」都找不到入口。
+
+            它自己用 `canConnect() || auth !== idle` 判断要不要出现，
+            所以放在这里不会对无关的 server 冒出按钮。
+          -->
+          <AuthBlock server={s} />
+
           {#if s.cost && bd}
             {@const p = breakdownPercent(bd)}
             <div class="bd">

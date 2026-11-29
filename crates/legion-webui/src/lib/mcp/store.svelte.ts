@@ -26,7 +26,7 @@ import { nextPageQuery, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
-import type { DiscoveredAgent, McpServerView, RegistryInfo } from "$lib/ipc/contract";
+import type { DiscoveredAgent, McpAuthState, McpServerView, RegistryInfo } from "$lib/ipc/contract";
 import type {
   McpConfigView,
   McpInstallRequest,
@@ -35,7 +35,7 @@ import type {
   McpUpdateRequest,
 } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
-import { ALL_INSTALLS, ALL_SOURCES, groupByOwner } from "./model";
+import { ALL_INSTALLS, ALL_SOURCES, canConnect, groupByOwner, shouldReconnect } from "./model";
 
 /**
  * 安装弹层的数据来源 —— **两种，不能混**。
@@ -535,6 +535,216 @@ function createMcpStore() {
     return () => clearInterval(tick);
   }
 
+  /* ══════════════════════════════════════════════════════════════
+   * OAuth 授权（#1058 阶段 3a-2）
+   *
+   * ## 为什么状态要住 store，不住组件
+   *
+   * 用户展开另一个 server、或者切去发现页再回来，组件会卸载重建 ——
+   * `$state` 在组件里就丢了，而**授权还在飞**。
+   * 这里存着，切回来就还是「等你在浏览器完成」。
+   * ══════════════════════════════════════════════════════════════ */
+
+  /** 按 server id 存的授权状态 —— 界面上那一块的**唯一来源** */
+  let authStates = $state<Record<string, McpAuthState>>({});
+
+  /** 正在发起授权的那个 id（按钮上的转圈） */
+  let authingId = $state<string | null>(null);
+
+  /** 最近一次授权动作的错误（例如「现在没有登录入口」） */
+  let authError = $state<string | null>(null);
+
+  /**
+   * 「这个地址已经交给系统浏览器过了」
+   *
+   * ⚠️ 按 **URL** 记，不按 id 记：重新授权会算出一个**新地址**（新 state / 新
+   * code_challenge），那个必须重新开一次。按 id 记的话第二次就弹不出来了。
+   */
+  const openedAuthUrls = new Set<string>();
+
+  /** 正在重连的 id（防连点） */
+  let reconnectingId: string | null = null;
+
+  function authOf(id: string): McpAuthState | null {
+    return authStates[id] ?? null;
+  }
+
+  /** 内存里正在飞的授权（要每秒问一次的那些） */
+  function pendingAuthIds(): string[] {
+    return Object.entries(authStates)
+      .filter(([, a]) => a.state === "starting" || a.state === "pending")
+      .map(([id]) => id);
+  }
+
+  /**
+   * 轮询要看的 id 集合 = 在飞的 ∪ 已知要登录的。
+   *
+   * ⚠️ 为什么要包含「已知要登录但还没点」的那些：
+   * 用户可能在**上一次会话**里就登好了（票据在盘上），而界面这一刻
+   * 还没问过。不问的话它永远停在「要登录」，点进去又发现其实登了。
+   *
+   * 代价：`needsAuth` 的 server 很少（通常 0~2 个），一次 IPC 只读一个小 JSON。
+   */
+  function authWatchIds(): string[] {
+    const ids = new Set(pendingAuthIds());
+    for (const s of installed) {
+      if (s.enabled && canConnect(s)) ids.add(s.id);
+    }
+    return [...ids];
+  }
+
+  /**
+   * 读一次授权状态（界面轮询的就是它）。
+   *
+   * 三个副作用都在这一个地方，因为它们都只该发生**在状态真的变了之后**：
+   *
+   * | 副作用 | 触发条件 | 不做会怎样 |
+   * |---|---|---|
+   * | 开浏览器 | 首次拿到 `pending` 地址 | 用户看到「授权中」但什么也没弹开 |
+   * | 重连 | 票刚从无到有 | 「已连接」+ 工具取不到（两个都对，合起来像坏了）|
+   * | （失败） | 拉不到就**不写** | 拿「拉不到」冒充「没票」|
+   */
+  async function refreshAuth(id: string): Promise<McpAuthState | null> {
+    const prev = authStates[id] ?? null;
+    let next: McpAuthState;
+    try {
+      next = await ipc.call("mcpAuthStatus", { id });
+    } catch (e) {
+      /*
+       * ⚠️ **不写进 authStates**。
+       *
+       * 拉不到 ≠ 没票。写一个 `idle` 进去就是在说「这个 server 没登录过」——
+       * 那是编事实，而用户会据此重登一趟。保持上一次的值（可能是 null = 不知道）。
+       */
+      console.error("[mcp] 读授权状态失败（保持旧值，不当成没票）", { id, error: e });
+      return null;
+    }
+    authStates = { ...authStates, [id]: next };
+
+    // ① 拿到地址 ⇒ 交给**系统浏览器**（用户的登录态在那里，我们代理不了）
+    if (next.state === "pending" && !openedAuthUrls.has(next.authUrl)) {
+      openedAuthUrls.add(next.authUrl);
+      try {
+        await ipc.call("openWithDefault", { path: next.authUrl });
+      } catch (e) {
+        /*
+         * ⚠️ 开不了**不算授权失败** —— 地址还留在界面上，用户能复制到浏览器。
+         * 所以这里只落日志，不改状态。
+         */
+        console.error("[mcp] 打开浏览器失败（地址仍在界面上可复制）", { id, error: e });
+      }
+    }
+
+    // ② 票刚从无到有 ⇒ 重连一次（让工具真的出来）
+    if (shouldReconnect(prev, next)) void reconnectAfterAuth(id);
+
+    return next;
+  }
+
+  /**
+   * 拿到票之后重连 —— **必须用 `mcpRestartServer`，不能用 `startMcpServer`**。
+   *
+   * ⚠️ `startMcpServer` 对 `Ready` 的 server 直接短路（幂等），
+   * 而要登录的 server **恰好就是 `Ready`** ⇒ 它会返回成功、什么都不做。
+   * 详见 `contract.ts` 里 `mcpRestartServer` 那段注释。
+   */
+  async function reconnectAfterAuth(id: string) {
+    if (reconnectingId === id) return;
+    reconnectingId = id;
+    try {
+      const updated = await ipc.call("mcpRestartServer", { id });
+      installed = installed.map((s) => (s.id === id ? updated : s));
+    } catch (e) {
+      installedError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 拿到票后重连失败", { id, error: e });
+      await loadInstalled();
+    } finally {
+      reconnectingId = null;
+    }
+  }
+
+  /**
+   * **把授权地址再交给系统浏览器一次**（用户把那个标签页关了 / 想换个浏览器）。
+   *
+   * ⚠️ 它与 `refreshAuth` 里那个自动开的分工：
+   * 那个是「首次拿到地址时开一次」（按 URL 去重）；这个是**人明确要求**的，
+   * 所以不去重 —— 用户点三次就开三次，那是他要的。
+   */
+  async function reopenAuth(url: string) {
+    try {
+      await ipc.call("openWithDefault", { path: url });
+    } catch (e) {
+      console.error("[mcp] 重新打开授权页失败（地址还在界面上）", { error: e });
+    }
+  }
+
+  /** ⭐ **点「连接」** —— 发起一次授权（立刻返回，不等用户）。 */
+  async function beginAuth(id: string) {
+    if (authingId) return; // 防连点（后端幂等，但没必要白请求）
+    authingId = id;
+    authError = null;
+    try {
+      await ipc.call("mcpBeginAuth", { id });
+      /*
+       * ⚠️⚠️ **`begin` 的返回值不往 `authStates` 里写**（快通道实测抓到的 bug）。
+       *
+       * 写了会怎样：`refreshAuth` 里 `prev` 读到的就是刚写进去的那个值 ——
+       * 于是「从无到有」这个**边沿被抹掉**，`shouldReconnect` 返回 false，
+       * **重连不发生**。界面于是显示「已连接」+「工具取不到」——
+       * 两个都对，合起来像坏了。
+       *
+       * 更普适的理由：`authStates` 的**写入只能有一个出口**（`refreshAuth`）。
+       * 两个出口迟早不一致（#1219 那单就是这么来的）。
+       * 代价是 `begin` 这次返回值丢掉、多一次读盘（1ms）—— 值得。
+       */
+      await refreshAuth(id);
+    } catch (e) {
+      authError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 发起授权失败", { id, error: e });
+      /*
+       * ⚠️ 失败时**不编一个 `failed` 状态** ——
+       * 这个错误是「我们调不动后端」（例如注册表里没这个 id、拿不到登录入口），
+       * 不是「授权断在哪一步」。两者混了的话，界面上会出现一个
+       * 「重新授权」按钮，而它点下去永远一样。
+       */
+    } finally {
+      authingId = null;
+    }
+  }
+
+  /** ⭐ **点「断开」** —— 删掉落盘的那张票。 */
+  async function disconnectAuth(id: string) {
+    if (authingId) return;
+    authingId = id;
+    authError = null;
+    try {
+      await ipc.call("mcpDisconnectAuth", { id });
+      // 票删了，但那条连接内存里还握着旧 token ⇒ 重连一次让它真的失效
+      await reconnectAfterAuth(id);
+      await refreshAuth(id);
+    } catch (e) {
+      authError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 断开失败", { id, error: e });
+    } finally {
+      authingId = null;
+    }
+  }
+
+  /**
+   * **授权状态的轮询** —— 只在面板活着且这个视图在的时候转。
+   *
+   * ⚠️ 跟 `inFlight` 那条同一个纪律：定时器必须由组件用返回值清掉，
+   * 不然是个每秒醒一次、永远不死的定时器。
+   * ⚠️ 不要改成 `$effect` —— 那会自激（读 `authStates` 又写它）。
+   */
+  function startAuthPolling(intervalMs = 1000): () => void {
+    const tick = setInterval(() => {
+      if (view !== "installed") return;
+      for (const id of authWatchIds()) void refreshAuth(id);
+    }, intervalMs);
+    return () => clearInterval(tick);
+  }
+
   /**
    * 搜索防抖 —— 官方 registry 一次请求 **76.7 KB / 3.2~3.9 秒**（2026-11-21 实测 3 次）。
    *
@@ -830,6 +1040,12 @@ function createMcpStore() {
     get togglingId() {
       return togglingId;
     },
+    get authingId() {
+      return authingId;
+    },
+    get authError() {
+      return authError;
+    },
     get registries() {
       return registries;
     },
@@ -859,6 +1075,12 @@ function createMcpStore() {
     setEnabled,
     setView,
     startInFlightPolling,
+    startAuthPolling,
+    authOf,
+    refreshAuth,
+    beginAuth,
+    disconnectAuth,
+    reopenAuth,
     setSearch,
     setSourceFilter,
     setInstallFilter,
