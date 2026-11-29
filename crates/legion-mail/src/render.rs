@@ -37,6 +37,13 @@ pub const MARKER: &str = "【传呼】";
 /// 列 10 条 + 一句「还有 N 封」比列 20 条更可能被真的处理掉。
 pub const DEFAULT_MAX_LISTED: usize = 10;
 
+/// 那批「有外部来信但没人声明要回」的信，尾巴上必须说的那句。
+///
+/// 为什么它是个常量而不是两句各写一遍：**两处必须逐字一致** ——
+/// 它是这一支的判据本身（「没说」≠「不必回」），不是修饰语。
+/// 将来有人想改措辞，改一处就都变了；改一处改漏了就是两套口径。
+const UNDERDECLARED_TAIL: &str = "「没说」**不等于**「不必回」，正文里有事要办得自己看。";
+
 /// 渲染参数。
 ///
 /// 工具名做成可覆盖的，是为了不在 crate 里写死一个**它并不拥有**的事实 ——
@@ -104,14 +111,77 @@ pub fn render_pack_with(pack: &DeliveryPack, opts: &RenderOpts) -> String {
     // ⚠️ 这句话只能由**发信人的声明**决定 —— 不能按 `to` / `cc` 推导。
     //    那是替发信人做决定（渲染层没这个权），也跟 `VisibleMessage.expects_reply` 两套口径。
     let asks = pack.items.iter().filter(|i| i.expects_reply).count();
+
+    // ⭐ 「0 封声明要回」只对**有声明入口**的通道等于「0 封在等」（#1240）。
+    //
+    //    外部通道（weixin / email）那头的人就是直接打字，没有 header、没有协议位；
+    //    `adapter::state` 把他们的 `expects_reply` 钉成 `false`，那格的原话是
+    //    「外部发信人没走过这个协议，**不替他声明**」。所以那个 `false` 的意思是
+    //    「**他没机会说**」，不是「他说了不用回」。
+    //
+    //    2026-11-29 真发生过：煊在微信里写「回复我微信，才是真收尾」，
+    //    摘要尾巴照样写「没有一封在等你的回信，读过就行」—— 收信人读了这句，
+    //    就把一封真在等的信**当知会跳过了**。文案把「没声明」说成了「没在等」。
+    //
+    //    ⚠️ 判据用 `is_legion()`（这条边是不是 agent ↔ agent），不用通道名字符串：
+    //    将来加 telegram / 企微，它们一样没有声明入口，一样该落这一支。
+    //    ⚠️ 也**不要**改成「加字段让 adapter 声明」—— 那是替陌生人做决定，
+    //    跟上面那条红线同形状，只是换了个方向。
+    // ⚠️ 「没声明」的口径 = `expects_reply == false` **且** 不是 agent 之间的那条边。
+    //   两个条件都要：光看 `!expects_reply` 会把「内部明确说了不必回」也算进来，
+    //   那是**它说了**，不是没说。混着算两个口径会打架。
+    let undeclared = pack
+        .items
+        .iter()
+        .filter(|i| !i.expects_reply && !i.from.channel().is_legion())
+        .count();
+
+    // 内部那半边：`send_msg` 的 `expects_reply` 是必填的（#1028），
+    // 所以 `false` 是「他说了不用回」，这句对内部是真话。
+    let declined = total - asks - undeclared;
+
+    debug_assert_eq!(
+        asks + undeclared + declined,
+        total,
+        "三类必须穷尽且互斥：在等 {asks} + 没声明(外部) {undeclared} + 说了不用回(内部) {declined} ≠ {total}"
+    );
+
     out.push_str(&if asks == 0 {
-        "\n这批信都是**知会**：没有一封在等你的回信，读过就行。\n".to_string()
+        if undeclared == 0 {
+            // 全内部：`send_msg` 的 `expects_reply` 是必填的（#1028），
+            // 所以「没有一封在等」在这一支**是真话**，一个字都不改。
+            "\n这批信都是**知会**：没有一封在等你的回信，读过就行。\n".to_string()
+        } else if declined == 0 {
+            format!(
+                "\n这批信都来自外部通道 —— 那头的人没地方声明要不要回信。{}\n",
+                UNDERDECLARED_TAIL
+            )
+        } else {
+            format!(
+                "\n这批信没有一封**声明**要回信，其中 {undeclared} 封来自外部通道 —— \
+                 那头的人没地方声明这件事，{}\n",
+                UNDERDECLARED_TAIL
+            )
+        }
     } else if asks == total {
+        // 外部信说不了 `true`，所以「全部在等」天然蕴含「没有 external」—— 不用分叉。
         format!("\n这 {asks} 封都在等你的回信。\n")
-    } else {
+    } else if undeclared == 0 {
+        // 混合支，但没声明的那几封**全是内部**明确说了不必回 —— 原句是真话，一个字都不改。
+        format!("\n其中 {asks} 封发信人在等你回信，其余 {declined} 封只是知会（不必回）。\n")
+    } else if declined == 0 {
+        // 混合支，没声明的全是外部：不能说「只是知会」
         format!(
-            "\n其中 {asks} 封发信人在等你回信，其余 {} 封只是知会（不必回）。\n",
-            total - asks
+            "\n其中 {asks} 封发信人在等你回信，其余 {undeclared} 封来自外部通道 —— \
+             那头的人没地方声明要不要回，别当知会跳过。{}\n",
+            UNDERDECLARED_TAIL
+        )
+    } else {
+        // 混合支，两种都有一点：分开数，不能把外部的算进「只是知会」
+        format!(
+            "\n其中 {asks} 封发信人在等你回信，另有 {declined} 封只是知会（不必回），\
+             还有 {undeclared} 封来自外部通道 —— 那头的人没地方声明，{}\n",
+            UNDERDECLARED_TAIL
         )
     });
 
@@ -433,6 +503,114 @@ mod tests {
             !out.contains("这批信都是"),
             "有 1 封在等就说不得「这批信都是知会」：{out}"
         );
+    }
+
+    /// #1240：「0 封**声明**要回」不能说成「0 封**在等**」。
+    ///
+    /// 外部通道（weixin / email）没有声明入口 —— adapter 把他们的
+    /// `expects_reply` 钉成 `false`，那是「不代他声明」，不是「他说了不用回」。
+    ///
+    /// ⚠️ ④ 和 ⑤ **必须成对**。只写 ④ 的话，有人把那句整个删掉也能过：
+    /// 删了以后既不含「没有一封在等」、也不含「知会」，所有反向断言全绿。
+    /// ⑤ 拿全内部那一支做正向对照，把「删掉」这条路堵死。
+    #[test]
+    fn no_declaration_is_not_the_same_as_no_one_asking() {
+        const PHONE: &str = "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat";
+
+        // ④ 全知会 + 含外部来信：不许替它下「没在等」的结论
+        let out = render_pack(&pack(vec![item(PHONE, "回复我微信 ，才是真收尾", "m_1")]));
+        assert!(
+            !out.contains("没有一封在等"),
+            "外部通道没机会声明，不许替它下结论：{out}"
+        );
+        assert!(
+            !out.contains("读过就行"),
+            "「读过就行」是免回许可，外部批里不能给：{out}"
+        );
+        assert!(
+            out.contains("没地方声明"),
+            "得说清是「没地方声明」而不是「没人要回」：{out}"
+        );
+        assert!(out.contains("不等于"), "必须明说「没说 ≠ 不必回」：{out}");
+
+        // ④b 混合（内部知会 + 外部）：全外部与混合是两句不同的话，都得点到
+        let out = render_pack(&pack(vec![
+            item("er@legion.local", "a", "m_1"),
+            item(PHONE, "b", "m_2"),
+        ]));
+        assert!(!out.contains("没有一封在等"), "{out}");
+        assert!(
+            out.contains("其中 1 封来自外部通道"),
+            "混合支得点名有几封是外部：{out}"
+        );
+
+        // ④c 同一封信的另一种地址形态：`@weixin.local` 解析成 Local("weixin") 而不是
+        // Email，但它同样是外部人（只是这台机器上的通道账号）—— 两种形态都得走外部文案。
+        //
+        // 这一格守的是「判据别写成 `!is_local()`」：那种写法把 Local("weixin") 当内部，
+        // 今天用 @im.wechat 测照样绿，将来真出现 @weixin.local 就静默回归成「没有一封在等」。
+        let out = render_pack(&pack(vec![item("x@weixin.local", "b", "m_2")]));
+        assert!(
+            !out.contains("没有一封在等"),
+            "Local(\"weixin\") 也是外部人，不许下「没在等」的结论：{out}"
+        );
+        assert!(
+            out.contains("没地方声明"),
+            "@weixin.local 也得走「没地方声明」那支：{out}"
+        );
+
+        // ⑤ 正向对照：全内部那支，原来的准话必须留着（防把两支改成一句）
+        let out = render_pack(&pack(vec![item("er@legion.local", "a", "m_1")]));
+        assert!(
+            out.contains("没有一封在等你的回信"),
+            "内部全都明确说不必回时，那句是真话：{out}"
+        );
+        assert!(out.contains("读过就行"), "{out}");
+        assert!(!out.contains("外部通道"), "全内部时不必提外部：{out}");
+
+        // ⑥ 混合支（有在等 + 有外部没声明）：那半句「其余 N 封只是知会」
+        //    作用在外部信身上就是编的 —— 它没说，不是它说了不必回。
+        let out = render_pack(&pack(vec![
+            asking("er@legion.local", "a", "m_1"),
+            item(PHONE, "b", "m_2"),
+        ]));
+        assert!(out.contains("1 封发信人在等你回信"), "{out}");
+        assert!(
+            !out.contains("只是知会"),
+            "混合支里外部那封不能说成「只是知会」：{out}"
+        );
+        assert!(
+            !out.contains("（不必回）"),
+            "「（不必回）」是免回许可，不能给外部信：{out}"
+        );
+        assert!(out.contains("来自外部通道"), "得点名那封是外部通道：{out}");
+        assert!(
+            !out.contains("这批信都是"),
+            "有 1 封在等就说不得「这批信都是知会」：{out}"
+        );
+
+        // ⑥c 正向对照：混合支但没声明的那些**全是内部**明确说了不必回 ——
+        //     那句「只是知会（不必回）」是真话，必须留着。
+        //     防的是「为了让 ⑥ 绿，把这句话从内部信身上也删了」。
+        let out = render_pack(&pack(vec![
+            asking("er@legion.local", "a", "m_1"),
+            item("er@legion.local", "b", "m_2"),
+        ]));
+        assert!(
+            out.contains("其余 1 封只是知会（不必回）"),
+            "全内部的混合支，那句是真话：{out}"
+        );
+        assert!(!out.contains("外部通道"), "全内部时不该提外部：{out}");
+
+        // ⑦ 三类共存（在等 / 内部说了不必回 / 外部没声明）：得分开数，不能糊成一句
+        let out = render_pack(&pack(vec![
+            asking("er@legion.local", "a", "m_1"),
+            item("er@legion.local", "b", "m_2"),
+            item(PHONE, "c", "m_3"),
+        ]));
+        assert!(out.contains("1 封发信人在等你回信"), "{out}");
+        assert!(out.contains("另有 1 封只是知会"), "{out}");
+        assert!(out.contains("还有 1 封来自外部通道"), "{out}");
     }
 
     /// ⚠️ 这条守的是「**不能按 role 推导**」：
