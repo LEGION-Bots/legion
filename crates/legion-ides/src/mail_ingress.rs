@@ -5,6 +5,15 @@
 //! 就是没人拧开水龙头 —— 所以「微信上来一封信」这件事，直到本模块落地前
 //! 在真环境里一次都没发生过。
 //!
+//! ## ⚠️ 一个 token 只能有一个轮询者（#1231）
+//!
+//! 本模块是 `poll_into` 的唯一生产调用点。两个 legion 进程各自扫到同一个 token
+//! ⇒ 两个 poll 循环争 `mail_adapter_state` 那一行游标 ⇒ **同一批信被推两次、
+//! 中间那批永久丢，而两条线各自的日志都是绿的**。
+//!
+//! 所以 [`start`] 必须先拿到一把**进程级排他锁**（[`crate::mail_lock`]），
+//! 拿不到就 `Err` —— 拒绝启动并说出是谁占着。锁跟着 [`IngressHandle`] 活。
+//!
 //! ## 它不认识微信
 //!
 //! 本模块只认 [`MailAdapter`] 契约。`WeixinAdapter` 由装配层造好递进来 ——
@@ -41,6 +50,7 @@
 //! （醒来第一件事看旗子），而且 `Arc<Db>` 让库在它退出前不会析构。
 //! 真要等它真退出的地方（测试）用 [`IngressHandle::join`]。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -50,6 +60,7 @@ use legion_core::db::Db;
 use legion_mail::adapter::{poll_into, MailAdapter, PollError};
 use legion_mail::address::Address;
 
+use crate::mail_lock::{ExclusiveLock, LockHeld};
 use crate::mail_pump::sleep_unless_stopped;
 
 // ─────────────────────── 节拍 ───────────────────────
@@ -306,12 +317,30 @@ impl LoopState {
 ///
 /// 传另一个库不会报错：`poll_into` 会往那个库里写游标和消息，
 /// 而泵从原来的库投递 —— 于是信永远躺在没人看的那一边。
+///
+/// ## ⚠️ `lock_path` 是必填的，不是 `Option`
+///
+/// 一个 token 只能有一个轮询者（#1231）。拿不到锁就 `Err`：**拒绝启动，带 pid
+/// 说出来**，不是静默跳过。
+///
+/// 写成 `Option<PathBuf>` 的话，「没传」和「不想加锁」长得一模一样，
+/// 而忘传的那个调用点会静默地变成「无锁运行」—— 正是 #1231 要关的缺口。
+/// 必填参数把这种祸变成编译错误（跟 `PostOrigin` 必填 / `expects_reply` 必填同形）。
+///
+/// 锁文件该按 **token 归属的那个 profile** 分（`profiles/<agent>/ilink.lock`）：
+/// 两个不同 agent 各绑各的微信，本来就该各跑一个轮询者。
 pub fn start(
     db: Arc<Db>,
     adapter: Box<dyn MailAdapter + Send>,
     owner: OwnerSource,
     cfg: IngressConfig,
-) -> IngressHandle {
+    lock_path: PathBuf,
+) -> Result<IngressHandle, LockHeld> {
+    // ⚠️ 锁在**任何副作用之前**拿 —— 包括 adapter 建连、线程起、日志刷。
+    //    反过来的话，第二个实例会先把 adapter 建起来（微信 adapter 会连网），
+    //    再发现拿不到锁，其间已经动过上游了。
+    let lock = ExclusiveLock::acquire(&lock_path)?;
+
     // ⚠️ 起来之前先问一句 adapter 叫什么 —— channel 名会进游标表的分行键，
     //    装配层万一递错了一个 adapter，日志里至少能看到是哪个通道在跑。
     let channel = adapter.channel();
@@ -334,20 +363,33 @@ pub fn start(
         last: LastState::Fresh,
         backoff: BACKOFF_MIN,
     };
-    IngressHandle::spawn(channel.as_str().to_string(), state)
+    Ok(IngressHandle::spawn(
+        channel.as_str().to_string(),
+        state,
+        lock,
+    ))
 }
 
 /// 入站循环的把手。
 ///
 /// ⚠️ **`Drop` 不 join**（只立旗子），理由见模块文档。显式 [`Self::stop`]。
+///
+/// 同时它是**排他锁的持有人**（#1231）：锁跟着它活，`handle` 一被丢掉就是
+/// 句柄关闭 ⇒ 内核释放锁 ⇒ 下一个实例能起来。生产路径里它是被 `Some(handle)`
+/// 存进 `AppState.mail_ingress` 的那个值，所以「入站在跑」和「锁在我手上」
+/// 是同一个事实，不会出现「进程还在但锁没了」。
 pub struct IngressHandle {
     channel: String,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    /// 字段从不下划线 —— 它的价值全在 `Drop`（关句柄 = 放锁）。
+    /// 写 `_lock` 会让下一个读代码的人以为它是个 unused 占位，然后好心删掉。
+    #[allow(dead_code)]
+    lock: ExclusiveLock,
 }
 
 impl IngressHandle {
-    fn spawn(channel: String, mut st: LoopState) -> Self {
+    fn spawn(channel: String, mut st: LoopState, lock: ExclusiveLock) -> Self {
         let stop = Arc::clone(&st.stop);
         let thread_channel = channel.clone();
         let join = std::thread::Builder::new()
@@ -368,6 +410,7 @@ impl IngressHandle {
             channel,
             stop,
             join: Some(join),
+            lock,
         }
     }
 
@@ -427,6 +470,49 @@ mod tests {
         Arc::new(db)
     }
 
+    /// 一个**每个用例都不重样**的锁文件路径。
+    ///
+    /// ## 为什么不能写死一个名字
+    ///
+    /// `cargo test` 默认多线程跑。写死 `temp/ingress.lock` 的话，两个用例会
+    /// 争同一把锁 —— 先拿到的那个人绿，后一个拿到 `LockHeld` 并在
+    /// `.expect()` 上炸。**而 “后一个用例炸了” 看起来像代码坏了。**
+    ///
+    /// `process::id()` 分不开同一进程里的用例（那正是重点），所以还得加一个
+    /// 进程内递增号；纳秒只是买一层双保险（防止两份测试二进制同时跑）。
+    fn unique_lock_path() -> PathBuf {
+        use std::sync::atomic::AtomicU64;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "legion-ides-ingress-test-{}-{}-{}.lock",
+            std::process::id(),
+            n,
+            nanos
+        ))
+    }
+
+    /// 测试里的 `start` —— 锁路径自动唯一，拿到锁是必然的。
+    ///
+    /// ⚠️ 调用点里不写 `.expect("不该撞锁")` 是因为它会把「锁坏了」报成
+    ///    「测试夹具坏了」。这里直接 pan，错误信息自带路径。
+    fn start_for_test(
+        db: Arc<Db>,
+        adapter: Box<dyn MailAdapter + Send>,
+        owner: OwnerSource,
+        cfg: IngressConfig,
+    ) -> IngressHandle {
+        let p = unique_lock_path();
+        match start(db, adapter, owner, cfg, p.clone()) {
+            Ok(h) => h,
+            Err(e) => panic!("测试里拉不到自己的锁（{}）：{e}", p.display()),
+        }
+    }
+
     fn owner() -> OwnerSource {
         Arc::new(|| {
             Address::parse("leevirs@legion.local").map_err(|e| format!("总管地址拼不出来：{e}"))
@@ -478,6 +564,53 @@ mod tests {
         .unwrap()
     }
 
+    /// ⭐ 生产路径：锁被占着时 `start` **返回 `Err`** —— 不 panic、不静默无锁启动。
+    ///
+    /// ## 为什么这条必须要（`mail_lock_process` 那两条测不到它）
+    ///
+    /// 那边测的是 `ExclusiveLock` **本身**：第二份拿不到、错误里带 pid。
+    /// 而生产上真正被调用的是 `start`，它有两件事会绕过那把锁：
+    ///
+    /// | 走偏的样子 | 长什么样 |
+    /// |---|---|
+    /// | 吞掉 `Err`，照常起线程 | 编译过、日志里一句「微信起来了」，**两个轮询者** |
+    /// | `.expect()` / `panic!` | 进程崩，用户看不到「是谁占着」那句话 |
+    ///
+    /// 这两种都让本单的目标（拒绝启动**并说出来**）落空，而锁自己的测试全绿。
+    ///
+    /// 顺带守住次序：锁在任何副作用**之前**拿 —— 被拒时库里一条信都不该多。
+    #[test]
+    fn start_在锁被占着时返回_err_并说出是谁占着() {
+        let db = empty_db();
+        let p = unique_lock_path();
+        // 自己先占住这把锁。同进程第二个**写**句柄也拿不到（见模块头那张表），
+        // 所以这足以造出「被别人占着」的现场，不用起子进程。
+        let _held = ExclusiveLock::acquire(&p).expect("第一次拿锁不该失败");
+
+        let a = FakeAdapter::new().with_channel(Channel::Local(Channel::WEIXIN.to_string()));
+        let held = match start(Arc::clone(&db), Box::new(a), owner(), fast_cfg(), p.clone()) {
+            Ok(_) => panic!("锁被占着，`start` 却成功返回了 ⇒ 会有两个轮询者一起 poll"),
+            Err(e) => e,
+        };
+
+        // 判据 1 的后半句：**说出来（带 pid）**。只断言「被拒」不够 ——
+        // 那跟「路径写错了」长得一模一样。
+        assert_eq!(
+            held.pid,
+            Some(std::process::id()),
+            "错误里应当带上占着锁的那个进程 id"
+        );
+        let said = held.to_string();
+        assert!(
+            said.contains("pid=") && said.contains(&p.display().to_string()),
+            "这句话是给用户看的，得能照着去关进程：{said}"
+        );
+
+        // 副作用次序：被拒之后**一条信都不该被拉进来**。
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(mail_count(&db), 0, "被判据拒掉之后不该有任何信落库");
+    }
+
     /// 主路径：一轮就把信拉进库，并且**投给 owner 说的那个人**。
     #[test]
     fn one_tick_lands_the_mail_for_the_owner() {
@@ -486,7 +619,7 @@ mod tests {
             .with_channel(Channel::Local(Channel::WEIXIN.to_string()))
             .with_messages(vec![msg("m1")]);
 
-        let mut h = start(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
+        let mut h = start_for_test(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
 
         assert!(
             wait_until(|| mail_count(&db) == 1, Duration::from_secs(3)),
@@ -511,7 +644,7 @@ mod tests {
             .with_messages(vec![msg("m1")]);
         let no_owner: OwnerSource = Arc::new(|| Err("楼里没有总管".to_string()));
 
-        let mut h = start(Arc::clone(&db), Box::new(a), no_owner, fast_cfg());
+        let mut h = start_for_test(Arc::clone(&db), Box::new(a), no_owner, fast_cfg());
         std::thread::sleep(Duration::from_millis(120));
         h.join();
 
@@ -540,7 +673,7 @@ mod tests {
             .not_ready(legion_mail::adapter::Need::Login)
             .with_messages(vec![msg("m1")]);
 
-        let mut h = start(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
+        let mut h = start_for_test(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
         std::thread::sleep(Duration::from_millis(120));
         assert!(!h.is_stopped());
         h.join();
@@ -563,7 +696,7 @@ mod tests {
             })
             .with_messages(vec![msg("m1")]);
 
-        let mut h = start(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
+        let mut h = start_for_test(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
 
         assert!(
             wait_until(|| mail_count(&db) == 1, Duration::from_secs(3)),
@@ -577,7 +710,7 @@ mod tests {
     fn stop_returns_immediately() {
         let db = empty_db();
         let a = FakeAdapter::new().with_channel(Channel::Local(Channel::WEIXIN.to_string()));
-        let mut h = start(
+        let mut h = start_for_test(
             db,
             Box::new(a),
             owner(),
@@ -617,7 +750,7 @@ mod tests {
             polls: Arc::clone(&polls),
         };
 
-        let h = start(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
+        let h = start_for_test(Arc::clone(&db), Box::new(a), owner(), fast_cfg());
         drop(h);
 
         // 给它足够时间「如果还在跑就会多跑几轮」。
@@ -646,7 +779,7 @@ mod tests {
         let a = SlowAdapter {
             poll_takes: Duration::from_millis(800),
         };
-        let mut h = start(db, Box::new(a), owner(), fast_cfg());
+        let mut h = start_for_test(db, Box::new(a), owner(), fast_cfg());
         // 等它进到 poll 里面去
         std::thread::sleep(Duration::from_millis(150));
 

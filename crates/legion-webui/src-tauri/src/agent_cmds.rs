@@ -2461,12 +2461,31 @@ fn start_weixin_loops(
     // 入站的长轮询（18.2s）因此不会把出站锁住。
     let outbound_adapter = adapter.share_state();
 
+    // ④′ 一个 token 只能有一个轮询者（#1231）。
+    //
+    // ## 为什么锁在 **profile 目录**里，不是全局一把
+    //
+    // 锁跟着 **token 的归属** 走。两个不同 agent 各绑各的微信，本来就该
+    // 各跑一个轮询者 —— 全局一把会把这个合法情形一起挡住。
+    // 同一份 token 无论从哪条路径启动（dev / 打包版 / 用户双开）算出来的
+    // `owner_home` 是同一个，所以它们真会撞上。
+    //
+    // ## 为什么拿不到锁是一句话就能看懂的错误
+    //
+    // 判据 #1231 第 1 条：拒绝启动**并说出来（带 pid）**。这里把
+    // [`legion_ides::mail_lock::LockHeld`] 原样变成 `Err(String)` —— 上面两个
+    // 调用点都会把这句话原封不动地落到界面上/日志里（`reload_weixin_loops`
+    // 甚至把它 `return Err` 给前端），所以用户看到的是「pid=1234 占着」
+    // 而不是「微信没起」。
+    let lock_path = owner_home.join(legion_ides::mail_lock::LOCK_FILE_NAME);
     let ingress = legion_ides::mail_ingress::start(
         Arc::clone(&db),
         Box::new(adapter),
         owner,
         legion_ides::mail_ingress::IngressConfig::default(),
-    );
+        lock_path,
+    )
+    .map_err(|held| held.to_string())?;
     let outbound = legion_ides::mail_outbound::start(
         db,
         Box::new(outbound_adapter),
