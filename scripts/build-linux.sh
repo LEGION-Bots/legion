@@ -1,16 +1,27 @@
 #!/usr/bin/env bash
 #
-# 打 **Linux 安装包**（AppImage）。
+# 打 **Linux 安装包**（deb）。
 #
 # 用法：
 #   ./scripts/build-linux.sh              # release（发版用，慢）
 #   ./scripts/build-linux.sh --debug      # debug（临时验证，快）
 #   ./scripts/build-linux.sh --skip-frontend   # 复用已有 dist，不重跑前端构建
 #
-# ⭐ **为什么是 AppImage（煊 2026-11-30 拍板）**：
-#   AppImage 是**单文件、免安装、双击即跑**的格式 —— 跟 msi / dmg 对齐，
-#   不需要 root、不需要挑发行版包管理器。deb 要按 Ubuntu 版本编、rpm 要按
-#   Fedora 编，一个 AppImage 能覆盖大多数 x86_64 桌面。
+# ⭐ **为什么是 deb（煊 2026-11-30 二次拍板，撤掉当天早些时候的 AppImage）**：
+#
+#   ① 包小：**14.85 MiB**（同一份代码的 AppImage 是 107.46 MiB，7.2 倍）。
+#      deb 只装自己的二进制 + skills，浏览器引擎用系统自带的 webkit2gtk。
+#
+#   ② 更要紧的是**没有那类错配**。AppImage 号称「自包含」，实际被官方
+#      excludelist 打了折：包里塞了 bookworm 的 pango，却按 excludelist 把
+#      `libharfbuzz.so.0` 排除 ⇒ 落到系统那份（Ubuntu 22.04 是 2.7.4）⇒
+#      `symbol lookup error: undefined symbol:`
+#       `hb_ot_layout_get_horizontal_baseline_tag_for_script` ⇒ **启动即崩**
+#      （#1273 实测钉死）。deb 走发行版配套的 webkit/pango/harfbuzz，三者同源，
+#      天生没有这个错配。
+#
+#   ③ 代价：只覆盖 Debian/Ubuntu 系（要 Fedora 得另出 rpm）。用户面已确认 ——
+#      ides 线上发的就是 deb（v0.8.15：ides_0.8.15_amd64.deb，63.7 MB）。
 #
 # ─────────────────────────────────────────────────────────────────────────
 # 为什么要有这个脚本（不是「命令长」的问题，是**每一步都能静默错**）
@@ -19,12 +30,12 @@
 # |---|---|
 # | 没先跑前端构建 | 打进安装包的是**旧 dist** —— 装出来是上一版界面 |
 # | 硬编码产物路径 | 一旦设了 `CARGO_TARGET_DIR` 就**找不到产物** |
-# | `--bundles appimage` 没显式给 | 跟着 `tauri.conf.json` 的 `targets` 走（当前 `all`）⇒ 以后一改配置，产物格式就**悄悄变了** |
+# | `--bundles deb` 没显式给 | 跟着 `tauri.conf.json` 的 `targets` 走（当前 `all`）⇒ 以后一改配置，产物格式就**悄悄变了** |格式就**悄悄变了** |
 # | 用 `npm run tauri` | `node_modules/.bin` 一缺就 `'tauri' is not recognized` |
 # | **没传 `DGC_BASE_URL`** | 它**焊进二进制**；不传就编成 `None`，包启动即 `NoBaseUrl` —— 且**静默失败**（issue #575） |
 # | **丢了 `--features byok`** | `providers.toml` 完全不生效，界面还说「这个版本不含 BYOK」 |
-# | **没有 `patchelf`** | AppImage 打包阶段（linuxdeploy 改写 rpath）炸，报错指向 ELF，看不出真因 |
-# | **没有 FUSE 又没 `APPIMAGE_EXTRACT_AND_RUN=1`** | linuxdeploy 的 AppImage 起不来（`failed to load libfuse`）——容器里默认就是这样 |
+# | **缺 `ar` / `tar`** | deb 打包阶段才炸（前几十分钟白跑），报错还只说「打包失败」，看不出真因 |
+# | **`bundle.shortDescription` 没设** | control 里 `Description: (none)` —— 用户在软件中心看到的就是一行括号 |
 #
 # ⚠️ 这个脚本是 **Linux 专用**（煊拍板：每个平台一个脚本，不纠结跨平台）。
 #    Windows 在 `build-windows.sh`，macOS 在 `build-macos.sh`，三份**共享同一套骨架**，
@@ -50,7 +61,7 @@ for arg in "$@"; do
   case "$arg" in
     --debug)         MODE="debug" ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
-    -h|--help)       sed -n '2,35p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    -h|--help)       sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \?//'; exit 0 ;;
     *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
   esac
 done
@@ -79,20 +90,27 @@ done
 if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
   echo "❌ 缺 tauri 的 linux 系统库：${MISSING_PKGS[*]}" >&2
   echo "   修法（Debian/Ubuntu）：" >&2
-  echo "     sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf" >&2
+  echo "     sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev" >&2
   echo "   或直接用 CI 镜像 ci/Dockerfile（已预装）" >&2
   exit 1
 fi
 echo "📚 系统库齐全（webkit2gtk-4.1 / gtk+-3.0 / librsvg-2.0）"
 
-# `patchelf` 只在**打包阶段**用（linuxdeploy 改写 rpath 时），编译阶段不需要 ——
-# 所以缺了它只会在最后一步炸，前面几十分钟全白跑。提前拦。
-if ! command -v patchelf >/dev/null 2>&1; then
-  echo "❌ 找不到 patchelf —— AppImage 打包阶段要用它改写 rpath" >&2
-  echo "   修法：sudo apt-get install -y patchelf" >&2
+# `ar` / `tar` 只在**打包阶段**用（tauri 的 deb bundler 自己拼 ar 归档，
+# **不走 dpkg-deb、也不需要 fakeroot**），编译阶段不需要 —— 所以缺了它们只会在
+# 最后一步炸，前面几十分钟全白跑。提前拦。
+# ⚠️ 实测（2026-11-30，legion-ci:1.99.0 = Debian 12）：`ar` / `tar` / `dpkg-deb`
+#    都有，`fakeroot` **没有**，但 deb 照样打成功 ⇒ fakeroot 不是必需项，别为它拦。
+MISSING_DEB_TOOLS=()
+for t in ar tar; do
+  command -v "$t" >/dev/null 2>&1 || MISSING_DEB_TOOLS+=("$t")
+done
+if [ "${#MISSING_DEB_TOOLS[@]}" -gt 0 ]; then
+  echo "❌ 打 deb 要的工具不在：${MISSING_DEB_TOOLS[*]}" >&2
+  echo "   修法：sudo apt-get install -y binutils tar" >&2
   exit 1
 fi
-echo "🔩 patchelf = $(patchelf --version 2>&1 | head -1)"
+echo "🔩 deb 打包工具齐全（ar / tar）"
 
 # ── 前置 3：依赖就位 ────────────────────────────────────────────────────
 if [ ! -d crates/legion-webui/node_modules ]; then
@@ -165,26 +183,13 @@ fi
 TAURI() { node "$TAURI_JS" "$@"; }
 echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 
-# ── FUSE：打包阶段要跑 linuxdeploy 的 AppImage ─────────────────────────
-# tauri 的 appimage bundler 会下载 `linuxdeploy-x86_64.AppImage` 来收集依赖，
-# 跑 AppImage 需要 FUSE —— 容器里通常没有 `/dev/fuse`。
-# `APPIMAGE_EXTRACT_AND_RUN=1` 是官方逃生口：解包到临时目录运行，不走 FUSE。
-# ⚠️ 不设它、又没有 FUSE 时，报错是 `failed to load libfuse`，
-#    跟「打包失败」看起来是一回事，但根因完全不同。
-if [ -e /dev/fuse ] && command -v fusermount >/dev/null 2>&1; then
-  echo "🔗 FUSE 可用（/dev/fuse 在）"
-else
-  echo "🧯 没检测到可用 FUSE ⇒ 设 APPIMAGE_EXTRACT_AND_RUN=1（解包运行，不走 FUSE）"
-  export APPIMAGE_EXTRACT_AND_RUN=1
-fi
-
 # ── 构建 ────────────────────────────────────────────────────────────────
-# ⚠️ `--bundles appimage` 必须显式给：不给就跟着 `tauri.conf.json` 的 `targets` 走
+# ⚠️ `--bundles deb` 必须显式给：不给就跟着 `tauri.conf.json` 的 `targets` 走
 #    （当前是 `all`）⇒ 哪天配置改成别的，产物格式就**悄悄变了**，而脚本一声不响。
-#    当前只出 AppImage：deb 要按发行版版本编，一个 AppImage 覆盖大多数 x86_64 桌面。
+#    linux 只出 deb（煊 2026-11-30 拍板）：包 14.85 MB，浏览器引擎用系统自带的。
 # ⚠️ `--config` 把 beforeBuildCommand 清空：前端上面已经构建过了，
 #    再跑一次会因为 `.bin/vite` 缺失而失败，且浪费时间。
-ARGS=(build --bundles appimage --config '{"build":{"beforeBuildCommand":""}}')
+ARGS=(build --bundles deb --config '{"build":{"beforeBuildCommand":""}}')
 [ "$MODE" = "debug" ] && ARGS+=(--debug)
 
 # ⭐⭐ **BYOK（自带 key）在两种包里都开** —— #487 / 2026-11-18 修订
@@ -213,7 +218,7 @@ echo "   release 首次会很久（lto=thin / codegen-units=1）；调试请加 
 META_JSON="$(cargo metadata --no-deps --format-version 1)"
 TARGET_DIR="$(printf '%s' "$META_JSON" \
   | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
-APPIMAGE_DIR="$TARGET_DIR/$MODE/bundle/appimage"
+DEB_DIR="$TARGET_DIR/$MODE/bundle/deb"
 
 # 只认 **src-tauri 那个 package 里的 bin target**，并要求恰好 1 个 ——
 # 0 个说明路径规则变了，多个说明主意在变（哪种都该炸，不该猜）。
@@ -240,11 +245,11 @@ fi
 echo
 echo "✅ 构建完成"
 echo "   target_directory = $TARGET_DIR"
-if [ -d "$APPIMAGE_DIR" ]; then
+if [ -d "$DEB_DIR" ]; then
   # 只列最近 3 个，别把历史产物全刷出来
-  ls -lht "$APPIMAGE_DIR"/*.AppImage 2>/dev/null | head -3 || echo "   ⚠️ $APPIMAGE_DIR 里没有 .AppImage"
+  ls -lht "$DEB_DIR"/*.deb 2>/dev/null | head -3 || echo "   ⚠️ $DEB_DIR 里没有 .deb"
 else
-  echo "   ⚠️ 没找到 $APPIMAGE_DIR —— 检查构建日志"
+  echo "   ⚠️ 没找到 $DEB_DIR —— 检查构建日志"
 fi
 
 # ── 自证 1：DGC_BASE_URL 到底有没有编进去 ──────────────────────────────
@@ -275,46 +280,61 @@ else
   echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制内容比对（二进制在 $BIN_PATH）"
 fi
 
-# ── 自证 2：AppImage 结构（不是「文件在」就算完）───────────────────────
-# 「生成出来了」和「能跑」是两件事。这里验两件不需要图形界面的：
-#   ① 文件头是 ELF 可执行（不是空壳 / 半截下载）
-#   ② 里面的 `usr/bin/legion` 真的带着 DGC_BASE_URL
-# ⚠️ **不验「双击能跑」** —— 那要桌面环境，e3 是服务器。这条留给人工。
-APPIMAGE_PATH="$(ls -1t "$APPIMAGE_DIR"/*.AppImage 2>/dev/null | head -1 || true)"
+# ── 自证 2：deb 结构（不是「文件在」就算完）───────────────────────
+# 「生成出来了」和「装出来对」是两件事。这里验三件不需要图形界面的：
+#   ① 能当 deb 读（`dpkg-deb -f` 拿得到 Package/Version/Architecture）
+#   ② Depends 不是空的 —— 空 Depends 装到干净系统上会缺库
+#   ③ 里面的 `usr/bin/$BIN_NAME` 真的带着 DGC_BASE_URL
+# ⚠️ **不验「装完能起来」** —— 那要真桌面。这条走 tmp/verify-deb.sh：
+#    在 ubuntu:22.04 / 24.04 容器里 dpkg -i → apt -f → xvfb 真跑。
+#    ⚠️ AppImage 时代这里验的是 squashfs 文件头；deb 是 ar 归档，
+#    所以改用 `dpkg-deb` —— 它自己就是判据（读不出来就不是合法 deb）。
+DEB_PATH="$(ls -1t "$DEB_DIR"/*.deb 2>/dev/null | head -1 || true)"
 echo
-if [ -n "$APPIMAGE_PATH" ] && [ -f "$APPIMAGE_PATH" ]; then
-  SIZE_MB=$(( $(stat -c%s "$APPIMAGE_PATH") / 1024 / 1024 ))
-  HEAD_BYTES="$(head -c 4 "$APPIMAGE_PATH" | od -An -c | tr -d ' ')"
-  echo "📦 $(basename "$APPIMAGE_PATH")  ${SIZE_MB} MB  头=${HEAD_BYTES}"
-  if [ "${SIZE_MB:-0}" -lt 20 ]; then
-    echo "⚠️  只有 ${SIZE_MB} MB —— 正常的 tauri AppImage 是几十 MB，怀疑没打全"
+if [ -n "$DEB_PATH" ] && [ -f "$DEB_PATH" ]; then
+  SIZE_MB=$(( $(stat -c%s "$DEB_PATH") / 1024 / 1024 ))
+  echo "📦 $(basename "$DEB_PATH")  ${SIZE_MB} MB"
+  # ① 能当 deb 读
+  if ! DEB_CTL="$(dpkg-deb -f "$DEB_PATH" Package Version Architecture 2>&1)"; then
+    echo "❌ $DEB_PATH 读不出 control —— 不是合法 deb（或半截产物）" >&2
+    echo "   dpkg-deb 说：$DEB_CTL" >&2
+    exit 1
   fi
-  # --appimage-extract 是 AppImage 运行时自身的能力，**不需要 FUSE**
+  echo "   control: $(printf '%s' "$DEB_CTL" | tr '\n' ' ')"
+  # ② Depends 不能空
+  DEB_DEPENDS="$(dpkg-deb -f "$DEB_PATH" Depends 2>/dev/null || true)"
+  if [ -z "${DEB_DEPENDS:-}" ]; then
+    echo "❌ Depends 是空的 —— 装到干净系统上会缺库" >&2
+    echo "   查 tauri.conf.json 的 bundle.linux.deb.depends" >&2
+    exit 1
+  fi
+  echo "   Depends: $DEB_DEPENDS"
+  # ③ 从 deb 里解出二进制比对（`dpkg-deb -x` 不需要 root、不需要安装）
   TMPX="$(mktemp -d)"
   INNER="usr/bin/$BIN_NAME"
-  if ( cd "$TMPX" && "$APPIMAGE_PATH" --appimage-extract "$INNER" >/dev/null 2>&1 ) \
-     && [ -f "$TMPX/squashfs-root/$INNER" ]; then
-    if [ -n "$DGC_BASE_URL" ] && grep -qa -- "$BASE_HOST" "$TMPX/squashfs-root/$INNER" 2>/dev/null; then
-      echo "🔎 AppImage 内的 $INNER 也带着 $BASE_HOST ⇒ 打进去的是这次的二进制"
+  if dpkg-deb -x "$DEB_PATH" "$TMPX" >/dev/null 2>&1 && [ -f "$TMPX/$INNER" ]; then
+    if [ -n "$DGC_BASE_URL" ] && grep -qa -- "$BASE_HOST" "$TMPX/$INNER" 2>/dev/null; then
+      echo "🔎 deb 内的 $INNER 也带着 $BASE_HOST ⇒ 打进去的是这次的二进制"
     elif [ -n "$DGC_BASE_URL" ]; then
-      echo "⚠️  AppImage 内的二进制里搜不到 $BASE_HOST —— 打进去的可能是旧二进制"
+      echo "⚠️  deb 内的二进制里搜不到 $BASE_HOST —— 打进去的可能是旧二进制"
     else
-      echo "ℹ️  AppImage 内有 $INNER（debug 包不比对内容）"
+      echo "ℹ️  deb 内有 $INNER（debug 包不比对内容）"
     fi
   else
-    echo "❌ --appimage-extract 没拿到 $INNER" >&2
-    echo "   要么 bin 名不对，要么该文件不可执行（noexec 挂载）—— 别当「结构异常」放过去" >&2
+    echo "❌ dpkg-deb -x 没拿到 $INNER" >&2
+    echo "   要么 bin 名不对，要么包结构变了 —— 别当「结构异常」放过去" >&2
     rm -rf "$TMPX"
     exit 1
   fi
   rm -rf "$TMPX"
 else
-  echo "⚠️  没找到 .AppImage 产物"
+  echo "⚠️  没找到 .deb 产物"
 fi
 
 echo
 echo "验收建议（脚本给不了，得人眼看）："
-echo "  1. chmod +x *.AppImage 后双击/命令行能起来（需要带桌面的 Linux）"
+echo "  1. sudo apt install ./*.deb 后从菜单能起来（需要带桌面的 Ubuntu/Debian）"
 echo "  2. 界面是新版（不是旧 dist）"
 echo "  3. 启动后**不报 NoBaseUrl**（这条才是 DGC_BASE_URL 的最终判据）"
-echo "  4. 在**另一个发行版**上再跑一次 —— AppImage 的价值就在跨发行版"
+echo "  4. 最低支持 Ubuntu 22.04（二进制要 GLIBC ≤ 2.35）—— 出货前用"
+echo "     tmp/verify-deb.sh 在 ubuntu:22.04 容器里真装真跑一遍"
