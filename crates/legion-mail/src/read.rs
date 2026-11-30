@@ -188,6 +188,19 @@ pub struct PendingItem {
     pub thread_id: String,
     pub addr: Address,
     pub subject: String,
+    /// 这封信**从哪条通道来** —— 库里 `mail_message.channel` 那一列的**原样**。
+    ///
+    /// ⚠️ 跟 `from.channel()` **不是一回事**，别拿后者替它（#1241）：
+    ///
+    /// | 来源 | 是什么 | 微信来信 `o9cq…@im.wechat` |
+    /// |---|---|---|
+    /// | 这个字段 | 入站 adapter **写下来的事实** | `"weixin"` ✅ |
+    /// | `from.channel()` | 地址后缀**推断** | `"email"` ❌ |
+    ///
+    /// 后缀不是通道身份：`.local` 那半边准（`legion.local` 就是 legion 那条边），
+    /// 公网那半边只能猜成 email —— 而 `im.wechat` 正是公网形状。
+    /// 渲染「这封信从哪来」必须用这个字段。
+    pub channel: String,
     pub from: Address,
     /// 同上：读取时算的授信态。泵不需要它来决策，但**渲染摘要需要** ——
     /// 那就是 agent 看到的第一行字。
@@ -831,7 +844,9 @@ fn pending_conn(
     {
         let mut stmt = c.prepare(
             "SELECT m.id, m.thread_id, r.addr, m.subject, m.from_addr, m.created_at,
-                    r.attempts, r.next_try_at, r.last_error, m.expects_reply
+                    r.attempts, r.next_try_at, r.last_error, m.expects_reply,
+                    -- ⚠️ 加在**末尾** —— 改中间会让下面所有 `r.get(i)` 的索引全漂
+                    m.channel
                FROM mail_recipient r
                JOIN mail_message m ON m.id = r.message_id
               WHERE r.addr = ?1 AND r.state = 'queued'
@@ -855,18 +870,32 @@ fn pending_conn(
                 r.get::<_, Option<String>>(7)?,
                 r.get::<_, Option<String>>(8)?,
                 r.get::<_, bool>(9)?,
+                r.get::<_, String>(10)?,
             ))
         })?;
         let mut out = Vec::new();
         for it in iter {
-            let (mid, tid, a, subj, from_raw, created, attempts, next_try, err, expects_reply) =
-                it?;
+            let (
+                mid,
+                tid,
+                a,
+                subj,
+                from_raw,
+                created,
+                attempts,
+                next_try,
+                err,
+                expects_reply,
+                channel,
+            ) = it?;
             let from = parse_addr(&from_raw)?;
             out.push(PendingItem {
                 message_id: mid,
                 thread_id: tid,
                 addr: parse_addr(&a)?,
                 subject: subj,
+                // ⚠️ 库里的列，不从地址推 —— 见 `PendingItem::channel` 的注释
+                channel,
                 from_trust: crate::trust::resolve(c, &from),
                 from,
                 created_at: created,

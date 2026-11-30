@@ -314,7 +314,10 @@ fn line(item: &PendingItem) -> String {
 
     format!(
         "来自{} {} · {}{} · {} · {}",
-        item.from.channel().as_str(),
+        // ⚠️ **库里那一列**，不是 `item.from.channel()`（后缀推断）。
+        //    真机：`o9cq…@im.wechat` 不以 `.local` 结尾 ⇒ 推断成 `email`，
+        //    而那封信是从微信来的。渲染「这封信从哪来」只有库里的列是事实（#1241）。
+        item.channel,
         one_line(&subject),
         item.from,
         trust,
@@ -377,11 +380,17 @@ mod tests {
         } else {
             FromTrust::Unknown
         };
+        let channel = from.channel().as_str().to_string();
         PendingItem {
             message_id: id.to_string(),
             thread_id: "th_1".to_string(),
             addr: Address::parse("ade@legion.local").unwrap(),
             subject: subject.to_string(),
+            // ⚠️ 本 helper 拿**地址推断**填 channel，只因为这些样本（`@legion.local` /
+            //    普通公网邮箱）推出来的值恰好等于库里会写的那一列。
+            //    要验「推断 ≠ 事实」的用例请用 `item_with_channel` 显式给值 ——
+            //    `@im.wechat` 就是那个反例（#1241）。
+            channel,
             from,
             from_trust,
             created_at: "2026-11-25T08:19:00Z".to_string(),
@@ -397,6 +406,15 @@ mod tests {
     fn asking(from: &str, subject: &str, id: &str) -> PendingItem {
         let mut it = item(from, subject, id);
         it.expects_reply = true;
+        it
+    }
+
+    /// 同上，但 **channel 由调用方给** —— 模拟「库里那一列」。
+    ///
+    /// 判据：要验「推断 ≠ 事实」就必须把两个值分开给，否则永远验不到（#1241）。
+    fn item_with_channel(from: &str, channel: &str, subject: &str, id: &str) -> PendingItem {
+        let mut it = item(from, subject, id);
+        it.channel = channel.to_string();
         it
     }
 
@@ -437,6 +455,41 @@ mod tests {
         );
         // ⭐ 分类的判据在这一句：改坏分类它红，上面那条不会。
         assert_eq!((asks, undeclared, declined), (2, 2, 1));
+    }
+
+    /// ⭐⭐ 微信来信的通道名要念 `weixin`，不是 `email`（#1241）
+    ///
+    /// 真机形态（2026-11-29 实测）：`o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat`。
+    /// 它不以 `.local` 结尾 ⇒ `Address::parse` 推成 `Channel::Email`；
+    /// 而库里那一行是 `channel='weixin'`（adapter 入站时写的）。
+    ///
+    /// 差别不是「差一个词」：那封信的真实箱子在微信，标成 email 会让
+    /// 「按通道回信」去找 email adapter —— 而那个箱子里没有这个人。
+    ///
+    /// ⚠️ 这条测试跑在任何 adapter 都**没登记**的进程里（路由表是空的），
+    /// 所以它同时证明了：**显示不依赖路由表**。来路是历史事实，不该因为
+    /// adapter 此刻没起就改写（#1241 判据 1）。
+    #[test]
+    fn 微信来信的通道名念_weixin_不念_email() {
+        let it = item_with_channel(
+            "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat",
+            "weixin",
+            "怎么样啦？",
+            "m_wx1",
+        );
+
+        // ① 先把前提钉住：地址推断**确实**会给另一个答案。
+        //    这句红了 = 前提变了（有人让解析器认得 `im.wechat` 了），
+        //    那时下面两句就不再证明「读列」这件事，得重新想判据。
+        assert_eq!(
+            it.from.channel().as_str(),
+            "email",
+            "前提变了：后缀推断已经能认出 im.wechat ⇒ 这条测试不再证明任何东西"
+        );
+
+        let out = render_pack(&pack(vec![it]));
+        assert!(out.contains("来自weixin "), "微信来信要标 weixin：{out}");
+        assert!(!out.contains("来自email"), "不能标成 email：{out}");
     }
 
     /// ⚠️ 这条守的是「回信可能」：id 截断了 agent 就回不了信，而且没人会发现。
