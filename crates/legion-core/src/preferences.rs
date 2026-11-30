@@ -246,6 +246,43 @@ pub struct Preferences {
     )]
     pub mcp_attach_ttl_secs: Option<u64>,
 
+    /// ⭐ **右栏（工作台）开合偏好**（#1291）—— **全局一份，不带 agentId**。
+    ///
+    /// ## 语义
+    ///
+    /// | 值 | 表现 |
+    /// |---|---|
+    /// | `None`（缺省 / 从没手动开合过）| **收起**（默认） |
+    /// | `Some(true)` | 启动时展开（仅大档；中小档是抽屉，不撑在聊天上） |
+    /// | `Some(false)` | 启动时收起 |
+    ///
+    /// ## ⚠️ 为什么不按 agent 分桶
+    ///
+    /// [`web_search`](Self::web_search) / [`data_pro`](Self::data_pro) 是 per-agent 的，
+    /// 因为「A 打开开关不该改 B 的工具集」。右栏开合不是能力开关、不花钱、
+    /// 也不按会话路由 —— 它描述的是「这个人喜欢屏幕怎么摆」。切去别的伙伴，
+    /// 屏幕还是那块屏幕。
+    ///
+    /// ## ⚠️ Rust 侧只负责存，不消费
+    ///
+    /// 开不开是前端布局的事（拿不到窗口档位就不能判）。这里唯一的契约是：
+    /// 键名 `workbenchOpen`、类型 bool、读写往返不丢。
+    ///
+    /// ## ⚠️ `rename` 不能省 + 反序列化必须**宽进**
+    ///
+    /// 落盘是 camelCase（`workbenchOpen`）。漏了 `rename` 就是「写进去但永远读不回来」
+    /// —— 跟 `submitMode` 那条实测踩过的坑同型。
+    ///
+    /// 另：用 [`de_opt_bool_lenient`] 而不是裸 `Option<bool>` —— 一个字段类型不对
+    /// （手改成了 `"true"`）不能让**整份** `load` 失败，否则用户的其余设置一起读不回来。
+    #[serde(
+        default,
+        rename = "workbenchOpen",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_bool_lenient"
+    )]
+    pub workbench_open: Option<bool>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。
@@ -281,6 +318,27 @@ where
     let raw = Option::<serde_json::Value>::deserialize(d)?;
     Ok(match raw {
         Some(serde_json::Value::Number(n)) => n.as_u64(),
+        _ => None,
+    })
+}
+
+/// 宽进地读 `workbenchOpen`：**非 bool 归 `None`（= 默认收起），不报错**（#1291）。
+///
+/// ## 为什么不能直接 `Option<bool>`
+///
+/// 同 [`de_ttl_secs_lenient`] 的理由：`Preferences` 是**整份**一次性反序列化的。
+/// 用户手改写成 `"true"`（字符串）或 `1`，裸 `Option<bool>` 会直接报错
+/// ⇒ `load` 返回 `Err` ⇒ **所有设置一起读不回来**。
+///
+/// ⚠️ **不把 `"true"` / `1` 猜成 `true`**：那是在猜用户意图，而猜错时
+/// 用户感觉是「我没动它，它自己变了」。归 `None` = 默认收起，后果最小。
+fn de_opt_bool_lenient<'de, D>(d: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match raw {
+        Some(serde_json::Value::Bool(b)) => Some(b),
         _ => None,
     })
 }
@@ -727,6 +785,90 @@ mod tests {
                 p.submit_mode.as_deref(),
                 Some("send"),
                 "垃圾值 {bad} 把别的设置拖没了 —— 那比这一个字段读不出来更贵"
+            );
+        }
+    }
+
+    /// ⭐ **右栏开合偏好**：落盘名是 `workbenchOpen`（camelCase），读写往返不丢（#1291）。
+    ///
+    /// ⚠️ 这条测的同样是「`rename` 在不在」—— 漏了它文件里就是 `workbench_open`，
+    /// 而 `default` 会让前端读回来永远是 `undefined`（= 收起），
+    /// 表现是「用户点了展开、重启又是收起」，**不报错**。
+    #[test]
+    fn workbench_open_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("wb-open");
+        let root = dir.path();
+
+        let p = Preferences {
+            workbench_open: Some(true),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"workbenchOpen\"") && text.contains("true"),
+            "落盘名错了（前端读回来会永远是 undefined = 收起）：{text}"
+        );
+        assert!(
+            !text.contains("workbench_open"),
+            "落盘漏成 snake_case 了：{text}"
+        );
+
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(back.workbench_open, Some(true), "写进去要读得回来");
+
+        // 反向也跑一格：`false` 不能被 `skip_serializing_if` 当成「没设过」吞掉。
+        let p = Preferences {
+            workbench_open: Some(false),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(
+            back.workbench_open,
+            Some(false),
+            "`false` 必须能存住 —— 存成 None 的话，用户「我不要展开」这个选择就丢了"
+        );
+    }
+
+    /// 没这个键（老文件 / 新装）⇒ `None` = 默认收起（#1291）。
+    #[test]
+    fn 没配过_workbench_open_就是_none_即默认收起() {
+        let dir = tmp_root("wb-open-missing");
+        let root = dir.path();
+        std::fs::write(path(root), r#"{"submitMode":"send"}"#).unwrap();
+
+        let p = load(root).unwrap().unwrap();
+        assert_eq!(p.workbench_open, None, "缺键 ⇒ None ⇒ 前端用默认（收起）");
+        assert_eq!(p.submit_mode.as_deref(), Some("send"), "别的设置照常");
+    }
+
+    /// 垃圾值归 `None`，**且不能让整份文件读不出来**（同 #1135 那条判据）。
+    ///
+    /// `"true"` / `1` 故意**不猜成 `true`**：猜错时用户感觉是「我没动它，它自己变了」。
+    #[test]
+    fn workbench_open_垃圾值归_none_且不拖累别的设置() {
+        for bad in [r#""true""#, r#""false""#, "1", "0", "null", "{}", "[true]"] {
+            let dir = tmp_root("wb-open-bad");
+            let root = dir.path();
+            std::fs::write(
+                path(root),
+                format!(r#"{{"submitMode":"send","workbenchOpen":{bad}}}"#),
+            )
+            .unwrap();
+
+            let p = load(root)
+                .unwrap_or_else(|e| panic!("垃圾值 {bad} 不该让整份文件读不出来：{e}"))
+                .unwrap();
+            assert_eq!(
+                p.workbench_open, None,
+                "垃圾值 {bad} 该归 None（= 默认收起）—— 不猜用户意图"
+            );
+            assert_eq!(
+                p.submit_mode.as_deref(),
+                Some("send"),
+                "垃圾值 {bad} 把别的设置拖没了"
             );
         }
     }

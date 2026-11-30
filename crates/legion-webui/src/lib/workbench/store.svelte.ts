@@ -40,8 +40,18 @@ import {
   type Workbench,
 } from "./model";
 import { WORKBENCHES } from "./fixtures";
+import {
+  WORKBENCH_OPEN_DEFAULT,
+  ipcPanePrefStorage,
+  parseWorkbenchOpen,
+  type PanePrefStorage,
+} from "./pane-prefs";
 
-export function createWorkbenchStore() {
+/**
+ * @param panePref 右栏开合偏好的存取。默认走 `~/.legion/preferences.json`；
+ *                 单测注入 `memoryPanePrefStorage()`（**只为可测**，别在生产代码里传别的）。
+ */
+export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStorage()) {
   // ---- 原始状态 ----
   /**
    * ⭐ **真实的 agent 列表** —— 从 `~/.legion/profiles/` 扫出来的。
@@ -96,7 +106,27 @@ export function createWorkbenchStore() {
   let growth = $state<Record<string, GrowthInfo | null>>({});
 
   let activeAgentId = $state<string>("");
-  let wbOpen = $state(true); // 右栏展开？
+
+  /**
+   * 右栏展开？
+   *
+   * ⚠️ **默认收起**（#1291，煊 2026-11-30）。改之前是写死的 `true` ——
+   *    「一启动右栏就展开」从来没经用户同意，只是那个字面量的副作用。
+   *
+   * 偏好从 `preferences.json` 异步读回来（[`loadPanePref`]）。读到之前保持默认收起，
+   * 由 `App.svelte` 的档位 effect 在偏好就位后统一应用 —— 否则这里直接赋值会绕开
+   * 「中小档是抽屉、别替用户撑在聊天上」那条判据。
+   */
+  let wbOpen = $state(WORKBENCH_OPEN_DEFAULT);
+
+  /**
+   * 用户的偏好（读盘结果）。`ready=false` = 还没读到 —— **别据此做决定**。
+   *
+   * ⚠️ 它跟 [`wbOpen`] **不是一回事**：那个是「现在开没开」，这个是
+   *    「这人喜欢开还是关」。降级收起、自动展开都会改前者，不该改后者。
+   */
+  let paneWantOpen = $state(WORKBENCH_OPEN_DEFAULT);
+  let panePrefReady = $state(false);
 
   /**
    * ⭐ **每个会话开着的 tab**（2026-11-22 起是 `Tab[]`，不是 `string[]`）：
@@ -317,9 +347,23 @@ export function createWorkbenchStore() {
     reportActiveAgent(id);
   }
 
-  /** 聊天头的 `[|]`：收起 / 展开工作台栏 */
+  /**
+   * 聊天头的 `[|]`：收起 / 展开工作台栏。
+   *
+   * ⭐ **这是唯一写偏好的入口**（#1291）：人点这一下才是表态。
+   *
+   * ⚠️ 别的改 `wbOpen` 的地方（窄屏降级 [`setPaneOpen`]、`openDoc` 这类自动展开）
+   *    **都不许写盘** —— 写进去就等于「拖窄一次窗口」或「agent 展示一份文档」
+   *    永久改掉用户偏好。判据见 `pane-prefs.test.ts` 的记账断言。
+   */
   function togglePane() {
-    wbOpen = !wbOpen;
+    const next = !wbOpen;
+    wbOpen = next;
+    paneWantOpen = next;
+    // ⚠️ fire-and-forget：内存已经改了，用户不该被磁盘问题卡住；但失败必须留痕。
+    void panePref.save({ workbenchOpen: next }).catch((e: unknown) => {
+      console.error("[legion] 右栏开合没存住（本次生效，重启后回到默认）：", e);
+    });
   }
 
   /**
@@ -342,6 +386,28 @@ export function createWorkbenchStore() {
    */
   function setPaneOpen(open: boolean) {
     wbOpen = open;
+    // ⚠️ 这里**故意不写偏好**（#1291）—— 这是替用户让出空间的一次性动作，
+    //    不是他的选择。`togglePane()` 那边才是。
+  }
+
+  /**
+   * **读右栏偏好**（启动一次）。
+   *
+   * ⚠️ 读到的只是「这人喜欢开还是关」，**不动 [`wbOpen`]** ——
+   *    要不要真开由 `App.svelte` 按当前档位决定（大档内联可开，中小档是抽屉，
+   *    默认不撑在聊天上）。`ready` 之后那个 effect 会跑一次。
+   *
+   * 读失败 ⇒ 用默认（收起），不阻塞启动 —— 同 `figure-prefs` 的判据。
+   */
+  async function loadPanePref(): Promise<void> {
+    try {
+      paneWantOpen = parseWorkbenchOpen(await panePref.load());
+    } catch (e) {
+      console.warn("[legion] 读右栏开合偏好失败，按默认（收起）处理：", e);
+      paneWantOpen = WORKBENCH_OPEN_DEFAULT;
+    } finally {
+      panePrefReady = true;
+    }
   }
 
   /**
@@ -681,6 +747,16 @@ export function createWorkbenchStore() {
     selectAgent,
     togglePane,
     setPaneOpen,
+    loadPanePref,
+    /**
+     * 右栏偏好（只读）—— `App.svelte` 的档位 effect 靠它决定首帧开不开。
+     *
+     * ⚠️ 返回的是**快照对象**（每次读都新建）⇒ effect 依赖它时，
+     *    `wantOpen` / `ready` 任一变都能触发重跑。
+     */
+    get panePref(): { wantOpen: boolean; ready: boolean } {
+      return { wantOpen: paneWantOpen, ready: panePrefReady };
+    },
     openTab,
     openOrFocusApp,
     /** ⭐ 展示**一份具体文件**（`legion_show` / 工具卡 / 「打开…」都走它） */

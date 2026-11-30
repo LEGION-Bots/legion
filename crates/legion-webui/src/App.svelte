@@ -139,7 +139,7 @@ import { cn } from "$lib/utils.js";
   import DockPane from "$lib/components/dock/DockPane.svelte";
   import {
     dockPresentation,
-    shouldCloseOnFirstFrame,
+    paneActionOnPrefLoaded,
     nextTierOfWindow,
     shouldCollapseOnTierChange,
     tierOfWindow,
@@ -445,32 +445,52 @@ const drafts = createDraftStore();
    * 「只在大→中小那一瞬」的理由见 `shouldCollapseOnTierChange` 的表格。
    */
   /**
-   * **右栏在什么情况下要替用户收起** —— 两种原因，两种判据：
+   * **右栏在什么情况下要替用户开 / 收** —— 三种原因，三种判据：
    *
    * | 何时 | 判据 |
    * |---|---|
-   * | 启动那一瞬（`prev === null`） | `shouldCloseOnFirstFrame()` —— 非大档默认不开 |
+   * | 偏好刚读到（启动后一次） | `paneActionOnPrefLoaded()` —— 用户想要开吗？这个档位允许吗？ |
    * | 大档掉下来 | `shouldCollapseOnTierChange()` —— 空间没了 |
+   * | 其余时候 | **不动** —— 自动展开（`openDoc` 等）是 store 的事 |
    *
-   * 两者分开的理由：一种是「从来没给过」，一种是「给过但没空间了」。
+   * ## ⚠️ 为什么需要 `panePrefApplied` 这个标志（#1291）
+   *
+   * 偏好是 **异步读盘**（`wb.loadPanePref()`），比首帧 effect 晚。
+   * 写成「只在 `prev === null` 那一帧应用偏好」的话：偏好回来时 `prev` 已经
+   * 不是 `null` 了（首帧已经跑过），**那一支永远不会执行** ——
+   * 结果是「用户设了展开、重启后还是不展开」，且所有单测全绿（单测只测纯函数）。
+   *
+   * 所以分开两条轴：`pref.ready`（数据到了没）与 `prevTier`（窗口档位怎么变的）。
+   * ⚠️ 偏好没读到之前**什么都不做**（保持默认收起），不能拿未读到的默认值当真值。
    */
+  /** 偏好是否已经应用过一次 —— 见上面那段「为什么要这个标志」 */
+  let panePrefApplied = false;
+
   $effect(() => {
     const next = activeTier;
+    const pref = wb.panePref; // 依赖：`wantOpen` / `ready` 变了都要重跑
     const prev = untrack(() => prevTier);
     const collapsed = untrack(() => view.collapsed);
+    const applied = untrack(() => panePrefApplied);
 
-    const shouldClose =
-      prev === null
-        ? shouldCloseOnFirstFrame(next, collapsed)
-        : shouldCollapseOnTierChange(prev, next, collapsed);
+    if (!pref.ready) return; // 偏好还没读到：保持默认（收起），不下结论
 
-    if (shouldClose) {
+    if (!applied) {
+      panePrefApplied = true;
+      const action = paneActionOnPrefLoaded(next, collapsed, pref.wantOpen);
       /*
-       * ⚠️ 直接调 `wb.setPaneOpen(false)`，**不发 `workbench/toggle` 事件**：
+       * ⚠️ 直接调 `wb.setPaneOpen()`，**不发 `workbench/toggle` 事件**：
        *    ① 幂等（重复跑不会把「关」翻成「开」）
        *    ② 启动那一瞬 `wireEvents()` 还没装（它在 `onMount` 里、`await loadAgents()` 之后）
        *       —— 发事件会被静默丢掉。真机验过：748 窗口启动后抽屉仍然是展开的。
        */
+      if (action === "open") wb.setPaneOpen(true);
+      else if (action === "close") wb.setPaneOpen(false);
+      prevTier = next;
+      return;
+    }
+
+    if (shouldCollapseOnTierChange(prev, next, collapsed)) {
       wb.setPaneOpen(false);
     }
     if (prev !== next) prevTier = next;
@@ -771,6 +791,12 @@ const drafts = createDraftStore();
        * 缓存是第二份真相源，而这个文件刚刚才因为「一份数据两个事实源」踩过。
        */
       void pinnedSkills.load();
+
+      // ⭐ **右栏开合偏好**（#1291）。不 await：它只影响「右栏开不开」，
+      //    不该挡住首屏（同 `modelsStore.load()` 那条判据）。
+      //    ⚠️ 读到之前 `wb.panePref.ready === false`，那个档位 effect 会直接 return
+      //    —— 右栏保持默认收起（用户要的），不会拿未读到的默认值当真值。
+      void wb.loadPanePref();
 
       // ②.5 ⭐ **平台模块的数据变更接线**（Rust → 前端）
       //

@@ -4190,6 +4190,31 @@ export type PreferencesFile = {
   figureMode?: "expanded" | "collapsed";
 
   /**
+   * ⭐ **右栏（工作台）开合**（#1291）—— **全局一份，不带 agentId**。
+   *
+   * | 值 | 表现 |
+   * |---|---|
+   * | `undefined`（默认，从没手动开合过）| **收起** |
+   * | `true` | 启动时展开（仅大档；中小档是抽屉，会盖住聊天） |
+   * | `false` | 启动时收起 |
+   *
+   * ## ⚠️ 为什么不按 agent 分桶
+   *
+   * `webSearch` / `dataPro` 是 per-agent 的，因为「A 打开开关不该改 B 的工具集」。
+   * 右栏开合不是能力开关、不花钱、也不按会话路由 —— 它描述的是这个人喜欢
+   * 屏幕怎么摆。同一个人切到别的伙伴，屏幕还是那块屏幕。
+   *
+   * ## ⚠️ 只有用户**手动点头/收起**才写它
+   *
+   * 窄屏降级（`setPaneOpen`）和 agent 展示文档（`openDoc`）都会改「当前开没开」，
+   * 但那是临时状态；写进偏好就变成「拖窄一次窗口 / 看一份文档，偏好被永久改掉」。
+   * 写入点只有 `workbench/store.svelte.ts` 的 `togglePane()`。
+   *
+   * `undefined` 和 `false` 行为相同（都是收起）⇒ 不需要三态。
+   */
+  workbenchOpen?: boolean;
+
+  /**
    * ⭐ **联网搜索开关**（#855）—— 输入框那个胶囊按钮。
    *
    * ## 形状是「每个 agent 一个 bool」

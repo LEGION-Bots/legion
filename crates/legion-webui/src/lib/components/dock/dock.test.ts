@@ -477,23 +477,31 @@ describe("窄屏降级 —— 壳里的接线（App.svelte）", () => {
     expect(app).toContain("presentation={dockMode}");
   });
 
-  it("⭐ 收起有两个来源，各自走自己的判据（首帧 / 掉档）", () => {
+  it("⭐ 右栏开 / 收有三个来源，各自走自己的判据（偏好 / 掉档）", () => {
     /*
      * ⚠️ 第一版写的是 `toContain("shouldCollapseOnTierChange(")` —— 负向注入
      *    `if (false && shouldCollapseOnTierChange(...))` 时**全绿**：
      *    字符串还在，接线已经断了。这就是「静态包含 ≠ 接线」那个坑。
      */
-    // 首帧：非大档默认不开（判据本体在 columns.ts，有单测 —— 这里只认它被用上）
-    expect(app).toContain("shouldCloseOnFirstFrame(next, collapsed)");
+    // 偏好：读到盘才动（`ready` 之前不许下结论，否则拿默认当真值）
+    expect(app).toContain("if (!pref.ready) return;");
+    // 判据本体在 columns.ts，有单测 —— 这里只认它被用上
+    expect(app).toContain("paneActionOnPrefLoaded(next, collapsed, pref.wantOpen)");
+    /*
+     * ⭐ **两个方向都必须接上**（#1291）：
+     * 只接 `setPaneOpen(false)` 的话，「设了展开、重启后该展开」那支
+     * 在界面上表现为「什么都没发生」，而静态包含断言依然绿。
+     */
+    expect(app).toContain('if (action === "open") wb.setPaneOpen(true);');
+    expect(app).toContain('else if (action === "close") wb.setPaneOpen(false);');
+    // 偏好必须真被读一次 —— 不然 `ready` 永远 false，上面那段全成死代码
+    expect(app).toContain("wb.loadPanePref()");
     // 掉档：大 → 中/小
     expect(app).toMatch(/shouldCollapseOnTierChange\(prev,\s*next,\s*collapsed\)/);
     /*
-     * 两者必须敏合到同一个 `shouldClose`，再由它真去收 —— 否则判据就算白写了。
-     * ⚠️ 收的动作必须是 `wb.setPaneOpen(false)`，**不是** `bus.emit("workbench/toggle")`：
+     * ⚠️ 动作必须是 `wb.setPaneOpen(...)`，**不是** `bus.emit("workbench/toggle")`：
      *    启动那一瞬 `wireEvents()` 还没装，事件会被静默丢掉（真机验过）。
      */
-    expect(app).toMatch(/if\s*\(\s*shouldClose\s*\)/);
-    expect(app).toContain("wb.setPaneOpen(false)");
   });
 
   it("⚠️ 遮罩只在抽屉形态出现（内联一栏上不能盖一层灰）", () => {
