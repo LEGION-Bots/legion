@@ -33,10 +33,11 @@
 //! ⚠️ 只有第 2 条的话，哪天 `BadDocument` 改了文案、不再带 body，这条测试会**永远绿**
 //! 而实际什么都没验 —— 那正是「看到绿点了但其实是空判据」。
 
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
+
+mod support;
 
 use legion_core::domain::scope::Scope;
 use legion_core::logging::{LogConfig, LogLevel, LogWriter};
@@ -51,8 +52,39 @@ const SECRET_RT: &str = "SECRET-REFRESH-TOKEN-DO-NOT-LOG-9f2a1c";
 
 /// 起一个「把传进来的 body 原样回吐」的假 token 端点。
 ///
-/// 返回 `(addr, 收到的请求数是否至少一次)` —— 第二个值这里不用，但保留
-/// 结构是为了让下一个人加断言时不用重写。
+/// 返回绑好的 `addr`（`host:port` 字符串）。
+///
+/// ## ⚠️ 为什么用 `support::read_full_request` + `support::write_response`
+///
+/// 第一版是 `let _ = s.read(&mut buf);` 自己拼响应 —— 在 macOS 上一直是绿的，
+/// **Windows CI 上必红**，而且报的是个很误导人的错：
+///
+/// ```text
+/// 正控失败：错误文案里没有票 ⇒ 这条测试没在测泄漏路径。
+/// 实际文案：连不上授权服务器（http://127.0.0.1:9343/token）
+/// ```
+///
+/// 机理：单个 `read` 可能在**请求体还没到时**就返回（只拿到头），
+/// 而我们随后 `write` + `shutdown` 就把连接关了 —— 接收缓冲里还有没读完的字节。
+/// **Windows 上带未读数据的 close 会发 RST 而不是 FIN**（Unix 是静默丢弃），
+/// 于是客户端拿到的是连接级错误，压根看不到那个故意的 200 + 回显 body。
+///
+/// 定位依据（不是推理）：同一个 run 里 `oauth_flow.rs` 的假 AS 也是回环 + 真 TCP，
+/// 它 `read_full_request` 读完整请求，**在 Windows 上是绿的**。
+/// 两边的差别只有这一处。
+///
+/// 修法不是「自己再写一遍对」—— 那又会多出第三份可能漂的假 AS
+/// （`support/mod.rs` 开头那段就是为这事建的）。所以直接用那两份：
+///
+/// - `read_full_request`：读到头 + `Content-Length` 指定的 body 齐了才返回；
+/// - `write_response`：写完 + `flush` + `shutdown(Write)` 发 FIN，再**限时排空**
+///   接收缓冲（那一步的注释写着「Windows 上不加会看到 RST」，是验过的形式）。
+///
+/// 把 Content-Type 换成 `application/json` 不影响本测试：走 `BadDocument` 的
+/// 条件是 **body 解析不出 JSON**（`exchange::token_request` 里 `parsed.ok_or_else`），
+/// 跟响应头无关。
+///
+/// ⚠️ 真修好仍然只能靠 Windows 那一轮确认 —— 这个毛病在 macOS 上不可复现。
 fn start_echo_server(body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("绑不上回环端口");
     let addr = listener.local_addr().unwrap().to_string();
@@ -60,18 +92,8 @@ fn start_echo_server(body: String) -> String {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { break };
-            // 读掉请求（不用解析 —— 这个桩只关心「回了什么」）
-            let mut buf = [0u8; 8192];
-            let _ = s.read(&mut buf);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = s.write_all(resp.as_bytes());
-            let _ = s.flush();
-            let _ = s.shutdown(std::net::Shutdown::Write);
+            let _raw = support::read_full_request(&mut s);
+            support::write_response(&mut s, 200, "OK", &[], body.as_str());
         }
     });
     addr
