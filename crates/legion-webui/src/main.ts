@@ -12,6 +12,7 @@ import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
 import { shouldMountLoginGate as decideLoginGate } from "$lib/auth/login-gate";
 import { setBuildMode } from "$lib/platform/build-mode";
+import { installContextMenuPolicy } from "$lib/platform/context-menu-policy";
 import { ipc } from "$lib/ipc";
 import { installLogger } from "$lib/logger";
 import { getHotkeyStore, initHotkeys } from "$lib/hotkeys/index.svelte";
@@ -72,6 +73,21 @@ installLogger();
  * ⚠️ 失败不阻塞启动：`load()` 内部已经 catch（读不到就用默认值）。
  */
 async function bootstrap(): Promise<void> {
+  /*
+   * ⭐ **禁掉 WebView2 的原生右键菜单**（#1297）—— 放在所有 await 之前。
+   *
+   * 它不依赖任何异步读到的东西（不像语言 / 主题 / 热键），只跟「用户能不能
+   * 右键」有关 ⇒ 没有理由把它排在后面。放这儿 = 启动路径上能最早生效的位置。
+   *
+   * ⚠️ **主窗口和 `?file=` 的 viewer 都在这一处接上** —— 两个入口共用本文件，
+   * 分开接就会出现「文档窗口里右键还能弹出刷新/另存为」这种半拉状态。
+   *
+   * ⚠️ 仍然存在的缝：页面 JS 跑到这一行**之前**的那一瞬，右键还是原生的。
+   * 那要用 WebView2 层开关才能补上，而那个开关没有「输入框放行」的粒度
+   * —— 取舍写在 `context-menu-policy.ts` 文件头。
+   */
+  installContextMenuPolicy();
+
   // ⭐ 语言 / 主题：**mount 之前**落到 DOM —— 免得先闪一下默认值再变
   /**
    * ⚠️ 语言**必须 await**（#859）：选择存在 preferences.json 里，读它是异步的。
