@@ -653,7 +653,11 @@ jobs:
 # 1. **出 Windows msi + Linux AppImage**。macOS 没有 runner（煊：苹果每次人工 build），
 #    用 `scripts/build-macos.sh` 手动打。
 #    Linux 侧 2026-11-30 接上。脚本先在 e3 上端到端跑通（107 MB AppImage、
-#    DGC_BASE_URL 焊入、GLIBC 底线 2.34 ⇒ Ubuntu 22.04+ / Debian 12+）。
+#    DGC_BASE_URL 焊入、主二进制 GLIBC 底线 2.34）。
+#    ⚠️ **「Ubuntu 22.04+」只对主功能成立**（2026-11-30 实测翻盘）：包内 203 个
+#    `.so` 里 `libcups.so.2` 要 **GLIBC 2.36**（构建机 Debian 12 上拷进来的），
+#    超过 22.04 的 2.35 ⇒ 22.04 上启动正常、**打印功能坏**。
+#    全功能要 glibc ≥ 2.36（Ubuntu 24.04+ / Debian 12+）。见 issue #1273。
 #    ⚠️ **但那是手动 `docker run` 挂 /data/er-linux/legion 跑的**，CI 里
 #    `/workspace` 是 act_runner 分配的卷（路径不同）—— 脚本用 $REPO_ROOT
 #    相对定位，理论上透明，**但第一次真 run 仍要盯着**。
