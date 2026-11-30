@@ -854,7 +854,9 @@ mod tests {
         let (roots, home) = tmp_roots("needs-auth-msg");
 
         // 一个只回 401 + 挑战头的假 MCP server
-        // ⚠️ 读满请求再回、关前读空 —— 别改回「read 一次」（#1242：并行负载下给 RST 10054）
+        // ⚠️ 别改回「read 一次」（#1242）：夹具现在读满请求再回。
+        //    这两条测试自身没字节判据（请求 ~100 B，一个 TCP 段就装完）——
+        //    修真的好坏的判据在 `test_support.rs` 的 `分段请求_旧实现必红`。
         let prm = "http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp";
         let challenge = format!("Bearer resource_metadata=\"{prm}\"");
         let addr = crate::test_support::spawn_http(

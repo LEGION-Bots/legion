@@ -114,11 +114,20 @@ pub struct FakeHttpServer {
     pub base: String,
     /// 服务端**实际从 socket 读到的请求字节数**（最后一条连接）。
     ///
-    /// 这是 #1242 的判据载体：修好之后它应当等于客户端发出去的全部字节；
-    /// 「只 read 一次」的实现在这里会停在 8192。
+    /// 这是 #1242 的判据载体：修好之后它应当等于客户端发出去的全部字节。
+    ///
+    /// ⚠️ 「只 read 一次」的实现在这里**停在第一个到达的量**，而这个量是**时序相关的**：
+    /// 同一个变异连跑 6 次，实测 **96（4 次，只有请求头到了）/ 8192（2 次，缓冲先满）**
+    /// 都出现过。
+    ///
+    /// ⇒ 预期值只能写成 `want`（全部字节），**不能写成某个具体数字**：
+    /// • 写 96 —— 缓冲先满的那次就绿了；
+    /// • 写 8192 —— 只有头到的那次反而「对上了」。
+    /// 判据只靠一句「它远小于全部」。拿任何一边当「正确值」都是把时序当事实。
     ///
     /// ⚠️ **不用 RST 当判据** —— 实测（Windows / loopback）：旧实现下客户端照样能收到
-    /// 一条完整的 401，`read_to_end` 不报错。平台行为不能当判据，自己数。
+    /// 一条完整的 401（`写体 Ok(())`、`读响应 Ok(124)`），`read_to_end` 不报错。
+    /// 平台行为不能当判据，自己数。
     pub bytes_read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -133,8 +142,8 @@ pub struct FakeHttpServer {
 /// ```rust,ignore
 /// std::thread::spawn(move || {
 ///     for s in l.incoming() {
-///         let mut buf = [0u8; 8192];
-///         let _ = std::io::Read::read(&mut s, &mut buf);   // ← 读一次就往下走
+///         let mut buf = [0u8; 8192];                       // 容量，不是返回值
+///         let _ = std::io::Read::read(&mut s, &mut buf);   // ← 读一次就往下走（返回的是「这次到了多少」）
 ///         let _ = s.write_all(head.as_bytes());            // 回 401 + Connection: close
 ///         // s 在这里 drop ⇒ 立刻 close
 ///     }
@@ -143,16 +152,33 @@ pub struct FakeHttpServer {
 ///
 /// `Read::read` 只保证「这一次拿到多少」，**不保证读满请求**。客户端把请求拆成
 /// 两个 TCP 段（头一个、体一个）时，假 server 拿着头就回了、接着 close；客户端还在
-/// 写体 ⇒ 对端已关 ⇒ Windows 给 `WSAECONNRESET (os error 10054)`，那个 401 一个字
-/// 都没送到。
+/// 写体 ⇒ 对端已关 ⇒ 那个 401 一个字都没送到。
 ///
 /// 症状长得像产品坏了：单跑必绿（时序宽），`cargo test --lib` 并行负载下 2/3 次红
-/// （#1242 实测 ok / FAILED / FAILED），而且红在**断言**上、不在夹具上。
+/// （#1242 实测 ok / FAILED / FAILED）。
 ///
-/// ⇒ 保真两条，缺一条都还能复发：
-/// 1. **读满请求**：头读到 `\r\n\r\n`，再按 `Content-Length` 把体读够；
-/// 2. **关连接前把接收缓冲读空**：缓冲区里还有没读的字节就 `drop`，TCP 栈会回 RST ——
-///    这不是「慢一点」，是协议层行为。
+/// # 保真的两半（⚠️ 两半的地位不一样）
+///
+/// 1. **读满请求** —— **判据就在这一半**：`bytes_read` 会停在第一个到达的量
+///    （1 MiB 请求实测 **96 或 8192**，时序相关；137 B 拆段请求确定性地 **91** ——
+///    拆段那条才是稳定的判据）。
+/// 2. **关连接前把接收缓冲读空** —— **防御性**，当前**没有判据覆盖它**：
+///    实测整段删掉后 legion-core 全绿（2026-11-30）。读满之后它永远触发不到；
+///    它真正保护的场景是 chunked / 无 `Content-Length` 的请求。
+///
+/// # ⚠️ 为什么不用 RST 当判据（三种配置都实测过，结论不一样）
+///
+/// | 配置 | 客户端看到什么 |
+/// |---|---|
+/// | read 一次 + **读空** | `写体 Ok(())`、`读响应 Ok(124)` —— **完全无异常**，只有字节数能说 |
+/// | read 一次 + 不读空，**1 MiB** | `读响应 Err(10054 ConnectionReset)` —— 401 真没送到 |
+/// | read 一次 + 不读空，**137 B 拆段** | `读响应 Err(10053 ConnectionAborted)` —— 照样没送到 |
+///
+/// ⇒ 两件事：
+/// 1. RST 会不会出现在客户端，取决于夹具的**另一半**在不在 —— 同一个探针换一个配置
+///    结论就翻，所以它不是稳定判据载体。`bytes_read` 在**三种**配置下都红 —— 用它。
+/// 2. **别拿 OS 错误码认亲**：同一个根因，1 MiB 上给 10054、137 B 上给 10053。
+///    谁拿「是不是 10054」当「是不是同一个 bug」的判据，就会在小请求上判错。
 ///
 /// # 用法
 ///
@@ -206,8 +232,16 @@ pub fn spawn_http(status: &str, headers: &[(&str, &str)], body: &str) -> FakeHtt
             let _ = s.write_all(body.as_bytes());
             let _ = s.flush();
 
-            // ③ ⭐ 关连接前读空接收缓冲。缓冲里还有未读字节就直接 drop ⇒ 内核回 RST，
-            //    上面那几百字节客户端一个都收不到。这一条和「读满请求」是两件事，别只做一件。
+            // ③ **防御性**：关连接前读空接收缓冲（缓冲里还有未读字节就 drop ⇒ 内核回 RST）。
+            //
+            //    ⚠️ **这一段当前没有任何判据覆盖** —— 2026-11-30 实测：整段删掉，
+            //    legion-core 全部测试仍绿（exit 0）。原因是 `read_full_request` 已经按
+            //    `Content-Length` 读满了，缓冲本来就是空的；两个调用方走 ureq 也都带
+            //    Content-Length，永远触发不到这一支。
+            //
+            //    它真正保护的是 **chunked / 无 Content-Length** 的请求（那种情况
+            //    `read_full_request` 不知道读到哪停，剩下的字节就落在这里）。
+            //    所以：这是防御，不是「缺它就复发」。别把注释写得比证据硬。
             let _ = s.shutdown(std::net::Shutdown::Write);
             let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let mut sink = [0u8; 4096];
@@ -224,8 +258,9 @@ pub fn spawn_http(status: &str, headers: &[(&str, &str)], body: &str) -> FakeHtt
 
 /// 读到「请求头结束 + `Content-Length` 声明的体」为止，返回**共读了多少字节**。
 ///
-/// ⚠️ 这就是 `#1242` 的**修法本体**：改成「read 一次」那些字节数会停在 8192，
-/// 本文件的测试（`假_server_会读_满_请求`）当场红。
+/// ⚠️ 这就是 `#1242` 的**修法本体**：改成「read 一次」那些字节数会停在**第一个到达的量**
+/// （实测：1 MiB 请求 → 96 或 8192，时序相关；拆成两段的 137 B 请求 → 91），本文件的
+/// 测试当场红。
 fn read_full_request(s: &mut std::net::TcpStream) -> std::io::Result<usize> {
     use std::io::Read;
 
@@ -330,12 +365,17 @@ mod tests {
     /// ⭐⭐ **假 server 必须把请求读满**（#1242）
     ///
     /// 判据载体是 [`FakeHttpServer::bytes_read`]：服务端从 socket 实际读到的字节数，
-    /// 必须等于客户端发出的全部字节。旧实现（read 一次 / 8 KiB 缓冲）在 1 MiB 请求上
-    /// 只读到 8192 —— 当场红。
+    /// 必须等于客户端发出的全部字节。旧实现（read 一次）在 1 MiB 请求上只读到
+    /// **96 或 8192**（时序相关，两种都实测到）—— 当场红。
     ///
-    /// ⚠️ **不能用「写请求体收到 RST」当判据**：试过，Windows loopback 上旧实现
-    /// 也能让客户端收到一条完整的 401（RST 没落在响应上），稳定地绿。
-    /// 以后别再想用平台行为测它 —— 自己数。
+    /// ⚠️ 别把 8192 当成「错误值」改成 96：两者都会出现（连跑 6 次：96×4、8192×2）。
+    /// 判据是「远小于全部」，不是某个具体数字。
+    ///
+    /// ⚠️ **不能用「写请求体收到 RST」当判据**：三种配置实测下来结论不一样
+    /// （见模块文档那张表）—— 平台行为不能当判据，自己数。
+    ///
+    /// ⚠️ 这条只证明「大请求一次读不完」，**不证明** #1242 的真实形态（小请求被拆段）。
+    /// 那个形态在 `分段请求_旧实现必红`。
     #[test]
     fn 假_server_会读_满_请求() {
         use std::io::{Read, Write};
@@ -357,33 +397,41 @@ mod tests {
         );
 
         s.write_all(head.as_bytes()).expect("写请求头");
-        s.write_all(body.as_bytes())
-            .expect("写请求体时就收到 RST —— 假 server 没读完请求就关了");
-        s.flush().expect("flush 请求");
-
+        // ⚠️ 下面三句**故意不 expect**：真·旧实现（read 一次 + 不读空）下
+        //    这里会拿到 RST（实测 `读响应 Err(10053)`），而那时候该说话的是
+        //    下面那条字节断言 —— 红在夹具的 panic 上就没人看得见真正的原因。
+        //    （2026-11-30 实测：加回 expect 后本测试在 :331 的夹具上 panic，
+        //      `读到 96 / 共 1048672` 一个字也打不出来。）
+        let body_write = s.write_all(body.as_bytes()).and_then(|_| s.flush());
         let mut resp = Vec::new();
-        s.read_to_end(&mut resp)
-            .expect("读响应时收到 RST —— 401 一个字都没送到");
+        let resp_read = s.read_to_end(&mut resp);
         let text = String::from_utf8_lossy(&resp);
-        assert!(
-            text.starts_with("HTTP/1.1 401"),
-            "得分段请求也拿到 401，实际头：{}",
-            &text[..text.len().min(200)]
-        );
-        // 响应体也得完整送到（不能只靠「拿到了开头」）
-        let split = text.find("\r\n\r\n").expect("响应得有头体分隔");
-        assert_eq!(
-            &text[split + 4..],
-            RESP_BODY,
-            "响应的体对不上 —— 只送到了一半/被 RST 截了"
-        );
 
-        // ⭐ 真正的判据：服务端到底读走了多少字节
+        // ⭐ 真正的判据（放最前）：服务端到底读走了多少字节
         let want = head.len() + body.len();
         let got = srv.bytes_read.load(Ordering::SeqCst);
         assert_eq!(
             got, want,
-            "假 server 没读满请求：读到 {got} / 共 {want} —— 不读满就 close，剩下的字节会被 RST 带走"
+            "假 server 没读满请求：读到 {got} / 共 {want}（读到几十字节 = 只有头）；\
+             写体结果 {body_write:?}；读响应结果 {resp_read:?}"
+        );
+
+        assert!(
+            text.starts_with("HTTP/1.1 401"),
+            "读满了请求却没拿到 401，实际头：{}",
+            &text[..text.len().min(200)]
+        );
+        // 响应体也得完整送到（不能只靠「拿到了开头」）
+        let Some(split) = text.find("\r\n\r\n") else {
+            panic!(
+                "响应里没有头体分隔符，实际：{}",
+                &text[..text.len().min(200)]
+            );
+        };
+        assert_eq!(
+            &text[split + 4..],
+            RESP_BODY,
+            "响应的体对不上 —— 只送到了一半"
         );
     }
 

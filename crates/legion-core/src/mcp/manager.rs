@@ -1609,7 +1609,9 @@ mod tests {
     #[test]
     fn start_all_遇到要登录_注册表里也要留着挑战() {
         let entry = "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp";
-        // ⚠️ 读满请求再回、关前读空 —— 别改回「read 一次」（#1242：并行负载下给 RST 10054）
+        // ⚠️ 别改回「read 一次」（#1242）：夹具现在读满请求再回。
+        //    这条测试自身没字节判据（请求 ~100 B，一个 TCP 段就装完）——
+        //    修真的好坏的判据在 `test_support.rs` 的 `分段请求_旧实现必红`。
         let challenge = format!("Bearer resource_metadata=\"{entry}\"");
         let addr = crate::test_support::spawn_http(
             "401 Unauthorized",
