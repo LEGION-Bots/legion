@@ -205,6 +205,17 @@ jobs:
       - name: check:tailwind-classes
         run: npm run check:tailwind-classes
 
+      # ⭐ scroll-fade 的 utility **真的存在**（2026-11-30）
+      #
+      # 背景：`attachment-group.svelte` 里的 `scroll-fade-x` 从加进来到 2026-11-30
+      # 一直是**死类** —— 定义在 `shadcn/tailwind.css`，而本仓从没导入过它。
+      # Tailwind 对不认识的类名是**静默的**，所以全套闸门都绿、只有渲染看得出来。
+      # 这条闸门会把源码里出现过的 `scroll-fade*` 逐个拿去编译，验产物里有对应规则。
+      #
+      # ⚠️ 它需要 `tailwindcss`（会真跑一次 compile()，~0.6s），npm ci 之后才有。
+      - name: check:scroll-fade
+        run: npm run check:scroll-fade
+
       # 单测（纯函数 / store 状态机，L1 层）
       - name: test
         run: npm test

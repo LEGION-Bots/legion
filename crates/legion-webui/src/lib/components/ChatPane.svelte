@@ -18,6 +18,7 @@
   import { quoteIntoInput, setChatInput } from "$lib/chat/insert";
   import { copyText } from "$lib/ui/clipboard";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
+import SkillPinBar from "./palette/SkillPinBar.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
@@ -423,6 +424,19 @@
    * 提交时拿到的已经是 md 字符串，`onSend(text)` 契约不变。
    */
   let inputApi: MarkdownInputApi | null = $state(null);
+
+  /**
+   * 技能快捷入口需要的清单 —— **跟 `/` 面板同一份**（从 `MarkdownInput` 拿）。
+   *
+   * 为何不在这里自己 `ipc.call("listSkills")`：见 `MarkdownInputApi.getSkillEntries`
+   * 的注释 —— 两个消费者各存一份就会“面板里有、chip 那边以为没有”。
+   *
+   * ⚠️ 用 `$derived.by` 而不是 `$derived(...)`：后者会把
+   * `$state(null)` 的 `inputApi` 窄化成 `never`（svelte-check 报
+   * `Property 'getSkillEntries' does not exist on type 'never'`）——
+   * `$derived` 的表达式在类型推断时按**初始值**看。包成一个函数就正常了。
+   */
+  const skillEntries = $derived.by(() => inputApi?.getSkillEntries() ?? []);
 
   /**
    * ⚠️ 卸载时**必须**注销共享句柄（`chat/insert.ts`）。
@@ -1348,6 +1362,38 @@
 
       判据：**别让一个「顺手的状态样式」替我们决定「什么算不可用」。**
     -->
+    <!--
+      ⭐ 技能快捷入口（2026-11-30）—— 在输入框**上方**。
+
+      ## 宽度：跟输入框同一个表达式，**不自己定**
+
+      `w-[var(--content-w,min(92%,860px))]` 是从 `InputGroup.Root` 那一行原样抄的：
+      `--content-w` 由本组件根据用户拖拽算好，消息区也读它。
+      ⚠️ 写死成 `min(92%,860px)` 的话：用户拖宽输入框时 chip 条不跟，
+         两条边错开 —— 而这正是「设计稿跟真落地差距很大」的典型长相。
+
+      ## 只在有 agent 时渲染
+
+      没有 agent = 发不了消息，快捷入口也没意义（跟下面两个按钮同一个门）。
+
+      ## 点 chip 插入
+
+      `inputApi.insertAttachment(...)` 跟 `/` 面板选技能走的是**同一条**
+      （`onPalettePick` 里那个分支）。区别只在它不删触发符（没触发符）。
+
+      ⚠️ **焦点前提**：`insertAttachment` 内部是 `tr.replaceSelectionWith(node)`，
+      插在 ProseMirror **当前的 selection** 处。`SkillPinBar` 已经在
+      mousedown 上 `preventDefault` 了，所以焦点不会跑到 chip 上、选区不会掉。
+      真机验证见 PR 里的 CDP 会话（“光标在第 5 个字符处点 chip → 卡片插在那儿”）。
+    -->
+    {#if agent}
+      <SkillPinBar
+        class="mx-auto mb-1.5 w-[var(--content-w,min(92%,860px))]"
+        entries={skillEntries}
+        oninsert={(e) => inputApi?.insertAttachment({ name: e.name, href: e.path })}
+      />
+    {/if}
+
     <InputGroup.Root
       class={cn(
         "h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2 composer-shell",

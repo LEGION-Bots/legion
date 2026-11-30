@@ -2281,6 +2281,22 @@ export const zh = {
       `帮我找 ${q} 技能，你可以用 npx skills 或者网上搜技能安装。`,
     fallbackCreateLabel: (q: string) => `[建SKILL] 创建 ${q} 技能`,
     fallbackCreateInsert: (q: string) => `帮我创建 ${q} 技能`,
+
+    /* ── 技能快捷入口（2026-11-30） ──────────────────────────────
+     * 钉在聊天输入框上方的那条 chip。
+     * ⚠️ 这里全带 `pinned` 前缀 —— `palette` 段将来还会有「命令」的
+     *    同名概念（选中即执行），混用会让「钉住」和「钉住的命令」分不清。
+     */
+    /** 整条的 aria-label（屏幕阅读器读的那句） */
+    pinnedLabel: "技能快捷入口",
+    /** 主按钮的 aria-label —— `{name}` 是技能名 */
+    pinnedInsert: (name: string) => `插入技能 ${name}`,
+    /** ✕ 的 aria-label / 悬停提示 */
+    pinnedRemove: (name: string) => `取消钉住 ${name}`,
+    /** 悬空 chip（技能已删）的悬停提示 */
+    pinnedMissingTitle: (name: string) => `${name}（技能已不存在，点 ✕ 移除）`,
+    /** 面板里那条已经钉住时的行尾小标 */
+    pinnedBadge: "已钉",
   },
 
   /**

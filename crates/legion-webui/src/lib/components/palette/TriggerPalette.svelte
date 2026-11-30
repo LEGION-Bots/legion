@@ -43,11 +43,26 @@
 		entries?: PaletteEntry[];
 		/** 选中一条 —— 插什么由**宿主**决定（模板插文本、技能插卡） */
 		onpick?: (entry: PaletteEntry) => void;
+		/**
+		 * `Tab` 钉住（2026-11-30）。
+		 *
+		 * 只有 `kind === "skill"` 的条目会调这里；兜底模板 / 命令按 Tab
+		 * 会**降级成 `next`**（见 `applyIntent`）。
+		 */
+		onpin?: (entry: PaletteEntry) => void;
+		/**
+		 * 这条是不是已经钉住了 —— 只为了在行尾画一个「已钉」小标。
+		 *
+		 * ⚠️ 没有它的话，已钉的再按 Tab 会 **什么都不发生**，
+		 * 而「按了没反应」是这个项目里最难查的一类现象。
+		 * 有它 ⇒ 用户看到「它已经在了」，知道不是卡住。
+		 */
+		isPinned?: (entry: PaletteEntry) => boolean;
 		onclose?: () => void;
 		class?: string;
 	};
 
-	let { open, mode = "skill", query = "", entries = [], onpick, onclose, class: className }: Props =
+	let { open, mode = "skill", query = "", entries = [], onpick, onpin, isPinned, onclose, class: className }: Props =
 		$props();
 
 	const m = $derived(t().palette);
@@ -139,6 +154,25 @@
 			case "pick":
 				if (activeRow) onpick?.(activeRow.entry);
 				return true;
+			case "pin": {
+				/*
+				 * Tab = 钉住（2026-11-30）。
+				 *
+				 * ⚠️ **只有真技能能钉**。兜底模板（「[装SKILL] 帮我找 X 技能」）不是技能，
+				 *    钉它没意义 —— 但也不能静默吞掉：吞掉 = 用户按 Tab 没反应，
+				 *    而「按了没反应」是这类 bug 里最难查的一种。
+				 * ⇒ 不能钉时**降级成 `next`**（保持 Tab 原来的行为，不丢功能）。
+				 *
+				 * ⚠️ 钉完**不关面板**：用户可能想连着钉几本。
+				 *    （这一点跟 `pick` 不同 —— 插完卡片就没候选了。）
+				 */
+				if (activeRow?.entry.kind === "skill" && onpin) {
+					onpin(activeRow.entry);
+					return true;
+				}
+				if (n) activeIndex = (activeIndex + 1) % n;
+				return n > 0;
+			}
 			case "close":
 				onclose?.();
 				return true;
@@ -241,6 +275,17 @@
 							{#if detail}
 								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
 							{/if}
+								{#if isPinned?.(row.entry)}
+									<!--
+										「已钉」小标（2026-11-30）。
+										⚠️ `ml-auto` 推右 —— 不然它会跟 detail 字粘在一起，
+										   而 detail 本身是 truncate，粘上去后小标会被当作同一段截掉。
+									-->
+									<span
+										class="text-muted-foreground ml-auto shrink-0 rounded-sm border border-dashed px-1 py-0.5 text-[10px] leading-none"
+										data-slot="palette-pinned-badge">{m.pinnedBadge}</span
+									>
+								{/if}
 						</CommandItem>
 					{/each}
 				{/if}

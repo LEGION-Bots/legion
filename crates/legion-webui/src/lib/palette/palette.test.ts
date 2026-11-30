@@ -290,11 +290,28 @@ describe("parseTrigger —— `@` 文件引用", () => {
 });
 
 describe("mapKey —— 面板开着时的按键语义", () => {
-	it("↑↓ / Tab 移动，Esc 关闭", () => {
+	it("↑↓ 移动，Esc 关闭", () => {
 		expect(mapKey("ArrowDown", { itemCount: 3 })).toBe("next");
 		expect(mapKey("ArrowUp", { itemCount: 3 })).toBe("prev");
-		expect(mapKey("Tab", { itemCount: 3 })).toBe("next");
 		expect(mapKey("Escape", { itemCount: 3 })).toBe("close");
+	});
+
+	/*
+	 * Tab 从 `next` 改成 `pin`（2026-11-30，煊拍板）。
+	 *
+	 * 旧用例 `expect(mapKey("Tab", { itemCount: 3 })).toBe("next")` 是刻意改掉的，
+	 * 不是被删掉的 —— 留着它会让“Tab 冗余映射”那个旧行为永远钉在测试里。
+	 *
+	 * ⚠️ `ArrowDown` 仍然是 `next`，这条**必须一起断言**：
+	 * 否则将来有人把 Tab 改回去，两条断言都绿，而 ↓ 早就被挤没了。
+	 */
+	it("Tab = 钉住（不再是下移）；↓ 仍然是下移", () => {
+		expect(mapKey("Tab", { itemCount: 3 })).toBe("pin");
+		expect(mapKey("ArrowDown", { itemCount: 3 })).toBe("next");
+	});
+
+	it("没有候选时 Tab 什么也不做（不是 pin、也不是 next）", () => {
+		expect(mapKey("Tab", { itemCount: 0 })).toBe("none");
 	});
 
 	it("Enter 有候选就选中 —— 绝不落到「发送消息」", () => {

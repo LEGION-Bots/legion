@@ -1615,6 +1615,14 @@ export const en: Messages = {
       `帮我找 ${q} 技能，你可以用 npx skills 或者网上搜技能安装。`,
     fallbackCreateLabel: (q: string) => `[Make SKILL] create a ${q} skill`,
     fallbackCreateInsert: (q: string) => `帮我创建 ${q} 技能`,
+
+    /* Skill shortcuts (2026-11-30) — the chip row pinned above the composer. */
+    pinnedLabel: "Pinned skills",
+    pinnedInsert: (name: string) => `Insert skill ${name}`,
+    pinnedRemove: (name: string) => `Unpin ${name}`,
+    pinnedMissingTitle: (name: string) => `${name} (no longer exists — click ✕ to remove)`,
+    /** Badge on a palette row that's already pinned */
+    pinnedBadge: "Pinned",
   },
 
   /** Model picker (#619) — the two controls in the chat composer. */
