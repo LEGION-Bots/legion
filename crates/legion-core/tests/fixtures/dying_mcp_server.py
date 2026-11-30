@@ -131,15 +131,47 @@ def _close_stdout_then_log():
 
 
 def _chatty():
-    """先往 stderr 灌 512 KB，再当正常 server。
+    """先往 stderr 灌声明的那么多字节，再当正常 server。
 
-    512 KB = 管道缓冲上限（64 KB）的 8 倍。没有读线程时，这里会**写阻塞**，
+    默认 512 KB = 管道缓冲上限（64 KB）的 8 倍。没有读线程时，这里会**写阻塞**，
     子进程永远走不到握手那一步。
+
+    # #1127：写多少**由父进程声明**，不是本夹具自己说了算
+
+    以前这里的 512KB 只写在本文件里，父进程手里只有一个 `total`，
+    没有分母 —— 所以「夹具真没写」与「drain 线程没读」的读数都是 `0`，
+    完全同形。现在两个数**读同一个环境变量**（`LEGION_EXPECT_STDERR_BYTES`），
+    不再有第二处写死的值可以漂。
+
+    读不懂就**直接报错退出**（不是默默用默认值）—— 默默用默认值等于
+    父进程拿 A 当分母、子进程写了 B，两边都以为自己在说同一个数。
     """
-    chunk = "x" * 1023 + "\n"
-    for _ in range(512):
-        sys.stderr.write(chunk)
-    sys.stderr.write(f"[dying] {MARK} 灌完了 512KB\n")
+    raw = os.environ.get("LEGION_EXPECT_STDERR_BYTES")
+    if raw is None:
+        # 没声明就跑 ⇒ 还是能跑（手工调夹具时不折腾），但按旧默认写，
+        # 而父进程那边会是 None（没有分母）—— 两者一致，不算说谎。
+        total = 512 * 1024
+    else:
+        try:
+            total = int(raw.strip())
+        except ValueError:
+            sys.stderr.write(
+                f"[dying] LEGION_EXPECT_STDERR_BYTES={raw!r} 读不懂，拒绝启动\n"
+            )
+            sys.exit(9)
+        if total < 0:
+            sys.stderr.write(
+                f"[dying] LEGION_EXPECT_STDERR_BYTES={total} 不能是负数，拒绝启动\n"
+            )
+            sys.exit(9)
+
+    chunk = "x" * 1023 + "\n"  # 1024 字节
+    written = 0
+    while written < total:
+        n = min(len(chunk), total - written)
+        sys.stderr.write(chunk[:n])
+        written += n
+    sys.stderr.write(f"[dying] {MARK} 灌完了 {total} bytes（声明值已兑现）\n")
     sys.stderr.flush()
 
 

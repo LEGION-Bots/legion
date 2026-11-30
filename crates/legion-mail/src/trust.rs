@@ -473,9 +473,14 @@ mod tests {
         .unwrap();
     }
 
-    /// `label()` 三种态都要说人话，而且 `Unknown` **必须是显式的**。
+    /// `label()` 三种**态**都要说人话，而且 `Unknown` **必须是显式的**。
+    ///
+    /// ⚠️ 名字曾经叫 `label_renders_all_three` —— 那个名字把两件事撞在一起了：
+    /// 这里验的是**三个变体**的 Display，不是「名单里三行同 label」。后者见
+    /// [`same_label_three_rows_all_resolve_to_it`]。改名的理由跟 #1062 判据③ 有关：
+    /// 旧名字让人（包括本文件作者）读成「判据③ 已经测了」，实际没有。
     #[test]
-    fn label_renders_all_three() {
+    fn label_renders_three_states() {
         assert_eq!(
             FromTrust::Local {
                 agent: "xiaoyue".into()
@@ -491,6 +496,51 @@ mod tests {
             "登记：老婆"
         );
         assert_eq!(FromTrust::Unknown.label(), "未登记");
+    }
+
+    /// **同一人的多个账号 = 多行同 label。** 不需要 person 表、不需要 group。
+    ///
+    /// 这是 #1062 判据③ 的载体：「同一 label 三行 ⇒ 三条消息都 `Registered { label: "老婆" }`」。
+    ///
+    /// 修之前这条**没有测试**，而名字撞车掩盖了这一点（`label_renders_all_three`
+    /// 看着像覆盖了「三行」，实际测的是三个变体）。占上一条测试的旧名在这里被改掉了。
+    ///
+    /// 三个地址必须真的不同人：不同通道、不同域。
+    /// 只靠 `addr` 是主键这一条结构事实是不够的 —— 那只能证明「能存三行」，
+    /// 证明不了「三行读回来都是那个人」。
+    #[test]
+    fn same_label_three_rows_all_resolve_to_it() {
+        let db = fresh();
+        db.with(|c| {
+            let wx = a("o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat");
+            let qq = a("laopo@qq.com");
+            let wk = a("laopo@weixin.local");
+            for addr in [&wx, &qq, &wk] {
+                remember(c, addr, "老婆", None, "2026-11-27T00:00:00Z").unwrap();
+            }
+
+            // 三行真的都在（没有因为 label 相同被去重/覆盖）
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {CONTACT_TABLE}"), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(n, 3, "三行同 label 必须都存下来，不能被 label 去重");
+
+            // 三条读回来都指向同一个人，但**地址各自保真**
+            for addr in [&wx, &qq, &wk] {
+                assert_eq!(
+                    resolve(c, addr),
+                    FromTrust::Registered {
+                        label: "老婆".to_string()
+                    },
+                    "{} 没读到登记",
+                    addr.key()
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// ⚠️ 地址存的是 `key()`（规范化后），不是原文。

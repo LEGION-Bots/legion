@@ -374,6 +374,64 @@ describe("mermaid 图解围栏", () => {
 });
 
 /**
+ * 代码块右上角的复制按钮（2026-11-30）
+ *
+ * ⚠️ 这里**只能验结构** —— 全仓只有 node 环境测试（没装 jsdom，见 `link-click.test.ts` 头部），
+ *    「点一下到底把什么塞进剪贴板」在 `code-probe.html` 真机验：
+ *    `__probeCopyCheck()` 会逐个点按钮、把剪贴板**读回来**跟 `code.textContent` 比。
+ *
+ * ⇐ 但结构本身有一条会真红的不变量：**每一个 `<pre>` 都必须被 `.md-code` 包着、各带一个按钮**。
+ *    高亮路径 / 降级路径 / 流式路径是三条 return —— 漏一条就有代码块没按钮。
+ *    那类 bug 的症状是「大多数块能复制，唯独某种语言的不能」，不说原因很难查。
+ */
+describe("代码块的复制按钮（结构）", () => {
+  const count = (html: string, re: RegExp) => (html.match(re) ?? []).length;
+
+  it("⭐ 每一个 pre 都被 .md-code 包着，且各带一个按钮（三条 return 都要覆盖）", () => {
+    const md = [
+      "```rust",
+      "fn main() {}",
+      "```",
+      "",
+      "```",
+      "没有语言标签的裸块",
+      "```",
+      "",
+      "```brainfuck",
+      "+++",
+      "```",
+    ].join("\n");
+    const html = renderBubbleMarkdown(md);
+    /** 高亮（rust） / 裸块 / 不认识的语言 —— 三条路各一块 */
+    const pres = count(html, /<pre>/g);
+    expect(pres).toBe(3);
+    expect(count(html, /<div class="md-code">/g)).toBe(pres);
+    expect(count(html, /data-code-copy/g)).toBe(pres);
+  });
+
+  it("⭐ 按钮在 pre **外面** —— 塞进滚动容器就会跟着横向滚走", () => {
+    const html = renderBubbleMarkdown("```rust\nfn main() {}\n```");
+    // `.md-code` 里除了按钮和 pre 没有别的元素（图标 svg 不是 div）
+    const wrap = /<div class="md-code">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+    expect(wrap).toContain("data-code-copy");
+    expect(wrap).toContain("<pre>");
+    /** 顺序判据：按钮在前 = 兄弟关系；若将来有人把它挪进 pre，这里会红 */
+    expect(wrap.indexOf("data-code-copy")).toBeLessThan(wrap.indexOf("<pre>"));
+  });
+
+  it("流式（不做高亮）也有按钮 —— 按钮跟高亮是两件事", () => {
+    const html = renderBubbleMarkdown("```rust\nfn main() {}\n```", { withHighlight: false });
+    expect(html).toContain('class="md-code"');
+    expect(html).toContain("data-code-copy");
+  });
+
+  it("mermaid 块不出复制按钮（那是图，不是代码）", () => {
+    const html = renderBubbleMarkdown("```mermaid\nflowchart LR\n  A --> B\n```");
+    expect(html).not.toContain("data-code-copy");
+  });
+});
+
+/**
  * Windows 盘符 vs URL scheme（issue #530）
  *
  * ⭐ 这是**安全边界**的一次放宽，所以每条放宽都配了一条负向验证。

@@ -3421,6 +3421,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "panic-profile-probe"
+version = "0.0.0"
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

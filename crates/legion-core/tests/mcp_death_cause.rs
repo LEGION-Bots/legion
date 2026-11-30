@@ -52,7 +52,7 @@
 //! 印上去的实现也能过。所以要断言它**没有**说退出码。
 
 use legion_core::domain::mcp::McpError;
-use legion_core::mcp::transport::StdioTransport;
+use legion_core::mcp::transport::{StdioTransport, EXPECT_STDERR_BYTES_ENV};
 use legion_core::mcp::Transport;
 use serde_json::json;
 use std::path::PathBuf;
@@ -79,11 +79,28 @@ fn spawn(mode: &str, mark: &str) -> StdioTransport {
 /// 「读线程在但没读」—— 后者会让子进程在管道满时阻塞，而那时只有
 /// 一个**比生产小得多的预算**才能快速把这个区别逼出来。
 fn spawn_with_budget(mode: &str, mark: &str, budget: Option<Duration>) -> StdioTransport {
+    spawn_full(mode, mark, budget, None)
+}
+
+/// 同上，再加一条**声明的 stderr 写入量**（#1127）。
+///
+/// 这个值会被父进程当成分母写进超时文案。它与夹具**读的是同一个**
+/// 环境变量（`EXPECT_STDERR_BYTES_ENV`），所以不存在「父进程以为 512K、
+/// 夹具实际写了 1K」这种两边都觉得自己对的局面。
+fn spawn_full(
+    mode: &str,
+    mark: &str,
+    budget: Option<Duration>,
+    expect_stderr_bytes: Option<u64>,
+) -> StdioTransport {
     let args = [fixture()];
-    let env = [
+    let mut env = vec![
         ("LEGION_FIXTURE_DEATH".to_string(), mode.to_string()),
         ("LEGION_FIXTURE_DEATH_MARK".to_string(), mark.to_string()),
     ];
+    if let Some(n) = expect_stderr_bytes {
+        env.push((EXPECT_STDERR_BYTES_ENV.to_string(), n.to_string()));
+    }
     let r = match budget {
         None => StdioTransport::spawn("python3", &args, &env),
         Some(d) => StdioTransport::spawn_with_timeout("python3", &args, &env, d),
@@ -287,5 +304,105 @@ fn 往_stderr_灌巨量数据不能把握手堵死() {
     assert!(
         resp["result"]["protocolVersion"].is_string(),
         "握手回包形状不对：{resp}"
+    );
+}
+
+// ═══════════════════════════════════════════════════════════
+// #1127：超时文案里的**分母** —— 端到端那半
+// ═══════════════════════════════════════════════════════════
+//
+// 纯函数那半在 `transport.rs` 的 `mod tests` 里。这里要证的是**另外一件事**：
+// 环境变量真的从测试走到了父进程手里，而不是只在纯函数里造出来好看的字符串。
+//
+// 分开写的原因：纯函数测试再全，也证明不了「那根线接上了」——
+// 这正是本单要杀的那种静默失效（设了声明、以为生效、其实没连上）。
+
+/// 🔴 声明的分母**真的到了父进程**。
+///
+/// 做法：声明 512KB，然后给一个**必然超时**的预算（1ms，连 python 冷启动都不够），
+/// 从真实的 `request` 错误文案里去找分母。
+///
+/// ⚠️ 这里不能用「断言 bytes == 0」当判据：那是实现细节，而机器慢时
+/// 读线程可能已经抢到几个字节。**只断言分母在**，那才是本单要保证的东西。
+#[test]
+fn 声明的分母要到得了父进程() {
+    let mut t = spawn_full(
+        "chatty",
+        "T7-denominator-mark",
+        Some(Duration::from_millis(1)),
+        Some(524_288),
+    );
+
+    let err = initialize(&mut t).expect_err("1ms 预算下不可能握手成功");
+    let s = err.to_string();
+
+    assert!(
+        s.contains("/ 期望 524288 字节"),
+        "分母没进到文案里 —— 说明环境变量没接到父进程。实际文案：{s}"
+    );
+    // 而且不能只说产品那一半：夹具没写也是 0。
+    assert!(
+        s.contains("夹具没写"),
+        "0 字节时必须同时给出装置侧成因（否则又会误诊成产品 bug）：{s}"
+    );
+}
+
+/// 🔴 没声明时，**文案与 #1127 之前一模一样**。
+///
+/// 这是本单的硬边界：只给测试加分母，不许顺手把生产可观测性改了。
+/// 所以这里断言「不含分母」，并且形状仍是老那三段。
+#[test]
+fn 没声明时文案里不许凭空冒出分母() {
+    // 同一个夹具、同一个 1ms 预算，唯一区别：不传声明。
+    let mut t = spawn_with_budget("chatty", "T7-nodecl-mark", Some(Duration::from_millis(1)));
+
+    let err = initialize(&mut t).expect_err("1ms 预算下不可能握手成功");
+    let s = err.to_string();
+
+    assert!(
+        !s.contains("/ 期望"),
+        "没声明却出现了分母 —— 父进程在自作主张。实际文案：{s}"
+    );
+    assert!(
+        s.contains("stderr 已收") && s.contains(" 字节；"),
+        "老文案的形状变了（生产可观测性被动了）。实际文案：{s}"
+    );
+}
+
+/// 🔴 声明读不懂时，**必须在 spawn 之前就失败**（#1127）。
+///
+/// ## 这条用例真正钉的是「顺序」，不是「报不报错」
+///
+/// 第一版把 `expected_stderr_bytes(&env)?` 放在结构体末尾 —— 那时
+/// `cmd.spawn()` 已经执行、两个读线程也已起来。`?` 一提前返回：
+///
+/// - `std::process::Child` 的 `Drop` **不杀进程** ⇒ 留下一个孤儿；
+/// - 两个读线程各自守着一根没人要的管道。
+///
+/// 单看「返回 Err」两种写法都满足，只有**看报的是哪条错**才分得开：
+///
+/// | 写法 | 报错内容 |
+/// |---|---|
+/// | 先 spawn 后验 | `命令找不到`（因为命令是假的） |
+/// | **先验后 spawn** | 提到 `LEGION_EXPECT_STDERR_BYTES` |
+///
+/// ⇒ 故意用一条**一定不存在**的命令：报什么错，就把顺序暴露了。
+#[test]
+fn 声明读不懂时先验后启_不留下孤儿进程() {
+    let bogus_cmd = "legion-definitely-not-a-real-command-1127";
+    let env = [(EXPECT_STDERR_BYTES_ENV.to_string(), "512KB".to_string())];
+
+    let got = StdioTransport::spawn_with_timeout(bogus_cmd, &[], &env, Duration::from_millis(10));
+
+    let err = got.err().expect("读不懂的声明必须报错，不能静默当没声明");
+    let s = err.to_string();
+
+    assert!(
+        s.contains(EXPECT_STDERR_BYTES_ENV),
+        "报的不是声明那条错 ⇒ 说明先 spawn 了才验（会有孤儿进程）。实际：{s}"
+    );
+    assert!(
+        !s.contains("No such file") && !s.contains("找不到"),
+        "看着像命令不存在那条错 ⇒ 顺序反了。实际：{s}"
     );
 }

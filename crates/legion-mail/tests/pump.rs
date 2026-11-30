@@ -441,7 +441,6 @@ fn over_is_delivered_and_still_wakes_the_recipient() {
     let fake2 = FakeDeliverer::default();
     let r = pump.tick(&db, &fake2, T0 + 100).unwrap();
 
-    assert_eq!(r.settled_silent, 0, "静默送达路径已停用：{r:?}");
     assert_eq!(r.delivered_count(), 1, "over 照样走货包：{r:?}");
     // ⚠️ 必须问「你忙吗」：问了才说明它进了唤醒名单
     assert_eq!(
@@ -467,13 +466,17 @@ fn over_is_delivered_and_still_wakes_the_recipient() {
     assert_eq!(row_state(&db, "ade@legion.local").0, "delivered");
 }
 
-/// 静默送达**不碰退避中的行**。
+/// 退避中的行不会被 tick 洗成 `delivered`。
 ///
 /// ⚠️ 退避中是「**交失败过**」，得按退避节奏重试。
-/// 把它当「不用叫醒」静默送达，等于把交失败洗成交成功 ——
+/// 把它当「不用叫醒」直接标送达，等于把交失败洗成交成功 ——
 /// 而那封信从头到尾没送到宿主手里。
+///
+/// ⭐ 这个洞的旧载体是 `deliver::settle_silent`（#1032 已删）。删之前先确认了
+/// 判据不依赖它：下面三行断言查的是 `mail_recipient` 的 `state` 和 `next_try_at`，
+/// 不是那个返回值。所以删函数不掉闸门。
 #[test]
-fn settle_silent_never_touches_backed_off_rows() {
+fn backed_off_rows_are_not_settled_by_a_tick() {
     let db = fresh();
     let parent = mail_to(&db, "ade@legion.local", "问");
     let over_id = over_mail_to(&db, "ade@legion.local", "回完了", &parent);
@@ -489,9 +492,7 @@ fn settle_silent_never_touches_backed_off_rows() {
     .unwrap();
 
     let mut pump = Pump::new(cfg());
-    let r = pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
-
-    assert_eq!(r.settled_silent, 0, "退避中的行不该被静默送达：{r:?}");
+    pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
 
     // ⚠️ 必须按**那封信**查，不能按 addr（同一 addr 现在有两行）
     let (state, next_try) = row_of(&db, &over_id);

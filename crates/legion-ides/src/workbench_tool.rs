@@ -140,6 +140,8 @@ impl WorkbenchTool {
     }
 
     /// 从一个 MCP 工具声明造执行体。
+    ///
+    /// 描述不是原样透传 —— 见 [`patched_description`]（#1087）。
     pub fn from_descriptor(
         server_id: &str,
         d: &ToolDescriptor,
@@ -151,7 +153,11 @@ impl WorkbenchTool {
             tool_name: d.name.clone(),
             spec: ToolSpec {
                 name: qualified,
-                description: d.description.clone().unwrap_or_default(),
+                description: patched_description(
+                    server_id,
+                    &d.name,
+                    d.description.as_deref().unwrap_or_default(),
+                ),
                 // schema 原样转字符串（内核不解析、直接喂 LLM）
                 parameters: d
                     .input_schema
@@ -185,6 +191,82 @@ impl WorkbenchTool {
             .map(|d| Self::from_descriptor(&m.id, d, Arc::clone(&caller)))
             .collect()
     }
+}
+
+/// 第三方工具描述的**追加说明**:`(server_id, tool_name) -> 接在原文后面的一段话`。
+///
+/// # 为什么要有这张表(#1087)
+///
+/// MCP server 是第三方的,实现改不了 —— 但**描述是 legion 侧给的**。
+/// `tools/list` 回来的 description **原样透传**给模型,于是模型只知道
+/// 「`NeedContent`: 是否返回网页正文」,**完全不知道它会将返回体积翻倍**。
+///
+/// 实测(`mcp_volcengine-search__web_search`,2026-11-30,server 1.30.0,控制变量):
+///
+/// | Count | 原始返回 | 是否落盘(>32 KiB) |
+/// |---|---|---|
+/// | 2 | 21.5 KB | 否 |
+/// | 5 | 53.5 KB | **是** |
+/// | 10 | 100.9 KB | **是** |
+///
+/// 约 **10.7 KB/条**,线性 —— `Count` 是唯一真实的体积杠杆。
+/// 每条结果的 `Content` 与 `Summary` 是**同一段正文的副本**
+/// (实测 5 条时 24 186 + 24 186 = 48 372 B,占总数 54 821 B 的 88%)。
+///
+/// > ⚠️ **两处被实测推翻的旧结论**(本单正文里的,已留评论更正):
+/// > ① 「`NeedContent=true` 使体积翻倍」—— 控制变量实测该参数在此版本上
+/// > **完全无效**(同 query 同 Count, 传 true / false / 不传,返回字节数逐字相同);
+/// > 生产库里看到的 115 KB vs 57 KB 差异更可能是 `Count` 混淆。
+/// > ② 「返回是单行 JSON」—— 今天是**美化输出**(多层缩进)。
+///
+/// 超过 32 KiB 自动落盘，之后模型只看到**头 40 行 / 2 KiB + 尾 200 行 / 8 KiB**
+/// （约 10 KiB）。实测那类落盘文件被 `read` 打开过 **0 次**。
+/// 净效果:付了 6 KB 的 context,拿到一段读不了的片段,然后不读文件 → 重搜或放弃。
+///
+/// # 为什么不直接改原文
+///
+/// 原文解释的是参数含义,删了模型就不知道 `NeedContent` 是什么。
+/// 只追加,**不动原文一个字**。
+///
+/// # 为什么是表不是硬编 if
+///
+/// 这是**策略表**(数据),不是机制。机制是 [`patched_description`](纯函数)。
+/// 表目前硬编在这里,因为只有一条。若条目变多、或需要人不改代码就能加,
+/// 应该挪到配置/DB,而不是继续往这个数组里塞。
+struct DescriptionPatch {
+    server_id: &'static str,
+    tool_name: &'static str,
+    appendix: &'static str,
+}
+
+const DESCRIPTION_PATCHES: &[DescriptionPatch] = &[DescriptionPatch {
+    server_id: "volcengine-search",
+    tool_name: "web_search",
+    appendix: "⚠️ 实测(2026-11-30, server 1.30.0):约 9~12 KB/条,Count=10 约 100~130 KB,\n               必然超过 32 KiB 落盘上限 —— 之后你只看到头 40 行 + 尾约 200 行(约 10 KiB)。\n               Count 请传 2~3。需要正文就抓具体 URL(legion_fetch)。\n               NeedContent / NeedUrl 在此版本实测无效,传了体积不变。",
+}];
+
+/// 查表:`(server_id, tool_name)` 都对上才算命中。
+///
+/// ⚠️ 两个字段**都**得对上。只按 `tool_name` 匹配会让「别的 server 也有同名工具」吃错补丁;
+/// 只按 `server_id` 匹配会让同一个 server 的几十个工具全部被污染。
+fn description_patch(server_id: &str, tool_name: &str) -> Option<&'static str> {
+    DESCRIPTION_PATCHES
+        .iter()
+        .find(|p| p.server_id == server_id && p.tool_name == tool_name)
+        .map(|p| p.appendix)
+}
+
+/// 原文 + 追加说明。没登记的工具**逐字返回原文**。
+///
+/// 空原文不留前导空行 —— 否则会变成以 `\n\n` 开头的描述。
+fn patched_description(server_id: &str, tool_name: &str, original: &str) -> String {
+    let Some(appendix) = description_patch(server_id, tool_name) else {
+        return original.to_string();
+    };
+    if original.trim().is_empty() {
+        return appendix.to_string();
+    }
+    format!("{original}\n\n{appendix}")
 }
 
 /// LLM 侧工具名的**合法字符集**：`^[a-zA-Z0-9_-]+$` —— **判据不在这里**。
@@ -548,6 +630,104 @@ mod tests {
             "schema 丢了：{}",
             s.parameters
         );
+    }
+
+    // ── 描述补丁表（#1087）─────────────────────────────────────
+
+    const PATCHED_SERVER: &str = "volcengine-search";
+    const PATCHED_TOOL: &str = "web_search";
+
+    /// 判据：没登记的工具描述**逐字不变**。
+    ///
+    /// 为什么重要：这张表是往别人（第三方 server）的描述里插话。
+    /// 一旦匹配写宽了，全库几十个工具的描述都会被污染，而没有任何报错。
+    #[test]
+    fn 补丁表不碰没登记的工具() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount("some-other-server", &["lookup"]), caller);
+        assert_eq!(
+            tools[0].spec().description,
+            "lookup 的说明",
+            "没登记的工具描述被改了 —— 补丁表匹配写宽了"
+        );
+    }
+
+    /// 判据：登记过的工具，**原文完整在前**、补丁在后，且整串逐字可预测。
+    ///
+    /// 这条断言不引用补丁的具体措词 —— 只用表里那条 appendix 本身来拼期望值。
+    /// （初版用 `d.find("实测代价")` 定位，重写措词后用例就假红了：
+    ///   那是测文案，不是测结构。测试不该因为改了说明文字就红。）
+    #[test]
+    fn 登记过的工具_原文在前补丁在后() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount(PATCHED_SERVER, &[PATCHED_TOOL]), caller);
+        let d = tools[0].spec().description;
+        let appendix = description_patch(PATCHED_SERVER, PATCHED_TOOL).expect("表里应该有这条");
+
+        assert!(d.starts_with("web_search 的说明"), "原文被挤掉了：{d}");
+        assert!(d.ends_with(appendix), "补丁没接在最后：{d}");
+        assert_eq!(
+            d,
+            format!("web_search 的说明\n\n{appendix}"),
+            "拼装形状变了（原文 + 空行 + 补丁）"
+        );
+    }
+
+    /// 补丁必须**点名真正的那个杠杆**。
+    ///
+    /// ⚠️ 这条用例被真实测量改过一次，留着旧版会逼着实现去写一句假话：
+    ///
+    /// 初版断言补丁点名 `NeedContent`（照搬本单正文的结论）。
+    /// 2026-11-30 控制变量实测（同 query 同 Count，传 true / false / 不传）
+    /// 发现该参数在 server 1.30.0 上**完全无效**，返回字节数逐字相同；
+    /// 真正决定体积的是 `Count`。⇒ 断言跟着从 `NeedContent` 换成 `Count`。
+    ///
+    /// 这不是测文案，是测「新增的这段字到底能不能让模型做决定」。
+    #[test]
+    fn 补丁必须点名真正的杠杆() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount(PATCHED_SERVER, &[PATCHED_TOOL]), caller);
+        let d = tools[0].spec().description;
+        assert!(
+            d.contains("Count"),
+            "补丁里没点名 Count —— 模型无法知道该动哪个参数：{d}"
+        );
+        assert!(
+            d.contains("32 KiB"),
+            "没说满在哪——模型无法判断传多少才不落盘：{d}"
+        );
+    }
+
+    /// 判据：同一个 server 下的**其它**工具不吃这个补丁。
+    ///
+    /// 防的是「只比 server_id」—— 那会把整个 server 的工具全污染。
+    #[test]
+    fn 同一个_server_的其它工具不加补丁() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools =
+            WorkbenchTool::from_mount(&mount(PATCHED_SERVER, &["web_image_search"]), caller);
+        assert_eq!(tools[0].spec().description, "web_image_search 的说明");
+    }
+
+    /// 判据：**别的 server** 下的同名工具不吃这个补丁。
+    ///
+    /// 防的是「只比 tool_name」—— `web_search` 这种名字不只一家有。
+    #[test]
+    fn 别的_server_下同名工具不加补丁() {
+        let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
+        let tools = WorkbenchTool::from_mount(&mount("another-search", &[PATCHED_TOOL]), caller);
+        assert_eq!(tools[0].spec().description, "web_search 的说明");
+    }
+
+    /// 原文为空时不变成以空行开头的描述。
+    #[test]
+    fn 原文为空时不留前导空行() {
+        let got = patched_description(PATCHED_SERVER, PATCHED_TOOL, "");
+        assert!(!got.starts_with('\n'), "描述以换行开头：{got:?}");
+        assert!(got.starts_with("⚠️"), "应当直接从补丁开头：{got:?}");
+        // 只含空白的原文等同于空
+        let got2 = patched_description(PATCHED_SERVER, PATCHED_TOOL, "  \n\t ");
+        assert!(!got2.starts_with('\n'));
     }
 
     #[tokio::test]

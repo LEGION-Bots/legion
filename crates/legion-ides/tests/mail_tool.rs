@@ -779,13 +779,10 @@ async fn inbox_shows_disposition_and_expects_reply() {
     .await;
 
     // ⚠️ 2026-11-25 改：两封**都**走货包 —— over 也照样叫醒人，
-    //    `settle_silent` 那条静默路径已停用（恒返回 0）。
+    //    `settle_silent` 那条静默路径已停用（#1032 已把空壳删干净）。
     //    这条测试的重点是 `inbox` 把 `disposition` 和 `expects_reply` 都显示对，
     //    投递怎么走不是它守的东西。
     let _ = deliver_all(&db, "ade@legion.local");
-    let settled =
-        legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs()).expect("静默送达");
-    assert_eq!(settled, 0, "静默送达路径已停用：两封都走货包");
 
     let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
     let msgs = got["messages"].as_array().expect("有数组");
@@ -982,9 +979,6 @@ async fn expects_reply_follows_the_declaration_only() {
     ] {
         let _ = deliver_all(&db, who);
     }
-    let settled =
-        legion_mail::deliver::settle_silent(&db, legion_mail::pump::now_secs()).expect("静默送达");
-    assert_eq!(settled, 0, "静默送达路径已停用");
 
     // ── 四格逐个对：`expects_reply` 原样转述，`disposition` 值照记 ──
     for (viewer, subject, want_disp, want_needs) in [

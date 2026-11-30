@@ -5,6 +5,7 @@
  * （为了看一个组件远征操作主界面是错的方法，见 frontend-dev skill）
  */
 import { renderBubbleMarkdown } from "$lib/markdown/render-bubble";
+import { attachCodeCopy } from "$lib/markdown/code-copy";
 
 const SAMPLE = `
 前面一段正文，说明接下来是代码。
@@ -37,6 +38,20 @@ function fill(id: string) {
   const el = document.getElementById(id);
   if (!el) return;
   el.innerHTML = renderBubbleMarkdown(SAMPLE);
+  /**
+   * ⭐ 2026-11-30：复制按钮的真机验在这里。
+   *
+   * 探针页不接 i18n（只给开发看），文案写死。**必须挂 attach** ——
+   * 不挂的话按钮是个没文案、点了没反应的壳（渲染期只出结构）。
+   *
+   * ⚠️ 没挂 dompurify / 没有 jsdom（全仓只有 node 环境测试）⇒
+   *    「点击 → 剪贴板里真有什么」这条只能在真浏览器里验，这里是唯一入口。
+   */
+  attachCodeCopy(el, () => ({
+    copy: "复制",
+    copied: "已复制",
+    copyFailed: "复制失败",
+  }));
   // 改法 B：把 lang 提到 pre 的 data-lang 上（CSS ::before 读它）
   el.querySelectorAll("pre > code").forEach((code) => {
     const cls = [...code.classList].find((c) => c.startsWith("language-"));
@@ -98,6 +113,33 @@ requestAnimationFrame(() => {
   lines.push("");
   lines.push(`pre 数量: ${pres}`);
   lines.push(`语言 class: ${langs}`);
+
+  // ══════════ 复制按钮（2026-11-30）══════════
+  const wraps = document.querySelectorAll("#case-now .md-code");
+  const btns = document.querySelectorAll("#case-now [data-code-copy]");
+  lines.push("");
+  lines.push(`.md-code 数量: ${wraps.length} / 按钮数量: ${btns.length}`);
+  if (btns[0]) {
+    const cs = getComputedStyle(btns[0]);
+    const wrapRect = (btns[0].closest(".md-code") as HTMLElement).getBoundingClientRect();
+    const r = btns[0].getBoundingClientRect();
+    lines.push(
+      `按钮: position=${cs.position} opacity=${cs.opacity} size=${Math.round(r.width)}x${Math.round(r.height)}`,
+    );
+    lines.push(
+      `按钮相对卡片: top=${Math.round(r.top - wrapRect.top)} right=${Math.round(wrapRect.right - r.right)}`,
+    );
+    lines.push(
+      `title=${(btns[0] as HTMLElement).title || "(空)"} aria-label=${btns[0].getAttribute("aria-label") || "(空)"}`,
+    );
+  }
+
+  /**
+   * ⚠️ 这个探针页**只能验结构 / 位置 / 文案**，验不了“剪贴板里到底是什么”——
+   *    真机里要点得是真鼠标，`btn.click()` 是合成事件，浏览器不认作 user gesture
+   *    ⇒ `writeText` 会被拒，测出来的是“权限不对”而不是“代码不对”。
+   *    真要验内容：CDP 真鼠标点 + 劫持 `navigator.clipboard.writeText` 记下入参（一次就够）。
+   */
 
   const out = document.getElementById("out");
   if (out) out.textContent = lines.join("\n");

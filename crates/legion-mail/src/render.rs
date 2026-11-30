@@ -88,17 +88,33 @@ impl Ask {
 ///
 /// # 为什么也不是把 `debug_assert!` 换成真 `assert!`
 ///
-/// `Cargo.toml` 的 `[profile.release]` 写着 `panic = "abort"`；而
-/// `render_pack` 唯一的生产调用点在泵线程的投递闭包里
-/// （`legion-ides/src/host.rs` 的 `mark_then_deliver(.., || runtime.submit(
-/// Input::system(legion_mail::render::render_pack(pack))))`，线程起于
-/// `mail_pump.rs` 的 `std::thread::Builder::spawn`），这条链上**没有**
-/// `catch_unwind`。所以断言失败 = **整个 legion 进程 abort**，不是这一批
-/// 渲染失败：那批信还在 `queued`，重启再捡再 abort —— 用户每次开 legion
-/// 都崩在收信。
+/// `render_pack` 唯一的生产调用点在通知线程的投递闭包里
+/// （`legion-ides/src/host.rs:2548` 的 `mark_then_deliver(.., || runtime.submit(
+/// Input::system(legion_mail::render::render_pack(pack))))`）；那个闭包由
+/// `HostProcessNotifier::finished()` 调，而它跑在
+/// `legion-core/src/processes/notify.rs:186` 起的那条 **`legion-proc-notify`
+/// 轮询线程**上（`std::thread::Builder::spawn`）。这条链上**没有**任何
+/// `catch_unwind`（实测：`legion-mail` 全 crate 调用 **0 处**，`render.rs` 里
+/// `catch_unwind` 只出现在本段文字里）。
 ///
-/// `catch_unwind` 也救不了：`panic = "abort"` 下它不 unwind。
-/// 所以「包一层再 assert」不是退路。
+/// ⚠️ **#1245 把 `[profile.release]` 从 `abort` 改成了 `unwind`，这段的
+/// 后果跟着变了** —— 结论不变，理由是新的：
+///
+/// | profile | 断言失败之后 |
+/// |---|---|
+/// | `abort`（#1245 之前）| **整个 legion 进程 abort** —— 那批信还在 `queued`，重启再捡再 abort，用户每次开 legion 都崩在收信 |
+/// | `unwind`（现在是这个）| **`legion-proc-notify` 线程死掉，进程活着**（实测：spawn 的线程里 panic，进程 exit=0）|
+///
+/// 第二行**比第一行更难发现**，而且后果比「信不再投递」更宽：
+/// 死的是**那个轮询线程本身**，它死了就没人再 `tick()` —— 于是**之后所有
+/// 后台任务（bash 等）的「跑完了」通知都不再发出**，不只是信。
+/// 而 `SWEEPER_STARTED` 还是 `true`（只在 spawn 失败时重置），所以它
+/// **永远不会重启**。界面上完全看不出，只有 crash 日志里那一条 panic。
+///
+/// `catch_unwind` 现在**能**救（unwind 下它真的 unwind 了）—— 所以
+/// 「包一层再 assert」**技术上已是退路**，但那是把「崩」换成「静默残废」，
+/// 换的是失败形态、没消除失败。⇒ 真正的守护仍是下面那条编译期穷尽。
+/// 要不要给那条通知线程加守护，是另一件事（不在 #1245 里）。
 ///
 /// # 真正的守护是编译期穷尽
 ///
@@ -298,7 +314,10 @@ fn line(item: &PendingItem) -> String {
 
     format!(
         "来自{} {} · {}{} · {} · {}",
-        item.from.channel().as_str(),
+        // ⚠️ **库里那一列**，不是 `item.from.channel()`（后缀推断）。
+        //    真机：`o9cq…@im.wechat` 不以 `.local` 结尾 ⇒ 推断成 `email`，
+        //    而那封信是从微信来的。渲染「这封信从哪来」只有库里的列是事实（#1241）。
+        item.channel,
         one_line(&subject),
         item.from,
         trust,
@@ -361,11 +380,17 @@ mod tests {
         } else {
             FromTrust::Unknown
         };
+        let channel = from.channel().as_str().to_string();
         PendingItem {
             message_id: id.to_string(),
             thread_id: "th_1".to_string(),
             addr: Address::parse("ade@legion.local").unwrap(),
             subject: subject.to_string(),
+            // ⚠️ 本 helper 拿**地址推断**填 channel，只因为这些样本（`@legion.local` /
+            //    普通公网邮箱）推出来的值恰好等于库里会写的那一列。
+            //    要验「推断 ≠ 事实」的用例请用 `item_with_channel` 显式给值 ——
+            //    `@im.wechat` 就是那个反例（#1241）。
+            channel,
             from,
             from_trust,
             created_at: "2026-11-25T08:19:00Z".to_string(),
@@ -381,6 +406,15 @@ mod tests {
     fn asking(from: &str, subject: &str, id: &str) -> PendingItem {
         let mut it = item(from, subject, id);
         it.expects_reply = true;
+        it
+    }
+
+    /// 同上，但 **channel 由调用方给** —— 模拟「库里那一列」。
+    ///
+    /// 判据：要验「推断 ≠ 事实」就必须把两个值分开给，否则永远验不到（#1241）。
+    fn item_with_channel(from: &str, channel: &str, subject: &str, id: &str) -> PendingItem {
+        let mut it = item(from, subject, id);
+        it.channel = channel.to_string();
         it
     }
 
@@ -421,6 +455,41 @@ mod tests {
         );
         // ⭐ 分类的判据在这一句：改坏分类它红，上面那条不会。
         assert_eq!((asks, undeclared, declined), (2, 2, 1));
+    }
+
+    /// ⭐⭐ 微信来信的通道名要念 `weixin`，不是 `email`（#1241）
+    ///
+    /// 真机形态（2026-11-29 实测）：`o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat`。
+    /// 它不以 `.local` 结尾 ⇒ `Address::parse` 推成 `Channel::Email`；
+    /// 而库里那一行是 `channel='weixin'`（adapter 入站时写的）。
+    ///
+    /// 差别不是「差一个词」：那封信的真实箱子在微信，标成 email 会让
+    /// 「按通道回信」去找 email adapter —— 而那个箱子里没有这个人。
+    ///
+    /// ⚠️ 这条测试跑在任何 adapter 都**没登记**的进程里（路由表是空的），
+    /// 所以它同时证明了：**显示不依赖路由表**。来路是历史事实，不该因为
+    /// adapter 此刻没起就改写（#1241 判据 1）。
+    #[test]
+    fn 微信来信的通道名念_weixin_不念_email() {
+        let it = item_with_channel(
+            "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat",
+            "weixin",
+            "怎么样啦？",
+            "m_wx1",
+        );
+
+        // ① 先把前提钉住：地址推断**确实**会给另一个答案。
+        //    这句红了 = 前提变了（有人让解析器认得 `im.wechat` 了），
+        //    那时下面两句就不再证明「读列」这件事，得重新想判据。
+        assert_eq!(
+            it.from.channel().as_str(),
+            "email",
+            "前提变了：后缀推断已经能认出 im.wechat ⇒ 这条测试不再证明任何东西"
+        );
+
+        let out = render_pack(&pack(vec![it]));
+        assert!(out.contains("来自weixin "), "微信来信要标 weixin：{out}");
+        assert!(!out.contains("来自email"), "不能标成 email：{out}");
     }
 
     /// ⚠️ 这条守的是「回信可能」：id 截断了 agent 就回不了信，而且没人会发现。

@@ -100,15 +100,29 @@ impl FsProfileStore {
     ///
     /// ⚠️ 但**文件存在却读不出/解析失败 ⇒ 报错**，不能静默当成"没有"。
     /// 「没有设定」和「设定坏了」是两件事，后者要让人看见。
+    ///
+    /// ## ⚠️ 为什么**不用** `path.exists()` 预检（#1200）
+    ///
+    /// `exists()` + `read_to_string()` 是**两步两张嘴**：中间有窗口，
+    /// 文件在那窗口里被删掉 ⇒ 读的时候 `NotFound` ⇒ 走 `BadConfig` ⇒ **整份名单 Err**。
+    /// 那不是「设定坏了」，是「这人正好在被删」。实测这条在 Windows 上占 `list()`
+    /// 条目级错误的 **100%**（unix 上 `metadata()` 先炸，所以只占 9.4%）。
+    ///
+    /// 直接 `match` 读的 `NotFound` 只有一步，**那个窗口在结构上不存在**。
+    /// 语义不变：`NotFound` = 没有这个文件 = 老 profile = `None`；
+    /// 其余读错（权限 / IO）仍然报 `BadConfig`，不吞。
     fn read_meta(&self, home: &Path) -> Result<Option<LegionMeta>, ProfileError> {
         let path = home.join(LEGION_TOML);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let text = std::fs::read_to_string(&path).map_err(|e| ProfileError::BadConfig {
-            path: path.clone(),
-            source: e.to_string(),
-        })?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(ProfileError::BadConfig {
+                    path: path.clone(),
+                    source: e.to_string(),
+                })
+            }
+        };
         let meta: LegionMeta = toml::from_str(&text).map_err(|e| ProfileError::BadConfig {
             path: path.clone(),
             source: e.to_string(),
@@ -184,6 +198,161 @@ impl FsProfileStore {
             .unwrap_or_default();
         self.get(id)?
             .ok_or_else(|| ProfileError::NotFound(id.to_string()))
+    }
+
+    /// 遍历时读**一个房间**。
+    ///
+    /// 三态：`Some` = 读到了；`None` = 它不是房间 / 已经不在了；`Err` = **真的**读不了。
+    ///
+    /// ## ⚠️ 判据是「这个目录最终还在吗」，不是「拿到哪个 `ErrorKind`」（#1200）
+    ///
+    /// 删一个 agent 时，从删 `legion.toml` 到删目录之间，任何一次 `list()` 都会撞在窗口里。
+    /// 那时读失败给的是什么**跨平台不一样**：
+    ///
+    /// | 平台 | 报的错 | 为什么 |
+    /// |---|---|---|
+    /// | unix | `NotFound` | `statx(fd, name)` 是真 syscall，条目没了就 ENOENT |
+    /// | Windows（删挂起） | `PermissionDenied` | ACCESS_DENIED（原始码 5/32），**和真的 ACL 拒绝从 kind 上分不开** |
+    ///
+    /// ⇒ 按 kind 分支两条路都错：只跳 `NotFound` 在 Windows 上 **0 降**；
+    /// 跳「所有条目级错误」会把真错吞掉 ——「磁盘坏了」和「那人不在了」长得一模一样。
+    ///
+    /// 所以**出错后复核目录还在不在**：
+    ///
+    /// - 还在 ⇒ 原样上报（坏 toml / ACL / IO，都该让人看见）
+    /// - 不在 ⇒ `Ok(None)`（撞在删除窗口里；它本来就不该在名单里）
+    /// - 复核本身失败 ⇒ 原样上报（**不猜**，fail-closed 方向不动）
+    fn read_one(&self, path: &Path) -> Result<Option<AgentProfile>, ProfileError> {
+        match self.read_one_inner(path) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                // 出错的是**哪个路径**：
+                //   `Entry`     ⇒ 房间目录本身（`metadata` 失败）
+                //   `BadConfig` ⇒ 那个 `legion.toml`（读 / 解析失败）
+                let culprit = match &e {
+                    ProfileError::Entry { path, .. } | ProfileError::BadConfig { path, .. } => path,
+                    _ => return Err(e),
+                };
+                if self.gone(culprit) {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// 复核：`p` **最终**还在不在。只在错误路径上调用。
+    ///
+    /// ## 为什么复核「出错的那个路径」，而不是总是房间目录
+    ///
+    /// Windows 的 `remove_dir_all` **不是原子的**：先删里面的文件，最后 `rmdir` 目录。
+    /// 在「`legion.toml` 已经被删、房间目录还在」的那一段，**房间目录 stat 是成功的** ——
+    /// 只复核房间会判「它还在」，于是照样 Err（实测残余 1.79%，跟不修差不多）。
+    ///
+    /// ⇒ 复核出错的那个路径：
+    /// - `Entry`（`metadata` 失败）⇒ 复核房间
+    /// - `BadConfig`（读 / 解析 toml 失败）⇒ 复核那个 toml
+    ///
+    /// 「读 toml 失败 **且** 复核时它已经不在了」= 刚才它在、现在没了 = **正在被删**。
+    /// 不会误伤老 profile：本来没有 `legion.toml` 时 `read_meta` 直接返回 `None`，
+    /// 根本走不到这条错误分支。
+    ///
+    /// ## 为什么要给时间，而不是一次 `stat` 定论
+    ///
+    /// Windows 删文件 / 删目录有个 `delete-pending` 状态：条目还在、但已不可访问，
+    /// 这时 `symlink_metadata` 给的是 `ACCESS_DENIED`（os error 5）—— **和真的 ACL 拒绝
+    /// 同一个 `ErrorKind`**。一次 stat 定论的话这两种情况只能二选一：
+    /// 要么把真错吞掉，要么白改。
+    ///
+    /// 区别在**时间**上：pending 是瞬时的（删完就 `NotFound`），ACL 拒绝等多久都一样。
+    /// ⇒ 给一个小窗口（3 次 × 2ms），用「等完之后看到什么」来分，而不是按 kind 猜：
+    ///
+    /// | 情况 | 三次复核看到 | 判定 |
+    /// |---|---|---|
+    /// | 还在 | 第一次就 `Ok` | **在** ⇒ 原样上报 |
+    /// | 真 ACL 拒绝 | 三次都 `ACCESS_DENIED` | **在** ⇒ 原样上报（不吞） |
+    /// | 正在被删 | 某次变 `NotFound` | **不在** ⇒ 跳过 |
+    /// | 三次都说不清 | 既不是 `Ok` 也不是 `NotFound` | **在** ⇒ 原样上报（不猜） |
+    ///
+    /// 窗口只有几毫秒、且只落在「本来就要报错」的那几次上 —— 正常路径零成本。
+    fn gone(&self, p: &Path) -> bool {
+        const TRIES: usize = 3;
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
+
+        for attempt in 0..TRIES {
+            match std::fs::symlink_metadata(p) {
+                // 看得到 ⇒ 还在
+                Ok(_) => return false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+                // 说不清（删挂起最常见的 `PermissionDenied`）⇒ 给它落地的时间再看
+                Err(_) if attempt + 1 < TRIES => std::thread::sleep(PAUSE),
+                // 三次都说不清 ⇒ 不敢判「不在」，往 Err 倒（fail-closed）
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// [`Self::read_one`] 的本体。**错误在这里原样冒出去**，复核在外层做 ——
+    /// 这样「复核」只有一处，不会三条路径各写一遍。
+    fn read_one_inner(&self, path: &Path) -> Result<Option<AgentProfile>, ProfileError> {
+        // 只认**目录** —— 一个目录 = 一个房间。
+        // ⚠️ 用 path 查、**不用** `DirEntry::metadata()`：后者在 Windows 上吃
+        //    `FindNextFileW` 的缓存、**不发 syscall**，删掉的目录它照样说是目录。
+        //    本单的判据要看见「没了」，所以在 Windows 上必须走一次真的 stat。
+        let dir_meta = std::fs::metadata(path).map_err(|e| ProfileError::Entry {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        if !dir_meta.is_dir() {
+            return Ok(None);
+        }
+
+        // 目录名 = agent 标识（**不解析 config.toml**）
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return Ok(None); // 名字不是合法 UTF-8，跳过（不崩）
+        };
+        // 跳过隐藏目录（.DS_Store 这类不会进，但 `.git` 之类要防）
+        if name.starts_with('.') {
+            return Ok(None);
+        }
+
+        // ⭐ 昵称 / 个性来自 legion.toml（**没有这个文件就是老 profile**）
+        let meta = self.read_meta(path)?;
+        let nickname = meta.as_ref().and_then(|m| m.nickname.clone());
+        // ⚠️ avatar / model 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
+        let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
+        let model = meta.as_ref().and_then(|m| m.model.clone());
+        // ⚠️ provider / effort 也要在 `meta` 被 move 掉之前取（同上一行的理由）
+        let provider = meta.as_ref().and_then(|m| m.provider.clone());
+        let effort = meta.as_ref().and_then(|m| m.effort);
+        // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
+        let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
+        // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
+        let git_username = meta.as_ref().and_then(|m| m.git_username.clone());
+        let git_remote_base = meta.as_ref().and_then(|m| m.git_remote_base.clone());
+        let personality = meta.and_then(|m| m.personality);
+
+        // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
+        let joined = created_date(path);
+
+        Ok(Some(AgentProfile {
+            id: name.to_string(),
+            // 显示名：有昵称用昵称，没有退化成 id
+            name: nickname.clone().unwrap_or_else(|| name.to_string()),
+            home: path.to_path_buf(),
+            joined,
+            nickname,
+            personality,
+            avatar,
+            model,
+            provider,
+            effort,
+            git_email,
+            git_username,
+            git_remote_base,
+        }))
     }
 }
 
@@ -280,61 +449,12 @@ impl ProfileStore for FsProfileStore {
                 path: self.root.clone(),
                 source: e,
             })?;
-            let path = entry.path();
-
-            // 只认**目录** —— 一个目录 = 一个房间
-            let meta = entry.metadata().map_err(|e| ProfileError::Entry {
-                path: path.clone(),
-                source: e,
-            })?;
-            if !meta.is_dir() {
-                continue;
+            // ⚠️ 上面这一处（`readdir` 迭代器本身）**不参与下面的「条目消失」复核**：
+            //    它失败是「读目录这个动作」坏了（EIO / EMFILE / 权限），
+            //    不是「某个条目没了」。弄混会把真正的磁盘故障也吞掉。
+            if let Some(profile) = self.read_one(&entry.path())? {
+                out.push(profile);
             }
-
-            // 目录名 = agent 标识（**不解析 config.toml**）
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue; // 名字不是合法 UTF-8，跳过（不崩）
-            };
-            // 跳过隐藏目录（.DS_Store 这类不会进，但 `.git` 之类要防）
-            if name.starts_with('.') {
-                continue;
-            }
-
-            // ⭐ 昵称 / 个性来自 legion.toml（**没有这个文件就是老 profile**）
-            let meta = self.read_meta(&path)?;
-            let nickname = meta.as_ref().and_then(|m| m.nickname.clone());
-            // ⚠️ avatar / model 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
-            let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
-            let model = meta.as_ref().and_then(|m| m.model.clone());
-            // ⚠️ provider / effort 也要在 `meta` 被 move 掉之前取（同上一行的理由）
-            let provider = meta.as_ref().and_then(|m| m.provider.clone());
-            let effort = meta.as_ref().and_then(|m| m.effort);
-            // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
-            let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
-            // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
-            let git_username = meta.as_ref().and_then(|m| m.git_username.clone());
-            let git_remote_base = meta.as_ref().and_then(|m| m.git_remote_base.clone());
-            let personality = meta.and_then(|m| m.personality);
-
-            // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
-            let joined = created_date(&path);
-
-            out.push(AgentProfile {
-                id: name.to_string(),
-                // 显示名：有昵称用昵称，没有退化成 id
-                name: nickname.clone().unwrap_or_else(|| name.to_string()),
-                home: path,
-                joined,
-                nickname,
-                personality,
-                avatar,
-                model,
-                provider,
-                effort,
-                git_email,
-                git_username,
-                git_remote_base,
-            });
         }
 
         // 稳定排序：列表顺序不该随文件系统而变（否则 UI 会莫名跳动，测试也不稳）
@@ -1509,5 +1629,134 @@ mod tests {
         let (_d, s) = store();
         // 根目录都不存在 ⇒ 空列表，不是错误
         assert_eq!(s.list().expect("list").len(), 0);
+    }
+
+    // ══════════════════════════════════════════════════════════
+    //  #1200：条目在遍历中途消失 ≠ 整份名单读不到
+    // ══════════════════════════════════════════════════════════
+
+    /// 判据 1（正对照）：**坏根仍然是 `Err(Root)`** —— fail-closed 的方向不许动。
+    ///
+    /// 跟上面的 `missing_root_lists_empty_not_error` 成对：「没有根」和「根坏了」是两件事。
+    #[test]
+    fn broken_root_still_errors() {
+        let (d, _s) = store();
+        // root 的位置是个**文件** ⇒ read_dir 必败
+        let root = d.path().join("profiles");
+        std::fs::write(&root, b"not a dir").expect("写文件");
+        let s = FsProfileStore::new(&root);
+
+        let err = s.list().expect_err("坏根必须报错");
+        assert!(
+            matches!(err, ProfileError::Root(_)),
+            "必须是 Root —— 不许被条目级逻辑吞掉，得到 {err:?}"
+        );
+    }
+
+    /// 判据 3（负对照）：根里有人、且它**没在动** ⇒ 一条 Err 都没有，而且**真读出来了**。
+    ///
+    /// ⚠️ 只断言「0 Err」不够 —— 一个把条目全跳过的实现也是 0 Err。
+    /// ⇒ 本条同时断言名单里有它。
+    #[test]
+    fn steady_root_reads_entry_with_no_error() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None)
+            .expect("create");
+
+        let all = s.list().expect("常驻目录不该报错");
+        assert_eq!(all.len(), 1, "名单里必须有它（0 Err ≠ 读到了）");
+        assert_eq!(all[0].id, "adai");
+        assert_eq!(all[0].nickname.as_deref(), Some("阿呆"));
+    }
+
+    /// ⭐ 本单的核心：目录**在遍历中途没了** ⇒ `read_one` 三态里的中间那态，不是 Err。
+    ///
+    /// 喂给它一个已经不存在的 path（`list()` 撞上删除窗口时看到的就是它）——
+    /// 这是**确定性构造**，不靠竞态复现。
+    ///
+    /// 分辨力：同一个函数对「还在」的那个必须给 `Some`，否则「总是 `None`」也能让本条绿。
+    #[test]
+    fn read_one_vanished_is_none_not_error() {
+        let (d, s) = store();
+        s.create("alive", "活着", None, None, None, None)
+            .expect("create");
+        let root = d.path().join("profiles");
+
+        // 正对照：还在的，必须真读到
+        let alive = s.read_one(&root.join("alive")).expect("还在的目录不该报错");
+        assert_eq!(
+            alive.map(|p| p.id),
+            Some("alive".to_string()),
+            "正对照：在的必须读到（否则这条测不出分辨力）"
+        );
+
+        // 被测格：已经没了的（`list()` 遍历到它时，别人刚删完）
+        let gone = s
+            .read_one(&root.join("gone"))
+            .expect("消失的条目不该把整份名单拖成 Err");
+        assert!(gone.is_none(), "消失的条目必须被跳过，不能再进名单");
+    }
+
+    /// 判据 5（负向对照，本单最容易做错的一格）：**目录还在、内容是坏的 ⇒ 仍要 Err**。
+    ///
+    /// 「复核目录还在不在」这条兜底，绝不能顺手把「设定坏了」也吞成「这人不在」。
+    #[test]
+    fn bad_toml_in_live_dir_still_errors() {
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("broken");
+        std::fs::create_dir_all(&home).expect("mkdir");
+        // 夹具自检：先确认目录真的在 —— 否则测的就不是「真错」而是「消失」
+        assert!(std::fs::metadata(&home).is_ok(), "夹具：目录必须在");
+        std::fs::write(
+            home.join("legion.toml"),
+            b"nickname = [this is not toml".as_slice(),
+        )
+        .expect("写坏 toml");
+
+        let err = s
+            .list()
+            .expect_err("坏 toml 必须报错，不许被当成「这人不在」");
+        assert!(
+            matches!(err, ProfileError::BadConfig { .. }),
+            "必须是 BadConfig，得到 {err:?}"
+        );
+    }
+
+    /// `read_meta` 的 `NotFound` 是「没有这个文件」，**不是「坏了」**（#1200 的 TOCTOU 那一半）。
+    ///
+    /// 跟 `bad_toml_in_live_dir_still_errors` 成对：缺文件 ⇒ `None`，坏文件 ⇒ `Err`。
+    #[test]
+    fn read_meta_missing_file_is_unset_not_error() {
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("legacy");
+        std::fs::create_dir_all(&home).expect("mkdir");
+        assert!(
+            s.read_meta(&home)
+                .expect("缺 legion.toml 不是错误")
+                .is_none(),
+            "没有 legion.toml = 老 profile"
+        );
+    }
+
+    /// `gone()` 的分辨力：同一个函数对「还在」和「不在了」必须给两个答案，
+    /// 而且**同一个路径删前删后要翻转** —— 这才能排除恒真 / 恒假。
+    ///
+    /// ⚠️ 这条只测 `gone()` 本身，**证不了** Windows 那个「文件已删、目录还在」的
+    /// 中间态被正确接线 —— 那个只能真跑（`probe-1200` 的 `sweep` 模式）。
+    #[test]
+    fn gone_tells_missing_from_live() {
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("live");
+        std::fs::create_dir_all(&home).expect("mkdir");
+        let toml = home.join("legion.toml");
+        std::fs::write(&toml, "nickname = \"x\"\n").expect("写");
+
+        assert!(!s.gone(&home), "房间在 ⇒ 必须说「在」");
+        assert!(!s.gone(&toml), "toml 在 ⇒ 必须说「在」");
+        assert!(s.gone(&home.join("nope.toml")), "不存在 ⇒ 必须说「不在」");
+
+        // 删掉 toml，**同一个路径**立刻翻转 —— 排除「恒 true」
+        std::fs::remove_file(&toml).expect("删");
+        assert!(s.gone(&toml), "删掉后 ⇒ 必须说「不在」");
     }
 }

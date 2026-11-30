@@ -1786,7 +1786,25 @@ export const mockHandlers: MockHandlers = {
 
   mcpAuthStatus: async ({ id }) => {
     await maybeDelay();
-    return mockAuth.get(id) ?? { state: "idle" };
+    const s = mockAuth.get(id) ?? { state: "idle" };
+    /*
+     * ⭐ **倒计时必须真的在减**（#1237 ⑤）。
+     *
+     * 以前这里直接返回存进去的快照，于是那个 300 在界面上永远不变 ——
+     * 看的人（包括我自己）会以为「剩余时间在减」这一格验过了，其实没验。
+     *
+     * 起点不在（例如直接从 `?auth=pending` 进场景、没调过 `begin`）时，
+     * 第一次读就是起点 —— 总比一直 300 诚实。
+     */
+    if (s.state === "pending") {
+      let since = mockPendingSince.get(id);
+      if (since === undefined) {
+        since = Date.now();
+        mockPendingSince.set(id, since);
+      }
+      return { ...s, expiresInSecs: pendingSecsLeft(since, Date.now()) };
+    }
+    return s;
   },
 
   mcpBeginAuth: async ({ id }) => {
@@ -1800,12 +1818,16 @@ export const mockHandlers: MockHandlers = {
     if (cur && (cur.state === "starting" || cur.state === "pending")) return cur;
     const next = mockAuthScenarioState();
     mockAuth.set(id, next);
+    // ⭐ 记下起点 —— 之后每次 `mcpAuthStatus` 都现算剩余秒数（#1237 ⑤）
+    if (next.state === "pending") mockPendingSince.set(id, Date.now());
     return next;
   },
 
   mcpDisconnectAuth: async ({ id }) => {
     await maybeDelay();
     const removed = mockAuth.delete(id);
+    // 起点也一起清掉 —— 否则下次授权会从上次的旧起点算（一上来就只剩几十秒）
+    mockPendingSince.delete(id);
     /*
      * 快通道里让撤销结果可演：`?revoke=ok|none|fail`。
      *
@@ -2058,6 +2080,45 @@ const MOCK_FETCHED_EMPTY: McpCapability = {
 
 /** mock 的票表 —— 只活在内存（刷新页面就没了，夹具该有的样子） */
 const mockAuth = new Map<string, McpAuthState>();
+
+/**
+ * ⭐ 快通道里「授权在飞」的**起始时刻**（#1237 ⑤）。
+ *
+ * # 为什么需要它
+ *
+ * 以前 `mockAuthScenarioState()` 里那个 `expiresInSecs: 300` 是**写死的常量**：
+ * 快通道里轮询十次都是 300，「剩余时间在减」这件事**一律看不出来**。
+ * 不影响生产代码，但会让人（包括我自己）以为「倒计时这一格验过了」。
+ *
+ * 真实现里它是**读的时候现算**的（`contract.ts:643`："`expiresInSecs` 是**读的时候现算**的"）——
+ * 这里跟着同一个口径，不另发明一套。
+ *
+ * ⚠️ 按 `server id` 分开记：两个 server 同时等回调时，起点不一样。
+ */
+const mockPendingSince = new Map<string, number>();
+
+/**
+ * 真实现里等回调的预算是 300 秒（`oauth::flow::CALLBACK_TIMEOUT`）。
+ *
+ * ⚠️ mock 跟着它，不自己编一个数 —— 快通道存在的理由就是“界面上的值跟真的一样”。
+ */
+const MOCK_PENDING_TTL_SECS = 300;
+
+/**
+ * 从起点算到今天还剩几秒 —— **纯函数**，好测（`mock-adapter.auth.test.ts`）。
+ *
+ * 两件容易写错的事：
+ * - 结果**不能为负**（过了 300 秒界面该显「还 0 秒」，不是「还 -12 秒」）；
+ * - 用 `Math.floor` 而不是 `round` —— 跟真实现同一个口径（剩余时间只该变小）。
+ */
+export function pendingSecsLeft(
+  sinceMs: number,
+  nowMs: number,
+  ttlSecs: number = MOCK_PENDING_TTL_SECS,
+): number {
+  const elapsed = Math.floor((nowMs - sinceMs) / 1000);
+  return Math.max(0, ttlSecs - elapsed);
+}
 
 /** 那个不会真的打开的授权地址（形状是真的：RFC 6749 §4.1.1 的授权端点） */
 const MOCK_AUTH_URL =

@@ -66,7 +66,7 @@ fn deliver(db: &Db, message_id: &str, addr: &str, pack_id: Option<&str>) {
     let item = db
         .with(|c| {
             Ok(c.query_row(
-                "SELECT thread_id, subject, from_addr, created_at
+                "SELECT thread_id, subject, from_addr, created_at, channel
                    FROM mail_message WHERE id = ?1",
                 rusqlite::params![message_id],
                 |r| {
@@ -86,6 +86,9 @@ fn deliver(db: &Db, message_id: &str, addr: &str, pack_id: Option<&str>) {
                         thread_id: r.get(0)?,
                         addr: to.clone(),
                         subject: r.get(1)?,
+                        // ⚠️ 也从库里读，不在 helper 里编造 —— 它就是「这封信从哪来」
+                        //    的事实；手填一个「地址推出来的值」会把 #1241 那类错盖住。
+                        channel: r.get(4)?,
                         from,
                         from_trust,
                         created_at: r.get(3)?,
@@ -556,6 +559,43 @@ fn pending_lists_only_queued_for_that_address() {
 
     let p = pending(&db, &a("cet@legion.local"), 50).unwrap();
     assert!(p.is_empty(), "已经投出去的信还排在队列里 —— 泵会重复投");
+}
+
+/// ⭐⭐ **泵看到的通道名 = 库里那一列**，不是从 `from_addr` 推的（#1241）
+///
+/// 真机：微信来信的 `from_addr` 是 `o9cq…@im.wechat`，后缀不是 `.local`
+/// ⇒ `Address::parse` 推成 `email`；而 `channel` 列是 weixin adapter 写的 `"weixin"`。
+/// 两个值在这封信上是**不同的** —— 要是相等，这条测试就验不到东西。
+#[test]
+fn pending_reads_channel_from_the_column_not_from_address_suffix() {
+    let db = fresh();
+    let wx_from = "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat";
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::WEIXIN.to_string()),
+        a(wx_from),
+        "怎么样啦？",
+    );
+    m.recipients = vec![NewRecipient::to(a("ade@legion.local"))];
+    m.body_text = Some("正文".to_string());
+    let out = post(&db, m).unwrap();
+
+    let p = pending(&db, &a("ade@legion.local"), 50).unwrap();
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].message_id, out.message_id);
+
+    // 前提：同一个地址上，两种读法真的不一样
+    assert_eq!(
+        p[0].from.channel().as_str(),
+        "email",
+        "前提变了：后缀推断已经能认出 im.wechat ⇒ 这条测试不再证明任何东西"
+    );
+
+    // 判据：泵视野里的通道名是库里那一列
+    assert_eq!(
+        p[0].channel,
+        Channel::WEIXIN,
+        "泵看到的通道名得是库里那一列（weixin），不是地址推出来的 email"
+    );
 }
 
 // ═══════════════════ 正文三态 / 附件 ═══════════════════

@@ -34,6 +34,8 @@ const CSS_FIXTURE = join(ROOT, "src", "__gate-negative-fixture.css");
 const GATE = join(ROOT, "scripts", "check-tokens.mjs");
 const ICONS_GATE = join(ROOT, "scripts", "check-icons.mjs");
 const TAILWIND_GATE = join(ROOT, "scripts", "check-tailwind-classes.mjs");
+const COLORS_GATE = join(ROOT, "scripts", "check-tailwind-colors.mjs");
+const COLORS_FIXTURE = join(ROOT, "src", "__gate-colors-fixture.svelte");
 
 /**
  * 跑一次闸门，返回 { code, out }
@@ -1001,6 +1003,79 @@ function runFakeTailwindGate(dir) {
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+// T12–T13：`check-tailwind-colors.mjs`（#451 第 ③ 类）
+//
+// 背景：#733 —— `bg-accent-soft ring-accent-line` 两个类，而 `--color-accent-soft`
+// 从没注册 ⇒ **一条 CSS 都没生成**，色块透明、无描边，藏了很久。
+//
+// ⚠️ **走真 ROOT，不建假 root**（与 T1–T11 不同）。这条闸门真的需要
+//    `node_modules/tailwindcss` 去 compile，假 root 里没法搭一个能编译的
+//    Tailwind 环境。代价是要往 `src/` 放 fixture —— 所以必须在 finally 里删。
+//
+// ⚠️ **不断言整仓 exit code**（见上面那条注释）：本仓现在 0 处死类，但明天
+//    可能就有；断言 `code === 1` 会让这两条 T 随着无关改动全挂。
+//    这里只问两件事：「这个死类名有没有出现在输出里」/「注释里的有没有」。
+// ══════════════════════════════════════════
+
+function runColorsGate() {
+  const r = spawnSync(process.execPath, [COLORS_GATE], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env },
+  });
+  return { code: r.status ?? 1, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+/** 一个保证没注册的色名 —— 带 fixture 前缀，不可能与仓内真色名撞车 */
+const DEAD_COLOR = "bg-gate-negative-fixture-missing";
+
+/** T12：真死类写在 class 属性里 ⇒ 必须被点名（证明判据不是死代码） */
+{
+  writeFileSync(COLORS_FIXTURE, `<div class="${DEAD_COLOR}"></div>\n`, "utf8");
+  try {
+    const r = runColorsGate();
+    expect(
+      "T12 未注册色名 ⇒ 输出点名到它（判据能红）",
+      r.out.includes(DEAD_COLOR),
+      `exit=${r.code}\n${r.out.slice(-900)}`
+    );
+    expect("T12b 未注册色名 ⇒ 退码 1", r.code === 1, `exit=${r.code}`);
+  } finally {
+    if (existsSync(COLORS_FIXTURE)) unlinkSync(COLORS_FIXTURE);
+  }
+}
+
+/**
+ * T13：同一个死类只写在注释里 ⇒ **不能**被点名（那些注释是知识，不是用法）
+ *
+ * 这条锁的是「剥注释」那个边界。删掉剥注释逻辑，T13 立刻红。
+ */
+{
+  writeFileSync(
+    COLORS_FIXTURE,
+    `<script lang="ts">
+  // ${DEAD_COLOR} —— 这一行是 JS 行注释
+  /* ${DEAD_COLOR} —— 这一行是块注释 */
+  const ok = "bg-primary";
+</script>
+<!-- ${DEAD_COLOR} —— 这一行是 HTML 注释 -->
+<div class={ok}></div>
+`,
+    "utf8"
+  );
+  try {
+    const r = runColorsGate();
+    expect(
+      "T13 只在注释里出现 ⇒ **不**被点名（剥注释边界）",
+      !r.out.includes(DEAD_COLOR),
+      `exit=${r.code}\n${r.out.slice(-900)}`
+    );
+  } finally {
+    if (existsSync(COLORS_FIXTURE)) unlinkSync(COLORS_FIXTURE);
   }
 }
 

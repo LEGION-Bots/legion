@@ -1,0 +1,14 @@
+[package]
+name = "panic-profile-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# ⚠️ **故意不写自己的 `[profile.*]`** —— 它必须是 workspace 根那个
+#    `[profile.release]` 的消费者，否则这把尺子测的是自己、不是产品。
+#    ⇒ 所以才把它放进 workspace members（见根 Cargo.toml 的注释）。
+
+# ⚠️ **零依赖是纪律，不是巧合**：这个探针要能在任何环境跑起来
+#    （CI 上没有网络也得出结论），而且它验的是标准库的 unwind 机制，
+#    多引一个 crate 就多一层「可能是别人在兜底」的嫌疑。
+[dependencies]

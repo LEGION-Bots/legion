@@ -412,6 +412,26 @@ jobs:
         env:
           SKIP_SLOW_CONTRACT: "1"
 
+      # ⭐ 构建配置闸门（#1245）—— **`[profile.release]` 必须是 `panic = "unwind"`**。
+      #
+      # ⚠️ 为什么 `cargo test --workspace` 守不住它：那一步跑的是 **dev profile**，
+      #    默认就是 unwind ⇒ 那 6 处 `catch_unwind` 的测试**在 abort 配置下照样绿**。
+      #    这是个假绿：绿得毫无意义（测的一直是另一个 profile）。
+      #
+      # ⚠️ 为什么不能写成 `grep -q 'panic = "abort"' Cargo.toml`：那验的是**声明**
+      #    不是**行为**，而且 `Cargo.toml` 里**现在就有** `abort` 这三个字
+      #    （在解释为什么不用它）—— 这条 grep 会当场误报。
+      #
+      # ✅ 所以跑真探针：
+      #    · `abort` ⇒ **编不过**（探针里的 `compile_error!`）
+      #    · `unwind` ⇒ 真 panic 一次，证明 `catch_unwind` 真的接得住
+      #    探针是零依赖的，release 编译几秒。
+      #
+      # ⚠️ **只加在 Linux 一份就够**：被验的是 workspace 根那个 `[profile.release]`，
+      #    全平台同一份文件。多平台各跑一遍只多了三份重复读数，不多一分分辨力。
+      - name: 构建配置闸门（panic = unwind，#1245）
+        run: cargo run --release -p panic-profile-probe
+
       # ⭐ clippy —— 2026-10-25 加（issue #36 修完后才敢加）。
       #
       # ⚠️ **为什么以前没加**：`cargo clippy --all-targets -D warnings` 在 main 上

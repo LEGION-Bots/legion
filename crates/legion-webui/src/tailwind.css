@@ -198,7 +198,24 @@
   --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
   --border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 10%));
   --input: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 15%));
-  --ring: light-dark(oklch(0.708 0 0), oklch(0.556 0 0));
+  /* ⚠️ 浅色支别看齐 shadcn 上游的 0.708 —— 那是 #a1a1a1，对白底 **2.59:1**，
+     低于 WCAG 1.4.11 的 3.0:1（焦点指示器属「非文本对比度」）。
+
+     0.65 = **#8f8f8f / 3.23:1**，留 0.23 余量；不建议压到刚好 3.00 的 0.669
+     （#959595），舍入或轻微提亮就会掉线下。深色支 0.556 实测 4.18:1，已达标，不动。
+
+     ## 已知残留（不在本行能解的范围）
+
+     `lib/components/ui/` 里 13 处 `focus-visible:ring-ring/50` 是**半透明**的，
+     环色与底各占一半 ⇒ 本行无论怎么调都到不了 3:1（0.65 下实测算得 1.69:1）。
+     要让那档达标得把 token 压到 oklch L≈0.288（#2b2b2b，近黑），那不叫焦点灰了。
+     那是 vendored shadcn，要动得先立「有意的分叉」规矩，另开单。
+
+     ## 为什么两处都要改
+
+     改动前本行的 light 支 与下面 `:root[data-theme="light"]` 各有一份 0.708，
+     只改一处会让「跟随系统」和「手动选浅色」分叉 —— 同一个 token 两个值。 */
+  --ring: light-dark(oklch(0.65 0 0), oklch(0.556 0 0));
   --chart-1: light-dark(oklch(0.646 0.222 41.116), oklch(0.488 0.243 264.376));
   --chart-2: light-dark(oklch(0.6 0.118 184.704), oklch(0.696 0.17 162.48));
   --chart-3: light-dark(oklch(0.398 0.07 227.392), oklch(0.769 0.188 70.08));
@@ -213,7 +230,11 @@
   --sidebar-accent: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
   --sidebar-accent-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --sidebar-border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 10%));
-  --sidebar-ring: light-dark(oklch(0.708 0 0), oklch(0.439 0 0));
+  /* ⚠️ 跟 `--ring` 同值 —— 侧栏焦点环没有理由比主区更淡。
+     旧值浅 0.708 / 深 0.439 在侧栏底（0.985 / 0.205）上分别只有
+     **2.48:1** 与 **2.30:1**，两边都不达 3:1（`--ring` 深色支是合格的，
+     侧栏不是）。对齐后浅 3.10:1、深 3.79:1。 */
+  --sidebar-ring: light-dark(oklch(0.65 0 0), oklch(0.556 0 0));
 }
 
 /* ⚠️ shadcn 用 `.dark` 类覆盖整份变量表 —— 跟我们的 `[data-theme="dark"]` 对齐，
@@ -249,7 +270,7 @@
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.439 0 0);
+  --sidebar-ring: oklch(0.556 0 0);
 }
 
 /* ⚠️ 手动选「浅色」时强制亮 —— 不能靠 `light-dark()` 跟随系统 */
@@ -269,7 +290,9 @@
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  /* 与 `:root` 的 light-dark() 浅色支保持同值 —— 不许单边改。
+     0.65 = 3.23:1，理由见那处注释。 */
+  --ring: oklch(0.65 0 0);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -281,7 +304,7 @@
   --sidebar-accent: oklch(0.97 0 0);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar-ring: oklch(0.65 0 0);
 }
 
 @theme inline {

@@ -15,6 +15,24 @@
 //! agent 只需要认**一种**形态 —— 这才是「原语复用」的真实含义：
 //! 复用的不是代码，是**心智模型**。
 //!
+//! ## ⚠️ 上面那张表里，微信那一行是**旧格式**，不是真机形态
+//!
+//! 2026-11-29 实测：iLink 给的 `from_user_id` 是
+//! `o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat` —— 它**不以 `.local` 结尾**，
+//! 下面那条规则会把它判成 [`Scope::Public`] + [`Channel::Email`]。
+//!
+//! ⇒ 本模块的 `channel` 是**后缀推断**，不是「这封信从哪来」。真相在别处，
+//!   而它们不是同一个量：
+//!
+//! | 问题 | 答案在哪 | 性质 |
+//! |---|---|---|
+//! | 这封信**从哪来**（历史） | 库里 `mail_message.channel` 列 | 入站 adapter 写的**事实** |
+//! | 回信**该走哪条路**（当下） | [`crate::outbound::channel_for_domain`] | adapter 起成功后登记 |
+//! | 这串字的**形状**归哪类 | 本模块的 `channel` | 语法推断，只在 `.local` 准 |
+//!
+//! 渲染摘要必须读第一行；出站闸必须读第二行。拿它们任何一个替本模块的
+//! `channel` 或者反过来，都是静默分叉（#1241 / #1206）。
+//!
 //! ## 判定规则：`domain` 的后缀决定一切
 //!
 //! | `domain` 形态 | scope | channel | 谁投递 |
@@ -211,6 +229,20 @@ impl Address {
     }
 
     /// 该由哪个通道投递
+    ///
+    /// ⚠️ **这是后缀推断，不是投递真相。** `.local` 那半边准（`legion.local` 就是
+    /// legion 那条边），公网那半边只能猜成 [`Channel::Email`] —— 而微信真机地址
+    /// `o9cq…@im.wechat` 正是公网形状。
+    ///
+    /// | 你要回答的 | 用哪个 |
+    /// |---|---|
+    /// | 这封信从哪来 | 库里 `mail_message.channel` 列（见 `read::PendingItem::channel`）|
+    /// | 回信该走哪条路 | [`crate::outbound::channel_for_domain`] |
+    /// | 这串字的形状归哪类 | **本方法** |
+    ///
+    /// ⚠️ 一个例外是真的：`is_legion()` —— 它问「是不是 agent ↔ agent 那条边」，
+    /// 而那条边的定义域就是 `@legion.local`，后缀推断在这里是**精确的**。
+    /// 所以 `render::Ask::of` 用它是对的，别跟着改成读列。
     pub fn channel(&self) -> &Channel {
         &self.channel
     }

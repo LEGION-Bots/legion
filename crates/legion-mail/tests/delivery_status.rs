@@ -74,7 +74,7 @@ fn pack_for(db: &Db, message_id: &str, addr: &str) -> DeliveryPack {
     let item = db
         .with(|c| {
             Ok(c.query_row(
-                "SELECT thread_id, subject, from_addr, created_at
+                "SELECT thread_id, subject, from_addr, created_at, channel
                    FROM mail_message WHERE id = ?1",
                 rusqlite::params![message_id],
                 |r| {
@@ -92,6 +92,8 @@ fn pack_for(db: &Db, message_id: &str, addr: &str) -> DeliveryPack {
                         thread_id: r.get(0)?,
                         addr: to.clone(),
                         subject: r.get(1)?,
+                        // ⚠️ 从库里读，不拿地址推 —— 两者在 `@im.wechat` 上不一样（#1241）
+                        channel: r.get(4)?,
                         from,
                         from_trust,
                         created_at: r.get(3)?,
