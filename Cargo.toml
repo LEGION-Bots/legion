@@ -25,6 +25,15 @@ members = [
     #
     #   依赖方向：weixin → mail，跟 ides → mail 同向。邮局不认识它。
     "crates/legion-mail-weixin",
+
+    # panic-profile-probe = **构建配置的闸门**（#1245），不是产品代码。
+    #
+    # ⚠️ 它**必须在 workspace 里**：探针自己的 `Cargo.toml` 故意不写
+    #    `[profile.*]`，验的就是根那个 `[profile.release]`。一旦它变成独立
+    #    包（或被排除出 workspace），尺子就变成「测自己」了 —— 那比没有探针更糟。
+    #
+    # 零依赖、不带任何 feature，`cargo run --release -p panic-profile-probe` 单跑。
+    "crates/panic-profile-probe",
 ]
 
 [workspace.package]
@@ -49,7 +58,38 @@ async-openai = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-bi
 [profile.release]
 lto = "thin"
 strip = true
-panic = "abort"
+# ⚠️ **必须是 unwind，不能是 abort**（#1245）。
+#
+# 判据是实测（2026-11-30，零依赖探针，`-O` + 这里同一个 profile）。
+# **「无 `catch_unwind`」要分三种，退出码不一样**：
+#
+# | 情形 | 结果 |
+# |---|---|
+# | `abort` + `catch_unwind` | **exit=134** —— 接不住，`catch_unwind` 是死代码 |
+# | `unwind` + 有 `catch_unwind` | **exit=0** —— panic 停在边界内侧，进程存活 |
+# | `unwind` + 主线程无 `catch_unwind` | exit=101 —— 进程退出（**不是** 134）|
+# | `unwind` + panic 穿 `extern "C"` | exit=134 —— non-unwinding panic，abort |
+# | `unwind` + 子线程无 `catch_unwind` | **exit=0** —— 那个线程死掉，进程活着 |
+#
+# 那个「接不住」是**产品缺陷**，不是洁癖：`domain::account` 的 5 处和
+# `legion-ides/src/browser_tool.rs` 的 `Drop` 都包了 `catch_unwind`，注释里
+# 白纸黑字写着「接住 panic —— 数据源是外部实现（ides 那边的网络代码），
+# 它 panic 不该把整个 IPC 线程带崩」。写成 abort，那些注释一行都跑不到，
+# 外部 SDK 在 `fetch()` 里 panic 一次 ⇒ 整个 legion 进程消失。
+#
+# ⚠️ **改这个解决不了全部**：只救**已经包了 `catch_unwind`** 的路径。
+#    `legion-mail/src/render.rs` 里那条（`render_pack`，经 `mark_then_deliver`
+#    跑在 `legion-core` 的 `legion-proc-notify` 轮询线程上）没有任何
+#    `catch_unwind`；改成 unwind 之后它**不再 abort 整个进程**，而是**那条
+#    轮询线程死掉、进程活着**（实测：spawn 的线程里 panic，主线程拿到
+#    `join` 的 `Err`、进程 exit=0）—— 而且死的是线程本身：之后**所有**
+#    后台任务的「跑完了」通知都不再发出（`SWEEPER_STARTED` 仍是 true，
+#    永不重启）。那反而更难发现。那条靠的是编译期穷尽（`match` 不写 `_`），
+#    别指望 profile。给那条线程加守护是另一件事，不在 #1245 里。
+#
+# 代价：`legion-webui` 二进制从 22,039,136 涨到 25,940,184 字节
+#    （+17.70%），gzip +15.99%（macOS x86_64、`--release`，见 #1245）。
+panic = "unwind"
 codegen-units = 1
 
 # ─────────────────────────── 发版（cargo-release）───────────────────────────

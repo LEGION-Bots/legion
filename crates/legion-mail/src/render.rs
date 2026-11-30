@@ -88,17 +88,33 @@ impl Ask {
 ///
 /// # 为什么也不是把 `debug_assert!` 换成真 `assert!`
 ///
-/// `Cargo.toml` 的 `[profile.release]` 写着 `panic = "abort"`；而
-/// `render_pack` 唯一的生产调用点在泵线程的投递闭包里
-/// （`legion-ides/src/host.rs` 的 `mark_then_deliver(.., || runtime.submit(
-/// Input::system(legion_mail::render::render_pack(pack))))`，线程起于
-/// `mail_pump.rs` 的 `std::thread::Builder::spawn`），这条链上**没有**
-/// `catch_unwind`。所以断言失败 = **整个 legion 进程 abort**，不是这一批
-/// 渲染失败：那批信还在 `queued`，重启再捡再 abort —— 用户每次开 legion
-/// 都崩在收信。
+/// `render_pack` 唯一的生产调用点在通知线程的投递闭包里
+/// （`legion-ides/src/host.rs:2548` 的 `mark_then_deliver(.., || runtime.submit(
+/// Input::system(legion_mail::render::render_pack(pack))))`）；那个闭包由
+/// `HostProcessNotifier::finished()` 调，而它跑在
+/// `legion-core/src/processes/notify.rs:186` 起的那条 **`legion-proc-notify`
+/// 轮询线程**上（`std::thread::Builder::spawn`）。这条链上**没有**任何
+/// `catch_unwind`（实测：`legion-mail` 全 crate 调用 **0 处**，`render.rs` 里
+/// `catch_unwind` 只出现在本段文字里）。
 ///
-/// `catch_unwind` 也救不了：`panic = "abort"` 下它不 unwind。
-/// 所以「包一层再 assert」不是退路。
+/// ⚠️ **#1245 把 `[profile.release]` 从 `abort` 改成了 `unwind`，这段的
+/// 后果跟着变了** —— 结论不变，理由是新的：
+///
+/// | profile | 断言失败之后 |
+/// |---|---|
+/// | `abort`（#1245 之前）| **整个 legion 进程 abort** —— 那批信还在 `queued`，重启再捡再 abort，用户每次开 legion 都崩在收信 |
+/// | `unwind`（现在是这个）| **`legion-proc-notify` 线程死掉，进程活着**（实测：spawn 的线程里 panic，进程 exit=0）|
+///
+/// 第二行**比第一行更难发现**，而且后果比「信不再投递」更宽：
+/// 死的是**那个轮询线程本身**，它死了就没人再 `tick()` —— 于是**之后所有
+/// 后台任务（bash 等）的「跑完了」通知都不再发出**，不只是信。
+/// 而 `SWEEPER_STARTED` 还是 `true`（只在 spawn 失败时重置），所以它
+/// **永远不会重启**。界面上完全看不出，只有 crash 日志里那一条 panic。
+///
+/// `catch_unwind` 现在**能**救（unwind 下它真的 unwind 了）—— 所以
+/// 「包一层再 assert」**技术上已是退路**，但那是把「崩」换成「静默残废」，
+/// 换的是失败形态、没消除失败。⇒ 真正的守护仍是下面那条编译期穷尽。
+/// 要不要给那条通知线程加守护，是另一件事（不在 #1245 里）。
 ///
 /// # 真正的守护是编译期穷尽
 ///
