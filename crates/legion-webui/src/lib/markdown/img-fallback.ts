@@ -16,8 +16,9 @@
  *    这样它跟文件卡片可以用同一套视觉语言。
  */
 
-import { attachmentCard } from "$lib/editor/attachment";
+import { attachmentCard, type AttachmentAttrs } from "$lib/editor/attachment";
 import { EXT_COLOR, extOf } from "$lib/editor/attachment-meta";
+import { shortenPath } from "$lib/markdown/path-label";
 
 function baseName(path: string): string {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -117,7 +118,17 @@ export function createBrokenChip(
  *
  * @returns 换成卡片的个数（给测试/断言用）
  */
-export function attachFileCards(root: HTMLElement, interactive = false): number {
+export function attachFileCards(
+  root: HTMLElement,
+  interactive = false,
+  /**
+   * 右键菜单（#1285）。不传 = 不挂（输入框 / 文档阅读面）。
+   *
+   * ⚠️ 它是 `attachmentCard()` 的一个参数，**不是第二条 mount 路径** ——
+   * 卡片还是同一个 `mountedCards` 登记表、同一个 `attachmentCard()` 工厂。
+   */
+  menu?: AttachmentAttrs["menu"],
+): number {
   /**
    * 登记表：**mount 的宿主元素 → 卸载函数**。
    *
@@ -133,12 +144,46 @@ export function attachFileCards(root: HTMLElement, interactive = false): number 
     const name = el.dataset.fileCard || "";
     const href = el.dataset.href || "";
     if (!href && !name) continue;
-    const card = attachmentCard({ name, href, size: "", interactive });
-    el.replaceWith(card.el);
-    mountedCards.set(card.el, card.destroy);
+    /**
+     * ⭐ `![]()` 的卡也要显示路径（#1285）—— 跟 `[]()` 那条**同一个形状**。
+     *
+     * 判据是「文件一律渲染成卡片、caption 显示路径」：同一个文件用
+     * `![](…)` 写只有 `PDF`、用 `[](…)` 写却有 `PDF · …/probe/报告.pdf`，
+     * 那是同一个东西两种长相（真机截图里一眼就看见了）。
+     *
+     * ⚠️ `![]()` 这条路**不查存在性**（历史上就是“写了就出卡”）——
+     * 跟 `[]()` 那边不同，后者拿不到确认就不出卡。这个差异是故意的：
+     * 改它等于把已有的嵌入行为换行为，不在这张单的范围内。
+     */
+    replaceWithCard(el, {
+      name,
+      href,
+      size: "",
+      interactive,
+      menu,
+      caption: href ? shortenPath(href) : "",
+    });
     n++;
   }
   return n;
+}
+
+/**
+ * 把 `el` 换成一张卡片，并登记进 `mountedCards` —— **唯一的 mount 路径**。
+ *
+ * 两处调用：`attachFileCards`（`![]()` 占位）和 `attachPathCards`
+ * （`[]()` 本地文件链接，见 `path-cards.ts`）。
+ *
+ * ⚠️ 别在别处直接 `attachmentCard()` + `mount()` 而不登记 ——
+ * 不登记就没任何东西会在 `{@html}` 冲掉子树后卸它（#558 实测每帧涨 3 个）。
+ *
+ * ⚠️ 也不要把 `mountedCards` 开成公开的 Map 让别人自己塞 ——
+ * “怎么登记”也该只有一处。
+ */
+export function replaceWithCard(el: HTMLElement, attrs: AttachmentAttrs): void {
+  const card = attachmentCard(attrs);
+  el.replaceWith(card.el);
+  mountedCards.set(card.el, card.destroy);
 }
 
 /** 全局登记表（见 `attachFileCards` 的注释） */

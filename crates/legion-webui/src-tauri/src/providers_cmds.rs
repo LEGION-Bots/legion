@@ -956,6 +956,16 @@ mod tests {
     const SRC_MODEL: &str = include_str!("model_cmds.rs");
     /// ⚠️ `main.rs` 只为了扫一条装配（#902 的手工模型清单）—— 它是唯一
     /// 把 `ProviderEntry` 变成 `ProviderSource` 的生产路径。
+    ///
+    /// ⚠️⚠️ **`main.rs` 里所有 `#[cfg(test)]` 必须排在生产代码之后**（#1287 踩过）。
+    ///
+    /// `prod_src` 是在**第一个** `#[cfg(test)]` 处截断的。往 main.rs 中间随手
+    /// 插一个内联测试模块，`resolve_provider_sources` 就被当成“测试代码”切掉，
+    /// 本文件的闸门随即报「生产代码里找不到 `fn resolve_provider_sources`」——
+    /// 那句话听起来像是函数被改名了，真相却是一个跟它毫无关系的测试模块。
+    ///
+    /// 判据：要么把测试模块放到文件末尾，要么把 `prod_src` 改成能剥掉测试模块
+    /// 的解析器（后者动静太大，没做）。
     const SRC_MAIN: &str = include_str!("main.rs");
 
     /// 某份源码的生产代码那一段（`#[cfg(test)]` 之前，已剥注释）。

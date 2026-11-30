@@ -964,6 +964,46 @@ async fn reveal_in_folder(path: String) -> Result<(), String> {
     tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| e.to_string())
 }
 
+/// ⭐ **批量**判「这些本地路径现在还在不在」（气泡里的文件卡据此决定出不出卡片）。
+///
+/// ## 为什么是批量，不是逐个
+///
+/// agent 一条回复常一次交付好几个文件。逐个查 ⇒ N 次 IPC，而这条查询发生在
+/// **每条消息挂载后**（`attachPathCards`），流式期间还会重扫。一条 10 个路径的
+/// 消息就是 10 次往返 —— 卡片会陆续「跳」出来，看得见的抖动。
+///
+/// ## ⚠️ 返回三态，不是 `bool`
+///
+/// | 值 | 含义 | 调用方该做什么 |
+/// |---|---|---|
+/// | `Some(true)` | 在 | 出卡片 |
+/// | `Some(false)` | **确定**不在（`NotFound`） | 留成普通链接，点击会明确报「不存在」 |
+/// | `None` | **不知道**（权限不足 / 路径过长 / 符号链接环…） | 留成普通链接 |
+///
+/// 为什么 `None` 必须存在：把「读不了」硬写成 `false`，就是拿一个**假的否定结论**
+/// 去驱动 UI —— 文件明明在，用户看到的却是一条普通链接。
+/// 判据同 `account.rs` 那条纪律：**不许用 0 冒充不知道**。
+///
+/// ⚠️ `metadata` 会**跟随符号链接** ⇒ 断链报 `NotFound`，归 `Some(false)`
+/// （「那儿没有一个能用的文件」对调用方就是不在，这不算把不知道写成否）。
+#[tauri::command]
+async fn paths_exist(paths: Vec<String>) -> Vec<Option<bool>> {
+    paths.iter().map(|p| probe_one_path(p)).collect()
+}
+
+/// 单个路径的三态探测 —— **拆出来是为了能测**（`paths_exist` 是 async，
+/// 测它就得起一个 tokio runtime；而它里面一个 `await` 都没有）。
+fn probe_one_path(path: &str) -> Option<bool> {
+    use std::io::ErrorKind;
+
+    match std::fs::metadata(path) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
+        // 权限不足 / 路径过长 / 符号链接环…… 一律“不知道”，**不冒充不在**
+        Err(_) => None,
+    }
+}
+
 /// ⭐ **把一份已存在的文件另存一份**（lightbox 的「下载」；右栏工具栏的「另存为」）。
 ///
 /// 弹系统保存对话框（默认文件名 = `file_name`），用户确认后复制过去。
@@ -3257,6 +3297,8 @@ fn main() {
             open_external,
             open_with_default,
             reveal_in_folder,
+            // 气泡文件卡：批量判存在（#1285）
+            paths_exist,
             save_file_as,
             save_bytes_as,
             show_mode,
@@ -4717,4 +4759,45 @@ mod mcp_lock_gate {
             all.join("\n")
         );
     }
+}
+
+#[cfg(test)]
+mod paths_exist_tests {
+    use super::probe_one_path;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("legion-paths-exist-{}-{name}", std::process::id()));
+        p
+    }
+
+    /// 三态里两个**明确**的情形（`None` 那一支靠不住，见下面的注释）
+    #[test]
+    fn 存在是真_不存在是假_不是同一个值() {
+        let f = tmp("a.txt");
+        std::fs::write(&f, b"x").expect("写临时文件");
+        let missing = tmp("never-created.txt");
+        let _ = std::fs::remove_file(&missing);
+
+        let got = probe_one_path(f.to_str().expect("utf8 路径"));
+        let gone = probe_one_path(missing.to_str().expect("utf8 路径"));
+        let _ = std::fs::remove_file(&f);
+
+        assert_eq!(got, Some(true));
+        assert_eq!(gone, Some(false));
+        // 自检：两个值必须真的不同，否则上面两条断言可以同时成立于「恒返回同一值」
+        assert_ne!(got, gone);
+    }
+
+    /// 目录也算「在」—— 卡片不只能指向文件（`revealInFolder` 对目录也能用）
+    #[test]
+    fn 目录也算存在() {
+        let d = std::env::temp_dir();
+        assert_eq!(probe_one_path(d.to_str().expect("utf8 路径")), Some(true));
+    }
+
+    // ⚠️ `None`（不知道）这一支**没有测**：权限不足 / 路径过长的错误 kind
+    // 在 Windows 和 Linux 上不同（EACCES vs ERROR_PATH_NOT_FOUND…），
+    // 写死任一个都是平台相关假红。要验它只能靠真机上拿一个确实读不了的路径，
+    // 而这轮没做 —— 不写成“验过了”。
 }

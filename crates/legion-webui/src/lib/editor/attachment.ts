@@ -55,6 +55,35 @@ export type AttachmentAttrs = {
    * 那比「看不出能点」更糟：一个不报错的谎。
    */
   interactive?: boolean;
+  /**
+   * 副标题里那行**路径**（#1285）。不传 = 老行为（只显示类型）。
+   *
+   * 给的是**缩短后的**显示值（`out/x.dmg`），完整路径仍然进 `title`
+   * （`AttachmentCard` 的 `title={href}`）——卡片只有 250px 宽，
+   * 90 个字符的绝对路径塞不进去，塞进去也是把名字挤没了。
+   */
+  caption?: string;
+  /**
+   * 右键菜单的两个**需要 IPC** 的动作（#1285）。不传 = 不挂菜单。
+   *
+   * ⚠️「复制路径」**不在这里** —— 它是纯前端（`copyText`），组件自己做完就完了。
+   * 把不需要 IPC 的东西也变成回调，只会让每个调用方都得写一遍同一份实现。
+   *
+   * 为什么不由组件直接调 IPC：输入框、文档阅读面用的是**同一个组件**，
+   * 而那里不该出现「在文件夹中显示」（它们是编辑对象 / 没有 ipc 的只读面）。
+   */
+  menu?: AttachmentMenu;
+};
+
+/**
+ * 文件卡右键菜单的两个动作（#1285）。
+ *
+ * 两个**都是 IPC**，而且**都是“失败要让用户看见”**的 —— 所以实现在调用方
+ * （`MarkdownBody` 已经有一份 `openWithDefault` 的错误处理，复用同一份）。
+ */
+export type AttachmentMenu = {
+  onOpen: (path: string) => void | Promise<void>;
+  onReveal: (path: string) => void | Promise<void>;
 };
 
 /**
@@ -212,6 +241,8 @@ export function attachmentCard(opts: AttachmentAttrs): {
       href: opts.href,
       size: opts.size,
       interactive: opts.interactive ?? false,
+      caption: opts.caption ?? "",
+      menu: opts.menu,
     },
   });
 

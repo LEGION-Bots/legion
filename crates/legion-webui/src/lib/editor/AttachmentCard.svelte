@@ -91,10 +91,17 @@
 
 <script lang="ts">
   import * as Attachment from "$lib/components/ui/attachment/index.js";
+  import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { assetUrl } from "$lib/ipc";
   import { EXT_COLOR, baseName, cardExtOf, isImagePath } from "$lib/editor/attachment-meta";
+  import type { AttachmentMenu } from "$lib/editor/attachment";
+  import { copyText } from "$lib/ui/clipboard";
   import { t } from "$lib/i18n/index.svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import Copy from "@lucide/svelte/icons/copy";
+  import CopyX from "@lucide/svelte/icons/copy-x";
+  import Check from "@lucide/svelte/icons/check";
 
   let {
     /** 显示名（空则退回文件名） */
@@ -121,6 +128,15 @@
      * 比现在（看不出能点）更糟：那是不报错的谎言。
      */
     interactive = false,
+    /**
+     * 副标题里那行**路径**（#1285）。空串 = 老行为（只显示类型）。
+     *
+     * ⚠️ 跟 `size` 同一个位置、同一个理由（挤在名字下面一行）——
+     * 区别只是气泡里的文件卡没尺寸可显示，而有**位置**要交代。
+     */
+    caption = "",
+    /** 右键菜单；不传 = 不挂（输入框 / 只读文档面）*/ 
+    menu = undefined,
   }: {
     name?: string;
     href?: string;
@@ -128,6 +144,8 @@
     attachmentSize?: "default" | "sm" | "xs";
     orientation?: "horizontal" | "vertical";
     interactive?: boolean;
+    caption?: string;
+    menu?: AttachmentMenu;
   } = $props();
 
   const ext = $derived(cardExtOf(name, href));
@@ -152,7 +170,36 @@
    * 换成灰底图标后，**不写进文案这条信息就没了**。
    */
   const meta = $derived(
-    [ext ? ext.toUpperCase() : "", size].filter(Boolean).join(" · "),
+    [ext ? ext.toUpperCase() : "", caption || size].filter(Boolean).join(" · "),
+  );
+
+  /**
+   * 「复制路径」的反馈态（#1285）。
+   *
+   * ⚠️ **必须能表达失败**（`copyText` 三层兜底后仍可能 `ok: false`：
+   * 用户拒了权限）。一律打勾就是「按钮说复制好了、剪贴板是空的」——
+   * 比没这个功能更伤。判据同 `code-copy.ts`。
+   *
+   * ⚠️ 菜单一选就关了，所以反馈留在**卡片自己的动作按钮**上（1.4s 后复原），
+   * 不装在菜单项上——那个节点此刻已经不在了。
+   */
+  let copyState = $state<"copied" | "failed" | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** 菜单：复制路径（纯前端，不走 IPC） */
+  async function copyPath(): Promise<void> {
+    const r = await copyText(href);
+    copyState = r.ok ? "copied" : "failed";
+    if (copyTimer !== undefined) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyState = null;
+      copyTimer = undefined;
+    }, 1400);
+  }
+
+  /** 卡片右上角动作按钮的图标：复制反馈优先于「打开」*/ 
+  const ActionIcon = $derived(
+    copyState === "copied" ? Check : copyState === "failed" ? CopyX : ExternalLink,
   );
 
   /**
@@ -180,11 +227,13 @@
   ⚠️ 三个 data 属性挂在外层（不是内部某个 div）——
      事件委托 `target.closest("[data-attachment-card]")` 才能命中整张卡。
 -->
+{#snippet card()}
 <div
   data-attachment-card=""
   data-href={href}
   data-preview-src={showThumb ? thumbSrc : undefined}
   data-interactive={interactive ? "" : undefined}
+  data-copy-state={copyState ?? undefined}
   title={href}
   class="att-card"
 >
@@ -305,15 +354,73 @@
       -->
       <Attachment.Actions>
         <Attachment.Action
-          aria-label={`${t().editor.openFile} ${label}`}
-          title={t().editor.openFile}
+          aria-label={copyState === "copied"
+            ? t().fileCard.copied
+            : copyState === "failed"
+              ? t().fileCard.copyFailed
+              : `${t().editor.openFile} ${label}`}
+          title={copyState === "copied"
+            ? t().fileCard.copied
+            : copyState === "failed"
+              ? t().fileCard.copyFailed
+              : t().editor.openFile}
         >
-          <ExternalLink />
+          <ActionIcon />
         </Attachment.Action>
       </Attachment.Actions>
     {/if}
   </Attachment.Root>
 </div>
+{/snippet}
+
+<!--
+  ⭐ 右键菜单（#1285）—— 挂的是 shadcn 的 `context-menu`（底层 bits-ui）。
+
+  ## 为什么套在组件内部，而不是在 `attachCardClick` 里再挂一个委托
+
+  卡片本来就是 **Svelte 组件**（`mount()` 进来的）。它的右键菜单是个有状态的
+  浮层（定位、键盘导航、Esc、焦点归还），手接只会接出一个半成品。
+
+  ## ⚠️ `class="contents"` 不是样式，是**布局约束**
+
+  `ContextMenu.Trigger` 渲染的是一个真 `<div>`。不抹平它，卡片就多一层
+  **块级**外壳 ⇒ 一张卡占一整行（跟 `AttachmentCard` 头部「inline-flex 三行
+  是布局契约」那条相互印证）。`display: contents` 让这层不生成盒子，
+  `contextmenu` 仍然从卡内冒泡到它（命中测试算在子元素的盒子上）。
+
+  ⚠️ 菜单定位用的是**指针坐标**（bits-ui 的 virtualEl），不靠这层盒子的 rect，
+  所以 `contents` 不会把菜单定到 (0,0)。
+
+  ## ⚠️ 不传 `menu` 就不渲染菜单
+
+  输入框（卡片是**编辑对象**）、文档阅读面（无 ipc）用的是同一个组件 ——
+  那里出现「在文件夹中显示」就是“看着能点、点了没反应”。
+-->
+{#if menu}
+  <ContextMenu.Root>
+    <ContextMenu.Trigger class="contents">
+      {@render card()}
+    </ContextMenu.Trigger>
+    <ContextMenu.Content class="min-w-44">
+      <ContextMenu.Group>
+        <ContextMenu.Item onSelect={() => menu?.onOpen(href)}>
+          <ExternalLink />
+          {t().fileCard.openWithDefault}
+        </ContextMenu.Item>
+        <ContextMenu.Item onSelect={() => menu?.onReveal(href)}>
+          <FolderOpen />
+          {t().fileCard.revealInFolder}
+        </ContextMenu.Item>
+        <ContextMenu.Item onSelect={() => void copyPath()}>
+          <Copy />
+          {t().fileCard.copyPath}
+        </ContextMenu.Item>
+      </ContextMenu.Group>
+    </ContextMenu.Content>
+  </ContextMenu.Root>
+{:else}
+  {@render card()}
+{/if}
 
 <style>
   /**
