@@ -1004,47 +1004,6 @@ fn probe_one_path(path: &str) -> Option<bool> {
     }
 }
 
-#[cfg(test)]
-mod paths_exist_tests {
-    use super::probe_one_path;
-
-    fn tmp(name: &str) -> std::path::PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!("legion-paths-exist-{}-{name}", std::process::id()));
-        p
-    }
-
-    /// 三态里两个**明确**的情形（`None` 那一支靠不住，见下面的注释）
-    #[test]
-    fn 存在是真_不存在是假_不是同一个值() {
-        let f = tmp("a.txt");
-        std::fs::write(&f, b"x").expect("写临时文件");
-        let missing = tmp("never-created.txt");
-        let _ = std::fs::remove_file(&missing);
-
-        let got = probe_one_path(f.to_str().expect("utf8 路径"));
-        let gone = probe_one_path(missing.to_str().expect("utf8 路径"));
-        let _ = std::fs::remove_file(&f);
-
-        assert_eq!(got, Some(true));
-        assert_eq!(gone, Some(false));
-        // 自检：两个值必须真的不同，否则上面两条断言可以同时成立于「恒返回同一值」
-        assert_ne!(got, gone);
-    }
-
-    /// 目录也算「在」—— 卡片不只能指向文件（`revealInFolder` 对目录也能用）
-    #[test]
-    fn 目录也算存在() {
-        let d = std::env::temp_dir();
-        assert_eq!(probe_one_path(d.to_str().expect("utf8 路径")), Some(true));
-    }
-
-    // ⚠️ `None`（不知道）这一支**没有测**：权限不足 / 路径过长的错误 kind
-    // 在 Windows 和 Linux 上不同（EACCES vs ERROR_PATH_NOT_FOUND…），
-    // 写死任一个都是平台相关假红。要验它只能靠真机上拿一个确实读不了的路径，
-    // 而这轮没做 —— 不写成“验过了”。
-}
-
 /// ⭐ **把一份已存在的文件另存一份**（lightbox 的「下载」；右栏工具栏的「另存为」）。
 ///
 /// 弹系统保存对话框（默认文件名 = `file_name`），用户确认后复制过去。
@@ -4800,4 +4759,45 @@ mod mcp_lock_gate {
             all.join("\n")
         );
     }
+}
+
+#[cfg(test)]
+mod paths_exist_tests {
+    use super::probe_one_path;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("legion-paths-exist-{}-{name}", std::process::id()));
+        p
+    }
+
+    /// 三态里两个**明确**的情形（`None` 那一支靠不住，见下面的注释）
+    #[test]
+    fn 存在是真_不存在是假_不是同一个值() {
+        let f = tmp("a.txt");
+        std::fs::write(&f, b"x").expect("写临时文件");
+        let missing = tmp("never-created.txt");
+        let _ = std::fs::remove_file(&missing);
+
+        let got = probe_one_path(f.to_str().expect("utf8 路径"));
+        let gone = probe_one_path(missing.to_str().expect("utf8 路径"));
+        let _ = std::fs::remove_file(&f);
+
+        assert_eq!(got, Some(true));
+        assert_eq!(gone, Some(false));
+        // 自检：两个值必须真的不同，否则上面两条断言可以同时成立于「恒返回同一值」
+        assert_ne!(got, gone);
+    }
+
+    /// 目录也算「在」—— 卡片不只能指向文件（`revealInFolder` 对目录也能用）
+    #[test]
+    fn 目录也算存在() {
+        let d = std::env::temp_dir();
+        assert_eq!(probe_one_path(d.to_str().expect("utf8 路径")), Some(true));
+    }
+
+    // ⚠️ `None`（不知道）这一支**没有测**：权限不足 / 路径过长的错误 kind
+    // 在 Windows 和 Linux 上不同（EACCES vs ERROR_PATH_NOT_FOUND…），
+    // 写死任一个都是平台相关假红。要验它只能靠真机上拿一个确实读不了的路径，
+    // 而这轮没做 —— 不写成“验过了”。
 }
