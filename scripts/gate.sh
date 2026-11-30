@@ -216,14 +216,18 @@ step "cargo clippy --workspace --all-targets --all-features -D warnings" \
 # ── 前端四闸门 ──────────────────────────────────────────────────────
 # ⚠️ 必须用 `npm run <script>`，**不用 `npx`**（2026-11-09 对齐 CI）。
 #
-#    CI（frontend.yaml:123-142）跑的是：
+#    CI（frontend.yaml 里那五个 `npm run` step）跑的是：
 #        npm run typecheck / check:tokens / check:i18n / check:hljs / npm test
+#    ⚠️ 这里原来写的是「frontend.yaml:123-142」—— **行号会腐**：
+#        #1284 只改了 timeout 和 npm ci 那两处，就把 123-142 推到了 153-172。
+#        写内容不写行号，就不用人去同步。
 #    本地以前写成 `npx tsc` / `npx svelte-check` / `npx vitest`，两个问题：
 #      ① `npm run typecheck` = `tsc --noEmit && svelte-check --threshold error`
 #         —— 一条命令；本地拆成两条，**哪天 script 里加了东西就跟不上**
-#      ② frontend.yaml 第 37 行明写：「不能用 npx svelte-check：npx 在干净 runner
-#         上会现下包，慢 + 版本漂移」。本地有 node_modules 时 npx 走本地，
-#         但**一旦 node_modules 缺 .bin 就现下**（本机实测 `.bin` 就是缺的）。
+#      ② frontend.yaml 开头关于 `svelte-check` 依赖那段注释明写：「不能用
+#         npx svelte-check：npx 在干净 runner 上会现下包，慢 + 版本漂移」。本地有
+#         node_modules 时 npx 走本地，但**一旦 node_modules 缺 .bin 就现下**
+#         （本机实测 `.bin` 就是缺的）。
 cd "$ROOT/crates/legion-webui"
 step "check:tokens" npm run -s check:tokens
 step "check:i18n" npm run -s check:i18n
