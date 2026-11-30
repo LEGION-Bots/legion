@@ -35,6 +35,7 @@ use legion_mail::read::{
     inbox, queued_count, undelivered, InboxQuery, Mine, UndeliveredKind, VisibleAttachment,
     VisibleMessage,
 };
+use legion_mail::HOP_MAX;
 
 use crate::scope::LegionScope;
 use crate::tools::platform_spec;
@@ -465,6 +466,24 @@ impl Tool for LegionSendMsgTool {
             ""
         };
 
+        // ⭐ 踩在上限上的那一封要**说出来** —— 它发得出去，但下一跳就会被拒。
+        //
+        // ⚠️ 这是 #1091 里真实发生过的形状：一天里三封被拒、两封永久消失，
+        //    而**最有价值的那封正好是最后一封**（带真样本的反驳）。
+        //    他不知道只剩这一封 —— 等对方回了、要补一句，整封被拒。
+        //
+        // ⚠️ 文案里给的是**动作**（一次性说全），不是又一个数字：
+        //    被拦的时候人只读第一句，报数报得再准也没用。
+        let hop_note = if outcome.at_hop_limit {
+            format!(
+                "\n⚠️ 这一封踩在被拒的上限上（第 {} 跳，上限 {HOP_MAX}）—— \
+                 他回你之后，你再发就发不出去了。要一次性说全。",
+                outcome.hop
+            )
+        } else {
+            String::new()
+        };
+
         // ⭐ 把**刚声明的那句话**回显给发信人 —— 填错时当场看得见。
         //
         // ⚠️ 这跟 `wake_note` 是两个维度：
@@ -482,7 +501,7 @@ impl Tool for LegionSendMsgTool {
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}{hop_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -502,6 +521,10 @@ impl Tool for LegionSendMsgTool {
             // ⭐ 这一封的**跳深度**（`0` = 链根）。落库的值，幂等命中时是库里原值。
             //   ⚠️ 它**不影响投递**：到顶的信根本落不进来（`post` 返回 `HopExceeded`）。
             "hop": outcome.hop,
+            // ⭐ 这一封正好踩在上限上（发得出去，下一跳就被拒）。
+            //   给的是结构化字段，不只靠 `message` 里那句中文 ——
+            //   渲染层改文案时不至于把「还剩几跳」这个事实一起改没。
+            "at_hop_limit": outcome.at_hop_limit,
             "closed_thread_now": outcome.closed_thread_now,
             "landed_in_closed_thread": outcome.landed_in_closed_thread,
             // ⭐ **这一轮是谁起的**（`turn_origin.rs`）。

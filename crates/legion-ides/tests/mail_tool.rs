@@ -1143,6 +1143,79 @@ async fn woken_round_writes_hop_from_the_pack() {
     );
 }
 
+/// ⭐ 踩在被拒上限上的那一封，**返回的话里要说出来** ——
+/// 字段有了不等于人看得见（#1238 那族：两个事实分开存，中间那一格静默）。
+///
+/// #1091 的真实事故：一天里三封被拒、两封永久消失，而**最有价值的那封正好是
+/// 最后一封**。发信人不知道自己只剩这一封 —— 等对方回了、要补一句，整封被拒。
+///
+/// ⚠️ 这条守**渲染层**；值本身由 `legion-mail/tests/hop.rs` 的
+/// `踩在上限上的那一封要报出来_浅的不要说` 守。两边分开是有意的：
+/// 只测字段 ⇒ 症状是「字段对、人看不到」；只测这句话 ⇒ 症状是「话说得漂亮、值算错」。
+#[tokio::test]
+async fn at_hop_limit_is_spoken_out_in_the_reply() {
+    use legion_ides::turn_origin::TurnOriginRuntime;
+
+    let me = scope("xiaoyue");
+    let rt = Arc::new(TurnOriginRuntime::new());
+
+    // ① 链根：人说话那一轮
+    let mut last = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "起",
+                "body": "链根",
+                "expects_reply": false,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(last["hop"], 0);
+    assert_eq!(last["at_hop_limit"], false, "链根离上限最远: {last}");
+
+    // ② 一跳一跳往上走，直到 HOP_MAX
+    for hop in 1..=legion_mail::HOP_MAX {
+        rt.mark_wake(
+            format!("pack-hop-{hop}"),
+            vec![last["message_id"].as_str().expect("有 id").to_string()],
+        );
+        rt.begin_turn(false);
+        let out = parse(
+            &call(
+                &send_tool(&me).with_turn_origin(Arc::clone(&rt)),
+                serde_json::json!({
+                    "to": ["ade@legion.local"],
+                    "subject": "下一跳",
+                    "body": "接着",
+                    "expects_reply": false,
+                }),
+            )
+            .await,
+        );
+        assert_eq!(out["hop"], hop, "第 {hop} 跳算错了: {out}");
+
+        let text = out["message"].as_str().expect("message 是字符串");
+        if hop == legion_mail::HOP_MAX {
+            assert_eq!(out["at_hop_limit"], true, "踩在上限上必须报 true: {out}");
+            assert!(
+                text.contains("要一次性说全"),
+                "最后一封要在返回的话里直接说出来 —— 只给个字段不算，\
+                 发信人看不到字段。实际: {text}"
+            );
+        } else {
+            // ── 负对照：还不到顶的时候不许也说这句（否则提示恒亮，等于没有）──
+            assert_eq!(out["at_hop_limit"], false, "还不到顶: {out}");
+            assert!(
+                !text.contains("要一次性说全"),
+                "第 {hop} 跳还有余量，不该说「最后一封」。实际: {text}"
+            );
+        }
+        last = out;
+    }
+}
+
 // ─────────────── 闸 3：域内在册（#1182）───────────────
 
 /// ⭐ 这封信发给一个**这台机器上没有的** agent ⇒ 发都发不出去，库里零行。
