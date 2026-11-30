@@ -60,7 +60,8 @@
    * | 热键调度 | ✅ **已补回**（2026-11-20 #741）：`src/main.ts` 的 `wireHotkeys()` 调 `installHotkeyDispatcher()`，另挂 `<HotkeyHost>` |
    * | 响应式档位（窄屏抽屉） | ✅ **已接**（2026-11-22）：本文件顶部的 `winW` / `tier` / `activeTier`，大于 1008 内联一栏，小于则抽屉 |
    * | dev 面板（`StateWall` / `ManagersPanel`） | ❌ 仍未挂 |
-   * | telemetry / perf 打点 | ❌ 仍未挂 |
+   * | telemetry 打点 | ✅ **已接**（2026-11-30 #1292）：`installTelemetry()` 在下面那个独立的 `onMount` 里挂 —— 接上总线 + 报 `app_started` / `heartbeat` / `app_closed` |
+   * | perf 打点 | ❌ 仍未挂 |
    *
    * ⚠️ 没接的那几个**代码还在仓库里**（组件没删），只是这个壳没挂它们。
    *
@@ -94,6 +95,8 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
+  // ⭐ 埋点接线（#1292）—— 一个入口装配 reporter + 生命周期 + 退出钩子
+  import { installTelemetry } from "$lib/telemetry";
   import { agentToSyncChat } from "$lib/chat/follow-view-agent";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
@@ -674,6 +677,25 @@ const drafts = createDraftStore();
    * ⚠️ 返回值是清理函数（解绑监听 + 停轮询），Svelte 会自动在卸载时调。
    */
   onMount(() => presence.bind());
+
+  /**
+   * ⭐ **埋点接线**（issue #1292）—— 又一个**独立 `onMount`**，理由同上面 `presence`：
+   * 下面那个 giant `onMount` 有 `if (!first) return` 早退路径（全新安装走不到后面），
+   * 而「今天有没有人打开过这个应用」跟**有没有 agent 完全无关**。
+   * 挂进 giant 里就会漏掉「装上但一个伙伴都没建」的那批用户 —— 而那批人恰好是
+   * 漏斗最该看的人。
+   *
+   * ## ⚠️ 为什么只在这里挂（不在 `main.ts`）
+   *
+   * `main.ts` 一个进程里会选三种入口之一：`Root`（登录门）/ `App` / `ViewerApp`（外部
+   * 浏览器窗口）。**只有 `App` 是主界面** —— 把 viewer 窗口也算一次启动会虚增 DAU。
+   *
+   * ## ⚠️ 返回的是卸载函数
+   *
+   * 退出登录 / HMR 会真卸载本组件 ⇒ 要解钩子、退订总线、报一条 `app_closed`
+   *（`installTelemetry` 内部处理，这里不用管）。
+   */
+  onMount(() => installTelemetry(bus));
 
   /**
    * 侧栏头部卡片上那个版本号（#1158）。

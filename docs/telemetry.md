@@ -683,7 +683,25 @@ B. 安装：mcp:<name> / skill:<name>   （action = install）
 | 事件名 | 何时 | props |
 |---|---|---|
 | `app_started` | 应用启动 | — |
-| `app_closed` | 应用关闭 | `duration_sec`（本次运行时长） |
+| `heartbeat` | 定时（**1 小时**） | `duration_sec`（**距上一跳的增量**） |
+| `app_closed` | 应用关闭 | `duration_sec`（本次运行的总时长） |
+
+⚠️ **`heartbeat` 是 2026-11-30 补的**（#1292）。原先只有 started / closed，
+常驻不关的机器一天只落一条 `app_started` ⇒ 「今天有没有人用」看不见。
+实测反例：11-29 那天 dgc 账本 0 条流水，但 `refresh_tokens` 有 3 次、
+nginx 里有 8 条 legion 请求 —— 只按扣费算会把那天判成「没人用」。
+
+⚠️ **`duration_sec` 在两种事件里口径不同**（同名不同义，分析时按 `event_name` 分开）：
+
+| 事件 | 是什么 | 服务端怎么用 |
+|---|---|---|
+| `heartbeat` | 这一跳的**增量** | 按天**求和** |
+| `app_closed` | 本次运行的**总时长** | 直接读 |
+
+⭐ **恒等式（客户端保证，可直接当断言用）**：
+`sum(heartbeat.duration_sec) === app_closed.duration_sec`
+—— 退出时客户端会先补最后一跳再报 `app_closed`，所以尾巴不会凭空蒸发。
+不补的话，按天求和心跳会总比 `app_closed` 小，而差多少取决于关窗时机。
 
 #### B. ⭐ 新手漏斗 → 看用户流失在哪一步
 legion 的「新手引导」= 从装上到**第一次真用起来**。
