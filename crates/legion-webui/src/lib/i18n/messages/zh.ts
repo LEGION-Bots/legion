@@ -323,6 +323,22 @@ export const zh = {
   },
 
   /**
+   * 文件卡（#1285）—— 气泡里「本地文件链接 → 卡片」的右键菜单 + 复制反馈。
+   *
+   * ⚠️ 单独一个命名空间而不是复用 `lightbox` 里那三个同名文案：
+   * 浮层按钮和卡片菜单**字数预算不同**（浮层图标为主，菜单是整行文字），
+   * 将来改一边不该被另一边扯着。
+   */
+  fileCard: {
+    openWithDefault: "用默认程序打开",
+    /** 判据跟 `contract.ts:revealInFolder` 一致：是「定位并选中这个文件」 */
+    revealInFolder: "在文件夹中显示",
+    copyPath: "复制路径",
+    copied: "已复制路径",
+    copyFailed: "复制失败",
+  },
+
+  /**
    * 视频站「点击播放」卡片（#719，`lib/markdown/video-embed.ts`）+ 视频文件
    * 卡片（#962，`lib/markdown/video-file.ts`）—— **两张卡共用这组文案**。
    *

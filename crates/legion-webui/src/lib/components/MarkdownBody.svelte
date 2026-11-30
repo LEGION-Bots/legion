@@ -51,6 +51,7 @@
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachCodeCopy } from "$lib/markdown/code-copy";
+  import { attachPathCards } from "$lib/markdown/path-cards";
   import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
   import { attachVideoEmbeds } from "$lib/markdown/video-embed";
   import { attachVideoFiles } from "$lib/markdown/video-file";
@@ -137,6 +138,37 @@
   }
 
   /**
+   * ⭐ 打开失败必须让用户看见（点了没反应会被当成「卡了」）。
+   *
+   * 一条实现、两个入口：点卡片（`attachCardClick`）和右键菜单（#1285）。
+   * 各写一遍必然漂移（一边改了文案另一边没改）。
+   */
+  async function openFile(path: string): Promise<void> {
+    try {
+      await ipc.call("openWithDefault", { path });
+    } catch (e) {
+      console.error("[openWithDefault]", e);
+      alert(`${t().editor.openFailed}\n\n${path}`);
+    }
+  }
+
+  /**
+   * ⭐ 「在文件夹中显示」（#1285）。
+   *
+   * ⚠️ 不是「打开所在的文件夹」—— `revealInFolder` 会在 Finder / Explorer 里
+   * **选中这个文件**。路径不存在时 Rust 侧会报错，这里必须弹出来：
+   * 静默失败会被当成「点了没反应」。
+   */
+  async function revealInFolder(path: string): Promise<void> {
+    try {
+      await ipc.call("revealInFolder", { path });
+    } catch (e) {
+      console.error("[revealInFolder]", e);
+      alert(`${t().lightbox.actionFailed}\n\n${path}`);
+    }
+  }
+
+  /**
    * 渲染结果。
    *
    * ⚠️ 判据放进 `$derived`（而不是渲染时才 `{#if}`）——
@@ -166,19 +198,35 @@
 
     // 交互增强（点卡片打开 / 悬停预览）—— 只有 interactive 才挂
     const cardClick = interactive
-      ? attachCardClick(node, async (path) => {
-          try {
-            await ipc.call("openWithDefault", { path });
-          } catch (e) {
-            console.error("[openWithDefault]", e);
-            // ⚠️ 打开失败必须让用户看见 —— 点了没反应会被当成「卡了」。
-            //（原生 alert 是下策，等平台的 toast 就位后换掉）
-            alert(`${t().editor.openFailed}\n\n${path}`);
-          }
-        })
+      ? attachCardClick(node, openFile)
       : { dispose: () => {} };
 
     const cardPreview = interactive ? attachCardPreview(node) : { dispose: () => {} };
+
+    /**
+     * ⭐ 文件卡右键菜单（#1285）—— 两个 IPC 动作。
+     *
+     * ⚠️ 只在 `interactive` 时给：笔记（TodoDrawer）里卡片是只读内容，
+     * “在文件夹中显示”在那里也是能用的，但同一个开关管两件事更简单 ——
+     * 而它跟「点卡片能打开」面向的是同一类场景（用户发出的/收到的交付物）。
+     */
+    const cardMenu = interactive
+      ? { onOpen: openFile, onReveal: revealInFolder }
+      : undefined;
+
+    /**
+     * ⭐ `[](/abs/path)` ⇒ 卡片（#1285）。
+     *
+     * 只在 `interactive` 时挂：它要 **IPC**（`pathsExist`）。文档阅读面
+     * （`MarkdownView`）没有 ipc，那里不接这个 —— 它那边的卡片也不可点。
+     */
+    const pathCards = interactive
+      ? attachPathCards(node, {
+          exists: (paths) => ipc.call("pathsExist", { paths }),
+          menu: cardMenu,
+          interactive,
+        })
+      : { dispose: () => {}, sweep: () => {} };
 
   /**
    * ⭐ 代码块右上角的复制按钮（2026-11-30）。
@@ -344,7 +392,7 @@
        * 实用上它是个常量（气泡总是 true，输入框总是 false）—— 将来要真支持
        * 动态切，得在那里加重建逻辑，不能只改这行。
        */
-      attachFileCards(node, interactive);
+      attachFileCards(node, interactive, cardMenu);
       imgFallback.sweep();
       /**
        * 复制按钮只管**补文案**（节点是渲染期生成的）——
@@ -369,6 +417,17 @@
        * （`data-video-file` / `data-video-embed`），换出来的卡片也不依赖对方。
        */
       videoFiles.sweep();
+      /**
+       * ⭐ 本地文件链接 ⇒ 卡片（#1285）**最后扫**。
+       *
+       * 必须最后：它把 `<a>` 换成卡片，而前面几个 sweep 认的是各自的占位（不是
+       * `<a>`）—— 先跑也不会错，但让视频/图先认领完自己的子树更省事
+       * （`SKIP_SELECTOR` 里已经排了它们的子树，两道保险）。
+       *
+       * 幂等：已处理的锚点带 `data-path-card`，下一帧直接跳过。
+       * 异步：存在性要靠 IPC，查完才换（所以 `sweep` 不返回计数）。
+       */
+      pathCards.sweep();
     };
     run();
 
@@ -400,6 +459,7 @@
         figures.dispose();
         videos.dispose();
         videoFiles.dispose();
+        pathCards.dispose();
       },
     };
   }

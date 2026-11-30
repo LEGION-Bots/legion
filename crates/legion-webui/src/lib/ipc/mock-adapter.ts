@@ -1326,6 +1326,22 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 批量判本地文件在不在（#1285）—— 快通道**没有磁盘**，只能答「不知道」。
+   *
+   * ⚠️ 全部返回 `null`（= 不知道），**不冒充**：
+   * 返回 `false` 会让所有文件链接都显示成「文件没了」，
+   * 返回 `true` 会让卡片指向一堆不存在的文件。两者都是假结论。
+   *
+   * 后果（故意为之）：快通道里 `[](/abs/path)` 保持普通链接，卡片只在
+   * 真 Tauri 壳里出 —— 想看卡片只能起壳（跟 `openWithDefault` 同一条判据）。
+   */
+  pathsExist: async ({ paths }) => {
+    await maybeDelay();
+    console.info(`[mock] pathsExist（快通道无磁盘，全部回答“不知道”）: ${paths.length} 个路径`);
+    return paths.map(() => null);
+  },
+
+  /**
    * 另存为 —— 浏览器里倒是能做，但**会变成浏览器下载**（不是系统保存对话框）。
    *
    * 判据同 `openWithDefault`：不冒充。返回 `null` = 用户取消，跟真实实现一致。

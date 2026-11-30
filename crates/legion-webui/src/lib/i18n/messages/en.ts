@@ -167,6 +167,23 @@ export const en: Messages = {
   },
 
   /**
+   * File cards (#1285) — the right-click menu on a local-file card in the chat
+   * bubble, plus the copy feedback.
+   *
+   * ⚠️ Its own namespace instead of reusing the `lightbox` strings with the same
+   * meaning: the lightbox buttons are icon-first, this menu is text-first, and
+   * the two will not change wording for the same reason.
+   */
+  fileCard: {
+    openWithDefault: "Open with default app",
+    /** Same criterion as `contract.ts:revealInFolder`: select the file, don't open its folder */
+    revealInFolder: "Show in folder",
+    copyPath: "Copy path",
+    copied: "Path copied",
+    copyFailed: "Copy failed",
+  },
+
+  /**
    * "Click to play" card for video-site URLs (#719, `lib/markdown/video-embed.ts`)
    * and for video **files** (#962, `lib/markdown/video-file.ts`) — shared labels.
    */

@@ -102,6 +102,14 @@ describe("文档阅读器的 DOM 增强接上了", () => {
      */
     expect(viewSrc).not.toContain("attachLinkClick(");
     expect(viewSrc).not.toContain("attachCardClick(");
+    /**
+     * ⭐ #1285：`attachPathCards` 也要 `ipc`（`pathsExist`）—— 同上，不能挂。
+     *
+     * 不挂的后果是：文档里的 `[x](/abs/a.pdf)` **保持普通链接**，不会变成卡片。
+     * 这是有意的取舍：一个不报错但点不动的卡片（“看着能点，没反应”）
+     * 比一条普通链接差。
+     */
+    expect(viewSrc).not.toContain("attachPathCards(");
     expect(viewSrc).not.toContain("ipc.call(");
     expect(viewSrc).not.toContain('from "$lib/ipc"');
   });
