@@ -16,7 +16,7 @@ import {
   nextTierOfWindow,
   dockPresentation,
   dockOpensByDefault,
-  shouldCloseOnFirstFrame,
+  paneActionOnPrefLoaded,
   shouldCollapseOnTierChange,
   WINDOW_LARGE_IN,
   WINDOW_LARGE_IN_PHYSICAL,
@@ -485,46 +485,75 @@ describe("shouldCollapseOnTierChange —— 只在大档掉下来那一瞬替用
   });
 });
 
-describe("dockOpensByDefault —— 首帧默认开不开右栏", () => {
-  it("large ⇒ 默认开（内联一栏，不挤聊天区）", () => {
+describe("dockOpensByDefault —— 这个档位能不能直接开（不再回答「要不要开」）", () => {
+  it("large ⇒ 允许（内联一栏，不挤聊天区）", () => {
     expect(dockOpensByDefault("large")).toBe(true);
   });
 
-  it("⭐ medium / small ⇒ 默认关（否则一启动抽屉就盖住聊天）", () => {
+  it("⭐ medium / small ⇒ 不允许（抽屉会盖住聊天）", () => {
     expect(dockOpensByDefault("medium")).toBe(false);
     expect(dockOpensByDefault("small")).toBe(false);
   });
 
-  it("跟 dockPresentation 对齐：只有「柱」才默认开", () => {
+  it("跟 dockPresentation 对齐：只有「柱」才允许直接开", () => {
     for (const tier of ["large", "medium", "small"] as const) {
       expect(dockOpensByDefault(tier)).toBe(dockPresentation(tier) === "column");
     }
   });
 });
 
-describe("shouldCloseOnFirstFrame —— 启动那一瞬收不收", () => {
-  it("⭐ 首帧落在 medium / small ⇒ 收（否则一启动抽屉就盖住聊天）", () => {
-    expect(shouldCloseOnFirstFrame("medium", false)).toBe(true);
-    expect(shouldCloseOnFirstFrame("small", false)).toBe(true);
+/**
+ * ⭐⭐ **#1291 —— 默认收起 + 偏好持久化。**
+ *
+ * 这里的判据都是**四态**（开/关/不动）且必须分开报：
+ * 写成 `shouldClose` 布尔时，「偏好开 + 大档 + 收起」与「偏好收 + 收起」
+ * 都返回 false，而那两件事需要相反的动作（一个开、一个不动）。
+ */
+describe("paneActionOnPrefLoaded —— 偏好就位后开 / 收 / 不动（#1291）", () => {
+  it("⭐ 没设过偏好（false）⇒ 任何档位都收起", () => {
+    expect(paneActionOnPrefLoaded("large", false, false)).toBe("close");
+    expect(paneActionOnPrefLoaded("medium", false, false)).toBe("close");
+    expect(paneActionOnPrefLoaded("small", false, false)).toBe("close");
   });
 
-  it("首帧落在 large ⇒ 不收（内联一栏，不挤聊天区）", () => {
-    expect(shouldCloseOnFirstFrame("large", false)).toBe(false);
+  it("⭐ 偏好开 + 大档 + 当前收起 ⇒ **开**（这就是「重启后该展开」那支）", () => {
+    expect(paneActionOnPrefLoaded("large", true, true)).toBe("open");
   });
 
-  it("本来就已经收起的 ⇒ 不发动作（别把「关」翻成「开」）", () => {
+  it("⭐ 偏好开 + 中/小档 ⇒ 不动（抽屉会盖住聊天，留给用户点）", () => {
+    expect(paneActionOnPrefLoaded("medium", true, true)).toBe("none");
+    expect(paneActionOnPrefLoaded("small", true, true)).toBe("none");
+  });
+
+  it("已经收着且该收 ⇒ 不动（幂等：重复应用不能把「关」翻成「开」）", () => {
     for (const tier of ["large", "medium", "small"] as const) {
-      expect(shouldCloseOnFirstFrame(tier, true)).toBe(false);
+      expect(paneActionOnPrefLoaded(tier, true, false)).toBe("none");
     }
   });
 
-  it("跟 dockOpensByDefault 严格同源（极性写反立刻红）", () => {
+  it("已经开着且偏好是开 ⇒ 不动（别抢用户刚点开的那一下）", () => {
+    for (const tier of ["large", "medium", "small"] as const) {
+      expect(paneActionOnPrefLoaded(tier, false, true)).toBe("none");
+    }
+  });
+
+  /**
+   * ⭐ **判据的反向对照**：`open` 只能出现在「偏好开 + 大档 + 收起」那一格。
+   *
+   * 扫全部 12 格（3 档 × 2 collapsed × 2 pref），断言 `open` 恰好出现一次 ——
+   * 这比逐条正例硬：少一格（漏了 big 档）、多一格（中小档也开）都会红。
+   */
+  it("⭐ 全格扫描：12 格里 `open` 恰好一次（多一格 / 少一格都红）", () => {
+    const opens: string[] = [];
     for (const tier of ["large", "medium", "small"] as const) {
       for (const collapsed of [true, false]) {
-        expect(shouldCloseOnFirstFrame(tier, collapsed)).toBe(
-          !dockOpensByDefault(tier) && !collapsed,
-        );
+        for (const wantOpen of [true, false]) {
+          if (paneActionOnPrefLoaded(tier, collapsed, wantOpen) === "open") {
+            opens.push(`${tier}/collapsed=${collapsed}/want=${wantOpen}`);
+          }
+        }
       }
     }
+    expect(opens).toEqual(["large/collapsed=true/want=true"]);
   });
 });

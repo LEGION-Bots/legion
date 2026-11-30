@@ -448,38 +448,68 @@ export function dockPresentation(tier: Tier): DockPresentation {
 }
 
 /**
- * **首帧默认开不开右栏** —— 只看档位。
+ * **这个档位能不能把右栏直接摆在内联一栏里**（只回答「允许怎么展开」）。
  *
- * ## 为什么需要它（跟「掉档收起」是两回事）
+ * | 档位 | 画法 | 能不能直接开 |
+ * |---|---|---|
+ * | `large` | 内联一栏 | ✅ 不挤聊天区 |
+ * | `medium` / `small` | 抽屉（浮层盖在聊天上） | ❌ 一开就吃掉 90% 聊天区 |
  *
- * `collapsed` **不持久化**（`store.svelte.ts` 的内存 `$state`，初值 `false`）。
- * 所以「应用一启动右栏就是展开的」从来没经用户同意过 —— 那只是个默认值。
+ * ⚠️ 这个函数**不再回答「要不要开」**（#1291 改的）。以前它叫
+ * 「首帧默认开不开」、并且吃掉了一个写死的默认值 —— 那是把
+ * **「空间允许」**和**「用户想要」**两件事混成了一个字面量。现在：
+ *   要不要开 = 用户偏好（`preferences.json` 的 `workbenchOpen`）；
+ *   能不能开 = 这个函数。
  *
- * 在大档，这个默认是对的（内联一栏，不挤聊天区）。
- * 但落在中/小档时，那个默认会直接把抽屉撑在聊天上 —— 用户什么都没点，
- * 聊天就没了 90%。这正是 2026-11-10 验收时被纠正的那个体验。
- *
- * ⇒ 判据：**非大档启动时，抽屉默认关着**，开不开由用户点（`PanelRight` 那个按钮）。
- *
- * ⚠️ 跟「掉档收起」分在两个函数里，因为它们的原因不同：
- *    掉档 = 空间没了；首帧 = 从来没给过。
+ * 默认偏好是 **收起**（煊 2026-11-30 要的），所以「一启动就展开」这个
+ * 行为彻底没了 —— 包括大档。
  */
 export function dockOpensByDefault(tier: Tier): boolean {
   return tier === "large";
 }
 
 /**
- * **启动那一瞬要不要直接收起** —— 跟 `dockOpensByDefault()` 差一个 `collapsed`。
+ * **偏好就位之后，右栏该开、该关、还是别动**（#1291）。
  *
- * 为什么单独一个函数：这是「首帧」那个判据的**全部内容**，写成纯函数才能
- * 真的单测它（在 `App.svelte` 里写成一行表达式的话，只能靠 grep 源码字符串，
- * 而负向注入证明了那种断言抓不到极性写反 —— 真撞过）。
+ * ## 为什么必须是个三值判据而不是一个 bool
  *
- * @param tier      首帧算出来的档位
- * @param collapsed 当前是否已收起（已经收起就不必再发动作）
+ * 写成一个 `shouldClose` 布尔会漏掉「偏好是开、当前收着、档位又允许开」
+ * 那支 —— 而那一支正是「设了展开、重启后该展开」的全部内容。
+ * 两值判据在这里分辨力为零（两种情况都返回 false）。
+ *
+ * ## 判据表
+ *
+ * | 偏好 | 档位 | 当前 | 动作 | 理由 |
+ * |---|---|---|---|---|
+ * | 收（含没设过）| 任意 | 开着 | `close` | 用户要默认收起 |
+ * | 收 | 任意 | 已收 | `none` | 幂等：重复应用不能把「关」翻成「开」|
+ * | 开 | `large` | 收起 | `open` | 内联一栏，不挤聊天区 |
+ * | 开 | `medium`/`small` | 收起 | `none` | 抽屉会盖住聊天 —— 空间不允许，留给用户点 |
+ * | 开 | 任意 | 开着 | `none` | 已经开着 / 用户刚自己点开，别抢 |
+ *
+ * ## ⚠️ 最后一行为什么不是 `close`（这行真踩过）
+ *
+ * 第一版实现把「档位不允许开」直接归成 `close`，结果「偏好开 + 中档 + 当前开着」
+ * 会被主动收起 —— 而那一格的真语义是「用户刚点开抽屉，偏好才读到」。
+ * **只有偏好明确是「收」时才能主动关**；偏好是「开」而只是空间不允许时，
+ * 「不动」比「替用户收」安全（收是 `shouldCollapseOnTierChange` 的活，
+ * 它看的是档位**变化**，不是偏好）。
+ *
+ * ⚠️ 写成纯函数才能真单测（在 `App.svelte` 里写成一行表达式的话，
+ * 只能靠 grep 源码字符串，而负向注入证明了那种断言抓不到极性写反 —— 真撞过）。
+ *
+ * @param tier      当前窗口档位
+ * @param collapsed 当前是否已收起
+ * @param wantOpen  用户偏好（`false` = 没设过 = 默认收起）
  */
-export function shouldCloseOnFirstFrame(tier: Tier, collapsed: boolean): boolean {
-  return !dockOpensByDefault(tier) && !collapsed;
+export function paneActionOnPrefLoaded(
+  tier: Tier,
+  collapsed: boolean,
+  wantOpen: boolean,
+): "open" | "close" | "none" {
+  if (wantOpen) return collapsed && dockOpensByDefault(tier) ? "open" : "none";
+  // 偏好是「收」：只有当前开着时才有事可做；已收着就什么都不做（幂等）。
+  return collapsed ? "none" : "close";
 }
 
 /**
@@ -494,6 +524,9 @@ export function shouldCloseOnFirstFrame(tier: Tier, collapsed: boolean): boolean
  *
  * 当时 `wbOpen` 初值 `true`，窗口一进中档抽屉立刻盖住聊天，用户还没点任何东西
  * 就丢了半屏。⇒ 从大档**掉下来**那一瞬主动收一次。
+ *
+ * ⚠️ #1291 之后初值是 `false` 了，但这个函数**不能删**：用户在大档手动
+ *    展开后往下拖，空间没了仍得收 —— 那是「当前开着」而不只是「默认开着」。
  *
  * ## 为什么只能「大档掉下来」那一瞬
  *

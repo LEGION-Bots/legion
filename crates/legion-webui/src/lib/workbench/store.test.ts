@@ -29,6 +29,7 @@
 
 import { describe, expect, it } from "vitest";
 import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+import { memoryPanePrefStorage } from "$lib/workbench/pane-prefs";
 
 describe("右栏开合（#836 验收判据 ②）", () => {
   it("togglePane() 翻转 view.collapsed，再点一次翻回来", () => {
@@ -204,5 +205,120 @@ describe("启动默认选中（#1111）", () => {
     const store = createWorkbenchStore();
     await store.loadAgents("查无此人");
     expect(store.view.agent?.id).toBe("adai");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐⭐ #1291 —— 右栏默认收起 + 开合偏好持久化
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * ## 这一组守的核心不是「值对不对」，是**谁有资格写盘**
+ *
+ * | 动作 | 该写盘吗 | 写错的后果（用户看得见） |
+ * |---|---|---|
+ * | 人点 `[|]`（`togglePane`） | ✅ | 偏好永远存不住 |
+ * | 窄屏降级（`setPaneOpen`） | ❌ | **拖窄一次窗口 ⇒ 偏好被改成收起** |
+ * | agent 展示文档（`openDoc`） | ❌ | **看一份文档 ⇒ 偏好被改成展开** |
+ *
+ * ⚠️ 后两种写错时**当前会话看起来完全正常** —— 只有重启后才暴露，
+ *    而那时已经找不到是谁改的了。`memoryPanePrefStorage().saves` 是这组判据的量具。
+ */
+describe("#1291 —— 右栏开合：默认收起 + 只有人手动 toggle 才写盘", () => {
+  it("⭐ 全新安装（没设过偏好）⇒ 右栏收起", () => {
+    const store = createWorkbenchStore(memoryPanePrefStorage());
+    expect(store.view.collapsed).toBe(true);
+    // 偏好也还没读，`ready` 必须是 false（App 的 effect 靠它不提前下结论）
+    expect(store.panePref.ready).toBe(false);
+  });
+
+  it("⭐ 人点一下 ⇒ 展开并写盘一次；再点 ⇒ 收起并再写一次", async () => {
+    const storage = memoryPanePrefStorage();
+    const store = createWorkbenchStore(storage);
+
+    store.togglePane();
+    expect(store.view.collapsed).toBe(false);
+    await Promise.resolve(); // save 是 fire-and-forget
+    expect(storage.saves).toEqual([{ workbenchOpen: true }]);
+
+    store.togglePane();
+    expect(store.view.collapsed).toBe(true);
+    await Promise.resolve();
+    expect(storage.saves).toEqual([{ workbenchOpen: true }, { workbenchOpen: false }]);
+  });
+
+  it("⭐ 窄屏降级 `setPaneOpen` 不写盘（拖窄窗口不该改偏好）", () => {
+    const storage = memoryPanePrefStorage({ workbenchOpen: true });
+    const store = createWorkbenchStore(storage);
+
+    store.setPaneOpen(false);
+    store.setPaneOpen(true);
+    store.setPaneOpen(false);
+
+    expect(storage.saves).toEqual([]);
+  });
+
+  it("⭐ agent 展示文档的自动展开不写盘（看一份文档不该改偏好）", async () => {
+    const storage = memoryPanePrefStorage({ workbenchOpen: false });
+    const store = createWorkbenchStore(storage);
+    await store.loadAgents();
+
+    store.openDoc("/tmp/a.md", null);
+
+    // 自动展开照旧（不然 legion_show 就不好使了）
+    expect(store.view.collapsed).toBe(false);
+    // 但它**不是**用户的表态
+    expect(storage.saves).toEqual([]);
+  });
+
+  it("⭐ 读到偏好 `true` ⇒ 只记进 `panePref`，不动布局（开不开由 App 按档位定）", async () => {
+    const store = createWorkbenchStore(memoryPanePrefStorage({ workbenchOpen: true }));
+    await store.loadPanePref();
+
+    expect(store.panePref).toEqual({ wantOpen: true, ready: true });
+    // ⚠️ 这里必须是「还没开」—— 中小档是抽屉，直接开会盖住聊天。
+    //    真开不开由 `paneActionOnPrefLoaded` + App 的档位 effect 决定。
+    expect(store.view.collapsed).toBe(true);
+  });
+
+  it("读到偏好 `false` / 缺键 ⇒ 收起，且 `ready` 要真变 true（否则 App 那段是死代码）", async () => {
+    for (const file of [{ workbenchOpen: false }, null, {}]) {
+      const store = createWorkbenchStore(memoryPanePrefStorage(file));
+      await store.loadPanePref();
+      expect(store.panePref).toEqual({ wantOpen: false, ready: true });
+      expect(store.view.collapsed).toBe(true);
+    }
+  });
+
+  it("读盘失败 ⇒ 按默认（收起），不把启动拖挂", async () => {
+    const broken = {
+      load: async (): Promise<never> => {
+        throw new Error("boom");
+      },
+      save: async () => {},
+    };
+    const store = createWorkbenchStore(broken);
+    await store.loadPanePref();
+    expect(store.panePref).toEqual({ wantOpen: false, ready: true });
+  });
+
+  /**
+   * ⚠️ 这条是「两个真实源」的钉子：`panePref.wantOpen` 是**偏好**，
+   *    `view.collapsed` 是**当前**。自动展开、降级收起都改后者，
+   *    改了之后偏好**不该**跟着变 —— 否则「agent 展一份文档」会悄悄
+   *    把「我不要展开」的偏好抹成 true。
+   */
+  it("⭐ 自动展开之后再 toggle 收起：写的是 false（没被中间那次自动展开带偏）", async () => {
+    const storage = memoryPanePrefStorage({ workbenchOpen: false });
+    const store = createWorkbenchStore(storage);
+    await store.loadAgents();
+    await store.loadPanePref();
+
+    store.openDoc("/tmp/a.md", null); // 自动展开（不写盘）
+    store.togglePane(); // 人点收起
+
+    await Promise.resolve();
+    expect(storage.saves).toEqual([{ workbenchOpen: false }]);
+    expect(store.panePref.wantOpen).toBe(false);
   });
 });
