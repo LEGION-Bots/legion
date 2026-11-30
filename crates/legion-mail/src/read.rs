@@ -292,6 +292,12 @@ pub enum ReadError {
     /// 收件人以为「他还在等我回」—— 而库里其实写着 `over`。
     /// 跟写侧 `PostError::BadDisposition` 是同一条纪律的两个方向。
     BadDisposition(String),
+    /// 库里存了一行解析不了的 `mail_rejected.recipients`。
+    ///
+    /// ⚠️ **不静默当成空数组。** 「收件人解析不出来」和「这封信本来就没有收件人」
+    /// 在返回值上长得一模一样，而前者意味着发信人看不到自己当初想发给谁 ——
+    /// 那正是这张表存在的理由（#1091）。
+    BadRejected(String),
     Db(DbError),
 }
 
@@ -323,6 +329,11 @@ impl std::fmt::Display for ReadError {
                 f,
                 "库里存了一个不认识的 disposition：{s:?}（不默认成 reply —— \
                  那会让收件人以为还得回，而信上写着「说完了」）"
+            ),
+            ReadError::BadRejected(s) => write!(
+                f,
+                "mail_rejected 里有一行收件人解析不了：{s:?}（不当成空数组 —— \
+                 那会让「被拒时想发给谁」静默丢失）"
             ),
             ReadError::Db(e) => write!(f, "{e}"),
         }
@@ -660,6 +671,118 @@ fn queued_count_conn(c: &Connection, addr: &Address) -> Result<usize, ReadError>
         |r| r.get(0),
     )?;
     Ok(n as usize)
+}
+
+// ──────────────── 被拒的信（#1091、schema::V10） ────────────────
+
+/// 一封**从来没进过投递队列**的信 —— 它在门口就被拒了。
+///
+/// # 为什么不能并进 [`UndeliveredRow`]
+///
+/// | | `UndeliveredKind` | 本结构 |
+/// |---|---|---|
+/// | 库里有行吗 | 有（`mail_recipient`） | 有（`mail_rejected`） |
+/// | 会重试吗 | 会，有退避 | **永远不会** |
+/// | 收件人那边 | 还没到，但**会到** | 永远不来 |
+/// | 处置 | 等 | 重发（且当前这条链已经发不动了） |
+///
+/// 合成一个「有 N 封没送到」，人就会等一封永远不会到的信。
+#[derive(Debug, Clone)]
+pub struct RejectedRow {
+    pub id: String,
+    pub from_addr: String,
+    /// `(addr, role)`，`role` 是 `to` / `cc` / `bcc`
+    pub recipients: Vec<(String, String)>,
+    pub subject: String,
+    pub body_text: Option<String>,
+    pub hop: i64,
+    pub max_hop: i64,
+    pub reason: String,
+    pub created_at: String,
+}
+
+/// 这个人有多少封**没发出去**的信。
+///
+/// ⚠️ 比的是 `key()`（小写归一）—— 跟 `mail_recipient.addr` 同一个口径。
+/// 拿 `to_string()` 比会永远命中 0 条，而「0 条」跟「从来没被拒过」
+/// 在调用点长得一模一样。
+pub fn rejected_count(db: &Db, from: &Address) -> Result<usize, ReadError> {
+    db.with(|c| Ok(rejected_count_conn(c, from)))?
+}
+
+fn rejected_count_conn(c: &Connection, from: &Address) -> Result<usize, ReadError> {
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM mail_rejected WHERE from_addr = ?1",
+        params![from.key()],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
+/// 列出这个人没发出去的信，**新的在前**。
+///
+/// 排序用 `created_at`（RFC3339 字符串比较）再拿 `rowid` 抖开 ——
+/// 同一纳秒两封被拒时顺序才是稳定的。`id` 是 uuid v4，**不能拿来排**。
+pub fn rejected(db: &Db, from: &Address, limit: usize) -> Result<Vec<RejectedRow>, ReadError> {
+    // ⚠️ 里面那层 `Ok(…)` 不是多余的：`db.with` 的闭包只能返回 `DbError`。
+    //    包一层把「拿不到连接」和「这行数据有问题」分开。（跟 `queued_count` 同形。）
+    db.with(|c| Ok(rejected_conn(c, from, limit)))?
+}
+
+fn rejected_conn(
+    c: &Connection,
+    from: &Address,
+    limit: usize,
+) -> Result<Vec<RejectedRow>, ReadError> {
+    let mut stmt = c.prepare(
+        "SELECT id, from_addr, recipients, subject, body_text, hop, max_hop, reason, created_at
+           FROM mail_rejected
+          WHERE from_addr = ?1
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ?2",
+    )?;
+    // ⚠️ 逐行 `next()` 而不是 `query_map`：闭包只能返回 `rusqlite::Result`，
+    //    而收件人 JSON 解析失败要变成 `ReadError::BadRejected`。
+    //    在闭包里硬塞一个 ReadError 要么得改闭包签名（做不到），
+    //    要么得把解析失败静默成空数组（那正是要防的）。
+    let mut rows = stmt.query(params![from.key(), limit as i64])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let raw: String = r.get(2)?;
+        out.push(RejectedRow {
+            id: r.get(0)?,
+            from_addr: r.get(1)?,
+            recipients: parse_recipients(&raw)?,
+            subject: r.get(3)?,
+            body_text: r.get(4)?,
+            hop: r.get(5)?,
+            max_hop: r.get(6)?,
+            reason: r.get(7)?,
+            created_at: r.get(8)?,
+        });
+    }
+    Ok(out)
+}
+
+/// `[{"addr":"a@b","role":"to"}, …]` → `[(a@b, to), …]`
+///
+/// ⚠️ 解析不了就报 `BadRejected`，**不回落成空数组** —— 理由见那个变体的注释。
+fn parse_recipients(raw: &str) -> Result<Vec<(String, String)>, ReadError> {
+    let v: serde_json::Value =
+        serde_json::from_str(raw).map_err(|_| ReadError::BadRejected(raw.to_string()))?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| ReadError::BadRejected(raw.to_string()))?;
+    arr.iter()
+        .map(|item| {
+            let a = item.get("addr").and_then(|x| x.as_str());
+            let r = item.get("role").and_then(|x| x.as_str());
+            match (a, r) {
+                (Some(a), Some(r)) => Ok((a.to_string(), r.to_string())),
+                _ => Err(ReadError::BadRejected(raw.to_string())),
+            }
+        })
+        .collect()
 }
 
 // ──────────────── 投递状态总览（#1207） ────────────────

@@ -111,13 +111,13 @@ pub use id::{new_id, now};
 pub use outbound::{ChannelRegistry, LocalRoster, OutboundError, OutboundPolicy, PolicyError};
 pub use post::{
     post, AttachStorage, BodyStorage, Direction, Disposition, NewAttachment, NewMessage,
-    NewRecipient, PostError, PostOrigin, PostOutcome, Role, HOP_MAX,
+    NewRecipient, PostError, PostOrigin, PostOutcome, Role, HOP_MAX, REJECT_HOP_EXCEEDED,
 };
 pub use pump::{Delivered, Deliverer, Failed, Pump, PumpConfig, TickReport, TICK_SECS};
 pub use read::{
-    inbox, pending, pending_at, read_message, undelivered, InboxQuery, Mine, PendingItem,
-    ReadError, UndeliveredKind, UndeliveredRow, VisibleAttachment, VisibleMessage,
-    DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
+    inbox, pending, pending_at, read_message, rejected, rejected_count, undelivered, InboxQuery,
+    Mine, PendingItem, ReadError, RejectedRow, UndeliveredKind, UndeliveredRow, VisibleAttachment,
+    VisibleMessage, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT,
 };
 pub use retention::{BurnReport, RetentionConfig, Sweeper};
 pub use trust::{forget, remember, resolve, resolve_checked, FromTrust, TrustError, CONTACT_TABLE};

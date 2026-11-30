@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v1：四张表 + 索引。
 ///
@@ -441,6 +441,57 @@ const V9: &str = "
 ALTER TABLE mail_adapter_state ADD COLUMN identity TEXT;
 ";
 
+/// **v10：`mail_rejected` —— 发不出去的信也要留一条痕。**
+///
+/// # 为什么不能只用「返回 `Err`」交代
+///
+/// `post()` 在 `hop > HOP_MAX` 时整封不落库是对的（静默降级比报错糟），但它把
+/// **唯一一次有人知道这件事的机会**丢在了那一次调用的返回值里：
+///
+/// - 发信人这边：读完那次返回就往下走了，隔一轮连「我发过一封」都不记得；
+/// - 收信人那边：看到的是「他没回我」——实际上他回了，被拦在门口。
+///
+/// 真机踩过（#1091）：一天里 `send_msg` 有 3 次没发出去，其中 2 封**永久消失**，
+/// 是事后去翻审计流水才确认的。审计流水不是为这个用途设计的：不在 agent 的常规
+/// 视野里、要自己去翻，而且它的 `detail` 受工具结果保留期约束。
+///
+/// # 为什么是新表，不是复用 `mail_message`
+///
+/// `mail_message.thread_id` 是 NOT NULL + 外键。要在信表里记一封被拒的信，就得给它
+/// 造一条 thread 行 —— 而 `post_tx` 特意把深度判定放在归串**之前**，就是为了
+/// 「到顶时不留一条空 thread」。复用等于把那个决定反过来。
+///
+/// 也不并进 `mail_recipient` 的投递状态：那张表记的是「投过没投出去」，有行、有
+/// `attempts`、会退避重试。被拒的信**从来没有进过投递队列**，它永远不来。
+/// 并进去等于让人一直等一封不会到的信（#1091 §三 5）。
+///
+/// # 为什么正文也存
+///
+/// 单子那 2 封「永久消失」的损失是**内容**，不是计数。只记一个数字，发信人要重发
+/// 就得重写一遍 —— 而最有价值的那一封（13:31 那封直接反驳他判据的）恰好是最后一封。
+/// 被拒是罕见事件（当天 3 封），存全文的代价可以忽略。
+///
+/// # 老库升上来会怎样
+///
+/// 干净的 `CREATE TABLE`。不碰任何已有表，因此不受 `PRAGMA foreign_keys` 与
+/// 事务内设 `OFF` 那个 no-op 的影响。升上来之后旧记录当然不存在 —— 那张表从空开始，
+/// 而「空」在这里的含义是**准确地**「v10 之后没有被拒的信」，不是「从来没有过」。
+const V10: &str = "
+CREATE TABLE IF NOT EXISTS mail_rejected (
+    id          TEXT PRIMARY KEY,
+    from_addr   TEXT NOT NULL,
+    recipients  TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    body_text   TEXT,
+    hop         INTEGER NOT NULL,
+    max_hop     INTEGER NOT NULL,
+    reason      TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_rejected_from_time
+    ON mail_rejected(from_addr, created_at);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -452,6 +503,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (7, V7),
     (8, V8),
     (9, V9),
+    (10, V10),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。

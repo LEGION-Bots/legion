@@ -766,6 +766,65 @@ fn hop_of(tx: &Connection, origin: &PostOrigin) -> Result<i64, PostError> {
     Ok(1 + max_hop.unwrap_or(0))
 }
 
+/// 被拒信在 `mail_rejected.reason` 里的取值。
+///
+/// ⚠️ 用常量而不是字面量：写的人（`post`）和读的人（`read::rejected`、工具层）
+/// 必须是同一个串。两处各写一遍迟早漂，而漂了是**静默的**：写入成功、查询 0 行，
+/// 而「0 行」跟「从来没有被拒过」在返回值上长得一模一样。
+pub const REJECT_HOP_EXCEEDED: &str = "hop_exceeded";
+
+/// 拒发之后留一条痕（`schema::V10`）。
+///
+/// # 为什么返回 `()` 而不是 `Result`
+///
+/// 调用点必须原样返回 `PostError::HopExceeded`。要是把留痕的 `Err` 抛上去，
+/// 「这封信超过上限发不出去」就会变成「库出错了」—— 信照样没发出去，
+/// 而错误信息指向了一个错的地方。那是比不记更坏的失败。
+///
+/// # 但也不能默默吞
+///
+/// 记不住就打 `warn`：这一封除了审计流水之外就无处可查了，排障时得看得见。
+fn record_rejected(conn: &Connection, msg: &NewMessage, hop: i64, ts: &str) {
+    // 收件人存成 `[{"addr":"a@b","role":"to"}, …]` —— 跟 `mail_recipient` 的
+    // `(addr, role)` 两列同形，要重发时能照着拼回参数。
+    //
+    // ⚠️ 用 `key()` 不用 `to_string()`：`key()` 是库内口径（小写归一），
+    //    `to_string()` 是给人看的口径。要拼回 `send_msg(to=…)` 用哪一个都能解析，
+    //    但跟 `mail_recipient.addr` 对齐才能事后 join 得上。
+    let recipients = serde_json::Value::Array(
+        msg.recipients
+            .iter()
+            .map(|r| serde_json::json!({ "addr": r.addr.key(), "role": r.role.as_str() }))
+            .collect(),
+    )
+    .to_string();
+
+    if let Err(e) = conn.execute(
+        "INSERT INTO mail_rejected
+           (id, from_addr, recipients, subject, body_text, hop, max_hop, reason, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            new_id("r_"),
+            msg.from.key(),
+            recipients,
+            msg.subject,
+            msg.body_text,
+            hop,
+            HOP_MAX,
+            REJECT_HOP_EXCEEDED,
+            ts,
+        ],
+    ) {
+        tracing::warn!(
+            from = %msg.from,
+            hop,
+            error = %e,
+            "被拒的信没能留下痕迹 —— 信仍然没发出去（HopExceeded 照常返回），\
+             但这一封的内容除审计流水之外无处可查"
+        );
+    }
+}
+
 /// 落一封信。**幂等**：同一个 `(channel, external_id)` 重复调用只会有一行。
 ///
 /// 返回 `inserted: false` 表示「这封信之前就收过了」——
@@ -835,6 +894,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     let hop = hop_of(&tx, &msg.origin)?;
     if hop > HOP_MAX {
         tx.rollback()?;
+        // 留痕（#1091）：整封不落库是对的，但「发不出去」不能只活在那一次返回值里。
+        // ⚠️ 必须在 rollback **之后** —— 在事务里写的会被这次 rollback 一并撒销。
+        record_rejected(conn, msg, hop, &ts);
         return Err(PostError::HopExceeded { hop, max: HOP_MAX });
     }
 
