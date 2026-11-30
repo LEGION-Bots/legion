@@ -391,10 +391,277 @@ jobs:
           }
           Write-Output "✅ 全部 asset 已上传到 release $tag"
 
+# Linux AppImage job（2026-11-30 在 e3 上端到端实测通过）
+#
+# 设计口径（三条，都是从 windows job 那边学来的，不是拍脑袋）：
+#
+# ① **调用脚本，不抄命令**。
+#    windows job 是把 `node tauri.js build --bundles msi ...` 抄进 yaml 的，
+#    代价是漂了两次（--features byok 丢了，v0.5.3 的正式包 BYOK 关闭）。
+#    那个教训的产物就是 scripts/check-build-parity.sh。
+#    Linux 侧直接 `bash scripts/build-linux.sh` —— 参数只有脚本一份，
+#    结构上不可能漂。闸门不需要新增比对项（它只比 windows 那一对）。
+#
+# ② **工具用 apt 现装，不动共享镜像**（方案 A）。
+#    legion-ci:1.99.0 里没有 patchelf / file / squashfs-tools（实测：
+#    `command -v patchelf` → 无；python3 / node / cargo 都在）。
+#    实测 apt-get update + install 这三个包 = **49 秒**（2026-11-30，e3）。
+#    另一条路是出 1.99.1 镜像（一劳永逸、零网络依赖）—— **已开单 #1258
+#    排期**，但那是共享骨架（ci/Dockerfile 四个 workflow 共用），
+#    而且「先落地功能、再优化容器」不该混在一个 PR 里（红了分不清是谁的锅）。
+#
+# ③ **target 用容器自带的、随 run 销毁**。
+#    windows 那边显式指 F:\rust-target-ci-runs\<key>-release 是为了
+#    「生命周期不长于 workspace」。容器里 /workspace 本身就是一次性的
+#    docker volume ⇒ 天然满足，不需要再指。这是两条路，判据同一条。
+#    ⚠️ 但**卷不一定真被回收**：2026-11-30 实测 e3 有 10 个 Local Volume /
+#    40.9 GB，其中 8 个是 `GITEA-ACTIONS-*`（11-20 清过一次，那天 852 个）。
+#    ⇒ 末尾加了 `if: always()` 的清理步骤（见最后一步）。
+
+  build-appimage:
+    name: release / build appimage
+    runs-on: ubuntu-latest
+    # tauri 在 linux 上编译要 webkit2gtk / gtk-3 / librsvg / patchelf，
+    # 前三个在 legion-ci:1.99.0 里，patchelf 没有（下面现装）。
+    # ⚠️ **必须写 registry 全名**：短名 `legion-ci:1.99.0` 在 e3 上实测
+    #    `pull access denied` —— 本地没有这个名字的镜像，只有
+    #    `tachikoma-homebase.../legion-ci:1.99.0` 这一个。ci.yaml 里也是全名。
+    # ⚠️ 标签带版本号，不用 :latest（理由见 ci/Dockerfile 末尾）。
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
+    # release 冷编 + 前端 npm ci。比 windows 那条慢在「前端每次重装」，
+    # 但 e3 实测 release 编 10~20 分钟量级，90 分钟够。
+    timeout-minutes: 90
+
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ gitea.ref }}
+
+      # ── 前置断言：宁可红，不出废包 ──────────────────────────────────
+      # DGC_BASE_URL 是 `option_env!` 抓的**编译期**常量，不注入就编成 None，
+      # 包启动即 NoBaseUrl 且**不报错**（issue #575）。一个「能装上但
+      # 登录不了」的 release 包比没有包更糟。
+      # ⚠️ 容器默认 shell 是 **sh(dash)** ⇒ 用 POSIX 语法，别写 `set -o pipefail`。
+      - name: 断言 DGC_BASE_URL
+        run: |
+          set -eu
+          u="${DGC_BASE_URL:-}"
+          if [ -z "$u" ]; then
+            echo "❌ DGC_BASE_URL 没注入，拒绝打包"
+            echo "   修法：仓库「设置 → 变量」里有没有 DGC_BASE_URL？"
+            echo "   ⚠️ 是**变量 vars.**，不是**密钥 secrets.** —— 两个命名空间独立，"
+            echo "      写错会安静地求出空串（2026-11-24 就是这么红的）。"
+            exit 1
+          fi
+          echo "DGC_BASE_URL = $u"
+          case "$u" in
+            */v1|*/v1/)
+              echo "❌ DGC_BASE_URL 不能带 /v1 —— 代码只 trim 尾斜杠，会拼出 /v1/v1/auth/login"
+              exit 1 ;;
+          esac
+          case "$u" in
+            http://*|https://*) ;;
+            *) echo "❌ DGC_BASE_URL 必须是 http/https 绝对地址（当前：$u）"; exit 1 ;;
+          esac
+
+      # ── 私有依赖凭证 ────────────────────────────────────────────────
+      # ides-core / async-openai-ides 是私有仓，匿名 401。
+      # ⚠️ 前缀必须是 `http://`（Cargo.toml 里就是 http，默认 80）——
+      #    credential-store 按 `scheme://host` 前缀匹配，写 https 会静默 401。
+      # ⚠️ 用 printf 而不是 echo：echo 在某些 shell 里会带 \r，
+      #    token 尾部混进 CR ⇒ 认证失败且看不出原因（windows 那条
+      #    `-NoNewline` 躲的就是同一个坑）。
+      - name: 注入私有依赖凭证
+        env:
+          CI_TOKEN: ${{ secrets.CI_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "${CI_TOKEN}" ]; then
+            echo "❌ CI_TOKEN 是空的 —— 检查组织级 secret 是否注入"
+            exit 1
+          fi
+          git config --global credential.helper store
+          printf 'http://tckm.er:%s@tachikoma-homebase.tailb3b369.ts.net\n' "${CI_TOKEN}" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+          echo "✅ 凭证已写入 ~/.git-credentials（内容不打印）"
+
+      # ── AppImage 打包工具 ───────────────────────────────────────────
+      # patchelf：linuxdeploy 改写 rpath 要用。缺了它**只会在最后一步炸**，
+      #           前面几十分钟全白跑 ⇒ 必须放在编译之前。
+      # file / squashfs-tools：脚本尾部自证用（解包看 usr/bin/legion-webui）。
+      # libfuse2：容器里没有 /dev/fuse，装了也用不上；脚本自己会设
+      #           APPIMAGE_EXTRACT_AND_RUN=1 走解包路径。故意不装 —— 装了
+      #           反而会让人以为「FUSE 可用」。
+      - name: 装 AppImage 打包工具
+        run: |
+          set -eu
+          if command -v patchelf >/dev/null 2>&1 && command -v unsquashfs >/dev/null 2>&1; then
+            echo "ℹ️  已有 patchelf / unsquashfs，跳过"
+          else
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends patchelf file squashfs-tools
+            rm -rf /var/lib/apt/lists/*
+          fi
+          patchelf --version
+          unsquashfs -version | head -1
+
+      # ── 前端 ────────────────────────────────────────────────────────
+      # ⚠️ `npm ci` 不是 `npm install`：后者会悄悄升版本。
+      # ⚠️ 这一步不能省（不能用 --skip-frontend 骗过去）：容器里没有 dist，
+      #    复用不存在的产物 = 打进空前端。
+      - name: 前端构建
+        working-directory: crates/legion-webui
+        run: |
+          set -eu
+          node --version
+          npm --version
+          npm ci
+          npm run build
+          if [ ! -f dist/index.html ]; then
+            echo "❌ 前端构建完没有 dist/index.html"
+            exit 1
+          fi
+
+      # ── Rust + 打包 ─────────────────────────────────────────────────
+      # 参数只有一处：scripts/build-linux.sh。yaml 里不写 --bundles / --features。
+      # DGC_BASE_URL 由顶层 env 传下去（脚本从环境变量读，export 给 tauri）。
+      - name: 打 AppImage
+        run: bash scripts/build-linux.sh
+
+      - name: 收集产物
+        run: |
+          set -eu
+          mkdir -p dist
+          # ⚠️ 位置**问 cargo**，不猜路径（跟 build-linux.sh 同理）：
+          #    容器里 CARGO_TARGET_DIR 没设 ⇒ 落 <repo>/target，但这条不该
+          #    被写死 —— 哪天 workflow 指了别的 target，猜路径就会静默「没找到」。
+          td=$(cargo metadata --no-deps --format-version 1 \
+               | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')
+          echo "target_directory = $td"
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          echo "cargo version = $ver"
+          found=$(find "$td/release/bundle/appimage" -maxdepth 1 -name "*${ver}*.AppImage" -type f 2>/dev/null | head -5)
+          if [ -z "$found" ]; then
+            echo "❌ 没找到版本 $ver 的 .AppImage"
+            echo "   找过：$td/release/bundle/appimage"
+            ls -lR "$td/release/bundle" 2>/dev/null | head -20
+            exit 1
+          fi
+          printf '%s\n' "$found" | while read -r f; do
+            [ -n "$f" ] || continue
+            cp "$f" "dist/$(basename "$f")"
+            echo "✔ copied $(basename "$f")"
+          done
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: legion-linux-appimage
+          path: dist/*.AppImage
+
+      # ── 发布到 release assets ───────────────────────────────────────
+      # 只在 release 事件做（手动触发没有 tag，硬传会挂到别人的 release 上）。
+      # ⚠️ `curl -sf`：`-f` 让 4xx/5xx 返回非零，不假成功还打 ✅。
+      - name: Publish release assets
+        if: ${{ gitea.event_name == 'release' }}
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          TAG_NAME: ${{ gitea.ref_name }}
+          REPO: ${{ gitea.repository }}
+        run: |
+          set -eu
+          if [ -z "${GITEA_TOKEN}" ]; then
+            echo "❌ GITEA_TOKEN 是空的 —— 上传 release asset 需要它"
+            exit 1
+          fi
+          server="http://192.168.0.16:3000"
+          tag="$TAG_NAME"
+          echo "repo=$REPO tag=$tag"
+
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$ver" != "$tag" ]; then
+            echo "❌ 版本不一致：tag=$tag 但 Cargo.toml=v$ver"
+            exit 1
+          fi
+
+          authed() { curl -sf -H "Authorization: token $GITEA_TOKEN" "$@"; }
+
+          # release 实体应该已存在（事件就是 release published），兜底创建
+          if ! rel=$(authed "$server/api/v1/repos/$REPO/releases/tags/$tag" 2>/dev/null); then
+            echo "release $tag 不存在，创建中…"
+            rel=$(curl -sf -X POST \
+              -H "Authorization: token $GITEA_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" \
+              "$server/api/v1/repos/$REPO/releases")
+          fi
+          # 只用 python3 解 json（镜像里有），不引 jq
+          rid=$(printf '%s' "$rel" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+          echo "Release ID: $rid"
+
+          for f in dist/*.AppImage; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            # 同名 asset 先删，否则 Gitea 会建出重复附件
+            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name" || true)
+            if [ -n "$old" ]; then
+              aid=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d[0]["id"] if isinstance(d,list) and d else "")')
+              if [ -n "$aid" ]; then
+                curl -sf -X DELETE -H "Authorization: token $GITEA_TOKEN" \
+                  "$server/api/v1/repos/$REPO/releases/$rid/assets/$aid"
+                echo "已删除同名旧 asset: $name"
+              fi
+            fi
+            echo "Uploading $name..."
+            curl -sf -X POST -H "Authorization: token $GITEA_TOKEN" \
+              -F "attachment=@$f" \
+              "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name"
+            echo "✔ $name"
+          done
+          echo "✅ 全部 asset 已上传到 release $tag"
+
+      # ── 收尾：清 target ─────────────────────────────────────────────
+      # release 是**冷编**（每 run 一份独立 target），一个 target 二三十 G。
+      # `/workspace` 是 act_runner 分配的卷，job 结束不一定回收。
+      # 2026-11-30 实测 e3：10 个 Local Volume / 40.9 GB，其中 8 个是
+      # `GITEA-ACTIONS-*`；11-20 清过一次，那天涨到 852 个悬空卷。
+      #
+      # ⚠️ `if: always()` 是必须的：**失败了更该清** —— 红一次就留一地垃圾，
+      #    再叠上重试，几轮就能把 /data 吃满。
+      # ⚠️ 清理自己失败**不许盖掉构建结果**：只 warn，不 exit 1。
+      # ⚠️ 删前验路径形状 —— `rm -rf` 拿到空串或 `/` 的后果不可逆。
+      - name: 清理 target（省磁盘）
+        if: ${{ always() }}
+        run: |
+          td=$(cargo metadata --no-deps --format-version 1 2>/dev/null \
+               | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || true)
+          [ -n "$td" ] || td="$PWD/target"
+          case "$td" in
+            */target) ;;
+            *) echo "⚠️ target_directory 形状意外（$td），不删"; exit 0 ;;
+          esac
+          echo "清理 $td"
+          du -sh "$td" 2>/dev/null || true
+          rm -rf "$td" || echo "⚠️ 删除失败（不影响构建结果）"
+          df -h . | tail -1
+          echo "✔ 清理完成"
+
 # ## 已知边界（别让后来人以为「接了打包就全覆盖了」）
 #
-# 1. **只出 Windows msi**。macOS 没有 runner（煊：苹果每次人工 build），
-#    用 `scripts/build-macos.sh` 手动打。Linux 未接。
+# 1. **出 Windows msi + Linux AppImage**。macOS 没有 runner（煊：苹果每次人工 build），
+#    用 `scripts/build-macos.sh` 手动打。
+#    Linux 侧 2026-11-30 接上。脚本先在 e3 上端到端跑通（107 MB AppImage、
+#    DGC_BASE_URL 焊入、主二进制 GLIBC 底线 2.34）。
+#    ⚠️ **「Ubuntu 22.04+」只对主功能成立**（2026-11-30 实测翻盘）：包内 203 个
+#    `.so` 里 `libcups.so.2` 要 **GLIBC 2.36**（构建机 Debian 12 上拷进来的），
+#    超过 22.04 的 2.35 ⇒ 22.04 上启动正常、**打印功能坏**。
+#    全功能要 glibc ≥ 2.36（Ubuntu 24.04+ / Debian 12+）。见 issue #1273。
+#    ⚠️ **但那是手动 `docker run` 挂 /data/er-linux/legion 跑的**，CI 里
+#    `/workspace` 是 act_runner 分配的卷（路径不同）—— 脚本用 $REPO_ROOT
+#    相对定位，理论上透明，**但第一次真 run 仍要盯着**。
+#    ⚠️ 也没有任何一次「双击能起来」的验证（e3 没桌面）。
 # 2. **不跑测试**。打包是慢通道，测试由 `ci.yaml` / `windows.yaml` 负责。
 #    本 workflow 只证明「能打出包」+「地址焊进去了」。
 # 3. **`grep digitego.cn 产物` 不能证明「值是对的」** —— 它只能证明
@@ -403,3 +670,11 @@ jobs:
 #    `rerun-if-env-changed`）⇒ 本地有缓存时改值重编不会触发重编。
 #    CI 每次冷编（独立 target），所以这里不受影响；本地 `build-windows.sh`
 #    打 release 时要注意。已单开 issue 跟踪。
+#
+# 3b. **而且那个 grep 是「后缀匹配」**（2026-11-30 实测）：
+#    `build-*.sh` 把地址剥掉 scheme 算出 BASE_HOST（`www.digitego.cn`），
+#    再拿它去 grep。而一个焊着**旧值** `https://www.digitego.cn` 的二进制，
+#    拿 `digitego.cn`（不带 www）去搜**也命中 1 次** —— 实测确认。
+#    ⇒ 地址哪天漂成不带 www，旧包照样判「已编入」，假绿方向正好是危险的那个。
+#    修法是搜 `$DGC_BASE_URL` 全值（含 scheme），不是 BASE_HOST。
+#    本次**没改**（不在这个 PR 的范围），单开 issue 跟踪。
