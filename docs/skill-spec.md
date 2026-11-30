@@ -1,5 +1,7 @@
 # skill spec —— legion 的「工具书」标准
 
+<!-- doc-budget: 210 lines, 40/section -->
+
 > 定的是**判据**，不是踩坑日记。每条都写「不做会怎样」。
 > 实现见 `crates/legion-core/src/sensing.rs`（`SkillSource` / `SkillSensor`）。
 

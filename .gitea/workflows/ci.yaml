@@ -175,6 +175,30 @@ jobs:
       - name: 取代码
         uses: actions/checkout@v4
 
+      # ── 文档预算 + 判据快照（#916）─────────────────────────────
+      #
+      # 放在**最前面**（取代码之后）：纯文本扫，秒级。早失败能省掉后面
+      # 好几分钟编译 —— 文档约束不成立时，没必要先把依赖树编一遍。
+      #
+      # ⚠️ 它不靠开发机的任何目录（只读仓库里 git 跟踪的 *.md）⇒ 跑**真检查**，
+      #    不像 skill-drift 那样只能跑 `--self-test`。
+      #    但自证也得跑：只跑真检查的话，脚本被改成永远 `return 0` 同样是绿的。
+      #
+      # ⚠️ 容器默认 shell 是 **sh（dash）** ⇒ 只写 `set -eu`（`-o pipefail` 会直接秒挂）。
+      # ⚠️ job 的 name（`cargo test`）**不能改** —— 分支保护的 required 列表
+      #    认的是 `ci / cargo test`，改名字等于删掉旧 check ⇒ PR 永久 pending。
+      - name: 文档预算 + 判据快照（#916）
+        run: |
+          set -eu
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "❌ 容器里没有 python3，闸门无法运行 —— 别改成跳过，换镜像。"
+            exit 1
+          fi
+          echo "── 先自证闸门本身有效（正负样本）──"
+          python3 scripts/check-doc-budget.py --self-test
+          echo "── 再跑真检查 ──"
+          python3 scripts/check-doc-budget.py
+
       # ── skill 副本漂移闸门的**自证**（不是跑真闸门！）─────────────────────
       # ⚠️ 为什么 CI 跑 --self-test 而不跑真检查：
       #    CI runner 上**没有** `~/.legion/skills`（那是开发机的用户运行时目录）。
