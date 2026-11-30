@@ -42,8 +42,8 @@ use legion_core::db::Db;
 
 use crate::address::Address;
 use crate::deliver::{
-    mark_delivered_at, mark_failed_at, pack, settle_silent, who_has_mail, DeliverError,
-    DeliveryPack, RetryPolicy, DEFAULT_PACK_LIMIT,
+    mark_delivered_at, mark_failed_at, pack, who_has_mail, DeliverError, DeliveryPack, RetryPolicy,
+    DEFAULT_PACK_LIMIT,
 };
 use crate::id::{epoch_now, rfc3339};
 use crate::retention::{BurnReport, RetentionConfig, Sweeper};
@@ -128,11 +128,6 @@ pub struct TickReport {
     /// ⚠️ 这个数**不应该**再被读作「这个人没信」：没信的人压根不会进名单
     /// （名单是 [`who_has_mail`] 问库要的）。它现在是个异常信号。
     pub skipped_idle: usize,
-    /// 本次**静默送达**了多少行。
-    ///
-    /// ⚠️ 2026-11-25 起**恒为 0**：那条路径已停用，所有 `queued` 的信都会叫醒人。
-    /// 字段留着只为不打断日志和报告的形状，见 [`crate::deliver::settle_silent`]。
-    pub settled_silent: usize,
     /// 这一轮扫了保留期没有。
     ///
     /// `None` = **没扫**（没配天数，或者没到间隔）—— 跟
@@ -208,18 +203,15 @@ impl Pump {
         let cfg = self.cfg.clone();
         let at = rfc3339(now_secs);
 
-        // ⓪-a 静默送达 —— **已停用**（2026-11-25）。
+        // ⓪-a 静默送达 —— 2026-11-25 起**没有了**。
         //
-        // 上一版：`ack` / `over` / 串已关的信不进唤醒名单，由 `settle_silent`
+        // 上一版：`ack` / `over` / 串已关的信不进唤醒名单，由 `deliver::settle_silent`
         // 直接标 `delivered`。现在「要不要叫醒」不再由信里的字段决定 ——
         // `disposition` 降级成纯记录，所有 `queued` 的信一律走下面 ⓪-b 被叫醒、被投。
         //
-        // `settle_silent` 因此恒返回 0（见它的文档）。调用点和报告字段保留，
-        // 一并删是清理工作，留给 issue。
-        let mut report = TickReport {
-            settled_silent: settle_silent(db, now_secs)?,
-            ..Default::default()
-        };
+        // ⚠️ 别把这条路径加回来（宁可什么都不做、看得见，也不要它偷偷丢信、看不见）：
+        //    它会静默吞掉本该叫醒的信，而且不报错。那个空壳与它的调用点已在 #1032 删干净。
+        let mut report = TickReport::default();
 
         // ⓪-0 到期的正文该烧了没（2026-11-26 加，见 `crate::retention`）
         //
