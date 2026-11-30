@@ -231,6 +231,10 @@ step "check:hljs" npm run -s check:hljs
 # ⭐ 动画类纪律（#446 / #451）—— 「用了 tw-animate-css 的族，但包里没那个族」
 #    是**零成本的错**：不报错、不影响构建，只有真渲染才看得见（#446 藏了很久）。
 step "check:tailwind-classes" npm run -s check:tailwind-classes
+# ⭐ 颜色类纪律（#451 第 ③ 类）—— 「写了 bg-foo，而 --color-foo 从没注册」
+#    也是零成本的错（#733：色块透明、无描边，藏到有人真的看才被发现）。
+#    判据是**编译器实编**（`@tailwindcss/node` 的 compile），Δ=0 才算死。
+step "check:tailwind-colors" npm run -s check:tailwind-colors
 # ⚠️ 这一条 = tsc --noEmit && svelte-check --threshold error（CI 也是这一条）
 step "typecheck（tsc + svelte-check）" npm run -s typecheck
 step "npm test（vitest run）" npm run -s test
