@@ -387,6 +387,68 @@ mod tests {
         );
     }
 
+    /// ⭐⭐ **请求被拆成两个 TCP 段时，旧实现必红**（#1242 的真实故障形态）
+    ///
+    /// 上一条用的是「1 MiB 大 body」—— 它证明的是「体大到一次读不完」。
+    /// 而 #1242 撞的是**小请求也被拆段**：客户端 write 头、被调度打断、再 write 体，
+    /// 假 server 拿着头就回了并 close。
+    ///
+    /// 这条把「拆段」**确定性地造出来**（`set_nodelay` + 两次写之间 sleep），
+    /// 不依赖负载、不依赖机器快慢 —— 所以它能在**单跑**时抓住旧实现。
+    ///
+    /// ⚠️ 为什么必须 `set_nodelay(true)`：Nagle 默认开着，小包会被攒着合并成大包，
+    /// 于是「两次 write」到对端可能合成**一次** read —— 那正是旧实现单跑一直绿的原因。
+    /// （这是解释，不是判据；判据只需要「头先到、体后到」这个前提成立，而 flush + sleep 保证了它。）
+    #[test]
+    fn 分段请求_旧实现必红() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let srv = spawn_http(
+            "401 Unauthorized",
+            &[("Content-Type", "application/json")],
+            RESP_BODY,
+        );
+        let mut s = std::net::TcpStream::connect(srv.base.trim_start_matches("http://"))
+            .expect("连不上假 server");
+        s.set_nodelay(true).expect("关 Nagle");
+
+        // body **小到一次 read 装得下** —— 这是关键：旧实现的失败不是「体太大」，
+        // 而是它拿着头就往下走了。install / manager 那两条真实测试就是这个形状。
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+
+        s.write_all(head.as_bytes()).expect("写请求头");
+        s.flush().expect("flush 头");
+        // ⭐ 这 50ms 就是「客户端被调度打断」的等价物：头已上线，体还没写。
+        std::thread::sleep(Duration::from_millis(50));
+        // 不 expect：旧实现下这里会拿到 RST，让断言去说，不在 panic 上归因。
+        let body_write = s.write_all(body.as_bytes()).and_then(|_| s.flush());
+
+        let mut resp = Vec::new();
+        let resp_read = s.read_to_end(&mut resp);
+        let text = String::from_utf8_lossy(&resp);
+
+        let want = head.len() + body.len();
+        let got = srv.bytes_read.load(Ordering::SeqCst);
+        assert_eq!(
+            got,
+            want,
+            "分段请求没读满：读到 {got} / 共 {want}（读到 {} = 只有头，说明拿着头就往下走了）；\
+             写体结果 {body_write:?}；读响应结果 {resp_read:?}",
+            head.len()
+        );
+        assert!(
+            text.starts_with("HTTP/1.1 401"),
+            "分段请求也得拿到 401，实际前 120 字节：{}",
+            &text[..text.len().min(120)]
+        );
+    }
+
     /// 假 server 回的 401 体（测试自己也要用它做断言，所以提成常量）
     const RESP_BODY: &str = r#"{"error":"unauthorized"}"#;
 }
