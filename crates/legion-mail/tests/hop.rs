@@ -468,3 +468,156 @@ fn 到顶的报错要说清状态和出路_不替人判原因() {
          实际：{text}"
     );
 }
+
+// ─────────────── 被拒时第一句给动作，不是给数字 ───────────────
+
+/// 被拦的时候人**只读第一句**（#1091 第二/四节的真实事故）。
+///
+/// ⚠️ 这条的负对照不是摆设：同一天里 hemo 的三次失败中，有两次是
+/// 「参数不是合法 JSON」——那种错**重试有用**（他 6 秒后重发就成功了）。
+/// 如果「别重试」变成所有错误的通用前缀，「被拒」和「参数错」就混成一态，
+/// 这句提示本身也就失效了。
+#[test]
+fn 到顶的报错第一句就给动作_别的错误不跟着学() {
+    let db = fresh();
+    let last = chain_to(&db, HOP_MAX);
+    let text = post(
+        &db,
+        msg(
+            "xiaoyue@legion.local",
+            "ade@legion.local",
+            "再一跳",
+            PostOrigin::Woken {
+                message_ids: vec![last],
+            },
+        ),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        text.starts_with("别重试"),
+        "第一句必须是动作：被拦时人只读第一句，把「第几跳」放在前面等于什么都没说。实际：{text}"
+    );
+
+    // ── 负对照：一个**重试有用**的错误，不许也长成「别重试」 ──
+    let mut no_rcpt = msg(
+        "xiaoyue@legion.local",
+        "ade@legion.local",
+        "没人收",
+        PostOrigin::Fresh,
+    );
+    no_rcpt.recipients.clear();
+    let other = post(&db, no_rcpt).unwrap_err().to_string();
+    assert!(
+        !other.starts_with("别重试"),
+        "「没收件人」是写错了、改一下就能发，不属于「别重试」。实际：{other}"
+    );
+}
+
+// ─────────────── 踩在上限上的那一封要报出来 ───────────────
+
+/// `hop == HOP_MAX` 的信**能发**，但发信人事后不知道「这是最后一封」。
+/// #1091 的事故里，丢掉的两封都是「最后一封之后还想补一句」。
+///
+/// 给的是个返回位（像 `landed_in_closed_thread`），不是文档里的约定。
+#[test]
+fn 踩在上限上的那一封要报出来_浅的不要说() {
+    let db = fresh();
+
+    // 父信 hop = HOP_MAX-1 ⇒ 这一封 hop = HOP_MAX（最后一封，发得出去）
+    let last = chain_to(&db, HOP_MAX - 1);
+    let at_limit = post(
+        &db,
+        msg(
+            "ade@legion.local",
+            "xiaoyue@legion.local",
+            "最后一封",
+            PostOrigin::Woken {
+                message_ids: vec![last],
+            },
+        ),
+    )
+    .expect("踩在上限上的信是**能发**的，不能被拒");
+    assert_eq!(at_limit.hop, HOP_MAX, "跳深度要报准");
+    assert!(
+        at_limit.at_hop_limit,
+        "这是最后一封，得让发信人知道 —— 否则他等对方回了才发现在发不出去"
+    );
+
+    // ── 负对照：浅一跳的那封不许也报 true（否则「最后一封」提示恒亮） ──
+    let last2 = chain_to(&db, HOP_MAX - 2);
+    let below = post(
+        &db,
+        msg(
+            "ade@legion.local",
+            "xiaoyue@legion.local",
+            "还能再说一句",
+            PostOrigin::Woken {
+                message_ids: vec![last2],
+            },
+        ),
+    )
+    .unwrap();
+    assert_eq!(below.hop, HOP_MAX - 1);
+    assert!(
+        !below.at_hop_limit,
+        "还差一跳就到顶，不该说「这是最后一封」。实际 hop={}",
+        below.hop
+    );
+
+    // ── 链根也必须是 false（`0 >= HOP_MAX` 这种反向 bug） ──
+    let root = post(
+        &db,
+        msg(
+            "xiaoyue@legion.local",
+            "ade@legion.local",
+            "起",
+            PostOrigin::Fresh,
+        ),
+    )
+    .unwrap();
+    assert_eq!(root.hop, 0);
+    assert!(!root.at_hop_limit, "链根离上限最远，不该报 true");
+}
+
+/// `PostOutcome` 有**两个**构造点（主路径 + 幂等命中），两个都得说得对。
+///
+/// ⚠️ 幂等命中那一支的 `hop` 是**从库里读的原值**，不是重算的 ——
+/// 同一封信不能因为重发一次就变脸。这一条单测就是为了钉死它，
+/// 顺便覆盖「第二个构造点漏改」这个经典位置。
+#[test]
+fn 幂等命中也要报出正确的跳上限() {
+    let db = fresh();
+    let last = chain_to(&db, HOP_MAX - 1);
+    let mut m = msg(
+        "ade@legion.local",
+        "xiaoyue@legion.local",
+        "外部信",
+        PostOrigin::Woken {
+            message_ids: vec![last],
+        },
+    );
+    // ⚠️ 幂等的键是 `external_id`（`ux_mail_message_ext`），
+    //    **不是** `external_key` —— 后者是**串**的归并键（thread 级）。
+    //    我第一版就写成 `external_key`，结果第二次不是幂等命中。
+    m.external_id = Some("ext-1091".to_string());
+    m.channel = Channel::Local(Channel::LEGION.to_string());
+
+    let first = post(&db, m.clone()).unwrap();
+    assert!(first.inserted, "第一次必须是新行");
+    assert_eq!(first.hop, HOP_MAX);
+    assert!(first.at_hop_limit, "最后一封，第一次就得报出来");
+
+    // 再发一次（同一个 external_key）⇒ 幂等命中，走第二个构造点
+    let again = post(&db, m).unwrap();
+    assert!(!again.inserted, "同一 external_id 应该是幂等命中");
+    assert_eq!(
+        again.hop, first.hop,
+        "幂等命中的 hop 是库里原值，不能重算成别的"
+    );
+    assert!(
+        again.at_hop_limit,
+        "幂等命中那个构造点也得报 true —— 两个构造点说法不一致就是 bug"
+    );
+}

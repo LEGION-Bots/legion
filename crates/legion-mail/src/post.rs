@@ -547,6 +547,15 @@ pub struct PostOutcome {
     pub landed_in_closed_thread: bool,
     /// ⭐ 这封信的**跳深度**（`0` = 链根）。落库的值，幂等命中时是库里那条原值。
     pub hop: i64,
+    /// 这一封**正好踩在上限上** —— 发出去了，但下一跳就会被拒。
+    ///
+    /// ⚠️ 跟 [`Self::landed_in_closed_thread`] 同一个理由：
+    /// 它是一个**看得见的返回位**，不是一条只活在文档里的约定。
+    ///
+    /// 为什么需要它：`hop == HOP_MAX` 的信**能发**，发信人却不知道
+    /// 「这是最后一封」—— 等他回了、要再补一句，才发现发不出去（整封不落库）。
+    /// 真实事故里最有价值的那封正好是最后一封（#1091 第三节第 3 条）。
+    pub at_hop_limit: bool,
 }
 
 // ─────────────────────── 错误 ───────────────────────
@@ -631,7 +640,7 @@ impl std::fmt::Display for PostError {
             ),
             PostError::HopExceeded { hop, max } => write!(
                 f,
-                "这一封是第 {hop} 跳，超过上限 {max} —— 整封没落库，谁也不会收到。\
+                "别重试 —— 这一封是第 {hop} 跳，超过上限 {max}，整封没落库，谁也不会收到。\
                  这一跳是从**这一轮怎么起的**算出来的，跟 in_reply_to 挂哪封无关：\
                  换一封浅父信换不掉它。要接着往下说，只能换一个新起点\
                  （人直接叫你 / 外部事件进来 = fresh = hop 0）。"
@@ -810,6 +819,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
                 closed_thread_now: false,
                 landed_in_closed_thread: state == "closed",
                 expects_reply,
+                // ⚠️ 幂等命中要报**库里那条原值**的跳深度倒推出来的事实，
+                //    不是「本次调用本来会算出多少」—— 同一封信不能因为重发就变脸。
+                at_hop_limit: hop >= HOP_MAX,
                 hop,
             };
             tx.rollback()?;
@@ -955,6 +967,9 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         closed_thread_now,
         landed_in_closed_thread,
         expects_reply: msg.expects_reply,
+        // 能走到这里 ⇒ `hop <= HOP_MAX`（上面那道闸），所以 `>=` 等价于 `==`。
+        // 用 `>=` 是为了万一以后 HOP_MAX 改成 0，这里不会变成恒 false。
+        at_hop_limit: hop >= HOP_MAX,
         hop,
     })
 }
