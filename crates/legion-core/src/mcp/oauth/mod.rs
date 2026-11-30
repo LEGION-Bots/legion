@@ -7,8 +7,19 @@
 //! | ① 积木 | [`discovery`] / [`registration`] / [`pkce`] / [`auth_url`] | PRM 地址 → 能点的授权 URL | 无 |
 //! | ② 一次授权的全过程 | [`flow`]（`begin` + `complete`）/ [`loopback`] / [`exchange`] / [`store`] | 并发起 → token 落盘 | 有（端口、pending） |
 //! | ③ 能被界面轮询的状态机 | [`connect`] | server id → 「现在到哪了」 | 有（一张按 id 的表） |
+//! | 横切：事后能查 | [`audit`] | 被拒 / 刷新 / 断开 → 一行结构化日志 | 无 |
 //!
-//! ## ⚠️ 到这里为止，**包里还点不出登录**
+//! ## ✅ 现在真的能点了（2026-11-30 订正）
+//!
+//! 下面那段「包里还点不出登录」是 **2026-11-29 之前的状态，已过期**。
+//! #1058 关闭时在真机上验过：点「连接」→ 系统浏览器 → 回来连上 **77 个工具**；
+//! 断开真的调了对方的撤销端点（断开前 `initialize` 回 200，断开后回 401 `invalid_token`，
+//! 而 `expires_at` 还剩 57 分钟 —— 是秒销不是过期）。
+//!
+//! ⚠️ 留着下面那段是为了让人知道**当初缺什么**（IPC / 四态 / 弹浏览器 / 轮询），
+//! 那四件分别在阶段 3a-1 / 3a-2 / 3a-3 补上了。
+//!
+//! ## ⚠️ 补上之前的状态（历史，勿作现状依据）
 //!
 //! | 有 | 还没有 |
 //! |---|---|
@@ -42,6 +53,8 @@
 //!    [`super::transport::HTTP_TIMEOUT_GLOBAL`] 上 —— 那个值是「一次工具调用」的
 //!    预算（120s），拿它去等一个元数据文档会让「对方不答」拖成两分钟。
 
+/// ⭐ #1237 ①：被拒 / 刷新 / 断开三条路**共用一个出口**的审计日志。
+pub mod audit;
 pub mod auth_url;
 /// ⭐ 阶段 3a-1：把 `begin` / `complete` 装成**能被界面轮询的状态机**。
 pub mod connect;
@@ -57,6 +70,7 @@ pub mod revoke;
 pub mod session;
 pub mod store;
 
+pub use audit::{Audit, BearerMark, ClientMark};
 pub use auth_url::{build, AuthRequest};
 pub use connect::{AuthCoordinator, AuthState, CancelOutcome, DisconnectOutcome, Stage};
 pub use discovery::{discover, AuthServer, DiscoverySource};

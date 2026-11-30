@@ -42,6 +42,7 @@ use serde::Serialize;
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
 
+use super::audit::{self, Audit};
 use super::error::OAuthError;
 use super::flow::{begin as begin_flow, CALLBACK_TIMEOUT};
 use super::http::OauthHttp;
@@ -658,7 +659,24 @@ impl AuthCoordinator {
         };
 
         // ② 删本地 + 停掉在飞的 + 通知边界
-        let removed = store::clear(&dir, server_id)?;
+        //
+        // ⚠️ 这里失败**也要落审计**（#1237 ①）：断开本身就失败了，是最该能查的一种。
+        //    但它**不是**「撤销没发出去」—— 压根还没走到那一步，所以用 `NotAttempted`。
+        let removed = match store::clear(&dir, server_id) {
+            Ok(r) => r,
+            Err(e) => {
+                audit::emit(&Audit::Disconnected {
+                    server: server_id.to_string(),
+                    // 票读到了就带上它 —— 「哪个 client 的票删不掉」是个具体得多的问题。
+                    client: audit::mark_client(rec.as_ref().map(|r| r.client_id.as_str())),
+                    removed: false,
+                    revocation: Revocation::NotAttempted {
+                        detail: format!("删本地票就失败了，还没到撤销那步：{e}"),
+                    },
+                });
+                return Err(e);
+            }
+        };
         if let Ok(mut slots) = self.inner.slots.lock() {
             // 顺便把一条在飞的也停掉 —— 否则「断开」之后那条线程还在等回调，
             // 而它等到了会把票又写回去（用户刚说不要）。
@@ -671,6 +689,17 @@ impl AuthCoordinator {
         self.inner.fire(server_id);
 
         // ③ 尽力撤销
+        //
+        // ⚠️ 先把 client 指纹和**脱敏用的票原文**算出来 —— 下面那个 `match`
+        //    会把 `rec` move 走，之后就拿不到了。
+        let client_mark = audit::mark_client(rec.as_ref().map(|r| r.client_id.as_str()));
+        let (secret_at, secret_rt) = match rec.as_ref() {
+            Some(r) => (
+                r.tokens.access_token.clone(),
+                r.tokens.refresh_token.clone().unwrap_or_default(),
+            ),
+            None => (String::new(), String::new()),
+        };
         let revocation = match (notes, rec) {
             // 票没读到：删是删了，但不知道里面写了什么，也就没法去撤。
             (Some(note), _) => Revocation::NotAttempted {
@@ -694,6 +723,21 @@ impl AuthCoordinator {
                 }
             },
         };
+
+        // ⭐ 审计（#1237 ①）：断开这条路原来**一行都不写**，事后只能问用户
+        //    「界面写的是哪句」。这一条要能回答三个问题：本地删了没、对方撤了没、
+        //    用的是哪个 client（复用路径出问题时能看出来）。
+        //
+        // ⚠️ `revocation` 里的 `detail` 是**撤销端点回的自由文本**（截 200 字符）。
+        //    对方照样可能把 `token` 回显在里面 ⇒ 落日志的那一份必须先脱敏。
+        //    而**返回给用户**那份要原文（那是可行动信息）—— 两个出口、两种要求。
+        let secrets: [&str; 2] = [secret_at.as_str(), secret_rt.as_str()];
+        audit::emit(&Audit::Disconnected {
+            server: server_id.to_string(),
+            client: client_mark,
+            removed,
+            revocation: audit::redact_revocation(revocation.clone(), &secrets),
+        });
 
         Ok(DisconnectOutcome {
             removed,

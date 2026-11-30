@@ -34,6 +34,7 @@ use crate::domain::mcp::{McpServerConfig, McpTransport};
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
 
+use super::audit;
 use super::error::OAuthError;
 use super::exchange::{refresh, TokenSet};
 use super::http::OauthHttp;
@@ -111,6 +112,57 @@ impl OAuthSession {
     /// 只改内存的话，进程重启后拿旧的那个去刷，得到 `invalid_grant`，
     /// 用户莫名其妙被踢出登录（而这次登录才刚做过）。
     pub fn refresh_now(&self) -> Result<(), OAuthError> {
+        // ⚠️ 刷新**前**手里那把票 —— 审计要记它（#1237 ②），否则「刷完之后用的
+        //    还是不是同一张」这件事事后没法查。
+        let before = audit::mark_bearer(self.bearer().as_deref());
+
+        // ⭐ 脱敏用的原文（只活在这个函数里，不进任何结构体、不进日志）。
+        //
+        // ⚠️ 为什么刷新失败也要抹：`OAuthError::BadDocument` 的 `detail` 是
+        //    **对方回的 body 截 200 字符**（`exchange.rs:147`）。对方把
+        //    `refresh_token` 回显在错误里是现实发生的事 —— 票会从「对方的话」
+        //    这条路漏进日志，哪怕 `BearerMark` 那边已经只存指纹。
+        let (secret_rt, secret_at) = {
+            let t = self.tokens.lock().ok();
+            match t {
+                Some(t) => (
+                    t.refresh_token.clone().unwrap_or_default(),
+                    t.access_token.clone(),
+                ),
+                None => (String::new(), String::new()),
+            }
+        };
+        let secrets: [&str; 2] = [secret_rt.as_str(), secret_at.as_str()];
+
+        match self.refresh_inner() {
+            Ok(()) => {
+                audit::emit(&audit::Audit::Refreshed {
+                    server: self.server_id.clone(),
+                    bearer: before,
+                    ok: true,
+                    detail: None,
+                });
+                Ok(())
+            }
+            Err(e) => {
+                audit::emit(&audit::Audit::Refreshed {
+                    server: self.server_id.clone(),
+                    bearer: before,
+                    ok: false,
+                    // ⚠️ `to_string()` 而非 `Debug`：前者是给人看的那句。
+                    //    然后**必须过一遍脱敏** —— 它里面可能夹着对方回显的票。
+                    detail: Some(audit::redact_secrets(&e.to_string(), &secrets)),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    /// 真正刷一次（不含审计）。
+    ///
+    /// ⚠️ 拆出来只为了一件事：让「成功/失败两条路都落审计」有**唯一**的收口，
+    /// 而不是在三个 `?` 上各打一遍（那必然漏一个）。
+    fn refresh_inner(&self) -> Result<(), OAuthError> {
         let (current_rt, access) = {
             let t = self.tokens.lock().map_err(|_| OAuthError::TokenStore {
                 path: self.dir.display().to_string(),
@@ -170,5 +222,20 @@ impl OAuthSession {
     /// 判据用的：现在内存里那把 access token。
     pub fn access_token(&self) -> Option<String> {
         self.bearer()
+    }
+
+    /// 这个会话是给哪个 server 装的 —— 审计日志要它（#1237 ①）。
+    ///
+    /// ⚠️ 不做成 `pub` 字段：`server_id` 一旦可写，「这条日志说的是谁」
+    /// 就有了第二个事实源。
+    pub fn server_id(&self) -> &str {
+        &self.server_id
+    }
+
+    /// 手里的 `client_id` —— 审计日志用它区分「复用旧 client」和「新注册了一个」。
+    ///
+    /// ⚠️ 跟 `server_id` 同理，只读。
+    pub fn client_id(&self) -> &str {
+        &self.client_id
     }
 }

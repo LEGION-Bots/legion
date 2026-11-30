@@ -1075,7 +1075,7 @@ impl HttpTransport {
     /// 两者下一步动作不同：401 ⇒ 重新授权；刷新失败（网络 / AS 挂了）⇒ 等一下再试。
     /// 报成 401 会让人去重新点登录，而真正的问题是连不上授权服务器。
     fn post(&mut self, body: &Value) -> Result<(Option<String>, String), McpError> {
-        let (code, err) = match self.post_once(body) {
+        let (code, err) = match self.post_once(body, false) {
             Ok(v) => return Ok(v),
             Err((code, err)) => (code, err),
         };
@@ -1094,7 +1094,7 @@ impl HttpTransport {
 
         match auth.refresh_now() {
             // 刷新成功 ⇒ 重发**一次**。它再 401 就把那个 401 原样交上去（不再递归）。
-            Ok(()) => self.post_once(body).map_err(|(_, e)| e),
+            Ok(()) => self.post_once(body, true).map_err(|(_, e)| e),
             Err(e) => Err(McpError::NeedsAuth {
                 resource_metadata: String::new(),
                 detail: format!(
@@ -1111,7 +1111,18 @@ impl HttpTransport {
     /// 错误额外带上**状态码** —— 因为「要不要刷新」只看 401 这一次判断，
     /// 而错误类型里「401 但是挑战头没入口」会退化成 `Transport`（不是 `NeedsAuth`）。
     /// 用类型表达不了「真的是 401」，那就把码带出来。
-    fn post_once(&mut self, body: &Value) -> Result<(Option<String>, String), (u16, McpError)> {
+    ///
+    /// # ⭐ `after_refresh` 是审计用的（#1237 ①）
+    ///
+    /// `false` = 本次调用里的**第一次**尝试；`true` = 刷新之后的**重发**。
+    /// 两者在日志里必须能分开 —— 把「正常的刷新前奏」和「刷新过了还是不认」
+    /// 压成同一条，读日志的人就会把前者当成后者（而它们下一步动作相反）。
+    /// 它**不参与任何控制流**：只传±日志。
+    fn post_once(
+        &mut self,
+        body: &Value,
+        after_refresh: bool,
+    ) -> Result<(Option<String>, String), (u16, McpError)> {
         // ⚠️ `self.agent.post()`，不是 `ureq::post()` —— 后者走全局默认 agent，
         //    配不了 timeout（#812）。
         let req = self.apply_headers(self.agent.post(&self.url));
@@ -1133,6 +1144,12 @@ impl HttpTransport {
                 .get("www-authenticate")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
+
+            // ⭐ 审计：**只对 401 记**。这是鉴权那本账；500 / 403 有自己的错误链，
+            //    混进来会让「这条日志说明登录有问题」这个读法失效。
+            if code == 401 {
+                self.audit_rejected(www.as_deref(), code, after_refresh);
+            }
             return Err((code, Self::status_error(code, www.as_deref())));
         }
 
@@ -1146,6 +1163,32 @@ impl HttpTransport {
             .read_to_string()
             .map_err(|e| (0, self.classify(e)))?;
         Ok((sid, text))
+    }
+
+    /// 审计一条「带票的请求被 401 拒了」（#1237 ①）。
+    ///
+    /// ⚠️ **只从 [`Self::post_once`] 里调** —— 那里是唯一同时握着 `code`、
+    /// `WWW-Authenticate` 和会话句柄的地方。若放到 [`Self::post`] 里，`www` 已经
+    /// 被 `status_error` 吃掉了（那边只把「要登录」变成错误类型，不往外带货）。
+    ///
+    /// ⚠️ **没挂 OAuth 会话就不记**：那不是「登录出了问题」，是「这里压根没有登录这回事」
+    /// （手填 token / 无鉴权的 server）。混进同一本账会让「有这条日志 ⇒ 得查登录」失效。
+    fn audit_rejected(&self, www: Option<&str>, code: u16, after_refresh: bool) {
+        use crate::mcp::oauth::audit::{self, Audit};
+
+        let Some(auth) = self.auth.as_ref() else {
+            return;
+        };
+        audit::emit(&Audit::Rejected {
+            server: auth.server_id().to_string(),
+            // ⚠️ 现读 `bearer()`：`apply_headers` 也是现读，两处读到的是同一把。
+            //    若改成「构造时缓存一份」，「带了票与否」就会跟实际发出去的不一致。
+            bearer: audit::mark_bearer(auth.bearer().as_deref()),
+            client: audit::mark_client(Some(auth.client_id())),
+            http: code,
+            challenge: www.and_then(audit::challenge_error),
+            after_refresh,
+        });
     }
 
     /// 把 ureq 的错误翻成**能据此决定下一步做什么**的话（#812 判据 3）。
