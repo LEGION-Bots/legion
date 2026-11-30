@@ -7,6 +7,18 @@
 use ides_core::tool::Tool;
 use legion_ides::fs_tools::{scoped_tools, BashTool, EditTool, FsScope, ReadTool, WriteTool};
 
+/// 等一条后台命令「输出真搬完」的上限（毫秒）。
+///
+/// ## 为什么是二十秒，而不是五秒（#1271）
+///
+/// 这个 target 有 100+ 条测试、大量起真实子进程，`cargo test` 默认多线程并行。
+/// Windows 上进程启动要过 Defender 实时扫描 —— `echo done` 在并行负载下
+/// 5 秒内可能连一个字都没搬过来（实测三条无关分支全红在这里）。
+///
+/// 正常情况这里是毫秒级返回，二十秒只是天花板，不拖慢快路径。
+/// 一开始写成 5 秒是因为在 macOS 上从未见过接近的数字 —— 那是**只在一个平台量过**。
+const OUTPUT_WAIT_MS: u64 = 20_000;
+
 /// 造一个临时「家」+ 三个绑了它的工具。
 fn setup() -> (tempfile::TempDir, FsScope) {
     let dir = tempfile::tempdir().expect("建临时目录");
@@ -2767,7 +2779,7 @@ async fn process_output_returns_background_stdout() {
     let id = start_background_async(scope, "test-agent", "echo hello-from-bg").await;
 
     // ⚠️ 输出是**异步**到达的（排空线程 + 进程退出），要等一下
-    let text = wait_for_output(&id, "test-agent", 5000).await;
+    let text = wait_for_output(&id, "test-agent", OUTPUT_WAIT_MS).await;
     assert!(
         text.contains("hello-from-bg"),
         "该拿到后台命令的输出，实际：{text:?}"
@@ -2889,7 +2901,7 @@ async fn ui_snapshot_does_not_steal_agent_output() {
     );
 
     // ⭐ 关键：UI 看了 6 次之后，agent 仍然能完整拿到
-    let agent_text = wait_for_output(&id_str, "test-agent", 3000).await;
+    let agent_text = wait_for_output(&id_str, "test-agent", OUTPUT_WAIT_MS).await;
     assert!(
         agent_text.contains("precious"),
         "⚠️ UI 看过了就把 agent 的内容偷走了！agent 拿到：{agent_text:?}"
@@ -2903,7 +2915,7 @@ async fn process_output_returns_null_when_no_new_content() {
     let id = start_background_async(scope, "test-agent", "echo once").await;
 
     // 先把内容读干净
-    let _ = wait_for_output(&id, "test-agent", 5000).await;
+    let _ = wait_for_output(&id, "test-agent", OUTPUT_WAIT_MS).await;
 
     // 再读 —— 该是 null
     let out = call(
@@ -2988,7 +3000,7 @@ async fn process_output_reports_status() {
     let (_d, scope) = setup();
     let id = start_background_async(scope, "test-agent", "echo done-now").await;
 
-    let out = wait_for_output_envelope(&id, "test-agent", 5000).await;
+    let out = wait_for_output_envelope(&id, "test-agent", OUTPUT_WAIT_MS).await;
     assert!(out.get("status").is_some(), "信封里该有 status：{out}");
     assert!(out.get("statusLabel").is_some(), "该有人话的状态：{out}");
 }
@@ -3031,7 +3043,19 @@ async fn wait_for_output(id: &str, agent: &str, timeout_ms: u64) -> String {
             return acc;
         }
         if std::time::Instant::now() >= deadline {
-            return acc;
+            // ⚠️ 超时就是**测试前提没成立**，不能静默返回已累积的部分。
+            //
+            // 早前这里 `return acc`。后果不是“少拿几个字”，而是**把一个失败
+            // 伪装成另一个失败**：`process_output_returns_null_when_no_new_content`
+            // 先调本函数“读干净”再断言 `pending` 是 null。Windows 上 5 秒没等完
+            // ⇒ 这里满不在乎地返回 ⇒ 下一条断言报“没新内容该是 null”，
+            // 把下一个人指向 `pending` 的实现 —— 而那里全对。
+            // （#1271：三条无关分支全红在这条上。）
+            panic!(
+                "等了 {timeout_ms} ms 还没等到 outputComplete —— 测试前提没成立\
+                 （已拿到 {} 字节，最后一次信封：{out}）",
+                acc.len()
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -3047,8 +3071,12 @@ async fn wait_for_output_envelope(id: &str, agent: &str, timeout_ms: u64) -> ser
         )
         .await;
         // ⚠️ 同 `wait_for_output`：判据是 `outputComplete`，不是 status
-        if out["outputComplete"].as_bool() == Some(true) || std::time::Instant::now() >= deadline {
+        if out["outputComplete"].as_bool() == Some(true) {
             return out;
+        }
+        // ⚠️ 同 `wait_for_output`：超时是**测试前提没成立**，不是“拿到部分也接着测”。
+        if std::time::Instant::now() >= deadline {
+            panic!("等了 {timeout_ms} ms 还没等到 outputComplete —— 测试前提没成立（最后一次信封：{out}）");
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -3478,7 +3506,7 @@ async fn bash_background_injects_git_identity() {
     let (_d, scope) = setup();
     let id = start_background_async(scope, "git-id-bg-agent", "git var GIT_AUTHOR_IDENT").await;
 
-    let text = wait_for_output(&id, "git-id-bg-agent", 10_000).await;
+    let text = wait_for_output(&id, "git-id-bg-agent", OUTPUT_WAIT_MS).await;
 
     assert!(
         text.contains("git-id-bg-agent <git-id-bg-agent@legion.local>"),
@@ -3545,7 +3573,7 @@ async fn bash_background_uses_configured_git_email() {
         .unwrap_or_else(|| panic!("后台没返回 id：{out}"))
         .to_string();
 
-    let text = wait_for_output(&id, "git-id-bg-pax", 10_000).await;
+    let text = wait_for_output(&id, "git-id-bg-pax", OUTPUT_WAIT_MS).await;
 
     assert!(
         text.contains("git-id-bg-pax <tckm_paxc@configured.test>"),
@@ -3988,7 +4016,7 @@ async fn process_output_drops_the_polling_hint_once_finished() {
     let (_d, scope) = setup();
     let id = start_background_async(scope, "test-agent", "echo done").await;
 
-    let out = wait_for_output_envelope(&id, "test-agent", 5000).await;
+    let out = wait_for_output_envelope(&id, "test-agent", OUTPUT_WAIT_MS).await;
     assert_eq!(
         out["outputComplete"].as_bool(),
         Some(true),
@@ -4449,4 +4477,59 @@ async fn bash_background_table_keeps_the_reference_not_the_value() {
     );
 
     stop_by_id(id_str);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  「超时必须喊出来」—— 两个 helper 各钉一遍（#1271）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 为什么这两条必须有
+//
+// 本轮改动的核心主张是「超时不再静默返回」。但**主张本身也要有判据** ——
+// 否则下一个人把 `panic!` 改回 `return acc`，全套测试照样绿，
+// 而「一个失败伪装成另一个失败」立刻回来。
+//
+// 判据形态：预算给 0ms ⇒ 第一次轮询就过 deadline ⇒ 必须 panic。
+// 如果它**正常返回**了，测试以 "did not panic as expected" 失败。
+//
+// ⚠️ 命令用 `sleep 2`：`should_panic` 的测试体在 panic 后就中断，
+//    后面没机会 `stop_by_id`，所以要一条**自己会结束**的命令，不留孤儿。
+// ⚠️ agent 名独立：避免泄漏的这条进程被别的用例的 `process_list` 数进去。
+
+/// 一条**在两边都真的会活一会儿、并且自己会退出**的命令。
+///
+/// ## ⚠️ 为什么不直接写 `sleep 2`
+///
+/// **Windows 的 cmd 里没有 `sleep`。** 写了会立刻以
+/// 「'sleep' 不是内部或外部命令」退出 ⇒ 进程瞬间终态 ⇒
+/// `wait_for_output` 第一次轮询就拿到 `outputComplete: true` 而正常返回 ⇒
+/// 两条 `should_panic` 用例在 Windows 上**稳定红**（"did not panic as expected"）。
+///
+/// 本 PR 第一版就是这么写的，macOS 全绿、Windows 必红 —— 典型的「本地绿≠CI 绿」。
+///
+/// ## 为什么不是 `ping` 单写
+///
+/// unix 上 `ping` 在部分 CI 镜像里要 `CAP_NET_RAW`/setuid，跑不起来同样是立刻退出。
+/// 所以两边各用各的惯用写法，**不赌哪个命令跨平台**。
+#[cfg(windows)]
+const STAYS_ALIVE_BRIEFLY: &str = "ping -n 3 127.0.0.1 > NUL";
+#[cfg(not(windows))]
+const STAYS_ALIVE_BRIEFLY: &str = "sleep 1";
+
+/// `wait_for_output` 超时必须 panic，不能静默返回已累积的内容。
+#[tokio::test]
+#[should_panic(expected = "测试前提没成立")]
+async fn wait_for_output_shouts_when_it_times_out() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "timeout-loud-agent", STAYS_ALIVE_BRIEFLY).await;
+    let _ = wait_for_output(&id, "timeout-loud-agent", 0).await;
+}
+
+/// `wait_for_output_envelope` 同上（两个 helper 各有各的静默返回分支）。
+#[tokio::test]
+#[should_panic(expected = "测试前提没成立")]
+async fn wait_for_output_envelope_shouts_when_it_times_out() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "timeout-loud-envelope", STAYS_ALIVE_BRIEFLY).await;
+    let _ = wait_for_output_envelope(&id, "timeout-loud-envelope", 0).await;
 }
