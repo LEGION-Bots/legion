@@ -123,6 +123,21 @@ step() {
 step "skill 副本漂移（.ides ↔ ~/.legion/skills）" \
   ./scripts/check-skill-drift.sh --require-installed
 
+# ── 文档预算 + 判据快照（#916）──────────────────────────────
+# 纯文本扫，秒级 —— 放在 cargo 之前：早失败能省掉后面几分钟编译。
+#
+# ⚠️ **两侧都要挂**（本文件 + `.gitea/workflows/ci.yaml` 的 `test` job）。
+#    判据同本文件头部那条：**子集闸门的绿是假绿**。
+#    只挂 CI ⇒ 本地跑完是绿的、推上去红；只挂本地 ⇒ CI 不拦别人。
+#
+# ⚠️ **两层：先自证，再真检查。**
+#    只跑真检查的话，把脚本改成永远 `return 0` 同样是绿的 ——
+#    而且**没有任何迹象**。同款两层见 `check-build-parity.sh` 在 ci.yaml 里的用法。
+step "文档预算 + 判据快照（先自证闸门有区分力）" \
+  python3 scripts/check-doc-budget.py --self-test
+step "文档预算 + 判据快照（真检查）" \
+  python3 scripts/check-doc-budget.py
+
 # ── Rust ────────────────────────────────────────────────────────────
 # ⚠️ 与 .gitea/workflows/ci.yaml 的 `cargo test --workspace` 一致。
 #    别用 `-p <crate> --lib` 替代 —— 那样会漏掉集成测试和 doc test。
