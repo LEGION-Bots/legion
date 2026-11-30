@@ -25,7 +25,7 @@
 import type { PaletteMode } from "./types";
 
 /** 面板开着时，一次按键该做什么。 */
-export type PaletteIntent = "next" | "prev" | "pick" | "close" | "none";
+export type PaletteIntent = "next" | "prev" | "pick" | "pin" | "close" | "none";
 
 /** 触发符识别结果。 */
 export type Trigger = { mode: PaletteMode; query: string };
@@ -114,6 +114,22 @@ export function parseTrigger(before: string): Trigger | null {
  * ⚠️ `Enter` 在本面板开着时**永远不发送消息**：
  * 有候选就选中，一个候选都没有就关面板（用户按回车是想「算了」，不是想发出去）。
  * 这条是阶段 3 在 Milkdown 里拦 Enter 的依据。
+ *
+ * ## ⚠️ `Tab` = 钉住（2026-11-30 改，不再是「下移」）
+ *
+ * 煊拍板：「上下移动已经给方向键了，我方向键就可以上下移动。tab 下移其实多余了。」
+ *
+ * `Tab` 原本映射成 `next`（按一下就往下移一格）—— 跟 `ArrowDown` **完全重叠**，
+ * 是个冗余键位。现在改成 `pin`：把当前选中的技能钉到输入框上方。
+ *
+ * 代价（写在明处，别让用户自己撞）：
+ * · 习惯用 Tab 翻候选的人要改成 ↓（↓ 一直都在，没变）
+ * · 旧测试 `expect(mapKey("Tab", { itemCount: 3 })).toBe("next")` 同步改掉了
+ *
+ * ⚠️ `pin` 只对**真技能**有意义（兜底模板「帮我找 XX 技能」不是技能，钉它没意义）。
+ * `mapKey` 这层看不见条目类型，所以它照样返回 `pin`；
+ * 「这条能不能钉」由 `TriggerPalette.applyIntent` 判 —— 不能钉时**降级成 `next`**，
+ * 而不是静默吞掉（吞掉 = 用户按 Tab 没反应，最难查的一类）。
  */
 export function mapKey(key: string, opts: { itemCount: number }): PaletteIntent {
 	switch (key) {
@@ -122,7 +138,7 @@ export function mapKey(key: string, opts: { itemCount: number }): PaletteIntent 
 		case "ArrowUp":
 			return "prev";
 		case "Tab":
-			return opts.itemCount > 0 ? "next" : "none";
+			return opts.itemCount > 0 ? "pin" : "none";
 		case "Enter":
 			return opts.itemCount > 0 ? "pick" : "close";
 		case "Escape":

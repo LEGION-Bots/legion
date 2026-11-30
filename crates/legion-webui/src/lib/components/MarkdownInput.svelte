@@ -139,6 +139,7 @@
   import { decideEnter, type SubmitMode } from "$lib/editor/enter";
   import TriggerPalette from "$lib/components/palette/TriggerPalette.svelte";
   import { createSkillLoader } from "$lib/palette/loader";
+import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import type { PaletteEntry } from "$lib/palette/types";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
@@ -239,6 +240,24 @@
      * ⚠️ `plain` 模式下是 **no-op** —— 纯文本装不下卡片（那是 md 语法）。
      */
     insertAttachment: (opts: { name: string; href: string; size?: string }) => void;
+    /**
+     * 当前技能清单（= `listSkills` 的最新一次结果）。
+     *
+     * ## 为何要在这里暴露，而不是让调用方自己调 `listSkills`
+     *
+     * 技能清单的**持有者**是本组件（`skillEntries`）—— 它负责
+     * 「面板打开时重拉」（那个 bug 的修复就在下面 `refreshSkills` 的注释里）。
+     * 输入框上方那条快捷入口需要的正是“名字 → path”这张表。
+     *
+     * 如果 `ChatPane` 自己再拉一份：
+     * · 往 skills 目录里放一本新的 ⇒ 面板里有了，**chip 那边还以为不存**
+     * · 删一本 ⇒ chip 显示一个其实已经不存在的入口
+     * ⇒ 两个消费者，各存各的陈旧状态。**一份数据两个事实源**的典型写法。
+     *
+     * ⚠️ 这是个 getter（不返回拷贝）—— 它只用于展示与查 path，
+     * 调用方**不要**改这个数组。
+     */
+    getSkillEntries: () => PaletteEntry[];
     /** 在光标处插一张图片。⚠️ `plain` 模式下 no-op。 */
     insertImage: (opts: { src: string; alt?: string }) => void;
     /**
@@ -801,6 +820,12 @@
   let skillEntries = $state<PaletteEntry[]>([]);
 
   const skillLoader = createSkillLoader(() => ipc.call("listSkills", {}));
+  /**
+   * 技能快捷入口（2026-11-30）—— 单例，跟 `App.svelte` / `SkillPinBar` 同一份。
+   * ⚠️ 不要在组件里 `createPinnedSkillsStore()` 新建一个：
+   *    那样 Tab 钉住的改动不会传到输入框上方那条（两份 state，各自不互动）。
+   */
+  const pinnedSkills = getPinnedSkills();
 
   /** 重拉。作废/失败时**不动** `skillEntries`（loader 会告诉我们有没有被采纳）。 */
   async function refreshSkills() {
@@ -949,6 +974,27 @@
     paletteSnap = { palette: { open: false }, span: null };
   }
 
+  /**
+   * `Tab` 钉住（2026-11-30）。
+   *
+   * ## 为何钉住**不删触发符、不关面板**
+   *
+   * `pick`（Enter）是「选了它、用它」—— 所以要删 `/xxx`、关面板。
+   * `pin` 是「把地址存起来，以后常用」—— 用户可能连着钉几本，
+   * 而且当前这条他大概还想继续插。
+   *
+   * ⇒ 输入框里的 `/xxx` **原样留着**，面板也不关。用户想插就按 Enter。
+   *
+   * ⚠️ 已钉过的再按 Tab：`add` 返回 `false`，别的什么都不发生 ——
+   * 但面板里那条会显示「已钉」小标（`isPinned` 传给 `TriggerPalette`），
+   * 所以用户看得见「它已经在了」，不会觉得按了没反应。
+   */
+  function onPalettePin(entry: PaletteEntry) {
+    // TriggerPalette 已经挡住了非 skill，这里第二道 —— 免得将来有人绕过组件直接调
+    if (entry.kind !== "skill") return;
+    pinnedSkills.add(entry.name);
+  }
+
   /** 把 ProseMirror 的选区换成插入节点 */
   function withView(fn: (view: import("@milkdown/kit/prose/view").EditorView) => void) {
     editor?.action((ctx) => fn(ctx.get(editorViewCtx)));
@@ -1074,6 +1120,9 @@
       if (isRich) withView((v) => v.focus());
       else plainEl?.focus();
     },
+
+    /** 技能清单的只读出口 —— 见类型定义里那段为什么不让调用方自己拉 */
+    getSkillEntries: () => skillEntries,
 
     // ⚠️ 下面三个在 plain 模式下是 no-op —— 纯文本装不下卡片。
     //    正常流程走不到（「＋」压根不渲染），这里只是不让它静默出错。
@@ -1645,6 +1694,8 @@
       query={paletteView.query}
       entries={skillEntries}
       onpick={onPalettePick}
+      onpin={onPalettePin}
+      isPinned={(e) => e.kind === "skill" && pinnedSkills.isPinned(e.name)}
     />
   {/if}
 </div>

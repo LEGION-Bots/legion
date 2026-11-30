@@ -36,6 +36,7 @@
     "check:hljs": "node scripts/check-hljs-coverage.mjs",
     "check:tailwind-classes": "node scripts/check-tailwind-classes.mjs",
     "check:tailwind-colors": "node scripts/check-tailwind-colors.mjs",
+    "check:scroll-fade": "node scripts/check-scroll-fade.mjs",
     "tauri:dev": "tauri dev --features byok"
   },
   "dependencies": {
