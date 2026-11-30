@@ -1,14 +1,24 @@
 /**
  * 埋点模块的**组装点**（对外只暴露这个）。
  *
- * ## 现状（2026-10-16）
+ * ## 现状（2026-11-30 · issue #1292）
  *
  * ⭐ **骨架已通**：总线 → 映射 → 统一出口 → transport。
+ * ⭐ **接线已挂**（#1292）：`installTelemetry()` —— `App.svelte` 的 `onMount` 调它，
+ *    从此「组装好的 reporter」真的接上了总线，并开始报生命周期三个事件。
  * ⏳ **真 transport 待接**：等 ten 的 App-Key + 域名（`digitego.cn/api/v0/*`），
  *    届时把 `memoryTransport` 换成 aptabase SDK 的一层包装即可 ——
  *    **本模块之外不用改任何代码**（契约在 `types.ts`）。
  *
  * ⚠️ 为什么现在就能跑：契约先定、实现后接（同 `lib/ipc/` 的手法）。
+ *
+ * ## ⚠️⚠️ 「模块自洽」≠「链路已通」（#1292 的教训）
+ *
+ * 这个文件头原来写着「本模块之外不用改任何代码」，于是被读成了「已经接好了」。
+ * 事实是：`setupTelemetry()` **全仓零调用点**，`app_started` / `heartbeat` /
+ * `app_closed` 一个都没实现 —— 换掉 transport 也一条都发不出去。
+ *
+ * ⇒ 判据是**调用点**（谁在启动路径上调它），不是这个文件的完成度。
  */
 
 import type { Bus } from "$lib/events/bus";
@@ -20,7 +30,9 @@ import {
   pickTelemetryEnv,
   type TelemetryEnv,
 } from "./env";
+import { isDevBuild } from "$lib/platform/build-mode";
 import { localStorageAdapter } from "./install-id";
+import { bindExit, createLifecycle, type Lifecycle } from "./lifecycle";
 import { createReporter, type Reporter } from "./report";
 import { memoryTransport, type TelemetryEvent } from "./types";
 
@@ -29,6 +41,17 @@ export type { TelemetryEnv };
 
 export { attachTelemetry };
 export { createReporter, memoryStorage, type Reporter } from "./report";
+export {
+  APP_CLOSED,
+  APP_STARTED,
+  bindExit,
+  createLifecycle,
+  HEARTBEAT,
+  HEARTBEAT_INTERVAL_MS,
+  type Lifecycle,
+  type LifecycleDeps,
+  type PageLike,
+} from "./lifecycle";
 export { getInstallId, newInstallId, INSTALL_ID_KEY } from "./install-id";
 export { toFirstTime, toTelemetry } from "./map";
 export {
@@ -117,4 +140,115 @@ export async function setupTelemetry(bus: Bus): Promise<{
   });
   const detach = attachTelemetry(bus, reporter);
   return { reporter, detach, sent, env };
+}
+
+/**
+ * ⭐ **一键接线** —— `App` 的 composition root 只调这一个（issue #1292）。
+ *
+ * ## 它把四件事绑在一起
+ *
+ * | 事 | 不做的后果 |
+ * |---|---|
+ * | `setupTelemetry(bus)` | 总线事件没人听 ⇒ 一条埋点都没有（#1292 的原始症状） |
+ * | `lifecycle.start()` | 没有 `app_started` ⇒ **DAU 算不出来** |
+ * | `bindExit(window, stop)` | 没有 `app_closed` ⇒ 时长算不出来 |
+ * | 定时心跳 | 常驻不关的机器当天「看不见」 ⇒ 11-29 那个反例 |
+ *
+ * ## 为什么不在 `main.ts` 里接
+ *
+ * `main.ts` 里有三个入口（Tauri 主窗口 / 外部 viewer / `?skip-login` 快通道），
+ * 而**只有主窗口该报启动** —— viewer 是「看一份文档」的副窗口，把它算进 DAU
+ * 就是虚增。`App.svelte` 恰好只在主窗口挂载（`Root` / `App` / `ViewerApp` 三选一
+ * 在 `main.ts` 就分好了），所以接线点放这里。
+ *
+ * ## ⚠️ 为什么 `start()` 在最后一步
+ *
+ * 前面每一步都可能失败（IPC 超时、localStorage 被禁）。若先报 `app_started`
+ * 再失败，后台会看到「启动过、但没有任何后续」的装置 —— 那是假数据。
+ *
+ * 反过来，**没 start 就不报**是结构性的：`createLifecycle` 的 `stop` 在没
+ * `start` 过时什么都不做（见 `lifecycle.ts`）。
+ *
+ * ## 返回：卸载函数（`onMount` 的清理）
+ *
+ * ⚠️ 在 `await` 还没回来时就被卸载（登录页切走 / HMR）也要正确收尾 ——
+ * `disposed` 标记挡住「晚到的接线」，否则会留下一份永远不 detach 的订阅。
+ *
+ * @param bus 领域事件总线（`getBus()`）
+ * @returns 卸载函数：解绑退出钩子 → 报 `app_closed` → 退订总线
+ */
+export function installTelemetry(bus: Bus): () => void {
+  let disposed = false;
+  let teardown: (() => void) | null = null;
+
+  void (async () => {
+    try {
+      const { reporter, detach, sent, env } = await setupTelemetry(bus);
+
+      const lifecycle = createLifecycle({
+        report: (name, props) => reporter.report(name, props),
+        now: () => Date.now(),
+        setTimer: (fn, ms) => setInterval(fn, ms),
+        clearTimer: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+      });
+
+      const unbindExit = bindExit(window, lifecycle.stop);
+      lifecycle.start();
+
+      /*
+       * ⭐ **dev 构建才把事件数组挂到 window 上**（CDP 断言用）。
+       *
+       * 它让「事件真的发出去了、字段对不对」可以被外部验证 —— 不然接真
+       * transport 之前整条链路是黑盒，只能靠单测推断。
+       *
+       * ⚠️ release 不挂：那是把内部状态摆在任何能开 devtools 的人面前，
+       * 而它对这个应用没有任何用户价值。
+       */
+      if (isDevBuild() === true) {
+        window.__legionTelemetry = { reporter, sent, env, lifecycle };
+      }
+
+      const dispose = () => {
+        unbindExit();
+        // ⚠️ 先报退出再退订：反过来的话，最后那条 `app_closed` 之前的事件
+        //    还能进来，但退出之后进来的就再也没人听（无害但会让人误判顺序）。
+        lifecycle.stop();
+        detach();
+        if (window.__legionTelemetry?.reporter === reporter) {
+          delete window.__legionTelemetry;
+        }
+      };
+
+      if (disposed) {
+        dispose();
+        return;
+      }
+      teardown = dispose;
+    } catch (e) {
+      /*
+       * ⚠️ 埋点接线失败**绝不向上抛** —— `docs/telemetry.md` §2 那条
+       * 「坏了不该拖垮应用」。但**要出声**：静默兜底会让「埋点整条没接上」
+       * 永远没人发现，那正是 #1292 花了半天才查出来的形状。
+       */
+      console.warn("[legion] 埋点接线失败，本次运行不上报", e);
+    }
+  })();
+
+  return () => {
+    disposed = true;
+    teardown?.();
+    teardown = null;
+  };
+}
+
+declare global {
+  interface Window {
+    /** dev 构建下的埋点调试出口（见 `installTelemetry`）——**release 里不存在** */
+    __legionTelemetry?: {
+      reporter: Reporter;
+      sent: TelemetryEvent[];
+      env: TelemetryEnv;
+      lifecycle: Lifecycle;
+    };
+  }
 }
