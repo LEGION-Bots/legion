@@ -334,7 +334,7 @@ impl LegionSendMsgTool {
         }
     }
 
-    /// 这一封落库时写进 `mail_message.hop` 的起点。
+    /// 这一封落库时写进 `mail_message.hop` 的起点，**以及这个起点可不可信**。
     ///
     /// 跟 [`Self::turn_origin_value`] 读的是**同一个值**，但用途不同：
     /// 那个是回给发信人看的，这个是交给 `post()` 算深度的。两处分开写是故意的 ——
@@ -346,18 +346,29 @@ impl LegionSendMsgTool {
     /// 生产装配里**不该**是 `None` —— 那由 `tests/workbench_wiring.rs`
     /// 那条「两条装配路径都接上了本轮起点」守着（数装配点，不看行为）。
     ///
-    /// 写 `Fresh`（hop = 0）意味着：**这里漏接，闸门就永远不会对这条链触发**。
-    /// 这是上半扇门唯一剩下的 fail-open，堵它的是那条装配点测试，不是这一行。
-    fn post_origin(&self) -> PostOrigin {
+    /// # ⭐ 第二项：`true` = **不知道这一轮是谁起的**
+    ///
+    /// 「不知道」在 `PostOrigin` 上没有变体（`Fresh` / `Woken` / `External` 全是
+    /// **事实**，见 `legion_mail::post::PostOrigin` 的注释），所以 `post()` 只能
+    /// 按链根算（`hop = 0`）。而 `0` 是**合法值** —— 于是「漏接了 hook」和
+    /// 「人起的头」在库里长得一模一样，谁都看不出区别。
+    ///
+    /// ⇒ 这个「不知道」必须自己走出去。它走的是**返回值**，不是日志：
+    /// `~/.legion/logs/` 按 `paths.rs:39` 自己写着是「垃圾（可删）」——
+    /// 痕迹不长命，而此刻正在发信的那个 agent 才是要看的人。
+    fn post_origin(&self) -> (PostOrigin, bool) {
         use crate::turn_origin::TurnOrigin;
         match self.turn_origin.as_ref().and_then(|rt| rt.current()) {
-            Some(TurnOrigin::Woken(w)) => PostOrigin::Woken {
-                message_ids: w.message_ids,
-            },
-            // 人说话 / 引擎的其他注入 ⇒ 链根
-            Some(TurnOrigin::Fresh) => PostOrigin::Fresh,
+            Some(TurnOrigin::Woken(w)) => (
+                PostOrigin::Woken {
+                    message_ids: w.message_ids,
+                },
+                false,
+            ),
+            // 人说话 / 引擎的其他注入 ⇒ 链根。这个 `Fresh` 是**事实**。
+            Some(TurnOrigin::Fresh) => (PostOrigin::Fresh, false),
             // ⚠️ **不知道**（没接上 / 当前没有轮在跑）—— 见方法文档，不是「Fresh」这个事实
-            None => PostOrigin::Fresh,
+            None => (PostOrigin::Fresh, true),
         }
     }
 }
@@ -440,7 +451,10 @@ impl Tool for LegionSendMsgTool {
         // ⭐ 这一轮是怎么起的 —— 决定这封信的 `hop`（`schema::V4`）。
         //   ⚠️ 必须在这里（`post()` 之前）读：`post()` 跑完再读是**另一个时刻**，
         //     而且那时已经晚了（`mail_message.hop` 只能落一次）。
-        msg.origin = self.post_origin();
+        // ⚠️ 第二项是「不知道本轮谁起的」——`post()` 只能按链根算，
+        //    所以这里得把它带出去（见 `post_origin()` 的文档）。
+        let (origin, origin_unknown) = self.post_origin();
+        msg.origin = origin;
         msg.recipients = to_u
             .iter()
             .map(|a| NewRecipient::to(a.clone()))
@@ -496,12 +510,32 @@ impl Tool for LegionSendMsgTool {
              （如果你其实在等他答话，就是这里写错了。）"
         };
 
+        // ⭐ 「不知道这一轮谁起的」要**说出来** —— 否则它静默变成 hop 0。
+        //
+        // ⚠️ 这是 #1238 那一格的另一半：`post()` 只认 `PostOrigin`，而「不知道」
+        //    在类型上只能落成 `Fresh`（链根）。`0` 是合法值，所以「漏接了 hook」
+        //    和「人起的头」在库里长得一模一样。
+        //
+        // 第一道防线是 `workbench_wiring.rs` 的装配点计数（结构判据：源码里有几个
+        // `Assembled {` 就必须有几处 `with_turn_origin`）。这条是**第二道** ——
+        // 万一有人新加一条装配路径忘了接，发第一封信时当场看见，
+        // 不用等到「闸门永远不触发」才发现。
+        //
+        // ⚠️ 不进日志：`~/.legion/logs/` 按 `paths.rs:39` 是「垃圾（可删）」。
+        let origin_note = if origin_unknown {
+            "\n⚠️ 不知道这一轮是谁起的（本轮起点没接上 / 当前没有轮在跑）—— \
+             这一封按「链根」算（hop 0）。如果它其实是被传呼叫醒的，\
+             这条链的深度闸不会触发。探针/测试环境正常，生产里该是接线漏了。"
+        } else {
+            ""
+        };
+
         Ok(serde_json::json!({
             "item": null,
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}{hop_note}",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}{hop_note}{origin_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -532,6 +566,10 @@ impl Tool for LegionSendMsgTool {
             // 现在只是一条记录（发信人回读自己处在哪一种轮次里）；
             // 下一步 hop 计数读的就是它。⚠️ `null` = 不知道，不是「fresh」。
             "turn_origin": self.turn_origin_value(),
+            // ⭐ 上面那个 `null` 的**后果**：这一封的 `hop` 是兜底算出来的
+            //    （`post_origin()` 的第二项）。给结构化字段，不只靠 `message`
+            //    里那句中文 —— 渲染层改文案时不至于把这个事实一起改没。
+            "origin_known": !origin_unknown,
         })
         .to_string())
     }
