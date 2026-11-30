@@ -1143,6 +1143,77 @@ async fn woken_round_writes_hop_from_the_pack() {
     );
 }
 
+/// ⭐ 「不知道这一轮谁起的」**要说出来** —— 否则它静默变成 hop 0。
+///
+/// # 这是第二道防线，不是第一道
+///
+/// 第一道是 `workbench_wiring.rs::两条装配路径都接上了本轮起点` —— 数装配点。
+/// 它守得住「新加的装配路径忘了接」，但守不住另外两种：
+///
+/// | 情况 | `current()` | 装配点计数 |
+/// |---|---|---|
+/// | 新加装配路径没接 `with_turn_origin` | `None` | **会红** |
+/// | 接了，但 hook 没挂到 runtime 上 | `None` | 绿 |
+/// | hook 挂了，但当前真的没轮在跑 | `None` | 绿 |
+///
+/// 后两种在生产里都是「这一封的 `hop` 是兜底算的」，而 `0` 是**合法值**。
+///
+/// # ⚠️ 为什么必须成对，缺一半就白测
+///
+/// | 只测这一半 | 判定写成恒 `true` 时 | 结果 |
+/// |---|---|---|
+/// | 「不知道时有这句话」 | 每封信都喊狼来了 | **全绿** ← 假的 |
+/// | 「知道时没这句话」 | 这一格永远静默 | **全绿** ← 假的 |
+///
+/// 两条断言在同一个测试里，各自守一边。
+///
+/// ⚠️ 断言用的是 `message` 里的**字面量**，不是某个常量 ——
+/// 拿被测常量当期望值是「自己跟自己比」，把常量改错也全绿。
+#[tokio::test]
+async fn 不知道本轮起点时_返回里要说出来() {
+    use legion_ides::turn_origin::TurnOriginRuntime;
+
+    let me = scope("xiaoyue");
+    let body = || {
+        serde_json::json!({
+            "to": ["ade@legion.local"],
+            "subject": "接线",
+            "body": "同一个动作，两种轮次",
+            "expects_reply": false,
+        })
+    };
+
+    // ① 没接 `turn_origin`（= 探针 / 测试环境，或者装配漏了）⇒ 必须说出来
+    let unknown = parse(&call(&send_tool(&me), body()).await);
+    assert_eq!(
+        unknown["origin_known"], false,
+        "没接 turn_origin 时 `origin_known` 必须是 false —— 这就是「不知道」这个事实: {unknown}"
+    );
+    assert!(
+        unknown["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("不知道这一轮是谁起的"),
+        "hop 兜底算成 0 了就得当场说 —— 字段有 `origin_known` 不等于人看得见: {unknown}"
+    );
+
+    // ② 接上了、而且这一轮是人起的（`Fresh` 是**事实**）⇒ 不许喊狼来了
+    let rt = Arc::new(TurnOriginRuntime::new());
+    rt.begin_turn(true); // 人说话的那一轮
+    let known = parse(&call(&send_tool(&me).with_turn_origin(Arc::clone(&rt)), body()).await);
+    assert_eq!(
+        known["origin_known"], true,
+        "接上了却说不知道 ⇒ 每封信都喊狼来了，这句提示就废了: {known}"
+    );
+    assert!(
+        !known["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("不知道这一轮是谁起的"),
+        "知道的时候不该有这句 —— 天天喊的提示等于没有提示: {known}"
+    );
+}
+
 /// ⭐ 踩在被拒上限上的那一封，**返回的话里要说出来** ——
 /// 字段有了不等于人看得见（#1238 那族：两个事实分开存，中间那一格静默）。
 ///
