@@ -358,7 +358,12 @@ def self_test() -> int:
         root = Path(tmp)
         for name, content, want_rc, want_text in cases:
             path = root / "sample.md"
-            path.write_text(content, encoding="utf-8", newline="\n")
+            # ⚠️ 别用 Path.write_text(newline=...) —— 那是 Python 3.10 才有的参数，
+            #    macOS 系统 python 是 3.9.6，会直接 TypeError（#1263）。
+            #    newline="\n" 这个意图必须保住：Windows 上默认会写成 \r\n，
+            #    而下面的判据里有行数计算，本地/CI 就会不一致。
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
             # 每个样本单独跑一遍 check_one（不经过 git 枚举 —— 这里测的是判据本身）
             errors, notes, _ = check_one(path, "sample.md", verbose_missing=True)
             rc = 1 if errors else 0
