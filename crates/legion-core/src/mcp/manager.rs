@@ -1608,29 +1608,18 @@ mod tests {
     /// ⇒ 用户重启 app 后看到的是「什么都没发生」，而它明明 401 了。
     #[test]
     fn start_all_遇到要登录_注册表里也要留着挑战() {
-        use std::io::Write as _;
-
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 失败");
-        let addr = format!("http://{}", l.local_addr().unwrap());
         let entry = "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp";
-        std::thread::spawn(move || {
-            for s in l.incoming() {
-                let Ok(mut s) = s else { break };
-                let mut buf = [0u8; 8192];
-                let _ = std::io::Read::read(&mut s, &mut buf);
-                let body = r#"{"error":"unauthorized"}"#;
-                let head = format!(
-                    "HTTP/1.1 401 Unauthorized\r\n\
-                     Content-Type: application/json\r\n\
-                     WWW-Authenticate: Bearer resource_metadata=\"{entry}\"\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = s.write_all(head.as_bytes());
-                let _ = s.write_all(body.as_bytes());
-                let _ = s.flush();
-            }
-        });
+        // ⚠️ 读满请求再回、关前读空 —— 别改回「read 一次」（#1242：并行负载下给 RST 10054）
+        let challenge = format!("Bearer resource_metadata=\"{entry}\"");
+        let addr = crate::test_support::spawn_http(
+            "401 Unauthorized",
+            &[
+                ("Content-Type", "application/json"),
+                ("WWW-Authenticate", challenge.as_str()),
+            ],
+            r#"{"error":"unauthorized"}"#,
+        )
+        .base;
 
         let shared = Arc::new(Mutex::new(McpManager::new()));
         {
