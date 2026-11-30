@@ -659,8 +659,9 @@ jobs:
 #    ⚠️ **但那是手动 `docker run` 挂 /data/er-linux/legion 跑的**，CI 里
 #    `/workspace` 是 act_runner 分配的卷（路径不同）—— 脚本用 $REPO_ROOT
 #    相对定位，理论上透明，**但第一次真 run 仍要盯着**。
-#    ⚠️ 「装完能起来」在 ubuntu:22.04 容器里用 tmp/verify-deb.sh 验（见
-#    PR 描述）；真桌面（带窗口管理器）的人工验收仍缺。
+#    ⚠️ 「装完能起来」用 `bash scripts/verify-deb.sh --in-docker <deb>` 验：
+#    ubuntu:22.04 容器里 dpkg -i → apt -f → ldd → GLIBC 底线 → xvfb 真跑，三档结论
+#    （PASS / FAIL / HARNESS_BROKEN）。真桌面（带窗口管理器）的人工验收仍缺。
 # 2. **不跑测试**。打包是慢通道，测试由 `ci.yaml` / `windows.yaml` 负责。
 #    本 workflow 只证明「能打出包」+「地址焊进去了」。
 # 3. **`grep digitego.cn 产物` 不能证明「值是对的」** —— 它只能证明
