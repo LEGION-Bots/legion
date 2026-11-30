@@ -260,6 +260,15 @@ fi
 #    cargo 默认不跟踪环境变量变化（`crates/legion-ides` 没有 build.rs 声明
 #    `rerun-if-env-changed`）⇒ 本地有缓存时改值重编**不会**触发重编。
 #    ⇒ **改了值**再打包时，先 `cargo clean -p legion-ides`。
+#
+# ⚠️ 搜的必须是 **`DGC_BASE_URL` 的完整值**，不是 `$BASE_HOST`（issue #1260）。
+#    `$BASE_HOST` 是剥掉 scheme 的裸域，而 `digitego.cn` 是 `www.digitego.cn`
+#    的子串 ⇒ 地址哪天从带 www 漂成不带 www，**焊着旧地址的包照样命中**、
+#    判「已编入」。假绿的方向正好是危险方向：包里是错的地址，脚本说没问题。
+#    实测（2026-11-30，真 legion-webui 二进制）：
+#      grep 完整值 `https://www.digitego.cn` → 1 命中（对）
+#      grep 裸域   `digitego.cn`             → 1 命中（在旧值里也是 1 ⇒ 分不出新旧）
+#    `-F` 是必需的：裸域里的 `.` 在基本正则里匹配任意字符，`digitegoXcn` 也会命中。
 BIN_PATH="$TARGET_DIR/$MODE/$BIN_NAME"
 echo
 # ⚠️ 「文件在不在」**无条件判** —— 不管有没有 DGC_BASE_URL。
@@ -270,11 +279,18 @@ if [ ! -f "$BIN_PATH" ]; then
   exit 1
 fi
 if [ -n "$DGC_BASE_URL" ]; then
-  if grep -qa -- "$BASE_HOST" "$BIN_PATH" 2>/dev/null; then
-    echo "🔎 二进制里能搜到 $BASE_HOST ⇒ DGC_BASE_URL 已编入"
+  if grep -qaF -- "$DGC_BASE_URL" "$BIN_PATH" 2>/dev/null; then
+    echo "🔎 二进制里能搜到完整值 $DGC_BASE_URL ⇒ DGC_BASE_URL 已编入"
   else
-    echo "⚠️  二进制里搜不到 $BASE_HOST —— 可能没编进去，或编译缓存没刷新"
-    echo "   试试：cargo clean -p legion-ides && 重跑本脚本"
+    # 分叉：是「地址漂了」还是「压根没编」—— 两种都得红，但成因不同、修法不同
+    if grep -qa -- "$BASE_HOST" "$BIN_PATH" 2>/dev/null; then
+      echo "❌ 二进制里搜不到 $DGC_BASE_URL，但能搜到裸域 $BASE_HOST" >&2
+      echo "   ⇒ 编进去的是**别的地址**（旧值 / 不同 scheme），不是这次要的值" >&2
+    else
+      echo "❌ 二进制里搜不到 $DGC_BASE_URL —— 多半没编进去" >&2
+    fi
+    echo "   试试：cargo clean -p legion-ides && 重跑本脚本" >&2
+    exit 1
   fi
 else
   echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制内容比对（二进制在 $BIN_PATH）"
@@ -313,10 +329,19 @@ if [ -n "$DEB_PATH" ] && [ -f "$DEB_PATH" ]; then
   TMPX="$(mktemp -d)"
   INNER="usr/bin/$BIN_NAME"
   if dpkg-deb -x "$DEB_PATH" "$TMPX" >/dev/null 2>&1 && [ -f "$TMPX/$INNER" ]; then
-    if [ -n "$DGC_BASE_URL" ] && grep -qa -- "$BASE_HOST" "$TMPX/$INNER" 2>/dev/null; then
-      echo "🔎 deb 内的 $INNER 也带着 $BASE_HOST ⇒ 打进去的是这次的二进制"
-    elif [ -n "$DGC_BASE_URL" ]; then
-      echo "⚠️  deb 内的二进制里搜不到 $BASE_HOST —— 打进去的可能是旧二进制"
+    if [ -n "$DGC_BASE_URL" ]; then
+      # 同上：搜完整值，不搜裸域（issue #1260）
+      if grep -qaF -- "$DGC_BASE_URL" "$TMPX/$INNER" 2>/dev/null; then
+        echo "🔎 deb 内的 $INNER 也带着完整值 $DGC_BASE_URL ⇒ 打进去的是这次的二进制"
+      else
+        echo "❌ deb 内的二进制里搜不到 $DGC_BASE_URL —— 打进去的是旧二进制" >&2
+        if grep -qa -- "$BASE_HOST" "$TMPX/$INNER" 2>/dev/null; then
+          echo "   但它能搜到裸域 $BASE_HOST ⇒ 同一域名下的**别的地址**（旧值 / 不同 scheme）" >&2
+        fi
+        echo "   重新构建：先 cargo clean -p legion-ides 再跑本脚本" >&2
+        rm -rf "$TMPX"
+        exit 1
+      fi
     else
       echo "ℹ️  deb 内有 $INNER（debug 包不比对内容）"
     fi
