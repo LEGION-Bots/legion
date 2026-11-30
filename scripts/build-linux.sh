@@ -168,8 +168,42 @@ if [ "$SKIP_FRONTEND" -eq 1 ]; then
     exit 1
   fi
 else
-  echo "🏗  前端构建…"
-  ( cd crates/legion-webui && npm run build )
+  # ⚠️ vite build 会吃到 2GB 以上堆，而 node 的堆上限是**按 os.totalmem 自动算出来的**，
+  #    不设就跟着构建机的内存走：
+  #      22.9GB 机器(e3)      → 4144MB  ✅ 跑得过
+  #      14.5GB 机器(homebase) → 2096MB  ❌ exit 134 / JavaScript heap out of memory
+  #    同一份代码 + 同一个镜像，只换一台构建机，就从「能过」变成「OOM」，
+  #    而且失败长得像代码 bug（release job 17429 就是这么挂的）。
+  #    ⇒ 显式给足，别让「这台机器多大」变成一次看不见的失败。
+  #    4096 是实测出来的下沿：2096 必崩、4096 能过（同一 commit、同一镜像、同一台 14.5G 机器，
+  #    70 秒出 dist，15M）。
+  NODE_HEAP_MB="${NODE_HEAP_MB:-4096}"
+  echo "🏗  前端构建…（node 堆上限 ${NODE_HEAP_MB}MB）"
+  # 自证：让 node 自己报一次它拿到的上限，跟要求值对 —— 不是「我设了 env 就算数」。
+  ACTUAL_HEAP=$( cd crates/legion-webui && NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+    node -e 'console.log(Math.round(require("v8").getHeapStatistics().heap_size_limit/1048576))' 2>/dev/null )
+  if ! [ "${ACTUAL_HEAP:-}" -ge "$NODE_HEAP_MB" ] 2>/dev/null; then
+    echo "❌ node 实际堆上限 ${ACTUAL_HEAP:-空}MB < 要求 ${NODE_HEAP_MB}MB —— 前端构建必然 OOM" >&2
+    echo "   别往下走：这一步挂了会长成「代码有 bug」，实际是构建机内存太小" >&2
+    exit 1
+  fi
+  echo "🔎 node 堆上限 ${ACTUAL_HEAP}MB（要求 ≥ ${NODE_HEAP_MB}MB）"
+  # 自证 2：容器的 cgroup 内存上限。
+  # ⚠️ 只查 node 的 heap_limit 不够 —— 实测 `docker run --memory=1g` 时，node 带着
+  #    `--max-old-space-size=4096` 仍然报 heap_limit=4144MB（它不知道 cgroup 只给了 1G），
+  #    自证 1 拦不住，最后是 SIGKILL(137)，而 137 和 OOM 134 一样都长得像代码 bug。
+  CGROUP_MAX=$( cat /sys/fs/cgroup/memory.max 2>/dev/null \
+    || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo max )
+  if [ -n "$CGROUP_MAX" ] && [ "$CGROUP_MAX" != "max" ]; then
+    CGROUP_MB=$(( CGROUP_MAX / 1048576 ))
+    if [ "$CGROUP_MB" -lt $(( NODE_HEAP_MB + 512 )) ]; then
+      echo "❌ 容器内存上限 ${CGROUP_MB}MB < 堆 ${NODE_HEAP_MB}MB + 512MB 余量" >&2
+      echo "   会被 OOM killer 杀（exit 137），而不是 node 自己报错 —— 先给够 cgroup" >&2
+      exit 1
+    fi
+    echo "🔎 容器内存上限 ${CGROUP_MB}MB（够）"
+  fi
+  ( cd crates/legion-webui && NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=$NODE_HEAP_MB" npm run build )
 fi
 
 # ── 找 tauri CLI：优先直接用 node 调，绕开 .bin ────────────────────────
