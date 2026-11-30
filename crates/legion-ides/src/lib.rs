@@ -56,6 +56,11 @@ pub mod chat_dump_tool;
 /// ⭐ 入站循环 —— 把外部通道上的信拉进邮局（`poll_into` 的唯一生产调用点）。
 /// 只认 `MailAdapter` 契约，不认识微信 —— 所以不把 `wechat-ilink` 拖进这个 crate。
 pub mod mail_ingress;
+/// ⭐ 进程级排他锁 —— 保证一个 token 只有一个轮询者（#1231）。
+///
+/// 单独一个模块而不是塞进 `mail_ingress`：将来 `mail_outbound` 如果需要
+/// 「一个账号只有一个发信循环」，用的是同一把刀，不用抄一份实现。
+pub mod mail_lock;
 /// ⭐ 出站循环 —— 把库里「要发到外部世界」的信交给 adapter（`MailAdapter::send`
 /// 的唯一生产调用点）。
 ///
