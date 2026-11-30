@@ -851,32 +851,23 @@ mod tests {
     ///    不该说的**一条都不许出现**（负控）。
     #[test]
     fn install_遇到要登录_不许叫人去查_path() {
-        use std::io::Write as _;
-
         let (roots, home) = tmp_roots("needs-auth-msg");
 
         // 一个只回 401 + 挑战头的假 MCP server
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 失败");
-        let addr = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for s in l.incoming() {
-                let Ok(mut s) = s else { break };
-                let mut buf = [0u8; 8192];
-                let _ = std::io::Read::read(&mut s, &mut buf);
-                let prm = "http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp";
-                let body = r#"{"error":"unauthorized"}"#;
-                let head = format!(
-                    "HTTP/1.1 401 Unauthorized\r\n\
-                     Content-Type: application/json\r\n\
-                     WWW-Authenticate: Bearer resource_metadata=\"{prm}\"\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = s.write_all(head.as_bytes());
-                let _ = s.write_all(body.as_bytes());
-                let _ = s.flush();
-            }
-        });
+        // ⚠️ 别改回「read 一次」（#1242）：夹具现在读满请求再回。
+        //    这两条测试自身没字节判据（请求 ~100 B，一个 TCP 段就装完）——
+        //    修真的好坏的判据在 `test_support.rs` 的 `分段请求_旧实现必红`。
+        let prm = "http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp";
+        let challenge = format!("Bearer resource_metadata=\"{prm}\"");
+        let addr = crate::test_support::spawn_http(
+            "401 Unauthorized",
+            &[
+                ("Content-Type", "application/json"),
+                ("WWW-Authenticate", challenge.as_str()),
+            ],
+            r#"{"error":"unauthorized"}"#,
+        )
+        .base;
 
         let mut req = stdio_req("sentryish", None);
         req.transport = McpTransport::Http {
