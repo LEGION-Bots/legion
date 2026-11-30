@@ -611,6 +611,68 @@ mod tests {
         assert_eq!(mail_count(&db), 0, "被判据拒掉之后不该有任何信落库");
     }
 
+    /// 判据 1 的**前半句**：第二份被拒之后，第一份继续跑。
+    ///
+    /// ## 为什么单独立一条
+    ///
+    /// 上一条只验了「第二份被拒 + 带 pid」。判据原文是
+    /// 「**第一份继续跑**，第二份拒绝启动并说出来」—— 前半句有它自己的
+    /// 失效模式，而且全都是静默的：
+    ///
+    /// | 走偏的样子 | 长什么样 |
+    /// |---|---|
+    /// | 拿不到锁时连第一份一起停 | 报「另一个进程占着」，**其实自己就是那个进程** |
+    /// | 被拒时顺手把锁放掉 | 第二份的失败替第一份解了锁，第三个实例就进来了 |
+    /// | 被拒时先 poll 了一轮再判 | 同一批信被推两次 —— 正是本单要防的那件事 |
+    #[test]
+    fn 第二份被拒之后第一份继续拉信() {
+        let db = empty_db();
+        let p = unique_lock_path();
+
+        // 第一份：真起。手上先有一封，证明它**确实在干活**（不是「起来了但空转」）。
+        let first = start(
+            Arc::clone(&db),
+            Box::new(
+                FakeAdapter::new()
+                    .with_channel(Channel::Local(Channel::WEIXIN.to_string()))
+                    .with_messages(vec![msg("first")]),
+            ),
+            owner(),
+            fast_cfg(),
+            p.clone(),
+        )
+        .expect("第一份该起来");
+        assert!(
+            wait_until(|| mail_count(&db) == 1, Duration::from_secs(5)),
+            "第一份第一轮就该把那封信拉进库"
+        );
+
+        // 第二份：同一条 `lock_path`（生产上就是同一个 token ⇒ 同一个 profile 目录）。
+        let held = match start(
+            Arc::clone(&db),
+            Box::new(FakeAdapter::new().with_channel(Channel::Local(Channel::WEIXIN.to_string()))),
+            owner(),
+            fast_cfg(),
+            p.clone(),
+        ) {
+            Ok(_) => panic!("第二份拿到了锁 ⇒ 一个 token 会有两个轮询者"),
+            Err(e) => e,
+        };
+        assert_eq!(held.pid, Some(std::process::id()), "被拒时该说出是谁占着");
+
+        // 前半句的三个可观测事实，缺一条这句话就是空的。
+        assert!(!first.is_stopped(), "第二份的失败把第一份带停了");
+        assert!(
+            ExclusiveLock::acquire(&p).is_err(),
+            "第二份失败顺手把第一份的锁放掉了 ⇒ 第三个实例就进来了"
+        );
+        assert_eq!(
+            mail_count(&db),
+            1,
+            "第二份在被拒之前 poll 了一轮 ⇒ 同一封信被推了两次"
+        );
+    }
+
     /// 主路径：一轮就把信拉进库，并且**投给 owner 说的那个人**。
     #[test]
     fn one_tick_lands_the_mail_for_the_owner() {
