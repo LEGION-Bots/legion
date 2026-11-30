@@ -205,6 +205,21 @@ jobs:
       - name: check:tailwind-classes
         run: npm run check:tailwind-classes
 
+      # ⭐ 颜色类纪律（#451 第 ③ 类）—— 「写了 bg-foo，而 --color-foo 从没注册」
+      #
+      # 同一族零成本的错：#733 里 `bg-accent-soft ring-accent-line` 两个类
+      # 一条 CSS 都没生成，色块一直透明 + 无描边。
+      #
+      # 判据是**编译器实编**：用 @tailwindcss/node 的 compile() 一个个试，
+      # Δ=0（没新增任何规则）才算死。**不靠色名表、不靠内置色清单** ——
+      # 那些会跟版本腐化，腐化后会把合法类报成死类（#977 的教训）。
+      #
+      # 自带缺依赖兜底（node_modules / tailwindcss / @tailwindcss/node 缺
+      # ⇒ 「判据不可用」退码 1），所以同样**不加 precheck: 钩子**。
+      # 启动时先跑一遍自证（13 条正负样本），判据退化了当场红。
+      - name: check:tailwind-colors
+        run: npm run check:tailwind-colors
+
       # 单测（纯函数 / store 状态机，L1 层）
       - name: test
         run: npm test
