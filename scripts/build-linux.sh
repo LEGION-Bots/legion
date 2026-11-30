@@ -203,9 +203,39 @@ echo "   release 首次会很久（lto=thin / codegen-units=1）；调试请加 
 # ── 报告产物：**从 cargo 问，不猜路径** ─────────────────────────────────
 # 硬编码 `target/release/bundle/...` 一旦设了 CARGO_TARGET_DIR 就会静默报
 # 「没找到产物」。`cargo metadata` 是唯一权威来源。
-TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
+# ⚠️⚠️ **bin 名也一起问 cargo —— 不能用 tauri.conf.json 的 productName**。
+# 实测（2026-11-30，e3 真跑）：productName = "legion"，而 cargo 的 bin 叫
+# **legion-webui**（src-tauri 的 package name）⇒ 按 productName 拼 `$MODE/legion`
+# 会「找不到」，按 `usr/bin/legion` 解包也会失败。
+# 更坏的是：debug 模式下原条件 `[ -n "$DGC_BASE_URL" ] && [ -f "$BIN_PATH" ]`
+# **短路** ⇒ 文件是否存在根本没被测过，于是两条自证同时静默哑掉、
+# 构建报成功。这是「看见 0 == 没看见」的形状 —— 探针坏了却报「结构异常」。
+META_JSON="$(cargo metadata --no-deps --format-version 1)"
+TARGET_DIR="$(printf '%s' "$META_JSON" \
   | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
 APPIMAGE_DIR="$TARGET_DIR/$MODE/bundle/appimage"
+
+# 只认 **src-tauri 那个 package 里的 bin target**，并要求恰好 1 个 ——
+# 0 个说明路径规则变了，多个说明主意在变（哪种都该炸，不该猜）。
+BIN_NAME="$(printf '%s' "$META_JSON" | python3 -c '
+import sys, json
+m = json.load(sys.stdin)
+bins = [t["name"] for p in m["packages"]
+        if p["manifest_path"].replace("\\\\", "/").endswith(
+            "crates/legion-webui/src-tauri/Cargo.toml")
+        for t in p["targets"] if "bin" in t["kind"]]
+if len(bins) != 1:
+    sys.exit("期望恰好 1 个 bin target，实际 %d 个：%r" % (len(bins), bins))
+print(bins[0])
+')" || { echo "❌ 没法从 cargo metadata 确定 bin 名（见上）" >&2; exit 1; }
+echo "   bin = $BIN_NAME"
+
+# `option_env!` 的值是编译期字面量；`set -u` 下没赋值就引用会炸，
+# 所以先无条件落一个空串。
+BASE_HOST=""
+if [ -n "$DGC_BASE_URL" ]; then
+  BASE_HOST="$(printf '%s' "$DGC_BASE_URL" | sed -E 's#^https?://##; s#/.*$##')"
+fi
 
 echo
 echo "✅ 构建完成"
@@ -225,20 +255,24 @@ fi
 #    cargo 默认不跟踪环境变量变化（`crates/legion-ides` 没有 build.rs 声明
 #    `rerun-if-env-changed`）⇒ 本地有缓存时改值重编**不会**触发重编。
 #    ⇒ **改了值**再打包时，先 `cargo clean -p legion-ides`。
-BIN_PATH="$TARGET_DIR/$MODE/legion"
+BIN_PATH="$TARGET_DIR/$MODE/$BIN_NAME"
 echo
-if [ -n "$DGC_BASE_URL" ] && [ -f "$BIN_PATH" ]; then
-  BASE_HOST="$(printf '%s' "$DGC_BASE_URL" | sed -E 's#^https?://##; s#/.*$##')"
+# ⚠️ 「文件在不在」**无条件判** —— 不管有没有 DGC_BASE_URL。
+# 用短路把这两件事绑在一起，就是上面说的那个「debug 下永远不测」的坑。
+if [ ! -f "$BIN_PATH" ]; then
+  echo "❌ 构建报成功，却找不到二进制：$BIN_PATH" >&2
+  echo "   这不是「跳过自证」，是**判据本身坏了**：产物名或 target 布局变了。" >&2
+  exit 1
+fi
+if [ -n "$DGC_BASE_URL" ]; then
   if grep -qa -- "$BASE_HOST" "$BIN_PATH" 2>/dev/null; then
     echo "🔎 二进制里能搜到 $BASE_HOST ⇒ DGC_BASE_URL 已编入"
   else
     echo "⚠️  二进制里搜不到 $BASE_HOST —— 可能没编进去，或编译缓存没刷新"
     echo "   试试：cargo clean -p legion-ides && 重跑本脚本"
   fi
-elif [ -f "$BIN_PATH" ]; then
-  echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制自证"
 else
-  echo "⚠️  没找到 $BIN_PATH，跳过二进制自证"
+  echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制内容比对（二进制在 $BIN_PATH）"
 fi
 
 # ── 自证 2：AppImage 结构（不是「文件在」就算完）───────────────────────
@@ -257,15 +291,21 @@ if [ -n "$APPIMAGE_PATH" ] && [ -f "$APPIMAGE_PATH" ]; then
   fi
   # --appimage-extract 是 AppImage 运行时自身的能力，**不需要 FUSE**
   TMPX="$(mktemp -d)"
-  if ( cd "$TMPX" && "$APPIMAGE_PATH" --appimage-extract usr/bin/legion >/dev/null 2>&1 ) \
-     && [ -f "$TMPX/squashfs-root/usr/bin/legion" ]; then
-    if [ -n "$DGC_BASE_URL" ] && grep -qa -- "$BASE_HOST" "$TMPX/squashfs-root/usr/bin/legion" 2>/dev/null; then
-      echo "🔎 AppImage 内的 usr/bin/legion 也带着 $BASE_HOST ⇒ 打进去的是这次的二进制"
+  INNER="usr/bin/$BIN_NAME"
+  if ( cd "$TMPX" && "$APPIMAGE_PATH" --appimage-extract "$INNER" >/dev/null 2>&1 ) \
+     && [ -f "$TMPX/squashfs-root/$INNER" ]; then
+    if [ -n "$DGC_BASE_URL" ] && grep -qa -- "$BASE_HOST" "$TMPX/squashfs-root/$INNER" 2>/dev/null; then
+      echo "🔎 AppImage 内的 $INNER 也带着 $BASE_HOST ⇒ 打进去的是这次的二进制"
     elif [ -n "$DGC_BASE_URL" ]; then
       echo "⚠️  AppImage 内的二进制里搜不到 $BASE_HOST —— 打进去的可能是旧二进制"
+    else
+      echo "ℹ️  AppImage 内有 $INNER（debug 包不比对内容）"
     fi
   else
-    echo "⚠️  --appimage-extract 没拿到 usr/bin/legion（结构异常，或该 AppImage 不支持解包）"
+    echo "❌ --appimage-extract 没拿到 $INNER" >&2
+    echo "   要么 bin 名不对，要么该文件不可执行（noexec 挂载）—— 别当「结构异常」放过去" >&2
+    rm -rf "$TMPX"
+    exit 1
   fi
   rm -rf "$TMPX"
 else
