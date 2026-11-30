@@ -682,6 +682,47 @@ mod tests {
         );
     }
 
+    /// #1062 判据 4 的另一半：**授信名单 ≠ 发信许可**。
+    ///
+    /// 原文那条「没登记的外部地址仍被 `PublicNotAllowed` 拒」已经被上面
+    /// `public_address_is_rejected_by_default` 覆盖了。这一条守的是更危险的那半边：
+    /// **登记了也发不出去**。
+    ///
+    /// 为什么值得单独守：`mail_contact`（这个人我认识）和出站白名单（这个地址可以发）
+    /// 长得像同一件事。后来者把 `trust::resolve` 接进 `check` 当放行条件，
+    /// 会让「登记过的人」自动变成「能往外发」—— 那是个静默的扩容，
+    /// 而既有测试一条都不会红。
+    ///
+    /// 结构上它现在是恒真的（`check` 的签名里就没有连接池），所以这条是**防回归**，
+    /// 不是负向验证过的判据 —— 红条件是「有人把 trust 表接进出站闸」。
+    #[test]
+    fn registration_never_grants_outbound_permission() {
+        let addr = p("laopo@qq.com");
+        let db = legion_core::db::Db::open_in_memory().unwrap();
+        crate::schema::migrate(&db).unwrap();
+        db.with(|c| {
+            crate::trust::remember(c, &addr, "老婆", None, "2026-11-30T00:00:00Z").unwrap();
+            // 前置：她**确实**被登记了。没有这一句，这条测试可能在测空气
+            // ——「登记了照样拒」和「压根没登记所以拒」在断言上长得一样。
+            assert_eq!(
+                crate::trust::resolve(c, &addr),
+                crate::trust::FromTrust::Registered {
+                    label: "老婆".to_string()
+                }
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        let mut policy = OutboundPolicy::safe_default();
+        policy.channels_mut().install("email");
+        assert_eq!(
+            policy.check(&addr).unwrap_err(),
+            OutboundError::PublicNotAllowed("laopo@qq.com".to_string()),
+            "登记进通讯录不等于获得发信许可"
+        );
+    }
+
     /// ⭐ **0-3 存在的理由** —— `lcoal` 那次的回归测试。
     ///
     /// 拼错一个字母 ⇒ 后缀不是 `.local` ⇒ 归到 Public ⇒ 默认拒绝。
