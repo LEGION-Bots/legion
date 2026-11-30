@@ -84,6 +84,7 @@
   import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
   import { mermaidFigureLabels } from "$lib/markdown/figure-labels";
   import { attachFileCards, attachImageFallback, disposeFileCards } from "$lib/markdown/img-fallback";
+  import { attachCodeCopy } from "$lib/markdown/code-copy";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
   import { t } from "$lib/i18n/index.svelte";
   /**
@@ -139,6 +140,19 @@
       labels: mermaidFigureLabels(),
     });
 
+    /**
+     * ⭐ 代码块右上角的复制按钮（2026-11-30）—— 跟气泡侧**同一个实现**。
+     *
+     * ⚠️ 这里是 http / viewer 环境（非安全上下文）⇒ `navigator.clipboard` 不可用，
+     *    真正干活的是 `copyText` 里的 `execCommand` 兜底那一层。
+     *    直接调 `navigator.clipboard.writeText` 在这个页面会**静默无效**。
+     */
+    const codeCopy = attachCodeCopy(node, () => ({
+      copy: t().chat.copy,
+      copied: t().chat.copied,
+      copyFailed: t().chat.copyFailed,
+    }));
+
     const run = () => {
       /**
        * ⚠️ `false` = 卡片**不可点**（这个页面没有 ipc 能去打开文件）。
@@ -147,6 +161,8 @@
        */
       attachFileCards(node, false);
       imgFallback.sweep();
+      /** 补按钮文案（节点是渲染期生成的；`{@html}` 更新会把已设的属性冲掉） */
+      codeCopy.sweep();
       /**
        * 顺序跟 `MarkdownBody` 一致：先换卡片、再扫图片失效、图解最后
        * （它会把 `[data-mermaid]` 占位换成卡片）。每一步都幂等。
@@ -162,6 +178,7 @@
         /** 附件卡是 `mount()` 出来的，必须有人收尾（否则纯泄漏）。 */
         disposeFileCards(node);
         figures.dispose();
+        codeCopy.dispose();
       },
     };
   }
