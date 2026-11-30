@@ -85,6 +85,34 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
 /// 真正的错误（uv 打的）历史上一个字都没进日志，所以不存在「以前够用」这个标准。
 const STDERR_TAIL_BYTES: usize = 2048;
 
+/// 子进程「我会往 stderr 写多少字节」的**声明**通道（#1127）。
+///
+/// ## 解的是什么
+///
+/// [`StdioTransport::timeout_scene`] 报的是「`stderr` 已收 **N** 字节」。
+/// 在**测试里** `N == 0` 有两个相反成因、现场长得一模一样：
+///
+/// | 真因 | 读数 | 该怪谁 |
+/// |---|---|---|
+/// | drain 线程没读（本仓最怕的） | `0` | 产品 |
+/// | 夹具根本没写（python 打印失败 / 分支走错） | `0` | 装置 |
+///
+/// ⇒ 一个数**没有分母就是没有判据**。夹具通过这个环境变量声明它**打算写多少**，
+/// 父进程拿同一个值当分母，`0` 才第一次变得可读。
+///
+/// ## 为什么是「父进程传下去」而不是「子进程报上来」
+///
+/// 子进程报上来要么靠 stderr（那正是我们怀疑断掉的那根管），要么走额外协议。
+/// 而这条 `env` 切片**本来就是父进程交给子进程的那一份**——
+/// 父进程读它、子进程也读它，**只有一处写死的值**，两边不会漂。
+///
+/// ## 生产路径**不受影响**
+///
+/// 没人设这个变量 ⇒ `None` ⇒ 文案与 #1127 之前**逐字相同**。
+/// 这条约束有专门用例钉住（`没有声明时文案与_1127_之前逐字相同`）：
+/// 一个改动不许顺手把生产可观测性也改掉。
+pub const EXPECT_STDERR_BYTES_ENV: &str = "LEGION_EXPECT_STDERR_BYTES";
+
 /// 进程**已退出**时，最多等 stderr 读线程多久读完剩下的字节。
 ///
 /// ## 为什么需要等
@@ -321,6 +349,12 @@ pub struct StdioTransport {
     /// 最有用的**最后几行**反而丢了。这里等的是「读完了」这个**事件**。
     stderr_eof: Receiver<()>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
+
+    /// 子进程声明的「我打算往 stderr 写多少字节」（#1127）。
+    ///
+    /// `None` = 没声明（**生产路径就是这样**）—— 此时超时文案不自作主张，
+    /// 保持 #1127 之前那句。语义与为什么用 `env` 传见 [`EXPECT_STDERR_BYTES_ENV`]。
+    expect_stderr_bytes: Option<u64>,
 }
 
 /// Drop 里给 `SIGTERM` 多久。
@@ -351,6 +385,48 @@ const DROP_TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(30
 /// ⚠️ 它管的是「**这一次我不等了**」，不是「这个 server 死了」——
 /// 超时**不杀进程**（慢 ≠ 死）。迟到的响应靠 JSON-RPC 的 id 配对跳过。
 pub const STDIO_CALL_TIMEOUT: std::time::Duration = HTTP_TIMEOUT_GLOBAL;
+
+/// 从**交给子进程的那份** `env` 里读出它声明的 stderr 写入量（#1127）。
+///
+/// ⚠️ **写错不是 `None`**。一个写坏的声明（`LEGION_EXPECT_STDERR_BYTES=512KB`）
+/// 如果静默地当成「没声明」，就恰好重演本单要杀的那个静默失效：
+/// 设了、以为生效了、文案里却没有分母，而**没有任何东西报错**。
+/// 所以：**没设** ⇒ `None`（合法，生产就是这样）；**设了但读不懂** ⇒ 错误。
+fn expected_stderr_bytes(env: &[(String, String)]) -> Result<Option<u64>, McpError> {
+    let Some((_, raw)) = env.iter().find(|(k, _)| k == EXPECT_STDERR_BYTES_ENV) else {
+        return Ok(None);
+    };
+    raw.trim().parse::<u64>().map(Some).map_err(|e| {
+        McpError::Spawn(format!(
+            "{EXPECT_STDERR_BYTES_ENV}={raw:?} 读不懂（{e}）—— 要么写成纯数字，要么整条删掉"
+        ))
+    })
+}
+
+/// 拼超时现场文案（["Self::timeout_scene"] 的纯函数芯）。
+///
+/// 抽成纯函数**就是为了能被单测直接咬**：真实路径要起子进程、还要让它超时，
+/// 把「文案长什么样」跟「怎么撞到超时」绑在一起，就只能测到前者的一小部分。
+///
+/// ## 两个分支的承诺
+///
+/// - `expect == None`（**生产**）⇒ 与 #1127 之前**逐字相同**。这是硬约束：
+///   这单只给测试加分母，不允许影响生产可观测性。
+/// - `expect == Some(n)` ⇒ 带上分母，并**只给能确定的那一句**：
+///   `0` 时**不说是产品错**（夹具没写也一样是 `0`），收全了才敢说「慢的是别处」。
+fn render_timeout_scene(elapsed_secs: f64, bytes: u64, expect: Option<u64>, how: &str) -> String {
+    let Some(expect) = expect else {
+        return format!("实等 {elapsed_secs:.3}s；stderr 已收 {bytes} 字节；{how}");
+    };
+    let verdict = if bytes >= expect {
+        "收到的量已不低于声明值 ⇒ 数据收全了，慢的是别处（不是 stderr 管道堵）"
+    } else if bytes == 0 {
+        "一个字都没进 TailBuf ⇒ 读线程没消费（产品）或夹具没写（装置），两种都还没排除"
+    } else {
+        "收到了一部分但没到声明值 ⇒ 可能还在灌，也可能中途停了；此刻不下结论"
+    };
+    format!("实等 {elapsed_secs:.3}s；stderr 已收 {bytes} / 期望 {expect} 字节；{how}；{verdict}")
+}
 
 impl StdioTransport {
     /// ⭐ **死因的唯一出口**（2026-11-26）。
@@ -447,6 +523,17 @@ impl StdioTransport {
     ///    分不了「没写是因为堵了还是本来就安静」。测试里能分，因为夹具已知要写 512KB。
     ///    别把它的价值说得比实际强。
     ///
+    /// # #1127：「测试里能分」得先把分母送到父进程手里
+    ///
+    /// 上面那句「测试里能分」以前是**假的**：夹具知道自己要写 512KB，
+    /// 但这个数只写在它自己打的 stderr 文本里，父进程手里只有一个 `total`。
+    /// 夹具一旦真的没写（打印失败 / 分支走错），读数也是 `0`——
+    /// 与「drain 线程没读」**完全同形**。一个数没有分母就是没有判据。
+    ///
+    /// ⇒ 子进程通过 [`EXPECT_STDERR_BYTES_ENV`] 声明写入量，这里带上分母，
+    ///    并把 `0` 展开成「两种可能都还没排除」，而不是暗示产品坏了。
+    ///    没声明的 server（**生产路径**）文案与 #1127 之前逐字相同。
+    ///
     /// ⚠️ 只报**累计字节**，不报尾部内容 —— 尾部（2KB）留给 [`Self::eof_error`]。
     ///    这条文案会进模型上下文，超时的时候有用的不是「它说了什么」，
     ///    是「它走到了哪一步」。
@@ -460,9 +547,11 @@ impl StdioTransport {
             Ok(Some(st)) => format!("进程已退出（{}）", describe_exit(st)),
             Err(e) => format!("查不到进程状态（{e}）"),
         };
-        format!(
-            "实等 {:.3}s；stderr 已收 {bytes} 字节；{how}",
-            started.elapsed().as_secs_f64()
+        render_timeout_scene(
+            started.elapsed().as_secs_f64(),
+            bytes,
+            self.expect_stderr_bytes,
+            &how,
         )
     }
 
@@ -495,6 +584,14 @@ impl StdioTransport {
         for (k, v) in env {
             cmd.env(k, v);
         }
+
+        // ⚠️ #1127：**声明必须在 spawn 之前读**，不是随手放到结构体末尾。
+        //
+        // 读不懂时要报错（见 [`expected_stderr_bytes`]）。如果那个 `?` 在
+        // `cmd.spawn()` 后面，报错时子进程已经起来了 —— 而 `std::process::Child`
+        // 的 `Drop` **不杀进程**，于是留下一个没人收的孤儿（两个读线程也一并漏）。
+        // 先验后启，错的时候现场干净。
+        let expect_stderr_bytes = expected_stderr_bytes(env)?;
 
         // ⭐⭐ **让子进程独立成一个进程组**（2026-11-03 修，t1 在慢通道发现的）
         //
@@ -612,6 +709,7 @@ impl StdioTransport {
             stderr_tail,
             stderr_eof,
             stderr_thread: Some(stderr_thread),
+            expect_stderr_bytes,
         })
     }
 
@@ -1548,8 +1646,128 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════
-    // 死因可见：stderr 尾部的环形缓冲
+    // #1127：超时文案里的**分母**
     // ═══════════════════════════════════════════════════════════
+    //
+    // 这组测的是 [`render_timeout_scene`] 和 [`expected_stderr_bytes`] 两个
+    // 纯函数。真起进程那半在 `tests/mcp_death_cause.rs`。
+
+    /// 🔴 硬约束：**没声明时文案与 #1127 之前逐字相同**。
+    ///
+    /// 这单只是给测试加分母，不许顺手把生产可观测性也改了。
+    /// 所以这里不写「包含某几个字样」，而是把那个格式串**原样拄过来**比对：
+    /// 断言写成 `contains("stderr 已收")` 的话，以后谁把结尾的分号改成句号都会照样绿。
+    #[test]
+    fn 没有声明时文案与_1127_之前逐字相同() {
+        let got = render_timeout_scene(2.5, 0, None, "进程还在");
+        assert_eq!(got, "实等 2.500s；stderr 已收 0 字节；进程还在");
+
+        let got = render_timeout_scene(1.0, 4096, None, "进程已退出（exit 3）");
+        assert_eq!(
+            got,
+            "实等 1.000s；stderr 已收 4096 字节；进程已退出（exit 3）"
+        );
+    }
+
+    /// 声明了但一个字节都没收到 ⇒ 文案必须**同时给出两个成因**。
+    ///
+    /// ⚠️ 这里不能断言「提到了产品」就算数 —— 关键恰恰是**不能只提产品**。
+    /// 若文案只说「读线程没消费」，夹具没写的情况就会被误当成产品 bug。
+    #[test]
+    fn 声明了且收到_0_字节时两个成因都要在场() {
+        let got = render_timeout_scene(10.0, 0, Some(524_288), "进程还在");
+
+        assert!(
+            got.contains("stderr 已收 0 / 期望 524288 字节"),
+            "分母没出现或写错了，实际：{got}"
+        );
+        assert!(got.contains("读线程没消费"), "漏了产品侧成因：{got}");
+        assert!(got.contains("夹具没写"), "漏了装置侧成因：{got}");
+    }
+
+    /// 收到的不低于声明值 ⇒ 才能说「慢的是别处」。
+    #[test]
+    fn 声明了且收全时指向别处而非管道() {
+        let got = render_timeout_scene(10.0, 524_288, Some(524_288), "进程还在");
+        assert!(got.contains("524288 / 期望 524288"), "实际：{got}");
+        assert!(got.contains("慢的是别处"), "实际：{got}");
+        assert!(
+            !got.contains("读线程没消费"),
+            "收全了还提「没消费」会把人带错方向：{got}"
+        );
+    }
+
+    /// 收到一部分 ⇒ **不许下结论**（两种成因都还活着）。
+    #[test]
+    fn 声明了但只收到一部分时不下结论() {
+        let got = render_timeout_scene(10.0, 1024, Some(524_288), "进程还在");
+        assert!(got.contains("1024 / 期望 524288"), "实际：{got}");
+        assert!(got.contains("此刻不下结论"), "实际：{got}");
+    }
+
+    /// 声明为 `0` 不能被当成「什么都没收到」—— 它是「本来就不该收到」。
+    ///
+    /// 这是边界：`bytes >= expect` 先判，`bytes == 0` 后判。顺序反了就会把
+    /// 一个安静的 server 报成「读线程没消费」。
+    #[test]
+    fn 声明为零字节时收到零算收全() {
+        let got = render_timeout_scene(10.0, 0, Some(0), "进程还在");
+        assert!(got.contains("慢的是别处"), "实际：{got}");
+        assert!(!got.contains("读线程没消费"), "实际：{got}");
+    }
+
+    // ── expected_stderr_bytes：读不懂不许静默当 None ──
+
+    fn env1(k: &str, v: &str) -> Vec<(String, String)> {
+        vec![(k.to_string(), v.to_string())]
+    }
+
+    /// 没设 ⇒ `None`（生产路径）。这不是错误。
+    #[test]
+    fn 未声明返回_none() {
+        assert_eq!(expected_stderr_bytes(&[]).unwrap(), None);
+        assert_eq!(
+            expected_stderr_bytes(&env1("LEGION_FIXTURE_DEATH", "chatty")).unwrap(),
+            None
+        );
+    }
+
+    /// 设了纯数字 ⇒ 读得到。
+    #[test]
+    fn 声明了纯数字就读得到() {
+        let e = env1(EXPECT_STDERR_BYTES_ENV, "524288");
+        assert_eq!(expected_stderr_bytes(&e).unwrap(), Some(524_288));
+
+        let e = env1(EXPECT_STDERR_BYTES_ENV, " 1024 ");
+        assert_eq!(expected_stderr_bytes(&e).unwrap(), Some(1024));
+    }
+
+    /// 🔴 **设了但读不懂 ⇒ 报错，不能静默当 `None`**。
+    ///
+    /// 这条是本单的灵魂：静默失效比报错更糟。写个 `512KB` 上去、
+    /// 以为分母生效了、实际上文案里根本没有 —— 跟本单要杀的那个 bug 同形。
+    #[test]
+    fn 声明了但读不懂要报错() {
+        for bad in ["512KB", "abc", "", "-1", "1.5"] {
+            let e = env1(EXPECT_STDERR_BYTES_ENV, bad);
+            let got = expected_stderr_bytes(&e);
+
+            assert!(
+                got.is_err(),
+                "{bad:?} 应当报错（不能静默当没声明），实际：{got:?}"
+            );
+            // 报错文案要把变量名和原值都带上 —— 否则用户不知道改哪一行。
+            let msg = got.unwrap_err().to_string();
+            assert!(
+                msg.contains(EXPECT_STDERR_BYTES_ENV),
+                "报错文案漏了变量名：{msg}"
+            );
+        }
+    }
+
+    // ══════════════════════════════════════════════
+    // 死因可见：stderr 尾部的环形缓冲
+    // ══════════════════════════════════════════════
     //
     // 这组测的是**纯逻辑**（不进进程）。端到端那半在
     // `tests/mcp_death_cause.rs`。
