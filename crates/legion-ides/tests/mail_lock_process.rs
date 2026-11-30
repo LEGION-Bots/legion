@@ -50,17 +50,13 @@ fn ready_path(lock: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn probe_path(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "legion-mail-lock-probe-{}-{}-{}.lock",
-        tag,
-        std::process::id(),
-        nanos
-    ))
+fn probe(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("legion-mail-lock-{tag}-"))
+        .tempdir()
+        .expect("建临时目录失败 —— 探针坏了");
+    let path = dir.path().join("ilink.lock");
+    (dir, path)
 }
 
 /// 子进程角色：拿到锁，写 ready 文件，然后睡着等被砍。
@@ -90,7 +86,7 @@ fn child_holds_the_lock() {
 /// 拆成两个用例会需要起两次子进程，而第二次起的那份和第一次的断言没有关系。
 #[test]
 fn second_process_is_refused_with_pid_then_takes_over_after_kill() {
-    let path = probe_path("xproc");
+    let (_dir, path) = probe("xproc");
 
     // ── 0. 基线：没人持锁时我拿得到 ─────────────────────────────────
     // 没有这一条，下面的「被拒」也可能是路径坏了 / 权限不对，而两者长得一样。
@@ -155,7 +151,6 @@ fn second_process_is_refused_with_pid_then_takes_over_after_kill() {
         Err(e) => panic!("持锁进程已经被砍了却还拿不到 ⇒ 有残锁，需要接管逻辑：{e}"),
     }
 
-    let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&ready);
 }
 
@@ -166,7 +161,7 @@ fn second_process_is_refused_with_pid_then_takes_over_after_kill() {
 /// 这个纯逻辑钉在快速路径上。
 #[test]
 fn same_process_second_handle_is_refused_and_names_the_holder() {
-    let path = probe_path("self");
+    let (_dir, path) = probe("self");
     let first = ExclusiveLock::acquire(&path).expect("第一把应拿到");
 
     let held = match ExclusiveLock::acquire(&path) {
@@ -188,29 +183,25 @@ fn same_process_second_handle_is_refused_and_names_the_holder() {
     );
     let third = ExclusiveLock::acquire(&path).expect("前一个放了之后必须能接上");
     drop(third);
-
-    let _ = std::fs::remove_file(&path);
 }
 
 /// 目录不存在时也要能拿锁（profile 目录可能是新的 / 被用户删过）。
 #[test]
 fn acquires_even_when_the_parent_directory_is_missing() {
-    let dir = std::env::temp_dir().join(format!(
-        "legion-lock-mkdir-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    assert!(!dir.exists());
+    // ⚠️ 不能直接拿一个不存在的固定路径 —— `%TEMP%` 里同名的东西可能是上一轮剩下的，
+    //    于是 `assert!(!dir.exists())` 会随机红。先用 TempDir 占一个唯一的外层目录，
+    //    再在它下面要一个**没建过**的子目录。
+    let base = tempfile::Builder::new()
+        .prefix("legion-lock-mkdir-")
+        .tempdir()
+        .expect("建临时外层目录失败 —— 探针坏了");
+    let dir = base.path().join("not-yet");
+    assert!(!dir.exists(), "这个子目录本该还不存在");
     let path = dir.join("ilink.lock");
 
     let lock = ExclusiveLock::acquire(&path).expect("父目录不存在时也该能建出来");
     assert!(path.exists(), "锁文件没建出来");
     drop(lock);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 等 ready 文件出现并读出它。
