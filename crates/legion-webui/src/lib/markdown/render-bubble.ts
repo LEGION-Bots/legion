@@ -75,6 +75,46 @@ import { highlightToHtml, languageFor } from "$lib/code/hljs";
  * 高亮路径下 `hljs.highlight()` 返回的 HTML 是**它自己转义好的**（可信）；
  * 但降级路径下 `text` 是**原文**，不转义就直接进了 `{@html}`。
  */
+/**
+ * ⭐ 代码块的**外层容器**（2026-11-30 加，复制按钮用）。
+ *
+ * # 为什么必须有一层容器，而不能把按钮塞进 `<pre>`
+ *
+ * `<pre>` 是 `overflow-x: auto` 的滚动容器 —— 绝对定位的子元素会**跟着横向滚走**
+ * （长代码行一右滑，按钮就飞出可视区）。按钮必须是「不滚动的那一层」的孩子。
+ *
+ * # ⚠️ 这层**不接管外观**（故意的）
+ *
+ * 卡片底色 / 边框 / 圆角仍然留在 `pre` 上（两个渲染面各自的既有规则）：
+ *   · `.md-body pre` → `--pane-2`（气泡里浮起一档）
+ *   · `.md :global(pre)` → `--sunken`（文档纸上沉一档）
+ * 这两处差别是**算过的**（见各自注释），包一层就去接管，等于把两套配色重算一遍。
+ * ⇒ 本容器只做两件事：`position: relative`（按钮的定位基准）+ 让按钮在滚动区外。
+ *
+ * # 为什么在**渲染期**生成，而不是 enhance 时注入
+ *
+ * `{@html}` 每次更新都换掉整个 innerHTML ⇒ 注入型方案要**每帧重新插一遍**
+ * （流式时 60 个代码块 × 每帧）。渲染期拼进去是同一批 innerHTML 的一部分，额外成本≈0，
+ * 而且不存在「注入的 DOM 被冲掉又重建」的闪烁。
+ *
+ * ⚠️ 按钮的 **i18n 文案不在渲染期写**（这是纯函数模块，不 import i18n）——
+ *    `aria-label` / `title` 由 `attachCodeCopy` 的 sweep 补上。见 `$lib/markdown/code-copy.ts`。
+ */
+function codeWrap(inner: string): string {
+  // ⚠️ **不加 `tabindex="-1"`**：键盘用户也必须能复制（`button` 天然可聚焦）。
+  //    代价是长消息里 Tab 会多在代码块上停一下 —— 比“鼠标才能复制”轻。
+  return `<div class="md-code"><button type="button" class="md-code-copy" data-code-copy>${COPY_ICON}</button>${inner}</div>`;
+}
+
+/**
+ * 复制按钮的图标（stroke 风格，颜色吃 `currentColor`）。
+ *
+ * ⚠️ 纯内联 SVG 字符串 —— 气泡渲染是字符串路径（`$lib/markdown/render-bubble` 不 import
+ *    任何 Svelte 组件、也不引图标库），所以图标只能以文本形式拼进来。
+ */
+const COPY_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.5"/><path d="M10.25 5.75v-2a1.5 1.5 0 0 0-1.5-1.5h-5a1.5 1.5 0 0 0-1.5 1.5v5a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>';
+
 function codeBlock(
   text: string,
   lang: string | undefined,
@@ -103,13 +143,15 @@ function codeBlock(
     const html = highlightToHtml(text, name);
     if (html !== null) {
       // ⚠️ `language-xxx` class 必须留：CSS 的语言标签要读它
-      return `<pre><code class="hljs language-${escapeAttr(name)}">${html}</code></pre>`;
+      return codeWrap(
+        `<pre><code class="hljs language-${escapeAttr(name)}">${html}</code></pre>`,
+      );
     }
   }
   // 降级：不认识的语言 / 裸块 / 高亮失败
   // ⚠️ 语言 class 仍然写出（如果原文有），CSS 标签照样能显示
   const cls = name ? `hljs language-${escapeAttr(name)}` : "hljs";
-  return `<pre><code class="${cls}">${escapeHtml(text)}</code></pre>`;
+  return codeWrap(`<pre><code class="${cls}">${escapeHtml(text)}</code></pre>`);
 }
 
 /**

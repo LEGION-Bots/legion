@@ -50,6 +50,7 @@
     attachCardClick,
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
+  import { attachCodeCopy } from "$lib/markdown/code-copy";
   import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
   import { attachVideoEmbeds } from "$lib/markdown/video-embed";
   import { attachVideoFiles } from "$lib/markdown/video-file";
@@ -178,6 +179,22 @@
       : { dispose: () => {} };
 
     const cardPreview = interactive ? attachCardPreview(node) : { dispose: () => {} };
+
+  /**
+   * ⭐ 代码块右上角的复制按钮（2026-11-30）。
+   *
+   * **不受 `interactive` 控制** —— 同 mermaid / video 那条判据：
+   * `interactive` 的语义是「附件卡片能不能点开文件」。笔记里（TodoDrawer）
+   * 看到代码块同样该能复制。
+   *
+   * ⚠️ 文案走 `() => …`（每次读最新的），不在 enhance 时快照 ——
+   *    切语言后，已挂的闭包不会把旧语言吃掉（同 `lightboxLabels()`）。
+   */
+  const codeCopy = attachCodeCopy(node, () => ({
+    copy: t().chat.copy,
+    copied: t().chat.copied,
+    copyFailed: t().chat.copyFailed,
+  }));
 
     /**
      * ⭐ 选项点击（#157）。
@@ -330,6 +347,11 @@
       attachFileCards(node, interactive);
       imgFallback.sweep();
       /**
+       * 复制按钮只管**补文案**（节点是渲染期生成的）——
+       * 但必须每帧扫：`{@html}` 更新会把已设好的 `title` / `aria-label` 一起冲掉。
+       */
+      codeCopy.sweep();
+      /**
        * 图解最后扫 —— 它会把 `[data-mermaid]` 占位换成卡片。
        * ⚠️ **每一步都是幂等的**：找到才处理，找不到就什么也不做
        * （`{@html}` 更新会把已经换好的卡片一起冲掉，所以必须重扫）。
@@ -374,6 +396,7 @@
         cardPreview.dispose();
         linkClick.dispose();
         askChoice.dispose();
+        codeCopy.dispose();
         figures.dispose();
         videos.dispose();
         videoFiles.dispose();

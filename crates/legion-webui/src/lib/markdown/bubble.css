@@ -185,6 +185,103 @@
 }
 
 /* ══════════════════════════════════════════════════════════════
+   代码块右上角的「复制」按钮（2026-11-30）
+   ══════════════════════════════════════════════════════════════
+
+   结构由 `render-bubble.ts` 的 `codeWrap` 产出：`.md-code > button + pre`
+   （按钮必须是 `pre` 的**兄弟** —— `pre` 是 `overflow-x: auto` 的滚动容器，
+    塞进去会跟着横向滚走）。
+   行为在 `$lib/markdown/code-copy.ts`；这里只管长相。
+
+   ⚠️ **这层不给 `pre` 加 `padding-right`**：按钮半透明飘在卡片右上角，
+      不去挤代码排版（挤了等于给所有代码块加一圈白边）。代价是长行滚到最右时
+      末几个字符会钻到按钮下面 —— 按钮 `opacity: .45` 且 hover 才变实，
+      权衡下来比「每块代码都少 20px 可用宽度」更划算。
+
+   ⚠️ 为什么两个渲染面（`.md-body` 气泡 / `.md-doc` 文档）都能吃到：
+      这个文件被两边都 import，而 `.md-code` 是**渲染器专用 class**
+      （只有 `codeWrap` 会写它），不加前缀也不会误伤别处。
+*/
+.md-code {
+  position: relative;
+}
+
+.md-code-copy {
+  position: absolute;
+  /* `pre` 的 padding 是 8px 10px —— 压进右上角那个角里，不碰第一行代码的基线 */
+  top: 5px;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  /* ⚠️ 圆角**必须走 token**（`check:tokens` 守的就是这个：字面量一涨就红）。
+     最小的档是 `--r-sm`（8px），在 22px 方块上接近胶囊 —— 视觉上正好是个软边圆钮。 */
+  border-radius: var(--r-sm);
+  /* 默认半透明：功能要能被看见，但不能抢代码的注意力 */
+  opacity: 0.45;
+  color: var(--text-2);
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.md-code-copy > svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/**
+ * hover / 聚焦时变实。
+ *
+ * ⚠️ **必须带 `:not([data-state])`**（2026-11-30 真机量 computed style 才发现的）：
+ *    不带的时候 `color: var(--text-1)` 会把下面反馈态的绿 / 红**压死** ——
+ *    `.md-code:hover .md-code-copy` 是 (0,3,0)，`[data-state="copied"]` 只有 (0,2,0)。
+ *    而用户点完按钮鼠标**正好还在上面** ⇒ “已复制”只剩一个 ✓ 符号、颜色不变。
+ *    症状很安静：符号出现了，看着像生效了，只是成功/失败的色差没了。
+ */
+.md-code:hover .md-code-copy:not([data-state]),
+.md-code-copy:hover:not([data-state]),
+.md-code-copy:focus-visible:not([data-state]) {
+  opacity: 1;
+  color: var(--text-1);
+}
+
+/**
+ * 反馈态（`code-copy.ts` 写 `data-state`）。
+ *
+ * 图标换成符号（SVG 收起来，`::after` 出符号）—— 两个 SVG 互切要三份图标，
+ * 而 ✓ / ! 这两个符号字库里就有，不值得为它多带两份 SVG。
+ *
+ * ⚠️ 失败态**必须与成功态不同色**（绿 / 红）：
+ *    「按钮说复制好了、剪贴板是空的」比没这个功能更伤（`$lib/ui/clipboard.ts` 的坑 2）。
+ */
+.md-code-copy[data-state] > svg {
+  display: none;
+}
+.md-code-copy[data-state]::after {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+.md-code-copy[data-state="copied"] {
+  opacity: 1;
+  color: var(--ok);
+}
+.md-code-copy[data-state="copied"]::after {
+  content: "✓";
+}
+.md-code-copy[data-state="failed"] {
+  opacity: 1;
+  color: var(--danger);
+}
+.md-code-copy[data-state="failed"]::after {
+  content: "!";
+}
+
+/* ══════════════════════════════════════════════════════════════
    语法高亮（highlight.js 的 class → 我们的 token）
 
    ⚠️ **不引 hljs 自带主题**（`highlight.js/styles/*.css`）：
