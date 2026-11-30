@@ -32,8 +32,8 @@ use legion_mail::post::{
     post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient, PostOrigin,
 };
 use legion_mail::read::{
-    inbox, queued_count, undelivered, InboxQuery, Mine, UndeliveredKind, VisibleAttachment,
-    VisibleMessage,
+    inbox, queued_count, rejected, rejected_count, undelivered, InboxQuery, Mine, RejectedRow,
+    UndeliveredKind, VisibleAttachment, VisibleMessage,
 };
 use legion_mail::HOP_MAX;
 
@@ -671,10 +671,13 @@ impl Tool for LegionInboxTool {
         // ⚠️ 阻塞 SQLite ⇒ spawn_blocking
         let db = self.db.clone();
         let me = self.me.clone();
-        let (items, queued) = tokio::task::spawn_blocking(move || {
+        let (items, queued, rejected_n) = tokio::task::spawn_blocking(move || {
             let items = inbox(&db, &q)?;
             let queued = queued_count(&db, &me)?;
-            Ok::<_, legion_mail::read::ReadError>((items, queued))
+            // ⭐ 第三个状态：既不是「已投」也不是「排队中」——
+            //    那些信在门口就被拒了，**永远不会来**（#1091 §三 1）。
+            let rejected_n = rejected_count(&db, &me)?;
+            Ok::<_, legion_mail::read::ReadError>((items, queued, rejected_n))
         })
         .await
         .context("读信任务崩了")??;
@@ -700,6 +703,22 @@ impl Tool for LegionInboxTool {
             "没有信。".to_string()
         };
 
+        // ⭐ **第三态，不是第四种「没送到」。**
+        //
+        // ⚠️ 不能拼进上面任何一个分支 —— 被拒的信跟「排队中」的关键区别是
+        //    **它永远不会来**。拼进去，人会一直等一封不会到的信（#1091 §三 5）。
+        //    它也跟「没人找你」无关：收信人那边看到的正是「他没回我」，
+        //    而实际上他回了、被拦在门口。
+        let message = if rejected_n > 0 {
+            format!(
+                "{message}\n\n⚠️ 你有 **{rejected_n} 封没发出去**（在门口就被拒了，对方**永远不会**收到）\
+                 —— 取回全文用 `delivery_status(rejected=true)`。\n\
+                 这些信没进投递队列，所以它们**不会**在「排队中」里出现。"
+            )
+        } else {
+            message
+        };
+
         Ok(serde_json::json!({
             "item": null,
             "status": { "available": true },
@@ -707,6 +726,9 @@ impl Tool for LegionInboxTool {
             "message": message,
             "count": n,
             "queued_not_delivered": queued,
+            // ⭐ 第三态单独一个字段。拼进 `queued_not_delivered` 会被当作
+            //    「等一会儿就到」，而它们永远不会到。
+            "rejected_not_sent": rejected_n,
             "messages": rendered,
         })
         .to_string())
@@ -757,6 +779,103 @@ impl LegionDeliveryStatusTool {
 const MAX_DELIVERY_ROWS: usize = 200;
 const DEFAULT_DELIVERY_ROWS: usize = 50;
 
+/// 「我没发出去的信」—— 在门口就被拒、**永远不会到对方手上**的那些（#1091 §三 1）。
+///
+/// # 跟默认视图的区别不是过滤条件，是**数据来源**
+///
+/// | | 默认 | `rejected=true` |
+/// |---|---|---|
+/// | 查哪张表 | `mail_recipient` | `mail_rejected` |
+/// | 会自己好吗 | 会（退避重试） | **不会** |
+/// | 该做什么 | 等 / 修路由 | 换个起点重发 |
+///
+/// 合成一个结果集，人就会对着一封永远不会到的信等下去。
+async fn rejected_view(
+    db: &std::sync::Arc<Db>,
+    me: &Address,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let limit = args
+        .get("limit")
+        .and_then(|x| x.as_u64())
+        .map(|n| (n as usize).clamp(1, MAX_DELIVERY_ROWS))
+        .unwrap_or(DEFAULT_DELIVERY_ROWS);
+
+    let db = db.clone();
+    let me = me.clone();
+    let rows: Vec<RejectedRow> = tokio::task::spawn_blocking(move || rejected(&db, &me, limit))
+        .await
+        .context("查被拒信的任务崩了")??;
+
+    let total = rows.len();
+    // ⭐ 「没有」和「没查成」必须分开 —— 上面 `??` 已经 `?` 出去了，
+    //    走到这里一定是真查过。
+    if total == 0 {
+        return Ok(serde_json::json!({
+            "count": 0,
+            "items": [],
+            "message": "你**没有**发不出去的信。（这是真查过：表在，只是空。）",
+        })
+        .to_string());
+    }
+
+    let mut lines = Vec::with_capacity(total + 3);
+    lines.push(format!(
+        "你有 **{total} 封没发出去**（在门口就被拒了，对方永远不会收到）。"
+    ));
+    for (i, r) in rows.iter().enumerate() {
+        // ⚠️ 收件人按 `role` 分开写：`cc` 的人在「重发」时不该被当成主收件人。
+        let to: Vec<String> = r
+            .recipients
+            .iter()
+            .map(|(a, role)| format!("{a}（{role}）"))
+            .collect();
+        lines.push(format!(
+            "\n{}. 「{}」 · 给 {} · 第 {} 跳（上限 {}）· {}",
+            i + 1,
+            r.subject,
+            to.join("、"),
+            r.hop,
+            r.max_hop,
+            r.created_at
+        ));
+        // ⚠️ 正文原样贴回去 —— 这是这张表存在的核心理由：
+        //    单子那两封「永久消失」丢的是内容，重发时不用重写一遍。
+        if let Some(body) = &r.body_text {
+            lines.push(format!("   正文：{body}"));
+        }
+    }
+    lines.push(
+        "\n\n要重发：这些信**停在原地不会自己好**。得换个起点\
+         （人叫你 / 外部事件 = fresh = hop 0），在这条链上再发一次还会被拒。"
+            .to_string(),
+    );
+
+    let items: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "subject": r.subject,
+                "body": r.body_text,
+                "recipients": r.recipients.iter().map(|(a, role)| {
+                    serde_json::json!({ "addr": a, "role": role })
+                }).collect::<Vec<_>>(),
+                "hop": r.hop,
+                "max_hop": r.max_hop,
+                "reason": r.reason,
+                "created_at": r.created_at,
+            })
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "count": total,
+        "items": items,
+        "message": lines.join("\n"),
+    })
+    .to_string())
+}
+
 #[async_trait]
 impl Tool for LegionDeliveryStatusTool {
     fn spec(&self) -> ToolSpec {
@@ -765,6 +884,20 @@ impl Tool for LegionDeliveryStatusTool {
 
     async fn call(&self, arguments: &str) -> Result<String> {
         let args = parse_args(arguments)?;
+
+        // ⭐ `rejected=true` 走另一条完全不同的路（#1091 §三 1）
+        //
+        // ⚠️ 它不是「多一个过滤器」，是**换一类东西**：
+        //    下面那段查的是「进了投递队列、但没送到」（有行、会退避重试），
+        //    而这里查的是「在门口就被拒、**从来没进过队列**」。
+        //    用 `all=true` 之类去凑会让两个口径混成一个结果集。
+        if args
+            .get("rejected")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false)
+        {
+            return rejected_view(&self.db, &self.me, &args).await;
+        }
 
         let stuck_secs = args
             .get("stuck_secs")

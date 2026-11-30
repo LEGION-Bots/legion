@@ -1695,3 +1695,179 @@ async fn delivery_status_never_lists_delivered_mail() {
         "已送达的不许出现 —— 它不是「列出所有收件人」：{out}"
     );
 }
+
+// ═══════════════════ 被拒的信（#1091 §三 1） ═══════════════════
+
+/// 造一条深度到 `HOP_MAX` 的链，返回链尾那封信的 id。
+///
+/// ⚠️ 走**真的** `post()`，不手搓 SQL。跟本文件其它地方同一个纪律：
+/// 手搓出来的状态可以跟生产的那个分支不一样，而测试照样绿。
+fn chain_to_top(db: &Arc<Db>, from: &str, to: &str) -> String {
+    use legion_mail::address::{Address, Channel};
+    use legion_mail::post::{post, NewRecipient, PostOrigin, HOP_MAX};
+
+    let a = |s: &str| Address::parse(s).expect("测试地址必须合法");
+    let mk = |f: &str, t: &str, sub: &str, origin: PostOrigin| {
+        let mut m = legion_mail::NewMessage::internal_in(
+            Channel::Local(Channel::LEGION.to_string()),
+            a(f),
+            sub,
+        );
+        m.body_text = Some(format!("{sub} 的正文"));
+        m.recipients = vec![NewRecipient::to(a(t))];
+        m.origin = origin;
+        m
+    };
+
+    let first = post(db, mk(from, to, "链根", PostOrigin::Fresh)).expect("链根该能发");
+    let mut last = first.message_id;
+    for i in 1..=HOP_MAX {
+        let out = post(
+            db,
+            mk(
+                to,
+                from,
+                &format!("第 {i} 跳"),
+                PostOrigin::Woken {
+                    message_ids: vec![last.clone()],
+                },
+            ),
+        )
+        .expect("到顶之前每一跳都该能发");
+        last = out.message_id;
+    }
+    last
+}
+
+/// 造一条到顶的链，再让**一封超限**被拒。返回 `(被拒那封的标题, 它本来的正文)`。
+fn reject_one(db: &Arc<Db>, from: &str, to: &str, subject: &str) -> (String, String) {
+    use legion_mail::address::{Address, Channel};
+    use legion_mail::post::{post, NewRecipient, PostOrigin};
+
+    let tail = chain_to_top(db, from, to);
+    let a = |s: &str| Address::parse(s).expect("测试地址必须合法");
+    let mut m = legion_mail::NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a(from),
+        subject,
+    );
+    let body = format!("{subject} 的正文");
+    m.body_text = Some(body.clone());
+    m.recipients = vec![NewRecipient::to(a(to))];
+    m.origin = PostOrigin::Woken {
+        message_ids: vec![tail],
+    };
+    let err = post(db, m).expect_err("超过上限必须被拒");
+    assert!(
+        matches!(err, legion_mail::post::PostError::HopExceeded { .. }),
+        "被拒的原因该是 HopExceeded，拿到 {err:?}"
+    );
+    (subject.to_string(), body)
+}
+
+/// 正对照：拒发之后 **新开一轮** `inbox`，必须出现那一行。
+#[tokio::test]
+async fn 拒发之后_inbox_会说出你有几封没发出去() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    reject_one(
+        &db,
+        "xiaoyue@legion.local",
+        "ade@legion.local",
+        "这一封发不出去",
+    );
+
+    // ⚠️ 「新开一轮」不是修饰：拒发那一次调用已经结束了，这里是**之后**的一次独立读。
+    let out = parse(&call(&inbox_tool(&me), serde_json::json!({})).await);
+
+    assert_eq!(
+        out["rejected_not_sent"], 1,
+        "inbox 必须报出「你有 1 封没发出去」：{out}"
+    );
+    let msg = out["message"].as_str().expect("message 必须是字符串");
+    assert!(
+        msg.contains("1 封没发出去"),
+        "摘要里要有一行能一眼看见：{msg}"
+    );
+    assert!(
+        msg.contains("delivery_status(rejected=true)"),
+        "只报数不给取回办法，人还是拿不回那封信：{msg}"
+    );
+}
+
+/// 负对照：**只有**正常发出的信时，那一行不能出现。
+///
+/// ⚠️ 没有这一条，「拒发之后看得见」可以用「凡是发过信就报一句」蒙过去 ——
+/// 而那样这一行会变成噪音，人两天就学会无视它。
+#[tokio::test]
+async fn 正常发出的信不会让_inbox_多出那一行() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    // 只造到顶的正常链，**不发**超限那一封
+    let _tail = chain_to_top(&db, "xiaoyue@legion.local", "ade@legion.local");
+
+    let out = parse(&call(&inbox_tool(&me), serde_json::json!({})).await);
+
+    assert_eq!(
+        out["rejected_not_sent"], 0,
+        "链上那些信都发出去了，一个都不该算进「没发出去」：{out}"
+    );
+    let msg = out["message"].as_str().expect("message 必须是字符串");
+    assert!(!msg.contains("没发出去"), "正常信不许触发那一行：{msg}");
+}
+
+/// 取回：`delivery_status(rejected=true)` 要把正文原样还回来。
+///
+/// 这是这张表**存在的核心理由** —— 单子那两封「永久消失」丢的是内容。
+/// 只报一个数字，发信人还得重写一遍。
+#[tokio::test]
+async fn delivery_status_取回被拒信要带正文() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let (_subject, body) = reject_one(
+        &db,
+        "xiaoyue@legion.local",
+        "ade@legion.local",
+        "丢了就找不回来",
+    );
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({"rejected": true})).await);
+
+    assert_eq!(out["count"], 1, "该有 1 封：{out}");
+    let items = out["items"].as_array().expect("items 必须是数组");
+    assert_eq!(
+        items[0]["body"].as_str(),
+        Some(body.as_str()),
+        "正文必须原样还回来，否则「取回」只是取回一个标题"
+    );
+    assert_eq!(items[0]["recipients"][0]["addr"], "ade@legion.local");
+    assert_eq!(items[0]["recipients"][0]["role"], "to");
+    assert_eq!(items[0]["reason"], "hop_exceeded");
+
+    let msg = out["message"].as_str().expect("message 必须是字符串");
+    assert!(
+        msg.contains("换个起点"),
+        "要说清「在这条链上再发一次还会被拒」：{msg}"
+    );
+}
+
+/// 负对照：默认调 `delivery_status`（不带 `rejected`）时，被拒的信**不能**混进来。
+///
+/// ⚠️ 混进来就会被当成「排队中、等一会儿就到」，而它永远不会到。
+#[tokio::test]
+async fn 默认的_delivery_status_不许把被拒信算进排队() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    reject_one(
+        &db,
+        "xiaoyue@legion.local",
+        "ade@legion.local",
+        "不许混进来",
+    );
+
+    let out = parse(&call(&delivery_tool(&me), serde_json::json!({})).await);
+    assert_eq!(
+        out["counts"]["total"], 0,
+        "被拒的信从来没进过投递队列，默认视图里必须是 0：{out}"
+    );
+}
