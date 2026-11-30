@@ -301,8 +301,9 @@ fi
 #   ① 能当 deb 读（`dpkg-deb -f` 拿得到 Package/Version/Architecture）
 #   ② Depends 不是空的 —— 空 Depends 装到干净系统上会缺库
 #   ③ 里面的 `usr/bin/$BIN_NAME` 真的带着 DGC_BASE_URL
-# ⚠️ **不验「装完能起来」** —— 那要真桌面。这条走 tmp/verify-deb.sh：
-#    在 ubuntu:22.04 / 24.04 容器里 dpkg -i → apt -f → xvfb 真跑。
+# ⚠️ **不验「装完能起来」** —— 那要真桌面。这条走 `scripts/verify-deb.sh`：
+#    在 ubuntu:22.04 容器里 dpkg -i → apt -f → ldd → GLIBC 底线 → xvfb 真跑。
+#    一行：`bash scripts/verify-deb.sh --in-docker <deb>`（需要 docker + 联网）
 #    ⚠️ AppImage 时代这里验的是 squashfs 文件头；deb 是 ar 归档，
 #    所以改用 `dpkg-deb` —— 它自己就是判据（读不出来就不是合法 deb）。
 DEB_PATH="$(ls -1t "$DEB_DIR"/*.deb 2>/dev/null | head -1 || true)"
@@ -362,4 +363,5 @@ echo "  1. sudo apt install ./*.deb 后从菜单能起来（需要带桌面的 U
 echo "  2. 界面是新版（不是旧 dist）"
 echo "  3. 启动后**不报 NoBaseUrl**（这条才是 DGC_BASE_URL 的最终判据）"
 echo "  4. 最低支持 Ubuntu 22.04（二进制要 GLIBC ≤ 2.35）—— 出货前用"
-echo "     tmp/verify-deb.sh 在 ubuntu:22.04 容器里真装真跑一遍"
+echo "     bash scripts/verify-deb.sh --in-docker $DEB_PATH"
+echo "     在 ubuntu:22.04 容器里真装、真跑（约 3 分钟，要 docker + 联网）"
