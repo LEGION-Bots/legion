@@ -137,22 +137,82 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
 }
 
 /// 读目录下所有 `legion-*.jsonl` 的行。
+/// 读目录里所有 `legion-*.jsonl` 的行。
+///
+/// ## 为什么这里**不许静默返回空**（2026-12-01）
+///
+/// Windows CI 上 [`different_agents_are_distinguishable_in_one_log_file`]
+/// 挂了一次 `left: 0, right: 2`，本机 30 次跑不出来。
+/// 当时这函数写的是 `let Ok(entries) = read_dir(..) else { return out }` ——
+/// **目录不存在、读不了、文件名不匹配，三种成因全都返回空 `Vec`**，
+/// 断言只能报「0 条」，分不清是「没写进去」还是「没读到」。
+///
+/// 判据一旦分不清成因，就会有人按错的那半去改。所以：
+/// - 目录打不开 ⇒ **panic 带原因**，不再当成「没有日志」
+/// - 文件读不了 ⇒ **panic 带路径**，不再当成「这个文件是空的」
+/// - 「文件名都不匹配」不 panic（那是合法状态，由 [`describe_dir`] 在断言里交代）
 fn read_log_lines(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => panic!(
+            "读不了日志目录 {dir:?}：{e}（目录存在={}）—— 这不是「没日志」，是读不到",
+            dir.exists()
+        ),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => panic!("迭代日志目录 {dir:?} 出错：{e}"),
+        };
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with("legion-") || !name.ends_with(".jsonl") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
+        let path = entry.path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => panic!("读不了日志文件 {path:?}：{e}"),
         };
         out.extend(text.lines().map(str::to_string));
     }
     out
+}
+
+/// 断言失败时把目录里**实际有什么**打出来 —— 名字 + 字节数 + 匹配数。
+///
+/// 只列文件名和大小，不打印内容（`{lines:#?}` 那边已经在打行了）。
+/// 它要回答的唯一问题是：**文件建没建、有没有内容**。
+fn describe_dir(dir: &std::path::Path) -> String {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return format!("{dir:?} 读不了：{e}（目录存在={}）", dir.exists()),
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut matched = 0usize;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir && name.starts_with("legion-") && name.ends_with(".jsonl") {
+            matched += 1;
+        }
+        names.push(if is_dir {
+            format!("{name}/ (目录)")
+        } else {
+            format!("{name} ({size} B)")
+        });
+    }
+    names.sort();
+    if names.is_empty() {
+        format!("{dir:?} 是**空目录** —— 一条日志文件都没建")
+    } else {
+        format!(
+            "{dir:?} 里 {} 项，其中匹配 legion-*.jsonl 的 {matched} 个：{names:#?}",
+            names.len()
+        )
+    }
 }
 
 /// ⭐⭐ **核心端到端**：两个 iter 的命中率各自可见，聚合不了。
@@ -341,7 +401,9 @@ fn different_agents_are_distinguishable_in_one_log_file() {
     assert_eq!(
         usage_lines.len(),
         2,
-        "该两条（两个 agent 各一条）：\n{usage_lines:#?}"
+        "该两条（两个 agent 各一条）。\n读回总行数 = {}\n{}\n全部行：{lines:#?}",
+        lines.len(),
+        describe_dir(tmp.path())
     );
 
     let adai = usage_lines
