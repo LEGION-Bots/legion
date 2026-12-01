@@ -161,6 +161,24 @@ jobs:
       # ── Rust + 打包 ─────────────────────────────────────────────────
       - name: tauri build (msi)
         shell: powershell
+        # ── updater 签名（2026-12-01 E4 实测的硬前置）───────────────────
+        # `bundle.createUpdaterArtifacts: true` + `plugins.updater.pubkey` 都进了
+        # tauri.conf.json 之后，bundler 会**强制**要私钥：
+        #
+        #   Finished 2 bundles at: …（包已经打完了）
+        #   A public key has been found, but no private key.
+        #   exit 1
+        #
+        # 也就是说这是**硬失败**，不是「静默不产 sig」——这一点比静默降级好，
+        # 但代价是：这两个 secret 没配 / 命名空间写错（写进 vars.）⇒ 下次
+        # release 构建直接红，且报错在打包之后，前面几分钟全白跑。
+        # ⇒ 所以下面归集产物那步还要再断言一次「.sig 真的成对存在」。
+        #
+        # ⚠️ 私钥丢了 = 永久失去给老用户发更新的能力（pubkey 焊在二进制里），
+        #    它只有这一份，别在日志里 echo 出来。
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # ⚠️⚠️ 本次运行独有的 target —— **判据同 `windows.yaml`**：
           #      target 的生命周期不能长于它编译时所在的那个 workspace。
@@ -268,6 +286,9 @@ jobs:
           }
           Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
 
+          # dist 可能从上次运行残留 —— `New-Item -Force` 对已存在目录**不报错也不清空**，
+          # 而下面的审计只看「成对」，不会发现多出来的旧文件。先清干净再复制。
+          Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # 从 Cargo.toml 问版本号，不猜路径、不猜文件名
@@ -305,12 +326,60 @@ jobs:
 
           # 只复制**当前版本**的 msi：共享/残留的 bundle 目录会跨版本累积历史包，
           # 全量复制会把旧版本一起传进 release assets（hermes-rs-ides #825）。
+          #
+          # ⚠️ `.sig` 必须与 `.msi` **成对**出现（2026-12-01 E4 实测，不是推演）：
+          #    ① `-Filter "*.msi"` **不匹配** `legion_….msi.sig`（后缀不同）⇒
+          #       只复制 msi 会让签名永远上不了 release，客户端 100% 拒收，
+          #       而且发版时一片绿、没任何报错。
+          #    ② **构建失败不清目录**：那次没私钥的构建，`Finished 2 bundles`
+          #       已经打出包了才失败 ⇒ 目录里留下「新 exe + 上次的旧 sig」。
+          #       而构建是非确定性的（同代码两次构建差 14687 字节）⇒ 同版本号的
+          #       旧 sig 也必然不匹配。实测：旧 sig × 新 exe → InvalidSignature；
+          #       旧 sig × 旧 exe → VALID（对照）。
+          #    ⇒ 不信「目录里有 .sig 就算数」，逐对断版本号 + 文件名。
+          $sigBad = 0
+          $sigChecked = 0
           Get-ChildItem -Path $found -Filter "*.msi" |
             Where-Object { $_.Name -match [regex]::Escape($cargoVersion) } |
             ForEach-Object {
+              $script:sigChecked = $script:sigChecked + 1
+              $sigPath = "$($_.FullName).sig"
+              if (-not (Test-Path $sigPath)) {
+                Write-Output "❌ $($_.Name) 没有对应的 .sig —— 自动更新发不出去"
+                Write-Output "   查：TAURI_SIGNING_PRIVATE_KEY / _PASSWORD 两个 secret 配了没"
+                Write-Output "   （必须是**密钥**命名空间；写进变量静默成空串，见 2026-11-24）"
+                $script:sigBad = 1
+                return
+              }
+              # .sig 是 base64 文本，解码后的 trusted comment 里嵌了签名时的
+              # 文件名和版本号 —— 跟这次构建对不上就是历史残留。
+              $decoded = [Text.Encoding]::UTF8.GetString(
+                [Convert]::FromBase64String((Get-Content -Raw -Path $sigPath).Trim()))
+              if ($decoded -notmatch "version:$([regex]::Escape($cargoVersion))(\s|$)") {
+                Write-Output "❌ $($_.Name).sig 的版本号不是 $cargoVersion —— 陈旧签名，拒绝上传"
+                $script:sigBad = 1
+                return
+              }
+              if ($decoded -notmatch "file:$([regex]::Escape($_.Name))(\s|$)") {
+                Write-Output "❌ $($_.Name).sig 里记的文件名不是 $($_.Name) —— 认错了包"
+                $script:sigBad = 1
+                return
+              }
               Copy-Item $_.FullName -Destination "dist/$($_.Name)" -Force
-              Write-Output "✔ copied $($_.Name)"
+              Copy-Item $sigPath   -Destination "dist/$($_.Name).sig" -Force
+              Write-Output "✔ copied $($_.Name) + .sig"
             }
+          if ($sigBad -ne 0) {
+            Write-Output "❌ 签名不成对 / 版本不符 —— 拒绝发布（宁可没有包，不发一个更新不了的包）"
+            exit 1
+          }
+          # ⚠️ 零命中必须算红：`Get-ChildItem | Where-Object` 一个都没匹配上时，
+          #    ForEach-Object 循环体一次不进去，$sigBad 仍是 0。
+          #    「一个包都没检查到」和「所有包都检查通过」长得一模一样 —— 空转的闸门。
+          if ($sigChecked -eq 0) {
+            Write-Output "❌ 一个版本 $cargoVersion 的 .msi 都没检查到 —— 签名断言空转，不能当通过"
+            exit 1
+          }
 
           Get-ChildItem dist -Recurse
 
@@ -318,7 +387,10 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: legion-windows-msi
-          path: dist/*.msi
+          # ⚠️ `*.msi` 不匹配 `*.msi.sig` —— 两个 glob 都写，否则签名只在 runner 上转一圈就没了
+          path: |
+            dist/*.msi
+            dist/*.sig
 
       # ── 发布到 release assets ───────────────────────────────────────
       # 只在 release 事件做。手动触发没有 tag，硬传会把版本号对不上的包
@@ -369,7 +441,12 @@ jobs:
           # ⚠️ 用 `curl.exe` 而不是 `curl`：PowerShell 里 `curl` 是
           #    Invoke-WebRequest 的别名，参数语义完全不同。
           # ⚠️ `-sf`：`-f` 让 HTTP 4xx/5xx 返回非零退出码，不假成功还打 ✅。
-          Get-ChildItem -Path dist -Filter "*.msi" | ForEach-Object {
+          # ⚠️ 上一步已保证「每个 msi 都有版本对得上的 .sig」（不成对就 exit 1 了），
+          #    这里只需把两类文件都传上去。`-Filter "*.msi"` 不匹配 `.msi.sig`，
+          #    用后缀正则一次盖完。
+          Get-ChildItem -Path dist -File |
+            Where-Object { $_.Name -match '\.(msi|msi\.sig)$' } |
+            ForEach-Object {
             $f = $_.FullName
             $filename = $_.Name
             # 同名 asset 已存在时先删，否则 Gitea 会建出重复附件
@@ -524,6 +601,20 @@ jobs:
       # 参数只有一处：scripts/build-linux.sh。yaml 里不写 --bundles / --features。
       # DGC_BASE_URL 由顶层 env 传下去（脚本从环境变量读，export 给 tauri）。
       - name: 打 deb
+        # ⚠️ 为什么 deb job 也要传签名密钥（明明 deb 不产 updater 产物）：
+        #    `bundle.createUpdaterArtifacts: true` 和 `plugins.updater.pubkey`
+        #    是**全局**配置，不是 msi 专属。windows job 实测（2026-12-01）：
+        #    缺私钥时 bundler 报 `A public key has been found, but no private
+        #    key.` 并 exit 1 —— 而且是在**包已经打完**之后才红。
+        #
+        #    deb bundler 会不会也做同一个检查：**未验证**（Windows 本机打不了
+        #    deb，容器里没跑过）。但传一个 deb 用不上的 secret 是零成本，
+        #    漏了就是一个未验证的红色发版口子 ⇒ 传。
+        #    （Tauri 官方口径：Linux 只有 AppImage 产 updater 产物，deb 不产 ——
+        #     所以这里传了也不会突兀地多出一个 deb.sig。）
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bash scripts/build-linux.sh
 
       - name: 收集产物
