@@ -54,7 +54,7 @@ for arg in "$@"; do
     --debug)         MODE="debug" ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
     -h|--help)       sed -n '2,33p' "$0" | sed 's/^# \?//'; exit 0 ;;
-    *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
+    *) echo "❌ 未知参数：${arg}（试试 --help）" >&2; exit 1 ;;
   esac
 done
 
@@ -63,7 +63,7 @@ done
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
 case "$HOST_TRIPLE" in
   *-windows-*) ;;
-  *) echo "❌ 这个脚本只能在 Windows 上跑（当前 host = $HOST_TRIPLE）" >&2
+  *) echo "❌ 这个脚本只能在 Windows 上跑（当前 host = ${HOST_TRIPLE}）" >&2
      echo "   macOS 用 ./scripts/build-macos.sh" >&2
      exit 1 ;;
 esac
@@ -91,7 +91,7 @@ if [ -z "$DGC_BASE_URL" ] && [ "$MODE" = "debug" ]; then
   # debug 包只用于临时验证，允许从 .env 取（含 127.0.0.1）
   if [ -f "$REPO_ROOT/.env" ]; then
     DGC_BASE_URL="$(grep -E '^DGC_BASE_URL=' "$REPO_ROOT/.env" | head -1 | cut -d= -f2- | tr -d "\"'\r")"
-    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（$DGC_BASE_URL）"
+    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（${DGC_BASE_URL}）"
   fi
 fi
 if [ -z "$DGC_BASE_URL" ]; then
@@ -104,7 +104,7 @@ fi
 # ⇒ 带 /v1 会拼出 /v1/v1/auth/login
 case "$DGC_BASE_URL" in
   */v1|*/v1/)
-    echo "❌ DGC_BASE_URL 不能带 /v1（当前：$DGC_BASE_URL）" >&2
+    echo "❌ DGC_BASE_URL 不能带 /v1（当前：${DGC_BASE_URL}）" >&2
     echo "   代码只 trim 尾斜杠，会拼出 /v1/v1/auth/login" >&2
     exit 1 ;;
 esac
@@ -207,7 +207,7 @@ ARGS=(build --bundles msi --config '{"build":{"beforeBuildCommand":""}}')
 ARGS+=(--features byok)
 
 echo
-echo "🔨 开始构建（mode=$MODE）…"
+echo "🔨 开始构建（mode=${MODE}）…"
 echo "   release 首次会很久（lto=thin / codegen-units=1）；调试请加 --debug"
 ( cd crates/legion-webui && TAURI "${ARGS[@]}" )
 
@@ -281,7 +281,7 @@ if [ -f "$EXE_PATH" ]; then
     echo "   试试：cargo clean -p legion-ides && 重跑本脚本"
   fi
 else
-  echo "⚠️  没找到 $EXE_PATH，跳过二进制自证"
+  echo "⚠️  没找到 ${EXE_PATH}，跳过二进制自证"
 fi
 
 echo

@@ -118,7 +118,7 @@ else
 fi
 
 if [ -n "$CRED_FILE" ]; then
-  info "凭据文件：$CRED_FILE（只读变量，不打印值）"
+  info "凭据文件：${CRED_FILE}（只读变量，不打印值）"
   set -a
   # shellcheck disable=SC1090
   . "$CRED_FILE"
@@ -147,7 +147,7 @@ if [ "$NOTARIZE" -eq 1 ]; then
   if [ -z "${APPLE_TEAM_ID:-}" ];  then MISSING="$MISSING APPLE_TEAM_ID"; fi
   if [ -n "$MISSING" ]; then
     die "缺公证凭据：$MISSING
-   填进 $CRED_FILE（或用 LEGION_SIGN_ENV 指到别处）。
+   填进 ${CRED_FILE}（或用 LEGION_SIGN_ENV 指到别处）。
    APPLE_PASSWORD 是 app-specific password（appleid.apple.com 生成），不是 Apple ID 登录密码。
    只想签名、不公证：加 --no-notarize（⚠️ 那个包发出去会被 Gatekeeper 拦）"
   fi
@@ -179,7 +179,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   warn "--skip-build：不重新构建。⚠️ 产物必须是当前版本、且已经签+公证过（第 5 段会验）"
   warn "   重试公证（今天真用过）：改完凭据/网络后不用再等一轮编译"
 else
-  info "开始构建（mode=$MODE，签 app → 公证 app → staple app → 打 dmg 由 Tauri 完成）"
+  info "开始构建（mode=${MODE}，签 app → 公证 app → staple app → 打 dmg 由 Tauri 完成）"
   # ⚠️ build-macos.sh 末尾会打一句「要给别人试，得配 Developer ID 证书 + 公证」——
   #    那是它的静态提示（写于本脚本之前），本次已经由本脚本接管。**以本脚本末尾的终判为准。**
   info "（下面 build-macos.sh 末尾那句『得配证书 + 公证』是它的旧提示，忽略 —— 本脚本已接管）"
@@ -207,7 +207,7 @@ case "$(basename "$DMG")" in
   *"$VERSION"*) ;;
   *) die "dmg 文件名 ($(basename "$DMG")) 不含当前版本 $VERSION —— 拿到的可能是旧产物" ;;
 esac
-info "产物：$DMG（版本 $VERSION）"
+info "产物：${DMG}（版本 ${VERSION}）"
 
 # ── 5. app 侧前置：Tauri 到底签了没、公证了没 ──────────────────────────
 info "验 app（这一步红 ⇒ Tauri 的公证被跳过了，后面全白做）"
@@ -217,7 +217,7 @@ fi
 ARCHS="$(lipo -archs "$APP/Contents/MacOS/legion-webui" 2>/dev/null || echo '?')"
 case "$ARCHS" in
   *x86_64*arm64*|*arm64*x86_64*) ok "架构：$ARCHS" ;;
-  *) die "架构不对：$ARCHS（universal 包应该两个都有）" ;;
+  *) die "架构不对：${ARCHS}（universal 包应该两个都有）" ;;
 esac
 
 APP_SPCTL="$(spctl -a -vvv -t exec "$APP" 2>&1 || true)"
@@ -304,10 +304,10 @@ if [ "$NOTARIZE" -eq 1 ]; then
     # 三种红要分开报：真拒 / 还在排队 / 根本没找到提交
     if [ -n "$NOTARY_ID" ] && [ -n "$NOTARY_STATUS" ]; then
       printf '   验详细原因：xcrun notarytool log %s --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"\n' "$NOTARY_ID" >&2
-      die "dmg 公证被拒（status=$NOTARY_STATUS，id $NOTARY_ID）"
+      die "dmg 公证被拒（status=${NOTARY_STATUS}，id ${NOTARY_ID}）"
     fi
     if [ -n "$NOTARY_ID" ]; then
-      die "dmg 公证**还在排队**（id $NOTARY_ID）—— 不是被拒，只是没等到结果
+      die "dmg 公证**还在排队**（id ${NOTARY_ID}）—— 不是被拒，只是没等到结果
    先看：xcrun notarytool log $NOTARY_ID --apple-id \"\$APPLE_ID\" --password \"\$APPLE_PASSWORD\" --team-id \"\$APPLE_TEAM_ID\"
    ⇒ Accepted 后用 --skip-build 重跑（只补公证，不重编）"
     fi
@@ -315,7 +315,7 @@ if [ "$NOTARIZE" -eq 1 ]; then
    手动确认：xcrun notarytool history --apple-id \"\$APPLE_ID\" --password \"\$APPLE_PASSWORD\" --team-id \"\$APPLE_TEAM_ID\"
    加 --skip-build 可以只重跑公证这一段（不用重编）"
   fi
-  ok "dmg 公证 Accepted（id $NOTARY_ID）"
+  ok "dmg 公证 Accepted（id ${NOTARY_ID}）"
   info "staple dmg"
   xcrun stapler staple "$DMG" 2>&1 | tail -2 | sed 's/^/    /'
 else
@@ -349,7 +349,7 @@ if [ "$DOWNLOAD_CHECK" -eq 1 ]; then
   xattr -p com.apple.quarantine "$QDIR/downloaded.dmg" | sed 's/^/    /'
   hdiutil verify "$QDIR/downloaded.dmg" 2>&1 | tail -1 | sed 's/^/    /'
   MP="$(hdiutil attach -nobrowse -readonly "$QDIR/downloaded.dmg" 2>/dev/null | tail -1 | awk '{print $NF}')"
-  [ -d "$MP/legion.app" ] || die "挂载后没找到 legion.app（挂载点 $MP）"
+  [ -d "$MP/legion.app" ] || die "挂载后没找到 legion.app（挂载点 ${MP}）"
   Q_SPCTL="$(spctl -a -vvv -t exec "$MP/legion.app" 2>&1 || true)"
   printf '%s\n' "$Q_SPCTL" | sed 's/^/    /'
   case "$Q_SPCTL" in

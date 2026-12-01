@@ -1,6 +1,12 @@
 # legion 的**打包** workflow（issue #575）
 #
-# 出 Windows msi 安装包，并把 `DGC_BASE_URL` 真正焊进二进制。
+# 出 Windows msi / Linux deb / macOS universal dmg 三平台安装包，
+# 并把 `DGC_BASE_URL` 真正焊进二进制。
+#
+# macOS 那条（`build-macos`）2026-12-01 接上：动作是**签名 + 公证 + staple**，
+# 外加 updater 产物（`.app.tar.gz` + `.sig`）。它跑在开发这台 Mac 自己的
+# `mbp-runner` 上（host 模式），所以凭据走钥匙串、不进 secrets ——
+# 理由写在那个 job 的注释里。
 #
 # ## 为什么需要它
 #
@@ -62,6 +68,21 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    # ⭐ 单点重试开关（2026-12-01 加）。默认 `all` = 与以前完全一样。
+    #
+    # 为什么要有：`workflow_dispatch` 会跑**整个 workflow 的三个 job**。
+    # 调 mac job 时 windows + linux 也会被拉起来 —— 它们占 e3-runner
+    # 十几分钟，而顶层 `concurrency: windows-ci` 是跨 run 互斥
+    # ⇒ 我在第一轮就把它自己堵成了 pending，只能 cancel 重来。
+    #
+    # ⚠️ 判据写成「不等于 workflow_dispatch，或 inputs.target 为空，或等于
+    #    all/windows」——**输入缺失时退回三平台全跑**，不会把 job 静默跳过。
+    #    这个方向的失败是「多跑一个」，不是「少跑一个」。
+    inputs:
+      target:
+        description: 'all（默认，三平台都跑）| macos | windows | linux'
+        required: false
+        default: 'all'
 
 env:
   CARGO_TERM_COLOR: always
@@ -77,6 +98,8 @@ concurrency:
 jobs:
   build-msi:
     name: release / build msi
+    # 单点重试：只有 release 事件，或 target 为空/all/windows 时才跑。
+    if: ${{ gitea.event_name != 'workflow_dispatch' || gitea.event.inputs.target == '' || gitea.event.inputs.target == 'all' || gitea.event.inputs.target == 'windows' }}
     runs-on: windows-latest
     # release 是**冷编**（每 run 一份独立 target，见下），带 lto=thin /
     # codegen-units=1，比 debug 慢一个量级。给足时间，别让「慢」装成「挂」。
@@ -495,6 +518,8 @@ jobs:
 
   build-linux:
     name: release / build linux deb
+    # 单点重试：只有 release 事件，或 target 为空/all/linux 时才跑。
+    if: ${{ gitea.event_name != 'workflow_dispatch' || gitea.event.inputs.target == '' || gitea.event.inputs.target == 'all' || gitea.event.inputs.target == 'linux' }}
     runs-on: ubuntu-latest
     # tauri 在 linux 上编译要 webkit2gtk / gtk-3 / librsvg，这三个在
     # legion-ci:1.99.0 里已预装。打 deb 不跑 linuxdeploy，**不需要 patchelf / FUSE**。
@@ -736,10 +761,385 @@ jobs:
           df -h . | tail -1
           echo "✔ 清理完成"
 
+
+  # ══════════════════════════════════════════════════════════════════════════
+  # macOS：dmg（给人装）+ .app.tar.gz / .sig（给 updater 读）
+  #
+  # ## 它跑在哪 —— 就是这台开发用的 Mac，不是托管 VM
+  #
+  # `mbp-runner`（id 16，2026-12-01 实测），**host 模式**的 act_runner：
+  #   · 标签是 `macos-latest:host` ⇒ 写 `runs-on: macos-latest` 命中它
+  #   · ⛔ **不要写 `container:`** —— host 模式没有 Docker，写了直接失败
+  #   · `capacity: 1` ⇒ 这台机器同一时刻只跑一个 job，别的排队
+  #   · 由 launchd LaunchAgent（cn.digitego.gitea-runner）拉起 ⇒ job 活在
+  #     **用户登录会话**里 ⇒ 钥匙串可访问、`hdiutil` 能挂载 dmg。
+  #     这两条正是下面「凭据不进 secrets」和「模拟下载验收」的前提。
+  #
+  # ## 证书 / 公证凭据为什么**不进** Gitea secrets（故意的，不是省事）
+  #
+  # GitHub 上那套 `CERT_P12_BASE64` + `security create-keychain` +
+  # `security import` + `set-key-partition-list` 是为「每次一台空 VM」设计的。
+  # 这里不是空 VM：同一台机器、同一个 uid，Developer ID 证书早在 login
+  # keychain 里。2026-12-01 实测：非交互进程（stdin=/dev/null，20s 守卫）
+  # 直接 `codesign` 成功、不弹窗 ⇒ 不需要再导入一份。
+  #
+  # ⚠️ 多存一份 .p12 的代价不是「多一个副本」，是「多一个**能被带走**的副本」：
+  #    Developer ID 不限于给 legion 签名 —— 拿到它的人可以以团队名义签任何
+  #    软件，直到吊销。而 secret 在 host 模式里**不隔离任何东西**（job 与
+  #    开发者同 uid，读 secret 和读钥匙串是同一个门槛）。
+  # ⇒ 换机器 / 加第二台 runner / 改成容器里跑，才需要改走 .p12 那条路。
+  #
+  # ## 归集时为两个「静默」各留一条硬断言
+  #
+  # 1. `.sig` **能验过**（`scripts/verify-updater-sig.py`）。
+  #    私钥与 `plugins.updater.pubkey` 不是同一把时，Tauri 只在日志里打一行
+  #    红字，**构建照样绿、.sig 照样产出** —— 而后果是所有用户的自动更新
+  #    永久失败。所以这里不看日志，拿焊进二进制的那把 pubkey 直接验字节。
+  # ## 一个只在 macOS bash 3.2 上出现的坑（2026-12-01 探针实测，不是推演）
+  #
+  # `/bin/bash` 是 **3.2**（macOS 自带，不会升）。在 **UTF-8 locale**
+  # （plist 里 `LANG=en_US.UTF-8`）下，bash 3.2 会把变量后面**紧跟的多字节
+  # 字符算进变量名**：
+  #
+  #     echo "A：$f（全角）"     # → line 3: f（: unbound variable（set -u 下直接红）
+  #     echo "B：${f}（全角）"   # ✅
+  #
+  # 🔴 而在 C/POSIX locale 下**同一个脚本完全正常** —— 所以「本地干跑通过」
+  #    不能作数。我第一次就是这么被骗的：工具进程里 LANG 是空的，脚本绿；
+  #    跑到 runner（LANG=en_US.UTF-8）立刻红，报的还是一个看不懂的
+  #    `f?: unbound variable`。
+  # ⇒ 本 job 里所有「变量紧跟中文」的地方一律写 `${var}（`。
+  #   以后加 echo 要照这个规矩，或者让变量后面先跟一个 ASCII 字符。
+  #
+  # 2. updater 产物是 `.app.tar.gz` + `.sig`，**不是** dmg。
+  #    用 `--bundles dmg` 会让 updater 产物**静默消失**而构建是绿的
+  #    ⇒ 本 job 不传 `--bundles`（走 `targets: "all"` 由脚本自己决定），
+  #      再在归集时断言两者成对存在。
+  # ══════════════════════════════════════════════════════════════════════════
+  build-macos:
+    name: release / build macos universal
+    # 单点重试：只有 release 事件，或 target 为空/all/macos 时才跑。
+    if: ${{ gitea.event_name != 'workflow_dispatch' || gitea.event.inputs.target == '' || gitea.event.inputs.target == 'all' || gitea.event.inputs.target == 'macos' }}
+    runs-on: macos-latest
+    # universal = 两个架构各编一遍再 lipo，比单架构慢；和另两条 job 一样给 90 分钟。
+    timeout-minutes: 90
+
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ gitea.ref }}
+
+      # ── 前置断言：跑错机器 / 缺工具，30 秒内红，别等编完 ──────────────
+      # ⚠️ 这一步代替「先跑一个 30 秒探针 workflow」：断言都是秒级，
+      #    真挂在这里比挂在 20 分钟后便宜得多。
+      - name: 断言 runner 就位（工具 + 钥匙串身份）
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "uname  = $(uname -sm)"
+          echo "runner = ${RUNNER_NAME:-?} (${RUNNER_OS:-?}/${RUNNER_ARCH:-?})"
+          echo "workspace = $GITHUB_WORKSPACE"
+          [ "$(uname -s)" = "Darwin" ] || { echo "❌ 不是 macOS —— 这条 job 必须落在 macos-latest（mbp-runner）上"; exit 1; }
+
+          miss=""
+          for t in codesign spctl stapler xcrun cargo node npm python3 git; do
+            command -v "$t" >/dev/null 2>&1 || miss="$miss $t"
+          done
+          [ -z "$miss" ] || {
+            echo "❌ 缺工具：$miss"
+            echo "   修法：runner 的 launchd plist 里 PATH 要铺开（cargo/node 在用户目录下），"
+            echo "        见 ~/Library/LaunchAgents/cn.digitego.gitea-runner.plist 的 EnvironmentVariables"
+            exit 1
+          }
+          xcrun --find notarytool >/dev/null 2>&1 || {
+            echo "❌ 找不到 notarytool —— 需要 Xcode 13+（xcode-select --install 不一定够，可能要完整 Xcode）"
+            exit 1
+          }
+
+          # 钥匙串身份：没有这一条，后面 codesign 会红、但报错点在建完包之后
+          ids="$(security find-identity -v -p codesigning 2>&1 || true)"
+          printf '%s\n' "$ids" | sed 's/^/    /'
+          printf '%s\n' "$ids" | grep -q 'Developer ID Application' || {
+            echo "❌ 钥匙串里没有 Developer ID Application 身份"
+            echo "   ⚠️ 本 job 的设计前提就是「证书在 login keychain 里、job 与开发者同会话」。"
+            echo "      这条红 = 前提不成立（换了机器 / 跑在别的用户下），不是脚本错。"
+            exit 1
+          }
+          echo "✅ 工具齐全，签名身份在"
+
+      # ── 公证凭据：本 job 唯一的「机器局部依赖」───────────────────────
+      # 这三个（APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID）留在开发机上，
+      # 不进 secrets。这里只断言**可读且变量名齐**，值一概不打印。
+      # ⚠️ 缺了不拦会更糟：`build-macos-signed.sh` 会 die，但那是「包已经
+      #    打出来了」的失败点。提前拦。
+      - name: 断言公证凭据可读（不打印值）
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=""
+          for c in "$HOME/.config/legion/macos-sign.env" "$HOME/.config/ides/macos-sign.env"; do
+            if [ -f "$c" ]; then f="$c"; break; fi
+          done
+          [ -n "$f" ] || {
+            echo "❌ 找不到公证凭据文件（找过 ~/.config/legion/ 和 ~/.config/ides/）"
+            echo "   需要的变量：APPLE_ID / APPLE_PASSWORD（app-specific password）/ APPLE_TEAM_ID"
+            exit 1
+          }
+          echo "凭据文件：${f}（权限 $(stat -f '%Sp' "$f")）"
+          missing=""
+          for k in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            grep -qE "^[[:space:]]*(export[[:space:]]+)?$k=" "$f" || missing="$missing $k"
+          done
+          [ -z "$missing" ] || { echo "❌ 凭据文件缺变量：$missing"; exit 1; }
+          echo "✅ APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID 三个变量名都在（值不打印）"
+
+      # ── 前置断言：宁可红，不出废包（与另两条 job 同判据）──────────────
+      - name: 断言 DGC_BASE_URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          u="${DGC_BASE_URL:-}"
+          if [ -z "$u" ]; then
+            echo "❌ DGC_BASE_URL 没注入，拒绝打包"
+            echo "   修法：仓库「设置 → 变量」里有没有 DGC_BASE_URL？"
+            echo "   ⚠️ 是**变量 vars.**，不是**密钥 secrets.** —— 两个命名空间独立，"
+            echo "      写错会安静地求出空串（2026-11-24 就是这么红的）。"
+            exit 1
+          fi
+          echo "DGC_BASE_URL = $u"
+          case "$u" in
+            */v1|*/v1/)
+              echo "❌ DGC_BASE_URL 不能带 /v1 —— 代码只 trim 尾斜杠，会拼出 /v1/v1/auth/login"
+              exit 1 ;;
+          esac
+          case "$u" in
+            http://*|https://*) ;;
+            *) echo "❌ DGC_BASE_URL 必须是 http/https 绝对地址（当前：${u}）"; exit 1 ;;
+          esac
+
+      # ── 私有依赖凭证：**不许**碰开发机上的 ~/.gitconfig / ~/.git-credentials ──
+      # linux 那条 job 写在容器里（一次性），host 模式下这两个文件是**真人开发者的**。
+      # 所以把 git 的「全局配置」整体指到 job 局部的文件（GIT_CONFIG_GLOBAL），
+      # credential.helper 的 store 文件也放同一个目录 —— job 结束一起删。
+      - name: 注入私有依赖凭证（job 局部，不落家目录）
+        shell: bash
+        env:
+          CI_TOKEN: ${{ secrets.CI_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_TOKEN:-}" ]; then
+            echo "❌ CI_TOKEN 是空的 —— 检查组织级 secret 是否注入"
+            exit 1
+          fi
+          d="$GITHUB_WORKSPACE/.ci-git"
+          mkdir -p "$d"
+          cfg="$d/gitconfig"
+          cred="$d/git-credentials"
+          printf '[credential "http://tachikoma-homebase.tailb3b369.ts.net"]\n\thelper = store --file=%s\n' "$cred" > "$cfg"
+          printf 'http://tckm.er:%s@tachikoma-homebase.tailb3b369.ts.net\n' "$CI_TOKEN" > "$cred"
+          chmod 600 "$cfg" "$cred"
+
+          # ⚠️ 每个 step 是新进程 ⇒ 必须显式传给后续 step。
+          #    写完立刻回读：0 字节 = 静默失败（Windows 那条踩过 BOM 的坑）。
+          echo "GIT_CONFIG_GLOBAL=$cfg" >> "$GITHUB_ENV"
+          [ -s "$GITHUB_ENV" ] || { echo "❌ 写 GITHUB_ENV 后文件仍为 0 字节"; exit 1; }
+          grep -qx "GIT_CONFIG_GLOBAL=$cfg" "$GITHUB_ENV" || { echo "❌ GITHUB_ENV 里没有 GIT_CONFIG_GLOBAL"; exit 1; }
+          echo "✅ 凭证写到 job 局部文件（内容不打印）"
+
+      # ── 前端 ────────────────────────────────────────────────────────
+      # `build-macos.sh` 只检查 node_modules 在不在，构建由它自己跑
+      # （它是 `npm run build`，不是 `npm ci`）。所以这里只装依赖。
+      - name: 前端依赖
+        working-directory: crates/legion-webui
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          npm ci
+
+      # ── 构建 + 签名 + 公证 + staple + 模拟下载验收 ────────────────────
+      # ⭐ 不在 yaml 里拼 tauri 命令，全部交给脚本（两边会漂；`check-build-parity.sh`
+      #    只盯 windows 那条）。脚本负责：签 app → 公证 app → staple app →
+      #    打 dmg → 公证 dmg → staple dmg → spctl → 带 quarantine 再验一遍。
+      - name: 构建 + 签名 + 公证（scripts/build-macos-signed.sh）
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "❌ 私钥 secret 是空的 —— updater 产物会缺 .sig（bundler 会硬失败）"
+            echo "   私钥丢了 = 永久失去给老用户发更新的能力（pubkey 焊在二进制里，换不了）"
+            exit 1
+          fi
+          # ⚠️ 显式清掉 CARGO_TARGET_DIR，让 target 落在**本次 checkout** 里：
+          #    target 的生命周期不能长于它编译时所在的那个 workspace
+          #    （`env!("CARGO_MANIFEST_DIR")` 是编译期常量，路径焊进二进制）。
+          #    本机 launchd 环境里它本来是空的，这里显式 unset 是防将来有人在
+          #    plist 里加了用户级值 —— 那会让 target 跑到 ~/legion-target/<名字>，
+          #    和开发者自己的构建目录**撞上**（`cargo-target-dir.sh` 在 CI 里不接手）。
+          unset CARGO_TARGET_DIR
+          bash scripts/build-macos-signed.sh
+
+      # ── 归集产物 ────────────────────────────────────────────────────
+      - name: 归集产物 + 验签
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          td=$(cargo metadata --no-deps --format-version 1 \
+               | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')
+          echo "target_directory = $td"
+          # 形状断言：必须落在本次 checkout 里。只断言非空抓不住「非空但错」
+          # （Windows 那条 job 2026-11-24 的现场就是读到用户级 G:\rust-target）。
+          case "$td" in
+            "$GITHUB_WORKSPACE"/*) ;;
+            *) echo "❌ target_directory 不在本次 checkout 里：$td"; exit 1 ;;
+          esac
+
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          [ -n "$ver" ] || { echo "❌ 读不到 Cargo.toml 的 version"; exit 1; }
+          echo "cargo version = $ver"
+
+          b="$td/universal-apple-darwin/release/bundle"
+          dmg=$(ls -t "$b"/dmg/*.dmg 2>/dev/null | head -1 || true)
+          tgz="$b/macos/legion.app.tar.gz"
+          sig="$b/macos/legion.app.tar.gz.sig"
+
+          [ -n "$dmg" ] || { echo "❌ 没找到 dmg"; ls -lR "$b" 2>/dev/null | head -30; exit 1; }
+          case "$(basename "$dmg")" in
+            *"$ver"*) ;;
+            *) echo "❌ dmg 文件名不含当前版本 ${ver}：$(basename "$dmg")（拿到旧产物了？）"; exit 1 ;;
+          esac
+
+          # ⚠️ updater 产物必须**成对**。缺 .sig 说明私钥没生效；缺 .app.tar.gz
+          #    多半是有人传了 --bundles dmg —— 两种情况构建都可能是「绿」的。
+          [ -f "$tgz" ] || {
+            echo "❌ 没有 $tgz"
+            echo "   createUpdaterArtifacts 开着却不产 updater 产物 ⇒ 检查有没有人把 bundles 改成只出 dmg（--bundles=dmg）"
+            ls -l "$b/macos" 2>/dev/null
+            exit 1
+          }
+          [ -f "$sig" ] || { echo "❌ 没有 ${sig}（私钥没生效？）"; ls -l "$b/macos" 2>/dev/null; exit 1; }
+
+          # 文件名带上版本：dgc 上多版本共存时能一眼看出这是哪个包
+          cp "$dmg" "dist/$(basename "$dmg")"
+          cp "$tgz" "dist/legion_${ver}_universal.app.tar.gz"
+          cp "$sig" "dist/legion_${ver}_universal.app.tar.gz.sig"
+
+          # ⭐ 硬断言：拿**焊进二进制的那把 pubkey** 真验一遍 .sig。
+          #    不看 Tauri 的日志（它只打红字、不改退出码），直接验字节。
+          python3 scripts/verify-updater-sig.py \
+            --config crates/legion-webui/src-tauri/tauri.conf.json \
+            --sig "dist/legion_${ver}_universal.app.tar.gz.sig" \
+            --file "dist/legion_${ver}_universal.app.tar.gz"
+
+          ( cd dist && shasum -a 256 * > SHA256SUMS && cat SHA256SUMS )
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: legion-macos
+          path: dist/*
+
+      # ── 发布到 release assets（只在 release 事件做；手动触发没有 tag）────
+      - name: Publish release assets
+        if: ${{ gitea.event_name == 'release' }}
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          TAG_NAME: ${{ gitea.ref_name }}
+          REPO: ${{ gitea.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEA_TOKEN:-}" ]; then
+            echo "❌ GITEA_TOKEN 是空的 —— 上传 release asset 需要它"
+            exit 1
+          fi
+          server="http://192.168.0.16:3000"
+          tag="$TAG_NAME"
+          echo "repo=$REPO tag=$tag"
+
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$ver" != "$tag" ]; then
+            echo "❌ 版本不一致：tag=$tag 但 Cargo.toml=v$ver"
+            exit 1
+          fi
+
+          authed() { curl -sf -H "Authorization: token $GITEA_TOKEN" "$@"; }
+
+          if ! rel=$(authed "$server/api/v1/repos/$REPO/releases/tags/$tag" 2>/dev/null); then
+            echo "release $tag 不存在，创建中…"
+            rel=$(curl -sf -X POST \
+              -H "Authorization: token $GITEA_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" \
+              "$server/api/v1/repos/$REPO/releases")
+          fi
+          rid=$(printf '%s' "$rel" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+          echo "Release ID: $rid"
+
+          for f in dist/*; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name" || true)
+            if [ -n "$old" ]; then
+              aid=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d[0]["id"] if isinstance(d,list) and d else "")')
+              if [ -n "$aid" ]; then
+                curl -sf -X DELETE -H "Authorization: token $GITEA_TOKEN" \
+                  "$server/api/v1/repos/$REPO/releases/$rid/assets/$aid"
+                echo "已删除同名旧 asset: $name"
+              fi
+            fi
+            echo "Uploading $name..."
+            curl -sf -X POST -H "Authorization: token $GITEA_TOKEN" \
+              -F "attachment=@$f" \
+              "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name"
+            echo "✔ $name"
+          done
+          echo "✅ 全部 asset 已上传到 release $tag"
+
+      # ── 收尾：清 target + 清 job 局部凭据 ────────────────────────────
+      # ⚠️ `if: always()` 是必须的：**失败了更该清**。
+      # ⚠️ 清理自己失败**不许盖掉构建结果**：只 warn，不 exit 1。
+      # ⚠️ 删前验路径形状 —— `rm -rf` 拿到空串或 `/` 的后果不可逆。
+      - name: 清理 target 与凭据（省磁盘；不碰家目录）
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          td=$(cargo metadata --no-deps --format-version 1 2>/dev/null \
+               | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || true)
+          [ -n "$td" ] || td="$GITHUB_WORKSPACE/target"
+          case "$td" in
+            "$GITHUB_WORKSPACE"/*/target|"$GITHUB_WORKSPACE"/target)
+              echo "清理 $td"
+              du -sh "$td" 2>/dev/null || true
+              rm -rf "$td" || echo "⚠️ 删除失败（不影响构建结果）" ;;
+            *) echo "⚠️ target_directory 形状意外（${td}），不删" ;;
+          esac
+          if [ -d "$GITHUB_WORKSPACE/.ci-git" ]; then
+            rm -rf "$GITHUB_WORKSPACE/.ci-git" || echo "⚠️ 凭据目录删不掉"
+            echo "✔ 已清掉 job 局部凭据"
+          fi
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          echo "✔ 清理完成"
+
 # ## 已知边界（别让后来人以为「接了打包就全覆盖了」）
 #
-# 1. **出 Windows msi + Linux deb**。macOS 没有 runner（煊：苹果每次人工 build），
-#    用 `scripts/build-macos.sh` 手动打。
+# 1. **出 Windows msi + Linux deb + macOS universal dmg**。
+#    macOS 侧 2026-12-01 接上（`build-macos` job，跑在本机 `mbp-runner`），
+#    从「煊每次人工敲 `scripts/build-macos-signed.sh`」改成 release 触发。
+#    ⚠️ 它是**host 模式**：job 就在开发这台机器上跑（跑时机器被占满、
+#    `capacity: 1` 会排队）。不是「云端一键」，是「本机一键」。
+#    ⚠️ `scripts/build-macos-signed.sh` 仍然可以在本机手跑（改凭据重试、
+#    只补公证都用 `--skip-build`），CI 调的是同一条脚本，不存在两份逻辑。
 #    Linux 侧 2026-11-30 接上。deb 先在 e3 上端到端打出来（**14.85 MiB**、
 #    DGC_BASE_URL 焊入、主二进制 GLIBC 底线 2.34 ⇒ Ubuntu 22.04 够用）。
 #    ⚠️ 早先试过 AppImage（107 MB），**已弃用**：官方 excludelist 排掉

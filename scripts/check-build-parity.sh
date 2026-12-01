@@ -166,9 +166,9 @@ check_pair() {
 
   if [ "$wf_flags" != "$sc_flags" ]; then
     echo "❌ 打包参数不一致" >&2
-    echo "   workflow（$wf）：" >&2
+    echo "   workflow（${wf}）：" >&2
     printf '%s\n' "${wf_flags:-（空）}" | sed 's/^/     /' >&2
-    echo "   脚本（$sc）：" >&2
+    echo "   脚本（${sc}）：" >&2
     printf '%s\n' "${sc_flags:-（空）}" | sed 's/^/     /' >&2
     echo "   ⇒ 只差一个开关也够让发出去的包行为不同（实例：--features byok）" >&2
     rc=1

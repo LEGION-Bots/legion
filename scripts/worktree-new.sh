@@ -255,7 +255,7 @@ if [ "${1:-}" = "--rm" ]; then
     local p="$1"
     [ -L "$p" ] || return 0
     rm -rf "$p" 2>/dev/null || true
-    [ -L "$p" ] && warn "没能摘掉链接：$p（继续删 worktree，但请留意主仓）" && return 0
+    [ -L "$p" ] && warn "没能摘掉链接：${p}（继续删 worktree，但请留意主仓）" && return 0
     return 0
   }
   unlink_shared "$wt_path/crates/legion-webui/node_modules"
@@ -284,7 +284,7 @@ if [ "${1:-}" = "--rm" ]; then
       fi
     done < <(git for-each-ref --format='%(refname:short)' refs/heads)
     if [ -n "$_leftover" ]; then
-      warn "另外，本地还有个分支没动：$_leftover（这个 worktree 里切过分支？）"
+      warn "另外，本地还有个分支没动：${_leftover}（这个 worktree 里切过分支？）"
     fi
   else
     die "worktree 已删，但分支没删掉：$real_branch
@@ -319,7 +319,7 @@ WT_PATH="$WT_PARENT/$REPO_NAME-wt-$SLUG"
 
 # ---------- 前置检查 ----------
 [ -e "$WT_PATH" ] && die "路径已存在：$WT_PATH
-      （先删：$0 --rm $BRANCH）"
+      （先删：$0 --rm ${BRANCH}）"
 
 if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
   BRANCH_EXISTS=1
@@ -474,7 +474,7 @@ if [ "$SHARE_TARGET" = 1 ]; then
 else
   say "${DIM}  不共享（默认）—— gate.sh 把 target 分到 \$CARGO_TARGET_DIR/$(basename "$WT_PATH")${OFF}"
   say "${DIM}  机制：scripts/cargo-target-dir.sh（gate.sh 会 source 它，#740）${OFF}"
-  say "${DIM}  ⚠️ 手动跑 cargo 不分层 —— 仍落 \$CARGO_TARGET_DIR，跟别人抢锁${OFF}"
+  say "${DIM}  ⚠️ 手动跑 cargo 不分层 —— 仍落 \${CARGO_TARGET_DIR}，跟别人抢锁${OFF}"
   say "${DIM}  想省首次编译：重跑加 --share-target${OFF}"
 fi
 
