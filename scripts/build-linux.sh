@@ -35,7 +35,7 @@
 # | **没传 `DGC_BASE_URL`** | 它**焊进二进制**；不传就编成 `None`，包启动即 `NoBaseUrl` —— 且**静默失败**（issue #575） |
 # | **丢了 `--features byok`** | `providers.toml` 完全不生效，界面还说「这个版本不含 BYOK」 |
 # | **缺 `ar` / `tar`** | deb 打包阶段才炸（前几十分钟白跑），报错还只说「打包失败」，看不出真因 |
-# | **`bundle.shortDescription` 没设** | control 里 `Description: (none)` —— 用户在软件中心看到的就是一行括号 |
+# | **`bundle.shortDescription` 没设** | control 里 `Description: (none)` —— 用户在软件中心看到的就是一行括号（**现在由自证 ②b 拦**，不再静默） |
 #
 # ⚠️ 这个脚本是 **Linux 专用**（煊拍板：每个平台一个脚本，不纠结跨平台）。
 #    Windows 在 `build-windows.sh`，macOS 在 `build-macos.sh`，三份**共享同一套骨架**，
@@ -360,6 +360,40 @@ if [ -n "$DEB_PATH" ] && [ -f "$DEB_PATH" ]; then
     exit 1
   fi
   echo "   Depends: $DEB_DEPENDS"
+  # ②b Description 必须真的是我们配的那条（不是 fallback 出来的 "(none)"）
+  #
+  # ⚠️ 为什么单独验：`bundle.shortDescription` 没配 / 配错层级 / tauri 换了字段名，
+  #    这三种产物**长得一模一样** —— deb 照样打得出、装得上、跑得起来，
+  #    只有 `apt show legion` 那一行是 `(none)`（软件中心里就是一行括号）。
+  #    「配了 ≠ 生效」，不验就只能等用户来报。
+  #
+  # 判据分三档（不是「非空就算过」——那分辨不了「配了 A、打进的是 B」）：
+  #   · 空 / "(none)"            → 红：配置压根没进来（或掉到 Cargo.toml 的空 description）
+  #   · 配了 A、打进的是 B        → 红：配置没生效（拿到旧值 / 别处的值）
+  #   · 一致                      → 绿
+  #
+  # ⚠️ 只比 synopsis（Description 首行）：它是唯一有确定语义的那一行。
+  #    长描述允许段落（空行 → " ."）和续行，逐字比会因为换行策略变化而假红。
+  SHORT_DESC="$(python3 - "$REPO_ROOT/crates/legion-webui/src-tauri/tauri.conf.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f).get("bundle", {}).get("shortDescription", "").strip())
+PY
+)"
+  DEB_DESC="$(dpkg-deb -f "$DEB_PATH" Description 2>/dev/null || true)"
+  DEB_SYNOPSIS="${DEB_DESC%%$'\n'*}"
+  if [ -z "$DEB_DESC" ] || [ "$DEB_SYNOPSIS" = "(none)" ]; then
+    echo "❌ control 里 Description 是空的 / (none) —— 用户在软件中心看到的就是一行括号" >&2
+    echo "   查 tauri.conf.json 的 bundle.shortDescription / longDescription" >&2
+    exit 1
+  fi
+  if [ -n "$SHORT_DESC" ] && [ "$DEB_SYNOPSIS" != "$SHORT_DESC" ]; then
+    echo "❌ control 的 Description 跟 tauri.conf.json 不一致 —— 配置没生效" >&2
+    echo "   配置里: $SHORT_DESC" >&2
+    echo "   包里是: $DEB_SYNOPSIS" >&2
+    exit 1
+  fi
+  echo "   Description: $DEB_SYNOPSIS"
   # ③ 从 deb 里解出二进制比对（`dpkg-deb -x` 不需要 root、不需要安装）
   TMPX="$(mktemp -d)"
   INNER="usr/bin/$BIN_NAME"
