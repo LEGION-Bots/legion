@@ -1987,15 +1987,39 @@ impl TodoDb {
 ///
 /// 附带后果（同族，另单）：release 包的崩溃哨兵也读不到 `session_start`，
 /// `find_crashed_sessions` 只能捡到 dev 会话的遗留。
+///
+/// # 为什么是枚举而不是 `LogLevel`
+///
+/// 上面那句「级别只能是 Warn / Error」如果只是**写在注释里**，就守不住：
+/// 谁把某个出口改成 `LogLevel::Info`，编译照过、测试照绿（测试自己传 level），
+/// 而 release 包里那条日志**又变成 0 条** —— 回到 #1095 原来的形状。
+///
+/// 所以把可选的级别收成两个值，**从类型上**堵死 `Info`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupLevel {
+    Warn,
+    Error,
+}
+
+impl StartupLevel {
+    fn as_log_level(self) -> LogLevel {
+        match self {
+            Self::Warn => LogLevel::Warn,
+            Self::Error => LogLevel::Error,
+        }
+    }
+}
+
 fn say_startup(
     log: &LogWriter,
     session: &str,
-    level: LogLevel,
+    level: StartupLevel,
     msg: String,
     fields: Option<serde_json::Value>,
 ) {
     eprintln!("{msg}");
-    let mut rec = LogRecord::new(LogSource::Rust, level, msg).with_session(session.to_string());
+    let mut rec = LogRecord::new(LogSource::Rust, level.as_log_level(), msg)
+        .with_session(session.to_string());
     if let Some(f) = fields {
         rec = rec.with_fields(f);
     }
@@ -2052,7 +2076,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Ok(None) => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 工具历史 TTL 关闭（{}={:?} —— 0/负数/解析不了都算「关」）",
                 legion_core::chat_log::TOOL_TTL_ENV,
@@ -2064,7 +2088,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Ok(Some((days, st))) => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 工具历史 TTL {days} 天：删流水 {} 条 / 参数立碑 {} 条 / 结果立碑 {} 条（cutoff {}）",
                 st.tool_calls_deleted, st.messages_marked, st.results_tombstoned, st.cutoff
@@ -2080,7 +2104,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Err(e) => say_startup(
             log,
             session,
-            LogLevel::Error,
+            StartupLevel::Error,
             format!("[legion] 工具历史 TTL 清理失败（不影响启动）：{e}"),
             None,
         ),
@@ -2105,7 +2129,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Ok(None) => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 历史图片压缩关闭（{}={:?}）",
                 legion_core::chat_log::IMAGE_WEBP_ENV,
@@ -2117,7 +2141,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Ok(Some(st)) => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 历史图片转无损 WebP：改 {} 条消息 / 转 {} 张 / 跳过 {} 张（转完变大）/ 失败 {} 张；base64 {} → {}（省 {}，{:.1}%）",
                 st.messages_touched,
@@ -2146,7 +2170,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Err(e) => say_startup(
             log,
             session,
-            LogLevel::Error,
+            StartupLevel::Error,
             format!("[legion] 历史图片压缩失败（不影响启动）：{e}"),
             None,
         ),
@@ -2168,7 +2192,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         None => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 附件清理关闭（{}={:?}）",
                 legion_core::attachment_store::ATTACHMENT_TTL_ENV,
@@ -2180,7 +2204,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         Some((days, st)) => say_startup(
             log,
             session,
-            LogLevel::Warn,
+            StartupLevel::Warn,
             format!(
                 "[legion] 附件清理 {days} 天：删 {} 天目录 / {} 个文件 / {} 字节（cutoff {}，失败 {} 天）",
                 st.days_removed, st.files_removed, st.bytes_freed, st.cutoff, st.failures
@@ -4916,7 +4940,7 @@ mod paths_exist_tests {
 #[cfg(test)]
 mod say_startup_tests {
     use super::*;
-    use legion_core::logging::{LogConfig, LogLevel, LogWriter};
+    use legion_core::logging::{LogConfig, LogLevel, LogRecord, LogSource, LogWriter};
 
     /// 复刻 release：`LogLevel::default_for_build()` 在 release 就是 `Warn`。
     fn writer_at(dir: &std::path::Path, level: LogLevel) -> LogWriter {
@@ -4936,40 +4960,70 @@ mod say_startup_tests {
         out
     }
 
-    /// ⭐ 一正一负，**同一个 writer**：只证明「Warn 能写」不够 ——
-    /// 必须同时证明「Info 写不进去」。否则这个测试在 debug 构建里也能绿，
-    /// 而 release 包里照样 0 条（那正是 #1095 原来的形状）。
+    /// ⭐ **正负对照在同一份日志里**。
+    ///
+    /// 正向：`Warn` / `Error` 两个出口都必须落盘（这是 release 下唯一能看见的形式）。
+    /// 负向：同一个 writer、同一个目录，直接塞一条 `Info` —— **必须被丢掉**。
+    ///
+    /// 负向那半格不是凑数的：它验的正是 #1095 的**机制**（`default_for_build()`
+    /// 在 release 是 `Warn` ⇒ Info 级静默丢弃）。没有它，「Warn 能写」这条在
+    /// debug 构建里也绿，而 release 里照样 0 条 —— 就是这单原来的形状。
+    ///
+    /// `say_startup` 现在接的是 [`StartupLevel`]，**类型上就传不进 Info**；
+    /// 所以这里绕过它直接 `log.write` 验闸门本身。
     #[test]
     fn maintenance_log_lands_at_release_level_but_not_at_info() {
         let tmp = tempfile::tempdir().expect("临时目录");
         let log = writer_at(tmp.path(), LogLevel::Warn);
 
+        // 正：正常路径（Warn）+ 错误路径（Error）
         say_startup(
             &log,
             "s-1",
-            LogLevel::Warn,
+            StartupLevel::Warn,
             "[legion] 历史图片转无损 WebP：转 380 张".to_string(),
             Some(serde_json::json!({ "imagesConverted": 380 })),
         );
         say_startup(
             &log,
             "s-1",
-            LogLevel::Info,
-            "[legion] 这一条不该出现".to_string(),
+            StartupLevel::Error,
+            "[legion] 工具历史 TTL 清理失败".to_string(),
             None,
         );
 
+        // 负：同一个 writer 下的 Info —— 必须落不了盘
+        log.write(LogRecord::new(
+            LogSource::Rust,
+            LogLevel::Info,
+            "这一条不该出现".to_string(),
+        ))
+        .expect("write 本身不该报错");
+
         let body = read_jsonl(tmp.path());
+
+        // —— 正对照：两个出口都在，而且字段/会话跟着走
         assert!(body.contains("转 380 张"), "Warn 级维护日志没落盘：{body}");
         assert!(
             body.contains("\"imagesConverted\":380"),
             "结构化字段丢了：{body}"
         );
         assert!(
-            !body.contains("这一条不该出现"),
-            "Info 级竟然落盘了 —— 说明这个 writer 的级别不是 Warn，判据失效：{body}"
+            body.contains("TTL 清理失败"),
+            "Error 级维护日志没落盘：{body}"
         );
-        // 会话 id 要跟着走（崩溃哨兵靠它把启动那一段串起来）
         assert!(body.contains("s-1"), "session 没写进去：{body}");
+        // 两行都要在：防止「只落了最后一条」也算绿
+        let n = body.lines().filter(|l| l.contains("[legion]")).count();
+        assert_eq!(
+            n, 2,
+            "应该恰好 2 行维护日志（Warn + Error），实际 {n} 行：{body}"
+        );
+
+        // —— 负对照：Info 必须被闸门丢掉（这就是 #1095 的机制）
+        assert!(
+            !body.contains("这一条不该出现"),
+            "Warn writer 竟然落了 Info —— 级别闸门失效，整个修法的前提没了：{body}"
+        );
     }
 }
