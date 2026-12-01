@@ -187,6 +187,11 @@ def collect(
     """
     excl = {p.resolve() for p in exclude}
     found: Dict[str, Tuple[Path, Optional[Path]]] = {}
+    # ⚠️ 缺什么**要一次报全**，不能在第一个缺的地方 die。
+    #    实测（2026-12-01，run 10322）：linux 和 mac 同时没产物，脚本只报了
+    #    「缺 mac」—— linux 那次是被 node OOM 打死的，但日志里一个字的线索都
+    #    没有，得自己去翻另一个 job 才知道。聚合之后再报，才是真的可诊断。
+    missing: List[str] = []
     for platform, (tmpl, _keys, need_sig) in PLATFORM_SPEC.items():
         name = tmpl.format(ver=version)
         hits: List[Path] = []
@@ -206,11 +211,10 @@ def collect(
             for d in src_dirs:
                 if d.is_dir():
                     listing += [f.name for f in d.rglob("*") if f.is_file()]
-            die(
-                f"缺 {platform} 产物 `{name}`。\n"
-                f"   各源目录里的文件：{sorted(listing) or '（空）'}\n"
-                f"   ⇒ 要么这个平台没构建，要么产物命名规则变了（改 PLATFORM_SPEC 要同步改 CI）"
+            missing.append(
+                f"{platform:5s} 缺 `{name}`（源目录实有：{sorted(listing) or '（空）'}）"
             )
+            continue
         if len(hits) > 1:
             die(f"{platform} 产物有 {len(hits)} 个同名候选：{hits} —— 不猜，请清掉重复")
         target = hits[0]
@@ -222,11 +226,21 @@ def collect(
             sig = target.with_name(target.name + ".sig")
             if not sig.is_file():
                 # 这条是最贵的静默失败：包发出去了、客户端装不上
-                die(
-                    f"{target.name} 没有对应的 .sig —— 这个包**不能被自动更新使用**。\n"
-                    f"   ⇒ 检查打包时 TAURI_SIGNING_PRIVATE_KEY 是否真的传进了构建"
+                missing.append(
+                    f"{platform:5s} 有 `{target.name}` 但**没有 .sig**"
+                    "（这个包不能被自动更新使用 ⇒ 查 TAURI_SIGNING_PRIVATE_KEY 是否真传进了构建）"
                 )
+                continue
         found[platform] = (target, sig)
+
+    if missing:
+        die(
+            "缺以下平台产物，整份 latest.json 不生成：\n"
+            + "\n".join(f"     - {m}" for m in missing)
+            + "\n   ⇒ 为什么整份不生成：version 是全局字段，缺一个平台的清单会被"
+            "客户端当**有效**，那个平台的用户从此静默收不到更新。\n"
+            "   ⇒ 要么这些平台没构建成功，要么产物命名规则变了（改 PLATFORM_SPEC 要同步改 CI）"
+        )
     return found
 
 
