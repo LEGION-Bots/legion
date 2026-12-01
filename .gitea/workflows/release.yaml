@@ -1169,3 +1169,179 @@ jobs:
 #    ⇒ 地址哪天漂成不带 www，旧包照样判「已编入」，假绿方向正好是危险的那个。
 #    修法是搜 `$DGC_BASE_URL` 全值（含 scheme），不是 BASE_HOST。
 #    本次**没改**（不在这个 PR 的范围），单开 issue 跟踪。
+
+  # ══════════════════════════════════════════════════════════════════════
+  # 汇总：三平台产物 → latest.json + 一个可分发的压缩包
+  #
+  # ## 为什么需要这个 job
+  #
+  # 前三个 job 各自把包打出来就结束了 —— 而客户端要的不是「三个包」，
+  # 是一份**说明哪个版本、从哪下载、签名是什么**的清单，也就是 `latest.json`。
+  # 没有它，包再全也没人读得到（v0.6.0 及之前就是这样：三个 job 并行、
+  # 互不依赖、没有任何汇总环节）。
+  #
+  # ## 判据：三平台缺一个就 fail（煊 2026-12-01 拍板）
+  #
+  # 反方理由也成立（mac 证书过期不该阻塞 windows 用户更新），但被否掉：
+  # `version` 是**全局字段**，生成一份缺 mac 的清单 ⇒ mac 用户看到有新版本、
+  # `platforms` 里却没有自己那一格 ⇒ 静默不更新，**没有任何人知道**。
+  # 少发一天，比发一份「有的平台永远收不到」的清单好。
+  #
+  # ## 为什么用 `always()`
+  #
+  # 默认语义下，只要有一个 build job 红，这个 job 就被 skip —— 于是
+  # 「latest.json 没生成」在 CI 上**看起来和成功一样安静**。
+  # `always()` 让它在任何情况下都跑，由脚本**指名道姓**报缺哪个平台。
+  #
+  # ## 为什么单点重试（target=windows/linux/macos）时不跑
+  #
+  # 单点重试的目的是验某个平台的包，本来就不该有完整的三平台产物。
+  # 让它跑必然会红在「缺另外两个平台」—— 把「验一个平台」变成永远红灯，
+  # 下一次就没人看这个红了。
+  #
+  # ## ⚠️ 没验到的
+  #
+  # `actions/download-artifact@v3` 在 Gitea act_runner 上**解出来的目录结构**
+  # 没实测过（另三个 job 用的 upload-artifact@v3 是通的）。所以脚本用的是
+  # 递归搜索而不是「按已知结构取文件」—— 结构变不变都找得到。
+  # 但「download-artifact 这个 action 本身能不能用」要等第一次真跑才知道。
+  # ══════════════════════════════════════════════════════════════════════
+  assemble-update:
+    name: release / assemble update bundle
+    needs: [build-msi, build-linux, build-macos]
+    # 两个条件同时成立才跑：
+    #   ① always() —— 某个 build 红了也要跑，好让「缺哪个平台」被指名报出来
+    #   ② 不是单点重试（理由见上）
+    # ⚠️ 顺序不能反：`A && always()` 在 A 为假时**短路**，语义就退化成
+    #    「依赖成功才跑」—— 等于把 always 白写了。
+    if: ${{ always() && (gitea.event_name != 'workflow_dispatch' || gitea.event.inputs.target == '' || gitea.event.inputs.target == 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ gitea.ref }}
+
+      # ── 前置断言：缺工具在 5 秒内红，别等到下载完 30MB 才发现 ──────────
+      - name: 断言 python3 就位
+        run: |
+          set -u
+          python3 --version || { echo "❌ 汇总需要 python3"; exit 1; }
+          python3 -c 'import tarfile, hashlib, json, base64, subprocess' \
+            || { echo "❌ python3 标准库不全"; exit 1; }
+
+      # ⚠️ 三次 download 分开写（@v3 一次只能一个 name）。
+      # `continue-on-error` 是**刻意的**：某个 build 失败时这里会红，但不能
+      # 因此跳过下面的汇总 —— 否则「缺 mac 产物」这条信息会被淹在
+      # 一个「下载失败」的报错里，看不出真正缺的是什么。
+      - name: 下载 windows 产物
+        uses: actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          name: legion-windows-msi
+          path: artifacts/win
+
+      - name: 下载 linux 产物
+        uses: actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          name: legion-linux-deb
+          path: artifacts/linux
+
+      - name: 下载 macos 产物
+        uses: actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          name: legion-macos
+          path: artifacts/mac
+
+      # 「拿到了什么」要看得见 —— 否则脚本报「缺 X」时无法区分
+      # 「没下载到」和「下载到了但名字不对」
+      - name: 列出实际下载到的文件
+        run: |
+          echo "=== artifacts 下的全部文件 ==="
+          if [ -d artifacts ]; then
+            find artifacts -type f -printf '  %12s  %p\n' | sort -k2
+          else
+            echo "  （artifacts 目录不存在 —— 三个 download 全失败了）"
+          fi
+
+      # ── notes：只从 release body 的 `## 用户可见` 小节抽 ──────────────
+      # 为什么不直接把整个 body 写进 latest.json：release body 里有 issue
+      # 编号、内网 tailscale 地址（v0.6.0 的 `## What's Changed` 下 37 条全带）。
+      # 那是给**内部**看的。抽小节既是排版需求，也是**防泄露的前提**。
+      - name: 取 release body
+        if: ${{ gitea.event_name == 'release' }}
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          TAG_NAME: ${{ gitea.ref_name }}
+        run: |
+          set -u
+          [ -n "${GITEA_TOKEN:-}" ] || { echo "❌ GITEA_TOKEN 空 —— 取不到 release body"; exit 1; }
+          # runner 在局域网，用局域网 IP 直连最稳（域名走 tailscale，绕远）
+          server="http://192.168.0.16:3000"
+          repo="${{ gitea.repository }}"
+          echo "repo=$repo tag=$TAG_NAME"
+          curl -sf -H "Authorization: token $GITEA_TOKEN" \
+            "$server/api/v1/repos/$repo/releases/tags/$TAG_NAME" -o release.json \
+            || { echo "❌ 取 release $TAG_NAME 失败"; exit 1; }
+          # ⚠️ 显式 newline='' + UTF-8：body 里有中文和 emoji，且 Gitea 返回的
+          #    正文实测是 **CRLF**（v0.6.0 实测 52 个 \r）—— 原样落盘，
+          #    归一交给抽取器（它有一条专门的判据）。
+          python3 - <<'PY'
+          import json
+          data = json.load(open("release.json", encoding="utf-8"))
+          body = data.get("body") or ""
+          open("release-body.md", "w", encoding="utf-8", newline="").write(body)
+          print(f"release body {len(body)} 字符")
+          PY
+
+      - name: 抽用户可见更新（抽不到就空，不阻塞）
+        if: ${{ gitea.event_name == 'release' }}
+        run: |
+          set -u
+          # 先自证：抽取器有 12 个正负样本 + 5 个变异，跑不通就别用它
+          python3 scripts/extract-release-notes.py --self-test \
+            || { echo "❌ 抽取器自证失败"; exit 1; }
+          python3 scripts/extract-release-notes.py --body-file release-body.md --out notes.txt
+          echo "notes 字节数: $(wc -c < notes.txt)"
+
+      - name: 汇总 → latest.json + 压缩包
+        run: |
+          set -u
+          [ -n "${DGC_BASE_URL:-}" ] || { echo "❌ DGC_BASE_URL 是空的"; exit 1; }
+          # 复用 DGC_BASE_URL 而不是新增一个变量：下载目录和 API 同源，
+          # 这是**同一个事实**（dgc 换域名时下载地址必须跟着换）。
+          # `${VAR%/}` 去尾斜杠 —— 否则拼出 `https://x//download`，
+          # JSON 语法照样合法，只有真去 curl 才知道不对。
+          BASE="${DGC_BASE_URL%/}/download"
+          echo "base-url = $BASE"
+
+          if [ -f notes.txt ]; then
+            python3 scripts/assemble-update-bundle.py \
+              --src artifacts --out out --base-url "$BASE" --repo-root . \
+              --notes-file notes.txt
+          else
+            # 工作流手动触发时没有 release ⇒ 没有 notes。脚本见空就不写该字段。
+            python3 scripts/assemble-update-bundle.py \
+              --src artifacts --out out --base-url "$BASE" --repo-root .
+          fi
+
+      - name: 上传压缩包
+        uses: actions/upload-artifact@v3
+        with:
+          name: legion-update-bundle
+          # ⚠️ `*.msi` 不匹配 `*.msi.sig`，`*.app.tar.gz` 不匹配 `*.app.tar.gz.sig`
+          #    —— 两种 glob 都写，否则签名只在 runner 上转一圈就没了（2026-12-01 实测）。
+          path: |
+            out/latest.json
+            out/legion-update-*.tar.gz
+            out/SHA256SUMS.txt
+            out/*.msi
+            out/*.msi.sig
+            out/*.deb
+            out/*.app.tar.gz
+            out/*.app.tar.gz.sig
+          if-no-files-found: error
