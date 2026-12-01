@@ -605,6 +605,27 @@ jobs:
           done
           echo "✅ ar / tar / dpkg-deb 都在（不需要 patchelf / fakeroot）"
 
+      # ── vite build 的堆预算（不猜、不赌运气）──────────────────────
+      #
+      # 2026-12-01 run 10322：这个容器里 node 在 **1989 MB** 处就
+      # `Ineffective mark-compacts near heap limit` → SIGABRT(exit 134)，
+      # 而同一份代码在本机（node 默认 4288 MB）能过。对照实验（本机，同一个 vite）：
+      #     1792 MB ❌ 崩   2048 MB ✅ 40.2s   2304 MB ✅ 41.2s
+      # ⇒ 堆峰值就在 1.8–2.0 GB 之间，1989 MB 这种「差几十 MB」的上限**必崩**。
+      #
+      # 两层错都不能犯：
+      #   · 写死 4096 —— 容器真只有 2 GB 时会变 OOM killer(137)，更难查
+      #   · 不写 —— 赌 node 的默认值刚好够（它按可见内存算，不是按需求算）
+      # 所以按容器真实上限算，算不下来就在 5 秒内指名报错（见脚本头部）。
+      #
+      # ⚠️ windows job 不套这一层：那台是裸机（63.8 GB，node 默认 4288 MB，实测能过），
+      #    多一处算错的机会不值。
+      - name: 算 vite build 的堆预算
+        run: |
+          set -eu
+          bash scripts/vite-heap-budget.sh self-test
+          bash scripts/vite-heap-budget.sh check
+
       # ── 前端 ────────────────────────────────────────────────────────
       # ⚠️ `npm ci` 不是 `npm install`：后者会悄悄升版本。
       # ⚠️ 这一步不能省（不能用 --skip-frontend 骗过去）：容器里没有 dist，
@@ -613,6 +634,12 @@ jobs:
         working-directory: crates/legion-webui
         run: |
           set -eu
+          # 堆预算由上一步算出（它有 self-test，算法已被验过）。
+          # ⚠️ 必须在这里 export 给 `npm run build` 那个 node —— npm 会把环境
+          #    继承下去，所以 vite 拿到的就是这个值。
+          NODE_OPTIONS="--max-old-space-size=$(bash ../../scripts/vite-heap-budget.sh print)"
+          export NODE_OPTIONS
+          echo "NODE_OPTIONS=$NODE_OPTIONS"
           node --version
           npm --version
           npm ci
