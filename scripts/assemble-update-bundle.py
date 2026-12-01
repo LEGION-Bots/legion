@@ -34,11 +34,33 @@ latest.json，也不产出压缩包** —— 半成品比没有更危险）。
 | 2 | 每个包的 `.sig` **成对**存在 | 有包没签名 ⇒ 客户端验签失败 |
 | 3 | 每个 `.sig` **真验得过**（拿二进制里那把 pubkey） | 「有 .sig 文件」≠「签得对」 |
 | 4 | `.sig` 里记的 `version` == 仓库版本号 | 陈旧签名 / 签错版本 |
-| 5 | `.sig` 里记的 `file` == 实际包名 | 认错了包（同名不同内容） |
+| 5 | `.sig` 里记的 `file` **只作诊断，不参与判定** | 名字是「签名那一刻」的名字，见下节 |
 | 6 | 版本号来自 `Cargo.toml`，**不是** tauri.conf.json | 后者没有 version 字段（引用式） |
 | 7 | 文件名严格匹配规则，**多一个候选就 fail** | 「挑哪个」不该靠猜 |
 | 8 | `--base-url` 必须 http(s) 且**不允许 query** | url 是拼出来的，不是写死的 |
 | 9 | 打包后**回读压缩包**核对成员与 sha256 | 「拷进去了」≠「打进去了」 |
+
+## 为什么不再对 `.sig` 里记的文件名做硬比对
+
+原来这里是 `sig_file != target.name ⇒ die`。**错的是这条判据本身，不是数据。**
+
+`trusted comment` 里的 `file:` 是**签名时**传给 signer 的文件名。Tauri 对 macOS
+的顺序是：先在 `bundle/macos/` 生成 `legion.app.tar.gz`（名字取自 `.app`，不带版本、
+不带架构）→ 签名 → **之后才**改名成 `legion_<ver>_universal.app.tar.gz`。
+于是签名里永远记着 `legion.app.tar.gz`，而发布名是带版本的那个。
+
+实测证据（run 10337，mac job）：改名后的文件拿二进制里那把 pubkey 直接验 ——
+
+    RESULT=VALID  trusted=[...file:legion.app.tar.gz...]  file=dist/legion_0.6.0_universal.app.tar.gz
+
+也就是说：**改名不改字节，签名照样成立**。原名比对会把这个合法状态判成红。
+
+原来那条判据想抓的「认错了包」呢？—— 判据 3 的密码学验签已经更硬地覆盖了它：
+签名是对**字节**的，换成任何别的包，验签必失败。名字比对只有在「字节完全相同」时
+才可能比验签多抓到东西，而那在现实中不存在。所以它净贡献是零，只有一个假阳性。
+
+同理，`build-macos.sh` / `build-windows.sh` 里也只断「`.sig` 存在 + 版本号对得上」，
+**没有**断过文件名 —— 别在那边「补上」，会踩同一个假阳性。
 
 ## 两个刻意的设计
 
@@ -258,12 +280,16 @@ def check_against_sig(
                 f"{sig.name} 里记的版本是 {sig_ver}，仓库是 {version}。\n"
                 f"   ⇒ 陈旧签名（构建失败过？）或签错版本。完整 trusted comment：{trusted}"
             )
-        if sig_file != target.name:
-            die(
-                f"{sig.name} 里记的文件名是 `{sig_file}`，实际是 `{target.name}`。\n"
-                f"   ⇒ 签名和包不是一对（同名不同内容也过不了这道）"
-            )
+        # 先验签（密码学，硬判据），再拿文件名做**诊断**。
+        # 顺序不能反：名字对不上而字节对得上，是一个合法状态（Tauri 对 mac
+        # 是先签名后改名），拿它当红灯会把「正常构建」判成失败。详见模块 docstring。
         verify_sig(repo_root, config, sig, target)
+        if sig_file != target.name:
+            print(
+                f"  ℹ {sig.name} 记的包名是 `{sig_file}`，发布名是 `{target.name}`"
+                " —— 签名后被改过名，字节未变（上一行验签已证明）",
+                file=sys.stderr,
+            )
         sig_text[target.name] = sig.read_text(encoding="utf-8").strip()
         print(f"  ✔ {platform:5s} {target.name}  ({target.stat().st_size:,} 字节)  验签通过")
     return sig_text
