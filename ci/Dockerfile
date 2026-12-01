@@ -51,7 +51,7 @@
 # **这份镜像就白做了，而且不报错**（表面看镜像里有 rust，实际 CI 还在拉）。
 #
 # ⇒ 判据：**下面写的版本必须逐字等于 `rust-toolchain.toml` 的 `channel`。**
-#    升级 rust 时几处一起改（还有 `.gitea/workflows/fmt.yaml` 的 dtolnay 版本）。
+#    升级 rust 时几处一起改（还有 `.gitea/workflows/` 里**三个** `container:` 行的 tag）。
 #
 # ## 构建 / 推送
 #
