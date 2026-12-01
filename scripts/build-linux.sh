@@ -387,7 +387,14 @@ PY
     echo "   查 tauri.conf.json 的 bundle.shortDescription / longDescription" >&2
     exit 1
   fi
-  if [ -n "$SHORT_DESC" ] && [ "$DEB_SYNOPSIS" != "$SHORT_DESC" ]; then
+  # ⚠️ 抽不到配置值 ⇒ **探针失效，红**。不能「因为没抽到所以跳过比对」——
+  #    那样 python3 缺失 / 字段名改了 / 路径错了，全都长成「一致」的绿。
+  if [ -z "$SHORT_DESC" ]; then
+    echo "❌ 从 tauri.conf.json 抽不到 bundle.shortDescription —— 是探针坏了，不是「一致」" >&2
+    echo "   查 $REPO_ROOT/crates/legion-webui/src-tauri/tauri.conf.json 有没有这个字段 / python3 在不在" >&2
+    exit 1
+  fi
+  if [ "$DEB_SYNOPSIS" != "$SHORT_DESC" ]; then
     echo "❌ control 的 Description 跟 tauri.conf.json 不一致 —— 配置没生效" >&2
     echo "   配置里: $SHORT_DESC" >&2
     echo "   包里是: $DEB_SYNOPSIS" >&2
