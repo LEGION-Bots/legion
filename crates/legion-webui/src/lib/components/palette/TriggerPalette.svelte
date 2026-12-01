@@ -275,18 +275,16 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 										<Sparkles class="size-3.5" />
 									{/if}
 								</span>
-								<span class="truncate">
+								<span class="min-w-0 truncate">
 									{#each segmentsOf(label, row.match.hits) as seg (seg.text + seg.hit)}
 										{#if seg.hit}<mark class="bg-transparent font-semibold text-current">{seg.text}</mark
 											>{:else}{seg.text}{/if}
 									{/each}
 								</span>
-							</span>
-							{#if detail}
-								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
-							{/if}
 								<!--
 									行尾槽位（2026-12-01 煊定）—— **键帽和钉子共用这一个位置、互斥**。
+									⚠️ **必须挂在名字那一行的 flex 里** —— `CommandItem` 是 `flex-col`，
+									   直接挂它下面就会独占一行（2026-12-01 真机踩过）。
 									· 已钉        → 钉子图标（状态）
 									· 未钉 + 选中 → `Tab` 键帽（操作提示）
 									· 未钉 + 未选 → 空着，但**照样占位**（w-9）：
@@ -304,6 +302,10 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 										<Kbd>Tab</Kbd>
 									{/if}
 								</span>
+							</span>
+							{#if detail}
+								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
+							{/if}
 						</CommandItem>
 					{/each}
 				{/if}
