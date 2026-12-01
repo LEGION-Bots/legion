@@ -67,10 +67,12 @@ MEMINFO=${LEGION_MEMINFO:-/proc/meminfo}
 LIM_MB=""
 LIM_SRC=""
 FALLBACK=0
+TRIED=""
 for f in \
   "${CGROUP_ROOT}/sys/fs/cgroup/memory.max" \
   "${CGROUP_ROOT}/sys/fs/cgroup/memory/memory.limit_in_bytes"
 do
+  TRIED="$TRIED $f"
   [ -r "$f" ] || continue
   v=$(cat "$f" 2>/dev/null || true)
   # v2 的"无限"是一个字面量 `max`；v1 的"无限"是一个超大数
@@ -109,7 +111,8 @@ if [ "$FALLBACK" = 1 ]; then
     echo "⚠️ 读不到 cgroup 上限，退回 $MEMINFO = ${LIM_MB} MB ——"
     echo "   容器里这个值常常是**宿主机**的，不可当作真相。"
     echo "   ⇒ 堆按实测安全下限 ${MIN_HEAP_MB} MB 保守取，不跟着它飞。"
-    echo "   ⇒ 想让它准：把 /sys/fs/cgroup 挂进 job 容器。"
+    echo "   ⇒ 试过：${TRIED:-（无候选）}"
+    echo "   ⇒ 想让它准：把 /sys/fs/cgroup 挂进 job 容器（runner 配置，归 er）。"
   } >&2
 fi
 
@@ -159,12 +162,49 @@ case "$MODE" in
       || { echo "  ✘ 2 GiB 红的原因不对劲"; fail=$((fail+1)); }
     LEGION_CGROUP_ROOT=$T/none LEGION_MEMINFO=$T/none/nope bash "$0" check 2>&1 | grep -q '算不出堆预算' \
       || { echo "  ✘ 读不到时红的原因不对劲"; fail=$((fail+1)); }
-    if [ "$fail" -eq 0 ]; then echo "✅ self-test 全过（6 条断言 + 3 条原因/告警断言）"; exit 0; fi
+    # 兜底路径的 check 输出
+    # 兜底路径的 check 输出**不能自己撒谎**。不靠措辞，改断「算术自洽」：
+    #   正常路径：同一行里必须同时出现上限和堆（4096 … 2867）——
+    #            ⚠️ 不能用 `= 2867 MB` 这种弱判据：把算式删了只剩「⇒ V8 堆 = 2867 MB」
+    #            它照样命中（变异 M2 实测过，那条断言当时是绿的）。
+    #   兜底路径：堆必须等于下限 2560，且**不能**出现「拿退回值算出来的那个数」
+    #            （8192 × 70% = 5734）—— 那个数一旦出现在日志里，读的人就会以为
+    #            堆是它算出来的。这正是 run 10347 日志的毛病：写了「14822 取 70%」
+    #            却真的给了 2560，两个数对不上，输出自己撒谎。
+    # 两条都有区分力：把 fallback 改回「跟着 meminfo 飞」（变异 M1），后两条立刻红。
+    FB_OUT=$(LEGION_CGROUP_ROOT=$T/fallback LEGION_MEMINFO=$T/fallback/sys/fs/cgroup/meminfo bash "$0" check 2>&1)
+    OK_OUT=$(LEGION_CGROUP_ROOT=$T/ok bash "$0" check 2>&1)
+    printf '%s' "$OK_OUT" | grep -q '4096.*2867' \
+      || { echo "  ✘ 正常路径没写出「上限 4096 × 70% = 2867」这个算式"; fail=$((fail+1)); }
+    printf '%s' "$FB_OUT" | grep -q '= 2560 MB' \
+      || { echo "  ✘ 兜底时没写出堆 = 2560（下限）"; fail=$((fail+1)); }
+    printf '%s' "$FB_OUT" | grep -q '5734' \
+      && { echo "  ✘ 兜底时把「退回值 × 70% = 5734」写进了日志"; fail=$((fail+1)); }
+    printf '%s' "$FB_OUT" | grep -q '不是按上面那个数算的' \
+      || { echo "  ✘ 兜底时没说清堆不是按那个数算的"; fail=$((fail+1)); }
+    if [ "$fail" -eq 0 ]; then echo "✅ self-test 全过（6 条断言 + 5 条原因/告警/算术自洽断言）"; exit 0; fi
     echo "❌ self-test 有 $fail 条不合格"; exit 1
     ;;
   check)
-    echo "内存上限：${LIM_MB} MB（来源 $LIM_SRC，取 ${RATIO}%）"
-    echo "⇒ NODE_OPTIONS=--max-old-space-size=$HEAP"
+    # ⚠️ 两种来源必须分开说。run 10347 的真实日志曾经长这样：
+    #
+    #     内存上限：14822 MB（来源 /proc/meminfo，取 70%）   ← 14822×70% = 10375
+    #     ⇒ NODE_OPTIONS=--max-old-space-size=2560           ← 实际是 2560
+    #
+    #   两个数对不上，任何人读都会以为脚本算错了。实际是兜底把堆压到了下限，
+    #   但那行照抄了正常路径的措辞 ⇒ **输出自己撒谎**。日志是排障时的唯一证据，
+    #   它不能说一句「取 70%」而实际没取。
+    if [ "$FALLBACK" = 1 ]; then
+      echo "内存上限：读不到 cgroup（没挂进来），算不出容器配额"
+      echo "   退回值 ${LIM_MB} MB 来自 $LIM_SRC —— 宿主机值，不是这个容器的配额"
+      echo "   试过的路径：${TRIED:-（无候选）}"
+      echo "⇒ V8 堆 = ${HEAP} MB（按实测安全下限取，不是按上面那个数算的）"
+      echo "⇒ NODE_OPTIONS=--max-old-space-size=$HEAP"
+    else
+      echo "内存上限：${LIM_MB} MB（来源 $LIM_SRC）"
+      echo "⇒ V8 堆 = ${LIM_MB} × ${RATIO}% = ${HEAP} MB"
+      echo "⇒ NODE_OPTIONS=--max-old-space-size=$HEAP"
+    fi
     if [ "$HEAP" -lt "$MIN_HEAP_MB" ]; then
       echo ""
       echo "❌ 这个容器给不下来：算出的堆 ${HEAP} MB < 下限 ${MIN_HEAP_MB} MB。"
