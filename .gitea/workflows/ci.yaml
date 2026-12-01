@@ -306,12 +306,44 @@ jobs:
       # `rust-cache` 默认 key 已经包含 `rustc -vV`（⇒ 工具链版本自动进 key，
       # 换 1.99.0 就换 key，不会吃旧缓存）+ `Cargo.lock` 的 hash。
       # 手写 key 反而容易漏掉其中一样 —— 除非有明确理由，别覆盖。
+      #
+      # ⚠️⭐ **唯一的例外：`prefix-key`。见下面 `with:` 里那段。**
       - name: 缓存 Rust 依赖树
         uses: Swatinem/rust-cache@v2
         with:
           # 缓存里带上 `target/` 的编译产物。默认 true，显式写出来是为了
           # 让人一眼看到「省的是编译时间」这件事。
           cache-targets: true
+
+          # ⭐⭐ **底座维度进 key**（2026-12-01 换底座时加）
+          #
+          # ## 为什么必须加（实测，不是防预性设计）
+          #
+          # rust-cache 的 key 靠 `rustc -vV` 算。而 **两个底座的 `rustc -vV`
+          # 逐字相同**（都是 1.99.0 / b940084d7 / x86_64-unknown-linux-gnu）——
+          # 换底座时编译器二进制本身就没变，变的是系统库：
+          #
+          # ```
+          # legion-ci:1.99.0         （Debian 12，glibc 2.36）
+          # legion-ci:1.99.0-jammy   （Ubuntu 22.04，glibc 2.35）
+          # ```
+          #
+          # ⇒ 不加前缀的话 key **一模一样**，于是换底座后第一次 CI 会 restore 到
+          #    **bookworm 编出来的 `target/`**。风险不在 `.rlib`（纯 Rust 产物），
+          #    而在 build script 的 `OUT_DIR` 产物：`wry` / `tao` 那些靠
+          #    pkg-config 探到的是 **bookworm 的库路径和版本**，跟实际链接时的
+          #    jammy 系统库对不上。
+          #
+          # ## 代价（说清楚）
+          #
+          # 加前缀 ⇒ 换底座后**第一次**全部重编（实测 `cargo test --workspace`
+          # 冷编约 7 分钟），之后恢复正常。这个钱必须付，换的是「结果可信」。
+          #
+          # ⚠️ 回滚时也受益：改回 `1.99.0`（bookworm）就自动回到旧 key，
+          #    老缓存直接复用。
+          #
+          # ⚠️ **再换底座时这个值要跟着改**，否则又吃到上一代的缓存。
+          prefix-key: jammy-2204
 
           # ⭐⭐ **只在 main 上保存缓存；PR 只读取**（2026-11-08 实测后加）。
           #
