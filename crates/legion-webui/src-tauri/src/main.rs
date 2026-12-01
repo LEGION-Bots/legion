@@ -2456,6 +2456,10 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     // ⚠️ clone 一份日志句柄进闭包 —— 壳里没有 `tracing`（只有 core 有），
     //    而 `eprintln!` 在 release 下用户看不到 ⇒ 要进日志文件。
     let log = app.state::<logging_bridge::AppLog>().0.clone();
+    // ⚠️ 这份是给下面「关浏览器加速键」用的：`log` 会被 `on_navigation` 的闭包
+    //    `move` 走（见下面 `log.write`）—— 不先 clone 一份，后面 borrow after move。
+    #[cfg(windows)]
+    let keys_log = log.clone();
 
     let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
         // ↓ 以下对应原来 tauri.conf.json 的 app.windows[0]
@@ -2548,7 +2552,141 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
         None => builder,
     };
 
-    builder.build()
+    let window = builder.build()?;
+
+    // ⭐ **关掉 WebView2 自带的浏览器加速键**（2026-12-01，煊拍板）
+    //
+    // F5 重载 / Ctrl+F 页内查找 / Ctrl+P 打印 —— 这些是**浏览器**的行为，
+    // 放进桌面应用里没有一个有用：F5 一按，正在输入的内容全丢。
+    //
+    // ⚠️ **前端拦不住**：`keydown` 到达页面之前就已经被 WebView2 的 controller
+    //    吃掉了，`preventDefault()` 对这几个键**根本不生效**（引擎层，不是 DOM 层）。
+    //    唯一的开关在 WebView2 的 settings 上，见 [`disable_browser_accelerator_keys`]。
+    //
+    // ⚠️ **dev 不关**：开发时 F5 硬刷是刚需（vite HMR 偶尔要它救场），
+    //    release 里用户没有理由按 F5。跟着 `devtools` 一样按编译模式分。
+    #[cfg(windows)]
+    if !is_dev {
+        let session = app.state::<logging_bridge::SessionId>().0.clone();
+        disable_browser_accelerator_keys(&window, keys_log, session);
+    }
+
+    Ok(window)
+}
+
+/// 关掉 WebView2 自带的**浏览器加速键**（Windows）。
+///
+/// # 关掉的是什么
+///
+/// `AreBrowserAcceleratorKeysEnabled = false` 关的是**一整类**键
+/// （微软文档 `CoreWebView2Settings.AreBrowserAcceleratorKeysEnabled` 原文）：
+///
+/// | 关掉 | 不受影响 |
+/// |---|---|
+/// | `Ctrl+F` / `F3` 页内查找 | `Ctrl+C` / `V` / `X` / `A` |
+/// | `F5` / `Ctrl+R` 重载 | `Ctrl+Z` 撤销 |
+/// | `Ctrl+P` 打印 | `Home` / `End` / `PageUp` / `PageDown` |
+/// | `Ctrl+加` / `Ctrl+减` 缩放 | **`Ctrl+滚轮` 缩放**（走 `IsZoomControlEnabled`，另一个开关）|
+/// | `Ctrl+Shift+C` / `F12` devtools | |
+/// | 键盘上的**浏览器**前进 / 后退 / 搜索键 | |
+///
+/// 右边这一列是「移动和文本编辑」类，微软保证它们不受这个开关影响。
+///
+/// 左边**没有一个该留**：F5 会丢掉正在输入的内容；
+/// `Ctrl+F` 弹出来的是 WebView2 的查找条，不是 legion 自己的搜索界面。
+///
+/// # ⚠️ 为什么不是「只拦 F5 和 Ctrl+F」
+///
+/// 另一条路是挂 `AcceleratorKeyPressed` 事件、按 `VirtualKey` 逐个放行。
+/// 没选它：那个回调要自己管 COM 生命周期（`add_AcceleratorKeyPressed` 拿到 token、
+/// 窗口销毁前 `remove_`），**没挂上时是静默失效** —— 用户看到「F5 还能按」，
+/// 而代码里没有任何一处知道。用一个设置位换掉一整类「静默失效」，值。
+///
+/// # ⚠️ 三种结果都留痕，但只有失败是「现场可见」的
+///
+/// `cast::<ICoreWebView2Settings3>()` 依赖运行时 WebView2 的版本
+/// （Settings3 是 1.0.721-prerelease 才有的接口）。老机器上 cast 失败 ⇒
+/// 这段代码什么都不会发生。所以三种结果都要能查：
+///
+/// | 结果 | 日志 | 默认级别（Warn）下能看见 |
+/// |---|---|---|
+/// | 读回 `false`（成了）| `info`「⌨️ …已关闭」| ❌ 要 `LEGION_LOG=debug` |
+/// | 读回 `true`（Set 成功但没生效）| `warn` | ✅ |
+/// | 调用报错（cast 不到等）| `warn` | ✅ |
+///
+/// ⇒ 用户报「F5 还能刷新」时：日志里有 `warn` 就是这段代码的问题；
+/// **一条都没有也不是「验过了」** —— 那只是「没报错」，跟「没跑到」长得一样。
+/// 真要确认这条链跑到了，`LEGION_LOG=debug` 重启一次看那条 `info`。
+///
+/// ⚠️ 为什么成功不写成 `warn`：那会把一个正常状态装成异常，
+/// 以后真正的 `warn` 就没人看了。
+#[cfg(windows)]
+fn disable_browser_accelerator_keys(
+    window: &tauri::WebviewWindow,
+    log: std::sync::Arc<legion_core::logging::LogWriter>,
+    session: String,
+) {
+    use legion_core::logging::LogLevel;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+
+    // 闭包要 `move`，所以两份句柄都得先 clone 出来 —— 外面那条错误分支还要用。
+    let cb_log = log.clone();
+    let cb_session = session.clone();
+
+    let dispatched = window.with_webview(move |webview| {
+        // ⭐ **改完读回**，不只看 `Set` 的返回码。
+        //
+        // `SetAreBrowserAcceleratorKeysEnabled(false)` 成功只说明调用没报错；
+        // 真正说明「现在到底是关的」的是 getter 读回来的值。
+        // 读回 true = 设置没生效（比如引擎又把它重置了），这跟失败是两回事，
+        // 但后果一样：用户按 F5 照样刷新。
+        let outcome = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.Settings())
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+                .and_then(|settings3| {
+                    settings3.SetAreBrowserAcceleratorKeysEnabled(false)?;
+                    // ⚠️ 初值故意给 `true`（fail-closed 方向）：万 getter 没写回这块，
+                    //    结果会算成「读回 true → 没生效」，报一条 warn ——
+                    //    宁可误报一次，不可把没生效说成生效。
+                    let mut readback = windows::core::BOOL(1);
+                    settings3.AreBrowserAcceleratorKeysEnabled(&mut readback)?;
+                    Ok(readback.as_bool())
+                })
+        };
+
+        match outcome {
+            Ok(false) => {
+                // 成功也留一条 **Info**：release 默认级别是 Warn ⇒ 它落不了盘（零噪音），
+                // 但 `LEGION_LOG=debug` 跑一次就能看见「读回 false」——
+                // 这是「代码真跑到了、设置真落下了」的**唯一正面证据**，不给就只剩「没报警」。
+                let msg = "[legion] ⌨️ WebView2 浏览器加速键已关闭（读回 false）：F5 / Ctrl+F / Ctrl+P 不再生效";
+                eprintln!("{msg}");
+                logging_bridge::write_log(&cb_log, &cb_session, LogLevel::Info, msg);
+            }
+            Ok(true) => {
+                let msg = "[legion] ⚠️ WebView2 浏览器加速键：Set 成功但**读回仍是 true** —— 没生效，F5 仍会刷新";
+                eprintln!("{msg}");
+                logging_bridge::write_log(&cb_log, &cb_session, LogLevel::Warn, msg);
+            }
+            Err(err) => {
+                let msg = format!(
+                    "[legion] ⚠️ 关 WebView2 浏览器加速键失败（F5 / Ctrl+F 仍会生效）：{err}"
+                );
+                eprintln!("{msg}");
+                logging_bridge::write_log(&cb_log, &cb_session, LogLevel::Warn, &msg);
+            }
+        }
+    });
+
+    if let Err(err) = dispatched {
+        let msg = format!("[legion] ⚠️ 关 WebView2 浏览器加速键：派发到 webview 线程失败：{err}");
+        eprintln!("{msg}");
+        logging_bridge::write_log(&log, &session, LogLevel::Warn, &msg);
+    }
 }
 
 /// 环境变量名：给 WebView2 加启动参数（调试 / e2e 用）。
