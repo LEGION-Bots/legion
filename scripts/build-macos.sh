@@ -173,9 +173,13 @@ echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 # ⚠️ 私钥丢了 = 永久失去给老用户发更新的能力（pubkey 焊在二进制里）。别 echo。
 if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
   echo "❌ TAURI_SIGNING_PRIVATE_KEY 没设 —— tauri.conf.json 开了 createUpdaterArtifacts，缺私钥必失败" >&2
-  echo "   本机私钥在 ~/.tauri/legion.key，用法：" >&2
-  echo "     export TAURI_SIGNING_PRIVATE_KEY=\"\$(cat ~/.tauri/legion.key)\"" >&2
-  echo "     export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<密码>'" >&2
+  # 2026-12-01 实测：这台机器上 ~/.tauri/ 根本不存在，原来那句 `cat ~/.tauri/legion.key`
+  # 照着敲必然 No such file。私钥实际在两处，都写在下面（不写死行号，会漂）。
+  echo "   私钥在本机两处（~/.tauri/ 在本机不存在，别再照这个路径找）：" >&2
+  echo "     ① 交互式 zsh 已 export —— grep TAURI_SIGNING ~/.zshrc；开个新终端跑本脚本就有" >&2
+  echo "     ② Keychain 备份，显式取出（这两行可直接复制）：" >&2
+  echo "        export TAURI_SIGNING_PRIVATE_KEY=\"\$(security find-generic-password -s legion-tauri-signing-private-key -a \"\$USER\" -w)\"" >&2
+  echo "        export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=\"\$(security find-generic-password -s legion-tauri-signing-password -a \"\$USER\" -w)\"" >&2
   echo "   ⚠️ 不在这里拦的话，tauri 会在**包打完之后**才报错，白跑一轮（mac 要编两遍架构）。" >&2
   exit 1
 fi

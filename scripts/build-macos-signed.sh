@@ -59,6 +59,17 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# ── 每个 worktree 独占的 cargo target（issue #740）──────────────
+# 必须跟 `build-macos.sh` 用**同一套**算法，否则两处算出的产物路径不一致：
+# 构建落在 `$CARGO_TARGET_DIR/<worktree名>/…`，而第 4 段却去 `$CARGO_TARGET_DIR/…` 找
+# ⇒ 构建全绿、三个产物齐全、内部 .sig 断言也过，最后却报「没找到 legion.app」退出码 1。
+# 2026-12-01 实测（#700 E6）：**只在用户级 `CARGO_TARGET_DIR` 存在时露头**；
+# 没有这个变量时 helper 是 no-op，所以以前用非交互 bash 跑从没红过。
+. "$REPO_ROOT/scripts/cargo-target-dir.sh"
+if [ "${LEGION_TARGET_SPLIT:-0}" = "1" ]; then
+  printf '  cargo target = %s（本 worktree 独占，#740）\n' "$CARGO_TARGET_DIR"
+fi
+
 die()  { printf '❌ %s\n' "$*" >&2; exit 1; }
 info() { printf '▸ %s\n' "$*"; }
 warn() { printf '⚠️  %s\n' "$*" >&2; }
