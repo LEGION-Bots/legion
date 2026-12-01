@@ -133,3 +133,18 @@ windows = { version = "0.62", features = [
     "Win32_System_Console",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# ⭐ **关掉 WebView2 自带的浏览器加速键**（F5 / Ctrl+F / Ctrl+P，2026-12-01）
+#
+# 为什么要直接依赖它：tauri 2.12.3 **没有**把 wry 的
+# `with_browser_accelerator_keys` 转出来（`tauri-runtime-wry` 里就没接），
+# 而 `PlatformWebview::controller()` 返回的就是这个 crate 的类型 ⇒
+# 要 cast 到 `ICoreWebView2Settings3` 就得跟它同一个 crate 实例。
+#
+# ⚠️ **版本必须跟 tauri 拿的一致**（现在都是 0.39.1）。
+#    写成 `"0.39"` 而不是 `"*"`：两个不同的 minor 会被 cargo 当成两个 crate，
+#    `cast::<ICoreWebView2Settings3>()` 会因为 trait 不是同一个而**编译不过**
+#    （幸好是编译期错，不是静默失效）。
+#
+# ⚠️ **零新增下载**：它早就在依赖图里（wry → tauri-runtime-wry → tauri），
+#    这里只是把传递依赖升为直接依赖。
+webview2-com = "0.39"
