@@ -161,6 +161,30 @@ fi
 TAURI() { node "$TAURI_JS" "$@"; }
 echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 
+# ── updater 私钥：**起构建之前**就拦住 ──────────────────────────────
+# 2026-12-01 E4 在 Windows 上实测（不是推演）：
+# `bundle.createUpdaterArtifacts: true` + `plugins.updater.pubkey` 都进配置之后，
+# 缺私钥的构建是 **exit 1 硬失败**，但报错点在 `Finished N bundles` **之后** ——
+# 包已经打出来了，而且目录里会留下「新包 + 上一次的旧 .sig」。
+#
+# ⚠️ **mac 上跑没验过**（本机没有 mac，E4 是 Windows 机上的结论）。这条检查是
+#    根据同一个 bundler 行为推过来的，宁可假红让人来拆，也不要静默出一个没签名的包。
+#
+# ⚠️ 私钥丢了 = 永久失去给老用户发更新的能力（pubkey 焊在二进制里）。别 echo。
+if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  echo "❌ TAURI_SIGNING_PRIVATE_KEY 没设 —— tauri.conf.json 开了 createUpdaterArtifacts，缺私钥必失败" >&2
+  echo "   本机私钥在 ~/.tauri/legion.key，用法：" >&2
+  echo "     export TAURI_SIGNING_PRIVATE_KEY=\"\$(cat ~/.tauri/legion.key)\"" >&2
+  echo "     export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<密码>'" >&2
+  echo "   ⚠️ 不在这里拦的话，tauri 会在**包打完之后**才报错，白跑一轮（mac 要编两遍架构）。" >&2
+  exit 1
+fi
+
+# 删旧 .sig（结构上让陈旧签名无处存在）—— 同上，问 cargo 不猜路径。
+_TD_EARLY="$(cargo metadata --no-deps --format-version 1 \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
+rm -f "$_TD_EARLY/universal-apple-darwin/$MODE/bundle/macos"/*.sig 2>/dev/null || true
+
 # ── 构建 ────────────────────────────────────────────────────────────────
 # ⚠️ `--target universal-apple-darwin` 是**必须的**，漏了会静默只打本机架构。
 # ⚠️ `--config` 把 beforeBuildCommand 清空：前端上面已经构建过了。
@@ -207,6 +231,41 @@ echo "✅ 构建完成"
 echo "   target_directory = $TARGET_DIR"
 if [ -d "$DMG_DIR" ]; then
   ls -lht "$DMG_DIR"/*.dmg 2>/dev/null | head -3 || echo "   ⚠️ $DMG_DIR 里没有 .dmg（构建成功但产物不对？）"
+
+  # ── updater 产物断言（.app.tar.gz + .sig）───────────────────────────
+  # mac 侧和 windows 不同：updater 用的不是 dmg，而是 `bundle/macos/` 下的
+  # `legion.app.tar.gz`（两个架构共用一个 universal 包，所以只有一份）。
+  # 这两条文件不出现 = 自动更新那条路形同没有，而构建照样绿。
+  MACOS_DIR="$TARGET_DIR/universal-apple-darwin/$MODE/bundle/macos"
+  _ver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+  _bad=0
+  _n=0
+  if [ -d "$MACOS_DIR" ]; then
+    ls -lht "$MACOS_DIR"/*.app.tar.gz 2>/dev/null | head -3
+    for _m in "$MACOS_DIR"/*.app.tar.gz; do
+      [ -e "$_m" ] || continue
+      _n=$((_n+1))
+      if [ ! -f "$_m.sig" ]; then
+        echo "   ❌ $(basename "$_m") 没有 .sig —— macOS 自动更新发不出去" >&2
+        _bad=1; continue
+      fi
+      _comment="$(python3 -c 'import base64,sys;print(base64.b64decode(open(sys.argv[1]).read().strip()).decode())' "$_m.sig" 2>/dev/null | sed -n 's/^trusted comment: //p')"
+      case "$_comment" in
+        *"version:$_ver"*) ;;
+        *) echo "   ❌ $(basename "$_m").sig 版本号不是 $_ver —— 陈旧签名" >&2
+           echo "      trusted comment: $_comment" >&2
+           _bad=1; continue ;;
+      esac
+      printf '   ✔ %s + .sig（%s）\n' "$(basename "$_m")" "$_comment"
+    done
+  else
+    echo "   ❌ 没找到 $MACOS_DIR —— 没有 updater 产物，macOS 自动更新无从谈起" >&2
+    _bad=1
+  fi
+  [ "$_bad" = 0 ] || { echo "❌ updater 产物不成对 —— 这个包发出去 mac 用户收不到自动更新" >&2; exit 1; }
+  # ⚠️ 零命中必须算红（同 build-windows.sh）：目录在但一个 .app.tar.gz 都没有时，
+  #    for 循环体一次不进去，_bad 仍是 0。
+  [ "$_n" -gt 0 ] || { echo "❌ $MACOS_DIR 里一个 .app.tar.gz 都没有 —— 断言空转" >&2; exit 1; }
 else
   echo "   ⚠️ 没找到 $DMG_DIR —— 检查构建日志"
 fi

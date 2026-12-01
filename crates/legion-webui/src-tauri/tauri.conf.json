@@ -26,9 +26,15 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZBQjU3OTZCNzM4MTA3QzAKUldUQUI0RnphM20xYWlYS3NpTG13ZkNEMlREMmVGMENsdW95UUZmTnVZREloYjB1eHYyYzBiTjMK"
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "shortDescription": "Local-first desktop workspace for a team of AI agents",
     "longDescription": "legion is a local-first desktop workspace where a team of AI agents\nworks on your real projects. They read and edit files, run commands,\nand message each other through a built-in mail center, and each keeps\nits own memory and its own skills.\n\nEverything runs on your machine, against your own files and your own\nmodel credentials.",
     "resources": {

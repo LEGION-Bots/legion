@@ -138,6 +138,41 @@ fi
 TAURI() { node "$TAURI_JS" "$@"; }
 echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 
+# ── updater 私钥：**起构建之前**就拦住 ──────────────────────────────
+# 2026-12-01 E4 实测（不是推演）：`bundle.createUpdaterArtifacts: true` +
+# `plugins.updater.pubkey` 都进配置之后，缺私钥的构建是 **exit 1 硬失败**，
+# 但报错点在哪里很坏——
+#
+#     Finished 2 bundles at: …     ← 包已经打完了
+#     A public key has been found, but no private key.
+#
+# 也就是说：白跑一次（首次 release 是分钟级），而且目录里留下「新包 +
+# 上一次的旧 .sig」。那是最危险的组合：构建是非确定性的（同一份代码两次
+# 构建差 14687 字节）⇒ 同版本号的旧 sig 也必然 INVALID。实测过：
+# 旧 sig × 新包 → InvalidSignature；旧 sig × 旧包 → VALID（对照）。
+#
+# ⇒ 所以这里做两件事（结构式，不是事后检测）：
+#   ① 起构建前就断言私钥在（早失败，不白跑）
+#   ② 起构建前就把旧 .sig 删干净（让陈旧签名无处存在）
+#   （③ 构建后的成对断言在下面「报告产物」那段）
+#
+# ⚠️ 私钥丢了 = 永久失去给老用户发更新的能力（pubkey 焊在二进制里）。
+#    别把它 echo 到日志里。
+if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  echo "❌ TAURI_SIGNING_PRIVATE_KEY 没设 —— tauri.conf.json 开了 createUpdaterArtifacts，缺私钥必失败" >&2
+  echo "   本机私钥在 ~/.tauri/legion.key，用法：" >&2
+  echo "     export TAURI_SIGNING_PRIVATE_KEY=\"\$(cat ~/.tauri/legion.key)\"" >&2
+  echo "     export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<密码>'" >&2
+  echo "   ⚠️ 不在这里拦的话，tauri 会在**包打完之后**才报错，白跑一遍。" >&2
+  exit 1
+fi
+
+# ② 删旧 .sig。用 cargo metadata 问 target 目录（跟下面报告产物同一口径），
+#    不猜路径 —— 本机 CARGO_TARGET_DIR 指在 G:\rust-target。
+_TD_EARLY="$(cargo metadata --no-deps --format-version 1 \
+  | python -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
+rm -f "$_TD_EARLY/$MODE/bundle/msi"/*.sig 2>/dev/null || true
+
 # ── 构建 ────────────────────────────────────────────────────────────────
 # ⚠️ `--bundles msi` 必须显式给：不给就跟着 `tauri.conf.json` 的 `targets` 走
 #    （当前是 `all`）⇒ 哪天配置改成别的，产物格式就**悄悄变了**，而脚本一声不响。
@@ -190,6 +225,38 @@ echo "   target_directory = $TARGET_DIR"
 if [ -d "$MSI_DIR" ]; then
   # 只列最近 3 个，别把历史产物全刷出来
   ls -lht "$MSI_DIR"/*.msi 2>/dev/null | head -3 || echo "   ⚠️ $MSI_DIR 里没有 .msi"
+
+  # ── ③ 签名成对断言 ───────────────────────────────────────────────
+  # 上面虽然删了旧 sig，但这道断言仍然必要：它拦的是「构建成功了却没产 sig」
+  # （比如哪天 tauri 把 createUpdaterArtifacts 的语义改了，或 bundler 认异常）。
+  # 判据三条，缺一不可：存在、签的是这个版本、解的包是同一个文件名。
+  _ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+  _bad=0
+  _n=0
+  for _m in "$MSI_DIR"/*"$_ver"*.msi; do
+    [ -e "$_m" ] || continue
+    _n=$((_n+1))
+    if [ ! -f "$_m.sig" ]; then
+      echo "   ❌ $(basename "$_m") 没有 .sig —— 这个包发出去没人能自动更新" >&2
+      _bad=1; continue
+    fi
+    # .sig 是 base64，解出来的 trusted comment 里嵌了签名时的版本号
+    _comment="$(tr -d '\r\n' < "$_m.sig" | base64 -d 2>/dev/null | sed -n 's/^trusted comment: //p')"
+    case "$_comment" in
+      *"version:$_ver"*) ;;
+      *) echo "   ❌ $(basename "$_m").sig 版本号不是 $_ver —— 陈旧签名" >&2
+         echo "      trusted comment: $_comment" >&2
+         _bad=1; continue ;;
+    esac
+    printf '   ✔ %s + .sig（%s）\n' "$(basename "$_m")" "$_comment"
+  done
+  # ⚠️ 零命中必须算红。for 循环体一次都没进去时 _bad 仍是 0 ——
+  #    “一个包都没检查到”和“所有包都检查通过”长得一模一样，这就是空转的闸门。
+  if [ "$_n" -eq 0 ]; then
+    echo "   ❌ 一个版本 $_ver 的 .msi 都没检查到 —— 断言空转，不能当通过" >&2
+    _bad=1
+  fi
+  [ "$_bad" = 0 ] || { echo "❌ 签名不成对 —— 拒绝把一个更新不了的包算作构建成功" >&2; exit 1; }
 else
   echo "   ⚠️ 没找到 $MSI_DIR —— 检查构建日志"
 fi
