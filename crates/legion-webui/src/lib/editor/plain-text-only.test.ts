@@ -26,7 +26,7 @@
  * 只测一头的话，下一次改动很容易把另一头搞坏。
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { plainTextOnlyTransform } from "./plain-text-only";
 
 /** 认最小可用的 remark 形状，避免为一个测试引入 @types/mdast */
@@ -78,6 +78,24 @@ function textOf(nodes: AnyNode[]): string {
   walk(nodes);
   return out.join("");
 }
+
+/**
+ * 预热 remark 链（#1300）。
+ *
+ * `run()` 是全仓库唯一在**用例体内**动态 import 的测试工具（`await import("remark")`
+ * + `remark-gfm`，拖进 micromark 整条链）。首次调用要冷加载它，这份开销原先被算进
+ * **第一个用例**的 5s 预算里 —— CI 上冷加载慢，2026-11-30 那次 5090ms 顶穿了 5000ms
+ * 默认超时（同一棵树 PR 绿 / main 红，rerun 又绿）。
+ *
+ * 把加载挪到 `beforeAll`：它走 `hookTimeout`（默认 10s），不进任何用例的 `testTimeout`。
+ *
+ * ⚠️ **不加 `testTimeout` 兜底**（那是抬阈值治症状）：这条链将来真的变慢，应该让
+ * 预热的这一步先红，而不是让首个用例在 15s 里默默变慢。
+ */
+beforeAll(async () => {
+  await import("remark");
+  await import("remark-gfm");
+});
 
 describe("link 必须保住（issue #557）", () => {
   it("⭐ md 链接节点原样留下，url 一个字节不丢", async () => {
