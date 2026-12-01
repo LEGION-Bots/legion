@@ -46,9 +46,43 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 7bee569（2026-11-26），按时间顺序：
+# 当前 rev = 3c7831f（2026-12-01），按时间顺序：
 #
-#   ✅ d2cc445 → 7bee569（2026-11-26）—— **本次**（行为变化：spill 预览加头部：`+293/-22`）
+#   ✅ 7bee569 → 3c7831f（2026-12-01）—— **本次**（行为变化：SELF 提炼节拍 5→20：`+123/-26`）
+#
+#     · 3c7831f（ides-core #91 / PR #91，shi 修的）
+#       ⭐⭐ **SELF 提炼节拍改回 20 / 20** —— 一个数干两件事，别拆
+#
+#       病：`self_interval = 5` / `self_recent = 30`。5 抄的是 ides-core 里一个
+#           **死常量**（`hermes-gnm::DEFAULT_SELF_REFINE_INTERVAL = 5`，全仓零引用）；
+#           老系统 2026-07-27 把默认值改成 20 时没连它一起删，shi 2026-10-23 重写时
+#           只认了常量名、没验运行时生效值。30 更是没出处。
+#           ⇒ **对齐了名字，没对齐生效值。**
+#
+#       为什么必须两个数一起动（老代码 `hermes-gnm/src/lib.rs:318` 那行是钥匙）：
+#         `let recent_count = interval;` —— 一个数同时是
+#           ① 触发节拍 `turn % interval == 0`（:298）
+#           ② 提炼读取窗口 `recent_rem(interval)`（:318）
+#           ③ 注入窗口 `rem_inject_count`（gateway config.rs:217）
+#         两次提炼之间恰好攒够一个注入窗口的增量 REM，SELF 读的也恰好是那一窗口 ——
+#         不重不漏。拆开后：读 30 条、只隔 5 条新增 ⇒ **25 条是上次读过的，重复率 83%**。
+#
+#       代价（11734 条 REM 推算）：5/30 ⇒ ≈2346 次提炼、≈7700 万字；20/20 ⇒ ≈587 次、≈1290 万字。
+#         **6 倍**。且重写 self.md 的频次降 4 倍 —— 老仓 #951「self.md 膨胀到 38KB」那条路踩得少 4 倍。
+#
+#       ⚠️ 这次写入的是 `ides-gnm::DEFAULT_SELF_CADENCE`，legion 侧**不该**覆盖：
+#          全仓 grep `self_interval|self_recent|LoopConfig` 零命中 ⇒ 走 `LoopConfig::default()`，
+#          bump 即生效。若哪天 legion 要覆盖，两个字段必须一起改（测试会红：
+#          `self_cadence_matches_inject_window`，在 ides-core，钉住提炼间隔 == 读取窗口 == 注入窗口）。
+#
+#       ⚠️ **名实不符（遗留，未修）**：`RECENT_REM_N = 20` 但 8K 字符预算实际只装得下约 7 条。
+#          老系统 `build_rem_block` 只按 count 取、**没有字符预算**，名义 20 就是实际 20。
+#          ⇒ 这里的「20 对齐注入窗口」对齐的是**产生量**，不是**露出量**。刻意如此：
+#            8K 卡的是显示，不该反向绑定代谢节拍（REM 是流水，SELF 是河床）。
+#
+#       ⚠️ **生产效果要重启壳才生效** —— 同 7bee569 那条。
+#
+#   ✅ d2cc445 → 7bee569（2026-11-26）（行为变化：spill 预览加头部：`+293/-22`）
 #
 #     · 7bee569（ides-core #90 / PR #90；t2 提，shi review 时补一刀 ac324cd）
 #       ⭐⭐ **spill 预览从「只取尾巴」改成「头 + 尾」**
@@ -523,11 +557,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "7bee569ed8dd8b9f117337260f837a335f56b99b" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "3c7831fde4ff334820d7d4bfe9a4d08cfc1f0265" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "7bee569ed8dd8b9f117337260f837a335f56b99b" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "3c7831fde4ff334820d7d4bfe9a4d08cfc1f0265" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
