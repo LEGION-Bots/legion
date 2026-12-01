@@ -51,7 +51,7 @@ if [ "$ARG_DOCKER" -eq 1 ]; then
   DOCKER_BIN="${DOCKER:-docker}"
   command -v "$DOCKER_BIN" >/dev/null 2>&1 || broken "docker 不在（可用 \$DOCKER 指定）"
   IMG="${IMG:-ubuntu:22.04}"
-  echo "=== 起容器 $IMG（宿主机 $(uname -srm)）==="
+  echo "=== 起容器 ${IMG}（宿主机 $(uname -srm)）==="
   echo "    deb  = $DEB_ABS"
   echo "    脚本 = $SELF_ABS"
   # /dev/fuse 不需要；xvfb 走软件渲染。--rm 保证不残留。
@@ -65,7 +65,7 @@ if [ "$ARG_DOCKER" -eq 1 ]; then
   echo "container_exit=$RC"
   case "$RC" in
     0|1|2) exit "$RC" ;;
-    *)     echo "VERDICT=HARNESS_BROKEN tag=${TAG:-docker} reason=容器自己挂了（exit=$RC）"; exit 2 ;;
+    *)     echo "VERDICT=HARNESS_BROKEN tag=${TAG:-docker} reason=容器自己挂了（exit=${RC}）"; exit 2 ;;
   esac
 fi
 
@@ -122,12 +122,12 @@ echo "=== 4. apt-get update + install -f ==="
 export DEBIAN_FRONTEND=noninteractive
 UPD_OUT="$(apt-get update -qq 2>&1)"
 UPD_RC=$?
-[ "$UPD_RC" -eq 0 ] || { echo "$UPD_OUT" | tail -10; broken "apt-get update 失败（rc=$UPD_RC）—— 没网/源坏了，多半是探针问题"; }
+[ "$UPD_RC" -eq 0 ] || { echo "$UPD_OUT" | tail -10; broken "apt-get update 失败（rc=${UPD_RC}）—— 没网/源坏了，多半是探针问题"; }
 FIX_OUT="$(apt-get install -f -y 2>&1)"
 FIX_RC=$?
 echo "$FIX_OUT" | tail -25
 echo "apt_fix_rc=$FIX_RC"
-[ "$FIX_RC" -eq 0 ] || fail "apt-get install -f 失败（依赖解不开，rc=$FIX_RC）"
+[ "$FIX_RC" -eq 0 ] || fail "apt-get install -f 失败（依赖解不开，rc=${FIX_RC}）"
 
 # ── 5. 装上了吗 ────────────────────────────────────────────────────────
 echo
@@ -150,7 +150,7 @@ if printf '%s' "$LDD_OUT" | grep -q 'not found'; then
 fi
 # ⚠️ ldd 对静态/坏二进制会非 0 并说「not a dynamic executable」——
 #    那是探针崩，不是「库齐了」。这两件事必须分开。
-[ "$LDD_RC" -eq 0 ] || { printf '%s\n' "$LDD_OUT" | head -10; broken "ldd 自己失败（rc=$LDD_RC），不能拿它当「库齐」"; }
+[ "$LDD_RC" -eq 0 ] || { printf '%s\n' "$LDD_OUT" | head -10; broken "ldd 自己失败（rc=${LDD_RC}），不能拿它当「库齐」"; }
 LDD_N=$(printf '%s\n' "$LDD_OUT" | grep -c '=>')
 echo "ldd_ok（$LDD_N 个依赖全部解析）"
 
@@ -173,7 +173,7 @@ echo "max_glibc_needed=$MAX_GLIBC target=$TARGET_GLIBC"
 # ver_le A B  =>  A <= B
 ver_le() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
 ver_le "$MAX_GLIBC" "$TARGET_GLIBC" \
-  || fail "二进制要 GLIBC $MAX_GLIBC，超过目标 $TARGET_GLIBC —— 这个构建机出的包，$(echo "$PRETTY_NAME") 装得上但老发行版装不上"
+  || fail "二进制要 GLIBC ${MAX_GLIBC}，超过目标 $TARGET_GLIBC —— 这个构建机出的包，$(echo "$PRETTY_NAME") 装得上但老发行版装不上"
 echo "glibc_ok=yes"
 
 # ── 8. xvfb 里真启动 ──────────────────────────────────────────────────
@@ -186,7 +186,7 @@ command -v Xvfb     >/dev/null 2>&1 || broken "Xvfb 装不上"
 rm -f "$LOG"
 timeout 25 xvfb-run -a "$BIN" >"$LOG" 2>&1
 RUN_RC=$?
-echo "app_exit=$RUN_RC（124 = 活着被 timeout 杀，这是**好**结果）"
+echo "app_exit=${RUN_RC}（124 = 活着被 timeout 杀，这是**好**结果）"
 echo "--- 运行日志（头 40 行）---"
 head -40 "$LOG" 2>/dev/null || echo "(无日志)"
 echo "--- 完 ---"
@@ -202,7 +202,7 @@ if grep -qEi "$LOAD_ERR" "$LOG" 2>/dev/null; then
   fail "启动期出错（见上）"
 fi
 if [ "$RUN_RC" -eq 134 ] || [ "$RUN_RC" -eq 139 ]; then
-  fail "进程崩了（exit=$RUN_RC：SIGABRT/SIGSEGV）"
+  fail "进程崩了（exit=${RUN_RC}：SIGABRT/SIGSEGV）"
 fi
 
 # 判据 B：它到底起来没起来。
@@ -213,7 +213,7 @@ if grep -qE '已就绪|http://127\.0\.0\.1|server.*started' "$LOG" 2>/dev/null; 
 elif [ "$RUN_RC" -eq 124 ]; then
   echo "⚠️  没抓到启动日志，但进程活到超时 —— 判 PASS 但标记弱证据"
 else
-  fail "进程提前退出（exit=$RUN_RC）且没有启动证据"
+  fail "进程提前退出（exit=${RUN_RC}）且没有启动证据"
 fi
 
 pass

@@ -62,7 +62,7 @@ for arg in "$@"; do
     --debug)         MODE="debug" ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
     -h|--help)       sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \?//'; exit 0 ;;
-    *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
+    *) echo "❌ 未知参数：${arg}（试试 --help）" >&2; exit 1 ;;
   esac
 done
 
@@ -71,7 +71,7 @@ done
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
 case "$HOST_TRIPLE" in
   *-linux-*) ;;
-  *) echo "❌ 这个脚本只能在 Linux 上跑（当前 host = $HOST_TRIPLE）" >&2
+  *) echo "❌ 这个脚本只能在 Linux 上跑（当前 host = ${HOST_TRIPLE}）" >&2
      echo "   Windows 用 ./scripts/build-windows.sh，macOS 用 ./scripts/build-macos.sh" >&2
      exit 1 ;;
 esac
@@ -133,7 +133,7 @@ DGC_BASE_URL="${DGC_BASE_URL:-}"
 if [ -z "$DGC_BASE_URL" ] && [ "$MODE" = "debug" ]; then
   if [ -f "$REPO_ROOT/.env" ]; then
     DGC_BASE_URL="$(grep -E '^DGC_BASE_URL=' "$REPO_ROOT/.env" | head -1 | cut -d= -f2- | tr -d "\"'\\r")"
-    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（$DGC_BASE_URL）"
+    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（${DGC_BASE_URL}）"
   fi
 fi
 if [ -z "$DGC_BASE_URL" ]; then
@@ -152,7 +152,7 @@ fi
 # ⇒ 带 /v1 会拼出 /v1/v1/auth/login
 case "$DGC_BASE_URL" in
   */v1|*/v1/)
-    echo "❌ DGC_BASE_URL 不能带 /v1（当前：$DGC_BASE_URL）" >&2
+    echo "❌ DGC_BASE_URL 不能带 /v1（当前：${DGC_BASE_URL}）" >&2
     echo "   代码只 trim 尾斜杠，会拼出 /v1/v1/auth/login" >&2
     exit 1 ;;
 esac
@@ -235,7 +235,7 @@ ARGS=(build --bundles deb --config '{"build":{"beforeBuildCommand":""}}')
 ARGS+=(--features byok)
 
 echo
-echo "🔨 开始构建（mode=$MODE）…"
+echo "🔨 开始构建（mode=${MODE}）…"
 echo "   release 首次会很久（lto=thin / codegen-units=1）；调试请加 --debug"
 ( cd crates/legion-webui && TAURI "${ARGS[@]}" )
 
@@ -318,7 +318,7 @@ if [ -n "$DGC_BASE_URL" ]; then
   else
     # 分叉：是「地址漂了」还是「压根没编」—— 两种都得红，但成因不同、修法不同
     if grep -qa -- "$BASE_HOST" "$BIN_PATH" 2>/dev/null; then
-      echo "❌ 二进制里搜不到 $DGC_BASE_URL，但能搜到裸域 $BASE_HOST" >&2
+      echo "❌ 二进制里搜不到 ${DGC_BASE_URL}，但能搜到裸域 $BASE_HOST" >&2
       echo "   ⇒ 编进去的是**别的地址**（旧值 / 不同 scheme），不是这次要的值" >&2
     else
       echo "❌ 二进制里搜不到 $DGC_BASE_URL —— 多半没编进去" >&2
@@ -327,7 +327,7 @@ if [ -n "$DGC_BASE_URL" ]; then
     exit 1
   fi
 else
-  echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制内容比对（二进制在 $BIN_PATH）"
+  echo "ℹ️  没设 DGC_BASE_URL（debug 包），跳过二进制内容比对（二进制在 ${BIN_PATH}）"
 fi
 
 # ── 自证 2：deb 结构（不是「文件在」就算完）───────────────────────
@@ -419,7 +419,7 @@ PY
         exit 1
       fi
     else
-      echo "ℹ️  deb 内有 $INNER（debug 包不比对内容）"
+      echo "ℹ️  deb 内有 ${INNER}（debug 包不比对内容）"
     fi
   else
     echo "❌ dpkg-deb -x 没拿到 $INNER" >&2

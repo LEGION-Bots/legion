@@ -87,7 +87,7 @@ usage() {
 用法:
   scripts/check-pr-refs.sh --self-test                          正负样本自证
   scripts/check-pr-refs.sh --title-file <T> --body-file <B>      核一对标题+正文
-  scripts/check-pr-refs.sh                                      核 $PR_TITLE / $PR_BODY（CI 用）
+  scripts/check-pr-refs.sh                                      核 $PR_TITLE / ${PR_BODY}（CI 用）
 
 退出码: 0 = 通过/跳过   1 = 标题里的号正文没表态   2 = 拿不到 PR（闸门没看到东西）
 USAGE
@@ -223,10 +223,10 @@ if [ "$MODE" = self-test ]; then
         set -e
 
         if [ "$rc" = "$expect" ]; then
-            echo "  ✅ $name（rc=$rc，期望 $expect）"
+            echo "  ✅ ${name}（rc=${rc}，期望 ${expect}）"
             pass=$((pass + 1))
         else
-            echo "  ❌ $name —— rc=$rc，期望 $expect"
+            echo "  ❌ $name —— rc=${rc}，期望 $expect"
             printf '%s\n' "$out" | sed 's/^/       /'
             fail=$((fail + 1))
         fi
@@ -287,10 +287,10 @@ Refs #1'
         rc=$?
         set -e
         if [ "$rc" = "$expect" ]; then
-            echo "  ✅ $name（rc=$rc，期望 $expect）"
+            echo "  ✅ ${name}（rc=${rc}，期望 ${expect}）"
             pass=$((pass + 1))
         else
-            echo "  ❌ $name —— rc=$rc，期望 $expect"
+            echo "  ❌ $name —— rc=${rc}，期望 $expect"
             printf '%s\n' "$out" | sed 's/^/       /'
             fail=$((fail + 1))
         fi
@@ -316,7 +316,7 @@ Refs #1'
         echo "  ✅ 缺 --body-file 时报 ERR（rc=2）"
         pass=$((pass + 1))
     else
-        echo "  ❌ 缺 --body-file 时 rc=$rc，期望 2 —— 参数缺失会被当成通过"
+        echo "  ❌ 缺 --body-file 时 rc=${rc}，期望 2 —— 参数缺失会被当成通过"
         fail=$((fail + 1))
     fi
 

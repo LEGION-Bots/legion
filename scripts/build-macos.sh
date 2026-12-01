@@ -59,7 +59,7 @@ for arg in "$@"; do
     --debug)         MODE="debug" ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
     -h|--help)       sed -n '2,24p' "$0" | sed 's/^# \?//'; exit 0 ;;
-    *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
+    *) echo "❌ 未知参数：${arg}（试试 --help）" >&2; exit 1 ;;
   esac
 done
 
@@ -67,7 +67,7 @@ done
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
 case "$HOST_TRIPLE" in
   *-apple-darwin) ;;
-  *) echo "❌ 这个脚本只能在 macOS 上跑（当前 host = $HOST_TRIPLE）" >&2
+  *) echo "❌ 这个脚本只能在 macOS 上跑（当前 host = ${HOST_TRIPLE}）" >&2
      echo "   Windows 用 ./scripts/build-windows.sh" >&2
      exit 1 ;;
 esac
@@ -105,7 +105,7 @@ DGC_BASE_URL="${DGC_BASE_URL:-}"
 if [ -z "$DGC_BASE_URL" ] && [ "$MODE" = "debug" ]; then
   if [ -f "$REPO_ROOT/.env" ]; then
     DGC_BASE_URL="$(grep -E '^DGC_BASE_URL=' "$REPO_ROOT/.env" | head -1 | cut -d= -f2- | tr -d "\"'\r")"
-    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（$DGC_BASE_URL）"
+    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（${DGC_BASE_URL}）"
   fi
 fi
 if [ -z "$DGC_BASE_URL" ]; then
@@ -132,7 +132,7 @@ fi
 # `normalize_base_url` 只 trim 尾斜杠，**不处理 /v1** ⇒ 带 /v1 会拼出 /v1/v1/auth/login
 case "$DGC_BASE_URL" in
   */v1|*/v1/)
-    echo "❌ DGC_BASE_URL 不能带 /v1（当前：$DGC_BASE_URL）" >&2
+    echo "❌ DGC_BASE_URL 不能带 /v1（当前：${DGC_BASE_URL}）" >&2
     exit 1 ;;
 esac
 export DGC_BASE_URL
