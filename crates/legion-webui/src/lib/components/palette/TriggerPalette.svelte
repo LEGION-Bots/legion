@@ -9,9 +9,11 @@
 	 */
 	import BookOpen from "@lucide/svelte/icons/book-open";
 	import Download from "@lucide/svelte/icons/download";
+import Pin from "@lucide/svelte/icons/pin";
 	import Sparkles from "@lucide/svelte/icons/sparkles";
 	import Terminal from "@lucide/svelte/icons/terminal";
 	import { Command, CommandEmpty, CommandItem, CommandList } from "$lib/components/ui/command/index.js";
+import { Kbd } from "$lib/components/ui/kbd/index.js";
 	import { t } from "$lib/i18n/index.svelte";
 	import type { PaletteIntent } from "$lib/palette/keys.js";
 	import { mapKey } from "$lib/palette/keys.js";
@@ -134,6 +136,14 @@
 
 	/** 越界保护：条目变少时（比如从 3 条过滤到 1 条）不能让 activeIndex 指到空气。 */
 	const activeRow = $derived(shown.length ? shown[Math.min(activeIndex, shown.length - 1)] : null);
+
+	/**
+	 * 选中的是不是「按 Tab 真能钉住」的条目。
+	 *
+	 * 行尾键帽和底部提示**共用这一个判据** —— 两处各写一遍迟早漂。
+	 * 已钉的也算「不能钉」：再按 Tab 什么都不会变，写「Tab 钉住」是骗人。
+	 */
+	const canPin = $derived(activeRow?.entry.kind === "skill" && !isPinned?.(activeRow.entry));
 
 	/**
 	 * 宿主转发按键的**唯一入口**。返回 `true` = 已消费，宿主必须 `preventDefault`。
@@ -275,24 +285,45 @@
 							{#if detail}
 								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
 							{/if}
-								{#if isPinned?.(row.entry)}
-									<!--
-										「已钉」小标（2026-11-30）。
-										⚠️ `ml-auto` 推右 —— 不然它会跟 detail 字粘在一起，
-										   而 detail 本身是 truncate，粘上去后小标会被当作同一段截掉。
-									-->
-									<span
-										class="text-muted-foreground ml-auto shrink-0 rounded-sm border border-dashed px-1 py-0.5 text-[10px] leading-none"
-										data-slot="palette-pinned-badge">{m.pinnedBadge}</span
-									>
-								{/if}
+								<!--
+									行尾槽位（2026-12-01 煊定）—— **键帽和钉子共用这一个位置、互斥**。
+									· 已钉        → 钉子图标（状态）
+									· 未钉 + 选中 → `Tab` 键帽（操作提示）
+									· 未钉 + 未选 → 空着，但**照样占位**（w-9）：
+									                不然 detail 的截断位置会随选中来回跳。
+									⚠️ 只给 `kind === "skill"` 画键帽 —— 兜底模板按 Tab 是降级成下移，
+									   给它画键帽就是骗人。
+									⚠️ 钉子不管选中与否都画：「已钉」是状态，不是选中态的一部分。
+								-->
+								<span class="ml-auto flex w-9 shrink-0 justify-end" data-slot="palette-pin-slot">
+									{#if row.entry.kind === "skill" && isPinned?.(row.entry)}
+										<span class="text-muted-foreground" data-slot="palette-pinned-pin">
+											<Pin class="size-3.5 fill-current" role="img" aria-label={m.pinnedBadge} />
+										</span>
+									{:else if row.entry.kind === "skill" && i === activeIndex}
+										<Kbd>Tab</Kbd>
+									{/if}
+								</span>
 						</CommandItem>
 					{/each}
 				{/if}
 			</CommandList>
 
-			{#if hint}
-				<div class="text-muted-foreground border-t px-3 py-1 text-xs">{hint}</div>
+			<!--
+				底部提示条 —— 左边「选中这条会怎样」，右边「Tab 能顺手做什么」。
+				⚠️ 右边那句只在 `canPin` 时出现：非技能按 Tab 会被降级成下移，
+				   已钉的再按 Tab 什么都不会变 —— 这两种情况下写「Tab 钉住」都是骗人。
+			-->
+			{#if hint || canPin}
+				<div class="text-muted-foreground flex items-center gap-2 border-t px-3 py-1 text-xs">
+					{#if hint}<span class="truncate">{hint}</span>{/if}
+					{#if canPin}
+						<span class="ml-auto flex shrink-0 items-center gap-1">
+							<Kbd>Tab</Kbd>
+							<span>{m.hintPin}</span>
+						</span>
+					{/if}
+				</div>
 			{/if}
 		</Command>
 	</div>

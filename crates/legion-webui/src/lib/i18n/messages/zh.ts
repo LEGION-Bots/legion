@@ -2275,6 +2275,8 @@ export const zh = {
     hintTemplate: "插一句话到输入框，不替你发",
     hintSkill: "插入技能卡，不替你发",
     hintCommand: "选中即执行",
+    /** 底部提示条右侧那句 —— 跟 `<Kbd>Tab</Kbd>` 挨着，别写重复的「Tab」 */
+    hintPin: "钉住",
     /** 搜不到技能时的两条兜底 —— label 是界面文案，insert 是发给 agent 的话 */
     fallbackInstallLabel: (q: string) => `[装SKILL] 帮我找 ${q} 技能`,
     fallbackInstallInsert: (q: string) =>
