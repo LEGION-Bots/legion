@@ -99,7 +99,7 @@ echo "📚 系统库齐全（webkit2gtk-4.1 / gtk+-3.0 / librsvg-2.0）"
 # `ar` / `tar` 只在**打包阶段**用（tauri 的 deb bundler 自己拼 ar 归档，
 # **不走 dpkg-deb、也不需要 fakeroot**），编译阶段不需要 —— 所以缺了它们只会在
 # 最后一步炸，前面几十分钟全白跑。提前拦。
-# ⚠️ 实测（2026-11-30，legion-ci:1.99.0 = Debian 12）：`ar` / `tar` / `dpkg-deb`
+# ⚠️ 实测（2026-11-30 bookworm / 2026-12-01 jammy，两次都在）：`ar` / `tar` / `dpkg-deb`
 #    都有，`fakeroot` **没有**，但 deb 照样打成功 ⇒ fakeroot 不是必需项，别为它拦。
 MISSING_DEB_TOOLS=()
 for t in ar tar; do

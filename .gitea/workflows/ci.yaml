@@ -70,20 +70,22 @@
 # **代价**：每次 CI 都从 static.rust-lang.org 拉一遍工具链 —— 一个网络往返，
 # 一个失败点，而它明明可以烤进镜像。
 #
-# ⭐ **现在的对策**（2026-11-10）：legion 用自己的镜像 `legion-ci:1.99.0`
-# （`ci/Dockerfile`），把 1.99.0 + rustfmt/clippy 组件 + node 22 全烤进去，
-# 显式装那一步删掉了。
+# ⭐ **现在的对策**（2026-11-10）：legion 用自己的镜像 `legion-ci:1.99.0-jammy`
+# （`ci/Dockerfile`，底座 Ubuntu 22.04 / glibc 2.35），把 1.99.0 + rustfmt/clippy
+# 组件 + node 22 全烤进去，显式装那一步删掉了。
 #
 # ⚠️ **但「版本和组件必须逐字对齐」这条没变，而且更严格了** ——
 #    以前对不齐只是「多下载一次」，现在对不齐就是「镜像白做」。
-#    `Dockerfile` 里 `FROM rust:1.99.0-bookworm` 的 patch 版本必须等于
-#    `rust-toolchain.toml` 的 `channel`（实测：浮动的 `1.99-bookworm` 指向 1.99.1，
-#    差一个 patch 就会触发下载，且**不报错**）。
+#    `Dockerfile` 里装的 toolchain 版本必须等于 `rust-toolchain.toml` 的 `channel`
+#    （实测：浮动的 `1.99-bookworm` 指向 1.99.1，差一个 patch 就会触发下载，
+#    且**不报错**）。
 #    验证方法见 `ci/README.md` 的「构建完必须验证两件事」。
 #
-# ⚠️ fmt.yaml **不用**这个镜像 —— 它只跑 `rustfmt --check`，
-#    拉 2.8GB 镜像比装个 rustfmt 慢多了，保持宿主机 + dtolnay 更划算。
-#    但它的 `dtolnay/rust-toolchain@1.99.0` 版本号仍要跟着一起改。
+# ⚠️ **订正（2026-12-01）：下面这段「fmt.yaml 不用这个镜像」已经过时了。**
+#    实际 fmt.yaml 用的**就是同一个镜像**（看 `fmt.yaml` 的 `container:` 那一行）。
+#    它早先确实跑宿主机 + `dtolnay/rust-toolchain`，而那个外网依赖是该 job 最常红的
+#    地方；后来换成容器了，`dtolnay` 那一步已经删掉。
+#    ⇒ 改 rust 版本时**两个文件的镜像 tag 都要动**，别只改 ci.yaml。
 #
 # ## ⭐ 为什么加 concurrency（issue #110）
 #
@@ -155,7 +157,7 @@ jobs:
     # ⚠️ **标签带版本号，不用 `:latest`** —— `:latest` 是「谁最后推谁算」，
     #    两个仓库共用一个 `:latest` 时谁推谁覆盖（就是前面那个 1.97.1 的由来）。
     #    ⚠️ 升级 rust 时这里要跟着改，见 `ci/README.md`。
-    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0-jammy
     # 依赖树缓存见 `Swatinem/rust-cache` 那一步的注释（含**顺序**为什么这么做）。
     timeout-minutes: 40
     env:
@@ -265,7 +267,7 @@ jobs:
       #     - name: 装 rust 1.99.0
       #       uses: dtolnay/rust-toolchain@1.99.0
       #
-      # 为什么能删：`legion-ci:1.99.0` 把 1.99.0（含 rustfmt/clippy 组件）烤进镜像了。
+      # 为什么能删：`legion-ci:1.99.0-jammy` 把 1.99.0（含 rustfmt/clippy 组件）烤进镜像了。
       #
       # ⚠️⚠️ **不是「镜像里有 rust」就够了** —— 是 `rust-toolchain.toml` 里写的
       #    `channel` 和 `components` **跟镜像完全一致**，rustup 才不会去下载。
@@ -304,12 +306,44 @@ jobs:
       # `rust-cache` 默认 key 已经包含 `rustc -vV`（⇒ 工具链版本自动进 key，
       # 换 1.99.0 就换 key，不会吃旧缓存）+ `Cargo.lock` 的 hash。
       # 手写 key 反而容易漏掉其中一样 —— 除非有明确理由，别覆盖。
+      #
+      # ⚠️⭐ **唯一的例外：`prefix-key`。见下面 `with:` 里那段。**
       - name: 缓存 Rust 依赖树
         uses: Swatinem/rust-cache@v2
         with:
           # 缓存里带上 `target/` 的编译产物。默认 true，显式写出来是为了
           # 让人一眼看到「省的是编译时间」这件事。
           cache-targets: true
+
+          # ⭐⭐ **底座维度进 key**（2026-12-01 换底座时加）
+          #
+          # ## 为什么必须加（实测，不是防预性设计）
+          #
+          # rust-cache 的 key 靠 `rustc -vV` 算。而 **两个底座的 `rustc -vV`
+          # 逐字相同**（都是 1.99.0 / b940084d7 / x86_64-unknown-linux-gnu）——
+          # 换底座时编译器二进制本身就没变，变的是系统库：
+          #
+          # ```
+          # legion-ci:1.99.0         （Debian 12，glibc 2.36）
+          # legion-ci:1.99.0-jammy   （Ubuntu 22.04，glibc 2.35）
+          # ```
+          #
+          # ⇒ 不加前缀的话 key **一模一样**，于是换底座后第一次 CI 会 restore 到
+          #    **bookworm 编出来的 `target/`**。风险不在 `.rlib`（纯 Rust 产物），
+          #    而在 build script 的 `OUT_DIR` 产物：`wry` / `tao` 那些靠
+          #    pkg-config 探到的是 **bookworm 的库路径和版本**，跟实际链接时的
+          #    jammy 系统库对不上。
+          #
+          # ## 代价（说清楚）
+          #
+          # 加前缀 ⇒ 换底座后**第一次**全部重编（实测 `cargo test --workspace`
+          # 冷编约 7 分钟），之后恢复正常。这个钱必须付，换的是「结果可信」。
+          #
+          # ⚠️ 回滚时也受益：改回 `1.99.0`（bookworm）就自动回到旧 key，
+          #    老缓存直接复用。
+          #
+          # ⚠️ **再换底座时这个值要跟着改**，否则又吃到上一代的缓存。
+          prefix-key: jammy-2204
 
           # ⭐⭐ **只在 main 上保存缓存；PR 只读取**（2026-11-08 实测后加）。
           #

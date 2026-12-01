@@ -503,7 +503,7 @@ jobs:
 #    结构上不可能漂。闸门不需要新增比对项（它只比 windows 那一对）。
 #
 # ② **工具一个都不用装**（打 deb 不需要 patchelf / FUSE / squashfs-tools）。
-#    legion-ci:1.99.0 自带 ar / tar / dpkg-deb（实测 2026-11-30，e3），
+#    legion-ci:1.99.0-jammy 自带 ar / tar / dpkg-deb（bookworm 2026-11-30、jammy 2026-12-01 两次实测都在，e3），
 #    够 tauri 的 deb bundler 拼 ar 归档。job 里那步只做**断言**，不装东西。
 #    ⚠️ 当初准的「apt 现装 patchelf + file + squashfs-tools」（方案 A，实测 49 秒）
 #    是给 AppImage 用的；改 deb 之后这三样全用不上了 ⇒ 少一个网络依赖点。
@@ -522,12 +522,13 @@ jobs:
     if: ${{ gitea.event_name != 'workflow_dispatch' || gitea.event.inputs.target == '' || gitea.event.inputs.target == 'all' || gitea.event.inputs.target == 'linux' }}
     runs-on: ubuntu-latest
     # tauri 在 linux 上编译要 webkit2gtk / gtk-3 / librsvg，这三个在
-    # legion-ci:1.99.0 里已预装。打 deb 不跑 linuxdeploy，**不需要 patchelf / FUSE**。
-    # ⚠️ **必须写 registry 全名**：短名 `legion-ci:1.99.0` 在 e3 上实测
+    # legion-ci:1.99.0-jammy 里已预装。打 deb 不跑 linuxdeploy，**不需要 patchelf / FUSE**
+    # （镜像里装 patchelf / file / libfuse2 是给 AppImage 预备的，deb 用不到）。
+    # ⚠️ **必须写 registry 全名**：短名 `legion-ci:1.99.0-jammy` 在 e3 上实测
     #    `pull access denied` —— 本地没有这个名字的镜像，只有
-    #    `tachikoma-homebase.../legion-ci:1.99.0` 这一个。ci.yaml 里也是全名。
+    #    `tachikoma-homebase.../legion-ci:1.99.0-jammy` 这一个。ci.yaml 里也是全名。
     # ⚠️ 标签带版本号，不用 :latest（理由见 ci/Dockerfile 末尾）。
-    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0-jammy
     # release 冷编 + 前端 npm ci。比 windows 那条慢在「前端每次重装」，
     # 但 e3 实测 release 编 10~20 分钟量级，90 分钟够。
     timeout-minutes: 90
@@ -590,8 +591,9 @@ jobs:
       # 打 deb 不跑 linuxdeploy ⇒ 不需要 patchelf、不需要 libfuse2、
       # 不需要 squashfs-tools。tauri 的 deb bundler 只用 `ar` + `tar` 自己拼
       # 归档（不走 dpkg-deb，也不需要 fakeroot）。
-      # 2026-11-30 实测 legion-ci:1.99.0（Debian 12）：ar / tar / dpkg-deb 都有，
-      # fakeroot 没有，deb 照样 14.85 MiB 打成功。
+      # 2026-11-30 实测 legion-ci:1.99.0（Debian 12）、2026-12-01 实测 1.99.0-jammy
+      # （Ubuntu 22.04）：ar / tar / dpkg-deb 都有，
+      # fakeroot 没有，deb 照样打成功（bookworm 14.85 MiB / jammy 17,291,888 字节）。
       # ⇒ 这一步只做**断言**，不装东西；缺工具由 scripts/build-linux.sh 先拦。
       - name: 断言 deb 打包工具在
         run: |
@@ -1169,10 +1171,14 @@ jobs:
 #    只补公证都用 `--skip-build`），CI 调的是同一条脚本，不存在两份逻辑。
 #    Linux 侧 2026-11-30 接上。deb 先在 e3 上端到端打出来（**14.85 MiB**、
 #    DGC_BASE_URL 焊入、主二进制 GLIBC 底线 2.34 ⇒ Ubuntu 22.04 够用）。
-#    ⚠️ 早先试过 AppImage（107 MB），**已弃用**：官方 excludelist 排掉
+#    ⚠️ 早先试过 AppImage（107 MB），**当时弃用**：官方 excludelist 排掉
 #    `libharfbuzz.so.0` 却带了 bookworm 的 pango ⇒ Ubuntu 22.04 上
-#    `symbol lookup error` 启动即崩（#1273 实测钉死）。deb 走系统配套的
-#    webkit/pango/harfbuzz，没这个错配，而且包小 7 倍。
+#    `symbol lookup error` 启动即崩（#1273 实测钉死）。
+#    ⭐ **2026-12-01 订正：那个错配的根因已随 CI 底座换成 Ubuntu 22.04 而消失** ——
+#    bookworm 的 pango 1.50.12 要 harfbuzz >= 5.1（目标系统只有 2.7.4），
+#    jammy 的 pango 1.50.6 只要 >= 2.6。也就是说 AppImage 现在**结构性可行了**。
+#    但 deb 仍是主路：包小 7 倍、走系统配套的 webkit/pango/harfbuzz。
+#    要不要加回 AppImage 是**另一个决定**，不在换底座这件事里。
 #    ⚠️ deb 的代价：只覆盖 Debian/Ubuntu 系（要 Fedora 得另出 rpm）。
 #    ⚠️ **但那是手动 `docker run` 挂 /data/er-linux/legion 跑的**，CI 里
 #    `/workspace` 是 act_runner 分配的卷（路径不同）—— 脚本用 $REPO_ROOT

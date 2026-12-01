@@ -108,7 +108,7 @@ jobs:
     # ⭐ 整个 job 跑在烤好 Rust 1.99.0 + rustfmt 的镜像里（issue #906）。
     # 此前这里没有 container，每轮都要 `dtolnay/rust-toolchain` 去
     # static.rust-lang.org 装一遍 —— 那是本 job 唯一的外网依赖，也是它最常红的地方。
-    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0-jammy
     timeout-minutes: 10
     env:
       # ⭐ 测试进程的数据根（issue #514）—— 统一口径，理由见 `ci.yaml`。
