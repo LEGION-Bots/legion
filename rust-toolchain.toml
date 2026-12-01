@@ -40,11 +40,19 @@
 #
 #       rustup show active-toolchain
 #
-#   ⚠️ CI 里不受影响 —— `dtolnay/rust-toolchain@1.99.0` 自己装 toolchain，不走这条。
+#   ⚠️ **CI 里走这条**（2026-12-01 订正）：镜像 `legion-ci:1.99.0-jammy` 的
+#      rustc/cargo 就是 `/usr/local/cargo/bin` 下的 rustup shim，所以本文件在
+#      CI 容器里**是生效的**。早先 CI 用 `dtolnay/rust-toolchain@1.99.0` 自己
+#      装 toolchain，那时才不走这条；那一步已经从 workflow 删掉了。
+#
+#   ⇒ 换底座 / 重建镜像时，「镜像里的 rustc 必须是 rustup shim」是一条硬前提。
+#      验法：`docker run --rm legion-ci:<tag> which rustc` → 必须在 cargo/bin 下；
+#      再挂真仓库跑 `rustup show active-toolchain` → 要看到 overridden by 本文件。
 #
 # ⚠️ 升级步骤（必须一起做，别只改一头）
 #
-#   1. 改这里 + `.gitea/workflows/fmt.yaml` 的 `dtolnay/rust-toolchain@X`
+#   1. 改这里 + `.gitea/workflows/` 里**三个** `container:` 行的镜像 tag
+#      （`ci.yaml` / `fmt.yaml` / `release.yaml`，都是 `legion-ci:<X>-jammy`）
 #   2. 本地 `cargo fmt --all` 看有没有新差异
 #   3. 有差异就单独一笔格式化提交（别混功能改动）
 #   4. 顺手更新这份注释里的版本号
