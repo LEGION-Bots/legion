@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use legion_core::domain::mcp::{McpServerStatus, McpTransport};
 use legion_core::domain::scope::Scope;
+use legion_core::logging::{LogLevel, LogRecord, LogSource, LogWriter};
 use legion_core::mcp::install::CapabilityOutcome;
 use legion_core::mcp::oauth::connect::{AuthCoordinator, AuthState};
 use legion_core::{
@@ -1968,7 +1969,43 @@ impl TodoDb {
     }
 }
 
-fn init_db() -> Result<Db, String> {
+/// 启动路径的维护动作 —— **双写**：`stderr`（dev 终端顺手）+ JSONL（release 唯一能看见的地方）。
+///
+/// # ⚠️ 级别只能是 `Warn` / `Error` —— 写 `Info` 在 release 包里等于没写
+///
+/// [`LogLevel::default_for_build`] 在 release 是 **`Warn`**，而 [`LogWriter::write`]
+/// 第一句就是 `if !self.enabled(level) { return Ok(()) }`。真机实证
+/// （`~/.legion/logs/`，2026-12-01 数）：
+///
+/// | 日志文件 | 行数 | `session_start` | `level=info` |
+/// |---|---:|---:|---:|
+/// | 11-24 / 11-25 / 11-26 / 11-27 / 11-28 / 12-01（release 包） | 207 / 218 / 1597 / 2003 / 1118 / 2 | **0** | **0** |
+/// | 11-29（`cargo tauri dev`，`debug_assertions`） | 1393 | 2 | 182 |
+///
+/// ⇒ 那几天程序明明跑过（几百上千行 warn），`session_start` 却一条都没有。
+/// **所以「换成 `logging` 就完事了」是假的**：写成 `Info`，修完照样搜不到（#1095）。
+///
+/// 附带后果（同族，另单）：release 包的崩溃哨兵也读不到 `session_start`，
+/// `find_crashed_sessions` 只能捡到 dev 会话的遗留。
+fn say_startup(
+    log: &LogWriter,
+    session: &str,
+    level: LogLevel,
+    msg: String,
+    fields: Option<serde_json::Value>,
+) {
+    eprintln!("{msg}");
+    let mut rec = LogRecord::new(LogSource::Rust, level, msg).with_session(session.to_string());
+    if let Some(f) = fields {
+        rec = rec.with_fields(f);
+    }
+    if let Err(e) = log.write(rec) {
+        // 日志本身坏了，只剩 stderr 这条路（release 下也没有 —— 但不能静默吞）
+        eprintln!("[legion] 维护日志写盘失败：{e}");
+    }
+}
+
+fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
     let roots = legion_core::Roots::detect();
     roots
         .ensure_dirs()
@@ -2009,18 +2046,44 @@ fn init_db() -> Result<Db, String> {
     // ⚠️ 失败**不拦启动**：清理是维护动作，不是启动的前置条件。
     //    （反例：盘满了、库锁住了 —— 那些情况下把人拦在启动外面更糟。）
     //
-    // ⚠️ 删了东西就要**说出来**（eprintln）：这是用户数据，不能静默。
+    // ⚠️ 删了东西就要**说出来**（stderr + JSONL 双写，见 `say_startup`）：这是用户数据，不能静默。
     //    什么都没删时保持安静（跟 `logging` 的 `Ok(0) => {}` 同口径）。
     match legion_core::chat_log::prune_tool_history_on_startup(&db) {
-        Ok(None) => eprintln!(
-            "[legion] 工具历史 TTL 关闭（LEGION_TOOL_KEEP_DAYS 设成了关闭值）"
+        Ok(None) => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 工具历史 TTL 关闭（{}={:?} —— 0/负数/解析不了都算「关」）",
+                legion_core::chat_log::TOOL_TTL_ENV,
+                std::env::var(legion_core::chat_log::TOOL_TTL_ENV).ok()
+            ),
+            None,
         ),
         Ok(Some((_, st))) if st.is_empty() => {}
-        Ok(Some((days, st))) => eprintln!(
-            "[legion] 工具历史 TTL {days} 天：删流水 {} 条 / 参数立碑 {} 条 / 结果立碑 {} 条（cutoff {}）",
-            st.tool_calls_deleted, st.messages_marked, st.results_tombstoned, st.cutoff
+        Ok(Some((days, st))) => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 工具历史 TTL {days} 天：删流水 {} 条 / 参数立碑 {} 条 / 结果立碑 {} 条（cutoff {}）",
+                st.tool_calls_deleted, st.messages_marked, st.results_tombstoned, st.cutoff
+            ),
+            Some(serde_json::json!({
+                "days": days,
+                "toolCallsDeleted": st.tool_calls_deleted,
+                "messagesMarked": st.messages_marked,
+                "resultsTombstoned": st.results_tombstoned,
+                "cutoff": st.cutoff,
+            })),
         ),
-        Err(e) => eprintln!("[legion] 工具历史 TTL 清理失败（不影响启动）：{e}"),
+        Err(e) => say_startup(
+            log,
+            session,
+            LogLevel::Error,
+            format!("[legion] 工具历史 TTL 清理失败（不影响启动）：{e}"),
+            None,
+        ),
     }
 
     // ⭐ 历史图片压缩成无损 WebP（#1083）。
@@ -2039,27 +2102,54 @@ fn init_db() -> Result<Db, String> {
     // ⚠️ 失败**不拦启动**：同 TTL，压缩是维护动作，不是启动的前置条件。
     //    什么都没改时保持安静（`is_empty`）。
     match legion_core::chat_log::shrink_images_on_startup(&db) {
-        Ok(None) => eprintln!(
-            "[legion] 历史图片压缩关闭（{} 设成了关闭值）",
-            legion_core::chat_log::IMAGE_WEBP_ENV
+        Ok(None) => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 历史图片压缩关闭（{}={:?}）",
+                legion_core::chat_log::IMAGE_WEBP_ENV,
+                std::env::var(legion_core::chat_log::IMAGE_WEBP_ENV).ok()
+            ),
+            None,
         ),
         Ok(Some(st)) if st.is_empty() => {}
-        Ok(Some(st)) => eprintln!(
-            "[legion] 历史图片转无损 WebP：改 {} 条消息 / 转 {} 张 / 跳过 {} 张（转完变大）/ 失败 {} 张；base64 {} → {}（省 {}，{:.1}%）",
-            st.messages_touched,
-            st.images_converted,
-            st.images_skipped_bigger,
-            st.images_failed,
-            st.bytes_before,
-            st.bytes_after,
-            st.saved(),
-            if st.bytes_before == 0 {
-                0.0
-            } else {
-                st.saved() as f64 / st.bytes_before as f64 * 100.0
-            }
+        Ok(Some(st)) => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 历史图片转无损 WebP：改 {} 条消息 / 转 {} 张 / 跳过 {} 张（转完变大）/ 失败 {} 张；base64 {} → {}（省 {}，{:.1}%）",
+                st.messages_touched,
+                st.images_converted,
+                st.images_skipped_bigger,
+                st.images_failed,
+                st.bytes_before,
+                st.bytes_after,
+                st.saved(),
+                if st.bytes_before == 0 {
+                    0.0
+                } else {
+                    st.saved() as f64 / st.bytes_before as f64 * 100.0
+                }
+            ),
+            Some(serde_json::json!({
+                "messagesTouched": st.messages_touched,
+                "imagesConverted": st.images_converted,
+                "imagesSkippedBigger": st.images_skipped_bigger,
+                "imagesFailed": st.images_failed,
+                "bytesBefore": st.bytes_before,
+                "bytesAfter": st.bytes_after,
+                "saved": st.saved(),
+            })),
         ),
-        Err(e) => eprintln!("[legion] 历史图片压缩失败（不影响启动）：{e}"),
+        Err(e) => say_startup(
+            log,
+            session,
+            LogLevel::Error,
+            format!("[legion] 历史图片压缩失败（不影响启动）：{e}"),
+            None,
+        ),
     }
     // ⭐ 会话附件（贴图）的过期清理（#1097）。
     //
@@ -2073,16 +2163,36 @@ fn init_db() -> Result<Db, String> {
     //    保留期调大也回不来了。
     //
     // ⚠️ 失败**不拦启动**：同 TTL / WebP，清理是维护动作。
-    // ⚠️ 删了东西就要说出来（同 TTL 的口径；`eprintln` 目前的痛点见 #1095）。
+    // ⚠️ 删了东西就要说出来（同 TTL 的口径，双写见 `say_startup`；#1095 已修）。
     match legion_core::attachment_store::prune_attachments_on_startup(&roots.attachments()) {
-        None => eprintln!(
-            "[legion] 附件清理关闭（{} 设成了关闭值）",
-            legion_core::attachment_store::ATTACHMENT_TTL_ENV
+        None => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 附件清理关闭（{}={:?}）",
+                legion_core::attachment_store::ATTACHMENT_TTL_ENV,
+                std::env::var(legion_core::attachment_store::ATTACHMENT_TTL_ENV).ok()
+            ),
+            None,
         ),
         Some((_, st)) if st.is_empty() => {}
-        Some((days, st)) => eprintln!(
-            "[legion] 附件清理 {days} 天：删 {} 天目录 / {} 个文件 / {} 字节（cutoff {}，失败 {} 天）",
-            st.days_removed, st.files_removed, st.bytes_freed, st.cutoff, st.failures
+        Some((days, st)) => say_startup(
+            log,
+            session,
+            LogLevel::Warn,
+            format!(
+                "[legion] 附件清理 {days} 天：删 {} 天目录 / {} 个文件 / {} 字节（cutoff {}，失败 {} 天）",
+                st.days_removed, st.files_removed, st.bytes_freed, st.cutoff, st.failures
+            ),
+            Some(serde_json::json!({
+                "days": days,
+                "daysRemoved": st.days_removed,
+                "filesRemoved": st.files_removed,
+                "bytesFreed": st.bytes_freed,
+                "failedDays": st.failures,
+                "cutoff": st.cutoff,
+            })),
         ),
     }
 
@@ -2842,7 +2952,7 @@ fn main() {
     legion_core::spawn::ensure_path();
 
     // ⭐ 持久化层：一个实例，模块共用（v6 纪律①）
-    let db = match init_db() {
+    let db = match init_db(&log, &session) {
         Ok(db) => TodoDb::Ready(Arc::new(db)),
         Err(e) => {
             eprintln!("[legion] 持久化层起不来：{e}");
@@ -4800,4 +4910,66 @@ mod paths_exist_tests {
     // 在 Windows 和 Linux 上不同（EACCES vs ERROR_PATH_NOT_FOUND…），
     // 写死任一个都是平台相关假红。要验它只能靠真机上拿一个确实读不了的路径，
     // 而这轮没做 —— 不写成“验过了”。
+}
+
+/// #1095 的判据本体 —— **release 的级别下，维护日志必须真落盘**。
+#[cfg(test)]
+mod say_startup_tests {
+    use super::*;
+    use legion_core::logging::{LogConfig, LogLevel, LogWriter};
+
+    /// 复刻 release：`LogLevel::default_for_build()` 在 release 就是 `Warn`。
+    fn writer_at(dir: &std::path::Path, level: LogLevel) -> LogWriter {
+        let mut cfg = LogConfig::new(dir);
+        cfg.level = level;
+        LogWriter::new(cfg)
+    }
+
+    fn read_jsonl(dir: &std::path::Path) -> String {
+        let mut out = String::new();
+        for e in std::fs::read_dir(dir).expect("列日志目录") {
+            let p = e.expect("目录项").path();
+            if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                out.push_str(&std::fs::read_to_string(&p).expect("读日志"));
+            }
+        }
+        out
+    }
+
+    /// ⭐ 一正一负，**同一个 writer**：只证明「Warn 能写」不够 ——
+    /// 必须同时证明「Info 写不进去」。否则这个测试在 debug 构建里也能绿，
+    /// 而 release 包里照样 0 条（那正是 #1095 原来的形状）。
+    #[test]
+    fn maintenance_log_lands_at_release_level_but_not_at_info() {
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let log = writer_at(tmp.path(), LogLevel::Warn);
+
+        say_startup(
+            &log,
+            "s-1",
+            LogLevel::Warn,
+            "[legion] 历史图片转无损 WebP：转 380 张".to_string(),
+            Some(serde_json::json!({ "imagesConverted": 380 })),
+        );
+        say_startup(
+            &log,
+            "s-1",
+            LogLevel::Info,
+            "[legion] 这一条不该出现".to_string(),
+            None,
+        );
+
+        let body = read_jsonl(tmp.path());
+        assert!(body.contains("转 380 张"), "Warn 级维护日志没落盘：{body}");
+        assert!(
+            body.contains("\"imagesConverted\":380"),
+            "结构化字段丢了：{body}"
+        );
+        assert!(
+            !body.contains("这一条不该出现"),
+            "Info 级竟然落盘了 —— 说明这个 writer 的级别不是 Warn，判据失效：{body}"
+        );
+        // 会话 id 要跟着走（崩溃哨兵靠它把启动那一段串起来）
+        assert!(body.contains("s-1"), "session 没写进去：{body}");
+    }
 }
