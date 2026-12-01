@@ -35,6 +35,8 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "shortDescription": "Local-first desktop workspace for a team of AI agents",
+    "longDescription": "legion is a local-first desktop workspace where a team of AI agents\nworks on your real projects. They read and edit files, run commands,\nand message each other through a built-in mail center, and each keeps\nits own memory and its own skills.\n\nEverything runs on your machine, against your own files and your own\nmodel credentials.",
     "resources": {
       "../skills": "skills"
     },
