@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>md 渲染补全 · v1 — 任务列表 / Callout / 语言标签 / 表格溢出</title>
+<style>
+  /* ═══════════════════════════════════════════════════════════════
+     token 全部抄自 crates/legion-webui/src/app.css（真名，非猜）
+     用到的：--sunken --pane --pane-2 --border-soft --border-hi
+             --text-1..5 --primary --brand-* --ok* --info* --danger*
+             --effort-warm --r-sm --fs-* --lh-body
+     ═══════════════════════════════════════════════════════════════ */
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#e6e6ea, #08080a);
+    --sunken: light-dark(#f0f0f3, #101015);
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1a1a21);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --primary: light-dark(#9c6400, #f5a524);
+    --brand-text: light-dark(#8a5a00, #f1dcb9);
+    --brand-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --brand-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --ok: light-dark(#1e7a44, #6fae86);
+    --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+    --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+    --danger: light-dark(#c0392b, #e06c75);
+    --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+    --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+    --info: light-dark(#1a6f9c, #8fc6e0);
+    --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+    --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+    --effort-warm: light-dark(#a05c00, #f0a93c);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --r-sm: 8px;
+    --r-bubble: 12px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --fs-base: 14px;
+    --fs-body: var(--fs-base);
+    --fs-title: calc(var(--fs-base) - .5px);
+    --fs-meta: calc(var(--fs-base) - 2px);
+    --fs-label: calc(var(--fs-base) - 4px);
+    --fw-normal: 400;
+    --fw-medium: 500;
+    --fw-strong: 600;
+    --lh-body: 1.6;
+  }
+  html.light { color-scheme: light; }
+  html.dark  { color-scheme: dark; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 24px 90px;
+    background: var(--bg); color: var(--text-1);
+    font: var(--fw-normal) var(--fs-body)/var(--lh-body) var(--font-sans);
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 6px; letter-spacing: -.01em; }
+  .sub { color: var(--text-3); font-size: var(--fs-title); margin: 0 0 22px; }
+  h2 { font-size: 15px; margin: 42px 0 4px; display: flex; align-items: baseline; gap: 8px; }
+  h2 .no {
+    font-size: var(--fs-label); color: var(--primary); border: 1px solid var(--brand-line);
+    background: var(--brand-soft); border-radius: 999px; padding: 1px 7px;
+    font-family: var(--font-mono);
+  }
+  .why { color: var(--text-3); font-size: var(--fs-meta); margin: 0 0 14px; line-height: 1.65; }
+  .why b { color: var(--text-2); font-weight: var(--fw-medium); }
+
+  /* ⚠️ `1fr` 的 min-width 默认是 auto —— 内容宽的格子会把整列撑破（实测 735 → 878）。
+     这就是 #1326 ④ 那个病的同一形状：**内容宽时没有「不许超过我是多宽」这一句**。
+     minmax(0,1fr) + min-width:0 两句都要有，少一句都还漏。 */
+  .pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; align-items: start; }
+  .cell { min-width: 0; }
+  /* ⚠️ 窄屏（<1000px）改单列 —— 并排时每格只剩 ~336px，
+     比真聊天区（约 640）窄太多，量出来的问题是真的但形状不是真的。
+     **查证环境必须跟真环境同形**，否则验的是别的东西。 */
+  @media (max-width: 1000px) {
+    .pair { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  }
+  .cell > .cap {
+    font-size: var(--fs-label); letter-spacing: .04em;
+    color: var(--text-4); margin: 0 0 6px 2px;
+  }
+  .cell > .cap.bad { color: var(--danger); }
+  .cell > .cap.good { color: var(--ok); }
+  /* 消息区底色 —— assistant 没有气泡，正文直接落在 --sunken 上 */
+  .stage {
+    background: var(--sunken); border: 1px solid var(--border-soft);
+    border-radius: var(--r-bubble); padding: 14px 16px; min-height: 44px;
+    /* ⚠️ 页面自身不许横滚 —— 这一条是 preview 工具自己的纪律，
+       不是被测样式的一部分。演示「撑破」的那格靠它裁给你看。 */
+    overflow: hidden;
+  }
+  .md { font-size: var(--fs-body); line-height: var(--lh-body); }
+  .md > :first-child { margin-top: 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 8px; }
+  .md ul, .md ol { margin: 4px 0 8px; padding-left: 22px; }
+  .md li { margin: 2px 0; }
+  .md code {
+    font-family: var(--font-mono); font-size: .92em;
+    background: var(--pane-2); border: 1px solid var(--border-soft);
+    border-radius: 4px; padding: 1px 4px;
+  }
+
+  /* ── 现状复刻 ─────────────────────────────────────────────── */
+  .now-emoji { list-style: none; padding-left: 0; }
+  .now-leak {
+    border-left: 3px solid var(--border); padding: 2px 0 2px 12px;
+    color: var(--text-2); margin: 8px 0;
+  }
+  .now-leak .tag { color: var(--text-1); }
+
+  /* ═══ ① 任务列表（改后） ═══════════════════════════════════
+     契约：只读。方框是「写下来的状态」，不是一个能点的控件。
+     扫读判据：不读字，看得出「几项做完、几项没做」。 */
+  .md ul.task-list { list-style: none; padding-left: 2px; }
+  .md li.task { display: flex; gap: 8px; align-items: flex-start; margin: 3px 0; }
+  .md li.task > .box {
+    flex: 0 0 auto;
+    width: 15px; height: 15px; margin-top: .3em;
+    border-radius: 4px;
+    border: 1.5px solid var(--border-hi);
+    background: transparent;
+    position: relative;
+  }
+  /* ⚠️ 已勾：**填实 + 压暗 + 划掉**三件一起做才有扫读性。
+     只填实不压暗 ⇒ 已完成项比未完成项更抢眼，正好反过来。 */
+  .md li.task.done > .box { border-color: var(--ok); background: var(--ok); }
+  .md li.task.done > .box::after {
+    content: ""; position: absolute; inset: 0;
+    background: no-repeat center/9px 7px
+      url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10'><path d='M1 5.2 4.3 8.5 11 1.4' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  }
+  .md li.task.done > .body {
+    color: var(--text-4);
+    text-decoration: line-through;
+    text-decoration-color: var(--text-5);
+  }
+  .md li.task > .body { min-width: 0; }
+  .md li.task.done > .body code { opacity: .7; }
+  /* 交付清单以外，普通列表还是普通列表 */
+  .md.plain ul { list-style: disc; }
+
+  /* ═══ ② Callout（改后） ════════════════════════════════════
+     五种类型**必须肉眼可分**：左边框色 + 底色 + 小标题三件一起变。
+     只换边框色 = 扫不出来（跟现在 emoji 一个毛病）。 */
+  .callout {
+    --c: var(--info); --cbg: var(--info-bg); --cline: var(--info-line);
+    margin: 10px 0; padding: 9px 12px 9px 13px;
+    border-left: 3px solid var(--c);
+    background: var(--cbg);
+    border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  }
+  .callout > .h {
+    display: flex; align-items: center; gap: 6px;
+    font-size: var(--fs-title); font-weight: var(--fw-strong);
+    color: var(--c); margin: 0 0 3px; letter-spacing: .01em;
+  }
+  .callout > .h .ico { font-size: 11px; opacity: .9; }
+  .callout > p { margin: 0; color: var(--text-2); }
+  .callout > p + p { margin-top: 6px; }
+  .callout.tip       { --c: var(--ok);      --cbg: var(--ok-bg);     }
+  .callout.important { --c: var(--brand-text); --cbg: var(--brand-soft); }
+  .callout.warning   { --c: var(--effort-warm);
+                       --cbg: color-mix(in oklab, var(--effort-warm) 9%, transparent); }
+  .callout.caution   { --c: var(--danger); --cbg: var(--danger-bg); }
+
+  /* ═══ ③ 代码块 ═════════════════════════════════════════════ */
+  .md .md-code { position: relative; margin: 8px 0; }
+  .md .md-code pre {
+    margin: 0; background: var(--pane-2);
+    border: 1px solid var(--border-soft); border-radius: var(--r-sm);
+    padding: 9px 11px; overflow-x: auto;
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55;
+  }
+  .md .md-code pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+  /* 语言标签：伪元素 attr() —— 不进 textContent ⇒ 不污染复制结果 */
+  .md .md-code pre[data-lang]::before {
+    content: attr(data-lang);
+    position: absolute; top: 4px; right: 34px;
+    font-family: var(--font-mono); font-size: 10px;
+    color: var(--text-4); letter-spacing: .06em; text-transform: uppercase;
+    pointer-events: none; user-select: none;
+  }
+  .md .md-code-copy {
+    position: absolute; top: 5px; right: 6px;
+    width: 24px; height: 22px; display: grid; place-items: center;
+    border: 1px solid var(--border-soft); border-radius: 5px;
+    background: var(--pane); color: var(--text-4); opacity: .5; cursor: pointer;
+  }
+  .md .md-code-copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.3; }
+
+  /* ═══ ④ 表格溢出 ═══════════════════════════════════════════
+     ⚠️ 容器只给**超出可用宽度**的表横向滚动；
+     窄表必须保持 shrink-to-fit（不能 display:block 占满整行）。 */
+  .md .md-table { overflow-x: auto; margin: 8px 0; }
+  .md table { border-collapse: collapse; font-size: var(--fs-title); }
+  .md th, .md td {
+    border: 1px solid var(--border-soft); padding: 5px 9px; text-align: left;
+    white-space: nowrap;
+  }
+  .md th { background: var(--pane); font-weight: var(--fw-medium); }
+
+  .narrow { max-width: 420px; }
+  .note { color: var(--text-4); font-size: var(--fs-meta); margin-top: 8px; line-height: 1.6; }
+  hr.sep { border: 0; border-top: 1px solid var(--border-soft); margin: 38px 0 0; }
+  .toggle {
+    position: fixed; top: 14px; right: 18px; z-index: 9;
+    font: var(--fs-meta)/1 var(--font-sans);
+    background: var(--pane); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 7px 12px; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<button class="toggle" onclick="
+  const h=document.documentElement;
+  h.className = h.className === 'dark' ? 'light' : 'dark';
+  this.textContent = h.className === 'dark' ? '☀ 切到浅色' : '☾ 切到深色';
+">☀ 切到浅色</button>
+
+<div class="wrap">
+  <h1>md 渲染补全 · v1</h1>
+  <p class="sub">#1326 · 任务列表 / Callout / 代码块语言标签 / 表格溢出 · 2026-12-02 · paxc</p>
+
+  <div class="callout important" style="margin-top:18px">
+    <p class="h"><span class="ico">◆</span>这一版的唯一判据</p>
+    <p>渲染完之后，<b>不读字、只扫一眼</b>，能不能看出「这里 3 项做完 1 项没做」「这是一条警告」。
+       看不出来就是没做完 —— 这不是审美偏好。</p>
+  </div>
+
+  <!-- ══════════════ ① ══════════════ -->
+  <h2><span class="no">①</span>任务列表</h2>
+  <p class="why">
+    现在用 emoji 承担结构。<b>emoji 是散在字里的单字符，渲染后和正文同色同重</b> ——
+    左边那份要读三遍才知道谁做完了。右边方框是一列，眼睛扫一列就对上了。
+  </p>
+  <div class="pair">
+    <div class="cell">
+      <p class="cap bad">现在 · emoji 清单</p>
+      <div class="stage"><div class="md">
+        <p>清完了，报账：</p>
+        <ul class="now-emoji">
+          <li>✅ 摘掉了 #451 的 worktree</li>
+          <li>✅ 两个未跟踪文件按 manifest 删了</li>
+          <li>🔧 主仓 node_modules 464 条目不变</li>
+          <li>⏳ 等 CI 结果</li>
+          <li>❌ 文档闸门没做</li>
+        </ul>
+      </div></div>
+      <p class="note">混了四种语义（做完 / 动了 / 等 / 没做），✅ 和 ❌ 一样重，全平。</p>
+    </div>
+    <div class="cell">
+      <p class="cap good">改后 · GFM tasklist（只读）</p>
+      <div class="stage"><div class="md">
+        <p>清完了，报账：</p>
+        <ul class="task-list">
+          <li class="task done"><span class="box"></span><span class="body">摘掉了 <code>#451</code> 的 worktree</span></li>
+          <li class="task done"><span class="box"></span><span class="body">两个未跟踪文件按 manifest 删了</span></li>
+          <li class="task done"><span class="box"></span><span class="body">主仓 <code>node_modules</code> 464 条目不变</span></li>
+          <li class="task"><span class="box"></span><span class="body">等 CI 结果</span></li>
+          <li class="task"><span class="box"></span><span class="body">文档闸门没做</span></li>
+        </ul>
+      </div></div>
+      <p class="note">竖着一列方框：三个实心绿、两个空 —— 一眼到底。</p>
+    </div>
+  </div>
+  <p class="why" style="margin-top:14px">
+    <b>「只读」是刻意的</b>：它是 agent 写下来的状态，不是让你去勾的控件。
+    方框点不动，也就不会出现「视觉打勾、刷新复原」的假反馈。
+  </p>
+
+  <!-- ══════════════ ② ══════════════ -->
+  <h2><span class="no">②</span>Callout</h2>
+  <p class="why">
+    这一条<b>现在看起来就像 bug</b>：agent 照 GitHub 习惯写 <code>&gt; [!WARNING]</code>，
+    用户看到的是七个字符原样漏在正文里 —— 比 emoji 还糟。
+  </p>
+  <div class="pair">
+    <div class="cell">
+      <p class="cap bad">现在 · 原样漏出</p>
+      <div class="stage"><div class="md">
+        <p>提交前记得跑一遍闸门。</p>
+        <div class="now-leak"><span class="tag">[!WARNING]</span><br>没跑 <code>check:tokens</code> 就上线，白名单会全误报。</div>
+        <p>其余照旧。</p>
+      </div></div>
+      <p class="note">协议标记当成正文吐出来了。</p>
+    </div>
+    <div class="cell">
+      <p class="cap good">改后 · 五种类型</p>
+      <div class="stage"><div class="md">
+        <div class="callout"><p class="h"><span class="ico">ℹ</span>提示</p><p>这条消息里的代码块可以点右上角复制。</p></div>
+        <div class="callout tip"><p class="h"><span class="ico">✦</span>技巧</p><p>长消息里搜「结论」能直接跳到结尾。</p></div>
+        <div class="callout important"><p class="h"><span class="ico">◆</span>重要</p><p>合并前必须看到 <code>ci / cargo test</code> 是绿的。</p></div>
+        <div class="callout warning"><p class="h"><span class="ico">▲</span>警告</p><p>没跑 <code>check:tokens</code> 就上线，白名单会全误报。</p></div>
+        <div class="callout caution"><p class="h"><span class="ico">✕</span>危险</p><p>这条命令会删掉未备份的 worktree，先验 sha256。</p></div>
+      </div></div>
+      <p class="note">五色。左边框 + 底色 + 小标题，三段同时变。</p>
+    </div>
+  </div>
+  <p class="why" style="margin-top:14px">
+    <b>未知类型降级成普通引用</b>（<code>[!Info]</code> / <code>[!提示]</code>），
+    内容一个字不丢 —— #437「整块消失」的同族防线。
+  </p>
+  <div class="stage narrow"><div class="md">
+    <div class="now-leak"><span class="tag">[!Info]</span><br>这是有人手滑写错的类型名，内容照样看得见。</div>
+  </div></div>
+
+  <!-- ══════════════ ③ ══════════════ -->
+  <h2><span class="no">③</span>代码块语言标签</h2>
+  <p class="why">
+    复制按钮已经有了（11-30）。缺的只有语言标签 —— 顺带查出一条<b>假注释</b>：
+    <code>render-bubble.ts:145</code> 写着「CSS 的语言标签要读它」，
+    而 <code>language-</code> 在两个 CSS 文件里 0 命中。<b>那行 CSS 从来没存在过。</b>
+  </p>
+  <div class="pair">
+    <div class="cell">
+      <p class="cap bad">现在 · 只有复制按钮</p>
+      <div class="stage"><div class="md">
+        <div class="md-code"><button class="md-code-copy"><svg viewBox="0 0 16 16"><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.5"/><path d="M10.25 5.75v-2a1.5 1.5 0 0 0-1.5-1.5h-5a1.5 1.5 0 0 0-1.5 1.5v5a1.5 1.5 0 0 0 1.5 1.5h2"/></svg></button>
+        <pre><code>export function codeWrap(inner: string) {</code></pre></div>
+      </div></div>
+      <p class="note">不知道这段是什么语言。</p>
+    </div>
+    <div class="cell">
+      <p class="cap good">改后 · 右上角标语言</p>
+      <div class="stage"><div class="md">
+        <div class="md-code"><button class="md-code-copy"><svg viewBox="0 0 16 16"><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.5"/><path d="M10.25 5.75v-2a1.5 1.5 0 0 0-1.5-1.5h-5a1.5 1.5 0 0 0-1.5 1.5v5a1.5 1.5 0 0 0 1.5 1.5h2"/></svg></button>
+        <pre data-lang="ts"><code>export function codeWrap(inner: string) {</code></pre></div>
+      </div></div>
+      <p class="note">伪元素 <code>attr(data-lang)</code>，不进 <code>textContent</code> —— 复制不会带出「TS」。</p>
+    </div>
+  </div>
+
+  <!-- ══════════════ ④ ══════════════ -->
+  <h2><span class="no">④</span>表格溢出</h2>
+  <p class="why">
+    唯一<b>真问题</b>：<code>.md-body table</code> 没有滚动容器，5 列的表把消息撑变形。
+    但也不能直接给 <code>table</code> 加 <code>display:block</code> ——
+    那会让<b>窄表也占满整行</b>，对读屏器语义也变差。
+  </p>
+  <div class="pair">
+    <div class="cell">
+      <p class="cap bad">现在 · 撑破容器</p>
+      <div class="stage narrow"><div class="md">
+        <table>
+          <thead><tr><th>编号</th><th>状态</th><th>负责人</th><th>更新时间</th><th>说明</th></tr></thead>
+          <tbody><tr><td>#1326</td><td>open</td><td>paxc</td><td>2026-12-02</td><td>markdown 渲染补全</td></tr></tbody>
+        </table>
+      </div></div>
+      <p class="note">比消息区还宽，整条消息被撑变形 / 被裁。（这一格故意不裁，让你看它有多宽）</p>
+    </div>
+    <div class="cell">
+      <p class="cap good">改后 · 容器横向滚动</p>
+      <div class="stage narrow"><div class="md">
+        <div class="md-table">
+          <table>
+            <thead><tr><th>编号</th><th>状态</th><th>负责人</th><th>更新时间</th><th>说明</th></tr></thead>
+            <tbody><tr><td>#1326</td><td>open</td><td>paxc</td><td>2026-12-02</td><td>markdown 渲染补全</td></tr></tbody>
+          </table>
+        </div>
+      </div></div>
+      <p class="note">消息不撑破，表自己在框里横向拖。</p>
+    </div>
+  </div>
+
+  <p class="why" style="margin-top:14px">
+    <b>窄表必须还是窄的</b> —— 这是 <code>display:block</code> 方案会踩的坑：
+  </p>
+  <div class="pair">
+    <div class="cell">
+      <p class="cap good">改后 · 窄表保持 shrink-to-fit</p>
+      <div class="stage"><div class="md">
+        <div class="md-table" style="width:max-content">
+          <table><thead><tr><th>项</th><th>值</th></tr></thead>
+          <tbody><tr><td>行数</td><td>206</td></tr></tbody></table>
+        </div>
+        <p>表后面还有一句话，紧贴在表下面，不出现一整行空白。</p>
+      </div></div>
+    </div>
+    <div class="cell">
+      <p class="cap bad">反面 · display:block 的样子</p>
+      <div class="stage"><div class="md">
+        <table style="display:block;width:100%">
+          <thead><tr><th>项</th><th>值</th></tr></thead>
+          <tbody><tr><td>行数</td><td>206</td></tr></tbody></table>
+        <p>窄表被拉成整行宽，表头和内容脱节，像一张摊开的空表。</p>
+      </div></div>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <p class="note" style="margin-top:16px">
+    ⑤ 折叠面板 <code>&lt;details&gt;</code> 这一版<b>不做</b> —— 理由记在 #1326：
+    折起来 = 用户以为没内容；而且逼模型每次判断「这段要不要折」是持续的心智税。
+  </p>
+</div>
+</body>
+</html>
