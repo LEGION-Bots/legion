@@ -1680,6 +1680,7 @@ export const en: Messages = {
     checkMenu: "Check for updates",
     checkMenuAvailable: (version: string) => `Update available: ${version}`,
     checkMenuChecking: "Checking for updates…",
+    badgeNewVersion: "A new version is available",
 
     dialogTitle: "Software update",
     checking: "Checking for updates…",

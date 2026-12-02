@@ -2402,6 +2402,13 @@ export const zh = {
     checkMenuAvailable: (version: string) => `发现新版本 ${version}`,
     /** 菜单项（正在查） */
     checkMenuChecking: "正在检查更新…",
+    /**
+     * 红点的 title / 无障碍文本。
+     *
+     * ⚠️ 跟菜单项文案是两回事：用户点过「以后再说」之后文案会变回「检查更新」，
+     * 红点却还亮着 —— 那时这行字是唯一的解释。
+     */
+    badgeNewVersion: "有新版本可以安装",
 
     dialogTitle: "软件更新",
     checking: "正在检查更新…",

@@ -8,10 +8,12 @@
 import { ipc, isTauri } from "$lib/ipc";
 import { UPDATE_PROGRESS_EVENT } from "$lib/ipc/contract";
 import {
+  FIRST_CHECK_DELAY_MS,
+  HEARTBEAT_INTERVAL_MS,
   IDLE,
   fromRust,
+  hasPendingUpdate,
   shouldAutoCheck,
-  wantsAttention,
   type UpdateUiState,
 } from "./model";
 
@@ -42,7 +44,19 @@ function writeStored(key: string, value: string): void {
   }
 }
 
-function createUpdateStore() {
+function clearStored(key: string): void {
+  try {
+    globalThis.localStorage?.removeItem(key);
+  } catch {
+    /* 删不掉就算了 —— 下一次 `check` 还会再试一遍 */
+  }
+}
+
+/**
+ * ⚠️ 导出工厂（不是只导出单例）：单测要能建一个干净的实例 ——
+ * 共享单例的 `$state` 会跨用例串。用法跟 `mcp/store.svelte.ts` 的 `createMcpStore` 一样。
+ */
+export function createUpdateStore() {
   let state = $state<UpdateUiState>(IDLE);
   /** 弹窗开关 —— 跟 `state` 分开：同一个相位可能「弹窗关着但状态还在」 */
   let dialogOpen = $state(false);
@@ -51,6 +65,15 @@ function createUpdateStore() {
 
   /** 下载进度的取消订阅句柄 */
   let unlisten: (() => void) | null = null;
+
+  /**
+   * 本次会话里**最后一次确认可用**的版本号。
+   *
+   * ⚠️ 跟 `state` 分开存，因为 `discard()`（「以后再说」）会把 `state` 清成 `idle`，
+   * 但「我知道有个新版」这个事实**没变** —— 角标靠它继续亮。
+   * 详见 `model.ts` 的 `hasPendingUpdate()`。
+   */
+  let knownVersion = $state<string | null>(null);
 
   /**
    * ⚠️ **外部浏览器 viewer 里没有更新这回事**。
@@ -88,6 +111,18 @@ function createUpdateStore() {
     try {
       const result = await ipc.call("updateCheck", {});
       state = fromRust(result);
+
+      // ⚠️ `knownVersion` 必须在这里跟 `state` 一起维护 —— 它是「有没有未处理的更新」
+      //    的第二份输入，漏了它就只有「available 那一瞬间」有角标。
+      if (state.phase === "available") {
+        knownVersion = state.version;
+      } else if (state.phase === "up-to-date") {
+        // 已经是最新 ⇒ 之前「以后再说」记下的版本号作废。
+        // 不清的话，用户装上新版重启后角标会一直亮着（假提醒，比不提醒更坏）。
+        knownVersion = null;
+        clearStored(DISMISSED_KEY);
+      }
+
       if (manual) {
         dialogOpen = true;
       } else if (state.phase === "available") {
@@ -120,6 +155,59 @@ function createUpdateStore() {
     const last = raw === null ? null : Number(raw);
     if (!shouldAutoCheck(Number.isFinite(last) ? last : null, Date.now())) return;
     await check(false);
+  }
+
+  /**
+   * 启动自动检查循环（**心跳**）—— 返回 teardown。
+   *
+   * ## 为什么要有「循环」而不是只查一次
+   *
+   * legion 是**常驻应用**：一个进程开着好几天。只查一次 = 这个月只查一次，
+   * 发版当天根本到不了用户。
+   *
+   * ## 两层间隔（别混）
+   *
+   * | 层 | 间隔 | 用于什么 |
+   * |---|---|---|
+   * | tick（心跳） | `HEARTBEAT_INTERVAL_MS` = 5min | 读一次 localStorage 时间戳，**不发请求** |
+   * | 真检查 | `AUTO_CHECK_INTERVAL_MS` = 30min | 由 `shouldAutoCheck` 把关 |
+   *
+   * tick 必须短于检查间隔（否则 `>=` 边界会把实际间隔撑成两倍），
+   * 推导在 `model.ts` 的 `HEARTBEAT_INTERVAL_MS` 注释里。
+   *
+   * ## 两个触发点
+   *
+   * ① `setInterval` 心跳；
+   * ② `visibilitychange` → 窗口重新可见时立刻补一次。
+   *    防的是 WebView2 在窗口最小化时把后台定时器节流/冻结 ——
+   *    ⚠️ 这条是**推断，没实测过**（把窗口最小化放 30 分钟再恢复，看有没有补查）。
+   *    即使没节流，它也只是一个空跑的 `shouldAutoCheck()`，无害。
+   *
+   * ⚠️ 为什么不把「首次检查」也交给心跳：首次要**晚 8 秒**（避开读记忆 / 起 agent 的高峰），
+   *    而心跳是等间隔的。两者分开写更直白。
+   */
+  function startAutoCheckLoop(): () => void {
+    if (!supported) return () => {};
+
+    const firstTimer = setTimeout(() => void autoCheck(), FIRST_CHECK_DELAY_MS);
+
+    const tick = (): void => {
+      // `autoCheck()` 内部有 `shouldAutoCheck` 把关，这里无脑叫 ——
+      // 没到 30 分钟它就立刻返回，不发请求。
+      void autoCheck();
+    };
+    const heartbeat = setInterval(tick, HEARTBEAT_INTERVAL_MS);
+
+    const onVisible = (): void => {
+      if (globalThis.document?.visibilityState === "visible") tick();
+    };
+    globalThis.document?.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      clearTimeout(firstTimer);
+      clearInterval(heartbeat);
+      globalThis.document?.removeEventListener("visibilitychange", onVisible);
+    };
   }
 
   /** 下载已检查出来的那一版（**下完已经验过签名**）。 */
@@ -180,6 +268,9 @@ function createUpdateStore() {
       });
     }
     if (version) writeStored(DISMISSED_KEY, version);
+    // ⚠️ `knownVersion` **不清**：丢掉的是下载缓存，「有新版本」这个事实没变。
+    //    角标会继续亮着（只是不再弹窗）—— 否则下一次自动检查发现
+    //    `dismissed === version` 不弹窗、相位又回到 idle，用户彻底不知道新版还在。
     dialogOpen = false;
     state = IDLE;
   }
@@ -219,12 +310,13 @@ function createUpdateStore() {
     get supported() {
       return supported;
     },
-    /** 菜单项要不要加一个小点 */
-    get wantsAttention() {
-      return wantsAttention(state);
+    /** 菜单项 / 账户条目要不要加一个小红点 */
+    get hasPendingUpdate() {
+      return hasPendingUpdate(state, knownVersion);
     },
     check,
     autoCheck,
+    startAutoCheckLoop,
     download,
     install,
     discard,

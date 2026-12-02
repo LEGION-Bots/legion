@@ -731,8 +731,14 @@ const drafts = createDraftStore();
   /**
    * 菜单里那一项的文案 —— 三个状态，**文字自己说明情况**。
    *
-   * ⚠️ 不在头像上挂红点：那会动账户条目的布局，而「文字变了」已经是提示。
-   * 真想要小红点再单独加（`model.ts` 里有 `wantsAttention()` 等着）。
+   * ⚠️ 文案和红点**不是一回事**，两处都要：
+   *
+   * | 场景 | 文案 | 红点 |
+   * |---|---|---|
+   * | 本次会话刚发现新版 | 「发现新版本 0.6.6」 | 亮 |
+   * | 用户点过「以后再说」 | 变回「检查更新」 | **仍然亮** |
+   *
+   * 第二行就是只看相位会漏掉的那一半 —— 详情见 `model.ts` 的 `hasPendingUpdate()`。
    */
   const updateMenuLabel = $derived.by(() => {
     const u = t().update;
@@ -744,21 +750,15 @@ const drafts = createDraftStore();
   });
 
   /**
-   * 启动时的自动检查 —— **延迟 8 秒**。
+   * 自动检查的**心跳** —— 启动后是一次性首查（延迟 8 秒），之后每 5 分钟 tick 一次。
    *
-   * ## ⚠️ 为什么不能立刻查
+   * 真正的网络请求由 `shouldAutoCheck` 把关，**最多 30 分钟一次**；
+   * 没到点的那几个 tick 只读一下 `localStorage`。
    *
-   * 启动那几秒正在「读记忆 / 起 agent / 连 MCP」，一个网络往返抢在前面会拖慢首屏；
-   * 而更新这东西**用户等得起 8 秒**（他连界面都没看完）。
-   *
-   * ⚠️ 节流（24h）在 store 里（`shouldAutoCheck`）—— 这里只负责「晚一点叫」。
-   *    手动点菜单项走的是 `check(true)`，**不受节流**。
+   * 两层间隔为什么不一样（tick 必须短于检查间隔）写在 `model.ts` 的
+   * `HEARTBEAT_INTERVAL_MS` 注释里 —— 写相等会把实际间隔静默撑成两倍。
    */
-  onMount(() => {
-    if (!updater.supported) return;
-    const timer = setTimeout(() => void updater.autoCheck(), 8000);
-    return () => clearTimeout(timer);
-  });
+  onMount(() => updater.startAutoCheckLoop());
 
   /**
    * badge 的 tooltip —— 说清「凭什么」。两句话的差别就是可信度：
@@ -2262,6 +2262,19 @@ const drafts = createDraftStore();
                       {account.info.email ?? ""}
                     </span>
                   </div>
+                  {#if updater.hasPendingUpdate}
+                    <!--
+                      新的版本角标（煊 2026-12-02 画的框就在这里：ChevronsUpDown 左边）。
+
+                      ⚠️ 侧栏折叠成 icon 模式时隐藏：那一行只剩头像，圆点会叠到头像上；
+                         且折叠状态下本来就没有「菜单项」可看，没有需要提醒的目标。
+                    -->
+                    <span
+                      class="bg-destructive size-2 shrink-0 rounded-full group-data-[collapsible=icon]:hidden"
+                      data-testid="update-badge"
+                      title={t().update.badgeNewVersion}
+                    ></span>
+                  {/if}
                   <ChevronsUpDown class="ms-auto size-4 group-data-[collapsible=icon]:hidden" />
                 </Sidebar.MenuButton>
               {/snippet}
@@ -2346,6 +2359,13 @@ const drafts = createDraftStore();
                 data-testid="menu-check-update"
               >
                 <ArrowDownToLine />{updateMenuLabel}
+                {#if updater.hasPendingUpdate}
+                  <span
+                    class="bg-destructive ms-auto size-2 shrink-0 rounded-full"
+                    data-testid="update-menu-badge"
+                    title={t().update.badgeNewVersion}
+                  ></span>
+                {/if}
               </DropdownMenu.Item>
               <DropdownMenu.Separator />
               <DropdownMenu.Item

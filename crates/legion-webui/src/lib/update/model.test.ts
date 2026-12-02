@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { UpdateFailure, UpdateStatus } from "$lib/ipc/contract";
 import {
   AUTO_CHECK_INTERVAL_MS,
+  FIRST_CHECK_DELAY_MS,
+  HEARTBEAT_INTERVAL_MS,
   IDLE,
   alarming,
   formatBytes,
   formatReleaseDate,
   fromRust,
+  hasPendingUpdate,
   progressPercent,
   retryable,
   shouldAutoCheck,
-  wantsAttention,
 } from "./model";
 
 describe("fromRust —— 每一种 kind 都要能对上", () => {
@@ -105,40 +107,73 @@ describe("⭐ 失败绝不冒充「已是最新」（这功能最贵的 bug）",
   });
 });
 
-describe("shouldAutoCheck —— 24h 节流", () => {
-  const HOUR = 60 * 60 * 1000;
+describe("shouldAutoCheck —— 30 分钟节流", () => {
+  const MIN = 60 * 1000;
 
   it("从没查过 ⇒ 查", () => {
     expect(shouldAutoCheck(null, 1_000_000)).toBe(true);
   });
 
-  it("差 1 小时 ⇒ 不查", () => {
+  it("差 1 分钟 ⇒ 不查", () => {
     const now = 1_000_000_000;
-    expect(shouldAutoCheck(now - 1 * HOUR, now)).toBe(false);
+    expect(shouldAutoCheck(now - 1 * MIN, now)).toBe(false);
   });
 
-  it("差 23h59m59s ⇒ 不查（边界内）", () => {
+  it("差 29m59s ⇒ 不查（边界内）", () => {
     const now = 1_000_000_000;
     expect(shouldAutoCheck(now - (AUTO_CHECK_INTERVAL_MS - 1000), now)).toBe(false);
   });
 
-  it("正好 24h ⇒ 查（`>=` 边界，含等号）", () => {
+  it("正好 30 分钟 ⇒ 查（`>=` 边界，含等号）", () => {
     const now = 1_000_000_000;
     expect(shouldAutoCheck(now - AUTO_CHECK_INTERVAL_MS, now)).toBe(true);
   });
 
-  it("差 25h ⇒ 查", () => {
+  it("差 31 分钟 ⇒ 查", () => {
     const now = 1_000_000_000;
-    expect(shouldAutoCheck(now - 25 * HOUR, now)).toBe(true);
+    expect(shouldAutoCheck(now - 31 * MIN, now)).toBe(true);
   });
 
   it("时钟被往回调（now < lastCheckAt）⇒ 不查（宁可少查）", () => {
     const now = 1_000_000_000;
-    expect(shouldAutoCheck(now + 5 * HOUR, now)).toBe(false);
+    expect(shouldAutoCheck(now + 5 * MIN, now)).toBe(false);
   });
 
   it("存进去的是垃圾（NaN）⇒ 当作没查过", () => {
     expect(shouldAutoCheck(Number.NaN, 1_000_000)).toBe(true);
+  });
+
+  /**
+   * ⭐ 字面量断言 —— **不从被测常量自己推期望值**。
+   *
+   * 上面几条的边界都是拿 `AUTO_CHECK_INTERVAL_MS` 算的（它们守的是比较逻辑，
+   * 不是那个值）。如果这个常量被人改回 24h，那些用例会一起跟着改、一起绿。
+   * 这一条写死算，只守「用户拍板的那个数」。
+   */
+  it("⭐ 间隔就是 30 分钟（字面量）", () => {
+    expect(AUTO_CHECK_INTERVAL_MS).toBe(30 * 60 * 1000);
+  });
+});
+
+describe("心跳 —— tick 必须短于检查间隔", () => {
+  it("tick 就是 5 分钟（字面量）", () => {
+    expect(HEARTBEAT_INTERVAL_MS).toBe(5 * 60 * 1000);
+  });
+
+  /**
+   * ⭐ 这条守的是一类**静默错**：tick 间隔 == 检查间隔。
+   *
+   * tick 在 `写 lastAutoCheckAt` 之后才到点，差值 = 间隔 − 网络耗时 < 间隔
+   * ⇒ `>=` 不成立 ⇒ 跳过一次，实际变成两倍间隔。不报错、不变红。
+   * 所以这里不测「等于多少」，测「**严格小于**」。
+   */
+  it("⭐ tick 严格小于检查间隔（相等会把实际间隔撑成两倍）", () => {
+    expect(HEARTBEAT_INTERVAL_MS).toBeLessThan(AUTO_CHECK_INTERVAL_MS);
+  });
+
+  it("首次延迟晚于首屏（≥ 1 秒），但不会拖到自己变成一次心跳", () => {
+    expect(FIRST_CHECK_DELAY_MS).toBeGreaterThanOrEqual(1000);
+    expect(FIRST_CHECK_DELAY_MS).toBeLessThan(HEARTBEAT_INTERVAL_MS);
   });
 });
 
@@ -224,23 +259,53 @@ describe("alarming —— 只有签名问题是安全事件", () => {
   });
 });
 
-describe("wantsAttention —— 什么时候值得提醒", () => {
-  it("available / downloaded ⇒ 提醒", () => {
-    expect(
-      wantsAttention({ phase: "available", version: "0.6.2", date: null, notes: null }),
-    ).toBe(true);
-    expect(wantsAttention({ phase: "downloaded", version: "0.6.2", size: 1 })).toBe(true);
+describe("hasPendingUpdate —— 角标什么时候亮", () => {
+  const available = { phase: "available", version: "0.6.6", date: null, notes: null } as const;
+
+  it("available / downloaded ⇒ 亮", () => {
+    expect(hasPendingUpdate(available, null)).toBe(true);
+    expect(hasPendingUpdate({ phase: "downloaded", version: "0.6.6", size: 1 }, null)).toBe(true);
   });
 
-  it("installed ⇒ **不**提醒（已经做完了，该给的是重启按钮）", () => {
-    expect(wantsAttention({ phase: "installed", version: "0.6.2" })).toBe(false);
+  it("installed / installing ⇒ **不**亮（已经做完了，该给的是重启按钮）", () => {
+    expect(hasPendingUpdate({ phase: "installed", version: "0.6.6" }, "0.6.6")).toBe(false);
+    expect(hasPendingUpdate({ phase: "installing", version: "0.6.6" }, "0.6.6")).toBe(false);
   });
 
-  it("idle / checking / up-to-date / failed / cancelled ⇒ 不提醒", () => {
-    expect(wantsAttention(IDLE)).toBe(false);
-    expect(wantsAttention({ phase: "checking" })).toBe(false);
-    expect(wantsAttention({ phase: "up-to-date", current: "0.6.2" })).toBe(false);
-    expect(wantsAttention({ phase: "failed", reason: "network", message: "x" })).toBe(false);
-    expect(wantsAttention({ phase: "cancelled" })).toBe(false);
+  /**
+   * ⭐ 这一条守的正是「以后再说」之后那个洞：
+   * `discard()` 把 state 清成 idle，但 `knownVersion` 留着 ⇒ 角标继续亮。
+   * 改之前只看相位，那一刻角标就熄了，用户彻底不知道新版还在。
+   */
+  it("⭐ 「以后再说」之后（state=idle 但 knownVersion 还在）⇒ **仍然亮**", () => {
+    expect(hasPendingUpdate(IDLE, "0.6.6")).toBe(true);
+  });
+
+  it("idle 且没有 knownVersion ⇒ 灭", () => {
+    expect(hasPendingUpdate(IDLE, null)).toBe(false);
+  });
+
+  /**
+   * ⭐ 装上新版重启后，`knownVersion` 可能还没清（内存已归零，但之前那次 `discard`
+   * 记在 localStorage 里的版本号可能还没被覆盖）。
+   * `up-to-date` 必须在模型层就把角标压下去 —— **不靠调用方记得清**。
+   * 否则就是假提醒，比不提醒更坏。
+   */
+  it("⭐ up-to-date ⇒ 灭（哪怕 knownVersion 还残留）", () => {
+    expect(hasPendingUpdate({ phase: "up-to-date", current: "0.6.6" }, "0.6.6")).toBe(false);
+  });
+
+  it("检查失败（failed）但之前确实发现过新版 ⇒ 亮（新版确实还在）", () => {
+    expect(hasPendingUpdate({ phase: "failed", reason: "network", message: "x" }, "0.6.6")).toBe(
+      true,
+    );
+    expect(hasPendingUpdate({ phase: "failed", reason: "network", message: "x" }, null)).toBe(
+      false,
+    );
+  });
+
+  it("checking / cancelled ⇒ 看 knownVersion 说话", () => {
+    expect(hasPendingUpdate({ phase: "checking" }, "0.6.6")).toBe(true);
+    expect(hasPendingUpdate({ phase: "cancelled" }, null)).toBe(false);
   });
 });
