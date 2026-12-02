@@ -941,6 +941,79 @@ mod prompt {
     /// ⭐⭐ **告知 agent「回复里可以画图解」**（issue #208）
     ///
     /// # 守的是什么
+    /// 渲染器认 md 的结构块（任务列表 / callout / 表格 / 语言标签）——
+    /// 但**agent 不知道**就会继续用 emoji 撑结构（#1326）。
+    ///
+    /// # 判据比 mermaid 那条多一层
+    ///
+    /// mermaid 那条是「**加一个能力**」——agent 原来不会画图，告诉它就完了。
+    ///
+    /// 这条是「**换掉一个错误做法**」。agent 现在已经在排清单、已经在写警示，
+    /// 用的是 `✅` / `⚠️`。光告诉它「你也可以用 `- [x]`」是**不够**的：
+    /// 两种都能用，它没必要换。必须点破「emoji 扫不出来」**这个理由**。
+    ///
+    /// ⚠️ 实测过的硬坑：这五个类型名**只认五个**（大小写不敏感，但名字不能编）。
+    ///    agent 写 `[!Info]` 或 `[!提示]` 会退回普通引用 —— 内容不丢，
+    ///    **但也没有颜色**，而它不知道，会以为「这功能没生效」。
+    ///    所以五种名字必须写全。
+    #[test]
+    fn prompt_tells_agent_it_can_use_md_blocks() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        let start = prompt
+            .find("关于正文里的结构")
+            .expect("prompt 里没这一节 —— agent 会继续用 emoji 排清单、写警示");
+        // 截到下一节为止，不然下面的断言会被别处的字句漏过
+        let end = prompt[start..]
+            .find("关于回复里的图解")
+            .map(|i| start + i)
+            .expect("结构段后面该是图解段（定位该段边界）");
+        let section = &prompt[start..end];
+
+        // ① 任务列表的两种写法都要在 —— 只写 `- [x]` 的话 agent 不知道空框怎么写
+        assert!(
+            section.contains("- [x]") && section.contains("- [ ]"),
+            "没写全任务列表的两种写法：{section}"
+        );
+        // ② 只读：这条写反了就会变成「请你自己勾一下」，那是假承诺
+        assert!(
+            section.contains("不是给用户点的"),
+            "没说清方框是只读的 —— agent 会把它当交互控件：{section}"
+        );
+
+        // ③ 五个类型名一个不能少 —— 缺哪个，agent 就会去编别的名字
+        for kind in ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"] {
+            assert!(
+                section.contains(kind),
+                "callout 缺 {kind} —— agent 写它就会静默退回普通引用：{section}"
+            );
+        }
+        // ④ 写错的后果要说 —— 不说它就会以为「这功能坏了」
+        assert!(
+            section.contains("内容不丢"),
+            "没说「类型名写错也不丢内容」—— agent 会以为渲染丢了它的字：{section}"
+        );
+
+        // ⑤ 跟 mermaid 同一条：模型的默认假设是「用户没提就别自作主张」
+        assert!(
+            section.contains("不必等用户要求"),
+            "没点破「不用等点名」—— agent 会一直等用户说「用表格列一下」：{section}"
+        );
+
+        // ⑥ ⭐ 这一条是**本节的灵魂**，也是它跟 mermaid 那条的本质区别。
+        //
+        // 光说「你能用 `- [x]`」不够，因为 emoji 也能用。
+        // 必须给出**换的理由** —— 不然 agent 读完 Prompt 还是接着发 `✅`。
+        //
+        // ⚠️ 这里必须用 `//` 不能用 `/** */`：函数体里的块注释会被 rustc
+        //    当成 doc comment，而它挂在一个 macro 调用上 ⇒ `unused_doc_comments`，
+        //    `clippy -D warnings` 下直接红。
+        assert!(
+            section.contains("emoji") && section.contains("扫不出来"),
+            "没给「为什么要换掉 emoji」的理由 —— 光说有能力，agent 不会换：{section}"
+        );
+    }
+
     ///
     /// 渲染器能把 ```` ```mermaid ```` 变成图卡片 —— 但**agent 不知道**就不会画。
     /// issue #208 自己写着「渲染器和告知**必须同时上线**，否则围栏画了不渲染，比不改还糟」。
