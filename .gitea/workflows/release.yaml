@@ -1378,3 +1378,30 @@ jobs:
             out/*.app.tar.gz
             out/*.app.tar.gz.sig
           if-no-files-found: error
+
+      # ── 推送更新包到 dgc（#700 S4a，契约见 digitego-cloud PR #43）────────
+      # 为什么不推每份文件、而推一个包：6 个文件 = 6 次请求，中间挂一次
+      #   就留半套（包 + .sig + latest.json 缺一个，客户端就装不上）。
+      #   单包 + 服务端解到临时目录再原子 rename，1 次请求替代 6 次。
+      #
+      # 为什么只在 event_name == 'release' 跑：
+      #   workflow_dispatch 没有 release body ⇒ 没有 notes ⇒ latest.json 的
+      #   notes 字段是空的。那种包推上去，用户看到的更新说明是空白 ——
+      #   比不推更坏（用户会以为「这次没啥可看」）。
+      #
+      # ⚠️ 代价必须说清楚：这步在 dispatch 下不跑，所以 **PR CI 里永远验不到它**。
+      #   `scripts/push-release-bundle.sh --self-test` 只保证**判断逻辑**对
+      #   （4xx 会不会误判成绿 / token 会不会进日志 / 多包歧义会不会静默取第一个），
+      #   真正的「DNS 通不通 / token 对不对 / nginx 放不放行 80MB」只能等真发版那天。
+      #   那一天的现场先看：413 = 路径写错/nginx 没改；401 = token 不一致；
+      #   409 version_not_newer = 版本没抬。
+      - name: 推送更新包到 dgc
+        if: ${{ gitea.event_name == 'release' }}
+        env:
+          DGC_BASE_URL: ${{ vars.DGC_BASE_URL }}
+          DGC_RELEASE_UPLOAD_TOKEN: ${{ secrets.DGC_RELEASE_UPLOAD_TOKEN }}
+        run: |
+          set -u
+          # 传**目录**而不是 glob：由脚本自己找唯一的 legion-update-*.tar.gz，
+          # 匹配到多个就红（不猜）。在 yaml 里写 glob 会把歧义交给 curl。
+          bash scripts/push-release-bundle.sh out
