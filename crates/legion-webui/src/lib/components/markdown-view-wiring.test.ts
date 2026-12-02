@@ -287,3 +287,27 @@ describe("文档阅读器能划词引用 / 复制（2026-11-26）", () => {
     expect(viewSrc).toContain("dock.docApp.noInput");
   });
 });
+
+/**
+ * ⭐ **文档阅读器不折注入块**（issue #1318）。
+ *
+ * 剥壳（`collapseInjected`）默认是**开**的 —— 新调用点忘了传也落在止血那一侧。
+ * 所以「不该折的面」必须**显式关**，而这条闸门就是钉那个「显式」：
+ * 哪天有人觉得「默认开就够了」把这行删掉，报告里的注入原文引用会被吃掉，
+ * 而**没有任何测试会红**（渲染逻辑是对的，只是用错了面）。
+ */
+describe("文档阅读器显式关掉注入块折叠（#1318）", () => {
+  const renderBubbleSrc = stripComments(read("../markdown/render-bubble.ts"));
+
+  it("前提：源码真的读到了", () => {
+    expect(renderBubbleSrc).toContain("renderBubbleMarkdown");
+  });
+
+  it("⭐ 默认开 —— 忘了传也是「折」的那一侧", () => {
+    expect(renderBubbleSrc).toContain("opts?.collapseInjected ?? true");
+  });
+
+  it("⭐ MarkdownView 显式传 collapseInjected: false", () => {
+    expect(viewSrc).toContain("collapseInjected: false");
+  });
+});
