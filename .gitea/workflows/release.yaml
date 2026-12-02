@@ -722,17 +722,38 @@ jobs:
             echo "❌ 从 Cargo.toml 拿不到版本号"
             exit 1
           fi
+          # ⚠️ **不要用 npx**。2026-12-02 的 v0.6.2 发版就是死在这上面：
+          #    `npx: command not found` (127)，在这一步红掉整个 linux job。
+          #    根因在 ci/Dockerfile：npx 软链目标写成 ../lib/node_modules/npx-cli.js，
+          #    而 npm 7+ 的 npx-cli.js 在 ../lib/node_modules/**npm/bin**/npx-cli.js。
+          #    `ln -sf` 对不存在的目标**不报错** ⇒ 镜像构建通过、留一个悬空软链，
+          #    直到运行时才 127。而同一行里的 npm 目标路径是对的，所以 npm 能用、npx 不能。
+          #    绕开它：直接调 npm ci 装好的本地 CLI，不经过 PATH 查找。
+          cli=./node_modules/@tauri-apps/cli/tauri.js
+          if [ ! -f "$cli" ]; then
+            echo "❌ 找不到本地 tauri CLI：$cli"
+            echo "   前端那步 npm ci 跑了吗？或者 @tauri-apps/cli 不在 devDependencies？"
+            exit 1
+          fi
           found=0
           for f in ../../dist/*.deb; do
             [ -f "$f" ] || continue
             found=1
             echo "签 $(basename "$f")"
-            npx --no-install tauri signer sign --app-version "$ver" "$f"
+            node "$cli" signer sign --app-version "$ver" "$f"
             if [ ! -s "$f.sig" ]; then
               echo "❌ 签完没出 .sig"
               exit 1
             fi
-            ls -l "$f.sig"
+            # 断言签名里**真带了 version** —— 这是 --app-version 存在的唯一理由。
+            # 缺了它，客户端一旦开 require_signed_version 就拒（MissingSignedVersion），
+            # 症状是「mac/win 能更新、Linux 永远装不上」，极难查。
+            if ! base64 -d "$f.sig" | grep -q "version:$ver"; then
+              echo "❌ $(basename "$f").sig 里没有 version:$ver —— --app-version 没生效"
+              base64 -d "$f.sig" | head -5
+              exit 1
+            fi
+            echo "✅ $(basename "$f").sig 含 version:$ver（$(wc -c < "$f.sig") 字节）"
           done
           if [ "$found" = 0 ]; then
             echo "❌ dist 里没有 .deb，没什么可签的"
