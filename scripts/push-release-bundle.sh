@@ -272,6 +272,40 @@ push_bundle() {
       return 1
       ;;
 
+    429)
+      # ⚠️ 这条最容易被人**改错方向**：看到限流就在 CI 里加「失败重试 3 次」的循环。
+      #    配额是**按 IP 计数、只计认证通过的请求**，而 Gitea runner 跟人共用同一条
+      #    出口 IP —— 重试是把同一个窗口里剩下的次数烧光，越重试越红。
+      #    具体次数是服务端配置（不是这里的常量），变了以 dgc 为准。
+      echo "❌ 429 —— 被限流了（每小时按 IP 计次，配额是服务端配的）" >&2
+      echo "   ⚠️ **别重试**，也别在 CI 里加「失败重试 N 次」的循环 ——" >&2
+      echo "      这个配额是「你 + ten + CI runner 三方共用同一条出口 IP」，" >&2
+      echo "      重试只会把窗口里剩下那几次一起烧掉，结果还是 429。" >&2
+      echo "   等窗口滚过去再发；要马上发就找 ten 看限流表里这条 IP 的 count。" >&2
+      _dump_detail "$body"
+      return 1
+      ;;
+
+    500)
+      # 500 里有一条**必须单独说**：post_commit_check_failed = 文件已经落盘了，
+      # 但回读出来的跟发上来的不一致。这跟「普通 500 炸了」不是一回事 ——
+      # 盘上可能已经是半份新状态，重试有把脏状态再写一遍的风险。
+      local e500
+      e500=$(json_str detail.error "$body")
+      if [ "$e500" = "post_commit_check_failed" ]; then
+        echo "❌ 500 post_commit_check_failed —— **文件已经落盘了，但回读不符**" >&2
+        echo "   这是全线里最严重的一条：不是「没写成」，是「写完之后对不上」——" >&2
+        echo "   /download/ 里可能已经是半份新状态，**别重试**。" >&2
+        echo "   把下面的 upload_id 直接发 ten（他能去 /var/log/dgc.log 和盘上对）。" >&2
+        _dump_detail "$body"
+        return 1
+      fi
+      echo "❌ HTTP 500 —— 服务端异常（不是包的问题，也不是网络）" >&2
+      echo "   把 upload_id 给 ten；重试前先问一句，别盲目重跑。" >&2
+      _dump_detail "$body"
+      return 1
+      ;;
+
     400|422)
       local e4
       e4=$(json_str detail.error "$body")
@@ -455,9 +489,23 @@ self_test() {
   MOCK_BODY='{"detail":{"error":"no_space","message":"磁盘剩余不足","upload_id":"u_ns"}}'
   run_case "507 no_space ⇒ 红 + 指向运维" 1 has "磁盘放不下" has "u_ns"
 
-  # ⑫ 500
+  # ⑫ 500（普通服务端异常）
   MOCK_CODE=500; MOCK_BODY='{"detail":{"error":"boom","message":"炸了","upload_id":"u_500"}}'
   run_case "500 ⇒ 红 + 带出 code/message" 1 has "HTTP 500" has "upload_id = u_500" has "code = boom"
+
+  # ⑬ 429 限流 —— 判据是**别让人去加重试**。这条最容易被人「修」成反方向。
+  #    所以钉的串是 429 分支独有的：只说「429」不够，兜底也会打 HTTP 429。
+  MOCK_CODE=429
+  MOCK_BODY='{"detail":{"error":"rate_limited","message":"too many uploads from this ip"}}'
+  run_case "429 ⇒ 红 + 明说别重试、说清配额是共用的" 1 \
+    has "**别重试**" has "共用同一条出口"
+
+  # ⑭ 500 post_commit_check_failed —— 跟普通 500 分开判：
+  #    「没写成」和「写完之后对不上」是两个排查方向，合并一条会让人重试成脏状态。
+  MOCK_CODE=500
+  MOCK_BODY='{"detail":{"error":"post_commit_check_failed","message":"回读 sha256 不符","upload_id":"u_pcc"}}'
+  run_case "500 post_commit_check_failed ⇒ 红 + 别重试 + 直指发 ten" 1 \
+    has "文件已经落盘了" has "**别重试**" has "u_pcc"
 
   # ⑦ 连接层失败（curl 拿不到状态码）
   MOCK_CODE=""; MOCK_BODY=""; MOCK_RC=7
@@ -576,7 +624,7 @@ self_test() {
   #    而后面几条根本没跑。那是最坏的假绿（绿得理直气壮）。
   #    断言总条数，把「没跑完」变成一个看得见的红。
   #    加/删用例时**必须同步改这个数**。
-  local want=23 total=$((pass+fail))
+  local want=25 total=$((pass+fail))
   if [ "$total" -ne "$want" ]; then
     printf '❌ 只跑了 %d 条（应有 %d）—— 多半是某条用例里 die 的 exit 把进程带走了\n' \
       "$total" "$want"
