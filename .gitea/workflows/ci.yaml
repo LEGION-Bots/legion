@@ -201,6 +201,23 @@ jobs:
           echo "── 再跑真检查 ──"
           python3 scripts/check-doc-budget.py
 
+      # ── 发版汇总脚本的自证（#1316）───────────────────────────
+      # 9 条判据以前只有「手工跑过一次」这一种证据 —— 那是一次性的。改 PLATFORM_SPEC 的
+      # 命名、改 parse_sig 的对账、改 collect 的聚合方式，都没有东西会红，直到发版那天。
+      #
+      # ⚠️ 只跑 `--self-test`：真跑要三平台真实产物 + 生产私钥，CI 里没有。
+      #    真验签（判据 3）由 verify-updater-sig.py 自己负责，这里把 verify_sig 换成了
+      #    桩；桩会记调用次数，所以「验签没被走到」的绿会被判红。
+      # ⚠️ 容器默认 shell 是 **sh（dash）** ⇒ 只写 `set -eu`。
+      - name: 发版汇总脚本自证（#1316）
+        run: |
+          set -eu
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "❌ 容器里没有 python3，闸门无法运行 —— 别改成跳过，换镜像。"
+            exit 1
+          fi
+          python3 scripts/assemble-update-bundle.py --self-test
+
       # ── skill 副本漂移闸门的**自证**（不是跑真闸门！）─────────────────────
       # ⚠️ 为什么 CI 跑 --self-test 而不跑真检查：
       #    CI runner 上**没有** `~/.legion/skills`（那是开发机的用户运行时目录）。
