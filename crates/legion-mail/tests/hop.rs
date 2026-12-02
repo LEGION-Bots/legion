@@ -168,7 +168,7 @@ fn 一批里深浅不一取最大值() {
 #[test]
 fn 到顶的那一封落不进库_而且什么也没留下() {
     let db = fresh();
-    // 链根 0 → 1 → 2 → 3，再写一封就是 4
+    // 链根 0 → 1 → … → HOP_MAX，再写一封就超了
     let last = chain_to(&db, HOP_MAX);
     let before_msgs = count(&db, "SELECT COUNT(*) FROM mail_message");
     let before_threads = count(&db, "SELECT COUNT(*) FROM mail_thread");
@@ -179,7 +179,7 @@ fn 到顶的那一封落不进库_而且什么也没留下() {
         msg(
             "ade@legion.local",
             "xiaoyue@legion.local",
-            "第 4 跳",
+            "越过上限的那一封",
             PostOrigin::Woken {
                 message_ids: vec![last],
             },
@@ -217,13 +217,13 @@ fn 到顶的那一封落不进库_而且什么也没留下() {
 #[test]
 fn 刚好到顶是允许的() {
     let db = fresh();
-    let last = chain_to(&db, HOP_MAX - 1); // hop 2
+    let last = chain_to(&db, HOP_MAX - 1); // hop HOP_MAX - 1
     let out = post(
         &db,
         msg(
             "ade@legion.local",
             "xiaoyue@legion.local",
-            "第 3 跳",
+            "最后一跳",
             PostOrigin::Woken {
                 message_ids: vec![last],
             },
