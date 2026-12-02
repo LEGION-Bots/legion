@@ -137,7 +137,7 @@
 */
 .md-body .md-tasklist {
   /* 默认的 20px 是给「•」留的位，方框比「•」宽一档，自己给左边缘 */
-  padding-left: 2px;
+  padding-left: var(--sp-hair);
   list-style: none;
 }
 .md-body .md-task {
@@ -145,9 +145,10 @@
   /* 为什么用 flex 而不是 `::marker` / 背景图：
      方框必须与**多行正文的第一行**对齐，flex 的 `align-items: flex-start`
      天然就是这件事；用背景图的话得靠 padding-left + 负 margin 手算。 */
-  gap: 8px;
+  gap: var(--sp-2);
   align-items: flex-start;
-  margin: 3px 0;
+  /* 跟普通 li 的 `margin: 2px 0` 对齐（--sp-hair）—— 任务项不该比它们松 */
+  margin: var(--sp-hair) 0;
 }
 .md-body .md-task-box {
   flex: 0 0 auto;
@@ -211,8 +212,8 @@
 .md-callout {
   --cd-accent: var(--info);
   --cd-bg: var(--info-bg);
-  margin: 8px 0;
-  padding: 8px 12px;
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
   border-left: 3px solid var(--cd-accent);
   background: var(--cd-bg);
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
@@ -240,10 +241,10 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--cd-accent);
-  margin-bottom: 3px;
+  margin-bottom: var(--sp-hair);
 }
 .md-callout p {
-  margin: 0 0 6px;
+  margin: 0 0 var(--sp-2);
   color: var(--text-2);
 }
 .md-callout > :last-child {
@@ -251,7 +252,7 @@
 }
 /* 嵌套引用在 callout 里不要叠两层左边框 */
 .md-callout blockquote {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   border-left-color: var(--cd-accent);
 }
 
@@ -578,7 +579,7 @@
  *    只有 `max-width` 时窄表会变成 `max-width` 那么宽。
  */
 .md-body .md-table {
-  margin: 6px 0;
+  margin: var(--sp-2) 0;
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
