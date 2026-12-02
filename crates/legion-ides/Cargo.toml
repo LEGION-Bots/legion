@@ -46,9 +46,39 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 3c7831f（2026-12-01），按时间顺序：
+# 当前 rev = 050f740（2026-12-02），按时间顺序：
 #
-#   ✅ 7bee569 → 3c7831f（2026-12-01）—— **本次**（行为变化：SELF 提炼节拍 5→20：`+123/-26`）
+#   ✅ 3c7831f → 050f740（2026-12-02）—— **本次**（行为变化：召回座次由分数改回时间）
+#
+#     · 050f740（ides-core #93 / PR #93，shi 修的，Closes #92）
+#       ⭐⭐ **召回排序：`score 降序 → 同分按 id` ⇒ `id 降序`（纯时间）**
+#
+#       病（ten 现场）：dgc 的 ICP 备案早通过了，ten 却答「11 月还没通过」，
+#           一查才发现早过了、官网都填了。原因不是记错，是**端上来的顺序**：
+#           ① `score = Σ idf(命中词)`，又长又密的旧讨论命中词多 ⇒ 分高；
+#           ② 简短的新知会命中词少 ⇒ 分低；
+#           ③ 排序拿 score 当第一键 ⇒ 旧的霸榜；
+#           ④ `truncate(top_k)` 与下游 8K 预算 `break` 都在这个序上截 ⇒ 新的根本没机会进来。
+#          ⇒ 排序错了只是第三环，**只改排序治不了病**，四处都是同一个序。
+#
+#       判据（煊的口径，别再自己发明）：**分数只决定「谁有资格进来」，
+#         时间决定「谁先说」。** 记忆会过时、环境在变化 —— 时间是最可靠的最终依据。
+#
+#       刻意没做：
+#         · 加权衰减 `score * e^{-Δt/τ}` —— 要拍 τ，拍不准就是下一轮假绿。
+#         · 命中词数分桶 —— 命中词数是**长度偏置的代理**，又长又密的旧讨论天然命中更多词，
+#           拿它压在时间前面等于把本 bug 请回来（只是换了个名字）。
+#       未验证的连带：`RECENT_REM_N = 20` 的近期经历本来就时间倒序，现在两块会重叠，
+#         要不要下调等煊在真对话里观察后另开 —— **这个仓库的测试证不了召回质量**。
+#
+#       判据落点：`search::tests::time_decides_order_not_score` /
+#         `search::tests::truncation_keeps_newest_not_highest_score` /
+#         `search::tests::idf_still_weights_the_score` /
+#         `storage::impl_tests::{in_memory,redb}_satisfies_store_contract`
+#         （contract 里那条判据反向成 `search_orders_by_time_not_hit_count`）。
+#         破坏验证：把比较器改回 `score.partial_cmp` ⇒ 这 5 条全红；改回来全绿。
+#
+#   ✅ 7bee569 → 3c7831f（2026-12-01）—— SELF 提炼节拍 5→20：`+123/-26`
 #
 #     · 3c7831f（ides-core #91 / PR #91，shi 修的）
 #       ⭐⭐ **SELF 提炼节拍改回 20 / 20** —— 一个数干两件事，别拆
@@ -557,11 +587,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "3c7831fde4ff334820d7d4bfe9a4d08cfc1f0265" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "050f74063319d4aa54b66b9b150519b8e730628a" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "3c7831fde4ff334820d7d4bfe9a4d08cfc1f0265" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "050f74063319d4aa54b66b9b150519b8e730628a" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
