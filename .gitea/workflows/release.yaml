@@ -1429,21 +1429,27 @@ jobs:
               --src artifacts --out out --base-url "$BASE" --repo-root .
           fi
 
-      - name: 上传压缩包
+      # ⚠️ 只传**元信息**，不传包本体（2026-12-02 v0.6.3 真发版的教训）。
+      #
+      # 那次在这步红：8 个文件 85.9 MiB，传 `legion_0.6.3_amd64.deb` 的 chunk
+      # 返回 **499**（客户端主动断开），5 个文件失败 ⇒ 本步 exit 1
+      # ⇒ **下一步「推送更新包到 dgc」整步被跳过** ⇒ latest.json 停在上一版，
+      #   用户永远收不到更新，而 build 三个 job 全是绿的。
+      #
+      # 这一步**没有下游消费者**：推包读的是本地 `out/`
+      #（下一步 `bash scripts/push-release-bundle.sh out`）。包本体推完就在 dgc 上，
+      # 没必要在 CI 里再搬一遍 85 MiB。加了 linux deb 之后 raw size 从 68 → 86 MiB，
+      # 正好压垮这条上传。
+      #
+      # 留 latest.json + SHA256SUMS.txt 是为了事后查「这次发出去的 latest.json
+      # 到底长什么样」—— 都 <1 KB，不会 499。
+      - name: 上传元信息（latest.json + SHA256SUMS）
         uses: actions/upload-artifact@v3
         with:
           name: legion-update-bundle
-          # ⚠️ `*.msi` 不匹配 `*.msi.sig`，`*.app.tar.gz` 不匹配 `*.app.tar.gz.sig`
-          #    —— 两种 glob 都写，否则签名只在 runner 上转一圈就没了（2026-12-01 实测）。
           path: |
             out/latest.json
-            out/legion-update-*.tar.gz
             out/SHA256SUMS.txt
-            out/*.msi
-            out/*.msi.sig
-            out/*.deb
-            out/*.app.tar.gz
-            out/*.app.tar.gz.sig
           if-no-files-found: error
 
       # ── 推送更新包到 dgc（#700 S4a，契约见 digitego-cloud PR #43）────────
