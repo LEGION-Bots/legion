@@ -1378,3 +1378,48 @@ jobs:
             out/*.app.tar.gz
             out/*.app.tar.gz.sig
           if-no-files-found: error
+
+      # ── 推送更新包到 dgc（#700 S4a，契约见 digitego-cloud PR #43）────────
+      # 为什么不推每份文件、而推一个包：6 个文件 = 6 次请求，中间挂一次
+      #   就留半套（包 + .sig + latest.json 缺一个，客户端就装不上）。
+      #   单包 + 服务端解到临时目录再原子 rename，1 次请求替代 6 次。
+      #
+      # ➜ 为什么只在 event_name == 'release' 跑：
+      #   workflow_dispatch 没有 release body ⇒ 没有 notes ⇒ latest.json 的
+      #   notes 字段是空的。那种包推上去，用户看到的更新说明是空白 ——
+      #   比不推更坏（用户会以为「这次没啥可看」）。
+      #
+      # ⚠️ 代价：这步在 dispatch 下不跑，所以 **PR CI 里永远验不到它** ——
+      #   `--self-test` 只保证**判断逻辑**对（4xx 会不会误判成绿 / token 会不会
+      #   进日志 / 多包歧义会不会静默取第一个）。
+      #
+      # ✅ 网络路径已实测（2026-12-02，打的是 ten 的生产端点）：
+      #   · DNS / TLS 通
+      #   · token 对（真 token + 垃圾 body → 400 `not_a_tarball`，不是 401）
+      #   · **nginx 放行 63.6 MiB**（= 真包大小；全传完 400，不是 413）
+      #   · 认证失败时只传 6.8% 就断（`proxy_request_buffering off` 生效）
+      #
+      # ⚠️ 仍然没验的：**`release` 事件下的完整闭环**（取 body → 抽 notes →
+      #   推一个**合法**包 → 200 → `/download/` 可取 → latest.json 指针更新）。
+      #   要验就得往生产塞一个版本 —— 那是发版的权限，不是 CI 的。
+      #   所以真发版那天出红，先按这个对：
+      #     413 + HTML  = 路径写错 / nginx 那条 location 没上（不是包的问题）
+      #     413 + JSON  = 服务器 `release_upload_max_bytes`（已经过 nginx 了）
+      #     401         = gitea secret 跟服务器 .env 不一致
+      #     503         = 服务器根本没配 token
+      #     409 version_not_newer / version_exists = 版本没抬 / 同版本字节不同
+      #     409 busy    = 有别的上传在跑，等一会重试，不是包的问题
+      #     200 + idempotent:true = 这个版本已经在了，**不是失败**
+      - name: 推送更新包到 dgc
+        if: ${{ gitea.event_name == 'release' }}
+        env:
+          # ⚠️ DGC_BASE_URL **不在这里重写** —— 顶层 env 已经有
+          #    `DGC_BASE_URL: ${{ vars.DGC_BASE_URL }}` 了（下载目录和 API 同源）。
+          #    在这里再写一遍就是第二份声明：vars 改名时得改两处，而且
+          #    两处写得不一致时（比如一处带了尾斜杠）很难看出来。
+          DGC_RELEASE_UPLOAD_TOKEN: ${{ secrets.DGC_RELEASE_UPLOAD_TOKEN }}
+        run: |
+          set -u
+          # 传**目录**而不是 glob：由脚本自己找唯一的 legion-update-*.tar.gz，
+          # 匹配到多个就红（不猜）。在 yaml 里写 glob 会把歧义交给 curl。
+          bash scripts/push-release-bundle.sh out
