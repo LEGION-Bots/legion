@@ -61,6 +61,13 @@ import { parseVideoFileSrc, VIDEO_FILE_MARK } from "$lib/markdown/video-file";
 //    （`attachment.ts` 已用），不是新依赖。
 import { assetUrl } from "$lib/ipc";
 import { highlightToHtml, languageFor } from "$lib/code/hljs";
+import { escapeAttr, escapeHtml } from "$lib/markdown/escape";
+import {
+  collapseInjectedBlocks,
+  INJECTED_PLACEHOLDER_RE,
+  injectedBlockHtml,
+  type InjectedBlock,
+} from "$lib/markdown/injected-blocks";
 
 // ⚠️ 语言注册表 / 别名 / 高亮函数**都在 `$lib/code/hljs.ts`**（2026-11-28 抽走）。
 //    它能同时服务两个面：这里（md 里的代码块）和 `CodeView.svelte`（整份源码）。
@@ -469,6 +476,32 @@ let currentWithHighlight = true;
 let currentAskButtons = true;
 
 /**
+ * 这一轮要还原的**注入块**（`html` renderer 按占位下标取）。
+ *
+ * 同 `currentWithHighlight` 的约定：**只在同步 `parse` 期间有效**，
+ * 由 `renderBubbleMarkdown` 在 `finally` 里恢复。
+ *
+ * ⚠️ 生命周期真的短：`parse` 返回后这个数组就清空 —— 所以占位**必须**
+ *    在这一轮里被替换掉（漏一个就只剩一行 `<div …>` 裸在气泡里，看得见）。
+ */
+let currentInjected: InjectedBlock[] = [];
+
+/**
+ * 这个 html token 是不是**我们自己的**折叠占位？是就返回折叠条的 HTML。
+ *
+ * ⚠️ **安全边界就在这里**：下标必须落在 `currentInjected` 范围内 ——
+ *    agent 正文里写一个同形的 `<div data-injected-collapsed="7"></div>`
+ *    时，没有对应块 ⇒ 返回 `null` ⇒ 走**普通的转义**（可见文字，不是元素）。
+ *    没有这条，任何人都能绕过闸 1 输出活 DOM。
+ */
+function injectedPlaceholderHtml(text: string): string | null {
+  const m = INJECTED_PLACEHOLDER_RE.exec(text.trim());
+  if (!m) return null;
+  const block = currentInjected[Number(m[1])];
+  return block ? injectedBlockHtml(block) : null;
+}
+
+/**
  * GitHub 的 callout 语法：`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`。
  *
  * # 为什么要在 tokenizer 层做，而不是修补 blockquote 的 token
@@ -681,7 +714,22 @@ function ensureMarked() {
       },
 
       html: (token) => {
-        const escaped = escapeHtml(token.text ?? "");
+        const text = token.text ?? "";
+        /**
+         * ⭐ 注入上下文块的折叠占位（issue #1318）—— **先于转义判**。
+         *
+         * 占位是我们自己在 `collapseInjectedBlocks` 里写进去的
+         * （`<div data-injected-collapsed="0"></div>`），marked 把它当
+         * block html token 交到这里。认出它就返回折叠条 HTML。
+         *
+         * ⚠️ **闸 1 一个字没改**：这里只多了一条「认自己占位」的分支，
+         *    认不出（下标越界 / 不是那个形状）就走下面原样的转义。
+         *    安全性不靠「相信输入」，靠「只认自己刚写下的下标」。
+         */
+        const injected = injectedPlaceholderHtml(text);
+        if (injected !== null) return injected;
+
+        const escaped = escapeHtml(text);
         return token.block ? `<p>${escaped}</p>` : escaped;
       },
 
@@ -963,47 +1011,54 @@ function ensureMarked() {
  */
 export function renderBubbleMarkdown(
   source: string,
-  opts?: { withHighlight?: boolean; askButtons?: boolean },
+  opts?: { withHighlight?: boolean; askButtons?: boolean; collapseInjected?: boolean },
 ): string {
   ensureMarked();
-  const src = normalizeFileEmbeds(defangLinks(source ?? ""));
+  const normalized = normalizeFileEmbeds(defangLinks(source ?? ""));
+
+  /**
+   * ⭐ 注入上下文块剥壳（issue #1318）。
+   *
+   * 为什么在**这里**（而不是库里、不是 DOM 挂载后）：
+   * · 这是气泡正文的**唯一出口**（`MarkdownBody` 和 `MarkdownView` 都走它）；
+   * · raw 是历史 —— 不洗不迁不改写，脏是既成事实，**出口转码**；
+   * · 发生在 `marked` **之前**，所以被折的正文不会被当 markdown 渲染出来。
+   *
+   * ⚠️ 默认开 —— 新调用点忘了传，默认落在「止血」那一侧（宁可折，不让原文裸奔）。
+   *    真的不该折的面（文档阅读器，见 `MarkdownView.svelte`）**显式传 false**。
+   */
+  const collapsed =
+    opts?.collapseInjected ?? true
+      ? collapseInjectedBlocks(normalized)
+      : { src: normalized, blocks: [] as InjectedBlock[] };
+  const src = collapsed.src;
 
   // ⚠️ 同步设置 + finally 恢复（见 `currentWithHighlight` 的注释：
   //    `parse` 是同步的，所以不存在串场）
   const prev = currentWithHighlight;
   const prevAsk = currentAskButtons;
+  const prevInjected = currentInjected;
   currentWithHighlight = opts?.withHighlight ?? true;
   currentAskButtons = opts?.askButtons ?? true;
+  currentInjected = collapsed.blocks;
   try {
     const out = marked.parse(src, { async: false });
     return typeof out === "string" ? out : "";
   } catch {
-    // 渲染失败不能让气泡消失 —— 退化成纯文本（转义后）
-    return escapeHtml(src);
+    /**
+     * 渲染失败不能让气泡消失 —— 退化成纯文本（转义后）。
+     *
+     * ⚠️ 用 `normalized` 而**不是** `src`：`src` 里注入块已被占位替换，
+     *    拿它退纯文本会**把块内容弄丢**（只剩一行 `<div …>`）。
+     *    降级路上宁可展原文，不可丢内容。
+     */
+    return escapeHtml(normalized);
   } finally {
     currentWithHighlight = prev;
     currentAskButtons = prevAsk;
+    currentInjected = prevInjected;
   }
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/**
- * 转义要放进 **HTML 属性值**（`"` 包裹）的内容。
- *
- * ⚠️ 必须做 —— 文件名里可能有 `"`（`报告"终版".pdf`），
- * 不转义就直接**破坏属性边界**，轻则显示错乱重则注入。
- */
-function escapeAttr(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+// ⚠️ `escapeHtml` / `escapeAttr` 已搬到 `$lib/markdown/escape.ts`（2026-12-02，issue #1318）：
+//    `injected-blocks.ts` 也要用它们，留在这里就成了循环依赖。

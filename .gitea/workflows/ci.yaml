@@ -218,6 +218,25 @@ jobs:
           fi
           python3 scripts/assemble-update-bundle.py --self-test
 
+      # ── 推包脚本的自证（#700 S4a）──────────────────────────
+      # 这一步的失败模式**全是静默的**，每一条都会让坏包上生产、用户自动更新装上：
+      #   4xx 当成功 / token 打进 job 日志 / 多包歧义静默取第一个 /
+      #   连接失败当成功 / idempotent 当失败。
+      # 所以 self-test 不是附赠品 —— 它测的就是「这些判据会不会红」。
+      #
+      # ⚠️ 真跑要真 token + 真端点，CI 里没有（发版才推）。
+      #    这里把 curl 换成桩：桩记调用次数，所以「请求没被发出去」和
+      #    「发出去了但被当成成功」不会长得一样。
+      # ⚠️ 容器默认 shell 是 **sh（dash）** ⇒ 只写 `set -eu`，脚本用 bash 显式调。
+      - name: 推包脚本自证（#700）
+        run: |
+          set -eu
+          if ! command -v bash >/dev/null 2>&1; then
+            echo "❌ 容器里没有 bash，推包脚本自证无法运行 —— 别改成跳过，换镜像。"
+            exit 1
+          fi
+          bash scripts/push-release-bundle.sh --self-test
+
       # ── skill 副本漂移闸门的**自证**（不是跑真闸门！）─────────────────────
       # ⚠️ 为什么 CI 跑 --self-test 而不跑真检查：
       #    CI runner 上**没有** `~/.legion/skills`（那是开发机的用户运行时目录）。
