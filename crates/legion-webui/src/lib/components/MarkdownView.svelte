@@ -107,9 +107,23 @@
    *
    * ⚠️ `askButtons: false` —— 文档里**不出选项按钮**：这里没有输入框，
    * 点了发不出去。文案仍然完整显示，只是不再是个按钮。
+   *
+   * ⚠️ `collapseInjected: false` —— **文档阅读器不折注入块**（issue #1318）。
+   *
+   * 折的是「模型把注入上下文续写进气泡」这个**输出故障**；而这里展示的是
+   * **文件内容** —— 有人把一段注入原文引用进报告里（shi 查 #1318 时就写过
+   * 11 段），那是**证据**，是用户主动要读的东西。同一份渲染器服务两个面，
+   * 所以这个面必须显式关。「为了修故障顺手改了文档展示」不是小事，
+   * 它会把别人报告里的证据吃掉。
    */
   const html = $derived(
-    !source ? "" : renderBubbleMarkdown(source, { withHighlight: true, askButtons: false }),
+    !source
+      ? ""
+      : renderBubbleMarkdown(source, {
+          withHighlight: true,
+          askButtons: false,
+          collapseInjected: false,
+        }),
   );
 
   /**

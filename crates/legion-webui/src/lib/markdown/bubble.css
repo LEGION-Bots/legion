@@ -1801,3 +1801,50 @@
 .md-body [data-video-file] {
   display: inline;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   注入上下文块的折叠条（issue #1318）
+   ══════════════════════════════════════════════════════════════
+
+   结构由 `render-bubble.ts` 的 html renderer 产出（走
+   `injected-blocks.ts` 的 `injectedBlockHtml`）：
+
+   ```html
+   <details class="md-injected"><summary>已收起 · 记忆注入 N 字（tag）</summary><pre>原文</pre></details>
+   ```
+
+   判据：它必须**一眼看出是个「收起的东西」**，而不是看起来像正文的一行字 ——
+   这个改动的全部意义就是「把零边界变成有边界」。所以给它一圈虚线边框
+   （跟代码块的实线卡区分开：它不是内容，是「有东西被收起来了」）。
+
+   ⚠️ 交互靠 `<details>` 原生，**这里不许出现 JS**。
+   ⚠️ `pre` 要 `white-space: pre-wrap`：注入原文里有长行（REM 条目是一行很长的中文），
+      不换行就得横向滚，展开后一行只能看见半句。
+*/
+
+.md-body details.md-injected {
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-item);
+  background: color-mix(in oklab, var(--muted) 30%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(var(--fs-body) - 1px);
+}
+
+.md-body details.md-injected > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 展开后的原文 —— 只看不改：不参与高亮、不出复制按钮 */
+.md-body details.md-injected > pre {
+  margin: var(--sp-2) 0 0;
+  padding: var(--sp-2);
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: calc(var(--fs-body) - 2px);
+  color: var(--text-1);
+}
