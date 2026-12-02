@@ -9,6 +9,7 @@
 #   ./scripts/build-macos-signed.sh --no-download-check    # 跳过「模拟下载」那步
 #   ./scripts/build-macos-signed.sh --no-notarize          # 只签名（⚠️ 交付出去会被拦）
 #   ./scripts/build-macos-signed.sh --debug                # debug 包（不给用户，别签名）
+#   BUILD_RETRIES=0 ./scripts/build-macos-signed.sh         # 关掉「构建期网络抖动自动重试」（默认 2 次）
 #
 # 凭据（不进仓库，按顺序找第一个存在的）：
 #   $LEGION_SIGN_ENV → ~/.config/legion/macos-sign.env → ~/.config/ides/macos-sign.env
@@ -168,9 +169,20 @@ fi
 #    全是制表符。这种错法输出的空和「没有残留挂载」长得一模一样（2026-11-30 实测）。
 STALE="$(hdiutil info 2>/dev/null | awk -F'\t' '$3 ~ "^/Volumes/legion" {print $3}')"
 if [ -n "$STALE" ]; then
-  warn "有残留的 legion dmg 挂载，打包可能失败（先卸载）："
+  # ⚠️ 从「只警告」改成「自己卸」。2026-12-02 实测：上一轮 job 崩在模拟下载那一步，
+  #    没走到 detach，残留卷留在这台 host runner 上；下一个 job 又撞名成 `/Volumes/legion 1`,
+  #    而 `awk '{print $NF}'` 对带空格的卷名只取到末尾那个 `1` ⇒ 永远找不到 legion.app。
+  #    只警告不清理，等于把这个坑留给下一次运行。
+  warn "有残留的 legion dmg 挂载（上一轮崩在中途），尝试卸载："
   printf '%s\n' "$STALE" | sed 's/^/    /' >&2
-  warn "    卸载：hdiutil detach '<挂载点>'"
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if hdiutil detach "$m" -quiet >/dev/null 2>&1; then
+      ok "已卸载残留挂载：$m"
+    else
+      warn "卸不掉（可能有进程占用）：$m —— 打包可能失败，手动 hdiutil detach '$m'"
+    fi
+  done <<< "$STALE"
 fi
 
 # ── 3. 构建（签名 + 公证 app 由 Tauri 在构建时做）────────────────────────
@@ -183,11 +195,46 @@ else
   # ⚠️ build-macos.sh 末尾会打一句「要给别人试，得配 Developer ID 证书 + 公证」——
   #    那是它的静态提示（写于本脚本之前），本次已经由本脚本接管。**以本脚本末尾的终判为准。**
   info "（下面 build-macos.sh 末尾那句『得配证书 + 公证』是它的旧提示，忽略 —— 本脚本已接管）"
-  if [ ${#PASSTHRU[@]} -gt 0 ]; then
-    "$REPO_ROOT/scripts/build-macos.sh" "${PASSTHRU[@]}"
-  else
-    "$REPO_ROOT/scripts/build-macos.sh"
-  fi
+  build_attempt() {
+    if [ ${#PASSTHRU[@]} -gt 0 ]; then
+      "$REPO_ROOT/scripts/build-macos.sh" "${PASSTHRU[@]}"
+    else
+      "$REPO_ROOT/scripts/build-macos.sh"
+    fi
+  }
+
+  # ── 公证的网络抖动：重试整个 build ─────────────────────────────────
+  # ⚠️ app 的公证是 **Tauri 在构建内部做的**，本脚本拿不到那一步的控制权 ——
+  #    它失败就是整条 build 失败。2026-12-02 实测：一次 `HTTPClientError.connectTimeout`
+  #    （连 TCP 都没建起来，没有 HTTP 状态码 ⇒ 不是限流、不是被拒），
+  #    废掉了前面 7m26s 的编译 + 签名，而 20 分钟前同一个 job 刚公证成功两次。
+  # ⇒ 只对**能识别的网络错**重跑 build（增量编译，第二遍主要花在重新 bundle+签+公证）。
+  # ⚠️ 不认识的错一律不重试：把真 bug 重试成绿的，比红着更难查。
+  BUILD_RETRIES="${BUILD_RETRIES:-2}"
+  is_network_flake() {
+    grep -qiE 'HTTPClientError\.(connect|request)Timeout|NSURLErrorTimedOut|NSURLErrorNetworkConnectionLost|network connection was lost|connection reset by peer|Operation timed out' "$1"
+  }
+  attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    BLOG="$(mktemp -t legion-build)"
+    if build_attempt 2>&1 | tee "$BLOG"; then
+      rm -f "$BLOG"
+      break
+    fi
+    if ! is_network_flake "$BLOG"; then
+      warn "构建失败，但这不像网络错（日志里没有 connectTimeout / timed out 之类）—— 不重试"
+      die "构建失败（第 $attempt 次，非网络原因）。完整输出在上方；构建日志：$BLOG"
+    fi
+    if [ "$attempt" -gt "$BUILD_RETRIES" ]; then
+      die "构建连续 $attempt 次因**网络**失败（Apple 侧建连超时）—— 不是公证被拒、不是凭据问题。
+   本机到 Apple 的连接在抖动：过几分钟再跑；已经有产物时用 --skip-build 只补后半段。
+   最后一份构建日志：$BLOG"
+    fi
+    warn "第 $attempt 次构建因网络失败（Apple 侧建连超时）—— 还剩 $(($BUILD_RETRIES + 1 - attempt)) 次额度"
+    warn "  $(($attempt * 30)) 秒后重跑（增量编译，主要成本是重新 bundle + 签名 + 公证）"
+    sleep $((attempt * 30))
+  done
 fi
 
 # ── 4. 定位产物（问 cargo，不猜路径 —— 设了 CARGO_TARGET_DIR 时路径会变）──
@@ -348,8 +395,19 @@ if [ "$DOWNLOAD_CHECK" -eq 1 ]; then
   xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$QDIR/downloaded.dmg"
   xattr -p com.apple.quarantine "$QDIR/downloaded.dmg" | sed 's/^/    /'
   hdiutil verify "$QDIR/downloaded.dmg" 2>&1 | tail -1 | sed 's/^/    /'
-  MP="$(hdiutil attach -nobrowse -readonly "$QDIR/downloaded.dmg" 2>/dev/null | tail -1 | awk '{print $NF}')"
-  [ -d "$MP/legion.app" ] || die "挂载后没找到 legion.app（挂载点 ${MP}）"
+  MP="$QDIR/mnt"
+  mkdir -p "$MP"
+  # ⚠️ 不用 `hdiutil attach | tail -1 | awk '{print $NF}'` 取挂载点（2026-12-02 实测）：
+  #    卷名撞名时 macOS 会命名成 `/Volumes/legion 1`，`$NF` 按空格切只取到 `1`,
+  #    于是 `[ -d "$MP/legion.app" ]` 永远为假；而撞名的成因通常是**上一轮崩溃留下的残留卷**,
+  #    所以这个错法一旦发生就会稳定复现。实测两个同 volname 的 dmg 依次挂载：
+  #      raw=/dev/disk8s1\t...\t/Volumes/alex-test 1  →  awkNF=[1]
+  # ⇒ 显式指定 -mountpoint，路径自己定，不再解析 hdiutil 的格式化输出。
+  hdiutil attach -nobrowse -readonly -mountpoint "$MP" "$QDIR/downloaded.dmg" >/dev/null 2>&1 \
+    || die "挂载失败：$QDIR/downloaded.dmg"
+  [ -d "$MP/legion.app" ] \
+    || die "挂载后没找到 legion.app（挂载点 $MP，里面有：$(ls -A "$MP" 2>/dev/null | tr '\n' ' '))
+   ⚠️ trap 靠 MP 有效才能 detach —— 这里红了也不能把卷留在机器上。"
   Q_SPCTL="$(spctl -a -vvv -t exec "$MP/legion.app" 2>&1 || true)"
   printf '%s\n' "$Q_SPCTL" | sed 's/^/    /'
   case "$Q_SPCTL" in
