@@ -52,6 +52,20 @@ tauri-plugin-opener = "2"
 #    **但 Rust 侧一直没实现** ⇒ 真机上点「＋」**什么都不发生**（静默）。
 #    本轮补上。
 tauri-plugin-dialog = "2"
+# ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
+#
+# ## ⚠️ 为什么是 2.14 起的版本（不是随便一个 "2"）
+#
+# 我们靠的是它**内置的 Linux 包安装**：`install_inner` 会按二进制里的
+# `__TAURI_BUNDLE_TYPE_VAR_*` 标记分派 —— deb 安装的走 `install_deb`
+# （`pkexec dpkg -i` → zenity/kdialog → `sudo` 三层兜底），mac 走 `.app` 替换，
+# windows 走 msi/nsis。**没有这一段的话 Linux 上只能装 AppImage**，
+# 而我们发的是 deb ⇒ 得自己写一套提权安装，三个平台各写一遍。
+#
+# `2.14.1` 是我们实测过的那个版本（拉下 crate 解包、逐行读过 `install_deb`，
+# 也在线上 deb 的二进制里验到 `__TAURI_BUNDLE_TYPE_VAR_DEB` 标记）。
+# 写 `2` 而不是 `=2.14.1`：minor 升级是同一套语义，锁死反而挡住安全修复。
+tauri-plugin-updater = "2"
 # ⭐ **剪贴板读取**（粘贴附件：截图 / 复制图片 / 复制文件路径）
 #
 # 为什么不用官方的 `tauri-plugin-clipboard-manager`：它**只支持 text / image /

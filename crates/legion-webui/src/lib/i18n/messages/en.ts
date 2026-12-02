@@ -1675,4 +1675,46 @@ export const en: Messages = {
     effortXhigh: "Extra high",
   },
 
+  /** Self-update (#700 S4b). See `zh.ts` for the reasoning behind the split. */
+  update: {
+    checkMenu: "Check for updates",
+    checkMenuAvailable: (version: string) => `Update available: ${version}`,
+    checkMenuChecking: "Checking for updates…",
+
+    dialogTitle: "Software update",
+    checking: "Checking for updates…",
+    upToDate: (version: string) => `You're on the latest version (${version})`,
+    availableTitle: (version: string) => `Version ${version} is available`,
+    releasedOn: (date: string) => `Released ${date}`,
+    noNotes: "No release notes for this version.",
+    notesHeading: "What's new",
+
+    download: "Download",
+    downloading: (pct: string) => `Downloading ${pct}`,
+    downloadingUnknown: (size: string) => `Downloading (${size} so far)`,
+    downloadedHint: (size: string) => `Downloaded ${size}. Click below to install.`,
+    installNow: "Install now",
+
+    installing: "Installing…",
+    installingHint: "Your system may ask for a password.",
+    installingHintQuit: "legion will close once it's done; open it again afterwards.",
+
+    installedTitle: (version: string) => `${version} installed`,
+    installedHint: "Restart legion to start using the new version.",
+    relaunch: "Restart now",
+
+    later: "Not now",
+    close: "Close",
+    retry: "Retry",
+    cancelled: "Installation cancelled.",
+
+    failNotConfigured: "The update service isn't configured. That's on us, not your network.",
+    failNetwork: "Couldn't reach the update server. Check your connection and try again.",
+    failBadSignature: "The update package failed verification and was not installed. Please tell us about this.",
+    failUnsupportedPlatform: "Automatic updates aren't available for this platform yet. Please install manually from the download page.",
+    failInstallFailed: "The update couldn't be installed (the file may be in use). Retry, or download it manually.",
+    failUnknown: "Something went wrong during the update. You can retry; if it keeps happening, send us the details below.",
+    detailToggle: "Error details",
+  },
+
 };

@@ -165,8 +165,17 @@ import { cn } from "$lib/utils.js";
     Crown,
     LogOut,
     Check,
+    ArrowDownToLine,
   } from "@lucide/svelte";
   import { startupStep } from "$lib/startup-step";
+  /**
+   * ⭐ 自更新（#700 S4b）。
+   *
+   * ⚠️ 菜单项和弹窗必须用**同一份** store（`updater` 是单例）——
+   * 否则「菜单里点了检查，弹窗不更新」。
+   */
+  import { updater } from "$lib/update/store.svelte";
+  import UpdateDialog from "$lib/update/UpdateDialog.svelte";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
   const auth = getAuth();
@@ -717,6 +726,38 @@ const drafts = createDraftStore();
     } catch {
       appVersion = null;
     }
+  });
+
+  /**
+   * 菜单里那一项的文案 —— 三个状态，**文字自己说明情况**。
+   *
+   * ⚠️ 不在头像上挂红点：那会动账户条目的布局，而「文字变了」已经是提示。
+   * 真想要小红点再单独加（`model.ts` 里有 `wantsAttention()` 等着）。
+   */
+  const updateMenuLabel = $derived.by(() => {
+    const u = t().update;
+    const s = updater.state;
+    if (s.phase === "checking") return u.checkMenuChecking;
+    if (s.phase === "available") return u.checkMenuAvailable(s.version);
+    if (s.phase === "downloaded") return u.checkMenuAvailable(s.version);
+    return u.checkMenu;
+  });
+
+  /**
+   * 启动时的自动检查 —— **延迟 8 秒**。
+   *
+   * ## ⚠️ 为什么不能立刻查
+   *
+   * 启动那几秒正在「读记忆 / 起 agent / 连 MCP」，一个网络往返抢在前面会拖慢首屏；
+   * 而更新这东西**用户等得起 8 秒**（他连界面都没看完）。
+   *
+   * ⚠️ 节流（24h）在 store 里（`shouldAutoCheck`）—— 这里只负责「晚一点叫」。
+   *    手动点菜单项走的是 `check(true)`，**不受节流**。
+   */
+  onMount(() => {
+    if (!updater.supported) return;
+    const timer = setTimeout(() => void updater.autoCheck(), 8000);
+    return () => clearTimeout(timer);
   });
 
   /**
@@ -2293,6 +2334,19 @@ const drafts = createDraftStore();
               <DropdownMenu.Item onclick={() => openSettings()}>
                 <Settings />{t().nav.settings}
               </DropdownMenu.Item>
+              <!--
+                ⭐ **检查更新**（#700 S4b）—— 煊 2026-12-02 画的框就在这里（设置下面、退出登录上面）。
+
+                ⚠️ 文案会变：「发现新版本 0.6.2」跟「检查更新」**不是同一个入口形状**。
+                  用户不需要先点进去才知道有没有。
+              -->
+              <DropdownMenu.Item
+                onclick={() => void updater.check(true)}
+                disabled={updater.state.phase === "checking"}
+                data-testid="menu-check-update"
+              >
+                <ArrowDownToLine />{updateMenuLabel}
+              </DropdownMenu.Item>
               <DropdownMenu.Separator />
               <DropdownMenu.Item
                 onclick={async () => {
@@ -2556,6 +2610,9 @@ const drafts = createDraftStore();
   section={settingsSection}
   {wb}
 />
+
+<!-- ⭐ 更新弹窗（#700 S4b）—— 全局一个实例，开关在 store 里 -->
+<UpdateDialog />
 
 {#if toast}
   <div

@@ -1627,6 +1627,77 @@ export type OrgView = {
   path: string;
 };
 
+// ---------- ⭐ 自更新（#700 S4b）----------
+
+/**
+ * 更新链路上可能坏的**哪一种** —— 给代码 `switch` 的，不是文案。
+ *
+ * 理由跟 `AuthFailureReason` 一模一样：不同的原因，用户该做的事完全不同。
+ *
+ * | 原因 | 用户该做什么 | 要不要给「重试」|
+ * |---|---|---|
+ * | `not_configured` | **什么都不用做**（是我们的锅，配置没跟上） | ❌ |
+ * | `network` | 等会儿重试 | ✅ |
+ * | `bad_signature` | ⚠️ **别点重试** —— 要么发错包，要么有人在中间改了 `latest.json` | ❌（要报给我们） |
+ * | `unsupported_platform` | 手动去下载页装（当前平台还没进 `latest.json`） | ❌ |
+ * | `install_failed` | 看详情 / 手动下载安装 | 视情况 |
+ * | `unknown` | 重试，不行就报 | ✅ |
+ */
+export type UpdateFailure =
+  | "not_configured"
+  | "network"
+  | "bad_signature"
+  | "unsupported_platform"
+  | "install_failed"
+  | "unknown";
+
+/**
+ * 更新状态机的**一步**。
+ *
+ * 对应 Rust 的 `update_cmds::UpdateStatus`（`serde(tag = "kind")`）——
+ * **不是**「版本号 + 一堆可选字段」，因为那样描述不了「失败」：
+ * 一个 `version?: string` 的接口在失败时长得跟「没有更新」一样。
+ *
+ * ## ⚠️ `up_to_date` 和 `failed` 必须分开
+ *
+ * 最常见的错法：网络一挂就当成「已是最新」。用户会以为自己是最新版，
+ * 可能几年都是，**而且永远不会有人发现**。
+ *
+ * ## ⚠️ `cancelled` 也不是 `failed`
+ *
+ * Linux 装包要弹 polkit 密码框。**用户点取消是他的选择，不是故障。**
+ */
+export type UpdateStatus =
+  | { kind: "up_to_date"; current: string }
+  | {
+      kind: "available";
+      current: string;
+      version: string;
+      /** 发布时间（**Unix 秒**）—— 由前端按本地时区格式化 */
+      date: number | null;
+      /** 更新说明（`latest.json` 的 `notes`）。`null` = 这版没写，**不是加载中** */
+      notes: string | null;
+    }
+  | { kind: "downloaded"; version: string; size: number }
+  | { kind: "installed"; version: string }
+  | { kind: "cancelled" }
+  | { kind: "failed"; reason: UpdateFailure; message: string };
+
+/** 下载进度的载荷（Rust 侧 `update_cmds::Progress`）。 */
+export interface UpdateProgress {
+  downloaded: number;
+  /** `null` = 服务器没给 `Content-Length`（那就只能显示已下载多少） */
+  total: number | null;
+}
+
+/**
+ * 下载进度事件名。
+ *
+ * ⚠️ **必须跟 `update_cmds::PROGRESS_EVENT` 逐字一致** —— 它不是契约推导出来的，
+ * 是一边写死的字符串。改了那边不改这边 = 进度条永远不动（而且**不报错**）。
+ */
+export const UPDATE_PROGRESS_EVENT = "update:download-progress";
+
 export interface Commands {
   /** 骨架探针：验证 IPC 链路 */
   greet: {
@@ -3652,6 +3723,65 @@ export interface Commands {
     args: { draft: ProviderDraft };
     result: ProviderTestOutcome;
   };
+
+  // ⭐ 自更新（#700 S4b）—— 五条：查 / 下 / 装 / 丢 / 重启
+
+  /**
+   * **检查更新**。
+   *
+   * ⚠️ 返回**永远**是 `UpdateStatus`（不是 `Promise` reject）：
+   * 每一种结局都是一个显式变体，`switch` 必须穷举。
+   * 用 `Result::Err` 反而更差 —— 一个 `catch` 就把三种失败原因吞成一种。
+   *
+   * 节流（24h）**不在这一层做** —— 这是「现在查一次」，定时决策在调用方。
+   */
+  updateCheck: {
+    args: Record<string, never>;
+    result: UpdateStatus;
+  };
+
+  /**
+   * **下载**已经检查出来的那个版本（下完**已经验过签名**）。
+   *
+   * `expectedVersion` = 用户在界面上看到的那一版。跟后端存的不是同一个
+   * ⇒ 拒。防的是「看着 0.6.2 的公告点下载、中途线上发了 0.6.3」。
+   *
+   * 进度走事件 `UPDATE_PROGRESS_EVENT`，不从返回值里给。
+   */
+  updateDownload: {
+    args: { expectedVersion: string };
+    result: UpdateStatus;
+  };
+
+  /**
+   * **安装**（包必须已经下载）。
+   *
+   * ## ⚠️ Windows 上这个 Promise **不会 resolve**
+   *
+   * 插件拉起 msi 安装器之后直接 `std::process::exit(0)`。
+   * 所以：这个调用之后**连接断掉是正常的**，不是超时失败。
+   * 调用方不要把「没 resolve」当成错误去提示用户。
+   */
+  updateInstall: {
+    args: { expectedVersion: string };
+    result: UpdateStatus;
+  };
+
+  /** 丢掉手上的更新（用户点「以后再说」）—— 把下载的几十 MB 还回去。 */
+  updateDiscard: {
+    args: Record<string, never>;
+    result: void;
+  };
+
+  /**
+   * 重启到新版本（macOS / Linux 装完必须重启）。
+   *
+   * ⚠️ Windows 装完进程已经退了，这条到不了；新版由安装器自己拉起。
+   */
+  updateRelaunch: {
+    args: Record<string, never>;
+    result: void;
+  };
 }
 
 // ---------- 事件流 ----------
@@ -3929,6 +4059,21 @@ export type WeixinLoginEvent =
 
 export interface Events {
   "agent:stream": AgentStreamEvent;
+
+  /**
+   * ⭐ **下载进度**（#700 S4b）—— `update_download` 期间推，**已节流到 200ms**。
+   *
+   * ## ⚠️ 为什么走事件而不是返回值
+   *
+   * 一个 17-60MB 的包要下几十秒。返回值只能在**结束时**给一次 ——
+   * 没有事件就只能显示一个不动的转圈，「到底在跑还是卡死了」用户分不清。
+   *
+   * ## ⚠️ 事件名是**两边各写一次的字符串**
+   *
+   * 它不在任何 schema 里。Rust 侧 `update_cmds::PROGRESS_EVENT` 改了这边不改，
+   * **不会报错，只会进度条永远不动**。两边都有一行注释互相指名。
+   */
+  "update:download-progress": UpdateProgress;
 
   /*
    * ⭐ **文件拖拽**（四个事件）—— 这是 **Tauri 自己的 webview 事件**，

@@ -61,6 +61,7 @@ const MANAGED: &[&str] = &[
     "TodoDb",        // 待办库
     "AppLog",        // 日志写入器
     "SessionId",     // 本次会话 id
+    "UpdateState",   // 更新器手上那一次更新（检查 → 下载 → 装，三段同一个版本）
 ];
 
 fn src_dir() -> PathBuf {
@@ -231,6 +232,18 @@ fn 白名单里的每一项都真的被_manage_了() {
     }
     let lines: Vec<&str> = all.lines().collect();
 
+    // 注释行不算（`// .manage(db)` 这种被注释掉的不算数）。
+    //
+    // ⚠️ 2026-12-02 实测出来的洞：原版 ①/② 都不排除注释行，
+    // 而「注释掉一行 `.manage()`」恰恰是破坏它最自然的写法。
+    // 变异：把 `.manage(update_cmds::UpdateState::default())` 改成
+    // `// MUTATION: .manage(...)` ⇒ **本测试依旧全绿**（整行删掉才红）。
+    // 那意味着白名单可以挂在一条已经不生效的注释上。
+    let is_code = |l: &str| {
+        let t = l.trim();
+        !t.starts_with("//") && !t.starts_with('*')
+    };
+
     /// `.manage(ident)` 里的 ident（不是类型时）
     fn manage_var(line: &str) -> Option<String> {
         let i = line.find(".manage(")?;
@@ -250,6 +263,10 @@ fn 白名单里的每一项都真的被_manage_了() {
     let mut stale = Vec::new();
     for ty in MANAGED {
         let found = lines.iter().any(|line| {
+            // 注释掉的不算 —— 否则白名单会挂在一条已不生效的行上
+            if !is_code(line) {
+                return false;
+            }
             // ① `.manage(Type...)` —— 同一行
             if line.contains(".manage(") && line.contains(ty) {
                 return true;

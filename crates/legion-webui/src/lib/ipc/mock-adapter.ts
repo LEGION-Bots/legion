@@ -32,6 +32,7 @@ import type {
   SkillRootRow,
   SkillRow,
   ViewerId,
+  UpdateStatus,
 } from "./contract";
 import type {
   CommandArgs,
@@ -321,6 +322,36 @@ export const mockSkills = {
  */
 const APP_VERSION = "0.0.0-mock";
 
+/**
+ * ⭐ **自更新**的 mock 旋钮（#700 S4b）。
+ *
+ * 默认返回「已是最新」—— 快通道里没人想看更新弹窗。
+ * 要在浏览器里看那四种界面，在 CDP 里改这个对象：
+ *
+ * ```js
+ * __MOCK_UPDATE__.nextCheck = {
+ *   kind: "available", current: "0.0.0-mock", version: "0.6.2",
+ *   date: 1796190000, notes: "- 新增自动更新\n- 修了个崩溃"
+ * };
+ * ```
+ *
+ * ⚠️ **不是一个 boolean 开关**：更新的重点就是「四种状态长得不一样」，
+ * 而一个 `hasUpdate` 布尔永远测不到「失败跟最新长得像」那个错。
+ */
+export const mockUpdate = {
+  /** 下一次 `updateCheck` 返回什么。直改它。 */
+  nextCheck: { kind: "up_to_date", current: APP_VERSION } as UpdateStatus,
+  /** `updateDownload` 返回什么（默认模拟一个 17MB 的包）。 */
+  downloadResult: null as UpdateStatus | null,
+  /** `updateInstall` 返回什么。 */
+  installResult: null as UpdateStatus | null,
+  /** 调用记录 —— 测试里断言「该调的都调了 / 不该调的没调」。 */
+  calls: [] as string[],
+};
+
+// 挂到 window 上，CDP 里能直改（跟 `__MOCK_VIDEO_META__` 那套先例一致）。
+(globalThis as { __MOCK_UPDATE__?: typeof mockUpdate }).__MOCK_UPDATE__ = mockUpdate;
+
 export const mockHandlers: MockHandlers = {
   greet: async ({ name }) => {
     await maybeDelay();
@@ -416,6 +447,36 @@ export const mockHandlers: MockHandlers = {
   testProvider: async (args) => {
     await maybeDelay();
     return providersMockHandlers.testProvider(args);
+  },
+  // ⭐ 自更新（#700 S4b）—— 五条。真相全在 `mockUpdate` 里（见它的文档）。
+  updateCheck: async () => {
+    mockUpdate.calls.push("updateCheck");
+    await maybeDelay();
+    return mockUpdate.nextCheck;
+  },
+  updateDownload: async ({ expectedVersion }) => {
+    mockUpdate.calls.push(`updateDownload:${expectedVersion}`);
+    await maybeDelay();
+    return (
+      mockUpdate.downloadResult ?? {
+        kind: "downloaded",
+        version: expectedVersion,
+        size: 17_825_792,
+      }
+    );
+  },
+  updateInstall: async ({ expectedVersion }) => {
+    mockUpdate.calls.push(`updateInstall:${expectedVersion}`);
+    await maybeDelay();
+    return mockUpdate.installResult ?? { kind: "installed", version: expectedVersion };
+  },
+  updateDiscard: async () => {
+    mockUpdate.calls.push("updateDiscard");
+    await maybeDelay();
+  },
+  updateRelaunch: async () => {
+    mockUpdate.calls.push("updateRelaunch");
+    await maybeDelay();
   },
   /**
    * ⭐ mock 版的「发现 agent」—— **模拟扫目录的结果**。

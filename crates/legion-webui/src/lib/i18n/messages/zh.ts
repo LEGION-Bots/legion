@@ -2389,6 +2389,59 @@ export const zh = {
     effortXhigh: "极高",
   },
 
+  /**
+   * ⭐ **自更新**（#700 S4b）。
+   *
+   * ⚠️ 失败文案按 `UpdateFailure` **一个一个分开写**，不用一句「更新失败」兜底：
+   * 找网络和「签名不对」对用户来说是完全不同的两件事（后者要报给我们）。
+   */
+  update: {
+    /** 菜单项（没发现新版本时） */
+    checkMenu: "检查更新",
+    /** 菜单项（发现了新版本）—— 把版本号写进去，别只说「有更新」 */
+    checkMenuAvailable: (version: string) => `发现新版本 ${version}`,
+    /** 菜单项（正在查） */
+    checkMenuChecking: "正在检查更新…",
+
+    dialogTitle: "软件更新",
+    checking: "正在检查更新…",
+    upToDate: (version: string) => `已是最新版本 ${version}`,
+    availableTitle: (version: string) => `发现新版本 ${version}`,
+    releasedOn: (date: string) => `${date} 发布`,
+    /** `latest.json` 里没有 `notes` —— **这是真实状态**，不是「加载中」 */
+    noNotes: "这个版本没有更新说明。",
+    notesHeading: "这版改了什么",
+
+    download: "下载",
+    downloading: (pct: string) => `正在下载 ${pct}`,
+    downloadingUnknown: (size: string) => `正在下载（已下 ${size}）`,
+    downloadedHint: (size: string) => `已下载 ${size}。点下面的按钮开始安装。`,
+    installNow: "立即安装",
+
+    installing: "正在安装…",
+    installingHint: "安装时可能会弹出系统密码框；也可以用这个窗口继续点取消。",
+    installingHintQuit: "装好后 legion 会关闭，需要重新打开。",
+
+    installedTitle: (version: string) => `已安装 ${version}`,
+    installedHint: "需要重启 legion 才会跑新版本。",
+    relaunch: "立即重启",
+
+    later: "以后再说",
+    close: "关闭",
+    retry: "重试",
+    cancelled: "已取消安装。",
+
+    /** 失败原因 —— 一行一句，每个都告诉用户「接下来该干什么」 */
+    failNotConfigured: "更新服务没配置好。这是我们的问题，不是你的网络。",
+    failNetwork: "连不上更新服务器。检查一下网络，稍后再试。",
+    failBadSignature: "更新包校验没通过。为了安全已经中止安装 —— 请把这句话告诉我们。",
+    failUnsupportedPlatform: "这个平台还没开通自动更新。请去官网下载页手动安装。",
+    failInstallFailed: "更新包装不上（可能是文件被占用）。可以重试，或去官网手动下载。",
+    failUnknown: "更新时出了点意外。可以重试；一直不行请把下面的细节告诉我们。",
+    /** 给能展开的「细节」那一栏用 */
+    detailToggle: "出错细节",
+  },
+
 };
 
 /** ⭐ 消息契约：其它语言必须是这个形状（结构 + 值类型，值本身可以不同） */

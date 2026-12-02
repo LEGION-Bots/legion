@@ -64,10 +64,24 @@ latest.json，也不产出压缩包** —— 半成品比没有更危险）。
 
 ## 两个刻意的设计
 
-**不写 `linux-x86_64` 平台块。** Tauri 在 Linux 上只认 AppImage（
-`updater_bundle.rs` 里 `filter(package_type == AppImage)`），deb 给它也装不了。
-linux 用户走「读同一份 JSON 的 version、弹横幅、自己下 deb」那条路，
-自己写 Rust command，不经过插件的 platforms。
+**Linux 写 `linux-x86_64` 平台块，但装的那一步不走插件的 `install()`。**
+
+Tauri 在 Linux 上只认 AppImage 当 updater bundle
+（`updater_bundle.rs` 里 `filter(package_type == AppImage)`），deb 交给它是装不了的。
+但这不影响 `check()` / `download()`：那两个只读一份 JSON 再下载一个 URL 的字节，
+跟本地装的是什么包无关。所以这里照样写 `linux-x86_64`，作用是：
+
+1. `check()` 能认出「有新版本」——**不写这个 key 的话 Linux 上会拿到
+   `Err(TargetNotFound)`**（不是 None，更不是「已是最新」）；
+2. `download()` 把 deb 下下来，并且**先用同一个 pubkey 验过签名**才交出来。
+
+装的那一步（关掉 app → 交给系统包管理器/软件中心打开 deb）由 legion 自己写。
+
+⇒ `linux-x86_64` 的 `signature` 必须是 **deb 自己的 `.sig`**，不是 AppImage 的。
+   deb 不是 tauri build 的 updater 产物，**不会自动生成 .sig**，得在 CI 里
+   用 `tauri signer sign --app-version <ver>` 单独签。
+   顺手带 `--app-version` 是必须的：不带的话 trusted comment 里没有 `version:`，
+   一旦开了 `require_signed_version` 就会被拒（`MissingSignedVersion`）。
 
 **空 `notes` 就不写这个字段。** 空是真实状态，不拿占位值回填。
 
@@ -101,7 +115,8 @@ PLATFORM_SPEC = {
     # platform: (产物模板, 进 latest.json 的 key 列表, 是否需要 .sig)
     "win": ("legion_{ver}_x64_en-US.msi", ["windows-x86_64"], True),
     "mac": ("legion_{ver}_universal.app.tar.gz", ["darwin-aarch64", "darwin-x86_64"], True),
-    "linux": ("legion_{ver}_amd64.deb", [], False),  # deb 不进 platforms（见模块 docstring）
+    # deb 进 platforms 但装法特殊（见模块 docstring）：需要一个真 .sig，由 CI 单独签
+    "linux": ("legion_{ver}_amd64.deb", ["linux-x86_64"], True),
 }
 
 
@@ -310,7 +325,7 @@ def build_latest_json(
     platforms: Dict[str, dict] = {}
     for platform, (tmpl, keys, need_sig) in PLATFORM_SPEC.items():
         if not keys:
-            continue  # linux：不写平台块
+            continue  # 防御：当前没有「只验签、不写平台块」的平台了
         target, _sig = found[platform]
         platforms_entries = {k: {"signature": sig_text[target.name], "url": f"{base}/{target.name}"} for k in keys}
         platforms.update(platforms_entries)
@@ -756,6 +771,18 @@ def self_test() -> int:
             return f"platforms 键不对：{sorted(doc.get('platforms', {}))}"
         if "notes" in doc:
             return "没有 --notes-file 却写了 notes 字段 —— 空是真实状态，不回填占位值"
+        # ⚠️ 上面「platforms 键对不对」那条是**同源**判据：expected_keys 也从
+        #    PLATFORM_SPEC 求，表改错了两边一起变，照样绿。下面几行是**独立尺子**：
+        #    key 名、包后缀、「必须有签名」全写字面量，不复用那张表。
+        #    它才能抓到「Linux 没进 platforms」和「signature 空」这两种真的会让
+        #    某个平台的用户永远收不到更新的错。
+        linux = doc.get("platforms", {}).get("linux-x86_64")
+        if linux is None:
+            return "latest.json 没有 linux-x86_64 —— Linux 上 check() 会 Err(TargetNotFound)"
+        if not linux.get("url", "").endswith(".deb"):
+            return f"linux-x86_64 的 url 不是 deb：{linux.get('url')!r}"
+        if not linux.get("signature"):
+            return "linux-x86_64 的 signature 空 —— download() 会验签失败"
         return ""
 
     def p_sig_name_differs(root, repo):

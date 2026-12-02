@@ -2392,6 +2392,11 @@ mod registry_cmds;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
 mod todo_cmds;
+/// ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
+///
+/// ⚠️ 为什么在壳不在 core：`install()` 要**退出/重启进程**、`pkexec` 弹的是
+/// 这个进程的父窗口 —— core 不依赖 tauri，也没有「进程」这个概念。
+mod update_cmds;
 /// ⭐ 视频站的封面 + 标题（#719 第二刀）—— **纯翻译**，业务在 `legion_core::video`。
 mod video_cmds;
 // ⭐ 微信 iLink 的绑定入口（扫码登录 / 绑定状态 / 解绑）—— 2026-11-29
@@ -3478,6 +3483,13 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         // ⭐ 文件选择框（输入框的「＋」）—— 只为了拿**绝对路径**，见 clipboard_cmds.rs
         .plugin(tauri_plugin_dialog::init())
+        // ⭐ 自更新（#700 S4b）。
+        //
+        // ⚠️ 这里**只用默认配置**（端点 / 公钥 / `requireSignedVersion` 全在
+        //    `tauri.conf.json` 的 `plugins.updater` 里）—— 一条都不在这儿重复。
+        //    理由跟 `auth_cmds` 那段一样：两个事实源迟早会漂，而漂了之后
+        //    「界面说有新版、实际去另一个端点」这种错是静默的。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // ⚠️ 用上面那个 `mcp`（不是再造一个）—— agent 那边的 caller 和
         //    这里的命令必须操作**同一批**连接，否则「命令能列出 server、
         //    agent 调工具却找不到」（两个 manager 实例）。
@@ -3495,6 +3507,8 @@ fn main() {
         // ⭐ 日志（IPC 命令要用 —— 前端不自己写文件，单一写入者）
         .manage(logging_bridge::AppLog(log.clone()))
         .manage(logging_bridge::SessionId(session.clone()))
+        // ⭐ 更新器手上那一次更新（检查到 → 下载 → 装，三段要同一个版本）
+        .manage(update_cmds::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             // ⭐ 日志（前端 console 的 error/warn 走这里落盘）
             logging_bridge::log_write,
@@ -3674,7 +3688,17 @@ fn main() {
             //    agent 工具（`process_list` / `process_output` / `process_stop`）。
             process_cmds::list_processes,
             process_cmds::process_tail,
-            process_cmds::stop_process
+            process_cmds::stop_process,
+            // ⭐ 自更新（#700 S4b）—— 五条：查 / 下 / 装 / 丢 / 重启。
+            //
+            // ⚠️ 五条缺一不可：只有「查」的话，用户点了下载就没下文；
+            //    缺「丢」的话，几十 MB 的包会一直压到进程退出。
+            //    前端状态机就在这五条上转（见 `contract.ts` 的 `UpdateStatus`）。
+            update_cmds::update_check,
+            update_cmds::update_download,
+            update_cmds::update_install,
+            update_cmds::update_discard,
+            update_cmds::update_relaunch
         ])
         .build(app_ctx)
         .expect("error while building tauri application");

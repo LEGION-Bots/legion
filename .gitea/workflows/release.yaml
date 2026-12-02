@@ -697,11 +697,57 @@ jobs:
           done
           ls -l dist
 
+      # ── 给 deb 补 updater 签名 ─────────────────────────────────────
+      # deb **不是** tauri 的 updater 产物（Linux 上只有 AppImage 是，见
+      # `updater_bundle.rs` 里的 `filter(package_type == AppImage)`），所以
+      # bundler 不会给它生成 .sig。但 latest.json 的 `linux-x86_64` 需要一份
+      # 真 minisign 签名 —— 客户端的 `download()` 拿它验下载回来的字节。
+      #
+      # ⚠️ `--app-version` 必须带。不带的话 trusted comment 里只有
+      #    `timestamp:` / `file:`，**没有 `version:`**（实测：CLI 单独签就是不写，
+      #    只有 `tauri build` 自动签才写）。而一旦 `tauri.conf.json` 开了
+      #    `require_signed_version`，无边 version 的包会被拒
+      #    （`Error::MissingSignedVersion`）—— mac/win 带、deb 不带，
+      #    就成了「两个平台能更新、一个平台永远装不上」。
+      - name: 签 deb（updater 用）
+        working-directory: crates/legion-webui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -eu
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../../Cargo.toml | head -1)
+          echo "cargo version = $ver"
+          if [ -z "$ver" ]; then
+            echo "❌ 从 Cargo.toml 拿不到版本号"
+            exit 1
+          fi
+          found=0
+          for f in ../../dist/*.deb; do
+            [ -f "$f" ] || continue
+            found=1
+            echo "签 $(basename "$f")"
+            npx --no-install tauri signer sign --app-version "$ver" "$f"
+            if [ ! -s "$f.sig" ]; then
+              echo "❌ 签完没出 .sig"
+              exit 1
+            fi
+            ls -l "$f.sig"
+          done
+          if [ "$found" = 0 ]; then
+            echo "❌ dist 里没有 .deb，没什么可签的"
+            exit 1
+          fi
+          echo "✅ deb 及其 .sig 就绪"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v3
         with:
           name: legion-linux-deb
-          path: dist/*.deb
+          # ⚠️ .sig 必须一起带走：只拿 deb 不带签名，assemble 那步会红在「缺 .sig」
+          path: |
+            dist/*.deb
+            dist/*.deb.sig
 
       # ── 发布到 release assets ───────────────────────────────────────
       # 只在 release 事件做（手动触发没有 tag，硬传会挂到别人的 release 上）。
