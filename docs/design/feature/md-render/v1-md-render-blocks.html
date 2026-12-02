@@ -1,4 +1,16 @@
 <!doctype html>
+<!--
+  ⚠️ 这份稿子的 CSS 是**手抄的**（单文件自包含是 preview 的规矩），
+  而落地后真正的权威来源是
+  crates/legion-webui/src/lib/markdown/bubble.css + src/app.css。
+
+  ⇒ **两者会漂。**这就是「稿子和落地相差甚远」的根源：
+  两份独立实现，靠人眼看齐。
+
+  2026-12-02：四块已实现。活样本在快通道 —— mock-adapter 里 `er#3` 那条消息
+  （根路径 `/` → 跳过登录 → er 会话，滚到那条看）。
+  要改视觉 → 改真 CSS，改完把这里同步一遍；不一致时**真代码说了算**。
+-->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -23,6 +35,11 @@
     --brand-text: light-dark(#8a5a00, #f1dcb9);
     --brand-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
     --brand-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    /* ⚠️ IMPORTANT 用**紫**，不是 --brand-*（暖橘）。
+       2026-12-02 出稿当天发现：「重要」和「警告」并排扫不出来 ——
+       两者的左边框 / 底色 / 小标题几乎同色。落地时新增了 `--attention`。 */
+    --attention: light-dark(#6d4aa8, #a78bfa);
+    --attention-bg: light-dark(rgba(109,74,168,.08), rgba(167,139,250,.1));
     --ok: light-dark(#1e7a44, #6fae86);
     --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
     --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
@@ -168,7 +185,7 @@
   .callout > p { margin: 0; color: var(--text-2); }
   .callout > p + p { margin-top: 6px; }
   .callout.tip       { --c: var(--ok);      --cbg: var(--ok-bg);     }
-  .callout.important { --c: var(--brand-text); --cbg: var(--brand-soft); }
+  .callout.important { --c: var(--attention); --cbg: var(--attention-bg); }
   .callout.warning   { --c: var(--effort-warm);
                        --cbg: color-mix(in oklab, var(--effort-warm) 9%, transparent); }
   .callout.caution   { --c: var(--danger); --cbg: var(--danger-bg); }

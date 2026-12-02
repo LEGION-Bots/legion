@@ -1505,7 +1505,7 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
-| [v1](./feature/md-render/v1-md-render-blocks.html) | 2026-12-02 | 四块「确定」的：① 任务列表（**只读**，方框是写下来的状态不是控件）② Callout 五型（GitHub 语法 `> [!NOTE]`）③ 代码块语言标签（**顺手拆掉一条假注释**：`render-bubble.ts:145` 写着「CSS 的语言标签要读它」，而 `language-` 在两个 CSS 里 0 命中，那行 CSS 从来没存在过）④ 表格溢出（包容器，**不给 table 加 display:block** —— 那会让窄表也占满整行）。<br>**⚠️ 遗留待拍**：「重要」（琥珀）和「警告」（橙）**同色系、扫不出来**，需要换色或合并。 | ⏳ 待煊拍板 |
+| [v1](./feature/md-render/v1-md-render-blocks.html) | 2026-12-02 | 四块「确定」的：① 任务列表（**只读**，方框是写下来的状态不是控件）② Callout 五型（GitHub 语法 `> [!NOTE]`）③ 代码块语言标签（**顺手拆掉一条假注释**：`render-bubble.ts:145` 写着「CSS 的语言标签要读它」，而 `language-` 在两个 CSS 里 0 命中，那行 CSS 从来没存在过）④ 表格溢出（包容器，**不给 table 加 display:block** —— 那会让窄表也占满整行）。<br>**已实现**（2026-12-02）：`feat/1326-md-render`。活样本 = mock 里 `er#3` 那条消息（快通道 `localhost:1420` → 跳过登录 → er 会话）。<br>**出稿当天发现并解决**：「重要」和「警告」**同色系、扫不出来** ⇒ 新增 `--attention`（紫）token，IMPORTANT 不再复用 `--brand-*`（暖橘，跟 `--effort-warm` 差不到一个档）。 | ✅ **已实现**（待煊快通道验收） |
 
 **判据（这一族要守的）**
 
@@ -1519,3 +1519,8 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 - ⚠️ **preview 自己的纪律**：`grid-template-columns: 1fr` 的项 `min-width` 默认 `auto`，
   宽内容会把整列撑破（实测 735 → 878）。要 `minmax(0,1fr)` + `min-width:0` 两句一起写。
   这是**④ 那个病的同一形状**，做 ④ 的稿子时又踩了一遍。
+- ⭐ **「稿子和落地相差甚远」的根源是「两份独立实现」**（煊 2026-12-02 点出的）：
+  preview 是手写 HTML+CSS，落地是 `render-bubble.ts` 的字符串 + `bubble.css`。
+  靠人眼看齐 ⇒ 必漂。
+  ⇒ 这一族的**权威来源是真 CSS**，稿子只是设计意图的记录（稿头已标死）。
+  改视觉改真 CSS；活样本看快通道的 `er#3`，别拿手抄稿当实现依据。

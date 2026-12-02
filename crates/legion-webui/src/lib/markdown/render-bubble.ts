@@ -47,7 +47,12 @@
  *  2. **过滤危险协议** —— `[点我](javascript:alert(1))` 这种，href 直接不认。
  */
 
-import { marked, type Token, type Tokens } from "marked";
+import {
+  marked,
+  type Token,
+  type Tokens,
+  type TokenizerAndRendererExtension,
+} from "marked";
 import { isImagePath } from "$lib/editor/attachment";
 import { parseVideoUrl, VIDEO_EMBED_MARK } from "$lib/markdown/video-embed";
 import { parseVideoFileSrc, VIDEO_FILE_MARK } from "$lib/markdown/video-file";
@@ -142,16 +147,22 @@ function codeBlock(
     // ⚠️ 绝不能让它抛到这里外面 —— 整块代码消失就是丢用户内容。
     const html = highlightToHtml(text, name);
     if (html !== null) {
-      // ⚠️ `language-xxx` class 必须留：CSS 的语言标签要读它
+      // ⚠️ `language-xxx` class 必须留：语法高亮的配色读它（`.hljs-*` 挂在里面）。
+      // ⚠️ `data-lang` 是**给语言标签用的**（#1326 ③）：CSS 用
+      //    `pre[data-lang]::before { content: attr(data-lang) }` 画在右上角。
+      //    ⚠️ **不能改成往 pre 里插一个 `<span>`**：那会进 `textContent`，
+      //    复制按钮取的是 `textContent` ⇒ 复制出来的代码顶上多一行「TS」。
       return codeWrap(
-        `<pre><code class="hljs language-${escapeAttr(name)}">${html}</code></pre>`,
+        `<pre data-lang="${escapeAttr(raw)}"><code class="hljs language-${escapeAttr(name)}">${html}</code></pre>`,
       );
     }
   }
   // 降级：不认识的语言 / 裸块 / 高亮失败
-  // ⚠️ 语言 class 仍然写出（如果原文有），CSS 标签照样能显示
+  // ⚠️ 语言 class 仍然写出（如果原文有），标签照样能显示
   const cls = name ? `hljs language-${escapeAttr(name)}` : "hljs";
-  return codeWrap(`<pre><code class="${cls}">${escapeHtml(text)}</code></pre>`);
+  // ⚠️ 没有 `lang` 就不写 `data-lang` —— 裸代码块不该冒充某种语言
+  const langAttr = raw ? ` data-lang="${escapeAttr(raw)}"` : "";
+  return codeWrap(`<pre${langAttr}><code class="${cls}">${escapeHtml(text)}</code></pre>`);
 }
 
 /**
@@ -457,6 +468,101 @@ let currentWithHighlight = true;
  */
 let currentAskButtons = true;
 
+/**
+ * GitHub 的 callout 语法：`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`。
+ *
+ * # 为什么要在 tokenizer 层做，而不是修补 blockquote 的 token
+ *
+ * 实测（2026-12-02，marked 18.1.1）：`this.parser.lexer` **不存在**
+ * （Parser 上只有 `options` / `renderer` / `textRenderer`），所以
+ * 「在 blockquote renderer 里剥掉标记再递归 lex」那条路走不通。
+ * 而 blockquote token 里的 `[!WARNING]` 是 **inline text token 的一段**，
+ * 直接改 `paragraph.text` 不影响渲染（`paragraph` renderer 读的是 `token.tokens`）。
+ * ⇒ 唯一干净的位置就是**在它变成一个 block 之前**把它认出来。
+ *
+ * # 为什么未知类型不报错、直接不认
+ *
+ * `[!Info]` / `[!提示]` 这种写错的类型名会落到**默认的 blockquote** ——
+ * 也就是「退化成普通引用，内容一个字不丢」。
+ * 判据同 #437（`html: () => ""` 让整段蒸发）：**认不出来也不许吞内容**。
+ *
+ * # `childTokens` 不是必需的 —— 但保留，并把真实的机制写在这里
+ *
+ * ⚠️ 我一开始在这里写的是「不写 `childTokens`，`walkTokens` 就不会递归进
+ *    callout 内部，闸 2（协议过滤）**完全失效**」。
+ *    **这是错的。**实测（变异验证，2026-12-02）：把那行删掉、跑
+ *    「callout 里的危险协议照样被过滤」那条 —— **仍然绿**。
+ *
+ *    真实机制在 marked 18 的 `walkTokens` 里：
+ *
+ *    ```js
+ *    default: {
+ *      const ext = this.defaults.extensions?.childTokens?.[token.type];
+ *      if (ext) ext.forEach(field => walk(token[field]));
+ *      else if (token.tokens) walk(token.tokens);   // ← 兜底就在这里
+ *    }
+ *    ```
+ *
+ *    ⇒ 只要字段名就叫 `tokens`（不叫 `items` / `rows` 这种），
+ *    不写 `childTokens` 也会递归。`childTokens` 是给**非标准字段名**用的。
+ *
+ *  保留它的理由：显式 > 依赖兜底分支（将来 marked 改了那段 else，
+ *  没声明的形状会静默漏掉）。但在写进注释前，那个「有洞」的归因是错的 ——
+ *  跟 2026-11-27 那次「探针在测自己」同一族。
+ */
+const CALLOUT_KINDS = ["note", "tip", "important", "warning", "caution"] as const;
+
+const CALLOUT_EXTENSION: TokenizerAndRendererExtension = {
+  name: "callout",
+  level: "block",
+  childTokens: ["tokens"],
+  start(src) {
+    // 只在行首出现才可能是 callout，提前退出能少建很多一次性的正则匹配
+    const i = src.search(/^>[ \t]*\[!/m);
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src) {
+    /**
+     * ⚠️ 必须从 `src` **头部**匹配（marked 的约定）：
+     * tokenizer 拿到的永远是当前位置开始的那一段，不是全文。
+     *
+     * 三段：`[!KIND]` / 同一行标题 / 后续的 `>` 行。
+     */
+    const m = /^>[ \t]*\[!([A-Za-z]+)\][ \t]*([^\n]*)\n?((?:>[^\n]*(?:\n|$))*)/.exec(src);
+    if (!m) return;
+    const kind = m[1].toLowerCase();
+    // 白名单 —— 未知类型**不认**，让它退回默认 blockquote（内容不丢）
+    if (!(CALLOUT_KINDS as readonly string[]).includes(kind)) return;
+    const heading = m[2].trim();
+    const rest = m[3] ? m[3].replace(/^>[ \t]?/gm, "") : "";
+    /**
+     * `> [!TIP] 一句话` 这种写在同一行的，把标题当成正文的第一段。
+     * ⚠️ 不能直接丢掉它 —— 那是用户真的写的字。
+     */
+    const inner = heading ? `${heading}\n${rest}` : rest;
+    return {
+      type: "callout",
+      raw: m[0],
+      kind,
+      tokens: this.lexer.blockTokens(inner, []),
+    };
+  },
+  renderer(token) {
+    /**
+     * 标题文本用**英文原样**（`warning`）而不是中文 —— 不是偏爱英文，是
+     * `check:i18n` 会捞 `.ts` 里的中文硬编码，而本文件不 import i18n
+     * （它是个不依赖 Svelte / i18n 的纯函数模块，见 `codeWrap` 那条注释）。
+     *
+     * 顺带的好处：跟 GitHub 原样一致，模型和用户都认得；
+     * 视觉上用 `text-transform: uppercase` 小字号 + 有色，读起来是
+     * **一枚标记**而不是一句人话 —— 跟代码块的 `TS` 标签同一档。
+     */
+    const kind = String(token.kind ?? "");
+    const body = this.parser.parse((token.tokens ?? []) as Token[]);
+    return `<div class="md-callout md-callout-${escapeAttr(kind)}"><div class="md-callout-h">${escapeHtml(kind)}</div>${body}</div>\n`;
+  },
+};
+
 function ensureMarked() {
   if (configured) return;
   // ⚠️ 语言注册已经挪到 `$lib/code/hljs.ts` 的**模块加载期**（import 进去就必然注过），
@@ -499,6 +605,81 @@ function ensureMarked() {
        * ⚠️ 多行 HTML 块内部的换行仍会塌成空格 —— 内容一个字不少，只是视觉上连成一行，
        *    刻意不为此加复杂度（要真保留得靠 `white-space: pre-wrap`，那是另一件事）。
        */
+      /**
+       * ⭐ 任务列表（#1326 ①）—— GFM 的 `- [x]` / `- [ ]`，渲染成**只读**的方框。
+       *
+       * # 为什么先干掉 marked 自己塞的那个 checkbox
+       *
+       * 实测（marked 18.1.1）：task 项的 `token.tokens` **第一个就是**
+       * `{ type: "checkbox", checked, raw: "[x] " }` —— marked 自动往里面塞的。
+       * 不滤掉的话，自定义的方框旁边会多出一个真的
+       * `<input disabled type="checkbox">`（旧渲染就是这个），
+       * **两个方框并排**，其中一个还是控件。
+       *
+       * ⭐ **只读是刻意的**：它是 agent 写下来的状态，不是让用户去勾的控件。
+       * 做成可点的话，点一下视觉上打勾、刷新就复原 ——「看着能用、其实不落盘」
+       * 是比「不能点」更坏的反馈。
+       */
+      listitem(token) {
+        const children = token.task
+          ? token.tokens.filter((t) => t.type !== "checkbox")
+          : token.tokens;
+        /**
+         * ⚠️ marked 18 的 `parse()` **只收一个参数**（`parse(tokens)`）——
+         * 老版本的 `parse(tokens, loose)` 已经没有，loose 早在 lexer 阶段
+         * 就体现成「tokens 里是 paragraph 还是 inline」了。
+         * `d.ts` 里那句 `Expected 1 arguments, but got 2` 就是这么来的。
+         */
+        const body = this.parser.parse(children);
+        if (!token.task) return `<li>${body}</li>\n`;
+        const done = token.checked ? " md-task-done" : "";
+        return (
+          `<li class="md-task${done}">` +
+          `<span class="md-task-box" aria-hidden="true"></span>` +
+          `<span class="md-task-body">${body}</span></li>\n`
+        );
+      },
+
+      /**
+       * 给「至少有一个 task 项」的无序列表挂 class，CSS 靠它把挂号和 `::marker` 拆掉。
+       *
+       * ⚠️ 用 `some` 而不是 `every`：混合列表（上面几项是 todo、下面几项是补充说明）
+       * 也很常见，只要有一项是 todo 就该整块对齐。
+       */
+      list(token) {
+        let body = "";
+        for (const item of token.items) body += this.listitem(item);
+        const tag = token.ordered ? "ol" : "ul";
+        const isTasklist = !token.ordered && token.items.some((i) => i.task);
+        const cls = isTasklist ? ' class="md-tasklist"' : "";
+        const start =
+          typeof token.start === "number" && token.start !== 1
+            ? ` start="${token.start}"`
+            : "";
+        return `<${tag}${cls}${start}>\n${body}</${tag}>\n`;
+      },
+
+      /**
+       * 表格包一层滚动容器（#1326 ④）。
+       *
+       * ⚠️ **只能包在 `table` 外面**，不能给 `table` 自己加 `display: block` ——
+       * 那会让**窄表也占满整行**（表头和内容脱节），而且对读屏器改了 table 的语义。
+       * 包容器的话：窄表 `width: fit-content` 贴内容，宽表 `max-width: 100%` 自己在框里滚。
+       */
+      table(token) {
+        const parseInline = this.parser.parseInline.bind(this.parser);
+        const cell = (c: Tokens.TableCell, head: boolean): string => {
+          const tag = head ? "th" : "td";
+          const align = c.align ? ` align="${escapeAttr(c.align)}"` : "";
+          return `<${tag}${align}>${parseInline(c.tokens)}</${tag}>`;
+        };
+        const head = `<tr>${token.header.map((c) => cell(c, true)).join("")}</tr>`;
+        const rows = token.rows
+          .map((row) => `<tr>${row.map((c) => cell(c, false)).join("")}</tr>`)
+          .join("");
+        return `<div class="md-table"><table><thead>${head}</thead><tbody>${rows}</tbody></table></div>\n`;
+      },
+
       html: (token) => {
         const escaped = escapeHtml(token.text ?? "");
         return token.block ? `<p>${escaped}</p>` : escaped;
@@ -728,6 +909,10 @@ function ensureMarked() {
    *    共用过一次，结果 data URL 图片全坏（见 `isSafeImageSrc` 的注释）。
    */
   marked.use({
+    // ⚠️ callout 的 extension 必须注册在**这一层**（跟协议过滤同一批），
+    //    而且它自己声明了 `childTokens` —— 否则 `walkTokens` 不会递归进去，
+    //    callout 里的 `javascript:` 链接会绕过滤网。
+    extensions: [CALLOUT_EXTENSION],
     walkTokens(token: Token) {
       const t = token as Tokens.Link | Tokens.Image;
       if (!t.href) return;
