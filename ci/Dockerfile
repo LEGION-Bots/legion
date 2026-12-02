@@ -165,8 +165,21 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 # npm/npx 在官方镜像是软链，COPY 会跟随软链变成普通文件导致相对路径解析错误
 # 手动建软链保持正确路径解析
+#
+# ⚠️ 目标路径必须是 `/usr/local/lib/node_modules/npm/bin/*`：npm 7+ 把 `npx-cli.js` 收进了
+#    npm 包里，顶层 `lib/node_modules/npx-cli.js` 不存在。早先 npx 那行少了 `npm/bin` 这一层，
+#    而 `ln -sf` 对**不存在的目标不报错** ⇒ 构建期静默通过、镜像里留一条悬空软链，
+#    直到运行时 execve 才 `npx: command not found`（v0.6.2 发版 linux job 就栽在这，exit 127；
+#    同一条目里 npm 的目标是对的，所以 npm 一直好用、npx 不能用）。
+# ⚠️ 所以这里不只改路径，还逐条验目标真的在 —— 悬空软链在构建期必须红。
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -sf ../lib/node_modules/npx-cli.js /usr/local/bin/npx
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && for b in npm npx; do \
+         if [ ! -e "/usr/local/bin/$b" ]; then \
+           echo "❌ 悬空软链：/usr/local/bin/$b -> $(readlink "/usr/local/bin/$b" 2>/dev/null)（目标不存在）" >&2; \
+           exit 1; \
+         fi; \
+       done
 
 # python → python3 别名（部分测试/脚本用 python 而不是 python3）
 RUN ln -sf /usr/bin/python3 /usr/bin/python
@@ -196,6 +209,7 @@ RUN rustc --version \
     && mold --version \
     && node --version \
     && npm --version \
+    && npx --version \
     && python3 --version
 
 # 把底座 glibc 版本打进构建日志 —— 产物的兼容下限就是这个数，不该进容器才问得到。
