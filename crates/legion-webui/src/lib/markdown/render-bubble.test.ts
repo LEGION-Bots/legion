@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { ASK_CHOICE_PREFIX, renderBubbleMarkdown } from "./render-bubble";
 
 /**
+ * ⚠️ `<pre>` 自 2026-12-02（#1326 ③）起**会带 `data-lang`** ——
+ * 语言标签靠 `pre[data-lang]::before` 画出来。
+ *
+ * 所以判据不能写成字面量 `toContain("<pre>")`：那是**锁住了旧形状**，
+ * 一加属性就红，而红代表的不是行为变了、只是标签多了个属性。
+ * 断言该关心的是「**有个 pre 元素**」，不是「它是怎么写的」。
+ */
+const PRE_TAG = /<pre(?:\s[^>]*)?>/;
+const PRE_TAG_G = /<pre(?:\s[^>]*)?>/g;
+
+/**
  * 代码块高亮 —— 这里守三件事，都是**坏过或差点坏**的：
  *
  * ① 认识的语言真的高亮（不是「有 class 就算」，要看有没有 hljs span）
@@ -86,21 +97,30 @@ describe("代码块语法高亮", () => {
     // 内容必须在
     expect(html).toContain("+++[&gt;+&lt;-]");
     // 不该崩、不该空
-    expect(html).toContain("<pre>");
+    expect(html).toMatch(PRE_TAG);
     // 语言 class 保留（用户还能看见它声明的是什么语言）
     expect(html).toContain("language-brainfuck");
+    // 降级路径也要有语言标签（#1326 ③）—— 标签跟高亮是两件事，
+    // 三条 return 都得带上，漏一条就是「某些语言的块没标签」。
+    expect(html).toContain('data-lang="brainfuck"');
   });
 
   it("裸代码块（没写语言）：输出纯文本，不崩", () => {
     const html = renderBubbleMarkdown("```\nhello\n```");
     expect(html).toContain("hello");
-    expect(html).toContain("<pre>");
+    expect(html).toMatch(PRE_TAG);
+    /**
+     * ⭐ 反向断言：**裸块不许冒充某种语言**。
+     * 没写语言的块如果也冒出个 `data-lang`（比如写个空串或 `text`），
+     * 用户会看到一个毫无意义的小标签，而那个标签是平台编的。
+     */
+    expect(html).not.toContain("data-lang");
   });
 
   it("⭐ 半截代码（语法不完整）不能崩 —— agent 输出经常不完整", () => {
     // 少一个右括号 + 少一个字符串引号
     const html = renderBubbleMarkdown('```rust\nfn main() {\n  let s = "unterminated\n```');
-    expect(html).toContain("<pre>");
+    expect(html).toMatch(PRE_TAG);
     // ⚠️ 别断言 `toContain("fn main")` —— 高亮会把它们拆进两个 span
     //    （`<span>fn</span> <span>main</span>`），连续字符串当然匹配不到。
     //    这是**测试写错了**，不是代码错了 —— 第一次就栽在这。
@@ -124,7 +144,7 @@ describe("代码块语法高亮", () => {
   it("内联 code 不该被当成代码块（不产生 pre）", () => {
     const html = renderBubbleMarkdown("这里有 `inline` 代码");
     expect(html).toContain("<code>");
-    expect(html).not.toContain("<pre>");
+    expect(html).not.toMatch(PRE_TAG);
   });
 
   /**
@@ -325,7 +345,7 @@ describe("mermaid 图解围栏", () => {
     const html = renderBubbleMarkdown('```mermaid\nflowchart LR\n  A --> B\n```');
     expect(html).toContain("data-mermaid");
     // ⚠️ 关键：不能落进代码块 —— 那会让用户看到一堆源码而不是图
-    expect(html).not.toContain("<pre>");
+    expect(html).not.toMatch(PRE_TAG);
     expect(html).not.toContain("language-mermaid");
   });
 
@@ -352,7 +372,7 @@ describe("mermaid 图解围栏", () => {
 
   it("不认识的围栏仍然是代码块（别把普通代码当图）", () => {
     const html = renderBubbleMarkdown("```rust\nfn main() {}\n```");
-    expect(html).toContain("<pre>");
+    expect(html).toMatch(PRE_TAG);
     expect(html).not.toContain("data-mermaid");
   });
 
@@ -364,7 +384,7 @@ describe("mermaid 图解围栏", () => {
      */
     const html = renderBubbleMarkdown("```not-mermaid\nsome text\n```");
     expect(html).not.toContain("data-mermaid");
-    expect(html).toContain("<pre>");
+    expect(html).toMatch(PRE_TAG);
   });
 
   it("大小写不敏感（```Mermaid 也该认）", () => {
@@ -403,10 +423,16 @@ describe("代码块的复制按钮（结构）", () => {
     ].join("\n");
     const html = renderBubbleMarkdown(md);
     /** 高亮（rust） / 裸块 / 不认识的语言 —— 三条路各一块 */
-    const pres = count(html, /<pre>/g);
+    const pres = count(html, PRE_TAG_G);
     expect(pres).toBe(3);
     expect(count(html, /<div class="md-code">/g)).toBe(pres);
     expect(count(html, /data-code-copy/g)).toBe(pres);
+    /**
+     * ⭐ 三条路径都要带语言标签（#1326 ③）—— 但**裸块不带**。
+     * 所以这里是 2 而不是 3：高亮（rust）+ 不认识（brainfuck）有，裸块没有。
+     * 写死 3 的话，将来有人“顺手”给裸块补个 `text` 标签也不会被拦。
+     */
+    expect(count(html, /data-lang=/g)).toBe(2);
   });
 
   it("⭐ 按钮在 pre **外面** —— 塞进滚动容器就会跟着横向滚走", () => {
@@ -414,9 +440,11 @@ describe("代码块的复制按钮（结构）", () => {
     // `.md-code` 里除了按钮和 pre 没有别的元素（图标 svg 不是 div）
     const wrap = /<div class="md-code">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
     expect(wrap).toContain("data-code-copy");
-    expect(wrap).toContain("<pre>");
+    expect(wrap).toMatch(PRE_TAG);
     /** 顺序判据：按钮在前 = 兄弟关系；若将来有人把它挪进 pre，这里会红 */
-    expect(wrap.indexOf("data-code-copy")).toBeLessThan(wrap.indexOf("<pre>"));
+    const preAt = wrap.search(PRE_TAG);
+    expect(preAt).toBeGreaterThan(-1);
+    expect(wrap.indexOf("data-code-copy")).toBeLessThan(preAt);
   });
 
   it("流式（不做高亮）也有按钮 —— 按钮跟高亮是两件事", () => {
@@ -883,5 +911,160 @@ describe("视频文件渲染成播放器占位（#962）", () => {
   it("代码块里的 mp4 路径不出占位", () => {
     const html = renderBubbleMarkdown("```\n" + LOCAL + "\n```");
     expect(html).not.toContain("data-video-file");
+  });
+});
+
+/**
+ * ══════════════════════════════════════════════════════════════
+ * #1326 · md 渲染的结构块
+ * ══════════════════════════════════════════════════════════════
+ * 这四块共同的问题：**agent 现在用 emoji 承担结构**（✅/❌/⚠️），
+ * 而 emoji 是散在字里的单字符，渲染后和正文同色同重 —— 从一堆 md 里扫不出来。
+ *
+ * 所以每条测试都尽量守一个**行为**，而不是守一串 HTML：
+ *  · 认得的就长成块，认不得的**内容一个字不丢**（#437 同族）
+ *  · 已经能走的路径不许被新逻辑带坏（普通列表 / 普通引用 / 普通表格）
+ */
+describe("#1326 任务列表", () => {
+  it("勾了 / 没勾 —— 两种 li 形状", () => {
+    const html = renderBubbleMarkdown("- [x] 做完了\n- [ ] 没做\n");
+    expect(html).toContain('<li class="md-task md-task-done">');
+    // ⚠️ 不能写成 `toContain('<li class="md-task">')`：那样匹配不到 done 那条，
+    //    但反过来 done 那条**包含** `md-task` 前缀，所以必须用**精确的**完整属性串。
+    expect(html).toContain('<li class="md-task"><span class="md-task-box"');
+    expect(html.match(/md-task-done/g)?.length).toBe(1);
+  });
+
+  /**
+   * ⭐ 这条是 ① 的**核心**，也是它跟「marked 默认行为」的唯一区别。
+   *
+   * marked 自带的 task list 会输出 `<input checked disabled type="checkbox">` ——
+   * 那是个**控件**。而这个东西是 agent 写下来的状态，不该能点。
+   * 更难查的是**双框**：我们的方框 + 那个 input 并排，看起来像样式错。
+   */
+  it("⭐ 绝不出 <input> —— 方框是只读状态，不是控件", () => {
+    const html = renderBubbleMarkdown("- [x] 甲\n- [ ] 乙\n");
+    expect(html).not.toContain("<input");
+    // 但状态必须留下：一个 done 一个不 done
+    expect(html).toContain("md-task-done");
+  });
+
+  it("⭐ 普通列表不受影响（别把 markdown 的基本能力改坏）", () => {
+    const html = renderBubbleMarkdown("- 甲\n- 乙\n");
+    expect(html).toContain("<li>");
+    expect(html).not.toContain("md-task");
+    expect(html).not.toContain("md-tasklist");
+  });
+
+  it("有序列表不会被套上 tasklist 的缩进规则", () => {
+    const html = renderBubbleMarkdown("1. 甲\n2. 乙\n");
+    expect(html).toContain("<ol>");
+    expect(html).not.toContain("md-tasklist");
+  });
+
+  it("混合列表：有 todo 就整块对齐（some 而不是 every）", () => {
+    const html = renderBubbleMarkdown("- [x] 甲\n- 补充说明\n");
+    expect(html).toContain('class="md-tasklist"');
+    // 普通项还是普通 li
+    expect(html).toContain("<li>补充说明</li>");
+  });
+
+  it("loose 列表（项间有空行）也认", () => {
+    const html = renderBubbleMarkdown("- [x] 甲\n\n- [ ] 乙\n");
+    expect(html.match(/md-task-box/g)?.length).toBe(2);
+  });
+});
+
+describe("#1326 Callout", () => {
+  const kinds = ["note", "tip", "important", "warning", "caution"];
+
+  it("五种类型都认，各自带自己的 class", () => {
+    for (const k of kinds) {
+      const html = renderBubbleMarkdown(`> [!${k.toUpperCase()}]\n> 内容。\n`);
+      expect(html, k).toContain(`md-callout md-callout-${k}`);
+      // 标题是英文原样（CSS uppercase 显示）—— 不是被吞掉的标记
+      expect(html, k).toContain(`<div class="md-callout-h">${k}</div>`);
+    }
+  });
+
+  /**
+   * ⚠️ **未知类型降级成普通引用，内容一个字不能丢** —— #437 同族。
+   *
+   * 手滑写 `[!Info]` 或干脆写中文 `[!提示]` 的概率不低，
+   * 而「整块消失」是这个仓库已经栽过一次的坑
+   * （`html: () => ""` 让 `<script>…</script>` 那段蒸发）。
+   */
+  it("⭐ 未知类型退回普通引用，标记和内容都留着", () => {
+    const html = renderBubbleMarkdown("> [!Info]\n> 手滑写错的类型名。\n");
+    expect(html).toContain("<blockquote>");
+    expect(html).not.toContain("md-callout");
+    expect(html).toContain("[!Info]");
+    expect(html).toContain("手滑写错的类型名。");
+  });
+
+  it("普通引用不受影响", () => {
+    const html = renderBubbleMarkdown("> 就是一句引用。\n");
+    expect(html).toContain("<blockquote>");
+    expect(html).not.toContain("md-callout");
+  });
+
+  it("同行标题进正文（不能把用户写的字当标记丢掉）", () => {
+    const html = renderBubbleMarkdown("> [!TIP] 一句话的提示\n");
+    expect(html).toContain("md-callout-tip");
+    expect(html).toContain("一句话的提示");
+  });
+
+  it("callout 里的 markdown 照常渲染（列表 / 行内代码）", () => {
+    const html = renderBubbleMarkdown("> [!NOTE]\n> 注意：\n>\n> - 甲\n> - 乙\n");
+    expect(html).toContain("<li>甲</li>");
+    expect(html).toContain("注意：");
+  });
+
+  /**
+   * ⭐⭐ **安全回归**：callout 是自定义 token，必须声明 `childTokens`
+   * 才能让 marked 的 `walkTokens` 递归进去 —— 否则闸 2（协议过滤）
+   * 对 callout 内部的链接**完全失效**。
+   *
+   * 没这条断言的话，加 callout 的人不会知道自己开了一个洞：
+   * 外面写 `[点我](javascript:…)` 会被清掉，写进 callout 里却能活下来。
+   */
+  it("⭐⭐ callout 里的危险协议照样被过滤（childTokens 的回归线）", () => {
+    const html = renderBubbleMarkdown("> [!WARNING]\n> [点我](javascript:alert(1))\n");
+    expect(html).not.toContain("javascript:");
+    expect(html).toContain("点我");
+  });
+});
+
+describe("#1326 表格溢出", () => {
+  it("表格被包进滚动容器", () => {
+    const html = renderBubbleMarkdown("| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n");
+    expect(html).toContain('<div class="md-table"><table>');
+  });
+
+  /**
+   * ⚠️ 容器包在外面，而不是给 table 加 `display: block` ——
+   * 后者会让**窄表也占满整行**（表头跟内容脱节），也改了 table 的语义。
+   * 判据：`table` 标签本身**不许**带 style / display。
+   */
+  it("⭐ table 自己不许带 display —— 那会毁掉窄表", () => {
+    const html = renderBubbleMarkdown("| 甲 |\n|---|\n| 1 |\n");
+    expect(html).not.toMatch(/<table[^>]*style=/);
+    expect(html).not.toMatch(/<table[^>]*display/);
+  });
+
+  it("表头 / 单元格 / 对齐都保留", () => {
+    const html = renderBubbleMarkdown("| 甲 | 乙 |\n|:---|---:|\n| 1 | 2 |\n");
+    expect(html).toContain("<th align=\"left\">甲</th>");
+    expect(html).toContain("<td align=\"right\">2</td>");
+  });
+
+  it("表格里的危险链接照样被过滤", () => {
+    const html = renderBubbleMarkdown("| 甲 |\n|---|\n| [点我](javascript:alert(1)) |\n");
+    expect(html).not.toContain("javascript:");
+  });
+
+  it("不是表格的竖线文本不受影响", () => {
+    const html = renderBubbleMarkdown("a | b 只是文字\n");
+    expect(html).not.toContain("md-table");
   });
 });

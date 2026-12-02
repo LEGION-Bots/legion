@@ -121,6 +121,141 @@
   margin: 10px 0;
 }
 
+/* ══════════════════════════════════════════════════════════
+   任务列表（#1326 ①）—— GFM 的 `- [x]` / `- [ ]`
+   ══════════════════════════════════════════════════════════
+   结构由 `render-bubble.ts` 的 `listitem` / `list` 产出：
+     ul.md-tasklist > li.md-task[.md-task-done]
+       > span.md-task-box + span.md-task-body
+
+   ⭐ **只读**：方框是 agent 写下来的状态，不是让用户去勾的控件。
+      所以这里没有 hover / cursor: pointer / focus 的任何样式 ——
+      刻意让它看起来就不像能点。
+
+   ⚠️ 方框是**直角**不是圆角：① 它该读起来像 checkbox（标准形状）；
+      ② `border-radius` 字面量会涨 `radius-baseline.json` 的基线（#383）。
+*/
+.md-body .md-tasklist {
+  /* 默认的 20px 是给「•」留的位，方框比「•」宽一档，自己给左边缘 */
+  padding-left: var(--sp-hair);
+  list-style: none;
+}
+.md-body .md-task {
+  display: flex;
+  /* 为什么用 flex 而不是 `::marker` / 背景图：
+     方框必须与**多行正文的第一行**对齐，flex 的 `align-items: flex-start`
+     天然就是这件事；用背景图的话得靠 padding-left + 负 margin 手算。 */
+  gap: var(--sp-2);
+  align-items: flex-start;
+  /* 跟普通 li 的 `margin: 2px 0` 对齐（--sp-hair）—— 任务项不该比它们松 */
+  margin: var(--sp-hair) 0;
+}
+.md-body .md-task-box {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  /* ⚠️ 用 `em` 不用 `px`：这个值跟的是字号，而字号是会变的
+     （`--fs-base` 从 13 提到 14 那次，所有手算的垂直偏移全漂了）。 */
+  margin-top: 0.3em;
+  border: 1.5px solid var(--border-hi);
+  position: relative;
+}
+/**
+ * 已勾：**填实 + 压暗 + 划掉**三件一起做。
+ *
+ * ⚠️ 只填实不压暗的话，已完成项比未完成项**更抢眼** —— 正好反过来，
+ *    任务列表就失去了「扫一眼看还剩什么」的作用。
+ */
+.md-body .md-task-done .md-task-box {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+/* 勾：用两条 border 转 45° 画，**不用 SVG data URI** ——
+   那里面得写 `%23ffffff` 这种颜色字面量，`check:tokens` 会拦。 */
+.md-body .md-task-done .md-task-box::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--on-solid);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.md-body .md-task-body {
+  /* ⚠️ 必须有：flex 项的默认 `min-width: auto` 让长代码 / 长 URL 把行撑宽 */
+  min-width: 0;
+}
+.md-body .md-task-body > p {
+  margin: 0;
+}
+.md-body .md-task-done .md-task-body {
+  color: var(--text-4);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-5);
+}
+
+/* ══════════════════════════════════════════════════════════
+   Callout（#1326 ②）—— GitHub 的 `> [!NOTE]` / `[!TIP]` / …
+   ══════════════════════════════════════════════════════════
+   结构：`div.md-callout.md-callout-<kind> > div.md-callout-h + 内容`
+   由 `render-bubble.ts` 的 `CALLOUT_EXTENSION` 产出（tokenizer 层认，
+   不修补 blockquote token —— 那个路实测走不通，原因在那边注释里）。
+
+   ⚠️ 五种类型**必须肉眼可分**：左边框色 + 底色 + 小标题**三件一起变**。
+      只换边框色是不够的（细边框在长消息里几乎看不见）。
+
+   ⚠️ **未知类型会落到默认 blockquote**（内容不丢），所以这里
+      不需要也不该有「兜底色」—— 认不出来就不是 callout。
+*/
+.md-callout {
+  --cd-accent: var(--info);
+  --cd-bg: var(--info-bg);
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--cd-accent);
+  background: var(--cd-bg);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.md-callout-tip {
+  --cd-accent: var(--ok);
+  --cd-bg: var(--ok-bg);
+}
+.md-callout-important {
+  --cd-accent: var(--attention);
+  --cd-bg: var(--attention-bg);
+}
+.md-callout-warning {
+  --cd-accent: var(--effort-warm);
+  /* 没有现成的 `--effort-warm-bg`；color-mix 掺的是 token，不是字面量 */
+  --cd-bg: color-mix(in oklab, var(--effort-warm) 10%, transparent);
+}
+.md-callout-caution {
+  --cd-accent: var(--danger);
+  --cd-bg: var(--danger-bg);
+}
+.md-callout-h {
+  font-size: var(--fs-label);
+  font-weight: var(--fw-strong);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cd-accent);
+  margin-bottom: var(--sp-hair);
+}
+.md-callout p {
+  margin: 0 0 var(--sp-2);
+  color: var(--text-2);
+}
+.md-callout > :last-child {
+  margin-bottom: 0;
+}
+/* 嵌套引用在 callout 里不要叠两层左边框 */
+.md-callout blockquote {
+  margin: var(--sp-1) 0 0;
+  border-left-color: var(--cd-accent);
+}
+
 /* ══════════════════════════════════════════════════════════════
    代码
    ══════════════════════════════════════════════════════════════ */
@@ -177,6 +312,36 @@
 .md-body pre code {
   background: none;
   padding: 0;
+}
+
+/**
+ * 代码块右上角的**语言标签**（#1326 ③）
+ *
+ * ⚠️ 用伪元素的 `attr()`，**不往 `pre` 里插 `<span>`**：
+ *    `code-copy.ts` 复制时取的是 `textContent` ——
+ *    插一个真元素会让复制出来的代码顶上多一行「TS」。
+ *    伪元素不进 `textContent`，天然不污染。
+ *
+ * ⚠️ 定位相对 `.md-code`（它在上面就设了 `position: relative`），
+ *    **不是相对 `pre`** —— `pre` 是 `overflow-x: auto` 的滚动容器，
+ *    挂在它里面的话长行滚到右边时标签会跟着跑掉。
+ *
+ * `right: 34px` = 复制按钮的 7px + 22px 宽 + 5px 间隙。
+ */
+.md-code > pre[data-lang]::before {
+  content: attr(data-lang);
+  position: absolute;
+  top: 4px;
+  right: 34px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-4);
+  /* 不挡鼠标：标签只是标识，点下去应该穿过它到代码上 */
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.8;
 }
 
 /* 内联 code 保持下沉底（它嵌在正文里，不该浮起来） */
@@ -398,6 +563,30 @@
 }
 .md-body a:hover {
   text-decoration: underline;
+}
+
+/**
+ * 表格的横向滚动容器（#1326 ④）
+ *
+ * ⚠️ **包在 `table` 外面**，不给 `table` 自己加 `display: block`：
+ *    那个写法会让**窄表也占满整行**（表头跟内容脱节），并且把 table
+ *    的语义改成块级盒，读屏器不再当表格读。
+ *
+ * `width: fit-content` + `max-width: 100%` 这两句是一对：
+ *  · 窄表 → 宽度贴内容（不摊开）
+ *  · 宽表 → 被上限压到 100%，里面的 `table` 比容器宽 ⇒ `overflow-x` 生效
+ * ⚠️ 少任何一句都不行：只有 `fit-content` 时宽表会把消息撑破；
+ *    只有 `max-width` 时窄表会变成 `max-width` 那么宽。
+ */
+.md-body .md-table {
+  margin: var(--sp-2) 0;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.md-body .md-table > table {
+  /* 外边距已经由容器管，表自己不要再顶一份 */
+  margin: 0;
 }
 
 .md-body table {

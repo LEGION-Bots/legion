@@ -160,6 +160,13 @@
   --info: light-dark(#1a6f9c, #8fc6e0);
   --info-bg: light-dark(rgba(26, 111, 156, 0.07), rgba(143, 198, 224, 0.08));
   --info-line: light-dark(rgba(26, 111, 156, 0.35), #2c3a45);
+  /* "需要你注意但没到危险" —— callout 的 IMPORTANT 用（#1326）。
+     ⚠️ 为什么不复用 `--brand-*`：那个是暖橘（#9c6400），跟
+     `--effort-warm`（#a05c00）差不到一个档，并排时**扫不出来**。
+     warning 已经占了暖橘，IMPORTANT 必须换个色相才分得开。 */
+  --attention: light-dark(#6d4aa8, #a78bfa);
+  --attention-bg: light-dark(rgba(109, 74, 168, 0.08), rgba(167, 139, 250, 0.1));
+  --attention-line: light-dark(rgba(109, 74, 168, 0.35), #3a3050);
 
   /* ════════ 代码高亮（markdown 代码块）—— 一组**专用** token ════════
 
