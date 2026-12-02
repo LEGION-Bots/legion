@@ -79,10 +79,13 @@ ed25519，Alex 写的）。这样「客户端会信任的那把 pubkey」只在�
 
 import argparse
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -386,7 +389,491 @@ def make_bundle(
     return bundle, sums
 
 
+# ---------------------------------------------------------------- self-test
+# 判据表那 9 条以前只有一种证据：「我手工跑过一次」。手工跑过 = 一次性的 ——
+# 改 PLATFORM_SPEC 的命名、改 parse_sig 的对账、改 collect 的聚合方式，
+# 没有任何东西会红，直到发版当天（而发版是最贵的时候）。这段把它们变成资产（#1316）。
+#
+# ## 为什么把 verify_sig 换成桩，而不是在这里造真签名
+#
+# 真签名要 RFC 8032 的 sign + Ed25519 keygen + trusted comment 的二次签名 ——
+# 那是**又一份密码学实现**，风险比收益大（而且 verify-updater-sig.py 刻意只做
+# verify）。代价是判据 3「真验签」在这里不测，它归 verify-updater-sig.py 自己的
+# 正负对照（Alex 那三条：原文件 VALID / 篡改 1 字节 InvalidSignature / 换旧公钥
+# UnexpectedKeyId）。
+#
+# ## 桩的两个硬要求
+#
+# 1. **记下每次调用**。「桩没被调用」和「验签通过」在输出上长得一模一样 ——
+#    所以每个应绿的用例都断言「所有需要 .sig 的平台都真的走到了验签」。
+#    没有这条，collect 阶段就被别的原因放行时，这个绿是假的。
+# 2. **绝不在 CLI 上开 `--skip-verify` 之类的大门**。那个开关一旦存在，
+#    生产路径就有了「关掉验签」的入口，比没有测试更危险。桩只活在 _st_run 里，
+#    finally 恢复原函数，生产路径碰不到。
+#
+# ## 每条用例都断言「红了也不会落盘 latest.json」
+#
+# 这是脚本最核心的不变量（半成品比没有更危险），而 exit 0 / exit 1 抓不到它 ——
+# 一个「先写 latest.json 再验签」的实现会让所有负向用例在 exit code 上照旧红，
+# 却已经把坏清单留在了 out 里。
+
+_SELF_TEST_VERSION = "0.6.0"
+_SELF_TEST_BASE = "https://digitego.cn/download"
+# 计数守卫：有人删用例时，「25 条全绿」和「3 条全绿」要能分开
+_SELF_TEST_MIN_CASES = 25
+
+
+def _st_pkg(platform: str) -> str:
+    """某平台的产物名 —— 从 PLATFORM_SPEC 求，不另抄一份规则。"""
+    return PLATFORM_SPEC[platform][0].format(ver=_SELF_TEST_VERSION)
+
+
+def _st_sig(version: str, fname: str, ts: int = 1796097381) -> str:
+    """造一个**形状正确**的 .sig 内容（= base64(minisign 文本)）。
+
+    签名值是假的，只保证 parse_sig 能解出它该解的字段。
+    """
+    body = base64.b64encode(b"\x01" * 64).decode()
+    text = (
+        "untrusted comment: signature from tauri secret key\n"
+        f"{body}\n"
+        f"trusted comment: timestamp:{ts}\tfile:{fname}\tversion:{version}\n"
+        f"{body}\n"
+    )
+    return base64.b64encode(text.encode()).decode() + "\n"
+
+
+def _st_repo(root: Path) -> Path:
+    """最小仓库骨架：Cargo.toml（版本号唯一事实源）+ tauri.conf.json。"""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Cargo.toml").write_text(
+        f'[workspace.package]\nversion = "{_SELF_TEST_VERSION}"\n', encoding="utf-8"
+    )
+    (root / "tauri.conf.json").write_text(
+        '{"plugins": {"updater": {"pubkey": "self-test"}}}', encoding="utf-8"
+    )
+    return root
+
+
+def _st_dist(root: Path) -> Path:
+    """三平台齐全的产物目录（包是小假文件，不需要真签）。"""
+    dist = root / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    for platform, (_tmpl, _keys, need_sig) in PLATFORM_SPEC.items():
+        name = _st_pkg(platform)
+        (dist / name).write_bytes(b"fake-package-" + platform.encode() + b"\n")
+        if need_sig:
+            (dist / (name + ".sig")).write_text(
+                _st_sig(_SELF_TEST_VERSION, name), encoding="utf-8"
+            )
+    return dist
+
+
+def _st_run(
+    repo: Path,
+    srcs: List[Path],
+    out: Path,
+    base_url: str,
+    verify_fail: set,
+    extra: List[str],
+) -> Tuple[int, str, List[str]]:
+    """在**本进程内**跑一次 main()，verify_sig 换成桩。"""
+    calls: List[str] = []
+
+    def stub(_repo_root, _config, sig, target):  # noqa: ANN001
+        calls.append(target.name)
+        if target.name in verify_fail:
+            die(f"{sig.name} 验签失败（{target.name}）：self-test 桩 —— 模拟密码学验签不通过")
+
+    saved = globals()["verify_sig"]
+    globals()["verify_sig"] = stub
+    buf_o, buf_e = io.StringIO(), io.StringIO()
+    argv = [
+        "--out",
+        str(out),
+        "--base-url",
+        base_url,
+        "--repo-root",
+        str(repo),
+        "--config",
+        "tauri.conf.json",
+        "--pub-date",
+        "2026-01-01T00:00:00Z",
+    ]
+    for s in srcs:
+        argv += ["--src", str(s)]
+    argv += extra
+    try:
+        with contextlib.redirect_stdout(buf_o), contextlib.redirect_stderr(buf_e):
+            try:
+                code = main(argv)
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+    finally:
+        globals()["verify_sig"] = saved
+    return code, buf_o.getvalue() + buf_e.getvalue(), calls
+
+
+def _st_lines(text: str, groups) -> bool:
+    """每一组子串必须**同时出现在同一行**上（不同组可以在不同行）。
+
+    只查「全文里出现过」是不够的：两个平台各缺一条时，两个词在全文里都
+    会出现，但它们是否被**各报了一行**才是判据（漏报那个平台时那个词
+    只出现在 listing 里）。
+    """
+    lines = text.splitlines()
+    return all(any(all(sub in ln for sub in grp) for ln in lines) for grp in groups)
+
+
+def _st_tail(text: str, n: int = 12) -> str:
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return "\n".join("      " + ln for ln in lines[-n:]) or "      （没有输出）"
+
+
+def self_test() -> int:
+    expected_keys = [k for spec in PLATFORM_SPEC.values() for k in spec[1]]
+    sig_platforms = {_st_pkg(p) for p, spec in PLATFORM_SPEC.items() if spec[2]}
+    rows: List[Tuple[bool, str]] = []
+
+    def record(ok: bool, name: str, detail: str = "") -> bool:
+        rows.append((ok, name))
+        print(f"{'✅' if ok else '❌'} {name}")
+        if not ok and detail:
+            print(detail)
+        return ok
+
+    def check(name, prepare, expect=None, *, repeat: int = 1, assert_doc=None):
+        """expect=None ⇒ 应绿；expect=[(...)] ⇒ 应红，且每组子串在同一行。"""
+        spec = {}
+        # ⚠️ 一个 tempdir 要包住整个 repeat —— repeat>1 测的正是「同一个 out 连跑两遍」。
+        # 第一版我把 with 放在循环里，第二遍拿到的是已删的路径，用例自己抓到了。
+        with tempfile.TemporaryDirectory(prefix="asm-selftest-") as td:
+            root = Path(td)
+            repo = _st_repo(root / "repo")
+            for iteration in range(repeat):
+                if iteration == 0:
+                    spec = prepare(root, repo)
+                out = spec.get("out") or (root / "out")
+                tag = "" if repeat == 1 else f"（第 {iteration + 1} 遍）"
+                code, text, calls = _st_run(
+                    repo,
+                    spec["srcs"],
+                    out,
+                    spec["base_url"],
+                    spec["verify_fail"],
+                    spec.get("extra", []),
+                )
+                latest = out / "latest.json"
+
+                if expect is None:
+                    if code != 0:
+                        return record(False, name + tag, f"      exit={code}，期望绿\n{_st_tail(text)}")
+                    if not latest.is_file():
+                        return record(
+                            False, name + tag, "      exit=0 但 latest.json 没落盘 —— 绿得没有产物"
+                        )
+                    doc = json.loads(latest.read_text(encoding="utf-8"))
+                    never = sig_platforms - set(calls)
+                    if never:
+                        return record(
+                            False,
+                            name + tag,
+                            f"      验签没被走到：{sorted(never)} —— 这个绿不能算数",
+                        )
+                    if assert_doc:
+                        bad = assert_doc(doc, text)
+                        if bad:
+                            return record(False, name + tag, "      " + bad)
+                else:
+                    if code == 0:
+                        return record(False, name + tag, "      exit=0，期望红")
+                    if latest.is_file():
+                        return record(
+                            False, name + tag, "      红了却落了 latest.json —— 半成品比没有更危险"
+                        )
+                    if not _st_lines(text, expect):
+                        return record(
+                            False,
+                            name + tag,
+                            f"      红的原因不对（期望每行同时含 {expect}），很可能红在别处\n"
+                            f"{_st_tail(text)}",
+                        )
+        return record(True, name)
+
+    def check_validate(name, mutate, expect=None):
+        """直接测 validate_latest_json —— 生成逻辑和校验逻辑必须分开验。"""
+        doc = {
+            "version": _SELF_TEST_VERSION,
+            "pub_date": "2026-01-01T00:00:00Z",
+            "platforms": {
+                k: {
+                    "signature": _st_sig(_SELF_TEST_VERSION, "legion.msi"),
+                    "url": f"{_SELF_TEST_BASE}/legion.msi",
+                }
+                for k in expected_keys
+            },
+        }
+        mutate(doc)
+        buf_o, buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_o), contextlib.redirect_stderr(buf_e):
+            try:
+                validate_latest_json(doc, expected_keys)
+                code = 0
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        text = buf_o.getvalue() + buf_e.getvalue()
+        if expect is None:
+            return record(
+                code == 0,
+                name,
+                "      baseline 被判红 —— 校验器自己坏了\n" + _st_tail(text),
+            )
+        if code == 0:
+            return record(False, name, "      exit=0，期望红")
+        return record(
+            _st_lines(text, expect), name, f"      期望每行同时含 {expect}\n{_st_tail(text)}"
+        )
+
+    # ── 一、产物收集（判据 1 / 7）──────────────────────────────────────
+    def p_missing_mac(root, repo):
+        dist = _st_dist(root)
+        (dist / _st_pkg("mac")).unlink()
+        (dist / (_st_pkg("mac") + ".sig")).unlink()
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_missing_sig(root, repo):
+        dist = _st_dist(root)
+        (dist / (_st_pkg("win") + ".sig")).unlink()
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_two_missing(root, repo):
+        """两个平台同时缺时**必须一次报全**（2026-12-01 run 10322 的教训）。"""
+        dist = _st_dist(root)
+        for platform in ("mac", "linux"):
+            (dist / _st_pkg(platform)).unlink()
+            if PLATFORM_SPEC[platform][2]:
+                (dist / (_st_pkg(platform) + ".sig")).unlink()
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_zero_byte(root, repo):
+        dist = _st_dist(root)
+        (dist / _st_pkg("linux")).write_bytes(b"")
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_duplicate(root, repo):
+        dist = _st_dist(root)
+        dup = root / "dist-dup"
+        dup.mkdir()
+        shutil.copy(dist / _st_pkg("win"), dup / _st_pkg("win"))
+        return {"srcs": [dist, dup], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    # ── 二、下载根地址（判据 8）──────────────────────────────────────
+    def p_base_query(root, repo):
+        return {
+            "srcs": [_st_dist(root)],
+            "base_url": _SELF_TEST_BASE + "?v=1",
+            "verify_fail": set(),
+        }
+
+    def p_base_scheme(root, repo):
+        return {
+            "srcs": [_st_dist(root)],
+            "base_url": "ftp://digitego.cn/download",
+            "verify_fail": set(),
+        }
+
+    # ── 三、.sig 解析与对账（判据 2 / 4）────────────────────────────
+    def p_sig_empty(root, repo):
+        dist = _st_dist(root)
+        (dist / (_st_pkg("mac") + ".sig")).write_text("", encoding="utf-8")
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_sig_not_b64(root, repo):
+        dist = _st_dist(root)
+        (dist / (_st_pkg("mac") + ".sig")).write_text("这不是 base64 !!", encoding="utf-8")
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def _write_sig(dist: Path, platform: str, minisign_text: str) -> None:
+        (dist / (_st_pkg(platform) + ".sig")).write_text(
+            base64.b64encode(minisign_text.encode()).decode() + "\n", encoding="utf-8"
+        )
+
+    def p_sig_no_trusted(root, repo):
+        dist = _st_dist(root)
+        _write_sig(
+            dist,
+            "mac",
+            "untrusted comment: signature from tauri secret key\n"
+            + base64.b64encode(b"\x01" * 64).decode()
+            + "\n",
+        )
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_sig_no_version(root, repo):
+        dist = _st_dist(root)
+        _write_sig(
+            dist,
+            "mac",
+            "untrusted comment: signature from tauri secret key\n"
+            + base64.b64encode(b"\x01" * 64).decode()
+            + "\ntrusted comment: timestamp:1\tfile:x\n"
+            + base64.b64encode(b"\x02" * 64).decode()
+            + "\n",
+        )
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def p_sig_stale(root, repo):
+        dist = _st_dist(root)
+        (dist / (_st_pkg("mac") + ".sig")).write_text(
+            _st_sig("0.5.9", _st_pkg("mac")), encoding="utf-8"
+        )
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    # ── 四、验签（判据 3，桩代替）──────────────────────────────────
+    def p_verify_fail(root, repo):
+        return {
+            "srcs": [_st_dist(root)],
+            "base_url": _SELF_TEST_BASE,
+            "verify_fail": {_st_pkg("win")},
+        }
+
+    # ── 五、版本号来源（判据 6）──────────────────────────────────────
+    def p_multi_version(root, repo):
+        (repo / "Cargo.toml").write_text(
+            '[workspace.package]\nversion = "0.6.0"\n\n[package]\nname = "x"\nversion = "0.5.9"\n',
+            encoding="utf-8",
+        )
+        return {"srcs": [_st_dist(root)], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    # ── 六、正向（判据 1–9 全过）──────────────────────────────────
+    def p_ok(root, repo):
+        return {"srcs": [_st_dist(root)], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def a_ok(doc, text):
+        if doc.get("version") != _SELF_TEST_VERSION:
+            return f"version 不对：{doc.get('version')!r}"
+        if sorted(doc.get("platforms", {})) != sorted(expected_keys):
+            return f"platforms 键不对：{sorted(doc.get('platforms', {}))}"
+        if "notes" in doc:
+            return "没有 --notes-file 却写了 notes 字段 —— 空是真实状态，不回填占位值"
+        return ""
+
+    def p_sig_name_differs(root, repo):
+        """mac 的 .sig 记着改名前的名字 —— 合法状态，必须放行（#1319 的回归锁）。"""
+        dist = _st_dist(root)
+        (dist / (_st_pkg("mac") + ".sig")).write_text(
+            _st_sig(_SELF_TEST_VERSION, "legion.app.tar.gz"), encoding="utf-8"
+        )
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def a_sig_name_differs(doc, text):
+        if "记的包名是" not in text:
+            return "缺了『签名后被改过名』的诊断行 —— 它必须打出来，但不能当红灯"
+        return ""
+
+    def p_old_pkg_mixed(root, repo):
+        dist = _st_dist(root)
+        shutil.copy(
+            dist / _st_pkg("linux"), dist / PLATFORM_SPEC["linux"][0].format(ver="0.5.9")
+        )
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def a_old_pkg_mixed(doc, text):
+        bad = [b["url"] for b in doc["platforms"].values() if "0.5.9" in b["url"]]
+        return f"url 里混进了旧版本：{bad}" if bad else ""
+
+    def p_out_inside_src(root, repo):
+        """out 故意落在 src 里面：第二遍时上一次的产物不能变成这一次的输入。"""
+        dist = _st_dist(root)
+        return {
+            "srcs": [dist],
+            "base_url": _SELF_TEST_BASE,
+            "verify_fail": set(),
+            "out": dist / "out",
+        }
+
+    def p_notes(root, repo):
+        nf = root / "notes.txt"
+        nf.write_text("- 修了 X\n- 改了 Y\n", encoding="utf-8")
+        return {
+            "srcs": [_st_dist(root)],
+            "base_url": _SELF_TEST_BASE,
+            "verify_fail": set(),
+            "extra": ["--notes-file", str(nf)],
+        }
+
+    def a_notes(doc, text):
+        want = "- 修了 X\n- 改了 Y"
+        if doc.get("notes") != want:
+            return f"notes 不对：{doc.get('notes')!r}"
+        return ""
+
+    print("assemble-update-bundle.py self-test（判据正负样本）\n")
+
+    check("缺 mac 平台", p_missing_mac, [("mac", "缺")])
+    check("缺 .sig", p_missing_sig, [("win", "没有 .sig")])
+    check("同时缺两个平台 ⇒ 一次报全", p_two_missing, [("mac", "缺"), ("linux", "缺")])
+    check("0 字节包", p_zero_byte, [("0 字节",)])
+    check("同名重复候选", p_duplicate, [("同名候选",)])
+    check("base-url 带 query", p_base_query, [("不能带 query",)])
+    check("base-url scheme 错", p_base_scheme, [("必须以 http(s)",)])
+    check(".sig 空文件", p_sig_empty, [("空文件",)])
+    check(".sig 不是 base64", p_sig_not_b64, [("不是合法 base64",)])
+    check(".sig 没有 trusted comment", p_sig_no_trusted, [("没有 trusted comment",)])
+    check(".sig 没有 version 字段", p_sig_no_version, [("没有 version 字段",)])
+    check(".sig 版本陈旧", p_sig_stale, [("陈旧签名",)])
+    check("验签失败（桩）", p_verify_fail, [("验签失败", _st_pkg("win"))])
+    check("Cargo.toml 多个版本", p_multi_version, [("多个不同的 version",)])
+
+    check("三平台齐全 ⇒ 出 latest.json", p_ok, assert_doc=a_ok)
+    check("sig 记的包名不同 ⇒ 只诊断不判红", p_sig_name_differs, assert_doc=a_sig_name_differs)
+    check("混入旧版本包 ⇒ 不该被误取", p_old_pkg_mixed, assert_doc=a_old_pkg_mixed)
+    check("out 在 src 内 ⇒ 连跑两遍仍绿", p_out_inside_src, repeat=2)
+    check("--notes-file ⇒ notes 落进 JSON", p_notes, assert_doc=a_notes)
+
+    # ── 七、validate_latest_json 独立一层 ─────────────────────────
+    def m_path(doc):
+        doc["platforms"][expected_keys[0]]["signature"] = "download/legion.msi.sig"
+
+    def m_url(doc):
+        doc["platforms"][expected_keys[0]]["url"] = "download/legion.msi"
+
+    def m_empty_sig(doc):
+        doc["platforms"][expected_keys[0]]["signature"] = ""
+
+    def m_missing_key(doc):
+        doc["platforms"].pop(expected_keys[0])
+
+    def m_bad_version(doc):
+        doc["version"] = "v0.6"
+
+    check_validate("validate: signature 是路径", m_path, [("看起来是路径",)])
+    check_validate("validate: url 是相对路径", m_url, [("url 非法",)])
+    check_validate("validate: signature 空", m_empty_sig, [("signature 为空",)])
+    check_validate("validate: platforms 少一个 key", m_missing_key, [("platforms 的 key",)])
+    check_validate("validate: version 形状不对", m_bad_version, [("version 形状不对",)])
+    check_validate("validate: 合法文档放行", lambda doc: None)
+
+    total = len(rows)
+    failed = [n for ok, n in rows if not ok]
+    print()
+    if total < _SELF_TEST_MIN_CASES:
+        print(
+            f"❌ 只跑了 {total} 条用例，基线 {_SELF_TEST_MIN_CASES} —— 用例被删了？\n"
+            "   （「0 条全绿」和「全部通过」长得一样，所以这条计数守卫必须在）"
+        )
+        return 1
+    print(f"{total - len(failed)}/{total} 条按预期")
+    return 1 if failed else 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    # --self-test 在 argparse **之前**分流：它是自证闸门，不该被生产参数的
+    # required 拦住（否则 CI 里得给它凑一堆假 --src / --out）。
+    if "--self-test" in argv:
+        return self_test()
     ap = argparse.ArgumentParser(description="汇总三平台产物 → latest.json + 一个可发版压缩包")
     ap.add_argument("--src", action="append", required=True, help="产物目录（可多次；会一起找）")
     ap.add_argument("--out", required=True, help="输出目录")
