@@ -76,22 +76,35 @@ done
 
 die() { echo "❌ $*" >&2; exit 1; }
 
-# ── 从 JSON 里取一个字符串字段（不依赖 jq —— runner 上不一定有）─────────────
-# 抽不到返回空串。**空串和「字段值是空」长得一样** ⇒ 调用方必须自己决定
-# 空串算不算错，这里不替它猜。
+# ── 从 JSON 里取一个字段（不依赖 jq —— runner 上不一定有）─────────────────
+# 支持点路径：`detail.error` / `detail.upload_id`。
+#
+# ⚠️ 为什么要支持嵌套 —— 核 dgc PR #43 的代码才发现的：
+#    4xx 的体是 FastAPI 的 HTTPException，形状是
+#        {"detail": {"error": "<code>", "message": "…", "upload_id": "…"}}
+#    **包在 detail 里**。最初只从顶层取，拿到的永远是空 ——
+#    发版那天 409 会退化成「不知道什么错」，upload_id 也拿不到，
+#    而这两个恰是排查的唯一钥匙。
+#
+# 抽不到返回空串。**空串和「字段值是空」长得一样** ⇒ 调用方必须自己
+# 决定空串算不算错，这里不替它猜。
 json_str() {
-  local key=$1 file=$2
+  local path=$1 file=$2
   [ -f "$file" ] || { echo ""; return; }
-  python3 - "$key" "$file" <<'PY' 2>/dev/null || echo ""
+  python3 - "$path" "$file" <<'PY' 2>/dev/null || echo ""
 import json, sys
-key, path = sys.argv[1], sys.argv[2]
+path, f = sys.argv[1], sys.argv[2]
 try:
-    doc = json.load(open(path, encoding="utf-8"))
+    cur = json.load(open(f, encoding="utf-8"))
 except Exception:
     print("")
     sys.exit(0)
-v = doc.get(key)
-print(v if isinstance(v, str) else ("" if v is None else str(v)))
+for part in path.split("."):
+    if not isinstance(cur, dict):
+        print("")
+        sys.exit(0)
+    cur = cur.get(part)
+print(cur if isinstance(cur, str) else ("" if cur is None else str(cur)))
 PY
 }
 
@@ -181,12 +194,14 @@ push_bundle() {
 
   case "$code" in
     2*)
-      local ver idem
+      local ver idem uid
       ver=$(json_str version "$body")
       idem=$(json_str idempotent "$body")
-      [ -n "$ver" ] && echo "✅ 已推送 version=$ver"
-      [ -z "$ver" ] && echo "✅ 已推送（响应里没写 version —— 不替它猜版本号）"
-      # 判据①的补充：idempotent 不是错误，但要说清楚「一个字节都没写」
+      uid=$(json_str upload_id "$body")
+      if [ -n "$ver" ]; then echo "✅ 已推送 version=$ver"
+      else echo "✅ 已推送（响应里没写 version —— 不替它猜版本号）"; fi
+      [ -n "$uid" ] && echo "   upload_id = $uid"
+      # 服务端 schema: idempotent=true 表示「线上已经是这一份，一个字节都没写」
       if [ "$idem" = "True" ] || [ "$idem" = "true" ]; then
         echo "ℹ️  服务端回 idempotent=true：这个版本已经存在，**一个字节都没写**。"
         echo "   这不是失败，别重试（重试还是同一结果）。"
@@ -194,36 +209,85 @@ push_bundle() {
       return 0
       ;;
 
+    401)
+      echo "❌ 401 —— token 不对（bad_token）" >&2
+      echo "   查：Gitea secret DGC_RELEASE_UPLOAD_TOKEN 与服务器 .env 的" >&2
+      echo "       DGC_RELEASE_UPLOAD_TOKEN 是否一致、是否刚换过。" >&2
+      echo "   ⚠️ 「服务器没配」不是这条（那是 503 not_configured），" >&2
+      echo "      一个是「配了但不对」，一个是「根本没配」—— 排查方向不同。" >&2
+      _dump_detail "$body"
+      return 1
+      ;;
+
+    503)
+      echo "❌ 503 —— 服务端没配 token（not_configured）" >&2
+      echo "   服务器 .env 里 DGC_RELEASE_UPLOAD_TOKEN 是空的，端点处于关闭状态。" >&2
+      echo "   这不是 legion 侧能修的 —— 得让 ten 把服务器 .env 配上并重启。" >&2
+      _dump_detail "$body"
+      return 1
+      ;;
+
     409)
-      local err
-      err=$(json_str error "$body")
-      echo "❌ 409 版本冲突${err:+（$err）}" >&2
-      if [ "$err" = "version_not_newer" ]; then
-        echo "   线上已经是这个版本或更新。同版本但字节不同也会走到这里。" >&2
-        echo "   回退 / 强制重发要显式带：ALLOW_OVERWRITE=1" >&2
-      fi
-      _dump_upload_id "$body"
+      local e409
+      e409=$(json_str detail.error "$body")
+      echo "❌ 409 —— 版本冲突（${e409:-code 未取到}）" >&2
+      case "$e409" in
+        version_not_newer)
+          echo "   新版本不高于线上。抬版本号；回退/重发要显式带 ALLOW_OVERWRITE=1" >&2 ;;
+        version_exists)
+          echo "   线上已有同版本但字节不同。要覆盖得显式带 ALLOW_OVERWRITE=1" >&2 ;;
+        busy)
+          echo "   另一个上传正在进行。**等一会重试就行**，不是包的问题。" >&2 ;;
+        *)
+          echo "   服务端回了一个 409，但 code 没取到 —— 看下面的响应体/upload_id。" >&2 ;;
+      esac
+      _dump_detail "$body"
       return 1
       ;;
 
     413)
-      echo "❌ 413 请求体被拒 —— **没到应用层**，是 nginx 挡下的" >&2
-      echo "   最常见原因：路径写错了（尾斜杠会落到 8m 那条 location）。" >&2
-      echo "   正确路径：/v1/release/upload（精确，无尾斜杠）" >&2
-      echo "   包 ${size} 字节，超过 nginx 对这条路径配的上限。" >&2
-      _dump_upload_id "$body"
+      # ⚠️ 413 有**两个来源**，排查方向完全不同：
+      #   ① nginx 挡的（HTML 响应，没 JSON）—— 路径错 / nginx 没改
+      #   ② 应用层挡的（JSON detail，code=too_large）—— release_upload_max_bytes
+      local e413
+      e413=$(json_str detail.error "$body")
+      if [ "$e413" = "too_large" ]; then
+        echo "❌ 413 —— **应用层**拒的（too_large）：包 ${size} 字节超过" >&2
+        echo "   release_upload_max_bytes。这是服务器配置，不是路径问题。" >&2
+        echo "   ⚠️ 跟 nginx 那个 413 是两回事 —— 这个说明请求**已经过 nginx 了**。" >&2
+      else
+        echo "❌ 413 —— **没到应用层**，是 nginx 挡下的（响应体不是 JSON）" >&2
+        echo "   最常见原因：路径写错了（尾斜杠会落到 8m 那条 location）。" >&2
+        echo "   正确路径：/v1/release/upload（精确，无尾斜杠）" >&2
+        echo "   包 ${size} 字节，超过 nginx 对这条路径配的上限。" >&2
+      fi
+      _dump_detail "$body"
       return 1
       ;;
 
-    401|403)
-      echo "❌ $code 认证失败" >&2
-      echo "   查：secret DGC_RELEASE_UPLOAD_TOKEN 是否与服务器 .env 里的一致、是否已吊销。" >&2
-      _dump_upload_id "$body"
+    507)
+      echo "❌ 507 —— 服务器磁盘放不下（no_space）" >&2
+      echo "   这是 tenant 侧运维。把 upload_id 给 ten，他能看剩多少。" >&2
+      _dump_detail "$body"
+      return 1
+      ;;
+
+    400|422)
+      local e4
+      e4=$(json_str detail.error "$body")
+      echo "❌ $code —— 包不合法（${e4:-code 未取到}）" >&2
+      echo "   ⚠️ 这类是**打出来的包不对**，不是网络问题 —— 查 assemble 那一步。" >&2
+      echo "      常见：not_a_tarball / missing_latest / missing_sums /" >&2
+      echo "            sums_mismatch / checksum_mismatch / url_not_in_bundle" >&2
+      _dump_detail "$body"
       return 1
       ;;
 
     *)
       echo "❌ HTTP $code" >&2
+      local emsg
+      emsg=$(json_str detail.message "$body")
+      [ -n "$emsg" ] && echo "   message: $emsg" >&2
       # 响应体可能很长（含堆栈），只截前 400 字节 —— 但要说明截了
       if [ -s "$body" ]; then
         echo "   响应体（最多 400 字节）：" >&2
@@ -232,22 +296,31 @@ push_bundle() {
         tlen=$(wc -c < "$body" | tr -d ' ')
         [ "$tlen" -gt 400 ] && echo "   …（共 $tlen 字节，已截断）" >&2
       fi
-      _dump_upload_id "$body"
+      _dump_detail "$body"
       return 1
       ;;
   esac
 }
 
-# 判据②：4xx 的 upload_id 是去服务器日志 grep 审计的唯一钥匙。
-# 抽不到就**明说抽不到**，不假装没有（那会让人以为「服务器没记」）。
-_dump_upload_id() {
-  local body=$1 id
-  id=$(json_str upload_id "$body")
+# 4xx 的体是 FastAPI 的 HTTPException：
+#   {"detail": {"error": "<code>", "message": "…", "upload_id": "…"}}
+# 把 code / message / upload_id 三样都打出来。
+#
+# ⚠️ 抽不到时**明说抽不到**，不假装没有 —— 那会让人以为「服务器没记审计」。
+_dump_detail() {
+  local body=$1 id code msg
+  id=$(json_str detail.upload_id "$body")
+  # 2xx 的 upload_id 在**顶层**（ReleaseUploadResponse），4xx 在 detail 里
+  [ -z "$id" ] && id=$(json_str upload_id "$body")
+  code=$(json_str detail.error "$body")
+  msg=$(json_str detail.message "$body")
+  [ -n "$msg" ] && echo "   message: $msg" >&2
   if [ -n "$id" ]; then
     echo "   upload_id = $id   ← 拿这个去 /var/log/dgc.log grep 审计" >&2
   else
     echo "   （响应里没有 upload_id —— 可能是 nginx 挡的，没到应用层）" >&2
   fi
+  [ -n "$code" ] && echo "   code = $code" >&2
 }
 
 # ── self-test ─────────────────────────────────────────────────────────────
@@ -312,33 +385,79 @@ self_test() {
   export DGC_RELEASE_UPLOAD_TOKEN="tok_SELFTEST_only_not_a_real_secret"
   unset ALLOW_OVERWRITE
 
-  # ① 正常 200
-  MOCK_CODE=200; MOCK_BODY='{"version":"0.6.0","files":["latest.json"]}'
-  run_case "200 ⇒ 成功" 0 has "version=0.6.0"
+  # ⚠️ mock 体必须用**真 schema**（核 dgc PR #43 的 schemas/release.py +
+  #   api/v1/release.py 得到），不能用手搓的孪生体 —— 那只能证明
+  #   「我的解析跟我的想象一致」。
+  #     2xx → ReleaseUploadResponse（字段在顶层）
+  #     4xx → {"detail": {"error":…, "message":…, "upload_id":…}}
+
+  # ① 正常 200（真 schema 全字段）
+  MOCK_CODE=200
+  MOCK_BODY='{"upload_id":"abc123def456","version":"0.6.0","previous_version":"0.5.9","idempotent":false,"changed":["latest.json"],"files":[{"name":"latest.json","bytes":1820,"sha256":"aa"}],"bytes_received":80,"bytes_unpacked":90,"disk_free_bytes":100,"duration_ms":12}'
+  run_case "200 ⇒ 成功（顶层 version + upload_id）" 0 \
+    has "version=0.6.0" has "upload_id = abc123def456"
 
   # ② 重跑同一 tag —— 不是错，但必须说清「一个字节都没写」
-  MOCK_CODE=200; MOCK_BODY='{"version":"0.6.0","idempotent":true}'
+  MOCK_CODE=200
+  MOCK_BODY='{"upload_id":"u_idem","version":"0.6.0","idempotent":true}'
   run_case "200 + idempotent ⇒ 仍成功且明说没写" 0 has "一个字节都没写"
 
-  # ③ 版本不新 —— 要给出「怎么修」
-  MOCK_CODE=409; MOCK_BODY='{"error":"version_not_newer","upload_id":"u_abc123"}'
+  # ③ 409 version_not_newer —— 真 schema 是 detail 包裹
+  MOCK_CODE=409
+  MOCK_BODY='{"detail":{"error":"version_not_newer","message":"新版本 0.6.0 不高于线上 0.6.0","upload_id":"u_abc123"}}'
   run_case "409 version_not_newer ⇒ 红 + 提示 ALLOW_OVERWRITE" 1 \
     has "version_not_newer" has "ALLOW_OVERWRITE=1" has "upload_id = u_abc123"
 
-  # ④ 413 —— 说清是 nginx 挡的、不是应用层
+  # ④ 409 version_exists —— **同版本但字节不同**。这条以前没处理，
+  #    而它恰恰是最需要提示 Allow-Overwrite 的那个。
+  MOCK_CODE=409
+  MOCK_BODY='{"detail":{"error":"version_exists","message":"线上已有同版本且字节不同","upload_id":"u_ve"}}'
+  run_case "409 version_exists ⇒ 红 + 提示覆盖" 1 has "version_exists" has "ALLOW_OVERWRITE=1"
+
+  # ⑤ 409 busy —— 并发上传，**不是包的问题**，要说清「重试就行」
+  MOCK_CODE=409
+  MOCK_BODY='{"detail":{"error":"busy","message":"另一个上传正在进行","upload_id":"u_busy"}}'
+  run_case "409 busy ⇒ 红 + 说清重试即可" 1 has "重试就行" has "不是包的问题"
+
+  # ⑥ 413 来自 **nginx**（HTML，没 JSON）—— 路径错 / nginx 没改
+  # ⚠️ 判据必须指向**只可能出现在这一行**的串。最初写的是 `has "nginx"` +
+  #    `has "没到应用层"` —— 而 `_dump_detail` 的兜底文案里也含这两串 ⇒
+  #    把关键行改坏照样绿（变异验证抓到的假绿）。
   MOCK_CODE=413; MOCK_BODY='<html>413 Request Entity Too Large</html>'
-  # ⚠️ 判据必须指向**只可能出现在这一行**的串。最初写的是
-  #    `has "nginx"` + `has "没到应用层"` —— 而 `_dump_upload_id` 的兜底
-  #    文案里也含这两串 ⇒ 把 L177 改坏照样绿（变异验证抓到的假绿）。
-  run_case "413 ⇒ 红 + 指明 nginx/尾斜杠" 1 has "请求体被拒" has "是 nginx 挡下的"
+  run_case "413 nginx ⇒ 红 + 指明路径/尾斜杠" 1 \
+    has "是 nginx 挡下的" has "无尾斜杠" hasnt "应用层**拒的"
 
-  # ⑤ 401
-  MOCK_CODE=401; MOCK_BODY='{"error":"unauthorized","upload_id":"u_x"}'
-  run_case "401 ⇒ 红 + 指向 token 配置" 1 has "认证失败" has "DGC_RELEASE_UPLOAD_TOKEN"
+  # ⑦ 413 来自 **应用层**（JSON detail code=too_large）—— 跟 nginx 那个是两回事
+  MOCK_CODE=413
+  MOCK_BODY='{"detail":{"error":"too_large","message":"Content-Length 90000000 超过上限","upload_id":"u_big"}}'
+  run_case "413 应用层 too_large ⇒ 红 + 指明不是路径问题" 1 \
+    has "应用层" has "已经过 nginx"
 
-  # ⑥ 500
-  MOCK_CODE=500; MOCK_BODY='{"error":"boom","upload_id":"u_500"}'
-  run_case "500 ⇒ 红" 1 has "HTTP 500" has "upload_id = u_500"
+  # ⑧ 401 bad_token
+  MOCK_CODE=401
+  MOCK_BODY='{"detail":{"error":"bad_token","message":"token 不对","upload_id":"u_x"}}'
+  run_case "401 ⇒ 红 + 指向 token 配置" 1 has "token 不对" has "DGC_RELEASE_UPLOAD_TOKEN"
+
+  # ⑨ 503 not_configured —— **服务器没配**，跟 401「配了但不对」完全两回事
+  MOCK_CODE=503
+  MOCK_BODY='{"detail":{"error":"not_configured","message":"端点未配置","upload_id":"u_nc"}}'
+  run_case "503 not_configured ⇒ 红 + 指明得服务器侧配" 1 \
+    has "服务端没配" has "得让 ten"
+
+  # ⑩ 400 包不合法 —— 指向 assemble 那一步，不是网络
+  MOCK_CODE=400
+  MOCK_BODY='{"detail":{"error":"missing_sums","message":"压缩包里没有 SHA256SUMS.txt","upload_id":"u_ms"}}'
+  run_case "400 missing_sums ⇒ 红 + 指向 assemble" 1 \
+    has "missing_sums" has "assemble"
+
+  # ⑪ 507 磁盘满
+  MOCK_CODE=507
+  MOCK_BODY='{"detail":{"error":"no_space","message":"磁盘剩余不足","upload_id":"u_ns"}}'
+  run_case "507 no_space ⇒ 红 + 指向运维" 1 has "磁盘放不下" has "u_ns"
+
+  # ⑫ 500
+  MOCK_CODE=500; MOCK_BODY='{"detail":{"error":"boom","message":"炸了","upload_id":"u_500"}}'
+  run_case "500 ⇒ 红 + 带出 code/message" 1 has "HTTP 500" has "upload_id = u_500" has "code = boom"
 
   # ⑦ 连接层失败（curl 拿不到状态码）
   MOCK_CODE=""; MOCK_BODY=""; MOCK_RC=7
@@ -347,7 +466,7 @@ self_test() {
   MOCK_RC=0
 
   # ⑧ 判据②：upload_id 抽不到时要明说，不能假装成功也不能沉默
-  MOCK_CODE=409; MOCK_BODY='{"error":"version_not_newer"}'
+  MOCK_CODE=409; MOCK_BODY='{"detail":{"error":"version_not_newer"}}'
   run_case "4xx 无 upload_id ⇒ 明说抽不到" 1 has "没有 upload_id"
 
   # ⑨ header 必须真的拼对（桩测不出 curl，但能测我们传了什么）
@@ -457,7 +576,7 @@ self_test() {
   #    而后面几条根本没跑。那是最坏的假绿（绿得理直气壮）。
   #    断言总条数，把「没跑完」变成一个看得见的红。
   #    加/删用例时**必须同步改这个数**。
-  local want=17 total=$((pass+fail))
+  local want=23 total=$((pass+fail))
   if [ "$total" -ne "$want" ]; then
     printf '❌ 只跑了 %d 条（应有 %d）—— 多半是某条用例里 die 的 exit 把进程带走了\n' \
       "$total" "$want"
