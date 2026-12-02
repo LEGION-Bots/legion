@@ -65,6 +65,7 @@
  * 渲染层产出的 HTML 直接进 `{@html}` 就能点开。
  */
 
+import { t } from "$lib/i18n/index.svelte";
 import { escapeAttr, escapeHtml } from "./escape";
 
 /**
@@ -235,12 +236,20 @@ function findBlockEnd(
  *
  * ⚠️ `block.text` 是**用户可见内容**，进 DOM 之前必须 `escapeHtml` ——
  *    它里面可能有 `</pre>`，不转义就直接破坏元素边界。
+ *
+ * ⚠️ 摘要文案走 `t()`（`check:i18n` 闸门盯着）：以前这里写死了中文，
+ *    CI 的 i18n 闸门当场逮到（#1332）。**每次调用重新读** `t()`，
+ *    不在模块顶层快照 —— 切语言后已经渲染过的旧内容不会变，但新渲染的跟着变。
  */
 export function injectedBlockHtml(block: InjectedBlock): string {
   const count = block.text.length;
+  // 语序属于文案（`{n}` / `{tag}` 是模板占位），不在代码里拼字符串
+  const summary = t()
+    .chat.injectedCollapsed.replace("{n}", String(count))
+    .replace("{tag}", block.tag);
   return (
     `<details class="md-injected" data-injected-block="${escapeAttr(block.tag)}">` +
-    `<summary>已收起 · 记忆注入 ${count} 字（${escapeHtml(block.tag)}）</summary>` +
+    `<summary>${escapeHtml(summary)}</summary>` +
     `<pre>${escapeHtml(block.text)}</pre>` +
     `</details>`
   );

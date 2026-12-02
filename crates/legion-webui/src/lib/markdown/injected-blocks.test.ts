@@ -14,9 +14,20 @@
  *    字面量 `<memory_experience>` 也不在。只断言前者会漏掉「换成别的东西显示」
  *    的实现错误（比如变成 `&lt;memory_experience&gt;` 裸文字）。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { applyLocaleChoice, LOCALE_SYSTEM } from "$lib/i18n/index.svelte";
 import { collapseInjectedBlocks } from "./injected-blocks";
 import { renderBubbleMarkdown } from "./render-bubble";
+
+/**
+ * ⚠️ i18n 的当前语言是**模块级** state，用例之间会串（同
+ *    `AppearanceSection.test.ts` 的 afterEach）。默认兜底是 `zh`，
+ *    所以下面那些断言中文文案的用例在「没写过语言」时本来就是 zh ——
+ *    但切过 en 的那条必须把它拨回去，否则后面全是连坐红。
+ */
+afterEach(() => {
+  applyLocaleChoice(LOCALE_SYSTEM, "zh-CN");
+});
 
 /** 把 `escapeHtml` 的产物还原（测试用，只覆盖那四个实体）。 */
 function unescapeHtml(s: string): string {
@@ -303,5 +314,23 @@ describe("纯函数层（collapseInjectedBlocks）", () => {
     expect(r.src).toContain("正文A");
     expect(r.src).toContain("正文C");
     expect(r.blocks[0].text).not.toContain("正文C");
+  });
+});
+
+/**
+ * 摘要文案走 i18n，不是写死在渲染器里（CI 的 `check:i18n` 逮到过一次，#1332）。
+ *
+ * ⚠️ 这条不是为了「中文好看」—— 它验的是**接线**：摘要真的从
+ *    `t().chat.injectedCollapsed` 取，而不是在 `injected-blocks.ts` 里拼。
+ *    只断言中文的话，**当初红的那版（写死中文）也能过** —— 那就是自证式断言。
+ */
+describe("判据 5：摘要文案走 i18n", () => {
+  it("⭐ 切到 en，同一次渲染的摘要跟着变英文", () => {
+    expect(detailsOf(renderBubbleMarkdown(LEAK))[0].summary).toContain("已收起");
+
+    applyLocaleChoice("en", "en-US");
+    const en = detailsOf(renderBubbleMarkdown(LEAK))[0].summary;
+    expect(en).toContain("Collapsed");
+    expect(en).not.toContain("已收起");
   });
 });

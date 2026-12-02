@@ -107,6 +107,8 @@ export const en: Messages = {
     toolResult: "result",
     toolFailed: "Failed",
     thinking: "Thinking",
+    /** Collapsed injected-context block in a bubble (#1318) — see `zh.ts` */
+    injectedCollapsed: "Collapsed · injected memory {n} chars ({tag})",
     traceSteps: "{n} steps",
     traceFailed: "{n} failed",
     totalElapsed: "Total",
