@@ -110,7 +110,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "看目录结构：有哪些分组、每组下有哪些列表、哪些列表没归组。\n\
                  \n\
-                 ⚠️ `legion_todo_list` 的条目只有 `listName` 没有 id —— 要往列表里放东西必须先从这里拿 `listId`。\n\
+                 ⚠️ **一个条都没有的列表只有这里看得见** —— 从条目永远反推不出它；`openCount` 也在这里。\n\
                  ⚠️ `ungrouped` 一定要看 —— 用户新建的列表默认在这。\n\
                  ⚠️ 只能读不能改：建组 / 改名 / 移动 / 删都是用户的界面，别答应「我帮你建个分组」。"
                     .to_string(),
@@ -167,7 +167,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "type": "object",
                 "properties": {
                     "id":       { "type": "string", "description": "改哪一条" },
-                    "content":  { "type": "string", "description": "改标题。空串 = 不改" },
+                    "content":  { "type": "string", "description": "改标题。⚠️ 空串会被拒（那会是界面上看不见的空白行）；不想改就别传" },
                     "status":   { "type": "string", "enum": ["pending", "doing", "done"], "description": "改状态。⚠️ `cancelled` 不在这个枚举里 —— 收起用 `legion_todo_delete`" },
                     "assignee": { "type": "string", "description": "派活：填别人或 \"user\"。⚠️ **不能填自己** —— 认领用 `legion_todo_claim`。空串 = 清空；不传 = 不改" },
                     "dueAt":    { "type": "string", "description": "改截止。⚠️ 空串 = 清空；不传 = 不改" },

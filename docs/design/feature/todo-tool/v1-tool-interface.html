@@ -426,7 +426,9 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c ds">改哪一条</div>
 
           <div class="c nm">content<span class="opt">opt</span></div><div class="c ty">string</div>
-          <div class="c ds">改标题（空串 = 不改）</div>
+          <div class="c ds">改标题<br>
+            <b>2026-12-03 改：</b>空串会被<b>拒</b>（<code>todo_empty_content</code>）——
+            否则界面上会多一条看不见的空白行。不想改就别传 <code>content</code>。</div>
 
           <div class="c nm">status<span class="opt">opt</span></div><div class="c ty">enum</div>
           <div class="c ds"><code>pending</code> / <code>doing</code> / <code>done</code><br>
@@ -561,7 +563,16 @@ td.n{ color:var(--danger); font-weight:600; }
   deleted: true,    // id 不存在 ⇒ false
   changed: [ { field: "trashed", from: false, to: true } ]
 }
-// ⚠️ 是<b>进废纸篓</b>，不是消失 —— changed 里也这么说</div></div>
+// ⚠️ 是<b>进废纸篓</b>，不是消失 —— changed 里也这么说
+
+// ────────── 2026-12-03 阶段三·实现定稿（上面是 10-21 的原文，留着对照）──────────
+// 软删落地后，changed 报的是<i>状态变化</i>，不是「进废纸篓」这个动作：
+//   成功：{ deleted: true,  changed: [{ field: "status", from: "<原状态>", to: "cancelled" }] }
+//   被拒：{ deleted: false, error: "todo_not_owner", createdBy: "user|agent:<名字>",
+//           message, hint, status: { total, trash }, changed: [] }
+//   没有：{ deleted: false, error: "todo_not_found", ... 同上 }
+// ⚠️ 失败也走统一信封（error / message / hint / status / changed），
+//    <b>不能</b>把「不是你的」和「没有这条」合成一个 false —— agent 只会说「删失败」。</div></div>
         <div class="notes">
           <div class="nt"><b>description 必须写清它是软的</b>
             「进废纸篓，用户可以在界面里恢复。<b>不是永久删除</b>。」

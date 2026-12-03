@@ -2178,10 +2178,10 @@ agent 会一直试一个永远不行的值，只改菜单的话它换个工具�
 
 | 阶段 | 干什么 | 产出 |
 |---|---|---|
-| 一 | 软闸 + 三条原则写进文档 | 本条 D17 + `may_delete` + item 改软删 + `legion_todo_delete` 接执行体 |
-| 二 | 收掉 `update` 旁边的两条旁路（**工具数保 9，一条不减**） | `may_update_as` + `update_item_as` + update 的 schema 收口（十七-4） |
-| 三 | 正式接入（剩下 8 条接执行体，`DEFERRED_COUNT` 归零） | todo 模块上线 |
-| 四 | 优化：用传呼中心做通知（v9 的终点就是 todo） | 活了 |
+| 一 | 软闸 + 三条原则写进文档 | ✅ #1352：本条 D17 + `may_delete` + item 改软删 + `legion_todo_delete` 接执行体 |
+| 二 | 收掉 `update` 旁边的两条旁路（**工具数保 9，一条不减**） | ✅ #1353：`may_update_as` + `update_item_as` + update 的 schema 收口（十七-4） |
+| 三 | 正式接入（剩下 8 条接执行体，豁免清零） | ✅ #1354：9 条全接（十七-6），todo 模块上线 |
+| 四 | 优化：用传呼中心做通知（v9 的终点就是 todo） | ⏳ 未开始 |
 
 ⚠️ **阶段二原本写的是「减条数」，2026-12-03 推演后改成了「保 9 条」**：
 逐条核了那 9 条各自的依据（`my` 的身份注入 / `status` 不受 limit 截 / `groups` 的
@@ -2190,12 +2190,71 @@ agent 会一直试一个永远不行的值，只改菜单的话它换个工具�
 推演的完整账（含被收回的三条判断）跟阶段二的 PR 放在一起。
 
 ⚠️ **阶段二不是「阶段一没做完的活」**：阶段一故意只接 `delete` 一条 ——
-它是软闸唯一可验证的入口。其余 8 条在 `crates/legion-ides/tests/toolset_coverage.rs` 里是
-**明账豁免**（`DEFERRED_COUNT` 钉着数字），不是漏了。
+它是软闸唯一可验证的入口。其余 8 条当时在 `crates/legion-ides/tests/toolset_coverage.rs` 里是
+**明账豁免**（`DEFERRED_COUNT` 钉着数字），不是漏了。**阶段三把那笔账结清了**。
 
 > 实现层细节（谁调 `may_delete`、工具怎么绑 scope、soft-delete 怎么存）看
-> `crates/legion-core/src/domain/todo.rs` 和 `crates/legion-ides/src/todo_tool.rs`
+> `crates/legion-core/src/domain/todo.rs` 和 `crates/legion-ides/src/todo_tool/`
 > 的模块注释 —— 那些跟着代码走，写在这里必漂。
+
+#### 十七-6 · 阶段三：9 条全接上（2026-12-03）
+
+##### 接之前先确认「接得上」
+
+9 条工具要的仓储能力逐条核过，**没有一条要新写业务逻辑**：
+
+| 工具 | 靠什么 | 缺不缺 |
+|---|---|---|
+| `list` / `my` | `query_items` + `stats` / `stats_for` | ✅ |
+| `status` / `groups` | `stats` / `stats_for` / `tree` | ✅ |
+| `add` / `update` / `note` | `create_item` / `update_item_as` | ✅ |
+| `claim` | `update_item`（**故意不走 `_as`**：它就是那个「唯一入口」本身） | ✅ |
+| `delete` | `delete_item` + `may_delete` | ✅ |
+
+新补的两处**都在 core**，工具层不造第二份：
+
+- `todo::stats_for(db, assignee)` —— 按归属者的分状态计数（`my` 的 `doneByMe`、`status` 的 `mine`）
+- `domain::todo::diff_items(before, after)` —— 信封第三格 `changed` 的差分，五个写工具共用
+
+##### 返回值：全部改成统一信封（含 `delete`）
+
+按 `docs/tool-design.md` §0.5.4：根字段 + `status`（态势）+ `changed`（变化）。
+阶段一/二的 `delete` 返回的是 `{ok, kind, message}` —— **少了 `status` 和 `changed`**。
+趁 agent 还没真调过它（`created_by` 里 agent 0 条）一起正过来：
+
+| 场景 | 根 | `changed` |
+|---|---|---|
+| 成功收起 | `deleted: true` | `[{field:"status", from:"<原状态>", to:"cancelled"}]` |
+| 不是你的 | `error: todo_not_owner` + `createdBy` | `[]` |
+| 没有这条 | `error: todo_not_found` | `[]` |
+
+⚠️ **失败也用同一个信封**（`error` / `message` / `hint` / `status` / `changed`）：
+`error` 给机器分支、`message` 给人转述、`hint` 给 agent 自救 —— 它没有眼睛。
+只有内部错误（库挂了、参数不是 JSON）才 `Err`。
+
+##### 豁免机制**整个删掉**，不是改成 0
+
+`DEFERRED_PREFIX` / `DEFERRED_COUNT` 从 `toolset_coverage.rs` 里删干净，
+`every_declared_tool_has_an_executor` 一条都不放行。
+另外加了一条 `all_nine_todo_tools_are_wired` 点名校验 9 个名字 ——
+否则将来有人**删声明**而不是实现它，上面那条照样绿，而 agent 静默少一个能力。
+
+##### 顺带修的三处不一致
+
+| 修了什么 | 原来是什么样 |
+|---|---|
+| `groups` 的 desc 说「`list` 的条目只有 `listName` 没有 id」 | **假的**：`TodoItem.listId` 一直在序列化。它真正不可替代的是「**空列表**只有这里看得见」 |
+| `example/list_toolset.rs` 的 `full_scope` **没有 db** | 比 `tests/toolset_coverage.rs` 少装 12 条（`send_msg`/`inbox`/todo 9 条 + …），却因两边各有一份豁免蒙着而看不出来 |
+| `update.content` 传空串 | 业务层照收 ⇒ 界面上一条看不见的空白行。`add` 拒了空标题，`update` 从后门放进来一个 |
+
+##### 一个真 bug：`stats_for` 的算子优先级
+
+归属过滤原来是 `WHERE {VISIBLE} AND assignee = ?`，而 `VISIBLE` 自己是
+`A OR B` 的形状 ⇒ **`AND` 只跟 B 结合**，`A`（孤儿条目）那一支把归属过滤
+整个短路掉。测试量出「我名下 2 条」而实际只有 1 条。
+
+⚠️ 只有**孤儿条目**（`list_id IS NULL`）打得出这个 bug —— 连着列表的走 B 支，
+短路不了。所以钉它的那条测试样本里必须有孤儿条目（`stats_for_filters_by_assignee_even_for_orphan_items`）。
 
 
 ---
