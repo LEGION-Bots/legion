@@ -13,8 +13,9 @@
 //! 1. **时间统一存 UTC 的 RFC3339**（`...Z`）：存储统一，显示时才转本地。
 //!    混着存会在跨时区/夏令时炸。
 //! 2. **status 存字符串不存数字**：库里直接能看懂，加一态不用重新编号。
-//! 3. **不做「软删除字段」**：`cancelled` 就是软删除（agent 不给删权限）。
-//!    真要物理删，那是用户的动作（界面上明确的操作）。
+//! 3. **不做「软删除字段」**：`cancelled` 就是软删除 —— **entry / list / group 三样都走它**。
+//!    全仓没有任何物理删除入口（2026-12-03 把条目那一条 `DELETE FROM` 也改掉了：
+//!    同一张界面上删列表能救、删条目不能救，是不一致）。
 //!
 //! ## schema 版本
 //!
@@ -22,8 +23,8 @@
 
 use super::db::{Db, DbError};
 use super::domain::todo::{
-    new_id, now, TodoGroup, TodoGroupNode, TodoItem, TodoItemInput, TodoItemPatch, TodoList,
-    TodoListBrief, TodoNote, TodoQuery, TodoStats, TodoStatus, TodoTree,
+    may_delete, new_id, now, DeleteOutcome, TodoGroup, TodoGroupNode, TodoItem, TodoItemInput,
+    TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats, TodoStatus, TodoTree,
 };
 use rusqlite::{params, OptionalExtension, Row};
 
@@ -1200,9 +1201,53 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
     item(db, id)
 }
 
-/// 物理删除（**只给用户**；agent 要用 `cancelled`）。
-pub fn delete_item(db: &Db, id: &str) -> Result<bool, DbError> {
-    db.with(|c| Ok(c.execute("DELETE FROM todo_item WHERE id = ?1", [id])? > 0))
+/// 软删除一条待办 —— **不再是物理删除**（煊 2026-12-03）。
+///
+/// ## 改之前是什么样
+///
+/// `DELETE FROM todo_item WHERE id = ?1` —— 真的抺掉。同一张界面上：
+/// 删列表进废纸篓（可恢复）、删分组列表回未分组（数据不丢）、**只有删条目一去不返**。
+/// 三种“删”两种能救，第三种不能，而用户界面上它们长得一模一样。
+///
+/// ## 现在
+///
+/// 状态置 `cancelled`（[`TodoStatus`] 里本来就是为这个准备的，注释写着
+/// “软删除”）。条目还在表里、还能被 `include_done` 查到、还能改回来。
+/// 物理删**没有任何入口** —— 真要永久删，那是将来的“清空废纸篓”
+/// （`todo_list` 那边已经是这个形状：标 `deleted_at`，不删数据）。
+///
+/// ## 软闸：谁能删谁建的
+///
+/// 判据在 [`may_delete`] —— **全仓唯一一处**：
+///
+/// - `user` 删任何（他自己的东西，他做主）
+/// - `agent:a` 只能删 `created_by == "agent:a"` 的
+///
+/// 被拒返回 [`DeleteOutcome::NotOwner`] 而**不是** `Ok(false)` ——
+/// 后者会把“没有这条”和“不是你的”合成一个读数，agent 永远不知道自己是撞了墙。
+pub fn delete_item(db: &Db, id: &str, actor: &str) -> Result<DeleteOutcome, DbError> {
+    // ⚠️ 先读再写（不是一条带条件的 `UPDATE`）：要回真正的 `created_by` 给调用方。
+    // 两句话之间没有事务 —— 但这里抢的是“删除”，不是“修改所有权”；
+    // `created_by` 一旦定下就不会变（create_item 之后全仓没有一句改它），
+    // 所以读到的就是将来写的那份。
+    let Some(cur) = item(db, id)? else {
+        return Ok(DeleteOutcome::NotFound);
+    };
+    if !may_delete(actor, &cur.created_by) {
+        return Ok(DeleteOutcome::NotOwner {
+            created_by: cur.created_by,
+        });
+    }
+
+    let cancelled = TodoStatus::Cancelled.as_str();
+    db.with(|c| {
+        c.execute(
+            "UPDATE todo_item SET status = ?2, completed_at = NULL, updated_at = ?3 WHERE id = ?1",
+            params![id, cancelled, now()],
+        )?;
+        Ok(())
+    })?;
+    Ok(DeleteOutcome::Deleted)
 }
 
 // ⚠️ 2026-10-19：**删掉了物理删除版**的 `delete_list` / `delete_group`
@@ -1217,7 +1262,7 @@ pub fn delete_item(db: &Db, id: &str) -> Result<bool, DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::todo::{TodoNoteInput, TodoNoteUpdate};
+    use crate::domain::todo::{TodoNoteInput, TodoNoteUpdate, ASSIGNEE_USER};
 
     fn fresh() -> Db {
         let db = Db::open_in_memory().unwrap();
@@ -2544,5 +2589,111 @@ mod tests {
     fn move_missing_list_reports_false() {
         let db = fresh();
         assert!(!move_list(&db, "nope", None).unwrap());
+    }
+
+    // ───────────── 删条目 = 软删 + 软闸（2026-12-03）─────────────
+
+    /// ⭐⭐ 软删：数据**一行不丢**，只把状态置 `cancelled`。
+    ///
+    /// ## 这条为何必须盯得这么死
+    ///
+    /// 改之前这里是一句 `DELETE FROM todo_item`。两种实现都能让
+    /// `delete_item` 返回 `Deleted` —— 只打断结果的话，**回退成物理删除
+    /// 也能过**。必须断到「库里那条还在」这个层面。
+    #[test]
+    fn deleting_an_item_cancels_it_instead_of_purging() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "写一篇文章".into(),
+                created_by: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = delete_item(&db, &it.id, "agent:adai").unwrap();
+        assert_eq!(out, DeleteOutcome::Deleted);
+
+        let still = item(&db, &it.id).unwrap().expect("软删后条目必须还在表里");
+        assert_eq!(still.status, TodoStatus::Cancelled);
+        assert_eq!(still.content, "写一篇文章", "正文不该被抹掉");
+        assert!(still.completed_at.is_none(), "cancelled 不该带完成时间");
+
+        // ⭐ 还能“救回来”：改回 pending 就是一条活条目了
+        let back = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Pending),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(back.status, TodoStatus::Pending);
+    }
+
+    /// ⭐⭐ 别人建的那一条删不掉，而且状态**一个字都没被动**。
+    #[test]
+    fn an_agent_cannot_delete_someone_elses_item() {
+        let db = fresh();
+        let theirs = create_item(
+            &db,
+            TodoItemInput {
+                content: "t1 的活".into(),
+                created_by: Some("agent:t1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = delete_item(&db, &theirs.id, "agent:adai").unwrap();
+        assert_eq!(
+            out,
+            DeleteOutcome::NotOwner {
+                created_by: "agent:t1".into()
+            }
+        );
+
+        // ⚠️ 「被拒」必须是**什么都没发生**，而不只是返回值对
+        let untouched = item(&db, &theirs.id).unwrap().unwrap();
+        assert_eq!(untouched.status, TodoStatus::Pending, "被拒不能顺手软删");
+    }
+
+    /// 用户是全权的 —— 包括删 agent 建的东西。
+    #[test]
+    fn the_user_can_delete_anything() {
+        let db = fresh();
+        let agents = create_item(
+            &db,
+            TodoItemInput {
+                content: "阿呆记的".into(),
+                created_by: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            delete_item(&db, &agents.id, ASSIGNEE_USER).unwrap(),
+            DeleteOutcome::Deleted
+        );
+    }
+
+    /// 「不存在」和「不是你的」是两个不同的读数。
+    #[test]
+    fn missing_item_reports_not_found_not_refusal() {
+        let db = fresh();
+        assert_eq!(
+            delete_item(&db, "i_nope", "agent:adai").unwrap(),
+            DeleteOutcome::NotFound
+        );
+        // 用户删一个不存在的 —— 一样是 NotFound，不是“被拒”
+        assert_eq!(
+            delete_item(&db, "i_nope", ASSIGNEE_USER).unwrap(),
+            DeleteOutcome::NotFound
+        );
     }
 }

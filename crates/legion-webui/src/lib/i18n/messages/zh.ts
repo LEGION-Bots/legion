@@ -1231,7 +1231,7 @@ export const zh = {
       legion_todo_update: "改内容 / 状态 / 归属 / 截止 / 标签 / 星标",
       legion_todo_note: "追加笔记（只能增，不能改删）",
       legion_todo_claim: "认领 = 归属设成我 + 状态 doing，一次改完",
-      legion_todo_delete: "删除（进废纸篓，不是永久删）",
+      legion_todo_delete: "收起（软删，数据还在、能改回来；只能收自己的）",
     } as Record<string, string>,
 
     /** dev 态：展开/收起某个工具的调试区 */

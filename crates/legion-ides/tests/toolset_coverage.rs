@@ -21,8 +21,24 @@
 //!
 //! # ⚠️ 豁免清单为什么存在，以及它为什么必须小
 //!
-//! todo 那 9 条是**煊明确定的「暂不接入」**（`docs/business.md`：
-//! 搞定聊天和基础工具之前不接 todo），不是漏了。
+//! todo 那 9 条是**煊拍板过「暂不接入」**，不是漏了。
+//!
+//! ## 2026-12-03 订正一段旧注释
+//!
+//! 原注释把依据写成「`docs/business.md`：搞定聊天和基础工具之前不接 todo」。
+//! 实测：`docs/business.md`（427 行）**全文搜不到 todo**，全仓搜那句中文
+//! 也只有本文件自己 —— 那是一条**自引用**的依据，不是可查的出处。
+//!
+//! 真正可查的出处是 `docs/design/feature/todo-tool/v1-tool-interface.html`
+//! （2026-10-21，9 条工具的设计）+ 煊口头拍的暂不接入。而 2026-12-03
+//! 他重新拍了四阶段路线，第一阶段就是这件事 —— 所以数字开始往下走了。
+//!
+//! ## 现在在往下走： 9 → 8
+//!
+//! `legion_todo_delete` 已经接了执行体（`crates/legion-ides/src/todo_tool.rs`），
+//! 理由是它是软闸（`may_delete`）唯一的可验证入口：不接，那句
+//! 「agent 只能删自己建的」就是一句没人调、也造不出红的承诺。
+//! 其余 8 条等第三阶段整体接 —— 那时这个前缀整个删掉。
 //!
 //! 所以豁免用**前缀**而不是白名单文件：`legion_todo_` 一处写清，
 //! 数量单独钉死一条测试 —— **豁免膨胀会被立刻发现**
@@ -43,7 +59,9 @@ mod common;
 const DEFERRED_PREFIX: &str = "legion_todo_";
 
 /// 已知豁免的**确切条数**（变多了 = 有人偷偷加声明）。
-const DEFERRED_COUNT: usize = 9;
+///
+/// 2026-12-03：9 → 8（`legion_todo_delete` 接上了执行体，见 `todo_tool.rs`）。
+const DEFERRED_COUNT: usize = 8;
 
 fn declared() -> BTreeSet<String> {
     PlatformToolset::legion_default()

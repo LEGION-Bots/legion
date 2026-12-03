@@ -114,6 +114,7 @@ export type AuthChannel = "email" | "sms";
  * 形状只该有一处定义。
  */
 import type {
+  DeleteTodoOutcome,
   TodoGroup,
   TodoItem,
   TodoItemInput,
@@ -134,6 +135,7 @@ import type {
 import type { HubEntry } from "../mcp/hub/types";
 export type { HubEntry };
 export type {
+  DeleteTodoOutcome,
   TodoGroup,
   TodoItem,
   TodoItemInput,
@@ -3445,8 +3447,17 @@ export interface Commands {
     args: { id: string; patch: TodoItemPatch };
     result: TodoItem | null;
   };
-  /** 物理删除 —— ⚠️ **只给用户**；agent 要用 `cancelled`（软删除）。 */
-  deleteTodoItem: { args: { id: string }; result: boolean };
+  /**
+   * 删条目 —— **软删**（状态置 `cancelled`，数据一行不丢，可改回来）。
+   *
+   * ⚠️ 返回**三态**不是 `boolean`：`notFound`（本来就没这条）和
+   * `notOwner`（是别人建的）必须能分开看 —— 合成一个 `false`
+   * 就成了静默失效。
+   *
+   * 界面（人）永远走全权分支，`notOwner` 不会出现；它存在是因为
+   * 同一个仓储函数也被 `legion_todo_delete` 那个工具调。
+   */
+  deleteTodoItem: { args: { id: string }; result: DeleteTodoOutcome };
   /**
    * 删列表 = ⭐ **扔进废纸篓**（不是物理删除，数据一行不丢）。
    *

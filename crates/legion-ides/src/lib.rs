@@ -83,6 +83,14 @@ pub mod sensing_hook;
 /// 感知数据源适配器（#354）：把 `ProfileStore` / host 忙闲接到 `sensing` 的 trait 上。
 pub mod sensing_sources;
 pub mod show_tool;
+/// ⭐ **Todo 工具的执行体**（2026-12-03 开个头：只接 `delete` 一条）。
+///
+/// ## 为什么先接这一条
+///
+/// 它是软闸（`may_delete`）唯一可验证的入口 —— 不接，「agent 只能删自己建的」
+/// 就是一句没人调、没人守的话。其余 8 条在 `toolset_coverage.rs` 里
+/// 仍是**明账豁免**（`DEFERRED_COUNT`），到第三阶段整体接。
+pub mod todo_tool;
 pub mod tool_audit;
 pub mod tools;
 /// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。

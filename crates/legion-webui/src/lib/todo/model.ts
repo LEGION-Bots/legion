@@ -222,6 +222,29 @@ export type TodoItemPatch = {
   listId?: string;
 };
 
+/**
+ * 删一条待办的结果 —— **三态**，不是 `boolean`。
+ *
+ * 形状由 Rust 的 `legion_core::domain::todo::DeleteOutcome` 决定
+ * （`#[serde(tag = "kind", rename_all = "camelCase")]`）。
+ *
+ * ## 为什么不是 `boolean`
+ *
+ * `false` 会把两种完全不同的事合成一个读数：
+ *
+ * | 什么情况 | 该说什么 |
+ * |---|---|
+ * | 这条本来就不存在 | 「没找到」 |
+ * | 这条存在，是 `<谁>` 建的，你删不了 | 「是 `<谁>` 的」 |
+ *
+ * 界面这边（人碰）几乎只会看到 `deleted` / `notFound`；`notOwner` 是给
+ * agent 工具那条路径准备的 —— 人删东西是全权的。
+ */
+export type DeleteTodoOutcome =
+  | { kind: "deleted" }
+  | { kind: "notFound" }
+  | { kind: "notOwner"; createdBy: string };
+
 // ---------- 纯函数（可单测）----------
 
 /** 用户自己（跟 Rust 的 `ASSIGNEE_USER` 一致）。 */

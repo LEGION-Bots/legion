@@ -20,7 +20,7 @@
 //! `tauri-adapter.ts` 用 `toSnake()` 转成 snake_case。
 //! （这个坑踩过：漏了这步真环境报 `Command not found`，而快通道不报。）
 
-use legion_core::domain::todo::{TodoItemInput, TodoItemPatch, TodoQuery};
+use legion_core::domain::todo::{TodoItemInput, TodoItemPatch, TodoQuery, ASSIGNEE_USER};
 use legion_core::todo;
 use tauri::State;
 
@@ -197,14 +197,26 @@ pub fn update_todo_item(
     notify_after(&app, serde_json::to_value(it).map_err(err))
 }
 
-/// 物理删除 —— ⚠️ **只给用户界面**；agent 要用 `cancelled`（软删除）。
+/// 删一条待办 —— **软删**（状态置 `cancelled`），不是物理删除。
+///
+/// ## 2026-12-03 改的两件事
+///
+/// 1. **不再真删**。之前这里是 `DELETE FROM todo_item`，而删列表能救、删分组不丢数据、
+///    只有删条目一去不返 —— 三种“删”两种可救，用户看不出来。
+/// 2. **要带 `actor` 了**。人在这里是全权（`ASSIGNEE_USER`），但同一个仓储函数
+///    现在也被 agent 的工具调 —— 那边只能删自己建的（[`todo::may_delete`]）。
+///
+/// 返回三态 `{kind: ...}` 而不是 `bool`：「没有这条」和「不是你的」
+/// 必须能分开，否则 agent 只知道删失败了。
 #[tauri::command]
 pub fn delete_todo_item(
     db: State<'_, TodoDb>,
     app: tauri::AppHandle,
     id: String,
-) -> Result<bool, String> {
-    notify_after(&app, todo::delete_item(db.get()?, &id).map_err(err))
+) -> Result<serde_json::Value, String> {
+    let db = db.get()?;
+    let out = todo::delete_item(db, &id, ASSIGNEE_USER).map_err(err)?;
+    notify_after(&app, serde_json::to_value(out).map_err(err))
 }
 
 /// 删列表 = **扔进废纸篓**（不是物理删除；数据一行不丢）。

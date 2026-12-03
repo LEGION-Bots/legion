@@ -484,6 +484,69 @@ pub fn assignee_agent_name(assignee: &str) -> Option<&str> {
     assignee.strip_prefix("agent:")
 }
 
+/// 删一条待办的结果 —— **三态，不是 `bool`**。
+///
+/// ## 为什么不能是 `bool`
+///
+/// `false` 有两种完全不同的意思：
+///
+/// | 实际发生了什么 | `bool` 说什么 | 该说什么 |
+/// |---|---|---|
+/// | 这条本来就不存在 | `false` | 「没有这条」 |
+/// | 这条存在，是 `<谁>` 建的，你不能删 | `false` | 「这是 `<谁>` 的，删不了」 |
+///
+/// 合成一个 `false` 就是**静默失效**：agent 会以为「id 写错了」而换一个 id 再试、
+/// 或者重试同一个 id，**永远不知道自己是被拒了**。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DeleteOutcome {
+    /// 已软删（状态置 `cancelled`，数据一行不丢，随时能改回来）
+    Deleted,
+    /// 这条本来就不存在
+    NotFound,
+    /// 存在，但不是调用方建的 —— **明确拒绝**（带上真正的主人，好让调用方去说）
+    NotOwner {
+        /// 真正建它的人：`"user"` / `"agent:<name>"`
+        ///
+        /// ⚠️⚠️ **`rename` 不能省**（2026-12-03 踩过）：枚举上的
+        /// `rename_all = "camelCase"` 只改**变体名**，**不改变体里的字段名**。
+        /// 少了这一行，序列化出来的是 `created_by`，而前端 TS 里写的是
+        /// `createdBy` —— 两边静静不一致（TS 只在编译期把关、mock 不走 serde，
+        /// 两道门都拦不住）。`delete_outcome_serializes_with_kind_tag` 打的就是它。
+        #[serde(rename = "createdBy")]
+        created_by: String,
+    },
+}
+
+/// ⭐ **谁能删这条** —— 全仓唯一判据，人 / agent 两个入口都走它。
+///
+/// | `actor` | `created_by` | 能不能删 |
+/// |---|---|---|
+/// | `user` | 任何 | ✅ **人是全权的**（他自己的东西，他做主） |
+/// | `agent:a` | `agent:a` | ✅ 自己建的 |
+/// | `agent:a` | `agent:b` | ❌ 别人建的 |
+/// | `agent:a` | `user` | ❌ **用户记的，agent 不该删** |
+///
+/// ## 为什么这只是一道「软闸」而不是权限系统
+///
+/// 煊 2026-12-03：不做重权限管理（那至少是 redmine 级别，还得给调度台开一个
+/// 「去哪儿设这些权限」的地方，注意力又回去了）。agent 之间**本来就共用一个数据层**,
+/// 区分彼此靠的是 scope 指定 + 回显实体 id，**不是隔离**。
+///
+/// 所以这里只挡一件事：**A 不能把 B 的活从表里抹掉**。挡不住的一并写在明面上
+/// （`docs/design.md` 的 D17「十七-4 · 这个软闸挡不住什么」）：
+/// agent 仍可以用 `update` 把别人的条目改成 `cancelled` —— 那是「改状态」不是「删」，
+/// 数据都还在，能查回来。
+///
+/// ## 为什么 `actor` 是字符串而不是枚举
+///
+/// 编码跟 [`TodoItem::created_by`] / [`TodoNote::author`] **同一套**
+/// （`"user"` / `"agent:<name>"`）。同一个概念在这儿换一种表示法，
+/// 迟早要在某处写转换、然后漏一处。
+pub fn may_delete(actor: &str, created_by: &str) -> bool {
+    actor == ASSIGNEE_USER || actor == created_by
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,5 +808,45 @@ mod tests {
         assert_eq!(assignee_agent("adai"), "agent:adai");
         assert_eq!(assignee_agent_name("agent:adai"), Some("adai"));
         assert_eq!(assignee_agent_name("user"), None);
+    }
+
+    /// ⭐⭐ 软闸判据的**全表** —— 四种组合一个不漏。
+    ///
+    /// 这是纯函数，所以四种都能直接断。仓储层那几条测的是「真去库里看一下」；
+    /// 这条测的是【判据本身】—— 两个都要，少一个都不算钉住。
+    #[test]
+    fn may_delete_covers_all_four_cases() {
+        // ① 人删任何
+        assert!(may_delete(ASSIGNEE_USER, ASSIGNEE_USER));
+        assert!(may_delete(ASSIGNEE_USER, "agent:adai"));
+
+        // ② agent 删自己建的
+        assert!(may_delete("agent:adai", "agent:adai"));
+
+        // ③ agent 删别的 agent 建的
+        assert!(!may_delete("agent:adai", "agent:t1"));
+
+        // ④ agent 删用户建的
+        assert!(!may_delete("agent:adai", ASSIGNEE_USER));
+    }
+
+    /// `DeleteOutcome` 过 IPC 后的形状 —— 前端靠这个 discriminant 分支。
+    ///
+    /// ⚠️ 钉住 `kind` 字段和 camelCase：改 `serde` 属性会让前端静默拿到
+    /// `undefined`（TS 只在编译期把关，快通道跑 mock 拦不住）。
+    #[test]
+    fn delete_outcome_serializes_with_kind_tag() {
+        let v = serde_json::to_value(DeleteOutcome::Deleted).unwrap();
+        assert_eq!(v["kind"], "deleted");
+
+        let v = serde_json::to_value(DeleteOutcome::NotFound).unwrap();
+        assert_eq!(v["kind"], "notFound");
+
+        let v = serde_json::to_value(DeleteOutcome::NotOwner {
+            created_by: "agent:t1".into(),
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "notOwner");
+        assert_eq!(v["createdBy"], "agent:t1");
     }
 }
