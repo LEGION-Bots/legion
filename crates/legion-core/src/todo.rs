@@ -516,18 +516,52 @@ pub fn tree(db: &Db) -> Result<TodoTree, DbError> {
 /// 这里直接 `COUNT(*) GROUP BY`，数据库干它擅长的事。
 /// 统计整个模块（`legion_todo_status` 的 `scope: "all"`）。
 pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
+    stats_matching(db, None)
+}
+
+/// 只看**某个归属者**名下的计数快照（`scope: "mine"` / `legion_todo_my` 的 `doneByMe`）。
+///
+/// ## ⚠️ `lists` / `groups` / `trash` 三项**仍是模块级**，不受归属过滤
+///
+/// 它们数的是目录（列表 / 分组 / 废纸篓），而**列表没有归属者** ——
+/// 硬按 assignee 去筛会得到 0，那个 0 是假的（不是「他没有列表」，
+/// 是「列表这个东西不归人」）。所以这三项照旧给全模块的值，
+/// 调用方要分清：`total` / `by_status` / `by_assignee` 是**他名下的**，
+/// 后三项是**模块的**。
+pub fn stats_for(db: &Db, assignee: &str) -> Result<TodoStats, DbError> {
+    stats_matching(db, Some(assignee))
+}
+
+fn stats_matching(db: &Db, who: Option<&str>) -> Result<TodoStats, DbError> {
+    use rusqlite::params_from_iter;
+    use rusqlite::types::Value;
+
     let mut st = TodoStats::default();
+
+    // ⚠️ 归属过滤**只加在三个计数上**（总数 / 按状态 / 按归属），
+    //    绝不用「拼进 `VISIBLE`」那种写法 —— 那样 `lists` / `groups` 会被
+    //    一起筛掉，变成一行都数不出来。
+    let (scope_sql, scope_args): (&str, Vec<Value>) = match who {
+        Some(a) => (" AND assignee = ?", vec![Value::Text(a.to_string())]),
+        None => ("", Vec::new()),
+    };
 
     db.with(|c| {
         // ⚠️ 过滤条件必须跟 `query_items` **一致** —— 否则「status 说 42 条、
         //    list 只给 40 条」就是两套真相。废纸篓那套条件抄过来。
-        const VISIBLE: &str = "list_id IS NULL OR list_id NOT IN \
-             (SELECT id FROM todo_list WHERE group_id = 'trash' OR deleted_at IS NOT NULL)";
+        // ⚠️⚠️ **这对括号不能省**（2026-12-03 踩过）：`VISIBLE` 自己是
+        // `A OR B` 的形状，后面再拼一个 ` AND assignee = ?` 时，`AND` 会
+        // **只跟 B 结合** ⇒ 变成 `A OR (B AND assignee = ...)`。
+        // 而 `A` 是「孤儿条目（`list_id IS NULL`）」—— 那一支把所有孤儿
+        // 条目无条件放进结果，归属过滤当场失效（测试量出来「我名下 2 条」
+        // 而实际只有 1 条）。加括号才是 `(A OR B) AND assignee = ...`。
+        const VISIBLE: &str = "(list_id IS NULL OR list_id NOT IN \
+             (SELECT id FROM todo_list WHERE group_id = 'trash' OR deleted_at IS NOT NULL))";
 
         // ① 总数
         st.total = c.query_row(
-            &format!("SELECT count(*) FROM todo_item WHERE {VISIBLE}"),
-            [],
+            &format!("SELECT count(*) FROM todo_item WHERE {VISIBLE}{scope_sql}"),
+            params_from_iter(scope_args.iter()),
             |r| r.get(0),
         )?;
 
@@ -537,9 +571,11 @@ pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
         }
         {
             let mut stmt = c.prepare(&format!(
-                "SELECT status, count(*) FROM todo_item WHERE {VISIBLE} GROUP BY status"
+                "SELECT status, count(*) FROM todo_item WHERE {VISIBLE}{scope_sql} GROUP BY status"
             ))?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let rows = stmt.query_map(params_from_iter(scope_args.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
             for row in rows {
                 let (k, n) = row?;
                 st.by_status.insert(k, n);
@@ -549,9 +585,11 @@ pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
         // ③ 按归属 —— `assignee IS NULL` 归到 `""`（未指派）
         {
             let mut stmt = c.prepare(&format!(
-                "SELECT coalesce(assignee, ''), count(*) FROM todo_item WHERE {VISIBLE} GROUP BY 1"
+                "SELECT coalesce(assignee, ''), count(*) FROM todo_item WHERE {VISIBLE}{scope_sql} GROUP BY 1"
             ))?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let rows = stmt.query_map(params_from_iter(scope_args.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
             for row in rows {
                 let (k, n) = row?;
                 st.by_assignee.insert(k, n);
@@ -1453,6 +1491,45 @@ mod tests {
     ///
     /// 钉三件事（都是"让 agent 看清全貌"的前提）：
     /// ① 四种状态**全部出现**（没有的给 0），调用方不用补
+    /// ⭐⭐ `stats_for` 只数**那个归属者**名下的 —— 尤其是**孤儿条目**（`list_id IS NULL`）。
+    ///
+    /// ## 这条钉的是一个真实的算子优先级 bug（2026-12-03）
+    ///
+    /// 过滤条件原来是 `WHERE {VISIBLE}{scope}`，而 `VISIBLE` 本身是
+    /// `A OR B` 的形状 ⇒ `AND assignee = ?` **只跟 B 结合**，`A`（孤儿条目）
+    /// 那一支把归属过滤整个短路掉。当时测试量出「我名下 2 条」而实际只有 1 条。
+    ///
+    /// ⇒ 样本里**必须有孤儿条目**（`list_id: None`）：连着列表的那种条目
+    /// 走的是 `B` 支，短路不了，测不出这个 bug。
+    #[test]
+    fn stats_for_filters_by_assignee_even_for_orphan_items() {
+        let db = fresh();
+        // 都是孤儿条目（不给 `list_id`）—— 这个形状才打得中那个短路
+        let mk = |content: &str, assignee: Option<&str>| TodoItemInput {
+            content: content.to_string(),
+            assignee: assignee.map(str::to_string),
+            ..Default::default()
+        };
+        let mine = create_item(&db, mk("我的", Some("agent:阿呆"))).unwrap();
+        create_item(&db, mk("t1 的", Some("agent:t1"))).unwrap();
+        create_item(&db, mk("没人领的", None)).unwrap();
+        assert!(mine.list_id.is_none(), "样本必须是孤儿条目");
+
+        let st = stats_for(&db, "agent:阿呆").unwrap();
+        assert_eq!(st.total, 1, "只有 `mine` 一条是我名下的");
+        assert_eq!(st.by_status["pending"], 1);
+        assert_eq!(
+            st.by_assignee.get("agent:阿呆").copied().unwrap_or(0),
+            1,
+            "按归属分组在过滤后也只剩我自己"
+        );
+
+        // 对照组：不过滤时三条都在（证明「少」不是数据没建进去）
+        assert_eq!(stats(&db).unwrap().total, 3);
+        // 而且那条孤儿确实存在（不是被可见性条件遮掉了）
+        assert!(item(&db, &mine.id).unwrap().is_some());
+    }
+
     /// ② 废纸篓里的**不计入** total（跟 `query_items` 一致，不能两套真相）
     /// ③ `trash` 单独报（"id 找不到可能被删了"的事实基础）
     #[test]

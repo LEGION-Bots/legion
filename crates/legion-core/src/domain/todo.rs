@@ -556,6 +556,116 @@ pub enum UpdateOutcome {
     },
 }
 
+/// 统一信封里的第三格：**这个动作改了什么**（`docs/tool-design.md` §0.5.4）。
+///
+/// ## 为什么不是 `{ok:true, message}`
+///
+/// 光说「成功了」，agent 还得再调一次读接口才知道改成了什么 ——
+/// 一次写变两次调用，中间还有别人插手的窗口。
+///
+/// ## ⚠️ 只报**真变了的**
+///
+/// 没改的字段列进去是噪音：agent 会以为那是「这次动过的地方」。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedField {
+    /// 字段名，跟 DTO 的 camelCase 一致（`assignee` / `dueAt` / `listId` …）
+    pub field: String,
+    /// 改之前的值 —— **新建时是 `null`**（从无到有）
+    pub from: serde_json::Value,
+    /// 改之后的值
+    pub to: serde_json::Value,
+}
+
+/// 把一条待办的**前后两态**转成 `changed`。
+///
+/// ## 为什么住在 domain 而不是工具层
+///
+/// 它是**纯函数、无 IO**（跟 [`may_delete`] / [`may_update_as`] 同一类），
+/// 而且五个写工具（`add` / `update` / `note` / `claim` / `delete`）全都要用。
+/// 放进 `legion-ides` 就是同一份差分写五遍，然后各自漂。
+///
+/// ## `before: None` = 新建
+///
+/// 每一项的 `from` 都是 `null`，并额外带上 `createdBy`（作者是事实，建的时候就定了）。
+pub fn diff_items(before: Option<&TodoItem>, after: &TodoItem) -> Vec<ChangedField> {
+    use serde_json::Value;
+
+    fn text(v: &Option<String>) -> Value {
+        v.as_ref()
+            .map(|s| Value::String(s.clone()))
+            .unwrap_or(Value::Null)
+    }
+    fn strings(v: &[String]) -> Value {
+        Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
+    }
+
+    let mut out: Vec<ChangedField> = Vec::new();
+    let mut push = |field: &str, from: Value, to: Value| {
+        if from != to {
+            out.push(ChangedField {
+                field: field.to_string(),
+                from,
+                to,
+            });
+        }
+    };
+
+    let b = before;
+    push(
+        "content",
+        b.map(|x| Value::String(x.content.clone()))
+            .unwrap_or(Value::Null),
+        Value::String(after.content.clone()),
+    );
+    push(
+        "status",
+        b.map(|x| Value::String(x.status.as_str().to_string()))
+            .unwrap_or(Value::Null),
+        Value::String(after.status.as_str().to_string()),
+    );
+    push(
+        "assignee",
+        b.map(|x| text(&x.assignee)).unwrap_or(Value::Null),
+        text(&after.assignee),
+    );
+    push(
+        "listId",
+        b.map(|x| text(&x.list_id)).unwrap_or(Value::Null),
+        text(&after.list_id),
+    );
+    push(
+        "dueAt",
+        b.map(|x| text(&x.due_at)).unwrap_or(Value::Null),
+        text(&after.due_at),
+    );
+    push(
+        "starred",
+        b.map(|x| Value::Bool(x.starred)).unwrap_or(Value::Null),
+        Value::Bool(after.starred),
+    );
+    push(
+        "tags",
+        b.map(|x| strings(&x.tags)).unwrap_or(Value::Null),
+        strings(&after.tags),
+    );
+    // ⚠️ 笔记只报**条数**，不报全文 —— changed 是态势，不是内容搬运。
+    push(
+        "notes",
+        b.map(|x| Value::Number(x.notes.len().into()))
+            .unwrap_or(Value::Null),
+        Value::Number(after.notes.len().into()),
+    );
+    push(
+        "createdBy",
+        b.map(|x| Value::String(x.created_by.clone()))
+            .unwrap_or(Value::Null),
+        Value::String(after.created_by.clone()),
+    );
+
+    out
+}
+
 /// ⭐ **谁能删这条** —— 全仓唯一判据，人 / agent 两个入口都走它。
 ///
 /// | `actor` | `created_by` | 能不能删 |

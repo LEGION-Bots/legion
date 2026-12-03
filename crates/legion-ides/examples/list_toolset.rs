@@ -35,15 +35,23 @@ use legion_ides::memory_view::LegionMemoryView;
 use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, ToolDeps};
 
-/// 明确「声明了但暂不实现」的前缀（煊拍板：todo 暂不接入）。
-const DEFERRED_PREFIX: &str = "legion_todo_";
-
-/// 造一个「满配」的 scope —— 装上 agent 身份 + MCP 能力。
+/// 造一个「满配」的 scope —— agent 身份 + **库** + MCP 能力。
 ///
 /// ⚠️ 与 `tests/toolset_coverage.rs::full_scope` 同源，改一处必须改两处。
+///
+/// ## ⚠️⚠️ `db` 不能省（2026-12-03）
+///
+/// 这里曾经是 `LegionScope::bare(home).with_agent(...)` —— **没有库**。
+/// 而 `send_msg` / `inbox` / **todo 那 9 条**都是「身份 + 库」齐备才装的
+/// 条件性工具 ⇒ 这个 example 比 `tests/toolset_coverage.rs` **少装 12 条**，
+/// 却因为两边各有一份 `DEFERRED_PREFIX` 蒙着而看不出来
+/// （那句「两边若漂移就一绿一红」的告诫，自己先漂了）。
+///
+/// ⇒ 内存库、不跑迁移：这里验的是「装配链装没装」，不是「能不能真发信」。
 fn full_scope(home: &Path) -> LegionScope {
     use std::sync::{Arc, Mutex};
-    LegionScope::bare(home).with_agent("__probe__").with_mcp(
+    let db = Arc::new(legion_core::db::Db::open_in_memory().expect("内存库都开不起来"));
+    LegionScope::with_audit(home, db, "__probe__").with_mcp(
         Arc::new(Mutex::new(legion_ides::mcp_registry::McpRegistry::new())),
         Arc::new(Mutex::new(legion_core::McpManager::new())),
         home.join("mcp"),
@@ -60,11 +68,35 @@ fn probe_memory() -> LegionMemoryView {
     LegionMemoryView::new(store)
 }
 
+/// 联网搜索的**开关运行时** —— 只为让 `legion-websearch` 有执行体。
+///
+/// ⚠️ 跟 `tests/toolset_coverage.rs::probe_websearch` 同源。
+fn probe_websearch(home: &Path) -> std::sync::Arc<legion_ides::websearch_tool::WebSearchRuntime> {
+    std::sync::Arc::new(legion_ides::websearch_tool::WebSearchRuntime::new(
+        home,
+        Some("__probe__".into()),
+    ))
+}
+
+/// 同上，调研版（#867）。
+fn probe_datapro(home: &Path) -> std::sync::Arc<legion_ides::datapro_tool::DataproRuntime> {
+    std::sync::Arc::new(legion_ides::datapro_tool::DataproRuntime::new(
+        home,
+        Some("__probe__".into()),
+    ))
+}
+
 fn main() {
     let home = std::env::temp_dir().join(format!("legion-toolset-probe-{}", std::process::id()));
     std::fs::create_dir_all(&home).expect("建临时家");
 
-    let set = legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()));
+    let set = legion_toolset(
+        ToolDeps::new(full_scope(&home))
+            .with_memory(probe_memory())
+            // ⚠️ 两个联网工具的开关运行时（缺了它们，这两条永远「有声明没执行体」）
+            .with_websearch(probe_websearch(&home))
+            .with_datapro(probe_datapro(&home)),
+    );
 
     let specs = set.specs();
     println!("执行体里装了 {} 条工具：", specs.len());
@@ -78,7 +110,7 @@ fn main() {
     }
 
     println!("\n家 = {}", home.display());
-    println!("scope：bare + agent 身份 + MCP 能力 + 内存记忆视图（满配）");
+    println!("scope：agent 身份 + 内存库 + MCP 能力 + 内存记忆视图（满配）");
 
     // ⭐ 关键对账：**声明集 vs 执行集**
     let declared = PlatformToolset::legion_default();
@@ -91,10 +123,7 @@ fn main() {
         exec_names.len()
     );
 
-    let missing: Vec<&&str> = declared_names
-        .difference(&exec_names)
-        .filter(|n| !n.starts_with(DEFERRED_PREFIX))
-        .collect();
+    let missing: Vec<&&str> = declared_names.difference(&exec_names).collect();
     if !missing.is_empty() {
         eprintln!(
             "\n❌ 这些工具**有声明、没执行体** ⇒ agent 看得到说明书、调就报 unknown tool：\n   {missing:?}\n"
@@ -104,14 +133,6 @@ fn main() {
     let extra: Vec<&&str> = exec_names.difference(&declared_names).collect();
     if !extra.is_empty() {
         eprintln!("\n❌ 这些工具**装了执行体但没声明**（agent 拿不到说明）：{extra:?}\n");
-    }
-
-    let deferred: Vec<&&str> = declared_names
-        .difference(&exec_names)
-        .filter(|n| n.starts_with(DEFERRED_PREFIX))
-        .collect();
-    if !deferred.is_empty() {
-        println!("⏸  已知豁免（煊定：暂不接入）：{} 条", deferred.len());
     }
 
     // 关键断言：文件系统三件套 + #113 补的两条 + #274 点名的四个条件性工具
@@ -126,13 +147,26 @@ fn main() {
         "recall_memory",
         "read_memory",
         "memory_status",
+        // 两个联网工具（#855 / #867）也是条件性 —— 同上
+        "legion-websearch",
+        "legion-datapro",
+        // 2026-12-03 阶段三：todo 9 条「有身份 + 有库」才装 —— 同样点名
+        "legion_todo_list",
+        "legion_todo_my",
+        "legion_todo_status",
+        "legion_todo_groups",
+        "legion_todo_add",
+        "legion_todo_update",
+        "legion_todo_note",
+        "legion_todo_claim",
+        "legion_todo_delete",
     ] {
         assert!(
             specs.iter().any(|s| s.name == want),
             "⚠️ 执行体里没有 `{want}` —— 声明有、装配漏了，agent 会看见一个调不动的工具"
         );
     }
-    println!("✅ 文件系统三件套 + legion_show/account + 四个条件性工具都在执行体里");
+    println!("✅ 文件系统三件套 + legion_show/account + 四个条件性工具 + todo 九条都在执行体里");
 
     assert!(missing.is_empty(), "有声明没执行体的工具，见上");
     assert!(extra.is_empty(), "有执行体没声明的工具，见上");

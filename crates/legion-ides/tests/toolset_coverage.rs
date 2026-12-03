@@ -19,30 +19,36 @@
 //! 历史依据：`legion_account` / `legion_show` 从 2026-10-16 声明到 10-28
 //! 一直没执行体，中间过了一打 PR、全绿。
 //!
-//! # ⚠️ 豁免清单为什么存在，以及它为什么必须小
+//! # ⚠️ 豁免清单**已经全部清零**（2026-12-03 阶段三）
 //!
-//! todo 那 9 条是**煊拍板过「暂不接入」**，不是漏了。
+//! ## 这里曾经有一条 `DEFERRED_PREFIX = "legion_todo_"` + `DEFERRED_COUNT = 9`
 //!
-//! ## 2026-12-03 订正一段旧注释
+//! todo 那 9 条从 2026-10-21 声明起，一直到 2026-12-03 都**没有执行体**，
+//! 靠这条豁免蒙着 —— 那段时间 agent 手里根本没有这些工具
+//! （界面上有、对话里没有），而所有测试是绿的。
 //!
-//! 原注释把依据写成「`docs/business.md`：搞定聊天和基础工具之前不接 todo」。
+//! 两个阶段把它拆了：
+//!
+//! | 阶段 | 接了什么 | `DEFERRED_COUNT` |
+//! |---|---|---|
+//! | 一（#1352） | `delete`（软闸唯一的可验证入口） | 9 → 8 |
+//! | 二（#1353） | —（收掉 `update` 旁边两条旁路，工具数不变） | 8 |
+//! | 三（本单） | 其余 8 条 | 8 → **0** |
+//!
+//! ## ⚠️ 现在不许再有豁免
+//!
+//! 机制整个删掉了（不是改成 0）：**没有前缀、没有数量**，`every_declared_tool_has_an_executor`
+//! 一条都不放行。以后想「先声明、回头实现」，唯一的合法做法是
+//! **先别声明** —— 声明了不实现，agent 会拿到一份调不通的说明书，
+//! 那是比"没有这个能力"坏得多的一种状态。
+//!
+//! ## 顺带订正一段旧注释
+//!
+//! 旧注释把「暂不接入」的依据写成「`docs/business.md`：搞定聊天和基础工具之前不接 todo」。
 //! 实测：`docs/business.md`（427 行）**全文搜不到 todo**，全仓搜那句中文
 //! 也只有本文件自己 —— 那是一条**自引用**的依据，不是可查的出处。
-//!
-//! 真正可查的出处是 `docs/design/feature/todo-tool/v1-tool-interface.html`
-//! （2026-10-21，9 条工具的设计）+ 煊口头拍的暂不接入。而 2026-12-03
-//! 他重新拍了四阶段路线，第一阶段就是这件事 —— 所以数字开始往下走了。
-//!
-//! ## 现在在往下走： 9 → 8
-//!
-//! `legion_todo_delete` 已经接了执行体（`crates/legion-ides/src/todo_tool.rs`），
-//! 理由是它是软闸（`may_delete`）唯一的可验证入口：不接，那句
-//! 「agent 只能删自己建的」就是一句没人调、也造不出红的承诺。
-//! 其余 8 条等第三阶段整体接 —— 那时这个前缀整个删掉。
-//!
-//! 所以豁免用**前缀**而不是白名单文件：`legion_todo_` 一处写清，
-//! 数量单独钉死一条测试 —— **豁免膨胀会被立刻发现**
-//! （偷偷加「声明了不实现」= 悄悄给 agent 装一个假工具）。
+//! 真正可查的是 `docs/design/feature/todo-tool/v1-tool-interface.html`（设计）
+//! 与煊 2026-12-03 拍的四阶段路线。
 
 use std::collections::BTreeSet;
 
@@ -51,17 +57,6 @@ use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, ToolDeps};
 
 mod common;
-
-/// 明确「声明了但暂不实现」的前缀。
-///
-/// ⚠️ 这里**只准放煊拍板过的东西**，不是「TODO 列表」。
-/// 一个工具如果没打算实现，就不该有声明 —— 那才是正确的做法。
-const DEFERRED_PREFIX: &str = "legion_todo_";
-
-/// 已知豁免的**确切条数**（变多了 = 有人偷偷加声明）。
-///
-/// 2026-12-03：9 → 8（`legion_todo_delete` 接上了执行体，见 `todo_tool.rs`）。
-const DEFERRED_COUNT: usize = 8;
 
 fn declared() -> BTreeSet<String> {
     PlatformToolset::legion_default()
@@ -78,8 +73,9 @@ fn declared() -> BTreeSet<String> {
 /// `legion_mcp`（#175）是**条件性工具**：它要 registry + manager + dir
 /// 才装得上（没有这三样，装一个调不通的空壳比不装更糟）。
 ///
-/// 用 bare scope 验「声明都有执行体」的话，它必然缺 —— 然后就会有人想把它
-/// 加进 `DEFERRED_PREFIX` 蒙过去。**那是掩盖，不是解决。**
+/// 用 bare scope 验「声明都有执行体」的话，它必然缺 —— 然后就会有人想给
+/// 它开一条豁免蒙过去。**那是掩盖，不是解决**（而且 2026-12-03 起
+/// 豁免机制已经整个删掉了，想蒙也蒙不了）。
 ///
 /// 正解：**给一个能力齐备的 scope**，让它真的有执行体。
 /// 条件性本身另有一条测试（`legion_mcp_needs_mcp_access`）专门验。
@@ -91,7 +87,7 @@ fn full_scope(home: &std::path::Path) -> LegionScope {
     // 没库就不装（装上去 agent 会调，然后拿到「发不了」—— 它以为工具坏了）。
     //
     // 这里跟当年加 MCP 能力是同一条判据：**给一个能力齐备的 scope**，
-    // 让它真的有执行体 —— 不是把名字加进 `DEFERRED_PREFIX` 蒙过去。
+    // 让它真的有执行体 —— 不是开豁免蒙过去。
     // 条件性本身另有测试（`mail_tools_need_identity_and_db`）专门验。
     //
     // ⚠️ 内存库、不跑迁移：这条测试验的是「声明 ↔ 执行体对账」，
@@ -319,16 +315,13 @@ fn legion_datapro_needs_switch_runtime() {
     );
 }
 
-/// ⭐⭐ 核心：**每一条声明都必须有执行体**，除非在豁免前缀里。
+/// ⭐⭐ 核心：**每一条声明都必须有执行体** —— 一条都不豁免。
 #[test]
 fn every_declared_tool_has_an_executor() {
     let declared = declared();
     let executors = executors();
 
-    let unimplemented: Vec<&String> = declared
-        .difference(&executors)
-        .filter(|n| !n.starts_with(DEFERRED_PREFIX))
-        .collect();
+    let unimplemented: Vec<&String> = declared.difference(&executors).collect();
 
     assert!(
         unimplemented.is_empty(),
@@ -337,7 +330,7 @@ fn every_declared_tool_has_an_executor() {
          \n\
          修法：在 `crates/legion-ides/src/tools.rs::legion_toolset()` 里补一条 `set.add(...)`，\n\
          或者（如果确实不打算实现）把**声明**删掉。\n\
-         ⚠️ **不要**把名字加进 DEFERRED_PREFIX 蒙过去。\n"
+         ⚠️ 豁免机制已整个删掉（2026-12-03）—— 没有「先声明、回头实现」这条路了。\n"
     );
 }
 
@@ -355,29 +348,70 @@ fn every_executor_has_a_declaration() {
     );
 }
 
-/// ⚠️ 豁免清单**不许悄悄膨胀**。
+/// ⭐⭐ todo 那 9 条**每一条**都真的在 agent 手里（2026-12-03 阶段三）。
 ///
-/// 这条测试的用意：将来有人想「先声明、回头实现」，会被这里拦下来问一句
-/// 「这条进 DEFERRED_COUNT 了吗？进的理由是什么？」——
-/// **让「假装有这个工具」成为一个需要显式确认的动作**。
+/// ## 为什么这条要单独钉，而不是靠上面那条
+///
+/// 上面那条只保证「声明集 ⊆ 执行集」。这条保证的是**具体那 9 个名字**
+/// 都在 —— 少了它，将来有人把 `legion_todo_my` 的声明删掉（而不是实现它），
+/// 上面那条照样绿，而 agent 那边是静默少了一个能力。
+///
+/// ⚠️ 数量写死 9 是有意的：加减 todo 工具的时候**必须来改这一行**，
+/// 顺便回答一句「为什么是 9 不再是 8」。
 #[test]
-fn deferred_list_does_not_grow_silently() {
-    let declared = declared();
+fn all_nine_todo_tools_are_wired() {
     let executors = executors();
+    let expected = [
+        "legion_todo_list",
+        "legion_todo_my",
+        "legion_todo_status",
+        "legion_todo_groups",
+        "legion_todo_add",
+        "legion_todo_update",
+        "legion_todo_note",
+        "legion_todo_claim",
+        "legion_todo_delete",
+    ];
+    assert_eq!(expected.len(), 9);
 
-    let deferred: Vec<&String> = declared
-        .difference(&executors)
-        .filter(|n| n.starts_with(DEFERRED_PREFIX))
+    let missing: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|n| !executors.contains(*n))
         .collect();
+    assert!(
+        missing.is_empty(),
+        "\n⚠️ 这些 todo 工具声明了但没接执行体（agent 调不通）：\n{missing:#?}\n\
+         \n\
+         ⚠️ 豁免前缀已经整个删掉了 —— 现在只有「实现」和「删声明」两种选择。\n"
+    );
+}
 
-    assert_eq!(
-        deferred.len(),
-        DEFERRED_COUNT,
-        "豁免条数变了（{DEFERRED_COUNT} → {}）。\n\
-         ⚠️ 变少是好事：改小 DEFERRED_COUNT 钉住它。\n\
-         ⚠️ 变多要问煊 —— 多出来的是哪一条、为什么先声明不实现。\n\
-         当前豁免：{deferred:#?}",
-        deferred.len()
+/// ⚠️ 没有身份/库时，todo 的一条都不装（不装空壳）。
+///
+/// 跟 `legion_mcp` / `send_msg` 同一条判据：装一个「一调就报没身份」的工具，
+/// agent 会把它当成「工具坏了」去排查，而不是「我这里没这个能力」。
+#[test]
+fn todo_tools_need_identity_and_db() {
+    let home = common::temp_home("legion-toolset-todo-bare-");
+
+    let names = |deps: ToolDeps| -> BTreeSet<String> {
+        legion_toolset(deps)
+            .specs()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    // ⚠️ bare scope：没库、没 agent_id
+    let bare = names(ToolDeps::new(LegionScope::bare(&home)));
+    let todo: Vec<&String> = bare
+        .iter()
+        .filter(|n| n.starts_with("legion_todo_"))
+        .collect();
+    assert!(
+        todo.is_empty(),
+        "没有身份 + 库时不该装 todo 工具，实际装了：{todo:#?}"
     );
 }
 

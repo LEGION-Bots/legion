@@ -534,26 +534,35 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         )));
     }
 
-    // ⭐ Todo（2026-12-03）—— **只接 `delete` 一条**。
+    // ⭐ Todo（2026-12-03 阶段三）—— **9 条全部接上**。
     //
-    // ## 为什么现在就接
+    // ## 从「声明着、没人调」到「真能用」
     //
-    // 它是软闸（`legion_core::domain::todo::may_delete`）唯一的可验证入口。
-    // 不接的话，「agent 只能删自己建的」就还是一句写在注释里、没人调、
-    // 也**造不出红**的承诺 —— 上一版那三处描述（“进废纸篓” / “软删除” /
-    // “只给用户界面”）就是那样摆了两个月。
+    // 9 条 `legion_todo_*` 的声明 2026-10-21 就写好了，执行体一直到
+    // 2026-12-03 都没有 —— `toolset_coverage.rs` 用 `DEFERRED_PREFIX`
+    // 整段豁免着（那段时间 agent 手里根本没有这些工具，界面上有、对话里没有）。
+    //
+    // 现在 `DEFERRED_PREFIX` 已整个删掉，那条测试改成「声明 ↔ 执行体
+    // 一个都不能差」，所以**再想偷偷加一条声明不实现，会立刻红**。
     //
     // ## ⚠️ 条件性（同 `legion_mcp` / `send_msg`）
     //
-    // 没「身份 + 库」就不装：装一个“一调就报没身份”的空壳，agent 会把它
-    // 当成工具坏了去排查，而不是当成“我这里没这个能力”。
+    // 没「身份 + 库」就**一条都不装**：装一个“一调就报没身份”的空壳，
+    // agent 会把它当成工具坏了去排查，而不是当成“我这里没这个能力”。
     //
-    // ## ⚠️ 另外 8 条仍是明账豁免
-    //
-    // `legion_todo_*` 其余 8 条声明着、执行体没有 —— `toolset_coverage.rs`
-    // 的 `DEFERRED_COUNT` 盯着那个数字，第三阶段整体接上时清零。
-    if let Some(todo) = crate::todo_tool::LegionTodoDeleteTool::from_scope(&scope) {
-        set.add(Arc::new(todo));
+    // ⚠️ 9 条共用一份 `TodoCtx`（同一个库 + 同一个身份）—— 身份只在这里
+    //    从 `scope` 读一次，接下来 9 个执行体拿到的都是同一份，不可变。
+    if let Some(ctx) = crate::todo_tool::TodoCtx::from_scope(&scope) {
+        use crate::todo_tool::*;
+        set.add(Arc::new(LegionTodoListTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoMyTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoStatusTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoGroupsTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoAddTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoUpdateTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoNoteTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoClaimTool::new(ctx.clone())));
+        set.add(Arc::new(LegionTodoDeleteTool::new(ctx.clone())));
     }
 
     // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装
