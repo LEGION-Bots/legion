@@ -68,6 +68,7 @@ import {
   injectedBlockHtml,
   type InjectedBlock,
 } from "$lib/markdown/injected-blocks";
+import { MATH_BLOCK_EXTENSION, MATH_INLINE_EXTENSION } from "$lib/markdown/math";
 
 // ⚠️ 语言注册表 / 别名 / 高亮函数**都在 `$lib/code/hljs.ts`**（2026-11-28 抽走）。
 //    它能同时服务两个面：这里（md 里的代码块）和 `CodeView.svelte`（整份源码）。
@@ -960,7 +961,15 @@ function ensureMarked() {
     // ⚠️ callout 的 extension 必须注册在**这一层**（跟协议过滤同一批），
     //    而且它自己声明了 `childTokens` —— 否则 `walkTokens` 不会递归进去，
     //    callout 里的 `javascript:` 链接会绕过滤网。
-    extensions: [CALLOUT_EXTENSION],
+    //
+    // ⭐ 数学公式（2026-12-03，#1345）走**同样的路**：tokenizer 层就把源码吃成
+    //    一个 token，renderer 直接返回 KaTeX 生成的 HTML。⇒ 它**不经过**
+    //    `html` renderer 那道「原始 HTML 一律转义」的闸（那是给用户写的 HTML 的）。
+    //    ⚠️ 所以这条路的 XSS 边界由 `trust: false` 一个人撑着 —— 见 `math.ts` 文件头。
+    //
+    //    块级在前、行内在后：两者 `level` 不同（`block` / `inline`），
+    //    顺序只影响同 level 的尝试先后，跟 callout 无交无叉（`>` vs `$$`）。
+    extensions: [CALLOUT_EXTENSION, MATH_BLOCK_EXTENSION, MATH_INLINE_EXTENSION],
     walkTokens(token: Token) {
       const t = token as Tokens.Link | Tokens.Image;
       if (!t.href) return;
