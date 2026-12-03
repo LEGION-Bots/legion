@@ -72,6 +72,10 @@ async fn call<T: Tool>(tool: &T, args: serde_json::Value) -> serde_json::Value {
 // ```
 //
 // ⭐ 这套跑过之后，本文件 **66 条在 bash 和 pwsh 两种模式下全绿**。
+// ⚠️ 那是 2026-11-18 的数字；#1347 之后 Windows 上**少两条**（
+//    `bash_does_not_wait_for_background_daemon` / `bash_simple_background_was_always_fine`
+//    改成 `#[cfg(unix)]` —— 它们守的「子 shell 继承 stdout 管道」在 Windows 上没有对应物，
+//    而且换到 PowerShell 上夹具是 ParserError，连跑都跑不起来）。
 // 它盖不到的东西只有：Job Object / `tasklist` / Windows 路径写法 ——
 // 那几样才真需要 Windows 机器。
 
@@ -134,6 +138,30 @@ fn cmd_echo_then_exit(code: i32) -> String {
         ShellFamily::Posix | ShellFamily::PowerShell => format!("echo hello; exit {code}"),
         // cmd 的 `&` 是顺序分隔，`exit /b` 才是设退出码（不是 `exit`）
         ShellFamily::Cmd => format!("echo hello & exit /b {code}"),
+    }
+}
+
+/// 「init 空仓 → 空 commit → 吐出 commit 对象」—— git 身份端到端测试用。
+///
+/// ⚠️ 用 `;` 而不是 `&&`：**PowerShell 5.1 不认 `&&`**（`ParserError`，见 #1347），
+/// 而开发机上生效的 shell 正是 5.1（没装 `pwsh`）。`;` 在 POSIX 和 PowerShell 上
+/// 都是语句分隔。
+///
+/// ⚠️ cmd 分支用 `&&` 而**不是** [`cmd_echo_then_exit`] 那种 `&`：cmd.exe 认 `&&`，
+/// 而它是**条件执行**（前一步失败就不再往下 commit）；换成 `&` 是无条件执行，
+/// 这条判据就松了。
+///
+/// ⚠️ 这条**不能**像那两条 daemon 用例一样整条 `#[cfg(unix)]` 掉：
+/// 它验的是「git 身份真的进了 commit 对象」，跟子 shell / 管道无关，
+/// 在 Windows 上是**真覆盖**（CI 的 windows job 一直在跑它）。
+fn cmd_git_init_commit_and_cat() -> &'static str {
+    match shell_family() {
+        ShellFamily::Posix | ShellFamily::PowerShell => {
+            "git init -q .; git commit --allow-empty -q -m probe; git cat-file commit HEAD"
+        }
+        ShellFamily::Cmd => {
+            "git init -q . && git commit --allow-empty -q -m probe && git cat-file commit HEAD"
+        }
     }
 }
 
@@ -912,6 +940,22 @@ fn tasklist_output_parsing() {
 ///
 /// ⚠️ 所以改判据时用了「注入 10s 白等」做负向验证（而不是去 `abort`），
 /// 验的是**判据还抓不抓得到 10s 量级的 bug** —— 实测真红（多花 10.21s > 上界 5s）。
+///
+/// # ⚠️ 2026-12-03：Windows 上**直接不跑**了（`#[cfg(unix)]`，issue #1347）
+///
+/// 上面那节说的是「在 Windows 上跑起来也测不出东西」；这一天又多了一条更硬的理由：
+/// 夹具是 POSIX 语法（`cd . && … &`），而开发机上生效的 shell 是 **PowerShell 5.1**
+/// —— 它不认 `&&`、`&` 不是后台操作符、`/dev/null` 不存在 ⇒ **解析期**就错
+/// （实测 `durationMs` 159~170、`exitCode` 1、`stderr` 是 `ParserError`），
+/// 跟这条测试要验的东西毫无关系。
+///
+/// 两条合起来 ⇒ 它在 Windows 上**要么确定性红、要么绿的假象**，没有第三种。
+/// 而它守的「子 shell 继承 stdout 管道」这个形状在 Windows 上**本来就不存在**，
+/// 所以这是「这道门不该为它开」，不是「Windows 不支持所以跳过」。
+///
+/// ⚠️ 与 [`bash_simple_background_was_always_fine`] 是一对**反面对照**，
+/// 门控必须一起加、一起摘 —— 否则又是一条跑一条不跑。
+#[cfg(unix)]
 #[tokio::test]
 async fn bash_does_not_wait_for_background_daemon() {
     // 后台进程睡多久 —— 真 bug 的额外开销**一定**是这个量级。
@@ -1036,6 +1080,7 @@ async fn light_subprocess_cost() -> std::time::Duration {
 ///
 /// ⚠️ 三个字段放在一个结构里而不是三个 `Vec`：它们必须**同一轮对齐**，
 ///    分开存很容易在改的时候接错下标。
+#[cfg(unix)]
 struct DaemonSample {
     /// 同一时刻起一个同形状裸子进程要多久 —— 当次机器速度的标尺。
     baseline: std::time::Duration,
@@ -1045,6 +1090,7 @@ struct DaemonSample {
     reported_ms: u64,
 }
 
+#[cfg(unix)]
 impl DaemonSample {
     /// 工具比基线**多花**多少 —— 这才是判据要看的量（issue #666）。
     fn extra(&self) -> std::time::Duration {
@@ -1058,6 +1104,7 @@ impl DaemonSample {
 }
 
 /// 把采样排成人类可读的几行（报错时直接拼进 assert 消息）。
+#[cfg(unix)]
 fn trace_of(samples: &[DaemonSample]) -> String {
     samples
         .iter()
@@ -1099,6 +1146,7 @@ fn trace_of(samples: &[DaemonSample]) -> String {
 /// 机器负载是**随时间变**的。拿第一轮的基线去比第三轮的耗时，
 /// 等于假设「这十几秒内机器一样慢」—— 不成立（那正是这次 flaky 的环境：
 /// 同一个 job 里 `echo hi` 从几十毫秒飘到两秒）。
+#[cfg(unix)]
 async fn sample_daemon_command(
     scope: &FsScope,
     args: serde_json::Value,
@@ -1209,6 +1257,11 @@ async fn bash_fast_command_does_not_pay_a_drain_penalty() {
 ///
 /// ⚠️ 这条不是多余的 —— 它记录「为什么原来的测试没抓到」：
 /// 我原来只测了简单的 `sleep`，没测过「子 shell 继承管道」这个形状。
+///
+/// ⚠️ 与 [`bash_does_not_wait_for_background_daemon`] 是**一对**：
+/// 一起 `#[cfg(unix)]`（理由见那条的文档，issue #1347）。摘掉一个只留另一个，
+/// 留下那条就成了没有对照的孤证。
+#[cfg(unix)]
 #[tokio::test]
 async fn bash_simple_background_was_always_fine() {
     // ⚠️ 判据与 [`bash_does_not_wait_for_background_daemon`] **同源**（相对基线，issue #666）。
@@ -3779,7 +3832,8 @@ async fn bash_git_commit_is_attributed_to_the_agent() {
             // ⚠️ `--allow-empty` 而不是真写文件：跨平台稳（不碰编码，
             //    也不用关心 pwsh 的 `>` 写出来是 UTF-16）。
             // ⚠️ 命令里没有 `%` / 单引号 —— 三个 shell 家族通吃。
-            "command": "git init -q . && git commit --allow-empty -q -m probe && git cat-file commit HEAD"
+            // ⚠️ 分隔符按 shell 家族取，不写死 `&&`（PowerShell 5.1 不认，见 #1347）。
+            "command": cmd_git_init_commit_and_cat()
         }),
     )
     .await;
