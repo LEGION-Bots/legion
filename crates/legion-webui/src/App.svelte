@@ -101,7 +101,6 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
-import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   /*
    * ⭐ **总管**（issue #1111）：启动默认进他的会话 + 左栏给他一顶皇冠。
    * 三态判定全在 `chief.svelte.ts`，这里只消费 `id` / `stale`。
@@ -257,8 +256,6 @@ const drafts = createDraftStore();
    * 两个消费者两个顺序 ⇒ 各取所需，源头只有一份数据。
    */
   const pinnedAgents = getPinnedAgents();
-  /* 技能快捷入口（2026-11-30）—— 同上，单例，在这层已经建好 */
-  const pinnedSkills = getPinnedSkills();
   /**
    * ⭐ **总管**（issue #1111）：左栏皇冠 + 启动默认选中。
    *
@@ -847,13 +844,11 @@ const drafts = createDraftStore();
       //    `orderedAgents` 是 $derived，两边谁先到都会自己重算，不用手动重排。
       void pinnedAgents.load();
       /*
-       * ⚠️ 技能快捷入口（`pinnedSkills`）也住 `preferences.json`。
-       * 跟上面同一份文件、同一个异步源 —— 两本会各自发一次 `readPreferences`。
-       * 这里接受这一次重复读（两个字段共 ~10 个字符串）。
-       * 真嫌浪费就把两本合进一个 store，**别在这里加缓存** ——
-       * 缓存是第二份真相源，而这个文件刚刚才因为「一份数据两个事实源」踩过。
+       * ⚠️ 技能快捷入口（`pinnedSkills`）**不在这里载入**（2026-12-03 改 per-agent）。
+       * 它是按 agent 分格的，启动这一瞬还不知道要看谁 —— 由 `ChatPane` 的
+       * `$effect` 跟着 `agent` 走（见那边的注释）。
+       * 那个 store 仍然住 `preferences.json`，跟上面同一份文件。
        */
-      void pinnedSkills.load();
 
       // ⭐ **右栏开合偏好**（#1291）。不 await：它只影响「右栏开不开」，
       //    不该挡住首屏（同 `modelsStore.load()` 那条判据）。

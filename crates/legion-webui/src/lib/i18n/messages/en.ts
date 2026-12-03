@@ -1623,6 +1623,7 @@ export const en: Messages = {
     hintSkill: "Inserts a skill card — you still send it yourself",
     hintCommand: "Runs on select",
     hintPin: "to pin",
+    hintUnpin: "to unpin",
     /**
      * ⚠️ `insert*` 是发给 agent 的话，不是界面文案 —— 这里跟着 UI 语言走是权宜。
      * 真该跟 agent 的 `language_fallback` 走（#859）。

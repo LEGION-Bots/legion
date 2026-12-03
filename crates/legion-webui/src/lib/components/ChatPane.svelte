@@ -19,6 +19,7 @@
   import { copyText } from "$lib/ui/clipboard";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
 import SkillPinBar from "./palette/SkillPinBar.svelte";
+  import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
@@ -127,6 +128,27 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
    *   ⇒ 一个设置不该管到"结构上不成立"的地方。
    */
   const submitMode = getSubmitModeStore();
+
+  /**
+   * ⭐ **技能快捷入口是 per-agent 的**（2026-12-03）—— 切 agent 就换一套。
+   *
+   * ## 为什么载入放在这里，不在 `App`
+   *
+   * `pinnedSkills` 的格子是「某个 agent 钉了哪几本」。`App` 启动时
+   * 还不知道要看谁（`loadAgents()` 之后才定），在那里 `load()` 等于
+   * 用一个错的 agent 读了一次盘。`agent` 是本组件的 prop ——
+   * **它变了就该重读**，这是唯一能保证「切换时跟得上」的位置。
+   *
+   * ⚠️ 单例（`getPinnedSkills()`）：跟 `MarkdownInput` 里的 palette、
+   *    输入框上方的 `SkillPinBar` 必须是同一份 state，否则 Tab 钉住
+   *    改动不会传到 chip 条上。
+   * ⚠️ `load` 内部带 `loadSeq` 竞态号：连续切 agent 时迟到的读盘结果
+   *    不会把新 agent 的格子盖掉。
+   */
+  const pinnedSkills = getPinnedSkills();
+  $effect(() => {
+    void pinnedSkills.load(agent?.id ?? null);
+  });
 
   /**
    * **记录查询弹窗**开着没。
