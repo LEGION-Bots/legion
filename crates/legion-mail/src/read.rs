@@ -45,7 +45,7 @@ use legion_core::db::{Db, DbError};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::address::Address;
-use crate::post::{BodyStorage, Direction, Disposition, Role};
+use crate::post::{BodyStorage, Direction, Role};
 use crate::trust::FromTrust;
 
 /// `inbox` 一次最多给多少条。
@@ -139,13 +139,6 @@ pub struct VisibleMessage {
 
     /// 我在这封信里是谁
     pub mine: Mine,
-
-    /// 这封信要不要唤醒收件人 / 要不要关串 —— 见 [`Disposition`]。
-    ///
-    /// ⚠️ **收件人必须看得见这个。** 写侧能填 `over`（说完了）、`ack`（抄收），
-    /// 但读侧不给出来的话，收到的人看不出「他不用我回了」，照样再回一封 ——
-    /// 闸门装了、白装。
-    pub disposition: Disposition,
 
     /// ⭐ 发信人的**声明**：「我希望你回信」—— **原样转述，不做推导**。
     ///
@@ -286,12 +279,6 @@ pub enum ReadError {
     BadCreatedAt(String),
     /// 库里存了一个解析不了的地址（只可能是手改库或迁移出错）
     BadAddress(String),
-    /// 库里存了一个不认识的 `disposition`。
-    ///
-    /// ⚠️ **不默认成 `Reply`。** 读侧默认成 Reply 意味着一条脏数据会让
-    /// 收件人以为「他还在等我回」—— 而库里其实写着 `over`。
-    /// 跟写侧 `PostError::BadDisposition` 是同一条纪律的两个方向。
-    BadDisposition(String),
     /// 库里存了一行解析不了的 `mail_rejected.recipients`。
     ///
     /// ⚠️ **不静默当成空数组。** 「收件人解析不出来」和「这封信本来就没有收件人」
@@ -325,11 +312,6 @@ impl std::fmt::Display for ReadError {
                  这不是『它没问题』，是『这条验不了』。去看库。"
             ),
             ReadError::BadAddress(s) => write!(f, "库里有一个解析不了的地址：{s:?}"),
-            ReadError::BadDisposition(s) => write!(
-                f,
-                "库里存了一个不认识的 disposition：{s:?}（不默认成 reply —— \
-                 那会让收件人以为还得回，而信上写着「说完了」）"
-            ),
             ReadError::BadRejected(s) => write!(
                 f,
                 "mail_rejected 里有一行收件人解析不了：{s:?}（不当成空数组 —— \
@@ -386,7 +368,7 @@ fn read_message_conn(
         .query_row(
             "SELECT id, thread_id, channel, from_addr, from_name, subject,
                     body_text, body_html, body_ref, body_storage, direction, created_at,
-                    disposition, expects_reply
+                    expects_reply
                FROM mail_message WHERE id = ?1",
             [message_id],
             MsgRow::from_row,
@@ -414,7 +396,6 @@ struct MsgRow {
     body_storage_raw: String,
     direction_raw: String,
     created_at: String,
-    disposition_raw: String,
     expects_reply: bool,
 }
 
@@ -435,8 +416,7 @@ impl MsgRow {
             created_at: r.get(11)?,
             // ⚠️ 加在**末尾**，不插在中间 —— 两处 SELECT 共用一个 `from_row`，
             //    插在中间就得改所有下标，而那类改动错一个位置不会编译报错（都是 String）。
-            disposition_raw: r.get(12)?,
-            expects_reply: r.get(13)?,
+            expects_reply: r.get(12)?,
         })
     }
 }
@@ -546,8 +526,6 @@ fn build_visible(
         cc,
         bcc,
         mine,
-        // ⚠️ 不认识的值报错，**不默认成 Reply** —— 默认等于「脏数据静默开闸」
-        disposition: parse_disposition(&head.disposition_raw)?,
         // ⚠️ 原样转述。别在这里加 role / 串状态之类的推导 —— 那是发信人的声明
         expects_reply: head.expects_reply,
         attachments,
@@ -574,7 +552,7 @@ fn inbox_conn(conn: &Connection, q: &InboxQuery) -> Result<Vec<VisibleMessage>, 
     let mut sql = String::from(
         "SELECT m.id, m.thread_id, m.channel, m.from_addr, m.from_name, m.subject,
                 m.body_text, m.body_html, m.body_ref, m.body_storage, m.direction, m.created_at,
-                m.disposition, m.expects_reply
+                m.expects_reply
            FROM mail_recipient r
            JOIN mail_message m ON m.id = r.message_id
           WHERE r.addr = ?1 AND r.state = 'delivered'",
@@ -1065,17 +1043,7 @@ fn parse_direction(raw: &str) -> Direction {
     }
 }
 
-/// 跟 [`parse_direction`] 不同：
-///
-/// | 字段 | 读到不认识的值 | 为什么 |
-/// |---|---|---|
-/// | `direction` | 宽容（当 `in`） | 它只影响展示；判错不会让人做错事 |
-/// | `disposition` | **报错** | 它会让人**决定要不要回这封信**；读错就是错动作 |
-fn parse_disposition(raw: &str) -> Result<Disposition, ReadError> {
-    Disposition::parse(raw).ok_or_else(|| ReadError::BadDisposition(raw.to_string()))
-}
-
-/// `since` 的形状校验：必须是 `YYYY-MM-DDTHH:MM:SSZ`。
+/// 跟 [`parse_direction`] 不同：/// `since` 的形状校验：必须是 `YYYY-MM-DDTHH:MM:SSZ`。
 ///
 /// ⚠️ 这条**必须有**。`created_at` 之间靠字符串比较，格式不对的话：
 ///

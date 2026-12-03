@@ -757,70 +757,9 @@ fn queued_count_is_per_address() {
     assert_eq!(queued_count(&db, &a("stranger@legion.local")).unwrap(), 0);
 }
 
-// ─────────────────── 读侧的 disposition ───────────────────
-
-/// 读回来的就是写进去的那个值。
-///
-/// ⚠️ 这条看着像废话，但它守着一个真可能出错的形状：`disposition` 在
-/// `mail_message` 上，而 `inbox` 走的是 `mail_recipient` JOIN ——
-/// 一旦 SELECT 列表跟 `MsgRow::from_row` 的下标错位，
-/// 读到的会是**另一个字段的值**（都是 String，不会报错）。
-#[test]
-fn inbox_returns_the_disposition_that_was_written() {
-    let db = fresh();
-    let mut m = fanout("xiaoyue@legion.local", &["ade@legion.local"], &[], &[]);
-    m.disposition = Some(legion_mail::post::Disposition::Ack);
-    let mid = post(&db, m).unwrap().message_id;
-    deliver(&db, &mid, "ade@legion.local", None);
-
-    let got = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(
-        got[0].disposition,
-        legion_mail::post::Disposition::Ack,
-        "读侧把 disposition 读错了：{:?}",
-        got[0]
-    );
-    // ⚠️ 这里曾有一句 `assert!(!got[0].disposition.wakes_recipient(), "ack 不该叫醒任何人")`。
-    // 那句断言**现在本身是假话**：ack 也会叫醒收件人。留着它，后来的人
-    // 会拿它当证据去加回投递过滤 —— 而那条过滤正是本轮删掉的东西。
-}
-
-/// 库里存了不认识的 `disposition` ⇒ **报 `BadDisposition`**，不默认成 `reply`。
-///
-/// ## 为什么要绕过 `CHECK`
-///
-/// `mail_message.disposition` 上有 `CHECK (... IN ('reply','ack','over','out'))`，
-/// 那是**写侧**的闸门。这条守的是**读侧**：将来迁移把约束弄丢了、
-/// 或者有人手改库，读侧不能把脏数据读成「他在等我回」——
-/// 那会让 agent 去回一封本来就写着「说完了」的信，而这正是这套原语要防的事。
-///
-/// 默认成 `Reply` 的代价是不对称的：多叫醒一次（看得见）
-/// vs 把「说完了」读成「等你回」（看不见）。
-#[test]
-fn unknown_disposition_in_db_is_an_error_not_a_reply() {
-    let db = fresh();
-    let m = fanout("xiaoyue@legion.local", &["ade@legion.local"], &[], &[]);
-    let mid = post(&db, m).unwrap().message_id;
-    deliver(&db, &mid, "ade@legion.local", None);
-
-    db.with(|c| {
-        c.execute_batch("PRAGMA ignore_check_constraints = ON")?;
-        c.execute(
-            "UPDATE mail_message SET disposition = 'roger' WHERE id = ?1",
-            rusqlite::params![mid],
-        )?;
-        Ok(())
-    })
-    .expect("造脏数据没成功 —— 那这条测试等于没跑");
-
-    let err = inbox(&db, &InboxQuery::new(a("ade@legion.local")))
-        .expect_err("脏 disposition 必须报错，不能默认成 reply");
-    match err {
-        ReadError::BadDisposition(v) => assert_eq!(v, "roger", "得把脏值原样回显"),
-        other => panic!("该报 BadDisposition，实际：{other}"),
-    }
-}
+// ─────────────────── 读侧的 disposition ───────────────────// ⭐ #1032：这里曾有两条读侧测试（`inbox_returns_the_disposition_that_was_written` /
+// `unknown_disposition_in_db_is_an_error_not_a_reply`）。字段删了，两条都没对象了。
+// 它们守的「库里脏值不能默认成 reply」那条纪律 —— 现在整个字段不存在，脏值无从谈起。
 
 // ─────────────── 授信态（#1062 / v6 的 `mail_contact`）───────────────
 

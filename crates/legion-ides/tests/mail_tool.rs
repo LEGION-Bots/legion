@@ -571,51 +571,34 @@ async fn pack_id_narrows_to_one_delivery() {
     assert_eq!(only["messages"][0]["subject"], "第二批", "{only}");
 }
 
-// ─────────────────────── disposition（无线电原语）───────────────────────
+// ─────────────────────── expects_reply（收口原语）───────────────────────
 //
 // 「两个 agent 会不会来回不停」不能靠**猜轮数**治 —— 那是把语义问题降级成计数。
-// 判据是「接下来该谁说」，由发件人声明。
+// 判据是「接下来该谁说」，由发件人在这封信上声明：`expects_reply: true / false`。
 //
-// 这条链有三环，缺一环就等于没装闸：
+// ⭐ 2026-12-03（#1032 ①）：**`disposition` 整个概念已删。** 它被写过 83 次
+//    （over 52 / ack 25 / out 6）、**0 次起过作用** —— 投递判断早在 #1031 就砍了，
+//    剩下的「关串」也没有闸门（关掉之后下一封信照样落进来）。
+//    它活着的唯一效果是让读代码的人以为「这儿有个投递开关」。
+//
+// ⇒ 收口只剩一个原语，这条链只有两环：
 //
 // | 环 | 谁负责 | 漏了会怎样 |
 // |---|---|---|
-// | 写侧能表达 | `send_msg` 的 `disposition` 参数 | agent 想说「说完了」也说不出口 |
-// | 落库真生效 | `post` + 泵的过滤 | 字段落了、泵照样把人叫醒 |
-// | 读侧能看见 | `inbox` 的 `disposition` / `expects_reply` | 收到 `over` 看不出「不用回」，照样再回一封 |
+// | 写侧能表达 | `send_msg` 的 `expects_reply`（**必填**） | agent 想说「不必回」也说不出口 |
+// | 读侧能看见 | `inbox` 的 `expects_reply`（跟写侧同一个键名） | 收到 `false` 看不出「不用回」，照样再回一封 |
 //
-// 上一轮我只做了中间一环（库里有、泵不叫醒），两头都没接 —— 写侧没有参数，
-// 读侧没有字段。它当时是绿的，因为没人从外面走过这条路。
+// ⚠️ 投递**没有**第二个开关：所有信都会叫醒收件人，`expects_reply` 只说欠不欠回。
+//    这条判据在 `legion-mail/tests/wake.rs`（投递侧）和这里（工具面）各守一遍。
 
-/// 首发不填 `disposition` ⇒ 推导成 `reply`，而且**返回里要说出来**。
+/// 回信照样叫醒人 —— **「回信」不是收口**。
 ///
-/// ⚠️ 推导结果必须可见：agent 只写了 `to` / `subject` / `body`，
-/// 它不知道邮局给它判了哪一种。不说的话，「我这封到底会不会叫醒他」只能靠猜。
+/// ⚠️ 上一版这条叫 `explicit_over_does_not_stop_waking`，守的是「`disposition: over`
+/// 也照样叫醒」。`over` 这个值已经删了，但**它当初防的那个病还在**：
+/// 有人把「我这是回信」当成「这一轮结束了」，于是对方永远不知道话说完了。
+/// 所以把判据从「某个值不拦投递」改成「回信这个形状不拦投递」。
 #[tokio::test]
-async fn omitted_disposition_is_derived_and_reported() {
-    let me = scope("xiaoyue");
-    let out = parse(
-        &call(
-            &send_tool(&me),
-            serde_json::json!({"to": ["ade@legion.local"], "subject": "s", "body": "b", "expects_reply": false}),
-        )
-        .await,
-    );
-    assert_eq!(out["disposition"], "reply", "首发该推成 reply：{out}");
-    assert_eq!(out["wakes_recipient"], true, "{out}");
-    assert_eq!(out["closed_thread_now"], false, "{out}");
-}
-
-/// `over`（说完了、交还话筒）⇒ **照样叫醒**，它不再拦投递。
-///
-/// ⚠️ 2026-11-25 改：上一版这条叫 `explicit_over_says_nobody_gets_woken`，
-/// 守的是「over 静默送达、不进泵名单」。那条路径已删 —— 后果是
-/// **正在等答案的发信人被静默丢弃**：他声明了「我在等你回」，
-/// 对方用 `over` 答了，他永远不知道。
-///
-/// 现在 `over` 只剩一个意思：「我这边说完了」。它不是投递开关。
-#[tokio::test]
-async fn explicit_over_does_not_stop_waking() {
+async fn a_reply_still_wakes() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
 
@@ -641,26 +624,21 @@ async fn explicit_over_does_not_stop_waking() {
                 "expects_reply": false,
                 "body": "就这样",
                 "in_reply_to": parent,
-                "disposition": "over",
             }),
         )
         .await,
     );
 
-    assert_eq!(out["disposition"], "over", "{out}");
-    assert_eq!(
-        out["wakes_recipient"], true,
-        "over 照样叫醒（disposition 不再是投递开关）：{out}"
-    );
+    assert_eq!(out["wakes_recipient"], true, "回信照样叫醒：{out}");
 
     let text = out["message"].as_str().expect("有文案");
     assert!(
         text.contains("对方空闲时才会收到"),
-        "文案得跟事实一致：over 现在也会叫醒人 —— {text}"
+        "文案得跟事实一致：{text}"
     );
     assert!(
         !text.contains("不会叫醒"),
-        "❌ 这句现在是假话（over 也进唤醒名单）：{text}"
+        "❌ 这句现在是假话（所有信都进唤醒名单）：{text}"
     );
 
     // ⭐ 这条才是真闸门：**泵的入口**得把这个人算进来。
@@ -669,88 +647,16 @@ async fn explicit_over_does_not_stop_waking() {
     let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
     assert!(
         roster.iter().any(|a| a.to_string() == "ade@legion.local"),
-        "over 的信**必须**进泵的唤醒名单：{roster:?}"
+        "回信**必须**进泵的唤醒名单：{roster:?}"
     );
 }
 
-/// `over` 没有父信 ⇒ 报错，**不落库**。
+/// 读侧：`inbox` 把发信人声明的那句话原样带出来。
 ///
-/// 没有话筒可交还 —— 允许它等于允许一个凭空的「我说完了」，
-/// 而收到的人不知道自己在等什么。
+/// 一条守「信会叫醒他」，一条守「他醒来自己查时能看出欠不欠回」。
+/// 只做前者，手动打开 inbox 的人/agent 仍然会把「不必回」当成一句待回的话。
 #[tokio::test]
-async fn over_without_parent_is_rejected() {
-    let me = scope("xiaoyue");
-    let db = db_of(&me);
-
-    let err = send_tool(&me)
-        .call(
-            &serde_json::json!({
-                "to": ["ade@legion.local"],
-                "subject": "s",
-                "expects_reply": false,
-                "body": "b",
-                "disposition": "over",
-            })
-            .to_string(),
-        )
-        .await
-        .expect_err("over 没有 in_reply_to 应该报错");
-    let msg = format!("{err:#}");
-    assert!(msg.contains("话筒"), "得说清为什么不行：{msg}");
-
-    assert_eq!(
-        legion_mail::read::queued_count(
-            &db,
-            &legion_mail::address::Address::parse("ade@legion.local").unwrap()
-        )
-        .expect("数排队"),
-        0,
-        "报错了就不该在库里留下一行"
-    );
-}
-
-/// 拼错的值 ⇒ 报错，**不默认成 reply**。
-///
-/// ⚠️ 默认成 reply 的代价不对称：agent 以为说完了，对方又一次被叫醒，
-/// 而两边日志都干净 —— 这正是「互回无限」本身。
-#[tokio::test]
-async fn unknown_disposition_is_rejected() {
-    let me = scope("xiaoyue");
-    let db = db_of(&me);
-
-    let err = send_tool(&me)
-        .call(
-            &serde_json::json!({
-                "to": ["ade@legion.local"],
-                "subject": "s",
-                "expects_reply": false,
-                "body": "b",
-                "disposition": "overs",
-            })
-            .to_string(),
-        )
-        .await
-        .expect_err("拼错的值应该报错");
-    let msg = format!("{err:#}");
-    assert!(msg.contains("overs"), "得把收到的值回显出来：{msg}");
-    assert!(msg.contains("over"), "得告诉它能用哪些值：{msg}");
-
-    let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
-    assert!(roster.is_empty(), "报错了就什么都不该落库：{roster:?}");
-}
-
-/// 读侧：`expects_reply` 必须把**发信人声明的那句话**原样带出来。
-///
-/// 这条跟上面 `explicit_over_says_nobody_gets_woken` 是**成对**的：
-/// 一条守「对方不被叫醒」，一条守「他醒来自己查时能看出欠不欠回」。
-/// 只做前者，手动打开 inbox 的人/agent 仍然会把 `over` 当成一句待回的话。
-///
-/// ⚠️ **这条测试的断言看起来没变，含义变了**（2026-11-25）：
-/// 以前 `expects_reply: true` 是「`disposition` 推导出来的」；
-/// 现在是「发信人写了 `expects_reply: true`」。
-/// 两者不再联动 —— 四格组合的验证见 `expects_reply_follows_the_declaration_only`。
-#[tokio::test]
-async fn inbox_shows_disposition_and_expects_reply() {
+async fn inbox_shows_expects_reply() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
     let ade = other_scope("ade", &db);
@@ -758,7 +664,7 @@ async fn inbox_shows_disposition_and_expects_reply() {
     let first = parse(
         &call(
             &send_tool(&me),
-            // 发信人明说「我在等你回」（`disposition` 缺省 ⇒ reply，照常叫醒）
+            // 发信人明说「我在等你回」
             serde_json::json!({"to": ["ade@legion.local"], "subject": "问", "body": "在吗", "expects_reply": true}),
         )
         .await,
@@ -773,35 +679,28 @@ async fn inbox_shows_disposition_and_expects_reply() {
             "expects_reply": false,
             "body": "就这样",
             "in_reply_to": parent,
-            "disposition": "over",
         }),
     )
     .await;
 
-    // ⚠️ 2026-11-25 改：两封**都**走货包 —— over 也照样叫醒人，
-    //    `settle_silent` 那条静默路径已停用（#1032 已把空壳删干净）。
-    //    这条测试的重点是 `inbox` 把 `disposition` 和 `expects_reply` 都显示对，
-    //    投递怎么走不是它守的东西。
     let _ = deliver_all(&db, "ade@legion.local");
 
     let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
     let msgs = got["messages"].as_array().expect("有数组");
-    let over_one = msgs
+    let answer = msgs
         .iter()
         .find(|m| m["subject"] == "回")
-        .unwrap_or_else(|| panic!("没找到那封 over：{got}"));
+        .unwrap_or_else(|| panic!("没找到那封回信：{got}"));
 
-    assert_eq!(over_one["disposition"], "over", "{over_one}");
     assert_eq!(
-        over_one["expects_reply"], false,
-        "发信人声明了不欠回：{over_one}"
+        answer["expects_reply"], false,
+        "发信人声明了不欠回：{answer}"
     );
 
     let ask = msgs
         .iter()
         .find(|m| m["subject"] == "问")
         .expect("有那封问");
-    assert_eq!(ask["disposition"], "reply", "{ask}");
     assert_eq!(ask["expects_reply"], true, "发信人明说了他在等回信：{ask}");
 }
 
@@ -874,31 +773,28 @@ async fn expects_reply_is_required() {
     assert!(format!("{bad:#}").contains("maybe"), "得回显收到的值");
 }
 
-/// ⭐ 两个控制点**互相独立**：`disposition`（叫醒）与 `expects_reply`（欠不欠回）。
+/// ⭐ `expects_reply` 只有一个来源：**发信人自己写的那句话**。
 ///
-/// 四格都得有意义 —— 少一格就是「一个值回答两个问题」的病又回来了。
+/// | expects_reply | 叫醒 | inbox 读回 | 意味 |
+/// |---|---|---|---|
+/// | true | ✓ | true | 叫醒你，并且我在等你 |
+/// | false | ✓ | false | 叫醒你，但你不欠回 |
 ///
-/// | disposition | expects_reply | 叫醒 | expects_reply | 意味 |
-/// |---|---|---|---|---|
-/// | 缺省（reply） | true | ✓ | true | 叫醒你，并且我在等你 |
-/// | 缺省（reply） | false | ✓ | false | 叫醒你，但你不欠回 |
-/// | ack | true | ✓ | true | 叫醒你（ack 不再拦），并且我在等你 |
-/// | ack | false | ✓ | false | 叫醒你，但不欠回 |
+/// ⚠️ 2026-12-03（#1032 ①）：这个测试原来有**四格** —— 那是
+/// `disposition × expects_reply` 的笛卡尔积。`disposition` 删了，格子自然坍缩成两格：
+/// **不是判据缩水，是那个维度没了。**
 ///
-/// ⚠️ 2026-11-25 改：第四列（叫醒）**四格全是 ✓** —— `disposition` 不再是投递开关。
-/// 这条测试现在守两件事：
-/// ① `expects_reply` 四格**原样转述**，不按 disposition / role 推导；
-/// ② 投递不再有第二个开关（四封全进泵名单）。
+/// 挪走的那个维度守的东西（「一个值不许回答两个问题」）现在归另外两处：
+/// ① 本测试的「两封都进泵名单」—— 投递不看任何字段；
+/// ② `legion-mail/tests/wake.rs` —— 投递侧的同一件事。
 #[tokio::test]
 async fn expects_reply_follows_the_declaration_only() {
     let me = scope("xiaoyue");
     let db = db_of(&me);
     let ade = other_scope("ade", &db);
     let er = other_scope("er", &db);
-    let shi = other_scope("shi", &db);
-    let cet = other_scope("cet", &db);
 
-    // ① 缺省 disposition + true
+    // ① true
     let sent = parse(
         &call(
             &send_tool(&me),
@@ -908,16 +804,15 @@ async fn expects_reply_follows_the_declaration_only() {
         )
         .await,
     );
-    assert_eq!(sent["disposition"], "reply", "{sent}");
-    assert_eq!(sent["wakes_recipient"], true, "{sent}");
     assert_eq!(sent["expects_reply"], true, "{sent}");
+    assert_eq!(sent["wakes_recipient"], true, "{sent}");
     // ⭐ 发信人当场看得见自己声明了什么 —— 填错就在这一秒发现
     assert!(
         sent["message"].as_str().unwrap().contains("我在等你回信"),
         "返回值要回显刚声明的那句话：{sent}"
     );
 
-    // ② 缺省 disposition + false（**缺省格**）
+    // ② false（**缺省格**）
     let sent = parse(
         &call(
             &send_tool(&me),
@@ -927,7 +822,7 @@ async fn expects_reply_follows_the_declaration_only() {
         )
         .await,
     );
-    assert_eq!(sent["disposition"], "reply", "{sent}");
+    assert_eq!(sent["expects_reply"], false, "{sent}");
     assert_eq!(
         sent["wakes_recipient"], true,
         "⚠️ false 不改投递 —— 信照投、人照叫：{sent}"
@@ -937,56 +832,16 @@ async fn expects_reply_follows_the_declaration_only() {
         "{sent}"
     );
 
-    // ③ ack + true（**之前不存在的那一格**）
-    let sent = parse(
-        &call(
-            &send_tool(&me),
-            serde_json::json!({
-                "to": ["shi@legion.local"], "subject": "C", "body": "x",
-                "disposition": "ack", "expects_reply": true
-            }),
-        )
-        .await,
-    );
-    assert_eq!(
-        sent["wakes_recipient"], true,
-        "ack 也照样叫醒（disposition 不再是投递开关）：{sent}"
-    );
-    assert_eq!(sent["expects_reply"], true, "{sent}");
-
-    // ④ ack + false
-    let _ = call(
-        &send_tool(&me),
-        serde_json::json!({
-            "to": ["cet@legion.local"], "subject": "D", "body": "x",
-            "disposition": "ack", "expects_reply": false
-        }),
-    )
-    .await;
-
-    // ── 投递：四封**全部**进泵名单 ──
-    //
-    // ⚠️ 2026-11-25 改：上一版这里是「reply 两封进包，ack 两封静默送达」。
-    //    现在 `disposition` 不再影响投递 —— 四封都叫醒、都投。
+    // ── 投递：两封**都**进泵名单（没有第二个开关）──
     let roster = legion_mail::deliver::who_has_mail(&db, &legion_mail::now()).expect("问库");
-    assert_eq!(roster.len(), 4, "四封都该进泵名单（ack 也进）：{roster:?}");
+    assert_eq!(roster.len(), 2, "两封都该进泵名单：{roster:?}");
 
-    for who in [
-        "ade@legion.local",
-        "er@legion.local",
-        "shi@legion.local",
-        "cet@legion.local",
-    ] {
+    for who in ["ade@legion.local", "er@legion.local"] {
         let _ = deliver_all(&db, who);
     }
 
-    // ── 四格逐个对：`expects_reply` 原样转述，`disposition` 值照记 ──
-    for (viewer, subject, want_disp, want_needs) in [
-        (&ade, "A", "reply", true),
-        (&er, "B", "reply", false),
-        (&shi, "C", "ack", true),
-        (&cet, "D", "ack", false),
-    ] {
+    // ── 逐格对：`expects_reply` 原样转述 ──
+    for (viewer, subject, want) in [(&ade, "A", true), (&er, "B", false)] {
         let got = parse(&call(&inbox_tool(viewer), serde_json::json!({})).await);
         let m = got["messages"]
             .as_array()
@@ -998,12 +853,8 @@ async fn expects_reply_follows_the_declaration_only() {
                 )
             });
         assert_eq!(
-            m["expects_reply"], want_needs,
+            m["expects_reply"], want,
             "{subject} 这封的 expects_reply 只能是发信人声明的：{m}"
-        );
-        assert_eq!(
-            m["disposition"], want_disp,
-            "{subject} 的 disposition 照记（只是不再影响投递）：{m}"
         );
     }
 }

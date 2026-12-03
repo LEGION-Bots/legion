@@ -223,11 +223,6 @@ impl PlatformToolset {
                             "type": "string",
                             "description": "回哪一封 —— 传那封信的 **完整 id**（投递摘要里给了）。"
                         },
-                        "disposition": {
-                            "type": "string",
-                            "enum": ["reply", "ack", "over", "out"],
-                            "description": "给**邮局**的投递规则：这封要不要叫醒对方。不填则由邮局按结构推导（首发 / 回信带 to ⇒ reply；回信只 cc / bcc ⇒ ack）。\nreply = 叫醒对方（他看到一个 turn）；ack = 不叫醒，抄收；over = 我说完了，话筒还你（必须有 in_reply_to）；out = 这条串到此结，谁都不用再回。\n⚠️ 互回无限就靠这个停：你真不需要他再答了，就填 over。\n⚠️ 它跟 expects_reply **不是一回事**：这个管「要不要叫醒」，那个管「他欠不欠回信」。"
-                        },
                         "expects_reply": {
                             "type": "boolean",
                             "description": "给**收件人**看的一句话：**你需不需要他回信？必填，没有缺省。**\n· true  —— 我在等他回答（他在 inbox 里看到 expects_reply=true，知道欠你一封）\n· false —— 知会一下，他读过就行（expects_reply=false）\n⚠️ 这个字段**不改投递**：信照投、人照叫。它只告诉对方欠不欠回。\n⚠️ 缺省不欠回，是为了不发回声震荡；真在等人答话就必须自己说。"

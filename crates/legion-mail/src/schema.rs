@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// v1：四张表 + 索引。
 ///
@@ -492,6 +492,28 @@ CREATE INDEX IF NOT EXISTS mail_rejected_from_time
     ON mail_rejected(from_addr, created_at);
 ";
 
+const V11: &str = "
+-- ⭐ #1032：把 `disposition` 整个删掉。
+--
+-- 为什么删：`wakes_recipient()` 在 #1031 已删，`closes_thread()` 是它最后一个
+-- 行为，而那个行为只写一个状态位 + 回一句提示，**没有任何闸门**。真实库里
+-- `landed_in_closed_thread` 的发生次数是 0 —— 关了串从来没有人再进来过。
+--
+-- 防回声震荡现在靠 `hop` 硬门 + `expects_reply` 语义约定，两件都不依赖本列。
+--
+-- ⚠️ 顺序不能反：`mail_thread.state` 被 `idx_mail_thread_state` 引用着，
+--    带索引引用的列 DROP COLUMN 会报 `error in index ... after drop column`。
+--    先删索引，再删列。
+--
+-- ⚠️ 这里**不需要** 12 步表重建。正文里那句「SQLite 不支持删带 CHECK 的列」
+--    是错的 —— 3.45.1 实测：带 CHECK 的列可以 DROP COLUMN，行保留。
+--    它真正拒绝的只有「被索引/主键/唯一约束引用」的列。
+DROP INDEX IF EXISTS idx_mail_thread_state;
+ALTER TABLE mail_thread DROP COLUMN state;
+ALTER TABLE mail_thread DROP COLUMN closed_at;
+ALTER TABLE mail_message DROP COLUMN disposition;
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -504,6 +526,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, V8),
     (9, V9),
     (10, V10),
+    (11, V11),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
@@ -522,6 +545,92 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         migrate(&db).unwrap();
         db
+    }
+
+    /// ⭐ v11：删 `disposition` / `state` / `closed_at` —— **列没了，行必须在**。
+    ///
+    /// 这是整个迁移里唯一真正危险的一步：`DROP COLUMN` 如果写在错的表上、
+    /// 或者索引没先删，轻的报错，重的会重建表而丢行。
+    ///
+    /// 所以判据不能只盯「列不在了」——**那只证明了删成功，没证明数据还在**。
+    /// 必须同时验：老信的字面字段、老串的 `msg_count`。
+    #[test]
+    fn v11_drops_columns_but_keeps_rows() {
+        let db = Db::open_in_memory().unwrap();
+        // 老库：只跑到 v2，插入带 disposition / state 的真实行
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at, msg_count)
+                 VALUES ('th_v11', 'legion', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 3)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, subject,
+                    created_at, disposition)
+                 VALUES ('m_v11', 'th_v11', 'legion', 'x@legion.local', '老信标题',
+                    '2026-01-01T00:00:00Z', 'over')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 一路升到最新
+        migrate(&db).unwrap();
+
+        db.with(|c| {
+            let mcols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_message)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert!(
+                !mcols.iter().any(|x| x == "disposition"),
+                "disposition 应该被删了"
+            );
+
+            let tcols: Vec<String> = {
+                let mut st = c.prepare("PRAGMA table_info(mail_thread)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert!(!tcols.iter().any(|x| x == "state"), "state 应该被删了");
+            assert!(
+                !tcols.iter().any(|x| x == "closed_at"),
+                "closed_at 应该被删了"
+            );
+
+            let idx: i64 = c.query_row(
+                "SELECT count(*) FROM sqlite_master
+                  WHERE type='index' AND name='idx_mail_thread_state'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(idx, 0, "idx_mail_thread_state 应该跟着 state 一起没了");
+
+            // ⭐ 行必须在，字面字段一个不能少
+            let (subj, from, body_ok): (String, String, bool) = c.query_row(
+                "SELECT subject, from_addr, created_at IS NOT NULL
+                   FROM mail_message WHERE id = 'm_v11'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(subj, "老信标题", "删列不能丢信");
+            assert_eq!(from, "x@legion.local");
+            assert!(body_ok);
+
+            let (msg_count, last_at): (i64, String) = c.query_row(
+                "SELECT msg_count, last_at FROM mail_thread WHERE id = 'th_v11'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(msg_count, 3, "删列不能丢串的计数");
+            assert_eq!(last_at, "2026-01-02T00:00:00Z");
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// ⚠️ 这条是 ADR 式的护栏：忘了改 `SCHEMA_VERSION` ⇒ 这里先红。
@@ -896,8 +1005,12 @@ mod tests {
         })
         .unwrap();
 
-        // 现在跑全部迁移（v1 已记账，只会跑 v2）
-        migrate(&db).unwrap();
+        // 只跑到 v2 验老库拿到的默认值。
+        //
+        // ⚠️ 不能调 `migrate()` —— 那会一路跑到 v11，而 v11 把这三列又删了。
+        //   这条测试验的是 **v2 那一步** 给老行的默认值，下一条 `v11_...`
+        //   验的是 v11 删列之后行还在。两步分开各验各的。
+        db.migrate(MODULE, 2, V2).unwrap();
 
         db.with(|c| {
             let disp: String = c.query_row(
@@ -919,9 +1032,13 @@ mod tests {
     }
 
     /// 两列都在，且 CHECK 真的拦得住。
+    ///
+    /// ⚠️ 手动只跑 v1+v2：`fresh()` 会跑到 v11，而 v11 把这两列删了。
     #[test]
     fn v2_columns_and_check_constraints() {
-        let db = fresh();
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
         db.with(|c| {
             // 先直接验列在（比「INSERT 能过」直接）
             let cols: Vec<String> = {
