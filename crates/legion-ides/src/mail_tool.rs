@@ -28,9 +28,7 @@ use ides_core::tool::{Tool, ToolSpec};
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::outbound::OutboundPolicy;
-use legion_mail::post::{
-    post, BodyStorage, Direction, Disposition, NewMessage, NewRecipient, PostOrigin,
-};
+use legion_mail::post::{post, BodyStorage, Direction, NewMessage, NewRecipient, PostOrigin};
 use legion_mail::read::{
     inbox, queued_count, rejected, rejected_count, undelivered, InboxQuery, Mine, RejectedRow,
     UndeliveredKind, VisibleAttachment, VisibleMessage,
@@ -61,16 +59,10 @@ fn req_str(v: &serde_json::Value, key: &str) -> Result<String> {
 
 /// 必填的布尔 —— **没有缺省**。
 ///
-/// # ⚠️ 为什么这个必须表态，`disposition` 却可以缺省
+/// # ⚠️ 为什么这个必须表态（必填）
 ///
-/// 两个字段错的代价不对称：
-///
-/// | 字段 | 缺省的后果 | 看得见吗 |
-/// |---|---|---|
-/// | `disposition` | 走结构推导（首发 / 回信），错了只是多一条噪音 | 可见 |
-/// | `expects_reply` | 当成「不必回」，**事情悬着没人回** | 不可见 |
-///
-/// 缺省只该给「最坏情况看得见」的字段。这个字段错了是**静默丢失**那一族。
+/// 写成 `Option` 会引诱人写 `None`，而默认成「不必回」的后果是**静默丢失**：
+/// 事情悬着没人回，而两边看着都正常。
 ///
 /// 而且「必填」的收益不只是填对了 —— 它**把决策定在写信那一刻**：
 /// 模型先拿到一个「缺 `expects_reply`」的报错，被迫想一下要不要人回，
@@ -100,11 +92,7 @@ fn req_bool(v: &serde_json::Value, key: &str) -> Result<bool> {
              问自己一句：**我需要对方回信吗？**\n\
              · true  —— 我在等他回答（他会在 inbox 里看到 expects_reply=true）\n\
              · false —— 知会一下，他读过就行（expects_reply=false）\n\
-             ⚠️ 这一项没有缺省值：忘填了就得重新想一下。\n\
-             ⚠️ 它跟 `disposition` **不是一回事**：\n\
-             disposition 管「要不要叫醒他」（邮局的投递规则），\n\
-             expects_reply 管「他欠不欠你回信」（给他看的一句话）。\n\
-             「不叫醒」不等于「不用回」；「叫醒」也不等于「要你回」。"
+             ⚠️ 这一项没有缺省值：忘填了就得重新想一下。"
         ),
     }
 }
@@ -121,29 +109,6 @@ fn opt_str(v: &serde_json::Value, key: &str) -> Option<String> {
 ///
 /// ⚠️ 单字符串也收：模型经常把「一个收件人」写成 `"to": "ade@legion.local"`
 /// 而不是数组。为这个形状报错，等于用参数校验去惩罚一个合理的直觉。
-/// 解析 `disposition` —— 缺省交给邮局按结构推导。
-///
-/// ⚠️ 不认识的值**报错**，不默认成 `reply`。拼错（`over` 写成 `overs`）
-/// 当 `reply` 处理的话，症状是「我以为我说完了，对方又回了一封」，
-/// 而两边看着都正常。
-///
-/// 空串当没填（走推导）：模型把可选参数写成 `""` 是常见形状，
-/// 为这个报错等于用参数校验去惩罚一个合理的直觉。
-fn opt_disposition(v: &serde_json::Value, key: &str) -> Result<Option<Disposition>> {
-    let Some(raw) = opt_str(v, key) else {
-        return Ok(None);
-    };
-    Disposition::parse(&raw).map(Some).ok_or_else(|| {
-        anyhow::anyhow!(
-            "`{key}` 只能是 reply / ack / over / out，收到 {raw:?}。\n\
-             · reply —— 我等你回（会叫醒对方）\n\
-             · ack   —— 抄收，不用回\n\
-             · over  —— 我说完了，话筒还你（必须有 in_reply_to）\n\
-             · out   —— 这条串到此结，谁都不用再回"
-        )
-    })
-}
-
 fn addr_list(v: &serde_json::Value, key: &str) -> Result<Vec<Address>> {
     let Some(node) = v.get(key) else {
         return Ok(Vec::new());
@@ -394,10 +359,9 @@ impl Tool for LegionSendMsgTool {
 
         let subject = req_str(&args, "subject")?;
         let body = req_str(&args, "body")?;
-        // ⭐ 必填，**没有缺省** —— 跟 `disposition` 不同（那个可以按结构推导）。
+        // ⭐ 必填，**没有缺省**。
         let expects_reply = req_bool(&args, legion_core::EXPECTS_REPLY_KEY)?;
         let in_reply_to = opt_str(&args, "in_reply_to");
-        let disposition = opt_disposition(&args, "disposition")?;
 
         // ── 出站两道闸：**整封拒**，不静默丢掉某个收件人 ──
         //
@@ -442,10 +406,6 @@ impl Tool for LegionSendMsgTool {
         msg.body_text = Some(body);
         msg.body_storage = BodyStorage::Inline;
         msg.in_reply_to = in_reply_to;
-        // ⚠️ `None` = 交给邮局按结构推导（首发 ⇒ reply；回信只 cc ⇒ ack）。
-        //    写成「一律 reply」的话，一封只抄送五人的回信会把五人全叫醒。
-        //    `over` 无父信的情况由 `post::validate` 报 `OverWithoutParent`。
-        msg.disposition = disposition;
         // ⭐ 发信人的声明，原样落库。它**不参与**投递判断（见 `schema::V3`）
         msg.expects_reply = expects_reply;
         // ⭐ 这一轮是怎么起的 —— 决定这封信的 `hop`（`schema::V4`）。
@@ -469,16 +429,9 @@ impl Tool for LegionSendMsgTool {
             .context("投递任务崩了")??;
 
         // ⚠️ 2026-11-25：「叫不叫醒」**不再由信里的字段决定** —— 所有信都会被叫醒。
-        //    所以这里只剩一句话，不再按 disposition 分支。
-        //    `landed_in_closed_thread` 也不再意味着「不会叫醒」。
+        //    2026-12-03（#1032）：连那个字段本身也删了。这里只剩一句话。
         let wake_note =
             "⚠️ 还没送到 —— 对方空闲时才会收到摘要。要等回音，别在这一轮里空等。".to_string();
-
-        let closed_note = if outcome.closed_thread_now {
-            "\n⭐ 这条串标成了「已结束」（只是一条记录，不影响投递：回信照样会叫醒对方）。"
-        } else {
-            ""
-        };
 
         // ⭐ 踩在上限上的那一封要**说出来** —— 它发得出去，但下一跳就会被拒。
         //
@@ -535,7 +488,7 @@ impl Tool for LegionSendMsgTool {
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{closed_note}{hop_note}{origin_note}",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{hop_note}{origin_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -545,10 +498,7 @@ impl Tool for LegionSendMsgTool {
             //    怎么只到 2 个」就成了没处查的谜
             "deduplicated": deduped,
             "thread_created": outcome.thread_created,
-            // ⭐ **实际生效的** disposition（含推导结果）—— 现在它只是一条记录，
-            //    **不影响投递**：所有人都会被叫醒。留着是给发信人回读自己写了什么。
-            "disposition": outcome.disposition.as_str(),
-            // ⚠️ 恒 `true`，不再从 disposition 算：所有信都会叫醒收件人。
+            // ⚠️ 恒 `true`，不再从任何字段算：所有信都会叫醒收件人。
             "wakes_recipient": true,
             // ⭐ 发信人声明的那一句（落库后的真实值，幂等命中时是库里原值）
             "expects_reply": outcome.expects_reply,
@@ -559,8 +509,6 @@ impl Tool for LegionSendMsgTool {
             //   给的是结构化字段，不只靠 `message` 里那句中文 ——
             //   渲染层改文案时不至于把「还剩几跳」这个事实一起改没。
             "at_hop_limit": outcome.at_hop_limit,
-            "closed_thread_now": outcome.closed_thread_now,
-            "landed_in_closed_thread": outcome.landed_in_closed_thread,
             // ⭐ **这一轮是谁起的**（`turn_origin.rs`）。
             //
             // 现在只是一条记录（发信人回读自己处在哪一种轮次里）；
@@ -654,13 +602,10 @@ fn render_one(v: &VisibleMessage) -> serde_json::Value {
         "subject": v.subject,
         "created_at": v.created_at,
         "mine": mine_str(v.mine),
-        // ⭐ 写侧能填 `ack`/`over`/`out`，读侧必须给出来 ——
-        //    否则「他说完了」这件事收件人看不到，照样再回一封，闸门白装。
-        "disposition": v.disposition.as_str(),
         // ⭐ 收件人视角的一句话：发信人说他要不要我回。
         //
         // ⚠️ **原样转述，不做推导。** 这里错过两次：
-        //    第一版用 `disposition.wakes_recipient()`（拿投递规则回答声明）；
+        //    第一版用「信里那个 disposition 字段要不要叫醒」去回答声明；
         //    第二版按 `mine` 分三档（`to` 算欠回、`cc`/`bcc` 不算）——
         //    那是替发信人做决定。`cc` 的人看到 true 之后回不回，是他的判断。
         // ⚠️ 这个名字必须跟发信人写的那个**一模一样**，包括拼写。

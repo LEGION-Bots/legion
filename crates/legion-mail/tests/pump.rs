@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::deliver::{DeliveryPack, RetryPolicy};
-use legion_mail::post::{post, Disposition, NewMessage, NewRecipient};
+use legion_mail::post::{post, NewMessage, NewRecipient};
 use legion_mail::pump::{Deliverer, Pump, PumpConfig};
 use legion_mail::read::{inbox, InboxQuery};
 use legion_mail::schema::migrate;
@@ -89,8 +89,8 @@ fn mail_to(db: &Db, to: &str, subject: &str) -> String {
     post(db, m).unwrap().message_id
 }
 
-/// 一封 `over`（说完了、交还话筒）的信。
-fn over_mail_to(db: &Db, to: &str, subject: &str, parent: &str) -> String {
+/// 一封回信（带 `in_reply_to`）。
+fn reply_mail_to(db: &Db, to: &str, subject: &str, parent: &str) -> String {
     let mut m = NewMessage::internal_in(
         Channel::Local(Channel::LEGION.to_string()),
         a("xiaoyue@legion.local"),
@@ -99,7 +99,6 @@ fn over_mail_to(db: &Db, to: &str, subject: &str, parent: &str) -> String {
     m.body_text = Some("正文".to_string());
     m.recipients = vec![NewRecipient::to(a(to))];
     m.in_reply_to = Some(parent.to_string());
-    m.disposition = Some(Disposition::Over);
     post(db, m).unwrap().message_id
 }
 
@@ -435,7 +434,7 @@ fn over_is_delivered_and_still_wakes_the_recipient() {
     assert_eq!(fake.asked(), vec![a("ade@legion.local").key()]);
 
     // 写一封 over（同一个人）
-    let over_id = over_mail_to(&db, "ade@legion.local", "回完了", &parent);
+    let reply_id = reply_mail_to(&db, "ade@legion.local", "回完了", &parent);
 
     // 第 2 轮：这封**照样起 turn**
     let fake2 = FakeDeliverer::default();
@@ -451,18 +450,13 @@ fn over_is_delivered_and_still_wakes_the_recipient() {
     );
     assert_eq!(fake2.submitted().len(), 1, "而且真的交出去了");
 
-    // `inbox` 两封都读得到，而且 `disposition` 值照记
+    // `inbox` 两封都读得到
     let got = inbox(&db, &InboxQuery::new(a("ade@legion.local"))).unwrap();
     assert_eq!(got.len(), 2, "两封都该送达：{got:?}");
-    let over = got
+    let _reply = got
         .iter()
-        .find(|m| m.id == over_id)
-        .expect("那封 over 应该在 inbox 里");
-    assert_eq!(
-        over.disposition,
-        Disposition::Over,
-        "记录还在 —— 只是不再影响投递"
-    );
+        .find(|m| m.id == reply_id)
+        .expect("那封回信应该在 inbox 里");
     assert_eq!(row_state(&db, "ade@legion.local").0, "delivered");
 }
 
@@ -479,14 +473,14 @@ fn over_is_delivered_and_still_wakes_the_recipient() {
 fn backed_off_rows_are_not_settled_by_a_tick() {
     let db = fresh();
     let parent = mail_to(&db, "ade@legion.local", "问");
-    let over_id = over_mail_to(&db, "ade@legion.local", "回完了", &parent);
+    let reply_id = reply_mail_to(&db, "ade@legion.local", "回完了", &parent);
 
     // 手动把 over 那行的退避推到未来（模拟「上一轮交失败过」）
     let future = T0 + 3600;
     db.with(|c| {
         Ok(c.execute(
             "UPDATE mail_recipient SET next_try_at = ?1 WHERE message_id = ?2",
-            params![legion_mail::id::rfc3339(future), over_id],
+            params![legion_mail::id::rfc3339(future), reply_id],
         )?)
     })
     .unwrap();
@@ -495,7 +489,7 @@ fn backed_off_rows_are_not_settled_by_a_tick() {
     pump.tick(&db, &FakeDeliverer::default(), T0).unwrap();
 
     // ⚠️ 必须按**那封信**查，不能按 addr（同一 addr 现在有两行）
-    let (state, next_try) = row_of(&db, &over_id);
+    let (state, next_try) = row_of(&db, &reply_id);
     assert_eq!(state, "queued", "退避中的 over 不该被改成 delivered");
     assert!(next_try.is_some(), "退避记录不该被抹掉");
 }

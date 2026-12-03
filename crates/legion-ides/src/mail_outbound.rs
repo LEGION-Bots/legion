@@ -390,7 +390,7 @@ pub fn start(
 mod tests {
     use super::*;
     use legion_mail::adapter::FakeAdapter;
-    use legion_mail::post::{post, Direction, Disposition, NewMessage, NewRecipient, PostOrigin};
+    use legion_mail::post::{post, Direction, NewMessage, NewRecipient, PostOrigin};
     use legion_mail::schema;
 
     fn empty_db() -> Arc<Db> {
@@ -440,7 +440,6 @@ mod tests {
             external_id: None,
             external_key: None,
             in_reply_to: None,
-            disposition: Some(Disposition::Reply),
             expects_reply: false,
             origin: PostOrigin::Fresh,
             refs: Vec::new(),
