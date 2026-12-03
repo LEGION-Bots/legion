@@ -403,6 +403,183 @@ fn empty_agent_header_is_treated_as_absent() {
     srv.stop();
 }
 
+// ─────────────── 会话名（`x-session-id`）───────────────
+
+/// 假上游收到的原始 header 里取一个头的值（没有就 `None`）。
+fn header_of(seen: &[Seen], name: &str) -> Option<String> {
+    seen[0]
+        .headers
+        .lines()
+        .find(|l| {
+            l.split(':')
+                .next()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+        })
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.trim().to_string())
+}
+
+/// 会话名的日期部分必须是 `YYYY-MM-DD`。
+///
+/// ⚠️ 不在这里比「今天」：真正的判据是「日期**每请求现算**」，而它靠的是
+/// 取时钟那行就写在请求路径上（单测 ⑨ 钉的是「day 确实是入参」）。
+/// 测试进程刚起来，拿今天去比也抓不住「启动时算一次」那个 bug。
+fn assert_looks_like_a_day(id: &str) -> String {
+    assert!(id.len() >= 10, "会话名短于一个日期的长度：{id:?}");
+    let day = &id[..10];
+    let b = day.as_bytes();
+    assert!(
+        b[4] == b'-' && b[7] == b'-',
+        "日期不是 `YYYY-MM-DD` 的形，实际 {day:?}（整个会话名 {id:?}）"
+    );
+    assert!(
+        day.chars()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()),
+        "日期里有非数字，实际 {day:?}"
+    );
+    day.to_string()
+}
+
+/// ⭐⭐ **会话名到网关**：`x-session-id` 必须是 `日期-agent`，refine 单独一个。
+///
+/// # 为什么这条非有不可
+///
+/// 它守的是一个**只能从网关那侧看见**的事实：爹要的是「panel 上一张 `legion` 卡，
+/// 里面能分开看出 t1 / t2 / er 各花了多少」。弄坏了不会报错 ——
+/// 只是所有 agent 又挤回同一个会话，而 legion 本地一切正常。
+#[test]
+fn sends_date_scoped_session_id_upstream() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        "{}",
+        &[("x-ides-agent", "legion/er")],
+    )
+    .expect("请求失败");
+
+    let seen_ref = seen.lock().unwrap();
+    let id = header_of(&seen_ref, "x-session-id").unwrap_or_else(|| {
+        panic!(
+            "上游没收到 `x-session-id`。实际头部：\n{}",
+            seen_ref[0].headers
+        )
+    });
+    let day = assert_looks_like_a_day(&id);
+    assert_eq!(
+        id,
+        format!("{day}-er"),
+        "会话名不是「日期-agent」——`legion/` 前缀没剥，或者多了/少了东西"
+    );
+    // ⭐ 日期部分不能只是摆设：它跟 `agent` 是两个段，中间得真有一个 `-`
+    assert_eq!(&id[10..], "-er", "日期和 agent 之间没有分隔符：{id:?}");
+
+    srv.stop();
+}
+
+/// ⚠️⚠️ **UA 必须还是统一的一个 `legion`** —— 不能跟着 agent 切成碎卡。
+///
+/// 这是爹 2026-12-03 明确否掉的那条路：UA 一跟 agent 走，panel 上就变成
+/// `legion-t1` / `legion-t2` / `legion-er:refine` 一堆卡片（实测过，真的会分卡）。
+/// 分账靠 `Sessions` 那个并列维度，**不靠**改 UA。
+///
+/// ⇒ 这条是**负向阁**：以后有人「顺手」把 agent 拼进 UA 的版本位，这里红。
+#[test]
+fn ua_stays_a_single_legion_not_split_by_agent() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        "{}",
+        &[("x-ides-agent", "legion/er")],
+    )
+    .expect("请求失败");
+
+    let seen_ref = seen.lock().unwrap();
+    let ua = header_of(&seen_ref, "user-agent")
+        .unwrap_or_else(|| panic!("上游没收到 UA。实际头部：\n{}", seen_ref[0].headers));
+    // 网关拿 UA 第一个 token（切在 `/` 或空格）当 agent 名 ⇒ 那个 token 必须是 `legion`
+    let first_token = ua.split(['/', ' ']).next().unwrap_or("");
+    assert_eq!(
+        first_token, "legion",
+        "UA 的第一个 token 不是 `legion` ⇒ 网关会把我们切成另一张卡片。UA：{ua:?}"
+    );
+
+    srv.stop();
+}
+
+/// ⚠️ **负向**：client 不带 agent 标识时，会话名**只留日期**，不编假的 slug。
+///
+/// 编一个（比如 `unknown`）比只给日期更坏：网关上会多出一个看着像真名字的会话。
+#[test]
+fn session_id_is_just_the_day_without_agent_tag() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect("请求失败");
+
+    let seen_ref = seen.lock().unwrap();
+    let id = header_of(&seen_ref, "x-session-id").unwrap_or_else(|| {
+        panic!(
+            "上游没收到 `x-session-id`。实际头部：\n{}",
+            seen_ref[0].headers
+        )
+    });
+    let day = assert_looks_like_a_day(&id);
+    assert_eq!(
+        id, day,
+        "没有 agent 标识却生成了带后缀的会话名 —— 那是我们自己编的：{id:?}"
+    );
+
+    srv.stop();
+}
+
+/// ⭐ **refine 必须单列**：同一 agent 的对话与提炼不能挤进同一个会话。
+///
+/// 只测「两个不一样」而不是写死字串 —— 前缀剥不剥、大小写怎么处，
+/// 那是 `session_slug` 单测的活；这里只钉「两件事真的分开了」。
+/// refine 与对话若同值，「提炼花了多少」就永远看不出来。
+#[test]
+fn refine_gets_its_own_session_not_the_chat_one() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        "{}",
+        &[("x-ides-agent", "legion/er")],
+    )
+    .expect("请求失败");
+    post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        "{}",
+        &[("x-ides-agent", "legion/er:refine")],
+    )
+    .expect("请求失败");
+
+    let seen_ref = seen.lock().unwrap();
+    assert_eq!(seen_ref.len(), 2, "假上游没抓到两次请求，这条测试失去判据");
+    let chat = header_of(&seen_ref[..1], "x-session-id").expect("第一次没带会话名");
+    let refine = header_of(&seen_ref[1..], "x-session-id").expect("第二次没带会话名");
+    assert_ne!(
+        chat, refine,
+        "对话和 refine 挤进了同一个会话 —— 「提炼花了多少」从此看不见"
+    );
+    assert!(
+        refine.ends_with(":refine"),
+        "refine 的会话名里应看得出是提炼，实际：{refine:?}"
+    );
+
+    srv.stop();
+}
+
 /// ⭐ **状态码原样透传**。
 ///
 /// 为什么这条重要：上层 `ChatClient` 的重试层靠**状态码**判断该不该重试。
