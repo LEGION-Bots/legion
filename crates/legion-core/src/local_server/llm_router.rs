@@ -778,6 +778,26 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         None => crate::USER_AGENT.to_string(),
     };
 
+    // ── 会话名（网关的 `Sessions` 分组，2026-12-03 实测反推）──
+    //
+    // ⚠️ legion **没有会话概念**：一个进程从起到退就是同一场，没有 new session，
+    //    也没有「什么时候该换」这种时刻可等。所以这里不发明会话，只给一个
+    //    **能分账的自然边界**：一天 × 一个 agent。同一天同一个 agent 跑一百轮
+    //    共用一个名 —— 那正是事实，不是近似。
+    //
+    // ⚠️ **UA 保持 `legion/...` 不动**（爹 2026-12-03 定的）：网关拿 UA 分的
+    //    是**卡片**那一层，跟着 agent 走就会把面板切成一堆碎卡；分账靠的是
+    //    `Sessions` —— 一个与 `Agents` **并列**的维度（magpie 二进制里
+    //    `Summary.Sessions []Group` 紧挨着 `Agents []Group`，同样在 `by` 之外）。
+    //
+    // ⚠️⚠️ **日期每请求现算**，不能在 `Server::new` 里算一次：router 是长驻
+    //    进程，启动时算一次 ⇒ 过了午夜之后一整天都记在前一天名下，
+    //    而且这种错**不会报错**，只是账目悄悄错位。
+    let session_id = session_id_for(
+        &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        agent_tag.as_deref(),
+    );
+
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(UPSTREAM_TIMEOUT))
         // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**（#640）。
@@ -807,13 +827,13 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // 往**已经有旧 header 的 dict** 里注入新凭据**不会覆盖旧的** ——
     // 结果是「旧 key 和真 key 同时出现」，而上游可能认的是旧那个。
     //
-    // ⇒ 这里只放四样：Content-Type / Accept / 我们自己的 Authorization
-    //    / 上游带来的 `x-ides-agent`。
+    // ⇒ 这里只放五样：Content-Type / Accept / 我们自己的 Authorization
+    //    / 上游带来的 `x-ides-agent` / 我们自己算的 `x-session-id`。
     //    **其它一律不转发**（包括 client 带来的任何认证头、Cookie、Referer）。
     //
-    // ⚠️ `x-ides-agent` 是**故意破例**的：它不是凭据，是 agent 标识
-    //    （ides-core#49），本来就要让网关看见。上面的铁律防的是「旧凭据偷偷跟着走」，
-    //    不是「什么头都不准过」。
+    // ⚠️ `x-ides-agent` 和 `x-session-id` 是**故意破例**的：它们不是凭据，
+    //    是 agent 标识（ides-core#49）和分账用的会话名，本来就要让网关看见。
+    //    上面的铁律防的是「旧凭据偷偷跟着走」，不是「什么头都不准过」。
 
     // ⚠️ ureq 的 `RequestBuilder` 是 **typestate**：`post()` 给
     //    `RequestBuilder<WithBody>`，`get()` 给 `RequestBuilder<WithoutBody>`。
@@ -830,6 +850,7 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
             target.api_key.as_str(),
             &ua,
             agent_tag.as_deref(),
+            &session_id,
         )
         .send(body.as_slice())
     } else {
@@ -838,6 +859,7 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
             target.api_key.as_str(),
             &ua,
             agent_tag.as_deref(),
+            &session_id,
         )
         .call()
     };
@@ -1012,18 +1034,62 @@ fn read_body(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
     Ok(buf)
 }
 
+/// magpie 会话名的上限（实测：超过 128 个字符它**静默截断**，不报错也不拒收）。
+///
+/// 我们自己也截一遍，是为了让「legion 记的」和「网关记的」是同一个字符串 ——
+/// 否则一个超长 agent 名会在两边显示成两个不同长度的名字，而没有任何地方会提示。
+const SESSION_ID_MAX_CHARS: usize = 128;
+
+/// 把 agent 标识压成会话名里那一段 slug。
+///
+/// `legion/er` → `er`；`legion/er:refine` → `er:refine`；`legion/ a b ` → `a-b`。
+///
+/// ⚠️ 三条清洗都是**实测**反推的（2026-12-03 直读 magpie 的 `usage.jsonl`）：
+/// - **空白会截断**：`aa bb` 落库就是 `aa` ⇒ 空白必须换成 `-`，不能指望它原样留。
+/// - `legion/` 前缀是纯噪声（会话列表里每行都顶着它）⇒ 剥掉。
+/// - `:refine` **保留**：refine 和普通对话要分开记 —— 这正是不用 UA 分账的全部理由。
+fn session_slug(agent_tag: &str) -> Option<String> {
+    let t = agent_tag.trim();
+    let t = t.strip_prefix("legion/").unwrap_or(t);
+    let mut out = String::with_capacity(t.len());
+    for c in t.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':') {
+            out.push(c);
+        } else {
+            // ⚠️ 不是「删掉」而是「换成 `-`」：删掉会让 `a/b` 和 `ab` 撞成同一个会话。
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-');
+    (!out.is_empty()).then(|| out.to_string())
+}
+
+/// 这一次请求的会话名：`2026-12-03-er` / `2026-12-03-er:refine` / `2026-12-03`。
+///
+/// ⚠️ `day` 由调用方给，**不在这个函数里读时钟** —— 否则这函数没法用表驱动钉住。
+fn session_id_for(day: &str, agent_tag: Option<&str>) -> String {
+    let id = match agent_tag.and_then(session_slug) {
+        Some(slug) => format!("{day}-{slug}"),
+        // 没有 agent 标识 ⇒ 只留日期，**不编一个假的 slug**（编出来的比没有更坏）。
+        None => day.to_string(),
+    };
+    id.chars().take(SESSION_ID_MAX_CHARS).collect()
+}
+
 /// 两个 typestate 共用的那几行 header —— **只写一份**。
 ///
 /// 凭据规则（#548 第七节坑②）仍然成立：**不转发 client 带来的任何认证头 / Cookie / Referer**，
-/// 这里只有四样 —— Content-Type / Accept / 我们自己的 Authorization / agent 标识。
+/// 这里只有五样 —— Content-Type / Accept / 我们自己的 Authorization / agent 标识 / 会话名。
 ///
-/// ⚠️ `x-ides-agent` 是**故意破例**的：它不是凭据，是 ides-core#49 定的
-/// agent 标识，本来就要让网关看见。
+/// ⚠️ `x-ides-agent` 和 `x-session-id` 是**故意破例**的：它们不是凭据，
+/// 是 ides-core#49 定的 agent 标识和本文件 [`session_id_for`] 算出来的分账用会话名，
+/// 本来就要让网关看见。
 fn upstream_headers<B>(
     rb: ureq::RequestBuilder<B>,
     api_key: &str,
     ua: &str,
     agent_tag: Option<&str>,
+    session_id: &str,
 ) -> ureq::RequestBuilder<B> {
     let mut rb = rb
         .header("Content-Type", "application/json")
@@ -1033,7 +1099,7 @@ fn upstream_headers<B>(
     if let Some(t) = agent_tag {
         rb = rb.header("x-ides-agent", t);
     }
-    rb
+    rb.header("x-session-id", session_id)
 }
 
 /// 取一个 header（同名多个时取第一个）。
@@ -1162,5 +1228,79 @@ mod tests {
         assert!(!up("", "sk-1", "tok").is_configured());
         // 只有空白也不行
         assert!(!up("  ", "sk-1", "tok").is_configured());
+    }
+
+    // ─────────────────── 会话名（`x-session-id`）───────────────────
+
+    /// ⭐⭐ **表驱动钉住清洗规则** —— 每一条都由网关的**实测行为**反推，
+    /// 不是「我觉得这样好看」（2026-12-03 直读 magpie 的 `usage.jsonl`）。
+    ///
+    /// ⚠️ 这些规则一旦错，后果是「名字静默变短 / 两个 agent 撞成一个会话」：
+    /// 本地一切正常，只有站在网关那一侧才看得见 —— 所以必须在这里钉死。
+    #[test]
+    fn session_id_表() {
+        // ① 普通 agent：`legion/` 前缀剥掉（会话列表里每行都顶着它，纯噪声）
+        assert_eq!(
+            session_id_for("2026-12-03", Some("legion/er")),
+            "2026-12-03-er"
+        );
+        // ② refine **单列** —— 这正是不用 UA 分账的全部理由
+        assert_eq!(
+            session_id_for("2026-12-03", Some("legion/er:refine")),
+            "2026-12-03-er:refine"
+        );
+        // ③ 没有 agent 标识 ⇒ 只留日期，**不编一个假的 slug**
+        assert_eq!(session_id_for("2026-12-03", None), "2026-12-03");
+        // ④ 空串 / 纯空白 = 没有（跟 `agent_tag` 那条过滤同一条判据）
+        assert_eq!(session_id_for("2026-12-03", Some("")), "2026-12-03");
+        assert_eq!(session_id_for("2026-12-03", Some("   ")), "2026-12-03");
+        // ⑤ 空白换成 `-` —— 实测 `aa bb` 会被网关**截成 `aa`**，原样留等于天天丢后缀
+        assert_eq!(
+            session_id_for("2026-12-03", Some("legion/a b")),
+            "2026-12-03-a-b"
+        );
+        // ⑥ 前缀只剥**一次**，而且只在开头剥（中间那个 `legion` 是名字的一部分）
+        assert_eq!(
+            session_id_for("2026-12-03", Some("legion/legion/x")),
+            "2026-12-03-legion-x"
+        );
+        assert_eq!(
+            session_id_for("2026-12-03", Some("a/legion/b")),
+            "2026-12-03-a-legion-b"
+        );
+        // ⑦ 不可用字符是**换成 `-` 不是删掉** —— 删掉会让 `a/b` 和 `ab` 撞成同一个会话
+        assert_ne!(
+            session_id_for("2026-12-03", Some("legion/a/b")),
+            session_id_for("2026-12-03", Some("legion/ab"))
+        );
+        // ⑧ 整段都不可用（中文）⇒ 退回只留日期，而不是一串孤立连字符
+        assert_eq!(
+            session_id_for("2026-12-03", Some("legion/阿德")),
+            "2026-12-03"
+        );
+        // ⑨ 日期是**入参**不是常量：换一天必须换名，否则跨午夜就全天错位
+        assert_ne!(
+            session_id_for("2026-12-03", Some("legion/er")),
+            session_id_for("2026-12-04", Some("legion/er"))
+        );
+    }
+
+    /// ⚠️ 超长 agent 名：我们**自己先截**到网关的上限（128）。
+    ///
+    /// 不截的后果不是报错 —— 是网关静默截、我们不截，两边显示成两个长度不同的名字。
+    #[test]
+    fn session_id_在网关上限处自己截断() {
+        let long = format!("legion/{}", "x".repeat(200));
+        let id = session_id_for("2026-12-03", Some(&long));
+        assert_eq!(id.chars().count(), SESSION_ID_MAX_CHARS);
+        assert!(
+            id.starts_with("2026-12-03-"),
+            "截断不能把日期截掉，实际：{id}"
+        );
+        assert!(
+            id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._:".contains(c)),
+            "截出来的是 header 值，不能带控制字符或空白：{id}"
+        );
     }
 }
