@@ -39,9 +39,71 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use legion_ides::mail_lock::ExclusiveLock;
+
+/// 本文件里所有**碰 flock** 的用例共用一把进程内闸门（#1322）。
+///
+/// ## 为什么必须串行
+///
+/// 同二进制的用例默认**并发**跑。`second_process_…` 会 `Command::spawn` 一个子进程，
+/// 而 fork 会把整个 fd 表复制给子进程 —— 包括**同一时刻另一个线程手里那把 flock 的 fd**。
+///
+/// flock 挂在 *open file description* 上：`same_process_…` 里 `drop(first)` 只关了自己那份
+/// 副本，子进程 exec 之前那份还在 ⇒ 锁没放掉 ⇒ 下一行 `acquire` 撞见「还有人持锁」。
+/// 红的时候报的 pid 常常是**自己**（锁文件内容没变过），看起来像「排他失灵」，其实是假红。
+///
+/// ⇒ 让「有 drop/acquire 竞争窗口的用例」和「会 fork 的用例」**不同时在场**，窗口就不存在。
+///   这不是让它慢，是让它**可判定**：并发下这一格压根测不出东西。
+///
+/// ## 为什么不是 `serial_test`
+///
+/// #1322 正文倾向那个 crate。这里没跟，三个理由：
+/// 1. 需求只有「本文件三条用例别同时跑」，`std` 够用，**依赖少一条是一条**；
+/// 2. 它能把这件事实**写在用例旁边** —— 跨文件生效反而容易让人以为「加了注解就安全了」；
+/// 3. 将来真有别的文件起子进程 + 用 flock，那该抽成共享夹具，不是再加一层属性。
+///
+/// ⚠️ 取 gates 时**吞掉中毒**：某条用例 panic 之后，别让后续用例红在 `PoisonError` 上。
+///    那会把真因（第一条为什么 panic）藏成一句「有人的锁中毒了」，是新的假红。
+static FLOCK_GATE: Mutex<()> = Mutex::new(());
+
+/// 闸门里现在有几个人。正常恒 1；>1 = 闸门没挡住。
+static IN_GATE: AtomicUsize = AtomicUsize::new(0);
+
+/// 闸门的句柄。**必须绑到一个有名字的变量上**（`let _gate = …`），
+/// 否则 `let _ = …` 会当场 drop，闸门等于没加。
+struct GateGuard {
+    /// 它存在的意义就是**被持有**，不是被读 —— 下划线前缀告诉校验器这一点。
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        IN_GATE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// ⭐ 这行 `assert_eq!` 是本修法**自己的判据**。
+///
+/// 没有它，「改成串行」和「压根没改」在本机（Windows 造不出那个 fork 窗口）
+/// 长得一模一样 —— 两边的绿都没有信息量。
+///
+/// 它测的不是平台行为，是**闸门真在挡人**这个事实：并发度一旦 >1，
+/// 说明要么某条用例漏了闸门，要么 `let _gate` 被写成 `let _ =`（立即 drop），
+/// 而那正是 #1322 那个假红的现场。
+fn flock_gate() -> GateGuard {
+    let g = FLOCK_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = IN_GATE.fetch_add(1, Ordering::SeqCst) + 1;
+    assert_eq!(
+        now, 1,
+        "两条用例同时在 flock 段里（并发度 {now}）—— 闸门没挡住。\
+         这就是 #1322 假红的产生条件：一条在 drop/acquire 之间，另一条 fork 了。"
+    );
+    GateGuard { _guard: g }
+}
 
 /// 子进程用来报「我持有锁了」的旁路文件（理由见模块头）。
 fn ready_path(lock: &Path) -> PathBuf {
@@ -86,6 +148,8 @@ fn child_holds_the_lock() {
 /// 拆成两个用例会需要起两次子进程，而第二次起的那份和第一次的断言没有关系。
 #[test]
 fn second_process_is_refused_with_pid_then_takes_over_after_kill() {
+    // 我是 fork 源：跑我的时候不许有人在「drop 与 acquire 之间」。
+    let _gate = flock_gate();
     let (_dir, path) = probe("xproc");
 
     // ── 0. 基线：没人持锁时我拿得到 ─────────────────────────────────
@@ -161,6 +225,8 @@ fn second_process_is_refused_with_pid_then_takes_over_after_kill() {
 /// 这个纯逻辑钉在快速路径上。
 #[test]
 fn same_process_second_handle_is_refused_and_names_the_holder() {
+    // 我是那个有「drop 与 acquire 之间」窗口的：跑我的时候不许有人 fork。
+    let _gate = flock_gate();
     let (_dir, path) = probe("self");
     let first = ExclusiveLock::acquire(&path).expect("第一把应拿到");
 
@@ -188,6 +254,8 @@ fn same_process_second_handle_is_refused_and_names_the_holder() {
 /// 目录不存在时也要能拿锁（profile 目录可能是新的 / 被用户删过）。
 #[test]
 fn acquires_even_when_the_parent_directory_is_missing() {
+    // 同一个锁原语，同一个闸门 —— 这条没有 drop/acquire 窗口，但它 fork 不了也不该被 fork 打断。
+    let _gate = flock_gate();
     // ⚠️ 不能直接拿一个不存在的固定路径 —— `%TEMP%` 里同名的东西可能是上一轮剩下的，
     //    于是 `assert!(!dir.exists())` 会随机红。先用 TempDir 占一个唯一的外层目录，
     //    再在它下面要一个**没建过**的子目录。
@@ -202,6 +270,42 @@ fn acquires_even_when_the_parent_directory_is_missing() {
     let lock = ExclusiveLock::acquire(&path).expect("父目录不存在时也该能建出来");
     assert!(path.exists(), "锁文件没建出来");
     drop(lock);
+}
+
+/// 闸门**自己**的判据：有人持着时，第二个必须进不来。
+///
+/// 这是本修法唯一一条**不靠时序巧合**的判据。
+/// 上面那个 `IN_GATE == 1` 断言要「两条用例恰好同时到达」才触发，
+/// 而 0.04s 跑完的三条用例撞上的概率太低 —— 那种断言红了能说明问题，绿了不说明任何事。
+///
+/// 这条相反：主动造「一持一等」的现场，等够 50ms 再看第二个能不能进。
+/// 闸门一旦失效（比如有人把 `flock_gate` 改成直接返回），它**稳定**红。
+///
+/// ⚠️ 失败路径先 `drop(holder)` 再断言：否则第二个线程永远堵在锁上，
+///    `join` 把整个测试挂死 —— 那是比红更难查的现场。
+#[test]
+fn gate_actually_blocks_the_second_holder() {
+    let holder = flock_gate();
+
+    let got_in = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&got_in);
+    let waiter = std::thread::spawn(move || {
+        let _g = flock_gate();
+        // 能执行到这里 ⇒ 闸门没拦住
+        seen.store(1, Ordering::SeqCst);
+    });
+
+    std::thread::sleep(Duration::from_millis(50));
+    let leaked = got_in.load(Ordering::SeqCst);
+
+    drop(holder);
+    waiter.join().expect("等闸门的线程炸了");
+
+    assert_eq!(
+        leaked, 0,
+        "有人持着闸门，第二个却进了 ⇒ 这个闸门什么也没挡。\
+         本文件三条 flock 用例的串行化全靠它，它失效等于 #1322 没修。"
+    );
 }
 
 /// 等 ready 文件出现并读出它。
