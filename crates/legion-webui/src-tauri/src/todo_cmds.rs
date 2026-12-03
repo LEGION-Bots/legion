@@ -53,9 +53,23 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 /// ## `by = User` 的理由
 ///
 /// 这个文件是 **Tauri command**，调用方**只有人类界面**（webview）。
-/// agent 走的是另一条路（tool 执行体），那边会标记 `By::Agent`。
 /// ⇒ 身份不从参数来，从**入口**来（同一套纪律：`update_todo_item` 里
 /// 把笔记 author 写死成 `"user"` 也是这个原因）。
+///
+/// ## ⭐ agent 那条路现在有了（2026-12-03 补）
+///
+/// 这里原本写着「agent 走的是另一条路（tool 执行体），那边会标记 `By::Agent`」——
+/// **那句话挂了半天一直是假的**：`todo_changed` 全仓只有本函数一个调用点，
+/// 而且写死 `User`；9 个写工具一条事件都不发（`legion-ides` 连 tauri 都不依赖，
+/// 结构上拿不到 `AppHandle`）。
+///
+/// 后果不是报错，是「agent 说它加了一条，用户开着面板就是看不见」，
+/// 而且面板**不会自己刷**（`TodoPanel` 只在 `onMount` 里刷一次）。
+///
+/// 现在那条路存在了，但**不在本文件**：
+/// `todo_notifier.rs` → `change_events::todo_changed(app, ChangedBy::Agent)`，
+/// 由 9 条工具成功写库后通过 `TodoNotifier` 这个 port 触发。
+/// ⇒ **两个 `by` 值各有各的入口，同一套判据：身份从入口来，不从参数来。**
 fn notify_after<T>(app: &tauri::AppHandle, r: Result<T, String>) -> Result<T, String> {
     if r.is_ok() {
         change_events::todo_changed(app, change_events::ChangedBy::User);

@@ -162,6 +162,25 @@ pub struct ToolDeps {
     /// `Arc` 必须在**装配时**绑进执行体，而且必须跟两个 hook 持的是**同一个**。
     /// 装配点只有一个（`assembly.rs`），漏传就是「工具读的槽没人写」。
     pub turn_origin: Option<Arc<crate::turn_origin::TurnOriginRuntime>>,
+    /// ⭐ **「todo 的数据变了」怎么告诉界面**（2026-12-03 阶段三补）——
+    /// `None` = 这个环境没界面（测试 / 探针 / 命令行）。
+    ///
+    /// ## 为什么必须有这一格
+    ///
+    /// 9 条 todo 写工具在 `legion-ides` 里跑，`AppHandle` 是 tauri 的类型，
+    /// 这里结构上拿不到。而 **agent 改了数据、用户正开着面板时不会自己刷** ——
+    /// 同一个缺口 `legion_show` 也走过一次（见 `docs` 那一格）。
+    ///
+    /// ## `None` 的语义
+    ///
+    /// | 情况 | 结果 |
+    /// |---|---|
+    /// | 生产（`with_todo_notifier` 接上） | agent 一写 → 前端收到 `domain:changed(todo, agent)` → 面板自己刷 |
+    /// | 测试 / `ToolDeps::new(scope)` | 照旧写库，**不发事件**（无头环境本来就没人看） |
+    ///
+    /// ⚠️ `None` **不是错**（无头环境合法）；但生产漏接就是「agent 说加了、用户看不见」。
+    /// 那条由 `tests/todo_notify_wire.rs` 的接线断言守着（它跑真装配链）。
+    pub todo_notify: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
 }
 
 impl ToolDeps {
@@ -175,7 +194,19 @@ impl ToolDeps {
             memory: None,
             docs: None,
             turn_origin: None,
+            todo_notify: None,
         }
+    }
+
+    /// ⭐ 接上「todo 改完通知界面」那个口（2026-12-03 阶段三）。
+    ///
+    /// ⚠️ 跟 `with_docs` 完全同构 —— 那里漏一行，`legion_show` 就只会
+    /// 返回「这个环境没有界面」；这里漏一行，**工具全部正常工作、一条事件不发**，
+    /// 而用户那边看到的是「agent 说它加了，面板上就是没有」——
+    /// 后者更难查（工具没报错、库也真写进去了）。
+    pub fn with_todo_notify(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
+        self.todo_notify = Some(notifier);
+        self
     }
 
     /// ⭐ 接上「用户界面」那个展示口（2026-11-23）—— 装 `legion_show` 的 HTML 那条路。
@@ -294,6 +325,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         memory,
         docs,
         turn_origin,
+        todo_notify,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -554,6 +586,10 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     //    从 `scope` 读一次，接下来 9 个执行体拿到的都是同一份，不可变。
     if let Some(ctx) = crate::todo_tool::TodoCtx::from_scope(&scope) {
         use crate::todo_tool::*;
+        // ⭐ 通知口在这里接上 —— 9 条共用同一份。
+        //    ⚠️ 漏了这一行，工具全部正常但**一条事件不发**：
+        //    用户开着待办面板时看不到 agent 的改动，而工具不报错、库也真写了。
+        let ctx = ctx.with_notifier(todo_notify);
         set.add(Arc::new(LegionTodoListTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoMyTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoStatusTool::new(ctx.clone())));

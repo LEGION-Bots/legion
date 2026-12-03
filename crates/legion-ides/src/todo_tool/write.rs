@@ -126,6 +126,10 @@ impl Tool for LegionTodoAddTool {
         )
         .map_err(|e| anyhow::anyhow!("写库失败：{e}"))?;
 
+        // ⭐ 数据已经落库 —— **通知界面一声**（用户可能正开着待办面板，
+        //    而 `TodoPanel` 只在 `onMount` 里刷一次，不会自己变）。
+        self.ctx.notify_changed();
+
         Ok(json!({
             "item": item,
             "status": write_status(db, &self.ctx.actor),
@@ -240,11 +244,15 @@ impl Tool for LegionTodoUpdateTool {
             .map_err(|e| anyhow::anyhow!("写库失败：{e}"))?;
 
         let body = match out {
-            UpdateOutcome::Updated(after) => json!({
-                "item": after,
-                "status": write_status(db, &self.ctx.actor),
-                "changed": changed_of(before.as_ref(), &after),
-            }),
+            UpdateOutcome::Updated(after) => {
+                // ⭐ 真的改了（`Updated` 只在库写成功后才出现）⇒ 通知界面。
+                self.ctx.notify_changed();
+                json!({
+                    "item": after,
+                    "status": write_status(db, &self.ctx.actor),
+                    "changed": changed_of(before.as_ref(), &after),
+                })
+            }
             UpdateOutcome::NotFound => fail(
                 "todo_not_found",
                 format!("没有 `{id}` 这条待办。"),
@@ -341,6 +349,8 @@ impl Tool for LegionTodoNoteTool {
         let body = match out {
             UpdateOutcome::Updated(after) => {
                 let now_len = after.notes.len();
+                // ⭐ 笔记真写进去了 ⇒ 通知界面（用户看着那条条目时也会跟着变）
+                self.ctx.notify_changed();
                 json!({
                     "item": after,
                     "status": {
@@ -454,6 +464,10 @@ impl Tool for LegionTodoClaimTool {
             .to_string());
         };
 
+        // ⭐ 认领写成功了 ⇒ 通知界面（用户会看到这条的归属/状态变了）。
+        //    ⚠️ 上面那个幂等分支（已经是你在做）**不叫** —— 那一次真的什么都没改。
+        self.ctx.notify_changed();
+
         Ok(json!({
             "item": after,
             "status": write_status(db, actor),
@@ -509,6 +523,8 @@ impl Tool for LegionTodoDeleteTool {
 
         let body = match out {
             legion_core::domain::todo::DeleteOutcome::Deleted => {
+                // ⭐ 状态真的改成 `cancelled` 了 ⇒ 通知界面（那条会从列表里消失）。
+                self.ctx.notify_changed();
                 let from = before
                     .as_ref()
                     .map(|x| x.status.as_str())
@@ -564,6 +580,7 @@ impl Tool for LegionTodoDeleteTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todo_tool::TodoNotifier;
     use legion_core::db::Db;
     use legion_core::domain::todo::{TodoStatus, ASSIGNEE_USER};
     use std::sync::Arc;
@@ -1027,5 +1044,175 @@ mod tests {
             out["hint"].as_str().unwrap().contains("legion_todo_list"),
             "要告诉它去哪拿 id"
         );
+    }
+
+    // ────────────────── 通知界面（2026-12-03 阶段三） ──────────────────
+
+    /// 记录「被通知了几次」的通知口。
+    ///
+    /// ⚠️ 数**次数**而不是记 bool：`claim` 有两条成功路径（幂等 / 真改），
+    /// 用 bool 分不出「多调了一次」和「调对了」。
+    #[derive(Default)]
+    struct CountingNotifier {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingNotifier {
+        fn count(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl TodoNotifier for CountingNotifier {
+        fn changed(&self) {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn ctx_with_notifier(db: Arc<Db>) -> (TodoCtx, Arc<CountingNotifier>) {
+        let n = Arc::new(CountingNotifier::default());
+        (
+            TodoCtx::with_identity(db, "agent:adai")
+                .with_test_notifier(n.clone() as Arc<dyn TodoNotifier>),
+            n,
+        )
+    }
+
+    /// ⭐⭐ 每条写工具**只在真写成功之后**通知，而且**只通知一次**。
+    ///
+    /// # 这条守的缺口
+    ///
+    /// `TodoPanel` 只在 `onMount` 里刷一次，没有 `visibilitychange` / `focus`
+    /// 钩子 ⇒ 面板挂上之后就静止了。没有这条事件，用户在面板上**永远看不到**
+    /// agent 加的那条 —— 没报错、没加载态，就是少一行。
+    #[tokio::test]
+    async fn every_write_tool_notifies_exactly_once_on_success() {
+        let db = fresh();
+        let (ctx, n) = ctx_with_notifier(db.clone());
+
+        // ① add
+        let out = call(
+            &LegionTodoAddTool::new(ctx.clone()),
+            json!({ "content": "写文档" }),
+        )
+        .await;
+        let id = out["item"]["id"].as_str().unwrap().to_string();
+        assert_eq!(n.count(), 1, "add 写成功之后该通知一次：{out}");
+
+        // ② update
+        call(
+            &LegionTodoUpdateTool::new(ctx.clone()),
+            json!({ "id": id, "content": "写文档（改）" }),
+        )
+        .await;
+        assert_eq!(n.count(), 2, "update 之后该通知一次");
+
+        // ③ note
+        call(
+            &LegionTodoNoteTool::new(ctx.clone()),
+            json!({ "id": id, "body": "查到一半，卡在版本号" }),
+        )
+        .await;
+        assert_eq!(n.count(), 3, "note 之后该通知一次");
+
+        // ④ claim
+        call(&LegionTodoClaimTool::new(ctx.clone()), json!({ "id": id })).await;
+        assert_eq!(n.count(), 4, "claim 之后该通知一次");
+
+        // ⑤ delete
+        call(&LegionTodoDeleteTool::new(ctx.clone()), json!({ "id": id })).await;
+        assert_eq!(n.count(), 5, "delete 之后该通知一次");
+    }
+
+    /// ⭐ 失败 / 被拒 / 幂等 —— **一次都不该通知**。
+    ///
+    /// 通知了就等于让界面白刷一遍；更糟的是「用户以为改动发生了」。
+    #[tokio::test]
+    async fn failed_refused_and_noop_writes_never_notify() {
+        let db = fresh();
+        let (ctx, n) = ctx_with_notifier(db.clone());
+        let others = make(&db, "别人建的", "agent:t1");
+
+        // ① 删别人的 ⇒ 被软闸拒（NotOwner）
+        let out = call(
+            &LegionTodoDeleteTool::new(ctx.clone()),
+            json!({ "id": others }),
+        )
+        .await;
+        assert_eq!(out["error"], "todo_not_owner", "前提：这条该被拒");
+        assert_eq!(n.count(), 0, "被软闸拒掉的不该通知界面");
+
+        // ② update 想收起 ⇒ 被**领域闸**拒（schema 枚举里已经没这个词了，
+        //    但那只是菜单 —— 真拦住它的是 `may_update_as`）
+        let out = call(
+            &LegionTodoUpdateTool::new(ctx.clone()),
+            json!({ "id": others, "status": "cancelled" }),
+        )
+        .await;
+        assert_eq!(
+            out["error"], "todo_refused_use_delete",
+            "前提：这条该被领域闸拒：{out}"
+        );
+        assert_eq!(n.count(), 0, "被拒的 update 不该通知界面");
+
+        // ③ note 空正文 ⇒ 拒（否则是一次静默的不生效）
+        let out = call(
+            &LegionTodoNoteTool::new(ctx.clone()),
+            json!({ "id": others, "body": "   " }),
+        )
+        .await;
+        assert_eq!(out["error"], "todo_empty_note", "前提：这条该被拒");
+        assert_eq!(n.count(), 0, "没写进去就不该通知界面");
+
+        // ④ update 一个不存在的 id ⇒ NotFound
+        let out = call(
+            &LegionTodoUpdateTool::new(ctx.clone()),
+            json!({ "id": "t_nope", "content": "x" }),
+        )
+        .await;
+        assert_eq!(out["error"], "todo_not_found", "前提：这条该是找不到");
+        assert_eq!(n.count(), 0, "什么都没改就不该通知界面");
+    }
+
+    /// ⚠️ `claim` 的**幂等那条路**（已经是你在做）不能叫 —— 它真的什么都没改。
+    ///
+    /// 单独一条，是因为上面那批验的是「失败不叫」；
+    /// 而这条是**成功返回但没改数据**，最容易被顺手写成「只要没报错就叫」。
+    #[tokio::test]
+    async fn idempotent_claim_does_not_notify() {
+        let db = fresh();
+        let (ctx, n) = ctx_with_notifier(db.clone());
+        let id = make(&db, "我的活", "agent:adai");
+
+        let first = call(&LegionTodoClaimTool::new(ctx.clone()), json!({ "id": id })).await;
+        assert!(
+            !first["changed"].as_array().unwrap().is_empty(),
+            "第一次认领该改出东西：{first}"
+        );
+        let after_first = n.count();
+        assert_eq!(after_first, 1, "第一次认领该通知一次");
+
+        let again = call(&LegionTodoClaimTool::new(ctx.clone()), json!({ "id": id })).await;
+        assert_eq!(again["changed"], json!([]), "第二次该是幂等");
+        assert_eq!(n.count(), after_first, "幂等那次什么都没改，不该通知");
+    }
+
+    /// 读工具**一次都不通知** —— 它们不改任何东西。
+    #[tokio::test]
+    async fn read_tools_never_notify() {
+        use crate::todo_tool::{
+            LegionTodoGroupsTool, LegionTodoListTool, LegionTodoMyTool, LegionTodoStatusTool,
+        };
+
+        let db = fresh();
+        let (ctx, n) = ctx_with_notifier(db.clone());
+        make(&db, "一条", "agent:adai");
+
+        call(&LegionTodoListTool::new(ctx.clone()), json!({})).await;
+        call(&LegionTodoMyTool::new(ctx.clone()), json!({})).await;
+        call(&LegionTodoStatusTool::new(ctx.clone()), json!({})).await;
+        call(&LegionTodoGroupsTool::new(ctx.clone()), json!({})).await;
+
+        assert_eq!(n.count(), 0, "读操作不该通知界面");
     }
 }

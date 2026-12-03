@@ -457,6 +457,11 @@ pub struct AgentService {
     /// 要么把 `"Arc"` 加进白名单（那等于这条防线以后再也拦不住任何 `Arc<..>`），
     /// 要么**不给它新开一个 State** —— 后者对一个纯转手的东西是正确选择。
     doc_presenter: Arc<crate::doc_presenter::TauriDocPresenter>,
+    /// ⭐ **todo 改完通知界面**（2026-12-03 阶段三）。
+    ///
+    /// 住在这里而不是单独 `.manage()`：同 `doc_presenter` 的理由
+    /// （`tauri_state_types.rs` 那条防线按类型名校验，`Arc<T>` 在它眼里只剩 `Arc`）。
+    todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
     /// 已经 `create` 过的 agent id。
     ///
     /// ⚠️ 用 `Mutex` 而不是 `RwLock`：这里的操作是「查一下、没有就建」，
@@ -571,6 +576,12 @@ impl AgentService {
         // ⚠️ 由 `main.rs` 造、`setup` 里填窗口句柄（见 `doc_presenter` 的文件头：
         //    为什么是懒绑定）。这里只是**转手给 host**。
         docs: Arc<crate::doc_presenter::TauriDocPresenter>,
+        // ⭐ **todo 改完通知界面**（2026-12-03 阶段三）—— 9 条写工具靠它让面板自己刷。
+        //
+        // ⚠️ 跟 `docs` **完全同构**：由 `main.rs` 造、`setup` 里填窗口句柄、
+        //    这里只是转手给 host。漏传的症状是「agent 说它加了一条，
+        //    用户开着待办面板就是看不见」——而工具不报错、库也真写进去了。
+        todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
         // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
         // **唯一真相源**，由 `main.rs` 构造一次。
         //
@@ -709,6 +720,14 @@ impl AgentService {
             //    （`setup` 要拿它填窗口句柄）。
             .with_document_presenter(
                 Arc::clone(&docs) as Arc<dyn legion_core::document::DocPresenter>
+            )
+            // ⭐ **todo 改完通知界面**（2026-12-03 阶段三）。
+            //
+            // ⚠️ 漏掉这一行 ⇒ 9 条写工具**全部正常工作、一条事件不发**：
+            //    agent 觉得成了、库也真写了，而用户开着面板看到的是旧数据，
+            //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
+            .with_todo_notifier(
+                Arc::clone(&todo_notifier) as Arc<dyn legion_ides::todo_tool::TodoNotifier>
             );
 
         // ⭐⭐ **生态架**（#4）`~/.agents/skills` —— **不在这里拼**。
@@ -826,6 +845,7 @@ impl AgentService {
         Ok(Self {
             host,
             doc_presenter: docs,
+            todo_notifier,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
             mail_ingress: Mutex::new(mail_ingress),
@@ -1174,6 +1194,14 @@ impl AgentService {
     /// 幂等（重复填只留第一次），见 [`crate::doc_presenter::TauriDocPresenter::attach`]。
     pub fn attach_doc_presenter(&self, app: tauri::AppHandle) {
         self.doc_presenter.attach(app);
+    }
+
+    /// ⭐ **把窗口句柄交给 todo 通知口**（2026-12-03 阶段三）。
+    ///
+    /// 时序、幂等、为什么不在 `new()` 里做 —— 跟 [`Self::attach_doc_presenter`]
+    /// **一模一样**（同一个 `setup` 里连着两行）。
+    pub fn attach_todo_notifier(&self, app: tauri::AppHandle) {
+        self.todo_notifier.attach(app);
     }
 
     /// 当前**正在跑**的 agent。

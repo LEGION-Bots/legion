@@ -2256,6 +2256,93 @@ agent 会一直试一个永远不行的值，只改菜单的话它换个工具�
 ⚠️ 只有**孤儿条目**（`list_id IS NULL`）打得出这个 bug —— 连着列表的走 B 支，
 短路不了。所以钉它的那条测试样本里必须有孤儿条目（`stats_for_filters_by_assignee_even_for_orphan_items`）。
 
+#### 十七-7 · 阶段三之后发现的真缺口：agent 改了，用户看不见（2026-12-03）
+
+##### 缺口是什么（不是「还没做」，是「说了没做」）
+
+`todo_cmds.rs` 里那句注释写着：
+
+> `by = User` 的理由：这个文件是 Tauri command，调用方只有人类界面。
+> **agent 走的是另一条路（tool 执行体），那边会标记 `By::Agent`**。
+
+**那句话不成立。** 实测三处：
+
+| 查的 | 结果 |
+|---|---|
+| `todo_changed` 全仓调用点 | **1 个**：`todo_cmds.rs` 的 `notify_after`，写死 `By::User` |
+| `legion-ides` 依赖 tauri | **没有**（`Cargo.toml` 查无此项）⇒ 结构上拿不到 `AppHandle` |
+| 9 条写工具成功后发不发事件 | **不发** |
+
+后果就是 `change_events.rs` 自己写的那句：「agent 通过 tool 加了一条待办，
+用户正开着 todo 面板 ⇒ **他看不见**」。
+
+##### ⚠️ 为什么它不会自己好（这一条最要紧）
+
+`TodoPanel` 只在 `onMount` 里刷一次，**没有** `visibilitychange`、**没有** `focus` 钩子，
+`refresh()` 也没节流 ⇒ **面板一旦挂上就静止了**。
+
+于是刷新时机被切成三份，只有两种通：
+
+| 谁动的手 | 面板会刷吗 | 靠什么 |
+|---|---|---|
+| 用户在界面上点 | ✅ 立刻 | `notify_after` → `domain:changed(todo, User)` → `refresh()` |
+| agent 写的，**用户切走再切回** | ✅ 会 | `{#if platformModule}` 是条件渲染 ⇒ 组件重建 ⇒ `onMount` 又跑一次 |
+| agent 写的，**用户一直待在面板上** | ❌ **永远不刷** | 没有事件、也没有重建 |
+
+第三行是最坏的一种：界面**完全正常、就是少一条**，没报错、没加载态、没有任何迹象。
+
+> `App.svelte` 里那段注释其实已经预言了：「todo 之所以没暴露出来，是因为
+> `TodoPanel` 自己在 `onMount` 里刷了一次，而且**用户很少「开着面板、同时 agent 在改」**」。
+> todo 正式上线之后，那句「很少」正好变成最常见的用法。
+
+##### 补法：借 `legion_show` 那条现成的链，不发明新机制
+
+`DocPresenter` 把「真让用户看见」收窄成一个 trait，由壳实现（它手上有 `AppHandle`）。
+todo 照抄同一个形状：
+
+```
+TauriTodoNotifier（壳，持 AppHandle）
+  → impl TodoNotifier（trait 在 legion-ides）
+  → ToolDeps.todo_notify
+  → TodoCtx.notifier（9 条共用一份）
+  → 5 条写工具成功后 ctx.notify_changed()
+  → change_events::todo_changed(app, ChangedBy::Agent)
+  → 前端 DOMAIN_HANDLERS.todo → todoStore.refresh()（这条链 2026-11-17 就修好了）
+```
+
+| 决定 | 理由 |
+|---|---|
+| 通知口是 `Option`，`None` 合法 | 无头环境（测试 / 命令行 / 探针）**本来就没有界面**。`None` 不是配错 |
+| **不返回 `Result`** | 通知是**副作用**：数据已在库里，agent 拿到「通知失败」也做不了什么，只会学会一个**错的**结论（「我的操作失败了」）。对比 `DocPresenter` —— 那里「告诉界面」**就是目的本身** |
+| 只在**真写成功**之后叫 | 失败 / 被拒 / 幂等（`claim` 已经是你在做，`changed: []`）都不叫 —— 叫了就是让用户以为改动发生了 |
+| 一次写只叫一次 | 前端是全量刷新；叫两次说明有两条路径都在发，那是将来漂移的起点 |
+
+##### 接线断言：单测全绿也没用
+
+`write.rs` 里那批单测只能证明「工具自己会通知」。生产装配是
+`AgentHost.with_todo_notifier` → `AssembleOpts` → `ToolDeps` → `legion_toolset`
+→ `TodoCtx.with_notifier` —— **中间漏任何一行，那批单测照样全绿**。
+
+⇒ `tests/todo_notify_wire.rs` 让**真 agent 循环**去调 `legion_todo_add`，
+另有一条反面对照（不接通知口时**照旧写库成功**，只是没人被通知 —— 无头环境不该发界面事件）。
+
+负向验证四个注入，实测两个方向都真红：
+
+| 注入 | 红的 |
+|---|---|
+| 接线断在 `legion_toolset` | **只有** e2e 那条红；lib 424 条全绿 —— 这正是「单测全绿 ≠ 接线对」 |
+| 接线断在 `assembly` | 同上 |
+| 闸太松（`delete` 一进门就通知） | 2 条（`failed_refused_and_noop_writes_never_notify` + `every_write_tool_notifies_exactly_once_on_success`） |
+| 闸太紧（`note` 漏发） | 1 条（`every_write_tool_notifies_exactly_once_on_success`） |
+
+##### 边界（写清楚，不假称全称）
+
+- ✅ 已通：agent 写 → 前端收事件 → 面板数据换新，且 `selection` / `openedId` 这些**界面状态不动**
+  （抽屉开着时是就地更新，不是关掉重开）。
+- ❌ **未验**：真 Tauri 窗口里的人肉一眼（本地只验到「事件发出来了 + 前端 handler 已登记」）。
+- ❌ 不在这一单：**通知里带 `itemId` 做增量更新**（故意全量刷新，见 `change-wire.ts` 的判据）。
+- ❌ 不在这一单：阶段四（传呼中心派活）—— 这里只解决「A 改了、A 的用户看得见」。
+
 
 ---
 

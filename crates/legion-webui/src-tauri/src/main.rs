@@ -2254,6 +2254,8 @@ mod logging_bridge;
 /// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
 /// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
 mod model_cmds;
+/// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
+mod todo_notifier;
 
 /// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
 ///
@@ -3284,6 +3286,12 @@ fn main() {
     //    详见 `doc_presenter` 的文件头。
     let doc_presenter = Arc::new(doc_presenter::TauriDocPresenter::new());
 
+    // ⭐ **todo 通知口**（2026-12-03 阶段三）—— 9 条写工具改完数据靠它让面板自己刷。
+    //
+    // ⚠️ 跟上面 `doc_presenter` **同一个时序理由**：这里还拿不到 `AppHandle`，
+    //    由下面 `setup` 填（第一个 agent 是 `agent_prewarm` 命令建的，那时窗口已起）。
+    let todo_notifier = Arc::new(todo_notifier::TauriTodoNotifier::new());
+
     // ⭐⭐ **skill 架子的唯一构造点**（2026-11-26 重构）
     //
     // ## ⚠️ 为什么只能在这里构造
@@ -3339,6 +3347,8 @@ fn main() {
         roots.data().to_path_buf(),
         // ⭐ 文档展示口（HTML → 右栏）。Service 留一份，`setup` 靠它填窗口句柄。
         Arc::clone(&doc_presenter),
+        // ⭐ todo 通知口（改完让面板自己刷）。同样留一份给 `setup` 填句柄。
+        Arc::clone(&todo_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
     ) {
@@ -3438,6 +3448,8 @@ fn main() {
                 match &*app.state::<agent_cmds::AgentState>() {
                     agent_cmds::AgentState::Ready(svc) => {
                         svc.attach_doc_presenter(app.handle().clone());
+                        // ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 同一时序、同一句。
+                        svc.attach_todo_notifier(app.handle().clone());
                     }
                     agent_cmds::AgentState::Broken(why) => {
                         // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，
