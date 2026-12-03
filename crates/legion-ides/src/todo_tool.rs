@@ -136,9 +136,9 @@ impl Tool for LegionTodoDeleteTool {
                         "`{id}` 是{who}建的，**你不能删**。\n\
                          \n\
                          · 事实：agent 之间共用一个数据层，只有「自己建的」才删得掉。\n\
-                         · 该做的：把这条的现状告诉用户，让他决定 —— **不要**改写它来「绕过去」。\n\
-                         · 真要它消失：`legion_todo_update` 设 `status: \"cancelled\"` 是改状态，\n\
-                           不是删，数据还在、能查回来 —— 但这仍然是别人的活，先说一声再做。"
+                         · 该做的：把这条的现状说一声，让他决定 —— **不要**改写它来「绕过去」。\n\
+                         · 这条路也别试：`legion_todo_update` 不接受 `status: cancelled`\n\
+                           （一个动作一个入口，收起只有 `legion_todo_delete` 这一个）。"
                     ),
                 })
             }
@@ -267,6 +267,41 @@ mod tests {
         assert!(out.get("createdBy").is_none(), "不存在的东西不该有主人字段");
     }
 
+    /// ⭐⭐ 拒绝理由里**不许**教 agent 走 `update` 抄近路（2026-12-03 阶段二）。
+    ///
+    /// ## 这条钉的是一句我自己写错的提示
+    ///
+    /// 第一阶段这里的原话是：「真要它消失：`legion_todo_update` 设
+    /// `status: \"cancelled\"` 是改状态，不是删」。它当时是真的 ——
+    /// 但它等于**亲手告诉 agent 一条旁路**，而且阶段二把那条旁路封了之后，
+    /// 这句话就从「真但危险」变成了**假且危险**。
+    ///
+    /// 没有任何测试会拦住这种漂移（它是一句给人读的话），
+    /// 所以只好把它钉成断言：被拒的提示只能说「别绕」，不能说「从这儿绕」。
+    #[tokio::test]
+    async fn refusal_text_does_not_teach_the_bypass() {
+        let db = fresh();
+        let id = make(&db, "t1 的活", "agent:t1");
+        let tool = LegionTodoDeleteTool::with_identity(db.clone(), "agent:adai");
+
+        let out = call(&tool, serde_json::json!({ "id": id })).await;
+        let msg = out["message"].as_str().unwrap();
+
+        // ⚠️ 得区分两种写法：
+        //   “真要它消失：update 设 cancelled”   ← 教它绕（旧文案）
+        //   “这条路也别试：update 不接受 cancelled” ← 堵路（现文案）
+        // 所以不能只查 `contains("cancelled")`，要查「真要/可以/用」这类引导词。
+        for bad in ["真要它消失", "可以设", "用 `legion_todo_update` 设"] {
+            assert!(
+                !msg.contains(bad),
+                "拒绝理由里在教 agent 走旁路（命中「{bad}」）：\n{msg}"
+            );
+        }
+        assert!(
+            msg.contains("不接受"),
+            "应该明说 update 不接受这条路：\n{msg}"
+        );
+    }
     /// 空 id 当场拒，不许猜。
     #[tokio::test]
     async fn empty_id_is_rejected_loudly() {

@@ -23,8 +23,9 @@
 
 use super::db::{Db, DbError};
 use super::domain::todo::{
-    may_delete, new_id, now, DeleteOutcome, TodoGroup, TodoGroupNode, TodoItem, TodoItemInput,
-    TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats, TodoStatus, TodoTree,
+    may_delete, may_update_as, new_id, now, DeleteOutcome, TodoGroup, TodoGroupNode, TodoItem,
+    TodoItemInput, TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats,
+    TodoStatus, TodoTree, UpdateOutcome,
 };
 use rusqlite::{params, OptionalExtension, Row};
 
@@ -1250,6 +1251,41 @@ pub fn delete_item(db: &Db, id: &str, actor: &str) -> Result<DeleteOutcome, DbEr
     Ok(DeleteOutcome::Deleted)
 }
 
+/// agent 走 `update` 的**唯一入口** —— 先判闸，再交给 [`update_item`]。
+///
+/// ## ⚠️ 它不是第二份实现
+///
+/// 闸通过之后**原样调 `update_item`** —— 写库逻辑全仓只有一份。
+/// 这里只多一步「这个动作该不该从这条路进来」（[`may_update_as`]）。
+///
+/// ## 为什么 `update_item` 本体不加 `actor`
+///
+/// `update_item` 的另一个调用方是 IPC（`todo_cmds::update_todo_item`）——
+/// **那是用户界面**，人是全权的，不该被挡。而它还有二十几个测试调用点，
+/// 加参数是纯噪音。两个入口两个函数，闸只装在 agent 这条路上。
+///
+/// ## 先看存在、再判闸///
+/// 反过来的话，id 写错的时候会告诉 agent「这个动作请走 delete」——
+/// 而那条 id 根本就不存在，它照着去调只会再撞一次。
+pub fn update_item_as(
+    db: &Db,
+    id: &str,
+    patch: TodoItemPatch,
+    actor: &str,
+) -> Result<UpdateOutcome, DbError> {
+    if item(db, id)?.is_none() {
+        return Ok(UpdateOutcome::NotFound);
+    }
+    if let Some(reason) = may_update_as(actor, &patch) {
+        return Ok(UpdateOutcome::Refused { reason });
+    }
+    match update_item(db, id, patch)? {
+        Some(it) => Ok(UpdateOutcome::Updated(Box::new(it))),
+        // 理论上前面刚查过，不会到这儿；但别人可能在这两句之间把它删了
+        // （同进程内并发）。拿 `None` 当 `Updated` 会把“没改成”报成“改成了”。
+        None => Ok(UpdateOutcome::NotFound),
+    }
+}
 // ⚠️ 2026-10-19：**删掉了物理删除版**的 `delete_list` / `delete_group`
 // （原本是 `DELETE FROM todo_list`）。
 //
@@ -1262,7 +1298,7 @@ pub fn delete_item(db: &Db, id: &str, actor: &str) -> Result<DeleteOutcome, DbEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::todo::{TodoNoteInput, TodoNoteUpdate, ASSIGNEE_USER};
+    use crate::domain::todo::{TodoNoteInput, TodoNoteUpdate, UpdateRefusal, ASSIGNEE_USER};
 
     fn fresh() -> Db {
         let db = Db::open_in_memory().unwrap();
@@ -2695,5 +2731,300 @@ mod tests {
             delete_item(&db, "i_nope", ASSIGNEE_USER).unwrap(),
             DeleteOutcome::NotFound
         );
+    }
+
+    // ───────────── 两条旁路（2026-12-03 阶段二）─────────────
+
+    /// ⭐⭐ 判据的**全表** —— 纯函数，每种组合直接断。
+    ///
+    /// 仓储层那几条测的是「真去库里看一眼」；这条测的是【判据本身】。
+    /// 两个都要，少一个都不算钉住。
+    #[test]
+    fn may_update_as_covers_the_two_doors() {
+        let cancel = TodoItemPatch {
+            status: Some(TodoStatus::Cancelled),
+            ..Default::default()
+        };
+        let self_assign = TodoItemPatch {
+            assignee: Some("agent:adai".into()),
+            ..Default::default()
+        };
+        let other_assign = TodoItemPatch {
+            assignee: Some("agent:t1".into()),
+            ..Default::default()
+        };
+        let plain = TodoItemPatch {
+            content: Some("改个标题".into()),
+            ..Default::default()
+        };
+
+        // ① agent 不许从 update 「收起」
+        assert_eq!(
+            may_update_as("agent:adai", &cancel),
+            Some(UpdateRefusal::UseDelete)
+        );
+        // ② agent 不许从 update 「认领」
+        assert_eq!(
+            may_update_as("agent:adai", &self_assign),
+            Some(UpdateRefusal::UseClaim)
+        );
+        // ③ 派给别人是正常派活 —— 放行
+        assert_eq!(may_update_as("agent:adai", &other_assign), None);
+        // ④ 普通改动放行
+        assert_eq!(may_update_as("agent:adai", &plain), None);
+        // ⑤ 人是全权的：两条都不挡
+        assert_eq!(may_update_as(ASSIGNEE_USER, &cancel), None);
+        assert_eq!(may_update_as(ASSIGNEE_USER, &self_assign), None);
+    }
+
+    /// ⭐⭐ 旁路一：agent 不能再从 `update` 把别人的条目「收起」。
+    ///
+    /// 钉的是**行为**不是返回值 —— 被拒之后库里那条必须一字未动。
+    /// （返回 `Refused` 但库里的状态真变了，是最难查的那种假通过。）
+    #[test]
+    fn an_agent_cannot_cancel_through_update() {
+        let db = fresh();
+        let theirs = create_item(
+            &db,
+            TodoItemInput {
+                content: "t1 的活".into(),
+                created_by: Some("agent:t1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = update_item_as(
+            &db,
+            &theirs.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Cancelled),
+                ..Default::default()
+            },
+            "agent:adai",
+        )
+        .unwrap();
+
+        assert!(
+            matches!(
+                out,
+                UpdateOutcome::Refused {
+                    reason: UpdateRefusal::UseDelete
+                }
+            ),
+            "实际：{out:?}"
+        );
+        let still = item(&db, &theirs.id).unwrap().unwrap();
+        assert_eq!(still.status, TodoStatus::Pending, "被拒 ≠ 改成了");
+    }
+
+    /// ⭐ 旁路一的另一半：**自己建的也走 `update` 收不起来**。
+    ///
+    /// 判据是「这个动作不该从这条路进来」，不是「谁建的」——
+    /// 两个人两个入口，不是两个标准。
+    #[test]
+    fn an_agent_cannot_cancel_its_own_through_update_either() {
+        let db = fresh();
+        let mine = create_item(
+            &db,
+            TodoItemInput {
+                content: "我的活".into(),
+                created_by: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = update_item_as(
+            &db,
+            &mine.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Cancelled),
+                ..Default::default()
+            },
+            "agent:adai",
+        )
+        .unwrap();
+
+        assert!(
+            matches!(out, UpdateOutcome::Refused { .. }),
+            "实际：{out:?}"
+        );
+        assert_eq!(
+            item(&db, &mine.id).unwrap().unwrap().status,
+            TodoStatus::Pending
+        );
+    }
+
+    /// ⭐⭐ 旁路二：agent 不能借 `update` 把别人的活接管到自己名下。
+    #[test]
+    fn an_agent_cannot_self_assign_through_update() {
+        let db = fresh();
+        let theirs = create_item(
+            &db,
+            TodoItemInput {
+                content: "t1 的活".into(),
+                created_by: Some("agent:t1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = update_item_as(
+            &db,
+            &theirs.id,
+            TodoItemPatch {
+                assignee: Some("agent:adai".into()),
+                ..Default::default()
+            },
+            "agent:adai",
+        )
+        .unwrap();
+
+        assert!(
+            matches!(
+                out,
+                UpdateOutcome::Refused {
+                    reason: UpdateRefusal::UseClaim
+                }
+            ),
+            "实际：{out:?}"
+        );
+        let still = item(&db, &theirs.id).unwrap().unwrap();
+        assert_eq!(still.assignee, None, "被拒之后归属不该变");
+    }
+
+    /// ⚠️ 但**派活是开放的** —— 派给别人 / 退回给 user 都放行。
+    ///
+    /// 这条钉的是「闸的边界没画歪」：闸得太宽（连派活也挡）
+    /// 会让 agent 根本没法把活交出去。
+    #[test]
+    fn an_agent_can_still_dispatch_to_someone_else() {
+        let db = fresh();
+        let mine = create_item(
+            &db,
+            TodoItemInput {
+                content: "要派出去的活".into(),
+                created_by: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        for target in ["agent:t1", ASSIGNEE_USER] {
+            let out = update_item_as(
+                &db,
+                &mine.id,
+                TodoItemPatch {
+                    assignee: Some(target.into()),
+                    ..Default::default()
+                },
+                "agent:adai",
+            )
+            .unwrap();
+            match out {
+                UpdateOutcome::Updated(it) => {
+                    assert_eq!(
+                        it.assignee.as_deref(),
+                        Some(target),
+                        "派给 {target} 应该生效"
+                    )
+                }
+                other => panic!("派给 {target} 被挡了：{other:?}"),
+            }
+        }
+    }
+
+    /// 人不受这两道闸约束 —— 界面就是他的入口。
+    #[test]
+    fn the_user_can_still_cancel_through_update() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "用户的事".into(),
+                created_by: Some(ASSIGNEE_USER.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let out = update_item_as(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Cancelled),
+                ..Default::default()
+            },
+            ASSIGNEE_USER,
+        )
+        .unwrap();
+
+        match out {
+            UpdateOutcome::Updated(it) => assert_eq!(it.status, TodoStatus::Cancelled),
+            other => panic!("人收起自己的东西不该被挡：{other:?}"),
+        }
+    }
+
+    /// 「不存在」优先于「这个动作走错门」。
+    ///
+    /// 反过来的话，id 写错的时候会告诉 agent「这个动作请走 delete」——
+    /// 而那条 id 根本不存在，它照着去调只会再撞一次。
+    #[test]
+    fn not_found_beats_refusal() {
+        let db = fresh();
+        let out = update_item_as(
+            &db,
+            "i_nope",
+            TodoItemPatch {
+                status: Some(TodoStatus::Cancelled),
+                ..Default::default()
+            },
+            "agent:adai",
+        )
+        .unwrap();
+        assert!(matches!(out, UpdateOutcome::NotFound), "实际：{out:?}");
+    }
+
+    /// `UpdateOutcome` / `UpdateRefusal` 过 IPC 后的形状 —— 前端靠 discriminant 分支。
+    ///
+    /// ⚠️ 这条打的就是 2026-12-03 踩过的坑：**枚举上的 `rename_all` 只改
+    /// 变体名，不改变体里的字段名**。`reason` 是单词看不出区别，
+    /// 但 `Refused { reason }` 的**变体名**必须真的是 `refused`、
+    /// 里面那个枚举的值必须真的是 `useDelete` —— 前端 TS 写的就是这两串。
+    #[test]
+    fn update_outcome_serializes_with_kind_tag() {
+        let v = serde_json::to_value(UpdateOutcome::NotFound).unwrap();
+        assert_eq!(v["kind"], "notFound");
+
+        let v = serde_json::to_value(UpdateOutcome::Refused {
+            reason: UpdateRefusal::UseDelete,
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "refused");
+        assert_eq!(v["reason"], "useDelete");
+
+        let v = serde_json::to_value(UpdateOutcome::Refused {
+            reason: UpdateRefusal::UseClaim,
+        })
+        .unwrap();
+        assert_eq!(v["reason"], "useClaim");
+
+        // ⭐ `Updated` 变体是 internally-tagged 的 newtype —— serde 会把
+        //   `TodoItem` 的字段**铺平**到同一层，跟 `kind` 并列。
+        //   这不是“想当然不会有错”的地方：模板一变它就是运行时错。
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "随便一条".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v = serde_json::to_value(UpdateOutcome::Updated(Box::new(it.clone()))).unwrap();
+        assert_eq!(v["kind"], "updated");
+        assert_eq!(v["id"], it.id, "字段该铺平在同一层");
+        assert_eq!(v["content"], "随便一条");
     }
 }

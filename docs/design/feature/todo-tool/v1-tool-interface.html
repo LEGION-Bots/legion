@@ -429,7 +429,10 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c ds">改标题（空串 = 不改）</div>
 
           <div class="c nm">status<span class="opt">opt</span></div><div class="c ty">enum</div>
-          <div class="c ds"><code>pending</code> / <code>doing</code> / <code>done</code> / <code>cancelled</code></div>
+          <div class="c ds"><code>pending</code> / <code>doing</code> / <code>done</code><br>
+            <b>2026-12-03 改：</b><code>cancelled</code> 已从这里移除 —— 收起只有
+            <code>legion_todo_delete</code> 一个入口（同一天，<code>assignee</code> 也不再接受
+            「填自己」，认领只走 <code>legion_todo_claim</code>）。判据见 <code>docs/design.md</code> D17 十七-4。</div>
 
           <div class="c nm">assignee<span class="opt">opt</span></div><div class="c ty">string</div>
           <div class="c ds">改归属。<b>空串 = 清空（未指派）</b></div>
