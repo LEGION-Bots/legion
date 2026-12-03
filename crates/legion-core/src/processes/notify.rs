@@ -185,15 +185,122 @@ fn ensure_sweeper() {
     }
     let spawned = std::thread::Builder::new()
         .name("legion-proc-notify".to_string())
-        .spawn(|| loop {
-            std::thread::sleep(SWEEP_INTERVAL);
-            tick();
-        });
+        .spawn(sweeper_loop);
 
     if let Err(e) = spawned {
         // ⚠️ 起不来不是致命错：表照常工作，只是没人被通知。
         //    但**必须重置标志**，否则以后再也不试（那才是真的静默残废）。
         eprintln!("⚠️ 后台任务通知线程起不来：{e}（任务仍可查，但不会主动通知）");
         SWEEPER_STARTED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// ⚠️ 连续 panic 时，日志的节流窗口（每这么多拍才再喊一句）。
+///
+/// 一拍 panic 一条日志的话，一个确定性 bug 会以每秒 1 条把日志刷到 50MB 上限，
+/// 把**出事前后的有用上下文冲掉** —— 那比不记还差。
+const PANIC_LOG_EVERY: u64 = 60;
+
+/// ⭐ **轮询线程的线程体**：一拍一拍地推进，**任何一拍炸了都不许把线程带走**。
+///
+/// ## 为什么必须包 `catch_unwind`（issue #1268）
+///
+/// #1245 把 `panic` 从 `abort` 改成 `unwind` 之后，这条线程**第一次**可能「起来了又死」：
+/// 改之前线程里一 panic 整个进程就 abort，根本走不到「线程死了、进程还活着」这个状态。
+///
+/// 而它真会发生：`tick()` 里 `fire()` 会调 [`ProcessNotifier::finished`] 的实现方
+/// （宿主回调 `host.submit()`）—— **第三方代码在后台线程上跑，panic 是它的正常失败模式**。
+///
+/// 后果是这一整套最难发现的那种：线程死、进程活、`SWEEPER_STARTED` 仍是 `true`
+/// ⇒ `ensure_sweeper()` 再也不会重起 —— 之后**所有**后台任务的完成通知永久不发，
+/// 界面上一点痕迹都没有。
+///
+/// ## ✅ 保证什么
+///
+/// 线程**不倒**：这一拍炸了，下一秒照常推进，后续通知照常投递。
+///
+/// ## ❌ 不保证什么（写清，免得被当成全称保证）
+///
+/// - **正在投递的那一条会丢**。`sweep_finished()` 已经把它推成终态并标记「已报过」
+///   （幂等，见 [`super::registry::sweep_finished`]），panic 之后不会再报它。
+///   接住的只是「线程不死」，不是「事务」——这里没有事务可回滚。
+/// - **不重置 `SWEEPER_STARTED`**：线程根本不需要重起，重置反而会让下一次
+///   `set_notifier()` 再多起一条线程，两条抢同一张表。
+/// - **不静音 panic hook**：每一拍真 panic 的 stderr 那行还是会出现（`set_hook` 是
+///   全局副作用，会影响宿主自己的崩溃记录，不能在这里动）。日志这一面另外节流。
+///
+/// ## ⚠️ 依赖 `panic = "unwind"`
+///
+/// `panic = "abort"` 时本函数是**死代码**（进程当场死，轮不到接）。那条决策
+/// 是 #1245 定的，并且有闸门守着（`crates/panic-profile-probe`）。
+fn sweeper_loop() {
+    let mut consecutive_panics: u64 = 0;
+
+    loop {
+        std::thread::sleep(SWEEP_INTERVAL);
+
+        match std::panic::catch_unwind(tick) {
+            Ok(()) => {
+                if consecutive_panics > 0 {
+                    tracing::warn!(
+                        target: "legion::processes.notify",
+                        consecutive_panics,
+                        "后台任务通知线程已恢复：连续 {} 拍 panic 之后又正常推进了（\
+                         期间结束的任务，通知可能漏了，但线程一直活着）",
+                        consecutive_panics
+                    );
+                    consecutive_panics = 0;
+                }
+            }
+            Err(payload) => {
+                consecutive_panics += 1;
+
+                // ⚠️ 节流：第 1 次必喊，之后每 PANIC_LOG_EVERY 拍一次并在计数里
+                //    写明「已经连挂了多久」—— 不是只看第一条就以为是一次性的。
+                if consecutive_panics == 1 || consecutive_panics % PANIC_LOG_EVERY == 0 {
+                    tracing::warn!(
+                        target: "legion::processes.notify",
+                        consecutive = consecutive_panics,
+                        panic = %panic_message(payload.as_ref()),
+                        "后台任务通知线程里一拍 panic 了，**已接住、线程继续跑**：\
+                         这一拍正在投递的通知会丢（该任务状态已是终态，不会重报），\
+                         但下一拍起照常。连续第 {} 拍。",
+                        consecutive_panics
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 从 `catch_unwind` 的 payload 里取一句人话。
+///
+/// ## ⚠️ 参数必须是 `&(dyn Any + Send)`，调用点写 `payload.as_ref()`
+///
+/// 写成 `&payload`（`payload: Box<dyn Any + Send>`）会得到**错的具体类型**：
+/// `&Box<dyn Any + Send>` 能 unsize 成 `&dyn Any`，而那个 `dyn Any` 的
+/// 具体类型是 **`Box<dyn Any + Send>` 自己**，不是它装的 `&str` / `String`
+/// ⇒ 两个 downcast 都失败，**永远是「读不出来」**，不报错。
+///
+/// 实测（`rustc 1.99.0 --edition 2021`，三种 panic 形状全部读不出）：
+///
+/// ```text
+/// panic!("字面量")          => 读不出来
+/// panic!("格式化 {}", 42)   => 读不出来
+/// panic!("{s}")（String）    => 读不出来
+/// ```
+///
+/// 改了 `as_ref()` 之后三种都读得出。这也是为什么回归用例断言了
+/// `panic` 字段**真的含那段话** —— 只断言「有这条 warn」会放过它。
+///
+/// ⚠️ 拿不到时**不能返回空串** —— 「panic=」后面什么都没有，读日志的人会以为
+/// 是日志模块自己坏了。宁可写一句明确的「读不出来」。
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "（panic 信息不是字符串，读不出来）".to_string()
     }
 }
