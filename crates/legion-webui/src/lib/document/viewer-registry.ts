@@ -129,6 +129,24 @@ export type ViewerEntry = {
   ready: () => boolean;
 };
 
+/**
+ * ⭐ **md 相对路径的参照系**（2026-12-03）。
+ *
+ * 传的是**原件**路径：`show_embedded` 对 md 不开副本（`editing: None`），
+ * 所以 `path` 就是用户那个文件本身，它的目录也是图片真正所在的那个目录。
+ *
+ * ⚠️ 两个宿主都走这一格：右栏 `DocApp` 传 `doc.path`，外部窗口
+ *    `ViewerApp` 传 URL 里的 `file`（`http-adapter` 那边 `encodeURIComponent`
+ *    过的，`URLSearchParams.get` 会自己解回来）—— 两边拿到的都是**已解码的绝对路径**。
+ *
+ * ⚠️ 只切尾巴，不判存在性、不 canonicalize：这里不是文件系统，
+ *    路径写成什么样是上面给的样子，`resolveDocSrc` 会按它拼。
+ */
+function dirOf(p: string): string {
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+  return i > 0 ? p.slice(0, i) : "";
+}
+
 /** 读字节（pdf / image 两档要原始字节）。形状归一走 `toArrayBuffer`，别在这里再判一次。 */
 async function readBytes(path: string): Promise<ArrayBuffer> {
   return toArrayBuffer(await ipc.call("readDocFile", { path }));
@@ -175,7 +193,14 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     component: MarkdownView,
     load: async (path) => ({ text: await readText(path) }),
     // markdown 两种宿主长得一样（都是流式文本），不吃 `docked`
-    props: () => ({ source: documentStore.text ?? "" }),
+    //
+    // ⚠️ `baseDir` 是第二项参数的第一项消费者 —— md 里的相对路径图片靠它才有解。
+    //    不给的话（旧行为）`![](img/a.png)` 会被当 http 相对路径去请求 origin ⇒ 404
+    //    ⇒ 显示成「失效」chip，而文件其实好好地在旁边。
+    props: (_docked, path) => ({
+      source: documentStore.text ?? "",
+      baseDir: dirOf(path),
+    }),
     ready: () => documentStore.text !== null,
   },
   image: {

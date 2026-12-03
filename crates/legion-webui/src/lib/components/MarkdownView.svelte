@@ -98,7 +98,14 @@
   import { copyText } from "$lib/ui/clipboard";
   import { toolbarAt } from "$lib/document/html";
 
-  let { source }: { source: string } = $props();
+  /**
+   * @param source markdown 正文
+   * @param baseDir 这份 md **所在的目录** —— 给相对路径图片当参照系。
+   *
+   * ⚠️ `""` = 没参照系 ⇒ 相对路径保持旧行为（不显示）。
+   *    右栏 / 外部 viewer 都从 `viewer-registry` 那格传进来（那里有原件路径）。
+   */
+  let { source, baseDir = "" }: { source: string; baseDir?: string } = $props();
 
   const figurePrefs = getFigurePrefs();
 
@@ -123,6 +130,7 @@
           withHighlight: true,
           askButtons: false,
           collapseInjected: false,
+          baseDir,
         }),
   );
 

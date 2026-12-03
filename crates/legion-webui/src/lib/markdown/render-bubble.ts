@@ -438,6 +438,96 @@ export function needsAssetScheme(src: string): boolean {
   return false;
 }
 
+/** 有没有 URL scheme（`http:` / `data:` / `asset:` …）—— 注意 Windows 盘符会命中它，见 `WINDOWS_DRIVE` */
+const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+/**
+ * 把 md 里的**相对路径**按「这份 md 所在目录」解析成绝对路径。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 为什么不早做（2026-12-03 才加）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * `needsAssetScheme()` 的判据表最后一行写着「相对路径 ⇒ 不转，保留原样」，
+ * 理由在它的注释里：相对路径按 **legion 进程的 cwd** 解析，转了也没用。
+ *
+ * 那句话对**聊天气泡**成立（气泡没有「所在目录」这个参照物），
+ * 对**文档阅读器**不成立 —— 文档有确定的所在目录，相对路径有唯一的正确解。
+ *
+ * 所以这里不是推翻旧判据，是**补上旧判据管不到的那一面**：
+ * 调用方给了 `baseDir` 才解析，没给（气泡 / 笔记）一个字节都不动。
+ *
+ * ## 判据表
+ *
+ * | 输入 src | `baseDir` | 输出 | 为什么 |
+ * |---|---|---|---|
+ * | `img/a.png` | `C:\\doc` | `C:\\doc\\img\\a.png` | 真·相对路径，唯一要干活的一类 |
+ * | `./img/a.png` | `/doc` | `/doc/img/a.png` | `.` 段直接丢掉 |
+ * | `../up.png` | `C:\\doc\\sub` | `C:\\doc\\up.png` | `..` 弹栈 |
+ * | `img%20x/a.png` | `C:\\doc` | `C:\\doc\\img x/a.png` | ⭐ **先解码**，见下 |
+ * | `https://…` `data:` `asset:` | 任意 | 原样 | 已经是可加载的 URL |
+ * | `C:\\x\\a.png` | 任意 | 原样 | 盘符绝对路径，不能二次拼接 |
+ * | `/abs/a.png` | 任意 | 原样 | POSIX 绝对，交给 `needsAssetScheme` 那条老路 |
+ * | `\\\\srv\\share\\a.png` | 任意 | 原样 | UNC —— **拼接会毁掉它** |
+ * | `a.png?raw=1` | 任意 | 原样 | `?`/`#` 是 URL 语义，不是文件路径，**不猜** |
+ * | 任意 | `""` / undefined | 原样 | 没有参照物 ⇒ 回到旧行为 |
+ *
+ * ## ⚠️ 为什么要 decode
+ *
+ * md 作者写空格有两种写法：`![](my photo.png)`（md 里其实要 `<…>` 包）和
+ * `![](my%20photo.png)`。后者是**文件名的 URL 编码**，浏览器加载 `file://`
+ * 时同样会解码 —— 我们拼完再交给 `assetUrl()`（它自己会 encode 一次），
+ * 不在这一步解开就变成 `a%20b.png` 这个**不存在的文件名**。
+ *
+ * 解不开（孤立 `%`）就保留原样，不抛 —— 一个坏路径不该炸掉整篇文档。
+ *
+ * ## ⚠️ `..` 越过根怎么办
+ *
+ * 忽略（不弹、也不留 `..` 段）。越根没有合法落点，猜一个比不动更糟；
+ * 而且这不是安全边界（asset 协议 scope 本来就覆盖本机任意路径）。
+ *
+ * ⚠️ **纯函数**，好在单测里逐个钉住上面每一行。
+ */
+export function resolveDocSrc(src: string, baseDir?: string | null): string {
+  if (!src || !baseDir) return src;
+
+  // ① 绝对地址（盘符 / scheme / UNC / 协议相对 / POSIX 绝对）：一个字不动
+  if (WINDOWS_DRIVE.test(src)) return src;
+  if (URL_SCHEME.test(src)) return src;
+  // UNC（`\\\\srv\\share`）和协议相对（`//host/x`）都以两个分隔符开头 ——
+  // 拼上去会变成 `C:\\doc\\\\srv\\share`，**比不动更坏**
+  if (/^[\\/]{2}/.test(src)) return src;
+  if (src.startsWith("/")) return src;
+  // ② `?` / `#` 是 URL 语义，不是文件路径
+  if (/[?#]/.test(src)) return src;
+
+  // ③ 到这里只剩真·相对路径
+  let rel = src;
+  try {
+    rel = decodeURIComponent(src);
+  } catch {
+    // 孤立 `%`：保留原样。坏路径不该炸掉整篇文档。
+  }
+
+  // 分隔符跟 `baseDir` 走 —— Rust 给的 Windows 路径是 `\`，拼接后保持同形
+  const sep = baseDir.includes("\\") ? "\\" : "/";
+  const base = baseDir.replace(/[\\/]+$/, "");
+  if (!base) return src;
+
+  const parts = base.split(/[\\/]+/);
+  // 根段不许被 `..` 弹掉：Windows 的 `C:`、POSIX 的 `""`（`/x` split 后第一格）
+  const rootLen = 1;
+  for (const seg of rel.split(/[\\/]+/)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > rootLen) parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  return parts.join(sep);
+}
+
 let configured = false;
 /**
  * 「这次渲染要不要跑 hljs」—— 给 marked 的 `code` renderer 读。
@@ -475,6 +565,21 @@ let currentWithHighlight = true;
  * | **文档阅读器**（viewer / 右栏）| `false` | 没有会话，按钮点不动 ⇒ 退成纯文字 |
  */
 let currentAskButtons = true;
+
+/**
+ * 「这一轮渲染要不要把相对路径当**文档相对路径**解析」—— 给 `image` renderer 读。
+ *
+ * `null` = 不解析（聊天气泡 / 笔记：没有「所在目录」这个参照物）；
+ * 非空 = 这是文档阅读器传来的**所在目录**。
+ *
+ * ⚠️ 跟上面两位同一套约定：**只在同步的 `parse` 期间有效**。
+ *
+ * | 渲染方 | 值 | 为什么 |
+ * |---|---|---|
+ * | 聊天气泡 / 笔记 | `null` | 旧行为，一个字节不变 |
+ * | **文档阅读器**（viewer / 右栏）| md 所在目录 | 相对路径有唯一解 |
+ */
+let currentBaseDir: string | null = null;
 
 /**
  * 这一轮要还原的**注入块**（`html` renderer 按占位下标取）。
@@ -793,7 +898,21 @@ function ensureMarked() {
         // 路径不安全（`javascript:` / `data:image/svg+xml` 之类）⇒ **退化成纯文本**，
         // 不出图也不出卡片。判据：信息（名字）要留住，危险的路径一点都不留。
         if (!href) return alt ? escapeHtml(alt) : "";
-        if (isImagePath(href)) {
+
+        /**
+         * ⭐ **文档面才解析相对路径**（2026-12-03）。
+         *
+         * `currentBaseDir` 为 `null`（气泡 / 笔记）时这行是恒等变换 ——
+         * 旧行为一个字节不变（`resolveDocSrc` 第一行就返回）。
+         *
+         * ⚠️ **只给图片用，文件卡 / 视频仍用 `href`**：
+         * 那两类的下一步是「点一下 → IPC → 系统程序打开」，
+         * 那条路的判据（`link-click` 的 `localPath`）还没量过相对路径，
+         * 没量过就不改它 —— 一个 PR 只解一件事。
+         */
+        const docHref = resolveDocSrc(href, currentBaseDir);
+
+        if (isImagePath(docHref)) {
           // 真图片：正常渲染
           //
           // ⚠️⚠️ **本地绝对路径必须过 `assetUrl()`**（2026-10-31，t1 真机实测出来的）。
@@ -806,7 +925,7 @@ function ensureMarked() {
           // `convertFileSrc` 会拼成 `asset://localhost/...`（Tauri 注册的特殊协议）。
           // 前提：Cargo.toml 有 `protocol-asset` feature + config 里
           // `assetProtocol.enable = true` + `scope` 覆盖 —— **三样缺一样都是静默 404**。
-          const src = needsAssetScheme(href) ? assetUrl(href) : href;
+          const src = needsAssetScheme(docHref) ? assetUrl(docHref) : docHref;
           return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt ?? "")}">`;
         }
         // 视频**文件** ⇒ 播放器占位（#962）。
@@ -1020,7 +1139,18 @@ function ensureMarked() {
  */
 export function renderBubbleMarkdown(
   source: string,
-  opts?: { withHighlight?: boolean; askButtons?: boolean; collapseInjected?: boolean },
+  opts?: {
+    withHighlight?: boolean;
+    askButtons?: boolean;
+    collapseInjected?: boolean;
+    /**
+     * 这份 md 所在的**目录** —— 给了才把相对路径解析成绝对（见 `resolveDocSrc`）。
+     *
+     * ⚠️ 传**目录**不传整路径：这个参数描述的是「参照系」，不是「这篇文章」。
+     * 传文件路径进来就得在每个调用点写一次 dirname（= 第二个真相源）。
+     */
+    baseDir?: string | null;
+  },
 ): string {
   ensureMarked();
   const normalized = normalizeFileEmbeds(defangLinks(source ?? ""));
@@ -1047,9 +1177,13 @@ export function renderBubbleMarkdown(
   const prev = currentWithHighlight;
   const prevAsk = currentAskButtons;
   const prevInjected = currentInjected;
+  const prevBaseDir = currentBaseDir;
   currentWithHighlight = opts?.withHighlight ?? true;
   currentAskButtons = opts?.askButtons ?? true;
   currentInjected = collapsed.blocks;
+  // ⚠️ `|| null` 而不是 `?? null`：空串和 undefined 是同一件事（「没有参照物」），
+  //    留一个空串进去会让 `resolveDocSrc` 多跑一次无意义的分支。
+  currentBaseDir = opts?.baseDir || null;
   try {
     const out = marked.parse(src, { async: false });
     return typeof out === "string" ? out : "";
@@ -1066,6 +1200,7 @@ export function renderBubbleMarkdown(
     currentWithHighlight = prev;
     currentAskButtons = prevAsk;
     currentInjected = prevInjected;
+    currentBaseDir = prevBaseDir;
   }
 }
 
