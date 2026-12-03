@@ -244,3 +244,28 @@ describe("DocApp 的接线（#918 第 3 步）", () => {
     expect(docAppSrc).not.toContain("readDocAnnotations");
   });
 });
+
+/**
+ * ⭐ **md 的相对路径图片靠 `baseDir` 才有解**（2026-12-03，PR #1357）。
+ *
+ * ## 为什么钉在这里而不是在 `doc-path.test.ts`
+ *
+ * 那个文件钉的是**拼法**（`resolveDocSrc` 纯函数）。
+ * “拼法对”和“有人把目录真的递下去了”是两件事 —— 前一节那个病（半张表）
+ * 就是“函数早就写好了，没人接”。所以指到**表里**：`props()` 返回的东西
+ * 里到底有没有 `baseDir`，且它必须来自**传进来的 path**。
+ *
+ * ⚠️ 注意 `path` 是**原件**：md 走 `show_embedded` 不开副本（`editing: None`），
+ * 所以它的目录就是图片真正所在的那个目录。拿副本路径去算就会全错。
+ */
+describe("markdown 档把原件目录当 baseDir 传下去（#1357）", () => {
+  it("⭐ `props(docked, path)` 里的 baseDir = path 的目录", () => {
+    const p = VIEWERS.markdown!.props(true, "C:\\doc\\sub\\a.md");
+    expect(p.baseDir).toBe("C:\\doc\\sub");
+  });
+
+  it("POSIX 同形（分隔符处理不分平台）", () => {
+    const p = VIEWERS.markdown!.props(false, "/doc/a.md");
+    expect(p.baseDir).toBe("/doc");
+  });
+});
