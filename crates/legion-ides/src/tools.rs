@@ -534,6 +534,28 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         )));
     }
 
+    // ⭐ Todo（2026-12-03）—— **只接 `delete` 一条**。
+    //
+    // ## 为什么现在就接
+    //
+    // 它是软闸（`legion_core::domain::todo::may_delete`）唯一的可验证入口。
+    // 不接的话，「agent 只能删自己建的」就还是一句写在注释里、没人调、
+    // 也**造不出红**的承诺 —— 上一版那三处描述（“进废纸篓” / “软删除” /
+    // “只给用户界面”）就是那样摆了两个月。
+    //
+    // ## ⚠️ 条件性（同 `legion_mcp` / `send_msg`）
+    //
+    // 没「身份 + 库」就不装：装一个“一调就报没身份”的空壳，agent 会把它
+    // 当成工具坏了去排查，而不是当成“我这里没这个能力”。
+    //
+    // ## ⚠️ 另外 8 条仍是明账豁免
+    //
+    // `legion_todo_*` 其余 8 条声明着、执行体没有 —— `toolset_coverage.rs`
+    // 的 `DEFERRED_COUNT` 盯着那个数字，第三阶段整体接上时清零。
+    if let Some(todo) = crate::todo_tool::LegionTodoDeleteTool::from_scope(&scope) {
+        set.add(Arc::new(todo));
+    }
+
     // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装
     if let Some(binding) = workbenches {
         let tools: Vec<Arc<dyn ides_core::Tool>> = binding

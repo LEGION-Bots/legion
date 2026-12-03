@@ -28,6 +28,7 @@
  */
 
 import type {
+  DeleteTodoOutcome,
   TodoGroup,
   TodoItem,
   TodoItemInput,
@@ -451,11 +452,30 @@ export const todoMockHandlers = {
     return { ...cur, notes: cur.notes.map((n) => ({ ...n })), tags: [...cur.tags] };
   },
 
-  deleteTodoItem: async ({ id }: { id: string }) => {
-    const before = state.items.length;
-    state.items = state.items.filter((i) => i.id !== id);
+  /**
+   * 删条目 = **软删**（跟 core 的 `delete_item` 一致）：把状态置 `cancelled`，
+   * 条目**留在 items 里**。
+   *
+   * ## 2026-12-03 改的
+   *
+   * 之前这里是 `state.items.filter(...)` —— 真抹掉，跟当时 core 的
+   * `DELETE FROM todo_item` 一致。现在 core 改软删了，这边**必须同步**，
+   * 否则快通道里「删了就没了」、真环境里「删了还在已取消组」——
+   * 两边看起来都对，只是不是同一件事。
+   *
+   * ⚠️ 返回**三态**：`notFound` 和 `notOwner` 必须分得开。
+   * 这里永远给 `deleted` / `notFound` —— 快通道扮演的是**界面**（人），
+   * 人是全权的；`notOwner` 只在 agent 工具那条路上才有。
+   */
+  deleteTodoItem: async ({ id }: { id: string }): Promise<DeleteTodoOutcome> => {
+    const cur = state.items.find((i) => i.id === id);
+    if (!cur) return { kind: "notFound" };
+    cur.status = "cancelled";
+    // ⚠️ 跟 Rust 一致：cancelled 不带完成时间
+    cur.completedAt = null;
+    cur.updatedAt = nowIso();
     recomputeCounts(state);
-    return state.items.length < before;
+    return { kind: "deleted" };
   },
 
   /**

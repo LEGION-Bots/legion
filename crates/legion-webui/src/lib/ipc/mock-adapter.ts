@@ -3054,7 +3054,7 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   },
   {
     name: "legion_todo_delete",
-    description: "删除一条待办（进废纸篓，不是永久删除）。",
+    description: "把一条待办收起来（软删，数据还在、能改回来；只能收自己的）。",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },

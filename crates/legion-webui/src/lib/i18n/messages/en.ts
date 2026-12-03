@@ -818,7 +818,7 @@ export const en: Messages = {
       legion_todo_update: "Edits text / status / assignee / due / tags / star",
       legion_todo_note: "Appends a note (append-only, no edit or delete)",
       legion_todo_claim: "Claims = assign to me + set status doing, in one go",
-      legion_todo_delete: "Deletes (to trash, not permanently)",
+      legion_todo_delete: "Cancels (soft delete; data kept, reversible; own items only)",
     } as Record<string, string>,
 
     toolDebug: "Debug",

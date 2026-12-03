@@ -226,10 +226,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: "legion_todo_delete".to_string(),
             description: Some(
-                "删除一条待办，进废纸篓，不是永久删除。\n\
+                "把一条待办收起来（状态置 `cancelled`，数据一行不丢，随时能改回来）。\n\
                  \n\
-                 ⚠️ 跟 `cancelled` 的区别：记错 / 不该存在 ⇒ delete；不做了但留痕迹 ⇒ 设 `cancelled`。\n\
-                 ⚠️ 你**不能**清空废纸篓（不可逆，是用户的动作），但可以用 `legion_todo_status` 看到 trash 数并提醒。"
+                 ⚠️ **只能收起你自己建的**：`user` 或别的 agent 建的会被拒（返回 `notOwner` + 真正的主人）。\n\
+                 ⚠️ 只想改内容 / 状态 ⇒ `legion_todo_update`，别用这个。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
