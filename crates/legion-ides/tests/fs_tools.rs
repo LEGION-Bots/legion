@@ -145,7 +145,11 @@ fn cmd_echo_then_exit(code: i32) -> String {
 ///
 /// ⚠️ 用 `;` 而不是 `&&`：**PowerShell 5.1 不认 `&&`**（`ParserError`，见 #1347），
 /// 而开发机上生效的 shell 正是 5.1（没装 `pwsh`）。`;` 在 POSIX 和 PowerShell 上
-/// 都是语句分隔；cmd 用 `&`（同 [`cmd_echo_then_exit`] 的口径）。
+/// 都是语句分隔。
+///
+/// ⚠️ cmd 分支用 `&&` 而**不是** [`cmd_echo_then_exit`] 那种 `&`：cmd.exe 认 `&&`，
+/// 而它是**条件执行**（前一步失败就不再往下 commit）；换成 `&` 是无条件执行，
+/// 这条判据就松了。
 ///
 /// ⚠️ 这条**不能**像那两条 daemon 用例一样整条 `#[cfg(unix)]` 掉：
 /// 它验的是「git 身份真的进了 commit 对象」，跟子 shell / 管道无关，
