@@ -21,8 +21,11 @@
  * 判据见 `verify-discipline`：**能区分两种做法的地方才该放断言**。
  */
 import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，仓库没装 @types/node，同 `bubble-css.test.ts`）
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// @ts-expect-error —— 同上
 import { tmpdir } from "node:os";
+// @ts-expect-error —— 同上
 import { join } from "node:path";
 import { renderBubbleMarkdown, resolveDocSrc } from "./render-bubble";
 
@@ -153,7 +156,8 @@ describe("真实文件系统往返", () => {
     try {
       // 摆一个像模像样的文档目录：demo.md 旁边一个 img/shot.png
       mkdirSync(join(root, "img"));
-      writeFileSync(join(root, "img", "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      // ⚠️ `Uint8Array` 不是 `Buffer` —— 仓库没装 @types/node，`Buffer` 会 TS2580
+      writeFileSync(join(root, "img", "shot.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
       writeFileSync(join(root, "demo.md"), "# demo\n");
       mkdirSync(join(root, "sub"));
 
