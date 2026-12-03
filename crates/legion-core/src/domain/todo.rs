@@ -518,6 +518,44 @@ pub enum DeleteOutcome {
     },
 }
 
+/// agent 走 `update` 时被软闸挡住的两种理由 —— **不是 `bool`**。
+///
+/// ## 为什么不是 `bool`
+///
+/// 同 [`DeleteOutcome`] 那条判据，但更狠一点：这两种病**下一步该去的地方也不一样** ——
+/// 一个该去 `legion_todo_delete`，一个该去 `legion_todo_claim`。
+/// 合成一个 `false` 之后，agent 只知道「不让改」，它最可能的反应是**换一种改法绕** ——
+/// 那恰恰是这两道闸要防的事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateRefusal {
+    /// 想把状态设成 `cancelled` —— 那是「收起」，只有 `legion_todo_delete` 一个入口。
+    UseDelete,
+    /// 想把自己的名字填进 `assignee` —— 那是「认领」，只有 `legion_todo_claim` 一个入口。
+    UseClaim,
+}
+
+/// agent 的 `update` 走完之后是什么结果 —— 三态，理由同 [`DeleteOutcome`]。
+///
+/// ⚠️ 它**不能** derive `PartialEq` —— [`TodoItem`] 自己没实现。
+/// 测试里用 `matches!` / 模式匹配断，别为了好写去给 `TodoItem` 加 `PartialEq`
+/// （那会给一个 20 多字段的大结构强加一份语义不明的相等定义）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum UpdateOutcome {
+    /// 改成这样了（**回读**过的那份，不是内存里拼的）
+    Updated(Box<TodoItem>),
+    /// 这条本来就不存在
+    NotFound,
+    /// 存在，但这个动作不该从这条路进来（带上该走哪条）
+    Refused {
+        /// ⚠️ 字段名 `reason` 是单词，`rename_all` 对它没有影响 —— 但**别因此以为
+        /// 变体字段都自动 camelCase**：枚举上的 `rename_all` 只改**变体名**。
+        /// 踩过的坑见 [`DeleteOutcome::NotOwner::created_by`]。
+        reason: UpdateRefusal,
+    },
+}
+
 /// ⭐ **谁能删这条** —— 全仓唯一判据，人 / agent 两个入口都走它。
 ///
 /// | `actor` | `created_by` | 能不能删 |
@@ -533,10 +571,12 @@ pub enum DeleteOutcome {
 /// 「去哪儿设这些权限」的地方，注意力又回去了）。agent 之间**本来就共用一个数据层**,
 /// 区分彼此靠的是 scope 指定 + 回显实体 id，**不是隔离**。
 ///
-/// 所以这里只挡一件事：**A 不能把 B 的活从表里抹掉**。挡不住的一并写在明面上
-/// （`docs/design.md` 的 D17「十七-4 · 这个软闸挡不住什么」）：
-/// agent 仍可以用 `update` 把别人的条目改成 `cancelled` —— 那是「改状态」不是「删」，
-/// 数据都还在，能查回来。
+/// 所以这里只挡一件事：**A 不能把 B 的活从表里抹掉**。
+///
+/// ⚠️ 2026-12-03 实测过一条旁路：只管 `delete` 是不够的 —— agent 删不掉别人的，
+/// 但能用 `update` 把别人的设成 `cancelled`（界面上和删掉一模一样）。
+/// 那道口子由 [`may_update_as`] 收，判据同样是「一个动作一个入口」。
+/// 还挡不住的一并写在明面上（`docs/design.md` 的 D17「十七-4」）。
 ///
 /// ## 为什么 `actor` 是字符串而不是枚举
 ///
@@ -545,6 +585,41 @@ pub enum DeleteOutcome {
 /// 迟早要在某处写转换、然后漏一处。
 pub fn may_delete(actor: &str, created_by: &str) -> bool {
     actor == ASSIGNEE_USER || actor == created_by
+}
+
+/// ⭐ **这个动作该不该从 `update` 这条路进来** —— 全仓唯一判据。
+///
+/// ## 它挡的是两件具体的事，不是「权限」
+///
+/// 2026-12-03 实测（一次性探针，验完已删）：第一阶段的软闸只管了 `delete`，
+/// `update` 旁边敞着两条：
+///
+/// 1. **`status: cancelled`** —— agent 删不掉别人的，但能把别人的「收起」。
+///    数据还在、能改回来，可**在界面上「这条消失了」和删掉一模一样**。
+/// 2. **`assignee: 自己`** —— 不经过 `claim` 就把别人的活接管到自己名下，
+///    连 `claim` 那条「`changed.from` 回显原主人」的态势都绕掉了。
+///
+/// 判据不是「agent 能不能改这条」（那不是本仓库的事），而是
+/// **「这个动作该不该从这条路进来」**：一个动作一个入口，闸才只需要守一处。
+///
+/// ## ⚠️ 只挡「改成自己」，不挡派活
+///
+/// `assignee: 别人` / `assignee: user`（退回给用户）都是正常派活，放行。
+///
+/// ## 人是全权的
+///
+/// `actor == "user"` 一律放行 —— 他手上没有「入口」可选，界面就是他的入口。
+pub fn may_update_as(actor: &str, patch: &TodoItemPatch) -> Option<UpdateRefusal> {
+    if actor == ASSIGNEE_USER {
+        return None;
+    }
+    if patch.status == Some(TodoStatus::Cancelled) {
+        return Some(UpdateRefusal::UseDelete);
+    }
+    if patch.assignee.as_deref() == Some(actor) {
+        return Some(UpdateRefusal::UseClaim);
+    }
+    None
 }
 
 #[cfg(test)]

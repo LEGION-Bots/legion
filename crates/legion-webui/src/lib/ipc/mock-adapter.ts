@@ -3019,13 +3019,18 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   },
   {
     name: "legion_todo_update",
-    description: "修改一条待办。⚠️ 清空某字段要传空字符串，不是 null。",
+    // ⚠️ **单一真相在 Rust 那一侧**：`crates/legion-core/src/domain/todo_tools.rs`。
+    //    这里只是快通道的夹具，但它写的"什么值合法"会直接显示在
+    //    设置→平台工具 的卡片上 —— 两边不一致就是对使用者的假消息。
+    //    `status` 枚举里**没有** `cancelled`：收起只能走 legion_todo_delete。
+    description:
+      "修改一条待办。⚠️ 清空某字段要传空字符串，不是 null。收起走 delete，认领走 claim。",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         content: { type: "string" },
-        status: { type: "string", enum: ["pending", "doing", "done", "cancelled"] },
+        status: { type: "string", enum: ["pending", "doing", "done"] },
         assignee: { type: "string" },
         dueAt: { type: "string" },
         tags: { type: "array", items: { type: "string" } },

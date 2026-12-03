@@ -158,10 +158,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: "legion_todo_update".to_string(),
             description: Some(
-                "修改一条待办（内容 / 状态 / 归属 / 截止 / 标签 / 星标）。\n\
-                 \n\
-                 ⚠️ 清空字段传空字符串。传 `null` 或不传 = 不改 —— 想清空会**静默不生效**。\n\
-                 ⚠️ 状态纪律：开始设 `doing`；做完设 `done` 并用 `legion_todo_note` 写一句干了什么；不做设 `cancelled` 并写为什么。"
+                "修改一条待办（内容 / 状态 / 归属 / 截止 / 标签）。**收起走 `legion_todo_delete`、认领走 `legion_todo_claim`**。\n\
+                 ⚠️ 清空字段传空字符串，传 `null` 或不传 = 不改 —— 想清空会**静默不生效**。\n\
+                 ⚠️ 状态纪律：`doing` 开始，`done` 收尾并用 `legion_todo_note` 记一句。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -169,8 +168,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "properties": {
                     "id":       { "type": "string", "description": "改哪一条" },
                     "content":  { "type": "string", "description": "改标题。空串 = 不改" },
-                    "status":   { "type": "string", "enum": ["pending", "doing", "done", "cancelled"], "description": "改状态" },
-                    "assignee": { "type": "string", "description": "改归属。⚠️ 空串 = 清空；不传 = 不改" },
+                    "status":   { "type": "string", "enum": ["pending", "doing", "done"], "description": "改状态。⚠️ `cancelled` 不在这个枚举里 —— 收起用 `legion_todo_delete`" },
+                    "assignee": { "type": "string", "description": "派活：填别人或 \"user\"。⚠️ **不能填自己** —— 认领用 `legion_todo_claim`。空串 = 清空；不传 = 不改" },
                     "dueAt":    { "type": "string", "description": "改截止。⚠️ 空串 = 清空；不传 = 不改" },
                     "tags":     { "type": "array", "items": { "type": "string" }, "description": "⚠️ 全量替换，不是追加" },
                     "starred":  { "type": "boolean", "description": "星标" }
@@ -376,5 +375,63 @@ mod tests {
                 t.name
             );
         }
+    }
+
+    /// ⭐⭐ `update` 的 schema **不许**再出现 `cancelled`。
+    ///
+    /// 2026-12-03 实测：agent 从 `update` 把别人的条目设成 `cancelled`
+    /// 等于把别人的活「收起」—— 界面上和删掉一模一样，绕开了删的软闸。
+    /// 闸装在 `may_update_as`（core）；这条钉的是**它根本不该在菜单上**：
+    /// 闸和菜单两处都要，只装闸的话 agent 会一直试一个永远不行的值。
+    #[test]
+    fn update_never_offers_cancelled() {
+        let ts = tools();
+        let t = ts.iter().find(|t| t.name == "legion_todo_update").unwrap();
+        let status = &t.input_schema.as_ref().unwrap()["properties"]["status"];
+        let vals: Vec<&str> = status["enum"]
+            .as_array()
+            .expect("status 必须是枚举")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            !vals.contains(&"cancelled"),
+            "update 的 status 枚举里还有 cancelled：{vals:?}"
+        );
+        // 三个真正属于「改状态」的值一个不能少
+        for want in ["pending", "doing", "done"] {
+            assert!(
+                vals.contains(&want),
+                "update 的 status 枚举缺 {want}：{vals:?}"
+            );
+        }
+    }
+
+    /// ⭐ 两个「走错门」的动作，**说明里必须指向真正的那道门**。
+    ///
+    /// 闸只能告诉它「不行」；指向入口才能让它继续干活（同 D17-2
+    /// 「能靠回显说清的事，不要靠拦下来拦」）。
+    #[test]
+    fn update_points_at_the_right_door() {
+        let ts = tools();
+        let t = ts.iter().find(|t| t.name == "legion_todo_update").unwrap();
+        let desc = t.description.as_deref().unwrap();
+        let props = &t.input_schema.as_ref().unwrap()["properties"];
+
+        // 「收起」引到 delete
+        assert!(
+            desc.contains("legion_todo_delete"),
+            "update 的 desc 没告诉 agent 收起走 delete"
+        );
+        // 「认领」引到 claim —— desc 和 assignee 参数说明两处都要
+        assert!(
+            desc.contains("legion_todo_claim"),
+            "update 的 desc 没告诉 agent 认领走 claim"
+        );
+        let assignee_desc = props["assignee"]["description"].as_str().unwrap_or("");
+        assert!(
+            assignee_desc.contains("legion_todo_claim"),
+            "update.assignee 的参数说明没指向 claim：{assignee_desc}"
+        );
     }
 }
