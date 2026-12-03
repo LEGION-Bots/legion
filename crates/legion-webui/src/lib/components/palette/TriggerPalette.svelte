@@ -138,12 +138,16 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 	const activeRow = $derived(shown.length ? shown[Math.min(activeIndex, shown.length - 1)] : null);
 
 	/**
-	 * 选中的是不是「按 Tab 真能钉住」的条目。
+	 * 选中的是不是**技能**（Tab 对它有意义）。
 	 *
-	 * 行尾键帽和底部提示**共用这一个判据** —— 两处各写一遍迟早漂。
-	 * 已钉的也算「不能钉」：再按 Tab 什么都不会变，写「Tab 钉住」是骗人。
+	 * 2026-12-03 起 Tab 是 **toggle**：已钉的再按是取消钉住。
+	 * ⇒ 「已钉」不再是「按 Tab 没用」的理由 —— 底部提示换个词，不是消失。
+	 *
+	 * 行尾槽位和底部提示**共用这一个判据** —— 两处各写一遍迟早漂。
 	 */
-	const canPin = $derived(activeRow?.entry.kind === "skill" && !isPinned?.(activeRow.entry));
+	const isSkillRow = $derived(activeRow?.entry.kind === "skill");
+	/** 选中的这一本已经钉住了吗 —— 底部提示据此写「钉住」还是「取消钉住」 */
+	const pinnedNow = $derived(isSkillRow && !!activeRow && !!isPinned?.(activeRow.entry));
 
 	/**
 	 * 宿主转发按键的**唯一入口**。返回 `true` = 已消费，宿主必须 `preventDefault`。
@@ -173,7 +177,11 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 				 *    而「按了没反应」是这类 bug 里最难查的一种。
 				 * ⇒ 不能钉时**降级成 `next`**（保持 Tab 原来的行为，不丢功能）。
 				 *
-				 * ⚠️ 钉完**不关面板**：用户可能想连着钉几本。
+				 * ⭐ **已钉的再按 Tab = 取消钉住**（2026-12-03 煊要的）。
+				 *    `onpin` 那边走的是 `toggle`，不是 `add` ——
+				 *    两处（面板 Tab / chip 上的 ✕）落到同一个动作，不会各说各话。
+				 *
+				 * ⚠️ 钉完 / 取消完**都不关面板**：用户可能想连着调整几本。
 				 *    （这一点跟 `pick` 不同 —— 插完卡片就没候选了。）
 				 */
 				if (activeRow?.entry.kind === "skill" && onpin) {
@@ -313,16 +321,17 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 
 			<!--
 				底部提示条 —— 左边「选中这条会怎样」，右边「Tab 能顺手做什么」。
-				⚠️ 右边那句只在 `canPin` 时出现：非技能按 Tab 会被降级成下移，
-				   已钉的再按 Tab 什么都不会变 —— 这两种情况下写「Tab 钉住」都是骗人。
+				⚠️ 右边那句只在 `isSkillRow` 时出现：非技能按 Tab 会被降级成下移，
+				   写「Tab 钉住」是骗人。
+				⭐ 已钉的技能照样有提示，只是词换成「取消钉住」（Tab 是 toggle）。
 			-->
-			{#if hint || canPin}
+			{#if hint || isSkillRow}
 				<div class="text-muted-foreground flex items-center gap-2 border-t px-3 py-1 text-xs">
 					{#if hint}<span class="truncate">{hint}</span>{/if}
-					{#if canPin}
+					{#if isSkillRow}
 						<span class="ml-auto flex shrink-0 items-center gap-1">
 							<Kbd>Tab</Kbd>
-							<span>{m.hintPin}</span>
+							<span>{pinnedNow ? m.hintUnpin : m.hintPin}</span>
 						</span>
 					{/if}
 				</div>

@@ -985,14 +985,15 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
    *
    * ⇒ 输入框里的 `/xxx` **原样留着**，面板也不关。用户想插就按 Enter。
    *
-   * ⚠️ 已钉过的再按 Tab：`add` 返回 `false`，别的什么都不发生 ——
-   * 但面板里那条会显示「已钉」小标（`isPinned` 传给 `TriggerPalette`），
-   * 所以用户看得见「它已经在了」，不会觉得按了没反应。
+   * ⚠️ 已钉过的再按 Tab = **取消钉住**（2026-12-03 煊要的）。
+   * 走 `toggle` 而不是 `add`：同一个键来回切，跟 chip 上的 ✕ 落到同一个动作
+   * （`store.remove`）—— 两处共用一份状态，不会各说各话。
+   * 面板里那条的钉子图标跟着消失，用户当场看得见。
    */
   function onPalettePin(entry: PaletteEntry) {
     // TriggerPalette 已经挡住了非 skill，这里第二道 —— 免得将来有人绕过组件直接调
     if (entry.kind !== "skill") return;
-    pinnedSkills.add(entry.name);
+    pinnedSkills.toggle(entry.name);
   }
 
   /** 把 ProseMirror 的选区换成插入节点 */

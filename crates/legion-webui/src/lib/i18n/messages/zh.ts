@@ -2302,6 +2302,7 @@ export const zh = {
     hintCommand: "选中即执行",
     /** 底部提示条右侧那句 —— 跟 `<Kbd>Tab</Kbd>` 挨着，别写重复的「Tab」 */
     hintPin: "钉住",
+    hintUnpin: "取消钉住",
     /** 搜不到技能时的两条兜底 —— label 是界面文案，insert 是发给 agent 的话 */
     fallbackInstallLabel: (q: string) => `[装SKILL] 帮我找 ${q} 技能`,
     fallbackInstallInsert: (q: string) =>
