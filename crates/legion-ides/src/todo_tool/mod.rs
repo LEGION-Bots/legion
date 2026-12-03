@@ -75,6 +75,49 @@ pub(crate) struct TodoCtx {
     pub(crate) db: Arc<Db>,
     /// 调用方身份，编码跟 `created_by` / `author` 同一套：`"user"` / `"agent:<name>"`
     pub(crate) actor: String,
+    /// 写成功之后通知界面一声。`None` = **这个环境没有界面**（测试 / 探针 / 命令行）。
+    ///
+    /// ⚠️ `None` 不是「没配好」—— 跟 `ToolDeps::docs` 同一个语义：无头环境里
+    /// 没有界面是**正常**的，工具照旧写库。生产路径漏装才是 bug，
+    /// 那条由 `tests/todo_notify_wire.rs` 的接线断言守着（它跑真装配链）。
+    pub(crate) notifier: Option<Arc<dyn TodoNotifier>>,
+}
+
+/// ⭐ **「todo 的数据变了」这件事怎么告诉界面**（2026-12-03 阶段三补）。
+///
+/// # 它补的是什么缺口
+///
+/// `change_events::todo_changed` 原来**只有一个调用点**（`todo_cmds.rs` 的
+/// `notify_after`），而且写死 `By::User` —— 那是**在界面上点出来的**改动。
+/// agent 走的是这 9 个执行体，而它们原来**一条事件都不发**（本 trait 就是补这一条），于是：
+///
+/// > 用户正开着待办面板，agent 通过 tool 加了一条 —— 面板纹丝不动。
+///
+/// 而且它**不会自己好**：`TodoPanel` 只在 `onMount` 里刷一次，没有
+/// `visibilitychange` / `focus` 钩子 ⇒ 面板一旦挂上就静止了。
+/// 用户看到的界面**完全正常、就是少一条**：没报错、没加载态、没有任何迹象。
+///
+/// ⚠️ 「agent 说它加了、用户却看不到」**比没做还糟**（`change_events.rs` 原话）。
+///
+/// # 为什么是 trait
+///
+/// 同 [`legion_core::document::DocPresenter`]：工具在 `legion-ides` 里跑，
+/// **不知道宿主是 Tauri / 命令行 / 测试**；而 `AppHandle` 是 tauri 的类型，
+/// core 与 ides 结构上都拿不到它（铁律：core 不碰 tauri）。
+/// ⇒ 把「通知一声」收窄成一个 trait，由装配点注入。
+///
+/// # ⚠️ 为什么**不**返回 `Result`（跟 `DocPresenter` 不一样）
+///
+/// | | `DocPresenter::present` | 这里 |
+/// |---|---|---|
+/// | 「告诉界面」是什么 | **就是目的本身**（用户要看见那份文档） | 副作用（数据已经在库里了） |
+/// | 失败时 agent 能做什么 | 换个路径重试 / 如实告诉用户 | **什么都做不了** |
+///
+/// ⇒ 通知失败不该让业务失败（`change_events.rs` 的 `emit` 同一条判据：
+/// fire-and-forget + 失败打日志）。**工具的成功判据是「数据写进库」**。
+pub trait TodoNotifier: Send + Sync {
+    /// 这个域变了。**不返回 Result、不 panic** —— 见上面那张表。
+    fn changed(&self);
 }
 
 impl TodoCtx {
@@ -83,6 +126,9 @@ impl TodoCtx {
     /// ⚠️ 不装空壳：装一个「一调就报没身份」的工具，agent 会把它当成
     /// 「工具坏了」去排查，而不是当成「我这里没这个能力」
     /// （同 `legion_mcp` / 记忆三件套 / `send_msg` 那条判据）。
+    ///
+    /// ⚠️ 这里给 `notifier: None` —— **通知口由装配点单独接**（[`Self::with_notifier`]）。
+    /// 让 `from_scope` 去读界面是把两件事塞进一个函数：一个要 `scope`，一个要 `AppHandle`。
     pub(crate) fn from_scope(scope: &LegionScope) -> Option<Self> {
         let target = scope.audit_target()?;
         let agent_id = scope.agent_id()?;
@@ -91,7 +137,26 @@ impl TodoCtx {
             // ⚠️ **不是**裸 `agent_id`：`created_by` 存的是 `agent:<name>`，
             //    这里也必须是同一个编码，否则比对永远不相等（一条都删不掉）。
             actor: assignee_agent(agent_id),
+            notifier: None,
         })
+    }
+
+    /// 接上「改完之后通知界面」那个口。
+    ///
+    /// ⚠️ 传 `None` 是**合法**的（无头环境），不是配错。
+    pub(crate) fn with_notifier(mut self, notifier: Option<Arc<dyn TodoNotifier>>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// 写成功之后叫一声。**只该在数据真落库之后调** —— 在失败分支上调
+    /// 会让界面白刷一遍（更糟的是让人以为改动发生了）。
+    ///
+    /// ⚠️ 幂等 `changed: []` 那条**不叫**（`claim` 已经是你在做）：没改就不该通知。
+    pub(crate) fn notify_changed(&self) {
+        if let Some(n) = &self.notifier {
+            n.changed();
+        }
     }
 
     /// 测试用：直接给库和身份（不走 scope）。
@@ -100,7 +165,15 @@ impl TodoCtx {
         Self {
             db,
             actor: actor.into(),
+            notifier: None,
         }
+    }
+
+    /// 测试用：接一个记录用的通知口。
+    #[cfg(test)]
+    pub(crate) fn with_test_notifier(mut self, notifier: Arc<dyn TodoNotifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
     }
 }
 

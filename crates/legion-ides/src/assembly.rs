@@ -188,6 +188,12 @@ pub struct AssembleOpts {
     /// core 只把结果说清（`ShowMode::Embedded`），"真让用户看见"是这个 trait 的事。
     pub docs: Option<Arc<dyn legion_core::document::DocPresenter>>,
 
+    /// ⭐ **todo 改完怎么告诉界面**（2026-12-03 阶段三）—— `None` = 这个环境没界面。
+    ///
+    /// 跟 `docs` 同一条判据：工具在 ides 里跑、拿不到 `AppHandle`，
+    /// 而「改完告知一声」是宿主的事。
+    pub todo_notify: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
+
     /// ⭐ **git 提交签名用的邮箱**（`AgentProfile::git_email`）。
     ///
     /// ## 为什么它是 `AssembleOpts` 的字段，而不是塞进 `agent`（`AgentIdentity`）
@@ -479,6 +485,7 @@ pub fn assemble_streaming_with_refresh(
         datapro,
         memory_view,
         docs,
+        todo_notify,
         git_email,
         git_username,
         git_remote_base,
@@ -591,6 +598,12 @@ pub fn assemble_streaming_with_refresh(
     //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
     if let Some(p) = docs.clone() {
         deps = deps.with_docs(p);
+    }
+    // ⭐ todo 改完通知界面（2026-12-03 阶段三）。
+    //    ⚠️ 不装的话**工具照旧写库、照旧报成功**，只是用户看不见 ——
+    //    比“工具坏了”难查得多（没报错、数据也真进去了）。
+    if let Some(n) = todo_notify.clone() {
+        deps = deps.with_todo_notify(n);
     }
     // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
     //    **工具集与两个 hook 必须是同一个 `Arc`**。
@@ -1089,6 +1102,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         datapro,
         memory_view,
         docs,
+        todo_notify,
         git_email,
         git_username,
         git_remote_base,
@@ -1201,6 +1215,12 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
     if let Some(p) = docs.clone() {
         deps = deps.with_docs(p);
+    }
+    // ⭐ todo 改完通知界面（2026-12-03 阶段三）。
+    //    ⚠️ 不装的话**工具照旧写库、照旧报成功**，只是用户看不见 ——
+    //    比“工具坏了”难查得多（没报错、数据也真进去了）。
+    if let Some(n) = todo_notify.clone() {
+        deps = deps.with_todo_notify(n);
     }
     // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
     //    **工具集与两个 hook 必须是同一个 `Arc`**。

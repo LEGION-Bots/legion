@@ -336,6 +336,7 @@ pub fn agent_for_test(
         workbenches: None,
         memory_view: None,
         docs: None,
+        todo_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -363,6 +364,7 @@ pub fn streaming_agent_for_test(
         workbenches: None,
         memory_view: None,
         docs: None,
+        todo_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -385,6 +387,15 @@ pub struct TestAgent {
     memory_view: Option<legion_ides::memory_view::LegionMemoryView>,
     /// ⭐ 界面那边的文档展示口（`None` = 无头环境）
     docs: Option<std::sync::Arc<dyn legion_core::document::DocPresenter>>,
+    /// ⭐ todo 改完通知界面那个口（`None` = 无头环境）。
+    ///
+    /// ## 为什么它必须存在
+    ///
+    /// 跟 `docs` 同一类：工具在 ides 里、`AppHandle` 在壳里，中间靠一个 trait。
+    /// 漏接的症状是「agent 说它加了，用户开着面板就是看不见」，
+    /// 而**工具不报错、库也真写进去了** —— 没有任何地方能自己暴露。
+    /// ⇒ `tests/todo_notify_wire.rs` 走真装配链验证这一格。
+    todo_notify: Option<std::sync::Arc<dyn legion_ides::todo_tool::TodoNotifier>>,
     /// ⭐ git 提交签名邮箱（`None` = 没配，`bash` 回落 `{id}@legion.local`）。
     ///
     /// ## 为什么这个字段必须存在（而不只是硬编码 `None`）
@@ -475,6 +486,15 @@ impl TestAgent {
         self
     }
 
+    /// todo 改完到底通知了谁（接线断言用）。
+    pub fn with_todo_notify(
+        mut self,
+        notifier: std::sync::Arc<dyn legion_ides::todo_tool::TodoNotifier>,
+    ) -> Self {
+        self.todo_notify = Some(notifier);
+        self
+    }
+
     /// 工作台。
     /// ⭐ 装上 git 提交签名邮箱（`AgentProfile::git_email`）。
     ///
@@ -532,6 +552,7 @@ impl TestAgent {
             websearch: None,
             datapro: None,
             docs: self.docs,
+            todo_notify: self.todo_notify,
             // ⚠️ 默认 `None` —— 测的是「装配出来的 agent 有什么」，
             //    邮箱只有真的配了才有意义（见 `.with_git_email()`）。
             //    走完整链的验证在 `tests/assembly.rs`。

@@ -732,6 +732,19 @@ pub struct IdesAgentHost {
     /// 不会静默失败。但用户那边就是“看不到”。
     /// 跟 `chat_log` / `skills_root` 同一个 builder 模式：不动 `new()` 签名。
     document_presenter: Option<Arc<dyn legion_core::document::DocPresenter>>,
+    /// ⭐ **todo 改完怎么告诉界面**（2026-12-03 阶段三）—— `None` = 这个环境没界面。
+    ///
+    /// ## 它补的是哪一段
+    ///
+    /// `todo_cmds.rs` 的 `notify_after` 只管**人在界面上点出来的**改动。
+    /// agent 走的是 9 条 tool 的执行体，原来**一条事件都不发** ⇒
+    /// 用户开着待办面板时，agent 改完他看不到，而面板**不会自己刷新**
+    /// （`TodoPanel` 只在 `onMount` 里刷一次）。
+    ///
+    /// ⚠️ 跟 `document_presenter` 同一个 builder 模式：不动 `new()` 签名。
+    /// 漏装的后果比它更隐形 —— `legion_show` 至少会如实报「没界面」，
+    /// 这里工具全部正常工作、库也真写进去了，**只是没人看见**。
+    todo_notifier: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
 }
 
 impl IdesAgentHost {
@@ -859,6 +872,8 @@ impl IdesAgentHost {
             mcp_dir: None,
             // 默认没界面；生产路径由壳显式调 `with_document_presenter`
             document_presenter: None,
+            // 同上：默认不通知；生产路径由壳显式调 `with_todo_notifier`
+            todo_notifier: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -965,6 +980,18 @@ impl IdesAgentHost {
         presenter: Arc<dyn legion_core::document::DocPresenter>,
     ) -> Self {
         self.document_presenter = Some(presenter);
+        self
+    }
+
+    /// ⭐ 接上「todo 写完通知界面」那个口（2026-12-03 阶段三）。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**（跟 `with_document_presenter` 同一个性质）。
+    ///
+    /// ⚠️ 漏装不报错：工具照旧写库、agent 照旧觉得成功了 —— 那不是错，
+    /// 而是「**用户看不见**」。生产路径漏这一行，症状是「agent 说它加了，
+    /// 待办面板上就是没有」，且切走再切回来才有。
+    pub fn with_todo_notifier(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
+        self.todo_notifier = Some(notifier);
         self
     }
 
@@ -1607,6 +1634,8 @@ impl AgentHost for IdesAgentHost {
                 // ⭐ 界面展示口（2026-11-23）—— `legion_show` 的 HTML 那条路靠它。
                 //    `None`（测试/探针的 host）⇒ 工具如实返回「没界面」。
                 docs: self.document_presenter.as_ref().map(Arc::clone),
+                // ⭐ todo 改完通知界面（2026-12-03）—— `None` ⇒ 不发事件。
+                todo_notify: self.todo_notifier.as_ref().map(Arc::clone),
             },
             emitter.clone(), // delta（逐字）不过审计
         );
