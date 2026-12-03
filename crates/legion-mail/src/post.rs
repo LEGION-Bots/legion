@@ -356,7 +356,7 @@ impl NewMessage {
         }
     }
 
-    /// 这封信最终算什么 disposition —— 邮局替 agent 做的那部分判断。    /// 归一化后的 subject —— **只给展示和搜索用，不参与归串**（见模块文档）。
+    /// 归一化后的 subject —— **只给展示和搜索用，不参与归串**（见模块文档）。
     pub fn subject_norm(&self) -> String {
         self.subject.trim().to_lowercase()
     }
