@@ -551,13 +551,18 @@ export const en: Messages = {
 
     refundedTitle: "This order was refunded",
     /**
-     * ⚠️ Was: "`${amount}` has been returned to your original payment method —
-     *    usually within 1–3 business days." That promises a flow we cannot execute
-     *    (dgc's gateway protocol has no channel refund; `ledger.refund_transaction`
-     *    reverses credits, not money) — same class as the "7-day refund" line dgc
-     *    just removed from `/pay`. See zh.ts for the evidence.
+     * ⚠️ Two previous versions were each wrong in the same way — vouching for
+     *    something a human does later, not something code guarantees:
+     *    "returned to your original payment method, usually within 1–3 business days"
+     *    (a flow we cannot execute), then "the credits reversed" (equally unfounded).
+     *
+     * **Refunds are handled manually, never by code** (owner's call, 2026-12-04).
+     * How much goes back, whether credits are clawed back and by how much, is the
+     * operator's decision at that moment — not logic. dgc has no code that writes an
+     * order as `refunded`, and the gateway protocol only has `create_pay_url` /
+     * `verify_notify`. So legion cannot assert either half. See zh.ts for the evidence.
      */
-    refundedDesc: () => "This order has been refunded and the credits reversed. Refund timing depends on your payment provider.",
+    refundedDesc: () => "This order has been refunded. Refund timing depends on your payment provider, and your credit balance is shown on the account page.",
     refundedContact: "If you have questions, email 303359166@qq.com with the order number.",
 
     unknownTitle: "Payment status needs confirmation",
