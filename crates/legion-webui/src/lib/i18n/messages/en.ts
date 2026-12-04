@@ -480,9 +480,18 @@ export const en: Messages = {
     creating: "Creating order…",
     pleaseWait: "Please wait",
     createFailed: "Couldn't create the order",
-    notCharged: "This isn't your fault. You have not been charged — try again later.",
-    /** 4xx (server explicitly refused) — retrying gives the same answer (`payErrorAction === "giveUp"`). */
-    cannotRetry: "This step isn't available right now — retrying won't help, and you have not been charged. Try again later or contact us.",
+    /** ⭐ Fact only — the advice lives in `canRetry` / `cannotRetry`, decided by `payErrorAction`.
+     * One generic sentence can't be true for every error kind; this one used to say
+     * "try again later" and contradicted `cannotRetry` on the same screen (#1365).
+     * Contract pinned in `i18n/topup-copy.test.ts`. */
+    notCharged: "This isn't your fault. You have not been charged.",
+    /** `payErrorAction === "retry"` (network blip / 5xx / bad response). */
+    canRetry: "You can try again in a moment.",
+    /** 4xx (server explicitly refused) — retrying gives the same answer (`payErrorAction === "giveUp"`).
+     * ⚠️ No "try again later": that promise only holds for 409 (checkout not enabled yet),
+     * not for a 400 (plan not sold in this region) — no amount of waiting fixes that. */
+    cannotRetry:
+      "This step isn't available right now — doing the same thing again gives the same answer. Closing and reopening this dialog fetches the plans again.",
     /** Session expired — the user needs to sign in again, not retry. */
     needRelogin: "Your session has expired. Please sign in again before buying credits.",
     createTimeoutMaybeCreated:

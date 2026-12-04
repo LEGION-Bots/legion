@@ -339,7 +339,12 @@
                 </p>
               {/if}
               <!-- ⚠️ 「钱没有被扣」必须有 —— 花钱的界面报错，用户第一反应是「是不是已经扣了」 -->
-              <p class="text-muted-foreground mt-0.5 text-xs">{t().topup.notCharged}</p>
+              <p
+                class="text-muted-foreground mt-0.5 text-xs"
+                data-testid="topup-not-charged"
+              >
+                {t().topup.notCharged}
+              </p>
               <!--
                 ⚠️ **下单超时 ≠ 下单失败**（阿呆 #668 review 第三节）。
 
@@ -360,7 +365,19 @@
                 为什么必须有一句而不是默默把按钮变灰：灰按钮不给原因，
                 用户的第一反应是「界面坏了」，而不是「这一步现在做不了」。
               -->
-              {#if errAction === "giveUp"}
+              {#if errAction === "retry"}
+                <!--
+                  ⭐ 「接下来怎么做」**只说一遍，且跟着 `payErrorAction` 走**（#1365）。
+
+                  这一屏以前是三张嘴同时说话：服务端原话（如「请刷新价目表后重试」）、
+                  `notCharged`（尾巴上的「可以稍后重试」）、`cannotRetry`（「重试也没用」）
+                  —— giveUp 时同一屏能看到「可以稍后重试」和「重试也没用」两句相反的话。
+                  现在 `notCharged` 只陈述事实，建议只在这里出一句。
+                -->
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-can-retry">
+                  {t().topup.canRetry}
+                </p>
+              {:else if errAction === "giveUp"}
                 <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-no-retry">
                   {t().topup.cannotRetry}
                 </p>
