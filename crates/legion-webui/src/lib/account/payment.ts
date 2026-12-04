@@ -194,12 +194,18 @@ export function isRetryable(e: PaymentError): boolean {
  *
  * | 状态 | dgc 侧语义 | 用户的真出路 |
  * |---|---|---|
- * | 400 | `BadRequestError` —— 下单只有一种：`PlanNotAvailableError` 跨区域档位 | 重开 dialog 重拉 `/plans`（换过网络 / 服务端改了 `area_mode`） |
+ * | 400 | `BadRequestError` —— 下单路径有**两个**子类：`UnknownPlanError`（档位不存在）、`PlanNotAvailableError`（档位存在但不在本区域） | 重开 dialog 重拉 `/plans`，可能换掉输入 |
  * | 409 | `CheckoutDisabledError` —— 运营开关关着（海外全员、几天窗口态） | **没有** —— 重开还是那四档，重传还是 409 |
  * | 422 | 请求体形状不对（我们自己的 bug） | 没有 |
  *
- * 所以 400 单独一个值。⚠️ 只认状态码，不认 `code` 字段：`code` 是 dgc 的
- * 内部词，跟着它等于把两边的部署耦合起来。
+ * 所以 400 单独一个值。⚠️ 它绑的是**整个 400 类**，不是「跨区域那一种」：
+ * 那个口径会随 dgc 变动失效（今天是 `UnknownPlanError` + `PlanNotAvailableError`
+ * 两个子类，明天可能多一个）。正确的口径是行为而不是枚举：**400 = 请求本身
+ * 说不通，重发同样的东西结果不变，但重拉可能换掉输入**。
+ *
+ * ⚠️ 只认**状态码**，不认 dgc 的 `code` 字段：`code` 是 dgc 的内部词，跟着它走
+ * 等于把两边的部署耦合起来，而且它盖不住「明天新增的第三种 400」。
+ *
  */
 export type PayErrorAction = "retry" | "relogin" | "refreshPlans" | "giveUp";
 

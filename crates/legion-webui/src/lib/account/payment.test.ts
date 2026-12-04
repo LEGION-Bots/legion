@@ -185,7 +185,9 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     ).toBe("retry");
 
     // ⚠️ 400 单独一个值：它**不能重试**（同样的请求再发还是 400），
-    //    但重开 dialog 重拉 `/plans` 是真的解（客户端手里的价目表过期了）。
+    //    但重开 dialog 重拉 `/plans` 可能换掉输入。
+    //    绑的是**整个 400 类**：dgc 下单路径今天有 `UnknownPlanError`（档位不存在）
+    //    + `PlanNotAvailableError`（不在本区域）两个子类，将来还可能新增。
     expect(
       payErrorAction({ kind: "rejected", status: 400, message: "" }),
     ).toBe("refreshPlans");

@@ -851,14 +851,15 @@ export const zh = {
      */
     cannotRetry: "这一步现在做不了 —— 同样的操作再来一次结果不会变。",
     /**
-     * 400（跨区域档位）—— `payErrorAction === "refreshPlans"`。
+     * 400 — `payErrorAction === "refreshPlans"`。
      *
-     * 成因是「客户端手里的价目表过期了」：换过网络（VPN）或服务端改了
-     * `area_mode`。而 `store.open()` 第一行就是 `reset()` 然后重拉 `/plans`，
-     * 所以关掉重开正好是解 —— 这条路本来就存在，只是界面上没写出来。
+     * 绑的是**整个 400 类**：dgc 下单路径今天有两个子类，`UnknownPlanError`
+     * （档位不存在）和 `PlanNotAvailableError`（不在本区域），将来还可能新增。
+     * 所以文案只能保证对所有 400 为真：不能带「换过网络」「区域」这类具体原因。
+     * 而 `store.open()` 第一行就是 `reset()` 然后重拉 `/plans`。
      */
     refreshPlans:
-      "关掉重新打开会重新拉取价目表 —— 如果你刚换过网络，档位也会跟着变。",
+      "关掉重新打开会重新拉取价目表。",
     /** 登录态失效 —— 用户该做的是重新登录，不是重试。 */
     needRelogin: "登录状态已失效，请重新登录后再购买。",
     /**

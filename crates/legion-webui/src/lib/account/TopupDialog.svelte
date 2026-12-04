@@ -383,11 +383,15 @@
                 </p>
               {:else if errAction === "refreshPlans"}
                 <!--
-                  ⚠️ 400（跨区域档位）单独一条，**不能跟 giveUp 合并**（#1365）。
+                  ⚠️ 400 单独一条，**不能跟 giveUp 合并**（#1365）。
 
                   它俩以前共用一个 `giveUp`，于是那一屏只能写一句话：写「晚点再来」
-                  对 400 是假的（换过网络才是一切，时间不是）；写「关掉重开会重拉价目表」
+                  对 400 是假的（重拉价目表才是一切，时间不是）；写「关掉重开会重拉价目表」
                   对 409 是假的（`/plans` 不看运营开关，重开还是那四档）。两句各错一边。
+
+                  ⚠️ 这里绑的是**整个 400 类**，不是「跨区域那一种」：dgc 下单路径今天有
+                  `UnknownPlanError`（档位不存在）+ `PlanNotAvailableError`（不在本区域）
+                  两个 400，将来还可能新增。
                 -->
                 <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-refresh-plans">
                   {t().topup.refreshPlans}

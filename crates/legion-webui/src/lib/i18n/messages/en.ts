@@ -494,11 +494,13 @@ export const en: Messages = {
      * still a 409, since `/plans` ignores the checkout switch). Contract: `i18n/topup-copy.test.ts`. */
     cannotRetry:
       "This step isn't available right now — doing the same thing again gives the same answer.",
-    /** 400 (plan not sold in your region) — `payErrorAction === "refreshPlans"`.
-     * Cause: the client's plan list is stale (you switched networks, or the server
-     * changed `area_mode`). `store.open()` starts with `reset()` and refetches `/plans`. */
+    /** 400 — `payErrorAction === "refreshPlans"`.
+     * One status, several subclasses (`UnknownPlanError` unknown plan code,
+     * `PlanNotAvailableError` not sold in this region) — the wording must hold for the
+     * **whole 400 class**, not just the region case. `store.open()` starts with `reset()`
+     * and refetches `/plans`. */
     refreshPlans:
-      "Closing and reopening this dialog fetches the plans again — if you just switched networks, the plans change with you.",
+      "Closing and reopening this dialog fetches the plans again.",
     /** Session expired — the user needs to sign in again, not retry. */
     needRelogin: "Your session has expired. Please sign in again before buying credits.",
     createTimeoutMaybeCreated:

@@ -17,11 +17,15 @@
  * ## 第二次栽在同一个坑（同一天，方向反过来）
  *
  * 第一版的修法是把建议全塞进 `cannotRetry`，尾巴上写「关掉重新打开会重新
- * 拉取价目表」。ten 指出：那个建议只对 **400**（跨区域档位，客户端手里的
- * 价目表过期了）成立，对 **409**（收银页未开放）是空动作 —— 重开后 `/plans`
- * 返回的还是那四档（`/plans` 不看运营开关），重传还是 409。
+ * 拉取价目表」。ten 指出：那个建议只对 **400** 成立，对 **409**（收银页未开放）
+ * 是空动作 —— 重开后 `/plans` 返回的还是那四档（`/plans` 不看运营开关），重传还是 409。
  * 我用「时间不是解药」的理由删掉了「晚点再来」，转头又写了一个「重开不是解药」
  * 的场景里也成立不了的动作。**同一个病：让一句话对两种情形同时为真。**
+ *
+ * 又一轮更正（ten）：400 下面**不是只有跨区域一种** —— dgc 下单路径今天有两个子类，
+ * `UnknownPlanError`（档位不存在）和 `PlanNotAvailableError`（不在本区域），将来还可能新增。
+ * 所以下面第 3 条断言绑的是**整个 400 类**（行为口径：请求本身说不通、重发不变但重拉能换掉输入），
+ * 不是「跨区域那一种」—— 后者会随 dgc 变动失效。
  *
  * 所以现在按 `payErrorAction` 分成四支，每句话只在它自己那支渲染。
  *
@@ -35,7 +39,8 @@
  * 1. `notCharged` 只陈述事实，不许带任何建议；
  * 2. `cannotRetry`（giveUp：409 / 422）**不许带任何建议动作** —— 既不承诺
  *    「等一等会好」（只对 409 成立），也不给「关掉重开」（只对 400 成立）；
- * 3. `refreshPlans`（400）才许提「重开 / 价目表」；
+ * 3. `refreshPlans`（整个 400 类）才许提「重开 / 价目表」—— **反向断言**：
+ *    这条建议不能悄悄消失，否则 400 又变回死巷；
  * 4. 四种结论各有一句话，互不等同。
  *
  * ⚠️ 这些是**底线**，不是完整规格：它们拦「把两种情形合回一句话」，
@@ -61,12 +66,19 @@ describe("topup 报错文案的分工（#1365）", () => {
     expect(en.topup.cannotRetry).not.toMatch(/later|in a while|soon|reopen|re-open|refresh/i);
   });
 
-  it("refreshPlans（400）才提「重开重拉价目表」", () => {
+  it("refreshPlans（整个 400 类）才提「重开重拉价目表」，且不点具体病因", () => {
     // 反向断言：这条建议不能消失，否则 400 又变回死巷。
     expect(zh.topup.refreshPlans).toMatch(/重新打开|重开/);
     expect(zh.topup.refreshPlans).toMatch(/价目表/);
     expect(en.topup.refreshPlans).toMatch(/reopen|re-open/i);
     expect(en.topup.refreshPlans).toMatch(/plans/i);
+
+    // ⭐ 反向的“反向”：文案只能保证对**所有** 400 子类为真。dgc 下单路径今天有
+    //    `UnknownPlanError`（档位不存在）和 `PlanNotAvailableError`（不在本区域），
+    //    把「换过网络 / 区域」写进文案，就对前一个子类是无关噪声。而那又是 dgc 侧的
+    //    枚举，会随它新增子类而失效 —— 所以判据绑行为，不绑病因。
+    expect(zh.topup.refreshPlans).not.toMatch(/网络|VPN|区域/);
+    expect(en.topup.refreshPlans).not.toMatch(/network|VPN|region/i);
   });
 
   it("四种结论各有一句话，且互不等同（不许悄悄合回一句）", () => {
