@@ -42,12 +42,15 @@
     ownerMarks,
     type TodoItem,
   } from "./model";
-  import { getAccountStore } from "$lib/account/store.svelte";
 
   let { nowMs }: { nowMs: number } = $props();
 
-  const account = getAccountStore();
-  const myName = $derived(account.info.name ?? t().todo.badge.me);
+  /**
+   * ⚠️ 显示名只取 i18n 的 `badge.me`（「我」），**不取 `account.info.name`** ——
+   * 后者是登录账号（手机号），不是给人看的名字。理由写在
+   * `TodoPanel.svelte` 的 `myName` 旁边（那里是同一件事的另一份实现）。
+   */
+  const myName = $derived(t().todo.badge.me);
 
   const item = $derived(todoStore.openedItem);
 
