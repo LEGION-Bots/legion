@@ -9,7 +9,6 @@ import {
   remainingParts,
   resultKindOf,
   hasTimezoneMarker,
-  isRetryable,
   parsePaymentError,
   payErrorAction,
   payErrorMessage,
@@ -167,19 +166,23 @@ describe("parsePaymentError —— 兜底不许再抛", () => {
   });
 });
 
-describe("isRetryable / payErrorAction —— 能不能重试", () => {
+describe("payErrorAction —— 错误之后用户该做什么", () => {
   it("网络问题可重试", () => {
-    expect(isRetryable({ kind: "net", why: "x" })).toBe(true);
     expect(payErrorAction({ kind: "net", why: "x" })).toBe("retry");
   });
 
+  /**
+   * ⚠️ 这一条以前**两边都没测**：被删掉的那个「能不能重试」布尔判据没测它，
+   * 留下的 `payErrorAction` 也没测。删死代码时顺手补上，否则这条分支挂了不该
+   * 有人知道 —— 它管的是「用户还能不能再点一次支付」。
+   */
+  it("⚠️ 坏响应也给一次机会 —— 网络中间层也会给坏响应", () => {
+    expect(
+      payErrorAction({ kind: "bad_response", why: "不是 JSON" }),
+    ).toBe("retry");
+  });
+
   it("⭐ 5xx 可重试；4xx 都不能重试，但 400 和 409 的出路不同（#1365）", () => {
-    expect(
-      isRetryable({ kind: "rejected", status: 503, message: "" }),
-    ).toBe(true);
-    expect(
-      isRetryable({ kind: "rejected", status: 400, message: "" }),
-    ).toBe(false);
     expect(
       payErrorAction({ kind: "rejected", status: 503, message: "" }),
     ).toBe("retry");
@@ -222,7 +225,6 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
       message:
         '{"detail":"该支付方式暂未开放，开放后我们会在客户端里通知你","code":"CHECKOUT_DISABLED"}',
     };
-    expect(isRetryable(prod)).toBe(false);
     expect(payErrorAction(prod)).toBe("giveUp");
     expect(payErrorMessage(prod)).toBe(
       "该支付方式暂未开放，开放后我们会在客户端里通知你",
@@ -230,12 +232,10 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
   });
 
   it("⚠️ 未登录不是「重试」，是「去登录」", () => {
-    expect(isRetryable({ kind: "not_logged_in" })).toBe(false);
     expect(payErrorAction({ kind: "not_logged_in" })).toBe("relogin");
   });
 
   it("⚠️ 环境不支持不重试（重试多少次都是同一个结果）", () => {
-    expect(isRetryable({ kind: "unsupported" })).toBe(false);
     expect(payErrorAction({ kind: "unsupported" })).toBe("giveUp");
   });
 });

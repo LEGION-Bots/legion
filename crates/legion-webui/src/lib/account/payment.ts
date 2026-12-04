@@ -165,26 +165,6 @@ export function parsePaymentError(raw: unknown): PaymentError {
   return { kind: "bad_response", why: String(raw ?? "未知错误") };
 }
 
-/** 这个错误**能不能重试**（界面据此决定给不给「重试」按钮）。 */
-export function isRetryable(e: PaymentError): boolean {
-  switch (e.kind) {
-    case "net":
-      return true;
-    case "rejected":
-      // ⚠️ 5xx 是服务端暂时不行 ⇒ 等一下能好；4xx 是请求本身不对 ⇒ 重试多少次都一样。
-      return e.status >= 500;
-    case "not_logged_in":
-      // 重试没用，得去登录
-      return false;
-    case "unsupported":
-      // 环境不支持，重试也没用
-      return false;
-    case "bad_response":
-      // 多半是接口变了，重试无用；但网络中间层也可能给坏响应 —— 给个机会
-      return true;
-  }
-}
-
 /**
  * 这个错误**用户该做什么**。
  *
