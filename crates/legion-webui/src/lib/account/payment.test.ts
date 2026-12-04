@@ -173,7 +173,7 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     expect(payErrorAction({ kind: "net", why: "x" })).toBe("retry");
   });
 
-  it("⭐ 5xx 可重试，4xx 不行（服务端暂时不行 vs 请求本身不对）", () => {
+  it("⭐ 5xx 可重试；4xx 都不能重试，但 400 和 409 的出路不同（#1365）", () => {
     expect(
       isRetryable({ kind: "rejected", status: 503, message: "" }),
     ).toBe(true);
@@ -183,8 +183,22 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     expect(
       payErrorAction({ kind: "rejected", status: 503, message: "" }),
     ).toBe("retry");
+
+    // ⚠️ 400 单独一个值：它**不能重试**（同样的请求再发还是 400），
+    //    但重开 dialog 重拉 `/plans` 是真的解（客户端手里的价目表过期了）。
     expect(
       payErrorAction({ kind: "rejected", status: 400, message: "" }),
+    ).toBe("refreshPlans");
+
+    // ⚠️ 409 没有出路 —— 重拉 `/plans` 返回还是那四档（`/plans` 不看运营开关），
+    //    重传还是 409。把它俩合回一个 `giveUp`，那一屏就只能说一句对一边为假的话。
+    expect(
+      payErrorAction({ kind: "rejected", status: 409, message: "" }),
+    ).toBe("giveUp");
+
+    // 422（请求体形状不对，我们自己 bug）—— 重拉价目表更不相关
+    expect(
+      payErrorAction({ kind: "rejected", status: 422, message: "" }),
     ).toBe("giveUp");
   });
 

@@ -381,6 +381,17 @@
                 <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-no-retry">
                   {t().topup.cannotRetry}
                 </p>
+              {:else if errAction === "refreshPlans"}
+                <!--
+                  ⚠️ 400（跨区域档位）单独一条，**不能跟 giveUp 合并**（#1365）。
+
+                  它俩以前共用一个 `giveUp`，于是那一屏只能写一句话：写「晚点再来」
+                  对 400 是假的（换过网络才是一切，时间不是）；写「关掉重开会重拉价目表」
+                  对 409 是假的（`/plans` 不看运营开关，重开还是那四档）。两句各错一边。
+                -->
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-refresh-plans">
+                  {t().topup.refreshPlans}
+                </p>
               {:else if errAction === "relogin"}
                 <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-need-relogin">
                   {t().topup.needRelogin}
@@ -513,7 +524,7 @@
           {t().topup.cancel}
         </Button>
         <Button
-          disabled={busy || !store.selected || errAction === "giveUp" || errAction === "relogin"}
+          disabled={busy || !store.selected || (errAction !== null && errAction !== "retry")}
           data-testid="topup-pay"
           onclick={() => void handlePay()}
         >

@@ -487,11 +487,18 @@ export const en: Messages = {
     notCharged: "This isn't your fault. You have not been charged.",
     /** `payErrorAction === "retry"` (network blip / 5xx / bad response). */
     canRetry: "You can try again in a moment.",
-    /** 4xx (server explicitly refused) — retrying gives the same answer (`payErrorAction === "giveUp"`).
-     * ⚠️ No "try again later": that promise only holds for 409 (checkout not enabled yet),
-     * not for a 400 (plan not sold in this region) — no amount of waiting fixes that. */
+    /** 4xx without a way out (409 / 422) — `payErrorAction === "giveUp"`.
+     * ⚠️ No advice at all: not "try again later" (contradicts the locked button),
+     * not "try again later today" (only true for 409), and not "close and reopen"
+     * (only true for 400 — reopening a 409 shows the same plans and posting again is
+     * still a 409, since `/plans` ignores the checkout switch). Contract: `i18n/topup-copy.test.ts`. */
     cannotRetry:
-      "This step isn't available right now — doing the same thing again gives the same answer. Closing and reopening this dialog fetches the plans again.",
+      "This step isn't available right now — doing the same thing again gives the same answer.",
+    /** 400 (plan not sold in your region) — `payErrorAction === "refreshPlans"`.
+     * Cause: the client's plan list is stale (you switched networks, or the server
+     * changed `area_mode`). `store.open()` starts with `reset()` and refetches `/plans`. */
+    refreshPlans:
+      "Closing and reopening this dialog fetches the plans again — if you just switched networks, the plans change with you.",
     /** Session expired — the user needs to sign in again, not retry. */
     needRelogin: "Your session has expired. Please sign in again before buying credits.",
     createTimeoutMaybeCreated:

@@ -1,5 +1,5 @@
 /**
- * ⭐ **充值下单失败那一屏的三句话不能互相打架**（#1365）。
+ * ⭐ **充值下单失败那一屏的几句话不能互相打架**（#1365）。
  *
  * ## 背景：同一屏上曾经有三张嘴
  *
@@ -14,18 +14,31 @@
  * 后两句在同一屏、说相反的事 —— 是 ten 在 #1365 里指出来的那半（他只看到
  * 服务端原话和 `cannotRetry` 打架，`notCharged` 里还藏着第三句）。
  *
+ * ## 第二次栽在同一个坑（同一天，方向反过来）
+ *
+ * 第一版的修法是把建议全塞进 `cannotRetry`，尾巴上写「关掉重新打开会重新
+ * 拉取价目表」。ten 指出：那个建议只对 **400**（跨区域档位，客户端手里的
+ * 价目表过期了）成立，对 **409**（收银页未开放）是空动作 —— 重开后 `/plans`
+ * 返回的还是那四档（`/plans` 不看运营开关），重传还是 409。
+ * 我用「时间不是解药」的理由删掉了「晚点再来」，转头又写了一个「重开不是解药」
+ * 的场景里也成立不了的动作。**同一个病：让一句话对两种情形同时为真。**
+ *
+ * 所以现在按 `payErrorAction` 分成四支，每句话只在它自己那支渲染。
+ *
  * ## 判据为什么落在这里，而不是落在一个渲染测试里
  *
  * 界面那一层没有 jsdom（仓里就没装），渲染断言跑不了。但**冲突的成因不在
  * 渲染，在文案的分工**：一句通用文案想同时对「网络抖了」「区域不对了」
  * 「收银页没开」都成立，就不可能。
  *
- * ⇒ 所以判据是**分工**，用两条否定式断言钉住：
- * 1. `notCharged` 只陈述事实，**不许带任何建议**；
- * 2. `cannotRetry` **不许承诺「等一等会好」** —— 那个承诺只对 409 成立，
- *    对 400（档位不属于本区域）等到天亮也不会好。
+ * ⇒ 判据是**分工**，用否定式断言钉住：
+ * 1. `notCharged` 只陈述事实，不许带任何建议；
+ * 2. `cannotRetry`（giveUp：409 / 422）**不许带任何建议动作** —— 既不承诺
+ *    「等一等会好」（只对 409 成立），也不给「关掉重开」（只对 400 成立）；
+ * 3. `refreshPlans`（400）才许提「重开 / 价目表」；
+ * 4. 四种结论各有一句话，互不等同。
  *
- * ⚠️ 这两条是**底线**，不是完整规格：它们拦「重新长出第三张嘴」，
+ * ⚠️ 这些是**底线**，不是完整规格：它们拦「把两种情形合回一句话」，
  * 拦不住「写了一句新的错话」。全文案的正误还得人读。
  */
 
@@ -41,18 +54,31 @@ describe("topup 报错文案的分工（#1365）", () => {
     expect(en.topup.notCharged).not.toMatch(/retry|try again|later|again/i);
   });
 
-  it("cannotRetry 不许承诺「等一等会好」", () => {
-    // 400 跨区域是「客户端手里的档位表过期了」，不是「服务端忙着呢」——
-    // 时间对它是无效解药，v09 之前那句「晚点再来」在骗人。
-    expect(zh.topup.cannotRetry).not.toMatch(/晚点|稍后|过一会|等一会/);
-    expect(en.topup.cannotRetry).not.toMatch(/later|in a while|soon/i);
+  it("cannotRetry（409 / 422）不带任何建议动作", () => {
+    // 「晚点再来」只对 409 成立、对 400 是假的；「关掉重开」只对 400 成立、
+    // 对 409 是假的。giveUp 这一支两种情况都收，所以两个都不许写。
+    expect(zh.topup.cannotRetry).not.toMatch(/晚点|稍后|过一会|等一会|重新打开|重开|刷新/);
+    expect(en.topup.cannotRetry).not.toMatch(/later|in a while|soon|reopen|re-open|refresh/i);
   });
 
-  it("三种结论各有一句话，且互不等同（不许悄悄合回一句）", () => {
+  it("refreshPlans（400）才提「重开重拉价目表」", () => {
+    // 反向断言：这条建议不能消失，否则 400 又变回死巷。
+    expect(zh.topup.refreshPlans).toMatch(/重新打开|重开/);
+    expect(zh.topup.refreshPlans).toMatch(/价目表/);
+    expect(en.topup.refreshPlans).toMatch(/reopen|re-open/i);
+    expect(en.topup.refreshPlans).toMatch(/plans/i);
+  });
+
+  it("四种结论各有一句话，且互不等同（不许悄悄合回一句）", () => {
     for (const m of [zh, en]) {
-      const trio = [m.topup.canRetry, m.topup.cannotRetry, m.topup.needRelogin];
-      expect(new Set(trio).size).toBe(3);
-      for (const s of trio) expect(s.trim().length).toBeGreaterThan(0);
+      const quartet = [
+        m.topup.canRetry,
+        m.topup.cannotRetry,
+        m.topup.refreshPlans,
+        m.topup.needRelogin,
+      ];
+      expect(new Set(quartet).size).toBe(4);
+      for (const s of quartet) expect(s.trim().length).toBeGreaterThan(0);
     }
   });
 });

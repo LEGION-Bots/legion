@@ -184,8 +184,24 @@ export function isRetryable(e: PaymentError): boolean {
  *
  * ⚠️ 花钱的界面报错，**必须回答「我是不是已经被扣钱了」** ——
  * 不说清楚，用户会去查账单、甚至找客服。
+ *
+ * ## 为什么是四个值，不是三个（#1365）
+ *
+ * 原来 4xx 全归 `giveUp`，于是那一屏只能说一句通用的话：要么写成
+ * 「晚点再来」（只对 409 成立 —— 运营开关关了，开了就好），要么写成
+ * 「关掉重开会重新拉价目表」（只对 400 成立 —— 客户端手里的档位表过期了）。
+ * **一句话不可能对两种情形同时为真**，而这两个确实需要用户做不同的事。
+ *
+ * | 状态 | dgc 侧语义 | 用户的真出路 |
+ * |---|---|---|
+ * | 400 | `BadRequestError` —— 下单只有一种：`PlanNotAvailableError` 跨区域档位 | 重开 dialog 重拉 `/plans`（换过网络 / 服务端改了 `area_mode`） |
+ * | 409 | `CheckoutDisabledError` —— 运营开关关着（海外全员、几天窗口态） | **没有** —— 重开还是那四档，重传还是 409 |
+ * | 422 | 请求体形状不对（我们自己的 bug） | 没有 |
+ *
+ * 所以 400 单独一个值。⚠️ 只认状态码，不认 `code` 字段：`code` 是 dgc 的
+ * 内部词，跟着它等于把两边的部署耦合起来。
  */
-export type PayErrorAction = "retry" | "relogin" | "giveUp";
+export type PayErrorAction = "retry" | "relogin" | "refreshPlans" | "giveUp";
 
 export function payErrorAction(e: PaymentError): PayErrorAction {
   switch (e.kind) {
@@ -197,7 +213,11 @@ export function payErrorAction(e: PaymentError): PayErrorAction {
     case "bad_response":
       return "retry";
     case "rejected":
-      return e.status >= 500 ? "retry" : "giveUp";
+      if (e.status >= 500) return "retry";
+      // ⚠️ 只给 400 开「重拉档位」的口子，**不是所有 4xx**：
+      //    409 重拉无效（`/plans` 不看运营开关，返回还是那四档），
+      //    422 是请求体形状不对，重拉更不相关。
+      return e.status === 400 ? "refreshPlans" : "giveUp";
   }
 }
 
