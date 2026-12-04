@@ -54,6 +54,7 @@
   import {
     formatCredits,
     payErrorAction,
+    payErrorMessage,
     remainingMs,
     remainingParts,
     resultKindOf,
@@ -187,6 +188,29 @@
   const activeError = $derived(store.orderError);
 
   /**
+   * 下单失败后，**用户能不能再点那颗按钮**。
+   *
+   * ## 为什么必须真的用上 `payErrorAction`
+   *
+   * 这个函数在 `payment.ts` 里写过、测过，但**从来没被界面调用**（#1365）——
+   * 于是「4xx 不给重试」这条判据只存在于单测里，按钮永远可点。
+   * 一个没人调用的判据函数等于不存在。
+   *
+   * ## 只在 `createError` 阶段算
+   *
+   * `store.orderError` 在轮询失败（`pollError`）时也会被写 —— 那种错误属于另一屏、
+   * 且有「继续轮询」的语义，不能拿它锁下单按钮。
+   */
+  const errAction = $derived(
+    store.phase === "createError" && activeError
+      ? payErrorAction(activeError)
+      : null,
+  );
+
+  /** 服务端原话（能剥出 `detail` 就剥）—— 空串 = 没什么可说的。 */
+  const errorDetail = $derived(activeError ? payErrorMessage(activeError) : "");
+
+  /**
    * `unknown` 状态的**原始字符串** —— 必须显示出来。
    *
    * ⚠️ 报障时「服务端到底返回了什么」是唯一能查下去的线索。
@@ -299,6 +323,21 @@
             <XIcon class="text-destructive mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <div class="min-w-0 flex-1">
               <p class="text-sm">{t().topup.createFailed}</p>
+              <!--
+                ⭐ 服务端原话**升成人话一行**（#1365）。
+
+                以前它跟状态码挤在下面那条 6px mono 里 —— 看得见但读不出，
+                而这句话往往就是「该支付方式暂不可用」这种、直接决定用户下一步的事实。
+                剥 `detail` 的规则在 `payment.ts::payErrorMessage`（可单测）。
+              -->
+              {#if errorDetail}
+                <p
+                  class="text-foreground/90 mt-1 text-xs break-words"
+                  data-testid="topup-create-error-msg"
+                >
+                  {errorDetail}
+                </p>
+              {/if}
               <!-- ⚠️ 「钱没有被扣」必须有 —— 花钱的界面报错，用户第一反应是「是不是已经扣了」 -->
               <p class="text-muted-foreground mt-0.5 text-xs">{t().topup.notCharged}</p>
               <!--
@@ -315,9 +354,25 @@
                   {t().topup.createTimeoutMaybeCreated}
                 </p>
               {/if}
+              <!--
+                ⭐ 判据在 `payment.ts::payErrorAction`（可单测）；这里只渲染它的结论。
+
+                为什么必须有一句而不是默默把按钮变灰：灰按钮不给原因，
+                用户的第一反应是「界面坏了」，而不是「这一步现在做不了」。
+              -->
+              {#if errAction === "giveUp"}
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-no-retry">
+                  {t().topup.cannotRetry}
+                </p>
+              {:else if errAction === "relogin"}
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-need-relogin">
+                  {t().topup.needRelogin}
+                </p>
+              {/if}
               {#if activeError.kind === "rejected"}
+                <!-- 状态码留作报障线索（正文已经单独显示了，不重复） -->
                 <p class="text-muted-foreground/70 mt-1 font-mono text-[11px] break-all">
-                  HTTP {activeError.status} · {activeError.message}
+                  HTTP {activeError.status}
                 </p>
               {/if}
             </div>
@@ -441,7 +496,7 @@
           {t().topup.cancel}
         </Button>
         <Button
-          disabled={busy || !store.selected}
+          disabled={busy || !store.selected || errAction === "giveUp" || errAction === "relogin"}
           data-testid="topup-pay"
           onclick={() => void handlePay()}
         >

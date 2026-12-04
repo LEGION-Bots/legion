@@ -481,6 +481,10 @@ export const en: Messages = {
     pleaseWait: "Please wait",
     createFailed: "Couldn't create the order",
     notCharged: "This isn't your fault. You have not been charged — try again later.",
+    /** 4xx (server explicitly refused) — retrying gives the same answer (`payErrorAction === "giveUp"`). */
+    cannotRetry: "This step isn't available right now — retrying won't help, and you have not been charged. Try again later or contact us.",
+    /** Session expired — the user needs to sign in again, not retry. */
+    needRelogin: "Your session has expired. Please sign in again before buying credits.",
     createTimeoutMaybeCreated:
       "If that was a network timeout, the order may already have been created. Check the account page before ordering again.",
 

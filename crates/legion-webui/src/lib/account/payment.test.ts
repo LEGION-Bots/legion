@@ -12,6 +12,7 @@ import {
   isRetryable,
   parsePaymentError,
   payErrorAction,
+  payErrorMessage,
   pollDelayMs,
   remainingMs,
   samePriceUnit,
@@ -195,6 +196,45 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
   it("⚠️ 环境不支持不重试（重试多少次都是同一个结果）", () => {
     expect(isRetryable({ kind: "unsupported" })).toBe(false);
     expect(payErrorAction({ kind: "unsupported" })).toBe("giveUp");
+  });
+});
+
+describe("payErrorMessage —— 服务端原话给人看", () => {
+  it("⭐ FastAPI 的 `detail` 包一剥，但只剥一层", () => {
+    expect(
+      payErrorMessage({
+        kind: "rejected",
+        status: 409,
+        message: '{"detail":"该支付方式暂不可用"}',
+      }),
+    ).toBe("该支付方式暂不可用");
+  });
+
+  it("⚠️ 剥不出来必须原样返回 —— 宁可难看，不可丢失（#640）", () => {
+    // 纯文本正文
+    expect(
+      payErrorMessage({ kind: "rejected", status: 503, message: "upstream down" }),
+    ).toBe("upstream down");
+    // 是 JSON 但没有 detail
+    expect(
+      payErrorMessage({ kind: "rejected", status: 502, message: '{"msg":"bad gateway"}' }),
+    ).toBe('{"msg":"bad gateway"}');
+    // detail 不是字符串
+    expect(
+      payErrorMessage({ kind: "rejected", status: 400, message: '{"detail":{"why":"x"}}' }),
+    ).toBe('{"detail":{"why":"x"}}');
+    // 空白正文 —— 空串，不是 undefined，也不是 "null"
+    expect(payErrorMessage({ kind: "rejected", status: 500, message: "   " })).toBe("");
+  });
+
+  it("网络 / 坏响应带上原始原因", () => {
+    expect(payErrorMessage({ kind: "net", why: "连接超时" })).toBe("连接超时");
+    expect(payErrorMessage({ kind: "bad_response", why: "不是 JSON" })).toBe("不是 JSON");
+  });
+
+  it("⚠️ 未登录 / 不支持没有「服务端原话」这回事 —— 空串，由界面自己的文案管", () => {
+    expect(payErrorMessage({ kind: "not_logged_in" })).toBe("");
+    expect(payErrorMessage({ kind: "unsupported" })).toBe("");
   });
 });
 

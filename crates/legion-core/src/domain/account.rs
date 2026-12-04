@@ -234,6 +234,15 @@ impl std::fmt::Display for LlmAuthIssue {
 /// ⚠️ **`amount_yuan` / `unit_price_yuan` 是服务端给的展示串，直接显示**。
 /// 客户端**不自己算钱** —— 契约 §三③。哪怕「¥100 除以 1000 = ¥0.1」看起来
 /// 毫无歧义，也不算：算钱的地方只要有两处，早晚会漂。
+///
+/// ⚠️⚠️ **名字里的 `yuan` 不是币种声明**（2026-12-04，#1365）。
+/// dgc 按请求 IP 下发本区域档位：国内 IP 拿到 `¥5`，海外 IP 拿到 `$5`，
+/// 而字段名没变（dgc 的纪律是「只加不改」）。所以：
+/// **别按名字假设币种，也别拿它做算术** —— 两个理由各自都够。
+///
+/// 服务端还会回一个 `currency`（`"CNY"` / `"USD"`），**本结构故意不建模**：
+/// 现在没有任何一处要按币种分支，加一个没人读的字段等于多一份事实源。
+/// 真要分支（比如换掉「用支付宝支付」那句文案）时再加 `Option<String>`。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 // ⚠️ **必须显式 camelCase**：IPC 回来的字段是 serde 原样，前端契约用 camelCase。
 //    不写的话 `amount_yuan` 到前端就是 `amount_yuan`，而 TS 类型写的是
@@ -249,9 +258,9 @@ pub struct PaymentPlan {
     pub credits: i64,
     /// 售价（**分**）。整数，服务端用整数运算，我们只透传。
     pub amount_cents: i64,
-    /// 售价展示串，如 `¥100`（**直接显示，别重算**）。
+    /// 售价展示串，如 `¥100` / `$5`（**直接显示，别重算**；名字里的 `yuan` 不作数）。
     pub amount_yuan: String,
-    /// 每积分单价展示串，如 `¥0.10`（**直接显示，别重算**）。
+    /// 每积分单价展示串，如 `¥0.10` / `$0.10`（**直接显示，别重算**）。
     pub unit_price_yuan: String,
 }
 

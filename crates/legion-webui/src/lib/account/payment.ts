@@ -20,15 +20,28 @@
 
 // ═══════════════════════ 类型（跟 Rust 一一对应）═══════════════════════
 
-/** 一个积分档位（`GET /v1/payment/plans` 的一项）。 */
+/**
+ * 一个积分档位（`GET /v1/payment/plans` 的一项）。
+ *
+ * ⚠️ 服务端还会回 `currency`（`"CNY"` / `"USD"`）—— **本类型暂时不建模**。
+ *    2026-12-04 起 dgc 按请求 IP 下发本区域档位（#1365），但字段没增没减没改名，
+ *    serde 会把 `currency` 静默丢掉。展示全靠 `amountYuan` 里的符号。
+ *    真要按币种分支（比如换掉「用支付宝支付」那句文案）时再加，**别提前加个没人读的字段**。
+ */
 export type PaymentPlan = {
   code: string;
   name: string;
   credits: number;
   amountCents: number;
-  /** 展示串，如 `¥100` —— **直接用，不要重算**。 */
+  /**
+   * 售价展示串，如 `¥100` / `$5` —— **直接用，不要重算**。
+   *
+   * ⚠️ 字段名里那个 `yuan` 是历史包袱：海外 IP 拿到的价格是 `$5`。
+   *    dgc 只加不改（币种走新字段 `currency`），所以这个名字不会改。
+   *    ⇒ **别按名字假设币种**，也**别拿它做算术**（两句话，两个理由）。
+   */
   amountYuan: string;
-  /** 展示串，如 `¥0.10` —— **直接用，不要重算**。 */
+  /** 每积分单价展示串，如 `¥0.10` / `$0.10` —— **直接用，不要重算**（同上，名字里的 `yuan` 不作数）。 */
   unitPriceYuan: string;
 };
 
@@ -185,6 +198,48 @@ export function payErrorAction(e: PaymentError): PayErrorAction {
       return "retry";
     case "rejected":
       return e.status >= 500 ? "retry" : "giveUp";
+  }
+}
+
+/**
+ * 服务端拒绝时，**给用户看的那句话**。
+ *
+ * ## 为什么要剥一层 JSON
+ *
+ * dgc 的错误正文是 FastAPI 形状（`{"detail": "该支付方式暂不可用"}`），
+ * 原样贴到界面上，用户看到的是花括号和引号。
+ *
+ * ## ⚠️ 剥不出来必须原样返回
+ *
+ * 不是 JSON / 没有 `detail` / `detail` 不是字符串 ⇒ **原样返回**。
+ * 理由同 `Rejected.message` 的约定（#640）：把服务端原话换成概括，
+ * 真因就永远查不出来了。宁可难看，不可丢失。
+ *
+ * ## ⚠️ 只解析形状，**不匹配文案**
+ *
+ * 绝不认「该支付方式暂不可用」这种字符串 —— 文案会变，判据挂在文案上就会静默失效。
+ * 要按类型分支，让服务端给一个稳定字段（`code`），别在这里做字符串嗅探。
+ */
+export function payErrorMessage(e: PaymentError): string {
+  switch (e.kind) {
+    case "rejected": {
+      const raw = e.message.trim();
+      if (!raw.startsWith("{")) return raw;
+      try {
+        const v: unknown = JSON.parse(raw);
+        const d = (v as { detail?: unknown } | null)?.detail;
+        if (typeof d === "string" && d.trim()) return d.trim();
+      } catch {
+        // 不是 JSON ⇒ 落到下面原样返回
+      }
+      return raw;
+    }
+    case "net":
+    case "bad_response":
+      return e.why;
+    default:
+      // not_logged_in / unsupported 有各自的界面文案，没有「服务端原话」这回事
+      return "";
   }
 }
 
