@@ -109,4 +109,31 @@ describe("topup 报错文案的分工（#1365）", () => {
     expect(zh.topup.payWith("$5")).not.toMatch(named);
     expect(en.topup.payWith("$5")).not.toMatch(named);
   });
+
+  it("退款口径不写绝对否定句（条款 4.3 有例外，别把例外也否了）", () => {
+    // 以前是「购买积分不可退款」/ "non-refundable"，而站点 `terms.html` 4.3
+    // 是两行：不支持退款 ＋ 「如因我们的原因按比例退未消耗部分」。
+    //
+    // 判据钉在**词**上而不是整句上：下一任可以随便改措辞，
+    // 只要不再回到「无例外地宣称不退」。
+    const absolute = /不可退款|不支持退款|non-?refundable/i;
+    expect(zh.topup.refundNote).not.toMatch(absolute);
+    expect(en.topup.refundNote).not.toMatch(absolute);
+  });
+
+  it("说了邮件就必须给地址（legion 是独立客户端，没有站点可点）", () => {
+    // 这一屏是付费界面，但用户可能从没打开过 digitego.cn ——
+    // 单纯一句「邮件协商」对他就是个**找不到入口的指示**
+    // （同 `refundedContact` 以前那句「请联系客服」：legion 里根本没有客服入口）。
+    for (const [lang, s] of [
+      ["zh", zh.topup.refundNote],
+      ["en", en.topup.refundNote],
+      ["zh(refunded)", zh.topup.refundedContact],
+      ["en(refunded)", en.topup.refundedContact],
+    ] as const) {
+      if (/邮件|email/i.test(s)) {
+        expect(s, `${lang}: 说了邮件却没给地址`).toMatch(/@/);
+      }
+    }
+  });
 });

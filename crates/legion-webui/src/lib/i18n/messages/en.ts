@@ -466,7 +466,14 @@ export const en: Messages = {
     plansFailedHint: "Can't reach the server, so prices aren't available. Your network is fine — the service may be under maintenance. Try again in a moment.",
     retry: "Retry",
     cancel: "Cancel",
-    noRefund: "Credit purchases are non-refundable",
+    /**
+     * Refund wording (owner's call, 2026-12-04): "one channel — negotiate by email";
+     * **not** a self-service-refund promise. See zh.ts for the full reasoning.
+     *
+     * Must carry the address: legion is a standalone client, the user may never
+     * have opened digitego.cn — "email us" without an address is an empty door.
+     */
+    refundNote: "Refunds: email 303359166@qq.com",
     /** The primary footer button while **nothing is selected** — neutral. See zh.ts. */
     payAction: "Continue",
     chooseHint: "Choose a plan",
@@ -539,7 +546,7 @@ export const en: Messages = {
 
     refundedTitle: "This order was refunded",
     refundedDesc: (amount: string) => `${amount} has been returned to your original payment method — usually within 1–3 business days.`,
-    refundedContact: "If you have questions, contact support with the order number.",
+    refundedContact: "If you have questions, email 303359166@qq.com with the order number.",
 
     unknownTitle: "Payment status needs confirmation",
     unknownDesc: (raw: string) => `The server returned a status we don't recognise yet (${raw}).`,
