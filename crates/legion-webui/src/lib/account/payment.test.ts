@@ -188,6 +188,31 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     ).toBe("giveUp");
   });
 
+  /**
+   * ⭐⭐ **409 = 「能力现在没开」，不是「服务端暂时不行」。**
+   *
+   * dgc `451f344`（2026-12-04）把运营开关关闭从 503 改成了 409
+   * `CHECKOUT_DISABLED`。判据靠的**只有状态码**，不认 `code` 字段 ——
+   * 但这里把生产真实响应体原样拿进来当夹具，因为下一任改中间件时
+   * 最先坏的就是「body 形状变了、状态码没变」。
+   *
+   * ⚠️ 这条拉不住的是「有人把 409 改回 5xx」—— 那就回到「用户无限重试」
+   * 的那个 bug。见 `payErrorAction` 注释。
+   */
+  it("409 CHECKOUT_DISABLED ⇒ 不给重试（生产原样响应）", () => {
+    const prod = {
+      kind: "rejected" as const,
+      status: 409,
+      message:
+        '{"detail":"该支付方式暂未开放，开放后我们会在客户端里通知你","code":"CHECKOUT_DISABLED"}',
+    };
+    expect(isRetryable(prod)).toBe(false);
+    expect(payErrorAction(prod)).toBe("giveUp");
+    expect(payErrorMessage(prod)).toBe(
+      "该支付方式暂未开放，开放后我们会在客户端里通知你",
+    );
+  });
+
   it("⚠️ 未登录不是「重试」，是「去登录」", () => {
     expect(isRetryable({ kind: "not_logged_in" })).toBe(false);
     expect(payErrorAction({ kind: "not_logged_in" })).toBe("relogin");
