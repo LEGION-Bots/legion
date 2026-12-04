@@ -29,7 +29,6 @@
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import TodoDrawer from "./TodoDrawer.svelte";
-  import { getAccountStore } from "$lib/account/store.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import {
     BOARD_COLUMNS,
@@ -743,12 +742,17 @@
   /**
    * ⭐ 归属位要画什么（`#作者` `@归属`，v12）。
    *
-   * ⚠️ **用户名从 account 取，不在 todo 里存** —— todo 只存 `"user"` 这个标识，
-   * 真名属于账户域（判据：同一个"我"，在 todo / 聊天 / 设置里必须显示同一个名字）。
-   * 没登录 / 没拿到名字时退回 `#我`（i18n 的 `badge.me`），不显示空白。
+   * ⚠️ **显示名只取 i18n 的 `badge.me`（「我」），不取 `account.info.name`。**
+   *
+   * 后者是**登录账号**（手机号 / 邮箱前缀），不是给人看的名字 ——
+   * 曾经拿它当显示名，2026-12-04 的截图上归属位是 `@13242851945`、
+   * 归属下拉里是 `@13242851945`、记录位是 `#13242851945`。
+   *
+   * 要真名得先给账户加 `displayName`（`AccountInfo` 现在只有 `name` / `email`），
+   * 在那之前一律「我」。判据：宁可统一说「我」，也别让账号串漏进界面。
+   * 守卫在 `lib/todo/me-label.test.ts`（扫源码，回写就红）。
    */
-  const account = getAccountStore();
-  const myName = $derived(account.info.name ?? t().todo.badge.me);
+  const myName = $derived(t().todo.badge.me);
 
   function marks(item: TodoItem) {
     return ownerMarks(item, myName);
