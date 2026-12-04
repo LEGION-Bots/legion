@@ -88,9 +88,23 @@ pub enum ChangedBy {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomainChanged {
-    /// 哪个域：`"todo"` / 将来的 `"mail"` …
+    /// 哪个域：`"todo"` / `"chat"` / 将来的 `"mail"` …
     pub domain: &'static str,
     pub by: ChangedBy,
+    /// ⭐ **哪个 agent 的那份变了**（2026-12-04）—— 只有 `chat` 带。
+    ///
+    /// ## 为什么必须有
+    ///
+    /// `chat` 的刷新动作是「重读当前会话」。没有归属就分不出
+    /// 「你在看的这个跑完了一轮」和「别的 agent 跑完了」——
+    /// 后者会白白把你看的那份重置（丢掉你「加载更老」拉进来的历史）。
+    ///
+    /// ## ⚠️ 为什么是 `Option` 且 `skip_serializing_if`
+    ///
+    /// `todo` / `models` 是**全局**的，没有归属 —— 给它们编一个 agent 就是编事实。
+    /// 不带这个键，前端那边 `e.agent` 就是 `undefined`（契约里的 `agent?: string`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// 发一条「这个域变了」。
@@ -105,7 +119,12 @@ pub struct DomainChanged {
 pub fn emit_domain_changed(app: &tauri::AppHandle, domain: &'static str, by: ChangedBy) {
     use tauri::Emitter;
 
-    let payload = DomainChanged { domain, by };
+    let payload = DomainChanged {
+        domain,
+        by,
+        // 这条通用入口不带归属 —— 要带的（`chat`）走专用入口，见下面
+        agent: None,
+    };
     if let Err(e) = app.emit(EVENT_DOMAIN_CHANGED, &payload) {
         // ⚠️ 只打日志，不上抛 —— 见上
         eprintln!("[change-events] emit 失败（{domain}）：{e}");
@@ -115,4 +134,35 @@ pub fn emit_domain_changed(app: &tauri::AppHandle, domain: &'static str, by: Cha
 /// `todo` 域的便捷入口。
 pub fn todo_changed(app: &tauri::AppHandle, by: ChangedBy) {
     emit_domain_changed(app, "todo", by);
+}
+
+/// ⭐ `chat` 域的入口 —— **一轮真的落库了**（2026-12-04）。
+///
+/// ## ⚠️ 它跟 `emit_domain_changed` 的差别只有一样：带 `agent`
+///
+/// 不是「记不住参数所以单开一个」，而是**语义不同**：
+/// `emit_domain_changed` 描述的是「某个域的数据变了」（全局）；
+/// 这一条描述的是「**某个伙伴的**聊天记录多了一轮」（带归属）。
+/// 把 `agent` 塞进那个通用签名，就得给每个调用点填一个 `None`。
+///
+/// ## 什么时候调
+///
+/// `legion_ides::chat_log_hook::ChatLogHook` 在 `append_turn` **成功之后**
+/// 通过 [`crate::chat_notifier::TauriChatNotifier`] 叫一声。
+///
+/// ⚠️ 落库失败**不调** —— 说了「存好了」而库里没有，
+/// 前端重读一次还是空的（那一次刷新就成了假动作）。
+pub fn chat_turn_saved(app: &tauri::AppHandle, agent: &str) {
+    use tauri::Emitter;
+
+    let payload = DomainChanged {
+        domain: "chat",
+        // 落库发生在 TurnEnd hook 里 —— 不是人在界面点出来的
+        by: ChangedBy::Agent,
+        agent: Some(agent.to_string()),
+    };
+    if let Err(e) = app.emit(EVENT_DOMAIN_CHANGED, &payload) {
+        // 同 `emit_domain_changed`：只打日志，不上抛
+        eprintln!("[change-events] emit 失败（chat/{agent}）：{e}");
+    }
 }

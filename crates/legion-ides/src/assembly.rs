@@ -680,6 +680,14 @@ pub struct ChatLogTarget {
     /// ⚠️ 聊天记录（`ChatLogHook`）和工具审计（`ToolAuditSink`）**必须用同一个**，
     /// 否则 `chat_tool_call.turn_id` 关联不上 `chat_turn.id`。
     pub run_id: String,
+    /// ⭐ **存下来之后告诉谁**（2026-12-04）—— `None` = 不说（测试路径）。
+    ///
+    /// ## 为什么它属于「落盘目标」而不属于 host
+    ///
+    /// 它描述的是「这一轮存进哪里、存完该让谁知道」——**同一个动作的两半**。
+    /// 放到 host 上再在 `create` 里拼回来，就变成“两个地方的配置必须一致”，
+    /// 而那类一致永远会漂（`run_id` 当年就是这么掉的坑）。
+    pub notifier: Option<Arc<dyn super::chat_log_hook::ChatLogNotifier>>,
 }
 
 /// 把聊天记录 hook 装到 agent 上（`None` ⇒ 原样返回）。
@@ -695,7 +703,9 @@ pub struct ChatLogTarget {
 /// `tests/chat_log_hook.rs` 有哨兵测试守这条。
 fn install_chat_log(agent: Agent, target: Option<ChatLogTarget>) -> Agent {
     let Some(t) = target else { return agent };
-    let (start, end) = super::chat_log_hook::ChatLogHook::pair(t.db, t.agent_id, t.run_id);
+    let (start, end) = super::chat_log_hook::ChatLogHook::pair_with_notifier(
+        t.db, t.agent_id, t.run_id, t.notifier,
+    );
 
     // ⚠️⚠️ `Hooks::add` 返回 `Option<被顶掉的那个>`：**`None` = 装成功了**。
     //    反直觉，我第一次写就把语义写反了（`.expect()` 直接 panic）。

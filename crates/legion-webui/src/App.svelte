@@ -99,6 +99,8 @@ import { createDraftStore } from "$lib/chat/drafts";
   // ⭐ 埋点接线（#1292）—— 一个入口装配 reporter + 生命周期 + 退出钩子
   import { installTelemetry } from "$lib/telemetry";
   import { agentToSyncChat } from "$lib/chat/follow-view-agent";
+  import { showsLiveElsewhere } from "$lib/chat/live-elsewhere";
+  import { shouldReloadAfterTurnEnd } from "$lib/chat/reload-after-turn";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
@@ -626,6 +628,50 @@ const drafts = createDraftStore();
     else chat.load(agentId, msgs, meta);
   }
 
+  /**
+   * ⭐ **一轮跑完、真的落库了 ⇒ 把用户正开着的那份重读一次**（2026-12-04）。
+   *
+   * ## 它补的是哪个洞
+   *
+   * 被传呼中心 / 后台任务唤醒的一轮，用户可能一直开着那个会话看：
+   *
+   * | 链路 | 结果 |
+   * |---|---|
+   * | 事件 → `chatStore.route` | 会话已 hydrated ⇒ 能接（但这轮开头那段早没了）|
+   * | 落库 | `Stage::TurnEnd` 才有 ⇒ 跑完那一刻库里才有这轮 |
+   * | 界面 | **没人重读库** ⇒ 空着，得切走再切回才看得到 |
+   *
+   * ⇒ 后端在**落库成功之后**发 `domain:changed(chat, agent)`，这里接住。
+   *
+   * ## 四道闸，每一道都对应一种白费的代价
+   *
+   * （判据本体在 `shouldReloadAfterTurnEnd`，这里只负责取数 —— 真值表在它的测试里）
+   *
+   * 1. `!agentId` —— 事件没说清是谁，宁可不动（编一个目标就是猜）。
+   * 2. 没在看任何会话 —— 没有「当前那份」可读。
+   * 3. `agentId !== viewing` —— **别的伙伴跑完了**。重读会把用户正在看的那份
+   *    重置回首屏 30 轮（丢掉「加载更老」拉进来的历史），纯亏。
+   * 4. `chat.hasLiveStream(viewing)` —— 正在吐的那一轮**库里没有半截**，
+   *    重读会把它抹掉（`loadMessages` 头上那条 #156 的老坑）。
+   *
+   * ⚠️ 第 4 道**不能省**：落库先于 `done` 事件，而“这一轮落库了我还在流”是可能的
+   * （落库在 TurnEnd hook 里，`done` 在它之后才发 ⇒ 两者之间有一个窗口）。
+   */
+  async function refreshCurrentChat(agentId: string | undefined): Promise<void> {
+    const viewing = chat.agentId;
+    // ⚠️ 判据本体在 `shouldReloadAfterTurnEnd`（纯函数，真值表已穷举）
+    if (
+      !shouldReloadAfterTurnEnd({
+        eventAgent: agentId,
+        viewing,
+        hasLiveStream: chat.hasLiveStream(viewing),
+      })
+    ) {
+      return;
+    }
+    await loadMessages(viewing);
+  }
+
   /* ══════════════════════════════════════════
      装配（不是业务逻辑 —— 这层只管 store / 订阅的接线）
      仍未挂上的东西只看**文件头那张表**，别在这里再列一遍（两个位置写状态 = 必然变谎）
@@ -898,7 +944,11 @@ const drafts = createDraftStore();
       // ⚠️ 必须 await —— `listen` 是异步注册的，不 await 可能丢掉最早那几条事件。
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 domain:changed", async () => {
-        unwireChanges = await wireDomainChanges();
+        unwireChanges = await wireDomainChanges({
+          chat: (e) => {
+            void refreshCurrentChat(e.agent);
+          },
+        });
       });
 
       // ②.6 ⭐ **预读模型清单**（不 await、不影响首屏）
@@ -2497,6 +2547,21 @@ const drafts = createDraftStore();
       <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
         {#if view.agent}
           {@const agent = view.agent}
+          <!--
+            ⭐ **「它在跑，但这轮内容我拿不到」**（2026-12-04）
+
+            两个输入都不是本层的：`liveAgents`（侧栏那路订阅，跨 agent 全收）
+            与 `chat.hasLiveStream`（当前会话的内存态）。判据本体是纯函数
+            `showsLiveElsewhere`，四格真值表在它自己的测试里穷举。
+
+            ⚠️ 读 `liveAgents.isBusy()` 必须在**模板表达式**里（像这里），
+               别包进 `$derived` 的函数体 —— 它内部读的是 `$state`，
+               包错了形式会变成“值早算完了不再变”。
+          -->
+          {@const liveElsewhere = showsLiveElsewhere({
+            liveBusy: liveAgents.isBusy(agent.id),
+            hasLiveStream: chat.hasLiveStream(agent.id),
+          })}
           <ChatPane
             agent={agent}
             drafts={drafts}
@@ -2523,6 +2588,7 @@ const drafts = createDraftStore();
             {loadOlder}
             hasOlder={chat.hasOlder}
             turnStartOf={chat.turnStartOf}
+            {liveElsewhere}
           />
         {:else}
           <!--

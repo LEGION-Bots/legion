@@ -79,6 +79,34 @@ struct StartedInfo {
 
 type Started = Arc<Mutex<Option<StartedInfo>>>;
 
+/// ⭐ **「这一轮真的存下来了」** —— 给界面听的（2026-12-04）。
+///
+/// ## 为什么需要这个口子
+///
+/// 被传呼中心唤醒的 agent 会在后台跑一轮。用户切到它时聊天区是空的：
+/// 内存里没有骨架（`chatStore.route` 对没打开过的会话整批丢事件），
+/// 库里也还没有这一轮（落库就发生在**这里**）。⇒ 它跑完了也没人告诉界面，
+/// 用户得切走再切回才看得到。
+///
+/// ## ⚠️ 为什么不在前端接 `done` 事件
+///
+/// 能接，但那要求「落库早于 `done`」这个**跨 crate 的时序**成立
+/// （当前确实成立：`ides_core::Agent::drive` 先 `await` TurnEnd hook、
+/// `run_inputs` 才 emit `Done`）。将来那边改成 fire-and-forget 落库时，
+/// 前端会静默回到「空着」——而没有任何东西会报错。
+///
+/// ⇒ 这里把**事实**报出去：`append_turn` 成功之后才调，失败不调。
+///
+/// ## ⚠️ 为什么不属于 `legion-ides` 的实现
+///
+/// 铁律：`legion-ides` 不碰 tauri（判据：`cargo test -p legion-ides` 能单跑）。
+/// `AppHandle` 是壳的类型 ⇒ 壳实现这个 trait 递进来，
+/// 跟 `todo_tool::TodoNotifier` / `DocPresenter` 完全同一个分工。
+pub trait ChatLogNotifier: Send + Sync {
+    /// 一轮已经完整写进库（`chat_turn` + `chat_message` 都已落盘）。
+    fn turn_saved(&self, agent_id: &str);
+}
+
 pub struct ChatLogHook {
     db: Arc<Db>,
     /// 这个 hook 属于哪个 agent —— **构造时绑死**。
@@ -90,6 +118,11 @@ pub struct ChatLogHook {
     run_id: String,
     stage: Stage,
     started: Started,
+    /// 「这一轮存下来了」告诉谁（`None` = 不说 —— 测试路径 / 没装壳）。
+    ///
+    /// ⚠️ 只在 `append_turn` **成功**后调：落盘失败时说「存下来了」就是撒谎，
+    /// 而谎在这里的后果是「界面重读一次库、还是空的」。
+    notifier: Option<Arc<dyn ChatLogNotifier>>,
 }
 
 impl ChatLogHook {
@@ -110,9 +143,25 @@ impl ChatLogHook {
         agent_id: impl Into<String>,
         run_id: impl Into<String>,
     ) -> (Self, Self) {
+        Self::pair_with_notifier(db, agent_id, run_id, None)
+    }
+
+    /// 同上，但**装上「存下来了」的通知口**（生产路径用这个）。
+    ///
+    /// ⚠️ 为什么不让 `pair` 多一个参数：`pair` 有 6+ 处调用点（全是测试），
+    /// 给了 `None` 只为了让它编过 = 把一条「这里不通知界面」的事实伪装成选择。
+    /// 两个构造函数各说各的，谁看谁明白。
+    pub fn pair_with_notifier(
+        db: Arc<Db>,
+        agent_id: impl Into<String>,
+        run_id: impl Into<String>,
+        notifier: Option<Arc<dyn ChatLogNotifier>>,
+    ) -> (Self, Self) {
         let started: Started = Arc::new(Mutex::new(None));
         let agent_id = agent_id.into();
         let run_id = run_id.into();
+        // ⚠️ 两个实例都要挂：只有 `end` 会用到它，但两个实例是**同一份配置**
+        //     的一份拷贝 —— 只给 `end` 挂会让「哪一半缺了什么」变成隐式知识。
         (
             Self {
                 db: db.clone(),
@@ -120,6 +169,7 @@ impl ChatLogHook {
                 run_id: run_id.clone(),
                 stage: Stage::TurnStart,
                 started: started.clone(),
+                notifier: notifier.clone(),
             },
             Self {
                 db,
@@ -127,6 +177,7 @@ impl ChatLogHook {
                 run_id,
                 stage: Stage::TurnEnd,
                 started,
+                notifier,
             },
         )
     }
@@ -280,7 +331,18 @@ impl ChatLogHook {
 
         // ── ④ 失败只记录，不让这一轮崩 ──
         match res {
-            Ok(Ok(_seq)) => Ok(()),
+            Ok(Ok(_seq)) => {
+                // ⭐ **存下来了才算数**（2026-12-04）—— 通知放在这里而不是上面：
+                //    落盘失败时告诉界面「存好了」= 让前端去读一个不存在的轮次，
+                //    用户那边表现就是「闪了一下，还是空的」。
+                //
+                // ⚠️ 这行必须在 `append_turn` **之后**：`spawn_blocking` 上面已经
+                //    `await` 过，所以走到这里时 `chat_turn` + `chat_message` 都在库里了。
+                if let Some(n) = &self.notifier {
+                    n.turn_saved(&self.agent_id);
+                }
+                Ok(())
+            }
             Ok(Err(e)) => {
                 tracing::error!(
                     target: "legion::chat_log",

@@ -165,7 +165,18 @@ describe("源码契约 —— 防回退", () => {
 
 	it("`ChatPane` 的 drafts 来自 props", () => {
 		expect(CHAT_PANE).toMatch(/drafts:\s*DraftStore/);
-		expect(CHAT_PANE).toMatch(/\bdrafts,?\s*\n?\s*\}: \{/);
+		/*
+		 * ⚠️ 原来这里是 `/\bdrafts,?\s*\n?\s*\}: \{/` —— 一个「紧跟 drafts 就是收尾」的形状。
+		 * 它钉的其实不是「drafts 来自 props」，而是「drafts 恰好是最后一个解构项」：
+		 * 2026-12-04 往 props 里加 `liveElsewhere` 就直接把它撞红了（而接线完全正确）。
+		 * ⇒ 改成把 `let { … }: {` 那一段切出来，断言 drafts 是**其中一个**解构项。
+		 * 判据：看语义，不看相邻。
+		 */
+		const head = CHAT_PANE.slice(
+			CHAT_PANE.indexOf("let {"),
+			CHAT_PANE.indexOf("}: {"),
+		);
+		expect(head, "props 解构块没找到，这条断言等于没写").toContain("drafts,");
 	});
 
 	it("`ChatPane` 把 onlastcontent 接到了保存上", () => {

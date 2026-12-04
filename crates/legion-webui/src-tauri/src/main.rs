@@ -2257,6 +2257,9 @@ mod model_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
 
+/// ⭐ 一轮聊天落库后通知界面（2026-12-04）—— 同 `todo_notifier` 的分工。
+mod chat_notifier;
+
 /// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
 ///
 /// ⚠️ 它跳两个 store：`org.toml` 记「谁是总管」、`profiles/` 记「有没有这个人」。
@@ -3292,6 +3295,12 @@ fn main() {
     //    由下面 `setup` 填（第一个 agent 是 `agent_prewarm` 命令建的，那时窗口已起）。
     let todo_notifier = Arc::new(todo_notifier::TauriTodoNotifier::new());
 
+    // ⭐ **「一轮落库了」通知口**（2026-12-04）—— 被传呼唤醒的一轮跑完时，
+    // 用户正开着那个会话也要看得到。
+    //
+    // ⚠️ 同一个时序理由：这里还拿不到 `AppHandle`，由 `setup` 填。
+    let chat_notifier = Arc::new(chat_notifier::TauriChatNotifier::new());
+
     // ⭐⭐ **skill 架子的唯一构造点**（2026-11-26 重构）
     //
     // ## ⚠️ 为什么只能在这里构造
@@ -3349,6 +3358,8 @@ fn main() {
         Arc::clone(&doc_presenter),
         // ⭐ todo 通知口（改完让面板自己刷）。同样留一份给 `setup` 填句柄。
         Arc::clone(&todo_notifier),
+        // ⭐ 聊天落库通知口（一轮存下来 ⇒ 让当前会话重读）。同样留一份给 `setup`。
+        Arc::clone(&chat_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
     ) {
@@ -3450,6 +3461,8 @@ fn main() {
                         svc.attach_doc_presenter(app.handle().clone());
                         // ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 同一时序、同一句。
                         svc.attach_todo_notifier(app.handle().clone());
+                        // ⭐ 一轮落库了通知界面（2026-12-04）—— 同上。
+                        svc.attach_chat_notifier(app.handle().clone());
                     }
                     agent_cmds::AgentState::Broken(why) => {
                         // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，
