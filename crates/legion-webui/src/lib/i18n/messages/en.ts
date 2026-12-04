@@ -466,14 +466,19 @@ export const en: Messages = {
     plansFailedHint: "Can't reach the server, so prices aren't available. Your network is fine — the service may be under maintenance. Try again in a moment.",
     retry: "Retry",
     cancel: "Cancel",
-    /**
-     * Refund wording (owner's call, 2026-12-04): "one channel — negotiate by email";
-     * **not** a self-service-refund promise. See zh.ts for the full reasoning.
+    /*
+     * ⚠️ No refund-policy sentence here any more — removed entirely (owner's call,
+     * 2026-12-04), not reworded. The info is delivered **before the payment action**
+     * by dgc's `/pay` page (both branches gate on a required checkbox whose text
+     * already carries "refunds: email 303359166@qq.com").
      *
-     * Must carry the address: legion is a standalone client, the user may never
-     * have opened digitego.cn — "email us" without an address is an empty door.
+     * Keeping a copy here = a second source of truth for the same promise, which
+     * has to be aligned by hand and **doesn't fail when it drifts**.
+     * See zh.ts for the full reasoning + the code evidence.
+     *
+     * Guards live in `i18n/topup-copy.test.ts`: no absolute "non-refundable",
+     * any "email" must carry an address, and `refundNote` must not come back.
      */
-    refundNote: "Refunds: email 303359166@qq.com",
     /** The primary footer button while **nothing is selected** — neutral. See zh.ts. */
     payAction: "Continue",
     chooseHint: "Choose a plan",
@@ -545,12 +550,19 @@ export const en: Messages = {
     reorder: "Order again",
 
     refundedTitle: "This order was refunded",
-    refundedDesc: (amount: string) => `${amount} has been returned to your original payment method — usually within 1–3 business days.`,
+    /**
+     * ⚠️ Was: "`${amount}` has been returned to your original payment method —
+     *    usually within 1–3 business days." That promises a flow we cannot execute
+     *    (dgc's gateway protocol has no channel refund; `ledger.refund_transaction`
+     *    reverses credits, not money) — same class as the "7-day refund" line dgc
+     *    just removed from `/pay`. See zh.ts for the evidence.
+     */
+    refundedDesc: () => "This order has been refunded and the credits reversed. Refund timing depends on your payment provider.",
     refundedContact: "If you have questions, email 303359166@qq.com with the order number.",
 
     unknownTitle: "Payment status needs confirmation",
     unknownDesc: (raw: string) => `The server returned a status we don't recognise yet (${raw}).`,
-    unknownDontPay: "Please do not pay again. Check your balance on the account page later, or contact support.",
+    unknownDontPay: "Please do not pay again. Check your balance on the account page later, or email 303359166@qq.com.",
     checkAgain: "Check again",
     gotIt: "Got it",
 
