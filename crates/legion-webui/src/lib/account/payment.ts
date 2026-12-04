@@ -20,15 +20,34 @@
 
 // ═══════════════════════ 类型（跟 Rust 一一对应）═══════════════════════
 
-/** 一个积分档位（`GET /v1/payment/plans` 的一项）。 */
+/**
+ * 一个积分档位（`GET /v1/payment/plans` 的一项）。
+ *
+ * ⚠️ 服务端还会回 `currency`（`"CNY"` / `"USD"`）—— **本类型暂时不建模**。
+ *    2026-12-04 起 dgc 按请求 IP 下发本区域档位（#1365），但字段没增没减没改名，
+ *    serde 会把 `currency` 静默丢掉。展示全靠 `amountYuan` 里的符号。
+ *    真要按币种分支时再加，**别提前加个没人读的字段**。
+ *
+ * ⚠️ 而且 `currency` 不能当「通道」的代理：档位响应里**没有 `gateway`**
+ *    （它只在订单 `OrderOut` 上），`intl → paddle` 是固定表，`cn` 走配置
+ *    （`payment_gateway`，dev=fake / 生产=alipay）。「cn = 支付宝」是配置现状、
+ *    不是契约 —— 写进文案，改配置那天就撒谎，而且不会有测试红。
+ *    ⇒ 选档那一刻通道**本来就不确定**，按钮只说中性话。
+ */
 export type PaymentPlan = {
   code: string;
   name: string;
   credits: number;
   amountCents: number;
-  /** 展示串，如 `¥100` —— **直接用，不要重算**。 */
+  /**
+   * 售价展示串，如 `¥100` / `$5` —— **直接用，不要重算**。
+   *
+   * ⚠️ 字段名里那个 `yuan` 是历史包袱：海外 IP 拿到的价格是 `$5`。
+   *    dgc 只加不改（币种走新字段 `currency`），所以这个名字不会改。
+   *    ⇒ **别按名字假设币种**，也**别拿它做算术**（两句话，两个理由）。
+   */
   amountYuan: string;
-  /** 展示串，如 `¥0.10` —— **直接用，不要重算**。 */
+  /** 每积分单价展示串，如 `¥0.10` / `$0.10` —— **直接用，不要重算**（同上，名字里的 `yuan` 不作数）。 */
   unitPriceYuan: string;
 };
 
@@ -171,8 +190,30 @@ export function isRetryable(e: PaymentError): boolean {
  *
  * ⚠️ 花钱的界面报错，**必须回答「我是不是已经被扣钱了」** ——
  * 不说清楚，用户会去查账单、甚至找客服。
+ *
+ * ## 为什么是四个值，不是三个（#1365）
+ *
+ * 原来 4xx 全归 `giveUp`，于是那一屏只能说一句通用的话：要么写成
+ * 「晚点再来」（只对 409 成立 —— 运营开关关了，开了就好），要么写成
+ * 「关掉重开会重新拉价目表」（只对 400 成立 —— 客户端手里的档位表过期了）。
+ * **一句话不可能对两种情形同时为真**，而这两个确实需要用户做不同的事。
+ *
+ * | 状态 | dgc 侧语义 | 用户的真出路 |
+ * |---|---|---|
+ * | 400 | `BadRequestError` —— 下单路径有**两个**子类：`UnknownPlanError`（档位不存在）、`PlanNotAvailableError`（档位存在但不在本区域） | 重开 dialog 重拉 `/plans`，可能换掉输入 |
+ * | 409 | `CheckoutDisabledError` —— 运营开关关着（海外全员、几天窗口态） | **没有** —— 重开还是那四档，重传还是 409 |
+ * | 422 | 请求体形状不对（我们自己的 bug） | 没有 |
+ *
+ * 所以 400 单独一个值。⚠️ 它绑的是**整个 400 类**，不是「跨区域那一种」：
+ * 那个口径会随 dgc 变动失效（今天是 `UnknownPlanError` + `PlanNotAvailableError`
+ * 两个子类，明天可能多一个）。正确的口径是行为而不是枚举：**400 = 请求本身
+ * 说不通，重发同样的东西结果不变，但重拉可能换掉输入**。
+ *
+ * ⚠️ 只认**状态码**，不认 dgc 的 `code` 字段：`code` 是 dgc 的内部词，跟着它走
+ * 等于把两边的部署耦合起来，而且它盖不住「明天新增的第三种 400」。
+ *
  */
-export type PayErrorAction = "retry" | "relogin" | "giveUp";
+export type PayErrorAction = "retry" | "relogin" | "refreshPlans" | "giveUp";
 
 export function payErrorAction(e: PaymentError): PayErrorAction {
   switch (e.kind) {
@@ -184,7 +225,53 @@ export function payErrorAction(e: PaymentError): PayErrorAction {
     case "bad_response":
       return "retry";
     case "rejected":
-      return e.status >= 500 ? "retry" : "giveUp";
+      if (e.status >= 500) return "retry";
+      // ⚠️ 只给 400 开「重拉档位」的口子，**不是所有 4xx**：
+      //    409 重拉无效（`/plans` 不看运营开关，返回还是那四档），
+      //    422 是请求体形状不对，重拉更不相关。
+      return e.status === 400 ? "refreshPlans" : "giveUp";
+  }
+}
+
+/**
+ * 服务端拒绝时，**给用户看的那句话**。
+ *
+ * ## 为什么要剥一层 JSON
+ *
+ * dgc 的错误正文是 FastAPI 形状（`{"detail": "该支付方式暂不可用"}`），
+ * 原样贴到界面上，用户看到的是花括号和引号。
+ *
+ * ## ⚠️ 剥不出来必须原样返回
+ *
+ * 不是 JSON / 没有 `detail` / `detail` 不是字符串 ⇒ **原样返回**。
+ * 理由同 `Rejected.message` 的约定（#640）：把服务端原话换成概括，
+ * 真因就永远查不出来了。宁可难看，不可丢失。
+ *
+ * ## ⚠️ 只解析形状，**不匹配文案**
+ *
+ * 绝不认「该支付方式暂不可用」这种字符串 —— 文案会变，判据挂在文案上就会静默失效。
+ * 要按类型分支，让服务端给一个稳定字段（`code`），别在这里做字符串嗅探。
+ */
+export function payErrorMessage(e: PaymentError): string {
+  switch (e.kind) {
+    case "rejected": {
+      const raw = e.message.trim();
+      if (!raw.startsWith("{")) return raw;
+      try {
+        const v: unknown = JSON.parse(raw);
+        const d = (v as { detail?: unknown } | null)?.detail;
+        if (typeof d === "string" && d.trim()) return d.trim();
+      } catch {
+        // 不是 JSON ⇒ 落到下面原样返回
+      }
+      return raw;
+    }
+    case "net":
+    case "bad_response":
+      return e.why;
+    default:
+      // not_logged_in / unsupported 有各自的界面文案，没有「服务端原话」这回事
+      return "";
   }
 }
 

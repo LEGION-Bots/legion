@@ -469,8 +469,21 @@ export const en: Messages = {
     plansFailedHint: "Can't reach the server, so prices aren't available. Your network is fine — the service may be under maintenance. Try again in a moment.",
     retry: "Retry",
     cancel: "Cancel",
-    noRefund: "Credit purchases are non-refundable",
-    payWithAlipay: "Pay with Alipay",
+    /*
+     * ⚠️ No refund-policy sentence here any more — removed entirely (owner's call,
+     * 2026-12-04), not reworded. The info is delivered **before the payment action**
+     * by dgc's `/pay` page (both branches gate on a required checkbox whose text
+     * already carries "refunds: email 303359166@qq.com").
+     *
+     * Keeping a copy here = a second source of truth for the same promise, which
+     * has to be aligned by hand and **doesn't fail when it drifts**.
+     * See zh.ts for the full reasoning + the code evidence.
+     *
+     * Guards live in `i18n/topup-copy.test.ts`: no absolute "non-refundable",
+     * any "email" must carry an address, and `refundNote` must not come back.
+     */
+    /** The primary footer button while **nothing is selected** — neutral. See zh.ts. */
+    payAction: "Continue",
     chooseHint: "Choose a plan",
     payWith: (amount: string) => `Pay ${amount}`,
     remaining: (minutes: number, seconds: number) =>
@@ -483,7 +496,29 @@ export const en: Messages = {
     creating: "Creating order…",
     pleaseWait: "Please wait",
     createFailed: "Couldn't create the order",
-    notCharged: "This isn't your fault. You have not been charged — try again later.",
+    /** ⭐ Fact only — the advice lives in `canRetry` / `cannotRetry`, decided by `payErrorAction`.
+     * One generic sentence can't be true for every error kind; this one used to say
+     * "try again later" and contradicted `cannotRetry` on the same screen (#1365).
+     * Contract pinned in `i18n/topup-copy.test.ts`. */
+    notCharged: "This isn't your fault. You have not been charged.",
+    /** `payErrorAction === "retry"` (network blip / 5xx / bad response). */
+    canRetry: "You can try again in a moment.",
+    /** 4xx without a way out (409 / 422) — `payErrorAction === "giveUp"`.
+     * ⚠️ No advice at all: not "try again later" (contradicts the locked button),
+     * not "try again later today" (only true for 409), and not "close and reopen"
+     * (only true for 400 — reopening a 409 shows the same plans and posting again is
+     * still a 409, since `/plans` ignores the checkout switch). Contract: `i18n/topup-copy.test.ts`. */
+    cannotRetry:
+      "This step isn't available right now — doing the same thing again gives the same answer.",
+    /** 400 — `payErrorAction === "refreshPlans"`.
+     * One status, several subclasses (`UnknownPlanError` unknown plan code,
+     * `PlanNotAvailableError` not sold in this region) — the wording must hold for the
+     * **whole 400 class**, not just the region case. `store.open()` starts with `reset()`
+     * and refetches `/plans`. */
+    refreshPlans:
+      "Closing and reopening this dialog fetches the plans again.",
+    /** Session expired — the user needs to sign in again, not retry. */
+    needRelogin: "Your session has expired. Please sign in again before buying credits.",
     createTimeoutMaybeCreated:
       "If that was a network timeout, the order may already have been created. Check the account page before ordering again.",
 
@@ -518,12 +553,24 @@ export const en: Messages = {
     reorder: "Order again",
 
     refundedTitle: "This order was refunded",
-    refundedDesc: (amount: string) => `${amount} has been returned to your original payment method — usually within 1–3 business days.`,
-    refundedContact: "If you have questions, contact support with the order number.",
+    /**
+     * ⚠️ Two previous versions were each wrong in the same way — vouching for
+     *    something a human does later, not something code guarantees:
+     *    "returned to your original payment method, usually within 1–3 business days"
+     *    (a flow we cannot execute), then "the credits reversed" (equally unfounded).
+     *
+     * **Refunds are handled manually, never by code** (owner's call, 2026-12-04).
+     * How much goes back, whether credits are clawed back and by how much, is the
+     * operator's decision at that moment — not logic. dgc has no code that writes an
+     * order as `refunded`, and the gateway protocol only has `create_pay_url` /
+     * `verify_notify`. So legion cannot assert either half. See zh.ts for the evidence.
+     */
+    refundedDesc: () => "This order has been refunded. Refund timing depends on your payment provider, and your credit balance is shown on the account page.",
+    refundedContact: "If you have questions, email 303359166@qq.com with the order number.",
 
     unknownTitle: "Payment status needs confirmation",
     unknownDesc: (raw: string) => `The server returned a status we don't recognise yet (${raw}).`,
-    unknownDontPay: "Please do not pay again. Check your balance on the account page later, or contact support.",
+    unknownDontPay: "Please do not pay again. Check your balance on the account page later, or email 303359166@qq.com.",
     checkAgain: "Check again",
     gotIt: "Got it",
 

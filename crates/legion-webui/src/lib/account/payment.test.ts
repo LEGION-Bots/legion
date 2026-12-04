@@ -12,6 +12,7 @@ import {
   isRetryable,
   parsePaymentError,
   payErrorAction,
+  payErrorMessage,
   pollDelayMs,
   remainingMs,
   samePriceUnit,
@@ -172,7 +173,7 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     expect(payErrorAction({ kind: "net", why: "x" })).toBe("retry");
   });
 
-  it("⭐ 5xx 可重试，4xx 不行（服务端暂时不行 vs 请求本身不对）", () => {
+  it("⭐ 5xx 可重试；4xx 都不能重试，但 400 和 409 的出路不同（#1365）", () => {
     expect(
       isRetryable({ kind: "rejected", status: 503, message: "" }),
     ).toBe(true);
@@ -182,9 +183,50 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
     expect(
       payErrorAction({ kind: "rejected", status: 503, message: "" }),
     ).toBe("retry");
+
+    // ⚠️ 400 单独一个值：它**不能重试**（同样的请求再发还是 400），
+    //    但重开 dialog 重拉 `/plans` 可能换掉输入。
+    //    绑的是**整个 400 类**：dgc 下单路径今天有 `UnknownPlanError`（档位不存在）
+    //    + `PlanNotAvailableError`（不在本区域）两个子类，将来还可能新增。
     expect(
       payErrorAction({ kind: "rejected", status: 400, message: "" }),
+    ).toBe("refreshPlans");
+
+    // ⚠️ 409 没有出路 —— 重拉 `/plans` 返回还是那四档（`/plans` 不看运营开关），
+    //    重传还是 409。把它俩合回一个 `giveUp`，那一屏就只能说一句对一边为假的话。
+    expect(
+      payErrorAction({ kind: "rejected", status: 409, message: "" }),
     ).toBe("giveUp");
+
+    // 422（请求体形状不对，我们自己 bug）—— 重拉价目表更不相关
+    expect(
+      payErrorAction({ kind: "rejected", status: 422, message: "" }),
+    ).toBe("giveUp");
+  });
+
+  /**
+   * ⭐⭐ **409 = 「能力现在没开」，不是「服务端暂时不行」。**
+   *
+   * dgc `451f344`（2026-12-04）把运营开关关闭从 503 改成了 409
+   * `CHECKOUT_DISABLED`。判据靠的**只有状态码**，不认 `code` 字段 ——
+   * 但这里把生产真实响应体原样拿进来当夹具，因为下一任改中间件时
+   * 最先坏的就是「body 形状变了、状态码没变」。
+   *
+   * ⚠️ 这条拉不住的是「有人把 409 改回 5xx」—— 那就回到「用户无限重试」
+   * 的那个 bug。见 `payErrorAction` 注释。
+   */
+  it("409 CHECKOUT_DISABLED ⇒ 不给重试（生产原样响应）", () => {
+    const prod = {
+      kind: "rejected" as const,
+      status: 409,
+      message:
+        '{"detail":"该支付方式暂未开放，开放后我们会在客户端里通知你","code":"CHECKOUT_DISABLED"}',
+    };
+    expect(isRetryable(prod)).toBe(false);
+    expect(payErrorAction(prod)).toBe("giveUp");
+    expect(payErrorMessage(prod)).toBe(
+      "该支付方式暂未开放，开放后我们会在客户端里通知你",
+    );
   });
 
   it("⚠️ 未登录不是「重试」，是「去登录」", () => {
@@ -195,6 +237,45 @@ describe("isRetryable / payErrorAction —— 能不能重试", () => {
   it("⚠️ 环境不支持不重试（重试多少次都是同一个结果）", () => {
     expect(isRetryable({ kind: "unsupported" })).toBe(false);
     expect(payErrorAction({ kind: "unsupported" })).toBe("giveUp");
+  });
+});
+
+describe("payErrorMessage —— 服务端原话给人看", () => {
+  it("⭐ FastAPI 的 `detail` 包一剥，但只剥一层", () => {
+    expect(
+      payErrorMessage({
+        kind: "rejected",
+        status: 409,
+        message: '{"detail":"该支付方式暂不可用"}',
+      }),
+    ).toBe("该支付方式暂不可用");
+  });
+
+  it("⚠️ 剥不出来必须原样返回 —— 宁可难看，不可丢失（#640）", () => {
+    // 纯文本正文
+    expect(
+      payErrorMessage({ kind: "rejected", status: 503, message: "upstream down" }),
+    ).toBe("upstream down");
+    // 是 JSON 但没有 detail
+    expect(
+      payErrorMessage({ kind: "rejected", status: 502, message: '{"msg":"bad gateway"}' }),
+    ).toBe('{"msg":"bad gateway"}');
+    // detail 不是字符串
+    expect(
+      payErrorMessage({ kind: "rejected", status: 400, message: '{"detail":{"why":"x"}}' }),
+    ).toBe('{"detail":{"why":"x"}}');
+    // 空白正文 —— 空串，不是 undefined，也不是 "null"
+    expect(payErrorMessage({ kind: "rejected", status: 500, message: "   " })).toBe("");
+  });
+
+  it("网络 / 坏响应带上原始原因", () => {
+    expect(payErrorMessage({ kind: "net", why: "连接超时" })).toBe("连接超时");
+    expect(payErrorMessage({ kind: "bad_response", why: "不是 JSON" })).toBe("不是 JSON");
+  });
+
+  it("⚠️ 未登录 / 不支持没有「服务端原话」这回事 —— 空串，由界面自己的文案管", () => {
+    expect(payErrorMessage({ kind: "not_logged_in" })).toBe("");
+    expect(payErrorMessage({ kind: "unsupported" })).toBe("");
   });
 });
 

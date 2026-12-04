@@ -284,6 +284,13 @@ function createTopupStore() {
     /** 选一档（`null` = 取消选择）。 */
     select(p: PaymentPlan | null): void {
       selected = p;
+      // ⚠️ 换档位 = 换一个请求 —— 上一次的失败不该继续挂在这个选择上（#1365）。
+      //    尤其 `payErrorAction === "giveUp"` 会把「支付」按钮锁掉，
+      //    错误不清的话，用户选了别的档也点不动，界面成了死巷。
+      if (phase === "createError") {
+        phase = "choosing";
+        orderError = null;
+      }
     },
 
     /**

@@ -54,6 +54,7 @@
   import {
     formatCredits,
     payErrorAction,
+    payErrorMessage,
     remainingMs,
     remainingParts,
     resultKindOf,
@@ -125,16 +126,20 @@
   const remainParts = $derived(remainingParts(remaining));
 
   /**
-   * 底部主按钮的文案：未选时是「用支付宝支付」，已选时带金额。
+   * 底部主按钮的文案：未选时是中性「去支付」，已选时带金额。
    *
-   * ⚠️ 未选时**不要**也写「请选择档位」—— 左边 `foot-info` 已经说了同一句话，
+   * ⚠️ 未选时**不要说「请选择档位」** —— 左边 `foot-info` 已经说了同一句话，
    *    按钮上重复一遍只是噪音。按钮该说的是「这个动作是什么」（支付），
    *    只是暂时灰着。
+   *
+   * ⚠️ 也不要在这里写「用支付宝支付」（#1365）。选档那一刻 dgc 还没给 `gateway`
+   *    （`/plans` 不带这个字段），海外用户拿着 `$5` 被指去支付宝就是写死的谎。
+   *    通道名要显示也只能等 `POST /orders` 回来以后 —— 而那一步已经跳到收银页了。
    */
   const payLabel = $derived(
     store.selected
       ? t().topup.payWith(store.selected.amountYuan)
-      : t().topup.payWithAlipay,
+      : t().topup.payAction,
   );
 
   /**
@@ -185,6 +190,29 @@
 
   /** 错误条：下单失败 / 查询失败都是它。 */
   const activeError = $derived(store.orderError);
+
+  /**
+   * 下单失败后，**用户能不能再点那颗按钮**。
+   *
+   * ## 为什么必须真的用上 `payErrorAction`
+   *
+   * 这个函数在 `payment.ts` 里写过、测过，但**从来没被界面调用**（#1365）——
+   * 于是「4xx 不给重试」这条判据只存在于单测里，按钮永远可点。
+   * 一个没人调用的判据函数等于不存在。
+   *
+   * ## 只在 `createError` 阶段算
+   *
+   * `store.orderError` 在轮询失败（`pollError`）时也会被写 —— 那种错误属于另一屏、
+   * 且有「继续轮询」的语义，不能拿它锁下单按钮。
+   */
+  const errAction = $derived(
+    store.phase === "createError" && activeError
+      ? payErrorAction(activeError)
+      : null,
+  );
+
+  /** 服务端原话（能剥出 `detail` 就剥）—— 空串 = 没什么可说的。 */
+  const errorDetail = $derived(activeError ? payErrorMessage(activeError) : "");
 
   /**
    * `unknown` 状态的**原始字符串** —— 必须显示出来。
@@ -260,7 +288,7 @@
       </div>
       <Dialog.Footer>
         <Button variant="ghost" onclick={forceClose}>{t().topup.cancel}</Button>
-        <Button disabled>{t().topup.payWithAlipay}</Button>
+        <Button disabled>{t().topup.payAction}</Button>
       </Dialog.Footer>
 
       <!-- ══════════ ② 档位拉不到 ══════════ -->
@@ -299,8 +327,28 @@
             <XIcon class="text-destructive mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <div class="min-w-0 flex-1">
               <p class="text-sm">{t().topup.createFailed}</p>
+              <!--
+                ⭐ 服务端原话**升成人话一行**（#1365）。
+
+                以前它跟状态码挤在下面那条 6px mono 里 —— 看得见但读不出，
+                而这句话往往就是「该支付方式暂不可用」这种、直接决定用户下一步的事实。
+                剥 `detail` 的规则在 `payment.ts::payErrorMessage`（可单测）。
+              -->
+              {#if errorDetail}
+                <p
+                  class="text-foreground/90 mt-1 text-xs break-words"
+                  data-testid="topup-create-error-msg"
+                >
+                  {errorDetail}
+                </p>
+              {/if}
               <!-- ⚠️ 「钱没有被扣」必须有 —— 花钱的界面报错，用户第一反应是「是不是已经扣了」 -->
-              <p class="text-muted-foreground mt-0.5 text-xs">{t().topup.notCharged}</p>
+              <p
+                class="text-muted-foreground mt-0.5 text-xs"
+                data-testid="topup-not-charged"
+              >
+                {t().topup.notCharged}
+              </p>
               <!--
                 ⚠️ **下单超时 ≠ 下单失败**（阿呆 #668 review 第三节）。
 
@@ -315,9 +363,52 @@
                   {t().topup.createTimeoutMaybeCreated}
                 </p>
               {/if}
+              <!--
+                ⭐ 判据在 `payment.ts::payErrorAction`（可单测）；这里只渲染它的结论。
+
+                为什么必须有一句而不是默默把按钮变灰：灰按钮不给原因，
+                用户的第一反应是「界面坏了」，而不是「这一步现在做不了」。
+              -->
+              {#if errAction === "retry"}
+                <!--
+                  ⭐ 「接下来怎么做」**只说一遍，且跟着 `payErrorAction` 走**（#1365）。
+
+                  这一屏以前是三张嘴同时说话：服务端原话（如「请刷新价目表后重试」）、
+                  `notCharged`（尾巴上的「可以稍后重试」）、`cannotRetry`（「重试也没用」）
+                  —— giveUp 时同一屏能看到「可以稍后重试」和「重试也没用」两句相反的话。
+                  现在 `notCharged` 只陈述事实，建议只在这里出一句。
+                -->
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-can-retry">
+                  {t().topup.canRetry}
+                </p>
+              {:else if errAction === "giveUp"}
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-no-retry">
+                  {t().topup.cannotRetry}
+                </p>
+              {:else if errAction === "refreshPlans"}
+                <!--
+                  ⚠️ 400 单独一条，**不能跟 giveUp 合并**（#1365）。
+
+                  它俩以前共用一个 `giveUp`，于是那一屏只能写一句话：写「晚点再来」
+                  对 400 是假的（重拉价目表才是一切，时间不是）；写「关掉重开会重拉价目表」
+                  对 409 是假的（`/plans` 不看运营开关，重开还是那四档）。两句各错一边。
+
+                  ⚠️ 这里绑的是**整个 400 类**，不是「跨区域那一种」：dgc 下单路径今天有
+                  `UnknownPlanError`（档位不存在）+ `PlanNotAvailableError`（不在本区域）
+                  两个 400，将来还可能新增。
+                -->
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-refresh-plans">
+                  {t().topup.refreshPlans}
+                </p>
+              {:else if errAction === "relogin"}
+                <p class="text-muted-foreground mt-1 text-xs" data-testid="topup-need-relogin">
+                  {t().topup.needRelogin}
+                </p>
+              {/if}
               {#if activeError.kind === "rejected"}
+                <!-- 状态码留作报障线索（正文已经单独显示了，不重复） -->
                 <p class="text-muted-foreground/70 mt-1 font-mono text-[11px] break-all">
-                  HTTP {activeError.status} · {activeError.message}
+                  HTTP {activeError.status}
                 </p>
               {/if}
             </div>
@@ -367,12 +458,7 @@
           </div>
 
           <!--
-            ⭐ 单价说明 + 「不可退款」**同一行**（煊 2026-11-18：「能不能合并一行」）。
-
-            ## 为什么能合并
-
-            两条都是「付钱之前该知道的补充事实」，同一性质、同一层级。
-            分两行会让第二行像踩着上一行落下来，白占一行高度。
+            ⭐ 单价说明（煊 2026-11-18：「能不能合并一行」）。
 
             ## ⚠️ 单价那句为什么删掉了「买得多不再额外优惠」
 
@@ -380,19 +466,26 @@
             对 —— 「单价相同」四个字已经把这层意思说完了，再补一句是同一件事说两遍。
             **说清事实即可，不要替用户做推销式解释。**
 
-            ## ⚠️ 不可退款必须出现在付款之前
+            ## ⚠️ 这一行以前还有一句「退款政策」，2026-12-04 **整个删了**
 
-            这一屏是「看完价格、正要选档」的时刻，用户在这里做的是**花钱的决定**。
-            放到付款成功之后是事后通告；放到 subtitle 又太早（那时他还没打算买）。
+            煊拍的是删掉，不是换措辞：「legion 那句可以去掉了，官网和 legion
+            总要对齐这个特麻烦。付款的时候已经带上了用户协议退款协议。」
 
-            ## ⚠️ 它跟 `refunded` 状态不矛盾（别以为是两套说法）
+            核过（不是听转述）：退款信息在付款动作**之前**必达 —— dgc `/pay`
+            两支都有 `agree_html`，支付宝内嵌那一支勾选前**连二维码都不加载**
+            （`pay_page.py:427`），Paddle 那支勾选才放开按钮（`:620` / `:626`）。
+            两份原文就是「退款请邮件协商 303359166@qq.com」。
 
-            | 文案 | 说的是 |
-            |---|---|
-            | 「购买积分不可退款」（这里） | **用户主动申请退款** —— 不行 |
-            | 「这笔订单已退款」（结果态） | **服务端主动退**（风控拦截 / 客服处理）—— 会发生 |
+            ⚠️ 所以**别往这一行加回去**：同一份对外承诺不能有第二个落点，
+               两份靠人工对齐，而**对不齐的时候不会报错**。
 
-            两件事同时成立。**别把这条删了去「统一口径」。**
+            ## 历史（别删，它解释了为什么是「删」不是「改」）
+
+            原先写的是「购买积分不可退款」—— 绝对句、没有例外，而 `terms.html`
+            4.3 是「不支持退款」+「如因我们的原因按比例退未消耗部分」。客户端把
+            例外也一起否了，正对着 Paddle 要审的那批海外 USD 用户（Paddle 是 MoR）。
+            先改成「邮件协商」，再进一步整个删掉 —— 因为 dgc `/pay` 已经说了同一
+            句话，而它离付钱那一步更近。
           -->
           {#if sameUnit}
             <p
@@ -404,24 +497,17 @@
                 >i</span
               >
               <span>{t().topup.samePrice(sameUnit.unit)}</span>
-              <span class="opacity-40">·</span>
-              <span class="text-foreground/80" data-testid="topup-no-refund">
-                {t().topup.noRefund}
-              </span>
             </p>
           {:else}
             <!--
-              ⚠️ 有差异时逐档显示单价，**不可退款单独一行** ——
-                 这时已经是一列信息了，再往同一行挤会读不清。
+              ⚠️ 有差异时逐档显示单价，**一档一行** —— 这时已经是一列信息了，
+                 再往同一行挤会读不清。
             -->
             {#each store.plans as p (p.code)}
               <p class="text-muted-foreground text-xs">
                 {p.name} · {p.unitPriceYuan} / {t().topup.unitCredits}
               </p>
             {/each}
-            <p class="text-foreground/80 text-xs" data-testid="topup-no-refund">
-              {t().topup.noRefund}
-            </p>
           {/if}
         {/if}
       </div>
@@ -441,7 +527,7 @@
           {t().topup.cancel}
         </Button>
         <Button
-          disabled={busy || !store.selected}
+          disabled={busy || !store.selected || (errAction !== null && errAction !== "retry")}
           data-testid="topup-pay"
           onclick={() => void handlePay()}
         >
@@ -621,7 +707,7 @@
         {@render ResultBlock({
           icon: "↩",
           title: t().topup.refundedTitle,
-          desc: t().topup.refundedDesc(store.order?.amountYuan ?? ""),
+          desc: t().topup.refundedDesc(),
           note: t().topup.refundedContact,
           orderNo: store.order?.orderNo,
           testid: "topup-result-refunded",
