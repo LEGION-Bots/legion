@@ -21,12 +21,16 @@ import {
   mkdtempSync,
   mkdirSync,
   copyFileSync,
+  readdirSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// 直接 import 被测函数（纯函数，零副作用）—— 见 #1370。
+import { formatRegression } from "./lib/baseline-report.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURE = join(ROOT, "src", "__gate-negative-fixture.svelte");
@@ -546,7 +550,28 @@ function makeFakeRoot({ emptyNodeModules = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ct977-"));
   mkdirSync(join(dir, "scripts"), { recursive: true });
   mkdirSync(join(dir, "src"), { recursive: true });
-  copyFileSync(GATE, join(dir, "scripts", "check-tokens.mjs"));
+  /**
+   * ⚠️ 拷**所有** `scripts/*.mjs` + `scripts/lib/**`，不要只拷入口文件。
+   *
+   * 踩过（#1370）：一直只拷 `check-tokens.mjs` 就够了 —— 直到它开始
+   *   `import { formatRegression } from "./lib/baseline-report.mjs"`。
+   * 那之后临时 root 里 import 立刻 ERR_MODULE_NOT_FOUND，
+   * G6/G6e/G8/G8b 四条跟「缺 node_modules」**毫无关系**的断言一起挂。
+   *
+   * ⇒ 「拷一份脚本去假 root 跑」等价于**复刻它的全部本地依赖**。
+   *   硬编码文件名清单就是把这个依赖关系写了第二份，迟早漏。改成扫目录。
+   */
+  const SCRIPT_DIR = join(ROOT, "scripts");
+  for (const name of readdirSync(SCRIPT_DIR)) {
+    if (name.endsWith(".mjs")) copyFileSync(join(SCRIPT_DIR, name), join(dir, "scripts", name));
+  }
+  const LIB_DIR = join(SCRIPT_DIR, "lib");
+  if (existsSync(LIB_DIR)) {
+    mkdirSync(join(dir, "scripts", "lib"), { recursive: true });
+    for (const name of readdirSync(LIB_DIR)) {
+      copyFileSync(join(LIB_DIR, name), join(dir, "scripts", "lib", name));
+    }
+  }
   writeFileSync(
     join(dir, "src", "tailwind.css"),
     `@import "tailwindcss/theme.css" layer(theme);\n`,
@@ -1077,6 +1102,122 @@ const DEAD_COLOR = "bg-gate-negative-fixture-missing";
   } finally {
     if (existsSync(COLORS_FIXTURE)) unlinkSync(COLORS_FIXTURE);
   }
+}
+
+// ════════════════════════════════════════════════════════════
+// L. 基线增长的**定位诚实性**（#1370）
+//
+// ⚠️ 这一节测不了「真闸门 + fixture」—— fixture 是新建文件，基线 0 → 1，
+//    over 恒等于总处数，**永远不可能暴露「指错行」**。
+//    触发条件必须是「文件在基线里已有欠债，又新增一处」。
+//
+// ⇒ 所以直接测函数。#1370 的 bug 全在**输出怎么拼**这一步，跟扫描无关。
+// ════════════════════════════════════════════════════════════
+
+const locRows = (s) => [...s.matchAll(/^      L(\d+)/gm)].map((m) => m[1]);
+
+{
+  /** 已有 2 处欠债，新增的那处在**文件中间**（L20） */
+  const d = [
+    { file: "src/Old.svelte", line: 10, text: "padding: 0;" },
+    { file: "src/Old.svelte", line: 20, text: "gap: 5px;" },
+    { file: "src/Old.svelte", line: 30, text: "margin: 3px;" },
+  ];
+  const out = formatRegression({
+    file: "src/Old.svelte",
+    base: 2,
+    got: 3,
+    over: 1,
+    details: d,
+  });
+  const rows = locRows(out);
+
+  expect(
+    "L1 已有欠债 + 中间新增 ⇒ 明确说「判定不了」（不猜）",
+    /判定不了/.test(out),
+    out
+  );
+  /**
+   * ⭐ 本节最硬的一条。旧实现是 `slice(-over)`，over=1 ⇒ **只列 1 条**，
+   *    而且是文件末尾那条（L30 的旧代码），**真正新增的 L20 根本不出现**。
+   */
+  expect(
+    "L2 必须列出全部 3 处（旧实现只列 over=1 条）",
+    rows.length === 3,
+    `实际列了 ${rows.length} 条：${rows.join(",")}`
+  );
+  expect(
+    "L3 真正新增的那处（L20）必须在输出里",
+    rows.includes("20"),
+    `rows=${rows.join(",")}`
+  );
+  expect(
+    "L4 给出去 git diff 自查的路（否则人只能自己 grep）",
+    /git diff -U0 src\/Old\.svelte/.test(out),
+    out
+  );
+}
+
+{
+  /** 新文件（基线 0）—— 这种能**确定**，不该说「判定不了」 */
+  const out = formatRegression({
+    file: "src/New.svelte",
+    base: 0,
+    got: 2,
+    over: 2,
+    details: [
+      { file: "src/New.svelte", line: 3, text: "padding: 5px;" },
+      { file: "src/New.svelte", line: 9, text: "gap: 7px;" },
+    ],
+  });
+  expect("L5 基线 0 ⇒ 能确定，说「全部是新增」", /全部是新增/.test(out), out);
+  expect("L6 基线 0 ⇒ 不该说「判定不了」（那是放弃能确定的信息）", !/判定不了/.test(out), out);
+  expect("L7 基线 0 ⇒ 两处都列出来", locRows(out).length === 2, locRows(out).join(","));
+}
+
+{
+  /** 截断：超过 maxList 时要说清还有多少没列，不能默默少给 */
+  const many = Array.from({ length: 5 }, (_, i) => ({
+    file: "src/Big.svelte",
+    line: i + 1,
+    text: "padding: 9px;",
+  }));
+  const out = formatRegression({
+    file: "src/Big.svelte",
+    base: 1,
+    got: 5,
+    over: 4,
+    details: many,
+    maxList: 2,
+  });
+  expect("L8 超 maxList ⇒ 只列 2 条", locRows(out).length === 2, locRows(out).join(","));
+  expect("L9 超 maxList ⇒ 明说还有 3 处没列（不默默少给）", /还有 3 处没列/.test(out), out);
+}
+
+{
+  /**
+   * ⭐ **负控**：把旧实现原样抄一份，证明 L2 的判据在它身上**必挂**。
+   *
+   * 不写这条的话，L2 只能证明「新实现列 3 条」，证明不了「它能区分新旧」。
+   * 万一 L2 是条永远成立的假断言（比如正则写宽了匹配到标题行），没人会发现。
+   */
+  const d = [
+    { file: "src/Old.svelte", line: 10 },
+    { file: "src/Old.svelte", line: 20 },
+    { file: "src/Old.svelte", line: 30 },
+  ];
+  const oldRows = locRows(
+    d
+      .filter((x) => x.file === "src/Old.svelte")
+      .slice(-1) // ← 旧实现：假定新增在末尾
+      .map((x) => `      L${x.line}`)
+      .join("\n")
+  );
+  expect(
+    "L10 负控：旧实现只列 1 条、且漏掉真正新增的 L20 ⇒ L2 的判据在它身上必挂",
+    oldRows.length !== 3 && !oldRows.includes("20"),
+    `旧实现列了：${oldRows.join(",")}`
+  );
 }
 
 // ════════════════════════════════════════════════════════════
