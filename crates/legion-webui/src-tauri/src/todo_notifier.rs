@@ -120,6 +120,8 @@ mod tests {
         let payload = change_events::DomainChanged {
             domain: "todo",
             by: ChangedBy::Agent,
+            // ⚠️ `todo` 是全局域 —— **不带 agent**（`skip_serializing_if` 会让键不出现）
+            agent: None,
         };
         let json = serde_json::to_value(&payload).unwrap();
         assert_eq!(json["domain"], "todo");
