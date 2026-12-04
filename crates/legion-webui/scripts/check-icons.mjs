@@ -80,6 +80,12 @@ import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ⚠️ 增长明细的渲染跟 `check-tokens.mjs` **共用一份**（#1370）。
+//    下面这段注释以前写着「两份拷贝会漂，但只漂文案、不会误判」——
+//    对 BASELINE_POLICY 那种纯提示文案成立；但**定位逻辑**漂了就是
+//    「修了 token 闸门、图标闸门继续指错行」。逻辑不重复，文案随便重复。
+import { formatRegression } from "./lib/baseline-report.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(ROOT, "src");
 const BASELINE = join(ROOT, "scripts", "icons-baseline.json");
@@ -410,11 +416,16 @@ function checkBaseline({ label, key, counts, details, guide, help }) {
   if (regressions.length > 0) {
     console.error(`\n❌ ${label}增长 —— ${guide}\n`);
     for (const r of regressions.sort((a, b) => b.over - a.over)) {
-      console.error(`  ${r.file}: ${r.base} → ${r.got}（多了 ${r.over} 处）`);
-      // 只打超出那几处 —— 陈年旧账一起打出来会淹没信号
-      for (const d of details.filter((x) => x.file === r.file).slice(-r.over)) {
-        console.error(`      L${d.line}  ${d.char ? `[${d.char}] ` : ""}${d.text}`);
-      }
+      // ⚠️ 标题行也由 formatRegression 打（整块一个单元，好独立验）。
+      console.error(
+        formatRegression({
+          file: r.file,
+          base: r.base,
+          got: r.got,
+          over: r.over,
+          details,
+        })
+      );
     }
     console.error(`\n${help}\n`);
     console.error(BASELINE_POLICY);

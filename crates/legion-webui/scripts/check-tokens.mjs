@@ -82,6 +82,10 @@ import { join, relative, dirname, resolve } from "node:path";
 //    拼上 join 就变 `C:\C:\...` ⇒ 这两个闸门在 Windows 上从来没真跑过。
 import { fileURLToPath } from "node:url";
 
+// ⚠️ 增长明细的渲染跟 `check-icons.mjs` **共用一份**（#1370）：
+//    那段逻辑以前两边各拷一份，改一边另一边继续指错行，没有任何测试会发现。
+import { formatRegression } from "./lib/baseline-report.mjs";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC = join(ROOT, "src");
 const SPACING_BASELINE = join(ROOT, "scripts", "spacing-baseline.json");
@@ -1097,11 +1101,19 @@ function checkBaseline({ label, baselinePath, counts, details, unit, renderDetai
   if (regressions.length > 0) {
     console.error(`\n❌ ${label}增长 —— ${guide}\n`);
     for (const r of regressions) {
-      console.error(`  ${r.file}: ${r.base} → ${r.got}（多了 ${r.over} ${unit}）`);
-      // ⚠️ slice(-over)：details 是**按行序**堆积的，超出的部分在尾巴上。
-      //    取全部会吧陈年旧账一起打出来，噪音淹没了真信号。
-      const ds = details.filter((d) => d.file === r.file).slice(-r.over);
-      for (const d of ds) console.error(renderDetail(d));
+      // ⚠️ 标题行也由 formatRegression 打（整块一个单元，好独立验）。这里是**单行**调，
+      //    别改回「标题行在外面打」—— 那会变成两行一模一样的标题（踩过）。
+      console.error(
+        formatRegression({
+          file: r.file,
+          base: r.base,
+          got: r.got,
+          over: r.over,
+          details,
+          unit,
+          renderDetail,
+        })
+      );
     }
     console.error(`\n${help.text}\n`);
     console.error(BASELINE_POLICY);
