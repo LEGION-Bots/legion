@@ -10,8 +10,15 @@
    * 以前这里 `createManagers({...})` 并喂夹具，于是 manager 成了**局部实例** ——
    * 别的模块拿不到，只能各自找 agent 信息（「真相源散落」的现场）。
    *
-   * 现在 managers 由 `App.svelte` 在根上创建一次（`buildManagers(wb)`），
+   * 现在 managers 由 `App.svelte` 在根上创建一次（`initManagers(wb)`），
    * 这里**接收注入**。面板只剩「演示怎么调」，不再定义数据从哪来。
+   *
+   * ⚠️ 2026-12-04（#1366）订正：这里原写的是 `buildManagers(wb)` —— 那个是
+   * `managers.svelte.ts` 里的**私有函数**（面板根本调不到），对外的是
+   * `initManagers(wb)`。同一个文件里的注释写着「在 App.svelte 里调一次」、
+   * 这里写着「已创建一次」，而实际**两边都是空的**：全仓 `initManagers` 零调用点。
+   * 这批「描述一个从没发生过的调用」的注释现已补上真调用，并由
+   * `managers/wiring.test.ts` 第 ③ 层扫源码钉住（回写就红）。
    */
   import { onMount } from "svelte";
   import { ipc } from "$lib/ipc";

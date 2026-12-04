@@ -1789,6 +1789,8 @@ export const zh = {
       dueEmpty: "设置日期",
       assignee: "归属",
       assigneeEmpty: "指派给…",
+      /** 候选列表没拉到时的提示（#1366）—— 必须能看见，否则「只有两项」跟「真没别人」长得一样 */
+      assigneeLoadFailed: "伙伴列表没加载出来 —— 暂时只能选记录里出现过的人",
       tags: "标签",
       tagAdd: "+ 添加",
       created: "记录",

@@ -305,6 +305,23 @@
    */
   let realAgentIds = $state<string[]>([]);
 
+  /**
+   * 「拉 agent 列表失败」的标志（#1366）。
+   *
+   * ## ⚠️ 为什么需要这个：兜底对了，但「静默」是病
+   *
+   * 拉不到时退回历史推导**本身是对的**（老 todo 指向已删 agent 也得能选），
+   * 但以前只有一行 `console.error` —— 界面上**悄悄少掉一半候选**。
+   * 用户看到的下拉是「未指派 / 我」两项，跟「这台机器确实只有我一个 agent」
+   * **长得一模一样**，分不出是「真没别人」还是「列表没加载出来」。
+   *
+   * ⇒ 拉失败就把这一行**显示出来**。静默半成功比明确失败贵。
+   *
+   * 真凶（`initManagers` 零调用）已在 App 根上修掉，本标志是**防回写的现场证据**：
+   * 哪天装配又断了，用户会看到一行字，而不是又一次「怎么选不到人」。
+   */
+  let agentLoadFailed = $state(false);
+
   const candidates = $derived(
     assigneeCandidates(todoStore.items, realAgentIds),
   );
@@ -323,6 +340,7 @@
         realAgentIds = rows.map((r) => r.instance.id);
       } catch (e) {
         // ⚠️ 拉不到就退回老行为（只有 items 里出现过的），不炸掉抽屉
+        agentLoadFailed = true;
         console.error("[todo] 拉 agent 列表失败，归属候选退回历史推导", e);
       }
     })();
@@ -553,6 +571,10 @@
                   <span class="mk assignee"><span class="sig">@</span>{name}</span>
                 </button>
               {/each}
+              {#if agentLoadFailed}
+                <!-- ⚠️ 候选列表没拉到 ⇒ 必须**看得见**（否则「只有两项」跟「真没别人」长得一样） -->
+                <div class="e-note">{t().todo.drawer.assigneeLoadFailed}</div>
+              {/if}
             </div>
           {:else}
             <button class="v-btn" onclick={() => (editing = "assignee")}>
@@ -1098,6 +1120,15 @@
     border-color: var(--brand-line);
     color: var(--primary);
     font-weight: var(--fw-medium);
+  }
+
+  /* 候选列表没拉到的提示（#1366）—— 占满一行，跟在选项后面 */
+  .e-note {
+    flex-basis: 100%;
+    padding-top: var(--sp-hair);
+    color: var(--danger);
+    font-size: var(--fs-label);
+    line-height: 1.4;
   }
 
   /* 标签上的删除小叉：默认半透明，hover 整个 tag 才亮出来（否则每个标签都挂个 ✕ 太吵） */

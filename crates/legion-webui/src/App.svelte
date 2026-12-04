@@ -85,6 +85,7 @@
   import { turnsToChatMessages } from "$lib/chat/history";
 import { createDraftStore } from "$lib/chat/drafts";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+  import { initManagers } from "$lib/managers/managers.svelte";
   // ⭐ 平台模块的数据变更（Rust → 前端）—— 模型清单 / todo 都靠这条推
   import { wireDomainChanges } from "$lib/platform/change-wire";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
@@ -214,6 +215,26 @@ const drafts = createDraftStore();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
+  /**
+   * ⭐ **平台 managers 的唯一装配点**（#1366）—— 全 App 只调这一次。
+   *
+   * ## ⚠️ 这行从 2026-11-10 起一直是**缺的**
+   *
+   * `managers.svelte.ts` 的注释写着「在 `App.svelte` 里调一次」、
+   * `ManagersPanel` 的注释写着「由 `App.svelte` 在根上创建一次」——
+   * **两处都在描述一个从没发生过的调用**。全仓 `initManagers` 零调用点。
+   *
+   * 症状不是崩，是**静默变空**：`TodoDrawer` 拉候选时 `getManagers()` 抛，
+   * `catch` 吞成 `console.error` ⇒ `realAgentIds` 永远是 `[]` ⇒ 归属下拉
+   * 只剩「未指派 / 我」两项，选不到任何 agent。
+   *
+   * ## 为什么在**这里**（`const wb` 紧后面）
+   *
+   * ① 子组件（`TodoDrawer` 等）都在下面的模板里，**先 init 再渲染**，顺序天然对；
+   * ② `buildManagers` 里存的是 `() => wb.profiles` 这种**闭包**，不是快照 ——
+   *    所以此刻 `profiles` 还是空数组也没关系，之后 `loadAgents()` 填上就自动跟上。
+   */
+  initManagers(wb);
   /*
    * ⭐ **把「摆到右栏」这件事交给 workbench**（2026-11-25）。
    *
