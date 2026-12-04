@@ -93,4 +93,20 @@ describe("topup 报错文案的分工（#1365）", () => {
       for (const s of quartet) expect(s.trim().length).toBeGreaterThan(0);
     }
   });
+
+  it("付款按钮不点名收银台（选档那一刻通道本来就不确定）", () => {
+    // ⭐ 判据是「**通道名不能在不知道通道的时候出现**」，不是「不许写支付宝」。
+    //
+    // dgc 的 `/plans` 不带 `gateway`（它只在订单 `OrderOut` 上）：
+    // `intl → paddle` 是固定表，`cn` 走配置（`payment_gateway`，dev=fake / 生产=alipay）。
+    // ⇒ 「cn = 支付宝」是**配置现状**，不是契约。
+    //
+    // 另一个理由更硬：海外用户拿到的是 `$5`，旁边一个「用支付宝支付」是写死的谎。
+    const named = /支付宝|微信|银联|Alipay|WeChat|UnionPay|Paddle|PayPal/i;
+    expect(zh.topup.payAction).not.toMatch(named);
+    expect(en.topup.payAction).not.toMatch(named);
+    // 带金额那支同样不许（别把通道名塞进 `支付 $5` 里）。
+    expect(zh.topup.payWith("$5")).not.toMatch(named);
+    expect(en.topup.payWith("$5")).not.toMatch(named);
+  });
 });

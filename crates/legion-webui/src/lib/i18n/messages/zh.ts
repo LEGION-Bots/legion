@@ -808,7 +808,16 @@ export const zh = {
     retry: "重试",
     cancel: "取消",
     noRefund: "购买积分不可退款",
-    payWithAlipay: "用支付宝支付",
+    /**
+     * 底部主按钮（**没选档位时**）—— 只说「要付款了」，不点名收银台。
+     *
+     * ⚠️ 以前叫 `payWithAlipay` / 「用支付宝支付」。改名和改文案是同一件事：
+     * 选档那一刻通道**本来就不确定** —— dgc 的 `/plans` 不带 `gateway`
+     * （它只在订单上），`intl → paddle` 是固定表，`cn` 走配置。
+     * 海外用户看着 `$5` 的价钱、按「用支付宝支付」，那是写死的谎。
+     * 改成中性之后无论哪个区、哪个通道都不会错。
+     */
+    payAction: "去支付",
     chooseHint: "请选择档位",
     payWith: (amount: string) => `支付 ${amount}`,
     remaining: (minutes: number, seconds: number) =>

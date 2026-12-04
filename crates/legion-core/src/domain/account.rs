@@ -240,9 +240,15 @@ impl std::fmt::Display for LlmAuthIssue {
 /// 而字段名没变（dgc 的纪律是「只加不改」）。所以：
 /// **别按名字假设币种，也别拿它做算术** —— 两个理由各自都够。
 ///
-/// 服务端还会回一个 `currency`（`"CNY"` / `"USD"`），**本结构故意不建模**：
-/// 现在没有任何一处要按币种分支，加一个没人读的字段等于多一份事实源。
-/// 真要分支（比如换掉「用支付宝支付」那句文案）时再加 `Option<String>`。
+/// 服务端还会回一个 `currency`（`"CNY"` / `"USD"`，dgc `AREA_CURRENCY` 就这两个值），
+/// **本结构故意不建模**：现在没有任何一处要按币种分支，加一个没人读的字段
+/// 等于多一份事实源。真要分支时再加 `Option<String>`。
+///
+/// ⚠️ 但**别把它当「通道」的代理**（ten 2026-12-04 核过 `PlanOut`）：档位响应里
+/// 根本没有 `gateway` 字段（它只在 `OrderOut` 上），只有 `intl → paddle` 是固定表，
+/// `cn` 走的是**配置**（`payment_gateway`，dev=fake / 生产=alipay）。
+/// ⇒ 「选了档就能写出通道名」是配置现状，不是契约 —— 把它写进文案，
+/// 改配置那天文案就撒谎，而且**不会有测试红**。按钮因此只说中性话（`payAction`）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 // ⚠️ **必须显式 camelCase**：IPC 回来的字段是 serde 原样，前端契约用 camelCase。
 //    不写的话 `amount_yuan` 到前端就是 `amount_yuan`，而 TS 类型写的是

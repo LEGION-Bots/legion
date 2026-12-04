@@ -467,7 +467,8 @@ export const en: Messages = {
     retry: "Retry",
     cancel: "Cancel",
     noRefund: "Credit purchases are non-refundable",
-    payWithAlipay: "Pay with Alipay",
+    /** The primary footer button while **nothing is selected** — neutral. See zh.ts. */
+    payAction: "Continue",
     chooseHint: "Choose a plan",
     payWith: (amount: string) => `Pay ${amount}`,
     remaining: (minutes: number, seconds: number) =>

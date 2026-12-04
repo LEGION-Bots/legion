@@ -126,16 +126,20 @@
   const remainParts = $derived(remainingParts(remaining));
 
   /**
-   * 底部主按钮的文案：未选时是「用支付宝支付」，已选时带金额。
+   * 底部主按钮的文案：未选时是中性「去支付」，已选时带金额。
    *
-   * ⚠️ 未选时**不要**也写「请选择档位」—— 左边 `foot-info` 已经说了同一句话，
+   * ⚠️ 未选时**不要说「请选择档位」** —— 左边 `foot-info` 已经说了同一句话，
    *    按钮上重复一遍只是噪音。按钮该说的是「这个动作是什么」（支付），
    *    只是暂时灰着。
+   *
+   * ⚠️ 也不要在这里写「用支付宝支付」（#1365）。选档那一刻 dgc 还没给 `gateway`
+   *    （`/plans` 不带这个字段），海外用户拿着 `$5` 被指去支付宝就是写死的谎。
+   *    通道名要显示也只能等 `POST /orders` 回来以后 —— 而那一步已经跳到收银页了。
    */
   const payLabel = $derived(
     store.selected
       ? t().topup.payWith(store.selected.amountYuan)
-      : t().topup.payWithAlipay,
+      : t().topup.payAction,
   );
 
   /**
@@ -284,7 +288,7 @@
       </div>
       <Dialog.Footer>
         <Button variant="ghost" onclick={forceClose}>{t().topup.cancel}</Button>
-        <Button disabled>{t().topup.payWithAlipay}</Button>
+        <Button disabled>{t().topup.payAction}</Button>
       </Dialog.Footer>
 
       <!-- ══════════ ② 档位拉不到 ══════════ -->
