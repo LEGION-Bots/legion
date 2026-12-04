@@ -130,6 +130,11 @@ impl Tool for LegionTodoAddTool {
         //    而 `TodoPanel` 只在 `onMount` 里刷一次，不会自己变）。
         self.ctx.notify_changed();
 
+        // ⭐ 派活通知（阶段四）—— 判据在 core，这里只管发。
+        //    ⚠️ 跟 `notify_changed()` 是**两件事**：那个通知界面（本机、当前会话），
+        //    这个通知具体的人（别的 agent / 用户本人）。见 `todo_notify` 文件头。
+        crate::todo_notify::notify(&self.ctx.db, None, &item, &self.ctx.actor);
+
         Ok(json!({
             "item": item,
             "status": write_status(db, &self.ctx.actor),
@@ -247,6 +252,9 @@ impl Tool for LegionTodoUpdateTool {
             UpdateOutcome::Updated(after) => {
                 // ⭐ 真的改了（`Updated` 只在库写成功后才出现）⇒ 通知界面。
                 self.ctx.notify_changed();
+                // ⭐ 派活通知（阶段四）。⚠️ 判据（该不该发 / 发给谁 / 是不是幂等）
+                //    全在 core 的 `notice_for`，这里一句都不该再判一遍。
+                crate::todo_notify::notify(&self.ctx.db, before.as_ref(), &after, &self.ctx.actor);
                 json!({
                     "item": after,
                     "status": write_status(db, &self.ctx.actor),
@@ -351,6 +359,9 @@ impl Tool for LegionTodoNoteTool {
                 let now_len = after.notes.len();
                 // ⭐ 笔记真写进去了 ⇒ 通知界面（用户看着那条条目时也会跟着变）
                 self.ctx.notify_changed();
+                // ⭐ 派活通知（阶段四）。⚠️ 这里的 `changed` 会报 `notes: 1 → 2`
+                //    （**条数**，不抄正文）—— 用户拍的「渐进式披露」就是这个意思。
+                crate::todo_notify::notify(&self.ctx.db, before.as_ref(), &after, &self.ctx.actor);
                 json!({
                     "item": after,
                     "status": {
@@ -467,6 +478,9 @@ impl Tool for LegionTodoClaimTool {
         // ⭐ 认领写成功了 ⇒ 通知界面（用户会看到这条的归属/状态变了）。
         //    ⚠️ 上面那个幂等分支（已经是你在做）**不叫** —— 那一次真的什么都没改。
         self.ctx.notify_changed();
+        // ⭐ 派活通知（阶段四）。⚠️ 幂等分支走不到这里（它在上面就 return 了），
+        //    所以不会凭空造一封信 —— 那里“没改”这个事实由控制流保证。
+        crate::todo_notify::notify(&self.ctx.db, Some(&before), &after, &self.ctx.actor);
 
         Ok(json!({
             "item": after,
@@ -525,6 +539,22 @@ impl Tool for LegionTodoDeleteTool {
             legion_core::domain::todo::DeleteOutcome::Deleted => {
                 // ⭐ 状态真的改成 `cancelled` 了 ⇒ 通知界面（那条会从列表里消失）。
                 self.ctx.notify_changed();
+
+                // ⭐ 派活通知（阶段四）。
+                //
+                // ⚠️ `delete_item` 只返回一个枚举，不返回改完的 item ⇒
+                //    这里**再读一遍**。`todo::item()` 不过滤 `cancelled`（跟
+                //    `query_items` 的默认过滤不一样），所以读得到。
+                //    读不到（并发被人硬删）就不发 —— 那时候没有「变化后的事实」可说。
+                if let Ok(Some(after)) = todo::item(db, &id) {
+                    crate::todo_notify::notify(
+                        &self.ctx.db,
+                        before.as_ref(),
+                        &after,
+                        &self.ctx.actor,
+                    );
+                }
+
                 let from = before
                     .as_ref()
                     .map(|x| x.status.as_str())
@@ -588,6 +618,12 @@ mod tests {
     fn fresh() -> Arc<Db> {
         let db = Db::open_in_memory().unwrap();
         todo::migrate(&db).unwrap();
+        // ⚠️ 传呼中心的表也要在（阶段四）：写工具现在会往上头落一封派活通知。
+        //
+        // 不迁的话每个写工具的 `todo_notify::notify()` 都会在 `post()` 里失败，
+        // 而那是个**被吞掉的错误**（打一行 `eprintln!` 就完）——
+        // 于是「测试库少了张表」被静默成「通知发不出去」，而测试依旧全绿。
+        legion_mail::schema::migrate(&db).unwrap();
         Arc::new(db)
     }
 

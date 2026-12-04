@@ -92,6 +92,24 @@ impl Channel {
     pub const LEGION_DOMAIN: &'static str = "legion.local";
     /// `weixin.local` 的通道名
     pub const WEIXIN: &'static str = "weixin";
+    /// ⭐ **用户本人**的保留 local part —— `user@legion.local`（2026-12-04 阶段四）。
+    ///
+    /// 它跟 `postmaster` 一个地位：**语法上合法的本机地址，但背后没有人格** ——
+    /// 没有 profile 目录、没有 runtime、泵投不到它。
+    ///
+    /// # 为什么它必须是一个常量而不是各处写 `"user"`
+    ///
+    /// 这个串同时出现在**四个不同的层**，各自写一份字面量就一定会漂：
+    ///
+    /// | 层 | 用它干什么 |
+    /// |---|---|
+    /// | 地址（[`Address::is_human`]） | 判断「这封信送不到轮次，但落到库里就算送达」 |
+    /// | 出站闸（`OutboundPolicy::check_local_roster`） | 放行 —— 它不在 `profiles/` 里是**故意的** |
+    /// | 落信（`post`） | 收件行直接写 `state='delivered'` |
+    /// | todo 通知（`legion-ides::todo_notify`） | `assignee = "user"` 换算成这个地址 |
+    ///
+    /// 一处错了，症状是「信落库了但永远投不出去」，而且**不报错**。
+    pub const USER_LOCAL_PART: &'static str = "user";
 
     /// 存库 / 打日志用的名字（`"email"` / `"legion"` / `"weixin"`）
     pub fn as_str(&self) -> &str {
@@ -255,6 +273,38 @@ impl Address {
     /// 本机内部通道？
     pub fn is_local(&self) -> bool {
         self.scope == Scope::Local
+    }
+
+    /// ⭐ 是不是**用户本人**（`user@legion.local` 这个保留地址）。
+    ///
+    /// **纯语法判断，零 IO。** 背后没有人格 —— 见 [`Channel::USER_LOCAL_PART`]。
+    ///
+    /// # 为什么它决定「怎么算送达」
+    ///
+    /// | 收件人 | 送达 = 什么 | 谁干 |
+    /// |---|---|---|
+    /// | `agent:x` | 塞进她的轮次 | 泵（`who_has_mail` → `submit` → `mark_delivered`） |
+    /// | `user` | **落进库**（通知中心查得到就是送达） | `post()` 落库那一刻就是终态 |
+    ///
+    /// 不区分的话，泵会把 `user@legion.local` 当成一个 agent 去投，
+    /// `agent_id_of` 拿到 `Ok("user")`、`agents` 表里没有 ⇒ `Err("没有这个 agent：user")`
+    /// ⇒ `mark_failed` + 退避 ⇒ **每 60 秒失败一次，永远**。
+    /// 那不是报错，是「用户的信永远投不出去、日志里看起来只像一封投递失败的信」。
+    ///
+    /// # ⚠️ 大小写：为什么用 `eq_ignore_ascii_case` 而不是 `==`
+    ///
+    /// `local_part` 保留原样（RFC 5321），而落库路走 [`Self::key`] 会**小写归一**。
+    /// 于是 `User@legion.local` 落库成 `user@legion.local`，而落库**之前**
+    /// 这个方法的入参还是带大写的那个串。
+    ///
+    /// 用 `==` 的话：同一封信在 `post()` 里判 false（写完还是 `queued`）、
+    /// 在 `read` 里判 true（读回来是小写）—— 两副面孔，而且两边看起来都对。
+    /// 归一在这里是**必须有**的，不是宽松。
+    pub fn is_human(&self) -> bool {
+        self.channel.is_legion()
+            && self
+                .local_part
+                .eq_ignore_ascii_case(Channel::USER_LOCAL_PART)
     }
 
     /// ⭐ **比较与入库都用它** —— 大小写归一后的形态。
@@ -502,5 +552,43 @@ mod tests {
         assert_eq!(a.scope(), Scope::Public, "后缀不是 .local，就是公网");
         assert_eq!(a.channel(), &Channel::Email);
         // ⇒ 出站白名单必须挡住它，否则真发出去且不可撤销
+    }
+
+    // ───────────────── 保留地址：user@legion.local（阶段四）─────────────────
+
+    /// ⭐ 两条保留性质：`is_human()` 认它，且它**不是一个 agent**。
+    ///
+    /// 这两件事分开验：只验 `is_human()` 的话，一个把 `adia@legion.local`
+    /// 也判成人的实现照样绿。
+    #[test]
+    fn only_the_reserved_user_address_is_human() {
+        assert!(Address::parse("user@legion.local").unwrap().is_human());
+
+        for not_human in [
+            "adai@legion.local",  // 真 agent
+            "user@weixin.local",  // 同名，但不是 legion 那条边
+            "user@qq.com",        // 公网
+            "users@legion.local", // 前缀近似
+        ] {
+            assert!(
+                !Address::parse(not_human).unwrap().is_human(),
+                "{not_human} 不是用户本人"
+            );
+        }
+    }
+
+    /// ⚠️ **大小写：这条守的是「同一封信不应有两副面孔」。**
+    ///
+    /// `local_part` 保留原样，而落库路走 `key()` 会小写归一：
+    /// 同一封 `User@legion.local` 在 `post()` 里（大写形态）与 `read` 里
+    /// （小写形态）都必须判成同一个人。
+    /// 实现里写 `==` 而不是 `eq_ignore_ascii_case` 的话，
+    /// `post()` 把它写成 `queued`、泵拿去投一个不存在的人 —— 每天 1440 次失败。
+    #[test]
+    fn human_check_is_case_insensitive_because_storage_normalizes() {
+        let upper = Address::parse("User@legion.local").unwrap();
+        assert_eq!(upper.local_part(), "User", "local_part 应该保留原样");
+        assert_eq!(upper.key(), "user@legion.local", "落库形态是小写");
+        assert!(upper.is_human(), "但判据必须认它 —— 不然落库前后不一致");
     }
 }

@@ -817,9 +817,41 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
         //    这一列就白加了（而且更难查：入站对、回信错）。
         //    所以：这个 key 以前落过原文 ⇒ 沿用那一个。
         let addr_raw = known_raw_for(&tx, &r.addr)?;
+
+        // ⭐⭐ **人的信落库即终态（阶段四）**。
+        //
+        // 「送达」对两种收件人是两件事：
+        //
+        // | 收件人 | 送达 = 什么 | 谁干 |
+        // |---|---|---|
+        // | `agent:x` | 塞进她的轮次 | 泵（`who_has_mail` → `submit` → `mark_delivered`）|
+        // | `user` | **落进库**（通知中心查得到就是送达） | 就是这里 |
+        //
+        // ⚠️ **不这么写会怎样**：收件行默认 `state='queued'` ⇒ `who_has_mail`
+        //    把它拎出来 ⇒ 泵当它是一个 agent 去投 ⇒ `agent_id_of` 拿到
+        //    `Ok("user")` ⇒ `agents` 表里没有 ⇒ `Err("没有这个 agent：user")`
+        //    ⇒ `mark_failed` + 退避 ⇒ **每 60 秒失败一次，永远**。
+        //    那不是报错，是「用户的信永远投不出去，日志里看起来只像一封投递失败的信」。
+        //
+        // ⚠️ 别把 `delivered` 读成「用户已经看过了」—— 它只是「送到了收件箱」。
+        //    已读/未读是另一个字段，现在**没有**（见 `Address::is_human` 的注释）。
+        let (state, delivered_at): (&str, Option<&str>) = if r.addr.is_human() {
+            ("delivered", Some(ts.as_str()))
+        } else {
+            ("queued", None)
+        };
+
         tx.execute(
-            "INSERT INTO mail_recipient (message_id, addr, addr_raw, role) VALUES (?1,?2,?3,?4)",
-            params![message_id, r.addr.key(), addr_raw, r.role.as_str()],
+            "INSERT INTO mail_recipient (message_id, addr, addr_raw, role, state, delivered_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                message_id,
+                r.addr.key(),
+                addr_raw,
+                r.role.as_str(),
+                state,
+                delivered_at
+            ],
         )?;
     }
 

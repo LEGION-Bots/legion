@@ -179,6 +179,11 @@ pub fn create_todo_item(
 ) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let it = todo::create_item(db, input).map_err(err)?;
+    // ⭐ 派活通知（2026-12-04 阶段四）。
+    //
+    // 只转一手，不判任何东西 —— 判据（该不该发 / 发给谁）全在
+    // `legion_core::domain::todo::notice_for`，跟本文件「壳里不放业务」的铁律一致。
+    legion_ides::todo_notify::notify(db, None, &it, ASSIGNEE_USER);
     notify_after(&app, serde_json::to_value(it).map_err(err))
 }
 
@@ -207,7 +212,15 @@ pub fn update_todo_item(
         note.author = "user".to_string();
     }
     let db = db.get()?;
+    // ⚠️ **改之前先读一份**：`notice_for` 要 `before` 才能算出「变了什么」。
+    //    这是多一次读，不是多一份真相 —— 真相还在库里，这里只是拿一个快照。
+    let before = todo::item(db, &id).map_err(err)?;
     let it = todo::update_item(db, &id, patch).map_err(err)?;
+    if let Some(after) = &it {
+        // ⭐ 派活通知（阶段四）。`actor` 写死 `user` —— 这条 IPC 的调用方
+        //    只有人类界面（同上面 `note.author` 那条判据：身份的来源只该有一处）。
+        legion_ides::todo_notify::notify(db, before.as_ref(), after, ASSIGNEE_USER);
+    }
     notify_after(&app, serde_json::to_value(it).map_err(err))
 }
 
@@ -229,7 +242,22 @@ pub fn delete_todo_item(
     id: String,
 ) -> Result<serde_json::Value, String> {
     let db = db.get()?;
+    // ⚠️ **删之前的快照** —— `notice_for` 要 `before` 才能算出
+    //    「status: doing → cancelled」这一条。删完之后再读只能是新形态。
+    let before = todo::item(db, &id).map_err(err)?;
     let out = todo::delete_item(db, &id, ASSIGNEE_USER).map_err(err)?;
+    // ⭐ 派活通知（阶段四）。
+    //
+    // ⚠️ 只有**真的删了**才发（`Deleted`）。「没这条」/「不是你的」两种失败
+    //    都不改任何数据，发信只会让对方收到一封「什么都没变」的信。
+    let deleted = matches!(&out, legion_core::domain::todo::DeleteOutcome::Deleted);
+    if deleted {
+        // 删完再读一遍拿「变化后的事实」——`todo::item()` 不过滤 `cancelled`
+        // （跟 `query_items` 的默认过滤不一样）。读不到（并发硬删）就不发。
+        if let Ok(Some(after)) = todo::item(db, &id) {
+            legion_ides::todo_notify::notify(db, before.as_ref(), &after, ASSIGNEE_USER);
+        }
+    }
     notify_after(&app, serde_json::to_value(out).map_err(err))
 }
 
