@@ -652,3 +652,123 @@ fn external_id_index_is_declared_unique() {
         "ux_mail_message_ext 必须声明为 UNIQUE —— 它是并发的最后一道防线"
     );
 }
+
+// ═════════════════ 保留地址：user@legion.local（阶段四）═════════════════
+
+/// 读一个收件人的 `(state, delivered_at)`。
+fn recipient_state(db: &Db, addr: &str) -> (String, Option<String>) {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT state, delivered_at FROM mail_recipient WHERE addr = ?1",
+            [addr],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+/// ⭐⭐ **人的信落库即终态，agent 的信仍然是 `queued`（等泵投）。**
+///
+/// # 这条守的到底是什么
+///
+/// 不是「`state` 那个字符串写对了」，是**「泵不会把 `user@legion.local` 当成一个 agent 去投」**。
+///
+/// 收件行默认 `state='queued'` ⇒ `who_has_mail` 把它拎出来 ⇒
+/// `HostDeliverer::submit` 里 `agent_id_of` 拿到 `Ok("user")`、`agents` 表里没有 ⇒
+/// `Err("没有这个 agent：user")` ⇒ `mark_failed` + 退避 ⇒ **每 60 秒失败一次，永远**。
+///
+/// ⚠️ 那是**静默**的：不报错、不 panic、界面上什么都没有，
+/// 只在 `mail_recipient.last_error` 里躺着，而没人会去翻那一列。
+///
+/// # 为什么一封混合收件人的信才是有力的判据
+///
+/// 只测「发给 user 的信是 delivered」的话，一个「所有收件行都写 delivered」的
+/// 实现照样绿 —— 而那会把**所有 agent 的信一起变成不投**。
+/// 同一封信里一个 `user`、一个 `agent`，两个收件行必须一终态一待投。
+#[test]
+fn human_recipient_is_final_at_post_time_while_agent_stays_queued() {
+    let db = fresh();
+    let mut m = basic("adai@legion.local", "user@legion.local", "[变更] 写文档");
+    m.recipients = vec![
+        NewRecipient::to(a("user@legion.local")),
+        NewRecipient::to(a("t1@legion.local")),
+    ];
+    post(&db, m).unwrap();
+
+    let (user_state, user_at) = recipient_state(&db, "user@legion.local");
+    assert_eq!(
+        user_state, "delivered",
+        "人的信落库就该是终态 —— 否则泵会拿它去投一个不存在的人，每 60 秒失败一次"
+    );
+    assert!(
+        user_at.is_some(),
+        "终态要有时刻：`delivered_at` 为空的话，通知中心分不出『刚发生』和『很久以前』"
+    );
+
+    // ── 对照组：同一条信里的 agent 收件行必须是 queued ──
+    let (agent_state, agent_at) = recipient_state(&db, "t1@legion.local");
+    assert_eq!(
+        agent_state, "queued",
+        "agent 的信还是要泵去投 —— 写死 delivered 就等于所有 agent 的信都不投了"
+    );
+    assert!(agent_at.is_none(), "还没投，不该有 delivered_at");
+}
+
+/// 大写形态落库后归一 —— 而 `is_human()` 必须跟着归一。
+///
+/// 不归一的后果同样静默：同一封 `User@legion.local` 在 `post()` 里判 false
+/// （写成 `queued`），落库成小写后 `read` 里判 true —— 两副面孔。
+#[test]
+fn uppercase_reserved_address_still_lands_as_delivered() {
+    let db = fresh();
+    post(
+        &db,
+        basic("adai@legion.local", "User@legion.local", "[变更] 写文档"),
+    )
+    .unwrap();
+
+    let (state, _) = recipient_state(&db, "user@legion.local");
+    assert_eq!(state, "delivered", "大小写不该改变「这是个人」这个事实");
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM mail_recipient WHERE addr = 'user@legion.local'"
+        ),
+        1,
+        "键要归一（`key()`）—— 大写形态落库会造出第二个收件人"
+    );
+}
+
+/// ⭐ 泵的那一侧：`user@legion.local` **永远不出现在 `who_has_mail` 里**。
+///
+/// 上面两条证明「落库时是终态」，这条证明「泵真的看不见它」—— 两条合起来才
+/// 等于「不会每 60 秒失败一次」。只测前者的话，一个把 `who_has_mail`
+/// 改成 `state != 'failed'` 的实现照样绿，而那把 `queued` 一起放进来。
+#[test]
+fn pump_never_sees_the_human_address() {
+    use legion_mail::deliver::who_has_mail;
+
+    let db = fresh();
+    let mut m = basic("adai@legion.local", "user@legion.local", "[变更] 写文档");
+    m.recipients = vec![
+        NewRecipient::to(a("user@legion.local")),
+        NewRecipient::to(a("t1@legion.local")),
+    ];
+    post(&db, m).unwrap();
+
+    let at = legion_mail::id::rfc3339(legion_mail::id::epoch_now());
+    let seen: Vec<String> = who_has_mail(&db, &at)
+        .unwrap()
+        .iter()
+        .map(|x| x.key())
+        .collect();
+
+    assert!(
+        !seen.iter().any(|k| k == "user@legion.local"),
+        "泵把用户本人当成待投的 agent 了 ⇒ 每 60 秒失败一次：{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|k| k == "t1@legion.local"),
+        "对照组必须出现，否则这条测试可能只是空跑：{seen:?}"
+    );
+}

@@ -732,6 +732,108 @@ pub fn may_update_as(actor: &str, patch: &TodoItemPatch) -> Option<UpdateRefusal
     None
 }
 
+// ═════════════════════ 派活通知（2026-12-04 阶段四）═════════════════════
+
+/// 一条待办被改动之后，**该通知谁、说什么** —— 全仓唯一判据。
+///
+/// # 为什么这个判据该住在 core
+///
+/// 跟 [`may_update_as`] 同一个理由：**同一件事只能有一处定义**。
+/// 而它确实有两拨不同的调用方：
+///
+/// | 谁在改 | 从哪进来 |
+/// |---|---|
+/// | 人 | 前端 IPC（`todo_cmds.rs`） |
+/// | agent | 平台工具（`todo_tool/write.rs`） |
+///
+/// 判据写在 ides 或壳里，人那条路要么抄一份、要么干脆不发 —— 两条路分叉。
+///
+/// # 判据
+///
+/// ```text
+/// 收件人 = { after.assignee, after.created_by }
+///         − { actor }                 ← 自己改的不用通知自己
+///         ∩ { "user", "agent:*" }       ← 只认这两种身份编码
+/// ```
+///
+/// ⚠️ **用 `after` 不用 `before`**：派活走了之后，**新主人**要知道。
+/// 原主人如果还是 `created_by`，他本来就在集合里；如果他只剩 `assignee`
+/// 而这个字段被改掉了 —— 那时候他确实不该再收到「你的活被改了」，
+/// 因为他已经不是它的主人了。
+///
+/// # ⚠️ 为什么 `user` 也在收件人里
+///
+/// 煊 2026-12-04 拍：**用户自己建的活被别人动过，他要收到**。
+/// 这条量不小（用户是大多数待办的 author），但这不是可以提前优化的东西 ——
+/// 「只通知 assignee」是**另一种判据**，要改得另拍，不能在这里悄悄缩窄。
+/// 它的频次问题由通知中心（将来）解决，不是靠这里少发。
+///
+/// # 返回什么
+///
+/// 身份串（`"user"` / `"agent:t1"`），**不是地址** ——
+/// 地址是投递层的事，core 不知道 `@legion.local` 存在。
+/// 转地址在 `legion-ides::todo_notify`。
+///
+/// ⚠️ 只 `PartialEq` 不 `Eq`：`ChangedField` 里的 `serde_json::Value`
+/// 只有 `PartialEq`（`Value::Number` 含浮点）。为了一个 derive 去改 diff 的类型不值得。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TodoNotice {
+    /// 该通知谁（已去重、已排序 —— 排序是为了确定性，不是语义）
+    pub recipients: Vec<String>,
+    /// 变了什么。直接来自 [`diff_items`]，**不另算一份**
+    pub changed: Vec<ChangedField>,
+}
+
+/// 算一次写入的通知。`None` = **什么都不用发**。
+///
+/// 两种「不用发」被合成一个 `None`，因为对调用方来说处置完全一样（什么都不做）：
+///
+/// | 情况 | 为什么 |
+/// |---|---|
+/// | 没有字段变化 | 幂等写入。跟 `notify_changed` 那条「`changed: []` 不叫」同一条判据 |
+/// | 算出来的收件人是空的 | 自己改自己的 / 便条没人收 —— 发了也是对自己的噪音 |
+///
+/// ⚠️ 合成一个 `None` 的风险是「分不清为什么没发」。这里接受它，因为
+/// **两边都不该产生任何可观测动作**；真正需要区分的是「发了但失败了」，那是另一层。
+pub fn notice_for(before: Option<&TodoItem>, after: &TodoItem, actor: &str) -> Option<TodoNotice> {
+    let changed = diff_items(before, after);
+    if changed.is_empty() {
+        return None;
+    }
+
+    let mut set = std::collections::BTreeSet::new();
+    for who in [after.assignee.as_deref(), Some(after.created_by.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        if !is_notifiable_identity(who) || who == actor {
+            continue;
+        }
+        set.insert(who.to_string());
+    }
+
+    if set.is_empty() {
+        return None;
+    }
+    Some(TodoNotice {
+        recipients: set.into_iter().collect(),
+        changed,
+    })
+}
+
+/// `"user"` / `"agent:<非空>"` —— 跟 `assignee` 的编码同一套。
+///
+/// ⚠️ 这里在**守一道真实的闸**：库里那个列是 `TEXT`，没有任何约束保证
+/// 它一定是这两种形态。一个空串 / 一个裸名字（`"阿呆"`）能落库，
+/// 而拿它去拼地址会拼出 `@legion.local` 或 `阿呆@legion.local` ——
+/// 一个投不出去、一个直接不合法。守在这里比守在每个调用方便宜。
+fn is_notifiable_identity(s: &str) -> bool {
+    if s == ASSIGNEE_USER {
+        return true;
+    }
+    matches!(assignee_agent_name(s), Some(name) if !name.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1033,5 +1135,159 @@ mod tests {
         .unwrap();
         assert_eq!(v["kind"], "notOwner");
         assert_eq!(v["createdBy"], "agent:t1");
+    }
+    // ═══════════════ 派活通知：该通知谁（阶段四）═══════════════
+
+    /// 一条待办的最小形态。只填判据用得到的两个字段，其余给中性值 ——
+    /// 目的是让下面每一格**只改它要验的那个字段**，一眼看出变量是哪个。
+    fn item(assignee: Option<&str>, created_by: &str) -> TodoItem {
+        TodoItem {
+            id: "i1".into(),
+            list_id: None,
+            content: "写文档".into(),
+            notes: vec![],
+            tags: vec![],
+            status: TodoStatus::Pending,
+            starred: false,
+            assignee: assignee.map(str::to_string),
+            due_at: None,
+            my_day_at: None,
+            completed_at: None,
+            created_by: created_by.into(),
+            created_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:00Z".into(),
+            sort_order: 0,
+            list_name: None,
+            group_name: None,
+        }
+    }
+
+    /// ⭐⭐ **收件人那张表逐格过。**
+    ///
+    /// 每一格写死的期望都是煊 2026-12-04 拍的那句话的直接翻译：
+    /// 「todo 数据变化只针对 assignee 和 author 投递通知」。
+    #[test]
+    fn notice_recipients_table() {
+        // 格 1：user 建、派给 adai ⇒ 只有 adai 收到（user 不自己通知自己）
+        let n = notice_for(
+            Some(&item(None, "user")),
+            &item(Some("agent:adai"), "user"),
+            "user",
+        )
+        .expect("派活必须发");
+        assert_eq!(n.recipients, vec!["agent:adai"]);
+
+        // 格 2：adai 建的活、user 改期 ⇒ 只有 user 收到
+        let n = notice_for(
+            Some(&item(None, "agent:adai")),
+            &item(None, "agent:adai"),
+            "user",
+        );
+        // 没有字段变化 ⇒ 根本不发，这条单独验
+        assert!(n.is_none(), "没改动不该发通知");
+
+        // 格 3：adai 把自己的活转给 t1（author=user）⇒ t1 + user
+        let n = notice_for(
+            Some(&item(Some("agent:adai"), "user")),
+            &item(Some("agent:t1"), "user"),
+            "agent:adai",
+        )
+        .expect("转手要发");
+        assert_eq!(n.recipients, vec!["agent:t1", "user"], "新主人 + 原作者");
+
+        // 格 4：adai 改自己名的活 ⇒ 一个人都不通知
+        let n = notice_for(
+            Some(&item(Some("agent:adai"), "agent:adai")),
+            &item(Some("agent:adai"), "agent:adai"),
+            "agent:adai",
+        );
+        assert!(n.is_none(), "自己改自己的不该吵");
+
+        // 格 5：便条（没人认领、user 记的），user 改内容 ⇒ 没人可通知
+        let mut after = item(None, "user");
+        after.content = "写文档（改）".into();
+        let n = notice_for(Some(&item(None, "user")), &after, "user");
+        assert!(n.is_none(), "便条改内容，没有第三方需要知道");
+
+        // 格 6：便条派给 adai ⇒ adai 收到
+        let n = notice_for(
+            Some(&item(None, "user")),
+            &item(Some("agent:adai"), "user"),
+            "user",
+        )
+        .expect("派活要发");
+        assert_eq!(n.recipients, vec!["agent:adai"]);
+    }
+
+    /// 同一封变的两个字段，收件人**不重复** —— 去重按身份串，不按来源字段。
+    ///
+    /// 一个 assignee 和 created_by 恰好是同一个人时，朴素实现会算两次，
+    /// 而那会造出**两封信**（或者一次 `post` 里两个相同收件人 ⇒ `DuplicateRecipient` 报错）。
+    #[test]
+    fn same_person_from_both_fields_is_listed_once() {
+        // 没有变化 ⇒ None。先把这个事实钉住：
+        assert!(
+            notice_for(
+                Some(&item(Some("agent:t1"), "agent:t1")),
+                &item(Some("agent:t1"), "agent:t1"),
+                "agent:adai",
+            )
+            .is_none(),
+            "什么都没变，不该发"
+        );
+
+        // 真有变化时，同一个名字只出现一次：
+        let mut after = item(Some("agent:t1"), "agent:t1");
+        after.status = TodoStatus::Done;
+        let n = notice_for(Some(&item(Some("agent:t1"), "agent:t1")), &after, "user")
+            .expect("状态变了要发");
+        assert_eq!(n.recipients, vec!["agent:t1"], "同一个人只出现一次");
+        let _ = n;
+    }
+
+    /// ⚠️ **非法身份不许拼进收件人。**
+    ///
+    /// 库里那一列是裸 `TEXT`，没有约束。一个空串或裸名字能落库，
+    /// 而拿它去拼地址会拼出 `@legion.local` / `阿呆@legion.local` —— 投不出去。
+    /// 这条守的是「宁可少通知一个人，也不发一封投不出去的信」。
+    #[test]
+    fn malformed_identities_are_not_recipients() {
+        for bad in ["", "阿呆", "agent:", "agent", "user:x"] {
+            let mut after = item(Some(bad), bad);
+            after.content = "改过".into();
+            let n = notice_for(Some(&item(Some(bad), bad)), &after, "agent:adai");
+            assert!(n.is_none(), "{bad:?} 不该成为收件人");
+        }
+    }
+
+    /// 收件人列表是**排序**的 —— 不是为了语义，是为了让测试和日志可比。
+    ///
+    /// 不排序的话，同一件事在两次运行里顺序可能不同，测试会闪。
+    #[test]
+    fn recipients_are_sorted_deterministically() {
+        let n = notice_for(
+            Some(&item(None, "user")),
+            &item(Some("agent:t2"), "user"),
+            "agent:adai",
+        )
+        .expect("要发");
+        let mut sorted = n.recipients.clone();
+        sorted.sort();
+        assert_eq!(n.recipients, sorted);
+    }
+
+    /// `changed` 直接来自 `diff_items` —— **不另算一份**。
+    ///
+    /// 这条防的是「通知里说变了 A，返回给 agent 的 `changed` 说变了 B」。
+    /// 两处算 diff 迟早漂，所以必须是同一次调用。
+    #[test]
+    fn notice_changed_matches_diff_items_exactly() {
+        let before = item(Some("agent:t1"), "user");
+        let mut after = item(Some("agent:t1"), "user");
+        after.status = TodoStatus::Done;
+        after.content = "改过".into();
+
+        let n = notice_for(Some(&before), &after, "agent:adai").expect("要发");
+        assert_eq!(n.changed, diff_items(Some(&before), &after));
     }
 }

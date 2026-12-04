@@ -90,6 +90,7 @@ pub mod show_tool;
 /// 它是软闸（`may_delete`）唯一可验证的入口 —— 不接，「agent 只能删自己建的」
 /// 就是一句没人调、没人守的话。其余 8 条在 `toolset_coverage.rs` 里
 /// 仍是**明账豁免**（`DEFERRED_COUNT`），到第三阶段整体接。
+pub mod todo_notify;
 pub mod todo_tool;
 pub mod tool_audit;
 pub mod tools;

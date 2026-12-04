@@ -195,7 +195,7 @@ fn dedupe(
 ///
 /// 跟 `Address::key()` 同一个口径（闸那侧也会小写化再比）。
 /// 目录名在生产里就是小写，但**不拿「应该是小写」当前提** —— 那是两个判据。
-fn default_local_roster() -> legion_mail::outbound::LocalRoster {
+pub(crate) fn default_local_roster() -> legion_mail::outbound::LocalRoster {
     std::sync::Arc::new(|| {
         let roots = legion_core::paths::Roots::try_detect().map_err(|e| e.to_string())?;
         let store = legion_core::FsProfileStore::new(roots.profiles());

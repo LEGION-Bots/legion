@@ -446,6 +446,23 @@ impl OutboundPolicy {
             return Ok(()); // `legion` 以外的本地通道不归这道门管
         }
 
+        // ⭐ **用户本人是保留地址，放行（阶段四）。**
+        //
+        // 这道闸问的是「磁盘上有没有这个房间」（见方法注释：闸 3 是**事实**）。
+        // `user@legion.local` 背后确实没有任何一个 profile 目录 —— 但那不是
+        // 「这个人没了」，而是「这个人从来就不是 agent」。
+        //
+        // 不放行的话，症状是：todo 派活通知永远发不出去，而错在哪里看不出来
+        // （闸只报 NotInRoster，而「user 本来就不该在册」这个事实在日志里没有位置）。
+        //
+        // ⚠️ **只放行这一个串**。不能因为「user 不在册也放行」就顺手把闸画宽 ——
+        //    `adia@legion.local`（打错一个字母）仍然必须被拦，
+        //    那正是 `#1182` 要防的事。两条判据分得很清：
+        //    前者是**保留地址**，后者是**名字写错**。
+        if to.is_human() {
+            return Ok(());
+        }
+
         let Some(roster_fn) = &self.local_roster else {
             // ⚠️ fail-open，但**不静默**：每个进程只喊一次，不刷屏。
             //    喊的理由：这种状态下写错名字会重演 #1182（落库 + 空转）。
@@ -975,6 +992,44 @@ mod tests {
         let policy = policy_with_roster(&["xiaoyue", "ade"]);
         assert_eq!(policy.check(&p("xiaoyue@legion.local")), Ok(()));
         assert_eq!(policy.check(&p("ade@legion.local")), Ok(()));
+    }
+
+    /// ⭐ **保留地址必须放行，而放行它不能连带放行错名字。**
+    ///
+    /// 两半写在一个测试里是因为它们是**同一条修改的两面**：
+    /// 只要有人把闸图宽成「不在册也放」，后半条当场红；
+    /// 只要有人把 `is_human()` 那个提前返回删了，前半条当场红。
+    ///
+    /// ⚠️ 前半条不能靠「`user` 恰好不在名单里但没报错」验 —— 那样一个
+    /// 闸全开的实现也绿。所以名单里**明确不给** `user`，且断言 `Ok(())`。
+    #[test]
+    fn reserved_user_passes_while_typos_still_fail() {
+        let policy = policy_with_roster(&["xiaoyue", "ade"]);
+
+        // ① `user` 从来不在 profiles 目录里 —— 但它是保留地址，不是写错名字
+        assert_eq!(
+            policy.check(&p("user@legion.local")),
+            Ok(()),
+            "用户本人的地址不能因为『不在册』被挡 —— 它本来就不该在册"
+        );
+
+        // ② 只差一个字母的真错名字，仍然必须被拦（#1182）
+        for typo in [
+            "adia@legion.local",
+            "users@legion.local",
+            "use@legion.local",
+        ] {
+            assert!(
+                matches!(
+                    policy.check(&p(typo)),
+                    Err(OutboundError::NotInRoster { .. })
+                ),
+                "{typo} 不在册，应该被拦"
+            );
+        }
+
+        // ③ 大写形态也得放行 —— 落库路会归一，两道口径必须一致
+        assert_eq!(policy.check(&p("User@legion.local")), Ok(()));
     }
 
     #[test]
