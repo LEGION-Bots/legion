@@ -1125,7 +1125,7 @@
   /* 候选列表没拉到的提示（#1366）—— 占满一行，跟在选项后面 */
   .e-note {
     flex-basis: 100%;
-    padding-top: 2px;
+    padding-top: var(--sp-hair);
     color: var(--danger);
     font-size: var(--fs-label);
     line-height: 1.4;
