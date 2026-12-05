@@ -262,6 +262,7 @@ mod tests {
             due_at: None,
             my_day_at: None,
             completed_at: None,
+            approved_at: None,
             created_by: created_by.into(),
             created_at: "2026-12-04T00:00:00Z".into(),
             updated_at: "2026-12-04T00:00:00Z".into(),

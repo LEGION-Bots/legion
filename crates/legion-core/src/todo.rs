@@ -33,7 +33,7 @@ use rusqlite::{params, OptionalExtension, Row};
 pub const MODULE: &str = "todo";
 /// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
 /// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// v1：三张表 + 索引。
 ///
@@ -198,8 +198,27 @@ const V4: &str = "
 ALTER TABLE todo_note ADD COLUMN author TEXT NOT NULL DEFAULT 'user';
 ";
 
-/// 迁移表 —— 追加版本时在这里加一行 `(4, V4)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
+/// v5：给条目补审批时刻 `approved_at`（#1362 / 2026-12-05）。
+///
+/// ## 为什么单独一列，不复用 `completed_at`
+///
+/// 煊 2026-12-05 拍的审批流程：done 条目要有「待审批 / 已通过」两态，
+/// 通过 = 发一条 note + 打通过标记，打回 = 发 note + 状态回 doing。
+///
+/// `completed_at` 记「**何时做完**」（随 status→done 自动填），
+/// `approved_at` 记「**人有没有审过**」—— 两件事。复用会让「刚做完还没审」
+/// 和「审过了」无法区分，而那正是审批流程要管的唯一区别。
+///
+/// ## 为什么可空、不 NOT NULL
+///
+/// 可空 = 待审批，天然表达两态；`ALTER TABLE ADD COLUMN` 也不允许
+/// NOT NULL 不带 DEFAULT（见 v4 同理）。status 离开 done 时由 update 清掉。
+const V5: &str = "
+ALTER TABLE todo_item ADD COLUMN approved_at TEXT;
+";
+
+/// 迁移表 —— 追加版本时在这里加一行 `(5, V5)`。
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -263,6 +282,8 @@ fn row_to_item(r: &Row) -> rusqlite::Result<TodoItem> {
         due_at: r.get("due_at")?,
         my_day_at: r.get("my_day_at")?,
         completed_at: r.get("completed_at")?,
+        // v5 起有这个列；迁移给旧数据补的默认值是 NULL = 待审批
+        approved_at: r.get("approved_at")?,
         created_by: r.get("created_by")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
@@ -1015,6 +1036,7 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
         due_at: input.due_at.filter(|s| !s.is_empty()),
         my_day_at: None,
         completed_at: None,
+        approved_at: None,
         created_by: input
             .created_by
             .filter(|s| !s.is_empty())
@@ -1160,6 +1182,20 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
             TodoStatus::Done => Some(cur.completed_at.clone().unwrap_or_else(now)),
             _ => None,
         };
+        // 离开 done ⇒ 审批标记作废（打回时不用再发一次 patch 去清）
+        if v != TodoStatus::Done {
+            cur.approved_at = None;
+        }
+    }
+    // 审批通过 / 清除：布尔 → 时间戳，repo 独占赋值时间戳。
+    // ⚠️ 放在 status 之后 —— 打回同时带 status:doing 时，status 那一支已经清过了，
+    //    这里 patch.approved 若是 None 就不动它；若是 Some(false) 也只是再清一次（幂等）。
+    if let Some(v) = patch.approved {
+        cur.approved_at = if v {
+            Some(cur.approved_at.clone().unwrap_or_else(now))
+        } else {
+            None
+        };
     }
     cur.updated_at = now();
 
@@ -1170,7 +1206,8 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
         tx.execute(
             "UPDATE todo_item SET
                 list_id = ?2, content = ?3, status = ?4, starred = ?5,
-                assignee = ?6, due_at = ?7, completed_at = ?8, updated_at = ?9
+                assignee = ?6, due_at = ?7, completed_at = ?8, approved_at = ?9,
+                updated_at = ?10
              WHERE id = ?1",
             params![
                 updated.id,
@@ -1181,6 +1218,7 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
                 updated.assignee,
                 updated.due_at,
                 updated.completed_at,
+                updated.approved_at,
                 updated.updated_at
             ],
         )?;
@@ -1713,9 +1751,11 @@ mod tests {
         .unwrap();
 
         db.migrate(MODULE, 3, V3).unwrap();
-        // ⚠️ 读路径要读 `author` 列（v4 加的）—— 所以还得跑 v4 才能调 item()。
+        // ⚠️ 读路径要读 `author`（v4）和 `approved_at`（v5）列 ——
+        //    所以还得把 v4/v5 跑完才能调 item()。
         //    **搬值本身是 v3 干的**，这里只是把 schema 补齐好读出来。
         db.migrate(MODULE, 4, V4).unwrap();
+        db.migrate(MODULE, 5, V5).unwrap();
 
         let got = item(&db, "i1").unwrap().unwrap();
         assert_eq!(got.notes.len(), 1, "旧 note 列没搬进 todo_note");
@@ -2028,6 +2068,88 @@ mod tests {
 
         assert_eq!(q.notes.len(), single.notes.len());
         assert_eq!(q.tags, single.tags);
+    }
+
+    #[test]
+    fn approval_sets_approved_at_and_leaving_done_clears_it() {
+        let db = fresh();
+        let it = create_item(&db, input("x", None)).unwrap();
+        assert!(it.approved_at.is_none(), "新建 = 待审批");
+
+        // 做完（done）但还没审 —— approved_at 仍是 None
+        let done = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(done.status, TodoStatus::Done);
+        assert!(done.approved_at.is_none(), "刚做完 = 待审批，不是已通过");
+
+        // 通过：只带 approved:true，status 不动
+        let approved = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                add_note: Some(note("通过")),
+                approved: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(approved.status, TodoStatus::Done, "通过不改状态");
+        assert!(approved.approved_at.is_some(), "通过必须打时间戳");
+        assert_eq!(approved.notes.len(), 1, "通过也落一条 note");
+
+        // 打回：status→doing，approved_at 自动清（一次 patch，不用第二次调用）
+        let rejected = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Doing),
+                add_note: Some(note("打回")),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(rejected.status, TodoStatus::Doing);
+        assert!(rejected.approved_at.is_none(), "打回必须清掉通过标记");
+        assert_eq!(rejected.notes.len(), 2, "打回也落一条 note");
+    }
+
+    #[test]
+    fn approve_again_is_idempotent_on_timestamp() {
+        let db = fresh();
+        let it = create_item(&db, input("x", None)).unwrap();
+        update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Done),
+                approved: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = item(&db, &it.id).unwrap().unwrap().approved_at;
+        // 再点一次通过 —— 不覆盖已有时间戳（幂等，不制造假时间）
+        update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                approved: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let second = item(&db, &it.id).unwrap().unwrap().approved_at;
+        assert_eq!(first, second, "重复通过不该改时间戳");
     }
 
     #[test]
@@ -2834,6 +2956,10 @@ mod tests {
             content: Some("改个标题".into()),
             ..Default::default()
         };
+        let approve = TodoItemPatch {
+            approved: Some(true),
+            ..Default::default()
+        };
 
         // ① agent 不许从 update 「收起」
         assert_eq!(
@@ -2849,7 +2975,14 @@ mod tests {
         assert_eq!(may_update_as("agent:adai", &other_assign), None);
         // ④ 普通改动放行
         assert_eq!(may_update_as("agent:adai", &plain), None);
-        // ⑤ 人是全权的：两条都不挡
+        // ⑤ agent 不许审批（审批是人的动作）
+        assert_eq!(
+            may_update_as("agent:adai", &approve),
+            Some(UpdateRefusal::UseReview)
+        );
+        // ⑥ 人是全权的：审批放行
+        assert_eq!(may_update_as(ASSIGNEE_USER, &approve), None);
+        // ⑦ 人是全权的：收起/认领也不挡
         assert_eq!(may_update_as(ASSIGNEE_USER, &cancel), None);
         assert_eq!(may_update_as(ASSIGNEE_USER, &self_assign), None);
     }

@@ -9,15 +9,19 @@ import {
   assigneeCandidates,
   dateInputToIso,
   isAgentAssign,
+  isApproved,
+  isPendingApproval,
   isoToDateInput,
   noteTimeLabel,
   ownerMarks,
+  reviewPatch,
   isOverdue,
   isVisible,
   smartViewQuery,
   type TodoGroup,
   type TodoItem,
   type TodoList,
+  type TodoItemPatch,
 } from "./model";
 
 // ───────────── 夹具 ─────────────
@@ -34,6 +38,7 @@ const item = (over: Partial<TodoItem> = {}): TodoItem => ({
   dueAt: null,
   myDayAt: null,
   completedAt: null,
+  approvedAt: null,
   createdBy: "user",
   createdAt: "2026-10-18T00:00:00Z",
   updatedAt: "2026-10-18T00:00:00Z",
@@ -493,5 +498,79 @@ describe("assigneeCandidates —— 归属候选", () => {
 
   it("真源里的空名字被忽略（防脏数据）", () => {
     expect(assigneeCandidates([], ["", "阿呆"])).toEqual(["阿呆"]);
+  });
+});
+
+// ───────────── 审批 patch（#1362，2026-12-05 拍板）─────────────
+
+describe("reviewPatch —— 通过/打回各写什么", () => {
+  const cases: Array<{
+    kind: "approve" | "reject";
+    want: TodoItemPatch;
+    why: string;
+  }> = [
+    {
+      kind: "approve",
+      want: {
+        addNote: { body: "干得漂亮", author: "user" },
+        approved: true,
+      },
+      why: "通过：发 note + approved:true 打标记，status 不动",
+    },
+    {
+      kind: "reject",
+      want: {
+        status: "doing",
+        addNote: { body: "干得漂亮", author: "user" },
+      },
+      why: "打回：发 note + status 回 doing，一次 patch 原子",
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.kind} —— ${c.why}`, () => {
+      expect(reviewPatch(c.kind, "干得漂亮")).toEqual(c.want);
+    });
+  }
+
+  it("通过绝不写 status（防把 done 改掉）", () => {
+    expect(reviewPatch("approve", "ok").status).toBeUndefined();
+  });
+
+  it("打回绝不回 pending（回 pending 会造出『有负责人的待办躺在待办栏』，破三栏判据）", () => {
+    expect(reviewPatch("reject", "重做").status).toBe("doing");
+  });
+
+  it("两种动作都带 note（用户的『都是发一条 notes』）", () => {
+    for (const kind of ["approve", "reject"] as const) {
+      expect(reviewPatch(kind, "一句意见").addNote?.body).toBe("一句意见");
+    }
+  });
+
+  it("只有通过带 approved:true；打回不带（靠 status 离开 done 自动清）", () => {
+    expect(reviewPatch("approve", "ok").approved).toBe(true);
+    expect(reviewPatch("reject", "重做").approved).toBeUndefined();
+  });
+});
+
+describe("审批 badge 判据（isPendingApproval / isApproved）", () => {
+  it("done 无 approvedAt = 待审批", () => {
+    const it = item({ status: "done", approvedAt: null });
+    expect(isPendingApproval(it)).toBe(true);
+    expect(isApproved(it)).toBe(false);
+  });
+
+  it("done 有 approvedAt = 已通过", () => {
+    const it = item({ status: "done", approvedAt: "2026-12-05T00:00:00Z" });
+    expect(isPendingApproval(it)).toBe(false);
+    expect(isApproved(it)).toBe(true);
+  });
+
+  it("非 done 一律不显示审批 badge", () => {
+    for (const status of ["pending", "doing", "cancelled"] as const) {
+      const it = item({ status, approvedAt: "2026-12-05T00:00:00Z" });
+      expect(isPendingApproval(it)).toBe(false);
+      expect(isApproved(it)).toBe(false);
+    }
   });
 });

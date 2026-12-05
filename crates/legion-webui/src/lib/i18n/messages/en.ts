@@ -1289,6 +1289,12 @@ export const en: Messages = {
       close: "Close",
       status: "Status",
       statusHint: "Click the circle in the list to change",
+      /** done row badge: done = awaiting approval (#1362) */
+      pendingReview: "Awaiting approval",
+      approved: "Approved",
+      /** two review buttons on done items (#1362) */
+      approve: "Approve",
+      reject: "Send back",
       due: "Due",
       dueEmpty: "Set a date",
       assignee: "Assignee",

@@ -286,6 +286,13 @@ impl Tool for LegionTodoUpdateTool {
                      用户会以为你接了没在做。",
                     brief_status(db),
                 ),
+                legion_core::domain::todo::UpdateRefusal::UseReview => fail(
+                    "todo_refused_use_review",
+                    "`approved` 不能在 agent 的 update 里设。".to_string(),
+                    "审批是人的动作：通过/打回都由用户在待办详情里点，\
+                     agent 没有这条入口，也不该替人拍板。",
+                    brief_status(db),
+                ),
             },
         };
 

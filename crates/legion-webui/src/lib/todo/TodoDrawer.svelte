@@ -29,6 +29,8 @@
    */
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import { Check, Plus, RotateCcw } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
@@ -36,7 +38,9 @@
     assigneeCandidates,
     dateInputToIso,
     dueLabel,
+    isApproved,
     isOverdue,
+    isPendingApproval,
     isoToDateInput,
     noteTimeLabel,
     ownerMarks,
@@ -223,6 +227,31 @@
     noteDraft = "";
     noteApi?.clear();
     await todoStore.addNote(cur.id, body);
+  }
+
+  /**
+   * 审批 done 条目（#1362）：通过 / 打回。
+   *
+   * 两者都是**先清草稿再提交** —— 跟 `submit()` 同一套「写完就清空」的手感。
+   * 真正的 patch 形状在 `store.review` → `model.reviewPatch`，这里只负责
+   * 读草稿、清 UI、调入口。空串由 store 挡（组件这层 disabled 只是提示）。
+   */
+  async function approveReview() {
+    const cur = item;
+    if (!cur || cur.status !== "done") return;
+    const body = noteDraft.trim();
+    noteDraft = "";
+    noteApi?.clear();
+    await todoStore.review(cur.id, "approve", body);
+  }
+
+  async function rejectReview() {
+    const cur = item;
+    if (!cur || cur.status !== "done") return;
+    const body = noteDraft.trim();
+    noteDraft = "";
+    noteApi?.clear();
+    await todoStore.review(cur.id, "reject", body);
   }
 
   // ════════════ 标题编辑 ════════════
@@ -501,6 +530,11 @@
           <span class="k">{t().todo.drawer.status}</span>
           <span class="v" class:status-done={item.status === "done"}>
             {statusText(item)}
+            {#if isPendingApproval(item)}
+              <span class="review-pending">{t().todo.drawer.pendingReview}</span>
+            {:else if isApproved(item)}
+              <span class="review-approved">{t().todo.drawer.approved}</span>
+            {/if}
           </span>
           {#if item.status === "pending"}
             <span class="muted">{t().todo.drawer.statusHint}</span>
@@ -738,12 +772,63 @@
             `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
             ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己。
           -->
+          {#snippet reviewTools({ pickFiles, hasContent }: { submit: () => void; pickFiles: () => void; hasContent: boolean })}
+            <!--
+              done 条目：+ 附件照旧，**发送按钮换成 通过 / 打回**（#1362）。
+              两者都要写理由（`disabled={!hasContent}` 是提示，真正的空串校验在 store）。
+              ⭐ 用 shadcn `InputGroup.Button`（跟 ChatPane 的 toolbar 同一套）——
+                 手搓裸 `<button>` 会撞裸元素闸门，而且同一个 app 不该有两套按钮。
+            -->
+            <InputGroup.Button
+              variant="outline"
+              size="icon-sm"
+              class="rounded-full review-attach"
+              aria-label={t().editor.attach}
+              title={t().editor.attach}
+              onclick={() => pickFiles()}
+            >
+              <Plus />
+            </InputGroup.Button>
+            <!--
+              ⭐ 两个审批按钮打成一组（`ml-auto` 推右，代替原来的 flex-1 spacer）。
+              这样 MarkdownInput 开了 `toolbarWrap` 后，窄面板时是**整组**退到
+              下一行；若各自独立，flex-wrap 会把「打回」单独甩下去、组被拆散。
+            -->
+            <!--
+              ⭐ 两个审批按钮打成一组（一个 div 单元），窄面板时保持完整不被拆散。
+              右推交给 MarkdownInput 的 `toolbarWrap`：它给工具栏 justify-content:flex-end
+              + 附件按钮 margin-right:auto —— 附件先换行，审批组守住右缘。
+              ⚠️ 别在这里用 ml-auto：auto margin 会吃掉 flex-wrap 的换行空间。
+            -->
+            <div class="flex items-center gap-2">
+              <InputGroup.Button
+                variant="default"
+                size="sm"
+                disabled={!hasContent}
+                onclick={() => void approveReview()}
+              >
+                <Check />
+                {t().todo.drawer.approve}
+              </InputGroup.Button>
+              <InputGroup.Button
+                variant="destructive"
+                size="sm"
+                disabled={!hasContent}
+                onclick={() => void rejectReview()}
+              >
+                <RotateCcw />
+                {t().todo.drawer.reject}
+              </InputGroup.Button>
+            </div>
+          {/snippet}
           <MarkdownInput
             placeholder={t().todo.drawer.notePlaceholder}
             mode="rich"
             variant="note"
             layout="stack"
             submitMode="cmd-enter"
+            toolbar={item.status === "done" ? reviewTools : undefined}
+            toolbarWrap={item.status === "done"}
             resizable
             initialValue={noteDraft}
             onchange={(md) => (noteDraft = md)}
@@ -1376,5 +1461,31 @@
   .tag.add {
     color: var(--text-5);
     border-style: dashed;
+  }
+
+  /** done 状态状态行上的「待审批」badge（#1362） */
+  .review-pending {
+    /* spacing-exempt: 徽标对状态文字的横向内缩 + chip 内边距按字形高度定，不是布局刻度 */
+    margin-left: 7px;
+    padding: 1px 7px;
+    border-radius: var(--r-sm);
+    background: var(--ok-bg);
+    border: 1px solid var(--ok-line);
+    color: var(--ok);
+    font-size: var(--fs-label);
+    white-space: nowrap;
+  }
+
+  /** 已通过的 badge —— 中性色，跟待审批的绿区分开 */
+  .review-approved {
+    /* spacing-exempt: 同上，徽标内缩 + chip 内边距按字形高度定 */
+    margin-left: 7px;
+    padding: 1px 7px;
+    border-radius: var(--r-sm);
+    background: var(--info-bg);
+    border: 1px solid var(--info-line);
+    color: var(--info);
+    font-size: var(--fs-label);
+    white-space: nowrap;
   }
 </style>

@@ -161,6 +161,14 @@ pub struct TodoItem {
     /// ⚠️ 这个视图**界面上搁置了**（煊：自己都不怎么用），但字段先留着。
     pub my_day_at: Option<String>,
     pub completed_at: Option<String>,
+    /// 审批通过的时刻（RFC3339）—— done 条目专用：
+    /// `Some` = 已通过，`None` = 待审批。
+    ///
+    /// ⚠️ 跟 `completed_at` 是两件事：那个记「何时做完」，这个记「人有没有审过」。
+    ///    done 可以是待审批的（刚做完还没人看），也可以是已通过的。
+    ///    status 离开 done 时自动清掉（跟 completed_at 同一纪律）。
+    #[serde(default)]
+    pub approved_at: Option<String>,
     /// 谁记的：`'user'` / `'agent:<name>'`
     pub created_by: String,
     pub created_at: String,
@@ -408,6 +416,11 @@ pub struct TodoItemPatch {
     /// 而且一屏标签就几个，全量的代价可以忽略。
     pub tags: Option<Vec<String>>,
     pub status: Option<TodoStatus>,
+    /// 审批：**`true` = 标记通过（repo 填 approved_at），`false` = 清除**。
+    ///
+    /// ⚠️ 布尔而非时间戳：时间戳由 repo 生成，模型连「传错时间」的机会都没有 ——
+    ///    跟 `completed_at` 同一纪律。agent 的 update 路径在 `may_update_as` 挡这个字段。
+    pub approved: Option<bool>,
     pub starred: Option<bool>,
     pub assignee: Option<String>,
     pub due_at: Option<String>,
@@ -533,6 +546,8 @@ pub enum UpdateRefusal {
     UseDelete,
     /// 想把自己的名字填进 `assignee` —— 那是「认领」，只有 `legion_todo_claim` 一个入口。
     UseClaim,
+    /// 想设 `approved` —— 审批是人的动作，agent 没有这条入口。
+    UseReview,
 }
 
 /// agent 的 `update` 走完之后是什么结果 —— 三态，理由同 [`DeleteOutcome`]。
@@ -623,6 +638,11 @@ pub fn diff_items(before: Option<&TodoItem>, after: &TodoItem) -> Vec<ChangedFie
         b.map(|x| Value::String(x.status.as_str().to_string()))
             .unwrap_or(Value::Null),
         Value::String(after.status.as_str().to_string()),
+    );
+    push(
+        "approved",
+        b.map(|x| text(&x.approved_at)).unwrap_or(Value::Null),
+        text(&after.approved_at),
     );
     push(
         "assignee",
@@ -728,6 +748,10 @@ pub fn may_update_as(actor: &str, patch: &TodoItemPatch) -> Option<UpdateRefusal
     }
     if patch.assignee.as_deref() == Some(actor) {
         return Some(UpdateRefusal::UseClaim);
+    }
+    // 审批是人的动作：通过/打回都从人类界面进来，agent 的 update 不许设 approved。
+    if patch.approved.is_some() {
+        return Some(UpdateRefusal::UseReview);
     }
     None
 }
@@ -907,6 +931,7 @@ mod tests {
             due_at: Some("2026-10-20T00:00:00Z".into()),
             my_day_at: None,
             completed_at: None,
+            approved_at: None,
             created_by: "user".into(),
             created_at: "2026-10-18T00:00:00Z".into(),
             updated_at: "2026-10-18T00:00:00Z".into(),
@@ -1027,6 +1052,7 @@ mod tests {
             due_at: None,
             my_day_at: None,
             completed_at: None,
+            approved_at: None,
             created_by: "user".into(),
             created_at: "2026-10-21T00:00:00Z".into(),
             updated_at: "2026-10-21T00:00:00Z".into(),
@@ -1153,6 +1179,7 @@ mod tests {
             due_at: None,
             my_day_at: None,
             completed_at: None,
+            approved_at: None,
             created_by: created_by.into(),
             created_at: "2026-12-04T00:00:00Z".into(),
             updated_at: "2026-12-04T00:00:00Z".into(),

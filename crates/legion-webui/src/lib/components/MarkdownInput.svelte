@@ -348,6 +348,15 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     /** 自定义工具栏（不传 = 默认「＋ + 提交」；`plain` 模式自动隐藏「＋」） */
     toolbar,
     /**
+     * 工具栏窄面板兜底：**允许换行**（默认 false，保持聊天等档位原样）。
+     *
+     * 用在 todo 审批栏：详情面板窄到内容区 < 按钮组固有宽度时，
+     * `nowrap` + 按钮 `min-width:auto` 会让最后一个按钮溢出、被面板
+     * `overflow:hidden` 裁掉半个（实测「打回」只剩箭头 + 「打」）。
+     * 开这个口子让按钮整组退到下一行，而不是被吃掉。
+     */
+    toolbarWrap = false,
+    /**
      * 接不接受「从 Finder 拖文件进来」。
      *
      * ⚠️ **默认 `false`** —— 拖拽事件是**窗口级**的（Tauri 的 webview 事件，
@@ -391,6 +400,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     onlastcontent?: (md: string) => void;
     onescape?: () => void;
     toolbar?: import("svelte").Snippet<[{ submit: () => void; pickFiles: () => void; hasContent: boolean }]>;
+    toolbarWrap?: boolean;
     acceptDrop?: boolean;
     focusRing?: FocusRing;
   } = $props();
@@ -1649,7 +1659,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     ></textarea>
   {/if}
 
-  <div class="lg-md-tools">
+  <div class="lg-md-tools" class:wrap-tools={toolbarWrap}>
     {#if toolbar}
       {@render toolbar({ submit, pickFiles: () => void api.pickAndInsert(), hasContent })}
     {:else}
@@ -2062,6 +2072,28 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
 
   .lg-md[data-layout="stack"] .lg-md-tools {
     margin-top: 6px;
+  }
+
+  /* 窄面板兜底：审批按钮组放不下时**附件按钮先退到上一行**，审批组守住右缘，
+     别被 overflow 裁掉半个「打回」（实测面板内容区 < 204px 时会裁）。
+
+     ⚠️ 为什么是 justify-content:flex-end + 首子元素 margin-right:auto，
+     而不是 spacer 或审批组 ml-auto：那两种 auto 间距会先吃光剩余空间，
+     flex-wrap 永远差一点不触发，极窄时审批组右缘会溢出容器 19px。
+     清掉一切 auto 间距后，只有附件按钮带 margin-right:auto 推开，
+     它作为独立的 button 会先换行，审批组（一个 div 单元）保持完整。
+
+     只在本组件显式开启时生效（todo 审批栏），聊天等档位保持原样。 */
+  .lg-md-tools.wrap-tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  /* ⚠️ 不能用 `:first-child`：Svelte 会给它加 :where(.s-xxx) 作用域，
+     而附件按钮是 shadcn InputGroup.Button（scope hash 不同），命中不了。
+     用 :global 直接选中宿主传进来的 `.review-attach`。 */
+  .lg-md-tools.wrap-tools > :global(.review-attach) {
+    margin-right: auto;
   }
 
   .lg-sp {

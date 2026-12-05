@@ -1923,6 +1923,12 @@ export const zh = {
       status: "状态",
       /** 只读时的提示（灰字跟在状态后面） */
       statusHint: "在列表里点圆圈改",
+      /** done 状态行上的 badge：完成 = 待审批（#1362） */
+      pendingReview: "待审批",
+      approved: "已通过",
+      /** done 条目的两个审批按钮（#1362） */
+      approve: "通过",
+      reject: "打回",
       due: "截止",
       dueEmpty: "设置日期",
       assignee: "归属",

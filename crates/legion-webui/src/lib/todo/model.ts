@@ -137,6 +137,8 @@ export type TodoItem = {
   dueAt: string | null;
   myDayAt: string | null;
   completedAt: string | null;
+  /** 审批通过时刻；null = 待审批（done 条目才有意义） */
+  approvedAt: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -207,6 +209,8 @@ export type TodoItemPatch = {
    */
   tags?: string[];
   status?: TodoStatus;
+  /** 审批：true = 通过（后端填 approvedAt），false = 清除 */
+  approved?: boolean;
   starred?: boolean;
   /**
    * 归属。⚠️ **空串 `""` = 清空（未指派）**，不是 `null`/`undefined`。
@@ -263,6 +267,48 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
  * ⚠️ **只留 status，不留 label** —— 文案归 i18n（组件用 `t().todo.boardColumns`）。
  * 这里写中文就绕过了 check:i18n，加一门语言时要满仓翻。
  */
+/**
+ * 审批动作 → 对一条 done 待办要写什么 patch（#1362）。
+ *
+ * ⚠️ **纯函数、无 IO** —— 判据钉在这里，组件/store 只管调用。
+ *
+ * 用户拍的语义（2026-12-05）：
+ * - **两者都是发一条 note**（正文就是审批意见，跟 gitea issue 的「通过/打回都回一句」一致）。
+ * - **通过**：只发 note，`status` 不动（done 就是完成，a1 不留痕）。
+ * - **打回**：发 note **且** `status → doing`（一次 patch 带两个字段）。
+ *
+ * ## 为什么打回是一次 patch，不是两次调用
+ *
+ * core 的 `update_item` 把 `addNote` 和字段更新放在**同一个事务**里提交
+ * （`legion-core/src/todo.rs` 的 patch 段）。所以一条 patch 同时带 `status`
+ * 和 `addNote` ⇒ 天然原子：不会出现「status 回 doing 了但理由没落」的半截状态。
+ * 拆成「先 addNote 再改 status」两次 IPC 才会半成功 —— 这正是 #1362 (b) 要避开的。
+ *
+ * ## 理由必须写
+ *
+ * `body` 是审批意见，打回时尤其不能空（空打回 = 一条没理由的退回）。
+ * 这里不校验非空 —— 校验在 store 层做（组件传进来的可被绕过，store 是入口）。
+ */
+export function reviewPatch(
+  kind: "approve" | "reject",
+  body: string,
+): TodoItemPatch {
+  const addNote = { body, author: "user" };
+  return kind === "approve"
+    ? { addNote, approved: true }
+    : { status: "doing", addNote };
+}
+
+/** 一条 done 待办是不是还等着审批（badge 判据的唯一来源）。 */
+export function isPendingApproval(item: TodoItem): boolean {
+  return item.status === "done" && !item.approvedAt;
+}
+
+/** 一条 done 待办是不是已经通过。 */
+export function isApproved(item: TodoItem): boolean {
+  return item.status === "done" && !!item.approvedAt;
+}
+
 export const BOARD_COLUMNS: TodoStatus[] = ["pending", "doing", "done"];
 
 /** 把一组条目按看板三列分组（**保持列的顺序固定**，空列也要在）。 */

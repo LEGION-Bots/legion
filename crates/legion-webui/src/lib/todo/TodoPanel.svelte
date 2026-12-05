@@ -1158,10 +1158,12 @@
         {/if}
         {#if countText}<span class="cc">{countText}</span>{/if}
         <span class="sp"></span>
-        <!-- ⭐ 视图切换 + 筛选 —— **任何视图都有**（v9 规范：操作归内容头）
+        <!-- ⭐ 视图切换 —— **任何视图都有**（v9 规范：操作归内容头）
              ⚠️ 不再 `{#if canToggleView}` 包起来：按 Redmine 模型，
                 「任务」和「某个列表」返回的是同一种东西（TodoItem[]），
-                凭什么一个能切看板一个不能。一份逻辑通吃。 -->
+                凭什么一个能切看板一个不能。一份逻辑通吃。
+             ⚠️ 不再提供「只看未完成/显示已完成」开关（煊 2026-12-05）：
+                一律显示全部，done 条目靠详情里的待审批/已通过 badge 区分。 -->
         <div class="seg">
           <button
             class:on={todoStore.viewMode === "list"}
@@ -1174,14 +1176,6 @@
             onclick={() => todoStore.setViewMode("board")}
           >
             {t().todo.viewsMode.board}
-          </button>
-        </div>
-        <div class="seg">
-          <button class:on={!todoStore.includeDone} onclick={() => todoStore.setIncludeDone(false)}>
-            {t().todo.actions.onlyOpen}
-          </button>
-          <button class:on={todoStore.includeDone} onclick={() => todoStore.setIncludeDone(true)}>
-            {t().todo.actions.includeDone}
           </button>
         </div>
         {/if}

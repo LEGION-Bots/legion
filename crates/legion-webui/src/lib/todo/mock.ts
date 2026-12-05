@@ -125,6 +125,7 @@ function seed(scenario: TodoScenario): State {
     dueAt: null,
     myDayAt: null,
     completedAt: null,
+    approvedAt: null,
     createdBy: "user",
     createdAt: t(-3),
     updatedAt: t(-3),
@@ -178,7 +179,12 @@ function seed(scenario: TodoScenario): State {
       // ⚠️ 故意打很多 —— 验「标签换行时日期还留在右上」
       tags: ["架构", "待定项", "架构图", "滚动责任", "左树", "对齐", "规范", "回归", "像素级", "实测"],
     }),
-    it("i7", "持久化层 paths + db 实现", lDev.id, { status: "done", completedAt: t(-2) }),
+    // ⭐ 两条 done —— 一条待审批、一条已通过，好让快通道同时看到两种 badge
+    it("i7", "持久化层 paths + db 实现", lDev.id, {
+      status: "done",
+      completedAt: t(-2),
+      approvedAt: t(-1),
+    }),
     it("i8", "买猫粮", lHome.id),
     // ⭐ 孤儿 item：没有列表 —— 必须能在「任务」视图里找到
     it("i9", "这条没有列表（孤儿）", null, { starred: true }),
@@ -377,6 +383,7 @@ export const todoMockHandlers = {
       dueAt: input.dueAt && input.dueAt.length > 0 ? input.dueAt : null,
       myDayAt: null,
       completedAt: null,
+      approvedAt: null,
       createdBy: input.createdBy && input.createdBy.length > 0 ? input.createdBy : "user",
       createdAt: ts,
       updatedAt: ts,
@@ -445,6 +452,14 @@ export const todoMockHandlers = {
       // ⚠️ 跟 Rust 一致：done 自动填，改回来清掉
       cur.completedAt =
         patch.status === "done" ? (cur.completedAt ?? nowIso()) : null;
+      // ⚠️ 跟 Rust 一致：离开 done ⇒ 审批标记作废（打回一次 patch 就够）
+      if (patch.status !== "done") cur.approvedAt = null;
+    }
+    // 审批：布尔 → 时间戳（跟 Rust 仓储同一纪律，模型不传时间戳）
+    if (patch.approved !== undefined) {
+      cur.approvedAt = patch.approved
+        ? (cur.approvedAt ?? nowIso())
+        : null;
     }
     cur.updatedAt = nowIso();
     recomputeCounts(state);
@@ -471,8 +486,9 @@ export const todoMockHandlers = {
     const cur = state.items.find((i) => i.id === id);
     if (!cur) return { kind: "notFound" };
     cur.status = "cancelled";
-    // ⚠️ 跟 Rust 一致：cancelled 不带完成时间
+    // ⚠️ 跟 Rust 一致：cancelled 不带完成时间 / 审批标记
     cur.completedAt = null;
+    cur.approvedAt = null;
     cur.updatedAt = nowIso();
     recomputeCounts(state);
     return { kind: "deleted" };

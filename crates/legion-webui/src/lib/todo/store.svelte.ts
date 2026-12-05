@@ -11,7 +11,7 @@
  */
 
 import { ipc } from "$lib/ipc";
-import { smartViewQuery } from "./model";
+import { reviewPatch, smartViewQuery } from "./model";
 import type {
   TodoGroup,
   TodoItem,
@@ -93,7 +93,10 @@ function createTodoStore() {
   let error = $state<string | null>(null);
 
   // ── 列表视图的筛选（也是界面状态，要留在 store 里）──
-  let includeDone = $state(false);
+  // ⚠️ 恒 true（煊 2026-12-05）：去掉了「只看未完成/显示已完成」开关，一律显示全部。
+  //    done 条目靠详情里的「待审批/已通过」badge 区分，不再靠藏起来。
+  //    setIncludeDone 保留只为 API 兼容（快通道夹具/测试仍走这条查询），UI 不再调它设 false。
+  let includeDone = $state(true);
 
   /** 载入左树（组 + 列表）。每次改动后都要刷 —— 计数会变。 */
   async function loadTree() {
@@ -352,6 +355,19 @@ function createTodoStore() {
   }
 
   /**
+   * 审批 done 条目：通过 / 打回（#1362）。
+   *
+   * ⚠️ 空理由一律不提交 —— 这是**入口层校验**（组件里的 disabled 只是提示，可绕过）。
+   * 「都是发一条 note」= 审批意见就是那条 note，空了这条退回就没了理由。
+   * patch 形状由 `reviewPatch` 纯函数定，这里只校验 + 调 IPC。
+   */
+  async function review(id: string, kind: "approve" | "reject", body: string) {
+    const trimmed = body.trim();
+    if (trimmed === "") return;
+    await patchItem(id, reviewPatch(kind, trimmed));
+  }
+
+  /**
    * 打星 / 取消打星。
    *
    * ⚠️ 后端一直支持（`TodoItemPatch.starred`），缺的一直是**入口** ——
@@ -415,6 +431,7 @@ function createTodoStore() {
     emptyTrash,
     patchItem,
     toggleDone,
+    review,
     toggleStar,
     deleteItem,
     // ── 详情抽屉 ──
