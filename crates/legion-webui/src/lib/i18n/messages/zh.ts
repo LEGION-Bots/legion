@@ -1945,6 +1945,9 @@ export const zh = {
       send: "提交",
       hintSubmit: "⌘⏎ 提交",
       hintClose: "Esc 关闭",
+      /** 详情底部：删除条目（软删成 cancelled，可改回） */
+      deleteItem: "删除这条",
+      deleteHint: "软删除，可在「已取消」里改回",
       /** 已取消的条目不能再加笔记 */
       editTitle: "点击编辑标题",
       clear: "清空",

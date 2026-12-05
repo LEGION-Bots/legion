@@ -30,7 +30,7 @@
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import { Check, Plus, RotateCcw } from "@lucide/svelte";
+  import { Check, Plus, RotateCcw, Trash2 } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
@@ -252,6 +252,20 @@
     noteDraft = "";
     noteApi?.clear();
     await todoStore.review(cur.id, "reject", body);
+  }
+
+  /**
+   * 删除这条待办（软删成 `cancelled`，数据不丢、能改回）。
+   *
+   * ⚠️ 这是**人**的动作，不是 #19 那个「请求取消发消息给 agent」——
+   * 这里直接调现成的 `store.deleteItem`（IPC `deleteTodoItem`，人全权），
+   * 不占列表圆圈（那归 toggleDone），放详情面板里，跟关闭键分开防误触。
+   */
+  async function deleteOne() {
+    const cur = item;
+    if (!cur || cur.status === "cancelled") return;
+    await todoStore.deleteItem(cur.id);
+    close();
   }
 
   // ════════════ 标题编辑 ════════════
@@ -672,6 +686,26 @@
             <span class="v muted2">
               <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
             </span>
+          </div>
+        {/if}
+
+        <!--
+          删除入口（软删成 cancelled）。
+          ⚠️ 只给人用、不占列表圆圈（#19）：放详情面板底部，destructive 样式。
+          ⚠️ cancelled 条目不再显示这个按钮（没意义）。
+        -->
+        {#if item.status !== "cancelled"}
+          <div class="d-field d-del">
+            <InputGroup.Button
+              variant="destructive"
+              size="sm"
+              title={t().todo.drawer.deleteHint}
+              onclick={() => void deleteOne()}
+            >
+              <Trash2 />
+              {t().todo.drawer.deleteItem}
+            </InputGroup.Button>
+            <span class="del-hint">{t().todo.drawer.deleteHint}</span>
           </div>
         {/if}
       </div>
@@ -1474,6 +1508,17 @@
     color: var(--ok);
     font-size: var(--fs-label);
     white-space: nowrap;
+  }
+
+  /** 详情底部的删除区：按钮 + 一行软删说明 */
+  .d-del {
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .del-hint {
+    font-size: var(--fs-label);
+    color: var(--text-5);
   }
 
   /** 已通过的 badge —— 中性色，跟待审批的绿区分开 */

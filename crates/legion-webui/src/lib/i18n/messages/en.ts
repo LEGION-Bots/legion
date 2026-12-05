@@ -1312,6 +1312,9 @@ export const en: Messages = {
       send: "Send",
       hintSubmit: "⌘⏎ to send",
       hintClose: "Esc to close",
+      /** delete item at drawer bottom (soft-delete to cancelled, reversible) */
+      deleteItem: "Delete this",
+      deleteHint: "Soft delete — can be restored from Cancelled",
       editTitle: "Click to edit title",
       clear: "Clear",
       assigneeNone: "Unassigned",
