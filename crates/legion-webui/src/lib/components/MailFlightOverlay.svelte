@@ -213,6 +213,11 @@
   }
   .ring {
     position: absolute;
+    /* spacing-exempt: -20px = 环半径(40px/2)。.landing 是 0×0（两个子元素都 absolute），
+       translate(-50%,-50%) 对 0 尺寸无效，.ring 水平走 static position 落在 content-box 起点，
+       环心因此偏右 20px。负 margin 把环心拉回锚点(头像中心)；垂直方向 dy 已由 align-items:center
+       归零，无需动。真机/CDP 量：改前 dx=20 → 改后 dx=0。 */
+    margin-left: -20px;
     width: 40px;
     height: 40px;
     border-radius: 50%;
