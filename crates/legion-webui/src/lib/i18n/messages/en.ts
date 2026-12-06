@@ -1253,6 +1253,10 @@ export const en: Messages = {
       me: "Me",
       doing: "In progress",
       starred: "Important",
+      /** Same word as `drawer.pendingReview` — see the zh.ts note on why it's two keys. */
+      pendingReview: "Awaiting approval",
+      /** Hover/screen-reader text for the note-count chip (visually it's icon+number). */
+      noteCount: (n: string) => `${n} ${n === "1" ? "note" : "notes"}`,
       createdByAgent: (name: string) => `added by ${name}`,
     },
     actions: {

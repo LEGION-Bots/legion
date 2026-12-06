@@ -37,7 +37,9 @@
     groupByStatus,
     groupForListView,
     isAgentAssign,
+    isApproved,
     isOverdue,
+    isPendingApproval,
     ownerMarks,
     type TodoItem,
     type TodoSmartView,
@@ -53,6 +55,16 @@
     TRASH_ICON,
   } from "./icons";
   import { hitTest, type ZoneRect } from "./geometry";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
+  import { cn } from "$lib/utils.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
+  import * as Card from "$lib/components/ui/card/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import Star from "@lucide/svelte/icons/star";
+  import MessageSquareText from "@lucide/svelte/icons/message-square-text";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -79,6 +91,37 @@
    * 但一旦出错必须让人看见 —— 点了没反应 = 用户反复点 = 造出重复数据。
    */
   let writeError = $state<string | null>(null);
+
+  /**
+   * ⭐ **窄内容区就只看列表**（煊 2026-12-06 拍板）。
+   *
+   * ## 为什么不是“把看板做得更耐挤”
+   *
+   * 看板天生要三列并排（待办/进行中/已完成），每列至少得装下一张卡片。
+   * 内容区一窄，卡片就只能：①被压扁（`flex-shrink`），②内文字硬切，
+   * ③日期被压成竖排 —— 三条我都真踩过（见 `Card.Root` 上面那段注释）。
+   * 而这些不是“样式没调好”，是**看板这个形式在窄容器里本来就不成立**。
+   * ⇒ 与其修三种挤压现形，不如小窗口干脆不给看板。
+   *
+   * ## 阈值是量出来的，不是拍的
+   *
+   * 三列 × 每列卡片下限 190px + 两列间隙 2×8 + 内容区左右 padding ≈ 610px。
+   * 低于这个数，卡片标题就开始大量折断；“2 天后”这种日期也会被挤。
+   * 取 620 留一点余量。
+   *
+   * ## ⚠️ 降级只降**显示**，不改用户的选择
+   *
+   * `todoStore.viewMode` 一字不动：用户选了看板 → 把窗口缩窄 → 看到列表 → 再拉宽
+   * **回到看板**。如果把状态直接改成 `list`，“拉宽之后我的看板呢？”就成了新问题。
+   * ⇒ 用 `showBoard` 这一个派生值管三处（渲染分支 / board-mode / 切换按钮），
+   *    只留一个入口就没地方漏。
+   */
+  const BOARD_MIN_CONTENT_W = 620;
+  /** 内容区实测宽（`bind:clientWidth`）。0 = 还没量到 */
+  let bodyW = $state(0);
+  const narrow = $derived(bodyW > 0 && bodyW < BOARD_MIN_CONTENT_W);
+  /** 真正要不要渲染看板 —— 渲染分支 / board-mode / 视图切换，三处都用它 */
+  const showBoard = $derived(todoStore.viewMode === "board" && !narrow);
 
   function beginCreate(kind: "list" | "group") {
     creating = kind;
@@ -118,7 +161,7 @@
   function onWindowMouseDownCloseCreate(e: MouseEvent) {
     if (!creating) return;
     const t = e.target;
-    if (t instanceof Element && t.closest(".tnew-in, .tsec-add")) return;
+    if (t instanceof Element && t.closest(".tnew-in, [data-create-toggle]")) return;
     cancelCreate();
   }
 
@@ -135,8 +178,10 @@
      *
      * ## ⚠️ 这个字段是必须的，不是优化
      *
-     * `renaming` 同时驱动**两个**输入框：左树里的 `.rename-input`
-     * 和内容区标题的 `.title-input`（因为你双击的那个列表，可能正是当前选中的）。
+     * `renaming` 同时驱动**两个**输入框：左树里的改名框（原 `.rename-input`）
+     * 和内容区标题的编辑框（原 `.title-input`）—— 因为你双击的那个列表，可能正是当前选中的。
+     * ⚠️ 类名已改成 shadcn `Input` + `renameInput` / `titleInput`（#1382），
+     *    下面时序图里的 `.xxx-input` 是**当时的观测记录**，不是现在还存在的选择器。
      * 两个都会调 `focusOnMount` ⇒ **互相抢焦点**，来回拉锯 4 次，
      * 最后通常是标题那个赢 ⇒ 双击左树改名，用户在左树打不了字。
      *
@@ -450,56 +495,31 @@
   //
   // 判据：删除是危险动作 ⇒ 不摆在明面上。但**也不用做得特别吓人** ——
   // 「删列表」现在是扔进废纸篓，完全可逆；真正不可逆的是「清空废纸篓」。
-  let ctxMenu = $state<{
-    kind: "list" | "group";
-    id: string;
-    name: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  //
+  // 2026-12-06（#1382）：从手搓 `position:fixed` 浮层换成 shadcn `ContextMenu`（bits-ui）。
+  // 于是这里**不再有坐标 state**，也不需要 backdrop —— 定位/点外面关/Esc/键盘导航都归组件。
+  // 菜单项的**数据来源**因此从「全局 ctxMenu」改成「外面传进来的参数」：
+  // 每一行自己挂一个 Root，菜单天然知道自己属于哪一条（不会出现
+  // 「点完菜单又改了选中项、结果删错对象」这种跨行串味）。
 
-  function openCtxMenu(e: MouseEvent, kind: "list" | "group", id: string, name: string) {
-    e.preventDefault();
-    ctxMenu = { kind, id, name, x: e.clientX, y: e.clientY };
-  }
-
-  function closeCtxMenu() {
-    ctxMenu = null;
-  }
-
-  /**
-   * 点菜单项。
-   *
-   * ⚠️ 先关菜单再执行 —— 否则异步操作完成后菜单还挂在那儿，
-   * 而且被删的那个对象已经没了，菜单点第二次就会报错。
-   */
-  async function ctxRename() {
-    const m = ctxMenu;
-    closeCtxMenu();
-    if (!m) return;
+  async function ctxRename(kind: "list" | "group", id: string, name: string) {
     // 右键是在**左树**里点的 ⇒ 焦点给左树那个输入框
-    beginRename(m.kind, m.id, m.name, "tree");
+    beginRename(kind, id, name, "tree");
   }
 
-  async function ctxMoveOut() {
-    const m = ctxMenu;
-    closeCtxMenu();
-    if (!m || m.kind !== "list") return;
+  async function ctxMoveOut(id: string) {
     try {
-      await todoStore.moveList(m.id, null);
+      await todoStore.moveList(id, null);
       writeError = null;
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
     }
   }
 
-  async function ctxDelete() {
-    const m = ctxMenu;
-    closeCtxMenu();
-    if (!m) return;
+  async function ctxDelete(kind: "list" | "group", id: string) {
     try {
-      if (m.kind === "list") await todoStore.deleteList(m.id);
-      else await todoStore.deleteGroup(m.id);
+      if (kind === "list") await todoStore.deleteList(id);
+      else await todoStore.deleteGroup(id);
       writeError = null;
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
@@ -610,6 +630,21 @@
     setTimeout(grab, 0);
     setTimeout(grab, 40);
   }
+
+  /**
+   * `{@attach}` 版的 `focusOnMount` —— 给 shadcn `Input` 用。
+   *
+   * ⚠️ **为什么需要这一层**：`use:` **不能用在组件上**（Svelte 5 编译期直接报
+   *    `This type of directive is not valid on components`）。`{@attach}` 可以 ——
+   *    它通过组件 `{...restProps}` 的 spread 落到真正的 DOM 节点上。
+   *    两者语义一致（都是一个函数拿到节点），所以上面那三枪逻辑**一个字没改**。
+   *
+   * ⚠️ 为什么不直接内联 `{@attach (n) => focusOnMount(n, cond)}`：一样能跑，
+   *   但抽成工厂函数后，重跑条件就是 `cond` 这一个值。
+   *    重跑本身无害（`focusOnMount` 里有 `activeElement === node` 提前返回）。
+   */
+  const focusAttach = (shouldFocus: boolean) => (node: HTMLInputElement) =>
+    focusOnMount(node, shouldFocus);
 
   /**
    * ⭐ **所有视图都能切 list / board、都能切「只看未结束 / 看全部」**。
@@ -760,6 +795,212 @@
 
   const smartViews: TodoSmartView[] = ["all", "starred", "planned", "assigned"];
 
+  /**
+   * 左树条目的通用外观 —— 全部走 shadcn 语义 token。
+   *
+   * ⚠️ 这是**外观**，跟 shadcn `Button` 的 base 拼在一起用。为什么要自己写而不是纯靠
+   * `variant="ghost"`：ghost 的 hover 是 `bg-muted`，而左树一直用的是 `--accent`；
+   * 换过去 hover 底色会变成另一个灰，跟侧栏其它面板不一致。
+   * ⚠️ `bg-accent` 恰好解析到 `app.css` 的 `--accent`（tailwind.css 没重定义它）
+   *    ⇒ hover 观感跟迁移前一致。**但这个依赖是隐式的**：哪天 app.css 清掉 `--accent`，
+   *    hover 会静默失效（不报错）。留在 `check-tokens` 的 var 引用面里当探针。
+   *
+   * ⚠️ **`text-left` 不能省**（2026-12-06 实测踩到）：本项目**不引 preflight**
+   *    （见 `tailwind.css` 开头那段），所以 `<button>` 的 UA 默认 `text-align: center`
+   *    还在。原来的 `.titem` 手写了 `text-align: left`，换成 shadcn `Button` 后这条就没了
+   *    ⇒ `.nm` 有 `flex: 1` 把文字撑到中间，整颗树看着都“居中”了。
+   *    这就是“组件假设有 preflight”的反面：**UA 默认值会露出来**。
+   */
+  const navItem = "h-8 w-full shrink-0 justify-start gap-2 rounded-md px-2 text-left text-sm font-normal";
+  const navIdle = "text-muted-foreground hover:bg-accent hover:text-foreground";
+  const navOn = "bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary";
+
+  /** 左树里的输入框：矮一档（30px），跟行高不要打架 */
+  const sideInput = "h-[30px] text-xs";
+
+  /**
+   * 左树里的**改名**输入框（组名 / 列表名）—— 无边框、无背景（外面那层行已经画了框）。
+   *
+   * ⚠️ **跟 `TagInput.svelte` 同一个做法**：用 `Input` 但把它的「独立控件」那套全压掉
+   *    （`h-8` / `border` / `rounded-lg` / `px-2.5 py-1` / `focus-visible:ring-3` / `md:text-sm`）。
+   *    它在这里不是表单控件，是**一行文字入口**，活在 32px 的树行里 ——
+   *    留任何一条默认值都会把行撑变形。
+   *    （`TagInput` 那条注释还写着：裸 `<input>` 同样会被 `check:tokens` 拦。）
+   *
+   * ⚠️ **`h-[18px]` 必须钉死** —— 这是正常行内容区的高度：
+   *    `32(行高) - 6×2(padding) - 1×2(border) = 18px`
+   *    不钉的话 input 会用自己的高度（原 `.rename-input` 实测 14.5px），整行就矮一截。
+   *
+   * ⚠️ `font` **不用写**：`app.css` 的 `@layer base` 已经有
+   *    `button, input, textarea, select { font: inherit; color: inherit }`
+   *    —— 原来 `.rename-input` 里那行 `font: inherit` 是**冗余**的（删了渲染不变）。
+   *    但 `color` 这处仍显式写 `--text-1`：`inherit` 会把编辑态行的颜色带进来。
+   *
+   * ⚠️⚠️ **`cn()` 会跑 tailwind-merge，两条真坑（2026-12-06 实测）**：
+   *    ① `leading-[18px]` 写在 `text-[length:var(--fs-name)]` **前面**会被**吃掉**
+   *       —— twMerge 把 `text-[length:...]` 归到「字号（可含行高）」那一组，
+   *       后面同组的东西它才认。它被吃掉时**不报错、不警告**，只是类名不在 DOM 里
+   *       （我是量 `computedStyle.lineHeight` = `normal` 才发现的）。
+   *       ⇒ 顺序是**先 text 后 leading**。
+   *    ② `Input` 的 base 里有 `dark:bg-input/30`，它**在暗色下压过** `bg-transparent`
+   *       —— 实测改名框底色是 `oklab(1 0 0 / 0.045)`（半透明白），不是透明。
+   *       ⇒ 暗色要单独写一条 `dark:bg-transparent`。
+   *
+   * ⚠️ `focus-visible:ring-0` ≠ 不要焦点指示：环由父级
+   *    `.titem.editing` / `.tgrp.editing` 的 `--brand-line` 边框表达（#1160 B2）。
+   */
+  const renameInput =
+    "h-[18px] min-w-0 flex-1 rounded-none border-0 bg-transparent dark:bg-transparent px-0.5 py-0 " +
+    "text-[length:var(--fs-name)] text-[color:var(--text-1)] leading-[18px] " +
+    "focus-visible:ring-0 md:text-[length:var(--fs-name)]";
+
+  /**
+   * 内容区**标题编辑态**输入框。
+   *
+   * ⚠️ **跟详情抽屉的 `.d-title-input` 用同一套观感规则**（TodoDrawer.svelte）：
+   *    边框 `--primary` 实色 / 圆角 5px / `padding: 2px 6px` + `margin: -2px -6px`。
+   *    同一个动作（编辑标题）在两个地方两副长相，用户会觉得是两套东西。
+   *
+   * ⚠️⚠️ **`padding` + 负 `margin` 这套在 2026-12-06 被实测推翻了**（#1382）：
+   *
+   *    | | 静态标题（现在是 `Button`，带 `px-1.5 py-0.5`） | 编辑态输入框 |
+   *    |---|---|---|
+   *    | 文字 left | **550** | 544（用 `-mx-1.5` 时）→ **左挂 6px** |
+   *    | 文字 top  | **70** | 67（用 `-my-0.5` 时）→ **上挂 3px** |
+   *
+   *    原因是**静态那一侧变了**：它原来是**没 padding 的 `<span class="ct">`**，
+   *    负 margin 当时刚好抵消；第一阶段把它换成带 `px-1.5` 的 `Button` 之后，
+   *    负 6px 就变成**过度补偿**。⇒ 实测扫 `marginLeft` 得 `0 → 550`（正对），
+   *    `marginTop` 得 `1px → 70`（正对）。所以现在是 **`mt-px` + 不加水平 margin**。
+   *
+   *    ⚠️ 这个 6px 是**第一阶段就埋下的**，一直没被发现 —— 因为观感验收只看
+   *    “静态长什么样”，没量过“点进去的一瞬间会不会跳”。要量文字坐标，不要眼看。
+   *
+   * ⚠️ **`h-auto` 千万不能省**：`Input` 默认 `h-8`(32px) 会把行顶高，
+   *    而“文字位置不跳”正是这个组件的全部意义。
+   * ⚠️ 边框用 `--primary` 实色，不是 `--brand-line`（淡的）——
+   *    编辑态要明确“现在在改”，淡了就看不出。
+   * ⚠️ `focus-visible:ring-0` 故意的（#1160 B2 逐条判定）：跟 `TodoDrawer.svelte` 的
+   *    `.d-title-input` 同一个行为 —— 失焦即卸载（那里写了 2026-11-28 的实测），
+   *    所以可见期内它一直是焦点元素，`--primary` 边框就是焦点指示，不叠环。
+   * ⚠️ **字号 15px 必须跟 `.ct` 一致** —— 用 `--fs-title`(12.5) 会比静态小 2.5px
+   *    （原 `.title-input` 的注释里记着这个实测）。
+   * ⚠️ `w-auto` 压 `Input` 的 `w-full`；`md:text-[15px]` 压它的 `md:text-sm`。
+   */
+  const titleInput =
+    "h-auto w-auto min-w-[80px] max-w-[320px] flex-initial rounded-[5px] border border-primary " +
+    "bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 py-0.5 mt-px " +
+    "text-[15px] font-[var(--fw-strong)] text-[color:var(--text-1)] " +
+    "focus-visible:ring-0 focus-visible:border-primary md:text-[15px]";
+
+  /**
+   * 空态的壳（内容区正中一栏字）。
+   *
+   * ⚠️ 三处空态共用这一个 —— 形状必须一致，否则用户会以为「空」有好几种坏法。
+   * 原来是 scoped `.empty`（上下 44px 留白 / 正文 380px 行宽），现在就是这一条 utility。
+   */
+  const emptyBox = "flex flex-col items-center px-5 py-11 text-center";
+  /** 空态标题：比正文重一档，不巨大（它是说明，不是海报）。 */
+  const emptyTitle = "mb-1.5 text-sm font-semibold";
+  /** 空态正文：380px 行宽是测出来的 —— 再宽眼睛要来回扫，再窄断行太碎。 */
+  const emptyBody = "text-muted-foreground mb-4 max-w-[380px] text-sm leading-relaxed";
+
+  /*
+   * ⚠️⚠️ **字号写变量必须带类型前缀**：`text-[length:var(--fs-label)]`，
+   * 不能写成 `text-[var(--fs-label)]`。
+   *
+   * 因为 `text-*` 在 Tailwind 里有**两个含义**（字号 / 文字颜色），
+   * 而 `var(...)` 本身不告诉你它是长度还是颜色 ⇒ 引擎猜。猜错的那一边**不报错、不警告**，
+   * 直接当成颜色写上（或者干脆不生成），于是字号静静地继承父级（比如 12px / 14px）。
+   *
+   * 2026-12-06 真踩到（#1382）：我在三处写了 `text-[var(--fs-label)]`（意图 10px），
+   * 实测全是 **12px** —— 面板里一行字于是出现了“标签 10px、旁边笔记数 12px”，
+   * 而截图看上去就像“字体不一致”，根本不会想到是 utility 没生效。
+   * 治它的手段是**负向断言**（见 `panel-shadcn.test.ts` 里那条禁止歧义写法的），
+   * 因为 `check:tailwind-classes` 只查类名存不存在，查不出“存在但没生效”。
+   *
+   * 仓里的正确先例：`ChatPane.svelte` / `ChatMessage.svelte` 用的是
+   * `text-[length:var(--fs-*)]` / `text-[color:var(--text-*)]` —— 跟它们对齐。
+   */
+
+  /**
+   * 「待审批」小徽标 —— **列表行和看板卡片共用这一条**。
+   *
+   * ⚠️ 共用不是为了省字节，是为了让**同一个状态在两种视图里长得一样**：
+   *    两处各写一份，早晚会漂（行是 10px、卡片是 12px，人就以为它不是一回事了）。
+   * ⚠️ `h-4` / `px-1.5` 把 `Badge` 默认的 `h-5` / `px-2` 压下去 —— 它住在 10px 的元信息行里，
+   *    不压就会把行高顶高（一行待办多高就不可控了）。
+   * ⚠️ 字号必须写成 `text-[length:...]`（上面那条注释里有原因，我在这里真踩过）。
+   * ⚠️ `border-dashed` 是语义：虚线 = 未定。实线会跟旁边的 tag 标签长得像一类东西。
+   */
+  const pendingChip =
+    "h-4 shrink-0 rounded-sm border-dashed px-1.5 text-[length:var(--fs-label)] text-muted-foreground";
+
+  /**
+   * 标签徽标（`item.tags` 里的每个 tag）—— **列表行和看板卡片共用**。
+   *
+   * 原来是 scoped `.tag`（18 行），现在换成 shadcn `Badge` + 这一条。
+   *
+   * ⚠️ **压尺寸的四条必须一起写**，少一条就把元信息行顶高：
+   *    `Badge` 默认 `h-5`(20px) / `px-2` / `rounded-4xl`(胶囊) / `text-xs`(12px)，
+   *    而这一行是 10px 的小字行、行高 32px ⇒ 不压就会“标签比待办标题还显眼”。
+   *    跟 `pendingChip` 用同一组压缩值（`h-4` / `px-1.5` / `rounded-sm` / `text-[length:...]`），
+   *    这两个 chip 会并排出现，尺寸差 1px 都会看出来。
+   *
+   * ⚠️ `max-w-[190px]` + `text-ellipsis` 是**功能约束不是口味**：
+   *    单个超长标签（比如用户拿整句当标签名）不设上限会把整行元信息吃掉，
+   *    而这一行还要留给「作者 / 归属 / 截止」。
+   *    190px 是原 `.tag` 量出来的值，未变。
+   *
+   * ⚠️ 整体溢出仍然交给 `.meta-lead` 的 mask 渐隐 —— 所以每个 tag **自己不许被压缩**
+   *    （`Badge` 自带 `shrink-0`，正好）。要是每个 tag 各自省略号，那是十个小残缺，
+   *    不是“末尾渐隐”（原 `.tag` 的注释里就写着这条）。
+   *
+   * ⚠️⚠️ **颜色必须盖回 legion token，不能吃 `variant="secondary"` 的默认色**（2026-12-06 实测）。
+   *    `secondary` 在暗色下给的是 `bg oklch(0.269)` + `文字 oklch(0.985)`，量出来：
+   *
+   *    | | 文字对底 | 对面板（#101015） | 跟标题比 |
+   *    |---|---|---|---|
+   *    | 待办标题（`--text-1`） | — | **15.26** | 基准 |
+   *    | `secondary` 默认标签 | **10.9** | 18.18 | **比标题还亮** |
+   *    | 原来的 `.tag`（`--text-3`） | — | 5.92 | 该淡就淡 |
+   *    | 现在的 `tagChip` | — | ≈5.9 | 一致 |
+   *
+   *    ⇒ 标签是**分类信息**（次要），标题才是主体。让标签比标题还响 =
+   *    视觉层级倒过来了 —— 这不是口味问题，是对比度算出来的。
+   *    （浅色下同理：`secondary` 给 #333，比原 #6b6b75 深一档。）
+   *
+   *    ⚠️ 想反过来让标签更显眼，把最后那条 `text-[color:var(--text-3)]` 和
+   *    `bg-[var(--sunken)]` 删掉就行 —— 形状（Badge）不变，只换色。
+
+   * ⚠️ `font-normal` 压 `Badge` 默认的 `font-medium`：10px 的字加粗会糊成一团。
+   *
+   * ⚠️ **只写“真要覆盖或新增”的类**，不要把 `Badge` base 已经有的再拄一遍
+   *    （`shrink-0` / `overflow-hidden` / `whitespace-nowrap` 它都有）。
+   *    拄一遍的后果不是多余，是**让判据去锁冗余** —— 删了不会坏、但测试会红，
+   *    而真正会坏的那几条反倒没人盯。
+   */
+  const tagChip =
+    "h-4 rounded-sm border-border bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 font-normal " +
+    "text-ellipsis max-w-[190px] text-[length:var(--fs-label)] text-[color:var(--text-3)]";
+
+  /**
+   * 笔记条数（煊 2026-12-06：
+   * 「todo item 上要显示的标记元素信息」）—— **列表行和看板卡片共用**。
+   *
+   * ⭐ 为什么这个信息必须上榜：笔记是详情抽屉的**主体**（`todo_note` 独立表），
+   *    但在列表/看板上，一条有 3 条笔记的待办和一条空待办**长得完全一样** ——
+   *    要知有没有人跟进，得逐条点开看。这是**信息缺失**，不是“少了点缀”。
+   *
+   * ⚠️ 形状：图标 + 数字，不写「笔」/「notes」—— 元信息行住着 10px 字，
+   *    多一个字就多一脸噪声，而“对话框图标 + 数字”是通用读法（聊天软件的评论数）。
+   *    完整语义给 `title` / `aria-label`（读屏和悬停都拿得到）。
+   * ⚠️ 不放 `.mk` 里：`.mk` 是「谁的（#） / 派给谁（@）」那套**追溯信息**；
+   *    笔记数是“内容量”，两类东西共用一条常量，早晚会被一行注释弄得谁都不像。
+   */
+  const noteChip =
+    "inline-flex shrink-0 items-center gap-0.5 text-[length:var(--fs-label)] text-muted-foreground";
+
 </script>
 
 <!--
@@ -816,15 +1057,15 @@
       <div class="smart-views">
         <div class="tsec">{t().todo.sections.views}</div>
         {#each smartViews as v (v)}
-          <button
-            class="titem"
-            class:on={isActive({ kind: "smart", view: v })}
+          <Button
+            variant="ghost"
+            class={cn(navItem, isActive({ kind: "smart", view: v }) ? navOn : navIdle)}
             onclick={() => todoStore.select({ kind: "smart", view: v })}
           >
             <!-- ⚠️ 图标是设计稿的一部分（v10 §2）；用 {@html} 因为它是受信静态常量 -->
             <span class="ic">{@html SMART_ICONS[v]}</span>
             <span class="nm">{t().todo.views[v]}</span>
-          </button>
+          </Button>
         {/each}
       </div>
 
@@ -841,20 +1082,22 @@
         -->
         <div class="tsec">
           <span>{t().todo.sections.groups}</span>
-          <button
-            class="tsec-add"
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="text-muted-foreground hover:bg-accent hover:text-foreground"
+            data-create-toggle
             onclick={() => toggleCreate("group")}
             title={t().todo.actions.newGroup}
             aria-label={t().todo.actions.newGroup}
           >
             {@html NEW_GROUP_ICON}
-          </button>
+          </Button>
         </div>
         {#if creating === "group"}
           <div class="tnew-in inset">
-            <input
-              class="tnew-input"
-              type="text"
+            <Input
+              class={sideInput}
               bind:value={newName}
               placeholder={t().todo.actions.newGroupPlaceholder}
               aria-label={t().todo.actions.newGroup}
@@ -863,11 +1106,13 @@
                 else if (e.key === "Escape") cancelCreate();
               }}
             />
-            <button
-              class="tnew-ok"
+            <Button
+              size="sm"
+              variant="secondary"
+              class="h-[30px] px-2 text-xs"
               disabled={!newName.trim() || submitting}
               onclick={() => void submitCreate()}
-              title="Enter">{t().todo.actions.createConfirm}</button
+              title="Enter">{t().todo.actions.createConfirm}</Button
             >
           </div>
         {/if}
@@ -895,9 +1140,9 @@
                 <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
                   {@html GROUP_ICON}
                 </span>
-                <input
-                  class="rename-input"
+                <Input
                   type="text"
+                  class={renameInput}
                   bind:value={renameDraft}
                   aria-label={t().todo.actions.renameGroup}
                   onkeydown={(e) => {
@@ -905,26 +1150,64 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(entry.group.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                  {@attach focusAttach(renaming?.focus === "tree")}
                 />
               </div>
             {:else}
-              <button
-                class="tgrp"
-                class:closed={!isOpen}
-                onclick={() => toggleGroup(entry.group.id)}
-                ondblclick={() => beginRename("group", entry.group.id, entry.group.name)}
-                oncontextmenu={(e) =>
-                  openCtxMenu(e, "group", entry.group.id, entry.group.name)}
-                aria-expanded={isOpen}
-                title={t().todo.actions.renameHint}
-              >
-                <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
-                  {@html GROUP_ICON}
-                </span>
-                <span class="nm">{entry.group.name}</span>
-                <span class="n">{entry.lists.length}</span>
-              </button>
+              <!-- ⭐ 右键菜单（危险动作藏在这儿）：每行自己挂一个 Root，
+                   菜单项拿到的是**这一行**的 id — 不会跟全局选中项串味。 -->
+              <ContextMenu.Root>
+                <ContextMenu.Trigger class="contents">
+                  <Button
+                    variant="ghost"
+                    class={cn(
+                      navItem,
+                      "text-foreground hover:bg-accent hover:text-foreground",
+                      // ⚠️ `ghost` variant 自带 `aria-expanded:bg-muted` —— 组行带
+                      // `aria-expanded`，展开时会被它偷偷涂上一层灰底（2026-12-06 实测踩到）。
+                      // 原设计里组行展开**没有背景**，所以这里显式抵消。
+                      "aria-expanded:bg-transparent",
+                      !isOpen && "text-muted-foreground",
+                    )}
+                    onclick={() => toggleGroup(entry.group.id)}
+                    ondblclick={() => beginRename("group", entry.group.id, entry.group.name)}
+                    aria-expanded={isOpen}
+                    title={t().todo.actions.renameHint}
+                  >
+                    <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+                      {@html GROUP_ICON}
+                    </span>
+                    <span class="nm">{entry.group.name}</span>
+                    <span class="n">{entry.lists.length}</span>
+                    <!--
+                      ⭐ 展开箭头（2026-10-18 煊定：整行可点，箭头只是指示）。
+                      ⚠️ 原来是 `::after` 画的两条边 + `rotate`，现在换成 lucide ——
+                         同一个形状在别处（trace / 树）也是这个图标，不该手搓第二份。
+                    -->
+                    <ChevronRight
+                      class={cn(
+                        "size-3.5 shrink-0 opacity-60 transition-transform duration-[140ms]",
+                        isOpen && "rotate-90",
+                      )}
+                    />
+                  </Button>
+                </ContextMenu.Trigger>
+                <ContextMenu.Content>
+                  <ContextMenu.Item
+                    onSelect={() =>
+                      void ctxRename("group", entry.group.id, entry.group.name)}
+                  >
+                    {t().todo.actions.renameGroup}
+                  </ContextMenu.Item>
+                  <ContextMenu.Separator />
+                  <ContextMenu.Item
+                    variant="destructive"
+                    onSelect={() => void ctxDelete("group", entry.group.id)}
+                  >
+                    {t().todo.actions.deleteGroup}
+                  </ContextMenu.Item>
+                </ContextMenu.Content>
+              </ContextMenu.Root>
             {/if}
           {#if isOpen}
             {#each entry.lists as l (l.id)}
@@ -933,9 +1216,9 @@
                   <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
                     {@html LIST_ICON}
                   </span>
-                  <input
-                    class="rename-input"
+                  <Input
                     type="text"
+                    class={renameInput}
                     bind:value={renameDraft}
                     aria-label={t().todo.actions.renameList}
                     onkeydown={(e) => {
@@ -943,26 +1226,48 @@
                       else if (e.key === "Escape") cancelRename();
                     }}
                     onblur={() => onRenameBlur(l.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                    {@attach focusAttach(renaming?.focus === "tree")}
                   />
                 </div>
               {:else}
-                <button
-                  class="titem child"
-                  class:on={isActive({ kind: "list", id: l.id })}
-                  class:dragging={draggingListId === l.id}
-                  onmousedown={(e) => onListDown(e, l.id, l.name)}
-                  onclick={() => todoStore.select({ kind: "list", id: l.id })}
-                  ondblclick={() => beginRename("list", l.id, l.name)}
-                  oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
-                  title={t().todo.actions.renameHint}
-                >
-                  <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
-                    {@html LIST_ICON}
-                  </span>
-                  <span class="nm">{l.name}</span>
-                  <span class="n">{l.openCount}</span>
-                </button>
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger class="contents">
+                    <Button
+                      variant="ghost"
+                      class={cn(
+                        navItem,
+                        "ml-[18px] w-auto",
+                        draggingListId === l.id && "opacity-45",
+                        isActive({ kind: "list", id: l.id }) ? navOn : navIdle,
+                      )}
+                      onmousedown={(e) => onListDown(e, l.id, l.name)}
+                      onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                      ondblclick={() => beginRename("list", l.id, l.name)}
+                      title={t().todo.actions.renameHint}
+                    >
+                      <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+                        {@html LIST_ICON}
+                      </span>
+                      <span class="nm">{l.name}</span>
+                      <span class="n">{l.openCount}</span>
+                    </Button>
+                  </ContextMenu.Trigger>
+                  <ContextMenu.Content>
+                    <ContextMenu.Item onSelect={() => void ctxRename("list", l.id, l.name)}>
+                      {t().todo.actions.renameList}
+                    </ContextMenu.Item>
+                    <ContextMenu.Item onSelect={() => void ctxMoveOut(l.id)}>
+                      {t().todo.actions.moveOut}
+                    </ContextMenu.Item>
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item
+                      variant="destructive"
+                      onSelect={() => void ctxDelete("list", l.id)}
+                    >
+                      {t().todo.actions.deleteList}
+                    </ContextMenu.Item>
+                  </ContextMenu.Content>
+                </ContextMenu.Root>
               {/if}
             {/each}
           {/if}
@@ -989,20 +1294,22 @@
         -->
         <div class="tsec">
           <span>{t().todo.sections.ungrouped}</span>
-          <button
-            class="tsec-add"
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="text-muted-foreground hover:bg-accent hover:text-foreground"
+            data-create-toggle
             onclick={() => toggleCreate("list")}
             title={t().todo.actions.newList}
             aria-label={t().todo.actions.newList}
           >
             {@html NEW_LIST_ICON}
-          </button>
+          </Button>
         </div>
         {#if creating === "list"}
           <div class="tnew-in inset">
-            <input
-              class="tnew-input"
-              type="text"
+            <Input
+              class={sideInput}
               bind:value={newName}
               placeholder={t().todo.actions.newListPlaceholder}
               aria-label={t().todo.actions.newList}
@@ -1011,11 +1318,13 @@
                 else if (e.key === "Escape") cancelCreate();
               }}
             />
-            <button
-              class="tnew-ok"
+            <Button
+              size="sm"
+              variant="secondary"
+              class="h-[30px] px-2 text-xs"
               disabled={!newName.trim() || submitting}
               onclick={() => void submitCreate()}
-              title="Enter">{t().todo.actions.createConfirm}</button
+              title="Enter">{t().todo.actions.createConfirm}</Button
             >
           </div>
         {/if}
@@ -1028,9 +1337,9 @@
             {#if renaming?.kind === "list" && renaming.id === l.id}
               <div class="titem editing">
                 <span class="ic">{@html LIST_ICON}</span>
-                <input
-                  class="rename-input"
+                <Input
                   type="text"
+                  class={renameInput}
                   bind:value={renameDraft}
                   aria-label={t().todo.actions.renameList}
                   onkeydown={(e) => {
@@ -1038,24 +1347,45 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(l.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                  {@attach focusAttach(renaming?.focus === "tree")}
                 />
               </div>
             {:else}
-              <button
-                class="titem"
-                class:on={isActive({ kind: "list", id: l.id })}
-                class:dragging={draggingListId === l.id}
-                onmousedown={(e) => onListDown(e, l.id, l.name)}
-                onclick={() => todoStore.select({ kind: "list", id: l.id })}
-                ondblclick={() => beginRename("list", l.id, l.name)}
-                oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
-                title={t().todo.actions.renameHint}
-              >
-                <span class="ic">{@html LIST_ICON}</span>
-                <span class="nm">{l.name}</span>
-                <span class="n">{l.openCount}</span>
-              </button>
+              <ContextMenu.Root>
+                <ContextMenu.Trigger class="contents">
+                  <Button
+                    variant="ghost"
+                    class={cn(
+                      navItem,
+                      draggingListId === l.id && "opacity-45",
+                      isActive({ kind: "list", id: l.id }) ? navOn : navIdle,
+                    )}
+                    onmousedown={(e) => onListDown(e, l.id, l.name)}
+                    onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                    ondblclick={() => beginRename("list", l.id, l.name)}
+                    title={t().todo.actions.renameHint}
+                  >
+                    <span class="ic">{@html LIST_ICON}</span>
+                    <span class="nm">{l.name}</span>
+                    <span class="n">{l.openCount}</span>
+                  </Button>
+                </ContextMenu.Trigger>
+                <ContextMenu.Content>
+                  <ContextMenu.Item onSelect={() => void ctxRename("list", l.id, l.name)}>
+                    {t().todo.actions.renameList}
+                  </ContextMenu.Item>
+                  <ContextMenu.Item onSelect={() => void ctxMoveOut(l.id)}>
+                    {t().todo.actions.moveOut}
+                  </ContextMenu.Item>
+                  <ContextMenu.Separator />
+                  <ContextMenu.Item
+                    variant="destructive"
+                    onSelect={() => void ctxDelete("list", l.id)}
+                  >
+                    {t().todo.actions.deleteList}
+                  </ContextMenu.Item>
+                </ContextMenu.Content>
+              </ContextMenu.Root>
             {/if}
           {/each}
         {/if}
@@ -1068,14 +1398,17 @@
         这里只放**不属于任何一区**的独立功能（废纸篓，将来还有别的）。
       -->
       <div class="tfoot">
-        <button
-          class="tfoot-btn"
-          class:on={todoStore.selection.kind === "trash"}
+        <Button
+          variant="ghost"
+          class={cn(
+            navItem,
+            todoStore.selection.kind === "trash" ? navOn : "hover:bg-accent hover:text-foreground",
+          )}
           onclick={() => todoStore.select({ kind: "trash" })}
           title={t().todo.trash.title}
         >
           <span class="ic">{@html TRASH_ICON}</span>{t().todo.trash.title}
-        </button>
+        </Button>
         {#if writeError}
           <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
           <div class="tnew-err" role="alert">{writeError}</div>
@@ -1101,14 +1434,15 @@
           {#if todoStore.trashLists.length > 0}
             <!-- ⚠️ 这是全流程里**唯一不可逆**的一步（虽然底层是软删除，但界面上再也看不见了）
                  ⇒ 给一次确认 -->
-            <button
-              class="btn danger"
+            <Button
+              variant="destructive"
+              size="sm"
               onclick={() => {
                 if (confirm(t().todo.trash.emptyConfirm)) void emptyTrash();
               }}
             >
               {t().todo.trash.empty}
-            </button>
+            </Button>
           {/if}
         {:else}
         {#if dotVar}<span class="cd" style="background:var({dotVar})"></span>{/if}
@@ -1119,9 +1453,9 @@
              做得太重会抢「标题」本身的视觉重量。
         -->
         {#if renaming?.kind === "list" && renaming.id === currentListId}
-          <input
-            class="title-input"
+          <Input
             type="text"
+            class={titleInput}
             bind:value={renameDraft}
             aria-label={t().todo.actions.renameList}
             onkeydown={(e) => {
@@ -1129,7 +1463,7 @@
               else if (e.key === "Escape") cancelRename();
             }}
             onblur={() => onRenameBlur(currentTitle)}
-            use:focusOnMount={renaming?.focus === "title"}
+            {@attach focusAttach(renaming?.focus === "title")}
           />
         {:else}
           <!--
@@ -1144,14 +1478,16 @@
             ⚠️ 只有**列表**能改名 —— 智能视图（任务/重要…）是预置 query，没有名字可改。
           -->
           {#if currentListId}
-            <button
-              class="ct"
+            <Button
+              variant="ghost"
+              size="sm"
+              class="text-foreground hover:bg-accent h-auto px-1.5 py-0.5 text-[15px] font-semibold"
               onmousedown={(e) => e.preventDefault()}
               onclick={() => beginRename("list", currentListId!, currentTitle, "title")}
               title={t().todo.actions.renameList}
             >
               {currentTitle}
-            </button>
+            </Button>
           {:else}
             <span class="ct">{currentTitle}</span>
           {/if}
@@ -1164,20 +1500,33 @@
                 凭什么一个能切看板一个不能。一份逻辑通吃。
              ⚠️ 不再提供「只看未完成/显示已完成」开关（煊 2026-12-05）：
                 一律显示全部，done 条目靠详情里的待审批/已通过 badge 区分。 -->
-        <div class="seg">
-          <button
-            class:on={todoStore.viewMode === "list"}
-            onclick={() => todoStore.setViewMode("list")}
+        <!-- ⭐ 窄内容区不给看板（`showBoard`）—— 连通看板都一起收起来，
+             而不是“按钮还在、但它现在不生效”（那种按钮最让人火大）。
+             ⚠️ 视图切换按钮一旦隐掉，`.sp` 会把标题顶到左边 —— 跟其它窄布局一致。 -->
+        {#if !narrow}
+          <ToggleGroup.Root
+            type="single"
+            value={todoStore.viewMode}
+            onValueChange={(v) => v && todoStore.setViewMode(v as "list" | "board")}
+            spacing={2}
+            class="bg-muted shrink-0 rounded-lg p-0.5"
           >
-            {t().todo.viewsMode.list}
-          </button>
-          <button
-            class:on={todoStore.viewMode === "board"}
-            onclick={() => todoStore.setViewMode("board")}
-          >
-            {t().todo.viewsMode.board}
-          </button>
-        </div>
+            <ToggleGroup.Item
+              value="list"
+              size="sm"
+              class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+            >
+              {t().todo.viewsMode.list}
+            </ToggleGroup.Item>
+            <ToggleGroup.Item
+              value="board"
+              size="sm"
+              class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+            >
+              {t().todo.viewsMode.board}
+            </ToggleGroup.Item>
+          </ToggleGroup.Root>
+        {/if}
         {/if}
       </div>
 
@@ -1185,14 +1534,127 @@
            列表/空/错误/加载 ⇒ 自己滚（cbody 有 overflow-y）
            看板 ⇒ 不滚，撑满（board-mode 把 overflow 关掉，让 .board 的 height:100% 生效）
            不做这个区分，看板就会"挂在半空中"（v10 踩过） -->
-      <div class="cbody" class:board-mode={todoStore.viewMode === "board" && todoStore.state !== "error"}>
+      <div class="cbody" bind:clientWidth={bodyW} class:board-mode={showBoard && todoStore.state !== "error"}>
+  <!--
+    ⭐ 行内容（圆圈 + 标题 + 元信息 + 星标）—— **列表行与看板卡片共用这一份**。
+    ⚠️ 2026-12-06（煊定的统一）：看板卡片只是个**容器**，里面必须跟左边列表行长一样。
+       原来是两份 markup 各写各的，结果漂了三次（日期竖排 / 笔记数不渲染 / 元信息条件不一致），
+       所以抽成 snippet：同一个内容只留一个入口。容器（`.row` / `Card.Root`）各自保留。
+  -->
+  {#snippet todoRowBody(item: TodoItem)}
+            <button
+              class="ck"
+              class:done={item.status === "done"}
+              class:doing={item.status === "doing"}
+              class:cancelled={item.status === "cancelled"}
+              onclick={(e) => {
+                e.stopPropagation();
+                void todoStore.toggleDone(item);
+              }}
+              aria-label={item.status === "done"
+                ? t().todo.actions.unmarkDone(item.content)
+                : t().todo.actions.markDone(item.content)}
+            >
+              {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
+            </button>
+            <div class="rx">
+              <div
+                class="rt"
+                class:done={item.status === "done"}
+                class:approved={isApproved(item)}
+                class:cancelled={item.status === "cancelled"}
+              >
+                {item.content}
+              </div>
+              <!--
+                ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
+                ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
+              -->
+              {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || item.notes.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due) || isPendingApproval(item)}
+                <div class="rm">
+                  <div class="meta-lead">
+                    {#if marks(item).author !== null}
+                      <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
+                    {/if}
+                    {#if marks(item).assignee !== null}
+                      <span class="mk assignee" class:me={marks(item).assigneeIsMe}
+                        ><span class="sig">@</span>{marks(item).assignee}</span
+                      >
+                    {/if}
+                    {#each item.tags as tag (tag)}
+                      <Badge variant="secondary" class={tagChip}>{tag}</Badge>
+                    {/each}
+                    {#if item.notes.length > 0}
+                      <!-- ⭐ 笔记条数（完整理由见 `noteChip` 那条注释） -->
+                      <span
+                        class={noteChip}
+                        title={t().todo.badge.noteCount(String(item.notes.length))}
+                        aria-label={t().todo.badge.noteCount(String(item.notes.length))}
+                      >
+                        <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />{item.notes.length}
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="meta-tail">
+                    {#if isPendingApproval(item)}
+                      <!--
+                        ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
+                        ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
+                           **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
+                        ⚠️ 用中性虚线段，不用绿也不用琥珀：面板里强调色已三义
+                           （蓝=分配给我、琥珀=重要、红=逾期），再添一义就没人分得清了；
+                           “待审批”本质是"流程未定"，中性最诚实。
+                        ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
+                      -->
+                      <Badge
+                        variant="outline"
+                        class={pendingChip}
+                      >
+                        {t().todo.badge.pendingReview}
+                      </Badge>
+                    {/if}
+                    {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
+                      <span class:overdue={isOverdue(item, nowMs)}
+                        >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
+                      >
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            </div>
+            <!--
+              ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
+              默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
+              ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
+            -->
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class={cn(
+                "absolute top-[10px] right-[19px] size-[22px] p-0 text-muted-foreground opacity-0 transition-opacity",
+                "group-hover/row:opacity-100 focus-visible:opacity-100",
+                "hover:bg-accent hover:text-primary",
+                item.starred && "text-primary opacity-100",
+              )}
+              onclick={(e) => {
+                e.stopPropagation();
+                void todoStore.toggleStar(item);
+              }}
+              title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+              aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+              aria-pressed={item.starred}
+            >
+              <Star class={cn("size-3.5", item.starred && "fill-current")} />
+            </Button>
+  {/snippet}
+
       {#if todoStore.selection.kind === "trash"}
         <!-- ⭐ 废纸篓视图：列出"被扔掉的列表"，每行可恢复。
              ⚠️ 这里显示的是**列表**不是条目 —— 废纸篓归档的单位就是列表。 -->
         {#if todoStore.trashLists.length === 0}
-          <div class="empty">
-            <h3>{t().todo.trash.emptyTitle}</h3>
-            <p>{t().todo.trash.emptyBody}</p>
+          <div class={emptyBox}>
+            <h3 class={emptyTitle}>{t().todo.trash.emptyTitle}</h3>
+            <p class={emptyBody}>{t().todo.trash.emptyBody}</p>
           </div>
         {:else}
           <div class="trash-list">
@@ -1201,25 +1663,29 @@
                 <span class="ic">{@html LIST_ICON}</span>
                 <span class="nm">{l.name}</span>
                 <span class="n">{l.openCount}</span>
-                <button class="trash-restore" onclick={() => void restoreFromTrash(l.id)}>
+                <Button variant="outline" size="sm" onclick={() => void restoreFromTrash(l.id)}>
                   <span class="ic">{@html RESTORE_ICON}</span>{t().todo.trash.restore}
-                </button>
+                </Button>
               </div>
             {/each}
           </div>
         {/if}
       {:else if todoStore.state === "error"}
         <!-- ⚠️ 错误态：如实报错 + 重试。**绝不假装成空列表** -->
-        <div class="err">
-          <div class="eh">{t().todo.errorTitle}</div>
-          <div class="ed">{todoStore.error}</div>
-          <div class="ehint">{t().todo.errorHint}</div>
-          <div class="ea">
-            <button class="btn" onclick={() => todoStore.refresh()}>{t().todo.actions.retry}</button>
+        <div class="border-destructive/40 bg-destructive/5 mx-[18px] mt-6 rounded-xl border p-4">
+          <div class="text-destructive text-sm font-semibold">{t().todo.errorTitle}</div>
+          <div class="text-foreground/80 mt-2 font-mono text-xs leading-relaxed">
+            {todoStore.error}
+          </div>
+          <div class="text-muted-foreground mt-1.5 text-xs">{t().todo.errorHint}</div>
+          <div class="mt-3">
+            <Button variant="outline" size="sm" onclick={() => todoStore.refresh()}
+              >{t().todo.actions.retry}</Button
+            >
           </div>
         </div>
       {:else if todoStore.state === "loading" && todoStore.items.length === 0}
-        <div class="loading">{t().todo.loading}</div>
+        <div class="text-muted-foreground py-10 text-center text-xs">{t().todo.loading}</div>
       {:else if todoStore.items.length === 0}
         <!--
           空态：一句话 + 一个动作（⚠️ 不画灰色假列表）。
@@ -1229,23 +1695,25 @@
           2. 某个列表是空的 ⇒ 「这个列表还是空的」（用户刚新建完就是这个）
           3. 智能视图没有命中 ⇒ 「这里没有符合条件的」（不是"你没有待办"）
         -->
-        <div class="empty">
+        <div class={emptyBox}>
           {#if todoStore.selection.kind === "list"}
-            <h3>{t().todo.emptyList}</h3>
-            <p>{t().todo.actions.submitHint}</p>
+            <h3 class={emptyTitle}>{t().todo.emptyList}</h3>
+            <p class={emptyBody}>{t().todo.actions.submitHint}</p>
           {:else if todoStore.selection.kind === "smart" && todoStore.selection.view !== "all"}
-            <h3>{t().todo.emptySmart}</h3>
+            <h3 class={emptyTitle}>{t().todo.emptySmart}</h3>
           {:else}
-            <h3>{t().todo.empty.title}</h3>
-            <p>{t().todo.empty.body}</p>
-            <div class="hint">
+            <h3 class={emptyTitle}>{t().todo.empty.title}</h3>
+            <p class={emptyBody}>{t().todo.empty.body}</p>
+            <div class="text-muted-foreground/80 mt-4 text-xs leading-loose">
               {t().todo.empty.hint}<br />
-              <code>{t().todo.empty.example}</code><br />
+              <code class="bg-brand-soft border-brand-line text-primary rounded border px-1 py-0.5 font-mono text-xs"
+                >{t().todo.empty.example}</code
+              ><br />
               {t().todo.empty.hintTail}
             </div>
           {/if}
         </div>
-      {:else if todoStore.viewMode === "board"}
+      {:else if showBoard}
         <!-- ═══ 看板视图（点 group）═══ -->
         {@const cols = groupByStatus(todoStore.items)}
         <div class="board">
@@ -1258,12 +1726,23 @@
               </div>
               <div class="col-cards scroll">
                 {#each cols[col] as item (item.id)}
-                  <!-- ⭐ 看板卡片也能打开详情（v13）—— 星标已经 stopPropagation -->
-                  <div
-                    class="card"
-                    class:done={item.status === "done"}
+                  <!-- ⭐ 看板卡片也能打开详情（v13）—— 星标已经 stopPropagation。
+                       ⚠️ 2026-12-06（#1382）：手搓 `.card` 换成 shadcn `Card`（`size="sm"`）。
+                       `Card` 自带的 `ring-foreground/10 bg-card` 就是原来那个「浮起一张纸」，
+                       所以背景/边框/圆角三条手写外观全删了；只留比行**紧凑**这一条：
+                       `px-3 py-2.5 gap-2`（默认 py-3 + gap-3 把卡片顶得太肥，列高不够）。
+                       ⚠️ 2026-12-06（第二阶段，矮视口截图才发现）：**`shrink-0` 不能省**。
+                          `.col-cards` 是 `flex column + overflow-y:auto`，卡片默认 `flex-shrink: 1`
+                          ⇒ 当列高装不下全部卡片时，它们会被**压扁**到一起，而不是让列滚动。
+                          原版 `.card` 也没写 shrink-0（存量遗漏，窗口高时看不出来），
+                          但原版没 `overflow:hidden`，压扁时文字是“溢出到卡外”；
+                          而 `Card` 自带 `overflow-hidden` ⇒ 变成**文字被裁掉**（更糟）。
+                          实测（792×516 视口）：卡片 clientHeight 38 / scrollHeight 91。 -->
+                  <Card.Root
+                    size="sm"
                     role="button"
-                    tabindex="0"
+                    tabindex={0}
+                    class="shrink-0 cursor-pointer overflow-hidden p-0"
                     onclick={(e) => {
                       e.currentTarget.focus();
                       todoStore.openItem(item);
@@ -1275,46 +1754,21 @@
                       }
                     }}
                   >
-                    <div class="ct2">{item.content}</div>
-                    <div class="cm">
-                      <!-- ⭐ 卡片上同一个入口（跟列表行共用一个语义 / 一个 store 方法） -->
-                      <button
-                        class="card-star"
-                        class:on={item.starred}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void todoStore.toggleStar(item);
-                        }}
-                        title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                        aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                        aria-pressed={item.starred}
-                      >
-                        ★
-                      </button>
-                      <!-- ⚠️ 卡片比行窄：这里**不换行**，标签超出就省略（列表视图才是换行的地方） -->
-                      <span class="cm-lead">
-                        {#if marks(item).author !== null}
-                          <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
-                        {/if}
-                        {#if marks(item).assignee !== null}
-                          <span class="mk assignee" class:me={marks(item).assigneeIsMe}
-                            ><span class="sig">@</span>{marks(item).assignee}</span
-                          >
-                        {/if}
-                        {#each item.tags as tag (tag)}
-                          <span class="tag">{tag}</span>
-                        {/each}
-                      </span>
-                      <span class="sp"></span>
-                      {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                        <span class:overdue={isOverdue(item, nowMs)}>{dueLabel(item.dueAt, nowMs, t().todo.due)}</span>
-                      {/if}
+                    <!--
+                      ⚠️ 外层 `Card` 只是**容器**（那张浮起的纸）；行内容跟列表视图共用
+                         `todoRowBody`。`p-0` 把 Card 自己的 padding 让给 `.row`，
+                         这样两种形态的行内边距 / hover 底 / 星标锚点只有一份。
+                    -->
+                    <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
+                      {@render todoRowBody(item)}
                     </div>
-                  </div>
+                  </Card.Root>
                 {/each}
                 {#if cols[col].length === 0}
                   <!-- ⚠️ 空列给一句虚线占位，不显示"0 项"灰字（那看着像坏了） -->
-                  <div class="col-empty">—</div>
+                  <div class="text-muted-foreground/60 rounded-md border border-dashed py-4.5 text-center text-xs">
+                    —
+                  </div>
                 {/if}
               </div>
             </div>
@@ -1339,7 +1793,7 @@
                   ⚠️ 圆圈和星标要 `stopPropagation` —— 不然点勾选会把抽屉也打开。
                 -->
                 <div
-                  class="row"
+                  class="row group/row"
                   class:cur={todoStore.openedItem?.id === item.id}
                   role="button"
                   tabindex="0"
@@ -1362,76 +1816,7 @@
                     「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
                     旋转只负责"它还活着"；reduced-motion / 静态截图下也不丢信息）。
                   -->
-                  <button
-                    class="ck"
-                    class:done={item.status === "done"}
-                    class:doing={item.status === "doing"}
-                    class:cancelled={item.status === "cancelled"}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void todoStore.toggleDone(item);
-                    }}
-                    aria-label={item.status === "done"
-                      ? t().todo.actions.unmarkDone(item.content)
-                      : t().todo.actions.markDone(item.content)}
-                  >
-                    {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
-                  </button>
-                  <div class="rx">
-                    <div
-                      class="rt"
-                      class:done={item.status === "done"}
-                      class:cancelled={item.status === "cancelled"}
-                    >
-                      {item.content}
-                    </div>
-                    <!--
-                      ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
-                      ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
-                    -->
-                    {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due)}
-                      <div class="rm">
-                        <div class="meta-lead">
-                          {#if marks(item).author !== null}
-                            <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
-                          {/if}
-                          {#if marks(item).assignee !== null}
-                            <span class="mk assignee" class:me={marks(item).assigneeIsMe}
-                              ><span class="sig">@</span>{marks(item).assignee}</span
-                            >
-                          {/if}
-                          {#each item.tags as tag (tag)}
-                            <span class="tag">{tag}</span>
-                          {/each}
-                        </div>
-                        <div class="meta-tail">
-                          {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                            <span class:overdue={isOverdue(item, nowMs)}
-                              >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
-                            >
-                          {/if}
-                        </div>
-                      </div>
-                    {/if}
-                  </div>
-                  <!--
-                    ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
-                    默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
-                    ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
-                  -->
-                  <button
-                    class="row-star"
-                    class:on={item.starred}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void todoStore.toggleStar(item);
-                    }}
-                    title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                    aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                    aria-pressed={item.starred}
-                  >
-                    ★
-                  </button>
+                {@render todoRowBody(item)}
                 </div>
               {/each}
             </div>
@@ -1487,38 +1872,6 @@
       <TodoDrawer {nowMs} />
     </div>
   </div>
-
-<!--
-  ⭐ 右键菜单（危险动作藏在这儿）。
-  ⚠️ 用 `position:fixed` 而不是 absolute —— absolute 会被左树的 `overflow:auto` 裁掉，
-     菜单会在边缘被切一半（浮层定位的老坑）。
--->
-{#if ctxMenu}
-  <!-- 透明遮罩：点外面任意处关闭（比 document 级监听好收拾，不留全局副作用） -->
-  <div
-    class="ctx-backdrop"
-    role="presentation"
-    onclick={closeCtxMenu}
-    oncontextmenu={(e) => {
-      e.preventDefault();
-      closeCtxMenu();
-    }}
-  ></div>
-  <div class="ctx-menu" style="left:{ctxMenu.x}px; top:{ctxMenu.y}px" role="menu">
-    <button class="ctx-item" role="menuitem" onclick={() => void ctxRename()}>
-      {ctxMenu.kind === "list" ? t().todo.actions.renameList : t().todo.actions.renameGroup}
-    </button>
-    {#if ctxMenu.kind === "list"}
-      <button class="ctx-item" role="menuitem" onclick={() => void ctxMoveOut()}>
-        {t().todo.actions.moveOut}
-      </button>
-    {/if}
-    <div class="ctx-sep"></div>
-    <button class="ctx-item danger" role="menuitem" onclick={() => void ctxDelete()}>
-      {ctxMenu.kind === "list" ? t().todo.actions.deleteList : t().todo.actions.deleteGroup}
-    </button>
-  </div>
-{/if}
 
 </PlatformPanel>
 
@@ -1628,42 +1981,8 @@
     align-items: center;
   }
 
-  /** 功能栏按钮：图标 + 文字，整行可点 */
-  .tfoot-btn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-meta);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .tfoot-btn:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-
-  .tfoot-btn.on {
-    background: var(--brand-soft);
-    color: var(--text-1);
-  }
-
-  .tfoot-btn .ic {
-    display: grid;
-    place-items: center;
-  }
-
-  .tfoot-btn :global(svg) {
-    width: 15px;
-    height: 15px;
-  }
+  /* ⚠️ 底栏按钮的样式已迁到模板里的 shadcn `Button` + `navItem` 类（2026-12-06，#1382）
+     —— 原来这里是一段 `.tfoot-btn` 手搓样式，已删。 */
 
   /** 写库失败：占满整行，红字。**不许静默** —— 只在真出错时出现 */
   .tnew-err {
@@ -1683,53 +2002,8 @@
     width: 100%;
   }
 
-  .tnew-input {
-    flex: 1;
-    min-width: 0;
-    height: 30px;
-    padding: 0 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    /* ⚠️ 跟聊天输入框/底部新建一致：不造"框里的输入框"那套重样式 */
-    background: var(--sunken);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-meta);
-    outline: none;
-  }
-
-  .tnew-input:focus {
-    border-color: var(--brand-line);
-  }
-
-  .tnew-input::placeholder {
-    color: var(--text-5);
-  }
-
-  .tnew-ok {
-    flex: 0 0 auto;
-    height: 30px;
-    padding: 0 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--sunken);
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
-
-  .tnew-ok {
-    background: var(--brand-soft);
-    border-color: var(--brand-line);
-    color: var(--primary);
-  }
-
-  /* ⚠️ 禁用的按钮不能太淡 —— 它主要作用是被看见（skill 里记过 opacity .4 的问题） */
-  .tnew-ok:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
+  /* ⚠️ 就地新建的输入框 / 确认按钮已换成 shadcn `Input` + `Button`
+     （2026-12-06，#1382）—— 原来的 `.tnew-input` / `.tnew-ok` 已删。 */
 
   /**
    * 区块标题 —— ⭐ 现在它是**这一区的管理行**（煊 2026-10-19）：
@@ -1749,94 +2023,26 @@
     padding: 10px 8px 5px;
   }
 
-  /**
-   * 标题旁的「+」—— flat、平时很淡、hover 才明显。
-   * ⚠️ 它常驻在标题行上，做得太重会抢标题的视觉重量；
-   *    但也不能太淡（`.45` 是下限，再淡就等于没这个功能）。
-   */
-  .tsec-add {
-    flex: 0 0 auto;
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    /**
-     * ⚠️ 这是**用户要用的功能入口**，不是装饰（2026-10-19 截图复核后调深）。
-     *
-     * 一开始写 `color: --text-5` + `opacity: .45` ——
-     * 小区标题本身就是淡灰，再加一层透明度叠加，实测截图里**几乎看不见**。
-     *
-     * 现在的做法：颜色用 `--text-3`（比标题深一档），不额外降透明度。
-     * 这样"平时看得见、不抢标题"，hover 时才变深 + 出背景。
-     */
-    color: var(--text-3);
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-  }
-
-  .tsec-add:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-
-  .tsec-add :global(svg) {
-    width: 14px;
-    height: 14px;
-  }
+  /* ⚠️ 区块标题旁的「+」已换成 shadcn `Button size="icon-sm"`（2026-12-06，#1382）。
+     保留一条判据：它**是功能入口不是装饰** —— 颜色不能跟标题一样淡，
+     否则截图上几乎看不见（2026-10-19 实测）。现在走 `text-muted-foreground`
+     + hover 变 `text-foreground`。 */
 
   /** 就地创建输入框（在区块里，左右跟列表行对齐） */
   .tnew-in.inset {
     padding: 2px 8px 6px;
   }
 
-  /**
-   * 分组行的展开箭头 —— 用 `::after` 画在**最右端**（2026-10-18 煊定）。
-   *
-   * ⚠️ 为什么不用一个小 `<button>`：
-   * 之前它在最左边、只有 17px 宽，**点不到**。箭头挪到最右、且整行可点，
-   * 点击区域从 17px 变成整行 227px。
-   *
-   * 形状：`border-right + border-bottom` 组成 ┘，`rotate(45deg)` ⇒ ⌄（展开）
-   *       收起时 `rotate(-45deg)` ⇒ ›（朝右）
-   */
-  .tgrp::after {
-    content: "";
-    width: 5px;
-    height: 5px;
-    flex: 0 0 5px;
-    margin-left: 2px;
-    border-right: 1.5px solid currentColor;
-    border-bottom: 1.5px solid currentColor;
-    transform: rotate(45deg) translate(-1px, -1px);
-    opacity: 0.6;
-    transition: transform 140ms ease;
-  }
+  /* ⚠️ 组行的展开箭头 / 条目行的盒模型都已换成 shadcn `Button` + `navItem`
+     （2026-12-06，#1382）。原来的 `::after` 手画箭头已改成 lucide `ChevronRight`，
+     原来 `.titem, .tgrp` 那段共享盒模型已删。
 
-  .tgrp.closed::after {
-    transform: rotate(-45deg) translate(-1px, 1px);
-  }
+     ⭐ 保留一条判据：**整行可点**（2026-10-18 煊定）—— 箭头只是指示器，
+     不是 17px 的小按钮（那种"点不到"的体验很差）。
 
-  .titem,
-  .tgrp {
-    width: 100%;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border-radius: var(--r-sm);
-    border: 1px solid transparent;
-    background: transparent;
-    cursor: pointer;
-    text-align: left;
-    font: inherit;
-    font-size: var(--fs-name);
-    color: var(--text-2);
-  }
+     ⚠️ 编辑态的 `.titem.editing` / `.tgrp.editing` 仍留着 scoped —— 它是
+     一次性尺寸，必须跟正常行**同高同对齐**（改名时整棵树不抖），
+     这种 "切换态不能变尺寸" 的约束用 utility 反而更容易漏。 */
 
   /* ── 图标位（16px，跟设计稿一致）── */
   .ic {
@@ -1855,22 +2061,7 @@
 
   /* ⚠️ **不要**在选中时把图标改成 accent 色 —— 那样分组色就丢了，
      而分组色的全部意义是"树上和头上是同一个颜色"。
-     选中靠背景 + 文字色表达就够了。 */
-  .titem.on .nm {
-    font-weight: var(--fw-strong);
-  }
-
-  .titem:hover,
-  .tgrp:hover {
-    background: var(--accent);
-  }
-
-  .titem.on {
-    background: var(--brand-soft);
-    border-color: var(--brand-line);
-    color: var(--primary);
-    font-weight: var(--fw-medium);
-  }
+     选中靠背景 + 文字色表达就够了（现在由模板里的 `navOn` 那串 utility 负责）。 */
 
   /*
      ⚠️ 没有 `.tgrp.on` —— 点分组是**展开/收起**，不是「选中」（2026-10-18 煊定）。
@@ -1965,10 +2156,8 @@
     outline-offset: -1px;
   }
 
-  /** 正在被拖的那一行：变淡（告诉用户"它正在移动") */
-  .titem.dragging {
-    opacity: 0.45;
-  }
+  /* ⚠️ 拖拽中变淡（opacity-45）已改成模板里的 utility —— 见 `draggingListId === l.id && "opacity-45"`。
+     原来 `.titem.dragging` 已删。 */
 
   /* ═══════ 改名（双击 / 点 ✎）═══════ */
 
@@ -1999,68 +2188,19 @@
     background: var(--sunken);
   }
 
-  /**
-   * 左树里的改名输入框：无边框、无背景（外面那层已经画了框）。
-   *
-   * ⚠️ **`height` 必须钉死 18px** —— 这是正常行内容区的高度：
-   *    `32(行高) - 6×2(padding) - 1×2(border) = 18px`
-   * 不钉的话 input 会用自己的行高（实测 14.5px），整行就矮一截。
-   *
-   * ⚠️ `padding: 0 2px` 是给文字留的呼吸 —— 不加的话字紧贴边框。
-   */
-  .rename-input {
-    flex: 1;
-    min-width: 0;
-    height: 18px;
-    border: 0;
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-name);
-    line-height: 18px;
-    /* 环在父级 `.titem.editing` / `.tgrp.editing` 的 `--brand-line` 边框（`:1991-2002`）—— #1160 B2 */
-    outline: none;
-    padding: 0 2px;
-  }
+  /* ⚠️ 改名输入框 / 标题编辑输入框已换成 shadcn `Input` + `renameInput` / `titleInput`
+     （2026-12-06，#1382）—— 原来的 `.rename-input`（20 行）和 `.title-input`（26 行）已删。
+     理由与逐条坑写在上面那两个常量里。
 
-  /**
-   * 标题编辑态。
-   *
-   * ⚠️ **跟详情抽屉的 `.d-title-input` 用同一套样式规则**（TodoDrawer.svelte）：
-   * 边框 `--accent` 实色 / 圆角 5px / `padding: 2px 6px` + `margin: -2px -6px`。
-   * 同一个动作（编辑标题）在两个地方两副长相，用户会觉得是两套东西。
-   * 那边改了这边也要改。
-   *
-   * ⚠️ **但字号必须跟随各自的标题**，不能硬抄对方的数值：
-   * 面板标题 15px / 抽屉标题 14px。硬抄会导致切换时字号跳。
-   * （实测踩到：这里原来用 `--fs-title` = 12.5px，而 `.ct` 是 15px ⇒ 一跳就跳 2.5px）
-   *
-   * ⚠️ `padding` + **负 margin** 是配套的：让输入框的**文字位置**跟静态标题
-   * 完全重合，切换时不跳（只多出一圈边框）。少了负 margin，标题会往右挪。
-   * ⚠️ 边框用 `--primary` 实色，不是 `--brand-line`（淡的）——
-   * 编辑态要明确"现在在改"，淡了就看不出。
-   */
-  .title-input {
-    flex: 0 1 auto;
-    min-width: 80px;
-    max-width: 320px;
-    padding: 2px 6px;
-    margin: -2px -6px;
-    border: 1px solid var(--primary);
-    border-radius: 5px;
-    background: var(--sunken);
-    color: var(--text-1);
-    font: inherit;
-    /* ⚠️ 15px 必须跟 `.ct` 一致 —— 用 --fs-title(12.5) 会比静态小 2.5px */
-    font-size: 15px;
-    font-weight: var(--fw-strong);
-    /*
-     * ⭐ `outline: none` 故意的（#1160 B2 逐条判定）：跟 `TodoDrawer.svelte` 的
-     *   `.d-title-input` 同一个行为 —— 失焦即卸载（那里写了 2026-11-28 的实测），
-     *   所以可见期内它一直是焦点元素，`--primary` 边框就是焦点指示，不叠环。
-     */
-    outline: none;
-  }
+     ⭐ 三条判据保留（原来靠 CSS，现在靠 utility + 测试）：
+     ① 改名框 **18px 高**，跟正常行内容区同高（改名时整棵树不抖）；
+     ② 标题框 **文字位置跟静态标题完全重合**（`padding` + 负 `margin` 配套）；
+     ③ 两者 **不叠 focus ring** —— 环由父级 `--brand-line` / `--primary` 边框表达。
+
+     ⚠️ 上面 `renaming.focus` 那段注释里还用 `.rename-input` / `.title-input` 当**选择器名字**
+        描述实测时序（`.focusin .rename-input` 等）。那只是**历史记录的写法**，
+        代码里没有任何 `querySelector(".rename-input")` —— 全仓只有一处
+        `document.querySelectorAll("[data-group-id]")`。选择器名字变了，机制没变。 */
 
   /**
    * 列表比分组缩进一级 —— 层级一眼看得出。
@@ -2086,9 +2226,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .titem.on .n {
-    color: var(--primary);
-  }
+  /* ⚠️ 选中时数字变主色 —— 已改成 `navOn` 里的 `text-primary`（整行文字变色）。 */
 
   /* ═══════ 内容区 ═══════ */
   /* ⚠️ 自己**不滚** —— 滚动下沉到 .cbody。
@@ -2161,63 +2299,17 @@
     border-radius: 4px;
   }
 
-  button.ct {
-    cursor: text;
-  }
-
-  /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
-  button.ct:hover {
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent);
-  }
-
-  button.ct:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: 1px;
-  }
+  /* ⚠️ 标题的「可点改名」入口已换成 shadcn `Button`（2026-12-06，#1382），
+     原来 `button.ct` 那三条已删。`span.ct`（智能视图等不能改名的标题）仍在用上面那条。 */
 
   .cc {
     font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
-  /* ═══════ 工具条 ═══════ */
-  .seg {
-    display: flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    border: 1px solid var(--border);
-  }
-
-  .seg button {
-    padding: 3px 10px;
-    border: 0;
-    border-radius: calc(var(--r-sm) - 2px);
-    background: transparent;
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
-
-  .seg button.on {
-    background: var(--pane-2);
-    color: var(--text-1);
-    font-weight: var(--fw-medium);
-  }
-
-  .btn {
-    padding: 5px 12px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
+  /* ⚠️ 视图切换已换成 shadcn `ToggleGroup`（2026-12-06，#1382），
+     原来 `.seg` / `.seg button` / `.btn` 已删。
+     ⚠️ `.btn` 的两个使用者（重试 / 清空废纸篓）也一起换成了 `Button`。 */
 
   /* ═══════ 底部常驻输入框 ═══════
      ⚠️ 它**不在** .cbody 里（那个会滚）—— 固定在内容区底部，
@@ -2445,13 +2537,37 @@
     color: var(--text-1);
     line-height: 1.5;
     /* ⚠️ 右边留出星标的位置 —— 否则长标题会跑到星星底下（星标是绝对定位的）。
-       12px = 让「文字右边缘」和「日期右边缘」「★ 墨迹右边缘」落在同一条竖线上：
-       row 自身 padding 12 + 这里 12 = 距行右 24，正好是 ★ 的墨迹线。 */
-    padding-right: 12px;
+       30px = row 自身 padding 12 + 这里 30 = 文字收在距行右 42；
+       ★ 按钮盒左边缘也在 42（border 1 + right 19 + size 22），
+       ★ **墨迹**左边界实测在距行右 37 → **净空 5px**（191px 窄列实测 4.7~5.2）。
+
+       ⚠️ 这里原先是 12px（距行右 24），当时换的是另一个对齐：
+          「文字右边缘 = 日期右边缘 = ★ 墨迹右边缘」三者一条竖线。
+          那个对齐只在宽窗口成立 —— 看板卡片进窄列只有 ~191px 宽，
+          长标题直接压到星星下面（同会话 A/B：12px 时 9 张卡 **4 张压字**，
+          最坏重叠 9.4px；30px 时 0 张）。2026-12-06 煊拍板：**让位，不对齐**。
+       现在的契约是「文字右边缘 = 日期右边缘」（两者同值同改，仍然齐）；
+       代价是它们不再跟 ★ 墨迹共线 —— 星标是绝对定位的浮层，本来就不该参与正文对齐。
+       ⚠️ .rm 必须跟这里同值，否则日期和标题又差一截（历史上差过 24px）。 */
+    padding-right: 30px;
   }
 
+  /*
+   * ⭐ done 的**淡**和**划线**是两件事（煊 2026-12-06 拍板）：
+   *
+   * | 状态 | 淡（--text-4） | 划线 |
+   * |---|---|---|
+   * | done + approvedAt | ✅ | ✅ 审批通过才划 |
+   * | done 无 approvedAt | ✅ | ❌ 待验收，不划 |
+   *
+   * ⚠️ 而一条划线曾经挂在 `.rt.done` 上，等于“做完了”和“做完了且验收”
+   *    长得一模一样 —— 那正是这条规则要修的东西。
+   */
   .rt.done {
     color: var(--text-4);
+  }
+
+  .rt.done.approved {
     text-decoration: line-through;
   }
 
@@ -2476,9 +2592,9 @@
     align-items: flex-start;
     gap: 10px;
     margin-top: 5px;
-    /* ⚠️ 跟 .rt 保持一致（12px）—— 否则日期和标题文字不在同一条竖线上，
+    /* ⚠️ 跟 .rt 保持一致（30px，理由见 .rt 那段）—— 否则日期和标题文字不在同一条竖线上，
        「日期右对齐」实际上没和任何东西对齐，看着像浮在外面（实测差过 24px） */
-    padding-right: 12px;
+    padding-right: 30px;
     font-size: var(--fs-meta);
     color: var(--text-4);
   }
@@ -2571,118 +2687,32 @@
    * ⚠️ **永不加 `#` 前缀** —— `#` 被作者占了（`#煊`），加了就分不清
    *    哪个是作者、哪个是标签。两者靠**形状**区分：标记是纯文字，标签有底色块。
    */
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    /* ⚠️ 不许被压缩 —— 否则 flex 会把每个 tag 一起压窄，
-       变成"每个 tag 各自显示省略号"，那是十个小残缺，不是"末尾渐隐"。
-       要的是：前面几个**完整**，整体溢出交给 .meta-lead 的 mask。 */
-    flex: 0 0 auto;
-    padding: 1px 7px;
-    border-radius: 5px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    font-size: var(--fs-label);
-    color: var(--text-3);
-    white-space: nowrap;
-    max-width: 190px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  /* ⚠️ 标签徽标已换成 shadcn `Badge variant="secondary"` + `tagChip`（2026-12-06，#1382）。
+     原来的 scoped `.tag`（19 行）已删。
 
-  /* 看板卡片上的元信息：**不换行**，超出省略（卡片比行窄得多） */
-  .cm-lead {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    overflow: hidden;
-  }
+     ⭐ 三条判据保留（原来靠 CSS，现在改写在上面的 `tagChip` 注释和测试里）：
+     ① **不许被压缩** —— 否则 flex 会把每个 tag 一起压窄，变成"每个 tag 各自省略号"，
+        那是十个小残缺，不是"末尾渐隐"。整体溢出交给 `.meta-lead` 的 mask。
+     ② `max-width: 190px` —— 单个超长标签不许吃掉整行元信息。
+     ③ **标签有底色块、标记（`#` / `@`）是纯文字** —— 两者靠形状区分，不靠前缀。
+        所以这个 badge **必须带底色**，不能退化成纯文字。 */
+
 
   /**
-   * ⭐ 行尾的打星按钮（2026-10-21 补的**写入口**）。
+   * ⭐ 行尾的打星按钮（2026-10-21 补的**写入口**）。   *
+   * ⚠️ 2026-12-06（#1382）：已换成 shadcn `Button variant="ghost" size="icon-xs"` + lucide `Star`。
+   * 下面两条几何约束**都是真坑，已搬进模板的 utility，不许丢**：
    *
-   * ⚠️ 默认 `opacity: 0` 不是"藏起来" —— 是**不占视觉噪音**：
-   * 一屏十几行，每个都挂一颗灰色星星会让列表变脏。
-   * hover / 已打星 / 键盘聚焦 三种情况都要亮，否则等于没这个入口。
-   */
-  .row-star {
-    /* ⚠️ 绝对定位，**不占 .rx 的宽度** —— 它是 flex 兄弟的话 .rx 会永远短 33px，
-       右对齐的日期就贴不到内容右边缘，看着像"浮着没对齐"（实测差 44px）。 */
-    position: absolute;
-    /* ⚠️ 19px 不是随手写的：★ 是 13px 字形居中在 22px 按钮里（左右各 4.5px），
-       要让**字形右边缘**落在距容器右 24px 那条线上（= 日期的右边缘），
-       按钮右边缘就得是 24 - 4.5 ≈ 19px。差一个像素都会看出来"没对齐"。 */
-    right: 19px;
-    top: 10px;
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-5);
-    font-size: 13px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0;
-    transition:
-      opacity 120ms ease,
-      color 120ms ease;
-  }
-
-  .row:hover .row-star,
-  .row-star:focus-visible {
-    opacity: 1;
-  }
-
-  .row-star.on {
-    opacity: 1;
-    color: var(--primary);
-  }
-
-  .row-star:hover {
-    background: var(--accent);
-    color: var(--primary);
-  }
-
-  /**
-   * 看板卡片上的同一个入口。
+   * ① **绝对定位**（`absolute right-[19px] top-[10px] size-[22px]`）——
+   *    它是 flex 兄弟的话 `.rx` 会永远短 33px，右对齐的日期就贴不到内容右边缘，
+   *    看着像“浮着没对齐”（实测差 44px）。
+   * ② **19px 不是随手写的**：★ 是 13px 字形居中在 22px 按钮里（左右各 4.5px），
+   *    要让**字形右边缘**落在距容器右 24px 那条线上（= 日期的右边缘），
+   *    按钮右边缘就得是 24 - 4.5 ≈ 19px。差一个像素都会看出来“没对齐”。
    *
-   * ⚠️ 卡片比行窄（三列并排），所以**不给它 hover 才显** ——
-   * 卡片本来就小，少一个入口就少一个可点的地方。常驻，未打星时低对比。
+   * ⚠️ 卡片的那个（`.card-star`）一起换了。它的判据不同：**不 hover 才显** ——
+   *    卡片本来就小，少一个入口就少一个可点的地方，所以常驻（`opacity-50`）。
    */
-  .card-star {
-    width: 18px;
-    height: 18px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-5);
-    font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0.5;
-    transition:
-      opacity 120ms ease,
-      color 120ms ease;
-  }
-
-  .card-star.on {
-    opacity: 1;
-    color: var(--primary);
-  }
-
-  .card-star:hover {
-    opacity: 1;
-    background: var(--accent);
-    color: var(--primary);
-  }
 
   /* ⚠️ .asg / .by / .doing-tag 已在 v12 删掉（被 #/@ 标记取代）。
      留着就是死 CSS —— 下一个人会以为还有人在用。 */
@@ -2756,186 +2786,23 @@
     flex: 1;
   }
 
-  .card {
-    cursor: pointer; /* 点卡片 = 打开详情（v13） */
-    background: var(--pane-2);
-    border: 1px solid var(--border);
-    border-radius: var(--r-item);
-    padding: 10px 11px;
-  }
-
-  .card .ct2 {
-    font-size: var(--fs-body);
-    color: var(--text-1);
-    line-height: 1.45;
-  }
-
-  .card.done .ct2 {
-    color: var(--text-4);
-    text-decoration: line-through;
-  }
-
-  .card .cm {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 8px;
-    font-size: var(--fs-label);
-    color: var(--text-4);
-  }
-
-  .card .cm .sp {
-    flex: 1;
-  }
-
-  .col-empty {
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-    text-align: center;
-    padding: 18px 0;
-    border: 1px dashed var(--border);
-    border-radius: var(--r-sm);
-  }
-
-  /* ═══════ 空态 / 错误态 / 加载 ═══════ */
-  .empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    padding: 44px 20px;
-  }
-
-  .empty h3 {
-    font-size: 14.5px;
-    font-weight: var(--fw-strong);
-    margin-bottom: 7px;
-  }
-
-  .empty p {
-    font-size: var(--fs-body);
-    color: var(--text-3);
-    line-height: 1.7;
-    max-width: 380px;
-    margin-bottom: 18px;
-  }
-
-  .empty .hint {
-    margin-top: 18px;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-    line-height: 1.8;
-  }
-
-  .empty .hint code {
-    font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-    color: var(--primary);
-    background: var(--brand-soft);
-    border: 1px solid var(--brand-line);
-    border-radius: 4px;
-    padding: 1px 5px;
-  }
-
-  .err {
-    margin: 24px 18px 0;
-    padding: 16px 18px;
-    border-radius: var(--r-pane);
-    border: 1px solid var(--danger-line);
-    background: var(--danger-bg);
-  }
-
-  .err .eh {
-    font-size: var(--fs-body);
-    font-weight: var(--fw-strong);
-    color: var(--danger);
-  }
-
-  .err .ed {
-    font-size: var(--fs-meta);
-    color: var(--text-2);
-    line-height: 1.7;
-    margin-top: 8px;
-    font-family: var(--font-mono);
-  }
-
-  .err .ehint {
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-    margin-top: 6px;
-  }
-
-  .err .ea {
-    margin-top: 13px;
-  }
-
-  .loading {
-    padding: 40px;
-    text-align: center;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  /* ═══════ 右键菜单（危险动作藏在这儿）═══════ */
-
-  /**
-   * ⚠️ `position: fixed` —— 因为左树有 `overflow-y: auto`，
-   * absolute 定位会被裁掉（菜单在边缘只剩一半）。
+  /*
+   * ⚠️ 2026-12-06（#1382）：这一段（`.card` / `.col-empty` / `.empty*` / `.err*` /
+   * `.loading` / `.ctx-*`）全部搬进模板的 shadcn 组件 + utility 了，**一条 scoped
+   * CSS 都没留**。
+   *
+   * 去哪了：
+   * - `.card` → shadcn `Card`（`size="sm"`）；`ct2` / `cm` / `sp` → 卡片里的 utility
+   * - `.col-empty` → 空列那条 `border-dashed` utility
+   * - `.empty*` → `emptyBox` / `emptyTitle` / `emptyBody`（script 里，三处空态共用一份）
+   * - `.err*` → 按仓里既有的 `border-destructive/40 bg-destructive/5` 那套
+   * - `.loading` → 一行 `py-10 text-center text-xs`
+   * - `.ctx-*` → shadcn `ContextMenu`（bits-ui 自己管定位 / 遮罩 / Esc / 键盘），
+   *   不再手搓 `position:fixed` + backdrop
+   *
+   * 删的理由不只是「搬走了」：**无层 CSS 永远赢 `@layer utilities`**，留着它们
+   * 等于让新写的 utility 静默失效（不报错、不警告、看着像没生效）。
    */
-  .ctx-menu {
-    position: fixed;
-    z-index: 1000;
-    min-width: 184px;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    box-shadow: var(--shadow-card);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .ctx-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 999;
-    /* 透明但能接点击 —— 点外面就关 */
-    background: transparent;
-  }
-
-  .ctx-item {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-meta);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .ctx-item:hover {
-    background: var(--accent);
-  }
-
-  /** 危险项：文字用警示色，但**不加红底** —— 它还没有不可逆（删列表 = 进废纸篓） */
-  .ctx-item.danger {
-    color: var(--danger);
-  }
-
-  .ctx-item.danger:hover {
-    background: var(--danger-bg);
-  }
-
-  .ctx-sep {
-    height: 1px;
-    margin: 4px 6px;
-    background: var(--border-soft);
-  }
 
   /* ═══════ 废纸篓视图 ═══════ */
 
@@ -2980,44 +2847,9 @@
     color: var(--text-5);
   }
 
-  .trash-restore {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-
-  .trash-restore:hover {
-    color: var(--text-1);
-    border-color: var(--brand-line);
-  }
-
-  .trash-restore .ic {
-    display: grid;
-    place-items: center;
-  }
-
-  .trash-restore :global(svg) {
-    width: 13px;
-    height: 13px;
-  }
-
-  /** 清空废纸篓 —— 唯一不可逆的一步，用警示色 */
-  .btn.danger {
-    color: var(--danger);
-    border-color: var(--danger-line);
-  }
-
-  .btn.danger:hover {
-    background: var(--danger-bg);
-  }
+  /* ⚠️ 恢复按钮已换成 shadcn `Button variant="outline" size="sm"`；
+     清空废纸篓已换成 `Button variant="destructive"`（2026-12-06，#1382）。
+     原来 `.trash-restore` / `.btn.danger` 已删。 */
 
   /* ═══════ 拖拽 ghost（跟随鼠标）═══════ */
 
@@ -3067,11 +2899,10 @@
    * ⚠️ 列表行常驻 `user-select: none`（不是拖着的时候才加）。
    * 拖动时浏览器会启动"选择文字"，那会打断 pointer 事件流 ——
    * 事后补 `userSelect` 已经晚了（事件已经断过）。
+   *
+   * ⭐ 2026-12-06（#1382）：左树条目已换成 shadcn `Button`，它 base 里自带
+   * `select-none` ⇒ 这条手写规则可以删了。**判据不变**：这个属性必须常驻。
    */
-  .titem {
-    user-select: none;
-    -webkit-user-select: none;
-  }
 
   /* ═══════ 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成）═══════ */
 

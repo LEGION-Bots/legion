@@ -17,5 +17,5 @@
   "src/lib/records/ToolCallDrawer.svelte": 2,
   "src/lib/records/TurnDrawer.svelte": 2,
   "src/lib/todo/TodoDrawer.svelte": 8,
-  "src/lib/todo/TodoPanel.svelte": 9
+  "src/lib/todo/TodoPanel.svelte": 1
 }

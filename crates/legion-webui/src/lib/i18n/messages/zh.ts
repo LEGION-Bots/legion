@@ -1845,6 +1845,23 @@ export const zh = {
       me: "我",
       doing: "进行中",
       starred: "重要",
+      /**
+       * 「待审批」—— 跟 `drawer.pendingReview` 是**同一个概念、同一个词**。
+       *
+       * ⚠️ 为什么两处各存一份而不是复用 `drawer.pendingReview`：
+       *    那个 key 挂在 `drawer` 下，它是**抽屉那一层**的文案；行/卡片要用的是
+       *    「条目徽标」这一层的词——同一个句子在两个位置，将来改标点就得改两处。
+       *    现状是两份，**第三阶段整理抽屉时合并成一个 key**（别在这里直接引用 drawer 的，
+       *    否则第三阶段动抽屉会连带炸面板）。
+       */
+      pendingReview: "待审批",
+      /**
+       * 「N 条笔记」—— 列表行 / 看板卡片的**悬停与读屏**文案（视觉上只有「图标+数字」）。
+       *
+       * ⚠️ 参数收 `string` 而不是 `number`：跟 `createdByAgent` 同一套签名，
+       *    `check:i18n` 对双语的函数签名一致性比较敏感（一边 number 一边 string 会被拦）。
+       */
+      noteCount: (n: string) => `${n} 条笔记`,
       /** "阿呆记的" —— 让人看出这条是谁记的 */
       createdByAgent: (name: string) => `${name}记的`,
     },

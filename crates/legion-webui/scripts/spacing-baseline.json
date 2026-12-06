@@ -9,5 +9,5 @@
   "src/lib/components/PlatformPanel.svelte": 2,
   "src/lib/markdown/bubble.css": 17,
   "src/lib/todo/TodoDrawer.svelte": 32,
-  "src/lib/todo/TodoPanel.svelte": 82
+  "src/lib/todo/TodoPanel.svelte": 46
 }
