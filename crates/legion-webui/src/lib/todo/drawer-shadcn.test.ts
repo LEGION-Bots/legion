@@ -273,6 +273,27 @@ describe("换皮后的形状（这几条都是实测踩出来的）", () => {
 });
 
 describe("抽屉自己的设计语言不许被「统一」掉", () => {
+  it("「待审批」= warning 琥珀、「已通过」= 绿（2026-12-06 煊定的语义）", () => {
+    // 用户原话：「待审批标志统一成 warning chip，绿 badge 让人觉得不用注意。
+    //           审批通过用绿 chip。都用实线。」
+    // ⇒ 两个 chip 的颜色**语义分工**必须反向：待审批不能是绿的。
+    const pending = grab("reviewPendingChip");
+    const approved = grab("reviewApprovedChip");
+    expect(pending, "reviewPendingChip 常量找不到").not.toBe("");
+    expect(approved, "reviewApprovedChip 常量找不到").not.toBe("");
+
+    expect(pending, "待审批要用 warning 那套（--brand-*）").toContain("--brand-line");
+    expect(pending).toContain("--brand-soft");
+    expect(pending, "待审批不许是绿的 —— 绿会让人以为不用处理").not.toContain("--ok");
+
+    expect(approved, "已通过用绿（--ok-*）").toContain("--ok-line");
+    expect(approved).toContain("--ok-bg");
+    expect(approved, "已通过不该再是蓝（--info-*，这是改之前的旧口径）").not.toContain("--info");
+
+    // 实线：两个 chip 都不许有 border-dashed（虚线是更早的旧口径）
+    expect(pending + approved, "两个状态徽标都是实线").not.toContain("dashed");
+  });
+
   it("标签的 max-width 是 160px（抽屉窄，190px 会挤成三行）", () => {
     expect(grab("tagChip"), "抽屉的标签上限是 160px，不是面板的 190px").toContain("max-w-[160px]");
   });

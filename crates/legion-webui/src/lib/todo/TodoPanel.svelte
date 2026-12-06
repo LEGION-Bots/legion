@@ -931,10 +931,16 @@
    * ⚠️ `h-4` / `px-1.5` 把 `Badge` 默认的 `h-5` / `px-2` 压下去 —— 它住在 10px 的元信息行里，
    *    不压就会把行高顶高（一行待办多高就不可控了）。
    * ⚠️ 字号必须写成 `text-[length:...]`（上面那条注释里有原因，我在这里真踩过）。
-   * ⚠️ `border-dashed` 是语义：虚线 = 未定。实线会跟旁边的 tag 标签长得像一类东西。
+   * ⚠️ `border-dashed` 曾是语义（虚线 = 未定），**2026-12-06 煊拍板改成 warning 实线**：
+   *    「绿 badge 让人觉得不用注意」—— 待审批是**要人动手的**，得用琥珀把它拎出来；
+   *    而「跟旁边 tag 长得像」这个问题靠**颜色**区分就够了（tag 是灰底、这个是琥珀底），
+   *    不需要靠线型。线型是个弱信号，10px 的小字里几乎看不出来。
+   * ⇒ 同仓的 `code`（空态提示那行）用的就是 `bg-brand-soft border-brand-line text-primary`
+   *    这一组，复用同一套，不新造 token。
    */
   const pendingChip =
-    "h-4 shrink-0 rounded-sm border-dashed px-1.5 text-[length:var(--fs-label)] text-muted-foreground";
+    "h-4 shrink-0 rounded-sm border-[color:var(--brand-line)] bg-[var(--brand-soft)] " +
+    "px-1.5 text-[length:var(--fs-label)] text-[color:var(--primary)]";
 
   /**
    * 标签徽标（`item.tags` 里的每个 tag）—— **列表行和看板卡片共用**。
@@ -1601,9 +1607,11 @@
                         ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
                         ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
                            **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
-                        ⚠️ 用中性虚线段，不用绿也不用琥珀：面板里强调色已三义
-                           （蓝=分配给我、琥珀=重要、红=逾期），再添一义就没人分得清了；
-                           “待审批”本质是"流程未定"，中性最诚实。
+                        ⚠️ 用 **warning 琥珀**（= 跟抽屉的同一个状态同一套 token），2026-12-06 煊定：
+                           「绿 badge 让人觉得不用注意，而待审批恰恰是要人去点的」。
+                           原来担心「琥珀已经表示重要，再加一义会混」—— 实测不会：
+                           **形状不同**（星标是填充的 ★ 图标、这是带框的 chip）、
+                           **位置不同**（星标绝对定位在右上、chip 在元信息行）。
                         ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
                       -->
                       <Badge

@@ -236,15 +236,20 @@
   /**
    * 「待审批」/「已通过」两个状态徽标。
    *
-   * ⚠️ 配色**保持原样**（待审批=绿 `--ok-*`、已通过=蓝 `--info-*`），因为面板那边是另一种
-   *    长相（虚线灰）。两者是否该统一是**产品取舍**，已挂起等煊定，这里不擅自改色。
+   * ⚠️ 配色 **2026-12-06 煊拍板统一**（之前是本单自己定的，两处不一致）：
+   *    待审批 = **warning 琥珀**（要人动手的东西不能是“不用注意”的绿）、
+   *    已通过 = **绿**（这一条才代表“处理完了”）。两者都是**实线**。
+   * ⇒ 跟面板 `pendingChip` 同一套 token（`--brand-*` / `--ok-*`），两处飘不了。
+   *
+   * ⚠️ 尺寸跟面板不一样（`h-auto px-[7px] py-px` vs 面板 `h-4 px-1.5`）是**故意的**：
+   *    面板住在 10px 元信息行里（行高敏感），抽屉这一行宽松 —— 量过：抽屉 18px、面板 16px。
    */
   const reviewPendingChip =
+    "ml-[7px] h-auto shrink-0 rounded-sm border-[color:var(--brand-line)] bg-[var(--brand-soft)] " +
+    "px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--primary)]";
+  const reviewApprovedChip =
     "ml-[7px] h-auto shrink-0 rounded-sm border-[color:var(--ok-line)] bg-[var(--ok-bg)] " +
     "px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--ok)]";
-  const reviewApprovedChip =
-    "ml-[7px] h-auto shrink-0 rounded-sm border-[color:var(--info-line)] bg-[var(--info-bg)] " +
-    "px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--info)]";
 
   /**
    * 元信息行里那个「点一下开始编辑」的按钮（截止 / 归属）。

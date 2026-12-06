@@ -317,6 +317,34 @@ describe("done 的审批语义：通过才划线，未通过挂「待审批」",
     expect(src).toMatch(/todo\.badge\.pendingReview/);
   });
 
+  it("「待审批」两处（面板 / 抽屉）用同一套颜色 token —— 不许各自漂", () => {
+    // ⚠️ 这条锁的是**产品口径**，2026-12-06 煊拍板：待审批 = warning 琥珀、已通过 = 绿、
+    //    两处都实线。之前面板是灰虚线、抽屉是绿实线 —— 同一个 i18n key 两副长相。
+    //    锁「两边 token 集合相同」而不是锁字面 class：谁改了一边没改另一边就红。
+    const pick = (body: string) => (body.match(/--[\w-]+/g) ?? []).sort().join(",");
+    const panelTokens = pick(grab("pendingChip"));
+    expect(panelTokens, "面板 pendingChip 没引到任何 token（grab 失效？）").not.toBe("");
+
+    const drawerSrc = stripComments(read("TodoDrawer.svelte"));
+    const drawerBody = drawerSrc.match(/const reviewPendingChip =[\s\S]*?;/)?.[0] ?? "";
+    expect(drawerBody, "抽屉那边的 reviewPendingChip 常量找不到").not.toBe("");
+
+    expect(
+      pick(drawerBody),
+      "面板与抽屉的「待审批」必须引用**同一组** token —— 不一致就说明只改了一边" +
+        "（待审批=warning 琥珀，是煊 2026-12-06 定的）",
+    ).toBe(panelTokens);
+
+    // 语义另一半：待审批**必须是 warning 琥珀**，不许回绿——
+    // 「绿 badge 让人觉得不用注意」，而待审批恰恰是要人去点通过/打回的。
+    expect(panelTokens, "待审批应引用 warning 那套（--brand-*）").toContain("--brand-line");
+    expect(panelTokens).toContain("--brand-soft");
+    expect(panelTokens, "待审批不许用绿（--ok-*）—— 绿=已通过").not.toContain("--ok");
+
+    // 且必须是实线：`border-dashed` 是旧口径（虚线 = 未定），煊改成实线 + 颜色区分。
+    expect(grab("pendingChip"), "待审批用实线（虚线口径已推翻）").not.toContain("dashed");
+  });
+
   it("文案在 zh / en 两边都有（i18n 闸门之外的第二道确认）", () => {
     const zh = read("../i18n/messages/zh.ts");
     const en = read("../i18n/messages/en.ts");
