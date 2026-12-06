@@ -56,6 +56,7 @@
     TRASH_ICON,
   } from "./icons";
   import { hitTest, type ZoneRect } from "./geometry";
+  import { LIST_GROUP_ORDER } from "./collapsed";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { cn } from "$lib/utils.js";
@@ -815,6 +816,22 @@
   const navItem = "h-8 w-full shrink-0 justify-start gap-2 rounded-md px-2 text-left text-sm font-normal";
   const navIdle = "text-muted-foreground hover:bg-accent hover:text-foreground";
   const navOn = "bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary";
+
+  /**
+   * 列表视图的**分组头** —— 一整行可点（点它就收起 / 展开这一组）。
+   *
+   * 判据（煊 2026-12-06）：「这玩意儿不能折叠」—— 指着「已完成 1」「已取消 10」。
+   * 收起以后**组名和计数还在**（信息不丢，只是这一段合上了）。
+   *
+   * ⚠️ 视觉值（字号 / 字距 / 下边距 / 灰色）留在 scoped 的 `.grp-h` 里，
+   *    跟换 Button 之前**一模一样** —— 这里只追 Button 自带的那几条：
+   *    `h-8`（太高）、`justify-center`（居中）、`font-medium`（太粗）。
+   *    剩下的交给 scoped 规则（特异性比 utility 高，见 `.grp-h`）。
+   *
+   * ⚠️ `text-left` 在这里不适用（整行是 flex 布局，不是文字对齐），
+   *    但 `justify-start` **必须写** —— 不写就整行居中（跟左树 `navItem` 同一个坑）。
+   */
+  const groupHead = "h-auto w-full shrink-0 justify-start rounded-md font-normal";
 
   /** 左树里的输入框：矮一档（30px），跟行高不要打架 */
   const sideInput = "h-[30px] text-xs";
@@ -1802,14 +1819,42 @@
         {@const g = groupForListView(todoStore.items)}
         <!-- ⚠️ 四组都要列出来。`cancelled` 只有在「看全部」时才查得到，
              但**查到了就必须画**（否则就是查了不显示 = 静默丢弃） -->
-        {#each [{ key: "doing", items: g.doing }, { key: "pending", items: g.pending }, { key: "done", items: g.done }, { key: "cancelled", items: g.cancelled }] as grp (grp.key)}
+        {#each LIST_GROUP_ORDER.map((key) => ({ key, items: g[key] })) as grp (grp.key)}
           {#if grp.items.length > 0}
+            {@const collapsed = todoStore.isGroupCollapsed(grp.key)}
             <div class="grp">
-              <div class="grp-h">
-                {t().todo.groupHeadings[grp.key as "doing" | "pending" | "done" | "cancelled"]}
+              <!--
+                ⭐ 分组头 —— **整行可点，点它收起 / 展开这一组**（2026-12-06）。
+
+                ⚠️ 为什么要 `<Button>` 而不是原来那个 `<div class="grp-h">`：
+                   要可点、要进 Tab 顺序、要能被读屏念出「展开 / 收起」——
+                   这三件 `<div>` + `onclick` 全给不了（键盘用户永远点不到）。
+
+                ⚠️ `aria-expanded` 的**语义是「内容现在开着吗」**，不是「用户点过没」：
+                   收起时是 `false`。箭头方向也跟着它转（收起指右、展开指下）。
+
+                ⚠️ `aria-expanded:bg-transparent` 不能省：`ghost` variant 自带
+                   `aria-expanded:bg-muted`，展开的组会被偷偷涂一层灰底 ——
+                   左树分组行踩过一模一样的坑（2026-12-06 实测）。
+              -->
+              <Button
+                variant="ghost"
+                class="grp-h {cn(groupHead, 'aria-expanded:bg-transparent')}"
+                aria-expanded={!collapsed}
+                onclick={() => todoStore.toggleGroupCollapsed(grp.key)}
+              >
+                <span class="lab">{t().todo.groupHeadings[grp.key]}</span>
+                <!-- ⚠️ 计数在 `{#if !collapsed}` **外面** —— 收起后还得知道里面有多少 -->
                 <span class="n">{grp.items.length}</span>
                 <span class="ln"></span>
-              </div>
+                <ChevronRight
+                  class={cn(
+                    "size-3 shrink-0 opacity-60 transition-transform duration-[140ms]",
+                    !collapsed && "rotate-90",
+                  )}
+                />
+              </Button>
+              {#if !collapsed}
               {#each grp.items as item (item.id)}
                 <!--
                   ⭐ 点整行 = 打开详情抽屉（v13）。
@@ -1842,6 +1887,7 @@
                 {@render todoRowBody(item)}
                 </div>
               {/each}
+              {/if}
             </div>
           {/if}
         {/each}
@@ -2404,7 +2450,26 @@
     margin-top: 12px;
   }
 
-  .grp-h {
+  /*
+    列表视图的**分组头** —— 一整行可点（2026-12-06 起可折叠：已完成 / 已取消）。
+
+    ⚠️⚠️ 这两条 `:global()` **不能省**，而且不是风格问题：
+        `grp-h` 这个 class 是**传给 `Button` 组件**的，Svelte 编译器在模板里
+        看不到它最终落在哪个元素上 ⇒ **不给它挂 scoped hash** ⇒
+        整段 CSS 静默失效，还会报一句 `Unused CSS selector`。
+        实测现象：字号 14px、字距 normal、内边距 0 10px、display inline-flex
+        —— 「编译过、typecheck 绿、折叠也好用」，只有量 computedStyle 才看得出来。
+        仓库里 `HubView.svelte` 的 `.add-btn` 踩过一模一样的坑（#790），
+        它那句注释就是这条的出处。
+
+    ⚠️ 主体视觉（字号 / 字距 / 下边距 / 灰色）**一个字没改** —— 换 Button 之前
+       就是这几行。改的只有三件「变成可点」必需的东西：指针、圆角（hover 底色要它）、
+       过渡（否则鼠标划过去是硬切）。
+
+    ⚠️ `display: flex` 也别删：它同时是 `.ln`（那条延伸线）的容器。
+       Button base 是 `inline-flex`，这里覆盖成 `flex` 让它占满一行。
+  */
+  .grp :global(.grp-h) {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -2412,9 +2477,25 @@
     color: var(--text-4);
     letter-spacing: 0.04em;
     padding: 0 2px 7px;
+    cursor: pointer;
+    border-radius: var(--r-item);
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .grp-h .ln {
+  /*
+    hover 才有底色 —— 平时不要底色（否则「展开的组」会比「收起的组」多一层灰，
+    看上去像两组不同级别）。
+
+    ⚠️ 特异性比 utility 高（.grp + scope 属性 + :global(.grp-h:hover)），
+       所以 `ghost` variant 的 `aria-expanded:bg-muted` 在 hover 时被它盖住；
+       不 hover 时那条由模板里的 `aria-expanded:bg-transparent` 抵消。
+  */
+  .grp :global(.grp-h:hover) {
+    background: var(--sunken);
+    color: var(--text-3);
+  }
+
+  .grp :global(.grp-h .ln) {
     flex: 1;
     height: 1px;
     background: var(--border-soft);
