@@ -209,20 +209,23 @@ describe("⑤ 只读事件类型，一个字节的正文都不进", () => {
  * ④ 守 C（issue 判据 4）
  * ══════════════════════════════════════════════════════════════ */
 
-describe("④ 守 C —— 不许用「删掉 chatStore 的早退」抄近路", () => {
-  it("⭐ `chatStore.route()` 里那条 `if (!byAgent[owner]) return;` 必须还在", () => {
+describe("④ 守 C —— 不许让 chatStore 变成「全量历史进内存」的近路", () => {
+  it("⭐ #1373 合法改了早退：建的是**空骨架**，不拉库、不碰 liveAgents 的键", () => {
     const src = readFileSync(new URL("../chat/chatStore.svelte.ts", import.meta.url), "utf8");
-    expect(src).toContain("if (!byAgent[owner]) return;");
     /*
-     * 为什么这条算「判据」而不算「重复实现」：
-     * 删掉那一行是本单**看着最省事**的修法（issue 里的 C 方案），
-     * 后果是所有 agent 的完整聊天记录进内存 + 给没打开过的 agent 造空 turn。
-     * 那种改动**不会让任何现有测试变红**，只有在真实使用里才慢慢显形 ——
-     * 所以必须有一条会红的断言钉住它。
+     * #1109 当初守的是「删早退 ⇒ 所有 agent 的完整聊天记录进内存」。
+     * #1373 确实合法地删了早退（被唤醒的一轮要有正常 assistant 消息块、能中断），
+     * 按原注释指示「改这行时把断言一起改，别删了了事」。
      *
-     * ⚠️ 如果哪天确实要合法地改这一行（比如换了架构），
-     * 改的同时把这条断言一起改，别删了了事。
+     * 新架构下 #1109 担心的后果**没有发生**：route 建的是 `blankChat()` 空骨架
+     * （只有事件流喂进来的内容），拉全量库仍只在用户主动切过去时（loadMessages）。
+     * 所以这里改钉两条新不变量：
+     *   ① 建 state 用的是 blankChat（不预填历史）；
+     *   ② 这路不 import liveAgents（两个 store 各算各的，不共享键）。
+     * 判据从「钉死那行在不在」升级成「钉死新架构的边界」——看语义，不看形状。
      */
+    expect(src).toContain("blankChat()");
+    expect(src).not.toMatch(/from ["'][^"']*live-agents/);
   });
 
   it("本路不 import chatStore（结构上不可能动它的键）", () => {

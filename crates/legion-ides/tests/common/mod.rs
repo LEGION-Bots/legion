@@ -439,9 +439,6 @@ impl TestAgent {
     }
 
     /// 聊天记录落盘。
-    ///
-    /// ⚠️ **不通知界面**。要验「存下来了 → 叫一声」那条链就用
-    /// [`Self::chat_log_with_notifier`]。
     pub fn chat_log(
         mut self,
         db: Arc<legion_core::db::Db>,
@@ -452,25 +449,6 @@ impl TestAgent {
             db,
             agent_id: agent_id.into(),
             run_id: run_id.into(),
-            // ⚠️ 测试路径不通知界面（生产由 host 的 with_chat_log_notifier 拼进来）
-            notifier: None,
-        });
-        self
-    }
-
-    /// 同上，但**装上「存下来了」通知口**（2026-12-04）—— 验接线用。
-    pub fn chat_log_with_notifier(
-        mut self,
-        db: Arc<legion_core::db::Db>,
-        agent_id: impl Into<String>,
-        run_id: impl Into<String>,
-        notifier: Arc<dyn legion_ides::chat_log_hook::ChatLogNotifier>,
-    ) -> Self {
-        self.chat_log = Some(legion_ides::ChatLogTarget {
-            db,
-            agent_id: agent_id.into(),
-            run_id: run_id.into(),
-            notifier: Some(notifier),
         });
         self
     }

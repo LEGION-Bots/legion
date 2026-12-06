@@ -574,16 +574,6 @@ pub struct IdesAgentHost {
     /// 这样既不动现有构造函数签名，又不让「忘了装」变成静默丢历史：
     /// `tests/chat_log_hook.rs` 有哨兵测试守生产路径。
     chat_log: Option<ChatLogTarget>,
-    /// ⭐ **「这一轮存下来了」告诉谁**（2026-12-04）—— 壳递进来的。
-    ///
-    /// ## 跟 `chat_log` 分开存的原因
-    ///
-    /// 两者**谁先调都行**：`create` 时才把它们拼成 `ChatLogTarget`。
-    /// 合成一个参数的话，`with_chat_notifier` 就得按「先 with_chat_log」
-    /// 的顺序调 —— 那是个不报错的隐式时序（漏了只是通知不生效）。
-    ///
-    /// ⚠️ 没装 `with_chat_log` 时它不起作用（根本没落盘，没什么可报的）。
-    chat_log_notifier: Option<Arc<dyn crate::chat_log_hook::ChatLogNotifier>>,
     /// ⭐ **平台级**的「用户现在在看哪个 agent」（issue #145 §9.2）。
     ///
     /// ## 为什么它住在 host 里，而不是每个 agent 一份
@@ -868,8 +858,6 @@ impl IdesAgentHost {
             agents: Arc::new(Mutex::new(HashMap::new())),
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
             chat_log: None,
-            // 同上：默认不通知；生产路径由壳显式调 `with_chat_log_notifier`
-            chat_log_notifier: None,
             // 默认不装名册；生产路径由壳显式调 `with_agent_roster`
             agent_roster: None,
             // 默认不扫 skills；生产路径由壳显式调 `with_skill_shelf`
@@ -1007,26 +995,6 @@ impl IdesAgentHost {
         self
     }
 
-    /// ⭐ **装上「这一轮存下来了」的通知口**（2026-12-04）。
-    ///
-    /// ## 漏装会怎样
-    ///
-    /// 不报错。聊天记录照旧落库 —— 只是**用户正开着那个会话时看不到**：
-    /// 被传呼唤醒的那一轮在内存里没有骨架，库里又没人提醒重读，
-    /// 于是跑完了界面还是空的（要切走再切回）。
-    ///
-    /// 这就是煊 2026-12-04 报的那个 bug 的前半段（后半段是浮条那颗状态胶囊）。
-    ///
-    /// ⚠️ 必须在 `create` 之前调 —— 同 `with_chat_log`：hook 是建 agent 时装上的。
-    /// ⚠️ 跟 `with_chat_log` **没有先后要求**（两者在 `create` 里才拼）。
-    pub fn with_chat_log_notifier(
-        mut self,
-        notifier: Arc<dyn crate::chat_log_hook::ChatLogNotifier>,
-    ) -> Self {
-        self.chat_log_notifier = Some(notifier);
-        self
-    }
-
     pub fn with_chat_log(mut self, db: Arc<legion_core::db::Db>) -> Self {
         // ⚠️⚠️ **`run_id` 是必须的，不是锦上添花**（2026-10-27 真 bug）。
         //
@@ -1047,8 +1015,6 @@ impl IdesAgentHost {
             db,
             agent_id: String::new(), // 每个 agent 单独填（见 create）
             run_id,
-            // ⚠️ 这里先给 `None`：真正带归属的那个在 `create` 里拼（见下）
-            notifier: None,
         });
         self
     }
@@ -1562,9 +1528,6 @@ impl AgentHost for IdesAgentHost {
                     // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
                     //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
                     run_id: t.run_id.clone(),
-                    // ⭐ 「存下来了告诉谁」在这里拼进来（存 host 上，不存模板里）——
-                    //    理由见 `chat_log_notifier` 字段的注释。
-                    notifier: self.chat_log_notifier.as_ref().map(Arc::clone),
                 }),
                 // ⭐ 感知：「用户是不是在看**这个** agent」（issue #145 §9.2）
                 //

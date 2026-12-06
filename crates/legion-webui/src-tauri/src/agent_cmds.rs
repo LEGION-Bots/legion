@@ -462,11 +462,6 @@ pub struct AgentService {
     /// 住在这里而不是单独 `.manage()`：同 `doc_presenter` 的理由
     /// （`tauri_state_types.rs` 那条防线按类型名校验，`Arc<T>` 在它眼里只剩 `Arc`）。
     todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
-    /// ⭐ **一轮聊天落库后通知界面**（2026-12-04）。
-    ///
-    /// 住在这里而不是单独 `.manage()`：同 `doc_presenter` / `todo_notifier`
-    /// （`tauri_state_types.rs` 那条防线按类型名校验，`Arc<T>` 在它眼里只剩 `Arc`）。
-    chat_notifier: Arc<crate::chat_notifier::TauriChatNotifier>,
     /// 已经 `create` 过的 agent id。
     ///
     /// ⚠️ 用 `Mutex` 而不是 `RwLock`：这里的操作是「查一下、没有就建」，
@@ -571,16 +566,6 @@ impl AgentService {
     /// `legion_mcp` 的 `install` / `remove` 要读写 `~/.legion/mcp/*.toml`。
     /// 传进来的必须是**同一个**目录（`roots.mcp()`）—— 自己 `Roots::detect()`
     /// 再算一次也行，但那样「路径只有一个来源」就破了。
-    ///
-    /// ## 为什么加 `#[allow(clippy::too_many_arguments)]`（2026-12-04，8 个参数）
-    ///
-    /// 这条组合函数唯一的调用点是 `main.rs`（壳启动那儿），而那边每个参数**逐个带注释**
-    /// 说明它是什么。收成一个 `AgentServiceConfig` 只是把同样多的字段换个地方写一遍，
-    /// 还会把「哪个能力没接」藏到一个结构体字面量的后面 —— 而那个字段的名恰好是
-    /// 排查时第一个要看的东西（`todo_notifier` / `chat_notifier` 漏传都不报错）。
-    ///
-    /// ⇒ lint 的初衷是「内聚性差」，这里是「一堆积木按固定顺序接起来」，不适用。
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         chat_log_db: Option<Arc<legion_core::db::Db>>,
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
@@ -597,10 +582,6 @@ impl AgentService {
         //    这里只是转手给 host。漏传的症状是「agent 说它加了一条，
         //    用户开着待办面板就是看不见」——而工具不报错、库也真写进去了。
         todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
-        // ⭐ **一轮聊天落库后通知界面**（2026-12-04）—— 跟 `todo_notifier` 完全同构：
-        //    由 `main.rs` 造、`setup` 里填窗口句柄、这里转手给 host。
-        //    漏传的症状：用户开着那个会话，被唤醒的一轮跑完了里面还是空的。
-        chat_notifier: Arc<crate::chat_notifier::TauriChatNotifier>,
         // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
         // **唯一真相源**，由 `main.rs` 构造一次。
         //
@@ -766,15 +747,7 @@ impl AgentService {
         //    而「绑定后不用重启」要能**再装配一次** —— 那份得留在 `self` 里。
         let weixin_db = ingress_db.clone();
         let host = match chat_log_db {
-            Some(db) => {
-                // ⭐ **存下来了告诉界面**（2026-12-04）。
-                //
-                // ⚠️ 跟 `with_chat_log` **没有先后要求**：两者在 `create` 里才拼
-                //    （见 host 的 `chat_log_notifier` 字段注释）。
-                host.with_chat_log_notifier(Arc::clone(&chat_notifier)
-                    as Arc<dyn legion_ides::chat_log_hook::ChatLogNotifier>)
-                    .with_chat_log(db)
-            }
+            Some(db) => host.with_chat_log(db),
             None => {
                 // ⚠️ 不静默：库起不来时用户会看到「历史一直空的」，
                 //    这里留一条证据，排查时能对上。
@@ -873,7 +846,6 @@ impl AgentService {
             host,
             doc_presenter: docs,
             todo_notifier,
-            chat_notifier,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
             mail_ingress: Mutex::new(mail_ingress),
@@ -1230,13 +1202,6 @@ impl AgentService {
     /// **一模一样**（同一个 `setup` 里连着两行）。
     pub fn attach_todo_notifier(&self, app: tauri::AppHandle) {
         self.todo_notifier.attach(app);
-    }
-
-    /// ⭐ 填上「一轮落库了」那个通知口的窗口句柄（`setup` 里调一次）。
-    ///
-    /// ⚠️ 漏调**不报错**：事件永远不发，用户开着会话也看不到后台跑出来的那轮。
-    pub fn attach_chat_notifier(&self, app: tauri::AppHandle) {
-        self.chat_notifier.attach(app);
     }
 
     /// 当前**正在跑**的 agent。

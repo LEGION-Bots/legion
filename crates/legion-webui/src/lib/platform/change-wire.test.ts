@@ -46,28 +46,6 @@ describe("makeDomainDispatcher", () => {
     expect(refreshMail).toHaveBeenCalledTimes(1);
     expect(refreshTodo).not.toHaveBeenCalled();
   });
-
-  /**
-   * ⭐ **事件要**原样**交给 handler**（2026-12-04）。
-   *
-   * `chat` 域靠 `agent` 分「你在看的这个跑完了」和「别的跑完了」——
-   * 分发处把 payload 丢掉的话，`refreshCurrentChat` 永远拿不到归属，
-   * 只能选「一律重读」或「一律不读」，两种都是错。
-   */
-  it("⭐ 把整条事件交给 handler（`agent` 不能在路上丢）", () => {
-    const refreshChat = vi.fn();
-    const dispatch = makeDomainDispatcher({ chat: refreshChat });
-
-    // ⚠️ 用变量而不是字面量：`dispatch` 只声明了它消费的两个字段，
-    //    但**运行时是同一个对象**透传 —— 这条断言同时钉住了那件事。
-    const event = { domain: "chat", by: "agent", agent: "t2" };
-    dispatch(event);
-
-    expect(refreshChat).toHaveBeenCalledWith(event);
-    expect(refreshChat).toHaveBeenCalledWith(
-      expect.objectContaining({ agent: "t2" }),
-    );
-  });
 });
 
 // ══════════════════════════════════════════════════════════════
@@ -89,12 +67,10 @@ import { DOMAIN_HANDLERS } from "./change-wire";
 describe("⭐ 接线必须真的接上（不是只把机制写好）", () => {
   const app = readFileSync(new URL("../../App.svelte", import.meta.url), "utf8");
 
-  it("App.svelte 真的把 `chat` 域接上了（不是只把机制写好）", () => {
+  it("App.svelte 真的调了 wireDomainChanges()", () => {
     // 只断言「这个词出现过」不够 —— 注释里也提到它。要断言**调用形态**。
-    // ⚠️ 2026-12-04 起它带参数了（`chat` 的刷新器要 App 的状态），
-    //    所以这里钉的是「带对象调」，不是「裸调」。
-    expect(app).toMatch(/unwireChanges\s*=\s*await\s+wireDomainChanges\(\{/);
-    expect(app).toMatch(/chat:\s*\(e\)\s*=>/);
+    expect(app).toContain("wireDomainChanges()");
+    expect(app).toMatch(/unwireChanges\s*=\s*await\s+wireDomainChanges\(\)/);
   });
 
   it("退出时要取消订阅（不然监听泄漏）", () => {
