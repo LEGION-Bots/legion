@@ -1209,7 +1209,6 @@ const drafts = createDraftStore();
                   )}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
-                    data-mail-agent={a.id}
                     onclick={() => {
                       bus.emit({ type: "agent/select", agentId: a.id });
                       /*
@@ -1455,7 +1454,14 @@ const drafts = createDraftStore();
                       ⇒ `ring-inset`：环画在 32px 内的 14~16px 半径上，
                          落在裁剪圈里，两态都可见。
                     -->
+                    <!--
+                      ⭐ 传呼飞行光球的锚点挂在这个 32px 头像容器上。
+                      不要挂外层 MenuButton —— 那是整行（~180px 宽），getBoundingClientRect()
+                      的中心会落进第二行 murmur 文字，光球就从文字里飞出来而不是从头像飞出来。
+                      MailFlightOverlay.avatarCenter() 量 [data-mail-agent] 的中心，必须对准头像。
+                    -->
                     <div
+                      data-mail-agent={a.id}
                       class={cn(
                         "relative size-8 shrink-0 after:pointer-events-none after:absolute after:inset-0 after:rounded-full after:ring-2 after:ring-inset after:ring-[var(--border)] group-hover/menu-button:after:ring-[var(--ring)] in-data-[active]:after:ring-[var(--primary)]",
                         /*
