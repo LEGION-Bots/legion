@@ -1610,6 +1610,42 @@ impl AgentHost for IdesAgentHost {
                             });
                         Some(Arc::new(probe) as Arc<dyn legion_core::sensing::AgentMemorySource>)
                     },
+                    // ⭐ 我的 todo（2026-12-06）—— 走 host 已持有的**同一个 db**
+                    //    （todo / chat_log / mail 共用一份 Arc<Db>，见 main.rs::TodoDb）。
+                    //
+                    // ⚠️ 读失败 log + 返回空，不拖垮整轮感知；分桶在 core 纯函数做。
+                    todo_source: self.chat_log.as_ref().map(|t| {
+                        let db = Arc::clone(&t.db);
+                        Arc::new(crate::sensing_sources::DbTodoSource::new(
+                            move |_agent_id: &str| {
+                                let all = match legion_core::todo::query_items(
+                                    &db,
+                                    &legion_core::domain::todo::TodoQuery {
+                                        include_done: true,
+                                        ..Default::default()
+                                    },
+                                ) {
+                                    Ok(items) => items,
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "legion::sensing",
+                                            %err,
+                                            "读 todo 感知失败 —— 这个 agent 的 HUD 里不会有活"
+                                        );
+                                        return vec![];
+                                    }
+                                };
+                                all.into_iter()
+                                    .map(|it| legion_core::sensing::TodoBrief {
+                                        content: it.content,
+                                        status: it.status,
+                                        assignee: it.assignee,
+                                        created_by: it.created_by,
+                                    })
+                                    .collect()
+                            },
+                        )) as Arc<dyn legion_core::sensing::TodoSource>
+                    }),
                 }),
                 // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
                 workbenches: workbench_binding,
