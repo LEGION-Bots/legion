@@ -930,28 +930,15 @@
         {/if}
 
         <!--
-          删除入口（软删成 cancelled）—— **只留给 done 条目**。
+          这里**没有**取消入口 —— done 条目只有审批（打回 / 通过）。
 
-          ⚠️ pending / doing 的删除已经搬进输入框按钮区（`noteTools`，煊 2026-12-06）：
-             那两态的输入框有按钮行（提交），删除跟提交都属「对这条记录动手」，
-             挤在字段区反而像是又一项字段。done 的按钮行让给审批（打回 / 通过），
-             删除不进去跟它们抢 —— 审批那一排是「要不要收下这条」，跟删除不是一回事。
-          ⚠️ cancelled 条目不给入口（已经取消了，再删一次没意义）。
+          ⚠️ 煊 2026-12-07 定：done 也不给取消入口，取消只留 pending / doing 的按钮行
+             （`noteTools`）那一处。原来这里一整行「⊘ 取消这条 + 灰字说明」独占一行，
+             而 done 的按钮行已经在回答「要不要收下这条」—— 两个动作并排会互相稀释。
+          ⚠️ cancelled 条目同样不给入口（已经取消了）。
+          ⚠️ 底层 `deleteOne()` / `store.deleteItem` / IPC `deleteTodoItem` 一个字没动 ——
+             代码里这个名字说的是「后端做了什么」（status 翻 cancelled），不是「界面该怎么说」。
         -->
-        {#if item.status === "done"}
-          <div class="d-field d-del">
-            <InputGroup.Button
-              variant="destructive"
-              size="sm"
-              title={t().todo.drawer.cancelHint}
-              onclick={() => void deleteOne()}
-            >
-              <Ban />
-              {t().todo.drawer.cancelItem}
-            </InputGroup.Button>
-            <span class="text-[length:var(--fs-label)] text-[color:var(--text-5)]">{t().todo.drawer.cancelHint}</span>
-          </div>
-        {/if}
       </div>
 
       <div class="d-sep"></div>
@@ -1107,15 +1094,15 @@
             </div>
           {/snippet}
           <!--
-            pending / doing 的按钮行：`[+ 附件] … [删除这条] [↑ 提交]`。
+            pending / doing 的按钮行：`[+ 附件] … [⊘ 取消这条] [↑ 提交]`。
 
             ⭐ **提交从圆形改成矩形**（煊 2026-12-06）：圆形只听 `aria-label`，
                肉眼只能靠里面的 ↑ 猜它是「发送 / 提交」；而同一个抽屉里
                done 那条的按钮（打回 / 通过）是带字的 —— 两态不该一个猜一个读。
-            ⭐ 删除也搬进来（同一条派单）：这两件事都是「对这条记录动手」，
+            ⭐ 取消也搬进来（同一条派单）：这两件事都是「对这条记录动手」，
                跟提交排一行才分得清「在写笔记」和「在动记录」。
 
-            ⚠️ 删除只带 `title`、不再带那行「软删除，可在已取消里改回」：
+            ⚠️ 取消只带 `title`、不再带那行「可在已取消里改回」：
                440px 的抽屉里三项并排，那行字会把提交挤到换行；
                `title` 还能 hover 读，字没了不长丢信息。
             ⚠️ 附件按钮用 `.review-attach` —— `wrap-tools` 的「附件先换行」规则按它选，
@@ -1591,17 +1578,13 @@
   /* ⚠️ `spacing-exempt` 的两条注释搬进了 `reviewPendingChip` / `reviewApprovedChip`
      常量（`ml-[7px]` / `px-[7px]` / `py-px` 的豁免性质不变：#1382 阶段③）。 */
 
-  /**
-   * 详情字段区的删除区：按钮 + 一行软删说明。
-   * ⚠️ 2026-12-06 起**只剩 done 条目**用这条样式 —— pending/doing 的删除搬进了
-   * 输入框按钮行（`noteTools`），那边是普通 flex 组，不需要这套。
-   */
-  .d-del {
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
   /* ⚠️ `.del-hint` 已换成 utilities（#1382 阶段③）。 */
+
+  /**
+   * ⚠️ `.d-del` 已删（#1382，煊 2026-12-07）：字段区那个「⊘ 取消这条」整行拿掉了 ——
+   * done 条目只留审批（打回 / 通过），取消入口只剩 pending / doing 的 `noteTools` 一处。
+   * 旧值在 git 历史里（a279d78）。
+   */
 
   /* ⚠️ `.review-approved` 已换成 `Badge` + `reviewApprovedChip`（#1382 阶段③）。
      配色仍是 `--info-*`，跟面板那边的「已通过不挂徽标」**不一致** —— 已挂起等煊定。 */

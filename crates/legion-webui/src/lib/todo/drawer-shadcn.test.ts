@@ -129,27 +129,27 @@ describe("接线不许丢（换皮时最容易顺手删掉）", () => {
     }
   });
 
-  it("单条删除：两个入口、各自守在自己的状态里", () => {
-    // 2026-12-06 起删除有两个入口：done 在字段区（`d-del`），pending/doing 在输入框按钮行。
-    // 锁「刚好两处」—— 只锁「至少一处」的话，删掉任一入口都还是绿的。
+  it("取消：只有一个入口，住在 pending/doing 的按钮行里", () => {
+    // 2026-12-07 煊定：连 done 也不给取消入口。原来 done 的字段区有一整行
+    // 「⊘ 取消这条 + 灰字说明」，那行已经拿掉 —— 取消只剩按钮行这一处。
+    // 锁「刚好一处」：只锁「至少一处」的话，哪天字段区那份又长回来也照样绿。
     const calls = (template.match(/void deleteOne\(\)/g) ?? []).length;
-    expect(calls, `删除入口应该正好 2 处（done 字段区 + pending/doing 按钮行），实际 ${calls}`).toBe(2);
+    expect(calls, `取消入口应该正好 1 处（只 pending/doing 的按钮行），实际 ${calls}`).toBe(1);
 
-    // 字段区那份只给 done：换成 `!== "cancelled"` 就等于 pending/doing 有两份删除按钮
+    // 字段区那份不许回来
     expect(
       template,
-      '`d-del` 那个删除按钮必须只在 `item.status === "done"` 下渲染',
-    ).toMatch(/\{#if item\.status === "done"\}\s*<div class="d-field d-del">/);
+      "字段区的 `d-del` 取消行 2026-12-07 已拿掉，不许长回来",
+    ).not.toMatch(/d-field d-del/);
 
-    // 按钮行那份住在 noteTools —— 只有非 done 才拿到它（done 拿到的是 reviewTools）
+    // 那唯一一份住在 noteTools —— 只有非 done 才拿到它（done 拿到的是 reviewTools）
     const start = template.indexOf("{#snippet noteTools");
     const end = template.indexOf("{/snippet}", start);
     expect(start, "`noteTools` snippet 不见了：pending/doing 没有按钮行了").toBeGreaterThan(-1);
     const noteTools = template.slice(start, end);
-    expect(
-      noteTools,
-      "pending/doing 的删除必须住在 noteTools 里（只给它一个入口）",
-    ).toMatch(/void deleteOne\(\)/);
+    expect(noteTools, "取消必须住在 noteTools 里（它现在只有这一个入口）").toMatch(
+      /void deleteOne\(\)/,
+    );
     expect(
       template,
       "`toolbar` 必须按状态只二选一：done → reviewTools，其余 → noteTools",

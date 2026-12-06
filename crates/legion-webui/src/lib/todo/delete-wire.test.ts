@@ -45,16 +45,32 @@ describe("取消入口接线（对用户是「取消」，不是删除）", () =
     ).toMatch(/await todoStore\.deleteItem\(cur\.id\)/);
   });
 
-  it(`${DRAWER}：取消入口只出现在它能起作用的状态`, () => {
+  it(`${DRAWER}：取消入口只出现一处（pending/doing 的按钮行）`, () => {
     const src = stripComments(read(DRAWER));
-    // cancelled 条目已经取消了，再取消一次没意义 —— 入口只给 done / pending / doing。
-    // 2026-12-06 取消搬进按钮行（pending/doing 一份）+ 字段区留 done 一份，
-    // 所以不写「非 cancelled」这一个守卫（太宽，删掉某一份它照样绿），
-    // 改成锁两份守卫各自的形状。
+    // cancelled 条目已经取消了，再取消一次没意义。
+    // 2026-12-07 煊定：done 也不给 —— 字段区那一整行已拿掉，取消只剩按钮行一处。
+    // 锁「刚好一处」而不是「非 cancelled」：后者太宽，字段区那份长回来照样绿。
     const calls = (src.match(/void deleteOne\(\)/g) ?? []).length;
-    expect(calls, `取消入口应该正好 2 处（done 字段区 + pending/doing 按钮行），实际 ${calls}`).toBe(2);
-    expect(src, "字段区的取消只在 done 下渲染（pending/doing 不能有两个取消按钮）").toMatch(
-      /\{#if item\.status === "done"\}\s*<div class="d-field d-del">/,
+    expect(calls, `取消入口应该正好 1 处（只 pending/doing 的按钮行），实际 ${calls}`).toBe(1);
+    expect(src, "字段区的 `d-field d-del` 取消行已拿掉，不许长回来").not.toMatch(/d-field d-del/);
+
+    const start = src.indexOf("{#snippet noteTools");
+    const end = src.indexOf("{/snippet}", start);
+    expect(start, "`noteTools` snippet 不见了：取消入口就没了").toBeGreaterThan(-1);
+    expect(src.slice(start, end), "取消必须住在 noteTools 里").toMatch(/void deleteOne\(\)/);
+  });
+
+  it(`${DRAWER}：cancelled 条目不渲染那个输入框（所以不会出现死按钮）`, () => {
+    // 取消入口住在按钮行，而按钮行只在 composer 里 —— composer 对 cancelled 是不渲染的。
+    // 这两件事必须一起锁：哪天有人让 composer 对 cancelled 也渲染（比如想允许补笔记），
+    // 取消按钮就会凭空出现在已经取消的条目上，点下去 deleteOne() 直接 return，静默不动。
+    const src = stripComments(read(DRAWER));
+    expect(
+      src,
+      "cancelled 必须走「不能再加笔记」那条分支，不能落到带 toolbar 的 composer 上",
+    ).toMatch(/\{#if item\.status === "cancelled"\}[\s\S]{0,400}?cancelledNoNote/);
+    expect(src, "`cancelledNoNote` 文案丢了，cancelled 会掉进 composer 分支").toMatch(
+      /cancelledNoNote/,
     );
   });
 });
@@ -101,13 +117,13 @@ describe("文案：取消 ≠ 删除", () => {
     expect(/^\s*cancel\s*$/i.test(copy), `en 文案是裸的 Cancel（会被读成放弃编辑）：${copy}`).toBe(false);
   });
 
-  it(`${DRAWER}：两个入口都换成了 cancel* 文案`, () => {
+  it(`${DRAWER}：取消入口用的是 cancel* 文案`, () => {
     const tpl = stripComments(read(DRAWER)).split("<style>")[0] ?? "";
     const item = (tpl.match(/t\(\)\.todo\.drawer\.cancelItem/g) ?? []).length;
     const hint = (tpl.match(/t\(\)\.todo\.drawer\.cancelHint/g) ?? []).length;
-    expect(item, `cancelItem 应该 2 处（字段区 1 + 按钮行 1），实际 ${item}`).toBe(2);
-    // 字段区：title + 那行说明；按钮行：title。合计 3。
-    expect(hint, `cancelHint 应该 3 处（字段区 title + 说明 + 按钮行 title），实际 ${hint}`).toBe(3);
+    // 2026-12-07 起只剩按钮行一处：按钮字 1 + 按钮 title 1。
+    expect(item, `cancelItem 应该 1 处（按钮行），实际 ${item}`).toBe(1);
+    expect(hint, `cancelHint 应该 1 处（按钮行 title，不再显式摆成一行说明），实际 ${hint}`).toBe(1);
   });
 
   // ⚠️ 图标单独一个 it：跟文案拆开，红了才知道是「图标错了」还是「标签错了」。
@@ -116,9 +132,9 @@ describe("文案：取消 ≠ 删除", () => {
     expect(tpl, "文案说「取消」、图标写「删」，两句话自己打架").not.toMatch(/<Trash2\s*\/>/);
   });
 
-  it(`${DRAWER}：两个入口都换成了 <Ban />`, () => {
+  it(`${DRAWER}：取消入口用的是 <Ban />`, () => {
     const tpl = stripComments(read(DRAWER)).split("<style>")[0] ?? "";
     const ban = (tpl.match(/<Ban\s*\/>/g) ?? []).length;
-    expect(ban, `两个入口都该用 <Ban />，实际 ${ban} 处`).toBe(2);
+    expect(ban, `取消入口只剩一处，该用 <Ban />，实际 ${ban} 处`).toBe(1);
   });
 });
