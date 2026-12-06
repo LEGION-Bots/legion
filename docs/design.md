@@ -2406,7 +2406,13 @@ TauriTodoNotifier（壳，持 AppHandle）
 
 ⚠️ **`user` 也在收件人里，量会不小**（用户是大多数待办的 author）。
 这不是可以提前优化的东西 —— 「只通知 assignee」是**另一种判据**，要改得另拍。
-频次问题由通知中心解决，不是靠这里少发。
+
+但「算对收件人」不等于「该发」。2026-12-06 加了一道**触发门**：只有任务态势字段
+（`content` / `status` / `approved` / `assignee` / `dueAt`）变了才发，
+归档类小改（`notes` / `tags` / `starred` / `listId`）静默 —— 否则 agent 每记一条笔记
+就给 author 发一封，传呼中心成了日志表。判据在 `domain/todo.rs` 的
+`has_notifiable_change`（白名单，新字段默认静默）。
+此前这里写的是「频次由通知中心解决，不是靠这里少发」—— 那句已被这次改动取代。
 
 ##### 判据三：信里写什么
 

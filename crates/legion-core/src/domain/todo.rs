@@ -790,7 +790,17 @@ pub fn may_update_as(actor: &str, patch: &TodoItemPatch) -> Option<UpdateRefusal
 /// 煊 2026-12-04 拍：**用户自己建的活被别人动过，他要收到**。
 /// 这条量不小（用户是大多数待办的 author），但这不是可以提前优化的东西 ——
 /// 「只通知 assignee」是**另一种判据**，要改得另拍，不能在这里悄悄缩窄。
-/// 它的频次问题由通知中心（将来）解决，不是靠这里少发。
+///
+/// # ⚠️ 哪些变化值得叫醒人（2026-12-06 加的触发门）
+///
+/// 收件人算对了不等于该发。光是追加笔记（`notes: 5→6`）也发一封信，
+/// 等于把传呼中心当日志表 —— 而 agent 干活时改待办是高频动作。
+/// 所以先用 [`has_notifiable_change`] 过一道：**只有任务态势真的变了才发**，
+/// 归档类小改（笔记 / 标签 / 星标 / 分组 / 作者）静默。
+///
+/// 这是「触发门」不是「内容过滤」：`changed` 仍完整来自 [`diff_items`]，
+/// 一封信里该报什么报什么，只是决定是否发。白名单而非黑名单 ——
+/// 将来新增字段默认静默，不会悄悄再来一轮通知风暴。
 ///
 /// # 返回什么
 ///
@@ -808,20 +818,41 @@ pub struct TodoNotice {
     pub changed: Vec<ChangedField>,
 }
 
+/// 哪些字段的变化**值得叫醒收件人**。
+///
+/// 任务态势变了（状态 / 派活 / 审批 / 内容 / 期限）才发；
+/// 归档类小改（笔记 / 标签 / 星标 / 分组 / 作者）静默 —— 那些从正文里看一眼就有，
+/// 不值得为它单独叫醒一个人。'user' 是大多数待办的 author，量本来就大，
+/// 这道门挡的是「agent 每次记笔记都给 author 发一封」那种噪声。
+///
+/// 字段名跟 [`diff_items`] 的 `push` 逐字一致（camelCase）。
+/// ⚠️ 白名单：新增字段默认**静默**，要让它触发通知得显式加进来。
+pub const NOTIFIABLE_FIELDS: &[&str] = &["content", "status", "approved", "assignee", "dueAt"];
+
+/// `changed` 里有没有任一字段属于 [`NOTIFIABLE_FIELDS`]。
+///
+/// 纯函数，单独可测。空 `changed`（幂等写入）自然是 `false`。
+pub fn has_notifiable_change(changed: &[ChangedField]) -> bool {
+    changed
+        .iter()
+        .any(|c| NOTIFIABLE_FIELDS.contains(&c.field.as_str()))
+}
+
 /// 算一次写入的通知。`None` = **什么都不用发**。
 ///
-/// 两种「不用发」被合成一个 `None`，因为对调用方来说处置完全一样（什么都不做）：
+/// 三种「不用发」被合成一个 `None`，因为对调用方来说处置完全一样（什么都不做）：
 ///
 /// | 情况 | 为什么 |
 /// |---|---|
 /// | 没有字段变化 | 幂等写入。跟 `notify_changed` 那条「`changed: []` 不叫」同一条判据 |
+/// | 只有归档类小改 | 触发门 [`has_notifiable_change`] 判定不值得叫醒人 |
 /// | 算出来的收件人是空的 | 自己改自己的 / 便条没人收 —— 发了也是对自己的噪音 |
 ///
 /// ⚠️ 合成一个 `None` 的风险是「分不清为什么没发」。这里接受它，因为
 /// **两边都不该产生任何可观测动作**；真正需要区分的是「发了但失败了」，那是另一层。
 pub fn notice_for(before: Option<&TodoItem>, after: &TodoItem, actor: &str) -> Option<TodoNotice> {
     let changed = diff_items(before, after);
-    if changed.is_empty() {
+    if changed.is_empty() || !has_notifiable_change(&changed) {
         return None;
     }
 
@@ -1316,5 +1347,121 @@ mod tests {
 
         let n = notice_for(Some(&before), &after, "agent:adai").expect("要发");
         assert_eq!(n.changed, diff_items(Some(&before), &after));
+    }
+
+    // ═════════ 触发门：不是所有变化都值得叫醒人（2026-12-06）═════════
+
+    fn note(author: &str, text: &str) -> TodoNote {
+        TodoNote {
+            id: "n1".into(),
+            item_id: "i1".into(),
+            body: text.into(),
+            author: author.into(),
+            created_at: "2026-12-06T00:00:00Z".into(),
+            sort_order: 0,
+        }
+    }
+
+    /// ⭐⭐ 病根本条：**只追加一条笔记 ⇒ 不发信**。
+    ///
+    /// 这正是 12-06 那天 t3 连记 6 条笔记、给 author（adai）发 6 封的形状。
+    #[test]
+    fn adding_a_note_alone_sends_nothing() {
+        let db_note = note("agent:t3", "阶段③做完了");
+        let before = item(Some("agent:t3"), "agent:adai");
+        let mut after = item(Some("agent:t3"), "agent:adai");
+        after.notes = vec![db_note.clone()];
+
+        // diff 里确有 notes 变化（0→1），但触发门判定不值得叫醒
+        let diff = diff_items(Some(&before), &after);
+        assert!(diff.iter().any(|c| c.field == "notes"));
+        assert!(!has_notifiable_change(&diff));
+        assert!(
+            notice_for(Some(&before), &after, "agent:t3").is_none(),
+            "纯笔记追加不该发信"
+        );
+    }
+
+    /// 所有归档类字段各自单变 ⇒ 都不发。白名单外的整条边界，一次钉死。
+    #[test]
+    fn archival_field_changes_send_nothing() {
+        let base = item(Some("agent:t1"), "user");
+
+        let mut with_note = base.clone();
+        with_note.notes = vec![note("agent:t1", "一条")];
+        let mut with_tag = base.clone();
+        with_tag.tags = vec!["上线".into()];
+        let mut starred = base.clone();
+        starred.starred = true;
+        let mut moved = base.clone();
+        moved.list_id = Some("l2".into());
+        let mut due = base.clone();
+        due.my_day_at = Some("2026-12-06T00:00:00Z".into()); // my_day_at 不在 diff_items 里 ⇒ 无变化
+
+        for (name, after) in [
+            ("notes", &with_note),
+            ("tags", &with_tag),
+            ("starred", &starred),
+            ("listId", &moved),
+            ("myDayAt(不在diff)", &due),
+        ] {
+            assert!(
+                notice_for(Some(&base), after, "agent:t1").is_none(),
+                "{name} 单变不该发信"
+            );
+        }
+    }
+
+    /// 所有白名单字段各自单变 ⇒ 都发。防的是触发门误伤真正该通知的。
+    #[test]
+    fn notifiable_field_changes_all_send() {
+        let base = item(Some("agent:t1"), "user");
+
+        let mut content = base.clone();
+        content.content = "改过的标题".into();
+        let mut status = base.clone();
+        status.status = TodoStatus::Doing;
+        let mut approved = base.clone();
+        approved.approved_at = Some("2026-12-06T00:00:00Z".into());
+        let mut assignee = base.clone();
+        assignee.assignee = Some("agent:t2".into());
+        let mut due = base.clone();
+        due.due_at = Some("2026-12-10T00:00:00Z".into());
+
+        for (name, after) in [
+            ("content", &content),
+            ("status", &status),
+            ("approved", &approved),
+            ("assignee", &assignee),
+            ("dueAt", &due),
+        ] {
+            assert!(
+                notice_for(Some(&base), after, "agent:adai").is_some(),
+                "{name} 变了必须发信"
+            );
+        }
+    }
+
+    /// 混合变化（态势 + 笔记）⇒ 发，且 `changed` 仍含 notes。
+    ///
+    /// 钉住「触发门不是内容过滤」：只决定是否发，不删 changed 里的字段 ——
+    /// 那封该发的信里，笔记这条变化照样报出来。
+    #[test]
+    fn mixed_change_keeps_full_diff_in_the_letter() {
+        let before = item(Some("agent:t1"), "user");
+        let mut after = item(Some("agent:t1"), "user");
+        after.status = TodoStatus::Done;
+        after.notes = vec![note("agent:t1", "做完了")];
+
+        let n = notice_for(Some(&before), &after, "agent:adai").expect("状态变了要发");
+        assert_eq!(n.changed, diff_items(Some(&before), &after));
+        assert!(
+            n.changed.iter().any(|c| c.field == "status"),
+            "态势字段在信里"
+        );
+        assert!(
+            n.changed.iter().any(|c| c.field == "notes"),
+            "笔记字段没被触发门吞掉"
+        );
     }
 }
