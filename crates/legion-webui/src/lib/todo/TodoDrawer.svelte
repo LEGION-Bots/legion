@@ -34,7 +34,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { cn } from "$lib/utils.js";
-  import { ArrowUp, Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
+  import { ArrowUp, Ban, Check, Plus, RotateCcw, X } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
@@ -469,11 +469,15 @@
   }
 
   /**
-   * 删除这条待办（软删成 `cancelled`，数据不丢、能改回）。
+   * 取消这条待办（软删成 `cancelled`，数据不丢、能改回）。
    *
-   * ⚠️ 这是**人**的动作，不是 #19 那个「请求取消发消息给 agent」——
-   * 这里直接调现成的 `store.deleteItem`（IPC `deleteTodoItem`，人全权），
-   * 不占列表圆圈（那归 toggleDone），放详情面板里，跟关闭键分开防误触。
+   * ⚠️ **对用户是「取消」，不是「删除」**（煊 2026-12-07）：后端只把 status
+   *    翻成 `cancelled`，一个字节都不掉。文案说「删除」，人会以为找不回来了。
+   * ⚠️ 但**函数名和 store API 还叫 delete**：`deleteItem` / IPC `deleteTodoItem`
+   *    是跨 Rust 的契约（core 那边也叫 `delete_item`），改一截名字而留另一截
+   *    只会让人两边对不上。所以只改呈现层，并在这一行写明原因。
+   * ⚠️ 这是**人**的动作，不是 #19 那个「请求取消发消息给 agent」。
+   *    不占列表圆圈（那归 toggleDone），跟关闭键分开防误触。
    */
   async function deleteOne() {
     const cur = item;
@@ -939,13 +943,13 @@
             <InputGroup.Button
               variant="destructive"
               size="sm"
-              title={t().todo.drawer.deleteHint}
+              title={t().todo.drawer.cancelHint}
               onclick={() => void deleteOne()}
             >
-              <Trash2 />
-              {t().todo.drawer.deleteItem}
+              <Ban />
+              {t().todo.drawer.cancelItem}
             </InputGroup.Button>
-            <span class="text-[length:var(--fs-label)] text-[color:var(--text-5)]">{t().todo.drawer.deleteHint}</span>
+            <span class="text-[length:var(--fs-label)] text-[color:var(--text-5)]">{t().todo.drawer.cancelHint}</span>
           </div>
         {/if}
       </div>
@@ -1133,11 +1137,11 @@
               <InputGroup.Button
                 variant="destructive"
                 size="sm"
-                title={t().todo.drawer.deleteHint}
+                title={t().todo.drawer.cancelHint}
                 onclick={() => void deleteOne()}
               >
-                <Trash2 />
-                {t().todo.drawer.deleteItem}
+                <Ban />
+                {t().todo.drawer.cancelItem}
               </InputGroup.Button>
               <InputGroup.Button
                 variant="default"
