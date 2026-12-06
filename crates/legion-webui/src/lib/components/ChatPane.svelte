@@ -1893,10 +1893,9 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
    * ⚠️ 只认编辑区（`.lg-md-content`），不是 `:focus-within` —— 工具栏按钮 / 拖拽手柄
    *    聚焦时不该点亮整圈（两圈不同颜色的环，原因见 `MarkdownInput` 里那条规则的注释）。
    */
-  .composer :global(.composer-shell:has(.lg-md-content:focus-within)) {
-    outline: 2px solid var(--primary);
-    outline-offset: -2px;
-  }
+  /* ⚠️ 焦点环规则已搬到 `app.css`（全局）—— 三处宿主共用一份。
+        原来这里有一条 `.composer :global(.composer-shell:has(...))`，
+        待办新建 / 笔记抽屉加壳后那条对其他两处不生效，写三份就必漂。 */
 
 /* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——
      三处共用一份，不再靠注释同步。这里只剩外壳的 padding 与分隔线。 */

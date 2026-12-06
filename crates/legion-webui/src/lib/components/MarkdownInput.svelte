@@ -142,6 +142,41 @@
 import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import type { PaletteEntry } from "$lib/palette/types";
   import { t } from "$lib/i18n/index.svelte";
+  /*
+   * ⭐ 默认工具栏的两颗按钮 = shadcn `InputGroup.Button`（2026-12-06 煊指出
+   * 「抽屉里的输入框的发送按钮不是 shadcn 样式」）。
+   *
+   * ## 它们原来是什么
+   *
+   * 手捣的 `<button class="lg-round lg-send">`，里面直接写字符 `＋` / `↑`。
+   * 实测差异（深色主题，煊看出来的）：
+   *
+   * |            | 手捣（抽屉）                            | shadcn（聊天）       |
+   * |------------|--------------------------------------|---------------------|
+   * | 尺寸        | 26×26                                | 32×32               |
+   * | 发送底色    | 琥珀 **14% 透明** + opacity .55 ⇒ 实际 ~8% | 琥珀**实心**    |
+   * | 发送字色    | 琥珀（跟底色同色）                      | 深色（在琥珀上有对比） |
+   * | 附件底色    | 近黑 rgb(16,16,21) + 10% 白边           | 4.5% 白 + 15% 白边  |
+   * | 图标        | 字符 `＋` / `↑`                         | lucide svg          |
+   *
+   * ⇒ 深底上那颗发送钮几乎是隐的，而聊天里是同色实心。同一套输入框，两种按钮。
+   *
+   * ## 为什么改**这里**而不是给三个宿主各写一份 toolbar snippet
+   *
+   * 聊天那个 snippet 有自己的东西（CapabilityChip / ModelPicker），不能共用。
+   * 而默认工具栏只有两份（待办新建 / 笔记抽屉）—— 写两份 snippet 就是「两处各写一份」，
+   * 迟早漂回两副长相（本仓已经吃过：日期竖排、笔记条数、done 划线）。
+   * 改这份默认实现，两个待办位置同时跟上。
+   *
+   * ## 尺寸选 `icon-xs`（24px）而不是聊天的 `icon-sm`（32px）
+   *
+   * 内联布局（待办新建）的壳内高只有 26px（44 − 2×8 − 2×1），
+   * 32px 的钮会溢出壳。24px 也跟原来那颗 26px 的尺寸几乎一致。
+   * 形状、变体、颜色跟聊天完全相同 —— 差别只在尺寸档。
+   */
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import Plus from "@lucide/svelte/icons/plus";
+  import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import { ipc } from "$lib/ipc";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
   import "$lib/markdown/bubble.css";
@@ -1664,28 +1699,34 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
       {@render toolbar({ submit, pickFiles: () => void api.pickAndInsert(), hasContent })}
     {:else}
       {#if canAttach}
-        <button
-          class="lg-round"
-          type="button"
+        <InputGroup.Button
+          variant="outline"
+          size="icon-xs"
+          class="rounded-full"
           aria-label={t().editor.attach}
           title={t().editor.attach}
           {disabled}
           onclick={() => void api.pickAndInsert()}
         >
-          ＋
-        </button>
+          <Plus />
+        </InputGroup.Button>
       {/if}
       <span class="lg-sp"></span>
-      <button
-        class="lg-round lg-send"
-        type="button"
+      <!--
+        ⚠️ **必须 `variant="default"`**（实心主色）—— shadcn 的默认变体是 `ghost`
+            （透明底），暗色下几乎看不见（聊天那边 #619 踩过，注释里写着）。
+      -->
+      <InputGroup.Button
+        variant="default"
+        size="icon-xs"
+        class="rounded-full"
         aria-label={t().editor.submit}
         title={t().editor.submit}
         disabled={disabled || !hasContent}
         onclick={submit}
       >
-        ↑
-      </button>
+        <ArrowUp />
+      </InputGroup.Button>
     {/if}
   </div>
 
@@ -2100,53 +2141,9 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     flex: 1;
   }
 
-  /* 圆形按钮 —— 照项目现有 `.round` 的长相（同一个 app 不该有两套） */
-  .lg-round {
-    width: var(--sz-round);
-    height: var(--sz-round);
-    flex: 0 0 auto;
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--sunken);
-    color: var(--text-3);
-    font-size: var(--fs-body);
-    line-height: 1;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      background 0.13s,
-      color 0.13s,
-      border-color 0.13s;
-  }
-
-  .lg-round:hover:not(:disabled) {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-
-  .lg-send {
-    background: var(--brand-soft);
-    border-color: var(--brand-line);
-    color: var(--primary);
-  }
-
-  .lg-send:hover:not(:disabled) {
-    background: var(--brand-hi);
-  }
-
-  /**
-   * 空闲态（没内容）。
-   *
-   * ⚠️ **不能太淡** —— 这个按钮的**主要作用是提示「这里能输入、按 Enter 就行」**
-   * （煊 2026-10-18 要的，原写在 `TodoPanel.svelte`）。
-   * 实测 `opacity: .4` 在深色面板上几乎看不见 ⇒ 提示失效。取 .55：
-   * 明显比有内容时暗，但轮廓清楚可见。`cursor: default` 表示"现在点了没用"。
-   */
-  .lg-round:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
+  /* ⚠️ `.lg-round` / `.lg-send` 已删（2026-12-06）：默认工具栏换成 shadcn
+     `InputGroup.Button`，那两套手捣样式成了死代码。
+     旧值留在 git 历史里（git log -S lg-round）。 */
 
   .lg-md[data-disabled="true"] .lg-md-content {
     opacity: 0.55;
