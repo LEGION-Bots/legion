@@ -2585,7 +2585,10 @@
   .rt-line {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    /* 走 token（--sp-2 = 8px）：原来写死 6px，`check:tokens` 判为新增欠债（基线 46 → 实际 47）。
+       实测：标题右边缘 758.6 → chip 左边缘 766.6，缝 8px；chip 顶 686 / 标题顶 682，
+       仍是同一行（chip 比标题矮，基线对齐后自然低几像素）。 */
+    gap: var(--sp-2);
     padding-right: 30px;
   }
 
