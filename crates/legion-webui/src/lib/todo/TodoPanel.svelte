@@ -28,6 +28,7 @@
   import { onMount } from "svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import TodoDrawer from "./TodoDrawer.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import {
@@ -1869,21 +1870,36 @@
           ⭐ 通用 markdown 输入框 —— 跟聊天 / 笔记共用同一个（原来是 `<input>` 单行）。
           `inline` 布局 = ↑ 按钮在右侧（比 stack 矮，符合「随时能加」的常驻感）。
           `Esc` 交给组件回调：清空草稿 + 失焦。
+
+          ⭐ 外壳 = shadcn `InputGroup.Root`（2026-12-06 煊定）——
+          **跟聊天输入框一个形状**：圆角框 + 四边 border，不再是「一条分隔线 + 无框」。
+          （旧形态的注释写着「input 无边框，融进面板底色」，已作废。）
+
+          ⚠️ `h-auto` 必须显式给 —— `InputGroup.Root` 自带 `h-8`（32px），
+             它的 `has-[>textarea]:h-auto` 对我们不生效（我们是 `<div>` 不是 textarea）。
+          ⚠️ `has-disabled:opacity-100` 不能删 —— shadcn 自带 `has-disabled:opacity-50`：
+             组里**任何一个**后代 `:disabled` 整组变半透明。空内容时发送按钮 disabled
+             ⇒ 整个输入框半透明，连弹出的菜单也透（聊天那档 #619 实测过）。
+          ⚠️ `focusRing="host"` —— 焦点环画在壳上（规则在 `app.css`，三处共用一份）。
+             壳有 `px-3 py-2` 内边距，环画在里层就是「框里套框」。
         -->
-        <MarkdownInput
-          placeholder={t().todo.actions.addItem}
-          mode="plain"
-          singleLine
-          variant="todo"
-          layout="inline"
-          submitMode="send"
-          onsubmit={(md) => void submitDraft(md)}
-          onescape={() => {
-            draftApi?.clear();
-            draftApi?.focus();
-          }}
-          onapi={(a) => (draftApi = a)}
-        />
+        <InputGroup.Root class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100">
+          <MarkdownInput
+            placeholder={t().todo.actions.addItem}
+            mode="plain"
+            singleLine
+            variant="todo"
+            layout="inline"
+            submitMode="send"
+            focusRing="host"
+            onsubmit={(md) => void submitDraft(md)}
+            onescape={() => {
+              draftApi?.clear();
+              draftApi?.focus();
+            }}
+            onapi={(a) => (draftApi = a)}
+          />
+        </InputGroup.Root>
       </div>
       {/if}
 
@@ -2337,25 +2353,30 @@
      ⚠️ 它**不在** .cbody 里（那个会滚）—— 固定在内容区底部，
      滚列表时输入框不动。
 
-     ⭐ **跟聊天输入框一个形状**（2026-10-18 煊定）：
-        input 无边框（融进面板底色）+ 右侧圆形 ↑ 按钮。
+     ⭐ **跟聊天输入框一个形状**（2026-12-06 煊定，推翻 2026-10-18 那版）：
+        圆角框 + 四边 border，**不再是一条分隔线 + 无框**。
         判据：同一个 app 里「输入 + 提交」不该有两套长相。
-        （对照 `ChatPane.svelte` 的 `.composer` / `.input` / `.round.send`）
+        （壳在 markup 里，是 shadcn `InputGroup.Root` + `.composer-shell`；
+          焦点环规则在 `app.css`，聊天 / 待办 / 笔记 三处共用一份。）
+
+        ## 为什么 `.compose` 自己没有 `border-top` 了
+
+        聊天那边早就走过这一遗（issue 297 原话：「原来这里是**一体式页脚条**：
+        `border-top` 一条横线贯穿整个面板，输入框跟面板糊在一起，看不出
+        '这是个可以打字的地方'」）。待办面板这次跟着拆墙：
+        ⇒ `.compose` 只负责上下留白，**框在壳里**，输入框成为悬在面板底部的盒子。
+        留分隔线再加框 = 两条视觉边界夹一个框（“三道横线”），比现在更乱。
 
      ⭐ 间距对齐（2026-10-18 煊指出「看板下方跟输入框没有空隙」）：
-        - `margin-top: 12px` ⇒ 上方内容（含看板那三个**有实底的列**）跟分隔线之间留出呼吸
-        - `padding-top: 12px` ⇒ 分隔线到输入框
+        - `margin-top: 12px` ⇒ 上方内容（含看板那三个**有实底的列**）跟输入区域之间留出呼吸
+        - `padding-top: 12px` ⇒ 留白到输入框（原来是到分隔线）
         - `padding-bottom: 16px` ⇒ 输入框到面板边缘
-        看板列是带背景/边框/圆角的实体块，直接贴到分隔线上会显得"挤死"；
+        看板列是带背景/边框/圆角的实体块，直接贴上来会显得"挤死"；
         列表行是透明的，多这 12px 也不难看 —— 所以统一加，不按视图分。 */
   .compose {
     flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: 10px;
     margin-top: 12px;
     padding: 12px 18px 16px;
-    border-top: 1px solid var(--border-soft);
   }
 
   /**

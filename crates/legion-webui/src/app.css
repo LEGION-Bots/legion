@@ -858,3 +858,32 @@ body {
     animation: none;
   }
 }
+
+/* ════════ 输入框外壳（聊天 / 待办新建 / 笔记抽屉 三处共用一份） ════════ */
+/**
+ * 焦点环 —— 画在**壳**（`.composer-shell`）上，不画在编辑器里。
+ *
+ * ## 为什么住在全局，不住任何一个组件的 scoped `<style>`
+ *
+ * 三处宿主（`ChatPane` / `TodoPanel` / `TodoDrawer`）套的是**同一个壳**
+ * （shadcn `InputGroup.Root` + `.composer-shell`），而三个宿主的 scoped 样式
+ * 互相看不见 —— 规则写在任一处，另外两处就等于没有。
+ * 一条规则写三份 = 迟早漂成三副长相（本仓库已经吃过这个形状的亏：
+ * 日期竖排、笔记条数、done 划线都是「两处各写一份」漂出来的）。
+ *
+ * ## 为什么认 `.lg-md-content` 而不认壳自己
+ *
+ * `.lg-md` 是**内层布局容器**（只有 flex + relative，没有边框没有背景），
+ * 壳才是用户看见的那条框。环必须跟框同一条边 —— 画在里层就是「框里套框」
+ * （实测过：环 452×78 @8px 缩在壳 478×96 @14px 里，横内缩 13px、纵 9px，
+ * 四角半径也对不上，煊 2026-11-28 报的「outline 大小不匹配」）。
+ *
+ * 只认编辑区（`.lg-md-content`）而不认整个壳：焦点落到附件按钮时不该画环 ——
+ * 环要表达的是「你现在在哪儿打字」。
+ *
+ * `outline` 而不是 `border`：不占布局，不会把内容挤一下造成抖动。
+ */
+.composer-shell:has(.lg-md-content:focus-within) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}

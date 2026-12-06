@@ -1023,21 +1023,28 @@
 
       <!--
         ── ④ 底（钉住 · 追加笔记）──
-        ⭐ `data-resize-edge` —— 输入框拖拽手柄贴到这条 `border-top` 上
-        （跟聊天 `.composer` 完全一致的做法：一个边界只留一个视觉表现）。
+        ⭐ `data-resize-edge` 现在在**壳**上（shadcn `InputGroup.Root`）——
+        拖拽手柄要贴的是用户看见的那条框，不再是 `.d-foot` 的 `border-top`。
+        做法跟聊天 `.composer` 完全一致（一个边界只留一个视觉表现）。
       -->
-      <div class="d-foot" data-resize-edge>
+      <div class="d-foot">
         {#if item.status === "cancelled"}
           <div class="rounded-[var(--r-item)] border border-dashed border-border bg-[var(--sunken)] px-[11px] py-[9px] text-center text-[length:var(--fs-meta)] text-[color:var(--text-5)]">{t().todo.drawer.cancelledNoNote}</div>
         {:else}
           <!--
-            ⭐ 通用 markdown 输入框 —— 跟聊天用**同一个组件 + 同一套风格**：
+            ⭐ 通用 markdown 输入框 —— 跟聊天用**同一个组件 + 同一套外壳**：
             · `layout="stack"`（工具栏在下面一行，不再是按钮挤在右侧）
-            · **没有圆角框**（原来那层 `.d-input` 的下沉背景 + 四边 border 已去掉）
-              ⇒ 跟聊天一样：靠 `.d-foot` 的 `border-top` 一条线分隔
+            · 外壳 = shadcn `InputGroup.Root` + `.composer-shell`（2026-12-06 煊定）
+              ⇒ 圆角框 + 四边 border，跟聊天 / 待办新建一处一个形状
 
-            为什么去掉框：同一个输入组件，两处长得不一样 = 用户要重新认一遍。
+            历史（别改回去）：2026-10-22 曾把 `.d-input`（下沉底 + 四边 border）拆掉，
+            改成「一条 border-top 分隔 + 无框」—— 理由是「同一个输入组件两处长得不一样
+            = 用户要重新认一遍」。方向对，结论反了：真正一样的是**有框**那边
+            （聊天 issue 297 拆墙后就是圆角框），无框才是少数派。
             判据：**同一个东西在两处就该长一个样**（差别只在尺寸档）。
+
+            ⚠️ `h-auto` / `has-disabled:opacity-100` 必须给（理由同 `TodoPanel` 那条）。
+            ⚠️ `focusRing="host"` —— 环画在壳上（规则在 `app.css`）。
 
             `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
             ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己。
@@ -1091,20 +1098,26 @@
               </InputGroup.Button>
             </div>
           {/snippet}
-          <MarkdownInput
-            placeholder={t().todo.drawer.notePlaceholder}
-            mode="rich"
-            variant="note"
-            layout="stack"
-            submitMode="cmd-enter"
-            toolbar={item.status === "done" ? reviewTools : undefined}
-            toolbarWrap={item.status === "done"}
-            resizable
-            initialValue={noteDraft}
-            onchange={(md) => (noteDraft = md)}
-            onsubmit={(md) => void submit(md)}
-            onapi={(a) => (noteApi = a)}
-          />
+          <InputGroup.Root
+            class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100"
+            data-resize-edge
+          >
+            <MarkdownInput
+              placeholder={t().todo.drawer.notePlaceholder}
+              mode="rich"
+              variant="note"
+              layout="stack"
+              submitMode="cmd-enter"
+              toolbar={item.status === "done" ? reviewTools : undefined}
+              toolbarWrap={item.status === "done"}
+              resizable
+              focusRing="host"
+              initialValue={noteDraft}
+              onchange={(md) => (noteDraft = md)}
+              onsubmit={(md) => void submit(md)}
+              onapi={(a) => (noteApi = a)}
+            />
+          </InputGroup.Root>
           <div class="mt-[7px] flex gap-3 text-[length:var(--fs-label)] text-[color:var(--text-5)]">
             <span>{t().todo.drawer.hintSubmit}</span>
             <span>{t().todo.drawer.hintClose}</span>
@@ -1458,17 +1471,20 @@
   /**
    * ── ④ 底 ──
    *
-   * ⚠️ `position: relative` 必须留着 —— 输入框的拖拽手柄要绝对定位到这条
-   * `border-top` 上（跟聊天 `.composer` 完全一样）。去掉这行手柄会跑飞。
+   * ⭐ 2026-12-06：**`border-top` 拆了** —— 输入框成了圆角框（壳是 `InputGroup.Root`），
+   * 留着分隔线就是「两道横线夹一个框」，比现在乱。聊天那边 issue 297 早走过这一遇。
    *
-   * 原来这里还套了一层 `.d-input`（下沉背景 + 圆角 + 四边 border），
-   * 2026-10-22 去掉：**同一个输入组件在两处长得不一样**，用户要重新认一遍。
-   * 现在跟聊天一致：**一条分隔线 + 无框容器**。
+   * ⚠️ `position: relative` 留着 —— 它不再是手柄锚点（搬到壳上了），
+   * 但抽屉里的 `.d-*` 子元素还可能有绝对定位需求；删之前先全量查
+   * `position: absolute` 的后代。
+   *
+   * 历史：原来这里还套了一层 `.d-input`（下沉背景 + 圆角 + 四边 border），
+   * 2026-10-22 去掉改成「分隔线 + 无框」。方向对（两处该长一个样），
+   * 但参照物搞反了 —— 聊天拆墙后是**有框**那边，无框才是少数派。
    */
   .d-foot {
     position: relative;
     flex: 0 0 auto;
-    border-top: 1px solid var(--border-soft);
     padding: 10px 16px 12px;
   }
 
