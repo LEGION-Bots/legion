@@ -227,6 +227,32 @@ export type TodoItemPatch = {
 };
 
 /**
+ * 菜单里的「所属列表」单选框值 ⇄ `TodoItem.listId` —— 一对互逆转换。
+ *
+ * ## 为什么要有这两个函数，而不是各处 `?? ""` / `=== "" ? null : v` 随手写
+ *
+ * 因为**空串在这个契约里有特殊含义**（见上面 `TodoItemPatch.listId`：
+ * 空串 = 清空，`null` / `undefined` = 不改）。而菜单那边需要一个「能表示无列表」
+ * 的 radio 值 —— DOM 属性放不下 `null`，只能借空串。
+ *
+ * 于是同一个概念（「无列表」）在两边的写法相反：
+ *
+ * | 世界 | 值 |
+ * |---|---|
+ * | `TodoItem.listId`（真相） | `null` |
+ * | `TodoItemPatch.listId`（写入口） | `""` |
+ * | 菜单 `RadioGroup` 的 value | `""` |
+ *
+ * 各写各的 ⇒ 某天只改一边，**没有任何报错**：要么菜单的勾永远点不中当前那项，
+ * 要么点「无列表」发出去的是 `null`（= 不改）—— 用户只看到点了没反应。
+ * 抽成一对互逆函数后，`itemMenuValue(listIdFromMenuValue(v)) === v` 由单测钉住。
+ */
+export const itemMenuValue = (listId: string | null): string => listId ?? "";
+
+export const listIdFromMenuValue = (value: string): string | null =>
+  value === "" ? null : value;
+
+/**
  * 删一条待办的结果 —— **三态**，不是 `boolean`。
  *
  * 形状由 Rust 的 `legion_core::domain::todo::DeleteOutcome` 决定
