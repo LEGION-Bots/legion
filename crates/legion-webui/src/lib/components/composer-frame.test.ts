@@ -241,3 +241,84 @@ describe("壳的两条必需 class（漏了会静默塌 / 静默半透明）", (
     }
   });
 });
+
+describe("工具栏按钮：三处一套（手搓 .lg-round 不许回来）", () => {
+  const md = stripComments(read("./MarkdownInput.svelte"));
+
+  /**
+   * 取"某文件里那颗**发送**按钮"的开标签。
+   *
+   * ⚠️ 别用「aria-label 的位置往回减 600 字符」算 —— `variant` 写在 `aria-label`
+   * **之前**，靠偏移量切很容易切到上一个元素（第一版就切到了 `{@render toolbar}` 上，
+   * 判据红了两条，而它是**对的**）。这里改成「先枚举所有开标签，再按 aria-label 挑」。
+   */
+  const sendTag = (src: string): string => {
+    const tags = [...src.matchAll(/<InputGroup\.Button[\s\S]*?>/g)].map((m) => m[0]);
+    return tags.find((t) => t.includes("aria-label={t().editor.submit}")) ?? "";
+  };
+
+  /**
+   * 默认工具栏那一段。
+   *
+   * ⚠️ 不能用 `lg-md-handle` 当结束锚点 —— 它在模板里**排在工具栏前面**
+   * （handle 在 1641、tools 在 1697）。第一版这么切，切出空串，四条判据全红。
+   * 这条也是「判据自己先被验」的用处：它红得对，是我切错了。
+   */
+  const toolsBlock = (() => {
+    const start = md.indexOf('class="lg-md-tools"');
+    if (start === -1) return "";
+    const end = md.indexOf("<!--", start); // 工具栏后面紧跟 `/` 补全面板那段注释
+    return md.slice(start, end === -1 ? start + 2000 : end);
+  })();
+
+  it("默认工具栏的两颗按钮都是 shadcn InputGroup.Button", () => {
+    // 2026-12-06 煊：「抽屉里的输入框的发送按钮感觉不是 shadcn 样式，深色模式不是。」
+    // 实测差异：手搓那套发送钮是 14% 透明琥珀 + opacity .55 ⇒ 深底上几乎看不见；
+    // 聊天那套是同色**实心**。同一个输入组件，两种按钮。
+    expect(toolsBlock, "默认工具栏不在预期位置").not.toBe("");
+    expect(toolsBlock, "默认工具栏里还有裸 <button> —— 手搓按钮回来了").not.toMatch(
+      /<button[\s>]/,
+    );
+    expect((toolsBlock.match(/<InputGroup\.Button/g) ?? []).length, "两颗按钮（附件 + 发送）").toBe(2);
+  });
+
+  it("发送钮必须 variant=\"default\"（实心）—— ghost 在暗色下看不见", () => {
+    const tag = sendTag(md);
+    expect(tag, "找不到默认工具栏里的发送钮").not.toBe("");
+    expect(tag).toContain('variant="default"');
+    // shadcn Button 的默认变体就是 ghost（透明底），不显式传就会退回去。
+    expect(tag).not.toContain('variant="ghost"');
+  });
+
+  it("图标是 lucide，不是字符 ＋ / ↑", () => {
+    expect(toolsBlock, "附件钮该用 <Plus />").toContain("<Plus />");
+    expect(toolsBlock, "发送钮该用 <ArrowUp />").toContain("<ArrowUp />");
+    // 字符图标在深色主题里跟 lucide 的笔画粗细对不上，而且 check:icons 迟早会管。
+    expect(toolsBlock, "又出现了字符图标 ＋").not.toMatch(/^\s*＋\s*$/m);
+    expect(toolsBlock, "又出现了字符图标 ↑").not.toMatch(/^\s*↑\s*$/m);
+  });
+
+  it("形状跟聊天一致：两边都 rounded-full + 同一个 variant", () => {
+    // 跨文件判据 —— 单看任一文件都只能说「用了 shadcn」，说不了「两处长得一样」。
+    const sendInMd = sendTag(md);
+    const sendInChat = sendTag(chat);
+    for (const [name, tag] of [
+      ["MarkdownInput", sendInMd],
+      ["ChatPane", sendInChat],
+    ] as const) {
+      expect(tag, `${name} 的发送钮不是 rounded-full`).toContain("rounded-full");
+      expect(tag, `${name} 的发送钮不是实心变体`).toContain('variant="default"');
+    }
+    // 尺寸档可以不同（内联布局只有 26px 内容高，32px 会溢出壳），
+    // 但必须是同一族的档位 —— 否则就又是「两套长相」。
+    expect(sendInMd).toContain('size="icon-xs"');
+    expect(sendInChat).toContain('size="icon-sm"');
+  });
+
+  it("手搓按钮的死 CSS 必须删干净", () => {
+    const style = styleOf(md);
+    for (const dead of [".lg-round {", ".lg-send {", ".lg-round:disabled", ".lg-round:hover"]) {
+      expect(style, `${dead} 还留着 —— 没人用的样式会误导下一个改按钮的人`).not.toContain(dead);
+    }
+  });
+});
