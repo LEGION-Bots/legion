@@ -12,6 +12,12 @@
 
 import { ipc } from "$lib/ipc";
 import { reviewPatch, smartViewQuery } from "./model";
+import {
+  COLLAPSED_STORAGE_KEY,
+  parseCollapsed,
+  serializeCollapsed,
+  toggleCollapsed,
+} from "./collapsed";
 import type {
   TodoGroup,
   TodoItem,
@@ -20,6 +26,7 @@ import type {
   TodoList,
   TodoQuery,
   TodoSmartView,
+  TodoStatus,
 } from "./model";
 
 /**
@@ -97,6 +104,36 @@ function createTodoStore() {
   //    done 条目靠详情里的「待审批/已通过」badge 区分，不再靠藏起来。
   //    setIncludeDone 保留只为 API 兼容（快通道夹具/测试仍走这条查询），UI 不再调它设 false。
   let includeDone = $state(true);
+
+  // ── 列表视图四个分组的折叠状态（2026-12-06：已完成 / 已取消 可收起）──
+  //
+  // ⚠️ 这是**界面状态**，并且要跨会话记着 —— 所以放 store（组件卸载会丢
+  //    `$state`），并且落 localStorage。
+  //
+  // ⚠️ 读写都包了 try/catch：隐私模式 / 无存储环境（测试、外部 viewer）下
+  //    `localStorage` 会抛异常。**存储挂了只该「记不住」，不该让收起功能跟着挂。**
+  //
+  // ⭐ 初始值走 `parseCollapsed`，别在这里写 `$state(["done","cancelled"])`：
+  //    那样「用户把所有组都点开过」（存的是 `"[]"`）会被当成「没存过」。
+  function readCollapsedRaw(): string | null {
+    try {
+      return globalThis.localStorage?.getItem(COLLAPSED_STORAGE_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  let collapsedGroups = $state<TodoStatus[]>(parseCollapsed(readCollapsedRaw()));
+
+  /** 收起 / 展开一组 —— 顺手落盘。 */
+  function toggleGroupCollapsed(key: TodoStatus): void {
+    collapsedGroups = toggleCollapsed(collapsedGroups, key);
+    try {
+      globalThis.localStorage?.setItem(COLLAPSED_STORAGE_KEY, serializeCollapsed(collapsedGroups));
+    } catch {
+      /* 存不进去就存不进去 —— 这一次收起的动作照常生效 */
+    }
+  }
 
   /** 载入左树（组 + 列表）。每次改动后都要刷 —— 计数会变。 */
   async function loadTree() {
@@ -410,6 +447,14 @@ function createTodoStore() {
     get includeDone() {
       return includeDone;
     },
+    get collapsedGroups() {
+      return collapsedGroups;
+    },
+    /** 这一组现在收起了吗 —— 模板直接问，别各自 `includes` 一遍 */
+    isGroupCollapsed(key: TodoStatus): boolean {
+      return collapsedGroups.includes(key);
+    },
+    toggleGroupCollapsed,
     get viewMode() {
       return viewMode;
     },
