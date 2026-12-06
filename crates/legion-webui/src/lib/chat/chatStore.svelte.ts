@@ -301,8 +301,24 @@ export function createChatStore() {
       );
       return;
     }
-    // 从没打开过这个 agent ⇒ 不缓存（切过去时会从库里加载）
-    if (!byAgent[owner]) return;
+    // ⭐ 从没打开过这个 agent ⇒ **也建一份 state 收事件**（#1373 重做）。
+    //
+    // 被传呼 / 后台任务唤醒的 agent 在后台起一轮，用户没打开过它 ⇒ 旧代码在这里
+    // 整批丢事件（含 turnStart）⇒ 切过去时内存没骨架、库里也没这一轮（落库在
+    // TurnEnd 才发生）⇒ 聊天区空着。#1375 用一条「正在运行」胶囊糊这个洞，
+    // 但那是另一条路径 —— 用户要的是「跟发消息一样」的正常 assistant 消息块。
+    // 现在让事件照常进 reducer：turnStart 建骨架 / delta 吐正文 / done 收口 ⇒
+    // 切过去就是正常消息块，streaming 时走同一条 stop 总线，能被中断。
+    //
+    // ⚠️ 标 `hydrated: true` 是让它跟「用户发过消息的会话」同形（send 前必然
+    //    loadMessages → hydrated=true）：还在流 ⇒ loadMessages 的
+    //    `isHydrated && hasLiveStream` 保住内存，不拉库抹半截；跑完了 ⇒
+    //    isReset=true → loadFresh 整体替换成库里的完整轮，**不留实时残影**。
+    //    标 false 会让后者走 load()，而库 id 是 `hist:{agent}#{run}#{turn}#mN`、
+    //    实时 id 是 `{agent}#{turn}`，两套 id 不撞 ⇒ 同一轮显示两遍。
+    if (!byAgent[owner]) {
+      byAgent = { ...byAgent, [owner]: { ...blankChat(), hydrated: true } };
+    }
 
     // ⚠️⚠️ `enrich` 必须在**到达时**就跑，不能拖到提交时：
     //    `turnStart` 记起点 / `done` 算耗时 / `toolCall` 记 `startedAt` ——

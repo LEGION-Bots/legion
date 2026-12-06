@@ -101,9 +101,6 @@ export const en: Messages = {
     /** Empty-state guide when there is no partner at all (2026-11-23) */
     noAgentHint: "Create one and it shows up on the left, ready to talk.",
     noAgentCta: "Create your first partner",
-    /** Background turn in progress but its content is not loaded yet — see `zh.ts` */
-    liveElsewhere: "Running",
-    liveElsewhereHint: "This turn started in the background; it shows up here once it finishes",
     me: "Me",
     toolRunning: "Running…",
     toolArgs: "args",

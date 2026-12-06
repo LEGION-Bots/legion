@@ -62,33 +62,6 @@ import { todoStore } from "$lib/todo/store.svelte";
 import { modelsStore } from "$lib/models/store.svelte";
 
 /**
- * 一个域的刷新器。
- *
- * ⚠️ 收下**整条事件**（不是只收 `domain`）：有些域需要知道「谁的那份变了」——
- * `chat` 就是（一轮跑完落库了，只该重读**那一个 agent**的会话）。
- * 不需要的域按 TS 的规则少写参数就行（`todo: () => {...}`）。
- *
- * ⚠️ 参数类型故意是 [`DomainChangeNotice`]（只有两个字段）而不是整个
- * `DomainChangedEvent`：分发器**只消费这两项**，剩下的原样透传。
- * 写成整个事件的话，单测里造一条事件就得填齐 `by` —— 而 `by`
- * 恰好是前端现在**不看**的那个字段（见 `contract.ts`）。
- */
-export type DomainChangedHandler = (e: DomainChangeNotice) => void;
-
-/**
- * 分发器**真正用得上**的那两个字段。
- *
- * ⚠️ 运行时拿到的是**整个事件对象**（分发处不拷贝、不重建）——
- * 这里窄只是为了「分发的契约说清楚」，不是为了丢字段。
- */
-export type DomainChangeNotice = {
-  /** 哪个域 */
-  domain: string;
-  /** ⭐ 哪个 agent 的那份变了（只有 `chat` 带） */
-  agent?: string;
-};
-
-/**
  * 哪个域变了 ⇒ 谁来刷新。
  *
  * ⚠️ **只在实现里写一次**，别在每个组件里各订阅一遍
@@ -96,7 +69,7 @@ export type DomainChangeNotice = {
  */
 // ⚠️ 导出是为了能**单测**「这个域登记了没」—— 那是加新模块时最容易漏的一步
 //    （漏了的现象是「事件发出来了，界面永远不刷新」，只有真环境才看得见）。
-export const DOMAIN_HANDLERS: Record<string, DomainChangedHandler> = {
+export const DOMAIN_HANDLERS: Record<string, () => void> = {
   todo: () => {
     void todoStore.refresh();
   },
@@ -130,7 +103,7 @@ export const DOMAIN_HANDLERS: Record<string, DomainChangedHandler> = {
  * 判据：一段逻辑只能在浏览器里点着看、写不出单测 ⇒ 它该被挪出来。
  */
 export function makeDomainDispatcher(
-  handlers: Record<string, DomainChangedHandler>,
+  handlers: Record<string, () => void>,
   onUnknown: (domain: string) => void = (domain) => {
     // ⚠️ **不静默吞掉**：说明 Rust 发了一个前端不认识的域
     //    （通常是加了新模块但忘了登记）。
@@ -142,38 +115,22 @@ export function makeDomainDispatcher(
     // prettier-ignore
     console.warn(`[change-wire] 收到未知域 "${domain}" 的变更事件，没有对应的刷新器。如果刚加了平台模块，记得在 lib/platform/change-wire.ts 的 HANDLERS 里登记。`);
   },
-): (e: DomainChangeNotice) => void {
+): (e: { domain: string }) => void {
   return (e) => {
     const h = handlers[e.domain];
     if (!h) {
       onUnknown(e.domain);
       return;
     }
-    h(e);
+    h();
   };
 }
 
 /**
  * 订阅「某域数据变了」。
  *
- * @param extra  **调用方自己管的域** —— 这类刷新器需要调用方的状态（当前在看谁、
- *               要不要重拉库），收不进本模块的全量表。
- *
- *               ⭐ `chat` 就是这一类：一轮跑完落库后要重读**当前那个会话**，
- *               而“当前那个会话”住在 `App.svelte`（`chat.agentId`），
- *               本模块不碰 chat store（否则它要认识半个前端）。
- *
- *               ⚠️ 合并方向是 `{...DOMAIN_HANDLERS, ...extra}` —— 后者能盖掉前者。
- *               允许盖是故意的：App 有比本模块更具体的信息。
- *               但**不要**因此把 `todo` / `models` 搬到 App 去** —— 它们没有调用方状态,
- *               留在这里才能被 `DOMAIN_HANDLERS` 那张表钉住（加新模块必登记的纪律）。
  * @returns 取消订阅的句柄（`onMount` 的清理函数里调）
  */
-export function wireDomainChanges(
-  extra: Record<string, DomainChangedHandler> = {},
-): Promise<UnlistenFn> {
-  return ipc.listen(
-    "domain:changed",
-    makeDomainDispatcher({ ...DOMAIN_HANDLERS, ...extra }),
-  );
+export function wireDomainChanges(): Promise<UnlistenFn> {
+  return ipc.listen("domain:changed", makeDomainDispatcher(DOMAIN_HANDLERS));
 }

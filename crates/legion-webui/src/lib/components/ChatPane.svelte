@@ -66,7 +66,6 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
     turnStartOf,
     growth,
     drafts,
-    liveElsewhere = false,
   }: {
     agent: Agent | null;
     /**
@@ -117,25 +116,6 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
      * 「单测之间不能共享状态」的设计保持不变，只是把实例的**位置**换了。
      */
     drafts: DraftStore;
-    /**
-     * ⭐ **「它在跑，但这一轮的内容我拿不到」**（2026-12-04）—— 浮条里一条状态胶囊。
-     *
-     * ## 为什么这个判据由上层给
-     *
-     * 它需要两个值：`liveAgents.isBusy(id)`（侧栏那路订阅，跨 agent 全收）
-     * 和 `chat.hasLiveStream(id)`（当前会话的内存态）。**两个都不在组件层**
-     * —— 跟 `growth` / `onContinue` 同一个纪律：组件只画，不自己查数据。
-     *
-     * 判据本体是纯函数 `$lib/chat/live-elsewhere.ts::showsLiveElsewhere`
-     * （四格真值表已穷举）。
-     *
-     * ## ⚠️ 它**不是** `streaming`
-     *
-     * `streaming` = 内存里有一条正在吐的 assistant 气泡（看得见正文）。
-     * 本 prop = 在跑但**看不见正文**（被传呼唤醒的那一轮，事件从没进过内存）。
-     * 两者互斥：`streaming` 为真时上层判据已经返回 false。
-     */
-    liveElsewhere?: boolean;
   } = $props();
 
   /*
@@ -381,7 +361,7 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
    * 任务按钮要「有任务就在」—— 不在生成、也没滚上去时它也得在，
    * 否则用户看不到「agent 还挂着 3 个后台任务」。
    */
-  const floatBarVisible = $derived(streaming || !atBottom || procs.hasAny || liveElsewhere);
+  const floatBarVisible = $derived(streaming || !atBottom || procs.hasAny);
 
   /**
    * 关面板：点外面 / Esc。
@@ -1197,42 +1177,6 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
 
           判据：谁退化之后**没人能认出来**，谁就最后退。
         -->
-        <!--
-          ⭐ **「它在跑，但这一轮的内容我拿不到」**（2026-12-04，煊真机报）
-
-          ## 它填的是哪一格
-
-          被传呼中心 / 后台任务唤醒的 agent 会在后台起一轮。用户点开它时：
-          内存里没有骨架（`chatStore.route` 对没打开过的会话整批丢事件）、
-          库里也没有这一轮（落库在 `Stage::TurnEnd` 才发生）
-          ⇒ 消息区是空的，而它真在跑。
-
-          这一格**不是加载中**：转圈等一会儿就有内容，这个要等**一整轮**跑完。
-          所以文案写「正在运行中」+ `title` 里说清代价（见 `zh.ts` 的 `liveElsewhereHint`）。
-
-          ## ⚠️ 位置：状态放最左（跟任务胶囊同一个理由）
-
-          它回答的是「它现在在干什么」—— 一个**状态**，不是一个动作。
-          动作靠右（停止生成 / 回到底部），状态放外侧。
-
-          ## 高度必须跟 `--stop-float-h` 一致
-
-          跟任务胶囊同一条：`.msgs.streaming` 的让位内边距靠 `--float-bar-h` 算。
-          给高一点就会「有时候盖住最后一行」。
-        -->
-        {#if liveElsewhere}
-          <div
-            class="live-elsewhere"
-            data-testid="live-elsewhere"
-            title={t().chat.liveElsewhereHint}
-            aria-label={t().chat.liveElsewhereHint}
-            role="status"
-          >
-            <span class="live-elsewhere-dot" aria-hidden="true"></span>
-            <span class="whitespace-nowrap">{t().chat.liveElsewhere}</span>
-          </div>
-        {/if}
-
         {#if procs.hasAny}
           <button
             bind:this={processBtnEl}
@@ -1851,62 +1795,6 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
   }
   .float-bar > * {
     pointer-events: auto;
-  }
-
-  /* ⭐ **「后台起的那一轮在跑」状态胶囊**（2026-12-04）
-
-     为什么不用 shadcn 的 `Button`：它不是按钮，**点它没任何事发生**。
-     长得像按钮会让人去点（点完什么都不发生 = #886 那类「看起来能做」的坑）。
-     所以它是个 `role="status"` 的哑胶囊，`pointer-events: auto` 只为了让
-     `title` 能弹出来（容器是 `pointer-events: none`）。
-
-     ⚠️ 高度跟 `--stop-float-h` 一致 —— 同一排的元素高矮不一，让位就算错。 */
-  .live-elsewhere {
-    display: flex;
-    align-items: center;
-    /* ⚠️ 间距一律走令牌（`check:tokens` 会拦新写的 px） */
-    gap: var(--sp-2);
-    height: var(--stop-float-h);
-    padding: 0 var(--sp-3);
-    border-radius: 99px;
-    background: var(--pane-2);
-    border: 1px solid var(--border);
-    color: var(--text-2);
-    font-size: 12px;
-    white-space: nowrap;
-    box-shadow: var(--shadow-pop);
-    /* 光标不动它 —— 它不可读也不可点 */
-    cursor: default;
-    user-select: none;
-  }
-
-  /* 呼吸的小圆点：唯一能表达「还活着」的动效。
-     ⚠️ `animation` 而不是 `<svg>` —— 图标闸门（`check-icons`）把手写 SVG 当债拦。 */
-  .live-elsewhere-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: currentColor;
-    animation: live-elsewhere-pulse 1.6s ease-in-out infinite;
-  }
-
-  @keyframes live-elsewhere-pulse {
-    0%,
-    100% {
-      opacity: 0.25;
-    }
-    50% {
-      opacity: 1;
-    }
-  }
-
-  /* ⚠️ 系统设了「减少动态」就不呼吸（前庭敏感的人会被小东西闪到） */
-  @media (prefers-reduced-motion: reduce) {
-    .live-elsewhere-dot {
-      animation: none;
-      opacity: 0.7;
-    }
   }
 
   /* ⭐ **后台任务面板**（issue #571）—— 非模态，不遮罩，不抢焦点。

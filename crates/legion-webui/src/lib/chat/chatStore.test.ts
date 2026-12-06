@@ -172,15 +172,53 @@ describe("chatStore 归属路由（#156）", () => {
     expect(texts(chat.messages)).toBe("");
   });
 
-  it("没打开过的 agent 不缓存（切过去是空的）", () => {
+  it("⭐ 没打开过的 agent 也收骨架：切过去看得到正在跑的那轮（#1373）", () => {
     chat.setAgent("t1");
-    // ghost 从没 setAgent 过
+    // ghost 从没 setAgent 过 —— 模拟被传呼唤醒、用户在别的会话
     mockBus.emit("agent:stream", turnStart("ghost", "ghost#1"));
     mockBus.emit("agent:stream", iterStart("ghost", "ghost#1"));
     mockBus.emit("agent:stream", delta("ghost", "ghost#1", "偷偷长"));
 
     chat.setAgent("ghost");
-    expect(chat.messages).toHaveLength(0);
+    // 跟用户发消息一样：一条 assistant 骨架 + 正在吐的正文
+    expect(chat.messages).toHaveLength(1);
+    expect(chat.messages[0].kind).toBe("assistant");
+    expect(texts(chat.messages)).toBe("偷偷长");
+    // 关键：hydrated=true ⇒ hasLiveStream 为真 ⇒ 浮条出「停止生成」且能中断
+    expect(chat.hasLiveStream("ghost")).toBe(true);
+  });
+
+  it("⭐ 后台轮跑完落库：hydrated=true ⇒ 切过去走 loadFresh 不留实时残影", () => {
+    chat.setAgent("t1");
+    mockBus.emit("agent:stream", turnStart("ghost", "ghost#1"));
+    mockBus.emit("agent:stream", iterStart("ghost", "ghost#1"));
+    mockBus.emit("agent:stream", delta("ghost", "ghost#1", "后台吐完"));
+    mockBus.emit("agent:stream", done("ghost", "ghost#1"));
+
+    chat.setAgent("ghost");
+    // 跑完了 ⇒ hasLiveStream 假 ⇒ App.loadMessages 会 isReset=true → loadFresh
+    expect(chat.hasLiveStream("ghost")).toBe(false);
+    expect(chat.isHydrated("ghost")).toBe(true);
+    // loadFresh 整体替换：库里的完整轮进来，实时那条不残留（只一条、id 是 hist:）
+    chat.loadFresh(
+      "ghost",
+      [
+        {
+          kind: "assistant",
+          id: "hist:ghost#1#m0",
+          iters: [
+            {
+              index: 1,
+              parts: [{ kind: "text", text: "后台吐完", status: "done" }],
+            },
+          ],
+          status: "done",
+        },
+      ],
+      { hasOlder: false },
+    );
+    expect(chat.messages).toHaveLength(1);
+    expect(chat.messages[0].id).toBe("hist:ghost#1#m0");
   });
 
   it("isHydrated：首次 false，load 之后 true（空对话也算对齐）", () => {
