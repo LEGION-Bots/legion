@@ -41,6 +41,8 @@
     isApproved,
     isOverdue,
     isPendingApproval,
+    itemMenuValue,
+    listIdFromMenuValue,
     ownerMarks,
     type TodoItem,
     type TodoSmartView,
@@ -340,22 +342,31 @@
   let dragGhost = $state<{ name: string; target: string | null; x: number; y: number } | null>(null);
 
   /**
-   * 拖拽结果的短暂提示。
+   * 拖拽 / 移动结果的短暂提示。
    *
    * ⚠️ **这不是调试代码，是必需的反馈**：拖拽是"盲操作"，
    * 用户松手之后必须知道"到底成没成、进了哪个组"。
    * 没有它的话，一次失败的拖拽看起来跟"什么都没发生"一模一样。
+   *
+   * ⭐ 2026-12-06：从「一句字符串」变成 `{ text, undo? }` —— 「移动到…」移完这条
+   * 就从当前列表里**消失**了，不给撤销等于逼用户自己去另一个列表里找回来。
+   * 带 undo 的多留几秒（2.2s 来不及读完再点）。
    */
-  let dragToast = $state<string | null>(null);
+  let dragToast = $state<{ text: string; undo?: () => void | Promise<void> } | null>(null);
   let dragToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function showDragToast(msg: string) {
-    dragToast = msg;
+  /** 不带撤销的超时 —— 拖拽那种「已经看见结果了」的提示，停久了反而挡事 */
+  const TOAST_MS = 2200;
+  /** 带撤销的超时 —— 要留得下人「读完 + 决定 + 移鼠标 + 点」 */
+  const TOAST_UNDO_MS = 6000;
+
+  function showDragToast(msg: string, undo?: () => void | Promise<void>) {
+    dragToast = { text: msg, undo };
     if (dragToastTimer) clearTimeout(dragToastTimer);
     dragToastTimer = setTimeout(() => {
       dragToast = null;
       dragToastTimer = null;
-    }, 2200);
+    }, undo ? TOAST_UNDO_MS : TOAST_MS);
   }
 
   /** 移动超过这个像素才算"拖"，否则当点击 —— 否则手一抖就把行拖走了 */
@@ -488,6 +499,54 @@
       const ok = await todoStore.moveList(listId, groupId);
       writeError = null;
       showDragToast(t().todo.drag.done);
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /**
+   * 把**一条待办**挪到另一个列表（右键「移动到…」，2026-12-06 煊定：只做右键）。
+   *
+   * ## 跟 `dropInto` 不是同一件事
+   *
+   * | | 动的是 | 存进哪 |
+   * |---|---|---|
+   * | `dropInto` | **列表**的归属分组 | `moveTodoList`（`group_id`） |
+   * | `moveItemTo` | **条目**的归属列表 | `patchItem` → `listId`（`list_id`） |
+   *
+   * ## ⚠️ 空串不是 null
+   *
+   * `patchItem` 的契约是「`undefined` = 不改，空串 = 清空」（serde 把 null/undefined
+   * 都当 `None`）。所以「移到无列表」必须传 `""`，传 `null` 会变成"什么都不发生"——
+   * 而这种失效**没有任何报错**，只看到点了没反应。
+   *
+   * ## ⚠️ 撤销必须存"原值"而不是"上一跳"
+   *
+   * `from` 在动手**之前**取。移完之后 `item` 对象可能已经被 `refresh()` 换掉
+   * （而且它很可能已经不在当前视图里了）—— 拿它算回去就等于拿一份过期快照反推。
+   */
+  async function moveItemTo(item: TodoItem, listId: string | null) {
+    const from = item.listId ?? null;
+    // 已经是这个列表了 ⇒ 不是错误，只是没事可做（菜单里那一项本来就带着勾）
+    if (from === listId) {
+      return;
+    }
+    const targetName = listId === null ? null : (todoStore.lists.find((l) => l.id === listId)?.name ?? null);
+    try {
+      await todoStore.patchItem(item.id, { listId: itemMenuValue(listId) });
+      writeError = null;
+      showDragToast(
+        targetName === null ? t().todo.move.out : t().todo.move.to(targetName),
+        async () => {
+          try {
+            await todoStore.patchItem(item.id, { listId: itemMenuValue(from) });
+            writeError = null;
+          } catch (e) {
+            // ⚠️ 撤销失败也得看得见 —— 静默失败会让用户以为已经救回来了
+            writeError = e instanceof Error ? e.message : String(e);
+          }
+        },
+      );
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
     }
@@ -1043,7 +1102,32 @@
      落点就永远找不到（拖拽预览的经典坑）。
 -->
 {#if dragToast}
-  <div class="drag-toast" role="status">{dragToast}</div>
+  <div class="drag-toast" class:has-undo={!!dragToast.undo} role="status">
+    <span>{dragToast.text}</span>
+    {#if dragToast.undo}
+      <!--
+        ⭐ 撤销（2026-12-06）：移走一条待办之后它从当前列表里**消失**了。
+        ⚠️ 先把 `undo` 取出来再清 toast —— 否则回调里碰 `dragToast.undo`
+           已经是 null（自己把自己抹掉了）。
+      -->
+      <Button
+        variant="ghost"
+        size="sm"
+        class="toast-undo"
+        onclick={() => {
+          const run = dragToast?.undo;
+          dragToast = null;
+          if (dragToastTimer) {
+            clearTimeout(dragToastTimer);
+            dragToastTimer = null;
+          }
+          void run?.();
+        }}
+      >
+        {t().todo.move.undo}
+      </Button>
+    {/if}
+  </div>
 {/if}
 
 
@@ -1565,6 +1649,66 @@
        原来是两份 markup 各写各的，结果漂了三次（日期竖排 / 笔记数不渲染 / 元信息条件不一致），
        所以抽成 snippet：同一个内容只留一个入口。容器（`.row` / `Card.Root`）各自保留。
   -->
+  <!--
+    ⭐ 条目右键菜单的**内容**（列表行与看板卡片共用）—— 跟 `todoRowBody` 同一个道理：
+       同一份菜单只留一个入口，两处各自只负责包 `ContextMenu.Root` + `Trigger`。
+
+    ## 为什么是 `RadioGroup` 而不是一排普通 `Item`
+
+    一条待办的归属列表是**单选**（`item.list_id` 一个字段），而且用户打开菜单
+    最想知道的是『它现在到底在哪』—— `RadioItem` 自带勾选位（当前那个打勾），
+    读屏软件也能念出「选中」语义。一排普通 Item 得自己画勾、自己维护"谁算选中"。
+
+    ## ⚠️ `value` 不能 `bind:`
+
+    这里**不需要也不应该**双向绑定：真相在 `item.listId`（数据库），菜单只是把它读出来。
+    因此用受控 `value` + `onValueChange`：选一下就 `patchItem`，刷完新数据
+    `item.listId` 变了、菜单里的勾自动跟着走。
+
+    ## ⚠️ 空串 = 「无列表」这一项的值
+
+    `patchItem` 的契约是空串=清空（见 `moveItemTo` 的注释）。所以这一项 `value=""`，
+    回调里 `v === ""` 就翻成 `null` 再传给 `moveItemTo`。
+  -->
+  {#snippet itemMenuContent(item: TodoItem)}
+    <ContextMenu.Content>
+      <ContextMenu.Sub>
+        <ContextMenu.SubTrigger>{t().todo.actions.moveTo}</ContextMenu.SubTrigger>
+        <ContextMenu.SubContent>
+          <ContextMenu.RadioGroup
+            value={itemMenuValue(item.listId)}
+            onValueChange={(v) => void moveItemTo(item, listIdFromMenuValue(v))}
+          >
+            {#each tree.groups as entry (entry.group.id)}
+              {#if entry.lists.length > 0}
+                <ContextMenu.Group>
+                  <ContextMenu.GroupHeading>{entry.group.name}</ContextMenu.GroupHeading>
+                  {#each entry.lists as l (l.id)}
+                    <!-- ⚠️ `closeOnSelect`：选完就关 —— 移动已经生效、条目很可能已经
+                         从当前视图消失，菜单还开着只会让人以为没点上 -->
+                    <ContextMenu.RadioItem value={l.id} closeOnSelect>{l.name}</ContextMenu.RadioItem>
+                  {/each}
+                </ContextMenu.Group>
+              {/if}
+            {/each}
+            {#if tree.ungrouped.length > 0}
+              <ContextMenu.Group>
+                <ContextMenu.GroupHeading>{t().todo.sections.ungrouped}</ContextMenu.GroupHeading>
+                {#each tree.ungrouped as l (l.id)}
+                  <ContextMenu.RadioItem value={l.id} closeOnSelect>{l.name}</ContextMenu.RadioItem>
+                {/each}
+              </ContextMenu.Group>
+            {/if}
+            <ContextMenu.Separator />
+            <ContextMenu.RadioItem value="" closeOnSelect>
+              {t().todo.actions.moveToNone}
+            </ContextMenu.RadioItem>
+          </ContextMenu.RadioGroup>
+        </ContextMenu.SubContent>
+      </ContextMenu.Sub>
+    </ContextMenu.Content>
+  {/snippet}
+
   {#snippet todoRowBody(item: TodoItem)}
             <button
               class="ck"
@@ -1778,31 +1922,36 @@
                           但原版没 `overflow:hidden`，压扁时文字是“溢出到卡外”；
                           而 `Card` 自带 `overflow-hidden` ⇒ 变成**文字被裁掉**（更糟）。
                           实测（792×516 视口）：卡片 clientHeight 38 / scrollHeight 91。 -->
-                  <Card.Root
-                    size="sm"
-                    role="button"
-                    tabindex={0}
-                    class="shrink-0 cursor-pointer overflow-hidden p-0"
-                    onclick={(e) => {
-                      e.currentTarget.focus();
-                      todoStore.openItem(item);
-                    }}
-                    onkeydown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        todoStore.openItem(item);
-                      }
-                    }}
-                  >
-                    <!--
-                      ⚠️ 外层 `Card` 只是**容器**（那张浮起的纸）；行内容跟列表视图共用
-                         `todoRowBody`。`p-0` 把 Card 自己的 padding 让给 `.row`，
-                         这样两种形态的行内边距 / hover 底 / 星标锚点只有一份。
-                    -->
-                    <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
-                      {@render todoRowBody(item)}
-                    </div>
-                  </Card.Root>
+                  <ContextMenu.Root>
+                    <ContextMenu.Trigger class="contents">
+                      <Card.Root
+                        size="sm"
+                        role="button"
+                        tabindex={0}
+                        class="shrink-0 cursor-pointer overflow-hidden p-0"
+                        onclick={(e) => {
+                          e.currentTarget.focus();
+                          todoStore.openItem(item);
+                        }}
+                        onkeydown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            todoStore.openItem(item);
+                          }
+                        }}
+                      >
+                        <!--
+                          ⚠️ 外层 `Card` 只是**容器**（那张浮起的纸）；行内容跟列表视图共用
+                             `todoRowBody`。`p-0` 把 Card 自己的 padding 让给 `.row`，
+                             这样两种形态的行内边距 / hover 底 / 星标锚点只有一份。
+                        -->
+                        <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
+                          {@render todoRowBody(item)}
+                        </div>
+                      </Card.Root>
+                    </ContextMenu.Trigger>
+                    {@render itemMenuContent(item)}
+                  </ContextMenu.Root>
                 {/each}
                 {#if cols[col].length === 0}
                   <!-- ⚠️ 空列给一句虚线占位，不显示"0 项"灰字（那看着像坏了） -->
@@ -1860,32 +2009,37 @@
                   ⭐ 点整行 = 打开详情抽屉（v13）。
                   ⚠️ 圆圈和星标要 `stopPropagation` —— 不然点勾选会把抽屉也打开。
                 -->
-                <div
-                  class="row group/row"
-                  class:cur={todoStore.openedItem?.id === item.id}
-                  role="button"
-                  tabindex="0"
-                  onclick={(e) => {
-                    // ⚠️ 先手动聚焦这一行 —— **鼠标点 div 不会自动聚焦**
-                    //    （只有 button/a 会）。不聚焦的话抽屉关闭时无从"还焦点"，
-                    //    焦点会掉到 body，键盘用户就迷路了。
-                    e.currentTarget.focus();
-                    todoStore.openItem(item);
-                  }}
-                  onkeydown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      todoStore.openItem(item);
-                    }
-                  }}
-                >
-                  <!--
-                    ⭐ 圆圈四态（v12）—— **状态不用文字**，圆圈自己说。
-                    「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
-                    旋转只负责"它还活着"；reduced-motion / 静态截图下也不丢信息）。
-                  -->
-                {@render todoRowBody(item)}
-                </div>
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger class="contents">
+                    <div
+                      class="row group/row"
+                      class:cur={todoStore.openedItem?.id === item.id}
+                      role="button"
+                      tabindex="0"
+                      onclick={(e) => {
+                        // ⚠️ 先手动聚焦这一行 —— **鼠标点 div 不会自动聚焦**
+                        //    （只有 button/a 会）。不聚焦的话抽屉关闭时无从"还焦点"，
+                        //    焦点会掉到 body，键盘用户就迷路了。
+                        e.currentTarget.focus();
+                        todoStore.openItem(item);
+                      }}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          todoStore.openItem(item);
+                        }
+                      }}
+                    >
+                      <!--
+                        ⭐ 圆圈四态（v12）—— **状态不用文字**，圆圈自己说。
+                        「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
+                        旋转只负责"它还活着"；reduced-motion / 静态截图下也不丢信息）。
+                      -->
+                    {@render todoRowBody(item)}
+                    </div>
+                  </ContextMenu.Trigger>
+                  {@render itemMenuContent(item)}
+                </ContextMenu.Root>
               {/each}
               {/if}
             </div>
@@ -3073,6 +3227,34 @@
     color: var(--text-1);
     font-size: var(--fs-meta);
     white-space: nowrap;
+    /* 带撤销时右边要排一颗按钮 */
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  /**
+   * ⚠️ 带撤销的 toast **必须能点** —— 上面那条 `pointer-events: none` 是为了
+   *    纯提示不挡交互，而撤销按钮恰恰相反。只在有按钮时放开，别把整条提示
+   *    变成一堵挡住底下内容的墙。
+   */
+  .drag-toast.has-undo {
+    pointer-events: auto;
+    padding-right: var(--sp-2);
+  }
+
+  .drag-toast .toast-undo {
+    height: auto;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    color: var(--primary);
+  }
+
+  /* 撤销按钮的 hover 不能跟着 `ghost` 变灰字 —— 它是一个"可点的动作" */
+  .drag-toast .toast-undo:hover {
+    color: var(--primary);
+    background: var(--muted);
   }
 
   .drag-ghost .to {

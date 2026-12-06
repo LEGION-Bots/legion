@@ -1289,6 +1289,9 @@ export const en: Messages = {
       renameGroup: "Rename group",
       renameHint: "Double-click to rename · drag between groups · right-click for more",
       moveOut: "Remove from group",
+      /** Item right-click: move it to another list (different axis from `moveOut`). */
+      moveTo: "Move to",
+      moveToNone: "No list (Tasks only)",
       deleteList: "Delete list (move to trash)",
       deleteGroup: "Delete group",
       star: "Mark as important",
@@ -1337,6 +1340,12 @@ export const en: Messages = {
       noTargetShort: "nowhere",
       dropHere: "Drop here to remove from a group",
       failed: "Move failed",
+    },
+    /** Moving an item via right-click — needs undo, it vanishes from the current list. */
+    move: {
+      to: (name: string) => `Moved to "${name}"`,
+      out: "Removed from list",
+      undo: "Undo",
     },
     trash: {
       title: "Trash",
