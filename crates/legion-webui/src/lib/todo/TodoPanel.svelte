@@ -1564,19 +1564,52 @@
               {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
             </button>
             <div class="rx">
-              <div
-                class="rt"
-                class:done={item.status === "done"}
-                class:approved={isApproved(item)}
-                class:cancelled={item.status === "cancelled"}
-              >
-                {item.content}
+              <!--
+                ⭐ **标题行 = 标题 + 「待审批」chip**（煊 2026-12-06 拍板，从元信息行挪上来）。
+
+                理由（煊的原话）：「放到右下角以后会跟截止日期的时间撞车」。
+                实测成立：chip 和日期都在 `.meta-tail` 右端，日期长度一变（`今天` / `3 天后` /
+                `2026-12-31`），chip 就得跟着挤；窄列里两样东西抢同一块地方。
+
+                ⚠️ chip **必须放在 `.rt` 外面**：`.rt.done.approved` 的 `line-through`
+                   会连 chip 一起划掉 —— 而 chip 恰恰在说「还没审批」，被划掉就自相矛盾。
+                ⚠️ 顺序也不能反：chip 在标题**之后**是「这条待办的一个附注」，
+                   放在标题前面会被读成「这个 chip 属于下一条」。
+              -->
+              <div class="rt-line">
+                <div
+                  class="rt"
+                  class:done={item.status === "done"}
+                  class:approved={isApproved(item)}
+                  class:cancelled={item.status === "cancelled"}
+                >
+                  {item.content}
+                </div>
+                {#if isPendingApproval(item)}
+                  <!--
+                    ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
+                    ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
+                       **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
+                    ⚠️ 用 **warning 琥珀**（= 跟抽屉的同一个状态同一套 token），2026-12-06 煊定：
+                       「绿 badge 让人觉得不用注意，而待审批恰恰是要人去点的」。
+                       原来担心「琥珀已经表示重要，再加一义会混」—— 实测不会：
+                       **形状不同**（星标是填充的 ★ 图标、这是带框的 chip）、
+                       **位置不同**（星标绝对定位在右上、chip 跟在标题后面）。
+                    ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
+                  -->
+                  <Badge
+                    variant="outline"
+                    class={pendingChip}
+                  >
+                    {t().todo.badge.pendingReview}
+                  </Badge>
+                {/if}
               </div>
               <!--
                 ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
                 ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
               -->
-              {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || item.notes.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due) || isPendingApproval(item)}
+              {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || item.notes.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due)}
                 <div class="rm">
                   <div class="meta-lead">
                     {#if marks(item).author !== null}
@@ -1602,25 +1635,6 @@
                     {/if}
                   </div>
                   <div class="meta-tail">
-                    {#if isPendingApproval(item)}
-                      <!--
-                        ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
-                        ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
-                           **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
-                        ⚠️ 用 **warning 琥珀**（= 跟抽屉的同一个状态同一套 token），2026-12-06 煊定：
-                           「绿 badge 让人觉得不用注意，而待审批恰恰是要人去点的」。
-                           原来担心「琥珀已经表示重要，再加一义会混」—— 实测不会：
-                           **形状不同**（星标是填充的 ★ 图标、这是带框的 chip）、
-                           **位置不同**（星标绝对定位在右上、chip 在元信息行）。
-                        ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
-                      -->
-                      <Badge
-                        variant="outline"
-                        class={pendingChip}
-                      >
-                        {t().todo.badge.pendingReview}
-                      </Badge>
-                    {/if}
                     {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
                       <span class:overdue={isOverdue(item, nowMs)}
                         >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
@@ -2540,24 +2554,48 @@
     min-width: 0;
   }
 
+  /**
+   * ⭐ 标题行：**标题 + 「待审批」chip 同一行**（煊 2026-12-06 拍板，从元信息行挪上来）。
+   *
+   * 理由（煊的原话）：「放到右下角以后会跟截止日期的时间撞车」。
+   * 实测成立：chip 和日期原来都挤在 `.meta-tail` 右端，日期长度一变
+   * （`今天` / `3 天后` / `2026-12-31`）chip 就得跟着让位；窄列里更是抢同一块地方。
+   * 挪到标题后面，两者互不相干了。
+   *
+   * ⚠️ `align-items: baseline` 不是 center：标题可能换行成两行，
+   *    center 会让 chip 掉到两行之间的垂直位置，看着像浮在外面。
+   * ⚠️ `.rt` 用 `flex: 0 1 auto`（不是 `flex: 1`）—— 设成 1 会把 chip 推到行最右，
+   *    那就等于原样搬回右边了。要让标题**按内容宽度**，chip 紧跟其后。
+   *
+   * ⚠️ 右边留出星标的位置 —— 否则长标题会跑到星星底下（星标是绝对定位的）。
+   *    30px = row 自身 padding 12 + 这里 30 = 文字收在距行右 42；
+   *    ★ 按钮盒左边缘也在 42（border 1 + right 19 + size 22），
+   *    ★ **墨迹**左边界实测在距行右 37 → **净空 5px**（191px 窄列实测 4.7~5.2）。
+   *    ⚠️ 这个 padding 从 `.rt` 挪到**这一层**：chip 也住在标题行里、也要让开星标。
+   *
+   *    ⚠️ 这里原先是 12px（距行右 24），当时换的是另一个对齐：
+   *       「文字右边缘 = 日期右边缘 = ★ 墨迹右边缘」三者一条竖线。
+   *       那个对齐只在宽窗口成立 —— 看板卡片进窄列只有 ~191px 宽，
+   *       长标题直接压到星星下面（同会话 A/B：12px 时 9 张卡 **4 张压字**，
+   *       最坏重叠 9.4px；30px 时 0 张）。2026-12-06 煊拍板：**让位，不对齐**。
+   *    现在的契约是「文字右边缘 = 日期右边缘」（两者同值同改，仍然齐）；
+   *    代价是它们不再跟 ★ 墨迹共线 —— 星标是绝对定位的浮层，本来就不该参与正文对齐。
+   *    ⚠️ .rm 必须跟这里同值，否则日期和标题又差一截（历史上差过 24px）。
+   */
+  .rt-line {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding-right: 30px;
+  }
+
   .rt {
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: var(--fs-body);
     color: var(--text-1);
     line-height: 1.5;
-    /* ⚠️ 右边留出星标的位置 —— 否则长标题会跑到星星底下（星标是绝对定位的）。
-       30px = row 自身 padding 12 + 这里 30 = 文字收在距行右 42；
-       ★ 按钮盒左边缘也在 42（border 1 + right 19 + size 22），
-       ★ **墨迹**左边界实测在距行右 37 → **净空 5px**（191px 窄列实测 4.7~5.2）。
-
-       ⚠️ 这里原先是 12px（距行右 24），当时换的是另一个对齐：
-          「文字右边缘 = 日期右边缘 = ★ 墨迹右边缘」三者一条竖线。
-          那个对齐只在宽窗口成立 —— 看板卡片进窄列只有 ~191px 宽，
-          长标题直接压到星星下面（同会话 A/B：12px 时 9 张卡 **4 张压字**，
-          最坏重叠 9.4px；30px 时 0 张）。2026-12-06 煊拍板：**让位，不对齐**。
-       现在的契约是「文字右边缘 = 日期右边缘」（两者同值同改，仍然齐）；
-       代价是它们不再跟 ★ 墨迹共线 —— 星标是绝对定位的浮层，本来就不该参与正文对齐。
-       ⚠️ .rm 必须跟这里同值，否则日期和标题又差一截（历史上差过 24px）。 */
-    padding-right: 30px;
+    /* ⚠️ 右边让位的 30px 已挪到 `.rt-line` —— chip 也在标题行里，同样得让开星标。 */
   }
 
   /*
@@ -2600,7 +2638,7 @@
     align-items: flex-start;
     gap: 10px;
     margin-top: 5px;
-    /* ⚠️ 跟 .rt 保持一致（30px，理由见 .rt 那段）—— 否则日期和标题文字不在同一条竖线上，
+    /* ⚠️ 跟 `.rt-line` 保持一致（30px，理由见那段）—— 否则日期和标题文字不在同一条竖线上，
        「日期右对齐」实际上没和任何东西对齐，看着像浮在外面（实测差过 24px） */
     padding-right: 30px;
     font-size: var(--fs-meta);
