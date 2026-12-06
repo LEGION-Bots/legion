@@ -1535,6 +1535,119 @@
            看板 ⇒ 不滚，撑满（board-mode 把 overflow 关掉，让 .board 的 height:100% 生效）
            不做这个区分，看板就会"挂在半空中"（v10 踩过） -->
       <div class="cbody" bind:clientWidth={bodyW} class:board-mode={showBoard && todoStore.state !== "error"}>
+  <!--
+    ⭐ 行内容（圆圈 + 标题 + 元信息 + 星标）—— **列表行与看板卡片共用这一份**。
+    ⚠️ 2026-12-06（煊定的统一）：看板卡片只是个**容器**，里面必须跟左边列表行长一样。
+       原来是两份 markup 各写各的，结果漂了三次（日期竖排 / 笔记数不渲染 / 元信息条件不一致），
+       所以抽成 snippet：同一个内容只留一个入口。容器（`.row` / `Card.Root`）各自保留。
+  -->
+  {#snippet todoRowBody(item: TodoItem)}
+            <button
+              class="ck"
+              class:done={item.status === "done"}
+              class:doing={item.status === "doing"}
+              class:cancelled={item.status === "cancelled"}
+              onclick={(e) => {
+                e.stopPropagation();
+                void todoStore.toggleDone(item);
+              }}
+              aria-label={item.status === "done"
+                ? t().todo.actions.unmarkDone(item.content)
+                : t().todo.actions.markDone(item.content)}
+            >
+              {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
+            </button>
+            <div class="rx">
+              <div
+                class="rt"
+                class:done={item.status === "done"}
+                class:approved={isApproved(item)}
+                class:cancelled={item.status === "cancelled"}
+              >
+                {item.content}
+              </div>
+              <!--
+                ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
+                ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
+              -->
+              {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || item.notes.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due) || isPendingApproval(item)}
+                <div class="rm">
+                  <div class="meta-lead">
+                    {#if marks(item).author !== null}
+                      <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
+                    {/if}
+                    {#if marks(item).assignee !== null}
+                      <span class="mk assignee" class:me={marks(item).assigneeIsMe}
+                        ><span class="sig">@</span>{marks(item).assignee}</span
+                      >
+                    {/if}
+                    {#each item.tags as tag (tag)}
+                      <Badge variant="secondary" class={tagChip}>{tag}</Badge>
+                    {/each}
+                    {#if item.notes.length > 0}
+                      <!-- ⭐ 笔记条数（完整理由见 `noteChip` 那条注释） -->
+                      <span
+                        class={noteChip}
+                        title={t().todo.badge.noteCount(String(item.notes.length))}
+                        aria-label={t().todo.badge.noteCount(String(item.notes.length))}
+                      >
+                        <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />{item.notes.length}
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="meta-tail">
+                    {#if isPendingApproval(item)}
+                      <!--
+                        ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
+                        ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
+                           **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
+                        ⚠️ 用中性虚线段，不用绿也不用琥珀：面板里强调色已三义
+                           （蓝=分配给我、琥珀=重要、红=逾期），再添一义就没人分得清了；
+                           “待审批”本质是"流程未定"，中性最诚实。
+                        ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
+                      -->
+                      <Badge
+                        variant="outline"
+                        class={pendingChip}
+                      >
+                        {t().todo.badge.pendingReview}
+                      </Badge>
+                    {/if}
+                    {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
+                      <span class:overdue={isOverdue(item, nowMs)}
+                        >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
+                      >
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            </div>
+            <!--
+              ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
+              默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
+              ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
+            -->
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class={cn(
+                "absolute top-[10px] right-[19px] size-[22px] p-0 text-muted-foreground opacity-0 transition-opacity",
+                "group-hover/row:opacity-100 focus-visible:opacity-100",
+                "hover:bg-accent hover:text-primary",
+                item.starred && "text-primary opacity-100",
+              )}
+              onclick={(e) => {
+                e.stopPropagation();
+                void todoStore.toggleStar(item);
+              }}
+              title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+              aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+              aria-pressed={item.starred}
+            >
+              <Star class={cn("size-3.5", item.starred && "fill-current")} />
+            </Button>
+  {/snippet}
+
       {#if todoStore.selection.kind === "trash"}
         <!-- ⭐ 废纸篓视图：列出"被扔掉的列表"，每行可恢复。
              ⚠️ 这里显示的是**列表**不是条目 —— 废纸篓归档的单位就是列表。 -->
@@ -1629,7 +1742,7 @@
                     size="sm"
                     role="button"
                     tabindex={0}
-                    class="shrink-0 cursor-pointer gap-2 px-3 py-2.5"
+                    class="shrink-0 cursor-pointer overflow-hidden p-0"
                     onclick={(e) => {
                       e.currentTarget.focus();
                       todoStore.openItem(item);
@@ -1641,90 +1754,13 @@
                       }
                     }}
                   >
-                    <div
-                      class={cn(
-                        "text-sm leading-snug",
-                        // ⭐ 划线 = **审批通过**（煊 2026-12-06 定的规则，跟列表行同一套）：
-                        //    做完了但没人验收 ⇒ 只变淡、不划线 —— 否则两种状态长得一样。
-                        //    ⚠️ 只用 isApproved(item)，别自己写 `approvedAt !== null`：
-                        //    同一个判据只留一个入口（纯净函数在 model.ts）。
-                        isApproved(item)
-                          ? "text-muted-foreground line-through"
-                          : item.status === "done"
-                            ? "text-muted-foreground"
-                            : "text-foreground",
-                      )}
-                    >
-                      {item.content}
-                    </div>
                     <!--
-                      ⚠️ 行尾元信息跟原来的 `.card .cm` **同为 10px**（`--fs-label`）——
-                      `.mk`（纯文字标记）/ `.tag`（现在是 `Badge` + `tagChip`）都锁 10px，
-                      这里用 `text-xs`(12px) 会让同一行里出现两种字号。
+                      ⚠️ 外层 `Card` 只是**容器**（那张浮起的纸）；行内容跟列表视图共用
+                         `todoRowBody`。`p-0` 把 Card 自己的 padding 让给 `.row`，
+                         这样两种形态的行内边距 / hover 底 / 星标锚点只有一份。
                     -->
-                    <div class="flex items-center gap-1.5 text-[length:var(--fs-label)] text-muted-foreground">
-                      <!-- ⭐ 卡片上同一个入口（跟列表行共用一个语义 / 一个 store 方法） -->
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        class={cn(
-                          "text-muted-foreground/60 hover:text-primary hover:bg-accent shrink-0",
-                          item.starred ? "text-primary opacity-100" : "opacity-50 hover:opacity-100",
-                        )}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void todoStore.toggleStar(item);
-                        }}
-                        title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                        aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                        aria-pressed={item.starred}
-                      >
-                        <Star class={cn("size-3", item.starred && "fill-current")} />
-                      </Button>
-                      <!-- ⚠️ 卡片比行窄：这里**不换行**，标签超出就省略（列表视图才是换行的地方） -->
-                      <span class="cm-lead">
-                        {#if marks(item).author !== null}
-                          <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
-                        {/if}
-                        {#if marks(item).assignee !== null}
-                          <span class="mk assignee" class:me={marks(item).assigneeIsMe}
-                            ><span class="sig">@</span>{marks(item).assignee}</span
-                          >
-                        {/if}
-                        {#each item.tags as tag (tag)}
-                          <Badge variant="secondary" class={tagChip}>{tag}</Badge>
-                        {/each}
-                        {#if item.notes.length > 0}
-                          <!-- ⭐ 笔记条数（跟列表行共用 `noteChip`） -->
-                          <span
-                            class={noteChip}
-                            title={t().todo.badge.noteCount(String(item.notes.length))}
-                            aria-label={t().todo.badge.noteCount(String(item.notes.length))}
-                          >
-                            <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />{item.notes.length}
-                          </span>
-                        {/if}
-                      </span>
-                      <!-- ⚠️ `.sp` 原来是个 scoped `flex:1` —— 现在一个 utility 就够，别再单开一条 CSS -->
-                      <span class="flex-1"></span>
-                      <!-- ⭐ 「待审批」跟列表行共用 `pendingChip`（同一状态在两种视图里要长得一样） -->
-                      {#if isPendingApproval(item)}
-                        <Badge variant="outline" class={pendingChip}>{t().todo.badge.pendingReview}</Badge>
-                      {/if}
-                      {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                        <!--
-                          ⚠️ `shrink-0` + `whitespace-nowrap` 不能省（2026-12-06 第二阶段，矮/窄视口截图发现）：
-                            卡片的元信息行是 `flex`，日期默认 `flex-shrink:1` ⇒ 卡片一窄，「2 天后」
-                            会被压成**竖排四行**（实测 792×516 视口）。列表行那边有这个保护
-                            （`.meta-tail` 是 `flex: 0 0 auto`），卡片这边一直没有 —— 所以是两张皮。
-                          `tabular-nums` 跟列表行的 `.meta-tail` 对齐，日期数字才等宽好扫。
-                        -->
-                        <span
-                          class="shrink-0 tabular-nums whitespace-nowrap"
-                          class:overdue={isOverdue(item, nowMs)}
-                          >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
-                        >
-                      {/if}
+                    <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
+                      {@render todoRowBody(item)}
                     </div>
                   </Card.Root>
                 {/each}
@@ -1780,110 +1816,7 @@
                     「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
                     旋转只负责"它还活着"；reduced-motion / 静态截图下也不丢信息）。
                   -->
-                  <button
-                    class="ck"
-                    class:done={item.status === "done"}
-                    class:doing={item.status === "doing"}
-                    class:cancelled={item.status === "cancelled"}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void todoStore.toggleDone(item);
-                    }}
-                    aria-label={item.status === "done"
-                      ? t().todo.actions.unmarkDone(item.content)
-                      : t().todo.actions.markDone(item.content)}
-                  >
-                    {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
-                  </button>
-                  <div class="rx">
-                    <div
-                      class="rt"
-                      class:done={item.status === "done"}
-                      class:approved={isApproved(item)}
-                      class:cancelled={item.status === "cancelled"}
-                    >
-                      {item.content}
-                    </div>
-                    <!--
-                      ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
-                      ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
-                    -->
-                    {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || item.notes.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due) || isPendingApproval(item)}
-                      <div class="rm">
-                        <div class="meta-lead">
-                          {#if marks(item).author !== null}
-                            <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
-                          {/if}
-                          {#if marks(item).assignee !== null}
-                            <span class="mk assignee" class:me={marks(item).assigneeIsMe}
-                              ><span class="sig">@</span>{marks(item).assignee}</span
-                            >
-                          {/if}
-                          {#each item.tags as tag (tag)}
-                            <Badge variant="secondary" class={tagChip}>{tag}</Badge>
-                          {/each}
-                          {#if item.notes.length > 0}
-                            <!-- ⭐ 笔记条数（完整理由见 `noteChip` 那条注释） -->
-                            <span
-                              class={noteChip}
-                              title={t().todo.badge.noteCount(String(item.notes.length))}
-                              aria-label={t().todo.badge.noteCount(String(item.notes.length))}
-                            >
-                              <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />{item.notes.length}
-                            </span>
-                          {/if}
-                        </div>
-                        <div class="meta-tail">
-                          {#if isPendingApproval(item)}
-                            <!--
-                              ⭐ 「待审批」= done 但还没人点「通过」（煊 2026-12-06 定的规则）。
-                              ⚠️ 它跟**划线**是一对：划线只说"审批过了"，所以未通过的 done
-                                 **一定不划线** —— 否则“做完了”和“做完了且验收”长得一样。
-                              ⚠️ 用中性虚线段，不用绿也不用琥珀：面板里强调色已三义
-                                 （蓝=分配给我、琥珀=重要、红=逾期），再添一义就没人分得清了；
-                                 “待审批”本质是"流程未定"，中性最诚实。
-                              ⚠️ 白名单说明见 `todo.badge.pendingReview` 的 i18n 注释。
-                            -->
-                            <Badge
-                              variant="outline"
-                              class={pendingChip}
-                            >
-                              {t().todo.badge.pendingReview}
-                            </Badge>
-                          {/if}
-                          {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                            <span class:overdue={isOverdue(item, nowMs)}
-                              >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
-                            >
-                          {/if}
-                        </div>
-                      </div>
-                    {/if}
-                  </div>
-                  <!--
-                    ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
-                    默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
-                    ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
-                  -->
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class={cn(
-                      "absolute top-[10px] right-[19px] size-[22px] p-0 text-muted-foreground opacity-0 transition-opacity",
-                      "group-hover/row:opacity-100 focus-visible:opacity-100",
-                      "hover:bg-accent hover:text-primary",
-                      item.starred && "text-primary opacity-100",
-                    )}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void todoStore.toggleStar(item);
-                    }}
-                    title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                    aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
-                    aria-pressed={item.starred}
-                  >
-                    <Star class={cn("size-3.5", item.starred && "fill-current")} />
-                  </Button>
+                {@render todoRowBody(item)}
                 </div>
               {/each}
             </div>
@@ -2754,22 +2687,6 @@
      ③ **标签有底色块、标记（`#` / `@`）是纯文字** —— 两者靠形状区分，不靠前缀。
         所以这个 badge **必须带底色**，不能退化成纯文字。 */
 
-  /* 看板卡片上的元信息：**不换行**，超出渐隐（卡片比行窄得多） */
-  .cm-lead {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    overflow: hidden;
-    /*
-     * ⚠️ 2026-12-06（#1382 第二阶段）：原来只有 `overflow: hidden` ⇒ 标签是**硬切**的
-     *    （实测半截「左树」被切掉、看不出还有内容）。改为跟 .meta-lead 同一套 mask 渐隐：
-     *    纯 CSS、零 JS、没溢出时遮罩落在空白上不可见。
-     * ⚠️ `min-width: 0` 不能省 —— 否则 flex 子项拒绝收缩，`overflow` 永远不触发。
-     */
-    -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 20px), transparent);
-    mask-image: linear-gradient(to right, currentColor calc(100% - 20px), transparent);
-  }
 
   /**
    * ⭐ 行尾的打星按钮（2026-10-21 补的**写入口**）。   *

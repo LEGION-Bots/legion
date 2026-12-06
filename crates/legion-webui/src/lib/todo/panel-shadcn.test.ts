@@ -59,15 +59,29 @@ const grab = (name: string) =>
 const PANEL = "TodoPanel.svelte";
 const src = stripComments(read(PANEL));
 
+/**
+ * ⭐ 2026-12-06（煊定的统一）：**看板卡片只是个容器，里面跟列表行同一份**。
+ * 行内容只留一处源码（`{#snippet todoRowBody}`），两个容器各 `{@render}` 一次。
+ * ⚠️ 这几把切刀是为此准备：断言不再去 `Card.Root` 里找内容（那里只有 render），
+ *    否则内容一搬家就整片假红 —— 而那时很容易顺手把断言删掉（那才是真丢东西）。
+ */
+const snippetBody = () =>
+  src.match(/\{#snippet todoRowBody\(item: TodoItem\)\}[\s\S]*?\{\/snippet\}/)?.[0] ?? "";
+const cardBlock = () => src.match(/<Card\.Root[\s\S]*?<\/Card\.Root>/)?.[0] ?? "";
+const renders = () => (src.match(/\{@render todoRowBody\(item\)\}/g) ?? []).length;
+
 describe("接线不许丢（store 方法必须还有调用点）", () => {
   it("圆圈点击 → toggleDone", () => {
     expect(src, "四态圆圈的点击必须调 todoStore.toggleDone —— 删了就变成「点不动」")
       .toMatch(/todoStore\.toggleDone\(item\)/);
   });
 
-  it("星标点击 → toggleStar（列表行和看板卡片两个入口）", () => {
+  it("星标点击 → toggleStar（一份按钮，两个容器都渲染）", () => {
+    // ⚠️ 两个视图**共用一份行内容**（`todoRowBody` snippet）之后，toggleStar
+    //    在源码里只剩 1 处 —— 这不是丢了一个入口：入口数量由 `{@render}` 决定。
     const hits = src.match(/todoStore\.toggleStar\(item\)/g) ?? [];
-    expect(hits.length, "星标入口至少要有两个（列表行 + 看板卡片）").toBeGreaterThanOrEqual(2);
+    expect(hits.length, "星标按钮只有一份（在 snippet 里）").toBe(1);
+    expect(renders(), "两个容器各渲染一次（少一处 = 某个视图没有星标）").toBe(2);
   });
 
   it("左树选中 → select；视图切换 → setViewMode", () => {
@@ -277,23 +291,29 @@ describe("done 的审批语义：通过才划线，未通过挂「待审批」",
     expect(src).not.toMatch(/approvedAt\s*[!=]==?\s*null/);
   });
 
-  it("看板卡片：划线也由 isApproved 决定，老写法（status done 就划）不许回来", () => {
-    const cardBlock = src.match(/<Card\.Root[\s\S]*?<\/Card\.Root>/)?.[0] ?? "";
-    expect(cardBlock).not.toBe("");
-    expect(cardBlock).toMatch(/isApproved\(item\)/);
+  it("看板卡片：划线也由 isApproved 决定（跟列表行同一处源码）", () => {
+    // ⚠️ 内容共用之后这个问题的形状变了：
+    //    只查 Card.Root 段会假红（那里只有 `{@render}`）；
+    //    只查全文件会假绿（列表行那份在，卡片却可能没渲染它）。两个一起才算数。
+    const body = snippetBody();
+    expect(body, "snippet 切不出来 ⇒ 后面的断言全是假绿").not.toBe("");
+    expect(body).toMatch(/class:approved=\{isApproved\(item\)\}/);
     expect(
-      cardBlock,
+      body,
       "`status === done 就直接 line-through` 的老写法回来 = 待审批的条目也被划掉了",
     ).not.toMatch(/item\.status === "done"\s*\?\s*"text-muted-foreground line-through"/);
+    expect(cardBlock(), "看板容器里必须渲染共用内容").toMatch(/\{@render todoRowBody\(item\)\}/);
   });
 
-  it("「待审批」徽标：两处都挂，且共用同一条 class（不许各写一份）", () => {
+  it("「待审批」徽标：条件与样式只有一份，两个容器都渲染", () => {
     expect(src, "pendingChip 常量得在").toMatch(/const pendingChip =/);
     const uses = src.match(/class=\{pendingChip\}/g) ?? [];
-    expect(uses.length, "列表行 + 看板卡片各一处，共 2 处").toBe(2);
-    // 徽标的出现条件必须是 isPendingApproval（不是 status === done —— 那会把已通过的也标上）
+    // ⚠️ 2 → 1：从「两处各写一份」变成「一份共用」—— 这正是这次统一的成果。
+    expect(uses.length, "徽标只有一处（snippet 内）").toBe(1);
+    expect(renders(), "两个容器各渲染一次").toBe(2);
+    // 出现条件必须是 isPendingApproval（不是 status === done —— 那会把已通过的也标上）
     const gates = src.match(/isPendingApproval\(item\)/g) ?? [];
-    expect(gates.length, "至少两处条件 + 一个 import 用法").toBeGreaterThanOrEqual(2);
+    expect(gates.length, "渲染条件 + 元信息行条件，至少 2 处").toBeGreaterThanOrEqual(2);
     expect(src).toMatch(/todo\.badge\.pendingReview/);
   });
 
@@ -304,12 +324,14 @@ describe("done 的审批语义：通过才划线，未通过挂「待审批」",
     expect(en).toMatch(/pendingReview:/);
   });
 
-  it("卡片元信息溢出改成渐隐（硬切会吃掉半个标签、看不出还有内容）", () => {
+  it("卡片专用的 `.cm-lead` 已消失（渐隐那套现在只有 `.meta-lead` 一份）", () => {
+    // ⚠️ 内容统一之后，卡片不再有自己的溢出容器 —— 留着 .cm-lead 就是第二套布局。
+    expect(src, "`.cm-lead` 还在 = 又长出第二种元信息布局").not.toMatch(/cm-lead/);
     const css = src.slice(src.lastIndexOf("<style"));
-    const cmLead = css.match(/\.cm-lead \{([^}]*)\}/)?.[1] ?? "";
-    expect(cmLead).not.toBe("");
-    expect(cmLead, "min-width:0 是 mask 生效的前提").toMatch(/min-width:\s*0/);
-    expect(cmLead, "得有 mask-image 渐隐").toMatch(/mask-image/);
+    const metaLead = css.match(/\.meta-lead \{([^}]*)\}/)?.[1] ?? "";
+    expect(metaLead, "`.meta-lead` 得先能切出来（切不到后面是假绿）").not.toBe("");
+    expect(metaLead, "min-width:0 是 mask 生效的前提").toMatch(/min-width:\s*0/);
+    expect(metaLead, "得有 mask-image 渐隐（硬切会吃掉半个标签）").toMatch(/mask-image/);
   });
 });
 
@@ -320,7 +342,6 @@ describe("done 的审批语义：通过才划线，未通过挂「待审批」",
  *    真的观测是那次 DOM 测量（card.clientHeight 38 / scrollHeight 91），PR 里另附。
  */
 describe("卡片在矮/窄视口下的几何保护", () => {
-  const cardBlock = () => src.match(/<Card\.Root[\s\S]*?<\/Card\.Root>/)?.[0] ?? "";
 
   it("卡片带 shrink-0（否则列装不下时被压扁，而不是让列滚动）", () => {
     // ⚠️ 必须只切 **Card.Root 的开标签** —— 第一版写成 cardBlock().toMatch(/shrink-0/)，
@@ -332,12 +353,19 @@ describe("卡片在矮/窄视口下的几何保护", () => {
     expect(cls, "Card.Root 的 class 里要有 shrink-0").toMatch(/\bshrink-0\b/);
   });
 
-  it("卡片上的日期带 shrink-0 + whitespace-nowrap（否则被压成竖排）", () => {
-    const blk = cardBlock();
-    const dueSpan = blk.match(/class="([^"]*tabular-nums[^"]*)"/)?.[1] ?? "";
-    expect(dueSpan, "日期那一行得能找到（找不到说明结构变了，别让这条假绿）").not.toBe("");
-    expect(dueSpan).toMatch(/shrink-0/);
-    expect(dueSpan).toMatch(/whitespace-nowrap/);
+  it("日期不会被压成竖排：靠共用的 `.meta-tail`（flex:0 0 auto）", () => {
+    // ⚠️ 这条原来是「卡片日期带 shrink-0/whitespace-nowrap」—— 那是**第二套**保护，
+    //    因为卡片当时有自己的一份元信息行（`.cm`）。内容统一之后那张皮没了：
+    //    日期只活在 `.meta-tail` 里，保护也只剩这一份 ⇒ 更不容易漂。
+    //    实测过坏法：卡片窄到 190px 时「2 天后」被压成竖排四行。
+    const body = snippetBody();
+    expect(body, "snippet 切不出来 ⇒ 下面全是假绿").not.toBe("");
+    expect(body, "日期必须挂在共用的 .meta-tail 里").toMatch(/class="meta-tail"/);
+    const css = src.slice(src.lastIndexOf("<style"));
+    const tail = css.match(/\.meta-tail \{([^}]*)\}/)?.[1] ?? "";
+    expect(tail, "`.meta-tail` 得先能切出来").not.toBe("");
+    expect(tail, "日期默认 flex-shrink:1 ⇒ 列一窄就被压成竖排").toMatch(/flex:\s*0 0 auto/);
+    expect(tail, "数字等宽才好扫").toMatch(/tabular-nums/);
   });
 });
 
@@ -348,18 +376,17 @@ describe("卡片在矮/窄视口下的几何保护", () => {
  * 「有 3 条笔记」和「一条没跟进」长得完全一样 —— 属于**信息缺失**。
  */
 describe("笔记条数徽标（列表行 + 看板卡片）", () => {
-  it("noteChip 是唯一一条常量，两处都用它", () => {
+  it("noteChip 是唯一一条常量，只写一份", () => {
     expect(src).toMatch(/const noteChip =/);
     const uses = src.match(/class=\{noteChip\}/g) ?? [];
-    expect(uses.length, "列表行 + 看板卡片各一处，共 2 处").toBe(2);
+    expect(uses.length, "内容只有一份（snippet 内）").toBe(1);
+    expect(renders(), "两个容器各渲染一次").toBe(2);
   });
 
   it("只在有笔记时才出现（0 条不占位）", () => {
     const gates = src.match(/item\.notes\.length > 0/g) ?? [];
-    // 两处渲染条件 + 一处元信息行显示条件（见下一条）
-    expect(gates.length, "至少 3 处：两个渲染条件 + 元信息行条件").toBeGreaterThanOrEqual(3);
-    // ⚠️ 反向：不许出现「无条件渲染 noteChip」（即 class={noteChip} 前面没 if 包着）
-    //    这个反向很难用正则精确表达，所以改用下一条「元信息行条件」兜底。
+    // 一处渲染条件 + 一处元信息行显示条件（后者见下一条）
+    expect(gates.length, "恰好 2 处：渲染条件 + 元信息行条件").toBe(2);
   });
 
   it("列表行的元信息行显示条件里带上 notes（否则只有笔记的条目整行元信息都不渲染）", () => {
@@ -377,10 +404,9 @@ describe("笔记条数徽标（列表行 + 看板卡片）", () => {
   });
 
   it("读屏/悬停拿得到完整语义（图标本身 aria-hidden）", () => {
-    // ⚠️ {0,320} 太短了（真跨度约 380）—— 第一版因此 0 命中而红。
-    //    判据里的数字必须按真实跨度给足余量，但**不能给到跨进下一个块**（那会假绿）。
+    // ⚠️ {0,600} 不能压太小：真实跨度约 380（第一版写 320 ⇒ 0 命中假红）。
     const chips = src.match(/class=\{noteChip\}[\s\S]{0,600}?<\/span>/g) ?? [];
-    expect(chips.length, "两处 noteChip 得能切出来").toBe(2);
+    expect(chips.length, "唯一那处 noteChip 得能切出来").toBe(1);
     for (const chip of chips) {
       expect(chip).toMatch(/aria-label=\{t\(\)\.todo\.badge\.noteCount/);
       expect(chip).toMatch(/title=\{t\(\)\.todo\.badge\.noteCount/);
@@ -418,15 +444,17 @@ describe("标签徽标（.tag → shadcn Badge）", () => {
     ).not.toMatch(/^\s*\.tag\s*\{/m);
   });
 
-  it("两处都用同一个 tagChip 常量，且都走 Badge（不再手搓 span）", () => {
+  it("标签只写一份（snippet 内），两个容器都渲染它", () => {
     expect(src).toMatch(/const tagChip =/);
     const uses = src.match(/class=\{tagChip\}/g) ?? [];
-    expect(uses.length, "列表行 + 看板卡片各一处，共 2 处").toBe(2);
+    // ⚠️ 2 → 1 是**结构变化**（两个视图共用一份行内容），不是断言放水。
+    //    真正的"两处都挂"由下面的 renders()=2 保证。
+    expect(uses.length, "内容只有一份（snippet 内）").toBe(1);
+    expect(renders(), "两个容器各渲染一次").toBe(2);
     expect(src, "手搓的 `<span class=\"tag\">` 不许回来").not.toMatch(/class="tag"/);
-    // ⚠️ 形状判据：标签必须**有底色块**（③ “标签有底色块、标记是纯文字，靠形状区分”）。
-    //    换成 ghost / link variant 就没底色，标签跟 `.mk` 分不出来。
+    // ⚠️ 形状判据：标签必须**有底色块**（“标签有底色块、标记是纯文字，靠形状区分”）。
     const badges = src.match(/<Badge variant="secondary" class=\{tagChip\}>/g) ?? [];
-    expect(badges.length, '两处都得带 variant="secondary"').toBe(2);
+    expect(badges.length, '标签必须带 variant="secondary"（有底色块，跟纯文字 .mk 区分）').toBe(1);
   });
 
   it("tagChip 锁住这四处尺寸（每处掉都有具体坏法）", () => {
@@ -619,5 +647,38 @@ describe("窄内容区降级：不给看板，且不动用户的选择", () => {
   it("窄的时候连视图切换按钮一起收起（不留下「按钮在、但不生效」）", () => {
     const head = src.match(/<div class="chead">[\s\S]*?\{#if !narrow\}[\s\S]*?<ToggleGroup\.Root/)?.[0] ?? "";
     expect(head, "ToggleGroup 得被 `{#if !narrow}` 包着").not.toBe("");
+  });
+});
+
+
+
+/**
+ * ⭐⭐ 2026-12-06（煊定的统一）：**看板卡片只是个容器，里面跟列表行同一份**。
+ *
+ * 原来两处 markup 各写各的，一天之内漂了三次：
+ * ① 日期在卡片里被压成竖排（列表行有 flex:0 0 auto，卡片没有）
+ * ② 笔记条数只有列表行渲染（卡片的元信息行挂在另一个条件上）
+ * ③ done 划线在卡片里是另一套 class 表达式
+ * ⇒ 抽成 `{#snippet todoRowBody}`：同一份内容只留一个入口，容器各自保留。
+ */
+describe("看板卡片 = 容器，内容与列表行同一份", () => {
+  it("行内容只有一处源码（snippet 恰好一个、圆圈 markup 恰好一处）", () => {
+    const snippets = src.match(/\{#snippet todoRowBody\(item: TodoItem\)\}/g) ?? [];
+    expect(snippets.length, "只许一个 snippet（两个就又是两份）").toBe(1);
+    expect(src.match(/class="ck"/g) ?? [], "四态圆圈只许出现一次").toHaveLength(1);
+    expect(src.match(/class="rx"/g) ?? [], "行内容主体只许出现一次").toHaveLength(1);
+  });
+
+  it("两个容器各渲染一次：列表行（.row）+ 看板卡片（Card.Root 里的 .row）", () => {
+    expect(renders(), "两处 render").toBe(2);
+    // 卡片容器：Card.Root 里包一层 .row，容器本身仍是那张"纸"
+    const card = cardBlock();
+    expect(card, "Card.Root 段得能切出来").not.toBe("");
+    expect(card).toMatch(/class="row group\/row"/);
+    expect(card, "Card 自己的 padding 要让给 .row（否则两种形态行内边距不一致）").toMatch(
+      /class="[^"]*\bp-0\b[^"]*"/,
+    );
+    expect(card, "卡片必须保留 shrink-0（列装不下时要滚动，不是被压扁）").toMatch(/shrink-0/);
+    expect(card, "p-0 之后圆角裁切全靠 Card 的 overflow-hidden").toMatch(/overflow-hidden/);
   });
 });
