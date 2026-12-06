@@ -929,7 +929,7 @@
               <Trash2 />
               {t().todo.drawer.deleteItem}
             </InputGroup.Button>
-            <span class="del-hint">{t().todo.drawer.deleteHint}</span>
+            <span class="text-[length:var(--fs-label)] text-[color:var(--text-5)]">{t().todo.drawer.deleteHint}</span>
           </div>
         {/if}
       </div>
@@ -943,9 +943,9 @@
         </div>
 
         {#if item.notes.length === 0}
-          <div class="d-empty">
-            <div class="e1">{t().todo.drawer.notesEmpty}</div>
-            <div class="e2">{t().todo.drawer.notesEmptyHint}</div>
+          <div class="pt-[26px] text-center">
+            <div class="mb-[5px] text-[length:var(--fs-body)] text-[color:var(--text-3)]">{t().todo.drawer.notesEmpty}</div>
+            <div class="text-[length:var(--fs-label)] leading-[1.7] text-[color:var(--text-5)]">{t().todo.drawer.notesEmptyHint}</div>
           </div>
         {:else}
           {#each item.notes as note (note.id)}
@@ -1016,7 +1016,7 @@
       -->
       <div class="d-foot" data-resize-edge>
         {#if item.status === "cancelled"}
-          <div class="d-disabled">{t().todo.drawer.cancelledNoNote}</div>
+          <div class="rounded-[var(--r-item)] border border-dashed border-border bg-[var(--sunken)] px-[11px] py-[9px] text-center text-[length:var(--fs-meta)] text-[color:var(--text-5)]">{t().todo.drawer.cancelledNoNote}</div>
         {:else}
           <!--
             ⭐ 通用 markdown 输入框 —— 跟聊天用**同一个组件 + 同一套风格**：
@@ -1093,7 +1093,7 @@
             onsubmit={(md) => void submit(md)}
             onapi={(a) => (noteApi = a)}
           />
-          <div class="d-hint">
+          <div class="mt-[7px] flex gap-3 text-[length:var(--fs-label)] text-[color:var(--text-5)]">
             <span>{t().todo.drawer.hintSubmit}</span>
             <span>{t().todo.drawer.hintClose}</span>
           </div>
@@ -1359,22 +1359,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .d-empty {
-    padding-top: 26px;
-    text-align: center;
-  }
-
-  .d-empty .e1 {
-    font-size: var(--fs-body);
-    color: var(--text-3);
-    margin-bottom: 5px;
-  }
-
-  .d-empty .e2 {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    line-height: 1.7;
-  }
+  /* ⚠️ `.d-empty` / `.e1` / `.e2`（笔记空态）已换成 utilities（#1382 阶段③）。
+     尺寸 / 颜色 / 行高全在模板上；跟面板的 `emptyBox` **不同档**是故意的：
+     面板是内容区正中一栏字（`px-5 py-11` + 380px 行宽），抽屉是紧凑的 `pt-[26px]`。 */
 
   /**
    * ⭐ **紧凑卡片**（煊 2026-10-21）。
@@ -1473,23 +1460,9 @@
     padding: 10px 16px 12px;
   }
 
-  .d-hint {
-    margin-top: 7px;
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    display: flex;
-    gap: 12px;
-  }
-
-  .d-disabled {
-    padding: 9px 11px;
-    border-radius: var(--r-item);
-    background: var(--sunken);
-    border: 1px dashed var(--border);
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-    text-align: center;
-  }
+  /* ⚠️ `.d-hint` / `.d-disabled` 已换成 utilities（#1382 阶段③）。
+     `.d-disabled` 的虚线框形状没变（`border-dashed` + `--sunken` + `--r-item`），
+     只是从 scoped 搬到了 class 上。 */
 
   /* ── 标记（跟列表行同一套语义）── */
   .mk {
@@ -1540,10 +1513,7 @@
     gap: var(--sp-2);
   }
 
-  .del-hint {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-  }
+  /* ⚠️ `.del-hint` 已换成 utilities（#1382 阶段③）。 */
 
   /* ⚠️ `.review-approved` 已换成 `Badge` + `reviewApprovedChip`（#1382 阶段③）。
      配色仍是 `--info-*`，跟面板那边的「已通过不挂徽标」**不一致** —— 已挂起等煊定。 */

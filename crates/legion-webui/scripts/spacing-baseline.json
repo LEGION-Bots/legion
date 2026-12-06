@@ -8,6 +8,6 @@
   "src/lib/components/MarkdownView.svelte": 16,
   "src/lib/components/PlatformPanel.svelte": 2,
   "src/lib/markdown/bubble.css": 17,
-  "src/lib/todo/TodoDrawer.svelte": 24,
+  "src/lib/todo/TodoDrawer.svelte": 19,
   "src/lib/todo/TodoPanel.svelte": 46
 }
