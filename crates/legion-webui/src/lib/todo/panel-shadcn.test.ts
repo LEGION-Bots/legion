@@ -682,3 +682,59 @@ describe("看板卡片 = 容器，内容与列表行同一份", () => {
     expect(card, "p-0 之后圆角裁切全靠 Card 的 overflow-hidden").toMatch(/overflow-hidden/);
   });
 });
+/**
+ * ⭐ 星标净空（2026-12-06 煊拍板）：标题 / 日期在右边要给星标让位。
+ *
+ * # 为什么这条是「算出来的」而不是「锁 30px」
+ *
+ * 这条几何原来是 12px，换的是一个对齐：「文字右边缘 = 日期右边缘 = ★ 墨迹右边缘」共线。
+ * 但看板卡片进窄列（~190px）后长标题直接钻到星星底下 —— 那个共线只在宽窗口成立。
+ * 煊拍板：**让位，不对齐**。
+ *
+ * ⚠️ 数字是推出来的，不是拍的：
+ *     文字右边缘（距行右）= 行 padding + `.rt` padding
+ *     ★ 按钮盒左边缘（距行右）= 行边框 + right + size
+ *   两者相等 ⇒ `.rt` padding = 1 + 19 + 22 − 12 = **30**
+ * 谁把星标改成 `size-[24px]` 或 `right-[15px]`，这里必须红 —— 否则净空悄悄变负，
+ * 界面上只表现为「有的标题又被星星压了一点」，看不出是几何变了。
+ */
+describe("星标净空：标题/日期给星标让位（30 是算出来的，不是拍的）", () => {
+  const css = () => src.slice(src.lastIndexOf("<style"));
+  const block = (sel: string) => css().match(new RegExp(`\\${sel} \\{([^}]*)\\}`))?.[1] ?? "";
+  const num = (s: string, re: RegExp) => Number(s.match(re)?.[1] ?? NaN);
+
+  it("切刀先能切出来（切不到后面全是假绿）", () => {
+    expect(block(".rt"), "`.rt { }` 切不出来").not.toBe("");
+    expect(block(".rm"), "`.rm { }` 切不出来").not.toBe("");
+    expect(block(".row"), "`.row { }` 切不出来").not.toBe("");
+  });
+
+  it(".rt 与 .rm 的 padding-right 必须同值（历史上差过 24px）", () => {
+    const rt = num(block(".rt"), /padding-right:\s*(\d+)px/);
+    const rm = num(block(".rm"), /padding-right:\s*(\d+)px/);
+    expect(Number.isNaN(rt), "`.rt` 得是 px 字面量（写成 var() 这条判据就失明）").toBe(false);
+    expect(Number.isNaN(rm), "`.rm` 得是 px 字面量").toBe(false);
+    expect(rm, "日期和标题必须落在同一条竖线上").toBe(rt);
+  });
+
+  it("净空 ≥ 0：文字右边缘不许越过星标按钮的左边缘", () => {
+    const rt = num(block(".rt"), /padding-right:\s*(\d+)px/);
+    const rowPad = num(block(".row"), /padding:\s*\d+px\s+(\d+)px/);
+    const rowBorder = num(block(".row"), /border:\s*(\d+)px\s+solid/);
+    // ⚠️ 星标几何在 markup 的 class 串里，不在这段 CSS 里 —— 两个来源都得量
+    const starRight = num(src, /right-\[(\d+)px\][^"]*size-\[/);
+    const starSize = num(src, /size-\[(\d+)px\][^"]*p-0/);
+    expect(
+      [rowPad, rowBorder, starRight, starSize].some(Number.isNaN),
+      "四个输入都得量到：行 padding / 行 border / ★ right / ★ size",
+    ).toBe(false);
+
+    const textEdge = rowPad + rt;
+    const starLeft = rowBorder + starRight + starSize;
+    expect(
+      textEdge,
+      `文字右边缘在距行右 ${textEdge}px，星标按钮盒左边缘在 ${starLeft}px：` +
+        `文字会伸到星星下面 ${textEdge - starLeft}px`,
+    ).toBeGreaterThanOrEqual(starLeft);
+  });
+});
