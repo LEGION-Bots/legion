@@ -758,9 +758,9 @@
           <span class="v" class:status-done={item.status === "done"}>
             {statusText(item)}
             {#if isPendingApproval(item)}
-              <Badge variant="secondary" class={reviewPendingChip}>{t().todo.drawer.pendingReview}</Badge>
+              <Badge variant="secondary" class={reviewPendingChip}>{t().todo.badge.pendingReview}</Badge>
             {:else if isApproved(item)}
-              <Badge variant="secondary" class={reviewApprovedChip}>{t().todo.drawer.approved}</Badge>
+              <Badge variant="secondary" class={reviewApprovedChip}>{t().todo.badge.approved}</Badge>
             {/if}
           </span>
           {#if item.status === "pending"}

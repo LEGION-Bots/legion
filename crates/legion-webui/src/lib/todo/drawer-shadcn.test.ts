@@ -1,0 +1,266 @@
+/**
+ * ⭐ **TodoDrawer shadcn 化的接线闸门** —— 换了皮，不许把行为/几何一起换丢。
+ *
+ * # 这个病是什么
+ *
+ * 2026-12-06（#1382 阶段③）把 `TodoDrawer.svelte` 的 12 个手搓 `<button>` +
+ * 4 个手搓 `<input>` 换成 shadcn 组件。这类重构最危险的失败不是「编译不过」
+ * （那会当场红），而是**静默丢东西**：
+ *
+ * | 静默丢掉的 | 肉眼能不能看出来 |
+ * |---|---|
+ * | `disabled={!hasContent}`（审批按钮） | 能看：空内容也能点通过 |
+ * | `store.review()` 的空串校验 | **看不出来**：后台多一条空理由记录 |
+ * | `.e-clear` 的 `onmousedown` preventDefault | **看不出来**：清空日期时多写一次库 |
+ * | 编辑态 Esc 的 `stopPropagation` | 能看：按 Esc 想把输入框取消，抽屉整个关了 |
+ * | 标题静态/编辑态的 `px + -mx` 配方 | 「好像有点歪」：文字右跳 6px |
+ * | `size="sm"` 的 `text-[0.8rem]` | 「字怎么小了点」：12.8px vs 14px |
+ * | 小图标的 `!` | 「图标好像偏大」：12px vs 8px，撑满 16px 的标签 |
+ *
+ * 后四条是**我自己在这次迁移里真踩到的**（全部靠量 computedStyle 才发现，
+ * 肉眼看不出来），所以更要锁住 —— 踩过一次不代表下次不踩。
+ *
+ * # 为什么扫源码而不是渲染
+ *
+ * 同 `delete-wire.test.ts` / `me-label.test.ts` / `panel-shadcn.test.ts`：
+ * 全仓 0 个 `.svelte.test.ts`、没有 testing-library，真验「观感对不对」
+ * 只能真机/快通道截图 + 量 computedStyle（PR 里另附）。
+ * 这一层只保证**接线和几何不会被谁顺手删掉**。
+ */
+
+import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 me-label.test.ts）
+import { readFileSync } from "node:fs";
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+/**
+ * 剔注释。
+ *
+ * ⚠️ 必须剔：这个文件里的注释**大量复述**被删掉的类名和 reason
+ * （「原来 `.tag-x` 已换成…」「裸 `<button>` 会撞闸门」……）。
+ * 不剔的话判据会被「说明文字」自己喂饱 —— 删掉真代码、只留注释，测试照样绿。
+ */
+const stripComments = (src: string) =>
+  src
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+/**
+ * 切一个 `const xxx = ...;` 常量定义（源码文本）。
+ *
+ * ⚠️ **必须支持「拼接的多行字符串」**（`"a" +\n "b"`）：`panel-shadcn.test.ts`
+ * 里第一版写成 `"[^"]*";`（单行），常量改成两行拼接后直接 0 命中 ⇒ 假红。
+ * 判据自己也会随代码形状失效，所以这里只认「从 `const X =` 到第一个 `;`」。
+ */
+const grab = (name: string) =>
+  src.match(new RegExp(`const ${name} =[\\s\\S]*?;`))?.[0] ?? "";
+
+const DRAWER = "TodoDrawer.svelte";
+const raw = read(DRAWER);
+const src = stripComments(raw);
+
+/** 模板区（`<style>` 之前）—— 裸元素只看这一块 */
+const template = src.split("<style>")[0] ?? "";
+/** 样式区 —— 看有没有残留的旧规则 */
+const styleBlock = src.split("<style>")[1] ?? "";
+
+describe("接线不许丢（换皮时最容易顺手删掉）", () => {
+  it("审批按钮：通过 / 打回各自 `disabled={!hasContent}`", () => {
+    // ⚠️ 锁的是「两处都有」，不是「有一处」—— 第一版只 match 到一个就绿了。
+    const n = (template.match(/disabled=\{!hasContent\}/g) ?? []).length;
+    expect(
+      n,
+      "通过和打回两个按钮都必须 disabled={!hasContent}（空内容时点不动）。少一处就变成「空理由也能提交」",
+    ).toBe(2);
+  });
+
+  it("清空日期：`onmousedown` 必须 preventDefault（否则多写一次库）", () => {
+    // 不阻止的话：点叉 → 焦点离开日期框 → blur → commitDue() 写入 → clearDue() 删除。
+    // 两件事都跑，后台多一条记录。肉眼看不出。
+    expect(
+      template,
+      "`.e-clear` 换成 Button 后必须把 onmousedown={(e) => e.preventDefault()} 搬过来",
+    ).toMatch(/onmousedown=\{\(e\) => e\.preventDefault\(\)\}/);
+  });
+
+  it("编辑态 Esc 必须 stopPropagation（总数精确 + 三个编辑态各一处）", () => {
+    // 不 stop 的话事件冒泡到抽屉的 onKeydown → 抽屉整个关掉。
+    // 原注释写着「实测踩到：只想取消编辑，结果抽屉没了」。
+    //
+    // ⚠️⚠️ 判据自己曾被抓过一次假绿（2026-12-06）：第一版写 `count >= 3`，
+    //    而模板里实际有 **4 处** `e.stopPropagation()`（另一处在抽屉自己的
+    //    `onKeydown` → Esc 关面板）。负向注入「删掉标签那一处」→ 3 ≥ 3 照样绿。
+    //    **跨度比被测对象宽 = 假绿**，所以改成两条同时成立：
+    //    ① 总数精确等于 4（函数里 1 + 三个编辑态各 1）
+    //    ② 三个编辑态的**终端调用**前 400 字符内必须有 `e.stopPropagation()`
+    //       （光锁总数改不到「搬了位置」：把标题的 stop 挪到日期框里，总数仍是 4）
+    const total = (template.match(/e\.stopPropagation\(\)/g) ?? []).length;
+    expect(
+      total,
+      "`e.stopPropagation()` 应该正好 4 处：抽屉 onKeydown 1 + 标题/截止/标签三个编辑态各 1。" +
+        "少一处就说明某个编辑态的 Esc 会冒泡出去把抽屉关掉",
+    ).toBe(4);
+
+    // ⚠️ 三个编辑态的**相邻关系**（而不是「前 400 字符里有」）：
+    //    第一版用 `indexOf(terminal)` 取位置，但 `cancelTitle();` 在模板里出现 2 次、
+    //    `tagDraft = "";` 出现 4 次 —— indexOf 拿到的不是 Escape 分支里那一个（判据当场假红）。
+    //    ⇒ 改成「stop 后面紧跟本分支独有的终端」，跨度收紧到 40~120 字符，删了就断。
+    //    ⚠️ 每个模式必须**各自只命中一次**，否则就是锁到了错的地方。
+    const chains: [string, RegExp][] = [
+      ["标题编辑态", /e\.stopPropagation\(\);[\s\S]{0,40}cancelTitle/],
+      ["截止编辑态", /e\.stopPropagation\(\);[\s\S]{0,120}commitDue\(\)/],
+      ["标签编辑态", /e\.stopPropagation\(\);[\s\S]{0,80}tagDraft = ""/],
+    ];
+    for (const [label, re] of chains) {
+      const hits = (template.match(new RegExp(re.source, "g")) ?? []).length;
+      expect(
+        hits,
+        `${label}里没有「e.stopPropagation() 紧跟本分支终端」这个链条（命中 ${hits} 次，应为 1）` +
+          ` —— 按 Esc 会把整个抽屉关掉`,
+      ).toBe(1);
+    }
+  });
+
+  it("单条删除仍调 deleteOne（cancelled 不显示入口）", () => {
+    expect(template, "详情底部的删除按钮必须还调 deleteOne").toMatch(/void deleteOne\(\)/);
+    expect(
+      template,
+      "cancelled 条目不该显示删除按钮（原意：没意义）",
+    ).toMatch(/item\.status !== "cancelled"/);
+  });
+
+  it("抽屉自己的 Esc 关闭与焦点归还都还在", () => {
+    expect(template, "容器上的 onkeydown={onKeydown} 不能丢").toMatch(/onkeydown=\{onKeydown\}/);
+    expect(template, "关掉要把焦点还给打开它的那一行").toMatch(/returnFocusTo/);
+  });
+
+  it("笔记草稿仍然内存级承接（关掉再开还在）", () => {
+    expect(template, "onchange 写回 noteDraft").toMatch(/onchange=\{\(md\) => \(noteDraft = md\)\}/);
+    expect(template, "重建时用 initialValue 塞回去").toMatch(/initialValue=\{noteDraft\}/);
+    // ⚠️ 不传 onescape：让 Esc 冒泡给抽屉去关自己（原注释）。
+    expect(template, "MarkdownInput 不该接 onescape").not.toMatch(/onescape=/);
+  });
+});
+
+describe("审批态的语义必须走 model，不许自己判", () => {
+  it("待审批 / 已通过 都来自 model.ts 的判定函数", () => {
+    expect(template, "必须用 isPendingApproval(item)").toMatch(/isPendingApproval\(item\)/);
+    expect(template, "必须用 isApproved(item)").toMatch(/isApproved\(item\)/);
+    expect(
+      template,
+      "不许自己写 approvedAt !== null —— 判据的语义只能有一处定义",
+    ).not.toMatch(/approvedAt\s*!==?\s*null/);
+  });
+});
+
+describe("换皮后的形状（这几条都是实测踩出来的）", () => {
+  it("裸元素清零：模板区没有手搓 `<button>` / `<input>`", () => {
+    // 剔过注释之后还剩下的才是真元素。原来 12 个 button + 4 个 input。
+    const btns = (template.match(/<button[\s>]/g) ?? []).length;
+    const inputs = (template.match(/<input[\s>]/g) ?? []).length;
+    expect(btns, "模板区不该再有裸 <button>（全换 Button 了）").toBe(0);
+    expect(inputs, "模板区不该再有裸 <input>（全换 Input 了）").toBe(0);
+  });
+
+  it("旧 class 的 scoped 规则必须删干净（不删 utility 就被压住）", () => {
+    // 无层 CSS 永远赢 @layer utilities ⇒ 旧规则留着 = 新写的 utility 静默失效。
+    const dead = [
+      ".d-title {",
+      ".d-title-input {",
+      ".x:hover",
+      ".tag-x {",
+      ".tag {",
+      ".e-clear {",
+      ".e-opt {",
+      ".v-btn {",
+      ".review-pending {",
+      ".review-approved {",
+    ];
+    const leftovers = dead.filter((sel) => styleBlock.includes(sel));
+    expect(
+      leftovers,
+      `这些选择器的 scoped 规则应该已删（换成常量了）：${leftovers.join(" / ")}`,
+    ).toEqual([]);
+  });
+
+  it("标题静态/编辑态用**同一对** `px-1.5 -mx-1.5`（这是 dLeft=0 的源码前提）", () => {
+    const btn = grab("titleBtn");
+    const inp = grab("titleInput");
+    expect(btn, "titleBtn 要有 px-1.5").toContain("px-1.5");
+    expect(btn, "titleBtn 要有 -mx-1.5").toContain("-mx-1.5");
+    expect(inp, "titleInput 要有 px-1.5").toContain("px-1.5");
+    expect(inp, "titleInput 要有 -mx-1.5").toContain("-mx-1.5");
+    // ⚠️ 只给一边加负 margin，另一边不加 ⇒ 文字右跳 6px（2026-12-06 实测 1242→1248）。
+  });
+
+  it("titleBtn 显式写 `text-sm`（`size=\"sm\"` 的 0.8rem 会盖掉 base 的 14px）", () => {
+    expect(
+      grab("titleBtn"),
+      "不写 text-sm 的话实测 fontSize = 12.8px（Button sm 档自带 text-[0.8rem]）",
+    ).toContain("text-sm");
+  });
+
+  it("小图标尺寸要带 `!`（`icon-xs` 的 `[&_svg:not(...)]:size-3` 更具体）", () => {
+    // 8px 的删除叉 / 10px 的清空叉 —— 不加 ! 就被 icon-xs 的 12px 压住。
+    expect(grab("tagRemove"), "标签删除叉 8px 必须加 !").toMatch(/\[&_svg\]:size-2!/);
+    expect(grab("clearBtn"), "日期清空叉 10px 必须加 !").toMatch(/\[&_svg\]:size-\[10px\]!/);
+  });
+
+  it("十个常量都在、且真被模板用到", () => {
+    const names = [
+      "closeBtn",
+      "titleBtn",
+      "titleBtnDone",
+      "titleBtnCancelled",
+      "titleInput",
+      "tagChip",
+      "tagRemove",
+      "tagAddChip",
+      "clearBtn",
+      "fieldInput",
+      "optBtn",
+      "optOn",
+      "reviewPendingChip",
+      "reviewApprovedChip",
+      "fieldBtn",
+    ];
+    const missing = names.filter((n) => !grab(n));
+    expect(missing, `常量定义缺失：${missing.join(" / ")}`).toEqual([]);
+    // 定义了但没人用 = 等于没接上
+    const unused = names.filter((n) => {
+      const uses = template.match(new RegExp(`\\b${n}\\b`, "g")) ?? [];
+      return uses.length === 0;
+    });
+    expect(unused, `常量定义了却没在模板里用：${unused.join(" / ")}`).toEqual([]);
+  });
+
+  it("shadcn 组件都真的 import 了", () => {
+    expect(src, "Button 没 import").toMatch(/import \{ Button \} from "\$lib\/components\/ui\/button\/index\.js"/);
+    expect(src, "Input 没 import").toMatch(/import \{ Input \} from "\$lib\/components\/ui\/input\/index\.js"/);
+    expect(src, "Badge 没 import").toMatch(/import \{ Badge \} from "\$lib\/components\/ui\/badge\/index\.js"/);
+    expect(src, "X 图标没 import").toMatch(/from "@lucide\/svelte"/);
+  });
+});
+
+describe("抽屉自己的设计语言不许被「统一」掉", () => {
+  it("标签的 max-width 是 160px（抽屉窄，190px 会挤成三行）", () => {
+    expect(grab("tagChip"), "抽屉的标签上限是 160px，不是面板的 190px").toContain("max-w-[160px]");
+  });
+
+  it("骨架（机制层）仍留在 scoped CSS 里 —— 它们是布局契约不是皮", () => {
+    // 这些丢了会真的坏布局，而且不是「换个数字」能补回来的。
+    const skeleton = [
+      ".d-notes {",        // 唯一滚动区（flex:1 + min-height:0 + overflow-y）
+      ".d-foot {",         // position:relative = 输入框拖拽手柄的锚点
+      ".d-field .k {",     // 52px 标签列宽（视觉对齐契约）
+      ".d-sep {",
+    ];
+    const lost = skeleton.filter((sel) => !styleBlock.includes(sel));
+    expect(lost, `这些骨架规则不该被当成「皮」删掉：${lost.join(" / ")}`).toEqual([]);
+  });
+});
