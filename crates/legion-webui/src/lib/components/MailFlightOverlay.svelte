@@ -165,12 +165,16 @@
     left: 0;
     width: 14px;
     height: 14px;
+    /* spacing-exempt: -7px = 光球半径(7px)的负偏移，用来把球心钉在 offset-path 坐标上；拉到 --sp-1 会偏 4px 不再居中 */
     margin: -7px 0 0 -7px;
     border-radius: 50%;
+    /* token-exempt: 辉光球的径向渐变是纯装饰、不随主题变；末端必须是带 alpha 的透明色渐变到无 */
     background: radial-gradient(
       circle,
+      /* token-exempt: 渐变中心高光，纯白，不是语义色 */
       #fff 0%,
       var(--primary) 45%,
+      /* token-exempt: 渐变末端透明，必须是带 alpha 的同色，token 表里没有带 alpha 的透明色 */
       rgba(245, 165, 36, 0) 72%
     );
     box-shadow: 0 0 12px 3px var(--brand-line);
@@ -238,7 +242,7 @@
     background: var(--pane-2);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
-    padding: 2px 8px;
+    padding: var(--sp-hair) var(--sp-2);
     animation: bubble-in 1600ms ease-out both;
   }
   @keyframes bubble-in {
