@@ -201,11 +201,18 @@
    * ⚠️ `dark:bg-[var(--pane-2)]` 不能省：Input base 带 `dark:bg-input/30`，暗色下会盖掉 `bg-*`。
    * ⚠️ 边框用 `--border-strong`（比默认 `--border` 重一档）：它是**行内嵌输入框**，
    *    不加重一档就跟 `.d-field` 的 hover 底色分不开。
+   *
+   * ⚠️⚠️ `md:text-[length:var(--fs-meta)]` **不能省**（2026-12-06 实测踩到）：
+   *    `Input` base 带一条 `md:text-sm`（14px），而 tailwind-merge 把带变体的类
+   *    **单独算一组** —— `text-[length:var(--fs-meta)]` 压不住 `md:text-sm`，
+   *    宽屏下字号就是 14px 而不是 12px（我写注释时以为写一条就够了，实测才发现）。
+   *    同理面板的 `titleInput` 也写着 `md:text-[15px]`。
+   *    ⇒ 以后任何换 `Input` 的地方，压字号都得**带同一个 md 变体**。
    */
   const fieldInput =
     "h-auto min-w-0 flex-1 rounded-[5px] px-[6px] py-[3px] " +
     "border-[color:var(--border-strong)] bg-[var(--pane-2)] dark:bg-[var(--pane-2)] " +
-    "text-[length:var(--fs-meta)] text-[color:var(--text-1)] " +
+    "text-[length:var(--fs-meta)] md:text-[length:var(--fs-meta)] text-[color:var(--text-1)] " +
     "focus-visible:ring-0 focus-visible:border-primary";
 
   /**

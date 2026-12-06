@@ -211,6 +211,31 @@ describe("换皮后的形状（这几条都是实测踩出来的）", () => {
     expect(grab("clearBtn"), "日期清空叉 10px 必须加 !").toMatch(/\[&_svg\]:size-\[10px\]!/);
   });
 
+  it("用在 `Input` 上的字号常量必须带 `md:` 变体（否则宽屏下被 `md:text-sm` 盖掉）", () => {
+    // ⚠️ 2026-12-06 实测踩到：`Input` base 带一条 `md:text-sm`（14px），
+    //    而 tailwind-merge 把带变体的类**单独算一组** —— 只写 `text-[length:var(--fs-meta)]`
+    //    压不住它，宽屏下字号就是 14px 而不是 12px（高度跟着从 26.5 涨到 30）。
+    //    ⇒ 判据扫**模板里所有用在 `<Input>` 上的 class 常量**，只要里面有字号就要求 md 同款。
+    const inputBlocks = template.match(/<Input[\s\S]*?\/>/g) ?? [];
+    expect(inputBlocks.length, "模板里应该有 Input（标题 / 截止 / 标签）").toBeGreaterThanOrEqual(3);
+    const offenders: string[] = [];
+    for (const block of inputBlocks) {
+      const cls = block.match(/class=\{[^}]*\}/)?.[0] ?? "";
+      for (const name of cls.match(/\b[a-zA-Z_]\w*\b/g) ?? []) {
+        const body = grab(name);
+        if (!body) continue; // 不是常量（如 cn 的函数名），跳过
+        if (!body.includes("text-[length:")) continue;
+        if (body.includes("md:text-[length:")) continue;
+        if (!offenders.includes(name)) offenders.push(name);
+      }
+    }
+    expect(
+      offenders,
+      `这些常量用在 <Input> 上、写了字号却没有 md: 同款（宽屏下会被 md:text-sm 盖成 14px）：` +
+        offenders.join(" / "),
+    ).toEqual([]);
+  });
+
   it("十个常量都在、且真被模板用到", () => {
     const names = [
       "closeBtn",
