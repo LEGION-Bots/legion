@@ -313,8 +313,110 @@ describe("done 的审批语义：通过才划线，未通过挂「待审批」",
     expect(renders(), "两个容器各渲染一次").toBe(2);
     // 出现条件必须是 isPendingApproval（不是 status === done —— 那会把已通过的也标上）
     const gates = src.match(/isPendingApproval\(item\)/g) ?? [];
-    expect(gates.length, "渲染条件 + 元信息行条件，至少 2 处").toBeGreaterThanOrEqual(2);
+    // ⚠️ 2 → 1（2026-12-06 煊拍板 chip 挪到标题后面）：chip 已经不是元信息行的内容了，
+    //    元信息行的渲染条件里也就不该再有它 —— 留着会让「只有待审批、其余元信息全空」
+    //    的条目渲染出一条空行（margin-top 5px 的空白）。
+    // ⚠️ 这不是放水：同时新增了下面那条「chip 在标题行里」的判据来锁新形状。
+    expect(gates.length, "只剩 chip 自己的渲染条件一处").toBe(1);
     expect(src).toMatch(/todo\.badge\.pendingReview/);
+  });
+
+  it("「待审批」chip 跟在**标题后面**，不在元信息行右端（煊 2026-12-06 拍板）", () => {
+    // 病史：chip 原来住在 `.meta-tail`（元信息行最右），跟截止日期抢同一块地方 ——
+    //      日期一变长（`今天` / `3 天后` / `2026-12-31`）两样东西就在右端互相挤，窄列更明显。
+    //      煊的原话：「放到右下角以后会跟截止日期的时间撞车」。
+    const body = snippetBody();
+    expect(body, "切不出 todoRowBody（后面全是假绿）").not.toBe("");
+
+    const iLine = body.indexOf('class="rt-line"');
+    const iChip = body.indexOf("class={pendingChip}");
+    const iRm = body.indexOf('class="rm"');
+    expect(iLine, "标题行 `.rt-line` 得在").toBeGreaterThan(-1);
+    expect(iChip, "`pendingChip` 得在").toBeGreaterThan(-1);
+    expect(iRm, "元信息行 `.rm` 得在").toBeGreaterThan(-1);
+    expect(iLine < iChip, "chip 必须在标题行里（不是元信息行）").toBe(true);
+    expect(iChip < iRm, "chip 必须在元信息行**之前**（DOM 顺序 = 视觉顺序）").toBe(true);
+
+    // ⚠️ chip 不许进 `.rt` —— `.rt.done.approved` 的 `line-through` 会把它划掉，
+    //    而 chip 恰恰在说「还没审批」，被划掉就自相矛盾。
+    //    判法：chip 之前最近的那个 `</div>`，必须正好就是标题块的闭合标签。
+    const rtClose = body.indexOf("</div>", body.indexOf("{item.content}"));
+    expect(rtClose, "标题块的闭合标签得切得出来").toBeGreaterThan(-1);
+    const closeBeforeChip = body.lastIndexOf("</div>", iChip);
+    expect(closeBeforeChip, "chip 前面找不到闭合标签（它被塞进标题元素里了？）").toBeGreaterThan(-1);
+    expect(closeBeforeChip, "chip 被包进 `.rt` 了 —— 会被划线穿过").toBe(rtClose);
+
+    // 反向：`.meta-tail` 里只剩日期，不许再有 chip
+    const metaTail = body.match(/<div class="meta-tail">[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(metaTail, "切不出 meta-tail").not.toBe("");
+    expect(metaTail, "chip 不许回到元信息行右端（会跟日期撞车）").not.toContain("pendingChip");
+
+    // CSS 那一侧：星标让位的 30px 得跟着 chip 上来的这一层。
+    const css = src.slice(src.lastIndexOf("<style"));
+    const lineBlock = css.match(/\.rt-line \{([^}]*)\}/)?.[1] ?? "";
+    expect(lineBlock, "切不出 `.rt-line` 规则（后面是假绿）").not.toBe("");
+    expect(lineBlock, "标题行的星标让位（30px）得在这一层").toMatch(/padding-right:\s*30px/);
+    expect(lineBlock, "chip 也在这行里，得让开星标").toMatch(/display:\s*flex/);
+
+    const rtBlock = css.match(/\n  \.rt \{([^}]*)\}/)?.[1] ?? "";
+    expect(rtBlock, "切不出 `.rt` 规则").not.toBe("");
+    expect(rtBlock, "`.rt` 自己不许再留 padding-right —— chip 会跑到星标底下").not.toMatch(
+      /padding-right/,
+    );
+    expect(rtBlock, "标题要能收缩（否则长标题把 chip 挤出容器）").toMatch(/min-width:\s*0/);
+    expect(rtBlock, "标题不许 flex:1 —— 那会把 chip 推回行最右").not.toMatch(/flex:\s*1;/);
+
+    expect(css, "划线不许挂到 `.rt-line` 上（那会划到 chip）").not.toMatch(
+      /\.rt-line[^{]*\{[^}]*line-through/,
+    );
+  });
+
+  it("style 段花括号平衡、`.rt-line` 写在顶层（CSS Nesting 会把它静默变成后代选择器）", () => {
+    // 2026-12-06 真踩（疼了）：插入 `.rt-line` 规则时，旧 `.rt {` 的**空壳留在了它前面** ⇒
+    //   CSS Nesting 把 `.rt-line` 解析成 `.rt .rt-line`，而 `.rt-line` 是 `.rt` 的**父**元素
+    //   ⇒ 选择器永远匹配不到 ⇒ `display:flex` **静默失效** ⇒ chip 掉到标题下一行。
+    //   ⚠️ 编译器不报错：嵌套语法本身合法。只有“量 computedStyle”或“看截图”能发现。
+    //   ⇒ 这两条是那个病的最小捕手（一个抄花括号，一个看嵌套深度）。
+    const css = src.slice(src.lastIndexOf("<style"));
+    const opens = (css.match(/\{/g) ?? []).length;
+    const closes = (css.match(/\}/g) ?? []).length;
+    expect(opens, "style 段花括号不平衡 —— 多出来的那条规则会被 Nesting 吞掉").toBe(closes);
+
+    const i = css.indexOf(".rt-line {");
+    expect(i, "切不出 `.rt-line` 规则").toBeGreaterThan(-1);
+    const before = css.slice(0, i);
+    expect(
+      (before.match(/\{/g) ?? []).length,
+      "`.rt-line` 被写进别的规则里了（Nesting ⇒ 后代选择器 ⇒ 样式静默失效）",
+    ).toBe((before.match(/\}/g) ?? []).length);
+  });
+
+  it("「待审批」两处（面板 / 抽屉）用同一套颜色 token —— 不许各自漂", () => {
+    // ⚠️ 这条锁的是**产品口径**，2026-12-06 煊拍板：待审批 = warning 琥珀、已通过 = 绿、
+    //    两处都实线。之前面板是灰虚线、抽屉是绿实线 —— 同一个 i18n key 两副长相。
+    //    锁「两边 token 集合相同」而不是锁字面 class：谁改了一边没改另一边就红。
+    const pick = (body: string) => (body.match(/--[\w-]+/g) ?? []).sort().join(",");
+    const panelTokens = pick(grab("pendingChip"));
+    expect(panelTokens, "面板 pendingChip 没引到任何 token（grab 失效？）").not.toBe("");
+
+    const drawerSrc = stripComments(read("TodoDrawer.svelte"));
+    const drawerBody = drawerSrc.match(/const reviewPendingChip =[\s\S]*?;/)?.[0] ?? "";
+    expect(drawerBody, "抽屉那边的 reviewPendingChip 常量找不到").not.toBe("");
+
+    expect(
+      pick(drawerBody),
+      "面板与抽屉的「待审批」必须引用**同一组** token —— 不一致就说明只改了一边" +
+        "（待审批=warning 琥珀，是煊 2026-12-06 定的）",
+    ).toBe(panelTokens);
+
+    // 语义另一半：待审批**必须是 warning 琥珀**，不许回绿——
+    // 「绿 badge 让人觉得不用注意」，而待审批恰恰是要人去点通过/打回的。
+    expect(panelTokens, "待审批应引用 warning 那套（--brand-*）").toContain("--brand-line");
+    expect(panelTokens).toContain("--brand-soft");
+    expect(panelTokens, "待审批不许用绿（--ok-*）—— 绿=已通过").not.toContain("--ok");
+
+    // 且必须是实线：`border-dashed` 是旧口径（虚线 = 未定），煊改成实线 + 颜色区分。
+    expect(grab("pendingChip"), "待审批用实线（虚线口径已推翻）").not.toContain("dashed");
   });
 
   it("文案在 zh / en 两边都有（i18n 闸门之外的第二道确认）", () => {
@@ -692,33 +794,39 @@ describe("看板卡片 = 容器，内容与列表行同一份", () => {
  * 煊拍板：**让位，不对齐**。
  *
  * ⚠️ 数字是推出来的，不是拍的：
- *     文字右边缘（距行右）= 行 padding + `.rt` padding
+ *     文字右边缘（距行右）= 行 padding + `.rt-line` padding
  *     ★ 按钮盒左边缘（距行右）= 行边框 + right + size
- *   两者相等 ⇒ `.rt` padding = 1 + 19 + 22 − 12 = **30**
+ *   两者相等 ⇒ `.rt-line` padding = 1 + 19 + 22 − 12 = **30**
+ * ⚠️ 2026-12-06：「待审批」chip 挪到标题后面，让位的 30px 也跟着从 `.rt`
+ *    搬到了 `.rt-line`（chip 也在那一行里，也得让开星标）—— 判据读的位置跟着搬。
  * 谁把星标改成 `size-[24px]` 或 `right-[15px]`，这里必须红 —— 否则净空悄悄变负，
  * 界面上只表现为「有的标题又被星星压了一点」，看不出是几何变了。
  */
 describe("星标净空：标题/日期给星标让位（30 是算出来的，不是拍的）", () => {
   const css = () => src.slice(src.lastIndexOf("<style"));
-  const block = (sel: string) => css().match(new RegExp(`\\${sel} \\{([^}]*)\\}`))?.[1] ?? "";
+  // ⚠️ 选择器里的 `.` 必须转义再拼进正则 —— 原来写的是 `\\${sel}`，
+  //    只能用 `.rt` 这种“一个点 + 字母”的选择器；一改 `.rt-line` 就成了 `\..rt-line`（切不到 ⇒ 假红）。
+  const block = (sel: string) =>
+    css().match(new RegExp(`${sel.replace(/\./g, "\\.")} \\{([^}]*)\\}`))?.[1] ?? "";
   const num = (s: string, re: RegExp) => Number(s.match(re)?.[1] ?? NaN);
 
   it("切刀先能切出来（切不到后面全是假绿）", () => {
+    expect(block(".rt-line"), "`.rt-line { }` 切不出来").not.toBe("");
     expect(block(".rt"), "`.rt { }` 切不出来").not.toBe("");
     expect(block(".rm"), "`.rm { }` 切不出来").not.toBe("");
     expect(block(".row"), "`.row { }` 切不出来").not.toBe("");
   });
 
-  it(".rt 与 .rm 的 padding-right 必须同值（历史上差过 24px）", () => {
-    const rt = num(block(".rt"), /padding-right:\s*(\d+)px/);
+  it(".rt-line 与 .rm 的 padding-right 必须同值（历史上差过 24px）", () => {
+    const rt = num(block(".rt-line"), /padding-right:\s*(\d+)px/);
     const rm = num(block(".rm"), /padding-right:\s*(\d+)px/);
-    expect(Number.isNaN(rt), "`.rt` 得是 px 字面量（写成 var() 这条判据就失明）").toBe(false);
+    expect(Number.isNaN(rt), "`.rt-line` 得是 px 字面量（写成 var() 这条判据就失明）").toBe(false);
     expect(Number.isNaN(rm), "`.rm` 得是 px 字面量").toBe(false);
     expect(rm, "日期和标题必须落在同一条竖线上").toBe(rt);
   });
 
   it("净空 ≥ 0：文字右边缘不许越过星标按钮的左边缘", () => {
-    const rt = num(block(".rt"), /padding-right:\s*(\d+)px/);
+    const rt = num(block(".rt-line"), /padding-right:\s*(\d+)px/);
     const rowPad = num(block(".row"), /padding:\s*\d+px\s+(\d+)px/);
     const rowBorder = num(block(".row"), /border:\s*(\d+)px\s+solid/);
     // ⚠️ 星标几何在 markup 的 class 串里，不在这段 CSS 里 —— 两个来源都得量

@@ -1253,8 +1253,19 @@ export const en: Messages = {
       me: "Me",
       doing: "In progress",
       starred: "Important",
-      /** Same word as `drawer.pendingReview` — see the zh.ts note on why it's two keys. */
+      /**
+       * "Awaiting approval" / "Approved" — **one copy only**, on the item-badge layer.
+       *
+       * 2026-12-06 (#1382 stage 3): `drawer.pendingReview` used to hold a second copy
+       * (same word, two places to edit). Merged — the drawer now reads these keys.
+       *
+       * The direction matters: the drawer depends on `badge`, not the other way round.
+       * `badge` is the item-badge layer (list row / board card / drawer status line);
+       * `drawer` is a container. Bottom-up dependency would make touching the drawer
+       * break the panel.
+       */
       pendingReview: "Awaiting approval",
+      approved: "Approved",
       /** Hover/screen-reader text for the note-count chip (visually it's icon+number). */
       noteCount: (n: string) => `${n} ${n === "1" ? "note" : "notes"}`,
       createdByAgent: (name: string) => `added by ${name}`,
@@ -1290,9 +1301,6 @@ export const en: Messages = {
       close: "Close",
       status: "Status",
       statusHint: "Click the circle in the list to change",
-      /** done row badge: done = awaiting approval (#1362) */
-      pendingReview: "Awaiting approval",
-      approved: "Approved",
       /** two review buttons on done items (#1362) */
       approve: "Approve",
       reject: "Send back",

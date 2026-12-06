@@ -30,7 +30,11 @@
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import { Check, Plus, RotateCcw, Trash2 } from "@lucide/svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { cn } from "$lib/utils.js";
+  import { Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
@@ -55,6 +59,216 @@
    * `TodoPanel.svelte` 的 `myName` 旁边（那里是同一件事的另一份实现）。
    */
   const myName = $derived(t().todo.badge.me);
+
+  /**
+   * 抽屉头部的小图标按钮（关闭）。
+   *
+   * ⚠️ 原来是手搓 `.x`：24×24 / `grid place-items` / 圆角 5px / 13px 的字符 `✕`。
+   *    shadcn `Button size="icon-xs"` 正好 **24×24**（`size-6`），尺寸对得上，
+   *    只剩三处要压回去：圆角 5px（默认是 `min(--radius-md,10px)`）、颜色（`--text-4`）、
+   *    hover 底色。图标 `icon-xs` 自带 `[&_svg]:size-3`（12px），跟原 13px 字号的墨迹相当。
+   *
+   * ⚠️ `variant="ghost"` 的 hover 是 `bg-muted`，而抽屉一直用 `--accent`
+   *    （跟左树、列表行同一层灰）⇒ 必须盖回来，否则同一次 hover 出现两种灰。
+   */
+  const closeBtn =
+    "shrink-0 rounded-[5px] text-[color:var(--text-4)] hover:bg-accent hover:text-[color:var(--text-1)]";
+
+  /**
+   * 抽屉标题（点一下变输入框）。
+   *
+   * 换成 `Button variant="ghost" size="sm"` 后要压回五条：
+   * - `h-auto`：`sm` 档的 `h-7` 会把标题固定成 28px，折行就裁字
+   * - `whitespace-normal`：Button base 带 `whitespace-nowrap`，不压标题就**不折行**
+   * - `w-full` + `justify-start` + `text-left`：base 是 `inline-flex`，不写文字会居中
+   *   （项目不引 preflight，UA 的 `text-align:center` 会露出来 —— 第一阶段踩过）
+   * - `px-0`：原来是 `padding: 0`，标题要贴着左缘（跟下面的元信息行共用一条左基准线）
+   * - `hover:shadow-[0_0_0_3px_var(--accent)]`：原来 hover 是「底色往外扩 3px」，
+   *   不改变盒子尺寸却让「这里能点」可见。标题常驻，给背景块会显重。
+   *
+   * 字号**必须显式写 `text-sm`**：`size="sm"` 带一条 `text-[0.8rem]`（**12.8px**），
+   * 它会盖掉 base 的 `text-sm`（14px），跟原 `.d-title` 的 14px 差 1.2px。
+   * （2026-12-06 实测：不写的时候 `fontSize` 就是 `12.8px` —— 注释写"不用写"是错的。）
+   * - `px-1.5 -mx-1.5`：**两边必须同值**，这是重点。
+   *   原 `.d-title` 是 `padding: 0`，而 `.d-title-input` 是 `padding: 2px 6px` +
+   *   `margin: -2px -6px` —— 负 margin 把边框往外画 6px、文字却留在原地。
+   *   静态侧换成 Button 后只需把这一对**同时**搬到两边（抽屉自己的设计语言：
+   *   `.d-field` 也是 `padding: 6px 8px; margin: 0 -8px`），文字就两边都不动。
+   *   2026-12-06 实测：只给编辑态 `px-1.5` 不加负 margin ⇒ 文字右跳 **6px**（1242→1248）。
+   *   现在两边都 `+6/-6`，文字都在 17px（**两者一致**，不跳；跟左基准线的 16px 差 1px
+   *   是 Button/Input base 的 `border` 1px transparent，原来编辑态也是 17px）。
+   */
+  const titleBtn =
+    "h-auto w-full shrink justify-start whitespace-normal rounded-[4px] px-1.5 -mx-1.5 text-left " +
+    "text-sm font-[var(--fw-strong)] leading-[1.4] text-[color:var(--text-1)] break-words cursor-text " +
+    "hover:bg-accent hover:shadow-[0_0_0_3px_var(--accent)] " +
+    "focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-1 " +
+    "focus-visible:outline-[color:var(--primary)]";
+
+  /** done 的标题：淡一档 + 划线 */
+  const titleBtnDone = "text-[color:var(--text-4)] line-through";
+  /** cancelled 的标题：更淡 + 划线 */
+  const titleBtnCancelled = "text-[color:var(--text-5)] line-through";
+
+  /**
+   * 抽屉标题的**编辑态**输入框。
+   *
+   * ⚠️ 跟 `TodoPanel.svelte` 的 `titleInput` 是**同一套配方**（同一个动作，不能两副长相）：
+   *    实色 `--primary` 边框 / 圆角 5px / `px-1.5 py-0.5` 正内边距。
+   *
+   * ⚠️⚠️ **原 `.d-title-input` 的 `padding: 2px 6px` + `margin: -2px -6px` 已删**。
+   *    那套负 margin 是用来「抵消静态侧的 padding」的，而静态侧现在换成了
+   *    带 `px-0` 的 Button（原来的 `.d-title` 就是 `padding: 0`）——
+   *    **没有 padding 可抵消**，负 margin 只会把输入框往左拉出去。
+   *    （面板那边 2026-12-06 实测过同类问题：负 6px 导致文字左挂 6px。）
+   *
+   * ⚠️ `focus-visible:ring-0`：Input 默认 `focus-visible:ring-3` 会画一圈青环，
+   *    而这里那圈 `--primary` 边框就是真实的焦点指示（原注释 #1160 B2 逐条判定：
+   *    编辑态输入框失焦即卸载，它可见的整段时间里它就是焦点元素）。
+   *
+   * ⚠️ `dark:bg-[var(--sunken)]` 不能省：Input base 带 `dark:bg-input/30`（半透明白），
+   *    暗色下**压过** `bg-*`，不显式覆盖就是一层半透明白底（面板第一阶段实测踩过）。
+   */
+  const titleInput =
+    "h-auto w-full rounded-[5px] border border-primary -mx-1.5 " +
+    "bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 py-0.5 " +
+    "font-[var(--fw-strong)] leading-[1.4] text-[color:var(--text-1)] " +
+    "focus-visible:ring-0 focus-visible:border-primary";
+
+  /**
+   * 标签徽标 —— 跟 `TodoPanel.svelte` 的 `tagChip` **同配方**（同一个东西两处必须长一样）。
+   *
+   * ⚠️ 唯一不同的是 `max-width`：面板 `190px`，抽屉 `160px`。
+   *    **不是随手改的**：抽屉总宽 440px，标签行还要跟 52px 的 `.k` 列共处，
+   *    190px 的标签在窄行里会把这一行挤成三行。
+   *    ⇒ 这是「同一形状、不同档」，不是「两张皮」。
+   *
+   * ⚠️ 四条压缩必须一起写（少一条元信息行就顶高）：
+   *    `Badge` 默认 `h-5`(20px) / `px-2` / `rounded-4xl`(胶囊) / `text-xs`(12px)，
+   *    而这里是 10px 小字行 ⇒ 不压就是「标签比标题还显眼」（面板第一阶段实测）。
+   */
+  const tagChip =
+    "h-4 rounded-sm border-border bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 font-normal " +
+    "text-ellipsis max-w-[160px] text-[length:var(--fs-label)] text-[color:var(--text-3)]";
+
+  /**
+   * 标签上的删除小叉 —— 默认透明，hover 整个标签才亮出来（否则每个标签都挂个 ✕ 太吵）。
+   *
+   * ⚠️ `Badge` 的 base 自带 `group/badge`，所以用 `group-hover/badge:opacity-100` 就能
+   *    把原来 pr `.tag:hover .tag-x` 那条搬过来，**不用在 `.tag` 上另外挂 group**。
+   *
+   * ⚠️ 尺寸 13×13 是原 `.tag-x` 的（标签本身才 16px 高，用 `icon-xs` 的 24px 会撑破）。
+   * ⚠️ 图标尺寸要加 `!`：`icon-xs` 自带 `[&_svg:not([class*='size-'])]:size-3`（12px），
+   *    它比 `[&_svg]:size-2` **更具体**（多一个 `:not()`），不加 `!` 就被它压住。
+   *    2026-12-06 实测：不加时 svg 是 12px，标签才 16px 高，图标几乎满框。
+   */
+  const tagRemove =
+    "size-[13px] shrink-0 rounded-[3px] p-0 ml-[3px] opacity-0 " +
+    "text-[color:var(--text-5)] hover:bg-[var(--danger-bg)] hover:text-[color:var(--danger)] " +
+    "[&_svg]:size-2! group-hover/badge:opacity-100";
+
+  /**
+   * 「+ 标签」—— 虚线小胶囊（跟真标签同形、只是虚线 + 更淡，表示「这里不是标签，是入口」）。
+   *
+   * ⚠️ 用 `Button` 不用 `Badge`：它是个**可点入口**，不是展示用的徽标
+   *    （用 Badge + onclick 会让屏幕阅读器认不出它是按钮）。
+   */
+  const tagAddChip =
+    "h-4 shrink-0 rounded-sm border-dashed px-1.5 font-normal " +
+    "text-[length:var(--fs-label)] text-[color:var(--text-5)] hover:bg-accent";
+
+  /**
+   * 日期编辑态的清空叉（`20×20`）—— 跟关闭按钮同一族，只是小一档。
+   *
+   * ⚠️ `onmousedown` 的 `preventDefault` 是**接线不是样式**：不阻止的话点击先把焦点
+   *    从日期框抢走 → `blur` 触发 `commitDue()` 把日期写进去 → `clearDue()` 再删。
+   *    两件事都跑，写多一次库。原来就是这样写的，换组件时**必须搬过来**。
+   */
+  const clearBtn =
+    "size-5 shrink-0 rounded-[4px] text-[color:var(--text-4)] " +
+    "hover:bg-accent hover:text-[color:var(--danger)] [&_svg]:size-[10px]!";
+
+  /**
+   * 元信息行里的**就地编辑输入框**（截止日期 / 新增标签）—— 两处共用一条。
+   *
+   * ⚠️ 原 `.e-date, .e-tag` 是一条共用规则（两个选择器一组），换组件后也得是**一条常量**，
+   *    否则又会变成「两处各写一份」。
+   *
+   * ⚠️ `bg-[var(--pane-2)]` 是**必要的**：这一行本身在 `--sunken`（编辑态）上，
+   *    输入框得用跟抽屉同色的 `--pane-2` 才浮得出来（原注释说“用了等于没变化”说的是编辑态背景，
+   *    这里相反：行沉下去、框浮上来）。
+   *
+   * ⚠️ `dark:bg-[var(--pane-2)]` 不能省：Input base 带 `dark:bg-input/30`，暗色下会盖掉 `bg-*`。
+   * ⚠️ 边框用 `--border-strong`（比默认 `--border` 重一档）：它是**行内嵌输入框**，
+   *    不加重一档就跟 `.d-field` 的 hover 底色分不开。
+   *
+   * ⚠️⚠️ `md:text-[length:var(--fs-meta)]` **不能省**（2026-12-06 实测踩到）：
+   *    `Input` base 带一条 `md:text-sm`（14px），而 tailwind-merge 把带变体的类
+   *    **单独算一组** —— `text-[length:var(--fs-meta)]` 压不住 `md:text-sm`，
+   *    宽屏下字号就是 14px 而不是 12px（我写注释时以为写一条就够了，实测才发现）。
+   *    同理面板的 `titleInput` 也写着 `md:text-[15px]`。
+   *    ⇒ 以后任何换 `Input` 的地方，压字号都得**带同一个 md 变体**。
+   */
+  const fieldInput =
+    "h-auto min-w-0 flex-1 rounded-[5px] px-[6px] py-[3px] " +
+    "border-[color:var(--border-strong)] bg-[var(--pane-2)] dark:bg-[var(--pane-2)] " +
+    "text-[length:var(--fs-meta)] md:text-[length:var(--fs-meta)] text-[color:var(--text-1)] " +
+    "focus-visible:ring-0 focus-visible:border-primary";
+
+  /**
+   * 归属的内联候选按钮（未分配 / @我 / @每个 agent）—— 三个以上实例共用一条。
+   *
+   * ⚠️ 原 `.e-opt` 的 `padding: 3px 9px` 是**手工定的小胶囊**，不是 shadcn 的 `xs` 档（h-6/px-2），
+   *    所以要 `h-auto` + 自定义 padding 压回去，否则这一排会比原来高 12px。
+   *
+   * ⚠️ 选中态（`.e-opt.on`）**只换边框色和字色，不加背景**：
+   *    背景留给 hover 和整行的 editing 态（三者叠在一起会看不出哪一层在生效）。
+   */
+  const optBtn =
+    "h-auto shrink-0 rounded-[5px] border-border bg-[var(--pane-2)] dark:bg-[var(--pane-2)] " +
+    "px-[9px] py-[3px] text-[length:var(--fs-label)] font-normal text-[color:var(--text-2)] " +
+    "hover:bg-accent hover:text-[color:var(--text-2)]";
+
+  /** 已选中的那个候选 */
+  const optOn =
+    "border-[color:var(--brand-line)] text-[color:var(--primary)] font-[var(--fw-medium)]";
+
+  /**
+   * 「待审批」/「已通过」两个状态徽标。
+   *
+   * ⚠️ 配色 **2026-12-06 煊拍板统一**（之前是本单自己定的，两处不一致）：
+   *    待审批 = **warning 琥珀**（要人动手的东西不能是“不用注意”的绿）、
+   *    已通过 = **绿**（这一条才代表“处理完了”）。两者都是**实线**。
+   * ⇒ 跟面板 `pendingChip` 同一套 token（`--brand-*` / `--ok-*`），两处飘不了。
+   *
+   * ⚠️ 尺寸跟面板不一样（`h-auto px-[7px] py-px` vs 面板 `h-4 px-1.5`）是**故意的**：
+   *    面板住在 10px 元信息行里（行高敏感），抽屉这一行宽松 —— 量过：抽屉 18px、面板 16px。
+   */
+  const reviewPendingChip =
+    "ml-[7px] h-auto shrink-0 rounded-sm border-[color:var(--brand-line)] bg-[var(--brand-soft)] " +
+    "px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--primary)]";
+  const reviewApprovedChip =
+    "ml-[7px] h-auto shrink-0 rounded-sm border-[color:var(--ok-line)] bg-[var(--ok-bg)] " +
+    "px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--ok)]";
+
+  /**
+   * 元信息行里那个「点一下开始编辑」的按钮（截止 / 归属）。
+   *
+   * ⚠️ 原 `.v-btn` 不是普通按钮，它是**这一行的布局骨架**：
+   *    `flex: 1; min-width: 0; flex-wrap: wrap` —— 值太长时在行内换行而不是把行撑宽。
+   *    换 `Button` 后这三条必须显式压回来（base 是 `inline-flex` + `shrink-0`
+   *    + `whitespace-nowrap`，不压就变成“不换行、被裁掉”）。
+   *
+   * ⚠️ `hover:bg-transparent` 是故意的：hover 高亮**整行**（`.d-field:hover`）。
+   *    按钮自己再亮一层就变成“两层灰叠着”，看不出哪层是行、哪层是可点。
+   *
+   * ⚠️ `shrink` 要写在 `flex-1` 后面：两者展开后都碰 `flex-shrink`，
+   *    `flex-1` 是 `1 1 0%`、base 的 `shrink-0` 是 `0` —— 让 `flex-1` 赢。
+   */
+  const fieldBtn =
+    "h-auto min-w-0 flex-1 shrink flex-wrap justify-start gap-1.5 whitespace-normal rounded-sm " +
+    "px-0 py-0 text-left text-[length:var(--fs-body)] font-normal " +
+    "hover:bg-transparent";
 
   const item = $derived(todoStore.openedItem);
 
@@ -494,9 +708,9 @@
                  多行会让"它到底是标题还是正文"变模糊。
               ⚠️ Enter 提交 / Esc 取消 / blur 提交（带 grace，见 titleOpenedAt）
             -->
-            <input
-              class="d-title-input"
-              bind:this={titleEl}
+            <Input
+              class={titleInput}
+              bind:ref={titleEl}
               bind:value={titleDraft}
               onkeydown={(e) => {
                 if (e.key === "Enter") {
@@ -518,20 +732,31 @@
               ⚠️ 用 `<button>` 包住标题，不是给 div 加 onclick ——
                  button 天生可聚焦 / 可回车触发 / 屏幕阅读器认。
             -->
-            <button
-              class="d-title"
-              class:done={item.status === "done"}
-              class:cancelled={item.status === "cancelled"}
+            <Button
+              variant="ghost"
+              size="sm"
+              class={cn(
+                titleBtn,
+                item.status === "done" && titleBtnDone,
+                item.status === "cancelled" && titleBtnCancelled,
+              )}
               onclick={() => startEditTitle()}
               title={t().todo.drawer.editTitle}
             >
               {item.content}
-            </button>
+            </Button>
           {/if}
         </div>
-        <button class="x" onclick={close} title={t().todo.drawer.close} aria-label={t().todo.drawer.close}>
-          ✕
-        </button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          class={closeBtn}
+          onclick={close}
+          title={t().todo.drawer.close}
+          aria-label={t().todo.drawer.close}
+        >
+          <X />
+        </Button>
       </div>
 
       <!-- ── ② 元信息（钉住 · 部分可改）── -->
@@ -545,9 +770,9 @@
           <span class="v" class:status-done={item.status === "done"}>
             {statusText(item)}
             {#if isPendingApproval(item)}
-              <span class="review-pending">{t().todo.drawer.pendingReview}</span>
+              <Badge variant="secondary" class={reviewPendingChip}>{t().todo.badge.pendingReview}</Badge>
             {:else if isApproved(item)}
-              <span class="review-approved">{t().todo.drawer.approved}</span>
+              <Badge variant="secondary" class={reviewApprovedChip}>{t().todo.badge.approved}</Badge>
             {/if}
           </span>
           {#if item.status === "pending"}
@@ -562,9 +787,9 @@
         <div class="d-field" class:editing={editing === "due"}>
           <span class="k">{t().todo.drawer.due}</span>
           {#if editing === "due"}
-            <input
-              class="e-date"
+            <Input
               type="date"
+              class={cn(fieldInput, "[color-scheme:light_dark]")}
               bind:value={dueDraft}
               onkeydown={(e) => {
                 if (e.key === "Enter") void commitDue();
@@ -576,14 +801,16 @@
               }}
               onblur={() => void commitDue()}
             />
-            <button
-              class="e-clear"
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class={clearBtn}
               title={t().todo.drawer.clear}
               onmousedown={(e) => e.preventDefault()}
-              onclick={() => void clearDue()}>✕</button
+              onclick={() => void clearDue()}><X /></Button
             >
           {:else}
-            <button class="v-btn" onclick={() => startEditDue()}>
+            <Button variant="ghost" size="sm" class={fieldBtn} onclick={() => startEditDue()}>
               {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
                 <span class="v" class:overdue={isOverdue(item, nowMs)}>
                   {dueLabel(item.dueAt, nowMs, t().todo.due)}
@@ -591,7 +818,7 @@
               {:else}
                 <span class="v empty">{t().todo.drawer.dueEmpty}</span>
               {/if}
-            </button>
+            </Button>
           {/if}
         </div>
 
@@ -600,24 +827,31 @@
           {#if editing === "assignee"}
             <!-- ⚠️ 内联下拉，不是浮层（浮层会盖住抽屉，叠三层） -->
             <div class="e-menu">
-              <button class="e-opt" class:on={item.assignee === null} onclick={() => void setAssignee(null)}>
+              <Button
+                variant="outline"
+                size="xs"
+                class={cn(optBtn, item.assignee === null && optOn)}
+                onclick={() => void setAssignee(null)}
+              >
                 {t().todo.drawer.assigneeNone}
-              </button>
-              <button
-                class="e-opt"
-                class:on={item.assignee === "user"}
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                class={cn(optBtn, item.assignee === "user" && optOn)}
                 onclick={() => void setAssignee("user")}
               >
                 <span class="mk assignee me"><span class="sig">@</span>{myName}</span>
-              </button>
+              </Button>
               {#each candidates as name (name)}
-                <button
-                  class="e-opt"
-                  class:on={item.assignee === `agent:${name}`}
+                <Button
+                  variant="outline"
+                  size="xs"
+                  class={cn(optBtn, item.assignee === `agent:${name}` && optOn)}
                   onclick={() => void setAssignee(`agent:${name}`)}
                 >
                   <span class="mk assignee"><span class="sig">@</span>{name}</span>
-                </button>
+                </Button>
               {/each}
               {#if agentLoadFailed}
                 <!-- ⚠️ 候选列表没拉到 ⇒ 必须**看得见**（否则「只有两项」跟「真没别人」长得一样） -->
@@ -625,7 +859,7 @@
               {/if}
             </div>
           {:else}
-            <button class="v-btn" onclick={() => (editing = "assignee")}>
+            <Button variant="ghost" size="sm" class={fieldBtn} onclick={() => (editing = "assignee")}>
               {#if marks(item).assignee !== null}
                 <span class="v">
                   <span class="mk assignee" class:me={marks(item).assigneeIsMe}>
@@ -635,7 +869,7 @@
               {:else}
                 <span class="v empty">{t().todo.drawer.assigneeEmpty}</span>
               {/if}
-            </button>
+            </Button>
           {/if}
         </div>
 
@@ -643,17 +877,19 @@
           <span class="k">{t().todo.drawer.tags}</span>
           <span class="v">
             {#each item.tags as tag (tag)}
-              <span class="tag"
-                >{tag}<button
-                  class="tag-x"
+              <Badge variant="secondary" class={tagChip}
+                >{tag}<Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class={tagRemove}
                   title={t().todo.drawer.removeTag}
-                  onclick={() => void removeTag(tag)}>✕</button
-                ></span
+                  onclick={() => void removeTag(tag)}><X /></Button
+                ></Badge
               >
             {/each}
             {#if editing === "tags"}
-              <input
-                class="e-tag"
+              <Input
+                class={fieldInput}
                 bind:value={tagDraft}
                 placeholder={t().todo.drawer.tagPlaceholder}
                 onkeydown={(e) => {
@@ -673,9 +909,9 @@
                 }}
               />
             {:else}
-              <button class="tag add" onclick={() => (editing = "tags")}>
+              <Button variant="outline" size="xs" class={tagAddChip} onclick={() => (editing = "tags")}>
                 {t().todo.drawer.tagAdd}
-              </button>
+              </Button>
             {/if}
           </span>
         </div>
@@ -705,7 +941,7 @@
               <Trash2 />
               {t().todo.drawer.deleteItem}
             </InputGroup.Button>
-            <span class="del-hint">{t().todo.drawer.deleteHint}</span>
+            <span class="text-[length:var(--fs-label)] text-[color:var(--text-5)]">{t().todo.drawer.deleteHint}</span>
           </div>
         {/if}
       </div>
@@ -719,9 +955,9 @@
         </div>
 
         {#if item.notes.length === 0}
-          <div class="d-empty">
-            <div class="e1">{t().todo.drawer.notesEmpty}</div>
-            <div class="e2">{t().todo.drawer.notesEmptyHint}</div>
+          <div class="pt-[26px] text-center">
+            <div class="mb-[5px] text-[length:var(--fs-body)] text-[color:var(--text-3)]">{t().todo.drawer.notesEmpty}</div>
+            <div class="text-[length:var(--fs-label)] leading-[1.7] text-[color:var(--text-5)]">{t().todo.drawer.notesEmptyHint}</div>
           </div>
         {:else}
           {#each item.notes as note (note.id)}
@@ -792,7 +1028,7 @@
       -->
       <div class="d-foot" data-resize-edge>
         {#if item.status === "cancelled"}
-          <div class="d-disabled">{t().todo.drawer.cancelledNoNote}</div>
+          <div class="rounded-[var(--r-item)] border border-dashed border-border bg-[var(--sunken)] px-[11px] py-[9px] text-center text-[length:var(--fs-meta)] text-[color:var(--text-5)]">{t().todo.drawer.cancelledNoNote}</div>
         {:else}
           <!--
             ⭐ 通用 markdown 输入框 —— 跟聊天用**同一个组件 + 同一套风格**：
@@ -869,7 +1105,7 @@
             onsubmit={(md) => void submit(md)}
             onapi={(a) => (noteApi = a)}
           />
-          <div class="d-hint">
+          <div class="mt-[7px] flex gap-3 text-[length:var(--fs-label)] text-[color:var(--text-5)]">
             <span>{t().todo.drawer.hintSubmit}</span>
             <span>{t().todo.drawer.hintClose}</span>
           </div>
@@ -951,92 +1187,19 @@
 
   /**
    * 标题（可点击编辑）。
+   * ⚠️ 2026-12-06（#1382 阶段③）：**已整块换成 shadcn 组件**，这里的规则全删了。
    *
-   * ⚠️ 现在是 `<button>` —— 必须把按钮的默认样式**全部重置**，
-   * 否则会得到"居中 + 自带内边距 + 系统字体"的按钮，跟原来的标题长得完全不一样。
+   * | 原来 | 现在 | 常量 |
+   * |---|---|---|
+   * | `.d-title`（手捧 `<button>` + 11 行 reset） | `Button variant="ghost" size="sm"` | `titleBtn` |
+   * | `.d-title-input`（手捧 `<input>`，含负 margin 配方） | `Input` | `titleInput` |
+   * | `.d-title.done` / `.cancelled` | `cn()` 拼 `titleBtnDone` / `titleBtnCancelled` | — |
+   * | `.x`（手捧 `<button>` + 字符 `✕`） | `Button variant="ghost" size="icon-xs"` + lucide `X` | `closeBtn` |
    *
-   * ⚠️ `cursor: text` 不是 `pointer`：标题点下去**变成输入框**，
-   * 手感上更像"点文字开始编辑"，不像"点按钮执行动作"。
+   * 那几条「为什么这么写」的理由（`cursor: text` / hover 外扩 3px / `outline: none` 的
+   * #1160 B2 判定）**没有丢**，全部搬进了上面 `<script>` 里对应的常量注释。
+   * 删规则时把理由一起带走 = 下一个人重新踩一遍。
    */
-  .d-title {
-    display: block;
-    width: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    text-align: left;
-    font: inherit;
-    font-size: 14px;
-    font-weight: var(--fw-strong);
-    line-height: 1.4;
-    color: var(--text-1);
-    word-break: break-word;
-    cursor: text;
-    border-radius: 4px;
-  }
-
-  /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
-  .d-title:hover {
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent);
-  }
-
-  .d-title:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: 1px;
-  }
-
-  /* 编辑态：跟标题**同样的字号字重**，只多一圈边框（切换时不跳） */
-  .d-title-input {
-    display: block;
-    width: 100%;
-    padding: 2px 6px;
-    margin: -2px -6px;
-    border-radius: 5px;
-    border: 1px solid var(--primary);
-    background: var(--sunken);
-    color: var(--text-1);
-    font: inherit;
-    font-size: 14px;
-    font-weight: var(--fw-strong);
-    line-height: 1.4;
-    /*
-     * ⭐ `outline: none` 故意的（#1160 B2 逐条判定）：编辑态这个输入框**失焦即卸载**
-     *   ——2026-11-28 实测：`blur()` 后 250ms 内 DOM 里 `.d-title-input` 就已消失，
-     *   焦点跑到 body 而不是旁边的控件。即它**可见的整段时间里它就是焦点元素**，
-     *   那条 `--primary` 边框就是真实的焦点指示，不需要再叠一圈环。
-     */
-    outline: none;
-  }
-
-  .d-title.done {
-    color: var(--text-4);
-    text-decoration: line-through;
-  }
-
-  .d-title.cancelled {
-    color: var(--text-5);
-    text-decoration: line-through;
-  }
-
-  .x {
-    flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    display: grid;
-    place-items: center;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-4);
-    font-size: 13px;
-    cursor: pointer;
-  }
-
-  .x:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
 
   /* ── ② 元信息 ── */
   .d-meta {
@@ -1116,33 +1279,12 @@
 
   /* ══════════ 元信息编辑 ══════════ */
 
-  /**
-   * ⚠️ 可编辑的行用 **`<button>` 包住值**，不是给整个 `.d-field` 加 onclick。
-   *
-   * 为什么：`<button>` 天生可聚焦（Tab 能到）、`Enter`/`Space` 天生触发、
-   * 屏幕阅读器认得它是"可操作的"。用 `div` + onclick 这些全要手动补，
-   * 而"手动补的键盘支持"十次有八次会漏。
-   */
-  .v-btn {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
+  /* ⚠️ `.v-btn` / `.v-btn .v` 已换成 `Button variant="ghost" size="sm"` + `fieldBtn`
+     （#1382 阶段③）。`flex: 1 / min-width: 0 / flex-wrap: wrap` 这三条布局骨架
+     和“hover 只亮整行、按钮自己不亮”的理由全部搬进了 `fieldBtn` 的常量注释。
 
-  .v-btn .v {
-    flex: 1;
-    min-width: 0;
-  }
+     `.v-btn .v` 本来就是**冗余**的：`.d-field .v` 已经写了 `flex: 1; min-width: 0`
+     （两个命中同一元素），所以删掉不丢东西。 */
 
   /**
    * 编辑态：**背景沉下去 + 一圈强边框**，明确"现在在改这一行"。
@@ -1164,48 +1306,13 @@
     box-shadow: inset 0 0 0 1px var(--primary);
   }
 
-  .e-date,
-  .e-tag {
-    flex: 1;
-    min-width: 0;
-    padding: 3px 6px;
-    border-radius: 5px;
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-meta);
-    outline: none;
-  }
+  /* ⚠️ `.e-date, .e-tag`（两个选择器一组的行内输入框）已换成 shadcn `Input` + 同一条
+     `fieldInput` 常量（#1382 阶段③）—— 两个字段仍然只留一份配方。
+     `color-scheme: light dark`（原生日期指示器暗色不变黑块）没丢，
+     搬成了 `.e-date` 实例上的 `[color-scheme:light_dark]` 任意属性。 */
 
-  .e-date:focus,
-  .e-tag:focus {
-    border-color: var(--primary);
-  }
-
-  /* ⚠️ 日期选择器的原生指示器在深色主题下会变成黑块 —— 加 color-scheme 兜住 */
-  .e-date {
-    color-scheme: light dark;
-  }
-
-  .e-clear {
-    flex: 0 0 auto;
-    width: 20px;
-    height: 20px;
-    display: grid;
-    place-items: center;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-4);
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-
-  .e-clear:hover {
-    background: var(--accent);
-    color: var(--danger);
-  }
+  /* ⚠️ `.e-clear`（20×20 手捧 button + 字符 `✕`）已换成 shadcn
+     `Button variant="ghost" size="icon-xs"` + lucide `X`，常量 `clearBtn`（#1382 阶段③）。 */
 
   /* 归属的内联下拉 —— ⚠️ 不定位浮层，就在这一行下面展开 */
   .e-menu {
@@ -1216,30 +1323,9 @@
     gap: 4px;
   }
 
-  .e-opt {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 9px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--pane-2);
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: pointer;
-  }
-
-  .e-opt:hover {
-    background: var(--accent);
-  }
-
-  /* 当前选中的那个 —— 只加粗 + 变色，不加背景（背景留给 hover 和 editing 态） */
-  .e-opt.on {
-    border-color: var(--brand-line);
-    color: var(--primary);
-    font-weight: var(--fw-medium);
-  }
+  /* ⚠️ `.e-opt` / `.e-opt:hover` / `.e-opt.on` 已换成 `Button variant="outline" size="xs"`
+     + `optBtn` / `optOn`（#1382 阶段③）。选中态“只换边框色和字色、不加背景”的理由
+     搬进了 `optBtn` 的常量注释。 */
 
   /* 候选列表没拉到的提示（#1366）—— 占满一行，跟在选项后面 */
   .e-note {
@@ -1250,32 +1336,9 @@
     line-height: 1.4;
   }
 
-  /* 标签上的删除小叉：默认半透明，hover 整个 tag 才亮出来（否则每个标签都挂个 ✕ 太吵） */
-  .tag-x {
-    display: inline-grid;
-    place-items: center;
-    width: 13px;
-    height: 13px;
-    margin-left: 3px;
-    padding: 0;
-    border: 0;
-    border-radius: 3px;
-    background: transparent;
-    color: var(--text-5);
-    font-size: 8px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0;
-  }
-
-  .tag:hover .tag-x {
-    opacity: 1;
-  }
-
-  .tag-x:hover {
-    background: var(--danger-bg);
-    color: var(--danger);
-  }
+  /* ⚠️ `.tag-x`（13×13 手捧 button + 字符 `✕` + `opacity:0` → `.tag:hover` 才亮）
+     已换成 `Button` + lucide `X`，常量 `tagRemove`（#1382 阶段③）。
+     `Badge` base 自带 `group/badge`，所以 "hover 整个标签才亮" 用 `group-hover/badge:opacity-100` 搬过去了。 */
 
   .d-sep {
     height: 1px;
@@ -1308,22 +1371,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .d-empty {
-    padding-top: 26px;
-    text-align: center;
-  }
-
-  .d-empty .e1 {
-    font-size: var(--fs-body);
-    color: var(--text-3);
-    margin-bottom: 5px;
-  }
-
-  .d-empty .e2 {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    line-height: 1.7;
-  }
+  /* ⚠️ `.d-empty` / `.e1` / `.e2`（笔记空态）已换成 utilities（#1382 阶段③）。
+     尺寸 / 颜色 / 行高全在模板上；跟面板的 `emptyBox` **不同档**是故意的：
+     面板是内容区正中一栏字（`px-5 py-11` + 380px 行宽），抽屉是紧凑的 `pt-[26px]`。 */
 
   /**
    * ⭐ **紧凑卡片**（煊 2026-10-21）。
@@ -1422,23 +1472,9 @@
     padding: 10px 16px 12px;
   }
 
-  .d-hint {
-    margin-top: 7px;
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    display: flex;
-    gap: 12px;
-  }
-
-  .d-disabled {
-    padding: 9px 11px;
-    border-radius: var(--r-item);
-    background: var(--sunken);
-    border: 1px dashed var(--border);
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-    text-align: center;
-  }
+  /* ⚠️ `.d-hint` / `.d-disabled` 已换成 utilities（#1382 阶段③）。
+     `.d-disabled` 的虚线框形状没变（`border-dashed` + `--sunken` + `--r-item`），
+     只是从 scoped 搬到了 class 上。 */
 
   /* ── 标记（跟列表行同一套语义）── */
   .mk {
@@ -1476,39 +1512,12 @@
     color: var(--text-2);
   }
 
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    flex: 0 0 auto;
-    padding: 1px 7px;
-    border-radius: 5px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    font-size: var(--fs-label);
-    color: var(--text-3);
-    white-space: nowrap;
-    max-width: 160px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  /* ⚠️ `.tag` / `.tag.add` 已换成 shadcn `Badge` + `tagChip` / `Button` + `tagAddChip`
+     （#1382 阶段③）。四条压缩（`h-4` / `px-1.5` / `rounded-sm` / 10px 字）和
+     `max-w-[160px]` 的理由全部搬进了常量注释。 */
 
-  .tag.add {
-    color: var(--text-5);
-    border-style: dashed;
-  }
-
-  /** done 状态状态行上的「待审批」badge（#1362） */
-  .review-pending {
-    /* spacing-exempt: 徽标对状态文字的横向内缩 + chip 内边距按字形高度定，不是布局刻度 */
-    margin-left: 7px;
-    padding: 1px 7px;
-    border-radius: var(--r-sm);
-    background: var(--ok-bg);
-    border: 1px solid var(--ok-line);
-    color: var(--ok);
-    font-size: var(--fs-label);
-    white-space: nowrap;
-  }
+  /* ⚠️ `spacing-exempt` 的两条注释搬进了 `reviewPendingChip` / `reviewApprovedChip`
+     常量（`ml-[7px]` / `px-[7px]` / `py-px` 的豁免性质不变：#1382 阶段③）。 */
 
   /** 详情底部的删除区：按钮 + 一行软删说明 */
   .d-del {
@@ -1516,21 +1525,8 @@
     gap: var(--sp-2);
   }
 
-  .del-hint {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-  }
+  /* ⚠️ `.del-hint` 已换成 utilities（#1382 阶段③）。 */
 
-  /** 已通过的 badge —— 中性色，跟待审批的绿区分开 */
-  .review-approved {
-    /* spacing-exempt: 同上，徽标内缩 + chip 内边距按字形高度定 */
-    margin-left: 7px;
-    padding: 1px 7px;
-    border-radius: var(--r-sm);
-    background: var(--info-bg);
-    border: 1px solid var(--info-line);
-    color: var(--info);
-    font-size: var(--fs-label);
-    white-space: nowrap;
-  }
+  /* ⚠️ `.review-approved` 已换成 `Badge` + `reviewApprovedChip`（#1382 阶段③）。
+     配色仍是 `--info-*`，跟面板那边的「已通过不挂徽标」**不一致** —— 已挂起等煊定。 */
 </style>
