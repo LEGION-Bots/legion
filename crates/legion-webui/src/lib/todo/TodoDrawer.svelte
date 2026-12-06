@@ -34,7 +34,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { cn } from "$lib/utils.js";
-  import { Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
+  import { ArrowUp, Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
@@ -926,11 +926,15 @@
         {/if}
 
         <!--
-          删除入口（软删成 cancelled）。
-          ⚠️ 只给人用、不占列表圆圈（#19）：放详情面板底部，destructive 样式。
-          ⚠️ cancelled 条目不再显示这个按钮（没意义）。
+          删除入口（软删成 cancelled）—— **只留给 done 条目**。
+
+          ⚠️ pending / doing 的删除已经搬进输入框按钮区（`noteTools`，煊 2026-12-06）：
+             那两态的输入框有按钮行（提交），删除跟提交都属「对这条记录动手」，
+             挤在字段区反而像是又一项字段。done 的按钮行让给审批（打回 / 通过），
+             删除不进去跟它们抢 —— 审批那一排是「要不要收下这条」，跟删除不是一回事。
+          ⚠️ cancelled 条目不给入口（已经取消了，再删一次没意义）。
         -->
-        {#if item.status !== "cancelled"}
+        {#if item.status === "done"}
           <div class="d-field d-del">
             <InputGroup.Button
               variant="destructive"
@@ -1098,6 +1102,54 @@
               </InputGroup.Button>
             </div>
           {/snippet}
+          <!--
+            pending / doing 的按钮行：`[+ 附件] … [删除这条] [↑ 提交]`。
+
+            ⭐ **提交从圆形改成矩形**（煊 2026-12-06）：圆形只听 `aria-label`，
+               肉眼只能靠里面的 ↑ 猜它是「发送 / 提交」；而同一个抽屉里
+               done 那条的按钮（打回 / 通过）是带字的 —— 两态不该一个猜一个读。
+            ⭐ 删除也搬进来（同一条派单）：这两件事都是「对这条记录动手」，
+               跟提交排一行才分得清「在写笔记」和「在动记录」。
+
+            ⚠️ 删除只带 `title`、不再带那行「软删除，可在已取消里改回」：
+               440px 的抽屉里三项并排，那行字会把提交挤到换行；
+               `title` 还能 hover 读，字没了不长丢信息。
+            ⚠️ 附件按钮用 `.review-attach` —— `wrap-tools` 的「附件先换行」规则按它选，
+               别改名字，否则窄抽屉时提交被裁半。
+            ⚠️ `disabled={!hasContent}` 是提示，真正的空串校验在 store。
+          -->
+          {#snippet noteTools({ submit, pickFiles, hasContent }: { submit: () => void; pickFiles: () => void; hasContent: boolean })}
+            <InputGroup.Button
+              variant="outline"
+              size="icon-sm"
+              class="rounded-full review-attach"
+              aria-label={t().editor.attach}
+              title={t().editor.attach}
+              onclick={() => pickFiles()}
+            >
+              <Plus />
+            </InputGroup.Button>
+            <div class="flex items-center gap-2">
+              <InputGroup.Button
+                variant="destructive"
+                size="sm"
+                title={t().todo.drawer.deleteHint}
+                onclick={() => void deleteOne()}
+              >
+                <Trash2 />
+                {t().todo.drawer.deleteItem}
+              </InputGroup.Button>
+              <InputGroup.Button
+                variant="default"
+                size="sm"
+                disabled={!hasContent}
+                onclick={() => submit()}
+              >
+                <ArrowUp />
+                {t().todo.drawer.send}
+              </InputGroup.Button>
+            </div>
+          {/snippet}
           <InputGroup.Root
             class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100"
             data-resize-edge
@@ -1108,8 +1160,8 @@
               variant="note"
               layout="stack"
               submitMode="cmd-enter"
-              toolbar={item.status === "done" ? reviewTools : undefined}
-              toolbarWrap={item.status === "done"}
+              toolbar={item.status === "done" ? reviewTools : noteTools}
+              toolbarWrap
               resizable
               focusRing="host"
               initialValue={noteDraft}
@@ -1535,7 +1587,11 @@
   /* ⚠️ `spacing-exempt` 的两条注释搬进了 `reviewPendingChip` / `reviewApprovedChip`
      常量（`ml-[7px]` / `px-[7px]` / `py-px` 的豁免性质不变：#1382 阶段③）。 */
 
-  /** 详情底部的删除区：按钮 + 一行软删说明 */
+  /**
+   * 详情字段区的删除区：按钮 + 一行软删说明。
+   * ⚠️ 2026-12-06 起**只剩 done 条目**用这条样式 —— pending/doing 的删除搬进了
+   * 输入框按钮行（`noteTools`），那边是普通 flex 组，不需要这套。
+   */
   .d-del {
     align-items: center;
     gap: var(--sp-2);

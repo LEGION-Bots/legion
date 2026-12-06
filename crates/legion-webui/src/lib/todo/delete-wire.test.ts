@@ -45,9 +45,16 @@ describe("删除入口接线", () => {
     ).toMatch(/await todoStore\.deleteItem\(cur\.id\)/);
   });
 
-  it(`${DRAWER}：删除入口只在非 cancelled 条目上出现`, () => {
+  it(`${DRAWER}：删除入口只出现在它能起作用的状态`, () => {
     const src = stripComments(read(DRAWER));
-    // cancelled 再删一次没意义 —— 守卫必须还在
-    expect(src).toMatch(/item\.status !== "cancelled"/);
+    // cancelled 条目已经取消了，再删一次没意义 —— 入口只给 done / pending / doing。
+    // 2026-12-06 删除搬进按钮行（pending/doing 一份）+ 字段区留 done 一份，
+    // 所以不写「非 cancelled」这一个守卫（太宽，删掉某一份它照样绿），
+    // 改成锁两份守卫各自的形状。
+    const calls = (src.match(/void deleteOne\(\)/g) ?? []).length;
+    expect(calls, `删除入口应该正好 2 处（done 字段区 + pending/doing 按钮行），实际 ${calls}`).toBe(2);
+    expect(src, "字段区的删除只在 done 下渲染（pending/doing 不能有两个删除按钮）").toMatch(
+      /\{#if item\.status === "done"\}\s*<div class="d-field d-del">/,
+    );
   });
 });
