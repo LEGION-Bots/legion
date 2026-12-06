@@ -17,7 +17,7 @@
     "src/lib/components/app2/ChatMessage2.svelte": 1,
     "src/lib/mcp/views/SubsView.svelte": 2,
     "src/lib/todo/TodoDrawer.svelte": 3,
-    "src/lib/todo/TodoPanel.svelte": 3,
+    "src/lib/todo/TodoPanel.svelte": 1,
     "src/lib/tools/legion_show/Tool.svelte": 1
   },
   "svg": {
