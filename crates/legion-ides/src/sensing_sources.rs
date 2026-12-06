@@ -14,7 +14,8 @@
 use legion_core::domain::{AgentProfile, ProfileError};
 use legion_core::org::{ChiefLookup, OrgChart};
 use legion_core::sensing::{
-    AgentActivity, AgentActivitySource, AgentMemorySource, AgentRoster, PeerEntry,
+    AgentActivity, AgentActivitySource, AgentMemorySource, AgentRoster, PeerEntry, TodoBrief,
+    TodoSource,
 };
 use legion_mail::address::{Address, Channel};
 
@@ -287,6 +288,47 @@ where
 
     fn name(&self) -> &str {
         "host-memory"
+    }
+}
+
+/// **我的 todo 数据源** —— 把 todo 库查询翻成 [`TodoSource`]（2026-12-06）。
+///
+/// ## ⚠️ 为什么用闭包，不直接依赖 db 类型
+///
+/// 同 [`HostAgentActivity`]：本层只需要「给我相关条目」这一个能力。
+/// 接口窄了，测试不用起真 db（core 那边的纯函数单测已经覆盖分桶）。
+///
+/// ## ⚠️ 一次查询，内存分桶
+///
+/// `query_items` 不支持「assignee = 我 **或** created_by = 我」的 OR 查询，
+/// 而它明确支持 `include_done = true` 全抓。⇒ 拉全部、在 core 按身份分桶，
+/// 比拼 SQL 的 OR 少一处漂移（todo 量级小，全抓可接受）。
+pub struct DbTodoSource<F>
+where
+    F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+{
+    related: F,
+}
+
+impl<F> DbTodoSource<F>
+where
+    F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+{
+    pub fn new(related: F) -> Self {
+        Self { related }
+    }
+}
+
+impl<F> TodoSource for DbTodoSource<F>
+where
+    F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+{
+    fn related(&self, agent_id: &str) -> Vec<TodoBrief> {
+        (self.related)(agent_id)
+    }
+
+    fn name(&self) -> &str {
+        "db-todo"
     }
 }
 

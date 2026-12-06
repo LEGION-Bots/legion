@@ -75,6 +75,7 @@ async fn prompt_with_shelf(skill_shelf: Option<SkillShelf>) -> String {
     .sensing(SensingTarget {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
+        todo_source: None,
         // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
         user_presence: Arc::new(MemoryUserPresence::new()),
         // 这个测试不测 MCP ⇒ 留空
@@ -169,6 +170,7 @@ async fn skills_sit_before_mcp_in_the_prompt() {
     .sensing(SensingTarget {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
+        todo_source: None,
         // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
         user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: Some(Arc::new(OneServerInventory)),

@@ -226,6 +226,25 @@ impl SensingHook {
         sensors
     }
 
+    /// 在 **`time` 之前**插入 `todo`（我的待办，2026-12-06）。
+    ///
+    /// ## 为什么排 `time` 之前
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `skills` / `mcp` | 装一本 / 开关 tab |
+    /// | **`todo`** | **派活 / 改状态才变**（比每分钟稀疏） |
+    /// | `time` | 每分钟 |
+    ///
+    /// ⇒ 排在 `time` 前，每分钟的 time 变化不会带着它重算。
+    /// ⚠️ 用 `insert_before_time`（按名字定位），理由同 `with_mcp`。
+    pub fn with_todos(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        Self::insert_before_time(sensors, sensor)
+    }
+
     /// 把 sensor 插在 `time` 之前（找不到 time 就 append）。
     ///
     /// ⚠️ 「按名字找 `time` 的位置」看着有点隐晦，但**比硬编码下标好**：

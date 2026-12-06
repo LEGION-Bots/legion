@@ -843,6 +843,18 @@ pub struct SensingTarget {
     /// 漏传同一类，而且它们在 HUD 里长得一模一样（都只是「少一行」）。
     /// ⇒ `install_sensing` 里对 `None` 发 warn（同 skills 那句）。
     pub preferences_root: Option<std::path::PathBuf>,
+
+    /// ⭐ **我的 todo 数据源**（2026-12-06）—— 「什么事压在我头上 / 我建了什么」。
+    ///
+    /// ## ⚠️ 为什么是 `Option`
+    ///
+    /// 它要 todo 库（`Arc<Db>`），只有生产路径（壳）持有；测试路径不起真库 ⇒ `None` 合理。
+    ///
+    /// ## ⚠️⚠️ 但漏传的后果要留痕
+    ///
+    /// 表现是「agent 不知道自己有什么活、也不被提醒流程纪律」而**不报错** ——
+    /// 同 `mcp_inventory` 一类。⇒ `install_sensing` 里对 `None` 发 warn。
+    pub todo_source: Option<Arc<dyn legion_core::sensing::TodoSource>>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -1006,6 +1018,31 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
                 "SensingTarget 没给 agent_memory —— 感知里不会有 `level:` 行\
                  （agent 不知道自己几级；测试路径见下，生产见 host.create）"
             );
+        }
+
+        // ⭐⭐ 我的 todo（2026-12-06）—— **插在 `time` 之前**。
+        //
+        // 派活 / 改状态才变，比 time 的每分钟稀疏；排在 time 前不让 time 带着它重算。
+        // 位置按名字定位（with_todos → insert_before_time），不靠调用顺序。
+        match t.todo_source {
+            Some(src) => {
+                sensors = super::sensing_hook::SensingHook::with_todos(
+                    sensors,
+                    Arc::new(legion_core::sensing::TodoSensor::new(
+                        t.agent_id.clone(),
+                        src,
+                    )),
+                );
+            }
+            // ⚠️ 不静默：漏传的后果是「agent 不知道自己有什么活、也没流程纪律提醒」，
+            //    而 HUD 看起来完全正常。测试路径确实没有，生产路径由壳装。
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 todo_source —— 这个 agent 感知里不会有 `todo` 段\
+                 （不知道自己名下有什么活、也没流程纪律提醒）。生产路径应在 \
+                 IdesAgentHost 上装 with_todo_db。"
+            ),
         }
 
         // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），

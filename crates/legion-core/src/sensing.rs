@@ -2873,6 +2873,164 @@ impl Sensor for HostnameSensor {
 
 // ─────────────────────────── 拼装（纯函数）───────────────────────────
 
+// ═══════════════════════════════════════════════════════════════════
+//  todo：压在我头上的活 + 我建的活（2026-12-06，煊逐轮拍板）
+// ═══════════════════════════════════════════════════════════════════
+//
+// ## 回答两个问题
+//
+// | 问题 | 桶 | 形态 |
+// |---|---|---|
+// | 什么事压在我头上 | A：`assignee == agent:<我>` 且未结 | 逐条列 + 状态（待接单 / 在做） |
+// | 我建了什么、不压我头上 | B：`created_by == agent:<我>` 且非 A | 只报数（未结 / 累计） |
+//
+// ## ⚠️ 两桶按 assignee 切开，互斥
+//
+// `created_by` 与 `assignee` 是**正交**的：我建的活可能派给我、派给别人、或是便条。
+// 「压不压在头上」只由 assignee 决定。我建的又派给我的 ⇒ 进 A，不进 B。
+// 否则同一条会在两块各出现一次，读到的人会问「未结」和「我头上的」什么关系。
+//
+// ## ⚠️ 身份编码是 `agent:<name>`，不是裸 id
+//
+// sensor 手里是裸 `agent_id`（如 `adai`），库里 `assignee` / `created_by` 存的是
+// `agent:adai`。分桶前**必须拼前缀**——拿裸 id 去比会得到 0，而那个 0 是假的。
+//
+// ## ⚠️ 纪律文字放这里，不放 AGENTS.md（煊 2026-12-06 拍板）
+//
+// 「开始处理改 doing，做完改 done」是 **legion 内部纪律**（每个 agent 每轮
+// 都要被提醒），不是某个项目的纪律。AGENTS.md 那种常驻 prompt 一次就够，
+// 适合项目约定；这条要的是「刚醒来的 agent 每轮都看见」，所以进感知块。
+
+/// 感知视图下的一条 todo —— 只取分桶用得到的字段。
+///
+/// ⚠️ 从 [`crate::domain::todo::TodoItem`] 收窄而来：正文不进感知（省 token，
+/// 要看自己查），notes / tags / 时间戳 / 审批字段一概不要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoBrief {
+    pub content: String,
+    pub status: crate::domain::todo::TodoStatus,
+    pub assignee: Option<String>,
+    pub created_by: String,
+}
+
+/// 「我的 todo」的权威数据源。
+///
+/// ⚠️ 形状同其他 `XxxSource`：`legion-core` 只认 trait，ides 提供实现。
+/// core 不碰 IPC / 不碰具体 db，因此这里只要求「给我这些条目」。
+pub trait TodoSource: Send + Sync {
+    /// 返回**与我相关**的条目全集：派给我的 或 我建的。
+    ///
+    /// ⚠️ 含 `done` / `cancelled` —— 桶 B 的「累计创建」要数它们，
+    /// 分桶 / 过滤由 core 纯函数做（见 [`render_todo_block`]）。
+    /// ⚠️ 读失败由实现方 log + 返回空，**不许 panic**（Sensor 契约）。
+    fn related(&self, agent_id: &str) -> Vec<TodoBrief>;
+
+    fn name(&self) -> &str;
+}
+
+/// todo 感知器。
+///
+/// ⚠️ **总是注入**（哪怕没活）—— 纪律文字每轮都要提醒，且桶 B 的「累计创建」
+/// 是稳定事实。这跟 `mcp` / `agent-info`「常态为空就不注入」不同，是刻意的：
+/// 那些是「没有就别占 token」，这里是「没有活也要提醒纪律」。
+pub struct TodoSensor {
+    agent_id: String,
+    source: Arc<dyn TodoSource>,
+}
+
+impl TodoSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn TodoSource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+}
+
+impl Sensor for TodoSensor {
+    fn name(&self) -> &str {
+        "todo"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let related = self.source.related(&self.agent_id);
+        let me = format!("agent:{}", self.agent_id);
+        vec![("todo".to_string(), render_todo_block(&related, &me))]
+    }
+}
+
+/// 护栏：我头上的活超过这个数就只列前 N，其余报个数。
+/// 感知块每轮都注入，不能让一条 todo 就长一截。
+const TODO_LIST_CAP: usize = 10;
+
+/// 分桶 + 渲染 —— **纯函数**，入参决定输出，好单测。
+///
+/// `me` 是带前缀的身份串（`agent:xxx`），不是裸 id。
+fn render_todo_block(related: &[TodoBrief], me: &str) -> String {
+    use crate::domain::todo::TodoStatus as S;
+
+    let is_open = |s: S| matches!(s, S::Pending | S::Doing);
+
+    // 桶 A：派给我、未结。逐条列。
+    let mut mine: Vec<&TodoBrief> = related
+        .iter()
+        .filter(|i| i.assignee.as_deref() == Some(me) && is_open(i.status))
+        .collect();
+    // query_items 已按 created_at DESC 排好；分桶保持这个顺序，别再排（少一个维度）。
+    let mine_total = mine.len();
+    let truncated = mine_total > TODO_LIST_CAP;
+    if truncated {
+        mine.truncate(TODO_LIST_CAP);
+    }
+
+    // 桶 B：我建的、但不压我头上。含 done/cancelled（累计要数它们）。
+    let created_not_mine: Vec<&TodoBrief> = related
+        .iter()
+        .filter(|i| i.created_by == me && i.assignee.as_deref() != Some(me))
+        .collect();
+    let created_open = created_not_mine
+        .iter()
+        .filter(|i| is_open(i.status))
+        .count();
+    let dispatched = created_not_mine
+        .iter()
+        .filter(|i| is_open(i.status) && i.assignee.is_some())
+        .count();
+    let notes = created_open - dispatched;
+    let created_total = created_not_mine.len();
+
+    let mut body = String::new();
+    body.push_str("⚠️ 流程纪律：开始处理改 doing，做完改 done");
+
+    body.push_str("\n  我头上的");
+    if truncated {
+        body.push_str(&format!("（{mine_total}，只列前 {TODO_LIST_CAP}）:"));
+    } else {
+        body.push_str(&format!("（{mine_total}）:"));
+    }
+    if mine.is_empty() {
+        body.push_str(" 0 条");
+    } else {
+        for i in &mine {
+            let label = if i.status == S::Doing {
+                "在做"
+            } else {
+                "待接单"
+            };
+            body.push_str(&format!("\n    - [{label}] {}", i.content));
+        }
+        if truncated {
+            body.push_str(&format!("\n    …还有 {} 条", mine_total - TODO_LIST_CAP));
+        }
+    }
+
+    body.push_str(&format!(
+        "\n  我建的、不压我头上: 未结 {created_open} 条（派出去 {dispatched} / 便条 {notes}）；累计创建 {created_total} 条（详情自己查）"
+    ));
+
+    body
+}
+
 /// 把读数拼成一段**纯内容**（`key: value` 一行一个）。
 ///
 /// ⚠️ **不包标签** —— 标签由 `ides-core` 按块名自动生成
@@ -5754,5 +5912,128 @@ mod tests {
     #[test]
     fn default_threshold_is_ten_minutes() {
         assert_eq!(DEFAULT_IDLE_THRESHOLD_SECS, 600);
+    }
+
+    // ═══════════════════ todo 感知（2026-12-06）═══════════════════
+
+    use crate::domain::todo::TodoStatus as TS;
+
+    fn mk_todo(content: &str, status: TS, assignee: Option<&str>, created_by: &str) -> TodoBrief {
+        TodoBrief {
+            content: content.into(),
+            status,
+            assignee: assignee.map(str::to_string),
+            created_by: created_by.into(),
+        }
+    }
+
+    struct FakeTodo(Vec<TodoBrief>);
+    impl TodoSource for FakeTodo {
+        fn related(&self, _agent_id: &str) -> Vec<TodoBrief> {
+            self.0.clone()
+        }
+        fn name(&self) -> &str {
+            "fake-todo"
+        }
+    }
+
+    fn todo_read(items: Vec<TodoBrief>) -> String {
+        let sensor = TodoSensor::new("adai", Arc::new(FakeTodo(items)));
+        let readings = sensor.read();
+        assert_eq!(readings.len(), 1, "todo sensor 单 key");
+        assert_eq!(readings[0].0, "todo");
+        readings[0].1.clone()
+    }
+
+    #[test]
+    fn todo_分桶互斥_我建的又派给我只进我头上的() {
+        let body = todo_read(vec![
+            // 我建的、又派给我 ⇒ 只进 A，不进 B
+            mk_todo("自己的活", TS::Pending, Some("agent:adai"), "agent:adai"),
+        ]);
+        assert!(body.contains("- [待接单] 自己的活"), "进 A");
+        assert!(
+            body.contains("累计创建 0 条"),
+            "不进 B：我建但不压我头上的应为 0"
+        );
+    }
+
+    #[test]
+    fn todo_pending_待接单_doing_在做() {
+        let body = todo_read(vec![
+            mk_todo("待办活", TS::Pending, Some("agent:adai"), "user"),
+            mk_todo("手上的活", TS::Doing, Some("agent:adai"), "user"),
+        ]);
+        assert!(body.contains("- [待接单] 待办活"));
+        assert!(body.contains("- [在做] 手上的活"));
+    }
+
+    #[test]
+    fn todo_done_和_cancelled_不进我头上的() {
+        let body = todo_read(vec![
+            mk_todo("做完的", TS::Done, Some("agent:adai"), "user"),
+            mk_todo("取消的", TS::Cancelled, Some("agent:adai"), "user"),
+        ]);
+        assert!(body.contains("我头上的（0）:"), "已结的不压头上");
+        assert!(!body.contains("做完的"));
+        assert!(!body.contains("取消的"));
+    }
+
+    #[test]
+    fn todo_桶b_派出去和便条分开数_含已结累计() {
+        let body = todo_read(vec![
+            mk_todo("派给小拓", TS::Pending, Some("agent:t3"), "agent:adai"),
+            mk_todo("随手记的一句", TS::Doing, None, "agent:adai"),
+            // 已结：不进未结，但进累计
+            mk_todo("早就做完", TS::Done, Some("agent:t1"), "agent:adai"),
+        ]);
+        assert!(body.contains("未结 2 条（派出去 1 / 便条 1）"));
+        assert!(body.contains("累计创建 3 条"), "累计含 done");
+        // 桶 B 只报数，不列标题（content 用独特名，避开报表里的「便条」分类标签）
+        assert!(!body.contains("派给小拓"));
+        assert!(!body.contains("随手记的一句"));
+    }
+
+    #[test]
+    fn todo_身份必须拼前缀_裸id匹配不到() {
+        // 库里存 agent:adai；sensor 拿裸 id "adai"，内部拼前缀后应命中
+        let body = todo_read(vec![mk_todo(
+            "我的活",
+            TS::Pending,
+            Some("agent:adai"),
+            "user",
+        )]);
+        assert!(body.contains("- [待接单] 我的活"), "拼前缀后命中");
+
+        // 反过来：若库里是裸 "adai"（不该出现），拼前缀匹配不到 ⇒ 不进 A
+        let body = todo_read(vec![mk_todo("裸id的活", TS::Pending, Some("adai"), "user")]);
+        assert!(body.contains("我头上的（0）:"), "裸 id 不命中");
+    }
+
+    #[test]
+    fn todo_超过十条只列前十_其余报数() {
+        let items: Vec<TodoBrief> = (0..12)
+            .map(|i| mk_todo(&format!("活{i}"), TS::Pending, Some("agent:adai"), "user"))
+            .collect();
+        let body = todo_read(items);
+        assert!(body.contains("我头上的（12，只列前 10）:"));
+        assert!(body.contains("…还有 2 条"));
+        assert!(!body.contains("活10"), "第 11 条不列");
+        assert!(!body.contains("活11"), "第 12 条不列");
+    }
+
+    #[test]
+    fn todo_没活也注入_带纪律文字() {
+        let body = todo_read(vec![]);
+        assert!(body.contains("开始处理改 doing，做完改 done"));
+        assert!(body.contains("我头上的（0）:"));
+        assert!(body.contains("累计创建 0 条"));
+    }
+
+    #[test]
+    fn todo_source_读失败返回空_不panic() {
+        // Sensor 契约：读不到不 panic。FakeTodo 返回空即模拟读失败后的空。
+        let body = todo_read(vec![]);
+        assert!(!body.is_empty(), "空也应产出纪律文字，而不是 panic");
     }
 }
