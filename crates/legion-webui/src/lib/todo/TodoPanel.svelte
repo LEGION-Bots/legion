@@ -178,8 +178,10 @@
      *
      * ## ⚠️ 这个字段是必须的，不是优化
      *
-     * `renaming` 同时驱动**两个**输入框：左树里的 `.rename-input`
-     * 和内容区标题的 `.title-input`（因为你双击的那个列表，可能正是当前选中的）。
+     * `renaming` 同时驱动**两个**输入框：左树里的改名框（原 `.rename-input`）
+     * 和内容区标题的编辑框（原 `.title-input`）—— 因为你双击的那个列表，可能正是当前选中的。
+     * ⚠️ 类名已改成 shadcn `Input` + `renameInput` / `titleInput`（#1382），
+     *    下面时序图里的 `.xxx-input` 是**当时的观测记录**，不是现在还存在的选择器。
      * 两个都会调 `focusOnMount` ⇒ **互相抢焦点**，来回拉锯 4 次，
      * 最后通常是标题那个赢 ⇒ 双击左树改名，用户在左树打不了字。
      *
@@ -630,6 +632,21 @@
   }
 
   /**
+   * `{@attach}` 版的 `focusOnMount` —— 给 shadcn `Input` 用。
+   *
+   * ⚠️ **为什么需要这一层**：`use:` **不能用在组件上**（Svelte 5 编译期直接报
+   *    `This type of directive is not valid on components`）。`{@attach}` 可以 ——
+   *    它通过组件 `{...restProps}` 的 spread 落到真正的 DOM 节点上。
+   *    两者语义一致（都是一个函数拿到节点），所以上面那三枪逻辑**一个字没改**。
+   *
+   * ⚠️ 为什么不直接内联 `{@attach (n) => focusOnMount(n, cond)}`：一样能跑，
+   *   但抽成工厂函数后，重跑条件就是 `cond` 这一个值。
+   *    重跑本身无害（`focusOnMount` 里有 `activeElement === node` 提前返回）。
+   */
+  const focusAttach = (shouldFocus: boolean) => (node: HTMLInputElement) =>
+    focusOnMount(node, shouldFocus);
+
+  /**
    * ⭐ **所有视图都能切 list / board、都能切「只看未结束 / 看全部」**。
    *
    * ## 为什么不再区分（2026-10-19 改，原本 `= selection.kind === "list"`）
@@ -802,6 +819,81 @@
   const sideInput = "h-[30px] text-xs";
 
   /**
+   * 左树里的**改名**输入框（组名 / 列表名）—— 无边框、无背景（外面那层行已经画了框）。
+   *
+   * ⚠️ **跟 `TagInput.svelte` 同一个做法**：用 `Input` 但把它的「独立控件」那套全压掉
+   *    （`h-8` / `border` / `rounded-lg` / `px-2.5 py-1` / `focus-visible:ring-3` / `md:text-sm`）。
+   *    它在这里不是表单控件，是**一行文字入口**，活在 32px 的树行里 ——
+   *    留任何一条默认值都会把行撑变形。
+   *    （`TagInput` 那条注释还写着：裸 `<input>` 同样会被 `check:tokens` 拦。）
+   *
+   * ⚠️ **`h-[18px]` 必须钉死** —— 这是正常行内容区的高度：
+   *    `32(行高) - 6×2(padding) - 1×2(border) = 18px`
+   *    不钉的话 input 会用自己的高度（原 `.rename-input` 实测 14.5px），整行就矮一截。
+   *
+   * ⚠️ `font` **不用写**：`app.css` 的 `@layer base` 已经有
+   *    `button, input, textarea, select { font: inherit; color: inherit }`
+   *    —— 原来 `.rename-input` 里那行 `font: inherit` 是**冗余**的（删了渲染不变）。
+   *    但 `color` 这处仍显式写 `--text-1`：`inherit` 会把编辑态行的颜色带进来。
+   *
+   * ⚠️⚠️ **`cn()` 会跑 tailwind-merge，两条真坑（2026-12-06 实测）**：
+   *    ① `leading-[18px]` 写在 `text-[length:var(--fs-name)]` **前面**会被**吃掉**
+   *       —— twMerge 把 `text-[length:...]` 归到「字号（可含行高）」那一组，
+   *       后面同组的东西它才认。它被吃掉时**不报错、不警告**，只是类名不在 DOM 里
+   *       （我是量 `computedStyle.lineHeight` = `normal` 才发现的）。
+   *       ⇒ 顺序是**先 text 后 leading**。
+   *    ② `Input` 的 base 里有 `dark:bg-input/30`，它**在暗色下压过** `bg-transparent`
+   *       —— 实测改名框底色是 `oklab(1 0 0 / 0.045)`（半透明白），不是透明。
+   *       ⇒ 暗色要单独写一条 `dark:bg-transparent`。
+   *
+   * ⚠️ `focus-visible:ring-0` ≠ 不要焦点指示：环由父级
+   *    `.titem.editing` / `.tgrp.editing` 的 `--brand-line` 边框表达（#1160 B2）。
+   */
+  const renameInput =
+    "h-[18px] min-w-0 flex-1 rounded-none border-0 bg-transparent dark:bg-transparent px-0.5 py-0 " +
+    "text-[length:var(--fs-name)] text-[color:var(--text-1)] leading-[18px] " +
+    "focus-visible:ring-0 md:text-[length:var(--fs-name)]";
+
+  /**
+   * 内容区**标题编辑态**输入框。
+   *
+   * ⚠️ **跟详情抽屉的 `.d-title-input` 用同一套观感规则**（TodoDrawer.svelte）：
+   *    边框 `--primary` 实色 / 圆角 5px / `padding: 2px 6px` + `margin: -2px -6px`。
+   *    同一个动作（编辑标题）在两个地方两副长相，用户会觉得是两套东西。
+   *
+   * ⚠️⚠️ **`padding` + 负 `margin` 这套在 2026-12-06 被实测推翻了**（#1382）：
+   *
+   *    | | 静态标题（现在是 `Button`，带 `px-1.5 py-0.5`） | 编辑态输入框 |
+   *    |---|---|---|
+   *    | 文字 left | **550** | 544（用 `-mx-1.5` 时）→ **左挂 6px** |
+   *    | 文字 top  | **70** | 67（用 `-my-0.5` 时）→ **上挂 3px** |
+   *
+   *    原因是**静态那一侧变了**：它原来是**没 padding 的 `<span class="ct">`**，
+   *    负 margin 当时刚好抵消；第一阶段把它换成带 `px-1.5` 的 `Button` 之后，
+   *    负 6px 就变成**过度补偿**。⇒ 实测扫 `marginLeft` 得 `0 → 550`（正对），
+   *    `marginTop` 得 `1px → 70`（正对）。所以现在是 **`mt-px` + 不加水平 margin**。
+   *
+   *    ⚠️ 这个 6px 是**第一阶段就埋下的**，一直没被发现 —— 因为观感验收只看
+   *    “静态长什么样”，没量过“点进去的一瞬间会不会跳”。要量文字坐标，不要眼看。
+   *
+   * ⚠️ **`h-auto` 千万不能省**：`Input` 默认 `h-8`(32px) 会把行顶高，
+   *    而“文字位置不跳”正是这个组件的全部意义。
+   * ⚠️ 边框用 `--primary` 实色，不是 `--brand-line`（淡的）——
+   *    编辑态要明确“现在在改”，淡了就看不出。
+   * ⚠️ `focus-visible:ring-0` 故意的（#1160 B2 逐条判定）：跟 `TodoDrawer.svelte` 的
+   *    `.d-title-input` 同一个行为 —— 失焦即卸载（那里写了 2026-11-28 的实测），
+   *    所以可见期内它一直是焦点元素，`--primary` 边框就是焦点指示，不叠环。
+   * ⚠️ **字号 15px 必须跟 `.ct` 一致** —— 用 `--fs-title`(12.5) 会比静态小 2.5px
+   *    （原 `.title-input` 的注释里记着这个实测）。
+   * ⚠️ `w-auto` 压 `Input` 的 `w-full`；`md:text-[15px]` 压它的 `md:text-sm`。
+   */
+  const titleInput =
+    "h-auto w-auto min-w-[80px] max-w-[320px] flex-initial rounded-[5px] border border-primary " +
+    "bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 py-0.5 mt-px " +
+    "text-[15px] font-[var(--fw-strong)] text-[color:var(--text-1)] " +
+    "focus-visible:ring-0 focus-visible:border-primary md:text-[15px]";
+
+  /**
    * 空态的壳（内容区正中一栏字）。
    *
    * ⚠️ 三处空态共用这一个 —— 形状必须一致，否则用户会以为「空」有好几种坏法。
@@ -864,6 +956,23 @@
    *    （`Badge` 自带 `shrink-0`，正好）。要是每个 tag 各自省略号，那是十个小残缺，
    *    不是“末尾渐隐”（原 `.tag` 的注释里就写着这条）。
    *
+   * ⚠️⚠️ **颜色必须盖回 legion token，不能吃 `variant="secondary"` 的默认色**（2026-12-06 实测）。
+   *    `secondary` 在暗色下给的是 `bg oklch(0.269)` + `文字 oklch(0.985)`，量出来：
+   *
+   *    | | 文字对底 | 对面板（#101015） | 跟标题比 |
+   *    |---|---|---|---|
+   *    | 待办标题（`--text-1`） | — | **15.26** | 基准 |
+   *    | `secondary` 默认标签 | **10.9** | 18.18 | **比标题还亮** |
+   *    | 原来的 `.tag`（`--text-3`） | — | 5.92 | 该淡就淡 |
+   *    | 现在的 `tagChip` | — | ≈5.9 | 一致 |
+   *
+   *    ⇒ 标签是**分类信息**（次要），标题才是主体。让标签比标题还响 =
+   *    视觉层级倒过来了 —— 这不是口味问题，是对比度算出来的。
+   *    （浅色下同理：`secondary` 给 #333，比原 #6b6b75 深一档。）
+   *
+   *    ⚠️ 想反过来让标签更显眼，把最后那条 `text-[color:var(--text-3)]` 和
+   *    `bg-[var(--sunken)]` 删掉就行 —— 形状（Badge）不变，只换色。
+
    * ⚠️ `font-normal` 压 `Badge` 默认的 `font-medium`：10px 的字加粗会糊成一团。
    *
    * ⚠️ **只写“真要覆盖或新增”的类**，不要把 `Badge` base 已经有的再拄一遍
@@ -872,7 +981,8 @@
    *    而真正会坏的那几条反倒没人盯。
    */
   const tagChip =
-    "h-4 rounded-sm px-1.5 font-normal text-ellipsis max-w-[190px] text-[length:var(--fs-label)]";
+    "h-4 rounded-sm border-border bg-[var(--sunken)] dark:bg-[var(--sunken)] px-1.5 font-normal " +
+    "text-ellipsis max-w-[190px] text-[length:var(--fs-label)] text-[color:var(--text-3)]";
 
   /**
    * 笔记条数（煊 2026-12-06：
@@ -1030,9 +1140,9 @@
                 <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
                   {@html GROUP_ICON}
                 </span>
-                <input
-                  class="rename-input"
+                <Input
                   type="text"
+                  class={renameInput}
                   bind:value={renameDraft}
                   aria-label={t().todo.actions.renameGroup}
                   onkeydown={(e) => {
@@ -1040,7 +1150,7 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(entry.group.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                  {@attach focusAttach(renaming?.focus === "tree")}
                 />
               </div>
             {:else}
@@ -1106,9 +1216,9 @@
                   <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
                     {@html LIST_ICON}
                   </span>
-                  <input
-                    class="rename-input"
+                  <Input
                     type="text"
+                    class={renameInput}
                     bind:value={renameDraft}
                     aria-label={t().todo.actions.renameList}
                     onkeydown={(e) => {
@@ -1116,7 +1226,7 @@
                       else if (e.key === "Escape") cancelRename();
                     }}
                     onblur={() => onRenameBlur(l.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                    {@attach focusAttach(renaming?.focus === "tree")}
                   />
                 </div>
               {:else}
@@ -1227,9 +1337,9 @@
             {#if renaming?.kind === "list" && renaming.id === l.id}
               <div class="titem editing">
                 <span class="ic">{@html LIST_ICON}</span>
-                <input
-                  class="rename-input"
+                <Input
                   type="text"
+                  class={renameInput}
                   bind:value={renameDraft}
                   aria-label={t().todo.actions.renameList}
                   onkeydown={(e) => {
@@ -1237,7 +1347,7 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(l.name)}
-                  use:focusOnMount={renaming?.focus === "tree"}
+                  {@attach focusAttach(renaming?.focus === "tree")}
                 />
               </div>
             {:else}
@@ -1343,9 +1453,9 @@
              做得太重会抢「标题」本身的视觉重量。
         -->
         {#if renaming?.kind === "list" && renaming.id === currentListId}
-          <input
-            class="title-input"
+          <Input
             type="text"
+            class={titleInput}
             bind:value={renameDraft}
             aria-label={t().todo.actions.renameList}
             onkeydown={(e) => {
@@ -1353,7 +1463,7 @@
               else if (e.key === "Escape") cancelRename();
             }}
             onblur={() => onRenameBlur(currentTitle)}
-            use:focusOnMount={renaming?.focus === "title"}
+            {@attach focusAttach(renaming?.focus === "title")}
           />
         {:else}
           <!--
@@ -2145,68 +2255,19 @@
     background: var(--sunken);
   }
 
-  /**
-   * 左树里的改名输入框：无边框、无背景（外面那层已经画了框）。
-   *
-   * ⚠️ **`height` 必须钉死 18px** —— 这是正常行内容区的高度：
-   *    `32(行高) - 6×2(padding) - 1×2(border) = 18px`
-   * 不钉的话 input 会用自己的行高（实测 14.5px），整行就矮一截。
-   *
-   * ⚠️ `padding: 0 2px` 是给文字留的呼吸 —— 不加的话字紧贴边框。
-   */
-  .rename-input {
-    flex: 1;
-    min-width: 0;
-    height: 18px;
-    border: 0;
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-name);
-    line-height: 18px;
-    /* 环在父级 `.titem.editing` / `.tgrp.editing` 的 `--brand-line` 边框（`:1991-2002`）—— #1160 B2 */
-    outline: none;
-    padding: 0 2px;
-  }
+  /* ⚠️ 改名输入框 / 标题编辑输入框已换成 shadcn `Input` + `renameInput` / `titleInput`
+     （2026-12-06，#1382）—— 原来的 `.rename-input`（20 行）和 `.title-input`（26 行）已删。
+     理由与逐条坑写在上面那两个常量里。
 
-  /**
-   * 标题编辑态。
-   *
-   * ⚠️ **跟详情抽屉的 `.d-title-input` 用同一套样式规则**（TodoDrawer.svelte）：
-   * 边框 `--accent` 实色 / 圆角 5px / `padding: 2px 6px` + `margin: -2px -6px`。
-   * 同一个动作（编辑标题）在两个地方两副长相，用户会觉得是两套东西。
-   * 那边改了这边也要改。
-   *
-   * ⚠️ **但字号必须跟随各自的标题**，不能硬抄对方的数值：
-   * 面板标题 15px / 抽屉标题 14px。硬抄会导致切换时字号跳。
-   * （实测踩到：这里原来用 `--fs-title` = 12.5px，而 `.ct` 是 15px ⇒ 一跳就跳 2.5px）
-   *
-   * ⚠️ `padding` + **负 margin** 是配套的：让输入框的**文字位置**跟静态标题
-   * 完全重合，切换时不跳（只多出一圈边框）。少了负 margin，标题会往右挪。
-   * ⚠️ 边框用 `--primary` 实色，不是 `--brand-line`（淡的）——
-   * 编辑态要明确"现在在改"，淡了就看不出。
-   */
-  .title-input {
-    flex: 0 1 auto;
-    min-width: 80px;
-    max-width: 320px;
-    padding: 2px 6px;
-    margin: -2px -6px;
-    border: 1px solid var(--primary);
-    border-radius: 5px;
-    background: var(--sunken);
-    color: var(--text-1);
-    font: inherit;
-    /* ⚠️ 15px 必须跟 `.ct` 一致 —— 用 --fs-title(12.5) 会比静态小 2.5px */
-    font-size: 15px;
-    font-weight: var(--fw-strong);
-    /*
-     * ⭐ `outline: none` 故意的（#1160 B2 逐条判定）：跟 `TodoDrawer.svelte` 的
-     *   `.d-title-input` 同一个行为 —— 失焦即卸载（那里写了 2026-11-28 的实测），
-     *   所以可见期内它一直是焦点元素，`--primary` 边框就是焦点指示，不叠环。
-     */
-    outline: none;
-  }
+     ⭐ 三条判据保留（原来靠 CSS，现在靠 utility + 测试）：
+     ① 改名框 **18px 高**，跟正常行内容区同高（改名时整棵树不抖）；
+     ② 标题框 **文字位置跟静态标题完全重合**（`padding` + 负 `margin` 配套）；
+     ③ 两者 **不叠 focus ring** —— 环由父级 `--brand-line` / `--primary` 边框表达。
+
+     ⚠️ 上面 `renaming.focus` 那段注释里还用 `.rename-input` / `.title-input` 当**选择器名字**
+        描述实测时序（`.focusin .rename-input` 等）。那只是**历史记录的写法**，
+        代码里没有任何 `querySelector(".rename-input")` —— 全仓只有一处
+        `document.querySelectorAll("[data-group-id]")`。选择器名字变了，机制没变。 */
 
   /**
    * 列表比分组缩进一级 —— 层级一眼看得出。

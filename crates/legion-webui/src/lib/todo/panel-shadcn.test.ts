@@ -46,6 +46,16 @@ const stripComments = (src: string) =>
     .map((l) => l.replace(/\/\/.*$/, ""))
     .join("\n");
 
+/**
+ * 切一个 `const xxx = ...;` 常量定义（源码文本）。
+ *
+ * ⚠️ **必须支持「拼接的多行字符串」**（`"a" +\n "b"`）：第一版写的是
+ * `"[^"]*";`（单行），我把常量改成两行拼接后判据直接 0 命中 ⇒ 假红。
+ * 判据自己也会随代码形状失效，所以这里只认「从 `const X =` 到第一个 `;`」。
+ */
+const grab = (name: string) =>
+  src.match(new RegExp(`const ${name} =[\\s\\S]*?;`))?.[0] ?? "";
+
 const PANEL = "TodoPanel.svelte";
 const src = stripComments(read(PANEL));
 
@@ -420,7 +430,7 @@ describe("标签徽标（.tag → shadcn Badge）", () => {
   });
 
   it("tagChip 锁住这四处尺寸（每处掉都有具体坏法）", () => {
-    const chip = src.match(/const tagChip =\s*\n?\s*"[^"]*";/)?.[0] ?? "";
+    const chip = grab("tagChip");
     expect(chip, "切不出 tagChip 说明形状变了（切不到就别信别的子断言）").not.toBe("");
     const required: Array<[string, string]> = [
       ["h-4", "不压 Badge 默认的 h-5(20px) 就把 32px 的元信息行顶高"],
@@ -430,6 +440,11 @@ describe("标签徽标（.tag → shadcn Badge）", () => {
       ],
       ["max-w-[190px]", "单个超长标签会吃掉整行元信息"],
       ["text-ellipsis", "超 190px 要出省略号，不是硬切（Badge 不自带这个）"],
+      [
+        "text-[color:var(--text-3)]",
+        "用 secondary 默认色的话暗色下标签比标题还亮（对比度 18.18 vs 15.26）",
+      ],
+      ["bg-[var(--sunken)]", "底色要收 legion token，不然暗色是 oklch(0.269)"],
     ];
     for (const [cls, why] of required) {
       expect(chip.includes(cls), `tagChip 少了 \`${cls}\`：${why}`).toBe(true);
@@ -440,12 +455,98 @@ describe("标签徽标（.tag → shadcn Badge）", () => {
     // ⚠️ 这条防的是我自己的一个反射：看到样式就先把所有属性写满。
     //    写 `shrink-0` / `overflow-hidden` 在 Badge 上是**冗余**——
     //    删了渲染不变，却会让“有没有写”成为假判据。
-    const chip = src.match(/const tagChip =\s*\n?\s*"[^"]*";/)?.[0] ?? "";
+    const chip = grab("tagChip");
     for (const redundant of ["shrink-0", "overflow-hidden", "whitespace-nowrap"]) {
       expect(chip.includes(redundant), `Badge base 已有 \`${redundant}\`，不用重写`).toBe(
         false,
       );
     }
+  });
+});
+
+/**
+ * ⭐ 改名输入框 / 标题编辑输入框：手捧 `<input>` + scoped CSS → shadcn `Input`（#1382）。
+ *
+ * ## 为什么这两处最危险
+ *
+ * 它们不只是"换个长相"——它们带着**两个用真实鼠标才暴露过的交互 bug 的修法**：
+ * ① 连开三枪的聚焦（`focusOnMount`）：双击进改名，只打 rAF + 0ms 时**聚焦失败**；
+ * ② `padding` + 负 `margin`：让编辑态文字跟静态标题**逐像素重合**，切换时不跳。
+ *
+ * 换组件最容易丢的就是这种"没有视觉证据的修法"。所以每一条都锁住。
+ */
+describe("改名 / 标题输入框 → shadcn Input", () => {
+  it("旧的 scoped `.rename-input` / `.title-input` 不许留", () => {
+    expect(src).not.toMatch(/^\s*\.rename-input\s*\{/m);
+    expect(src).not.toMatch(/^\s*\.title-input\s*\{/m);
+  });
+
+  it("四处都用 `Input`（不再手捧裸 <input>），且都带 type=text", () => {
+    expect(src, "裸 <input> 不许回来（check:tokens 的裸元素闸门也会拦）").not.toMatch(
+      /<input\s*\n?\s*class=\{(renameInput|titleInput)\}/,
+    );
+    const renameUses = src.match(/class=\{renameInput\}/g) ?? [];
+    expect(renameUses.length, "左树三处改名（分组 / 组内列表 / 未分组列表）").toBe(3);
+    expect(src.match(/class=\{titleInput\}/g) ?? [], "内容区标题一处").toHaveLength(1);
+  });
+
+  it("四处都保留聚焦行为 —— 用 {@attach}（`use:` 在组件上编译不过）", () => {
+    // ⚠️ 这不是风格问题：Svelte 5 对组件上的 `use:` 直接报
+    //    "This type of directive is not valid on components"（我实测过）。
+    //    改回 `use:focusOnMount` 的话，编译期就红 —— 但**编译期红不代表
+    //    下一个人不会把它删掉改成 bind:this + 只 focus 一次**（那样双击进来的
+    //    聚焦会重新坏掉，而且只有在真实鼠标下才看得见）。
+    expect(src).toMatch(/const focusAttach = \(shouldFocus: boolean\) =>/);
+    const attaches = src.match(/\{@attach focusAttach\(/g) ?? [];
+    expect(attaches.length, "三处树内 + 一处标题").toBe(4);
+    // 三枪逻辑一个字都不许少
+    expect(src).toMatch(/requestAnimationFrame\(grab\)/);
+    expect(src).toMatch(/setTimeout\(grab, 0\)/);
+    expect(src).toMatch(/setTimeout\(grab, 40\)/);
+  });
+
+  it("改名框钉住 18px 高（改名时整棵树不抖）", () => {
+    const chip = src.match(/const renameInput =[\s\S]*?;/)?.[0] ?? "";
+    expect(chip, "切不出 renameInput 说明形状变了").not.toBe("");
+    expect(chip).toMatch(/h-\[18px\]/);
+  });
+
+  it("两个输入框在暗色下都要盖掉 Input 的 `dark:bg-input/30`", () => {
+    // ⚠️ 实测踩到：`Input` base 带 `dark:bg-input/30`，暗色下**压过** `bg-transparent`
+    //    ⇒ 改名框底色变成 oklab(1 0 0 / 0.045)（半透明白），而原设计是**完全透明**。
+    //    不量 computedStyle 根本看不出来（暗色面板上一点点白很不起眼）。
+    for (const name of ["renameInput", "titleInput"]) {
+      const chip = grab(name);
+      expect(chip, `${name} 切不出来`).not.toBe("");
+      expect(chip, `${name} 少了暗色背景覆盖（会被 dark:bg-input/30 吃掉）`).toMatch(
+        /dark:bg-(transparent|\[var\(--sunken\)\])/,
+      );
+    }
+  });
+
+  it("`leading-[18px]` 必须写在 `text-[length:...]` 之后（否则被 cn() 吃掉）", () => {
+    // ⚠️⚠️ 这是 tailwind-merge 的真坑（2026-12-06 实测）：
+    //    `cn()` 里跑 twMerge，它把 `text-[length:var(...)]` 归到「字号（可含行高）」那组，
+    //    ⇒ 写在前面的 `leading-[18px]` 会被**静默丢弃**（不在 DOM classList 里，
+    //    computedStyle.lineHeight 变回 `normal`）。不报错、不警告、闸门全绿。
+    const chip = src.match(/const renameInput =[\s\S]*?;/)?.[0] ?? "";
+    const lh = chip.indexOf("leading-[18px]");
+    const fs = chip.indexOf("text-[length:var(--fs-name)]");
+    expect(lh, "renameInput 里没有 leading-[18px]").toBeGreaterThan(-1);
+    expect(fs).toBeGreaterThan(-1);
+    expect(lh, "leading 必须排在 text-[length:] 之后，否则被 cn() 吃掉").toBeGreaterThan(fs);
+  });
+
+  it("标题编辑态：文字位置跟静态标题重合（实测 dLeft=0 / dTop=0）", () => {
+    // ⚠️ 这条背后有一次真测：静态标题是**带 `px-1.5 py-0.5` 的 Button**，
+    //    所以旧配方 `-mx-1.5 -my-0.5` 会**过度补偿**（实测文字左挂 6px、上挂 3px）。
+    //    扫 margin 得：水平 `0` → 文字 left 正对；垂直 `1px` → 文字 top 正对。
+    //    ⇒ 现在是「不加水平 margin + `mt-px`」。
+    const chip = src.match(/const titleInput =[\s\S]*?;/)?.[0] ?? "";
+    expect(chip, "切不出 titleInput").not.toBe("");
+    expect(chip, "负水平 margin 会重新造成 6px 跳动").not.toMatch(/-mx-1\.5/);
+    expect(chip, "负垂直 margin 会重新造成 3px 跳动").not.toMatch(/-my-0\.5/);
+    expect(chip).toMatch(/\bmt-px\b/);
   });
 });
 
