@@ -111,6 +111,12 @@ import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { isRingBusy } from "$lib/avatar/phase";
 import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
 import { createLiveAgents } from "$lib/avatar/live-agents.svelte";
+  /**
+   * ⭐ 传呼飞行（好玩的表现层）：`send_msg` 工具调用时画一道光球弧线。
+   * 只读 `agent:stream`，不改发信逻辑；语义边界见 `$lib/mail/flight.ts`。
+   */
+  import { createMailFlightStore } from "$lib/mail/flight.svelte";
+  import MailFlightOverlay from "$lib/components/MailFlightOverlay.svelte";
 import { cn } from "$lib/utils.js";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
@@ -357,6 +363,11 @@ const drafts = createDraftStore();
    * 完整理由见 `$lib/avatar/live-agents.ts` 的文件头。
    */
   const liveAgents = createLiveAgents();
+  const mailFlight = createMailFlightStore();
+  // 收件人映射要用当前 agent 列表：加载 / 增删都自动跟上（左栏行的 data 钩子同源）。
+  $effect(() => {
+    mailFlight.setKnownIds(wb.agents.map((a) => a.id));
+  });
   /**
    * ⭐ **当前总协调这个人**（`null` = 没有 / 还没读到 / 指向一个已经不在了的人）。
    *
@@ -834,6 +845,11 @@ const drafts = createDraftStore();
      * 同样起在这个位置：它跟「扫到几个 agent」无关，没扫到也不该停订阅。
      */
     void liveAgents.start();
+    /*
+     * ⭐ 传呼飞行订阅：跟 liveAgents 同一位置、同理（与扫到几个 agent 无关）。
+     * 已知 agent id 用 $effect 持续同步（agent 列表加载 / 增删都会跟上）。
+     */
+    void mailFlight.start();
 
     void (async () => {
       // ① **先问一句「谁是总管」**（issue #1111，不阻塞启动）
@@ -1071,6 +1087,7 @@ const drafts = createDraftStore();
     bgRings.stop();
     // 同上（issue #1109）：不停就是关窗后还在收事件
     liveAgents.stop();
+    mailFlight.stop();
   });
 
   /* ══════════════════════════════════════════
@@ -1192,6 +1209,7 @@ const drafts = createDraftStore();
                   )}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
+                    data-mail-agent={a.id}
                     onclick={() => {
                       bus.emit({ type: "agent/select", agentId: a.id });
                       /*
@@ -2646,6 +2664,9 @@ const drafts = createDraftStore();
   section={settingsSection}
   {wb}
 />
+
+<!-- ⭐ 传呼飞行的光球覆盖层（纯表现；send_msg 工具调用时飞一道弧线） -->
+<MailFlightOverlay flights={mailFlight.active} onDone={mailFlight.dismiss} />
 
 <!-- ⭐ 更新弹窗（#700 S4b）—— 全局一个实例，开关在 store 里 -->
 <UpdateDialog />

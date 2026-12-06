@@ -1790,4 +1790,10 @@ export const en: Messages = {
     detailToggle: "Error details",
   },
 
+  /** Mail-flight landing hint (when the light orb reaches the recipient avatar) */
+  mailFlight: {
+    /** Delivered to the post office, NOT "recipient has read it" — see lib/mail/flight.ts */
+    delivered: "Letter sent to the post office",
+  },
+
 };

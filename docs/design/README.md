@@ -1524,3 +1524,12 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
   靠人眼看齐 ⇒ 必漂。
   ⇒ 这一族的**权威来源是真 CSS**，稿子只是设计意图的记录（稿头已标死）。
   改视觉改真 CSS；活样本看快通道的 `er#3`，别拿手抄稿当实现依据。
+
+### 3.21 `mail-flight/` —— ⭐ 传呼飞行（agent 发信时光球弧线）
+
+| 稿 | 日期 | 设计意图 | 状态 |
+|---|---|---|---|
+| [v1](./feature/mail-flight/v1-orb-flight.html) | 2026-12-06 | 发传呼时一道辉光球沿虚线弧线从发信 agent 飞向收件 agent，到达亮环 + 「已投进邮局」气泡。煊先看纸飞机，「机头朝向」永远对不准 ⇒ 从简换成旋转对称的光球，朝向问题根除。三张真机定格验过：球比头像小、落在弧线上、不出左栏边界、副标题不重叠。 | ✅ **已实现**（`feat/mail-flight-orb`）：`lib/mail/flight.ts`（纯映射）+ `flight.svelte.ts`（订阅 agent:stream）+ `MailFlightOverlay.svelte`。 |
+
+> ⚠️ **语义边界（别写错文案）**：`send_msg` 的 `toolCall` = 「信投进邮局」，不是「对方收到」。落点文案据此写「已投进邮局」，绝不写「已送达」。
+> 收件人地址 `x@legion.local` → agent id `x`；不在左栏列表的非本域收件人不画（不对空气飞）。
