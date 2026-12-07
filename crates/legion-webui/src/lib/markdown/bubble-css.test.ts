@@ -462,3 +462,111 @@ describe("视频文件卡（#962）", () => {
     expect(d["display"]).toBe("inline");
   });
 });
+
+/**
+ * ⭐ 列表标记（2026-12-07）—— 「`- x` 渲染成缩进的无点文字」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 这条闸门在防什么
+ * ══════════════════════════════════════════════════════════════
+ * `app.css` 有一条全局 `ul, ol, menu { list-style: none }`（2026-11-11 给
+ * shadcn 的 `Sidebar.Menu` 去小黑点加的）。那条注释的「影响面」写的是
+ * 「全仓只有 PartnersSection 用过 `<ul>`… 没有其他地方依赖默认圆点」——
+ * **那天是真的，后来 markdown 渲染开始产 `<ul><li>` 就不成立了**。
+ *
+ * 于是 `- 无序项` 渲染成「缩进 20px、标记位置空着」的一行行文字，
+ * 看起来像排版坏了。这个 bug 从「全局归零」那天起一直存在，
+ * 只是没有人把它和列表联系起来 —— **全局规则的影响面是会过期的**。
+ *
+ * ⚠️ 修法必须是「只在 `.md-body` 里把标记要回来」。
+ *    直接删掉 app.css 那条全局规则是错的：侧栏的小黑点会一起回来。
+ *    所以最后一条用例专门盯着 app.css，防止有人这么「修」。
+ */
+describe("列表标记（2026-12-07）", () => {
+  /**
+   * ⚠️ **这里不能用上面那个 `declsOf`** —— 它只取**第一条**匹配的规则。
+   *
+   * `.md-body ol` 在本文件里出现两次：一次在合并规则里
+   * （`.md-body ul,` / `.md-body ol { margin; padding-left }`），
+   * 一次是下面单独给 `list-style` 的。`declsOf` 会先撞上合并那条，
+   * 于是 `list-style` 读出来是 `undefined` —— **被测代码是对的，
+   * 尺子只量了半条**。（这条是本次实测踩到的：断言红在「找不到」，不在「值不对」。）
+   *
+   * 真实浏览器里同名规则是**层叠合并**的，所以这里也按合并取：
+   * 后出现的覆盖先出现的，跟 CSS 一致。
+   */
+  function declsMerged(css: string, selector: string): Record<string, string> {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`^[ \\t]*${escaped}[ \\t]*\\{([^}]*)\\}`, "gm");
+    const out: Record<string, string> = {};
+    let hit = 0;
+    for (const m of stripped.matchAll(re)) {
+      hit++;
+      for (const piece of m[1].split(";")) {
+        const i = piece.indexOf(":");
+        if (i < 0) continue;
+        const prop = piece.slice(0, i).trim().toLowerCase();
+        if (prop) out[prop] = piece.slice(i + 1).trim();
+      }
+    }
+    if (!hit) throw new Error(`bubble.css 里找不到规则：${selector}`);
+    return out;
+  }
+
+  /**
+   * 前提：两件事都要成立，否则下面全是假绿 ——
+   * ① 新规则读得到（`list-style`）；
+   * ② **合并真的把两条规则叠起来了**：`.md-body ol` 的 `padding-left`
+   *    住在第 118 行那条合并规则里、`list-style` 住在第 148 行，
+   *    合并后两个键必须同时在场。（`ul` 那边命中不了合并规则 ——
+   *    它那行是 `.md-body ul,`，带逗号，按行首锚定本来就该不匹配。）
+   */
+  it("前提：解析器读到了新规则，且同名规则真的按层叠合并了", () => {
+    const ul = declsMerged(cssText, ".md-body ul");
+    expect(ul["list-style"]).toBeDefined();
+    const ol = declsMerged(cssText, ".md-body ol");
+    expect(ol["padding-left"]).toBe("20px"); // 来自合并规则那一块
+    expect(ol["list-style"]).toBe("decimal"); // 来自新加那一块
+  });
+
+  it("⭐ 无序列表是 disc、有序列表是 decimal", () => {
+    expect(declsMerged(cssText, ".md-body ul")["list-style"]).toBe("disc");
+    expect(declsMerged(cssText, ".md-body ol")["list-style"]).toBe("decimal");
+  });
+
+  it("嵌套换形状 —— 两层都是圆点就分不出层级", () => {
+    expect(declsMerged(cssText, ".md-body ul ul")["list-style"]).toBe("circle");
+    expect(declsMerged(cssText, ".md-body ul ul ul")["list-style"]).toBe("square");
+    expect(declsMerged(cssText, ".md-body ol ol")["list-style"]).toBe("lower-alpha");
+  });
+
+  /**
+   * ⚠️ 任务列表**必须是 none**：它的方框是 `span.md-task-box` 画的，
+   * 再长一个圆点就是「• ☑ 已完成」两个记号。
+   *
+   * 这条不是形式检查 —— `.md-body ul`（0,1,1）和 `.md-body .md-tasklist`
+   * （0,2,0）是**靠 specificity 打架**的，谁赢没有报错、只有长得对不对。
+   */
+  it("⭐ 任务列表不能长出圆点（`- [x]` 的方框是 span 画的）", () => {
+    expect(declsMerged(cssText, ".md-body .md-tasklist")["list-style"]).toBe("none");
+  });
+
+  it("⭐ 负向：把 none 写回 `.md-body ul`，上面几条必须会红", () => {
+    const bad = `.md-body ul {\n  list-style: none;\n}`;
+    expect(declsOf(bad, ".md-body ul")["list-style"]).toBe("none");
+    expect(declsOf(bad, ".md-body ul")["list-style"]).not.toBe("disc");
+  });
+
+  /**
+   * ⭐ 全局归零**不许被顺手删掉** —— 那是给侧栏菜单去小黑点的。
+   *
+   * 判据：这条 bug 的修法只能是「在 `.md-body` 里要回来」，
+   * 不能是「把全局规则去掉」。
+   */
+  it("⭐ app.css 的全局 `ul, ol, menu { list-style: none }` 还在（别用删全局来修这个 bug）", () => {
+    const appCss = readFileSync(fileURLToPath(new URL("../../app.css", import.meta.url)), "utf8");
+    const d = declsOf(appCss, "ul,\n  ol,\n  menu");
+    expect(d["list-style"]).toBe("none");
+  });
+});
