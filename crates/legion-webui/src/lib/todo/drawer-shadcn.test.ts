@@ -70,13 +70,16 @@ const template = src.split("<style>")[0] ?? "";
 const styleBlock = src.split("<style>")[1] ?? "";
 
 describe("接线不许丢（换皮时最容易顺手删掉）", () => {
-  it("审批按钮：通过 / 打回各自 `disabled={!hasContent}`", () => {
-    // ⚠️ 锁的是「两处都有」，不是「有一处」—— 第一版只 match 到一个就绿了。
+  it("审批 + 提交：三处都要 `disabled={!hasContent}`", () => {
+    // ⚠️ 锁的是「每一处都有」，不是「有一处」—— 第一版只 match 到一个就绿了。
+    // 2026-12-06 从 2 变 3：pending/doing 的「提交」也搬进按钮行（noteTools），
+    // 空内容时点不动是同一个道理。少一处就变成「空理由 / 空笔记也能提交」。
     const n = (template.match(/disabled=\{!hasContent\}/g) ?? []).length;
     expect(
       n,
-      "通过和打回两个按钮都必须 disabled={!hasContent}（空内容时点不动）。少一处就变成「空理由也能提交」",
-    ).toBe(2);
+      "通过、打回、提交三个按钮都必须 disabled={!hasContent}（空内容时点不动）。" +
+        `实际 ${n} 处。少一处就变成「空理由 / 空笔记也能提交」`,
+    ).toBe(3);
   });
 
   it("清空日期只有一个入口（`clearDue`），且不再靠 `onmousedown` 防抢焦点", () => {
@@ -136,12 +139,31 @@ describe("接线不许丢（换皮时最容易顺手删掉）", () => {
     }
   });
 
-  it("单条删除仍调 deleteOne（cancelled 不显示入口）", () => {
-    expect(template, "详情底部的删除按钮必须还调 deleteOne").toMatch(/void deleteOne\(\)/);
+  it("取消：只有一个入口，住在 pending/doing 的按钮行里", () => {
+    // 2026-12-07 煊定：连 done 也不给取消入口。原来 done 的字段区有一整行
+    // 「⊘ 取消这条 + 灰字说明」，那行已经拿掉 —— 取消只剩按钮行这一处。
+    // 锁「刚好一处」：只锁「至少一处」的话，哪天字段区那份又长回来也照样绿。
+    const calls = (template.match(/void deleteOne\(\)/g) ?? []).length;
+    expect(calls, `取消入口应该正好 1 处（只 pending/doing 的按钮行），实际 ${calls}`).toBe(1);
+
+    // 字段区那份不许回来
     expect(
       template,
-      "cancelled 条目不该显示删除按钮（原意：没意义）",
-    ).toMatch(/item\.status !== "cancelled"/);
+      "字段区的 `d-del` 取消行 2026-12-07 已拿掉，不许长回来",
+    ).not.toMatch(/d-field d-del/);
+
+    // 那唯一一份住在 noteTools —— 只有非 done 才拿到它（done 拿到的是 reviewTools）
+    const start = template.indexOf("{#snippet noteTools");
+    const end = template.indexOf("{/snippet}", start);
+    expect(start, "`noteTools` snippet 不见了：pending/doing 没有按钮行了").toBeGreaterThan(-1);
+    const noteTools = template.slice(start, end);
+    expect(noteTools, "取消必须住在 noteTools 里（它现在只有这一个入口）").toMatch(
+      /void deleteOne\(\)/,
+    );
+    expect(
+      template,
+      "`toolbar` 必须按状态只二选一：done → reviewTools，其余 → noteTools",
+    ).toMatch(/toolbar=\{item\.status === "done" \? reviewTools : noteTools\}/);
   });
 
   it("抽屉自己的 Esc 关闭与焦点归还都还在", () => {
