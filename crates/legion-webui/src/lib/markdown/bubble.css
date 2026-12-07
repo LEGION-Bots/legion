@@ -643,24 +643,43 @@
  * 它永远把自己缩到容器宽，绝不会比容器宽。所以外层 `overflow-x: auto`
  * 从来没有东西可滚，是**死代码**：宽表的实际下场是被压扁 + 硬断行。
  *
- * 真浏览器实测（2026-12-07，快通道 1471 量 DOM）：
+ * 真浏览器实测（2026-12-07，快通道 1471 量 DOM，三个渲染面）：
  *
- * | | 容器 clientWidth | table 宽 | scrollWidth − clientWidth | 能滚 |
+ * | 面 | 容器 clientWidth | table 宽 | 溢出 | 能滚 |
  * |---|---|---|---|---|
- * | 改前 | 438px | 438px | 0 | ❌ |
- * | 改后 | 438px | 1241px | 803px | ✅ |
+ * | 聊天（改前） | 438px | 438px | 0 | ❌ |
+ * | 聊天（改后） | 438px | **829px** | **391px** | ✅ |
+ * | 便条（改前） | 373px | 373px | 0 | ❌ |
+ * | 便条（改后） | 373px | **829px** | **456px** | ✅ |
+ * | 文档（改前） | 820px | 820px | 0 | ❌ |
+ * | 文档（改后） | 820px | **1870px** | **1050px** | ✅ |
  *
  * ⚠️ 那对配对的取舍跟外面一样，少一句都不行：
  *  · 只有 `max-content` ⇒ 窄表缩到内容宽，右边留一道空，像没排满；
  *  · 只有 `min-width: 100%` ⇒ 宽表照样被压到容器宽，还是不能滚。
+ *
+ * ## 两个渲染面都吃得到
+ *
+ * ⚠️ 选择器必须是 `:is(.md-body, .md-doc)` —— **不止 `.md-body`**。
+ *
+ * `.md-body` = 聊天气泡 / 便条卡片（`MarkdownBody.svelte`）；
+ * `.md-doc`  = 文档阅读器（`MarkdownView.svelte`）。
+ *
+ * 两个面用的是**同一个** `renderBubbleMarkdown`，都会产出
+ * `<div class="md-table">`。但 2026-12-07 之前这里只写了 `.md-body` ——
+ * 于是文档阅读器里的 `.md-table` 是个**裸 div**：`overflow-x` 实测 `visible`、
+ * 溢出 0、滚不动，宽表在那里同样被压扁。
+ *
+ * 这个仓里 `:is(.md-body, .md-doc, .code-view)` 已有先例（hljs 那几个颜色 token），
+ * 表格漏掉它不是设计，是遗漏。
  */
-.md-body .md-table {
+:is(.md-body, .md-doc) .md-table {
   margin: var(--sp-2) 0;
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
 }
-.md-body .md-table > table {
+:is(.md-body, .md-doc) .md-table > table {
   /* 外边距已经由容器管，表自己不要再顶一份 */
   margin: 0;
   /* ⭐ 让表格按**内容**宽度长 —— 否则它 shrink-to-fit，外层 overflow 永远滚不动 */

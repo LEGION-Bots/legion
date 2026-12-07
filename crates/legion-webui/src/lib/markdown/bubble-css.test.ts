@@ -599,10 +599,19 @@ describe("列表标记（2026-12-07）", () => {
  * 真布局由 CDP 实测 + PR 里的数字背书。
  */
 describe("表格横向滚动（2026-12-07）", () => {
+  /**
+   * ⚠️ 选择器是 `:is(.md-body, .md-doc) .md-table` —— **不是 `.md-body .md-table`**。
+   *
+   * 改名前这两条会直接报「找不到规则」而不是静默通过，
+   * 这是有意留的：选择器本身就是判据对象（漏一个渲染面 = 那个面不滚），
+   * 所以它改名了，判据必须跟着改名——而不是盲目改成 includes 让它继续绿。
+   */
+  const SEL = ":is(.md-body, .md-doc) .md-table";
+
   /** 外层滚动容器（#1326 加的） */
-  const wrap = declsOf(cssText, ".md-body .md-table");
+  const wrap = declsOf(cssText, SEL);
   /** ⭐ 本次修的那条：`table` 自己的宽度 */
-  const table = declsOf(cssText, ".md-body .md-table > table");
+  const table = declsOf(cssText, `${SEL} > table`);
 
   /**
    * 前提：解析器真的读到了**这一条**规则。
@@ -659,5 +668,47 @@ describe("表格横向滚动（2026-12-07）", () => {
     expect(wrap["width"]).toBe("fit-content");
     expect(wrap["max-width"]).toBe("100%");
     expect(wrap["overflow-x"]).toBe("auto");
+  });
+
+  /**
+   * ⭐⭐ **两个渲染面都要吃到**（2026-12-07 追加）。
+   *
+   * `.md-body` = 聊天气泡 / 便条卡片；`.md-doc` = 文档阅读器。
+   * 两边用**同一个** `renderBubbleMarkdown`，都产出 `<div class="md-table">`。
+   * 但原来这里只写了 `.md-body` ⇒ 文档阅读器里的 `.md-table` 是个裸 div：
+   * 实测 `overflow-x: visible`、溢出 0、**滚不动**。同一个病的第三个面。
+   *
+   * 判据直接咬选择器文本：`：is(` 里必须**同时**有两个前缀。
+   * 写回单一 `.md-body` ⇒ 这条立刻红。
+   */
+  it("⭐⭐ 选择器同时覆盖 .md-body 和 .md-doc（漏一个面 = 那个面不滚）", () => {
+    // 前提：得真找到那条规则（declsOf 找不到会抛，这里的 wrap 已经证明了）
+    expect(wrap["overflow-x"]).toBe("auto");
+    // 核心：`：is(...)` 里两个前缀必须都在
+    const isBlock = cssText.match(/:is\(([^)]*)\)\s*\.md-table\s*\{/);
+    expect(isBlock, "没找到 `：is(...) .md-table {}` 形式的选择器").not.toBeNull();
+    const prefixes = isBlock![1];
+    expect(prefixes).toContain(".md-body");
+    expect(prefixes).toContain(".md-doc");
+  });
+
+  /**
+   * 负向：**定义源唯一** —— `.md-table` 的滚动能力只在 `bubble.css` 定义一处，
+   * 文档阅读器（`MarkdownView.svelte`）不允许再自己写一份。
+   *
+   * ⚠️ 第一版这条写成了「整个文件不许出现 `overflow-x`」，**自己红了** ——
+   * 而那个 `overflow-x: auto` 属于 `.md :global(pre)`（代码块横滚，正确且必要）。
+   * 那是典型的「尺子量错对象」：想锁表格，量到了代码块。
+   * 改成咬 `md-table` 这个类名本身。
+   *
+   * `MarkdownView` 可以继续管表格的**内观**（边框 / 底色 / padding 那些
+   * `:global(table)` 规则），但**滚动容器**归 bubble.css。
+   */
+  it("负向：MarkdownView 不再自己写一份 .md-table 滚动（单一定义源）", () => {
+    const view = readFileSync(
+      fileURLToPath(new URL("../components/MarkdownView.svelte", import.meta.url)),
+      "utf8",
+    );
+    expect(view).not.toContain("md-table");
   });
 });
