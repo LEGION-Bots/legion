@@ -507,6 +507,9 @@ describe("assigneeCandidates —— 归属候选", () => {
 // ───────────── 审批 patch（#1362，2026-12-05 拍板）─────────────
 
 describe("reviewPatch —— 通过/打回各写什么", () => {
+  // 审计标签从 store 传（i18n）—— 测试用中文那组
+  const L = { approve: "通过", reject: "打回" };
+
   const cases: Array<{
     kind: "approve" | "reject";
     want: TodoItemPatch;
@@ -515,75 +518,97 @@ describe("reviewPatch —— 通过/打回各写什么", () => {
     {
       kind: "approve",
       want: {
-        addNote: { body: "干得漂亮", author: "user" },
+        addNote: { body: "[通过]干得漂亮", author: "user" },
         approved: true,
       },
-      why: "通过：发 note + approved:true 打标记，status 不动",
+      why: "通过：写 [通过]理由 审计 note + approved:true 打标记，status 不动",
     },
     {
       kind: "reject",
       want: {
         status: "doing",
-        addNote: { body: "干得漂亮", author: "user" },
+        addNote: { body: "[打回]干得漂亮", author: "user" },
       },
-      why: "打回：发 note + status 回 doing，一次 patch 原子",
+      why: "打回：写 [打回]理由 note + status 回 doing，一次 patch 原子",
     },
   ];
 
   for (const c of cases) {
     it(`${c.kind} —— ${c.why}`, () => {
-      expect(reviewPatch(c.kind, "干得漂亮")).toEqual(c.want);
+      expect(reviewPatch(c.kind, "干得漂亮", L)).toEqual(c.want);
     });
   }
 
   it("通过绝不写 status（防把 done 改掉）", () => {
-    expect(reviewPatch("approve", "ok").status).toBeUndefined();
+    expect(reviewPatch("approve", "ok", L).status).toBeUndefined();
   });
 
   it("打回绝不回 pending（回 pending 会造出『有负责人的待办躺在待办栏』，破三栏判据）", () => {
-    expect(reviewPatch("reject", "重做").status).toBe("doing");
-  });
-
-  it("写了理由时，两种动作都把那条原话当成 note 带过去", () => {
-    for (const kind of ["approve", "reject"] as const) {
-      expect(reviewPatch(kind, "一句意见").addNote?.body).toBe("一句意见");
-    }
+    expect(reviewPatch("reject", "重做", L).status).toBe("doing");
   });
 
   /**
-   * 空理由（煊 2026-12-07 派单）：通过可以不写。
+   * 统一 f-string 模板（煊 2026-12-07）：「[通过]{理由}」/「[打回]{理由}」。
    *
-   * ⚠️ 锁的是「**整个 addNote 键不存在**」，不是「body 是空串」——
-   *    后者会在笔记列表里多一张空白卡片。所以用 `in` 而不是 `toBeUndefined()`
-   *    （后者对 `addNote: { body: "" }` 也会通过，判据就漏了）。
+   * ⭐ 判据锁的是**精确正文**（含无空格的分隔）—— 不是「含 [通过] 前缀」这种宽匹配。
+   *    将来谁改成「[通过] 理由」（加空格）或「通过：理由」，这里立刻红。
    */
-  it("通过 + 空理由 ⇒ 只打 approved，一个 addNote 键都不出现", () => {
-    const patch = reviewPatch("approve", "");
-    expect(patch).toEqual({ approved: true });
-    expect("addNote" in patch, "空理由绝不能写成 addNote: { body: \"\" }").toBe(false);
+  it("写了理由 —— 通过/打回都套同一模板 [标签]理由（标签紧贴正文）", () => {
+    expect(reviewPatch("approve", "一句意见", L).addNote?.body).toBe("[通过]一句意见");
+    expect(reviewPatch("reject", "一句意见", L).addNote?.body).toBe("[打回]一句意见");
+  });
+
+  /**
+   * 通过 + 空理由（煊 2026-12-07 派单）：不写理由也要留审计 note。
+   * 模板天然给出「[通过]」——不需要「空则特殊处理」的分支。
+   */
+  it("通过 + 空理由 ⇒ 审计 note 正文恰好是 [通过]（拼接天然退化为标签本身）", () => {
+    const patch = reviewPatch("approve", "", L);
+    expect(patch.addNote?.body).toBe("[通过]");
+    expect(patch.addNote?.author).toBe("user");
+    expect(patch.approved).toBe(true);
     expect(patch.status, "通过不该动 status").toBeUndefined();
   });
 
-  it("通过 + 纯空白理由，也算空（trim 语义）", () => {
-    const patch = reviewPatch("approve", "   \n\t ");
-    expect(patch).toEqual({ approved: true });
-    expect("addNote" in patch).toBe(false);
+  it("通过 + 纯空白理由，也算空 ⇒ 同样是 [通过]（trim 语义）", () => {
+    const patch = reviewPatch("approve", "   \n\t ", L);
+    expect(patch.addNote?.body).toBe("[通过]");
+    expect(patch.approved).toBe(true);
   });
 
-  it("打回 + 空理由 ⇒ 光有 status，没 note（入口层会拦，但函数自己不能造空卡片）", () => {
-    const patch = reviewPatch("reject", "");
-    expect(patch).toEqual({ status: "doing" });
-    expect("addNote" in patch).toBe(false);
+  /**
+   * ⭐ 模板统一，纯函数**不分通过还是打回**都有note：打回空理由也拼 `[打回]`。
+   *
+   * ⚠️ 但「打回必须写理由」的策略**不在这里**——在 store 的 `review()`（入口层）。
+   *    空打回在那一层就被 return 了，根本到不了这个纯函数。这里锁的是
+   *    「纯函数只看模板，不看策略」，所以它必须**统一行为**、不藏特殊分支。
+   *    （旁证：drawer-shadcn.test.ts 有一条锁 store.review 对空打回守门。）
+   */
+  it("打回 + 空理由 ⇒ 模板统一拼出 [打回]（真正的拦截在 store 入口层，不在纯函数）", () => {
+    const patch = reviewPatch("reject", "", L);
+    expect(patch.status).toBe("doing");
+    expect(patch.addNote?.body).toBe("[打回]");
   });
 
   it("理由前后空白被 trim 掉（同一次输入的正文不该在别处又被原样写一遍）", () => {
-    expect(reviewPatch("approve", "  干得漂亮  ").addNote?.body).toBe("干得漂亮");
-    expect(reviewPatch("reject", "  重做  ").addNote?.body).toBe("重做");
+    expect(reviewPatch("approve", "  干得漂亮  ", L).addNote?.body).toBe("[通过]干得漂亮");
+    expect(reviewPatch("reject", "  重做  ", L).addNote?.body).toBe("[打回]重做");
   });
 
   it("只有通过带 approved:true；打回不带（靠 status 离开 done 自动清）", () => {
-    expect(reviewPatch("approve", "ok").approved).toBe(true);
-    expect(reviewPatch("reject", "重做").approved).toBeUndefined();
+    expect(reviewPatch("approve", "ok", L).approved).toBe(true);
+    expect(reviewPatch("reject", "重做", L).approved).toBeUndefined();
+  });
+
+  /**
+   * 标签是可注入的（i18n）—— 换一组英文标签，正文随之变，证明「标签不写死」。
+   * ⚠️ 锁的是「标签整个被替换」，不是只换前缀一个字。
+   */
+  it("标签由参数注入（i18n）—— 传英文标签就出英文前缀", () => {
+    const EN = { approve: "Approve", reject: "Send back" };
+    expect(reviewPatch("approve", "nice", EN).addNote?.body).toBe("[Approve]nice");
+    expect(reviewPatch("approve", "", EN).addNote?.body).toBe("[Approve]");
+    expect(reviewPatch("reject", "redo", EN).addNote?.body).toBe("[Send back]redo");
   });
 });
 

@@ -319,10 +319,13 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
  * ⚠️ **纯函数、无 IO** —— 判据钉在这里，组件/store 只管调用。
  *
  * 用户拍的语义：
- * - **通过**：`status` 不动（done 就是完成，a1 不留痕）。理由**可以不写**
- *   —— 2026-12-07 改的（煊的派单原文：「输入框是空的就直接发送 [通过]」）。
- *   空理由时**不带 `addNote` 键**，只打 `approved: true`。
- * - **打回**：`status → doing`，理由必须写（语义没变）。
+ * - **通过**：`status` 不动（done 就是完成）。理由**可以不写**
+ *   —— 2026-12-07 派单原文：「输入框是空的就直接发送 [通过]」。
+ *   ⭐ **但通过必须留下一条审计 note**（2026-12-07 派单：「用户点击通过 也要
+ *   发一个note [通过]记录 做审计」）：空理由 ⇒ 正文就是 `[通过]`；
+ *   写了理由 ⇒ `[通过]理由`（标签紧贴正文，无空格，人话理由在后面）。
+ *   即：**通过永远带一条 note**，不再有「只打 approved 不写 note」的分支。
+ * - **打回**：`status → doing`，理由必须写（语义没变），正文就是人写的理由原话。
  *
  * ## 为什么打回是一次 patch，不是两次调用
  *
@@ -331,12 +334,14 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
  * 和 `addNote` ⇒ 天然原子：不会出现「status 回 doing 了但理由没落」的半截状态。
  * 拆成「先 addNote 再改 status」两次 IPC 才会半成功 —— 这正是 #1362 (b) 要避开的。
  *
- * ## 空理由怎么办（2026-12-07 改）
+ * ## 审计标签为什么从参数传，不写死在函数里
  *
- * 通过允许空 —— 但**必须整条 `addNote` 键都不带**，不能写成
- * `addNote: { body: "" }`：那会在笔记列表里塞一条空白卡片，用户看不出
- * 它是审批动作还是误触。契约里 `undefined` 才是「不改」
- * （见 `TodoItemPatch` 的字段表）。
+ * `[通过]` / `[打回]` 写进数据库是**审计数据**，但用哪种语言取决于**点的当下
+ * 是什么界面语言**（中文界面写 `[通过]`、英文写 `[Approve]`）。纯函数不能碰
+ * i18n，所以标签由 store 层从 `t()` 取了、作为 `labels` 传进来。
+ *
+ * ⭐ 统一模板：正文 = `[标签]` + 理由。理由为空 ⇒ 正文就是 `[标签]` 本身
+ *    （`${tag}` 拼空串天然等于标签）—— 这正是煊要的「不输入点通过，发的就是 [通过]」。
  *
  * ⚠️ 判断空不空用 `trim()` —— 一串空格对用户就是空。**存进去的是 trim 过的**
  *   值，免得同一次输入的正文在别处又被原样写一遍。
@@ -347,13 +352,13 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
 export function reviewPatch(
   kind: "approve" | "reject",
   body: string,
+  labels: { approve: string; reject: string },
 ): TodoItemPatch {
   const trimmed = body.trim();
-  /** 空理由 ⇒ 一个 `addNote` 相关的键都不许出现（不是空串、不是 null）。 */
-  const note: TodoItemPatch = trimmed === "" ? {} : { addNote: { body: trimmed, author: "user" } };
-  return kind === "approve"
-    ? { ...note, approved: true }
-    : { status: "doing", ...note };
+  const tag = `[${kind === "approve" ? labels.approve : labels.reject}]`;
+  // ⭐ 统一 f-string 模板：[标签] + 理由；理由为空 ⇒ 正文就是 [标签] 本身
+  const note: TodoItemPatch = { addNote: { body: `${tag}${trimmed}`, author: "user" } };
+  return kind === "approve" ? { ...note, approved: true } : { status: "doing", ...note };
 }
 
 /** 一条 done 待办是不是还等着审批（badge 判据的唯一来源）。 */

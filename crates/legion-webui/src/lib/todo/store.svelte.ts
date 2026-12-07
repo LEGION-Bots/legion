@@ -11,6 +11,7 @@
  */
 
 import { ipc } from "$lib/ipc";
+import { t } from "../i18n/index.svelte";
 import { reviewPatch, smartViewQuery } from "./model";
 import {
   COLLAPSED_STORAGE_KEY,
@@ -448,7 +449,9 @@ function createTodoStore() {
   async function review(id: string, kind: "approve" | "reject", body: string) {
     const trimmed = body.trim();
     if (kind === "reject" && trimmed === "") return;
-    await patchItem(id, reviewPatch(kind, trimmed));
+    // ⭐ 审计标签走 i18n：中文 `[通过]` / 英文 `[Approve]`，纯函数只负责拼
+    const labels = { approve: t().todo.drawer.approve, reject: t().todo.drawer.reject };
+    await patchItem(id, reviewPatch(kind, trimmed, labels));
   }
 
   /**
