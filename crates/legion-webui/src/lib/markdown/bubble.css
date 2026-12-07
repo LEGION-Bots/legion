@@ -119,6 +119,46 @@
   margin: 4px 0;
   padding-left: 20px;
 }
+
+/**
+ * ⭐ 把列表标记**要回来**（2026-12-07）。
+ *
+ * ## 为什么需要这段
+ *
+ * `app.css` 里有一条全局 `ul, ol, menu { list-style: none }` ——
+ * 2026-11-11 为 shadcn 的 `Sidebar.Menu`（`<ul>`/`<li>`）去小黑点加的。
+ * 那条注释的「影响面」写的是：
+ *
+ *   全仓只有 `PartnersSection.svelte` 用过 `<ul>`… 没有其他地方依赖默认圆点。
+ *
+ * **在那天这是真的，后来就不成立了** —— markdown 渲染把 `- x` 产成 `<ul><li>`，
+ * 而这里只还原了 `padding-left`、没还原 `list-style`。于是**聊天和笔记里
+ * 每一条无序列表都变成了「缩进的无点文字」**：`padding-left: 20px` 空着，
+ * 标记那个位置什么都没有 —— 看着像排版坏了，其实是标记被全局归零了。
+ *
+ * 判据：**还原范围只到 `.md-body` 里面**，别去动那条全局规则 ——
+ * 侧栏的小黑点是有意去掉的，动它会把它带回来。
+ *
+ * ⚠️ `list-style-position` 保持默认 `outside`：`padding-left: 20px` 就是
+ *    给它留的位（下面 `.md-tasklist` 的注释也记着这个 20px 的来历）。
+ */
+.md-body ul {
+  list-style: disc;
+}
+.md-body ol {
+  list-style: decimal;
+}
+/* 嵌套换一档形状，不然两层圆点分不出层级 */
+.md-body ul ul {
+  list-style: circle;
+}
+.md-body ul ul ul {
+  list-style: square;
+}
+.md-body ol ol {
+  list-style: lower-alpha;
+}
+
 .md-body li {
   margin: 2px 0;
 }
