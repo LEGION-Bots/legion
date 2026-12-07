@@ -49,6 +49,51 @@ use legion_core::logging::{
 };
 use legion_core::Roots;
 
+/// ⭐ 会话哨兵的级别**只能是 Warn**（#1307）—— 从类型上堵死 Info。
+///
+/// 这两条不是「诊断信息」，是**协议**：`find_crashed_sessions` 靠它们的存在判定
+/// 上次是否异常退出。协议必须保证落盘，而 release 下 `LogLevel::default_for_build()`
+/// 是 Warn，`enabled(Info)` 为假 —— 哨兵挂 Info ⇒ release 包里永远 0 条 ⇒ 崩溃检测全瞎。
+///
+/// # 为什么是个枚举而不是 `LogLevel` 参数
+///
+/// 如果这里收 `LogLevel`，谁把调用点改成 `Info`，编译照过、测试照绿（测试自己传 level），
+/// 而 release 里又变成 0 条 —— 正是 #1095 踩过的形状。收一个只含两个值、内部写死 Warn
+/// 的枚举，调用点**传不进 Info**（同族解法见 `main.rs::StartupLevel`，#1095 已合入 main）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sentinel {
+    Start,
+    End,
+}
+
+impl Sentinel {
+    /// 消息文本就是协议（`find_crashed_sessions` 认它），别改字面量。
+    fn msg(self) -> &'static str {
+        match self {
+            Self::Start => SESSION_START,
+            Self::End => SESSION_END,
+        }
+    }
+}
+
+/// 写一条会话哨兵 —— **级别写死 Warn**，调用方无法指定（见 [`Sentinel`]）。
+///
+/// 返回 `io::Result` 由调用方决定怎么处理：启动路径忽略（日志不是单点故障），
+/// 测试里 `.expect()` 以暴露写盘失败。
+fn write_sentinel(
+    log: &LogWriter,
+    session: &str,
+    sentinel: Sentinel,
+    fields: Option<serde_json::Value>,
+) -> std::io::Result<()> {
+    let mut rec = LogRecord::new(LogSource::Rust, LogLevel::Warn, sentinel.msg())
+        .with_session(session.to_string());
+    if let Some(f) = fields {
+        rec = rec.with_fields(f);
+    }
+    log.write(rec)
+}
+
 /// 全局日志句柄（Tauri `manage` 进去，IPC 命令里取用）。
 pub struct AppLog(pub Arc<LogWriter>);
 
@@ -165,11 +210,9 @@ pub fn init(roots: &Roots, session: &str) -> Arc<LogWriter> {
             serde_json::Value::String(writer.config().level.as_str().to_string()),
         );
     }
-    let _ = writer.write(
-        LogRecord::new(LogSource::Rust, LogLevel::Info, SESSION_START)
-            .with_session(session)
-            .with_fields(fields),
-    );
+    // ⭐ #1307：哨兵必须落盘 —— 走 write_sentinel（级别写死 Warn，见上）。
+    //    原来这里是 LogLevel::Info，release 下 enabled(Info) 为假 ⇒ 一条都不落。
+    let _ = write_sentinel(&writer, session, Sentinel::Start, Some(fields));
 
     writer
 }
@@ -211,9 +254,12 @@ pub fn install_panic_hook(log: Arc<LogWriter>, session: String) {
 }
 
 /// 正常退出时写 `session_end` —— **没有这条，下次启动就会把它当崩溃**。
+///
+/// ⚠️ #1307：原来这条是 `LogLevel::Info`，release 下**也**落不了盘 ⇒ 每个正常退出的
+/// 会话都被当成崩溃（比「漏报」更难查的静默误报）。和 `session_start` 一样走
+/// `write_sentinel`（级别写死 Warn）。
 pub fn write_session_end(log: &LogWriter, session: &str) {
-    let _ = log
-        .write(LogRecord::new(LogSource::Rust, LogLevel::Info, SESSION_END).with_session(session));
+    let _ = write_sentinel(log, session, Sentinel::End, None);
 }
 
 // ───────────────────────── IPC ─────────────────────────
@@ -377,5 +423,124 @@ mod startup_fields_tests {
 
         assert_eq!(f["pid"], serde_json::json!(std::process::id()));
         assert_eq!(f["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));
+    }
+}
+
+/// #1307 的判据本体 —— **release 的级别下，会话哨兵必须真落盘**。
+#[cfg(test)]
+mod session_sentinel_tests {
+    use super::*;
+    use legion_core::logging::{find_crashed_sessions, LogConfig};
+
+    /// 复刻 release：`LogLevel::default_for_build()` 在 release 就是 `Warn`。
+    fn writer_at(dir: &std::path::Path, level: LogLevel) -> LogWriter {
+        let mut cfg = LogConfig::new(dir);
+        cfg.level = level;
+        LogWriter::new(cfg)
+    }
+
+    fn read_jsonl(dir: &std::path::Path) -> String {
+        let mut out = String::new();
+        for e in std::fs::read_dir(dir).expect("列日志目录") {
+            let p = e.expect("目录项").path();
+            if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                out.push_str(&std::fs::read_to_string(&p).expect("读日志"));
+            }
+        }
+        out
+    }
+
+    /// ⭐ 正负对照在同一份日志里（同 `say_startup_tests` #1095 的形状）。
+    ///
+    /// 正：`session_start` / `session_end` 两个哨兵都必须落盘（release 下唯一能看见的形式），
+    ///     session、fields 跟着走。
+    /// 负：同一个 writer、同一个目录，直接塞一条 `Info` —— **必须被丢掉**。
+    ///
+    /// 负向那半格验的是 #1307 的**机制**（`default_for_build()` 在 release 是 Warn ⇒
+    /// Info 级静默丢弃）。没有它，「Warn 能写」在 debug 构建里也绿，而 release 里 0 条
+    /// —— 正是这单原来的形状。`write_sentinel` 不接 level（级别写死 Warn），所以这里
+    /// 绕过它直接 `log.write` 验闸门本身。
+    #[test]
+    fn sentinels_land_at_release_level_but_not_at_info() {
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let log = writer_at(tmp.path(), LogLevel::Warn);
+
+        // 正：两个哨兵（带 fields 的 start + 无 fields 的 end）
+        write_sentinel(
+            &log,
+            "s-1",
+            Sentinel::Start,
+            Some(serde_json::json!({ "pid": 42 })),
+        )
+        .expect("session_start 写盘不该失败");
+        write_sentinel(&log, "s-1", Sentinel::End, None).expect("session_end 写盘不该失败");
+
+        // 负：同一个 writer 下的 Info —— 必须落不了盘
+        log.write(LogRecord::new(
+            LogSource::Rust,
+            LogLevel::Info,
+            "这一条不该出现".to_string(),
+        ))
+        .expect("write 本身不该报错");
+
+        let body = read_jsonl(tmp.path());
+
+        // —— 正对照：两个哨兵都在，msg / session / fields 跟着走
+        assert!(
+            body.contains(&format!("\"msg\":\"{SESSION_START}\"")),
+            "session_start 没落盘：{body}"
+        );
+        assert!(
+            body.contains(&format!("\"msg\":\"{SESSION_END}\"")),
+            "session_end 没落盘：{body}"
+        );
+        assert!(
+            body.contains("\"session\":\"s-1\""),
+            "session 没写进去：{body}"
+        );
+        assert!(body.contains("\"pid\":42"), "start 的 fields 丢了：{body}");
+        assert_eq!(
+            body.lines().count(),
+            2,
+            "应该恰好 2 行哨兵（start + end），实际：{body}"
+        );
+
+        // —— 负对照：Info 必须被闸门丢掉（这就是 #1307 的机制）
+        assert!(
+            !body.contains("这一条不该出现"),
+            "Warn writer 竟然落了 Info —— 级别闸门失效：{body}"
+        );
+    }
+
+    /// ⭐ 端到端判据：`find_crashed_sessions` 在 release 级别下真能工作。
+    ///
+    /// - 一对 start/end 的 session ⇒ **不是**崩溃（end 落盘了才不会误报）。
+    /// - 只有 start 的 session ⇒ 被报成崩溃（start 落盘了才发现得了）。
+    ///
+    /// 这两格直接钉 issue 的两个危害：「正常退出被误判崩溃」+「真崩溃发现不了」。
+    /// 哨兵挂 Info 时两条都落不了盘 ⇒ 本测试在 release 级别下必红。
+    #[test]
+    fn crash_detection_works_at_release_level() {
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let log = writer_at(tmp.path(), LogLevel::Warn);
+
+        // 正常退出的会话：有 start 也有 end
+        write_sentinel(&log, "clean-1", Sentinel::Start, None).expect("写 start");
+        write_sentinel(&log, "clean-1", Sentinel::End, None).expect("写 end");
+        // 崩溃的会话：只有 start，没来得及写 end
+        write_sentinel(&log, "crashed-1", Sentinel::Start, None).expect("写 start");
+
+        let crashed = find_crashed_sessions(tmp.path(), 7);
+        let ids: Vec<&str> = crashed.iter().map(|c| c.session.as_str()).collect();
+
+        assert!(
+            !ids.contains(&"clean-1"),
+            "正常退出的会话被误判成崩溃（end 没落盘？）：{crashed:?}"
+        );
+        assert!(
+            ids.contains(&"crashed-1"),
+            "真崩溃的会话没被发现（start 没落盘？）：{crashed:?}"
+        );
+        assert_eq!(ids.len(), 1, "应该恰好 1 个崩溃会话：{crashed:?}");
     }
 }
