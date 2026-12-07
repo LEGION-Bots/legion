@@ -865,3 +865,69 @@
 }
 
 
+
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ Calendar + Popover 样式（2026-12-07，从 shadcn `style-nova.css` 搬的）
+
+   ## 为什么必须有这一段
+
+   `calendar.svelte` / `calendar-cell.svelte` 里的格子写的是
+   `size-(--cell-size)` / `rounded-(--cell-radius)`，而这两个变量**只在**
+   `.cn-calendar` 的 `@apply` 里定义：`[--cell-size:--spacing(7)]`。
+
+   ⇒ 缺了这一段，变量无值，日历格子**尺寸塌成 0**，而且**不报任何错**
+      （CSS 变量缺值是静默的，跟 typo 一样危险）。
+
+   ## 为什么从本地仓库 copy 而不是 `npx shadcn-svelte add`
+
+   CLI v1.8.2 在这个项目上会卡住：`calendar` 的依赖里有 `button`，
+   我们已经有 `button`，它于是问「要不要覆盖已有文件」，非 TTY 下这个
+   提问既不接受 `--yes` 也不接受 `--skip-preflight`（两个都试过）。
+
+   同 `cn-bubble` 那段的做法：从 `~/Documents/shadcn-svelte/docs/src/lib/registry`
+   拷 `.svelte` + 手搬 `@apply` 样式。
+   ══════════════════════════════════════════════════════════════ */
+
+/* ---- Calendar ---- */
+
+/*
+ * ⚠️ 组件里还有个 `cn-rtl-flip` —— 它在**所有** style 文件里都没有定义
+ *    （grep 过 nova/luma/sera/…，一处都没有）。那是 CLI 做 RTL 改写时的**标记类**，
+ *    运行时不生效。别为了「消掉一个未定义类」去给它补样式 —— 补了反而会
+ *    在真做 RTL 那天跟 CLI 的改写打架。
+ */
+
+.cn-calendar {
+  @apply p-2 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(7)];
+}
+
+.cn-calendar-dropdown-root {
+  @apply has-focus:border-ring border-input has-focus:ring-ring/50 border has-focus:ring-3;
+}
+
+.cn-calendar-caption-label {
+  @apply h-6 pr-1 pl-1.5;
+}
+
+/* ---- Popover ---- */
+
+.cn-popover-content {
+  @apply bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 ring-foreground/10 flex flex-col gap-2.5 rounded-lg p-2.5 text-sm shadow-md ring-1 duration-100;
+}
+
+.cn-popover-content-logical {
+  @apply data-[side=inline-start]:slide-in-from-right-2 data-[side=inline-end]:slide-in-from-left-2;
+}
+
+.cn-popover-header {
+  @apply flex flex-col gap-0.5 text-sm;
+}
+
+.cn-popover-title {
+  @apply font-medium;
+}
+
+.cn-popover-description {
+  @apply text-muted-foreground;
+}

@@ -511,9 +511,20 @@ export function dueLabel(iso: string | null, nowMs: number, labels: DueLabels): 
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
 
+  /**
+   * ⚠️ **本地日历日** 的序号（用 `Date.UTC` 把「本地年月日」变成一个可比的数，
+   * 这只是一个编码方式，不是在用 UTC 时区）。
+   *
+   * 2026-12-07 修：原来这里用 `d.getUTC*()`，而 `dateInputToIso()` 落点是
+   * **本地当天 00:00** —— 东八区下它的 UTC 日期是**前一天**。
+   * 所以「选 15 号」→ 存的 `2026-12-14T16:00Z` → 这里取 UTC 分量拿 14 → 界面显示 `12-14`。
+   * 实测复现过（Asia/Shanghai，选 15 显示 12-14）。
+   *
+   * 口径必须跟 `isoToDateInput()` / `dateInputToIso()` 一致：**都认本地日历日**。
+   */
   const dayOf = (ms: number) => {
     const d = new Date(ms);
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
   };
   const diffDays = Math.round((dayOf(t) - dayOf(nowMs)) / 86_400_000);
 
@@ -524,10 +535,10 @@ export function dueLabel(iso: string | null, nowMs: number, labels: DueLabels): 
   if (diffDays < 7) return labels.inDays(diffDays);
 
   const d = new Date(t);
-  const sameYear = d.getUTCFullYear() === new Date(nowMs).getUTCFullYear();
-  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(d.getUTCDate()).padStart(2, "0");
-  return sameYear ? `${mm}-${dd}` : `${d.getUTCFullYear()}-${mm}-${dd}`;
+  const sameYear = d.getFullYear() === new Date(nowMs).getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return sameYear ? `${mm}-${dd}` : `${d.getFullYear()}-${mm}-${dd}`;
 }
 
 /**

@@ -1933,6 +1933,12 @@ export const zh = {
       reject: "打回",
       due: "截止",
       dueEmpty: "设置日期",
+      /**
+       * 日历的 aria-label（读屏念「<这个> 2026年12月」）。
+       * ⚠️ 不传的话 bits-ui 的默认值是英文 `"Event"` —— 中文界面里
+       *    读屏会念出「Event 2026年12月」。
+       */
+      calendarLabel: "截止日期",
       assignee: "归属",
       assigneeEmpty: "指派给…",
       /** 候选列表没拉到时的提示（#1366）—— 必须能看见，否则「只有两项」跟「真没别人」长得一样 */

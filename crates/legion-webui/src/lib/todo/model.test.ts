@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 drawer-shadcn.test.ts）
+import { readFileSync } from "node:fs";
 import {
   assigneeAgentName,
   BOARD_COLUMNS,
@@ -572,5 +574,76 @@ describe("审批 badge 判据（isPendingApproval / isApproved）", () => {
       expect(isPendingApproval(it)).toBe(false);
       expect(isApproved(it)).toBe(false);
     }
+  });
+});
+
+// ───────────── 日期口径：本地日历日（2026-12-07 修） ─────────────
+
+/**
+ * ⭐ **为什么这条要锁源码而不是只测行为**
+ *
+ * 这个 bug 在 `TZ=UTC` 的机器上**不显现**：
+ * `dateInputToIso("2026-12-15")` 得到 `2026-12-15T00:00Z`，UTC 日期就是 15，
+ * 行为判据照样绿 —— 而用户在**东八区**看到的是 `12-14`（存的是 `12-14T16:00Z`）。
+ *
+ * ⇒ 主锁必须是「函数体里不许出现 `getUTC*`」这条**跟时区无关**的判据。
+ * 行为那条留着，是为了在本地（Asia/Shanghai）真能抓到回归。
+ */
+describe("dueLabel 的日期口径必须跟 isoToDateInput / dateInputToIso 一致", () => {
+  // ⚠️ 这里**不需要** @ts-expect-error —— 模块在文件开头那行已经用指令挡过了，
+  //    这一行的 readFileSync 因此是 any 类型，不会再报 TS2307。
+  //    （2026-12-07 第一版多写了一条，typecheck 报 TS2578「未使用的指令」才发现。）
+  const src = readFileSync(new URL("./model.ts", import.meta.url), "utf8");
+  const body = src.match(/export function dueLabel[\s\S]*?\n}/)?.[0] ?? "";
+  // ⚠️ 必须剥注释：函数体里那段 `⚠️ 原来用 d.getUTC*()` 的**说明文字**自己就含 "getUTC"，
+  //    不剥的话判据被自己的注释喂饱 —— 真代码改回 getUTC 也照样绿。
+  //    （2026-12-07 第一版就这么假红了：红的是注释，不是代码。）
+  const code = body
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((l: string) => l.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+  it("dueLabel 的函数体抓得到（锚点失效不许静默绿）", () => {
+    expect(body.length, "抓不到函数体 ⇒ 下面那条判据会永远绿").toBeGreaterThan(100);
+  });
+
+  it("函数体里不许出现 `getUTC*`（那会让东八区少一天）", () => {
+    expect(
+      code,
+      "dueLabel 用了 UTC 分量 ⇒ 「选 15 号」显示成 12-14（2026-12-07 Asia/Shanghai 实测复现）",
+    ).not.toMatch(/getUTC/);
+    // 自检：剥注释之后还剩下真代码，且**确实含有** dayOf —— 避免「剥过头 → 什么都匹配不到 → 永远绿」
+    expect(code, "剥注释后 body 不该空").toContain("dayOf");
+  });
+
+  /**
+   * ⚠️ **必须两条分支各验一次**，只验一条会漏。
+   *
+   * 2026-12-07 实测：`dueLabel` 里有两段各自取日期分量 ——
+   *   ① 算日差的 `dayOf()`（管「今天/明天/逾期 N 天/N 天后」）
+   *   ② 末尾给绝对日期的分支（管「超过 7 天」）
+   * 当时只验了 ②（74 天，走绝对分支），于是「只把 ① 改回 getUTC」的半截回退
+   * **只有源码判据变红、行为判据全绿**（实测 `1 failed | 63 passed`）。
+   * 补上 ① 的分支之后，半截回退红 2 条。
+   */
+  it("往返（>7 天，走绝对日期分支）：选哪一天就显示哪一天", () => {
+    const iso = dateInputToIso("2026-12-15");
+    expect(iso, "dateInputToIso 应该拿到 ISO").not.toBe(null);
+    expect(dueLabel(iso as string, Date.parse("2026-10-01T12:00:00+08:00"), L)).toBe("12-15");
+  });
+
+  it("往返（≤7 天，走 dayOf 日差分支）：3 天后就是 3 天后", () => {
+    // now 固定 10-01 12:00 (+08)；选 10-04 ⇒ 应为「3 天后」。
+    // 只把 dayOf 改回 getUTC 时：本地 10-04 00:00 = 10-03T16:00Z ⇒ 取 UTC 分量得 10-03
+    // ⇒ 差 2 天 ⇒ 显示「2 天后」（实测红）。
+    const iso = dateInputToIso("2026-10-04");
+    expect(iso, "dateInputToIso 应该拿到 ISO").not.toBe(null);
+    expect(dueLabel(iso as string, Date.parse("2026-10-01T12:00:00+08:00"), L)).toBe("3 天后");
+  });
+
+  it("往返（今天）：选今天就是「今天」，不是「昨天」", () => {
+    const iso = dateInputToIso("2026-10-01");
+    expect(dueLabel(iso as string, Date.parse("2026-10-01T12:00:00+08:00"), L)).toBe("今天");
   });
 });

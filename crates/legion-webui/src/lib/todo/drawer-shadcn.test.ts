@@ -82,16 +82,22 @@ describe("接线不许丢（换皮时最容易顺手删掉）", () => {
     ).toBe(3);
   });
 
-  it("清空日期：`onmousedown` 必须 preventDefault（否则多写一次库）", () => {
-    // 不阻止的话：点叉 → 焦点离开日期框 → blur → commitDue() 写入 → clearDue() 删除。
-    // 两件事都跑，后台多一条记录。肉眼看不出。
+  it("清空日期只有一个入口（`clearDue`），且不再靠 `onmousedown` 防抢焦点", () => {
+    // 2026-12-07 换成 shadcn Calendar + Popover 之后，这条判据的**理由消失了**：
+    // 原来 `<input type="date">` 有 `onblur` 提交路径，点清空叉会先让 input blur
+    // → commitDue() 写入 → clearDue() 再删，两件事都跑、多写一次库。
+    // 日历是「点一下就是一个决定」，没有 blur 提交 ⇒ 那条 onmousedown 接线不再需要。
+    //
+    // ⚠️ 但**不许因此变成两个入口**：清空仍然只能走 clearDue 一处。
+    const n = (template.match(/void clearDue\(\)/g) ?? []).length;
+    expect(n, "清空日期只能有一个入口（调用点正好 1 处）").toBe(1);
     expect(
       template,
-      "`.e-clear` 换成 Button 后必须把 onmousedown={(e) => e.preventDefault()} 搬过来",
-    ).toMatch(/onmousedown=\{\(e\) => e\.preventDefault\(\)\}/);
+      "不许留旧的 `onmousedown` 接线 —— 它防的那个 blur 竞态已经不存在，留着就是没人知道它在防什么",
+    ).not.toMatch(/onmousedown=\{\(e\) => e\.preventDefault\(\)\}/);
   });
 
-  it("编辑态 Esc 必须 stopPropagation（总数精确 + 三个编辑态各一处）", () => {
+  it("编辑态 Esc 必须 stopPropagation（总数精确 + 两个编辑态各一处）", () => {
     // 不 stop 的话事件冒泡到抽屉的 onKeydown → 抽屉整个关掉。
     // 原注释写着「实测踩到：只想取消编辑，结果抽屉没了」。
     //
@@ -99,24 +105,28 @@ describe("接线不许丢（换皮时最容易顺手删掉）", () => {
     //    而模板里实际有 **4 处** `e.stopPropagation()`（另一处在抽屉自己的
     //    `onKeydown` → Esc 关面板）。负向注入「删掉标签那一处」→ 3 ≥ 3 照样绿。
     //    **跨度比被测对象宽 = 假绿**，所以改成两条同时成立：
-    //    ① 总数精确等于 4（函数里 1 + 三个编辑态各 1）
-    //    ② 三个编辑态的**终端调用**前 400 字符内必须有 `e.stopPropagation()`
-    //       （光锁总数改不到「搬了位置」：把标题的 stop 挪到日期框里，总数仍是 4）
+    //    ① 总数精确等于 N（函数里 1 + 每个原地编辑态各 1）
+    //    ② 每个编辑态的**终端调用**前 400 字符内必须有 `e.stopPropagation()`
+    //       （光锁总数改不到「搬了位置」：把标题的 stop 挪到日期框里，总数仍是 N）
+    //
+    // ⚠️ 2026-12-07：截止日期不再是**原地编辑**（换成 Popover + Calendar）⇒ 它那份 Esc
+    //    拦截整个不存在了，总数从 4 降为 3。这不是放水：弹出层在 body 下（portal），
+    //    Esc 事件根本不经过抽屉的 DOM 路径，Popover 自己关掉自己 ——
+    //    反过来，如果哪天有人把日历改成内联渲染，这条数字会红，因为那时才真的需要拦截。
     const total = (template.match(/e\.stopPropagation\(\)/g) ?? []).length;
     expect(
       total,
-      "`e.stopPropagation()` 应该正好 4 处：抽屉 onKeydown 1 + 标题/截止/标签三个编辑态各 1。" +
+      "`e.stopPropagation()` 应该正好 3 处：抽屉 onKeydown 1 + 标题/标签两个编辑态各 1。" +
         "少一处就说明某个编辑态的 Esc 会冒泡出去把抽屉关掉",
-    ).toBe(4);
+    ).toBe(3);
 
-    // ⚠️ 三个编辑态的**相邻关系**（而不是「前 400 字符里有」）：
+    // ⚠️ 编辑态的**相邻关系**（而不是「前 400 字符里有」）：
     //    第一版用 `indexOf(terminal)` 取位置，但 `cancelTitle();` 在模板里出现 2 次、
     //    `tagDraft = "";` 出现 4 次 —— indexOf 拿到的不是 Escape 分支里那一个（判据当场假红）。
     //    ⇒ 改成「stop 后面紧跟本分支独有的终端」，跨度收紧到 40~120 字符，删了就断。
     //    ⚠️ 每个模式必须**各自只命中一次**，否则就是锁到了错的地方。
     const chains: [string, RegExp][] = [
       ["标题编辑态", /e\.stopPropagation\(\);[\s\S]{0,40}cancelTitle/],
-      ["截止编辑态", /e\.stopPropagation\(\);[\s\S]{0,120}commitDue\(\)/],
       ["标签编辑态", /e\.stopPropagation\(\);[\s\S]{0,80}tagDraft = ""/],
     ];
     for (const [label, re] of chains) {
@@ -238,8 +248,13 @@ describe("换皮后的形状（这几条都是实测踩出来的）", () => {
     //    而 tailwind-merge 把带变体的类**单独算一组** —— 只写 `text-[length:var(--fs-meta)]`
     //    压不住它，宽屏下字号就是 14px 而不是 12px（高度跟着从 26.5 涨到 30）。
     //    ⇒ 判据扫**模板里所有用在 `<Input>` 上的 class 常量**，只要里面有字号就要求 md 同款。
-    const inputBlocks = template.match(/<Input[\s\S]*?\/>/g) ?? [];
-    expect(inputBlocks.length, "模板里应该有 Input（标题 / 截止 / 标签）").toBeGreaterThanOrEqual(3);
+    // ⚠️ `/<Input[\s\S]*?\/>/` 会把 `<InputGroup…` 也算进来（2026-12-07 实测 7 个）。
+    //    `<Input` 后面必须紧跟空白才是那个组件 —— 前缀匹配是这类判据的经典假数。
+    const inputBlocks = template.match(/<Input\s[\s\S]*?\/>/g) ?? [];
+    // ⚠️ 2026-12-07：截止日期不再是 `<Input type="date">`（换成 Popover + Calendar），
+    //    所以这里从 `>= 3` 收成**正好 2**（标题 / 标签）。
+    //    别写成 `>= 2`：多回来一个 Input 就说明有人把原生日期框又塞回来了。
+    expect(inputBlocks.length, "模板里应该正好 2 个 Input（标题 / 标签）—— 截止日期已换成 Calendar").toBe(2);
     const offenders: string[] = [];
     for (const block of inputBlocks) {
       const cls = block.match(/class=\{[^}]*\}/)?.[0] ?? "";
@@ -330,5 +345,111 @@ describe("抽屉自己的设计语言不许被「统一」掉", () => {
     ];
     const lost = skeleton.filter((sel) => !styleBlock.includes(sel));
     expect(lost, `这些骨架规则不该被当成「皮」删掉：${lost.join(" / ")}`).toEqual([]);
+  });
+});
+
+/**
+ * ⭐ **截止日期 = shadcn Calendar + Popover**（2026-12-07，煊拍板）。
+ *
+ * # 换掉的是什么
+ *
+ * 原来是 `<Input type="date">` —— 外层是 shadcn 的 `Input`，但 `type="date"`
+ * 把控件本体交给了浏览器：Chromium 弹英文 `Dec 2026` / `Su Mo Tu…`，
+ * Safari / Firefox 各一套，主题变量一个都不认。
+ * 那行 `[color-scheme:light_dark]` 就是给它打补丁的**证据**——
+ * 真组件不需要这种补丁，它的存在本身就说明「这不是我们的控件」。
+ *
+ * # 为什么这里锁「没有 X」而不是「有 Y」
+ *
+ * 「有 Calendar」只证明有人装了日历；证明不了**旧路径已经拆掉**。
+ * 两条同时锁：新路径在 + 老路径不在。只锁一半的话，
+ * 一份既留着 `type="date"` 又加了 Calendar 的代码也能绿（用户还是可能点到原生的那个）。
+ */
+describe("截止日期：shadcn Calendar，不再是浏览器的 date input", () => {
+  it("原生日期路径必须拆干净（`type=\"date\"` 和 color-scheme 补丁都不许在）", () => {
+    expect(
+      template,
+      "模板里不该再有 `type=\"date\"` —— 那是浏览器自己的日历，主题变量一个都不认",
+    ).not.toMatch(/type="date"/);
+    expect(
+      template,
+      "`[color-scheme:light_dark]` 是给原生弹层打的补丁；日历换成我们的组件后它没有存在理由",
+    ).not.toMatch(/color-scheme/);
+  });
+
+  it("Calendar 必须传 `locale`（不传就恒是 en-US）", () => {
+    // `calendar.svelte` 的默认值写死 `locale = "en-US"` —— 中文界面下会显示
+    // `December 2026` / `Su Mo`。这不是「样式难看」，是**语言错了**。
+    expect(template, "Calendar 必须传 locale={getLocale()}").toMatch(
+      /<Calendar[\s\S]*?locale=\{getLocale\(\)\}/,
+    );
+  });
+
+  it("Calendar 必须传 `calendarLabel`（不传读屏会念英文 \"Event\"）", () => {
+    // bits-ui 的 `calendarLabel` 默认值是字面量 "Event"，它被拼进那个
+    // `role="heading"` 的 aria 文本里：「Event 2026年12月」。
+    // 这不是样式问题 —— 中文界面里读屏用户听到的是英文单词。
+    // 2026-12-07 实测：传 locale 之后月份名变成「十二月 2026年」，但这个 "Event" 还在。
+    expect(template, "Calendar 必须传 calendarLabel（走 i18n，别写死）").toMatch(
+      /calendarLabel=\{t\(\)\.todo\.drawer\.calendarLabel\}/,
+    );
+  });
+
+  it("选中即提交：`onValueChange` 接到 `pickDue`", () => {
+    expect(template, "Calendar 的 onValueChange 必须接 pickDue").toMatch(
+      /onValueChange=\{\(v\) => void pickDue\(v\)\}/,
+    );
+    expect(
+      template,
+      "选了日期必须立刻写库 —— 没有 pickDue 就等于「点了一点反应都没有」",
+    ).toMatch(/void pickDue\(v\)/);
+  });
+
+  it("换算只有一个入口：`dueValue` 走 `isoToDateInput`，提交走 `dateInputToIso`", () => {
+    // ⚠️ 这两条是同一个坑的两半：`@internationalized/date` 的 DateValue
+    //    和我们的 `dueAt`（UTC RFC3339）之间如果各写一份换算，
+    //    东八区晚上会出现「差一天」，而且两处会各自漂移。
+    expect(grab("dueValue"), "dueValue 必须复用 isoToDateInput（本地日期口径）").toContain(
+      "isoToDateInput(",
+    );
+    expect(src, "pickDue 必须复用 dateInputToIso，不许自己 parse").toMatch(
+      /dateInputToIso\(v\.toString\(\)\)/,
+    );
+  });
+
+  // ⚠️ 这一块拆成三个 it（2026-12-07）：塞一个 it 里时，注入「删关闭分支」
+  //    只会看见「1 failed」，分不清是条数错了还是那一条路径错了。
+  //    一条断言一个 it，负向注入才数得清。
+  it("`dueOpen = false` 一共 4 处（关闭 / 换条目 / 选完 / 清空）", () => {
+    // 少任何一处，日历就会在某条路径上飘着 —— 那时 `item` 可能已经换了，
+    // 浮层上选的还是上一条的日期。
+    const n = (src.match(/dueOpen = false/g) ?? []).length;
+    expect(n, "应该覆盖：抽屉关闭 1 + 换条目 1 + pickDue 1 + clearDue 1").toBe(4);
+  });
+
+  it("关闭抽屉时收起浮层", () => {
+    expect(src, "关闭分支里必须收起浮层").toMatch(
+      /if \(cur === null\) \{\s*editing = null;\s*dueOpen = false;/,
+    );
+  });
+
+  it("换条目时收起浮层", () => {
+    expect(src, "换条目时也必须收起浮层").toMatch(
+      /if \(lastId !== null && cur !== lastId\) \{[\s\S]{0,160}dueOpen = false/,
+    );
+  });
+
+  it("`editing` 状态机里不许再有 `due`（两套状态机并存必然漂移）", () => {
+    // 日历是弹层，字段本身一直是那个按钮 —— 它不参与「原地变成输入框」这条规则。
+    // 如果 `EditField` 还留着 "due"，下一个人会照着它再写一遍原地编辑。
+    const decl = src.match(/type EditField = [^;]+;/)?.[0] ?? "";
+    expect(decl, "找不到 EditField 类型声明").not.toBe("");
+    expect(decl, "EditField 里不许再有 \"due\"（截止日期已改成弹层，不再原地编辑）").not.toContain(
+      '"due"',
+    );
+  });
+
+  it("清空叉只在**有日期**时出现（空态下别给一个点了没反应的按钮）", () => {
+    expect(template, "清空叉必须包在 `{#if item.dueAt}` 里").toMatch(/\{#if item\.dueAt\}[\s\S]{0,600}clearDue\(\)/);
   });
 });
