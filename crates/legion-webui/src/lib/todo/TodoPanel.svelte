@@ -69,8 +69,8 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Star from "@lucide/svelte/icons/star";
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
-  import Volume2 from "@lucide/svelte/icons/volume-2";
-  import VolumeX from "@lucide/svelte/icons/volume-x";
+  import Megaphone from "@lucide/svelte/icons/megaphone";
+  import MegaphoneOff from "@lucide/svelte/icons/megaphone-off";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -1566,6 +1566,27 @@
             </Button>
           {/if}
         {:else}
+        <!-- ⭐ 自动通知总开关（喇叭，省 token）——放内容头最左（煊 2026-12-07 要的"左边"）。
+             ⚠️ 状态区分照聊天那排能力 chip（CapabilityChip）：variant 显式翻 default/outline。
+                开 = 琥珀实心 + 反白图标（一眼看到"现在会发通知"）；关 = 白底描边图标。
+                不再用 ghost + 变灰 —— 那样两态太像，没区分度。
+             ⚠️ 图标用 megaphone（喇叭），不是 volume（音量键）。
+             ⚠️ 真 <button> + aria-pressed，CDP 能真实点击验证。 -->
+        <Button
+          variant={todoStore.notifyEnabled ? "default" : "outline"}
+          size="icon-sm"
+          class="rounded-full"
+          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
+          aria-label={t().todo.notify.toggle}
+          aria-pressed={todoStore.notifyEnabled}
+          onclick={toggleNotify}
+        >
+          {#if todoStore.notifyEnabled}
+            <Megaphone />
+          {:else}
+            <MegaphoneOff />
+          {/if}
+        </Button>
         {#if dotVar}<span class="cd" style="background:var({dotVar})"></span>{/if}
         <!--
           ⭐ 标题 + 改名按钮（煊 2026-10-19：`开发 ✎`，点 ✎ 就能改）。
@@ -1648,24 +1669,6 @@
             </ToggleGroup.Item>
           </ToggleGroup.Root>
         {/if}
-        <!-- ⭐ 自动通知总开关（喇叭，省 token）——紧跟视图切换，宽窄屏都在。
-             开 = 亮色实心喇叭；关 = 压暗 + 划掉喇叭（VolumeX）。
-             ⚠️ 用真 <button> + aria-pressed，CDP 能真实点击验证（合成事件测不出焦点）。 -->
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class={cn("shrink-0", todoStore.notifyEnabled ? "text-foreground" : "text-muted-foreground opacity-60")}
-          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
-          aria-label={t().todo.notify.toggle}
-          aria-pressed={todoStore.notifyEnabled}
-          onclick={toggleNotify}
-        >
-          {#if todoStore.notifyEnabled}
-            <Volume2 class="size-4" />
-          {:else}
-            <VolumeX class="size-4" />
-          {/if}
-        </Button>
         {/if}
       </div>
 
