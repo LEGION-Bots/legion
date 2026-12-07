@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>登录页 v01 —— 单栅居中 + LEGION 大字 + 粒子场背景</title>
+<!--
+  ═══════════════════════════════════════════════════════════════════
+  登录页 v01 · 单栅居中 + LEGION 大字 + 粒子场背景
+  ═══════════════════════════════════════════════════════════════════
+
+  ## 这一版要解决的问题
+
+  v0（现行 LoginPage.svelte）是 shadcn `login-02` 的双栅骨架：
+  左表单 + 右半屏一块**空的** `--sunken` 静区。煊 2026-12-07 定：
+  改成**单栅居中**，纯黑背景 + LEGION 大字 + canvas 粒子场。
+
+  ## 背景的寓意（煊给的关键词 → 机制）
+
+  | 关键词 | 落在哪 | 怎么做的 |
+  |---|---|---|
+  | 蜂群 / 涌现 / 无中心 | 场的形态 | 每点只按自己的速度漂移，没有中心也没有领队 |
+  | 连接 / 关系 / 协同 | 那些线 | 距离内连线，越近越亮 |
+  | 记忆 | 线的**亮度不等于距离** | 强度会衰减（18s 半衰期），反复靠近的线更亮 —— 赫布定律 |
+  | 智能 / 自我意识 | 点的呼吸 | Kuramoto 相位同步：固有频率各不相同，连上才互相拉近 |
+
+  ⭐ 第四行是这版的核心：**要跑 20~40 秒，整片才会自己开始同频呼吸**。
+  一进来是杂乱闪烁，之后自己长出秩序 —— 「涌现」最省的视觉表达。
+
+  ## 按键（设计稿专属，不进产品）
+
+  - `1` / `2` / `3` —— 冷青 / 灰白 / 暗金 三套色板
+  - `S` —— 在「邮箱态 / 验证码态」之间切（两个态都要在同样背景下站得住）
+
+  ## ⚠️ 这不是最终实现
+
+  最终落地在 `src/lib/components/LoginPage.svelte` + `login-bg.ts`（Svelte action）。
+  本文件是**排版与手感的权威来源** —— 落地时的字号、字距、暗区强度都以这里为准。
+-->
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+
+  /* ── 层叠：粒子在最底，内容在上，中间没有卡片壳 ── */
+  #bg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
+
+  .layer {
+    position: fixed; inset: 0; z-index: 1;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    /* 上边多留一截：整块重心下移，不让 LEGION 顶在天灵盖上 */
+    padding: 9vh 24px 24px;
+    pointer-events: none;              /* 让鼠标扰动穿过去 */
+  }
+  .stack { width: 100%; max-width: 24rem; pointer-events: auto; }
+
+  /* ── 品牌区 ── */
+  .head { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 28px; }
+  .brand {
+    margin: 0; color: #fff; opacity: .96;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-weight: 600;
+    font-size: clamp(34px, 7.5vw, 72px);
+    letter-spacing: .22em;
+    text-indent: .22em;                /* 抵消 letter-spacing 的右偏 */
+    user-select: none;
+    line-height: 1;
+  }
+  .sub {
+    margin: 0; font-size: 13px; line-height: 1.5;
+    color: rgba(255,255,255,.42);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+
+  /* ── 表单：无卡片、无边框包壳 ── */
+  .form { display: flex; flex-direction: column; gap: 14px; }
+
+  .tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    padding: 4px; border-radius: 9px;
+    background: rgba(255,255,255,.045);
+  }
+  .tab {
+    appearance: none; border: 0; cursor: pointer;
+    padding: 7px 0; border-radius: 6px;
+    font: 500 13px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: rgba(255,255,255,.52); background: transparent;
+    transition: background .16s, color .16s;
+  }
+  .tab.is-on { background: rgba(255,255,255,.10); color: #fff; }
+
+  .input {
+    width: 100%; box-sizing: border-box;
+    padding: 11px 13px; border-radius: 9px;
+    font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #fff;
+    background: rgba(255,255,255,.035);
+    border: 1px solid rgba(255,255,255,.11);
+    outline: none;
+    transition: border-color .16s, background .16s;
+  }
+  .input::placeholder { color: rgba(255,255,255,.34); }
+  .input:focus { border-color: rgba(255,255,255,.30); background: rgba(255,255,255,.055); }
+
+  .btn {
+    appearance: none; border: 0; cursor: pointer;
+    padding: 11px 0; border-radius: 9px;
+    font: 600 14px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #08080a; background: #fff;
+    transition: background .16s;
+  }
+  .btn:hover { background: #e6e6e6; }
+
+  /* 验证码态的第二行：重发 + 换一个 */
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: -2px;
+  }
+  .link {
+    appearance: none; border: 0; background: transparent; cursor: pointer;
+    padding: 4px 6px; border-radius: 6px;
+    font: 500 12px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: rgba(255,255,255,.46);
+    transition: color .16s, background .16s;
+  }
+  .link:hover { color: rgba(255,255,255,.82); background: rgba(255,255,255,.06); }
+  .note {
+    font: 400 12px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: rgba(255,255,255,.40);
+    margin: 0;
+  }
+
+  .hint {
+    position: fixed; left: 16px; bottom: 14px; z-index: 2;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: rgba(255,255,255,.20);
+    pointer-events: none; user-select: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+
+<div class="layer">
+  <div class="stack">
+    <header class="head">
+      <h1 class="brand">LEGION</h1>
+      <p class="sub" id="sub">收验证码登录，不需要密码。</p>
+    </header>
+
+    <!-- ── 邮箱态 ── -->
+    <form class="form" id="form-identifier" onsubmit="return false">
+      <div class="tabs">
+        <button class="tab is-on" type="button">邮箱</button>
+        <button class="tab" type="button">手机号</button>
+      </div>
+      <input class="input" type="email" placeholder="you@example.com" />
+      <button class="btn" type="button">发送验证码</button>
+    </form>
+
+    <!-- ── 验证码态 ── -->
+    <form class="form" id="form-code" onsubmit="return false" hidden>
+      <input class="input" type="text" inputmode="numeric" placeholder="6 位数字" maxlength="6" />
+      <p class="note">已发到 you@example.com</p>
+      <button class="btn" type="button">登录</button>
+      <div class="row">
+        <button class="link" type="button">重新发送</button>
+        <button class="link" type="button">换一个</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="hint">1 冷青 / 2 灰白 / 3 暗金 · S 切换态 · 鼠标靠近会扰动</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('bg');
+  var ctx = canvas.getContext('2d', { alpha: false });
+
+  // ─── 可调参数 ─────────────────────────────────────────────────
+  var CFG = {
+    // 密度按面积算：每 DENSITY_PX 个像素放一个节点，再夹在 [MIN,MAX] 之间。
+    // 这样小窗口和大屏的「每个点连几个邻居」是同一个数量级（约 3~4 个）。
+    densityPx: 9000,
+    minCount: 55,
+    maxCount: 110,
+    linkFactor: 1.25,     // 连线距离 = linkFactor × 平均间距
+    maxSpeed: 11,         // 漂移速度上限 px/s
+    trail: 0.09,          // 余晖，越小尾巴越长（0.05 ~ 0.12）
+    weightGain: 0.16,     // 关系强度累积 /s
+    weightCap: 0.72,      // 关系强度上限 —— 不到 1，画面永远留有余地
+    weightHalfLife: 18,   // 关系强度半衰期（秒）—— 这就是「记忆的长度」
+    phaseK: 2.2,          // 相位耦合强度（涌现同步）
+    dotAlpha: 0.55,
+    lineAlpha: 0.30,
+    mouseRadius: 130,
+    mousePush: 26,        // px/s，扰动强度（很小，只是让开路）
+    vignette: 0.20        // 中心压暗强度（0 = 不压），给登录框留一块干净地
+  };
+
+  // 运行时算出来的
+  var count = 78, linkDist = 155;
+
+  var PALETTES = {
+    cyan: { dot: [170, 215, 255], line: [120, 180, 255] },
+    mono: { dot: [235, 235, 235], line: [200, 200, 200] },
+    gold: { dot: [235, 205, 150], line: [210, 170, 100] }
+  };
+  var palette = PALETTES.cyan;
+
+  // ─── 状态 ─────────────────────────────────────────────────────
+  var W = 0, H = 0;
+  var nodes = [];
+  var weight = new Float32Array(0);   // n×n 关系强度矩阵 —— 全场的「记忆」都在这里
+  var mouse = { x: -1e9, y: -1e9, active: false };
+  var reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function rgba(c, a) {
+    return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a.toFixed(3) + ')';
+  }
+
+  function resize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // 按画布面积决定节点数与连线距离
+  function layout() {
+    var area = Math.max(1, W * H);
+    count = Math.max(CFG.minCount, Math.min(CFG.maxCount, Math.round(area / CFG.densityPx)));
+    var meanGap = Math.sqrt(area / count);
+    linkDist = meanGap * CFG.linkFactor;
+  }
+
+  function spawn() {
+    var n = count, i;
+    nodes = new Array(n);
+    for (i = 0; i < n; i++) {
+      var ang = Math.random() * Math.PI * 2;
+      var spd = CFG.maxSpeed * (0.3 + Math.random() * 0.7);
+      nodes[i] = {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        phase: Math.random() * Math.PI * 2,
+        omega: 0.45 + Math.random() * 0.85   // 各自不同的固有频率 —— 必须耦合才会同步
+      };
+    }
+    weight = new Float32Array(n * n);
+  }
+
+  // ─── 一帧推进 ─────────────────────────────────────────────────
+  function step(dt) {
+    var n = nodes.length, i, j, k;
+    var decay = Math.pow(0.5, dt / CFG.weightHalfLife);
+    for (k = 0; k < weight.length; k++) weight[k] *= decay;
+
+    var lim2 = linkDist * linkDist;
+    var mR2 = CFG.mouseRadius * CFG.mouseRadius;
+
+    for (i = 0; i < n; i++) {
+      var a = nodes[i];
+
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+      if (a.x < 0) { a.x = 0; a.vx = Math.abs(a.vx); }
+      else if (a.x > W) { a.x = W; a.vx = -Math.abs(a.vx); }
+      if (a.y < 0) { a.y = 0; a.vy = Math.abs(a.vy); }
+      else if (a.y > H) { a.y = H; a.vy = -Math.abs(a.vy); }
+
+      a.phase += a.omega * dt;
+
+      if (mouse.active) {
+        var mdx = a.x - mouse.x, mdy = a.y - mouse.y;
+        var md2 = mdx * mdx + mdy * mdy;
+        if (md2 < mR2 && md2 > 1) {
+          var md = Math.sqrt(md2);
+          var f = (1 - md / CFG.mouseRadius) * CFG.mousePush * dt;
+          a.x += (mdx / md) * f;
+          a.y += (mdy / md) * f;
+        }
+      }
+
+      for (j = i + 1; j < n; j++) {
+        var b = nodes[j];
+        var dx = b.x - a.x, dy = b.y - a.y;
+        var d2 = dx * dx + dy * dy;
+        if (d2 > lim2) continue;
+
+        k = i * n + j;
+        weight[k] = Math.min(CFG.weightCap, weight[k] + CFG.weightGain * dt);
+
+        // Kuramoto：连着的两个，相位互相拉近
+        var c = CFG.phaseK * dt;
+        var diff = Math.sin(b.phase - a.phase);
+        a.phase += c * diff;
+        b.phase -= c * diff;
+      }
+    }
+  }
+
+  // ─── 绘制 ─────────────────────────────────────────────────────
+  function draw() {
+    var n = nodes.length, i, j;
+
+    // 余晖：不全清，旧像素被慢慢压黑 —— 断开的关系会留一小段残影
+    ctx.fillStyle = 'rgba(0,0,0,' + CFG.trail + ')';
+    ctx.fillRect(0, 0, W, H);
+
+    var lim2 = linkDist * linkDist;
+
+    // 关系
+    ctx.lineWidth = 0.6;
+    for (i = 0; i < n; i++) {
+      var a = nodes[i];
+      for (j = i + 1; j < n; j++) {
+        var b = nodes[j];
+        var dx = b.x - a.x, dy = b.y - a.y;
+        var d2 = dx * dx + dy * dy;
+        if (d2 > lim2) continue;
+
+        var d = Math.sqrt(d2);
+        var prox = 1 - d / linkDist;                  // 越近越亮
+        var w = weight[i * n + j];                     // 关系强度 = 历史
+        var alpha = CFG.lineAlpha * prox * prox * (0.15 + 0.85 * w);
+        if (alpha < 0.004) continue;
+
+        ctx.strokeStyle = rgba(palette.line, alpha);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+
+    // 节点
+    for (i = 0; i < n; i++) {
+      var p = nodes[i];
+      var br = 0.5 + 0.5 * Math.sin(p.phase);          // 呼吸：同步后会连片亮起来
+      var r = 1.2 + 0.7 * br;
+
+      if (br > 0.9) {                                   // 最亮的那几个给一圈极淡的光晕
+        ctx.fillStyle = rgba(palette.line, 0.06);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r * 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = rgba(palette.dot, CFG.dotAlpha * (0.35 + 0.65 * br));
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 中心压暗：给登录框留一块干净地，边缘保留关系网
+    if (CFG.vignette > 0) {
+      var R = Math.hypot(W, H) * 0.5;
+      var g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, R * 1.05);
+      var v = CFG.vignette;
+      // 中心不压成黑洞：0 处的 v 也留个上限，且衰减更平缓，粒子能穿到字底下
+      g.addColorStop(0.00, 'rgba(0,0,0,' + (v * 0.85).toFixed(3) + ')');
+      g.addColorStop(0.40, 'rgba(0,0,0,' + (v * 0.55).toFixed(3) + ')');
+      g.addColorStop(0.75, 'rgba(0,0,0,' + (v * 0.18).toFixed(3) + ')');
+      g.addColorStop(1.00, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  // ─── 循环 ─────────────────────────────────────────────────────
+  var raf = 0, last = 0;
+
+  function loop(t) {
+    if (!last) last = t;
+    var dt = (t - last) / 1000;
+    last = t;
+    if (dt > 0.05) dt = 0.05;        // 切回标签页时别瞬移
+    step(dt);
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+
+  function start() {
+    if (raf) return;
+    last = 0;
+    raf = requestAnimationFrame(loop);
+  }
+
+  function stop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  }
+
+  // ─── 事件 ─────────────────────────────────────────────────────
+  window.addEventListener('mousemove', function (e) {
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+  }, { passive: true });
+
+  window.addEventListener('mouseleave', function () { mouse.active = false; });
+
+  var formId = document.getElementById('form-identifier');
+  var formCode = document.getElementById('form-code');
+  var sub = document.getElementById('sub');
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === '1') palette = PALETTES.cyan;
+    else if (e.key === '2') palette = PALETTES.mono;
+    else if (e.key === '3') palette = PALETTES.gold;
+    else if (e.key === 's' || e.key === 'S') {
+      var showCode = formCode.hidden;
+      formCode.hidden = !showCode;
+      formId.hidden = showCode;
+      sub.textContent = showCode ? '把收到的 6 位数字填进来。' : '收验证码登录，不需要密码。';
+    }
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stop();
+    else if (!reduceMotion.matches) start();
+  });
+
+  var rt = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(rt);
+    rt = setTimeout(function () {
+      resize();
+      layout();
+      spawn();
+      prewarm(reduceMotion.matches ? 900 : 180);
+      if (reduceMotion.matches) { draw(); }
+    }, 120);
+  });
+
+  // 预热：让画面一进来就「活过」，不是空白
+  function prewarm(frames) {
+    for (var f = 0; f < frames; f++) step(1 / 60);
+  }
+
+  // ─── 启动 ─────────────────────────────────────────────────────
+  resize();
+  layout();
+  spawn();
+  prewarm(reduceMotion.matches ? 900 : 180);
+
+  if (reduceMotion.matches) {
+    draw();                 // 尊重「减少动效」：只画一帧静态星图，不跑循环
+  } else {
+    start();
+  }
+})();
+</script>
+</body>
+</html>

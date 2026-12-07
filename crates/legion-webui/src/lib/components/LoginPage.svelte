@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * ⭐ **登录页**（issue #552）—— 全屏。
+   * ⭐ **登录页**（issue #552，版式改版 #1304）—— 全屏。
    *
    * > 煊 2026-11-15：「legion 的设计里用户不登录就不能进入主界面，
    * > 所以这个登录是个完全全屏页面。退出登录也是回到这个页面。」
@@ -12,10 +12,28 @@
    *
    * ⚠️ 想单独看这一页：`http://localhost:1420/?login=1`。
    *
-   * ## 骨架来自 shadcn-svelte 官方 `login-02`，**但表单内容不是**
+   * ## 版式（#1304，2026-12-07）
    *
-   * 官方那两块（`login-02/+page.svelte` + `login-form.svelte`）的布局原样保留：
-   * `grid min-h-svh lg:grid-cols-2`，左表单右视觉，`max-w-xs` 的窄列。
+   * **单栅居中**：LEGION 大字在上、无框表单在下，背景是一张会自己「长出秩序」的粒子场。
+   * 设计稿见 `docs/design/feature/login-page/v01-center-wordmark.html`（**排版权威来源**）。
+   *
+   * ⚠️ 上一版是 shadcn `login-02` 的**双栅**骨架：左表单 + 右半屏一块**空的**
+   * `--sunken` 静区。那半个屏不是设计，是「将来放图」占的坑 ——
+   * 而那个「将来」从 2026-11-15 到 12-07 一直没来。煊拍了：删掉，改单栅。
+   *
+   * ⚠️ 参照的是 shadcn `login-05`（纯黑 + 无框表单），但**代码没抄** ——
+   * login-05 的骨架只有 9 行（`min-h-svh` 居中 div 包 `max-w-sm`），
+   * 而它的 `login-form.svelte` 里 Email+Password / Apple / Google / Sign up / Terms
+   * 五个东西 legion 一个都用不上。抄它的表单等于先删五行再写回来。
+   *
+   * ## 背景的寓意 —— 为什么不是随便一张粒子图
+   *
+   * 四个机制分别对应煊给的四个关键词（详见 `login-bg.ts` 文件头）：
+   * 蜂群/无中心 = 没有领队的漂移；连接/协同 = 距离内连线；
+   * **记忆** = 线亮度来自一个会衰减的强度值（18s 半衰期，赫布定律），不是距离；
+   * **涌现** = Kuramoto 相位同步 —— 跑 20~40 秒整片才自己开始同频呼吸。
+   *
+   * ⚠️ 那层动效**静态截图上看不出来**，agent 验不了。版式和闸门我能验，好不好看归煊。
    *
    * ## ⚠️⚠️ 表单**重写了**，因为官方那版里四个动作 legion 一个都没有
    *
@@ -38,7 +56,7 @@
   import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "$lib/components/ui/field/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { LEGION_MARK } from "$lib/components/icons";
+  import { loginField } from "$lib/components/login-bg";
   import { t } from "$lib/i18n/index.svelte";
   import {
     CODE_LENGTH,
@@ -54,6 +72,14 @@
   import { isDevBuild } from "$lib/platform/build-mode";
 
   let { auth }: { auth: AuthStore } = $props();
+
+  /**
+   * 登录框那块 DOM —— 只用来让背景的**中心暗区跟着它走**。
+   *
+   * ⚠️ 必须 `bind:this` 在 canvas **之前**（DOM 顺序见模板末尾的注释）：
+   * 这样 action 初始化时它已经有值，第一帧的暗区就是对的，不会先闪一下窗口中心。
+   */
+  let stackEl = $state<HTMLElement | null>(null);
 
   /**
    * 是不是 dev 构建 —— **只用来决定「跳过登录」这一个入口出不出现**。
@@ -198,177 +224,184 @@
 <!--
   ⚠️ `min-h-svh` 不是 `min-h-screen`：iOS / Tauri webview 里 `100vh` 会被地址栏
   挤出去一截，`svh`（small viewport height）才是「最小可见高度」。
+
+  ⚠️ `pt-[8vh] pb-4` 不是随手写的：整块内容要**重心下移一点**。
+  完全垂直居中时 LEGION 大字会顶在天灵盖上，下面空出一截。
+
+  ⚠️ 上边取 8vh 而不是设计稿里的 9vh，是因为**真表单比设计稿高**：
+  设计稿只有「tab + 输入框 + 按钮」三件（256px），真表单多了 label / 错误位 /
+  验证码态的「重发 + 换一个」，实测 419px（含 dev 的跳过登录块）。
+  750×485 下 9vh + 24px 底边距一共 68px，加上 419 就是 487 > 485 ⇒ **溢出 2px 被裁掉**。
+  8vh + 16px 降到 471，留 14px 余量。
+
+  ⚠️ `bg-background` 是**背景层的硬依赖**：`login-bg.ts` 直接读这个元素的
+  `background-color` 当余晖/暗区的底色。根节点透明 ⇒ 读到 rgba(0,0,0,0) ⇒
+  画面会被越擦越黑。别为了「透明底」把这个类删掉。
 -->
-<div class="bg-background grid min-h-svh lg:grid-cols-2">
-  <!-- ═══════════ 左：表单 ═══════════ -->
-  <div class="flex flex-col gap-4 p-6 md:p-10">
-    <!--
-      ⚠️ 官方的 logo 是个 `<a href="##">` —— 那个链接**没有目的地**（点了什么都不发生）。
-      这里改成 `<div>`：不画一个假的链接，比画一个点了没反应的更像话。
-    -->
-    <div class="flex justify-center gap-2 md:justify-start">
-      <div class="flex items-center gap-2 font-medium">
-        <div
-          class="bg-primary text-primary-foreground flex size-6 items-center justify-center rounded-md"
-        >
-          <!-- 品牌标记，形状在 `$lib/components/icons`（同侧栏那张卡片） -->
-          <span class="size-4 [&>svg]:size-full">{@html LEGION_MARK}</span>
-        </div>
+<div class="bg-background relative grid min-h-svh place-items-center overflow-hidden pt-[8vh] pb-4">
+  <!--
+    ═══════════ 主列：LEGION 大字 + 无框表单 ═══════════
+
+    ⚠️ `relative z-10` 不是可选的：canvas 在 DOM 里排在**后面**（这样 `bind:this`
+    先于 action 赋值，见下面 canvas 的注释），所以必须靠 z-index 把它压到底下。
+  -->
+  <div class="relative z-10 w-full max-w-sm px-6" bind:this={stackEl}>
+    <header class="mb-7 flex flex-col items-center gap-2.5">
+      <!--
+        ⭐ **LEGION 大字** —— 版式的视觉锚点。
+
+        ⚠️ 文本走 `t().auth.appName`（值是 `legion`），大写靠 CSS `uppercase` 转 ——
+        **不在消息表里写死 `LEGION`**：那是渲染选择，不是文案。将来真要改品牌写法，
+        改一处 CSS 就够，不用动两个语言的表。
+
+        ⚠️ `tracking` + `text-indent` 必须**成对**：`letter-spacing` 会在最后一个字母
+        后面也加一份空隙，整行看起来右偏。`text-indent` 补回同样的量才真正居中。
+      -->
+      <h1
+        class="text-foreground text-center text-[clamp(34px,7.5vw,72px)] leading-none font-semibold tracking-[0.22em] uppercase [text-indent:0.22em] select-none"
+      >
         {t().auth.appName}
-      </div>
-    </div>
+      </h1>
+      <p class="text-muted-foreground text-center text-sm text-balance">{t().auth.subtitle}</p>
+    </header>
 
-    <div class="flex flex-1 items-center justify-center">
-      <div class="w-full max-w-xs">
-        <form class="flex flex-col gap-6" onsubmit={submit} novalidate>
-          <FieldGroup>
-            <div class="flex flex-col items-center gap-1 text-center">
-              <h1 class="text-2xl font-bold">{t().auth.title}</h1>
-              <p class="text-muted-foreground text-sm text-balance">{t().auth.subtitle}</p>
-            </div>
+    <!-- 无卡片、无边框包壳：表单直接浮在粒子场上（对照 login-05 的「无框」） -->
+    <form class="flex flex-col gap-6" onsubmit={submit} novalidate>
+      <FieldGroup>
+        {#if auth.phase === "email"}
+          <!--
+            ⭐ **邮箱 / 手机 两个 tab**（煊 2026-11-15）。
 
-            {#if auth.phase === "email"}
-              <!--
-                ⭐ **邮箱 / 手机 两个 tab**（煊 2026-11-15）。
+            ⚠️ 为什么用 tab 而不是「一个输入框自动识别」：
+            自动识别要用户先打几个字符才看得出是哪种，中途行为会变
+            （刚打 `138` 时算不算手机？）；tab 一眼就说清「有两种方式」。
+          -->
+          <div class="bg-muted text-muted-foreground grid grid-cols-2 gap-1 rounded-md p-1 text-sm">
+            <button
+              type="button"
+              class={isEmail
+                ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
+                : "rounded-sm"}
+              onclick={() => switchChannel("email")}
+            >
+              {t().auth.channelEmail}
+            </button>
+            <!--
+              ⚠️ 传的是 **`"sms"`** 不是 `"phone"` —— 这是投递通道，不是输入类型。
+              见 `contract.ts::AuthChannel` 那段（曾经两处各定义一份，改一处漏一处）。
+            -->
+            <button
+              type="button"
+              class={!isEmail
+                ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
+                : "rounded-sm"}
+              onclick={() => switchChannel("sms")}
+            >
+              {t().auth.channelPhone}
+            </button>
+          </div>
 
-                ⚠️ 为什么用 tab 而不是「一个输入框自动识别」：
-                自动识别要用户先打几个字符才看得出是哪种，中途行为会变
-                （刚打 `138` 时算不算手机？）；tab 一眼就说清「有两种方式」。
-              -->
-              <div class="bg-muted text-muted-foreground grid grid-cols-2 gap-1 rounded-md p-1 text-sm">
-                <button
-                  type="button"
-                  class={isEmail
-                    ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
-                    : "rounded-sm"}
-                  onclick={() => switchChannel("email")}
-                >
-                  {t().auth.channelEmail}
-                </button>
-                <!--
-                  ⚠️ 传的是 **`"sms"`** 不是 `"phone"` —— 这是投递通道，不是输入类型。
-                  见 `contract.ts::AuthChannel` 那段（曾经两处各定义一份，改一处漏一处）。
-                -->
-                <button
-                  type="button"
-                  class={!isEmail
-                    ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
-                    : "rounded-sm"}
-                  onclick={() => switchChannel("sms")}
-                >
-                  {t().auth.channelPhone}
-                </button>
-              </div>
-
-              <Field>
-                <FieldLabel for="auth-identifier">
-                  {isEmail ? t().auth.emailLabel : t().auth.phoneLabel}
-                </FieldLabel>
-                <Input
-                  id="auth-identifier"
-                  type={isEmail ? "email" : "tel"}
-                  name="identifier"
-                  autocomplete={isEmail ? "email" : "tel"}
-                  inputmode={isEmail ? "email" : "numeric"}
-                  placeholder={isEmail ? t().auth.emailPlaceholder : t().auth.phonePlaceholder}
-                  bind:value={identifier}
-                  /* ⚠️ 手机号顺手洗掉空格/横线（复制来的号码常带），邮箱不动 */
-                  oninput={(e) => {
-                    if (!isEmail) {
-                      identifier = normalizePhoneInput((e.currentTarget as HTMLInputElement).value);
-                    }
-                  }}
-                  aria-invalid={errorText ? true : undefined}
-                  autofocus
-                />
-                {#if errorText}
-                  <FieldError>{errorText}</FieldError>
-                {/if}
-              </Field>
-
-              <Field>
-                <!--
-                  ⚠️ **不 disabled**（煊 2026-11-15 实测反馈）。
-
-                  第一版写成 `disabled={!identifierOk}`，效果是「没填就是灰的、点不了」。
-                  煊：「我也点不了」—— 他不知道要先填对格式。
-                  灰按钮把「为什么点不了」藏起来了。
-                  ⇒ 一直可点，点了才告诉你缺什么。跟浏览器原生表单一个脾气。
-                -->
-                <!--
-                  ⚠️ 等 Rust 回来的时候**必须禁用**：真会等 2-5 秒（真的在发邮件）。
-                  不禁用的话用户会连点，发三封邮件、三分钟后收到三条码。
-                -->
-                <Button type="submit" disabled={auth.busy}>
-                  {auth.busy ? t().auth.sending : t().auth.sendCode}
-                </Button>
-              </Field>
-            {:else}
-              <Field>
-                <FieldLabel for="auth-code">{t().auth.codeLabel}</FieldLabel>
-                <Input
-                  id="auth-code"
-                  name="code"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  maxlength={CODE_LENGTH}
-                  bind:value={code}
-                  /*
-                   * ⚠️ 边打边洗，不是提交时再洗 —— 用户从邮件/短信里
-                   * 复制「您的验证码是 123456」粘进来时，这一步让它直接可用。
-                   */
-                  oninput={(e) => {
-                    code = normalizeCodeInput((e.currentTarget as HTMLInputElement).value);
-                  }}
-                  aria-invalid={errorText ? true : undefined}
-                  autofocus
-                />
-                <FieldDescription>{t().auth.codeSentTo(auth.identifier)}</FieldDescription>
-                {#if errorText}
-                  <FieldError>{errorText}</FieldError>
-                {/if}
-              </Field>
-
-              <Field>
-                <Button type="submit" disabled={!codeOk || auth.busy}>
-                  {auth.busy ? t().auth.signingIn : t().auth.signIn}
-                </Button>
-              </Field>
-
-              <div class="flex items-center justify-between gap-2">
-                <!--
-                  ⭐ **倒计时不是按钮**（截图量出来的）
-
-                  第一版写的是 `<Button disabled>{n} 秒后可重新发送</Button>` ——
-                  截图一看几乎看不见：ghost 本身已经淡，再乘 disabled 的 opacity 0.5，
-                  剩一层灰，像坏掉了。
-
-                  ⇒ 正在倒计时的时候它**不是可操作的东西**，就别画成按钮。
-                -->
-                {#if secondsLeft > 0}
-                  <span class="text-muted-foreground px-2 text-xs tabular-nums">
-                    {t().auth.resendIn(secondsLeft)}
-                  </span>
-                {:else}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={auth.busy}
-                    onclick={sendCode}
-                  >
-                    {auth.busy ? t().auth.sending : t().auth.resendNow}
-                  </Button>
-                {/if}
-                <Button type="button" variant="ghost" size="sm" onclick={changeIdentifier}>
-                  {t().auth.changeEmail}
-                </Button>
-              </div>
+          <Field>
+            <FieldLabel for="auth-identifier">
+              {isEmail ? t().auth.emailLabel : t().auth.phoneLabel}
+            </FieldLabel>
+            <Input
+              id="auth-identifier"
+              type={isEmail ? "email" : "tel"}
+              name="identifier"
+              autocomplete={isEmail ? "email" : "tel"}
+              inputmode={isEmail ? "email" : "numeric"}
+              placeholder={isEmail ? t().auth.emailPlaceholder : t().auth.phonePlaceholder}
+              bind:value={identifier}
+              /* ⚠️ 手机号顺手洗掉空格/横线（复制来的号码常带），邮箱不动 */
+              oninput={(e) => {
+                if (!isEmail) {
+                  identifier = normalizePhoneInput((e.currentTarget as HTMLInputElement).value);
+                }
+              }}
+              aria-invalid={errorText ? true : undefined}
+              autofocus
+            />
+            {#if errorText}
+              <FieldError>{errorText}</FieldError>
             {/if}
-          </FieldGroup>
-        </form>
-      </div>
-    </div>
+          </Field>
+
+          <Field>
+            <!--
+              ⚠️ **不 disabled**（煊 2026-11-15 实测反馈）。
+
+              第一版写成 `disabled={!identifierOk}`，效果是「没填就是灰的、点不了」。
+              煊：「我也点不了」—— 他不知道要先填对格式。
+              灰按钮把「为什么点不了」藏起来了。
+              ⇒ 一直可点，点了才告诉你缺什么。跟浏览器原生表单一个脾气。
+            -->
+            <!--
+              ⚠️ 等 Rust 回来的时候**必须禁用**：真会等 2-5 秒（真的在发邮件）。
+              不禁用的话用户会连点，发三封邮件、三分钟后收到三条码。
+            -->
+            <Button type="submit" disabled={auth.busy}>
+              {auth.busy ? t().auth.sending : t().auth.sendCode}
+            </Button>
+          </Field>
+        {:else}
+          <Field>
+            <FieldLabel for="auth-code">{t().auth.codeLabel}</FieldLabel>
+            <Input
+              id="auth-code"
+              name="code"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength={CODE_LENGTH}
+              bind:value={code}
+              /*
+               * ⚠️ 边打边洗，不是提交时再洗 —— 用户从邮件/短信里
+               * 复制「您的验证码是 123456」粘进来时，这一步让它直接可用。
+               */
+              oninput={(e) => {
+                code = normalizeCodeInput((e.currentTarget as HTMLInputElement).value);
+              }}
+              aria-invalid={errorText ? true : undefined}
+              autofocus
+            />
+            <FieldDescription>{t().auth.codeSentTo(auth.identifier)}</FieldDescription>
+            {#if errorText}
+              <FieldError>{errorText}</FieldError>
+            {/if}
+          </Field>
+
+          <Field>
+            <Button type="submit" disabled={!codeOk || auth.busy}>
+              {auth.busy ? t().auth.signingIn : t().auth.signIn}
+            </Button>
+          </Field>
+
+          <div class="flex items-center justify-between gap-2">
+            <!--
+              ⭐ **倒计时不是按钮**（截图量出来的）
+
+              第一版写的是 `<Button disabled>{n} 秒后可重新发送</Button>` ——
+              截图一看几乎看不见：ghost 本身已经淡，再乘 disabled 的 opacity 0.5，
+              剩一层灰，像坏掉了。
+
+              ⇒ 正在倒计时的时候它**不是可操作的东西**，就别画成按钮。
+            -->
+            {#if secondsLeft > 0}
+              <span class="text-muted-foreground px-2 text-xs tabular-nums">
+                {t().auth.resendIn(secondsLeft)}
+              </span>
+            {:else}
+              <Button type="button" variant="ghost" size="sm" disabled={auth.busy} onclick={sendCode}>
+                {auth.busy ? t().auth.sending : t().auth.resendNow}
+              </Button>
+            {/if}
+            <Button type="button" variant="ghost" size="sm" onclick={changeIdentifier}>
+              {t().auth.changeEmail}
+            </Button>
+          </div>
+        {/if}
+      </FieldGroup>
+    </form>
 
     {#if isDev}
       <!--
@@ -394,8 +427,8 @@
         release 包里：`buildInfo.isDev === false` ⇒ 这一块**不渲染**；
         就算有人手动把 URL 改成 `?skip-login=1`，`decideLoginGate` 也不认。
 
-        ⚠️ 上面这个 `#if` 块同时是 **i18n 闸门的豁免标记**（`check-i18n.mjs`
-        认「`#if` 表达式里带 isDev」这个形状）。把条件改成恒真，下面这堆中文
+        ⚠️ 上面这个条件块同时是 **i18n 闸门的豁免标记**（`check-i18n.mjs`
+        认「条件表达式里带 isDev」这个形状）。把条件改成恒真，下面这堆中文
         立刻会被扫成「硬编码 UI 文案」而报错 ——
         **那条红灯就是「这些字真的只在 dev 出现」的机械证明。**
 
@@ -408,7 +441,7 @@
         结果：把条件改成恒真，闸门**仍然是绿的**（假绿）。
         ⇒ 写「关于闸门自己的注释」时，不要把触发 token 原样写出来。
       -->
-      <div class="border-border/60 rounded-md border border-dashed p-3">
+      <div class="border-border/60 mt-6 rounded-md border border-dashed p-3">
         <p class="text-muted-foreground text-xs leading-relaxed">
           tauri:dev · 没配 DGC_BASE_URL 时走本地模式（providers.toml）。
           登录服务连不上就别在这儿耗着了。
@@ -428,29 +461,18 @@
   </div>
 
   <!--
-    ═══════════ 右：**先留空**（煊 2026-11-15 定）═══════════
+    ═══════════ 背景：粒子场 ═══════════
 
-    > 右半边留空，将来确定了要放什么图再补就好了。
+    ⚠️ **DOM 顺序是有意的**：canvas 排在主列**后面**，所以主列的 `bind:this`
+    先赋值、canvas 的 action 后初始化 —— 第一帧的暗区就已经对着登录框，
+    不会先按窗口中心画一帧再跳过去。
 
-    ⇒ 不放水印、不放占位图、不放任何图标。就是一块 `--sunken` 的静区。
-
-    ## ⚠️ 为什么还是不能直接删这个 div
-
-    - 两栅骨架本身就是定稿的一部分（左表单右视觉），删了左半边会拉到整屏，
-      那是一个**不同的设计**，不是这一稿。
-    - 这个 div 就是将来放图的那个坑 —— 现在它只是空着，不是不存在。
-
-    ## ⚠️ 底色用 `--sunken` 不是 `--muted`（截图量出来的）
-
-    官方 login-02 用 `bg-muted`。深色下 `--muted` 比 `--background` 亮好几档，
-    一块占半屏的灰底**比左边的表单还抢眼** —— 主角反了。
-
-    ⚠️ 跟 #527 那条分界线是同一个教训：**底色差 8 个灰阶够分区，
-       但不够做“视觉重心”**。
-
-    ⚠️ `border-l` 保留 —— 没有它两块同色区在中间会“糊”成一块。
+    ⚠️ `pointer-events-none`：背景不接鼠标事件（扰动监听挂在 window 上）。
+    ⚠️ `aria-hidden`：它是纯装饰，屏幕阅读器不该念它。
   -->
-  <div class="bg-[var(--sunken)] relative hidden overflow-hidden border-l lg:block">
-    <!-- 将来放图的地方（现在故意是空的，见上面） -->
-  </div>
+  <canvas
+    use:loginField={{ focus: stackEl }}
+    class="pointer-events-none absolute inset-0 size-full"
+    aria-hidden="true"
+  ></canvas>
 </div>
