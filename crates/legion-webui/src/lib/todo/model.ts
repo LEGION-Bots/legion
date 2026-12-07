@@ -253,6 +253,26 @@ export const listIdFromMenuValue = (value: string): string | null =>
   value === "" ? null : value;
 
 /**
+ * 菜单里的「派给谁」单选框值 ⇄ `TodoItem.assignee`（`null` ↔ `""`）。
+ *
+ * ⚠️ 跟 `listId` 那一对**只差一个方向** —— 这里只需要「真相 → 菜单值」：
+ *
+ * | 世界 | 值 |
+ * |---|---|
+ * | `TodoItem.assignee`（真相） | `null` = 未指派 |
+ * | 菜单 `RadioGroup` 的 value | `""` = 未指派（DOM 属性放不下 `null`） |
+ * | `TodoItemPatch.assignee`（写入口） | `""` = **清空** |
+ *
+ * 菜单值和 patch 值**恰好同形**（空串都表示「未指派」），所以反向不需要转换，
+ * 菜单的 value 可以原样喂给 `patchItem`。真正要转的只有 `null → ""` 这一步。
+ *
+ * ⚠️ 因此**故意不写** `assigneeFromMenuValue` —— 它得返回 `null`，而 patch 要 `""`，
+ *    中间再转一道就多一个会漂的真相。`listId` 那边需要一对，是因为 `moveItemTo`
+ *    收的是可读路径（`null` 有意义）而不是直接喂 patch。
+ */
+export const assigneeMenuValue = (assignee: string | null): string => assignee ?? "";
+
+/**
  * 删一条待办的结果 —— **三态**，不是 `boolean`。
  *
  * 形状由 Rust 的 `legion_core::domain::todo::DeleteOutcome` 决定

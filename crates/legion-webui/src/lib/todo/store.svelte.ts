@@ -387,8 +387,27 @@ function createTodoStore() {
   }
 
   /** 勾选/取消勾选（最常用的一个动作，单独给个语义化的名字）。 */
-  async function toggleDone(item: TodoItem) {
-    await patchItem(item.id, { status: item.status === "done" ? "pending" : "done" });
+  /**
+   * 勾上「完成」。
+   *
+   * ⚠️ **单向的**（煊 2026-12-07 派单：「todo item 如果已完成 不允许用户通过 ui 修改状态，
+   *    用户可能会误触 左边的圆圈改成了 pending」）。
+   *
+   * 原来这里叫 `toggleDone`，是一颗裸的双向开关：done 点一下立刻变 pending，
+   * 而 `completedAt` / `approvedAt` 都还在 —— 界面上看就是「做好了的东西被悄悄扔回待办」，
+   * 而且**一次误触**就够了。
+   *
+   * 退回的唯一入口是抽屉里的「打回」：要写理由、回 doing、留一条笔记 ——
+   * 「误触」和「决定退回」的区别，正好就是「点一下」和「写一句为什么」的区别。
+   *
+   * ⚠️ 守门放在 store 而不是只靠按钮 `disabled`：组件那层只是提示，
+   *    键盘 / 将来的别的调用点都绕得过去（入口层校验的老原则）。
+   * ⚠️ 名字从 `toggleDone` 改成 `markDone` —— 叫 toggle 的东西让人以为还能双向，
+   *    下一个人照着名字写调用就会撞上这个 no-op。
+   */
+  async function markDone(item: TodoItem) {
+    if (item.status === "done") return;
+    await patchItem(item.id, { status: "done" });
   }
 
   /**
@@ -478,7 +497,7 @@ function createTodoStore() {
     restoreList,
     emptyTrash,
     patchItem,
-    toggleDone,
+    markDone,
     review,
     toggleStar,
     deleteItem,

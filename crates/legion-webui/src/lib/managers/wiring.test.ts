@@ -186,9 +186,20 @@ describe("③ 源码接线（`App.svelte` / `TodoDrawer.svelte`）", () => {
     expect(init).toBeGreaterThan(make);
   });
 
-  it("⭐ `TodoDrawer` 拉不到候选时，错误要**显示出来**，不许只 console.error 吞掉", () => {
+  it("⭐ 拉不到候选时，错误要**显示出来**，不许只 console.error 吞掉", () => {
     // 兜底（退回历史推导）保留，但必须置可见标志…
-    expect(DRAWER).toMatch(/agentLoadFailed\s*=\s*true/);
+    //
+    // ⚠️ **2026-12-07 拆分**：候选加载搬去了 `todo/agent-ids.svelte.ts`
+    //    （抽屉的「归属」下拉和右键菜单的「派给」**共用一份**）。
+    //    ⇒ 这条判据得跟着拆成两半：
+    //      · 「置标志」那半边在**模块**里（`failed = true`）
+    //      · 「渲染出来」那半边还在**抽屉**里（`$derived(agentIds.failed)` + 文案）
+    //    ⚠️ 不拆的后果是判据假红 —— 而且很容易在这一步顺手把断言删了，那才是真丢东西。
+    const IDS = stripComments(read("../todo/agent-ids.svelte.ts"));
+    expect(IDS, "拉失败必须置 `failed = true`（模块里）").toMatch(/failed\s*=\s*true/);
+    expect(DRAWER, "抽屉要把这个标志接出来").toMatch(
+      /agentLoadFailed\s*=\s*\$derived\(agentIds\.failed\)/,
+    );
     // …而且那个标志真的被渲染出来（光置标志不渲染 = 还是静默）
     expect(DRAWER).toMatch(/t\(\)\.todo\.drawer\.assigneeLoadFailed/);
   });

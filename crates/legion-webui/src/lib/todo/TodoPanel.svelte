@@ -33,6 +33,8 @@
   import { t } from "$lib/i18n/index.svelte";
   import {
     BOARD_COLUMNS,
+    assigneeCandidates,
+    assigneeMenuValue,
     buildTree,
     dueLabel,
     groupByStatus,
@@ -48,6 +50,7 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
+  import { agentIds } from "./agent-ids.svelte";
   import {
     GROUP_ICON,
     LIST_ICON,
@@ -552,8 +555,41 @@
     }
   }
 
-  // ── 右键菜单（危险动作藏在这儿，煊 2026-10-19）──
-  //
+  /**
+   * 「派给」的候选 —— **跟抽屉的「归属」下拉同一份**（`agent-ids.svelte.ts`）。
+   *
+   * ⚠️ 别在这里再写一段 `getManagers().agents.list()`：两边各拉一次不会报错，
+   *    只会某天变成「抽屉里选得到小肆、右键里没有」—— 那种漂移没人查得出来。
+   * ⚠️ 传 `todoStore.items` 是历史兜底（老 todo 可能指向已删的 agent），
+   *    真源仍是 manager；两者的分工写在 `assigneeCandidates` 的注释里。
+   */
+  const assignees = $derived(assigneeCandidates(todoStore.items, agentIds.ids));
+
+  /* 拉一次（幂等）—— 抽屉也调同一个，模块级只会真发一次请求。 */
+  $effect(() => {
+    void agentIds.load();
+  });
+
+  /**
+   * 右键菜单的「派给」—— 快速 assign，不用开抽屉。
+   *
+   * ⚠️ 菜单值**原样**当 patch 值用：`""` 在两边都表示「未指派」
+   *    （后端契约见 `TodoItemPatch.assignee`），中间不需要转。
+   * ⚠️ 已经是这个人 ⇒ 直接返回，不算错误（菜单里那一项本来就带着勾），
+   *    跟 `moveItemTo` 同一套判断 —— 不然会白写一次、还把菜单关掉。
+   */
+  async function assignItem(item: TodoItem, value: string) {
+    if ((item.assignee ?? "") === value) return;
+    try {
+      await todoStore.patchItem(item.id, { assignee: value });
+      writeError = null;
+    } catch (e) {
+      // ⚠️ 必须看得见：用户点了「派给阿呆」，菜单关了、界面没变，那就是静默失败
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // ── 右键菜单（危险动作藏在这儿，煊 2026-10-19）──  //
   // 判据：删除是危险动作 ⇒ 不摆在明面上。但**也不用做得特别吓人** ——
   // 「删列表」现在是扔进废纸篓，完全可逆；真正不可逆的是「清空废纸篓」。
   //
@@ -1706,21 +1742,69 @@
           </ContextMenu.RadioGroup>
         </ContextMenu.SubContent>
       </ContextMenu.Sub>
+
+      <!--
+        ⭐ **派给 ▸**（煊 2026-12-07 派单：「todo item 右键菜单加入 assign,
+           让用户可以快速 assign 给别人」）。
+
+        ⚠️ 用 `RadioGroup` 而不是普通 item：跟「移动到」一样，菜单打开时就该看见
+           **现在派给谁**（带勾）。普通 item 只能表达「点它会怎样」。
+        ⚠️ 候选来自 `assignees` —— 跟抽屉的「归属」下拉**同一份**。
+           各写一套不会报错，只会某天变成「抽屉里选得到、右键里没有」。
+        ⚠️ `value=""` = 未指派：`assigneeMenuValue` 把 `null` 归成空串，
+           而空串喂给 `patchItem` 正好就是「清空」—— 两边同形，不用转。
+      -->
+      <ContextMenu.Sub>
+        <ContextMenu.SubTrigger>{t().todo.actions.assignTo}</ContextMenu.SubTrigger>
+        <ContextMenu.SubContent>
+          <ContextMenu.RadioGroup
+            value={assigneeMenuValue(item.assignee)}
+            onValueChange={(v) => void assignItem(item, v)}
+          >
+            <ContextMenu.RadioItem value="" closeOnSelect>
+              {t().todo.actions.assignNone}
+            </ContextMenu.RadioItem>
+            <ContextMenu.RadioItem value="user" closeOnSelect>
+              {`@${myName}`}
+            </ContextMenu.RadioItem>
+            {#each assignees as name (name)}
+              <ContextMenu.RadioItem value={`agent:${name}`} closeOnSelect>
+                {`@${name}`}
+              </ContextMenu.RadioItem>
+            {/each}
+          </ContextMenu.RadioGroup>
+        </ContextMenu.SubContent>
+      </ContextMenu.Sub>
     </ContextMenu.Content>
   {/snippet}
 
   {#snippet todoRowBody(item: TodoItem)}
+            <!--
+              ⭐ 勾选圈 —— **done 之后不归它管了**（煊 2026-12-07 派单：
+                 「todo item 如果已完成 不允许用户通过 ui 修改状态，
+                   用户可能会误触 左边的圆圈改成了 pending」）。
+
+              原来它是一颗**裸的双向开关**：done 点一下立刻变 pending，
+              而 completedAt / approvedAt 全都还在 —— 一次误触就把做好了的东西扔回待办。
+
+              ⚠️ 退回改走抽屉里的「打回」（要写理由、留笔记、回 doing）。
+              ⚠️ 两层守门：这里不 stopPropagation（**done 时点圈 = 点行 = 打开详情**，
+                 用户不会点了「什么都没发生」），store 的 markDone 也自己守一道。
+            -->
             <button
               class="ck"
               class:done={item.status === "done"}
               class:doing={item.status === "doing"}
               class:cancelled={item.status === "cancelled"}
               onclick={(e) => {
+                // done 是终态：不放行、也不拦冒泡 —— 让这一下变成「打开详情」，
+                // 用户想看怎么退回就在那里看得到「打回」。
+                if (item.status === "done") return;
                 e.stopPropagation();
-                void todoStore.toggleDone(item);
+                void todoStore.markDone(item);
               }}
               aria-label={item.status === "done"
-                ? t().todo.actions.unmarkDone(item.content)
+                ? t().todo.actions.doneLocked(item.content)
                 : t().todo.actions.markDone(item.content)}
             >
               {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
