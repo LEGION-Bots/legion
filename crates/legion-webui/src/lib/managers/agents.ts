@@ -6,7 +6,7 @@
  * | 档 | 例 | 谁能用 |
  * |---|---|---|
  * | **运维** | **列出有哪些 agent / 它开着哪些工作台**、看状态、启停、改配置、查记录 | ✅ 进平台工具集（不按 agent 分档） |
- * | **分配** | **创建 agent / 改门牌 / 装工作台** | ❌ **压根不是工具**（平台 UI 动作）⇒ agent 结构上够不到 |
+ * | **分配** | ~~创建 agent / 改门牌 / 装工作台~~ → ⚠️ **2026-12-07：agent 创建/改/删成了工具** | ⚠️ **范围变了**：拿到 `legion_agent_*` 的 agent 能做（装配层给不给）—— 见 `docs/design.md` 的分配边界与 `legion-ides/src/agent_tool.rs` |
  *
  * ⚠️ 现在**只实现运维档的第一个能力：`list()`**（煊：「至少要能查」）。
  *
@@ -25,8 +25,11 @@ export type AgentManager = {
   list: () => Promise<AgentRow[]>;
 
   // ⬜ 运维档 · 待做（等真后端）：get / start / stop / updateConfig / logs
-  // ❌ 分配档 · **不做**：create / setPermissions / installWorkbench
+  // ❌ 分配档 · **不做**：setPermissions / installWorkbench
   //    ⚠️ 2026-10-16：它们**压根不是工具**（是平台 UI 的动作）
+  // ⚠️ 2026-12-07 更正：create **已经成了工具**（`legion_agent_create`）——
+  //    但**不是** manager 的活：它走 host 的工具面，不经过这个前端 manager。
+  //    这个 manager 仍然只读（界面展示用）。
 };
 
 export function createAgentManager(deps: {
