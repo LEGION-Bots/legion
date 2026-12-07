@@ -133,6 +133,35 @@ fn probe_datapro(
     ))
 }
 
+/// 一个**内存里的** agent 管理替身 —— 只为让 `legion_agent_*` 四条有执行体。
+///
+/// ⚠️ 方法一律不真干活（`list` 给空数组，写操作报「替身不干活」）——
+/// 这条测试验的是「声明 ↔ 执行体对账」，不是「能不能真建人」。
+/// 真链路的验证在 `legion-ides/src/agent_tool.rs` 的单元测试 + 壳里。
+struct ProbeAgentAdmin;
+
+impl legion_core::ports::AgentAdmin for ProbeAgentAdmin {
+    fn list(&self) -> Result<Vec<legion_core::AgentProfile>, String> {
+        Ok(vec![])
+    }
+    fn create(
+        &self,
+        _draft: legion_core::ports::AgentDraft,
+    ) -> Result<legion_core::AgentProfile, String> {
+        Err("探针不真建".to_string())
+    }
+    fn update(
+        &self,
+        _id: &str,
+        _patch: legion_core::ports::AgentPatch,
+    ) -> Result<legion_core::AgentProfile, String> {
+        Err("探针不真改".to_string())
+    }
+    fn delete(&self, _id: &str) -> Result<legion_core::ports::AgentRemoval, String> {
+        Err("探针不真删".to_string())
+    }
+}
+
 fn executors() -> BTreeSet<String> {
     // ⚠️ **每个测试一份**（#697）—— 原来是固定名 `legion-toolset-coverage-probe`
     let home = common::temp_home("legion-toolset-probe-");
@@ -145,7 +174,10 @@ fn executors() -> BTreeSet<String> {
             // ⚠️ 专业数据集（#867）同理 —— 两份 runtime **必须都装**，
             //    否则 `every_declared_tool_has_an_executor` 会因为
             //    「legion-datapro 有声明没执行体」而红。
-            .with_datapro(probe_datapro(&home)),
+            .with_datapro(probe_datapro(&home))
+            // ⚠️ agent 管理（2026-12-07）也是条件性的：没给 admin 就不装。
+            //    这里给一份替身 ⇒ 那四条的执行体在 `/v1/` 里对得上账。
+            .with_agent_admin(std::sync::Arc::new(ProbeAgentAdmin)),
     )
     .specs()
     .iter()
@@ -645,6 +677,57 @@ fn the_two_tools_this_issue_was_about_are_executable() {
         assert!(
             executors.contains(want),
             "⚠️ `{want}` 不在执行体里 —— 它就是这个 issue 要补的东西，别又退回纯声明状态"
+        );
+    }
+}
+
+/// ⭐⭐ agent 管理四条是**条件性工具**：没有 `agent_admin` 就一条都不装。
+///
+/// ## 为什么这条重要
+///
+/// 2026-12-07 之前「创建 / 删除 agent」是**人的动作**（界面命令），
+/// 代码里四处写着「不要注册进 PlatformToolset」。现在开放给 agent 了，
+/// 但**结构性保险不能拆**：谁能管伙伴取决于装配层给不给 admin ——
+/// 给了才装、没给就不在工具面里。
+///
+/// ⚠️ 光验「有就装」不够 —— 那不能证明「没有就不装」。而「装了个只会
+/// 报『这里没有这个能力』的空壳」恰恰是最坏的一种：**它看起来能用**。
+#[test]
+fn agent_tools_need_admin() {
+    let home = common::temp_home("legion-agent-admin-cond-");
+
+    let names = |deps: ToolDeps| -> BTreeSet<String> {
+        legion_toolset(deps)
+            .specs()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    let four = [
+        "legion_agent_list",
+        "legion_agent_create",
+        "legion_agent_update",
+        "legion_agent_delete",
+    ];
+
+    // 没接 admin ⇒ 四条都不装
+    let bare = names(ToolDeps::new(full_scope(&home)));
+    for want in four {
+        assert!(
+            !bare.contains(want),
+            "没接 agent_admin 时**不该**装 `{want}` —— 装一个调不通的空壳会让 agent 反复试"
+        );
+    }
+
+    // 接了 admin ⇒ 四条都在（且声明对得上 —— 由上面 `every_declared_tool_has_an_executor` 兜）
+    let with_admin = names(
+        ToolDeps::new(full_scope(&home)).with_agent_admin(std::sync::Arc::new(ProbeAgentAdmin)),
+    );
+    for want in four {
+        assert!(
+            with_admin.contains(want),
+            "接了 agent_admin 时**必须**装 `{want}` —— 否则 agent 不知道自己能管伙伴"
         );
     }
 }

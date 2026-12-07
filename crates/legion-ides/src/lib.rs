@@ -22,6 +22,7 @@
 
 pub mod account;
 pub mod account_tool;
+pub mod agent_tool;
 // ⭐ 云账户（issue #472）：生产环境的 CredentialSource。
 // ⚠️ 跟 `account::FakeAccount` 是一对 —— 开发读 .env，生产走登录。
 pub mod assembly;

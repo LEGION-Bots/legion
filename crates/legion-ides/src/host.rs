@@ -745,6 +745,18 @@ pub struct IdesAgentHost {
     /// 漏装的后果比它更隐形 —— `legion_show` 至少会如实报「没界面」，
     /// 这里工具全部正常工作、库也真写进去了，**只是没人看见**。
     todo_notifier: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
+    /// ⭐ **agent 管理**（2026-12-07）—— 工具侧「创建 / 修改 / 移除伙伴」的副作用出口。
+    ///
+    /// ## 为什么在 host 上
+    ///
+    /// 装配点是 `host.create`（它才知道每个 agent 的身份和工具集）。
+    /// 而实现方住在壳里（要重载路由表 / 写 `org.toml` / 发界面事件）——
+    /// 跟 `todo_notifier` / `document_presenter` 完全同构：**core 不碰 tauri，
+    /// 所以只能倒过来走 port**。
+    ///
+    /// ⚠️ `None` = 这个环境没有这个能力（测试 / 探针）⇒ 那 4 条工具**不装**，
+    /// 不是「装了但调不通」（后者会让 agent 一直试）。
+    agent_admin: Option<Arc<dyn legion_core::ports::AgentAdmin>>,
 }
 
 impl IdesAgentHost {
@@ -874,6 +886,8 @@ impl IdesAgentHost {
             document_presenter: None,
             // 同上：默认不通知；生产路径由壳显式调 `with_todo_notifier`
             todo_notifier: None,
+            // 默认不管伙伴；生产路径由壳显式调 `with_agent_admin`
+            agent_admin: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -992,6 +1006,17 @@ impl IdesAgentHost {
     /// 待办面板上就是没有」，且切走再切回来才有。
     pub fn with_todo_notifier(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
         self.todo_notifier = Some(notifier);
+        self
+    }
+
+    /// 接上 **agent 管理**（2026-12-07）—— 建 / 改 / 移除伙伴的工具侧出口。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**（工具集是建 agent 那一刻装的，晚装不追溯）。
+    ///
+    /// ⚠️ 传 `None`（默认）⇒ 那个 agent 的工具面里**没有** `legion_agent_*` 四条。
+    /// 「谁能管伙伴」这个决定就是这一行 —— 结构上够不到，而不是执行体里判。
+    pub fn with_agent_admin(mut self, admin: Arc<dyn legion_core::ports::AgentAdmin>) -> Self {
+        self.agent_admin = Some(admin);
         self
     }
 
@@ -1672,6 +1697,8 @@ impl AgentHost for IdesAgentHost {
                 docs: self.document_presenter.as_ref().map(Arc::clone),
                 // ⭐ todo 改完通知界面（2026-12-03）—— `None` ⇒ 不发事件。
                 todo_notify: self.todo_notifier.as_ref().map(Arc::clone),
+                // ⭐ agent 管理（2026-12-07）—— 没装 ⇒ 四条工具不出现（不是调不通）
+                agent_admin: self.agent_admin.as_ref().map(Arc::clone),
             },
             emitter.clone(), // delta（逐字）不过审计
         );

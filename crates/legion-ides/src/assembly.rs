@@ -194,6 +194,14 @@ pub struct AssembleOpts {
     /// 而「改完告知一声」是宿主的事。
     pub todo_notify: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
 
+    /// ⭐ **agent 管理**（2026-12-07）—— `None` = 这个环境不装 `legion_agent_*` 四条。
+    ///
+    /// ⚠️ 为什么它跟 `todo_notify` 一样走装配层而不是让工具自己想办法：
+    /// 工具在 ides 里跑，够不到壳的路由表 / `org.toml` 收尾 / 界面事件；
+    /// 而 `legion-core` 不碰 tauri ⇒ 只能由壳实现 [`legion_core::ports::AgentAdmin`] 再递进来。
+    /// 「谁能管伙伴」这个决定就在**给不给它**（结构上够不到，同 D8 的隔离判据）。
+    pub agent_admin: Option<Arc<dyn legion_core::ports::AgentAdmin>>,
+
     /// ⭐ **git 提交签名用的邮箱**（`AgentProfile::git_email`）。
     ///
     /// ## 为什么它是 `AssembleOpts` 的字段，而不是塞进 `agent`（`AgentIdentity`）
@@ -486,6 +494,7 @@ pub fn assemble_streaming_with_refresh(
         memory_view,
         docs,
         todo_notify,
+        agent_admin,
         git_email,
         git_username,
         git_remote_base,
@@ -604,6 +613,11 @@ pub fn assemble_streaming_with_refresh(
     //    比“工具坏了”难查得多（没报错、数据也真进去了）。
     if let Some(n) = todo_notify.clone() {
         deps = deps.with_todo_notify(n);
+    }
+    // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
+    //    （不是「有但调不通」：后者会让它一直试）。
+    if let Some(admin) = agent_admin.clone() {
+        deps = deps.with_agent_admin(admin);
     }
     // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
     //    **工具集与两个 hook 必须是同一个 `Arc`**。
@@ -1140,6 +1154,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         memory_view,
         docs,
         todo_notify,
+        agent_admin,
         git_email,
         git_username,
         git_remote_base,
@@ -1258,6 +1273,11 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    比“工具坏了”难查得多（没报错、数据也真进去了）。
     if let Some(n) = todo_notify.clone() {
         deps = deps.with_todo_notify(n);
+    }
+    // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
+    //    （不是「有但调不通」：后者会让它一直试）。
+    if let Some(admin) = agent_admin.clone() {
+        deps = deps.with_agent_admin(admin);
     }
     // ⭐ **本轮起点**（`turn_origin.rs`）—— 跟 `websearch` / `datapro` 同一条纪律：
     //    **工具集与两个 hook 必须是同一个 `Arc`**。

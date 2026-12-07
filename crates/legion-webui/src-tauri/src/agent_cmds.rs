@@ -462,6 +462,12 @@ pub struct AgentService {
     /// 住在这里而不是单独 `.manage()`：同 `doc_presenter` 的理由
     /// （`tauri_state_types.rs` 那条防线按类型名校验，`Arc<T>` 在它眼里只剩 `Arc`）。
     todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
+    /// ⭐ **agent 管理**（2026-12-07）—— 留一份是为了 `setup` 里补 `AppHandle`
+    /// （`attach_agent_admin`）。`None` = 这个环境没开这个能力。
+    ///
+    /// ⚠️ 存**具体类型**而不是 `Arc<dyn AgentAdmin>`：补句柄要调 `attach_app`，
+    /// 那是 `TauriAgentAdmin` 自己的方法，dyn 面里没有。
+    agent_admin: Option<Arc<crate::agent_admin::TauriAgentAdmin>>,
     /// 已经 `create` 过的 agent id。
     ///
     /// ⚠️ 用 `Mutex` 而不是 `RwLock`：这里的操作是「查一下、没有就建」，
@@ -566,6 +572,12 @@ impl AgentService {
     /// `legion_mcp` 的 `install` / `remove` 要读写 `~/.legion/mcp/*.toml`。
     /// 传进来的必须是**同一个**目录（`roots.mcp()`）—— 自己 `Roots::detect()`
     /// 再算一次也行，但那样「路径只有一个来源」就破了。
+    // ⚠️ 参数已经 8 个（clippy 阈值 7）—— **收成结构体是正解**，
+    //    但那是一条**独立的**重构（只在 `main.rs` 一处调用，改动全在这两个文件）。
+    //    本 PR 是「加 agent 管理工具」，按仓库纪律（「结构重构别混进功能 PR」）
+    //    不在这里顺手改；第 8 个参数跟前面 7 个是同一类东西（装配材料）。
+    //    ⚠️ 下一个人再加第 9 个的时候，先收结构体，别再加 `#[allow]`。
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         chat_log_db: Option<Arc<legion_core::db::Db>>,
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
@@ -590,6 +602,12 @@ impl AgentService {
         //    core 能算（`agents_skills_root`），但一旦在这里算就又变成
         //    「两个地方各拼一次」。壳里构造一次，这里和 `/` 面板都用它。
         skill_shelf: legion_core::skill_shelf::SkillShelf,
+        // ⭐ **agent 管理**（2026-12-07）—— 建 / 改 / 移除伙伴的工具侧出口。
+        //
+        // ⚠️ 跟 `docs` / `todo_notifier` **同构**：由 `main.rs` 造（那时还拿不到
+        //    `AppHandle`，所以句柄是 `OnceLock`、`setup` 里补）、这里只是**转手给 host**。
+        // ⚠️ 传 `None` ⇒ 所有 agent 的工具面里都**没有** `legion_agent_*` 四条。
+        agent_admin: Option<Arc<crate::agent_admin::TauriAgentAdmin>>,
     ) -> Result<Self, String> {
         // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
@@ -755,6 +773,14 @@ impl AgentService {
                 host
             }
         };
+        // ⭐ **agent 管理**（2026-12-07）—— 工具侧的创建 / 修改 / 移除。
+        //
+        // ⚠️ 必须在 `create` 之前装：工具集是建 agent 那一刻装配的。
+        //    「谁能管伙伴」= 这里给不给 —— 结构上够不到，不是执行体里判。
+        let host = match agent_admin.as_ref() {
+            Some(admin) => host.with_agent_admin(admin.clone()),
+            None => host,
+        };
         // ⭐ 把启动时读到的阈值灌进内存（#155）—— 在 `Arc::new` 之前，
         //    因为 `set_user_idle_threshold` 要 `&self`（Arc 之后也能调，
         //    但这里改了之后没有别的读者，早调少一次疑问）。
@@ -846,6 +872,7 @@ impl AgentService {
             host,
             doc_presenter: docs,
             todo_notifier,
+            agent_admin,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
             mail_ingress: Mutex::new(mail_ingress),
@@ -1202,6 +1229,18 @@ impl AgentService {
     /// **一模一样**（同一个 `setup` 里连着两行）。
     pub fn attach_todo_notifier(&self, app: tauri::AppHandle) {
         self.todo_notifier.attach(app);
+    }
+
+    /// ⭐ **给 agent 管理补 `AppHandle`**（2026-12-07）。
+    ///
+    /// 跟 `attach_doc_presenter` / `attach_todo_notifier` **同一个时序**：
+    /// `AgentService::new` 跑在 `tauri::Builder::build()` 之前，那时还没有
+    /// `AppHandle` ⇒ 这里补一次。没补上的后果是「agent 建了新伙伴，
+    /// 界面不刷新」—— 工具不报错，所以别忘了这一行。
+    pub fn attach_agent_admin(&self, app: tauri::AppHandle) {
+        if let Some(admin) = &self.agent_admin {
+            admin.attach_app(app);
+        }
     }
 
     /// 当前**正在跑**的 agent。

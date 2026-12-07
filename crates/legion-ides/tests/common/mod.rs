@@ -553,6 +553,9 @@ impl TestAgent {
             datapro: None,
             docs: self.docs,
             todo_notify: self.todo_notify,
+            // ⚠️ 默认 `None` —— 测试不装 agent 管理（它是壳的能力，
+            //    替身会掩盖「谁真的有这个工具」这个问题）。
+            agent_admin: None,
             // ⚠️ 默认 `None` —— 测的是「装配出来的 agent 有什么」，
             //    邮箱只有真的配了才有意义（见 `.with_git_email()`）。
             //    走完整链的验证在 `tests/assembly.rs`。

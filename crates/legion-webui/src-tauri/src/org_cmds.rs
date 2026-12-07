@@ -114,6 +114,22 @@ fn read_org() -> Result<OrgChart, String> {
     org_store().read().map_err(|e| e.to_string())
 }
 
+/// ⭐ **现在的总管是谁** —— `org.toml` 里原样写着的那个值（`None` = 没设）。
+///
+/// ## ⚠️ 给谁用、为什么不做 `resolve_chief`
+///
+/// `agent_admin::delete_profile` 的「不能删总管」判据。它只需要回答
+/// 「配置里写的是不是你」，不需要名册（`resolve_chief` 要名册，那是界面那边的事）。
+///
+/// ## ⚠️ 读失败 ⇒ `Err`，**不要**退化成 `None`
+///
+/// 退化成 `None` 的语义是「没有总管」⇒ 于是谁都能删 —— 那是 **fail-open**：
+/// 一个读配置的 IO 错误会把「不能删总管」这条静默解掉。
+/// 调用方拿到 `Err` 会拒绝删除，宁可报错。
+pub(crate) fn configured_chief() -> Result<Option<String>, String> {
+    read_org().map(|c| c.chief_of_staff)
+}
+
 fn read_agents() -> Result<Vec<legion_core::domain::AgentProfile>, String> {
     FsProfileStore::new(legion_core::default_profiles_root())
         .list()

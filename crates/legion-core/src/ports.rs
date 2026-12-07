@@ -671,3 +671,101 @@ impl ProcessStall {
         )
     }
 }
+
+// ============ agent 管理（工具的写侧）============
+
+/// 新建一个 agent 的输入 —— **工具侧**的形状。
+///
+/// ⚠️ 跟 [`ProfileStore::create`] 的参数**一一对应**，不是另一套语义：
+/// 这一层只负责「把工具的参数原样抬到壳里」，校验全在 core 的 store 里。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentDraft {
+    /// 目录名 = 身份。⚠️ **定下就永远不能改**（它已经进了记忆）
+    pub id: String,
+    /// 显示名。**必填**（工牌和左上头像都取它）
+    pub nickname: String,
+    /// 个性底色（出生纸）。`None` = 没设定，**不编默认值**
+    pub personality: Option<crate::domain::Personality>,
+    /// 真模型名（不是逻辑名）。`None` = 平台默认
+    pub model: Option<String>,
+    /// 模型属于哪个 provider。`None` = 平台默认
+    pub provider: Option<String>,
+    /// 思考强度。`None` = 平台默认
+    pub effort: Option<crate::local_server::model_routes::ModelEffort>,
+}
+
+/// 改一个 agent 的**可改字段** —— `None` = 不改这一项。
+///
+/// ## 为什么没有 `id` / `personality` / `avatar`
+///
+/// - `id`：**永久不做**（`ProfileStore` 的定案，它是身份）
+/// - `personality`：出生纸，创建后锁死（`docs/design.md`「能改的是昵称」）
+/// - `avatar`：这一版**故意不给**（形状是一份嵌套 JSON：path + 眼睛 + 颜色，
+///   让 agent 拼它等于让它画头像；人想要就自己在界面上换）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentPatch {
+    pub nickname: Option<String>,
+    /// **全量替换**（空数组 = 清空）—— 跟 `update_tags` 的语义一致
+    pub tags: Option<Vec<String>>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub effort: Option<crate::local_server::model_routes::ModelEffort>,
+}
+
+impl AgentPatch {
+    /// 一个字段都没给 ⇒ `true`。执行体拿它拦「空 update」——
+    /// 静默成功的空操作会让 agent 以为改了什么。
+    pub fn is_empty(&self) -> bool {
+        self.nickname.is_none()
+            && self.tags.is_none()
+            && self.model.is_none()
+            && self.provider.is_none()
+            && self.effort.is_none()
+    }
+}
+
+/// 移除一个 agent 的结果 —— 回收站里的落点（给「还能找回来」一个可查的事实）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentRemoval {
+    pub id: String,
+    /// `<legion>/trash/profiles/<id>-<时间戳>/`
+    ///
+    /// ⚠️ **给 agent 看的不是这个路径**（技术细节不上 UI）——
+    /// 它只该知道「移走了、可找回」，路径留给排查和后端日志。
+    pub trash: std::path::PathBuf,
+}
+
+/// **agent 管理**的写侧 —— 工具的「创建 / 修改 / 移除」够不到的副作用都在这。
+///
+/// # 为什么必须是 port（不是工具自己动手）
+///
+/// 工具执行体跑在 `legion-ides`（agent 进程内），它够得到 `FsProfileStore`，
+/// 但**够不到三件必须一起发生的事**：
+///
+/// | 副作用 | 不做会怎样 |
+/// |---|---|
+/// | **重载路由表**（#654） | 新建的 agent **发不出消息**，必须重启才自愈 |
+/// | **写组织收尾**（#1102） | 删掉的人还挂在 `org.toml` 里 ⇒ 总管指向死人 |
+/// | **通知界面**（`domain:changed`） | 用户开着「伙伴」页看不见 agent 的改动 |
+///
+/// 这三件事都住在壳里（`AppHandle` / 路由表全局状态），
+/// 而 `legion-core` **不碰 tauri** ⇒ 只能用 port 倒过来。
+///
+/// # `None` 的语义（装配层）
+///
+/// `None` = **这个环境没有 agent 管理能力**（测试 / 探针 / 命令行）⇒
+/// `legion_toolset` **一条都不装**。装一个一调就报「不能用」的空壳
+/// 比不装更糟（同 `legion_mcp` 的判据）。
+pub trait AgentAdmin: Send + Sync {
+    /// 全部 agent 的完整档案（不是只有 id / 昵称 —— 改之前要看得见现状）。
+    fn list(&self) -> Result<Vec<AgentProfile>, String>;
+
+    /// 建一个（目录 + `legion.toml`）。id 重名 ⇒ 报错，**绝不覆盖**。
+    fn create(&self, draft: AgentDraft) -> Result<AgentProfile, String>;
+
+    /// 改可改字段。**至少一项**（`AgentPatch::is_empty()` 由调用方拦）。
+    fn update(&self, id: &str, patch: AgentPatch) -> Result<AgentProfile, String>;
+
+    /// 移进回收站（不是 `rm -rf`）。**不能是总管**——那条由实现方拦（它看得见组织）。
+    fn delete(&self, id: &str) -> Result<AgentRemoval, String>;
+}
