@@ -570,3 +570,94 @@ describe("列表标记（2026-12-07）", () => {
     expect(d["list-style"]).toBe("none");
   });
 });
+
+/**
+ * ══════════════════════════════════════════════════════════════
+ * 表格横向滚动（2026-12-07）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * 病的形状（**静默失效**，不报错、不报红）：
+ *
+ * `#1326` 给表格加了滚动容器 `.md-table { overflow-x: auto }`，
+ * 但里面的 `table` 一直是默认 `width: auto` —— **在受限容器里它是
+ * shrink-to-fit**，永远不会比容器宽 ⇒ 外层 `overflow-x` 从来没有
+ * 东西可滚，是**死代码**。宽表的结果是被压扁 + 硬断行，而不是滚动。
+ *
+ * 真浏览器实测（2026-12-07，快通道 1471 量 DOM）：
+ *
+ * | | 容器 clientWidth | table 宽 | scrollWidth − clientWidth | 能滚 |
+ * |---|---|---|---|---|
+ * | 改前（`width: auto`） | 438px | 438px | 0 | ❌ |
+ * | 改后（`max-content`） | 438px | 1241px | **803px** | ✅ |
+ *
+ * ⚠️⚠️ **这个文件测不到上面那张表。**
+ *
+ * vitest 环境是 `node`（**没装 jsdom / happy-dom**，`getBoundingClientRect`
+ * 和 `scrollWidth` 根本不存在）—— 和本文件开头图片那段的处境一模一样。
+ * 所以这里钉的是**「CSS 里写了什么」**，防的是回退（谁把 `max-content`
+ * 删了 / 换回 `auto`）。**别把这里的绿灯当成「滚动已验证」—— 那是假绿。**
+ * 真布局由 CDP 实测 + PR 里的数字背书。
+ */
+describe("表格横向滚动（2026-12-07）", () => {
+  /** 外层滚动容器（#1326 加的） */
+  const wrap = declsOf(cssText, ".md-body .md-table");
+  /** ⭐ 本次修的那条：`table` 自己的宽度 */
+  const table = declsOf(cssText, ".md-body .md-table > table");
+
+  /**
+   * 前提：解析器真的读到了**这一条**规则。
+   *
+   * 没有它的话，`declsOf` 一旦失手（选择器写错、规则被挪进注释里），
+   * 下面两条 `toBe` 会拿 `undefined` 去比 —— 这里会红，不至于假绿。
+   * 但显式列出来，是为了让「量错对象」和「值不对」分得开。
+   */
+  it("前提：解析器读到了 `.md-table > table` 这条规则", () => {
+    expect(table["margin"]).toBe("0"); // 已知会有的声明，证明规则真被取到
+  });
+
+  /**
+   * ⭐ 核心：表格按**内容**宽度长，而不是缩到容器宽。
+   *
+   * `max-content` 是那个「让 table 不再 shrink-to-fit」的开关 ——
+   * 少了它，外层 `overflow-x: auto` 永远是死代码（本次病的根）。
+   */
+  it("⭐ table 是 width: max-content —— 少了它外层 overflow 就是死代码", () => {
+    expect(table["width"]).toBe("max-content");
+  });
+
+  /**
+   * ⭐ 配对的一半：窄表不许被撑过头。
+   *
+   * 只有 `max-content` 时，窄表会缩到**内容宽**（比容器窄）——
+   * 那本身没问题；但内容**比容器窄一点点**时，表格会贴着左边缘、
+   * 右边留一道空，看起来像没排满。
+   * `min-width: 100%` 让它「至少占满一行」，跟改前的观感一致。
+   *
+   * ⚠️ 这两句是**一对**，删任何一句都不行（跟外层那对 `fit-content`
+   *    + `max-width` 同一个道理，见 bubble.css 的注释）。
+   */
+  it("⭐ table 是 min-width: 100% —— 窄表至少占满一行", () => {
+    expect(table["min-width"]).toBe("100%");
+  });
+
+  /**
+   * 防回退：`width: auto` 一旦写回来，上面第一条立刻红。
+   * 这条单列出来，是因为它是**病的原名**——写 `auto` 的人多半是
+   * 「为了让表格别撑破容器」，正好撞在病根上。
+   */
+  it("⭐ 负向：table 的 width 不许是 auto / 100%", () => {
+    expect(table["width"]).not.toBe("auto");
+    expect(table["width"]).not.toBe("100%");
+  });
+
+  /**
+   * 外层那对**配对**声明，删任何一句都会坏：
+   *  · 只有 `fit-content` ⇒ 宽表把消息撑破（外层不再收窄）
+   *  · 只有 `max-width`   ⇒ 窄表被摊成 `max-width` 那么宽
+   */
+  it("外层仍是 fit-content + max-width: 100% + overflow-x: auto（三件套）", () => {
+    expect(wrap["width"]).toBe("fit-content");
+    expect(wrap["max-width"]).toBe("100%");
+    expect(wrap["overflow-x"]).toBe("auto");
+  });
+});
