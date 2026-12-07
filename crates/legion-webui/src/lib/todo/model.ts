@@ -298,10 +298,11 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
  *
  * ⚠️ **纯函数、无 IO** —— 判据钉在这里，组件/store 只管调用。
  *
- * 用户拍的语义（2026-12-05）：
- * - **两者都是发一条 note**（正文就是审批意见，跟 gitea issue 的「通过/打回都回一句」一致）。
- * - **通过**：只发 note，`status` 不动（done 就是完成，a1 不留痕）。
- * - **打回**：发 note **且** `status → doing`（一次 patch 带两个字段）。
+ * 用户拍的语义：
+ * - **通过**：`status` 不动（done 就是完成，a1 不留痕）。理由**可以不写**
+ *   —— 2026-12-07 改的（煊的派单原文：「输入框是空的就直接发送 [通过]」）。
+ *   空理由时**不带 `addNote` 键**，只打 `approved: true`。
+ * - **打回**：`status → doing`，理由必须写（语义没变）。
  *
  * ## 为什么打回是一次 patch，不是两次调用
  *
@@ -310,19 +311,29 @@ export const SMART_VIEWS: TodoSmartView[] = ["all", "starred", "planned", "assig
  * 和 `addNote` ⇒ 天然原子：不会出现「status 回 doing 了但理由没落」的半截状态。
  * 拆成「先 addNote 再改 status」两次 IPC 才会半成功 —— 这正是 #1362 (b) 要避开的。
  *
- * ## 理由必须写
+ * ## 空理由怎么办（2026-12-07 改）
  *
- * `body` 是审批意见，打回时尤其不能空（空打回 = 一条没理由的退回）。
- * 这里不校验非空 —— 校验在 store 层做（组件传进来的可被绕过，store 是入口）。
+ * 通过允许空 —— 但**必须整条 `addNote` 键都不带**，不能写成
+ * `addNote: { body: "" }`：那会在笔记列表里塞一条空白卡片，用户看不出
+ * 它是审批动作还是误触。契约里 `undefined` 才是「不改」
+ * （见 `TodoItemPatch` 的字段表）。
+ *
+ * ⚠️ 判断空不空用 `trim()` —— 一串空格对用户就是空。**存进去的是 trim 过的**
+ *   值，免得同一次输入的正文在别处又被原样写一遍。
+ *
+ * ⚠️ 这里**不校验「打回必须写理由」** —— 那是入口层策略，在 store 的 `review()`。
+ *   本函数对任意输入都要给出该写什么 patch（判据钉在这里，组件/store 只管调用）。
  */
 export function reviewPatch(
   kind: "approve" | "reject",
   body: string,
 ): TodoItemPatch {
-  const addNote = { body, author: "user" };
+  const trimmed = body.trim();
+  /** 空理由 ⇒ 一个 `addNote` 相关的键都不许出现（不是空串、不是 null）。 */
+  const note: TodoItemPatch = trimmed === "" ? {} : { addNote: { body: trimmed, author: "user" } };
   return kind === "approve"
-    ? { addNote, approved: true }
-    : { status: "doing", addNote };
+    ? { ...note, approved: true }
+    : { status: "doing", ...note };
 }
 
 /** 一条 done 待办是不是还等着审批（badge 判据的唯一来源）。 */

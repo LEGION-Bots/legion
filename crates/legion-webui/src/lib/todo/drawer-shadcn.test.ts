@@ -70,16 +70,77 @@ const template = src.split("<style>")[0] ?? "";
 const styleBlock = src.split("<style>")[1] ?? "";
 
 describe("接线不许丢（换皮时最容易顺手删掉）", () => {
-  it("审批 + 提交：三处都要 `disabled={!hasContent}`", () => {
+  it("审批 + 提交：只剩两处 `disabled={!hasContent}` —— 通过必须是可点的", () => {
     // ⚠️ 锁的是「每一处都有」，不是「有一处」—— 第一版只 match 到一个就绿了。
-    // 2026-12-06 从 2 变 3：pending/doing 的「提交」也搬进按钮行（noteTools），
-    // 空内容时点不动是同一个道理。少一处就变成「空理由 / 空笔记也能提交」。
+    // 2026-12-06 从 2 变 3：pending/doing 的「提交」也搬进按钮行（noteTools）。
+    //
+    // ⚠️ **2026-12-07 从 3 降回 2**（煊 2026-12-07 派单原文：「输入框空的就直接发送 [通过]」）。
+    //    通过只打 `approved: true`，不需要理由 ⇒ 它不该发灰。剩下两处是
+    //    打回（空理由 = 静默扔回 doing）和提交（空笔记 = 多一张空卡片）。
+    //    这不是数字放水：**
+    //    「谁被锁着」比「锁了几个」更要紧，所以下面另有一条锁「通过没被锁」。
     const n = (template.match(/disabled=\{!hasContent\}/g) ?? []).length;
     expect(
       n,
-      "通过、打回、提交三个按钮都必须 disabled={!hasContent}（空内容时点不动）。" +
-        `实际 ${n} 处。少一处就变成「空理由 / 空笔记也能提交」`,
-    ).toBe(3);
+      "打回、提交两个按钮要 disabled={!hasContent}；通过不该在其中。" +
+        `实际 ${n} 处。多一处 = 空内容时点不动（这条判据就是防它退回去）`,
+    ).toBe(2);
+  });
+
+  it("「通过」那颗按钮上不许有 disabled（空输入框也能一点就通过）", () => {
+    // ⚠️ 不能只看总数：把 `disabled` 从打回挪到通过，总数仍是 2，上一条照样绿。
+    //    所以直接切「通过」那颗按钮的标签体，看它自己身上有没有 disabled。
+    //
+    // ⚠️ 第一版用 `<InputGroup\.Button[\s\S]*?onclick=...` —— **惰性匹配会跨标签**：
+    //    它从模板里**第一个** `InputGroup.Button`（附件）开始拉，一直拉到通过那颗的
+    //    onclick，中间会括进打回的 `disabled` ⇒ 误报。
+    // ⚠️ 第二版改成 split 切块，又**被脚本区喂饱**：`split` 的第 0 块是「第一个按钮之前
+    //    的所有内容」= 整个 `<script>`，而里面正好有 `async function approveReview()` /
+    //    `rejectReview()` —— 拿 `approveReview()` 当关键字会命中那块（它没 disabled，
+    //    于是通过那条**假绿**；打回那条又因为命中的是同一块而假红）。
+    //    ⇒ 两处修正：只取 `slice(1)`（跳过前缀），关键字带上 `onclick=` 前缀。
+    const chunks = template.split("<InputGroup.Button").slice(1);
+    const chunkFor = (handler: string) => chunks.find((c) => c.includes(handler)) ?? "";
+    const btn = chunkFor("onclick={() => void approveReview()}");
+    expect(btn, "找不到「通过」那颗按钮（onclick → approveReview）").not.toBe("");
+    expect(
+      btn,
+      "「通过」不能绑 disabled —— 空输入框时它必须能点（派单原文：输入框是空的就直接发送 [通过]）",
+    ).not.toMatch(/disabled=/);
+    // 打回那颗反过来：必须还带着 disabled（换位置不算丢，但丢了就真丢了）
+    const rejectBtn = chunkFor("onclick={() => void rejectReview()}");
+    expect(rejectBtn, "找不到「打回」那颗按钮（onclick → rejectReview）").not.toBe("");
+    expect(rejectBtn, "「打回」空理由就不该能点").toMatch(/disabled=\{!hasContent\}/);
+  });
+
+  it("store.review 只对「打回」守空 —— 通过的空理由不许被 return 掉", () => {
+    // 这条锁的是**入口层**（组件那层可被绕过）。病根形态：
+    // 旧代码是 `if (trimmed === "") return;` 一刀切 ⇒ 空输入框点「通过」
+    // **什么都不会发生**，界面上看不出区别（静默失效）。
+    const store = stripComments(read("store.svelte.ts"));
+    expect(
+      store,
+      "store.review 必须只对打回守空：`if (kind === \"reject\" && trimmed === \"\") return;`",
+    ).toMatch(/if \(kind === "reject" && trimmed === ""\) return;/);
+    expect(
+      store,
+      "不许回到一刀切 `if (trimmed === \"\") return;` —— 那会让「通过」变成点不动的静默按钮",
+    ).not.toMatch(/if \(trimmed === ""\) return;/);
+  });
+
+  it("空输入框时的「打回要写一句理由」：条件渲染 + 用 token 上色", () => {
+    // 为什么要有这行：通过变可点之后，打回那颗发灰就**没了解释**（边上多了一颗能点的）。
+    // 灰按钮不解释自己（disabled 元素不派发鼠标事件，`title` 悬停不出来），
+    // 所以得另给一行**看得见**的字。
+    expect(
+      template,
+      "提示行必须挂在「done 且输入框为空」上 —— 一写理由它就跟着变，不能说谎",
+    ).toMatch(/\{#if item\.status === "done" && noteDraft\.trim\(\) === ""\}/);
+    expect(template, "提示文案要走 i18n").toMatch(/hintRejectNeedsNote/);
+    expect(
+      styleBlock,
+      "`.hint-reject` 要用 `--attention`（跟旁边两段灰字分开），不许字面色值",
+    ).toMatch(/\.hint-reject\s*\{[\s\S]*?color:\s*var\(--attention\)/);
   });
 
   it("清空日期只有一个入口（`clearDue`），且不再靠 `onmousedown` 防抢焦点", () => {

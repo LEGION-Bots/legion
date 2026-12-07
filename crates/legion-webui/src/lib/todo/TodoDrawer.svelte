@@ -1092,9 +1092,15 @@
           {#snippet reviewTools({ pickFiles, hasContent }: { submit: () => void; pickFiles: () => void; hasContent: boolean })}
             <!--
               done 条目：+ 附件照旧，**发送按钮换成 通过 / 打回**（#1362）。
-              两者都要写理由（`disabled={!hasContent}` 是提示，真正的空串校验在 store）。
               ⭐ 用 shadcn `InputGroup.Button`（跟 ChatPane 的 toolbar 同一套）——
                  手搓裸 `<button>` 会撞裸元素闸门，而且同一个 app 不该有两套按钮。
+
+              ⚠️ **通过不再 `disabled={!hasContent}`**（煊 2026-12-07，派单原文：
+                 「输入框是空的就直接发送 [通过] 不需要用户写 note」）。
+                 通过只是打一个 `approved: true` 标记，不需要理由；
+                 旧行为是空输入框时整个按钮发灰、点了没反应（静默失效）。
+              ⚠️ **打回仍然要理由**，所以它照旧发灰 —— 但灰按钮不解释自己，
+                 底下那行 `hintRejectNeedsNote` 就是替它说话的（同一条件渲染）。
             -->
             <InputGroup.Button
               variant="outline"
@@ -1121,7 +1127,6 @@
               <InputGroup.Button
                 variant="default"
                 size="sm"
-                disabled={!hasContent}
                 onclick={() => void approveReview()}
               >
                 <Check />
@@ -1209,6 +1214,13 @@
           <div class="mt-[7px] flex gap-3 text-[length:var(--fs-label)] text-[color:var(--text-5)]">
             <span>{t().todo.drawer.hintSubmit}</span>
             <span>{t().todo.drawer.hintClose}</span>
+            <!--
+              ⚠️ 空输入框时「打回」是灰的 —— 灰按钮不解释自己，这行替它说话。
+                 只在 done + 空内容时出现：一写理由它就跟按钮一起变化（不会说谎）。
+            -->
+            {#if item.status === "done" && noteDraft.trim() === ""}
+              <span class="hint-reject">{t().todo.drawer.hintRejectNeedsNote}</span>
+            {/if}
           </div>
         {/if}
       </div>
@@ -1376,6 +1388,17 @@
 
   .d-field .muted2 {
     color: var(--text-4);
+  }
+
+  /**
+   * 「打回要写一句理由」—— 空输入框时出现在提示行末尾。
+   *
+   * ⚠️ 用 `--attention`（紫）而不是 `--text-5`：那一行已经有两段灰字
+   *    （⌘⏎ 提交 / Esc 关闭），同样灰的第三段会被当成装饰读过去。
+   *    这颗是真要紧的「为什么那颗按钮是灰的」。
+   */
+  .hint-reject {
+    color: var(--attention);
   }
 
   /* ══════════ 元信息编辑 ══════════ */
