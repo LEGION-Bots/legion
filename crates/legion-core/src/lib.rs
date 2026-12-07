@@ -264,7 +264,10 @@ pub use domain::toolset::{PlatformToolset, EXPECTS_REPLY_KEY};
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use mcp::{McpClient, McpManager};
-pub use ports::{AgentEventSink, AgentHost, OrgStore, ProfileStore, WorkbenchCaller};
+pub use ports::{
+    AgentAdmin, AgentDraft, AgentEventSink, AgentHost, AgentPatch, AgentRemoval, OrgStore,
+    ProfileStore, WorkbenchCaller,
+};
 
 /// 默认的 profiles 根目录：`~/.legion/profiles/`
 ///

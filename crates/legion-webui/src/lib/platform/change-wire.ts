@@ -95,6 +95,24 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
 };
 
 /**
+ * ⭐ **注册一个「没有单例 store」的域处理器**（2026-12-07）。
+ *
+ * ## 为什么需要这个口子
+ *
+ * `DOMAIN_HANDLERS` 上面那些域读的是**模块级单例**（`todoStore` / `modelsStore`）。
+ * 但 `agents` 域要刷的是 `wb`（`createWorkbenchStore()` 的实例）——
+ * 它是 **`App.svelte` 造出来的**，模块层拿不到，而且测试会造第二份。
+ * 硬让模块层去 import 一个单例，等于给 `wb` 再加一份「第二个真相」。
+ *
+ * ⇒ 留一个注册口：**谁拥有那个 store，谁来注册**（`App.svelte` 里一行）。
+ *
+ * ⚠️ 注册晚了会丢事件 —— 跟 `wireDomainChanges()` 一样，要在订阅**之前**注册。
+ */
+export function registerDomainHandler(domain: string, handler: () => void) {
+  DOMAIN_HANDLERS[domain] = handler;
+}
+
+/**
  * 把一条变更事件分发给对应的刷新器。
  *
  * ⭐ **单独抽出来是为了能单测** —— `wireDomainChanges` 要真的挂 IPC，

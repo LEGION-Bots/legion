@@ -308,6 +308,12 @@ impl PlatformToolset {
         // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
         tools.extend(super::todo_tools::tools());
 
+        // ⚠️⚠️ agent 管理这一组（4 个）—— **推翻了 D8「分配不是工具」**（2026-12-07，煊派的活）。
+        // 改的是范围不是理由：以前「谁能分配」不存在（只能是人），现在答案 =
+        // 拿到这组工具的 agent。⚠️ 所以**装不装这组是装配层的决定**（`legion_toolset`
+        // 里给不给 `agent_admin`），不要在这里按 id 写死谁能用。见 `agent_tools.rs` 文件头。
+        tools.extend(super::agent_tools::tools());
+
         // ⭐⭐ MCP 自治管理（一个工具五个 action）住在 `mcp_tools.rs`。
         //
         // ⚠️ **没有 enable/disable** —— legion 按 agent 归属（attach/detach

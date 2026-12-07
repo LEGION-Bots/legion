@@ -181,6 +181,24 @@ pub struct ToolDeps {
     /// ⚠️ `None` **不是错**（无头环境合法）；但生产漏接就是「agent 说加了、用户看不见」。
     /// 那条由 `tests/todo_notify_wire.rs` 的接线断言守着（它跑真装配链）。
     pub todo_notify: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
+    /// ⭐ **agent 管理**（2026-12-07）—— `None` = 这个环境没有「管伙伴」的能力
+    /// （测试 / 探针 / 命令行），`legion_agent_*` 四条**一条都不装**。
+    ///
+    /// ## ⚠️⚠️ 它推翻了 D8 的「分配不是工具」
+    ///
+    /// 原来创建 / 删除 / 改 agent 只有界面能调（`main.rs` 那几条 `#[tauri::command]`），
+    /// 注释写着「**不要顺手把它注册进 PlatformToolset —— agent 结构上不该能删掉同伴**」。
+    /// 2026-12-07 用户改了这个边界：**agent 要能管伙伴**。
+    ///
+    /// 但**结构性保险不拆**：没给这个字段的装配点，工具面里压根没有那四条 ——
+    /// 「谁能管」由装配层回答（给不给），不是执行体里按 id 判。
+    ///
+    /// ## 为什么必须是壳那边的实现
+    ///
+    /// 「建一个 agent」不只是写目录：还要**重载路由表**（#654，不然新人发不出消息）、
+    /// 写组织收尾（#1102）、通知界面刷新。那三件都在壳里（`AppHandle` / 全局路由表），
+    /// `legion-core` 不碰 tauri ⇒ 只能倒过来走 port。
+    pub agent_admin: Option<Arc<dyn legion_core::ports::AgentAdmin>>,
 }
 
 impl ToolDeps {
@@ -195,6 +213,7 @@ impl ToolDeps {
             docs: None,
             turn_origin: None,
             todo_notify: None,
+            agent_admin: None,
         }
     }
 
@@ -206,6 +225,12 @@ impl ToolDeps {
     /// 后者更难查（工具没报错、库也真写进去了）。
     pub fn with_todo_notify(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
         self.todo_notify = Some(notifier);
+        self
+    }
+
+    /// 接上 agent 管理（工具侧）。`None`（默认）⇒ 不装那四条。
+    pub fn with_agent_admin(mut self, admin: Arc<dyn legion_core::ports::AgentAdmin>) -> Self {
+        self.agent_admin = Some(admin);
         self
     }
 
@@ -326,6 +351,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         docs,
         turn_origin,
         todo_notify,
+        agent_admin,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -599,6 +625,22 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(LegionTodoNoteTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoClaimTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoDeleteTool::new(ctx.clone())));
+    }
+
+    // ⭐ **agent 管理**（2026-12-07）—— 条件性工具：没有 admin 就**一条都不装**。
+    //
+    // ⚠️ 判据跟 `legion_mcp` / `send_msg` 完全一样：装一个一调就报
+    //    「这里没有这个能力」的空壳，agent 会当成工具坏了去排查。
+    // ⚠️ 还要有**身份**：`from_scope` 拿不到 agent_id ⇒ 不装 ——
+    //    「不能删自己」那条靠它，没有身份就是假安全。
+    if let Some(admin) = agent_admin {
+        if let Some(ctx) = crate::agent_tool::AgentAdminCtx::from_scope(admin, &scope) {
+            use crate::agent_tool::*;
+            set.add(Arc::new(LegionAgentListTool::new(ctx.clone())));
+            set.add(Arc::new(LegionAgentCreateTool::new(ctx.clone())));
+            set.add(Arc::new(LegionAgentUpdateTool::new(ctx.clone())));
+            set.add(Arc::new(LegionAgentDeleteTool::new(ctx)));
+        }
     }
 
     // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装

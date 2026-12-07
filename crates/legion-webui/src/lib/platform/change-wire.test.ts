@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { makeDomainDispatcher } from "./change-wire";
+import { makeDomainDispatcher, registerDomainHandler } from "./change-wire";
 
 /**
  * 「某域数据变了 ⇒ 谁来刷新」只是**分发**，是纯逻辑 —— 所以能完整单测。
@@ -79,6 +79,38 @@ describe("⭐ 接线必须真的接上（不是只把机制写好）", () => {
 
   it("挂了之后要能冲刷到 models 域（#612 之后的清单推送）", () => {
     expect(Object.keys(DOMAIN_HANDLERS)).toContain("models");
+  });
+
+  /**
+   * ⭐ `agents` 域（2026-12-07）—— agent 通过工具建 / 改 / 移了伙伴。
+   *
+   * 它跟 `todo` / `models` 不一样：**没有模块级单例 store**（`wb` 是 App 造的），
+   * 所以走 `registerDomainHandler` 注册。两件事都要钉：
+   *
+   * 1. App 真的注册了（不注册 = 事件发出来、界面永远不刷新，而且不报错）
+   * 2. 注册发生在**订阅之前**（晚注册 ⇒ 最早那条事件丢掉）
+   */
+  it("agents 域在 App 里注册了，且**先注册后订阅**", () => {
+    const registerAt = app.indexOf('registerDomainHandler("agents"');
+    const subscribeAt = app.indexOf("await wireDomainChanges()");
+    expect(registerAt, "App.svelte 里没有注册 agents 域的处理器").toBeGreaterThan(-1);
+    expect(subscribeAt).toBeGreaterThan(-1);
+    expect(registerAt).toBeLessThan(subscribeAt);
+  });
+});
+
+describe("registerDomainHandler（没有单例 store 的域）", () => {
+  it("注册之后 dispatcher 能分发到它", () => {
+    const handler = vi.fn();
+    registerDomainHandler("__probe_domain__", handler);
+    try {
+      const dispatch = makeDomainDispatcher(DOMAIN_HANDLERS);
+      dispatch({ domain: "__probe_domain__" });
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      // ⚠️ 清掉 —— DOMAIN_HANDLERS 是模块级对象，留着会污染后面的用例
+      delete DOMAIN_HANDLERS["__probe_domain__"];
+    }
   });
 });
 

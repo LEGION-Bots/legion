@@ -514,10 +514,18 @@ fn list_agents() -> Result<AgentsResult, String> {
 /// ⭐ 判据：**校验规则的单一事实源在领域层**，别处只能调它。
 /// （前端那份是**即时反馈**用的，不是权威 —— 权威永远在 core。）
 ///
-/// ## ⚠️ 这是「分配」不是「运维」（design.md D8）
+/// ## ⚠️⚠️ 「创建 agent 不是工具」这条**已经改了**（2026-12-07）
 ///
-/// 创建 agent **不是工具**，是平台 UI 动作 ⇒ agent 结构上够不到。
-/// 这条命令只给前端用，**不要顺手把它也注册进 PlatformToolset**。
+/// 原来这里写着（design.md D8）：「创建 agent **不是工具**，是平台 UI 动作
+/// ⇒ agent 结构上够不到，不要注册进 PlatformToolset」。
+/// 2026-12-07 用户拍了新边界：**agent 要能管伙伴** ⇒ 工具侧有了
+/// `legion_agent_create`（执行体 `legion_ides::agent_tool`）。
+///
+/// ⚠️ 两边**必须走同一个函数**（[`crate::agent_admin::create_profile`]）——
+/// 各写一份的后果是「工具建的 agent 不生效、界面建的就正常」，而那种 bug
+/// 只有真机上试才知道（#654 就是重载路由表那条断过一次）。
+/// 「谁能管伙伴」仍然由**装配层**回答（`AgentService::new` 给不给
+/// `agent_admin`）—— 结构上够不到的 agent，工具面里压根没有那四条。
 #[tauri::command]
 fn create_agent(
     id: String,
@@ -525,66 +533,24 @@ fn create_agent(
     // 不是 `Option` —— 让类型就挡住「不填昵称」这条，别指望前端记得校验。
     nickname: String,
     personality: Option<legion_core::domain::Personality>,
-    // ⭐ 三个都可以不传（#649）—— 后端会补平台默认。见下面的 `resolve_new_agent_model`。
+    // ⭐ 三个都可以不传（#649）—— 后端会补平台默认（`agent_admin` 里的
+    //    `resolve_new_agent_model`；从本文件搬过去的，实现一字未改）。
     model: Option<String>,
     provider: Option<String>,
     effort: Option<legion_core::local_server::model_routes::ModelEffort>,
 ) -> Result<AgentProfile, String> {
-    let (model, provider, effort) = resolve_new_agent_model(model, provider, effort)?;
-
-    // ⚠️⚠️ **必须走 `apply_agent_write`，不能直接 `store.create()`**（#654）
+    // ⭐ **只打包** —— 业务在 `agent_admin::create_profile` 里，工具侧走的是同一个。
     //
-    // 这里以前是：
-    //
-    // ```ignore
-    // let store = FsProfileStore::new(default_profiles_root());
-    // store.create(...)          // ← 只写盘，不重载路由表
-    // ```
-    //
-    // 后果（煊 2026-11-18 真机）：**新建 agent 立刻发消息 ⇒ 发不出去**，
-    // 必须重启（或手动点一次模型选择器）才自愈。
-    //
-    // ⚠️ #653 之后它从「静默用错模型」升级成了**硬故障**：
-    //    router 查不到逻辑名就报 400，不再落默认。所以这个缺口更严重了。
-    let roots = legion_core::Roots::detect();
-    let created = crate::model_cmds::apply_agent_write(&roots, |store| {
-        store
-            .create(&id, &nickname, personality, model, provider, effort)
-            .map_err(|e| e.to_string())
-    })?;
-
-    // ⭐ 组织里还没有总管 ⇒ 刚建的这个顶上（#1102，煊 2026-11-27）。
-    //
-    // ⚠️ 这一步**失败不影响创建** —— 建 agent 是主操作，写组织文件是附带收尾。
-    //    （这条只在「组织本来就没总管」时才真写盘。）
-    crate::org_cmds::ensure_chief_after_create(&id);
-
-    Ok(created)
-}
-
-/// ⭐⭐ **新建 agent 时用什么模型** —— 用户没传就补平台默认（#649）。
-///
-/// 这层只做一件事：**拿到清单缓存**，然后交给纯函数
-/// [`crate::model_refresh::fill_default_model`] 判定。
-///
-/// 判据和边界都在那个纯函数里（那里有测试）；这里只管「缓存从哪来」。
-fn resolve_new_agent_model(
-    model: Option<String>,
-    provider: Option<String>,
-    effort: Option<legion_core::local_server::model_routes::ModelEffort>,
-) -> Result<crate::model_refresh::AgentModelTriple, String> {
-    // 调用方给了 model ⇒ 根本不用读缓存（快速路径，也避免缓存坏了挡住正常创建）
-    let cached = if model.is_none() {
-        let data_root = legion_core::Roots::detect().data().to_path_buf();
-        match crate::model_refresh::load_cached(&data_root) {
-            Ok(c) => c,
-            Err(e) => return Err(format!("读模型清单缓存失败：{e}")),
-        }
-    } else {
-        None
-    };
-
-    crate::model_refresh::fill_default_model(model, provider, effort, cached.as_ref())
+    // ⚠️ 那条路必须走 `apply_agent_write`（#654：只写盘不重载路由表 ⇒
+    //    新建的 agent 立刻发不出消息，要重启才自愈）—— 现在那条纪律收在一处。
+    crate::agent_admin::create_profile(legion_core::ports::AgentDraft {
+        id,
+        nickname,
+        personality,
+        model,
+        provider,
+        effort,
+    })
 }
 
 /// 让一个 agent 离开 —— ⭐ **移进回收站，不是 `rm -rf`**。
@@ -599,23 +565,16 @@ fn resolve_new_agent_model(
 /// 返回回收站里的落点（前端用它说「还能找回来」，但**不显示路径** ——
 /// 技术细节不上 UI，见 2026-10-25 煊的判据）。
 ///
-/// ⚠️ 跟 `create_agent` 一样：**这是平台 UI 动作，不是工具**，
-/// 不要把它注册进 PlatformToolset —— agent 结构上不该能删掉同伴。
+/// ⚠️ 「删 agent 不是工具」那条**也改了**（2026-12-07）：工具侧有
+/// `legion_agent_delete`。两边走**同一个函数**（[`crate::agent_admin::delete_profile`]），
+/// 所以「不能删总管」这条判据只在一处成立。
+///
+/// ⚠️ 工具侧还多一条执行体里的「不能删自己」—— 命令这一侧没有调用方身份，那条不适用。
 #[tauri::command]
 fn delete_agent(id: String) -> Result<String, String> {
-    let store = FsProfileStore::new(default_profiles_root());
-    let path = store.delete(&id).map_err(|e| e.to_string())?;
-
-    // ⭐ **人没了是个事件** —— `org.toml` 里也得抹掉他（#1102）。
-    //
-    // ⚠️ 为什么不靠「下次创建 agent 时顺手修」：那样中间这段时间里
-    //    `chief_of_staff` 指向一个死人，读到的是 `Stale`，而当时没人知道为什么。
-    //    见 `OrgChart::forget_agent` 的文档。
-    //
-    // ⚠️ 同样只 warn 不上抛：删人是主操作，组织文件收尾失败不该把它回滚。
-    crate::org_cmds::forget_agent_in_org(&id);
-
-    Ok(path.display().to_string())
+    // ⚠️ 组织收尾（`forget_agent_in_org`）在函数里面 —— 不是这里忘了写。
+    let removed = crate::agent_admin::delete_profile(&id)?;
+    Ok(removed.trash.display().to_string())
 }
 
 /// ⭐ **改昵称** —— 纯显示层，可改（#360 后续）。
@@ -637,14 +596,18 @@ fn delete_agent(id: String) -> Result<String, String> {
 /// **不含逻辑**：叫 core 改 + 把结果转出去。校验（非空 / 人存在 / **保住 personality**）
 /// 全在 core 里，且已单测（含「改昵称不能弄丢人格」那条）。
 ///
-/// ⚠️ 跟 `create_agent` 一样：**这是平台 UI 动作，不是工具**，
-/// 不要注册进 PlatformToolset。
+/// ⚠️ 「不是工具」那条**改了**（2026-12-07）：工具侧是 `legion_agent_update`。
+/// 两边走同一个函数（[`crate::agent_admin::update_profile`]）——
+/// 它会**一次路由表重载**把所有改动写下去，而不是这里改一次、那里再改一次。
 #[tauri::command]
 fn update_agent_nickname(id: String, nickname: String) -> Result<AgentProfile, String> {
-    let store = FsProfileStore::new(default_profiles_root());
-    store
-        .update_nickname(&id, &nickname)
-        .map_err(|e| e.to_string())
+    crate::agent_admin::update_profile(
+        &id,
+        legion_core::ports::AgentPatch {
+            nickname: Some(nickname),
+            ..Default::default()
+        },
+    )
 }
 
 /// ⭐ **换头像**（或清除：传 `null`）。
@@ -660,8 +623,9 @@ fn update_agent_nickname(id: String, nickname: String) -> Result<AgentProfile, S
 /// 在这里手写一遍「读 → 改 → 写」，漏一个字段就是**静默清空别人的昵称和人格**。
 /// 那是 core 的职责，壳里不该有第二份实现（同 `update_agent_nickname` 的判据）。
 ///
-/// ⚠️ 跟 create/nickname 一样：**这是平台 UI 动作，不是工具**，
-/// 不要注册进 PlatformToolset。
+/// ⚠️ 2026-12-07 工具侧开放了建/改/删，但**头像这一格故意不给**
+/// （`AgentPatch` 里没有 avatar）：头像是一份嵌套 JSON（path + 眼睛 + 颜色），
+/// 让 agent 拼它等于让它画头像 —— 人想要就自己在界面上换。
 #[tauri::command]
 fn update_agent_avatar(
     id: String,
@@ -686,12 +650,18 @@ fn update_agent_avatar(
 /// **整文件覆盖**写的。所以必须走 core 的 `write_meta_patched`（读 → 只换 tags → 原子写回），
 /// 壳里手写一遍就是**静默清空四轴和昵称**。那是 core 的职责，不该有第二份实现。
 ///
-/// ⚠️ 跟 create/nickname/avatar 一样：**这是平台 UI 动作，不是工具**，
-/// 不要注册进 PlatformToolset —— agent 自己改自己的评价是另一个量级的问题。
+/// ⚠️ 「不是工具」那条**改了**（2026-12-07）：工具侧 `legion_agent_update` 的
+/// `tags` 参数就是这条。同一份实现（[`crate::agent_admin::update_profile`]）。
+/// ⚠️ 空数组 = 清空评价，合法。
 #[tauri::command]
 fn update_agent_tags(id: String, tags: Vec<String>) -> Result<AgentProfile, String> {
-    let store = FsProfileStore::new(default_profiles_root());
-    store.update_tags(&id, tags).map_err(|e| e.to_string())
+    crate::agent_admin::update_profile(
+        &id,
+        legion_core::ports::AgentPatch {
+            tags: Some(tags),
+            ..Default::default()
+        },
+    )
 }
 
 /// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
@@ -2233,6 +2203,7 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
     Ok(db)
 }
 
+mod agent_admin;
 mod agent_cmds;
 mod audit_cmds;
 /// ⭐ 登录四条 IPC 的 Rust 侧（issue #594）—— 契约在前端 `lib/ipc/contract.ts`。
@@ -3286,6 +3257,13 @@ fn main() {
     //    详见 `doc_presenter` 的文件头。
     let doc_presenter = Arc::new(doc_presenter::TauriDocPresenter::new());
 
+    // ⭐ **agent 管理**（2026-12-07）—— 建 / 改 / 移除伙伴的工具侧出口。
+    //
+    // ⚠️ 跟 `doc_presenter` **同一个时序**：这里还拿不到 `AppHandle`，
+    //    所以句柄是 `OnceLock`、`setup` 里补（`AgentService::attach_agent_admin`）。
+    // ⚠️ 传给 `AgentService::new` 的就是同一份 `Arc` —— 传两份等于两个事件源。
+    let agent_admin = Arc::new(agent_admin::TauriAgentAdmin::new());
+
     // ⭐ **todo 通知口**（2026-12-03 阶段三）—— 9 条写工具改完数据靠它让面板自己刷。
     //
     // ⚠️ 跟上面 `doc_presenter` **同一个时序理由**：这里还拿不到 `AppHandle`，
@@ -3351,6 +3329,8 @@ fn main() {
         Arc::clone(&todo_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
+        // ⭐ agent 管理（2026-12-07）—— 工具侧出口；`setup` 里再补 `AppHandle`。
+        Some(Arc::clone(&agent_admin)),
     ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
@@ -3450,6 +3430,9 @@ fn main() {
                         svc.attach_doc_presenter(app.handle().clone());
                         // ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 同一时序、同一句。
                         svc.attach_todo_notifier(app.handle().clone());
+                        // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。
+                        //    ⚠️ 漏了这一行 ⇒ agent 建了新伙伴，界面不刷新（不报错）。
+                        svc.attach_agent_admin(app.handle().clone());
                     }
                     agent_cmds::AgentState::Broken(why) => {
                         // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，

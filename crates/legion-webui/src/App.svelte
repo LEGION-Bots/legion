@@ -87,7 +87,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { initManagers } from "$lib/managers/managers.svelte";
   // ⭐ 平台模块的数据变更（Rust → 前端）—— 模型清单 / todo 都靠这条推
-  import { wireDomainChanges } from "$lib/platform/change-wire";
+  import { registerDomainHandler, wireDomainChanges } from "$lib/platform/change-wire";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
   import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
   import { getPendingDocsStore } from "$lib/document/pending.svelte";
@@ -221,6 +221,20 @@ const drafts = createDraftStore();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
+
+  /*
+   * ⭐ **agent 名单变了**（2026-12-07）—— agent 通过工具建 / 改 / 移了伙伴。
+   *
+   * 两件事一起做：重扫名单（左栏 / 伙伴页） + 预热（新人的 host 要建起来，
+   * 不然发信给它会被泵报「没有这个 agent」）。
+   *
+   * ⚠️ 注册必须在 `wireDomainChanges()` **之前**（订阅之前表里就得有这一行）。
+   * ⚠️ 这里不复用启动那条 `prewarmAll()` 的时机，而是**跟着事件走** ——
+   * 启动只发生一次，而「agent 半路建了个人」是之后任何时候都会发生的。
+   */
+  registerDomainHandler("agents", () => {
+    void wb.loadAgents().then(() => wb.prewarmAll());
+  });
   /**
    * ⭐ **平台 managers 的唯一装配点**（#1366）—— 全 App 只调这一次。
    *
