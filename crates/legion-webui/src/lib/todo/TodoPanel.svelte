@@ -1519,16 +1519,39 @@
         这里只放**不属于任何一区**的独立功能（废纸篓，将来还有别的）。
       -->
       <div class="tfoot">
+        <!-- 废纸篓让出 flex-1：给右边的通知开关留位。`w-auto` 覆盖 navItem 的 `w-full`（cn 走 twMerge）。 -->
         <Button
           variant="ghost"
           class={cn(
             navItem,
+            "w-auto flex-1",
             todoStore.selection.kind === "trash" ? navOn : "hover:bg-accent hover:text-foreground",
           )}
           onclick={() => todoStore.select({ kind: "trash" })}
           title={t().todo.trash.title}
         >
           <span class="ic">{@html TRASH_ICON}</span>{t().todo.trash.title}
+        </Button>
+        <!-- ⭐ 自动通知总开关（喇叭，省 token）——放废纸篓右边（煊 2026-12-07 三易其位后定的位置）。
+             全局开关，跟废纸篓一样是"不属于任何列表"的独立功能 ⇒ 放底栏比内容头对味
+             （内容头暗示"只对当前列表生效"，但关了其实是全局不通知）。
+             ⚠️ 状态区分照聊天能力 chip（CapabilityChip）：variant 显式翻 default/outline。
+                开 = 琥珀实心 + 反白喇叭；关 = 白底描边 + 划线喇叭。
+             ⚠️ 真 <button> + aria-pressed，CDP 能真实点击验证。 -->
+        <Button
+          variant={todoStore.notifyEnabled ? "default" : "outline"}
+          size="icon-sm"
+          class="shrink-0 rounded-full"
+          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
+          aria-label={t().todo.notify.toggle}
+          aria-pressed={todoStore.notifyEnabled}
+          onclick={toggleNotify}
+        >
+          {#if todoStore.notifyEnabled}
+            <Megaphone />
+          {:else}
+            <MegaphoneOff />
+          {/if}
         </Button>
         {#if writeError}
           <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
@@ -1566,27 +1589,6 @@
             </Button>
           {/if}
         {:else}
-        <!-- ⭐ 自动通知总开关（喇叭，省 token）——放内容头最左（煊 2026-12-07 要的"左边"）。
-             ⚠️ 状态区分照聊天那排能力 chip（CapabilityChip）：variant 显式翻 default/outline。
-                开 = 琥珀实心 + 反白图标（一眼看到"现在会发通知"）；关 = 白底描边图标。
-                不再用 ghost + 变灰 —— 那样两态太像，没区分度。
-             ⚠️ 图标用 megaphone（喇叭），不是 volume（音量键）。
-             ⚠️ 真 <button> + aria-pressed，CDP 能真实点击验证。 -->
-        <Button
-          variant={todoStore.notifyEnabled ? "default" : "outline"}
-          size="icon-sm"
-          class="rounded-full"
-          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
-          aria-label={t().todo.notify.toggle}
-          aria-pressed={todoStore.notifyEnabled}
-          onclick={toggleNotify}
-        >
-          {#if todoStore.notifyEnabled}
-            <Megaphone />
-          {:else}
-            <MegaphoneOff />
-          {/if}
-        </Button>
         {#if dotVar}<span class="cd" style="background:var({dotVar})"></span>{/if}
         <!--
           ⭐ 标题 + 改名按钮（煊 2026-10-19：`开发 ✎`，点 ✎ 就能改）。
