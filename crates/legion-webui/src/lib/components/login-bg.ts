@@ -126,13 +126,18 @@ function toRgb(cssColor: string, fallback: RGB): RGB {
   c.height = 1;
   const g = c.getContext("2d", { willReadFrequently: true });
   if (!g) return fallback;
+  // ⚠️ TS 的控制流收窄**不进闭包**：`paint` 是嵌套函数，TS 认为调用时机不可知，
+  //    所以 `if (!g)` 之后在 `paint` 里 `g` 依然是 `CanvasRenderingContext2D | null`，
+  //    报 TS18047 × 5。用带类型的局部量收口 —— **本文件第二次踩**（另一处是 `ctx2d`）。
+  //    教训：改完代码要**重跑闸门**，不能引用改动前那次绿（bbebfa0 就是这么红的）。
+  const g2: CanvasRenderingContext2D = g;
 
   function paint(sentinel: string): RGB {
-    g.clearRect(0, 0, 1, 1);
-    g.fillStyle = sentinel;
-    g.fillStyle = cssColor;
-    g.fillRect(0, 0, 1, 1);
-    const d = g.getImageData(0, 0, 1, 1).data;
+    g2.clearRect(0, 0, 1, 1);
+    g2.fillStyle = sentinel;
+    g2.fillStyle = cssColor;
+    g2.fillRect(0, 0, 1, 1);
+    const d = g2.getImageData(0, 0, 1, 1).data;
     return [d[0], d[1], d[2]];
   }
 
@@ -195,6 +200,21 @@ export function loginField(canvas: HTMLCanvasElement, options: LoginFieldOptions
 
   const mouse = { x: -1e9, y: -1e9, active: false };
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  /**
+   * ⚠️ **主题切换必须自己盯，不能靠 `prefers-color-scheme`**（2026-12-07 实测）。
+   *
+   * legion 切主题**只改 `:root[data-theme]` 一个属性**（`app.css` 文件头，
+   * `mode.ts` 写得很明白）⇒ `color-scheme` 变了、`light-dark()` 重算了，
+   * 但 **`matchMedia("(prefers-color-scheme: dark)")` 一点反应都没有**。
+   *
+   * 而 `bg` / `dot` / `line` 只在初始化时读一次 ⇒ 用户切主题后登录页背景
+   * **还是旧主题的底色**：浅色页上抹一层黑。上一轮我分别用两种初始状态加载
+   * 页面截图「验过」两态，那是**两份不同的树**，不是运行时切换 —— 没验到这条。
+   *
+   * ⇒ 两条路都听：`[data-theme]` 属性变化（应用内切）+ 系统主题变化。
+   */
+  const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const themeObserver = new MutationObserver(() => onThemeChange());
 
   let raf = 0;
   let last = 0;
@@ -475,6 +495,18 @@ export function loginField(canvas: HTMLCanvasElement, options: LoginFieldOptions
     }
   }
 
+  /** 主题变了 ⇒ 重读颜色，并**立即**把整屏刷成新底色 */
+  function onThemeChange(): void {
+    if (destroyed) return;
+    refreshColors();
+    // ⚠️ 不能只靠下一帧：`draw()` 的余晖是「每帧把旧像素压回底色一点点」
+    // （`rgba(bg, CFG.trail)`），切主题后会有一段旧色鬼影，半黑半白很难看。
+    // ⇒ 立刻用不透明新底色盖一遍，再让动画继续。
+    ctx.fillStyle = rgba(bg, 1);
+    ctx.fillRect(0, 0, W, H);
+    if (reduceMotion.matches) draw();
+  }
+
   refreshColors();
   rebuild();
   if (!reduceMotion.matches) start();
@@ -484,6 +516,11 @@ export function loginField(canvas: HTMLCanvasElement, options: LoginFieldOptions
   window.addEventListener("resize", onResize);
   document.addEventListener("visibilitychange", onVisibility);
   reduceMotion.addEventListener("change", onReduceMotionChange);
+  darkScheme.addEventListener("change", onThemeChange);
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
 
   return {
     update(next: LoginFieldOptions = {}): void {
@@ -501,6 +538,8 @@ export function loginField(canvas: HTMLCanvasElement, options: LoginFieldOptions
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibility);
       reduceMotion.removeEventListener("change", onReduceMotionChange);
+      darkScheme.removeEventListener("change", onThemeChange);
+      themeObserver.disconnect();
       nodes = [];
       weight = new Float32Array(0);
     },
