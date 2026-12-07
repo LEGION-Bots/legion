@@ -199,9 +199,7 @@ impl Tool for LegionAgentCreateTool {
 
         let effort = match args.get("effort") {
             None | Some(Value::Null) => None,
-            Some(v) => match serde_json::from_value(
-                v.clone(),
-            ) {
+            Some(v) => match serde_json::from_value(v.clone()) {
                 Ok(e) => Some(e),
                 Err(e) => {
                     return Ok(failure(
@@ -452,7 +450,10 @@ mod tests {
             Ok(vec![])
         }
         fn create(&self, draft: AgentDraft) -> Result<AgentProfile, String> {
-            self.calls.lock().unwrap().push(format!("create:{}", draft.id));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("create:{}", draft.id));
             Err("测试替身不真建".to_string())
         }
         fn update(&self, id: &str, patch: AgentPatch) -> Result<AgentProfile, String> {
