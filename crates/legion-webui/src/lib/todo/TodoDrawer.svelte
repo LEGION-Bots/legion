@@ -33,9 +33,12 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Calendar } from "$lib/components/ui/calendar/index.js";
+  import * as Popover from "$lib/components/ui/popover/index.js";
+  import { parseDate, type DateValue } from "@internationalized/date";
   import { cn } from "$lib/utils.js";
   import { Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
-  import { t } from "$lib/i18n/index.svelte";
+  import { getLocale, t } from "$lib/i18n/index.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
   import {
@@ -335,9 +338,16 @@
    * | 打开另一条 | **清空** |
    */
   /** 编辑态（同一时刻只能编辑一项 —— 含标题） */
-  type EditField = "title" | "due" | "assignee" | "tags" | null;
+  type EditField = "title" | "assignee" | "tags" | null;
   let editing = $state<EditField>(null);
-  let dueDraft = $state("");
+  /**
+   * 截止日期 popover 开着没。
+   *
+   * ⚠️ 它**不在** `editing` 里 —— `editing` 管的是「字段原地变成输入框」，
+   *    而日期现在是弹浮层，字段本身一直是那个按钮。混在一起会让
+   *    「同一时刻只能编辑一项」那条规则（`editing` 一个变量）被撑破。
+   */
+  let dueOpen = $state(false);
   let tagDraft = $state("");
 
   // ── 标题编辑 ──
@@ -364,6 +374,7 @@
     // 关闭：收起编辑态，但**草稿保留**（下次打开同一条还在）
     if (cur === null) {
       editing = null;
+      dueOpen = false; // 浮层必须跟着抽屉一起消失（否则会飘在列表上方）
       return;
     }
 
@@ -376,7 +387,7 @@
     if (lastId !== null && cur !== lastId) {
       noteDraft = "";
       editing = null;
-      dueDraft = "";
+      dueOpen = false;
       tagDraft = "";
       titleDraft = "";
     }
@@ -603,41 +614,59 @@
     })();
   });
 
-  function startEditDue() {
-    dueDraft = isoToDateInput(item?.dueAt ?? null);
-    editing = "due";
-  }
-
   /**
-   * 提交截止日期。
+   * ⭐ **截止日期 = shadcn Calendar + Popover**（煊 2026-12-07 拍板）。
    *
-   * ⚠️ 幂等保护：`onblur` 和 `Enter` 都会调它，改完 `editing = null`
-   * 之后再进来就什么都不做（否则会发两次 IPC）。
+   * ## 换掉了什么
    *
-   * ⚠️ 清空用**空串** `""`，不是 `null`/`undefined` ——
-   * 后两个在 serde 里都是 `None` = "不改"（见 `TodoItemPatch.dueAt` 注释）。
+   * 原来是 `<Input type="date">` —— 外层虽然是 shadcn 的 `Input`，
+   * 但 `type="date"` 把渲染和弹层交给了**浏览器自己的日历控件**：
+   * Chromium 弹的是英文 `Dec 2026` / `Su Mo Tu…`，Safari / Firefox 又各不相同，
+   * 主题变量一个都不认。那行 `[color-scheme:light_dark]` 就是给它打的补丁
+   * （唯一作用是别在暗色下白得刺眼）—— 真组件不需要补丁。
+   *
+   * ## ⚠️ 推翻了文件开头「编辑态原地替换、不弹浮层」那条
+   *
+   * 那条的理由是「抽屉已经是一层，再弹一层会叠三层」。这里重新算过：
+   *   · 抽屉是手搭的 `div.scrim(z-20) + div.drawer`，**不是** shadcn 的 modal，
+   *     它没有自己的 portal 层；
+   *   · Popover 的 content 走 portal 到 body、`z-50`，只盖一层，不参与抽屉的方向键/焦点陷阱。
+   * ⇒ 实际是「抽屉一层 + 浮层一层」，跟「三层」不是一回事。
+   * ⚠️ 代价是真的会盖住字段左侧一小块：日历浮层实测 **232×278**（`getBoundingClientRect`，
+   *    不是估的），抽屉 440px —— 选完自动关，只盖一瞬间。
+   *
+   * ## 为什么不再有 `commitDue` / `onblur` / `Enter`
+   *
+   * 原来值先进草稿 `dueDraft`，靠 `Enter` / `blur` 提交，于是要处理
+   * 「blur 和 Enter 都触发 ⇒ 发两次 IPC」的幂等，还要给清空叉挂 `onmousedown`
+   * 防止 blur 抢跑。日历是**点一下就是一个决定**，这两处竞态整个消失。
+   *
+   * ⚠️ `v.toString()` 是 `YYYY-MM-DD`（`@internationalized/date` 的契约），
+   *    所以直接喂 `dateInputToIso` —— 跟旧的 input 值**同一个入口**，
+   *    「本地日期 → 当天本地 00:00 的 ISO」这条换算不重写第二份。
    */
-  async function commitDue() {
+  const dueValue = $derived.by((): DateValue | undefined => {
+    const s = isoToDateInput(item?.dueAt ?? null);
+    return s ? parseDate(s) : undefined;
+  });
+
+  /** 选了某一天 ⇒ 立即写库（没有草稿中间态）。 */
+  async function pickDue(v: DateValue | undefined) {
     const cur = item;
-    if (!cur || editing !== "due") return;
-    const next = dateInputToIso(dueDraft);
+    if (!cur || !v) return;
+    dueOpen = false;
+    const next = dateInputToIso(v.toString());
+    if (next === null) return;
     const curIso = cur.dueAt ?? null;
-
-    // 没变就不发请求（省一次 refresh，也避免界面闪一下）
-    const same =
-      (next === null && curIso === null) ||
-      (next !== null && curIso !== null && Date.parse(next) === Date.parse(curIso));
-    editing = null;
-    if (same) return;
-
-    await todoStore.patchItem(cur.id, { dueAt: next ?? "" });
+    // 没变就不发请求（省一次 refresh，也避免界面闪一下）—— 同旧 commitDue
+    if (curIso !== null && Date.parse(next) === Date.parse(curIso)) return;
+    await todoStore.patchItem(cur.id, { dueAt: next });
   }
 
   async function clearDue() {
     const cur = item;
     if (!cur) return;
-    editing = null;
-    dueDraft = "";
+    dueOpen = false;
     await todoStore.patchItem(cur.id, { dueAt: "" });
   }
 
@@ -782,43 +811,59 @@
 
         <!--
           ⭐ 元信息**可编辑**（除了状态）。
-          ⚠️ 编辑态是**原地替换**，不是弹浮层 —— 抽屉已经是一层，再弹一层会叠三层。
+          ⚠️ 除截止日期外，编辑态是**原地替换** —— 抽屉已经是一层，再弹一层会叠三层。
+          ⚠️ **截止日期是例外**（煊 2026-12-07 拍板）：浏览器自带的日历控件
+             （`<input type="date">` 弹的那套）不认我们的主题，Chrome / Safari / Firefox
+             三套长相、一套英文月份名。换成 shadcn 的 Popover + Calendar。
+             层数重算过：抽屉是手搭的 `scrim(z-20)`，Popover portal 到 body、`z-50`
+             ⇒ 仍然只有一层浮层，跟「三层」不是一回事。理由见 `dueValue` 上面的注释。
         -->
-        <div class="d-field" class:editing={editing === "due"}>
+        <div class="d-field">
           <span class="k">{t().todo.drawer.due}</span>
-          {#if editing === "due"}
-            <Input
-              type="date"
-              class={cn(fieldInput, "[color-scheme:light_dark]")}
-              bind:value={dueDraft}
-              onkeydown={(e) => {
-                if (e.key === "Enter") void commitDue();
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation(); // ⚠️ 同标题：否则抽屉被 Esc 关掉
-                  editing = null;
-                }
-              }}
-              onblur={() => void commitDue()}
-            />
+          <Popover.Root bind:open={dueOpen}>
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <Button {...props} variant="ghost" size="sm" class={fieldBtn}>
+                  {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
+                    <span class="v" class:overdue={isOverdue(item, nowMs)}>
+                      {dueLabel(item.dueAt, nowMs, t().todo.due)}
+                    </span>
+                  {:else}
+                    <span class="v empty">{t().todo.drawer.dueEmpty}</span>
+                  {/if}
+                </Button>
+              {/snippet}
+            </Popover.Trigger>
+            <!--
+              ⚠️ `w-auto p-0`：`.cn-popover-content` 自带 `w-72`（288px）和 `p-2.5`，
+                 日历自己已有 `.cn-calendar` 的 `p-2` ⇒ 不压掉就是 288px 宽 + 双套内边距。
+              ⚠️ `locale` 不传就恒为 `en-US`（`calendar.svelte` 的默认值），
+                 中文下会显示 `December 2026` / `Su Mo`。
+            -->
+            <Popover.Content class="w-auto p-0" align="start">
+              <Calendar
+                type="single"
+                value={dueValue}
+                placeholder={dueValue}
+                locale={getLocale()}
+                calendarLabel={t().todo.drawer.calendarLabel}
+                onValueChange={(v) => void pickDue(v)}
+              />
+            </Popover.Content>
+          </Popover.Root>
+          {#if item.dueAt}
+            <!--
+              ⚠️ 这里原来的 `onmousedown` preventDefault 是**防原生日期框 blur 抢先写库**的接线。
+                 日历是点一下就是一个决定、没有 blur 提交路径 ⇒ 那条接线跟着没了，
+                 不是因为不好看。删掉的理由要能说清，不能只删不解释。
+            -->
             <Button
               variant="ghost"
               size="icon-xs"
               class={clearBtn}
               title={t().todo.drawer.clear}
-              onmousedown={(e) => e.preventDefault()}
               onclick={() => void clearDue()}><X /></Button
             >
-          {:else}
-            <Button variant="ghost" size="sm" class={fieldBtn} onclick={() => startEditDue()}>
-              {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                <span class="v" class:overdue={isOverdue(item, nowMs)}>
-                  {dueLabel(item.dueAt, nowMs, t().todo.due)}
-                </span>
-              {:else}
-                <span class="v empty">{t().todo.drawer.dueEmpty}</span>
-              {/if}
-            </Button>
           {/if}
         </div>
 

@@ -1309,6 +1309,8 @@ export const en: Messages = {
       reject: "Send back",
       due: "Due",
       dueEmpty: "Set a date",
+      /** aria-label for the calendar (screen readers read "<this> December 2026") */
+      calendarLabel: "Due date",
       assignee: "Assignee",
       assigneeEmpty: "Assign to…",
       /** 候选列表没拉到时的提示（#1366）—— 必须能看见，否则「只有两项」跟「真没别人」长得一样 */
