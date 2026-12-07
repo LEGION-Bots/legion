@@ -1324,9 +1324,19 @@ export const en: Messages = {
       send: "Send",
       hintSubmit: "⌘⏎ to send",
       hintClose: "Esc to close",
-      /** delete item at drawer bottom (soft-delete to cancelled, reversible) */
-      deleteItem: "Delete this",
-      deleteHint: "Soft delete — can be restored from Cancelled",
+      /**
+       * Cancel this item (soft-delete to `cancelled`, reversible).
+       *
+       * ⚠️ Not "Delete" (2026-12-07): the backend only flips the status to
+       *    `cancelled` — nothing is erased. Saying "Delete" makes people think
+       *    it's gone for good. Keep the word "delete" for real removals.
+       *
+       * ⚠️ And not bare "Cancel" either: this button sits right next to the
+       *    note composer's submit button, where "Cancel" reads as "discard this
+       *    edit". "Cancel this" names the *item*, not the draft.
+       */
+      cancelItem: "Cancel this",
+      cancelHint: "Can be restored from Cancelled",
       editTitle: "Click to edit title",
       clear: "Clear",
       assigneeNone: "Unassigned",
