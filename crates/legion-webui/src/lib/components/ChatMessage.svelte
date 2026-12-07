@@ -21,6 +21,8 @@
   import { copyText, downloadFeedbackFor, saveTextAs } from "$lib/ui/clipboard";
   import { displayError } from "$lib/chat/error-text";
   import { isDevBuild } from "$lib/platform/build-mode";
+  import * as Alert from "$lib/components/ui/alert";
+  import { CircleAlert } from "@lucide/svelte";
 
   let {
     message,
@@ -737,7 +739,10 @@
           · 右段 `status === "done"` 就画 —— 跟有没有耗时**无关**
       -->
       {#if message.status === "error"}
-        <p class="err">✕ {errText}</p>
+        <Alert.Root variant="destructive" class="err">
+          <CircleAlert />
+          <Alert.Description>{errText}</Alert.Description>
+        </Alert.Root>
       {/if}
 
       {#if message.kind === "assistant" && message.status !== "streaming"}
@@ -1176,19 +1181,29 @@
     padding-left: 0;
   }
 
-  .err {
-    margin: var(--sp-1) 0 0;
-    color: var(--danger);
-    font-size: var(--fs-meta);
-    /* ⚠️ 长错误兜底（issue 237）—— 错误文本来自后端，长度不由前端决定：
-       上游解析失败时曾经是整坨响应 JSON，撑爆整个聊天区。
-       （别在这里写 `#数字`：check-tokens 会把它当 hex 色值） */
-    line-height: var(--lh-body);
-    /* 最多 6 行（跟字号联动：改 --fs-base 时自动跟着走），超出滚动 */
-    max-height: calc(var(--fs-meta) * var(--lh-body) * 6);
+  /*
+   * 失败提示：shadcn Alert（destructive）。
+   *
+   * 颜色 / 边框 / 圆角 / 图标 sizing 全交给 Alert 组件的 variant 和 utilities，
+   * 这里只补 Alert 不管的**布局**和**长错误兜底**（issue 237）——
+   * ⚠️ 本文件 scoped CSS 是无层的，会压过 layered utilities。所以：
+   *   · 绝不写 color / font-size —— 那会压死 variant 的 text-destructive，
+   *     也违背「颜色只走 token、不在这里覆盖」的约定。
+   *   · 只写 Alert 没有声明的属性：margin / max-height / overflow / overflow-wrap。
+   *
+   * 错误文本来自后端，长度不由前端决定：上游解析失败时曾经是整坨响应 JSON，
+   * 撑爆整个聊天区。最多 6 行（跟字号联动），超出滚动；
+   * 无空格的长串（长路径 / 长 JSON 单行）也要换行，否则只会横向溢出。
+   * （别在这里写 `#数字`：check-tokens 会把它当 hex 色值）
+   */
+  /* ⚠️ :global 必须有 —— .err 是传给子组件 Alert.Root 的 class prop，
+     Svelte 的 scoped 编译器看不到子组件内部会挂它，会判 unused 并**不注入样式**
+     （实测：不加 :global 时长错误 max-height/overflow 全失效）。 */
+  :global(.err) {
+    margin-top: var(--sp-1);
+    /* max-height 里的字号跟 Alert 默认 text-sm 对齐（14px × 1.6 × 6） */
+    max-height: calc(14px * var(--lh-body) * 6);
     overflow-y: auto;
-    /* 无空格的长串（长路径 / 长 JSON 单行）在这里换行，
-       否则 overflow 只会横向溢出、不换行 */
     overflow-wrap: anywhere;
   }
 </style>
