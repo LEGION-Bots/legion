@@ -1232,6 +1232,12 @@ export const en: Messages = {
       list: "List",
       board: "Board",
     },
+    /** Global auto-notify toggle (speaker button, saves tokens) */
+    notify: {
+      on: "Changes to todos notify the people and agents involved",
+      off: "Auto-notify is off — changes won't wake anyone (saves tokens)",
+      toggle: "Toggle auto-notify",
+    },
     sections: {
       views: "Smart views",
       groups: "Groups",

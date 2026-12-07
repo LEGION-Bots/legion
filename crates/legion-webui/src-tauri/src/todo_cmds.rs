@@ -22,6 +22,20 @@
 
 use legion_core::domain::todo::{TodoItemInput, TodoItemPatch, TodoQuery, ASSIGNEE_USER};
 use legion_core::todo;
+
+/// ⭐ 读 todo 自动通知的总开关（省 token 那道）。
+///
+/// 只转发：开没开是 core 仓储里的一行，壳里不判断。
+#[tauri::command]
+pub fn get_todo_notify_enabled(db: State<'_, TodoDb>) -> Result<bool, String> {
+    Ok(todo::notify_enabled(db.get()?))
+}
+
+/// ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。
+#[tauri::command]
+pub fn set_todo_notify_enabled(db: State<'_, TodoDb>, enabled: bool) -> Result<(), String> {
+    todo::set_notify_enabled(db.get()?, enabled).map_err(err)
+}
 use tauri::State;
 
 use crate::change_events;

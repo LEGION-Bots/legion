@@ -69,13 +69,26 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Star from "@lucide/svelte/icons/star";
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
+  import Volume2 from "@lucide/svelte/icons/volume-2";
+  import VolumeX from "@lucide/svelte/icons/volume-x";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
   onMount(() => {
     nowMs = Date.now();
     void todoStore.refresh();
+    void todoStore.loadNotify();
   });
+
+  /** 喇叭：开 = 亮色 / 关 = 压暗 + 划掉。点它切换自动通知（省 token）。 */
+  async function toggleNotify() {
+    try {
+      await todoStore.setNotify(!todoStore.notifyEnabled);
+    } catch {
+      // setNotify 已回退本地状态；这里只留个 console 痕，不让未捕获的 promise 炸界面
+      console.error("[todo] 切换自动通知失败");
+    }
+  }
 
   const tree = $derived(buildTree(todoStore.groups, todoStore.lists));
 
@@ -1635,6 +1648,24 @@
             </ToggleGroup.Item>
           </ToggleGroup.Root>
         {/if}
+        <!-- ⭐ 自动通知总开关（喇叭，省 token）——紧跟视图切换，宽窄屏都在。
+             开 = 亮色实心喇叭；关 = 压暗 + 划掉喇叭（VolumeX）。
+             ⚠️ 用真 <button> + aria-pressed，CDP 能真实点击验证（合成事件测不出焦点）。 -->
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class={cn("shrink-0", todoStore.notifyEnabled ? "text-foreground" : "text-muted-foreground opacity-60")}
+          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
+          aria-label={t().todo.notify.toggle}
+          aria-pressed={todoStore.notifyEnabled}
+          onclick={toggleNotify}
+        >
+          {#if todoStore.notifyEnabled}
+            <Volume2 class="size-4" />
+          {:else}
+            <VolumeX class="size-4" />
+          {/if}
+        </Button>
         {/if}
       </div>
 

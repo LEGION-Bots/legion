@@ -3470,6 +3470,11 @@ export interface Commands {
   /** 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。 */
   deleteTodoGroup: { args: { id: string }; result: boolean };
 
+  /** ⭐ 读 todo 自动通知的总开关（省 token 那道）。true = 会发唤醒信。 */
+  getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
+  /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */
+  setTodoNotifyEnabled: { args: { enabled: boolean }; result: void };
+
   // ============ ⭐ 日志（崩溃留痕）============
 
   /**

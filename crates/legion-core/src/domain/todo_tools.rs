@@ -241,6 +241,32 @@ pub fn tools() -> Vec<ToolDescriptor> {
             ui_resource: None,
             visibility: None,
         },
+        // ══════════════════════════════════════════════════════════
+        // 全局设置
+        // ══════════════════════════════════════════════════════════
+        ToolDescriptor {
+            icons: vec![],
+            name: "legion_todo_notify".to_string(),
+            description: Some(
+                "查看 / 切换 todo 自动通知的总开关——关掉后任何人改 todo 都不发唤醒信，省 token。\n\
+                 \n\
+                 ⚠️ 全局开关，影响所有人和 agent，不是某一条 todo。\n\
+                 ⚠️ 关的是传呼叫醒，本机面板刷新不受影响。\n\
+                 · 空参 = 读当前状态；要改就传 enabled。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "enabled": {
+                        "type": "boolean",
+                        "description": "要设成的状态。不传 = 只读当前状态，不改"
+                    }
+                }
+            })),
+            ui_resource: None,
+            visibility: None,
+        },
     ]
 }
 
@@ -248,13 +274,15 @@ pub fn tools() -> Vec<ToolDescriptor> {
 mod tests {
     use super::*;
 
-    /// ⭐ 9 个工具，名字全对、不重名、都有 schema。
+    /// ⭐ 10 个工具，名字全对、不重名、都有 schema。
     ///
     /// 这条测试防的是**加工具时手滑**（复制粘贴忘改名字 ⇒ 两个同名工具）。
+    /// 数量写死：加减工具必须来改这一行 —— 第 10 个是 `legion_todo_notify`
+    /// （2026-12-07 补的省 token 总开关）。
     #[test]
-    fn nine_todo_tools_with_unique_names_and_schema() {
+    fn ten_todo_tools_with_unique_names_and_schema() {
         let ts = tools();
-        assert_eq!(ts.len(), 9, "8 个 + groups（2026-10-21 补的）");
+        assert_eq!(ts.len(), 10, "9 个 + notify 开关（2026-12-07 补的）");
 
         let mut names: Vec<&str> = ts.iter().map(|t| t.name.as_str()).collect();
         names.sort_unstable();

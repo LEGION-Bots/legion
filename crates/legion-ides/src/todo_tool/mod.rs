@@ -39,9 +39,11 @@
 //! 一个文件塞 9 个 `impl Tool` 会到 1500 行，改一条要在一堆别人的 `call` 里翻。
 
 mod read;
+mod settings;
 mod write;
 
 pub use read::{LegionTodoGroupsTool, LegionTodoListTool, LegionTodoMyTool, LegionTodoStatusTool};
+pub use settings::LegionTodoNotifyTool;
 pub use write::{
     LegionTodoAddTool, LegionTodoClaimTool, LegionTodoDeleteTool, LegionTodoNoteTool,
     LegionTodoUpdateTool,

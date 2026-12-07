@@ -85,6 +85,14 @@ function createTodoStore() {
   // ⇒ 现在的规矩：**选了看板就一直看板**，切视图不重置。
   let viewMode = $state<TodoViewMode>("list");
 
+  /**
+   * 自动通知总开关（省 token）。
+   *
+   * ⚠️ 默认 `true` 跟 core 的 fail-open 一致 —— 读失败 / 还没加载时按「会通知」画，
+   * 不画成「已关闭」骗人（真关了才由库里的值盖掉）。
+   */
+  let notifyEnabled = $state(true);
+
   // ── 当前内容 ──
   let items = $state<TodoItem[]>([]);
   /**
@@ -243,6 +251,23 @@ function createTodoStore() {
   async function setIncludeDone(v: boolean) {
     includeDone = v;
     await loadContent();
+  }
+
+  /** 读通知总开关（onMount 调一次）。 */
+  async function loadNotify() {
+    notifyEnabled = await ipc.call("getTodoNotifyEnabled", {});
+  }
+
+  /** 开 / 关自动通知。先乐观更新，失败回退，别让界面说谎。 */
+  async function setNotify(enabled: boolean) {
+    const before = notifyEnabled;
+    notifyEnabled = enabled;
+    try {
+      await ipc.call("setTodoNotifyEnabled", { enabled });
+    } catch (e) {
+      notifyEnabled = before;
+      throw e;
+    }
   }
 
   // ── 写操作 ──
@@ -450,6 +475,11 @@ function createTodoStore() {
     get includeDone() {
       return includeDone;
     },
+    get notifyEnabled() {
+      return notifyEnabled;
+    },
+    loadNotify,
+    setNotify,
     get collapsedGroups() {
       return collapsedGroups;
     },
