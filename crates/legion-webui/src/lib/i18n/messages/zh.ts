@@ -1818,6 +1818,12 @@ export const zh = {
       list: "列表",
       board: "看板",
     },
+    /** 自动通知总开关（喇叭按钮，省 token） */
+    notify: {
+      on: "改动 todo 会通知相关的人和 agent",
+      off: "已关闭自动通知，改动 todo 不会叫醒任何人（省 token）",
+      toggle: "切换自动通知",
+    },
     /** 左树的分节标题 */
     sections: {
       views: "智能视图",

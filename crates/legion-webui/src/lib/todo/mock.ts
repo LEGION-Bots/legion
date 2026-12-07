@@ -63,6 +63,8 @@ type State = {
    * 数据还在，只是谁都不显示。跟 core 的 `deleted_at` 对齐。
    */
   deletedListIds: Set<string>;
+  /** todo 自动通知总开关（省 token）。mock 里默认开，跟 core 的 fail-open 一致。 */
+  notifyEnabled: boolean;
 };
 
 /**
@@ -73,7 +75,8 @@ type State = {
 export const TRASH_GROUP_ID = "trash";
 
 function seed(scenario: TodoScenario): State {
-  if (scenario === "empty") return { groups: [], lists: [], items: [], deletedListIds: new Set() };
+  if (scenario === "empty")
+    return { groups: [], lists: [], items: [], deletedListIds: new Set(), notifyEnabled: true };
 
   const t = (d: number) => {
     const dt = new Date(Date.now() + d * 86_400_000);
@@ -198,6 +201,7 @@ function seed(scenario: TodoScenario): State {
     lists: [lDesign, lDev, lHome],
     items,
     deletedListIds: new Set(),
+    notifyEnabled: true,
   };
   recomputeCounts(state);
   return state;
@@ -249,6 +253,7 @@ export function todoMockState(): State {
     lists: state.lists.map((l) => ({ ...l })),
     items: state.items.map((i) => ({ ...i })),
     deletedListIds: new Set(state.deletedListIds),
+    notifyEnabled: state.notifyEnabled,
   };
 }
 
@@ -543,5 +548,11 @@ export const todoMockHandlers = {
     );
     for (const l of targets) state.deletedListIds.add(l.id);
     return targets.length;
+  },
+
+  getTodoNotifyEnabled: async () => state.notifyEnabled,
+
+  setTodoNotifyEnabled: async ({ enabled }: { enabled: boolean }) => {
+    state.notifyEnabled = enabled;
   },
 };

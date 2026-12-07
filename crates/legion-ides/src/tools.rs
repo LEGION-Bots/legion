@@ -625,6 +625,8 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(LegionTodoNoteTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoClaimTool::new(ctx.clone())));
         set.add(Arc::new(LegionTodoDeleteTool::new(ctx.clone())));
+        // ⭐ 通知总开关（省 token）—— 跟其余 9 条共用同一份 db，读到的是同一份开关。
+        set.add(Arc::new(LegionTodoNotifyTool::new(ctx.clone())));
     }
 
     // ⭐ **agent 管理**（2026-12-07）—— 条件性工具：没有 admin 就**一条都不装**。

@@ -2022,6 +2022,14 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.deleteTodoGroup(args);
   },
+  getTodoNotifyEnabled: async () => {
+    await maybeDelay();
+    return todoMockHandlers.getTodoNotifyEnabled();
+  },
+  setTodoNotifyEnabled: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.setTodoNotifyEnabled(args);
+  },
 
   // ---------- ⭐ 后台任务（issue #571，假实现在 `lib/processes/mock.ts`）----------
   //

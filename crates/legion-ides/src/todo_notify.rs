@@ -11,9 +11,11 @@
 //! 后者才是阶段四补的那一半。`#1355` 解决的是「A 改了、**A 的用户**看得见」；
 //! 这里解决的是「A 把活派给了 B，**B 得知道**」。
 //!
-//! # 判据全在 core，这里只做三件事
+//! # 判据全在 core，这里只做四件事
 //!
 //! ```text
+//! core::todo::notify_enabled  →  总闸：用户关了通知就一个字都不发（省 token）
+//!        ↓
 //! core::todo::notice_for      →  该通知谁 + 变了什么（全仓唯一判据）
 //!        ↓
 //! 这里                         ① 身份串 → 地址
@@ -23,6 +25,8 @@
 //!
 //! ⚠️ **不在这里判「该不该发」**。那件事一旦两处都判，agent 那条路和用户那条路
 //! 迟早分叉 —— 而那正是「同一件事两个真相」的经典形状。
+//! ⓪ 那道总闸也不在这里判：开没开是 core 仓储里读出来的一个 bool，这里只照着
+//! 做。开关是全局偏好（省 token），不是「这次变化值不值得发」的业务判据。
 //!
 //! # 失败不抛
 //!
@@ -192,6 +196,14 @@ pub fn send(
 ///
 /// 它永远不 panic、永远不返回错误 —— 见文件头「失败不抛」。
 pub fn notify(db: &Db, before: Option<&TodoItem>, after: &TodoItem, actor: &str) {
+    // ⓪ 总闸：用户为了省 token 关了自动通知 ⇒ 一个字都不发，连判据都不跑。
+    //    ⚠️ 关的是**传呼中心发信**（叫醒人 / agent），不是本机面板刷新的
+    //    `TodoNotifier` —— 那个停了用户自己改完待办界面不动，是添堵不是省 token。
+    //    `notify_enabled` 读不到 = 开（fail-open），老库升级不改变行为。
+    if !legion_core::todo::notify_enabled(db) {
+        return;
+    }
+
     // ① 该不该发、发给谁 —— 判据在 core
     let Some(notice) = notice_for(before, after, actor) else {
         return;
@@ -246,6 +258,8 @@ mod tests {
     fn fresh() -> Arc<Db> {
         let db = Db::open_in_memory().unwrap();
         migrate(&db).unwrap();
+        // 通知总闸要读 todo_setting 表（todo module 的迁移账本，跟 mail 各自记版本）
+        legion_core::todo::migrate(&db).unwrap();
         Arc::new(db)
     }
 
@@ -409,6 +423,44 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// ⭐⭐ **总闸关了 ⇒ 原本会发信的改动也一封信都不发**（省 token 的那道开关）。
+    ///
+    /// 这条钉的是「关了之后**用户和 agent 两条路都不发**」里 agent 那条：
+    /// `notify()` 是所有写入口的汇合点，总闸拦在这一层，两个入口一起停。
+    #[test]
+    fn notify_off_sends_nothing_even_for_a_real_change() {
+        let db = fresh();
+        // 先把总闸关掉。
+        legion_core::todo::set_notify_enabled(&db, false).unwrap();
+
+        // 这个改动在总闸开着时**一定会发信**（派给用户、actor 是 agent）
+        let before = item(None, "agent:adai");
+        let mut after = item(Some(ASSIGNEE_USER), "agent:adai");
+        after.status = TodoStatus::Doing;
+        notify(&db, Some(&before), &after, "agent:adai");
+
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM mail_message"),
+            0,
+            "总闸关了 ⇒ 一个字都不发"
+        );
+    }
+
+    /// 总闸重开后恢复发信 —— 关/开这一对不能只做了一半（关了再也开不回来）。
+    #[test]
+    fn notify_on_again_restores_sending() {
+        let db = fresh();
+        legion_core::todo::set_notify_enabled(&db, false).unwrap();
+        legion_core::todo::set_notify_enabled(&db, true).unwrap();
+
+        let before = item(None, "agent:adai");
+        let mut after = item(Some(ASSIGNEE_USER), "agent:adai");
+        after.status = TodoStatus::Doing;
+        notify(&db, Some(&before), &after, "agent:adai");
+
+        assert_eq!(count(&db, "SELECT count(*) FROM mail_message"), 1);
     }
 
     /// ⚠️ **自己改自己名的活 ⇒ 一封信都不发。**

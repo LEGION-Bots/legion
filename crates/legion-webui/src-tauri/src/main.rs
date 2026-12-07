@@ -3677,6 +3677,9 @@ fn main() {
             todo_cmds::delete_todo_item,
             todo_cmds::delete_todo_list,
             todo_cmds::delete_todo_group,
+            // ⭐ 通知总开关（省 token）—— 读 / 写
+            todo_cmds::get_todo_notify_enabled,
+            todo_cmds::set_todo_notify_enabled,
             // ⭐ 后台任务（issue #571）—— UI 的入口。
             //
             // ⚠️ 这三个之前**一条都不存在**：`processes` 从 #495 起只服务

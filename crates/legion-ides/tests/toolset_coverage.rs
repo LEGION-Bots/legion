@@ -384,14 +384,15 @@ fn every_executor_has_a_declaration() {
 ///
 /// ## 为什么这条要单独钉，而不是靠上面那条
 ///
-/// 上面那条只保证「声明集 ⊆ 执行集」。这条保证的是**具体那 9 个名字**
+/// 上面那条只保证「声明集 ⊆ 执行集」。这条保证的是**具体那 10 个名字**
 /// 都在 —— 少了它，将来有人把 `legion_todo_my` 的声明删掉（而不是实现它），
 /// 上面那条照样绿，而 agent 那边是静默少了一个能力。
 ///
-/// ⚠️ 数量写死 9 是有意的：加减 todo 工具的时候**必须来改这一行**，
-/// 顺便回答一句「为什么是 9 不再是 8」。
+/// ⚠️ 数量写死 10 是有意的：加减 todo 工具的时候**必须来改这一行**，
+/// 顺便回答一句「为什么是 10 不再是 9」—— 第 10 个是省 token 的
+/// `legion_todo_notify`（2026-12-07 补）。
 #[test]
-fn all_nine_todo_tools_are_wired() {
+fn all_ten_todo_tools_are_wired() {
     let executors = executors();
     let expected = [
         "legion_todo_list",
@@ -403,8 +404,9 @@ fn all_nine_todo_tools_are_wired() {
         "legion_todo_note",
         "legion_todo_claim",
         "legion_todo_delete",
+        "legion_todo_notify",
     ];
-    assert_eq!(expected.len(), 9);
+    assert_eq!(expected.len(), 10);
 
     let missing: Vec<&str> = expected
         .iter()

@@ -33,7 +33,7 @@ use rusqlite::{params, OptionalExtension, Row};
 pub const MODULE: &str = "todo";
 /// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
 /// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// v1：三张表 + 索引。
 ///
@@ -217,8 +217,26 @@ const V5: &str = "
 ALTER TABLE todo_item ADD COLUMN approved_at TEXT;
 ";
 
-/// 迁移表 —— 追加版本时在这里加一行 `(5, V5)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
+/// v6：全局设置表，目前只有一个住户 —— 「todo 自动通知」开关。
+///
+/// ## 为什么是通用 kv 表、不是 `todo_notify_enabled` 一列布尔
+///
+/// 开关是**全局**的（不挂在某条 todo / 某个 agent 上），而且这类「省 token、
+/// 别叫醒我」的偏好以后还会加（通知中心、静默时段……）。一列布尔每加一个就要
+/// 一次 `ALTER TABLE`，kv 表则只在第一次建、之后写 key 即可。值为 TEXT，
+/// 读时按 key 决定怎么解析。
+///
+/// ⚠️ 表名带 `todo_` 前缀是为了留在 todo 这个 module 的迁移账本里 ——
+/// `Db::migrate` 是按 module 记版本的，混进别的 module 会踩版本冲突。
+const V6: &str = "
+CREATE TABLE IF NOT EXISTS todo_setting (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+";
+
+/// 迁移表 —— 追加版本时在这里加一行 `(6, V6)`。
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -228,6 +246,52 @@ pub fn migrate(db: &Db) -> Result<(), DbError> {
         db.migrate(MODULE, *version, sql)?;
     }
     Ok(())
+}
+
+// ─────────────────── 全局设置（todo 通知开关）───────────────────
+
+/// 自动通知开关在 `todo_setting` 表里的 key。
+///
+/// 收成一个常量，是为了让「写侧」和「读侧」不能各拼一个字符串 —— 那种
+/// 漂移不会报错，只会表现为「关了没用」，跟 `EXPECTS_REPLY_KEY` 同一条理由。
+pub const KEY_NOTIFY_ENABLED: &str = "notify_enabled";
+
+/// todo 自动通知（派活唤醒信）**是否开启**。
+///
+/// ⚠️ **读不到 = 开**（fail-open）—— 两条理由：
+/// 1. 老库还没跑到 v6 迁移、或者别的进程读到旧 schema 时，行为必须跟
+///    加开关之前**一模一样**（照常通知），不能因为一行缺失就静默关掉通知。
+/// 2. 开关是「省 token」的偏好，不是安全闸；放宽容错比误关更安全。
+///
+/// 值只有 `"0"` 表示关，其它任何值（含缺失）都表示开 —— 不用 `parse::<bool>()`，
+/// 那会把手改脏的值当成关，反而制造「我没关却静默了」。
+pub fn notify_enabled(db: &Db) -> bool {
+    db.with(|c| {
+        let v: Option<String> = c
+            .query_row(
+                "SELECT value FROM todo_setting WHERE key = ?1",
+                params![KEY_NOTIFY_ENABLED],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.as_deref() != Some("0"))
+    })
+    .unwrap_or(true)
+}
+
+/// 开 / 关 todo 自动通知。写的是**全局**开关：用户和 agent 两条写入路都读它。
+///
+/// 幂等：重复写同一个值不报错（`INSERT ... ON CONFLICT DO UPDATE`）。
+pub fn set_notify_enabled(db: &Db, enabled: bool) -> Result<(), DbError> {
+    let value = if enabled { "1" } else { "0" };
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO todo_setting(key, value) VALUES(?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![KEY_NOTIFY_ENABLED, value],
+        )?;
+        Ok(())
+    })
 }
 
 // ───────────────────────── 读 ─────────────────────────
@@ -1704,6 +1768,45 @@ mod tests {
         migrate(&db).unwrap();
         migrate(&db).unwrap();
         assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// ⭐ 开关默认开 —— 老库升级 / 迁移没跑到 v6 时，行为必须跟加功能前一模一样。
+    #[test]
+    fn notify_defaults_to_on() {
+        let db = fresh();
+        assert!(notify_enabled(&db), "空表 = 没关过 = 照常通知");
+    }
+
+    /// ⭐⭐ 关了就是关了，再开能恢复 —— 这一对是「开关接口」的全部语义。
+    #[test]
+    fn notify_can_be_turned_off_and_back_on() {
+        let db = fresh();
+        set_notify_enabled(&db, false).unwrap();
+        assert!(!notify_enabled(&db), "关掉后必须读到关");
+        // 幂等：再关一次不报错
+        set_notify_enabled(&db, false).unwrap();
+        assert!(!notify_enabled(&db));
+
+        set_notify_enabled(&db, true).unwrap();
+        assert!(notify_enabled(&db), "重开后必须读到开");
+    }
+
+    /// 手改脏值不该被当成关 —— 只有字面 `"0"` 才是关。
+    #[test]
+    fn only_literal_zero_means_off() {
+        let db = fresh();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO todo_setting(key, value) VALUES(?1, ?2)",
+                params![KEY_NOTIFY_ENABLED, "false"],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            notify_enabled(&db),
+            "\"false\" 不是 \"0\" ⇒ 仍视为开，不能静默关掉通知"
+        );
     }
 
     #[test]
