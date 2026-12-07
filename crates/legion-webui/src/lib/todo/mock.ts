@@ -293,7 +293,43 @@ function queryItems(q: TodoQuery): TodoItem[] {
     // 跟 core 一致：不 include_done 时只挡 done/cancelled，**doing 要留着**
     .filter((i) => (q.includeDone ? true : i.status === "pending" || i.status === "doing"))
     // 排序一律 created_at DESC（跟 core 一致）
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    // ⭐ 读时 join —— **放在过滤之后**，跟 core 一样（`attach_children` 也只处理已经选出来的）
+    .map(withListNames);
+}
+
+/**
+ * 给条目补上 `listName` / `groupName` —— 跟 core 的 `todo.rs` 里
+ * 「list_name / group_name（读时 join，不落库）」同一条纪律。
+ *
+ * ## ⚠️ 为什么必须补（2026-12-07）
+ *
+ * 抽屉要显示「所属列表」时才发现：mock 从来没 join 过这两个字段，于是
+ * **快通道里永远显示「无列表」**，而真机上正常。
+ *
+ * 这不是小坑：mock 与 core 不同形 ⇒ 快通道对**一整类 bug 系统性失明**，
+ * 而且失明的方向是「看起来像坏了」（本该有名字的位置写着「无列表」），
+ * 验收的人只会以为功能没做。
+ *
+ * ## 跟 core 逐条对齐的语义
+ *
+ * | 情况 | core | 这里 |
+ * |---|---|---|
+ * | 孤儿条目（`listId = null`） | 保持 `None` | `null` |
+ * | `listId` 指向一个查不到的列表 | 保持 `None`（`list_name.get` 落到 None） | `null` |
+ * | 列表在废纸篓里 | **照样补名字**（职责只是「能查到就补」） | 照样补 |
+ * | 列表有 group | 补 `group_name` | 同样 |
+ *
+ * ⚠️ 只挂在 `queryTodoItems` 上，**不**挂 `updateTodoItem` 的返回值 —— 后者跟 core
+ *    一样是「原始条目」（`todo.rs` 的 create/update 不 attach），前端写完会 `refresh()`
+ *    重新查一次，名字自然就回来了。
+ */
+function withListNames(i: TodoItem): TodoItem {
+  if (!i.listId) return { ...i, listName: null, groupName: null };
+  const l = state.lists.find((x) => x.id === i.listId);
+  if (!l) return { ...i, listName: null, groupName: null };
+  const g = l.groupId ? state.groups.find((x) => x.id === l.groupId) : null;
+  return { ...i, listName: l.name, groupName: g?.name ?? null };
 }
 
 // ───────────────────── 处理器 ─────────────────────

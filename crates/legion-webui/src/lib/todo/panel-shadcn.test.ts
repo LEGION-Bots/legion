@@ -71,9 +71,36 @@ const cardBlock = () => src.match(/<Card\.Root[\s\S]*?<\/Card\.Root>/)?.[0] ?? "
 const renders = () => (src.match(/\{@render todoRowBody\(item\)\}/g) ?? []).length;
 
 describe("接线不许丢（store 方法必须还有调用点）", () => {
-  it("圆圈点击 → toggleDone", () => {
-    expect(src, "四态圆圈的点击必须调 todoStore.toggleDone —— 删了就变成「点不动」")
-      .toMatch(/todoStore\.toggleDone\(item\)/);
+  it("圆圈点击 → markDone（done 时**不放行**）", () => {
+    expect(src, "四态圆圈的点击必须调 todoStore.markDone —— 删了就变成「点不动」")
+      .toMatch(/todoStore\.markDone\(item\)/);
+
+    // ⚠️ **done 是终态**（煊 2026-12-07 派单：「已完成不允许通过 ui 修改状态，
+    //    用户可能会误触左边的圆圈改成了 pending」）。
+    //    原来这里调的是 `toggleDone`：一颗裸的双向开关，done 点一下立刻变 pending，
+    //    而 completedAt / approvedAt 都还在 —— 一次误触就把做好了的东西扔回待办。
+    // ⚠️ 守门必须在**调用之前**：放后面等于没守（render 一遍都把状态改了）。
+    const guard = src.indexOf('if (item.status === "done") return;');
+    const call = src.indexOf("todoStore.markDone(item)");
+    expect(
+      guard,
+      '找不到 `if (item.status === "done") return;` —— done 的圆圈必须锁死',
+    ).toBeGreaterThan(-1);
+    expect(call, "找不到 markDone 调用").toBeGreaterThan(-1);
+    expect(guard, "守门必须在调用之前 —— 放后面等于没守").toBeLessThan(call);
+  });
+
+  it("store.markDone 自己也守一道（组件那层只是提示，绕得过去）", () => {
+    // 两层守门的理由：`disabled` / 组件里的 return 都能被键盘或新的调用点绕过，
+    // 而 store 是**唯一必过的门**。
+    const store = stripComments(read("store.svelte.ts"));
+    expect(store, "store 里必须有 markDone 且自己守 done").toMatch(
+      /async function markDone\(item: TodoItem\) \{\s*if \(item\.status === "done"\) return;/,
+    );
+    expect(
+      store,
+      "不许回到双向 toggle（`item.status === \"done\" ? \"pending\" : ...`）—— 那就是这个病",
+    ).not.toMatch(/item\.status === "done" \? "pending"/);
   });
 
   it("星标点击 → toggleStar（一份按钮，两个容器都渲染）", () => {

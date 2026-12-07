@@ -70,21 +70,29 @@ const template = src.split("<style>")[0] ?? "";
 const styleBlock = src.split("<style>")[1] ?? "";
 
 describe("接线不许丢（换皮时最容易顺手删掉）", () => {
-  it("审批 + 提交：只剩两处 `disabled={!hasContent}` —— 通过必须是可点的", () => {
+  it("审批 + 提交：只剩三处 `disabled={!hasContent}` —— 通过必须是可点的", () => {
     // ⚠️ 锁的是「每一处都有」，不是「有一处」—— 第一版只 match 到一个就绿了。
     // 2026-12-06 从 2 变 3：pending/doing 的「提交」也搬进按钮行（noteTools）。
     //
     // ⚠️ **2026-12-07 从 3 降回 2**（煊 2026-12-07 派单原文：「输入框空的就直接发送 [通过]」）。
     //    通过只打 `approved: true`，不需要理由 ⇒ 它不该发灰。剩下两处是
     //    打回（空理由 = 静默扔回 doing）和提交（空笔记 = 多一张空卡片）。
-    //    这不是数字放水：**
+    //
+    // ⚠️ **2026-12-07 又从 2 回到 3**（同天第三单：「通过的 todo detial 里 通过按钮要隐藏」）。
+    //    已通过的条目里「通过」那颗被换成「提交」（理由见 `reviewTools` 里的注释）——
+    //    于是又多了个带 `hasContent` 守卫的提交按钮。三处分别是：
+    //      reviewTools：提交（已通过分支） · 打回
+    //      noteTools　：提交
+    //    数字又变了，但**含义没变**：它们都是「空内容点了等于没写」的动作。
+    //
+    //    ⚠️ 这不是数字放水：**
     //    「谁被锁着」比「锁了几个」更要紧，所以下面另有一条锁「通过没被锁」。
     const n = (template.match(/disabled=\{!hasContent\}/g) ?? []).length;
     expect(
       n,
-      "打回、提交两个按钮要 disabled={!hasContent}；通过不该在其中。" +
+      "打回、提交（两个 snippet 各一处）要 disabled={!hasContent}；通过不该在其中。" +
         `实际 ${n} 处。多一处 = 空内容时点不动（这条判据就是防它退回去）`,
-    ).toBe(2);
+    ).toBe(3);
   });
 
   it("「通过」那颗按钮上不许有 disabled（空输入框也能一点就通过）", () => {
@@ -512,5 +520,93 @@ describe("截止日期：shadcn Calendar，不再是浏览器的 date input", ()
 
   it("清空叉只在**有日期**时出现（空态下别给一个点了没反应的按钮）", () => {
     expect(template, "清空叉必须包在 `{#if item.dueAt}` 里").toMatch(/\{#if item\.dueAt\}[\s\S]{0,600}clearDue\(\)/);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════
+// 2026-12-07 第三单：done 之后的状态收口
+// ════════════════════════════════════════════════════════════════
+
+describe("已通过的条目：通过按钮消失，但**回退通道不许跟着消失**", () => {
+  it("「通过」包在 `{#if !isApproved(item)}` 里（已通过的再点一次 = 重复写 approvedAt）", () => {
+    // ⚠️ 切到按钮前面那段再看 —— 全模板搜 `isApproved` 会随便在哪命中就绿。
+    //
+    // ⚠️ 第一版写成 `before` 以 `{#if !isApproved(item)}` **结尾**（`/\{...\}\s*$/`），
+    //    当场红了 —— 因为中间还隔着 `<InputGroup.Button variant=... size=...>` 三行属性。
+    //    ⇒ 改成「往前找**最近**一个 `{#if ...}`，再看中间有没有 `{:else}` / `{/if}`」，
+    //    那才真正在问「这颗按钮是不是就在那个分支里」。
+    const idx = template.indexOf('onclick={() => void approveReview()}');
+    expect(idx, "找不到「通过」那颗按钮（onclick → approveReview）").toBeGreaterThan(-1);
+    const ifIdx = template.lastIndexOf("{#if !isApproved(item)}", idx);
+    expect(ifIdx, "「通过」前面没有 `{#if !isApproved(item)}`").toBeGreaterThan(-1);
+    const between = template.slice(ifIdx, idx);
+    expect(
+      between,
+      "「通过」不在那个 if 的直接分支里（中间出现了 `{:else}`）—— 它会被渲染出来",
+    ).not.toContain("{:else}");
+    expect(
+      between,
+      "「通过」不在那个 if 的直接分支里（中间出现了 `{/if}`）—— if 已经结束了",
+    ).not.toContain("{/if}");
+  });
+
+  it("「打回」**在 if 块之外** —— 它是已通过条目唯一的回退方式", () => {
+    // 这条是「别把需求做过头」的闸门：圆圈已经锁死（done 不归它管），
+    // 要是打回也跟着藏起来，已通过的条目就**永远改不回来**了。
+    const ifStart = template.indexOf("{#if !isApproved(item)}");
+    const elseIdx = template.indexOf("{:else}", ifStart);
+    const ifEnd = template.indexOf("{/if}", elseIdx);
+    const rejectIdx = template.indexOf('onclick={() => void rejectReview()}');
+    expect(ifStart, "找不到 `{#if !isApproved(item)}`").toBeGreaterThan(-1);
+    expect(elseIdx, "找不到 `{:else}`").toBeGreaterThan(ifStart);
+    expect(ifEnd, "找不到 `{/if}`").toBeGreaterThan(elseIdx);
+    expect(rejectIdx, "找不到「打回」那颗按钮").toBeGreaterThan(-1);
+    expect(rejectIdx, "「打回」被藏到 if/else 里了 —— 那已通过的条目就退不回去了").toBeGreaterThan(ifEnd);
+  });
+
+  it("if 块里是「通过」、else 块里是「提交」（位子不空着）", () => {
+    const ifStart = template.indexOf("{#if !isApproved(item)}");
+    const elseIdx = template.indexOf("{:else}", ifStart);
+    const ifEnd = template.indexOf("{/if}", elseIdx);
+    const approveBlock = template.slice(ifStart, elseIdx);
+    const submitBlock = template.slice(elseIdx, ifEnd);
+    expect(approveBlock, "if 块里应该是「通过」").toContain("approveReview()");
+    expect(approveBlock, "if 块里不许混进「提交」").not.toContain("submit()");
+    expect(
+      submitBlock,
+      "else 块里应该是「提交」—— 拔掉通过后位子不能空着，否则写笔记的人伸手就撞上「打回」",
+    ).toContain("submit()");
+  });
+});
+
+describe("详情里的元信息：作者总显示、列表要显示", () => {
+  it("作者直接读 createdBy（不走 ownerMarks 的「同名去重」）", () => {
+    // ⚠️ 这就是「作者显示不出来」的真凶：`ownerMarks` 在作者==归属时把 author 置 null
+    //    （列表行需要，避免 `#煊 @煊`），详情要是也用它，自己建自己派的条目就没这行。
+    expect(src, "作者名必须来自 ownerName(item.createdBy, myName)").toContain(
+      "ownerName(item.createdBy, myName)",
+    );
+    expect(
+      template,
+      "作者行不许再依赖 marks(item).author —— 那条在「作者 == 归属」时会整行消失",
+    ).not.toContain("marks(item).author");
+  });
+
+  it("所属列表读后端的 listName / groupName，不查树", () => {
+    // ⚠️ 第一版写的是 `expect(template).toContain("t().todo.drawer.list")` ——
+    //    被下面那条 `t().todo.drawer.listNone` **前缀喟饱**（`...drawer.list` 是它的子串），
+    //    于是把这一整栏删掉、换成 `<span class="k">X</span>`，判据照样绿。
+    //    注入 ⑧ 组当场抽了这个假绿。
+    //    ⇒ 改成**锁整个标签内容**：少一个字都红。
+    expect(
+      template,
+      "「列表」那一栏的标签必须是 `{t().todo.drawer.list}` —— 不是 listNone、不是 listXxx",
+    ).toContain('<span class="k">{t().todo.drawer.list}</span>');
+    expect(template, "列表名来自 item.listName（后端读时 join 好的）").toMatch(/item\.listName/);
+    expect(template, "分组名可选，来自 item.groupName").toMatch(/item\.groupName/);
+    expect(
+      template,
+      "孤儿条目要说「无列表」，不能留空位 —— 空着跟「没加载出来」长得一样",
+    ).toContain("t().todo.drawer.listNone");
   });
 });

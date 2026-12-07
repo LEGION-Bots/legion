@@ -58,8 +58,14 @@ describe("菜单内容只有一份（跟 todoRowBody 同一个道理）", () => 
     expect(count(/<ContextMenu\.Content>/g)).toBe(4);
   });
 
-  it("RadioGroup 只有一处（复制了就有两份）", () => {
-    expect(count(/<ContextMenu\.RadioGroup/g)).toBe(1);
+  it("RadioGroup 恰好两处：移动到 + 派给（各自一个子菜单）", () => {
+    // ⚠️ 这条以前写的是 `toBe(1)`，本意是「菜单内容不许被复制第二份」。
+    //    2026-12-07 加了「派给 ▸」（煊派单：右键菜单加入 assign）—— 于是**真有两个**，
+    //    但它们是**同一个 `itemMenuContent` 里的两个子菜单**，不是复制出来的两份菜单。
+    //
+    //    ⇒ 「不许复制」这件事现在靠上面两条锁：snippet 定义数 = 1、render 数 = 2。
+    //       数字变成一个不防复制的纯计数器。
+    expect(count(/<ContextMenu\.RadioGroup/g)).toBe(2);
   });
 
   it("列表项两处：组内的 + 未分组的", () => {
@@ -67,9 +73,13 @@ describe("菜单内容只有一份（跟 todoRowBody 同一个道理）", () => 
     expect(count(/<ContextMenu\.RadioItem value=\{l\.id\} closeOnSelect>/g)).toBe(2);
   });
 
-  it("「无列表」那一项在（value 必须是空串）", () => {
-    expect(count(/<ContextMenu\.RadioItem value="" closeOnSelect>/g)).toBe(1);
+  it("两个 `value=\"\"`：移动到「无列表」+ 派给「未指派」", () => {
+    // ⚠️ 两个都用空串表示「无」—— 这是契约（后端：空串 = 清空），不是巧合。
+    //    少一个就会「点了没反应」，多一个就是有人又复制了一份菜单。
+    const blanks = count(/<ContextMenu\.RadioItem value="" closeOnSelect>/g);
+    expect(blanks, "应该有且只有两处空串选项（无列表 / 未指派）").toBe(2);
     expect(src).toContain("t().todo.actions.moveToNone");
+    expect(src, "「派给」子菜单里的「未指派」").toContain("t().todo.actions.assignNone");
   });
 });
 
@@ -131,6 +141,49 @@ describe("接线（读源码锁关键调用）", () => {
 
   it("写入用 itemMenuValue —— 主路径 + 撤销，恰好两处", () => {
     expect(count(/patchItem\(item\.id, \{ listId: itemMenuValue\(/g)).toBe(2);
+  });
+
+  it("「派给」的 RadioGroup 值走 assigneeMenuValue（null 进 DOM 会变成字符串 \"null\"）", () => {
+    // ⚠️ `item.assignee` 是 `null | string`，而 DOM 属性只要字符串 ——
+    //    直接把 null 塞进 value，它会变成字面量 "null"，于是「未指派」那一项永远不中。
+    //    这种失效编译过、页面不报错，只有点到才发现勾不对。
+    expect(src).toContain("value={assigneeMenuValue(item.assignee)}");
+    expect(
+      src,
+      "选中回调直接喂 assignItem —— 菜单值和 patch 值同形（空串都是「未指派」），不需要转换",
+    ).toContain("onValueChange={(v) => void assignItem(item, v)}");
+  });
+
+  it("「派给 ▸」子菜单四项接线都在（删一个就红，别只锁 value）", () => {
+    // ⚠️ 只锁 `value=` / `onValueChange=` 不够 —— 把 SubTrigger 的文案换成「移动到」，
+    //    两颗 `value` 判据照样绿，但菜单里会出现两行「移动到」。
+    //    注入 ⑤ 组就是这条路：加个属性（不该红）+ 抽掉 Trigger 文案（必须红）。
+    expect(src, "子菜单入口文案").toContain(
+      "<ContextMenu.SubTrigger>{t().todo.actions.assignTo}</ContextMenu.SubTrigger>",
+    );
+    expect(src, "「未指派」那一项").toContain("t().todo.actions.assignNone");
+    expect(src, "候选人循环").toMatch(/\{#each assignees as name \(name\)\}/);
+    expect(src, "候选值前缀是 `agent:`（跟库里存的同形）").toContain("value={`agent:${name}`}");
+  });
+
+  it("候选**共用一份**：抽屉和右键都不许自己调 managers.agents.list()", () => {
+    // ⚠️ 这条锁的是「同一逻辑只留一个入口」。两边各写一套不会报错，
+    //    只会某天变成「抽屉里选得到小肆、右键里没有」—— 那种漂移没人查得出来。
+    const drawer = stripComments(
+      readFileSync(new URL("./TodoDrawer.svelte", import.meta.url), "utf8"),
+    );
+    for (const [who, text] of [
+      ["TodoPanel", src],
+      ["TodoDrawer", drawer],
+    ] as const) {
+      expect(text, `${who} 不许自己调 getManagers().agents.list() —— 走 agent-ids 模块`).not.toMatch(
+        /getManagers\(\)\.agents\.list\(\)/,
+      );
+      expect(text, `${who} 的候选必须来自共用的 agentIds.ids`).toMatch(/agentIds\.ids/);
+    }
+    // 拉取也只该有一个入口
+    expect(drawer, "抽屉的 $effect 里只调 agentIds.load()").toContain("void agentIds.load();");
+    expect(src, "面板也用同一个 load（幂等，模块级只发一次）").toContain("void agentIds.load();");
   });
 
   it("撤销存的是动手**之前**的值（顺序反了就是拿过期快照反推）", () => {

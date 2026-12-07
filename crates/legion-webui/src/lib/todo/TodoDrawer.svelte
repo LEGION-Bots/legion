@@ -39,8 +39,8 @@
   import { cn } from "$lib/utils.js";
   import { ArrowUp, Ban, Check, Plus, RotateCcw, X } from "@lucide/svelte";
   import { getLocale, t } from "$lib/i18n/index.svelte";
-  import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
+  import { agentIds } from "./agent-ids.svelte";
   import {
     assigneeCandidates,
     dateInputToIso,
@@ -51,6 +51,7 @@
     isoToDateInput,
     noteTimeLabel,
     ownerMarks,
+    ownerName,
     type TodoItem,
   } from "./model";
 
@@ -290,6 +291,15 @@
   /** 打开时记住「谁给了我焦点」，关闭时还回去 */
   let returnFocusTo: HTMLElement | null = null;
   let panelEl = $state<HTMLDivElement | null>(null);
+
+  /**
+   * 详情里的作者显示名。
+   *
+   * ⚠️ **不走 `ownerMarks`** —— 那个函数会在「作者 == 归属」时把 author 置 null
+   *    （列表行需要，避免 `#煊 @煊`），而详情要的就是「这条谁建的」，跟派给谁无关。
+   *    直接读 `createdBy`，少一个会静默吞掉信息的中间层。
+   */
+  const authorName = $derived(item ? ownerName(item.createdBy, myName) : null);
 
   function marks(it: TodoItem) {
     return ownerMarks(it, myName);
@@ -569,53 +579,30 @@
    *    下拉里必须有它，否则用户没法把它改成别人（见 `assigneeCandidates` 注释）。
    */
   /**
-   * ⚠️ 装的是 **agent id**，不是显示名。
+   * 归属候选 —— **跟列表右键菜单的「派给 ▸」共用同一份**（`agent-ids.svelte.ts`）。
    *
-   * 模板里候选人直接当 id 用（`agent:${name}`），而库里存的也是
-   * `agent:<id>`。混进显示名会**同一 agent 出现两条**
-   * （`@adai` 和 `@阿呆`）—— 实测踩过。
+   * ⚠️ 以前这里是本组件自己的一段 `$effect` + 一个 `realAgentIds`。
+   *    右键菜单要加「派给」时**必须复用同一份**：各写一套不会报错，
+   *    只会某天变成「抽屉里选得到小肆、右键里没有」—— 那种漂移没人查得出来。
+   *
+   * ⚠️ 候选装的是 **agent id**，不是显示名。混进显示名会让同一 agent 出现两条
+   *    （`@adai` 和 `@阿呆`）—— 实测踩过，细节在 `assigneeCandidates` 的注释里。
    */
-  let realAgentIds = $state<string[]>([]);
+  const candidates = $derived(assigneeCandidates(todoStore.items, agentIds.ids));
 
   /**
-   * 「拉 agent 列表失败」的标志（#1366）。
+   * 「拉 agent 列表失败」的标志（#1366）—— 直接来自共用模块。
    *
-   * ## ⚠️ 为什么需要这个：兜底对了，但「静默」是病
-   *
-   * 拉不到时退回历史推导**本身是对的**（老 todo 指向已删 agent 也得能选），
-   * 但以前只有一行 `console.error` —— 界面上**悄悄少掉一半候选**。
-   * 用户看到的下拉是「未指派 / 我」两项，跟「这台机器确实只有我一个 agent」
-   * **长得一模一样**，分不出是「真没别人」还是「列表没加载出来」。
-   *
-   * ⇒ 拉失败就把这一行**显示出来**。静默半成功比明确失败贵。
-   *
-   * 真凶（`initManagers` 零调用）已在 App 根上修掉，本标志是**防回写的现场证据**：
-   * 哪天装配又断了，用户会看到一行字，而不是又一次「怎么选不到人」。
+   * ⚠️ 为什么必须**显示出来**而不是只 `console.error`：
+   *    拉不到时下拉只剩「未指派 / 我」两项，跟「这台机器确实只有我一个 agent」
+   *    **长得一模一样**，用户分不出「真没别人」和「列表没加载出来」。
+   *    ⇒ 静默半成功比明确失败贵。
    */
-  let agentLoadFailed = $state(false);
+  const agentLoadFailed = $derived(agentIds.failed);
 
-  const candidates = $derived(
-    assigneeCandidates(todoStore.items, realAgentIds),
-  );
-
-  /*
-   * 从 manager 拉真实 agent 列表。
-   *
-   * ⚠️ `list()` 是 async（manager 的契约就是 Promise），但它内部是
-   *    **同步读 store 快照**，所以这里拉一次就够 —— 不需要订阅。
-   *    新建/删除 agent 时抽屉本来就关着（在设置里操作），重开时会重新拉。
-   */
+  /* 拉一次 agent 列表（幂等 —— 两个视图同时挂载也只发一次请求）。 */
   $effect(() => {
-    void (async () => {
-      try {
-        const rows = await getManagers().agents.list();
-        realAgentIds = rows.map((r) => r.instance.id);
-      } catch (e) {
-        // ⚠️ 拉不到就退回老行为（只有 items 里出现过的），不炸掉抽屉
-        agentLoadFailed = true;
-        console.error("[todo] 拉 agent 列表失败，归属候选退回历史推导", e);
-      }
-    })();
+    void agentIds.load();
   });
 
   /**
@@ -965,11 +952,41 @@
           </span>
         </div>
 
-        {#if marks(item).author !== null}
+        <!--
+          ⭐ **所属列表**（煊 2026-12-07 派单：「todo item detial 里 作者# 所属 todolist
+             我也想要显示出来」）。
+
+          ⚠️ 用 `item.listName` / `item.groupName`，**不去查树** —— 它们是后端**读时 join**
+             好的（见 `TodoItem.listName` 的注释）。查树要多走一层，还得自己处理
+             「列表被删了但条目还在」的孤儿情况；join 好的字段天然就是 `null`。
+          ⚠️ 只读 —— 改所属列表的入口在列表行 / 看板卡片的右键「移动到」里。
+             抽屉再摆一个下拉 = 同一个动作两个入口，迟早一个改了一个没改。
+        -->
+        <div class="d-field ro">
+          <span class="k">{t().todo.drawer.list}</span>
+          <span class="v muted2" class:empty={!item.listName}>
+            {#if item.listName}
+              {#if item.groupName}<span class="muted">{item.groupName} / </span>{/if}{item.listName}
+            {:else}
+              {t().todo.drawer.listNone}
+            {/if}
+          </span>
+        </div>
+
+        <!--
+          ⭐ **作者**（`#` 谁建的）—— 详情里**总显示**（同上派单）。
+
+          ⚠️ 以前这里是 `{#if marks(item).author !== null}`，而 `ownerMarks` 在
+             「作者 == 归属」时把 author 置 null（为了在列表行里避开 `#煊 @煊` 的噪音）。
+             后果：**自己建、自己派的条目，详情里根本看不到「记录」那一行** ——
+             那才是「作者显示不出来」的真正原因，不是没实现。
+             详情是「把一条看全」的地方，取舍跟列表行不同：这里直接读 `createdBy`。
+        -->
+        {#if authorName !== null}
           <div class="d-field ro">
             <span class="k">{t().todo.drawer.created}</span>
             <span class="v muted2">
-              <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
+              <span class="mk author"><span class="sig">#</span>{authorName}</span>
             </span>
           </div>
         {/if}
@@ -1089,7 +1106,7 @@
             `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
             ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己。
           -->
-          {#snippet reviewTools({ pickFiles, hasContent }: { submit: () => void; pickFiles: () => void; hasContent: boolean })}
+          {#snippet reviewTools({ submit, pickFiles, hasContent }: { submit: () => void; pickFiles: () => void; hasContent: boolean })}
             <!--
               done 条目：+ 附件照旧，**发送按钮换成 通过 / 打回**（#1362）。
               ⭐ 用 shadcn `InputGroup.Button`（跟 ChatPane 的 toolbar 同一套）——
@@ -1124,14 +1141,40 @@
               ⚠️ 别在这里用 ml-auto：auto margin 会吃掉 flex-wrap 的换行空间。
             -->
             <div class="flex items-center gap-2">
-              <InputGroup.Button
-                variant="default"
-                size="sm"
-                onclick={() => void approveReview()}
-              >
-                <Check />
-                {t().todo.drawer.approve}
-              </InputGroup.Button>
+              <!--
+                ⭐ **已通过的条目不再有「通过」**（煊 2026-12-07 派单：「通过的 todo
+                   detial 里 通过按钮要隐藏」）。审批是一次性决定，再点一次「通过」
+                   只会重复写一遍 approvedAt —— 零信息量，还抢掉了旁边那颗真能用的按钮的位置。
+
+                ⚠️ **但位子不能空着**：原来这排三颗是「附件 | 通过 | 打回」，
+                   拔掉通过后只剩「附件 | 打回」—— 而「打回」是**把条目退回去**（有破坏性）。
+                   写笔记的人伸手到右边，最可能就撞上它。所以把这一格换成**提交**，
+                   跟 noteTools 里「取消这条 | 提交」同一套手感：左边动记录、右边写笔记。
+
+                ⚠️ **「打回」保留** —— 它不是可选项，是这条**唯一还能退回的通道**：
+                   圆圈已经锁死（done 不归它管）。要是打回也藏了，已通过的条目
+                   就永远改不回来了。「少一个按钮」是体验，"数据锁死"是事故。
+              -->
+              {#if !isApproved(item)}
+                <InputGroup.Button
+                  variant="default"
+                  size="sm"
+                  onclick={() => void approveReview()}
+                >
+                  <Check />
+                  {t().todo.drawer.approve}
+                </InputGroup.Button>
+              {:else}
+                <InputGroup.Button
+                  variant="default"
+                  size="sm"
+                  disabled={!hasContent}
+                  onclick={() => submit()}
+                >
+                  <ArrowUp />
+                  {t().todo.drawer.send}
+                </InputGroup.Button>
+              {/if}
               <InputGroup.Button
                 variant="destructive"
                 size="sm"

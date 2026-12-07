@@ -1297,6 +1297,9 @@ export const en: Messages = {
       moveOut: "Remove from group",
       /** Item right-click: move it to another list (different axis from `moveOut`). */
       moveTo: "Move to",
+      /** Item context menu: assign it to someone (an action, not the "Assignee" field label) */
+      assignTo: "Assign to",
+      assignNone: "Unassigned",
       moveToNone: "No list (Tasks only)",
       deleteList: "Delete list (move to trash)",
       deleteGroup: "Delete group",
@@ -1304,7 +1307,13 @@ export const en: Messages = {
       unstar: "Remove from important",
       /** aria-label for the checkbox circle (#14) — says the ACTION, not just the content */
       markDone: (name: string) => `Mark as done: ${name}`,
-      unmarkDone: (name: string) => `Mark as not done: ${name}`,
+      /**
+       * The circle on a DONE item — it no longer toggles (煊 2026-12-07).
+       * Its click now falls through to the row (= open the detail panel), so the
+       * label points at where the reversal actually lives.
+       */
+      doneLocked: (name: string) =>
+        `Already done: ${name} (to reverse it, reject it from the detail panel)`,
     },
     drawer: {
       close: "Close",
@@ -1327,6 +1336,10 @@ export const en: Messages = {
       tags: "Tags",
       tagAdd: "+ Add",
       created: "Created",
+      /** The list this item lives in (its to-do list). Distinct from `assignee` = who it's assigned to. */
+      list: "List",
+      /** Orphan item (list was deleted, or it never had one) — say it, don't leave a blank */
+      listNone: "No list",
       notes: "Notes",
       notesEmpty: "No notes yet",
       notesEmptyHint: "Write one below, or let the agent tell you what it did",

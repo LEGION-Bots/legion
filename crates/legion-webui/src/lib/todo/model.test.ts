@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import {
   assigneeAgentName,
+  assigneeMenuValue,
   BOARD_COLUMNS,
   buildTree,
   dueLabel,
@@ -676,5 +677,30 @@ describe("dueLabel 的日期口径必须跟 isoToDateInput / dateInputToIso 一�
   it("往返（今天）：选今天就是「今天」，不是「昨天」", () => {
     const iso = dateInputToIso("2026-10-01");
     expect(dueLabel(iso as string, Date.parse("2026-10-01T12:00:00+08:00"), L)).toBe("今天");
+  });
+});
+
+// ════════════════════════════════════════════════════════════════
+// 右键菜单「派给 ▸」的值转换（2026-12-07）
+// ════════════════════════════════════════════════════════════════
+
+describe("assigneeMenuValue —— 真相(null) ⇄ 菜单值(\"\")", () => {
+  it("未指派 → 空串（DOM 属性放不下 null）", () => {
+    expect(assigneeMenuValue(null)).toBe("");
+  });
+
+  it("已指派原样通过（不许把 `user` 当空、把 agent 前缀吃掉）", () => {
+    expect(assigneeMenuValue("user")).toBe("user");
+    expect(assigneeMenuValue("agent:adai")).toBe("agent:adai");
+  });
+
+  it("菜单值就是 patch 值 —— 空串在两边都是「未指派」", () => {
+    // ⚠️ 这条钉的是**为什么不需要反向转换**：
+    //    `TodoItemPatch.assignee` 的契约是「空串 = 清空」（见类型注释），
+    //    菜单的空串项喂给 patchItem 正好就是「清空」。多写一个反向函数
+    //    反而会引入 `null` vs `""` 的第二套真相。
+    for (const v of ["", "user", "agent:adai", "agent:小肆"]) {
+      expect(assigneeMenuValue(v === "" ? null : v)).toBe(v);
+    }
   });
 });
