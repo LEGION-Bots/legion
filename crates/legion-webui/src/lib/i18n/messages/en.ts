@@ -1307,6 +1307,8 @@ export const en: Messages = {
       /** two review buttons on done items (#1362) */
       approve: "Approve",
       reject: "Send back",
+      /** shown at the end of the hint row while the box is empty — explains the greyed "Send back" */
+      hintRejectNeedsNote: "Sending it back needs a reason",
       due: "Due",
       dueEmpty: "Set a date",
       /** aria-label for the calendar (screen readers read "<this> December 2026") */

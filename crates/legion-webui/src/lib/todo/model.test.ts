@@ -543,10 +543,41 @@ describe("reviewPatch —— 通过/打回各写什么", () => {
     expect(reviewPatch("reject", "重做").status).toBe("doing");
   });
 
-  it("两种动作都带 note（用户的『都是发一条 notes』）", () => {
+  it("写了理由时，两种动作都把那条原话当成 note 带过去", () => {
     for (const kind of ["approve", "reject"] as const) {
       expect(reviewPatch(kind, "一句意见").addNote?.body).toBe("一句意见");
     }
+  });
+
+  /**
+   * 空理由（煊 2026-12-07 派单）：通过可以不写。
+   *
+   * ⚠️ 锁的是「**整个 addNote 键不存在**」，不是「body 是空串」——
+   *    后者会在笔记列表里多一张空白卡片。所以用 `in` 而不是 `toBeUndefined()`
+   *    （后者对 `addNote: { body: "" }` 也会通过，判据就漏了）。
+   */
+  it("通过 + 空理由 ⇒ 只打 approved，一个 addNote 键都不出现", () => {
+    const patch = reviewPatch("approve", "");
+    expect(patch).toEqual({ approved: true });
+    expect("addNote" in patch, "空理由绝不能写成 addNote: { body: \"\" }").toBe(false);
+    expect(patch.status, "通过不该动 status").toBeUndefined();
+  });
+
+  it("通过 + 纯空白理由，也算空（trim 语义）", () => {
+    const patch = reviewPatch("approve", "   \n\t ");
+    expect(patch).toEqual({ approved: true });
+    expect("addNote" in patch).toBe(false);
+  });
+
+  it("打回 + 空理由 ⇒ 光有 status，没 note（入口层会拦，但函数自己不能造空卡片）", () => {
+    const patch = reviewPatch("reject", "");
+    expect(patch).toEqual({ status: "doing" });
+    expect("addNote" in patch).toBe(false);
+  });
+
+  it("理由前后空白被 trim 掉（同一次输入的正文不该在别处又被原样写一遍）", () => {
+    expect(reviewPatch("approve", "  干得漂亮  ").addNote?.body).toBe("干得漂亮");
+    expect(reviewPatch("reject", "  重做  ").addNote?.body).toBe("重做");
   });
 
   it("只有通过带 approved:true；打回不带（靠 status 离开 done 自动清）", () => {

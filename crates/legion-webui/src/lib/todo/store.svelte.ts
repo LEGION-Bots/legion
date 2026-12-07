@@ -394,13 +394,16 @@ function createTodoStore() {
   /**
    * 审批 done 条目：通过 / 打回（#1362）。
    *
-   * ⚠️ 空理由一律不提交 —— 这是**入口层校验**（组件里的 disabled 只是提示，可绕过）。
-   * 「都是发一条 note」= 审批意见就是那条 note，空了这条退回就没了理由。
-   * patch 形状由 `reviewPatch` 纯函数定，这里只校验 + 调 IPC。
+   * ⚠️ **通过允许空理由**（煊 2026-12-07，派单原文「输入框是空的就直接发送 [通过]」）。
+   *    空的时候 `reviewPatch` 不写 note，只打 `approved: true` —— 所以这里
+   *    **只对打回**守门，不能继续拿 `trimmed === ""` 一刀切。
+   * ⚠️ **打回必须写理由**：空打回 = 把条目静默扔回 doing，做的人不知道要改什么。
+   *    这是**入口层校验**（组件里的 disabled 只是提示，可绕过）。
+   * patch 形状由 `reviewPatch` 纯函数定，这里只做策略判断 + 调 IPC。
    */
   async function review(id: string, kind: "approve" | "reject", body: string) {
     const trimmed = body.trim();
-    if (trimmed === "") return;
+    if (kind === "reject" && trimmed === "") return;
     await patchItem(id, reviewPatch(kind, trimmed));
   }
 
