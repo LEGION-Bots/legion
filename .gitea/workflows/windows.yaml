@@ -75,8 +75,31 @@
 name: windows
 
 on:
+  # ## ⚠️ `pull_request` 刻意**不**过滤 base 分支（issue #931 形态 A）
+  #
+  # 这里曾经是 `branches: [main]`。后果（2026-12-07 复核，Gitea 28.4.0 实测）：
+  #
+  #   PR #1262（base = feat/linux-appimage）
+  #     windows / clippy       skipped / Skipped     ← 不是红，也不是「不出现」
+  #     windows / cargo test   skipped / Skipped
+  #     同 sha 没有任何 windows run —— workflow 压根没创建
+  #   对照 PR #1346（base = main）
+  #     windows / clippy       success 49s
+  #     windows / cargo test   success 3m5s
+  #
+  # 而 Gitea 的合并判定把 **skipped 计入 success**
+  # （`modules/commitstatus/commit_status.go` 的 `CommitStatusStates.Combine()`），
+  # 所以 stacked PR 可以在「Windows 一次没跑」的状态下合进它的 base 分支 ——
+  # 界面上没有任何东西阻止，也没有任何东西提示。
+  # 「绿」和「没跑」长得一样，只有数 context 数才看得出（5 项 vs 3 项）。
+  #
+  # 代价：base ≠ main 的 PR 也会跑 windows。
+  # 实测 204 个 PR 里 base ≠ main 只有 1 个（#1262）⇒ 增量约 0.5%。
+  #
+  # 否掉的另一条路：加一个「base ≠ main 就报红」的守卫 job。
+  # 它只换来可见性 —— base 分支没有保护规则，守卫红了也拦不住合并。
+  # 真跑一次，比报一个没人拦的红更有价值。
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
@@ -181,6 +204,28 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
+
+# ## ⚠️ 被取消的 run 在 status 上写的是 `failure` —— 它不是「代码红」
+#
+# Gitea 把 cancelled 落成 `failure`，description 写 `Canceled after Xs`。
+# 于是「没跑」和「挂了」在 PR 页面上同形（issue #931 收的四种形态）：
+#
+# | 形态 | status 长这样 | 日志特征 |
+# |---|---|---|
+# | 排队中被踢（B） | failure · `Canceled after 0s` | 一条 `test result:` 都没有 |
+# | 跑到一半被掐（C） | failure · `Canceled after 7m13s` | 同上 |
+# | 容器还没起好（D） | failure · `Canceled after 2m23s` | 同上 |
+# | 真红 | failure · 正常耗时 | 有 `test result: FAILED` |
+#
+# ⇒ 判据：**description 带 `Canceled` 的一律先当「没跑」，别当「挂了」。**
+#   分辨「跑没跑过」只看一件事：日志里有没有 `test result:`。
+#   ⚠️ **耗时不能当判据** —— 2m23s / 7m13s 都够像「跑了一大半」，
+#      但里面关于代码的信息量都是零。
+#   ⚠️ 「Canceled after 0s」也别读成「排队」的反面 —— 0s 是 B 的特征，
+#      C / D 的耗时看起来完全正常。
+#
+# 还有一种「跑完了、清理阶段才被取消」：`test result:` 全 ok，取消打在 Post 之后
+# （#1122 / run 8884）。那种是绿，重跑一次确认即可，不用查代码。
 
 jobs:
   # ── 闸门 ①：clippy ─────────────────────────────────────────────
