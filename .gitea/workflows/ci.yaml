@@ -142,6 +142,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# ⚠️ 被这个开关取消的 run，status 上是 `failure · Canceled after Xs`。
+# **那不是代码红** —— 四种「没跑」的形态和读法见 `windows.yaml` 里
+# 「被取消的 run 在 status 上写的是 failure」那一节（issue #931）。
+# 本文件最容易出现的是 `Canceled after 0s`：同一 PR 推得快、后一个 run 顶掉前一个。
+
 jobs:
   test:
     name: cargo test
