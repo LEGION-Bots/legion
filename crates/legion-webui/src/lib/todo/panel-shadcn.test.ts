@@ -873,3 +873,31 @@ describe("星标净空：标题/日期给星标让位（30 是算出来的，不
     ).toBeGreaterThanOrEqual(starLeft);
   });
 });
+
+describe("分组区标题 + 新建组按钮常显（煊 2026-12-07 派单）", () => {
+  /**
+   * 从 groups-scroll 切到 ungrouped-zone 之前（stripComments 已剔注释）。
+   * ⚠️ 结束锚点用 `class="ungrouped-zone"` 而不是 `<div ...`，
+   *    因为那个 div 的属性是折行的。
+   */
+  const groupsZone = () =>
+    src.match(/<div class="groups-scroll">[\s\S]*?(?=class="ungrouped-zone")/)?.[0] ?? "";
+
+  it("空库也能建第一个组：分组区不再被 tree.groups.length 守卫包住", () => {
+    const zone = groupsZone();
+    expect(zone, "切不到 groups-scroll 区（锚点变了？）").not.toBe("");
+    expect(zone, "«分组» 标题必须常显在区里").toMatch(/t\(\)\.todo\.sections\.groups/);
+    expect(zone, "「新建组」按钮必须常显在区里").toMatch(/toggleCreate\("group"\)/);
+    expect(
+      zone,
+      "tree.groups.length 守卫必须删掉 —— 空库时它把标题+按钮一起藏了，永远建不出第一个组（冷启动死锁）",
+    ).not.toMatch(/tree\.groups\.length/);
+  });
+
+  it("组列表还在，且空态不写提示字（煊：那行灰字让强迫症难受）", () => {
+    const zone = groupsZone();
+    expect(zone, "组列表 #each 不能丢").toMatch(/\{#each tree\.groups as entry/);
+    // 空态就是「啥都不渲染」—— 不许写死任何占位文案
+    expect(zone, "不许写空态占位文案").not.toMatch(/空着|等第一个|还没有分组|暂无分组/);
+  });
+});
