@@ -72,8 +72,8 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Star from "@lucide/svelte/icons/star";
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
-  import Volume2 from "@lucide/svelte/icons/volume-2";
-  import VolumeX from "@lucide/svelte/icons/volume-x";
+  import Megaphone from "@lucide/svelte/icons/megaphone";
+  import MegaphoneOff from "@lucide/svelte/icons/megaphone-off";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -1555,16 +1555,39 @@
         这里只放**不属于任何一区**的独立功能（废纸篓，将来还有别的）。
       -->
       <div class="tfoot">
+        <!-- 废纸篓让出 flex-1：给右边的通知开关留位。`w-auto` 覆盖 navItem 的 `w-full`（cn 走 twMerge）。 -->
         <Button
           variant="ghost"
           class={cn(
             navItem,
+            "w-auto flex-1",
             todoStore.selection.kind === "trash" ? navOn : "hover:bg-accent hover:text-foreground",
           )}
           onclick={() => todoStore.select({ kind: "trash" })}
           title={t().todo.trash.title}
         >
           <span class="ic">{@html TRASH_ICON}</span>{t().todo.trash.title}
+        </Button>
+        <!-- ⭐ 自动通知总开关（喇叭，省 token）——放废纸篓右边（煊 2026-12-07 三易其位后定的位置）。
+             全局开关，跟废纸篓一样是"不属于任何列表"的独立功能 ⇒ 放底栏比内容头对味
+             （内容头暗示"只对当前列表生效"，但关了其实是全局不通知）。
+             ⚠️ 状态区分照聊天能力 chip（CapabilityChip）：variant 显式翻 default/outline。
+                开 = 琥珀实心 + 反白喇叭；关 = 白底描边 + 划线喇叭。
+             ⚠️ 真 <button> + aria-pressed，CDP 能真实点击验证。 -->
+        <Button
+          variant={todoStore.notifyEnabled ? "default" : "outline"}
+          size="icon-sm"
+          class="shrink-0 rounded-full"
+          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
+          aria-label={t().todo.notify.toggle}
+          aria-pressed={todoStore.notifyEnabled}
+          onclick={toggleNotify}
+        >
+          {#if todoStore.notifyEnabled}
+            <Megaphone />
+          {:else}
+            <MegaphoneOff />
+          {/if}
         </Button>
         {#if writeError}
           <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
@@ -1684,24 +1707,6 @@
             </ToggleGroup.Item>
           </ToggleGroup.Root>
         {/if}
-        <!-- ⭐ 自动通知总开关（喇叭，省 token）——紧跟视图切换，宽窄屏都在。
-             开 = 亮色实心喇叭；关 = 压暗 + 划掉喇叭（VolumeX）。
-             ⚠️ 用真 <button> + aria-pressed，CDP 能真实点击验证（合成事件测不出焦点）。 -->
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class={cn("shrink-0", todoStore.notifyEnabled ? "text-foreground" : "text-muted-foreground opacity-60")}
-          title={todoStore.notifyEnabled ? t().todo.notify.on : t().todo.notify.off}
-          aria-label={t().todo.notify.toggle}
-          aria-pressed={todoStore.notifyEnabled}
-          onclick={toggleNotify}
-        >
-          {#if todoStore.notifyEnabled}
-            <Volume2 class="size-4" />
-          {:else}
-            <VolumeX class="size-4" />
-          {/if}
-        </Button>
         {/if}
       </div>
 
