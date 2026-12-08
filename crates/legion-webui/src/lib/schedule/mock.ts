@@ -68,7 +68,7 @@ function newId(): string {
   return `smock${String(seq).padStart(4, "0")}`;
 }
 
-/** 一条假闹钟（`lastFiredAt` / `lastFiredKey` 一律 null —— 假后端不跑调度器）。 */
+/** 一条假闹钟（`lastFired*` 由 `seed()` 末尾按点阵回填，不在构造时定）。 */
 function makeAlarm(
   agentId: string,
   name: string,
@@ -102,7 +102,7 @@ function seed(): Alarm[] {
   const today = localMidnight(nowSecs());
   const every = 2 * 3600;
 
-  return [
+  const list = [
     makeAlarm("t2", "晨间巡检", "看一眼评论区有没有新反馈，有就归纳成三条给我。", {
       kind: "daily",
       at: { hour: 9, minute: 0 },
@@ -131,7 +131,62 @@ function seed(): Alarm[] {
       at: { hour: 9, minute: 30 },
     }, { windowStart: today }),
   ];
+
+  // 第一条（晨间巡检 · 每天 09:00）刻意留成「今天那次没响」—— 面板上那一个红圈。
+  missedDemo.clear();
+  missedDemo.add(list[0].id);
+
+  // 让 `lastFiredKey` / `lastFiredAt` 跟点阵说同一件事。
+  // ⚠️ 不这么做的话夹具自己内部就矛盾：点画成「响过」，而闹钟头上写着「从未响过」。
+  //    `lastFiredAt` 比 `lastFiredKey` 晚几秒 —— 那正是两个字段的区别
+  //    （一个是哪个点，一个是什么时候处理完的）。
+  const now = nowSecs();
+  for (const a of list) {
+    if (missedDemo.has(a.id)) continue;
+    const past = pointsBetween(a.trigger, a.window.startAt, now).filter((t) => t < now);
+    const last = past[past.length - 1];
+    if (last !== undefined) {
+      a.lastFiredKey = last;
+      a.lastFiredAt = last + 3;
+    }
+  }
+  return list;
 }
+
+/**
+ * 夹具里**刻意留成「到了但没响」**的那几条。
+ *
+ * ## 为什么夹具要假装「响过」
+ *
+ * 第一版我把所有点的 `fired` 都写成 `false`，注释是「假后端不跑调度器 ⇒ 没响过」——
+ * 技术上如实，但**打开快通道满屏红圈**：现在 10 点，攒稿提醒一行今天有 6 个红圈。
+ * 拿去做产品呈现，会被当成「这功能坏了」。
+ *
+ * 夹具的职责是**长得像生产**，不是把「它没真的跑」这件事演出来。生产里过去
+ * 的点绝大多数是响过的 ⇒ 夹具就该大多 `fired: true`。
+ *
+ * ## 但为什么留例外
+ *
+ * 「错过」是**真的会发生的状态**（不补偿的代价），如果夹具里一个都没有，
+ * 那这个分支在界面上永远没人看见过 —— 要么写错了没人知道，要么产品评审时
+ * 想不起来它长什么样。
+ *
+ * ⇒ 留一条，让面板上**始终有一个红圈**。
+ */
+/**
+ * `Date.getDay()` 的顺序（周日 = 0）→ 后端的 `Weekday` 序列化值。
+ *
+ * ⚠️ **必须声明在 `seed()` 之前。** `let alarms = seed()` 是模块顶层就执行的，
+ * 而 `seed()` 现在要用 `pointsBetween()` → 用到这个常量。
+ * 留在函数后面 ⇒ 撞 TDZ（`Cannot access 'WEEKDAY_KEYS' before initialization`）
+ * ⇒ **整个 mock 模块加载失败**，快通道白屏。
+ *
+ * 这个错 `tsc` 和 `svelte-check` 都看不见（它们不执行代码），
+ * 是 `mock.test.ts` 一跑就炸出来的。挪的时候别挪回去。
+ */
+const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+
+const missedDemo = new Set<string>();
 
 let alarms: Alarm[] = seed();
 
@@ -189,9 +244,6 @@ function pointsBetween(trigger: Trigger, from: number, to: number): number[] {
   return out;
 }
 
-/** `Date.getDay()` 的顺序（周日 = 0）→ 后端的 `Weekday` 序列化值。 */
-const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
-
 /** 三个范围各切成哪些本地日（`[start, end)` 的 epoch 秒）。 */
 function daysForRange(range: ScheduleRange, now: number): [number, number][] {
   const today = localMidnight(now);
@@ -232,8 +284,10 @@ function board(agentId: string | undefined, range: ScheduleRange): ScheduleBoard
           agentId: a.agentId,
           at,
           enabled: a.enabled,
-          // 假后端不跑调度器 ⇒ 一律 false（「没响过」），跟 `lastFiredAt: null` 一致
-          fired: false,
+          // 「响过了」= 已经过去 且 不是那条刻意留成「错过」的（见 `missedDemo`）。
+          // ⚠️ 两个条件缺一不可：只写 `!missedDemo.has(...)` 会把**未来**的点
+          //    也标成响过，界面就会把未来的点画成实心。
+          fired: at < now && !missedDemo.has(a.id),
         });
       }
     }
