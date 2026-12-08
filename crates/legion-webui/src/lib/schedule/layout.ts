@@ -86,9 +86,15 @@ export function cellShapeOf(points: AlarmPoint[], count: number): CellShape {
  * ## 为什么不能拿 `at < now` 猜
  *
  * `at < now` 只能推出「过去了」，推不出「响了没」—— 那是调度器的事实。
+ *
+ * ## ⚠️ 边界是 `<` 不是 `<=`（阿平 2026-12-08 指出）
+ *
+ * 正好落在「现在这一刻」的点**不算错过**：调度器可能正在处理它，
+ * 那 5 秒窗口里判成「错过」就是假阳性。`<=` 会让这种点闪一下红圈。
+ * 等 `now` 走过去（下一秒）再判，那时「没响」才是事实。
  */
 export function isMissed(p: AlarmPoint, nowSecs: number): boolean {
-  return p.fired === false && p.at <= nowSecs;
+  return p.fired === false && p.at < nowSecs;
 }
 
 /**

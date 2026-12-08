@@ -106,8 +106,11 @@ describe("⭐ `fired` —— 「到了但没响」必须能看见", () => {
     expect(isMissed(pt("a", T0 + 20 * 3600, true, false), NOW)).toBe(false);
   });
 
-  it("边界：正好等于 now 算「到了」", () => {
-    expect(isMissed(pt("a", NOW, true, false), NOW)).toBe(true);
+  it("边界：正好等于 now **不算**错过，过去一秒才算（`<` 不是 `<=`）", () => {
+    // 阿平 2026-12-08 指出的：`<=` 会让「正好落在现在」的点判成错过 ——
+    // 那一刻调度器可能正在处理它，判「没响」是假阳性。
+    expect(isMissed(pt("a", NOW, true, false), NOW), "正好现在不该判错过").toBe(false);
+    expect(isMissed(pt("a", NOW - 1, true, false), NOW), "过去一秒才是错过").toBe(true);
     expect(isMissed(pt("a", NOW + 1, true, false), NOW)).toBe(false);
   });
 
