@@ -102,10 +102,12 @@ Step 4  切换闸门
 - ⚠️ **`cdp` feature 必开**：不开时 `browser::run` / `launch` 是 `unsupported` 空壳——编译能过、跑起来永远报「requires the cdp feature」。这是静默假绿，已在 Cargo.toml 注释钉死。
 - ✅ **API 签名读实**：`browser::run(BrowserCommand, &BrowserOptions) -> Result<Value, ComputerError>`（同步）；`launch::launch(LaunchRequest) -> Result<Value>`；`Roots::browser_profile(agent)` = `~/.legion/browser/<agent>`，`browser_root()` = `~/.legion/browser/`，正是 computer-use `profiles_root` 注释指定给 legion 的路径。
 
-> [!WARNING] per-agent attach 隐患（Step1 / 设计层要解，dogfood 前必须处理）
-> computer-use 的 `cdp::pick_websocket_url`（cdp.rs:177）解析顺序：`debug_url` → app pid argv → **newest managed session record**（`list_records().next_back()` + `pid_alive`），**不按 `options.session` 匹配**。
-> 后果：多个 agent 各自 `launch` 了浏览器时，`run(Tabs/Navigate/...)` 会 attach 到**最后启动那个**，串台。老 legion地基是一 agent 一 `Arc<Mutex<Session>>` + 一个 profile，没这问题。
-> Step0 单 agent spike 不触发。Step1 必须解决：要么每个 agent 传显式 `debug_url`（从自己的 portfile 读），要么给 computer-use 的 `pick_websocket_url` 加按 session 过滤（跨仓，需另开 issue 跟上游/自己改）。**不能在 dogfood 期让它静默串台**。
+> [!NOTE] per-agent attach 隐患 —— **Step1 已解（2026-12-08 读码亲验），不改上游**
+> computer-use 的 `cdp::pick_websocket_url`（cdp.rs:177）解析顺序：`debug_url` → app pid argv → **newest managed session record**（`list_records().next_back()` + `pid_alive`），**不按 `options.session` 匹配**。多 agent 若都不传 `debug_url` 会 attach 到「最后启动那个」——串台。
+> **解法（选「传显式 debug_url」，不动上游）**：命中的是第一优先级 `debug_url`，所以每个 agent 从**自己的** profile（`~/.legion/browser/<agent>/cdp-port`）调 pub 的 `lease::read_port_file(profile)` 读带指纹的端口，构造 `http://127.0.0.1:<port>` 填进 `BrowserOptions.debug_url`，`pick_websocket_url` 第一步即命中，根本走不到 newest-session 那条歧义路。`launch()` 返回里已有 `cdp_url` / `profile`，`open` 时记入工具实例即可。
+> - 这既是判据 #5（端口文件带指纹防串号）的现成实现，也符合「跨屋寻址不合并」：legion 持有自己的 per-agent profile，computer-use 只认调用方传进来的 endpoint。
+> - 为什么不动 `pick_websocket_url`：① 那条路是给单 agent CLI 兜底的，行为对 CLI 正确；② 改它要跨仓 + 另开 issue，而解法在本地工具层就够；③ portfile 带指纹，`read_port_file` 已 pub——上游早把口子留好了（lease.rs 注释明写「legion passes `~/.legion/browser`」）。
+> - ⚠️ 仍需在 Step2 dogfood 前做**多 agent 并发串台验证**（两个 agent 各自 launch → 各自 run → 断言各读各的端口），单 agent spike 不触发这条。
 
 ## 6. Phase 2 接口（现在不动，只约束新 tool 的设计）
 
