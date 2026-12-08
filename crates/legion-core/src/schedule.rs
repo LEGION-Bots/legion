@@ -179,11 +179,25 @@ pub enum WriteOutcome {
 ///
 /// ⚠️ `created_by` 由**平台注入**（工具层从上下文取），不是用户填的 ——
 /// 让人能自己填就是能冒名，那 `NotOwner` 那道闸等于不存在。
-#[derive(Debug, Clone)]
+///
+/// ## ⚠️ 为什么还是 `Deserialize` 的
+///
+/// 因为它要能被 IPC（Tauri 命令参数）和工具口直接反序列化。
+/// 防冒名的做法**不在类型上，在入口上**：
+///
+/// | 入口 | 谁盖 `created_by` |
+/// |---|---|
+/// | `schedule_cmds::create_schedule_alarm` | 壳盖成 `"user"`（调用方只能是 webview） |
+/// | `legion_schedule_create` 工具 | 执行体从上下文取（平台注入） |
+///
+/// ⇒ `#[serde(default)]` 让调用方**可以**不传，传了也会被入口覆盖。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AlarmInput {
     /// 挂在谁身上（agent id）
     pub agent_id: String,
-    /// 谁建的（`"user"` / `"agent:<name>"`）
+    /// 谁建的（`"user"` / `"agent:<name>"`）—— **入口盖，不信任参数**。
+    #[serde(default)]
     pub created_by: String,
     pub name: String,
     pub prompt: String,
@@ -202,7 +216,8 @@ pub struct AlarmInput {
 /// 它只有两个字段，而「把结束时间设回 None」跟「不改结束时间」在字段级 patch 里
 /// 需要 `Option<Option<i64>>`（三层），那种类型读起来比整体替换更难对。
 /// 调用方（界面 / 工具）手里本来就是完整值。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AlarmPatch {
     pub name: Option<String>,
     pub prompt: Option<String>,
@@ -631,6 +646,178 @@ pub const MIN_INTERVAL_SECS: i64 = MIN_EVERY_SECS;
 /// 给信里用的「到点时间」。
 pub fn fmt_time(ts: i64) -> String {
     fmt_epoch_local(ts)
+}
+
+// ─────────────────────── 给界面的按天网格 ───────────────────────
+
+/// 一天里最多给界面多少个点。
+///
+/// 超了就**明说截断**（格子上的 `truncated`），而不是淡淡地少画。
+/// 一天 >200 次 = 比分钟还密，那本来就不是闹钟（`MIN_EVERY_SECS` 卡在 60）。
+const MAX_POINTS_PER_DAY: usize = 200;
+
+/// 界面要的**一天一个格子**。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleDay {
+    /// 本地日 00:00（epoch 秒）。
+    pub start_at: i64,
+    /// 次日本地 00:00。⚠️ **不是** `start_at + 86400` —— 跳夏令时那天是 23/25 小时。
+    pub end_at: i64,
+    /// 这一格里的点，按时刻升序。
+    pub points: Vec<AlarmPoint>,
+    /// 点被 [`MAX_POINTS_PER_DAY`] 截断了（高频闹钟）。
+    pub truncated: bool,
+}
+
+/// 一个点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlarmPoint {
+    pub alarm_id: String,
+    pub agent_id: String,
+    /// 触发时刻（epoch 秒）。
+    pub at: i64,
+    /// 这条闹钟此刻是否启用 —— 决定画实心还是空心点。
+    ///
+    /// ⚠️ 禁用的行**照样有点**（只是压暗）：`occurrences` 不看 `enabled`，
+    /// 这里也照实算 —— 界面要能让人看到「打开它之后会怎样」。
+    pub enabled: bool,
+}
+
+/// 界面的完整一块。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleBoard {
+    pub alarms: Vec<Alarm>,
+    /// 按本地日切好的格子，升序。
+    pub days: Vec<ScheduleDay>,
+    /// 读不出来的行 —— 空才是正常的。
+    pub skipped: Vec<SkippedRow>,
+}
+
+/// 面板的三个范围 —— 定死这三个，不做日/周/月/年四视图（烊 2026-12-08）。
+///
+/// | 范围 | 区间 |
+/// |---|---|
+/// | `last_week` | 前 7 天 → 今天 |
+/// | `today` | 今天一整天 |
+/// | `next_month` | 今天 → 30 天后 |
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BoardRange {
+    LastWeek,
+    Today,
+    NextMonth,
+}
+
+impl BoardRange {
+    /// 范围 → `[起, 止)` 的本地日边界。
+    ///
+    /// `None` = 今天的 00:00 在这个时区不存在（极少见）—— 调用方把 `days` 给空。
+    pub fn bounds(self, now: i64) -> Option<(i64, i64)> {
+        let (today_start, today_end) = crate::domain::schedule::local_day_bounds(now)?;
+        Some(match self {
+            Self::Today => (today_start, today_end),
+            Self::LastWeek => {
+                // 往前 7 天：从今天 00:00 开始逐日往前取**前一日**的边界，
+                // **不能** 拿 `today_start - 7*86400`（跨 DST 会错一天）。
+                let mut from = today_start;
+                for _ in 0..7 {
+                    let (s, _) = crate::domain::schedule::local_day_bounds(from - 1)?;
+                    from = s;
+                }
+                (from, today_end)
+            }
+            Self::NextMonth => {
+                let mut end = today_end;
+                for _ in 0..30 {
+                    let (_, e) = crate::domain::schedule::local_day_bounds(end)?;
+                    end = e;
+                }
+                (today_start, end)
+            }
+        })
+    }
+}
+
+/// ⭐ **界面要的整块数据** —— 闹钟 + 按本地日切好的点阵。
+///
+/// ## 为什么这个函数在 core，不在壳里
+///
+/// 三个错处只有在 Rust 侧才能拦住，而且**三种都不报错**：
+///
+/// | 错 | 症状 |
+/// |---|---|
+/// | 前端自己 `startAt + 86400` | 跳夏令时那天多/少一小时，一年后歪出去一整天 |
+/// | 前端自己按 UTC 切日 | UTC+8 看到「今天的闹钟」在昨天那格 |
+/// | 前端自己展开 trigger | 跟调度器算出来的不是同一批点（§「看着该响却没响」） |
+///
+/// ⇒ 份内的算术（[`Alarm::points_on`]）和切日（[`BoardRange::bounds`]）全在这一处，
+/// 壳与界面只负责画面。
+pub fn board(
+    db: &Db,
+    agent_id: Option<&str>,
+    range: BoardRange,
+    now: i64,
+) -> Result<ScheduleBoard, ScheduleError> {
+    let list = list(db, agent_id)?;
+    let mut days: Vec<ScheduleDay> = Vec::new();
+
+    if let Some((from, end)) = range.bounds(now) {
+        // 逐日切格：每格用 `local_day_bounds` 求边界，**不拿秒数除**。
+        let mut cursor = from;
+        while cursor < end {
+            let Some((start, day_end)) = crate::domain::schedule::local_day_bounds(cursor) else {
+                // 那个本地日的 00:00 不存在 ⇒ 不画这格（比编一个边界诚实）
+                cursor += 3600;
+                continue;
+            };
+            if start >= end {
+                break;
+            }
+
+            let mut points: Vec<AlarmPoint> = Vec::new();
+            let mut truncated = false;
+            for a in &list.alarms {
+                if let Some((pts, cut)) = a.points_on(start) {
+                    truncated |= cut;
+                    for at in pts {
+                        // `points_on` 用的是同一份 `occurrences`，窗口已经夹紧了；
+                        // 这里只需把「落在本格」的挑出来（`end` 不含）。
+                        if at >= start && at < day_end {
+                            points.push(AlarmPoint {
+                                alarm_id: a.id.clone(),
+                                agent_id: a.agent_id.clone(),
+                                at,
+                                enabled: a.enabled,
+                            });
+                        }
+                    }
+                }
+            }
+
+            points.sort_by_key(|p| p.at);
+            if points.len() > MAX_POINTS_PER_DAY {
+                points.truncate(MAX_POINTS_PER_DAY);
+                truncated = true;
+            }
+
+            days.push(ScheduleDay {
+                start_at: start,
+                end_at: day_end,
+                points,
+                truncated,
+            });
+            cursor = day_end;
+        }
+    }
+
+    Ok(ScheduleBoard {
+        alarms: list.alarms,
+        days,
+        skipped: list.skipped,
+    })
 }
 
 // ─────────────────────── 测试 ───────────────────────
@@ -1164,4 +1351,150 @@ mod tests {
         assert!(!describe(&daily).contains("已过期"));
         assert!(describe(&daily).contains("每天 09:00"));
     }
+
+    // ── board（界面要的按天网格）──
+
+    /// 三种范围各切出多少格 —— **这个是界面契约**，改了界面就会缺列或多列。
+    #[test]
+    fn board_range_gives_the_documented_number_of_days() {
+        let db = db();
+        create(&db, input()).unwrap();
+        let now = now_secs();
+
+        let today = board(&db, None, BoardRange::Today, now).unwrap();
+        assert_eq!(today.days.len(), 1, "今天 = 一格");
+
+        let week = board(&db, None, BoardRange::LastWeek, now).unwrap();
+        assert_eq!(week.days.len(), 8, "近一周 = 前 7 天 + 今天");
+
+        let month = board(&db, None, BoardRange::NextMonth, now).unwrap();
+        assert_eq!(month.days.len(), 31, "未来一月 = 今天 + 30 天");
+    }
+
+    /// 格子必须**首尾相接** —— 中间断一秒，点就会掉进缝里消失。
+    #[test]
+    fn board_days_are_contiguous() {
+        let db = db();
+        let b = board(&db, None, BoardRange::NextMonth, now_secs()).unwrap();
+        assert!(b.days.len() > 1);
+        for w in b.days.windows(2) {
+            assert_eq!(
+                w[0].end_at, w[1].start_at,
+                "前一格的 endAt 必须等于后一格的 startAt（差一秒就会丢点）"
+            );
+        }
+    }
+
+    /// ⭐ 每天 09:00 的闹钟：**每一格都恰好一个点，且落在本地 9 点**。
+    ///
+    /// ⚠️ 这条是「前端不许自己算日期」的守卫：如果 core 用 UTC 切日，
+    /// UTC+8 的机器上会看到点跑进**前一天**那格（本地 9 点 = UTC 1 点）。
+    #[test]
+    fn board_puts_daily_point_on_the_local_day() {
+        let db = db();
+        create(&db, input()).unwrap(); // 每天 09:00
+        let now = now_secs();
+
+        let b = board(&db, None, BoardRange::NextMonth, now).unwrap();
+        let mut days_with_point = 0;
+        for d in &b.days {
+            for p in &d.points {
+                assert!(
+                    p.at >= d.start_at && p.at < d.end_at,
+                    "点 {} 掉到格子外面了（格 [{}, {})）",
+                    p.at,
+                    d.start_at,
+                    d.end_at
+                );
+                // 本地 9 点 —— 拿 fmt_epoch_local 反查，比手算时区诚实
+                let s = fmt_epoch_local(p.at);
+                assert!(s.ends_with("09:00"), "点应该落本地 09:00，实际 {s}");
+                days_with_point += 1;
+            }
+        }
+        assert!(
+            days_with_point >= 30,
+            "一个月里该有三十来个点，只有 {days_with_point} 个"
+        );
+    }
+
+    /// 禁用的闹钟**照样有点**，只是 `enabled=false`（界面压暗它，不能装作它不存在）。
+    ///
+    /// ⚠️ 窗口起点显式给到今天 00:00 —— 默认值是**创建时刻**（煊拍的），
+    /// 而「今天 09:00」在创建时（09:2x）已经过去了 ⇒ 那条点落在窗口外是**对的**。
+    /// 第一版这两条测试就是被这个默许值坑了（断言「今天该有点」而实际该没有）。
+    #[test]
+    fn board_keeps_points_of_disabled_alarm() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+        let mut i = input();
+        i.enabled = false;
+        i.window_start = Some(today_start);
+        create(&db, i).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now_secs()).unwrap();
+        assert_eq!(b.days.len(), 1);
+        let all: Vec<_> = b.days.iter().flat_map(|d| d.points.iter()).collect();
+        assert_eq!(all.len(), 1, "今天该有一个点");
+        assert!(!all[0].enabled, "但要如实标成禁用");
+    }
+
+    /// 泳道筛选：只给 t2 挂的，就只出 t2 的格子内容。
+    #[test]
+    fn board_filters_by_agent_lane() {
+        let db = db();
+        create(&db, input()).unwrap();
+        let mut other = input();
+        other.agent_id = "t1".into();
+        create(&db, other).unwrap();
+
+        let b = board(&db, Some("t1"), BoardRange::Today, now_secs()).unwrap();
+        assert_eq!(b.alarms.len(), 1);
+        assert_eq!(b.alarms[0].agent_id, "t1");
+        for d in &b.days {
+            for p in &d.points {
+                assert_eq!(p.agent_id, "t1", "别的泳道的点不该混进来");
+            }
+        }
+    }
+
+    /// 窗口外的天不画点 —— 「12 月 10~12 日每天 9 点」在 12 日之后就没有点了。
+    #[test]
+    fn board_respects_window() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+        let mut i = input();
+        // 只到今天为止
+        i.window_start = Some(today_start);
+        i.window_end = Some(today_start + 3600);
+        create(&db, i).unwrap();
+
+        let b = board(&db, None, BoardRange::NextMonth, now_secs()).unwrap();
+        let total: usize = b.days.iter().map(|d| d.points.len()).sum();
+        assert!(total <= 1, "窗口只覆盖今天头一小时，却画了 {total} 个点");
+    }
+
+    /// 高频闹钟（每 15 分钟）一天 96 个点 —— 不该被静默截成几个。
+    #[test]
+    fn board_keeps_every_quarter_hour_point() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+        let mut i = input();
+        i.trigger = Trigger::Every {
+            every_secs: 900,
+            anchor: today_start,
+        };
+        // 同上：窗口得从头盖住今天，否则只数到「从现在到午夜」那段（58 个）。
+        i.window_start = Some(today_start);
+        create(&db, i).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now_secs()).unwrap();
+        assert_eq!(b.days.len(), 1);
+        assert_eq!(b.days[0].points.len(), 96, "每 15 分钟 = 一天 96 个点");
+        assert!(!b.days[0].truncated);
+    }
+
 }

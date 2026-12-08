@@ -532,6 +532,29 @@ impl Alarm {
             _ => false,
         }
     }
+
+    /// ⭐ **这一条在某个本地日里会响哪几次** —— 给界面画点用的。
+    ///
+    /// ## 为什么不直接让调用方传 `(day_start, day_end)` 给 [`Self::occurrences`]
+    ///
+    /// 因为那样就会多出两个「谁算日边界」的错处，而它们**不会报错**：
+    ///
+    /// | 错法 | 症状 |
+    /// |---|---|
+    /// | 拿 `ts - ts % 86400` | UTC 日界 ⇒ UTC+8 看到「今天的闹钟」在昨天那格 |
+    /// | 拿 `start + 86400` 当次日 | 跳夏令时那天是 23 或 25 小时 ⇒ 一年后歪出去一整天 |
+    ///
+    /// 而 `occurrences` 的区间是**左开右闭**：直接喂 `(day_start, day_end)`
+    /// 会把「正好在日界那一秒」的点判错（差 1 秒的东西看起来完全正常）。
+    /// ⇒ 边界、开闭、窗口夹紧这三件事全在同一位上处理掉。
+    ///
+    /// 返回 `None` = 那个本地日的 00:00 不存在（极少见），调用方就别画那格。
+    pub fn points_on(&self, day_anchor: i64) -> Option<(Vec<i64>, bool)> {
+        let (start, end) = local_day_bounds(day_anchor)?;
+        // `start - 1`：左开右闭 ⇒ 想让 `day_start` 本身算进来，`from` 得减 1。
+        let occ = self.occurrences(start.saturating_sub(1), end);
+        Some((occ.points, occ.truncated))
+    }
 }
 
 // ─────────────────────── 展开算术 ───────────────────────
@@ -646,6 +669,122 @@ fn local_to_epoch(date: NaiveDate, tod: NaiveTime) -> Option<i64> {
         // 春季那个本地时刻根本不存在 ⇒ 那天不响（那个时刻真的没发生过）
         LocalResult::None => None,
     }
+}
+
+// ─────────────────────── 口的解析（工具 / 界面共用）───────────────────────
+
+/// 人 / agent 写的时间串 → epoch 秒（**本地时区**）。
+///
+/// ## 为什么口的形状不是 epoch 秒
+///
+/// 存的形状和口的形状**不是一回事**，判据是谁来写：
+///
+/// | 谁 | 写什么 |
+/// |---|---|
+/// | 存的（`trigger_json` / 两列窗口） | epoch 秒 —— 机器做区间比较，每秒一顿 |
+/// | 口的（工具参数 / 界面输入框） | `2026-12-08 09:00` —— 人和 agent 都不可能手算 epoch |
+///
+/// ⚠️ 让 agent 自己算 epoch 是**必错**的：它得知道现在几点、时区偏移多少，
+/// 而它没有钟。实测过的同类错误：让 agent 填 `dueAt` 的 RFC3339（todo 那条）。
+///
+/// 接受四种写法：
+/// * `2026-12-08 09:00`
+/// * `2026-12-08 09:00:30`
+/// * `2026-12-08T09:00`（ISO 那种 `T` 分隔 —— agent 很爱写它）
+/// * `2026-12-08`（= 当天 00:00）
+pub fn parse_local_datetime(s: &str) -> Result<i64, String> {
+    let raw = s.trim();
+    if raw.is_empty() {
+        return Err("时间是空的".into());
+    }
+    // `T` 当空格处理（不引 RFC3339 解析器：那会连时区偏移一起吃掉，
+    // 而这里要的恰恰是「本地」，带了 `+08:00` 反而两套语义打架）
+    let norm = raw.replace('T', " ");
+
+    let naive = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|f| NaiveDateTime::parse_from_str(&norm, f).ok())
+        .or_else(|| {
+            NaiveDate::parse_from_str(&norm, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        });
+
+    let naive = naive.ok_or_else(|| {
+        format!("认不出时间「{raw}」—— 用 `YYYY-MM-DD HH:MM`（本地时间）或 `YYYY-MM-DD`")
+    })?;
+
+    match Local.from_local_datetime(&naive) {
+        LocalResult::Single(t) => Ok(t.timestamp()),
+        // 歧义（夏令时回拨那一小时出现两次）⇒ 取**前一个**。
+        // 跟 `fmt_epoch_local` / `local_day_bounds` 用同一个口径（都 `.earliest()`），
+        // 三处不一致的话「显示的时间」和「解析同一串得到的时间」会差一小时。
+        LocalResult::Ambiguous(a, _) => Ok(a.timestamp()),
+        // ⚠️ 夏令时**跳过**的那一小时里不存在的本地时刻。
+        // 编一个出来（往后挪一小时）就是替用户改了他的意思 —— 让他自己换个钟点。
+        LocalResult::None => Err(format!(
+            "本地时间「{raw}」不存在 —— 那天夏令时把这一小时跳过了，换个钟点"
+        )),
+    }
+}
+
+/// `09:00` / `9:00` → [`TimeOfDay`]。
+pub fn parse_time_of_day(s: &str) -> Result<TimeOfDay, String> {
+    let raw = s.trim();
+    let (h, m) = raw
+        .split_once(':')
+        .ok_or_else(|| format!("认不出钟点「{raw}」—— 用 `HH:MM`，如 `09:00`"))?;
+    let hour: u8 = h
+        .trim()
+        .parse()
+        .map_err(|_| format!("钟点「{raw}」的小时不数字"))?;
+    let minute: u8 = m
+        .trim()
+        .parse()
+        .map_err(|_| format!("钟点「{raw}」的分钟不是数字"))?;
+    TimeOfDay::new(hour, minute)
+}
+
+/// 星期几 —— 认 `mon` / `monday` / `周一` / `星期一` / `一`。
+fn parse_weekday(s: &str) -> Result<Weekday, String> {
+    let t = s.trim().to_lowercase();
+    Ok(match t.as_str() {
+        "mon" | "monday" | "周一" | "星期一" | "一" => Weekday::Mon,
+        "tue" | "tuesday" | "周二" | "星期二" | "二" => Weekday::Tue,
+        "wed" | "wednesday" | "周三" | "星期三" | "三" => Weekday::Wed,
+        "thu" | "thursday" | "周四" | "星期四" | "四" => Weekday::Thu,
+        "fri" | "friday" | "周五" | "星期五" | "五" => Weekday::Fri,
+        "sat" | "saturday" | "周六" | "星期六" | "六" => Weekday::Sat,
+        "sun" | "sunday" | "周日" | "星期日" | "周天" | "星期天" | "日" | "天" => Weekday::Sun,
+        _ => {
+            return Err(format!(
+                "认不出「{s}」是星期几 —— 用 mon / tue / wed / thu / fri / sat / sun"
+            ))
+        }
+    })
+}
+
+/// 一组星期 → **规范形状**（去重 + 按周次排序）。
+///
+/// ## 为什么解析时就去重排序，而不是报错
+///
+/// `Trigger::validate` 会拒重复（「库里存的形状只该有一种」）。但那是**落库前**的闸。
+/// 在口上，`[\"mon\",\"mon\"]` 跟 `[\"mon\"]` 是**同一个意思** —— 报错只会让 agent
+/// 重试一次，而且它看不出错在哪（它觉得自己说得没错）。
+/// ⇒ 口径：**不改意思的宽容**（去重 / 排序都改不了意思）；改意思的（不存在的星期）才报错。
+pub fn parse_weekdays(raw: &[String]) -> Result<Vec<Weekday>, String> {
+    let mut out: Vec<Weekday> = Vec::new();
+    for s in raw {
+        let w = parse_weekday(s)?;
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    if out.is_empty() {
+        return Err("「每周几」至少要选一天".into());
+    }
+    out.sort_by_key(|w| w.order());
+    Ok(out)
 }
 
 // ─────────────────────── 测试 ───────────────────────
@@ -1215,6 +1354,101 @@ mod tests {
                 w[0],
                 w[1]
             );
+        }
+    }
+
+    // ─────────── 口的解析 ───────────
+
+    /// 四种写法落到同一个时刻 —— **特别是 `T` 分隔的那种**（agent 最爱写）。
+    #[test]
+    fn 时间的四种写法落到同一个时刻() {
+        let a = parse_local_datetime("2026-12-08 09:00").unwrap();
+        assert_eq!(parse_local_datetime("2026-12-08T09:00").unwrap(), a);
+        assert_eq!(parse_local_datetime("2026-12-08 09:00:00").unwrap(), a);
+        assert_eq!(parse_local_datetime("  2026-12-08 09:00 ").unwrap(), a);
+        // 只有日期 = 当天 00:00
+        assert_eq!(
+            parse_local_datetime("2026-12-08").unwrap(),
+            local_epoch("2026-12-08", 0, 0)
+        );
+        // 而 09:00 必须真的比 00:00 晚 9 小时
+        assert_eq!(a - local_epoch("2026-12-08", 0, 0), 9 * 3600);
+    }
+
+    /// 认不出来就报错，**不猜**。
+    ///
+    /// 判据：编一个时间出来（比如“那就明天吧”）比报错糟得多 ——
+    /// 用户会得到一个自己没设过的闹钟，而它长得很正常。
+    #[test]
+    fn 认不出的时间要报错而不是猜() {
+        for bad in ["", "   ", "明天早上", "09:00", "2026-13-01 09:00", "2026/12/08"] {
+            assert!(
+                parse_local_datetime(bad).is_err(),
+                "「{bad}」应该被拒，但它被接受了"
+            );
+        }
+    }
+
+    /// 钟点：`9:00` 和 `09:00` 等价；越界要报错。
+    #[test]
+    fn 钟点解析() {
+        assert_eq!(parse_time_of_day("9:00").unwrap(), at(9, 0));
+        assert_eq!(parse_time_of_day("09:00").unwrap(), at(9, 0));
+        assert_eq!(parse_time_of_day(" 23:59 ").unwrap(), at(23, 59));
+        assert!(parse_time_of_day("24:00").is_err(), "24 点不存在");
+        assert!(parse_time_of_day("09:60").is_err(), "60 分不存在");
+        assert!(parse_time_of_day("9点").is_err());
+    }
+
+    /// 星期：英文 / 中文都要认，且**按周次排序、去重**。
+    ///
+    /// ⚠️ 这条打的是真踩过的那个坑：`describe` 一度吐「每周一、三、二、五、四」——
+    /// 因为按**字符串**排了。
+    #[test]
+    fn 星期解析去重且按周次排序() {
+        let got = parse_weekdays(&[
+            "fri".into(),
+            "周三".into(),
+            "monday".into(),
+            "一".into(), // 重复
+            "三".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![Weekday::Mon, Weekday::Wed, Weekday::Fri],
+            "去重 + 按周次，不是按字符串"
+        );
+
+        // 空 / 全不认识 ⇒ 必须报错（不能静默变成“每天”）
+        assert!(parse_weekdays(&[]).is_err());
+        assert!(parse_weekdays(&["周末".into()]).is_err());
+    }
+
+    /// ⭐⭐ **夏令时跳过的那个本地时刻必须报错，不能编一个出来。**
+    ///
+    /// 这条只在**有时区表且那天真切换**的环境里真跑到 `LocalResult::None` 分支。
+    /// 在 Asia/Shanghai 上它是**空转**的 —— 所以测试自己报告“我没验到”，
+    /// 不假装绿。
+    ///
+    /// 手动验法（这一条已真跑过，见提交说明）：
+    /// ```
+    /// TZ=America/New_York cargo test -p legion-core --lib 时间的夏令时空洞
+    /// ```
+    #[test]
+    fn 时间的夏令时空洞() {
+        // 2026-03-08 02:30 在 New York 不存在（02:00 → 03:00）。
+        // 在别的时区这行是合法时间 —— 所以只在那里断言“拒”。
+        let probe = "2026-03-08 02:30";
+        let r = parse_local_datetime(probe);
+        let tz = std::env::var("TZ").unwrap_or_default();
+        if tz.contains("New_York") {
+            assert!(r.is_err(), "{probe} 在 New_York 那天的本地时刻不存在，应该拒");
+        } else {
+            eprintln!(
+                "⚠️ TZ={tz:?}：{probe} 在这个时区不切换夏令时 —— 这条测试本轮**未走到** None 分支（不假装绿）"
+            );
+            assert!(r.is_ok(), "这个时区不切换 ⇒ 它是合法时刻");
         }
     }
 }
