@@ -8,11 +8,21 @@ description: **给 legion 加一个内置 MCP App（工作台）的完整开发�
 > **判据与设计理由**（什么算对、为什么这么设计）→ [`docs/mcp-app.md`](../../docs/mcp-app.md)
 > **本文只管**：怎么动手、命令、检查表、失败形态。**不复制理由。**
 
-> ⚠️⚠️ **先读这条，否则你会找不到文件**（2026-10-31 补）：
-> 本文引用的代码（`builtin/` · `mcp/inprocess.rs` · `workbench_tool.rs` · `mcp_inprocess_probe.rs`）
-> **只在预研分支 `exp/mcp-app-workbench` 上，`main` 上没有。**
+> ⚠️⚠️ **代码在哪（2026-11-29 复核；旧的 10-31 那条「只在 exp 分支」是错的，已改）**：
+> 这些**都在 `main` 上、被 git 跟踪**：`crates/legion-core/src/builtin/`（`mod.rs` / `stopwatch.rs` /
+> `stopwatch_app.html`）、`crates/legion-core/src/mcp/inprocess.rs`、`crates/legion-core/tests/stopwatch_e2e.rs`、
+> `crates/legion-ides/src/workbench_tool.rs`、前端 `crates/legion-webui/src/lib/workbench/host.ts`。
 >
-> ⇒ 看形状、看踩过的坑：`git show exp/mcp-app-workbench:<path>` 或切过去看。
+> ⚠️ **别去看 `exp/mcp-app-workbench`——它是更旧的预研版**：`git diff --stat main exp/mcp-app-workbench`
+> 在这几条路径上 exp 反而少 1669 行，连 `stopwatch_app.html` 都没有。只有
+> `crates/legion-core/examples/mcp_inprocess_probe.rs` 还留在那条分支上。
+>
+> ⚠️ **缺的不是代码，是接线**：`209b587`「拆掉 stopwatch / demo 的注册接线」之后，
+> 线上没有任何内置 server 被注册（`builtin/mod.rs` 那句「stopwatch 只活在测试里」是真的；
+> `main.rs` 里两处 `InProcess` 全在 `#[cfg(test)]`）。协议、传输、宿主通道、6 条端到端用例都在。
+> **拆的是接线不是构想；没定的是形态**（无配置内部直连？还是另有载体？）。
+>
+> ⇒ **重做时第一件事是重接那根线，不是重新研究协议**（协议/通道已于 2026-11-29 逐环复核）。
 > ⇒ **正式做的时候参照重写，不要复制**（判据：[`#147`](http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion/issues/147)）。
 > 预研代码的价值**在结论不在代码** —— 搬一半进 main 会让两边开始漂移，
 > 而且会让你不自觉地继承它的形状（比如秒表的零参数全局状态，**那正是 #147 判定的反例**）。
