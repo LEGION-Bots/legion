@@ -1,0 +1,303 @@
+/**
+ * 闹钟的**假后端** —— 快通道（`npm run dev`，没有 Tauri 壳）时用。
+ *
+ * # ⚠️ 这不是「第二份实现」，是**假数据**
+ *
+ * `scheduleBoard` 的真实现只有一份：`crates/legion-core/src/schedule.rs::board`
+ * （那边有跨 DST 的测试钉着）。这里只负责「在没有 Rust 的时候把界面画出来」。
+ *
+ * ⇒ 判据：
+ *
+ * | 关心的事 | 谁说了算 |
+ * |---|---|
+ * | 生产里某个点落在哪一天 | **Rust**（`local_day_bounds`） |
+ * | 快通道里屏幕长什么样 | 这里 |
+ *
+ * 所以这段代码**故意**只覆盖四种 trigger 的常见情形：跨夏令时的 23/25 小时那天、
+ * 「本地时刻不存在」那种边界，它一概不管 —— 那些只在真后端里才对。
+ * 谁要是把这里的算术搬进组件 ⇒ 就是把「界面自己算日期」那类 bug 请回来。
+ *
+ * # 怎么手动改它
+ *
+ * ```js
+ * __MOCK_SCHEDULE__.add({ name: "临时试一下", ... })
+ * ```
+ */
+
+import type {
+  Alarm,
+  AlarmInputPayload,
+  AlarmPatchInput,
+  AlarmPoint,
+  AlarmWindow,
+  ScheduleBoard,
+  ScheduleDay,
+  ScheduleRange,
+  Trigger,
+  WriteOutcome,
+} from "./model";
+
+// ─────────────────────── 假数据 ───────────────────────
+
+/** 本地某天的 00:00（epoch 秒）。 */
+function localMidnight(ts: number): number {
+  const d = new Date(ts * 1000);
+  d.setHours(0, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
+/** 往后 / 往前挪 n 个**本地日**。
+ *
+ * ⚠️ 用 `setDate` 而不是 `+86400`：`setDate` 是按本地日历走的，
+ * 跨夏令时那天它会自动给出 23 或 25 小时 —— 跟 `local_day_bounds` 同一个语义。
+ * `+86400` 在那种天会歪一小时，一年歪一天。
+ */
+function shiftDays(ts: number, n: number): number {
+  const d = new Date(ts * 1000);
+  d.setDate(d.getDate() + n);
+  return Math.floor(d.getTime() / 1000);
+}
+
+function nowSecs(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+let seq = 0;
+function newId(): string {
+  seq += 1;
+  return `smock${String(seq).padStart(4, "0")}`;
+}
+
+/** 一条假闹钟（`lastFiredAt` / `lastFiredKey` 一律 null —— 假后端不跑调度器）。 */
+function makeAlarm(
+  agentId: string,
+  name: string,
+  prompt: string,
+  trigger: Trigger,
+  opts: { enabled?: boolean; windowStart?: number; windowEnd?: number | null } = {},
+): Alarm {
+  const now = nowSecs();
+  return {
+    id: newId(),
+    agentId,
+    createdBy: "user",
+    name,
+    prompt,
+    enabled: opts.enabled ?? true,
+    trigger,
+    window: { startAt: opts.windowStart ?? now, endAt: opts.windowEnd ?? null },
+    createdAt: now,
+    lastFiredAt: null,
+    lastFiredKey: null,
+  };
+}
+
+/**
+ * 初始假数据 —— 覆盖四种 trigger，且**两条泳道**（面板的分组表头才有东西可画）。
+ *
+ * ⚠️ 窗口一律从「今天 00:00」起：从 `now` 起的话，今天已经过去的那些点
+ * 会落在窗口外（那是**对的**语义，但快通道里一打开就看见半天空网格，容易被当成 bug）。
+ */
+function seed(): Alarm[] {
+  const today = localMidnight(nowSecs());
+  const every = 2 * 3600;
+
+  return [
+    makeAlarm("t2", "晨间巡检", "看一眼评论区有没有新反馈，有就归纳成三条给我。", {
+      kind: "daily",
+      at: { hour: 9, minute: 0 },
+    }, { windowStart: today }),
+    makeAlarm("t2", "攒稿提醒", "把今天攒的零散想法整理成一段，追加到「今日草稿」。", {
+      kind: "every",
+      everySecs: every,
+      anchor: today,
+    }, { windowStart: today }),
+    makeAlarm("t2", "周报", "汇总这周的合并 / 关闭的单子，写一份周报草稿。", {
+      kind: "weekly",
+      days: ["fri"],
+      at: { hour: 17, minute: 0 },
+    }, { windowStart: today }),
+    makeAlarm("t2", "0.8 发布", "检查发布清单，跑一遍 release skill。", {
+      kind: "once",
+      at: shiftDays(today, 7) + 10 * 3600,
+    }, { windowStart: today }),
+    makeAlarm("t2", "旧提醒（已禁用）", "这条是为了让面板上能看到「禁用行」长什么样。", {
+      kind: "daily",
+      at: { hour: 12, minute: 0 },
+    }, { windowStart: today, enabled: false }),
+    makeAlarm("t1", "复查清单", "过一遍昨天的失败用例，看有没有变成偶发。", {
+      kind: "weekly",
+      days: ["mon", "tue", "wed", "thu", "fri"],
+      at: { hour: 9, minute: 30 },
+    }, { windowStart: today }),
+  ];
+}
+
+let alarms: Alarm[] = seed();
+
+/** 测试用：把假数据恢复到初始状态。 */
+export function resetScheduleMock(): void {
+  alarms = seed();
+}
+
+// ─────────────────────── 展开算术（只是形状）───────────────────────
+
+/** 窗口是否允许这个点响。 */
+function allows(w: AlarmWindow, at: number): boolean {
+  return at >= w.startAt && (w.endAt === null || at <= w.endAt);
+}
+
+/**
+ * 一条闹钟在 `[from, to)` 里会响哪几次。
+ *
+ * ⚠️ **故意简化**（见文件头）：只处理常见情形，一天最多回 96 个点。
+ * 真实现是 `Alarm::occurrences`（左开右闭、窗口夹紧、DST 两条规则）。
+ */
+function pointsBetween(trigger: Trigger, from: number, to: number): number[] {
+  const out: number[] = [];
+  if (to <= from) return out;
+
+  switch (trigger.kind) {
+    case "once": {
+      if (trigger.at >= from && trigger.at < to) out.push(trigger.at);
+      break;
+    }
+    case "every": {
+      const step = Math.max(60, trigger.everySecs);
+      // 从 anchor 起算，跳到 >= from 的第一个点
+      let at = trigger.anchor;
+      if (at < from) {
+        at += Math.ceil((from - at) / step) * step;
+      }
+      for (; at < to && out.length < 96; at += step) out.push(at);
+      break;
+    }
+    case "daily":
+    case "weekly": {
+      const days = trigger.kind === "weekly" ? trigger.days : null;
+      let cursor = localMidnight(from);
+      while (cursor < to && out.length < 96) {
+        const d = new Date(cursor * 1000);
+        const at = cursor + trigger.at.hour * 3600 + trigger.at.minute * 60;
+        const okDay = days === null || days.includes(WEEKDAY_KEYS[d.getDay()]);
+        if (okDay && at >= from && at < to) out.push(at);
+        cursor = shiftDays(cursor, 1);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+/** `Date.getDay()` 的顺序（周日 = 0）→ 后端的 `Weekday` 序列化值。 */
+const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+
+/** 三个范围各切成哪些本地日（`[start, end)` 的 epoch 秒）。 */
+function daysForRange(range: ScheduleRange, now: number): [number, number][] {
+  const today = localMidnight(now);
+  const out: [number, number][] = [];
+  let first = today;
+  let count = 1;
+  if (range === "lastWeek") {
+    first = shiftDays(today, -7);
+    count = 8;
+  } else if (range === "nextMonth") {
+    count = 31;
+  }
+  for (let i = 0; i < count; i += 1) {
+    const start = shiftDays(first, i);
+    out.push([start, shiftDays(first, i + 1)]);
+  }
+  return out;
+}
+
+// ─────────────────────── 命令 ───────────────────────
+
+function board(agentId: string | undefined, range: ScheduleRange): ScheduleBoard {
+  const now = nowSecs();
+  const lanes = agentId ? alarms.filter((a) => a.agentId === agentId) : alarms;
+
+  const days: ScheduleDay[] = daysForRange(range, now).map(([startAt, endAt]) => {
+    const points: AlarmPoint[] = [];
+    for (const a of lanes) {
+      for (const at of pointsBetween(a.trigger, startAt, endAt)) {
+        if (!allows(a.window, at)) continue;
+        points.push({ alarmId: a.id, agentId: a.agentId, at, enabled: a.enabled });
+      }
+    }
+    points.sort((x, y) => x.at - y.at);
+    return { startAt, endAt, points, truncated: false };
+  });
+
+  return { alarms: lanes, days, skipped: [] };
+}
+
+function patchAlarm(id: string, patch: AlarmPatchInput): WriteOutcome {
+  const i = alarms.findIndex((a) => a.id === id);
+  if (i < 0) return { kind: "notFound" };
+  const cur = alarms[i];
+  if (cur.createdBy !== "user") return { kind: "notOwner", createdBy: cur.createdBy };
+
+  const next: Alarm = {
+    ...cur,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+    ...(patch.trigger !== undefined ? { trigger: patch.trigger } : {}),
+    ...(patch.window !== undefined ? { window: patch.window } : {}),
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+  };
+  alarms[i] = next;
+  return { kind: "ok", ...next };
+}
+
+export const scheduleMockHandlers = {
+  scheduleBoard: ({ agentId, range }: { agentId?: string; range: ScheduleRange }) =>
+    board(agentId, range),
+  listScheduleAlarms: ({ agentId }: { agentId?: string }) => ({
+    alarms: agentId ? alarms.filter((a) => a.agentId === agentId) : alarms,
+    skipped: [] as { id: string; error: string }[],
+  }),
+  getScheduleAlarm: ({ id }: { id: string }) => alarms.find((a) => a.id === id) ?? null,
+
+  createScheduleAlarm: ({ input }: { input: AlarmInputPayload }) => {
+    const a = makeAlarm(input.agentId, input.name, input.prompt, input.trigger, {
+      enabled: input.enabled,
+      windowStart: input.windowStart ?? undefined,
+      windowEnd: input.windowEnd ?? null,
+    });
+    alarms = [...alarms, a];
+    return a;
+  },
+  updateScheduleAlarm: ({ id, patch }: { id: string; patch: AlarmPatchInput }) =>
+    patchAlarm(id, patch),
+  deleteScheduleAlarm: ({ id }: { id: string }): WriteOutcome => {
+    const i = alarms.findIndex((a) => a.id === id);
+    if (i < 0) return { kind: "notFound" };
+    if (alarms[i].createdBy !== "user") {
+      return { kind: "notOwner", createdBy: alarms[i].createdBy };
+    }
+    const [gone] = alarms.splice(i, 1);
+    return { kind: "ok", ...gone };
+  },
+  setScheduleAlarmEnabled: ({ id, enabled }: { id: string; enabled: boolean }) =>
+    patchAlarm(id, { enabled }),
+};
+
+/** 给 CDP 里手改假数据用（跟 `__MOCK_UPDATE__` 那套先例一致）。 */
+export const mockSchedule = {
+  get alarms(): Alarm[] {
+    return alarms;
+  },
+  add(input: AlarmInputPayload): Alarm {
+    const a = makeAlarm(input.agentId, input.name, input.prompt, input.trigger, {
+      enabled: input.enabled,
+      windowStart: input.windowStart ?? undefined,
+      windowEnd: input.windowEnd ?? null,
+    });
+    alarms = [...alarms, a];
+    return a;
+  },
+  reset: resetScheduleMock,
+};
+
+(globalThis as { __MOCK_SCHEDULE__?: typeof mockSchedule }).__MOCK_SCHEDULE__ = mockSchedule;

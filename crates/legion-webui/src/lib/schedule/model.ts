@@ -1,0 +1,285 @@
+/**
+ * 闹钟（schedule）的类型 —— **后端的形状照抄，不自己发明**。
+ *
+ * 权威定义在 `crates/legion-core/src/domain/schedule.rs`，那份带 serde 测试。
+ * 这里改了而那边没改 ⇒ 打开界面就是空的，而且**不报错**（JSON 里字段名对不上，
+ * Svelte 只是渲染 `undefined`）。
+ *
+ * > 改这里的字段名之前，先改 Rust 那边的 `#[serde(rename)]`。
+ *
+ * ## ⚠️ 三个「跟 todo 不一样」的地方
+ *
+ * 1. **时间一律是 epoch 秒（number），不是 RFC3339 字符串**。
+ *    todo 存字符串是因为「给人看」；闹钟的时间要参与区间比较，存串就得每拍解析一遍。
+ * 2. **`trigger` 是带 tag 的联合类型**（`kind` 是判别式），不是几个可选字段平铺。
+ *    加第 5 种触发方式时，TS 的 `switch` 会因为没处理新 `kind` 而**报错** ——
+ *    这是故意的：漏一个分支比渲染出一个空行糟。
+ * 3. **「哪一天」这件事必须问后端**。见 {@link ScheduleDay} 的 `endAt`。
+ */
+
+/** 一天里的某个钟点（本地墙钟）—— 不是时间戳。 */
+export type TimeOfDay = {
+  /** 0–23 */
+  hour: number;
+  /** 0–59 */
+  minute: number;
+};
+
+/** 星期 —— 跟 Rust 的 `Weekday` 同一个序列化形状（小写三字母）。 */
+export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+/**
+ * **什么时候响**。
+ *
+ * ⚠️ `daily` / `weekly` 的 `at` 是**墙钟**（本地 9 点，飞到别的时区还是 9 点 ——
+ * 酒店叫醒的语义）；`every` 的 `anchor` 是**绝对时间戳**。两种锚定不能混：
+ * 跨夏令时那天，混了就会多跑或少跑一次。
+ */
+export type Trigger =
+  /** 响一次，那个时刻。 */
+  | { kind: "once"; at: number }
+  /** 每天这个钟点。 */
+  | { kind: "daily"; at: TimeOfDay }
+  /** 每周这几天的这个钟点。`days: [mon..fri]` 就是「工作日」。 */
+  | { kind: "weekly"; days: Weekday[]; at: TimeOfDay }
+  /**
+   * 每隔 `everySecs`，从 `anchor` 起算。
+   * ⚠️ 最细 60 秒（比这更细的是 watchdog 的活，不是闹钟）。
+   */
+  | { kind: "every"; everySecs: number; anchor: number };
+
+/**
+ * **活性窗口** —— 什么时期内允许响。
+ *
+ * 跟 `enabled` 是**同构的两个开关**：一个是「用户手动关」，一个是「时间到了自然关」。
+ */
+export type AlarmWindow = {
+  /** 起点（含），缺省 = 创建时刻。 */
+  startAt: number;
+  /** 终点（含）。`null` = 永不结束。 */
+  endAt: number | null;
+};
+
+/** 一条闹钟。 */
+export type Alarm = {
+  /** 形如 `s1a2b3c4d5e6f`（前缀 `s` 跟 todo 的 `t` 分开，一眼看出模块）。 */
+  id: string;
+  /**
+   * **泳道** —— 被唤醒谁（agent id，如 `"t2"`）。
+   *
+   * ⚠️ 它跟 {@link createdBy} 是**两层**，可以不同：总管替用户给阿证挂闹钟 ⇒
+   * `createdBy = "agent:chief"`、`agentId = "t1"`。
+   */
+  agentId: string;
+  /** **谁建的** —— `"user"` 或 `"agent:<名字>"`。平台注入，前端只读。 */
+  createdBy: string;
+  name: string;
+  /** 到点要让 agent 做什么。**原文展示，不摘要** —— 它本身就是全部信息。 */
+  prompt: string;
+  /** 用户开关。⚠️ **不影响点数**：禁用行的点照样画，只是压暗/空心。 */
+  enabled: boolean;
+  trigger: Trigger;
+  window: AlarmWindow;
+  /** 建的时刻（epoch 秒）。 */
+  createdAt: number;
+  /** 上次真响了是何时。`null` = 从没响过。界面显示「上次何时响过」。 */
+  lastFiredAt: number | null;
+  /** 最近一次响的 **occurrence 时刻**（不是「现在」）。界面用不上，调度器用。 */
+  lastFiredKey: number | null;
+};
+
+/**
+ * 一条闹钟的一个点。
+ *
+ * ⚠️ 点由**后端算**（`Alarm::occurrences`），前端不自己算日期 —— 见
+ * {@link ScheduleDay}。
+ */
+export type AlarmPoint = {
+  alarmId: string;
+  agentId: string;
+  /** 触发时刻（epoch 秒）。 */
+  at: number;
+  /** 这条闹钟此刻是否启用 —— 决定画实心点还是空心点。 */
+  enabled: boolean;
+};
+
+/**
+ * ⭐ **一个本地日格子** —— 后端按**本地时区**切好边界，前端只画。
+ *
+ * ## ⚠️ 为什么 `endAt` 必须从后端来，不能在本地算 `startAt + 86400`
+ *
+ * | 错法 | 后果 |
+ * |---|---|
+ * | `ts % 86400` | 那是 **UTC** 日边界。UTC+8 会看到「今天的闹钟」被分到昨天那格 |
+ * | 固定 `86400` 当一天 | **跨夏令时那天是 23 或 25 小时**，格子越错越多，一年后歪出去一整天 |
+ *
+ * 这条判据在 Rust 侧已经落成 `local_day_bounds`（有跨 DST 的测试）。
+ * **前端不许有第二份实现** —— 两边算出来的边界差一秒，点就会掉进相邻的格子，
+ * 而界面上看起来完全正常。
+ */
+export type ScheduleDay = {
+  /** 本地日 00:00（epoch 秒）。 */
+  startAt: number;
+  /** 次日本地 00:00（epoch 秒）。⚠️ 不是 `startAt + 86400`。 */
+  endAt: number;
+  /** 这一格里的点，按时刻升序。 */
+  points: AlarmPoint[];
+  /** 这一格的点被上限截断了（`>24 次` 那种高频闹钟）。 */
+  truncated: boolean;
+};
+
+/** `legion_schedule_list` / 面板的完整返回。 */
+export type ScheduleBoard = {
+  alarms: Alarm[];
+  /** 按本地日切好的格子，升序（前一格 `endAt` = 后一格 `startAt`）。 */
+  days: ScheduleDay[];
+  /**
+   * 读不出来的行 —— **空才是正常的**。
+   *
+   * 非空说明库里有坏数据（比如 trigger_json 被手改过）。界面要如实显示
+   * 「N 条读不出来」，不能装作它们不存在：装作不存在 ⇒ 用户以为自己
+   * 删错了，会重新建一条一模一样的。
+   */
+  skipped: { id: string; error: string }[];
+};
+
+/** 面板的时间范围 —— 定死这三个，不做日/周/月/年四视图。 */
+export type ScheduleRange = "lastWeek" | "today" | "nextMonth";
+
+// ─────────────────────── 写入口的形状（IPC / 工具共用）───────────────────────
+
+/**
+ * 建一条闹钟的输入 —— 跟 Rust 的 `AlarmInput` 一一对应。
+ *
+ * ## ⚠️ `createdBy` 由**入口**填，不是这里填
+ *
+ * | 入口 | 谁盖 |
+ * |---|---|
+ * | 界面（这条 IPC） | 壳盖成 `"user"` |
+ * | `legion_schedule_create` 工具 | 执行体从上下文取（`agent:<名字>`） |
+ *
+ * ⇒ 字段留着只是为了两边形状对得上；**传了也会被覆盖**。
+ * （让它由参数决定等于能冒名建 —— 而 `notOwner` 那道闸就建立在 `createdBy` 上。）
+ */
+export type AlarmInputPayload = {
+  /** 泳道：挂在哪个 agent 上（裸 id，如 `"t2"`，**不带** `agent:` 前缀）。 */
+  agentId: string;
+  name: string;
+  prompt: string;
+  trigger: Trigger;
+  /**
+   * 窗口起点（epoch 秒）。`undefined` / `null` = **创建时刻**
+   * （权威判据：「不可能早于闹钟被创建」）。
+   */
+  windowStart?: number | null;
+  /** 窗口终点（epoch 秒）。`null` = 永不结束。 */
+  windowEnd?: number | null;
+  enabled: boolean;
+  /** ⚠️ 壳会覆盖它 —— 见上面那张表。 */
+  createdBy?: string;
+};
+
+/**
+ * 改一条的 patch —— **只带要改的字段**（`undefined` = 不改）。
+ *
+ * ⚠️ `window` 是**整体替换**，不是字段级 patch：只有两个字段，
+ * 而「把结束时间设回 null」跟「不改结束时间」在字段级 patch 里
+ * 需要 `number | null | undefined` 三层 —— 那种类型读起来比整体替换更难对。
+ */
+export type AlarmPatchInput = {
+  name?: string;
+  prompt?: string;
+  trigger?: Trigger;
+  window?: AlarmWindow;
+  enabled?: boolean;
+};
+
+/**
+ * 改 / 删的返回值 —— **三态，不是 boolean**。
+ *
+ * ## ⚠️ 为什么不能是 `boolean`
+ *
+ * `false` 有两种意思：**本来就没这条**（`notFound`）和**是别人建的**（`notOwner`）。
+ * 合成一个就是**静默失效**：界面会以为 id 写错了，换个 id 再试，
+ * 永远不知道自己是被拒了。
+ *
+ * ⚠️ `kind` 的拼写是跨语言契约（Rust `WriteOutcome` 用
+ * `#[serde(rename_all = "camelCase", tag = "kind")]`）——
+ * 拼错了不报错，只是 `switch` 掉进 `default` 分支。
+ */
+export type WriteOutcome =
+  /** 成功 —— **带上改完的样子**，调用方不用再读一次库。 */
+  | ({ kind: "ok" } & Alarm)
+  | { kind: "notFound" }
+  /** 真正建它的人：`"user"` / `"agent:<名字>"`。界面要能说清「这是谁建的」。 */
+  | { kind: "notOwner"; createdBy: string };
+
+// ─────────────────────── 派生的东西（一份实现，界面和工具共用）───────────────────────
+
+/**
+ * 按泳道分组 —— 界面「agent 分组表头 + 闹钟行」的数据形状。
+ *
+ * ## ⚠️ 为什么这是一个纯函数，不是界面里的一段 `{#each}`
+ *
+ * 两个消费者：面板要画它，工具（`legion_schedule_list` 的分组视图）也要用同一套。
+ * 各写一份 ⇒ 「界面上看着在 A 组、工具说是 B 组」那种谁都查不出来的不一致。
+ *
+ * 组内按**规则里那个时刻**排，不按「下一次触发时刻」排 —— 后者会随「现在」
+ * 往后滚，界面会自己跳动。
+ */
+export function groupByAgent(
+  alarms: Alarm[],
+): { agentId: string; alarms: Alarm[] }[] {
+  const groups = new Map<string, Alarm[]>();
+  for (const a of alarms) {
+    const list = groups.get(a.agentId);
+    if (list) list.push(a);
+    else groups.set(a.agentId, [a]);
+  }
+  return [...groups.entries()]
+    .sort(([x], [y]) => x.localeCompare(y))
+    .map(([agentId, list]) => ({
+      agentId,
+      alarms: list.sort(
+        (a, b) => sortKey(a) - sortKey(b) || a.name.localeCompare(b.name),
+      ),
+    }));
+}
+
+/**
+ * 行内排序键 —— **一天里的哪个时刻**。
+ *
+ * `every` 没有「一天里的时刻」⇒ 排在最后（它的点多而均匀，排前面会挤掉别人）。
+ */
+function sortKey(a: Alarm): number {
+  switch (a.trigger.kind) {
+    case "once":
+      return dayMinute(new Date(a.trigger.at * 1000));
+    case "daily":
+    case "weekly":
+      return a.trigger.at.hour * 60 + a.trigger.at.minute;
+    case "every":
+      return 24 * 60;
+  }
+}
+
+function dayMinute(d: Date): number {
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+/**
+ * 一条闹钟此刻的状态 —— **三个来源合成一个结论**。
+ *
+ * 判据：`enabled`（用户开关）· 窗口（时间自然关）· once 已过期（点走过了）
+ * 这三件事在界面上长成同一个问题：「它现在还会响吗」。
+ * 分三处各判一次 ⇒ 三个地方迟早给出三种答案。
+ */
+export type AlarmState = "active" | "disabled" | "expired" | "outOfWindow";
+
+export function alarmState(a: Alarm, nowSecs: number): AlarmState {
+  if (!a.enabled) return "disabled";
+  if (a.trigger.kind === "once" && a.trigger.at <= nowSecs) return "expired";
+  if (nowSecs < a.window.startAt) return "outOfWindow";
+  if (a.window.endAt !== null && nowSecs > a.window.endAt) return "outOfWindow";
+  return "active";
+}

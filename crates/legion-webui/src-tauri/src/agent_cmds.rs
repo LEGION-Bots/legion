@@ -462,6 +462,8 @@ pub struct AgentService {
     /// 住在这里而不是单独 `.manage()`：同 `doc_presenter` 的理由
     /// （`tauri_state_types.rs` 那条防线按类型名校验，`Arc<T>` 在它眼里只剩 `Arc`）。
     todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
+    /// ⭐ **闹钟改完通知界面**（2026-12-08）。同 `todo_notifier` 的理由。
+    schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
     /// ⭐ **agent 管理**（2026-12-07）—— 留一份是为了 `setup` 里补 `AppHandle`
     /// （`attach_agent_admin`）。`None` = 这个环境没开这个能力。
     ///
@@ -482,6 +484,15 @@ pub struct AgentService {
     /// 校验 managed state，而 `Arc<T>` 在它眼里只读到 `Arc` —— 加一个
     /// `Arc<PumpHandle>` 就得往白名单里塞 `Arc`，那等于以后拦不住任何 `Arc<..>`。
     mail_pump: Mutex<Option<legion_ides::mail_pump::PumpHandle>>,
+    /// ⭐ **闹钟调度器的把手**（2026-12-08）。
+    ///
+    /// 跟 `mail_pump` 同一条账：存它**不是为了「随时能停」，是为了不被 drop**
+    /// （`RunnerHandle` 的 `Drop` 只立旗子 —— 丢返回值 = 下一拍自己退，
+    /// 而表面上一切正常：工具都在、库里有闹钟、**就是永远不响**）。
+    ///
+    /// ⚠️ 它跟泵**不同命**：泵停了是「信不再被叫醒」（信还在，能恢复）；
+    /// 调度器停了是「那个时间点直接过去」（不补偿 ⇒ 永不补回来）。
+    schedule_runner: Mutex<Option<legion_ides::schedule_runner::RunnerHandle>>,
     /// ⭐ **微信入站循环的把手**（#1195）。
     ///
     /// 跟 `mail_pump` 同一条账：存它**不是为了「随时能停」，是为了不被 drop**
@@ -594,6 +605,10 @@ impl AgentService {
         //    这里只是转手给 host。漏传的症状是「agent 说它加了一条，
         //    用户开着待办面板就是看不见」——而工具不报错、库也真写进去了。
         todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
+        // ⭐ **闹钟通知口**（2026-12-08）—— 跟 `todo_notifier` **完全同构**。
+        //    ⚠️ 漏传的症状：agent 建了一个闹钟，用户开着面板就是看不见 ——
+        //    而工具不报错、库也真写进去了。
+        schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
         // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
         // **唯一真相源**，由 `main.rs` 构造一次。
         //
@@ -746,6 +761,15 @@ impl AgentService {
             //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
             .with_todo_notifier(
                 Arc::clone(&todo_notifier) as Arc<dyn legion_ides::todo_tool::TodoNotifier>
+            )
+            // ⭐ 闹钟那四条写工具（2026-12-08）—— 同一句、同一个缺口。
+            //
+            // ⚠️ 漏掉这一行 ⇒ `legion_schedule_create/update/delete` 全部正常工作、
+            //    一条事件不发：agent 觉得成了、库也真写了，而用户开着闹钟面板看到的是旧数据，
+            //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
+            .with_schedule_notify(
+                Arc::clone(&schedule_notifier)
+                    as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>
             );
 
         // ⭐⭐ **生态架**（#4）`~/.agents/skills` —— **不在这里拼**。
@@ -822,6 +846,22 @@ impl AgentService {
         // 信存在库里。库起不来时 `send_msg` 本身就调不通（表都没有），
         // 所以「不起泵」不是降级，是本来就无意义 —— 但也不能静默：
         // 将来有人从日志里找「为什么没人被叫醒」，应当能对上这一行。
+        // ⭐ **闹钟调度器**（2026-12-08）—— 壳只调这一行
+        //
+        // 循环、区间截断（不补偿）、去重、组信全在
+        // `legion_ides::schedule_runner`；这里只负责「起一次」和「退出前 stop」。
+        //
+        // ⚠️ 用**独立**的库句柄：下面 `match mail_db` 会把那个 `Arc` move 给泵。
+        let schedule_runner = match mail_db.clone() {
+            Some(db) => Some(legion_ides::schedule_runner::start_schedule_runner(db)),
+            None => {
+                // 闹钟存在库里。库起不来时 `legion_schedule_*` 本身就调不通，
+                // 所以「不起」不是降级，是本来就无意义 —— 但留一条痕。
+                eprintln!("[legion] 闹钟调度器没起（没有持久化库，闹钟无处可存）");
+                None
+            }
+        };
+
         let mail_pump = match mail_db {
             Some(db) => Some(legion_ides::mail_pump::start_mail_pump(
                 db,
@@ -872,9 +912,11 @@ impl AgentService {
             host,
             doc_presenter: docs,
             todo_notifier,
+            schedule_notifier,
             agent_admin,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
+            schedule_runner: Mutex::new(schedule_runner),
             mail_ingress: Mutex::new(mail_ingress),
             mail_outbound: Mutex::new(mail_outbound),
             weixin_db,
@@ -900,6 +942,38 @@ impl AgentService {
             //    只往外转 legion-core 的桥），而「泵停了」是正常退出路径，
             //    不是异常证据。真要排「为什么没人被叫醒」，`stop_mail_pump`
             //    是唯一调用点，看调用点就能对上。
+        }
+    }
+
+    /// 停闹钟调度器（应用退出时调）。
+    ///
+    /// ## ⚠️ 为什么它比停泵**更早**
+    ///
+    /// 调度器是**新信的来源**（到点落一封 [闹钟] 信），泵只是投递那封。
+    /// 跟「先关水龙头再放水」同一条：泵停了、调度器还在拍，
+    /// 下一拍落的信就永远没人投 —— 攒在库里，下次启动时已是过期点。
+    ///
+    /// ## ⚠️ 它跟泵**不同命**（说清代价）
+    ///
+    /// | 停了谁 | 后果 | 可恢复吗 |
+    /// |---|---|---|
+    /// | 泵 | 信不再被叫醒（信还在库里） | ✅ 下次启动接着投 |
+    /// | 调度器 | **那个时间点直接过去** | ❌ 不补偿 ⇒ 永不补回来 |
+    ///
+    /// ⇒ 正常退出时这一下是**应该的**（legion 都没了，还能叫醒谁），
+    /// 但要排「为什么那次闹钟没响」时，先看退出时间对不对得上。
+    ///
+    /// 幂等：停两次不 panic；没起（没有库）时调也无害。
+    pub fn stop_schedule_runner(&self) {
+        let taken = {
+            let mut guard = self
+                .schedule_runner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut handle) = taken {
+            handle.stop();
         }
     }
 
@@ -1229,6 +1303,15 @@ impl AgentService {
     /// **一模一样**（同一个 `setup` 里连着两行）。
     pub fn attach_todo_notifier(&self, app: tauri::AppHandle) {
         self.todo_notifier.attach(app);
+    }
+
+    /// ⭐ **给闹钟通知口补 `AppHandle`**（2026-12-08）。
+    ///
+    /// 跟 `attach_todo_notifier` **同一个时序**：`AgentService::new` 跑在
+    /// `tauri::Builder::build()` 之前，那时还没有 `AppHandle` ⇒ 起窗口后补一次。
+    /// 没补上的后果：agent 改了闹钟，界面不刷新，而工具不报错。
+    pub fn attach_schedule_notifier(&self, app: tauri::AppHandle) {
+        self.schedule_notifier.attach(app);
     }
 
     /// ⭐ **给 agent 管理补 `AppHandle`**（2026-12-07）。
