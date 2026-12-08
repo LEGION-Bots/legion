@@ -16,6 +16,12 @@ anyhow = "1"
 #    只有这里同时认识。**绝不让 ides-core 依赖 legion-core**（方向反了就废）。
 legion-core = { path = "../legion-core" }
 
+# ⭐ legion-computer-use 的 browser 地基（Phase1 · 新 tool `legion_browser_ex`）。
+# 独立仓 + path 依赖（不塞 workspace member —— 合租房口径，各仓各本体）。
+# ⚠️ `cdp` feature 必开：不开的话 `browser::run` / `launch` 全是 `unsupported` 空壳，
+#    编译能过、跑起来永远报「requires the cdp feature」。
+computer-use = { path = "../../../legion-computer-use", features = ["cdp"] }
+
 # 传呼中心（#817）。
 # ⚠️ 为什么 guidance 要引它而不是写一份字面量：
 #    `【传呼】` 这个标记是**成对的事实** —— 投递侧写它
