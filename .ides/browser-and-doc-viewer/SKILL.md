@@ -180,6 +180,13 @@ AssetSource::Embedded(getter)    // prod：读内嵌资源
 | `.pdf` | **我们的 viewer**（pdf.js + 标注） | `http://127.0.0.1:P/doc?file=…&token=…` |
 | `.md` | **我们的 viewer**（`marked`） | 同上 |
 | `.html` / 其他 | **浏览器自己** | `file:///…` |
+| 源码 / 配置（54 后缀，`.rs` `.ts` `.json`…） | 右栏 `CodeView.svelte`（行号 + hljs 着色，**不折行**） | 不进外部窗口 |
+
+⭐ **代码视图（2026-11-28，#1166）**：只读**单份文件**。
+「浏览一个仓库」是**定案不做**（= 自己造 IDE），跨文件差异将来走 show diff。
+语言注册表 / 别名 / 高亮的**唯一一份**在 `webui/src/lib/code/hljs.ts`（md 代码块也用它），
+换行 / 行数闸 / 是否着色的判据在 `webui/src/lib/code/code-view.ts`（纯函数，有单测）。
+hljs 配色的第三个宿主是 `.code-view`（`bubble.css` 的 `:is(...)` 里）。
 
 ⚠️ **viewer 只活在外部窗口里**（2026-10-18 定）：`App.svelte` 里**不再挂** `<DocViewer />`，
 入口只有 `main.ts` 分流出去的 `ViewerApp.svelte`。理由：文档不该占着 legion 的窗口，
