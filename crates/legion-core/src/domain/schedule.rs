@@ -150,6 +150,23 @@ impl Weekday {
         }
     }
 
+    /// 周内的次序（周一 = 0 … 周日 = 6）。
+    ///
+    /// ⚠️ **排序必须用它，不能按字符串排** —— 中文「一、三、二、五、四」的
+    /// 字典序不是周次序，`sort()` 会排出个反人类的顺序（这条真发生过：
+    /// describe 一度吐「每周一、三、二、五、四」）。
+    pub fn order(self) -> u8 {
+        match self {
+            Self::Mon => 0,
+            Self::Tue => 1,
+            Self::Wed => 2,
+            Self::Thu => 3,
+            Self::Fri => 4,
+            Self::Sat => 5,
+            Self::Sun => 6,
+        }
+    }
+
     /// 中文一字简称（信里用：「每周一、三、五」）。
     fn zh(self) -> &'static str {
         match self {
@@ -257,9 +274,11 @@ impl Trigger {
             Self::Once { at } => format!("一次性 · {}", fmt_epoch_local(*at)),
             Self::Daily { at } => format!("每天 {}", at.hhmm()),
             Self::Weekly { days, at } => {
-                let mut ds: Vec<&str> = days.iter().map(|d| d.zh()).collect();
-                ds.sort();
-                format!("每周{} {}", ds.join("、"), at.hhmm())
+                // ⚠️ 按**周次**排（`order()`），不是按字符串排
+                let mut ds: Vec<&Weekday> = days.iter().collect();
+                ds.sort_by_key(|d| d.order());
+                let names: Vec<&str> = ds.iter().map(|d| d.zh()).collect();
+                format!("每周{} {}", names.join("、"), at.hhmm())
             }
             Self::Every { every_secs, .. } => {
                 let m = every_secs / 60;
@@ -287,6 +306,35 @@ pub fn fmt_epoch_local(ts: i64) -> String {
         Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
         None => format!("{ts}"),
     }
+}
+
+/// ⭐⭐ **本地日的边界**：给定时刻 → `(当天 00:00, 次日 00:00)` 的 epoch 秒。
+///
+/// ## ⚠️ 为什么不能自己算
+///
+/// 最顺手的写法是 `ts - ts % 86_400`，两处都错：
+///
+/// | 错法 | 后果 |
+/// |---|---|
+/// | `ts % 86400` | 那是 **UTC** 日的边界。UTC+8 的用户会看到「今天的闹钟」被分到昨天那格 |
+/// | 固定 `86_400` 秒当一天 | **跨 DST 那天是 23 或 25 小时**，格子会越错越多，一年后歪出去一整天 |
+///
+/// 界面按天分桶**必须**用这个（§11.3 的格内密度压缩是按天算的）。
+/// 判据：**只要涉及「哪一天」，就得问时区**，不能拿秒数除。
+///
+/// `None` = 那个时区的本地 00:00 不存在（有极少数时区在 00:00 切换夏令时）。
+/// 调用方（界面）就别画那天的格子 —— 比编一个边界诚实。
+pub fn local_day_bounds(ts: i64) -> Option<(i64, i64)> {
+    let date = Local.timestamp_opt(ts, 0).earliest()?.date_naive();
+    let start = Local
+        .from_local_datetime(&NaiveDateTime::new(date, NaiveTime::MIN))
+        .earliest()?
+        .timestamp();
+    let end = Local
+        .from_local_datetime(&NaiveDateTime::new(date.succ_opt()?, NaiveTime::MIN))
+        .earliest()?
+        .timestamp();
+    Some((start, end))
 }
 
 /// epoch 秒 → 本地 `2026-12-08`。
@@ -997,6 +1045,65 @@ mod tests {
         .is_err());
     }
 
+    // ── 本地日边界 ──
+
+    #[test]
+    fn local_day_bounds_sits_on_local_midnight() {
+        let noon = local_epoch("2026-12-08", 12, 0);
+        let (start, end) = local_day_bounds(noon).unwrap();
+        assert_eq!(start, local_epoch("2026-12-08", 0, 0), "起点是本地零点");
+        assert_eq!(end, local_epoch("2026-12-09", 0, 0), "终点是次日本地零点");
+        assert!(start <= noon && noon < end, "正午要落在这格里");
+    }
+
+    #[test]
+    fn local_day_bounds_is_not_a_utc_bucket() {
+        // ⚠️ 关键判据：不能是 `ts - ts%86400`（那是 UTC 边界）。
+        // 本机不是 UTC 时，两者必须不同 —— 若相同，说明实现退回成按秒数除了。
+        let noon = local_epoch("2026-12-08", 12, 0);
+        let (start, _) = local_day_bounds(noon).unwrap();
+        let utc_bucket = noon - noon.rem_euclid(86_400);
+        if Local
+            .timestamp_opt(noon, 0)
+            .earliest()
+            .unwrap()
+            .offset()
+            .local_minus_utc()
+            != 0
+        {
+            assert_ne!(
+                start, utc_bucket,
+                "本机不是 UTC 时，本地零点绝不能等于按秒数除出来的那个值"
+            );
+        }
+    }
+
+    #[test]
+    fn local_day_bounds_covers_exactly_one_local_day() {
+        let ts = local_epoch("2026-06-15", 7, 30);
+        let (start, end) = local_day_bounds(ts).unwrap();
+        let span = end - start;
+        // 一天只能是这三种长度：平常 / 春季少一小时 / 秋季多一小时
+        assert!(
+            span == 86_400 || span == 82_800 || span == 90_000,
+            "一天只能是 86400 / 82800（春季跳）/ 90000（秋季退），实测 {span}"
+        );
+    }
+
+    #[test]
+    fn consecutive_day_buckets_tile_without_gaps_or_overlaps() {
+        // 通用不变量：连续 400 天，每格 [start,end) 必须首尾相接、不重不漏
+        let begin = local_epoch("2027-12-01", 0, 0);
+        let mut t = begin;
+        for i in 0..400 {
+            let (start, end) = local_day_bounds(t).expect("每天该有边界");
+            assert_eq!(start, t, "第 {i} 天的起点要接上上一格的终点（无缝无叠）");
+            assert!(end > start, "第 {i} 天长度为负？");
+            t = end;
+        }
+        assert!(t > begin, "400 天后必须往后走");
+    }
+
     // ── describe（信里的那句话） ──
 
     #[test]
@@ -1017,6 +1124,24 @@ mod tests {
             }
             .describe_zh(),
             "每周一、三 07:05"
+        );
+
+        // ⚠️ 乱序输入也必须吐出周次序 —— 曾经按字符串排，
+        //    中文「一、三、二、五、四」的字典序不是周次序
+        assert_eq!(
+            Trigger::Weekly {
+                days: vec![
+                    Weekday::Fri,
+                    Weekday::Mon,
+                    Weekday::Thu,
+                    Weekday::Tue,
+                    Weekday::Wed
+                ],
+                at: at(9, 30)
+            }
+            .describe_zh(),
+            "每周一、二、三、四、五 09:30",
+            "排序判据是周次（order()），不是字符串"
         );
     }
 
