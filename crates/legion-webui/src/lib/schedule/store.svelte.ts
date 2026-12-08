@@ -22,7 +22,7 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { Alarm, AlarmInputPayload, AlarmPatchInput, ScheduleRange, WriteOutcome } from "./model";
+import type { Alarm, AlarmInputPayload, AlarmPatchInput, ScheduleDay, ScheduleRange, WriteOutcome } from "./model";
 
 /** 读数据的状态 —— ⚠️ `error` 和 `empty` **不是一回事**。 */
 export type ScheduleLoadState = "idle" | "loading" | "ready" | "error";
@@ -34,10 +34,20 @@ function createScheduleStore() {
   let agentFilter = $state<string | null>(null);
 
   let alarms = $state<Alarm[]>([]);
-  /** 按本地日切好的格子（**后端切**，这里只搬）——见 `model.ts::ScheduleDay`。 */
-  let days = $state<
-    { startAt: number; endAt: number; points: { alarmId: string; agentId: string; at: number; enabled: boolean }[]; truncated: boolean }[]
-  >([]);
+  /**
+   * 按本地日切好的格子（**后端切**，这里只搬）—— 见 `model.ts::ScheduleDay`。
+   *
+   * ⚠️ **必须用 `ScheduleDay`，不许在这里内联手写一遍形状。**
+   *
+   * 这里曾经内联过 `{ startAt, endAt, points: {...}[], truncated }` —— 少了两样：
+   * `counts`（每格按 alarm 的次数）和每个点上的 `fired`。写成内联后
+   * `days = board.days` 是**宽赋窄**，结构子类型合法 ⇒ `tsc` 一声不响，
+   * 直到有人从 `days` 里读 `counts` 才红。t3 合完 #1415 逐个核对照出来的。
+   *
+   * 撞上那一刻最顺手的「修法」是往这份内联类型上补两个字段 —— 那是把第二份形状
+   * 再养大一点，下次照样漂。**形状只许有一个来源：`./model.ts`。**
+   */
+  let days = $state<ScheduleDay[]>([]);
   /** 读不出来的行 —— **空才是正常的**。非空要如实显示（不能装作它们不存在）。 */
   let skipped = $state<{ id: string; error: string }[]>([]);
 
