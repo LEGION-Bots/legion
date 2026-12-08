@@ -755,7 +755,9 @@ fn parse_weekday(s: &str) -> Result<Weekday, String> {
         "thu" | "thursday" | "周四" | "星期四" | "四" => Weekday::Thu,
         "fri" | "friday" | "周五" | "星期五" | "五" => Weekday::Fri,
         "sat" | "saturday" | "周六" | "星期六" | "六" => Weekday::Sat,
-        "sun" | "sunday" | "周日" | "星期日" | "周天" | "星期天" | "日" | "天" => Weekday::Sun,
+        "sun" | "sunday" | "周日" | "星期日" | "周天" | "星期天" | "日" | "天" => {
+            Weekday::Sun
+        }
         _ => {
             return Err(format!(
                 "认不出「{s}」是星期几 —— 用 mon / tue / wed / thu / fri / sat / sun"
@@ -1381,7 +1383,14 @@ mod tests {
     /// 用户会得到一个自己没设过的闹钟，而它长得很正常。
     #[test]
     fn 认不出的时间要报错而不是猜() {
-        for bad in ["", "   ", "明天早上", "09:00", "2026-13-01 09:00", "2026/12/08"] {
+        for bad in [
+            "",
+            "   ",
+            "明天早上",
+            "09:00",
+            "2026-13-01 09:00",
+            "2026/12/08",
+        ] {
             assert!(
                 parse_local_datetime(bad).is_err(),
                 "「{bad}」应该被拒，但它被接受了"
@@ -1443,7 +1452,10 @@ mod tests {
         let r = parse_local_datetime(probe);
         let tz = std::env::var("TZ").unwrap_or_default();
         if tz.contains("New_York") {
-            assert!(r.is_err(), "{probe} 在 New_York 那天的本地时刻不存在，应该拒");
+            assert!(
+                r.is_err(),
+                "{probe} 在 New_York 那天的本地时刻不存在，应该拒"
+            );
         } else {
             eprintln!(
                 "⚠️ TZ={tz:?}：{probe} 在这个时区不切换夏令时 —— 这条测试本轮**未走到** None 分支（不假装绿）"

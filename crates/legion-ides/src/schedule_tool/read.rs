@@ -61,8 +61,8 @@ impl Tool for LegionScheduleListTool {
         // 判据：`matched` 和 `libraryTotal` 必须来自**同一次读**。
         // 查两次的后果：两次之间有人加了一条 ⇒ 「筛出 0 条、库里有 1 条」，
         // agent 会以为「他有一条被筛掉了」，而实际上那条是刚建的。
-        let all = schedule::list(&self.ctx.db, None)
-            .map_err(|e| anyhow::anyhow!("读闹钟失败：{e}"))?;
+        let all =
+            schedule::list(&self.ctx.db, None).map_err(|e| anyhow::anyhow!("读闹钟失败：{e}"))?;
         let library_total = all.alarms.len();
 
         let picked: Vec<&Alarm> = match &agent {

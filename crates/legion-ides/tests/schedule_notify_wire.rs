@@ -139,7 +139,11 @@ async fn schedule_create_reaches_the_notifier_through_real_assembly() {
 
     // ⭐ 数据也要真落库 —— 只发事件不写库是另一种假成功
     let list = legion_core::schedule::list(&db, None).expect("读库");
-    assert!(list.skipped.is_empty(), "不该有读不出来的行：{:?}", list.skipped);
+    assert!(
+        list.skipped.is_empty(),
+        "不该有读不出来的行：{:?}",
+        list.skipped
+    );
     assert_eq!(list.alarms.len(), 1, "库里该有那一条：{:?}", list.alarms);
     assert_eq!(list.alarms[0].name, "晨间巡检");
     // ⚠️ 用**固定的那条断言**，别抄成 "agent:t1"：`agent_for_test` 造出来的
@@ -215,5 +219,10 @@ async fn without_a_notifier_the_write_still_succeeds_and_nobody_is_told() {
     .await;
 
     let list = legion_core::schedule::list(&db, None).unwrap();
-    assert_eq!(list.alarms.len(), 1, "无头环境照样要能写：{:?}", list.alarms);
+    assert_eq!(
+        list.alarms.len(),
+        1,
+        "无头环境照样要能写：{:?}",
+        list.alarms
+    );
 }

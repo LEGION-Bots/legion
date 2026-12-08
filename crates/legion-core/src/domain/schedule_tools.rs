@@ -217,7 +217,11 @@ mod tests {
     fn desc_遵守字数硬规范() {
         for t in tools() {
             let d = t.description.as_deref().unwrap_or("");
-            assert!(!d.is_empty(), "{} 没有 description —— agent 不知道怎么用", t.name);
+            assert!(
+                !d.is_empty(),
+                "{} 没有 description —— agent 不知道怎么用",
+                t.name
+            );
 
             let first = d.lines().next().unwrap_or("");
             let first_n = first.chars().count();
@@ -254,7 +258,10 @@ mod tests {
                 .unwrap_or_default()
         };
         assert!(req("legion_schedule_list").is_empty(), "list 可以空参");
-        assert_eq!(req("legion_schedule_create"), vec!["name", "prompt", "kind"]);
+        assert_eq!(
+            req("legion_schedule_create"),
+            vec!["name", "prompt", "kind"]
+        );
         assert_eq!(req("legion_schedule_update"), vec!["id"]);
         assert_eq!(req("legion_schedule_delete"), vec!["id"]);
     }

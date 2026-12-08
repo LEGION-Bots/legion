@@ -254,7 +254,11 @@ mod tests {
 
         // 真落库了（不是只回了个信封）
         let n = db
-            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM schedule_alarm", [], |r| r.get::<_, i64>(0))?))
+            .with(|c| {
+                Ok(c.query_row("SELECT COUNT(*) FROM schedule_alarm", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+            })
             .unwrap();
         assert_eq!(n, 1);
     }
@@ -409,7 +413,11 @@ mod tests {
         assert_eq!(r["error"], "schedule_missing_id");
         assert!(r["hint"].as_str().unwrap().contains("legion_schedule_list"));
 
-        let r = call(&LegionScheduleDeleteTool::new(ctx), json!({"id": "s不存在"})).await;
+        let r = call(
+            &LegionScheduleDeleteTool::new(ctx),
+            json!({"id": "s不存在"}),
+        )
+        .await;
         assert_eq!(r["error"], "schedule_not_found");
     }
 
@@ -423,11 +431,7 @@ mod tests {
         )
         .await;
 
-        let r = call(
-            &LegionScheduleListTool::new(ctx),
-            json!({"agentId": "t4"}),
-        )
-        .await;
+        let r = call(&LegionScheduleListTool::new(ctx), json!({"agentId": "t4"})).await;
         assert_eq!(r["status"]["matched"], 0);
         assert_eq!(
             r["status"]["libraryTotal"], 1,

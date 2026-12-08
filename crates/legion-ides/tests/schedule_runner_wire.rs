@@ -36,8 +36,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use legion_core::db::Db;
 use legion_core::domain::agent::{AgentIdentity, AgentSpec};
-use legion_core::AgentHost;
 use legion_core::domain::schedule::{TimeOfDay, Trigger};
+use legion_core::AgentHost;
 use legion_ides::IdesAgentHost;
 
 mod common;
@@ -87,8 +87,7 @@ impl ides_core::LlmClient for SpyLlm {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(said);
-        self.turns
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(ides_core::AssistantReply::text("收到，我去做。"))
     }
 }
@@ -175,7 +174,9 @@ fn a_fired_alarm_really_wakes_the_agent_through_the_pump() {
     .expect("建闹钟");
 
     // ── ③ 跑一拍（区间卡在 09:00 前后）──
-    let report = legion_ides::schedule_runner::run_tick_with_roster(&db, nine - 1, nine + 1, test_roster()).expect("一拍");
+    let report =
+        legion_ides::schedule_runner::run_tick_with_roster(&db, nine - 1, nine + 1, test_roster())
+            .expect("一拍");
     assert_eq!(report.fired.len(), 1, "该响一次：{report:?}");
     assert!(
         report.send_errors.is_empty(),
@@ -210,7 +211,9 @@ fn a_fired_alarm_really_wakes_the_agent_through_the_pump() {
     );
 
     // ── ⑥ 那个点只该响一次（再跑一拍什么都不该发生）──
-    let again = legion_ides::schedule_runner::run_tick_with_roster(&db, nine + 1, nine + 60, test_roster()).expect("第二拍");
+    let again =
+        legion_ides::schedule_runner::run_tick_with_roster(&db, nine + 1, nine + 60, test_roster())
+            .expect("第二拍");
     assert_eq!(
         again.fired.len(),
         0,
@@ -271,7 +274,8 @@ fn the_letter_goes_to_the_bare_agent_id_on_the_lane() {
     )
     .unwrap();
 
-    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 20, now, test_roster()).unwrap();
+    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 20, now, test_roster())
+        .unwrap();
     assert_eq!(r.fired.len(), 1, "{r:?}");
 
     let (to, expects, direction): (String, i64, String) = db
@@ -318,7 +322,8 @@ fn nothing_is_sent_outside_the_window() {
     )
     .unwrap();
 
-    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 40, now, test_roster()).unwrap();
+    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 40, now, test_roster())
+        .unwrap();
     assert_eq!(r.fired.len(), 0, "窗口已经关了还响：{r:?}");
 
     let n: i64 = db
@@ -350,7 +355,8 @@ fn a_disabled_alarm_does_not_fire() {
     )
     .unwrap();
 
-    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 20, now, test_roster()).unwrap();
+    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, now - 20, now, test_roster())
+        .unwrap();
     assert_eq!(r.fired.len(), 0, "禁用着还响：{r:?}");
 }
 
@@ -402,7 +408,8 @@ fn sleeping_through_the_night_does_not_trigger_a_catch_up_storm() {
         "区间起点没被截断 —— 8 小时的点会全部补跑"
     );
 
-    let r = legion_ides::schedule_runner::run_tick_with_roster(&db, from, now, test_roster()).unwrap();
+    let r =
+        legion_ides::schedule_runner::run_tick_with_roster(&db, from, now, test_roster()).unwrap();
     assert!(
         r.fired.len() <= 1,
         "醒来补跑了 {} 次闹钟（该只有 1 次）—— 用户会一次性收到一堆过期的提醒",

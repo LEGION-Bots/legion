@@ -767,10 +767,8 @@ impl AgentService {
             // ⚠️ 漏掉这一行 ⇒ `legion_schedule_create/update/delete` 全部正常工作、
             //    一条事件不发：agent 觉得成了、库也真写了，而用户开着闹钟面板看到的是旧数据，
             //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
-            .with_schedule_notify(
-                Arc::clone(&schedule_notifier)
-                    as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>
-            );
+            .with_schedule_notify(Arc::clone(&schedule_notifier)
+                as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>);
 
         // ⭐⭐ **生态架**（#4）`~/.agents/skills` —— **不在这里拼**。
         //

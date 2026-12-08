@@ -34,11 +34,20 @@ fn emit(v: Value) -> Result<String> {
 /// 缺字段时的提示 —— **指向真正能给答案的那个工具**。
 fn missing_hint(kind: &str) -> String {
     match kind {
-        "once" => "`once` 要给 `at`，如 `at: \"2026-12-15 10:00\"`（本地时间，也可只写日期 = 当天 00:00）".into(),
+        "once" => {
+            "`once` 要给 `at`，如 `at: \"2026-12-15 10:00\"`（本地时间，也可只写日期 = 当天 00:00）"
+                .into()
+        }
         "daily" => "`daily` 要给 `time`，如 `time: \"09:00\"`".into(),
-        "weekly" => "`weekly` 要给 `days` + `time`，如 `days: [\"mon\",\"wed\",\"fri\"], time: \"09:00\"`".into(),
+        "weekly" => {
+            "`weekly` 要给 `days` + `time`，如 `days: [\"mon\",\"wed\",\"fri\"], time: \"09:00\"`"
+                .into()
+        }
         "every" => "`every` 要给 `everyMinutes`，如 `everyMinutes: 90`（最细 1 分钟）".into(),
-        _ => "`kind` 只能是 once / daily / weekly / every。要看现有的怎么写：`legion_schedule_list`".into(),
+        _ => {
+            "`kind` 只能是 once / daily / weekly / every。要看现有的怎么写：`legion_schedule_list`"
+                .into()
+        }
     }
 }
 
@@ -217,18 +226,17 @@ impl Tool for LegionScheduleCreateTool {
         let window_end = time_or_fail!(args, "endAt", ctx);
         let anchor = window_start.unwrap_or_else(now_secs);
 
-        let trigger = match trigger_from_args(&args, anchor) {
-            Ok(t) => t,
-            Err(msg) => {
-                return emit(fail(
+        let trigger =
+            match trigger_from_args(&args, anchor) {
+                Ok(t) => t,
+                Err(msg) => return emit(fail(
                     "schedule_bad_trigger",
                     msg,
                     "四种节奏：`once` + `at` / `daily` + `time` / `weekly` + `days` + `time` / \
                      `every` + `everyMinutes`",
                     ctx.brief_status(),
-                ))
-            }
-        };
+                )),
+            };
 
         // `agentId` 缺省 = 自己（煊 2026-12-08：默认建立给自己）。
         let agent_id = opt_str(&args, "agentId")
@@ -350,7 +358,9 @@ impl Tool for LegionScheduleUpdateTool {
         // ⚠️ 只有给了 `kind` 才动节奏 —— 判断依据是**有没有 kind**，
         //    不是「有没有 time」（`daily` 改成 `weekly` 时 time 可能没变）
         let trigger = if opt_str(&args, "kind").is_some() {
-            let anchor = window.map(|w| w.start_at).unwrap_or(current.window.start_at);
+            let anchor = window
+                .map(|w| w.start_at)
+                .unwrap_or(current.window.start_at);
             match trigger_from_args(&args, anchor) {
                 Ok(t) => Some(t),
                 Err(msg) => {
@@ -513,7 +523,13 @@ mod tests {
         );
 
         let t = trigger_from_args(&json!({"kind": "every", "everyMinutes": 90}), 555).unwrap();
-        assert_eq!(t, Trigger::Every { every_secs: 5400, anchor: 555 });
+        assert_eq!(
+            t,
+            Trigger::Every {
+                every_secs: 5400,
+                anchor: 555
+            }
+        );
 
         let t =
             trigger_from_args(&json!({"kind": "once", "at": "2026-12-15 10:00"}), 1000).unwrap();
@@ -541,7 +557,10 @@ mod tests {
     #[test]
     fn 空串时间当没传() {
         assert_eq!(opt_time(&json!({"startAt": ""}), "startAt").unwrap(), None);
-        assert_eq!(opt_time(&json!({"startAt": "  "}), "startAt").unwrap(), None);
+        assert_eq!(
+            opt_time(&json!({"startAt": "  "}), "startAt").unwrap(),
+            None
+        );
         assert_eq!(opt_time(&json!({}), "startAt").unwrap(), None);
         assert!(opt_time(&json!({"startAt": "明天"}), "startAt").is_err());
     }

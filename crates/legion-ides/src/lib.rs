@@ -79,9 +79,9 @@ pub mod mcp_manager_tool;
 pub mod memory_tools;
 pub mod memory_view;
 pub mod process_tools;
-pub mod scope;
-pub mod schedule_tool;
 pub mod schedule_runner;
+pub mod schedule_tool;
+pub mod scope;
 pub mod sensing_hook;
 /// 感知数据源适配器（#354）：把 `ProfileStore` / host 忙闲接到 `sensing` 的 trait 上。
 pub mod sensing_sources;

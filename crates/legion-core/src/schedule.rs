@@ -1741,7 +1741,11 @@ mod tests {
         let b = board(&db, None, BoardRange::Today, now).unwrap();
         let d = &b.days[0];
 
-        let fired_point = d.points.iter().find(|p| p.alarm_id == a.id).expect("该有点");
+        let fired_point = d
+            .points
+            .iter()
+            .find(|p| p.alarm_id == a.id)
+            .expect("该有点");
         let missed_point = d
             .points
             .iter()
@@ -1787,11 +1791,14 @@ mod tests {
         claim_fire(&db, &a.id, at).unwrap();
 
         let b = board(&db, None, BoardRange::Today, now).unwrap();
-        let p = b.days[0].points.iter().find(|p| p.alarm_id == a.id).unwrap();
+        let p = b.days[0]
+            .points
+            .iter()
+            .find(|p| p.alarm_id == a.id)
+            .unwrap();
         assert!(
             p.fired,
             "认的是 occurrence 时刻（{at}），跟「几点处理的」无关"
         );
     }
-
 }

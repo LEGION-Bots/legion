@@ -236,11 +236,8 @@ fn send_alert(
     let subject = render_subject(alarm);
     let body = render_body(alarm, at);
 
-    let mut msg = NewMessage::internal_in(
-        Channel::Local(Channel::LEGION.to_string()),
-        from,
-        subject,
-    );
+    let mut msg =
+        NewMessage::internal_in(Channel::Local(Channel::LEGION.to_string()), from, subject);
     msg.direction = Direction::Out;
     msg.body_text = Some(body);
     msg.body_storage = BodyStorage::Inline;
@@ -283,16 +280,15 @@ fn address_of_agent_id(agent_id: &str) -> Option<Address> {
 
 /// `[闹钟] 每天 09:00 · 晨间巡检`
 pub fn render_subject(alarm: &Alarm) -> String {
-    let head = format!(
-        "[闹钟] {} · {}",
-        alarm.trigger.describe_zh(),
-        alarm.name
-    );
+    let head = format!("[闹钟] {} · {}", alarm.trigger.describe_zh(), alarm.name);
     let n = head.chars().count();
     if n <= SUBJECT_MAX_CHARS {
         return head;
     }
-    let cut: String = head.chars().take(SUBJECT_MAX_CHARS.saturating_sub(1)).collect();
+    let cut: String = head
+        .chars()
+        .take(SUBJECT_MAX_CHARS.saturating_sub(1))
+        .collect();
     format!("{cut}…")
 }
 
@@ -496,7 +492,15 @@ mod tests {
         let db = fresh();
         let now = now_secs();
         let start = now - 3600;
-        let _a = make(&db, "t2", Trigger::Every { every_secs: 3600, anchor: start }, start);
+        let _a = make(
+            &db,
+            "t2",
+            Trigger::Every {
+                every_secs: 3600,
+                anchor: start,
+            },
+            start,
+        );
 
         // 第一拍：从 start 到 start+1（把 anchor 那个点包含进去）
         let r1 = tick(&db, start - 1, start + 1).unwrap();
@@ -539,7 +543,15 @@ mod tests {
         //    （对齐的点本来就该响，见「同一个点只响一次」）。
         let start = now - 3 * 3600 + 37;
         // 每 3600 秒 ⇒ 从 start 起一共 3 个点，最后一个在 now - 3563
-        let _a = make(&db, "t2", Trigger::Every { every_secs: 3600, anchor: start }, start);
+        let _a = make(
+            &db,
+            "t2",
+            Trigger::Every {
+                every_secs: 3600,
+                anchor: start,
+            },
+            start,
+        );
 
         // 模拟「睡了一夜」：from 被截到 now-120
         let from = clamp_from(start, now);
@@ -554,7 +566,15 @@ mod tests {
         let db = fresh();
         let now = now_secs();
         let start = now - 3600;
-        let a = make(&db, "t2", Trigger::Every { every_secs: 3600, anchor: start }, start);
+        let a = make(
+            &db,
+            "t2",
+            Trigger::Every {
+                every_secs: 3600,
+                anchor: start,
+            },
+            start,
+        );
         schedule::update(
             &db,
             &a.id,
@@ -577,7 +597,15 @@ mod tests {
         let db = fresh();
         let now = now_secs();
         let start = now - 7200;
-        let a = make(&db, "t2", Trigger::Every { every_secs: 600, anchor: start }, start);
+        let a = make(
+            &db,
+            "t2",
+            Trigger::Every {
+                every_secs: 600,
+                anchor: start,
+            },
+            start,
+        );
         schedule::update(
             &db,
             &a.id,
@@ -619,7 +647,15 @@ mod tests {
         let now = now_secs();
         let start = now - 3600;
         // 不绑变量：这条测试断言的是「信长什么样」，闹钟本身只是输入。
-        make(&db, "t2", Trigger::Every { every_secs: 3600, anchor: start }, start);
+        make(
+            &db,
+            "t2",
+            Trigger::Every {
+                every_secs: 3600,
+                anchor: start,
+            },
+            start,
+        );
         tick(&db, start - 1, start + 1).unwrap();
 
         db.with(|c| {
@@ -631,7 +667,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
 
-            assert!(subject.starts_with("[闹钟]"), "subject 要带语义前缀：{subject}");
+            assert!(
+                subject.starts_with("[闹钟]"),
+                "subject 要带语义前缀：{subject}"
+            );
             assert!(subject.contains("巡检"), "subject 要带闹钟名：{subject}");
             assert_eq!(expects, 0, "⚠️ 闹钟信必须不欠回信，否则回声会炸");
             assert_eq!(to, "t2@legion.local", "投给泳道上的那个人");
@@ -642,11 +681,11 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
-            assert!(body.contains("看一眼评论区"), "prompt 原文必须完整带上：{body}");
             assert!(
-                body.contains("不欠回信"),
-                "要说清它不是用户在说话：{body}"
+                body.contains("看一眼评论区"),
+                "prompt 原文必须完整带上：{body}"
             );
+            assert!(body.contains("不欠回信"), "要说清它不是用户在说话：{body}");
             Ok(())
         })
         .unwrap();
@@ -680,7 +719,10 @@ mod tests {
             "截完还得超长：{} 字",
             s.chars().count()
         );
-        assert!(s.ends_with('…'), "截断要有省略号，别让人以为名字就这么长：{s}");
+        assert!(
+            s.ends_with('…'),
+            "截断要有省略号，别让人以为名字就这么长：{s}"
+        );
         // 关键：切点落在合法字符边界上（能构造出 String 本身就说明没切坏）
         assert!(s.starts_with("[闹钟] 每周一、二、三、四、五 23:59"));
     }

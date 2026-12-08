@@ -101,10 +101,7 @@ pub fn list_schedule_alarms(
 
 /// 一条闹钟的详情。`None` = 不存在（不是错误 —— 可能刚被别处删了）。
 #[tauri::command]
-pub fn get_schedule_alarm(
-    db: State<'_, TodoDb>,
-    id: String,
-) -> Result<Option<Alarm>, String> {
+pub fn get_schedule_alarm(db: State<'_, TodoDb>, id: String) -> Result<Option<Alarm>, String> {
     schedule::get(db.get()?, &id).map_err(err)
 }
 
