@@ -93,7 +93,10 @@ function makeAlarm(
 }
 
 /**
- * 初始假数据 —— 覆盖四种 trigger，且**两条泳道**（面板的分组表头才有东西可画）。
+ * 初始假数据 —— 覆盖四种 trigger，且**三条泳道**（面板的分组表头才有东西可画）。
+ *
+ * 三条泳道各自验一件不同的事：有昵称的（`adai`）、没昵称的（`er`）、
+ * **已经不存在了的**（`yue`）—— 最后一条验「回落显示 id」，而且那是真会发生的状态。
  *
  * ⚠️ 窗口一律从「今天 00:00」起：从 `now` 起的话，今天已经过去的那些点
  * 会落在窗口外（那是**对的**语义，但快通道里一打开就看见半天空网格，容易被当成 bug）。
@@ -112,33 +115,57 @@ function seed(): Alarm[] {
   const today = localMidnight(nowSecs());
   const every = 2 * 3600;
 
+  // ⚠️ 下面的 agentId **必须**是快通道 roster 里真有的 id
+  //    （`lib/ipc/mock-adapter.ts` 的 `mockAgents`：`adai` / `er`）。
+  //
+  //    不是为了好看：`agentId` 在 roster 里找不到 ⇒ 分组表头回落成 id ⇒
+  //    **「表头显示昵称」这个功能在 `npm run dev` 下等于不存在**，只有真机能看出来。
+  //    原来这里写的是 `t2` / `t1`（那是**真磁盘**上的 id），探针打出来表头一直是
+  //    `t1`/`t2`，功能做了也验不出来（t3 2026-12-08 起 CDP 才抓到）。
+  //
+  //    同一个病之前踩过一次：宽表夹具只要 436px、容器装得下 ⇒ 溢出判据有盲区。
+  //    ⇒ 判据：**标本要比病例更狠，不能更温和。**
+  //
+  //    漂了会被 `mock.test.ts` 那条「夹具的 agentId ⊆ 快通道 roster」拦住。
+  const adai = "adai"; // 快通道里这个 agent **有**昵称「阿呆」⇒ 验「昵称真取到了」
+  const er = "er"; // 这个的 name 就是 id ⇒ 验「没昵称时显示的就是它自己的名字」
+  // ⭐ 再故意留一条指向**已删 agent** 的闹钟：`mock-adapter.ts` 里 2026-10-25
+  //    记着「小月 / yue」早从磁盘和夹具删了。真库里这就是会发生的事 ——
+  //    闹钟还指着那个已经走掉的 agent。界面该回落显示 `yue`（**不是空白、不是崩**）。
+  const gone = "yue";
+
   const list = [
-    makeAlarm("t2", "晨间巡检", "看一眼评论区有没有新反馈，有就归纳成三条给我。", {
+    makeAlarm(adai, "晨间巡检", "看一眼评论区有没有新反馈，有就归纳成三条给我。", {
       kind: "daily",
       at: { hour: 9, minute: 0 },
     }, { windowStart: today }),
-    makeAlarm("t2", "攒稿提醒", "把今天攒的零散想法整理成一段，追加到「今日草稿」。", {
+    makeAlarm(adai, "攒稿提醒", "把今天攒的零散想法整理成一段，追加到「今日草稿」。", {
       kind: "every",
       everySecs: every,
       anchor: today,
     }, { windowStart: today }),
-    makeAlarm("t2", "周报", "汇总这周的合并 / 关闭的单子，写一份周报草稿。", {
+    makeAlarm(adai, "周报", "汇总这周的合并 / 关闭的单子，写一份周报草稿。", {
       kind: "weekly",
       days: ["fri"],
       at: { hour: 17, minute: 0 },
     }, { windowStart: today }),
-    makeAlarm("t2", "0.8 发布", "检查发布清单，跑一遍 release skill。", {
+    makeAlarm(adai, "0.8 发布", "检查发布清单，跑一遍 release skill。", {
       kind: "once",
       at: shiftDays(today, 7) + 10 * 3600,
     }, { windowStart: today }),
-    makeAlarm("t2", "旧提醒（已禁用）", "这条是为了让面板上能看到「禁用行」长什么样。", {
+    makeAlarm(adai, "旧提醒（已禁用）", "这条是为了让面板上能看到「禁用行」长什么样。", {
       kind: "daily",
       at: { hour: 12, minute: 0 },
     }, { windowStart: today, enabled: false }),
-    makeAlarm("t1", "复查清单", "过一遍昨天的失败用例，看有没有变成偶发。", {
+    makeAlarm(er, "复查清单", "过一遍昨天的失败用例，看有没有变成偶发。", {
       kind: "weekly",
       days: ["mon", "tue", "wed", "thu", "fri"],
       at: { hour: 9, minute: 30 },
+    }, { windowStart: today }),
+    // 已删 agent 留下的闹钟 —— 见上面 `gone` 的说明。
+    makeAlarm(gone, "小月的日报", "这条挂在已经不存在的 agent 上，只为了证明回落显示 id 不崩。", {
+      kind: "daily",
+      at: { hour: 18, minute: 0 },
     }, { windowStart: today }),
   ];
 
