@@ -11,11 +11,14 @@
 //!
 //! 判据要会红：若 close 把 profile 清了、或登录态没落盘，第 4 步读回必失败。
 //!
-//! ⚠️ 当前状态：**红**（2026-12-08 亲验）。写入成功、同会话读得到、两轮 origin 相同、
-//!   profile 目录在，但跨会话读回 null。根因：legion-computer-use 的
-//!   `supervise::stop()` 用 taskkill /F 强杀、不走 CDP 优雅退出，Chromium 的
-//!   localStorage(leveldb) 停留在内存没 flush 到磁盘。修复落在 computer-use 地基，
-//!   修好后本判据应转绿。不要把这条失败当成 example 时序问题去 sleep 绕过——已证伪。
+//! 当前状态：**绿**（2026-12-08 亲验，连跑 3 次）。
+//! 曾红过，根因与修复留档（别让后人当成时序问题去 sleep 绕过）：
+//!   - 现象：写入成功、同会话读得到、两轮 origin 相同、profile 目录在，
+//!     但跨会话读回 null；leveldb 000003.log 只有 30 bytes。
+//!   - 根因：legion-computer-use 的 `supervise::stop()` 用 taskkill /F 强杀、
+//!     不走 CDP 优雅退出，Chromium 的 localStorage(leveldb) 停在内存没 flush。
+//!   - 修复：computer-use commit 9f3b376，stop() 强杀前先发 CDP Browser.close，
+//!     有界等退出、超时再强杀兜底。修后本判据转绿。
 //!
 //! 跑法：`cargo run -p legion-ides --example browser_ex_persist`
 
