@@ -15,6 +15,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { mockAgents } from "$lib/ipc/mock-adapter";
+
 import { resetScheduleMock, scheduleMockHandlers } from "./mock";
 import type { ScheduleBoard } from "./model";
 
@@ -69,6 +71,85 @@ describe("夹具里的 fired", () => {
     expect(future.length, "今天之后应该还有未来的点（否则空转）").toBeGreaterThan(0);
     for (const p of future) {
       expect(p.fired, `未来的点（${p.at}）被标成响过了 —— 界面会画成实心`).toBe(false);
+    }
+  });
+});
+
+/**
+ * ⭐ **夹具的泳道 ↔ 快通道 roster** —— 守的是「功能做了但验不出来」。
+ *
+ * ## 为什么单独立一组
+ *
+ * 面板分组表头走 `getManagers().agents.list()` 拿 `nickname || id`
+ * （`lib/schedule/agent-names.svelte.ts`）。夹具里的 `agentId` 在 roster 里找不到
+ * ⇒ 表头回落成 id ⇒ **昵称永远显示不出来**。
+ *
+ * ⚠️ 这种时候**什么都不会红**：类型对、渲得出来、纯函数测试全绿，
+ * 只有 `npm run dev` 打开一看 —— 跟改之前一模一样。
+ *
+ * 原来这里写的是 `t1` / `t2`（**真磁盘**上的 id，听着很合理），探针打出来
+ * 表头一直是 `t1`/`t2`（t3 2026-12-08 起 CDP 才抓到）。
+ *
+ * 同一个病之前踩过一次：宽表夹具只要 436px、容器装得下 ⇒ 溢出判据有盲区。
+ * ⇒ 判据：**标本要比病例更狠，不能更温和。**
+ */
+describe("夹具的泳道 ↔ 快通道 roster", () => {
+  /**
+   * 故意**不在** roster 里的 id —— 用来演「agent 已被删、闹钟还指着它」。
+   *
+   * ⚠️ 名单里的 id 真出现在 roster 里时，这条会红：那说明回落分支
+   *    不再被演到了（夹具悄悄变成了「全都找得到」）。
+   */
+  const ABSENT_ON_PURPOSE = ["yue"];
+
+  function fixtureAgentIds(): string[] {
+    resetScheduleMock();
+    const { alarms } = scheduleMockHandlers.listScheduleAlarms({});
+    return alarms.map((a) => a.agentId);
+  }
+
+  it("夹具的每条 agentId 都在快通道 roster 里（或刻意不在）", () => {
+    const roster = new Set(mockAgents.map((a) => a.id));
+    const ids = fixtureAgentIds();
+    expect(ids.length, "夹具一条闹钟都没有 —— 这条测试在空转").toBeGreaterThan(0);
+
+    for (const id of new Set(ids)) {
+      const known = roster.has(id) || ABSENT_ON_PURPOSE.includes(id);
+      expect(
+        known,
+        `夹具闹钟挂在「${id}」上，但它既不在快通道 roster（${[...roster].join("/")}）里、` +
+          "也不在 ABSENT_ON_PURPOSE 里 —— 表头会回落成 id，昵称功能在 dev 下等于不存在",
+      ).toBe(true);
+    }
+  });
+
+  it("至少有一条泳道**真能验到昵称**（roster 里的 name ≠ id）", () => {
+    const nameOf = new Map(mockAgents.map((a) => [a.id, a.name]));
+    const ids = new Set(fixtureAgentIds());
+    const withNickname = [...ids].filter((id) => {
+      const n = nameOf.get(id);
+      return n !== undefined && n !== id;
+    });
+
+    expect(
+      withNickname,
+      "没有任何一条泳道能让表头显示出跟 id 不同的名字 —— " +
+        "「显示昵称」这个功能在快通道里永远不会被看见（这条测试也会无意义地绿）",
+    ).not.toHaveLength(0);
+  });
+
+  it("刻意缺席的 id 真的不在 roster 里（回落分支才被演到）", () => {
+    const roster = new Set(mockAgents.map((a) => a.id));
+    for (const id of ABSENT_ON_PURPOSE) {
+      expect(
+        roster.has(id),
+        `ABSENT_ON_PURPOSE 里的「${id}」其实在 roster 里 —— ` +
+          "「映射不到就显示 id」这条分支不再被快通道演到，把它从名单里删掉",
+      ).toBe(false);
+      expect(
+        fixtureAgentIds().includes(id),
+        `「${id}」在 ABSENT_ON_PURPOSE 里，但夹具里没有一条闹钟挂在它上面 —— 名单过期了`,
+      ).toBe(true);
     }
   });
 });
