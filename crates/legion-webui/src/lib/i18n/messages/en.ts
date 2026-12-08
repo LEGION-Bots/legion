@@ -32,7 +32,7 @@ export const en: Messages = {
     todo: "My todos",
     calendar: "My calendar",
     memory: "Library",
-    schedule: "Schedules",
+    schedule: "Alarms",
     mcp: "MCP",
     skills: "Skills",
     account: "Account",
@@ -1830,6 +1830,75 @@ export const en: Messages = {
     failInstallFailed: "The update couldn't be installed (the file may be in use). Retry, or download it manually.",
     failUnknown: "Something went wrong during the update. You can retry; if it keeps happening, send us the details below.",
     detailToggle: "Error details",
+  },
+
+  /**
+   * Alarms (scheduled wake-ups) — platform module, one row per alarm on a day grid.
+   *
+   * Only *interface* strings live here. Alarm names / prompts are backend **data**
+   * (shown verbatim, never summarised) and stay in `lib/schedule/mock.ts`.
+   */
+  schedule: {
+    title: "Alarms",
+    range: {
+      lastWeek: "Past week",
+      today: "Today",
+      nextMonth: "Next month",
+    },
+    newAlarm: "New",
+    newAlarmNotWired: "This build is UI skeleton only — you can create one once it's wired up",
+    today: "Today",
+    dateShort: (month: number, day: number) => `${month}-${String(day).padStart(2, "0")}`,
+    clock: (hour: number, minute: number) =>
+      `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    groupCount: (n: number) => (n === 1 ? `1 alarm` : `${n} alarms`),
+    /**
+     * Badge when a cell has too many points — `n` is the **true count**
+     * (`counts[alarmId]` from the backend).
+     *
+     * ⚠️ No `+`: the count is exact, so `+` would imply "maybe more".
+     * What got capped is the *positions*, and the date header's `⋯` says that.
+     */
+    dense: (n: number) => `${n}×`,
+    state: {
+      disabled: "Off",
+      expired: "Expired",
+      outOfWindow: "Not yet active",
+    },
+    trigger: {
+      once: (when: string) => `Once · ${when}`,
+      daily: (hhmm: string) => `Every day ${hhmm}`,
+      weekly: (days: string, hhmm: string) => `Every ${days} at ${hhmm}`,
+      every: (span: string) => `Every ${span}`,
+    },
+    span: {
+      hours: (n: number) => (n === 1 ? `hour` : `${n} hours`),
+      minutes: (n: number) => (n === 1 ? `minute` : `${n} minutes`),
+      seconds: (n: number) => (n === 1 ? `second` : `${n} seconds`),
+    },
+    week: {
+      mon: "Mon",
+      tue: "Tue",
+      wed: "Wed",
+      thu: "Thu",
+      fri: "Fri",
+      sat: "Sat",
+      sun: "Sun",
+    },
+    weekList: (days: string[]) => days.join(", "),
+    weekdays: "weekdays",
+    empty: "No alarms yet",
+    skipped: (n: number) => (n === 1 ? `1 alarm couldn't be read` : `${n} alarms couldn't be read`),
+    noNowInRange: "This window is in the past, so there's no “now” line",
+    /**
+     * Real Tauri build, not wired yet —— **not** the same thing as "no alarms".
+     *
+     * Both look like an empty panel; one means "loaded, genuinely empty",
+     * the other means "never got any data".
+     */
+    unwired: "Alarm data isn't wired up yet — this build is the UI shell only, pending IPC",
+    /** Tooltip for the `⋯` in the date header: too many triggers that day, points were capped */
+    dayTruncated: "Too many triggers this day — only part of the points are shown",
   },
 
   /** Mail-flight landing hint (when the light orb reaches the recipient avatar) */

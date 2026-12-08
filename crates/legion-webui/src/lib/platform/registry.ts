@@ -22,6 +22,7 @@
 import type { Component } from "svelte";
 import TodoPanel from "$lib/todo/TodoPanel.svelte";
 import McpPanel from "$lib/mcp/McpPanel.svelte";
+import SchedulePanel from "$lib/schedule/SchedulePanel.svelte";
 import type { NavId } from "$lib/shell/nav";
 
 /** 一个平台模块。 */
@@ -44,6 +45,11 @@ export const platformModules: PlatformModule[] = [
   //    登记了但它现在只是占位壳，**这不违反上面那条「别登记灰条占位」**：
   //    占位壳说的是「界面还没做」（事实），灰条占位说的是「你一个都没有」（撒谎）。
   { id: "mcp", component: McpPanel },
+  // ⭐ 闹钟（定时任务）—— 2026-12-08 只挂了**视觉骨架**：面板里的数据来自
+  //    `lib/schedule/mock.ts`，还没有 IPC。接真数据由另一个 PR 做。
+  //    ⚠️ 别因为「它还没接线」就把这条摘掉 —— 摘掉之后左栏那一项点了会退回 stage，
+  //       表现为「点了没反应」（`App.svelte` 里那条注释说的就是这件事）。
+  { id: "schedule", component: SchedulePanel },
 ];
 
 /** 查表：这个 nav id 有模块吗？ */

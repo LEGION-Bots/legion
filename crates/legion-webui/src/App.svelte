@@ -163,6 +163,8 @@ import { cn } from "$lib/utils.js";
   import {
     SquareTerminal,
     Plug,
+    // ⭐ 闹钟（定时任务）—— 2026-12-08 接上骨架，见 navMain 里那条注释
+    Clock,
     ChevronsUpDown,
     ChevronRight,
     Plus,
@@ -592,10 +594,21 @@ const drafts = createDraftStore();
       icon: SquareTerminal,
       items: [] as { title: string }[],
     },
-    // ---- 以下四项暂不接（2026-11-11 煊定）----
+    // ---- 以下三项暂不接（2026-11-11 煊定）----
     // { title: "我的日程", icon: CalendarDays, items: [{ title: "日视图" }, { title: "周视图" }] },
     // { title: "资料库",     icon: Library,    items: [] },
-    // { title: "定时任务",   icon: Clock,      items: [] },
+    //
+    // ⭐ **闹钟（定时任务）2026-12-08 接上了**（原先也在这批注释里）。
+    //    只挂了视觉骨架（`lib/schedule/SchedulePanel.svelte`），还没接 IPC ——
+    //    所以点进去看到的是夹具数据，不是真闹钟。接线由另一个 PR 做。
+    //    ⚠️ 这条一旦挂上，`platform/registry.ts` 里就必须有对应登记，
+    //       否则 `moduleFor` 返回 null ⇒ 点了没反应（主区退回 stage）。
+    {
+      id: "schedule" as const,
+      title: t().nav.schedule,
+      icon: Clock,
+      items: [] as { title: string }[],
+    },
     { id: "mcp" as const, title: t().nav.mcp, icon: Plug, items: [] as { title: string }[] },
     // { title: "Skills",     icon: Sparkles,   items: [] },
   ];
