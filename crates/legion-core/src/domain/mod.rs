@@ -19,6 +19,7 @@ pub mod account;
 pub mod agent;
 pub mod agent_tools;
 pub mod browser_tools;
+pub mod browser_tools_ex;
 pub mod capability;
 pub mod chat;
 pub mod datapro_tools;

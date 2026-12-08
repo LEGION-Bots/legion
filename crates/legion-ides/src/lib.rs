@@ -28,6 +28,7 @@ pub mod agent_tool;
 pub mod assembly;
 pub mod audit_tool;
 pub mod browser_tool;
+pub mod browser_tool_ex;
 pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod datapro_tool;

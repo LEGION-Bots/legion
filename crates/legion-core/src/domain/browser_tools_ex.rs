@@ -1,0 +1,126 @@
+//! `legion_browser_ex` 的声明（Phase1 · computer-use 地基）。
+//!
+//! # 跟老 `legion_browser` 的关系
+//!
+//! 老工具（`domain/browser_tools.rs`）一行不改、继续注册。本声明是新工具，
+//! 执行体在 `legion-ides/src/browser_tool_ex.rs`，走 computer-use 的 browser 地基。
+//! 真机验证稳定后改 `tools.rs` 一行切换，老模块原地冻结。
+//!
+//! # ⚠️ schema 与 action 清单必须一致
+//!
+//! `tests` 里钉了「enum 与 action.description 双向一致」，加 action 时两处都要写。
+
+use crate::domain::agent::ToolDescriptor;
+
+/// 新工具名字。老工具叫 `legion_browser`，这个带 `_ex` 后缀以便并存。
+pub const NAME: &str = "legion_browser_ex";
+
+pub fn tools() -> Vec<ToolDescriptor> {
+    vec![ToolDescriptor {
+        icons: vec![],
+        name: NAME.to_string(),
+        description: Some(
+            "驱动一个**真实浏览器**（computer-use 新地基，实验版）。给用户看的用 `legion_show`。\n\
+             ⚠️ 验交互用 `click` / `type`，别用 `eval` —— eval 里 el.click() 是合成事件，React/Vue 会忽略。\n\
+             ⚠️ 单会话：再 `open` 会关掉旧的。浏览器按 agent 独立，切换聊天不破坏会话。"
+                .to_string(),
+        ),
+        input_schema: Some(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["open", "snapshot", "eval", "click", "type", "screenshot", "status", "close"],
+                    "description": "要做什么。open=打开 URL / snapshot=读可访问性树（带 ref，比 innerText 结构化） / eval=跑 JS / click=真实鼠标点击 / type=真实键盘打字 / screenshot=截图（落盘 + 回流） / status=查当前会话 / close=关窗口。滚动用 eval（window.scrollTo）"
+                },
+                "url": {
+                    "type": "string",
+                    "description": "open 用：URL 或本地文件路径"
+                },
+                "visible": {
+                    "type": "boolean",
+                    "description": "open 用：默认 false = 无头不弹窗。传 true 才开真窗口",
+                    "default": false
+                },
+                "expression": {
+                    "type": "string",
+                    "description": "eval 用：要执行的 JS 表达式（如 `document.title`）"
+                },
+                "selector": {
+                    "type": "string",
+                    "description": "click / type 用：CSS 选择器（如 `#submit`）"
+                },
+                "text": {
+                    "type": "string",
+                    "description": "type 用：要输入的文本"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "screenshot 用：截图落盘位置。不传落临时目录"
+                },
+                "max_side": {
+                    "type": "integer",
+                    "description": "screenshot 用：回流缩略图长边上限。看不清传 1024 / 1920",
+                    "default": 512
+                }
+            },
+            "required": ["action"]
+        })),
+        ui_resource: None,
+        visibility: None,
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_actions_match_the_description() {
+        let t = tools().into_iter().next().expect("该有一条声明");
+        let schema = t.input_schema.expect("必须有 schema");
+        let from_schema: Vec<String> = schema["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action 必须有 enum")
+            .iter()
+            .map(|v| v.as_str().expect("enum 元素必须是字符串").to_string())
+            .collect();
+        let action_desc = schema["properties"]["action"]["description"]
+            .as_str()
+            .expect("action 必须有 description");
+        let from_desc: Vec<String> = action_desc
+            .split(" / ")
+            .filter_map(|seg| {
+                let seg = seg.strip_prefix("要做什么。").unwrap_or(seg);
+                let (name, _) = seg.split_once('=')?;
+                let name = name.trim();
+                (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                    .then(|| name.to_string())
+            })
+            .collect();
+        assert!(
+            !from_desc.is_empty(),
+            "没从 action description 认出任何动作"
+        );
+        for a in &from_schema {
+            assert!(
+                from_desc.contains(a),
+                "action `{a}` 在 enum 里但 description 没写它"
+            );
+        }
+        for a in &from_desc {
+            assert!(
+                from_schema.contains(a),
+                "description 写了 `{a}` 但 enum 没有"
+            );
+        }
+    }
+
+    #[test]
+    fn description_has_real_newlines() {
+        let t = tools().into_iter().next().unwrap();
+        let desc = t.description.unwrap();
+        assert!(!desc.contains("\\n"), "字面反斜杠+n，转义写多了");
+        assert!(desc.contains('\n'), "description 没有真换行");
+    }
+}

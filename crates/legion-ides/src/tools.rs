@@ -410,6 +410,12 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⚠ `agent_id` 为 `None`（`LegionScope::bare()`）⇒ 不传，保持旧行为。
     let agent_home = scope.agent_id().map(|_| scope.fs().root().to_path_buf());
     set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new(
+        browser_profile.clone(),
+        agent_home.clone(),
+    )));
+    // ⭐ 浏览器驱动·新地基（computer-use）。两个并存，描述里标清新老。
+    // 稳定后这一行留着、把上面老工具那行摘掉即可切换（set.add 同名静默替换）。
+    set.add(Arc::new(crate::browser_tool_ex::LegionBrowserToolEx::new(
         browser_profile,
         agent_home,
     )));

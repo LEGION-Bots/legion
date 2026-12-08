@@ -1,0 +1,543 @@
+//! `legion_browser_ex` 的执行体 —— agent 驱动真浏览器（computer-use 新地基）。
+//!
+//! # 跟老 `browser_tool.rs` 的关系
+//!
+//! 老执行体一行不改、继续注册。这里把「起浏览器 / 连 CDP / 发命令」交给
+//! `computer_use::browser`，本层只做三件事：**收参数 → 映射成 BrowserCommand → 包返回**。
+//! 12 条判据从老代码带走（见各行注释），不把老的实现包袱搬过来。
+//!
+//! # ⚠️ 会话状态住在哪（跟老地基的关键差异）
+//!
+//! 老地基是「进程内常驻 CdpClient」；computer-use 是**一次性连接**——每条命令
+//! 新建 runtime → attach → 断。所以这里持有的不是连接，而是**端点句柄**
+//! `BrowserHandle { cdp_url, session, profile }`：浏览器进程由 `launch` 起、独立常活，
+//! 每条命令用 `cdp_url` 填 `BrowserOptions.debug_url`（attach 的第一优先级），
+//! 从根上避开「newest session」串台。切换聊天只丢工具实例，浏览器进程仍在。
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use computer_use::browser::{self, BrowserCommand, BrowserOptions, WaitSpec};
+use ides_core::tool::{Reflow, Tool, ToolSpec};
+use legion_core::vision::{clamp_max_side, encode_image};
+
+/// 一次打开的浏览器会话的**端点**（不是常驻连接）。
+///
+/// `session` 是 `launch` 返回的真实 id（`browser-<ts>`，不是 owner）——
+/// `quit` 必须按它，按 owner 传会 `killed:false`（Step0 spike 实测）。
+#[derive(Debug, Clone)]
+struct BrowserHandle {
+    cdp_url: String,
+    session: String,
+    profile: PathBuf,
+}
+
+impl BrowserHandle {
+    /// 每次命令都从这里取 options —— 显式 `debug_url` 命中 attach 第一优先级，
+    /// 不依赖 newest-session 推断（多 agent 串台的根因）。
+    fn options(&self) -> BrowserOptions {
+        BrowserOptions {
+            debug_url: Some(self.cdp_url.clone()),
+            session: Some(self.session.clone()),
+            ..Default::default()
+        }
+    }
+}
+
+/// ⚠️ 清理挂在生命周期上，不挂在代码路径上（判据 #6，从老 Session 带走）。
+///
+/// 测试里每次断言失败都是一条泄漏路径，无法穷举 ⇒ 用 Drop 兜底。
+/// 但 Drop 里绝不能 panic（unwind 中再 panic 会 abort 整个进程）——catch_unwind。
+struct SessionGuard {
+    handle: Arc<Mutex<Option<BrowserHandle>>>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let taken = self.handle.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = taken {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = browser::run(
+                    BrowserCommand::Quit {
+                        session: Some(h.session.clone()),
+                        purge: false,
+                    },
+                    &h.options(),
+                );
+            }));
+        }
+    }
+}
+
+pub struct LegionBrowserToolEx {
+    handle: Arc<Mutex<Option<BrowserHandle>>>,
+    _guard: SessionGuard,
+    last_shot: Arc<Mutex<Option<PathBuf>>>,
+    /// 判据 #1：profile 构造时绑死（`Tool::call()` 拿不到 turn 上下文）。
+    profile: Option<PathBuf>,
+    /// 相对路径基准（#846），同 `read` / `write` / `bash` 的家。
+    home: Option<PathBuf>,
+}
+
+impl LegionBrowserToolEx {
+    pub fn new(profile: Option<PathBuf>, home: Option<PathBuf>) -> Self {
+        let handle = Arc::new(Mutex::new(None));
+        Self {
+            handle: Arc::clone(&handle),
+            _guard: SessionGuard { handle },
+            last_shot: Arc::new(Mutex::new(None)),
+            profile,
+            home,
+        }
+    }
+
+    pub fn profile(&self) -> Option<&Path> {
+        self.profile.as_deref()
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+}
+
+impl Default for LegionBrowserToolEx {
+    fn default() -> Self {
+        Self::new(None, None)
+    }
+}
+
+#[async_trait]
+impl Tool for LegionBrowserToolEx {
+    fn spec(&self) -> ToolSpec {
+        crate::tools::platform_spec(legion_core::domain::browser_tools_ex::NAME)
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args: serde_json::Value = serde_json::from_str(arguments)
+            .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))?;
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("缺少 action（open / snapshot / eval / click / type / screenshot / status / close）"))?
+            .to_string();
+
+        let handle = Arc::clone(&self.handle);
+        let last_shot = Arc::clone(&self.last_shot);
+        let profile = self.profile.clone();
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch(
+                &action,
+                &handle,
+                &last_shot,
+                profile.as_deref(),
+                home.as_deref(),
+                &args,
+            )
+        })
+        .await
+        .context("浏览器任务挂了")?
+    }
+
+    async fn reflow(&self, arguments: &str, _output: &str) -> Option<Reflow> {
+        let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+        if args.get("action").and_then(|v| v.as_str()) != Some("screenshot") {
+            return None;
+        }
+        let max_side = clamp_max_side(
+            args.get("max_side")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32),
+        );
+        let path = {
+            let mut guard = self.last_shot.lock().ok()?;
+            guard.take()?
+        };
+        let img = encode_image(&path, max_side).ok()?;
+        Some(Reflow {
+            text: "这是你刚才 screenshot 截的页面截图（落盘的是原图，这张是缩放过的缩略图）。如果看不到，说明主模型不支持图像理解，不要猜内容。".to_string(),
+            images: vec![img.data_url],
+        })
+    }
+}
+
+fn dispatch(
+    action: &str,
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    last_shot: &Arc<Mutex<Option<PathBuf>>>,
+    profile: Option<&Path>,
+    home: Option<&Path>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    match action {
+        "open" => action_open(handle, profile, home, args),
+        "snapshot" => action_snapshot(handle, args),
+        "eval" => action_eval(handle, args),
+        "click" => action_click(handle, args),
+        "type" => action_type(handle, args),
+        "screenshot" => action_screenshot(handle, last_shot, args),
+        "status" => action_status(handle, profile),
+        "close" => action_close(handle),
+        other => Err(anyhow::anyhow!(
+            "不认识的 action {other:?}（可用：open / snapshot / eval / click / type / screenshot / status / close）"
+        )),
+    }
+}
+
+/// 取当前会话句柄，没 open 就明确报错。
+fn require_handle(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<BrowserHandle> {
+    handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("没有打开的浏览器，先 open"))
+}
+
+// ─────────────── open ───────────────
+
+fn action_open(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    profile: Option<&Path>,
+    home: Option<&Path>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let raw_url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("open 需要 url"))?;
+    // 判据 #846：相对本地路径按 agent 的家解析，跟 read/write/bash 同一个基准。
+    // computer-use 的 launch 把 url 原样交给 Chromium，不做相对路径处理，
+    // 所以这里复用 legion 的纯函数 to_file_url（http(s)/绝对 file:// 原样返回）。
+    // 这是纯字符串变换、不依赖老地基的浏览器实现——「带走判据，不 reinvent」。
+    let url = legion_core::browser::to_file_url(raw_url, home);
+
+    // 判据 #2：先关后开。持久 profile 同时只能一个实例，先开后开会并入旧实例、
+    // 端口没人监听，报一个跟真实原因无关的「CDP 未就绪」。
+    let old = handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
+        .take();
+    if let Some(h) = old {
+        let _ = browser::run(
+            BrowserCommand::Quit {
+                session: Some(h.session.clone()),
+                purge: false,
+            },
+            &h.options(),
+        );
+    }
+
+    // 判据 #3：默认无头（`visible=false`），别每次弹窗挡用户。
+    let headless = !args
+        .get("visible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    // 判据 #4/#11：profile 是 per-agent 持久目录（登录态落 data 不落 cache），
+    // 独立 user-data-dir，默认 profile 被占时端口才不会被忽略。
+    //
+    // 只传完整 profile 路径，不传 owner：computer-use 的 resolve_profile
+    // 明确拒绝 profile + owner 同时给（实测 smoke 证伪了「两个都填」的旧写法）。
+    // 完整 per-agent 路径正是老地基 Roots::browser_profile(agent) 的语义；
+    // 传了 profile 时 resolve_profile 直接用该目录并标记为持久，portfile 写在其中、带指纹防串号。
+    let opts = BrowserOptions::default();
+    let value = browser::run(
+        BrowserCommand::Launch {
+            browser: None,
+            headless,
+            profile: profile.map(|p| p.display().to_string()),
+            owner: None,
+            port: None,
+            window_size: None,
+            url: Some(url),
+        },
+        &opts,
+    )
+    .map_err(|e| anyhow::anyhow!("启动浏览器失败：{e}"))?;
+
+    let cdp_url = value["cdp_url"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("launch 没返回 cdp_url"))?
+        .to_string();
+    let session = value["session"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("launch 没返回 session"))?
+        .to_string();
+    let resolved_profile = value["profile"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile.map(|p| p.to_path_buf()).unwrap_or_default());
+    let h = BrowserHandle {
+        cdp_url: cdp_url.clone(),
+        session,
+        profile: resolved_profile.clone(),
+    };
+
+    let info = serde_json::json!({
+        "opened": true,
+        "cdp_url": cdp_url,
+        "profile": resolved_profile.display().to_string(),
+        "persistent": profile.is_some(),
+        "headless": headless,
+        "status": "ok",
+        "changed": []
+    });
+    *handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))? = Some(h);
+    Ok(serde_json::to_string_pretty(&info)?)
+}
+
+// ─────────────── snapshot ───────────────
+
+fn action_snapshot(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    _args: &serde_json::Value,
+) -> Result<String> {
+    let h = require_handle(handle)?;
+    let value = browser::run(
+        BrowserCommand::Snapshot {
+            target: None,
+            diff: false,
+            interactive_only: false,
+            max_nodes: None,
+        },
+        &h.options(),
+    )
+    .map_err(|e| anyhow::anyhow!("读快照失败：{e}"))?;
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+// ─────────────── eval ───────────────
+
+fn action_eval(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let script = args
+        .get("expression")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("eval 需要 expression"))?;
+    let h = require_handle(handle)?;
+    // 判据 #8：computer-use 的 Eval 内部查 exceptionDetails，JS 异常不会被当成功。
+    let value = browser::run(
+        BrowserCommand::Eval {
+            target: None,
+            script: script.to_string(),
+            timeout_ms: None,
+            await_promise: true,
+        },
+        &h.options(),
+    )
+    .map_err(|e| anyhow::anyhow!("执行失败：{e}"))?;
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+// ─────────────── click ───────────────
+
+fn action_click(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let selector = args
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("click 需要 selector"))?;
+    let h = require_handle(handle)?;
+    // 判据 #7：computer-use Click 走 CDP Input（真 isTrusted），不是 JS 合成事件。
+    let value = browser::run(
+        BrowserCommand::Click {
+            target: None,
+            selector: Some(selector.to_string()),
+            ref_id: None,
+            button: computer_use::types::MouseButton::Left,
+            count: 1,
+            wait: WaitSpec::None,
+            timeout_ms: None,
+            force: false,
+        },
+        &h.options(),
+    )
+    .map_err(|e| anyhow::anyhow!("点击失败：{e}"))?;
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+// ─────────────── type ───────────────
+
+fn action_type(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let text = args
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("type 需要 text"))?;
+    let selector = args
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let h = require_handle(handle)?;
+    let value = browser::run(
+        BrowserCommand::Type {
+            target: None,
+            selector,
+            ref_id: None,
+            text: text.to_string(),
+            clear: false,
+            submit: false,
+            wait: WaitSpec::None,
+            timeout_ms: None,
+        },
+        &h.options(),
+    )
+    .map_err(|e| anyhow::anyhow!("输入失败：{e}"))?;
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+// ─────────────── screenshot ───────────────
+
+fn action_screenshot(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    last_shot: &Arc<Mutex<Option<PathBuf>>>,
+    args: &serde_json::Value,
+) -> Result<String> {
+    let h = require_handle(handle)?;
+    let output = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let value = browser::run(
+        BrowserCommand::Screenshot {
+            target: None,
+            output,
+            full_page: false,
+            format: browser::ScreenshotFormat::Png,
+            quality: None,
+            base64: false,
+        },
+        &h.options(),
+    )
+    .map_err(|e| anyhow::anyhow!("截图失败：{e}"))?;
+    // 记落盘路径供 reflow 读（取完即清，防误回流旧图）。
+    if let Some(p) = value["path"].as_str() {
+        *last_shot
+            .lock()
+            .map_err(|_| anyhow::anyhow!("截图锁中毒"))? = Some(PathBuf::from(p));
+    }
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+// ─────────────── status ───────────────
+
+fn action_status(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    profile: Option<&Path>,
+) -> Result<String> {
+    let guard = handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?;
+    let info = match guard.as_ref() {
+        Some(h) => serde_json::json!({
+            "open": true, "cdp_url": h.cdp_url, "session": h.session,
+            "profile": h.profile.display().to_string(), "status": "ok", "changed": []
+        }),
+        None => {
+            // 没打开时不报假状态；如实说没有（判据：三态语义不揉合）。
+            serde_json::json!({
+                "open": false, "profile": profile.map(|p| p.display().to_string()),
+                "status": "ok", "changed": []
+            })
+        }
+    };
+    Ok(serde_json::to_string_pretty(&info)?)
+}
+
+// ─────────────── close ───────────────
+
+fn action_close(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<String> {
+    let h = handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
+        .take();
+    match h {
+        Some(handle) => {
+            let value = browser::run(
+                BrowserCommand::Quit {
+                    session: Some(handle.session.clone()),
+                    purge: false,
+                },
+                &handle.options(),
+            )
+            .map_err(|e| anyhow::anyhow!("关闭失败：{e}"))?;
+            let killed = value["killed"].as_bool().unwrap_or(false);
+            if !killed {
+                return Err(anyhow::anyhow!(
+                    "浏览器没关掉（killed:false）—— 可能进程还活着或不在登记表里：{}",
+                    value
+                ));
+            }
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "closed": true, "session": handle.session, "status": "ok", "changed": []
+            }))?)
+        }
+        None => Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "closed": false, "reason": "没有打开的浏览器", "status": "ok", "changed": []
+        }))?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_and_home_are_bound_at_construction() {
+        let t = LegionBrowserToolEx::new(Some(PathBuf::from("p")), Some(PathBuf::from("h")));
+        assert_eq!(t.profile(), Some(Path::new("p")));
+        assert_eq!(t.home(), Some(Path::new("h")));
+    }
+
+    #[test]
+    fn handle_options_use_explicit_debug_url() {
+        // 串台判据：options 必须带显式 debug_url，不能走 newest-session 推断。
+        let h = BrowserHandle {
+            cdp_url: "http://127.0.0.1:9333".into(),
+            session: "browser-123".into(),
+            profile: PathBuf::from("p"),
+        };
+        let opts = h.options();
+        assert_eq!(opts.debug_url.as_deref(), Some("http://127.0.0.1:9333"));
+        assert_eq!(opts.session.as_deref(), Some("browser-123"));
+    }
+
+    #[test]
+    fn to_file_url_uses_agent_home_for_relative_path() {
+        // 判据 #846：相对本地路径按 agent 的家解析（不是进程 cwd）。
+        let resolved =
+            legion_core::browser::to_file_url("a/b.html", Some(Path::new("C:/home/agent")));
+        assert!(
+            resolved.contains("C:/home/agent"),
+            "相对路径没按 home 解析：{resolved}"
+        );
+        assert!(
+            resolved.starts_with("file://"),
+            "本地路径没转成 file://：{resolved}"
+        );
+        // http(s) URL 原样返回，不受 home 影响。
+        let http = legion_core::browser::to_file_url(
+            "https://example.com/x",
+            Some(Path::new("C:/home/agent")),
+        );
+        assert_eq!(http, "https://example.com/x");
+    }
+
+    #[test]
+    fn status_without_open_is_honest() {
+        let handle = Arc::new(Mutex::new(None));
+        let out = action_status(&handle, Some(Path::new("p"))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["open"], false);
+    }
+}
