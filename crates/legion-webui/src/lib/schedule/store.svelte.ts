@@ -22,7 +22,15 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { Alarm, AlarmInputPayload, AlarmPatchInput, ScheduleDay, ScheduleRange, WriteOutcome } from "./model";
+import type {
+  Alarm,
+  AlarmInputPayload,
+  AlarmPatchInput,
+  ScheduleBoard,
+  ScheduleDay,
+  ScheduleRange,
+  WriteOutcome,
+} from "./model";
 
 /** 读数据的状态 —— ⚠️ `error` 和 `empty` **不是一回事**。 */
 export type ScheduleLoadState = "idle" | "loading" | "ready" | "error";
@@ -33,7 +41,16 @@ function createScheduleStore() {
   /** 只显示某条泳道；`null` = 全部。 */
   let agentFilter = $state<string | null>(null);
 
-  let alarms = $state<Alarm[]>([]);
+  /**
+   * ⭐ **后端返回的那一整份，只存这一个。**
+   *
+   * 以前这里存三份（`alarms` / `days` / `skipped`），可它们本来就是 board 的三个字段 ——
+   * 三份都是派生值，存了就各自会漂。现在只存 board，那三个是 getter。
+   *
+   * ⚠️ 面板要靠**引用稳定**来避免每帧重渲染：`get board()` 必须返回同一个对象，
+   *    不能在这里现拼一个新对象（那等于每帧都「数据变了」）。
+   */
+  let board = $state<ScheduleBoard>({ alarms: [], days: [], skipped: [] });
   /**
    * 按本地日切好的格子（**后端切**，这里只搬）—— 见 `model.ts::ScheduleDay`。
    *
@@ -44,12 +61,12 @@ function createScheduleStore() {
    * `days = board.days` 是**宽赋窄**，结构子类型合法 ⇒ `tsc` 一声不响，
    * 直到有人从 `days` 里读 `counts` 才红。t3 合完 #1415 逐个核对照出来的。
    *
-   * 撞上那一刻最顺手的「修法」是往这份内联类型上补两个字段 —— 那是把第二份形状
+   * 撞上那一刻最顺手的「修法」是往内联类型上补两个字段 —— 那是把第二份形状
    * 再养大一点，下次照样漂。**形状只许有一个来源：`./model.ts`。**
+   *
+   * ⇒ 现在连 `days` / `skipped` / `alarms` 三个 `$state` 都不要了：它们本来就是
+   * `board` 的字段，存三份等于三个会各自漂的派生值。**只存 board，其余是 getter。**
    */
-  let days = $state<ScheduleDay[]>([]);
-  /** 读不出来的行 —— **空才是正常的**。非空要如实显示（不能装作它们不存在）。 */
-  let skipped = $state<{ id: string; error: string }[]>([]);
 
   let state = $state<ScheduleLoadState>("idle");
   let error = $state<string | null>(null);
@@ -67,17 +84,14 @@ function createScheduleStore() {
     // 比不闪更糟（用户会以为界面重来了）。
     if (state !== "ready") state = "loading";
     try {
-      const board = await ipc.call("scheduleBoard", {
+      board = await ipc.call("scheduleBoard", {
         ...(agentFilter ? { agentId: agentFilter } : {}),
         range,
       });
-      alarms = board.alarms;
-      days = board.days;
-      skipped = board.skipped;
       state = "ready";
       error = null;
     } catch (e) {
-      // ⚠️ 保留上一次的数据（`alarms` 不清空）：失败时把面板变白，
+      // ⚠️ 保留上一次的数据（`board` 不清空）：失败时把面板变白，
       // 用户会以为「我的闹钟都没了」。
       state = "error";
       error = e instanceof Error ? e.message : String(e);
@@ -129,13 +143,21 @@ function createScheduleStore() {
       return agentFilter;
     },
     get alarms() {
-      return alarms;
+      return board.alarms;
     },
     get days() {
-      return days;
+      return board.days;
     },
     get skipped() {
-      return skipped;
+      return board.skipped;
+    },
+    /**
+     * 整份 board（面板直接吃它）。
+     *
+     * ⚠️ **返回同一个引用**，不现拼。上面三个 getter 都是它的字段。
+     */
+    get board() {
+      return board;
     },
     get state() {
       return state;

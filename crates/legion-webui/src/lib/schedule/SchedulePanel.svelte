@@ -2,22 +2,19 @@
   /**
    * 模块级的小东西 —— 不随组件实例重建。
    *
-   * ⚠️ 放这儿而不是实例里：`EMPTY_BOARD` 每次变新对象的话，`$derived` 会
-   * 每次都认为数据变了，整块重渲染（31 列 × N 行的垃圾工作）。
+   * ⚠️ 只放**真的不随实例变**的：一个常量板子放这儿，每次变新对象的话 `$derived`
+   * 会每次都认为数据变了，整块重渲染（31 列 × N 行的垃圾工作）。
+   *
+   * `EMPTY_BOARD` 已随接线**删掉**了 —— 真机的空数据现在由 `store` 出（它的初始值就是
+   * 空 board，且**引用稳定**）。同一事实不留两份。
    */
   import { isTauri } from "$lib/ipc";
 
   import { scheduleMockHandlers } from "./mock";
+  import { scheduleStore } from "./store.svelte";
   // ⚠️ 起别名：模块脚本和实例脚本里的同名 `import type` 会被 svelte-check
   //    当成**重复标识符**（ts 层看不到，只有 svelte-check 报 Duplicate identifier）。
   import type { ScheduleBoard as Board, ScheduleRange as Range } from "./model";
-
-  /**
-   * 真机（Tauri）但外层没给数据 ⇒ 空板。
-   *
-   * 空板 = 「没有数据源」，界面上另有 `unwired` 提示把它和「真的没有闹钟」区分开。
-   */
-  const EMPTY_BOARD: Board = { alarms: [], days: [], skipped: [] };
 
   /**
    * 快通道的数据 —— **直接调阿平那份假后端**（`./mock.ts`），不另造一份。
@@ -120,17 +117,44 @@
    *
    * | 谁 | 给什么 |
    * |---|---|
-   * | 外层传了 `board` | 就用它（接线后就是这条路） |
+   * | 外层传了 `board` | 就用它（测试 / 将来的预览模式） |
    * | 快通道（`npm run dev`，无 Tauri 壳） | 调 `scheduleMockHandlers.scheduleBoard`（阿平那份假后端，不另造） |
-   * | **真机但还没接线** | **空板 + 「还没接」提示** —— 绝不把假数据当真数据画 |
+   * | 真机 | `scheduleStore` —— 它调真 IPC |
    *
-   * 第三条是重点：这个面板已经被登记进 `platform/registry.ts`（左栏能点到），
-   * 而 IPC 七条还在阿平未合的分支上。要是在这里回退成假数据，用户会在真 App 里
-   * 看到一批**不存在的闹钟** —— 比空白难发现一百倍。
+   * ⭐ **快通道不走 store**：store 的 `refresh()` 走 `ipc.call`，而 `npm run dev` 没有
+   * Tauri 壳。把它接进来会让快通道从「能看」退成「一片空」——那是倒退。
+   * 面板自己调 mock handler，等于快通道**绕开 IPC 层**，两条路各管各的环境。
+   *
+   * ⚠️ 真机这条路以前是 `EMPTY_BOARD`（「还没接」）。现在接上了 —— 但**没拿到数据之前
+   * 仍然是空板**，靠 `unwired` 提示把它和「真的没有闹钟」区分开，不能装作后者。
    */
-  const board = $derived(boardProp ?? (isTauri ? EMPTY_BOARD : quickBoard(range)));
-  /** 真机上「还没有数据源」—— 界面要明说，不能装作「没有闹钟」 */
-  const unwired = $derived(!boardProp && isTauri);
+  const board = $derived(boardProp ?? (isTauri ? scheduleStore.board : quickBoard(range)));
+
+  /**
+   * 真机上「数据还没到」—— 界面要明说，不能装作「没有闹钟」。
+   *
+   * 三种原因分开说，因为它们要用户做的事完全不同：
+   *
+   * | `state` | 说什么 |
+   * |---|---|
+   * | `idle` / `loading` | 正在读 —— 什么都不用做 |
+   * | `error` | 读失败 + **原因**（默默转圈最坑：用户会以为一直在读） |
+   * | `ready` | 不出来（此时空板 = 真的没有闹钟） |
+   */
+  const unwired = $derived(!boardProp && isTauri && scheduleStore.state !== "ready");
+  const loadFailed = $derived(unwired && scheduleStore.state === "error");
+
+  /**
+   * 真机挂载 / 换范围 ⇒ 去后端拿数据。
+   *
+   * ⚠️ **不读 `scheduleStore.board`**（只写不读）—— 读了就成环：
+   * refresh 改 board ⇒ effect 重跑 ⇒ 再 refresh，无限请求。
+   * 同理，外层传了 `board` 就完全不碰 IPC（现有 40 条视觉测试走这条）。
+   */
+  $effect(() => {
+    if (!isTauri || boardProp) return;
+    void scheduleStore.setRange(range);
+  });
 
   /**
    * 名字表只在挂载时拉一次（`load()` 幂等）。
@@ -226,7 +250,9 @@
       0 列的表头 + 一条空心矩形，像坏了。
     -->
     {#if unwired}
-      <div class="empty">{t().schedule.unwired}</div>
+      <div class="empty">
+        {loadFailed ? t().schedule.loadError(scheduleStore.error ?? "") : t().schedule.loading}
+      </div>
     {:else if board.alarms.length === 0}
       <div class="empty">{t().schedule.empty}</div>
     {:else}
