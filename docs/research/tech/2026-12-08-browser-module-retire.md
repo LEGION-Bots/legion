@@ -107,7 +107,7 @@ Step 4  切换闸门
 > **解法（选「传显式 debug_url」，不动上游）**：命中的是第一优先级 `debug_url`，所以每个 agent 从**自己的** profile（`~/.legion/browser/<agent>/cdp-port`）调 pub 的 `lease::read_port_file(profile)` 读带指纹的端口，构造 `http://127.0.0.1:<port>` 填进 `BrowserOptions.debug_url`，`pick_websocket_url` 第一步即命中，根本走不到 newest-session 那条歧义路。`launch()` 返回里已有 `cdp_url` / `profile`，`open` 时记入工具实例即可。
 > - 这既是判据 #5（端口文件带指纹防串号）的现成实现，也符合「跨屋寻址不合并」：legion 持有自己的 per-agent profile，computer-use 只认调用方传进来的 endpoint。
 > - 为什么不动 `pick_websocket_url`：① 那条路是给单 agent CLI 兜底的，行为对 CLI 正确；② 改它要跨仓 + 另开 issue，而解法在本地工具层就够；③ portfile 带指纹，`read_port_file` 已 pub——上游早把口子留好了（lease.rs 注释明写「legion passes `~/.legion/browser`」）。
-> - ⚠️ 仍需在 Step2 dogfood 前做**多 agent 并发串台验证**（两个 agent 各自 launch → 各自 run → 断言各读各的端口），单 agent spike 不触发这条。
+> - ✅ **Step2 已验**（2026-12-08）：`browser_ex_smoke.rs` A/B 双 profile 各自 launch、各填各 debug_url、两浏览器同时活着，A 读 NOT_CLICKED 而非 B 的 AGENT_B_PAGE；`pick_websocket_url` 每条命令重新解析、不看顺序，顺序 await 不影响串台判据。单 agent spike 不触发这条，smoke 的双实例覆盖了。
 
 ## 6. Phase 2 接口（现在不动，只约束新 tool 的设计）
 
@@ -117,7 +117,9 @@ Step 4  切换闸门
 
 - ✅ 读码亲验：§2 切换机制（注册口、`set.add` 静默替换语义、名字事实源）、老判据清单（§4，来自今天实读 browser_tool.rs）。命名定案 `legion_browser_ex`（煊 12-08 原话）。
 - ✅ 亲验（12-08 Step0）：computer-use 作 path 依赖能编（§5b）、cdp feature 必须开、API 签名、`pick_websocket_url` 不按 session 匹配的隐患。
-- ⚠️ 推断（未亲验）：§5 Step1-4 的具体接口映射（BrowserCommand 各 action 怎么映射、12 条判据怎么逐条过）——施工时逐条实测。
+- ✅ **Step1 亲验**（2026-12-08）：8 个 action 映射全部真机 smoke 过（`browser_ex_smoke.rs`），编译/单测/coverage 全绿；真红当场修一处（profile+owner 并存被 resolve_profile 拒）。
+- ✅ **Step2 亲验**（2026-12-08）：登录态持久化判据（`browser_ex_persist.rs`）先红后绿——挖出 computer-use `stop()` 强杀不 flush leveldb 的真缺陷，修复见 computer-use `9f3b376`，全量 609 passed 回归。
+- ⚠️ 推断（未亲验）：§5 Step3 的真机阵痛期（登录态保持/关开会话/切换聊天不破坏）需真 agent 会话，新 tool 未进 build 94c7572，载体待定。
 - ✅ **Step0 spike 真机通过**（`examples/browser_ex_spike.rs`，12-08 亲验）：launch 起真 Chromium（port 4972）→ spawn_blocking 里 `browser::run(Tabs)` 拿到真实 target 列表（含导航的 data: 页）→ quit 按真实 session 名 `killed:true / profile_removed:true`。终态 `chrome=0`、`profile_left=False`。
   - 首轮 `cargo run` 因首次 codegen 超 180s 超时（非逻辑卡死），拆成后台 build+run 解决。
   - 两处静默失败被当场抓出并修：① `quit` 按 owner 传参 → `killed:false` 却整体 ok（session 是时间戳 `browser-<ts>`，不是 owner）；② `let _ = remove_dir_all` 吞掉句柄占用错误 → profile 残留。都改成显式 assert，判据会红。
