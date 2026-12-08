@@ -194,6 +194,13 @@ pub struct AssembleOpts {
     /// 而「改完告知一声」是宿主的事。
     pub todo_notify: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
 
+    /// ⭐ **闹钟改完怎么告诉界面**（2026-12-08）—— `None` = 这个环境没界面。
+    ///
+    /// 跟 `todo_notify` 同一条判据：工具在 ides 里跑、拿不到 `AppHandle`。
+    /// ⚠️ 不装的话**工具照旧写库、照旧报成功**，只是用户开着的闹钟面板不动 ——
+    /// 而闹钟面板是按天铺的网格，少一行不会被当场发现。
+    pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
+
     /// ⭐ **agent 管理**（2026-12-07）—— `None` = 这个环境不装 `legion_agent_*` 四条。
     ///
     /// ⚠️ 为什么它跟 `todo_notify` 一样走装配层而不是让工具自己想办法：
@@ -494,6 +501,7 @@ pub fn assemble_streaming_with_refresh(
         memory_view,
         docs,
         todo_notify,
+        schedule_notify,
         agent_admin,
         git_email,
         git_username,
@@ -613,6 +621,10 @@ pub fn assemble_streaming_with_refresh(
     //    比“工具坏了”难查得多（没报错、数据也真进去了）。
     if let Some(n) = todo_notify.clone() {
         deps = deps.with_todo_notify(n);
+    }
+    // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
+    if let Some(n) = schedule_notify.clone() {
+        deps = deps.with_schedule_notify(n);
     }
     // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
     //    （不是「有但调不通」：后者会让它一直试）。
@@ -1154,6 +1166,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         memory_view,
         docs,
         todo_notify,
+        schedule_notify,
         agent_admin,
         git_email,
         git_username,
@@ -1273,6 +1286,10 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     //    比“工具坏了”难查得多（没报错、数据也真进去了）。
     if let Some(n) = todo_notify.clone() {
         deps = deps.with_todo_notify(n);
+    }
+    // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
+    if let Some(n) = schedule_notify.clone() {
+        deps = deps.with_schedule_notify(n);
     }
     // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
     //    （不是「有但调不通」：后者会让它一直试）。

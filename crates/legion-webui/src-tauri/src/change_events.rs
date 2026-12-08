@@ -116,3 +116,19 @@ pub fn emit_domain_changed(app: &tauri::AppHandle, domain: &'static str, by: Cha
 pub fn todo_changed(app: &tauri::AppHandle, by: ChangedBy) {
     emit_domain_changed(app, "todo", by);
 }
+
+/// `schedule` 域的便捷入口。
+///
+/// ⚠️ **不是照抄 `todo_changed`**：闹钟的写入口有**三个**，每个的 `by` 不同：
+///
+/// | 入口 | `by` | 为什么 |
+/// |---|---|---|
+/// | `schedule_cmds`（用户在界面上点） | `User` | 调用方只能是 webview |
+/// | `legion_schedule_*` 工具（agent 建的） | `Agent` | 走 ides 执行体，结构上拿不到 `AppHandle` |
+/// | 调度器（once 响完自动关 `enabled`） | `System` | 后台线程改的，前端并不知道 |
+///
+/// ⚠️ 这条**曾经在 todo 上挂过两个月空壳**（`Agent` 变体没有构造点）——
+/// 结果「agent 说它加了一条、用户开着面板看不见」。这里三个入口一次接齐。
+pub fn schedule_changed(app: &tauri::AppHandle, by: ChangedBy) {
+    emit_domain_changed(app, "schedule", by);
+}

@@ -107,6 +107,10 @@ const EXEMPT_FILES = [
   // 跟 `todo/mock.ts` 同性质（夹具数据，不是 UI 文案）。
   // ⚠️ 只有 `mock.ts` 豁免；设置页那几个 `.svelte` 里**没有**豁免，那些走 t()。
   "lib/providers/mock.ts",
+  // 闹钟的假后端（#1277）：里面是**假闹钟名 / 假 prompt**，跟 `todo/mock.ts` 同性质。
+  // ⚠️ 只有 `mock.ts` 豁免；`SchedulePanel.svelte` / `store.svelte.ts` 里**没有**豁免，
+  //    那些是真 UI 文案，走 t()。
+  "lib/schedule/mock.ts",
   // ⭐ `lib/mcp/mock-installed.ts` 已删（2026-11-14，#473 S3）——
   //    已安装列表接上真 IPC 了，假后端**整个消失**（注释里当初预告的就是这一步）。
   //    `breakdown` / `CostBreakdown` 搬进了 `lib/mcp/model.ts`（那是纯函数，该在的地方）。

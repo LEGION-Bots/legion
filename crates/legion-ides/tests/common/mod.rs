@@ -337,6 +337,7 @@ pub fn agent_for_test(
         memory_view: None,
         docs: None,
         todo_notify: None,
+        schedule_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -365,6 +366,7 @@ pub fn streaming_agent_for_test(
         memory_view: None,
         docs: None,
         todo_notify: None,
+        schedule_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -396,6 +398,12 @@ pub struct TestAgent {
     /// 而**工具不报错、库也真写进去了** —— 没有任何地方能自己暴露。
     /// ⇒ `tests/todo_notify_wire.rs` 走真装配链验证这一格。
     todo_notify: Option<std::sync::Arc<dyn legion_ides::todo_tool::TodoNotifier>>,
+    /// ⭐ 闹钟改完到底通知了谁（**接线断言用**，2026-12-08）。
+    ///
+    /// 跟 `todo_notify` 同一个缺口，但更隐形：闹钟面板是按天铺的网格，
+    /// agent 新建的那条会落在未来某一天的那一格里 —— 少一行不会被当场发现。
+    /// ⇒ `tests/schedule_notify_wire.rs` 走真装配链验证这一格。
+    schedule_notify: Option<std::sync::Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>>,
     /// ⭐ git 提交签名邮箱（`None` = 没配，`bash` 回落 `{id}@legion.local`）。
     ///
     /// ## 为什么这个字段必须存在（而不只是硬编码 `None`）
@@ -495,6 +503,15 @@ impl TestAgent {
         self
     }
 
+    /// 闹钟改完到底通知了谁（接线断言用）。
+    pub fn with_schedule_notify(
+        mut self,
+        notifier: std::sync::Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>,
+    ) -> Self {
+        self.schedule_notify = Some(notifier);
+        self
+    }
+
     /// 工作台。
     /// ⭐ 装上 git 提交签名邮箱（`AgentProfile::git_email`）。
     ///
@@ -553,6 +570,7 @@ impl TestAgent {
             datapro: None,
             docs: self.docs,
             todo_notify: self.todo_notify,
+            schedule_notify: self.schedule_notify,
             // ⚠️ 默认 `None` —— 测试不装 agent 管理（它是壳的能力，
             //    替身会掩盖「谁真的有这个工具」这个问题）。
             agent_admin: None,

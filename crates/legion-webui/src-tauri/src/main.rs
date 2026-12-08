@@ -2026,6 +2026,10 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         .map_err(|e| format!("打开数据库失败（{}）：{e}", roots.legion_db().display()))?;
 
     legion_core::todo::migrate(&db).map_err(|e| format!("todo 迁移失败：{e}"))?;
+    // ⭐ 闹钟的表（2026-12-08）—— 同一个库、同一个实例。
+    //    ⚠️ 忘这行不会在启动时报错：agent 第一次调 `legion_schedule_*` 才炸，
+    //    而且那时错误是 `no such table: schedule_alarm` —— 看起来像工具坏了。
+    legion_core::schedule::migrate(&db).map_err(|e| format!("schedule 迁移失败：{e}"))?;
     // ⭐ 聊天记录的表也在这里建 —— 同一个库、同一个实例（v6 纪律①）。
     //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
     //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
@@ -2227,6 +2231,8 @@ mod logging_bridge;
 mod model_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
+// ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
+mod schedule_notifier;
 
 /// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
 ///
@@ -2365,6 +2371,11 @@ mod registry_cmds;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
 mod todo_cmds;
+// ⭐ 闹钟的 IPC 转发（2026-12-08）。
+//
+// ⚠️ 这个文件跟 `todo_cmds` 同一条纪律：**只转发，不判断**。
+// 左边栏「闹钟」入口要能真的点开，缺的就是这几个命令。
+mod schedule_cmds;
 /// ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
 ///
 /// ⚠️ 为什么在壳不在 core：`install()` 要**退出/重启进程**、`pkexec` 弹的是
@@ -3270,6 +3281,13 @@ fn main() {
     //    由下面 `setup` 填（第一个 agent 是 `agent_prewarm` 命令建的，那时窗口已起）。
     let todo_notifier = Arc::new(todo_notifier::TauriTodoNotifier::new());
 
+    // ⭐ **闹钟通知口**（2026-12-08）—— agent 用 `legion_schedule_*` 改完，面板自己刷。
+    //
+    // ⚠️ 跟 `todo_notifier` 同一个时序理由（这里还没有 `AppHandle`，`setup` 里补）。
+    //    ⚠️ 漏接的后果不报错：**agent 建了一个闹钟，用户开着的面板纹丝不动** ——
+    //    这次不留「将来再补」（todo 那个 `Agent` 变体挂了两个月没人接）。
+    let schedule_notifier = Arc::new(schedule_notifier::TauriScheduleNotifier::new());
+
     // ⭐⭐ **skill 架子的唯一构造点**（2026-11-26 重构）
     //
     // ## ⚠️ 为什么只能在这里构造
@@ -3327,6 +3345,8 @@ fn main() {
         Arc::clone(&doc_presenter),
         // ⭐ todo 通知口（改完让面板自己刷）。同样留一份给 `setup` 填句柄。
         Arc::clone(&todo_notifier),
+        // ⭐ 闹钟通知口（同上）。agent 建/改/删闹钟之后，用户开着的面板要跟着动。
+        Arc::clone(&schedule_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
         // ⭐ agent 管理（2026-12-07）—— 工具侧出口；`setup` 里再补 `AppHandle`。
@@ -3430,6 +3450,8 @@ fn main() {
                         svc.attach_doc_presenter(app.handle().clone());
                         // ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 同一时序、同一句。
                         svc.attach_todo_notifier(app.handle().clone());
+                        // ⭐ 闹钟同理（2026-12-08）—— 同一时序、同一句。
+                        svc.attach_schedule_notifier(app.handle().clone());
                         // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ agent 建了新伙伴，界面不刷新（不报错）。
                         svc.attach_agent_admin(app.handle().clone());
@@ -3680,6 +3702,18 @@ fn main() {
             // ⭐ 通知总开关（省 token）—— 读 / 写
             todo_cmds::get_todo_notify_enabled,
             todo_cmds::set_todo_notify_enabled,
+            // ⭐ 闹钟（2026-12-08）—— 界面入口的全部后端命令。
+            //
+            // ⚠️ 加一个命令就得在这儿加一行：**漏了不报错**，
+            // 只在真环境报 `Command not found`（快通道 mock 不走 Rust）。
+            // 而 `crates/legion-webui` 那边没有「命令清单」闸门能替你兜住。
+            schedule_cmds::schedule_board,
+            schedule_cmds::list_schedule_alarms,
+            schedule_cmds::get_schedule_alarm,
+            schedule_cmds::create_schedule_alarm,
+            schedule_cmds::update_schedule_alarm,
+            schedule_cmds::delete_schedule_alarm,
+            schedule_cmds::set_schedule_alarm_enabled,
             // ⭐ 后台任务（issue #571）—— UI 的入口。
             //
             // ⚠️ 这三个之前**一条都不存在**：`processes` 从 #495 起只服务

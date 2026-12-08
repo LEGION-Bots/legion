@@ -199,6 +199,16 @@ pub struct ToolDeps {
     /// 写组织收尾（#1102）、通知界面刷新。那三件都在壳里（`AppHandle` / 全局路由表），
     /// `legion-core` 不碰 tauri ⇒ 只能倒过来走 port。
     pub agent_admin: Option<Arc<dyn legion_core::ports::AgentAdmin>>,
+    /// ⭐ **「闹钟的数据变了」怎么告诉界面**（2026-12-08）—— `None` = 这个环境没界面。
+    ///
+    /// ## 为什么必须有这一格
+    ///
+    /// 跟 `todo_notify` 同一个缺口，只是对象换成闹钟面板：4 条 `legion_schedule_*`
+    /// 在 `legion-ides` 里跑，`AppHandle` 是 tauri 的类型，这里结构上拿不到。
+    /// 而面板只在 `onMount` 里刷一次 ⇒ **agent 建了一个闹钟，用户开着的面板纹丝不动**。
+    ///
+    /// ⚠️ `None` **不是错**（无头环境合法）；生产漏接才是「agent 说建了、用户看不见」。
+    pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
 }
 
 impl ToolDeps {
@@ -214,6 +224,7 @@ impl ToolDeps {
             turn_origin: None,
             todo_notify: None,
             agent_admin: None,
+            schedule_notify: None,
         }
     }
 
@@ -231,6 +242,18 @@ impl ToolDeps {
     /// 接上 agent 管理（工具侧）。`None`（默认）⇒ 不装那四条。
     pub fn with_agent_admin(mut self, admin: Arc<dyn legion_core::ports::AgentAdmin>) -> Self {
         self.agent_admin = Some(admin);
+        self
+    }
+
+    /// ⭐ 接上「闹钟改完通知界面」那个口（2026-12-08）。
+    ///
+    /// ⚠️ 跟 `with_todo_notify` 完全同构 —— 那里漏一行，就是
+    /// 「agent 说它建了，面板上就是没有」。
+    pub fn with_schedule_notify(
+        mut self,
+        notifier: Arc<dyn crate::schedule_tool::ScheduleNotifier>,
+    ) -> Self {
+        self.schedule_notify = Some(notifier);
         self
     }
 
@@ -352,6 +375,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         turn_origin,
         todo_notify,
         agent_admin,
+        schedule_notify,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -627,6 +651,21 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(LegionTodoDeleteTool::new(ctx.clone())));
         // ⭐ 通知总开关（省 token）—— 跟其余 9 条共用同一份 db，读到的是同一份开关。
         set.add(Arc::new(LegionTodoNotifyTool::new(ctx.clone())));
+    }
+
+    // ⭐ 闹钟（2026-12-08）—— **4 条全部接上**，条件跟 todo 完全一样：
+    //    没「身份 + 库」就一条都不装（装一个一调就报「我没身份」的空壳比不装更糟）。
+    //
+    // ⚠️ 为什么这里需要**身份**：`created_by` 由它填，而 `may_write`（只有建者能改 / 删）
+    //    整道闸就架在这个值上。没身份则那道闸等于不存在。
+    if let Some(ctx) = crate::schedule_tool::ScheduleCtx::from_scope(&scope) {
+        use crate::schedule_tool::*;
+        // ⚠️ 通知口在这里接上 —— 4 条共用同一份，漏了这行工具全正常但界面不刷。
+        let ctx = ctx.with_notifier(schedule_notify);
+        set.add(Arc::new(LegionScheduleListTool::new(ctx.clone())));
+        set.add(Arc::new(LegionScheduleCreateTool::new(ctx.clone())));
+        set.add(Arc::new(LegionScheduleUpdateTool::new(ctx.clone())));
+        set.add(Arc::new(LegionScheduleDeleteTool::new(ctx)));
     }
 
     // ⭐ **agent 管理**（2026-12-07）—— 条件性工具：没有 admin 就**一条都不装**。
