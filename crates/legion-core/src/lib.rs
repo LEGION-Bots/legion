@@ -223,6 +223,8 @@ pub mod preferences;
 /// ⚠️ 不拉网络（拉取归前端 `HubSource`）、不是已装列表（那是 `mcp/*.toml`）。
 /// ⚠️ `secret_ref` **只存名字**，类型里根本没有能装真值的字段。
 pub mod registries;
+/// ⭐ **闹钟**（#1277）—— 到点唤醒常驻 agent 本体的规则与仓储。
+pub mod schedule;
 
 /// ⭐ **秘密存储**（`~/.legion/secrets/<名字>`，600）—— `${secret:名字}` 的真值。
 ///

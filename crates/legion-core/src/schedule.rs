@@ -1,0 +1,1167 @@
+//! 闹钟的仓储 —— **SQL 只有这一处**（issue #1277）。
+//!
+//! ## 边界
+//!
+//! | 谁 | 干什么 |
+//! |---|---|
+//! | 本模块 | 建表（迁移）+ 全部 SQL + 权限判据 |
+//! | `domain::schedule` | 纯算术：[`Alarm::occurrences`](crate::domain::schedule::Alarm::occurrences) |
+//! | 前端 / 壳 / 工具 | 只通过本模块的函数 |
+//!
+//! ## ⚠️ 时间统一存 **epoch 秒（INTEGER）**，不是 RFC3339 字符串
+//!
+//! 跟 `todo` 相反，判据是**谁消费**：`todo` 的时间给人看（「今天」「明天」），
+//! 闹钟的时间给机器算（`(from, to]` 区间比较）。理由见 `domain::schedule` 模块文档。
+//!
+//! ## ⚠️ 刻意**没有**的列
+//!
+//! - ❌ **`next_run_at`** —— 「下次何时响」是算出来的。存了就是第二份真相：
+//!   改规则忘了重算就开始漂，而漂了之后**界面上显示的时间是对的、实际响的时间是错的**。
+//! - ❌ **`trigger_kind`**（跟 `trigger_json` 并存的冗余列）—— 同一个事实存两处，
+//!   迟早不一致。要按类型筛就在 Rust 侧筛（总量几十条，不值得为它加一列）。
+//! - ❌ **`tz`** —— 用系统本地时区。存任意 IANA 名要拖 `chrono-tz`（几百 KB 时区表），
+//!   而用户在自己机器上设「每天 9 点」要的就是**这台机器的** 9 点。
+//!
+//! ## ⭐ 两个 fired 字段，分工不混
+//!
+//! | 字段 | 干什么 | 谁读 |
+//! |---|---|---|
+//! | `last_fired_at` | 界面显示「上次何时响过」+ once 过期判定 | 界面 |
+//! | `last_fired_key` | **防同一个 occurrence 重复投递** | 调度器 |
+//!
+//! 判据：前者记「时间」，后者记「身份」。混成一个，就会在「处理得比现在慢」时算错 ——
+//! agent 忙、信在泵里压了 3 分钟，这期间每拍都会看到「那个点已经过了」。
+
+use super::db::{Db, DbError};
+use super::domain::schedule::{
+    fmt_epoch_local, new_id, now_secs, Alarm, Trigger, Window, MIN_EVERY_SECS,
+};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+/// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
+pub const MODULE: &str = "schedule";
+/// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// `'user'` —— 跟 `todo` 同一个哨兵值（两处写同一个字面量，判据是它已经是仓库级约定）。
+pub const CREATOR_USER: &str = "user";
+
+/// v1：一张表 + 两个索引。
+///
+/// ## 为什么 `trigger` 存 JSON 而 `window` 拆成列
+///
+/// 判据：**这个字段需不需要在 SQL 层按它过滤 / 排序**。
+///
+/// | 字段 | SQL 层要用吗 | 存法 |
+/// |---|---|---|
+/// | `trigger` | ❌ 从来不用（变体还在长，加一种不该加一列/一次迁移） | JSON |
+/// | `window_start` / `window_end` | ✅ 是区间比较，调度器要筛「跟这一拍有交集的」 | 两个 INTEGER |
+///
+/// 副产品：加第 5 种 trigger **零迁移**。
+const V1: &str = "
+CREATE TABLE IF NOT EXISTS schedule_alarm (
+    id             TEXT PRIMARY KEY,
+    agent_id       TEXT NOT NULL,
+    created_by     TEXT NOT NULL DEFAULT 'user',
+    name           TEXT NOT NULL,
+    prompt         TEXT NOT NULL,
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    trigger_json   TEXT NOT NULL,
+    window_start   INTEGER NOT NULL,
+    window_end     INTEGER,
+    created_at     INTEGER NOT NULL,
+    last_fired_at  INTEGER,
+    last_fired_key INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_alarm_agent   ON schedule_alarm(agent_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_alarm_enabled ON schedule_alarm(enabled);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+
+/// 跑迁移（幂等；跳版会报错，这一层是 `db::migrations` 守着的）。
+pub fn migrate(db: &Db) -> Result<(), DbError> {
+    for (version, sql) in MIGRATIONS {
+        db.migrate(MODULE, *version, sql)?;
+    }
+    Ok(())
+}
+
+// ─────────────────────── 错误 ───────────────────────
+
+/// 闹钟模块的错误。
+///
+/// ## ⚠️ 为什么「输入不合法」不是 [`DbError`]
+///
+/// 调用方对这两种的反应**完全不同**：
+///
+/// | | 谁该改 | 用户看到什么 |
+/// |---|---|---|
+/// | `Invalid` | 调用方 / 用户改输入 | 「每 30 秒太细了」 |
+/// | `Db` | 谁都不该改，是系统故障 | 「数据库读不了」 |
+///
+/// 合进 `DbError` 会让工具层的错误信封把「你填错了」报成「系统坏了」。
+#[derive(Debug)]
+pub enum ScheduleError {
+    Db(DbError),
+    /// 校验没过（空名字 / 非法钟点 / 间隔太细 / 窗口颠倒）
+    Invalid(String),
+}
+
+impl From<DbError> for ScheduleError {
+    fn from(e: DbError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl std::fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Db(e) => write!(f, "数据库错误：{e}"),
+            Self::Invalid(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}
+
+// ─────────────────────── 结果类型 ───────────────────────
+
+/// 一条读不出来的行（`trigger_json` 解不动）。
+///
+/// ## ⚠️ 为什么不是「跳过就算了」
+///
+/// 静默跳过 = **用户设的闹钟凭空消失**，而且是那种「我明明设过」查不出来的消失。
+/// 但让一条坏行把整个 `list` 拖挂也不对（一个手改坏的值不该让界面白屏）。
+///
+/// ⇒ 跳过它，但**把它带上**，让调用方能报出来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedRow {
+    pub id: String,
+    /// 原始错误（解析器原文，不加工）
+    pub error: String,
+}
+
+/// `list` 的结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlarmList {
+    pub alarms: Vec<Alarm>,
+    /// 读不出来的行 —— 空才是正常的
+    pub skipped: Vec<SkippedRow>,
+}
+
+/// 改动一条闹钟的结果 —— **三态，不是 `bool`**。
+///
+/// 理由照 `todo::DeleteOutcome`：`false` 有两种意思（不存在 / 不是你的），
+/// 合成一个就是**静默失效** —— 调用方会以为 id 写错了，换个 id 再试，
+/// 永远不知道自己是被拒了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum WriteOutcome {
+    /// 成功（带上改完的样子，调用方不用再读一次库）
+    Ok(Alarm),
+    NotFound,
+    NotOwner {
+        /// 真正建它的人：`"user"` / `"agent:<name>"`
+        ///
+        /// ⚠️⚠️ **`rename` 不能省**：枚举上的 `rename_all` 只改**变体名**，
+        /// 不改变体里的字段名（`domain::schedule` 的 Trigger 那条测试抓过同一个坑）。
+        #[serde(rename = "createdBy")]
+        created_by: String,
+    },
+}
+
+/// 建一条闹钟的输入。
+///
+/// ⚠️ `created_by` 由**平台注入**（工具层从上下文取），不是用户填的 ——
+/// 让人能自己填就是能冒名，那 `NotOwner` 那道闸等于不存在。
+#[derive(Debug, Clone)]
+pub struct AlarmInput {
+    /// 挂在谁身上（agent id）
+    pub agent_id: String,
+    /// 谁建的（`"user"` / `"agent:<name>"`）
+    pub created_by: String,
+    pub name: String,
+    pub prompt: String,
+    pub trigger: Trigger,
+    /// `None` = 创建时刻（煊 2026-12-08：「start-at 默认值是最确定的，
+    /// 因为不可能早于闹钟被创建」）
+    pub window_start: Option<i64>,
+    /// `None` = 永不结束
+    pub window_end: Option<i64>,
+    pub enabled: bool,
+}
+
+/// 改一条闹钟 —— **字段级 patch**，`None` = 不改。
+///
+/// ⚠️ 但 `window` 是**整体替换**（不是窗口内的字段级 patch），因为：
+/// 它只有两个字段，而「把结束时间设回 None」跟「不改结束时间」在字段级 patch 里
+/// 需要 `Option<Option<i64>>`（三层），那种类型读起来比整体替换更难对。
+/// 调用方（界面 / 工具）手里本来就是完整值。
+#[derive(Debug, Clone, Default)]
+pub struct AlarmPatch {
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub trigger: Option<Trigger>,
+    pub window: Option<Window>,
+    pub enabled: Option<bool>,
+}
+
+// ─────────────────────── 行映射 ───────────────────────
+
+fn row_to_alarm(r: &Row) -> rusqlite::Result<Alarm> {
+    // ⚠️ 解析失败要抛出去（不是 unwrap 一个空 Trigger）——
+    //    调用方靠这个错误把这一行收进 `skipped`，而不是装作它不存在。
+    let raw: String = r.get("trigger_json")?;
+    let trigger: Trigger = serde_json::from_str(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+
+    Ok(Alarm {
+        id: r.get("id")?,
+        agent_id: r.get("agent_id")?,
+        created_by: r.get("created_by")?,
+        name: r.get("name")?,
+        prompt: r.get("prompt")?,
+        enabled: r.get::<_, i64>("enabled")? != 0,
+        trigger,
+        window: Window {
+            start_at: r.get("window_start")?,
+            end_at: r.get("window_end")?,
+        },
+        created_at: r.get("created_at")?,
+        last_fired_at: r.get("last_fired_at")?,
+        last_fired_key: r.get("last_fired_key")?,
+    })
+}
+
+// ─────────────────────── 读 ───────────────────────
+
+/// 全部闹钟（含禁用的、含过期的）。`agent_id` 给了就只取那条泳道。
+///
+/// ⚠️ **不按 `enabled` 过滤** —— 界面要显示禁用行（压暗但可见），
+/// 用户得能找回来重新打开。要「只取会响的」用 [`enabled_alarms`]。
+pub fn list(db: &Db, agent_id: Option<&str>) -> Result<AlarmList, ScheduleError> {
+    db.with(|c| {
+        let mut out = AlarmList {
+            alarms: Vec::new(),
+            skipped: Vec::new(),
+        };
+
+        let sql_all = "SELECT * FROM schedule_alarm ORDER BY created_at ASC, id ASC";
+        let sql_one = "SELECT * FROM schedule_alarm WHERE agent_id = ?1 \
+                       ORDER BY created_at ASC, id ASC";
+
+        let mut collect = |rows: &mut rusqlite::Rows| -> Result<(), DbError> {
+            loop {
+                match rows.next() {
+                    Ok(Some(r)) => match row_to_alarm(r) {
+                        Ok(a) => out.alarms.push(a),
+                        Err(e) => {
+                            // 拿 id 可能也失败（那一行整行是坏的）⇒ 用空串占位，
+                            // 但错误原文照带 —— 有原文就能去 sqlite3 里查。
+                            let id = r.get::<_, String>("id").unwrap_or_default();
+                            out.skipped.push(SkippedRow {
+                                id,
+                                error: e.to_string(),
+                            });
+                        }
+                    },
+                    Ok(None) => break,
+                    Err(e) => return Err(DbError::Sqlite(e)),
+                }
+            }
+            Ok(())
+        };
+
+        match agent_id {
+            Some(a) => {
+                let mut st = c.prepare(sql_one)?;
+                let mut rows = st.query(params![a])?;
+                collect(&mut rows)?;
+            }
+            None => {
+                let mut st = c.prepare(sql_all)?;
+                let mut rows = st.query([])?;
+                collect(&mut rows)?;
+            }
+        }
+
+        Ok(out)
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// **会响的**那条泳道里的闹钟：`enabled = 1`，且窗口还没过期。
+///
+/// 调度器每拍调这个。窗口过滤放在 SQL 里（这是「拆列」白拿的好处）。
+///
+/// ⚠️ `window_start` **不参与筛选** —— 未来的闹钟要能被看见「还没开始」，
+/// 而且每拍重新算一次窗口的代价是几次整数比较，不值得为它加一个
+/// 「下次何时开始」的缓存（那就是又一份真相）。
+pub fn enabled_alarms(db: &Db, now: i64) -> Result<AlarmList, ScheduleError> {
+    db.with(|c| {
+        let mut st = c.prepare(
+            "SELECT * FROM schedule_alarm \
+             WHERE enabled = 1 AND (window_end IS NULL OR window_end >= ?1) \
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let mut rows = st.query(params![now])?;
+
+        let mut out = AlarmList {
+            alarms: Vec::new(),
+            skipped: Vec::new(),
+        };
+        loop {
+            match rows.next() {
+                Ok(Some(r)) => match row_to_alarm(r) {
+                    Ok(a) => out.alarms.push(a),
+                    Err(e) => {
+                        let id = r.get::<_, String>("id").unwrap_or_default();
+                        out.skipped.push(SkippedRow {
+                            id,
+                            error: e.to_string(),
+                        });
+                    }
+                },
+                Ok(None) => break,
+                Err(e) => return Err(DbError::Sqlite(e)),
+            }
+        }
+        Ok(out)
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// 取一条（不存在 ⇒ `None`）。
+pub fn get(db: &Db, id: &str) -> Result<Option<Alarm>, ScheduleError> {
+    db.with(|c| {
+        let a = c
+            .query_row(
+                "SELECT * FROM schedule_alarm WHERE id = ?1",
+                params![id],
+                row_to_alarm,
+            )
+            .optional()?;
+        Ok(a)
+    })
+    .map_err(ScheduleError::Db)
+}
+
+// ─────────────────────── 写 ───────────────────────
+
+/// 建一条。
+///
+/// `id` / `created_at` 在这里生成（不接受调用方给）—— 判据是：
+/// 让调用方给 `created_at` 就能伪造「它从很久以前就在跑」，
+/// 而那个值会被界面拿去显示。
+pub fn create(db: &Db, input: AlarmInput) -> Result<Alarm, ScheduleError> {
+    let now = now_secs();
+    let alarm = Alarm {
+        id: new_id(),
+        agent_id: input.agent_id,
+        created_by: input.created_by,
+        name: input.name.trim().to_string(),
+        prompt: input.prompt,
+        enabled: input.enabled,
+        trigger: input.trigger,
+        window: Window {
+            // ⚠️ 缺省 = **创建时刻**（不是 0、不是今天零点）
+            start_at: input.window_start.unwrap_or(now),
+            end_at: input.window_end,
+        },
+        created_at: now,
+        last_fired_at: None,
+        last_fired_key: None,
+    };
+
+    alarm.validate().map_err(ScheduleError::Invalid)?;
+
+    let trigger_json =
+        serde_json::to_string(&alarm.trigger).map_err(|e| ScheduleError::Invalid(e.to_string()))?;
+
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO schedule_alarm \
+             (id, agent_id, created_by, name, prompt, enabled, trigger_json, \
+              window_start, window_end, created_at, last_fired_at, last_fired_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL)",
+            params![
+                alarm.id,
+                alarm.agent_id,
+                alarm.created_by,
+                alarm.name,
+                alarm.prompt,
+                if alarm.enabled { 1i64 } else { 0i64 },
+                trigger_json,
+                alarm.window.start_at,
+                alarm.window.end_at,
+                alarm.created_at,
+            ],
+        )?;
+        Ok(())
+    })
+    .map_err(ScheduleError::Db)?;
+
+    Ok(alarm)
+}
+
+/// 改一条。`actor` 是调用方身份（`"user"` / `"agent:<name>"`）。
+///
+/// ## 权限判据
+///
+/// **只有 `created_by` 那个人能改**（`user` 能改任何人的）。
+///
+/// 为什么不跟「谁能建」一致（任何 agent 都能给别人建）：建是**一次性**的，
+/// 改是**持续**的。允许别人改你设的闹钟，等于允许他悄悄改掉你的作息。
+pub fn update(
+    db: &Db,
+    id: &str,
+    patch: AlarmPatch,
+    actor: &str,
+) -> Result<WriteOutcome, ScheduleError> {
+    let current = match get(db, id)? {
+        Some(a) => a,
+        None => return Ok(WriteOutcome::NotFound),
+    };
+    if !may_write(&current.created_by, actor) {
+        return Ok(WriteOutcome::NotOwner {
+            created_by: current.created_by,
+        });
+    }
+
+    let mut next = current;
+    if let Some(v) = patch.name {
+        next.name = v.trim().to_string();
+    }
+    if let Some(v) = patch.prompt {
+        next.prompt = v;
+    }
+    if let Some(v) = patch.trigger {
+        next.trigger = v;
+    }
+    if let Some(v) = patch.window {
+        next.window = v;
+    }
+    if let Some(v) = patch.enabled {
+        next.enabled = v;
+    }
+
+    next.validate().map_err(ScheduleError::Invalid)?;
+
+    let trigger_json =
+        serde_json::to_string(&next.trigger).map_err(|e| ScheduleError::Invalid(e.to_string()))?;
+
+    db.with(|c| {
+        let n = c.execute(
+            "UPDATE schedule_alarm SET \
+             name = ?2, prompt = ?3, enabled = ?4, trigger_json = ?5, \
+             window_start = ?6, window_end = ?7 \
+             WHERE id = ?1",
+            params![
+                next.id,
+                next.name,
+                next.prompt,
+                if next.enabled { 1i64 } else { 0i64 },
+                trigger_json,
+                next.window.start_at,
+                next.window.end_at,
+            ],
+        )?;
+        // 读到过、再写没写到 ⇒ 中间被删了（并发下会发生）
+        if n == 0 {
+            return Ok(WriteOutcome::NotFound);
+        }
+        Ok(WriteOutcome::Ok(next.clone()))
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// 删一条（**物理删**）。
+///
+/// ⚠️ 跟 `todo` 的软删除不同，这里是真删。判据：todo 是**用户资产**（写了一半的想法、
+/// 忘了一年的待办，删错了没法重来）；闹钟是**配置**（重填一遍就回来了，且
+/// 留着它会继续占一行界面）。软删除对配置类数据没有收益，只有「废纸篓里堆满
+/// 十年前的一次性闹钟」。
+pub fn delete(db: &Db, id: &str, actor: &str) -> Result<WriteOutcome, ScheduleError> {
+    let current = match get(db, id)? {
+        Some(a) => a,
+        None => return Ok(WriteOutcome::NotFound),
+    };
+    if !may_write(&current.created_by, actor) {
+        return Ok(WriteOutcome::NotOwner {
+            created_by: current.created_by,
+        });
+    }
+
+    db.with(|c| {
+        let n = c.execute("DELETE FROM schedule_alarm WHERE id = ?1", params![id])?;
+        if n == 0 {
+            return Ok(WriteOutcome::NotFound);
+        }
+        Ok(WriteOutcome::Ok(current.clone()))
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// `actor` 能不能改 / 删 `created_by` 建的东西。
+///
+/// `user` 能改任何人的 —— 用户是这台机器的主人，而 agent 是它雇的。
+pub fn may_write(created_by: &str, actor: &str) -> bool {
+    actor == CREATOR_USER || actor == created_by
+}
+
+// ─────────────────────── 触发记账 ───────────────────────
+
+/// 这次触发的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireClaim {
+    /// 抢到了，去投递吧
+    Claimed,
+    /// 这个 occurrence 已经被处理过了（上一拍 / 另一个调度器）
+    AlreadyFired,
+    /// 这条闹钟没了
+    Gone,
+}
+
+/// ⭐⭐ **原子地认领一次触发** —— 防重复投递的**唯一**判据。
+///
+/// ## 为什么是条件 UPDATE 而不是「先读后写」
+///
+/// ```
+/// 读 last_fired_key  →  判断  →  投递  →  写 last_fired_key
+/// ```
+///
+/// 这四步之间任何一处被打断（进程重启、投递失败要重试、将来真出现两个调度器），
+/// 都会变成「同一个点投两次」。而投两次的后果不是多一封通知，是
+/// **agent 被叫醒两次、干两遍同样的活**。
+///
+/// 所以判据收进一条 SQL：`WHERE last_fired_key IS NULL OR last_fired_key < ?`
+/// —— 受影响行数为 0 就说明有人抢在前面了。**这是单点判定，不是两步**。
+///
+/// ## `last_fired_at` 只进不退
+///
+/// 它记「上一次真响了是何时」。用 `MAX(COALESCE(...), ?)` 而不是直接赋值：
+/// 补投一个较早的 occurrence 时不该让「上次何时响过」往回退。
+pub fn claim_fire(db: &Db, id: &str, occurrence_at: i64) -> Result<FireClaim, ScheduleError> {
+    let now = now_secs();
+    db.with(|c| {
+        let n = c.execute(
+            "UPDATE schedule_alarm SET \
+             last_fired_key = ?2, \
+             last_fired_at = MAX(COALESCE(last_fired_at, 0), ?3) \
+             WHERE id = ?1 \
+               AND (last_fired_key IS NULL OR last_fired_key < ?2)",
+            params![id, occurrence_at, now],
+        )?;
+        if n > 0 {
+            return Ok(FireClaim::Claimed);
+        }
+        // 没抢到 —— 分清「已经被处理过」和「这条不存在」
+        let exists: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM schedule_alarm WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match exists {
+            Some(_) => FireClaim::AlreadyFired,
+            None => FireClaim::Gone,
+        })
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// once 响完之后自动关（煊 2026-12-08 拍板：「按你的来」）。
+///
+/// ⚠️ **不承担正确性** —— 过期的点天然不会再触发（repeat 是虚拟的 n 个点，
+/// once 是一个点，过期了机制上就不会再响）。这条只为**界面卫生**：
+/// 别让三个月前响过的一次性闹钟还亮在列表里。
+///
+/// ⚠️ 所以它**可以随时砍掉**而不影响任何判据 —— 如果实现中发现它跟
+/// `claim_fire` 抢同一行，砍它比加锁划算。
+pub fn disable_if_finished_once(db: &Db, id: &str) -> Result<bool, ScheduleError> {
+    // ⚠️ 这里刻意**不用** `json_extract(trigger_json, '$.kind')`：
+    //    那等于在 SQL 层再放一套 JSON 解析器，跟 Rust 侧的 serde 并存。
+    //    两套解析器对同一个字段的判断一旦分歧，就是「库说不该关、代码说该关」这种
+    //    查不出来的病。判据：**同一个事实只用一个解析器。**
+    //
+    //    ⇒ 先读出来在 Rust 侧判。代价是「读-判断-写」三步之间有并发窗口，
+    //    但这条本来就**不承担正确性**（只为界面卫生），窗口无害。
+    let a = match get(db, id)? {
+        Some(a) => a,
+        None => return Ok(false),
+    };
+    if !matches!(a.trigger, Trigger::Once { .. }) || !a.enabled {
+        return Ok(false);
+    }
+
+    db.with(|c| {
+        let n = c.execute(
+            "UPDATE schedule_alarm SET enabled = 0 WHERE id = ?1 AND enabled = 1",
+            params![id],
+        )?;
+        Ok(n > 0)
+    })
+    .map_err(ScheduleError::Db)
+}
+
+/// 给界面 / 信里用的「一句话描述」。
+///
+/// 界面**不该**用它（界面有自己的 i18n，要能切英文）—— 见
+/// `Trigger::describe_zh` 的注释。这里 re-export 一个便捷函数只是为了让
+/// 工具层（写信）不用再 import 两层。
+pub fn describe(a: &Alarm) -> String {
+    let builtin = a.trigger.describe_zh();
+    if a.is_expired(now_secs()) {
+        format!("{builtin}（已过期）")
+    } else {
+        builtin
+    }
+}
+
+/// 最小间隔的常量 re-export（工具层的错误文案要用，不该复制一个数）。
+pub const MIN_INTERVAL_SECS: i64 = MIN_EVERY_SECS;
+
+/// 给信里用的「到点时间」。
+pub fn fmt_time(ts: i64) -> String {
+    fmt_epoch_local(ts)
+}
+
+// ─────────────────────── 测试 ───────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::schedule::{TimeOfDay, Weekday};
+
+    fn db() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    fn at(h: u8, m: u8) -> TimeOfDay {
+        TimeOfDay::new(h, m).unwrap()
+    }
+
+    fn input() -> AlarmInput {
+        AlarmInput {
+            agent_id: "t2".into(),
+            created_by: "user".into(),
+            name: "巡检".into(),
+            prompt: "看一眼评论区".into(),
+            trigger: Trigger::Daily { at: at(9, 0) },
+            window_start: None,
+            window_end: None,
+            enabled: true,
+        }
+    }
+
+    // ── 迁移 ──
+
+    #[test]
+    fn migrate_is_idempotent_and_records_version() {
+        let db = db();
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+    }
+
+    // ── create ──
+
+    #[test]
+    fn create_defaults_window_start_to_now() {
+        let db = db();
+        let before = now_secs();
+        let a = create(&db, input()).unwrap();
+        assert!(
+            a.window.start_at >= before && a.window.start_at <= now_secs(),
+            "窗口起点缺省 = 创建时刻（不是 0、不是今天零点）"
+        );
+        assert_eq!(a.window.end_at, None, "缺省永不结束");
+        assert_eq!(a.last_fired_at, None);
+        assert_eq!(a.last_fired_key, None);
+        assert!(a.id.starts_with('s'), "id 前缀 s，跟 todo 的 t 分开");
+    }
+
+    #[test]
+    fn create_rejects_invalid_input_with_invalid_not_db() {
+        let db = db();
+        let mut i = input();
+        i.name = "".into();
+        match create(&db, i) {
+            Err(ScheduleError::Invalid(_)) => {}
+            other => panic!("空名字该是 Invalid，不是 {other:?}"),
+        }
+
+        let mut i = input();
+        i.trigger = Trigger::Every {
+            every_secs: 30,
+            anchor: 0,
+        };
+        match create(&db, i) {
+            Err(ScheduleError::Invalid(msg)) => {
+                assert!(msg.contains("1 分钟"), "错误要说清底线：{msg}")
+            }
+            other => panic!("间隔太细该是 Invalid，不是 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_trims_name_but_keeps_prompt_verbatim() {
+        let db = db();
+        let mut i = input();
+        i.name = "  巡检  ".into();
+        i.prompt = "  看评论区\n有事先说  ".into();
+        let a = create(&db, i).unwrap();
+        assert_eq!(a.name, "巡检", "名字去掉首尾空白");
+        assert_eq!(
+            a.prompt, "  看评论区\n有事先说  ",
+            "⚠️ prompt 一个字都不能动 —— 它是指令原文，trim 掉缩进可能改变语义"
+        );
+    }
+
+    // ── 读 ──
+
+    #[test]
+    fn list_returns_all_including_disabled() {
+        let db = db();
+        let a1 = create(&db, input()).unwrap();
+        let mut i = input();
+        i.enabled = false;
+        i.name = "关着的".into();
+        let a2 = create(&db, i).unwrap();
+
+        let all = list(&db, None).unwrap();
+        assert_eq!(all.alarms.len(), 2, "界面要看到禁用的那些");
+        assert!(all.skipped.is_empty());
+        assert!(all.alarms.iter().any(|a| a.id == a1.id && a.enabled));
+        assert!(all.alarms.iter().any(|a| a.id == a2.id && !a.enabled));
+    }
+
+    #[test]
+    fn list_by_agent_filters_to_that_lane() {
+        let db = db();
+        create(&db, input()).unwrap();
+        let mut i = input();
+        i.agent_id = "t1".into();
+        create(&db, i).unwrap();
+
+        assert_eq!(list(&db, Some("t2")).unwrap().alarms.len(), 1);
+        assert_eq!(list(&db, Some("t1")).unwrap().alarms.len(), 1);
+        assert_eq!(list(&db, Some("nobody")).unwrap().alarms.len(), 0);
+        assert_eq!(list(&db, None).unwrap().alarms.len(), 2);
+    }
+
+    #[test]
+    fn enabled_alarms_excludes_disabled_and_expired_windows() {
+        let db = db();
+        let now = now_secs();
+
+        // 开着的
+        create(&db, input()).unwrap();
+        // 关着的
+        let mut i = input();
+        i.enabled = false;
+        create(&db, i).unwrap();
+        // 窗口已经结束的
+        let mut i = input();
+        i.window_start = Some(now - 1000);
+        i.window_end = Some(now - 10);
+        create(&db, i).unwrap();
+        // 窗口还没开始的（**要含**，它还没到响的时候，但调度器得看得见它）
+        let mut i = input();
+        i.window_start = Some(now + 10_000);
+        create(&db, i).unwrap();
+
+        let got = enabled_alarms(&db, now).unwrap().alarms;
+        assert_eq!(got.len(), 2, "禁用的和窗口已过的被排除，未来开始的留着");
+    }
+
+    #[test]
+    fn broken_trigger_json_is_reported_not_silently_dropped() {
+        let db = db();
+        let a = create(&db, input()).unwrap();
+        // 模拟「手改库 / 跨版本残留」
+        db.with(|c| {
+            c.execute(
+                "UPDATE schedule_alarm SET trigger_json = '{\"kind\":\"nope\"}' WHERE id = ?1",
+                params![a.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let got = list(&db, None).unwrap();
+        assert!(got.alarms.is_empty(), "这条读不出来");
+        assert_eq!(got.skipped.len(), 1, "但必须报出来，不能凭空消失");
+        assert_eq!(got.skipped[0].id, a.id);
+        assert!(!got.skipped[0].error.is_empty(), "要带解析器原文");
+    }
+
+    // ── 权限 ──
+
+    #[test]
+    fn update_and_delete_only_by_creator_or_user() {
+        let db = db();
+        let mut i = input();
+        i.created_by = "agent:t2".into();
+        let a = create(&db, i).unwrap();
+
+        // 别的 agent 改 ⇒ 拒绝，且带上真正的主人
+        match update(
+            &db,
+            &a.id,
+            AlarmPatch {
+                name: Some("改个名".into()),
+                ..Default::default()
+            },
+            "agent:adai",
+        )
+        .unwrap()
+        {
+            WriteOutcome::NotOwner { created_by } => {
+                assert_eq!(created_by, "agent:t2", "必须带主人，否则调用方不知道该找谁")
+            }
+            other => panic!("该被拒：{other:?}"),
+        }
+
+        // 自己改 ⇒ 可以
+        assert!(matches!(
+            update(
+                &db,
+                &a.id,
+                AlarmPatch {
+                    name: Some("改个名".into()),
+                    ..Default::default()
+                },
+                "agent:t2"
+            )
+            .unwrap(),
+            WriteOutcome::Ok(_)
+        ));
+
+        // 别人删 ⇒ 拒绝
+        assert!(matches!(
+            delete(&db, &a.id, "agent:adai").unwrap(),
+            WriteOutcome::NotOwner { .. }
+        ));
+
+        // user 删 ⇒ 可以（用户是这台机器的主人）
+        assert!(matches!(
+            delete(&db, &a.id, "user").unwrap(),
+            WriteOutcome::Ok(_)
+        ));
+        assert!(get(&db, &a.id).unwrap().is_none(), "物理删干净");
+    }
+
+    #[test]
+    fn not_found_and_not_owner_are_distinguishable() {
+        let db = db();
+        assert_eq!(
+            delete(&db, "s_nope", "user").unwrap(),
+            WriteOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn may_write_matches_creator_or_user() {
+        assert!(may_write("user", "user"));
+        assert!(may_write("agent:t2", "user"), "user 能改任何人建的");
+        assert!(may_write("agent:t2", "agent:t2"));
+        assert!(!may_write("agent:t2", "agent:adai"));
+    }
+
+    // ── update ──
+
+    #[test]
+    fn update_can_clear_window_end_by_replacing_window() {
+        let db = db();
+        let mut i = input();
+        i.window_start = Some(1000);
+        i.window_end = Some(2000);
+        let a = create(&db, i).unwrap();
+
+        // 窗口整体替换 ⇒ 能把 end 设回 None（字段级 patch 做不到这件事）
+        let out = update(
+            &db,
+            &a.id,
+            AlarmPatch {
+                window: Some(Window {
+                    start_at: 1000,
+                    end_at: None,
+                }),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+
+        match out {
+            WriteOutcome::Ok(next) => assert_eq!(next.window.end_at, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_rejects_invalid_trigger() {
+        let db = db();
+        let a = create(&db, input()).unwrap();
+        let out = update(
+            &db,
+            &a.id,
+            AlarmPatch {
+                trigger: Some(Trigger::Weekly {
+                    days: vec![],
+                    at: at(9, 0),
+                }),
+                ..Default::default()
+            },
+            "user",
+        );
+        assert!(matches!(out, Err(ScheduleError::Invalid(_))));
+        // 且没有半截写入
+        let back = get(&db, &a.id).unwrap().unwrap();
+        assert_eq!(
+            back.trigger,
+            Trigger::Daily { at: at(9, 0) },
+            "校验失败不该留下半截改动"
+        );
+    }
+
+    #[test]
+    fn update_toggles_enabled_without_touching_history() {
+        let db = db();
+        let a = create(&db, input()).unwrap();
+        claim_fire(&db, &a.id, 12345).unwrap();
+
+        let out = update(
+            &db,
+            &a.id,
+            AlarmPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+
+        match out {
+            WriteOutcome::Ok(next) => {
+                assert!(!next.enabled);
+                assert_eq!(next.last_fired_key, Some(12345), "历史不能被开关抹掉");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_trigger_does_not_reset_last_fired_key() {
+        // ⚠️ 这条盯的是一个很容易犯的错：改规则时顺手把 last_fired_key 清了。
+        // 清了之后的后果是「改完规则，同一个还没投的点又会被投一次」。
+        let db = db();
+        let a = create(&db, input()).unwrap();
+        claim_fire(&db, &a.id, 999).unwrap();
+
+        update(
+            &db,
+            &a.id,
+            AlarmPatch {
+                trigger: Some(Trigger::Daily { at: at(10, 0) }),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+
+        let back = get(&db, &a.id).unwrap().unwrap();
+        assert_eq!(back.last_fired_key, Some(999));
+    }
+
+    // ── claim_fire（防重复投递） ──
+
+    #[test]
+    fn claim_fire_is_once_only() {
+        let db = db();
+        let a = create(&db, input()).unwrap();
+
+        assert_eq!(claim_fire(&db, &a.id, 1000).unwrap(), FireClaim::Claimed);
+        assert_eq!(
+            claim_fire(&db, &a.id, 1000).unwrap(),
+            FireClaim::AlreadyFired,
+            "同一个点第二次必须被拒 —— 否则 agent 会被叫醒两遍干两遍活"
+        );
+
+        // 更早的点（补投）也该被拒：水位线只往前走
+        assert_eq!(
+            claim_fire(&db, &a.id, 999).unwrap(),
+            FireClaim::AlreadyFired
+        );
+
+        // 更晚的点可以
+        assert_eq!(claim_fire(&db, &a.id, 2000).unwrap(), FireClaim::Claimed);
+    }
+
+    #[test]
+    fn claim_fire_on_missing_alarm_is_gone_not_already_fired() {
+        let db = db();
+        assert_eq!(claim_fire(&db, "s_nope", 1).unwrap(), FireClaim::Gone);
+    }
+
+    #[test]
+    fn last_fired_at_never_goes_backwards() {
+        let db = db();
+        let a = create(&db, input()).unwrap();
+        claim_fire(&db, &a.id, 1000).unwrap();
+        let first = get(&db, &a.id).unwrap().unwrap().last_fired_at.unwrap();
+        assert!(first > 0);
+
+        // 补投一个较早的 occurrence（key 更大，所以能抢到）
+        claim_fire(&db, &a.id, 2000).unwrap();
+        let second = get(&db, &a.id).unwrap().unwrap().last_fired_at.unwrap();
+        assert!(
+            second >= first,
+            "「上次何时响过」不能往回退（补投历史不该把时钟拨回去）"
+        );
+    }
+
+    #[test]
+    fn claim_fire_is_atomic_under_concurrency() {
+        // 条件 UPDATE 的意义就在这儿：同一行同一个 key，并发只该有一个 Claimed。
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(&dir.path().join("legion.db")).unwrap());
+        migrate(&db).unwrap();
+        let a = create(&db, input()).unwrap();
+
+        let claimed = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db = Arc::clone(&db);
+            let id = a.id.clone();
+            let claimed = Arc::clone(&claimed);
+            handles.push(std::thread::spawn(move || {
+                if matches!(claim_fire(&db, &id, 7777).unwrap(), FireClaim::Claimed) {
+                    claimed.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(
+            claimed.load(Ordering::SeqCst),
+            1,
+            "8 个并发认领同一个点，只能有一个成功"
+        );
+    }
+
+    // ── once 自动关 ──
+
+    #[test]
+    fn once_is_disabled_after_firing_but_repeat_is_not() {
+        let db = db();
+
+        let once = create(
+            &db,
+            AlarmInput {
+                trigger: Trigger::Once {
+                    at: now_secs() + 60,
+                },
+                ..input()
+            },
+        )
+        .unwrap();
+        assert!(disable_if_finished_once(&db, &once.id).unwrap());
+        assert!(!get(&db, &once.id).unwrap().unwrap().enabled);
+
+        let daily = create(&db, input()).unwrap();
+        assert!(
+            !disable_if_finished_once(&db, &daily.id).unwrap(),
+            "repeat 不该被自动关 —— 它是虚拟的 n 个点，永远还有下一个"
+        );
+        assert!(get(&db, &daily.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn disable_if_finished_once_is_idempotent() {
+        let db = db();
+        let once = create(
+            &db,
+            AlarmInput {
+                trigger: Trigger::Once {
+                    at: now_secs() + 60,
+                },
+                ..input()
+            },
+        )
+        .unwrap();
+        assert!(disable_if_finished_once(&db, &once.id).unwrap());
+        assert!(
+            !disable_if_finished_once(&db, &once.id).unwrap(),
+            "第二次调用返回 false（已经关过了），不该报错"
+        );
+    }
+
+    // ── 落库 → 读回 的等价性（这条是仓储层最重要的一条） ──
+
+    #[test]
+    fn every_trigger_kind_round_trips_through_the_database() {
+        let db = db();
+        let triggers = vec![
+            Trigger::Once { at: 1_800_000_000 },
+            Trigger::Daily { at: at(9, 30) },
+            Trigger::Weekly {
+                days: vec![Weekday::Mon, Weekday::Wed, Weekday::Fri],
+                at: at(7, 5),
+            },
+            Trigger::Every {
+                every_secs: 3600,
+                anchor: 1_700_000_000,
+            },
+        ];
+
+        for t in triggers {
+            let want = t.clone();
+            let a = create(
+                &db,
+                AlarmInput {
+                    trigger: t,
+                    ..input()
+                },
+            )
+            .unwrap();
+            let back = get(&db, &a.id).unwrap().unwrap();
+            assert_eq!(back.trigger, want, "落库再读回来必须一模一样");
+        }
+    }
+
+    // ── describe（信里那句话） ──
+
+    #[test]
+    fn describe_marks_expired_once_but_not_repeat() {
+        let db = db();
+        let past = create(
+            &db,
+            AlarmInput {
+                trigger: Trigger::Once {
+                    at: now_secs() - 100,
+                },
+                ..input()
+            },
+        )
+        .unwrap();
+        assert!(describe(&past).contains("已过期"));
+
+        let daily = create(&db, input()).unwrap();
+        assert!(!describe(&daily).contains("已过期"));
+        assert!(describe(&daily).contains("每天 09:00"));
+    }
+}

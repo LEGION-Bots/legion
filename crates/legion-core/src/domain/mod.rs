@@ -29,6 +29,7 @@ pub mod level;
 pub mod mcp;
 pub mod mcp_tools;
 pub mod memory_tools;
+pub mod schedule;
 pub mod scope;
 pub mod todo;
 pub mod todo_tools;
