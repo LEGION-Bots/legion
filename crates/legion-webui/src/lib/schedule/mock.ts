@@ -99,6 +99,15 @@ function makeAlarm(
  * 会落在窗口外（那是**对的**语义，但快通道里一打开就看见半天空网格，容易被当成 bug）。
  */
 function seed(): Alarm[] {
+  // i18n-exempt-start: 夹具数据 —— 假闹钟名和假 prompt，不是 UI 文案。
+  //
+  // ⚠️ 这里**不套 `t()`** 是对的：这些字符串是「假后端返回的数据」，
+  //    跟 `todo/mock.ts` 里的假待办条目同性质。真界面上显示的是**库里读出来的**
+  //    用户数据，那本来就不该翻译。
+  //
+  // ⚠️ 用区块豁免而**不是**往 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES` 里加一行：
+  //    那个文件 t3 的分支也在改（他加了同一行），两边都加会在同一处撞。
+  //    区块豁免只动我自己的文件，零冲突面。
   const today = localMidnight(nowSecs());
   const every = 2 * 3600;
 
@@ -131,6 +140,7 @@ function seed(): Alarm[] {
       at: { hour: 9, minute: 30 },
     }, { windowStart: today }),
   ];
+  // i18n-exempt-end
 }
 
 let alarms: Alarm[] = seed();
@@ -219,14 +229,26 @@ function board(agentId: string | undefined, range: ScheduleRange): ScheduleBoard
 
   const days: ScheduleDay[] = daysForRange(range, now).map(([startAt, endAt]) => {
     const points: AlarmPoint[] = [];
+    // ⚠️ `counts` 必须在**截断之前**算 —— 它是真实次数（跟后端同一个口径）。
+    //    假实现不截断，所以这里两边永远相等；但形状必须对上，
+    //    否则真接口接上去的那一刻界面才开始报错。
+    const counts: Record<string, number> = {};
     for (const a of lanes) {
       for (const at of pointsBetween(a.trigger, startAt, endAt)) {
         if (!allows(a.window, at)) continue;
-        points.push({ alarmId: a.id, agentId: a.agentId, at, enabled: a.enabled });
+        counts[a.id] = (counts[a.id] ?? 0) + 1;
+        points.push({
+          alarmId: a.id,
+          agentId: a.agentId,
+          at,
+          enabled: a.enabled,
+          // 假后端不跑调度器 ⇒ 一律 false（「没响过」），跟 `lastFiredAt: null` 一致
+          fired: false,
+        });
       }
     }
     points.sort((x, y) => x.at - y.at);
-    return { startAt, endAt, points, truncated: false };
+    return { startAt, endAt, points, counts, truncated: false };
   });
 
   return { alarms: lanes, days, skipped: [] };

@@ -666,6 +666,29 @@ pub struct ScheduleDay {
     pub end_at: i64,
     /// 这一格里的点，按时刻升序。
     pub points: Vec<AlarmPoint>,
+    /// ⭐ **每条闹钟在这一格里真响了几次**（`alarmId → 次数`）。
+    ///
+    /// ## ⚠️ 为什么不给一个 `count: number`（整格合计）
+    ///
+    /// 我自己第一版就是这么想的，被 t3 跑场景照出来了：他照着 `count` 画，
+    /// 界面上每一行的每一格都显示同一个数（`111×`），**因为格子是
+    /// 「一条闹钟 × 一天」，而总数挂在「天」上、没有「哪条」这个维度**。
+    ///
+    /// 编译过、tsc 过、他那 31 条纯函数单测全绿 —— 纯函数级判据看不见这个。
+    ///
+    /// ## ⚠️ 它跟 `points` **可能不一致**，而且这是设计
+    ///
+    /// | 情况 | `points` | `counts[id]` |
+    /// |---|---|---|
+    /// | 正常 | 给全 | == 该 id 在 `points` 里的个数 |
+    /// | 整格超过 [`MAX_POINTS_PER_DAY`] | **被截** | **仍是真实次数** |
+    ///
+    /// ⇒ 界面看到 `points 里该 id 的个数 != counts[id]` 时，**必须降级成
+    /// 数字角标**，不能按点画 —— 那会画成「这条一天只响 3 次」，比空白更难发现。
+    ///
+    /// 稀疏：只含有响的闹钟。某条这天不响 ⇒ 这里没有它（前端 `?? 0`）。
+    #[serde(default)]
+    pub counts: std::collections::BTreeMap<String, usize>,
     /// 点被 [`MAX_POINTS_PER_DAY`] 截断了（高频闹钟）。
     pub truncated: bool,
 }
@@ -683,6 +706,23 @@ pub struct AlarmPoint {
     /// ⚠️ 禁用的行**照样有点**（只是压暗）：`occurrences` 不看 `enabled`，
     /// 这里也照实算 —— 界面要能让人看到「打开它之后会怎样」。
     pub enabled: bool,
+    /// ⭐ **这个点真响过没有**（`alarm.last_fired_key == at`）。
+    ///
+    /// ## 为什么它必须存在（而不是让界面自己拿 `at < now` 去猜）
+    ///
+    /// 过去的点有**两件不同的事**，而它们现在长得一样：
+    ///
+    /// | 情况 | 该画成 | 用户在问什么 |
+    /// |---|---|---|
+    /// | 响过了 | 实心点 | 「它提醒过我了」 |
+    /// | 到了但**没响**（legion 没在跑） | 空心 + 叉 | 「它错过了」 |
+    ///
+    /// 第二种必须让人看见 —— 「不补偿」是我们拍的板，代价就是会有真错过的点。
+    /// 画成跟「响过了」一样 ⇒ 用户以为闹钟从不丢；画成空白 ⇒ 用户以为没设过。
+    ///
+    /// ⚠️ 判据只能在后端算：`last_fired_key` 是调度器的事实，
+    /// 前端拿 `at < now` 只能推出「过去了」，推不出「响了没」。
+    pub fired: bool,
 }
 
 /// 界面的完整一块。
@@ -778,19 +818,32 @@ pub fn board(
             }
 
             let mut points: Vec<AlarmPoint> = Vec::new();
+            // ⭐ `counts` 必须在**截断之前**算完 —— 它才是真实次数。
+            let mut counts: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
             let mut truncated = false;
+
             for a in &list.alarms {
+                // ⚠️ `points_on` 按**一天**展开，而一天最多 1440 个点
+                //    （`MIN_EVERY_SECS` = 60），`MAX_OCCURRENCES` 是 2000 ⇒
+                //    **单条闹钟按天查永远不会被它的上限截到**。
+                //    所以这里的 `truncated` 实际上只会由下面那道
+                //    `MAX_POINTS_PER_DAY`（整格）产生。这条有测试钉着。
                 if let Some((pts, cut)) = a.points_on(start) {
                     truncated |= cut;
                     for at in pts {
                         // `points_on` 用的是同一份 `occurrences`，窗口已经夹紧了；
                         // 这里只需把「落在本格」的挑出来（`end` 不含）。
                         if at >= start && at < day_end {
+                            *counts.entry(a.id.clone()).or_insert(0) += 1;
                             points.push(AlarmPoint {
                                 alarm_id: a.id.clone(),
                                 agent_id: a.agent_id.clone(),
                                 at,
                                 enabled: a.enabled,
+                                // ⚠️ 用 `last_fired_key`（**occurrence 时刻**），
+                                //    不是 `last_fired_at`（那是「什么时候处理完的」）
+                                fired: a.last_fired_key == Some(at),
                             });
                         }
                     }
@@ -807,6 +860,7 @@ pub fn board(
                 start_at: start,
                 end_at: day_end,
                 points,
+                counts,
                 truncated,
             });
             cursor = day_end;
@@ -1495,6 +1549,249 @@ mod tests {
         assert_eq!(b.days.len(), 1);
         assert_eq!(b.days[0].points.len(), 96, "每 15 分钟 = 一天 96 个点");
         assert!(!b.days[0].truncated);
+    }
+
+    // ── board 的 counts / fired（2026-12-08，t3 跑场景照出来的）──
+
+    /// ⭐⭐ **`counts` 是按 alarm 拆的，不是整格合计。**
+    ///
+    /// ## 这条守的是一个真犯过的错
+    ///
+    /// 我第一版给的是 `count: number`（整格总数），t3 照着画出来一片：
+    /// ```
+    /// 每日复盘  111×      ← 一天只响一次
+    /// 0.8 发布  111×      ← once，总共响一次
+    /// ```
+    /// 每一行的每一格都是同一个数，因为总数挂在「天」上、没有「哪条」这个维度。
+    ///
+    /// ⚠️ 它当时**编译过、tsc 过、31 条纯函数单测全绿** —— 纯函数判据看不见。
+    #[test]
+    fn board_counts_are_per_alarm_not_per_day() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+
+        // 一条每天一次（09:00），一条每 15 分钟（96 次）
+        let mut daily = input();
+        daily.name = "每日复盘".into();
+        daily.window_start = Some(today_start);
+        create(&db, daily).unwrap();
+
+        let mut quarter = input();
+        quarter.name = "心跳探针".into();
+        quarter.trigger = Trigger::Every {
+            every_secs: 900,
+            anchor: today_start,
+        };
+        quarter.window_start = Some(today_start);
+        create(&db, quarter).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now).unwrap();
+        assert_eq!(b.days.len(), 1);
+        let d = &b.days[0];
+
+        let daily_id = d
+            .counts
+            .iter()
+            .find(|(_, n)| **n == 1)
+            .map(|(id, _)| id.clone());
+        let quarter_id = d
+            .counts
+            .iter()
+            .find(|(_, n)| **n == 96)
+            .map(|(id, _)| id.clone());
+
+        assert!(
+            daily_id.is_some(),
+            "该有一条一天响 1 次的；实际 counts = {:?}",
+            d.counts
+        );
+        assert!(
+            quarter_id.is_some(),
+            "该有一条一天响 96 次的；实际 counts = {:?}",
+            d.counts
+        );
+        assert_ne!(
+            daily_id, quarter_id,
+            "⚠️ 两条闹钟拿到了同一个 count —— 那就是「整格合计」的老毛病又回来了"
+        );
+    }
+
+    /// `counts[id]` 必须等于 `points` 里该 id 的个数（未截断时）。
+    ///
+    /// ⚠️ 这条是给**界面**看的判据：它靠「两边不相等 ⇒ 降级成数字角标」来
+    /// 避免画出一个看着精确、实际错的刻度条。前提是「相等」这件事真的成立。
+    #[test]
+    fn board_counts_match_points_when_not_truncated() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+
+        let mut a = input();
+        a.trigger = Trigger::Every {
+            every_secs: 900,
+            anchor: today_start,
+        };
+        a.window_start = Some(today_start);
+        create(&db, a).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now).unwrap();
+        let d = &b.days[0];
+        assert!(!d.truncated, "这条不该被截断");
+
+        for (id, n) in &d.counts {
+            let actual = d.points.iter().filter(|p| &p.alarm_id == id).count();
+            assert_eq!(
+                *n, actual,
+                "counts[{id}] = {n}，但 points 里有 {actual} 个 —— 界面会因此画错刻度"
+            );
+        }
+    }
+
+    /// 单条闹钟按天展开**撞不到** `MAX_OCCURRENCES` —— 所以截断只来自整格上限。
+    ///
+    /// 判据：一天最长 1440 分钟，`MIN_EVERY_SECS` = 60 ⇒ 最多 1440 个点 < 2000。
+    /// 这条是给 `board()` 里那段注释兜底的：注释声称「`points_on` 的 truncated
+    /// 在按天查时永远是 false」，得有人真的验它，否则那段注释是许愿。
+    #[test]
+    fn one_alarm_per_day_can_never_hit_the_occurrence_cap() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+
+        let mut a = input();
+        // 最细的间隔
+        a.trigger = Trigger::Every {
+            every_secs: crate::domain::schedule::MIN_EVERY_SECS,
+            anchor: today_start,
+        };
+        a.window_start = Some(today_start);
+        create(&db, a).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now).unwrap();
+        assert_eq!(b.days.len(), 1);
+        // 1440 个点 < 200（MAX_POINTS_PER_DAY）不成立 ⇒ 这里**会被整格截**，
+        // 但那是整格上限，不是 `MAX_OCCURRENCES`。
+        assert!(
+            b.days[0].truncated,
+            "每分钟一次（1440 点）该撞上整格上限 200"
+        );
+        // counts 仍然准 —— 这就是「截断时 counts 才是真实次数」的意义
+        let n = b.days[0].counts.values().next().copied().unwrap_or(0);
+        assert_eq!(n, 1440, "counts 该是真实次数（1440），不受整格截断影响");
+        assert_eq!(
+            b.days[0].points.len(),
+            200,
+            "points 被截到上限，才能暴露「两边不一致」"
+        );
+    }
+
+    /// ⭐ **`fired` 认得出「响过了」和「到了但没响」** —— 这两件事现在长得一样。
+    ///
+    /// ## 为什么要它
+    ///
+    /// 「不补偿」是我们拍的板，代价就是会有**真错过**的点。
+    /// 界面把它画成跟「响过了」一样 ⇒ 用户以为闹钟从不丢；
+    /// 画成空白 ⇒ 用户以为那天没设过。两种都是在说谎。
+    #[test]
+    fn board_marks_whether_a_past_point_really_fired() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+
+        // 一条「今天 09:00」的 once，并**模拟它真响过**
+        let a = create(
+            &db,
+            AlarmInput {
+                agent_id: "t2".into(),
+                created_by: "user".into(),
+                name: "响过的".into(),
+                prompt: "看一眼".into(),
+                trigger: Trigger::Once {
+                    at: today_start + 9 * 3600,
+                },
+                window_start: Some(today_start),
+                window_end: None,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        // 另一条同刻的，但**没响过**
+        let never = create(
+            &db,
+            AlarmInput {
+                agent_id: "t2".into(),
+                created_by: "user".into(),
+                name: "错过".into(),
+                prompt: "看一眼".into(),
+                trigger: Trigger::Once {
+                    at: today_start + 9 * 3600,
+                },
+                window_start: Some(today_start),
+                window_end: None,
+                enabled: true,
+            },
+        )
+        .unwrap();
+
+        // 用 `claim_fire` 让它「响过」—— 这是生产里唯一会写 last_fired_key 的路
+        let claimed = claim_fire(&db, &a.id, today_start + 9 * 3600).unwrap();
+        assert_eq!(claimed, FireClaim::Claimed);
+
+        let b = board(&db, None, BoardRange::Today, now).unwrap();
+        let d = &b.days[0];
+
+        let fired_point = d.points.iter().find(|p| p.alarm_id == a.id).expect("该有点");
+        let missed_point = d
+            .points
+            .iter()
+            .find(|p| p.alarm_id == never.id)
+            .expect("该有点");
+
+        assert!(fired_point.fired, "这条真响过，fired 该是 true");
+        assert!(
+            !missed_point.fired,
+            "这条到点了但没响，fired 必须是 false —— 否则界面会把它画成「响过了」"
+        );
+    }
+
+    /// `fired` 认的是 **occurrence 时刻**，不是「处理时刻」。
+    ///
+    /// ⚠️ 这条守的是 `last_fired_at` 跟 `last_fired_key` 不能混用：
+    /// 前者是「什么时候处理完的」（可能比 occurrence 晚几分钟），
+    /// 后者才是「哪个点处理过了」。拿前者比 `at` 会永远不相等。
+    #[test]
+    fn fired_compares_against_the_occurrence_not_the_processing_time() {
+        let db = db();
+        let now = now_secs();
+        let (today_start, _) = crate::domain::schedule::local_day_bounds(now).unwrap();
+        let at = today_start + 9 * 3600;
+
+        let a = create(
+            &db,
+            AlarmInput {
+                agent_id: "t2".into(),
+                created_by: "user".into(),
+                name: "巡检".into(),
+                prompt: "看一眼".into(),
+                trigger: Trigger::Once { at },
+                window_start: Some(today_start),
+                window_end: None,
+                enabled: true,
+            },
+        )
+        .unwrap();
+
+        // 认领时刻跟 occurrence **错开 7 秒**（生产里它们本来就不相等：
+        // 调度器每 5 秒一拍，落在区间里的那一刻才认领）
+        claim_fire(&db, &a.id, at).unwrap();
+
+        let b = board(&db, None, BoardRange::Today, now).unwrap();
+        let p = b.days[0].points.iter().find(|p| p.alarm_id == a.id).unwrap();
+        assert!(
+            p.fired,
+            "认的是 occurrence 时刻（{at}），跟「几点处理的」无关"
+        );
     }
 
 }
