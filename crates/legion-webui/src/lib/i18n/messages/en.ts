@@ -1891,12 +1891,21 @@ export const en: Messages = {
     skipped: (n: number) => (n === 1 ? `1 alarm couldn't be read` : `${n} alarms couldn't be read`),
     noNowInRange: "This window is in the past, so there's no “now” line",
     /**
-     * Real Tauri build, not wired yet —— **not** the same thing as "no alarms".
+     * On desktop, data hasn't arrived yet — **not** the same as "no alarms".
      *
-     * Both look like an empty panel; one means "loaded, genuinely empty",
-     * the other means "never got any data".
+     * Both render an empty area, but one means "read it, it's empty" and the other
+     * "never got it". Merging them makes users think their alarms vanished.
      */
-    unwired: "Alarm data isn't wired up yet — this build is the UI shell only, pending IPC",
+    loading: "Reading alarms…",
+    /** Show the reason on `error` — a silent spinner makes users think it's still loading */
+    loadError: (message: string) => `Couldn't read alarms: ${message}`,
+    /**
+     * Refresh failed but the data at hand is still usable (same range).
+     *
+     * ⚠️ Must stay distinct from `loadError`: the grid is still drawn below,
+     * so this has to say it's the *previous* load, not something just fetched.
+     */
+    loadErrorStale: (message: string) => `Refresh failed — showing what was last loaded: ${message}`,
     /** Tooltip for the `⋯` in the date header: too many triggers that day, points were capped */
     dayTruncated: "Too many triggers this day — only part of the points are shown",
   },

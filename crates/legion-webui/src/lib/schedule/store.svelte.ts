@@ -22,18 +22,59 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { Alarm, AlarmInputPayload, AlarmPatchInput, ScheduleDay, ScheduleRange, WriteOutcome } from "./model";
+import { DEFAULT_RANGE } from "./model";
+import type {
+  Alarm,
+  AlarmInputPayload,
+  AlarmPatchInput,
+  ScheduleBoard,
+  ScheduleDay,
+  ScheduleLoadState,
+  ScheduleRange,
+  WriteOutcome,
+} from "./model";
 
 /** 读数据的状态 —— ⚠️ `error` 和 `empty` **不是一回事**。 */
-export type ScheduleLoadState = "idle" | "loading" | "ready" | "error";
+export type { ScheduleLoadState };
 
 function createScheduleStore() {
-  /** 三个范围之一 —— **定死**，不做日/周/月/年四视图。 */
-  let range = $state<ScheduleRange>("today");
+  /**
+   * 三个范围之一 —— **定死**，不做日/周/月/年四视图。
+   *
+   * ⚠️ 初值只能从 `model.ts::DEFAULT_RANGE` 来。这里曾经自己写了一个 `"today"`，
+   * 而面板写的是 `"nextMonth"` —— 同一件事两个初值，靠面板挂载时一次
+   * `setRange()` 去弥合，于是每开一次面板都白白多一次 IPC。
+   */
+  let range = $state<ScheduleRange>(DEFAULT_RANGE);
   /** 只显示某条泳道；`null` = 全部。 */
   let agentFilter = $state<string | null>(null);
 
-  let alarms = $state<Alarm[]>([]);
+  /**
+   * ⭐ **后端返回的那一整份，只存这一个。**
+   *
+   * 以前这里存三份（`alarms` / `days` / `skipped`），可它们本来就是 board 的三个字段 ——
+   * 三份都是派生值，存了就各自会漂。现在只存 board，那三个是 getter。
+   *
+   * ⚠️ 面板要靠**引用稳定**来避免每帧重渲染：`get board()` 必须返回同一个对象，
+   *    不能在这里现拼一个新对象（那等于每帧都「数据变了」）。
+   */
+  let board = $state<ScheduleBoard>({ alarms: [], days: [], skipped: [] });
+
+  /**
+   * ⭐ 手上这份 `board` 是**哪次 `range`** 取到的；`null` = 从来没成功过。
+   *
+   * ⚠️ 只为了回答一个问题：刷新失败时，手上这份数据**还能不能画**。
+   *
+   * | 情况 | 能不能画 |
+   * |---|---|
+   * | `boardRange === range` | 能 —— 旧但没跑题（只是可能不新鲜） |
+   * | `boardRange !== range` | **不能** —— 用户切了范围，这是另一张板，昼期列名全不对 |
+   *
+   * 没有它就只能二选一：要么失败就白白（抵消了「保留旧数据」的用意），
+   * 要么有数据就画（画出一张不属于当前范围的表，比空更骗人）。
+   * 判断落在 `model.ts::panelData`（纯函数，有四象限测试）。
+   */
+  let boardRange = $state<ScheduleRange | null>(null);
   /**
    * 按本地日切好的格子（**后端切**，这里只搬）—— 见 `model.ts::ScheduleDay`。
    *
@@ -44,12 +85,12 @@ function createScheduleStore() {
    * `days = board.days` 是**宽赋窄**，结构子类型合法 ⇒ `tsc` 一声不响，
    * 直到有人从 `days` 里读 `counts` 才红。t3 合完 #1415 逐个核对照出来的。
    *
-   * 撞上那一刻最顺手的「修法」是往这份内联类型上补两个字段 —— 那是把第二份形状
+   * 撞上那一刻最顺手的「修法」是往内联类型上补两个字段 —— 那是把第二份形状
    * 再养大一点，下次照样漂。**形状只许有一个来源：`./model.ts`。**
+   *
+   * ⇒ 现在连 `days` / `skipped` / `alarms` 三个 `$state` 都不要了：它们本来就是
+   * `board` 的字段，存三份等于三个会各自漂的派生值。**只存 board，其余是 getter。**
    */
-  let days = $state<ScheduleDay[]>([]);
-  /** 读不出来的行 —— **空才是正常的**。非空要如实显示（不能装作它们不存在）。 */
-  let skipped = $state<{ id: string; error: string }[]>([]);
 
   let state = $state<ScheduleLoadState>("idle");
   let error = $state<string | null>(null);
@@ -66,19 +107,22 @@ function createScheduleStore() {
     // 只有第一次（或上次失败）才进 loading：全量刷新时闪一下「加载中」
     // 比不闪更糟（用户会以为界面重来了）。
     if (state !== "ready") state = "loading";
+    // 这一刻问的是哪个范围 —— 请求飞在路上时用户可能又切了
+    const asked: ScheduleRange = range;
     try {
-      const board = await ipc.call("scheduleBoard", {
+      const next = await ipc.call("scheduleBoard", {
         ...(agentFilter ? { agentId: agentFilter } : {}),
-        range,
+        range: asked,
       });
-      alarms = board.alarms;
-      days = board.days;
-      skipped = board.skipped;
+      // 先定归属再赋值：两个 `$state` 的更新顺序可能是两帧
+      boardRange = asked;
+      board = next;
       state = "ready";
       error = null;
     } catch (e) {
-      // ⚠️ 保留上一次的数据（`alarms` 不清空）：失败时把面板变白，
-      // 用户会以为「我的闹钟都没了」。
+      // ⚠️ 保留上一次的数据（`board` / `boardRange` 都不动）：失败时把面板变白白，
+      // 用户会以为「我的闹钟都没了」。能不能画由 `panelData` 按
+      // 「这份数据属不属于当前 range」定，不是一刀切。
       state = "error";
       error = e instanceof Error ? e.message : String(e);
     }
@@ -129,13 +173,29 @@ function createScheduleStore() {
       return agentFilter;
     },
     get alarms() {
-      return alarms;
+      return board.alarms;
     },
     get days() {
-      return days;
+      return board.days;
     },
     get skipped() {
-      return skipped;
+      return board.skipped;
+    },
+    /**
+     * 整份 board（面板直接吃它）。
+     *
+     * ⚠️ **返回同一个引用**，不现拼。上面三个 getter 都是它的字段。
+     */
+    get board() {
+      return board;
+    },
+    /**
+     * 手上这份 board 是哪次 `range` 的 —— `null` = 从未成功。
+     *
+     * 面板拿它决定「刷新失败时这份旧数据还能不能画」。
+     */
+    get boardRange() {
+      return boardRange;
     },
     get state() {
       return state;

@@ -598,9 +598,10 @@ const drafts = createDraftStore();
     // { title: "我的日程", icon: CalendarDays, items: [{ title: "日视图" }, { title: "周视图" }] },
     // { title: "资料库",     icon: Library,    items: [] },
     //
-    // ⭐ **闹钟（定时任务）2026-12-08 接上了**（原先也在这批注释里）。
-    //    只挂了视觉骨架（`lib/schedule/SchedulePanel.svelte`），还没接 IPC ——
-    //    所以点进去看到的是夹具数据，不是真闹钟。接线由另一个 PR 做。
+    // ⭐ **闹钟 2026-12-08 接上了**（原先也在这批注释里）。
+    //    面板（`lib/schedule/SchedulePanel.svelte`）**自己**从 `scheduleStore` 取数据 ——
+    //    `platform/registry.ts` 那里一个 prop 都不传，是故意的：面板里有三条数据路
+    //    （外层给 board ／ 真机走 store ／ `npm run dev` 走 mock），外层不用管。
     //    ⚠️ 这条一旦挂上，`platform/registry.ts` 里就必须有对应登记，
     //       否则 `moduleFor` 返回 null ⇒ 点了没反应（主区退回 stage）。
     {
