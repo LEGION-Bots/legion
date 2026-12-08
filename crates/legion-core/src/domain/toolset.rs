@@ -308,6 +308,13 @@ impl PlatformToolset {
         // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
         tools.extend(super::todo_tools::tools());
 
+        // ⭐⭐ 闹钟这一组（4 个）住在 `schedule_tools.rs`（2026-12-08）。
+        //
+        // ⚠️ 它跟 todo 的区别是「到点会**自己**发生」：那些工具只在被调的那一刻起作用，
+        //    这四个建出来的东西会在没人说话的时候叫醒一个 agent。
+        //    ⇒ 每个 agent 都能给自己 / 给别人挂闹钟，跟 `send_msg` 同一条准入线（不跨房间）。
+        tools.extend(super::schedule_tools::tools());
+
         // ⚠️⚠️ agent 管理这一组（4 个）—— **推翻了 D8「分配不是工具」**（2026-12-07，煊派的活）。
         // 改的是范围不是理由：以前「谁能分配」不存在（只能是人），现在答案 =
         // 拿到这组工具的 agent。⚠️ 所以**装不装这组是装配层的决定**（`legion_toolset`

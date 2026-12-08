@@ -46,7 +46,7 @@ export const zh = {
     todo: "我的待办",
     calendar: "我的日程",
     memory: "资料库",
-    schedule: "定时任务",
+    schedule: "闹钟",
     mcp: "MCP",
     skills: "Skills",
     account: "账户",
@@ -2667,6 +2667,85 @@ export const zh = {
     failUnknown: "更新时出了点意外。可以重试；一直不行请把下面的细节告诉我们。",
     /** 给能展开的「细节」那一栏用 */
     detailToggle: "出错细节",
+  },
+
+  /**
+   * 闹钟（定时任务）—— 平台模块，「一行 = 一条闹钟」的日格子视图。
+   *
+   * ⚠️ 只放**界面的字**。闹钟的名字 / prompt 是后端来的**数据**（原文展示，不摘要），
+   * 不进消息表 —— 那是 `lib/schedule/mock.ts` 里的事。
+   */
+  schedule: {
+    title: "闹钟",
+    range: {
+      lastWeek: "近一周",
+      today: "今天",
+      nextMonth: "未来一月",
+    },
+    newAlarm: "新建",
+    /** 壳里没有接线，按钮是禁用的 —— 得说清为什么，不能让它看起来像坏了 */
+    newAlarmNotWired: "这一版只有界面骨架，接线后才能建",
+    /** 日期表头上的「今天」标记 */
+    today: "今天",
+    /** 日期表头：月-日。分隔符也算文案，所以放在这里而不是组件里 */
+    dateShort: (month: number, day: number) => `${month}-${String(day).padStart(2, "0")}`,
+    /** 钟点。⚠️ 24 小时制写在这里，将来要 12 小时制的语言只改这条 */
+    clock: (hour: number, minute: number) =>
+      `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    /** 分组表头上的条数，方括号由组件画 */
+    groupCount: (n: number) => `${n} 个`,
+    /**
+     * 一格点太多时的角标 —— `n` 是**真实次数**（后端的 `counts[alarmId]`）。
+     *
+     * ⚠️ 不加 `+`：真数已知就是这么多，加个 `+` 反而在说「可能更多」。
+     * 点是**位置**被截了，不是次数不知道 —— 那件事由日期表头的 `⋯` 说。
+     */
+    dense: (n: number) => `${n}×`,
+    state: {
+      disabled: "已禁用",
+      expired: "已过期",
+      outOfWindow: "未生效",
+    },
+    /** 行左列第二行：这条闹钟什么时候响（原文事实，不翻译成别的东西） */
+    trigger: {
+      once: (when: string) => `一次 · ${when}`,
+      daily: (hhmm: string) => `每天 ${hhmm}`,
+      weekly: (days: string, hhmm: string) => `每周 ${days} ${hhmm}`,
+      every: (span: string) => `每 ${span}`,
+    },
+    /** `every` 的间隔怎么读 —— 优先整小时，其次整分钟，最后秒 */
+    span: {
+      hours: (n: number) => `${n} 小时`,
+      minutes: (n: number) => `${n} 分钟`,
+      seconds: (n: number) => `${n} 秒`,
+    },
+    week: {
+      mon: "周一",
+      tue: "周二",
+      wed: "周三",
+      thu: "周四",
+      fri: "周五",
+      sat: "周六",
+      sun: "周日",
+    },
+    /** 一周里挑了几个日子时怎么连起来（分隔符也是文案的一部分） */
+    weekList: (days: string[]) => days.join("、"),
+    /** mon–fri 五连排时用这个，不把五天列一遍 */
+    weekdays: "工作日",
+    empty: "还没有闹钟",
+    /** `skipped` 非空 —— 库里有坏数据，界面必须如实说，不许装作它们不存在 */
+    skipped: (n: number) => `${n} 条闹钟读不出来`,
+    /** 窗口里没有「现在」时不画红线，也不假装线在第一格 —— 这里只说清为什么 */
+    noNowInRange: "这段时间已经过去了，所以没有「现在」那条线",
+    /**
+     * 真机但还没接线 —— 和「还没有闹钟」是**两件不同的事**。
+     *
+     * 两个都是一片空，但一个「读到了、就是空」，一个「根本没拿到」。
+     * 合成一句话 ⇒ 用户会以为自己的闹钟没了，去重建一条。
+     */
+    unwired: "闹钟数据还没接上 —— 这一版先只有界面骨架，等 IPC 合进来",
+    /** 日期表头上那个 `⋯` 的悬停说明：这天点数超上限，后端只给了前一截 */
+    dayTruncated: "这天触发次数太多，点只显示了一部分",
   },
 
   /** 传呼飞行的落点提示（光球飞到收件人头像时）*/

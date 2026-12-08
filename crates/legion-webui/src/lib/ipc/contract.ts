@@ -126,6 +126,22 @@ import type {
   TodoSmartView,
 } from "../todo/model";
 /**
+ * 闹钟的类型 —— 从 `lib/schedule/model.ts` 转发（同 Todo 的做法）。
+ *
+ * ⚠️ 那份是 **core 的 TS 镜像**（权威定义在 `crates/legion-core/src/domain/schedule.rs`），
+ * 不在这里另写一份。
+ */
+import type {
+  Alarm,
+  AlarmInputPayload,
+  AlarmPatchInput,
+  AlarmWindow,
+  ScheduleBoard,
+  ScheduleRange,
+  Trigger,
+  WriteOutcome,
+} from "../schedule/model";
+/**
  * ⭐ MCP Hub 的归一化条目 —— 从 `lib/mcp/hub/types.ts` 转发（同 `AccountInfo` 的手法）。
  *
  * ⚠️ **不在这里另写一份**：那份带三层真值的判据和 `EnvSpec` 的语义
@@ -3470,6 +3486,60 @@ export interface Commands {
   /** 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。 */
   deleteTodoGroup: { args: { id: string }; result: boolean };
 
+  // ============ ⭐ 闹钟（schedule —— 平台模块）============
+  //
+  // ## ⚠️ 跟 todo 的两处不同
+  //
+  // 1. **时间一律 epoch 秒（number）**，不是 RFC3339 串 —— 见 `lib/schedule/model.ts`。
+  // 2. **「哪一天」由后端切**：`scheduleBoard` 返回的 `days[]` 每格自带
+  //    `startAt` / `endAt`。前端**不许**自己 `startAt + 86400`
+  //    （跨夏令时那天是 23/25 小时，一年后歪出去一整天，而且不报错）。
+  /**
+   * ⭐ **面板要的整块数据**：闹钟 + 按本地日切好的点阵。
+   *
+   * `range` 只认三个值（定死，不做日/周/月/年四视图）。
+   * `agentId` 不传 = 全部泳道。
+   */
+  scheduleBoard: {
+    args: { agentId?: string; range: ScheduleRange };
+    result: ScheduleBoard;
+  };
+  /** 只取闹钟（不切天）—— 给「设置列表 / 点名找一条」用，省掉逐日展开的算术。 */
+  listScheduleAlarms: {
+    args: { agentId?: string };
+    result: { alarms: Alarm[]; skipped: { id: string; error: string }[] };
+  };
+  /** 一条的详情。`null` = 不存在（可能刚被别处删了，不是错误）。 */
+  getScheduleAlarm: { args: { id: string }; result: Alarm | null };
+  /**
+   * 建一条。`createdBy` 由**壳**填成 `'user'`（界面这条路的调用方只能是 webview），
+   * 不接受前端传 —— 那等于能冒名建，而 `NotOwner` 那道闸就建立在 `createdBy` 上。
+   */
+  createScheduleAlarm: { args: { input: AlarmInputPayload }; result: Alarm };
+  /**
+   * 改一条 —— **只带要改的字段**（`undefined` = 不改）。
+   *
+   * ⚠️ 返回**三态**不是 `boolean`：`notFound`（本来就没这条）和
+   * `notOwner`（是别人建的）必须能分开看。
+   */
+  updateScheduleAlarm: {
+    args: { id: string; patch: AlarmPatchInput };
+    result: WriteOutcome;
+  };
+  /** 删一条（物理删 —— 闹钟没有回收站）。三态同上。 */
+  deleteScheduleAlarm: { args: { id: string }; result: WriteOutcome };
+  /**
+   * ⭐ 开 / 关那条开关。
+   *
+   * 单独一条而不是让人传 `patch { enabled }`：这是**最高频**的动作，
+   * 而 patch 是全字段可选 —— 前端很容易把整个对象传回来（含列表里读到的旧值）
+   * ⇒ 一开一关就把别处刚改的 prompt 覆写成旧值。
+   */
+  setScheduleAlarmEnabled: {
+    args: { id: string; enabled: boolean };
+    result: WriteOutcome;
+  };
+
   /** ⭐ 读 todo 自动通知的总开关（省 token 那道）。true = 会发唤醒信。 */
   getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
   /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */
@@ -4306,7 +4376,7 @@ export type DomainChangedEvent = {
  * | `models` | 登录/登出/启动后台拉到 —— 平台模型清单变了（#612 / 2026-11-17）|
  * | `agents` | agent 通过 tool 建 / 改 / 移了伙伴（2026-12-07）|
  */
-export type PlatformDomain = "todo" | "models" | "agents";
+export type PlatformDomain = "todo" | "models" | "agents" | "schedule";
 
 /**
  * 快捷键配置的形状：`命令 id → 组合串 / null`。
