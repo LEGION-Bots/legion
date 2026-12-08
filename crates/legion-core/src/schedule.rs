@@ -726,6 +726,34 @@ pub struct AlarmPoint {
 }
 
 /// 界面的完整一块。
+///
+/// ## ⚠️ 它**不含** agent 的显示名 —— 这是有意的，不是漏了
+///
+/// 分组表头要显示「阿平 5 个」，不能显示 `t2 5 个`（左栏叫阿平、这里叫 t2，
+/// 同一个东西两个名字）。但名字**不该由 board 带**，三条：
+///
+/// 1. **显示名不是闹钟的事实。** 这个结构回答「哪些闹钟、什么时候响」。
+///    带上 `agents: {id, name}[]` 等于让闹钟模块替 workbench 回答
+///    「有哪些 agent、各叫什么」—— 那是 #354 收回去的权力
+///    （`managers.svelte.ts`：「不要在这里再发一次 `listAgents`」）。
+/// 2. **昵称可改，board 是快照。** 改完昵称要等下一次刷新才更新，
+///    于是多一条「改昵称要通知闹钟面板」的链。
+/// 3. **已经有走到头的口子**：前端 `getManagers().agents.list()`，
+///    那个 `instance.name` **已经**是 `nickname || id`
+///    （见 [`crate::domain::AgentProfile::name`] 的注释）。
+///
+/// ⇒ 前端拿 `id → name` 做一层映射即可；**映射不到就显示 `id`** ——
+///    那正好覆盖「这个 agent 已经被删了，闹钟还指着它」这个真会发生的状态
+///    （调度器那边的出站闸会拦下并留痕，所以界面显示 id 是事实，不是 bug）。
+///
+/// ## ⚠️ 空的泳道不画
+///
+/// `alarms` 只有库里真有的那些 ⇒ 没有闹钟的 agent 连分组表头都不出现。
+/// 这是对的：
+///
+/// 「这个 agent 有 0 个闹钟」用户不在乎；它只在「我想给阿证建一个」时有用，
+/// 而那正是「+」按钮里选 agent 的场景 —— **那个下拉才是 roster 全集**。
+/// 别为了「看得到所有 agent」在这里 join roster。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleBoard {
