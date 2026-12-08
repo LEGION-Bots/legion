@@ -1441,7 +1441,7 @@ mod tests {
     /// 不假装绿。
     ///
     /// 手动验法（这一条已真跑过，见提交说明）：
-    /// ```
+    /// ```text
     /// TZ=America/New_York cargo test -p legion-core --lib 时间的夏令时空洞
     /// ```
     #[test]
