@@ -60,6 +60,7 @@
 import { ipc, type UnlistenFn } from "$lib/ipc";
 import { todoStore } from "$lib/todo/store.svelte";
 import { modelsStore } from "$lib/models/store.svelte";
+import { scheduleStore } from "$lib/schedule/store.svelte";
 
 /**
  * 哪个域变了 ⇒ 谁来刷新。
@@ -91,6 +92,26 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
    */
   models: () => {
     void modelsStore.load();
+  },
+  /**
+   * ⭐ 闹钟变了（2026-12-08）。
+   *
+   * ## 什么时候会发
+   *
+   * | 谁改的 | 入口 | `by` |
+   * |---|---|---|
+   * | 用户在这个面板上点 | `schedule_cmds.rs::notify_after` | `user` |
+   * | agent 用 `legion_schedule_*` | `schedule_notifier.rs` | `agent` |
+   * | 调度器（once 响完自动关） | 后台线程 | `system` |
+   *
+   * ## ⚠️ 为什么这条特别要紧
+   *
+   * 闹钟面板是按天铺开的网格 —— agent 新建的那条会落在**未来某一天的那一格**里。
+   * 不刷新的症状是「agent 说建了，但用户在这一屏里找不到」，而且**看不出少了什么**。
+   * （todo 那边少一行是一眼能看出来的，这里不是。）
+   */
+  schedule: () => {
+    void scheduleStore.refresh();
   },
 };
 

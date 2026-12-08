@@ -745,6 +745,11 @@ pub struct IdesAgentHost {
     /// 漏装的后果比它更隐形 —— `legion_show` 至少会如实报「没界面」，
     /// 这里工具全部正常工作、库也真写进去了，**只是没人看见**。
     todo_notifier: Option<Arc<dyn crate::todo_tool::TodoNotifier>>,
+    /// ⭐ **闹钟改完通知界面**（2026-12-08）。跟 `todo_notifier` 完全同构。
+    ///
+    /// ⚠️ 漏装的后果**比 todo 那条更隐形**：闹钟面板是「一张按天铺开的网格」，
+    /// agent 新建的那条会出现在**未来某一天的那一格**里 —— 用户不会立刻发现少了一行。
+    schedule_notifier: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
     /// ⭐ **agent 管理**（2026-12-07）—— 工具侧「创建 / 修改 / 移除伙伴」的副作用出口。
     ///
     /// ## 为什么在 host 上
@@ -886,6 +891,8 @@ impl IdesAgentHost {
             document_presenter: None,
             // 同上：默认不通知；生产路径由壳显式调 `with_todo_notifier`
             todo_notifier: None,
+            // 同上：默认不通知；生产路径由壳显式调 `with_schedule_notify`
+            schedule_notifier: None,
             // 默认不管伙伴；生产路径由壳显式调 `with_agent_admin`
             agent_admin: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
@@ -1006,6 +1013,20 @@ impl IdesAgentHost {
     /// 待办面板上就是没有」，且切走再切回来才有。
     pub fn with_todo_notifier(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
         self.todo_notifier = Some(notifier);
+        self
+    }
+
+    /// ⭐ 接上「闹钟写完通知界面」那个口（2026-12-08）。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**（工具集是建 agent 那一刻装的）。
+    ///
+    /// ⚠️ 漏装不报错：四条 `legion_schedule_*` 照旧写库、agent 照旧觉得成功了，
+    /// **只是用户开着的面板不动**。而闹钟面板是按天铺的网格，少一行不容易被当场发现。
+    pub fn with_schedule_notify(
+        mut self,
+        notifier: Arc<dyn crate::schedule_tool::ScheduleNotifier>,
+    ) -> Self {
+        self.schedule_notifier = Some(notifier);
         self
     }
 
@@ -1697,6 +1718,8 @@ impl AgentHost for IdesAgentHost {
                 docs: self.document_presenter.as_ref().map(Arc::clone),
                 // ⭐ todo 改完通知界面（2026-12-03）—— `None` ⇒ 不发事件。
                 todo_notify: self.todo_notifier.as_ref().map(Arc::clone),
+                // ⭐ 闹钟同理（2026-12-08）—— `None` ⇒ 不发事件（测试/探针）。
+                schedule_notify: self.schedule_notifier.as_ref().map(Arc::clone),
                 // ⭐ agent 管理（2026-12-07）—— 没装 ⇒ 四条工具不出现（不是调不通）
                 agent_admin: self.agent_admin.as_ref().map(Arc::clone),
             },

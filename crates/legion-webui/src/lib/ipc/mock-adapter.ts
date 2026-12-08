@@ -1,5 +1,6 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
+import { scheduleMockHandlers } from "../schedule/mock";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
 import {
@@ -2029,6 +2030,44 @@ export const mockHandlers: MockHandlers = {
   setTodoNotifyEnabled: async (args) => {
     await maybeDelay();
     return todoMockHandlers.setTodoNotifyEnabled(args);
+  },
+
+  // ---------- ⭐ 闹钟（假实现在 `lib/schedule/mock.ts`）----------
+  //
+  // ⚠️ 逻辑不写在这里 —— 同 Todo 的理由：那份假实现要能被单测直接调用
+  //    （`resetScheduleMock()`），而且要能手动改数据（`__MOCK_SCHEDULE__`）。
+  //
+  // ⚠️⚠️ **这些是假数据，不是第二份实现**：真实现只有
+  //    `legion_core::schedule::board` 一份（那边有跨 DST 的测试钉着）。
+  //    快通道里某些边界（本地时刻不存在 / 23 小时那天）它就是不对的 ——
+  //    那是**故意的**：让「界面自己算日期」这类代码无处藏身。
+  scheduleBoard: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.scheduleBoard(args);
+  },
+  listScheduleAlarms: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.listScheduleAlarms(args);
+  },
+  getScheduleAlarm: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.getScheduleAlarm(args);
+  },
+  createScheduleAlarm: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.createScheduleAlarm(args);
+  },
+  updateScheduleAlarm: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.updateScheduleAlarm(args);
+  },
+  deleteScheduleAlarm: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.deleteScheduleAlarm(args);
+  },
+  setScheduleAlarmEnabled: async (args) => {
+    await maybeDelay();
+    return scheduleMockHandlers.setScheduleAlarmEnabled(args);
   },
 
   // ---------- ⭐ 后台任务（issue #571，假实现在 `lib/processes/mock.ts`）----------

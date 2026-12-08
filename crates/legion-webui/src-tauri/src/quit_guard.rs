@@ -211,6 +211,13 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
          * 泵是【新 turn 的唯一来源】，drain 是【等已有的 turn 结束】。
          * 顺序反了就是「一边等水排空、一边还在放水」（理由见 [`stop_mail_pump`]）。
          */
+        /*
+         * ⭐ 闹钟调度器**最先**停 —— 它是最上游的新信来源。
+         *
+         * 跟泵的先例同一条账：「先关水龙头，再放水」。调度器不停就 drain：
+         * 下一拍落的 [闹钟] 信永远没人投 —— 攒在库里，下次启动已成过期点。
+         */
+        stop_schedule_runner(&handle);
         stop_mail_ingress(&handle);
         stop_mail_outbound(&handle);
         stop_mail_pump(&handle);
@@ -262,6 +269,17 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
 ///
 /// `stop()` 最坏等一轮 tick + 一个睡眠切片（100 ms 量级），失败也不真停死，
 /// 但 **壳自己会退**，线程随进程消失。跟 `drain` 的「超时也要退」同一条判据。
+pub fn stop_schedule_runner<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<AgentState>() else {
+        return; // 没有 agent 状态（比如壳里的测试）⇒ 无事可做
+    };
+    let Ok(svc) = state.get() else {
+        return; // 服务都没起来，调度器根本没被起过
+    };
+    svc.stop_schedule_runner();
+}
+
 pub fn stop_mail_pump<R: Runtime>(app: &AppHandle<R>) {
     use tauri::Manager as _;
     let Some(state) = app.try_state::<AgentState>() else {
