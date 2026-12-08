@@ -73,6 +73,7 @@
   import { t } from "$lib/i18n/index.svelte";
 
   import { indexPoints, nowPosition, todayIndex } from "./layout";
+  import { agentNames } from "./agent-names.svelte";
   import { groupByAgent } from "./model";
   import type { ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
   import ScheduleRow from "./ScheduleRow.svelte";
@@ -87,7 +88,7 @@
     board?: ScheduleBoard;
     /** 「现在」（epoch 秒）。由外面给，组件自己不读时钟 —— 否则截图和测试都不确定 */
     nowSecs?: number;
-    /** agent id → 显示名。真环境由 agents store 给 */
+    /** agent id → 显示名。**不传就用模块自己那份**（`agent-names.svelte.ts`） */
     agentLabel?: (agentId: string) => string;
   }
 
@@ -95,14 +96,21 @@
     board: boardProp,
     nowSecs = Math.floor(Date.now() / 1000),
     /**
-     * agent id → 显示名。真环境由 agents store 给。
+     * agent id → 显示名。
      *
-     * ⚠️ 默认**就是 id 本身**，不写「阿正」那类字面量：一是 `check:i18n` 会当成硬编码文案，
+     * ⚠️ **不写「阿正」那类字面量**：一是 `check:i18n` 会当成硬编码文案，
      * 二是仓库判例（`todo/TodoPanel.svelte` 的 `myName`）已结过：名字得有权威来源，
      * 没有就显示 id，别把猜的名字写死进界面。
+     *
+     * 默认走 `agentNames.nameOf` —— 数据源 `getManagers().agents.list()`，
+     * 其中 `instance.name` **已经是 `nickname || id`**（Rust `fs_profile_store.rs:344`）。
+     * 找不到 ⇒ 回落 `id`（那是「agent 已删」这个真实状态，见 `agent-names.svelte.ts`）。
      */
-    agentLabel = (id: string) => id,
+    agentLabel,
   }: Props = $props();
+
+  /** 外部没给就用模块自己那份名字表。 */
+  const labelOf = $derived(agentLabel ?? agentNames.nameOf);
 
   const RANGES: ScheduleRange[] = ["lastWeek", "today", "nextMonth"];
   let range = $state<ScheduleRange>("nextMonth");
@@ -123,6 +131,15 @@
   const board = $derived(boardProp ?? (isTauri ? EMPTY_BOARD : quickBoard(range)));
   /** 真机上「还没有数据源」—— 界面要明说，不能装作「没有闹钟」 */
   const unwired = $derived(!boardProp && isTauri);
+
+  /**
+   * 名字表只在挂载时拉一次（`load()` 幂等）。
+   *
+   * ⚠️ 拉失败不炸界面 —— `nameOf` 回落 id，但 `failed` 会挂到面板上的警示条。
+   */
+  $effect(() => {
+    void agentNames.load();
+  });
 
   const groups = $derived(groupByAgent(board.alarms));
   /** `alarmId` → 每格的点。一次扫完，别在模板里每格 `filter` 一遍 */
@@ -278,7 +295,7 @@
                   >
                     <path d="m9 6 6 6-6 6"></path>
                   </svg>
-                  <span class="gid">{agentLabel(g.agentId)}</span>
+                  <span class="gid">{labelOf(g.agentId)}</span>
                   <span class="cnt">{t().schedule.groupCount(g.alarms.length)}</span>
                 </Button>
               </div>
