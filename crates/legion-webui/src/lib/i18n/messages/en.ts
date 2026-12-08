@@ -1899,6 +1899,13 @@ export const en: Messages = {
     loading: "Reading alarms…",
     /** Show the reason on `error` — a silent spinner makes users think it's still loading */
     loadError: (message: string) => `Couldn't read alarms: ${message}`,
+    /**
+     * Refresh failed but the data at hand is still usable (same range).
+     *
+     * ⚠️ Must stay distinct from `loadError`: the grid is still drawn below,
+     * so this has to say it's the *previous* load, not something just fetched.
+     */
+    loadErrorStale: (message: string) => `Refresh failed — showing what was last loaded: ${message}`,
     /** Tooltip for the `⋯` in the date header: too many triggers that day, points were capped */
     dayTruncated: "Too many triggers this day — only part of the points are shown",
   },

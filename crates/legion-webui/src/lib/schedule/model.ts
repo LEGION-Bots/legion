@@ -194,6 +194,16 @@ export type ScheduleBoard = {
 /** 面板的时间范围 —— 定死这三个，不做日/周/月/年四视图。 */
 export type ScheduleRange = "lastWeek" | "today" | "nextMonth";
 
+/**
+ * ⭐ 默认范围 —— **只有这一处**，`store` 和面板都引它。
+ *
+ * 曾经两边各写一个初值：面板 `"nextMonth"`、store `"today"`。
+ * 那不只是「多一个常量」—— 面板挂载时的 `$effect` 会 `setRange(nextMonth)`
+ * 去纠正 store，于是每次打开面板都多一次请求（用 `today` 取一遍、再用
+ * `nextMonth` 覆盖）。同一件事两个初值，就得靠一次多余的往返去弥合。
+ */
+export const DEFAULT_RANGE: ScheduleRange = "nextMonth";
+
 // ─────────────────────── 写入口的形状（IPC / 工具共用）───────────────────────
 
 /**
@@ -330,4 +340,68 @@ export function alarmState(a: Alarm, nowSecs: number): AlarmState {
   if (nowSecs < a.window.startAt) return "outOfWindow";
   if (a.window.endAt !== null && nowSecs > a.window.endAt) return "outOfWindow";
   return "active";
+}
+
+// ───────────────────────── 面板该画什么（纯函数） ─────────────────────────
+
+/** 加载状态 —— 与 `store.svelte.ts` 的 `ScheduleLoadState` 同名同义（那边 re-export 它）。 */
+export type ScheduleLoadState = "idle" | "loading" | "ready" | "error";
+
+/** 面板顶部提示条：不说 / 正在读 / 读失败。 */
+export type ScheduleBanner = "none" | "loading" | "error";
+
+export type PanelData = {
+  /** 顶部说什么 */
+  banner: ScheduleBanner;
+  /** 会不会画网格 */
+  draw: boolean;
+  /** 画的是不是**上一次**取到的（本次刷新失败）—— 文案要说清，不能当成新鲜的 */
+  stale: boolean;
+};
+
+/**
+ * 真机上「画什么」—— **四种状态×数据属不属于当前范围**，以前是两颗布尔埋在 .svelte 里。
+ *
+ * ## 为什么不是简单的「失败就空」或「有数据就画」
+ *
+ * 两个极端都是错的，而且错法不同：
+ *
+ * | 写法 | 后果 |
+ * |---|---|
+ * | 失败就空（上一版） | store 特意**保留**旧数据（清空会让用户以为「我的闹钟都没了」），面板却一条不画 —— 用意被界面抵消 |
+ * | 有数据就画 | 用户切了范围、新请求失败 ⇒ 画出一张**属于旧范围**的板（列名、日期都是错的）|
+ *
+ * 分界不在「有没有数据」，在**这份数据属不属于当前这个 range**。
+ * 所以入参要 `boardRange`（上游取的 board 是哪次 range 的），不是布尔。
+ *
+ * ## 为什么是纯函数
+ *
+ * 四象限 × 三种外部条件 = 十几个组合，埋在组件里只能靠文本盯源码
+ * （`wire.test.ts` 早期就是那么做的，只能断言「含某个字符串」）。
+ */
+export function panelData(args: {
+  /** 外层传了 `board`（测试 / 预览模式）—— 数据来自入参，不归它管 */
+  hasProp: boolean;
+  /** 在真壳里吗；否则是快通道（vite，数据来自 mock handler） */
+  inShell: boolean;
+  state: ScheduleLoadState;
+  /** 手上这份 board 是哪次 `range` 取到的；`null` = 从来没取到过 */
+  boardRange: ScheduleRange | null;
+  /** 界面当前选的 */
+  range: ScheduleRange;
+}): PanelData {
+  const { hasProp, inShell, state, boardRange, range } = args;
+  // 数据不从 store 来 ⇒ 这函数不管
+  if (hasProp || !inShell) return { banner: "none", draw: true, stale: false };
+
+  // 手上这份数据是不是按当前范围取的
+  const fits = boardRange !== null && boardRange === range;
+
+  if (state === "ready") return { banner: "none", draw: true, stale: false };
+  if (state === "error") {
+    // 失败：属于当前范围才画（旧但没跑题），否则一条都不能画
+    return { banner: "error", draw: fits, stale: fits };
+  }
+  // idle / loading：**从未成功过**才会停在这里（已 ready 的刷新不降级，见 store）
+  return { banner: "loading", draw: false, stale: false };
 }

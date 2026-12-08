@@ -99,9 +99,18 @@ describe("store 只存一份 board —— 不存它的派生字段", () => {
     expect(src).toMatch(/let\s+board\s*=\s*\$state<ScheduleBoard>/);
   });
 
-  it("refresh 直接把 IPC 结果赋给 board —— 不再拆成三份", () => {
+  it("refresh 拿一次 IPC 换整份 board —— 不拆成三份，且记下它是哪个 range 的", () => {
     const src = stripComments(store());
-    expect(src).toMatch(/board\s*=\s*await\s+ipc\.call\(\s*"scheduleBoard"/);
+    // ① 一次调用拿整份（不是三次各取一个字段）
+    expect(src.match(/ipc\.call\(\s*"scheduleBoard"/g) ?? []).toHaveLength(1);
+    // ② 成功时**两个都记**：board 本身 + 它是哪次 range 取到的。
+    //    只记 board 的话，「刷新失败时这份旧数据能不能画」就无从判断
+    //    （见 `model.ts::panelData` 的两个错法）。
+    expect(src).toMatch(/boardRange\s*=\s*asked/);
+    expect(src).toMatch(/board\s*=\s*next/);
+    // ③ 失败分支里**两个都不许动** —— 清了就等于「我的闹钟都没了」
+    const caught = src.slice(src.indexOf("catch"));
+    expect(caught).not.toMatch(/board(Range)?\s*=\s*(\{\s*alarms|\[\]|null)/);
   });
 });
 
@@ -128,7 +137,7 @@ describe("SchedulePanel 真机上的数据来源", () => {
     expect(src).toMatch(/isTauri\s*\?\s*scheduleStore\.board\s*:\s*quickBoard\(/);
   });
 
-  it("⭐ 刷新用的 $effect 只写不读 —— 读了 scheduleStore.board 就成环", () => {
+  it("⭐ 刷新用的 $effect 只**调** setRange —— 任何从 store 取数据的写法都成环", () => {
     const bodies = effectBodies(stripComments(panel()));
     expect(bodies.length, "面板里一个 $effect 都没有？").toBeGreaterThan(0);
 
@@ -136,19 +145,48 @@ describe("SchedulePanel 真机上的数据来源", () => {
     expect(refreshers.length, "找不到调 scheduleStore.setRange 的 $effect —— 换范围不会重新取数").toBe(1);
 
     const body = refreshers[0]!;
-    // ⭐ 核心：任何读 board 的写法都会成环，一个都不许有
-    expect(body).not.toContain("scheduleStore.board");
-    expect(body).not.toContain("scheduleStore.days");
-    expect(body).not.toContain("scheduleStore.alarms");
+    /**
+     * ⭐ **白名单，不是黑名单。**
+     *
+     * 上一版是 `expect(body).not.toContain("scheduleStore.board")` 三条，注释却写着
+     * 「任何读 board 的写法都会成环，一个都不许有」—— 那句是**假的**。
+     * 字符串黑名单挡字面，不挡语义（t3 在 #1424 review 里逐组注过）：
+     *
+     * | 写法 | 旧判据 | 真会成环 |
+     * |---|---|---|
+     * | `scheduleStore.board` | 红 | 是 |
+     * | `scheduleStore["board"]` | **绿** | 是 |
+     * | `const { board } = scheduleStore` | **绿** | 是 |
+     * | `const b = scheduleStore; b.board` | **绿** | 是 |
+     *
+     * 最后一种是最自然的写法，而且它是同一个洞的三种表面：
+     * **只要从 store 取了任何东西，就能再读 board**。
+     * 所以反过来判：每一处 `scheduleStore` 后面必须紧跟 `.setRange(`。
+     * 解构 / 起别名 / 括号 / 方括号在那一步就全被拦下了，不用穷举。
+     */
+    const hits = [...body.matchAll(/scheduleStore/g)];
+    expect(hits.length, "effect 里根本没提 scheduleStore？").toBeGreaterThan(0);
+    for (const h of hits) {
+      const after = body.slice(h.index + "scheduleStore".length);
+      expect(
+        after.startsWith(".setRange("),
+        `effect 里以 ${JSON.stringify(after.slice(0, 24))} 的形式用了 scheduleStore。` +
+          `只许调 .setRange() —— 从 store 取任何数据都会成环：` +
+          `refresh 改 board ⇒ effect 重跑 ⇒ 无限请求（只在真机上发作，快通道撞不到）`,
+      ).toBe(true);
+    }
     // 正面：外层传了 board 就完全不碰 IPC（40 条视觉测试走这条）
     expect(body).toContain("boardProp");
   });
 
   it("「没拿到数据」和「就是没有闹钟」是两句不同的话", () => {
     const src = stripComments(panel());
-    // unwired = 真机 && 没传 prop && state 还不是 ready
-    expect(src).toMatch(/scheduleStore\.state\s*!==\s*"ready"/);
+    // 画不画、画什么，全交给纯函数（四象限在 model.test.ts）
+    expect(src).toContain("panelData(");
     // 读失败要把原因说出来 —— 默默转圈最坑
     expect(src).toContain("scheduleStore.error");
+    // ⚠️ 旧版的两颗布尔已拆：`unwired` 把「第一格还没到」和「切了范围失败」
+    //    搞成了同一个分支，后者会白丢手上已经拿到的数据。
+    expect(src).not.toContain("const unwired");
   });
 });

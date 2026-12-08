@@ -15,6 +15,7 @@
   // ⚠️ 起别名：模块脚本和实例脚本里的同名 `import type` 会被 svelte-check
   //    当成**重复标识符**（ts 层看不到，只有 svelte-check 报 Duplicate identifier）。
   import type { ScheduleBoard as Board, ScheduleRange as Range } from "./model";
+  import { DEFAULT_RANGE, panelData } from "./model";
 
   /**
    * 快通道的数据 —— **直接调阿平那份假后端**（`./mock.ts`），不另造一份。
@@ -110,7 +111,7 @@
   const labelOf = $derived(agentLabel ?? agentNames.nameOf);
 
   const RANGES: ScheduleRange[] = ["lastWeek", "today", "nextMonth"];
-  let range = $state<ScheduleRange>("nextMonth");
+  let range = $state<ScheduleRange>(DEFAULT_RANGE);
 
   /**
    * 数据从哪来 —— **三条路，别相互污染**。
@@ -131,18 +132,24 @@
   const board = $derived(boardProp ?? (isTauri ? scheduleStore.board : quickBoard(range)));
 
   /**
-   * 真机上「数据还没到」—— 界面要明说，不能装作「没有闹钟」。
+   * 真机上「画什么」—— **一个纯函数说了算**（`model.ts::panelData`）。
    *
-   * 三种原因分开说，因为它们要用户做的事完全不同：
+   * 以前是两颗布尔（`unwired` / `loadFailed`）埋在组件里，只能靠文本盯源码。
    *
-   * | `state` | 说什么 |
-   * |---|---|
-   * | `idle` / `loading` | 正在读 —— 什么都不用做 |
-   * | `error` | 读失败 + **原因**（默默转圈最坑：用户会以为一直在读） |
-   * | `ready` | 不出来（此时空板 = 真的没有闹钟） |
+   * ⚠️ 上一版失败时**一条不画**，而 store 特意保留旧数据（清空会让用户以为
+   * 「我的闹钟都没了」）—— 两边的用意正好抵消。但也不能改成「有数据就画」：
+   * 用户切了范围、新请求失败时，手上那份是**另一个范围**的板，列名日期全不对。
+   * 分界在「这份数据属不属于当前 range」，所以 store 多存了一个 `boardRange`。
    */
-  const unwired = $derived(!boardProp && isTauri && scheduleStore.state !== "ready");
-  const loadFailed = $derived(unwired && scheduleStore.state === "error");
+  const view = $derived(
+    panelData({
+      hasProp: boardProp !== undefined,
+      inShell: isTauri,
+      state: scheduleStore.state,
+      boardRange: scheduleStore.boardRange,
+      range,
+    }),
+  );
 
   /**
    * 真机挂载 / 换范围 ⇒ 去后端拿数据。
@@ -237,21 +244,33 @@
     {/if}
 
     <!--
+      ⭐ 刷新失败但**手上这份数据还能用**（`panelData.draw === true`）：照常画，上面挂横幅。
+
+      不是「失败就算了」（那会把已经拿到的数据白丢掉，用户以为闹钟全没了），
+      也不是「当没事发生」（旧数据当新鲜的，比空更骗人）。
+    -->
+    {#if view.stale}
+      <div class="warn" role="status">{t().schedule.loadErrorStale(scheduleStore.error ?? "")}</div>
+    {/if}
+
+    <!--
       ⭐ 三种「空」必须分开说（它们看起来一样，意思完全相反）：
 
       | 状态 | 意思 | 用户该干什么 |
       |---|---|---|
-      | 还没接线（真机、后端未合） | **根本没拿到数据** | 等，不是他弄坏的 |
+      | 正在读（真机、首次） | **根本没拿到数据** | 等，不是他弄坏的 |
       | 还没有闹钟 | 数据读到了，就是空的 | 去建一条 |
       | skipped 非空（上面那行红字） | 有行读不出来 | 别重建，先查 |
 
       前两种合成一句 ⇒ 用户会去重建一条本来可能已经有的闹钟。
       ⚠️ 也**不能**只给 warn 然后继续渲染网格：空板会画出一张
       0 列的表头 + 一条空心矩形，像坏了。
+
+      ⚠️ 「读失败」不是第四种「空」—— 它**可以**带着旧数据来（见下面的横幅）。
     -->
-    {#if unwired}
+    {#if !view.draw}
       <div class="empty">
-        {loadFailed ? t().schedule.loadError(scheduleStore.error ?? "") : t().schedule.loading}
+        {view.banner === "error" ? t().schedule.loadError(scheduleStore.error ?? "") : t().schedule.loading}
       </div>
     {:else if board.alarms.length === 0}
       <div class="empty">{t().schedule.empty}</div>
