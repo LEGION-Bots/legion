@@ -65,8 +65,11 @@ fn notify_after<T>(app: &tauri::AppHandle, r: Result<T, String>) -> Result<T, St
 
 /// ⭐ **面板要的整块数据**：闹钟 + 按本地日切好的点阵。
 ///
-/// `range` 只认三个值（`lastWeek` / `today` / `nextMonth`）—— 定死，
+/// `range` 只认四个值（`thisWeek` / `lastWeek` / `today` / `nextMonth`）—— 定死，
 /// 不做日/周/月/年四视图。
+///
+/// ⚠️ 面板只给三个（没有 `lastWeek`）：它已经被 `thisWeek`（自然周）换掉了，
+/// 但这里**仍然认** —— agent 工具口与旧客户端还在传，删了就是静默坏调用方。
 ///
 /// ## ⚠️ `agent_id` 传空串 = 全部泳道
 ///
@@ -112,11 +115,14 @@ pub fn get_schedule_alarm(db: State<'_, TodoDb>, id: String) -> Result<Option<Al
 /// 而用户会以为「我的闹钟都没了」）。
 fn parse_range(raw: &str) -> Result<BoardRange, String> {
     match raw.trim() {
+        "thisWeek" | "this_week" => Ok(BoardRange::ThisWeek),
+        // `lastWeek` 已经没有界面入口了（`2026-12-09` 煊把「近一周」改成「本周」），
+        // 但**不删**：它是 agent 工具口 / 旧客户端的入参，删了就是静默坏调用方。
         "lastWeek" | "last_week" => Ok(BoardRange::LastWeek),
         "today" => Ok(BoardRange::Today),
         "nextMonth" | "next_month" => Ok(BoardRange::NextMonth),
         other => Err(format!(
-            "范围只认 lastWeek / today / nextMonth，收到 `{other}`"
+            "范围只认 thisWeek / lastWeek / today / nextMonth，收到 `{other}`"
         )),
     }
 }
@@ -205,16 +211,18 @@ pub fn set_schedule_alarm_enabled(
 mod tests {
     use super::*;
 
-    /// 范围解析：**认得出三个，认不出就报错**。
+    /// 范围解析：**认得出四个，认不出就报错**。
     ///
     /// ⚠️ 这条守的是「漏传范围时界面只显示一天，用户以为闹钟都没了」——
     /// 所以错值必须报错，不能静默退到 today。
     #[test]
-    fn parse_range_accepts_three_and_rejects_the_rest() {
+    fn parse_range_accepts_four_and_rejects_the_rest() {
         assert_eq!(parse_range("today").unwrap(), BoardRange::Today);
+        assert_eq!(parse_range("thisWeek").unwrap(), BoardRange::ThisWeek);
         assert_eq!(parse_range("lastWeek").unwrap(), BoardRange::LastWeek);
         assert_eq!(parse_range("nextMonth").unwrap(), BoardRange::NextMonth);
         // 前端 toSnake 之后可能变成下划线形式 —— 两种都认
+        assert_eq!(parse_range("this_week").unwrap(), BoardRange::ThisWeek);
         assert_eq!(parse_range("last_week").unwrap(), BoardRange::LastWeek);
 
         assert!(parse_range("month").is_err(), "未知范围必须报错");

@@ -2678,6 +2678,7 @@ export const zh = {
   schedule: {
     title: "闹钟",
     range: {
+      thisWeek: "本周",
       lastWeek: "近一周",
       today: "今天",
       nextMonth: "未来一月",
@@ -2705,7 +2706,13 @@ export const zh = {
       disabled: "已禁用",
       expired: "已过期",
       outOfWindow: "未生效",
+      /* 下面三个是**单个点**的状态（横向时间轴上 hover 用）—— 跟行状态是两件事 */
+      fired: "已响",
+      missed: "错过了",
+      pending: "还没到",
     },
+    /** 表头上吊在红线顶端的标签 */
+    now: "现在",
     /** 行左列第二行：这条闹钟什么时候响（原文事实，不翻译成别的东西） */
     trigger: {
       once: (when: string) => `一次 · ${when}`,

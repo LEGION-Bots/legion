@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，仓库没装 `@types/node`）
+// 跟 wire.test.ts:44 / geometry.test.ts:1 同一个形状，仓库 43 个 test 文件都这么写。
+import { readFileSync } from "node:fs";
 import type { AlarmPoint, ScheduleDay } from "./model";
 import {
   DOT_GAP,
@@ -6,6 +9,8 @@ import {
   TICK_MAX,
   cellShape,
   cellShapeOf,
+  denseTipFrom,
+  denseTipOf,
   isMissed,
   indexPoints,
   nowPosition,
@@ -65,6 +70,95 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
 
   it("这条这天不响（count = 0）⇒ 照常画空，不给角标", () => {
     expect(cellShapeOf([], 0)).toBe("dots");
+  });
+
+  it("⭐ 整格被截到 200（后端 MAX_POINTS_PER_DAY）、真实 500 次 ⇒ 仍是 dense", () => {
+    // 后端 `schedule.rs:917`：`if points.len() > MAX_POINTS_PER_DAY { truncate(200) }`，
+    // 而 `counts` 在截断**之前**就算好了 ⇒ 500 次只给 200 个点。
+    const capped = Array.from({ length: 200 }, (_, i) => pt("a", T0 + i * 300));
+    expect(cellShapeOf(capped, 500)).toBe("dense");
+    // 把阈值放大到一万也救不了 —— 「画不全」和「挤不下」是两件事：
+    // 前者是数据事实（点了多少），后者是版面事实（画不画得开），不能用同一个开关关掉。
+    expect(cellShapeOf(capped, 500, 10_000)).toBe("dense");
+  });
+
+  it("画得全但挤不下 ⇒ 按 `denseMax` 降级（阈值跟这一天有多宽走）", () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => pt("a", T0 + i));
+    // 今日视图一整屏（面板传 24）⇒ 12 个点画得开，逐点画
+    expect(cellShapeOf(twelve, 12, 24)).toBe("ticks");
+    // 未来一月一天 64px（面板传 4）⇒ 12 个点糊成一坨
+    expect(cellShapeOf(twelve, 12, 4)).toBe("dense");
+  });
+
+  it("⚠️ `ScheduleTrack` 必须真的调它、数字取 `counts`、四个实参一个都不许换", () => {
+    // 2026-12-09 阿平核出来的：上一版这 8 条全绿，但组件里自己手写了
+    // `bucket.length > denseMax`，`cellShapeOf` 生产零调用 ⇒ 绿不构成证据。
+    // 这个仓库没有 jsdom，渲染断言起不来；能钉住「接线还在」的只有源码文本断言
+    // （跟 `wire.test.ts` 守 #1424 接线是同一个手法）。
+    const src = readFileSync(new URL("./ScheduleTrack.svelte", import.meta.url), "utf8");
+    // ① 真的调了
+    expect(src).toMatch(/cellShapeOf\(bucket,\s*dayCount,\s*denseMax\)/);
+    // ② 数字用 dayCount（来自 days[i].counts），不是 bucket.length
+    expect(src).toMatch(/schedule\.dense\(dayCount\)/);
+    expect(src).not.toMatch(/schedule\.dense\(bucket\.length\)/);
+    // ③ dayCount 的来源必须是 counts 兜底，而不是恒等于 bucket.length
+    expect(src).toMatch(/counts\?\.\[alarm\.id\]\s*\?\?\s*bucket\.length/);
+    // ④ 降级块的 tooltip 传的是 dayCount，不是 bucket.length
+    //    2026-12-09 阿平指出这条没有判据守着：把调用改回 `denseTip(bucket, bucket.length)`，
+    //    8 files / 77 passed 全绿 ⇒ 这个谎将来谁碰一下就会静默复活。
+    //    跟 ①②③ 是同一件事：文案说得比数据狠，而判据没量到文案。
+    expect(src).toMatch(/denseTip\(bucket,\s*dayCount\)/);
+    expect(src).not.toMatch(/denseTip\(bucket,\s*bucket\.length\)/);
+    // ⑤ 但 ④ 只咬了「传参」，咬不住「函数体」—— 阿平 2026-12-09 又核出两种 body 绕法
+    //    （恒说截断 / `<` 改成 `<=`）同样 77 passed 全绿。所以逻辑搬进了 `layout.denseTipOf`
+    //    （下面有 3 条真行为判据），这里守它**真的被调**，不许在组件里手写一份。
+    //
+    //    ⚠️ 只切 `denseTip` 这一段来量：整文件 `not.toMatch` 会连注释一起拦
+    //    （我自己撞过：227 行那句注释里就写着 `bucket.length < count`）。
+    const from = src.indexOf("function denseTip");
+    expect(from).toBeGreaterThan(-1);
+    const body = src.slice(from, src.indexOf("\n  }", from));
+    // ⑤ 2026-12-09 阿平第三次核：上一版止于 `count,`，**后两个实参一个字符都没量** ——
+    //    把文案换成 `state.missed`（类型合法）或 `""`，80 passed 全绿，浮层上就写成
+    //    「错过了 · 09:00 – 10:00」。四个实参必须逐个钉住，少一个就是一个静默缺口。
+    //
+    //    ⚠️ 这条是**文本断言**，边界说清楚：它挡得住有人换实参，挡不住有人连断言一起改。
+    //    真行为判据是上面 `denseTipOf` 那 3 条 —— 而这个仓库没有 jsdom（组件渲染起不来），
+    //    「组件传的是哪句 i18n」这一层在当前设施下没有行为判据，只能靠文本 + review。
+    expect(body).toMatch(/return denseTipFrom\(bucket,\s*count,\s*t\(\),\s*stamp\)/);
+    expect(body).not.toMatch(/bucket\.length\s*<\s*count/);
+  });
+});
+
+describe("denseTipOf —— 降级块那句 tooltip（**真跑**，不是钉文本）", () => {
+  /*
+   * 2026-12-09 阿平又核出一个缺口：上面 ④ 只钉得住「调用点传了什么」，
+   * 钉不住「函数体里那句截断语该不该说」。他两种 body 绕法实测都是 77 passed：
+   *
+   *   B1  函数体退回旧版（恒说「只显示了一部分」）—— **我修掉的那个谎原样复活**
+   *   B2  `points.length < count` 写成 `<= count`（相等时也说被截）
+   *
+   * 所以逻辑搬进了 `layout.ts`（纯函数，文案与格式化器都由调用方给），
+   * 这三条才能拿真输入跑一遍。B1 / B2 都会红在下面第二、三条上。
+   */
+  const three = [pt("a", T0 + 1), pt("a", T0 + 2), pt("a", T0 + 3)];
+  const fmt = (at: number) => `T${at - T0}`; // 绝对时间不重要，只求能看出首尾
+  const L = "点只显示了一部分";
+
+  it("没点 ⇒ 空串（调用方 `{#if}` 不渲染浮层，不会出空白黑框）", () => {
+    expect(denseTipOf([], 0, L, fmt)).toBe("");
+  });
+
+  it("⚠️ 点是全的（length === count）⇒ **不带**截断语（B2：`<` 写成 `<=` 就红在这条）", () => {
+    const out = denseTipOf(three, 3, L, fmt);
+    expect(out).toBe("T1 – T3");
+    expect(out).not.toContain(L);
+  });
+
+  it("⚠️ 被截过（length < count）⇒ **带**截断语（B1：恒说 / 恒不说 都红在这条）", () => {
+    const out = denseTipOf(three, 500, L, fmt);
+    expect(out).toContain(L);
+    expect(out).toContain("T1 – T3");
   });
 });
 
@@ -262,5 +356,45 @@ describe("rowHasPointsInRange —— 空行 vs 没数据", () => {
 
   it("任意一格有点 ⇒ true", () => {
     expect(rowHasPointsInRange([[pt("a", T0)], []])).toBe(true);
+  });
+});
+
+describe("denseTipFrom —— 「组件传的是哪句 i18n」这一层（假 t，无 jsdom）", () => {
+  /*
+   * 2026-12-09 阿平第四次核：⑤ 收紧到四个实参之后，文本断言挡住了「换实参」，
+   * 但「挑哪句文案」本身仍在组件里，只能用正则守。把 `tr` 传进纯函数后，
+   * 这里喂一个**带诱饵键的假 t**：真去读错键 ⇒ 输出里出现诱饵文案 / undefined ⇒ 红。
+   */
+  const three = [pt("a", T0 + 1), pt("a", T0 + 2), pt("a", T0 + 3)];
+  const fmt = (at: number) => `T${at - T0}`;
+  const fake = {
+    schedule: {
+      dayTruncated: "TRUNC",
+      state: { missed: "WRONG_KEY" },
+    },
+  };
+
+  it("⚠️ 截断语取 `schedule.dayTruncated`，不是别的键、也不是空串", () => {
+    const out = denseTipFrom(three, 500, fake, fmt);
+    expect(out).toBe("TRUNC · T1 – T3");
+    expect(out).not.toContain("WRONG_KEY");
+  });
+
+  it("没被截 ⇒ 不带截断语", () => {
+    expect(denseTipFrom(three, 3, fake, fmt)).toBe("T1 – T3");
+  });
+
+  it("⚠️ 换值复验：截断语和时刻都必须跟着入参走（挡硬编码）", () => {
+    /*
+     * 上面那条的假值恰好叫 "TRUNC" —— 如果实现里写死 `"TRUNC"`，它照样绿。
+     * **夹具的值本身成了判据的盲区**（t3 2026-12-09 实测：硬编码 "TRUNC" 82 passed 全绿）。
+     * 所以这里换一个完全不同的假值 + 换一个完全不同的 fmt，两个都必须跟着变；
+     * 连「硬编码整串 `"TRUNC · T1 – T3"`」也被这条挡住。
+     */
+    const other = { schedule: { dayTruncated: "其他截断语" } };
+    const fmt2 = (at: number) => `A${at}`;
+    const out = denseTipFrom(three, 500, other, fmt2);
+    expect(out).toBe(`其他截断语 · A${T0 + 1} – A${T0 + 3}`);
+    expect(out).not.toContain("TRUNC");
   });
 });

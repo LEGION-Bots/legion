@@ -30,51 +30,73 @@
 
 <script lang="ts">
   /**
-   * **闹钟（定时任务）面板** —— 平台模块，只做视觉骨架，**不接线、不走 IPC**。
+   * **闹钟（定时任务）面板** —— 横向时间轴（甘特）。
    *
-   * ## 布局（煊 2026-12-08 拍定）
+   * ## 布局（煊 2026-12-09 拍板改方向）
    *
    * ```
-   * ┌──────────────────────────────────────────────────────┐
-   * │ 闹钟                    [近一周][今天][未来一月] [+新建] │  ← 面板头 + 内容头
-   * ├────────┬─────────────────────────────────────────────┤
-   * │        │  12-01  12-02  …  12-08(今天)  …  01-08      │  ← 日期表头（吸顶）
-   * │ ▼ 阿平  │                                             │  ← 分组表头（可折叠）
-   * │  晨间巡检│     ·      ·   ·    ·   ·   ·   ·   ·       │  每天 09:00
-   * │  攒稿提醒│     ┃      ┃   ┃    ┃   ┃   ┃   ┃   ┃       │  每 2 小时
-   * │  0.8 发布│        ◆                                       │  once
-   * │  旧提醒  │     ·      ·   ·    ·   ·                    │  已禁用 → 压暗 + 空心
-   * └────────┴─────────────────────────────────────────────┘
-   *                          │ ← 今天那条红线，贯穿所有行
+   * ┌────────────────────────────────────────────────────────────────┐
+   * │ 闹钟                          [近一周][今天][未来一月]  [+新建]  │
+   * ├──────────────┬─────────────────────────────────────────────────┤
+   * │              │  12-07   12-08   12-09(今天)  12-10   …         │  ← 表头
+   * ├──────────────┼─────────────────────────────────────────────────┤
+   * │ ▼ 阿呆 3 个  │  ░░░░░░░░░░░░░░░  ← 今天那一列淡底              │
+   * │ ▪ 晨间巡检   │   ●      ●      ○(错过)  ●                     │
+   * │ ▬ 攒稿提醒   │   ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬  ← 每 2 小时        │
+   * │ ◆ 0.8 发布   │                          ◆                      │
+   * │ ■ 周报       │                                          ■      │
+   * └──────────────┴─────────────────────────────────────────────────┘
+   *                    ↑ 红线（= 现在），跟点**共用同一个百分比坐标系**
    * ```
    *
-   * ## 三条硬约束（都是「静默坏掉」那一类，所以写在最上面）
+   * ## 为什么横向这件事值得单独说
    *
-   * 1. **日期一律用后端给的 `ScheduleDay.startAt / endAt`** —— 本文件里没有一处
-   *    `+86400`、没有一处 `ts % 86400`。跨夏令时那天本地日是 23/25 小时，
-   *    自己算就会歪出去一整格，而**界面看起来完全正常**（见 `model.ts`）。
+   * 旧版：一天一格，点按**格内纵向比例**摆，红线按**格序号 + 格内比例**摆。
+   * 两套坐标 ⇒ 用户要看一个点是不是「在红线右边」，得先在脑子里把纵向的
+   * 比例换算成横向的位置。煊的原话：「垂直跟那条红线游标从认知上就对不上。」
+   *
+   * 现在：所有位置都是 `(t - winStart) / 窗口秒数` —— 点、红线、天分隔线、
+   * 表头全用它。**一个坐标系，没有换算。**
+   *
+   * ## 三档范围 = 一条 CSS 规则
+   *
+   * 轨道 `flex-basis: calc(var(--days) * var(--day-min))`：
+   *
+   * | 范围 | 轨道最小宽 | 结果 |
+   * |---|---|---|
+   * | 今天 | 1 × 64px | 远小于容器 ⇒ **拉伸铺满**（一整天一屏） |
+   * | 近一周 | 8 × 64px | 仍小于容器 ⇒ **拉伸铺满**（每天约 1/8 屏） |
+   * | 未来一月 | 31 × 64px = 1984px | 超过容器 ⇒ **横向滚动**，每天恒 64px |
+   *
+   * 所以「自适应铺满」和「每天够宽」不是矛盾的：短的窗口铺满，长的窗口滚动。
+   *
+   * ## 三条硬约束（都是「静默坏掉」那一类）
+   *
+   * 1. **日期边界一律用后端给的 `ScheduleDay.startAt / endAt`** ——
+   *    本文件里没有一处 `+86400`、没有一处 `ts % 86400`。跨夏令时那天本地日
+   *    是 23/25 小时，自己算就会歪出去一整格，而**界面看起来完全正常**。
    * 2. **禁用的闹钟照样画点**，只压暗 / 空心 —— 用户得能看见「它在那儿，只是关着」。
    * 3. **壳里不许出现 IPC** —— 数据来自 `./mock.ts`（形状跟后端返回同一份）。
    *    接线时把两个默认值（`board` / `agentLabel`）换成 store 里的就完事。
-   *
-   * ## 状态放哪（`platform-module-dev` §4）
-   *
-   * | 状态 | 住哪 |
-   * |---|---|
-   * | 数据（`board`） | 外面给的 prop；壳里默认取 mock |
-   * | 时间范围（三档） | 组件 `$state` —— 切走再切回丢了也能接受（默认回到「未来一月」） |
-   * | 哪个分组折叠了 | 组件 `$state` |
    */
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  /**
+   * 折叠箭头走 lucide，**不手写 `<svg>`**：
+   * 手写的 path 别处要用只能复制，改一处漏一处（`check:icons` 的第二条）。
+   */
+  import { ChevronRight } from "@lucide/svelte";
+  /** 悬浮提示浮层。单例、`position: fixed` —— 挂在面板根部一层，全图共用 */
+  import HoverTip from "./HoverTip.svelte";
   import { t } from "$lib/i18n/index.svelte";
 
-  import { indexPoints, nowPosition, todayIndex } from "./layout";
+  import { todayIndex, windowBounds, windowFraction } from "./layout";
   import { agentNames } from "./agent-names.svelte";
   import { groupByAgent } from "./model";
-  import type { ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
-  import ScheduleRow from "./ScheduleRow.svelte";
+  import type { AlarmPoint, ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
+  import ScheduleTrack from "./ScheduleTrack.svelte";
+  import TimeGrid from "./TimeGrid.svelte";
 
   interface Props {
     /**
@@ -99,10 +121,6 @@
      * ⚠️ **不写「阿正」那类字面量**：一是 `check:i18n` 会当成硬编码文案，
      * 二是仓库判例（`todo/TodoPanel.svelte` 的 `myName`）已结过：名字得有权威来源，
      * 没有就显示 id，别把猜的名字写死进界面。
-     *
-     * 默认走 `agentNames.nameOf` —— 数据源 `getManagers().agents.list()`，
-     * 其中 `instance.name` **已经是 `nickname || id`**（Rust `fs_profile_store.rs:344`）。
-     * 找不到 ⇒ 回落 `id`（那是「agent 已删」这个真实状态，见 `agent-names.svelte.ts`）。
      */
     agentLabel,
   }: Props = $props();
@@ -110,7 +128,9 @@
   /** 外部没给就用模块自己那份名字表。 */
   const labelOf = $derived(agentLabel ?? agentNames.nameOf);
 
-  const RANGES: ScheduleRange[] = ["lastWeek", "today", "nextMonth"];
+  const RANGES: ScheduleRange[] = ["thisWeek", "today", "nextMonth"];
+  // ⚠️ 初值走 `DEFAULT_RANGE`（model.ts），**不在这里写字面量**：
+  //    #1424 之前 store 写 `"today"`、面板写 `"nextMonth"`，同一件事两份初值。
   let range = $state<ScheduleRange>(DEFAULT_RANGE);
 
   /**
@@ -173,10 +193,116 @@
   });
 
   const groups = $derived(groupByAgent(board.alarms));
-  /** `alarmId` → 每格的点。一次扫完，别在模板里每格 `filter` 一遍 */
-  const byAlarm = $derived(indexPoints(board.days));
   const todayIdx = $derived(todayIndex(board.days, nowSecs));
-  const nowPos = $derived(nowPosition(board.days, nowSecs));
+
+  /** 窗口边界：整条时间轴的定义域。空窗口 ⇒ `null`（这时不画任何东西） */
+  const win = $derived(windowBounds(board.days));
+
+  /**
+   * 每天在轨道里的位置 —— **百分比**。
+   *
+   * ⚠️ 用 `startAt / endAt` 而不是「第 i 天 × 1/N」：跨夏令时那天是 23/25 小时，
+   *    等分会把它后面所有天挤歪，而那一天本身看起来完全正常。
+   */
+  const dayBlocks = $derived(
+    win
+      ? board.days.map((day: ScheduleDay, i: number) => {
+          const l = windowFraction(day.startAt, win.start, win.end);
+          const r = windowFraction(day.endAt, win.start, win.end);
+          return {
+            i,
+            key: day.startAt,
+            label: label(day),
+            left: l * 100,
+            width: (r - l) * 100,
+            today: i === todayIdx,
+            truncated: day.truncated,
+          };
+        })
+      : [],
+  );
+
+  /** 红线位置（百分比）。`null` = 窗口里没有「现在」（近一周都是过去的）⇒ 不画 */
+  const nowPct = $derived(
+    win && todayIdx >= 0 ? windowFraction(nowSecs, win.start, win.end) * 100 : null,
+  );
+
+  /**
+   * `alarmId` → 这条闹钟在窗口里的**全部点**（一次扫完）。
+   *
+   * ⚠️ 别在模板里每行 `filter` 一遍 `board.days` 的点：那是 O(行 × 天 × 点)，
+   *    「未来一月」× 每 2 小时那条就是上万次比较。
+   */
+  const flatPoints = $derived.by(() => {
+    const m = new Map<string, AlarmPoint[]>();
+    for (const day of board.days) {
+      for (const p of day.points) {
+        let arr = m.get(p.alarmId);
+        if (!arr) m.set(p.alarmId, (arr = []));
+        arr.push(p);
+      }
+    }
+    return m;
+  });
+
+  /**
+   * 分组 → 强调色。
+   *
+   * 甘特图里**颜色是行的身份**：不涂颜色的话，屏幕上是一排一模一样的点，
+   * 眼睛没法把「第 3 行那个点」和「左边第 3 个名字」连起来。
+   * 用 shadcn 的 `--chart-1..5`（语义色，主题换了自动跟着换），超过 5 组就循环。
+   *
+   * ⚠️ **顺序刻意避开 chart-1 打头**：chart-1 是橙红，跟「错过」的
+   *    `--destructive` 红环太像 —— 第一组就已经是红的，就认不出哪个点是「错过」了。
+   */
+  const COLORS = [
+    "var(--chart-3)",
+    "var(--chart-2)",
+    "var(--chart-4)",
+    "var(--chart-5)",
+    "var(--chart-1)",
+  ];
+
+  /**
+   * 一天里多少点算「太密」—— 跟着**这一天在屏幕上有多宽**变。
+   *
+   * | 窗口 | 一天约多宽 | 阈值 |
+   * |---|---|---|
+   * | 今日 | 整屏（~1100px） | 24 |
+   * | 近一周 | ~140px | 8 |
+   * | 未来一月 | 64px | 4 |
+   *
+   * 写死一个值必有一档是错的（旧的 `cellShape` 用 4 / 24，是按 40px 宽格子定的）。
+   */
+  const denseMax = $derived(board.days.length <= 2 ? 24 : board.days.length <= 8 ? 8 : 4);
+  const colorOf = $derived(
+    new Map(groups.map((g, i) => [g.agentId, COLORS[i % COLORS.length] as string])),
+  );
+
+  /**
+   * 今日（≤ 2 天）视图的**小时刻度**。
+   *
+   * 为什么只在这一档画：今日一天占一整屏（~1100px）⇒ 6 小时一根 ≈ 275px，
+   * 正好当量尺。7 天就只剩 ~140px/天，再画小时刻度就变成「一厘米的尺子」——
+   * 那正是煊说不要的东西。
+   */
+  const hourTicks = $derived.by(() => {
+    if (!win || board.days.length > 2) return [];
+    const span = win.end - win.start;
+    const step = span > 86400 ? 12 * 3600 : 6 * 3600;
+    const out: { pct: number; label: string }[] = [];
+    for (let at = win.start; at <= win.end; at += step) {
+      const d = new Date(at * 1000);
+      out.push({
+        pct: windowFraction(at, win.start, win.end) * 100,
+        label: t().schedule.clock(d.getHours(), d.getMinutes()),
+      });
+    }
+    return out;
+  });
+
+  /** 传给每行的刻度位置（只传百分比，行里不需要标签） */
+  const tickPcts = $derived(hourTicks.map((h) => h.pct));
 
   /** 折叠的分组（agentId 集合）。默认全展开 —— 第一次打开得能看见全貌 */
   let collapsed = $state<Set<string>>(new Set());
@@ -201,7 +327,7 @@
 </script>
 
 <PlatformPanel title={t().schedule.title}>
-  <div class="wrap">
+  <div class="wrap" style="--days: {board.days.length || 1}">
     <!-- ── 内容区头部：三档范围 + 新建（`platform-module-dev` §2：操作放内容头，不放面板头） ── -->
     <div class="chead">
       <ToggleGroup.Root
@@ -276,70 +402,70 @@
       <div class="empty">{t().schedule.empty}</div>
     {:else}
       <div class="scroll" data-testid="schedule-grid">
-        <div class="sheet" style="--cols: {board.days.length}">
-          <!-- ── 日期表头（吸顶；左上是角格，整列名字的贴顶那块） ── -->
+        <div class="sheet">
+          <!-- ── 日期表头（吸顶；左上角格跟名字列一样 sticky） ── -->
           <div class="hrow">
-            <!--
-              左上角格：`近一周` 那种窗口里没有「现在」，红线就不画 —— 这里用 title 说清，
-              不做成一行常驻说明（那会是常驻噪声）。
-            -->
-            <div
-              class="hname"
-              title={nowPos === null ? t().schedule.noNowInRange : undefined}
-            ></div>
-            {#each board.days as day, i (day.startAt)}
-              <!--
-                ⭐ 被截断的那天在**表头**上标一次（`⋯`），而不是在每一行的格子里重复。
-
-                截断是**格级**的（一天点数超上限，后端只给前一截）：
-                行里只能知道「至少这么多」，所以行内角标写 `N+`；
-                而「这天本来就被截过」是**一天一个事实**，标在这里就够了。
-                先前把 `0+` 也铺到每一行 ⇒ 同一列里五条「今天不响」的闹钟都显示角标，
-                既是噪声又看着像坏了。
-              -->
-              <div
-                class="hcell"
-                class:today={i === todayIdx}
-                class:trunc={day.truncated}
-                title={day.truncated ? t().schedule.dayTruncated : undefined}
-              >
-                <span class="d">{label(day)}</span>
-                {#if i === todayIdx}
-                  <span class="tod">{t().schedule.today}</span>
-                {/if}
-              </div>
-            {/each}
+            <div class="hname">
+              <!-- 今日视图的日期放在角格里：轨道那块要留给小时刻度 -->
+              {#if hourTicks.length > 0 && board.days.length > 0}
+                <span class="hname-day">{label(board.days[0])}</span>
+                <span class="hname-tod">{t().schedule.today}</span>
+              {/if}
+            </div>
+            <div class="htrack">
+              <TimeGrid blocks={dayBlocks} {nowPct} bands={false} />
+              {#if hourTicks.length > 0}
+                {#each hourTicks as h (h.pct)}
+                  {#if h.pct > 1 && h.pct < 99}
+                    <div class="htick" style="left: {h.pct}%">{h.label}</div>
+                  {/if}
+                {/each}
+              {:else}
+                {#each dayBlocks as b (b.key)}
+                  <div
+                    class="hday"
+                    class:today={b.today}
+                    style="left: {b.left}%; width: {b.width}%"
+                    title={b.truncated ? t().schedule.dayTruncated : undefined}
+                  >
+                    <span class="d">{b.label}</span>
+                    {#if b.today}<span class="tod">{t().schedule.today}</span>{/if}
+                    {#if b.truncated}<span class="ell">⋯</span>{/if}
+                  </div>
+                {/each}
+              {/if}
+              {#if nowPct !== null}
+                <!--
+                  红线顶上的**小圆**（不是胶囊标签）。
+                  早版在这里放了一颗「现在」胶囊标签，实测 12-09 那格的日期被完全遮住 ——
+                  红线是通用语言，不需要文字，给个 `title` 就够了。
+                -->
+                <div class="nowdot" style="left: {nowPct}%" title={t().schedule.now}></div>
+              {/if}
+            </div>
           </div>
 
           <!-- ── 分组：一个 agent 一组，可折叠，显示条数 ── -->
           {#each groups as g (g.agentId)}
             <div class="grow">
               <div class="gname">
-                <!--
-                  ⚠️ 样式用 **Tailwind 类名**，不是 `.gbtn` 那种本地 class。
-
-                  `class` 传给 shadcn `Button` 会落在**子组件**的根元素上，
-                  而本文件的 `<style>` 是 scoped 的 —— 父组件的选择器命不中
-                  子组件 scope 里的元素，于是 `.gbtn { gap/color/max-width }`
-                  整块**静默失效**（Svelte 只给个 `css_unused_selector` warning，
-                  不拦闸门）。（2026-12-08 首版就是这么写的，warning 提醒了我。）
-                  Tailwind 是全局类，不进 scoped，所以这里改用它；
-                  `gap-1` = `--sp-1` = 4px（见 src/app.css）。
-                -->
                 <Button
                   variant="ghost"
                   size="xs"
                   class="max-w-full gap-1 text-foreground"
                   onclick={() => toggle(g.agentId)}
                 >
-                  <svg
-                    class="caret"
-                    class:open={!collapsed.has(g.agentId)}
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <path d="m9 6 6 6-6 6"></path>
-                  </svg>
+                  <!--
+                    ⚠️ 旋转包在 wrapper 上，**不写在 ChevronRight 上**：
+                       Svelte 5 的 `class:` 指令不能用在组件上（svelte-check 直接报
+                       `component_invalid_directive`），而把 `class="caret open"` 传给组件
+                      又会碰上 scoped 样式命不中组件根元素那个坑。
+                       wrapper 是本组件的元素 ⇒ 作用域、指令、过渡都稳。
+                  -->
+                  <span class="caret" class:open={!collapsed.has(g.agentId)}>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </span>
+                  <span class="gdot" style="--ag: {colorOf.get(g.agentId)}"></span>
                   <span class="gid">{labelOf(g.agentId)}</span>
                   <span class="cnt">{t().schedule.groupCount(g.alarms.length)}</span>
                 </Button>
@@ -349,28 +475,31 @@
 
             {#if !collapsed.has(g.agentId)}
               {#each g.alarms as a (a.id)}
-                <ScheduleRow
+                <ScheduleTrack
                   alarm={a}
                   days={board.days}
-                  pointsByDay={byAlarm.get(a.id) ?? []}
+                  points={flatPoints.get(a.id) ?? []}
+                  win={win ?? { start: 0, end: 1 }}
                   {nowSecs}
-                  {todayIdx}
+                  color={colorOf.get(g.agentId) ?? COLORS[0]}
+                  {denseMax}
+                  ticks={tickPcts}
                 />
               {/each}
             {/if}
           {/each}
-
-          <!--
-            ⭐ 「现在」那条红线：位置单位是「格」（第 2 格走了一半 = 2.5），
-            乘列宽定位 —— 列宽改一次不用改两处。
-            ⚠️ `nowPos === null` 时**不画**，不退化到第一格（那会指着一段早已过去的时间）。
-          -->
-          {#if nowPos !== null}
-            <div class="nowline" style="--now-pos: {nowPos}"></div>
-          {/if}
         </div>
       </div>
     {/if}
+
+    <!--
+      hover 提示浮层。放在 `.wrap` 里面而不是 `ScheduleTrack` 里面：
+      轨道是 `overflow: hidden`，absolute 的浮层会被裁掉。
+      ⚠️ `.wrap` 有 `contain: inline-size` —— 它**不**建立 fixed 定位的 containing block
+         （那个是 `contain: layout/paint` 的事），所以 fixed 仍然相对视口。
+         万一哪天这里改成 `contain: layout`，浮层会整体偏移 —— 下面留了实测位置。
+    -->
+    <HoverTip />
   </div>
 </PlatformPanel>
 
@@ -378,9 +507,13 @@
   /*
    * ⭐ 这块是**本模块的几何**，一处定义、别处全用变量。
    *
-   * 为什么不写成散落的字面量：`--col-w` 同时被日期表头（本文件）和格子
-   * （`schedule-cell.svelte`）用，两处各写 40px ⇒ 改一处就错位，
-   * 而且**不报错**（`geometry.test.ts` 咬着这条）。
+   * | 变量 | 谁在用 |
+   * |---|---|
+   * | `--name-w` | 表头角格、分组表头、每行名字列（sticky 的那一列） |
+   * | `--row-h` | 每行的轨道高度 |
+   * | `--day-min` | 每行的 `.track` 与表头 `.htrack`（**铺满 / 滚动**的分界线） |
+   *
+   * 三处各自写 64px ⇒ 改一处就错位，而且不报错。
    *
    * `--pad-x` 是**面板内边距**（跟 `PlatformPanel` 标题文字对齐那条约定），
    * 挂在变量上而不是每个 `padding` 里重写一遍 px —— 否则闸门 ② 会把它们
@@ -388,11 +521,11 @@
    */
   .wrap {
     --pad-x: 18px;
-    --col-w: 40px;
-    --row-h: 38px;
-    --name-w: 168px;
-    --head-h: 34px;
-    --ghead-h: 28px;
+    --name-w: 196px;
+    --row-h: 44px;
+    --day-min: 64px;
+    --head-h: 46px;
+    --ghead-h: 30px;
 
     flex: 1;
     min-height: 0;
@@ -401,7 +534,7 @@
      *    不是性能优化。（2026-12-08 首版没有它，整块内容向右溢出 240px。）
      *
      * 为什么光 `min-width: 0` 不够：`.sheet` 是 `width: max-content`
-     * （31 列 × 40px = 1408px），flex item 默认 `min-width: auto`。
+     * （31 天 × 64px = 1984px），flex item 默认 `min-width: auto`。
      * 我在 `.wrap` / `.scroll` 上都加了 `min-width: 0`，**没用** —— 因为
      * 被撑爆的是更外面的 `<main>`（shadcn `SidebarInset`，`min-width: auto`），
      * 它不肯比后代窄，于是连 256px 侧栏都不算进去，内容区右边界跑到 1680。
@@ -409,11 +542,9 @@
      *
      * `contain: inline-size` = 「本元素的行内尺寸**只听外部**，不看后代」。
      * 一行就把宽度依赖链断在这里，后代再怎么 `max-content` 也只能在
-     * `.scroll` 里自己滚。实测（CDP，1440×900）：main 1424→1184，
-     * `.scroll` 1168 / 内容 1408 ⇒ `scrollWidth > clientWidth` 真的能滚了。
+     * `.scroll` 里自己滚。
      *
      * ⚠️ 反过来也要说：不支持 `contain` 的引擎会**静默退回溢岀**（不报错）。
-     *    所以这条同时有 `geometry.test.ts` 咬着，且快通道真量过尺寸；
      *    真机 Tauri（WKWebView）单列成一项待验。
      */
     contain: inline-size;
@@ -448,7 +579,7 @@
   }
 
   /**
-   * 滚动容器：**横向也要能滚**（「未来一月」= 31 列 × 40px = 1240px，装不下）。
+   * 滚动容器：**横向也要能滚**（「未来一月」= 31 天 × 64px）。
    *
    * ⚠️ 里面那张 `.sheet` 必须是 `width: max-content` ——
    *    块级元素默认 `width: auto` 会 shrink-to-fit 到容器宽度，
@@ -465,6 +596,8 @@
 
   .sheet {
     position: relative;
+    display: flex;
+    flex-direction: column;
     width: max-content;
     min-width: 100%;
   }
@@ -479,59 +612,6 @@
     border-bottom: 1px solid var(--border);
   }
 
-  /* ⚠️ 跟 `schedule-cell.svelte` 的 `.cell` 同源：宽度算式必须一模一样 */
-  .hcell {
-    flex: 0 0 var(--col-w);
-    width: var(--col-w);
-    box-sizing: border-box;
-    height: var(--head-h);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    border-right: 1px solid var(--border);
-    font-size: var(--fs-label);
-    color: var(--muted-foreground);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .hcell.today {
-    color: var(--foreground);
-    font-weight: var(--fw-strong);
-  }
-
-  .hcell.today .tod {
-    font-weight: var(--fw-normal);
-    color: var(--muted-foreground);
-  }
-
-  /**
-   * 被截断的那天：右上角一个 `⋯`。
-   *
-   * ⚠️ 绝对定位，**不占宽度** —— 列只有 `--col-w`（40px），日期文字「12-08」
-   * 已经差不多占满；跟在文字后面右推开就会折行（`12-` / `08⋯`），
-   * 只有这一列变两行，其余都是一行 —— 看着像错位。
-   * 也不能再塞一个块：`.hcell` 是固定 `--head-h` 的竖向 flex。
-   */
-  .hcell.trunc {
-    position: relative;
-  }
-
-  .hcell.trunc::after {
-    content: "⋯";
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    font-size: 10px;
-    line-height: 1;
-    color: var(--muted-foreground);
-  }
-
-  /* 日期不许折行：一折就只有这一列变高，看着像错位 */
-  .hcell .d {
-    white-space: nowrap;
-  }
-
   /* 左上是角格：跟着竖向吸顶 + 横向 sticky，遮住滚过去的名字列 */
   .hname {
     position: sticky;
@@ -543,6 +623,99 @@
     height: var(--head-h);
     background: var(--background);
     border-right: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) 0 var(--pad-x);
+  }
+
+  .hname-day {
+    font-size: var(--fs-label);
+    font-weight: var(--fw-strong);
+    color: var(--foreground);
+  }
+
+  .hname-tod {
+    font-size: 10px;
+    color: var(--muted-foreground);
+  }
+
+  /* 小时刻度标签（今日视图）—— 贴着表头底部，别顶到上线 */
+  .htick {
+    position: absolute;
+    bottom: 5px;
+    transform: translateX(-50%);
+    font-size: 10px;
+    line-height: 1;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* 两端那两个（00:00 / 24:00）会溢出边界，干脆不显示文字 —— 轨道边界本身就是端点 */
+
+  /* ⚠️ 跟每行的 `.track` 同一条算式：宽度必须一模一样，否则表头的日期会跟
+     下面的天分隔线错开（而且只在滚动时才看得出来）
+     `overflow: hidden` 是**故意的**：两端的小时标签 / 刻度线半截落在边界外，
+     不裁就会让 `scrollWidth` 多出十几 px ⇒ 今日视图凭空多一条横向滚动条。 */
+  .htrack {
+    position: relative;
+    flex: 1 0 calc(var(--days) * var(--day-min));
+    height: var(--head-h);
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .hday {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    font-size: var(--fs-label);
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+    /* 日期不许折行：一折就只有这一列变高，看着像错位 */
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .hday.today {
+    color: var(--foreground);
+    font-weight: var(--fw-strong);
+  }
+
+  .hday .tod {
+    font-weight: var(--fw-normal);
+    font-size: 10px;
+    color: var(--muted-foreground);
+    line-height: 1;
+  }
+
+  /* 被截断的那天：一个 `⋯`。绝对定位，**不占宽度**（列可能只有 64px） */
+  .hday .ell {
+    position: absolute;
+    top: 2px;
+    right: 3px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--muted-foreground);
+  }
+
+  /* 红线顶端的小圆：跟时间轴同色，不遮表头文字 */
+  .nowdot {
+    position: absolute;
+    top: 4px;
+    transform: translateX(-50%);
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--destructive);
+    pointer-events: none;
+    z-index: 2;
   }
 
   /* ── 分组表头 ── */
@@ -561,18 +734,26 @@
     width: var(--name-w);
     box-sizing: border-box;
     background: var(--muted);
-    padding: 0 var(--sp-2) 0 var(--sp-2);
+    padding: 0 var(--sp-2);
     display: flex;
     align-items: center;
     border-right: 1px solid var(--border);
     min-width: 0;
   }
 
-  /* 分组那条淡带子横铺到最后一列 —— 宽度由 `--cols` 算，不用 flex:1
-     （`.sheet` 是 max-content，`flex:1` 在这里会塌成 0） */
+  /* 分组那条淡带子横铺整个轨道 —— 宽度跟 `.track` 同一个算式 */
   .gband {
-    width: calc(var(--cols) * var(--col-w));
+    flex: 1 0 calc(var(--days) * var(--day-min));
     background: var(--muted);
+  }
+
+  /* 分组表头上的小色块：跟这一组所有行的点同色 */
+  .gdot {
+    flex: 0 0 8px;
+    width: 8px;
+    height: 8px;
+    border-radius: calc(var(--r-sm) / 4);
+    background: var(--ag);
   }
 
   .gid {
@@ -588,32 +769,16 @@
   }
 
   .caret {
+    display: flex;
     width: 14px;
     height: 14px;
     flex: 0 0 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    /* lucide 默认就是 fill:none / stroke:currentColor / stroke-width:2 ⇒ 这里不用重写 */
+    color: var(--muted-foreground);
     transition: transform 120ms ease;
   }
 
   .caret.open {
     transform: rotate(90deg);
-  }
-
-  /* ── 「现在」那条红线 ── */
-  .nowline {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: 1;
-    width: 1px;
-    background: var(--destructive);
-    /* 位置 = 名字列宽 + 第几格 × 列宽（`--now-pos` 是「格」为单位的浮点数） */
-    left: calc(var(--name-w) + var(--now-pos) * var(--col-w));
-    /* 别拦鼠标：它只是一条读数线 */
-    pointer-events: none;
   }
 </style>

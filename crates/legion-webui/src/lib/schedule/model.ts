@@ -191,8 +191,13 @@ export type ScheduleBoard = {
   skipped: { id: string; error: string }[];
 };
 
-/** 面板的时间范围 —— 定死这三个，不做日/周/月/年四视图。 */
-export type ScheduleRange = "lastWeek" | "today" | "nextMonth";
+/** 面板的时间范围 —— 定死这几个，不做日/周/月/年四视图。
+ *
+ * ⚠️ `lastWeek`（“近一周” = 今天往前数 7 天 + 今天，**8** 格）
+ * 已经不是界面入口了 —— 2026-12-09 煊把它换成了 `thisWeek`（自然周，**7** 格）。
+ * 类型里留着是因为 Rust 侧 `parse_range` 还认它（旧客户端 / 工具口）。
+ */
+export type ScheduleRange = "thisWeek" | "lastWeek" | "today" | "nextMonth";
 
 /**
  * ⭐ 默认范围 —— **只有这一处**，`store` 和面板都引它。

@@ -1841,6 +1841,7 @@ export const en: Messages = {
   schedule: {
     title: "Alarms",
     range: {
+      thisWeek: "This week",
       lastWeek: "Past week",
       today: "Today",
       nextMonth: "Next month",
@@ -1864,7 +1865,11 @@ export const en: Messages = {
       disabled: "Off",
       expired: "Expired",
       outOfWindow: "Not yet active",
+      fired: "Fired",
+      missed: "Missed",
+      pending: "Not yet",
     },
+    now: "Now",
     trigger: {
       once: (when: string) => `Once · ${when}`,
       daily: (hhmm: string) => `Every day ${hhmm}`,

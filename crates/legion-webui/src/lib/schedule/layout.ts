@@ -59,9 +59,76 @@ export function cellShape(n: number): CellShape {
  *
  * ⭐ `count === 0` 时不存在时标问题（本来就没点）⇒ 照常按 0 点画空。
  */
-export function cellShapeOf(points: AlarmPoint[], count: number): CellShape {
+export function cellShapeOf(
+  points: AlarmPoint[],
+  count: number,
+  denseMax: number = TICK_MAX,
+): CellShape {
+  // ① 画不全（`points` 被整格上限 `MAX_POINTS_PER_DAY` 截过）⇒ 必须降级。
+  //    这时 `points.length` 偏小，按它画会得到「这条一天只响 37 次」的假刻度条。
   if (points.length !== count) return "dense";
+  // ② 画得全但挤不下 ⇒ 降级。阈值由调用方按「这一天有多宽」给（`denseMax`）。
+  if (count > denseMax) return "dense";
   return cellShape(count);
+}
+
+/** 降级块 tooltip 需要的那一小撮 i18n 文案 —— 只声明用到的键，别把整个 t 的类型拖进来。 */
+export type TipI18n = { schedule: { dayTruncated: string } };
+
+/**
+ * 降级块的 tooltip：**「挑哪句 i18n」这件事在这里，不在组件里**。
+ *
+ * ⚠️ 为什么要有这一层：`denseTipOf` 只收一个拼好的字符串，于是「组件传的是不是那句
+ * 截断语」只能靠源码文本断言守 —— 换文案、传空串都测不出来（阿平 2026-12-09 实测
+ * 80 passed 全绿）。把 `tr` 整只传进来，判据就能喂一个**假 t**，'哪句文案' 变成可跑的行为。
+ *
+ * ⚠️ 夹具必须**换值复验**：判据里用的假 t 值如果恰好等于一个可能的硬编码，
+ * 这条判据就量不出「有没有真读 tr」。见 `layout.test.ts` 里 2 条不同假值的断言。
+ */
+export function denseTipFrom(
+  points: AlarmPoint[],
+  count: number,
+  tr: TipI18n,
+  fmt: (atSecs: number) => string,
+): string {
+  return denseTipOf(points, count, tr.schedule.dayTruncated, fmt);
+}
+
+/**
+ * 降级块上那句 tooltip —— 纯函数，**文案和时刻格式化都由调用方给**。
+ *
+ * ## 为什么它必须能被真跑一遍（阿平 2026-12-09 指出）
+ *
+ * 这一处原在 `ScheduleTrack.svelte` 里，判据只钉得住「调用点传了 `dayCount`」,
+ * 钉不住「函数体里那句截断语该不该说」。实测两种绕法全绿：
+ *
+ * | 绕法 | 结果 |
+ * |---|---|
+ * | 函数体退回 `eb9ffa59` 那版（恒说「只显示了一部分」） | 77 passed |
+ * | `points.length < count` 写成 `<= count` | 77 passed |
+ *
+ * ⇒ 只有让它**收参数、返字符串**,才能拿三组输入真跑。
+ *
+ * ## 三种输出
+ *
+ * | 输入 | 输出 |
+ * |---|---|
+ * | 没点 | `""`（调用方 `{#if}` 不渲染浮层） |
+ * | 点是全的（`points.length === count`） | 只有时刻区间 |
+ * | 点被整格上限截过（`points.length < count`） | 截断语 + 时刻区间 |
+ *
+ * ⚠️ 边界是 `<` 不是 `<=`：两个数相等意味着「画的就是全部」,
+ * 这时说「只显示了一部分」是谎。这正是 B2 绕法要拦的那一格。
+ */
+export function denseTipOf(
+  points: AlarmPoint[],
+  count: number,
+  truncatedLabel: string,
+  fmt: (atSecs: number) => string,
+): string {
+  if (points.length === 0) return "";
+  const span = `${fmt(points[0].at)} – ${fmt(points[points.length - 1].at)}`;
+  return points.length < count ? `${truncatedLabel} · ${span}` : span;
 }
 
 /**
@@ -222,4 +289,39 @@ export function placePoints(
  */
 export function rowHasPointsInRange(pointsByDay: AlarmPoint[][]): boolean {
   return pointsByDay.some((ps) => ps.length > 0);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 横向时间轴（甘特）—— 2026-12-09 煊拍板改方向
+// ═══════════════════════════════════════════════════════════════════════
+//
+// 旧模型是「每天一格，格内按时刻**纵向**摆点」。煊的原话：
+//
+//   > 时间线应该是左到右，不应该垂直。垂直跟那条红线游标从认知上就对不上。
+//
+// 这是对的：纵向摆点时，点用**格内比例**定位，红线用**格序号 + 格内比例**
+// 定位 —— 两套坐标，视觉上必须互相换算才读得懂。横向之后两者同源：
+// 一切位置都是 `(t - winStart) / (winEnd - winStart)`。
+//
+// ⚠️ 分母是**窗口真实秒数**（`days[last].endAt - days[0].startAt`），
+//    不是 `天数 × 86400` —— 跨夏令时那天 23/25 小时，
+//    写死一天会让那天之后的所有点整体偏一小时，而**界面看起来完全正常**。
+
+/** 窗口边界：第一天的 00:00 → 最后一天的 24:00。空窗口 ⇒ null。 */
+export function windowBounds(days: ScheduleDay[]): { start: number; end: number } | null {
+  if (days.length === 0) return null;
+  return { start: days[0].startAt, end: days[days.length - 1].endAt };
+}
+
+/**
+ * 某一刻在窗口里的**线性位置**（0 = 窗口左端，1 = 右端）。
+ *
+ * 出界就夹住 —— 不抛、不返回 NaN。宁可画在边上（看得见「有个点」），
+ * 也不要让一个坏时间戳把整行 `left: NaN%` 抹掉。
+ */
+export function windowFraction(atSecs: number, start: number, end: number): number {
+  const span = end - start;
+  if (!(span > 0)) return 0;
+  const f = (atSecs - start) / span;
+  return f < 0 ? 0 : f > 1 ? 1 : f;
 }

@@ -764,17 +764,25 @@ pub struct ScheduleBoard {
     pub skipped: Vec<SkippedRow>,
 }
 
-/// 面板的三个范围 —— 定死这三个，不做日/周/月/年四视图（烊 2026-12-08）。
+/// 面板的四个范围 —— 定死这几个，不做日/周/月/年四视图（烊 2026-12-08）。
 ///
-/// | 范围 | 区间 |
-/// |---|---|
-/// | `last_week` | 前 7 天 → 今天 |
-/// | `today` | 今天一整天 |
-/// | `next_month` | 今天 → 30 天后 |
+/// | 范围 | 区间 | 格数 |
+/// |---|---|---|
+/// | `this_week` | **本周一 00:00 → 下周一 00:00** | 7 |
+/// | `last_week` | 前 7 天 → 今天 | 8 |
+/// | `today` | 今天一整天 | 1 |
+/// | `next_month` | 今天 → 30 天后 | 31 |
+///
+/// ⚠️ `this_week` 与 `last_week` **不是同一段时间**（2026-12-09 炫要「本周」时加的）：
+/// 前者是自然周，后者是滑动窗口，两者只在**周一整天**重合。
+///
+/// ⚠️ `last_week` 已经没有界面入口了（面板只剩 this_week / today / next_month），
+/// 但 **解析仍然认它** —— agent 工具口与旧客户端还传这个值，删了就是静默坏调用方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BoardRange {
     LastWeek,
+    ThisWeek,
     Today,
     NextMonth,
 }
@@ -796,6 +804,33 @@ impl BoardRange {
                     from = s;
                 }
                 (from, today_end)
+            }
+            Self::ThisWeek => {
+                // 本周 = 本地**周一 00:00 → 下周一 00:00**，固定 7 格。
+                //
+                // ⚠️ 跟 `LastWeek` 的区别就是煊 2026-12-09 要改的那一条：
+                //
+                // | | 起点 | 格数 | 语义 |
+                // |---|---|---|---|
+                // | `LastWeek` | 今天往前数 7 天 | **8**（含今天） | 「近一周」 |
+                // | `ThisWeek` | 本周一 | **7** | 「本周」 |
+                //
+                // 两者只在周一一整天重合。所以这不是改文案，是另一段时间。
+                //
+                // ⚠️ 逐日退 / 逐日进，**不能** `± n * 86400`：跨 DST 那天是
+                //    23/25 小时，算出来的“周一”会变成周日或周二。
+                let back = crate::domain::schedule::days_since_monday(now)?;
+                let mut from = today_start;
+                for _ in 0..back {
+                    let (s, _) = crate::domain::schedule::local_day_bounds(from - 1)?;
+                    from = s;
+                }
+                let mut end = from;
+                for _ in 0..7 {
+                    let (_, e) = crate::domain::schedule::local_day_bounds(end)?;
+                    end = e;
+                }
+                (from, end)
             }
             Self::NextMonth => {
                 let mut end = today_end;
@@ -1436,7 +1471,7 @@ mod tests {
 
     // ── board（界面要的按天网格）──
 
-    /// 三种范围各切出多少格 —— **这个是界面契约**，改了界面就会缺列或多列。
+    /// 四种范围各切出多少格 —— **这个是界面契约**，改了界面就会缺列或多列。
     #[test]
     fn board_range_gives_the_documented_number_of_days() {
         let db = db();
@@ -1446,11 +1481,63 @@ mod tests {
         let today = board(&db, None, BoardRange::Today, now).unwrap();
         assert_eq!(today.days.len(), 1, "今天 = 一格");
 
+        let this_week = board(&db, None, BoardRange::ThisWeek, now).unwrap();
+        assert_eq!(this_week.days.len(), 7, "本周 = 周一..周日，7 格");
+
         let week = board(&db, None, BoardRange::LastWeek, now).unwrap();
         assert_eq!(week.days.len(), 8, "近一周 = 前 7 天 + 今天");
 
         let month = board(&db, None, BoardRange::NextMonth, now).unwrap();
         assert_eq!(month.days.len(), 31, "未来一月 = 今天 + 30 天");
+    }
+
+    /// 「本周」= **自然周**：从本地周一 00:00 起到下周一 00:00，且现在落在里面。
+    ///
+    /// ⚠️ 三条都要：
+    /// - 7 格（数不对界面就多/少一列）
+    /// - 首格是**周一**（退错一天的话周四会显示成周三，而列都在、看不出错）
+    /// - 现在**在窗口里**（不然红线不画，用户看不到自己在哪）
+    #[test]
+    fn this_week_is_the_calendar_week_containing_now() {
+        use crate::domain::schedule::days_since_monday;
+        let db = db();
+        let now = now_secs();
+        let w = board(&db, None, BoardRange::ThisWeek, now).unwrap();
+
+        assert_eq!(w.days.len(), 7, "本周固定 7 格");
+        let from = w.days[0].start_at;
+        let end = w.days[6].end_at;
+        assert_eq!(days_since_monday(from), Some(0), "首格必须是周一");
+        assert_eq!(days_since_monday(end), Some(0), "终点必须是下周一 00:00");
+        assert!(
+            from <= now && now < end,
+            "现在（{now}）必须落在本周窗口 [{from}, {end}) 里，否则红线不画"
+        );
+        for pair in w.days.windows(2) {
+            assert_eq!(pair[0].end_at, pair[1].start_at, "格子必须首尾相接");
+        }
+    }
+
+    /// `ThisWeek` ≠ `LastWeek` —— 这就是煊 2026-12-09 要改的那一条。
+    ///
+    /// 只在**周一一整天**两者相同。其余六天起点都不同。所以「近一周 → 本周」
+    /// 不能只改标签。
+    #[test]
+    fn this_week_is_a_different_window_than_last_week() {
+        use crate::domain::schedule::days_since_monday;
+        let db = db();
+        let now = now_secs();
+        let this_week = board(&db, None, BoardRange::ThisWeek, now).unwrap();
+        let last_week = board(&db, None, BoardRange::LastWeek, now).unwrap();
+
+        assert_eq!((this_week.days.len(), last_week.days.len()), (7, 8));
+        // 今天不是周一 ⇒ 起点必须不同（周一那天两边重合，是允许的）
+        if days_since_monday(now) != Some(0) {
+            assert_ne!(
+                this_week.days[0].start_at, last_week.days[0].start_at,
+                "今天不是周一，两个窗口的起点就不该一样"
+            );
+        }
     }
 
     /// 格子必须**首尾相接** —— 中间断一秒，点就会掉进缝里消失。
