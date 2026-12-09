@@ -111,6 +111,25 @@ describe("② 真装配：`initManagers(wb)` 之后 `agents.list()` 拿得到真
     expect(rows.map((r) => r.instance.name)).toEqual(["阿呆", "阿证"]);
   });
 
+  it("⭐ `labelOf(id)` 从真源 nickname 渲 `Nickname(ID)`（不是 list() 那条合并的 name）", async () => {
+    // ⚠️ name 是 `nickname || id`（Rust 算好），nickname 是独立字段。
+    //    故意让 t3 的 name == nickname（分不出），er 干脆没有 nickname ——
+    //    labelOf 必须靠独立 nickname 字段，才能给出「小拓(t3)」和裸 id。
+    disk = [
+      { ...mkProfile("t3", "小拓"), nickname: "小拓" },
+      mkProfile("er", "er"),
+    ];
+
+    const wb = createWorkbenchStore();
+    await wb.loadAgents();
+    const mgr = (await freshManagers()).initManagers(wb);
+
+    expect(mgr.agents.labelOf("t3")).toBe("小拓(t3)");
+    expect(mgr.agents.labelOf("er")).toBe("er");
+    // roster 里没有的 agent（已删 / 还没扫到）⇒ 裸 id，不炸
+    expect(mgr.agents.labelOf("ghost")).toBe("ghost");
+  });
+
   it("⭐ `list()` 现读 store —— `loadAgents()` 之后再变，不用谁去「通知刷新」", async () => {
     // 先 init（此刻 profiles 还是空的）—— 这正是 App.svelte 里的真实顺序
     const wb = createWorkbenchStore();

@@ -353,6 +353,34 @@ describe("ownerMarks —— #作者 @归属", () => {
     const m = ownerMarks(item({ createdBy: "user", assignee: "user" }), "我");
     expect(m.assignee).toBe("我");
   });
+
+  it("⭐ 注入 labeler ⇒ agent 归属显示统一名（user 仍显示 meLabel）", () => {
+    const labeler = (id: string) => (id === "t3" ? "小拓(t3)" : id);
+    const m = ownerMarks(
+      item({ createdBy: "user", assignee: "agent:t3" }),
+      "煊",
+      labeler,
+    );
+    expect(m.author).toBe("煊");
+    expect(m.assignee).toBe("小拓(t3)"); // agent 走 labeler
+    expect(m.assigneeIsMe).toBe(false);
+  });
+
+  it("⭐ labeler 只作用于 agent:xxx；作者那侧也走同一个 labeler", () => {
+    const labeler = (id: string) => `${id}(统一)`;
+    const m = ownerMarks(
+      item({ createdBy: "agent:t1", assignee: "agent:t3" }),
+      "煊",
+      labeler,
+    );
+    expect(m.author).toBe("t1(统一)");
+    expect(m.assignee).toBe("t3(统一)");
+  });
+
+  it("⚠️ 不传 labeler ⇒ 退回裸 id（老行为，调用方没接时也别炸）", () => {
+    const m = ownerMarks(item({ createdBy: "user", assignee: "agent:t3" }), "煊");
+    expect(m.assignee).toBe("t3");
+  });
 });
 
 /**

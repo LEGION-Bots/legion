@@ -91,6 +91,15 @@ function buildManagers(wb: WorkbenchStore): Managers {
 
       /** 任意 agent 开着的工作台 —— `wb` 现在开的口子 */
       tabsOf: (agentId) => wb.tabsOfAgent(agentId),
+      /**
+       * ⭐ 从真源取 nickname，供 `agents.labelOf(id)` 渲 `Nickname(ID)`。
+       *
+       * 直接读 `wb.profiles`（含 nickname 的原始 DiscoveredAgent）——
+       * **不走 `instances()` 那条**，它在 `toAgent` 里把 nickname 丢了。
+       * 这里是响应式 getter（`wb.profiles` 是 `$state`），所以改名/新建后
+       * `labelOf` 立刻跟上，不用谁去通知刷新。
+       */
+      nicknameOf: (agentId) => wb.profiles.find((p) => p.id === agentId)?.nickname,
     },
 
     workbenches: {

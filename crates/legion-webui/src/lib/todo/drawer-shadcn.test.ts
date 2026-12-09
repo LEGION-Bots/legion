@@ -583,8 +583,11 @@ describe("详情里的元信息：作者总显示、列表要显示", () => {
   it("作者直接读 createdBy（不走 ownerMarks 的「同名去重」）", () => {
     // ⚠️ 这就是「作者显示不出来」的真凶：`ownerMarks` 在作者==归属时把 author 置 null
     //    （列表行需要，避免 `#煊 @煊`），详情要是也用它，自己建自己派的条目就没这行。
-    expect(src, "作者名必须来自 ownerName(item.createdBy, myName)").toContain(
-      "ownerName(item.createdBy, myName)",
+    // ⚠️ 2026-12-09 加了第 4 个 labeler 参数（统一显示名），签名变成
+    //    ownerName(item.createdBy, myName, null, labelOf) —— 守卫本意不变：
+    //    作者名必须来自 ownerName(item.createdBy, ...)，不被 ownerMarks 吞掉。
+    expect(src, "作者名必须来自 ownerName(item.createdBy, ...)").toMatch(
+      /ownerName\(\s*item\.createdBy\s*,\s*myName\s*,/,
     );
     expect(
       template,
