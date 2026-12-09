@@ -86,8 +86,10 @@ describe("铺满 / 滚动：一条规则管三档", () => {
 
 describe("位置一律是百分比 —— 一套坐标系", () => {
   it("点用 `pct(...)%` 定位，不是像素", () => {
-    expect(src("ScheduleTrack.svelte"), "点没有按窗口百分比定位").toContain(
-      'style="left: {pct(p.at)}%"',
+    // 不钉死引号闭合：点后面现在还拼了 shapeStyle(kind) 内联尺寸，
+    // 守的是「left 用百分比」这件事本身。
+    expect(src("ScheduleTrack.svelte"), "点没有按窗口百分比定位").toMatch(
+      /left: \{pct\(p\.at\)\}%/,
     );
   });
 

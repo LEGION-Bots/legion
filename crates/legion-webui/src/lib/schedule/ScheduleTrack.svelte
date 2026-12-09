@@ -46,6 +46,8 @@
   import type { Alarm, AlarmPoint, ScheduleDay, Trigger } from "./model";
   import { cellShapeOf, denseTipFrom, isMissed, todayIndex, windowFraction } from "./layout";
   import TimeGrid from "./TimeGrid.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Trash2 } from "@lucide/svelte";
   /** 浮层状态（单例）—— 一个面板只有一个 tooltip，不管有多少个点。见 `tip.svelte.ts` */
   import { tip } from "./hover-tip.svelte";
 
@@ -70,6 +72,10 @@
     denseMax?: number;
     /** 小时刻度（百分比）—— 只在今日/两日视图由面板给，7 天以上不传 */
     ticks?: number[];
+    /** 点名字前的色标 = 开关（点击切启停） */
+    onToggle: () => void;
+    /** 点行尾垃圾桶 = 请求删除（弹确认框，真正的删在 store） */
+    onRemove: () => void;
   }
 
   let {
@@ -81,6 +87,8 @@
     color,
     denseMax = 8,
     ticks = [],
+    onToggle,
+    onRemove,
   }: Props = $props();
 
   /** 点在窗口内的百分比 */
@@ -98,6 +106,24 @@
   /** 只有 active 是亮的；禁用 / 过期 / 未生效一律整行压暗（判据在 `alarmState`） */
   const dim = $derived(state !== "active");
   const kind = $derived(alarm.trigger.kind);
+
+  /**
+   * 四种触发类型的形状 —— 轨道上的点和左边符号**共用这一张表**（单一来源，改一处两边生效）。
+   * 煊 2026-12-09：点太大（daily 圆 13px），缩到跟左边符号一个量级（~10px）；
+   * once 菱形按「旋转后外接框 ≈ 圆点直径」定边长：10/√2 ≈ 7px，
+   * 6px 时旋转后外接框只有 8.5px、看着比别的小一圈（煊 16:38 指出）。
+   * 只给 width/height/border-radius —— 旋转由 CSS class 各自处理（轨道点带 translate，符号不带）。
+   */
+  const SHAPE: Record<string, { w: string; h: string; r: string }> = {
+    once: { w: "7px", h: "7px", r: "calc(var(--r-sm) / 4)" },
+    daily: { w: "10px", h: "10px", r: "50%" },
+    weekly: { w: "10px", h: "10px", r: "calc(var(--r-sm) / 4)" },
+    every: { w: "16px", h: "6px", r: "999px" },
+  };
+  function shapeStyle(k: string): string {
+    const s = SHAPE[k] ?? SHAPE.daily!;
+    return `width:${s.w};height:${s.h};border-radius:${s.r};`;
+  }
 
   /**
    * 每行的底纹都自己算一遍 —— 它是**纯函数**，没必要从面板传（多两个 prop 多两处错）。
@@ -286,18 +312,57 @@
 <div class="row" class:dim data-state={state} data-kind={kind} style="--ag: {color}">
   <div class="name">
     <!--
-      名字列左侧那颗小方块 = **这条闹钟在时间轴上的颜色**。
-      甘特图里没有它，点和行就对不上号（一排点不知道属于哪一行）。
+      名字列左侧那颗小方块 = **这条闹钟在时间轴上的颜色**（甘特图里没有它，
+      点和行就对不上号）。煊 2026-12-09 拍板：它同时兼做开关 —— 点一下切启停。
+      ⚠️ 用 `<button>` 不是 `<span>`：可点控件必须能聚焦、有 aria-label。
+         关态（enabled=false）画成空心，跟轨道上的 s-off 点同一个语言。
     -->
-    <span class="swatch"></span>
-    <span class="col">
-      <span class="nm" title={alarm.prompt}>{alarm.name}</span>
-      <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
-      <span class="meta">
-        <span class="when">{triggerText(alarm.trigger)}</span>
-        {#if stateText}<span class="tag">{stateText}</span>{/if}
+    <!--
+      煊 2026-12-09 拍板：左侧**整块**（色标 + 名字 + 副标题）都是开关，点哪都切启停。
+      菱形才 6px，只让色标可点太小了。做法：外层一个大 Button 吃点击，
+      色标降级成纯视觉 span（点击由外层承担），删除按钮独立在外、不嵌套。
+      ⚠️ 布局全用内联 style：scoped 样式打不过 shadcn Button 的 tailwind 类（size-6 的坑）。
+    -->
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class="toggle-zone"
+      style="flex: 1 1 auto; width: auto; height: auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); justify-content: flex-start; white-space: normal; text-align: left; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent;"
+      onclick={onToggle}
+      title={t().schedule.toggleHint}
+      aria-label={t().schedule.toggleHint}
+      data-action="toggle"
+    >
+      <span class="swatch-slot">
+        <span
+          class="swatch k-{kind} {!alarm.enabled ? 'off' : ''}"
+          style="{shapeStyle(kind)} {kind === 'once' ? 'transform: rotate(45deg);' : ''} background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
+        ></span>
       </span>
-    </span>
+      <span class="col">
+        <span class="nm" title={alarm.prompt}>{alarm.name}</span>
+        <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
+        <span class="meta">
+          <span class="when">{triggerText(alarm.trigger)}</span>
+          {#if stateText}<span class="tag">{stateText}</span>{/if}
+        </span>
+      </span>
+    </Button>
+    <!--
+      删除：hover 整行才露出来，平时不占地方。
+      物理删不可逆 ⇒ 只请求删除，确认框在面板那层（`RemoveDialog`）。
+    -->
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class="del"
+      onclick={onRemove}
+      title={t().schedule.removeHint}
+      aria-label={t().schedule.removeHint}
+      data-action="remove"
+    >
+      <Trash2 size={14} aria-hidden="true" />
+    </Button>
   </div>
 
   <div
@@ -338,7 +403,7 @@
         {#each bucket as p (p.at)}
           <span
             class="pt k-{kind} {stateClass(p)}"
-            style="left: {pct(p.at)}%"
+            style="left: {pct(p.at)}%; {shapeStyle(kind)}"
             data-tip={pointTip(p)}
           ></span>
         {/each}
@@ -385,17 +450,95 @@
     min-width: 0;
     border-right: 1px solid var(--border);
   }
+  /*
+   * 左边缘竖条带 —— 煊 2026-12-09 要的「左边条带更有味道」。
+   * 贴名字列最左、整行高、本行 agent 强调色（--ag）。用 ::before 不占 flex 宽度，
+   * 名字/符号的布局一律不动；padding-left 已留出 --pad-x，字不会被条带压到。
+   */
+  .name::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: var(--ag);
+  }
   .row:hover .name {
     background: var(--accent);
   }
 
+  /**
+   * 色标兼开关：可点 ⇒ 用 button。项目不开 preflight，button 有 UA 默认值，
+   * 这里显式 reset（border/padding/appearance），否则会被 `buttonface` 灰底糊掉。
+   */
+  /*
+   * 左边符号的固定槽位：形状随类型变（圆/方/菱形/胶囊，尺寸由内联 shapeStyle 给），
+   * 但占位恒 18px —— 否则 16px 的胶囊会把后面的名字挤得左右不齐。
+   */
+  .swatch-slot {
+    flex: 0 0 18px;
+    width: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
   .swatch {
-    flex: 0 0 8px;
-    width: 8px;
-    height: 8px;
-    /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
-    border-radius: calc(var(--r-sm) / 4);
+    /* 尺寸/圆角内联给（跟轨道点共用 SHAPE 表）；这里只留 reset + 交互 */
     background: var(--ag);
+    border: 1px solid transparent;
+    box-sizing: border-box;
+    padding: 0;
+    appearance: none;
+    cursor: pointer;
+    transition: box-shadow 120ms ease;
+  }
+  /* 点的是外层大按钮 ⇒ hover 反馈也挂在外层，色标跟着亮。
+     swatch 是子组件 class ⇒ 需 :global，否则 unused selector（同 .del 的坑）。 */
+  .toggle-zone:hover :global(.swatch) {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 关态：空心，跟轨道上的 s-off 点同一个语言（不是「错过」的红环） */
+  .swatch.off {
+    background: var(--background);
+    border-color: var(--ag);
+  }
+  /*
+   * ⚠️ 菱形旋转**不能**写在这里当 scoped 规则：swatch 的 class 是传给 shadcn Button
+   * 子组件的，Svelte 不给子组件加作用域 hash ⇒ `.swatch.k-once` 命不中（实测 computed
+   * transform: none，只留一个 unused selector 警告）。旋转写在内联 style 上（见上方模板）。
+   */
+
+  /**
+   * 行尾垃圾桶：hover 整行才显形，平时透明但保留命中区（不跳布局）。
+   * ⚠️ 必须 :global(.del)：del 的 class 传给 shadcn Button 子组件，Svelte 不给子组件
+   *    加作用域 hash ⇒ scoped `.del` 命不中，opacity:0 静默失效（删除按钮一直常显）。
+   *    实测：注入 opacity:0.2 !important 生效、原 scoped 规则 `d.matches()` 全 false。
+   *    用 `.row` 前缀保留本组件作用域，只把 .del 放开到全局（同菱形那类坑）。
+   */
+  .row :global(.del) {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 0;
+    appearance: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, color 120ms ease;
+  }
+  .row:hover :global(.del),
+  .row :global(.del):focus-visible {
+    opacity: 1;
+  }
+  .row :global(.del):hover {
+    color: var(--destructive);
   }
 
   .col {
@@ -483,30 +626,13 @@
     box-shadow: 0 0 0 1.5px var(--background);
   }
 
-  .pt.k-daily {
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-  }
-
-  .pt.k-weekly {
-    width: 12px;
-    height: 12px;
-    border-radius: calc(var(--r-sm) / 4);
-  }
-
+  /*
+   * 尺寸/圆角由 shapeStyle(kind) 内联给出 —— 跟左边符号共用 SHAPE 表，单一来源。
+   * CSS 这里只管「旋转」：轨道点自带 translate(-50%,-50%)，菱形再叠 rotate(45deg)。
+   * 别把 width/height 写回这里 —— 那样表里改了尺寸、这里不改，就对不上了。
+   */
   .pt.k-once {
-    width: 12px;
-    height: 12px;
-    /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
-    border-radius: calc(var(--r-sm) / 4);
     transform: translate(-50%, -50%) rotate(45deg);
-  }
-
-  .pt.k-every {
-    width: 18px;
-    height: 7px;
-    border-radius: 999px;
   }
 
   /* 还没到：半透明，但不空心 —— 空心留给「关着」和「错过」 */

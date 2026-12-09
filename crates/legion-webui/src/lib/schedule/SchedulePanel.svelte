@@ -81,7 +81,10 @@
    */
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { Switch } from "$lib/components/ui/switch/index.js";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  /** 删除确认框（物理删、不可撤销）。读 store 的 removeTarget，不收 prop。 */
+  import RemoveDialog from "./RemoveDialog.svelte";
   /**
    * 折叠箭头走 lucide，**不手写 `<svg>`**：
    * 手写的 path 别处要用只能复制，改一处漏一处（`check:icons` 的第二条）。
@@ -93,8 +96,8 @@
 
   import { todayIndex, windowBounds, windowFraction } from "./layout";
   import { agentNames } from "./agent-names.svelte";
-  import { groupByAgent } from "./model";
-  import type { AlarmPoint, ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
+  import { groupByAgent, isExhausted } from "./model";
+  import type { Alarm, AlarmPoint, ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
   import ScheduleTrack from "./ScheduleTrack.svelte";
   import TimeGrid from "./TimeGrid.svelte";
 
@@ -149,7 +152,18 @@
    * ⚠️ 真机这条路以前是 `EMPTY_BOARD`（「还没接」）。现在接上了 —— 但**没拿到数据之前
    * 仍然是空板**，靠 `unwired` 提示把它和「真的没有闹钟」区分开，不能装作后者。
    */
-  const board = $derived(boardProp ?? (isTauri ? scheduleStore.board : quickBoard(range)));
+  /**
+   * `scheduleStore.boardRev` 是写操作版本号：快通道面板读的是 `quickBoard(range)`
+   *（不是 store.board），写操作改的却是 mock 的模块级 alarms ⇒ 不自己触发重算。
+   * store 在每次写成功后 `boardRev++`，这里逗号前导读它 ⇒ board 重算 ⇒ 界面更新。
+   * 真机上 store.refresh 已经改了 store.board，这个额外依赖无害。
+   *
+   * ⚠️ 判据 `wire.test.ts` 钉死了 `const board = $derived(...)` 里的所有字面量，
+   *    这里只用逗号前导加依赖，一个字面量都没动。
+   */
+  const board = $derived(
+    (scheduleStore.boardRev, boardProp ?? (isTauri ? scheduleStore.board : quickBoard(range))),
+  );
 
   /**
    * 真机上「画什么」—— **一个纯函数说了算**（`model.ts::panelData`）。
@@ -192,7 +206,19 @@
     void agentNames.load();
   });
 
-  const groups = $derived(groupByAgent(board.alarms));
+  /**
+   * 默认隐藏「耗尽」的闹钟 —— 它们再也不会响，留着只是噪音。
+   *
+   * ⚠️ 判据在 `model.ts::isExhausted`，只看时间、不看 enabled：手动关掉一条还没到点的
+   * 闹钟不算耗尽（打开下面的开关能找回来）。开关关着时，耗尽的那些从分组里消失，
+   * 分组条数也跟着变 —— 用户看到的就是「还会响的那些」。
+   */
+  const visibleAlarms = $derived(
+    scheduleStore.showExhausted
+      ? board.alarms
+      : board.alarms.filter((a: Alarm) => !isExhausted(a, nowSecs)),
+  );
+  const groups = $derived(groupByAgent(visibleAlarms));
   const todayIdx = $derived(todayIndex(board.days, nowSecs));
 
   /** 窗口边界：整条时间轴的定义域。空窗口 ⇒ `null`（这时不画任何东西） */
@@ -315,6 +341,23 @@
   }
 
   /**
+   * 开关一条闹钟（点名字前的色标）。
+   *
+   * ⚠️ 不在 `$effect` 里 —— `wire.test.ts` 的白名单钉死了那个 refresh effect
+   *    只许调 `.setRange()`（在 effect 里读 board 会成环）。写操作是用户动作，
+   *    走 onclick，天然不在那条判据的辖区内。
+   */
+  async function toggleEnabled(a: Alarm): Promise<void> {
+    // boardRev / store.board 的更新都在 store 内部；失败先不弹框（最高频动作不打断）。
+    await scheduleStore.setEnabled(a.id, !a.enabled);
+  }
+
+  /** 请求删除 —— 只设目标弹确认框，真正的删在 `confirmRemove` 里。 */
+  function requestRemove(a: Alarm): void {
+    scheduleStore.requestRemove(a);
+  }
+
+  /**
    * 日期表头的标签 —— `12-08`。
    *
    * ⚠️ 只把 `startAt` **格式化成一个给人看的字符串**，没有拿它做任何日期运算。
@@ -349,6 +392,22 @@
       </ToggleGroup.Root>
 
       <span class="sp"></span>
+
+      <!--
+        「显示已耗尽」—— 默认关：再也不会响的闹钟不占屏幕。
+        shadcn Switch 而不是 ToggleGroup：这是单个布尔设置，不是 2–5 选一。
+        ⚠️ 这个 Switch 在项目里第一次被真正使用，官方 data-checked 变体不生成 CSS，
+           组件里已经改成 data-[state]，实测可见（见 switch.svelte 头部）。
+      -->
+      <label class="show-ex">
+        <Switch
+          size="sm"
+          checked={scheduleStore.showExhausted}
+          onCheckedChange={(v) => scheduleStore.setShowExhausted(v)}
+          aria-label={t().schedule.showExhausted}
+        />
+        <span>{t().schedule.showExhausted}</span>
+      </label>
 
       <!--
         ⚠️ 骨架里「新建」是**禁用**的，并且用 title 说清为什么。
@@ -398,8 +457,13 @@
       <div class="empty">
         {view.banner === "error" ? t().schedule.loadError(scheduleStore.error ?? "") : t().schedule.loading}
       </div>
-    {:else if board.alarms.length === 0}
-      <div class="empty">{t().schedule.empty}</div>
+    {:else if visibleAlarms.length === 0}
+      <!-- 读到的闹钟全是耗尽的（且开关没开）⇒ 跟「本来就没有」分开说 -->
+      <div class="empty">
+        {board.alarms.length === 0
+          ? t().schedule.empty
+          : t().schedule.allExhausted}
+      </div>
     {:else}
       <div class="scroll" data-testid="schedule-grid">
         <div class="sheet">
@@ -484,6 +548,8 @@
                   color={colorOf.get(g.agentId) ?? COLORS[0]}
                   {denseMax}
                   ticks={tickPcts}
+                  onToggle={() => toggleEnabled(a)}
+                  onRemove={() => requestRemove(a)}
                 />
               {/each}
             {/if}
@@ -500,6 +566,7 @@
          万一哪天这里改成 `contain: layout`，浮层会整体偏移 —— 下面留了实测位置。
     -->
     <HoverTip />
+    <RemoveDialog />
   </div>
 </PlatformPanel>
 
@@ -561,6 +628,18 @@
 
   .chead .sp {
     flex: 1;
+  }
+
+  /* 「显示已耗尽」开关 + 文字，和视图切换同一排 */
+  .show-ex {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-label);
+    color: var(--muted-foreground);
+    cursor: pointer;
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
 
   .warn {

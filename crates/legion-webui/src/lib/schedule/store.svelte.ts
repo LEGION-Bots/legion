@@ -50,6 +50,15 @@ function createScheduleStore() {
   let agentFilter = $state<string | null>(null);
 
   /**
+   * 默认隐藏「耗尽」的闹钟 —— 它们再也不会响，占着屏幕只是噪音。
+   *
+   * ⚠️ 这是界面状态，跟着 `range` 一样放 store（组件卸载会丢 `$state`）。
+   * 判据「耗尽」在 `model.ts::isExhausted`，只看时间、**不看 enabled** ——
+   * 手动关掉一条还没到点的闹钟不算耗尽，打开开关能把它找回来。
+   */
+  let showExhausted = $state(false);
+
+  /**
    * ⭐ **后端返回的那一整份，只存这一个。**
    *
    * 以前这里存三份（`alarms` / `days` / `skipped`），可它们本来就是 board 的三个字段 ——
@@ -95,8 +104,27 @@ function createScheduleStore() {
   let state = $state<ScheduleLoadState>("idle");
   let error = $state<string | null>(null);
 
+  /**
+   * 写操作版本号 —— **只给面板触发快通道重算用**（不是数据）。
+   *
+   * 快通道下面板读的是 `quickBoard(range)`，而写操作改的是 mock 的模块级 alarms：
+   * 两者没有响应式连接，不 ++ 的话点了开关界面不动。真机上 board 本身会变，
+   * 这个计数是冗余依赖、无害。判据 `wire.test.ts` 钉 board 表达式时把它当逗号前导。
+   */
+  let boardRev = $state(0);
+
   /** 界面上选中的那条（右侧详情 / 编辑）。 */
   let selectedId = $state<string | null>(null);
+
+  /**
+   * 待删除确认的那条（`RemoveDialog` 读它）。`null` = 没有确认框。
+   *
+   * ⚠️ 是**界面状态**，跟 `selectedId` 一起放 store —— 面板卸载仍记得，
+   * 也方便 `RemoveDialog` 这个独立组件读到（它不接收 prop）。
+   */
+  let removeTarget = $state<Alarm | null>(null);
+  /** 删除失败的 `WriteOutcome`（物理删没有回收站，失败必须显示在框里）。界面按 kind 查消息表。 */
+  let removeError = $state<Exclude<WriteOutcome, { kind: "ok" }> | null>(null);
 
   /**
    * 重新取一遍。
@@ -138,6 +166,11 @@ function createScheduleStore() {
     await refresh();
   }
 
+  /** 开 / 关「显示已耗尽」。纯界面过滤，不碰数据、不重新取数。 */
+  function setShowExhausted(next: boolean) {
+    showExhausted = next;
+  }
+
   async function create(input: AlarmInputPayload): Promise<Alarm> {
     const a = await ipc.call("createScheduleAlarm", { input });
     await refresh();
@@ -154,15 +187,46 @@ function createScheduleStore() {
     const out = await ipc.call("deleteScheduleAlarm", { id });
     // 选中项被删了 ⇒ 把选中态一起清掉，否则详情面板会停在一条不存在的记录上
     if (out.kind === "ok" && selectedId === id) selectedId = null;
-    if (out.kind === "ok") await refresh();
+    // ⚠️ 先 ++ 再 refresh：快通道的面板只读 boardRev（不读 board），必须让它在写后重算
+    if (out.kind === "ok") {
+      boardRev += 1;
+      await refresh();
+    }
     return out;
   }
 
   /** ⭐ 开关（最高频的动作，单独一条命令 —— 不走 `patch` 全量）。 */
   async function setEnabled(id: string, enabled: boolean): Promise<WriteOutcome> {
     const out = await ipc.call("setScheduleAlarmEnabled", { id, enabled });
-    if (out.kind === "ok") await refresh();
+    if (out.kind === "ok") {
+      boardRev += 1;
+      await refresh();
+    }
     return out;
+  }
+
+  function requestRemove(a: Alarm): void {
+    removeTarget = a;
+    removeError = null;
+  }
+
+  function cancelRemove(): void {
+    removeTarget = null;
+    removeError = null;
+  }
+
+  /** 确认删除。失败**不关框** —— 错误显示在它自己的上下文里。 */
+  async function confirmRemove(): Promise<boolean> {
+    if (!removeTarget) return false;
+    removeError = null;
+    const out = await remove(removeTarget.id);
+    if (out.kind !== "ok") {
+      // 不产文案（纯逻辑层不写用户文案）：只记 reason，界面去消息表查。
+      removeError = out;
+      return false;
+    }
+    removeTarget = null;
+    return true;
   }
 
   return {
@@ -171,6 +235,9 @@ function createScheduleStore() {
     },
     get agentFilter() {
       return agentFilter;
+    },
+    get showExhausted() {
+      return showExhausted;
     },
     get alarms() {
       return board.alarms;
@@ -197,6 +264,9 @@ function createScheduleStore() {
     get boardRange() {
       return boardRange;
     },
+    get boardRev() {
+      return boardRev;
+    },
     get state() {
       return state;
     },
@@ -209,13 +279,23 @@ function createScheduleStore() {
     set selectedId(v: string | null) {
       selectedId = v;
     },
+    get removeTarget() {
+      return removeTarget;
+    },
+    get removeError() {
+      return removeError;
+    },
     refresh,
     setRange,
     setAgentFilter,
+    setShowExhausted,
     create,
     update,
     remove,
     setEnabled,
+    requestRemove,
+    cancelRemove,
+    confirmRemove,
   };
 }
 

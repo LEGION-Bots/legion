@@ -310,6 +310,34 @@ export function groupByAgent(
 }
 
 /**
+ * ⭐ 这个闹钟在**时间上**还有没有触发的可能 —— 有 ⇒ `false`（还活着），没有 ⇒ `true`（耗尽）。
+ *
+ * ## 与 `enabled` 完全无关（煊 2026-12-09 拍板）
+ *
+ * `enabled=false` 只代表**没启用**，不代表**已经用过**。手动关掉一条还没到点的闹钟，
+ * 随时能再打开 —— 它没耗尽。所以这里一个字都不读 `enabled`，只看时间。
+ * 面板据此默认隐藏耗尽的闹钟；想看的话用「显示已耗尽」开关找回来。
+ *
+ * ## 两条耗尽的路
+ *
+ * | 类型 | 耗尽条件 |
+ * |---|---|
+ * | `once` | 触发时刻 `at` 已过（严格 `< now`）—— 一次性的，过了就不会再来 |
+ * | 重复（daily/weekly/every） | 活性窗口 `endAt` 已过 —— 窗口关了就不会再响 |
+ *
+ * - `endAt === null`（永不结束）的重复闹钟**永不耗尽**。
+ * - 还没到 `startAt` 的（未生效）**不算耗尽** —— 将来会生效。
+ * - `endAt` 是含端点的：正好等于 `now` 的那一刻还在窗口内，不算耗尽。
+ *
+ * 纯函数、无副作用，判据在 `exhausted.test.ts`（含 enabled 两个方向的负向注入）。
+ */
+export function isExhausted(a: Alarm, nowSecs: number): boolean {
+  if (a.trigger.kind === "once") return a.trigger.at < nowSecs;
+  // 重复类型：只有窗口关了才会耗尽；`null` = 永不结束
+  return a.window.endAt !== null && a.window.endAt < nowSecs;
+}
+
+/**
  * 行内排序键 —— **一天里的哪个时刻**。
  *
  * `every` 没有「一天里的时刻」⇒ 排在最后（它的点多而均匀，排前面会挤掉别人）。
