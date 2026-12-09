@@ -21,11 +21,12 @@ legion-core = { path = "../legion-core" }
 # ⚠️ 必须是 git 依赖、不能写 path：CI 只 checkout legion 一个仓，旁边没有
 #    computer-use，path 会在 manifest 阶段就 failed to read Cargo.toml（os error 3），
 #    cargo test 一个字都跑不到。ides-core 同为私有仓 + git 依赖，照抄同一套凭证机制。
-# rev 钉死到 9fe04b6f（PR #18 merge：macOS 孤儿回收 + Windows reclaim 回归修复
-# + 自建 runner 改用系统 Chrome；含此前的登录态优雅关闭 / cfg(windows) / clippy 修复；与 Cargo.lock 一致）。
+# rev 钉死到 8103886f（PR #19 merge：eval/callOn 异常带出页面抛出的 message + 堆栈；
+# PR #20：rust-cache cache-bin:false 修自建 Windows runner 误删 rustup.exe，main 已重绿；
+# 含此前的 macOS 孤儿回收 / 系统 Chrome / 登录态优雅关闭等修复；与 Cargo.lock 一致）。
 # ⚠️ `cdp` feature 必开：不开的话 `browser::run` / `launch` 全是 `unsupported` 空壳，
 #    编译能过、跑起来永远报「requires the cdp feature」。
-computer-use = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git", rev = "9fe04b6fc1b4808f305dcbd1062c74ab62debc34", features = ["cdp"] }
+computer-use = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git", rev = "8103886f0beb80ba9229a3d3ca1556c856f1c2df", features = ["cdp"] }
 
 # 传呼中心（#817）。
 # ⚠️ 为什么 guidance 要引它而不是写一份字面量：
