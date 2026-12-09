@@ -19,10 +19,21 @@
  */
 
 import type { AgentInstance, AgentRow } from "./types";
+import { agentLabel } from "$lib/agent/label";
 
 export type AgentManager = {
   /** 列出所有 agent（含最后一条消息预览 + 它开着/pin 的工作台） */
   list: () => Promise<AgentRow[]>;
+
+  /**
+   * ⭐ **agent id → 统一显示名 `Nickname(ID)`**（煊 2026-12-09 定）——
+   * 所有要显示 agent 名字的模块都走这一个出口，改格式只改 {@link agentLabel}。
+   *
+   * - nickname 从真源 `wb.profiles` 取，**不经过 `list()` 那条被合并的 `name`**
+   *   （`toAgent` 把 nickname 丢了，只留 `name = nickname || id`，分不出「没起」和「起得一样」）。
+   * - roster 里没有 / 没 nickname / 还没加载完 ⇒ 退化成裸 id（真实状态，不是 bug）。
+   */
+  labelOf: (id: string) => string;
 
   // ⬜ 运维档 · 待做（等真后端）：get / start / stop / updateConfig / logs
   // ❌ 分配档 · **不做**：setPermissions / installWorkbench
@@ -47,6 +58,11 @@ export function createAgentManager(deps: {
    * ~~原先叫 `workbenchOf`（返回单个 id，1:1 绑定）~~ —— 那个模型已废。
    */
   tabsOf: (agentId: string) => string[];
+  /**
+   * ⭐ 从真源取 nickname —— 只有 id 时也能拿。
+   * 缺省 / 找不到 ⇒ `undefined`，`labelOf` 会退化成裸 id。
+   */
+  nicknameOf: (agentId: string) => string | undefined;
 }): AgentManager {
   return {
     list: async () =>
@@ -57,5 +73,6 @@ export function createAgentManager(deps: {
           openTabs: deps.tabsOf(instance.id),
         };
       }),
+    labelOf: (id) => agentLabel(deps.nicknameOf(id), id),
   };
 }
