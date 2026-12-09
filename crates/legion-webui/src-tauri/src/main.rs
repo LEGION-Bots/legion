@@ -838,6 +838,27 @@ fn read_current_doc() -> Result<Option<legion_core::document::ShowResult>, Strin
     legion_core::document::read_current().map_err(|e| e.to_string())
 }
 
+/// ⭐ Phase2 · 右栏投屏开播：attach 到 agent 浏览器，返回 MJPEG URL 给 `<img>`。
+///
+/// 这是**用户点界面**触发的（不是 agent tool）。重活（连 CDP、等首帧最长 20s）
+/// 进线程池，别卡住 IPC 线程 —— 照 `open_external` 的模板。
+/// session key 用 agentId：浏览器 per-agent，同一时刻一条投屏流。
+#[tauri::command]
+async fn cast_start(agent: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        legion_ides::cast_tool::cast_start(&agent, &profile)
+    })
+    .await
+    .map_err(|e| format!("投屏任务执行失败：{e}"))?
+}
+
+/// ⭐ Phase2 · 右栏投屏停播：停帧源、让帧泵退出、名额归还。不动浏览器/profile。
+#[tauri::command]
+fn cast_close(agent: String) -> Result<(), String> {
+    legion_ides::cast_tool::cast_close(&agent)
+}
+
 /// ⭐ **用外部浏览器窗口展示一个文件**（HTML 报告 / 任意浏览器能渲染的东西）。
 ///
 /// `--app` 模式：没有地址栏 / 标签栏 / 工具栏 —— 用户看到的只有内容本身。
@@ -3598,6 +3619,9 @@ fn main() {
             open_in_browser,
             read_current_doc,
             open_external,
+            // ⭐ Phase2 · 右栏投屏（用户点界面触发，非 agent tool）
+            cast_start,
+            cast_close,
             open_with_default,
             reveal_in_folder,
             // 气泡文件卡：批量判存在（#1285）
