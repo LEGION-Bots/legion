@@ -66,9 +66,13 @@ describe("夹具里的 fired", () => {
   });
 
   it("未来的点一律不算响过", () => {
-    const b = boardNow();
+    // ⚠️ 用 nextMonth 而不是 today：夹具的点是每天固定时刻（如晨间巡检 09:00），
+    //    晚上跑时「今天」的点已全部过去，today range 里 `p.at > now()` 恒为空 ——
+    //    白天绿、晚上挂的时间过敏测试。nextMonth 盖今天起 31 天，任何时刻都
+    //    保证有未来点；验的仍是同一件事（未来点 fired=false），换个稳的取样范围。
+    const b = scheduleMockHandlers.scheduleBoard({ range: "nextMonth" });
     const future = b.days.flatMap((d) => d.points).filter((p) => p.at > now());
-    expect(future.length, "今天之后应该还有未来的点（否则空转）").toBeGreaterThan(0);
+    expect(future.length, "未来一个月里应该还有未来的点（否则空转）").toBeGreaterThan(0);
     for (const p of future) {
       expect(p.fired, `未来的点（${p.at}）被标成响过了 —— 界面会画成实心`).toBe(false);
     }
