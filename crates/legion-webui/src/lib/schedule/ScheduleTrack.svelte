@@ -44,7 +44,7 @@
 
   import { alarmState } from "./model";
   import type { Alarm, AlarmPoint, ScheduleDay, Trigger } from "./model";
-  import { cellShapeOf, denseTipOf, isMissed, todayIndex, windowFraction } from "./layout";
+  import { cellShapeOf, denseTipFrom, isMissed, todayIndex, windowFraction } from "./layout";
   import TimeGrid from "./TimeGrid.svelte";
   /** 浮层状态（单例）—— 一个面板只有一个 tooltip，不管有多少个点。见 `tip.svelte.ts` */
   import { tip } from "./hover-tip.svelte";
@@ -231,7 +231,7 @@
   function denseTip(bucket: AlarmPoint[], count: number): string {
     // 逻辑全在 `layout.denseTipOf`（有 3 条行为判据）。这里只做两件事：
     // 把 i18n 文案和时刻格式化器递给它 —— 它们依赖 `t()`，纯函数层不能有。
-    return denseTipOf(bucket, count, t().schedule.dayTruncated, stamp);
+    return denseTipFrom(bucket, count, t(), stamp);
   }
 
   /**

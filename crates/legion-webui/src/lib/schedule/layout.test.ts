@@ -9,6 +9,7 @@ import {
   TICK_MAX,
   cellShape,
   cellShapeOf,
+  denseTipFrom,
   denseTipOf,
   isMissed,
   indexPoints,
@@ -124,9 +125,7 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
     //    ⚠️ 这条是**文本断言**，边界说清楚：它挡得住有人换实参，挡不住有人连断言一起改。
     //    真行为判据是上面 `denseTipOf` 那 3 条 —— 而这个仓库没有 jsdom（组件渲染起不来），
     //    「组件传的是哪句 i18n」这一层在当前设施下没有行为判据，只能靠文本 + review。
-    expect(body).toMatch(
-      /return denseTipOf\(bucket,\s*count,\s*t\(\)\.schedule\.dayTruncated,\s*stamp\)/,
-    );
+    expect(body).toMatch(/return denseTipFrom\(bucket,\s*count,\s*t\(\),\s*stamp\)/);
     expect(body).not.toMatch(/bucket\.length\s*<\s*count/);
   });
 });
@@ -357,5 +356,45 @@ describe("rowHasPointsInRange —— 空行 vs 没数据", () => {
 
   it("任意一格有点 ⇒ true", () => {
     expect(rowHasPointsInRange([[pt("a", T0)], []])).toBe(true);
+  });
+});
+
+describe("denseTipFrom —— 「组件传的是哪句 i18n」这一层（假 t，无 jsdom）", () => {
+  /*
+   * 2026-12-09 阿平第四次核：⑤ 收紧到四个实参之后，文本断言挡住了「换实参」，
+   * 但「挑哪句文案」本身仍在组件里，只能用正则守。把 `tr` 传进纯函数后，
+   * 这里喂一个**带诱饵键的假 t**：真去读错键 ⇒ 输出里出现诱饵文案 / undefined ⇒ 红。
+   */
+  const three = [pt("a", T0 + 1), pt("a", T0 + 2), pt("a", T0 + 3)];
+  const fmt = (at: number) => `T${at - T0}`;
+  const fake = {
+    schedule: {
+      dayTruncated: "TRUNC",
+      state: { missed: "WRONG_KEY" },
+    },
+  };
+
+  it("⚠️ 截断语取 `schedule.dayTruncated`，不是别的键、也不是空串", () => {
+    const out = denseTipFrom(three, 500, fake, fmt);
+    expect(out).toBe("TRUNC · T1 – T3");
+    expect(out).not.toContain("WRONG_KEY");
+  });
+
+  it("没被截 ⇒ 不带截断语", () => {
+    expect(denseTipFrom(three, 3, fake, fmt)).toBe("T1 – T3");
+  });
+
+  it("⚠️ 换值复验：截断语和时刻都必须跟着入参走（挡硬编码）", () => {
+    /*
+     * 上面那条的假值恰好叫 "TRUNC" —— 如果实现里写死 `"TRUNC"`，它照样绿。
+     * **夹具的值本身成了判据的盲区**（t3 2026-12-09 实测：硬编码 "TRUNC" 82 passed 全绿）。
+     * 所以这里换一个完全不同的假值 + 换一个完全不同的 fmt，两个都必须跟着变；
+     * 连「硬编码整串 `"TRUNC · T1 – T3"`」也被这条挡住。
+     */
+    const other = { schedule: { dayTruncated: "其他截断语" } };
+    const fmt2 = (at: number) => `A${at}`;
+    const out = denseTipFrom(three, 500, other, fmt2);
+    expect(out).toBe(`其他截断语 · A${T0 + 1} – A${T0 + 3}`);
+    expect(out).not.toContain("TRUNC");
   });
 });

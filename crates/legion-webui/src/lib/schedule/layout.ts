@@ -72,6 +72,28 @@ export function cellShapeOf(
   return cellShape(count);
 }
 
+/** 降级块 tooltip 需要的那一小撮 i18n 文案 —— 只声明用到的键，别把整个 t 的类型拖进来。 */
+export type TipI18n = { schedule: { dayTruncated: string } };
+
+/**
+ * 降级块的 tooltip：**「挑哪句 i18n」这件事在这里，不在组件里**。
+ *
+ * ⚠️ 为什么要有这一层：`denseTipOf` 只收一个拼好的字符串，于是「组件传的是不是那句
+ * 截断语」只能靠源码文本断言守 —— 换文案、传空串都测不出来（阿平 2026-12-09 实测
+ * 80 passed 全绿）。把 `tr` 整只传进来，判据就能喂一个**假 t**，'哪句文案' 变成可跑的行为。
+ *
+ * ⚠️ 夹具必须**换值复验**：判据里用的假 t 值如果恰好等于一个可能的硬编码，
+ * 这条判据就量不出「有没有真读 tr」。见 `layout.test.ts` 里 2 条不同假值的断言。
+ */
+export function denseTipFrom(
+  points: AlarmPoint[],
+  count: number,
+  tr: TipI18n,
+  fmt: (atSecs: number) => string,
+): string {
+  return denseTipOf(points, count, tr.schedule.dayTruncated, fmt);
+}
+
 /**
  * 降级块上那句 tooltip —— 纯函数，**文案和时刻格式化都由调用方给**。
  *
