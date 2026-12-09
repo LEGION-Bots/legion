@@ -53,6 +53,7 @@
    * 是 `"email" | "sms"` —— **不是** `"phone"`）。
    */
 
+  import { fly } from "svelte/transition";
   import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "$lib/components/ui/field/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -71,7 +72,23 @@
   import type { AuthFailureReason } from "$lib/ipc/contract";
   import { isDevBuild } from "$lib/platform/build-mode";
 
-  let { auth }: { auth: AuthStore } = $props();
+  /**
+   * 品牌过场最短停留（煊 2026-12-09：「登录要故意停留 5s 展现品牌」）。
+   * 登录 IPC 本身要 2-5s，这段耗时算在 5s 里 —— 停满 5s 才放主界面上来。
+   */
+  const BRAND_HOLD_MS = 5000;
+
+  /**
+   * `branding` 跟 `Root.svelte` 双向绑定：这里是「过场演到哪」的发布端。
+   * `Root` 拿它当门 —— true 时即使 `auth.signedIn` 已经 true 也不切主界面。
+   */
+  let {
+    auth,
+    branding = $bindable(false),
+  }: {
+    auth: AuthStore;
+    branding?: boolean;
+  } = $props();
 
   /**
    * 登录框那块 DOM —— 只用来让背景的**中心暗区跟着它走**。
@@ -210,8 +227,22 @@
       return;
     }
     localError = "";
-    // 失败时 `auth.error` 会有值，界面据此显示文案；成功则 Root 直接切走
-    await auth.signIn(code);
+
+    // ⭐ 关门 + 表单消失 + LEGION 居中（煊 2026-12-09）。
+    //    必须在 signIn 之前置位：signIn 成功会立刻把 auth.signedIn 拉成 true，
+    //    那时 Root 看到 branding=true 才不会抢着把这一页卸掉。
+    branding = true;
+    const startedAt = Date.now();
+    // 失败时 `auth.error` 会有值，界面据此显示文案；这里退出过场、恢复表单
+    const ok = await auth.signIn(code);
+    if (!ok) {
+      branding = false;
+      return;
+    }
+    // 成功：IPC 耗时算在 5s 内，停满 BRAND_HOLD_MS 再把门打开放主界面上来
+    const rest = BRAND_HOLD_MS - (Date.now() - startedAt);
+    if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
+    branding = false;
   }
 
   function changeIdentifier() {
@@ -238,13 +269,48 @@
   `background-color` 当余晖/暗区的底色。根节点透明 ⇒ 读到 rgba(0,0,0,0) ⇒
   画面会被越擦越黑。别为了「透明底」把这个类删掉。
 -->
-<div class="bg-background relative grid min-h-svh place-items-center overflow-hidden pt-[8vh] pb-4">
+<!--
+  ⚠️ `pt-[8vh]` 是表单态专用的重心下移。品牌过场态要把 LEGION 大字放到**正中央**，
+  所以过场时去掉这 8vh 偏移，让 `place-items-center` 真正把它居中。
+-->
+<div
+  class="bg-background relative grid min-h-svh place-items-center overflow-hidden {branding
+    ? ''
+    : 'pt-[8vh] pb-4'}"
+>
   <!--
     ═══════════ 主列：LEGION 大字 + 无框表单 ═══════════
 
     ⚠️ `relative z-10` 不是可选的：canvas 在 DOM 里排在**后面**（这样 `bind:this`
     先于 action 赋值，见下面 canvas 的注释），所以必须靠 z-index 把它压到底下。
   -->
+  {#if branding}
+    <!--
+      ⭐ **品牌过场**（煊 2026-12-09）：表单消失、LEGION 大字移到正中央、转圈等待。
+
+      这层和 `Root.svelte` 的 `bind:branding` 门配套 —— 门关着时 `auth.signedIn`
+      哪怕已经 true，主界面也上不来，这层就稳稳占住屏；满 5s 后这里把 `branding`
+      置回 false，门开，`Root` 才切到主界面。
+
+      ⚠️ 过场态**不渲染** `stackEl`（表单主列）—— `canvas` 的 `loginField` action
+      会把 focus 退回画布中心，中心暗区正好跟着大字走，不用额外处理。
+    -->
+    <div class="relative z-10 flex flex-col items-center gap-6" in:fly={{ y: 18, duration: 450 }}>
+      <h1
+        class="text-foreground text-center text-[clamp(56px,13vw,120px)] leading-none font-semibold tracking-[0.22em] uppercase [text-indent:0.22em] select-none"
+      >
+        {t().auth.appName}
+      </h1>
+      <div class="text-muted-foreground flex items-center gap-2.5 text-sm" aria-live="polite">
+        <!-- 跟 TopupDialog 同款 token spinner：border-foreground/30 底 + border-t-foreground 转圈 -->
+        <span
+          class="border-foreground/30 border-t-foreground size-4 animate-spin rounded-full border-2"
+          aria-hidden="true"
+        ></span>
+        <span>{t().auth.signingIn}</span>
+      </div>
+    </div>
+  {:else}
   <div class="relative z-10 w-full max-w-sm px-6" bind:this={stackEl}>
     <header class="mb-7 flex flex-col items-center gap-2.5">
       <!--
@@ -459,6 +525,7 @@
       </div>
     {/if}
   </div>
+  {/if}
 
   <!--
     ═══════════ 背景：粒子场 ═══════════

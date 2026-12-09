@@ -37,10 +37,22 @@
   import { getAuth } from "$lib/auth/state.svelte";
 
   const auth = getAuth();
+
+  /**
+   * 登录**品牌过场**进行中 —— 由 `LoginPage` 通过 `bind:branding` 置位。
+   *
+   * 煊 2026-12-09：登录要故意停留 5s 展现品牌（表单消失、LEGION 大字移到正中）。
+   * `auth.signIn()` 成功后 `auth.signedIn` 立刻变 true，但这段过场期间**不切主界面** ——
+   * 门关上，等过场满 5s、`LoginPage` 自己把 `branding` 置回 false，这里才放行。
+   *
+   * ⚠️ 默认 `false` 是刻意的：启动即从磁盘读到已登录的用户**直奔主界面**，
+   *    不走过场（过场是「这一次登录动作」的礼节，不是每次启动都演一遍）。
+   */
+  let branding = $state(false);
 </script>
 
-{#if auth.signedIn}
+{#if auth.signedIn && !branding}
   <App />
 {:else}
-  <LoginPage {auth} />
+  <LoginPage {auth} bind:branding />
 {/if}
