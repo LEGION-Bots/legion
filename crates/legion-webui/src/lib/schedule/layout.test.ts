@@ -101,6 +101,12 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
     expect(src).not.toMatch(/schedule\.dense\(bucket\.length\)/);
     // ③ dayCount 的来源必须是 counts 兜底，而不是恒等于 bucket.length
     expect(src).toMatch(/counts\?\.\[alarm\.id\]\s*\?\?\s*bucket\.length/);
+    // ④ 「点只显示了一部分」只在真被截过时说
+    //    2026-12-09 阿平指出这条没有判据守着：把调用改回 `denseTip(bucket, bucket.length)`，
+    //    8 files / 77 passed 全绿 ⇒ 这个谎将来谁碰一下就会静默复活。
+    //    跟 ①②③ 是同一件事：文案说得比数据狠，而判据没量到文案。
+    expect(src).toMatch(/denseTip\(bucket,\s*dayCount\)/);
+    expect(src).not.toMatch(/denseTip\(bucket,\s*bucket\.length\)/);
   });
 });
 
