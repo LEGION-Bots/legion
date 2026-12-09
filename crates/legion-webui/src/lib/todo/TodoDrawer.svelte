@@ -41,6 +41,7 @@
   import { getLocale, t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
   import { agentIds } from "./agent-ids.svelte";
+  import { getManagers } from "$lib/managers/managers.svelte";
   import {
     assigneeCandidates,
     dateInputToIso,
@@ -299,10 +300,15 @@
    *    （列表行需要，避免 `#煊 @煊`），而详情要的就是「这条谁建的」，跟派给谁无关。
    *    直接读 `createdBy`，少一个会静默吞掉信息的中间层。
    */
-  const authorName = $derived(item ? ownerName(item.createdBy, myName) : null);
+  /**
+   * agent 裸 id → 统一显示名 `Nickname(ID)`（真源现算，不缓存）。
+   */
+  const labelOf = (id: string) => getManagers().agents.labelOf(id);
+
+  const authorName = $derived(item ? ownerName(item.createdBy, myName, null, labelOf) : null);
 
   function marks(it: TodoItem) {
-    return ownerMarks(it, myName);
+    return ownerMarks(it, myName, labelOf);
   }
 
   /**
@@ -886,7 +892,7 @@
                   class={cn(optBtn, item.assignee === `agent:${name}` && optOn)}
                   onclick={() => void setAssignee(`agent:${name}`)}
                 >
-                  <span class="mk assignee"><span class="sig">@</span>{name}</span>
+                  <span class="mk assignee"><span class="sig">@</span>{labelOf(name)}</span>
                 </Button>
               {/each}
               {#if agentLoadFailed}

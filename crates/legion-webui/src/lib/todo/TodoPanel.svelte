@@ -51,6 +51,7 @@
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
   import { agentIds } from "./agent-ids.svelte";
+  import { getManagers } from "$lib/managers/managers.svelte";
   import {
     GROUP_ICON,
     LIST_ICON,
@@ -899,8 +900,14 @@
    */
   const myName = $derived(t().todo.badge.me);
 
+  /**
+   * agent 裸 id → 统一显示名 `Nickname(ID)`。
+   * 从真源 `wb.profiles` 现算，改名/新建后自动跟上（不缓存、不发第二次 listAgents）。
+   */
+  const labelOf = (id: string) => getManagers().agents.labelOf(id);
+
   function marks(item: TodoItem) {
-    return ownerMarks(item, myName);
+    return ownerMarks(item, myName, labelOf);
   }
 
   const smartViews: TodoSmartView[] = ["all", "starred", "planned", "assigned"];
@@ -1809,7 +1816,7 @@
             </ContextMenu.RadioItem>
             {#each assignees as name (name)}
               <ContextMenu.RadioItem value={`agent:${name}`} closeOnSelect>
-                {`@${name}`}
+                {`@${labelOf(name)}`}
               </ContextMenu.RadioItem>
             {/each}
           </ContextMenu.RadioGroup>

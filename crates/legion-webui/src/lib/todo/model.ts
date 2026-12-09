@@ -482,34 +482,47 @@ export function ownerKey(raw: string | null | undefined): string | null {
   return raw;
 }
 
-/** 从 `user` / `agent:xxx` 取出**给人看的名字**。 */
+/**
+ * 从 `user` / `agent:xxx` 取出**给人看的名字**。
+ *
+ * @param labeler 可选：把 agent 裸 id 渲成统一显示名（`Nickname(ID)`）。
+ *   **纯函数不碰 store** —— 由调用方注入 `getManagers().agents.labelOf`。
+ *   不传就退回裸 id（老行为，测试夹具也靠这条）。
+ */
 export function ownerName(
   raw: string | null | undefined,
   meLabel: string,
   fallback?: string | null,
+  labeler?: (id: string) => string,
 ): string | null {
   if (!raw) return null;
   if (raw === "user") return meLabel;
   const agent = assigneeAgentName(raw);
-  return agent ?? fallback ?? null;
+  if (agent === null) return fallback ?? null;
+  return labeler ? labeler(agent) : (fallback ?? agent);
 }
 
 /**
  * 算出这一行归属位要画什么。
  *
  * @param currentUserName 当前用户的显示名（**从 account 注入**，纯函数不碰 store）
+ * @param labeler 可选：agent 裸 id → 统一显示名（同 {@link ownerName}）。
  */
-export function ownerMarks(item: TodoItem, currentUserName: string): OwnerMarks {
+export function ownerMarks(
+  item: TodoItem,
+  currentUserName: string,
+  labeler?: (id: string) => string,
+): OwnerMarks {
   // ⚠️ 先归一，再比较（别拿原始字符串直接 ===）
   const aKey = ownerKey(item.createdBy);
   const bKey = ownerKey(item.assignee);
 
-  const assignee = ownerName(item.assignee, currentUserName);
+  const assignee = ownerName(item.assignee, currentUserName, null, labeler);
   const same = aKey !== null && aKey === bKey;
 
   return {
     // 作者与归属同一人 ⇒ 不画作者（避免「#煊 @煊」）
-    author: same ? null : ownerName(item.createdBy, currentUserName),
+    author: same ? null : ownerName(item.createdBy, currentUserName, null, labeler),
     assignee,
     assigneeIsMe: item.assignee === "user",
   };
