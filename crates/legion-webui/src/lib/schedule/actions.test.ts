@@ -31,10 +31,12 @@ function stripComments(src: string): string {
 describe("开关：色标兼做开关，点击走 store.setEnabled", () => {
   it("色标是带 onclick 的控件（不是死 span），且关态有 off 标记", () => {
     const src = stripComments(track());
-    const sw = src.slice(src.indexOf('class={!alarm.enabled ? "swatch off"'), src.indexOf('class={!alarm.enabled ? "swatch off"') + 600);
+    const anchor = 'class="swatch k-{kind}';
+    const sw = src.slice(src.indexOf(anchor), src.indexOf(anchor) + 600);
     expect(sw).toMatch(/onclick=\{onToggle\}/);
     expect(sw).toContain('data-action="toggle"');
-    expect(sw).toMatch(/class=\{!alarm\.enabled \? "swatch off"/);
+    // 关态仍有 off 标记（形状随类型变，但开关语义不变）
+    expect(sw).toMatch(/\!alarm\.enabled \? 'off' : ''/);
   });
 
   it("面板的 onToggle 真的调 setEnabled（不是空函数）", () => {
@@ -104,11 +106,39 @@ describe("耗尽隐藏：默认过滤 + Switch 可找回", () => {
   });
 });
 
-describe("菱形减半", () => {
-  it("once 点是 6px（原来 12px，煊要缩小一半）", () => {
+describe("形状：轨道点与左边符号共用 SHAPE 表", () => {
+  it("四种形状定义在 SHAPE 表里，尺寸逐字钉死（点太大→缩到 ~10px，菱形保持 6px）", () => {
     const src = stripComments(track());
-    const k = src.slice(src.indexOf(".pt.k-once"), src.indexOf(".pt.k-once") + 200);
-    expect(k).toMatch(/width:\s*6px/);
-    expect(k).toMatch(/height:\s*6px/);
+    const tbl = src.slice(src.indexOf("const SHAPE"), src.indexOf("function shapeStyle"));
+    expect(tbl).toMatch(/once:\s*\{ w: "6px", h: "6px"/);
+    expect(tbl).toMatch(/daily:\s*\{ w: "10px", h: "10px"/);
+    expect(tbl).toMatch(/weekly:\s*\{ w: "10px", h: "10px"/);
+    expect(tbl).toMatch(/every:\s*\{ w: "16px", h: "6px"/);
+  });
+
+  it("轨道点和左边符号都走 shapeStyle(kind)，不允许各自写死尺寸", () => {
+    const src = stripComments(track());
+    // 两处调用：轨道点 style 一处、符号 style 一处 —— 正好 2 次
+    const calls = src.match(/shapeStyle\(kind\)/g) ?? [];
+    expect(calls.length, "轨道点和符号必须共用 shapeStyle —— 各写各的会漂移").toBe(2);
+    // CSS 里不许再留 .pt.k-* 的死尺寸（否则表里改了、CSS 不改，判据又咬空）
+    expect(src).not.toMatch(/\.pt\.k-daily\s*\{[^}]*width:/);
+  });
+
+  it("左边符号的菱形旋转走内联（scoped .swatch.k-once 命不中 shadcn 子组件）", () => {
+    const src = stripComments(track());
+    // 符号 style 上必须有 once → rotate 的内联分支
+    expect(src).toMatch(/kind === 'once' \? 'transform: rotate\(45deg\);'/);
+    // 不许退回无效的 scoped 规则（那条只留 unused selector 警告，computed 是 none）
+    expect(src).not.toMatch(/\.swatch\.k-once\s*\{[^}]*transform/);
+  });
+
+  it("左边有竖条带：.name::before，整行高、agent 色", () => {
+    const src = stripComments(track());
+    const bar = src.slice(src.indexOf(".name::before"), src.indexOf(".name::before") + 200);
+    expect(bar).toMatch(/left:\s*0/);
+    expect(bar).toMatch(/top:\s*0/);
+    expect(bar).toMatch(/bottom:\s*0/);
+    expect(bar).toMatch(/background:\s*var\(--ag\)/);
   });
 });

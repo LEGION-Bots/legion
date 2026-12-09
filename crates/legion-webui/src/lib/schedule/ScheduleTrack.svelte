@@ -108,6 +108,23 @@
   const kind = $derived(alarm.trigger.kind);
 
   /**
+   * 四种触发类型的形状 —— 轨道上的点和左边符号**共用这一张表**（单一来源，改一处两边生效）。
+   * 煊 2026-12-09：点太大（daily 圆 13px），缩到跟左边符号一个量级（~10px）；
+   * 菱形是四种里最跳的，once 已减半到 6px，保持不变。
+   * 只给 width/height/border-radius —— 旋转由 CSS class 各自处理（轨道点带 translate，符号不带）。
+   */
+  const SHAPE: Record<string, { w: string; h: string; r: string }> = {
+    once: { w: "6px", h: "6px", r: "calc(var(--r-sm) / 4)" },
+    daily: { w: "10px", h: "10px", r: "50%" },
+    weekly: { w: "10px", h: "10px", r: "calc(var(--r-sm) / 4)" },
+    every: { w: "16px", h: "6px", r: "999px" },
+  };
+  function shapeStyle(k: string): string {
+    const s = SHAPE[k] ?? SHAPE.daily!;
+    return `width:${s.w};height:${s.h};border-radius:${s.r};`;
+  }
+
+  /**
    * 每行的底纹都自己算一遍 —— 它是**纯函数**，没必要从面板传（多两个 prop 多两处错）。
    * 面板的表头也调同一对函数 ⇒ 百分比一样，对齐是算出来的，不是对出来的。
    */
@@ -299,16 +316,18 @@
       ⚠️ 用 `<button>` 不是 `<span>`：可点控件必须能聚焦、有 aria-label。
          关态（enabled=false）画成空心，跟轨道上的 s-off 点同一个语言。
     -->
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      class={!alarm.enabled ? "swatch off" : "swatch"}
-      style="width: 10px; height: 10px; flex: 0 0 10px; background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
-      onclick={onToggle}
-      title={t().schedule.toggleHint}
-      aria-label={t().schedule.toggleHint}
-      data-action="toggle"
-    ></Button>
+    <span class="swatch-slot">
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        class="swatch k-{kind} {!alarm.enabled ? 'off' : ''}"
+        style="{shapeStyle(kind)} {kind === 'once' ? 'transform: rotate(45deg);' : ''} background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
+        onclick={onToggle}
+        title={t().schedule.toggleHint}
+        aria-label={t().schedule.toggleHint}
+        data-action="toggle"
+      ></Button>
+    </span>
     <span class="col">
       <span class="nm" title={alarm.prompt}>{alarm.name}</span>
       <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
@@ -372,7 +391,7 @@
         {#each bucket as p (p.at)}
           <span
             class="pt k-{kind} {stateClass(p)}"
-            style="left: {pct(p.at)}%"
+            style="left: {pct(p.at)}%; {shapeStyle(kind)}"
             data-tip={pointTip(p)}
           ></span>
         {/each}
@@ -419,6 +438,20 @@
     min-width: 0;
     border-right: 1px solid var(--border);
   }
+  /*
+   * 左边缘竖条带 —— 煊 2026-12-09 要的「左边条带更有味道」。
+   * 贴名字列最左、整行高、本行 agent 强调色（--ag）。用 ::before 不占 flex 宽度，
+   * 名字/符号的布局一律不动；padding-left 已留出 --pad-x，字不会被条带压到。
+   */
+  .name::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: var(--ag);
+  }
   .row:hover .name {
     background: var(--accent);
   }
@@ -427,14 +460,22 @@
    * 色标兼开关：可点 ⇒ 用 button。项目不开 preflight，button 有 UA 默认值，
    * 这里显式 reset（border/padding/appearance），否则会被 `buttonface` 灰底糊掉。
    */
+  /*
+   * 左边符号的固定槽位：形状随类型变（圆/方/菱形/胶囊，尺寸由内联 shapeStyle 给），
+   * 但占位恒 18px —— 否则 16px 的胶囊会把后面的名字挤得左右不齐。
+   */
+  .swatch-slot {
+    flex: 0 0 18px;
+    width: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
   .swatch {
-    flex: 0 0 10px;
-    width: 10px;
-    height: 10px;
-    /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
-    border-radius: calc(var(--r-sm) / 4);
+    /* 尺寸/圆角内联给（跟轨道点共用 SHAPE 表）；这里只留 reset + 交互 */
     background: var(--ag);
     border: 1px solid transparent;
+    box-sizing: border-box;
     padding: 0;
     appearance: none;
     cursor: pointer;
@@ -448,6 +489,11 @@
     background: var(--background);
     border-color: var(--ag);
   }
+  /*
+   * ⚠️ 菱形旋转**不能**写在这里当 scoped 规则：swatch 的 class 是传给 shadcn Button
+   * 子组件的，Svelte 不给子组件加作用域 hash ⇒ `.swatch.k-once` 命不中（实测 computed
+   * transform: none，只留一个 unused selector 警告）。旋转写在内联 style 上（见上方模板）。
+   */
 
   /** 行尾垃圾桶：hover 整行才显形，平时透明但保留命中区（不跳布局） */
   .del {
@@ -560,32 +606,13 @@
     box-shadow: 0 0 0 1.5px var(--background);
   }
 
-  .pt.k-daily {
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-  }
-
-  .pt.k-weekly {
-    width: 12px;
-    height: 12px;
-    border-radius: calc(var(--r-sm) / 4);
-  }
-
+  /*
+   * 尺寸/圆角由 shapeStyle(kind) 内联给出 —— 跟左边符号共用 SHAPE 表，单一来源。
+   * CSS 这里只管「旋转」：轨道点自带 translate(-50%,-50%)，菱形再叠 rotate(45deg)。
+   * 别把 width/height 写回这里 —— 那样表里改了尺寸、这里不改，就对不上了。
+   */
   .pt.k-once {
-    /* 煊 2026-12-09：菱形太大，缩小一半（12→6）。菱形是四种形状里最跳的，
-       小一点才不抢「错过」红环的注意力。 */
-    width: 6px;
-    height: 6px;
-    /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
-    border-radius: calc(var(--r-sm) / 4);
     transform: translate(-50%, -50%) rotate(45deg);
-  }
-
-  .pt.k-every {
-    width: 18px;
-    height: 7px;
-    border-radius: 999px;
   }
 
   /* 还没到：半透明，但不空心 —— 空心留给「关着」和「错过」 */
