@@ -242,8 +242,13 @@ function allows(w: AlarmWindow, at: number): boolean {
 /**
  * 一条闹钟在 `[from, to)` 里会响哪几次。
  *
- * ⚠️ **故意简化**（见文件头）：只处理常见情形，一天最多回 96 个点。
+ * ⚠️ **故意简化**（见文件头）：只处理常见情形，DST / 「本地时刻不存在」一概不管。
  * 真实现是 `Alarm::occurrences`（左开右闭、窗口夹紧、DST 两条规则）。
+ *
+ * ⚠️ 这里**不再自设「一条一天最多 96 个点」的上限**（2026-12-09 阿平改）：
+ * 96 < 整格上限 200 ⇒ `counts` 永远等于 `points` 个数、`truncated` 永远 false，
+ * 快通道**结构上**造不出「真 1440 次 / 只画 200 点」这个形状 ——
+ * 而界面上那句「点只显示了一部分」正是长在这个形状上的。上限统一交给整格那道。
  */
 function pointsBetween(trigger: Trigger, from: number, to: number): number[] {
   const out: number[] = [];
@@ -261,14 +266,14 @@ function pointsBetween(trigger: Trigger, from: number, to: number): number[] {
       if (at < from) {
         at += Math.ceil((from - at) / step) * step;
       }
-      for (; at < to && out.length < 96; at += step) out.push(at);
+      for (; at < to; at += step) out.push(at);
       break;
     }
     case "daily":
     case "weekly": {
       const days = trigger.kind === "weekly" ? trigger.days : null;
       let cursor = localMidnight(from);
-      while (cursor < to && out.length < 96) {
+      while (cursor < to) {
         const d = new Date(cursor * 1000);
         const at = cursor + trigger.at.hour * 3600 + trigger.at.minute * 60;
         const okDay = days === null || days.includes(WEEKDAY_KEYS[d.getDay()]);
@@ -307,6 +312,16 @@ function daysForRange(range: ScheduleRange, now: number): [number, number][] {
   return out;
 }
 
+/**
+ * 一天最多给界面多少个点 —— **跟 Rust 的 `MAX_POINTS_PER_DAY` 同一个数**。
+ *
+ * ⚠️ 以前这里只有一条「每条闹钟一天最多 96 个点」的算术上限：96 < 200 ⇒
+ * `counts` 永远等于 `points` 个数、`truncated` 永远 false，快通道**结构上**造不出
+ * 「真 1440 次 / 只画 200 点」这个形状 —— 而界面上那句「点只显示了一部分」
+ * 正是长在这个形状上的（它已经撒谎过两次）。上限现在统一交给整格这道。
+ */
+const MAX_POINTS_PER_DAY = 200;
+
 // ─────────────────────── 命令 ───────────────────────
 
 function board(agentId: string | undefined, range: ScheduleRange): ScheduleBoard {
@@ -336,7 +351,11 @@ function board(agentId: string | undefined, range: ScheduleRange): ScheduleBoard
       }
     }
     points.sort((x, y) => x.at - y.at);
-    return { startAt, endAt, points, counts, truncated: false };
+    // ⚠️ 整格上限 200，跟 Rust 的 `MAX_POINTS_PER_DAY` 同一个口径：points 被砍、counts 留真实次数。
+    //    两者不相等**是设计**（见 model.ts 里 `ScheduleDay` 那张表），界面据此降级成数字角标。
+    const truncated = points.length > MAX_POINTS_PER_DAY;
+    if (truncated) points.length = MAX_POINTS_PER_DAY;
+    return { startAt, endAt, points, counts, truncated };
   });
 
   return { alarms: lanes, days, skipped: [] };

@@ -205,3 +205,46 @@ describe("范围切片", () => {
     }
   });
 });
+
+/*
+ * ⚠️ 快通道（`npm run dev`）能不能**造出**截断这个形状 —— 2026-12-09 阿平补。
+ *
+ * 背景：t3 核出「mock 里 `count === points.length`，截断分支快通道一次没跑」，
+ * 而那句「点只显示了一部分」正是长在这个形状上的，已经撒谎过两次。
+ * 假数据不产生这个形状 ⇒ 人眼在快通道 / 真机里**永远看不见**它是真是假。
+ *
+ * 所以 mock 加上了跟 Rust 同一个上限（`MAX_POINTS_PER_DAY = 200`），这里钉住它。
+ */
+describe("⚠️ 截断形状：快通道也能造出「counts ≠ points」", () => {
+  it("整格 > 200 点 ⇒ truncated、points 砍到 200、counts 仍是真实次数", () => {
+    resetScheduleMock();
+    // ⚠️ 锚点取**今天 00:00**、周期 60 秒 ⇒ 一整天 1440 次，跟跑测试的时刻无关
+    //    （用「现在」当起点的话，上午跑只有 ~700 次、傍晚跑更少，判据会随时段漂）。
+    const mid = new Date();
+    mid.setHours(0, 0, 0, 0);
+    const day0 = Math.floor(mid.getTime() / 1000);
+    const created = scheduleMockHandlers.createScheduleAlarm({
+      input: {
+        agentId: "adai",
+        name: "每分钟（截断演示）",
+        prompt: "只为了在快通道里造出「真 1440 次 / 只画 200 点」这个形状。",
+        trigger: { kind: "every", everySecs: 60, anchor: day0 },
+        windowStart: day0,
+        enabled: true,
+      },
+    });
+    const d = scheduleMockHandlers.scheduleBoard({ range: "today" }).days[0];
+    expect(d.truncated, "200+ 点的格子必须自报截断，否则界面不知道该降级").toBe(true);
+    expect(d.points.length, "点被砍到上限").toBe(200);
+    const real = d.counts[created.id] ?? 0;
+    expect(real, "counts 必须是真实次数，不是画出来的点数").toBeGreaterThan(200);
+    expect(real).toBeGreaterThan(d.points.filter((p) => p.alarmId === created.id).length);
+  });
+
+  it("普通夹具不截断 —— `truncated` 不是恒 true（否则上面那条在空转）", () => {
+    resetScheduleMock();
+    const b = scheduleMockHandlers.scheduleBoard({ range: "thisWeek" });
+    expect(b.days.length).toBe(7);
+    expect(b.days.every((d) => !d.truncated)).toBe(true);
+  });
+});
