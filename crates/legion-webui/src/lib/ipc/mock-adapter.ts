@@ -2836,6 +2836,22 @@ const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
 let MOCK_SIGNED_IN = false;
 let MOCK_IDENTIFIER: string | null = null;
 
+/**
+ * ⚠️ 快通道专用 seed：`?signedIn=1` 模拟**冷启动时磁盘里已有凭证**（煊 2026-12-09）。
+ *
+ * 为什么要它：登录态的模块变量活不过 reload，而「启动已登录」恰恰要在**页面刚加载**时
+ * 就看到 `authState()` 返回 signedIn=true —— 没有这个 seed，快通道里永远造不出这个场景，
+ * 只能走一遍登录（那是另一条路径，验不到 Root 的启动 effect）。
+ *
+ * 语义自洽：它设的是**本次窗口启动的初始状态**，不写 sessionStorage、不跨窗口持久 ——
+ * 跟「窗口关掉就没了」那条判据不冲突（见上面 MOCK_SIGNED_IN 的注释）。
+ * release 构建不走 mock adapter，这个 URL 参数在生产里无效。
+ */
+if (typeof location !== "undefined" && new URLSearchParams(location.search).get("signedIn") === "1") {
+  MOCK_SIGNED_IN = true;
+  MOCK_IDENTIFIER = "paxc@legion.local";
+}
+
 
 /**
  * ⚠️ **跟 core 的 `urlencode` 同口径**（`local_server/mod.rs`）—— 保留斜杠。
