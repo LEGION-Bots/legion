@@ -66,6 +66,7 @@
   // ⭐ 头像规则**共用**主界面那一份 —— 不要两边各写一遍
   //    （「取一个能认出这个人的最短前缀」：中文一个字，拉丁两个）
   import { avatarOf } from "$lib/workbench/model";
+  import { randomAvatarSpec } from "$lib/appearance/avatar-random";
   import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
   import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
@@ -523,8 +524,15 @@
     newNick = "";
     picked = { expressiveness: null, thinking: null, posture: null, temperament: null };
     tags = [];
-    // ⭐ 选了没提交就取消 ⇒ 下次进来不该还带着上一个人的头像
-    pickedFormAvatar = null;
+    // ⭐ 每次进来都给一张**新的随机头像**（形状 + 颜色双随机，见 randomAvatarSpec）
+    //
+    // 2026-12-09 用户明确要「新建伙伴默认随机一个头像」—— 所以这里不再是 null。
+    // 用户如果自己挑了，onAvatarPicked 会覆盖它；提交走 doCreate 里那条
+    // updateAgentAvatar —— 跟挑头像的路径完全同一条，没有第二套落盘逻辑。
+    //
+    // ⚠️ 仍然每次 reset（取消 / 建完 / 重开）—— 要么新随机、要么清掉上一个人的，
+    //    但绝不能「保留上一个人的头像」混进下一个新建。
+    pickedFormAvatar = randomAvatarSpec();
     createError = null;
     confirmOpen = false;
   }
