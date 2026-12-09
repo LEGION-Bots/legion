@@ -29,14 +29,23 @@ function stripComments(src: string): string {
 }
 
 describe("开关：色标兼做开关，点击走 store.setEnabled", () => {
-  it("色标是带 onclick 的控件（不是死 span），且关态有 off 标记", () => {
+  it("左侧整块是可点控件（点名字/副标题/色标都切启停），关态有 off 标记", () => {
     const src = stripComments(track());
-    const anchor = 'class="swatch k-{kind}';
-    const sw = src.slice(src.indexOf(anchor), src.indexOf(anchor) + 600);
-    expect(sw).toMatch(/onclick=\{onToggle\}/);
-    expect(sw).toContain('data-action="toggle"');
+    // 可点的是外层 .toggle-zone Button，不是那颗 6px 色标（太小难点）
+    const anchor = 'class="toggle-zone"';
+    const zone = src.slice(src.indexOf(anchor), src.indexOf(anchor) + 900);
+    expect(zone).toMatch(/onclick=\{onToggle\}/);
+    expect(zone).toContain('data-action="toggle"');
+    // 色标 + 名字 + 副标题都在这一块里 —— 整块可点
+    expect(zone).toContain('class="swatch k-{kind}');
+    expect(zone).toContain('class="col"');
+    expect(zone).toContain('class="nm"');
     // 关态仍有 off 标记（形状随类型变，但开关语义不变）
-    expect(sw).toMatch(/\!alarm\.enabled \? 'off' : ''/);
+    expect(zone).toMatch(/\!alarm\.enabled \? 'off' : ''/);
+    // 删除按钮独立在外，不能嵌进 toggle-zone（否则点删除会冒泡触发开关）
+    const zoneClose = src.indexOf('</Button>', src.indexOf(anchor));
+    const delPos = src.indexOf('data-action="remove"');
+    expect(delPos, "删除按钮必须在 toggle-zone 闭合之后").toBeGreaterThan(zoneClose);
   });
 
   it("面板的 onToggle 真的调 setEnabled（不是空函数）", () => {
@@ -61,6 +70,18 @@ describe("删除：物理删 + 二次确认，不是点一下就删", () => {
     expect(del).toMatch(/onclick=\{onRemove\}/);
     const p = stripComments(panel());
     expect(p).toMatch(/function requestRemove\(a: Alarm\)[\s\S]*?scheduleStore\.requestRemove\(a\)/);
+  });
+
+  it("删除按钮默认隐藏、hover 整行才出现（必须 :global，否则 scoped 命不中 shadcn 子组件）", () => {
+    const src = stripComments(track());
+    // del 的 class 传给 shadcn Button 子组件 ⇒ scoped .del 命不中 ⇒ 常显（实测 bug）。
+    // 守 .row :global(.del) 这个写法 + opacity:0 + hover 时 :1
+    expect(src).toMatch(/\.row :global\(\.del\)/);
+    const base = src.slice(src.indexOf(".row :global(.del)"), src.indexOf(".row :global(.del)") + 400);
+    expect(base).toMatch(/opacity:\s*0/);
+    expect(src).toMatch(/\.row:hover :global\(\.del\)[\s\S]{0,60}opacity:\s*1/);
+    // 不许退回裸 scoped .del{opacity:0}（那条静默失效）
+    expect(src).not.toMatch(/(^|\n)\s*\.del\s*\{[\s\S]{0,300}opacity:\s*0/);
   });
 
   it("面板挂了 RemoveDialog；确认框的确认按钮调 confirmRemove", () => {

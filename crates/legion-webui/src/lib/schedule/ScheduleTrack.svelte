@@ -316,26 +316,37 @@
       ⚠️ 用 `<button>` 不是 `<span>`：可点控件必须能聚焦、有 aria-label。
          关态（enabled=false）画成空心，跟轨道上的 s-off 点同一个语言。
     -->
-    <span class="swatch-slot">
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        class="swatch k-{kind} {!alarm.enabled ? 'off' : ''}"
-        style="{shapeStyle(kind)} {kind === 'once' ? 'transform: rotate(45deg);' : ''} background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
-        onclick={onToggle}
-        title={t().schedule.toggleHint}
-        aria-label={t().schedule.toggleHint}
-        data-action="toggle"
-      ></Button>
-    </span>
-    <span class="col">
-      <span class="nm" title={alarm.prompt}>{alarm.name}</span>
-      <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
-      <span class="meta">
-        <span class="when">{triggerText(alarm.trigger)}</span>
-        {#if stateText}<span class="tag">{stateText}</span>{/if}
+    <!--
+      煊 2026-12-09 拍板：左侧**整块**（色标 + 名字 + 副标题）都是开关，点哪都切启停。
+      菱形才 6px，只让色标可点太小了。做法：外层一个大 Button 吃点击，
+      色标降级成纯视觉 span（点击由外层承担），删除按钮独立在外、不嵌套。
+      ⚠️ 布局全用内联 style：scoped 样式打不过 shadcn Button 的 tailwind 类（size-6 的坑）。
+    -->
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class="toggle-zone"
+      style="flex: 1 1 auto; width: auto; height: auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); justify-content: flex-start; white-space: normal; text-align: left; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent;"
+      onclick={onToggle}
+      title={t().schedule.toggleHint}
+      aria-label={t().schedule.toggleHint}
+      data-action="toggle"
+    >
+      <span class="swatch-slot">
+        <span
+          class="swatch k-{kind} {!alarm.enabled ? 'off' : ''}"
+          style="{shapeStyle(kind)} {kind === 'once' ? 'transform: rotate(45deg);' : ''} background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
+        ></span>
       </span>
-    </span>
+      <span class="col">
+        <span class="nm" title={alarm.prompt}>{alarm.name}</span>
+        <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
+        <span class="meta">
+          <span class="when">{triggerText(alarm.trigger)}</span>
+          {#if stateText}<span class="tag">{stateText}</span>{/if}
+        </span>
+      </span>
+    </Button>
     <!--
       删除：hover 整行才露出来，平时不占地方。
       物理删不可逆 ⇒ 只请求删除，确认框在面板那层（`RemoveDialog`）。
@@ -481,7 +492,9 @@
     cursor: pointer;
     transition: box-shadow 120ms ease;
   }
-  .swatch:hover {
+  /* 点的是外层大按钮 ⇒ hover 反馈也挂在外层，色标跟着亮。
+     swatch 是子组件 class ⇒ 需 :global，否则 unused selector（同 .del 的坑）。 */
+  .toggle-zone:hover :global(.swatch) {
     box-shadow: 0 0 0 2px var(--ring);
   }
   /* 关态：空心，跟轨道上的 s-off 点同一个语言（不是「错过」的红环） */
@@ -495,8 +508,14 @@
    * transform: none，只留一个 unused selector 警告）。旋转写在内联 style 上（见上方模板）。
    */
 
-  /** 行尾垃圾桶：hover 整行才显形，平时透明但保留命中区（不跳布局） */
-  .del {
+  /**
+   * 行尾垃圾桶：hover 整行才显形，平时透明但保留命中区（不跳布局）。
+   * ⚠️ 必须 :global(.del)：del 的 class 传给 shadcn Button 子组件，Svelte 不给子组件
+   *    加作用域 hash ⇒ scoped `.del` 命不中，opacity:0 静默失效（删除按钮一直常显）。
+   *    实测：注入 opacity:0.2 !important 生效、原 scoped 规则 `d.matches()` 全 false。
+   *    用 `.row` 前缀保留本组件作用域，只把 .del 放开到全局（同菱形那类坑）。
+   */
+  .row :global(.del) {
     flex: 0 0 20px;
     width: 20px;
     height: 20px;
@@ -513,11 +532,11 @@
     opacity: 0;
     transition: opacity 120ms ease, color 120ms ease;
   }
-  .row:hover .del,
-  .del:focus-visible {
+  .row:hover :global(.del),
+  .row :global(.del):focus-visible {
     opacity: 1;
   }
-  .del:hover {
+  .row :global(.del):hover {
     color: var(--destructive);
   }
 
