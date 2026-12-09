@@ -335,23 +335,41 @@ fn action_eval(
     Ok(serde_json::to_string_pretty(&value)?)
 }
 
+/// 从 tool 参数取 click/type 的定位目标：snapshot ref 与 CSS selector 二选一。
+///
+/// 这里只做提取和二选一校验，语义对齐 computer-use 的 `element_args`；
+/// 校验放 legion 这层是为了让 agent 收到中文、用参数名（不带 CLI 的 `--`）报的错。
+/// ref → backend_node_id 的真解析在 computer-use 的 `cdp::resolve_ref`，从缓存
+/// snapshot 查；命中不了报 stale，不会点错元素。
+fn element_target(args: &serde_json::Value) -> Result<(Option<String>, Option<String>)> {
+    let selector = args
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let ref_id = args.get("ref").and_then(|v| v.as_str()).map(str::to_string);
+    match (selector, ref_id) {
+        (Some(_), Some(_)) => Err(anyhow::anyhow!("selector 和 ref 二选一，不能同时给")),
+        (None, None) => Err(anyhow::anyhow!(
+            "click / type 需要 selector 或 ref（二选一）"
+        )),
+        (some_selector, some_ref) => Ok((some_selector, some_ref)),
+    }
+}
+
 // ─────────────── click ───────────────
 
 fn action_click(
     handle: &Arc<Mutex<Option<BrowserHandle>>>,
     args: &serde_json::Value,
 ) -> Result<String> {
-    let selector = args
-        .get("selector")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("click 需要 selector"))?;
+    let (selector, ref_id) = element_target(args)?;
     let h = require_handle(handle)?;
     // 判据 #7：computer-use Click 走 CDP Input（真 isTrusted），不是 JS 合成事件。
     let value = browser::run(
         BrowserCommand::Click {
             target: None,
-            selector: Some(selector.to_string()),
-            ref_id: None,
+            selector,
+            ref_id,
             button: computer_use::types::MouseButton::Left,
             count: 1,
             wait: WaitSpec::None,
@@ -374,16 +392,13 @@ fn action_type(
         .get("text")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("type 需要 text"))?;
-    let selector = args
-        .get("selector")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let (selector, ref_id) = element_target(args)?;
     let h = require_handle(handle)?;
     let value = browser::run(
         BrowserCommand::Type {
             target: None,
             selector,
-            ref_id: None,
+            ref_id,
             text: text.to_string(),
             clear: false,
             submit: false,
@@ -539,5 +554,22 @@ mod tests {
         let out = action_status(&handle, Some(Path::new("p"))).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["open"], false);
+    }
+
+    #[test]
+    fn element_target_accepts_ref_or_selector_but_not_both() {
+        // ref 通道：snapshot 给的 e1 要被提取出来喂进 BrowserCommand.ref_id。
+        let (sel, r) = element_target(&serde_json::json!({ "ref": "e1" })).unwrap();
+        assert_eq!(sel, None);
+        assert_eq!(r.as_deref(), Some("e1"));
+
+        // selector 通道不受影响（既有调用不破坏）。
+        let (sel, r) = element_target(&serde_json::json!({ "selector": "#submit" })).unwrap();
+        assert_eq!(sel.as_deref(), Some("#submit"));
+        assert_eq!(r, None);
+
+        // 二选一：同时给 / 都不给都要报错，不能静默挑一个（对齐 CU 的 element_args）。
+        assert!(element_target(&serde_json::json!({ "ref": "e1", "selector": "#x" })).is_err());
+        assert!(element_target(&serde_json::json!({})).is_err());
     }
 }

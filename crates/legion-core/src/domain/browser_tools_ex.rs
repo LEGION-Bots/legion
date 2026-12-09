@@ -48,7 +48,11 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 },
                 "selector": {
                     "type": "string",
-                    "description": "click / type 用：CSS 选择器（如 `#submit`）"
+                    "description": "click / type 用：CSS 选择器（如 `#submit`）。跟 ref 二选一；页面能 snapshot 时优先用 ref"
+                },
+                "ref": {
+                    "type": "string",
+                    "description": "click / type 用：snapshot 返回的 ref（如 `e1`）。跟 selector 二选一；页面变了要重新 snapshot。ref 命中不了会明确报 stale，不会点错元素"
                 },
                 "text": {
                     "type": "string",
@@ -122,5 +126,21 @@ mod tests {
         let desc = t.description.unwrap();
         assert!(!desc.contains("\\n"), "字面反斜杠+n，转义写多了");
         assert!(desc.contains('\n'), "description 没有真换行");
+    }
+
+    #[test]
+    fn schema_exposes_ref_for_click_and_type() {
+        // 回归判据：snapshot 标了 ref，agent 拿 ref 去 click/type 必须走得通。
+        // 接口断层曾表现为：schema 只有 selector、执行体把 ref_id 写死 None，
+        // 于是 agent 按引导传 ref 却报 `element not found: selector matched no element: e1`。
+        let t = tools().into_iter().next().unwrap();
+        let schema = t.input_schema.expect("必须有 schema");
+        let r = &schema["properties"]["ref"];
+        assert_eq!(r["type"], "string", "schema 没暴露 ref 参数");
+        let ref_desc = r["description"].as_str().unwrap_or("");
+        assert!(
+            ref_desc.contains("snapshot") && ref_desc.contains("selector"),
+            "ref 的 description 没说清它来自 snapshot、跟 selector 二选一：{ref_desc}"
+        );
     }
 }
