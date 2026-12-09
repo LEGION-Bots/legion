@@ -23,8 +23,14 @@
    *
    * `store.start/close` 写 store 内部 `$state`；本 effect 的依赖面**只有 `agentId`**，
    * 渲染用的 `state` 走 `$derived`（模板读），不在 effect 里读 ⇒ 不成环。
+   * ⚠️ 2026-12-09 真机踩坑：光"不在 effect 里裸读 store.get"**不够** ——
+   *   `store.start()` 是同步调用，它 await 之前的 `byAgent = { ...byAgent, ... }`
+   *   展开**读**了 `$state`，effect 照样追踪到 byAgent ⇒ 写它触发自己重跑 ⇒
+   *   `effect_update_depth_exceeded`，右栏卡在 starting。修法：调用必须用
+   *   `untrack` 包住（同 App.svelte:726），把间接读取也挡在依赖面之外。
    * SSR（`svelte/server` 的 render）里 effect 不跑 ⇒ `state` 是 idle ⇒ 显示空态，不崩。
    */
+  import { untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getCastStore } from "$lib/workbench/cast-store.svelte";
 
@@ -43,10 +49,12 @@
   $effect(() => {
     const id = agentId;
     if (!id) return;
-    void store.start(id);
+    // ⚠️ 必须 untrack：start() 同步段展开读 byAgent，不挡就会让本 effect
+    //    依赖 byAgent，写它触发自己重跑 → effect_update_depth_exceeded（真机卡 starting）。
+    untrack(() => void store.start(id));
     // cleanup：这个 agent 的 viewer 关了 / 切走了 ⇒ 停帧泵（不动浏览器）
     return () => {
-      void store.close(id);
+      untrack(() => void store.close(id));
     };
   });
 </script>
