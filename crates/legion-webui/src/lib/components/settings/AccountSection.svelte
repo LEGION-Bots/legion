@@ -261,10 +261,16 @@
         </span>
       </div>
 
-      <Button variant="outline" size="sm" class="shrink-0">
-        {t().account.manageCenter}
-        <ArrowUpRight />
-      </Button>
+      <!--
+        管理中心功能还没上线，先不露出来（煊 2026-12-09）。
+        功能做好后删掉外面这层条件判断即可，按钮本身不用重写。
+      -->
+      {#if false}
+        <Button variant="outline" size="sm" class="shrink-0">
+          {t().account.manageCenter}
+          <ArrowUpRight />
+        </Button>
+      {/if}
       </Card.Content>
     </Card.Root>
   </div>
