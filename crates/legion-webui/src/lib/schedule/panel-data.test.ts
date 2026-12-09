@@ -113,7 +113,7 @@ describe("panelData —— 真机上画什么", () => {
     // 这条是上面几条的抽象：单看每个用例都可能漏一个格子，
     // 这条把 4 状态 × 3 归属 × 3 范围全枚举一遍，只查两个不变量。
     const states: ScheduleLoadState[] = ["idle", "loading", "ready", "error"];
-    const ranges: ScheduleRange[] = ["lastWeek", "today", "nextMonth"];
+    const ranges: ScheduleRange[] = ["thisWeek", "lastWeek", "today", "nextMonth"];
     const boardRanges: (ScheduleRange | null)[] = [null, ...ranges];
     for (const state of states) {
       for (const boardRange of boardRanges) {

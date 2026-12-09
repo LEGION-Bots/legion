@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，仓库没装 `@types/node`）
+// 跟 wire.test.ts:44 / geometry.test.ts:1 同一个形状，仓库 43 个 test 文件都这么写。
+import { readFileSync } from "node:fs";
 import type { AlarmPoint, ScheduleDay } from "./model";
 import {
   DOT_GAP,
@@ -65,6 +68,39 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
 
   it("这条这天不响（count = 0）⇒ 照常画空，不给角标", () => {
     expect(cellShapeOf([], 0)).toBe("dots");
+  });
+
+  it("⭐ 整格被截到 200（后端 MAX_POINTS_PER_DAY）、真实 500 次 ⇒ 仍是 dense", () => {
+    // 后端 `schedule.rs:917`：`if points.len() > MAX_POINTS_PER_DAY { truncate(200) }`，
+    // 而 `counts` 在截断**之前**就算好了 ⇒ 500 次只给 200 个点。
+    const capped = Array.from({ length: 200 }, (_, i) => pt("a", T0 + i * 300));
+    expect(cellShapeOf(capped, 500)).toBe("dense");
+    // 把阈值放大到一万也救不了 —— 「画不全」和「挤不下」是两件事：
+    // 前者是数据事实（点了多少），后者是版面事实（画不画得开），不能用同一个开关关掉。
+    expect(cellShapeOf(capped, 500, 10_000)).toBe("dense");
+  });
+
+  it("画得全但挤不下 ⇒ 按 `denseMax` 降级（阈值跟这一天有多宽走）", () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => pt("a", T0 + i));
+    // 今日视图一整屏（面板传 24）⇒ 12 个点画得开，逐点画
+    expect(cellShapeOf(twelve, 12, 24)).toBe("ticks");
+    // 未来一月一天 64px（面板传 4）⇒ 12 个点糊成一坨
+    expect(cellShapeOf(twelve, 12, 4)).toBe("dense");
+  });
+
+  it("⚠️ `ScheduleTrack` 必须真的调它，且数字取 `counts` —— 否则上面这批判据守的是死代码", () => {
+    // 2026-12-09 阿平核出来的：上一版这 8 条全绿，但组件里自己手写了
+    // `bucket.length > denseMax`，`cellShapeOf` 生产零调用 ⇒ 绿不构成证据。
+    // 这个仓库没有 jsdom，渲染断言起不来；能钉住「接线还在」的只有源码文本断言
+    // （跟 `wire.test.ts` 守 #1424 接线是同一个手法）。
+    const src = readFileSync(new URL("./ScheduleTrack.svelte", import.meta.url), "utf8");
+    // ① 真的调了
+    expect(src).toMatch(/cellShapeOf\(bucket,\s*dayCount,\s*denseMax\)/);
+    // ② 数字用 dayCount（来自 days[i].counts），不是 bucket.length
+    expect(src).toMatch(/schedule\.dense\(dayCount\)/);
+    expect(src).not.toMatch(/schedule\.dense\(bucket\.length\)/);
+    // ③ dayCount 的来源必须是 counts 兜底，而不是恒等于 bucket.length
+    expect(src).toMatch(/counts\?\.\[alarm\.id\]\s*\?\?\s*bucket\.length/);
   });
 });
 

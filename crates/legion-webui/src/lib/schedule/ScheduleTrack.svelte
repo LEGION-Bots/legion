@@ -44,7 +44,7 @@
 
   import { alarmState } from "./model";
   import type { Alarm, AlarmPoint, ScheduleDay, Trigger } from "./model";
-  import { isMissed, todayIndex, windowFraction } from "./layout";
+  import { cellShapeOf, isMissed, todayIndex, windowFraction } from "./layout";
   import TimeGrid from "./TimeGrid.svelte";
   /** 浮层状态（单例）—— 一个面板只有一个 tooltip，不管有多少个点。见 `tip.svelte.ts` */
   import { tip } from "./hover-tip.svelte";
@@ -223,11 +223,16 @@
   /**
    * 「太密」块 hover 时给**首末时刻**—— 块上已经写着次数了，tooltip 再读一遍次数是废话。
    * 用户想要的是「这一天到底什么时候响」，所以给区间。
+   *
+   * ⚠️ 只有**真被截过**（`bucket.length < count`，后端 `MAX_POINTS_PER_DAY` 砍的）
+   * 才加上「点只显示了一部分」这句。没截就不说 —— 上上版不管截没截都挂在前面，
+   * 那等于对每一行都撒一次谎。
    */
-  function denseTip(bucket: AlarmPoint[]): string {
+  function denseTip(bucket: AlarmPoint[], count: number): string {
     if (bucket.length === 0) return "";
     const s = t().schedule;
-    return `${s.dayTruncated} · ${stamp(bucket[0].at)} – ${stamp(bucket[bucket.length - 1].at)}`;
+    const span = `${stamp(bucket[0].at)} – ${stamp(bucket[bucket.length - 1].at)}`;
+    return bucket.length < count ? `${s.dayTruncated} · ${span}` : span;
   }
 
   /**
@@ -313,13 +318,22 @@
     <div class="baseline" aria-hidden="true"></div>
 
     {#each buckets as bucket, i (days[i].startAt)}
-      {#if bucket.length > denseMax}
+      {@const dayCount = days[i].counts?.[alarm.id] ?? bucket.length}
+      {@const shape = cellShapeOf(bucket, dayCount, denseMax)}
+      {#if shape === "dense"}
         <!--
-          太密 ⇒ 一个块 + 次数。⚠️ 这里的数字是**真实条数**（`bucket.length`），
-          不是「显示的个数」；点了多少就写多少，不加 `+`（原判据同一条）。
+          太密（或画不全）⇒ 一个块 + 次数。
+
+          ⚠️ 数字是 `counts[alarm.id]`（**真实次数**），不是 `bucket.length`
+          （画出来的点数）。整格超过后端 `MAX_POINTS_PER_DAY = 200` 时点会被
+          truncate，counts 仍是真实次数 —— `model.ts` 里 `ScheduleDay` 那张表
+          和 `layout.ts::cellShapeOf` 的 doc 各钉着一份，三处同一个口径。
+
+          上一版这里写的正是 `bucket.length`，注释还自称「真实条数」——
+          那句注释是假的，阿平 2026-12-09 核出来的。
         -->
-        <div class="dense" style={blockStyle(i)} data-tip={denseTip(bucket)}>
-          {t().schedule.dense(bucket.length)}
+        <div class="dense" style={blockStyle(i)} data-tip={denseTip(bucket, dayCount)}>
+          {t().schedule.dense(dayCount)}
         </div>
       {:else}
         {#each bucket as p (p.at)}

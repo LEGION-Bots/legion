@@ -59,8 +59,16 @@ export function cellShape(n: number): CellShape {
  *
  * ⭐ `count === 0` 时不存在时标问题（本来就没点）⇒ 照常按 0 点画空。
  */
-export function cellShapeOf(points: AlarmPoint[], count: number): CellShape {
+export function cellShapeOf(
+  points: AlarmPoint[],
+  count: number,
+  denseMax: number = TICK_MAX,
+): CellShape {
+  // ① 画不全（`points` 被整格上限 `MAX_POINTS_PER_DAY` 截过）⇒ 必须降级。
+  //    这时 `points.length` 偏小，按它画会得到「这条一天只响 37 次」的假刻度条。
   if (points.length !== count) return "dense";
+  // ② 画得全但挤不下 ⇒ 降级。阈值由调用方按「这一天有多宽」给（`denseMax`）。
+  if (count > denseMax) return "dense";
   return cellShape(count);
 }
 
