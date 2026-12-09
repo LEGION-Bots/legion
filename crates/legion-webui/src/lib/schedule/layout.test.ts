@@ -89,7 +89,7 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
     expect(cellShapeOf(twelve, 12, 4)).toBe("dense");
   });
 
-  it("⚠️ `ScheduleTrack` 必须真的调它，且数字取 `counts` —— 否则上面这批判据守的是死代码", () => {
+  it("⚠️ `ScheduleTrack` 必须真的调它、数字取 `counts`、四个实参一个都不许换", () => {
     // 2026-12-09 阿平核出来的：上一版这 8 条全绿，但组件里自己手写了
     // `bucket.length > denseMax`，`cellShapeOf` 生产零调用 ⇒ 绿不构成证据。
     // 这个仓库没有 jsdom，渲染断言起不来；能钉住「接线还在」的只有源码文本断言
@@ -117,7 +117,16 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
     const from = src.indexOf("function denseTip");
     expect(from).toBeGreaterThan(-1);
     const body = src.slice(from, src.indexOf("\n  }", from));
-    expect(body).toMatch(/return denseTipOf\(bucket,\s*count,/);
+    // ⑤ 2026-12-09 阿平第三次核：上一版止于 `count,`，**后两个实参一个字符都没量** ——
+    //    把文案换成 `state.missed`（类型合法）或 `""`，80 passed 全绿，浮层上就写成
+    //    「错过了 · 09:00 – 10:00」。四个实参必须逐个钉住，少一个就是一个静默缺口。
+    //
+    //    ⚠️ 这条是**文本断言**，边界说清楚：它挡得住有人换实参，挡不住有人连断言一起改。
+    //    真行为判据是上面 `denseTipOf` 那 3 条 —— 而这个仓库没有 jsdom（组件渲染起不来），
+    //    「组件传的是哪句 i18n」这一层在当前设施下没有行为判据，只能靠文本 + review。
+    expect(body).toMatch(
+      /return denseTipOf\(bucket,\s*count,\s*t\(\)\.schedule\.dayTruncated,\s*stamp\)/,
+    );
     expect(body).not.toMatch(/bucket\.length\s*<\s*count/);
   });
 });
