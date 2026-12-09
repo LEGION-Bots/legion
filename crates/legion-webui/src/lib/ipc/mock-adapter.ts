@@ -1074,6 +1074,21 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * ⭐ Phase2 投屏起一路 —— 快通道**没有真浏览器 / local_server**，
+   * 返回空串让 CastApp 显示「还没打开浏览器」空态。
+   * ⚠️ 不编一个能点开的假 URL —— 那会让快通道看起来能用、真机上一片空白。
+   *    真实帧只有 Tauri 壳里的 cast_start 给得出。
+   */
+  castStart: async () => {
+    await maybeDelay();
+    return "";
+  },
+  /** Phase2 投屏停一路 —— 快通道没有真帧源，空操作即可（真实现在 Rust）。 */
+  castClose: async () => {
+    await maybeDelay();
+  },
+
+  /**
    * ⭐ 账户夹具 —— **三态可切**（看界面用，不改真数据）。
    *
    * | 怎么切 | 得到 |

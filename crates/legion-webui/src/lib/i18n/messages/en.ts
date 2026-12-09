@@ -275,6 +275,10 @@ export const en: Messages = {
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
     connecting: "Connecting…",
+    castStarting: "Connecting to the browser view…",
+    castIdle: "No cast yet — click to watch this partner's browser",
+    castNoBrowser: "No browser open — ask this partner to open one first",
+    castAlt: "Live browser view",
     docApp: {
       noDoc: "No document open yet",
       reading: "Reading…",

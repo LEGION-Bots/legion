@@ -143,7 +143,7 @@ export type AppMount =
  * ⚠️ 加一个成员 = `DockResident` 里多一支分派 + 目录里多一条。
  * 名字是**稳定的字符串**（会被写进目录数据、测试、将来可能落盘），别随手改。
  */
-export type BuiltinApp = "doc-viewer";
+export type BuiltinApp = "doc-viewer" | "browser-cast";
 
 /**
  * 文档 app 的 id —— **唯一一处字面量**。
@@ -154,6 +154,16 @@ export type BuiltinApp = "doc-viewer";
  * ⇒ 事实源放这（纯模块），`wire.ts` 重导出，老引用不断。
  */
 export const DOC_VIEWER_APP_ID = "doc-viewer" satisfies BuiltinApp;
+
+/**
+ * ⭐ **投屏 app 的 id**（Phase2）。
+ *
+ * 走 `{kind:"app", appId:"browser-cast"}` —— **不新增 TabTarget kind**（spec §0）。
+ * 归属（CastSession）按 agentId 存独立 runtime store（`cast-store.svelte.ts`），
+ * 不写进 tab、不写进 app 定义。`appIdOfTarget`/`canBecomeDoc` 的 switch 对 app kind
+ * 直接返回 `target.appId`，天然覆盖这个新 id，一行都不用改。
+ */
+export const BROWSER_CAST_APP_ID = "browser-cast" satisfies BuiltinApp;
 
 /**
  * ⭐ **tab 的泊位 id** —— **不是 app id**（#239 · 2026-11-22）。

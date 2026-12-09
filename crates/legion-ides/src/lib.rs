@@ -29,6 +29,8 @@ pub mod assembly;
 pub mod audit_tool;
 pub mod browser_tool;
 pub mod browser_tool_ex;
+/// Phase2 · 右栏投屏执行体（壳 command 调，不是 agent tool）。
+pub mod cast_tool;
 pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod datapro_tool;

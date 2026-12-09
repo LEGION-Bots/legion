@@ -19,11 +19,13 @@ use std::sync::Arc;
 
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
-use super::{auth, AssetSource, DocMeta};
+use super::{auth, cast, AssetSource, DocMeta};
 
 pub struct Ctx {
     pub token: String,
     pub assets: AssetSource,
+    /// Phase2 · MJPEG 投屏帧源注册表（与 Server 共享同一份 Arc-backed 表）。
+    pub cast: cast::CastRegistry,
     /// 实际监听端口（校验 Host header 要用；`tiny_http::Request` 拿不到）
     pub port: u16,
     /// ⭐ **LLM router 的上游**（#548）。
@@ -151,6 +153,7 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
         "/api/docBytes" => serve_bytes(req, &q, cors),
         "/api/annotations" => serve_annotations(req, &q, cors),
         "/api/highlight" => serve_highlight(req, cors),
+        "/api/cast" => serve_cast(req, ctx, &q, cors),
         p => serve_asset(req, ctx, p, cors),
     }
 }
@@ -414,6 +417,50 @@ fn serve_highlight(mut req: Request, cors: Option<String>) {
             cors,
         ),
     }
+}
+
+/// Phase2 · MJPEG 投屏流。
+///
+/// ⚠️ 帧字节**不进 IPC**：ides 把 CastSession 注册成帧源，这里只按 session 取出来，
+/// 包成 `MjpegStream`（一个 `Read`），交给 tiny_http 以 chunked 边产边发。
+///
+/// - token 已在 `handle` 的公共闸校验过（非 static 端点），这里不重复。
+/// - session 未注册 → 404（不是 200 空流，也不 401 —— 让 agent 分清「没开播」和「没权限」）。
+/// - 帧泵跑在本请求线程，`permit` 活到 `respond` 返回；流一停线程退、名额归还。
+fn serve_cast(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
+    let Some(session) = q.get("session") else {
+        return reply(req, 400, "text/plain", b"missing session".to_vec(), cors);
+    };
+    let Some(entry) = ctx.cast.entry_for(session) else {
+        return reply(
+            req,
+            404,
+            "text/plain",
+            b"no such cast session".to_vec(),
+            cors,
+        );
+    };
+
+    let content_type = format!("multipart/x-mixed-replace; boundary={}", cast::BOUNDARY);
+    let headers = vec![
+        Header::from_bytes(b"Content-Type".as_slice(), content_type.as_bytes()),
+        // 别让浏览器/代理缓存一帧当整张图
+        Header::from_bytes(b"Cache-Control".as_slice(), b"no-store".as_slice()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    // data_length=None ⇒ tiny_http 走 chunked（亲验 response.rs:169-177）⇒ 流式吐帧。
+    let resp = Response::new(
+        StatusCode(200),
+        headers,
+        cast::MjpegStream::new(entry),
+        None,
+        None,
+    );
+    let resp = finish(resp, cors);
+    let _ = req.respond(resp);
 }
 
 fn serve_asset(req: Request, ctx: &Arc<Ctx>, path: &str, cors: Option<String>) {

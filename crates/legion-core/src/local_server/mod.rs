@@ -41,6 +41,7 @@
 //! ```
 
 pub mod auth;
+pub mod cast;
 pub mod llm_router;
 /// ⭐ 逻辑名 → 真模型 + effort 的路由表（#548 第 2 步）。
 ///
@@ -63,6 +64,9 @@ use serde::{Deserialize, Serialize};
 /// 反正 URL 是拼出来给浏览器的一次性地址，不需要稳定。
 #[derive(Debug, Clone)]
 pub struct Server {
+    /// Phase2 · MJPEG 投屏帧源注册表。ides 建好 CastSession 后注册进来，
+    /// 帧泵按 session 取；Server 与 Ctx 共享同一份（CastRegistry 内部是 Arc）。
+    cast: cast::CastRegistry,
     /// 实际监听端口
     pub port: u16,
     /// 一次性 token（每次启动都不同）
@@ -340,11 +344,13 @@ impl Server {
         //    `Arc` clone 只是加一个引用计数，不复制里面的表。
         let llm_for_agents = opts.llm.clone();
 
+        let cast = cast::CastRegistry::new();
         let ctx = Arc::new(router::Ctx {
             token: token.clone(),
             assets: opts.assets,
             port,
             llm: opts.llm,
+            cast: cast.clone(),
         });
 
         let stop2 = stop.clone();
@@ -387,6 +393,7 @@ impl Server {
         std::mem::forget(handle);
 
         Ok(Self {
+            cast,
             port,
             token,
             stop,
@@ -455,6 +462,38 @@ impl Server {
             urlencode(path),
             self.token
         )
+    }
+
+    // ── Phase2 · MJPEG 投屏帧源注册（ides 建好 CastSession 后调）──
+
+    /// 注册一个帧源（同名覆盖）。ides 的 cast_start 用。
+    pub fn register_frame_source(&self, session: &str, source: Arc<dyn cast::FrameSource>) {
+        self.cast.register(session, source);
+    }
+
+    /// 停一个帧源但保留登记（cast_close）。帧泵下一轮退出，名额归还。
+    pub fn stop_frame_source(&self, session: &str) {
+        self.cast.stop(session);
+    }
+
+    /// 注销一个帧源（viewer 彻底关闭）。
+    pub fn unregister_frame_source(&self, session: &str) {
+        self.cast.unregister(session);
+    }
+
+    /// 拼一个**带 token** 的 MJPEG 投屏 URL（给 `<img src>` 用）。
+    pub fn cast_url(&self, session: &str) -> String {
+        format!(
+            "{}/api/cast?session={}&token={}",
+            self.base_url(),
+            urlencode(session),
+            self.token
+        )
+    }
+
+    /// 取帧源注册表（ides 的 CastSession adapter 内部若要二次取用）。
+    pub fn frame_registry(&self) -> &cast::CastRegistry {
+        &self.cast
     }
 
     /// 停掉（幂等）。

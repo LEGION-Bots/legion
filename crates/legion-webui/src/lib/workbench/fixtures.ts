@@ -27,7 +27,7 @@
  * ⚠️ **别往这里补「看起来能用」的条目**。要让某个 app 出现，先让它真有界面。
  */
 
-import { FileText } from "@lucide/svelte";
+import { FileText, ScreenShare } from "@lucide/svelte";
 
 import type { Agent, Workbench } from "./model";
 
@@ -46,6 +46,15 @@ export const WORKBENCHES: Workbench[] = [
     //    是 OLE 二进制，还是落 `unsupported`。描述里不报它们。
     src: "内置 · 文档 / 幻灯片 / 表格 / PDF / 网页 / 图片 / 代码，选中一段可引用到输入框",
     mount: { kind: "builtin", app: "doc-viewer" },
+  },
+  {
+    id: "browser-cast",
+    name: "投屏",
+    icon: ScreenShare,
+    // ⚠️ 说真话：第一档是「看这个伙伴的浏览器画面」，MJPEG 只出画面、
+    //    点/打字另走一条路（spec §0 第一档边界）。别写成「远程控制」。
+    src: "内置 · 实时看这个伙伴的浏览器画面（MJPEG 只读画面）",
+    mount: { kind: "builtin", app: "browser-cast" },
   },
 ];
 

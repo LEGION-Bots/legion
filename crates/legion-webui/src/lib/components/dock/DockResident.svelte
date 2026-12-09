@@ -44,6 +44,7 @@
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
+  import CastApp from "./CastApp.svelte";
 
   interface Props {
     app: Workbench;
@@ -118,6 +119,8 @@
     -->
     {#if app.mount.app === "doc-viewer"}
       <DocApp {doc} />
+    {:else if app.mount.app === "browser-cast"}
+      <CastApp {agentId} />
     {/if}
   {:else}
     <header class="rs-head">
