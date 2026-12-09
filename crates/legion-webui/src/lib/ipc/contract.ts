@@ -2811,6 +2811,31 @@ export interface Commands {
     /** `mode` 一定是 `"external"`；`external.url` 就是真打开的那个地址 */
     result: ShowResult;
   };
+  /**
+   * ⭐ **Phase2 右栏投屏 · 起一路**（browser-cast app 打开 tab 时调）。
+   *
+   * Rust 侧 `cast_start(agent)`：从该 agent 的 per-agent profile 读 cdp-port
+   * attach CastSession → 注册帧源 → 起 MJPEG 端点 → **只返回 URL**（控制面）。
+   * 帧字节走 local_server 的数据面，不过 IPC（spec §3.2）。
+   *
+   * ⚠️ `agent` 是 per-agent profile 的键，不是会话 id 也不写进 tab（spec §0）。
+   * 快通道（没真浏览器）里返回**空串** ⇒ 前端显示「还没打开浏览器」空态。
+   */
+  castStart: {
+    args: { agent: string };
+    /** MJPEG 端点 URL（带 token）；空串 = 没开浏览器（诚实空态） */
+    result: string;
+  };
+  /**
+   * ⭐ **Phase2 右栏投屏 · 停一路**（关 browser-cast tab 时调）。
+   *
+   * 服务端停帧泵 + 注销帧源 + 让 HTTP 线程退出归还名额（spec §3.3 B）。
+   * **不动浏览器实例 / profile**（登录态资产 #223）。
+   */
+  castClose: {
+    args: { agent: string };
+    result: void;
+  };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {
     args: { path: string };

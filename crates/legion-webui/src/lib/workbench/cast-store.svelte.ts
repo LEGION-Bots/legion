@@ -1,0 +1,118 @@
+/**
+ * ⭐ **投屏运行时** —— 按会话（agentId）存每一路 CastSession 的呈现状态。
+ *
+ * ## 为什么独立一份，不塞进 `runtimes.svelte.ts`
+ *
+ * `runtimes` 管的是 **MCP 工作台**（iframe + 握手 + View），而 browser-cast 是
+ * **内建 app + 控制面 command**（cast_start/cast_close + 一个 MJPEG URL），
+ * 两者没有 iframe、没有 AppBridge、没有 toolset —— 塞一起只会把两套生命周期
+ * 揉成一份状态机（Phase2 spec §3.3：CastSession 是 viewer 私有按需会话）。
+ *
+ * ## 生命周期（spec §3.3，viewer↔session 1:1）
+ *
+ * | 动作 | 这层做什么 |
+ * |---|---|
+ * | 打开 browser-cast tab | `start(agentId)` → `castStart` → 存 castUrl |
+ * | 关闭 tab | `close(agentId)` → `castClose` → 清状态（**不动浏览器/profile**）|
+ * | 切 agent | 旧 agent 的 state 留着（它的 tab 还在），新 agent 另起 |
+ * | 切走会话 | `releaseAgent(agentId)` 只清 DOM/引用，浏览器会话不动 |
+ *
+ * ⚠️ `cast_start`/`cast_close` 在 Rust 侧才是真的建/停帧泵 + 注册/注销帧源。
+ *    这层只存「呈现状态」，帧字节不进 IPC（spec §3.2 控制面/数据面分离）。
+ *
+ * ## ⚠️ 必须是模块级单例（同 runtimes）
+ *
+ * 右栏收起/展开会让组件重挂。若实例在组件里，`close` 时找不到 session ⇒
+ * viewer 关了但帧泵还在跑（B 接缝：permit 不归还）。所以 `getCastStore()` 全局单例。
+ */
+
+import { ipc as globalIpc, type IpcAdapter } from "$lib/ipc";
+
+export type CastStatus =
+  | "idle"
+  | "starting"
+  | "ready"
+  | "error"
+  | "no-browser";
+
+export type CastState = {
+  status: CastStatus;
+  /** MJPEG 端点 URL（带 token），只有 `ready` 时非空 */
+  castUrl: string;
+  /** 出错 / 空态给 agent 看的信息 */
+  message?: string;
+};
+
+const EMPTY: CastState = { status: "idle", castUrl: "" };
+
+/**
+ * @param transport IPC 出口 —— **由调用方注入**（生产传全局 ipc，测试传假适配器）。
+ *   不在内部 import 全局单例是为了让生命周期判据能控制 castStart/castClose 的返回。
+ */
+export function createCastStore(transport: IpcAdapter) {
+  /** 按 agentId 一份（一个 agent = 一个会话，同一时刻一条投屏流） */
+  let byAgent = $state<Record<string, CastState>>({});
+
+  const get = (agentId: string): CastState => byAgent[agentId] ?? EMPTY;
+
+  /** 起一路投屏：真正建会话在 Rust，这层只问 URL 并存下来 */
+  async function start(agentId: string): Promise<CastState> {
+    byAgent = {
+      ...byAgent,
+      [agentId]: { status: "starting", castUrl: "" },
+    };
+    try {
+      const url = await transport.call("castStart", { agent: agentId });
+      // 快通道 / 没开浏览器 ⇒ 空串 ⇒ 诚实空态，不渲染坏 <img>
+      if (!url) {
+        // 文案不在 store 里写死（i18n 是视图层的事）：只给稳定 status，
+        // CastApp 按 status 用 t().dock.castNoBrowser 渲染。
+        const state: CastState = { status: "no-browser", castUrl: "" };
+        byAgent = { ...byAgent, [agentId]: state };
+        return state;
+      }
+      const state: CastState = { status: "ready", castUrl: url };
+      byAgent = { ...byAgent, [agentId]: state };
+      return state;
+    } catch (e) {
+      const state: CastState = {
+        status: "error",
+        castUrl: "",
+        message: e instanceof Error ? e.message : String(e),
+      };
+      byAgent = { ...byAgent, [agentId]: state };
+      return state;
+    }
+  }
+
+  /** 关一路投屏：停帧泵 + 清状态，不动浏览器/profile（服务端语义）。 */
+  async function close(agentId: string): Promise<void> {
+    if (!(agentId in byAgent)) return; // 没起过，不必发 IPC
+    try {
+      await transport.call("castClose", { agent: agentId });
+    } finally {
+      const rest = { ...byAgent };
+      delete rest[agentId];
+      byAgent = rest;
+    }
+  }
+
+  /** 切走会话时释放引用（浏览器会话不动）；state 保留，切回来能重挂。 */
+  function releaseAgent(agentId: string): void {
+    // 投屏没有 DOM 引用要放 —— 帧泵在服务端，前端只留一个 URL 字符串。
+    // 这里刻意留空实现：切聊天不破坏宿主会话（spec §0 硬语义 2）。
+    void agentId;
+  }
+
+  return { get, start, close, releaseAgent };
+}
+
+export type CastStore = ReturnType<typeof createCastStore>;
+
+let _store: CastStore | null = null;
+
+/** 全局那一个投屏运行时（见文件头"必须模块级单例"）。 */
+export function getCastStore(): CastStore {
+  _store ??= createCastStore(globalIpc);
+  return _store;
+}
