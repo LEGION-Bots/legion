@@ -20,6 +20,7 @@
     "src/lib/tools/legion_show/Tool.svelte": 1
   },
   "svg": {
+    "src/lib/components/MailFlightOverlay.svelte": 1,
     "src/lib/mcp/views/HubView.svelte": 1,
     "src/lib/mcp/views/InstalledView.svelte": 1,
     "src/lib/records/DayPicker.svelte": 2,

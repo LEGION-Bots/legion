@@ -223,3 +223,38 @@ export function placePoints(
 export function rowHasPointsInRange(pointsByDay: AlarmPoint[][]): boolean {
   return pointsByDay.some((ps) => ps.length > 0);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// 横向时间轴（甘特）—— 2026-12-09 煊拍板改方向
+// ═══════════════════════════════════════════════════════════════════════
+//
+// 旧模型是「每天一格，格内按时刻**纵向**摆点」。煊的原话：
+//
+//   > 时间线应该是左到右，不应该垂直。垂直跟那条红线游标从认知上就对不上。
+//
+// 这是对的：纵向摆点时，点用**格内比例**定位，红线用**格序号 + 格内比例**
+// 定位 —— 两套坐标，视觉上必须互相换算才读得懂。横向之后两者同源：
+// 一切位置都是 `(t - winStart) / (winEnd - winStart)`。
+//
+// ⚠️ 分母是**窗口真实秒数**（`days[last].endAt - days[0].startAt`），
+//    不是 `天数 × 86400` —— 跨夏令时那天 23/25 小时，
+//    写死一天会让那天之后的所有点整体偏一小时，而**界面看起来完全正常**。
+
+/** 窗口边界：第一天的 00:00 → 最后一天的 24:00。空窗口 ⇒ null。 */
+export function windowBounds(days: ScheduleDay[]): { start: number; end: number } | null {
+  if (days.length === 0) return null;
+  return { start: days[0].startAt, end: days[days.length - 1].endAt };
+}
+
+/**
+ * 某一刻在窗口里的**线性位置**（0 = 窗口左端，1 = 右端）。
+ *
+ * 出界就夹住 —— 不抛、不返回 NaN。宁可画在边上（看得见「有个点」），
+ * 也不要让一个坏时间戳把整行 `left: NaN%` 抹掉。
+ */
+export function windowFraction(atSecs: number, start: number, end: number): number {
+  const span = end - start;
+  if (!(span > 0)) return 0;
+  const f = (atSecs - start) / span;
+  return f < 0 ? 0 : f > 1 ? 1 : f;
+}

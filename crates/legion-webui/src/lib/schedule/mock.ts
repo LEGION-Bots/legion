@@ -287,7 +287,14 @@ function daysForRange(range: ScheduleRange, now: number): [number, number][] {
   const out: [number, number][] = [];
   let first = today;
   let count = 1;
-  if (range === "lastWeek") {
+  if (range === "thisWeek") {
+    // 本周 = 自然周周一到周日（7 格）。
+    // ⚠️ `getDay()` 是周日 = 0，而我们要周一 = 0 ⇒ `(d + 6) % 7`。
+    //    写反的后果：周一会算成周日，整块窗口偏一天，而列都在、看不出错。
+    const back = (new Date(today * 1000).getDay() + 6) % 7;
+    first = shiftDays(today, -back);
+    count = 7;
+  } else if (range === "lastWeek") {
     first = shiftDays(today, -7);
     count = 8;
   } else if (range === "nextMonth") {

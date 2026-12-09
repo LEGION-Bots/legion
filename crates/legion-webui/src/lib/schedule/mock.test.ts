@@ -153,3 +153,55 @@ describe("夹具的泳道 ↔ 快通道 roster", () => {
     }
   });
 });
+
+/**
+ * 范围切片 —— 快通道里那三档按钮各自切出哪些天。
+ *
+ * ⚠️ 这一组守的是 2026-12-09 煊那条需求的**语义**：「近一周」改成「本周」，
+ *    意思是**自然周**（周一到周日），不是「前 7 天到今天」。
+ *    只改按钮文案、不改切片的话，界面上写着「本周」而画的是另外 8 天 ——
+ *    而且**不会有任何红**：列数对、点的位置对，只是日子不对。
+ */
+describe("范围切片", () => {
+  it("本周 = 7 格，首格周一、终点下周一、现在落在里面", () => {
+    resetScheduleMock();
+    const b = scheduleMockHandlers.scheduleBoard({ range: "thisWeek" });
+
+    expect(b.days.length, "本周固定 7 格（周一到周日）").toBe(7);
+
+    // ⚠️ `getDay()` 周日 = 0、周一 = 1 —— 判据按它的口径写，别自己换算
+    const first = new Date(b.days[0].startAt * 1000);
+    expect(first.getDay(), "首格必须是**周一**").toBe(1);
+    const end = new Date(b.days[6].endAt * 1000);
+    expect(end.getDay(), "窗口终点必须是**下周一** 00:00").toBe(1);
+
+    // 现在必须在窗口里，否则面板不画红线（`nowPosition` 返回 null），用户看不到自己在哪
+    const n = now();
+    expect(b.days[0].startAt).toBeLessThanOrEqual(n);
+    expect(b.days[6].endAt).toBeGreaterThan(n);
+  });
+
+  it("格子首尾相接 —— 差一秒就会有点掉进缝里消失", () => {
+    resetScheduleMock();
+    const b = scheduleMockHandlers.scheduleBoard({ range: "thisWeek" });
+    for (let i = 1; i < b.days.length; i += 1) {
+      expect(b.days[i].startAt, `第 ${i} 格没接上第 ${i - 1} 格`).toBe(b.days[i - 1].endAt);
+    }
+  });
+
+  it("本周 ≠ 近一周（只在周一一整天重合）", () => {
+    resetScheduleMock();
+    const thisWeek = scheduleMockHandlers.scheduleBoard({ range: "thisWeek" });
+    const lastWeek = scheduleMockHandlers.scheduleBoard({ range: "lastWeek" });
+
+    expect(thisWeek.days.length).toBe(7);
+    expect(lastWeek.days.length, "近一周 = 前 7 天 + 今天，8 格").toBe(8);
+
+    if (new Date().getDay() !== 1) {
+      expect(
+        thisWeek.days[0].startAt,
+        "今天不是周一，两个窗口的起点就不该一样 —— 一样说明「本周」没真的按自然周切",
+      ).not.toBe(lastWeek.days[0].startAt);
+    }
+  });
+});

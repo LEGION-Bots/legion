@@ -337,6 +337,24 @@ pub fn local_day_bounds(ts: i64) -> Option<(i64, i64)> {
     Some((start, end))
 }
 
+/// 本地日 → **距本周一几天**（周一 = 0 … 周日 = 6）。
+///
+/// ⚠️ 必须走 `Local` 的日期，**不能** `(ts.div_euclid(86400) + 3) % 7`：
+/// 后者算的是 **UTC** 的天序，在 UTC+8 的凌晨零点到早上八点之间会差一天 ——
+/// 那时「本周」会整块偏一天，而界面上看起来完全正常（列都在，只是错了一天）。
+///
+/// 调用方拿它定「本周从哪天开始」，再逐日用 [`local_day_bounds`] 退到周一。
+pub fn days_since_monday(ts: i64) -> Option<u32> {
+    Some(
+        Local
+            .timestamp_opt(ts, 0)
+            .earliest()?
+            .date_naive()
+            .weekday()
+            .num_days_from_monday(),
+    )
+}
+
 /// epoch 秒 → 本地 `2026-12-08`。
 pub fn fmt_epoch_local_date(ts: i64) -> String {
     match Local.timestamp_opt(ts, 0).earliest() {
