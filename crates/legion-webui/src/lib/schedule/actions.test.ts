@@ -128,10 +128,10 @@ describe("耗尽隐藏：默认过滤 + Switch 可找回", () => {
 });
 
 describe("形状：轨道点与左边符号共用 SHAPE 表", () => {
-  it("四种形状定义在 SHAPE 表里，尺寸逐字钉死（点太大→缩到 ~10px，菱形保持 6px）", () => {
+  it("四种形状定义在 SHAPE 表里，尺寸逐字钉死（点太大→缩到 ~10px，菱形旋转后外接框对齐圆点=7px）", () => {
     const src = stripComments(track());
     const tbl = src.slice(src.indexOf("const SHAPE"), src.indexOf("function shapeStyle"));
-    expect(tbl).toMatch(/once:\s*\{ w: "6px", h: "6px"/);
+    expect(tbl).toMatch(/once:\s*\{ w: "7px", h: "7px"/);
     expect(tbl).toMatch(/daily:\s*\{ w: "10px", h: "10px"/);
     expect(tbl).toMatch(/weekly:\s*\{ w: "10px", h: "10px"/);
     expect(tbl).toMatch(/every:\s*\{ w: "16px", h: "6px"/);

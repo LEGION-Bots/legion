@@ -110,11 +110,12 @@
   /**
    * 四种触发类型的形状 —— 轨道上的点和左边符号**共用这一张表**（单一来源，改一处两边生效）。
    * 煊 2026-12-09：点太大（daily 圆 13px），缩到跟左边符号一个量级（~10px）；
-   * 菱形是四种里最跳的，once 已减半到 6px，保持不变。
+   * once 菱形按「旋转后外接框 ≈ 圆点直径」定边长：10/√2 ≈ 7px，
+   * 6px 时旋转后外接框只有 8.5px、看着比别的小一圈（煊 16:38 指出）。
    * 只给 width/height/border-radius —— 旋转由 CSS class 各自处理（轨道点带 translate，符号不带）。
    */
   const SHAPE: Record<string, { w: string; h: string; r: string }> = {
-    once: { w: "6px", h: "6px", r: "calc(var(--r-sm) / 4)" },
+    once: { w: "7px", h: "7px", r: "calc(var(--r-sm) / 4)" },
     daily: { w: "10px", h: "10px", r: "50%" },
     weekly: { w: "10px", h: "10px", r: "calc(var(--r-sm) / 4)" },
     every: { w: "16px", h: "6px", r: "999px" },
