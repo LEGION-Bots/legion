@@ -46,6 +46,8 @@
   import type { Alarm, AlarmPoint, ScheduleDay, Trigger } from "./model";
   import { cellShapeOf, denseTipFrom, isMissed, todayIndex, windowFraction } from "./layout";
   import TimeGrid from "./TimeGrid.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Trash2 } from "@lucide/svelte";
   /** 浮层状态（单例）—— 一个面板只有一个 tooltip，不管有多少个点。见 `tip.svelte.ts` */
   import { tip } from "./hover-tip.svelte";
 
@@ -70,6 +72,10 @@
     denseMax?: number;
     /** 小时刻度（百分比）—— 只在今日/两日视图由面板给，7 天以上不传 */
     ticks?: number[];
+    /** 点名字前的色标 = 开关（点击切启停） */
+    onToggle: () => void;
+    /** 点行尾垃圾桶 = 请求删除（弹确认框，真正的删在 store） */
+    onRemove: () => void;
   }
 
   let {
@@ -81,6 +87,8 @@
     color,
     denseMax = 8,
     ticks = [],
+    onToggle,
+    onRemove,
   }: Props = $props();
 
   /** 点在窗口内的百分比 */
@@ -286,10 +294,21 @@
 <div class="row" class:dim data-state={state} data-kind={kind} style="--ag: {color}">
   <div class="name">
     <!--
-      名字列左侧那颗小方块 = **这条闹钟在时间轴上的颜色**。
-      甘特图里没有它，点和行就对不上号（一排点不知道属于哪一行）。
+      名字列左侧那颗小方块 = **这条闹钟在时间轴上的颜色**（甘特图里没有它，
+      点和行就对不上号）。煊 2026-12-09 拍板：它同时兼做开关 —— 点一下切启停。
+      ⚠️ 用 `<button>` 不是 `<span>`：可点控件必须能聚焦、有 aria-label。
+         关态（enabled=false）画成空心，跟轨道上的 s-off 点同一个语言。
     -->
-    <span class="swatch"></span>
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class={!alarm.enabled ? "swatch off" : "swatch"}
+      style="width: 10px; height: 10px; flex: 0 0 10px; background: {alarm.enabled ? 'var(--ag)' : 'var(--background)'}; border-color: {alarm.enabled ? 'transparent' : 'var(--ag)'};"
+      onclick={onToggle}
+      title={t().schedule.toggleHint}
+      aria-label={t().schedule.toggleHint}
+      data-action="toggle"
+    ></Button>
     <span class="col">
       <span class="nm" title={alarm.prompt}>{alarm.name}</span>
       <!-- 第二行：**什么时候响**（原文事实）+ 状态标签。少了它，名字列就只剩一排名字 -->
@@ -298,6 +317,21 @@
         {#if stateText}<span class="tag">{stateText}</span>{/if}
       </span>
     </span>
+    <!--
+      删除：hover 整行才露出来，平时不占地方。
+      物理删不可逆 ⇒ 只请求删除，确认框在面板那层（`RemoveDialog`）。
+    -->
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class="del"
+      onclick={onRemove}
+      title={t().schedule.removeHint}
+      aria-label={t().schedule.removeHint}
+      data-action="remove"
+    >
+      <Trash2 size={14} aria-hidden="true" />
+    </Button>
   </div>
 
   <div
@@ -389,13 +423,56 @@
     background: var(--accent);
   }
 
+  /**
+   * 色标兼开关：可点 ⇒ 用 button。项目不开 preflight，button 有 UA 默认值，
+   * 这里显式 reset（border/padding/appearance），否则会被 `buttonface` 灰底糊掉。
+   */
   .swatch {
-    flex: 0 0 8px;
-    width: 8px;
-    height: 8px;
+    flex: 0 0 10px;
+    width: 10px;
+    height: 10px;
     /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
     border-radius: calc(var(--r-sm) / 4);
     background: var(--ag);
+    border: 1px solid transparent;
+    padding: 0;
+    appearance: none;
+    cursor: pointer;
+    transition: box-shadow 120ms ease;
+  }
+  .swatch:hover {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 关态：空心，跟轨道上的 s-off 点同一个语言（不是「错过」的红环） */
+  .swatch.off {
+    background: var(--background);
+    border-color: var(--ag);
+  }
+
+  /** 行尾垃圾桶：hover 整行才显形，平时透明但保留命中区（不跳布局） */
+  .del {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 0;
+    appearance: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, color 120ms ease;
+  }
+  .row:hover .del,
+  .del:focus-visible {
+    opacity: 1;
+  }
+  .del:hover {
+    color: var(--destructive);
   }
 
   .col {
@@ -496,8 +573,10 @@
   }
 
   .pt.k-once {
-    width: 12px;
-    height: 12px;
+    /* 煊 2026-12-09：菱形太大，缩小一半（12→6）。菱形是四种形状里最跳的，
+       小一点才不抢「错过」红环的注意力。 */
+    width: 6px;
+    height: 6px;
     /* 2px ≈ --r-sm(8) 的四分之一 —— 小色块/菱形用小圆角，走 token 不写字面量 */
     border-radius: calc(var(--r-sm) / 4);
     transform: translate(-50%, -50%) rotate(45deg);

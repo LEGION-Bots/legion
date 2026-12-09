@@ -1893,6 +1893,8 @@ export const en: Messages = {
     weekList: (days: string[]) => days.join(", "),
     weekdays: "weekdays",
     empty: "No alarms yet",
+    /** There are alarms, but all are exhausted and the switch is off — distinct from "none" */
+    allExhausted: "No alarms that will fire again (turn on “Show exhausted” to see the old ones)",
     skipped: (n: number) => (n === 1 ? `1 alarm couldn't be read` : `${n} alarms couldn't be read`),
     noNowInRange: "This window is in the past, so there's no “now” line",
     /**
@@ -1913,6 +1915,21 @@ export const en: Messages = {
     loadErrorStale: (message: string) => `Refresh failed — showing what was last loaded: ${message}`,
     /** Tooltip for the `⋯` in the date header: too many triggers that day, points were capped */
     dayTruncated: "Too many triggers this day — only part of the points are shown",
+    /** Top switch: hide alarms that will never fire again by default */
+    showExhausted: "Show exhausted",
+    /** Hint on the color swatch (click to toggle on/off) */
+    toggleHint: "Click to turn on / off",
+    /** Hint on the delete button */
+    removeHint: "Delete alarm",
+    /** Delete confirmation — physical delete, no trash, so say it can't be undone */
+    removeTitle: (name: string) => `Delete "${name}"?`,
+    removeWhat: "This alarm will be permanently deleted. This can't be undone.",
+    removeConfirm: "Delete",
+    removeCancel: "Cancel",
+    removeFailNotOwner: (by: string) => `Only its creator can delete it (${by})`,
+    removeFailNotFound: "That alarm is already gone",
+    /** Toggle failure (rare, but say it when it happens) */
+    toggleFail: "Couldn't change it — please try again",
   },
 
   /** Mail-flight landing hint (when the light orb reaches the recipient avatar) */

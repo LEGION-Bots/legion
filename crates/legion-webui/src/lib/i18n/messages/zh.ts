@@ -2740,6 +2740,8 @@ export const zh = {
     /** mon–fri 五连排时用这个，不把五天列一遍 */
     weekdays: "工作日",
     empty: "还没有闹钟",
+    /** 有闹钟、但都被判为耗尽且开关没开 —— 跟「本来就没有」分开说 */
+    allExhausted: "没有还会响的闹钟（打开「显示已耗尽」能看旧的）",
     /** `skipped` 非空 —— 库里有坏数据，界面必须如实说，不许装作它们不存在 */
     skipped: (n: number) => `${n} 条闹钟读不出来`,
     /** 窗口里没有「现在」时不画红线，也不假装线在第一格 —— 这里只说清为什么 */
@@ -2762,6 +2764,21 @@ export const zh = {
     loadErrorStale: (message: string) => `刷新失败，显示的是上次读到的：${message}`,
     /** 日期表头上那个 `⋯` 的悬停说明：这天点数超上限，后端只给了前一截 */
     dayTruncated: "这天触发次数太多，点只显示了一部分",
+    /** 顶部开关：默认隐藏「再也不会响」的闹钟 */
+    showExhausted: "显示已耗尽",
+    /** 开关色标（点击切启停）的提示 */
+    toggleHint: "点击开启 / 关闭",
+    /** 删除按钮的提示 */
+    removeHint: "删除闹钟",
+    /** 删除确认框 —— 物理删、没有回收站，所以说清楚「找不回来」 */
+    removeTitle: (name: string) => `删除「${name}」？`,
+    removeWhat: "这条闹钟会被永久删除，无法撤销。",
+    removeConfirm: "删除",
+    removeCancel: "取消",
+    removeFailNotOwner: (by: string) => `只有建它的人能删（${by}）`,
+    removeFailNotFound: "这条闹钟已经不在了",
+    /** 开关失败（极少发生，但失败要说） */
+    toggleFail: "没改成，请重试",
   },
 
   /** 传呼飞行的落点提示（光球飞到收件人头像时）*/
