@@ -71,23 +71,22 @@
   } from "$lib/auth/state.svelte";
   import type { AuthFailureReason } from "$lib/ipc/contract";
   import { isDevBuild } from "$lib/platform/build-mode";
+  import { BRAND_HOLD_MS } from "$lib/auth/brand-timing";
 
   /**
-   * 品牌过场最短停留（煊 2026-12-09 要求，先定 5s 后改 3s）。
-   * 登录 IPC 本身要 2-5s，这段耗时算在停留里 —— 停满 BRAND_HOLD_MS 才放主界面上来。
-   */
-  const BRAND_HOLD_MS = 3000;
-
-  /**
-   * `branding` 跟 `Root.svelte` 双向绑定：这里是「过场演到哪」的发布端。
-   * `Root` 拿它当门 —— true 时即使 `auth.signedIn` 已经 true 也不切主界面。
+   * `branding` / `brandGateDone` 都跟 `Root.svelte` 双向绑定：
+   * - `branding`：「过场演到哪」的发布端，置 true 时本页切到品牌过场态。
+   * - `brandGateDone`：「品牌门放没放行」——`Root` 的主界面门同时看它和 `signedIn`。
+   *   登录动作这条路径由 submit 演完 3s 后置 true 放行；启动已登录那条由 Root 的 effect 置。
    */
   let {
     auth,
     branding = $bindable(false),
+    brandGateDone = $bindable(false),
   }: {
     auth: AuthStore;
     branding?: boolean;
+    brandGateDone?: boolean;
   } = $props();
 
   /**
@@ -239,10 +238,14 @@
       branding = false;
       return;
     }
-    // 成功：IPC 耗时算在停留内，停满 BRAND_HOLD_MS 再把门打开放主界面上来
+    // 成功：IPC 耗时算在停留内，停满 BRAND_HOLD_MS 再放行主界面
     const rest = BRAND_HOLD_MS - (Date.now() - startedAt);
     if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
     branding = false;
+    // ⭐ 品牌门放行（煊 2026-12-09 打回后拆出来的第二道门）：
+    //    Root 的门现在是 `signedIn && brandGateDone`，登录动作这条路径在这里置位。
+    //    启动已登录那条不经过 submit，由 Root 的 effect 置位。
+    brandGateDone = true;
   }
 
   function changeIdentifier() {
