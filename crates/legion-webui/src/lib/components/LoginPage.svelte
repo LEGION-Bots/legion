@@ -73,10 +73,10 @@
   import { isDevBuild } from "$lib/platform/build-mode";
 
   /**
-   * 品牌过场最短停留（煊 2026-12-09：「登录要故意停留 5s 展现品牌」）。
-   * 登录 IPC 本身要 2-5s，这段耗时算在 5s 里 —— 停满 5s 才放主界面上来。
+   * 品牌过场最短停留（煊 2026-12-09 要求，先定 5s 后改 3s）。
+   * 登录 IPC 本身要 2-5s，这段耗时算在停留里 —— 停满 BRAND_HOLD_MS 才放主界面上来。
    */
-  const BRAND_HOLD_MS = 5000;
+  const BRAND_HOLD_MS = 3000;
 
   /**
    * `branding` 跟 `Root.svelte` 双向绑定：这里是「过场演到哪」的发布端。
@@ -239,7 +239,7 @@
       branding = false;
       return;
     }
-    // 成功：IPC 耗时算在 5s 内，停满 BRAND_HOLD_MS 再把门打开放主界面上来
+    // 成功：IPC 耗时算在停留内，停满 BRAND_HOLD_MS 再把门打开放主界面上来
     const rest = BRAND_HOLD_MS - (Date.now() - startedAt);
     if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
     branding = false;
@@ -289,7 +289,7 @@
       ⭐ **品牌过场**（煊 2026-12-09）：表单消失、LEGION 大字移到正中央、转圈等待。
 
       这层和 `Root.svelte` 的 `bind:branding` 门配套 —— 门关着时 `auth.signedIn`
-      哪怕已经 true，主界面也上不来，这层就稳稳占住屏；满 5s 后这里把 `branding`
+      哪怕已经 true，主界面也上不来，这层就稳稳占住屏；停满 `BRAND_HOLD_MS` 后这里把 `branding`
       置回 false，门开，`Root` 才切到主界面。
 
       ⚠️ 过场态**不渲染** `stackEl`（表单主列）—— `canvas` 的 `loginField` action
