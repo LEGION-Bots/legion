@@ -9,6 +9,7 @@ import {
   TICK_MAX,
   cellShape,
   cellShapeOf,
+  denseTipOf,
   isMissed,
   indexPoints,
   nowPosition,
@@ -101,12 +102,55 @@ describe("⚠️ 真次数 ≠ 能画的点数（`counts` vs `points`）", () =>
     expect(src).not.toMatch(/schedule\.dense\(bucket\.length\)/);
     // ③ dayCount 的来源必须是 counts 兜底，而不是恒等于 bucket.length
     expect(src).toMatch(/counts\?\.\[alarm\.id\]\s*\?\?\s*bucket\.length/);
-    // ④ 「点只显示了一部分」只在真被截过时说
+    // ④ 降级块的 tooltip 传的是 dayCount，不是 bucket.length
     //    2026-12-09 阿平指出这条没有判据守着：把调用改回 `denseTip(bucket, bucket.length)`，
     //    8 files / 77 passed 全绿 ⇒ 这个谎将来谁碰一下就会静默复活。
     //    跟 ①②③ 是同一件事：文案说得比数据狠，而判据没量到文案。
     expect(src).toMatch(/denseTip\(bucket,\s*dayCount\)/);
     expect(src).not.toMatch(/denseTip\(bucket,\s*bucket\.length\)/);
+    // ⑤ 但 ④ 只咬了「传参」，咬不住「函数体」—— 阿平 2026-12-09 又核出两种 body 绕法
+    //    （恒说截断 / `<` 改成 `<=`）同样 77 passed 全绿。所以逻辑搬进了 `layout.denseTipOf`
+    //    （下面有 3 条真行为判据），这里守它**真的被调**，不许在组件里手写一份。
+    //
+    //    ⚠️ 只切 `denseTip` 这一段来量：整文件 `not.toMatch` 会连注释一起拦
+    //    （我自己撞过：227 行那句注释里就写着 `bucket.length < count`）。
+    const from = src.indexOf("function denseTip");
+    expect(from).toBeGreaterThan(-1);
+    const body = src.slice(from, src.indexOf("\n  }", from));
+    expect(body).toMatch(/return denseTipOf\(bucket,\s*count,/);
+    expect(body).not.toMatch(/bucket\.length\s*<\s*count/);
+  });
+});
+
+describe("denseTipOf —— 降级块那句 tooltip（**真跑**，不是钉文本）", () => {
+  /*
+   * 2026-12-09 阿平又核出一个缺口：上面 ④ 只钉得住「调用点传了什么」，
+   * 钉不住「函数体里那句截断语该不该说」。他两种 body 绕法实测都是 77 passed：
+   *
+   *   B1  函数体退回旧版（恒说「只显示了一部分」）—— **我修掉的那个谎原样复活**
+   *   B2  `points.length < count` 写成 `<= count`（相等时也说被截）
+   *
+   * 所以逻辑搬进了 `layout.ts`（纯函数，文案与格式化器都由调用方给），
+   * 这三条才能拿真输入跑一遍。B1 / B2 都会红在下面第二、三条上。
+   */
+  const three = [pt("a", T0 + 1), pt("a", T0 + 2), pt("a", T0 + 3)];
+  const fmt = (at: number) => `T${at - T0}`; // 绝对时间不重要，只求能看出首尾
+  const L = "点只显示了一部分";
+
+  it("没点 ⇒ 空串（调用方 `{#if}` 不渲染浮层，不会出空白黑框）", () => {
+    expect(denseTipOf([], 0, L, fmt)).toBe("");
+  });
+
+  it("⚠️ 点是全的（length === count）⇒ **不带**截断语（B2：`<` 写成 `<=` 就红在这条）", () => {
+    const out = denseTipOf(three, 3, L, fmt);
+    expect(out).toBe("T1 – T3");
+    expect(out).not.toContain(L);
+  });
+
+  it("⚠️ 被截过（length < count）⇒ **带**截断语（B1：恒说 / 恒不说 都红在这条）", () => {
+    const out = denseTipOf(three, 500, L, fmt);
+    expect(out).toContain(L);
+    expect(out).toContain("T1 – T3");
   });
 });
 

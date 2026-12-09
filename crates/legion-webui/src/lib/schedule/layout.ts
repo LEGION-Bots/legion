@@ -73,6 +73,43 @@ export function cellShapeOf(
 }
 
 /**
+ * 降级块上那句 tooltip —— 纯函数，**文案和时刻格式化都由调用方给**。
+ *
+ * ## 为什么它必须能被真跑一遍（阿平 2026-12-09 指出）
+ *
+ * 这一处原在 `ScheduleTrack.svelte` 里，判据只钉得住「调用点传了 `dayCount`」,
+ * 钉不住「函数体里那句截断语该不该说」。实测两种绕法全绿：
+ *
+ * | 绕法 | 结果 |
+ * |---|---|
+ * | 函数体退回 `eb9ffa59` 那版（恒说「只显示了一部分」） | 77 passed |
+ * | `points.length < count` 写成 `<= count` | 77 passed |
+ *
+ * ⇒ 只有让它**收参数、返字符串**,才能拿三组输入真跑。
+ *
+ * ## 三种输出
+ *
+ * | 输入 | 输出 |
+ * |---|---|
+ * | 没点 | `""`（调用方 `{#if}` 不渲染浮层） |
+ * | 点是全的（`points.length === count`） | 只有时刻区间 |
+ * | 点被整格上限截过（`points.length < count`） | 截断语 + 时刻区间 |
+ *
+ * ⚠️ 边界是 `<` 不是 `<=`：两个数相等意味着「画的就是全部」,
+ * 这时说「只显示了一部分」是谎。这正是 B2 绕法要拦的那一格。
+ */
+export function denseTipOf(
+  points: AlarmPoint[],
+  count: number,
+  truncatedLabel: string,
+  fmt: (atSecs: number) => string,
+): string {
+  if (points.length === 0) return "";
+  const span = `${fmt(points[0].at)} – ${fmt(points[points.length - 1].at)}`;
+  return points.length < count ? `${truncatedLabel} · ${span}` : span;
+}
+
+/**
  * 这个点是不是「到了但没响」—— 要画成空心 + 强调圈，让人看见它错过了。
  *
  * ## ⭐ 三态，不是两态
