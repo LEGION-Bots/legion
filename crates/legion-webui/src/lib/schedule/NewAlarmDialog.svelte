@@ -250,7 +250,8 @@
 
         <!-- weekly：星期多选（Checkbox FieldSet）+ 工作日快捷 + 时间 -->
         {#if draft.kind === "weekly"}
-          <Field.FieldSet>
+          <!-- FieldSet 默认带浏览器 UA 的 2px groove 边框（组件没 reset），带 legend 时顶部被顶开成 U 形；这里只是分组，不要边框 -->
+          <Field.FieldSet class="border-0">
             <Field.FieldLegend>{f.weeklyDays}</Field.FieldLegend>
             <div class="flex flex-wrap gap-3">
               {#each WEEKDAYS as day (day)}

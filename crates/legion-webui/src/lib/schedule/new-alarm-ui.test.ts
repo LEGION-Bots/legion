@@ -103,4 +103,11 @@ describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
     expect(d()).toContain('type="single"');
     expect(d()).not.toContain('type="datetime-local"');
   });
+
+  it("⭐ 星期多选 FieldSet 带 border-0（否则浏览器 UA 给 fieldset 画 U 形 2px groove 边框）", () => {
+    // stripComments 已去掉注释，这里钉的是真代码（2026-12-10 快通道截图抓到 U 形框）
+    expect(d(), "Field.FieldSet 缺 border-0").toMatch(
+      /<Field\.FieldSet[^>]*class="[^"]*border-0[^"]*"/
+    );
+  });
 });
