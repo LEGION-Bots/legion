@@ -562,8 +562,8 @@
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
       {#if !editServer}
-      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：灰底容器 + 选中浮起，
-           跟运行方式/装给的 ToggleGroup 同一套材质；bits-ui 原生输出 tablist/tab/aria-selected。
+      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：tab = 两种**表单**切换（表单视图 / JSON 视图），
+           跟运行方式的 toggle group（切换模式）语义分工；bits-ui 原生输出 tablist/tab/aria-selected。
            value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。 -->
       <Tabs.Root value={jsonMode ? "json" : "form"} onValueChange={(v) => (jsonMode = v === "json")}>
         <Tabs.List>
