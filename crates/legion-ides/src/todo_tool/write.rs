@@ -79,9 +79,7 @@ impl Tool for LegionTodoAddTool {
         //    不能直接建出一个「已消失」的条目（TodoStatus::parse 会认 cancelled，这里必须挡）。
         let initial_status = if let Some(v) = opt_str(&args, "status") {
             match parse_status(&v) {
-                Some(s @ (TodoStatus::Pending | TodoStatus::Doing | TodoStatus::Done)) => {
-                    Some(s)
-                }
+                Some(s @ (TodoStatus::Pending | TodoStatus::Doing | TodoStatus::Done)) => Some(s),
                 _ => {
                     return Ok(fail(
                         "todo_bad_status",
@@ -828,13 +826,24 @@ mod tests {
 
         // 空串 = 挪回未分组
         let cleared = call(&tool, json!({ "id": id, "listId": "" })).await;
-        assert_eq!(todo::item(&db, &id).unwrap().unwrap().list_id, None, "空串挪回未分组");
-        assert_eq!(field(&cleared["changed"], "listId"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            todo::item(&db, &id).unwrap().unwrap().list_id,
+            None,
+            "空串挪回未分组"
+        );
+        assert_eq!(
+            field(&cleared["changed"], "listId"),
+            Some(&serde_json::Value::Null)
+        );
 
         // 不存在的列表拒
         let bad = call(&tool, json!({ "id": id, "listId": "l_nope" })).await;
         assert_eq!(bad["error"], "todo_list_not_found");
-        assert_eq!(todo::item(&db, &id).unwrap().unwrap().list_id, None, "被拒时不该改动");
+        assert_eq!(
+            todo::item(&db, &id).unwrap().unwrap().list_id,
+            None,
+            "被拒时不该改动"
+        );
     }
 
     /// ⚠️ 归属格式错要拦 —— 否则库里多一个没人认得的 assignee（孤儿数据）。

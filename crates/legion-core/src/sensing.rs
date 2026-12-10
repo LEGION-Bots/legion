@@ -3069,7 +3069,10 @@ fn render_todo_lists_block(lists: &[TodoListBrief]) -> String {
         ));
     }
     if total > shown {
-        body.push_str(&format!("\n    …还有 {} 个（完整目录用 legion_todo_groups）", total - shown));
+        body.push_str(&format!(
+            "\n    …还有 {} 个（完整目录用 legion_todo_groups）",
+            total - shown
+        ));
     }
     body
 }
@@ -6121,10 +6124,8 @@ mod tests {
 
     #[test]
     fn todo_列表目录_空列表也列_格式名id未结() {
-        let body = render_todo_lists_block(&[
-            list_brief("l1", "工作", 3),
-            list_brief("l2", "空列表", 0),
-        ]);
+        let body =
+            render_todo_lists_block(&[list_brief("l1", "工作", 3), list_brief("l2", "空列表", 0)]);
         assert!(body.contains("工作(l1) 未结3"));
         assert!(body.contains("空列表(l2) 未结0"), "空列表也必须列");
     }
