@@ -39,8 +39,8 @@ describe("新建入口：从右上角搬到每个组头行尾", () => {
     const p = stripComments(panel());
     expect(p).toContain('class="gadd"');
     expect(p).toMatch(/onclick=\{\(\) => openNewFor\(g\.agentId\)\}/);
-    // + 在折叠 Button 之后（行尾），不是塞在 Button 里面
-    expect(p).toMatch(/<\/Button>\s*<Button[\s\S]*?class="gadd"/);
+    // + 在折叠 Button 之后（行尾），不是塞在 Button 里面；中间可夹条数 badge
+    expect(p).toMatch(/<\/Button>\s*<span class="gcount">[\s\S]*?<\/span>\s*<Button[\s\S]*?class="gadd"/);
     // ⚠️ 必须是基元，不许退回裸 <button>（裸元素闸门 CI 上 GATES_BLOCKING=1 会红，
     //    本地没设该变量会假绿，2026-12-10 快通道修闸门时踩过）。
     expect(p, "组头行尾的 + 用了裸 <button>，应用 shadcn Button 基元").not.toMatch(
@@ -116,5 +116,64 @@ describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
     expect(d(), "Field.FieldSet 缺 border-0").toMatch(
       /<Field\.FieldSet[^>]*class="[^"]*border-0[^"]*"/
     );
+  });
+});
+
+describe("组头：条数 Badge + 名字省略号 + + 不被长昵称顶走（煊 12-10 真机报）", () => {
+  it("⭐ 条数用 shadcn Badge 包纯数字，不是裸 span.cnt", () => {
+    const p = stripComments(panel());
+    expect(p, "条数该是 <Badge variant=\"outline\">{g.alarms.length}</Badge>（纯数字、不带量词、outline 描边款避免跟组头灰带撞色）").toMatch(
+      /<Badge variant="outline">\{g\.alarms\.length\}<\/Badge>/
+    );
+    expect(p, "别退回裸 span.cnt（真机看到的是灰字）").not.toContain('class="cnt"');
+  });
+
+  it("⭐ 条数不带量词：zh/en 里不许有 groupCount（徒增 i18n 压力，煊 12-10 拍）", () => {
+    expect(stripComments(zh()), "zh 里不该有 groupCount").not.toContain("groupCount");
+    expect(stripComments(en()), "en 里不该有 groupCount").not.toContain("groupCount");
+    expect(stripComments(panel()), "模板不该再调 groupCount").not.toContain("groupCount");
+  });
+
+  it("⭐ 条数徽标靠右、跟 + 挨一起（煊 12-10 真机报）：gcount 包 badge，margin-left:auto 推到右缘，+ 紧跟其后", () => {
+    const p = stripComments(panel());
+    // badge 被 gcount 包住，且 gcount 在 gname-btn 外、+ 之前
+    expect(p).toMatch(/<span class="gcount">\s*<Badge variant="outline">\{g\.alarms\.length\}<\/Badge>\s*<\/span>/);
+    // margin-left:auto 从 + 转移到 gcount，把 [条数][+] 整组推右
+    const gc = p.match(/\.gcount\s*\{([^}]*)\}/);
+    expect(gc, "找不到 .gcount 规则").not.toBeNull();
+    expect(gc![1], "gcount 该有 margin-left:auto 把徽标推到右缘").toMatch(/margin-left:\s*auto/);
+    expect(gc![1], "gcount 该 shrink-0，数字位数不推挤").toMatch(/flex:\s*0 0 auto/);
+    // + 不再自己 margin-left:auto（否则会把 badge 和 + 拆开）
+    const ga = p.match(/\.gname :global\(\.gadd\.gadd\)\s*\{([^}]*)\}/);
+    expect(ga, "找不到 gadd 规则").not.toBeNull();
+    expect(ga![1], "+ 不该再单独 margin-left:auto").not.toMatch(/margin-left:\s*auto/);
+  });
+
+  it("名字列收窄到 ≤ 160px，给轨道让位", () => {
+    const p = stripComments(panel());
+    const m = p.match(/--name-w:\s*(\d+)px/);
+    expect(m, "找不到 --name-w").not.toBeNull();
+    expect(Number(m![1]), "name 列该收窄到 ≤160px").toBeLessThanOrEqual(160);
+  });
+
+  it("⭐ gid 有 ellipsis 三件套，长昵称截 … 不撑破布局", () => {
+    const p = stripComments(panel());
+    const gid = p.match(/\.gid\s*\{([^}]*)\}/);
+    expect(gid, "找不到 .gid 规则").not.toBeNull();
+    expect(gid![1]).toMatch(/min-width:\s*0/);
+    expect(gid![1]).toMatch(/overflow:\s*hidden/);
+    expect(gid![1]).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("⭐ 组名 Button 传 gname-btn + :global 双类 flex:1，让 + 稳定贴行尾", () => {
+    const p = stripComments(panel());
+    expect(p).toContain('class="gname-btn gap-1 text-foreground"');
+    expect(p, "组件 class 必须 :global 命中，否则 scoped 不生效").toMatch(
+      /\.gname :global\(\.gname-btn\.gname-btn\)/
+    );
+    const rule = p.match(/\.gname :global\(\.gname-btn\.gname-btn\)\s*\{([^}]*)\}/);
+    expect(rule, "找不到 gname-btn 规则").not.toBeNull();
+    expect(rule![1]).toMatch(/flex:\s*1 1 auto/);
+    expect(rule![1]).toMatch(/min-width:\s*0/);
   });
 });

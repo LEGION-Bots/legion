@@ -90,6 +90,7 @@
    * 手写的 path 别处要用只能复制，改一处漏一处（`check:icons` 的第二条）。
    */
   import { ChevronRight } from "@lucide/svelte";
+  import { Badge } from "$lib/components/ui/badge";
   /** 悬浮提示浮层。单例、`position: fixed` —— 挂在面板根部一层，全图共用 */
   import HoverTip from "./HoverTip.svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -533,7 +534,7 @@
                 <Button
                   variant="ghost"
                   size="xs"
-                  class="max-w-full gap-1 text-foreground"
+                  class="gname-btn gap-1 text-foreground"
                   onclick={() => toggle(g.agentId)}
                 >
                   <!--
@@ -548,10 +549,15 @@
                   </span>
                   <span class="gdot" style="--ag: {colorOf.get(g.agentId)}"></span>
                   <span class="gid">{labelOf(g.agentId)}</span>
-                  <span class="cnt">{t().schedule.groupCount(g.alarms.length)}</span>
                 </Button>
                 <!--
-                  ⭐ 建闹钟入口：组头行尾，点谁给谁建。放在折叠 Button **外面**
+                  条数徽标靠右、跟 + 挨一起（煊 12-10 拍）。包一层 span 让 margin-left:auto
+                  / shrink-0 直接命中本组件元素，不走 :global（避组件根命不中的老坑）。
+                  纯数字不带量词（量词徒增 i18n 压力）；outline 描边款避免跟组头灰带撞色隐身。
+                -->
+                <span class="gcount"><Badge variant="outline">{g.alarms.length}</Badge></span>
+                <!--
+                  ⭐ 建闹钟入口：组头行尾、紧跟条数徽标。放在折叠 Button **外面**
                   （不是它子元素），这样点 + 不会冒泡触发折叠。
                   ⚠️ 用 shadcn Button 基元，不手捧裸 <button>（裸元素闸门 CI 上
                   GATES_BLOCKING=1 会 exit 1，本地没设该变量会假绿，2026-12-10 踩过）。
@@ -626,7 +632,7 @@
    */
   .wrap {
     --pad-x: 18px;
-    --name-w: 196px;
+    --name-w: 160px;
     --row-h: 44px;
     --day-min: 64px;
     --head-h: 46px;
@@ -877,22 +883,40 @@
     font-size: var(--fs-name);
     font-weight: var(--fw-strong);
     white-space: nowrap;
-  }
-
-  .cnt {
-    font-size: var(--fs-label);
-    font-weight: var(--fw-normal);
-    color: var(--muted-foreground);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /*
-    建闹钟入口：组头行尾右侧，左边只留折叠箭头 / 色标 / 名 / 条数。
+    组名 Button 传给 shadcn 组件 ⇒ 必须 :global 命中，双类抬特异性压过它自带的
+    shrink-0 / max-w-full。收紧为 flex:1 + min-width:0，让长名字走 gid 的 ellipsis，
+    右侧 gcount(条数) 与 + 都 shrink-0 —— 它们贴行尾不被名字顶走
+    （真机全量 roster：HEMO·赫默 / stock-夜哨那几组 + 曾跑到轨道区，煊 12-10 报）。
+  */
+  .gname :global(.gname-btn.gname-btn) {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    max-width: none;
+    overflow: hidden;
+  }
+
+  /*
+    条数徽标 + 建闹钟入口：两者在组头行尾贴成一组。margin-left:auto 落在 gcount 上，
+    把 [条数][+] 整组推到右缘；gcount / + 都 shrink-0 ⇒ 数字位数、名字长短都不推 +。
     ⚠️ class="gadd" 传给 shadcn Button 子组件 ⇒ Svelte 不给它加作用域 hash，
     必须 :global 才命中（同 ScheduleTrack 的 .del 坑）。双类 .gadd.gadd 抬特异性，
     压过 Button 自带 size="icon-xs" 的 size-6，外观跟手捧裸 button 时一致。
   */
-  .gname :global(.gadd.gadd) {
+  .gcount {
     margin-left: auto;
+    margin-right: var(--sp-1);
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+  }
+  .gname :global(.gadd.gadd) {
     flex: 0 0 20px;
     width: 20px;
     height: 20px;
