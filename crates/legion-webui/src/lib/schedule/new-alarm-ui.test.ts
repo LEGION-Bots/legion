@@ -79,6 +79,20 @@ describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
     expect(d()).toContain("<Switch");
   });
 
+  it("⭐ trigger ToggleGroup 有外壳 + 每项三件套（否则选中态看不出是分段控件）", () => {
+    const s = d();
+    // 外壳：跟面板顶部三档一致，没有它整组是裸字漂着（2026-12-10 快通道截图抓到）
+    expect(s, "Root 缺 bg-muted 外壳").toMatch(
+      /<ToggleGroup\.Root[\s\S]*?class="[^"]*bg-muted[^"]*"/
+    );
+    const items = s.match(/<ToggleGroup\.Item[\s\S]*?>{f\.kind/g) ?? [];
+    expect(items.length, "四种 trigger 都该是 ToggleGroup.Item").toBe(4);
+    for (const cls of ["data-[state=on]:bg-background", "data-[state=on]:text-foreground", "data-[state=on]:shadow-xs"]) {
+      const hits = (s.match(new RegExp(cls.replace(/[\[\]]/g, "\\$&"), "g")) ?? []).length;
+      expect(hits, `选中态 ${cls} 该在 4 个 Item 上各出现一次`).toBeGreaterThanOrEqual(4);
+    }
+  });
+
   it("⭐ 活性窗口用 RangeCalendar；once/daily 的 Time 用 Input type=time", () => {
     expect(d()).toContain("<RangeCalendar");
     const timeInputs = d().match(/type="time"/g) ?? [];

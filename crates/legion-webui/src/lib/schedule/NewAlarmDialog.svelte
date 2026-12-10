@@ -189,12 +189,29 @@
           type="single"
           value={draft.kind}
           onValueChange={(v) => v && (draft.kind = v as Trigger["kind"])}
-          class="justify-start"
+          spacing={2}
+          class="bg-muted shrink-0 justify-start rounded-lg p-0.5"
         >
-          <ToggleGroup.Item value="once">{f.kindOnce}</ToggleGroup.Item>
-          <ToggleGroup.Item value="daily">{f.kindDaily}</ToggleGroup.Item>
-          <ToggleGroup.Item value="weekly">{f.kindWeekly}</ToggleGroup.Item>
-          <ToggleGroup.Item value="every">{f.kindEvery}</ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="once"
+            size="sm"
+            class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+          >{f.kindOnce}</ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="daily"
+            size="sm"
+            class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+          >{f.kindDaily}</ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="weekly"
+            size="sm"
+            class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+          >{f.kindWeekly}</ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="every"
+            size="sm"
+            class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+          >{f.kindEvery}</ToggleGroup.Item>
         </ToggleGroup.Root>
 
         <!-- once：Date Picker + Time Picker -->
