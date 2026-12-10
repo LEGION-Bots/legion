@@ -363,12 +363,32 @@ impl Tool for LegionSendMsgTool {
         let expects_reply = req_bool(&args, legion_core::EXPECTS_REPLY_KEY)?;
         let in_reply_to = opt_str(&args, "in_reply_to");
 
-        // ── 出站两道闸：**整封拒**，不静默丢掉某个收件人 ──
+        // ── 出站三道闸：**整封拒**，不静默丢掉某个收件人 ──
         //
         // ⚠️ 「丢掉一个收件人」是最坏的形状：发件人看到「发送成功」，
         //    那一个人永远收不到，而两边日志都是干净的。
+        //
+        // 闸 1 自发自收（#1444）：`to`/`cc`/`bcc` 里出现发件人自己 ⇒ 整封拒。
+        // 自己发给自己转手又投回自己，全文只是上一轮写过的结论 —— 自我回声、
+        // 无谓叫醒、纯空转，邮局的 actor 去重 / 回声防护在 from==to 时全失效。
+        //
+        // ⚠️ 为什么这道闸**只能在工具层**，不能挪进 `post()` / `policy.check`：
+        // `post()` 还有别的调用方 —— 闹钟（`schedule_runner`）和待办通知
+        // （`todo_notify`）也从它发信，而「自己给自己设的闹钟」from==to 是**合法**的
+        // 正常投递（`send_alert` 的 to=被叫醒者、from=建者，同一个人时相等）。
+        // 挪下去会误杀所有自发闹钟和通知。只有 `send_msg` 是 agent 主动写信，
+        // 这里 from==to 才是笔误。
+        let me_key = self.me.key();
         for (role, list) in [("to", &to), ("cc", &cc), ("bcc", &bcc)] {
             for addr in list {
+                // ⚠️ 比 key()（local part 小写归一），别字符串直比 ——
+                // `Adai@legion.local` 跟 `adai@legion.local` 是同一个人。
+                if addr.key() == me_key {
+                    anyhow::bail!(
+                        "{role} 里的 {addr} 是发件人自己 —— 传呼不允许发给自己（自我回声、空转）。\n\
+                         ⚠️ 整封都没发 —— 不会只丢这一个收件人。"
+                    );
+                }
                 if let Err(e) = self.policy.check(addr) {
                     anyhow::bail!(
                         "{role} 里的 {addr} 发不出去：{e}\n\

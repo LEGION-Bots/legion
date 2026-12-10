@@ -1793,3 +1793,160 @@ async fn 默认的_delivery_status_不许把被拒信算进排队() {
         "被拒的信从来没进过投递队列，默认视图里必须是 0：{out}"
     );
 }
+
+// ─────────────── 闸 1：自发自收（#1444）───────────────
+
+/// 一个助手：造一个「自己 + 在册的 ade」都在内的名单。
+///
+/// ⚠️ 自发自收测试必须显式把自己放进 roster —— 否则 `xiaoyue` 不在册，
+/// 信会被「在册」闸先拒掉，测试就红在错误的断言上（假绿）。
+/// 判据自己造，不靠 enroll_fixtures 碰运气。
+fn self_and_ade_roster() -> legion_mail::outbound::LocalRoster {
+    roster_of(&["xiaoyue", "ade"])
+}
+
+/// ⭐ 判据 1：`to` 里填自己 ⇒ 整封拒、明确报错、库里零行。
+///
+/// adai 2026-12-10 踩过：回闹钟信时 `to` 填了 `adai@legion.local`，
+/// 投递成功、转手又投回自己，读到的只是上一轮写过的结论 —— 零新信息。
+#[tokio::test]
+async fn self_in_to_rejects_the_whole_letter() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let err = send_tool(&me)
+        .with_local_roster(self_and_ade_roster())
+        .call(
+            &serde_json::json!({
+                "to": ["xiaoyue@legion.local"],
+                "subject": "发给自己",
+                "expects_reply": false,
+                "body": "自我回声",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("发给自己不该发出去");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("发给自己"), "得说清是自发自收：{msg}");
+    assert!(msg.contains("整封"), "得说清整封都没发：{msg}");
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "被拒之后还落了信 —— 那是自我回声的源头");
+}
+
+/// ⭐ 判据 2：`cc` / `bcc` 里夹自己 ⇒ 同样整封拒（角色无关）。
+#[tokio::test]
+async fn self_in_cc_or_bcc_rejects_the_whole_letter() {
+    for role in ["cc", "bcc"] {
+        let me = scope("xiaoyue");
+        let db = db_of(&me);
+        let mut args = serde_json::json!({
+            "to": ["ade@legion.local"],
+            "subject": format!("抄送自己 via {role}"),
+            "expects_reply": false,
+            "body": "正文",
+        });
+        args[role] = serde_json::json!(["xiaoyue@legion.local"]);
+
+        let err = send_tool(&me)
+            .with_local_roster(self_and_ade_roster())
+            .call(&args.to_string())
+            .await
+            .expect_err(&format!("{role} 里有自己不该发出去"));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("发给自己"), "{role} 得说清是自发自收：{msg}");
+        assert!(msg.contains("整封"), "{role} 得说清整封都没发：{msg}");
+
+        let n: i64 = db
+            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(n, 0, "{role} 被拒之后还落了信");
+    }
+}
+
+/// ⭐ 判据 3：自己 + 他人混合 ⇒ 整封拒，别人那封也不能悄悄发出去。
+///
+/// 「别人收到了、自己那封被丢」是最坏形状：发件人看到成功，
+/// 而实际落了一半 —— 跟同段「丢掉一个收件人」是同一条纪律。
+#[tokio::test]
+async fn self_plus_other_rejects_as_a_whole() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let err = send_tool(&me)
+        .with_local_roster(self_and_ade_roster())
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local", "xiaoyue@legion.local"],
+                "subject": "一半别人一半自己",
+                "expects_reply": false,
+                "body": "正文",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("混了自己就该整封拒");
+    assert!(
+        format!("{err:#}").contains("xiaoyue@legion.local"),
+        "得说清是哪个人撞了闸：{err:#}"
+    );
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "ade 那封也不该落 —— 整封拒，不是丢掉自己那个");
+}
+
+/// ⭐ 判据 4：大小写变体（`Xiaoyue@legion.local`）照样命中。
+///
+/// 证明走的是 `Address::key()` 归一（local part 小写），不是字符串直比。
+/// ⚠️ domain 不归一 —— 这里只变 local part，跟 `key()` 的口径一致。
+#[tokio::test]
+async fn case_variant_of_self_is_rejected() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    send_tool(&me)
+        .with_local_roster(self_and_ade_roster())
+        .call(
+            &serde_json::json!({
+                "to": ["Xiaoyue@legion.local"],
+                "subject": "大小写变体",
+                "expects_reply": false,
+                "body": "正文",
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("大小写变体也该认出是自己");
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 0, "大小写变体还是自己，不该落库");
+}
+
+/// ⭐ 判据 5（负对照）：正常发给别人（不含自己）不受影响，照常投递。
+///
+/// 这道对照必须有 —— 否则「闸一直在拒」也会让前四条绿。
+#[tokio::test]
+async fn letter_to_others_only_still_sends() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let out = call(
+        &send_tool(&me).with_local_roster(self_and_ade_roster()),
+        serde_json::json!({
+            "to": ["ade@legion.local"],
+            "subject": "正常发给别人",
+            "expects_reply": false,
+            "body": "正文",
+        }),
+    )
+    .await;
+    assert!(out.contains("recipients"), "正常信该投递成功：{out}");
+
+    let n: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 1, "正常信该落库一封");
+}
