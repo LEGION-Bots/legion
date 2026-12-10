@@ -45,7 +45,9 @@
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
-  import { Label } from "$lib/components/ui/label/index.js";
+  import * as Field from "$lib/components/ui/field/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Tabs from "$lib/components/ui/tabs/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
@@ -94,6 +96,9 @@
   let rows = $state<{ k: string; v: string }[]>([]);
   /** 归属：`null` = 公共 */
   let owner = $state<string | null>(null);
+  /** ToggleGroup 选中态：照 NewAlarmDialog 样板，选中项浮起 */
+  const toggleOnCls =
+    "data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs";
 
   /**
    * 「表单 / JSON」两态（#808）。
@@ -557,24 +562,15 @@
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
       {#if !editServer}
-      <div class="flex gap-1" role="tablist">
-        <Button
-          variant={jsonMode ? "outline" : "default"}
-          size="sm"
-          role="tab"
-          aria-selected={!jsonMode}
-          data-testid="mcp-install-tab-form"
-          onclick={() => (jsonMode = false)}>{t().mcp.installTabForm}</Button
-        >
-        <Button
-          variant={jsonMode ? "default" : "outline"}
-          size="sm"
-          role="tab"
-          aria-selected={jsonMode}
-          data-testid="mcp-install-tab-json"
-          onclick={() => (jsonMode = true)}>{t().mcp.installTabJson}</Button
-        >
-      </div>
+      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：灰底容器 + 选中浮起，
+           跟运行方式/装给的 ToggleGroup 同一套材质；bits-ui 原生输出 tablist/tab/aria-selected。
+           value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。 -->
+      <Tabs.Root value={jsonMode ? "json" : "form"} onValueChange={(v) => (jsonMode = v === "json")}>
+        <Tabs.List>
+          <Tabs.Trigger value="form" data-testid="mcp-install-tab-form">{t().mcp.installTabForm}</Tabs.Trigger>
+          <Tabs.Trigger value="json" data-testid="mcp-install-tab-json">{t().mcp.installTabJson}</Tabs.Trigger>
+        </Tabs.List>
+      </Tabs.Root>
       {/if}
 
       {#if jsonMode}
@@ -591,7 +587,7 @@
           {/if}
         </div>
       {:else}
-      <div class="flex max-h-[66vh] flex-col gap-4 overflow-y-auto py-1 pr-1">
+      <Field.FieldGroup class="max-h-[66vh] gap-4 overflow-y-auto py-1 pr-1">
         {#if jsonExtra}
           <!-- 多条时那句「用了第一个」—— 解析完就吃掉等于静默 -->
           <span class="text-muted-foreground text-xs" data-testid="mcp-install-json-note"
@@ -599,8 +595,8 @@
           >
         {/if}
         <!-- 名称（短名） -->
-        <div class="flex flex-col gap-1.5">
-          <Label for="mcp-install-name">{t().mcp.installName}</Label>
+        <Field.Field>
+          <Field.FieldLabel for="mcp-install-name">{t().mcp.installName}</Field.FieldLabel>
           <!--
             ⚠️ 编辑态**只读**：这个名字就是文件名（`profiles/t1/mcp/gitea.toml`）。
             改它 = 换一个文件 = 新增一份，而旧那份还在 —— 那不是「设置」。
@@ -611,44 +607,44 @@
             disabled={!!editServer}
             data-testid="mcp-install-name"
           />
-          <span class="text-muted-foreground text-xs">
+          <Field.FieldDescription>
             {editServer ? t().mcp.settingsFixedHint : t().mcp.installNameHint}
-          </span>
-        </div>
+          </Field.FieldDescription>
+        </Field.Field>
 
         <!-- 显示名 -->
-        <div class="flex flex-col gap-1.5">
-          <Label for="mcp-install-display">{t().mcp.installDisplayName}</Label>
+        <Field.Field>
+          <Field.FieldLabel for="mcp-install-display">{t().mcp.installDisplayName}</Field.FieldLabel>
           <Input id="mcp-install-display" bind:value={displayName} />
-        </div>
+        </Field.Field>
 
-        <!-- 运行方式 -->
-        <div class="flex flex-col gap-1.5">
-          <Label>{t().mcp.installTransport}</Label>
-          <div class="flex gap-1">
-            <Button
-              variant={kind === "http" ? "default" : "outline"}
-              size="sm"
-              data-testid="mcp-install-kind-http"
-              onclick={() => (kind = "http")}>{t().mcp.installTransportHttp}</Button
+        <!-- 运行方式（ToggleGroup 单选，照 NewAlarmDialog 样板） -->
+        <Field.Field>
+          <Field.FieldLabel>{t().mcp.installTransport}</Field.FieldLabel>
+          <ToggleGroup.Root
+            type="single"
+            value={kind}
+            onValueChange={(v) => v && (kind = v as "http" | "stdio")}
+            spacing={2}
+            class="bg-muted shrink-0 justify-start rounded-lg p-0.5"
+          >
+            <ToggleGroup.Item value="http" size="sm" class={toggleOnCls} data-testid="mcp-install-kind-http"
+              >{t().mcp.installTransportHttp}</ToggleGroup.Item
             >
-            <Button
-              variant={kind === "stdio" ? "default" : "outline"}
-              size="sm"
-              data-testid="mcp-install-kind-stdio"
-              onclick={() => (kind = "stdio")}>{t().mcp.installTransportCmd}</Button
+            <ToggleGroup.Item value="stdio" size="sm" class={toggleOnCls} data-testid="mcp-install-kind-stdio"
+              >{t().mcp.installTransportCmd}</ToggleGroup.Item
             >
-          </div>
-        </div>
+          </ToggleGroup.Root>
+        </Field.Field>
 
         {#if kind === "http"}
-          <div class="flex flex-col gap-1.5">
-            <Label for="mcp-install-url">{t().mcp.installUrl}</Label>
+          <Field.Field>
+            <Field.FieldLabel for="mcp-install-url">{t().mcp.installUrl}</Field.FieldLabel>
             <Input id="mcp-install-url" bind:value={url} data-testid="mcp-install-url" />
-          </div>
+          </Field.Field>
         {:else}
-          <div class="flex flex-col gap-1.5">
-            <Label for="mcp-install-cmd">{t().mcp.installCmd}</Label>
+          <Field.Field>
+            <Field.FieldLabel for="mcp-install-cmd">{t().mcp.installCmd}</Field.FieldLabel>
             <Input id="mcp-install-cmd" bind:value={cmdLine} data-testid="mcp-install-cmd" />
             <!--
               ⭐ 分词预览：registry 不给命令，`npx -y <identifier>` 是我们拼的。
@@ -661,13 +657,13 @@
             {:else if split && !split.ok && split.reason === "unclosed"}
               <span class="text-destructive text-xs">{t().mcp.installUnclosedQuote}</span>
             {/if}
-          </div>
+          </Field.Field>
         {/if}
 
         <!-- env / headers -->
-        <div class="flex flex-col gap-1.5">
+        <Field.Field>
           <div class="flex items-center justify-between">
-            <Label>{kind === "http" ? t().mcp.installHeaders : t().mcp.installEnv}</Label>
+            <Field.FieldLabel>{kind === "http" ? t().mcp.installHeaders : t().mcp.installEnv}</Field.FieldLabel>
             <Button
               variant="ghost"
               size="sm"
@@ -689,60 +685,62 @@
               >
             </div>
           {/each}
-        </div>
+        </Field.Field>
 
-        <!-- 装给谁（**单选**） -->
-        <div class="flex flex-col gap-1.5">
-          <Label>{t().mcp.installOwner}</Label>
+        <!-- 装给谁（**单选**，ToggleGroup 维持按钮组形态、只统一材质/间距） -->
+        <Field.Field>
+          <Field.FieldLabel>{t().mcp.installOwner}</Field.FieldLabel>
           {#if editServer}
             <!-- ⚠️ 换归属 = 装到别处（新文件、旧文件还在）—— 那是「装」，不是「改」 -->
             <span class="text-sm" data-testid="mcp-edit-owner">
               {owner ? (mcpStore.agentOf(owner)?.name ?? owner) : t().mcp.installOwnerPublic}
             </span>
           {:else}
-          <div class="flex flex-wrap gap-1.5">
-            <Button
-              variant={owner === null ? "default" : "outline"}
-              size="sm"
-              data-testid="mcp-install-owner-public"
-              onclick={() => (owner = null)}>{t().mcp.installOwnerPublic}</Button
+          <ToggleGroup.Root
+            type="single"
+            value={owner ?? "__public__"}
+            onValueChange={(v) => v && (owner = v === "__public__" ? null : v)}
+            spacing={2}
+            class="bg-muted flex-wrap justify-start rounded-lg p-1"
+          >
+            <ToggleGroup.Item value="__public__" size="sm" class={toggleOnCls} data-testid="mcp-install-owner-public"
+              >{t().mcp.installOwnerPublic}</ToggleGroup.Item
             >
             {#each mcpStore.agents as a (a.id)}
-              <Button
-                variant={owner === a.id ? "default" : "outline"}
+              <ToggleGroup.Item
+                value={a.id}
                 size="sm"
-                class="gap-1.5"
+                class={toggleOnCls + " gap-1.5"}
                 data-testid="mcp-install-owner-{a.id}"
-                onclick={() => (owner = a.id)}
               >
                 <AgentAvatar avatar={a.avatar} fallback={avatarOf(a.name)} size={16} canFollow={false} />
                 {a.name}
-              </Button>
+              </ToggleGroup.Item>
             {/each}
-          </div>
+          </ToggleGroup.Root>
           {/if}
           <!--
             ⚠️ **判据在前，解释在后**：`文件：` 那行是「装到哪了」的唯一依据，
             内容一长就会被挤出可视区 —— 被挤掉的必须是 hint，不能是它。
           -->
-          <span class="text-muted-foreground text-xs" data-testid="mcp-install-will-write">
+          <Field.FieldDescription data-testid="mcp-install-will-write">
             {t().mcp.installWillWrite}：<code>{targetPath}</code>
-          </span>
+          </Field.FieldDescription>
           <!--
             ⭐ 用户定的那句 hint：**凭据不隔离就别装私有**。
             选中具体 agent 时提醒「装公共更省事」，选公共时说清「只写一个文件」。
           -->
           {#if !editServer}
-            <span class="text-muted-foreground text-xs" data-testid="mcp-install-owner-hint">
+            <Field.FieldDescription data-testid="mcp-install-owner-hint">
               {owner
                 ? t().mcp.installOwnerAgentHint(mcpStore.agentOf(owner)?.name ?? owner)
                 : t().mcp.installOwnerPublicHint}
-            </span>
+            </Field.FieldDescription>
           {/if}
           {#if willReplace && !editServer}
             <span class="text-destructive text-xs">{t().mcp.installOverwrite(short)}</span>
           {/if}
-        </div>
+        </Field.Field>
 
         {#if error}
           <!-- 失败留在表单里：用户填的东西不能丢 -->
@@ -753,7 +751,7 @@
             {error}
           </div>
         {/if}
-      </div>
+      </Field.FieldGroup>
       {/if}
 
       <Dialog.Footer>
