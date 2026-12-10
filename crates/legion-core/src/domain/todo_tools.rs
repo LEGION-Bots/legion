@@ -144,6 +144,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "properties": {
                     "content":  { "type": "string", "description": "标题，一句短话。空字符串会被拒" },
                     "listId":   { "type": "string", "description": "放哪个列表；不传 = 未分组" },
+                    "status":   { "type": "string", "enum": ["pending", "doing", "done"], "description": "初始状态。不传 = pending。⚠️ `cancelled`（收起）不在这个枚举里 —— 那条路只能走 `legion_todo_delete`" },
                     "note":     { "type": "string", "description": "顺手写的第一段正文（markdown），落成第一条笔记" },
                     "tags":     { "type": "array", "items": { "type": "string" }, "description": "自由标签" },
                     "assignee": { "type": "string", "description": "派给谁。\"user\" 或 \"agent:<名字>\"" },
@@ -171,6 +172,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "status":   { "type": "string", "enum": ["pending", "doing", "done"], "description": "改状态。⚠️ `cancelled` 不在这个枚举里 —— 收起用 `legion_todo_delete`" },
                     "assignee": { "type": "string", "description": "派活：填别人或 \"user\"。⚠️ **不能填自己** —— 认领用 `legion_todo_claim`。空串 = 清空；不传 = 不改" },
                     "dueAt":    { "type": "string", "description": "改截止。⚠️ 空串 = 清空；不传 = 不改" },
+                    "listId":   { "type": "string", "description": "挪到哪个列表。⚠️ 空串 = 挪回未分组；不传 = 不改。用 `legion_todo_groups` 看有哪些列表 id（空列表只有那里看得见）" },
                     "tags":     { "type": "array", "items": { "type": "string" }, "description": "⚠️ 全量替换，不是追加" },
                     "starred":  { "type": "boolean", "description": "星标" }
                 },

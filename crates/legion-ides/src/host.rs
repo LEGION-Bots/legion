@@ -1662,6 +1662,7 @@ impl AgentHost for IdesAgentHost {
                     // ⚠️ 读失败 log + 返回空，不拖垮整轮感知；分桶在 core 纯函数做。
                     todo_source: self.chat_log.as_ref().map(|t| {
                         let db = Arc::clone(&t.db);
+                        let db_for_lists = Arc::clone(&t.db);
                         Arc::new(crate::sensing_sources::DbTodoSource::new(
                             move |_agent_id: &str| {
                                 let all = match legion_core::todo::query_items(
@@ -1683,12 +1684,32 @@ impl AgentHost for IdesAgentHost {
                                 };
                                 all.into_iter()
                                     .map(|it| legion_core::sensing::TodoBrief {
+                                        id: it.id,
                                         content: it.content,
                                         status: it.status,
                                         assignee: it.assignee,
                                         created_by: it.created_by,
                                     })
                                     .collect()
+                            },
+                            // ⭐ 列表目录（#1442）：复用同一个 `todo::tree()`，跟
+                            //    `legion_todo_groups` 同源，不造第二份真相。groups + ungrouped 全列。
+                            move || {
+                                let tree = match legion_core::todo::tree(&db_for_lists) {
+                                    Ok(t) => t,
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "legion::sensing",
+                                            %err,
+                                            "读 todo 列表目录失败 —— 这个 agent 的 HUD 里不会有可选列表"
+                                        );
+                                        return vec![];
+                                    }
+                                };
+                                let mut lists: Vec<legion_core::domain::todo::TodoListBrief> =
+                                    tree.groups.into_iter().flat_map(|g| g.lists).collect();
+                                lists.extend(tree.ungrouped);
+                                lists
                             },
                         )) as Arc<dyn legion_core::sensing::TodoSource>
                     }),

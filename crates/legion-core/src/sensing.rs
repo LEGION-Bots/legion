@@ -83,6 +83,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::domain::level::{growth_from_count, GrowthInfo};
 use crate::domain::mcp::McpServerStatus;
+use crate::domain::todo::TodoListBrief;
 
 /// 一条感知读数：`(key, value)`。
 ///
@@ -2907,6 +2908,8 @@ impl Sensor for HostnameSensor {
 /// 要看自己查），notes / tags / 时间戳 / 审批字段一概不要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoBrief {
+    /// 条目的 id（#1442）—— 桶 A 渲染成 `#id`，agent 拿它精确 note / update / delete
+    pub id: String,
     pub content: String,
     pub status: crate::domain::todo::TodoStatus,
     pub assignee: Option<String>,
@@ -2924,6 +2927,16 @@ pub trait TodoSource: Send + Sync {
     /// 分桶 / 过滤由 core 纯函数做（见 [`render_todo_block`]）。
     /// ⚠️ 读失败由实现方 log + 返回空，**不许 panic**（Sensor 契约）。
     fn related(&self, agent_id: &str) -> Vec<TodoBrief>;
+
+    /// 系统里的**全量列表目录**（#1442）—— 让 agent 开局就知道有哪些 list 可选、id 是什么、哪个空着。
+    ///
+    /// ⚠️ 默认实现返回空：**两个 test fake 不必改**，只有真实现（`DbTodoSource`）覆盖。
+    /// 空 vec ⇒ `TodoSensor` 不产出 `todo_lists` 块（省 token，没有可选列表就别占地方）。
+    ///
+    /// ⚠️ 读失败由实现方 log + 返回空，不许 panic（Sensor 契约，同 `related`）。
+    fn lists(&self) -> Vec<TodoListBrief> {
+        Vec::new()
+    }
 
     fn name(&self) -> &str;
 }
@@ -2954,8 +2967,14 @@ impl Sensor for TodoSensor {
 
     fn read(&self) -> Vec<Reading> {
         let related = self.source.related(&self.agent_id);
+        let lists = self.source.lists();
         let me = format!("agent:{}", self.agent_id);
-        vec![("todo".to_string(), render_todo_block(&related, &me))]
+        let mut out = vec![("todo".to_string(), render_todo_block(&related, &me))];
+        // ⚠️ 没有可选列表就不产出这个块（省 token）—— 真实现里用户一个 list 都没建时如此。
+        if !lists.is_empty() {
+            out.push(("todo_lists".to_string(), render_todo_lists_block(&lists)));
+        }
+        out
     }
 }
 
@@ -3017,7 +3036,7 @@ fn render_todo_block(related: &[TodoBrief], me: &str) -> String {
             } else {
                 "待接单"
             };
-            body.push_str(&format!("\n    - [{label}] {}", i.content));
+            body.push_str(&format!("\n    - [{label}] {} #{}", i.content, i.id));
         }
         if truncated {
             body.push_str(&format!("\n    …还有 {} 条", mine_total - TODO_LIST_CAP));
@@ -3028,6 +3047,33 @@ fn render_todo_block(related: &[TodoBrief], me: &str) -> String {
         "\n  我建的、不压我头上: 未结 {created_open} 条（派出去 {dispatched} / 便条 {notes}）；累计创建 {created_total} 条（详情自己查）"
     ));
 
+    body
+}
+
+/// 列表目录护栏（#1442）—— 感知块每轮都注入，list 多了不能让它膨胀。
+/// ⚠️ 跟 `TODO_LIST_CAP`（桶 A 的活数量）是两回事，别复用。
+const TODO_LIST_DIR_CAP: usize = 12;
+
+/// 渲染**全量列表目录**（#1442）—— 纯函数，好单测。
+///
+/// 格式：一行一个 `名(id) 未结N`；空列表（`未结0`）也列，因为它的存在本身就是事实。
+/// 超 `TODO_LIST_DIR_CAP` 只列前 N + 报个数，防每轮膨胀。
+fn render_todo_lists_block(lists: &[TodoListBrief]) -> String {
+    let mut body = String::from("可选列表（add/update 的 listId 用这些 id；空列表也列）:");
+    let total = lists.len();
+    let shown = total.min(TODO_LIST_DIR_CAP);
+    for l in &lists[..shown] {
+        body.push_str(&format!(
+            "\n    - {}({}) 未结{}",
+            l.name, l.id, l.open_count
+        ));
+    }
+    if total > shown {
+        body.push_str(&format!(
+            "\n    …还有 {} 个（完整目录用 legion_todo_groups）",
+            total - shown
+        ));
+    }
     body
 }
 
@@ -5920,6 +5966,7 @@ mod tests {
 
     fn mk_todo(content: &str, status: TS, assignee: Option<&str>, created_by: &str) -> TodoBrief {
         TodoBrief {
+            id: format!("t_{content}"),
             content: content.into(),
             status,
             assignee: assignee.map(str::to_string),
@@ -6035,5 +6082,84 @@ mod tests {
         // Sensor 契约：读不到不 panic。FakeTodo 返回空即模拟读失败后的空。
         let body = todo_read(vec![]);
         assert!(!body.is_empty(), "空也应产出纪律文字，而不是 panic");
+    }
+
+    // ═══════════════ 列表目录 hint（#1442）═══════════════
+
+    /// 带 list 目录的 fake —— 覆盖 `lists()`。
+    struct FakeTodoWithLists(Vec<TodoListBrief>);
+    impl TodoSource for FakeTodoWithLists {
+        fn related(&self, _agent_id: &str) -> Vec<TodoBrief> {
+            vec![]
+        }
+        fn lists(&self) -> Vec<TodoListBrief> {
+            self.0.clone()
+        }
+        fn name(&self) -> &str {
+            "fake-with-lists"
+        }
+    }
+
+    fn list_brief(id: &str, name: &str, open: i64) -> TodoListBrief {
+        TodoListBrief {
+            id: id.into(),
+            name: name.into(),
+            open_count: open,
+        }
+    }
+
+    #[test]
+    fn todo_桶a每条带id() {
+        let body = todo_read(vec![mk_todo(
+            "精确活",
+            TS::Pending,
+            Some("agent:adai"),
+            "user",
+        )]);
+        assert!(
+            body.contains("- [待接单] 精确活 #t_精确活"),
+            "id 要进桶 A，note/update/delete 才引用得到"
+        );
+    }
+
+    #[test]
+    fn todo_列表目录_空列表也列_格式名id未结() {
+        let body =
+            render_todo_lists_block(&[list_brief("l1", "工作", 3), list_brief("l2", "空列表", 0)]);
+        assert!(body.contains("工作(l1) 未结3"));
+        assert!(body.contains("空列表(l2) 未结0"), "空列表也必须列");
+    }
+
+    #[test]
+    fn todo_列表目录_超护栏只列前n加报数() {
+        let lists: Vec<TodoListBrief> = (0..15)
+            .map(|i| list_brief(&format!("l{i}"), &format!("列表{i}"), i))
+            .collect();
+        let body = render_todo_lists_block(&lists);
+        assert!(body.contains("列表0(l0) 未结0"));
+        assert!(
+            !body.contains("列表12(l12)"),
+            "第 13 个（index 12）不该列，护栏是 12"
+        );
+        assert!(body.contains("…还有 3 个"));
+    }
+
+    #[test]
+    fn todo_有lists产两块_无lists只一块() {
+        // 有 lists ⇒ 额外产出 todo_lists 块
+        let sensor = TodoSensor::new(
+            "adai",
+            Arc::new(FakeTodoWithLists(vec![list_brief("l1", "工作", 2)])),
+        );
+        let readings = sensor.read();
+        assert_eq!(readings.len(), 2, "有可选列表 ⇒ todo + todo_lists 两块");
+        assert_eq!(readings[1].0, "todo_lists");
+        assert!(readings[1].1.contains("工作(l1) 未结2"));
+
+        // 默认 lists() 空 ⇒ 只有 todo 块（FakeTodo 没覆盖）
+        let sensor = TodoSensor::new("adai", Arc::new(FakeTodo(vec![])));
+        let readings = sensor.read();
+        assert_eq!(readings.len(), 1, "没有可选列表 ⇒ 不产空块，省 token");
+        assert_eq!(readings[0].0, "todo");
     }
 }
