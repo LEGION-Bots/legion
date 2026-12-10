@@ -185,7 +185,7 @@
   --foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
   --card: light-dark(oklch(1 0 0), oklch(0.205 0 0));
   --card-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
-  --popover: light-dark(oklch(1 0 0), oklch(0.269 0 0));
+  --popover: light-dark(oklch(1 0 0), oklch(0.205 0 0));
   --popover-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
   /* ⚠️ `--primary` / `--primary-foreground` **不在本文件定义** —— 它们是品牌色，
      唯一一份在 `app.css`（调色板单一事实源）。本文件在 `app.css` 之后加载，
@@ -245,7 +245,7 @@
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.269 0 0);
+  --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
   /* --primary / --primary-foreground 删了 —— 品牌色走 light-dark()，
      两套主题由 app.css 一份表达。这里重定义会把品牌色盖回 neutral。 */
