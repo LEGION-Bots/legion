@@ -49,7 +49,8 @@ docs/design/
     ├── process-panel/         #   ⭐ 后台任务面板（浮条入口 + Popover + 最后三行输出）
     ├── topup-dialog/          #   ⭐ 购买积分 dialog（档位页 → 等待支付 → 结果态）
     ├── md-render/             #   ⭐ md 渲染的结构块（任务列表 / callout / 语言标签 / 表格溢出）
-    └── login-page/            #   ⭐ 登录页（单栅居中 + LEGION 大字 + 粒子场背景）
+    ├── login-page/            #   ⭐ 登录页（单栅居中 + LEGION 大字 + 粒子场背景）
+    └── schedule-new-alarm/    #   ⭐ 闹钟新建交互（空组头 + 分组内 + + dialog 表单）
 ```
 
 ## 规矩
@@ -1561,4 +1562,19 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 - ⚠️ **必须尊重 `prefers-reduced-motion`**：系统开了「减少动效」就只画一帧静态星图，不跑循环。
 - ⚠️ **动效验不了，只能交给人眼**：静态截图上看不到相位同步、余晖拖尾、鼠标扰动。
   agent 能验的是版式（字号/字距/不溢出）与闸门；「好不好看」归煊。
+
+### 3.23 `schedule-new-alarm/` —— ⭐ 闹钟新建交互（空组头 + 分组内 + + dialog 表单）
+
+> **开这一族的原因**：todo `t18efbade…`（煊 2026-12-10 晚拍板三层）。写操作（启停 / 删除 / 耗尽隐藏）已随
+> #1434 合进 main，唯独「新建」的 UI 从没接上 —— 右上角那个 Button 至今 `disabled`，挂在
+> `newAlarmNotWired` 文案上。这族收三件事：① 空 agent 组也显示折叠头；② 入口搬进每个组头【行尾右侧】的
+> 「+」（煊 12-10 拍板：左边只留折叠箭头才齐），点谁给谁建、撤右上角；③ dialog 表单照
+> `AlarmInputPayload` 收 name / prompt / trigger / 窗口 / enabled，活性窗口用 RangeCalendar 按天。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/schedule-new-alarm/v1-new-alarm-dialog.html) | 2026-12-10 | 可交互 HTML：点组头「+」真弹框、切四种 trigger 真换字段、工作日快捷真响应。契约直读 `model.ts:227 AlarmInputPayload` + `:38 Trigger` 四态（once/daily/weekly/every）。空组显示：groupByAgent 的消费者 union 全量 roster（不是改注释——旧注释已被 12-09 收敛删掉）。表单按 shadcn Field.FieldGroup、Dialog 带 Title、2–5 选项 ToggleGroup、星期 7 选多 Checkbox FieldSet。稿底列 6 条待煊拍板的口味取舍。 | ⏳ 已被 v2 取代 |
+| [v2](./feature/schedule-new-alarm/v2-new-alarm-dialog.html) | 2026-12-10 | 按煊三条反馈改：① `+` 从组头最左挪到【行尾右侧】，左边只留折叠箭头；② 活性窗口从两个 `datetime-local` 换成 RangeCalendar 按天选；③ 表单全按 shadcn §Forms 标准。稿头钉两处更正：range-calendar 是独立组件、legion 尚未 add；「不四 tab」是取舍非 skill 硬规则。 | ⏳ 已被 v3 取代（活性窗口形态错：裸日历无回显） |
+| [v3](./feature/schedule-new-alarm/v3-new-alarm-dialog.html) | 2026-12-10 | 煊指出 shadcn 有 Date Picker —— 读 `date-picker.md` 确认标准形态 = `Field.Field` + `Popover`(回显按钮) + `RangeCalendar`(弹层)，官方 `date-picker-range` 即是。**v2 只改一处**：活性窗口从裸铺日历改成 **Date Picker Range**——回显按钮（未选灰字「留空=创建时刻起·永不结束」，选了显示「2026/12/15 – 2026/12/31」）+ 点开弹日历按天选起止 + 选完回显并收起。泳道「+」靠右、trigger/星期/every/enabled 全照 v2 不动（煊：泳道没问题）。**落地成本更正**：legion 已有 popover+button（不用 add），但现有 calendar-day 只有 single 样式——range 日历要么 add range-calendar 17 文件、要么给 calendar day/cell 补 range 样式 2 文件，落地二选一。真浏览器验：回显按钮开合、点两天回显+epoch 重算+自动收起、弹框空态预填、trigger 联动、空组折叠头。 | ⏳ 已被 v4 取代（触发时刻控件形态：once 用 datetime-local） |
+| [v4](./feature/schedule-new-alarm/v4-new-alarm-dialog.html) | 2026-12-10 | 煊看 v3 的 once 触发时刻截图，要求「单次做成 datepicker + timepicker、每天做成 timepicker」——推翻 v3 的 datetime-local。读 shadcn 官方 date-picker 页确认【Time Picker】示例：`Field.Group flex-row` 里 Date = `Popover.Trigger`(回显按钮) + `Calendar type=single`(选完自动收起)、Time = `Input type=time step=1`(藏浏览器图标)。**v3 → v4 只改触发时刻控件**：once = Date+Time 两 Field 并排；daily = Time Picker 单 Field；weekly 几点 = Time Picker；every 起算 = Date+Time（可选留空）。活性窗口 Date Range、泳道「+」靠右、其余照 v3。Date 半边复用现有 calendar(single)+popover+button（不用 add）。真浏览器验：4 个 single 日历实例渲染、点日期弹日历+选一天回显+自动收起、静态/弹框两实例隔离、trigger 联动、daily 纯时间框、活性窗口照旧。修一个真 bug：弹框 every 容器 id 写成 `dt-dlg-every` 与 JS 的 `every-dlg` 反了，修正后 4 个实例齐。 | ⏳ 待煊过定稿；未落代码 |
 

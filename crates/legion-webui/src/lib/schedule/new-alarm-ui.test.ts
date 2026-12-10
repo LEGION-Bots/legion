@@ -1,0 +1,92 @@
+/**
+ * 新建闹钟 UI 接线判据 —— 三处改动的回归守卫。
+ *
+ * ## 为什么是源码文本断言
+ *
+ * 跟 wire.test.ts / actions.test.ts 一样：这里没有组件渲染基建（svelte/server 的
+ * render 做不出「点了 + 后端有没有被调」），而这里要钉的恰恰是**接线**——
+ * 入口搬没搬、dialog 接没接 store、死文案清没清。纯函数测不到模板。
+ *
+ * ⚠️ 边界：这是**回归守卫**，不是「交互已验证」。真交互要在快通道真鼠标点。
+ */
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，仓库没装 @types/node）
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const panel = () => readFileSync(new URL("./SchedulePanel.svelte", import.meta.url), "utf8");
+const dialog = () => readFileSync(new URL("./NewAlarmDialog.svelte", import.meta.url), "utf8");
+const zh = () => readFileSync(new URL("../i18n/messages/zh.ts", import.meta.url), "utf8");
+const en = () => readFileSync(new URL("../i18n/messages/en.ts", import.meta.url), "utf8");
+
+/** 去注释，免得注释里提到某个词就把判据骗过去（本仓真发生过）。 */
+function stripComments(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+describe("新建入口：从右上角搬到每个组头行尾", () => {
+  it("⚠️ 右上角 disabled 新建按钮 + 死文案 newAlarmNotWired 都清掉了", () => {
+    const p = stripComments(panel());
+    expect(p).not.toContain("newAlarmNotWired");
+    expect(p).not.toMatch(/size="sm"\s+disabled/);
+    expect(zh()).not.toContain("newAlarmNotWired");
+    expect(en()).not.toContain("newAlarmNotWired");
+  });
+
+  it("⭐ 组头行尾有 + 按钮，点击带 g.agentId 打开 dialog", () => {
+    const p = stripComments(panel());
+    expect(p).toContain('class="gadd"');
+    expect(p).toMatch(/onclick=\{\(\) => openNewFor\(g\.agentId\)\}/);
+    // + 在折叠 Button 之后（行尾），不是塞在 Button 里面
+    expect(p).toMatch(/<\/Button>\s*<button[\s\S]*?class="gadd"/);
+  });
+
+  it("点 + 记录泳道、dialog 收到 agentId，关闭清掉", () => {
+    const p = stripComments(panel());
+    expect(p).toMatch(/let newFor = \$state<string \| null>\(null\)/);
+    expect(p).toMatch(/function openNewFor\(agentId: string\): void \{\s*newFor = agentId;/);
+    expect(p).toMatch(/<NewAlarmDialog[\s\S]*?agentId=\{newFor\}/);
+    expect(p).toMatch(/onClose=\{closeNew\}/);
+  });
+});
+
+describe("空分组：union 全量 roster", () => {
+  it("面板用 groupsWithEmpty（不是只从有闹钟的建组）", () => {
+    const p = stripComments(panel());
+    expect(p).toContain("groupsWithEmpty(visibleAlarms, rosterIds)");
+    expect(p).toMatch(/agentNames\.allIds\(\)/);
+  });
+});
+
+describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
+  const d = () => stripComments(dialog());
+
+  it("⭐ 提交走 store.create(draftToPayload(...))——写口接上了", () => {
+    expect(d()).toMatch(/scheduleStore\.create\(draftToPayload\(draft/);
+  });
+
+  it("表单用 Field.FieldGroup；dialog 有 Title/Description", () => {
+    expect(d()).toContain("<Field.FieldGroup");
+    expect(d()).toContain("<Dialog.Title");
+    expect(d()).toContain("<Dialog.Description");
+  });
+
+  it("trigger 四种用 ToggleGroup；星期多选有 Checkbox；enabled 有 Switch", () => {
+    expect(d()).toContain("<ToggleGroup.Root");
+    expect(d()).toContain("<Checkbox");
+    expect(d()).toContain("<Switch");
+  });
+
+  it("⭐ 活性窗口用 RangeCalendar；once/daily 的 Time 用 Input type=time", () => {
+    expect(d()).toContain("<RangeCalendar");
+    const timeInputs = d().match(/type="time"/g) ?? [];
+    expect(timeInputs.length, "once/daily/weekly/every-anchor 都该有 time 输入").toBeGreaterThanOrEqual(4);
+  });
+
+  it("once 的日期用 single Calendar（date picker），不是裸 datetime-local", () => {
+    expect(d()).toContain('type="single"');
+    expect(d()).not.toContain('type="datetime-local"');
+  });
+});
