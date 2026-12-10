@@ -90,6 +90,7 @@
    * 手写的 path 别处要用只能复制，改一处漏一处（`check:icons` 的第二条）。
    */
   import { ChevronRight } from "@lucide/svelte";
+  import { Badge } from "$lib/components/ui/badge";
   /** 悬浮提示浮层。单例、`position: fixed` —— 挂在面板根部一层，全图共用 */
   import HoverTip from "./HoverTip.svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -533,7 +534,7 @@
                 <Button
                   variant="ghost"
                   size="xs"
-                  class="max-w-full gap-1 text-foreground"
+                  class="gname-btn gap-1 text-foreground"
                   onclick={() => toggle(g.agentId)}
                 >
                   <!--
@@ -548,7 +549,7 @@
                   </span>
                   <span class="gdot" style="--ag: {colorOf.get(g.agentId)}"></span>
                   <span class="gid">{labelOf(g.agentId)}</span>
-                  <span class="cnt">{t().schedule.groupCount(g.alarms.length)}</span>
+                  <Badge variant="secondary">{t().schedule.groupCount(g.alarms.length)}</Badge>
                 </Button>
                 <!--
                   ⭐ 建闹钟入口：组头行尾，点谁给谁建。放在折叠 Button **外面**
@@ -626,7 +627,7 @@
    */
   .wrap {
     --pad-x: 18px;
-    --name-w: 196px;
+    --name-w: 160px;
     --row-h: 44px;
     --day-min: 64px;
     --head-h: 46px;
@@ -877,12 +878,23 @@
     font-size: var(--fs-name);
     font-weight: var(--fw-strong);
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .cnt {
-    font-size: var(--fs-label);
-    font-weight: var(--fw-normal);
-    color: var(--muted-foreground);
+  /*
+    组名 Button 传给 shadcn 组件 ⇒ 必须 :global 命中，双类抬特异性压过它自带的
+    shrink-0 / max-w-full。收紧为 flex:1 + min-width:0，让长名字走 gid 的 ellipsis，
+    条数 Badge 与 + 都 shrink-0 固定宽 —— + 才能稳定贴在行尾不被名字顶走
+    （真机全量 roster：HEMO·赫默 / stock-夜哨那几组 + 曾跑到轨道区，煊 12-10 报）。
+  */
+  .gname :global(.gname-btn.gname-btn) {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    max-width: none;
+    overflow: hidden;
   }
 
   /*

@@ -118,3 +118,41 @@ describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
     );
   });
 });
+
+describe("组头：条数 Badge + 名字省略号 + + 不被长昵称顶走（煊 12-10 真机报）", () => {
+  it("⭐ 条数用 shadcn Badge，不是裸 span.cnt", () => {
+    const p = stripComments(panel());
+    expect(p, "条数该用 <Badge variant=\"secondary\">").toMatch(
+      /<Badge variant="secondary">\{t\(\)\.schedule\.groupCount\(g\.alarms\.length\)\}\<\/Badge>/
+    );
+    expect(p, "别退回裸 span.cnt（真机看到的是灰字）").not.toContain('class="cnt"');
+  });
+
+  it("名字列收窄到 ≤ 160px，给轨道让位", () => {
+    const p = stripComments(panel());
+    const m = p.match(/--name-w:\s*(\d+)px/);
+    expect(m, "找不到 --name-w").not.toBeNull();
+    expect(Number(m![1]), "name 列该收窄到 ≤160px").toBeLessThanOrEqual(160);
+  });
+
+  it("⭐ gid 有 ellipsis 三件套，长昵称截 … 不撑破布局", () => {
+    const p = stripComments(panel());
+    const gid = p.match(/\.gid\s*\{([^}]*)\}/);
+    expect(gid, "找不到 .gid 规则").not.toBeNull();
+    expect(gid![1]).toMatch(/min-width:\s*0/);
+    expect(gid![1]).toMatch(/overflow:\s*hidden/);
+    expect(gid![1]).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("⭐ 组名 Button 传 gname-btn + :global 双类 flex:1，让 + 稳定贴行尾", () => {
+    const p = stripComments(panel());
+    expect(p).toContain('class="gname-btn gap-1 text-foreground"');
+    expect(p, "组件 class 必须 :global 命中，否则 scoped 不生效").toMatch(
+      /\.gname :global\(\.gname-btn\.gname-btn\)/
+    );
+    const rule = p.match(/\.gname :global\(\.gname-btn\.gname-btn\)\s*\{([^}]*)\}/);
+    expect(rule, "找不到 gname-btn 规则").not.toBeNull();
+    expect(rule![1]).toMatch(/flex:\s*1 1 auto/);
+    expect(rule![1]).toMatch(/min-width:\s*0/);
+  });
+});
