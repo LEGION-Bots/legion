@@ -47,6 +47,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Tabs from "$lib/components/ui/tabs/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
@@ -561,20 +562,15 @@
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
       {#if !editServer}
-      <!-- ⭐ 连体 ToggleGroup（variant=outline + type=single）：描边 segmented，
-           选中态走 outline 默认的 bg-muted + border —— 靠边框区分，不靠底色差，
-           深色下容器边不会融进 dialog 背景（描边不靠底色差）。
-           value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。
-           ⚠️ type=single 点已选中项会取消（v 变空串），故加 v && 守卫防误切回表单。 -->
-      <ToggleGroup.Root
-        variant="outline"
-        type="single"
-        value={jsonMode ? "json" : "form"}
-        onValueChange={(v) => v && (jsonMode = v === "json")}
-      >
-        <ToggleGroup.Item value="form" data-testid="mcp-install-tab-form">{t().mcp.installTabForm}</ToggleGroup.Item>
-        <ToggleGroup.Item value="json" data-testid="mcp-install-tab-json">{t().mcp.installTabJson}</ToggleGroup.Item>
-      </ToggleGroup.Root>
+      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：tab = 两种**表单**切换（表单视图 / JSON 视图），
+           跟运行方式的 toggle group（切换模式）语义分工；bits-ui 原生输出 tablist/tab/aria-selected。
+           value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。 -->
+      <Tabs.Root value={jsonMode ? "json" : "form"} onValueChange={(v) => (jsonMode = v === "json")}>
+        <Tabs.List>
+          <Tabs.Trigger value="form" data-testid="mcp-install-tab-form">{t().mcp.installTabForm}</Tabs.Trigger>
+          <Tabs.Trigger value="json" data-testid="mcp-install-tab-json">{t().mcp.installTabJson}</Tabs.Trigger>
+        </Tabs.List>
+      </Tabs.Root>
       {/if}
 
       {#if jsonMode}
