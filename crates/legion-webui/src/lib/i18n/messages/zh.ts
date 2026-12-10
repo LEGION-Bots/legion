@@ -2699,8 +2699,6 @@ export const zh = {
     /** 钟点。⚠️ 24 小时制写在这里，将来要 12 小时制的语言只改这条 */
     clock: (hour: number, minute: number) =>
       `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
-    /** 分组表头上的条数，方括号由组件画 */
-    groupCount: (n: number) => `${n} 个`,
     /**
      * 一格点太多时的角标 —— `n` 是**真实次数**（后端的 `counts[alarmId]`）。
      *

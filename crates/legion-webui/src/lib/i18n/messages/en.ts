@@ -1855,7 +1855,6 @@ export const en: Messages = {
     dateShort: (month: number, day: number) => `${month}-${String(day).padStart(2, "0")}`,
     clock: (hour: number, minute: number) =>
       `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
-    groupCount: (n: number) => (n === 1 ? `1 alarm` : `${n} alarms`),
     /**
      * Badge when a cell has too many points — `n` is the **true count**
      * (`counts[alarmId]` from the backend).

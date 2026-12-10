@@ -549,7 +549,8 @@
                   </span>
                   <span class="gdot" style="--ag: {colorOf.get(g.agentId)}"></span>
                   <span class="gid">{labelOf(g.agentId)}</span>
-                  <Badge variant="secondary">{t().schedule.groupCount(g.alarms.length)}</Badge>
+                  <!-- 纯数字徽标，不带量词：量词徒增 i18n 压力（煊 12-10 拍），数字本身无需翻译 -->
+                  <Badge variant="secondary">{g.alarms.length}</Badge>
                 </Button>
                 <!--
                   ⭐ 建闹钟入口：组头行尾，点谁给谁建。放在折叠 Button **外面**

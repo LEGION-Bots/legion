@@ -120,12 +120,18 @@ describe("dialog 表单：接线 + shadcn 结构 + 时间控件", () => {
 });
 
 describe("组头：条数 Badge + 名字省略号 + + 不被长昵称顶走（煊 12-10 真机报）", () => {
-  it("⭐ 条数用 shadcn Badge，不是裸 span.cnt", () => {
+  it("⭐ 条数用 shadcn Badge 包纯数字，不是裸 span.cnt", () => {
     const p = stripComments(panel());
-    expect(p, "条数该用 <Badge variant=\"secondary\">").toMatch(
-      /<Badge variant="secondary">\{t\(\)\.schedule\.groupCount\(g\.alarms\.length\)\}\<\/Badge>/
+    expect(p, "条数该是 <Badge variant=\"secondary\">{g.alarms.length}</Badge>（纯数字，不带量词）").toMatch(
+      /<Badge variant="secondary">\{g\.alarms\.length\}<\/Badge>/
     );
     expect(p, "别退回裸 span.cnt（真机看到的是灰字）").not.toContain('class="cnt"');
+  });
+
+  it("⭐ 条数不带量词：zh/en 里不许有 groupCount（徒增 i18n 压力，煊 12-10 拍）", () => {
+    expect(stripComments(zh()), "zh 里不该有 groupCount").not.toContain("groupCount");
+    expect(stripComments(en()), "en 里不该有 groupCount").not.toContain("groupCount");
+    expect(stripComments(panel()), "模板不该再调 groupCount").not.toContain("groupCount");
   });
 
   it("名字列收窄到 ≤ 160px，给轨道让位", () => {
