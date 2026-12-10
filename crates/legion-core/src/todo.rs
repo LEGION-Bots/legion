@@ -1094,7 +1094,7 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
         content: input.content,
         notes: Vec::new(),
         tags: Vec::new(),
-        status: TodoStatus::Pending,
+        status: input.status.unwrap_or(TodoStatus::Pending),
         starred: input.starred.unwrap_or(false),
         assignee: input.assignee.filter(|s| !s.is_empty()),
         due_at: input.due_at.filter(|s| !s.is_empty()),

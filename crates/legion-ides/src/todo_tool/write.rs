@@ -75,6 +75,29 @@ impl Tool for LegionTodoAddTool {
             .to_string());
         }
 
+        // 初始状态（#1442）。不传 = pending。⚠️ 只认三个值：cancelled 是软删除，
+        //    不能直接建出一个「已消失」的条目（TodoStatus::parse 会认 cancelled，这里必须挡）。
+        let initial_status = if let Some(v) = opt_str(&args, "status") {
+            match parse_status(&v) {
+                Some(s @ (TodoStatus::Pending | TodoStatus::Doing | TodoStatus::Done)) => {
+                    Some(s)
+                }
+                _ => {
+                    return Ok(fail(
+                        "todo_bad_status",
+                        format!("`status` 不认识 `{v}`。"),
+                        "它只能取 `pending` / `doing` / `done`。\
+                         ⚠️ `cancelled`（收起）不在这个枚举里 —— 那条路只能走 \
+                         `legion_todo_delete`。",
+                        status,
+                    )
+                    .to_string())
+                }
+            }
+        } else {
+            None
+        };
+
         // ⚠️ 列表不存在要**当场说**，不能让条目落在一个没人看得见的 list_id 上
         //    （`query_items` 会把它的 listName 补成 null，界面上归到「任务」视图，
         //    用户以为它丢了）。
@@ -120,6 +143,7 @@ impl Tool for LegionTodoAddTool {
                 starred: opt_bool(&args, "starred"),
                 assignee,
                 due_at: opt_str(&args, "dueAt"),
+                status: initial_status,
                 // ⚠️ 作者是**注入**的：agent 建的就是 agent:xxx
                 created_by: Some(self.ctx.actor.clone()),
             },
@@ -221,6 +245,26 @@ impl Tool for LegionTodoUpdateTool {
             patch.due_at = Some(v);
             any_field = true;
         }
+        // 挪列表（#1442）。⚠️ 空串 = 挪回未分组（仓储层把 Some("") 落成 None），
+        //    跟 assignee/dueAt 的「空串清空、不传不改」一致。
+        if let Some(v) = opt_str(&args, "listId") {
+            if !v.is_empty() {
+                let exists = todo::list(db, &v)
+                    .map_err(|e| anyhow::anyhow!("读库失败：{e}"))?
+                    .is_some();
+                if !exists {
+                    return Ok(fail(
+                        "todo_list_not_found",
+                        format!("没有 `{v}` 这个列表。"),
+                        "用 `legion_todo_groups` 看现有的列表 id（空列表只有那里看得见）。",
+                        brief_status(db),
+                    )
+                    .to_string());
+                }
+            }
+            patch.list_id = Some(v);
+            any_field = true;
+        }
         if let Some(v) = opt_strings(&args, "tags") {
             patch.tags = Some(v);
             any_field = true;
@@ -236,7 +280,7 @@ impl Tool for LegionTodoUpdateTool {
             return Ok(fail(
                 "todo_no_fields",
                 "没给要改的字段 —— 这次调用什么都不会发生。",
-                "至少要给一个：`content` / `status` / `assignee` / `dueAt` / `tags` / `starred`。\
+                "至少要给一个：`content` / `status` / `assignee` / `dueAt` / `listId` / `tags` / `starred`。\
                  只想看现状用 `legion_todo_list`（读不需要这个工具）。",
                 brief_status(db),
             )
@@ -714,6 +758,83 @@ mod tests {
             out["hint"].as_str().unwrap().contains("legion_todo_groups"),
             "hint 要指向能查列表的地方"
         );
+    }
+
+    // ═══════════════ #1442：add 的 status ═══════════════
+
+    /// 不传 status = pending（默认态不变）。
+    #[tokio::test]
+    async fn add_status_defaults_to_pending() {
+        let db = fresh();
+        let tool = LegionTodoAddTool::new(TodoCtx::with_identity(db.clone(), "agent:adai"));
+        let out = call(&tool, json!({ "content": "默认态" })).await;
+        assert_eq!(out["item"]["status"], "pending");
+    }
+
+    /// 带 status 能直接建成 done / doing（煊的场景：记下来就是完成态，不必再 pending 一轮）。
+    #[tokio::test]
+    async fn add_status_can_create_done_and_doing() {
+        let db = fresh();
+        let tool = LegionTodoAddTool::new(TodoCtx::with_identity(db.clone(), "agent:adai"));
+        let done = call(&tool, json!({ "content": "记一笔完成", "status": "done" })).await;
+        assert_eq!(done["item"]["status"], "done");
+        assert_eq!(field(&done["changed"], "status"), Some(&json!("done")));
+        let doing = call(&tool, json!({ "content": "进行中", "status": "doing" })).await;
+        assert_eq!(doing["item"]["status"], "doing");
+        // 落库真的写进去了，不只是返回值对
+        assert_eq!(
+            todo::item(&db, doing["item"]["id"].as_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .status,
+            TodoStatus::Doing
+        );
+    }
+
+    /// ⚠️ cancelled 和乱值都拒 —— 不能建出「已软删」的条目。
+    #[tokio::test]
+    async fn add_status_rejects_cancelled_and_garbage() {
+        let db = fresh();
+        let tool = LegionTodoAddTool::new(TodoCtx::with_identity(db.clone(), "agent:adai"));
+        for bad in ["cancelled", "wat"] {
+            let out = call(&tool, json!({ "content": "x", "status": bad })).await;
+            assert_eq!(out["error"], "todo_bad_status", "`{bad}` 该被拒");
+        }
+        assert_eq!(todo::stats(&db).unwrap().total, 0, "被拒时一条都不该建出来");
+    }
+
+    // ═══════════════ #1442：update 的 listId ═══════════════
+
+    /// 能挪列表；空串挪回未分组；不存在的列表拒。
+    #[tokio::test]
+    async fn update_list_id_moves_and_clears() {
+        let db = fresh();
+        let id = make(&db, "会挪的", "agent:adai");
+        let list = todo::create_list(&db, "目标列表", None).unwrap();
+        let tool = LegionTodoUpdateTool::new(TodoCtx::with_identity(db.clone(), "agent:adai"));
+
+        // 挪进去
+        let moved = call(&tool, json!({ "id": id, "listId": list.id })).await;
+        assert_eq!(
+            field(&moved["changed"], "listId"),
+            Some(&json!(list.id)),
+            "changed 报出挪到了新列表"
+        );
+        assert_eq!(
+            todo::item(&db, &id).unwrap().unwrap().list_id.as_deref(),
+            Some(list.id.as_str()),
+            "库里真的改了"
+        );
+
+        // 空串 = 挪回未分组
+        let cleared = call(&tool, json!({ "id": id, "listId": "" })).await;
+        assert_eq!(todo::item(&db, &id).unwrap().unwrap().list_id, None, "空串挪回未分组");
+        assert_eq!(field(&cleared["changed"], "listId"), Some(&serde_json::Value::Null));
+
+        // 不存在的列表拒
+        let bad = call(&tool, json!({ "id": id, "listId": "l_nope" })).await;
+        assert_eq!(bad["error"], "todo_list_not_found");
+        assert_eq!(todo::item(&db, &id).unwrap().unwrap().list_id, None, "被拒时不该改动");
     }
 
     /// ⚠️ 归属格式错要拦 —— 否则库里多一个没人认得的 assignee（孤儿数据）。

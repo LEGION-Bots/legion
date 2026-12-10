@@ -11,6 +11,7 @@
 //!
 //! ⇒ core 依然能 `cargo test -p legion-core` 单跑（不依赖 tauri / 不依赖 ides_core）。
 
+use legion_core::domain::todo::TodoListBrief;
 use legion_core::domain::{AgentProfile, ProfileError};
 use legion_core::org::{ChiefLookup, OrgChart};
 use legion_core::sensing::{
@@ -303,28 +304,36 @@ where
 /// `query_items` 不支持「assignee = 我 **或** created_by = 我」的 OR 查询，
 /// 而它明确支持 `include_done = true` 全抓。⇒ 拉全部、在 core 按身份分桶，
 /// 比拼 SQL 的 OR 少一处漂移（todo 量级小，全抓可接受）。
-pub struct DbTodoSource<F>
+pub struct DbTodoSource<F, G>
 where
     F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+    G: Fn() -> Vec<TodoListBrief> + Send + Sync,
 {
     related: F,
+    lists: G,
 }
 
-impl<F> DbTodoSource<F>
+impl<F, G> DbTodoSource<F, G>
 where
     F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+    G: Fn() -> Vec<TodoListBrief> + Send + Sync,
 {
-    pub fn new(related: F) -> Self {
-        Self { related }
+    pub fn new(related: F, lists: G) -> Self {
+        Self { related, lists }
     }
 }
 
-impl<F> TodoSource for DbTodoSource<F>
+impl<F, G> TodoSource for DbTodoSource<F, G>
 where
     F: Fn(&str) -> Vec<TodoBrief> + Send + Sync,
+    G: Fn() -> Vec<TodoListBrief> + Send + Sync,
 {
     fn related(&self, agent_id: &str) -> Vec<TodoBrief> {
         (self.related)(agent_id)
+    }
+
+    fn lists(&self) -> Vec<TodoListBrief> {
+        (self.lists)()
     }
 
     fn name(&self) -> &str {

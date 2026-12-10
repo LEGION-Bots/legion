@@ -75,12 +75,14 @@ async fn prompt_with(source: Option<Arc<dyn TodoSource>>) -> String {
 async fn todo_block_reaches_the_prompt() {
     let src = Arc::new(FakeTodo(vec![
         TodoBrief {
+            id: "t_fix_login".into(),
             content: "修登录白屏".into(),
             status: TodoStatus::Doing,
             assignee: Some("agent:t1".into()),
             created_by: "user".into(),
         },
         TodoBrief {
+            id: "t_note".into(),
             content: "随手记的一句".into(),
             status: TodoStatus::Pending,
             assignee: None,

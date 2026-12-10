@@ -353,6 +353,12 @@ pub struct TodoItemInput {
     pub starred: Option<bool>,
     pub assignee: Option<String>,
     pub due_at: Option<String>,
+    /// 初始状态（#1442）。`None` = pending —— 新建的默认态。
+    ///
+    /// ⚠️ 只有 `pending` / `doing` / `done` 合法；`cancelled` 是软删除，
+    ///    新建不该能直接建出一个「已消失」的条目（那要走 `delete`）。
+    ///    校验在工具层（`write.rs`），这里只负责落地。
+    pub status: Option<TodoStatus>,
     pub created_by: Option<String>,
 }
 
