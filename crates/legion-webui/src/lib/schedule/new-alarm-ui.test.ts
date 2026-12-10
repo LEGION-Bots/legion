@@ -35,12 +35,19 @@ describe("新建入口：从右上角搬到每个组头行尾", () => {
     expect(en()).not.toContain("newAlarmNotWired");
   });
 
-  it("⭐ 组头行尾有 + 按钮，点击带 g.agentId 打开 dialog", () => {
+  it("⭐ 组头行尾有 + 按钮（shadcn Button 基元），点击带 g.agentId 打开 dialog", () => {
     const p = stripComments(panel());
     expect(p).toContain('class="gadd"');
     expect(p).toMatch(/onclick=\{\(\) => openNewFor\(g\.agentId\)\}/);
     // + 在折叠 Button 之后（行尾），不是塞在 Button 里面
-    expect(p).toMatch(/<\/Button>\s*<button[\s\S]*?class="gadd"/);
+    expect(p).toMatch(/<\/Button>\s*<Button[\s\S]*?class="gadd"/);
+    // ⚠️ 必须是基元，不许退回裸 <button>（裸元素闸门 CI 上 GATES_BLOCKING=1 会红，
+    //    本地没设该变量会假绿，2026-12-10 快通道修闸门时踩过）。
+    expect(p, "组头行尾的 + 用了裸 <button>，应用 shadcn Button 基元").not.toMatch(
+      /<button[\s\S]*?class="gadd"/
+    );
+    // :global 命中传给子组件的 class（Svelte 不给子组件根加作用域 hash）
+    expect(p).toMatch(/:global\(\.gadd\.gadd\)/);
   });
 
   it("点 + 记录泳道、dialog 收到 agentId，关闭清掉", () => {

@@ -552,16 +552,20 @@
                 </Button>
                 <!--
                   ⭐ 建闹钟入口：组头行尾，点谁给谁建。放在折叠 Button **外面**
-                  （不是它子元素），这样点 + 不会冒泡触发折叠，scoped CSS 也能命中。
+                  （不是它子元素），这样点 + 不会冒泡触发折叠。
+                  ⚠️ 用 shadcn Button 基元，不手捧裸 <button>（裸元素闸门 CI 上
+                  GATES_BLOCKING=1 会 exit 1，本地没设该变量会假绿，2026-12-10 踩过）。
+                  外观全靠 .gadd（:global 命中传给子组件的 class），variant/size 只做底。
                 -->
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
                   class="gadd"
                   title={t().schedule.newAlarmForm.title(labelOf(g.agentId))}
                   aria-label={t().schedule.newAlarmForm.title(labelOf(g.agentId))}
                   onclick={() => openNewFor(g.agentId)}
                   data-testid="schedule-add-for-{g.agentId}"
-                >+</button>
+                >+</Button>
               </div>
               <div class="gband"></div>
             </div>
@@ -881,8 +885,13 @@
     color: var(--muted-foreground);
   }
 
-  /* 建闹钟入口：组头行尾右侧，左边只留折叠箭头 / 色标 / 名 / 条数 */
-  .gadd {
+  /*
+    建闹钟入口：组头行尾右侧，左边只留折叠箭头 / 色标 / 名 / 条数。
+    ⚠️ class="gadd" 传给 shadcn Button 子组件 ⇒ Svelte 不给它加作用域 hash，
+    必须 :global 才命中（同 ScheduleTrack 的 .del 坑）。双类 .gadd.gadd 抬特异性，
+    压过 Button 自带 size="icon-xs" 的 size-6，外观跟手捧裸 button 时一致。
+  */
+  .gname :global(.gadd.gadd) {
     margin-left: auto;
     flex: 0 0 20px;
     width: 20px;
@@ -898,11 +907,11 @@
     line-height: 1;
     cursor: pointer;
   }
-  .gadd:hover {
+  .gname :global(.gadd.gadd:hover) {
     background: var(--accent);
     color: var(--foreground);
   }
-  .gadd:focus-visible {
+  .gname :global(.gadd.gadd:focus-visible) {
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
