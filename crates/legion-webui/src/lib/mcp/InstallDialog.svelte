@@ -47,6 +47,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Tabs from "$lib/components/ui/tabs/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
@@ -561,26 +562,15 @@
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
       {#if !editServer}
-      <div class="flex gap-1" role="tablist">
-        <Button
-          variant="outline"
-          size="sm"
-          role="tab"
-          aria-selected={!jsonMode}
-          class={!jsonMode ? "bg-muted text-foreground" : ""}
-          data-testid="mcp-install-tab-form"
-          onclick={() => (jsonMode = false)}>{t().mcp.installTabForm}</Button
-        >
-        <Button
-          variant="outline"
-          size="sm"
-          role="tab"
-          aria-selected={jsonMode}
-          class={jsonMode ? "bg-muted text-foreground" : ""}
-          data-testid="mcp-install-tab-json"
-          onclick={() => (jsonMode = true)}>{t().mcp.installTabJson}</Button
-        >
-      </div>
+      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：灰底容器 + 选中浮起，
+           跟运行方式/装给的 ToggleGroup 同一套材质；bits-ui 原生输出 tablist/tab/aria-selected。
+           value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。 -->
+      <Tabs.Root value={jsonMode ? "json" : "form"} onValueChange={(v) => (jsonMode = v === "json")}>
+        <Tabs.List>
+          <Tabs.Trigger value="form" data-testid="mcp-install-tab-form">{t().mcp.installTabForm}</Tabs.Trigger>
+          <Tabs.Trigger value="json" data-testid="mcp-install-tab-json">{t().mcp.installTabJson}</Tabs.Trigger>
+        </Tabs.List>
+      </Tabs.Root>
       {/if}
 
       {#if jsonMode}
