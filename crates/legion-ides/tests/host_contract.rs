@@ -1380,6 +1380,50 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **用 `[IMPORTANT]` + 第二人称强指定压过训练习惯**（煊 2026-12-10）
+    ///
+    /// # 守的是什么
+    ///
+    /// 绝对路径和「别用反引号包链接」两条，文案里**早就写了**（图片段、交付段），
+    /// agent 还是照训练习惯给相对路径、把 URL 套进反引号。
+    /// 病因不是「没写」，是平铺的规则压不过训练先验。
+    ///
+    /// ⇒ 单变量实验：加一段 `[IMPORTANT]` + 「你」人称的硬指定，
+    ///   复用反问段 `prompt_tells_agent_mark_recommended_choice` 已验证的同款句式。
+    ///   **不动现有示例反引号** —— 混了变量就读不出强指定到底有没有起效。
+    ///
+    /// ⚠️ 本测试只锁「强指定进了 prompt」，**不证明行为改变**。
+    ///    「压没压过训练」得看真实模型输出，单测给不了这个结论。
+    #[test]
+    fn prompt_hard_requires_absolute_paths_and_bare_links() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // 新段插在「结构」和「图解」之间 —— 总领所有链接类型（图片/视频/交付/按钮）。
+        let start = prompt
+            .find("关于路径和链接的硬规矩")
+            .expect("该有路径和链接的硬规矩段（改前 prompt 没有 ⇒ 此断言必红，非假绿）");
+        let end = prompt.find("关于回复里的图解").expect("该有图解段当右边界");
+        assert!(start < end, "段落顺序变了 —— 先调切片边界");
+        let block = &prompt[start..end];
+
+        // 强指定 = [IMPORTANT] + 「你」人称。判据要绑在一起：
+        // 单查 "[IMPORTANT]" 会被反问段那条满足（假绿）。
+        assert!(
+            block.contains("[IMPORTANT] 你"),
+            "硬规矩没用 [IMPORTANT] + 「你」人称强指定 —— 平铺规则压不过训练：{block}"
+        );
+        let n = block.matches("[IMPORTANT]").count();
+        assert!(
+            n >= 2,
+            "绝对路径和裸链接该各有自己的 [IMPORTANT]，当前只有 {n} 条：{block}"
+        );
+        assert!(block.contains("绝对路径"), "强指定没说绝对路径：{block}");
+        assert!(
+            block.contains("反引号") && block.contains("链接"),
+            "强指定没说链接别套反引号：{block}"
+        );
+    }
+
     /// ⭐⭐ **告知 agent「产物要用 `legion_show` 交付，不是只贴路径」**
     ///
     /// # 守的是什么
