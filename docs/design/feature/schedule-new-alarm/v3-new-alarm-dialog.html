@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v3 · 新建闹钟交互（+ 靠右 · 活性窗口 Date Picker Range · shadcn 表单）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v3 · 新建闹钟交互 —— 设计草稿（2026-12-10）· 小拓(t3)
+
+  ## v2 → v3 改了什么（煊 2026-12-10 18:33 反馈）
+
+  活性窗口的形态错了：煊指出 shadcn 有【Date Picker / Date Range Picker】。
+  读 shadcn-svelte 原文确认：date-picker.md 明说 "Date Picker is built using
+  a composition of <Popover /> and either <Calendar /> or <RangeCalendar />"；
+  官方 date-picker-range 示例 = Field.Field > Popover.Root >
+  Popover.Trigger(回显按钮, 显示 "start - end") + Popover.Content > RangeCalendar。
+
+  · v2 错在：把 RangeCalendar 裸铺在表单字段里，没有回显、没用 Popover。
+  · v3 改成：一个【回显按钮】（没选时灰字 "选活性窗口 / 留空=创建时刻起·永不结束"，
+    选了显示 "2026/12/15 – 2026/12/31"），点它弹出日历选起止，按天，选完回显。
+    —— 这才是 shadcn 标准的 date range picker 形态。
+
+  ## 只有活性窗口变了；其余照 v2（煊已确认「泳道没问题」）
+
+  · ① 「+」组头行右侧：不动。
+  · ③ 表单其余全按 shadcn §Forms：不动。
+  · trigger 四种 / weekly 星期 / every / enabled：不动。
+
+  ## 落地成本更正（这条也影响 v2 稿头写过的判断）
+
+  · Date Picker Range 需要 RangeCalendar 组件。bits-ui 的 Calendar primitive 支持
+    type="range"，但 legion 现有 calendar-day.svelte 只有 single 的 data-selected 样式，
+    缺 range 的 data-[range-start]/[range-end]/[range-middle] 三段（对照 shadcn
+    range-calendar-day.svelte 就有）。所以落地两条路：
+      A. 按 shadcn 标准 add 独立 range-calendar 组件（17 文件，样式现成，官方示例走这条）；
+      B. 给现有 calendar 的 day/cell 补 range 样式（改 2 文件，复用已有组件）。
+    落地时定，不影响本稿形态。legion 已有 popover（9 文件）和 button，不用 add。
+
+  ## 继承 v2 的判断（不重复解释）
+
+  · once 触发时刻仍 datetime-local（非活性窗口、shadcn §Forms 无 datetime 标准控件），可推翻。
+  · windowStart / windowEnd：起日 00:00:00、终日 23:59:59 本地时区 → epoch 秒。
+  · 空组真因 = groupByAgent 只从有闹钟的 agent 建组 → 落地 union 全量 roster。
+  · 契约：model.ts:227 AlarmInputPayload / :38 Trigger 四态；写口 store.create → createScheduleAlarm。
+
+  ## 版本只增不改：定稿后要改出 v4，不回头改这一版。
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --radius:0.625rem;
+  --background:light-dark(oklch(1 0 0),oklch(0.145 0 0));
+  --foreground:light-dark(oklch(0.145 0 0),oklch(0.985 0 0));
+  --card:light-dark(oklch(1 0 0),oklch(0.205 0 0));
+  --popover:light-dark(oklch(1 0 0),oklch(0.269 0 0));
+  --popover-foreground:light-dark(oklch(0.145 0 0),oklch(0.985 0 0));
+  --primary:light-dark(oklch(0.205 0 0),oklch(0.922 0 0));
+  --primary-foreground:light-dark(oklch(0.985 0 0),oklch(0.205 0 0));
+  --secondary:light-dark(oklch(0.97 0 0),oklch(0.269 0 0));
+  --secondary-foreground:light-dark(oklch(0.205 0 0),oklch(0.985 0 0));
+  --muted:light-dark(oklch(0.97 0 0),oklch(0.269 0 0));
+  --muted-foreground:light-dark(oklch(0.556 0 0),oklch(0.708 0 0));
+  --accent:light-dark(oklch(0.97 0 0),oklch(0.269 0 0));
+  --accent-foreground:light-dark(oklch(0.205 0 0),oklch(0.985 0 0));
+  --destructive:light-dark(oklch(0.577 0.245 27.325),oklch(0.704 0.191 22.216));
+  --border:light-dark(oklch(0.922 0 0),oklch(1 0 0 / 10%));
+  --input:light-dark(oklch(0.922 0 0),oklch(1 0 0 / 15%));
+  --ring:light-dark(oklch(0.708 0 0),oklch(0.556 0 0));
+  --ok:light-dark(oklch(0.55 0.13 155),oklch(0.72 0.15 155));
+  --warn:light-dark(oklch(0.62 0.13 75),oklch(0.80 0.13 80));
+  --warn-bg:light-dark(oklch(0.96 0.04 85),oklch(0.30 0.06 80));
+  --name-w:250px; --ghead-h:34px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--foreground);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 24px 90px;display:flex;flex-direction:column;gap:22px}
+h1{font-size:22px;margin:0 0 2px;font-weight:650}
+h2{font-size:15px;margin:0 0 10px;font-weight:650}
+h2 .n{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;
+  background:var(--primary);color:var(--primary-foreground);font-size:12px;margin-right:8px}
+p{margin:6px 0;color:var(--muted-foreground)}
+.lead{color:var(--muted-foreground);font-size:13px;max-width:820px}
+.card{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:18px 20px}
+.sec{display:flex;flex-direction:column;gap:14px}
+.note{background:var(--warn-bg);border:1px solid var(--warn);border-radius:var(--radius);padding:10px 14px;font-size:13px}
+.note b{color:var(--warn)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.muted{color:var(--muted-foreground)}
+
+/* 面板 */
+.panel{border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;background:var(--background)}
+.chead{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.sp{flex:1}
+.seg{display:inline-flex;background:var(--muted);border-radius:calc(var(--radius) - 2px);padding:2px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-size:12px;
+  padding:5px 11px;border-radius:calc(var(--radius) - 4px);cursor:pointer}
+.seg button[data-state=on]{background:var(--background);color:var(--foreground);box-shadow:0 1px 2px rgb(0 0 0 /.08)}
+.sw{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--muted-foreground);cursor:pointer}
+.sw i{width:28px;height:16px;border-radius:9px;background:var(--input);position:relative;display:inline-block;transition:background .15s;flex:0 0 28px}
+.sw i::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--background);transition:left .15s}
+.sw[data-on=true] i{background:var(--primary)} .sw[data-on=true] i::after{left:14px}
+.removed{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted-foreground);
+  border:1px dashed var(--border);border-radius:6px;padding:5px 10px;text-decoration:line-through;opacity:.75}
+.removed small{text-decoration:none;opacity:.9}
+.grow{display:flex;border-bottom:1px solid var(--border);height:var(--ghead-h)}
+.gname{position:sticky;left:0;width:var(--name-w);flex:0 0 var(--name-w);display:flex;align-items:center;
+  gap:7px;padding:0 10px;background:var(--muted);border-right:1px solid var(--border)}
+.caret{width:12px;color:var(--muted-foreground);font-size:10px;transition:transform .12s}
+.caret.open{transform:rotate(90deg)}
+.gdot{width:8px;height:8px;border-radius:2px;flex:0 0 8px;background:var(--ag)}
+.gid{font-size:13px;font-weight:600;white-space:nowrap}
+.cnt{font-size:11px;color:var(--muted-foreground);font-weight:400}
+.empty-tag{font-size:10px;color:var(--warn)}
+.plus{margin-left:auto;width:20px;height:20px;flex:0 0 20px;border:1px solid var(--border);border-radius:5px;
+  background:var(--background);color:var(--foreground);font-size:15px;line-height:1;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;padding:0}
+.plus:hover{border-color:var(--primary);color:var(--primary)}
+.gband{flex:1;background:var(--muted)}
+.arow{display:flex;height:26px;border-bottom:1px solid var(--border)}
+.aname{width:var(--name-w);flex:0 0 var(--name-w);padding:0 34px 0 32px;display:flex;align-items:center;
+  font-size:12px;color:var(--muted-foreground);border-right:1px solid var(--border)}
+.track{flex:1;position:relative;min-width:0;background:linear-gradient(90deg,transparent calc(100% - 1px),var(--border) calc(100% - 1px))}
+.pt{position:absolute;top:9px;width:7px;height:7px;border-radius:50%;background:var(--ag)}
+.pt.dia{border-radius:1px;transform:rotate(45deg)}
+.pt.cap{border-radius:2px;width:16px;height:5px;top:10px}
+
+/* dialog */
+.dlg{width:min(620px,100%);background:var(--popover);color:var(--popover-foreground);
+  border:1px solid var(--border);border-radius:calc(var(--radius) + 2px)}
+.dlg-head{padding:18px 20px 12px;border-bottom:1px solid var(--border)}
+.dlg-title{font-size:16px;font-weight:650;margin:0;color:var(--foreground)}
+.dlg-desc{font-size:12px;color:var(--muted-foreground);margin:4px 0 0}
+.dlg-body{padding:18px 20px;display:flex;flex-direction:column;gap:16px}
+.dlg-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--border)}
+.btn{border:1px solid var(--border);background:var(--background);color:var(--foreground);font:inherit;font-size:13px;
+  padding:7px 14px;border-radius:6px;cursor:pointer}
+.btn:hover{background:var(--accent)}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+
+/* Field.FieldGroup / Field.Field */
+.fgroup{display:flex;flex-direction:column;gap:14px}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label,.field legend{font-size:13px;font-weight:550;padding:0}
+.field input[type=text],.field input[type=number],.field input[type=time],
+.field input[type=datetime-local],.field textarea,.field select{
+  width:100%;background:var(--background);color:var(--foreground);border:1px solid var(--input);
+  border-radius:6px;padding:7px 10px;font:inherit;font-size:13px}
+.field textarea{min-height:76px;resize:vertical;line-height:1.55}
+.field input:focus,.field textarea:focus,.field select:focus{outline:2px solid var(--ring);outline-offset:1px;border-color:transparent}
+.fdesc{font-size:11px;color:var(--muted-foreground)}
+.req{color:var(--destructive);margin-left:2px}
+.trig-pane{display:none;flex-direction:column;gap:12px;padding:12px;border:1px solid var(--border);border-radius:6px;background:var(--card)}
+.trig-pane[data-on=true]{display:flex}
+.week{display:flex;flex-wrap:wrap;gap:5px;border:0;margin:0;padding:0}
+.week button{border:1px solid var(--input);background:var(--background);color:var(--muted-foreground);
+  width:34px;height:30px;border-radius:5px;cursor:pointer;font-size:12px}
+.week button[data-state=on]{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+.week .wd{background:var(--secondary);color:var(--secondary-foreground);border-color:transparent;padding:0 10px;width:auto}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+
+/* v3: Date Picker Range —— 回显按钮 + Popover 浮层 + 日历 */
+.dp-wrap{position:relative}
+.dp-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;
+  background:var(--background);color:var(--muted-foreground);border:1px solid var(--input);
+  border-radius:6px;padding:7px 10px;font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.dp-trigger.has-value{color:var(--foreground)}
+.dp-trigger:hover{border-color:var(--ring)}
+.dp-trigger .dp-cal{width:15px;height:15px;flex:0 0 15px;color:var(--muted-foreground)}
+.dp-trigger .dp-label{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dp-trigger .dp-chev{color:var(--muted-foreground);font-size:10px;transition:transform .15s}
+.dp-trigger[aria-expanded=true] .dp-chev{transform:rotate(180deg)}
+.dp-pop{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:20;
+  background:var(--popover);border:1px solid var(--border);border-radius:calc(var(--radius) + 2px);
+  padding:10px;box-shadow:0 12px 32px rgb(0 0 0 /.22)}
+.dp-pop[data-open=true]{display:block}
+.rc{width:300px;max-width:100%;user-select:none}
+.rc-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.rc-title{font-size:13px;font-weight:600}
+.rc-nav{display:flex;gap:4px}
+.rc-nav button{width:26px;height:26px;border:1px solid var(--input);background:var(--background);
+  color:var(--foreground);border-radius:5px;cursor:pointer;font-size:13px;line-height:1;padding:0}
+.rc-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.rc-wd{text-align:center;font-size:10px;color:var(--muted-foreground);padding:3px 0}
+.rc-day{height:30px;border:0;background:transparent;border-radius:5px;cursor:pointer;font-size:12px;color:var(--foreground)}
+.rc-day:hover{background:var(--accent)}
+.rc-day.inrange{background:var(--accent);border-radius:0}
+.rc-day.edge{background:var(--primary);color:var(--primary-foreground);border-radius:5px;font-weight:600}
+.rc-day.blank{visibility:hidden}
+.rc-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:11px;color:var(--muted-foreground);line-height:1.6}
+.rc-foot b{color:var(--foreground);font-weight:600}
+
+/* 弹框浮层 */
+.scrim{position:fixed;inset:0;background:rgb(0 0 0 /.5);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.scrim[data-open=true]{display:flex}
+.scrim .dlg{width:min(500px,100%);max-height:92vh;overflow:auto;box-shadow:0 20px 60px rgb(0 0 0 /.3)}
+
+/* 表格 */
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:var(--muted);font-weight:600}
+td .pick{color:var(--ok);font-weight:600}
+.sign{text-align:right;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div>
+    <h1>新建闹钟交互 · v3 设计草稿</h1>
+    <p class="lead">v2 → v3 只改一处：活性窗口从「裸铺日历」改成 shadcn 标准 <b>Date Picker Range</b>——回显按钮 + 点开弹日历选起止。
+      泳道「+」靠右、表单其余 shadcn §Forms 结构全照 v2（你说泳道没问题）。
+      <b>这是设计稿，不是代码</b>：点回显按钮真弹日历、选两天真回显、切四种 trigger 真换字段。</p>
+  </div>
+
+  <div class="note">
+    <b>这一处为什么改</b> —— shadcn-svelte <span class="mono">date-picker.md</span> 原文：Date Picker =
+    <span class="mono">Popover</span> + <span class="mono">Calendar</span>/<span class="mono">RangeCalendar</span> 的组合，
+    官方 <span class="mono">date-picker-range</span> 示例就是「回显按钮 + Popover 弹日历」。v2 我把日历裸铺表单里、没回显、没 Popover，形态错了。
+    <b>落地成本</b>：legion 已有 popover + button，但缺 range 日历样式——要么 add RangeCalendar 17 文件，要么给现有 calendar 的 day/cell 补 range 样式（2 文件），落地时定。
+  </div>
+
+  <!-- 场景 1 -->
+  <div class="card sec">
+    <h2><span class="n">1</span>改后的面板：「+」在组头行右侧，空组也在（照 v2，不动）</h2>
+    <div class="panel">
+      <div class="chead">
+        <div class="seg" role="group" aria-label="范围">
+          <button>本周</button><button data-state="on">今天</button><button>未来一月</button>
+        </div>
+        <label class="sw" data-on="false"><i></i>显示已耗尽</label>
+        <span class="sp"></span>
+        <span class="removed">~~新建~~ <small>右上角入口已撤</small></span>
+      </div>
+      <div id="panel-rows"></div>
+    </div>
+    <p class="muted" style="font-size:12px;margin-top:2px">
+      图例：组头第一列是折叠箭头 <span class="mono">⌄</span>（空组也有，竖着看才齐）；
+      行尾右侧 <span class="mono">+</span> = 给这个泳道建闹钟。阿证 / 小拓 / 运营小肆 故意 0 条，验证空组照样显示。点任意「+」弹下面的 dialog。
+    </p>
+  </div>
+
+  <!-- 场景 2：静态全展开表单 -->
+  <div class="card sec">
+    <h2><span class="n">2</span>dialog 表单（shadcn §Forms 标准结构，全展开态）</h2>
+    <p class="muted" style="margin-top:-6px">静态全展开，四种 trigger 一次看全。活性窗口那栏点回显按钮就弹日历。</p>
+    <div class="dlg">
+      <div class="dlg-head">
+        <p class="dlg-title">给「小拓 (t3)」新建闹钟</p>
+        <p class="dlg-desc">Dialog.Title（必带）· 标题带出「给谁建」，归属仍可在下面改</p>
+      </div>
+      <div class="dlg-body" id="static-dlg-body">
+        <div class="fgroup">
+          <div class="field">
+            <label for="s-agent">泳道 <span class="req">*</span></label>
+            <select id="s-agent">
+              <option>阿呆 (adai)</option><option>阿证 (t1)</option><option>阿平 (t2)</option>
+              <option selected>小拓 (t3)</option><option>运营小肆 (t4)</option><option>阿历 (alex)</option>
+            </select>
+            <span class="fdesc">Field.Field → Select · 值 = 裸 agentId · 点哪个组的 + 就预选谁，总管可改</span>
+          </div>
+          <div class="field">
+            <label for="s-name">名称 <span class="req">*</span></label>
+            <input id="s-name" type="text" placeholder="例如：晨间巡检">
+            <span class="fdesc">Field.Field → Input · 一行标题，甘特行左列显示它</span>
+          </div>
+          <div class="field">
+            <label for="s-prompt">到点做什么 <span class="req">*</span></label>
+            <textarea id="s-prompt" placeholder="到点要让 agent 做什么——原文交给它，不摘要"></textarea>
+            <span class="fdesc">Field.Field → Textarea · 这是主干：原文展示，不做摘要</span>
+          </div>
+          <div class="field">
+            <label>什么时候响 <span class="req">*</span></label>
+            <div class="seg" id="trig-seg" role="group" aria-label="触发方式">
+              <button data-k="once" data-state="on">一次</button>
+              <button data-k="daily">每天</button>
+              <button data-k="weekly">每周</button>
+              <button data-k="every">每隔</button>
+            </div>
+            <span class="fdesc">ToggleGroup.Root/Item（4 选 1，shadcn 硬规则）· 切哪种只露那种字段</span>
+            <div class="trig-pane" data-pane="once" data-on="true">
+              <div class="field"><label>触发时刻 <span class="req">*</span></label>
+                <input type="datetime-local" value="2026-12-15T10:06">
+                <span class="fdesc">Trigger { kind:"once", at: epoch秒 } · 这不是活性窗口，仍按时分秒定时；shadcn §Forms 无 datetime 标准控件，故用原生 input 包在 Field.Field 里</span></div>
+            </div>
+            <div class="trig-pane" data-pane="daily">
+              <div class="field"><label>每天几点 <span class="req">*</span></label>
+                <input type="time" value="09:00">
+                <span class="fdesc">Trigger { kind:"daily", at:{hour,minute} } · 墙钟，飞到别的时区还是这个点</span></div>
+            </div>
+            <div class="trig-pane" data-pane="weekly">
+              <fieldset>
+                <legend>每周哪几天 <span class="req">*</span></legend>
+                <div class="week" id="week-days">
+                  <button data-state="on">一</button><button data-state="on">二</button><button data-state="on">三</button>
+                  <button data-state="on">四</button><button data-state="on">五</button><button>六</button><button>日</button>
+                  <button class="wd" id="weekdays-quick">工作日</button>
+                </div>
+              </fieldset>
+              <div class="field"><label>几点 <span class="req">*</span></label>
+                <input type="time" value="09:00">
+                <span class="fdesc">Field.FieldSet + FieldLegend + Checkbox（7 选多）· Trigger { kind:"weekly", days:Weekday[], at }</span></div>
+            </div>
+            <div class="trig-pane" data-pane="every">
+              <div class="row2">
+                <div class="field"><label>每隔 <span class="req">*</span></label>
+                  <input type="number" min="60" step="60" value="3600"></div>
+                <div class="field"><label>单位</label>
+                  <select data-unit><option value="60">秒</option><option value="60" selected>分钟</option><option value="3600">小时</option></select></div>
+              </div>
+              <div class="field"><label>从什么时候起算</label>
+                <input type="datetime-local" placeholder="留空 = 创建时刻">
+                <span class="fdesc">Trigger { kind:"every", everySecs, anchor } · everySecs 最细 60 · 留空 anchor = 创建时刻</span></div>
+            </div>
+          </div>
+
+          <!-- v3: 活性窗口 = Date Picker Range（回显按钮 + Popover 弹日历） -->
+          <div class="field">
+            <label>活性窗口 <span class="mono muted" style="font-weight:400">（可留空）</span></label>
+            <div id="dp-static"></div>
+            <span class="fdesc">Date Picker Range（Popover + 回显按钮 + RangeCalendar，shadcn date-picker-range）· 点按钮弹日历按天选起止 · 留空 = 创建时刻起 / 永不结束 · 起日 00:00:00、终日 23:59:59 本地时区 → windowStart / windowEnd(epoch秒) · 与 enabled 独立：一个时间自然关，一个用户手动关</span>
+          </div>
+
+          <label class="sw" id="f-enabled" data-on="true"><i></i>建好就启用 <span class="mono muted" style="font-size:11px">enabled: true</span></label>
+        </div>
+      </div>
+      <div class="dlg-foot">
+        <button class="btn" onclick="return false">取消</button>
+        <button class="btn primary" onclick="return false">创建闹钟</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 文件落点 -->
+  <div class="card sec">
+    <h2>落地会动哪些文件（草稿阶段一个都没改）</h2>
+    <table>
+      <tr><th>处</th><th>改什么</th><th>性质</th></tr>
+      <tr><td><span class="mono">SchedulePanel.svelte:417 / :413</span></td><td>删右上角 disabled「新建」Button 连注释</td><td>机械</td></tr>
+      <tr><td><span class="mono">SchedulePanel.svelte 组头 .gname</span></td><td>行尾右侧加「+」Button，onclick 带 agentId 弹框</td><td>机械</td></tr>
+      <tr><td><span class="mono">model.ts:293 groupByAgent</span> 的消费者</td><td>union 全量 roster id，空组也出组头</td><td>机械（要拿 roster）</td></tr>
+      <tr><td>新 <span class="mono">NewAlarmDialog.svelte</span></td><td>照本稿表单建，调 store.create(input)</td><td>表单 = 口味风险</td></tr>
+      <tr><td><span class="mono">components/ui/popover/*（已有）</span></td><td>复用现有 popover + button 做回显按钮 + 弹层</td><td>机械（不用 add）</td></tr>
+      <tr><td><span class="mono">range 日历：add range-calendar 17 文件 / 或给 calendar day+cell 补 range 样式 2 文件</span></td><td>提供范围高亮（legion 现有 calendar-day 只有 single 样式）</td><td>机械（落地二选一）</td></tr>
+      <tr><td><span class="mono">zh.ts:2696 / en.ts:1854</span></td><td>删死文案 newAlarmNotWired（连注释）</td><td>机械</td></tr>
+    </table>
+  </div>
+
+  <!-- 拍板记录 -->
+  <div class="card sec">
+    <h2>拍板记录</h2>
+    <table>
+      <tr><th>#</th><th>问题</th><th>状态</th></tr>
+      <tr><td>1</td><td>trigger 四种怎么摆</td><td><span class="pick">已拍：ToggleGroup 切换 + 下方条件字段</span>（skill 硬规则）</td></tr>
+      <tr><td>2</td><td>时间控件</td><td><span class="pick">已拍：活性窗口用 Date Picker Range（回显按钮 + Popover 弹日历，按天）</span>——v2 我用了裸日历，你纠正为 shadcn date range picker，v3 改正。once 触发时刻仍 datetime-local（可推翻）</td></tr>
+      <tr><td>3</td><td>weekly 星期多选</td><td><span class="pick">定：Checkbox FieldSet（FieldLegend）+「工作日」快捷</span></td></tr>
+      <tr><td>4</td><td>归属 agent 能不能改</td><td><span class="pick">能改</span>（点 + 预选，Select 可改）——没听到反对</td></tr>
+      <tr><td>5</td><td>窗口要不要露出</td><td><span class="pick">已拍：正常露出，Date Picker Range</span></td></tr>
+      <tr><td>6</td><td>空组头的「+」位置</td><td><span class="pick">行尾右侧；左边只留折叠箭头</span>（你拍的，v3 不动）</td></tr>
+    </table>
+    <p class="sign">小拓 (t3) · 2026-12-10 · v3 草稿 · 定稿后要改出 v4，不回头改这一版</p>
+  </div>
+
+</div>
+
+<script>
+const AGENTS = [
+  {id:"adai", name:"阿呆", color:"#4b8bff", alarms:[
+    {n:"晨间巡检", t:"每天 09:00", pos:38},
+    {n:"0.8 发布", t:"一次 12-15 10:06", pos:72}]},
+  {id:"t1", name:"阿证", color:"#7c5cff", alarms:[]},
+  {id:"t2", name:"阿平", color:"#e05a7a", alarms:[
+    {n:"周报提醒", t:"每周 周五 18:00", pos:90}]},
+  {id:"t3", name:"小拓", color:"#f5a524", alarms:[]},
+  {id:"t4", name:"运营小肆", color:"#3fb27f", alarms:[]},
+  {id:"alex", name:"阿历", color:"#8892a0", alarms:[
+    {n:"每分钟(演示)", t:"每隔 60 秒", pos:50, cap:true}]},
+];
+function esc(s){return String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]))}
+function renderPanel(){
+  document.getElementById("panel-rows").innerHTML = AGENTS.map(a=>{
+    const head = `<div class="grow"><div class="gname">
+        <span class="caret open">⌄</span>
+        <span class="gdot" style="--ag:${a.color}"></span>
+        <span class="gid">${esc(a.name)} <span class="mono muted" style="font-weight:400">(${esc(a.id)})</span></span>
+        <span class="cnt">${a.alarms.length} 个</span>
+        ${a.alarms.length===0?'<span class="empty-tag">空组</span>':''}
+        <button class="plus" title="给「${esc(a.name)}」新建闹钟" onclick="openDialog('${a.id}')">+</button>
+      </div><div class="gband"></div></div>`;
+    const rows = a.alarms.length ? a.alarms.map(al=>
+      `<div class="arow"><div class="aname">${esc(al.n)} · ${esc(al.t)}</div>
+       <div class="track"><span class="pt ${al.cap?'cap':''}" style="--ag:${a.color};left:${al.pos}%"></span></div></div>`).join("")
+      : `<div class="arow"><div class="aname" style="font-style:italic">还没有闹钟，点右侧 + 建一条</div><div class="track"></div></div>`;
+    return head + rows;
+  }).join("");
+}
+renderPanel();
+
+/* ---- v3 Date Picker Range：回显按钮 + Popover 弹日历，按天选起止 ---- */
+const CAL_Y=2026, CAL_M=11; // 2026-12
+const DP = {
+  static:{ start:new Date(2026,11,15), end:new Date(2026,11,31), open:false },
+  dlg:{ start:null, end:null, open:false }
+};
+const CALICON = '<svg class="dp-cal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+function fmtShort(d){ return d ? `${d.getMonth()+1}-${String(d.getDate()).padStart(2,"0")}` : ""; }
+function fmtFull(d){ return d ? `${d.getFullYear()}/${d.getMonth()+1}/${String(d.getDate()).padStart(2,"0")}` : ""; }
+function epochEnd(d){ return Math.floor(new Date(d.getFullYear(),d.getMonth(),d.getDate(),23,59,59).getTime()/1000); }
+function epochStart(d){ return Math.floor(new Date(d.getFullYear(),d.getMonth(),d.getDate(),0,0,0).getTime()/1000); }
+function calHTML(key){
+  const st = DP[key];
+  const firstDow = new Date(CAL_Y,CAL_M,1).getDay();
+  const nDays = new Date(CAL_Y,CAL_M+1,0).getDate();
+  let cells = "";
+  for(let i=0;i<firstDow;i++) cells += '<span class="rc-day blank"></span>';
+  for(let d=1;d<=nDays;d++){
+    const dt = new Date(CAL_Y,CAL_M,d);
+    let cls = "rc-day";
+    if(st.start && st.end && dt>st.start && dt<st.end) cls += " inrange";
+    if(st.start && dt.getTime()===st.start.getTime()) cls += " edge";
+    if(st.end && dt.getTime()===st.end.getTime()) cls += " edge";
+    cells += `<button type="button" class="${cls}" data-dpday="${key}" data-d="${d}">${d}</button>`;
+  }
+  const rangeText = st.start && st.end
+    ? `已选 <b>${fmtShort(st.start)} → ${fmtShort(st.end)}</b>（起 00:00:00 → windowStart ${epochStart(st.start)} · 终 23:59:59 → windowEnd ${epochEnd(st.end)}）`
+    : st.start
+      ? `已选开始 <b>${fmtShort(st.start)}</b>，再点一天定结束`
+      : `点两天选起止；留空 = 创建时刻起 / 永不结束`;
+  return `<div class="rc">
+    <div class="rc-head"><span class="rc-title">2026 年 12 月</span>
+      <span class="rc-nav"><button type="button" aria-label="上个月">‹</button><button type="button" aria-label="下个月">›</button></span></div>
+    <div class="rc-grid">
+      ${["日","一","二","三","四","五","六"].map(w=>`<span class="rc-wd">${w}</span>`).join("")}
+      ${cells}
+    </div>
+    <div class="rc-foot">${rangeText}</div>
+  </div>`;
+}
+function paintDP(key){
+  const st = DP[key];
+  const label = st.start && st.end
+    ? `${fmtFull(st.start)} – ${fmtFull(st.end)}`
+    : st.start ? `${fmtFull(st.start)} – …` : "选活性窗口（留空 = 创建时刻起 / 永不结束）";
+  const html = `<div class="dp-wrap">
+    <button type="button" class="dp-trigger ${st.start?'has-value':''}" data-dptrig="${key}" aria-expanded="${st.open}">
+      ${CALICON}<span class="dp-label">${label}</span><span class="dp-chev">⌄</span>
+    </button>
+    <div class="dp-pop" data-dppop="${key}" data-open="${st.open}">${calHTML(key)}</div>
+  </div>`;
+  const el = document.getElementById("dp-"+key); if(el) el.innerHTML = html;
+}
+function clickDay(key, d){
+  const st = DP[key]; const dt = new Date(CAL_Y,CAL_M,d);
+  if(!st.start || st.end){ st.start=dt; st.end=null; }
+  else if(dt>=st.start){ st.end=dt; st.open=false; } // 选完 end 收起
+  else { st.start=dt; st.end=null; }
+  paintDP(key);
+}
+function closeAllPopovers(except){
+  ["static","dlg"].forEach(k=>{ if(k!==except && DP[k].open){ DP[k].open=false; paintDP(k); } });
+}
+
+function openDialog(id){
+  const a = AGENTS.find(x=>x.id===id); if(!a) return;
+  document.getElementById("dlg-title").textContent = `给「${a.name} (${a.id})」新建闹钟`;
+  document.getElementById("dlg-agent").value = a.id;
+  DP.dlg.start=null; DP.dlg.end=null; DP.dlg.open=false; paintDP("dlg");
+  document.getElementById("scrim").dataset.open = "true";
+}
+function closeDialog(){ document.getElementById("scrim").dataset.open = "false"; closeAllPopovers(); }
+
+/* ⚠️ script 在元素前解析 ⇒ 所有 DOM 绑定必须等 DOMContentLoaded */
+document.addEventListener("DOMContentLoaded", ()=>{
+  paintDP("static"); paintDP("dlg");
+  function wireTrig(segSel, paneRoot){
+    const seg = document.querySelector(segSel); if(!seg) return;
+    seg.addEventListener("click", e=>{
+      const b = e.target.closest("button[data-k]"); if(!b) return;
+      seg.querySelectorAll("button").forEach(x=>x.dataset.state = (x===b)?"on":"false");
+      paneRoot.querySelectorAll(".trig-pane").forEach(p=>p.dataset.on = (p.dataset.pane===b.dataset.k)?"true":"false");
+    });
+  }
+  wireTrig("#trig-seg", document.getElementById("static-dlg-body"));
+  wireTrig("#dlg-trig", document.getElementById("scrim"));
+
+  document.getElementById("week-days").addEventListener("click", e=>{
+    const b = e.target.closest("button"); if(!b) return;
+    if(b.id==="weekdays-quick"){
+      document.querySelectorAll("#week-days button:not(.wd)").forEach((x,i)=>x.dataset.state = i<5?"on":"false");
+    } else {
+      b.dataset.state = b.dataset.state==="on" ? "false" : "on";
+    }
+  });
+  document.getElementById("f-enabled").addEventListener("click", e=>{
+    const s = e.currentTarget; s.dataset.on = s.dataset.on==="true"?"false":"true";
+  });
+  document.getElementById("btn-cancel").addEventListener("click", closeDialog);
+  document.getElementById("btn-create").addEventListener("click", ()=>{
+    const name = document.getElementById("d-name").value.trim();
+    const prompt = document.getElementById("d-prompt").value.trim();
+    if(!name || !prompt){ alert("设计稿演示：name 和 prompt 都必填（真实实现里创建按钮会 disabled）"); return; }
+    const w = DP.dlg;
+    const win = (w.start&&w.end) ? `windowStart=${epochStart(w.start)}, windowEnd=${epochEnd(w.end)}` : "window 留空";
+    alert(`设计稿演示，未真写库：\nstore.create({ agentId, name:"${name}", prompt:"${prompt}", trigger, enabled, ${win} })\n→ ipc.call("createScheduleAlarm") → refresh()`);
+    closeDialog();
+  });
+
+  // 统一的 Date Picker 点击委托：回显按钮开关 / 选日 / 点外部收起
+  document.addEventListener("click", e=>{
+    const trig = e.target.closest("[data-dptrig]");
+    if(trig){
+      const key = trig.dataset.dptrig;
+      const open = !DP[key].open;
+      closeAllPopovers(key);
+      DP[key].open = open; paintDP(key);
+      return;
+    }
+    const day = e.target.closest("[data-dpday]");
+    if(day){ clickDay(day.dataset.dpday, +day.dataset.d); return; }
+    if(!e.target.closest(".dp-pop") && !e.target.closest(".dp-trigger")) closeAllPopovers();
+  });
+
+  const scrim = document.getElementById("scrim");
+  scrim.addEventListener("click", e=>{ if(e.target===scrim) closeDialog(); });
+});
+</script>
+
+<div class="scrim" id="scrim" data-open="false">
+  <div class="dlg" role="dialog" aria-modal="true">
+    <div class="dlg-head">
+      <p class="dlg-title" id="dlg-title">新建闹钟</p>
+      <p class="dlg-desc">Dialog.Title（必带）· 归属随点哪个组的 + 预填，下面可改</p>
+    </div>
+    <div class="dlg-body">
+      <div class="fgroup">
+        <div class="field"><label for="dlg-agent">泳道 <span class="req">*</span></label>
+          <select id="dlg-agent">
+            <option value="adai">阿呆 (adai)</option><option value="t1">阿证 (t1)</option><option value="t2">阿平 (t2)</option>
+            <option value="t3">小拓 (t3)</option><option value="t4">运营小肆 (t4)</option><option value="alex">阿历 (alex)</option>
+          </select></div>
+        <div class="field"><label for="d-name">名称 <span class="req">*</span></label>
+          <input id="d-name" type="text" placeholder="例如：晨间巡检"></div>
+        <div class="field"><label for="d-prompt">到点做什么 <span class="req">*</span></label>
+          <textarea id="d-prompt" placeholder="原文交给 agent，不摘要"></textarea></div>
+        <div class="field"><label>什么时候响 <span class="req">*</span></label>
+          <div class="seg" id="dlg-trig" role="group" aria-label="触发方式">
+            <button data-k="once" data-state="on">一次</button><button data-k="daily">每天</button>
+            <button data-k="weekly">每周</button><button data-k="every">每隔</button>
+          </div>
+          <div id="dlg-once" class="trig-pane" data-pane="once" data-on="true"><div class="field"><label>触发时刻</label><input type="datetime-local"></div></div>
+          <div id="dlg-daily" class="trig-pane" data-pane="daily"><div class="field"><label>每天几点</label><input type="time" value="09:00"></div></div>
+          <div id="dlg-weekly" class="trig-pane" data-pane="weekly"><div class="field"><label>每周哪几天</label><input type="text" placeholder="一、二、三、四、五"></div><div class="field"><label>几点</label><input type="time" value="09:00"></div></div>
+          <div id="dlg-every" class="trig-pane" data-pane="every"><div class="row2">
+            <div class="field"><label>每隔</label><input type="number" min="60" step="60" value="3600"></div>
+            <div class="field"><label>单位</label><select><option>分钟</option><option>小时</option><option>秒</option></select></div>
+          </div></div>
+        </div>
+        <div class="field"><label>活性窗口（按天，可留空）</label><div id="dp-dlg"></div></div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" id="btn-cancel">取消</button>
+      <button class="btn primary" id="btn-create">创建闹钟</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

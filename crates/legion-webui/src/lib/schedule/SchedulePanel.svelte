@@ -96,10 +96,11 @@
 
   import { todayIndex, windowBounds, windowFraction } from "./layout";
   import { agentNames } from "./agent-names.svelte";
-  import { groupByAgent, isExhausted } from "./model";
+  import { groupsWithEmpty, isExhausted } from "./model";
   import type { Alarm, AlarmPoint, ScheduleBoard, ScheduleDay, ScheduleRange } from "./model";
   import ScheduleTrack from "./ScheduleTrack.svelte";
   import TimeGrid from "./TimeGrid.svelte";
+  import NewAlarmDialog from "./NewAlarmDialog.svelte";
 
   interface Props {
     /**
@@ -218,7 +219,18 @@
       ? board.alarms
       : board.alarms.filter((a: Alarm) => !isExhausted(a, nowSecs)),
   );
-  const groups = $derived(groupByAgent(visibleAlarms));
+  /**
+   * ⭐ 分组 = 有闹钟的 agent + 全量 roster 的并集（空组也出组头）。
+   * 煊 2026-12-10 拍板：没有入口就给某 agent 建第一条闹钟 —— 要先有组才能点 +。
+   * roster 异步拉一次（`allIds()`），拉到前只有有闹钟的组，拉到后补上空组。
+   */
+  let rosterIds = $state<string[]>([]);
+  $effect(() => {
+    let alive = true;
+    void agentNames.allIds().then((ids) => { if (alive) rosterIds = ids; });
+    return () => { alive = false; };
+  });
+  const groups = $derived(groupsWithEmpty(visibleAlarms, rosterIds));
   const todayIdx = $derived(todayIndex(board.days, nowSecs));
 
   /** 窗口边界：整条时间轴的定义域。空窗口 ⇒ `null`（这时不画任何东西） */
@@ -357,6 +369,15 @@
     scheduleStore.requestRemove(a);
   }
 
+  /** 点组头的 + —— 记下给哪个泳道建，弹 new-alarm dialog。 */
+  let newFor = $state<string | null>(null);
+  function openNewFor(agentId: string): void {
+    newFor = agentId;
+  }
+  function closeNew(): void {
+    newFor = null;
+  }
+
   /**
    * 日期表头的标签 —— `12-08`。
    *
@@ -410,13 +431,9 @@
       </label>
 
       <!--
-        ⚠️ 骨架里「新建」是**禁用**的，并且用 title 说清为什么。
-        一个点了没反应的按钮是欺骗 —— 但一个没有按钮的布局又看不出主操作在哪，
-        所以选择「画出来 + 明确禁用」，而不是「画出来 + 假装能点」。
+        「新建」入口已搬进每个分组组头的行尾「+」（煊 2026-12-10 拍板）：
+        点哪个组的 + 就给哪个 agent 建，不必先选中再改泳道。
       -->
-      <Button variant="outline" size="sm" disabled title={t().schedule.newAlarmNotWired}>
-        {t().schedule.newAlarm}
-      </Button>
     </div>
 
     <!--
@@ -533,6 +550,22 @@
                   <span class="gid">{labelOf(g.agentId)}</span>
                   <span class="cnt">{t().schedule.groupCount(g.alarms.length)}</span>
                 </Button>
+                <!--
+                  ⭐ 建闹钟入口：组头行尾，点谁给谁建。放在折叠 Button **外面**
+                  （不是它子元素），这样点 + 不会冒泡触发折叠。
+                  ⚠️ 用 shadcn Button 基元，不手捧裸 <button>（裸元素闸门 CI 上
+                  GATES_BLOCKING=1 会 exit 1，本地没设该变量会假绿，2026-12-10 踩过）。
+                  外观全靠 .gadd（:global 命中传给子组件的 class），variant/size 只做底。
+                -->
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="gadd"
+                  title={t().schedule.newAlarmForm.title(labelOf(g.agentId))}
+                  aria-label={t().schedule.newAlarmForm.title(labelOf(g.agentId))}
+                  onclick={() => openNewFor(g.agentId)}
+                  data-testid="schedule-add-for-{g.agentId}"
+                >+</Button>
               </div>
               <div class="gband"></div>
             </div>
@@ -567,6 +600,11 @@
     -->
     <HoverTip />
     <RemoveDialog />
+    <NewAlarmDialog
+      agentId={newFor}
+      agents={rosterIds.length ? rosterIds : groups.map((g) => g.agentId)}
+      onClose={closeNew}
+    />
   </div>
 </PlatformPanel>
 
@@ -845,6 +883,37 @@
     font-size: var(--fs-label);
     font-weight: var(--fw-normal);
     color: var(--muted-foreground);
+  }
+
+  /*
+    建闹钟入口：组头行尾右侧，左边只留折叠箭头 / 色标 / 名 / 条数。
+    ⚠️ class="gadd" 传给 shadcn Button 子组件 ⇒ Svelte 不给它加作用域 hash，
+    必须 :global 才命中（同 ScheduleTrack 的 .del 坑）。双类 .gadd.gadd 抬特异性，
+    压过 Button 自带 size="icon-xs" 的 size-6，外观跟手捧裸 button 时一致。
+  */
+  .gname :global(.gadd.gadd) {
+    margin-left: auto;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--background);
+    color: var(--muted-foreground);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .gname :global(.gadd.gadd:hover) {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .gname :global(.gadd.gadd:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
   }
 
   .caret {

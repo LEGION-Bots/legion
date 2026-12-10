@@ -99,13 +99,21 @@ describe("删除：物理删 + 二次确认，不是点一下就删", () => {
     const fn = src.slice(src.indexOf("async function remove("), src.indexOf("async function remove(") + 400);
     expect(fn).toContain("boardRev += 1");
   });
+
+  it("⭐ store.create 成功时也要 ++boardRev —— 建完不重算，快通道用户以为没建成", () => {
+    const src = stripComments(store());
+    const start = src.indexOf("async function create(");
+    const fn = src.slice(start, src.indexOf("async function update("));
+    expect(fn, "create 里没有 boardRev += 1 ⇒ 快通道建完界面不更新").toContain("boardRev += 1");
+  });
 });
 
 describe("耗尽隐藏：默认过滤 + Switch 可找回", () => {
   it("分组前按 isExhausted 过滤，开关读 store.showExhausted", () => {
     const src = stripComments(panel());
     expect(src).toMatch(/scheduleStore\.showExhausted[\s\S]*?isExhausted\(a, nowSecs\)/);
-    expect(src).toMatch(/groupByAgent\(visibleAlarms\)/);
+    // 分组前先过滤耗尽；分组本身改成 groupsWithEmpty union 空组（煊 12-10 拍板空组也出组头）。
+    expect(src).toMatch(/groupsWithEmpty\(visibleAlarms, rosterIds\)/);
   });
 
   it("顶部有 Switch，onCheckedChange 写回 store", () => {

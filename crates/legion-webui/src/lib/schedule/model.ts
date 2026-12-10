@@ -242,6 +242,95 @@ export type AlarmInputPayload = {
   createdBy?: string;
 };
 
+// ─────────────────────── 新建表单的草稿 → 写入契约（纯函数）───────────────────────
+
+/**
+ * 新建闹钟 dialog 的可编辑状态 —— **全部用字符串**，方便序列化 / 单测。
+ *
+ * 日期 `YYYY-MM-DD`、时间 `HH:mm`（24 小时制）。trigger 四种的字段都摊平放这里，
+ * 只有 `kind` 选中的那组会被 {@link draftToPayload} 读 —— 切来切去不丢各自填的值。
+ */
+export type AlarmDraft = {
+  agentId: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  kind: Trigger["kind"];
+  onceDate: string;
+  onceTime: string;
+  dailyTime: string;
+  weeklyDays: Weekday[];
+  weeklyTime: string;
+  everySecs: number;
+  /** 每隔的单位换算系数：秒=1 / 分=60 / 时=3600。everySecs 已经是最终秒数。 */
+  everyUnit: number;
+  everyAnchorDate: string;
+  everyAnchorTime: string;
+  windowStartDay: string;
+  windowEndDay: string;
+};
+
+/** 本地墙上时间 → epoch 秒。date/time 都是字符串，按本地时区构造。 */
+function wallClock(date: string, time: string, secs = 0): number {
+  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
+  const [hh, mm] = time.split(":").map(Number) as [number, number];
+  return Math.floor(new Date(y!, m! - 1, d!, hh!, mm!, secs).getTime() / 1000);
+}
+
+/** 从 `HH:mm` 取墙钟的 {hour, minute}。 */
+function timeOfDay(time: string): TimeOfDay {
+  const [hour, minute] = time.split(":").map(Number) as [number, number];
+  return { hour, minute };
+}
+
+/**
+ * 表单草稿 → 写入契约。纯函数，无副作用（不调 IPC、不写 store）。
+ *
+ * ⚠️ 时间语义照 {@link Trigger} 的注释：daily/weekly 的 `at` 是**墙钟**，
+ * once / every 的 anchor 是**epoch 秒**。活性窗口按天：起日 00:00:00、
+ * 终日 23:59:59 本地时区 —— 把「选了一整天」表达成含两端的闭区间。
+ *
+ * 窗口三态：两个都空 → 都不传（创建时刻起、永不结束）；只填起日 →
+ * endAt=null（永不结束）；都填 → 起日 00:00:00 / 终日 23:59:59。
+ *
+ * ⚠️ every 的 `anchor` 在 Rust 契约里是**必填 i64**（不像 window_start 有 None），
+ * 所以「留空=从现在起」由调用方注入 `nowSecs` 填进去 —— 纯函数不自己读时钟。
+ */
+export function draftToPayload(d: AlarmDraft, nowSecs = 0): AlarmInputPayload {
+  let trigger: Trigger;
+  switch (d.kind) {
+    case "once":
+      trigger = { kind: "once", at: wallClock(d.onceDate, d.onceTime) };
+      break;
+    case "daily":
+      trigger = { kind: "daily", at: timeOfDay(d.dailyTime) };
+      break;
+    case "weekly":
+      trigger = { kind: "weekly", days: d.weeklyDays, at: timeOfDay(d.weeklyTime) };
+      break;
+    case "every":
+      trigger = {
+        kind: "every",
+        everySecs: d.everySecs,
+        anchor: d.everyAnchorDate ? wallClock(d.everyAnchorDate, d.everyAnchorTime) : nowSecs,
+      };
+      break;
+  }
+
+  const payload: AlarmInputPayload = {
+    agentId: d.agentId,
+    name: d.name.trim(),
+    prompt: d.prompt.trim(),
+    trigger,
+    enabled: d.enabled,
+  };
+  if (d.windowStartDay) {
+    payload.windowStart = wallClock(d.windowStartDay, "00:00", 0);
+    payload.windowEnd = d.windowEndDay ? wallClock(d.windowEndDay, "23:59", 59) : null;
+  }
+  return payload;
+}
+
 /**
  * 改一条的 patch —— **只带要改的字段**（`undefined` = 不改）。
  *
@@ -307,6 +396,35 @@ export function groupByAgent(
         (a, b) => sortKey(a) - sortKey(b) || a.name.localeCompare(b.name),
       ),
     }));
+}
+
+/**
+ * 面板用的分组 —— **`groupByAgent` 再 union 全量 roster**。
+ *
+ * ## 为什么单独一个函数，不改 `groupByAgent`
+ *
+ * `groupByAgent` 的语义是「按已有闹钟分组」，还有别的消费者（工具视图 / 测试）。
+ * 面板多一条要求：**0 闹钟的 agent 也要出组头**，否则「想给它建第一条闹钟」
+ * 没有入口——要先有闹钟才有组、要先有组才能建闹钟，成环（煊 2026-12-10 拍板）。
+ * 两种语义混进一个函数会让别的消费者凭空多出空组，所以另开一个纯函数。
+ *
+ * ## union 不是替换
+ *
+ * 有闹钟但**不在 roster** 的 agent（已删、没扫到、测试数据）不能丢 ——
+ * 它的闹钟还要显示。所以取两边的并集，不是只按 roster 列。
+ *
+ * 排序与 `groupByAgent` 一致（按 agentId），组内顺序也一致（直接复用它的结果）。
+ */
+export function groupsWithEmpty(
+  alarms: Alarm[],
+  agentIds: string[],
+): { agentId: string; alarms: Alarm[] }[] {
+  const byId = new Map(groupByAgent(alarms).map((g) => [g.agentId, g]));
+  const ids = new Set<string>(agentIds);
+  for (const id of byId.keys()) ids.add(id);
+  return [...ids]
+    .sort((a, b) => a.localeCompare(b))
+    .map((agentId) => byId.get(agentId) ?? { agentId, alarms: [] });
 }
 
 /**

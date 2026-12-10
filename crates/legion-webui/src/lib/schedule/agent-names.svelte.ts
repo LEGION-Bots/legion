@@ -35,6 +35,17 @@ export function agentNamesOf(id: string): string {
 
 export const agentNames = {
   nameOf: agentNamesOf,
+  /**
+   * 全量 roster 的 id —— **面板 union 空组用**。
+   *
+   * ⚠️ 走 `agents.list()`（manager 唯一对外的 roster 出口），不做第二份缓存。
+   * 每条 `AgentRow.instance.id` 就是裸 id（不带 `agent:` 前缀），跟闹钟的
+   * `agentId` 同形状，可直接 union。
+   */
+  allIds: async (): Promise<string[]> => {
+    const rows = await getManagers().agents.list();
+    return rows.map((r) => r.instance.id);
+  },
   /** 兼容 no-op：roster 现在是响应式真源，不需要预拉。 */
   load: async (): Promise<void> => {},
   /** 兼容字段：没有「拉取失败」这回事了（真源读不到就是裸 id，不炸界面）。 */

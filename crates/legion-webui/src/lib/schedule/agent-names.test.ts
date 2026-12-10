@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 const h = vi.hoisted(() => ({
   labelOfCalls: [] as string[],
   labelOf: (id: string) => `${id}-LABEL`,
+  roster: ["adai", "t3"] as string[],
 }));
 
 vi.mock("$lib/managers/managers.svelte", () => ({
@@ -32,6 +33,12 @@ vi.mock("$lib/managers/managers.svelte", () => ({
         h.labelOfCalls.push(id);
         return h.labelOf(id);
       },
+      list: async () =>
+        h.roster.map((id) => ({
+          instance: { id, profileId: id, name: id, avatar: "", online: false },
+          preview: "",
+          openTabs: [],
+        })),
     },
   }),
 }));
@@ -62,6 +69,11 @@ describe("agentNames —— 分组表头名字走统一出口", () => {
 
   it("`failed` 恒 false —— 真源读不到是裸 id，没有「拉取失败」态", () => {
     expect(agentNames.failed).toBe(false);
+  });
+
+  it("⭐ `allIds()` 走 `agents.list()` 拿全量 roster 裸 id（面板 union 空组用）", async () => {
+    h.roster = ["adai", "t3", "t1"];
+    expect(await agentNames.allIds()).toEqual(["adai", "t3", "t1"]);
   });
 });
 

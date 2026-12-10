@@ -173,6 +173,10 @@ function createScheduleStore() {
 
   async function create(input: AlarmInputPayload): Promise<Alarm> {
     const a = await ipc.call("createScheduleAlarm", { input });
+    // ⚠️ 跟 remove / setEnabled 一样：快通道面板只读 boardRev（不读 board），
+    //    建完 mock 的模块级 alarms 变了、不 ++ 界面就不重算（用户以为没建成）。
+    //    真机上 board 本身会变，这个 ++ 是冗余依赖、无害。
+    boardRev += 1;
     await refresh();
     return a;
   }
