@@ -271,6 +271,16 @@ function createTodoStore() {
     }
   }
 
+  /**
+   * ⭐ 用户主动摇铃叫 assignee 来看（#1474）。
+   *
+   * 只发 command，不做乐观更新 —— 这是副作用不是数据变更，
+   * 按钮的「已响铃」状态由调用方（抽屉）自己管几秒。失败如实抛出。
+   */
+  async function ringBell(id: string) {
+    await ipc.call("ringTodoBell", { id });
+  }
+
   // ── 写操作 ──
   //
   // ⚠️ 每个写操作之后都 `refresh()`：计数和当前列表都要跟着变。
@@ -502,6 +512,7 @@ function createTodoStore() {
     },
     loadNotify,
     setNotify,
+    ringBell,
     get collapsedGroups() {
       return collapsedGroups;
     },

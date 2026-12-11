@@ -3859,6 +3859,8 @@ fn main() {
             // ⭐ 通知总开关（省 token）—— 读 / 写
             todo_cmds::get_todo_notify_enabled,
             todo_cmds::set_todo_notify_enabled,
+            // ⭐ 用户主动摇铃叫 assignee 来看（#1474）—— 跟总开关无关
+            todo_cmds::ring_todo_bell,
             // ⭐ 闹钟（2026-12-08）—— 界面入口的全部后端命令。
             //
             // ⚠️ 加一个命令就得在这儿加一行：**漏了不报错**，

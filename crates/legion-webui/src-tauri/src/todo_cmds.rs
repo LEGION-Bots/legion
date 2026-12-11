@@ -36,6 +36,19 @@ pub fn get_todo_notify_enabled(db: State<'_, TodoDb>) -> Result<bool, String> {
 pub fn set_todo_notify_enabled(db: State<'_, TodoDb>, enabled: bool) -> Result<(), String> {
     todo::set_notify_enabled(db.get()?, enabled).map_err(err)
 }
+
+/// ⭐ **用户主动摇铃：叫这条 todo 的 assignee 来看**（#1474，详情面板铃铛）。
+///
+/// 壳里只做转发：按 id 取 item、交给 ides 的 `ring`（判据 + 发信全在那）、转错误。
+/// 不读总闸、不判收件人——那是 `ring` 的职责，不在这里重复。
+/// 按 id 取（而不是前端传整条 item）是为了防绕过界面改收件人。
+#[tauri::command]
+pub fn ring_todo_bell(db: State<'_, TodoDb>, id: String) -> Result<(), String> {
+    let it = todo::item(db.get()?, &id)
+        .map_err(err)?
+        .ok_or_else(|| format!("这条 todo 不存在：{id}"))?;
+    legion_ides::todo_notify::ring(db.get()?, &it, ASSIGNEE_USER)
+}
 use tauri::State;
 
 use crate::change_events;

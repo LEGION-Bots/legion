@@ -37,7 +37,7 @@
   import * as Popover from "$lib/components/ui/popover/index.js";
   import { parseDate, type DateValue } from "@internationalized/date";
   import { cn } from "$lib/utils.js";
-  import { ArrowUp, Ban, Check, Plus, RotateCcw, X } from "@lucide/svelte";
+  import { ArrowUp, Ban, Bell, BellRing, Check, Plus, RotateCcw, X } from "@lucide/svelte";
   import { getLocale, t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
   import { agentIds } from "./agent-ids.svelte";
@@ -312,6 +312,28 @@
   }
 
   /**
+   * 摇铃叫 assignee 来看这条（#1474）。
+   *
+   * 防抖靠 `bellBusy`：连点只发一封。成功后记时刻显示「已响铃」，
+   * 失败把错误抛给上层 toast（store.ringBell 不吞错）。
+   */
+  async function ringBell() {
+    if (!canRing || bellBusy || !item) return;
+    bellBusy = true;
+    try {
+      await todoStore.ringBell(item.id);
+      const at = Date.now();
+      bellRangAt = at;
+      // 值比对：换条目后 bellRangAt 已被清 0，这个旧 timer 就不该动新状态
+      setTimeout(() => {
+        if (bellRangAt === at) bellRangAt = 0;
+      }, BELL_FEEDBACK_MS);
+    } finally {
+      bellBusy = false;
+    }
+  }
+
+  /**
    * 关闭，并把焦点**还给打开它的那一行**。
    *
    * ⚠️ 不还焦点的话，焦点会掉到 `<body>` —— 键盘用户这时候按 Tab
@@ -366,6 +388,24 @@
   let dueOpen = $state(false);
   let tagDraft = $state("");
 
+  /**
+   * 铃铛（#1474）：点了之后短暂显示「已响铃」，几秒后恢复，可再点。
+   *
+   * ⚠️ 不做永久禁用 —— 用户可能真要再催一次；也不做乐观成功 ——
+   *    command 失败要如实报错，不能先骗一个「已通知」。
+   */
+  let bellRangAt = $state(0);
+  let bellBusy = $state(false);
+  const BELL_FEEDBACK_MS = 2400;
+
+  /** 只有指派给某个 agent 才能摇铃；未指派 / 指派给用户本人都不行。 */
+  const canRing = $derived(
+    !!item && !!item.assignee && item.assignee.startsWith("agent:") && item.assignee.length > 6,
+  );
+  // ⚠️ 不能用 `Date.now() - bellRangAt`：Date.now() 不是响应式依赖，derived 不会随时间重算
+  //    ⇒「已响铃」永不消失。改成 ringBell 里 setTimeout 把 bellRangAt 清零。
+  const bellRang = $derived(bellRangAt > 0);
+
   // ── 标题编辑 ──
   let titleDraft = $state("");
   let titleEl = $state<HTMLInputElement | null>(null);
@@ -406,6 +446,7 @@
       dueOpen = false;
       tagDraft = "";
       titleDraft = "";
+      bellRangAt = 0; // 铃铛的「已响铃」不跨条目残留
     }
     lastId = cur;
   });
@@ -773,6 +814,31 @@
             </Button>
           {/if}
         </div>
+        <!--
+          ⭐ 铃铛（#1474）：用户主动点，叫 assignee 来看这条。
+          ⚠️ 只有指派给 agent 才可点；未指派 / 指派给用户本人置灰（后端也兜底防绕过）。
+          ⚠️ 点了短暂变 BellRing +「已响铃」，2.4s 后恢复；连点靠 bellBusy 防抖。
+        -->
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          class={cn(
+            closeBtn,
+            bellRang && "text-[color:var(--primary)]",
+            !canRing && "opacity-40",
+          )}
+          onclick={ringBell}
+          disabled={!canRing || bellBusy}
+          title={!canRing ? t().todo.drawer.ringDisabled : bellRang ? t().todo.drawer.ringSent : t().todo.drawer.ringHint}
+          aria-label={bellRang ? t().todo.drawer.ringSent : t().todo.drawer.ringHint}
+          data-bell-rang={bellRang ? "1" : "0"}
+        >
+          {#if bellRang}
+            <BellRing />
+          {:else}
+            <Bell />
+          {/if}
+        </Button>
         <Button
           variant="ghost"
           size="icon-xs"

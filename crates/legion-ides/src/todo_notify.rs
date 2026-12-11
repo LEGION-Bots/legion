@@ -190,6 +190,81 @@ pub fn send(
     post(db, msg).map(|_| ())
 }
 
+/// ⭐ **用户主动摇铃：叫这条 todo 的 assignee 来看**（#1474）。
+///
+/// 跟 [`notify`] 的区别 —— 两者都发信，但语义完全不同：
+///
+/// | | `notify`（自动） | `ring`（主动） |
+/// |---|---|---|
+/// | 触发 | 字段变化 | 用户在详情面板点铃铛 |
+/// | 判据 | `notice_for` + 总闸 | **不看总闸、不看变化** |
+/// | 收件人 | 判据算出的（author/assignee） | **只有 assignee** |
+///
+/// ## 为什么不看总闸
+///
+/// 12-04 那道 `notify_enabled` 省 token 开关管的是「字段变了自动发」。
+/// 铃铛是用户**此刻显式点的**——他已经决定要叫人，就别让一个关自动通知的
+/// 偏好把他这次主动动作吞掉。两件事，不共用开关。
+///
+/// ## 收件人只有 assignee
+///
+/// 煊 2026-12-11 拍：改需求 / 反馈是给**干活的人**（assignee），不是给 author。
+/// `user` / 未指派都不发（前端会置灰，这里也兜底，防绕过界面直接调 command）。
+///
+/// ## 失败**要返回**
+///
+/// 跟 [`notify`] 的「失败不抛」相反：用户点了铃铛在等结果，发不出去得让他知道。
+/// 这是「对人画的」路径（跟 `send_msg` 同类），不是静默副作用。
+/// 纯判据：这条 todo 该不该摇铃、发给谁、subject/body 是什么。
+///
+/// ⚠️ 不碰 policy、不碰 DB —— 所以测试能直接验（不用在测试里造 agent profile）。
+/// 「不在册要拦」由 `ring` 里的出站闸负责，那把闸自己的测试在 `legion-mail`。
+fn compose_ring(
+    item: &TodoItem,
+    actor: &str,
+) -> Result<(Address, Address, String, String), String> {
+    let assignee = item.assignee.as_deref().unwrap_or("");
+    // 只通知 agent:xxx；user / 空 / 打错的都挡在这（跟前端置灰一致）。
+    let Some(name) = assignee_agent_name(assignee) else {
+        return Err("这条 todo 没有指派给伙伴，没法通知".to_string());
+    };
+    if name.is_empty() {
+        return Err("这条 todo 的指派人是空的，没法通知".to_string());
+    }
+    let to = address_of(assignee).ok_or_else(|| format!("指派人 {assignee:?} 换算不出地址"))?;
+    let from = address_of(actor).ok_or_else(|| format!("发件人身份 {actor:?} 换算不出地址"))?;
+    let subject = format!("[来看] {}", {
+        let head: String = item.content.chars().take(SUBJECT_MAX_CHARS).collect();
+        let truncated = item.content.chars().count() > SUBJECT_MAX_CHARS;
+        format!("{head}{}", if truncated { "…" } else { "" })
+    });
+    // 只报定位（哪条 todo），不抄 notes —— 守 12-04 渐进式披露。
+    let body = format!(
+        "用户请你来看这条 todo：{}（{}）\n\n去 `legion_todo_my` 或 `legion_todo_list` 看正文。",
+        item.content, item.id
+    );
+    Ok((from, to, subject, body))
+}
+
+pub fn ring(db: &Db, item: &TodoItem, actor: &str) -> Result<(), String> {
+    ring_with_policy(db, item, actor, policy())
+}
+
+/// 可注入 policy 的内部版 —— 给测试造固定 roster（不读磁盘 profile，判据稳定）。
+/// 跟 `LegionSendMsgTool::with_local_roster` 同一条理由：
+/// 别让测试依赖「这台机器上恰好有没有 adai 这个 profile」这种环境事实。
+fn ring_with_policy(
+    db: &Db,
+    item: &TodoItem,
+    actor: &str,
+    pol: OutboundPolicy,
+) -> Result<(), String> {
+    let (from, to, subject, body) = compose_ring(item, actor)?;
+    // 出站闸：防止 `agent:adia` 这种打错的落到投不出去的地址。
+    pol.check(&to).map_err(|e| format!("通知发不出去：{e}"))?;
+    send(db, &from, &[to], subject, body).map_err(|e| e.to_string())
+}
+
 /// ⭐ **一次写入之后该做的全部通知动作。**
 ///
 /// 调用点（5 条写工具 + 3 个前端 IPC 命令）只需要这一行，判据不重复。
@@ -251,8 +326,10 @@ pub fn notify(db: &Db, before: Option<&TodoItem>, after: &TodoItem, actor: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use legion_core::domain::todo::{TodoStatus, ASSIGNEE_USER};
+    use legion_core::domain::todo::{TodoNote, TodoStatus, ASSIGNEE_USER};
+    use legion_mail::outbound::OutboundPolicy;
     use legion_mail::schema::migrate;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn fresh() -> Arc<Db> {
@@ -289,6 +366,12 @@ mod tests {
     fn count(db: &Db, sql: &str) -> i64 {
         db.with(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
             .unwrap()
+    }
+
+    /// 造一份固定名单（不读磁盘），让端到端发信测试的判据不依赖环境。
+    fn policy_with_roster(names: &[&str]) -> OutboundPolicy {
+        let set: BTreeSet<String> = names.iter().map(|s| s.to_string()).collect();
+        OutboundPolicy::safe_default().with_local_roster(Arc::new(move || Ok(set.clone())))
     }
 
     /// ⭐ 身份 → 地址那张表。
@@ -535,5 +618,85 @@ mod tests {
             0,
             "不存在的 agent 不该落一封永远投不出去的信"
         );
+    }
+
+    // ────────────── ring（用户主动摇铃，#1474）──────────────
+
+    /// 摇铃发给 assignee，发件人是用户，subject 带 [来看]、不抄 notes。
+    /// 用纯判据验（不依赖测试机上有 adai 这个 profile —— 那是环境事实，不是判据）。
+    #[test]
+    fn ring_notifies_the_assignee_from_the_user() {
+        let mut it = item(Some("agent:adai"), "user");
+        it.content = "合页总图改了".into();
+        it.notes = vec![TodoNote {
+            id: "n1".into(),
+            item_id: it.id.clone(),
+            body: "这是一段绝不能出现在信里的笔记正文".into(),
+            author: "user".into(),
+            created_at: "2026-12-11T00:00:00Z".into(),
+            sort_order: 0,
+        }];
+
+        let (from, to, subject, body) = compose_ring(&it, ASSIGNEE_USER).unwrap();
+        assert_eq!(
+            from.to_string(),
+            "user@legion.local",
+            "用户点的铃铛，发件人是用户"
+        );
+        assert_eq!(to.to_string(), "adai@legion.local", "收件人是 assignee");
+        assert_eq!(subject, "[来看] 合页总图改了");
+        assert!(body.contains("合页总图改了"), "带标题定位");
+        assert!(!body.contains("绝不能出现"), "不抄 notes 正文");
+    }
+
+    /// 未指派 / 指派给 user / 空 assignee —— 都不组信（前端置灰，这里兜底防绕过）。
+    #[test]
+    fn ring_refuses_non_agent_assignees() {
+        for assignee in [None, Some(ASSIGNEE_USER), Some("agent:")] {
+            let it = item(assignee, "user");
+            assert!(
+                compose_ring(&it, ASSIGNEE_USER).is_err(),
+                "{assignee:?} 不该组出信"
+            );
+        }
+    }
+
+    /// 端到端：在册的 assignee 真落一封信（用固定 roster，不读磁盘 profile）。
+    #[test]
+    fn ring_sends_a_real_letter_to_a_roster_agent() {
+        let db = fresh();
+        let it = item(Some("agent:adai"), "user");
+        ring_with_policy(&db, &it, ASSIGNEE_USER, policy_with_roster(&["adai"])).unwrap();
+
+        assert_eq!(count(&db, "SELECT count(*) FROM mail_message"), 1);
+        db.with(|c| {
+            let addr: String = c.query_row("SELECT addr FROM mail_recipient", [], |r| r.get(0))?;
+            assert_eq!(addr, "adai@legion.local");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 不在册的 assignee —— 出站闸挡住，返回 Err（对人画的，要让点铃铛的人看见）。
+    #[test]
+    fn ring_refuses_a_nonexistent_agent() {
+        let db = fresh();
+        let it = item(Some("agent:adia"), "user");
+        // 名单里没有 adai ⇒ 闸拦，整封拒（跟自动通知的「过滤」不同）
+        assert!(ring_with_policy(&db, &it, ASSIGNEE_USER, policy_with_roster(&[])).is_err());
+        assert_eq!(count(&db, "SELECT count(*) FROM mail_message"), 0);
+    }
+
+    /// ⭐ 铃铛组信不看总闸、不看变化 —— 主动动作不依赖任何偏好状态。
+    ///
+    /// 判据：`compose_ring` 的签名里根本没有 db，结构上就不可能读到 notify_enabled；
+    /// 这条测试钉的是「同一条 todo 怎么组都得到同一封信」，不随开关变。
+    #[test]
+    fn ring_compose_ignores_the_notify_master_switch() {
+        let it = item(Some("agent:adai"), "user");
+        let (_, _, subject, body) = compose_ring(&it, ASSIGNEE_USER).unwrap();
+        // 没有 db 参数 ⇒ 无从读开关。重复调用结果恒定，正是「不看外部状态」的证据。
+        let again = compose_ring(&it, ASSIGNEE_USER).unwrap();
+        assert_eq!((subject, body), (again.2, again.3));
     }
 }
