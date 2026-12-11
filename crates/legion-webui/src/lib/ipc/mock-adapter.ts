@@ -1115,6 +1115,9 @@ export const mockHandlers: MockHandlers = {
       note: "exact",
       clamped: false,
       chrome: [0, 0] as [number, number],
+      // 快通道永远不会真改窗口 ⇒ 也没重建投屏。
+      changed: false,
+      castUrl: null,
     };
   },
 

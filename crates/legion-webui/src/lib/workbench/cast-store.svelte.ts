@@ -104,7 +104,23 @@ export function createCastStore(transport: IpcAdapter) {
     void agentId;
   }
 
-  return { get, start, close, releaseAgent };
+  /**
+   * 视口对齐时 Rust 会**重建**这一路投屏（`setWindowBounds` 会把旧 screencast 冻死），
+   * 重建完拿到新 URL —— 换掉它，`<img>` 才能接上新流。
+   *
+   * ⚠️ 新 URL 必须跟旧的不同串：`<img src>` 前后同字符串时浏览器认为资源没变、
+   * 不会重发请求，画面就停在旧流上（新会话在推，没人接）。代数由 Rust 拼进 URL。
+   *
+   * ⚠️ 只对**正在放的那一路**生效：空态/错误态下重建成功也不该凭空翻成 ready ——
+   * status 只有 `start` 能改（三态不揉）。
+   */
+  function retarget(agentId: string, castUrl: string): void {
+    const cur = byAgent[agentId];
+    if (!cur || cur.status !== "ready") return;
+    byAgent = { ...byAgent, [agentId]: { ...cur, castUrl } };
+  }
+
+  return { get, start, close, releaseAgent, retarget };
 }
 
 export type CastStore = ReturnType<typeof createCastStore>;

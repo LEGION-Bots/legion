@@ -2908,6 +2908,21 @@ export interface Commands {
       clamped: boolean;
       /** 实测的窗口−视口固定偏移（无头 22×98 / 有头 15×94，只做记录） */
       chrome: [number, number];
+      /**
+       * 这次真改了窗口尺寸吗。
+       *
+       * `false` ⇒ 窗口本来就到位，什么都没动（投屏也不会重连、画面不闪）。
+       * 为什么这条要带出来：`setWindowBounds` 会把已开的 screencast 静默冻死，
+       * 所以「真改了」就必须重建投屏 —— 而重不重建要看这个位。
+       */
+      changed: boolean;
+      /**
+       * 重建后的投屏 URL（带新代数）；`null` = 不用换 `src`。
+       *
+       * ⚠️ 新 URL 跟旧的不同串才能让浏览器重发请求：同字符串时 `<img>` 不会再拉，
+       * 画面会停在旧流上。
+       */
+      castUrl: string | null;
     };
   };
   /** 读文档基本信息（页数 / 大小）。 */

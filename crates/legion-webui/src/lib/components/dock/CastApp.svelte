@@ -161,6 +161,14 @@
             screenW: Math.round(window.screen.availWidth),
             screenH: Math.round(window.screen.availHeight),
           })
+          .then((res) => {
+            // 改过窗口 ⇒ Rust 已重建一路新投屏（旧 screencast 被 setWindowBounds
+            // 静默冻死，不重建画面就定格）。换 src 才接得上新流。
+            // 没改窗口（changed=false）⇒ castUrl 为空，一个字不动，画面不闪。
+            // ⚠️ 先收窄成局部常量：在闭包里读 `res.castUrl` 会回到 `string | null`。
+            const nextSrc = res?.castUrl;
+            if (nextSrc) untrack(() => store.retarget(id, nextSrc));
+          })
           .catch((e) => {
             console.warn("[cast] 视口对齐失败（画面会留黑边）：", e);
           });

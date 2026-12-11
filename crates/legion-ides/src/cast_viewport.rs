@@ -182,6 +182,14 @@ pub struct FitOutcome {
     pub chrome: ChromeInsets,
     /// 目标视口与实测视口差 > 2px ⇒ 被窗口管理器夹过（比例可能不等）。
     pub clamped: bool,
+    /// 这次**真的**改了窗口尺寸吗。
+    ///
+    /// `false` = 窗口本来就等于目标值，一个字没动 ⇒ 调用方**不该重建投屏会话**。
+    /// 为什么这条要一路带出去：`setWindowBounds` 一改窗口，这一路 screencast
+    /// 就会结束（帧泵 EOF，前端定格），所以改了就**必须重建**；
+    /// 而 ResizeObserver 会在很多无关变化下触发（滚动条出现、字体加载、父容器动画）
+    /// —— 每次都重建等于每次闪一下。
+    pub changed: bool,
 }
 
 /// 从 per-agent profile 读 cdp-port、attach、读几何、设窗口、再读回来校验。
@@ -243,6 +251,26 @@ async fn fit_with_browser(
 
     let plan = plan_fit(panel, screen, chrome);
 
+    // ── 1.5 尺寸没变 ⇒ 到此为止，一个字不动 ────────────────────────
+    // 差 ≤ 2px 当作「已经到位」：设窗口会让这一路 screencast 结束（必须重建才
+    // 恢复，见 `cast_tool` 模块头），而这点抖动不值得让画面闪一下。
+    let unchanged =
+        (window_w - plan.window.0).abs() <= 2.0 && (window_h - plan.window.1).abs() <= 2.0;
+    if unchanged {
+        tracing::debug!(
+            window = ?(window_w, window_h),
+            viewport = ?before,
+            "窗口已是目标尺寸，跳过（不改窗口、不重建投屏）"
+        );
+        return Ok(FitOutcome {
+            plan,
+            actual: before,
+            chrome,
+            clamped: false,
+            changed: false,
+        });
+    }
+
     // ── 2. 设窗口（带 windowState: normal，否则最大化状态下设不进尺寸）──
     let bounds = Bounds::builder()
         .width(plan.window.0.round() as i64)
@@ -281,6 +309,7 @@ async fn fit_with_browser(
         actual,
         chrome,
         clamped,
+        changed: true,
     })
 }
 
