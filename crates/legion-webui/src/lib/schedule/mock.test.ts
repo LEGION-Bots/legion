@@ -13,7 +13,7 @@
  * 2. **但必须留至少一条** `fired: false` 的过去点 —— 否则「错过」这个
  *    分支在界面上永远没人看见过，写错了也没人知道
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { mockAgents } from "$lib/ipc/mock-adapter";
 
@@ -45,24 +45,27 @@ describe("夹具里的 fired", () => {
   });
 
   it("⭐ 必须留一条「到了但没响」的，否则那个分支没人看得见", () => {
-    // 这条要「今天 09:00 已经过了」才成立。没到 09:00 的话今天那个点还在未来，
-    // 它本来就不该被标成错过 —— 那就**明说没验到**，不假装绿。
-    const b = boardNow();
-    const past = b.days.flatMap((d) => d.points).filter((p) => p.at < now());
-    if (past.length === 0) {
-      // 凌晨跑的：今天还没有任何过去的点。用「近一周」范围就能验到。
-      const week = scheduleMockHandlers.scheduleBoard({ range: "lastWeek" });
-      const weekPast = week.days.flatMap((d) => d.points).filter((p) => p.at < now());
+    // ⚠️ 这条天然依赖「今天 09:00 已过」：唯一「错过」的点是晨间巡检今天 09:00，
+    //    夹具的 windowStart=today 把它之前几天的同类点全过滤掉，换 lastWeek/nextMonth
+    //    取样范围都救不了（实测 lastWeek 过去点里同样没有错过）。跑测时刻在 00:00–09:00
+    //    之间就把这个点留在未来 ⇒ 白天绿、早上挂（2026-12-11 07:57 CI 实测挂在这里）。
+    //    ⇒ 钉住时钟到当天中午，让「09:00 已过」恒成立，不依赖真机跑测时刻。
+    //    判据不变：删掉夹具里的 missedDemo.add 仍会精确红。try/finally 恢复真时钟，
+    //    不污染同文件其他测试。
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 11, 12, 0, 0));
+      const b = boardNow();
+      const past = b.days.flatMap((d) => d.points).filter((p) => p.at < now());
+
+      expect(past.length, "今天 00:00 起应该有已过去的点（否则这条测试在空转）").toBeGreaterThan(0);
       expect(
-        weekPast.some((p) => !p.fired),
-        "近一周里也没有一条「错过」—— 「错过」分支在快通道里永远看不见",
+        past.some((p) => !p.fired),
+        "今天已过去的点里一条「错过」都没有 —— 「错过」分支在快通道里永远看不见",
       ).toBe(true);
-      return;
+    } finally {
+      vi.useRealTimers();
     }
-    expect(
-      past.some((p) => !p.fired),
-      "今天已过去的点里一条「错过」都没有 —— 「错过」分支在快通道里永远看不见",
-    ).toBe(true);
   });
 
   it("未来的点一律不算响过", () => {
