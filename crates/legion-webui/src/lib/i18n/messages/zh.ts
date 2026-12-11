@@ -539,6 +539,7 @@ export const zh = {
       openFailed: (msg: string) => `打开失败：${msg}`,
       /** #1468 空态：最近打开的搜索框 / 列表三态 / workspace 入口 */
       searchRecent: "搜索最近打开的文档…",
+      recentTitle: "最近打开",
       recentEmpty: "还没有最近打开的文档",
       recentNoMatch: "最近打开里没有匹配的",
       recentLoading: "正在读取最近打开…",

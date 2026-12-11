@@ -303,6 +303,7 @@ export const en: Messages = {
       openFailed: (msg) => `Failed to open: ${msg}`,
       /** #1468 空态：最近打开的搜索框 / 列表三态 / workspace 入口 */
       searchRecent: "Search recently opened…",
+      recentTitle: "Recently opened",
       recentEmpty: "No recently opened documents yet",
       recentNoMatch: "No matches in recently opened",
       recentLoading: "Loading recent documents…",
