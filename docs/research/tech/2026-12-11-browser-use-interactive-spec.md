@@ -1,6 +1,6 @@
 # browser-use 第三阶段规格草案：从「能看」到「能操作」（draft → 待阿呆评审）
 
-- 状态：**草稿 v0.4 / 仍未授权动骨架**。煊 12-11 已拍阶段顺序与视口口径；**阿呆 review 327 已出（方向背书 + 三点修正）**，本轮已逐条落实。
+- 状态：**草稿 v0.5 / 仍未授权动骨架**。煊 12-11 已拍阶段顺序、视口口径、**A2 落点**；阿呆 review 327 已出并逐条落实；A2 地基（两条连接并存）已亲验。
 - 日期：2026-12-11
 - 撰写：yan　待评审：@adai（阿呆）　拍板：煊
 - 上游依据：OpenMausBot 源码读码、legion 主仓读码、computer-use 读码、**CDP 尺寸亲验（2026-12-11 上午，无头 + 有头两层）**、`docs/research/tech/2026-12-09-browser-cast-phase2-spec.md`、PR #1436 review 322
@@ -117,7 +117,7 @@ h  = panelH · k + cH
 - 高频 `setWindowBounds`（用户拖动 resize）的节流行为没测。
 - 有头下改窗口会不会抢用户窗口焦点、与 `--window-position` 的关系没测。
 - `devicePixelRatio ≠ 1` 的显示器上窗口像素 vs CSS 像素关系没测（本机 DPR = 1）——**C 阶段坐标命中会因此假绿**，见 §2.7 C。
-- **两条 CDP 连接并存**（帧泵一条 + 控制面一条）没测：亲验时 `Page.startScreencast` 与 `Browser.setWindowBounds` 走的是**同一条** websocket。分开两条是设计选择，未实证。
+- ~~两条 CDP 连接并存没测~~ → **已亲验通过，见 §2.8**。
 
 ### 2.6 代价（阿呆 review 327 已签字）
 
@@ -151,6 +151,9 @@ h  = panelH · k + cH
 
 **我倾向 A2**。理由：控制面与数据面天然分离（阿呆 B-1 的直接解）；不动共用仓与 pin；关 viewer 时一条连接一关到底（B-2 的直接解）；且坐标映射的纯算术已经现成可复用（下条）。
 
+> [!IMPORTANT]
+> **煊 2026-12-11 已拍 A2**（ides 自开控制面）。它所依赖的「两条 CDP 连接并存」已实测验证，见 §2.8。
+
 **顺带一个好消息**：坐标映射**不用自己造**——computer-use 已有现成实现：
 `Placement` / `placement()` / `letterbox()` / **`client_to_page()`** / **`page_to_client()`**（`cast.rs:217–320`），以及 `Frame::placement_in(panel)`（`cast.rs:375`）。C 阶段直接复用这几条纯函数，只补 DPR 那一层。
 
@@ -166,6 +169,43 @@ h  = panelH · k + cH
 #### C. 坐标映射的 DPR 层（已并入 C 阶判据）
 
 img 上显示的是 **JPEG 像素**（帧尺寸），`Input.dispatchMouseEvent` 吃的是 **CSS 像素**（视口尺寸）。中间隔着 **缩放比 × devicePixelRatio**。本机 DPR=1 会让它退化成 1:1 假绿 → 已写进 §5 C 判据第 5 条：**要么 DPR≠1 实测通过，要么在交付说明里明写「仅支持 DPR=1」**，不冒充通用。
+
+### 2.8 两条 CDP 连接并存——**已亲验通过**（2026-12-11，无头 Chrome 158）
+
+A2 的全部地基就是这一条：帧泵一条连接、控制面另一条，同时活着。上一版我只能写「未验」，本轮实测了。
+
+**做法**：起一个独立无头 Chrome（独立 profile + 独立端口），同时建两条 websocket——
+
+| | 连接 | 干啥 |
+|---|---|---|
+| A | 页面级 `page.webSocketDebuggerUrl` | `Page.startScreencast` + `screencastFrameAck`（模拟 CastSession） |
+| B | 浏览器级 `/json/version` 的 `webSocketDebuggerUrl` | `Target.attachToTarget(flatten)` → `Browser.setWindowBounds` + `Input.dispatch*` |
+
+**结果**：
+
+| 判据 | 实测 | 结论 |
+|---|---|---|
+| A 帧泵独立工作 | 页面持续重绘时 600ms 收 **59 帧** | ✅ |
+| B 控制命令有回执 | `setWindowBounds` / `Input.dispatch*` 全 `error=null` | ✅ |
+| **输入不堵帧泵** | 30 个输入爆发期间，A 仍收 **17 帧** | ✅ 真并行 |
+| **输入延迟** | 30 次：min **2ms** / p50 **6ms** / max **18ms**（帧泵满负荷推流下） | ✅ |
+| 输入真进页面 | 页面 listener 计数 `mm=30 / md=3 / click=12`，坐标精确到 `(300,200)` | ✅ |
+| 坐标是否 1:1 | 发 `x=300,y=200` → 页面收到 `clientX=300, clientY=200` | ✅ 无 letterbox 时确实退化为 1:1 |
+| B 改窗口 → A 帧跟着变 | 900×700 → 帧 **878×602**；1000×760 → 帧 **978×662** | ✅ 见下 |
+| B 关闭后 A 还活 | `A responsive after B closed = yes` | ✅ |
+| A 关闭后 B 还活 | `B alive after A closed = yes` | ✅ 两条寿命独立 |
+
+**顺带第三次独立确认了 chrome 偏移不变**：900−878=**22**、700−602=**98**；1000−978=**22**、760−662=**98**。无头偏移 22×98 三次实测一致，`BROWSER_CHROME` 常量对无头成立（有头仍是 15×94.67，必须实测）。
+
+> [!WARNING]
+> **踩到的坑（实现时别重复）**：`Target.attachToTarget` 开了 `flatten: true` 之后，**`sessionId` 必须放消息顶层，不能放 `params` 里**。放错了报的不是「sessionId 位置不对」，而是：
+> ```
+> {"code":-32601,"message":"'Input.dispatchMouseEvent' wasn't found"}
+> ```
+> 看着像「Input domain 不存在」，实际是路由不到——差点误判成「CDP 不支持合成输入」。这类报错必须在实现里带原话抛出去，不能包成一句「输入失败」。
+
+**本轮未验（仍为局限）**：只测了无头；有头下两条连接并存未测（有头多一层窗口管理，风险不高但不等于验过）；DPR≠1 未测；高频 resize 未测。
+
 
 ---
 
@@ -261,6 +301,7 @@ img 上显示的是 **JPEG 像素**（帧尺寸），`Input.dispatchMouseEvent` 
 2. **不做控制权接管 / 仲裁 / 会话状态机**（§0.1）。
 3. **视口：保底宽 + 缩小**（§2.3），窗口跟随右栏。
 4. **阶段顺序** B → E → C → F。
+5. **§2.7 A 落点 = A2**（legion-ides 自开第二条 CDP 控制面）。不再跨仓改 computer-use、不 bump pin。其所依赖的「两条连接并存」已亲验通过（§2.8）。
 
 ### 阿呆 review 327 已完结（不需再追）
 - **§2.6 setWindowBounds 与 #1436 不冲突**（原待评 #5）——已签字，且明确“它是遵守口径的唯一手段，不是绕过”。
@@ -268,10 +309,8 @@ img 上显示的是 **JPEG 像素**（帧尺寸），`Input.dispatchMouseEvent` 
 - **错峰假设**——已升为第四条硬语义，写进 §0.2，不再只当背景。
 - **A / B / C 三条接缝**——已查证并写进 §2.7。
 
-### 当前唯一的待拍（卡施工）
-5. **§2.7 A 落点：A1（跨仓改 computer-use + bump pin）vs A2（ides 自开第二条 CDP 控制面）**。
-   - 我倾向 **A2**，理由见 §2.7。但它引入一条未验风险（两条连接并存，§2.5），且“ides 自己持 CDP 连接”本身是新的地基选择，需要煊拍。
-6. **授权范围**：上述拍定后，是否授权按 B → E → C → F 动 crate / 开实现分支（归煊拍）。阿呆明确：改公式、动 crate、开实现分支他不代。
+### 当前唯一待拍（只剩授权）
+6. **授权范围**：是否授权按 B → E → C → F 动 crate / 开实现分支（归煊拍）。阿呆明确：改公式、动 crate、开实现分支他不代。
 
 > [!NOTE]
-> 本轮（v0.3 → v0.4）只改了这份 md：未动 crate、未改任何代码、未动 main。PR #1455 仍只含这一份文件。
+> 本轮（v0.4 → v0.5）改了这份 md + 跑了一次探针（已删，实例已清）。未动 crate、未改任何代码、未动 main。PR #1455 仍只含这一份文件。
