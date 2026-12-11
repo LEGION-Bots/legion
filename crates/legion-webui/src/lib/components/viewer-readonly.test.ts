@@ -72,7 +72,16 @@ const stripComments = (src: string) =>
  */
 const WRITABLE: Array<[string, RegExp]> = [
   ["<textarea>", /<textarea\b/gi],
-  ["<input>", /<input\b/gi],
+  /**
+   * ⭐ 认得命名空间组件写法 `<InputGroup.Input>`（不是放宽，是补口径）。
+   *
+   * shadcn 把 input 收进 `InputGroup` 后，模板里写的是 `<InputGroup.Input>`。
+   * 旧正则 `/<input\b/` 匹配不到它 —— `Input` 前面是点号，不是 `<`。
+   * 1468 号需求把搜索框换成 InputGroup 后这条就假红（DocApp 明明只有
+   * 一个搜索框，却数出 0 个 input）。`(?:[\w-]+\.)?` 只多认「组件名.」
+   * 这一段，Root/Addon/textarea 都不含 `input`，仍不计入 —— 判据没松。
+   */
+  ["<input>", /<(?:[\w-]+\.)?input\b/gi],
   ["contenteditable", /contenteditable\b/gi],
   ["element.contentEditable =", /\.contentEditable\s*=/g],
 ];
@@ -116,6 +125,18 @@ describe("扫描器本身（尺子先验）", () => {
       "剥前剥后差不多 ⇒ 剥离没生效（块注释 / 整行 // 没被去掉）",
     ).toBeGreaterThanOrEqual(3);
     expect(writableCount(stripped), "剥完一个都不剩 ⇒ 剥过头了").toBeGreaterThan(0);
+  });
+
+  it("⭐ 认得 InputGroup.Input 命名空间写法（1468 搜索框换组件后补的口径）", () => {
+    // 正对照：`<InputGroup.Input>` 渲染出来就是真 input，必须数到 1
+    expect(writableCount(stripComments("<InputGroup.Input bind:value />"))).toBe(1);
+    expect(writableHits(stripComments("<InputGroup.Input />"))).toContain("<input>");
+    // 负对照：同组的 Root / Addon 不是输入控件，不能因为前缀就误伤
+    expect(writableCount(stripComments("<InputGroup.Root>"))).toBe(0);
+    expect(writableCount(stripComments("<InputGroup.Addon>x</InputGroup.Addon>"))).toBe(0);
+    // 变体：原生 / shadcn 简写 / 命名空间，三种写法都认，且各只算 1
+    expect(writableCount(stripComments("<input />"))).toBe(1);
+    expect(writableCount(stripComments("<Input />"))).toBe(1);
   });
 
   it("明确记下盲区：动态标签名挡不住（不是「应该能挡」）", () => {

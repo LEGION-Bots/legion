@@ -40,16 +40,22 @@
   import type { DocRef } from "$lib/workbench/model";
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { Input } from "$lib/components/ui/input/index.js";
+  import * as Item from "$lib/components/ui/item/index.js";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import {
     AppWindow,
     Download,
+    FileCode2,
+    FileSpreadsheet,
     FileText,
+    Eye,
     FolderOpen,
+    Image as ImageIcon,
     MoreHorizontal,
     Search,
   } from "@lucide/svelte";
+  import { getManagers } from "$lib/managers/managers.svelte";
 
   /**
    * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
@@ -74,15 +80,6 @@
 
   /** 最近打开（单例 store，见文件头「为什么是单例」）。 */
   const recent: RecentDocsStore = getRecentDocsStore();
-
-  /**
-   * 最近列表项的整行按钮 —— 跟 PendingDocsBar 同一条：`variant="link"` 是唯一不带
-   * 底色的 variant，且样式全用 tailwind class（`<style>` 的 scoped 规则不命中
-   * `<Button>` 传进来的 class，见 PendingDocsBar 文件头那段坑）。
-   */
-  const ROW_BTN =
-    "w-full justify-start gap-2 no-underline border-0 bg-transparent cursor-pointer " +
-    "rounded-[var(--r-sm)] text-left font-normal px-2 py-1.5 text-xs text-[color:var(--text-1)]";
 
   /** 空态搜索框的输入。 */
   let search = $state("");
@@ -235,16 +232,72 @@
     }
   }
 
+  /**
+   * ⭐ 1468 号设计稿回改（2026-12-11）：**最近列表项的类型图标 + 颜色**。
+   *
+   * 稿子里 pdf 红 / md 琥珀 / img 蓝 / xls 绿。颜色**只走 token**
+   * （`check:tokens` 硬禁 hex 字面量）—— 四档正好对上 app.css 里现成的
+   * `--danger` / `--primary` / `--info` / `--ok`，不为这一格新造色。
+   * 图标按 kind 查表：判据集中在这一处，模板里不写 `kind === …`。
+   */
+  const KIND_ICON: Partial<Record<ViewerId, typeof FileText>> = {
+    pdf: FileText,
+    markdown: FileText,
+    plainText: FileText,
+    code: FileCode2,
+    xlsx: FileSpreadsheet,
+    image: ImageIcon,
+  };
+  const KIND_COLOR: Partial<Record<ViewerId, string>> = {
+    pdf: "var(--danger)",
+    markdown: "var(--primary)",
+    plainText: "var(--text-2)",
+    code: "var(--text-2)",
+    xlsx: "var(--ok)",
+    image: "var(--info)",
+  };
+  function iconOf(kind: ViewerId): typeof FileText {
+    return KIND_ICON[kind] ?? FileText;
+  }
+  function colorOf(kind: ViewerId): string {
+    return KIND_COLOR[kind] ?? "var(--text-4)";
+  }
+
+  /**
+   * ⭐ 色点 = 交付这份文档的 agent。路径形如 `…/workspace/<agent>/…`，
+   * 抽 `<agent>`；不在 workspace 下就返回 null（色点不画，不硬凑）。
+   * 显示名走统一出口 `labelOf`（`Nickname(ID)`），不在这里另拼一套。
+   */
+  function agentOf(path: string): string | null {
+    const m = path.match(/[\\/]workspace[\\/]([^\\/]+)[\\/]/);
+    return m?.[1] ?? null;
+  }
+  function agentLabelOf(path: string): string | null {
+    const id = agentOf(path);
+    return id ? getManagers().agents.labelOf(id) : null;
+  }
+  /**
+   * 色点色：按 agent id 稳定派生一组**现成语义 token**，不造 hex、不缓存第二份。
+   * 同一 agent 每次都是同一色；不是头像主色的复刻，只是列表里的视觉锚。
+   */
+  const DOT_COLORS = [
+    "var(--primary)",
+    "var(--info)",
+    "var(--ok)",
+    "var(--danger)",
+    "var(--chart-schema)",
+  ];
+  function dotColorOf(path: string): string {
+    const id = agentOf(path);
+    if (!id) return "var(--text-4)";
+    let h = 0;
+    for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return DOT_COLORS[h % DOT_COLORS.length]!;
+  }
   /** 文件名（只显示名字，完整路径放 title —— 右栏窄）。 */
   function baseName(p: string): string {
     const parts = p.split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || p;
-  }
-
-  /** 父目录名（副行给一点来源线索，不重复完整路径）。 */
-  function dirName(p: string): string {
-    const parts = p.split(/[\\/]/).filter(Boolean);
-    return parts.length > 1 ? parts[parts.length - 2] : "";
   }
 
   /**
@@ -276,6 +329,17 @@
     workspaceError = null;
     try {
       await documentStore.show(path);
+    } catch (e) {
+      error = t().dock.docApp.openFailed(errText(e));
+    }
+  }
+
+  /** 最近列表项「打开目录」：在系统文件管理器里定位并选中这一份（不是开它的父文件夹）。 */
+  async function revealPath(path: string): Promise<void> {
+    error = null;
+    workspaceError = null;
+    try {
+      await ipc.call("revealInFolder", { path });
     } catch (e) {
       error = t().dock.docApp.openFailed(errText(e));
     }
@@ -455,78 +519,132 @@
       -->
       <div class="empty" data-testid="doc-app-empty">
         <!--
-          ⭐ 1468 号需求：空态从「图标 + 一句话 + 一个按钮」重做成「最近打开」入口。
-          搜索框替掉原来那三件套 —— 它既是找回旧文档的主入口，也顺手能做「打开新的」。
+          ⭐ **空态**（1468 号需求，2026-12-11 按设计稿回改）：三区结构
+          搜索栏（独占一行）→ 最近打开列表 / 说明 → 底部「打开文档 + workspace」双按钮。
+          稿子里 ⌘K 只是示意、没拍真绑全局快捷键，所以不画那个按了没反应的键帽。
           沿用 PendingDocsBar 的整行可点、hover 让位手感，不另起视觉语言。
         -->
+        <!-- ① 搜索栏：常驻入口，独占一行（稿子 note①） -->
         <div class="empty-head">
-          <div class="search-wrap">
-            <Search class="search-icon" aria-hidden="true" />
-            <Input
-              class="search-input"
+          <!--
+            搜索框走 shadcn InputGroup（skill §0 铁律：有现成组件不手搓）。
+            Addon 默认 align=inline-start + order-first，写在 Input 后面也会显示在左边；
+            SVG 尺寸由 Addon 的 [&>svg]:size-4 管，不在这里传尺寸 class。
+            列表头已有「最近打开 N」，不另加 inline-end 的 results addon，免得数量显示两遍。
+          -->
+          <InputGroup.Root>
+            <InputGroup.Input
               data-testid="doc-app-search"
               type="text"
               placeholder={t().dock.docApp.searchRecent}
               bind:value={search}
             />
-          </div>
-          <Button size="sm" data-testid="doc-app-open" onclick={pick}>
-            {t().dock.docApp.open}
-          </Button>
+            <InputGroup.Addon>
+              <Search aria-hidden="true" />
+            </InputGroup.Addon>
+          </InputGroup.Root>
         </div>
 
+        <!-- ② 最近打开列表：列表头 + 彩色图标行 + hover 让位；下面是三态说明 -->
         {#if filteredRecent.length > 0}
-          <ul class="recent-list" data-testid="doc-app-recent-list">
+          <div class="listhead">
+            <span>{t().dock.docApp.recentTitle}</span>
+            <span class="cnt tabular-nums">{filteredRecent.length}</span>
+          </div>
+          <Item.Group
+            class="flex-1 min-h-0 gap-2 overflow-y-auto px-1"
+            data-testid="doc-app-recent-list"
+          >
             {#each filteredRecent as e (e.path)}
-              <li>
-                <Button
-                  variant="link"
-                  class={ROW_BTN + " group/item"}
-                  data-testid="doc-app-recent-item"
-                  title={e.path}
-                  onclick={() => void openRecent(e.path)}
+              {@const Icon = iconOf(e.kind)}
+              <Item.Root
+                variant="outline"
+                role="listitem"
+                class="cursor-pointer hover:bg-muted"
+                data-testid="doc-app-recent-item"
+                title={e.path}
+              >
+                <Item.Media
+                  variant="icon"
+                  class="size-7 rounded-[var(--r-sm)] border border-[var(--border-soft)] bg-[var(--card)] group-has-data-[slot=item-description]/item:self-center group-has-data-[slot=item-description]/item:translate-y-0"
                 >
-                  <FileText class="size-3.5 flex-none text-[color:var(--text-4)]" aria-hidden="true" />
-                  <span class="truncate">{baseName(e.path)}</span>
-                  <span class="truncate text-[color:var(--text-4)]">{dirName(e.path)}</span>
-                  <span
-                    class="ms-auto flex-none tabular-nums text-[color:var(--text-4)] group-hover/item:hidden"
-                  >
+                  <Icon style={`color:${colorOf(e.kind)}`} aria-hidden="true" />
+                </Item.Media>
+                <Item.Content>
+                  <Item.Title class="truncate">{baseName(e.path)}</Item.Title>
+                  <Item.Description class="flex items-center gap-[var(--sp-hair)] truncate">
+                    {#if agentOf(e.path)}
+                      <span
+                        class="agent-dot"
+                        style={`background:${dotColorOf(e.path)}`}
+                        aria-hidden="true"
+                      ></span>
+                      {agentLabelOf(e.path)} ·
+                    {/if}
                     {agoText(e.openedAt)}
-                  </span>
-                  <span
-                    class="ms-auto hidden flex-none text-[color:var(--text-2)] group-hover/item:inline"
+                  </Item.Description>
+                </Item.Content>
+                <Item.Actions>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    data-testid="doc-app-recent-open"
+                    aria-label={t().dock.docApp.open}
+                    title={t().dock.docApp.open}
+                    onclick={() => void openRecent(e.path)}
                   >
-                    {t().dock.pendingOpen}
-                  </span>
-                </Button>
-              </li>
+                    <Eye />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    data-testid="doc-app-recent-folder"
+                    aria-label={t().dock.docApp.revealInFolder}
+                    title={t().dock.docApp.revealInFolder}
+                    onclick={() => void revealPath(e.path)}
+                  >
+                    <FolderOpen />
+                  </Button>
+                </Item.Actions>
+              </Item.Root>
             {/each}
-          </ul>
+          </Item.Group>
         {:else if recent.busy}
           <p class="empty-sub">{t().dock.docApp.recentLoading}</p>
         {:else if recent.lastError}
           <p class="empty-sub err">{t().dock.docApp.recentFailed(errText(recent.lastError))}</p>
-        {:else if search.trim()}
-          <p class="empty-sub">{t().dock.docApp.recentNoMatch}</p>
         {:else}
-          <p class="empty-sub">{t().dock.docApp.recentEmpty}</p>
+          <!-- 空态 / 搜索无结果：居中大图标 + 一句话，一次说清（稿子状态二） -->
+          <div class="empty-center">
+            <span class="empty-big"><FileText class="size-6" aria-hidden="true" /></span>
+            <p>
+              {search.trim() ? t().dock.docApp.recentNoMatch : t().dock.docApp.recentEmpty}
+            </p>
+          </div>
         {/if}
 
         {#if workspaceError}
           <p class="empty-sub err" data-testid="doc-app-workspace-error">{workspaceError}</p>
         {/if}
-        <Button
-          variant="link"
-          size="sm"
-          class="workspace-link"
-          data-testid="doc-app-open-workspace"
-          disabled={!agentId}
-          onclick={() => void openWorkspace()}
-        >
-          <FolderOpen class="size-4" aria-hidden="true" />
-          {t().dock.docApp.openWorkspace}
-        </Button>
+
+        <!-- ③ 底部双按钮：打开文档（主）+ workspace（弱放右端，稿子 footbar） -->
+        <div class="footbar">
+          <Button size="sm" data-testid="doc-app-open" onclick={pick}>
+            {t().dock.docApp.open}
+          </Button>
+          <span class="grow"></span>
+          <Button
+            variant="link"
+            size="sm"
+            class="workspace-link"
+            data-testid="doc-app-open-workspace"
+            disabled={!agentId}
+            onclick={() => void openWorkspace()}
+          >
+            <FolderOpen class="size-4" aria-hidden="true" />
+            {t().dock.docApp.openWorkspace}
+          </Button>
+        </div>
       </div>
     {:else if ViewerComp && ready}
       <!--
@@ -585,58 +703,82 @@
   }
 
   /*
-   * ⭐ **空态**（1468 号需求重做）：搜索 + 最近打开 + workspace 入口。
-   *
-   * 从「居中一个按钮」改成「顶部横排 + 列表 + 底部入口」—— 它现在是一个
-   * 找回旧文档的入口，不是一个邀请页。左对齐贴栏，列表自己滚动。
+   * ⭐ **空态**（1468 号需求，2026-12-11 按设计稿回改）：三区结构
+   *   ① 搜索栏独占一行  ② 最近打开列表 / 说明（自己滚）  ③ 底部双按钮贴底。
+   * 它现在是「找回旧文档的入口」，不是一个邀请页。左对齐贴栏。
    */
   .empty {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
     padding: var(--sp-3) var(--sp-4);
     overflow: hidden;
   }
 
-  /* 搜索框 + 「打开文档」按钮同一行，搜索框吃掉剩余宽度。 */
+  /* ① 搜索栏：独占一行（稿子里「打开文档」按钮已挪到底部 footbar）。 */
   .empty-head {
+    flex: 0 0 auto;
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  /* ② 列表头：「最近打开 N」，跟稿子一致的一行弱标题。 */
+  .listhead {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    justify-content: space-between;
+    padding: var(--sp-3) var(--sp-2) var(--sp-1);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    letter-spacing: 0.02em;
+  }
+  .listhead .cnt {
+    color: var(--text-3);
+  }
+
+  /*
+   * ⚠️ Item.Group / Item.Media / Item.Root 的样式**全部走 class prop 的 utility**
+   * （见模板），不写在这里的 scoped 块 —— scoped 选择器编译后带组件的 hash class，
+   * 而 shadcn 子组件渲染的 div 上没有这个 hash ⇒ 规则静默不生效。上一版就是
+   * `.recent-group{gap}` / `.kind-ico{size}` 写了没生效，computed 露出真相才抓到。
+   * 唯一留在这里的 .agent-dot 是我自己模板里的原生 span，scoped 能命中。
+   */
+  .agent-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
     flex: 0 0 auto;
   }
 
-  .search-wrap {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .search-icon {
-    position: absolute;
-    left: var(--sp-2);
-    top: 50%;
-    transform: translateY(-50%);
-    width: var(--sp-4);
-    height: var(--sp-4);
-    color: var(--text-4);
-    pointer-events: none;
-  }
-
-  /* 搜索框左侧给图标留位。 */
-  .empty :global(.search-input) {
-    padding-left: var(--sp-6);
-  }
-
-  .recent-list {
+  /* 空态 / 搜索无结果：居中大图标 + 一句话（稿子状态二）。 */
+  .empty-center {
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    text-align: center;
+    padding: var(--sp-5);
+  }
+  .empty-big {
+    width: 46px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text-5);
+  }
+  .empty-center p {
     margin: 0;
-    padding: 0;
-    list-style: none;
-    overflow-y: auto;
+    max-width: 280px;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
   }
 
   .empty-sub {
@@ -650,9 +792,21 @@
     white-space: pre-wrap;
   }
 
-  .workspace-link {
+  /*
+   * ③ 底部双按钮：「打开文档」主按钮贴左，workspace 弱放右端。
+   * 稿子里 footbar 是 --sunken 底色（不是透明）—— 那一层浅底本身就是
+   * 「列表区到此为止」的分隔，比多画一条线更轻。补上它，别让底部飘着。
+   */
+  .footbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     flex: 0 0 auto;
-    align-self: flex-start;
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--border-soft);
+    background: var(--sunken);
+  }
+  .workspace-link {
     gap: var(--sp-2);
   }
 

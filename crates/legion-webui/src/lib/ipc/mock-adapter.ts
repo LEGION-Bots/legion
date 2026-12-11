@@ -2976,7 +2976,20 @@ let MOCK_CURRENT: import("./contract").ShowResult | null = null;
  * #1468：快通道的「最近打开」历史（进程内，重启就没——真环境是 SQLite）。
  * 判据跟 core 一致：同 (agent, path) 去重顶最新，倒序，留最近 30 条。
  */
-const MOCK_DOC_HISTORY: import("./contract").DocHistoryEntry[] = [];
+/**
+ * 快通道的「最近打开」种子（1468 号设计稿回改用）—— 覆盖稿子里那四档
+ * 彩色图标（pdf/md/img/xls）和不同 agent 的 workspace 路径，让快通道一打开
+ * 就能看到完整列表，不用先手动开四份文件。路径形状跟真环境一致
+ * （`workspace/<agent>/…`），色点 agent 名和相对目录都靠它解析。
+ * 时间用相对 now，进门就是「多久前」的真实观感。
+ */
+const MOCK_DOC_HISTORY: import("./contract").DocHistoryEntry[] = [
+  { path: "~/.legion/workspace/adai/out/Q4 产品路线图.pdf", kind: "pdf", openedAt: Date.now() - 12 * 60_000 },
+  { path: "~/.legion/workspace/t3/docs/browser-cast 评审.md", kind: "markdown", openedAt: Date.now() - 62 * 60_000 },
+  { path: "~/.legion/workspace/t1/shots/UI 三稿对比.png", kind: "image", openedAt: Date.now() - 26 * 60 * 60_000 },
+  { path: "~/.legion/workspace/t4/data/渠道数据 Q3.xlsx", kind: "xlsx", openedAt: Date.now() - 3 * 24 * 60 * 60_000 },
+  { path: "~/.legion/workspace/adai/notes/standup 11-28.md", kind: "markdown", openedAt: Date.now() - 13 * 24 * 60 * 60_000 },
+];
 
 /**
  * 快通道认的代码后缀 —— **第四份后缀清单**（Rust `CODE_EXTS` 才是真相）。
