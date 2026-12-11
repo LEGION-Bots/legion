@@ -1124,7 +1124,12 @@ const drafts = createDraftStore();
 
   function openSettings(section: typeof settingsSection = "account") {
     settingsSection = section;
-    shell.selectNav("settings");
+    /*
+     * ⭐ #1476：设置是覆盖层，**不碰 `activeNav`**。
+     * 旧代码这里是 `shell.selectNav("settings")` —— 它把当前平台模块（todo/schedule/mcp）
+     * 从路由槽上冲掉，主区掉回聊天。现在开合走独立的 `settingsOpen`，关掉原地不动。
+     */
+    shell.openSettings();
   }
 
   /** 点伙伴列表的 `＋` = 直接打开 settings/伙伴（唯一的那一处创建入口） */
@@ -2516,7 +2521,9 @@ const drafts = createDraftStore();
       ## ⚠️ `settings` 不走这里
 
       它是**覆盖层**（同文件尾那个 `SettingsPanel`）——「路过」不是「待着」。
-      它没登记在表里，所以自然落到 stage 分支，同时被覆盖层盖上。
+      #1476 起 `activeNav` 再也不会是 "settings"（开合走独立的 `settingsOpen`），
+      所以这里看到的永远是「人真正停在的功能区」：打开设置时主区**保持在原模块**，
+      覆盖层盖在它上面，关掉就露出来。旧实现把 settings 塞进 activeNav ⇒ 掉回聊天。
     -->
     {#if platformModule}
       {@const Module = platformModule}
@@ -2694,12 +2701,14 @@ const drafts = createDraftStore();
 <!--
   ⭐ 设置面板 —— 覆盖层
 
-  ⚠️ 打开状态**复用 `shell.activeNav`**：点「设置」= 左栏高亮 + 打开覆盖层，
-     关掉 = 取消高亮 ⇒ 一处状态，不会两边不同步。
+  ⚠️ #1476：开合走**独立的 `shell.settingsOpen`**，不再复用 `activeNav`。
+     旧实现复用 `activeNav`（点设置 = selectNav("settings")）把平台模块路由冲掉，
+     关掉又 selectNav("") 回不去原处。现在是「路过」：盖在当前功能区上，
+     关掉还停在原地（todo / schedule / mcp / 聊天）。
 -->
 <SettingsPanel
-  open={shell.activeNav === "settings"}
-  onClose={() => shell.selectNav("")}
+  open={shell.settingsOpen}
+  onClose={() => shell.closeSettings()}
   section={settingsSection}
   {wb}
 />
