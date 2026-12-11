@@ -1193,7 +1193,7 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
             bind:this={processBtnEl}
             class={cn(
               buttonVariants({ variant: "outline", size: "sm" }),
-              "h-[var(--stop-float-h)] gap-1.5 rounded-full px-2.5 text-xs shadow-md",
+              "relative h-[var(--stop-float-h)] gap-1.5 rounded-full px-2.5 text-xs shadow-md",
               processPanelOpen ? "text-foreground" : "text-muted-foreground",
             )}
             onclick={() => {
@@ -1211,6 +1211,27 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
                 {t().processes.button.replace("{n}", String(procs.count))}
               {/if}
             </span>
+            <!--
+              流边（让「有东西在跑」看得见）—— 图形全在 `app.css` 的 `.proc-pill-edge`，
+              这里只管**挂上去**和**什么时候挂**。
+
+              ## 为什么 `relative` 加在按钮上
+
+              上面那个绝对定位的裙子靠它当锚，
+              否则会跑到最近的定位祖先（`.float-bar`）上去 —— 那时环就不贴按钮了。
+
+              ## 为什么不需要 `{#if}` 再包一层
+
+              它已经在外层 `procs.hasAny` 里面，而那个来源只含**活的**任务
+              （`store.svelte.ts` 的 `rows`，后端已经滤过）
+              ⇒ 「环在跑」就是「真有任务在跑」。多写一个条件反而多一个撒谎的机会。
+
+              ## 为什么先文字后裙子
+
+              裙子是绝对定位的 `aria-hidden` 装饰，不占布局、不进可达性树；
+              放在最后只是让「可读内容」在上面，读代码的人和扫读器都不用跨过它。
+            -->
+            <span class="proc-pill-edge" aria-hidden="true"></span>
           </button>
         {/if}
 
