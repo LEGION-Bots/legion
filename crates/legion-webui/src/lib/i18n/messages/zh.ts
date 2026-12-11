@@ -47,7 +47,7 @@ export const zh = {
     calendar: "我的日程",
     memory: "资料库",
     schedule: "闹钟",
-    mcp: "MCP",
+    mcp: "连接器",
     skills: "Skills",
     account: "账户",
     settings: "设置",

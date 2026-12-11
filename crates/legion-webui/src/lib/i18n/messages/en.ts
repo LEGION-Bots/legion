@@ -33,7 +33,7 @@ export const en: Messages = {
     calendar: "My calendar",
     memory: "Library",
     schedule: "Alarms",
-    mcp: "MCP",
+    mcp: "Connectors",
     skills: "Skills",
     account: "Account",
     settings: "Settings",

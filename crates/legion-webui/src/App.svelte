@@ -161,7 +161,7 @@ import { cn } from "$lib/utils.js";
   import { formatDuration } from "$lib/presence/format";
   import { moduleFor } from "$lib/platform/registry";
   import {
-    SquareTerminal,
+    ListChecks,
     Plug,
     // ⭐ 闹钟（定时任务）—— 2026-12-08 接上骨架，见 navMain 里那条注释
     Clock,
@@ -591,7 +591,7 @@ const drafts = createDraftStore();
       //    title 是**给人看的**（会随语言变），id 是**给路由用的**（永不变）。
       id: "todo" as const,
       title: t().nav.todo,
-      icon: SquareTerminal,
+      icon: ListChecks,
       items: [] as { title: string }[],
     },
     // ---- 以下三项暂不接（2026-11-11 煊定）----
