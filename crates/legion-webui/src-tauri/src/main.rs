@@ -859,6 +859,27 @@ fn cast_close(agent: String) -> Result<(), String> {
     legion_ides::cast_tool::cast_close(&agent)
 }
 
+/// ⭐ Phase3 · 右栏 toolbar 的导航控制面（spec §5 B）。
+///
+/// `cmd` 取 `back` / `forward` / `reload` / `navigate`；`navigate` 时 `url` 必填。
+/// 解析与补 scheme 在 `legion_ides::cast_control`（可单测），这里只做三件事：
+/// 收参数 → 叫 ides → 转出去。
+///
+/// ⚠️ 重活进线程池：一条命令要 connect CDP + 等 `domcontentloaded`（最长 15s），
+/// 同步会卡住 IPC 线程 —— 照 `cast_start` 的模板。
+///
+/// 返回**导航完成后页面报的 URL**（不是我们请求的），重定向会体现在这里。
+#[tauri::command]
+async fn cast_nav(agent: String, cmd: String, url: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        let action = legion_ides::cast_control::NavAction::parse(&cmd, url.as_deref())?;
+        legion_ides::cast_control::cast_nav(&profile, action).map(|out| out.url)
+    })
+    .await
+    .map_err(|e| format!("导航任务执行失败：{e}"))?
+}
+
 /// ⭐ **用外部浏览器窗口展示一个文件**（HTML 报告 / 任意浏览器能渲染的东西）。
 ///
 /// `--app` 模式：没有地址栏 / 标签栏 / 工具栏 —— 用户看到的只有内容本身。
@@ -3622,6 +3643,8 @@ fn main() {
             // ⭐ Phase2 · 右栏投屏（用户点界面触发，非 agent tool）
             cast_start,
             cast_close,
+            // ⭐ Phase3 · 右栏 toolbar 导航控制面（同上，非 agent tool）
+            cast_nav,
             open_with_default,
             reveal_in_folder,
             // 气泡文件卡：批量判存在（#1285）

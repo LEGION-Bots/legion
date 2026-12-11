@@ -1087,6 +1087,18 @@ export const mockHandlers: MockHandlers = {
   castClose: async () => {
     await maybeDelay();
   },
+  /**
+   * Phase3 导航控制面 —— 快通道**必须报错**，不返回假成功。
+   *
+   * ⚠️ 为什么不返回一个假 URL：导航是「动作」，跟 `castStart` 返回空串（
+   * 那是「没有画面可看」的诚实空态）不同。快通道里点了后退却什么都没发生、
+   * 也不报错，会让人以为功能坏了 —— 那么坏掉的到底是快通道还是真实现，
+   * 到真机上才知道。明确报一句比静默强。
+   */
+  castNav: async () => {
+    await maybeDelay();
+    throw new Error("快通道没有真浏览器，导航不可用 —— 请在桌面端试");
+  },
 
   /**
    * ⭐ 账户夹具 —— **三态可切**（看界面用，不改真数据）。

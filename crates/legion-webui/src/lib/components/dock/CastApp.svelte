@@ -1,23 +1,38 @@
 <script lang="ts">
   /**
-   * ⭐ **投屏 app** —— 右栏第二个内建住户（Phase2）。
+   * ⭐ **投屏 app** —— 右栏第二个内建住户（Phase2）+ 导航 toolbar（Phase3 · B）。
    *
    * ## 它是什么
    *
-   * 「把当前伙伴的浏览器画面，作为一串 MJPEG 帧挂到 `<img src>` 上」。
-   * 它**只是呈现口，不拥有浏览器实例**（spec §0 硬语义 1）：
+   * 「把当前伙伴的浏览器画面，作为一串 MJPEG 帧挂到 `<img src>` 上」，
+   * 并在上面给一条**只能导航**的 toolbar（后退 / 前进 / 刷新 / 地址栏）。
+   * 它**只是呈现口 + 控制面外壳，不拥有浏览器实例**（spec §0 硬语义 1）：
    *
    * | 它做 | 它不做 |
    * |---|---|
    * | 按 agentId 调 `cast_start` 拿 MJPEG URL | 建/关浏览器、动 profile |
    * | 把 URL 喂给 `<img>` | 解帧、解码、碰帧字节（浏览器自己干） |
    * | 关 tab 时 `cast_close` 停帧泵 | 关 agent 的浏览器会话 |
+   * | toolbar 调 `cast_nav` 导航 | 接管控制权 / 仲裁 / 状态机（spec §0.1） |
+   *
+   * ## ⚠️ toolbar 不是「接管」，是「同一个浏览器的另有一个人能用」
+   *
+   * 用它的场景是**错峰**的：agent 停了、或者要扫码登录、或者 dogfood 自己刚做的页面。
+   * 所以这里没有 enable/disable、没有「谁在控制」提示 —— 那套的前提（并发抢同一个
+   * 会话）在我们这里不存在（spec §2.0 第四条硬语义）。
    *
    * ## 生命周期（spec §3.3，viewer↔session 1:1）
    *
    * - `$effect` 跟踪 `agentId`：**切 agent → 旧 session close、新 session start**。
    * - 组件卸载（关 tab / 收起右栏重挂）→ cleanup 里 `close` 停帧泵。
    * - ⚠️ **切聊天不破坏宿主浏览器会话** —— close 只停帧流，不动浏览器/profile。
+   *
+   * ## ⚠️ 地址栏初始是空的 —— 这是诚实的表示，不是漏做
+   *
+   * 当前 B 阶段没有「读当前 URL」的通道：`castStart` 只给 MJPEG URL，帧的 `css`/`url`
+   * 还在 `CastEvent::Frame` 里没往上传（§2.8 那层留着给 C）。
+   * 所以地址栏**只显示导航命令的返回值**（那是页面自己报的地址，可信），
+   * 不知道就不显示 —— 不猜一个假地址填进去。
    *
    * ## ⚠️ $effect 不读它写的 $state（同 runtimes.svelte.ts 文件头）
    *
@@ -32,7 +47,10 @@
    */
   import { untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
   import { getCastStore } from "$lib/workbench/cast-store.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
 
   interface Props {
     /** 当前会话的 agentId（`null` = 还没选中会话） */
@@ -44,11 +62,24 @@
   const store = getCastStore();
 
   /** 渲染用的状态 —— `$derived`，模板读；effect 不碰它（防成环）。 */
-  const state = $derived(agentId ? store.get(agentId) : null);
+  // ⚠️ **不能叫 `state`**：Svelte 5 里 `$state` 既是 rune，又是「订阅名为 state 的 store」的旧语法。
+  // 局部有 `state` 变量时，svelte-check 会把 `$state(...)` 按 store 订阅解释
+  // ⇒ 报「Cannot use 'state' as a store」。改名即解（2026-12-11 typecheck 踩到）。
+  const castState = $derived(agentId ? store.get(agentId) : null);
+
+  /** 地址栏的值。只由**导航返回值**填 —— 见文件头「地址栏初始是空的」。 */
+  let address = $state("");
+  /** 有导航命令在飞（按钮压住，防连点堆命令）。 */
+  let navBusy = $state(false);
+  /** 上一条导航的失败原话（含底层 CDP 信息，不吞）。 */
+  let navError = $state("");
 
   $effect(() => {
     const id = agentId;
     if (!id) return;
+    // 切 agent ⇒ 地址栏/错误属于上一路，清掉
+    address = "";
+    navError = "";
     // ⚠️ 必须 untrack：start() 同步段展开读 byAgent，不挡就会让本 effect
     //    依赖 byAgent，写它触发自己重跑 → effect_update_depth_exceeded（真机卡 starting）。
     untrack(() => void store.start(id));
@@ -57,30 +88,110 @@
       untrack(() => void store.close(id));
     };
   });
+
+  /** 发一条导航命令。`url` 只有 navigate 用。 */
+  async function navigate(cmd: "back" | "forward" | "reload" | "navigate", url?: string) {
+    if (!agentId || navBusy) return;
+    navBusy = true;
+    navError = "";
+    try {
+      const finalUrl = await ipc.call("castNav", { agent: agentId, cmd, url });
+      // 页面自己报的地址（重定向后的）—— 只有它值得显示
+      if (finalUrl) address = finalUrl;
+    } catch (e) {
+      // 失败要说人话 + 原话：底层是「没开浏览器」「多 tab 无法判定」还是「超时」，
+      // 用户看这条决定下一步，包装成「导航失败」一句话等于没说。
+      navError = `${t().dock.castNav.failed}：${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      navBusy = false;
+    }
+  }
+
+  /** 地址栏回车 = navigate。 */
+  function submitAddress(e: SubmitEvent) {
+    e.preventDefault();
+    const raw = address.trim();
+    if (!raw) return;
+    void navigate("navigate", raw);
+  }
 </script>
 
 <div
   class="cast"
   data-testid="dock-cast"
   data-app="browser-cast"
-  data-status={state?.status ?? "no-agent"}
+  data-status={castState?.status ?? "no-agent"}
 >
   {#if !agentId}
     <p class="cast-hint" data-testid="dock-cast-no-agent">{t().dock.needsAgent}</p>
-  {:else if state?.status === "ready" && state.castUrl}
+  {:else if castState?.status === "ready" && castState.castUrl}
+    <!--
+      ⭐ toolbar 只做导航（spec §5 B）—— 点击/键盘那层是 C 阶段，还没接。
+      ⚠️ 按钮 title 承载无障碍名称：图标本身读不出来。
+    -->
+    <div class="cast-bar" data-testid="dock-cast-bar">
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        title={t().dock.castNav.back}
+        aria-label={t().dock.castNav.back}
+        disabled={navBusy}
+        data-testid="dock-cast-back"
+        onclick={() => void navigate("back")}
+      >
+        <ArrowLeft />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        title={t().dock.castNav.forward}
+        aria-label={t().dock.castNav.forward}
+        disabled={navBusy}
+        data-testid="dock-cast-forward"
+        onclick={() => void navigate("forward")}
+      >
+        <ArrowRight />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        title={t().dock.castNav.reload}
+        aria-label={t().dock.castNav.reload}
+        disabled={navBusy}
+        data-testid="dock-cast-reload"
+        onclick={() => void navigate("reload")}
+      >
+        <RotateCw />
+      </Button>
+      <form class="cast-address" onsubmit={submitAddress}>
+        <input
+          class="cast-address-input"
+          type="text"
+          bind:value={address}
+          placeholder={t().dock.castNav.addressPlaceholder}
+          aria-label={t().dock.castNav.go}
+          spellcheck="false"
+          autocomplete="off"
+          data-testid="dock-cast-address"
+        />
+      </form>
+    </div>
+    {#if navError}
+      <p class="cast-err" data-testid="dock-cast-nav-error">{navError}</p>
+    {/if}
     <!--
       ⭐ MJPEG 多部分流直接喂 <img>：浏览器逐帧替换，不需要 canvas / 解码库。
       ⚠️ URL 带 local_server 的 per-launch token，不进对话、不落盘。
     -->
     <div class="cast-view">
-      <img class="cast-frame" src={state.castUrl} alt={t().dock.castAlt} />
+      <img class="cast-frame" src={castState.castUrl} alt={t().dock.castAlt} />
     </div>
-  {:else if state?.status === "starting"}
+  {:else if castState?.status === "starting"}
     <p class="cast-hint" data-testid="dock-cast-starting">{t().dock.castStarting}</p>
-  {:else if state?.status === "no-browser"}
+  {:else if castState?.status === "no-browser"}
     <p class="cast-hint" data-testid="dock-cast-empty">{t().dock.castNoBrowser}</p>
-  {:else if state?.status === "error"}
-    <p class="cast-err" data-testid="dock-cast-error">{state.message}</p>
+  {:else if castState?.status === "error"}
+    <p class="cast-err" data-testid="dock-cast-error">{castState.message}</p>
   {:else}
     <p class="cast-hint" data-testid="dock-cast-idle">{t().dock.castIdle}</p>
   {/if}
@@ -93,6 +204,39 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  /** toolbar：跟 dock 里别的顶栏同一套呼吸（细、贴边、不抢画面） */
+  .cast-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-2);
+    border-bottom: 1px solid var(--border-1);
+    flex: none;
+  }
+
+  .cast-address {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    margin: 0;
+  }
+
+  .cast-address-input {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-meta);
+    color: var(--text-2);
+    background: var(--sunken);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    outline: none;
+  }
+
+  .cast-address-input:focus {
+    border-color: var(--border-3);
   }
 
   .cast-view {
@@ -109,6 +253,7 @@
    *   帧是 CastSession 按实际 css 吐的（实测 758×482，不是请求的 1280），
    *   这里只负责把它缩放进容器，**不开 emulation 凑尺寸**。
    * object-fit: contain ⇒ 不变形，整幅都看得见。
+   * ⚠️ E 阶段会让窗口比例等于面板比例，到那时 contain 自然铺满、不再留边。
    */
   .cast-frame {
     max-width: 100%;

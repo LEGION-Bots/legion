@@ -57,7 +57,10 @@ impl FrameSource for CastSessionSource {
 ///
 /// ⚠️ 只读不写、不启动浏览器。读不到 ⇒ `None`（空态）。port 文件带指纹防串号，
 /// 这里只取 port 拼 URL —— `CastSession::start` 自己会校验 session 是否活着。
-fn debug_url_from_profile(profile: &Path) -> Option<String> {
+///
+/// `pub(crate)`：`cast_control`（B 控制通道）跟投屏 attach 的是**同一个**浏览器，
+/// 必须用**同一条**判断，不能各写一份（漏一处就是「投屏能看、导航报没浏览器」）。
+pub(crate) fn debug_url_from_profile(profile: &Path) -> Option<String> {
     let (port, _browser_id) = legion_core::browser::portfile::read_port_file(profile)?;
     Some(format!("http://127.0.0.1:{port}"))
 }
