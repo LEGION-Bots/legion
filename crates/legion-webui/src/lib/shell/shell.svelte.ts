@@ -34,6 +34,28 @@ export function createShellStore() {
    */
   let activeNav = $state<string>("");
 
+  /**
+   * ⭐ **设置面板的开合**（#1476）—— 跟 `activeNav` 是**两件事**，别共用一个槽。
+   *
+   * 设置是**覆盖层**：「路过」不是「待着」。它盖在当前功能区上面，关掉还得回原地。
+   * 所以它不能占用 `activeNav`（那是「人停在哪个功能区」，决定主区渲染什么）。
+   *
+   * ## ⚠️ 病根（旧实现）
+   *
+   * 旧代码 `openSettings()` 调 `selectNav("settings")`，把 `todo`/`schedule`/`mcp`
+   * 从 `activeNav` 上**冲掉**了。`moduleFor("settings")` 返回 `null`（settings 本就不在
+   * 平台模块表里）⇒ 主区 `{#if platformModule}` 落到 `{:else}` ⇒ 掉回聊天 stage。
+   * 关掉时 `selectNav("")` 又回不到原模块。表现就是「在待办/闹钟/连接器里开设置，
+   * 切到了（总管的）聊天，关掉也回不去」。
+   *
+   * ## 判据（可证伪）
+   *
+   * `openSettings()` / `closeSettings()` **都不许碰 `activeNav`** ——
+   * 这一条单独就能抓住旧实现：只要谁把它们写回 `selectNav("settings")` 或
+   * `selectNav("")`，`shell.test.ts` 里「invariant：开合设置不改 activeNav」就红。
+   */
+  let settingsOpen = $state(false);
+
   return {
     get activeNav() {
       return activeNav;
@@ -42,6 +64,11 @@ export function createShellStore() {
       return activeNav === "dev";
     },
     selectNav: (id: string) => (activeNav = id),
+    get settingsOpen() {
+      return settingsOpen;
+    },
+    openSettings: () => (settingsOpen = true),
+    closeSettings: () => (settingsOpen = false),
   };
 }
 

@@ -12,7 +12,7 @@
    * | 命令 | 依赖 | 为什么必须在组件里 |
    * |---|---|---|
    * | `panel.toggleSidebar` | `useSidebar()` | 它是 `getContext()`，要有 `Sidebar.Provider` 作用域 |
-   * | `settings.open` | `shell` store | `shell` 是 `App.svelte` 里 `createShellStore()` 的**局部实例** |
+   * | `settings.open` | `shell` store | `shell` 是 `App.svelte` 里 `createShellStore()` 的**局部实例**（#1476 起走 `shell.openSettings()`，不碰 `activeNav`） |
    *
    * ## ⚠️ 为什么是单独一个组件，而不是写在 App.svelte 里
    *
@@ -36,7 +36,14 @@
   import { getHotkeyStore } from "./index.svelte";
 
   /** `shell` 由 `App.svelte` 传进来 —— 它不能是模块级单例（每个应用实例一份） */
-  let { shell }: { shell: { selectNav: (id: string) => void } } = $props();
+  let {
+    shell,
+  }: {
+    shell: {
+      /* #1476：设置开合走独立状态，不再借 `selectNav("settings")` 冲掉平台模块路由 */
+      openSettings: () => void;
+    };
+  } = $props();
 
   const sidebar = useSidebar();
   const store = getHotkeyStore();
@@ -57,7 +64,7 @@
     store.registerHandler("panel.toggleSidebar", () => {
       sidebar.toggle();
     }),
-    store.registerHandler("settings.open", () => shell.selectNav("settings")),
+    store.registerHandler("settings.open", () => shell.openSettings()),
   ];
 
   /*
