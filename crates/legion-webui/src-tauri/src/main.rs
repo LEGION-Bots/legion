@@ -905,31 +905,29 @@ async fn cast_fit(
     screen_w: f64,
     screen_h: f64,
 ) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(
-        move || -> Result<serde_json::Value, String> {
-            let profile = legion_core::Roots::detect().browser_profile(&agent);
-            let out = legion_ides::cast_viewport::fit_window(
-                &profile,
-                legion_ides::cast_viewport::PanelSize {
-                    w: panel_w,
-                    h: panel_h,
-                },
-                legion_ides::cast_viewport::ScreenSize {
-                    w: screen_w,
-                    h: screen_h,
-                },
-            )?;
-            // 返回计划 + **实测**：实测与计划差 > 2px 就是被窗口管理器夹了（clamped），
-            // 那时比例不再等于面板、会留黑边 —— 前端据此可以做诊断，不要默不作声地宣称成功。
-            Ok(serde_json::json!({
-                "viewport": [out.plan.viewport.0, out.plan.viewport.1],
-                "actual": [out.actual.0, out.actual.1],
-                "note": out.plan.note.as_str(),
-                "clamped": out.clamped,
-                "chrome": [out.chrome.w, out.chrome.h],
-            }))
-        },
-    )
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        let out = legion_ides::cast_viewport::fit_window(
+            &profile,
+            legion_ides::cast_viewport::PanelSize {
+                w: panel_w,
+                h: panel_h,
+            },
+            legion_ides::cast_viewport::ScreenSize {
+                w: screen_w,
+                h: screen_h,
+            },
+        )?;
+        // 返回计划 + **实测**：实测与计划差 > 2px 就是被窗口管理器夹了（clamped），
+        // 那时比例不再等于面板、会留黑边 —— 前端据此可以做诊断，不要默不作声地宣称成功。
+        Ok(serde_json::json!({
+            "viewport": [out.plan.viewport.0, out.plan.viewport.1],
+            "actual": [out.actual.0, out.actual.1],
+            "note": out.plan.note.as_str(),
+            "clamped": out.clamped,
+            "chrome": [out.chrome.w, out.chrome.h],
+        }))
+    })
     .await
     .map_err(|e| format!("改窗口尺寸任务执行失败：{e}"))?
 }

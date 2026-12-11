@@ -101,7 +101,9 @@ fn viewport_by_computer_use(profile: &Path) -> (f64, f64) {
         .get("result")
         .and_then(|v| v.as_str())
         .expect("没拿到 innerWidth 字符串");
-    let (w, h) = raw.split_once('x').expect("解析 innerWidth x innerHeight 失败");
+    let (w, h) = raw
+        .split_once('x')
+        .expect("解析 innerWidth x innerHeight 失败");
     (
         w.parse().expect("宽度不是数字"),
         h.parse().expect("高度不是数字"),
@@ -200,11 +202,8 @@ fn dead_browser_reports_a_real_cdp_error() {
     let (port, _) = legion_core::browser::portfile::read_port_file(profile)
         .expect("前置：关掉浏览器前应该能读到 cdp-port");
     browser.kill_keeping_profile();
-    std::fs::write(
-        profile.join("cdp-port"),
-        format!("{port}\nstale-browser\n"),
-    )
-    .expect("写回 cdp-port 失败");
+    std::fs::write(profile.join("cdp-port"), format!("{port}\nstale-browser\n"))
+        .expect("写回 cdp-port 失败");
 
     let err = fit_window(profile, PanelSize { w: 577.0, h: 922.0 }, screen())
         .expect_err("浏览器已经死了，fit_window 不许返回成功");

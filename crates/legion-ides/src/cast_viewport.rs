@@ -123,8 +123,16 @@ impl FitNote {
 /// 见文件头坑 1：以窗口比例为目标会留下正好是它声称要消灭的黑边。
 pub fn plan_fit(panel: PanelSize, screen: ScreenSize, chrome: ChromeInsets) -> FitPlan {
     // 面板尺寸退化（面板还没布局、或读到 0）时没有「正确」答案，给一个安全的 1:1。
-    let pw = if panel.w.is_finite() && panel.w >= 1.0 { panel.w } else { 1.0 };
-    let ph = if panel.h.is_finite() && panel.h >= 1.0 { panel.h } else { 1.0 };
+    let pw = if panel.w.is_finite() && panel.w >= 1.0 {
+        panel.w
+    } else {
+        1.0
+    };
+    let ph = if panel.h.is_finite() && panel.h >= 1.0 {
+        panel.h
+    } else {
+        1.0
+    };
 
     // k 的下界：视口宽不得低于 Chrome 的最小视口宽（保底宽口径）。
     let k_low = (MIN_VIEWPORT_W / pw).max(1.0);
@@ -137,7 +145,14 @@ pub fn plan_fit(panel: PanelSize, screen: ScreenSize, chrome: ChromeInsets) -> F
     let (k, note) = if k_low <= k_high {
         // 正常区间：视口 = 面板（k=1）或按保底宽放大。
         let k = k_low;
-        (k, if k > 1.0 { FitNote::Enlarged } else { FitNote::Exact })
+        (
+            k,
+            if k > 1.0 {
+                FitNote::Enlarged
+            } else {
+                FitNote::Exact
+            },
+        )
     } else if k_high >= 1.0 {
         // 窄面板：保底宽要求放大，但放大后窗口高会超屏 ⇒ **保底宽优先**，
         // 接受窗口管理器夹、接受黑边（煊 12-11 口径）。
@@ -177,8 +192,9 @@ pub fn fit_window(
     panel: PanelSize,
     screen: ScreenSize,
 ) -> Result<FitOutcome, String> {
-    let debug_url = super::cast_tool::debug_url_from_profile(profile)
-        .ok_or_else(|| "agent 还没打开浏览器（读不到 cdp-port）—— 先让这个伙伴开一个浏览器".to_string())?;
+    let debug_url = super::cast_tool::debug_url_from_profile(profile).ok_or_else(|| {
+        "agent 还没打开浏览器（读不到 cdp-port）—— 先让这个伙伴开一个浏览器".to_string()
+    })?;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -207,7 +223,11 @@ async fn fit_with_browser(
     let before = page_geometry(page).await?;
     let target = page.target_id().clone();
     let got = browser
-        .execute(GetWindowForTargetParams::builder().target_id(target).build())
+        .execute(
+            GetWindowForTargetParams::builder()
+                .target_id(target)
+                .build(),
+        )
         .await
         .map_err(|e| format!("读浏览器窗口失败：{e}"))?;
     let win = got.result;
@@ -238,7 +258,8 @@ async fn fit_with_browser(
     tokio::time::sleep(std::time::Duration::from_millis(APPLY_SETTLE_MS)).await;
     let actual = page_geometry(page).await?;
 
-    let clamped = (actual.0 - plan.viewport.0).abs() > 2.0 || (actual.1 - plan.viewport.1).abs() > 2.0;
+    let clamped =
+        (actual.0 - plan.viewport.0).abs() > 2.0 || (actual.1 - plan.viewport.1).abs() > 2.0;
     if clamped {
         tracing::warn!(
             want = ?plan.viewport,
@@ -278,16 +299,9 @@ async fn resolve_single_page(browser: &mut Browser) -> Result<Page, String> {
         .fetch_targets()
         .await
         .map_err(|e| format!("列页面失败：{e}"))?;
-    let pages: Vec<_> = targets
-        .into_iter()
-        .filter(|t| t.r#type == "page")
-        .collect();
+    let pages: Vec<_> = targets.into_iter().filter(|t| t.r#type == "page").collect();
     let target = match pages.len() {
-        0 => {
-            return Err(
-                "agent 的浏览器里没有页面（改窗口尺寸需要先有页面）".to_string()
-            )
-        }
+        0 => return Err("agent 的浏览器里没有页面（改窗口尺寸需要先有页面）".to_string()),
         1 => pages[0].target_id.clone(),
         n => {
             return Err(format!(
@@ -301,8 +315,7 @@ async fn resolve_single_page(browser: &mut Browser) -> Result<Page, String> {
         match browser.get_page(target.clone()).await {
             Ok(page) => {
                 // 新 attach 的 target：有 session 了，main frame 还没到。
-                let frame_deadline =
-                    std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let frame_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 loop {
                     match page.mainframe().await {
                         Ok(Some(_)) => return Ok(page),
@@ -344,7 +357,10 @@ async fn page_geometry(page: &Page) -> Result<(f64, f64), String> {
         .await
         .map_err(|e| format!("读页面视口尺寸失败：{e}"))?;
     if let Some(exception) = result.result.exception_details {
-        return Err(format!("读页面视口尺寸失败：页面抛异常 {:?}", exception.text));
+        return Err(format!(
+            "读页面视口尺寸失败：页面抛异常 {:?}",
+            exception.text
+        ));
     }
     let raw = result
         .result
@@ -438,7 +454,10 @@ mod tests {
         let panel = PanelSize { w: 200.0, h: 800.0 };
         let plan = plan_fit(panel, screen_2560(), HEADED);
         assert_eq!(plan.note, FitNote::ScreenClamped);
-        assert!(plan.window.1 > screen_2560().h, "这个分支的前提就是窗口高超屏");
+        assert!(
+            plan.window.1 > screen_2560().h,
+            "这个分支的前提就是窗口高超屏"
+        );
         assert_ratio_locked(&plan, panel);
     }
 
@@ -462,7 +481,10 @@ mod tests {
     fn degenerate_panel_does_not_produce_nan() {
         for panel in [
             PanelSize { w: 0.0, h: 0.0 },
-            PanelSize { w: f64::NAN, h: f64::NAN },
+            PanelSize {
+                w: f64::NAN,
+                h: f64::NAN,
+            },
             PanelSize { w: -5.0, h: -5.0 },
         ] {
             let plan = plan_fit(panel, screen_2560(), HEADLESS);
