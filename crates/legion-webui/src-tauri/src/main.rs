@@ -715,11 +715,33 @@ struct AccountResult {
     account: legion_core::AccountInfo,
 }
 
+// ============ ⚠️ 下面这五个命令必须是 `(async)` ============
+//
+// 不带 `(async)` 的命令属性在 **UI 主线程**上执行。带上 `(async)` 之后，
+// 即使函数本身不是 `async`，也会被丢到 tokio 运行时去跑
+// （`tauri-macros` 的 `wrapper.rs`：`ExecutionContext::Async` → `async_runtime::spawn`）。
+//
+// 区别在**网络抖动时用户看不看得见**：这五条都会阻塞地打 dgc
+// （`ureq`，`timeout_global` 15 秒），同步版把它们挂在主线程上 ⇒
+// 请求慢多久，窗口就僵多久：拖不动、不重绘、点了没反应。
+//
+// 实测（2026-12-11，`DGC_BASE_URL` 指向一个只 accept、永不回包的 TCP 黑洞）：
+// 同步版 `payment_plans` ⇒ `Process.Responding=False` 连续 10 秒，第 11 秒恢复，
+// 请求在 15016ms 后报 `timeout: global`；同期 JS 线程照常跑（rAF 每秒 173 帧）
+// —— 冻的是主线程，不是渲染。
+// 现场症状：切全局代理（港澳节点）后点「购买积分」拉档位卡死；
+// 直连基线 152ms，所以好网络下这个洞看不见。
+//
+// 判据：**凡是会阻塞打网络的命令，一律带 `(async)`**。
+// 新增这类命令照抄下面五条的写法，别再写裸的同步属性。
+
 /// ⭐ 读账户信息（`legion_account()` 空参数）。
 ///
 /// 判据（AGENTS.md §4.1）：**界面和 agent 走同一个函数** ——
 /// 逻辑在 `legion_core::domain::account::current()`，这里只转发。
-#[tauri::command]
+///
+/// ⚠️ 缓存未命中时会**阻塞打** `/v1/billing/balance` ⇒ 必须 `(async)`（理由见上）。
+#[tauri::command(async)]
 fn get_account() -> AccountResult {
     AccountResult {
         account: legion_core::domain::account::current(),
@@ -746,7 +768,7 @@ fn get_account() -> AccountResult {
 ///
 /// ⚠️ **只在出错后才调**：它会打 1~2 个网络请求（余额 + 令牌状态）。
 /// 逻辑全在 `legion_core::domain::account::diagnose_llm_auth`，这里只转发。
-#[tauri::command]
+#[tauri::command(async)]
 fn diagnose_llm_auth() -> Option<legion_core::domain::account::LlmAuthIssue> {
     legion_core::domain::account::diagnose_llm_auth()
 }
@@ -778,7 +800,7 @@ fn diagnose_llm_auth() -> Option<legion_core::domain::account::LlmAuthIssue> {
 /// 读档位列表（`GET /v1/payment/plans`，**免鉴权**）。
 ///
 /// ⚠️ 前端**不要在 onMount 里调** —— 用户不点「购买积分」就不该打这个请求。
-#[tauri::command]
+#[tauri::command(async)]
 fn payment_plans() -> Result<Vec<legion_core::domain::account::PaymentPlan>, String> {
     legion_core::domain::account::payment_plans()
         // ⚠️ 错误要**结构化过桥**：前端靠 `kind` 分流文案
@@ -794,7 +816,7 @@ fn payment_plans() -> Result<Vec<legion_core::domain::account::PaymentPlan>, Str
 ///
 /// 返回里的 `pay_url` 要用**系统默认浏览器**打开
 /// （支付宝收银台要输支付密码，内嵌 webview 既不可接受也会被风控拒）。
-#[tauri::command]
+#[tauri::command(async)]
 fn create_payment_order(
     plan_code: String,
 ) -> Result<legion_core::domain::account::PaymentOrder, String> {
@@ -809,7 +831,7 @@ fn create_payment_order(
 ///
 /// ⭐ 拿到 `paid` 时 core 侧会作废余额缓存（实现在 ides 的 `payment_order`），
 /// 所以界面拿到 `paid` 后直接 `load()` 就能读到新余额。
-#[tauri::command]
+#[tauri::command(async)]
 fn payment_order(order_no: String) -> Result<legion_core::domain::account::PaymentOrder, String> {
     legion_core::domain::account::payment_order(&order_no)
         .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| e.to_string()))
