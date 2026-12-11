@@ -14,6 +14,7 @@
    * | 把 URL 喂给 `<img>` | 解帧、解码、碰帧字节（浏览器自己干） |
    * | 关 tab 时 `cast_close` 停帧泵 | 关 agent 的浏览器会话 |
    * | toolbar 调 `cast_nav` 导航 | 接管控制权 / 仲裁 / 状态机（spec §0.1） |
+   * | 量容器尺寸调 `cast_fit` 对齐窗口（E） | 开 emulation 造假视口（阿呆 #1436） |
    *
    * ## ⚠️ toolbar 不是「接管」，是「同一个浏览器的另有一个人能用」
    *
@@ -115,6 +116,70 @@
     if (!raw) return;
     void navigate("navigate", raw);
   }
+
+  /** 投屏容器 —— 量它的 CSS 尺寸交给 Rust 算浏览器窗口尺寸（E 阶段视口跟随）。 */
+  let viewEl: HTMLDivElement | undefined = $state();
+
+  /**
+   * 拖动右栏时**不要**每帧都发命令：停手 300ms 再对齐一次。
+   *
+   * 一次 fit = 建一条 CDP 连接 + 设窗口 + 等 250ms 读回来校验，跟不动鼠标拖动。
+   * spec §2.5「高频 setWindowBounds 的节流行为」那条仍**未验** —— 所以这里先按
+   * 「停止拖动后对齐」做，不做「跟手」。代价：拖动过程中画面会短暂错位（能接受：
+   * 反正拖动时人也不在看内容）。
+   */
+  const FIT_DEBOUNCE_MS = 300;
+
+  /**
+   * 容器尺寸变了 ⇒ 把面板尺寸告诉 Rust，让浏览器窗口跟着变。
+   *
+   * ⚠️ **失败只 warn，不糊红字**：对齐失败是**退化**（画面还在、只是留黑边），
+   * 不是功能故障。把它画成红字会让人以为投屏坏了 —— 但它跟 `cast_nav` 的失败
+   * 不是一回事（那个是用户点了按钮、必须说清楚）。但也不能不声不响：
+   * `console.warn` 留痕，否则「为什么一直有黑边」变成查不出来的悬案。
+   */
+  $effect(() => {
+    const el = viewEl;
+    const id = agentId;
+    // 只有投屏**真的出画面了**才对齐：空态没有容器尺寸可量，也不该去动 agent 的浏览器。
+    if (!el || !id || castState?.status !== "ready") return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fitNow = () => {
+      const rect = el.getBoundingClientRect();
+      const panelW = Math.round(rect.width);
+      const panelH = Math.round(rect.height);
+      // 面板还没布局（右栏刚展开 / 在动画里）⇒ 尺寸是 0，不猜一个值去改窗口。
+      if (panelW < 1 || panelH < 1) return;
+      untrack(() => {
+        void ipc
+          .call("castFit", {
+            agent: id,
+            panelW,
+            panelH,
+            // ⚠️ 屏幕尺寸必须由这里给：无头 Chrome 页面里的 screen 是虚拟 800×600。
+            screenW: Math.round(window.screen.availWidth),
+            screenH: Math.round(window.screen.availHeight),
+          })
+          .catch((e) => {
+            console.warn("[cast] 视口对齐失败（画面会留黑边）：", e);
+          });
+      });
+    };
+
+    const ro = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(fitNow, FIT_DEBOUNCE_MS);
+    });
+    ro.observe(el);
+    // 首帧立刻对齐一次：RO 第一次回调要等布局，别让人先看到一条横带。
+    timer = setTimeout(fitNow, 0);
+
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
+  });
 </script>
 
 <div
@@ -189,7 +254,7 @@
       ⭐ MJPEG 多部分流直接喂 <img>：浏览器逐帧替换，不需要 canvas / 解码库。
       ⚠️ URL 带 local_server 的 per-launch token，不进对话、不落盘。
     -->
-    <div class="cast-view">
+    <div class="cast-view" bind:this={viewEl}>
       <img class="cast-frame" src={castState.castUrl} alt={t().dock.castAlt} />
     </div>
   {:else if castState?.status === "starting"}
