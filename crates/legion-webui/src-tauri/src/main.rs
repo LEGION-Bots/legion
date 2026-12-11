@@ -875,10 +875,14 @@ async fn cast_start(agent: String) -> Result<String, String> {
     .map_err(|e| format!("投屏任务执行失败：{e}"))?
 }
 
-/// ⭐ Phase2 · 右栏投屏停播：停帧源、让帧泵退出、名额归还。不动浏览器/profile。
+/// ⭐ Phase2 · 右栏投屏停播：停帧源 + 断开 CDP 连接。不动浏览器/profile。
+///
+/// ⚠️ 走线程池：断电时要 `join` 投屏线程（最长 1.5s），同步会卡住 IPC 线程。
 #[tauri::command]
-fn cast_close(agent: String) -> Result<(), String> {
-    legion_ides::cast_tool::cast_close(&agent)
+async fn cast_close(agent: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || legion_ides::cast_tool::cast_close(&agent))
+        .await
+        .map_err(|e| format!("停止投屏任务执行失败：{e}"))?
 }
 
 /// ⭐ Phase3 · 右栏 toolbar 的导航控制面（spec §5 B）。
@@ -940,6 +944,22 @@ async fn cast_fit(
                 h: screen_h,
             },
         )?;
+        // ⚠️ **必须重建投屏**：`setWindowBounds` 一改窗口，Chrome 就把已开的
+        // screencast 静默冻死（会话仍 active、不报错、改回去也不恢复）。实测见
+        // `legion_ides::cast_tool` 模块头那张表。窗口没真改（`changed=false`）则
+        // 一个字不动 —— 别为了「反正重开一下」让画面白闪。
+        let cast_url = if out.changed {
+            match legion_ides::cast_tool::cast_restart_if_live(&agent, &profile) {
+                // 已经改过窗口了，重建失败单独说：不能报成「整个 fit 失败」
+                // 那样会让人以为窗口也没对齐。两件事各归各的。
+                Some(Err(e)) => return Err(format!("窗口已对齐，但重建投屏失败：{e}")),
+                Some(Ok(url)) => Some(url),
+                // 没有活跃会话（用户没在看投屏）：不需要重建，也不去碰他的浏览器。
+                None => None,
+            }
+        } else {
+            None
+        };
         // 返回计划 + **实测**：实测与计划差 > 2px 就是被窗口管理器夹了（clamped），
         // 那时比例不再等于面板、会留黑边 —— 前端据此可以做诊断，不要默不作声地宣称成功。
         Ok(serde_json::json!({
@@ -948,6 +968,10 @@ async fn cast_fit(
             "note": out.plan.note.as_str(),
             "clamped": out.clamped,
             "chrome": [out.chrome.w, out.chrome.h],
+            // 真改了窗口吗（前端据此知道画面会重连一次）
+            "changed": out.changed,
+            // 重建后的投屏 URL（带新代数）：非空就换 `<img src>`，否则画面停在旧流上
+            "castUrl": cast_url,
         }))
     })
     .await

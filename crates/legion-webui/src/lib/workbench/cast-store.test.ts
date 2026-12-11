@@ -115,3 +115,46 @@ describe("cast store 生命周期（spec §3.3）", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+/**
+ * 视口对齐后换源（2026-12-11 线上回归）。
+ *
+ * 背景：`setWindowBounds` 一改窗口，这一路 screencast 就结束了（帧泵 EOF、画面定格）。
+ * Rust 侧重新建一路会话并把旧连接关掉，再把**带新代数**的 URL 交回来 —— 这层负责换 src。
+ */
+describe("cast store 视口对齐后换源", () => {
+  it("ready 时 retarget 只换 castUrl，status 不动", async () => {
+    const { adapter } = fakeIpc({ startUrl: "http://x/api/cast?session=yan" });
+    const store = createCastStore(adapter);
+
+    await store.start("yan");
+    store.retarget("yan", "http://x/api/cast?session=yan&gen=2");
+
+    const s = store.get("yan");
+    expect(s.status).toBe("ready");
+    expect(s.castUrl).toContain("gen=2");
+  });
+
+  it("不是 ready 就不换（三态不揉：空态不该被凭空翻成 ready）", async () => {
+    const { adapter } = fakeIpc({ startUrl: "" }); // 没开浏览器 ⇒ no-browser
+    const store = createCastStore(adapter);
+
+    await store.start("yan");
+    expect(store.get("yan").status).toBe("no-browser");
+
+    store.retarget("yan", "http://x/api/cast?gen=9");
+    expect(store.get("yan").castUrl).toBe("");
+  });
+
+  it("只换那一个 agent（切 agent 不串号）", async () => {
+    const { adapter } = fakeIpc({ startUrl: "http://x/api/cast?session=one" });
+    const store = createCastStore(adapter);
+
+    await store.start("a");
+    await store.start("b");
+    store.retarget("a", "http://x/api/cast?session=one&gen=2");
+
+    expect(store.get("a").castUrl).toContain("gen=2");
+    expect(store.get("b").castUrl).not.toContain("gen=2");
+  });
+});
