@@ -38,6 +38,15 @@ export function isScrollDiagEnabled(): boolean {
 export type ScrollSnapshot = {
   /** 会话身份（= agent id，来自 ChatView 的 resetKey） */
   key: string;
+  /**
+   * ⭐ 这一帧 `messages` **属于谁**（`chat.agentId`）。
+   *
+   * ⚠️ 它跟 `key` 不一致 = **错配帧**：界面已经切过去了，数据还没换过来。
+   * 那一刻 `msgs` / `streaming` / `gap` 量的都是**上一个人**的东西 ——
+   * 2026-12-11 那次误判就是栽在这儿（把 `key=er gap=2909` 当成了 er 的现场）。
+   * 看到 `owner !== key` 的条目，几何一律不能当判据。
+   */
+  owner: string;
   /** 当前消息条数 */
   msgs: number;
   /** 是否流式（isStreaming(messages)） */

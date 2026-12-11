@@ -2554,6 +2554,7 @@ const drafts = createDraftStore();
             drafts={drafts}
             growth={wb.growthOf(agent.id)}
             messages={chat.messages}
+            messagesOwner={chat.agentId}
             onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
             onStop={() => bus.emit({ type: "chat/stop" })}
             onContinue={() => {
