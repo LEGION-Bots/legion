@@ -58,6 +58,14 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
     /** 还有没有更老的 */
     hasOlder = false,
     messages,
+    /**
+     * ⭐⭐ `messages` 这份数据**属于谁**（`chat.agentId`）—— 一路传给 `ChatView` 的归属闸门。
+     *
+     * ⚠️ 它跟页面上高亮的 `agent.id` **不是一回事**：`agent` 换了是点下去就变，
+     *    `messages` 要等 `loadMessages()` 异步拉完/切完才换。两者之间那一帧就是
+     *    2026-12-11 那个假边沿的产地（详见 `ChatView` 的 `messagesOwner` 注释）。
+     */
+    messagesOwner,
     onSend,
     onStop,
     onContinue,
@@ -84,6 +92,8 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
     /** 还有没有更老的 */
     hasOlder?: boolean;
     messages: ChatMessage[];
+    /** `messages` 的归属（`chat.agentId`）；跟 `agent.id` 不一定同帧相等 */
+    messagesOwner: string;
     onSend: (text: string) => void;
     /** 用户按 STOP —— 只是「请求打断」，状态由 `done` 事件改 */
     onStop: () => void;
@@ -1056,6 +1066,7 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
       -->
       <ChatView
         {messages}
+        {messagesOwner}
         peerAvatar={agent?.avatar ?? "AI"}
         peerAvatarSpec={agent?.avatarSpec}
         scrollEl={msgsEl}

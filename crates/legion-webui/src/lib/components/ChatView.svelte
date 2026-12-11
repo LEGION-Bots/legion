@@ -81,6 +81,27 @@
      * 用户要看的是最新消息，不是上次滚到的位置。
      */
     resetKey = "",
+    /**
+     * ⭐⭐ `messages` 这份数据**属于谁**（`chat.agentId`）—— 流式边沿的归属闸门。
+     *
+     * ## 为什么需要（2026-12-11 煊真机，同一天 #717 换个形状又回来一次）
+     *
+     * 「当前会话」有**两个事实源**，而它们**不是同一帧更新**的：
+     *
+     * | 值 | 谁写 | 何时 | 决定 |
+     * |---|---|---|---|
+     * | `resetKey` | `selectAgent()` / 自动选中 | 同步，点下去就变 | 切会话 effect、诊断 `key` |
+     * | 本 prop | `loadMessages()`（`async`） | **晚一帧** | `messages` 里是谁的话 |
+     *
+     * 切人那一帧：`resetKey` 已经是新的了，`messages` 还是旧会话的。
+     * 那一刻「在不在流」量到的是**上一个人**的状态 —— 拿它写进新会话的流式基线，
+     * 下一帧真数据一到就是一条**假边沿** ⇒ `snapToTurnStart()` 把视口顶走。
+     *
+     * ⚠️ 缺省（`undefined`）= **调用方保证 `resetKey` 就是 `messages` 的归属**（两者同源）。
+     * 真链路是 `ChatPane` 传下来的；`StateWall` / probe 那些单会话小场景不传也对，
+     * 它们根本没有「两个源」这个前提。**多会话、会切人的地方必须传**。
+     */
+    messagesOwner,
     /** 是不是在底部（`$bindable`）—— 父组件据此显示「回到最底」按钮 */
     atBottom = $bindable(true),
     /** 「回到最底」的实现（`$bindable`）—— 在父组件调用 */
@@ -114,6 +135,7 @@
     hasOlder?: boolean;
     dayLabel?: (key: string) => string;
     resetKey?: string;
+    messagesOwner?: string;
     atBottom?: boolean;
     jumpToBottom?: () => void;
     turnStartOf?: (turnId: string) => number | undefined;
@@ -203,6 +225,8 @@
       const el = scrollEl;
       return {
         key: resetKey,
+        // 缺省 = 同源（见 props 上 `messagesOwner` 的注释）
+        owner: messagesOwner ?? resetKey,
         msgs: messages.length,
         streaming: isStreaming(messages),
         pinned: pinnedToBottom,
@@ -824,13 +848,46 @@
    */
   let streamBaseline: StreamBaseline = new Map();
   $effect(() => {
-    // ⚠️ 这两个读都要在依赖里：`messages` 变了要重算，
-    //    `resetKey`（切会话）变了也要重算 —— 不然新会话的基线永远建不起来。
+    // ⚠️ 这几个读都要在依赖里：`messages` 变了要重算，
+    //    `resetKey`（切会话）变了也要重算，`messagesOwner`（数据换过来了）同理 ——
+    //    不然新会话的基线永远建不起来。
     const key = resetKey;
+    // ⭐⭐ 这一帧的观测属于谁。切人那一帧 `messages` 还是**上一个人**的（`loadMessages` 异步晚一帧），
+    //    见 props 上 `messagesOwner` 的注释。缺省 = 同源（单会话小场景）。
+    const owner = messagesOwner ?? key;
     const flowing = isStreaming(messages);
     // noteStreaming 会把基线更新成 flowing，所以先读出「上一帧是什么」再调。
     const wasFlowing = streamBaseline.get(key) ?? false;
-    const justEnded = noteStreaming(streamBaseline, key, flowing);
+
+    /*
+     * ⭐⭐ 错配帧：观测属于别人 ⇒ **整帧丢弃，什么都不写**（2026-12-11 煊真机）。
+     *
+     * 现场（`legion-2026-12-11.jsonl`，本地 09:40:19）：
+     *
+     * ```text
+     * switch      key=yan  msgs=16  strm=True   prevKey=paxc   ← 16 条是 paxc 的
+     * stream-edge key=yan  msgs=16  from=False to=True         ← 拿 paxc 的「在流」给 yan 记了 true
+     * stream-edge key=yan  msgs=23  strm=False from=True justEnded=True
+     * turn-start  key=yan  gap=566                             ← 视口被顶走
+     * ```
+     *
+     * 注意：这里不写基线、不造边沿、也不碰 `pinnedToBottom`。
+     * 写 `false` 也是错的（会把「合法的历史」跟「帧 1 的垃圾」混成一样），
+     * 不写才是对的 —— 帧 2 就是这个会话**第一次被观测**，天然无边沿。
+     *
+     * 记一条现场再走：不记的话下次排障又只能靠推理，而 `switch` 那条只在切人瞬间抓一次。
+     */
+    if (owner !== key) {
+      scrollDiag("stream-edge", diagSnap(), {
+        from: wasFlowing,
+        to: flowing,
+        justEnded: false,
+        mismatched: true,
+      });
+      return;
+    }
+
+    const justEnded = noteStreaming(streamBaseline, key, owner, flowing);
     // 只在状态真正变化 / turn 结束时记 —— 流式持续期间 flowing 一直是 true，
     // 每帧记会刷屏且改变时序。这里记的是「边沿」，低频。
     if (flowing !== wasFlowing || justEnded) {
