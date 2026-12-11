@@ -50,6 +50,7 @@
   import { ipc } from "$lib/ipc";
   import { getCastStore } from "$lib/workbench/cast-store.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
   import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
 
   interface Props {
@@ -164,8 +165,13 @@
         <RotateCw />
       </Button>
       <form class="cast-address" onsubmit={submitAddress}>
-        <input
-          class="cast-address-input"
+        <!--
+          ⚠️ 用 Input 基元，不手搓裸 `<input>`（token 闸门「裸元素增长」会拦）。
+          视觉覆盖走 class（scoped `<style>` 不命中基元内部元素）：
+          h-7 对齐 toolbar 按钮的 size-7；底色跟投屏区同一档（--sunken）。
+        -->
+        <Input
+          class="h-7 min-w-0 flex-1 rounded-[min(var(--radius-sm),8px)] border-border bg-[var(--sunken)] text-[length:var(--fs-meta)] text-[color:var(--text-2)] placeholder:text-[color:var(--text-3)]"
           type="text"
           bind:value={address}
           placeholder={t().dock.castNav.addressPlaceholder}
@@ -212,7 +218,7 @@
     align-items: center;
     gap: var(--sp-1);
     padding: var(--sp-1) var(--sp-2);
-    border-bottom: 1px solid var(--border-1);
+    border-bottom: 1px solid var(--border);
     flex: none;
   }
 
@@ -221,22 +227,6 @@
     min-width: 0;
     display: flex;
     margin: 0;
-  }
-
-  .cast-address-input {
-    flex: 1;
-    min-width: 0;
-    padding: var(--sp-1) var(--sp-2);
-    font-size: var(--fs-meta);
-    color: var(--text-2);
-    background: var(--sunken);
-    border: 1px solid var(--border-1);
-    border-radius: var(--radius-sm);
-    outline: none;
-  }
-
-  .cast-address-input:focus {
-    border-color: var(--border-3);
   }
 
   .cast-view {
