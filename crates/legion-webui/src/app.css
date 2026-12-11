@@ -786,28 +786,50 @@ body {
   overflow: auto;
 }
 
-/* ---- 侧栏头像「忙碌环」：agent 在干活时，外圈环变成一段旋转的弧 ----
+/* ---- 侧栏头像「忙碌环」：agent 在干活时，一道亮头沿头像外圈匀速扫过 ----
  *
  * 用它的是 `App.svelte` 里那个 `<span class="agent-ring-busy">`，
- * 只在 `livePhaseOf(turn) !== "idle"` 时渲染 —— 判据和理由都在那段注释里。
+ * 只在 `isRingBusy(...)` 为真时渲染 —— 判据和理由在 App.svelte 那段大注释里。
  *
- * ## 为什么不是「一整圈环在转」
+ * ## 2026-12-11 改成跟后台任务胶囊同一门动画语言
  *
- * 圆是对称的，转 90° 跟没转在画面上**完全一样**。要让人看见它在动，
- * 必须先在环上挖一个缺口。所以这里画的是「3/4 弧」而不是「一整个环」。
+ * 原来是「3/4 弧 + transform 旋转」—— 本质一个 loading 半圆，
+ * 跟胶囊那道彗星扫光放一起是两副语言。现在换成同构的实现：
+ * 一小截亮头 + 渐隐尾巴，转的是 `conic-gradient(from ...)` 的角度，
+ * 2s 一圈（跟胶囊一致）。胶囊的实现见下面 `.proc-pill-edge`。
+ *
+ * ## 两条信息仍各占一个维度（B 方案的判据，别再合并）
+ *
+ * 形状学胶囊，但**颜色不跟着写死 `--primary`**：
+ *   · 忙不忙 → 有没有亮头在扫；
+ *   · 是我打开的 → 颜色（未选中 `--text-3` / 选中 `--primary`）。
+ * 若照搬胶囊的纯琥珀，一排里三个在忙时就分不出哪个是自己打开的
+ * （App.svelte 那段注释试过）。所以亮头色用组件传的 `--ring-c`。
  *
  * ## 形状怎么来的
  *
- *     conic-gradient   → 一张饼图，108°~360° 实心（即留 108° 缺口）
- *     mask（径向渐变） → 把半径 0~14px 挖空，只留 14~16px 那一圈
+ *     conic-gradient → 彗星头（200°~215° 全亮）+ 渐隐尾巴（150°~200°）
+ *     mask（径向渐变）→ 把半径 0~14px 挖空，只留 14~16px 那一圈
  *
- * 两个叠起来 = 一段 2px 粗的弧，正好落在常态那道 `ring-inset` 环的位置上
- * （inset ring 2px 也是 14~16px）—— 忙 / 不忙切换时环**不会跳位**。
+ * 2px 粗的一圈落在常态那道 `ring-inset` 环的位置上（inset ring 2px 也是
+ * 14~16px）—— 忙 / 不忙切换时环**不会跳位**。亮头首尾都在透明区
+ * （0°~150°、245°~360°）⇒ 转满一圈接回 0° 时**没有跳变**。
+ *
+ * ## 为什么不加胶囊那道 drop-shadow
+ *
+ * 胶囊的 `--primary` 恒为琥珀，加半透明琥珀光晕是「在跑」的强调。
+ * 这里的 `--ring-c` 未选中是**中性灰** —— 给灰亮头套琥珀光晕会把
+ * 本该中性的状态点亮，等于替「选中」说话。快通道里 B 版无光晕已认可。
  *
  * ⚠️ mask 里的 `#000` 不是「选了黑色」，是 alpha 掩码的「不透明」那一端。
  *    mask 只看 alpha，写什么不透明色都一样；`#000` 只是惯例。
  *    这个文件是 token 定义处，色值闸门不扫这里（见 `check-tokens.mjs`）。
  */
+@property --avatar-edge-a {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
 .agent-ring-busy {
   position: absolute;
   inset: 0;
@@ -827,10 +849,20 @@ body {
    *
    * ⇒ 值只写进 fallback 位：`var(--ring-c, var(--text-3))`。
    */
+  /*
+   * 彗星状（头亮、后面拖一条渐暗的尾）——角度分布跟 `.proc-pill-edge` 一致：
+   *   0°→150°    透明（头的前方干净，否则看着像「整圈在亮」）
+   *   150°→200°  渐亮 = 尾巴
+   *   200°→215°  全亮 = 头
+   *   215°→245°  快速收暗 = 头的后沿
+   *   245°→360°  透明
+   * 颜色走 `--ring-c`（未选中灰 / 选中琥珀），不写死 `--primary`。
+   */
   background: conic-gradient(
-    from 0deg,
-    transparent 0deg 108deg,
-    var(--ring-c, var(--text-3)) 108deg 360deg
+    from var(--avatar-edge-a),
+    transparent 0deg 150deg,
+    var(--ring-c, var(--text-3)) 200deg 215deg,
+    transparent 245deg 360deg
   );
   -webkit-mask: radial-gradient(
     farthest-side,
@@ -842,8 +874,13 @@ body {
     transparent calc(100% - var(--ring-w)),
     #000 calc(100% - var(--ring-w))
   );
-  /* 组件传 `--ring-anim: none`（外观设置里关了头像动画）—— 弧还在，只是不转 */
-  animation: var(--ring-anim, agent-ring-spin 1.1s linear infinite);
+  /*
+   * 关动画的真开关是 `.agent-ring-still` 类（由外观设置的 avatarAnim 控制），
+   * 它在下面、同层同特异性后置覆盖这里的 animation ⇒ 亮头还在、只是不扫。
+   * `--ring-anim` 是个逃生口：全仓没有任何组件给它赋过值，留着不删是
+   * 不扩大这次改动的范围；别再写「组件传 none」那种没发生过的注释。
+   */
+  animation: var(--ring-anim, avatar-edge-spin 2s linear infinite);
 }
 
 /* 外观设置里关了「头像动画」⇒ 环停住。
@@ -858,9 +895,9 @@ body {
   animation: none;
 }
 
-@keyframes agent-ring-spin {
+@keyframes avatar-edge-spin {
   to {
-    transform: rotate(360deg);
+    --avatar-edge-a: 360deg;
   }
 }
 
