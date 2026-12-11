@@ -1,6 +1,6 @@
 ---
 name: biaoqingbao
-description: **中文表情包/斗图素材库**（ChineseBQB 5842 条 + getActivity/EmojiPackage 2092 条，共 7934 条）。按关键词或分类搜图，返回 `![表情包:名](url)` markdown 片段，直接拼进回复就能显示图（熊猫头/金馆长/滑稽/程序员/撩妹/斗图/熊猫/哈哈哈等）。图片走远程 URL，本地只存索引。触发：用户要发表情包 / 斗图 / 找某类表情 / 要个图活跃气氛，或提到具体梗图时 load。
+description: **中文表情包/斗图素材库**（ChineseBQB 5842 条 + getActivity/EmojiPackage 2092 条，共 7934 条）。发表情包、斗图、活跃气氛，或用户发来表情想应景回一个时触发：先用本 skill 脚本搜出 markdown 片段（`![表情包:名](url)`）再拼进回复，别凭记忆编 URL。按关键词或分类搜图，命中即用即弃；图片走远程 URL，本地只存索引。
 version: 0.1
 ---
 
