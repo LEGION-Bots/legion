@@ -1343,6 +1343,12 @@ export const en: Messages = {
     },
     drawer: {
       close: "Close",
+      /** Bell (#1474): greyed out when unassigned or assigned to the user */
+      ringDisabled: "Assign this to an agent first, then you can nudge them",
+      /** Bell's default tooltip */
+      ringHint: "Nudge the assignee to look at this",
+      /** Brief "rang" feedback after a click */
+      ringSent: "Nudged",
       status: "Status",
       statusHint: "Click the circle in the list to change",
       /** two review buttons on done items (#1362) */

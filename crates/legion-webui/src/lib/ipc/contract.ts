@@ -3688,6 +3688,14 @@ export interface Commands {
   getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
   /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */
   setTodoNotifyEnabled: { args: { enabled: boolean }; result: void };
+  /**
+   * ⭐ **用户主动摇铃：叫这条 todo 的 assignee 来看**（#1474，详情面板铃铛）。
+   *
+   * 跟总开关无关 —— 用户显式点的动作不该被「关自动通知」吞掉。
+   * 后端按 id 取 item 再发信；未指派 / 非 agent / 不在册都会返回 error。
+   * 只通知 assignee，不通知 author；不抄 notes 正文（渐进式披露）。
+   */
+  ringTodoBell: { args: { id: string }; result: void };
 
   // ============ ⭐ 日志（崩溃留痕）============
 

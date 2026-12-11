@@ -2103,6 +2103,16 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.setTodoNotifyEnabled(args);
   },
+  /**
+   * #1474 摇铃的快通道实现：真环境会发一封信，这里只记一笔到 `__MOCK_BELLS__`，
+   * 供 CDP 断言「点了铃铛且只发了一次」。业务判据（发给谁 / 置灰）在真后端，
+   * 快通道只验接线通不通 —— 跟 mock 的一贯定位一致。
+   */
+  ringTodoBell: async (args) => {
+    await maybeDelay();
+    const g = globalThis as { __MOCK_BELLS__?: string[] };
+    (g.__MOCK_BELLS__ ??= []).push(args.id);
+  },
 
   // ---------- ⭐ 闹钟（假实现在 `lib/schedule/mock.ts`）----------
   //
