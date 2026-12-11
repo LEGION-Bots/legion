@@ -42,17 +42,21 @@ pub enum NavAction {
     Forward,
     Reload,
     Navigate(String),
+    /// 只读当前页面地址（打开投屏时回填地址栏），不导航。
+    Current,
 }
 
 impl NavAction {
     /// 从命令名（+ 可选地址）解析 —— 前端只传字符串，解析与纠错留在这边。
     ///
-    /// `kind` 取值：`back` / `forward` / `reload` / `navigate`。
+    /// `kind` 取值：`back` / `forward` / `reload` / `navigate` / `current`。
     pub fn parse(kind: &str, url: Option<&str>) -> Result<Self, String> {
         match kind.trim() {
             "back" => Ok(Self::Back),
             "forward" => Ok(Self::Forward),
             "reload" => Ok(Self::Reload),
+            // 只读不导航——打开投屏后回填地址栏。不接收 url。
+            "current" => Ok(Self::Current),
             "navigate" => {
                 let raw = url.unwrap_or("").trim();
                 if raw.is_empty() {
@@ -61,7 +65,7 @@ impl NavAction {
                 Ok(Self::Navigate(fill_scheme(raw)))
             }
             other => Err(format!(
-                "不认识的导航命令：{other}（只支持 back / forward / reload / navigate）"
+                "不认识的导航命令：{other}（只支持 back / forward / reload / navigate / current）"
             )),
         }
     }
@@ -345,6 +349,9 @@ pub fn cast_nav(profile: &Path, action: NavAction) -> Result<NavOutcome, String>
             .map_err(|e| format!("导航失败：{e}"))?;
             document_url(&opts)?
         }
+        // 只读，不导航。打开投屏后用它把浏览器当前地址回填到地址栏——
+        // 页面明明加载了，地址栏却是空的，这是真不一致（煊 2026-12-11）。
+        NavAction::Current => document_url(&opts)?,
     };
     Ok(NavOutcome { url })
 }
@@ -354,8 +361,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_accepts_the_four_commands() {
+    fn parse_accepts_all_five_commands() {
         assert_eq!(NavAction::parse("back", None).unwrap(), NavAction::Back);
+        assert_eq!(
+            NavAction::parse("current", None).unwrap(),
+            NavAction::Current,
+            "只读当前地址是回填地址栏的关键命令"
+        );
         assert_eq!(
             NavAction::parse("forward", None).unwrap(),
             NavAction::Forward

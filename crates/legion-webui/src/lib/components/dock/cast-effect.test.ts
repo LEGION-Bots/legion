@@ -33,8 +33,9 @@ const src = stripComments(
 describe("CastApp $effect 不读它写的 state（防 effect_update_depth_exceeded）", () => {
   it("⭐ store.start 调用必须包在 untrack 里", () => {
     // 不包的话 start() 同步段展开读 byAgent → effect 依赖它 → 写它触发自己 → 死环。
+    // start 后面接 .then 回填地址栏（2026-12-11）——那也是异步，不在 effect 同步段。
     expect(src, "store.start 脱离 untrack ⇒ 真机卡在 starting + effect 成环").toMatch(
-      /untrack\(\(\)\s*=>\s*void\s+store\.start\(id\)\)/,
+      /untrack\(\(\)\s*=>\s*void\s+store\.start\(id\)\.then\(/,
     );
   });
 
@@ -47,6 +48,24 @@ describe("CastApp $effect 不读它写的 state（防 effect_update_depth_exceed
 
   it("⭐ import 里确有 untrack（不是只改了调用名忘了 import）", () => {
     expect(src).toMatch(/import\s*\{[^}]*\buntrack\b[^}]*\}\s*from\s*"svelte"/);
+  });
+
+  it("⭐ 打开投屏后回填当前地址（castNav current）—— 页面有地址却空着是真不一致", () => {
+    expect(src, "start ready 后必须回填地址栏").toMatch(
+      /status === "ready"[^;]*syncAddress\(id\)/,
+    );
+    expect(src, "回填走只读的 current 命令，不导航").toMatch(
+      /cmd:\s*"current"/,
+    );
+  });
+
+  it("⭐ 外部打开按钮走 openWithDefault，且只对 http(s) 启用", () => {
+    expect(src, "地址栏的外部打开必须交给系统默认程序").toMatch(
+      /call\("openWithDefault"/,
+    );
+    expect(src, "外部打开按钮的可点判据要过 isOpenableUrl（挡 about:blank / chrome-error://）")
+      .toMatch(/disabled=\{!isOpenableUrl\(address\)/);
+    expect(src, "要有 isOpenableUrl 判据本身").toMatch(/function isOpenableUrl/);
   });
 
   it("state 的读取留在 $derived 模板侧，不在 $effect 里裸读 store.get", () => {

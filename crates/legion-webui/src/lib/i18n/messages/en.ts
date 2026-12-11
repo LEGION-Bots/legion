@@ -290,6 +290,7 @@ export const en: Messages = {
       reload: "Reload",
       go: "Open this address",
       addressPlaceholder: "Type an address and press Enter…",
+      openExternal: "Open in system browser",
       failed: "Navigation failed",
     },
     docApp: {

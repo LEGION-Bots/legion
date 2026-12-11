@@ -28,12 +28,15 @@
    * - 组件卸载（关 tab / 收起右栏重挂）→ cleanup 里 `close` 停帧泵。
    * - ⚠️ **切聊天不破坏宿主浏览器会话** —— close 只停帧流，不动浏览器/profile。
    *
-   * ## ⚠️ 地址栏初始是空的 —— 这是诚实的表示，不是漏做
+   * ## 地址栏：打开投屏后回填浏览器当前地址（2026-12-11 煊报不一致后补）
    *
-   * 当前 B 阶段没有「读当前 URL」的通道：`castStart` 只给 MJPEG URL，帧的 `css`/`url`
-   * 还在 `CastEvent::Frame` 里没往上传（§2.8 那层留着给 C）。
-   * 所以地址栏**只显示导航命令的返回值**（那是页面自己报的地址，可信），
-   * 不知道就不显示 —— 不猜一个假地址填进去。
+   * `castStart` 只给 MJPEG URL，但浏览器当前地址其实存在（`document_url()` 读
+   * `location.href` 即得）。以前地址栏只显示导航返回值 ⇒ 页面明明加载了、地址栏
+   * 却空着，是真不一致。现在 start 成功后调 `castNav {cmd:"current"}` 回填一次。
+   * 读不到（浏览器刚起/页面没报 href）就保持空，不猜地址。
+   *
+   * ⚠️ 这跟「navigation 返回值填地址栏」并存：回填是开场那一下，导航命令会在
+   * 之后持续更新。两者都是页面自己报的地址（可信），不是我们拼的。
    *
    * ## ⚠️ $effect 不读它写的 $state（同 runtimes.svelte.ts 文件头）
    *
@@ -53,6 +56,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
 
   interface Props {
     /** 当前会话的 agentId（`null` = 还没选中会话） */
@@ -84,12 +88,48 @@
     navError = "";
     // ⚠️ 必须 untrack：start() 同步段展开读 byAgent，不挡就会让本 effect
     //    依赖 byAgent，写它触发自己重跑 → effect_update_depth_exceeded（真机卡 starting）。
-    untrack(() => void store.start(id));
+    untrack(() =>
+      void store.start(id).then((state) => {
+        // 回填当前地址：只在真的 ready 之后读；切走了（cleanup 跑过）就不写旧地址。
+        if (state.status === "ready" && agentId === id) void syncAddress(id);
+      }),
+    );
     // cleanup：这个 agent 的 viewer 关了 / 切走了 ⇒ 停帧泵（不动浏览器）
     return () => {
       untrack(() => void store.close(id));
     };
   });
+
+  /**
+   * 打开投屏后回填浏览器当前地址。只读不导航（castNav current）。
+   * 读不到就保持空——不猜地址，也不弹红字（这是后台回填，不是用户点了导航）。
+   */
+  async function syncAddress(id: string) {
+    try {
+      const url = await ipc.call("castNav", { agent: id, cmd: "current" });
+      // 回填可能被切 agent / 关 tab 打断：只在仍是这一路时写。
+      if (url && agentId === id) address = url;
+    } catch {
+      // 静默：页面还没报 href / 浏览器刚起。地址栏留空是诚实表示。
+    }
+  }
+
+  /** 地址栏里的地址是不是能在系统浏览器打开的 http(s) 链接。 */
+  function isOpenableUrl(raw: string): boolean {
+    return /^https?:\/\//i.test(raw.trim());
+  }
+
+  /** 用系统默认浏览器打开地址栏当前地址。 */
+  async function openExternal() {
+    const url = address.trim();
+    if (!isOpenableUrl(url) || navBusy) return;
+    try {
+      await ipc.call("openWithDefault", { path: url });
+    } catch (e) {
+      // 打开失败要说原话——用户点了按钮没反应最难查。
+      navError = `${t().dock.castNav.failed}：${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
 
   /** 发一条导航命令。`url` 只有 navigate 用。 */
   async function navigate(cmd: "back" | "forward" | "reload" | "navigate", url?: string) {
@@ -254,6 +294,17 @@
           data-testid="dock-cast-address"
         />
       </form>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        title={t().dock.castNav.openExternal}
+        aria-label={t().dock.castNav.openExternal}
+        disabled={!isOpenableUrl(address) || navBusy}
+        data-testid="dock-cast-open-external"
+        onclick={() => void openExternal()}
+      >
+        <ExternalLink />
+      </Button>
     </div>
     {#if navError}
       <p class="cast-err" data-testid="dock-cast-nav-error">{navError}</p>

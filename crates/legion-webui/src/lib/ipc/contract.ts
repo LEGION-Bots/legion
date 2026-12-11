@@ -2868,12 +2868,12 @@ export interface Commands {
     args: {
       /** per-agent profile 的键（同 `castStart`） */
       agent: string;
-      /** `back` / `forward` / `reload` / `navigate` */
-      cmd: "back" | "forward" | "reload" | "navigate";
+      /** `back` / `forward` / `reload` / `navigate` / `current`（只读当前地址，回填地址栏） */
+      cmd: "back" | "forward" | "reload" | "navigate" | "current";
       /** 仅 `navigate` 用；不写 scheme 时由 Rust 侧补（本机补 http，其余 https） */
       url?: string;
     };
-    /** 导航完成后页面报的 URL */
+    /** 页面报的 URL（current 命令 = 当前地址，只读不导航） */
     result: string;
   };
   /**
