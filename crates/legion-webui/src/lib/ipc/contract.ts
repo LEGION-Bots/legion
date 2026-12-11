@@ -4408,6 +4408,30 @@ export interface Events {
   "doc:show": DocShowEvent;
 
   /**
+   * ⭐⭐ **agent 开了浏览器，让界面亮出右栏投屏口**（A 方案）。
+   *
+   * `legion_browser_ex` 默认无头开浏览器，agent 在背后操作用户看不见。
+   * 这条事件让 legion 像 `legion_show` 展示文档那样，把 agent 的浏览器操作
+   * 摆到右栏 —— 「legion 是 agent 的身体，让用户知道他的行动」。
+   *
+   * ## 为什么是独立事件，不是 `agent:stream` / `doc:show`
+   *
+   * `agent:stream` 要用户开着那个 agent 的聊天页才收得到（早退），
+   * 而这是动作指令，跟聊天页开没开无关 —— 同 `doc:show` 的理由。
+   * 不复用 `doc:show` 是因为语义不同（那个带 path/editing，这个只带 agentId）。
+   *
+   * ## 契约两头各写一遍
+   *
+   * | 那头 | 在哪 |
+   * |---|---|
+   * | 发 | `src-tauri/src/browser_notifier.rs`（`EVT_BROWSER_OPEN` + `BrowserOpenPayload`）|
+   * | 收 | 本文件 + `lib/browser/wire.ts` |
+   *
+   * 拼错了 Rust 编译不报错、前端也收不到（**静默**）⇒ 两边各有钉字面量的测试。
+   */
+  "browser:open": BrowserOpenEvent;
+
+  /**
    * ⭐ **微信扫码登录的进展**（2026-11-29）
    *
    * ## 为什么是事件而不是命令的返回值
@@ -4463,6 +4487,16 @@ export interface Events {
  * 路径不存在 / 不是 HTML 时界面会报错（工具那边已经掘过一次文件存在，
  * 但中间可能有竞态）。
  */
+export type BrowserOpenEvent = {
+  /**
+   * 哪个 agent 开的浏览器。
+   *
+   * ⚠️ 界面**只在它是当前会话时才亮投屏** —— 用户正在看 t2 时，
+   * t1 在后台开浏览器不该把他的右栏顶掉（不抢焦点）。
+   */
+  agentId: string;
+};
+
 export type DocShowEvent = {
   /**
    * 哪个 agent 展的。

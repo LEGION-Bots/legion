@@ -464,6 +464,8 @@ pub struct AgentService {
     todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
     /// ⭐ **闹钟改完通知界面**（2026-12-08）。同 `todo_notifier` 的理由。
     schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
+    /// ⭐ **agent 开浏览器后让界面亮出投屏**（A 方案）。同 `todo_notifier` 的理由。
+    browser_notifier: Arc<crate::browser_notifier::TauriBrowserNotifier>,
     /// ⭐ **agent 管理**（2026-12-07）—— 留一份是为了 `setup` 里补 `AppHandle`
     /// （`attach_agent_admin`）。`None` = 这个环境没开这个能力。
     ///
@@ -609,6 +611,8 @@ impl AgentService {
         //    ⚠️ 漏传的症状：agent 建了一个闹钟，用户开着面板就是看不见 ——
         //    而工具不报错、库也真写进去了。
         schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
+        // ⭐ **浏览器开屏通知口**（A 方案）—— 跟 `todo_notifier` 完全同构。
+        browser_notifier: Arc<crate::browser_notifier::TauriBrowserNotifier>,
         // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
         // **唯一真相源**，由 `main.rs` 构造一次。
         //
@@ -768,7 +772,11 @@ impl AgentService {
             //    一条事件不发：agent 觉得成了、库也真写了，而用户开着闹钟面板看到的是旧数据，
             //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
             .with_schedule_notify(Arc::clone(&schedule_notifier)
-                as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>);
+                as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>)
+            // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）。
+            //    漏掉这一行 ⇒ 浏览器照开、agent 照旧成功，只是右栏不亮 —— 用户看不到它。
+            .with_browser_notifier(Arc::clone(&browser_notifier)
+                as Arc<dyn legion_ides::browser_tool_ex::BrowserOpenNotifier>);
 
         // ⭐⭐ **生态架**（#4）`~/.agents/skills` —— **不在这里拼**。
         //
@@ -911,6 +919,7 @@ impl AgentService {
             doc_presenter: docs,
             todo_notifier,
             schedule_notifier,
+            browser_notifier,
             agent_admin,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
@@ -1310,6 +1319,15 @@ impl AgentService {
     /// 没补上的后果：agent 改了闹钟，界面不刷新，而工具不报错。
     pub fn attach_schedule_notifier(&self, app: tauri::AppHandle) {
         self.schedule_notifier.attach(app);
+    }
+
+    /// ⭐ **给浏览器开屏通知口补 `AppHandle`**（A 方案）。
+    ///
+    /// 跟 `attach_todo_notifier` **同一个时序**：`AgentService::new` 跑在
+    /// `tauri::Builder::build()` 之前，那时还没有 `AppHandle` ⇒ 起窗口后补一次。
+    /// 没补上的后果：agent 开了浏览器，右栏不亮投屏，而工具不报错。
+    pub fn attach_browser_notifier(&self, app: tauri::AppHandle) {
+        self.browser_notifier.attach(app);
     }
 
     /// ⭐ **给 agent 管理补 `AppHandle`**（2026-12-07）。

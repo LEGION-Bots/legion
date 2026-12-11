@@ -23,6 +23,31 @@ use computer_use::browser::{self, BrowserCommand, BrowserOptions, WaitSpec};
 use ides_core::tool::{Reflow, Tool, ToolSpec};
 use legion_core::vision::{clamp_max_side, encode_image};
 
+/// ⭐ **agent 开浏览器时，让用户看见**的界面出口（A 方案，照 `todo_tool::TodoNotifier` 同构）。
+///
+/// # 为什么需要这一层
+///
+/// `legion_browser_ex` 默认无头开浏览器，agent 在背后操作，用户**不知道它在做什么**。
+/// 煊定的语义：`legion` 是 agent 的身体，`legion_show` 靠 emit `doc:show` 让用户看见文档，
+/// browser 也要有同样的一帧通知 —— 打开时把右栏的投屏 app 亮出来。
+///
+/// 工具在 `legion-ides` 里跑、拿不到 `AppHandle`（铁律：不碰 tauri）⇒ 收窄成 trait 由装配点注入，
+/// 分工跟 `TodoNotifier` 一样：**执行体开浏览器、叫一声；壳把这件事翻译成事件**。
+///
+/// # ⚠️ 为什么不返回 `Result`（跟 `TodoNotifier` 一样，跟 `DocPresenter` 不一样）
+///
+/// 浏览器**已经开好了**是工具的成功判据；通知界面是副作用。通知失败时 agent 什么都做不了，
+/// 只会学会「我的操作失败了」这个错的结论 ⇒ fire-and-forget + 失败打日志，不让业务失败。
+///
+/// # ⚠️ 为什么带 `agent_id`
+///
+/// 投屏绑的是「用户当前会话」的浏览器。后台 agent 开浏览器**不能抢焦点**投错对象 ——
+/// 前端拿它跟当前会话比，只有一致时才开右栏（`doc:show` 同一条判据）。
+pub trait BrowserOpenNotifier: Send + Sync {
+    /// 浏览器 `open` 成功后叫一声。**不返回 Result、不 panic**。
+    fn opened(&self, agent_id: &str);
+}
+
 /// 一次打开的浏览器会话的**端点**（不是常驻连接）。
 ///
 /// `session` 是 `launch` 返回的真实 id（`browser-<ts>`，不是 owner）——
@@ -79,6 +104,11 @@ pub struct LegionBrowserToolEx {
     profile: Option<PathBuf>,
     /// 相对路径基准（#846），同 `read` / `write` / `bash` 的家。
     home: Option<PathBuf>,
+    /// ⭐ 打开成功后通知界面开右栏投屏口（装配点注入，`None` = 无界面）。
+    open_notifier: Option<Arc<dyn BrowserOpenNotifier>>,
+    /// 这个 agent 的 id（通知要带，前端据此判是不是当前会话）。
+    /// 同 profile：构造时绑死（`Tool::call()` 拿不到 turn 上下文）。
+    agent_id: Option<String>,
 }
 
 impl LegionBrowserToolEx {
@@ -90,7 +120,23 @@ impl LegionBrowserToolEx {
             last_shot: Arc::new(Mutex::new(None)),
             profile,
             home,
+            open_notifier: None,
+            agent_id: None,
         }
+    }
+
+    /// 接上「开浏览器后让界面看见」那个口。
+    ///
+    /// ⚠️ 传 `None` 是**合法**的（无头 / 测试），不是配错。
+    /// `agent_id` 与 notifier 一起给：缺 agent_id 时前端无法判归属，那就干脆不通知。
+    pub fn with_open_notifier(
+        mut self,
+        agent_id: Option<String>,
+        notifier: Option<Arc<dyn BrowserOpenNotifier>>,
+    ) -> Self {
+        self.agent_id = agent_id;
+        self.open_notifier = notifier;
+        self
     }
 
     pub fn profile(&self) -> Option<&Path> {
@@ -127,6 +173,8 @@ impl Tool for LegionBrowserToolEx {
         let last_shot = Arc::clone(&self.last_shot);
         let profile = self.profile.clone();
         let home = self.home.clone();
+        let open_notifier = self.open_notifier.clone();
+        let agent_id = self.agent_id.clone();
         tokio::task::spawn_blocking(move || {
             dispatch(
                 &action,
@@ -134,6 +182,10 @@ impl Tool for LegionBrowserToolEx {
                 &last_shot,
                 profile.as_deref(),
                 home.as_deref(),
+                OpenNotice {
+                    notifier: open_notifier.as_deref(),
+                    agent_id: agent_id.as_deref(),
+                },
                 &args,
             )
         })
@@ -163,16 +215,24 @@ impl Tool for LegionBrowserToolEx {
     }
 }
 
+/// 「通知界面」的出口 —— 谁通知（notifier）+ 通知谁（agent_id）成对出现。
+/// 绑成一个既有语义（两者一起才构成一次有效通知），也让 dispatch 从 8 参数回到 7。
+struct OpenNotice<'a> {
+    notifier: Option<&'a dyn BrowserOpenNotifier>,
+    agent_id: Option<&'a str>,
+}
+
 fn dispatch(
     action: &str,
     handle: &Arc<Mutex<Option<BrowserHandle>>>,
     last_shot: &Arc<Mutex<Option<PathBuf>>>,
     profile: Option<&Path>,
     home: Option<&Path>,
+    notice: OpenNotice<'_>,
     args: &serde_json::Value,
 ) -> Result<String> {
     match action {
-        "open" => action_open(handle, profile, home, args),
+        "open" => action_open(handle, profile, home, notice, args),
         "snapshot" => action_snapshot(handle, args),
         "eval" => action_eval(handle, args),
         "click" => action_click(handle, args),
@@ -201,6 +261,7 @@ fn action_open(
     handle: &Arc<Mutex<Option<BrowserHandle>>>,
     profile: Option<&Path>,
     home: Option<&Path>,
+    notice: OpenNotice<'_>,
     args: &serde_json::Value,
 ) -> Result<String> {
     let raw_url = args
@@ -287,7 +348,22 @@ fn action_open(
     *handle
         .lock()
         .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))? = Some(h);
+
+    // ⭐ 浏览器真开好了 ⇒ 叫界面一声（A 方案：只在 open 时一帧）。
+    signal_opened(notice.notifier, notice.agent_id);
+
     Ok(serde_json::to_string_pretty(&info)?)
+}
+
+/// 通知界面一声。**纯判据**，单独钉住「什么时候该叫」。
+///
+/// fire-and-forget：通知失败不让 open 失败 —— agent 的浏览器已经开好了。
+/// 缺 `agent_id` 就不通知：前端没法判归属，通知过去只会投错会话的屏。
+/// 缺 notifier 是合法的（无头 / 测试），不是配错。
+fn signal_opened(notifier: Option<&dyn BrowserOpenNotifier>, agent_id: Option<&str>) {
+    if let (Some(n), Some(id)) = (notifier, agent_id) {
+        n.opened(id);
+    }
 }
 
 // ─────────────── snapshot ───────────────
@@ -506,6 +582,60 @@ fn action_close(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 记录用的通知口 —— 只记「叫了几次、带的谁」。
+    struct RecordingNotifier {
+        calls: AtomicUsize,
+        last: Mutex<Option<String>>,
+    }
+    impl RecordingNotifier {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                last: Mutex::new(None),
+            }
+        }
+    }
+    impl BrowserOpenNotifier for RecordingNotifier {
+        fn opened(&self, agent_id: &str) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last.lock().unwrap() = Some(agent_id.to_string());
+        }
+    }
+
+    #[test]
+    fn signal_opened_calls_notifier_with_agent_id() {
+        let n = RecordingNotifier::new();
+        signal_opened(Some(&n), Some("t1"));
+        assert_eq!(n.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(n.last.lock().unwrap().as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn signal_opened_skips_when_agent_id_missing() {
+        // 缺 agent_id = 前端无法判归属 ⇒ 不通知（投错会话的屏比不投更糟）。
+        let n = RecordingNotifier::new();
+        signal_opened(Some(&n), None);
+        assert_eq!(n.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn signal_opened_is_noop_without_notifier() {
+        // 无头 / 测试环境没装通知口 —— 合法，不 panic。
+        signal_opened(None, Some("t1"));
+    }
+
+    #[test]
+    fn with_open_notifier_wires_both_fields() {
+        let n = Arc::new(RecordingNotifier::new());
+        let t = LegionBrowserToolEx::new(None, None).with_open_notifier(
+            Some("t2".into()),
+            Some(n.clone() as Arc<dyn BrowserOpenNotifier>),
+        );
+        assert_eq!(t.agent_id.as_deref(), Some("t2"));
+        assert!(t.open_notifier.is_some());
+    }
 
     #[test]
     fn profile_and_home_are_bound_at_construction() {

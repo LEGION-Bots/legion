@@ -209,6 +209,8 @@ pub struct ToolDeps {
     ///
     /// ⚠️ `None` **不是错**（无头环境合法）；生产漏接才是「agent 说建了、用户看不见」。
     pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
+    /// ⭐ agent 开浏览器后通知界面开投屏口（A 方案）。`None` = 无界面 / 测试。
+    pub browser_notify: Option<Arc<dyn crate::browser_tool_ex::BrowserOpenNotifier>>,
 }
 
 impl ToolDeps {
@@ -225,6 +227,7 @@ impl ToolDeps {
             todo_notify: None,
             agent_admin: None,
             schedule_notify: None,
+            browser_notify: None,
         }
     }
 
@@ -236,6 +239,18 @@ impl ToolDeps {
     /// 后者更难查（工具没报错、库也真写进去了）。
     pub fn with_todo_notify(mut self, notifier: Arc<dyn crate::todo_tool::TodoNotifier>) -> Self {
         self.todo_notify = Some(notifier);
+        self
+    }
+
+    /// ⭐ 接上「开浏览器后让界面开投屏口」那个口（A 方案）。
+    ///
+    /// ⚠️ 跟 `with_todo_notify` 同构：漏了这行，浏览器照开、agent 照旧成功，
+    ///    只是右栏不自动亮出投屏 —— 用户看不到 agent 在浏览器里做什么。
+    pub fn with_browser_notify(
+        mut self,
+        notifier: Arc<dyn crate::browser_tool_ex::BrowserOpenNotifier>,
+    ) -> Self {
+        self.browser_notify = Some(notifier);
         self
     }
 
@@ -376,6 +391,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         todo_notify,
         agent_admin,
         schedule_notify,
+        browser_notify,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -439,10 +455,13 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     )));
     // ⭐ 浏览器驱动·新地基（computer-use）。两个并存，描述里标清新老。
     // 稳定后这一行留着、把上面老工具那行摘掉即可切换（set.add 同名静默替换）。
-    set.add(Arc::new(crate::browser_tool_ex::LegionBrowserToolEx::new(
-        browser_profile,
-        agent_home,
-    )));
+    let browser_ex = crate::browser_tool_ex::LegionBrowserToolEx::new(browser_profile, agent_home);
+    // ⭐ A 方案：开浏览器后让界面亮出右栏投屏口。
+    //    agent_id 从 scope 取（构造时绑死），跟 profile 同源；没身份就不通知。
+    //    ⚠️ 缺 notifier 是合法的（测试/无头）—— 浏览器照常工作。
+    let browser_agent_id = scope.agent_id().map(str::to_string);
+    let browser_ex = browser_ex.with_open_notifier(browser_agent_id, browser_notify);
+    set.add(Arc::new(browser_ex));
     // ⭐ 抓网页正文（issue #441）—— **纯 HTTP**，不占浏览器会话。
     //
     // ## 为什么它跟在 browser 后面

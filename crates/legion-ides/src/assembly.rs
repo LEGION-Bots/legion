@@ -201,6 +201,12 @@ pub struct AssembleOpts {
     /// 而闹钟面板是按天铺的网格，少一行不会被当场发现。
     pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
 
+    /// ⭐ **agent 开浏览器后通知界面开投屏口**（A 方案）—— `None` = 这个环境没界面。
+    ///
+    /// 跟 `todo_notify` 同一条判据：工具在 ides 里跑、拿不到 `AppHandle`。
+    /// 不装的话浏览器照开、agent 照旧成功，只是右栏不会自动亮出投屏。
+    pub browser_notify: Option<Arc<dyn crate::browser_tool_ex::BrowserOpenNotifier>>,
+
     /// ⭐ **agent 管理**（2026-12-07）—— `None` = 这个环境不装 `legion_agent_*` 四条。
     ///
     /// ⚠️ 为什么它跟 `todo_notify` 一样走装配层而不是让工具自己想办法：
@@ -502,6 +508,7 @@ pub fn assemble_streaming_with_refresh(
         docs,
         todo_notify,
         schedule_notify,
+        browser_notify,
         agent_admin,
         git_email,
         git_username,
@@ -625,6 +632,10 @@ pub fn assemble_streaming_with_refresh(
     // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
     if let Some(n) = schedule_notify.clone() {
         deps = deps.with_schedule_notify(n);
+    }
+    // ⭐ agent 开浏览器后让界面开投屏口（A 方案）—— 同一条判据。
+    if let Some(n) = browser_notify.clone() {
+        deps = deps.with_browser_notify(n);
     }
     // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
     //    （不是「有但调不通」：后者会让它一直试）。
@@ -1167,6 +1178,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         docs,
         todo_notify,
         schedule_notify,
+        browser_notify,
         agent_admin,
         git_email,
         git_username,
@@ -1290,6 +1302,10 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
     if let Some(n) = schedule_notify.clone() {
         deps = deps.with_schedule_notify(n);
+    }
+    // ⭐ agent 开浏览器后让界面开投屏口（A 方案）—— 同一条判据。
+    if let Some(n) = browser_notify.clone() {
+        deps = deps.with_browser_notify(n);
     }
     // ⭐ agent 管理（2026-12-07）—— 不装的话 agent 的工具面里**压根没有**那四条
     //    （不是「有但调不通」：后者会让它一直试）。
