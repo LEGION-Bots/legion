@@ -2377,6 +2377,8 @@ mod model_cmds;
 mod todo_notifier;
 // ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
 mod schedule_notifier;
+// ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）—— 跟 `todo_notifier` 同一条纪律。
+mod browser_notifier;
 
 /// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
 ///
@@ -3434,6 +3436,11 @@ fn main() {
     //    这次不留「将来再补」（todo 那个 `Agent` 变体挂了两个月没人接）。
     let schedule_notifier = Arc::new(schedule_notifier::TauriScheduleNotifier::new());
 
+    // ⭐ **浏览器开屏通知口**（A 方案）—— agent 开浏览器后让右栏亮出投屏。
+    //
+    // ⚠️ 跟 `todo_notifier` 同一个时序理由（这里还没有 `AppHandle`，`setup` 里补）。
+    let browser_notifier = Arc::new(browser_notifier::TauriBrowserNotifier::new());
+
     // ⭐⭐ **skill 架子的唯一构造点**（2026-11-26 重构）
     //
     // ## ⚠️ 为什么只能在这里构造
@@ -3493,6 +3500,7 @@ fn main() {
         Arc::clone(&todo_notifier),
         // ⭐ 闹钟通知口（同上）。agent 建/改/删闹钟之后，用户开着的面板要跟着动。
         Arc::clone(&schedule_notifier),
+        Arc::clone(&browser_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
         // ⭐ agent 管理（2026-12-07）—— 工具侧出口；`setup` 里再补 `AppHandle`。
@@ -3598,6 +3606,8 @@ fn main() {
                         svc.attach_todo_notifier(app.handle().clone());
                         // ⭐ 闹钟同理（2026-12-08）—— 同一时序、同一句。
                         svc.attach_schedule_notifier(app.handle().clone());
+                        // ⭐ 浏览器开屏通知（A 方案）—— 同一时序、同一句。
+                        svc.attach_browser_notifier(app.handle().clone());
                         // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ agent 建了新伙伴，界面不刷新（不报错）。
                         svc.attach_agent_admin(app.handle().clone());

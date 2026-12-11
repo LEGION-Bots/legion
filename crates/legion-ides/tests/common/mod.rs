@@ -338,6 +338,7 @@ pub fn agent_for_test(
         docs: None,
         todo_notify: None,
         schedule_notify: None,
+        browser_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -367,6 +368,7 @@ pub fn streaming_agent_for_test(
         docs: None,
         todo_notify: None,
         schedule_notify: None,
+        browser_notify: None,
         git_email: None,
         git_username: None,
         git_remote_base: None,
@@ -404,6 +406,8 @@ pub struct TestAgent {
     /// agent 新建的那条会落在未来某一天的那一格里 —— 少一行不会被当场发现。
     /// ⇒ `tests/schedule_notify_wire.rs` 走真装配链验证这一格。
     schedule_notify: Option<std::sync::Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>>,
+    /// ⭐ agent 开浏览器后通知界面开投屏口（A 方案）—— 接线断言可用。
+    browser_notify: Option<std::sync::Arc<dyn legion_ides::browser_tool_ex::BrowserOpenNotifier>>,
     /// ⭐ git 提交签名邮箱（`None` = 没配，`bash` 回落 `{id}@legion.local`）。
     ///
     /// ## 为什么这个字段必须存在（而不只是硬编码 `None`）
@@ -512,6 +516,15 @@ impl TestAgent {
         self
     }
 
+    /// ⭐ 接上开浏览器后的投屏通知口（A 方案）—— 给接线断言用。
+    pub fn with_browser_notify(
+        mut self,
+        notifier: std::sync::Arc<dyn legion_ides::browser_tool_ex::BrowserOpenNotifier>,
+    ) -> Self {
+        self.browser_notify = Some(notifier);
+        self
+    }
+
     /// 工作台。
     /// ⭐ 装上 git 提交签名邮箱（`AgentProfile::git_email`）。
     ///
@@ -571,6 +584,7 @@ impl TestAgent {
             docs: self.docs,
             todo_notify: self.todo_notify,
             schedule_notify: self.schedule_notify,
+            browser_notify: self.browser_notify,
             // ⚠️ 默认 `None` —— 测试不装 agent 管理（它是壳的能力，
             //    替身会掩盖「谁真的有这个工具」这个问题）。
             agent_admin: None,
