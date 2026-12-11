@@ -880,6 +880,58 @@ async fn cast_nav(agent: String, cmd: String, url: Option<String>) -> Result<Str
     .map_err(|e| format!("导航任务执行失败：{e}"))?
 }
 
+/// ⭐ Phase3 · E 视口地基：把右栏面板尺寸变成浏览器窗口尺寸。
+///
+/// 帧 = 浏览器真实视口（投屏是只读 attach）。右栏是竖的、浏览器多半是横的，
+/// `object-fit: contain` 只会把一条横带居中（2026-12-11 实测：面板 577×922 vs
+/// 帧 512×203，**方向相反**，上下各空 386px）。这里改**真窗口**让帧比例等于面板比例，
+/// 前端那个 `contain` 就自然铺满。
+///
+/// ⚠️ 不开 `Emulation.setDeviceMetricsOverride`（造假视口，阿呆 #1436 反对的那条）：
+/// 页面按真实宽度重排，agent 和用户看的仍是同一个真页面（spec §2.6 已签字）。
+///
+/// ## 参数为什么包含屏幕尺寸
+///
+/// **无头 Chrome 的 `screen.availWidth/Height` 是虚拟的 800×600**（实测），不是真屏幕。
+/// 用它算「窗口能多大」会把所有面板都判成超屏。所以屏幕尺寸由前端（webview 的真实
+/// `window.screen`）传进来 —— 前端是这里唯一的真屏幕来源。
+///
+/// ⚠️ 重活进线程池：一条命令要 connect CDP + 设窗口 + 等 250ms 再读回来校验。
+#[tauri::command]
+async fn cast_fit(
+    agent: String,
+    panel_w: f64,
+    panel_h: f64,
+    screen_w: f64,
+    screen_h: f64,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        let out = legion_ides::cast_viewport::fit_window(
+            &profile,
+            legion_ides::cast_viewport::PanelSize {
+                w: panel_w,
+                h: panel_h,
+            },
+            legion_ides::cast_viewport::ScreenSize {
+                w: screen_w,
+                h: screen_h,
+            },
+        )?;
+        // 返回计划 + **实测**：实测与计划差 > 2px 就是被窗口管理器夹了（clamped），
+        // 那时比例不再等于面板、会留黑边 —— 前端据此可以做诊断，不要默不作声地宣称成功。
+        Ok(serde_json::json!({
+            "viewport": [out.plan.viewport.0, out.plan.viewport.1],
+            "actual": [out.actual.0, out.actual.1],
+            "note": out.plan.note.as_str(),
+            "clamped": out.clamped,
+            "chrome": [out.chrome.w, out.chrome.h],
+        }))
+    })
+    .await
+    .map_err(|e| format!("改窗口尺寸任务执行失败：{e}"))?
+}
+
 /// ⭐ **用外部浏览器窗口展示一个文件**（HTML 报告 / 任意浏览器能渲染的东西）。
 ///
 /// `--app` 模式：没有地址栏 / 标签栏 / 工具栏 —— 用户看到的只有内容本身。
@@ -3645,6 +3697,8 @@ fn main() {
             cast_close,
             // ⭐ Phase3 · 右栏 toolbar 导航控制面（同上，非 agent tool）
             cast_nav,
+            // ⭐ Phase3 · E 视口地基：面板尺寸 → 浏览器窗口尺寸（同上）
+            cast_fit,
             open_with_default,
             reveal_in_folder,
             // 气泡文件卡：批量判存在（#1285）

@@ -2866,6 +2866,50 @@ export interface Commands {
     /** 导航完成后页面报的 URL */
     result: string;
   };
+  /**
+   * ⭐ **Phase3 右栏投屏 · 视口跟随**（E 阶段）：面板尺寸 → 浏览器窗口尺寸。
+   *
+   * 帧 = 浏览器真实视口（投屏是只读 attach）。右栏是竖的、浏览器多半是横的，
+   * `object-fit: contain` 只会把一条横带居中。这条命令改**真窗口**，让帧比例等于
+   * 面板比例，前端那个 `contain` 就自然铺满。
+   *
+   * ⚠️ **不用 `Emulation.setDeviceMetricsOverride`**（造假视口，阿呆 #1436 反对的那条）：
+   * 页面按真实宽度重排，agent 和用户看的仍是同一个真页面（spec §2.6 已签字）。
+   *
+   * ## 为什么屏幕尺寸由前端传
+   *
+   * **无头 Chrome 的 `screen.availWidth/Height` 是虚拟的 800×600**（实测），不是真屏幕。
+   * 用它算「窗口能多大」会把所有面板都判成超屏 —— 前端是这里唯一的真屏幕来源。
+   *
+   * ## 失败是退化，不是故障
+   *
+   * 对齐失败时画面**还在**，只是会留黑边 ⇒ 前端不把红字糊到画面上（`console.warn` 留痕）。
+   * 返回的 `clamped=true` 是另一种情况：命令成功了，但窗口被管理器夹过（比例不再相等）。
+   */
+  castFit: {
+    args: {
+      /** per-agent profile 的键（同 `castStart`） */
+      agent: string;
+      /** 投屏容器的 CSS 宽高（`getBoundingClientRect`） */
+      panelW: number;
+      panelH: number;
+      /** webview 的真实屏幕可用区（CSS px）—— 不能用页面报的（无头下是假的） */
+      screenW: number;
+      screenH: number;
+    };
+    result: {
+      /** 计划要的视口尺寸（= 目标帧尺寸） */
+      viewport: [number, number];
+      /** 设完之后实测的视口尺寸（可能被窗口管理器夹） */
+      actual: [number, number];
+      /** exact / enlarged / screen-clamped / downscaled */
+      note: string;
+      /** 实测与计划差 > 2px ⇒ 被夹过（比例可能不再等于面板，会留黑边） */
+      clamped: boolean;
+      /** 实测的窗口−视口固定偏移（无头 22×98 / 有头 15×94，只做记录） */
+      chrome: [number, number];
+    };
+  };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {
     args: { path: string };

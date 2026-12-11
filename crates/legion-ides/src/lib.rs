@@ -33,6 +33,8 @@ pub mod browser_tool_ex;
 pub mod cast_control;
 /// Phase2 · 右栏投屏执行体（壳 command 调，不是 agent tool）。
 pub mod cast_tool;
+/// Phase3 · E 视口地基：面板尺寸 → 浏览器窗口尺寸（壳 command 调，不是 agent tool）。
+pub mod cast_viewport;
 pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod datapro_tool;

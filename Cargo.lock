@@ -3105,8 +3105,10 @@ version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chromiumoxide",
  "chrono",
  "computer-use",
+ "futures",
  "ides-core",
  "ides-llm-chat",
  "image",

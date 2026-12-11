@@ -605,6 +605,18 @@ ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-f
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
 ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "050f74063319d4aa54b66b9b150519b8e730628a" }
 
+# ── E 视口地基（Browser.getWindowForTarget / Browser.setWindowBounds）──
+#
+# ⚠️ chromiumoxide 的版本必须与 computer-use 的 `cdp` feature **完全相同**（0.9.1），
+#    否则 cargo 会拉两份，CDP 类型两边对不上（跟 ides-core/ides-llm-chat 同一条纪律）。
+# 三个都**已在 Cargo.lock 里**（computer-use 用着）⇒ 零新增下载。
+# ⚠️ default-features = false 是照 computer-use 抄的：它那样配能跑通 attach。
+chromiumoxide = { version = "0.9.1", default-features = false }
+# ⚠️ tokio 已在上面（第 45 行）声明过了 —— `rt-multi-thread` + `time` 足够，
+#    这里**不能**再声明一次（duplicate key，manifest 直接加载失败）。
+# chromiumoxide 的 handler 是 futures::Stream，要 StreamExt 才能驱动它。
+futures = { version = "0.3", default-features = false, features = ["std"] }
+
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
 

@@ -1099,6 +1099,24 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     throw new Error("快通道没有真浏览器，导航不可用 —— 请在桌面端试");
   },
+  /**
+   * Phase3 视口跟随 —— 快通道里**永远不会被调用**：`castStart` 返回空串 ⇒
+   * CastApp 停在空态、渲染不到投屏容器 ⇒ 没尺寸可量。
+   *
+   * ⚠️ 不报错（跟 `castNav` 不同）：那是用户**点了按钮**，静默失败会让人以为功能坏了；
+   * 这里根本没人点，报错只会给控制台添噪声。也不编一个「已对齐」的假结果 ——
+   * 全 0 + note 中性值，真跑起来也看得出来它没真对齐。
+   */
+  castFit: async () => {
+    await maybeDelay();
+    return {
+      viewport: [0, 0] as [number, number],
+      actual: [0, 0] as [number, number],
+      note: "exact",
+      clamped: false,
+      chrome: [0, 0] as [number, number],
+    };
+  },
 
   /**
    * ⭐ 账户夹具 —— **三态可切**（看界面用，不改真数据）。
