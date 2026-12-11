@@ -535,6 +535,14 @@ export const zh = {
       openAnother: "打开另一份…",
       /** 读文件失败 */
       openFailed: (msg: string) => `打开失败：${msg}`,
+      /** #1468 空态：最近打开的搜索框 / 列表三态 / workspace 入口 */
+      searchRecent: "搜索最近打开的文档…",
+      recentEmpty: "还没有最近打开的文档",
+      recentNoMatch: "最近打开里没有匹配的",
+      recentLoading: "正在读取最近打开…",
+      recentFailed: (msg: string) => `最近打开读不出来：${msg}`,
+      openWorkspace: "打开 agent workspace",
+      workspaceFailed: (msg: string) => `workspace 打不开：${msg}`,
       /** 引用了但输入框不在（必须说，否则像按钮坏了） */
       /** 「⋯」菜单的 aria-label / title（图标按钮没有文字，必须给读屏一个名字） */
       more: "更多操作",

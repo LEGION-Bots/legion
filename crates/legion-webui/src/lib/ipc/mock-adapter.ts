@@ -1435,6 +1435,30 @@ export const mockHandlers: MockHandlers = {
     console.info("[mock] revealInFolder（快通道无文件管理器，未真实定位）:", path);
   },
 
+  /** #1468：记一笔最近打开（同 path 去重顶最新，留最近 30 条）。 */
+  recordDocOpen: async ({ agentId, path, kind, openedAt }) => {
+    void agentId; // 快通道历史不按 agent 分家（模块级共享），形状跟真环境一致即可
+    await maybeDelay();
+    const existing = MOCK_DOC_HISTORY.findIndex((e) => e.path === path);
+    if (existing >= 0) MOCK_DOC_HISTORY.splice(existing, 1);
+    MOCK_DOC_HISTORY.unshift({ path, kind, openedAt });
+    if (MOCK_DOC_HISTORY.length > 30) MOCK_DOC_HISTORY.length = 30;
+  },
+
+  /** #1468：最近打开列表（倒序）。 */
+  recentDocs: async ({ agentId, limit }) => {
+    await maybeDelay();
+    // 快通道不按 agent 分家（历史是模块级共享的），但形状跟真环境一致。
+    void agentId;
+    return MOCK_DOC_HISTORY.slice(0, Math.max(0, limit)).map((e) => ({ ...e }));
+  },
+
+  /** #1468：当前 agent 的 workspace 路径（假路径，形状对）。 */
+  agentWorkspacePath: async ({ agent }) => {
+    await maybeDelay();
+    return `${MOCK_PROFILES_ROOT}/../workspace/${agent}`;
+  },
+
   /**
    * 批量判本地文件在不在（#1285）—— 快通道**没有磁盘**，只能答「不知道」。
    *
@@ -2937,6 +2961,12 @@ const MOCK_DOC_TXT = [
 ].join("\n");
 
 let MOCK_CURRENT: import("./contract").ShowResult | null = null;
+
+/**
+ * #1468：快通道的「最近打开」历史（进程内，重启就没——真环境是 SQLite）。
+ * 判据跟 core 一致：同 (agent, path) 去重顶最新，倒序，留最近 30 条。
+ */
+const MOCK_DOC_HISTORY: import("./contract").DocHistoryEntry[] = [];
 
 /**
  * 快通道认的代码后缀 —— **第四份后缀清单**（Rust `CODE_EXTS` 才是真相）。

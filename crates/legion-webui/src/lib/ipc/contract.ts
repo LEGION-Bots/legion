@@ -472,6 +472,16 @@ export type OpenedBrowser = {
  *
  * **一个 tool 两个面**：agent 拿到的是同一个形状，界面拿到的也是。
  */
+/** ⭐ 最近打开文档列表的一项（`legion_core::doc_history::DocHistoryEntry`）。 */
+export type DocHistoryEntry = {
+  /** 原件路径 */
+  path: string;
+  /** viewer id（真相在 core 的表里） */
+  kind: ViewerId;
+  /** 打开时刻（Unix 毫秒） */
+  openedAt: number;
+};
+
 export type ShowResult = {
   /**
    * ⭐ 怎么呈现的（对应 Rust 的 `document::ShowMode`，**三档**）。
@@ -3064,6 +3074,26 @@ export interface Commands {
   revealInFolder: {
     args: { path: string };
     result: void;
+  };
+  /**
+   * ⭐ **记一笔「这个 agent 刚打开了这份」**（#1468）。
+   *
+   * 写入点在前端 DocApp 加载成功处（两条展示路都汇聚于此）。
+   * 同一 `(agent, path)` 去重、顶到最新；每 agent 留最近 30 条。
+   */
+  recordDocOpen: {
+    args: { agentId: string; path: string; kind: ViewerId; openedAt: number };
+    result: void;
+  };
+  /** ⭐ 这个 agent 最近打开的文档，倒序（#1468）。 */
+  recentDocs: {
+    args: { agentId: string; limit: number };
+    result: DocHistoryEntry[];
+  };
+  /** ⭐ 当前聊天 agent 的 workspace 绝对路径（#1468，给「打开 workspace」按钮）。 */
+  agentWorkspacePath: {
+    args: { agent: string };
+    result: string;
   };
   /**
    * ⭐ **批量**判「这些本地路径现在还在不在」（#1285 气泡文件卡）。

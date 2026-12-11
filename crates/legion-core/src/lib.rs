@@ -57,6 +57,8 @@ pub mod builtin;
 /// 答案完全不同 ⇒ 组装方只认 trait，不认来源。
 pub mod credentials;
 pub mod delta_counter;
+/// ⭐ **最近打开的文档历史**（issue #1468）—— 按 agent 持久化的列表，跟 `shown` 正交。
+pub mod doc_history;
 /// ⭐ **文档域**：PDF 标注的读写（供 `legion_show` 用）。
 /// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
 pub mod document;

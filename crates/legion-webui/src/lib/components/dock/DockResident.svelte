@@ -118,7 +118,7 @@
       也不该出现「连接中」那种状态。加第二种内置 app ⇒ 这里多一支。
     -->
     {#if app.mount.app === "doc-viewer"}
-      <DocApp {doc} />
+      <DocApp {doc} {agentId} />
     {:else if app.mount.app === "browser-cast"}
       <CastApp {agentId} />
     {/if}

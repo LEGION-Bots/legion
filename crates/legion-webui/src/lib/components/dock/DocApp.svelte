@@ -32,11 +32,24 @@
   import { ipc } from "$lib/ipc";
   import { documentStore } from "$lib/document/store.svelte";
   import { viewerFor } from "$lib/document/viewer-registry";
+  import { agoOf } from "$lib/document/pending";
+  import {
+    getRecentDocsStore,
+    type RecentDocsStore,
+  } from "$lib/document/recent-docs.svelte";
   import type { DocRef } from "$lib/workbench/model";
   import type { ViewerId } from "$lib/ipc/contract";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-  import { AppWindow, Download, FileText, FolderOpen, MoreHorizontal } from "@lucide/svelte";
+  import {
+    AppWindow,
+    Download,
+    FileText,
+    FolderOpen,
+    MoreHorizontal,
+    Search,
+  } from "@lucide/svelte";
 
   /**
    * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
@@ -50,7 +63,31 @@
    *
    * `null` = 这是个**空态文档 tab**（从启动台点「文档」开出来的那个）。
    */
-  let { doc }: { doc: DocRef | null } = $props();
+  let {
+    doc,
+    /**
+     * 这份文档属于哪个会话的 agent（= `activeAgentId`）。
+     * 空态「最近打开」按它查、workspace 按钮按它开；记历史也记到它名下。
+     */
+    agentId = null,
+  }: { doc: DocRef | null; agentId?: string | null } = $props();
+
+  /** 最近打开（单例 store，见文件头「为什么是单例」）。 */
+  const recent: RecentDocsStore = getRecentDocsStore();
+
+  /**
+   * 最近列表项的整行按钮 —— 跟 PendingDocsBar 同一条：`variant="link"` 是唯一不带
+   * 底色的 variant，且样式全用 tailwind class（`<style>` 的 scoped 规则不命中
+   * `<Button>` 传进来的 class，见 PendingDocsBar 文件头那段坑）。
+   */
+  const ROW_BTN =
+    "w-full justify-start gap-2 no-underline border-0 bg-transparent cursor-pointer " +
+    "rounded-[var(--r-sm)] text-left font-normal px-2 py-1.5 text-xs text-[color:var(--text-1)]";
+
+  /** 空态搜索框的输入。 */
+  let search = $state("");
+  /** 点 workspace 按钮时的即时反馈（成功不弹、失败要说）。 */
+  let workspaceError = $state<string | null>(null);
 
   /**
    * ⭐ **这一份归哪个 viewer** —— 由 `docInfo` 给（判据在 Rust 那张表里）。
@@ -88,6 +125,10 @@
       loadedPath = null;
       error = null;
       actionError = null;
+      workspaceError = null;
+      // ⭐ 1468 号需求：空态要显示「最近打开」。按当前会话的 agent 查。
+      if (agentId) void recent.load(agentId);
+      else recent.clear();
       return;
     }
     void load(d.path, d.editing);
@@ -111,6 +152,10 @@
     try {
       const meta = await ipc.call("docInfo", { path });
       kind = meta.kind;
+      // ⭐ 1468 号需求：这份真的加载出来了 ⇒ 记一笔到当前会话 agent 名下。
+      //    两条展示路（人点「打开」、agent 交付）都汇聚到 load，所以这里一个写入点就够。
+      //    记在 docInfo 成功之后：读不到的路径不该进「最近打开」。
+      if (agentId) recent.record(agentId, path, meta.kind);
       const v = viewerFor(meta.kind);
       // ⚠️ `v` 为 null = 表里没有这一档。六七档全接了，所以这是**契约漂了**
       //    （`VIEWER_IDS` 加了一项却没接）—— 模板里那格兜底是告示牌，不是正常路径。
@@ -192,8 +237,14 @@
 
   /** 文件名（只显示名字，完整路径放 title —— 右栏窄）。 */
   function baseName(p: string): string {
-    const parts = p.split(/[\\/]/);
+    const parts = p.split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || p;
+  }
+
+  /** 父目录名（副行给一点来源线索，不重复完整路径）。 */
+  function dirName(p: string): string {
+    const parts = p.split(/[\\/]/).filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 2] : "";
   }
 
   /**
@@ -217,6 +268,48 @@
     } catch (e) {
       actionError = t().docViewer.openFailed(errText(e));
     }
+  }
+
+  /** 1468 号需求：点「最近打开」里的一项 —— 跟人点「打开」走同一条路（documentStore.show）。 */
+  async function openRecent(path: string): Promise<void> {
+    error = null;
+    workspaceError = null;
+    try {
+      await documentStore.show(path);
+    } catch (e) {
+      error = t().dock.docApp.openFailed(errText(e));
+    }
+  }
+
+  /** 1468 号需求：在系统文件管理器里打开当前 agent 的 workspace。 */
+  async function openWorkspace(): Promise<void> {
+    if (!agentId) return;
+    workspaceError = null;
+    try {
+      const path = await ipc.call("agentWorkspacePath", { agent: agentId });
+      await ipc.call("revealInFolder", { path });
+    } catch (e) {
+      workspaceError = t().dock.docApp.workspaceFailed(errText(e));
+    }
+  }
+
+  /** 1468 号需求：搜索框过滤（文件名 + 全路径，纯前端 —— 历史条数有上限）。 */
+  const filteredRecent = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return recent.all;
+    return recent.all.filter(
+      (e) => e.path.toLowerCase().includes(q) || baseName(e.path).toLowerCase().includes(q),
+    );
+  });
+
+  /** 「多久以前」—— 跟 PendingDocsBar 同一套口径，不另造。 */
+  function agoText(at: number): string {
+    const a = agoOf(at, Date.now());
+    const d = t().dock;
+    if (a.unit === "now") return d.pendingAgoNow;
+    if (a.unit === "min") return d.pendingAgoMin.replace("{n}", String(a.n));
+    if (a.unit === "hour") return d.pendingAgoHour.replace("{n}", String(a.n));
+    return d.pendingAgoDay.replace("{n}", String(a.n));
   }
 
   function errText(e: unknown): string {
@@ -361,10 +454,78 @@
         center 一个按钮，别自己加戏）。
       -->
       <div class="empty" data-testid="doc-app-empty">
-        <FileText class="empty-icon" aria-hidden="true" />
-        <p class="empty-title">{t().dock.docApp.noDoc}</p>
-        <Button size="sm" data-testid="doc-app-open" onclick={pick}>
-          {t().dock.docApp.open}
+        <!--
+          ⭐ 1468 号需求：空态从「图标 + 一句话 + 一个按钮」重做成「最近打开」入口。
+          搜索框替掉原来那三件套 —— 它既是找回旧文档的主入口，也顺手能做「打开新的」。
+          沿用 PendingDocsBar 的整行可点、hover 让位手感，不另起视觉语言。
+        -->
+        <div class="empty-head">
+          <div class="search-wrap">
+            <Search class="search-icon" aria-hidden="true" />
+            <Input
+              class="search-input"
+              data-testid="doc-app-search"
+              type="text"
+              placeholder={t().dock.docApp.searchRecent}
+              bind:value={search}
+            />
+          </div>
+          <Button size="sm" data-testid="doc-app-open" onclick={pick}>
+            {t().dock.docApp.open}
+          </Button>
+        </div>
+
+        {#if filteredRecent.length > 0}
+          <ul class="recent-list" data-testid="doc-app-recent-list">
+            {#each filteredRecent as e (e.path)}
+              <li>
+                <Button
+                  variant="link"
+                  class={ROW_BTN + " group/item"}
+                  data-testid="doc-app-recent-item"
+                  title={e.path}
+                  onclick={() => void openRecent(e.path)}
+                >
+                  <FileText class="size-3.5 flex-none text-[color:var(--text-4)]" aria-hidden="true" />
+                  <span class="truncate">{baseName(e.path)}</span>
+                  <span class="truncate text-[color:var(--text-4)]">{dirName(e.path)}</span>
+                  <span
+                    class="ms-auto flex-none tabular-nums text-[color:var(--text-4)] group-hover/item:hidden"
+                  >
+                    {agoText(e.openedAt)}
+                  </span>
+                  <span
+                    class="ms-auto hidden flex-none text-[color:var(--text-2)] group-hover/item:inline"
+                  >
+                    {t().dock.pendingOpen}
+                  </span>
+                </Button>
+              </li>
+            {/each}
+          </ul>
+        {:else if recent.busy}
+          <p class="empty-sub">{t().dock.docApp.recentLoading}</p>
+        {:else if recent.lastError}
+          <p class="empty-sub err">{t().dock.docApp.recentFailed(errText(recent.lastError))}</p>
+        {:else if search.trim()}
+          <p class="empty-sub">{t().dock.docApp.recentNoMatch}</p>
+        {:else}
+          <p class="empty-sub">{t().dock.docApp.recentEmpty}</p>
+        {/if}
+
+        {#if workspaceError}
+          <p class="empty-sub err" data-testid="doc-app-workspace-error">{workspaceError}</p>
+        {/if}
+        <Button
+          variant="link"
+          size="sm"
+          class="workspace-link"
+          data-testid="doc-app-open-workspace"
+          disabled={!agentId}
+          onclick={() => void openWorkspace()}
+        >
+          <FolderOpen class="size-4" aria-hidden="true" />
+          {t().dock.docApp.openWorkspace}
         </Button>
       </div>
     {:else if ViewerComp && ready}
@@ -424,36 +585,75 @@
   }
 
   /*
-   * ⭐ **空态**（2026-11-26）：一个图标、一句话、一个动作，居中。
+   * ⭐ **空态**（1468 号需求重做）：搜索 + 最近打开 + workspace 入口。
    *
-   * 居中而不是左对齐：它在一整块空白画布中央，左对齐会飘在一角，
-   * 读起来像“出错了”而不是“等你开始”。
+   * 从「居中一个按钮」改成「顶部横排 + 列表 + 底部入口」—— 它现在是一个
+   * 找回旧文档的入口，不是一个邀请页。左对齐贴栏，列表自己滚动。
    */
   .empty {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
     gap: var(--sp-3);
-    padding: var(--sp-4);
-    text-align: center;
+    padding: var(--sp-3) var(--sp-4);
+    overflow: hidden;
   }
 
-  /* 图标用**最弱**那档灰（`--text-5` 的语义注释自己写着“空态”）—— 它不是重点，按钮才是 */
-  .empty :global(.empty-icon) {
-    width: var(--sp-6);
-    height: var(--sp-6);
-    color: var(--text-5);
-    stroke-width: 1.5;
+  /* 搜索框 + 「打开文档」按钮同一行，搜索框吃掉剩余宽度。 */
+  .empty-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 0 auto;
   }
 
-  .empty-title {
+  .search-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: var(--sp-2);
+    top: 50%;
+    transform: translateY(-50%);
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--text-4);
+    pointer-events: none;
+  }
+
+  /* 搜索框左侧给图标留位。 */
+  .empty :global(.search-input) {
+    padding-left: var(--sp-6);
+  }
+
+  .recent-list {
+    flex: 1;
+    min-height: 0;
     margin: 0;
-    font-size: var(--fs-name);
-    font-weight: var(--fw-strong);
-    color: var(--text-2);
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+  }
+
+  .empty-sub {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  .empty-sub.err {
+    color: var(--danger);
+    white-space: pre-wrap;
+  }
+
+  .workspace-link {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    gap: var(--sp-2);
   }
 
   /* viewer 的容器：各 viewer 自己决定怎么铺满它 */
