@@ -29,6 +29,8 @@ pub mod assembly;
 pub mod audit_tool;
 pub mod browser_tool;
 pub mod browser_tool_ex;
+/// Phase3 · 右栏 toolbar 的导航控制面（壳 command 调，不是 agent tool）。
+pub mod cast_control;
 /// Phase2 · 右栏投屏执行体（壳 command 调，不是 agent tool）。
 pub mod cast_tool;
 pub mod chat_adapter;

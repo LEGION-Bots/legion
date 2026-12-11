@@ -2836,6 +2836,36 @@ export interface Commands {
     args: { agent: string };
     result: void;
   };
+  /**
+   * ⭐ **Phase3 右栏投屏 · 导航控制面**（toolbar 的后退 / 前进 / 刷新 / 地址栏）。
+   *
+   * Rust 侧 `cast_nav(agent, cmd, url)`：读 cdp-port → `computer_use::browser::run`
+   * 在 `Page` domain 上执行 → **返回导航完成后页面报的 URL**（不是我们请求的，
+   * 重定向会体现在这里）。
+   *
+   * ## 为什么单独一条命令，不挂在 `castStart` 上
+   *
+   * 控制面与数据面分离（spec §2.2 / §6）：帧走 local_server 的 MJPEG，命令过 IPC，
+   * 两边**各开各的 CDP 连接**（spec §2.7 A2）。
+   *
+   * ## 失败一律报错，不静默
+   *
+   * 没开浏览器 / 多 tab 无法判定目标 / CDP 超时 —— 都抛，不做「当作成功」。
+   * 尤其是多 tab：`computer-use` 只在**单页面**时自动选，多页面要求显式指定，
+   * 而 toolbar 现在不指定 ⇒ 宁可报错也不猜要导航哪一页。
+   */
+  castNav: {
+    args: {
+      /** per-agent profile 的键（同 `castStart`） */
+      agent: string;
+      /** `back` / `forward` / `reload` / `navigate` */
+      cmd: "back" | "forward" | "reload" | "navigate";
+      /** 仅 `navigate` 用；不写 scheme 时由 Rust 侧补（本机补 http，其余 https） */
+      url?: string;
+    };
+    /** 导航完成后页面报的 URL */
+    result: string;
+  };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {
     args: { path: string };

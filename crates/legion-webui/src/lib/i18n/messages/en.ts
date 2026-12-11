@@ -279,6 +279,19 @@ export const en: Messages = {
     castIdle: "No cast yet — click to watch this partner's browser",
     castNoBrowser: "No browser open — ask this partner to open one first",
     castAlt: "Live browser view",
+    /**
+     * Cast toolbar (Phase3 · B control channel) — back / forward / reload / address bar.
+     *
+     * These only navigate; they do not take over (spec §0.1).
+     */
+    castNav: {
+      back: "Back",
+      forward: "Forward",
+      reload: "Reload",
+      go: "Open this address",
+      addressPlaceholder: "Type an address and press Enter…",
+      failed: "Navigation failed",
+    },
     docApp: {
       noDoc: "No document open yet",
       reading: "Reading…",
