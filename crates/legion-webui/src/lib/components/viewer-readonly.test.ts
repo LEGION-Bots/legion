@@ -172,16 +172,36 @@ describe("⭐ viewer 链不许有可写控件（quicklook 不能变成半个编�
     }
   });
 
-  it("⭐⭐ 宿主 `DocApp` 也 = 0（它在 `dock/` 下，不在 registry 表里）", () => {
+  it("⭐⭐ 宿主 `DocApp`：编辑控件 = 0，恰好 1 个搜索框（1468 号需求）", () => {
     /**
      * 为什么单独点名：`DocApp` 是**摆 viewer 的那个壳**，不是 viewer 本身，
-     * 所以 `VIEWERS` 表里没有它。但它的工具栏（外部打开 / 打开到目录 / 另存为）
-     * 就在用户眼皮底下 —— 往那儿放一个输入框，效果和往 viewer 里放一样。
+     * 所以 `VIEWERS` 表里没有它。它的工具栏（外部打开 / 打开到目录 / 另存为）
+     * 就在用户眼皮底下 —— 往那儿放一个**编辑**输入框会破坏 quicklook 定位。
+     *
+     * ## ⭐ 1468 号需求起的精确化（不是放水）
+     *
+     * 煊要「找回以前打开过的 doc」，空态新增一个**搜索框**（`Input`）。它搜的是
+     * 「最近打开列表」的文件名 / 路径，**不碰任何文档内容** —— 跟「把 viewer 变成
+     * 编辑器」是两回事，不违反 2026-11-25 那条 quicklook 定位。
+     *
+     * 所以判据从「`input` 也必须是 0」精确成：
+     *
+     * | 控件 | 判据 | 理由 |
+     * |---|---|---|
+     * | `textarea` / `contenteditable` | **仍然 = 0** | 这些才是编辑文档内容的入口 |
+     * | `input`（含 `<Input>`） | **恰好 1** | 就是那个搜索框；多塞一个编辑框照样红 |
+     *
+     * 用「恰好 1」而不是「≥1」：判据会随时间变松（注入第二个就抓不到）—— 计数钉死。
      */
     const src = read("./dock/DocApp.svelte");
     expect(src.length, "DocApp 读出来是空的 ⇒ 假绿").toBeGreaterThan(5_000);
     const hits = writableHits(stripComments(src));
-    expect(hits, `DocApp 里出现了可写控件：${hits.join(", ")}`).toEqual([]);
+    const editing = hits.filter((h) => h !== "<input>");
+    expect(editing, `DocApp 里出现了编辑控件：${editing.join(", ")}`).toEqual([]);
+    expect(
+      hits.filter((h) => h === "<input>").length,
+      "只允许空态搜索框这一个 input（多一个就可能是编辑框）",
+    ).toBe(1);
   });
 });
 

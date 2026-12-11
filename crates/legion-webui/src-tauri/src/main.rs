@@ -2174,6 +2174,10 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
     //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
     //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
     legion_core::chat_log::migrate(&db).map_err(|e| format!("chat 迁移失败：{e}"))?;
+    // ⭐ 最近打开文档历史的表（#1468）—— 同一个库、同一个实例。
+    //    忘这行：前端 `recordDocOpen` 第一次调用才炸 `no such table`，
+    //    而错误被 IPC 转成字符串 ⇒ 用户只看到空的最近列表。
+    legion_core::doc_history::migrate(&db).map_err(|e| format!("doc_history 迁移失败：{e}"))?;
 
     // ⭐ 工具历史的 TTL（#1064）。桌面没有 cron ⇒ 启动时做一次（同 `logging` 的判据）。
     //
@@ -2515,6 +2519,8 @@ mod todo_cmds;
 //
 // ⚠️ 这个文件跟 `todo_cmds` 同一条纪律：**只转发，不判断**。
 // 左边栏「闹钟」入口要能真的点开，缺的就是这几个命令。
+/// ⭐ 最近打开文档历史的 IPC 转发（#1468）—— 只转发，去重/裁剪/排序全在 core。
+mod doc_history_cmds;
 mod schedule_cmds;
 /// ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
 ///
@@ -3753,6 +3759,10 @@ fn main() {
             save_bytes_as,
             show_mode,
             doc_info,
+            // ⭐ 最近打开文档历史（#1468）—— 三条命令：记一笔 / 读列表 / workspace 路径。
+            doc_history_cmds::record_doc_open,
+            doc_history_cmds::recent_docs,
+            doc_history_cmds::agent_workspace_path,
             read_doc_file,
             read_doc_annotations,
             add_doc_highlight,
