@@ -75,9 +75,10 @@ impl ides_core::LlmClient for SpyLlm {
         m: &[ides_core::Message],
         _t: &[ides_core::ToolSpec],
     ) -> anyhow::Result<ides_core::AssistantReply> {
-        // ⚠️ 跟 `mail_pump_e2e.rs` 同一条账：这个实例被两条路共用
-        //    （agent 对话 + gnm 记忆提炼），所以断言用「能不能找到」，
-        //    不用「第几条」—— 否则提炼插一脚就红。
+        // ⚠️ `turns()` 能当「同一封信投了几遍」的判据，前提是**这个实例只服务一条路**。
+        //    本测试按 `LlmRole` 拆成 chat_spy / refine_spy 两个实例：Chat 只收对话，
+        //    Refine 只收 gnm 记忆提炼。若两边共用一个 Arc（#1479 的现场），
+        //    提炼每 800ms 插一脚就会让 turns() 凭空 +1，慢容器里必红。
         let said: Vec<String> = m
             .iter()
             .filter(|x| matches!(x.role, ides_core::Role::User))
@@ -132,12 +133,17 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
 #[test]
 fn a_fired_alarm_really_wakes_the_agent_through_the_pump() {
     let dir = tempfile::tempdir().unwrap();
-    let spy = SpyLlm::new();
+    let chat_spy = SpyLlm::new();
+    let refine_spy = SpyLlm::new();
 
     // ── ① 真 host + 一个真 agent ──
-    let spy_for_factory = Arc::clone(&spy);
-    let host = IdesAgentHost::with_llm_factory(move |_spec, _role| {
-        Ok(Arc::clone(&spy_for_factory) as Arc<dyn ides_core::LlmClient>)
+    // 按 role 拆两个实例：turns() 才只量「对话路被叫了几遍」，
+    // 不被 gnm 记忆提炼（Refine 路）污染 —— 见 #1479。
+    let cs = Arc::clone(&chat_spy);
+    let rs = Arc::clone(&refine_spy);
+    let host = IdesAgentHost::with_llm_factory(move |_spec, role| match role {
+        legion_ides::LlmRole::Chat => Ok(cs.clone() as Arc<dyn ides_core::LlmClient>),
+        legion_ides::LlmRole::Refine => Ok(rs.clone() as Arc<dyn ides_core::LlmClient>),
     })
     .expect("建 host");
 
@@ -200,7 +206,7 @@ fn a_fired_alarm_really_wakes_the_agent_through_the_pump() {
     );
 
     // ── ⑤ 模型看到的是「被闹钟叫醒」，不是「用户在说话」──
-    let seen = spy.everything();
+    let seen = chat_spy.everything();
     assert!(
         seen.contains("[闹钟]"),
         "模型没看到 [闹钟] 前缀 —— 它会以为这是用户在催它。看到的是：\n{seen}"
@@ -232,10 +238,10 @@ fn a_fired_alarm_really_wakes_the_agent_through_the_pump() {
 
     // ── ⑧ 只跑了一轮（泵没把同一封信投两遍）──
     assert_eq!(
-        spy.turns(),
+        chat_spy.turns(),
         1,
-        "模型被调了 {} 次 —— 同一封闹钟信投了多遍",
-        spy.turns()
+        "对话路被调了 {} 次 —— 同一封闹钟信投了多遍（Refine 路的调用不计入）",
+        chat_spy.turns()
     );
 }
 
