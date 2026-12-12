@@ -20,15 +20,15 @@
 //! ⚠️ **C 阶段（输入回传）不能照抄这个形状** —— 鼠标移动每秒几十次，
 //! 那时才需要长连接。到这里为止不需要。
 //!
-//! ## ⚠️ target 一律 `None`，不猜
+//! ## 打给哪一页：`browser_session::current_page`
 //!
-//! `computer-use` 的 `resolve_page` 在**单页面**时直接用那个页面，**多页面**时
-//! 报错并要求显式指定 target。我们照它的口径走：不指定 = 不猜。
+//! 每条命令都带 `target: Some(投屏那一页)`。以前一律 `target: None`，靠 `resolve_page`
+//! 的「单页面就选它」—— 用户一点链接开出新 tab，就变成「多页面 ⇒ 报错」，导航/刷新/退回
+//! 全废（2026-12-12 真机）。现在认的是 `browser_session` 记住的那一页（进程重启也不丢），
+//! 投屏看的、用户点的、agent 操作的始终是同一页。
 //!
-//! > 多 tab 时导航命令会明确报错（"multiple page targets: …"），而不是静默打到
-//! > 其中一个 tab 上。投屏侧同理（`CastSession::start` 也是这么 resolve 的），
-//! > 所以「投屏看的是 A、导航打的是 B」这种错位不会发生 —— 两边要么是同一个
-//! > 唯一页面，要么两边一起报错。
+//! 只有一种情况会报「认不出哪一页」：从来没成功开过投屏（没记过）且浏览器里已经多页。
+//! 那时不猜 —— 猜错就是把指令静默打到另一个 tab 上（t3 那次事故的形状）。
 
 use std::path::Path;
 
@@ -203,10 +203,10 @@ fn run_once_with_retry(
 ///
 /// 地址栏要显示这个值 ⇒ 不能拿一个可能滞后的缓存填进去。自己读一次 `location.href`：
 /// 多一条短连接（同进程 localhost），换一个可信的值。
-fn document_url(opts: &BrowserOptions) -> Result<String, String> {
+fn document_url(opts: &BrowserOptions, target: &str) -> Result<String, String> {
     let value = run_once_with_retry(
         BrowserCommand::Eval {
-            target: None,
+            target: Some(target.to_string()),
             script: "location.href".to_string(),
             timeout_ms: Some(5_000),
             await_promise: false,
@@ -247,8 +247,8 @@ const HISTORY_POLL_GAP: std::time::Duration = std::time::Duration::from_millis(5
 ///
 /// 所以这里自己走：`history.back()` 发出去 → 轮询**页面自己报的** `location.href`。
 /// 全程不碰 `page.url()` 缓存。
-fn history_move(opts: &BrowserOptions, forward: bool) -> Result<String, String> {
-    let before = document_url(opts)?;
+fn history_move(opts: &BrowserOptions, target: &str, forward: bool) -> Result<String, String> {
+    let before = document_url(opts, target)?;
     let script = if forward {
         "window.history.forward()"
     } else {
@@ -260,7 +260,7 @@ fn history_move(opts: &BrowserOptions, forward: bool) -> Result<String, String> 
     //    重试就会多退一步。分不清两种情况 ⇒ 不重试，交给下面的轮询判结果。
     let trigger = run(
         BrowserCommand::Eval {
-            target: None,
+            target: Some(target.to_string()),
             script: script.to_string(),
             timeout_ms: Some(5_000),
             await_promise: false,
@@ -277,7 +277,7 @@ fn history_move(opts: &BrowserOptions, forward: bool) -> Result<String, String> 
         // 轮询用**不带重试**的读：失败（上下文正在换）就下一轮，不在一轮里磨 360ms。
         if let Ok(value) = run(
             BrowserCommand::Eval {
-                target: None,
+                target: Some(target.to_string()),
                 script: "location.href".to_string(),
                 timeout_ms: Some(5_000),
                 await_promise: false,
@@ -319,33 +319,38 @@ pub fn cast_nav(profile: &Path, action: NavAction) -> Result<NavOutcome, String>
     // ⚠️ 只填 debug_url：attach 到 agent 已经起好的浏览器，**不 launch、不碰 profile**。
     //    `no_command_cap: false` 是**故意**跟 cast_tool 相反的 —— 那边是长会话（cap 会
     //    切掉健康的投屏），这边是短命令（cap 正是防它挂死的东西）。
-    let opts = BrowserOptions {
+    let mut opts = BrowserOptions {
         debug_url: Some(debug_url),
         no_command_cap: false,
         timeout_ms: Some(NAV_TIMEOUT_MS),
         ..Default::default()
     };
+    super::browser_session::apply_page_policy(&mut opts);
+
+    // 认哪一页：投屏正在看的那一页（`browser_session` 记住的那一个）。
+    // 多 tab 时不再报 `multiple page targets`；投屏、用户、agent 始终落在同一页。
+    let page = super::browser_session::current_page(profile)?;
 
     let url = match action {
-        NavAction::Back => history_move(&opts, false)?,
-        NavAction::Forward => history_move(&opts, true)?,
+        NavAction::Back => history_move(&opts, &page, false)?,
+        NavAction::Forward => history_move(&opts, &page, true)?,
         NavAction::Reload => {
             run_once_with_retry(
                 BrowserCommand::Reload {
-                    target: None,
+                    target: Some(page.clone()),
                     wait: WaitSpec::DomContentLoaded,
                     timeout_ms: Some(NAV_TIMEOUT_MS),
                 },
                 &opts,
             )
             .map_err(|e| format!("刷新失败：{e}"))?;
-            document_url(&opts)?
+            document_url(&opts, &page)?
         }
         NavAction::Navigate(target) => {
             run_once_with_retry(
                 BrowserCommand::Navigate {
                     url: target,
-                    target: None,
+                    target: Some(page.clone()),
                     wait: WaitSpec::DomContentLoaded,
                     timeout_ms: Some(NAV_TIMEOUT_MS),
                     new_tab: false,
@@ -353,11 +358,11 @@ pub fn cast_nav(profile: &Path, action: NavAction) -> Result<NavOutcome, String>
                 &opts,
             )
             .map_err(|e| format!("导航失败：{e}"))?;
-            document_url(&opts)?
+            document_url(&opts, &page)?
         }
         // 只读，不导航。打开投屏后用它把浏览器当前地址回填到地址栏——
         // 页面明明加载了，地址栏却是空的，这是真不一致（煊 2026-12-11）。
-        NavAction::Current => document_url(&opts)?,
+        NavAction::Current => document_url(&opts, &page)?,
     };
     Ok(NavOutcome { url })
 }

@@ -64,15 +64,32 @@ impl BrowserHandle {
     /// 每次命令都从这里取 options —— 显式 `debug_url` 命中 attach 第一优先级，
     /// 不依赖 newest-session 推断（多 agent 串台的根因）。
     fn options(&self) -> BrowserOptions {
-        BrowserOptions {
+        let mut opts = BrowserOptions {
             debug_url: Some(self.cdp_url.clone()),
             session: self.session.clone(),
             ..Default::default()
-        }
+        };
+        // 同一条策略：agent 用 browser-ex 点链接也不开新 tab，跟人看同一页。
+        crate::browser_session::apply_page_policy(&mut opts);
+        opts
     }
 
     fn owned(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// 当前页的 target（跟投屏 / 看导航同一页）。
+    ///
+    /// ## 为什么要显式带 target（2026-12-12 真机）
+    /// 以前全部传 `target: None`，靠 computer-use 的 `resolve_page`「只有一页就选它」。
+    /// 用户一点链接开出新 tab，这个前提就破了 —— 连投屏里点一下都报
+    /// `multiple page targets`。而 `browser_session::current_page` 记的就是「人机
+    /// 共同看着的那一页」，agent 接着干必须落在同一页。
+    ///
+    /// 认不出来（多页且从没记过）就退 `None`，不上报 —— 让 upstream 按它自己的
+    /// 口径报错，比在这里自己挑一页安全（t3 那次串台事故就是这么来的）。
+    fn target(&self) -> Option<String> {
+        crate::browser_session::current_page(&self.profile).ok()
     }
 }
 
@@ -384,7 +401,7 @@ fn action_snapshot(
     let h = require_handle(handle)?;
     let value = browser::run(
         BrowserCommand::Snapshot {
-            target: None,
+            target: h.target(),
             diff: false,
             interactive_only: false,
             max_nodes: None,
@@ -409,7 +426,7 @@ fn action_eval(
     // 判据 #8：computer-use 的 Eval 内部查 exceptionDetails，JS 异常不会被当成功。
     let value = browser::run(
         BrowserCommand::Eval {
-            target: None,
+            target: h.target(),
             script: script.to_string(),
             timeout_ms: None,
             await_promise: true,
@@ -452,7 +469,7 @@ fn action_click(
     // 判据 #7：computer-use Click 走 CDP Input（真 isTrusted），不是 JS 合成事件。
     let value = browser::run(
         BrowserCommand::Click {
-            target: None,
+            target: h.target(),
             selector,
             ref_id,
             button: computer_use::types::MouseButton::Left,
@@ -481,7 +498,7 @@ fn action_type(
     let h = require_handle(handle)?;
     let value = browser::run(
         BrowserCommand::Type {
-            target: None,
+            target: h.target(),
             selector,
             ref_id,
             text: text.to_string(),
@@ -510,7 +527,7 @@ fn action_screenshot(
         .map(str::to_string);
     let value = browser::run(
         BrowserCommand::Screenshot {
-            target: None,
+            target: h.target(),
             output,
             full_page: false,
             format: browser::ScreenshotFormat::Png,

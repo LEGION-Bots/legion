@@ -36,10 +36,12 @@
 //! - screencast 帧的像素尺寸 ≠ css viewport（dpr 未必 1），用帧尺寸会错位；
 //! - CDP Input 用的正是 css viewport 坐标，读 `innerWidth` 是对齐的源头。
 //!
-//! ## 不猜 target（跟 cast_control / CastSession 同口径）
+//! ## 打给哪一页：投屏那一页（`browser_session::current_page`）
 //!
-//! 一律 `target: None`，由 `run_page` 解析。投屏能开成功本身就意味着当时是单 page
-//! （CastSession target=None 多 page 会报错）；若用户中途开了新 tab，宁可报错也不猜。
+//! 全部命令带 `target: Some(current_page)`。以前一律 `target: None` 由 `run_page` 解析，
+//! 靠「浏览器里只有一个 page」这个隐含前提 —— 用户一点链接开出新 tab，前提就破了，
+//! 连读视口都报 `multiple page targets`（2026-12-12 真机：百度首页点新闻）。
+//! 现在认由 `browser_session` 记住的那一页：投屏看的、用户点的、agent 操作的同一页。
 //!
 //! ## 不复用帧通道 / 不碰所有权
 //!
@@ -201,10 +203,10 @@ fn to_cdp(nx: f64, ny: f64, viewport: (f64, f64)) -> (f64, f64) {
 }
 
 /// 读页面真实 css viewport（`window.innerWidth/innerHeight`）。
-fn viewport(opts: &BrowserOptions) -> Result<(f64, f64), String> {
+fn viewport(opts: &BrowserOptions, target: &str) -> Result<(f64, f64), String> {
     let value = browser::run(
         BrowserCommand::Eval {
-            target: None,
+            target: Some(target.to_string()),
             script: "({w: window.innerWidth, h: window.innerHeight})".to_string(),
             timeout_ms: Some(INPUT_TIMEOUT_MS),
             await_promise: false,
@@ -224,8 +226,8 @@ fn viewport(opts: &BrowserOptions) -> Result<(f64, f64), String> {
 }
 
 /// 把归一化坐标换成这个页面上的 css 像素坐标（必要时才去读 viewport）。
-fn page_point(opts: &BrowserOptions, nx: f64, ny: f64) -> Result<(f64, f64), String> {
-    Ok(to_cdp(nx, ny, viewport(opts)?))
+fn page_point(opts: &BrowserOptions, target: &str, nx: f64, ny: f64) -> Result<(f64, f64), String> {
+    Ok(to_cdp(nx, ny, viewport(opts, target)?))
 }
 
 /// 连到投屏正在看的那个页面，发一条输入事件。
@@ -239,26 +241,38 @@ pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
                 .to_string()
         })?;
 
+    // 认哪一页：投屏正在看的那一页（多 tab 也不飘）。
+    // ⚠️ 以前这里传 `target: None`，靠「浏览器里只有一个 page」选页 —— 用户一点链接
+    //    开出新 tab，这个前提就破了，连读视口都报 `multiple page targets`（真机现场）。
+    let target = super::browser_session::current_page(profile)?;
+
     // ⚠️ `no_command_cap: false` 是**故意**的：cap 正是防短命令挂死的东西。
-    let opts = BrowserOptions {
+    let mut opts = BrowserOptions {
         debug_url: Some(debug_url),
         no_command_cap: false,
         timeout_ms: Some(INPUT_TIMEOUT_MS),
         ..Default::default()
     };
+    super::browser_session::apply_page_policy(&mut opts);
 
     let command = match action {
-        InputAction::Text(text) => BrowserCommand::RawText { target: None, text },
-        InputAction::Key(keys) => BrowserCommand::RawKey { target: None, keys },
+        InputAction::Text(text) => BrowserCommand::RawText {
+            target: Some(target.clone()),
+            text,
+        },
+        InputAction::Key(keys) => BrowserCommand::RawKey {
+            target: Some(target.clone()),
+            keys,
+        },
         InputAction::Click {
             nx,
             ny,
             button,
             click_count,
         } => {
-            let (x, y) = page_point(&opts, nx, ny)?;
+            let (x, y) = page_point(&opts, &target, nx, ny)?;
             BrowserCommand::RawClick {
-                target: None,
+                target: Some(target.clone()),
                 x,
                 y,
                 button: button.mouse_button(),
@@ -271,9 +285,9 @@ pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
             delta_x,
             delta_y,
         } => {
-            let (x, y) = page_point(&opts, nx, ny)?;
+            let (x, y) = page_point(&opts, &target, nx, ny)?;
             BrowserCommand::RawWheel {
-                target: None,
+                target: Some(target.clone()),
                 x,
                 y,
                 dx: delta_x,

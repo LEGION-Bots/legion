@@ -983,7 +983,7 @@ dependencies = [
 [[package]]
 name = "computer-use"
 version = "0.4.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git?rev=2f7a3f56054cdc973eddb9fb55a6918a33a8d6ee#2f7a3f56054cdc973eddb9fb55a6918a33a8d6ee"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git?rev=ccc95d13128ca8ced780c26322b61f467cc14893#ccc95d13128ca8ced780c26322b61f467cc14893"
 dependencies = [
  "arboard",
  "atspi",

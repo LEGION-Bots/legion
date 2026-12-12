@@ -46,6 +46,7 @@ use std::path::Path;
 use chromiumoxide::cdp::browser_protocol::browser::{
     Bounds, GetWindowForTargetParams, SetWindowBoundsParams, WindowState,
 };
+use chromiumoxide::cdp::browser_protocol::target::TargetId;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
@@ -209,6 +210,10 @@ pub fn fit_window(
                 .to_string()
         })?;
 
+    // 认哪一页：投屏正在看的那一页（`browser_session` 记住的那一个）。
+    // 以前这里要求「浏览器里只能有一页」，用户开个新 tab 就报错；现在按记的那一页走。
+    let page_target = super::browser_session::current_page(profile)?;
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -221,15 +226,16 @@ pub fn fit_window(
     // handler 必须在整个命令期间活着：它驱动 CDP 消息泵，drop 掉就再也收不到回复。
     runtime.spawn(async move { while handler.next().await.is_some() {} });
 
-    runtime.block_on(async move { fit_with_browser(browser, panel, screen).await })
+    runtime.block_on(async move { fit_with_browser(browser, panel, screen, page_target).await })
 }
 
 async fn fit_with_browser(
     mut browser: Browser,
     panel: PanelSize,
     screen: ScreenSize,
+    page_target: String,
 ) -> Result<FitOutcome, String> {
-    let page = resolve_single_page(&mut browser).await?;
+    let page = resolve_page_by_target(&mut browser, &page_target).await?;
     let page = &page;
 
     // ── 1. 实测 chrome 偏移：窗口 − 视口 ──────────────────────────
@@ -318,31 +324,18 @@ async fn fit_with_browser(
     })
 }
 
-/// 取**唯一**的那个页面来改窗口尺寸。
+/// 取**投屏那一页**来改窗口尺寸。
 ///
-/// ⚠️ 跟 `cast_tool` / `cast_control` 同一条口径：**多 tab 不猜**。
-/// 投屏那边 `resolve_page` 也是这么判的 ⇒ 两边要么同一个页面，要么一起报错，
-/// 不会出现「投屏看的是 A、改窗口动的是 B」。
+/// ⚠️ 以前这里自己“只有一页才能改”的判断 —— 用户一点链接开出新 tab，改窗口
+/// （因此投屏本身）就整个报错。现在 target 由 `browser_session::current_page` 给，
+/// 投屏看的和改窗口动的必然是同一页。
 ///
 /// ⚠️ 不能直接用 `browser.pages()`：真机实测它在新连接上会**返回空**（target 列表
 /// 还没同步完），后面就直接报「没有页面」。照 computer-use `resolve_page` 的做法：
-/// `fetch_targets` 过滤 type=page，再重试 `get_page` 直到 attach 上、且等到主 frame
-/// （新 attach 的 target 会先有 session、后才有 main frame）。
-async fn resolve_single_page(browser: &mut Browser) -> Result<Page, String> {
-    let targets = browser
-        .fetch_targets()
-        .await
-        .map_err(|e| format!("列页面失败：{e}"))?;
-    let pages: Vec<_> = targets.into_iter().filter(|t| t.r#type == "page").collect();
-    let target = match pages.len() {
-        0 => return Err("agent 的浏览器里没有页面（改窗口尺寸需要先有页面）".to_string()),
-        1 => pages[0].target_id.clone(),
-        n => {
-            return Err(format!(
-                "浏览器里开着 {n} 个页面，不知道投的是哪一个 —— 先关到只剩一个再改窗口尺寸"
-            ))
-        }
-    };
+/// 重试 `get_page` 直到 attach 上、且等到主 frame（新 attach 的 target 会先有
+/// session、后才有 main frame）。
+async fn resolve_page_by_target(browser: &mut Browser, target: &str) -> Result<Page, String> {
+    let target = TargetId::new(target.to_string());
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {

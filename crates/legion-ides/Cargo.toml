@@ -26,7 +26,7 @@ legion-core = { path = "../legion-core" }
 # 含此前的 macOS 孤儿回收 / 系统 Chrome / 登录态优雅关闭等修复；与 Cargo.lock 一致）。
 # ⚠️ `cdp` feature 必开：不开的话 `browser::run` / `launch` 全是 `unsupported` 空壳，
 #    编译能过、跑起来永远报「requires the cdp feature」。
-computer-use = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git", rev = "2f7a3f56054cdc973eddb9fb55a6918a33a8d6ee", features = ["cdp"] }
+computer-use = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-computer-use.git", rev = "ccc95d13128ca8ced780c26322b61f467cc14893", features = ["cdp"] }
 
 # 传呼中心（#817）。
 # ⚠️ 为什么 guidance 要引它而不是写一份字面量：
