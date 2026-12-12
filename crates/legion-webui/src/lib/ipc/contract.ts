@@ -173,8 +173,13 @@ export type {
  * `registry.rs` 的 `LiveProcess` 都带 `#[serde(rename_all = "camelCase")]`。
  * 两边必须同时改 —— 一边加字段另一边不知道就是**静默丢数据**。
  */
-import type { LiveProcess, ProcessRow, ProcessTail } from "../processes/model";
-export type { LiveProcess, ProcessRow, ProcessTail };
+import type {
+  LiveProcess,
+  ProcessRow,
+  ProcessTail,
+  WatchdogRow,
+} from "../processes/model";
+export type { LiveProcess, ProcessRow, ProcessTail, WatchdogRow };
 
 /**
  * 平台信息 —— 跟 `legion-core` 的 `platform::OsInfo` **对齐**（issue #2）。
@@ -3840,6 +3845,38 @@ export interface Commands {
   stopProcess: {
     args: { id: string };
     result: ProcessRow | null;
+  };
+
+  /**
+   * ⭐ 列出**活跃看门狗**（issue #221）—— 跟 `watchdog::list()` 对齐。
+   *
+   * ## ⚠️ 它跟 `listProcesses` 是两条独立的流
+   *
+   * 看门狗在独立 registry（`WATCHDOG_REGISTRY`），**不在进程表**。
+   * UI 的 store 把这两条流合流成同一个面板的两组；后端一个字都不用动。
+   *
+   * 返回的 item 只有四个字段（tag / command / intervalSecs / runningForSecs）
+   * —— 看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+   *
+   * `agent` 传了就只看那个 agent 起的。⚠️ 快通道的 mock 暂不按 agent 过滤
+   * （mock 的 watchdog 都归当前 agent），真实现按 `watchdog::list()` + agent 过滤。
+   */
+  listWatchdogs: {
+    args: { agent?: string | null };
+    result: WatchdogRow[];
+  };
+
+  /**
+   * 停掉一个看门狗（按 **tag**，不是 id）—— `watchdog::stop(tag)`。
+   *
+   * ⚠️ 跟 `stopProcess` 的区别：那个按 `proc_` id 杀进程树，这个按 tag
+   * 置取消位 + 停轮询线程。store 用 `wdg:` 前缀区分该调哪条。
+   *
+   * `null` = 没这个 tag（正常竞态，跟 `stopProcess` 同语义）。
+   */
+  stopWatchdog: {
+    args: { tag: string };
+    result: WatchdogRow | null;
   };
 
   /**

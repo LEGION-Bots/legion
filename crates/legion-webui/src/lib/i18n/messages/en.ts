@@ -1766,6 +1766,10 @@ export const en: Messages = {
     tailSummary: "Last {shown} of {total} lines",
     tailTruncated: "Earlier output was rolled off",
     tailMissing: "Couldn't read the output (the task may have just ended)",
+    groupBash: "Commands",
+    groupWatchdog: "Watchdogs",
+    watchdogMeta: "Every {every} · {elapsed}",
+    watchdogInterval: "Checks every {n} seconds",
   },
 
   /** `/` `>` completion palette (#4) — pops up when typing a trigger in the composer. */

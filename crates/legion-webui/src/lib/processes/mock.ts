@@ -32,9 +32,32 @@
  * - `?processes=error`：`listProcesses` 直接抛（验错误态不清空旧数据）
  */
 
-import type { LiveProcess, ProcessKind, ProcessStatus } from "./model";
+import type { LiveProcess, ProcessKind, ProcessStatus, WatchdogRow } from "./model";
 
 export type ProcessesScenario = "filled" | "empty" | "silent" | "error";
+
+/**
+ * 看门狗假数据（issue #221）—— 字段严格照 `watchdog::list()` 的 item。
+ *
+ * ⚠️ 没有 pid / cwd / 输出 —— 它不是进程，别往里塞 `ProcessRow` 的字段。
+ * 两个样本覆盖：① 有 tag 的人话名 ② 不同间隔（30s / 120s）。
+ */
+const WATCHDOG_DEFS: WatchdogRow[] = [
+  {
+    // i18n-exempt: 模拟 agent 填的样本 tag（不是界面文案）
+    tag: "盯 #1498 CI",
+    command: "gh pr checks 1498 --watch",
+    intervalSecs: 30,
+    runningForSecs: 5 * 60 + 3,
+  },
+  {
+    // i18n-exempt: 同上
+    tag: "盯构建产物",
+    command: "test -f dist/app.wasm",
+    intervalSecs: 120,
+    runningForSecs: 21 * 60 + 40,
+  },
+];
 
 function readScenario(): ProcessesScenario {
   if (typeof window === "undefined") return "filled";
@@ -145,12 +168,14 @@ const FAKE_TOTAL_LINES: Record<string, number> = {
   proc_0000002d: 0,
 };
 
-/** 被停掉的 id（只活在这个模块里 —— 刷新页面就回到初始状态）。 */
+/** 被停掉的 id / tag（只活在这个模块里 —— 刷新页面就回到初始状态）。 */
 const killed = new Set<string>();
+const killedWatchdogs = new Set<string>();
 
 /** 测试用：清掉「停过了」的记忆，回到初始状态。 */
 export function resetProcessesMock(): void {
   killed.clear();
+  killedWatchdogs.clear();
 }
 
 function isoAgo(secs: number): string {
@@ -230,5 +255,29 @@ export const processesMockHandlers = {
       status: { state: "killed" } as ProcessStatus,
       endedAt: new Date().toISOString(),
     };
+  },
+
+  /**
+   * 活跃看门狗（issue #221）—— 跟 `listProcesses` 独立的第二条流。
+   *
+   * ⚠️ `error` 场景也让它抛（验 store「两路各自失败不清空」）；
+   * `empty` 场景返回空。默认给两条假看门狗。
+   */
+  listWatchdogs: (args: { agent?: string | null }): WatchdogRow[] => {
+    const scenario = readScenario();
+    if (scenario === "error") {
+      // i18n-exempt: mock 故障注入（夹具）—— 真实现的错误字符串来自 Rust
+      throw new Error("读不到看门狗 registry（mock 的 error 场景）");
+    }
+    if (scenario === "empty") return [];
+    return WATCHDOG_DEFS.filter((w) => !killedWatchdogs.has(w.tag));
+  },
+
+  /** 按 tag 停掉看门狗，返回停之前那条快照（跟 Rust `stop()` 同语义）。 */
+  stopWatchdog: (args: { tag: string }): WatchdogRow | null => {
+    const w = WATCHDOG_DEFS.find((d) => d.tag === args.tag);
+    if (!w || killedWatchdogs.has(w.tag)) return null;
+    killedWatchdogs.add(w.tag);
+    return w;
   },
 };

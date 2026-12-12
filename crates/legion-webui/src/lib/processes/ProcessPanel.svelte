@@ -1,12 +1,20 @@
 <script lang="ts">
   /**
-   * ⭐ **后台任务面板**（issue #571）—— 输入框上方浮条那个按钮弹出来的东西。
+   * ⭐ **后台任务面板**（issue #571 / #221）—— 输入框上方浮条那个按钮弹出来的东西。
    *
    * ## 这一层只做「渲染 + 转发事件」
    *
-   * 轮询、缓存、停进程全在 `lib/processes/store.svelte.ts`；
-   * 取最后三行、算「多久前」全在 `lib/processes/model.ts`（有单测）。
-   * 这里不该出现 `if (x > 3)` 这种判断。
+   * 轮询、合流、停进程全在 `lib/processes/store.svelte.ts`；
+   * 合流、分组、取最后三行、算「多久前」全在 `lib/processes/model.ts`（有单测）。
+   * 这里不该出现业务判断。
+   *
+   * ## ⭐ 两类任务、一个面板、分两组（issue #221）
+   *
+   * - **后台命令**（`proc_…`）：真进程，可展开看最后三行输出。图标 `Terminal`。
+   * - **看门狗**（`wdg:<tag>`）：盯梢任务，**没有输出可展**。图标 `Radar`（冷色）。
+   *
+   * 分组是 `groupRows()` 纯函数算的；这里只按 `kind` 把两组各渲染一遍。
+   * 空组不显示（稿子 §③ 判据 3）。
    *
    * ## 底座是 `Trace`（不是 Item / 不是 dialog）
    *
@@ -32,10 +40,11 @@
    *
    * 嵌按钮既非法 HTML，又会让「点停止」顺带触发展开。
    *
-   * ### ③ 没输出过的行**不包 Collapsible**
+   * ### ③ 没输出的行**不包 Collapsible**
    *
    * `queue` 的规则原话：「A todo without a description stays a `Trace.Line`」。
    * 点开一个空的东西比不能点更糟。
+   * ⚠️ 看门狗**永远**没有累积输出 ⇒ 它是一条纯 `Trace.Line`，连 chevron 都没有。
    *
    * ## 为什么没有遮罩
    *
@@ -45,18 +54,18 @@
    */
   import * as Trace from "$lib/components/ui/trace/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { cn } from "$lib/utils.js";
   import { t } from "$lib/i18n/index.svelte";
   import { formatElapsed } from "$lib/chat/format";
   import {
+    groupRows,
     hasExpandableOutput,
     outputAgeMs,
-    statusKey,
     takeLastLines,
     type LiveProcess,
+    type TaskRow,
   } from "./model";
   import type { ProcessesStore } from "./store.svelte";
-  import { Square, Terminal } from "@lucide/svelte";
+  import { Radar, Square, Terminal } from "@lucide/svelte";
 
   let {
     store,
@@ -75,8 +84,12 @@
    *
    * ⚠️ **只存在组件里，不进 store**：用户关掉面板再打开，「展开」这个
    * 一次性状态不该被记住（他要的是「快速看一眼」，不是「恢复上次布局」）。
+   * 看门狗行永远进不来（它没有可展开输出）。
    */
   let openIds = $state<Set<string>>(new Set());
+
+  /** 两组（命令 / 看门狗）—— 分组是纯函数，模板里只渲染这两份。 */
+  const groups = $derived(groupRows(store.rows));
 
   /**
    * 展开 / 收起一行。
@@ -88,20 +101,18 @@
     const id = p.row.id;
     if (next) {
       openIds = new Set([...openIds, id]);
-      void store.toggleRow(p);
+      void store.toggleRow({ kind: "bash", id, live: p });
     } else {
       const s = new Set(openIds);
       s.delete(id);
       openIds = s;
-      void store.toggleRow(p); // store 里「已经有 ⇒ 删掉」
+      void store.toggleRow({ kind: "bash", id, live: p }); // store 里「已经有 ⇒ 删掉」
     }
   }
 
-  /** 一个任务的图标 —— 现在只有 bash，但形状留着（`ProcessKind` 有四个值）。 */
-  function kindIcon() {
-    // ⚠️ `ProcessKind` 将来会有 watchdog / cron / subagent，各有各的图标。
-    //    现在只有 bash ⇒ 一个 Terminal 就够，**不提前造四套映射**。
-    return Terminal;
+  /** 一个任务的图标 —— 命令用 Terminal，看门狗用冷色 Radar（稿子 §① 拍板）。 */
+  function kindIcon(kind: TaskRow["kind"]) {
+    return kind === "watchdog" ? Radar : Terminal;
   }
 
   /** 某一行该给 `Trace.Line` 什么 status（见文件头 ①）。 */
@@ -110,67 +121,43 @@
   }
 </script>
 
-{#snippet taskTitle(p: LiveProcess)}
+{#snippet taskTitle(title: string, command: string, untitled: boolean)}
   <!--
     ⭐ 标题位 = agent 填的**人话名**（issue #883），没填就退回命令摘要并**显式标注**。
 
     ## 为什么没填时要加「（未说明用途）」而不是光显示命令
 
     光显示 `npm run dev` 会让人以为那就是 agent 给的说明，而它只是命令首行。
-    **UI 不能在「填了」和「没填」之间说谎** —— 人正是在这里判断该不该停掉它，
-    而停掉是整棵进程树一起杀。
+    **UI 不能在「填了」和「没填」之间说谎** —— 人正是在这里判断该不该停掉它。
 
-    ⚠️ 完整命令挂在 HTML `title` 属性上（鼠标悬停才出）：它不占一行宽度，
-    但「这行到底在跑什么」随时可查。
-
-    ⚠️ 抽成 snippet 的理由跟 `stopButton` 一样 —— 模板里有**两个分支**
-    （可展开的行 / 没输出的单行），写两遍就一定会漂。
+    看门狗行的 tag 总是人话名（起任务时必填），所以 `untitled` 恒为 false。
+    ⚠️ 完整命令挂在 HTML `title` 属性上（鼠标悬停才出），不占一行宽度。
   -->
-  <Trace.Title title={p.row.command}>
-    {p.row.title ?? p.row.name}{#if !p.row.title}<span class="text-muted-foreground/60">{t()
+  <Trace.Title {title}>
+    {title}{#if untitled}<span class="text-muted-foreground/60">{t()
         .processes.untitled}</span>{/if}
   </Trace.Title>
 {/snippet}
 
-{#snippet stopButton(p: LiveProcess)}
+{#snippet stopButton(row: TaskRow)}
   <!--
     ⭐ **面板里唯一的破坏性操作**（issue #638）。
 
-    ## 为什么不能是 `ghost`
+    `variant="outline"` 常驻边框（静态截图能看出是按钮），字色 `text-destructive`
+    永久红，图标 `Square` 跟聊天栏「停止生成」同语义。
 
-    `ghost` 本来就没边框、没底色，再叠一个 `text-muted-foreground` ⇒ 彻底退化成
-    跟「13 秒」同一层级的纯文字。用户的反馈就是「看不出那是按钮」。
-
-    它是一个**会把整棵进程树杀掉**的动作，却画得比底部那句脚注还轻 ——
-    危险动作不该靠人猜哪里能点。
-
-    ## 具体选择
-
-    | 项 | 值 | 理由 |
-    |---|---|---|
-    | `variant` | `outline` | 常驻边框，**静态截图就能看出是按钮** |
-    | 字色 | `text-destructive` | 永久红色，不靠 hover 才显形 —— 静态截图里也是红的 |
-    | `size` | `xs` | 正好是原来的 `h-6 px-2 text-xs`，尺寸一点没变 |
-    | 图标 | `Square` | 跟聊天栏那个「停止生成」同一个语义符号 |
-
-    ## ⚠️ 为什么抽成 snippet
-
-    这个按钮在模板里有**两个分支**（可展开的行 / 没输出的单行），原来各写了一遍。
-    issue #638 的判据之一就是「两条分支外观一致」—— 写两遍就一定会漂，
-    所以合成一处 `{@render stopButton(p)}`。
-
-    ⚠️ 不用 hover 才显形：触屏、截图、以及「先扫一眼找按钮」全都看不到。
+    ⚠️ 抽成 snippet：两类行都要它，写两遍一定会漂。
+    ⚠️ 点它会 `stopPropagation` —— 包在 `Trace.Collapsible` 里时不顺带触发展开。
   -->
   <Button
     variant="outline"
     size="xs"
     class="text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0"
-    disabled={store.stopping[p.row.id] ?? false}
+    disabled={store.stopping[row.id] ?? false}
     title={t().processes.stopTitle}
     onclick={(e) => {
-      // ⚠️ 一个分支包在 `Trace.Collapsible` 里 —— 不拦住就会顺带触发展开
       e.stopPropagation();
-      void store.stop(p.row.id);
+      void store.stop(row.id);
     }}
   >
     <Square class="size-2.5 fill-current" />
@@ -180,10 +167,8 @@
 
 <!--
   ⚠️ 这一层是「卡片」本身。**定位和开合由父组件管**（`ChatPane` 的 float-bar），
-     这里不写 `position: absolute` —— 那会让「贴着按钮向上弹」变成第二处坐标计算。
-
-  ⚠️ `max-h-full` + `min-h-0` 不能省：父容器（`.task-popover`）有高度上限，
-     这里不跟着收的话，列表会把面板顶破 —— 表现是「顶部盖住聊天头部」。
+     这里不写 `position: absolute`。
+  ⚠️ `max-h-full` + `min-h-0` 不能省：父容器（`.task-popover`）有高度上限。
 -->
 <div
   class="bg-popover text-popover-foreground ring-foreground/10 flex max-h-full min-h-0 w-full flex-col gap-1 rounded-lg p-2 text-sm ring-1"
@@ -214,119 +199,136 @@
   {:else}
     <!--
       ⭐ 任务多了自己滚（煊：「用户自己滚动着看就好了」）。
-      ⚠️ 面板**不跟着内容长高** —— 否则会把聊天区顶没。
-      ⚠️ `overscroll-behavior: contain` 防止滚到头之后把聊天区也滚了。
-      ⚠️ `flex-1 min-h-0` 而不是写死 `max-h-[360px]`：上限由**外壳**（`.task-popover`）
-         算（它才知道聊天区多高），这里只负责「把剩下的空间用完、多的滚」。
-         写死的话，窗口矮时照样顶出屏幕。
+      ⚠️ `flex-1 min-h-0` 而不是写死 `max-h-[360px]`：上限由外壳算。
+      ⚠️ `overscroll-contain` 防止滚到头之后把聊天区也滚了。
     -->
     <div
       class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain"
     >
-      {#each store.rows as p (p.row.id)}
-        {@const expandable = hasExpandableOutput(p.row)}
-        {@const open = openIds.has(p.row.id)}
-        {@const Icon = kindIcon()}
-        {@const tail = store.tails[p.row.id]}
-        {@const ageMs = outputAgeMs(p.row.lastOutputAt)}
+      <!-- ══════════ 组 1：后台命令 ══════════ -->
+      {#if groups.bash.length > 0}
+        <div class="flex flex-col gap-1">
+          <div class="text-muted-foreground flex items-baseline gap-1.5 px-1 text-[10.5px] font-semibold tracking-wide">
+            <span>{t().processes.groupBash}</span>
+            <span class="font-normal opacity-70 tabular-nums">{groups.bash.length}</span>
+            <span class="ml-1 h-px flex-1 bg-border"></span>
+          </div>
 
-        {#if expandable}
-          <!--
-            ⭐ 有输出 ⇒ 包 Collapsible（点行展开最后三行）。
+          {#each groups.bash as row (row.id)}
+            {@const p = row.live}
+            {@const expandable = hasExpandableOutput(p.row)}
+            {@const open = openIds.has(row.id)}
+            {@const Icon = kindIcon("bash")}
+            {@const tail = store.tails[row.id]}
+            {@const ageMs = outputAgeMs(p.row.lastOutputAt)}
 
-            ⚠️ `min-w-0` 一路传下去：标题要能 `truncate`。
-            ⚠️ row 用 `items-start`：图标跟标题首行对齐（`Trace` 官方就是
-               `self-start` + 0.5 偏移），不是跟整块居中对齐。
-          -->
-          <Trace.Collapsible
-            {open}
-            onOpenChange={(v) => toggle(p, v)}
-            class="group/row"
-          >
-            <div class="flex min-w-0 items-start gap-1">
-              <!-- ⚠️ Trigger 必须占满剩余宽度，否则「停止」贴不到右边 -->
-              <Trace.CollapsibleTrigger class="flex-1">
-                <Trace.Line status={lineStatus(p)}>
+            {#if expandable}
+              <!-- 有输出 ⇒ 包 Collapsible（点行展开最后三行） -->
+              <Trace.Collapsible
+                {open}
+                onOpenChange={(v) => toggle(p, v)}
+                class="group/row"
+              >
+                <div class="flex min-w-0 items-start gap-1">
+                  <Trace.CollapsibleTrigger class="flex-1">
+                    <Trace.Line status={lineStatus(p)}>
+                      <Trace.Icon><Icon /></Trace.Icon>
+                      {@render taskTitle(p.row.title ?? p.row.name, p.row.command, !p.row.title)}
+                      <Trace.Description>
+                        {formatElapsed(p.elapsedSecs * 1000)}
+                      </Trace.Description>
+                    </Trace.Line>
+                  </Trace.CollapsibleTrigger>
+                  {@render stopButton(row)}
+                </div>
+
+                <Trace.CollapsibleContent>
+                  {#if tail}
+                    {@const picked = takeLastLines(tail.tail, 3)}
+                    <div class="bg-muted/60 ring-foreground/5 overflow-hidden rounded-md ring-1">
+                      {#if picked.shown > 0}
+                        <pre
+                          class="text-muted-foreground overflow-x-auto px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre">{picked.text}</pre>
+                      {/if}
+                      <div
+                        class="text-muted-foreground/80 ring-foreground/5 flex items-center gap-2 border-t px-2.5 py-1 text-[10.5px] tabular-nums ring-1"
+                      >
+                        <span>
+                          {t()
+                            .processes.tailSummary.replace("{shown}", String(picked.shown))
+                            .replace("{total}", String(tail.lineCount))}
+                        </span>
+                        {#if tail.dropped > 0}
+                          <span title={t().processes.tailTruncated} class="text-destructive">
+                            · {t().processes.tailTruncated}
+                          </span>
+                        {/if}
+                        {#if ageMs !== null}
+                          <span class="ml-auto">{t().processes.lastOutput.replace(
+                              "{t}",
+                              formatElapsed(ageMs),
+                            )}</span>
+                        {/if}
+                      </div>
+                    </div>
+                  {:else if tail === null}
+                    <div class="text-muted-foreground px-1 py-1 text-[11px]">
+                      {t().processes.tailMissing}
+                    </div>
+                  {:else}
+                    <div class="text-muted-foreground px-1 py-1 text-[11px]">…</div>
+                  {/if}
+                </Trace.CollapsibleContent>
+              </Trace.Collapsible>
+            {:else}
+              <!-- 没输出过 ⇒ 就是一条 Line，不包 Collapsible（见文件头 ③） -->
+              <div class="flex min-w-0 items-start gap-1">
+                <Trace.Line status={lineStatus(p)} class="flex-1 py-1">
                   <Trace.Icon><Icon /></Trace.Icon>
-                  {@render taskTitle(p)}
+                  {@render taskTitle(p.row.title ?? p.row.name, p.row.command, !p.row.title)}
                   <Trace.Description>
                     {formatElapsed(p.elapsedSecs * 1000)}
                   </Trace.Description>
                 </Trace.Line>
-              </Trace.CollapsibleTrigger>
+                {@render stopButton(row)}
+              </div>
+            {/if}
+          {/each}
+        </div>
+      {/if}
 
-              <!-- ⚠️ 停止按钮在 Trigger **外面**（见文件头 ②） -->
-              {@render stopButton(p)}
-            </div>
-
-            <Trace.CollapsibleContent>
-              {#if tail}
-                <!--
-                  ⚠️ 「最后 N 行 · 共 M 行」不是装饰 —— 它是**诚实**。
-                  静默截断是另一种谎报（跟 `dropped` 那条纪律同源）。
-                -->
-                {@const picked = takeLastLines(tail.tail, 3)}
-                <div class="bg-muted/60 ring-foreground/5 overflow-hidden rounded-md ring-1">
-                  {#if picked.shown > 0}
-                    <pre
-                      class="text-muted-foreground overflow-x-auto px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre">{picked.text}</pre>
-                  {/if}
-                  <div
-                    class="text-muted-foreground/80 ring-foreground/5 flex items-center gap-2 border-t px-2.5 py-1 text-[10.5px] tabular-nums ring-1"
-                  >
-                    <span>
-                      {t()
-                        .processes.tailSummary.replace("{shown}", String(picked.shown))
-                        .replace("{total}", String(tail.lineCount))}
-                    </span>
-                    {#if tail.dropped > 0}
-                      <span title={t().processes.tailTruncated} class="text-destructive">
-                        · {t().processes.tailTruncated}
-                      </span>
-                    {/if}
-                    {#if ageMs !== null}
-                      <!--
-                        ⚠️ 照实说「多久前」，**不说「疑似卡住」**。
-                        这是这个面板唯一能帮人判断「不动了」的信号，
-                        但 `npm run dev` 半小时没输出也完全正常。
-                        给数是帮忙，下判断是误导。
-                      -->
-                      <span class="ml-auto">{t().processes.lastOutput.replace(
-                          "{t}",
-                          formatElapsed(ageMs),
-                        )}</span>
-                    {/if}
-                  </div>
-                </div>
-              {:else if tail === null}
-                <div class="text-muted-foreground px-1 py-1 text-[11px]">
-                  {t().processes.tailMissing}
-                </div>
-              {:else}
-                <!-- 还在路上（第一次拉） -->
-                <div class="text-muted-foreground px-1 py-1 text-[11px]">…</div>
-              {/if}
-            </Trace.CollapsibleContent>
-          </Trace.Collapsible>
-        {:else}
-          <!--
-            ⭐ 没输出过 ⇒ **就是一条 Line，不包 Collapsible**（见文件头 ③）。
-            ⚠️ 它的标题和耗时跟上面那些行**左右对齐** —— chevron 只在有内容时
-               才占位，所以这行不会缩进去（`TraceIcon` 的 `-ml-1` 也一致）。
-          -->
-          <div class="flex min-w-0 items-start gap-1">
-            <Trace.Line status={lineStatus(p)} class="flex-1 py-1">
-              <Trace.Icon><Icon /></Trace.Icon>
-              {@render taskTitle(p)}
-              <Trace.Description>
-                {formatElapsed(p.elapsedSecs * 1000)}
-              </Trace.Description>
-            </Trace.Line>
-
-            {@render stopButton(p)}
+      <!-- ══════════ 组 2：看门狗 ══════════ -->
+      {#if groups.watchdog.length > 0}
+        <div class="flex flex-col gap-1">
+          <div class="text-muted-foreground flex items-baseline gap-1.5 px-1 text-[10.5px] font-semibold tracking-wide">
+            <span>{t().processes.groupWatchdog}</span>
+            <span class="font-normal opacity-70 tabular-nums">{groups.watchdog.length}</span>
+            <span class="ml-1 h-px flex-1 bg-border"></span>
           </div>
-        {/if}
-      {/each}
+
+          {#each groups.watchdog as row (row.id)}
+            {@const w = row.watchdog}
+            {@const Icon = kindIcon("watchdog")}
+            <!--
+              ⭐ 看门狗 = 纯 Trace.Line：没有 chevron、没有展开、没有 tail。
+              registry 不存累积输出（首跑回显是 start 当场给 agent 的），
+              给它一个点开是空的箭头比不能点更糟。
+            -->
+            <div class="flex min-w-0 items-start gap-1">
+              <Trace.Line class="flex-1 py-1">
+                <Trace.Icon class="text-brand"><Icon /></Trace.Icon>
+                {@render taskTitle(w.tag, w.command, false)}
+                <Trace.Description title={t().processes.watchdogInterval.replace("{n}", String(w.intervalSecs))}>
+                  {t().processes.watchdogMeta
+                    .replace("{every}", formatElapsed(w.intervalSecs * 1000))
+                    .replace("{elapsed}", formatElapsed(w.runningForSecs * 1000))}
+                </Trace.Description>
+              </Trace.Line>
+              {@render stopButton(row)}
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -340,12 +342,3 @@
     </div>
   {/if}
 </div>
-
-<style>
-  /*
-   * ⚠️ 没有 `position: absolute` —— 定位归父组件（`ChatPane` 的浮条）。
-   *
-   * 这里这条只是为了「点外面关掉」能用 `onClose` 之外的方式：
-   * 面板本身不吃 `pointer-events` 之外的东西。
-   */
-</style>

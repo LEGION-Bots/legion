@@ -8,13 +8,19 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  groupRows,
   hasExpandableOutput,
   isCompactFloatBar,
+  mergeTaskRows,
   outputAgeMs,
   processActivitySignal,
   statusKey,
   takeLastLines,
+  watchdogId,
+  watchdogTagFromId,
+  type LiveProcess,
   type ProcessRow,
+  type WatchdogRow,
 } from "./model";
 import type { ChatMessage, MessagePart } from "$lib/ipc";
 
@@ -258,5 +264,81 @@ describe("processActivitySignal", () => {
     };
     // 1 条消息 + 2 个工具
     expect(processActivitySignal([msg])).toBe(3);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 看门狗合流（issue #221）
+// ─────────────────────────────────────────────────────────────
+
+function wd(tag: string): WatchdogRow {
+  return { tag, command: `check ${tag}`, intervalSecs: 30, runningForSecs: 42 };
+}
+
+function live(id: string): LiveProcess {
+  return { row: row({ id }), elapsedSecs: 12 };
+}
+
+describe("watchdogId / watchdogTagFromId", () => {
+  it("⭐ 加 wdg: 前缀，跟 proc_ id 分到两个空间", () => {
+    expect(watchdogId("盯 CI")).toBe("wdg:盯 CI");
+    expect(watchdogId("盯 CI")).not.toBe("盯 CI");
+  });
+
+  it("取回 tag（只有 wdg: 前缀才行）", () => {
+    expect(watchdogTagFromId("wdg:盯 CI")).toBe("盯 CI");
+    expect(watchdogTagFromId("proc_00000001")).toBeNull();
+    expect(watchdogTagFromId("盯 CI")).toBeNull(); // 没前缀 ⇒ 不当看门狗
+  });
+
+  it("⚠️ tag 即使长得像 proc_ id，也不会被误认成 bash", () => {
+    const id = watchdogId("proc_00000001");
+    expect(id).toBe("wdg:proc_00000001");
+    expect(watchdogTagFromId(id)).toBe("proc_00000001");
+  });
+});
+
+describe("mergeTaskRows", () => {
+  it("两路合流：命令在前、看门狗在后", () => {
+    const rows = mergeTaskRows([live("proc_a"), live("proc_b")], [wd("w1"), wd("w2")]);
+    expect(rows.map((r) => r.id)).toEqual([
+      "proc_a",
+      "proc_b",
+      "wdg:w1",
+      "wdg:w2",
+    ]);
+  });
+
+  it("看门狗行只带 watchdog 字段，不造 pid/cwd", () => {
+    const rows = mergeTaskRows([], [wd("w1")]);
+    expect(rows[0]).toEqual({
+      kind: "watchdog",
+      id: "wdg:w1",
+      watchdog: wd("w1"),
+    });
+  });
+
+  it("两路各为空也能合流", () => {
+    expect(mergeTaskRows([], [])).toEqual([]);
+  });
+});
+
+describe("groupRows", () => {
+  it("按 kind 分两组，组内保序", () => {
+    const rows = mergeTaskRows([live("proc_a"), live("proc_b")], [wd("w1"), wd("w2")]);
+    const g = groupRows(rows);
+    expect(g.bash.map((r) => r.id)).toEqual(["proc_a", "proc_b"]);
+    expect(g.watchdog.map((r) => r.id)).toEqual(["wdg:w1", "wdg:w2"]);
+  });
+
+  it("只有一类时另一组为空（组件据此不显示空组）", () => {
+    expect(groupRows(mergeTaskRows([], [wd("w1")])).bash).toEqual([]);
+    expect(groupRows(mergeTaskRows([live("proc_a")], [])).watchdog).toEqual([]);
+  });
+
+  it("⚠️ 不丢行：两组合起来 = 合流行数", () => {
+    const rows = mergeTaskRows([live("a"), live("b"), live("c")], [wd("w1")]);
+    const g = groupRows(rows);
+    expect(g.bash.length + g.watchdog.length).toBe(rows.length);
   });
 });
