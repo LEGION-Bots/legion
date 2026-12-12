@@ -2879,6 +2879,50 @@ export interface Commands {
     result: string;
   };
   /**
+   * ⭐ **Phase3 · C 阶段投屏输入回传**：把用户在投屏面板的点/滚/打字送进 agent 浏览器。
+   *
+   * 用途是帮 agent 处理它搞不定的操作（扫码/验证码/点不准的元素），错峰低频 ——
+   * 不是给用户当完整浏览器用（完整体验走「外部浏览器打开」）。
+   *
+   * ## 坐标为什么归一化
+   *
+   * 前端按 `object-fit: contain` 算出点击在**帧内**的相对位置 `nx/ny ∈ [0,1]`
+   * （黑边上的点击被丢弃，不送）。Rust 侧连上页面读真实 `innerWidth/innerHeight`
+   * 再换算成 CDP 坐标 —— 前端不传可能过时的绝对尺寸，也不依赖帧像素=dpr 假设。
+   *
+   * ## 不猜 target
+   *
+   * 只 attach 投屏正在看的唯一 page；多 tab 时 Rust 明确报错，不猜打给谁。
+   */
+  castInput: {
+    args: {
+      agent: string;
+      event:
+        | {
+            kind: "click";
+            /** 帧内归一化坐标 0..1 */
+            nx: number;
+            ny: number;
+            /** 默认 left */
+            button?: "left" | "right" | "middle";
+            /** 1=单击 / 2=双击 / 3=三击，默认 1 */
+            clickCount?: number;
+          }
+        | {
+            kind: "wheel";
+            nx: number;
+            ny: number;
+            /** 已是像素（DOM deltaMode line/page 由前端换算过） */
+            deltaX: number;
+            deltaY: number;
+          }
+        | { kind: "text"; text: string }
+        /** 具名特殊键：Enter/Backspace/Tab/Escape/方向键/Delete/Home/End */
+        | { kind: "key"; key: string };
+    };
+    result: void;
+  };
+  /**
    * ⭐ **Phase3 右栏投屏 · 视口跟随**（E 阶段）：面板尺寸 → 浏览器窗口尺寸。
    *
    * 帧 = 浏览器真实视口（投屏是只读 attach）。右栏是竖的、浏览器多半是横的，

@@ -57,6 +57,8 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
+  import type { CommandArgs } from "$lib/ipc/types";
+  import { contentRect, normalizedPoint, wheelPixels, keyEvent } from "./cast-input";
 
   interface Props {
     /** 当前会话的 agentId（`null` = 还没选中会话） */
@@ -155,6 +157,76 @@
     const raw = address.trim();
     if (!raw) return;
     void navigate("navigate", raw);
+  }
+
+  // ─── C 阶段：输入回传 ─────────────────────────────────────────────────────
+  //
+  // 用户在投屏面板点/滚/打字 → 送进 agent 浏览器，帮它处理搞不定的操作
+  // （扫码/验证码/点不准的元素）。错峰低频，不做 hover 跟随、不做控制门/仲裁。
+  //
+  // ⚠️ 坐标只传归一化 (nx,ny) ∈ [0,1]：img 用 object-fit:contain，帧在盒子里
+  //    居中、四周可能有黑边；必须按「内容矩形」换算，落在黑边的点击直接丢弃。
+  //    Rust 侧读真实 innerWidth/Height 再乘回 CDP 坐标（不信任前端过时尺寸）。
+
+  /** img 元素本体（input 事件绑在它上面）。 */
+  let frameEl: HTMLImageElement | undefined = $state();
+
+  /** 从 img 元素算当前帧的 contain 内容矩形，供事件换算用。 */
+  function rectOf(img: HTMLImageElement) {
+    const box = img.getBoundingClientRect();
+    return contentRect(box.width, box.height, img.naturalWidth, img.naturalHeight);
+  }
+
+  type CastInputEvent = CommandArgs<"castInput">["event"];
+
+  /** 发一条输入命令。失败要说原话（跟导航错误同一出口），不静默。 */
+  async function sendInput(event: CastInputEvent) {
+    if (!agentId) return;
+    try {
+      await ipc.call("castInput", { agent: agentId, event });
+    } catch (e) {
+      navError = `${t().dock.castNav.failed}：${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  function onFrameClick(e: MouseEvent) {
+    const img = frameEl;
+    if (!img) return;
+    const box = img.getBoundingClientRect();
+    const pt = normalizedPoint(rectOf(img), e.clientX - box.left, e.clientY - box.top);
+    if (!pt) return;
+    const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
+    void sendInput({
+      kind: "click",
+      nx: pt.nx,
+      ny: pt.ny,
+      button,
+      clickCount: e.detail || 1,
+    });
+  }
+
+  function onFrameWheel(e: WheelEvent) {
+    // 阻止右栏跟着滚 —— 滚轮要送给投屏里的页面。
+    e.preventDefault();
+    const img = frameEl;
+    if (!img) return;
+    const box = img.getBoundingClientRect();
+    const pt = normalizedPoint(rectOf(img), e.clientX - box.left, e.clientY - box.top);
+    if (!pt) return;
+    const { deltaX, deltaY } = wheelPixels(e.deltaX, e.deltaY, e.deltaMode, window.innerHeight);
+    void sendInput({ kind: "wheel", nx: pt.nx, ny: pt.ny, deltaX, deltaY });
+  }
+
+  function onFrameKeydown(e: KeyboardEvent) {
+    const ev = keyEvent(e.key, {
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+    });
+    if (!ev) return;
+    // 这些键在面板里有默认行为（Tab 移动焦点 / Enter 提交 / 方向键滚动），要挡掉。
+    if (ev.kind === "key") e.preventDefault();
+    void sendInput(ev);
   }
 
   /** 投屏容器 —— 量它的 CSS 尺寸交给 Rust 算浏览器窗口尺寸（E 阶段视口跟随）。 */
@@ -314,7 +386,28 @@
       ⚠️ URL 带 local_server 的 per-launch token，不进对话、不落盘。
     -->
     <div class="cast-view" bind:this={viewEl}>
-      <img class="cast-frame" src={castState.castUrl} alt={t().dock.castAlt} />
+      <!--
+        ⭐ C 阶段输入回传：点/滚/打字送进 agent 浏览器。
+        tabindex 让 img 可聚焦收键盘；oncontextmenu 挡掉右键菜单（右键要送给页面）。
+
+        ⚠️ `svelte-ignore` 的理由（同 MarkdownInput 的 splitter）：Svelte 的 a11y
+        检查把 `<img>` 当静态图，禁止 tabindex / 鼠标键盘监听；但投屏画面正是要
+        当**交互画布**——点/滚/打字都送到浏览器，聚焦圈是用户唯一的键盘入口。
+        抑制这两条不是无视无障碍，恰恰是为了让用户能操作画面。
+      -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <img
+        bind:this={frameEl}
+        class="cast-frame"
+        src={castState.castUrl}
+        alt={t().dock.castAlt}
+        tabindex="0"
+        onclick={onFrameClick}
+        onwheel={onFrameWheel}
+        onkeydown={onFrameKeydown}
+        oncontextmenu={(e) => e.preventDefault()}
+      />
     </div>
   {:else if castState?.status === "starting"}
     <p class="cast-hint" data-testid="dock-cast-starting">{t().dock.castStarting}</p>
@@ -375,6 +468,13 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+    cursor: crosshair;
+  }
+
+  /** 聚焦给个可见圈，用户才知道键盘输入被这里接住了。 */
+  .cast-frame:focus-visible {
+    outline: 2px solid var(--focus, var(--accent, var(--primary)));
+    outline-offset: -2px;
   }
 
   .cast-hint {

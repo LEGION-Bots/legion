@@ -167,17 +167,21 @@ fn shutdown(session: &str) -> bool {
     }
 }
 
-/// cast_start：attach 到 agent 浏览器 → 建 CastSession → 注册成帧源 → 返回投屏 URL。
+/// cast_start：ensure agent 浏览器 → attach → 建 CastSession → 注册成帧源 → 返回投屏 URL。
 ///
 /// `session` 参数即 core registry 的 key，用 agentId（浏览器 per-agent，同一时刻一条流）。
-/// agent 没开浏览器时返回明确错误（前端据此显示空态）。
+///
+/// ⭐ 单例对齐（煊 2026-12-12 拍板，覆盖旧「只读不创建」）：跟 `browser_ex open` 走同一个
+/// `browser_session::ensure` —— 活着直连、没有/死了就建。所以用户在右栏点开浏览器 app
+/// 跟 agent 调 open 是**同一个动作**：同一个 per-agent 实例、同一份登录态、同一个页面。
+/// 旧实现只读 cdp-port，浏览器死了/没开就裸报错（就是「右侧栏无法打开」那个 bug 的根）。
 ///
 /// **同名会话已存在时先真关掉再重建**（不是在旧会话上打补丁）：浏览器侧的 screencast
 /// 是每条连接独占的，见模块头实测表。所以这条命令天然可当「重建」用。
 pub fn cast_start(session: &str, profile: &Path) -> Result<String, String> {
-    let debug_url = debug_url_from_profile(profile).ok_or_else(|| {
-        "agent 还没打开浏览器（读不到 cdp-port）—— 先用浏览器工具 open 再投屏".to_string()
-    })?;
+    let browser = crate::browser_session::ensure(profile, None, true)
+        .map_err(|e| format!("无法打开 agent 浏览器投屏：{e}"))?;
+    let debug_url = browser.cdp_url;
 
     // ⚠️ 先断旧连接：不断开，Chrome 那边旧 screencast 还占着，新的 start 出 0 帧。
     shutdown(session);

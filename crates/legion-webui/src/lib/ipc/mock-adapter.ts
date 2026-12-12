@@ -1100,6 +1100,15 @@ export const mockHandlers: MockHandlers = {
     throw new Error("快通道没有真浏览器，导航不可用 —— 请在桌面端试");
   },
   /**
+   * Phase3 C 阶段输入回传 —— 快通道**必须报错**，跟 `castNav` 同理：输入是「动作」，
+   * 静默失败会让人以为点了没反应。快通道里 `castStart` 返回空串、根本没画面，
+   * 输入也无处可去。明确报错比假成功强。
+   */
+  castInput: async () => {
+    await maybeDelay();
+    throw new Error("快通道没有真浏览器，输入不可用 —— 请在桌面端试");
+  },
+  /**
    * Phase3 视口跟随 —— 快通道里**永远不会被调用**：`castStart` 返回空串 ⇒
    * CastApp 停在空态、渲染不到投屏容器 ⇒ 没尺寸可量。
    *

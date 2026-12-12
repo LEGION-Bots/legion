@@ -27,10 +27,13 @@ pub mod agent_tool;
 // ⚠️ 跟 `account::FakeAccount` 是一对 —— 开发读 .env，生产走登录。
 pub mod assembly;
 pub mod audit_tool;
+pub mod browser_session;
 pub mod browser_tool;
 pub mod browser_tool_ex;
 /// Phase3 · 右栏 toolbar 的导航控制面（壳 command 调，不是 agent tool）。
 pub mod cast_control;
+/// Phase3 · C 阶段：投屏输入回传（点/滚/打字 → 真实 CDP Input 事件）。
+pub mod cast_input;
 /// Phase2 · 右栏投屏执行体（壳 command 调，不是 agent tool）。
 pub mod cast_tool;
 /// Phase3 · E 视口地基：面板尺寸 → 浏览器窗口尺寸（壳 command 调，不是 agent tool）。
