@@ -2585,6 +2585,14 @@ export const zh = {
     pinnedMissingTitle: (name: string) => `${name}（技能已不存在，点 ✕ 移除）`,
     /** 面板里那条已经钉住时的行尾小标 */
     pinnedBadge: "已钉",
+
+    /* ── 行尾「打开技能 / 打开目录」（2026-12-12） ────────────────
+     * 技能行 hover / 选中时才显形的两个图标按钮。宿主用 opener 执行。
+     */
+    /** 打开技能文件按钮的 aria-label / title —— `{name}` 是技能名 */
+    openSkill: (name: string) => `打开 ${name} 的技能文件`,
+    /** 在文件管理器里定位按钮的 aria-label / title */
+    openFolder: (name: string) => `在文件夹中打开 ${name}`,
   },
 
   /**
