@@ -464,6 +464,45 @@ describe("视频文件卡（#962）", () => {
 });
 
 /**
+ * 音频卡的样式（#1495）。
+ *
+ * ⚠️ 最关键的一条：**音频播放器不能挂 `.lg-vfile-player`** —— 那个类带
+ * `aspect-ratio: 16 / 9` + `max-height: 60vh`（给视频黑边算的），套在
+ * `<audio>` 上会撑出一个空的 16:9 大盒子。
+ *
+ * ⚠️ 这里钉不住「`createPlayer()` 真选了另一个类」（那要真 DOM）；
+ * 能钉住的是「两条规则是分开的」+「音频那条没有 aspect-ratio」。
+ * 谁把 audio 挂到 video 类上，视觉立刻坏 —— 真机一眼可见。
+ */
+describe("音频卡（#1495）", () => {
+  it("⭐ 音频播放器有自己的规则：display block + width 100%", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-player-audio");
+    expect(d["display"]).toBe("block");
+    expect(d["width"]).toBe("100%");
+  });
+
+  /**
+   * ⭐ 反面判据：视频的 16:9 **绝对不许漏到音频这条来**。
+   * 漏了的话 `<audio>` 会变成一个空大盒子（不是黑框，是更怪的空白）。
+   */
+  it("⭐ 音频播放器**没有** aspect-ratio / max-height（那是给视频算的）", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-player-audio");
+    expect(d["aspect-ratio"]).toBeUndefined();
+    expect(d["max-height"]).toBeUndefined();
+  });
+
+  it("视频播放器的 16:9 还在（别为了音频把它删了）", () => {
+    const d = declsOf(cssText, ".md-body .lg-vfile-player");
+    expect(d["aspect-ratio"]).toBe("16 / 9");
+  });
+
+  it("音频图标不继承 `▶` 的 padding-left（`♪` 本身就居中）", () => {
+    const d = declsOf(cssText, '.md-body .lg-video-thumb[data-media="audio"] .lg-video-play');
+    expect(d["padding-left"]).toBe("0");
+  });
+});
+
+/**
  * ⭐ 列表标记（2026-12-07）—— 「`- x` 渲染成缩进的无点文字」。
  *
  * ══════════════════════════════════════════════════════════════

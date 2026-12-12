@@ -1278,8 +1278,8 @@ mod prompt {
         let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
 
         let start = prompt
-            .find("关于回复里的视频")
-            .expect("prompt 里没有视频这一段 —— agent 不会想到可以贴链接");
+            .find("关于回复里的视频与音频")
+            .expect("prompt 里没有视频/音频这一段 —— agent 不会想到可以贴链接");
         let end = prompt
             .find("关于交付文件")
             .expect("该有交付文件段（视频段排在它前面）");
@@ -1316,6 +1316,30 @@ mod prompt {
         assert!(
             section.contains(".mp4") && section.contains("legion_show"),
             "没写本地视频文件怎么贴 —— agent 会以为只有站方链接能出卡：{section}"
+        );
+
+        // ⑥ 音频文件也能出卡（#1495）—— 判据跟 ⑤ **同源**：只讲视频，agent
+        //    就不会想到把配音 / 录音贴出来。而 `local-tts-gpt-sovits` 产的就是 wav
+        //    —— 我们自己在造音频，却没告诉 agent 能贴。
+        //
+        //    ⚠️ 断的是**后缀清单里的那个词**（反引号内、不带点），不是 `.mp3` 字面。
+        //    第一版断 `.wav`，结果文案写的是 `wav`（清单里反引号内不带点，
+        //    跟视频段 `mp4` / `m4v` 同一口径）⇒ 断言红在符号，不在内容。
+        //    **判据要贴住文案的真实形状**，否则测的是我脑子里那个版本。
+        //
+        //    ⚠️ 不能只要一个：`.wav` 是本地 TTS 的实际产物，最可能被用到的那一个。
+        assert!(
+            section.contains("认的后缀") && section.contains("`mp3`") && section.contains("`wav`"),
+            "没写音频文件怎么贴 —— agent 会以为只有视频能出卡：{section}"
+        );
+
+        // ⑦ `.ogg`（音频）/ `.ogv`（视频）**只差一个字母**。
+        //
+        //    这是这段最容易被写错的一处：Ogg 容器两种都能装，扩展名是唯一线索；
+        //    写错一个字母就退成文件卡（**静默**，不报错、不破图）。
+        assert!(
+            section.contains(".ogg") && section.contains(".ogv"),
+            "没点破 `.ogg` / `.ogv` 的分界 —— 写错一个字母就静默退成文件卡：{section}"
         );
     }
 

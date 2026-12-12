@@ -2036,8 +2036,9 @@
  * `lg-video-embed lg-vfile`）—— 横卡 / 缩略图槽 / 播放键 / 悬停 / 焦点环
  * 跟「播的是 iframe 还是 `<video>`」毫无关系，共用一套才只有一处要改。
  *
- * 这里只写它**真的不一样**的三样：
- *   · `.lg-vfile-player` —— 点开后的 `<video>`
+ * 这里只写它**真的不一样**的几样：
+ *   · `.lg-vfile-player` —— 点开后的 `<video>`（16:9 + max-height）
+ *   · `.lg-vfile-player-audio` —— 点开后的 `<audio>`（#1495，**不能挂上面那个类**）
  *   · `.lg-vfile-failed` —— 播不了时的降级文字（**不能留黑框**）
  *   · `[data-video-file]` —— 增强没跑时的占位
  * ============================================================== */
@@ -2070,8 +2071,8 @@
 }
 
 /*
- * 播不了时的降级 —— 三种真实现场（文件被删 / 扩展名对但容器是 mov /
- * 远程 404）在黑框下长得一模一样，用户只会觉得「这软件的视频坏了」。
+ * 播放失败时的降级（视频 / 音频共用）—— 三种真实现场（文件被删 / 扩展名对但容器是 mov /
+ * 远程 404）在黑框下长得一模一样，用户只会觉得「这软件的媒体坏了」。
  * ⇒ 换一句人话 + 文件名，下面那条「用系统播放器打开」就是出路。
  */
 .md-body .lg-vfile-failed {
@@ -2083,6 +2084,40 @@
   background: color-mix(in oklab, var(--muted) 45%, transparent);
   color: var(--muted-foreground);
   font-size: 12px;
+}
+
+/*
+ * 音频播放器（#1495）—— 点开卡片后那颗 `<audio controls>` 就是它。
+ *
+ * ⚠️ **不能复用 `.lg-vfile-player`**：那个类带 `aspect-ratio: 16 / 9` +
+ * `max-height: 60vh`（给视频黑边算的），套在 `<audio>` 上会把它撑成一个
+ * 空的 16:9 大盒子 —— 音频只有一条 ~54px 高的原生控件条。
+ * 所以 `createPlayer()` 里按类别选类名，两边**不能互相挂**。
+ *
+ * `display: block` + `width: 100%` 是必需的：`<audio>` 默认 inline，
+ * 宽度按内容（Chromium 约 300px），在气泡里会显得「没做完」。
+ * ⚠️ 这两条跟视频那条**同因不同果**：视频写 block 是为了消基线间隙，
+ * 音频是为了占满宽度。
+ *
+ * ⚠️ **外观到此为止** —— 原生控件自己长什么样（圆角 / 轨道色 /
+ * 深色模式下会不会刺眼）这里一概不猜：WebView2 里没看过，写上去只是盲修。
+ */
+.md-body .lg-vfile-player-audio {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/*
+ * 音频的图标（`♪`）：字形比 `▶` 窄且细，同一个 36px 圆点里不调字重
+ * 会显得像一块斑点。
+ *
+ * ⚠️ `padding-left: var(--sp-hair)` 那条是给 `▶` 光学居中用的，
+ * `♪` 本身就居中，继承下来会偏右。
+ */
+.md-body .lg-video-thumb[data-media="audio"] .lg-video-play {
+  padding-left: 0;
+  font-size: 15px;
 }
 
 /* 没换成卡片的占位（`attachVideoFiles` 没跑）—— 就是文字 / 普通链接，别加框 */
