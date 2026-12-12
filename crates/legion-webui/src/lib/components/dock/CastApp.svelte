@@ -236,8 +236,8 @@
 
   /** 隐藏 textarea 的引用（IME 的落脚点）。 */
   let imeEl: HTMLTextAreaElement | undefined = $state();
-  /** 本次 keydown 已送过一个 text 字符 ⇒ 挡住紧随的 input 重复发送。 */
-  let imeKeySent = false;
+  /** compositionstart..end 之间为 true：组字期间的 keydown/input 中间态都不送远端。 */
+  let imeComposing = false;
 
   /** 复位隐藏 textarea：只留哨兵，光标在末尾（给输入法/软键盘一个可删的字符）。 */
   function resetIme() {
@@ -253,37 +253,41 @@
     resetIme();
   }
 
-  /** 键盘（绑在隐藏 textarea 上）：组合态交给输入法，其余沿用原来的 keyEvent。 */
+  /** 键盘（绑在隐藏 textarea 上）：组字期间全交给输入法，其余只送控制键。 */
   function onImeKeydown(e: KeyboardEvent) {
-    // 组字中的按键属于输入法（拼音字母等）——不送远端、也不 preventDefault，
-    // 让输入法在 textarea 里正常组字、弹候选框。
-    if (isImeComposing(e)) return;
+    // 组字中的按键属于输入法——含拼音字母和「Enter 选候选」。都不送远端、
+    // 不 preventDefault，让输入法在 textarea 里正常组字、弹候选框、确认成字。
+    if (imeComposing || isImeComposing(e)) return;
     const ev = keyEvent(e.key, {
       ctrlKey: e.ctrlKey,
       metaKey: e.metaKey,
       altKey: e.altKey,
     });
     if (!ev) return;
-    // Tab/Enter/方向键在 textarea 有默认行为（移焦点/提交/移光标），挡掉；
-    // 普通字符也挡，防止它进 textarea 后被 input 再送一遍。
+    // 只可能是控制键（可打印字符 keyEvent 一律返回 null）：挡掉它在 textarea
+    // 里的默认行为（Tab 移焦点 / 方向键移光标 / Backspace 删哨兵）。
     e.preventDefault();
-    imeKeySent = ev.kind === "text";
     void sendInput(ev);
+  }
+
+  /** 组字开始：标记 composition 区间，期间的 keydown/input 中间态都不送。 */
+  function onImeCompositionStart() {
+    imeComposing = true;
   }
 
   /** 组字完成：event.data 是最终成字，走 text 通道。复位挡住随后的 input 重复。 */
   function onImeCompositionEnd(e: CompositionEvent) {
+    imeComposing = false;
     const text = imeText(e.data ?? "");
     resetIme();
     if (text) void sendInput({ kind: "text", text });
   }
 
-  /** input 兜底：软键盘 / 部分输入法的成字不经 compositionend，从这里捞。 */
+  /** input：英文逐字 / 软键盘 / 粘贴后成字走这里；组字中间态（拼音串）不送。 */
   function onImeInput(e: Event) {
-    if (imeKeySent) {
-      imeKeySent = false; // keydown 已送过这个字符，跳过
-      return;
-    }
+    // imeComposing 是主判据；原生 isComposing 兜底某些输入法没发 compositionstart
+    // 的情况（对齐 OpenMausBot）。任一为真 ⇒ 这是组字中间态，等 compositionend 成字。
+    if (imeComposing || (e as InputEvent).isComposing) return;
     const text = imeText((e.currentTarget as HTMLTextAreaElement).value);
     resetIme();
     if (text) void sendInput({ kind: "text", text });
@@ -492,6 +496,7 @@
         autocapitalize="off"
         onfocus={resetIme}
         onkeydown={onImeKeydown}
+        oncompositionstart={onImeCompositionStart}
         oncompositionend={onImeCompositionEnd}
         oninput={onImeInput}
         onpaste={onImePaste}

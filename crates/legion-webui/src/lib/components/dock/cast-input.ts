@@ -88,17 +88,18 @@ export const SPECIAL_KEYS = new Set([
 ]);
 
 /**
- * 键盘事件 → 输入事件；无法映射（纯修饰键、Ctrl+C 组合等）返回 null 不送。
- * 修饰键组合先不送，避免误触（定位是帮 agent 解困，不是完整键盘模拟）。
+ * keydown → 输入事件：只送 `insertText` 表达不了的控制键（Enter/Backspace/方向…）。
+ *
+ * ⭐ 可打印字符**一律不从 keydown 送** —— 它们由隐藏 textarea 的 input/composition
+ * 通道统一送远端。两条路都送会重复，更要命的是微软拼音组字时字母键的
+ * `isComposing=false`，拼音串会从这里漏进远端（真机实测打「验证码」漏成拼音串）。
+ * 保留 modifiers 形参只为兼容调用方；字符是否送已与修饰键无关。
  */
 export function keyEvent(
   key: string,
-  modifiers: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {},
+  _modifiers: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {},
 ): InputKey | null {
   if (SPECIAL_KEYS.has(key)) return { kind: "key", key };
-  if (key.length === 1 && !modifiers.ctrlKey && !modifiers.metaKey && !modifiers.altKey) {
-    return { kind: "text", text: key };
-  }
   return null;
 }
 

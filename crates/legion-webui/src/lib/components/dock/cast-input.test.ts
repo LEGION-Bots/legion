@@ -92,10 +92,14 @@ describe("keyEvent — 键盘映射", () => {
     }
   });
 
-  it("单字符走 text 通道（含中文）", () => {
-    expect(keyEvent("a")).toEqual({ kind: "text", text: "a" });
-    expect(keyEvent("5")).toEqual({ kind: "text", text: "5" });
-    expect(keyEvent("中")).toEqual({ kind: "text", text: "中" });
+  it("⭐ 可打印字符不从 keydown 送（一律交给 input/IME 通道）", () => {
+    // 微软拼音组字时字母键 isComposing=false：若 keydown 送 text，拼音串会漏进
+    // 远端（真机实测打「验证码」漏成 yyayanyan'zyan'z...）。字符统一由隐藏
+    // textarea 的 input/composition 通道送，keydown 只负责控制键。
+    expect(keyEvent("a")).toBeNull();
+    expect(keyEvent("5")).toBeNull();
+    expect(keyEvent("中")).toBeNull();
+    expect(keyEvent("y")).toBeNull(); // 拼音组字字母
   });
 
   it("修饰键组合不送（避免误触）", () => {
