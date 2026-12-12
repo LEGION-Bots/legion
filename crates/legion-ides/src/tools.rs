@@ -133,6 +133,17 @@ pub struct ToolDeps {
     /// ⚠️ **`Arc` 必须与 `CapabilitySyncHook` 持的是同一个** —— 否则 hook 清零的是另一个计数器，
     /// 结果就是「上一轮用完了 2 次，这一轮一次都查不了」。
     pub datapro: Option<Arc<crate::datapro_tool::DataproRuntime>>,
+    /// ⭐ **媒体三件套**（#1490）—— `None` = 不装 `legion-asr` / `legion-tts` / `legion-ocr`。
+    ///
+    /// 判据与上两个**完全一样**：没有开关就装工具 ⇒ agent 会一直调，
+    /// 每次扣积分（OCR 一次可能上百积分），而没有任何东西能拦住它。
+    ///
+    /// ⚠️ **三个工具共一个 runtime、一个开关，但三个计数器**
+    /// （见 `media_common::MediaRuntime` 的那张表）。
+    ///
+    /// ⚠️ 同样：`Arc` 必须与 `CapabilitySyncHook` 持的是**同一个** ——
+    /// 否则 hook 清的是另一个计数器（「上一轮用完了 3 次，这一轮一次都合不了」）。
+    pub media: Option<Arc<crate::media_common::MediaRuntime>>,
     /// 本模块不装的记忆（只读视图）—— `None` = 不装。
     pub memory: Option<crate::memory_view::LegionMemoryView>,
     /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没界面。
@@ -221,6 +232,7 @@ impl ToolDeps {
             workbenches: None,
             websearch: None,
             datapro: None,
+            media: None,
             memory: None,
             docs: None,
             turn_origin: None,
@@ -299,6 +311,16 @@ impl ToolDeps {
     /// （`tests/toolset_coverage.rs`）。
     pub fn with_datapro(mut self, runtime: Arc<crate::datapro_tool::DataproRuntime>) -> Self {
         self.datapro = Some(runtime);
+        self
+    }
+
+    /// ⭐ 接上媒体三件套（#1490）—— 装 `legion-asr` / `legion-tts` / `legion-ocr`。
+    ///
+    /// ⚠️ **装上 ≠ 能用**：能不能用由 turn 边界的 hook 按开关决定
+    /// （`capability_sync.rs`，跟 websearch / datapro 同一个 hook）。
+    /// 这里装上是为了让「声明 ↔ 执行体」的对账过得去（`toolset_coverage.rs`）。
+    pub fn with_media(mut self, runtime: Arc<crate::media_common::MediaRuntime>) -> Self {
+        self.media = Some(runtime);
         self
     }
 
@@ -385,6 +407,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         workbenches,
         websearch,
         datapro,
+        media,
         memory,
         docs,
         turn_origin,
@@ -617,6 +640,21 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     //    调研，不该让「查工商」把「搜线索」的额度吃掉（`MAX_CALLS_PER_TURN` 2 vs 5）。
     if let Some(rt) = datapro {
         set.add(Arc::new(crate::datapro_tool::LegionDataproTool::new(rt)));
+    }
+
+    // ⭐ 媒体三件套（#1490）—— 同一条形状：装上，由 turn 边界的共享 hook 按开关
+    //    add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
+    //
+    // ⚠️ 三个工具**共一个 `Arc<Runtime>`**（一个开关）但**各自一个计数器** ——
+    //    转一段语音不该吃掉一次 OCR 的额度（后者单次成本可高一个量级）。
+    if let Some(rt) = media {
+        set.add(Arc::new(crate::asr_tool::LegionAsrTool::new(Arc::clone(
+            &rt,
+        ))));
+        set.add(Arc::new(crate::tts_tool::LegionTtsTool::new(Arc::clone(
+            &rt,
+        ))));
+        set.add(Arc::new(crate::ocr_tool::LegionOcrTool::new(rt)));
     }
 
     // ⭐ MCP 自治管理（issue #175）—— **有 MCP 能力才装**

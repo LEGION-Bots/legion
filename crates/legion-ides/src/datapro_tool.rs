@@ -842,6 +842,7 @@ mod tests {
                         "expires_in": 7200
                     })
                     .to_string(),
+                    ..Default::default()
                 });
             }
 
@@ -850,7 +851,11 @@ mod tests {
             let (status, body) = q
                 .pop_front()
                 .unwrap_or_else(|| panic!("datapro 脚本已用尽，但又收到了请求：{req:?}"));
-            Ok(DgcResponse { status, body })
+            Ok(DgcResponse {
+                status,
+                body,
+                ..Default::default()
+            })
         }
     }
 

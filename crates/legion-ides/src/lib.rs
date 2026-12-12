@@ -58,6 +58,12 @@ pub mod mcp_registry;
 /// 两件事分开放，读的人不用猜。
 pub mod mcp_inventory;
 
+/// ⭐ **ASR / TTS / OCR 的执行体与地基**（issue #1490）。
+///
+/// `media_common` 装三个共用的那一层（multipart / 响应头计费 / 超时 / 落盘 / 错误映射），
+/// 三个 `*_tool` 各自只写「本端点的参数与渲染」。
+/// 判据：共用层里任何一份复制成三份都会漂，而漂了不报错（用户只会看到“本次消耗未知”）。
+pub mod asr_tool;
 pub mod capability_sync;
 /// ⭐ `legion_chat_dump` —— 把一天的聊天记录落成文件、只回路径（issue #755）。
 ///
@@ -86,8 +92,10 @@ pub mod mail_tool;
 /// ⚠️ 声明在 `legion_core::domain::mcp_tools`（唯一事实源），这里只实现，
 /// 用 `platform_spec()` 读声明 —— **绝不抄第二份**。
 pub mod mcp_manager_tool;
+pub mod media_common;
 pub mod memory_tools;
 pub mod memory_view;
+pub mod ocr_tool;
 pub mod process_tools;
 pub mod schedule_runner;
 pub mod schedule_tool;
@@ -109,6 +117,7 @@ pub mod tool_audit;
 pub mod tools;
 /// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。
 pub mod translate;
+pub mod tts_tool;
 pub mod turn_origin;
 /// LLM 调用的缓存命中观测 —— **release 里也在，但默认不落盘**。
 ///

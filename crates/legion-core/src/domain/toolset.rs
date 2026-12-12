@@ -383,6 +383,18 @@ impl PlatformToolset {
         //    不是两个 —— 一个 turn 里两次改工具表会把 prompt cache 废两遍（见那个文件头）。
         tools.extend(super::datapro_tools::tools());
 
+        // ⭐⭐ 媒体三件套（issue #1490）—— ASR / TTS / OCR，都是 dgc 托管、按次扣积分。
+        //
+        // ⚠️ 形状跟上面两个付费工具**同构**（声明无条件 / 执行体装配时装 /
+        //    turn 边界按开关 add-remove），但**三个各自的单轮计数**
+        //    （ASR 5 / TTS 3 / OCR 2）—— 成本量级差一个量级，不能共用一个额度池。
+        //
+        // ⚠️ 声明必须与执行体同一次改动落地：声明了不实现 = agent 拿到一份
+        //    调不通的说明书（`toolset_coverage.rs` 一条不放行）。
+        tools.extend(super::asr_tools::tools());
+        tools.extend(super::tts_tools::tools());
+        tools.extend(super::ocr_tools::tools());
+
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，

@@ -1753,6 +1753,13 @@ impl AgentHost for IdesAgentHost {
                 datapro: Some(crate::assembly::PaidCapabilitySpec {
                     data_root: legion_core::Roots::detect().data().to_path_buf(),
                 }),
+                // ⭐ 媒体三件套（#1490 ASR / TTS / OCR）—— 三个工具共一个开关。
+                //
+                // ⚠️ 又是第三次 `Roots::detect()`：跟上面同一判据（各管各的“去哪儿读”）。
+                //    合成一个变量的代价是将来想摘掉其中一个就得回来拆。
+                media: Some(crate::assembly::PaidCapabilitySpec {
+                    data_root: legion_core::Roots::detect().data().to_path_buf(),
+                }),
                 // ⭐ 界面展示口（2026-11-23）—— `legion_show` 的 HTML 那条路靠它。
                 //    `None`（测试/探针的 host）⇒ 工具如实返回「没界面」。
                 docs: self.document_presenter.as_ref().map(Arc::clone),
