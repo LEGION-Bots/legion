@@ -2522,6 +2522,8 @@ pub(crate) fn resolve_provider_sources(
 mod model_refresh;
 /// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
 mod pref_cmds;
+/// ⭐ MCP hub 产品页 iframe 预览的动态临时放行（守卫命中即放行，其余外链照旧拦）。
+mod preview_nav;
 /// ⭐ 后台任务的 IPC 转发（业务在 `legion_core::processes`，issue #571）。
 ///
 /// ⚠️ 这个文件之前不存在 —— `processes` 从 #495 起就只服务 agent 工具，
@@ -2617,6 +2619,10 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     // ⚠️ clone 一份日志句柄进闭包 —— 壳里没有 `tracing`（只有 core 有），
     //    而 `eprintln!` 在 release 下用户看不到 ⇒ 要进日志文件。
     let log = app.state::<logging_bridge::AppLog>().0.clone();
+    // ⭐ 动态放行集合的句柄 —— 跟 IPC 命令拿到的是同一个 Arc（见 preview_nav）。
+    //    ⚠️ 必须 deref 后 clone **内部 Arc**：直接 .clone() 克隆的是 State<'_,T>
+    //    （生命周期绑 app），闭包要 'static 会报 borrowed data escapes。
+    let preview_nav_allow = (*app.state::<preview_nav::PreviewNavAllowlist>()).clone();
     // ⚠️ 这份是给下面「关浏览器加速键」用的：`log` 会被 `on_navigation` 的闭包
     //    `move` 走（见下面 `log.write`）—— 不先 clone 一份，后面 borrow after move。
     #[cfg(windows)]
@@ -2650,7 +2656,10 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
         .min_inner_size(840.0, 560.0)
         .resizable(true)
         .on_navigation(move |url| {
-            let ok = navigates_within_legion(url, is_dev);
+            // ⭐ MCP hub 预览的第三方 homeUrl 由前端在挂 iframe 前经 IPC 注册。
+            //    命中就放行（等价于 11-26 放行 srcdoc 的手法，只是 URL 是运行时集合）。
+            //    ⚠️ 只在白名单判 false 时兜底放行 —— 内链逻辑一行没动。
+            let ok = preview_nav_allow.allows(url) || navigates_within_legion(url, is_dev);
             if !ok {
                 // ⚠️ 这条 warn 要留：用户报「点链接界面没了 / 点了没反应」时，
                 //    它是唯一能说明「哪一次跳转被拦下」的证据。
@@ -3712,6 +3721,8 @@ fn main() {
         .manage(logging_bridge::SessionId(session.clone()))
         // ⭐ 更新器手上那一次更新（检查到 → 下载 → 装，三段要同一个版本）
         .manage(update_cmds::UpdateState::default())
+        // ⭐ MCP hub 预览的动态放行集合（守卫 + 两条 IPC 命令共用同一个 Arc）
+        .manage(preview_nav::PreviewNavAllowlist::default())
         .invoke_handler(tauri::generate_handler![
             // ⭐ 日志（前端 console 的 error/warn 走这里落盘）
             logging_bridge::log_write,
@@ -3933,7 +3944,10 @@ fn main() {
             update_cmds::update_download,
             update_cmds::update_install,
             update_cmds::update_discard,
-            update_cmds::update_relaunch
+            update_cmds::update_relaunch,
+            // ⭐ MCP hub 预览的动态临时放行（挂 iframe 前注册 / 离开时注销）
+            preview_nav::allow_preview_nav,
+            preview_nav::unallow_preview_nav
         ])
         .build(app_ctx)
         .expect("error while building tauri application");

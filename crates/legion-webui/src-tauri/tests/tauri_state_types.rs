@@ -56,12 +56,13 @@ use std::path::{Path, PathBuf};
 /// **加一个新的 `.manage(...)` 时，记得把类型加到这里** ——
 /// 不然用它的命令会被 `每个_state_类型都被_manage_过` 拦下（那正是我们要的）。
 const MANAGED: &[&str] = &[
-    "PlatformState", // MCP manager + Roots
-    "AgentState",    // agent 服务（枚举：Ready / Broken）
-    "TodoDb",        // 待办库
-    "AppLog",        // 日志写入器
-    "SessionId",     // 本次会话 id
-    "UpdateState",   // 更新器手上那一次更新（检查 → 下载 → 装，三段同一个版本）
+    "PlatformState",       // MCP manager + Roots
+    "AgentState",          // agent 服务（枚举：Ready / Broken）
+    "TodoDb",              // 待办库
+    "AppLog",              // 日志写入器
+    "SessionId",           // 本次会话 id
+    "UpdateState",         // 更新器手上那一次更新（检查 → 下载 → 装，三段同一个版本）
+    "PreviewNavAllowlist", // MCP hub 预览的动态放行集合（守卫 + 两条 IPC 命令共用）
 ];
 
 fn src_dir() -> PathBuf {

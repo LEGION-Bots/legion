@@ -14,6 +14,8 @@
    * （开放投稿），所以：
    * - 外链在 `normalize.ts` 已挡成只认 `https://` —— 这里直接用，不再拼
    * - iframe 的 `src` 同样是那个已净化的 https URL
+   * - 挂 iframe **之前**先经 `allowPreviewNav` 把 homeUrl 的 origin 注册进主窗口
+   *   导航守卫（先验后挂）—— 不注册就是白板，见下方 `$effect`
    * - `description` / `title` 原样显示（svelte 默认转义，不注入）
    *
    * ## Install 复用
@@ -29,6 +31,7 @@
    * 预览区不可内嵌 / 无链接时用 shadcn `Empty` 做空状态。
    */
   import { mcpStore } from "../store.svelte";
+  import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
   import type { HubEntry } from "../hub/types";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -42,6 +45,7 @@
   import CodeXmlIcon from "@lucide/svelte/icons/code-xml";
   import GlobeIcon from "@lucide/svelte/icons/globe";
   import LockIcon from "@lucide/svelte/icons/lock";
+  import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 
   /** 进入时锁定这一条 —— 返回/搜索时组件会重建，不存在「半路换了 entry」 */
   const entry: HubEntry | undefined = $derived(mcpStore.detailTarget ?? undefined);
@@ -87,10 +91,83 @@
     return e.env.some((v) => v.required || v.secret);
   }
 
-  /** 外链按钮统一走这里 —— 净化过的 https URL，noopener 打开 */
-  function openExternal(url: string | undefined) {
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  /**
+   * 外链按钮统一走这里 —— 净化过的 https URL，交给**系统默认浏览器**。
+   *
+   * ⚠️ 不能用 `window.open(...,"_blank")`：Tauri WebView 里 `_blank` 不转给
+   * 系统浏览器，点了没反应（真包两平台复现）。项目里打开外链的统一姿势是
+   * `openWithDefault` —— Rust 侧对 http(s) 走 `tauri_plugin_opener::open_url`，
+   * 跟 CastApp 地址栏「在系统浏览器打开」、OAuth 授权页是同一条链路。
+   *
+   * 失败要说原话 —— 静默失败时用户以为按钮坏了（这正是这次的病）。
+   */
+  let linkError = $state("");
+  async function openExternal(url: string | undefined) {
+    if (!url) return;
+    linkError = "";
+    try {
+      await ipc.call("openWithDefault", { path: url });
+    } catch (e) {
+      linkError = t().mcp.detailOpenFailed(e instanceof Error ? e.message : String(e));
+    }
   }
+
+  /**
+   * 导航守卫放行确认后的 iframe src。
+   *
+   * null = 尚未注册 / 已注销 / 注册失败 —— **一律不挂 iframe**。
+   * 这是「先验后挂」的命门：iframe 一挂 src 就发起导航，守卫若还没收到注册
+   * 就 Cancel ⇒ 白板。所以只有 allowPreviewNav 落地后才把值填进来。
+   */
+  let navUrl = $state<string | null>(null);
+  /** 正在 await 注册 —— 这段显示 loading，不落进「无法内嵌」降级卡（那会闪一下错误文案）。 */
+  let registering = $state(false);
+
+  /** 预览区四态，模板分支和 data-preview-phase 钩子共用同一份判断（不写两遍）。 */
+  let previewPhase = $derived(
+    navUrl
+      ? "iframe"
+      : registering
+        ? "pending"
+        : entry?.homeUrl || entry?.repositoryUrl
+          ? "fallback"
+          : "none"
+  );
+
+  $effect(() => {
+    const url = entry?.homeUrl;
+    // 换 server / 离开：先撤掉上一份，杜绝 stale iframe 继续挂着
+    navUrl = null;
+    registering = false;
+    // GitHub（已知 deny）和没有 homeUrl 的都不注册、不内嵌，走下面的降级卡
+    if (!url || isGithub(url)) return;
+
+    let cancelled = false;
+    registering = true;
+    // ⭐ 先验：await 注册落地。注意 .then/.catch 里再判断 cancelled —— 这是竞态护栏：
+    //    若用户在这期间切了 server，清理函数已把 cancelled 置 true，旧的注册晚到
+    //    也不能把 navUrl 填回去（否则会挂上上一个 server 的 iframe）。
+    const allowP = ipc.call("allowPreviewNav", { url }).then(
+      () => {
+        if (cancelled) return;
+        navUrl = url;
+        registering = false;
+      },
+      () => {
+        // 注册失败 ⇒ 保持 navUrl=null，退回降级卡（挂上去也只会白板）。不伪装成功。
+        if (!cancelled) registering = false;
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      // ⭐ 等 allow 落地再 unallow，避免 IPC 乱序：allow 还没到 Rust、unallow
+      //    先到了（集合里本没有，no-op），然后 allow 才到 ⇒ origin 白残留。
+      void allowP.finally(() => {
+        void ipc.call("unallowPreviewNav", { url }).catch(() => {});
+      });
+    };
+  });
 </script>
 
 {#if entry}
@@ -107,6 +184,10 @@
       {/if}
       <Badge variant="outline">{entry.source}</Badge>
     </div>
+
+    {#if linkError}
+      <p class="link-error" role="alert">{linkError}</p>
+    {/if}
 
     <!-- Hero：Card 承载，左信息 / 右操作 -->
     <Card.Root class="hero-card">
@@ -166,16 +247,16 @@
     </Card.Root>
 
     <!-- 预览区：主页 iframe / GitHub 降级卡 / 没有链接 -->
-    <section class="preview">
+    <section class="preview" data-preview-phase={previewPhase}>
       <h2>{t().mcp.detailPreview}</h2>
       <Card.Root class="preview-card flex-1 min-h-0 flex flex-col">
         <Card.Content class="preview-body flex-1 min-h-0 flex flex-col">
-          {#if entry.homeUrl && !isGithub(entry.homeUrl)}
-            <!-- 主页不是 GitHub ⇒ 让 iframe 自己尝试，同时始终给新窗口逃生口 -->
+          {#if previewPhase === "iframe" && navUrl}
+            <!-- 已通过导航守卫放行（先验后挂）⇒ 挂 iframe，同时始终给新窗口逃生口 -->
             <div class="frame-wrap flex-1 min-h-0">
               <iframe
                 class="frame"
-                src={entry.homeUrl}
+                src={navUrl}
                 title={t().mcp.detailPreview}
                 referrerpolicy="no-referrer"
                 loading="lazy"
@@ -186,6 +267,11 @@
                   {t().mcp.detailOpenExternal}
                 </Button>
               </div>
+            </div>
+          {:else if previewPhase === "pending"}
+            <div class="preview-pending">
+              <LoaderCircleIcon class="size-5 animate-spin" />
+              <span>{t().mcp.detailPreviewLoading}</span>
             </div>
           {:else if entry.homeUrl || entry.repositoryUrl}
             <!-- GitHub（已知 deny）或只有源码链接 ⇒ 空状态，不嵌空白 -->
@@ -235,6 +321,14 @@
     gap: var(--sp-2);
   }
   .topbar .spacer { flex: 1; }
+
+  /* 外链打开失败要说原话 —— 静默失败时用户以为按钮坏了 */
+  .link-error {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--danger);
+    white-space: pre-wrap;
+  }
 
   /* ── Hero Card ── */
   /* 两栏：左信息 / 右操作。
@@ -370,6 +464,18 @@
   .frame-escape :global(button) {
     background: var(--pane);
     box-shadow: var(--shadow-sm);
+  }
+  /* 注册放行中的过渡态 —— 撑满预览卡，避免落进「无法内嵌」闪错误文案 */
+  .preview-pending {
+    display: flex;
+    flex: 1;
+    min-height: 280px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    color: var(--text-3);
+    font-size: var(--fs-meta);
   }
 
 </style>

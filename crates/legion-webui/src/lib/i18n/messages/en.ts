@@ -1494,6 +1494,8 @@ export const en: Messages = {
     detailPreview: "Preview",
     detailVersion: "Version",
     detailNoLinks: "This server provides no homepage or source link.",
+    detailOpenFailed: (why: string) => `Failed to open: ${why}`,
+    detailPreviewLoading: "Preparing preview…",
 
     // ── install dialog (#798) ──
     addCustom: "Custom connector",
