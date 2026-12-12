@@ -3,8 +3,10 @@
  *
  * ⚠️ 这个文件守的不是「组件长什么样」，是三件真机上坏了会很难查的事：
  *
- *  1. **兜底能不能可靠出现** —— 搜 `pdf` 必须一条都不匹配，那两条「装/建」才出得来。
- *     过滤一松（比如加了跳字匹配），面板就会「假装有结果」，而用户永远看不到装技能的路。
+ *  1. **兜底能不能可靠出现** —— 判据是「**名字**搜不到」（2026-12-12 起；
+ *     在此之前是「总结果 0 条」）。过滤一松（跳字匹配，或者说明参与搜索却
+ *     不动这条判据），面板就会「假装有结果」，用户永远看不到装技能的路。
+ *     搜 `pdf` 就是活例子：3 本技能的说明里含 PDF，兜底必须仍在最上。
  *  2. **`/` 撞路径** —— `editor/plugins.ts` 已经拿 `startsWith("/")` 当绝对路径
  *     （`plugins.test.ts:114` 断言 `asFilePath("/") === "/"`）。触发符必须限定词首。
  *  3. **全角** —— 中文输入法下 `＞` `／` 是常态，只认半角 = 按了没反应。
@@ -14,7 +16,15 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { fallbackEntries, matchLabel, rankEntries, segmentsOf, type FallbackLabels } from "./match";
+import {
+	detailOf,
+	fallbackEntries,
+	matchLabel,
+	panelRows,
+	rankEntries,
+	segmentsOf,
+	type FallbackLabels,
+} from "./match";
 import { mapKey, parseTrigger, triggerOf } from "./keys";
 import type { PaletteEntry, SkillEntry } from "./types";
 import { zh } from "$lib/i18n/messages/zh";
@@ -47,6 +57,33 @@ const skill = (name: string): SkillEntry => ({
 	summary: `${name} 的说明`,
 	path: `C:\\Users\\kalul\\.legion\\skills\\${name}\\SKILL.md`,
 });
+
+/**
+ * 带**真实首句**的样本（不是编的）—— 「搜 pdf 会不会把兜底顶掉」这种事，
+ * 用 `skill()` 那种 `${name} 的说明` 永远测不出来。
+ */
+const withSummary = (name: string, summary: string): SkillEntry => ({
+	kind: "skill",
+	name,
+	summary,
+	path: `C:\\Users\\kalul\\.legion\\skills\\${name}\\SKILL.md`,
+});
+
+/**
+ * 盘上真样本（2026-12-12，86 本技能里 summary 含 `PDF` 的**就这 2 本**）：
+ * `browser-and-doc-viewer` 虽然整段 description 有 PDF，但首句里没有 ——
+ * 按首句口径实测得到的数，不是按整段估的。
+ */
+const PDF_SKILLS = [
+	withSummary(
+		"business-verification",
+		"要核一家公司的工商 / 合规信息（执照、章程、开业通知书等扫描件 PDF）时用",
+	),
+	withSummary(
+		"review-documents",
+		"用户把一份文件（合同、报告、数据表、幻灯片、PDF）交给你、让你看或改的时候读这本 —— legion 能显示什么、能标注什么、结果怎么交回给用户",
+	),
+];
 
 describe("matchLabel —— 匹配口径", () => {
 	it("串首命中排最高，hits 覆盖整个 query", () => {
@@ -142,6 +179,80 @@ describe("rankEntries —— 排序", () => {
 		const ranked = rankEntries("", entries);
 		expect(ranked).toHaveLength(REAL_NAMES.length);
 		expect(ranked.map((r) => r.entry.kind === "skill" && r.entry.name)).toEqual(REAL_NAMES);
+	});
+});
+
+describe("detail 参与搜索（2026-12-12：description 也纳入）", () => {
+	it("名字不中、summary 里中 ⇒ 能搜出来，命中记在 detailHits 上", () => {
+		const ranked = rankEntries("pdf", PDF_SKILLS);
+		expect(ranked).toHaveLength(2);
+		for (const r of ranked) {
+			expect(r.match.where).toBe("detail");
+			expect(r.match.hits).toEqual([]); // label 没命中 —— 拿它画高亮就画错地方了
+			expect(r.match.detailHits).toHaveLength(3); // "PDF" 三个字符
+		}
+	});
+
+	it("detailHits 指向 summary 里的真实下标（拿它切说明能切出 query）", () => {
+		const ranked = rankEntries("pdf", PDF_SKILLS.slice(0, 1));
+		const detail = detailOf(ranked[0].entry)!;
+		const segs = segmentsOf(detail, ranked[0].match.detailHits);
+		expect(segs.filter((s) => s.hit).map((s) => s.text).join("").toLowerCase()).toBe("pdf");
+		// 切段拼回去必须还是原串 —— 少一个字就是渲染层丢内容
+		expect(segs.map((s) => s.text).join("")).toBe(detail);
+	});
+
+	it("⭐ 名字命中恒排在说明命中之前 —— 即使说明那次的分数更高", () => {
+		// 构造对撞：label 中间命中（分数低） vs 说明串首命中（分数最高 1.5）
+		const longName = withSummary("a-very-long-skill-name-ending-in-pdf", "无关说明");
+		const headHit = withSummary("unrelated", "pdf 处理工具");
+		const ranked = rankEntries("pdf", [headHit, longName]);
+		expect(ranked.map((r) => r.match.where)).toEqual(["label", "detail"]);
+		expect(ranked[0].entry).toBe(longName);
+		// 说明那次的分数确实更高 ⇒ 排序不是碰巧对的，是档位在起的作用
+		expect(ranked[1].match.score).toBeGreaterThan(ranked[0].match.score);
+	});
+
+	it("名字命中时不再去看说明（同一条不会带两份命中）", () => {
+		const ranked = rankEntries("pdf", [withSummary("pdf-tool", "处理 PDF 文件")]);
+		expect(ranked).toHaveLength(1);
+		expect(ranked[0].match.where).toBe("label");
+		expect(ranked[0].match.detailHits).toEqual([]);
+	});
+});
+
+describe("⭐ panelRows —— 兜底与 detail 命中的取舍", () => {
+	it("搜 pdf：名字 0 命中、说明中 2 条 ⇒ 兜底仍在最前两条", () => {
+		const rows = panelRows("pdf", PDF_SKILLS, "skill", L);
+		expect(rows).toHaveLength(4);
+		expect(rows[0].entry.kind).toBe("template");
+		expect(rows[1].entry.kind).toBe("template");
+		expect(rows[0].entry.kind === "template" && rows[0].entry.template).toBe("install");
+		expect(rows[1].entry.kind === "template" && rows[1].entry.template).toBe("create");
+		expect(rows.slice(2).every((r) => r.entry.kind === "skill")).toBe(true);
+	});
+
+	it("名字命中时不出兜底（回归：这条一直得成立）", () => {
+		const rows = panelRows("pdf", [withSummary("pdf-tool", "x")], "skill", L);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].entry.kind).toBe("skill");
+	});
+
+	it("`>` 命令模式永不出兜底", () => {
+		const cmd = { kind: "command" as const, name: "clear", description: "清空当前对话" };
+		expect(panelRows("pdf", [cmd], "command", L)).toHaveLength(0);
+	});
+
+	it("空 query：返回全部、按原序、无兜底、全走 label 档", () => {
+		const rows = panelRows("", [withSummary("b", "x"), withSummary("a", "y")], "skill", L);
+		expect(rows.map((r) => r.entry.kind === "skill" && r.entry.name)).toEqual(["b", "a"]);
+		expect(rows.every((r) => r.match.where === "label")).toBe(true);
+	});
+
+	it("名字和说明都不中 ⇒ 只有兜底两条", () => {
+		const rows = panelRows("zzz", [withSummary("a", "b")], "skill", L);
+		expect(rows).toHaveLength(2);
+		expect(rows.every((r) => r.entry.kind === "template")).toBe(true);
 	});
 });
 

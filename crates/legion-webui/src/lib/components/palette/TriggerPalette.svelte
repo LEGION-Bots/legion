@@ -20,7 +20,7 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 	import { t } from "$lib/i18n/index.svelte";
 	import type { PaletteIntent } from "$lib/palette/keys.js";
 	import { mapKey } from "$lib/palette/keys.js";
-	import { detailOf, fallbackEntries, labelOf, rankEntries, segmentsOf } from "$lib/palette/match.js";
+	import { detailOf, labelOf, panelRows, segmentsOf } from "$lib/palette/match.js";
 	import { scrollDeltaY } from "$lib/palette/scroll.js";
 	import type { PaletteEntry, PaletteMode } from "$lib/palette/types.js";
 
@@ -89,21 +89,21 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 	/**
 	 * 面板里真正显示的条目。
 	 *
-	 * 兜底只在 **`/` 模式 + 过滤后 0 条 + query 非空** 时出现 ——
-	 * 空搜索弹「帮我找 **技能**」是半句话（`fallbackEntries` 自己也守这条）。
+	 * 判据全在 `panelRows`（纯函数层，可单测）—— 这里只负责把文案表递进去。
+	 *
+	 * ⚠️ **别把兜底条件改回「ranked.length === 0」**：2026-12-12 detail
+	 * 参与搜索后，那句会让搜 `pdf` 的兜底静默消失（`business-verification` /
+	 * `review-documents` 两本的 summary 里含 PDF）。条件现在是「**label**
+	 * 命中 0 条」。详情见 `match.ts` 头注释。
 	 */
-	const shown = $derived.by(() => {
-		const ranked = rankEntries(query, entries);
-		if (ranked.length > 0) return ranked;
-		if (mode !== "skill") return [];
-		const fb = fallbackEntries(query, {
+	const shown = $derived.by(() =>
+		panelRows(query, entries, mode, {
 			installLabel: m.fallbackInstallLabel,
 			installInsert: m.fallbackInstallInsert,
 			createLabel: m.fallbackCreateLabel,
 			createInsert: m.fallbackCreateInsert,
-		});
-		return rankEntries("", fb as PaletteEntry[]);
-	});
+		}),
+	);
 
 	let activeIndex = $state(0);
 
@@ -383,7 +383,20 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 								</span>
 							</span>
 							{#if detail}
-								<span class="text-muted-foreground truncate pl-6 text-xs">{detail}</span>
+								<!--
+									说明行也要高亮命中 —— 2026-12-12 detail 参与搜索之后。
+									⚠️ 用 `row.match.detailHits`（**不是** `hits`）：`hits` 是 label 的
+									   下标，拿去切说明会高亮到错的字上。label 命中时 `detailHits`
+									   是空数组 ⇒ 渲染结果跟改动前一致。
+									⚠️ key 用下标不用 `text + hit`：说明比名字长得多，同一个词出现两次
+									   就撞 key（Svelte 会报 duplicate key），而名字几乎不会。
+								-->
+								<span class="text-muted-foreground truncate pl-6 text-xs">
+									{#each segmentsOf(detail, row.match.detailHits) as seg, si (si)}
+										{#if seg.hit}<mark class="bg-transparent font-semibold text-current">{seg.text}</mark
+											>{:else}{seg.text}{/if}
+									{/each}
+								</span>
 							{/if}
 						</CommandItem>
 					{/each}
