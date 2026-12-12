@@ -9,9 +9,12 @@
 	 */
 	import BookOpen from "@lucide/svelte/icons/book-open";
 	import Download from "@lucide/svelte/icons/download";
+	import ExternalLink from "@lucide/svelte/icons/external-link";
+	import FolderOpen from "@lucide/svelte/icons/folder-open";
 import Pin from "@lucide/svelte/icons/pin";
 	import Sparkles from "@lucide/svelte/icons/sparkles";
 	import Terminal from "@lucide/svelte/icons/terminal";
+	import { Button } from "$lib/components/ui/button/index.js";
 	import { Command, CommandEmpty, CommandItem, CommandList } from "$lib/components/ui/command/index.js";
 import { Kbd } from "$lib/components/ui/kbd/index.js";
 	import { t } from "$lib/i18n/index.svelte";
@@ -60,12 +63,32 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 		 * 有它 ⇒ 用户看到「它已经在了」，知道不是卡住。
 		 */
 		isPinned?: (entry: PaletteEntry) => boolean;
+		/**
+		 * 行尾两个图标按钮（2026-12-12）：打开技能文件 / 在文件夹中打开。
+		 *
+		 * 只有 `kind === "skill"` 的行才有这两个按钮（兜底模板 / 命令没有 SKILL.md）。
+		 * ⚠️ 组件**不碰 IPC** —— 真正的 `openWithDefault` / `revealInFolder` 由宿主做，
+		 * 这里只把 entry 交出去（跟 `onpick` / `onpin` 同一套契约）。
+		 */
+		onopenfile?: (entry: PaletteEntry) => void;
+		onopenfolder?: (entry: PaletteEntry) => void;
 		onclose?: () => void;
 		class?: string;
 	};
 
-	let { open, mode = "skill", query = "", entries = [], onpick, onpin, isPinned, onclose, class: className }: Props =
-		$props();
+	let {
+		open,
+		mode = "skill",
+		query = "",
+		entries = [],
+		onpick,
+		onpin,
+		isPinned,
+		onopenfile,
+		onopenfolder,
+		onclose,
+		class: className,
+	}: Props = $props();
 
 	const m = $derived(t().palette);
 
@@ -269,7 +292,7 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 						<CommandItem
 							selected={i === activeIndex}
 							onselect={() => onpick?.(row.entry)}
-							class="flex-col items-start gap-0 data-[selected=true]:bg-accent"
+							class="group/row flex-col items-start gap-0 data-[selected=true]:bg-accent"
 						>
 							<span class="flex w-full items-center gap-2">
 								<span class="text-muted-foreground shrink-0">
@@ -301,14 +324,68 @@ import { Kbd } from "$lib/components/ui/kbd/index.js";
 									   给它画键帽就是骗人。
 									⚠️ 钉子不管选中与否都画：「已钉」是状态，不是选中态的一部分。
 								-->
-								<span class="ml-auto flex w-9 shrink-0 justify-end" data-slot="palette-pin-slot">
-									{#if row.entry.kind === "skill" && isPinned?.(row.entry)}
-										<span class="text-muted-foreground" data-slot="palette-pinned-pin">
-											<Pin class="size-3.5 fill-current" role="img" aria-label={m.pinnedBadge} />
+								<span class="ml-auto flex shrink-0 items-center gap-1" data-slot="palette-row-actions">
+									{#if row.entry.kind === "skill"}
+										<!--
+											行尾两个图标按钮（2026-12-12 煊）：打开技能文件 / 在文件夹中打开。
+											⚠️ 只给 skill 画 —— 兜底模板 / 命令没有 SKILL.md，画了是骗人。
+											⚠️ 默认 opacity-0：选中行常显，未选中行 hover / 键盘 focus 才显 —— 正是「hover和选中的时候显示」。
+											⚠️⚠️ mousedown 必须 stopPropagation + preventDefault：
+											   `CommandItem` 用 mousedown 触发 onselect（插卡，见 command-item.svelte）；
+											   不挡冒泡，点「打开技能」会连带把技能卡插进输入框。
+											   preventDefault 保住 ProseMirror 的 selection / 焦点（A1 形态）。
+											   click 照常派发（不依赖 mousedown 默认行为，见 SkillPinBar 同款注释）。
+										-->
+										<span
+											class={[
+												"flex shrink-0 items-center gap-0.5 transition-opacity duration-100",
+												i === activeIndex
+													? "opacity-100"
+													: "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
+											]}
+											data-slot="palette-open-actions"
+										>
+											<Button
+												variant="ghost"
+												size="icon-xs"
+												class="size-6 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground dark:hover:bg-accent"
+												title={m.openSkill(row.entry.name)}
+												aria-label={m.openSkill(row.entry.name)}
+												data-slot="palette-open-skill"
+												onmousedown={(e) => {
+													e.preventDefault();
+													e.stopPropagation();
+												}}
+												onclick={() => onopenfile?.(row.entry)}
+											>
+												<ExternalLink class="size-3.5" aria-hidden="true" />
+											</Button>
+											<Button
+												variant="ghost"
+												size="icon-xs"
+												class="size-6 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground dark:hover:bg-accent"
+												title={m.openFolder(row.entry.name)}
+												aria-label={m.openFolder(row.entry.name)}
+												data-slot="palette-open-folder"
+												onmousedown={(e) => {
+													e.preventDefault();
+													e.stopPropagation();
+												}}
+												onclick={() => onopenfolder?.(row.entry)}
+											>
+												<FolderOpen class="size-3.5" aria-hidden="true" />
+											</Button>
 										</span>
-									{:else if row.entry.kind === "skill" && i === activeIndex}
-										<Kbd>Tab</Kbd>
 									{/if}
+									<span class="flex w-9 justify-end" data-slot="palette-pin-slot">
+										{#if row.entry.kind === "skill" && isPinned?.(row.entry)}
+											<span class="text-muted-foreground" data-slot="palette-pinned-pin">
+												<Pin class="size-3.5 fill-current" role="img" aria-label={m.pinnedBadge} />
+											</span>
+										{:else if row.entry.kind === "skill" && i === activeIndex}
+											<Kbd>Tab</Kbd>
+										{/if}
+									</span>
 								</span>
 							</span>
 							{#if detail}

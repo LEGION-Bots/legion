@@ -1790,6 +1790,12 @@ export const en: Messages = {
     pinnedMissingTitle: (name: string) => `${name} (no longer exists — click ✕ to remove)`,
     /** Badge on a palette row that's already pinned */
     pinnedBadge: "Pinned",
+
+    /* Row-end "open skill / open folder" buttons (2026-12-12). */
+    /** aria-label / title of the open-skill-file button */
+    openSkill: (name: string) => `Open ${name}'s skill file`,
+    /** aria-label / title of the reveal-in-folder button */
+    openFolder: (name: string) => `Show ${name} in folder`,
   },
 
   /** Model picker (#619) — the two controls in the chat composer. */

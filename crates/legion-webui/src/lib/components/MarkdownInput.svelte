@@ -1041,6 +1041,39 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     pinnedSkills.toggle(entry.name);
   }
 
+  /**
+   * 行尾两个图标按钮（2026-12-12）—— 用 opener 打开技能文件 / 在文件夹中定位。
+   *
+   * ⚠️ 跟 MarkdownBody 的 openFile / revealInFolder 同一条纪律：
+   * **失败必须让用户看见**。Rust 侧对「路径不存在」会明确报错，
+   * 这里吞掉的话用户看到的是「点了没反应」—— 这类 bug 最难查。
+   *
+   * ⚠️ 不关面板、不删触发符：这跟 pin 一样是「顺手做的事」，
+   * 用户可能还想接着插这张技能卡（打开看看再决定）。
+   */
+  async function ipcWithNotice(
+    cmd: "openWithDefault" | "revealInFolder",
+    path: string,
+    failMsg: string
+  ): Promise<void> {
+    try {
+      await ipc.call(cmd, { path });
+    } catch (e) {
+      console.error(`[${cmd}]`, e);
+      alert(`${failMsg}\n\n${path}`);
+    }
+  }
+
+  function onPaletteOpenFile(entry: PaletteEntry) {
+    if (entry.kind !== "skill") return;
+    void ipcWithNotice("openWithDefault", entry.path, t().editor.openFailed);
+  }
+
+  function onPaletteOpenFolder(entry: PaletteEntry) {
+    if (entry.kind !== "skill") return;
+    void ipcWithNotice("revealInFolder", entry.path, t().lightbox.actionFailed);
+  }
+
   /** 把 ProseMirror 的选区换成插入节点 */
   function withView(fn: (view: import("@milkdown/kit/prose/view").EditorView) => void) {
     editor?.action((ctx) => fn(ctx.get(editorViewCtx)));
@@ -1748,6 +1781,8 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
       onpick={onPalettePick}
       onpin={onPalettePin}
       isPinned={(e) => e.kind === "skill" && pinnedSkills.isPinned(e.name)}
+      onopenfile={onPaletteOpenFile}
+      onopenfolder={onPaletteOpenFolder}
     />
   {/if}
 </div>
