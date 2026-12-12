@@ -11,15 +11,14 @@
  * ② **全角** —— 中文输入法下 `>` 常打成 `＞`、`/` 打成 `／`。
  *    只认半角的话用户只会觉得「按了没反应」（这个坑在 #4 的设计稿阶段已经量到）。
  *
- * ③ **`@` 反向依赖 ① 的规则，且代价更大**（2026-11-24，#923）。
+ * ③ **`@` 触发已取消**（2026-12-12）—— `@` 不再是触发符，就是个普通字符。
  *
- *    `@` 本身是**词中合法**的（`报告@2025.pdf`、`xuan@example.com`），看起来
- *    它不该像 `/` 那样限词首。但 `@` 触发的是**系统模态框**（`pickFiles`），
- *    不是浮层面板：误触发一次 = 抢走整个焦点、用户必须先关掉才能继续打字。
+ *    原来 `@`（词首）弹的是**系统文件对话框**（`pickFiles`），不是浮层面板：
+ *    误触发一次 = 抢走整个焦点。用户反馈不好用，整条链路移除（`file` mode、
+ *    `pickFileForAt` 一并删除）。选本地文件仍可走工具栏的「＋」按钮。
  *
- *    ⇒ 两害相权，`@` **必须词首限定**（跟 `/` 同一条正则）。代价写在这里，
- *    别让用户自己撞：行首打一个 `@` 符号（例如想说 `@someone`）**会弹对话框**。
- *    取消即可，但那确实是一次打断 —— 若实测扰民，改成「`@` 后必须跟非空白才弹」。
+ *    ⇒ `TRIGGER` / `triggerOf` / `modeOf` 里都不要再放回 `@` —— 三处共用同一
+ *    真相源，漏改一处就会让「识别成 file 但没人处理」或「modeOf 抛错」。
  */
 
 import type { PaletteMode } from "./types";
@@ -36,13 +35,12 @@ export type Trigger = { mode: PaletteMode; query: string };
  * ⚠️ 分开写两份字符类的话，加第三个触发符时必然只改一处，
  * 于是「面板能开、但删不掉触发符」或反之 —— 两处看起来都对。
  */
-const TRIGGER = "[/／>＞@＠]";
+const TRIGGER = "[/／>＞]";
 
 /** 单个按键 → 触发符。全角半角都认。不是触发符返回 `null`。 */
-export function triggerOf(key: string): "/" | ">" | "@" | null {
+export function triggerOf(key: string): "/" | ">" | null {
 	if (key === "/" || key === "／") return "/";
 	if (key === ">" || key === "＞") return ">";
-	if (key === "@" || key === "＠") return "@";
 	return null;
 }
 
@@ -57,7 +55,6 @@ function modeOf(ch: string): PaletteMode {
 	const t = triggerOf(ch);
 	if (t === "/") return "skill";
 	if (t === ">") return "command";
-	if (t === "@") return "file";
 	// i18n-exempt: 开发者错误（不可达分支），只会在开发期炸出来，不会上屏给用户看。
 	throw new Error(`modeOf：${ch} 不是触发符（TRIGGER 与 modeOf 不同步了）`);
 }

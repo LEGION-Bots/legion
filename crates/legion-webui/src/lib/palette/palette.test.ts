@@ -231,59 +231,37 @@ describe("parseTrigger —— 何时弹面板", () => {
 });
 
 /**
- * `@` 文件引用（#923，2026-11-24）。
+ * `@` 文件引用 —— **2026-12-12 整条链路取消**。
  *
- * ⚠️ 它的判据跟 `/` **方向相同但理由相反**：
- * `/` 限词首是为了不撞 `C:/Users`（误触发 = 多一个碍眼的浮层）；
- * `@` 限词首是为了不撞 `xuan@example.com`（误触发 = 弹**系统模态框**、抢走焦点）。
+ * 原来词首 `@` 弹系统文件对话框（抢焦点），用户反馈不好用，移除。
+ * `@` 现在就是个普通字符，任何位置都不触发面板、不弹对话框；
+ * 选本地文件改走工具栏的「＋」按钮（`pickAndInsert`）。
  *
- * ⇒ 两条必须一起写：只测「词中不弹」会把规则写成 anywhere，
- * 只测「词首弹」会写成「@ 一出现就弹」。
+ * 这组判据是**反向**的：钉住「`@` 不再是触发符」，防止有人把 `@`
+ * 加回 `TRIGGER` 却没同步其它层。
  */
-describe("parseTrigger —— `@` 文件引用", () => {
-	it("词首的 @ 触发文件（mode = file）", () => {
-		expect(parseTrigger("@")).toEqual({ mode: "file", query: "" });
-		expect(parseTrigger("帮我看看 @")).toEqual({ mode: "file", query: "" });
-		expect(parseTrigger("看看 @报告")).toEqual({ mode: "file", query: "报告" });
+describe("parseTrigger —— `@` 已取消，不再是触发符", () => {
+	it("triggerOf 不认 @ / ＠", () => {
+		expect(triggerOf("@")).toBeNull();
+		expect(triggerOf("＠")).toBeNull();
 	});
 
-	it("全角 ＠ 也认（中文输入法）", () => {
-		expect(triggerOf("＠")).toBe("@");
-		expect(parseTrigger("＠")).toEqual({ mode: "file", query: "" });
-		expect(parseTrigger("看看 ＠")).toEqual({ mode: "file", query: "" });
+	it("词首的 @ / ＠ 一个都不触发（含后面跟字）", () => {
+		expect(parseTrigger("@")).toBeNull();
+		expect(parseTrigger("帮我看看 @")).toBeNull();
+		expect(parseTrigger("看看 @报告")).toBeNull();
+		expect(parseTrigger("＠")).toBeNull();
+		expect(parseTrigger("看看 ＠")).toBeNull();
+		expect(parseTrigger("@someone")).toBeNull();
 	});
 
-	/**
-	 * ⭐ 本单最重要的一条：`@` 词中合法，但**词中绝不能触发**。
-	 *
-	 * 反面（不写这条就白测）：`@` 写进 anywhere 时，上面那条「词首弹」照样绿。
-	 */
-	it("词中的 @ 不触发（邮箱 / 文件名）", () => {
+	it("词中的 @ 依旧不触发（邮箱 / 文件名）", () => {
 		expect(parseTrigger("xuan@example.com")).toBeNull();
 		expect(parseTrigger("报告@2025.pdf")).toBeNull();
-		expect(parseTrigger("发给 xuan@example.com 吧")).toBeNull();
-		// ↑ 整串最后一个词是 `吧`，不是触发符 ⇒ null。
 		expect(parseTrigger("看看报告@2025")).toBeNull();
 	});
 
-	it("打了空格 = 文件模式已结束", () => {
-		expect(parseTrigger("@报告.pdf 你好")).toBeNull();
-	});
-
-	/**
-	 * ⚠️ 已知代价（不是 bug，刻意取舍）：行首打一个裸 `@` 符号会弹对话框。
-	 *
-	 * 为何接受：词中不判就挡不住 `xuan@example.com`，而模态框误触发的代价
-	 * （抢焦点）比「想打 @someone 被弹一次」大。Esc 取消即可。
-	 *
-	 * 这条测试把**行为**钉住 —— 以后若改成「@ 后必须跟非空白才弹」，
-	 * 这条会变红，提醒改的人同步改 issue 和文档。
-	 */
-	it("行首裸 @ 会弹（已知代价，改成更严规则时本用例应变红）", () => {
-		expect(parseTrigger("@someone")).toEqual({ mode: "file", query: "someone" });
-	});
-
-	it("三个触发符互不干扰", () => {
+	it("`/` `>` 的 query 里可以含 @（不误伤两个真触发符）", () => {
 		expect(parseTrigger("/@")).toEqual({ mode: "skill", query: "@" });
 		expect(parseTrigger(">@")).toEqual({ mode: "command", query: "@" });
 	});
