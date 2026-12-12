@@ -4684,7 +4684,7 @@ export type PreferencesFile = {
    * ## 它控制的是钱
    *
    * 开着 ⇒ `legion-websearch` 进**那个 agent** 的 `tools` 数组；关着 ⇒ 从里面消失。
-   * 那个工具**每调一次扣用户的 dgc 积分** ⇒ 默认关（缺那一格 ⇒ 不开）。
+   * 那个工具**每调一次扣用户的 dgc 积分** ⇒ 默认开（缺那一格 / 没这 agent ⇒ 开，2026-12-12 翻转）；显式 false 才关。
    *
    * ⚠️ 两边读同一个文件：前端（这个字段，按当前 agent id 取自己那格）+ Rust
    * （turn 边界的 hook 直接读 `preferences.json`）。**没有内存副本** ——
@@ -4695,7 +4695,7 @@ export type PreferencesFile = {
   /**
    * ⭐ **专业数据集（datapro）开关**（#867）—— 输入框第二个付费能力胶囊。
    *
-   * 形状跟 [`webSearch`](#) **完全同构**：per-agent 一格、默认关。
+   * 形状跟 [`webSearch`](#) **完全同构**：per-agent 一格、默认开、显式 false 才关。
    * 它不是嵌套在 `webSearch` 下面，而是**平级** —— 理由写在 Rust 侧
    * `preferences.rs` 的 `data_pro` 注释里（一句话：`webSearch` 刚跑过真机，
    * 改键名 = 一次迁移 + 一次回归，收益只有「看起来整齐」）。

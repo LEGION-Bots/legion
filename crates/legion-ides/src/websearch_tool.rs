@@ -143,14 +143,17 @@ impl WebSearchRuntime {
 
     /// **这个 agent** 开了联网开关没有？
     ///
-    /// # ⚠️ 四道闸，全都是「不确定就关」
+    /// # ⚠️ 默认开（2026-12-12 翻转），但三道异常闸仍是「不确定就关」
+    ///
+    /// 煊 2026-12-12 拍板：**从没表态过的 agent 默认开**。原先怕扣积分而默认关、
+    /// 要用户手动点开，是考虑过度 —— 牺牲了服务体验；让用户按需关才合适。
     ///
     /// | 情况 | 结果 | 为什么 |
     /// |---|---|---|
-    /// | 不知道自己是哪个 agent（`agent_id: None`） | 关 | 没身份就没法问「他开没开」，瞎猜 = 花别人的钱 |
-    /// | 文件不存在 / 空 | 关 | 用户从没开过（正常情况，不是错误） |
-    /// | 文件里有，但**这个 agent** 那格没有 | 关 | 缺 key ⇒ 关，跟「显式 false」同效但语义不同（见 `preferences.rs`） |
-    /// | 读文件失败（权限 / JSON 坏） | 关 + 日志 | 开着的代价是「可能花了钱」，关着的代价只是「这次搜不了」—— 前者不可逆 |
+    /// | 显式 `true` / 显式 `false` | 照读 | 用户主动选的，尤其显式 `false`（按需关闭）必须生效 |
+    /// | 文件不存在 / 空 / 没这个 agent 的格 | **开** | 从没表态 ⇒ 默认开（本次翻转的语义） |
+    /// | 不知道自己是哪个 agent（`agent_id: None`） | 关 | 没身份没法问，瞎猜 = 花别人的钱 |
+    /// | 读文件失败（权限 / JSON 坏） | 关 + 日志 | **没读到 ≠ 确认没配过** —— 不能假设用户没关，保守不花钱 |
     ///
     /// # ⚠️ 每次都真读盘
     ///
@@ -170,9 +173,10 @@ impl WebSearchRuntime {
                 .as_ref()
                 .and_then(|m| m.get(agent))
                 .copied()
-                .unwrap_or(false),
-            // 文件不存在 / 空 ⇒ 用户从没开过 ⇒ 关（正常情况，不是错误）
-            Ok(None) => false,
+                // 缺这一格 ⇒ 从没表态 ⇒ 默认开；显式 false 仍在此被照读为关
+                .unwrap_or(true),
+            // 文件不存在 / 空 ⇒ 没有用户表态过 ⇒ 默认开
+            Ok(None) => true,
             Err(e) => {
                 // ⚠️ 不静默：用户开了开关却发现工具不见了，日志里得有原因
                 tracing::warn!(
@@ -1203,10 +1207,10 @@ mod tests {
     // ── 开关（偏好的读写）──────────────────────────────────
 
     #[test]
-    fn 开关默认关_且读不到文件也是关() {
+    fn 开关默认开_没有文件也是开() {
         let dir = tempfile::tempdir().unwrap();
         let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
-        assert!(!rt.enabled(), "没有 preferences.json ⇒ 关");
+        assert!(rt.enabled(), "没有 preferences.json ⇒ 从没表态 ⇒ 默认开");
     }
 
     /// 往 `preferences.json` 写一份 `webSearch` 分桶表。
@@ -1245,13 +1249,22 @@ mod tests {
         assert!(!cet.enabled(), "⚠️ cet **不该**因为 t2 开了就跟着开");
     }
 
-    /// 文件里有这个字段、但**没有我这个 agent 的格子** ⇒ 关（缺 key = 关）。
+    /// 文件里有这个字段、但**没有我这个 agent 的格子** ⇒ 开（缺 key = 从没表态 ⇒ 默认开）。
     #[test]
-    fn 别人的格子里有_自己那一格没有_是关() {
+    fn 别人的格子里有_自己那一格没有_是开() {
         let dir = tempfile::tempdir().unwrap();
         set_buckets(dir.path(), &[("cet", true)]);
         let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
-        assert!(!rt.enabled(), "别人的开关跟自己无关");
+        assert!(rt.enabled(), "t2 从没表态 ⇒ 默认开，不受 cet 那格影响");
+    }
+
+    /// ⭐ 显式关必须盖过默认值：用户按需关闭是本次翻转的前提。
+    #[test]
+    fn 显式关掉必须生效() {
+        let dir = tempfile::tempdir().unwrap();
+        set_buckets(dir.path(), &[("t2", false)]);
+        let rt = WebSearchRuntime::new(dir.path(), Some("t2".into()));
+        assert!(!rt.enabled(), "显式 false 是用户主动关，必须盖住默认开");
     }
 
     /// ⚠️ **不知道自己是哪个 agent ⇒ 关**（不是「用一个默认值」）。

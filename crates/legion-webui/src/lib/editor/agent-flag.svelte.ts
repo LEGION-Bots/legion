@@ -36,9 +36,9 @@
  *
  * | 纪律 | 为什么 |
  * |---|---|
- * | **默认关** | 默认开 = 默认花用户的钱 |
- * | **写失败要报** | 「以为开了、其实没存上」⇒ 重启后又关了，而他不知道 |
- * | **读失败按关** | 读不出来时开着的代价是「可能花错了钱」，关着只是「这次用不了」 |
+ * | **默认开**（2026-12-12 翻转） | 从没表态的 agent 默认开，用户不想花钱就自己关；显式关仍生效。煊拍板：怕扣积分而默认关是考虑过度 |
+ * | **写失败要报** | 「以为关了、其实没存上」⇒ 重启后又开了，而他不知道 |
+ * | **读失败按关** | 读不出来 ≠ 确认没配过，不能替用户假设开；关着只是「这次用不了」 |
  *
  * ## ⚠️ 写的时候要**先读整份再改一格**
  *
@@ -133,9 +133,11 @@ export function prefFileStorage(
   return {
     async load(agentId) {
       const file = await io.read();
-      // ⚠️ 只有严格的 `true` 才算开 —— 缺格 / undefined / 非布尔值一律当关。
-      //    控制花钱的东西不能靠「真值」判断（`"false"` 这个字符串是真值）。
-      return asFlagMap(file?.[prefKey])[agentId] === true;
+      // ⚠️ 缺格（undefined）= 从没表态 ⇒ 默认开；显式 false 或脏值（非布尔）⇒ 关。
+      //    控制花钱的东西不能靠「真值」判断（`"false"` 这个字符串是真值，必须当关）。
+      //    与 Rust `enabled()` 对齐：那边 JSON 反序列化失败也走「关」。
+      const v = asFlagMap(file?.[prefKey])[agentId];
+      return v === undefined ? true : v === true;
     },
     async save(agentId, on) {
       // 先读回整份（保住 submitMode / 头像偏好 / **另一个能力的格子** / unknown）
@@ -187,6 +189,8 @@ export function memoryPrefFile(initial: PreferencesFile = {}) {
 /**
  * 内存存储 —— 单测用（内部就是一张 agentId → bool 的表）。
  *
+ * ⚠️ 语义与 [`prefFileStorage`] 一致：缺格 = 默认开，显式 false = 关。
+ *
  * ⚠️ 它**测不了**「写 A 抹 B」—— 每个 store 拿一张独立的表，压根不会互相覆盖。
  * 那条要走 [`memoryPrefFile`] + [`prefFileStorage`]。
  */
@@ -195,7 +199,7 @@ export function memoryStorage(
 ): AgentFlagStorage {
   const m: Record<string, boolean> = { ...initial };
   return {
-    load: async (id) => m[id] === true,
+    load: async (id) => (m[id] === undefined ? true : m[id] === true),
     save: async (id, on) => {
       m[id] = on;
     },
@@ -211,15 +215,16 @@ export function createAgentFlagStore(
   let agentId: string | null = null;
 
   /**
-   * 初始值 `false`（= 关）。
+   * 初始值 `true`（= 默认开，2026-12-12 翻转）。
    *
-   * ⚠️ 不能同步读（IPC 是异步的）⇒ 首帧一定是关。
-   * 这个瞬间的差异是**安全的**：闪的方向是「关 → 真值」，
-   * 只会让用户以为没开（保守），不会让他以为开着（那样他会去点，反而关掉）。
-   * 而真正的花钱决定发生在「下一轮发给模型的 tools 数组」，
+   * ⚠️ 不能同步读（IPC 是异步的）⇒ 首帧用默认值，load 回来再对齐真值。
+   * 默认开之后，闪的方向变成「开 → 显式关」：只有用户显式关过才会这样闪，
+   * 那正是他要的状态。反过来若首帧给 false，用户看到「关」会去点一下想打开，
+   * 结果把真值 true 关掉了 —— 方向就反了。
+   * 真正的花钱决定发生在「下一轮发给模型的 tools 数组」，
    * 那时 Rust 读的是文件（权威），不是这里的内存值。
    */
-  let value = $state(false);
+  let value = $state(true);
 
   /** 是否已经从存储载入过（针对**当前 agent**） */
   let ready = $state(false);

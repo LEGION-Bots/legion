@@ -601,7 +601,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⭐⭐ 联网搜索（issue #855）—— **接了开关才装**
     //
     // ⚠️ 这里有执行体不等于「agent 用得上」：turn 边界的 hook 会按输入框那个
-    //    开关把它 add/remove（默认关 ⇒ 第一个 turn 就被摘掉）。
+    //    开关把它 add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
     //    为什么「先装上再摘」而不是「初始就不装」：`toolset_coverage` 的对账
     //    拿的是 `legion_toolset()` 的产物 —— 声明有、执行体没有才是真病（#105）。
     if let Some(rt) = websearch {
@@ -611,7 +611,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     }
 
     // ⭐ 专业数据集（#867）—— 跟上面 websearch 同一个形状：装上，由 turn 边界的
-    //    共享 hook 按开关 add/remove（默认关 ⇒ 第一个 turn 就被摘掉）。
+    //    共享 hook 按开关 add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
     //
     // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**，计数也是分开的 —— 用户做一次
     //    调研，不该让「查工商」把「搜线索」的额度吃掉（`MAX_CALLS_PER_TURN` 2 vs 5）。

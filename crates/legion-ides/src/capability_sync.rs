@@ -54,9 +54,12 @@
 //! | **绑哪个 agent**（本 hook 的 `agent_id`） | **构造时**，永不变 | `Hook::apply` 拿不到身份（`TurnCtx` 只有 `turn_id`） |
 //! | **开关的值** | **每次 `TurnStart` 现读** | 用户可能刚点了 toggle |
 //!
-//! # ⚠️ 失败策略：读不到开关就当【关】
+//! # ⚠️ 默认值与失败策略
 //!
-//! 关着代价是「这次用不了」；开着代价是「可能花了用户的钱」。前者可逆。
+//! 从没表态（文件不存在 / 没这一格）⇒ **开**（2026-12-12 翻转，煊拍板：
+//! 怕扣积分而默认关是考虑过度，用户按需关才合适）。显式 `false` 仍照读为关。
+//! 但**读文件失败**仍当【关】—— 没读到 ≠ 确认没配过，不能替用户假设开；
+//! 关着代价是「这次用不了」，可逆；开着代价是「可能花了用户的钱」。
 
 use std::sync::Arc;
 
@@ -378,6 +381,8 @@ mod tests {
     #[test]
     fn 两个都关_工具本来就不在_什么都不做() {
         let e = env();
+        // 默认开之后，要显式关才是「关」；这里测的是「状态已对就不动表」
+        set_flags(e.dir.path(), Some(false), Some(false));
         let r = hook(&e).sync();
         assert!(!r.websearch_enabled && !r.datapro_enabled);
         assert!(!r.changed(), "状态已经对，就不该动表（废缓存）");
@@ -539,7 +544,7 @@ mod tests {
     // ── 保守方向 ───────────────────────────────────────────
 
     #[test]
-    fn 没配过这两个键_按关处理() {
+    fn 没配过这两个键_按开处理() {
         let e = env();
         let prefs = Preferences {
             submit_mode: Some("send".into()),
@@ -547,9 +552,12 @@ mod tests {
         };
         legion_core::preferences::save(e.dir.path(), &prefs).unwrap();
 
+        // 从没表态 ⇒ 默认开，两个都要装上（toolset 初始是空的）
         let r = hook(&e).sync();
-        assert!(!r.websearch_enabled && !r.datapro_enabled);
-        assert!(!r.changed());
+        assert!(r.websearch_enabled && r.datapro_enabled);
+        assert!(r.websearch_added && r.datapro_added);
+        assert!(has(&e.set, websearch_tools::NAME));
+        assert!(has(&e.set, datapro_tools::NAME));
     }
 
     #[test]
