@@ -29,6 +29,7 @@
    * 预览区不可内嵌 / 无链接时用 shadcn `Empty` 做空状态。
    */
   import { mcpStore } from "../store.svelte";
+  import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
   import type { HubEntry } from "../hub/types";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -87,9 +88,25 @@
     return e.env.some((v) => v.required || v.secret);
   }
 
-  /** 外链按钮统一走这里 —— 净化过的 https URL，noopener 打开 */
-  function openExternal(url: string | undefined) {
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  /**
+   * 外链按钮统一走这里 —— 净化过的 https URL，交给**系统默认浏览器**。
+   *
+   * ⚠️ 不能用 `window.open(...,"_blank")`：Tauri WebView 里 `_blank` 不转给
+   * 系统浏览器，点了没反应（真包两平台复现）。项目里打开外链的统一姿势是
+   * `openWithDefault` —— Rust 侧对 http(s) 走 `tauri_plugin_opener::open_url`，
+   * 跟 CastApp 地址栏「在系统浏览器打开」、OAuth 授权页是同一条链路。
+   *
+   * 失败要说原话 —— 静默失败时用户以为按钮坏了（这正是这次的病）。
+   */
+  let linkError = $state("");
+  async function openExternal(url: string | undefined) {
+    if (!url) return;
+    linkError = "";
+    try {
+      await ipc.call("openWithDefault", { path: url });
+    } catch (e) {
+      linkError = t().mcp.detailOpenFailed(e instanceof Error ? e.message : String(e));
+    }
   }
 </script>
 
@@ -107,6 +124,10 @@
       {/if}
       <Badge variant="outline">{entry.source}</Badge>
     </div>
+
+    {#if linkError}
+      <p class="link-error" role="alert">{linkError}</p>
+    {/if}
 
     <!-- Hero：Card 承载，左信息 / 右操作 -->
     <Card.Root class="hero-card">
@@ -235,6 +256,14 @@
     gap: var(--sp-2);
   }
   .topbar .spacer { flex: 1; }
+
+  /* 外链打开失败要说原话 —— 静默失败时用户以为按钮坏了 */
+  .link-error {
+    margin: 0;
+    font-size: var(--fs-meta);
+    color: var(--danger);
+    white-space: pre-wrap;
+  }
 
   /* ── Hero Card ── */
   /* 两栏：左信息 / 右操作。
