@@ -152,6 +152,39 @@ pub struct Preferences {
     #[serde(default, rename = "dataPro", skip_serializing_if = "Option::is_none")]
     pub data_pro: Option<BTreeMap<String, bool>>,
 
+    /// **媒体工具开关（ASR / TTS / OCR）** —— 第三个付费能力（#1490）。
+    ///
+    /// 形状与 [`web_search`](Self::web_search) / [`data_pro`](Self::data_pro) **完全同构**，
+    /// 但**语义上有一处不同，得看清楚**：
+    ///
+    /// | 键 | 控几个工具 |
+    /// |---|---|
+    /// | `webSearch` | 1（`legion-websearch`）|
+    /// | `dataPro` | 1（`legion-datapro`）|
+    /// | **`mediaTools`** | **3（`legion-asr` / `legion-tts` / `legion-ocr`）** |
+    ///
+    /// 三个合一个开关，是因为它们在**同一个决策**下：用户在意的是「我的音频/文档能不能上云」，
+    /// 不是「ASR 和 OCR 分开算」。而单**轮**额度仍然三个各算各的（见 `MediaRuntime`）。
+    /// 将来若真需要拆，加两个键比拆一个键便宜 —— 反之不成立。
+    ///
+    /// ## ⚠️ 关于「都三个了，该合并了吧」
+    ///
+    /// [`data_pro`](Self::data_pro) 的注释写着「第三个能力出现时先问一句」。
+    /// 这里回答：**不合并**。理由是可查的，不是偏好：
+    ///
+    /// 1. 合并需要一次**数据迁移**（老的 `webSearch` / `dataPro` 键都得搬），
+    ///    而三个键的形状仍然是「`Option<BTreeMap<String, bool>>`」—— 共性已经
+    ///    被「同一个类型 + 同一个读取口」表达了，再加一层嵌套只多一个层级。
+    /// 2. 迁移的风险不对称：漏迁一个 agent 的 `false` = **付费能力静默重新打开**。
+    /// 3. 真正值得合并的是**读取逻辑**（`enabled()`），而那个已经只有一份判据
+    ///    （见 `media_common::MediaRuntime::enabled` 引用的那张表）。
+    #[serde(
+        default,
+        rename = "mediaTools",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub media_tools: Option<BTreeMap<String, bool>>,
+
     /// 界面语言 / 感知语言（#859）。取值：`"system"`（跟随系统）或 BCP-47 标签（`"zh"` / `"en"`）。
     ///
     /// ⚠️ **存的是用户的选择，不是解析后的结果** —— `"system"` 原样落盘。

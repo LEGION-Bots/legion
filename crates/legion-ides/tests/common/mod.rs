@@ -581,6 +581,10 @@ impl TestAgent {
             //    开关本身在 `capability_sync` 的单元测试里验（带临时目录）。
             websearch: None,
             datapro: None,
+            // ⚠️ 媒体三件套同理（#1490）：测试不装 —— 真实开关会读测试机的
+            //    `~/.legion/preferences.json`。开关与落盘在 `media_common` / `capability_sync` 的
+            //    单元测试里验（各自带临时目录）。
+            media: None,
             docs: self.docs,
             todo_notify: self.todo_notify,
             schedule_notify: self.schedule_notify,

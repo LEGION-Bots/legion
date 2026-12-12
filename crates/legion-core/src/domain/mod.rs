@@ -18,6 +18,7 @@
 pub mod account;
 pub mod agent;
 pub mod agent_tools;
+pub mod asr_tools;
 pub mod browser_tools;
 pub mod browser_tools_ex;
 pub mod capability;
@@ -30,12 +31,14 @@ pub mod level;
 pub mod mcp;
 pub mod mcp_tools;
 pub mod memory_tools;
+pub mod ocr_tools;
 pub mod schedule;
 pub mod schedule_tools;
 pub mod scope;
 pub mod todo;
 pub mod todo_tools;
 pub mod toolset;
+pub mod tts_tools;
 pub mod websearch_tools;
 
 /// ⭐ **agent 身份**（`id` / `home` / `workspace`）—— issue #222

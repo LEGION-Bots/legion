@@ -67,11 +67,25 @@ use async_trait::async_trait;
 use ides_core::hook::{Hook, Stage};
 use ides_core::tool::ToolSet;
 
+use legion_core::domain::asr_tools;
 use legion_core::domain::datapro_tools;
+use legion_core::domain::ocr_tools;
+use legion_core::domain::tts_tools;
 use legion_core::domain::websearch_tools;
 
 use crate::datapro_tool::{DataproRuntime, LegionDataproTool};
+use crate::media_common::{MediaKind, MediaRuntime};
 use crate::websearch_tool::{LegionWebSearchTool, WebSearchRuntime};
+
+/// 媒体三件套的「工具名 ↔ 计数器」。
+///
+/// ⚠️ 名字从 `legion_core` 读（一处字面量），`MediaKind` 决定拿哪一格计数器。
+/// 两张表拼起来的代价比「三处各写一遍名字 + 三处各 match 一次」便宜。
+const MEDIA_TOOLS: [(MediaKind, &str); 3] = [
+    (MediaKind::Asr, asr_tools::NAME),
+    (MediaKind::Tts, tts_tools::NAME),
+    (MediaKind::Ocr, ocr_tools::NAME),
+];
 
 /// 一次对齐动了什么（诊断 / 测试用）。
 ///
@@ -93,24 +107,43 @@ pub struct CapabilityReport {
     pub datapro_added: bool,
     /// 调研：这一轮真把工具摘掉了。
     pub datapro_removed: bool,
+
+    /// 媒体三件套（#1490）：这一轮开关是开还是关。
+    ///
+    /// ⚠️ 三个工具**共一个开关** ⇒ 不需要「三个工具各自的 enabled」，
+    /// 但「装了/摘了」仍分开记：下一次排查「为什么 TTS 在、OCR 不在」
+    /// 时，这两位的差异就是答案。
+    pub media_enabled: bool,
+    /// 这一轮真把 **任意一个** 媒体工具装进去了。
+    pub media_added: bool,
+    /// 这一轮真把 **任意一个** 媒体工具摘掉了。
+    pub media_removed: bool,
 }
 
 impl CapabilityReport {
     /// 有没有动工具表。
     pub fn changed(&self) -> bool {
-        self.websearch_added || self.websearch_removed || self.datapro_added || self.datapro_removed
+        self.websearch_added
+            || self.websearch_removed
+            || self.datapro_added
+            || self.datapro_removed
+            || self.media_added
+            || self.media_removed
     }
 
     /// 动了几次（诊断用）。
     ///
-    /// ⚠️ 「一个 turn 里动了 2 次」不一定是 bug（两个能力刚好同时翻转），
-    /// 但它值得看一眼 —— 因为每次动表都会让 prompt cache 失效。
+    /// ⚠️ 媒体那一项**按「一次对齐」算 1**，不是按「动了几个工具」算 3 ——
+    /// 这三个工具是同一次开关变化的结果，prompt cache 也只被废一次
+    /// （同一轮里连装三个确实会改表三次，但那是同一次决策）。
     pub fn ops(&self) -> usize {
         [
             self.websearch_added,
             self.websearch_removed,
             self.datapro_added,
             self.datapro_removed,
+            self.media_added,
+            self.media_removed,
         ]
         .iter()
         .filter(|x| **x)
@@ -127,6 +160,12 @@ pub struct CapabilitySyncHook {
     websearch: Option<Arc<WebSearchRuntime>>,
     /// 调研的跨轮状态。`None` = 同上。
     datapro: Option<Arc<DataproRuntime>>,
+    /// 媒体三件套的跨轮状态（#1490）。`None` = 同上。
+    ///
+    /// ⚠️ 一个 `Arc` 管**三个**工具（一个开关、三个计数器）——
+    /// 所以下面的 `sync` 里媒体那段不是调 `align` 一次，而是自己一段
+    /// （`align` 的签名是一个名字一个开关）。
+    media: Option<Arc<MediaRuntime>>,
 }
 
 impl CapabilitySyncHook {
@@ -141,7 +180,18 @@ impl CapabilitySyncHook {
             toolset,
             websearch,
             datapro,
+            media: None,
         }
+    }
+
+    /// 挂上媒体三件套（#1490）。
+    ///
+    /// ⚠️ **用 builder 而不是给 `new` 加第五个参数**：`new` 有十几处调用点
+    /// （装配 2 处 + 本文件测试一堆），全得跟着加一个 `None` —— 那是纯噪音，
+    /// 而且下一加能力又得全部再改一遍。
+    pub fn with_media(mut self, media: Option<Arc<MediaRuntime>>) -> Self {
+        self.media = media;
+        self
     }
 
     /// 按开关把工具表对齐一次。**幂等**：状态已经对就什么都不做。
@@ -198,7 +248,49 @@ impl CapabilitySyncHook {
         report.datapro_added = dp_added;
         report.datapro_removed = dp_removed;
 
+        // ── 媒体三件套（#1490）：**一个开关、三个工具** ──
+        //
+        // ⚠️ 不能直接套 `align`：它的签名是「一个名字、一个开关」。
+        //    但纪律一样 —— **先把三个 present 读完，再动表**（别读一个改一个）。
+        let media_on = self.media.as_ref().map(|rt| rt.enabled());
+        let media_present: [bool; 3] = [
+            self.has(MEDIA_TOOLS[0].1),
+            self.has(MEDIA_TOOLS[1].1),
+            self.has(MEDIA_TOOLS[2].1),
+        ];
+
+        if let Some(on) = media_on {
+            for ((kind, name), present) in MEDIA_TOOLS.iter().zip(media_present) {
+                match (on, present) {
+                    // 这最常见的一支：一个字节都不动（保护 prompt cache）
+                    (true, true) | (false, false) => {}
+                    (true, false) => {
+                        // 「开着但造不出执行体」不该发生（`media_on` 是 `Some` ⇒ runtime 在）
+                        if let Some(tool) = self.media_tool(*kind) {
+                            self.toolset.add(tool);
+                            report.media_added = true;
+                        }
+                    }
+                    (false, true) => {
+                        self.toolset.remove(name);
+                        report.media_removed = true;
+                    }
+                }
+            }
+            report.media_enabled = on;
+        }
+
         report
+    }
+
+    /// 按 `MediaKind` 造执行体（三个工具共一个 runtime）。
+    fn media_tool(&self, kind: MediaKind) -> Option<Arc<dyn ides_core::tool::Tool>> {
+        let rt = self.media.as_ref()?;
+        Some(match kind {
+            MediaKind::Asr => Arc::new(crate::asr_tool::LegionAsrTool::new(Arc::clone(rt))),
+            MediaKind::Tts => Arc::new(crate::tts_tool::LegionTtsTool::new(Arc::clone(rt))),
+            MediaKind::Ocr => Arc::new(crate::ocr_tool::LegionOcrTool::new(Arc::clone(rt))),
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -217,6 +309,10 @@ impl CapabilitySyncHook {
             rt.begin_turn();
         }
         if let Some(rt) = &self.datapro {
+            rt.begin_turn();
+        }
+        // 媒体三件套：**一个 runtime 里三个计数器一起清**
+        if let Some(rt) = &self.media {
             rt.begin_turn();
         }
         self.sync()
@@ -304,6 +400,9 @@ impl Hook for CapabilitySyncHook {
                 datapro = report.datapro_enabled,
                 datapro_added = report.datapro_added,
                 datapro_removed = report.datapro_removed,
+                media = report.media_enabled,
+                media_added = report.media_added,
+                media_removed = report.media_removed,
                 ops = report.ops(),
                 "付费能力在 turn 边界改变了工具集"
             );

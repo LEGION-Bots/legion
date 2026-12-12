@@ -165,13 +165,44 @@ impl std::error::Error for DgcError {}
 /// 基本就是挂了。**慢端点必须自己传更长的**，见 [`DgcRequest::timeout`]。
 pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// 响应体上限（64 MiB）。
+///
+/// # ⚠️ 为什么必须显式设，不能吃 ureq 的默认值
+///
+/// ureq 3 的默认体上限对 JSON 完全够，对**音频**不够：
+/// TTS 的文本上限是 10000 计费字符 ⇒ 合成时长可达数分钟，
+/// 24kHz 16bit mono 的 wav ≈ 48 KB/s ⇒ 10 分钟就 **28.8 MB**，
+/// 会直接把一次正常合成卡在「响应体超限」上（错得很莫名）。
+///
+/// 64 MiB 留一倍余量；真超了说明契约漂了，报错比静默截断好。
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// 一次 HTTP 调用的最小描述。
 #[derive(Debug, Clone)]
 pub struct DgcRequest {
     pub method: &'static str,
     /// 路径（`/v1/auth/login`），拼在 `base_url` 后面。
     pub path: String,
+    /// 文本请求体（JSON）。**现有调用方一行不用改**。
     pub body: Option<String>,
+    /// 二进制请求体 / **multipart 整包**（issue #1490）。
+    ///
+    /// # ⚠️ 为什么不是「把 body 改成 `Vec<u8>`」
+    ///
+    /// 那会让 12 处 JSON 调用方（登录 / 下单 / 查余额 / 搜索 / 检索）
+    /// 每处都要 `.into_bytes()` —— 全是噪音，语义一个字没变。
+    ///
+    /// # ⚠️ 跟 `body` 同时给时，**这个赢**
+    ///
+    /// 两条都设是调用方的 bug（一个请求只有一个体），但静默挑一个
+    /// 比 panic 好：multipart 拼的时候天然有 `body_bytes` 而没有 `body`。
+    pub body_bytes: Option<Vec<u8>>,
+    /// 显式 `Content-Type`。`None` = 沿用至今的 `application/json`。
+    ///
+    /// ⚠️ **multipart 必须带 boundary**，所以不能由传输层写死 ——
+    /// boundary 是拼包的人（`media_common::multipart`）生成的，
+    /// 传输层看不到它。
+    pub content_type: Option<String>,
     /// 有就带 `Authorization: Bearer <token>`。
     pub bearer: Option<String>,
     /// 这次调用的超时。`None` = [`DEFAULT_TIMEOUT`]（15 秒）。
@@ -194,14 +225,84 @@ pub struct DgcRequest {
     pub timeout: Option<std::time::Duration>,
 }
 
-/// 响应：只要状态码和正文。
+/// 响应：状态码 + 正文（文本或二进制）+ 响应头。
 ///
 /// ⚠️ **4xx/5xx 不当作 `Err`** —— 那会把「验证码错了」和「网线断了」糊成一件事，
 /// 而这两种情况给用户的提示完全不同（一个是「重新输」一个是「检查网络」）。
-#[derive(Debug, Clone)]
+///
+/// # ⚠️ 两个字段各管一类体，**按端点选一个读**（issue #1490）
+///
+/// | 端点 | 读哪个 |
+/// |---|---|
+/// | 所有 JSON 端点（登录 / 搜索 / 检索 / ASR / OCR） | [`body`](Self::body) |
+/// | **TTS**（回包是 wav） | [`body_bytes`](Self::body_bytes)，走 [`bytes`](Self::bytes) 拿 |
+///
+/// 判据在传输层：`Content-Type` 明说是非文本（`audio/*` / `application/octet-stream`）
+/// ⇒ 不进 `body`（硬塞会坏 UTF-8），进 `body_bytes`。
+/// 没声明 `Content-Type` 的按**文本**处理 —— 那是抓取工具的默认（`fetch.rs` 同一判据），
+/// 而且现有所有端点都声明了 `application/json`，不能让「服务端忘写头」变成解析失败。
+#[derive(Debug, Clone, Default)]
 pub struct DgcResponse {
     pub status: u16,
+    /// 文本体（JSON / 错误信封）。二进制响应这里是空串。
     pub body: String,
+    /// 二进制体。文本响应这里是 `None`。
+    pub body_bytes: Option<Vec<u8>>,
+    /// 响应头，**名字小写**（`x-dgc-credits`）。
+    ///
+    /// ⚠️ 只给一个形状（`Vec<(String, String)>`）而不是 map：
+    /// HTTP 允许同名头多次出现，收成 map 会静默丢掉后面的。
+    /// 我们的消费面（`X-Dgc-*`）每个只会来一次，但形状不该替调用方决定。
+    pub headers: Vec<(String, String)>,
+}
+
+impl DgcResponse {
+    /// 成功（2xx）？
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// 响应体的**原始字节** —— 文本 / 二进制都走它，**字节一模一样**。
+    ///
+    /// ⚠️ UTF-8 的 `decode → encode` 是恒等的，所以文本体走这条路也不丢字节
+    /// （不是「差不多」）。二进制端点（TTS）该用它，不是 `body`。
+    pub fn bytes(&self) -> &[u8] {
+        match &self.body_bytes {
+            Some(b) => b,
+            None => self.body.as_bytes(),
+        }
+    }
+
+    /// 取一个响应头（**名字大小写不敏感**，见 [`headers`](Self::headers) 的注释）。
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let lower = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(k, _)| *k == lower)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// 2xx 且正文能解析成 JSON。
+    ///
+    /// ⚠️ 解析失败返回 `Err(为什么会失败)`，**不是** `Ok(None)`：
+    /// 「成功但不是 JSON」是个真错误（契约漂了），要能报出来。
+    pub fn json(&self) -> Result<serde_json::Value, String> {
+        serde_json::from_str(&self.body).map_err(|e| {
+            format!(
+                "响应不是合法 JSON：{e}（正文前 200 字：{}）",
+                truncate(&self.body, 200)
+            )
+        })
+    }
+}
+
+/// 按**字符**截断（不是字节 —— 中文会切出半个字）。
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max_chars).collect();
+    format!("{cut}…")
 }
 
 pub type DgcResult<T> = Result<T, DgcError>;
@@ -244,6 +345,10 @@ impl DgcTransport for UreqTransport {
 
         let auth = req.bearer.as_ref().map(|t| format!("Bearer {t}"));
 
+        // ⚠️ multipart 的 boundary 在 `content_type` 里，**不能写死**
+        //    （写死 application/json 会让 multipart 请求变成一整块乱文本）。
+        let content_type = req.content_type.clone();
+
         // ⚠️ `get` / `post` 返回的是**不同类型**（`RequestBuilder<WithoutBody>` vs
         //    `<WithBody>`）⇒ 不能塞进同一个 `match` 表达式。分支各写一遍，
         //    收口在 `finish`。
@@ -260,15 +365,19 @@ impl DgcTransport for UreqTransport {
                 r.call()
             }
             _ => {
-                let mut r = agent
-                    .post(&req.path)
-                    .header("Content-Type", "application/json");
+                let mut r = agent.post(&req.path).header(
+                    "Content-Type",
+                    content_type.as_deref().unwrap_or("application/json"),
+                );
                 if let Some(a) = &auth {
                     r = r.header("Authorization", a);
                 }
-                match &req.body {
-                    Some(b) => r.send(b.as_str()),
-                    None => r.send_empty(),
+                // ⚠️ `body_bytes` 优先（见 `DgcRequest::body_bytes`）——
+                //    multipart / 二进制只能走这条。
+                match (&req.body_bytes, &req.body) {
+                    (Some(b), _) => r.send(b.as_slice()),
+                    (None, Some(b)) => r.send(b.as_str()),
+                    (None, None) => r.send_empty(),
                 }
             }
         };
@@ -277,12 +386,68 @@ impl DgcTransport for UreqTransport {
         // 跟「服务端说不行」是两件事。
         let mut resp = result.map_err(|e| DgcError::Net(e.to_string()))?;
         let status = resp.status().as_u16();
-        let body = resp
+
+        // ⚠️ 头先取完再碰 body：`body_mut()` 是可变借，拿到之后 `headers()` 就借不了。
+        //    名字统一转小写（HTTP 头名大小写不敏感，消费侧不该关心服务端写的是
+        //    `X-Dgc-Credits` 还是 `x-dgc-credits`）。
+        let headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    // 非 ASCII 的头值（理论上不该有）用 lossy：丢掉它比把整次响应变成
+                    // 「网络失败」好 —— 头不是主体，丢一个不能连累状态码和 body。
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+
+        // ⚠️ 读**字节**，不读字符串：TTS 回包是 wav，`read_to_string` 会在
+        //    「invalid utf-8」上报错 —— 而那是一个**完全正常**的成功响应。
+        let bytes = resp
             .body_mut()
-            .read_to_string()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
             .map_err(|e| DgcError::Net(e.to_string()))?;
 
-        Ok(DgcResponse { status, body })
+        // 文本 / 二进制分派（判据写在 `DgcResponse` 的注释里）：
+        //   · 服务端明说非文本（audio/*、octet-stream、image/*…）⇒ 只走 bytes
+        //   · 其余（含**没声明** Content-Type）⇒ 先试 UTF-8，能解就进 `body`
+        let declared = headers
+            .iter()
+            .find(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.as_str());
+        let is_text = match declared {
+            None => true,
+            Some(ct) => {
+                let ct = ct.to_ascii_lowercase();
+                ct.starts_with("text/")
+                    || ct.contains("json")
+                    || ct.contains("xml")
+                    || ct.contains("x-www-form-urlencoded")
+            }
+        };
+
+        let (body, body_bytes) = if is_text {
+            match String::from_utf8(bytes) {
+                Ok(s) => (s, None),
+                // 声明是文本、实际不是 ⇒ 不静默 lossy（会把 JSON 的解析错误变成
+                // 「字段缺失」这种更难查的现象）；把字节留着，让调用方看到
+                // 「成功但不是 JSON」时能自己看原始字节。
+                Err(e) => (String::new(), Some(e.into_bytes())),
+            }
+        } else {
+            (String::new(), Some(bytes))
+        };
+
+        Ok(DgcResponse {
+            status,
+            body,
+            body_bytes,
+            headers,
+        })
     }
 }
 
@@ -1081,11 +1246,72 @@ impl DgcAccount {
         bearer: Option<String>,
         timeout: Option<std::time::Duration>,
     ) -> DgcResult<DgcResponse> {
+        self.send(
+            method,
+            path,
+            body.map(|v| v.to_string()),
+            None,
+            None,
+            bearer,
+            timeout,
+        )
+    }
+
+    /// ⭐ **带登录态 + 二进制体（multipart）+ 自定义超时** —— 给 ASR / OCR 用（#1490）。
+    ///
+    /// # ⚠️ 超时**必须显式给**
+    ///
+    /// ASR 上游 120 秒、OCR 200 秒，而 [`DEFAULT_TIMEOUT`] 是 15 秒。
+    /// 拿默认值打这两个端点 = 必然超时，而超时后重试会落进 dgc **新的幂等桶**
+    /// ⇒ 用户被扣两遍钱（datapro 那个坑的同一个形状，#867 记着）。
+    /// 所以本方法**不提供** `None` 的默认分支 —— 想用 15 秒得自己写出来。
+    ///
+    /// # ⚠️ `content_type` 必须带着 boundary
+    ///
+    /// 它由拼包的人生成（[`crate::media_common::multipart`]），不是这里决定的 ——
+    /// 传输层写死一个值会让整个请求变成乱文本（服务端报 400，而错因看不出来）。
+    pub fn post_multipart_with_timeout(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        content_type: String,
+        timeout: std::time::Duration,
+    ) -> DgcResult<DgcResponse> {
+        let token = self.access_token()?;
+        self.send(
+            "POST",
+            path,
+            None,
+            Some(body),
+            Some(content_type),
+            Some(token),
+            Some(timeout),
+        )
+    }
+
+    /// **唯一拼 `DgcRequest` 的地方**（体分文本 / 二进制两种）。
+    ///
+    /// ⚠️ 抽出来而不是让每个 `post_*` 自己拼：`path` 要拼 `base_url`、
+    /// 这是个**每次都得记住**的约定（忘了就是 404）。一处拼错全错，
+    /// 一处忘了改全对。
+    #[allow(clippy::too_many_arguments)]
+    fn send(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<String>,
+        body_bytes: Option<Vec<u8>>,
+        content_type: Option<String>,
+        bearer: Option<String>,
+        timeout: Option<std::time::Duration>,
+    ) -> DgcResult<DgcResponse> {
         self.transport.call(DgcRequest {
             method,
             // ⚠️ 拼完整 URL 在这里、不在传输层 —— 传输层不知道 base_url 存在。
             path: format!("{}{}", self.base_url, path),
-            body: body.map(|v| v.to_string()),
+            body,
+            body_bytes,
+            content_type,
             bearer,
             timeout,
         })
@@ -1685,7 +1911,11 @@ mod tests {
                 panic!("假 DGC 脚本已用尽，但还收到了请求");
             }
             let (status, body) = s.remove(0);
-            Ok(DgcResponse { status, body })
+            Ok(DgcResponse {
+                status,
+                body,
+                ..Default::default()
+            })
         }
     }
 

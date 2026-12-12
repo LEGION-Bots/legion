@@ -319,7 +319,11 @@ fn parse_args(arguments: &str) -> Result<SearchArgs, String> {
 }
 
 /// 失败信封 —— 跟别的平台工具同一个形状（`error` / `message` / `hint` / `changed`）。
-fn err_envelope(code: &str, message: impl Into<String>, hint: impl Into<String>) -> String {
+pub(crate) fn err_envelope(
+    code: &str,
+    message: impl Into<String>,
+    hint: impl Into<String>,
+) -> String {
     json!({
         "error": code,
         "message": message.into(),
@@ -790,6 +794,7 @@ mod tests {
                         "expires_in": 7200
                     })
                     .to_string(),
+                    ..Default::default()
                 });
             }
 
@@ -798,7 +803,11 @@ mod tests {
             let (status, body) = q
                 .pop_front()
                 .unwrap_or_else(|| panic!("search 脚本已用尽，但又收到了搜索请求：{req:?}"));
-            Ok(DgcResponse { status, body })
+            Ok(DgcResponse {
+                status,
+                body,
+                ..Default::default()
+            })
         }
     }
 

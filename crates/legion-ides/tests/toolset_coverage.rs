@@ -133,6 +133,16 @@ fn probe_datapro(
     ))
 }
 
+/// 媒体的探针运行时（#1490）—— 三个工具共用它。
+///
+/// ⚠️ 数据根同样指这个测试自己的临时 home —— 别读到真实的 `~/.legion`。
+fn probe_media(home: &std::path::Path) -> std::sync::Arc<legion_ides::media_common::MediaRuntime> {
+    std::sync::Arc::new(legion_ides::media_common::MediaRuntime::new(
+        home,
+        Some("__probe__".into()),
+    ))
+}
+
 /// 一个**内存里的** agent 管理替身 —— 只为让 `legion_agent_*` 四条有执行体。
 ///
 /// ⚠️ 方法一律不真干活（`list` 给空数组，写操作报「替身不干活」）——
@@ -175,6 +185,9 @@ fn executors() -> BTreeSet<String> {
             //    否则 `every_declared_tool_has_an_executor` 会因为
             //    「legion-datapro 有声明没执行体」而红。
             .with_datapro(probe_datapro(&home))
+            // ⚠️ 媒体三件套（#1490）：一个 runtime 装出三个工具，
+            //    不给它的话 `every_declared_tool_has_an_executor` 会红三条。
+            .with_media(probe_media(&home))
             // ⚠️ agent 管理（2026-12-07）也是条件性的：没给 admin 就不装。
             //    这里给一份替身 ⇒ 那四条的执行体在 `/v1/` 里对得上账。
             .with_agent_admin(std::sync::Arc::new(ProbeAgentAdmin)),

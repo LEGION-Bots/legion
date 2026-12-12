@@ -181,6 +181,14 @@ pub struct AssembleOpts {
     /// 两者形状完全一样（只有 `data_root`），所以共用一个 spec 类型。
     pub datapro: Option<PaidCapabilitySpec>,
 
+    /// ⭐ **媒体三件套的开关原料**（#1490）—— `None` = 这个环境不装 ASR / TTS / OCR。
+    ///
+    /// ⚠️ 跟 `websearch` / `datapro` 一样是**独立字段**，因为它们上线节奏不同
+    /// （媒体三件套得先等 dgc 侧上生产 —— 那是 2026-12-12 才发生的事）。
+    ///
+    /// ⚠️ 一个 spec 管**三个**工具（一个开关、三个计数器）—— 见 `media_common::MediaRuntime`。
+    pub media: Option<PaidCapabilitySpec>,
+
     /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没界面。
     ///
     /// ⚠️ 为什么要过装配层、而不是让工具自己开窗口：
@@ -504,6 +512,7 @@ pub fn assemble_streaming_with_refresh(
         workbench_refresh,
         websearch,
         datapro,
+        media,
         memory_view,
         docs,
         todo_notify,
@@ -618,6 +627,19 @@ pub fn assemble_streaming_with_refresh(
     if let Some(rt) = &datapro_runtime {
         deps = deps.with_datapro(std::sync::Arc::clone(rt));
     }
+    // ⭐ 媒体三件套（#1490）—— 三个工具共一个 runtime（一个开关、三个计数器）。
+    //
+    // ⚠️ 同样：这个 `Arc` 必须与 `CapabilitySyncHook` 持的是**同一个**，
+    //    否则 hook 清的是另一个计数器（“上一轮用完了 3 次，这一轮一次都合不了”）。
+    let media_runtime = media.map(|spec| {
+        std::sync::Arc::new(crate::media_common::MediaRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
+    });
+    if let Some(rt) = &media_runtime {
+        deps = deps.with_media(std::sync::Arc::clone(rt));
+    }
     // ⭐ 界面展示口（2026-11-23）—— HTML 报告直接开在右栏。
     //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
     if let Some(p) = docs.clone() {
@@ -681,7 +703,13 @@ pub fn assemble_streaming_with_refresh(
     // ⚠️ **一个 hook 管两个能力**（不是两个 hook）—— 理由在 `capability_sync.rs` 文件头：
     //    两个 hook 各改一次表 = 同一个 turn 里两次改表，中间那张半成品的表会被
     //    同 Stage 的其他 hook 看到。
-    let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
+    let agent = install_capability_sync(
+        agent,
+        websearch_runtime,
+        datapro_runtime,
+        media_runtime,
+        &toolset,
+    );
 
     // ⭐ 本轮起点（`turn_origin.rs`）—— **两条装配路径都装**。
     //
@@ -1174,6 +1202,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         workbench_refresh,
         websearch,
         datapro,
+        media,
         memory_view,
         docs,
         todo_notify,
@@ -1288,6 +1317,19 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     if let Some(rt) = &datapro_runtime {
         deps = deps.with_datapro(std::sync::Arc::clone(rt));
     }
+    // ⭐ 媒体三件套（#1490）—— 三个工具共一个 runtime（一个开关、三个计数器）。
+    //
+    // ⚠️ 同样：这个 `Arc` 必须与 `CapabilitySyncHook` 持的是**同一个**，
+    //    否则 hook 清的是另一个计数器（“上一轮用完了 3 次，这一轮一次都合不了”）。
+    let media_runtime = media.map(|spec| {
+        std::sync::Arc::new(crate::media_common::MediaRuntime::new(
+            spec.data_root,
+            Some(agent.id.clone()),
+        ))
+    });
+    if let Some(rt) = &media_runtime {
+        deps = deps.with_media(std::sync::Arc::clone(rt));
+    }
     // ⭐ 界面展示口（2026-11-23）—— HTML 报告直接开在右栏。
     //    不装的话工具会如实返回「这个环境没界面」，不是静默失败。
     if let Some(p) = docs.clone() {
@@ -1352,7 +1394,13 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     // ⚠️ **一个 hook 管两个能力**（不是两个 hook）—— 理由在 `capability_sync.rs` 文件头：
     //    两个 hook 各改一次表 = 同一个 turn 里两次改表，中间那张半成品的表会被
     //    同 Stage 的其他 hook 看到。
-    let agent = install_capability_sync(agent, websearch_runtime, datapro_runtime, &toolset);
+    let agent = install_capability_sync(
+        agent,
+        websearch_runtime,
+        datapro_runtime,
+        media_runtime,
+        &toolset,
+    );
 
     // ⭐ 本轮起点（`turn_origin.rs`）—— **两条装配路径都装**。
     //
@@ -1424,9 +1472,10 @@ fn install_capability_sync(
     agent: Agent,
     websearch: Option<std::sync::Arc<crate::websearch_tool::WebSearchRuntime>>,
     datapro: Option<std::sync::Arc<crate::datapro_tool::DataproRuntime>>,
+    media: Option<std::sync::Arc<crate::media_common::MediaRuntime>>,
     toolset: &ToolSet,
 ) -> Agent {
-    if websearch.is_none() && datapro.is_none() {
+    if websearch.is_none() && datapro.is_none() && media.is_none() {
         return agent;
     }
 
@@ -1446,6 +1495,11 @@ fn install_capability_sync(
             datapro
                 .as_ref()
                 .and_then(|r| r.agent_id().map(str::to_string))
+        })
+        .or_else(|| {
+            media
+                .as_ref()
+                .and_then(|r| r.agent_id().map(str::to_string))
         });
     let Some(agent_id) = agent_id else {
         tracing::warn!(
@@ -1455,13 +1509,15 @@ fn install_capability_sync(
         return agent;
     };
 
-    let hook: std::sync::Arc<dyn ides_core::hook::Hook> =
-        std::sync::Arc::new(crate::capability_sync::CapabilitySyncHook::new(
+    let hook: std::sync::Arc<dyn ides_core::hook::Hook> = std::sync::Arc::new(
+        crate::capability_sync::CapabilitySyncHook::new(
             agent_id,
             toolset.clone(),
             websearch,
             datapro,
-        ));
+        )
+        .with_media(media),
+    );
 
     // ⚠️ 同 `install_workbench_refresh`：`Hooks::add` 返回**被顶掉的旧 hook**
     //    （`None` 才表示装成功）。装不上会静默丢功能 ⇒ 直接 panic。
