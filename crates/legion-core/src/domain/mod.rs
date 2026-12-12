@@ -39,6 +39,7 @@ pub mod todo;
 pub mod todo_tools;
 pub mod toolset;
 pub mod tts_tools;
+pub mod watchdog_tools;
 pub mod websearch_tools;
 
 /// ⭐ **agent 身份**（`id` / `home` / `workspace`）—— issue #222

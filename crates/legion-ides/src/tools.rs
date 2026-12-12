@@ -541,6 +541,14 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(crate::process_tools::ProcessListTool::new(Some(
             agent,
         ))));
+
+        // ⭐ 看门狗三件套（issue #221）—— 同一道归属门：通知只发回发起的 agent。
+        //    start 要绑 agent（要拿它做通知对象）；stop/list 用全局 registry，无需身份。
+        set.add(Arc::new(crate::watchdog_tool::WatchdogStartTool::new(
+            Some(agent),
+        )));
+        set.add(Arc::new(crate::watchdog_tool::WatchdogStopTool));
+        set.add(Arc::new(crate::watchdog_tool::WatchdogListTool));
     }
     // 审计：**接口层只看自己**（`agent_id` 在构造时绑死）
     set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));

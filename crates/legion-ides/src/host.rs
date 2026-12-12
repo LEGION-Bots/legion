@@ -2777,6 +2777,22 @@ impl legion_core::ports::ProcessNotifier for HostProcessNotifier {
         runtime.submit(Input::system(notice.message()));
     }
 
+    /// ⭐ **watchdog 自带文案的通知**（issue #221）。
+    ///
+    /// 路径跟 [`Self::finished`] 完全一样（查表 → clone Arc → 锁外 submit），
+    /// 区别只在：文案是 watchdog 自己拼好的「条件达成 / 超时 / 失败」，
+    /// 不走 `ProcessNotice::message()` 那句「后台结束」。
+    fn notify(&self, agent: &str, text: String) {
+        let runtime = {
+            let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(agent).map(|e| e.runtime.clone())
+        };
+        let Some(runtime) = runtime else {
+            return; // agent 不在了 ⇒ 静默
+        };
+        runtime.submit(Input::system(text));
+    }
+
     /// ⭐ **「跑太久」告警**（issue #692）。
     ///
     /// 路径跟 [`Self::finished`] **完全一样** —— 查表 → clone Arc → 锁外 submit。

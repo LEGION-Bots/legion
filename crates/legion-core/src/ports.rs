@@ -548,6 +548,27 @@ pub trait ProcessNotifier: Send + Sync {
     ///
     /// ## ⚠️ 实现方必须**不阻塞**（同 `finished`）
     fn stalled(&self, agent: &str, notice: ProcessStall);
+
+    /// 投递一条**自带文案**的通知（issue #221 watchdog）。
+    ///
+    /// ## 为什么单独开一个方法，不复用 `finished`
+    ///
+    /// `finished` 的文案在 [`ProcessNotice::message`] 里写死成「后台任务结束」，
+    /// 而 watchdog 要说的是「条件达到了 / 超时 / 失败」——语义不同。
+    /// 让 watchdog 自带文案、走这个方法，[`ProcessNotice`] 一字不动，
+    /// bash / cron 的现有通知零回归。
+    ///
+    /// ## ⚠️ 默认空实现是刻意的
+    ///
+    /// 现存的实现（3 个测试 Fake + stall_probe + HostProcessNotifier）
+    /// 大多不关心 watchdog ⇒ 给默认实现，它们一行不用改。
+    /// 生产环境只有 `HostProcessNotifier` 覆盖它去 `submit(Input::system(text))`；
+    /// watchdog 的测试自己造 Fake 断言收到了通知。
+    ///
+    /// 实现方必须**不阻塞**（同 `finished`：调用点在后台线程）。
+    fn notify(&self, agent: &str, text: String) {
+        let _ = (agent, text);
+    }
 }
 
 /// 一个后台进程结束时，agent 需要知道的最小事实集。
