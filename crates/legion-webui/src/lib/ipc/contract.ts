@@ -3113,6 +3113,23 @@ export interface Commands {
     result: void;
   };
   /**
+   * ⭐ MCP hub 产品页挂 iframe **之前**先调这条，把 homeUrl 的 origin 临时
+   * 注册进主窗口导航守卫的放行集合（见 Rust `preview_nav.rs`）。
+   *
+   * 不注册 iframe 就白板（守卫对子 frame 的第三方导航返回 Cancel）。必须
+   * `await` 完成再渲染 iframe —— 先验后挂，否则竞态。离开时调
+   * `unallowPreviewNav` 注销。
+   */
+  allowPreviewNav: {
+    args: { url: string };
+    result: void;
+  };
+  /** 离开产品页 / 换 server 时注销 homeUrl 的临时放行。跟 allowPreviewNav 对称。 */
+  unallowPreviewNav: {
+    args: { url: string };
+    result: void;
+  };
+  /**
    * ⭐ 在系统文件管理器里**定位并选中**这个文件（lightbox 的「在文件夹中显示」）。
    *
    * ⚠️ 不是「打开所在的文件夹」—— 那会把用户丢到一堆文件里自己找。

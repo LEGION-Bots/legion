@@ -2199,6 +2199,7 @@ export const zh = {
     detailVersion: "版本",
     detailNoLinks: "这个服务器没有提供主页或源码链接。",
     detailOpenFailed: (why: string) => `打开失败：${why}`,
+    detailPreviewLoading: "正在准备预览…",
 
     // ── 安装对话框（#798）──
     /** 顶部工具栏那个按钮（#808）—— registry 里没有的东西从这里进 */

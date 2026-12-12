@@ -1435,6 +1435,21 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 动态放行注册 —— 快通道**没有**主窗口导航守卫（那是 Tauri 壳里的），
+   * 所以这里没有可放行的对象，记一条日志让人看得到调用发生。
+   * ⚠️ 不伪装成「放行成功」—— 快通道验的是**调用时序**（先注册再挂 iframe），
+   * 真正的放行效果只能真包验。
+   */
+  allowPreviewNav: async ({ url }) => {
+    await maybeDelay();
+    console.info("[mock] allowPreviewNav（快通道无导航守卫，仅记录时序）:", url);
+  },
+  unallowPreviewNav: async ({ url }) => {
+    await maybeDelay();
+    console.info("[mock] unallowPreviewNav（快通道无导航守卫，仅记录时序）:", url);
+  },
+
+  /**
    * 在文件管理器里定位 —— 浏览器里**也做不到**。
    *
    * ⚠️ 跟 `openWithDefault` 一样**不伪装成功**：假成功会让人以为「验过了」。
