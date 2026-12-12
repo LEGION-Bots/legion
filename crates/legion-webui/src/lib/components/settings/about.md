@@ -2,7 +2,7 @@
 
 LEGION 是广州智数虚我人工智能科技有限公司创始人邓煊（卡鲁洛斯）一人开发的 RUST 多智能体数字团队通用人工智能工作平台。Agent 架构与记忆系统是自研框架，非聚合其他第三方 Agent Harness 产品的壳。……（正式文案待整理）
 
-> English (draft — pending final copy): LEGION is a Rust-built, general-purpose AI work platform for multi-agent digital teams, developed solely by Deng Xuan (Kalulos), founder of Guangzhou Zhishu Xuwu AI Technology Co., Ltd. Its agent architecture and memory system are a self-developed framework — not a shell wrapping third-party agent harnesses. (Final copy pending.)
+> English (draft — pending final copy): LEGION is a Rust-built, general-purpose AI work platform for multi-agent digital teams, developed solely by Deng Xuan (Kalulos), founder of Guangzhou Zhishu Xuwo AI Technology Co., Ltd. Its agent architecture and memory system are a self-developed framework — not a shell wrapping third-party agent harnesses. (Final copy pending.)
 
 ## 官网与条款 / Website & Legal
 
@@ -14,4 +14,4 @@ LEGION 是广州智数虚我人工智能科技有限公司创始人邓煊（卡�
 
 ## 版权 / Copyright
 
-© 2026 广州智数虚我人工智能科技有限公司 / Guangzhou Zhishu Xuwu AI Technology Co., Ltd.
+© 2026 广州智数虚我人工智能科技有限公司 / Guangzhou Zhishu Xuwo AI Technology Co., Ltd.
