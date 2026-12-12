@@ -43,27 +43,24 @@
 //! | 路径 | 平台 | 拦住了吗 | 怎么拦的 |
 //! |---|---|---|---|
 //! | **Cmd+Q / 菜单「退出 legion」** | macOS | ✅ 确认 + 收尾 | 换掉默认菜单的 Quit 项 |
-//! | **关窗口（红灯 / Cmd+W）** | 全平台 | ✅ 确认 + 收尾 | `CloseRequested` + `prevent_close()` |
-//! | `Alt+F4` / 任务栏「关闭窗口」 | Windows | ✅ 确认 + 收尾 | 同上（Windows 也是 `CloseRequested`） |
+//! | **托盘菜单「退出 legion」** | 全平台 | ✅ 确认 + 收尾 | `TrayMenu` → 本文件的确认入口 |
+//! | **关窗口（红灯 / Cmd+W / Alt+F4）** | 全平台 | ✅ **隐藏到托盘**（不再是退出） | `CloseRequested` → `tray::on_close` |
 //! | `kill -TERM` / `Ctrl+C` / 系统关机 | 全平台 | ✅ 收尾（不确认） | SIGTERM / SIGINT 守卫 |
 //! | Dock 图标右键 →「退出」 | macOS | ❌ | 走 AppKit 的 terminate，不过菜单、不发信号 |
 //! | `kill -9` | 全平台 | ❌ | 内核直接收尸，物理上不可能 |
 //!
-//! ⇒ **Windows 上没有菜单**：退出只剩「关窗 + 信号」两条，**都带确认与收尾**，
-//!    所以去掉菜单**不会**让任何一条退出路径变成静默硬杀。
-//!    代价是失去 `File → Exit` 和 `Ctrl+Q` 两个入口（只少入口，不少保护）；
-//!    `Ctrl+C/V/X/Z` 不受影响 —— WebView2 自带编辑快捷键，不靠菜单转发。
+//! ## ⚠️ 关窗 = 隐藏（2026-12-12 改，煊派单托盘方案第 1 条）
 //!
-//! ## ⚠️ 关窗为什么也算「退出」
+//! 以前关窗算「退出」（单窗口应用，窗口没了 = 什么都没了）。
+//! 有了托盘之后改了：关窗**只隐藏窗口**，应用带着所有还在跑的 agent 继续活在托盘里；
+//! 想真退出走托盘菜单「退出 legion」（仍走本文件的确认 + drain + exit）。
 //!
-//! macOS 规范里**关窗和退出是两件事** —— 很多 app（Safari / 微信 / Notion）
-//! 点红灯只是隐藏，应用还在 Dock 里活着。
+//! ⇒ **唯一的真退出入口从「关窗」搬到「托盘菜单退出」**；关窗那条路在
+//!    托盘 ready 时根本不碰 `confirm_quit_and_exit`。
 //!
-//! 但 legion 是**单窗口应用**：那个窗口没了，应用就什么都不剩了。
-//! Tauri 的默认行为也是「所有窗口销毁 ⇒ 发 `ExitRequested` ⇒ 退出」。
-//!
-//! ⇒ 用户 2026-11-11 拍板 B：**红灯走同一套确认 + 收尾**（而不是让它静默退出）。
-//!    文案会明说「关闭窗口会退出 legion」，不让用户点完才发现。
+//! ⚠️ **托盘没建起来时退回旧行为**：Linux 无 tray / 起 tray 失败 ⇒
+//!    `tray::on_close` 返回 false ⇒ 关窗仍走「确认 + 收尾 + 退出」，
+//!    不让应用变成「关不掉、也找不到」的孤儿。判据在 `tray::close_action`（有单测）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,6 +72,10 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use crate::agent_cmds::AgentState;
+
+/// 主窗口 label —— `tray.rs` 显示/隐藏主窗口时按它找窗口。
+/// 定义在这是为了避免 tray 反向依赖 `build_main_window` 里的字面量。
+pub const MAIN_WINDOW_LABEL: &str = "main";
 
 /// 我们自己的「退出」菜单项 id。`on_menu_event` 靠它认人。
 ///
@@ -475,8 +476,10 @@ pub enum QuitReason {
     /// 这个来源根本不会出现；留着它在那两个平台上就是个永不构造的变体。
     #[cfg(target_os = "macos")]
     Menu,
-    /// 关窗口（红灯 / Cmd+W）
+    /// 关窗口（红灯 / Cmd+W）—— 仅在**托盘不可用**时才走到这（见 tray.rs）
     CloseWindow,
+    /// 托盘菜单「退出 legion」—— 全平台都有（不像 `Menu` 只在 mac）
+    TrayMenu,
 }
 
 impl QuitReason {
@@ -490,6 +493,7 @@ impl QuitReason {
              * 而不是点完红灯才发现应用整个退了。
              */
             Self::CloseWindow => "关闭窗口会退出 legion。确定吗？",
+            Self::TrayMenu => "退出 legion 会先收尾正在运行的 agent，确定吗？",
         }
     }
 }
@@ -512,10 +516,22 @@ impl QuitReason {
 ///   `exit` 自己会把窗口收掉，不需要我们手动 close）。
 pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::CloseRequestApi) {
     /*
-     * ⭐ 先拦下。后面只有「确认并退出」或「取消并保持原样」两种结果，
-     *   没有第三种"真的把窗口关掉、应用还在"—— 因为单窗口应用里那等于退出了。
+     * ⭐ 先拦下 —— 无论随后是隐藏还是确认退出，都不能让窗口走 Tauri 默认销毁。
      */
     api.prevent_close();
+    /*
+     * ⭐⭐ **关窗 = 隐藏到托盘**（2026-12-12，煊派单方案第 1 条）。
+     *
+     * 托盘建成功时，红灯 / Alt+F4 / 任务栏关闭一律隐藏窗口，应用继续跑，
+     * agent 不会被 drain、不会被 abort。想真正退出走托盘菜单「退出 legion」。
+     *
+     * ⚠️ 托盘**没**建起来（Linux 无 tray / 起 tray 失败）时 `tray::on_close` 返回 false，
+     *    这里立刻退回原来的「确认 + 收尾 + 退出」—— 不让应用变成关不掉的孤儿。
+     *    这条兜底是 `on_close` 返回 bool 的全部理由。
+     */
+    if crate::tray::on_close(window) {
+        return;
+    }
     confirm_quit_and_exit(window.app_handle(), QuitReason::CloseWindow);
 }
 
@@ -810,14 +826,30 @@ mod tests {
 
     /// 关窗和菜单的文案必须**说清楚各自的后果**（2026-11-11 用户拍板 B）。
     ///
-    /// ⚠️ 重点在关窗那条：legion 是单窗口应用，关掉窗口 = 应用退出。
-    /// 文案不写明白，用户点完红灯才会发现「怎么整个退了」。
+    /// ⚠️ 2026-12-12 起关窗在托盘就绪时是「隐藏」，不再走这条文案；
+    ///    这条 `CloseWindow` 只在**托盘没建起来**的兜底路径上出现 —— 那时关窗确实退出，
+    ///    所以文案仍须点明「会退出」，不能含糊。
     #[test]
-    fn 关窗的文案要说清楚会退出应用() {
+    fn 关窗兜底文案要说清楚会退出应用() {
         let close = QuitReason::CloseWindow.message();
         assert!(
             close.contains("退出"),
-            "关窗文案必须点明会退出应用，实际：{close}"
+            "关窗兜底文案必须点明会退出应用，实际：{close}"
+        );
+    }
+
+    /// 托盘菜单「退出」是全平台唯一的真退出入口（2026-12-12）——
+    /// 文案要说清「会收尾 agent」，让用户知道不是粗暴杀掉。
+    #[test]
+    fn 托盘退出文案要说清楚会收尾() {
+        let msg = QuitReason::TrayMenu.message();
+        assert!(
+            msg.contains("收尾"),
+            "托盘退出的文案应点明会收尾，实际：{msg}"
+        );
+        assert!(
+            msg.contains("退出"),
+            "托盘退出的文案应点明是退出，实际：{msg}"
         );
     }
 
