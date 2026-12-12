@@ -35,6 +35,12 @@ dotenvy = "0.15"
 #    两个 crate 都已在依赖图里（menu / 图片显示已用）⇒ 零新增下载，只是开 feature 开关。
 #    `image-png` 是 `Image::from_bytes` 解托盘图标所需的（Only ico/png based on feature）。
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
+# ⭐ **单实例守卫**（2026-12-12）—— 只允许一个 legion 进程。
+#    第二个实例被关掉，回调里把第一个实例的窗口叫到前面（含从托盘隐藏态恢复）。
+#    ⚠️ 注册顺序在 main.rs 里必须是所有 plugin 的第一个（见那处注释）。
+#    ⚠️ 新增下载：这个 crate 之前不在依赖图里。文档 MSRV 说法不一（1.90/1.94），
+#       本机与 CI 都是 1.99.0，满足。
+tauri-plugin-single-instance = "2"
 # ⭐ **用系统默认程序**打开文件/链接。
 #
 # 跟 `legion_core::browser::open`（`open_external` 命令）**语义不同，别混用**：

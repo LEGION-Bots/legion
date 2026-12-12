@@ -2538,6 +2538,8 @@ mod providers_cmds;
 mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
 mod registry_cmds;
+/// ⭐ 单实例守卫（2026-12-12）—— 只允许一个 legion 进程；隔离验证实例走逃生舱。
+mod single_instance;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
 mod todo_cmds;
@@ -3591,6 +3593,31 @@ fn main() {
     let builder = builder
         .menu(quit_guard::build_menu)
         .on_menu_event(|handle, event| quit_guard::on_menu_event(handle, event.id()));
+
+    /*
+     * ⭐⭐ **单实例守卫**（2026-12-12）—— 第二个 legion 进程在启动时被插件关掉，
+     *    回调在第一个实例里跑，把它的主窗口叫到前面（含从托盘隐藏态恢复）。
+     *
+     * ⚠️ 必须注册在**所有其他 plugin 之前**：官方插件要求 first registered，
+     *    否则「先起了别的 plugin、再发现是第二实例」会让那些 plugin 的初始化
+     *    白跑一遍（update 检查 / 文件对话框等），甚至起副作用。
+     *
+     * ⚠️ 逃生舱：`tauri-shell-cdp-verify` 靠 `WEBVIEW2_USER_DATA_FOLDER` 开隔离实例
+     *    验真壳，这类实例**不注册**单实例插件（否则第二实例起不来，验真壳的
+     *    方法论就废了）。正常用户不设这个变量，照常受单实例限制。判据纯函数
+     *    在 `single_instance.rs`，单测 + 变异验证钉死。
+     */
+    let builder = if single_instance::enforce_from_env() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            single_instance::reveal_existing_window(app);
+        }))
+    } else {
+        eprintln!(
+            "[single-instance] 检测到隔离验证实例（设了 {}）—— 跳过单实例限制",
+            single_instance::WEBVIEW2_DATA_DIR_ENV
+        );
+        builder
+    };
 
     let app = builder
         /*
