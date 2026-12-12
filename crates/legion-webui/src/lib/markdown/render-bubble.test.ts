@@ -915,6 +915,76 @@ describe("视频文件渲染成播放器占位（#962）", () => {
 });
 
 /**
+ * 音频文件渲染成播放器占位（#1495）。
+ *
+ * 跟视频那一支**共用同一个占位标记**（`data-video-file`）—— 名字里的 video
+ * 是历史（见 `video-file.ts` 文件头）。真正的分派在增强阶段：点击时
+ * `parseVideoFileSrc` 再解析一次、读出 `media` 决定建 `<video>` 还是 `<audio>`。
+ *
+ * ⇒ 这里能验的只有「占位出没出、内容丢没丢」；**验不到「建的是 audio」** ——
+ * 那要真 DOM + 真点击，属于真机边界。
+ */
+describe("音频文件渲染成播放器占位（#1495）", () => {
+  const LOCAL = "C:/Users/x/a.mp3";
+
+  it("`![]()` + 本地 mp3 ⇒ 出占位，且 data-href 是原地址", () => {
+    const html = renderBubbleMarkdown(`![配音](${LOCAL})`);
+    expect(html).toContain("data-video-file");
+    expect(html).toContain(`data-href="${LOCAL}"`);
+  });
+
+  it("`[]()` + 本地 wav ⇒ 也出占位，且保留 `<a>`", () => {
+    const html = renderBubbleMarkdown("[配音](C:/Users/x/a.wav)");
+    expect(html).toContain("data-video-file");
+    expect(html).toContain('<a href="C:/Users/x/a.wav"');
+    expect(html).toContain(">配音</a>");
+  });
+
+  it("远程音频直链 ⇒ 出占位", () => {
+    expect(renderBubbleMarkdown(`![配音](https://cdn.x/a.mp3)`)).toContain("data-video-file");
+  });
+
+  it("⭐ 没写 alt 时占位里是文件名，不是空壳", () => {
+    expect(renderBubbleMarkdown(`![](${LOCAL})`)).toContain(">a.mp3</span>");
+  });
+
+  /**
+   * ⭐ 跟 `<video` 那条同一条铁律：**裸 HTML 不许变活 DOM**。
+   * 音频多一个坑 —— `<audio>` 默认**不报错也不显眼**，漏上去没人看得见。
+   */
+  it("⭐ 输出里不许出现 `<audio` 标签（活 DOM 只能靠占位 + 增强长出来）", () => {
+    for (const ext of ["mp3", "wav", "flac", "ogg", "m4a"]) {
+      expect(renderBubbleMarkdown(`![配音](C:/x/a.${ext})`), ext).not.toContain("<audio");
+    }
+  });
+
+  /**
+   * ⭐ `.ogg`（音频）和 `.ogv`（视频）只差一个字母 —— 两条都得能出占位。
+   * 具体归哪类由 `parseVideoFileSrc` 的 `media` 决定（那边有专门一条钉死）。
+   */
+  it("⭐ `.ogg` 与 `.ogv` 都出占位（类别由 media 定，不是由这里定）", () => {
+    expect(renderBubbleMarkdown("![a](C:/x/a.ogg)")).toContain("data-video-file");
+    expect(renderBubbleMarkdown("![a](C:/x/a.ogv)")).toContain("data-video-file");
+  });
+
+  it("负向：`wma` 不认（Chromium 解不了）⇒ 仍走文件卡", () => {
+    const html = renderBubbleMarkdown("![配音](C:/Users/x/a.wma)");
+    expect(html).not.toContain("data-video-file");
+    expect(html).toContain("data-file-card");
+  });
+
+  it("负向：相对路径不认（`<audio>` 没有「失效」降级）⇒ 文件卡", () => {
+    const html = renderBubbleMarkdown("![配音](bench/a.mp3)");
+    expect(html).not.toContain("data-video-file");
+    expect(html).toContain("data-file-card");
+  });
+
+  it("代码块里的 mp3 路径不出占位", () => {
+    expect(renderBubbleMarkdown("```\n" + LOCAL + "\n```")).not.toContain("data-video-file");
+  });
+});
+
+/**
  * ══════════════════════════════════════════════════════════════
  * #1326 · md 渲染的结构块
  * ══════════════════════════════════════════════════════════════

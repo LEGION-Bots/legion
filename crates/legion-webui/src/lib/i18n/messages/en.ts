@@ -198,6 +198,15 @@ export const en: Messages = {
     failed: "Can't open (missing file or unsupported format)",
   },
 
+  /**
+   * Audio **file** card (#1495). Only the meta line differs from `video.*` —
+   * `play` / `openFile` / `failed` are reused by the caller.
+   */
+  audio: {
+    local: "Local audio",
+    remote: "Remote audio",
+  },
+
   editor: {
     attach: "Add file",
     submit: "Submit",

@@ -299,18 +299,23 @@
     }));
 
     /**
-     * ⭐ 视频**文件**（本地 mp4 / 网络直链）⇒ 同一个卡片、但播的是原生 `<video>`（#962）。
+     * ⭐ 视频 / 音频**文件**（本地 mp4 / mp3 / 网络直链）⇒ 同一个卡片、
+     * 但播的是原生 `<video>` / `<audio>`（#962 视频，#1495 音频）。
      *
      * ⚠️ 和 `videos` 是**两条并行的一支**，不是一个函数的两个参数：
      * 占位标记不同（`data-video-file` / `data-video-embed`）、点击处理不同
      * （建 `<video>` / 建 `<iframe>`），混在一起只能靠分支区分。
      * 它们共用的是 **CSS 骨架**（同一套 `.lg-video-*`），不是实现。
+     *
+     * ⚠️ `local` / `remote` 是 **Record<MediaKind, string>**，不是字符串 ——
+     * 一张 `.mp3` 的卡上写「本地视频」是撒谎（#1495）。
+     * `play` / `openFile` / `failed` 三句音视频一模一样，直接复用 `video.*`。
      */
     const videoFiles = attachVideoFiles(node, () => ({
       play: t().video.play,
       openFile: t().video.openFile,
-      local: t().video.local,
-      remote: t().video.remote,
+      local: { video: t().video.local, audio: t().audio.local },
+      remote: { video: t().video.remote, audio: t().audio.remote },
       failed: t().video.failed,
     }));
 

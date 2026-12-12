@@ -62,6 +62,36 @@
  * ⚠️ 外连风险跟今天的 `<img src="https://…">` 是**同一档**，不是 iframe 那档：
  *    `<video>` 不带 cookie 之外的浏览器状态、不跑 JS、只是把字节交给解码器。
  *    真正的差异是**量**（视频比图大），而量的问题靠「点了才建元素」解决。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 音频文件（#1495，本文件自 2026-12-12 起同时管音频）
+ * ══════════════════════════════════════════════════════════════
+ * 音频跟视频**共用整套机制**，只有三处不同：
+ *
+ * | | 视频 | 音频 |
+ * |---|---|---|
+ * | 认的扩展名 | `MEDIA_EXT` 里 `video` 那半 | 同表 `audio` 那半 |
+ * | 点开后建的元素 | `<video controls>` | `<audio controls>` |
+ * | 卡片图标 / 副行 | `▶` · 「本地视频 · MP4」 | `♪` · 「本地音频 · MP3」 |
+ *
+ * ⚠️ **文件名 / 函数名 / DOM 标记里的 `video` 是历史（#962）**，没跟着改成
+ *    `media`。判据：这些名字挂着 3 处 import、1 条 CSS 选择器、1 条
+ *    `SKIP_SELECTOR`、十几处测试断言；在这个 PR 里全量改名会把真正的改动
+ *    淹没，而漏改一处（比如 `path-cards` 的 `SKIP_SELECTOR`）就是卡片
+ *    **静默不出现**。⇒ 内部泛化，外壳留旧名。谁要改名单独开单，
+ *    别混在功能改动里。
+ *
+ * ⚠️ **音频为什么也走「点击才建」**（而不是直接摊一个 `<audio controls>`）：
+ *    ① 结构不分裂 —— 只有一套 sweep / 委托 / 幂等逻辑；
+ *    ② 省地方 —— 一屏几条音频时原生控件各占一行；
+ *    ③ 主题不打架 —— 原生 `<audio>` 控件是浏览器自己的灰白样式；
+ *    ④ 无损 wav 可以几十 MB，量的问题跟视频同源。
+ *    ⇒ 代价是「点卡片 → 点原生播放键」两次点击，跟视频卡一致。
+ *    要不要在点卡片时直接 `play()` 留给人眼定（那会引入自动播放的争议）。
+ *
+ * ⚠️ `.ogg`（音频）和 `.ogv`（视频）**只差一个字母，分属两个容器约定** ——
+ *    Ogg 既能装 Vorbis 音频也能装 Theora 视频，扩展名是唯一线索。
+ *    `video-file.test.ts` 里有专门一条钉死这个分界。
  */
 
 import { extOf, baseName } from "$lib/editor/attachment-meta";
@@ -79,23 +109,54 @@ export const VIDEO_FILE_MARK = "data-video-file";
 /** 已经换成卡片的标记（幂等用）。理由同 `VIDEO_EMBED_MARK`。 */
 export const VIDEO_FILE_READY_MARK = "data-video-file-ready";
 
+/** 媒体类别 —— 决定建 `<video>` 还是 `<audio>`（跟 `kind` 的 local/remote 是**两个维度**） */
+export type MediaKind = "video" | "audio";
+
 /**
- * 认的扩展名 —— **`<video>` 真能解的容器**，不是「看着像视频的」。
+ * 认的扩展名 —— **`<video>` / `<audio>` 真能解的容器**，不是「看着像的」。
  *
- * | 扩展名 | 认 | 为什么 |
- * |---|---|---|
- * | `mp4` / `m4v` | ✅ | H.264/AAC，Chromium 系通吃 |
- * | `webm` | ✅ | VP8/VP9 |
- * | `ogv` | ✅ | Theora（老但通吃） |
- * | `mov` | ❌ | QuickTime 容器。**扩展名像、容器不同** ——asset 协议按魔数判出 `video/quicktime`，Chromium 不解 ⇒ 一块黑框。降级成文件卡更诚实 |
- * | `mkv` | ❌ | 同上（Matroska） |
- * | `avi` / `wmv` / `flv` | ❌ | 浏览器不解 |
+ * | 扩展名 | 类别 | 认 | 为什么 |
+ * |---|---|---|---|
+ * | `mp4` / `m4v` | video | ✅ | H.264/AAC，Chromium 系通吃 |
+ * | `webm` | video | ✅ | VP8/VP9 |
+ * | `ogv` | video | ✅ | Theora（老但通吃） |
+ * | `mp3` | audio | ✅ | 通吃 |
+ * | `m4a` / `aac` | audio | ✅ | AAC（`m4a` 是容器、`aac` 是裸流，Chromium 两个都认） |
+ * | `wav` | audio | ✅ | PCM，Chromium 原生解（`local-tts-gpt-sovits` 产的正是这个） |
+ * | `flac` | audio | ✅ | Chromium 原生解（不像某些浏览器要插件） |
+ * | `ogg` / `oga` | audio | ✅ | Vorbis / Opus |
+ * | `opus` | audio | ✅ | 裸 Opus 流 |
+ * | `mov` | — | ❌ | QuickTime 容器。**扩展名像、容器不同** ——asset 协议按魔数判出 `video/quicktime`，Chromium 不解 ⇒ 一块黑框。降级成文件卡更诚实 |
+ * | `mkv` | — | ❌ | 同上（Matroska） |
+ * | `avi` / `wmv` / `flv` | — | ❌ | 浏览器不解 |
+ * | `wma` / `amr` / `ape` | — | ❌ | Chromium 不解 |
+ *
+ * ⚠️ `.ogg` 归**音频**、`.ogv` 归**视频** —— Ogg 容器两种都能装，扩展名是唯一线索。
  *
  * ⚠️ 这张表跟 `editor/attachment-meta.ts` 的 `IMAGE_EXT` **是两套判据**：
- *    那边判「要不要出缩略图」，这边判「能不能交给 `<video>`」。
- *    别想着合并 —— 图片能显示不等于视频能播。
+ *    那边判「要不要出缩略图」，这边判「能不能交给媒体元素」。
+ *    别想着合并 —— 图片能显示不等于音视频能播。
+ *
+ * ⚠️ **音频那半张表是从「Chromium 支持哪些容器」推的，未做真机逐格式实测**
+ *    （#1495 第七节）。WebView2 = Chromium，理论上一致；真机上打不开的话，
+ *    卡片上「用系统播放器打开」那条退路兜住。
  */
-const VIDEO_EXT = new Set(["mp4", "m4v", "webm", "ogv"]);
+const MEDIA_EXT: ReadonlyMap<string, MediaKind> = new Map<string, MediaKind>([
+  // video
+  ["mp4", "video"],
+  ["m4v", "video"],
+  ["webm", "video"],
+  ["ogv", "video"],
+  // audio
+  ["mp3", "audio"],
+  ["m4a", "audio"],
+  ["aac", "audio"],
+  ["wav", "audio"],
+  ["flac", "audio"],
+  ["ogg", "audio"],
+  ["oga", "audio"],
+  ["opus", "audio"],
+]);
 
 /** Windows 盘符（同 `render-bubble.ts` / `link-click.ts` 的同名判据） */
 const WINDOWS_DRIVE = /^[a-zA-Z]:[\\/]/;
@@ -109,6 +170,13 @@ export interface VideoFileRef {
   kind: "local" | "remote";
   /** 小写不带点的扩展名，用于副行（`mp4` / `webm`） */
   ext: string;
+  /**
+   * 视频还是音频 —— 决定建 `<video>` 还是 `<audio>`。
+   *
+   * ⚠️ 跟 `kind` 是**两个正交维度**，别合：
+   * `{ kind: "local", media: "audio" }` = `C:/x/a.mp3`（本地音频）。
+   */
+  media: MediaKind;
 }
 
 /**
@@ -138,9 +206,10 @@ export function parseVideoFileSrc(raw: string | null | undefined): VideoFileRef 
    */
   const pathPart = s.split(/[?#]/)[0];
   const ext = extOf(pathPart);
-  if (!VIDEO_EXT.has(ext)) return null;
+  const media = MEDIA_EXT.get(ext);
+  if (!media) return null;
 
-  return { original: s, name: decodeName(baseName(pathPart)), kind, ext };
+  return { original: s, name: decodeName(baseName(pathPart)), kind, ext, media };
 }
 
 /**
@@ -165,11 +234,16 @@ export interface VideoFileLabels {
   play: string;
   /** 「用系统播放器打开」—— 解码不认 / 想看原画时的退路 */
   openFile: string;
-  /** 副行：本地文件 */
-  local: string;
-  /** 副行：网络直链 */
-  remote: string;
-  /** 播放失败时的降级文案 */
+  /**
+   * 副行前半截：本地文件 —— **按媒体类别分开**。
+   *
+   * ⚠️ 不能共用一句「本地视频」：那个副行会出现在 `.mp3` 的卡上，
+   * 那是在撒谎（用户看到「本地视频 · MP3」会以为文件坏了）。
+   */
+  local: Record<MediaKind, string>;
+  /** 副行前半截：网络直链（同上，按类别分开） */
+  remote: Record<MediaKind, string>;
+  /** 播放失败时的降级文案（视频 / 音频共用 —— 用户要的信息一模一样） */
   failed: string;
 }
 
@@ -258,34 +332,52 @@ export function attachVideoFiles(
  *    那条「用系统播放器打开」。
  */
 function createPlayer(ref: VideoFileRef, title: string, labels: VideoFileLabels): HTMLElement {
-  const video = document.createElement("video");
-  video.className = "lg-video-frame lg-vfile-player";
+  const isAudio = ref.media === "audio";
+  const el: HTMLMediaElement = isAudio
+    ? document.createElement("audio")
+    : document.createElement("video");
+  /**
+   * ⚠️ 音频**不挂** `.lg-vfile-player` —— 那个类带 `aspect-ratio: 16 / 9` 和
+   * `max-height: 60vh`（给视频黑边算的），套在 `<audio>` 上会把它撑成
+   * 一个空的 16:9 大盒子。音频有自己那条（`bubble.css` 的 `.lg-vfile-player-audio`）。
+   */
+  el.className = isAudio ? "lg-vfile-player-audio" : "lg-video-frame lg-vfile-player";
+  /** 给 CSS / 断言一个稳定锚点（类名已经能分，这个是给“只想验类别”的地方用） */
+  el.setAttribute("data-media", ref.media);
   // 本地路径必须过 assetUrl（webview 不认裸路径）—— 远程原样
-  video.src = ref.kind === "local" ? assetUrl(ref.original) : ref.original;
-  video.controls = true;
-  video.playsInline = true;
-  video.preload = "metadata";
-  // 读屏器念的是这个（`<video>` 没有更细的语义）
-  video.title = title;
+  el.src = ref.kind === "local" ? assetUrl(ref.original) : ref.original;
+  el.controls = true;
+  /**
+   * `playsInline` 只在 `HTMLVideoElement` 上（iOS 的 WKWebView 不写会强制全屏，
+   * 聊天界面直接没了）。`<audio>` 没「全屏」这回事、属性也不存在 ——
+   * 用 `instanceof` 分支，别往 `HTMLMediaElement` 上硬塞（TS 会报）。
+   */
+  if (el instanceof HTMLVideoElement) el.playsInline = true;
+  el.preload = "metadata";
+  // 读屏器念的是这个（`<video>` / `<audio>` 都没有更细的语义）
+  el.title = title;
 
   /**
    * 播放失败**必须降级成看得见的话**，不能留一块黑框。
    *
    * 三种真实现场：文件被删了 / 扩展名对但容器其实是 mov / 远程地址 404。
    * 黑框在三种情况下长得一模一样 ⇒ 用户只会觉得「这软件的视频坏了」。
+   *
+   * ⚠️ 音频同理：`<audio>` 报 error 时原生控件会自己变灰、看起来像“卡死了”，
+   *    不如直接换成一句人话 + 文件名（音频沿用同一条降级）。
    */
-  video.addEventListener(
+  el.addEventListener(
     "error",
     () => {
       const failed = document.createElement("span");
       failed.className = "lg-vfile-failed";
       failed.textContent = `${labels.failed} · ${ref.name}`;
-      video.replaceWith(failed);
+      el.replaceWith(failed);
     },
     { once: true },
   );
 
-  return video;
+  return el;
 }
 
 /**
@@ -331,11 +423,17 @@ function buildCard(ref: VideoFileRef, placeholder: HTMLElement, labels: VideoFil
   const thumb = document.createElement("span");
   thumb.className = "lg-video-thumb";
   thumb.setAttribute("data-provider", "file");
+  /** 音频的图标底色 / 符号要能区分（否则一眼看不出这是能听的东西） */
+  thumb.setAttribute("data-media", ref.media);
 
   const play = document.createElement("span");
   play.className = "lg-video-play";
   play.setAttribute("aria-hidden", "true");
-  play.textContent = "▶";
+  /**
+   * ⚠️ 图标按类别分开：`▶` 放在 `.mp3` 旁边会让人以为点开是一个视频窗口。
+   * 判据：**图标说的事要和点开后真的发生的事一致**。
+   */
+  play.textContent = ref.media === "audio" ? "♪" : "▶";
   thumb.appendChild(play);
   cover.appendChild(thumb);
 
@@ -350,11 +448,12 @@ function buildCard(ref: VideoFileRef, placeholder: HTMLElement, labels: VideoFil
 
   /**
    * ⚠️ 现在就写全，**不留空**：副行是这张卡唯一的「这是什么」线索
-   * （没有站方 API 可问）。`本地视频 · MP4`。
+   * （没有站方 API 可问）。`本地视频 · MP4` / `本地音频 · MP3`。
    */
   const metaLine = document.createElement("span");
   metaLine.className = "lg-video-meta";
-  metaLine.textContent = `${ref.kind === "local" ? labels.local : labels.remote} · ${ref.ext.toUpperCase()}`;
+  const place = ref.kind === "local" ? labels.local : labels.remote;
+  metaLine.textContent = `${place[ref.media]} · ${ref.ext.toUpperCase()}`;
   body.appendChild(metaLine);
 
   cover.appendChild(body);
