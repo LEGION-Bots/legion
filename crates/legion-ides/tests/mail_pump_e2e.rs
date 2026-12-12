@@ -28,6 +28,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -259,4 +260,90 @@ fn mail_for_someone_who_is_not_here_stays_queued_and_says_why() {
     );
 
     let _ = dir;
+}
+
+/// ⭐ **投递前按需预热**（方案 B 的正向判据）：agent 有 profile、但 host 里
+/// 还没有 runtime（这正是总管用工具建人、前端没收到 domain:changed 时的现场），
+/// 泵投递时调 ensurer 补建，然后**真的投出去**。
+///
+/// 这条一旦红，说明「新 agent 收不到传呼」的修复没生效 —— 投递照样报
+/// 「没有这个 agent」退避，用户视角就是建了人却叫不醒。
+#[test]
+fn a_mail_wakes_an_agent_that_was_never_prewarmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let spy = SpyLlm::new();
+    let spy_for_factory = Arc::clone(&spy);
+    let host = Arc::new(
+        IdesAgentHost::with_llm_factory(move |_spec, _role| {
+            Ok(Arc::clone(&spy_for_factory) as Arc<dyn ides_core::LlmClient>)
+        })
+        .expect("建 host"),
+    );
+
+    // ⚠️ 故意不 create `ada` —— 她有 profile 目录（spec_at 会建），但 host 里没 runtime。
+    let dir_path = dir.path().to_path_buf();
+    let ensure_calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_closure = Arc::clone(&ensure_calls);
+    let host_for_ensure = Arc::clone(&host);
+    let sink = common::Recorder::new();
+    // ⚠️ 闭包外就 coerce 成 trait object —— Arc::clone 的泛型返回不触发 unsized coercion。
+    let sink_for_closure: Arc<dyn legion_core::AgentEventSink> = sink.clone();
+    let ensurer: legion_ides::host::DeliveryEnsurer = Arc::new(move |id| {
+        calls_for_closure.fetch_add(1, Ordering::SeqCst);
+        let spec = spec_at(&dir_path, id);
+        host_for_ensure
+            .create(&spec, sink_for_closure.clone())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+
+    // ── 库里一封给 ada 的信 ──
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    migrate(&db).expect("建表");
+    let out = mail_from_xiaoyue(&db, "ada@legion.local");
+
+    // ── 真泵，deliverer 带 ensurer ──
+    let mut pump = legion_ides::mail_pump::start_mail_pump_with(
+        Arc::clone(&db),
+        host.mail_deliverer().with_ensurer(ensurer),
+        legion_mail::pump::PumpConfig::default(),
+        Duration::from_millis(30),
+    );
+
+    // 泵要在 ensurer 补建后把信投出去、agent 跑完一轮。
+    // ⚠️ 用 sink 的终态信号等，不用固定 sleep —— 固定时长在 CI 噪声下不可靠
+    //    （verify-discipline 判据 4：断言「发生了」用状态，不用计时）。
+    assert!(
+        sink.wait(15),
+        "泵起了 15 秒，agent 一轮都没跑完 —— 按需预热后信没被投出去"
+    );
+    pump.stop();
+
+    // ① ensurer 真被调到了 —— 证明走的是预热路径，不是别的侥幸。
+    assert!(
+        ensure_calls.load(Ordering::SeqCst) >= 1,
+        "ensurer 一次都没被调 —— 投递没走到按需预热分支"
+    );
+
+    // ② 模型看到了【传呼】—— agent 真的被叫醒。
+    let seen = spy.everything();
+    assert!(
+        seen.contains(legion_mail::render::MARKER),
+        "预热建了 host，但 agent 没被【传呼】叫醒。看到的是：\n{seen}"
+    );
+
+    // ③ 投出去才记账。
+    let state: String = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT state FROM mail_recipient WHERE message_id = ?1",
+                [out.message_id.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        state, "delivered",
+        "按需预热后信投出去了，库里却写着 {state}"
+    );
 }
