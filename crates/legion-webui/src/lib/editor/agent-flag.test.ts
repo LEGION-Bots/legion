@@ -5,7 +5,7 @@
  *
  * | 测 | 不测 |
  * |---|---|
- * | 默认关、load 读回、set/toggle 的内存态 | 真 IPC 读写（vitest 里没有 Tauri） |
+ * | 默认开（2026-12-12 翻转）、load 读回、set/toggle 的内存态 | 真 IPC 读写（vitest 里没有 Tauri） |
  * | **per-agent 分桶**（A 开不影响 B、切 agent 重读） | `preferences.json` 的磁盘往返（Rust 侧有测试） |
  * | **写失败时内存值仍然生效**（用户点了就该看到变化） | 真 dgc 请求（那是 `datapro_tool` 的事） |
  * | **读失败时按【关】处理**（保守方向） | |
@@ -29,9 +29,9 @@ import {
 } from "./agent-flag.svelte";
 
 describe("agent-flag store", () => {
-  it("默认是关（开局不花钱）", () => {
+  it("默认是开（2026-12-12 翻转，首帧即显示开）", () => {
     const store = createAgentFlagStore(memoryStorage());
-    expect(store.value).toBe(false);
+    expect(store.value).toBe(true);
     expect(store.ready).toBe(false);
     expect(store.agent).toBe(null);
   });
@@ -44,10 +44,10 @@ describe("agent-flag store", () => {
     expect(store.agent).toBe("t2");
   });
 
-  it("没设过 ⇒ 关，且 ready 也为 true（区分「还没读」和「读了是关」）", async () => {
+  it("没设过 ⇒ 开，且 ready 也为 true（从没表态 ⇒ 默认开）", async () => {
     const store = createAgentFlagStore(memoryStorage());
     await store.load("t2");
-    expect(store.value).toBe(false);
+    expect(store.value).toBe(true);
     expect(store.ready).toBe(true);
   });
 
@@ -187,13 +187,15 @@ describe("agent-flag store", () => {
     expect(await storage.load("t2")).toBe(true);
   });
 
-  it("toggle 翻转", async () => {
+  it("toggle 翻转（默认开 ⇒ 第一次点变关）", async () => {
     const store = createAgentFlagStore(memoryStorage());
     await store.load("t2");
-    store.toggle();
+    // 前提：load 空表后默认开（上面的「没设过 ⇒ 开」已单独验过）
     expect(store.value).toBe(true);
     store.toggle();
     expect(store.value).toBe(false);
+    store.toggle();
+    expect(store.value).toBe(true);
   });
 
   it("没有 agent 时 set：内存生效但留一条日志（不静默吞）", async () => {
@@ -350,12 +352,15 @@ describe("prefFileStorage：写一个键不抹别的（#867 §4.3）", () => {
     );
   });
 
-  it("只有严格的 true 算开（字符串 \"false\" 不算）", async () => {
+  it("脏值算关（字符串 \"false\" 不当开）；缺格才算开", async () => {
     const { io } = memoryPrefFile({
       dataPro: { t2: "false" as unknown as boolean },
     });
 
+    // 脏值不是 undefined 也不是严格 true ⇒ 关（对齐 Rust 反序列化失败按关）
     expect(await prefFileStorage(io, "dataPro").load("t2")).toBe(false);
+    // 同一个文件里，从没表态的 cet ⇒ 默认开
+    expect(await prefFileStorage(io, "dataPro").load("cet")).toBe(true);
   });
 });
 

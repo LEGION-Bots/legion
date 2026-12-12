@@ -871,11 +871,11 @@ export const en: Messages = {
      */
     toolSummary: {
       legion_show: "Pushes a document to the user — always a copy, never the original",
-      "legion-websearch": "Web search via dgc — costs credits per call, off by default",
+      "legion-websearch": "Web search via dgc — costs credits per call, on by default, turn off anytime",
       // ⚠️ Must exist alongside the line above: omitting it silently falls back to
       //    the tool's `description`, which reads as a long instruction to the model.
       "legion-datapro":
-        "Curated datasets (business registry / finance / academic) — costs credits per call, off by default",
+        "Curated datasets (business registry / finance / academic) — costs credits per call, on by default, turn off anytime",
       legion_vision: "Looks at local images — screenshots, UI mocks, charts",
       legion_account: "Reads account & quota — balance, used today / this month",
       legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",

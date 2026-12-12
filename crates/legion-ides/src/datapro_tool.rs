@@ -161,9 +161,9 @@ impl DataproRuntime {
 
     /// **这个 agent** 开了「调研」开关没有？
     ///
-    /// 四道闸全都是「不确定就关」（同 `WebSearchRuntime::enabled`）：
-    /// 不知道身份 / 文件不存在 / 没这一格 / 读失败 ⇒ 关。
-    /// 开着的代价是「可能花了用户的钱」，关着的代价只是「这次查不了」。
+    /// 默认开（2026-12-12 翻转，同 `WebSearchRuntime::enabled`）：
+    /// 显式值照读；文件不存在 / 没这一格 ⇒ 开（从没表态 ⇒ 默认开）。
+    /// 两道异常闸仍是关：不知道身份（瞎猜=花别人的钱）、读失败（没读到≠确认没配过）。
     pub fn enabled(&self) -> bool {
         let Some(agent) = &self.agent_id else {
             return false;
@@ -174,8 +174,10 @@ impl DataproRuntime {
                 .as_ref()
                 .and_then(|m| m.get(agent))
                 .copied()
-                .unwrap_or(false),
-            Ok(None) => false,
+                // 缺这一格 ⇒ 从没表态 ⇒ 默认开；显式 false 仍照读为关
+                .unwrap_or(true),
+            // 文件不存在 / 空 ⇒ 没有用户表态过 ⇒ 默认开
+            Ok(None) => true,
             Err(e) => {
                 tracing::warn!(
                     target: "legion::datapro",
