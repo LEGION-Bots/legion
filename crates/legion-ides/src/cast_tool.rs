@@ -171,6 +171,13 @@ pub fn cast_start(session: &str, profile: &Path) -> Result<String, String> {
         .map_err(|e| format!("无法打开 agent 浏览器投屏：{e}"))?;
     let debug_url = browser.cdp_url;
 
+    // 投哪一页：`browser_session` 记住的那一页（第一次开时只有一页，就此记下）。
+    // ⚠️ 以前这里 `CastSession::start(None)` 由 upstream `resolve_page` 自己选页 ——
+    //    它只认「浏览器里只有一个 page」，用户一点链接开新 tab 就报错（连重建投屏
+    //    都不行）。现在把 target 显式传进去：投屏、输入、导航、改窗口全部同一个 target。
+    let page = crate::browser_session::current_page(profile)
+        .map_err(|e| format!("认不出要投哪一页：{e}"))?;
+
     // ⚠️ 先断旧连接：不断开，Chrome 那边旧 screencast 还占着，新的 start 出 0 帧。
     shutdown(session);
 
@@ -182,7 +189,7 @@ pub fn cast_start(session: &str, profile: &Path) -> Result<String, String> {
         no_command_cap: true, // CastSession 是长会话，不能被整命令墙钟 cap 切掉
         ..Default::default()
     };
-    let cast = CastSession::start(&opts, None, ScreencastConfig::for_panel(PANEL))
+    let cast = CastSession::start(&opts, Some(page), ScreencastConfig::for_panel(PANEL))
         .map_err(|e| format!("连不上 agent 浏览器投屏：{e}"))?;
 
     let srv =
