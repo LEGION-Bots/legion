@@ -2141,7 +2141,7 @@ export const zh = {
    * 所以这里的文案是**如实的占位**，不是空态（空 ≠ 还没做）。
    */
   mcp: {
-    title: "MCP",
+    title: "连接器",
     /** 占位标题 —— ⚠️ 别写成「还没有 MCP」（那是空态，会撒谎） */
     pendingTitle: "界面还没做",
     pendingBody:
@@ -2198,8 +2198,8 @@ export const zh = {
     detailNoLinks: "这个服务器没有提供主页或源码链接。",
 
     // ── 安装对话框（#798）──
-    /** 发现页工具栏上那个按钮（#808）—— registry 里没有的东西从这里进 */
-    addCustom: "+ 添加",
+    /** 顶部工具栏那个按钮（#808）—— registry 里没有的东西从这里进 */
+    addCustom: "自定义连接器",
     /** 弹层标题 */
     installTitle: "添加 MCP 服务器",
     installName: "名称",

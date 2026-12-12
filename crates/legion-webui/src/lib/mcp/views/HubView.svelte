@@ -30,6 +30,10 @@
   import type { HubEntry } from "../hub/types";
   import type { InstallKind } from "../model";
   import { Button } from "$lib/components/ui/button/index.js";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import { Separator } from "$lib/components/ui/separator/index.js";
+  import SearchIcon from "@lucide/svelte/icons/search";
 
   /**
    * 筛选 + 搜索的复合结果 —— 纯函数链，组件不自己算。
@@ -68,6 +72,27 @@
   let counts = $derived(countBySource(mcpStore.hubEntries));
   let kinds = $derived(installKinds(mcpStore.hubEntries));
   let kindCounts = $derived(countByInstall(mcpStore.hubEntries));
+
+  /**
+   * ⭐ 按安装方式分组（app store 改造 / 隔断）。
+   *
+   * 待办页按「进行中 / 待办 / 已完成」分组，每组一条淡线 + 浅灰小标题。
+   * 发现页对应的维度就是安装方式（remote / npm / pypi）—— registry 里唯一
+   * 可信、且每个 server 都有的字段。组顺序跟 srcbar 的 `kinds` 一致，
+   * 搜索后某种方式一条不剩时整组消失（不显示空的「npm 0」）。
+   */
+  let grouped = $derived.by(() => {
+    const map = new Map<InstallKind, HubEntry[]>();
+    for (const e of visible) {
+      const k = installKind(e);
+      const arr = map.get(k) ?? [];
+      arr.push(e);
+      map.set(k, arr);
+    }
+    return kinds
+      .filter((k) => map.has(k))
+      .map((k) => ({ kind: k, label: installKindLabel(k), entries: map.get(k)! }));
+  });
 
   /**
    * 安装形态的显示名。
@@ -164,110 +189,98 @@
 
 <div class="hub">
   <!--
-    ⭐ **左侧安装形态侧栏**（#473，2026-11-21 煊：「发现页要左边做个分类侧栏」）。
+    ⭐ **左侧源侧栏** —— 按 registry 数据源筛选（app store 改造）。
 
-    ⚠️ **不是「分类」，是「怎么装」** —— registry 没有分类字段。
-    实测 800 条：带 `_meta…publisher-provided.categories` 的只有 3 条（0.4%），
-    `keywords` 是同样的 3 条，`tag` / `label` / `topic` / `industry` 
-    **全 JSON 扫下来 0 次**。
+    以前这里按「安装方式」（#473，2026-11-21），现在对调：源上左栏，
+    安装方式降到右主区那条 pill 筛选条。两个轴都保留，只是换了位置。
 
-    而 `install.kind` 是**每条都有的结构化字段** —— 这是唯一能当主轴的真数据。
-    文案上也叫「安装方式」，不叫「分类」——否则用户以为分类是全的。
+    ⚠️ 当前只有 1 个数据源，这里就「全部 + 官方」两项 —— 如实显示就一个源，
+    不假造分类（registry 没有可信的分类字段：实测 800 条里带 publisher
+    categories 的只有 3 条，keywords 同样 3 条，tag/label/topic 全 0）。
 
-    `position: sticky`：面板滚的时候侧栏跟住。不粘的话滚到卡片区
-    侧栏就没了 —— 那就白做了。
+    结构性固定：滚动容器是主区的 `.scroll`，侧栏在它外面，天然不滚。
   -->
   <aside class="side">
-    <div class="side-h">{t().mcp.installKindLabel}</div>
+    <div class="side-h">{t().mcp.sourceLabel}</div>
     <!--
-      ⭐ 侧栏项走 `Button` 基元（#473 CI 教训）。
-
-      裸 `<button>` 会被 `check:tokens` 的裸元素闸门拦下：基线 5 → 7。
-      `class:on` 是指令、只能用在元素上，组件要写成 `class="... {cond ? 'on' : ''}"`。
+      ⭐ 侧栏项走 `Button` 基元（#473 CI 教训）：裸 `<button>` 会被
+      `check:tokens` 的裸元素闸门拦下。组件不能用 `class:on` 指令，
+      要写成 `class="... {cond ? 'on' : ''}"`。
     -->
     <Button
       variant="ghost"
-      class="side-item {mcpStore.installFilter === ALL_INSTALLS ? 'on' : ''}"
-      onclick={() => mcpStore.setInstallFilter(ALL_INSTALLS)}
+      class="side-item {mcpStore.sourceFilter === ALL_SOURCES ? 'on' : ''}"
+      onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
     >
-      <span class="k">{t().mcp.installAll}</span>
+      <span class="k">{t().mcp.sourceAll}</span>
       <i>{mcpStore.hubEntries.length}</i>
     </Button>
-    {#each kinds as k (k)}
+    {#each srcIds as id (id)}
       <Button
         variant="ghost"
-        class="side-item {mcpStore.installFilter === k ? 'on' : ''}"
-        onclick={() => mcpStore.setInstallFilter(k)}
+        class="side-item {mcpStore.sourceFilter === id ? 'on' : ''}"
+        onclick={() => mcpStore.setSourceFilter(id)}
       >
-        <span class="k">{installKindLabel(k)}</span>
-        <i>{kindCounts[k] ?? 0}</i>
+        <span class="k">{sourceLabel(id)}</span>
+        <i>{counts[id] ?? 0}</i>
       </Button>
     {/each}
   </aside>
 
   <div class="main">
+    <!--
+      ⭐ 固定工具栏（煊 2026-12-12）：搜索框 + 安装方式筛选。
+      结构性固定：滚动容器是下面的 `.scroll`，工具栏在它外面，天然不滚。
+      底部一条 `--border-soft` 分隔线 + `--shadow-seg` 投影，让滚动边界清楚。
+    -->
+    <div class="toolbar">
     <div class="search-row">
-      <input
-        class="search"
-        type="text"
-        placeholder={t().mcp.searchPlaceholder}
-        value={mcpStore.search}
-        oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
-      />
       <!--
-        ⭐ 「+ 添加」—— 这个按钮就是 #808 的全部意义。
-        在此之前，发现页只有「装 registry 里有的」，而这台机器上 8 个 server
-        （本地网关 / 本地二进制 / 内网 gitea）**一个都不在 registry 里**，
-        唯一装法是手工去 ~/.legion/mcp/ 下写 toml。
+        搜索框用 shadcn InputGroup（官方搜索框就是 Input + Addon 图标），
+        替代原来那条裸 <input class="search">。「自定义连接器」按钮已挪到顶栏。
       -->
-      <Button
-        variant="outline"
-        size="sm"
-        class="add-btn"
-        data-testid="mcp-add-custom"
-        onclick={() => mcpStore.openCustomInstall()}>{t().mcp.addCustom}</Button
-      >
+      <InputGroup.Root class="search-group">
+        <InputGroup.Addon align="inline-start">
+          <SearchIcon class="text-muted-foreground" />
+        </InputGroup.Addon>
+        <InputGroup.Input
+          type="text"
+          placeholder={t().mcp.searchPlaceholder}
+          value={mcpStore.search}
+          oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
+        />
+      </InputGroup.Root>
     </div>
 
-    {#if srcIds.length > 1}
-      <!-- ⭐ 多源之后必须能按源看，否则「这堆东西哪来的」说不清 -->
-      <div class="srcbar">
-        <span class="sl">{t().mcp.sourceLabel}</span>
-        <button
-          class="src"
-          class:on={mcpStore.sourceFilter === ALL_SOURCES}
-          onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
-        >
-          {t().mcp.sourceAll} <i>{mcpStore.hubEntries.length}</i>
-        </button>
-        {#each srcIds as id (id)}
-          <button
-            class="src"
-            class:on={mcpStore.sourceFilter === id}
-            onclick={() => mcpStore.setSourceFilter(id)}
-          >
-            {sourceLabel(id)} <i>{counts[id] ?? 0}</i>
-          </button>
+    <!-- 按安装方式筛选：ToggleGroup，跟顶栏视图切换同一材质 -->
+    <div class="srcbar">
+      <span class="sl">{t().mcp.installKindLabel}</span>
+      <ToggleGroup.Root
+        type="single"
+        value={mcpStore.installFilter}
+        onValueChange={(v) => v && mcpStore.setInstallFilter(v)}
+        spacing={2}
+        variant="outline"
+        size="sm"
+        class="src-toggle"
+      >
+        <ToggleGroup.Item value={ALL_INSTALLS}>
+          {t().mcp.installAll} <i>{mcpStore.hubEntries.length}</i>
+        </ToggleGroup.Item>
+        {#each kinds as k (k)}
+          <ToggleGroup.Item value={k}>
+            {installKindLabel(k)} <i>{kindCounts[k] ?? 0}</i>
+          </ToggleGroup.Item>
         {/each}
-      </div>
-    {:else if srcIds.length === 1}
-      <!--
-        ⭐ **单源也要说清来源**（#473，2026-11-21）。
+      </ToggleGroup.Root>
+    </div>
+    </div>
 
-        以前这里是 `{#if srcIds.length > 1}` —— 而发现页只有一个数据源，
-        所以整条筛选条**永远不渲染**。写了等于没写。
-
-        单源时不需要「筛」（没得选），但**「这堆东西从哪来的」仍然要回答** ——
-        所以降级成一行静态文字，不假造一排只有一个按钮的筛选条。
-      -->
-      <div class="srcbar">
-        <span class="sl">{t().mcp.sourceLabel}</span>
-        <span class="src-static">
-          {sourceLabel(srcIds[0])} <i>{counts[srcIds[0]] ?? 0}</i>
-        </span>
-      </div>
-    {/if}
-
+    <!--
+      ⭐ 卡片滚动区（煊 2026-12-12：「让 mcp grid 整个容器 overflow scroll，撑满就完事」）。
+      工具栏 + 侧栏在它外面，结构性不滚 —— 不用 sticky。
+    -->
+    <div class="scroll">
     {#if mcpStore.hubError}
       <!-- ⚠️ 失败不假装成空列表 -->
       <div class="err">{mcpStore.hubError}</div>
@@ -284,8 +297,15 @@
         <p>{stale ? t().mcp.searching : emptyText}</p>
       </div>
     {:else}
-      <div class="grid">
-        {#each visible as e (e.name)}
+      {#each grouped as g (g.kind)}
+        <!-- 隔断：跟待办「进行中 / 待办 / 已完成」同款——淡分隔线 + 浅灰小标题 + 计数 -->
+        <section class="group">
+          <div class="group-h">
+            <Separator class="group-line" />
+            <span class="group-t">{g.label} <i>{g.entries.length}</i></span>
+          </div>
+          <div class="grid">
+        {#each g.entries as e (e.name)}
           <button class="card" onclick={() => mcpStore.openDetail(e)}>
             <div class="top">
               <!--
@@ -348,37 +368,47 @@
             <span class="desc">{e.description}</span>
           </button>
         {/each}
-      </div>
+          </div>
+        </section>
+      {/each}
     {/if}
 
 
     {#if mcpStore.nextCursor && !stale}
       <!-- ⭐ 「显示更多」增量拉（照 magpie）—— 全量 1200+ 条，一次拉完要 30 秒以上 -->
       <div class="more">
-        <button class="more-btn" onclick={() => mcpStore.loadMore()} disabled={mcpStore.loadingMore}>
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => mcpStore.loadMore()}
+          disabled={mcpStore.loadingMore}
+        >
           {#if mcpStore.loadingMore}
             {t().mcp.loadingMore}
           {:else}
             {t().mcp.loadMore}
           {/if}
-        </button>
+        </Button>
         <span class="more-hint">{t().mcp.loadedCount(mcpStore.hubEntries.length)}</span>
       </div>
     {/if}
+    </div>
   </div>
 </div>
 
 <style>
   /**
-   * 两栏：左安装方式侧栏 + 右主区。
+   * 两栏：左来源侧栏 + 右主区，整体撑满 cbody 高度。
    *
-   * ⚠️ `align-items: flex-start` 是给 `.side` 的 `position: sticky` 留的 ——
-   * flex 子项默认 `stretch`，一拉长就跟容器一样高，sticky 就无处可粘。
+   * ⭐ 滚动边界下移到 `.scroll`（煊 2026-12-12）：整页不滚，只有卡片滚。
+   * 所以侧栏和工具栏都不再需要 sticky —— 它们天然固定。
+   * `height: 100%` 相对 cbody 的 content box（cbody 自己有 padding）。
    */
   .hub {
     display: flex;
     gap: var(--sp-4);
-    align-items: flex-start;
+    align-items: stretch;
+    height: 100%;
   }
 
   .side {
@@ -387,10 +417,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-hair);
-    /* 面板滚的时候侧栏跟住 —— 否则滚到卡片区侧栏就没了 */
-    position: sticky;
-    /* chead 高度 + padding；粘住时不要贴到标题上 */
-    top: 0;
   }
 
   .side-h {
@@ -460,22 +486,50 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /** 主区 —— `min-width: 0` 不写就会撑破两栏（flex 子项默认不收缩） */
+  /**
+   * 主区 —— 纵向两段：工具栏（固定）+ 卡片滚动区。
+   * `min-width: 0` 不写会撑破两栏；`min-height: 0` 不写，`.scroll` 的 flex:1
+   * 无法收缩，整页就会随内容撑高而不是内部滚。
+   */
   .main {
     flex: 1;
     min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
-  /* 单源时的静态标签 —— 不可点，所以要看起来不像按钮 */
-  .src-static {
-    font-size: var(--fs-meta);
-    color: var(--text-3);
+  /**
+   * ⭐ 工具栏（搜索 + 安装方式筛选）—— 在滚动区外面，结构性不滚。
+   * 不用 sticky：滚动边界已经下移到 `.scroll`，这一块根本不参与滚动。
+   *
+   * 底部一条分隔线 + 轻投影，让滚动边界清楚（煊 2026-12-12）。
+   * - `border-bottom: var(--border-soft)`：跟卡片、Separator 同一套分隔材质。
+   * - `box-shadow: var(--shadow-seg)`：项目现成的 `0 1px 3px` 边界投影；
+   *   ⚠️ 不能直接把 light-dark() 套在整个 box-shadow 上（app.css:222 的坑）。
+   * - `position: relative; z-index: 1`：**不是 sticky**，不产生滚动位移，只在层叠顺序上
+   *   把工具栏抬到 `.scroll` 之上 —— 否则滚上来的卡片（后绘制）会把底边投影盖掉，
+   *   阴影就只在没滚动时可见，等于白加。
+   */
+  .toolbar {
+    flex: none;
+    position: relative;
+    z-index: 1;
+    border-bottom: 1px solid var(--border-soft);
+    /* spacing-exempt: 8px 是筛选条到分隔线的呼吸位，不是间距刻度 */
+    padding-bottom: 8px;
+    box-shadow: var(--shadow-seg);
   }
 
-  .src-static i {
-    font-style: normal;
-    color: var(--text-4);
-    font-variant-numeric: tabular-nums;
+  /**
+   * ⭐ 卡片滚动区（煊 2026-12-12）：`flex: 1` 吃掉工具栏之外的全部高度，
+   * `min-height: 0` 允许它比内容矮（否则 flex 不收缩、撑满内容高度），
+   * `overflow-y: auto` 让卡片在里面滚 —— 工具栏和侧栏保持不动。
+   */
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .search-row {
@@ -486,109 +540,83 @@
     gap: var(--sp-2);
   }
 
-  /*
-   * 搜索框吃满剩下的宽度，按钮按内容宽 —— 反过来的话输入框会跟着计数变宽。
-   *
-   * ⚠️ 必须 `:global()`：`class="add-btn"` 传给的是 `Button` 组件，
-   * Svelte 编译器在模板里看不到它落在哪个元素上 ⇒ scoped hash 不挂、
-   * 整段失效且报 `Unused CSS selector`（#790 踩过同一个坑）。
+  /**
+   * 搜索框（InputGroup.Root）吃满整行 —— 原来的「添加」按钮已挪到顶栏，
+   * 这里只剩搜索框一个，跟待办的搜索行一样干净。
    */
-  .search-row :global(.add-btn) {
-    flex: none;
-    white-space: nowrap;
-  }
-
-  .search {
+  .search-group {
     width: 100%;
-    height: 34px;
-    padding: 0 var(--sp-3);
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-body);
-    outline: none;
   }
 
-  .search:focus {
-    border-color: var(--border-hi);
-  }
-
-  .search::placeholder {
-    color: var(--text-4);
-  }
-
-  /* ── 来源筛选 ── */
+  /* ── 安装方式筛选（ToggleGroup）── */
   .srcbar {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     flex-wrap: wrap;
-    margin-bottom: var(--sp-3);
+    /* 到分隔线的呼吸位由 .toolbar 的 padding-bottom 统一承担 —— 这里不再叠一份 */
   }
 
   .sl {
     font-size: var(--fs-meta);
     color: var(--text-4);
-    margin-right: var(--sp-1);
   }
 
-  .src {
-    border: 1px solid var(--border);
-    background: var(--sunken);
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-meta);
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: 20px;
-    cursor: pointer;
+  /** ToggleGroup.Item 里的计数 —— scoped 样式跨组件插槽需 :global */
+  .srcbar :global(.src-toggle i) {
+    font-style: normal;
+    font-size: var(--fs-label);
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── 分组隔断（跟待办「进行中 / 待办 / 已完成」同款）── */
+  .group + .group {
+    /* spacing-exempt: 20px 是分组之间的视觉留白，不是间距刻度 */
+    margin-top: 20px;
+  }
+
+  .group-h {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    transition: 0.14s;
+    gap: var(--sp-2);
+    /* spacing-exempt: 8px 是「头—线」之间的呼吸位 */
+    margin-bottom: 8px;
   }
 
-  .src:hover {
-    border-color: var(--border-hi);
-    color: var(--text-1);
+  /** 分隔线吃掉标题右侧的剩余宽度 */
+  .group-h :global(.group-line) {
+    flex: 1;
   }
 
-  .src i {
-    font-style: normal;
+  .group-t {
+    order: -1;
+    flex: none;
     font-size: var(--fs-meta);
     color: var(--text-4);
+    white-space: nowrap;
   }
 
-  .src.on {
-    background: var(--brand-soft);
-    border-color: var(--brand-line);
-    color: var(--primary);
-  }
-
-  .src.on i {
-    color: var(--primary);
-    opacity: 0.75;
+  .group-t i {
+    font-style: normal;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.7;
   }
 
   /* ── 卡片网格 ── */
   .grid {
     display: grid;
     /*
-     * ⚠️ **宽卡，不是窄卡**（#473，2026-11-21 煊：「学 magpie 那样宽 card」）。
-     *
-     * 160px 是在只放「名字 + 三个字描述」时的尺寸；加上作者、版本、完整 id
-     * 之后同样的宽度全被 ellipsis 吃掉（实测名字变成 `infer...`）。
-     * 300px 是「图标 40 + 两行标题 + 两行描述」不用截断的最小值。
-     *
-     * `auto-fill` 而不是 `auto-fit`：一列时不把卡片拉成整行宽的那一张。
-     *
-     * ⚠️ `minmax(min(300px, 100%), 1fr)` 的 `min(…, 100%)` **不能省**：
-     * 面板窄于 300px 时（窗口拉窄 / 侧栏展开），裸的 `minmax(300px, …)`
-     * 会让卡片比容器还宽 ⇒ 横向溢出，而外层 `overflow` 是竖的，
-     * 用户看到的是「右边被切掉」，不是滚动条。
+     * ⭐ 固定尺寸 item（2026-12-12 煊：「size 固定，名字描述太长就省略，别撑高撑大」）。
+     * 旧版 `minmax(300px, 1fr)` 会把卡随面板宽度拉成 1000px 巨卡 —— 名字一行放得下，
+     * .nm/.desc 的 line-clamp 永远不触发，看起来就是「没省略、大小不一」。
+     * 固定列宽后 clamp 才真正生效；左侧对齐、右侧留白，与 app store 网格一致。
+     * `auto-fill` + 固定 px：面板宽就多列，窄就单列，卡本身尺寸不变。
      */
-    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fill, 288px);
+    /* 固定行高：内容再多也不许把某一行撑高，一排永远等高 */
+    grid-auto-rows: 148px;
+    justify-content: start;
     gap: var(--sp-2);
   }
 
@@ -605,6 +633,9 @@
     font: inherit;
     cursor: pointer;
     transition: 0.14s;
+    /* 固定高度铺满网格单元 + 裁掉溢出：名字/描述再长也不撑卡 */
+    height: 100%;
+    overflow: hidden;
   }
 
   .card:hover {
@@ -756,7 +787,10 @@
     font-size: var(--fs-meta);
     color: var(--text-4);
     min-width: 0;
-    overflow-wrap: anywhere;
+    /* 注释早说单行省略但 CSS 没写 —— 补上。长 id 不换行、不撑高 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* ── 状态 ── */
@@ -808,28 +842,6 @@
     justify-content: center;
     gap: var(--sp-3);
     padding: var(--sp-4) 0 var(--sp-2);
-  }
-
-  .more-btn {
-    border: 1px solid var(--border-strong);
-    background: var(--sunken);
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-body);
-    padding: var(--sp-2) var(--sp-4);
-    border-radius: var(--r-sm);
-    cursor: pointer;
-    transition: 0.14s;
-  }
-
-  .more-btn:hover:not(:disabled) {
-    border-color: var(--border-hi);
-    color: var(--text-1);
-  }
-
-  .more-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 
   .more-hint {

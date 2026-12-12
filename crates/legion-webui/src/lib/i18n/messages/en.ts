@@ -1455,7 +1455,7 @@ export const en: Messages = {
   },
 
   mcp: {
-    title: "MCP",
+    title: "Connectors",
     pendingTitle: "No UI yet",
     pendingBody:
       "The entry point is wired up; discover / installed / subscriptions land in the next phase. For now you still add or disable MCP servers by editing ~/.legion/mcp/*.toml.",
@@ -1494,7 +1494,7 @@ export const en: Messages = {
     detailNoLinks: "This server provides no homepage or source link.",
 
     // ── install dialog (#798) ──
-    addCustom: "+ Add",
+    addCustom: "Custom connector",
     installTitle: "Add an MCP server",
     installName: "Name",
     installNameHint: "Short name. The prefix is added for you, by who you install it for.",
