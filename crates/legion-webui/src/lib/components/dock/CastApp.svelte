@@ -58,7 +58,15 @@
   import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import type { CommandArgs } from "$lib/ipc/types";
-  import { contentRect, normalizedPoint, wheelPixels, keyEvent } from "./cast-input";
+  import {
+    contentRect,
+    normalizedPoint,
+    wheelPixels,
+    keyEvent,
+    isImeComposing,
+    imeText,
+    IME_SENTINEL,
+  } from "./cast-input";
 
   interface Props {
     /** 当前会话的 agentId（`null` = 还没选中会话） */
@@ -190,6 +198,8 @@
   }
 
   function onFrameClick(e: MouseEvent) {
+    // 点画面 ⇒ 键盘焦点交给隐藏 textarea（IME 要落在可编辑元素上）。
+    focusIme();
     const img = frameEl;
     if (!img) return;
     const box = img.getBoundingClientRect();
@@ -217,16 +227,74 @@
     void sendInput({ kind: "wheel", nx: pt.nx, ny: pt.ny, deltaX, deltaY });
   }
 
-  function onFrameKeydown(e: KeyboardEvent) {
+  // ─── 输入法（IME）输入 ──────────────────────────────────────────────────
+  //
+  // `<img>` 不是可编辑元素，OS 输入法无从附着 ⇒ 中文/日文永远打不进投屏。
+  // 对齐 OpenMausBot：画面旁叠一个**视觉隐藏但可聚焦**的 `<textarea>`，点画面
+  // 就把焦点交给它；输入法在它上面组字，成字后走已有的 `text` 通道（后端即
+  // Input.insertText）。判定逻辑在 cast-input.ts，这里有单测钉住。
+
+  /** 隐藏 textarea 的引用（IME 的落脚点）。 */
+  let imeEl: HTMLTextAreaElement | undefined = $state();
+  /** 本次 keydown 已送过一个 text 字符 ⇒ 挡住紧随的 input 重复发送。 */
+  let imeKeySent = false;
+
+  /** 复位隐藏 textarea：只留哨兵，光标在末尾（给输入法/软键盘一个可删的字符）。 */
+  function resetIme() {
+    const el = imeEl;
+    if (!el) return;
+    el.value = IME_SENTINEL;
+    el.setSelectionRange(IME_SENTINEL.length, IME_SENTINEL.length);
+  }
+
+  /** 点画面 ⇒ 把键盘焦点交给隐藏 textarea（不让 `<img>` 收键）。 */
+  function focusIme() {
+    imeEl?.focus({ preventScroll: true });
+    resetIme();
+  }
+
+  /** 键盘（绑在隐藏 textarea 上）：组合态交给输入法，其余沿用原来的 keyEvent。 */
+  function onImeKeydown(e: KeyboardEvent) {
+    // 组字中的按键属于输入法（拼音字母等）——不送远端、也不 preventDefault，
+    // 让输入法在 textarea 里正常组字、弹候选框。
+    if (isImeComposing(e)) return;
     const ev = keyEvent(e.key, {
       ctrlKey: e.ctrlKey,
       metaKey: e.metaKey,
       altKey: e.altKey,
     });
     if (!ev) return;
-    // 这些键在面板里有默认行为（Tab 移动焦点 / Enter 提交 / 方向键滚动），要挡掉。
-    if (ev.kind === "key") e.preventDefault();
+    // Tab/Enter/方向键在 textarea 有默认行为（移焦点/提交/移光标），挡掉；
+    // 普通字符也挡，防止它进 textarea 后被 input 再送一遍。
+    e.preventDefault();
+    imeKeySent = ev.kind === "text";
     void sendInput(ev);
+  }
+
+  /** 组字完成：event.data 是最终成字，走 text 通道。复位挡住随后的 input 重复。 */
+  function onImeCompositionEnd(e: CompositionEvent) {
+    const text = imeText(e.data ?? "");
+    resetIme();
+    if (text) void sendInput({ kind: "text", text });
+  }
+
+  /** input 兜底：软键盘 / 部分输入法的成字不经 compositionend，从这里捞。 */
+  function onImeInput(e: Event) {
+    if (imeKeySent) {
+      imeKeySent = false; // keydown 已送过这个字符，跳过
+      return;
+    }
+    const text = imeText((e.currentTarget as HTMLTextAreaElement).value);
+    resetIme();
+    if (text) void sendInput({ kind: "text", text });
+  }
+
+  /** 粘贴：中文粘贴不经 keydown/composition，直接从剪贴板取文本送进去。 */
+  function onImePaste(e: ClipboardEvent) {
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    e.preventDefault();
+    resetIme();
+    if (text) void sendInput({ kind: "text", text });
   }
 
   /** 投屏容器 —— 量它的 CSS 尺寸交给 Rust 算浏览器窗口尺寸（E 阶段视口跟随）。 */
@@ -388,26 +456,46 @@
     <div class="cast-view" bind:this={viewEl}>
       <!--
         ⭐ C 阶段输入回传：点/滚/打字送进 agent 浏览器。
-        tabindex 让 img 可聚焦收键盘；oncontextmenu 挡掉右键菜单（右键要送给页面）。
+        oncontextmenu 挡掉右键菜单（右键要送给页面）。
+
+        ⚠️ 键盘不再由 `<img>` 收：它不是可编辑元素，OS 输入法无从附着（中文打不进）。
+        焦点交给下面那个隐藏 textarea —— 点画面时 onmousedown 先 preventDefault
+        保住焦点不跑，再把方向键/成字经它送进来。
 
         ⚠️ `svelte-ignore` 的理由（同 MarkdownInput 的 splitter）：Svelte 的 a11y
-        检查把 `<img>` 当静态图，禁止 tabindex / 鼠标键盘监听；但投屏画面正是要
-        当**交互画布**——点/滚/打字都送到浏览器，聚焦圈是用户唯一的键盘入口。
-        抑制这两条不是无视无障碍，恰恰是为了让用户能操作画面。
+        检查把 `<img>` 当静态图，禁止鼠标监听；但投屏画面正是要当**交互画布**——
+        点/滚都送到浏览器。抑制这条不是无视无障碍，恰恰是为了让用户能操作画面。
       -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
       <img
         bind:this={frameEl}
         class="cast-frame"
         src={castState.castUrl}
         alt={t().dock.castAlt}
-        tabindex="0"
+        onmousedown={(e) => e.preventDefault()}
         onclick={onFrameClick}
         onwheel={onFrameWheel}
-        onkeydown={onFrameKeydown}
         oncontextmenu={(e) => e.preventDefault()}
       />
+      <!--
+        ⭐ IME 落脚点：视觉隐藏但可聚焦。OS 输入法在这个真实可编辑元素上组字，
+        成字经 compositionend / input 走既有 text 通道送进投屏。`sr-only` 是项目的
+        全局工具类（同 Dialog / XlsxView 用法），不自带底色、不占布局。
+      -->
+      <textarea
+        bind:this={imeEl}
+        class="sr-only cast-ime"
+        aria-label={t().dock.castAlt}
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="off"
+        onfocus={resetIme}
+        onkeydown={onImeKeydown}
+        oncompositionend={onImeCompositionEnd}
+        oninput={onImeInput}
+        onpaste={onImePaste}
+      ></textarea>
     </div>
   {:else if castState?.status === "starting"}
     <p class="cast-hint" data-testid="dock-cast-starting">{t().dock.castStarting}</p>
@@ -471,8 +559,11 @@
     cursor: crosshair;
   }
 
-  /** 聚焦给个可见圈，用户才知道键盘输入被这里接住了。 */
-  .cast-frame:focus-visible {
+  /**
+   * 键盘焦点在隐藏 textarea 上 ⇒ 用 :focus-within 给画面画圈，
+   * 用户才知道打字被接住了（圈画在看得见的画面上，不是隐藏框上）。
+   */
+  .cast-view:focus-within .cast-frame {
     outline: 2px solid var(--focus, var(--accent, var(--primary)));
     outline-offset: -2px;
   }

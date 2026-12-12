@@ -101,3 +101,47 @@ export function keyEvent(
   }
   return null;
 }
+
+// ─── IME（输入法）输入 ───────────────────────────────────────────────────────
+//
+// 中文/日文等输入法不是靠一个个 keydown 把字送进来的：它在**一个可编辑 DOM 元素**
+// 上做 composition（组字），组合期间发 isComposing/keyCode 229 的 keydown，最后用
+// compositionend 给出成字。`<img>` 不是可编辑元素 ⇒ IME 无处附着，中文永远进不来。
+//
+// 解法（对齐 OpenMausBot）：在画面旁叠一个视觉隐藏但可聚焦的 `<textarea>`，让 OS
+// 输入法在它上面组字；combination 期间的 keydown 不转发，成字后用现有的 `text`
+// 通道（后端就是 Input.insertText）送进投屏页面。这些判定抽成纯函数单测，不靠读码猜。
+
+/**
+ * 组合态 keydown 判定：此刻按键属于本地输入法（拼音/五笔的组字键），**不送远端**，
+ * 也不 preventDefault —— 要让输入法继续在 textarea 里组字。
+ * 四个标志对齐 Chromium 的组合态行为（isComposing 是标准，其余是兼容兜底）。
+ */
+export function isImeComposing(e: {
+  isComposing: boolean;
+  keyCode?: number;
+  key?: string;
+}): boolean {
+  return (
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.key === "Process" ||
+    e.key === "Unidentified"
+  );
+}
+
+/**
+ * 隐藏 textarea 里放的零宽空格哨兵：让输入法/软键盘始终有东西可删，
+ * 也让「空 input」不误送一条空文本。
+ */
+export const IME_SENTINEL = "\u200b";
+
+/**
+ * 从隐藏 textarea 取本次要送的文本：剥掉开头哨兵，剩下空 ⇒ null（不送空文本）。
+ */
+export function imeText(value: string): string | null {
+  const text = value.startsWith(IME_SENTINEL)
+    ? value.slice(IME_SENTINEL.length)
+    : value;
+  return text.length > 0 ? text : null;
+}
