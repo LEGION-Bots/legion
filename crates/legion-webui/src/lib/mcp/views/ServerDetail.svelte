@@ -20,19 +20,30 @@
    *
    * 「安装」按钮调 `mcpStore.openInstall(entry)` —— 和以前点卡片是同一个
    * `installTarget` → `InstallDialog` 链路，没有第二份安装表单。
+   *
+   * ## 视觉（2026-12-12 精修）
+   *
+   * 从「Button/Badge 散在裸 flex 上」改成 shadcn 组件搭层次：
+   * `Card` 做底、`Avatar` 带首字母兜底、`Separator` 分隔操作区、外链走
+   * `Button` + 图标。hero 两栏：左信息、右操作（安装 + 官网 / 源码）。
+   * 预览区不可内嵌 / 无链接时用 shadcn `Empty` 做空状态。
    */
   import { mcpStore } from "../store.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import type { HubEntry } from "../hub/types";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
+  import * as Card from "$lib/components/ui/card/index.js";
+  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import { Separator } from "$lib/components/ui/separator/index.js";
+  import * as Empty from "$lib/components/ui/empty/index.js";
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
   import CodeXmlIcon from "@lucide/svelte/icons/code-xml";
   import GlobeIcon from "@lucide/svelte/icons/globe";
   import LockIcon from "@lucide/svelte/icons/lock";
 
-  /** 进入时锁定这一条 —— 返回}/搜索时组件会重建，不存在「半路换了 entry」 */
+  /** 进入时锁定这一条 —— 返回/搜索时组件会重建，不存在「半路换了 entry」 */
   const entry: HubEntry | undefined = $derived(mcpStore.detailTarget ?? undefined);
 
   /** 图标色 —— 跟发现页卡片同一条规则（同一个 server 每次同一个颜色） */
@@ -44,9 +55,6 @@
   function initial(e: HubEntry): string {
     return (e.title ?? e.name).slice(0, 1).toUpperCase();
   }
-  function hideBrokenIcon(ev: Event & { currentTarget: Element }) {
-    (ev.currentTarget as HTMLElement).style.display = "none";
-  }
 
   /**
    * 这个外链能不能 iframe 内嵌 —— 只按 host 判，不猜。
@@ -56,8 +64,9 @@
    * 自己尝试（多数站点能嵌），同时**始终**给「新窗口打开」逃生口 ——
    * 万一对方也 deny，用户有路可走。
    *
-   * ⚠️ 这是「已知会 deny 的先挡」，不是「判得出所有能嵌的」。iframe
-   * 没有 JS 可读的信号，猜不出全部 —— 登记成已知未结，不吹成通用检测。
+   * ⚠️ 这是「已知会 deny 的先挡」，不是「判得出所有能嵌的」。iframe 没有
+   * JS 可读的信号：XFO 拒绝时 `load` 照样触发，跨域又读不到响应头/DOM，
+   * 所以无法通用检测。登记成已知未结，不吹成通用检测。
    */
   function isGithub(url: string): boolean {
     try {
@@ -77,6 +86,11 @@
   function needsCredential(e: HubEntry): boolean {
     return e.env.some((v) => v.required || v.secret);
   }
+
+  /** 外链按钮统一走这里 —— 净化过的 https URL，noopener 打开 */
+  function openExternal(url: string | undefined) {
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  }
 </script>
 
 {#if entry}
@@ -94,28 +108,26 @@
       <Badge variant="outline">{entry.source}</Badge>
     </div>
 
-    <!-- Hero：图标 + 名字 + id + 描述 + 安装 -->
-    <header class="hero">
-      <span class="hero-ico" style="background:hsl({iconHue(entry)} 32% 38%)">
-        <span class="hero-ini">{initial(entry)}</span>
-        {#if entry.icon}
-          <img
-            class="hero-logo"
-            src={entry.icon}
-            alt=""
-            referrerpolicy="no-referrer"
-            onerror={hideBrokenIcon}
-          />
-        {/if}
-      </span>
-      <div class="hero-body">
-        <h1>{entry.title ?? entry.name}</h1>
-        {#if (entry.title ?? entry.name) !== entry.name}
-          <p class="id">{entry.name}</p>
-        {/if}
-        <p class="desc">{entry.description || "—"}</p>
-        <div class="hero-actions">
-          <Button onclick={() => mcpStore.openInstall(entry)}>{t().mcp.add}</Button>
+    <!-- Hero：Card 承载，左信息 / 右操作 -->
+    <Card.Root class="hero-card">
+      <Card.Content class="hero">
+        <div class="hero-grid">
+        <div class="hero-main">
+          <div class="hero-idrow">
+            <Avatar.Root class="hero-avatar" style="background:hsl({iconHue(entry)} 32% 38%)">
+              {#if entry.icon}
+                <Avatar.Image src={entry.icon} alt="" referrerpolicy="no-referrer" />
+              {/if}
+              <Avatar.Fallback class="hero-fallback">{initial(entry)}</Avatar.Fallback>
+            </Avatar.Root>
+            <div class="hero-titles">
+              <h1 class="hero-title">{entry.title ?? entry.name}</h1>
+              {#if (entry.title ?? entry.name) !== entry.name}
+                <p class="id">{entry.name}</p>
+              {/if}
+            </div>
+          </div>
+          <p class="desc">{entry.description || "—"}</p>
           {#if needsCredential(entry)}
             <span class="cred">
               <LockIcon data-icon="inline-start" />
@@ -123,64 +135,85 @@
             </span>
           {/if}
         </div>
-      </div>
-    </header>
+
+        <!-- 右操作区：安装主按钮 + 外链按钮。竖排分隔，窄屏换行到下方 -->
+        <div class="hero-actions">
+          <Button class="install-btn" onclick={() => mcpStore.openInstall(entry)}>
+            {t().mcp.detailInstall}
+          </Button>
+          {#if entry.homeUrl || entry.repositoryUrl}
+            <Separator class="act-sep" />
+            <div class="link-btns">
+              {#if entry.homeUrl}
+                <Button variant="outline" size="sm" onclick={() => openExternal(entry.homeUrl)}>
+                  <GlobeIcon data-icon="inline-start" />
+                  {t().mcp.detailHome}
+                  <ExternalLinkIcon data-icon="inline-end" />
+                </Button>
+              {/if}
+              {#if entry.repositoryUrl}
+                <Button variant="outline" size="sm" onclick={() => openExternal(entry.repositoryUrl)}>
+                  <CodeXmlIcon data-icon="inline-start" />
+                  {t().mcp.detailSource}
+                  <ExternalLinkIcon data-icon="inline-end" />
+                </Button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+        </div>
+      </Card.Content>
+    </Card.Root>
 
     <!-- 预览区：主页 iframe / GitHub 降级卡 / 没有链接 -->
     <section class="preview">
       <h2>{t().mcp.detailPreview}</h2>
-      {#if entry.homeUrl && !isGithub(entry.homeUrl)}
-        <!-- 主页不是 GitHub ⇒ 让 iframe 自己尝试，同时始终给新窗口逃生口 -->
-        <div class="frame-wrap">
-          <iframe
-            class="frame"
-            src={entry.homeUrl}
-            title={t().mcp.detailPreview}
-            referrerpolicy="no-referrer"
-            loading="lazy"
-          ></iframe>
-          <div class="frame-escape">
-            <Button variant="outline" size="sm" onclick={() => window.open(entry.homeUrl!, "_blank", "noopener,noreferrer")}>
-              <ExternalLinkIcon data-icon="inline-start" />
-              {t().mcp.detailOpenExternal}
-            </Button>
-          </div>
-        </div>
-      {:else if entry.homeUrl || entry.repositoryUrl}
-        <!-- GitHub（已知 deny）或只有源码链接 ⇒ 降级卡，不嵌空白 -->
-        {@const link = (entry.homeUrl ?? entry.repositoryUrl)!}
-        <div class="fallback">
-          <CodeXmlIcon class="fb-ico" />
-          <p>{t().mcp.detailNotEmbeddable(hostOf(link))}</p>
-          <Button variant="outline" size="sm" onclick={() => window.open(link, "_blank", "noopener,noreferrer")}>
-            <ExternalLinkIcon data-icon="inline-start" />
-            {t().mcp.detailOpenExternal}
-          </Button>
-        </div>
-      {:else}
-        <p class="no-links">{t().mcp.detailNoLinks}</p>
-      {/if}
+      <Card.Root class="preview-card flex-1 min-h-0 flex flex-col">
+        <Card.Content class="preview-body flex-1 min-h-0 flex flex-col">
+          {#if entry.homeUrl && !isGithub(entry.homeUrl)}
+            <!-- 主页不是 GitHub ⇒ 让 iframe 自己尝试，同时始终给新窗口逃生口 -->
+            <div class="frame-wrap flex-1 min-h-0">
+              <iframe
+                class="frame"
+                src={entry.homeUrl}
+                title={t().mcp.detailPreview}
+                referrerpolicy="no-referrer"
+                loading="lazy"
+              ></iframe>
+              <div class="frame-escape">
+                <Button variant="outline" size="sm" onclick={() => openExternal(entry.homeUrl)}>
+                  <ExternalLinkIcon data-icon="inline-start" />
+                  {t().mcp.detailOpenExternal}
+                </Button>
+              </div>
+            </div>
+          {:else if entry.homeUrl || entry.repositoryUrl}
+            <!-- GitHub（已知 deny）或只有源码链接 ⇒ 空状态，不嵌空白 -->
+            {@const link = (entry.homeUrl ?? entry.repositoryUrl)!}
+            <Empty.Root>
+              <Empty.Header>
+                <Empty.Media variant="icon"><CodeXmlIcon /></Empty.Media>
+                <Empty.Title>{t().mcp.detailCannotEmbed}</Empty.Title>
+                <Empty.Description>{t().mcp.detailNotEmbeddable(hostOf(link))}</Empty.Description>
+              </Empty.Header>
+              <Empty.Content>
+                <Button variant="outline" size="sm" onclick={() => openExternal(link)}>
+                  <ExternalLinkIcon data-icon="inline-start" />
+                  {t().mcp.detailOpenExternal}
+                </Button>
+              </Empty.Content>
+            </Empty.Root>
+          {:else}
+            <Empty.Root>
+              <Empty.Header>
+                <Empty.Media variant="icon"><GlobeIcon /></Empty.Media>
+                <Empty.Description>{t().mcp.detailNoLinks}</Empty.Description>
+              </Empty.Header>
+            </Empty.Root>
+          {/if}
+        </Card.Content>
+      </Card.Root>
     </section>
-
-    <!-- 信息栏：两个外链 -->
-    {#if entry.homeUrl || entry.repositoryUrl}
-      <section class="links">
-        {#if entry.homeUrl}
-          <Button variant="ghost" size="sm" onclick={() => window.open(entry.homeUrl!, "_blank", "noopener,noreferrer")}>
-            <GlobeIcon data-icon="inline-start" />
-            {t().mcp.detailHome}
-            <ExternalLinkIcon data-icon="inline-end" />
-          </Button>
-        {/if}
-        {#if entry.repositoryUrl}
-          <Button variant="ghost" size="sm" onclick={() => window.open(entry.repositoryUrl!, "_blank", "noopener,noreferrer")}>
-            <CodeXmlIcon data-icon="inline-start" />
-            {t().mcp.detailSource}
-            <ExternalLinkIcon data-icon="inline-end" />
-          </Button>
-        {/if}
-      </section>
-    {/if}
   </div>
 {/if}
 
@@ -191,6 +224,9 @@
     flex-direction: column;
     gap: var(--sp-4);
     padding-bottom: var(--sp-6);
+    /* 撑满 cbody 的确定高度，preview 才能把剩余空间分给 iframe。
+       cbody 是 flex:1 + min-height:0 的定高滚动容器，这里 100% 有参照。 */
+    min-height: 100%;
   }
 
   .topbar {
@@ -200,66 +236,91 @@
   }
   .topbar .spacer { flex: 1; }
 
-  .hero {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-4);
+  /* ── Hero Card ── */
+  /* 两栏：左信息 / 右操作。
+     ⚠️ grid 挂自己的 .hero-grid，不挂 Card.Content 的 class ——
+     `.hero-card :global(.hero)` 这种跨组件 class 穿透在 Svelte 5 里没命中
+     （真机量到 display:block），改包一层自己的 div 最稳。 */
+  .hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--sp-5);
   }
-  .hero-ico {
-    position: relative;
-    flex: 0 0 auto;
-    width: 72px;
-    height: 72px;
-    border-radius: var(--r-md);
+  @media (max-width: 560px) {
+    .hero-grid { grid-template-columns: 1fr; }
+  }
+  .hero-main {
+    min-width: 0;
+  }
+  .hero-idrow {
     display: flex;
     align-items: center;
-    justify-content: center;
-    overflow: hidden;
+    gap: var(--sp-3);
   }
-  .hero-ini {
+  .hero-avatar {
+    width: 64px;
+    height: 64px;
+    border-radius: var(--r-md);
+  }
+  .hero-avatar :global(.hero-fallback) {
+    border-radius: var(--r-md);
     color: #fff;
-    font-size: 30px;
+    font-size: 26px;
     font-weight: 600;
   }
-  .hero-logo {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .hero-body { flex: 1; min-width: 0; }
-  .hero h1 {
+  .hero-titles { min-width: 0; }
+  .hero-title {
     margin: 0;
     font-size: 22px;
     line-height: 1.25;
     font-weight: 650;
     color: var(--text-1);
+    overflow-wrap: anywhere;
   }
   .id {
     margin: 2px 0 0;
     font-size: var(--fs-meta);
     color: var(--text-4);
+    overflow-wrap: anywhere;
   }
   .desc {
-    margin: var(--sp-2) 0 0;
+    margin: var(--sp-3) 0 0;
     font-size: var(--fs-body);
-    line-height: 1.55;
+    line-height: 1.6;
     color: var(--text-2);
     max-width: 62ch;
-  }
-  .hero-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin-top: var(--sp-3);
   }
   .cred {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
+    margin-top: var(--sp-3);
     font-size: var(--fs-meta);
     color: var(--text-3);
+  }
+
+  /* 右操作区 —— 安装主按钮 + 分隔 + 外链按钮 */
+  .hero-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
+    min-width: 168px;
+  }
+  .hero-actions :global(.install-btn) {
+    width: 100%;
+  }
+  .hero-actions :global(.act-sep) {
+    margin: var(--sp-1) 0;
+  }
+  .link-btns {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .link-btns :global(button) {
+    justify-content: flex-start;
   }
 
   h2 {
@@ -269,9 +330,23 @@
     color: var(--text-2);
   }
 
+  /* 预览段吃掉 detail 的剩余高度，iframe 再填满它。
+     flex/height 用 utility class 传进 Card（见模板），这里只管边框和兜底。 */
+  .preview {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ── 预览 Card ── */
+  .preview-card :global(.preview-body) {
+    padding: 0;
+  }
   .frame-wrap {
     position: relative;
-    border: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
     border-radius: var(--r-md);
     overflow: hidden;
     background: var(--pane);
@@ -279,7 +354,10 @@
   .frame {
     display: block;
     width: 100%;
-    height: 340px;
+    /* iframe 用 flex:1 吃满 frame-wrap —— height:100% 在 flex item 里会被当 auto，
+       量到只停在 min-height（真机踩过）。面板太矮时保底 280px。 */
+    flex: 1;
+    min-height: 280px;
     border: 0;
     background: #fff;
   }
@@ -293,32 +371,4 @@
     box-shadow: var(--shadow-sm);
   }
 
-  .fallback {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-6);
-    border: 1px dashed var(--border-strong);
-    border-radius: var(--r-md);
-    text-align: center;
-  }
-  .fallback .fb-ico { width: 28px; height: 28px; color: var(--text-3); }
-  .fallback p {
-    margin: 0;
-    font-size: var(--fs-body);
-    color: var(--text-2);
-  }
-  .no-links {
-    margin: 0;
-    padding: var(--sp-4);
-    font-size: var(--fs-body);
-    color: var(--text-3);
-  }
-
-  .links {
-    display: flex;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
 </style>

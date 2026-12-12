@@ -2188,9 +2188,11 @@ export const zh = {
 
     // ── 产品页（app store 风格下钻）──
     detailBack: "返回发现",
+    detailInstall: "安装",
     detailSource: "源码",
     detailHome: "主页",
     detailOpenExternal: "在新窗口打开",
+    detailCannotEmbed: "无法内嵌预览",
     detailNotEmbeddable: (host: string) =>
       host + " 不允许在页面里内嵌，可以点「在新窗口打开」查看。",
     detailPreview: "预览",

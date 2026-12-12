@@ -95,6 +95,8 @@ const BY_DOCS: Fixture[] = [
   {
     name: "com.upstash/context7",
     title: "Context7",
+    homeUrl: "https://context7.com",
+    repositoryUrl: "https://github.com/upstash/context7",
     description:
       "Up-to-date documentation and code examples for any library, injected straight into your prompt.",
     version: "2.1.0",
@@ -115,6 +117,8 @@ const BY_DOCS: Fixture[] = [
   {
     name: "com.github/github-mcp-server",
     title: "GitHub",
+    homeUrl: "https://github.com/github/github-mcp-server",
+    repositoryUrl: "https://github.com/github/github-mcp-server",
     description:
       "Repositories, issues, pull requests, Actions and code search on GitHub.",
     version: "0.27.0",
