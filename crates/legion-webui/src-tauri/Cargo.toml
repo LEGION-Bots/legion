@@ -31,7 +31,10 @@ dotenvy = "0.15"
 # ⚠️ 光有这个 feature 还不够，`tauri.conf.json` 的
 # `app.security.assetProtocol.enable` 也必须是 true，`scope` 要覆盖到目标路径。
 # **三样缺一样都是静默 404**，不报错。
-tauri = { version = "2", features = ["protocol-asset"] }
+# ⭐ `tray-icon` + `image-png`：系统托盘常驻（2026-12-12）—— 关窗=隐藏、托盘退出=真关闭。
+#    两个 crate 都已在依赖图里（menu / 图片显示已用）⇒ 零新增下载，只是开 feature 开关。
+#    `image-png` 是 `Image::from_bytes` 解托盘图标所需的（Only ico/png based on feature）。
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 # ⭐ **用系统默认程序**打开文件/链接。
 #
 # 跟 `legion_core::browser::open`（`open_external` 命令）**语义不同，别混用**：
