@@ -61,6 +61,10 @@ pub mod notify;
 pub mod output;
 pub mod registry;
 pub mod types;
+/// ⭐ 条件轮询看门狗（issue #221）—— agent 会话内主动 watch，独立 registry。
+///
+/// ⚠️ 不复用 `process_output`（那是读了就清的流），watchdog 每拍是覆盖式快照。
+pub mod watchdog;
 
 /// ⚠️ **后台进程测试的全局串行锁**。
 ///

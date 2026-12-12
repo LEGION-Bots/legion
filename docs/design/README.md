@@ -46,7 +46,7 @@ docs/design/
     ├── settings/              #   ⭐ 设置里各个 section 的重做（v1 = 账户，后续 section 照它做）
     ├── mcp-manager/           #   ⭐ MCP 管理界面（发现 / 已安装 + token 成本）
     ├── agent-pin/             #   ⭐ 左侧伙伴列表的置顶（入口 / 分界 / 图标）
-    ├── process-panel/         #   ⭐ 后台任务面板（浮条入口 + Popover + 最后三行输出）
+    ├── process-panel/         #   ⭐ 后台任务面板（浮条 + Popover + 最后三行输出 + 两类分组）
     ├── topup-dialog/          #   ⭐ 购买积分 dialog（档位页 → 等待支付 → 结果态）
     ├── md-render/             #   ⭐ md 渲染的结构块（任务列表 / callout / 语言标签 / 表格溢出）
     ├── login-page/            #   ⭐ 登录页（单栅居中 + LEGION 大字 + 粒子场背景）
@@ -1455,6 +1455,7 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 | [v1](./feature/process-panel/v1-floatbar-and-dialog.html) | 2026-11-16 | 浮条入口（issue 294 早留的位置）+ **dialog 面板**。三坑都标了：`float-bar` 是条件渲染的 / 让位内边距只覆盖「生成中」/ `ui/` 里没有 popover。⚠️ 状态**不画颜色**（`types.rs` 写死：「一个绿点同时表示『还在正常干活』和『没卡死』，那个绿点就在说谎」）。 | ❌ 被 v2 取代（煊：弹窗有点重） |
 | [v2](./feature/process-panel/v2-popover-and-tail.html) | 2026-11-16 | **非模态 Popover** + 点行展开最后三行输出。行用 shadcn `Item`（`sm`）。<br>**实测四笔**：① `queue` / `task` **不在 `/registry/index.json`**（—— 当时误判成「不存在」，v3 纠正）；② `OutputBuffer` 本来就有 `tail`（末 2000 字），但 `snapshot_output()` 会连 200KB 的 `aggregated` 一起克隆 ⇒ 要单独加只取 tail 的访问器；③ 稿子里写死 660px 是**两个事实源** —— 真实是 `contentWidth(w) = min(w*0.92, 860)`；④ `width: min(420px, calc(100% - 24px))` 在 375px 聊天区里**左边出界 2px**，要 `calc(96% - 24px)`。 | ❌ 被 v3 取代（换 Trace 底座） |
 | [v3](./feature/process-panel/v3-trace.html) | 2026-11-16 | ⭐ **换底座：`Trace`**（AI Elements 的 `queue` / `task` 都是它的组合，不是可安装组件）。比 `Item` 好：展开 / 缩进竖线 / `tabular-nums` 耗时 / chevron 旋转全是内建。<br>**三条不能照抄的**：① `status="running"` 的视觉效果是**标题 shimmer** —— 后台任务跑一小时不是「一直在动」⇒ `Starting`→`pending`、`Running`→**不传**；② `Trigger` 是真 `<button>` ⇒ 「停止」必须在**外面**（嵌按钮非法 + 点停止顺带展开）；③ 没输出的行照 `queue` 规则**不包 Collapsible**（点开空的东西比不能点更糟）。<br>**实测两笔**：① `npx shadcn-svelte add trace` **能装**（列出了 trace，只因 collapsible 已存在多问一句）；② ⚠️ **`/registry/index.json` 不含 style-scoped 组件** —— `trace.json` 在 `/registry/trace.json` 是 404，但在 `/registry/styles/{nova,luma,sera,vega}/trace.json` 都是 200。**同一个坑之前也踩过**（`tailwind.css` 里「registry 还没发布 bubble/message」那段注释，同样因为它们只在 `styles/luma/` 下）。判据：「索引里没有」≠「不存在」。 | ⏳ 待煊拍板 |
+| [v4](./feature/process-panel/v4-watchdog-groups.html) | 2026-12-12 | ⭐ **两类任务共用一个面板**（阿平 出稿，issue #221/#571）：在 v3 骨架上加「后台命令 / 看门狗」**两组 + 图标区分**（命令灰 Terminal / 看门狗冷色 Radar）。<br>**关键判据**：① 看门狗行**不可展开** —— registry 不存累积输出（首跑回显是 start 当场给 agent 的），给它空箭头比不能点更糟；② 行字段只取 `tag`/`command`/`intervalSecs`/`runningForSecs`，不造假 pid/cwd；③ **core 进程表零改动** —— 合流在 store 的 `refresh()`（A2：独立 IPC + 同 store），stop 按 kind 路由，watchdog 行 id 加 `wdg:` 前缀防撞；④ 分组为空就不显示那一组。 | ⏳ 待煊拍板 |
 
 **判据（这一族要守的）**
 

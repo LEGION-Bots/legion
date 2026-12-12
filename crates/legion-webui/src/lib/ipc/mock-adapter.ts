@@ -2178,6 +2178,15 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return processesMockHandlers.stopProcess(args);
   },
+  // ⭐ 看门狗（issue #221）—— 跟进程表独立的两条流，假实现也在 processes/mock.ts
+  listWatchdogs: async (args) => {
+    await maybeDelay();
+    return processesMockHandlers.listWatchdogs(args);
+  },
+  stopWatchdog: async (args) => {
+    await maybeDelay();
+    return processesMockHandlers.stopWatchdog(args);
+  },
 
   // ---------- ⭐ `/` 技能补全（#4 阶段 2）----------
   //

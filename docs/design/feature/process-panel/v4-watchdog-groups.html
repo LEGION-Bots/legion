@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion 后台任务面板 · v4 · 分组 + 看门狗图标</title>
+<!--
+  v4 · 在 v3（Trace 底座）上加：两类任务共用一个面板，分两组 + 图标区分
+  2026-12-12 · issue #221 / #571
+  ⚠️ 纯静态稿：CSS 内联、单文件、浏览器直接开。不是 webui 代码。
+-->
+<style>
+  :root {
+    --background: oklch(1 0 0); --foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0); --popover-foreground: oklch(0.145 0 0);
+    --muted: oklch(0.97 0 0); --muted-foreground: oklch(0.556 0 0);
+    --border: oklch(0.922 0 0); --input: oklch(0.922 0 0);
+    --destructive: oklch(0.577 0.245 27.325); --doc-bg: oklch(0.96 0 0);
+    --watchdog: oklch(0.62 0.14 250);  /* 看门狗图标的冷色，跟命令的灰区分 */
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: oklch(0.145 0 0); --foreground: oklch(0.985 0 0);
+      --popover: oklch(0.269 0 0); --popover-foreground: oklch(0.985 0 0);
+      --muted: oklch(0.269 0 0); --muted-foreground: oklch(0.708 0 0);
+      --border: oklch(1 0 0 / 12%); --input: oklch(1 0 0 / 18%);
+      --destructive: oklch(0.704 0.191 22.216); --doc-bg: oklch(0.1 0 0);
+      --watchdog: oklch(0.75 0.11 250);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 24px 96px; background: var(--doc-bg); color: var(--foreground);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  .doc { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 44px 0 4px; padding-top: 20px; border-top: 1px solid var(--border); }
+  h2:first-of-type { border-top: 0; padding-top: 0; }
+  h3 { font-size: 13px; margin: 24px 0 8px; color: var(--muted-foreground); font-weight: 600; }
+  p { margin: 8px 0; }
+  .lede { color: var(--muted-foreground); margin: 0 0 4px; }
+  code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: .9em; background: var(--muted); padding: 1px 5px; border-radius: 4px; }
+  .note { background: var(--muted); border-radius: 8px; padding: 12px 14px; font-size: 13px; color: var(--muted-foreground); margin: 14px 0; }
+  .note b { color: var(--foreground); font-weight: 600; }
+  .note code { background: oklch(0.5 0 0 / 14%); }
+
+  /* ── 舞台（照抄 v3）── */
+  .stage { position: relative; width: 860px; max-width: 100%; height: 640px; margin: 16px auto;
+    background: var(--background); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    display: flex; flex-direction: column; --cw: min(92%, 860px); }
+  .stage-label { flex: none; padding: 5px 16px; font-size: 11px; color: var(--muted-foreground);
+    background: var(--muted); border-bottom: 1px solid var(--border); letter-spacing: .04em; }
+  .chat-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 500; }
+  .chat-head .lv { color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
+  .chat-head .dots { margin-left: auto; color: var(--muted-foreground); letter-spacing: 2px; }
+  .msgs-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+  .msgs { flex: 1 1 auto; min-height: 0; padding: 20px 0 12px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; }
+  .content { width: var(--cw); margin: 0 auto; }
+  .msg { display: flex; gap: 10px; } .msg.user { justify-content: flex-end; }
+  .bubble { padding: 8px 12px; border-radius: 12px; font-size: 13px; line-height: 1.55; background: var(--muted); max-width: 430px; }
+  .msg.user .bubble { border-radius: 16px; }
+  .bubble code { background: var(--background); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .ghost-line { height: 10px; border-radius: 5px; background: var(--muted); }
+
+  .float-bar { position: absolute; z-index: 20; right: calc((100% - var(--cw)) / 2 + 12px); bottom: 12px; display: flex; align-items: center; gap: 8px; }
+  .pill { height: 28px; padding: 0 12px; display: inline-flex; align-items: center; gap: 7px;
+    border-radius: 9999px; border: 1px solid var(--border); background: var(--background);
+    font-size: 12px; font-weight: 500; white-space: nowrap; box-shadow: 0 4px 12px oklch(0 0 0 / 8%); }
+  .pill .num { font-variant-numeric: tabular-nums; }
+  .pill.tasks { color: var(--muted-foreground); }
+  .pill.tasks.on { color: var(--foreground); border-color: var(--muted-foreground); }
+  .composer { flex: 0 0 auto; padding: 8px 0 16px; }
+  .composer-inner { width: var(--cw); margin: 0 auto; border: 1px solid var(--input); border-radius: 14px;
+    background: var(--background); height: 84px; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+  .composer-ph { color: var(--muted-foreground); font-size: 13px; }
+  .composer-foot { display: flex; align-items: center; justify-content: space-between; }
+  .comp-btn { width: 26px; height: 26px; border-radius: 9999px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--muted-foreground); font-size: 13px; }
+  .comp-send { width: 28px; height: 28px; border-radius: 9999px; background: var(--primary, oklch(0.205 0 0)); color: white; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+
+  /* ── Popover（照抄 v3）── */
+  .pop { position: absolute; bottom: 48px; right: calc((100% - var(--cw)) / 2 + 12px);
+    width: min(420px, calc(96% - 24px)); z-index: 30; background: var(--popover); color: var(--popover-foreground);
+    border-radius: 10px; padding: 8px; box-shadow: 0 0 0 1px oklch(0 0 0 / 8%), 0 12px 32px oklch(0 0 0 / 14%); }
+  .pop-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 4px 8px; }
+  .pop-title { font-size: 13px; font-weight: 600; }
+  .pop-sub { font-size: 11px; color: var(--muted-foreground); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .pop-list { display: flex; flex-direction: column; gap: 12px; max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; }
+  .pop-foot { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px 3px; margin-top: 8px;
+    border-top: 1px solid var(--border); font-size: 10.5px; color: var(--muted-foreground); }
+
+  /* ═════════ 新增①：分组小标题 ═════════ */
+  .grp { display: flex; flex-direction: column; gap: 8px; }
+  .grp-head { display: flex; align-items: baseline; gap: 6px; padding: 0 2px; margin-top: 2px;
+    font-size: 10.5px; font-weight: 600; letter-spacing: .05em; color: var(--muted-foreground); }
+  .grp-head .n { font-weight: 400; opacity: .7; font-variant-numeric: tabular-nums; }
+  .grp-head .rule { flex: 1; height: 1px; background: var(--border); }
+
+  /* ═════════ Trace 行（照抄 v3）═════════ */
+  .trace-col { display: flex; width: 100%; min-width: 0; flex-direction: column; }
+  .row { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+  .trace-trigger { display: flex; width: fit-content; max-width: 100%; min-width: 0; align-items: center; gap: 4px;
+    text-align: left; cursor: pointer; color: var(--muted-foreground); font: inherit; background: none; border: 0;
+    padding: 0; border-radius: 8px; flex: 1 1 auto; }
+  .trace-trigger:hover { color: var(--foreground); }
+  .trace-trigger:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 30%); }
+  .trace-line { display: flex; width: fit-content; max-width: 100%; min-width: 0; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+  .trace-icon { display: flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; }
+  .trace-icon svg { width: 16px; height: 16px; }
+  .trace-icon.wd { color: var(--watchdog); }
+  .trace-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-weight: 500; }
+  .trace-desc { flex: none; font-size: 11.5px; color: oklch(from var(--muted-foreground) l c h / 70%); font-variant-numeric: tabular-nums; }
+  .chev { display: flex; flex: none; width: 16px; height: 16px; align-items: center; justify-content: center; transition: transform .15s; }
+  .chev svg { width: 14px; height: 14px; }
+  .trace-trigger[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .trace-content { margin: 10px 0 4px 7px; padding: 0 4px 0 16px; border-left: 1px solid var(--border); line-height: 1.625; color: var(--muted-foreground); min-width: 0; }
+  .tail { border-radius: 6px; overflow: hidden; background: var(--muted); border: 1px solid var(--border); }
+  .tail-pre { margin: 0; padding: 7px 9px; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 11px; line-height: 1.65; white-space: pre; overflow-x: auto; color: var(--muted-foreground); }
+  .tail-foot { display: flex; align-items: center; gap: 6px; padding: 4px 9px 5px; font-size: 10.5px; border-top: 1px solid var(--border); opacity: .85; }
+  .stop { flex: none; font-size: 12px; padding: 3px 8px; border-radius: 5px; border: 1px solid transparent;
+    color: var(--muted-foreground); background: transparent; white-space: nowrap; font-family: inherit; cursor: pointer; margin-top: -1px; }
+  .stop:hover, .stop.hot { color: var(--destructive); border-color: oklch(0.577 0.245 27.325 / 22%); background: oklch(0.577 0.245 27.325 / 6%); }
+  .pop-empty { padding: 26px 10px; text-align: center; font-size: 12px; color: var(--muted-foreground); }
+
+  .zoom { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin: 18px 0; }
+  .zoom-cell { background: var(--doc-bg); border-radius: 10px; padding: 16px 18px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .zoom-cell .cap { font-size: 11px; color: var(--muted-foreground); letter-spacing: .03em; }
+  .zoom-cell .pop { position: static; width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 600; font-size: 12px; color: var(--muted-foreground); }
+  .judge { display: flex; gap: 12px; margin: 14px 0; }
+  .judge-n { flex: none; width: 22px; height: 22px; border-radius: 9999px; background: var(--muted); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--muted-foreground); }
+  .judge-body { flex: 1 1 auto; font-size: 13px; }
+  .judge-body > b { display: block; margin-bottom: 2px; }
+  .judge-body span { color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <h1>后台任务面板 · v4</h1>
+  <p class="lede">在 v3（Trace 底座）上把两类任务放进<strong>同一个面板</strong>：<code>watchdog_start</code> 起的看门狗和后台命令一起显示，<strong>分两组 + 图标区分</strong>。后端两条数据源，UI 一个面板。</p>
+
+  <!-- ══════════ ① 全景 ══════════ -->
+  <h2>① 全景：两组共用一个面板</h2>
+  <p>标题沿用「后台任务」，副标题数两类总数；面板内先「后台命令」、后「看门狗」，各带一个小标题 + 条数。浮条数字是两类之和——用户只关心「有几个活儿在跑」。</p>
+
+  <div class="stage">
+    <span class="stage-label">聊天区 · popover 打开（无遮罩）</span>
+    <div class="chat-head">
+      <span>阿平</span><span class="lv">Lv.6</span><span class="dots">···</span>
+    </div>
+    <div class="msgs-wrap">
+      <div class="msgs">
+        <div class="content msg user"><div class="bubble">帮我把 CI 盯住，有红线就叫我；顺便起个 dev server</div></div>
+        <div class="content msg"><div class="bubble">好，丢后台了。CI 用看门狗每 30 秒扫一次，dev server 是普通后台命令。</div></div>
+        <div class="content"><div class="ghost-line" style="width: 52%"></div></div>
+        <div class="content"><div class="ghost-line" style="width: 33%"></div></div>
+      </div>
+
+      <div class="pop">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿平 · 3 个在跑</span>
+        </div>
+
+        <div class="pop-list">
+          <!-- ── 组 1：后台命令 ── -->
+          <div class="grp">
+            <div class="grp-head"><span>后台命令</span><span class="n">1</span><span class="rule"></span></div>
+            <div class="trace-col">
+              <div class="row">
+                <button class="trace-trigger" aria-expanded="true">
+                  <span class="trace-line">
+                    <span class="trace-icon" title="后台命令">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>
+                    </span>
+                    <span class="trace-title">npm run dev</span>
+                    <span class="trace-desc">12分8秒</span>
+                  </span>
+                  <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+                </button>
+                <button class="stop">停止</button>
+              </div>
+              <div class="trace-content">
+                <div class="tail">
+                  <pre class="tail-pre">  VITE v6.0.5  ready in 342 ms
+  ➜  Local: http://localhost:1420/
+  ➜  press h + enter to show help</pre>
+                  <div class="tail-foot"><span>最后 3 行 · 共 6 行</span><span style="margin-left:auto">最后输出 8秒前</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── 组 2：看门狗 ── -->
+          <div class="grp">
+            <div class="grp-head"><span>看门狗</span><span class="n">2</span><span class="rule"></span></div>
+
+            <!-- 看门狗行：无 chevron、无 tail —— 不存累积输出 -->
+            <div class="trace-col">
+              <div class="row">
+                <div class="trace-trigger" style="cursor:default">
+                  <span class="trace-line">
+                    <span class="trace-icon wd" title="看门狗">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.4 5.6"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
+                    </span>
+                    <span class="trace-title">盯 #1498 CI</span>
+                    <span class="trace-desc">每30秒 · 5分3秒</span>
+                  </span>
+                </div>
+                <button class="stop hot">停止</button>
+              </div>
+            </div>
+
+            <div class="trace-col">
+              <div class="row">
+                <div class="trace-trigger" style="cursor:default">
+                  <span class="trace-line">
+                    <span class="trace-icon wd" title="看门狗">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.4 5.6"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
+                    </span>
+                    <span class="trace-title">盯构建产物</span>
+                    <span class="trace-desc">每2分 · 21分40秒</span>
+                  </span>
+                </div>
+                <button class="stop">停止</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pop-foot">
+          <span>停止后 agent 会收到通知</span>
+          <span>1 秒刷新</span>
+        </div>
+      </div>
+
+      <div class="float-bar">
+        <div class="pill tasks on">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>
+          <span class="num">3</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="composer-inner">
+        <div class="composer-ph">说点什么…</div>
+        <div class="composer-foot"><div class="comp-btn">+</div><div class="comp-send">↑</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>图标为什么不统一：</b> 看门狗用冷色雷达（<code>Radar</code>），后台命令沿用灰色终端（<code>Terminal</code>）。
+    一眼分得清「哪个是盯梢、哪个是真进程」——停掉它们的后果不同：看门狗取消即可，后台命令杀整棵进程树。
+    ⚠️ 图标只是区分，<b>不给状态上色</b>（v3 的纪律：一个绿点同时表示「在干活」和「没卡死」就是在说谎）。
+  </div>
+
+  <!-- ══════════ ② 看门狗行 ══════════ -->
+  <h2>② 看门狗行：能显示什么，不能显示什么</h2>
+  <p>看门狗的快照只有四个字段：<code>tag</code> / <code>command</code> / <code>intervalSecs</code> / <code>runningForSecs</code>。没有 pid、cwd、累积输出、状态机——所以行不能照搬后台命令那套。</p>
+
+  <div class="zoom">
+    <div class="zoom-cell">
+      <span class="cap">看门狗行（不可展开）</span>
+      <div class="pop" style="width:340px">
+        <div class="pop-list">
+          <div class="trace-col">
+            <div class="row">
+              <div class="trace-trigger" style="cursor:default"><span class="trace-line">
+                <span class="trace-icon wd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.4 5.6"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></span>
+                <span class="trace-title" title="gh pr checks 1498 --watch">盯 #1498 CI</span>
+                <span class="trace-desc">每30秒 · 5分3秒</span>
+              </span></div>
+              <button class="stop hot">停止</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="zoom-cell" style="max-width:380px">
+      <span class="cap">字段映射（后端 → UI）</span>
+      <table style="margin:0">
+        <tr><th>UI 位置</th><th>来源</th></tr>
+        <tr><td>标题</td><td><code>tag</code>（agent 起的人话名）</td></tr>
+        <tr><td>完整命令</td><td><code>command</code>，放 <code>title</code> 悬停</td></tr>
+        <tr><td>耗时</td><td><code>runningForSecs</code></td></tr>
+        <tr><td>间隔</td><td><code>intervalSecs</code>（看门狗独有）</td></tr>
+        <tr><td>图标</td><td><code>kind = watchdog</code> → Radar</td></tr>
+        <tr><td>展开 / tail</td><td><b>无</b> —— registry 不存累积输出</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>为什么看门狗行不给箭头：</b> v3 的判据是「没输出过的任务不包 Collapsible」。看门狗<b>永远</b>没有累积输出——
+    它的首跑回显是 <code>watchdog_start</code> 当场返回给 agent 的，之后每拍覆盖式扫描，不攒日志。
+    给它一个点开是空的箭头，比不能点更糟。⇒ watchdog 行是纯 <code>Trace.Line</code>，无 chevron。
+  </div>
+
+  <!-- ══════════ ③ 数据合流 ══════════ -->
+  <h2>③ 数据怎么进同一个面板（A2：独立 IPC + 同 store 合流）</h2>
+  <p>后端两套 registry <b>不合并</b>（进程表零改动）；合流发生在 store 的 <code>refresh()</code>——两条 IPC 拉回来拼成同一个 <code>rows</code>，面板只管按 <code>kind</code> 分组渲染。</p>
+  <table>
+    <tr><th>动作</th><th>后台命令</th><th>看门狗</th></tr>
+    <tr><td>列表</td><td><code>listProcesses</code></td><td><code>listWatchdogs</code>（新）</td></tr>
+    <tr><td>停止</td><td><code>stopProcess { id }</code>（按 proc_ id）</td><td><code>stopWatchdog { tag }</code>（按 tag）</td></tr>
+    <tr><td>展开 tail</td><td><code>processTail { id }</code></td><td>无</td></tr>
+    <tr><td>行 identity</td><td><code>proc_0000002a</code></td><td><code>wdg:&lt;tag&gt;</code>（加前缀防撞）</td></tr>
+    <tr><td>分组依据</td><td colspan="2">纯函数按 <code>kind</code> 分两组，与数据源同构</td></tr>
+  </table>
+
+  <div class="judge">
+    <div class="judge-n">1</div>
+    <div class="judge-body"><b>core 进程表零改动</b>
+      <span>watchdog 保持独立 registry 的语义（tag、无 pid、无 cwd），不硬塞进 <code>ProcessRow</code> 造假字段。IPC 门面层只转发，合流在 store。</span></div>
+  </div>
+  <div class="judge">
+    <div class="judge-n">2</div>
+    <div class="judge-body"><b>stop 按 kind 路由，不共用 id 空间</b>
+      <span>watchdog 用 <code>wdg:</code> 前缀的行 id，store 据此决定调哪条 stop IPC——避免 tag 恰好等于某个 proc_ id 时停错东西。</span></div>
+  </div>
+  <div class="judge">
+    <div class="judge-n">3</div>
+    <div class="judge-body"><b>分组为空就不显示那一组</b>
+      <span>只有看门狗、或只有后台命令时，不显示空组的标题和空白——省地方，也免得用户以为「0」是某种状态。</span></div>
+  </div>
+  <div class="judge">
+    <div class="judge-n">4</div>
+    <div class="judge-body"><b>失败不清空、上次没回来就跳过</b>
+      <span>沿用 v3 store 的两条纪律：一路 IPC 失败不该让面板变空；两路合流时各自的 <code>inflight</code> 独立，谁慢不拖谁。</span></div>
+  </div>
+
+  <!-- ══════════ ④ 待拍 ══════════ -->
+  <h2>④ 待煊拍板</h2>
+  <table>
+    <tr><th>点</th><th>我的建议</th></tr>
+    <tr><td>分组标题用词</td><td>「后台命令」/「看门狗」——直白、对应工具名 <code>watchdog_*</code></td></tr>
+    <tr><td>看门狗图标</td><td>冷色雷达（示意简笔，落地用 lucide <code>Radar</code>）</td></tr>
+    <tr><td>浮条数字</td><td>两类之和（一个数字），不分组显示</td></tr>
+    <tr><td>看门狗行可展开</td><td><b>不可</b>——本轮不做轮询历史，没内容可展</td></tr>
+    <tr><td>组的顺序</td><td>后台命令在前、看门狗在后（命令是主力，盯梢是辅助）</td></tr>
+  </table>
+
+  <p style="margin-top:36px;color:var(--muted-foreground);font-size:12px">v4 · 2026-12-12 · 基于 v3 骨架 · issue #221 / #571 · ⏳ 待煊拍板</p>
+</div>
+</body>
+</html>

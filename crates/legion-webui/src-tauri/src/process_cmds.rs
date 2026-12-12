@@ -31,6 +31,7 @@
 //! 所以 `registry_tests.rs` 有两条专门钉它的测试
 //! （`live_process_serializes_to_camel_case` / `tail_snapshot_serializes_to_camel_case`）。
 
+use legion_core::processes::watchdog::{self as wd, WatchdogRow};
 use legion_core::processes::{self, LiveProcess, ProcessId, ProcessRow, TailSnapshot};
 
 /// 把 core 的错误变成前端能读的字符串。
@@ -92,4 +93,25 @@ pub fn process_tail(id: String) -> Result<Option<TailSnapshot>, String> {
 pub fn stop_process(id: String) -> Result<Option<ProcessRow>, String> {
     let id: ProcessId = id.parse().map_err(err)?;
     Ok(processes::stop(&id))
+}
+
+/// ⭐ **列出活跃看门狗**（issue #221）—— 跟 `list_processes` 是两条独立的流。
+///
+/// 看门狗在独立 registry，不在进程表。UI store 把这两条流合流成同一个面板的两组。
+/// `agent` 过滤是业务判断，在 core 的 `list_rows_for_ipc` 里做，这里只转发。
+///
+/// 返回只有四字段（tag / command / intervalSecs / runningForSecs）—— 看门狗没有
+/// pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+#[tauri::command]
+pub fn list_watchdogs(agent: Option<String>) -> Result<Vec<WatchdogRow>, String> {
+    Ok(wd::list_rows_for_ipc(agent.as_deref()))
+}
+
+/// ⭐ **停掉一个看门狗**（按 tag，不是 id）—— `watchdog::stop(tag)` 置取消位 + 停线程。
+///
+/// `None` = 没这个 tag（正常竞态，跟 `stopProcess` 同语义）。
+/// 跟 `stopProcess` 的区别：那个按 `proc_` id 杀进程树，这个按 tag 停轮询。
+#[tauri::command]
+pub fn stop_watchdog(tag: String) -> Result<Option<WatchdogRow>, String> {
+    Ok(wd::stop_row_for_ipc(&tag))
 }

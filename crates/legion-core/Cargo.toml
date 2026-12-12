@@ -36,6 +36,10 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
 serde_json = "1"
+# ⭐ 行级正则匹配（issue #221 watchdog，#973 假阳性根治）。
+#    判据：写锚定正则 ^SUCCESS$ 精确匹配整行结论，裸词 success 会命中 not success。
+#    已在 Cargo.lock 里（传递依赖）⇒ 升为直接依赖零新增下载；纯 Rust 无 C 依赖，不破铁律。
+regex = "1"
 # ⭐ token 估算（#341）。纯 Rust 实现，无 C 依赖。
 # ⚠️ 只开 `cl100k_base` 一个词表：默认 `vocabs-all` 带 5MB 词汇表，
 #    我们只要「一个通用基准」，不需要全 provider。

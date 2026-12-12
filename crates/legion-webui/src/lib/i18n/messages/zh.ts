@@ -2554,6 +2554,14 @@ export const zh = {
     tailTruncated: "早期输出已被滚掉",
     /** 展开时没拿到内容（任务刚好被 reap 掉）*/
     tailMissing: "取不到输出（任务可能刚结束）",
+    /** 分组标题：后台命令（真进程，可展开看输出）*/
+    groupBash: "后台命令",
+    /** 分组标题：看门狗（盯梢任务，不可展开）*/
+    groupWatchdog: "看门狗",
+    /** 看门狗行：间隔 + 已跑时长（悬停说明间隔）*/
+    watchdogMeta: "每{every} · {elapsed}",
+    /** 看门狗行悬停：每多少秒扫一次 */
+    watchdogInterval: "每 {n} 秒检查一次",
   },
 
   /**

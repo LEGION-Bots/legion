@@ -395,6 +395,10 @@ impl PlatformToolset {
         tools.extend(super::tts_tools::tools());
         tools.extend(super::ocr_tools::tools());
 
+        // ⭐ 看门狗三件套（issue #221）—— 会话内条件轮询，无界面、不落库。
+        //    平铺 start/stop/list（user 拍板），将来可收口成路由根工具而不动业务逻辑。
+        tools.extend(super::watchdog_tools::tools());
+
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，

@@ -84,6 +84,18 @@ fn install(notifier: Arc<dyn ProcessNotifier>) {
     *slot = Some(notifier);
 }
 
+/// ⭐ **取出当前投递口**（issue #221 watchdog 用）。
+///
+/// 照 [`fire`] 的纪律：**clone 出 Arc 就放锁**，绝不在持锁时调用它。
+/// watchdog 的 start 要在轮询线程里发通知，而后台线程持不了 `Arc<dyn AgentHost>`
+/// （`submit` 不是 object-safe）——这个 getter 是它拿 notifier 的唯一路。
+///
+/// `None`（测试 / 探针 / 壳还没装）时返回 `None`，调用方用 Noop 顶上：
+/// watchdog 照常起、只是没人被通知，跟 `fire`「没人接就静默」同口径。
+pub fn notifier() -> Option<Arc<dyn ProcessNotifier>> {
+    NOTIFIER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// ⭐ **轮询线程的一拍** —— 扫一遍 + 投递。
 ///
 /// ## 拍里做两件事（issue #692 加了第二件）

@@ -23,6 +23,42 @@
  */
 import type { ChatMessage } from "$lib/ipc";
 
+/**
+ * ⭐ 看门狗的一行快照（对应 Rust `watchdog::list()` 的 item）。
+ *
+ * ## 为什么不是 `ProcessRow`
+ *
+ * 看门狗**不是进程**：它每拍 spawn 一条新命令，覆盖式扫描，
+ * 没有 pid / cwd / 累积输出 / 状态机。硬塞进 `ProcessRow` 就得给这些字段
+ * 编值，而「编出来的 pid」比「如实没有」更危险（Skill §3.5：`null` 不冒充 0）。
+ * ⇒ 它只带 Rust 真返回的四个字段，多一个都不造。
+ *
+ * 真相源：`crates/legion-core/src/processes/watchdog.rs` 的 `list()`。
+ */
+export interface WatchdogRow {
+  /** agent 起任务时填的人话 tag（也是 stop 的键） */
+  tag: string;
+  /** 完整命令（悬停显示） */
+  command: string;
+  /** 每多少秒扫一次 */
+  intervalSecs: number;
+  /** 已经跑了多久（秒，Rust 单调时钟算好） */
+  runningForSecs: number;
+}
+
+/**
+ * 面板里的一行 = 两种任务之一（判别联合）。
+ *
+ * - `bash`：一个真进程，有 `row` / `elapsedSecs`，可展开看 tail。
+ * - `watchdog`：一个盯梢任务，**没有输出可展**（registry 不存累积输出）。
+ *
+ * `id` 是两者的并集 id 空间：bash 用原 `proc_…`，watchdog 用 `wdg:<tag>` 前缀
+ * （见 `watchdogId()`）—— stop 据此路由到不同的 IPC，绝不混用。
+ */
+export type TaskRow =
+  | { kind: "bash"; id: string; live: LiveProcess }
+  | { kind: "watchdog"; id: string; watchdog: WatchdogRow };
+
 /** 哪一类后台任务（对应 Rust 的 `ProcessKind`，`rename_all = "snake_case"`）。 */
 export type ProcessKind = "bash" | "watchdog" | "cron" | "subagent";
 
@@ -112,6 +148,75 @@ export interface ProcessTail {
   lastOutputAt: string | null;
   /** ⭐ 一共输出过多少行（**精确**，不受任何缓冲上限影响） */
   lineCount: number;
+}
+
+// ─────────────────────────────────────────────────────────────
+// 看门狗合流（issue #221）
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 看门狗行的 id —— `wdg:` 前缀把它和 `proc_…` 分到两个 id 空间。
+ *
+ * ⚠️ 为什么要前缀而不是直接用 tag：tag 是 agent 随便填的人话名，
+ * 完全可能恰好等于某个 `proc_` id（或另一个域的 id）。store 的 `stop()`
+ * 就靠这个前缀决定调 `stopProcess` 还是 `stopWatchdog` —— 没前缀就会停错东西。
+ */
+export function watchdogId(tag: string): string {
+  return `wdg:${tag}`;
+}
+
+/** 从带前缀的行 id 里取回 tag（只对 watchdog 行调用）。 */
+export function watchdogTagFromId(id: string): string | null {
+  return id.startsWith("wdg:") ? id.slice(4) : null;
+}
+
+/**
+ * 把两条 IPC 的结果合成一个 `TaskRow[]`（store 的 `refresh()` 用）。
+ *
+ * ## ⚠️ 排序：命令在前、看门狗在后（稿子 §④ 拍板）
+ *
+ * 命令是主力、盯梢是辅助。两组内部各自保序：bash 用后端给的顺序，
+ * watchdog 用 `list()` 已经排好的 tag 序。
+ *
+ * 这里只做**合流与排序**，不分组 —— 分组是 `groupRows()` 的事，
+ * 两个纯函数各管一件，都能单测。
+ */
+export function mergeTaskRows(
+  processes: readonly LiveProcess[],
+  watchdogs: readonly WatchdogRow[],
+): TaskRow[] {
+  const bash: TaskRow[] = processes.map((live) => ({
+    kind: "bash",
+    id: live.row.id,
+    live,
+  }));
+  const wd: TaskRow[] = watchdogs.map((watchdog) => ({
+    kind: "watchdog",
+    id: watchdogId(watchdog.tag),
+    watchdog,
+  }));
+  return [...bash, ...wd];
+}
+
+/**
+ * 把合流后的行分成两组（稿子：后台命令 / 看门狗）。
+ *
+ * ## ⚠️ 分组是纯函数，不是组件里的 if
+ *
+ * 组件只按 `kind` 渲染两遍；「哪行属于哪组」在这里一次算清（有单测）。
+ * 顺序由 `mergeTaskRows()` 定，这里只分不排。
+ */
+export function groupRows(rows: readonly TaskRow[]): {
+  bash: Extract<TaskRow, { kind: "bash" }>[];
+  watchdog: Extract<TaskRow, { kind: "watchdog" }>[];
+} {
+  const bash: Extract<TaskRow, { kind: "bash" }>[] = [];
+  const watchdog: Extract<TaskRow, { kind: "watchdog" }>[] = [];
+  for (const row of rows) {
+    if (row.kind === "bash") bash.push(row);
+    else watchdog.push(row);
+  }
+  return { bash, watchdog };
 }
 
 // ─────────────────────────────────────────────────────────────

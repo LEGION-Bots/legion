@@ -1,0 +1,611 @@
+//! **条件轮询看门狗（issue #221）** —— agent 会话内主动 watch 自己关心的东西。
+//!
+//! # 它跟闹钟（cron / schedule）不是一回事
+//!
+//! | | watchdog | cron / 闹钟 |
+//! |---|---|---|
+//! | 谁发起 | agent 自己（会话内一次性） | 用户（跨重启的用户资产） |
+//! | 触发载荷 | **零 LLM**，跑一条 shell 命令 | 每拍一个完整 turn |
+//! | 持久化 | 不落库、timeout 封顶、进程死了就算 | `nextRunAt` 必须落库 |
+//! | 界面 | 无 | 有 |
+//!
+//! ⇒ 触发层同构，但载荷层差一个数量级。**不合并、不做界面**。
+//!
+//! # 为什么是一等公民而不是 `bash` 的 background
+//!
+//! `process_output` 是**读了就清**的流语义；watchdog 每拍产出的是**覆盖式快照**
+//! （这一拍的合并输出）。塞进 `process_output` 等于工具对 agent 说谎。
+//! ⇒ 独立 registry + 独立三件套。
+//!
+//! # 判据住在事实旁边
+//!
+//! 本模块把三件最容易骗人的事做成**纯函数**，不依赖真线程就能验：
+//! - [`regex_matches_any_line`] —— 行级匹配（#973 假阳性根治：裸词会命中 `not success`）
+//! - [`combine_output`] —— stdout+stderr 合并 + trim（CRLF 下 `^SUCCESS$` 要能命中）
+//! - [`first_run_envelope`] —— 首跑回显的形状（agent 当场判断正则写没写对）
+//!
+//! 终局只有四种：达成 / 超时 / spawn 失败 / 取消静默（取消**不通知**）。
+//! 文案全部自带，走 [`crate::ports::ProcessNotifier::notify`]，不复用
+//! `ProcessNotice::message()`（那句写死「后台结束」，watchdog 要说「条件达到了」）。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+
+use crate::ports::ProcessNotifier;
+use crate::spawn::{ensure_path, ProcessGroup};
+
+/// 轮询间隔默认值（秒）。
+pub const DEFAULT_INTERVAL_SECS: u64 = 30;
+/// 总超时默认值（秒）—— 防无限轮询。
+pub const DEFAULT_TIMEOUT_SECS: u64 = 1800;
+/// start 同步首跑的硬上限——10s vs 等满 1800s 超时差 180 倍。
+pub const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 行级正则匹配（#973 假阳性根治）：按行拆，**任一行命中**才算达成。
+///
+/// 蓝本把整段输出当一坨 `is_match` ⇒ 日志正文里偶然出现某个词就提前叫停。
+/// 按行拆后，锚定正则 `^...$` 才真正生效——整行结论 vs 中间撞词，壁垒分明。
+///
+/// `is_match(line)` 本身仍是子串语义（`success` 命中 `build success`），
+/// 但**锚定由写正则的人负责**，这里只保证「行」这个边界。
+pub fn regex_matches_any_line(re: &Regex, text: &str) -> bool {
+    text.lines().any(|line| re.is_match(line))
+}
+
+/// stdout+stderr 合并 + 两端 trim。
+///
+/// # ⚠️ 为什么必须 trim
+/// Windows / git-bash 下 `println` 带 `\r\n`：`$` 不吞 `\r`，
+/// 锚定正则 `^(SUCCESS|FAILURE)$` 对 `SUCCESS\r\n` 匹配不到。
+/// 两端 trim 把 `\r` 去掉，锚定正则才在跨平台都成立。
+pub fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut s = String::with_capacity(stdout.len() + stderr.len());
+    s.push_str(&String::from_utf8_lossy(stdout));
+    s.push_str(&String::from_utf8_lossy(stderr));
+    s.trim().to_string()
+}
+
+/// 首跑回显信封——agent 当场看 `firstOutput` 判断正则对不对，
+/// 写错了立刻 `stop`，不用等满 1800s 超时。
+pub fn first_run_envelope(
+    tag: &str,
+    output: &str,
+    matched: bool,
+    interval: u64,
+    timeout: u64,
+) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    serde_json::json!({
+        "started": true,
+        "tag": tag,
+        "intervalSecs": interval,
+        "timeoutSecs": timeout,
+        // 前 10 行 + 总行数：给 agent 判断正则的依据，又不把几 MB 日志塞进上下文
+        "firstOutput": format!("（前 10 行，共 {} 行）\n{}", lines.len(), lines.iter().take(10).copied().collect::<Vec<_>>().join("\n")),
+        "firstMatched": matched,
+    })
+    .to_string()
+}
+
+/// 一个 watchdog 条目。
+struct WatchdogEntry {
+    tag: String,
+    /// 发起的 agent——UI IPC 按 agent 过滤要用（业务判断在 core，不在壳/前端）。
+    agent: String,
+    command: String,
+    interval: Duration,
+    started_at: Instant,
+    /// 取消标志：stop 置 true ⇒ 轮询线程在 sleep 边界 / wait 返回后退出。
+    cancelled: Arc<AtomicBool>,
+    /// 当前正在跑的命令的进程组——stop 置 None ⇒ drop ⇒ 杀整棵树。
+    active_group: Arc<Mutex<Option<ProcessGroup>>>,
+}
+
+/// 轮询线程的共享上下文。
+struct WatchdogContext {
+    notifier: Arc<dyn ProcessNotifier>,
+    agent: String,
+    tag: String,
+    command: String,
+    match_regex: Regex,
+    interval: Duration,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+    active_group: Arc<Mutex<Option<ProcessGroup>>>,
+}
+
+/// 全局注册表：tag → 条目。进程内单例，跨 turn 存活（跟后台进程表同款生命周期）。
+static WATCHDOG_REGISTRY: LazyLock<Mutex<HashMap<String, WatchdogEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// start 的输入（工具层解析 JSON 后传进来；业务逻辑不碰 JSON）。
+pub struct StartParams {
+    pub tag: String,
+    pub command: String,
+    pub match_regex: String,
+    pub interval_secs: u64,
+    pub timeout_secs: u64,
+}
+
+/// start 的结果——首跑回显的字符串，或错误。
+pub type StartResult = Result<String, String>;
+
+/// 启动一个 watchdog。
+///
+/// # 顺序（每一步都有理由）
+/// 1. 编译正则——非法当场拒，不让 agent 白等首次执行
+/// 2. 查重——同 tag 已存在就拒，先 stop 再 start
+/// 3. 同步首跑（≤10s）——拿真实输出 + 是否命中回显给 agent
+/// 4. spawn 轮询线程
+/// 5. insert 进注册表（首跑期间可能有人插了同 tag ⇒ 复查）
+///
+/// ⚠️ 首跑命令**不能在持注册表锁时跑**——那会阻塞 stop/list，
+/// 违背 watchdog「不阻塞」的设计（蓝本 #559 同款教训）。
+pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &str) -> StartResult {
+    let compiled =
+        Regex::new(&params.match_regex).map_err(|e| format!("matchRegex 不是合法正则：{e}"))?;
+
+    if params.tag.trim().is_empty() {
+        return Err("tag 不能为空".to_string());
+    }
+    if params.command.trim().is_empty() {
+        return Err("command 不能为空".to_string());
+    }
+
+    {
+        let registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        if registry.contains_key(&params.tag) {
+            return Err(format!(
+                "tag '{}' 已存在。先 watchdog_stop '{}' 再重新 start",
+                params.tag, params.tag
+            ));
+        }
+    }
+
+    let active_group: Arc<Mutex<Option<ProcessGroup>>> = Arc::new(Mutex::new(None));
+
+    // 同步首跑——超时/失败都回显文本，不让 start 中断；
+    // agent 从 firstOutput / firstMatched 当场判断正则写没写对。
+    let first_output = run_once(&params.command, FIRST_RUN_TIMEOUT, &active_group);
+    let first_matched = regex_matches_any_line(&compiled, &first_output);
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let ctx = WatchdogContext {
+        notifier,
+        agent: agent.to_string(),
+        tag: params.tag.clone(),
+        command: params.command.clone(),
+        match_regex: compiled,
+        interval: Duration::from_secs(params.interval_secs),
+        timeout: Duration::from_secs(params.timeout_secs),
+        cancelled: cancelled.clone(),
+        active_group: active_group.clone(),
+    };
+    std::thread::spawn(move || poll_loop(ctx));
+
+    {
+        let mut registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        if registry.contains_key(&params.tag) {
+            return Err(format!(
+                "tag '{}' 已存在。先 watchdog_stop '{}' 再重新 start",
+                params.tag, params.tag
+            ));
+        }
+        registry.insert(
+            params.tag.clone(),
+            WatchdogEntry {
+                tag: params.tag.clone(),
+                agent: agent.to_string(),
+                command: params.command.clone(),
+                interval: ctx_interval(params.interval_secs),
+                started_at: Instant::now(),
+                cancelled,
+                active_group,
+            },
+        );
+    }
+
+    Ok(first_run_envelope(
+        &params.tag,
+        &first_output,
+        first_matched,
+        params.interval_secs,
+        params.timeout_secs,
+    ))
+}
+
+fn ctx_interval(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+
+/// 停掉一个 watchdog：置取消位 + 杀当前命令的整棵树。
+///
+/// ⚠️ 顺序：先置取消位，再 drop guard 杀树——
+/// 反过来的话进程被杀后 `wait` 返回，轮询线程还没看到取消位，
+/// 会误发一条「达成」通知（蓝本 #447 实测抓到过）。
+/// 单一真相源：停一个 watchdog，返回停之前的 typed 快照。
+/// `None` = tag 不存在（正常竞态，对应 IPC 契约的 `null`）。
+fn stop_row(tag: &str) -> Option<WatchdogRow> {
+    let entry = {
+        let mut registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        registry.remove(tag)
+    };
+    let entry = entry?;
+    let row = WatchdogRow {
+        tag: entry.tag.clone(),
+        command: entry.command.clone(),
+        interval_secs: entry.interval.as_secs(),
+        running_for_secs: entry.started_at.elapsed().as_secs(),
+    };
+    entry.cancelled.store(true, Ordering::Relaxed);
+    if let Ok(mut active) = entry.active_group.lock() {
+        // drop ProcessGroup ⇒ 杀整棵树 ⇒ wait 立即返回 ⇒ 轮询线程复查取消位退出
+        *active = None;
+    }
+    Some(row)
+}
+
+/// agent 工具（`watchdog_stop`）用的老签名——继续返回 JSON 字符串信封。
+/// 实际逻辑在 [`stop_row`]，避免两处各写一遍取消竞态。
+pub fn stop(tag: &str) -> Result<String, String> {
+    if stop_row(tag).is_some() {
+        Ok(serde_json::json!({ "stopped": true, "tag": tag }).to_string())
+    } else {
+        Err(format!("tag '{tag}' 不存在（watchdog_list 查看活跃任务）"))
+    }
+}
+
+/// UI IPC（`stop_watchdog`）用的 typed 出口——返回停之前的快照，`null` 表示没这个 tag。
+pub fn stop_row_for_ipc(tag: &str) -> Option<WatchdogRow> {
+    stop_row(tag)
+}
+
+/// 列出活跃 watchdog（覆盖式快照，不是读了一就清的流）。
+/// UI IPC 的一行——serde camelCase，字段与前端 `WatchdogRow` 逐字对齐。
+/// ⚠️ 只有四字段：看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchdogRow {
+    pub tag: String,
+    pub command: String,
+    pub interval_secs: u64,
+    pub running_for_secs: u64,
+}
+
+/// agent 工具（`watchdog_list`）用的老签名——继续返回 JSON 字符串信封。
+pub fn list() -> String {
+    let rows = list_rows_inner(None);
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "tag": r.tag,
+                "command": r.command,
+                "intervalSecs": r.interval_secs,
+                "runningForSecs": r.running_for_secs,
+            })
+        })
+        .collect();
+    serde_json::json!({ "count": items.len(), "items": items }).to_string()
+}
+
+/// 单一真相源：列出活跃 watchdog 的 typed 快照，按 tag 排序。
+/// `Some(agent)` 只返回那个 agent 起的（UI 面板按会话隔离）；`None` = 全部。
+fn list_rows_inner(agent: Option<&str>) -> Vec<WatchdogRow> {
+    let registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows: Vec<WatchdogRow> = registry
+        .values()
+        .filter(|e| agent.is_none() || e.agent == agent.unwrap())
+        .map(|e| WatchdogRow {
+            tag: e.tag.clone(),
+            command: e.command.clone(),
+            interval_secs: e.interval.as_secs(),
+            running_for_secs: e.started_at.elapsed().as_secs(),
+        })
+        .collect();
+    // tag 排序——覆盖式快照要稳定，两次 list 的同一批不该乱序
+    rows.sort_by(|a, b| a.tag.cmp(&b.tag));
+    rows
+}
+
+/// UI IPC 用的 typed 出口。
+pub fn list_rows_for_ipc(agent: Option<&str>) -> Vec<WatchdogRow> {
+    list_rows_inner(agent)
+}
+
+/// 跑一次命令，返回 stdout+stderr 合并输出（已 trim）。
+///
+/// # 孤儿保护
+/// spawn 后立即 `ProcessGroup::attach`——unix killpg / windows JobObject。
+/// 超时或 drop 时 `active = None` ⇒ 杀整棵树，不让 wrapper 的孙进程变孤儿。
+/// ⚠️ 走地基 [`ensure_path`]，不裸 `Command::new`（PATH 分层的铁律）。
+fn run_once(command: &str, timeout: Duration, active: &Arc<Mutex<Option<ProcessGroup>>>) -> String {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    ensure_path();
+    let spawn_result = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/C", command])
+            // ⚠️ 不写 .envs(std::env::vars())：Command 默认继承父进程 env，
+            //    显式快照一次只会把主进程全部环境变量（含凭据）带进子进程。
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    } else {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+
+    let child = match spawn_result {
+        Ok(c) => c,
+        Err(e) => return format!("[命令无法启动] {e}"),
+    };
+    let group = ProcessGroup::attach(&child);
+    {
+        let mut slot = active.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(group);
+    }
+
+    // 在线程里 wait_with_output，主线程带超时 recv —— 超时就杀树。
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(out)) => {
+            if let Ok(mut slot) = active.lock() {
+                *slot = None; // 进程已退出，释放 guard（不杀）
+            }
+            combine_output(&out.stdout, &out.stderr)
+        }
+        Ok(Err(e)) => {
+            if let Ok(mut slot) = active.lock() {
+                *slot = None;
+            }
+            format!("[命令执行错误] {e}")
+        }
+        Err(_) => {
+            // 超时：drop guard ⇒ 杀整棵树
+            if let Ok(mut slot) = active.lock() {
+                *slot = None;
+            }
+            "[首次执行超时（命令可能较慢，watchdog 将在后台继续轮询）]".to_string()
+        }
+    }
+}
+
+/// 轮询主循环——跑命令 → 行级匹配 → 四终局。
+fn poll_loop(ctx: WatchdogContext) {
+    let start = Instant::now();
+
+    loop {
+        // 取消检查：stop 已触发 → 静默退出（不通知）
+        if ctx.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // 超时检查
+        if start.elapsed() > ctx.timeout {
+            notify(&ctx, Terminal::Timeout);
+            return;
+        }
+
+        let output = run_once(
+            &ctx.command,
+            ctx.timeout.min(Duration::from_secs(30)),
+            &ctx.active_group,
+        );
+
+        // ⚠️ wait 返回后**复查取消位**（#447）：
+        // stop 可能在 run_once 阻塞期间 drop guard 杀了进程，
+        // 这里不复查就会把「被杀的命令输出」当成一次正常轮询，误发达成通知。
+        if ctx.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+
+        if output.starts_with("[命令无法启动]") || output.starts_with("[命令执行错误]")
+        {
+            notify(&ctx, Terminal::SpawnFailed(output));
+            return;
+        }
+
+        if regex_matches_any_line(&ctx.match_regex, &output) {
+            notify(&ctx, Terminal::Matched(output));
+            return;
+        }
+
+        // 未命中 → sleep 间隔（分片，能被 stop 及时打断）
+        let mut slept = Duration::ZERO;
+        while slept < ctx.interval {
+            if ctx.cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            slept += Duration::from_millis(200);
+        }
+    }
+}
+
+/// 四种终局——文案自带，不复用「后台结束」那句。
+enum Terminal {
+    Matched(String),
+    Timeout,
+    SpawnFailed(String),
+}
+
+fn notify(ctx: &WatchdogContext, terminal: Terminal) {
+    let msg = match terminal {
+        Terminal::Matched(output) => format!(
+            "【watchdog ✅ 达成】tag={}\n命令：{}\n输出：\n{}",
+            ctx.tag, ctx.command, output
+        ),
+        Terminal::Timeout => format!(
+            "【watchdog ⏰ 超时】tag={}（{}s 内未达成，已停止轮询）",
+            ctx.tag,
+            ctx.timeout.as_secs()
+        ),
+        Terminal::SpawnFailed(detail) => format!("【watchdog ❌ 失败】tag={}\n{detail}", ctx.tag),
+    };
+    ctx.notifier.notify(&ctx.agent, msg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 行级匹配拦住裸词假阳性() {
+        let re = Regex::new(r"^SUCCESS$").unwrap();
+        // 中间偶然撞词不算达成
+        assert!(!regex_matches_any_line(&re, "build not SUCCESS yet"));
+        assert!(!regex_matches_any_line(&re, "prefix SUCCESS suffix"));
+        // 整行命中才算
+        assert!(regex_matches_any_line(&re, "building\nSUCCESS\ndone"));
+        assert!(regex_matches_any_line(&re, "SUCCESS"));
+    }
+
+    #[test]
+    fn 裸词正则还是会命中_锚定由写的人负责() {
+        // 这条是反向说明：行级匹配只保证「行」边界，
+        // 裸词 success 仍会命中 not success ⇒ 文档要求写锚定正则。
+        let re = Regex::new(r"success").unwrap();
+        assert!(regex_matches_any_line(&re, "not success"));
+    }
+
+    #[test]
+    fn 合并输出_trim_crlf_让锚定正则命中() {
+        let out = combine_output(b"building\r\nSUCCESS\r\n", b"");
+        // trim 之后末尾 \r\n 去掉，^SUCCESS$ 按行命中
+        assert!(regex_matches_any_line(
+            &Regex::new(r"^SUCCESS$").unwrap(),
+            &out
+        ));
+    }
+
+    #[test]
+    fn 合并输出_stdout_在前_stderr_在后() {
+        let out = combine_output(b"out", b"err");
+        assert_eq!(out, "outerr");
+    }
+
+    #[test]
+    fn 首跑回显带_前10行_和命中标记() {
+        let env = first_run_envelope("ci", "1\n2\n3", true, 30, 1800);
+        let v: serde_json::Value = serde_json::from_str(&env).unwrap();
+        assert_eq!(v["tag"], "ci");
+        assert_eq!(v["firstMatched"], true);
+        assert!(v["firstOutput"].as_str().unwrap().contains("共 3 行"));
+        assert_eq!(v["intervalSecs"], 30);
+    }
+
+    #[test]
+    fn 非法正则当场拒() {
+        let params = StartParams {
+            tag: "t".into(),
+            command: "echo hi".into(),
+            match_regex: "[".into(), // 非法
+            interval_secs: 1,
+            timeout_secs: 10,
+        };
+        let err = start(params, Arc::new(NoopNotifier), "agent").unwrap_err();
+        assert!(err.contains("不是合法正则"), "{err}");
+    }
+
+    #[test]
+    fn 首跑真跑命令_回显真实输出() {
+        let params = StartParams {
+            tag: format!("ftp-{}", std::process::id()),
+            command: "echo ALL_GREEN".into(),
+            match_regex: r"^ALL_GREEN$".into(),
+            interval_secs: 1,
+            timeout_secs: 30,
+        };
+        let out = start(params, Arc::new(NoopNotifier), "agent").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["firstMatched"], true, "首跑命中应回显 true：{out}");
+        assert!(v["firstOutput"].as_str().unwrap().contains("ALL_GREEN"));
+        // 清理：stop 掉，别让轮询线程留着
+        let _ = stop(&format!("ftp-{}", std::process::id()));
+    }
+
+    struct NoopNotifier;
+    impl ProcessNotifier for NoopNotifier {
+        fn finished(&self, _agent: &str, _notice: crate::ports::ProcessNotice) {}
+        fn stalled(&self, _agent: &str, _notice: crate::ports::ProcessStall) {}
+        // notify 用默认空实现——正好验「加默认方法不破坏现有 impl」
+    }
+
+    /// 记录 notify 收到的（agent, text）—— 验唤醒通道真通。
+    struct RecordingNotifier(std::sync::Mutex<Vec<(String, String)>>);
+    impl ProcessNotifier for RecordingNotifier {
+        fn finished(&self, _agent: &str, _notice: crate::ports::ProcessNotice) {}
+        fn stalled(&self, _agent: &str, _notice: crate::ports::ProcessStall) {}
+        fn notify(&self, agent: &str, text: String) {
+            self.0.lock().unwrap().push((agent.to_string(), text));
+        }
+    }
+
+    fn test_ctx(notifier: Arc<dyn ProcessNotifier>) -> WatchdogContext {
+        WatchdogContext {
+            notifier,
+            agent: "t2".to_string(),
+            tag: "ci-443".to_string(),
+            command: "echo hi".to_string(),
+            match_regex: Regex::new(r"^hi$").unwrap(),
+            interval: Duration::from_secs(1),
+            timeout: Duration::from_secs(1800),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            active_group: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    #[test]
+    fn 达成通知_走notify_且文案是watchdog自带不是后台结束() {
+        let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
+        let ctx = test_ctx(rec.clone());
+        notify(&ctx, Terminal::Matched("ALL_GREEN".to_string()));
+        let got = rec.0.lock().unwrap();
+        assert_eq!(got.len(), 1, "恰好一条通知");
+        assert_eq!(got[0].0, "t2", "通知发给发起的 agent");
+        assert!(
+            got[0].1.contains("watchdog"),
+            "文案自带 watchdog 标记：{}",
+            got[0].1
+        );
+        assert!(got[0].1.contains("达成"), "文案说「达成」：{}", got[0].1);
+        assert!(
+            !got[0].1.contains("后台") && !got[0].1.contains("取输出"),
+            "绝不能复用 ProcessNotice 那句「后台结束 / 取输出」：{}",
+            got[0].1
+        );
+    }
+
+    #[test]
+    fn 超时和失败通知文案各自独立() {
+        let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
+        let ctx = test_ctx(rec.clone());
+        notify(&ctx, Terminal::Timeout);
+        notify(
+            &ctx,
+            Terminal::SpawnFailed("[命令无法启动] boom".to_string()),
+        );
+        let got = rec.0.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got[0].1.contains("超时"), "{}", got[0].1);
+        assert!(
+            got[1].1.contains("失败") && got[1].1.contains("boom"),
+            "{}",
+            got[1].1
+        );
+        assert_ne!(got[0].1, got[1].1, "超时和失败文案不能撞");
+    }
+}

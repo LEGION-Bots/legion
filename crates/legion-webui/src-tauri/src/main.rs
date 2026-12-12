@@ -3922,6 +3922,8 @@ fn main() {
             process_cmds::list_processes,
             process_cmds::process_tail,
             process_cmds::stop_process,
+            process_cmds::list_watchdogs,
+            process_cmds::stop_watchdog,
             // ⭐ 自更新（#700 S4b）—— 五条：查 / 下 / 装 / 丢 / 重启。
             //
             // ⚠️ 五条缺一不可：只有「查」的话，用户点了下载就没下文；
