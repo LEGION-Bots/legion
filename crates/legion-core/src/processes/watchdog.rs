@@ -95,8 +95,6 @@ pub fn first_run_envelope(
 struct WatchdogEntry {
     tag: String,
     command: String,
-    /// 达成正则——start 编译校验后存实例，poll_loop 直接匹配。
-    match_regex: Regex,
     interval: Duration,
     started_at: Instant,
     /// 取消标志：stop 置 true ⇒ 轮询线程在 sleep 边界 / wait 返回后退出。
@@ -179,7 +177,7 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
         agent: agent.to_string(),
         tag: params.tag.clone(),
         command: params.command.clone(),
-        match_regex: compiled.clone(),
+        match_regex: compiled,
         interval: Duration::from_secs(params.interval_secs),
         timeout: Duration::from_secs(params.timeout_secs),
         cancelled: cancelled.clone(),
@@ -200,7 +198,6 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
             WatchdogEntry {
                 tag: params.tag.clone(),
                 command: params.command.clone(),
-                match_regex: compiled,
                 interval: ctx_interval(params.interval_secs),
                 started_at: Instant::now(),
                 cancelled,
@@ -432,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn 合并输出_trim_CRLF_让锚定正则命中() {
+    fn 合并输出_trim_crlf_让锚定正则命中() {
         let out = combine_output(b"building\r\nSUCCESS\r\n", b"");
         // trim 之后末尾 \r\n 去掉，^SUCCESS$ 按行命中
         assert!(regex_matches_any_line(
