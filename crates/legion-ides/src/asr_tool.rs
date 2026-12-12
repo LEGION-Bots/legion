@@ -341,7 +341,8 @@ mod tests {
     }
 
     async fn call(f: &tk::Fixture, path: &std::path::Path) -> Value {
-        let tool = LegionAsrTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
+        let tool =
+            LegionAsrTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
         let args = json!({ "path": path.display().to_string() }).to_string();
         serde_json::from_str(&tool.call(&args).await.unwrap()).unwrap()
     }
@@ -363,14 +364,21 @@ mod tests {
             assert_eq!(reqs.len(), 1, "应该只打一次 ASR");
             let r = &reqs[0];
             assert!(r.path.ends_with("/v1/asr/transcribe"), "{}", r.path);
-            let ct = r.content_type.as_deref().expect("multipart 必须带 Content-Type");
+            let ct = r
+                .content_type
+                .as_deref()
+                .expect("multipart 必须带 Content-Type");
             assert!(ct.starts_with("multipart/form-data; boundary="), "{ct}");
             assert!(r.body.is_none(), "multipart 不该走文本体");
             let body = r.body_bytes.as_ref().expect("multipart 要走二进制体");
             let text = String::from_utf8_lossy(body);
             assert!(text.contains("name=\"file\""), "缺 file 字段");
             assert!(text.contains("filename=\"upload.wav\""), "文件名没带上");
-            assert_eq!(r.timeout, Some(mc::ASR_TIMEOUT), "超时必须是 150 秒，不是默认 15");
+            assert_eq!(
+                r.timeout,
+                Some(mc::ASR_TIMEOUT),
+                "超时必须是 150 秒，不是默认 15"
+            );
         });
     }
 
@@ -390,7 +398,7 @@ mod tests {
         let _g = gate();
         block_on(async {
             let f = tk::fixture(vec![]); // 一发响应都不给：真发了就会 panic
-            // TTS 的 format=pcm 产物：无头裸流，改名成 .wav
+                                         // TTS 的 format=pcm 产物：无头裸流，改名成 .wav
             let p = tk::write(f.dir.path(), "raw.wav", &vec![0u8; 48000]);
 
             let out = call(&f, &p).await;

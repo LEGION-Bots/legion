@@ -338,7 +338,8 @@ mod tests {
     }
 
     async fn call(f: &tk::Fixture, args: &serde_json::Value) -> Value {
-        let tool = LegionTtsTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
+        let tool =
+            LegionTtsTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
         serde_json::from_str(&tool.call(&args.to_string()).await.unwrap()).unwrap()
     }
 
@@ -371,7 +372,8 @@ mod tests {
             // ④ 请求形状：默认 voice/format/filter + 150 秒超时
             let reqs = f.fake.biz();
             assert_eq!(reqs.len(), 1);
-            let body: Value = serde_json::from_str(reqs[0].body.as_ref().expect("JSON 体")).unwrap();
+            let body: Value =
+                serde_json::from_str(reqs[0].body.as_ref().expect("JSON 体")).unwrap();
             assert_eq!(body["voice_id"], "stella", "默认女声");
             assert_eq!(body["format"], "wav", "默认 wav（pcm 喂不了 ASR）");
             assert_eq!(body["filter_markdown"], true);
@@ -385,11 +387,19 @@ mod tests {
         block_on(async {
             // 乐观地给一段**恰好是合法 UTF-8** 的「音频」（全 0）——
             // 这条同时钉住「不能靠 UTF-8 判二进制」：判据是 Content-Type
-            let f = tk::fixture(vec![tk::Resp::binary(200, vec![0u8; 4800], "application/octet-stream")
-                .header("X-Dgc-Credits", "1")]);
+            let f = tk::fixture(vec![tk::Resp::binary(
+                200,
+                vec![0u8; 4800],
+                "application/octet-stream",
+            )
+            .header("X-Dgc-Credits", "1")]);
             let out = call(&f, &serde_json::json!({ "text": "嗨", "format": "pcm" })).await;
             assert_eq!(out["format"], "pcm");
-            assert_eq!(out["duration_secs"], Value::Null, "无头 PCM 算不出时长，不该编一个");
+            assert_eq!(
+                out["duration_secs"],
+                Value::Null,
+                "无头 PCM 算不出时长，不该编一个"
+            );
             let file = out["saved"]["file"].as_str().unwrap();
             assert!(file.ends_with(".pcm"), "{file}");
             assert_eq!(std::fs::read(file).unwrap().len(), 4800);

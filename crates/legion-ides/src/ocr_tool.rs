@@ -385,7 +385,8 @@ mod tests {
     }
 
     async fn call(f: &tk::Fixture, args: &serde_json::Value) -> Value {
-        let tool = LegionOcrTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
+        let tool =
+            LegionOcrTool::with_account(f.runtime.clone(), std::sync::Arc::clone(&f.account));
         serde_json::from_str(&tool.call(&args.to_string()).await.unwrap()).unwrap()
     }
 
@@ -428,7 +429,8 @@ mod tests {
 
             // ② 原文整份（无损，含我们没抽的字段）
             let raw = std::path::PathBuf::from(out["saved"]["raw"].as_str().unwrap());
-            let raw_v: Value = serde_json::from_str(&std::fs::read_to_string(&raw).unwrap()).unwrap();
+            let raw_v: Value =
+                serde_json::from_str(&std::fs::read_to_string(&raw).unwrap()).unwrap();
             assert_eq!(raw_v["page_count"], 2);
 
             // ③ 计费与「别整份贴」那句都在
@@ -441,7 +443,10 @@ mod tests {
             assert!(reqs[0].path.ends_with("/v1/ocr/recognize"));
             let body = String::from_utf8_lossy(reqs[0].body_bytes.as_ref().unwrap()).to_string();
             assert!(body.contains("name=\"file\""), "缺 file 字段");
-            assert!(body.contains("Content-Type: application/pdf"), "文件类型没带上");
+            assert!(
+                body.contains("Content-Type: application/pdf"),
+                "文件类型没带上"
+            );
             assert!(body.contains("name=\"purpose\""), "缺 purpose 字段");
             assert!(body.contains("text_recognition"));
             assert_eq!(reqs[0].timeout, Some(mc::OCR_TIMEOUT), "OCR 要 240 秒");

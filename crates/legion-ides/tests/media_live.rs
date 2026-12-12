@@ -36,7 +36,11 @@ fn runtime() -> Arc<MediaRuntime> {
 
 fn field(v: &serde_json::Value, k: &str) -> String {
     v.get(k)
-        .map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string()))
+        .map(|x| {
+            x.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| x.to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -109,7 +113,10 @@ async fn ocr_一页() {
     println!("OCR → {out}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(v.get("error").is_none(), "OCR 失败：{out}");
-    assert!(v["page_count"].as_u64().unwrap() >= 1, "一页都没识别：{out}");
+    assert!(
+        v["page_count"].as_u64().unwrap() >= 1,
+        "一页都没识别：{out}"
+    );
     // 逐页文件必须真存在（「给了路径但没落盘」是这个工具最容易假绿的地方）
     for p in v["saved"]["pages"].as_array().unwrap() {
         let f = field(p, "file");
@@ -130,7 +137,8 @@ async fn 坏_token_报_401_而不是_panic() {
     // ⚠️ 用 `with_account` 造一个**坏 session** 的账户，而不是动真实的那个
     let account = Arc::new(legion_ides::dgc_account::DgcAccount::with_transport(
         std::env::var("DGC_BASE_URL").unwrap_or_else(|_| "https://digitego.cn".into()),
-        Arc::new(legion_ides::dgc_account::UreqTransport) as Arc<dyn legion_ides::dgc_account::DgcTransport>,
+        Arc::new(legion_ides::dgc_account::UreqTransport)
+            as Arc<dyn legion_ides::dgc_account::DgcTransport>,
         &session,
     ));
     let tool = legion_ides::asr_tool::LegionAsrTool::with_account(

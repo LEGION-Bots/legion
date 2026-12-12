@@ -796,7 +796,7 @@ pub fn detail_or_body(body: &str) -> String {
 pub mod testkit {
     use super::*;
     use crate::dgc_account::{
-        DgcAccount, DgcRequest, DgcResult, DgcResponse, DgcTransport, SESSION_FILE,
+        DgcAccount, DgcRequest, DgcResponse, DgcResult, DgcTransport, SESSION_FILE,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicUsize;
