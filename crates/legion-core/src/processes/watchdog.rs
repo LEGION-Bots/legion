@@ -94,6 +94,8 @@ pub fn first_run_envelope(
 /// 一个 watchdog 条目。
 struct WatchdogEntry {
     tag: String,
+    /// 发起的 agent——UI IPC 按 agent 过滤要用（业务判断在 core，不在壳/前端）。
+    agent: String,
     command: String,
     interval: Duration,
     started_at: Instant,
@@ -197,6 +199,7 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
             params.tag.clone(),
             WatchdogEntry {
                 tag: params.tag.clone(),
+                agent: agent.to_string(),
                 command: params.command.clone(),
                 interval: ctx_interval(params.interval_secs),
                 started_at: Instant::now(),
@@ -224,44 +227,94 @@ fn ctx_interval(secs: u64) -> Duration {
 /// ⚠️ 顺序：先置取消位，再 drop guard 杀树——
 /// 反过来的话进程被杀后 `wait` 返回，轮询线程还没看到取消位，
 /// 会误发一条「达成」通知（蓝本 #447 实测抓到过）。
-pub fn stop(tag: &str) -> Result<String, String> {
+/// 单一真相源：停一个 watchdog，返回停之前的 typed 快照。
+/// `None` = tag 不存在（正常竞态，对应 IPC 契约的 `null`）。
+fn stop_row(tag: &str) -> Option<WatchdogRow> {
     let entry = {
         let mut registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         registry.remove(tag)
     };
-    let Some(entry) = entry else {
-        return Err(format!("tag '{tag}' 不存在（watchdog_list 查看活跃任务）"));
+    let entry = entry?;
+    let row = WatchdogRow {
+        tag: entry.tag.clone(),
+        command: entry.command.clone(),
+        interval_secs: entry.interval.as_secs(),
+        running_for_secs: entry.started_at.elapsed().as_secs(),
     };
     entry.cancelled.store(true, Ordering::Relaxed);
     if let Ok(mut active) = entry.active_group.lock() {
         // drop ProcessGroup ⇒ 杀整棵树 ⇒ wait 立即返回 ⇒ 轮询线程复查取消位退出
         *active = None;
     }
-    Ok(serde_json::json!({ "stopped": true, "tag": tag }).to_string())
+    Some(row)
+}
+
+/// agent 工具（`watchdog_stop`）用的老签名——继续返回 JSON 字符串信封。
+/// 实际逻辑在 [`stop_row`]，避免两处各写一遍取消竞态。
+pub fn stop(tag: &str) -> Result<String, String> {
+    if stop_row(tag).is_some() {
+        Ok(serde_json::json!({ "stopped": true, "tag": tag }).to_string())
+    } else {
+        Err(format!("tag '{tag}' 不存在（watchdog_list 查看活跃任务）"))
+    }
+}
+
+/// UI IPC（`stop_watchdog`）用的 typed 出口——返回停之前的快照，`null` 表示没这个 tag。
+pub fn stop_row_for_ipc(tag: &str) -> Option<WatchdogRow> {
+    stop_row(tag)
 }
 
 /// 列出活跃 watchdog（覆盖式快照，不是读了一就清的流）。
+/// UI IPC 的一行——serde camelCase，字段与前端 `WatchdogRow` 逐字对齐。
+/// ⚠️ 只有四字段：看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchdogRow {
+    pub tag: String,
+    pub command: String,
+    pub interval_secs: u64,
+    pub running_for_secs: u64,
+}
+
+/// agent 工具（`watchdog_list`）用的老签名——继续返回 JSON 字符串信封。
 pub fn list() -> String {
-    let registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut items: Vec<serde_json::Value> = registry
-        .values()
-        .map(|e| {
+    let rows = list_rows_inner(None);
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
             serde_json::json!({
-                "tag": e.tag,
-                "command": e.command,
-                "intervalSecs": e.interval.as_secs(),
-                "runningForSecs": e.started_at.elapsed().as_secs(),
+                "tag": r.tag,
+                "command": r.command,
+                "intervalSecs": r.interval_secs,
+                "runningForSecs": r.running_for_secs,
             })
         })
         .collect();
-    // tag 排序——覆盖式快照要稳定，agent 两次 list 的同一批不该乱序
-    items.sort_by(|a, b| {
-        a["tag"]
-            .as_str()
-            .unwrap_or("")
-            .cmp(b["tag"].as_str().unwrap_or(""))
-    });
     serde_json::json!({ "count": items.len(), "items": items }).to_string()
+}
+
+/// 单一真相源：列出活跃 watchdog 的 typed 快照，按 tag 排序。
+/// `Some(agent)` 只返回那个 agent 起的（UI 面板按会话隔离）；`None` = 全部。
+fn list_rows_inner(agent: Option<&str>) -> Vec<WatchdogRow> {
+    let registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows: Vec<WatchdogRow> = registry
+        .values()
+        .filter(|e| agent.is_none() || e.agent == agent.unwrap())
+        .map(|e| WatchdogRow {
+            tag: e.tag.clone(),
+            command: e.command.clone(),
+            interval_secs: e.interval.as_secs(),
+            running_for_secs: e.started_at.elapsed().as_secs(),
+        })
+        .collect();
+    // tag 排序——覆盖式快照要稳定，两次 list 的同一批不该乱序
+    rows.sort_by(|a, b| a.tag.cmp(&b.tag));
+    rows
+}
+
+/// UI IPC 用的 typed 出口。
+pub fn list_rows_for_ipc(agent: Option<&str>) -> Vec<WatchdogRow> {
+    list_rows_inner(agent)
 }
 
 /// 跑一次命令，返回 stdout+stderr 合并输出（已 trim）。
