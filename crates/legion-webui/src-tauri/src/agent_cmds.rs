@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
 use legion_core::domain::input::Input;
@@ -446,6 +446,12 @@ fn with_owner(event: &AgentEvent, agent_id: &str) -> serde_json::Value {
 ///
 /// ⚠️ 但这不是「业务逻辑」—— 它是**生命周期管理**，判据里明确允许的那一类。
 /// （区别：「建过就别再建」是生命周期；「这个用户该不该用这个模型」才是业务。）
+/// 投递前按需预热的钩子类型：给一个 agent id，幂等地保证它的 host 已建好。
+///
+/// 放在 legion-ides 的 `HostDeliverer::with_ensurer` 上；真实现由壳注入（它够得到
+/// `spec_for` / `ensure_created` / `AppHandle`）。
+type DeliveryEnsurer = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub struct AgentService {
     host: Arc<IdesAgentHost>,
     /// ⭐ **文档展示口**（2026-11-23）—— 留一份是为了让 `setup` 能给它填窗口句柄。
@@ -486,6 +492,14 @@ pub struct AgentService {
     /// 校验 managed state，而 `Arc<T>` 在它眼里只读到 `Arc` —— 加一个
     /// `Arc<PumpHandle>` 就得往白名单里塞 `Arc`，那等于以后拦不住任何 `Arc<..>`。
     mail_pump: Mutex<Option<legion_ides::mail_pump::PumpHandle>>,
+    /// ⭐ **投递前按需预热的钩子槽**（方案 B：总管建人但前端没预热时仍能收传呼）。
+    ///
+    /// 泵在 `new()` 里起，那时还没有 `AppHandle`、也拿不到 `Arc<Self>`
+    /// （service 要等 `new()` 返回才 Arc::new）。所以 deliverer 里的 ensurer
+    /// 从这个槽里读真钩子，`setup` 拿到 `Arc<Self>` + `AppHandle` 后填进去
+    /// （见 `attach_delivery_ensurer`）。槽空 = 还没填（启动极早期，泵还没投递）
+    /// ⇒ 投递报「尚未就绪」，走正常退避，不会静默当成已预热。
+    delivery_ensurer: Arc<OnceLock<DeliveryEnsurer>>,
     /// ⭐ **闹钟调度器的把手**（2026-12-08）。
     ///
     /// 跟 `mail_pump` 同一条账：存它**不是为了「随时能停」，是为了不被 drop**
@@ -868,10 +882,25 @@ impl AgentService {
             }
         };
 
+        // ⭐ **投递前按需预热的钩子槽**（方案 B）。
+        //
+        // 泵在这里起，但还没有 AppHandle、也拿不到 Arc<Self> —— 真钩子要等 setup
+        // 才能造（见 `attach_delivery_ensurer`）。所以 deliverer 拿到的闭包从这个槽
+        // 延迟读真钩子；槽空只有一种可能：setup 还没跑完，此时泵真收到信也该
+        // 退避等下一次，而不是静默当成预热好了。
+        let delivery_ensurer: Arc<OnceLock<DeliveryEnsurer>> = Arc::new(OnceLock::new());
+        let slot_for_deliverer = Arc::clone(&delivery_ensurer);
+        let from_slot: DeliveryEnsurer = Arc::new(move |id: &str| {
+            let real = slot_for_deliverer
+                .get()
+                .ok_or_else(|| format!("投递前预热钩子尚未就绪（setup 未完成），agent={id}"))?;
+            real(id)
+        });
+
         let mail_pump = match mail_db {
             Some(db) => Some(legion_ides::mail_pump::start_mail_pump(
                 db,
-                host.mail_deliverer(),
+                host.mail_deliverer().with_ensurer(from_slot),
             )),
             None => {
                 eprintln!("[legion] 传呼泵没起（没有持久化库，信无处可存）");
@@ -923,6 +952,7 @@ impl AgentService {
             agent_admin,
             created: Mutex::new(HashMap::new()),
             mail_pump: Mutex::new(mail_pump),
+            delivery_ensurer,
             schedule_runner: Mutex::new(schedule_runner),
             mail_ingress: Mutex::new(mail_ingress),
             mail_outbound: Mutex::new(mail_outbound),
@@ -1340,6 +1370,25 @@ impl AgentService {
         if let Some(admin) = &self.agent_admin {
             admin.attach_app(app);
         }
+    }
+
+    /// ⭐ **填上投递前按需预热的真钩子**（方案 B，setup 阶段调）。
+    ///
+    /// 泵的 deliverer 在 `new()` 里就装了「从 `delivery_ensurer` 槽读钩子」的闭包，
+    /// 但真钩子要等到这里有 `Arc<Self>` + `AppHandle` 才造得出（`ensure_created`
+    /// 要 `&self` 和 app）。这一步没做 ⇒ 投递时槽空、报「尚未就绪」退避，
+    /// 修复静默失效 —— 所以 setup 里那一行不能漏。
+    ///
+    /// 真钩子的幂等由 `ensure_created` 的 `created` map 保证：前端已预热过就
+    /// 直接返回，不会重复 `host.create` 撞 redb 锁。
+    pub fn attach_delivery_ensurer(self: &Arc<Self>, app: tauri::AppHandle) {
+        let svc = Arc::clone(self);
+        let real: DeliveryEnsurer = Arc::new(move |id: &str| {
+            let spec = spec_for(id, Vec::new())?;
+            svc.ensure_created(&spec, &app)
+        });
+        // 槽只填一次；重复 attach（真机重启 / 测试二次装配）忽略第二次。
+        let _ = self.delivery_ensurer.set(real);
     }
 
     /// 当前**正在跑**的 agent。

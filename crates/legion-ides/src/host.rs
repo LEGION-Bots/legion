@@ -561,6 +561,12 @@ type LlmFactory =
 // 守它的测试：`worker_threads_tests`（断言 runtime 真拿到这个数）。
 const WORKER_THREADS: usize = 8;
 
+/// 投递前按需预热的钩子：给一个 agent id，幂等地保证它的 host 已建好。
+///
+/// 真实现住在壳的 `AgentService`（它够得到 spec_for / ensure_created / AppHandle）；
+/// 这里只认这个形状，跟 `Deliverer::submit` 的查表失败路径接起来。
+pub type DeliveryEnsurer = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     /// ⚠️ `Arc` 是为了让 **agent-status 的态势查询闭包**能持有同一份句柄
@@ -820,6 +826,7 @@ impl IdesAgentHost {
     pub fn mail_deliverer(&self) -> Arc<HostDeliverer> {
         Arc::new(HostDeliverer {
             agents: Arc::clone(&self.agents),
+            ensurer: None,
         })
     }
 
@@ -2697,6 +2704,31 @@ fn guidance() -> String {
 /// 迟早跟 guidance 里「【传呼】是投递侧写的」那条漂。
 pub struct HostDeliverer {
     agents: Arc<Mutex<HashMap<String, Entry>>>,
+    /// 投递时发现 agent 还没建 host，按需补建的钩子（#prewarm-on-delivery）。
+    ///
+    /// ⚠️ **契约**：幂等；返回 `Ok(())` 时 `id` 必须已经在 `agents` map 里。
+    ///    否则 submit 重查仍落空、按「没有这个 agent」退避。
+    ///
+    /// 为什么是钩子而不是在这里直接建：`host.create` 要在 agent 进程外做
+    /// （读 profile 造 spec + `AppHandle` 做 sink + 幂等去重都住在壳的
+    /// `AgentService::ensure_created`）。ides 层只认这张 map，够不到那些。
+    /// 钩子默认 `None` ⇒ 行为跟加这个字段之前逐字一致。
+    ensurer: Option<DeliveryEnsurer>,
+}
+
+impl HostDeliverer {
+    /// 装一个「投递前按需预热」的钩子（builder，消费 self）。
+    ///
+    /// 钩子只在 `submit` 查表没命中时调用；命中时一行都不跑。
+    pub fn with_ensurer(self: Arc<Self>, ensurer: DeliveryEnsurer) -> Arc<Self> {
+        // Arc 里的字段不可变 ⇒ 在 clone 出来的裸值上改好，再包回 Arc。
+        // （调用方只有一份 Arc，且此刻泵还没起来，没有别名在读。）
+        let mut owned = Arc::try_unwrap(self).unwrap_or_else(|_| {
+            panic!("with_ensurer 需要独占的 Arc<HostDeliverer>（泵启动前调用）")
+        });
+        owned.ensurer = Some(ensurer);
+        Arc::new(owned)
+    }
 }
 
 impl legion_mail::pump::Deliverer for HostDeliverer {
@@ -2723,11 +2755,35 @@ impl legion_mail::pump::Deliverer for HostDeliverer {
         let id = crate::mail_pump::agent_id_of(who).map_err(|e| e.to_string())?;
 
         // ── ① 锁内只做「查表 + clone Arc」──
-        let (runtime, turn_origin) = {
+        //
+        // 没命中时若有 ensurer，先放锁、调它幂等补建，再**重新查表**。
+        // ⚠️ 必须在锁外调 ensurer：它内部走 host.create（开 redb、起后台循环），
+        //    持锁调容易埋死锁，而且 create 完成后要改的就是这张 map。
+        let found = {
             let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.get(&id) {
-                Some(entry) => (entry.runtime.clone(), entry.turn_origin.clone()),
-                None => return Err(format!("没有这个 agent：{id}")),
+            guard
+                .get(&id)
+                .map(|e| (e.runtime.clone(), e.turn_origin.clone()))
+        };
+        let (runtime, turn_origin) = match found {
+            Some(pair) => pair,
+            None => {
+                if let Some(ensurer) = &self.ensurer {
+                    ensurer(&id)?;
+                    // 重查 —— ensurer 的契约是成功了 id 就在 map 里。
+                    let again = {
+                        let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .get(&id)
+                            .map(|e| (e.runtime.clone(), e.turn_origin.clone()))
+                    };
+                    match again {
+                        Some(pair) => pair,
+                        None => return Err(format!("没有这个 agent：{id}")),
+                    }
+                } else {
+                    return Err(format!("没有这个 agent：{id}"));
+                }
             }
         };
 

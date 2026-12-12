@@ -3677,6 +3677,9 @@ fn main() {
                         // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ agent 建了新伙伴，界面不刷新（不报错）。
                         svc.attach_agent_admin(app.handle().clone());
+                        // ⭐ 投递前按需预热（方案 B）—— 同一时序、同一句。
+                        //    ⚠️ 漏了这一行 ⇒ 总管建的人若前端没预热，传呼叫不醒（不报错）。
+                        svc.attach_delivery_ensurer(app.handle().clone());
                     }
                     agent_cmds::AgentState::Broken(why) => {
                         // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，
