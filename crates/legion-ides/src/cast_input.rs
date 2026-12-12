@@ -7,13 +7,25 @@
 //! 验证码、点不准的元素），错峰、低频；不是给用户当完整浏览器用（完整体验走 #1475
 //! 的「外部浏览器打开」）。
 //!
-//! ## 为什么不用 computer-use 的 BrowserCommand
+//! ## 走哪条通道（2026-12-12 收敛）
 //!
-//! `Click`/`Hover`/`Scroll`/`Press` 全是 selector/ref 通道，没有**自由坐标**入口；
-//! 而用户在投屏上点的是像素。所以这里走 `legion_core::browser::cdp::CdpClient`
-//! 直连 page 的 `webSocketDebuggerUrl`，发 trusted 的 `Input.dispatchMouseEvent`
-//! （老 `browser_tool.rs:497 dispatch_left_click` 同款）。不用合成 DOM 事件
-//! （`isTrusted:false`，React/Vue 会忽略）。
+//! 走 `computer_use::browser::run` 的 `RawClick` / `RawWheel` / `RawText` / `RawKey`。
+//! 那四个是 computer_use 里**专为「人在画面上操作」**加的像素级变体：不解析元素、
+//! 不滚到可见、不等稳定，也不施加 password policy（`type_text` 拒绝往密码框打字的
+//! 那条 policy，原文就是「让用户自己输」—— 人亲手输正是它指望的那只手）。
+//!
+//! 以前这里自己用 `legion_core::browser::cdp::CdpClient` 直连 page 的
+//! `webSocketDebuggerUrl`，等于在 legion 里开了**第三条 CDP 通道**（另外两条是
+//! `browser::run` 和 CastSession 帧泵）。现在跟 agent tool / `castNav` / `castStart`
+//! 收敛到同一条。
+//!
+//! ### 代价（说清，别当没有）
+//!
+//! `RawClick` / `RawWheel` 收的是 **css 像素**，所以要先读真实 viewport —— 那是
+//! 另一次 `browser::run(Eval)`。**一次点击 = 两次连接**（各 p50 约 6ms）。
+//! 人工点击是低频操作，多一次连接的代价换「只有一套 CDP 通道」是划算的；
+//! 真到需要两条命令共用一条连接时，应该给 computer_use 加「一次连接跑多命令」的
+//! 能力，而不是在 legion 里再造一条通道。
 //!
 //! ## 坐标映射（为什么不信任前端尺寸）
 //!
@@ -26,22 +38,26 @@
 //!
 //! ## 不猜 target（跟 cast_control / CastSession 同口径）
 //!
-//! 列出所有 `page`，**恰好一个**才发；0 或 >1 明确报错。投屏能开成功本身就意味着
-//! 当时是单 page（CastSession target=None 多 page 会报错），所以这里不会打错 tab；
-//! 若用户中途开了新 tab，宁可报错也不猜。
+//! 一律 `target: None`，由 `run_page` 解析。投屏能开成功本身就意味着当时是单 page
+//! （CastSession target=None 多 page 会报错）；若用户中途开了新 tab，宁可报错也不猜。
 //!
 //! ## 不复用帧通道 / 不碰所有权
 //!
 //! 输入另走一条 CDP 连接，不复用 MJPEG 帧通道（spec §0.1）。只 attach 已存在的
-//! 浏览器，不 launch、不关、不碰 profile（登录态资产 #223）。一命令一连接，低频
-//! 足够，不需要长连接/状态机（takeover 已砍）。
+//! 浏览器（`browser_session::attach_from_disk`，`session=None` ⇒ 不拥有、不 Quit），
+//! 不 launch、不关、不碰 profile（登录态资产 #223）。一命令一连接，低频足够，
+//! 不需要长连接/状态机（takeover 已砍）。
 
 use std::path::Path;
 
-use legion_core::browser::cdp::CdpClient;
+use computer_use::browser::{self, BrowserCommand, BrowserOptions};
+use computer_use::MouseButton;
 use serde_json::Value;
 
-/// 鼠标键（CDP `button` 字段）。
+/// 单条输入命令的超时。输入是人工低频操作，卡 5 秒就该报错而不是挂着。
+const INPUT_TIMEOUT_MS: u64 = 5_000;
+
+/// 鼠标键（前端协议层的 `button` 取值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickButton {
     Left,
@@ -61,20 +77,12 @@ impl ClickButton {
         }
     }
 
-    fn cdp(self) -> &'static str {
+    /// 映射到 computer_use 的鼠标键枚举（CDP 的 `button` 与 `buttons` 掩码由它内部管）。
+    fn mouse_button(self) -> MouseButton {
         match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Middle => "middle",
-        }
-    }
-
-    /// CDP `buttons` 位掩码（按下时带上，松开时为 0）。
-    fn mask(self) -> i64 {
-        match self {
-            Self::Left => 1,
-            Self::Right => 2,
-            Self::Middle => 4,
+            Self::Left => MouseButton::Left,
+            Self::Right => MouseButton::Right,
+            Self::Middle => MouseButton::Middle,
         }
     }
 }
@@ -122,25 +130,6 @@ fn normalized(event: &Value, key: &str) -> Result<f64, String> {
         return Err(format!("{key} 必须在 0..1（归一化坐标），收到 {v}"));
     }
     Ok(v)
-}
-
-/// 具名特殊键 → (key, code, windowsVirtualKeyCode, keyDown 的 text)。
-/// 只列高频、语义明确的；其余一律报错（不猜键码）。
-fn key_spec(name: &str) -> Result<(&'static str, &'static str, i64, Option<&'static str>), String> {
-    Ok(match name {
-        "Enter" => ("Enter", "Enter", 13, Some("\r")),
-        "Backspace" => ("Backspace", "Backspace", 8, None),
-        "Tab" => ("Tab", "Tab", 9, None),
-        "Escape" | "Esc" => ("Escape", "Escape", 27, None),
-        "ArrowUp" => ("ArrowUp", "ArrowUp", 38, None),
-        "ArrowDown" => ("ArrowDown", "ArrowDown", 40, None),
-        "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37, None),
-        "ArrowRight" => ("ArrowRight", "ArrowRight", 39, None),
-        "Delete" => ("Delete", "Delete", 46, None),
-        "Home" => ("Home", "Home", 36, None),
-        "End" => ("End", "End", 35, None),
-        other => return Err(format!("不支持的特殊键：{other}")),
-    })
 }
 
 impl InputAction {
@@ -194,7 +183,9 @@ impl InputAction {
                     .get("key")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "key 事件缺少 key".to_string())?;
-                key_spec(key)?; // 先校验，别让非法键流到执行层
+                // 先校验，别让非法键流到执行层。键表**只有一份**：computer_use 的
+                // `browser::keys`（agent 的 Press 用的是它，这里也用同一个）。
+                browser::keys::parse(key).map_err(|e| format!("不支持的按键 {key}：{e}"))?;
                 Ok(Self::Key(key.to_string()))
             }
             other => Err(format!(
@@ -210,108 +201,68 @@ fn to_cdp(nx: f64, ny: f64, viewport: (f64, f64)) -> (f64, f64) {
 }
 
 /// 读页面真实 css viewport（`window.innerWidth/innerHeight`）。
-/// CdpClient::call 已经剥掉外层 `result`，返回的是 `{"type":..,"value":{w,h}}`。
-fn viewport(client: &mut CdpClient) -> Result<(f64, f64), String> {
-    let res = client
-        .call(
-            "Runtime.evaluate",
-            serde_json::json!({
-                "expression": "({w: window.innerWidth, h: window.innerHeight})",
-                "returnByValue": true,
-            }),
-        )
-        .map_err(|e| format!("读浏览器视口尺寸失败：{e}"))?;
-    let value = res
-        .get("value")
-        .ok_or_else(|| "读视口：Runtime.evaluate 没返回 value".to_string())?;
-    let w = value.get("w").and_then(|n| n.as_f64());
-    let h = value.get("h").and_then(|n| n.as_f64());
+fn viewport(opts: &BrowserOptions) -> Result<(f64, f64), String> {
+    let value = browser::run(
+        BrowserCommand::Eval {
+            target: None,
+            script: "({w: window.innerWidth, h: window.innerHeight})".to_string(),
+            timeout_ms: Some(INPUT_TIMEOUT_MS),
+            await_promise: false,
+        },
+        opts,
+    )
+    .map_err(|e| format!("读浏览器视口尺寸失败：{e}"))?;
+
+    // `Eval` 返回 `{"result": <值>, "script_chars": N, "script_hash": ".."}`。
+    let view = value.get("result").unwrap_or(&Value::Null);
+    let w = view.get("w").and_then(Value::as_f64);
+    let h = view.get("h").and_then(Value::as_f64);
     match (w, h) {
         (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Ok((w, h)),
         _ => Err(format!("读不到有效的浏览器视口尺寸（w={w:?}, h={h:?}）")),
     }
 }
 
-/// 连到投屏正在看的唯一 page，发一条输入事件。
+/// 把归一化坐标换成这个页面上的 css 像素坐标（必要时才去读 viewport）。
+fn page_point(opts: &BrowserOptions, nx: f64, ny: f64) -> Result<(f64, f64), String> {
+    Ok(to_cdp(nx, ny, viewport(opts)?))
+}
+
+/// 连到投屏正在看的那个页面，发一条输入事件。
 pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
-    let (port, _browser_id) = legion_core::browser::portfile::read_port_file(profile)
-        .ok_or_else(|| "agent 还没打开浏览器（读不到 cdp-port）".to_string())?;
+    // 连谁只问 `browser_session`（单一入口，与 cast_start / cast_nav / cast_viewport 同源）。
+    // 它顺带 `list_targets` 探活，僵尸 port 文件会被挡在这一层。
+    let debug_url = super::browser_session::attach_from_disk(profile)
+        .map(|session| session.cdp_url)
+        .ok_or_else(|| {
+            "agent 还没打开浏览器（读不到 cdp-port，或进程已退出）—— 先让这个伙伴开一个浏览器"
+                .to_string()
+        })?;
 
-    let targets = legion_core::browser::launch::list_targets(port)
-        .map_err(|e| format!("列出浏览器页面失败：{e}"))?;
-    let pages: Vec<_> = targets.iter().filter(|t| t.kind == "page").collect();
-    if pages.len() != 1 {
-        return Err(format!(
-            "投屏输入需要唯一的页面，当前有 {} 个 page（多 tab 无法判定打到哪个，不猜）",
-            pages.len()
-        ));
-    }
+    // ⚠️ `no_command_cap: false` 是**故意**的：cap 正是防短命令挂死的东西。
+    let opts = BrowserOptions {
+        debug_url: Some(debug_url),
+        no_command_cap: false,
+        timeout_ms: Some(INPUT_TIMEOUT_MS),
+        ..Default::default()
+    };
 
-    let mut client = CdpClient::connect(&pages[0].web_socket_debugger_url)
-        .map_err(|e| format!("连浏览器页面失败：{e}"))?;
-
-    match action {
-        InputAction::Text(text) => {
-            client
-                .call("Input.insertText", serde_json::json!({ "text": text }))
-                .map_err(|e| format!("输入文本失败：{e}"))?;
-        }
-        InputAction::Key(name) => {
-            let (key, code, vk, text) = key_spec(&name)?;
-            let mut down = serde_json::json!({
-                "type": "keyDown",
-                "key": key,
-                "code": code,
-                "windowsVirtualKeyCode": vk,
-                "nativeVirtualKeyCode": vk,
-            });
-            if let Some(t) = text {
-                down["text"] = serde_json::json!(t);
-            }
-            client
-                .call("Input.dispatchKeyEvent", down)
-                .map_err(|e| format!("按键 {name} 按下失败：{e}"))?;
-            let up = serde_json::json!({
-                "type": "keyUp",
-                "key": key,
-                "code": code,
-                "windowsVirtualKeyCode": vk,
-                "nativeVirtualKeyCode": vk,
-            });
-            client
-                .call("Input.dispatchKeyEvent", up)
-                .map_err(|e| format!("按键 {name} 抬起失败：{e}"))?;
-        }
+    let command = match action {
+        InputAction::Text(text) => BrowserCommand::RawText { target: None, text },
+        InputAction::Key(keys) => BrowserCommand::RawKey { target: None, keys },
         InputAction::Click {
             nx,
             ny,
             button,
             click_count,
         } => {
-            let (x, y) = to_cdp(nx, ny, viewport(&mut client)?);
-            // 跟 computer-use actions.rs 的 click 同款：count 次 press/release，
-            // 每次 clickCount 递增。双击才 reliably 触发 dblclick。
-            for index in 1..=click_count.max(1) {
-                let pressed = serde_json::json!({
-                    "type": "mousePressed",
-                    "x": x, "y": y,
-                    "button": button.cdp(),
-                    "buttons": button.mask(),
-                    "clickCount": index,
-                });
-                client
-                    .call("Input.dispatchMouseEvent", pressed)
-                    .map_err(|e| format!("鼠标按下失败：{e}"))?;
-                let released = serde_json::json!({
-                    "type": "mouseReleased",
-                    "x": x, "y": y,
-                    "button": button.cdp(),
-                    "buttons": 0,
-                    "clickCount": index,
-                });
-                client
-                    .call("Input.dispatchMouseEvent", released)
-                    .map_err(|e| format!("鼠标抬起失败：{e}"))?;
+            let (x, y) = page_point(&opts, nx, ny)?;
+            BrowserCommand::RawClick {
+                target: None,
+                x,
+                y,
+                button: button.mouse_button(),
+                count: click_count,
             }
         }
         InputAction::Wheel {
@@ -320,18 +271,18 @@ pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
             delta_x,
             delta_y,
         } => {
-            let (x, y) = to_cdp(nx, ny, viewport(&mut client)?);
-            let params = serde_json::json!({
-                "type": "mouseWheel",
-                "x": x, "y": y,
-                "deltaX": delta_x,
-                "deltaY": delta_y,
-            });
-            client
-                .call("Input.dispatchMouseEvent", params)
-                .map_err(|e| format!("滚动失败：{e}"))?;
+            let (x, y) = page_point(&opts, nx, ny)?;
+            BrowserCommand::RawWheel {
+                target: None,
+                x,
+                y,
+                dx: delta_x,
+                dy: delta_y,
+            }
         }
-    }
+    };
+
+    browser::run(command, &opts).map_err(|e| format!("投屏输入失败：{e}"))?;
     Ok(())
 }
 
@@ -446,19 +397,10 @@ mod tests {
         assert_eq!(to_cdp(1.0, 1.0, (1000.0, 700.0)), (1000.0, 700.0));
     }
 
+    /// 键表只有一份：computer_use 的 `browser::keys`。这条钉住「它认得这些常用表单键」——
+    /// 哪天上游改了键名，这里先红，而不是等用户在投屏上按 Enter 没反应。
     #[test]
-    fn click_button_cdp_and_mask_agree() {
-        assert_eq!(ClickButton::Left.cdp(), "left");
-        assert_eq!(ClickButton::Left.mask(), 1);
-        assert_eq!(ClickButton::Right.cdp(), "right");
-        assert_eq!(ClickButton::Right.mask(), 2);
-        assert_eq!(ClickButton::Middle.cdp(), "middle");
-        assert_eq!(ClickButton::Middle.mask(), 4);
-        assert_eq!(ClickButton::parse(None).unwrap(), ClickButton::Left);
-    }
-
-    #[test]
-    fn key_specs_cover_common_form_keys() {
+    fn upstream_keys_cover_common_form_keys() {
         for key in [
             "Enter",
             "Backspace",
@@ -472,12 +414,18 @@ mod tests {
             "Home",
             "End",
         ] {
-            let (name, code, vk, _) = key_spec(key).unwrap();
             assert!(
-                !name.is_empty() && !code.is_empty() && vk > 0,
-                "键 {key} 映射不完整"
+                browser::keys::parse(key).is_ok(),
+                "上游键表不认 {key} 了 —— 投屏输入会失效"
             );
         }
-        assert!(key_spec("Shift").is_err(), "修饰键不在第一档，明确报错不猜");
+    }
+
+    #[test]
+    fn click_button_maps_to_mouse_button() {
+        assert_eq!(ClickButton::Left.mouse_button(), MouseButton::Left);
+        assert_eq!(ClickButton::Right.mouse_button(), MouseButton::Right);
+        assert_eq!(ClickButton::Middle.mouse_button(), MouseButton::Middle);
+        assert_eq!(ClickButton::parse(None).unwrap(), ClickButton::Left);
     }
 }

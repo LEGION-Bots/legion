@@ -132,18 +132,6 @@ fn next_generation() -> u64 {
     GEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 从 per-agent profile 读 cdp-port，拼成 `debug_url`（attach 第一优先级）。
-///
-/// ⚠️ 只读不写、不启动浏览器。读不到 ⇒ `None`（空态）。port 文件带指纹防串号，
-/// 这里只取 port 拼 URL —— `CastSession::start` 自己会校验 session 是否活着。
-///
-/// `pub(crate)`：`cast_control`（B 控制通道）跟投屏 attach 的是**同一个**浏览器，
-/// 必须用**同一条**判断，不能各写一份（漏一处就是「投屏能看、导航报没浏览器」）。
-pub(crate) fn debug_url_from_profile(profile: &Path) -> Option<String> {
-    let (port, _browser_id) = legion_core::browser::portfile::read_port_file(profile)?;
-    Some(format!("http://127.0.0.1:{port}"))
-}
-
 /// 关掉某一路投屏的**真会话**（旧 CDP 连接断开），返回是否干净关掉。
 ///
 /// 三件事一起做，缺一件都会留下「看着关了、其实占着」的状态：
@@ -237,34 +225,6 @@ pub fn cast_close(session: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// port 文件：`第一行 port / 第二行 browser_id`（legion-core portfile 约定）。
-    fn write_port_file(dir: &Path, port: u16, id: &str) {
-        std::fs::write(dir.join("cdp-port"), format!("{port}\n{id}\n")).unwrap();
-    }
-
-    #[test]
-    fn debug_url_from_profile_reads_port() {
-        let d = tempfile::tempdir().unwrap();
-        write_port_file(d.path(), 9333, "browser-abc");
-        assert_eq!(
-            debug_url_from_profile(d.path()).as_deref(),
-            Some("http://127.0.0.1:9333")
-        );
-    }
-
-    #[test]
-    fn debug_url_from_profile_missing_is_none() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(debug_url_from_profile(d.path()), None);
-    }
-
-    #[test]
-    fn debug_url_from_profile_malformed_is_none() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("cdp-port"), "not-a-port\nbrowser-abc\n").unwrap();
-        assert_eq!(debug_url_from_profile(d.path()), None);
-    }
 
     /// 没有活跃会话 ⇒ 不重建（也不去连浏览器）。这条是「用户没在看投屏时别白建流」的判据。
     #[test]
