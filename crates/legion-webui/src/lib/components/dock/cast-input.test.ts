@@ -5,6 +5,9 @@ import {
   wheelPixels,
   keyEvent,
   SPECIAL_KEYS,
+  isImeComposing,
+  imeText,
+  IME_SENTINEL,
 } from "./cast-input";
 
 describe("contentRect — object-fit: contain 的内容矩形", () => {
@@ -105,5 +108,44 @@ describe("keyEvent — 键盘映射", () => {
     expect(keyEvent("Shift")).toBeNull();
     expect(keyEvent("F5")).toBeNull();
     expect(keyEvent("ab")).toBeNull();
+  });
+});
+
+describe("isImeComposing — 组合态 keydown 判定（不送远端）", () => {
+  it("isComposing 标准标志", () => {
+    expect(isImeComposing({ isComposing: true, key: "a" })).toBe(true);
+  });
+
+  it("keyCode 229 兜底", () => {
+    expect(isImeComposing({ isComposing: false, keyCode: 229, key: "Process" })).toBe(true);
+  });
+
+  it("Process / Unidentified 键名兜底", () => {
+    expect(isImeComposing({ isComposing: false, key: "Process" })).toBe(true);
+    expect(isImeComposing({ isComposing: false, key: "Unidentified" })).toBe(true);
+  });
+
+  it("普通按键不误判（英文 / 实体特殊键照常送）", () => {
+    expect(isImeComposing({ isComposing: false, key: "a", keyCode: 65 })).toBe(false);
+    expect(isImeComposing({ isComposing: false, key: "Enter", keyCode: 13 })).toBe(false);
+    expect(isImeComposing({ isComposing: false, key: "中" })).toBe(false);
+  });
+});
+
+describe("imeText — 隐藏 textarea 取值", () => {
+  it("剥掉哨兵后取到成字文本", () => {
+    expect(imeText(IME_SENTINEL + "中文")).toBe("中文");
+  });
+
+  it("只有哨兵 ⇒ null（不送空文本）", () => {
+    expect(imeText(IME_SENTINEL)).toBeNull();
+  });
+
+  it("完全空 ⇒ null", () => {
+    expect(imeText("")).toBeNull();
+  });
+
+  it("多字符一次送出（粘贴 / 软键盘成词）", () => {
+    expect(imeText(IME_SENTINEL + "你好世界")).toBe("你好世界");
   });
 });
