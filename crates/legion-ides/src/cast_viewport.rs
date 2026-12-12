@@ -200,9 +200,14 @@ pub fn fit_window(
     panel: PanelSize,
     screen: ScreenSize,
 ) -> Result<FitOutcome, String> {
-    let debug_url = super::cast_tool::debug_url_from_profile(profile).ok_or_else(|| {
-        "agent 还没打开浏览器（读不到 cdp-port）—— 先让这个伙伴开一个浏览器".to_string()
-    })?;
+    // 连谁只问 `browser_session`（单一入口，与 cast_control / cast_start 同源），
+    // 它顺带 `list_targets` 探活，僵尸 port 文件会被挡在这一层。
+    let debug_url = super::browser_session::attach_from_disk(profile)
+        .map(|session| session.cdp_url)
+        .ok_or_else(|| {
+            "agent 还没打开浏览器（读不到 cdp-port，或进程已退出）—— 先让这个伙伴开一个浏览器"
+                .to_string()
+        })?;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

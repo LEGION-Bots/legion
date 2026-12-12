@@ -306,9 +306,15 @@ fn history_move(opts: &BrowserOptions, forward: bool) -> Result<String, String> 
 /// 错误一律带**底层原话**（spec §6 不静默失败）：`run` 的 `ComputerError`
 /// 里含 CDP 的原始信息（连不上 / target 不可 attach / 超时），包装时不许吃掉。
 pub fn cast_nav(profile: &Path, action: NavAction) -> Result<NavOutcome, String> {
-    let debug_url = super::cast_tool::debug_url_from_profile(profile).ok_or_else(|| {
-        "agent 还没打开浏览器（读不到 cdp-port）—— 先让这个伙伴开一个浏览器".to_string()
-    })?;
+    // 连谁只问 `browser_session`（单一入口）：它读 cdp-port 并 `list_targets` 探活，
+    // 挡掉「进程死了但 port 文件还在」的僵尸。以前这里直接读文件，僵尸会漏到 CDP 层
+    // 变成裸英文错误。`attach_from_disk` 的 `session=None` ⇒ 不拥有、不 Quit。
+    let debug_url = super::browser_session::attach_from_disk(profile)
+        .map(|session| session.cdp_url)
+        .ok_or_else(|| {
+            "agent 还没打开浏览器（读不到 cdp-port，或进程已退出）—— 先让这个伙伴开一个浏览器"
+                .to_string()
+        })?;
 
     // ⚠️ 只填 debug_url：attach 到 agent 已经起好的浏览器，**不 launch、不碰 profile**。
     //    `no_command_cap: false` 是**故意**跟 cast_tool 相反的 —— 那边是长会话（cap 会

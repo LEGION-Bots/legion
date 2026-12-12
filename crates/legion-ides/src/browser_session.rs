@@ -127,4 +127,34 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert!(attach_from_disk(d.path()).is_none());
     }
+
+    /// 僵尸端口：port 文件还在，但那里**不是一个可用的 CDP 端点**。
+    ///
+    /// 这条钉的是 2026-12-12 用户报的「右侧栏点开浏览器提示报错无法打开」：
+    /// 当时 `cast_start` 只读 port 文件不验活，僵尸文件一路漏到 chromiumoxide，
+    /// 变成裸英文 `NoResponse`。现在必须在这一层就被挡成 `None`（走友好空态）。
+    ///
+    /// ⚠️ 不要用「bind 一个空闲端口再关掉」来造僵尸：那种端口的连接受
+    /// Windows/Linux 调度影响，有时秒拒、有时卡到超时，测试时绿时红。
+    /// 这里改用一个**自己控制**的 listener：接上来就关，保证 `get_json` 一定读不到
+    /// HTTP 响应 —— 这正是「端口有人占着、但不是 CDP」的形状。
+    #[test]
+    fn attach_from_disk_dead_port_is_none() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // ❗ 不 join 这个线程：探活一旦被拿掉，就没人来连，join 会永久阻塞（测试挂死）。
+        // 接上来就关，保证 `get_json` 读不到 HTTP 响应 —— 这正是「端口有人占着、但不是 CDP」。
+        std::thread::spawn(move || {
+            if let Ok((sock, _)) = listener.accept() {
+                drop(sock);
+            }
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cdp-port"), format!("{port}\nbrowser-dead\n")).unwrap();
+        assert!(
+            attach_from_disk(d.path()).is_none(),
+            "探活不通时不能返回 Session —— 否则僵尸又会漏到 CDP 层"
+        );
+    }
 }
