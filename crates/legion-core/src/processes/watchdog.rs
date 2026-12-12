@@ -185,8 +185,9 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
         cancelled: cancelled.clone(),
         active_group: active_group.clone(),
     };
-    std::thread::spawn(move || poll_loop(ctx));
-
+    // ⚠️ 先 insert 再 spawn：poll_loop 极快时首轮就能终局，
+    // 若 registry 里还没有自己，终局清理会扑空 ⇒ 条目残留（体验实测抓到过）。
+    // insert 失败则 ctx / Arc 一并 drop，不会有孤儿线程。
     {
         let mut registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         if registry.contains_key(&params.tag) {
@@ -208,6 +209,7 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
             },
         );
     }
+    std::thread::spawn(move || poll_loop(ctx));
 
     Ok(first_run_envelope(
         &params.tag,
@@ -383,6 +385,20 @@ fn run_once(command: &str, timeout: Duration, active: &Arc<Mutex<Option<ProcessG
     }
 }
 
+/// 轮询线程终局时把自己从注册表移除。
+/// ⚠️ 用 `cancelled` 这个 Arc 的身份校验（ptr_eq），只删「仍是自己」的那条：
+/// 若期间被 stop + 同 tag 重新 start，registry 里已是新 entry，旧线程退出绝不能误删它（ABA）。
+fn remove_self(tag: &str, cancelled: &Arc<AtomicBool>) {
+    let mut registry = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let is_self = registry
+        .get(tag)
+        .map(|e| Arc::ptr_eq(&e.cancelled, cancelled))
+        .unwrap_or(false);
+    if is_self {
+        registry.remove(tag);
+    }
+}
+
 /// 轮询主循环——跑命令 → 行级匹配 → 四终局。
 fn poll_loop(ctx: WatchdogContext) {
     let start = Instant::now();
@@ -390,11 +406,13 @@ fn poll_loop(ctx: WatchdogContext) {
     loop {
         // 取消检查：stop 已触发 → 静默退出（不通知）
         if ctx.cancelled.load(Ordering::Relaxed) {
+            remove_self(&ctx.tag, &ctx.cancelled);
             return;
         }
 
         // 超时检查
         if start.elapsed() > ctx.timeout {
+            remove_self(&ctx.tag, &ctx.cancelled);
             notify(&ctx, Terminal::Timeout);
             return;
         }
@@ -409,16 +427,20 @@ fn poll_loop(ctx: WatchdogContext) {
         // stop 可能在 run_once 阻塞期间 drop guard 杀了进程，
         // 这里不复查就会把「被杀的命令输出」当成一次正常轮询，误发达成通知。
         if ctx.cancelled.load(Ordering::Relaxed) {
+            remove_self(&ctx.tag, &ctx.cancelled);
             return;
         }
 
         if output.starts_with("[命令无法启动]") || output.starts_with("[命令执行错误]")
         {
+            remove_self(&ctx.tag, &ctx.cancelled);
             notify(&ctx, Terminal::SpawnFailed(output));
             return;
         }
 
         if regex_matches_any_line(&ctx.match_regex, &output) {
+            // 先清注册表再通知：收到「达成」时 list 已经干净，无残留窗口。
+            remove_self(&ctx.tag, &ctx.cancelled);
             notify(&ctx, Terminal::Matched(output));
             return;
         }
@@ -427,6 +449,7 @@ fn poll_loop(ctx: WatchdogContext) {
         let mut slept = Duration::ZERO;
         while slept < ctx.interval {
             if ctx.cancelled.load(Ordering::Relaxed) {
+                remove_self(&ctx.tag, &ctx.cancelled);
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -607,5 +630,85 @@ mod tests {
             got[1].1
         );
         assert_ne!(got[0].1, got[1].1, "超时和失败文案不能撞");
+    }
+
+    /// 达成后条目要从 registry 自清——用户实测「通知到了但 list 还在涨秒数」。
+    #[test]
+    fn 达成后注册表自动清理_条目不再残留() {
+        let tag = format!("v221-clean-{}", std::process::id());
+        let params = StartParams {
+            tag: tag.clone(),
+            command: "echo V221_DONE".into(),
+            match_regex: r"^V221_DONE$".into(),
+            interval_secs: 1,
+            timeout_secs: 30,
+        };
+        start(params, Arc::new(NoopNotifier), "t2").unwrap();
+        // poll_loop 首轮就命中 → 等注册表把它清掉（带超时，避免死等）。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let present = list_rows_inner(None).iter().any(|r| r.tag == tag);
+            if !present {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "达成后条目应自动从 registry 移除，但仍残留：{tag}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// ABA：旧线程迟到退出不能误删「stop 后同 tag 重启」的新任务。
+    #[test]
+    fn 终局清理不误删同tag新任务_aba() {
+        let tag = format!("v221-aba-{}", std::process::id());
+        let cancelled_a = Arc::new(AtomicBool::new(false));
+        let cancelled_b = Arc::new(AtomicBool::new(false));
+        {
+            let mut reg = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            reg.insert(
+                tag.clone(),
+                WatchdogEntry {
+                    tag: tag.clone(),
+                    agent: "t2".into(),
+                    command: "echo A".into(),
+                    interval: Duration::from_secs(1),
+                    started_at: Instant::now(),
+                    cancelled: cancelled_a.clone(),
+                    active_group: Arc::new(Mutex::new(None)),
+                },
+            );
+        }
+        // B 顶掉 A（模拟 stop A + start 同 tag 的 B，cancelled 是全新 Arc）
+        {
+            let mut reg = WATCHDOG_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            reg.insert(
+                tag.clone(),
+                WatchdogEntry {
+                    tag: tag.clone(),
+                    agent: "t2".into(),
+                    command: "echo B".into(),
+                    interval: Duration::from_secs(1),
+                    started_at: Instant::now(),
+                    cancelled: cancelled_b.clone(),
+                    active_group: Arc::new(Mutex::new(None)),
+                },
+            );
+        }
+        // 旧 A 的迟到清理：不能删掉 B
+        remove_self(&tag, &cancelled_a);
+        assert!(
+            list_rows_inner(None)
+                .iter()
+                .any(|r| r.tag == tag && r.command == "echo B"),
+            "旧线程的迟到清理误删了同 tag 的新任务"
+        );
+        // B 自己的清理：应该生效
+        remove_self(&tag, &cancelled_b);
+        assert!(
+            !list_rows_inner(None).iter().any(|r| r.tag == tag),
+            "B 自己的清理应生效"
+        );
     }
 }
