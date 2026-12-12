@@ -1309,6 +1309,14 @@ mod prompt {
             !section.contains("⚠️"),
             "视频段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{section}"
         );
+
+        // ⑤ 本地视频文件也能出卡（#1493）。只讲站方链接，agent 就会以为
+        //    「本地视频没通路」，转头去写能力单—— 而 #962 起这条路早就通了，
+        //    缺的是文案不是能力。
+        assert!(
+            section.contains(".mp4") && section.contains("legion_show"),
+            "没写本地视频文件怎么贴 —— agent 会以为只有站方链接能出卡：{section}"
+        );
     }
 
     /// ⭐⭐ **告知 agent 「可以用 `[]()` 交付文件 / 目录」**（#680）
