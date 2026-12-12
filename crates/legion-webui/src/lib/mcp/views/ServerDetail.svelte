@@ -261,10 +261,11 @@
   .hero-avatar {
     width: 64px;
     height: 64px;
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
   }
   .hero-avatar :global(.hero-fallback) {
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
+    /* token-exempt: 头像首字母压在 hsl 实底上，需恒定白字；主题 foreground 会随深浅翻转，不能替代 */
     color: #fff;
     font-size: 26px;
     font-weight: 600;
@@ -279,7 +280,7 @@
     overflow-wrap: anywhere;
   }
   .id {
-    margin: 2px 0 0;
+    margin: var(--sp-hair) 0 0;
     font-size: var(--fs-meta);
     color: var(--text-4);
     overflow-wrap: anywhere;
@@ -347,7 +348,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    border-radius: var(--r-md);
+    border-radius: var(--r-pane);
     overflow: hidden;
     background: var(--pane);
   }
@@ -359,7 +360,7 @@
     flex: 1;
     min-height: 280px;
     border: 0;
-    background: #fff;
+    background: var(--pane-2);
   }
   .frame-escape {
     position: absolute;
