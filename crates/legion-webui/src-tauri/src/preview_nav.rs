@@ -80,20 +80,27 @@ fn origin_key(url: &Url) -> Option<String> {
     }
 }
 
+/// 命令层入口只认 https —— 跟前端 `normalize.ts` 的 https 判定对齐。
+/// 抽成纯函数是为了能单测：判据要能被单独验收，不靠「反正只有前端调」。
+fn is_https_url(raw: &str) -> bool {
+    raw.starts_with("https://")
+}
+
 /// 前端挂 iframe 前调用：临时放行这个 homeUrl 的 origin。
 ///
-/// 只接受 http(s) —— 其它 scheme 明确报错，不静默吞掉（静默 = 前端以为放行
-/// 成功了，挂上 iframe 还是白板，这正是头号敌人）。
+/// 只接受 https —— 命令层是入口，判据拦在这里，跟前端 normalize 对齐；
+/// 其它 scheme 明确报错，不静默吞掉（静默 = 前端以为放行成功了，挂上
+/// iframe 还是白板，这正是头号敌人）。
 #[tauri::command]
 pub fn allow_preview_nav(
     state: tauri::State<'_, PreviewNavAllowlist>,
     url: String,
 ) -> Result<(), String> {
-    if url.starts_with("https://") || url.starts_with("http://") {
+    if is_https_url(&url) {
         state.add(&url);
         Ok(())
     } else {
-        Err(format!("预览导航放行只接受 http(s) URL：{url}"))
+        Err(format!("预览导航放行只接受 https URL：{url}"))
     }
 }
 
@@ -161,5 +168,15 @@ mod tests {
         let b = a.clone();
         a.add("https://shared.example.com");
         assert!(b.allows(&u("https://shared.example.com/")));
+    }
+
+    #[test]
+    fn command_entry_accepts_https_only() {
+        // 命令层是入口，判据拦在这里，跟前端 normalize 对齐 —— 曾多认的
+        // http:// 是比前端宽一格的静默放宽，这里钉死。
+        assert!(is_https_url("https://context7.com/docs"));
+        assert!(!is_https_url("http://context7.com/docs"));
+        assert!(!is_https_url("about:srcdoc"));
+        assert!(!is_https_url("file:///etc/passwd"));
     }
 }
