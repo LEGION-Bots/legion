@@ -25,10 +25,14 @@
 
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import PlusIcon from "@lucide/svelte/icons/plus";
 
   import { mcpStore, MCP_VIEWS } from "./store.svelte";
   import type { McpView } from "./store.svelte";
   import HubView from "./views/HubView.svelte";
+  import ServerDetail from "./views/ServerDetail.svelte";
   import InstalledView from "./views/InstalledView.svelte";
   import SubsView from "./views/SubsView.svelte";
   import InstallDialog from "./InstallDialog.svelte";
@@ -149,45 +153,58 @@
   <div class="wrap">
     <!-- ── 内容区头部：三视图切换 + 操作 ── -->
     <div class="chead">
-      <div class="seg">
+      <!--
+        视图切换用 shadcn ToggleGroup —— 跟待办的「列表 / 看板」同一层、同一个材质。
+        原来的 .seg/.tab 是手搓裸 button（煊 2026-12-12：「按钮怪怪的，不像 shadcn」）。
+      -->
+      <ToggleGroup.Root
+        type="single"
+        value={mcpStore.view}
+        onValueChange={(v) => v && mcpStore.setView(v as McpView)}
+        spacing={2}
+        class="bg-muted shrink-0 rounded-lg p-0.5"
+      >
         {#each MCP_VIEWS as v (v)}
-          <button
-            class="tab"
-            class:on={mcpStore.view === v}
-            onclick={() => mcpStore.setView(v)}
+          <ToggleGroup.Item
+            value={v}
+            size="sm"
+            class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
           >
             {viewLabel(v)}
             {#if viewCount(v) !== null}
               <span class="n">{viewCount(v)}</span>
             {/if}
-          </button>
+          </ToggleGroup.Item>
         {/each}
-      </div>
+      </ToggleGroup.Root>
 
+      <!--
+        ⭐ 「自定义连接器」从发现页搜索行挪到这里（煊 2026-12-12：顶栏右侧，
+        替代原来的「重新检测」）。「重新检测」已去掉——发现数据挂载时拉一次，
+        已安装由 setView 触发重拉，不再需要一个手动刷新按钮。
+      -->
       <div class="rt">
-        {#if mcpStore.view === "hub"}
-          <button class="btn ghost" onclick={() => mcpStore.loadHub()}>
-            {t().mcp.recheck}
-          </button>
-        {:else if mcpStore.view === "installed"}
-          <!--
-            ⚠️ **这里以前调的是 `loadHub()`** —— 已安装页的刷新按钮拉的是发现页的数据。
-            点下去看起来“刷了”（转圈、按钮变灰），但已安装列表本身**没更新**。
-
-            2026-11-15 真机踩出来的：#524 的对账发生在 `listMcpServers` 里，
-            而这个按钮没调那个命令 ⇒ 「点刷新也不生效」。
-          -->
-          <button class="btn ghost" onclick={() => mcpStore.loadInstalled()}>
-            {t().mcp.recheck}
-          </button>
-        {/if}
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="mcp-add-custom"
+          onclick={() => mcpStore.openCustomInstall()}
+        >
+          <PlusIcon data-icon="inline-start" />
+          {t().mcp.addCustom}
+        </Button>
       </div>
     </div>
 
     <!-- ── 内容区 ── -->
     <div class="cbody">
       {#if mcpStore.view === "hub"}
-        <HubView />
+        {#if mcpStore.detailTarget}
+          <!-- 产品页：点发现页卡片下钻进来的独立页，不是对话框 -->
+          <ServerDetail />
+        {:else}
+          <HubView />
+        {/if}
       {:else if mcpStore.view === "installed"}
         <InstalledView />
       {:else}
@@ -233,79 +250,16 @@
     border-bottom: 1px solid var(--border-soft);
   }
 
-  .seg {
-    display: flex;
-    gap: var(--sp-1);
-    background: var(--sunken);
-    padding: var(--sp-1);
-    border-radius: var(--r-sm);
-  }
-
-  .tab {
-    border: 0;
-    background: transparent;
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-body);
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: 6px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-    transition: color 0.14s;
-  }
-
-  .tab:hover {
-    color: var(--text-1);
-  }
-
-  .tab.on {
-    background: var(--pane);
-    color: var(--text-1);
-    box-shadow: var(--shadow-sm);
-  }
-
-  .tab .n {
+  /** ToggleGroup.Item 里的计数 —— 沿用原来 tab 计数的观感 */
+  .n {
     font-size: var(--fs-meta);
     color: var(--text-4);
-  }
-
-  .tab.on .n {
-    color: var(--text-3);
   }
 
   .rt {
     margin-left: auto;
     display: flex;
     gap: var(--sp-1);
-  }
-
-  .btn {
-    border: 1px solid var(--border-strong);
-    background: var(--pane);
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-meta);
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: var(--r-sm);
-    cursor: pointer;
-    transition: 0.14s;
-  }
-
-  .btn:hover {
-    border-color: var(--border-hi);
-    color: var(--text-1);
-  }
-
-  .btn.ghost {
-    border-color: transparent;
-    color: var(--text-3);
-  }
-
-  .btn.ghost:hover {
-    background: var(--accent);
-    color: var(--text-1);
   }
 
   /* ── 内容区：自己滚 ── */

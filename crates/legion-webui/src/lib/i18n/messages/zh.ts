@@ -2141,7 +2141,7 @@ export const zh = {
    * 所以这里的文案是**如实的占位**，不是空态（空 ≠ 还没做）。
    */
   mcp: {
-    title: "MCP",
+    title: "连接器",
     /** 占位标题 —— ⚠️ 别写成「还没有 MCP」（那是空态，会撒谎） */
     pendingTitle: "界面还没做",
     pendingBody:
@@ -2186,9 +2186,22 @@ export const zh = {
     added: "已添加",
     fromSource: "来自",
 
+    // ── 产品页（app store 风格下钻）──
+    detailBack: "返回发现",
+    detailInstall: "安装",
+    detailSource: "源码",
+    detailHome: "主页",
+    detailOpenExternal: "在新窗口打开",
+    detailCannotEmbed: "无法内嵌预览",
+    detailNotEmbeddable: (host: string) =>
+      host + " 不允许在页面里内嵌，可以点「在新窗口打开」查看。",
+    detailPreview: "预览",
+    detailVersion: "版本",
+    detailNoLinks: "这个服务器没有提供主页或源码链接。",
+
     // ── 安装对话框（#798）──
-    /** 发现页工具栏上那个按钮（#808）—— registry 里没有的东西从这里进 */
-    addCustom: "+ 添加",
+    /** 顶部工具栏那个按钮（#808）—— registry 里没有的东西从这里进 */
+    addCustom: "自定义连接器",
     /** 弹层标题 */
     installTitle: "添加 MCP 服务器",
     installName: "名称",

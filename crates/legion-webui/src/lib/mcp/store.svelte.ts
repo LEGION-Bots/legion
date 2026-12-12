@@ -100,6 +100,18 @@ function createMcpStore() {
   /** 当前视图 —— ⚠️ 放 store 不放组件：切去聊天再回来要还在这个视图 */
   let view = $state<McpView>("hub");
 
+  /**
+   * ⭐ 产品页下钻目标（app store 改造第一片）。
+   *
+   * 跟 `view` 正交：产品页只在 hub 视图内显示，是「发现页里再下钻一层」，
+   * 不是第四个 tab。放 store 不放组件 —— 切去聊天再回来还停在这张产品页。
+   *
+   * ⚠️ 不是「另一个 installTarget」：产品页是个**独立页面**，装机表单仍是
+ * `installTarget` 那套 dialog。产品页上的 Install 按钮调 `openInstall(entry)`
+   * 复用现有 dialog —— 两条状态各管各的（下钻 vs 弹框），互不覆盖。
+   */
+  let detailTarget = $state<HubEntry | null>(null);
+
   /** 发现的数据 */
   let hubEntries = $state<HubEntry[]>([]);
   let hubLoading = $state(false);
@@ -861,6 +873,16 @@ function createMcpStore() {
     expandedId = expandedId === id ? null : id;
   }
 
+  /** ⭐ 从发现页某张卡片下钻进产品页（不弹框） */
+  function openDetail(entry: HubEntry) {
+    detailTarget = entry;
+  }
+
+  /** 产品页返回发现页 —— 只清下钻目标，搜索/筛选/滚动一概不动 */
+  function closeDetail() {
+    detailTarget = null;
+  }
+
   /** 从发现页某张卡片打开（带着 registry 数据预填） */
   function openInstall(entry: HubEntry) {
     installTarget = { kind: "hub", entry };
@@ -1126,6 +1148,9 @@ function createMcpStore() {
     get expandedId() {
       return expandedId;
     },
+    get detailTarget() {
+      return detailTarget;
+    },
     get installTarget() {
       return installTarget;
     },
@@ -1156,6 +1181,8 @@ function createMcpStore() {
     setInstallFilter,
     agentOf,
     toggleExpanded,
+    openDetail,
+    closeDetail,
     openInstall,
     openCustomInstall,
     closeInstall,

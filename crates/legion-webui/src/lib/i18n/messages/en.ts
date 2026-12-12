@@ -1455,7 +1455,7 @@ export const en: Messages = {
   },
 
   mcp: {
-    title: "MCP",
+    title: "Connectors",
     pendingTitle: "No UI yet",
     pendingBody:
       "The entry point is wired up; discover / installed / subscriptions land in the next phase. For now you still add or disable MCP servers by editing ~/.legion/mcp/*.toml.",
@@ -1482,8 +1482,21 @@ export const en: Messages = {
     added: "Added",
     fromSource: "from",
 
+    // ── product page (app-store style drill-down) ──
+    detailBack: "Back to discover",
+    detailInstall: "Install",
+    detailSource: "Source",
+    detailHome: "Homepage",
+    detailOpenExternal: "Open in new window",
+    detailCannotEmbed: "Preview unavailable",
+    detailNotEmbeddable: (host: string) =>
+      host + " does not allow embedding. Open it in a new window instead.",
+    detailPreview: "Preview",
+    detailVersion: "Version",
+    detailNoLinks: "This server provides no homepage or source link.",
+
     // ── install dialog (#798) ──
-    addCustom: "+ Add",
+    addCustom: "Custom connector",
     installTitle: "Add an MCP server",
     installName: "Name",
     installNameHint: "Short name. The prefix is added for you, by who you install it for.",

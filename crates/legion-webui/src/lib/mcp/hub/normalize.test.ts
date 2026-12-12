@@ -607,3 +607,63 @@ describe("normalizeRegistryResponse — 作者名", () => {
     expect(au("ac.inference.sh/mcp")).toBe("inference.sh");
   });
 });
+
+/**
+ * ⭐ 产品页的两个链接字段（app store 改造第一片，2026-12-12）。
+ *
+ * registry 原始响应里有 `repository.url` 和 `websiteUrl`，但归一化以前
+ * 只拿 `repository.url` 拼图标就丢了 —— 产品页要显示「源码 / 主页」
+ * 两个链接（并做 iframe 预览），必须把它们留在 HubEntry 上。
+ *
+ * 安全：跟 icon 同一条纪律 —— 只认 `https://`。开放投稿的 registry 里
+ * `javascript:` / `data:` 一旦进 href / iframe src 就是注入面，
+ * 在解析层挡死，不指望渲染层记得检查。
+ */
+describe("normalizeRegistryResponse — 产品页链接", () => {
+  function links(server: Record<string, unknown>) {
+    return one({
+      servers: [
+        rec({
+          name: "ai.demo/server",
+          description: "d",
+          version: "1",
+          remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+          ...server,
+        }),
+      ],
+    });
+  }
+
+  it("repository.url ⇒ repositoryUrl，websiteUrl ⇒ homeUrl", () => {
+    const e = links({
+      repository: { url: "https://github.com/demo/server" },
+      websiteUrl: "https://demo.example.com",
+    });
+    expect(e.repositoryUrl).toBe("https://github.com/demo/server");
+    expect(e.homeUrl).toBe("https://demo.example.com");
+  });
+
+  it("两个字段都缺 ⇒ undefined（不编一个）", () => {
+    const e = links({});
+    expect(e.repositoryUrl).toBeUndefined();
+    expect(e.homeUrl).toBeUndefined();
+  });
+
+  it("非 https 一律挡掉（javascript: / http:）", () => {
+    const e = links({
+      repository: { url: "javascript:alert(1)" },
+      websiteUrl: "http://demo.example.com",
+    });
+    expect(e.repositoryUrl).toBeUndefined();
+    expect(e.homeUrl).toBeUndefined();
+  });
+
+  it("类型不对（repository 不是对象 / url 不是字符串）⇒ 不炸、当成没有", () => {
+    const e = links({
+      repository: "https://github.com/demo/server",
+      websiteUrl: 123,
+    });
+    expect(e.repositoryUrl).toBeUndefined();
+    expect(e.homeUrl).toBeUndefined();
+  });
+});
