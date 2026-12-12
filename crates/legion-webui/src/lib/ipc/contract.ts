@@ -1776,6 +1776,8 @@ export interface Commands {
        */
       isDev: boolean;
       version: string;
+      /** 构建号 `<commit sha> · <build time>`，转发 `legion_core::sensing::BUILD_ID` */
+      build_id: string;
     };
   };
   /**

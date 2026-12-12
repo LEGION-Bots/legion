@@ -375,7 +375,7 @@ export const mockHandlers: MockHandlers = {
    */
   buildInfo: async () => {
     await maybeDelay();
-    return { profile: "dev", isDev: true, version: APP_VERSION };
+    return { profile: "dev", isDev: true, version: APP_VERSION, build_id: "mock" };
   },
   /**
    * 平台信息原语（issue #2）。

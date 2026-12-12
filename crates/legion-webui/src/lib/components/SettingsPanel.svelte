@@ -35,6 +35,7 @@
   import PartnersSection from "$lib/components/settings/PartnersSection.svelte";
   import GeneralSection from "$lib/components/settings/GeneralSection.svelte";
   import ProvidersSection from "$lib/components/settings/ProvidersSection.svelte";
+  import AboutSection from "$lib/components/settings/AboutSection.svelte";
 
   import {
     User as IconAccount,
@@ -48,6 +49,8 @@
     /* ⭐ 通用（#155）—— `SlidersHorizontal` 是「滑杆」，而这一节里
        唯一的一项是**阈值档位**，意象正好对上。 */
     SlidersHorizontal as IconGeneral,
+    /* ⭐ 关于（About）—— `Info` 是「信息/说明」的通用意象，贴纯展示的 About。 */
+    Info as IconAbout,
   } from "@lucide/svelte";
 
   /**
@@ -64,7 +67,9 @@
     | "tools"
     /* ⭐ 通用（#155）—— 「没有更好归属且影响全局」那些，第一个住民是
        在场感知阈值。⚠️ 往里加东西前先问：有没有更该去的地方？ */
-    | "general";
+    | "general"
+    /* ⭐ 关于（煊 2026-12-12）—— 放最末，纯展示。 */
+    | "about";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -96,6 +101,8 @@
      *    放前面会让「账户在最上」那条（煊 2026-10-18 拍）变得不明显。
      */
     { id: "general", label: () => t().settings.navGeneral, icon: IconGeneral },
+    /* ⭐ 关于（煊 2026-12-12）—— 兜底之后是终点，纯展示。 */
+    { id: "about", label: () => t().settings.navAbout, icon: IconAbout },
   ];
 
   /**
@@ -406,6 +413,8 @@
             <ShortcutSection />
           {:else if activeSection === "tools"}
             <ToolsSection onDone={onClose} />
+          {:else if activeSection === "about"}
+            <AboutSection />
           {:else}
             <GeneralSection />
           {/if}
