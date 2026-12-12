@@ -43,6 +43,21 @@ impl Session {
     }
 }
 
+/// 统一给 legion 的浏览器连接装「单一页面」策略：
+/// 网页里的链接收敛到当前页，真 popup（扫码/支付）保留。
+///
+/// ## 为什么不散在各处各写一次
+/// 这是 per-agent 单例浏览器的**宿主策略**（一浏览器一页面、人机同一页），不是某条
+/// 命令的局部选项。五个入口（投屏 / 导航 / 改窗口 / 投屏输入 / agent tool）只要
+/// 有一处漏装，用户在那个入口点链接就又会开出新 tab —— 这正是 2026-12-12 那次
+/// 「multiple page targets」的成因。所以只留这一个开关，谁建 BrowserOptions 谁调它。
+///
+/// 放在 `computer_use::BrowserOptions` 层、不在 CLI/MCP 暴露：agent 不该拿到
+/// 「改变浏览器怎么用」的开关，它只管下语义动作。
+pub fn apply_page_policy(opts: &mut browser::BrowserOptions) {
+    opts.single_page = true;
+}
+
 /// ensure：profile 上有活浏览器就直连，没有/死了才建。
 ///
 /// `url` 只在**新建**时生效（computer-use 在 adopt 路径直接返回、忽略 url）——
@@ -59,7 +74,11 @@ pub fn ensure(profile: &Path, url: Option<String>, headless: bool) -> Result<Ses
             window_size: None,
             url,
         },
-        &BrowserOptions::default(),
+        &{
+            let mut opts = BrowserOptions::default();
+            apply_page_policy(&mut opts);
+            opts
+        },
     )
     .map_err(|e| format!("确保浏览器实例失败：{e}"))?;
 

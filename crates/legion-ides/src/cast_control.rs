@@ -319,12 +319,13 @@ pub fn cast_nav(profile: &Path, action: NavAction) -> Result<NavOutcome, String>
     // ⚠️ 只填 debug_url：attach 到 agent 已经起好的浏览器，**不 launch、不碰 profile**。
     //    `no_command_cap: false` 是**故意**跟 cast_tool 相反的 —— 那边是长会话（cap 会
     //    切掉健康的投屏），这边是短命令（cap 正是防它挂死的东西）。
-    let opts = BrowserOptions {
+    let mut opts = BrowserOptions {
         debug_url: Some(debug_url),
         no_command_cap: false,
         timeout_ms: Some(NAV_TIMEOUT_MS),
         ..Default::default()
     };
+    super::browser_session::apply_page_policy(&mut opts);
 
     // 认哪一页：投屏正在看的那一页（`browser_session` 记住的那一个）。
     // 多 tab 时不再报 `multiple page targets`；投屏、用户、agent 始终落在同一页。

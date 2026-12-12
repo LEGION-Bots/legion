@@ -247,12 +247,13 @@ pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
     let target = super::browser_session::current_page(profile)?;
 
     // ⚠️ `no_command_cap: false` 是**故意**的：cap 正是防短命令挂死的东西。
-    let opts = BrowserOptions {
+    let mut opts = BrowserOptions {
         debug_url: Some(debug_url),
         no_command_cap: false,
         timeout_ms: Some(INPUT_TIMEOUT_MS),
         ..Default::default()
     };
+    super::browser_session::apply_page_policy(&mut opts);
 
     let command = match action {
         InputAction::Text(text) => BrowserCommand::RawText {

@@ -184,11 +184,12 @@ pub fn cast_start(session: &str, profile: &Path) -> Result<String, String> {
     // ⚠️ 只填 debug_url（attach 第一优先级）+ no_command_cap。
     //    profiles_root 是 launch 用来建 profile 的，attach 用不到；误设反而可能让
     //    CastSession 去解析另一个 root 下的 profile。浏览器已经起好，这里只连它。
-    let opts = BrowserOptions {
+    let mut opts = BrowserOptions {
         debug_url: Some(debug_url),
         no_command_cap: true, // CastSession 是长会话，不能被整命令墙钟 cap 切掉
         ..Default::default()
     };
+    crate::browser_session::apply_page_policy(&mut opts);
     let cast = CastSession::start(&opts, Some(page), ScreencastConfig::for_panel(PANEL))
         .map_err(|e| format!("连不上 agent 浏览器投屏：{e}"))?;
 

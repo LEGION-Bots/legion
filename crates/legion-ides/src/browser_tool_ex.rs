@@ -64,11 +64,14 @@ impl BrowserHandle {
     /// 每次命令都从这里取 options —— 显式 `debug_url` 命中 attach 第一优先级，
     /// 不依赖 newest-session 推断（多 agent 串台的根因）。
     fn options(&self) -> BrowserOptions {
-        BrowserOptions {
+        let mut opts = BrowserOptions {
             debug_url: Some(self.cdp_url.clone()),
             session: self.session.clone(),
             ..Default::default()
-        }
+        };
+        // 同一条策略：agent 用 browser-ex 点链接也不开新 tab，跟人看同一页。
+        crate::browser_session::apply_page_policy(&mut opts);
+        opts
     }
 
     fn owned(&self) -> bool {
