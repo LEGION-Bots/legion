@@ -402,6 +402,9 @@ struct BuildInfo {
     /// ⚠️ 两个字段是同一个事实的两种写法（必一致），不是两个独立开关。
     is_dev: bool,
     version: &'static str,
+    /// 构建号（`<commit sha> · <build time>`）—— 转发 `legion_core::sensing::BUILD_ID`，
+    /// 跟感知块里那行 build 同源（现成 `os_info()` 转发原语同款）。
+    build_id: &'static str,
 }
 
 /// ⭐ **构建模式原语** —— 前端**不许自己判断** dev 还是 release。
@@ -433,6 +436,7 @@ fn build_info() -> BuildInfo {
         profile: if cfg!(dev) { "dev" } else { "release" },
         is_dev: cfg!(dev),
         version: env!("CARGO_PKG_VERSION"),
+        build_id: legion_core::sensing::BUILD_ID,
     }
 }
 
