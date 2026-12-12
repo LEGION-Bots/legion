@@ -2,6 +2,8 @@
   /**
    * **发现** —— 「有什么可装的」。
    *
+   * 点卡片 = 下钻进产品页（`openDetail`），不再是直接弹安装框。
+   *
    * ## 数据来源
    *
    * `FakeHubSource`（{P1 已完工）。换官方 registry 时**这个文件一行不用改** ——
@@ -284,7 +286,7 @@
     {:else}
       <div class="grid">
         {#each visible as e (e.name)}
-          <button class="card" onclick={() => mcpStore.openInstall(e)}>
+          <button class="card" onclick={() => mcpStore.openDetail(e)}>
             <div class="top">
               <!--
                 ⭐ 色块 + 首字母是**兜底**，真 logo 盖在上面（#473，2026-11-21）。

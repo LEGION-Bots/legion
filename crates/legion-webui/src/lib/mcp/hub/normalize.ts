@@ -38,6 +38,24 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() !== "" ? v : undefined;
 }
 
+/**
+ * 产品页外链只认 `https://` —— 跟 `pickIcon` 同一条纪律。
+ *
+ * registry 是开放投稿，`javascript:` / `data:` / `http:` 一旦进 `href`
+ * 或 iframe 的 `src` 就是注入面。解析层挡死，渲染层就不用记得检查。
+ */
+function httpsUrl(v: unknown): string | undefined {
+  const s = str(v);
+  return s && /^https:\/\//i.test(s) ? s : undefined;
+}
+
+/** `server.repository.url` —— registry 里是 `{ type, url }` 对象 */
+function pickRepositoryUrl(server: Json): string | undefined {
+  return isObj(server["repository"])
+    ? httpsUrl(server["repository"]["url"])
+    : undefined;
+}
+
 /** 逐条跳过时怎么让人知道「跳过了一条」—— 见 normalize.test.ts 的断言 */
 export type NormalizeStats = {
   /** 输入里 `servers` 的条数（能读出来才有） */
@@ -198,6 +216,8 @@ function toEntry(item: unknown, sourceId: string): HubEntry | null {
     name,
     author: namespaceAuthor(name),
     icon: pickIcon(server, name),
+    repositoryUrl: pickRepositoryUrl(server),
+    homeUrl: httpsUrl(server["websiteUrl"]),
     title: str(server["title"]),
     description,
     version,

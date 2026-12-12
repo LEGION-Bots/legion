@@ -2186,6 +2186,17 @@ export const zh = {
     added: "已添加",
     fromSource: "来自",
 
+    // ── 产品页（app store 风格下钻）──
+    detailBack: "返回发现",
+    detailSource: "源码",
+    detailHome: "主页",
+    detailOpenExternal: "在新窗口打开",
+    detailNotEmbeddable: (host: string) =>
+      host + " 不允许在页面里内嵌，可以点「在新窗口打开」查看。",
+    detailPreview: "预览",
+    detailVersion: "版本",
+    detailNoLinks: "这个服务器没有提供主页或源码链接。",
+
     // ── 安装对话框（#798）──
     /** 发现页工具栏上那个按钮（#808）—— registry 里没有的东西从这里进 */
     addCustom: "+ 添加",

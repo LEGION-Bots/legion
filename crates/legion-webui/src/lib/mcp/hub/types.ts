@@ -117,6 +117,23 @@ export type HubEntry = {
   icon?: string;
 
   /**
+   * 产品页的两个外链 —— registry 原始响应里有，但以前归一化时只拿
+   * `repository.url` 拼图标就丢了。app store 风格的产品页要用它们做
+   * 「源码 / 主页」入口 + 主页 iframe 预览。
+   *
+   * ⚠️ 跟 `icon` 同一条安全纪律：解析层只认 `https://`。registry 是开放投稿，
+   * `javascript:` / `data:` 一旦进 `href` / `iframe src` 就是注入面，
+   * 在这里挡死，不指望渲染层记得检查。
+   *
+   * - `repositoryUrl` ← `server.repository.url`（实测 23/100 有）
+   * - `homeUrl` ← `server.websiteUrl`（实测 88/100 有）
+   *
+   * 没有就是 `undefined` —— 界面据有无决定显不显示那一块，不编一个。
+   */
+  repositoryUrl?: string;
+  homeUrl?: string;
+
+  /**
    * registry 自己判定的「这是不是最新版本」，**只用于去重择优，不上屏**。
    *
    * - `true` / `false`：响应里带了 `_meta…official.isLatest`

@@ -29,6 +29,7 @@
   import { mcpStore, MCP_VIEWS } from "./store.svelte";
   import type { McpView } from "./store.svelte";
   import HubView from "./views/HubView.svelte";
+  import ServerDetail from "./views/ServerDetail.svelte";
   import InstalledView from "./views/InstalledView.svelte";
   import SubsView from "./views/SubsView.svelte";
   import InstallDialog from "./InstallDialog.svelte";
@@ -187,7 +188,12 @@
     <!-- ── 内容区 ── -->
     <div class="cbody">
       {#if mcpStore.view === "hub"}
-        <HubView />
+        {#if mcpStore.detailTarget}
+          <!-- 产品页：点发现页卡片下钻进来的独立页，不是对话框 -->
+          <ServerDetail />
+        {:else}
+          <HubView />
+        {/if}
       {:else if mcpStore.view === "installed"}
         <InstalledView />
       {:else}
