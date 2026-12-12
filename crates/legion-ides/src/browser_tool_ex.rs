@@ -48,14 +48,15 @@ pub trait BrowserOpenNotifier: Send + Sync {
     fn opened(&self, agent_id: &str);
 }
 
-/// 一次打开的浏览器会话的**端点**（不是常驻连接）。
+/// 一次浏览器会话的**端点**（不是常驻连接）。
 ///
-/// `session` 是 `launch` 返回的真实 id（`browser-<ts>`，不是 owner）——
-/// `quit` 必须按它，按 owner 传会 `killed:false`（Step0 spike 实测）。
+/// `session` 是本进程 `launch` 返回的真实 id（`browser-<ts>`）——`quit` 必须按它。
+/// ⚠️ `None` = **接手的别人的浏览器**（`ensure` adopt / 磁盘 attach）：不拥有、绝不 Quit。
+/// `computer_use::launch::quit(None)` 会关掉本进程最后一个会话，接手后误 Quit 就是这么来的。
 #[derive(Debug, Clone)]
 struct BrowserHandle {
     cdp_url: String,
-    session: String,
+    session: Option<String>,
     profile: PathBuf,
 }
 
@@ -65,9 +66,13 @@ impl BrowserHandle {
     fn options(&self) -> BrowserOptions {
         BrowserOptions {
             debug_url: Some(self.cdp_url.clone()),
-            session: Some(self.session.clone()),
+            session: self.session.clone(),
             ..Default::default()
         }
+    }
+
+    fn owned(&self) -> bool {
+        self.session.is_some()
     }
 }
 
@@ -83,15 +88,19 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         let taken = self.handle.lock().ok().and_then(|mut g| g.take());
         if let Some(h) = taken {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = browser::run(
-                    BrowserCommand::Quit {
-                        session: Some(h.session.clone()),
-                        purge: false,
-                    },
-                    &h.options(),
-                );
-            }));
+            // 只 Quit 本进程 Launch 的会话。接手的（session=None）绝不 Quit：
+            // 那是用户/别的进程正在用的浏览器，quit(None) 还会误关最后一个会话。
+            if h.owned() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = browser::run(
+                        BrowserCommand::Quit {
+                            session: h.session.clone(),
+                            purge: false,
+                        },
+                        &h.options(),
+                    );
+                }));
+            }
         }
     }
 }
@@ -231,6 +240,30 @@ fn dispatch(
     notice: OpenNotice<'_>,
     args: &serde_json::Value,
 ) -> Result<String> {
+    // ⭐ 单例接手（煊 2026-12-12）：除 open/close 外，内存没 handle 就从磁盘 cdp-port
+    // attach 已存在的浏览器（例子1：用户先在右栏登录，agent 接手同一个实例）。
+    // 只发生一次（attach 后写回内存）；session=None ⇒ 接手的，不拥有、不 Quit。
+    // open 跳过（它自己 ensure）；close 跳过（接手的浏览器不该被本会话关掉）。
+    if !matches!(action, "open" | "close") {
+        let empty = handle.lock().map(|g| g.is_none()).unwrap_or(false);
+        if empty {
+            if let Some(p) = profile {
+                if let Some(sess) = crate::browser_session::attach_from_disk(p) {
+                    if let Ok(mut g) = handle.lock() {
+                        // 并发下另一个命令可能刚 open 了 —— 只在仍为空时写入。
+                        if g.is_none() {
+                            *g = Some(BrowserHandle {
+                                cdp_url: sess.cdp_url,
+                                session: sess.session,
+                                profile: sess.profile,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     match action {
         "open" => action_open(handle, profile, home, notice, args),
         "snapshot" => action_snapshot(handle, args),
@@ -274,22 +307,11 @@ fn action_open(
     // 这是纯字符串变换、不依赖老地基的浏览器实现——「带走判据，不 reinvent」。
     let url = legion_core::browser::to_file_url(raw_url, home);
 
-    // 判据 #2：先关后开。持久 profile 同时只能一个实例，先开后开会并入旧实例、
-    // 端口没人监听，报一个跟真实原因无关的「CDP 未就绪」。
-    let old = handle
-        .lock()
-        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
-        .take();
-    if let Some(h) = old {
-        let _ = browser::run(
-            BrowserCommand::Quit {
-                session: Some(h.session.clone()),
-                purge: false,
-            },
-            &h.options(),
-        );
-    }
-
+    // ⭐ 单例 ensure（煊 2026-12-12 拍板）：不再先关后开。
+    // 以前先 take+Quit 把 computer-use 天生的复用亲手毁掉，每次 open 都重启、
+    // 冲掉用户在右栏操作到一半的进度。现在统一走 browser_session::ensure：
+    // profile 上有活浏览器就 adopt（不导航不重启），没有/死了才建。
+    //
     // 判据 #3：默认无头（`visible=false`），别每次弹窗挡用户。
     let headless = !args
         .get("visible")
@@ -298,50 +320,37 @@ fn action_open(
 
     // 判据 #4/#11：profile 是 per-agent 持久目录（登录态落 data 不落 cache），
     // 独立 user-data-dir，默认 profile 被占时端口才不会被忽略。
-    //
-    // 只传完整 profile 路径，不传 owner：computer-use 的 resolve_profile
-    // 明确拒绝 profile + owner 同时给（实测 smoke 证伪了「两个都填」的旧写法）。
-    // 完整 per-agent 路径正是老地基 Roots::browser_profile(agent) 的语义；
-    // 传了 profile 时 resolve_profile 直接用该目录并标记为持久，portfile 写在其中、带指纹防串号。
-    let opts = BrowserOptions::default();
-    let value = browser::run(
-        BrowserCommand::Launch {
-            browser: None,
-            headless,
-            profile: profile.map(|p| p.display().to_string()),
-            owner: None,
-            port: None,
-            window_size: None,
-            url: Some(url),
-        },
-        &opts,
-    )
-    .map_err(|e| anyhow::anyhow!("启动浏览器失败：{e}"))?;
+    // 只传完整 profile 路径、不传 owner（computer-use 拒绝两者同时给）。
+    // 生产装配永远有 profile（tools.rs 绑 scope）；裸 None 直接报错，别假装能开。
+    let sess = match profile {
+        Some(p) => crate::browser_session::ensure(p, Some(url), headless)
+            .map_err(|e| anyhow::anyhow!(e))?,
+        None => return Err(anyhow::anyhow!("open 需要 per-agent profile")),
+    };
 
-    let cdp_url = value["cdp_url"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("launch 没返回 cdp_url"))?
-        .to_string();
-    let session = value["session"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("launch 没返回 session"))?
-        .to_string();
-    let resolved_profile = value["profile"]
-        .as_str()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| profile.map(|p| p.to_path_buf()).unwrap_or_default());
+    let cdp_url = sess.cdp_url.clone();
+    let resolved_profile = sess.profile.clone();
     let h = BrowserHandle {
         cdp_url: cdp_url.clone(),
-        session,
+        session: sess.session.clone(),
         profile: resolved_profile.clone(),
     };
 
+    // 语义诚实：复用时 computer-use 忽略 url（不导航、保住当前页）。明说这件事，
+    // 免得 agent 以为已跳到 url；要换页用 eval(location.href=…) 或 castNav。
+    let note = if sess.reused {
+        "复用了已打开的浏览器，未导航（url 未生效）；要换页请用 eval(location.href=…) 或 castNav"
+    } else {
+        "已新建浏览器并打开 url"
+    };
     let info = serde_json::json!({
         "opened": true,
         "cdp_url": cdp_url,
         "profile": resolved_profile.display().to_string(),
         "persistent": profile.is_some(),
         "headless": headless,
+        "reused": sess.reused,
+        "note": note,
         "status": "ok",
         "changed": []
     });
@@ -532,6 +541,7 @@ fn action_status(
     let info = match guard.as_ref() {
         Some(h) => serde_json::json!({
             "open": true, "cdp_url": h.cdp_url, "session": h.session,
+            "owned": h.owned(),
             "profile": h.profile.display().to_string(), "status": "ok", "changed": []
         }),
         None => {
@@ -553,10 +563,19 @@ fn action_close(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
         .take();
     match h {
+        Some(handle) if !handle.owned() => {
+            // 接手的用户浏览器：从内存摘掉，但绝不 Quit（不是本会话开的）。
+            // 三态语义不揉：明确说「没有关闭、只是松开」，不报 closed:true 骗人。
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "closed": false, "released": true,
+                "reason": "这是接手的浏览器（不是本会话打开），已松开但不关闭",
+                "status": "ok", "changed": []
+            }))?)
+        }
         Some(handle) => {
             let value = browser::run(
                 BrowserCommand::Quit {
-                    session: Some(handle.session.clone()),
+                    session: handle.session.clone(),
                     purge: false,
                 },
                 &handle.options(),
@@ -649,12 +668,13 @@ mod tests {
         // 串台判据：options 必须带显式 debug_url，不能走 newest-session 推断。
         let h = BrowserHandle {
             cdp_url: "http://127.0.0.1:9333".into(),
-            session: "browser-123".into(),
+            session: Some("browser-123".into()),
             profile: PathBuf::from("p"),
         };
         let opts = h.options();
         assert_eq!(opts.debug_url.as_deref(), Some("http://127.0.0.1:9333"));
         assert_eq!(opts.session.as_deref(), Some("browser-123"));
+        assert!(h.owned());
     }
 
     #[test]

@@ -906,6 +906,24 @@ async fn cast_nav(agent: String, cmd: String, url: Option<String>) -> Result<Str
     .map_err(|e| format!("导航任务执行失败：{e}"))?
 }
 
+/// ⭐ Phase3 · C 阶段：用户在投屏面板的输入（点/滚/打字）回传给 agent 浏览器。
+///
+/// 用途是帮 agent 处理它搞不定的操作（扫码/验证码/点不准的元素），错峰低频。
+/// `event` 是前端按 `object-fit: contain` 算好的输入事件（坐标归一化到 0..1）；
+/// 解析 + 真实 viewport 换算 + 发 trusted `Input.*` 全在 `legion_ides::cast_input`。
+///
+/// ⚠️ 重活进线程池：连 CDP + 读视口 + 发事件，同步会卡住 IPC 线程 —— 照 cast_nav 模板。
+#[tauri::command]
+async fn cast_input(agent: String, event: serde_json::Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        let action = legion_ides::cast_input::InputAction::parse(&event)?;
+        legion_ides::cast_input::cast_input(&profile, action)
+    })
+    .await
+    .map_err(|e| format!("输入回传任务执行失败：{e}"))?
+}
+
 /// ⭐ Phase3 · E 视口地基：把右栏面板尺寸变成浏览器窗口尺寸。
 ///
 /// 帧 = 浏览器真实视口（投屏是只读 attach）。右栏是竖的、浏览器多半是横的，
@@ -3767,6 +3785,8 @@ fn main() {
             cast_close,
             // ⭐ Phase3 · 右栏 toolbar 导航控制面（同上，非 agent tool）
             cast_nav,
+            // ⭐ Phase3 · C 阶段：投屏输入回传（同上，非 agent tool）
+            cast_input,
             // ⭐ Phase3 · E 视口地基：面板尺寸 → 浏览器窗口尺寸（同上）
             cast_fit,
             open_with_default,

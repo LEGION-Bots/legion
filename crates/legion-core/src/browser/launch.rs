@@ -605,7 +605,7 @@ pub(super) fn wait_page_ready(port: u16, timeout_secs: u64) -> bool {
 }
 
 /// 列出这个浏览器里的页面（`/json/list`）。
-pub(super) fn list_targets(port: u16) -> BrowserResult<Vec<CdpTarget>> {
+pub fn list_targets(port: u16) -> BrowserResult<Vec<CdpTarget>> {
     let body = get_json(port, "/json/list", 3)?;
     let raw: Vec<serde_json::Value> = serde_json::from_str(&body)
         .map_err(|e| BrowserError::Cdp(format!("/json/list 不是合法 JSON：{e}")))?;
