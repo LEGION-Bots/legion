@@ -1614,6 +1614,10 @@ export const zh = {
     personalitySection: "个性底色",
     personalityDesc: "挑几笔就好。不选也行 —— 让它自己长。",
     notSet: "不预设",
+    /** ⭐ 音色偏好（#1510）—— 聊天朗读用男女声 */
+    voiceLabel: "朗读音色",
+    voiceFemale: "女♀",
+    voiceMale: "男♂",
     /** ⭐ 经验条的 aria-label（issue #443）—— 屏幕阅读器读它，不是可见文案 */
     growthBar: "记忆成长进度",
     /**

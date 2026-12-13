@@ -1070,6 +1070,10 @@ export const en: Messages = {
     personalitySection: "Personality",
     personalityDesc: "Pick a few strokes. Leaving them unset is fine — let it grow.",
     notSet: "Not set",
+    /** ⭐ Voice preference (#1510) — male/female voice for chat TTS */
+    voiceLabel: "Voice",
+    voiceFemale: "Female ♀",
+    voiceMale: "Male ♂",
     /** aria-label for the growth bar (issue #443) — screen readers only */
     growthBar: "Memory growth progress",
     /**

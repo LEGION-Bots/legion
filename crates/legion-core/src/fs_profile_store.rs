@@ -33,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::{AgentProfile, AvatarSpec, Personality, ProfileError};
+use crate::domain::{AgentProfile, AvatarSpec, Personality, ProfileError, Voice};
 use crate::ports::ProfileStore;
 
 /// legion 自己的 profile 元数据文件名（**不是** ides-core 的 `config.toml`）
@@ -327,6 +327,8 @@ impl FsProfileStore {
         // ⚠️ provider / effort 也要在 `meta` 被 move 掉之前取（同上一行的理由）
         let provider = meta.as_ref().and_then(|m| m.provider.clone());
         let effort = meta.as_ref().and_then(|m| m.effort);
+        // ⚠️ 同理 —— voice 也必须在 `meta` 被 move 之前取（#1510）
+        let voice = meta.as_ref().and_then(|m| m.voice);
         // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
         let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
         // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
@@ -349,6 +351,7 @@ impl FsProfileStore {
             model,
             provider,
             effort,
+            voice,
             git_email,
             git_username,
             git_remote_base,
@@ -408,6 +411,9 @@ struct LegionMeta {
     /// 老 `legion.toml` 没有这个键 ⇒ `None` ⇒ 行为完全不变。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     effort: Option<crate::local_server::model_routes::ModelEffort>,
+    /// ⭐ **音色偏好**（#1510）—— 同 `AgentProfile.voice`，缺格 `None`。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    voice: Option<Voice>,
     /// ⭐ **git 提交签名用的邮箱**（见 [`AgentProfile::git_email`]）。
     ///
     /// ⚠️ 它必须是 **Gitea 账号上已验证**（`email_address.is_activated=1`）
@@ -519,6 +525,9 @@ impl ProfileStore for FsProfileStore {
             model,
             provider,
             effort,
+            // ⭐ 新建时不设音色 —— 跟 `avatar` 同类（随时可改的外观），
+            //    事后在工牌上用男女 Toggle 设；**不编默认**（缺格消费层回落女声）。
+            voice: None,
             // ⭐ 新建时不设 git 签名邮箱 —— 它必须对应一个**外部系统里已存在的
             //    事实**（Gitea 账号上 `is_activated=1` 那行），
             //    建 profile 的那一刻没有这个事实。
@@ -602,6 +611,28 @@ impl ProfileStore for FsProfileStore {
          *   （抽成 `write_meta_patched`，见下）。
          */
         self.write_meta_patched(&home, |m| m.avatar = avatar)
+    }
+
+    /// ⭐ **改音色偏好**（#1510）—— 可改的外观，同上 `update_avatar`。
+    ///
+    /// ## 形状（同 `update_avatar`）
+    ///
+    /// 不含逻辑：走 `write_meta_patched`（读 → 只改 `voice` → 原子写回），
+    /// 所以**不会弄丢 nickname / personality / avatar / model / …**。
+    /// 那个「整文件覆盖会静默清空别的字段」的坑在 `write_meta_patched` 里一次性堵死。
+    ///
+    /// ⚠️ 传 `None` = **清除偏好**（回到没设过，消费层回落女声），不是「没改」。
+    /// 工牌 Toggle 只有男女两态、没有「清除」按钮，所以 UI 侧只会传 `Some`；
+    /// `None` 这一格是给脚本 / 未来用途留的，语义跟 `update_avatar(None)` 一致。
+    fn update_voice(&self, id: &str, voice: Option<Voice>) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        self.write_meta_patched(&home, |m| m.voice = voice)
     }
 
     fn update_tags(&self, id: &str, tags: Vec<String>) -> Result<AgentProfile, ProfileError> {
@@ -1175,6 +1206,114 @@ mod tests {
         let (d, s) = store();
         s.create("adai", "阿呆", None, None, None, None).unwrap();
         s.update_avatar("adai", Some(sample_avatar())).unwrap();
+
+        let leftovers: Vec<_> = std::fs::read_dir(d.path().join("profiles").join("adai"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不该留下临时文件：{leftovers:?}");
+    }
+
+    // ══════════════════ voice（#1510，2026-12-13）══════════════════
+
+    /// 正向：存得下、读得回，返回的是磁盘真相（不是入参回显）。
+    #[test]
+    fn update_voice_存得下_读得回() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let after = s
+            .update_voice("adai", Some(Voice::Male))
+            .expect("设音色该成功");
+        assert_eq!(after.voice, Some(Voice::Male));
+        assert_eq!(
+            s.get("adai").unwrap().unwrap().voice,
+            Some(Voice::Male),
+            "必须重新读到磁盘上的值"
+        );
+    }
+
+    /// 负向/回归：改音色不能弄丢 nickname / personality / avatar（整文件覆盖的坑）。
+    #[test]
+    fn update_voice_不能弄丢昵称人格头像() {
+        let (_d, s) = store();
+        let p = crate::domain::Personality {
+            tags: vec!["严谨".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p.clone()), None, None, None)
+            .unwrap();
+        s.update_avatar("adai", Some(sample_avatar())).unwrap();
+
+        let after = s.update_voice("adai", Some(Voice::Female)).unwrap();
+        assert_eq!(after.voice, Some(Voice::Female));
+        assert_eq!(after.nickname.as_deref(), Some("阿呆"), "昵称不能丢");
+        assert_eq!(after.personality, Some(p), "人格不能丢");
+        assert!(after.avatar.is_some(), "头像不能丢");
+    }
+
+    /// 边界：老 profile（无 legion.toml）也能设音色。
+    #[test]
+    fn update_voice_给没有_legion_toml_的老_profile_也能用() {
+        let (d, s) = store();
+        std::fs::create_dir_all(d.path().join("profiles").join("oldie")).unwrap();
+
+        let after = s
+            .update_voice("oldie", Some(Voice::Male))
+            .expect("老 profile 也该能设");
+        assert_eq!(after.voice, Some(Voice::Male));
+        assert!(d
+            .path()
+            .join("profiles")
+            .join("oldie")
+            .join("legion.toml")
+            .exists());
+    }
+
+    /// 默认语义：新建和缺格都是 None —— 存储层不编默认，回落是消费层的事。
+    #[test]
+    fn voice_缺格是_none_不回填默认() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        assert_eq!(
+            s.get("adai").unwrap().unwrap().voice,
+            None,
+            "不编默认 female：让「没配」和「显式配了」分得开"
+        );
+    }
+
+    /// 清除：传 None 是清掉偏好，不是「没改」。
+    #[test]
+    fn update_voice_传_none_是清除不是没改() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        s.update_voice("adai", Some(Voice::Male)).unwrap();
+        let after = s.update_voice("adai", None).unwrap();
+        assert_eq!(after.voice, None, "传 None 必须真的清掉");
+    }
+
+    /// 校验：非法 id / 找不到人 ⇒ 对应错误，不静默成功。
+    #[test]
+    fn update_voice_非法_id_和_找不到人_都报错() {
+        let (_d, s) = store();
+        assert!(matches!(
+            s.update_voice("BadID", Some(Voice::Male)),
+            Err(ProfileError::InvalidId(_))
+        ));
+        assert!(matches!(
+            s.update_voice("nobody", Some(Voice::Male)),
+            Err(ProfileError::NotFound(_))
+        ));
+    }
+
+    /// 回归：原子写不留 .tmp。
+    #[test]
+    fn update_voice_原子写不留_tmp_垃圾() {
+        let (d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        s.update_voice("adai", Some(Voice::Male)).unwrap();
 
         let leftovers: Vec<_> = std::fs::read_dir(d.path().join("profiles").join("adai"))
             .unwrap()

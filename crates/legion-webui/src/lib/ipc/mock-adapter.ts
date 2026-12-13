@@ -603,6 +603,20 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 改音色偏好（#1510）—— mock 里就地改，只动 voice。
+   * 跟真后端同一条判据：只换一个字段，别的原样保留。
+   */
+  updateAgentVoice: async ({ id, voice }) => {
+    await maybeDelay();
+    const target = mockDiscovered.find((a) => a.id === id);
+    if (!target) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    target.voice = voice;
+    return { ...target };
+  },
+
+  /**
    * 改评价标签（issue #772）—— mock 里就地改 + **保住四轴**。
    *
    * ⚠️ 跟 `updateAgentNickname` 同一条规矩：只动 tags，四轴原样留着

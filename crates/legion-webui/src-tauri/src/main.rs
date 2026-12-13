@@ -639,6 +639,26 @@ fn update_agent_avatar(
     store.update_avatar(&id, avatar).map_err(|e| e.to_string())
 }
 
+/// ⭐ **改音色偏好**（#1510）—— 工牌上男♂/女♀ Toggle 用它落盘。
+///
+/// ## 形状（同 `update_agent_avatar`）
+///
+/// 不含逻辑：叫 core 改 + 把结果转出去。走 `write_meta_patched`，
+/// 所以**不会弄丢昵称 / 人格 / 头像**（校验和保字段都已在 core 单测）。
+///
+/// ## ⚠️ 为什么不过 `agent_admin::update_profile`
+///
+/// 跟 `avatar` 同理：`AgentPatch` 故意不含 voice —— 工具侧 `legion_agent_update`
+/// 不该让 agent 改自己的声音，那是人在工牌上定的。UI 专用，直接走 store。
+#[tauri::command]
+fn update_agent_voice(
+    id: String,
+    voice: Option<legion_core::domain::Voice>,
+) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store.update_voice(&id, voice).map_err(|e| e.to_string())
+}
+
 /// ⭐ **改评价标签**（issue #772）—— 用户对它的看法，可改。
 ///
 /// ## 形状（同 `update_agent_nickname` / `update_agent_avatar`）
@@ -3788,6 +3808,8 @@ fn main() {
             org_cmds::org_set_chief,
             update_agent_nickname,
             update_agent_avatar,
+            // ⭐ 音色偏好可改（#1510）—— 工牌男女 Toggle，人定，agent 工具侧碰不到
+            update_agent_voice,
             // ⭐ 评价标签可改（issue #772）—— 只放开 tags，四轴锁死
             update_agent_tags,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
