@@ -613,3 +613,28 @@ describe("详情里的元信息：作者总显示、列表要显示", () => {
     ).toContain("t().todo.drawer.listNone");
   });
 });
+
+// ════════════════════════════════════════════════════════════════
+// 2026-12-12 第四单：打开抽屉，笔记区自动滚到底（看最新一条）
+// ════════════════════════════════════════════════════════════════
+
+describe("笔记区打开后滚到底：三根接线缺一不可", () => {
+  it("从 svelte import 了 tick（await tick 才能滚到刚渲染的那条）", () => {
+    expect(src, "必须 import tick").toMatch(/import\s*\{\s*tick\s*\}\s*from\s*["']svelte["']/);
+  });
+
+  it("`.d-notes` 滚动容器绑了 bind:this（effect 要拿到这个元素）", () => {
+    // 锁的是「那一个滚动容器上有 bind:this」，不是全文件随便有个 bind:this
+    expect(template, "笔记容器必须 bind:this={notesEl}").toMatch(
+      /<div\s+class="d-notes"\s+bind:this=\{notesEl\}>/,
+    );
+  });
+
+  it("effect 在 tick 后把 scrollTop 推到 scrollHeight，且依赖 noteCount", () => {
+    // ⚠️ 漏了 noteCount 依赖 ⇒ 同条追加笔记时不滚（第一版最容易犯的静默失效）
+    expect(src, "effect 必须读 notes.length 作为依赖").toMatch(/notes\.length\s*\?\?\s*0/);
+    // ⚠️ 锁 await tick 在前、scrollTop = scrollHeight 在后（顺序反了滚的是旧高度）
+    const eff = src.match(/\$effect\(\(\) => \{[\s\S]*?await tick\(\);[\s\S]*?scrollTop\s*=\s*el\.scrollHeight[\s\S]*?\}\);/);
+    expect(eff, "缺 await tick → scrollTop = scrollHeight 的 effect").not.toBeNull();
+  });
+});
