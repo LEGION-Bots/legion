@@ -41,6 +41,7 @@
   import { getLocale, t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
   import { agentIds } from "./agent-ids.svelte";
+  import { tick } from "svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import {
     assigneeCandidates,
@@ -292,6 +293,32 @@
   /** 打开时记住「谁给了我焦点」，关闭时还回去 */
   let returnFocusTo: HTMLElement | null = null;
   let panelEl = $state<HTMLDivElement | null>(null);
+  /** 笔记滚动容器（`.d-notes`）—— 打开抽屉时把视图推到底，看到最新一条 */
+  let notesEl = $state<HTMLDivElement | null>(null);
+
+  /**
+   * 打开 / 换条目 / 新增笔记后，笔记区自动滚到底。
+   *
+   * 判据：笔记是**因果链**，按 createdAt 正序渲染，最新的在最后 ——
+   * 用户开抽屉要看的就是「最近发生了什么」，停在顶部等于看不见最新那条。
+   *
+   * ⚠️ 依赖必须**显式带上 `item.notes.length`**：只靠 `item?.id` 的话，
+   *    在同一条里追加笔记时 effect 不会重跑，视图就停在旧位置。
+   * ⚠️ 必须 `await tick()`：effect 跑在 DOM 更新前，直接读 `scrollHeight`
+   *    还是旧的高度，滚不到刚渲染出来的那条。
+   */
+  $effect(() => {
+    // 依赖采集：id 变（打开 / 换条目）和笔记数变（追加）都要触发
+    const id = item?.id ?? null;
+    const noteCount = item?.notes.length ?? 0;
+    if (id === null || noteCount === 0) return;
+    void (async () => {
+      await tick();
+      // tick 之后重新读：换条目 / 关闭可能已经让 notesEl 换了元素或变 null
+      const el = notesEl;
+      if (el) el.scrollTop = el.scrollHeight;
+    })();
+  });
 
   /**
    * 详情里的作者显示名。
@@ -1078,7 +1105,7 @@
       <div class="d-sep"></div>
 
       <!-- ── ③ 笔记（唯一滚动的区域）── -->
-      <div class="d-notes">
+      <div class="d-notes" bind:this={notesEl}>
         <div class="d-notes-h">
           {t().todo.drawer.notes}<span class="n">{item.notes.length}</span>
         </div>
