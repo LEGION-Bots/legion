@@ -65,8 +65,7 @@
   import { effortGaugeSvg, effortLevel, effortTone } from "./effort-gauge";
   import { cn } from "$lib/utils.js";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import { Input } from "$lib/components/ui/input/index.js";
-  import { ChevronDown } from "@lucide/svelte";
+  import { ChevronDown, Search } from "@lucide/svelte";
 
   let { agent }: { agent: Agent | null } = $props();
 
@@ -356,20 +355,27 @@
     -->
     <DropdownMenu.Content
       align="start"
-      class="w-auto! min-w-72 max-w-[26rem] max-h-[17.5rem]"
+      class="w-auto! min-w-72 max-w-[26rem] max-h-[17.5rem] flex flex-col overflow-y-hidden!"
     >
-      <div class="sticky top-0 z-10 bg-popover p-1">
-        <Input
-          bind:ref={searchInput}
-          bind:value={query}
-          type="search"
-          class="h-8"
-          placeholder={t().models.searchModel}
-          aria-label={t().models.searchModel}
-          onkeydown={searchKeydown}
-        />
+      <!-- 搜索框固定顶部：与列表是兄弟，不用 sticky（sticky 在滚动容器里会盖住并裁掉下一项，旧坑） -->
+      <div class="shrink-0 p-1 pb-0">
+        <InputGroup.Root>
+          <InputGroup.Input
+            bind:ref={searchInput}
+            bind:value={query}
+            type="search"
+            placeholder={t().models.searchModel}
+            aria-label={t().models.searchModel}
+            onkeydown={searchKeydown}
+          />
+          <InputGroup.Addon align="inline-start">
+            <Search />
+          </InputGroup.Addon>
+        </InputGroup.Root>
       </div>
-      <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
+      <!-- 列表独立滚动：搜索框固定、列表滚，两者不再叠在一起 -->
+      <div class="min-h-0 flex-1 overflow-y-auto p-1" data-testid="model-list-scroll">
+        <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
         <!--
           ⚠️ **没有「跟随平台默认」这一项了**（煊 2026-11-17 拍板去掉）。
 
@@ -449,7 +455,8 @@
         <DropdownMenu.Item onSelect={() => void store.load(true)}>
           {t().models.refresh}
         </DropdownMenu.Item>
-      </DropdownMenu.RadioGroup>
+        </DropdownMenu.RadioGroup>
+      </div>
     </DropdownMenu.Content>
   </DropdownMenu.Root>
 
