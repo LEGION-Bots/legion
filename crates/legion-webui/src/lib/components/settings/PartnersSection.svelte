@@ -315,6 +315,22 @@
   }
 
   /**
+   * ⭐ **改音色偏好**（#1510）—— 工牌详情区的男女 Toggle。
+   *
+   * ⚠️ 存完照样 **`wb.loadAgents()`** 重新拉真源 —— 跟 `saveAvatar` / `saveTags`
+   *    同一条判据：左栏 / 侧栏 / 聊天头都读 `wb.profiles` 那份真源，
+   *    只改本地 `detail` 会长出两个事实源。
+   *
+   * ⚠️ 切一下就存（no confirm）—— 音色是低风险外观，跟换头像同类；
+   *    失败时 `loadAgents` 不会改到本地显示（真源没变），界面自然回弹。
+   */
+  async function saveVoice(voice: import("$lib/ipc/contract").VoiceValue) {
+    if (!detail) return;
+    await ipc.call("updateAgentVoice", { id: detail.id, voice });
+    await wb.loadAgents();
+  }
+
+  /**
    * dialog 确认时的分流（issue #771）。
    *
    * ⚠️ 失败要**抛出去**让 dialog 不关、并在它里面显错 ——
@@ -1313,6 +1329,42 @@
               <span class={v ? "" : "text-muted-foreground"}>{v ?? t().settings.notSet}</span>
             </div>
           {/each}
+        </div>
+
+        <!--
+          ⭐ **音色偏好**（#1510）—— 聊天消息块 TTS 用它选男女声。
+          跟四轴同款 grid 两列（跟上面的轴对齐）。
+          ⚠️ 缺格（`detail.voice` = undefined）显示**女♀** —— 跟消费层
+             「缺格回落 stella 女声」一致；但**不写盘**（没点就不动真源）。
+          ⚠️ ToggleGroup 的 `spacing={2}` 必须有（同上面 personality 那块，
+             默认会走连体分段把两个胶囊粘成一片）。
+        -->
+        <div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-3 py-2.5 text-[13.5px] shadow-[0_-1px_0_var(--border)]">
+          <span class="text-muted-foreground text-[12.5px]">{t().settings.voiceLabel}</span>
+          <ToggleGroup.Root
+            type="single"
+            value={detail.voice ?? "female"}
+            onValueChange={(v) => {
+              if (v === "female" || v === "male") void saveVoice(v);
+            }}
+            spacing={2}
+            class="bg-muted w-fit rounded-lg p-0.5"
+            data-testid="partner-voice-{detail.id}"
+            aria-label={t().settings.voiceLabel}
+          >
+            <ToggleGroup.Item
+              value="female"
+              size="sm"
+              class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+              >{t().settings.voiceFemale}</ToggleGroup.Item
+            >
+            <ToggleGroup.Item
+              value="male"
+              size="sm"
+              class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+              >{t().settings.voiceMale}</ToggleGroup.Item
+            >
+          </ToggleGroup.Root>
         </div>
 
         <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西。

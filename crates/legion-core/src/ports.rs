@@ -126,6 +126,17 @@ pub trait ProfileStore {
         avatar: Option<AvatarSpec>,
     ) -> Result<AgentProfile, ProfileError>;
 
+    /// ⭐ **改音色偏好**（#1510）—— 可改的外观，跟 `update_avatar` 同类。
+    ///
+    /// `voice: None` = 清除偏好（回到没设过，消费层回落女声），不是「没改」。
+    /// 实现必须走 `write_meta_patched`（读 → 只换 voice → 原子写回），
+    /// 否则整文件覆盖会静默清空 nickname / personality / avatar。
+    fn update_voice(
+        &self,
+        id: &str,
+        voice: Option<crate::domain::Voice>,
+    ) -> Result<AgentProfile, ProfileError>;
+
     /// ⭐ **改评价标签**（issue #772）—— 用户对它的看法，**可改**。
     ///
     /// ## 为什么这个能改，四轴不能

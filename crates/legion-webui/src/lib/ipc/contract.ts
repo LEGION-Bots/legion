@@ -1446,6 +1446,17 @@ export type DiscoveredAgent = {
    * 是**两件不同的事** —— 别在前端补成某个具体档。
    */
   effort?: ModelEffortValue;
+  /**
+   * ⭐ **音色偏好**（#1510）—— 聊天消息块 TTS 用它选音色。
+   *
+   * `"female"` → stella（女声）、`"male"` → tide（男声）。
+   * 用户/agent 不面对具体音色 ID，只面对男女。
+   *
+   * ⚠️ `undefined` = **没设过**（老 profile 全都如此）⇒ 消费层回落默认女声
+   * （stella）。**不要回填成 `"female"`** —— 「没配」和「显式配了女声」
+   * 是两件事（同 `nickname` / `avatar` 的判据）。
+   */
+  voice?: VoiceValue;
 };
 
 /**
@@ -2008,6 +2019,20 @@ export interface Commands {
    */
   updateAgentAvatar: {
     args: { id: string; avatar: AvatarSpec | null };
+    result: DiscoveredAgent;
+  };
+  /**
+   * ⭐ **改音色偏好**（#1510）—— 工牌上男♂/女♀ Toggle 用它落盘。
+   *
+   * ## 形状（同 `updateAgentAvatar`）
+   * 后端走 `write_meta_patched`（读 → 只改 voice → 原子写回），不会弄丢
+   * 昵称 / 人格 / 头像。
+   *
+   * ⚠️ 没有 `null` 这一格：工牌 Toggle 只有男女两态，**没有「清除」按钮**，
+   * 所以前端只会传 `"female"` / `"male"`（Rust 侧 `None` 是给脚本留的）。
+   */
+  updateAgentVoice: {
+    args: { id: string; voice: VoiceValue };
     result: DiscoveredAgent;
   };
   /**
@@ -4988,6 +5013,9 @@ export type ProviderTestOutcome = {
  * 让上游用它自己的默认档）。跟「选了 medium」是两件不同的事。
  */
 export type ModelEffortValue = "minimal" | "low" | "medium" | "high" | "xhigh";
+
+/** 音色偏好（#1510）：只面对男女，具体音色 ID 由消费层映射 */
+export type VoiceValue = "female" | "male";
 
 /** `list_models` 返回的一条可选模型。 */
 export type ModelOption = {

@@ -168,6 +168,21 @@ pub struct AgentProfile {
     /// 让上游用它的默认档）。**不编一个默认档** —— 同 `model: None` 的判据。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub effort: Option<crate::local_server::model_routes::ModelEffort>,
+    /// ⭐ **音色偏好**（#1510）—— 聊天消息块 TTS 用它选 `voice_id`。
+    ///
+    /// 两个值：`Male` → `tide`（男声）、`Female` → `stella`（女声）。
+    /// 用户/agent 不面对具体音色 ID，只面对男女。音色 ID 的映射在消费层
+    /// （消息块 TTS）做，存储层只存偏好。
+    ///
+    /// ⚠️ `None` = **没设过**（老 profile 全都如此）⇒ 消费层回落到默认女声
+    /// （对齐 dgc TTS 不传 `voice_id` 时的 stella）。**存储层不编默认值**
+    /// （同 `model` / `avatar` / `effort` 的纪律：让「没配」和「显式配了」分得开）。
+    /// 「缺格走女声」是**消费层**的行为，不是这里回填一个 `Some(Female)`。
+    ///
+    /// ⚠️ 它不是 `Personality` 的字段 —— 音色是**输出外观**，不进 system prompt，
+    /// 跟 `avatar` 归一类（随时可改的显示层属性），不跟四轴归一类。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub voice: Option<Voice>,
     /// ⭐ **git 提交签名用的邮箱** —— 必须是这个 agent 在 Gitea 账号上**已验证**的那个。
     ///
     /// # 它治什么
@@ -315,6 +330,19 @@ pub struct Personality {
     /// ⚠️ 老 profile 没有这个字段 ⇒ 空数组（`#[serde(default)]`），不用迁移。
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tags: Vec<String>,
+}
+
+/// 音色偏好（#1510）—— 用户只选男女，具体音色 ID 由消费层映射。
+///
+/// - `Female` → `stella`（女声，也是 dgc TTS 不传 `voice_id` 时的默认）
+/// - `Male` → `tide`（男声）
+///
+/// ⚠️ 缺格（`None`）**不是**第三态：它表示「没设过」，消费层回落 `Female`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Voice {
+    Female,
+    Male,
 }
 
 impl Personality {
