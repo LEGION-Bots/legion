@@ -103,6 +103,11 @@ export function toTelemetry(e: DomainEvent): Mapped | null {
 
     case "agent/select":
       return { name: "agent_switched", props: { agent: e.agentId } };
+
+    case "messages/goto-agent":
+      // ⚠️ 不上报：它会 emit 一条 agent/select → agent_switched 已经计过这次切换，
+      //    再报一条会重复计数（同 workbench/activate 口径）。
+      return null;
   }
 }
 

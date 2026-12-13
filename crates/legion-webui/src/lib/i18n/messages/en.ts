@@ -2068,6 +2068,10 @@ export const en: Messages = {
     hoverForFull: "Hover for full text",
     /** Manual refresh button (fallback while there's no auto-push channel). */
     refresh: "Refresh messages",
+    /** New-message badge (left of title); stays this open, clears next open. */
+    newBadge: "New",
+    /** Card "Go to" button: jump to the sender agent's chat. */
+    gotoChat: "Go to chat",
   },
 
 };

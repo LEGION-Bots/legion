@@ -5,7 +5,13 @@
  * 不能偷偷只留「等我回」的 —— 那是我自己加戏，不是产品决定。
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { messagesMockHandlers, messagesMockList, resetMessagesMock } from "./model";
+import {
+  markFresh,
+  messagesMockHandlers,
+  messagesMockList,
+  resetMessagesMock,
+  type UserInboxMessage,
+} from "./model";
 
 describe("「你的消息」mock —— 全进原则", () => {
   beforeEach(() => resetMessagesMock());
@@ -36,5 +42,48 @@ describe("「你的消息」mock —— 全进原则", () => {
     const first = messagesMockList().map((m) => m.id);
     resetMessagesMock();
     expect(messagesMockList().map((m) => m.id)).toEqual(first);
+  });
+});
+
+describe("「你的消息」新消息水位（煊 2026-12-13：靠不刷新实现）", () => {
+  const msg = (id: string, createdAt: string): UserInboxMessage => ({
+    id,
+    channel: "legion",
+    from: "t3@legion.local",
+    fromName: null,
+    subject: id,
+    createdAt,
+    expectsReply: false,
+    snippet: "",
+  });
+
+  it("createdAt 晚于水位才算新；等于/早于都不算（边界时刻甩得掉）", () => {
+    const wm = Date.parse("2026-12-13T10:00:00Z");
+    const out = markFresh(
+      [
+        msg("before", "2026-12-13T09:59:59Z"),
+        msg("exact", "2026-12-13T10:00:00Z"),
+        msg("after", "2026-12-13T10:00:01Z"),
+      ],
+      wm,
+    );
+    expect(out.map((m) => m.isNew)).toEqual([false, false, true]);
+  });
+
+  it("⭐ 下次打开用新水位重算 → 上次那批变非新（不做同步刷新的核心语义）", () => {
+    const old = [msg("a", "2026-12-13T10:00:01Z")];
+    // 本次打开：水位 10:00 → a 是新
+    const thisOpen = markFresh(old, Date.parse("2026-12-13T10:00:00Z"));
+    expect(thisOpen[0].isNew).toBe(true);
+    // markRead 把水位推到 10:05，但不改本次快照对象（模拟 view 不刷新）
+    const newWatermark = Date.parse("2026-12-13T10:05:00Z");
+    expect(thisOpen[0].isNew).toBe(true); // 本次渲染仍是新
+    // 下次打开：用新水位重新 markFresh → 变非新
+    const nextOpen = markFresh(old, newWatermark);
+    expect(nextOpen[0].isNew).toBe(false);
+  });
+
+  it("坏时间串保守算非新（不误报）", () => {
+    expect(markFresh([msg("bad", "not-a-date")], 0)[0].isNew).toBe(false);
   });
 });
