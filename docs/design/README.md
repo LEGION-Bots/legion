@@ -1579,3 +1579,22 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 | [v3](./feature/schedule-new-alarm/v3-new-alarm-dialog.html) | 2026-12-10 | 煊指出 shadcn 有 Date Picker —— 读 `date-picker.md` 确认标准形态 = `Field.Field` + `Popover`(回显按钮) + `RangeCalendar`(弹层)，官方 `date-picker-range` 即是。**v2 只改一处**：活性窗口从裸铺日历改成 **Date Picker Range**——回显按钮（未选灰字「留空=创建时刻起·永不结束」，选了显示「2026/12/15 – 2026/12/31」）+ 点开弹日历按天选起止 + 选完回显并收起。泳道「+」靠右、trigger/星期/every/enabled 全照 v2 不动（煊：泳道没问题）。**落地成本更正**：legion 已有 popover+button（不用 add），但现有 calendar-day 只有 single 样式——range 日历要么 add range-calendar 17 文件、要么给 calendar day/cell 补 range 样式 2 文件，落地二选一。真浏览器验：回显按钮开合、点两天回显+epoch 重算+自动收起、弹框空态预填、trigger 联动、空组折叠头。 | ⏳ 已被 v4 取代（触发时刻控件形态：once 用 datetime-local） |
 | [v4](./feature/schedule-new-alarm/v4-new-alarm-dialog.html) | 2026-12-10 | 煊看 v3 的 once 触发时刻截图，要求「单次做成 datepicker + timepicker、每天做成 timepicker」——推翻 v3 的 datetime-local。读 shadcn 官方 date-picker 页确认【Time Picker】示例：`Field.Group flex-row` 里 Date = `Popover.Trigger`(回显按钮) + `Calendar type=single`(选完自动收起)、Time = `Input type=time step=1`(藏浏览器图标)。**v3 → v4 只改触发时刻控件**：once = Date+Time 两 Field 并排；daily = Time Picker 单 Field；weekly 几点 = Time Picker；every 起算 = Date+Time（可选留空）。活性窗口 Date Range、泳道「+」靠右、其余照 v3。Date 半边复用现有 calendar(single)+popover+button（不用 add）。真浏览器验：4 个 single 日历实例渲染、点日期弹日历+选一天回显+自动收起、静态/弹框两实例隔离、trigger 联动、daily 纯时间框、活性窗口照旧。修一个真 bug：弹框 every 容器 id 写成 `dt-dlg-every` 与 JS 的 `every-dlg` 反了，修正后 4 个实例齐。 | ⏳ 待煊过定稿；未落代码 |
 
+### 3.24 `cast-loading/` —— ⭐ 投屏 starting 态 loading 遮罩（大 spinner + 小字 + 淡出）
+
+> **开这一族的原因**：煊 2026-12-13 晚提出——投屏浏览器 tab 的 starting 态现在是 tab 下方一行灰字「正在接上浏览器画面…」（`CastApp.svelte:603` / i18n `zh.ts:511`），太弱。改成**全屏 loading 遮罩盖住投屏区**：中间大 spinner，小字挪到 spinner 下面，连上（starting→ready）时遮罩淡出消失。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/cast-loading/v1-loading-overlay.html) | 2026-12-13 | 可交互单文件稿：模拟右栏 dock 的「浏览器」tab + 投屏区。starting 态 = 不透明 `--sunken` 遮罩全屏盖住，中央 56px 琥珀 spinner（`--primary`）+ 下方 12px `--text-5` 小字；点「模拟连上」→ 遮罩 0.42s opacity/visibility 淡出、露出假画面，「重播」回到 starting。token 色值取自 `app.css` dark 档，跟真界面同形；尊重 `prefers-reduced-motion`。稿底两个待拍点见下。 | ✅ **煊 2026-12-13 20:23 定稿「对就是这样」**；已落 `feat/cast-loading-overlay`（`CastApp.svelte`）。落地一处偏差：spinner 尺寸取 Tailwind `size-14`（56px，同稿）、淡出 0.42s（`transition:fade`）、小字沿用原 i18n 文案；gap 从稿里的 20px 调到 `--sp-5`（24px）以对齐 spacing 阶梯。
+
+**判据（这一族要守的）**
+
+- 遮罩必须**不透明**盖住投屏区（不是半透明蒙层）——否则底下还没出帧的画面会透出来，比空态更糟。
+- 淡出收尾要把 `visibility` 一起切到 hidden（延迟到过渡结束），否则透明遮罩仍拦点击/滚动，投屏交互全废。
+- spinner 用 `--primary`（琥珀），跟品牌色一致，不新造第三种橙。
+
+**待煊拍板**
+
+- spinner 尺寸 56px、淡出 0.42s 是否合适。
+- 小字文案沿用「正在接上浏览器画面…」还是换个说法。
+
