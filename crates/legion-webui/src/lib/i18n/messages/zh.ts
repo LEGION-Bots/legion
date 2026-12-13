@@ -47,6 +47,7 @@ export const zh = {
     calendar: "我的日程",
     memory: "资料库",
     schedule: "闹钟",
+    messages: "你的消息",
     mcp: "连接器",
     skills: "Skills",
     account: "账户",
@@ -2917,6 +2918,29 @@ export const zh = {
   mailFlight: {
     /** ⚠️ 是「投进邮局」不是「对方已收到」—— 语义见 lib/mail/flight.ts */
     delivered: "信已投进邮局",
+  },
+
+  /**
+   * ⭐ 「你的消息」（#1467）—— 用户通知中心，轻量卡片列表。
+   *
+   * ⚠️ 全是**界面文字**。消息的主题 / 摘要 / 发件人是后端数据，原文展示，不翻译。
+   */
+  messages: {
+    title: "你的消息",
+    /** 尚未加载（首次）。 */
+    loading: "正在读消息…",
+    /** 一条都没有。 */
+    empty: "还没有消息",
+    /** 读失败 —— 跟「没有消息」分开说，别让用户以为自己的信没了。 */
+    loadError: (message: string) => `读消息失败：${message}`,
+    /** 等我回信的标记（expectsReply=true）。 */
+    needsReply: "等你回应",
+    /** 知会标记（expectsReply=false）—— 读过就行，不欠回。 */
+    fyi: "知会",
+    /** 卡片主题被截断时的 title 提示（hover 看全文）。 */
+    hoverForFull: "悬停看全文",
+    /** 手动刷新按钮（自动推送尚无通道时的兜底）。 */
+    refresh: "刷新消息",
   },
 
 };

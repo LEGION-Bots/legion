@@ -1,6 +1,7 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { scheduleMockHandlers } from "../schedule/mock";
+import { messagesMockHandlers } from "../messages/model";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
 import {
@@ -2161,6 +2162,11 @@ export const mockHandlers: MockHandlers = {
   //    `legion_core::schedule::board` 一份（那边有跨 DST 的测试钉着）。
   //    快通道里某些边界（本地时刻不存在 / 23 小时那天）它就是不对的 ——
   //    那是**故意的**：让「界面自己算日期」这类代码无处藏身。
+  // ⭐ 「你的消息」（#1467）—— 快通道读假数据，真通道走 user_messages command。
+  userMessages: async (args) => {
+    await maybeDelay();
+    return messagesMockHandlers.userMessages(args);
+  },
   scheduleBoard: async (args) => {
     await maybeDelay();
     return scheduleMockHandlers.scheduleBoard(args);

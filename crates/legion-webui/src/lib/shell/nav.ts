@@ -21,6 +21,7 @@ export type NavId =
   | "calendar"
   | "memory"
   | "schedule"
+  | "messages"
   | "mcp"
   | "skills"
   | "account"

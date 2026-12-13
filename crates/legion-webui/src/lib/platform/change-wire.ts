@@ -61,6 +61,7 @@ import { ipc, type UnlistenFn } from "$lib/ipc";
 import { todoStore } from "$lib/todo/store.svelte";
 import { modelsStore } from "$lib/models/store.svelte";
 import { scheduleStore } from "$lib/schedule/store.svelte";
+import { messagesStore } from "$lib/messages/store.svelte";
 
 /**
  * 哪个域变了 ⇒ 谁来刷新。
@@ -112,6 +113,19 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
    */
   schedule: () => {
     void scheduleStore.refresh();
+  },
+  /**
+   * ⭐ 「你的消息」（#1467）—— 接口预留。
+   *
+   * ⚠️ 当前后端**不会**主动发 `domain:changed{messages}`：agent→user 的落信在
+   *    `legion-mail::post()`，那一层没有 AppHandle，发事件得把 notifier 一路传进壳 ——
+   *    那是 issue 第 4 条「云端通道」那单的活，本版不做。
+   *    所以这里只是把 handler 接好：**等真通道那单开始发事件，这一行自动生效**。
+   *    在那之前，面板靠首次 ensureLoaded + 用户手动刷新拿新消息（不是假绿：
+   *    注释说清了它现在不响）。
+   */
+  messages: () => {
+    void messagesStore.refresh();
   },
 };
 
