@@ -68,6 +68,27 @@ export function wheelPixels(
   return { deltaX: deltaX * factor, deltaY: deltaY * factor };
 }
 
+export type DragPhase = "down" | "move" | "up";
+
+/** Pointer 事件类型 → 拖拽 phase。只认这三种，其余（含 cancel）返回 null。 */
+export function dragPhase(type: string): DragPhase | null {
+  switch (type) {
+    case "pointerdown":
+      return "down";
+    case "pointermove":
+      return "move";
+    case "pointerup":
+      return "up";
+    default:
+      return null;
+  }
+}
+
+/** PointerEvent.button → 协议里的鼠标键名（默认 left）。 */
+export function dragButton(button: number): "left" | "right" | "middle" {
+  return button === 2 ? "right" : button === 1 ? "middle" : "left";
+}
+
 export type InputKey =
   | { kind: "text"; text: string }
   | { kind: "key"; key: string };

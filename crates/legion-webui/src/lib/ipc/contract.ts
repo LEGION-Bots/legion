@@ -2949,6 +2949,17 @@ export interface Commands {
             deltaX: number;
             deltaY: number;
           }
+        | {
+            /** 拖拽的一段：down/move/up 各发一条，靠 buttons 掩码维持按住态。 */
+            kind: "mouse";
+            /** 帧内归一化坐标 0..1 */
+            nx: number;
+            ny: number;
+            /** 按住的键，默认 left */
+            button?: "left" | "right" | "middle";
+            /** down=按下 / move=按住移动 / up=抬起 */
+            phase: "down" | "move" | "up";
+          }
         | { kind: "text"; text: string }
         /** 具名特殊键：Enter/Backspace/Tab/Escape/方向键/Delete/Home/End */
         | { kind: "key"; key: string };

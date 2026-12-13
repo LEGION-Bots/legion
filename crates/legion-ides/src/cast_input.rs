@@ -53,7 +53,7 @@
 use std::path::Path;
 
 use computer_use::browser::{self, BrowserCommand, BrowserOptions};
-use computer_use::MouseButton;
+use computer_use::{MouseButton, MousePhase};
 use serde_json::Value;
 
 /// 单条输入命令的超时。输入是人工低频操作，卡 5 秒就该报错而不是挂着。
@@ -89,6 +89,18 @@ impl ClickButton {
     }
 }
 
+/// 拖拽的一段（phase）。前端 pointerdown/move/up 映射成 down/move/up。
+fn drag_phase(raw: Option<&str>) -> Result<MousePhase, String> {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "down" => Ok(MousePhase::Down),
+        "move" => Ok(MousePhase::Move),
+        "up" => Ok(MousePhase::Up),
+        other => Err(format!(
+            "拖拽 phase 不认识：{other}（只支持 down / move / up）"
+        )),
+    }
+}
+
 /// 一条输入事件。解析与纠错留在这一层（壳 main.rs 只收参数转发）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputAction {
@@ -105,6 +117,13 @@ pub enum InputAction {
         ny: f64,
         delta_x: f64,
         delta_y: f64,
+    },
+    /// 拖拽的一段。`nx/ny` 帧内归一化坐标，`button` 按住的键，`phase` 是 down/move/up。
+    Mouse {
+        nx: f64,
+        ny: f64,
+        button: ClickButton,
+        phase: MousePhase,
     },
     /// 插入可打印文本（含中文）——`Input.insertText`。
     Text(String),
@@ -170,6 +189,18 @@ impl InputAction {
                     delta_y,
                 })
             }
+            "mouse" => {
+                let nx = normalized(event, "nx")?;
+                let ny = normalized(event, "ny")?;
+                let button = ClickButton::parse(event.get("button").and_then(|v| v.as_str()))?;
+                let phase = drag_phase(event.get("phase").and_then(|v| v.as_str()))?;
+                Ok(Self::Mouse {
+                    nx,
+                    ny,
+                    button,
+                    phase,
+                })
+            }
             "text" => {
                 let text = event
                     .get("text")
@@ -191,7 +222,7 @@ impl InputAction {
                 Ok(Self::Key(key.to_string()))
             }
             other => Err(format!(
-                "不认识的输入类型：{other}（只支持 click / wheel / text / key）"
+                "不认识的输入类型：{other}（只支持 click / wheel / mouse / text / key）"
             )),
         }
     }
@@ -294,6 +325,21 @@ pub fn cast_input(profile: &Path, action: InputAction) -> Result<(), String> {
                 dy: delta_y,
             }
         }
+        InputAction::Mouse {
+            nx,
+            ny,
+            button,
+            phase,
+        } => {
+            let (x, y) = page_point(&opts, &target, nx, ny)?;
+            BrowserCommand::RawMouse {
+                target: Some(target.clone()),
+                x,
+                y,
+                button: button.mouse_button(),
+                phase,
+            }
+        }
     };
 
     browser::run(command, &opts).map_err(|e| format!("投屏输入失败：{e}"))?;
@@ -370,6 +416,48 @@ mod tests {
                 delta_y: 100.0,
             }
         );
+    }
+
+    #[test]
+    fn parse_mouse_keeps_phase_and_button() {
+        for (phase_str, expected) in [
+            ("down", MousePhase::Down),
+            ("move", MousePhase::Move),
+            ("up", MousePhase::Up),
+        ] {
+            let a = InputAction::parse(&json!({
+                "kind": "mouse", "nx": 0.4, "ny": 0.6,
+                "button": "left", "phase": phase_str,
+            }))
+            .unwrap();
+            assert_eq!(
+                a,
+                InputAction::Mouse {
+                    nx: 0.4,
+                    ny: 0.6,
+                    button: ClickButton::Left,
+                    phase: expected,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn parse_rejects_bad_drag_phase_and_coords() {
+        let err = InputAction::parse(&json!({
+            "kind": "mouse", "nx": 0.5, "ny": 0.5, "phase": "drag"
+        }))
+        .unwrap_err();
+        assert!(err.contains("down / move / up"), "{err}");
+        // phase 缺失也要报错（不能默认成 down —— 那会在没按住时误发按下）
+        assert!(InputAction::parse(&json!({
+            "kind": "mouse", "nx": 0.5, "ny": 0.5
+        }))
+        .is_err());
+        assert!(InputAction::parse(&json!({
+            "kind": "mouse", "nx": 1.5, "ny": 0.5, "phase": "down"
+        }))
+        .is_err());
     }
 
     #[test]
