@@ -33,6 +33,7 @@ export const en: Messages = {
     calendar: "My calendar",
     memory: "Library",
     schedule: "Alarms",
+    messages: "Your messages",
     mcp: "Connectors",
     skills: "Skills",
     account: "Account",
@@ -2048,6 +2049,25 @@ export const en: Messages = {
   mailFlight: {
     /** Delivered to the post office, NOT "recipient has read it" — see lib/mail/flight.ts */
     delivered: "Letter sent to the post office",
+  },
+
+  /** "Your messages" (#1467) — lightweight notification card list. */
+  messages: {
+    title: "Your messages",
+    /** Not loaded yet (first time). */
+    loading: "Loading messages…",
+    /** No messages at all. */
+    empty: "No messages yet",
+    /** Load failed — distinct from "no messages": don't make users think their mail vanished. */
+    loadError: (message: string) => `Failed to load messages: ${message}`,
+    /** Badge for expectsReply=true — needs the user's decision. */
+    needsReply: "Needs your reply",
+    /** Badge for expectsReply=false — FYI, no reply owed. */
+    fyi: "FYI",
+    /** title hint when a subject is truncated (hover for full text). */
+    hoverForFull: "Hover for full text",
+    /** Manual refresh button (fallback while there's no auto-push channel). */
+    refresh: "Refresh messages",
   },
 
 };

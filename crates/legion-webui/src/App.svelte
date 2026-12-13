@@ -166,6 +166,8 @@ import { cn } from "$lib/utils.js";
     Plug,
     // ⭐ 闹钟（定时任务）—— 2026-12-08 接上骨架，见 navMain 里那条注释
     Clock,
+    // ⭐ 「你的消息」（#1467）—— 用户通知中心入口
+    Mail,
     ChevronsUpDown,
     ChevronRight,
     Plus,
@@ -609,6 +611,14 @@ const drafts = createDraftStore();
       id: "schedule" as const,
       title: t().nav.schedule,
       icon: Clock,
+      items: [] as { title: string }[],
+    },
+    {
+      // ⭐ 「你的消息」（#1467）—— 用户通知中心，轻量卡片列表。
+      //    面板自己从 messagesStore 取数据，registry 里已登记，点开即用。
+      id: "messages" as const,
+      title: t().nav.messages,
+      icon: Mail,
       items: [] as { title: string }[],
     },
     { id: "mcp" as const, title: t().nav.mcp, icon: Plug, items: [] as { title: string }[] },

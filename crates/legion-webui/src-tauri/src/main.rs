@@ -2572,6 +2572,9 @@ mod tray;
 /// ⭐ 最近打开文档历史的 IPC 转发（#1468）—— 只转发，去重/裁剪/排序全在 core。
 mod doc_history_cmds;
 mod schedule_cmds;
+/// ⭐ **「你的消息」用户通知中心**（#1467）—— 只读地把 user@legion.local 的已投递信
+/// 转成前端卡片列表数据，一行业务判断都没有（全在 legion-mail）。
+mod user_messages_cmds;
 /// ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
 ///
 /// ⚠️ 为什么在壳不在 core：`install()` 要**退出/重启进程**、`pkexec` 弹的是
@@ -3971,6 +3974,8 @@ fn main() {
             // ⚠️ 加一个命令就得在这儿加一行：**漏了不报错**，
             // 只在真环境报 `Command not found`（快通道 mock 不走 Rust）。
             // 而 `crates/legion-webui` 那边没有「命令清单」闸门能替你兜住。
+            // ⭐ #1467 用户通知中心：给用户看的消息列表（只读）。
+            user_messages_cmds::user_messages,
             schedule_cmds::schedule_board,
             schedule_cmds::list_schedule_alarms,
             schedule_cmds::get_schedule_alarm,

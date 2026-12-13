@@ -21,6 +21,9 @@ export type { AccountInfo, LlmAuthIssue };
 // 充值（#655）—— 形状定义在 `account/payment.ts`（纯逻辑档），这里只转发。
 import type { PaymentOrder, PaymentPlan } from "../account/payment";
 export type { PaymentOrder, PaymentPlan };
+// 「你的消息」（#1467）—— 形状在 messages/model，这里只转发给契约。
+import type { UserInboxMessage } from "../messages/model";
+export type { UserInboxMessage };
 
 /**
  * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
@@ -3778,6 +3781,12 @@ export interface Commands {
   };
 
   /** ⭐ 读 todo 自动通知的总开关（省 token 那道）。true = 会发唤醒信。 */
+  // ============ ⭐ 「你的消息」（#1467 用户通知中心）============
+  //
+  // user@legion.local 的已投递信 —— 只读。地址写死在后端（前端传不了别人的），
+  // 返回按时间倒序。第 4 条 dgc 云端公告暂不做，但 UserMessage.channel 已留接口。
+  userMessages: { args: { limit?: number }; result: UserInboxMessage[] };
+
   getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
   /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */
   setTodoNotifyEnabled: { args: { enabled: boolean }; result: void };
@@ -4687,7 +4696,7 @@ export type DomainChangedEvent = {
  * | `models` | 登录/登出/启动后台拉到 —— 平台模型清单变了（#612 / 2026-11-17）|
  * | `agents` | agent 通过 tool 建 / 改 / 移了伙伴（2026-12-07）|
  */
-export type PlatformDomain = "todo" | "models" | "agents" | "schedule";
+export type PlatformDomain = "todo" | "models" | "agents" | "schedule" | "messages";
 
 /**
  * 快捷键配置的形状：`命令 id → 组合串 / null`。

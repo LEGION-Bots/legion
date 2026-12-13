@@ -23,6 +23,7 @@ import type { Component } from "svelte";
 import TodoPanel from "$lib/todo/TodoPanel.svelte";
 import McpPanel from "$lib/mcp/McpPanel.svelte";
 import SchedulePanel from "$lib/schedule/SchedulePanel.svelte";
+import MessagesPanel from "$lib/messages/MessagesPanel.svelte";
 import type { NavId } from "$lib/shell/nav";
 
 /** 一个平台模块。 */
@@ -50,6 +51,8 @@ export const platformModules: PlatformModule[] = [
   //    ⚠️ 别因为「它还没接线」就把这条摘掉 —— 摘掉之后左栏那一项点了会退回 stage，
   //       表现为「点了没反应」（`App.svelte` 里那条注释说的就是这件事）。
   { id: "schedule", component: SchedulePanel },
+  // ⭐ 「你的消息」（#1467）—— 用户通知中心，面板自己从 messagesStore 取数据。
+  { id: "messages", component: MessagesPanel },
 ];
 
 /** 查表：这个 nav id 有模块吗？ */
