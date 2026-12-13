@@ -54,7 +54,10 @@ fn snippet_of(m: &legion_mail::read::VisibleMessage, max: usize) -> String {
 /// ⚠️ 身份不从参数来：`user@legion.local` 是常量，前端传不了别人的地址。
 /// 这是「用户只能看自己的消息」的结构性保证 —— 不给前端传 `addr` 的机会。
 #[tauri::command]
-pub fn user_messages(db: State<'_, TodoDb>, limit: Option<usize>) -> Result<Vec<serde_json::Value>, String> {
+pub fn user_messages(
+    db: State<'_, TodoDb>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
     let db = db.get()?;
 
     // user@legion.local 是保留地址，parse 一定能过；写死在这里（不让前端传）。

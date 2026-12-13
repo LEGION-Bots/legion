@@ -2572,14 +2572,14 @@ mod tray;
 /// ⭐ 最近打开文档历史的 IPC 转发（#1468）—— 只转发，去重/裁剪/排序全在 core。
 mod doc_history_cmds;
 mod schedule_cmds;
-/// ⭐ **「你的消息」用户通知中心**（#1467）—— 只读地把 user@legion.local 的已投递信
-/// 转成前端卡片列表数据，一行业务判断都没有（全在 legion-mail）。
-mod user_messages_cmds;
 /// ⭐ **自更新**（#700 S4b）—— 检查 / 下载 / 安装。
 ///
 /// ⚠️ 为什么在壳不在 core：`install()` 要**退出/重启进程**、`pkexec` 弹的是
 /// 这个进程的父窗口 —— core 不依赖 tauri，也没有「进程」这个概念。
 mod update_cmds;
+/// ⭐ **「你的消息」用户通知中心**（#1467）—— 只读地把 user@legion.local 的已投递信
+/// 转成前端卡片列表数据，一行业务判断都没有（全在 legion-mail）。
+mod user_messages_cmds;
 /// ⭐ 视频站的封面 + 标题（#719 第二刀）—— **纯翻译**，业务在 `legion_core::video`。
 mod video_cmds;
 // ⭐ 微信 iLink 的绑定入口（扫码登录 / 绑定状态 / 解绑）—— 2026-11-29
