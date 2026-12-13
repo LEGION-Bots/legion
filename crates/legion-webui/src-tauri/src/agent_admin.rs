@@ -33,6 +33,26 @@
 
 use legion_core::ports::{AgentAdmin, AgentDraft, AgentPatch, AgentRemoval};
 use legion_core::{AgentProfile, FsProfileStore, ProfileStore};
+use std::sync::{Arc, OnceLock};
+
+/// 移除 agent 前的「卸载运行态」钩子（#1523）。
+///
+/// 真实现住在壳的 `AgentService`（它够得到 `IdesAgentHost`）；这里只认这个形状。
+/// 用闭包而不是直接持 `AgentService`：`agent_admin` 是工具侧/IPC 共用的薄层，
+/// 不该反过来依赖装配层的具体类型（同 `DeliveryEnsurer` 的套路）。
+type AgentUnloader = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+static AGENT_UNLOADER: OnceLock<AgentUnloader> = OnceLock::new();
+
+/// `setup` 里注入卸载钩子（重复注入忽略，同 `TauriAgentAdmin::attach_app`）。
+///
+/// ⚠️ 没注入 = no-op（测试 / 极早期 / 没开 agent 能力的环境）：那些场景里
+/// 本来就没有预热过的 host 要卸，rename 不会撞 redb 锁。
+pub(crate) fn attach_agent_unloader(unloader: AgentUnloader) {
+    if AGENT_UNLOADER.set(unloader).is_err() {
+        eprintln!("[legion] agent 卸载钩子已经填过了 —— 忽略第二次");
+    }
+}
 
 /// 工具侧的 `AgentAdmin` 实现 —— 壳的一层薄转手。
 ///
@@ -269,6 +289,20 @@ pub(crate) fn delete_profile(id: &str) -> Result<AgentRemoval, String> {
                 "读组织配置失败，不知道谁是总管 ⇒ 不敢移除（怕删到总管）：{e}"
             ))
         }
+    }
+
+    // ⭐⭐ **先卸载运行态，再 rename**（#1523）—— 顺序是这件事的全部：
+    //
+    // 已被预热过的 agent 持着 `memory.redb` 的文件锁。整目录 rename 进废纸篓时，
+    // Windows 会报 `os error 5`（拒绝访问），macOS 上也可能留下一个「目录已挪走、
+    // 但内存里的 host 还在跑」的野实例。必须先让它的后台循环停下、把 redb 句柄
+    // 放掉，rename 才安全。
+    //
+    // ⚠️ 放在总管检查**之后**：不能删的人（总管）连卸载都不该发生。
+    // ⚠️ 卸载失败 ⇒ **不碰盘上的数据**、带原因返回：否则 Windows 上又会退化成
+    //    一句莫名其妙的 `os error 5`，把真原因藏起来。
+    if let Some(unloader) = AGENT_UNLOADER.get() {
+        unloader(id).map_err(|e| format!("移除前卸载 agent 运行态失败（没动盘上的数据）：{e}"))?;
     }
 
     let store = FsProfileStore::new(legion_core::default_profiles_root());

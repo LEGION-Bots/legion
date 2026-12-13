@@ -340,10 +340,14 @@ pub trait AgentEventSink: Send + Sync {
 /// **内部怎么不阻塞是实现的事**（可以起线程 / 用 channel）。
 /// **trait 不预设并发模型** —— 这样进程内多实例（D10）怎么调度都行。
 ///
-/// ## ⚠️ 现在**没有** `stop` / `destroy`（有意）
+/// ## ⚠️ 生命周期的第五个口：`destroy`（#1523，2026-12-13 加）
 ///
-/// 「进出口没那么多」—— 没有"要停一个 agent"的需求时，加了就是猜。
-/// 将来真需要（比如卸载工作台、关窗口）再加 —— 那时是**加一个方法**，不是重构。
+/// 原来这里只有四个口、有意不加 `stop` / `destroy`——「没有需求时加了就是猜」。
+/// 现在需求来了：**移除一个 agent 到废纸篓**时，必须先卸载它的运行态、放掉
+/// `memory.redb` 的文件锁，否则整目录 `rename` 会失败（Windows `os error 5`）。
+/// ⇒ 兑现当年那句「将来真需要再加一个方法」——只加 [`AgentHost::destroy`] 这一个口，
+///   不重构前四个。跟 `abort` 的分工：`abort` 只打断当前一轮、实例还在；
+///   `destroy` 是**终止实例本身**、释放它持有的全部资源（含 redb）。
 pub trait AgentHost {
     /// 一次实例化产出的把手（实现自己决定是什么：id / `Arc<Agent>` / …）
     type Handle;
@@ -428,6 +432,27 @@ pub trait AgentHost {
     /// 当前没有 turn 在跑时调用 ⇒ 上游 `abort()` 就置个标志，下一轮开始会复位。
     /// **不报错** —— 「按了 STOP 但正好已经跑完了」是正常竞态，不是错误。
     fn abort(&self, handle: &Self::Handle) -> Result<(), HostError>;
+
+    /// ⑤ **卸载一个 agent 的运行态**（#1523）—— 停掉它的后台循环、放掉
+    ///   `memory.redb` 文件锁，并从宿主表里摘掉它。
+    ///
+    /// # 用在哪
+    /// 移除 agent 到废纸篓的**前置步骤**：必须先 `destroy`，再 rename profile 目录。
+    /// 顺序反了就会撞文件锁（`Database already open` / Windows `os error 5`）。
+    ///
+    /// # 语义（实现方必须兑现）
+    /// - **返回即资源已释放**：调用方据此确信此刻可以安全 rename / 删目录。
+    ///   `abort` 是「请求打断、立刻返回」，`destroy` 反过来是**等收尾完成才返回**。
+    /// - **幂等**：没有这个 agent（没建过 / 已卸载）⇒ 返回 `Ok(())`，不报错。
+    ///   移除场景里「它从没预热过」是正常竞态，不是错误。
+    /// - ⚠️ 停机后**不要再 `submit`** —— 循环已经不在了，消息只会躺在队列里。
+    ///
+    /// # 同步签名，内部怎么等由实现方定
+    /// 上游的停机接口是 async（`shutdown_ref(&self)`），但本 trait 是同步契约
+    /// （调用方在 tauri 命令、agent 工具执行体里，不能要求它们改 async）。
+    /// ⇒ 实现方自己起 runtime 驱动那个 async 停机；**别复用宿主的 runtime**
+    ///   （移除可能从 agent 自己的执行体发起，在宿主 runtime 里再 `block_on` 会 panic）。
+    fn destroy(&self, handle: &Self::Handle) -> Result<(), HostError>;
 }
 
 /// ⭐ **调一个工作台的工具** —— 工作台工具执行体跟 MCP 连接之间的那层。

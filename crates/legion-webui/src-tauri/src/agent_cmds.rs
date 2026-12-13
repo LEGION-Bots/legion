@@ -1321,6 +1321,39 @@ impl AgentService {
         })
     }
 
+    /// ⭐ **卸载一个 agent 的运行态**（#1523）—— 移除到废纸篓的前置步骤。
+    ///
+    /// 调 `IdesAgentHost::destroy`：停后台循环、放掉 `memory.redb` 文件锁、
+    /// 从 host 表里摘掉它。返回即资源已释放，调用方随后可以安全 rename profile 目录。
+    /// 幂等（没预热过也 Ok）—— 由 `agent_admin::delete_profile` 在 rename 前调。
+    pub fn destroy_agent(&self, id: &str) -> Result<(), String> {
+        // ⚠️ 同时也从 `created` 表摘掉：否则重建同名 agent 时 `ensure_created`
+        //    会以为它还在、跳过 create ⇒ 新实例起不来（生命周期表必须跟 host 表同步）。
+        self.host
+            .destroy(&id.to_string())
+            .map_err(|e| e.to_string())?;
+        self.created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        Ok(())
+    }
+
+    /// ⭐ **把「移除前卸载」钩子装进 `agent_admin`**（#1523）—— `setup` 里调。
+    ///
+    /// 用 `Weak` 捕获自己：钩子是进程级 `OnceLock`，持 `Arc` 会让 `AgentService`
+    /// 永远不被回收（虽然它本来就是进程级，但不必制造这个环）。upgrade 失败
+    /// 只在关停途中发生 —— 那时也该走了，报错即可。
+    pub fn attach_agent_unloader(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        crate::agent_admin::attach_agent_unloader(Arc::new(move |id| {
+            let svc = weak
+                .upgrade()
+                .ok_or_else(|| "agent 服务已在关停，无法卸载".to_string())?;
+            svc.destroy_agent(id)
+        }));
+    }
+
     /// ⭐ **给文档展示口填窗口句柄**（2026-11-23）—— 由 `main.rs` 的 `setup` 调。
     ///
     /// ## ⚠️ 为什么不在 `new()` 里做

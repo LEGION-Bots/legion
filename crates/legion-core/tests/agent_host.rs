@@ -37,6 +37,8 @@ struct FakeHost {
     busy: RefCell<std::collections::HashSet<String>>,
     /// 收到过几次 abort（按 handle 数）—— 用来断言「STOP 真的送到了内核」
     aborted: RefCell<std::collections::HashMap<String, usize>>,
+    /// 被 destroy 掉的 handle（#1523）—— 用来断言「移除真的先卸载了运行态」
+    destroyed: RefCell<std::collections::HashSet<String>>,
     /// **收到过的每条输入，按顺序** —— 用来断言「谁说的」这个信息没在
     /// 契约里丢掉（#292 / #276：`submit` 收 `Input` 而不是裸 `&str`）。
     received: RefCell<Vec<Input>>,
@@ -129,6 +131,16 @@ impl AgentHost for FakeHost {
             return Err(HostError::NoSuchAgent(handle.clone()));
         }
         *self.aborted.borrow_mut().entry(handle.clone()).or_insert(0) += 1;
+        Ok(())
+    }
+
+    fn destroy(&self, handle: &Self::Handle) -> Result<(), HostError> {
+        // 桩也遵守契约的两个要点（#1523）：
+        // ① 幂等 —— 没建过 / 已卸载过都 Ok（移除场景里这是正常竞态）。
+        // ② 真从「活跃表」摘掉 —— sink 拿掉，之后 submit 会 NoSuchAgent，
+        //    模拟「停机后循环不在了，消息只会躺在队列里」。
+        self.sinks.borrow_mut().remove(handle);
+        self.destroyed.borrow_mut().insert(handle.clone());
         Ok(())
     }
 }
@@ -463,19 +475,23 @@ fn 内核失败能被表达出来() {
 // ============ ③ 这个契约为什么"够用" ============
 
 #[test]
-fn 进出口只有三个_不需要更多() {
+fn 进出口按需求长到五个_依然不多() {
     // 这条测试是**文档**：如果有人想往 AgentHost 上加方法，
-    // 先回答"这是第几个进出口？" —— 煊说过「进出口没那么多」。
+    // 先回答"这是第几个进出口、哪个需求逼出来的" —— 煊说过「进出口没那么多」。
     //
-    // 现在三个：create（实例化 + 装事件出口）/ submit（投消息）/ is_busy（读忙闲）。
-    // 没有 stop / destroy / list / status —— 没有需求就别加。
+    // 五个，各有明确需求，没有一个是「将来可能要」：
+    // - create（实例化 + 装事件出口）/ submit（投消息）/ is_busy（读忙闲）
+    // - abort（2026-10 加，用户按 STOP 要打断当前一轮）
+    // - destroy（#1523，2026-12-13 加，移除 agent 前要先放掉 redb 文件锁）
     //
-    // ⚠️ `is_busy` 是 2026-10-24 加的第二个读方法，理由：
-    //    上游明确说「**不要靠事件维护忙闲状态**」（万一 `Done` 没发出去，
-    //    靠事件重建的状态会永久失真）⇒ 必须能直接读内核真实状态。
+    // 依然没有 list / status / stop —— 没有需求就别加。destroy 不是 stop：
+    // abort 只打断一轮、实例还在，destroy 是终止实例、释放全部资源。
+    //
+    // ⚠️ `is_busy` 的理由（2026-10-24）：上游明确说「**不要靠事件维护忙闲状态**」
+    //    （万一 `Done` 没发出去，靠事件重建的状态会永久失真）⇒ 直接读内核真实状态。
     //
     // 实现上怎么保证？靠 **review**，不靠测试。
-    let _ = "AgentHost 只有 create / submit / is_busy";
+    let _ = "AgentHost = create / submit / is_busy / abort / destroy";
 }
 
 #[test]
@@ -590,6 +606,28 @@ fn submit_能区分_user_和_system() {
         "⭐ system 必须能表达出来 —— 否则「继续」只能伪装成用户消息"
     );
     assert!(got[2].is_user());
+}
+
+#[test]
+fn destroy_幂等_且摘表后不能再submit() {
+    let host = FakeHost::default();
+    let h = host
+        .create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
+
+    // 第一次 destroy：记下 handle。
+    host.destroy(&h).unwrap();
+    assert!(host.destroyed.borrow().contains(&h));
+
+    // 第二次 destroy（幂等）：不报错。移除场景里「已经没了」是正常竞态。
+    host.destroy(&h).unwrap();
+
+    // 停机后循环不在了 ⇒ submit 找不到出口，报错（不能假成功）。
+    let e = host.submit(&h, Input::user("喂")).unwrap_err();
+    assert_eq!(e, HostError::NoSuchAgent(h));
+
+    // 从没建过的 agent 直接 destroy 也 Ok（幂等）。
+    host.destroy(&"从来没建过".to_string()).unwrap();
 }
 
 #[test]

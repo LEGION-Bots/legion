@@ -3700,6 +3700,10 @@ fn main() {
                         // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ agent 建了新伙伴，界面不刷新（不报错）。
                         svc.attach_agent_admin(app.handle().clone());
+                        // ⭐ 移除 agent 前先卸载运行态（#1523）—— 同一时序、同一句。
+                        //    ⚠️ 漏了这一行 ⇒ 移除预热过的 agent 仍撞 redb 锁（不报错，
+                        //       只在 rename 时失败）—— 跟上面几条同类的静默失效。
+                        svc.attach_agent_unloader();
                         // ⭐ 投递前按需预热（方案 B）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ 总管建的人若前端没预热，传呼叫不醒（不报错）。
                         svc.attach_delivery_ensurer(app.handle().clone());
