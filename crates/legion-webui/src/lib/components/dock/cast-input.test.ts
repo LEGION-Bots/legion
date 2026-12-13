@@ -4,6 +4,8 @@ import {
   normalizedPoint,
   wheelPixels,
   keyEvent,
+  dragPhase,
+  dragButton,
   SPECIAL_KEYS,
   isImeComposing,
   imeText,
@@ -151,5 +153,26 @@ describe("imeText — 隐藏 textarea 取值", () => {
 
   it("多字符一次送出（粘贴 / 软键盘成词）", () => {
     expect(imeText(IME_SENTINEL + "你好世界")).toBe("你好世界");
+  });
+});
+
+describe("拖拽 pointer → phase / button", () => {
+  it("三种 pointer 事件映射成 down/move/up", () => {
+    expect(dragPhase("pointerdown")).toBe("down");
+    expect(dragPhase("pointermove")).toBe("move");
+    expect(dragPhase("pointerup")).toBe("up");
+  });
+
+  it("cancel / click 等其它事件返回 null（不误发拖拽）", () => {
+    expect(dragPhase("pointercancel")).toBeNull();
+    expect(dragPhase("click")).toBeNull();
+    expect(dragPhase("")).toBeNull();
+  });
+
+  it("button 映射：0/2/1 → left/right/middle，未知也归 left", () => {
+    expect(dragButton(0)).toBe("left");
+    expect(dragButton(2)).toBe("right");
+    expect(dragButton(1)).toBe("middle");
+    expect(dragButton(3)).toBe("left");
   });
 });

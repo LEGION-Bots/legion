@@ -63,6 +63,8 @@
     normalizedPoint,
     wheelPixels,
     keyEvent,
+    dragPhase,
+    dragButton,
     isImeComposing,
     imeText,
     IME_SENTINEL,
@@ -198,6 +200,8 @@
   }
 
   function onFrameClick(e: MouseEvent) {
+    // 拖拽刚结束会补发一个 click —— 那段已经发过 down/move/up，不能再叠一次单击。
+    if (suppressClick) { suppressClick = false; return; }
     // 点画面 ⇒ 键盘焦点交给隐藏 textarea（IME 要落在可编辑元素上）。
     focusIme();
     const img = frameEl;
@@ -229,6 +233,95 @@
 
   // ─── 输入法（IME）输入 ──────────────────────────────────────────────────
   //
+  // ─── 拖拽：按住 → 连续 move → 抬起（拉验证码滑条）─────────────────────────
+  //
+  // OMB 的 pointer 状态机：pointerdown 记状态 + setPointerCapture，pointermove
+  // 在按住时发带 buttons 掩码的 mouseMoved，pointerup 抬起。后端一条命令一连接，
+  // 靠事件自带的 buttons 掩码维持按住态（实测三段独立连接不丢状态）。
+  // 与 click 分开：拖拽发的是 `kind:mouse`，不碰 click 语义。
+
+  // 位移阈值：低位移是单击（走原 RawClick），超阈值才是拖拽。
+  // 单击若也走 down/up，会和 click 的 RawClick 叠成双击 —— 所以 down 延迟到
+  // 第一次超阈值的 move 才补发，纯单击根本不进这条链。
+  const DRAG_THRESHOLD_PX = 4;
+
+  let pointerDown = false;   // 本次按下是否还活着
+  let dragStarted = false;   // 是否已越阈值、发过 down（真拖拽）
+  let startX = 0;
+  let startY = 0;
+  let dragBtn: "left" | "right" | "middle" = "left";
+  let suppressClick = false; // 拖拽后浏览器补发的 click 要吞掉
+  let rafId = 0;
+  let pendingMove: { nx: number; ny: number } | null = null;
+
+  /** rAF 合帧：一帧最多一条 move，别每个 pointermove 都发（否则一秒几百条 IPC）。 */
+  function flushMove() {
+    rafId = 0;
+    if (!dragStarted || !pendingMove) return;
+    const { nx, ny } = pendingMove;
+    pendingMove = null;
+    void sendInput({ kind: "mouse", nx, ny, button: dragBtn, phase: "move" });
+  }
+
+  function onFramePointerDown(e: PointerEvent) {
+    const img = frameEl;
+    if (!img) return;
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    const box = img.getBoundingClientRect();
+    const pt = normalizedPoint(rectOf(img), e.clientX - box.left, e.clientY - box.top);
+    if (!pt) return; // 点在 contain 黑边上，丢弃
+    focusIme();
+    pointerDown = true;
+    dragStarted = false;
+    suppressClick = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    dragBtn = dragButton(e.button);
+    pendingMove = null;
+    // 捕获指针：拖出 img 边界仍收得到 move/up，滑条拖到边也不会断。
+    try { img.setPointerCapture(e.pointerId); } catch { /* i18n-exempt: 技术注释，非 UI 文案 */ }
+    // 故意不发 down —— 等确认是拖拽（超阈值）再补发，纯单击留给 click/RawClick。
+  }
+
+  function onFramePointerMove(e: PointerEvent) {
+    if (!pointerDown) return;
+    const img = frameEl;
+    if (!img) return;
+    if (!dragStarted) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD_PX) return;
+      // 首次越阈值：在起点补发 down，再进入拖拽态。
+      dragStarted = true;
+      suppressClick = true;
+      const box = img.getBoundingClientRect();
+      const startPt = normalizedPoint(rectOf(img), startX - box.left, startY - box.top);
+      if (startPt) void sendInput({ kind: "mouse", nx: startPt.nx, ny: startPt.ny, button: dragBtn, phase: "down" });
+    }
+    const box = img.getBoundingClientRect();
+    const pt = normalizedPoint(rectOf(img), e.clientX - box.left, e.clientY - box.top);
+    if (!pt) return;
+    pendingMove = pt;
+    if (!rafId) rafId = requestAnimationFrame(flushMove);
+  }
+
+  function endDrag(e: PointerEvent) {
+    if (!pointerDown) return;
+    pointerDown = false;
+    const img = frameEl;
+    if (img) { try { img.releasePointerCapture(e.pointerId); } catch { /* i18n-exempt: 技术注释，非 UI 文案 */ } }
+    if (!dragStarted) return; // 纯单击：不碰远端，交给 click/RawClick
+    // 真拖拽：冲掉最后一帧 move（保证落点=松手位置）+ 发 up。
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; flushMove(); }
+    dragStarted = false;
+    pendingMove = null;
+    if (!img) return;
+    const box = img.getBoundingClientRect();
+    const pt = normalizedPoint(rectOf(img), e.clientX - box.left, e.clientY - box.top);
+    if (pt) void sendInput({ kind: "mouse", nx: pt.nx, ny: pt.ny, button: dragBtn, phase: "up" });
+  }
+
+  function onFramePointerUp(e: PointerEvent) { endDrag(e); }
+  function onFramePointerCancel(e: PointerEvent) { endDrag(e); }
+
   // `<img>` 不是可编辑元素，OS 输入法无从附着 ⇒ 中文/日文永远打不进投屏。
   // 对齐 OpenMausBot：画面旁叠一个**视觉隐藏但可聚焦**的 `<textarea>`，点画面
   // 就把焦点交给它；输入法在它上面组字，成字后走已有的 `text` 通道（后端即
@@ -478,6 +571,10 @@
         src={castState.castUrl}
         alt={t().dock.castAlt}
         onmousedown={(e) => e.preventDefault()}
+        onpointerdown={onFramePointerDown}
+        onpointermove={onFramePointerMove}
+        onpointerup={onFramePointerUp}
+        onpointercancel={onFramePointerCancel}
         onclick={onFrameClick}
         onwheel={onFrameWheel}
         oncontextmenu={(e) => e.preventDefault()}
@@ -561,7 +658,13 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
-    cursor: crosshair;
+    /* 投屏画面是交互画布：按住拖拽时浏览器自然会显示 grabbing，
+       平时用标准箭头（不要再是 crosshair 十字）—— 煊 2026-12-13 反馈。 */
+    cursor: default;
+  }
+
+  .cast-frame:active {
+    cursor: grabbing;
   }
 
   /**
