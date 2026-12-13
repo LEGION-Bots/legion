@@ -55,8 +55,45 @@ export function createCastStore(transport: IpcAdapter) {
 
   const get = (agentId: string): CastState => byAgent[agentId] ?? EMPTY;
 
-  /** 起一路投屏：真正建会话在 Rust，这层只问 URL 并存下来 */
+  /**
+   * ⭐ per-agent 串行化尾链（关 app 原地重开定格 bug 修复，2026-12-13）。
+   *
+   * # 为什么要串行化
+   * CastApp 的 effect/cleanup 把 `start`/`close` 都当 `void` 发出、不等回执。
+   * 原地关开同一 agent 时两条 IPC 并发；服务端 cast_start / cast_close 都按
+   * 同一 key `shutdown`，若 start 先建好、后到的 close 再 shutdown ⇒ 新会话被摘、
+   * 帧泵停 ⇒ 前端已是 ready 但流断 ⇒ 定格最后一帧。切 agent 是不同 key，不串。
+   *
+   * # 机制
+   * 每个 agentId 一条 promise 尾链：后一笔操作等前一笔**回执完成**才发 IPC。
+   * 原地关开时 cleanup 的 close 先入链、effect 的 start 后入链 ⇒ 服务端顺序
+   * castClose→castStart，start 最后建会话，不会被摘。
+   * ⚠️ 依赖 Svelte 组件生命周期语义：卸载 cleanup 先于重挂 effect 入链（同一位置
+   * 先销毁旧实例再挂新实例）。真机原地关开复验是这条前提的最终判据。
+   * ⚠️ 链按 agentId 分开：切 agent 不同 key 天然不互阻，不引入全局锁。
+   */
+  const tails = new Map<string, Promise<unknown>>();
+  function enqueue<T>(agentId: string, op: () => Promise<T>): Promise<T> {
+    const prev = tails.get(agentId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(op);
+    tails.set(agentId, next);
+    // 完成后若自己仍是队尾就摘掉，避免 tails 随会话无限增长。
+    // 吞掉这条清理 promise 的 rejection 只为防 unhandled —— 主操作的错误由
+    // `return next` 原样交给调用方，这里没吞任何业务错误。
+    void next
+      .finally(() => {
+        if (tails.get(agentId) === next) tails.delete(agentId);
+      })
+      .catch(() => undefined);
+    return next;
+  }
+
+  /** 起一路投屏：真正建会话在 Rust，这层只问 URL 并存下来（进 per-agent 串行链） */
   async function start(agentId: string): Promise<CastState> {
+    return enqueue(agentId, () => doStart(agentId));
+  }
+
+  async function doStart(agentId: string): Promise<CastState> {
     byAgent = {
       ...byAgent,
       [agentId]: { status: "starting", castUrl: "" },
@@ -85,8 +122,12 @@ export function createCastStore(transport: IpcAdapter) {
     }
   }
 
-  /** 关一路投屏：停帧泵 + 清状态，不动浏览器/profile（服务端语义）。 */
+  /** 关一路投屏：停帧泵 + 清状态，不动浏览器/profile（进 per-agent 串行链）。 */
   async function close(agentId: string): Promise<void> {
+    return enqueue(agentId, () => doClose(agentId));
+  }
+
+  async function doClose(agentId: string): Promise<void> {
     if (!(agentId in byAgent)) return; // 没起过，不必发 IPC
     try {
       await transport.call("castClose", { agent: agentId });
