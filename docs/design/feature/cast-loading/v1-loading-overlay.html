@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>投屏 loading 遮罩 · v1</title>
+<style>
+  /* token 值取自 crates/legion-webui/src/app.css（dark 档），稿子跟真界面同形 */
+  :root {
+    color-scheme: dark;
+    --sunken: #101015;
+    --sunken-2: #0d0d11;
+    --border: #26262f;
+    --text-1: #e8e8ee;
+    --text-2: #a5a5b1;
+    --text-5: #4d4d57;
+    --primary: #f5a524;
+    --radius-sm: 6px;
+    --fs-base: 14px;
+    --fs-meta: 12px;
+    --sp-1: 4px;
+    --sp-2: 8px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #08080b;
+    color: var(--text-1);
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+
+  /* ── 右栏面板外壳（模拟 dock 里的一个 tab）── */
+  .panel {
+    width: 760px;
+    max-width: 100%;
+    height: 620px;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--sunken);
+  }
+  .tabbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 38px;
+    flex: none;
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--sunken-2);
+    font-size: 13px;
+  }
+  .tabbar .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent, #23232b);
+  }
+  .tabbar .x { color: var(--text-5); margin-left: 2px; }
+  .tabbar .plus { margin-left: auto; color: var(--text-2); font-size: 16px; }
+
+  /* ── 投屏区：画面 + 覆盖其上的 loading 遮罩 ── */
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    background: var(--sunken);
+    overflow: hidden;
+  }
+  /* 假画面：连上后露出的内容 */
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    background:
+      radial-gradient(120% 90% at 50% 0%, #1b1b24 0%, var(--sunken) 70%);
+  }
+  .screen .mock-page {
+    border: 1px dashed #3a3a46;
+    border-radius: 8px;
+    padding: 28px 40px;
+    color: var(--text-2);
+    font-size: 14px;
+    line-height: 1.8;
+  }
+  .screen .mock-page b { color: var(--primary); font-weight: 600; }
+
+  /* ── loading 遮罩：全屏盖住，spinner + 下面小字 ── */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-5);
+    background: var(--sunken);          /* 不透明，真正盖住下面的画面 */
+    transition: opacity .42s ease, visibility .42s ease;
+  }
+  /* 淡出：连上后 opacity→0，visibility 延迟到动画结束，避免挡住点击 */
+  .overlay.fade-out {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .spinner {
+    width: 56px;                         /* 大 spinner（原方案没有，只有一行字） */
+    height: 56px;
+    border-radius: 50%;
+    border: 4px solid #2a2a34;
+    border-top-color: var(--primary);    /* 琥珀，跟品牌色一致 */
+    animation: spin .9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint {
+    margin: 0;
+    color: var(--text-5);                /* 小字放到 spinner 下面，最弱档 */
+    font-size: var(--fs-meta);
+  }
+
+  /* 演示控制 */
+  .demo-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 10px var(--sp-3);
+    border-top: 1px solid var(--border);
+    background: var(--sunken-2);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .demo-bar button {
+    font: inherit;
+    color: #1a1207;
+    background: var(--primary);
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .demo-bar button.ghost {
+    color: var(--text-2);
+    background: transparent;
+    border: 1px solid var(--border);
+  }
+  .demo-bar .state { margin-left: auto; font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) {
+    .overlay { transition-duration: .01ms; }
+    .spinner { animation-duration: 2.4s; }
+  }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <div class="tabbar">
+      <span class="tab">🌐 浏览器 <span class="x">✕</span></span>
+      <span class="plus">+</span>
+    </div>
+
+    <div class="stage">
+      <!-- 连上后露出的假画面 -->
+      <div class="screen">
+        <div class="mock-page">
+          <b>投屏画面</b><br />（连上后 loading 遮罩淡出，露出这一层）
+        </div>
+      </div>
+
+      <!-- starting 态：全屏遮罩盖住 -->
+      <div class="overlay" id="overlay">
+        <div class="spinner"></div>
+        <p class="hint" id="hint">正在接上浏览器画面…</p>
+      </div>
+    </div>
+
+    <div class="demo-bar">
+      <button id="connect">模拟连上 → 淡出</button>
+      <button class="ghost" id="reset">重播（回到 starting）</button>
+      <span class="state" id="state">state: starting</span>
+    </div>
+  </div>
+
+<script>
+  const overlay = document.getElementById('overlay');
+  const state = document.getElementById('state');
+  document.getElementById('connect').onclick = () => {
+    overlay.classList.add('fade-out');
+    state.textContent = 'state: ready（遮罩 0.42s 淡出）';
+  };
+  document.getElementById('reset').onclick = () => {
+    overlay.classList.remove('fade-out');
+    state.textContent = 'state: starting';
+  };
+</script>
+</body>
+</html>

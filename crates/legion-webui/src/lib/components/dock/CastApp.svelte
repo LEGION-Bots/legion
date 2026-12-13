@@ -50,6 +50,7 @@
    * SSR（`svelte/server` 的 render）里 effect 不跑 ⇒ `state` 是 idle ⇒ 显示空态，不崩。
    */
   import { untrack } from "svelte";
+  import { fade } from "svelte/transition";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import { getCastStore } from "$lib/workbench/cast-store.svelte";
@@ -600,7 +601,22 @@
       ></textarea>
     </div>
   {:else if castState?.status === "starting"}
-    <p class="cast-hint" data-testid="dock-cast-starting">{t().dock.castStarting}</p>
+    <!--
+      ⭐ starting 态：加载遮罩盖住整个投屏区（煊 2026-12-13 定），连上后淡出。
+      absolute 脱离 flex 流，淡出期间盖在 ready 分支的画面上、不跟画面各占一半高度。
+      设计稿：docs/design/feature/cast-loading/v1-loading-overlay.html。
+    -->
+    <div
+      class="cast-loading"
+      data-testid="dock-cast-starting"
+      transition:fade={{ duration: 420 }}
+    >
+      <div
+        class="border-border border-t-primary size-14 shrink-0 animate-spin rounded-full border-4"
+        aria-hidden="true"
+      ></div>
+      <p class="cast-hint">{t().dock.castStarting}</p>
+    </div>
   {:else if castState?.status === "no-browser"}
     <p class="cast-hint" data-testid="dock-cast-empty">{t().dock.castNoBrowser}</p>
   {:else if castState?.status === "error"}
@@ -617,6 +633,25 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    position: relative; /* starting 遮罩 absolute inset-0 的定位基准 */
+  }
+
+  /**
+   * starting 加载遮罩：不透明盖住投屏区，中央大 spinner + 下方小字。
+   * ⚠️ 底色用 --sunken（跟 cast-view 同档、不透明）——半透明会透出还没出帧的画面，
+   *    比空态更糟（设计稿判据）。淡出收尾由 Svelte transition:fade 管，
+   *    元素被移除后不留透明层拦点击/滚动。
+   */
+  .cast-loading {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-5);
+    background: var(--sunken);
   }
 
   /** toolbar：跟 dock 里别的顶栏同一套呼吸（细、贴边、不抢画面） */
