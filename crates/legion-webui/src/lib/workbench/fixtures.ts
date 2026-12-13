@@ -27,7 +27,7 @@
  * ⚠️ **别往这里补「看起来能用」的条目**。要让某个 app 出现，先让它真有界面。
  */
 
-import { FileText, ScreenShare } from "@lucide/svelte";
+import { FileText, Globe } from "@lucide/svelte";
 
 import type { Agent, Workbench } from "./model";
 
@@ -49,11 +49,12 @@ export const WORKBENCHES: Workbench[] = [
   },
   {
     id: "browser-cast",
-    name: "投屏",
-    icon: ScreenShare,
-    // ⚠️ 说真话：第一档是「看这个伙伴的浏览器画面」，MJPEG 只出画面、
-    //    点/打字另走一条路（spec §0 第一档边界）。别写成「远程控制」。
-    src: "内置 · 实时看这个伙伴的浏览器画面（MJPEG 只读画面）",
+    name: "浏览器",
+    // ⭐ 图标/名字按煊 2026-12-13 定：用 Globe（浏览器语义），名字直接叫「浏览器」。
+    //    这个 app 现在既能看也能操作（点/滚/打字/拖拽都回到同一浏览器），
+    //    不再是早先「MJPEG 只读画面」那一档 —— 描述别再说只读。
+    icon: Globe,
+    src: "内置 · 实时看这个伙伴的浏览器画面",
     mount: { kind: "builtin", app: "browser-cast" },
   },
 ];

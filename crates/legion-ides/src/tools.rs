@@ -472,12 +472,10 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     //
     // ⚠ `agent_id` 为 `None`（`LegionScope::bare()`）⇒ 不传，保持旧行为。
     let agent_home = scope.agent_id().map(|_| scope.fs().root().to_path_buf());
-    set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new(
-        browser_profile.clone(),
-        agent_home.clone(),
-    )));
-    // ⭐ 浏览器驱动·新地基（computer-use）。两个并存，描述里标清新老。
-    // 稳定后这一行留着、把上面老工具那行摘掉即可切换（set.add 同名静默替换）。
+    // ⭐ Phase1·Step4（切换闸门）：老 `legion_browser` 已从 toolset 摘除，
+    //    只注册新地基 `legion_browser_ex`（computer-use）。老 tool 的执行体和
+    //    browser 模块**原地冻结不删** —— 还被 reclaim / quit_guard / show_external 依赖。
+    //    判据：tests/assembly.rs::toolset_只注册新_browser_不注册老_browser。
     let browser_ex = crate::browser_tool_ex::LegionBrowserToolEx::new(browser_profile, agent_home);
     // ⭐ A 方案：开浏览器后让界面亮出右栏投屏口。
     //    agent_id 从 scope 取（构造时绑死），跟 profile 同源；没身份就不通知。
