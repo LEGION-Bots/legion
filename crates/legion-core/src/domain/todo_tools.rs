@@ -56,6 +56,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "properties": {
                     "listId":     { "type": "string",  "description": "限定某个列表；不传 = 不限（孤儿条目也在结果里）" },
                     "assignee":   { "type": "string",  "description": "\"user\" 或 \"agent:<名字>\"。⚠️ 「未指派」用 assigned:false，不传空串" },
+                    "createdBy":  { "type": "string",  "description": "按创建者筛，\"user\" 或 \"agent:<名字>\" —— 查「我建过哪些」用它。跟 assignee 正交，可同时给" },
                     "assigned":   { "type": "boolean", "description": "true = 只看已指派；false = 只看未指派" },
                     "starred":    { "type": "boolean", "description": "只看星标 / 只看没星标的" },
                     "hasDue":     { "type": "boolean", "description": "只看有截止日期的" },
@@ -372,10 +373,15 @@ mod tests {
         assert_eq!(req("legion_todo_delete"), vec!["id"]);
     }
 
-    /// ⚠️ **身份注入的三个字段绝不能出现在 schema 里**。
+    /// ⚠️ **身份注入字段绝不能出现在「写工具」的 schema 里**。
     ///
     /// 出现了就意味着 agent 能自己填 —— 它就能填 `"user"` 冒充人类。
     /// 这是整个工具的**地基**，不是可选项。
+    ///
+    /// ⭐ 但 `createdBy` 作为 **list 的只读筛选**是另一回事：它只是「查谁建的」，
+    ///    agent 填 `"user"` 也只是去看用户建的条目，**改变不了任何条目的作者**
+    ///    （作者由平台在 add 时注入）。「身份注入」和「查询筛选」是两种用途，
+    ///    一刀切禁会把后者也误伤（#1531）。
     #[test]
     fn identity_fields_are_never_parameters() {
         let ts = tools();
@@ -391,20 +397,44 @@ mod tests {
             assert!(props.get("createdBy").is_none(), "{name} 不能有 createdBy");
             assert!(props.get("author").is_none(), "{name} 不能有 author");
         }
-        // 全组都不许出现 createdBy / author
-        for t in &ts {
+        // 写工具（会落库/改身份的那批）都不许出现 createdBy / author。
+        // list 是只读查询，createdBy 作为筛选参数放行（见上面的判据）。
+        let writers = [
+            "legion_todo_add",
+            "legion_todo_update",
+            "legion_todo_note",
+            "legion_todo_claim",
+            "legion_todo_delete",
+        ];
+        for name in writers {
+            let t = ts.iter().find(|t| t.name == name).unwrap();
             let props = &t.input_schema.as_ref().unwrap()["properties"];
             assert!(
                 props.get("createdBy").is_none(),
-                "{} 不能有 createdBy（平台注入）",
-                t.name
+                "{name} 不能有 createdBy（平台注入，写工具禁）",
             );
+            assert!(
+                props.get("author").is_none(),
+                "{name} 不能有 author（平台注入）",
+            );
+        }
+        // author 是全组通用的笔记作者，任何工具都不该有（笔记作者由平台注入）。
+        for t in &ts {
+            let props = &t.input_schema.as_ref().unwrap()["properties"];
             assert!(
                 props.get("author").is_none(),
                 "{} 不能有 author（平台注入）",
                 t.name
             );
         }
+        // list 的 createdBy 必须在（否则 #1531 的查询能力回退）
+        let list = ts.iter().find(|t| t.name == "legion_todo_list").unwrap();
+        assert!(
+            list.input_schema.as_ref().unwrap()["properties"]
+                .get("createdBy")
+                .is_some(),
+            "legion_todo_list 必须有 createdBy 只读筛选参数"
+        );
     }
 
     /// ⭐⭐ `update` 的 schema **不许**再出现 `cancelled`。

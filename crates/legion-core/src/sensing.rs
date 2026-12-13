@@ -3007,10 +3007,18 @@ fn render_todo_block(related: &[TodoBrief], me: &str) -> String {
         .iter()
         .filter(|i| i.created_by == me && i.assignee.as_deref() != Some(me))
         .collect();
-    let created_open = created_not_mine
+    // ⭐ 未结的逐条列（#1531）：agent 开局就要看见自己建了哪些活、派给谁、什么状态。
+    //    跟桶 A 一样按 created_at DESC（filter 保持原序），同样受 TODO_LIST_CAP 护栏。
+    let mut created_open_items: Vec<&TodoBrief> = created_not_mine
         .iter()
+        .copied()
         .filter(|i| is_open(i.status))
-        .count();
+        .collect();
+    let created_open = created_open_items.len();
+    let created_truncated = created_open > TODO_LIST_CAP;
+    if created_truncated {
+        created_open_items.truncate(TODO_LIST_CAP);
+    }
     let dispatched = created_not_mine
         .iter()
         .filter(|i| is_open(i.status) && i.assignee.is_some())
@@ -3043,9 +3051,29 @@ fn render_todo_block(related: &[TodoBrief], me: &str) -> String {
         }
     }
 
+    // 桶 B 汇总行 —— 保留「派出去 / 便条 / 累计」三个数，去掉「详情自己查」（下面已列）。
     body.push_str(&format!(
-        "\n  我建的、不压我头上: 未结 {created_open} 条（派出去 {dispatched} / 便条 {notes}）；累计创建 {created_total} 条（详情自己查）"
+        "\n  我建的、不压我头上: 未结 {created_open} 条（派出去 {dispatched} / 便条 {notes}）；累计创建 {created_total} 条"
     ));
+    // 未结的逐条列：每条带状态 + 派给谁 / 便条（#1531）。
+    for i in &created_open_items {
+        let label = if i.status == S::Doing {
+            "在做"
+        } else {
+            "待接单"
+        };
+        let dest = i.assignee.as_deref().unwrap_or("便条(无人认领)");
+        body.push_str(&format!(
+            "\n    - [{label}] {} #{}\n        → {dest}",
+            i.content, i.id
+        ));
+    }
+    if created_truncated {
+        body.push_str(&format!(
+            "\n    …还有 {} 条未结",
+            created_open - TODO_LIST_CAP
+        ));
+    }
 
     body
 }
@@ -6036,9 +6064,21 @@ mod tests {
         ]);
         assert!(body.contains("未结 2 条（派出去 1 / 便条 1）"));
         assert!(body.contains("累计创建 3 条"), "累计含 done");
-        // 桶 B 只报数，不列标题（content 用独特名，避开报表里的「便条」分类标签）
-        assert!(!body.contains("派给小拓"));
-        assert!(!body.contains("随手记的一句"));
+        // #1531：桶 B 未结的逐条列，每条带状态 + 派给谁 / 便条
+        assert!(
+            body.contains("- [待接单] 派给小拓"),
+            "未结的派出去条目要列出、带状态"
+        );
+        assert!(body.contains("→ agent:t3"), "派出去的要显示派给谁");
+        assert!(
+            body.contains("- [在做] 随手记的一句"),
+            "便条也要列出、doing 显示在做"
+        );
+        assert!(body.contains("→ 便条(无人认领)"), "无人认领的要标明便条");
+        // 已结的不进逐条列（只在累计里）
+        assert!(!body.contains("早就做完"), "已结的不逐条列");
+        // 汇总行不再有「详情自己查」
+        assert!(!body.contains("详情自己查"));
     }
 
     #[test]
