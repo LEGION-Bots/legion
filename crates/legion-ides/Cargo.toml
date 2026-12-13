@@ -59,8 +59,43 @@ tokio = { version = "1", features = [
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
 # 当前 rev = 050f740（2026-12-02），按时间顺序：
+# 当前 rev = 764cfe0（2026-12-13），按时间顺序：
 #
-#   ✅ 3c7831f → 050f740（2026-12-02）—— **本次**（行为变化：召回座次由分数改回时间）
+#   ✅ 050f740 → 764cfe0（2026-12-13）—— **本次**（纯 API 新增：`shutdown_ref(&self)`）
+#
+#     · 764cfe0（ides-core #94 / PR #95，shi 修的，Closes #94）
+#       ⭐⭐ **`AgentRuntime::shutdown_ref(&self)` —— 宿主拿着 Arc 也能确定性停机**
+#
+#       病（legion #1523 现场）：移除 agent 报「创建失败：拒绝访问 (os error 5)」。
+#           根因不是错误文案，是**删之前没卸载实例**：host 预热过的 agent 里
+#           `memory.redb` 句柄还被持有，Windows 拒绝 rename 整个房间目录。
+#           要放句柄就得停掉 `AgentRuntime` 的两条后台循环（consume / maintain）——
+#           但 `JoinHandle` 被 drop 只是 **detach**，循环继续跑、照样握着 memory。
+#           而 legion 手里是 `Arc<AgentRuntime>`、被 submit / is_busy / memory_counts
+#           等 8+ 处 clone ⇒ `Arc::try_unwrap` 必败 ⇒ 原有的 `shutdown(self)` 够不着。
+#
+#       形状：`bg: tokio::sync::Mutex<Background>` 把两个 handle 收进可借的位置；
+#         `shutdown_ref(&self)` 持锁**跨 await** —— 这把锁是「停机单飞」开关、
+#         不是数据保护：并发的后到者会等第一个真收完才返回 ⇒「返回 ⇒ 两条循环都结束」
+#         对**每个**调用者都成立；用 `join_in_place` 而不是 `h.await`（future 被 timeout
+#         cancel 时 handle 不离开槽，不会 detach 成假绿）。
+#         `shutdown(self)` 变薄壳，既有调用一行不改。`impl Drop` 兜底置 stop + 唤醒，
+#         只保证「会退出」，不保证「等到退出」——确定性释放仍靠 `shutdown_ref`。
+#
+#       ⚠️ **这次 legion 侧零代码改动**：只加方法、没改既有签名 ⇒ 纯 rev bump。
+#          真正接线（`AgentHost::destroy` → 停 runtime → 从 host/service 两张 map 移除
+#          → 再 rename profile）归 legion #1523，是这件事的**下半场**，不在本 bump 里。
+#
+#       ⚠️ 判据住 ides-core：4 条新测试（`shutdown_ref_*` / `concurrent_shutdown_ref_*` /
+#          `dropping_last_arc_*`），每条都做过破坏验证（不 join 维护循环 / 改回「锁内
+#          take、锁外 await」都会变红）。它们**不在 legion 的 CI 里跑** —— legion 只需
+#          证明「拉到的是 764cfe0、用它编得过、自己的套件没红」。两个仓各自举证，别混。
+#
+#       ⚠️ **下游接线时的坑**：`shutdown_ref` 返回后**不能**拿
+#          `Arc::strong_count(runtime) == 0` 当判据 —— runtime 自己还握着 agent。
+#          要判「真收干净」，看维护 worker 的 `Weak` upgrade 不上 + 调用计数冻住。
+#
+#   ✅ 3c7831f → 050f740（2026-12-02）（行为变化：召回座次由分数改回时间）
 #
 #     · 050f740（ides-core #93 / PR #93，shi 修的，Closes #92）
 #       ⭐⭐ **召回排序：`score 降序 → 同分按 id` ⇒ `id 降序`（纯时间）**
@@ -599,11 +634,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "050f74063319d4aa54b66b9b150519b8e730628a" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "764cfe080afbf2b780e5d5309f0afd8d8d138c5a" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "050f74063319d4aa54b66b9b150519b8e730628a" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "764cfe080afbf2b780e5d5309f0afd8d8d138c5a" }
 
 # ── E 视口地基（Browser.getWindowForTarget / Browser.setWindowBounds）──
 #
