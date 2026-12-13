@@ -305,7 +305,18 @@ pub(crate) fn delete_profile(id: &str) -> Result<AgentRemoval, String> {
         unloader(id).map_err(|e| format!("移除前卸载 agent 运行态失败（没动盘上的数据）：{e}"))?;
     }
 
-    let store = FsProfileStore::new(legion_core::default_profiles_root());
+    // ⭐⭐ rename 前最后一道、无条件的锁探测（#1523 返工）
+    //
+    // 为什么要无条件（不只在 unloader 存在时）：钩子漏注入（setup 少一行）时 destroy
+    // 根本不会被调用，上面那段直接跳过 —— 这时若不在 rename 前拦一道，又会退化成
+    // 老「创建失败：拒绝访问」，跟没修一样、还查不出原因。这道探测让两种根因各有
+    // 明确文案：钩子漏注入 ⇒ 这里报「锁未释放」，持有者没 drop 干净 ⇒ destroy 内部报。
+    // 判据与副作用控制都在 legion_ides::assert_memory_db_unlocked 单一事实源里。
+    let profiles_root = legion_core::default_profiles_root();
+    legion_ides::assembly::assert_memory_db_unlocked(profiles_root.join(id))
+        .map_err(|e| format!("移除前确认 memory.redb 锁已释放失败（没动盘上的数据）：{e}"))?;
+
+    let store = FsProfileStore::new(profiles_root);
     let trash = store.delete(id).map_err(|e| e.to_string())?;
 
     // ⭐ 人没了是个事件：`org.toml` 里也得抹掉他（#1102）。失败只 warn，不回滚。

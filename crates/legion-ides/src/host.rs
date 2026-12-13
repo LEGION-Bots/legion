@@ -93,7 +93,8 @@ use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError
 use legion_core::{AgentEventSink, AgentHost};
 
 use crate::assembly::{
-    assemble_streaming_with_refresh, memory_db_path, open_memory_full, ChatLogTarget, LlmRole,
+    assemble_streaming_with_refresh, assert_memory_db_unlocked, memory_db_path, open_memory_full,
+    ChatLogTarget, LlmRole,
 };
 
 /// 挂到 ides agent 上的**翻译官**（ides 事件 → legion 事件）。
@@ -2007,7 +2008,23 @@ impl AgentHost for IdesAgentHost {
         // ⚠️ 前提：删除时没有并发的 submit 还攥着 `runtime` 的临时 clone
         //    （submit 在锁外调，clone 生命周期很短）。正常移除路径成立；若真有
         //    并发消息在飞，那几份 clone 会在各自收尾时 drop，锁稍晚释放。
+        //
+        // home 用 create 时那一句 spec.home() 的原值（Entry 里存着），不重新推导 ——
+        // 探测路径必须和 create 时打开的是同一个文件，否则探测的是另一个空库，白搭。
+        let home = entry.home.clone();
         drop(entry);
+
+        // ── ④ 确定性验证：独占重开 memory.redb，确认锁真的放了（#1523 返工）──
+        //
+        // ⚠️⚠️ 上面 ①②③ 做完，**不能想当然地返回 Ok**。 shi 在 ides-core #94
+        //    里早就写明：「shutdown_ref 返回 ≠ 文件可 rename，多持有者要全 drop」。
+        //    原来这里直接 Ok，把「锁其实没放」静默藏成 rename 时的 `os error 5`，
+        //    cet 真机六次都栽在这句静默上。现在契约自检：返回 Ok 之前先证明锁能独占拿到。
+        //
+        //    判据、副作用控制（open_without_maintenance / 探针即开即 drop）都在
+        //    `assert_memory_db_unlocked` 那个单一事实源里，调用方不重复实现。
+        assert_memory_db_unlocked(&home)
+            .map_err(|e| HostError::Kernel(format!("卸载后确认锁释放失败：{e}")))?;
 
         Ok(())
     }

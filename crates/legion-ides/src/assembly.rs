@@ -69,6 +69,51 @@ pub fn memory_db_path(profile_dir: impl AsRef<Path>) -> std::path::PathBuf {
     profile_dir.as_ref().join(MEMORY_DB_FILE)
 }
 
+/// 确定性验证 `memory.redb` 的独占锁**此刻已经释放**（#1523 返工）。
+///
+/// # 为什么需要它
+///
+/// 移除一个 agent 的最后一步是把它的 profile 目录 rename 进废纸篓。Windows 上
+/// 只要目录里的 `memory.redb` 还被持有句柄，整目录 rename 就会被拒（`os error 5`）。
+/// 卸载逻辑（shutdown + drop 句柄）做完之后，**不能想当然地认为锁已经放了** ——
+/// shi 在 ides-core #94 里写明「shutdown_ref 返回 ≠ 文件可 rename」。原来直接返回
+/// Ok，把「锁没放」静默藏成 rename 时的 `os error 5`。
+///
+/// # 判据（不是猜测）
+///
+/// redb 对同一路径的独占是底层文件锁机械保证的（ides-gnm
+/// `redb_is_exclusive_per_path` 钉住：第二把开同路径必 Err，drop 后又能开）。
+/// 所以「能不能再独占 open 一次」就是锁有没有放的**权威判据** —— 不数 Arc、不看时序。
+///
+/// # 两个坑（都踩过）
+///
+/// 1. 用 `open_without_maintenance` 而非 `open`：后者会自动 maintain_disk
+///    （purge + compact，真正改写整库）。前者省掉了这个大副作用；它内部仍有
+///    一次 `begin_write` + 建已存在的表 + `commit` 的空事务 —— 对**即将被删除**的
+///    库无害，但别对外声称探针「完全只读」。
+/// 2. 探针**开成功必须立刻 drop**：它自己也是独占句柄；留着 = 刚放掉的锁又被
+///    探针占上，rename 照样失败。
+///
+/// # 返回
+///
+/// - 库文件不存在（agent 从没预热过）⇒ Ok：没有锁要放，也没造出库文件。
+/// - 能独占打开并立即 drop ⇒ Ok：锁确认释放。
+/// - 打不开 ⇒ Err：锁仍被持有，错误信息带路径和底层原因，调用方据此定位。
+pub fn assert_memory_db_unlocked(profile_dir: impl AsRef<Path>) -> Result<(), String> {
+    let db_path = memory_db_path(profile_dir);
+    // 从没预热过就没有库文件 —— 不探测，更不能用 open 凭空造一个出来。
+    if !db_path.exists() {
+        return Ok(());
+    }
+    match RedbStore::open_without_maintenance(&db_path) {
+        Ok(probe) => {
+            drop(probe); // ⚠️ 立刻放掉探针自己的独占句柄
+            Ok(())
+        }
+        Err(e) => Err(format!("{} 仍被占用（锁未释放）—— {e}", db_path.display())),
+    }
+}
+
 /// 装配出来的三件套。
 ///
 /// ⚠️ `memory` 必须同时给 `agent` 和 `runtime` —— 三处引用**同一份**记忆。
