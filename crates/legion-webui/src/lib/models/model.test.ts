@@ -14,6 +14,7 @@ import {
   currentPick,
   effortFromProfile,
   isPlatformDefault,
+  matchesModel,
   modelLabel,
   defaultPickKey,
   groupByProvider,
@@ -26,6 +27,17 @@ import {
   type CurrentPick,
 } from "./model";
 import type { ModelChoices, ModelOption } from "$lib/ipc/contract";
+
+describe("matchesModel", () => {
+  const m = opt({ display: "星河 Pro", model: "abc-123", provider: "CloudY" });
+  it.each(["星河", " PRO ", "ABC-1", "cloudy", "  "])("matches %s", (q) => {
+    expect(matchesModel(m, q)).toBe(true);
+  });
+  it("distinguishes providers and handles absent metadata", () => {
+    expect(matchesModel({ ...m, provider: "other" }, "cloudy")).toBe(false);
+    expect(matchesModel({ model: "abc", provider: null }, "xyz")).toBe(false);
+  });
+});
 
 function opt(over: Partial<ModelOption> = {}): ModelOption {
   return {

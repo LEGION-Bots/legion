@@ -1837,6 +1837,8 @@ export const en: Messages = {
     effort: "Thinking effort",
     /** Following the platform default **without knowing which model that is** — never invent one. */
     followDefault: "Default",
+    searchModel: "Search models or providers",
+    noMatch: "No matching models",
     loading: "Loading models…",
     /** `empty: true` — nothing on sale. **Not an error.** */
     empty: "No models available",
