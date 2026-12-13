@@ -10,6 +10,7 @@
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
   import { messagesStore } from "./store.svelte";
   import type { UserInboxMessage } from "./model";
 
@@ -61,16 +62,17 @@
 
 <PlatformPanel title={t().messages.title}>
   {#snippet actions()}
-    <button
+    <Button
+      variant="ghost"
+      size="icon-xs"
       class="refresh"
-      type="button"
       title={t().messages.refresh}
       aria-label={t().messages.refresh}
       disabled={messagesStore.state === "loading"}
       onclick={() => messagesStore.refresh()}
     >
       ↻
-    </button>
+    </Button>
   {/snippet}
 
   <div class="mlist">
@@ -95,15 +97,9 @@
 
 <style>
   .refresh {
-    border: 1px solid var(--border-soft);
-    background: transparent;
+    /* 圆角由 Button 基元 icon-xs 提供（实测 8px），这里不再设 */
     color: var(--text-2);
-    border-radius: 6px;
-    width: 26px;
-    height: 26px;
     font-size: 15px;
-    line-height: 1;
-    cursor: pointer;
   }
   .refresh:hover:not(:disabled) {
     color: var(--accent);
@@ -118,13 +114,14 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    /* 左内边距 18px —— PlatformPanel 硬约束（跟标题对齐） */
-    padding: 12px 18px 24px;
+    /* token-exempt: 18px 左内边距是 PlatformPanel 对齐硬约束，无精确 token */
+    padding: var(--sp-3) 18px var(--sp-5);
   }
 
   .hint {
     color: var(--text-2);
     font-size: var(--fs-body);
+    /* token-exempt: 18px 空态上下留白，无精确 token */
     padding: 18px 0;
   }
   .hint.err {
@@ -134,20 +131,22 @@
   .cards {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--sp-2);
   }
 
   .card {
     border: 1px solid var(--border-soft);
-    border-radius: 8px;
-    padding: 10px 12px;
+    border-radius: var(--r-sm);
+    /* token-exempt: 10px 内边距无精确 token（sp-2=8 / sp-3=12 都会改外观） */
+    padding: 10px var(--sp-3);
     background: var(--sunken, transparent);
   }
 
   .chead {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
+    /* token-exempt: 6px 无精确 token，保留原值 */
     margin-bottom: 6px;
   }
   .dot {
@@ -181,7 +180,7 @@
     white-space: nowrap;
   }
   .snippet {
-    margin-top: 4px;
+    margin-top: var(--sp-1);
     font-size: var(--fs-meta);
     color: var(--text-2);
     line-height: 1.4;
@@ -194,7 +193,8 @@
 
   .tag {
     display: inline-block;
-    margin-top: 8px;
+    margin-top: var(--sp-2);
+    /* token-exempt: 1px/7px 徽标内边距无精确 token，保留原值 */
     padding: 1px 7px;
     border-radius: 999px;
     font-size: var(--fs-meta);
