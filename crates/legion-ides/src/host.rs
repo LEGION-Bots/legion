@@ -1967,6 +1967,21 @@ impl AgentHost for IdesAgentHost {
     }
 
     fn destroy(&self, handle: &Self::Handle) -> Result<(), HostError> {
+        // ── ⓪ 先摘 toolsets 表（#1523 三进真凶）──
+        //
+        // ⚠️⚠️ 这张表**只在 create 时 insert，从不 remove**（L1856）。它持有的
+        //    `ToolSet` → `ToolDeps.memory`（LegionMemoryView）→ `Arc<dyn Store>` 就是
+        //    `memory.redb` 的文件句柄。原 destroy 只摘 `agents`（Entry）表、放掉
+        //    runtime 和 entry.memory 两份，**漏掉这一份** ⇒ store Arc 永远归不了零 ⇒
+        //    redb 锁永久占着，rename 必 `os error 5`。
+        //
+        //    ⇒ 必须在这里无条件 remove，且要早于下面 `let Some(entry) = ... else return`
+        //       —— 真机现场正是「Entry 已被某次 destroy 摘走、toolset 却残留」的状态，
+        //       若放在 else 之后，那种情况会提前 return、永远摘不到残留的 toolset。
+        //    remove 的返回值是 clone 出来的 ToolSet（drop 它 = 放掉这一份 store Arc），
+        //    这里不需要用它，直接丢弃即可。幂等：没有也 Ok。
+        self.toolsets.lock().unwrap().remove(handle);
+
         // ── ① 先摘表：拿到 Entry 的所有权 ──
         //
         // ⚠️ 这一步**必须在停机前**：从表里 remove 掉之后，任何并发的 submit /
