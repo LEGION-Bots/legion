@@ -1964,6 +1964,53 @@ impl AgentHost for IdesAgentHost {
         runtime.abort();
         Ok(())
     }
+
+    fn destroy(&self, handle: &Self::Handle) -> Result<(), HostError> {
+        // ── ① 先摘表：拿到 Entry 的所有权 ──
+        //
+        // ⚠️ 这一步**必须在停机前**：从表里 remove 掉之后，任何并发的 submit /
+        //    is_busy 就再也拿不到这个 runtime 的 Arc ⇒ 停机后不会有人再往一个
+        //    已经不存在的循环里投消息（shutdown_ref 的文档明确警告过这点）。
+        //
+        // 幂等：没建过 / 已经卸载过 ⇒ Ok。移除场景下「它从没预热过」是正常竞态。
+        let entry = self.lock().remove(handle);
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+
+        // ── ② 等后台循环真结束，放掉 task 里的 agent / memory Arc ──
+        //
+        // ⚠️⚠️ **绝不能用 `self.rt.block_on(...)`**：移除一个 agent 常常是从
+        //    「另一个 agent 的工具执行体」发起的，那个执行体正跑在 `self.rt` 的
+        //    worker 线程上 ⇒ 在该 runtime 内部再 `block_on` 会 panic
+        //    （"Cannot start a runtime from within a runtime"）。
+        //
+        // ⇒ 另起一个 current_thread runtime 来 drive 这个 async 停机。被 await 的
+        //    JoinHandle 属于 `self.rt` 上那两条 task，它们的唤醒/推进靠 `self.rt`
+        //    自己的 worker（stop 标志一置、nc.wake 一叫就收尾）；这里这个临时
+        //    runtime 只负责**等**（轮询 JoinHandle），不负责跑循环本身 ⇒ 不会死锁。
+        //    跟 asr/ocr/tts 工具里「同步壳里另起 runtime 驱动 async」同一个模式。
+        let shutdown = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| HostError::Kernel(format!("建停机 runtime 失败：{e}")))?;
+        // 借出 Arc 的引用给临时 runtime 驱动；shutdown_ref 是 &self，不夺所有权。
+        shutdown.block_on(entry.runtime.shutdown_ref());
+
+        // ── ③ entry 在此掉出作用域 ──
+        //
+        // 上一步放掉的是「两条 task 持有的」agent/memory Arc；这一步放掉的是
+        // 宿主侧最后两份：`entry.runtime`（Arc<AgentRuntime>，内含 agent Arc）和
+        // `entry.memory`（opened.view 的另一份）。两份都归零 ⇒ `memory.redb`
+        // 的文件锁才真正释放 ⇒ 调用方此刻可以安全 rename profile 目录。
+        //
+        // ⚠️ 前提：删除时没有并发的 submit 还攥着 `runtime` 的临时 clone
+        //    （submit 在锁外调，clone 生命周期很短）。正常移除路径成立；若真有
+        //    并发消息在飞，那几份 clone 会在各自收尾时 drop，锁稍晚释放。
+        drop(entry);
+
+        Ok(())
+    }
 }
 
 // ============ 组装细节 ============
