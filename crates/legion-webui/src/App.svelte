@@ -2127,7 +2127,7 @@ const drafts = createDraftStore();
                   <item.icon />
                   <span>{item.title}</span>
                   {#if item.id === "messages" && messagesStore.unreadCount > 0}
-                    <Sidebar.MenuBadge class="bg-destructive text-destructive-foreground">
+                    <Sidebar.MenuBadge class="bg-destructive text-background">
                       {messagesStore.unreadCount}
                     </Sidebar.MenuBadge>
                   {/if}
