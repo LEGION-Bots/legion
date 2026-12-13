@@ -53,6 +53,7 @@
     contextLabel,
     currentPick,
     groupByProvider,
+    matchesModel,
     modelLabel,
     parsePickKey,
     pickKey,
@@ -64,6 +65,7 @@
   import { effortGaugeSvg, effortLevel, effortTone } from "./effort-gauge";
   import { cn } from "$lib/utils.js";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
   import { ChevronDown } from "@lucide/svelte";
 
   let { agent }: { agent: Agent | null } = $props();
@@ -143,9 +145,24 @@
    * ⚠️ 分组顺序 / 组内顺序都**原样**（服务端 = 商品排序，不许重排）。
    * ⚠️ 现在 provider 信息还没有（#625 的 P1），所以恒为一个无名组。
    */
-  const modelGroups = $derived(
-    groupByProvider(buildModelList(store.choices)),
+  let query = $state("");
+  let searchInput = $state<HTMLInputElement | null>(null);
+  const groups = $derived(groupByProvider(buildModelList(store.choices)));
+  const modelGroups = $derived(query.trim()
+    ? groups.map((g) => ({ ...g, models: g.models.filter((m) => matchesModel(m, query)) }))
+        .filter((g) => g.models.length > 0)
+    : groups);
+  const showOffCatalog = $derived(
+    pick.kind === "explicit" && pick.offCatalog && matchesModel(pick, query),
   );
+
+  function searchKeydown(event: KeyboardEvent) {
+    // 保留菜单导航，避免 typeahead 抢走输入焦点。
+    if (event.isComposing || !["Escape", "Tab", "ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.stopPropagation();
+      if (!event.isComposing && event.key === "Enter") event.preventDefault();
+    }
+  }
 
   /**
    * `RadioGroup` 绑定的值 —— 菜单项的 key（`provider:model`，见 [`pickKey`]）。
@@ -307,7 +324,10 @@
   | 深色 | 14.76:1 | **7.53:1** |
 -->
 <div class="mp" data-testid="model-picker">
-  <DropdownMenu.Root>
+  <DropdownMenu.Root
+    onOpenChange={(open) => { if (!open) query = ""; }}
+    onOpenChangeComplete={(open) => { if (open) searchInput?.focus(); }}
+  >
     <DropdownMenu.Trigger>
       {#snippet child({ props })}
         <InputGroup.Button
@@ -338,6 +358,17 @@
       align="start"
       class="w-auto! min-w-72 max-w-[26rem] max-h-[17.5rem]"
     >
+      <div class="sticky top-0 z-10 bg-popover p-1">
+        <Input
+          bind:ref={searchInput}
+          bind:value={query}
+          type="search"
+          class="h-8"
+          placeholder={t().models.searchModel}
+          aria-label={t().models.searchModel}
+          onkeydown={searchKeydown}
+        />
+      </div>
       <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
         <!--
           ⚠️ **没有「跟随平台默认」这一项了**（煊 2026-11-17 拍板去掉）。
@@ -361,7 +392,7 @@
 
         <!-- 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
              它**就是当前值**，必须让用户看得见。**不许「纠正」它。** -->
-        {#if pick.kind === "explicit" && pick.offCatalog}
+        {#if pick.kind === "explicit" && showOffCatalog}
           <DropdownMenu.Separator />
           <DropdownMenu.Group>
             <DropdownMenu.Label>{t().models.offCatalog}</DropdownMenu.Label>
@@ -376,7 +407,7 @@
 
         <!-- ② 服务端清单 —— 按 provider 分组 -->
         {#each modelGroups as group, gi (group.title ?? `g${gi}`)}
-          {#if gi > 0 || (pick.kind === "explicit" && pick.offCatalog)}
+          {#if gi > 0 || showOffCatalog}
             <DropdownMenu.Separator />
           {/if}
           <DropdownMenu.Group>
@@ -405,6 +436,9 @@
 
         <!-- ④ 状态说明（加载中 / 空 / 拉不到 / 过期）—— 放在清单**下面**，
                  因为它是「关于这份清单的一句话」，不是选项 -->
+        {#if query.trim() && !showOffCatalog && !modelGroups.length && groups.length && !store.loading}
+          <div class="mp-note" role="status">{t().models.noMatch}</div>
+        {/if}
         {#if notice}
           <DropdownMenu.Separator />
           <div class="mp-note" data-testid="model-notice">{notice}</div>

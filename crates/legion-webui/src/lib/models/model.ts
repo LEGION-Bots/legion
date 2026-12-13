@@ -82,6 +82,15 @@ export function modelLabel(m: ModelOption): string {
   return d.length > 0 ? d : m.model;
 }
 
+/** 清单内外的模型共用搜索规则；显示名不一定包含原始 ID。 */
+export function matchesModel(
+  m: { display?: string | null; model: string; provider: string | null },
+  query: string,
+): boolean {
+  const term = query.trim().toLowerCase();
+  return !term || [m.display, m.model, m.provider].some((s) => s?.toLowerCase().includes(term));
+}
+
 /**
  * 这个模型**确定**不能看图吗？
  *

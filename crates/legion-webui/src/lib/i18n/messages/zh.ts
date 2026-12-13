@@ -2659,6 +2659,8 @@ export const zh = {
      * ⚠️ 不许换成某个具体的模型名 —— 那是编的。
      */
     followDefault: "默认",
+    searchModel: "搜索模型或服务商",
+    noMatch: "没有匹配的模型",
     /** 等一下拉清单（第一次打开要打网络） */
     loading: "加载模型清单…",
     /** `empty: true` —— 一个在售的都没有。**不是错误** */
