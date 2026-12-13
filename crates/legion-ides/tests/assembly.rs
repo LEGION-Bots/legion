@@ -530,3 +530,44 @@ async fn 装配链把_git_email_交给_bash_工具() {
         "⚠️ 配了 git_email 却还是注入了 @legion.local（Gitea 上未关联）—— {stdout:?}"
     );
 }
+
+// ============================================================================
+// ⭐ Phase1·Step4：切换闸门 —— toolset 只注册新 browser，不注册老 browser
+// ============================================================================
+
+/// **切换判据**：老 `legion_browser` 必须从 toolset 摘除，新 `legion_browser_ex` 必须在。
+///
+/// # 为什么这条会红（反向验证）
+/// 切换前 tools.rs 同时 `set.add` 了老 tool 和新 tool ⇒ 第一条断言红。
+/// 摘掉老 tool 那行 `set.add` 后转绿。两名不同（`browser_tools::NAME` =
+/// `legion_browser` / `browser_tools_ex::NAME` = `legion_browser_ex`），
+/// 所以 `.get(name)` 精确匹配，不会误判。
+///
+/// # 守的是什么
+/// agent 工具面只剩新地基的 browser tool；老 tool 的执行体/模块原地冻结不删
+/// （还被 reclaim / quit_guard / show_external 依赖），只是不再注册给 agent。
+#[test]
+fn toolset_只注册新_browser_不注册老_browser() {
+    let assembled = agent_for_test(
+        fake_llm(),
+        "测试用 system prompt",
+        open_memory_in_ram(fake_llm()),
+        tmp_ws(),
+    )
+    .build();
+
+    assert!(
+        assembled
+            .toolset
+            .get(legion_core::domain::browser_tools::NAME)
+            .is_none(),
+        "⚠️ 老 `legion_browser` 还在 toolset 里 —— Phase1·Step4 切换没生效（tools.rs 老 set.add 没摘）"
+    );
+    assert!(
+        assembled
+            .toolset
+            .get(legion_core::domain::browser_tools_ex::NAME)
+            .is_some(),
+        "⚠️ 新 `legion_browser_ex` 不在 toolset 里 —— 摘老 tool 时把新 tool 也误伤了"
+    );
+}

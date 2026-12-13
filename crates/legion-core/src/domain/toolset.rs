@@ -333,12 +333,10 @@ impl PlatformToolset {
         //    （`GuardedTool` wrap `call`），不是这里。**别在声明层加审批逻辑。**
         tools.extend(super::fs_tools::tools());
 
-        // ⭐⭐ 浏览器驱动（一个工具 + action 路由）住在 `browser_tools.rs`（issue #189）。
-        tools.extend(super::browser_tools::tools());
-
-        // ⭐⭐ 浏览器驱动·新地基（computer-use，Phase1）。老的一条声明继续保留，
-        //    两个并存；真机验证稳定后改 `tools.rs` 的 set.add 一行切换。
-        //    ⚠️ 声明和执行体必须同批出现（tests/toolset_coverage.rs 拦「有声明没执行体」）。
+        // ⭐⭐ Phase1·Step4（切换闸门，2026-12-13）：老 `legion_browser` 的**声明**
+        //    已摘除，与 tools.rs 里同步摘掉的执行体对齐（声明/执行体必须同批，
+        //    tests/toolset_coverage.rs 拦「有声明没执行体」）。老 `browser_tools.rs`
+        //    模块原地冻结不删 —— 还被 reclaim / quit_guard / show_external 依赖。
         tools.extend(super::browser_tools_ex::tools());
 
         // ⭐⭐ 网页正文抓取住在 `fetch_tools.rs`（issue #441）。
