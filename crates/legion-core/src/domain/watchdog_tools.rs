@@ -30,7 +30,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             // ⚠️ ≤200 字 / 首行 ≤100（toolset_desc_rules.rs 硬闸门）。
             // 只说「该不该用我」：会话内盯长任务、不阻塞、条件达成叫醒你。
             description: Some(
-                "起一个看门狗：后台反复跑一条命令，某行命中正则就叫醒你。适合盯 CI / 文件 / API，不阻塞你继续干活。\n\
+                "起一个看门狗：后台反复跑一条命令，某行命中正则就叫醒你。适合盯 CI / 文件 / API，不阻塞你继续干活。复杂逻辑建议写 python 脚本封装轮询，跨 shell 通用。\n\
                  start 会同步首跑一次（≤10s）回显真实输出，正则写错当场能看出来。会话内一次性，超时自动停。"
                     .to_string(),
             ),
@@ -38,7 +38,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "type": "object",
                 "properties": {
                     "tag": { "type": "string", "description": "任务标识（通知里带，用来认领 / stop）。同名已存在会拒绝，先 stop 再 start" },
-                    "command": { "type": "string", "description": "每拍跑的 shell 命令，stdout+stderr 合并后按行匹配" },
+                    "command": { "type": "string", "description": "每拍跑的 shell 命令（与 bash 工具同一 shell，Windows 默认 pwsh），stdout+stderr 合并后按行匹配。复杂轮询逻辑建议写成 python 脚本再调 python <脚本>，跨 shell 通用、不受方言影响" },
                     "matchRegex": { "type": "string", "description": "按行匹配的正则，任一行命中即达成。务必写锚定整行结论（如 ^SUCCESS$），别写裸词 success——会命中 not success 造成假阳性" },
                     "intervalSecs": { "type": "integer", "description": "轮询间隔秒", "default": 30 },
                     "timeoutSecs": { "type": "integer", "description": "总超时秒，到点未达成会通知并停止", "default": 1800 }

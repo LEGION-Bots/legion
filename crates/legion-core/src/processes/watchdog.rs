@@ -69,6 +69,35 @@ pub fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
     s.trim().to_string()
 }
 
+/// 命令没跑对的强特征——**shell 级**错误，不是业务上的非零退出。
+///
+/// 对齐 bash 工具后 Windows 默认 pwsh；但 agent 仍可能写错语法（或对齐前
+/// 按 pwsh 写、落在别的 shell 上）。这些串是 shell 自己报的「命令根本没起来」，
+/// 命中就在首跑信封里提示 agent，别让它等满 timeout 才发现白跑。
+///
+/// ⚠️ 不拿 exit code 当判据：watchdog 的合法命令经常非零退出（grep 未命中、
+/// curl 探测失败、测试预期红），拿非零当错误会大面积误报。只认 shell
+/// 拒绝命令本身的强特征串（大小写不敏感）。
+fn command_looks_broken(output: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "is not recognized as an internal or external command", // cmd 拒 PowerShell 语法 / 变量
+        "filename, directory name, or volume label syntax is incorrect", // cmd 把 `;` 后段当文件名
+        "is not recognized as the name of a cmdlet",            // PowerShell 命令不存在
+        "command not found",                                    // sh / bash / zsh
+    ];
+    let lower = output.to_ascii_lowercase();
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// 首跑命令没跑对时的提示文案；正常输出返回 None（信封里就不带这个字段）。
+fn first_run_warning(output: &str) -> Option<String> {
+    command_looks_broken(output).then(|| {
+        "首跑输出像是命令没跑对（shell 报了语法/不识别错误）。\
+         先核对 command 语法是否与 shellHint 一致，别等 timeout。"
+            .to_string()
+    })
+}
+
 /// 首跑回显信封——agent 当场看 `firstOutput` 判断正则对不对，
 /// 写错了立刻 `stop`，不用等满 1800s 超时。
 pub fn first_run_envelope(
@@ -79,16 +108,23 @@ pub fn first_run_envelope(
     timeout: u64,
 ) -> String {
     let lines: Vec<&str> = output.lines().collect();
-    serde_json::json!({
+    let mut envelope = serde_json::json!({
         "started": true,
         "tag": tag,
+        // 跟 bash 工具同源的 shell 提示——agent 一眼看出实际用哪个 shell，
+        // 不再「按 pwsh 写、被别的 shell 跑」（yan #1513 亲验两次白跑）。
+        "shellHint": crate::platform::shell_hint(),
         "intervalSecs": interval,
         "timeoutSecs": timeout,
         // 前 10 行 + 总行数：给 agent 判断正则的依据，又不把几 MB 日志塞进上下文
         "firstOutput": format!("（前 10 行，共 {} 行）\n{}", lines.len(), lines.iter().take(10).copied().collect::<Vec<_>>().join("\n")),
         "firstMatched": matched,
-    })
-    .to_string()
+    });
+    // 命令没跑对时当场提示，别让 agent 等满 timeout（yan #1513 建议 2）。
+    if let Some(warning) = first_run_warning(output) {
+        envelope["firstRunWarning"] = serde_json::json!(warning);
+    }
+    envelope.to_string()
 }
 
 /// 一个 watchdog 条目。
@@ -319,6 +355,16 @@ pub fn list_rows_for_ipc(agent: Option<&str>) -> Vec<WatchdogRow> {
     list_rows_inner(agent)
 }
 
+/// 每拍命令的 spawn 参数 —— **跟 bash 工具同一套 shell 解析**（`platform.rs`）。
+///
+/// agent 看到的 `shellHint`（`platform::shell_hint`）和执行用的 `effective_shell` /
+/// `get_shell_args` 同源；抽出来让"不硬编码 cmd / /bin/sh"这件事可被单测锚住。
+fn watchdog_spawn_spec(command: &str) -> (String, &'static str, &str) {
+    let shell_name = crate::platform::effective_shell();
+    let shell_flag = crate::platform::get_shell_args(&shell_name);
+    (shell_name, shell_flag, command)
+}
+
 /// 跑一次命令，返回 stdout+stderr 合并输出（已 trim）。
 ///
 /// # 孤儿保护
@@ -330,22 +376,17 @@ fn run_once(command: &str, timeout: Duration, active: &Arc<Mutex<Option<ProcessG
     use std::sync::mpsc;
 
     ensure_path();
-    let spawn_result = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", command])
-            // ⚠️ 不写 .envs(std::env::vars())：Command 默认继承父进程 env，
-            //    显式快照一次只会把主进程全部环境变量（含凭据）带进子进程。
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-    } else {
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-    };
+    // ⭐ 跟 bash 工具对齐：用 platform.rs 的 shell 解析，不再硬编码 cmd / /bin/sh。
+    //    否则 Windows 上 agent 按 shellHint 写 pwsh 命令、这里却用 cmd 跑，必然劈裂。
+    let (shell_name, shell_flag, cmd) = watchdog_spawn_spec(command);
+    let spawn_result = Command::new(&shell_name)
+        .arg(shell_flag)
+        .arg(cmd)
+        // ⚠️ 不写 .envs(std::env::vars())：Command 默认继承父进程 env，
+        //    显式快照一次只会把主进程全部环境变量（含凭据）带进子进程。
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
 
     let child = match spawn_result {
         Ok(c) => c,
@@ -486,6 +527,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn watchdog_spawn_跟_bash工具同源_不硬编码shell() {
+        // 契约：watchdog 每拍用的 shell 必须跟 bash 工具同源（platform.rs），
+        // 这样 agent 按 shellHint 写的命令才不会"写的 pwsh、跑的 cmd"。
+        let (name, flag, cmd) = watchdog_spawn_spec("echo hi");
+        assert_eq!(name, crate::platform::effective_shell());
+        assert_eq!(flag, crate::platform::get_shell_args(&name));
+        assert_eq!(cmd, "echo hi");
+        // 只断言与 platform 同源、flag 非空；具体值由候选链（含覆盖）决定，不写死。
+        assert!(!flag.is_empty());
+    }
+
+    #[test]
     fn 行级匹配拦住裸词假阳性() {
         let re = Regex::new(r"^SUCCESS$").unwrap();
         // 中间偶然撞词不算达成
@@ -528,6 +581,78 @@ mod tests {
         assert_eq!(v["firstMatched"], true);
         assert!(v["firstOutput"].as_str().unwrap().contains("共 3 行"));
         assert_eq!(v["intervalSecs"], 30);
+    }
+
+    #[test]
+    fn 命令没跑对_三类shell强特征都认_大小写不敏感() {
+        // yan #1513 亲验的两条 cmd 原文 + PowerShell + sh
+        assert!(command_looks_broken(
+            "'$tok' is not recognized as an internal or external command, operable program or batch file."
+        ));
+        assert!(command_looks_broken(
+            "The filename, directory name, or volume label syntax is incorrect."
+        ));
+        assert!(command_looks_broken(
+            "The term 'foo' is not recognized as the name of a cmdlet, function, script file, or operable program."
+        ));
+        assert!(command_looks_broken("sh: 1: foo: command not found"));
+        // 大小写不敏感（cmd 输出大小写随版本变）
+        assert!(command_looks_broken("COMMAND NOT FOUND"));
+    }
+
+    #[test]
+    fn 命令没跑对_业务非零退出文本不误报() {
+        // ⚠️ 关键边界：watchdog 合法命令经常非零退出 / 输出失败字样，
+        // 这些是业务结果，不是 shell 拒绝命令，绝不能当「命令没跑对」。
+        for normal in [
+            "exit code 1",
+            "FAILURE\n3 tests failed, exit status 1",
+            "ALL_GREEN",
+            "grep: no match found",
+            "curl: (22) The requested URL returned error: 404",
+        ] {
+            assert!(
+                !command_looks_broken(normal),
+                "业务输出不该误报为命令没跑对：{normal}"
+            );
+        }
+    }
+
+    #[test]
+    fn 首跑命令没跑对_信封带warning_正常输出不带() {
+        let bad = first_run_envelope(
+            "ci",
+            "'$tok' is not recognized as an internal or external command",
+            false,
+            30,
+            1800,
+        );
+        let v: serde_json::Value = serde_json::from_str(&bad).unwrap();
+        assert!(
+            v["firstRunWarning"]
+                .as_str()
+                .unwrap()
+                .contains("命令没跑对"),
+            "命中强特征应带提示：{bad}"
+        );
+
+        let good = first_run_envelope("ci", "ALL_GREEN", true, 30, 1800);
+        let v: serde_json::Value = serde_json::from_str(&good).unwrap();
+        assert!(
+            v.get("firstRunWarning").is_none(),
+            "正常输出不该带 warning：{good}"
+        );
+    }
+
+    #[test]
+    fn 首跑信封_shellhint_跟bash工具同源() {
+        let env = first_run_envelope("ci", "ALL_GREEN", true, 30, 1800);
+        let v: serde_json::Value = serde_json::from_str(&env).unwrap();
+        assert_eq!(
+            v["shellHint"].as_str().unwrap(),
+            crate::platform::shell_hint(),
+            "watchdog 首跑信封的 shellHint 必须与 bash 工具的 shellHint 同源"
+        );
     }
 
     #[test]
