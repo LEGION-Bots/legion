@@ -32,7 +32,7 @@
  * 全算非 new。装上那天不会满屏「新」（煊认可的默认口径）。
  */
 import { ipc } from "$lib/ipc";
-import { markFresh, type UserInboxMessage, type FreshMessage } from "./model";
+import { isNewAt, markFresh, type UserInboxMessage, type FreshMessage } from "./model";
 
 /** 卡片渲染用的形状（model 里定义的纯类型别名，这里再导出供组件用）。 */
 export type DisplayMessage = FreshMessage;
@@ -40,6 +40,13 @@ export type DisplayMessage = FreshMessage;
 type State = "idle" | "loading" | "ready" | "error";
 
 const READ_KEY = "legion.messages.readAt";
+
+/**
+ * 取数上限：必须显式传，否则后端 `InboxQuery` 默认只给 20 条（DEFAULT_INBOX_LIMIT）。
+ * 200 对齐后端 MAX_INBOX_LIMIT——前端传再多也会被 clamp，传 200 即拿到服务端天花板。
+ * refresh（面板装载）与 pollUnread（红点）两处共用，别只改一处。
+ */
+const USER_MESSAGES_LIMIT = 200;
 
 let items = $state<DisplayMessage[]>([]);
 let state = $state<State>("idle");
@@ -86,7 +93,7 @@ export function resetMessageWatermark(): void {
 async function refresh(): Promise<void> {
   if (state !== "ready") state = "loading";
   try {
-    const next: UserInboxMessage[] = await ipc.call("userMessages", {});
+    const next: UserInboxMessage[] = await ipc.call("userMessages", { limit: USER_MESSAGES_LIMIT });
     const watermark = readWatermark();
     // isNew 固化在 item 上 —— 之后 markRead 写新水位也不会改这些快照
     items = markFresh(next, watermark);
@@ -116,6 +123,62 @@ function markRead(): void {
   unreadCount = 0;
 }
 
+/**
+ * ⭐ 后台重算侧栏红点（#1467 后续）—— 只写 unreadCount，不碰别的。
+ *
+ * 为什么单独一个函数而不是复用 refresh()：refresh 会用当前水位重算
+ * `items = markFresh(...)`，把卡片上固化的 `isNew` 快照冲掉 —— 那会让
+ * 「打开面板时才看到的 new 徽标」提前消失，破坏煊拍的「下次打开才清」。
+ * 侧栏红点和卡片 new 徽标生命周期本来就不同（见文件头表），这里只重读数据、
+ * 只重算红点数。
+ *
+ * 触发：窗口 focus / 重新可见 / 定时（见 startUnreadWatcher）。真事件通道
+ * （domain:changed{messages}）还没接，这是「先让红点能用」的兜底。
+ */
+async function pollUnread(): Promise<void> {
+  // refresh 正在跑时跳过：它自己会算 unreadCount，别用竞态结果覆盖它
+  if (state === "loading") return;
+  try {
+    const next: UserInboxMessage[] = await ipc.call("userMessages", { limit: USER_MESSAGES_LIMIT });
+    // 水位此时已由 ensureLoaded 的首次 refresh 初始化；readWatermark 幂等，
+    // 正常路径只读不写（首次缺水位才写 now，那也是该初始化的）。
+    const watermark = readWatermark();
+    unreadCount = next.reduce((n, m) => n + (isNewAt(m.createdAt, watermark) ? 1 : 0), 0);
+  } catch {
+    // 后台轮询失败静默：不动 unreadCount、不设 error（面板可能根本没打开，
+    // 把红点弄没或弹错误都比「少刷新一次」更糟）
+  }
+}
+
+/** 后台轮询间隔：红点不需要秒级，1 分钟够，ipc 只读很轻。 */
+const UNREAD_POLL_MS = 60_000;
+
+/**
+ * 注册「窗口 focus / 重新可见 / 定时」三种触发，统一走 pollUnread。
+ *
+ * 抄 presence / update/store 的成熟三件套：visibilitychange 管最小化/切 tab，
+ * window.focus 管被别的 app 抢焦点（最常见的离开姿态），定时器兜底常驻窗口。
+ * 三者可能重复触发，pollUnread 幂等，无害。
+ *
+ * @returns cleanup，App 卸载时调（跟 ensureLoaded 同一个 onMount）
+ */
+function startUnreadWatcher(): () => void {
+  const onVisible = (): void => {
+    if (globalThis.document?.visibilityState === "visible") void pollUnread();
+  };
+  const onFocus = (): void => {
+    void pollUnread();
+  };
+  globalThis.document?.addEventListener("visibilitychange", onVisible);
+  globalThis.window?.addEventListener("focus", onFocus);
+  const timer = globalThis.setInterval(() => void pollUnread(), UNREAD_POLL_MS);
+  return () => {
+    globalThis.document?.removeEventListener("visibilitychange", onVisible);
+    globalThis.window?.removeEventListener("focus", onFocus);
+    globalThis.clearInterval(timer);
+  };
+}
+
 export const messagesStore = {
   get items() {
     return items;
@@ -132,4 +195,6 @@ export const messagesStore = {
   refresh,
   ensureLoaded,
   markRead,
+  pollUnread,
+  startUnreadWatcher,
 };

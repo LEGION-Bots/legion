@@ -788,8 +788,15 @@ const drafts = createDraftStore();
     }),
   );
 
-  /** 侧栏数字徽标要有数：启动就加载一次「你的消息」（幂等，面板 onMount 还会再刷）。 */
-  onMount(() => messagesStore.ensureLoaded());
+  /**
+   * 侧栏数字徽标要有数：启动加载一次「你的消息」（幂等，面板 onMount 还会再刷），
+   * 并注册窗口 focus / 重新可见 / 定时的后台轮询 —— 没有真事件通道时靠它让红点
+   * 在新消息到来后能亮起来（只刷 unreadCount，不碰面板 items 快照）。
+   */
+  onMount(() => {
+    messagesStore.ensureLoaded();
+    return messagesStore.startUnreadWatcher();
+  });
 
   /**
    * 侧栏头部卡片上那个版本号（#1158）。

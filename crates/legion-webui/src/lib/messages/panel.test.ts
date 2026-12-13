@@ -81,4 +81,51 @@ describe("「你的消息」store —— 不做同步刷新的纪律", () => {
     const s = stripComments(store());
     expect(s).toContain("markFresh(next, watermark)");
   });
+
+  it("⭐ refresh 与 pollUnread 取数上限 200（裸调用只给 20 条，旧消息看不到）", () => {
+    // 断言 stripComments 后的源码，注释里的字面量骗不过这条
+    const s = stripComments(store());
+    // 单一事实源：常量对齐后端 MAX_INBOX_LIMIT=200
+    expect(s).toMatch(/const USER_MESSAGES_LIMIT\s*=\s*200\b/);
+    // 两处取数都带 limit（refresh + pollUnread 各一次），不许退回裸调用
+    const withLimit = s.match(/ipc\.call\(\s*"userMessages"\s*,\s*\{\s*limit:\s*USER_MESSAGES_LIMIT\s*\}\s*\)/g) ?? [];
+    expect(withLimit.length).toBe(2);
+    expect(s).not.toMatch(/ipc\.call\(\s*"userMessages"\s*,\s*\{\s*\}/);
+  });
+});
+
+describe("「你的消息」后台红点轮询 —— 只刷 unreadCount，不碰 items 快照", () => {
+  const store = () => readFileSync(new URL("./store.svelte.ts", import.meta.url), "utf8");
+
+  it("⭐ pollUnread 不写水位 / 不碰 items / 不设 state（那些会冲掉 new 快照或改语义）", () => {
+    const s = stripComments(store());
+    const body = s.match(/async function pollUnread\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain("isNewAt(");
+    expect(body).not.toMatch(/\bwriteWatermark\s*\(/);
+    expect(body).not.toMatch(/\bitems\s*=/);
+    expect(body).not.toMatch(/\bstate\s*=(?![=])/); // 排除 state === 比较，只认赋值
+  });
+
+  it("startUnreadWatcher 绑 visibilitychange + focus + setInterval，且返回 cleanup", () => {
+    const s = stripComments(store());
+    const body = s.match(/function startUnreadWatcher\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain('addEventListener("visibilitychange"');
+    expect(body).toContain('addEventListener("focus"');
+    expect(body).toContain("setInterval");
+    expect(body).toMatch(/removeEventListener\("visibilitychange"/);
+    expect(body).toMatch(/removeEventListener\("focus"/);
+    expect(body).toContain("clearInterval");
+  });
+
+  it("⭐ watcher 触发只走 pollUnread，不走 refresh（走 refresh 会提前清卡片 new 徽标）", () => {
+    const s = stripComments(store());
+    const body = s.match(/function startUnreadWatcher\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain("void pollUnread()");
+    expect(body).not.toMatch(/\brefresh\s*\(/);
+  });
+
+  it("App 启动时 ensureLoaded 与 startUnreadWatcher 同处注册", () => {
+    const app = stripComments(readFileSync(new URL("../../App.svelte", import.meta.url), "utf8"));
+    expect(app).toContain("messagesStore.startUnreadWatcher()");
+  });
 });
