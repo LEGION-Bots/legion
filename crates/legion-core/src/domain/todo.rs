@@ -328,6 +328,11 @@ pub struct TodoQuery {
     ///
     /// ⇒ 这里只有两种意思：`None` = 不限，`Some(v)` = 等于 v。
     pub assignee: Option<String>,
+    /// ⭐ 按**创建者**筛：`Some("agent:阿呆")` = 只看阿呆建的。
+    ///
+    /// 跟 `assignee` 正交：按谁建的查 ≠ 按谁负责查。编码同样是 `agent:<name>` / `user`。
+    /// 这是**只读筛选**，不是身份注入 —— `legion_todo_list` 用它回答「我建过哪些」。
+    pub created_by: Option<String>,
     /// 是否包含已结束（`done` + `cancelled`）
     #[serde(default)]
     pub include_done: bool,

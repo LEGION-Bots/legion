@@ -97,6 +97,12 @@ async fn todo_block_reaches_the_prompt() {
         prompt.contains("未结 1 条（派出去 0 / 便条 1）"),
         "我建的活进 prompt"
     );
+    // #1531：我建的未结条目逐条列出来，带状态 + 派给谁 / 便条
+    assert!(
+        prompt.contains("- [待接单] 随手记的一句"),
+        "我建的未结条目逐条列进 prompt"
+    );
+    assert!(prompt.contains("→ 便条(无人认领)"), "便条标出无人认领");
     assert!(
         prompt.contains("开始处理改 doing，做完改 done"),
         "流程纪律进 prompt"

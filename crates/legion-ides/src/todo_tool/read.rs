@@ -74,6 +74,7 @@ impl Tool for LegionTodoListTool {
         let q = TodoQuery {
             list_id: opt_str(&args, "listId"),
             assignee,
+            created_by: opt_str(&args, "createdBy"),
             assigned: opt_bool(&args, "assigned"),
             starred: opt_bool(&args, "starred"),
             has_due: opt_bool(&args, "hasDue"),
@@ -409,6 +410,41 @@ mod tests {
             "hint 要说清正确写法，实际：{}",
             out["hint"]
         );
+    }
+
+    /// ⭐ `createdBy` 只读筛选（#1531）：查「我建过哪些」，跟 assignee 正交。
+    #[tokio::test]
+    async fn list_filters_by_created_by() {
+        let db = fresh();
+        let by_adai = make(&db, "阿呆建的", "agent:adai", Some("agent:xiaoyue"));
+        make(&db, "用户建的", "user", None);
+        make(&db, "小月建的", "agent:xiaoyue", Some("agent:adai"));
+        let tool = list_tool(db.clone(), "agent:adai");
+
+        // 按创建者筛：只出阿呆建的
+        let out = call(&tool, json!({ "createdBy": "agent:adai" })).await;
+        assert_eq!(out["status"]["matched"], 1);
+        let ids: Vec<&str> = out["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![by_adai.as_str()]);
+
+        // 正交：阿呆建的 + 派给小月 ⇒ 命中；阿呆建的 + 派给阿呆 ⇒ 空
+        let combo = call(
+            &tool,
+            json!({ "createdBy": "agent:adai", "assignee": "agent:xiaoyue" }),
+        )
+        .await;
+        assert_eq!(combo["status"]["matched"], 1);
+        let miss = call(
+            &tool,
+            json!({ "createdBy": "agent:adai", "assignee": "agent:adai" }),
+        )
+        .await;
+        assert_eq!(miss["status"]["matched"], 0);
     }
 
     // ────────────────────────────── my ──────────────────────────────

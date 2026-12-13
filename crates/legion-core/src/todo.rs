@@ -780,6 +780,11 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
         wheres.push("assignee = ?");
         args.push(Value::Text(who.clone()));
     }
+    // ⭐ 按创建者筛（只读）—— 跟 assignee 正交，两者可同时给。
+    if let Some(who) = &q.created_by {
+        wheres.push("created_by = ?");
+        args.push(Value::Text(who.clone()));
+    }
     if !q.include_done {
         wheres.push("status IN ('pending','doing')");
     }
@@ -1587,6 +1592,97 @@ mod tests {
         .unwrap();
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, free.id);
+    }
+
+    /// ⭐ 按**创建者**筛（`legion_todo_list` 的 createdBy 地基）。
+    ///
+    /// 钉三件事：
+    /// ① 只返回那个人建的（按 created_by 列筛，不是 assignee）
+    /// ② 跟 `assignee` **正交**、可同时给：阿呆建的、派给小月的 ⇒ 两个条件都命中才返回
+    /// ③ 身份编码是完整的 `agent:<name>` / `user`，裸 name 匹配不到
+    #[test]
+    fn query_filters_by_created_by() {
+        let db = fresh();
+        let by_adai = create_item(
+            &db,
+            TodoItemInput {
+                created_by: Some("agent:adai".into()),
+                ..input("阿呆建的", None)
+            },
+        )
+        .unwrap();
+        let by_user = create_item(
+            &db,
+            TodoItemInput {
+                created_by: Some("user".into()),
+                ..input("用户建的", None)
+            },
+        )
+        .unwrap();
+
+        // ① 按创建者筛
+        let adais = query_items(
+            &db,
+            &TodoQuery {
+                created_by: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(adais.len(), 1);
+        assert_eq!(adais[0].id, by_adai.id);
+
+        // ② 正交：阿呆建的 + 派给小月 ⇒ 命中；阿呆建的 + 派给阿呆 ⇒ 空（它没派给阿呆）
+        update_item(
+            &db,
+            &by_adai.id,
+            TodoItemPatch {
+                assignee: Some("agent:xiaoyue".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let combo = query_items(
+            &db,
+            &TodoQuery {
+                created_by: Some("agent:adai".into()),
+                assignee: Some("agent:xiaoyue".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(combo.len(), 1, "created_by 与 assignee 正交、可同时筛");
+        let no_hit = query_items(
+            &db,
+            &TodoQuery {
+                created_by: Some("agent:adai".into()),
+                assignee: Some("agent:adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(no_hit.is_empty(), "阿呆建的这条派给了小月，不是阿呆");
+
+        // ③ 裸 name 匹配不到（库里存的是 agent:adai）
+        let bare = query_items(
+            &db,
+            &TodoQuery {
+                created_by: Some("adai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(bare.is_empty(), "裸 name 不该匹配到 agent:adai");
+        let users = query_items(
+            &db,
+            &TodoQuery {
+                created_by: Some("user".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].id, by_user.id);
     }
 
     /// ⭐ `stats()` —— `legion_todo_status` 的数据源。
