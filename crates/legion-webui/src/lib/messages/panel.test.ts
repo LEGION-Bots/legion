@@ -82,3 +82,39 @@ describe("「你的消息」store —— 不做同步刷新的纪律", () => {
     expect(s).toContain("markFresh(next, watermark)");
   });
 });
+
+describe("「你的消息」后台红点轮询 —— 只刷 unreadCount，不碰 items 快照", () => {
+  const store = () => readFileSync(new URL("./store.svelte.ts", import.meta.url), "utf8");
+
+  it("⭐ pollUnread 不写水位 / 不碰 items / 不设 state（那些会冲掉 new 快照或改语义）", () => {
+    const s = stripComments(store());
+    const body = s.match(/async function pollUnread\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain("isNewAt(");
+    expect(body).not.toMatch(/\bwriteWatermark\s*\(/);
+    expect(body).not.toMatch(/\bitems\s*=/);
+    expect(body).not.toMatch(/\bstate\s*=(?![=])/); // 排除 state === 比较，只认赋值
+  });
+
+  it("startUnreadWatcher 绑 visibilitychange + focus + setInterval，且返回 cleanup", () => {
+    const s = stripComments(store());
+    const body = s.match(/function startUnreadWatcher\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain('addEventListener("visibilitychange"');
+    expect(body).toContain('addEventListener("focus"');
+    expect(body).toContain("setInterval");
+    expect(body).toMatch(/removeEventListener\("visibilitychange"/);
+    expect(body).toMatch(/removeEventListener\("focus"/);
+    expect(body).toContain("clearInterval");
+  });
+
+  it("⭐ watcher 触发只走 pollUnread，不走 refresh（走 refresh 会提前清卡片 new 徽标）", () => {
+    const s = stripComments(store());
+    const body = s.match(/function startUnreadWatcher\(\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain("void pollUnread()");
+    expect(body).not.toMatch(/\brefresh\s*\(/);
+  });
+
+  it("App 启动时 ensureLoaded 与 startUnreadWatcher 同处注册", () => {
+    const app = stripComments(readFileSync(new URL("../../App.svelte", import.meta.url), "utf8"));
+    expect(app).toContain("messagesStore.startUnreadWatcher()");
+  });
+});

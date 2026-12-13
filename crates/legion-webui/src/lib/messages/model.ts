@@ -16,16 +16,25 @@
 export type FreshMessage = UserInboxMessage & { isNew: boolean };
 
 /**
+ * 单条消息在给定水位下算不算新（纯函数）。
+ *
+ * `markFresh`（卡片 new 徽标）和 `pollUnread`（侧栏红点的后台轮询）共用这一处
+ * 判断，避免「卡片说新、红点说旧」这种两处逻辑漂移。边界时刻（正好等于水位）
+ * 和坏串都算非新，跟原来的口径一致。
+ */
+export function isNewAt(createdAt: string, watermark: number): boolean {
+  const t = Date.parse(createdAt);
+  return Number.isFinite(t) && t > watermark;
+}
+
+/**
  * 按水位给消息打「新」标记（纯函数，可单测）。
  *
  * `createdAt > watermark` 才算新 —— 边界时刻（正好等于水位）算**非新**，
  * 免得「上次打开那一刻到的信」永远甩不掉。坏时间串保守算非新（不误报）。
  */
 export function markFresh(messages: UserInboxMessage[], watermark: number): FreshMessage[] {
-  return messages.map((m) => {
-    const t = Date.parse(m.createdAt);
-    return { ...m, isNew: Number.isFinite(t) && t > watermark };
-  });
+  return messages.map((m) => ({ ...m, isNew: isNewAt(m.createdAt, watermark) }));
 }
 
 export type UserInboxMessage = {

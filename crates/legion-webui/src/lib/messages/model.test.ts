@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  isNewAt,
   markFresh,
   messagesMockHandlers,
   messagesMockList,
@@ -85,5 +86,15 @@ describe("「你的消息」新消息水位（煊 2026-12-13：靠不刷新实�
 
   it("坏时间串保守算非新（不误报）", () => {
     expect(markFresh([msg("bad", "not-a-date")], 0)[0].isNew).toBe(false);
+  });
+});
+
+describe("isNewAt —— 侧栏红点轮询与卡片 new 徽标共用同一判断", () => {
+  it("晚于水位算新，等于/早于/坏串都不算（跟 markFresh 同源）", () => {
+    const wm = Date.parse("2026-12-13T10:00:00Z");
+    expect(isNewAt("2026-12-13T10:00:01Z", wm)).toBe(true);
+    expect(isNewAt("2026-12-13T10:00:00Z", wm)).toBe(false);
+    expect(isNewAt("2026-12-13T09:59:59Z", wm)).toBe(false);
+    expect(isNewAt("not-a-date", wm)).toBe(false);
   });
 });
