@@ -12,6 +12,22 @@
  * `"legion"`；将来云端公告若以别的 channel 落进同一张表，前端靠这个字段
  * 区分来源，**不用改 contract**。本模块现在不实现任何入站通道。
  */
+/** 卡片渲染用的形状：后端字段 + 前端固化的 isNew 快照。 */
+export type FreshMessage = UserInboxMessage & { isNew: boolean };
+
+/**
+ * 按水位给消息打「新」标记（纯函数，可单测）。
+ *
+ * `createdAt > watermark` 才算新 —— 边界时刻（正好等于水位）算**非新**，
+ * 免得「上次打开那一刻到的信」永远甩不掉。坏时间串保守算非新（不误报）。
+ */
+export function markFresh(messages: UserInboxMessage[], watermark: number): FreshMessage[] {
+  return messages.map((m) => {
+    const t = Date.parse(m.createdAt);
+    return { ...m, isNew: Number.isFinite(t) && t > watermark };
+  });
+}
+
 export type UserInboxMessage = {
   id: string;
   /** 通道名（`legion` / 将来的云端通道）—— 来源区分，暂只展示语义不展示字面值。 */

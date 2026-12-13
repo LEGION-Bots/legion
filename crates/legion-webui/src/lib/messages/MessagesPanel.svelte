@@ -11,12 +11,39 @@
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { messagesStore } from "./store.svelte";
+  import { getBus } from "$lib/events/bus.svelte";
+  import { messagesStore, type DisplayMessage } from "./store.svelte";
   import type { UserInboxMessage } from "./model";
 
+  const bus = getBus();
+
+  /**
+   * ⭐ 打开面板：先 refresh（用旧水位算 isNew → 本次卡片仍显示 new），
+   * 再 markRead（水位推到 now、侧栏数字清 0，但不重算 items.isNew）。
+   *
+   * ⚠️ 顺序不能反，也不能在 markRead 后再 refresh —— 那正是煊要的「不做同步刷新」：
+   * 「每次打开界面才刷状态」在这里是功能不是 bug。
+   */
   onMount(() => {
-    messagesStore.ensureLoaded();
+    void (async () => {
+      await messagesStore.refresh();
+      messagesStore.markRead();
+    })();
   });
+
+  /**
+   * 「前往」：从 `from`（`t3@legion.local`）取本地部分当 agent id，
+   * 抛事件让 App 侧做「选中 agent + 回聊天」。云端公告（非 legion）没有对应 agent。
+   */
+  function gotoChat(m: UserInboxMessage): void {
+    if (!canGoto(m)) return;
+    const agentId = m.from.split("@")[0] ?? "";
+    bus.emit({ type: "messages/goto-agent", agentId });
+  }
+
+  function canGoto(m: UserInboxMessage): boolean {
+    return m.channel === "legion" && Boolean(m.from.split("@")[0]);
+  }
 
   /** RFC3339 UTC → 本地短日期时间。坏串不抛，原样显示（事实优先）。 */
   function fmtTime(raw: string): string {
@@ -45,18 +72,31 @@
   }
 </script>
 
-{#snippet card(m: UserInboxMessage)}
-  <article class="card">
+{#snippet card(m: DisplayMessage)}
+  <article class="card" class:fresh={m.isNew}>
     <div class="chead">
       <span class="dot" style={`background: hsl(${hue(m)} 55% 55%)`}></span>
       <span class="who" title={m.from}>{sender(m)}</span>
+      {#if m.isNew}<span class="new" aria-label={t().messages.newBadge}>{t().messages.newBadge}</span>{/if}
       <span class="when">{fmtTime(m.createdAt)}</span>
     </div>
     <div class="subject" title={m.subject}>{m.subject}</div>
     {#if m.snippet}<div class="snippet">{m.snippet}</div>{/if}
-    <span class="tag" class:wait={m.expectsReply}>
-      {m.expectsReply ? t().messages.needsReply : t().messages.fyi}
-    </span>
+    <div class="cfoot">
+      <span class="tag" class:wait={m.expectsReply}>
+        {m.expectsReply ? t().messages.needsReply : t().messages.fyi}
+      </span>
+      {#if canGoto(m)}
+        <Button
+          variant="ghost"
+          size="sm"
+          title={t().messages.gotoChat}
+          onclick={() => gotoChat(m)}
+        >
+          {t().messages.gotoChat} →
+        </Button>
+      {/if}
+    </div>
   </article>
 {/snippet}
 
@@ -76,22 +116,25 @@
   {/snippet}
 
   <div class="mlist">
-    {#if messagesStore.state === "loading" || messagesStore.state === "idle"}
-      <div class="hint">{t().messages.loading}</div>
-    {:else if messagesStore.state === "error"}
-      <div class="hint err" role="status">{t().messages.loadError(messagesStore.error ?? "")}</div>
-      {#if messagesStore.items.length}
+    <!-- 跟聊天消息流等宽并居中（ChatPane 的 --content-w；平台面板里走 fallback 860px） -->
+    <div class="col">
+      {#if messagesStore.state === "loading" || messagesStore.state === "idle"}
+        <div class="hint">{t().messages.loading}</div>
+      {:else if messagesStore.state === "error"}
+        <div class="hint err" role="status">{t().messages.loadError(messagesStore.error ?? "")}</div>
+        {#if messagesStore.items.length}
+          <div class="cards">
+            {#each messagesStore.items as m (m.id)}{@render card(m)}{/each}
+          </div>
+        {/if}
+      {:else if messagesStore.items.length === 0}
+        <div class="hint">{t().messages.empty}</div>
+      {:else}
         <div class="cards">
           {#each messagesStore.items as m (m.id)}{@render card(m)}{/each}
         </div>
       {/if}
-    {:else if messagesStore.items.length === 0}
-      <div class="hint">{t().messages.empty}</div>
-    {:else}
-      <div class="cards">
-        {#each messagesStore.items as m (m.id)}{@render card(m)}{/each}
-      </div>
-    {/if}
+    </div>
   </div>
 </PlatformPanel>
 
@@ -118,6 +161,12 @@
     padding: var(--sp-3) 18px var(--sp-5);
   }
 
+  /* 跟聊天消息流等宽并居中：ChatPane 用 --content-w，平台面板没设它 → fallback */
+  .col {
+    width: var(--content-w, min(92%, 860px));
+    margin-inline: auto;
+  }
+
   .hint {
     color: var(--text-2);
     font-size: var(--fs-body);
@@ -141,6 +190,10 @@
     padding: 10px var(--sp-3);
     background: var(--sunken, transparent);
   }
+  /* 新消息卡片左侧竖条（纯展示只读标记，见 platform-module-dev §1.6） */
+  .card.fresh {
+    border-left: 3px solid var(--attention);
+  }
 
   .chead {
     display: flex;
@@ -162,6 +215,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* ⭐ 新消息红点徽标：标题左边，打开面板时不刷掉、下次打开才消失（见 store 头注释） */
+  .new {
+    flex: 0 0 auto;
+    /* token-exempt: 徽标内边距 1px/6px 与圆角无精确 token，保留原值 */
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: var(--fs-meta);
+    font-weight: var(--fw-medium);
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
   }
   .when {
     margin-left: auto;
@@ -208,5 +272,13 @@
     color: var(--attention);
     background: var(--border-soft);
     font-weight: var(--fw-medium);
+  }
+
+  .cfoot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
   }
 </style>

@@ -161,6 +161,7 @@ import { cn } from "$lib/utils.js";
   import { getUserPresenceStore } from "$lib/presence/user-presence.svelte";
   import { formatDuration } from "$lib/presence/format";
   import { moduleFor } from "$lib/platform/registry";
+  import { messagesStore } from "$lib/messages/store.svelte";
   import {
     ListChecks,
     Plug,
@@ -775,6 +776,20 @@ const drafts = createDraftStore();
    *（`installTelemetry` 内部处理，这里不用管）。
    */
   onMount(() => installTelemetry(bus));
+
+  /**
+   * ⭐ 「你的消息」卡片「前往」——选中发信 agent + 回聊天（跟点侧栏伙伴同一条路）。
+   * 独立 onMount：跟有没有 agent 无关，事件来了就接。
+   */
+  onMount(() =>
+    bus.on("messages/goto-agent", ({ agentId }) => {
+      bus.emit({ type: "agent/select", agentId });
+      shell.selectNav("");
+    }),
+  );
+
+  /** 侧栏数字徽标要有数：启动就加载一次「你的消息」（幂等，面板 onMount 还会再刷）。 */
+  onMount(() => messagesStore.ensureLoaded());
 
   /**
    * 侧栏头部卡片上那个版本号（#1158）。
@@ -2111,6 +2126,11 @@ const drafts = createDraftStore();
                 >
                   <item.icon />
                   <span>{item.title}</span>
+                  {#if item.id === "messages" && messagesStore.unreadCount > 0}
+                    <Sidebar.MenuBadge class="bg-destructive text-destructive-foreground">
+                      {messagesStore.unreadCount}
+                    </Sidebar.MenuBadge>
+                  {/if}
                 </Sidebar.MenuButton>
               </Sidebar.MenuItem>
             {/if}

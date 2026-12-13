@@ -18,6 +18,13 @@ export type DomainEvent =
   // ============ 人发起的（自上而下：人知道他要什么）============
   | { type: "agent/select"; agentId: string }
   /**
+   * 「你的消息」卡片「前往」——跳到发信 agent 的聊天。
+   *
+   * 从卡片自下而上抛（MessagesPanel 拿不到 App 的 shell），App 侧接住做
+   * 「选中 agent + 回聊天」，跟点侧栏伙伴走同一条路。
+   */
+  | { type: "messages/goto-agent"; agentId: string }
+  /**
    * ⭐ **打开一个工作台 tab** —— = `mcp manager` 里 `enable` 一个 server。
    *
    * 语义（2026-10-16 定）：**打开即注册** —— 它的工具注册给这个会话的 agent；
@@ -80,6 +87,7 @@ export type EventOf<T extends DomainEventType> = Extract<DomainEvent, { type: T 
 export function describe(e: DomainEvent): Record<string, unknown> {
   switch (e.type) {
     case "agent/select":
+    case "messages/goto-agent":
       return { agent: e.agentId };
     case "workbench/open":
     case "workbench/close":
