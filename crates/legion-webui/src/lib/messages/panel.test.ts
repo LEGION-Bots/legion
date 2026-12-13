@@ -81,6 +81,17 @@ describe("「你的消息」store —— 不做同步刷新的纪律", () => {
     const s = stripComments(store());
     expect(s).toContain("markFresh(next, watermark)");
   });
+
+  it("⭐ refresh 与 pollUnread 取数上限 200（裸调用只给 20 条，旧消息看不到）", () => {
+    // 断言 stripComments 后的源码，注释里的字面量骗不过这条
+    const s = stripComments(store());
+    // 单一事实源：常量对齐后端 MAX_INBOX_LIMIT=200
+    expect(s).toMatch(/const USER_MESSAGES_LIMIT\s*=\s*200\b/);
+    // 两处取数都带 limit（refresh + pollUnread 各一次），不许退回裸调用
+    const withLimit = s.match(/ipc\.call\(\s*"userMessages"\s*,\s*\{\s*limit:\s*USER_MESSAGES_LIMIT\s*\}\s*\)/g) ?? [];
+    expect(withLimit.length).toBe(2);
+    expect(s).not.toMatch(/ipc\.call\(\s*"userMessages"\s*,\s*\{\s*\}/);
+  });
 });
 
 describe("「你的消息」后台红点轮询 —— 只刷 unreadCount，不碰 items 快照", () => {

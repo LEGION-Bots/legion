@@ -41,6 +41,13 @@ type State = "idle" | "loading" | "ready" | "error";
 
 const READ_KEY = "legion.messages.readAt";
 
+/**
+ * 取数上限：必须显式传，否则后端 `InboxQuery` 默认只给 20 条（DEFAULT_INBOX_LIMIT）。
+ * 200 对齐后端 MAX_INBOX_LIMIT——前端传再多也会被 clamp，传 200 即拿到服务端天花板。
+ * refresh（面板装载）与 pollUnread（红点）两处共用，别只改一处。
+ */
+const USER_MESSAGES_LIMIT = 200;
+
 let items = $state<DisplayMessage[]>([]);
 let state = $state<State>("idle");
 let error = $state<string | null>(null);
@@ -86,7 +93,7 @@ export function resetMessageWatermark(): void {
 async function refresh(): Promise<void> {
   if (state !== "ready") state = "loading";
   try {
-    const next: UserInboxMessage[] = await ipc.call("userMessages", {});
+    const next: UserInboxMessage[] = await ipc.call("userMessages", { limit: USER_MESSAGES_LIMIT });
     const watermark = readWatermark();
     // isNew 固化在 item 上 —— 之后 markRead 写新水位也不会改这些快照
     items = markFresh(next, watermark);
@@ -132,7 +139,7 @@ async function pollUnread(): Promise<void> {
   // refresh 正在跑时跳过：它自己会算 unreadCount，别用竞态结果覆盖它
   if (state === "loading") return;
   try {
-    const next: UserInboxMessage[] = await ipc.call("userMessages", {});
+    const next: UserInboxMessage[] = await ipc.call("userMessages", { limit: USER_MESSAGES_LIMIT });
     // 水位此时已由 ensureLoaded 的首次 refresh 初始化；readWatermark 幂等，
     // 正常路径只读不写（首次缺水位才写 now，那也是该初始化的）。
     const watermark = readWatermark();
