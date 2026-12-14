@@ -109,6 +109,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("revealInstalled —— 装完带用户去看刚装的那条", () => {
+  /**
+   * ⭐ 这是「安装流程顺畅化」的界面侧判据：装成功之后对话框关掉、跳「已安装」、
+   * 把那条展开。三件事缺一件用户都得自己再找一遍。
+   * 反面（旧行为）：停在发现页 / 收起状态 ⇒ 用户看不到刚装的，更找不到「连接」。
+   */
+  it("切到已安装视图 + 展开指定 id + 触发一次重拉", async () => {
+    const store = createMcpStore();
+    h.installed = [server("sentry-mcp", { capability: NEEDS_AUTH })];
+
+    store.setView("hub");
+    h.calls.length = 0; // 清掉 setView 之前的调用，只量 revealInstalled 自己发的
+
+    store.revealInstalled("sentry-mcp");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.view).toBe("installed");
+    expect(store.expandedId).toBe("sentry-mcp");
+    expect(
+      count("listMcpServers"),
+      "setView('installed') 会重拉 —— 那是『刚写的那条要看得见』的前提"
+    ).toBe(1);
+  });
+});
+
 describe("startAuthPolling —— 只问该问的人", () => {
   it("一个要登录的 server：每秒问一次它的票", async () => {
     const store = createMcpStore();
