@@ -54,7 +54,7 @@
    *
    * 设计稿：`docs/design/feature/rich-editor/v1-inline-attachment-input.html`
    */
-  import { onMount, untrack } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from "@milkdown/kit/core";
   // ⚠️ **不用 `commonmark` 现成那份** —— 见 `cardOnlySchema` 的说明。
   import {
@@ -178,6 +178,13 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import Plus from "@lucide/svelte/icons/plus";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import { ipc } from "$lib/ipc";
+  import { getHotkeyStore } from "$lib/hotkeys/index.svelte";
+  import { parseCombo, matchesCombo } from "$lib/hotkeys/combo";
+  import { VoiceHoldMachine, HOLD_MS } from "$lib/voice/voice-hold";
+  import { createRecorder } from "$lib/voice/recorder";
+  import { encodeWav, bytesToBase64, WAV_SAMPLE_RATE } from "$lib/voice/wav-encoder";
+  import Mic from "@lucide/svelte/icons/mic";
+  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
   import "$lib/markdown/bubble.css";
 
@@ -419,6 +426,15 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
      * 判据：**环必须跟用户看见的那条框同一条边。** 谁是可见边界，谁画环。
      */
     focusRing = "self",
+    /**
+     * 语音输入开关（issue #1490）。
+     *
+     * ⚠️ **默认 false**，只有聊天输入框开 —— 理由跟 `acceptDrop` 同源：
+     * 本组件是聊天 / 待办 / 笔记**三处共用**的，而「长按空格说话」只对聊天有意义。
+     * 待办标题（`singleLine`）长按空格录一段话进去是灾难，不是功能。
+     * ⇒ 显式开，不靠默认值把每个输入框都变成录音入口。
+     */
+    voiceInput = false,
   }: {
     placeholder: string;
     mode?: Mode;
@@ -438,6 +454,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     toolbarWrap?: boolean;
     acceptDrop?: boolean;
     focusRing?: FocusRing;
+    voiceInput?: boolean;
   } = $props();
 
   const isRich = $derived(mode === "rich");
@@ -1219,6 +1236,189 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     },
   };
 
+  /* ══════════════════════════════════════════════════════════
+     语音输入（issue #1490）
+     ══════════════════════════════════════════════════════════
+
+  ⭐ **为什么做在这一层**：本组件就是聊天输入框的真身（`ChatPane` 渲染它，
+  `App.svelte` 渲染 `ChatPane`）。issue #1490 的 A/B 两阶段把逻辑做在了
+  `components/app2/PromptInput.svelte` —— 而 app2 整目录零 import、从未上线，
+  表现是「长按空格没任何反应，改键也没用」。代码在、界面里没有。
+
+  ## ⚠️ 为什么手势监听在 `.lg-md` 的**捕获阶段**
+
+  rich 内核的 keydown 发生在 ProseMirror 的 contenteditable 里，不是本组件
+  的模板节点上。捕获阶段从外到内，`.lg-md` 先于 contenteditable 拿到事件 ⇒
+  能在 ProseMirror 动手之前 preventDefault。
+
+  ⚠️ **必须在第一次 keydown 就拦**：等长按到点再拦已经晚了 —— 空格早就
+  进了文档（多出一个空格，而用户什么都没说）。所以：按下先 `preventDefault`，
+  短按松手时再用 `api.insertText(" ")` 把那个空格补回去。
+
+  ⚠️ 判据仍全部在 `$lib/voice/voice-hold.ts`（纯状态机，有单测）：本组件
+  只负责「执行 action」——拦事件 / 补空格 / 开麦 / 回填。
+  */
+  const VOICE_CMD = "input.voiceInput";
+  const hotkeys = getHotkeyStore();
+  const voiceMachine = new VoiceHoldMachine();
+  const voiceRec = createRecorder();
+
+  /** 录音态：蒙版显示、外圈随音量起伏 */
+  let voiceRecording = $state(false);
+  /** 平滑后的音量 0..1，驱动外圈 scale / opacity */
+  let voiceLevel = $state(0);
+  /** 松开后正在送 ASR（蒙版维持，核心换成转圈） */
+  let voiceTranscribing = $state(false);
+  /** 识别失败提示（不回填，短暂显示） */
+  let voiceError = $state("");
+
+  /**
+   * 长按计时器 —— 到 HOLD_MS 只发**一次** tick。
+   *
+   * ⚠️ 不用「每帧轮询状态机」：那样一个输入框就多一条永不停止的定时器，
+   * 而长按与否只在按下后的那一个时间点上决定。
+   */
+  let holdTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearHoldTimer() {
+    if (holdTimer !== null) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+  }
+
+  /** 这次 keydown 是否命中当前绑定的语音键（平台中立匹配，复用 combo.ts） */
+  function voiceKeyMatches(e: KeyboardEvent): boolean {
+    const combo = parseCombo(hotkeys.bindings[VOICE_CMD]);
+    if (!combo) return false; // 未绑定 ⇒ 功能静默关闭，不是 bug
+    return matchesCombo(e, combo, hotkeys.platform);
+  }
+
+  function beginVoice() {
+    voiceError = "";
+    voiceTranscribing = false;
+    voiceRecording = true;
+    voiceLevel = 0;
+    void voiceRec.start((v) => (voiceLevel = v));
+  }
+
+  /**
+   * 识别收尾：PCM → WAV → base64 → IPC → **覆盖**回填。
+   *
+   * ⚠️ 失败一律**不回填**（保留用户原输入）—— 静默回填假文本比不识别更坏。
+   * ⚠️ 120s 在前端先挡一道，别让后端白收一次再拒（那是真花钱）。
+   */
+  async function finishVoice(pcm: Float32Array) {
+    const secs = pcm.length / WAV_SAMPLE_RATE;
+    if (secs > 120) {
+      voiceError = t().chat.voiceErrorTooLong;
+      return;
+    }
+    voiceTranscribing = true;
+    try {
+      const wav = encodeWav(pcm, WAV_SAMPLE_RATE);
+      const res = (await ipc.call("transcribeAudio", {
+        wavBase64: bytesToBase64(wav),
+      })) as { text?: string; error?: string };
+      if (res && typeof res.text === "string" && res.text.trim()) {
+        // 覆盖（跟定稿一致，不追加）—— `setMarkdown` 两内核都支持
+        api.setMarkdown(res.text);
+      } else {
+        voiceError = res?.error || t().chat.voiceErrorGeneric;
+      }
+    } catch (err) {
+      // IPC reject（没登录 / 网络等）—— Tauri 把 Err(String) 变成一个字符串
+      voiceError = typeof err === "string" && err ? err : t().chat.voiceErrorGeneric;
+    } finally {
+      voiceTranscribing = false;
+      api.focus();
+    }
+  }
+
+  /** 停麦并（可选）送识别。`fill=false` = 失焦/取消，只停麦不填字 */
+  function endVoice(fill: boolean) {
+    clearHoldTimer();
+    const pcm = voiceRec.stop();
+    voiceRecording = false;
+    voiceLevel = 0;
+    if (!fill) return;
+    if (pcm.length === 0) return; // 没授权 / 太短：不识别，保留原输入
+    void finishVoice(pcm);
+  }
+
+  /** 失焦 / 卸载：无条件收尾，绝不把麦克风挂在后台 */
+  function cancelVoice() {
+    clearHoldTimer();
+    const a = voiceMachine.handle({ type: "cancel" });
+    if (a.type === "tap-space") api.insertText(" ");
+    else if (a.type === "record-stop") endVoice(a.fill);
+  }
+
+  function onVoiceKeyDown(e: KeyboardEvent) {
+    if (!voiceInput) return;
+    const a = voiceMachine.handle({
+      type: "keydown",
+      at: performance.now(),
+      matches: voiceKeyMatches(e),
+      repeat: e.repeat,
+      isComposing: e.isComposing,
+    });
+    if (a.type !== "prevent") return; // 非语音键 / 组字中 / 重复 ⇒ 完全不接管
+    e.preventDefault();
+    e.stopPropagation();
+    clearHoldTimer();
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      const tick = voiceMachine.handle({ type: "tick", at: performance.now() });
+      if (tick.type === "record-start") beginVoice();
+    }, HOLD_MS);
+  }
+
+  function onVoiceKeyUp(e: KeyboardEvent) {
+    if (!voiceInput) return;
+    /*
+     * ⚠️ keyup **不**再校验「这个键是不是语音键」：语音键可能是组合键
+     * （`Mod+K`），松手顺序不保证 —— 先松 Mod 的话，K 的 keyup 就匹配不上了，
+     * 于是永远走不到 record-stop，麦克风会一直开着。状态机自己会忽略 idle 时的 keyup。
+     */
+    const a = voiceMachine.handle({ type: "keyup", at: performance.now() });
+    if (a.type === "none") return;
+    e.preventDefault();
+    if (a.type === "tap-space") {
+      clearHoldTimer();
+      api.insertText(" ");
+      return;
+    }
+    if (a.type === "record-stop") endVoice(a.fill);
+  }
+
+  /** 焦点真正离开本组件才收尾；在组件内部移动（点工具栏按钮）不算 */
+  function onVoiceFocusOut(e: FocusEvent) {
+    if (!voiceInput) return;
+    const next = e.relatedTarget as Node | null;
+    if (next && rootEl?.contains(next)) return;
+    cancelVoice();
+  }
+
+  /*
+   * 执行体注册 —— wiring 门禁（`wiring.test.ts` 静态扫 + `verifyHotkeyWiring`
+   * 运行时问 `hasHandler`）要求：带 defaultCombo 的命令必须有 registerHandler。
+   *
+   * ⚠️ 这个 handler **不是**长按手势的触发路径（全局派发器对 hold 命令直接跳过，
+   *    键面事件归本组件的捕获监听）。它的语义是「命令面板/外部入口触发语音」：
+   *    把焦点给输入框，用户接着长按即可。
+   */
+  $effect(() => {
+    if (!voiceInput) return;
+    const unwire = hotkeys.registerHandler(VOICE_CMD, () => api.focus());
+    return () => unwire();
+  });
+
+  onDestroy(() => {
+    clearHoldTimer();
+    voiceRec.stop(); // 组件销毁时绝不漏一个开着的麦克风
+  });
+
   function submit() {
     const v = api.getMarkdown().trim();
     if (v) onsubmit(v);
@@ -1558,6 +1758,14 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   data-focus-ring={focusRing}
   bind:this={rootEl}
   data-testid="markdown-input"
+  /*
+   * 语音手势（issue #1490）—— **捕获阶段**。
+   * rich 内核的 keydown 发生在 ProseMirror 的 contenteditable 里，
+   * 捕获阶段由外到内，这里先于 contenteditable 拿到事件，才能拦住空格的默认上屏。
+   */
+  onkeydowncapture={onVoiceKeyDown}
+  onkeyupcapture={onVoiceKeyUp}
+  onfocusout={onVoiceFocusOut}
 >
   {#if resizable}
     <!--
@@ -1670,6 +1878,44 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   </div>
 
   <!--
+    语音录音蒙版（issue #1490）—— 只盖**输入框本体**，零文字，
+    居中一个麦克风 + 随真麦克风 RMS 起伏的外圈（定稿）。
+    识别中维持蒙版、核心换成转圈（定稿的零文字约束不变）。
+
+    ⚠️ 蒙版不占焦点、不接事件：它期间用户还在长按那个键，
+       焦点必须留在编辑器里，否则 voice 手势的 keyup 收不到。
+  -->
+  {#if voiceInput && (voiceRecording || voiceTranscribing)}
+    <div class="lg-md-voice-veil" aria-hidden="true" data-testid="voice-recording-veil">
+      <div class="lg-voice-orb">
+        <span
+          class="lg-voice-ring"
+          style:transform={`scale(${(1 + (voiceTranscribing ? 0 : voiceLevel) * 0.55).toFixed(3)})`}
+          style:opacity={(voiceTranscribing ? 0.7 : 0.35 + voiceLevel * 0.6).toFixed(3)}
+        ></span>
+        <span class="lg-voice-core">
+          <!--
+            ⚠️ 图标包一层 span 再给尺寸：直接 `<Mic class="..." />` 时，
+            Svelte 的 scoped CSS 分析看不到组件内部那个 svg，会报
+            `Unused CSS selector`（不影响运行，但那是真警告，不该留着）。
+          -->
+          <span class="lg-voice-glyph" class:spinning={voiceTranscribing}>
+            {#if voiceTranscribing}
+              <LoaderCircle />
+            {:else}
+              <Mic />
+            {/if}
+          </span>
+        </span>
+      </div>
+    </div>
+  {/if}
+
+  {#if voiceError}
+    <div class="lg-md-voice-error" data-testid="voice-error">{voiceError}</div>
+  {/if}
+
+  <!--
     `/` 补全面板（#4 阶段 3）。
 
     ⚠️ 它在 `.lg-md` **内部**，因为浮层要贴着输入框上沿（`.lg-md` 是 relative）。
@@ -1692,6 +1938,88 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
 </div>
 
 <style>
+  /* ══════════════════════════════════════════════════════════
+     语音输入（issue #1490）
+     ══════════════════════════════════════════════════════════
+
+  判据（跟设计稿定稿一致）：**零提示文字** —— 用户已经按下去了，
+  再教他一遍是噪声。一个麦克风 + 随真音量起伏的外圈就够。
+
+  ⚠️ `pointer-events: none`：蒙版是**画**，不是**按钮**。它期间用户仍在长按
+     那个键，焦点和事件都不能被它抢走。
+  */
+  .lg-md-voice-veil {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-item);
+    background: color-mix(in srgb, var(--pane-2) 72%, transparent);
+    backdrop-filter: blur(2px);
+    pointer-events: none;
+  }
+
+  /* 外圈 + 核心同格叠放（都居中，尺寸各自决定） */
+  .lg-voice-orb {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+  }
+
+  .lg-voice-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    border: 2px solid var(--primary);
+    will-change: transform, opacity;
+  }
+
+  .lg-voice-core {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .lg-voice-glyph {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+  }
+
+  /* 图标本体是子组件的 svg，scoped 选不到，必须 :global（跟本文件 `.ProseMirror` 那几条同源） */
+  .lg-voice-glyph :global(svg) {
+    width: 100%;
+    height: 100%;
+  }
+
+  /* 转圈动画只给识别中那个图标 —— 外圈的 scale 走 inline style，两者互不抢属性 */
+  .lg-voice-glyph.spinning {
+    animation: lg-voice-rotate 0.9s linear infinite;
+  }
+
+  @keyframes lg-voice-rotate {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* 识别失败提示：贴在输入框上方，不占流式布局（不把内容挤一下） */
+  .lg-md-voice-error {
+    position: absolute;
+    inset-inline-start: 0;
+    bottom: 100%;
+    font-size: var(--fs-meta);
+    color: var(--danger);
+  }
+
   /* ═══════════════════════════════════════════════════════════
      外壳骨架：内容区 + 工具栏
      高度一律用 min-height，**不用固定 height** ——
