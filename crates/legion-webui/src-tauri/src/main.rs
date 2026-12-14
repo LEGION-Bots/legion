@@ -577,8 +577,33 @@ fn create_agent(
 #[tauri::command]
 fn delete_agent(id: String) -> Result<String, String> {
     // ⚠️ 组织收尾（`forget_agent_in_org`）在函数里面 —— 不是这里忘了写。
+    // ⚠️ 软禁用（#1523）：trash 字段回填的是 profile 目录原位（没进回收站）。
     let removed = crate::agent_admin::delete_profile(&id)?;
     Ok(removed.trash.display().to_string())
+}
+
+/// ⭐ **列出被移除的 agent**（软禁用 #1523 的恢复入口数据源）。
+///
+/// 跟 `list_agents` 是一对：那个只给在编的，这个只给已移除的。
+#[tauri::command]
+fn list_disabled_agents() -> Result<AgentsResult, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    let agents = crate::agent_admin::list_disabled_profiles()?;
+    Ok(AgentsResult {
+        agents,
+        root: store.root().display().to_string(),
+    })
+}
+
+/// ⭐ **恢复一个被移除的 agent**（软禁用 #1523）。
+///
+/// 清掉 `enabled=false` 标记 + 重载路由表，然后发 `domain:changed(agents)`
+/// 让前端重扫名单并重新预热 host（走跟启动同一条路，不造第二条）。
+#[tauri::command]
+fn restore_agent(id: String, app: tauri::AppHandle) -> Result<(), String> {
+    crate::agent_admin::restore_profile(&id)?;
+    change_events::emit_domain_changed(&app, "agents", change_events::ChangedBy::Agent);
+    Ok(())
 }
 
 /// ⭐ **改昵称** —— 纯显示层，可改（#360 后续）。
@@ -3907,6 +3932,8 @@ fn main() {
             list_agents,
             create_agent,
             delete_agent,
+            list_disabled_agents,
+            restore_agent,
             // ⭐ 组织关系（#1102）—— 「谁是总管」的真相源出口 + 设/清总管
             org_cmds::org_get,
             org_cmds::org_set_chief,

@@ -296,6 +296,27 @@ pub struct AgentProfile {
     /// ⚠️ `None` = 拼不出段名 ⇒ 一条都不注 ⇒ 静默回落成共享库里别人那条。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub git_remote_base: Option<String>,
+    /// ⭐ **这个 agent 是否在编**（软删除 / #1523）。
+    ///
+    /// `false` = 用户移除过它：目录和记忆还在盘上（不进回收站、不 rename），
+    /// 但从伙伴列表里隐身、host 运行态已卸载。`true` = 正常在编。
+    ///
+    /// ## 为什么是 bool 而不是 Option
+    ///
+    /// 对外的语义就是「在不在」——没有「没设过」这第三种状态。老 profile
+    /// 没有 `legion.toml`（或没有这个键）⇒ 读到 `None` ⇒ 在 `read_one_inner`
+    /// 里归一成 `true`（默认在编），行为不变。存储层用 `Option<bool>` 是为了
+    /// **正常 profile 的 toml 一个字都不写**，这里归一成 bool 是给消费者一个确定值。
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+}
+
+/// `AgentProfile` 反序列化时 `enabled` 缺省 = 在编。
+///
+/// 老数据 / 测试替身 / IPC 对端可能不带这个键（它比其它字段晚加），
+/// 按字段注释写明的归一语义当「在编」处理 —— 不是替它决定身份。
+fn enabled_default() -> bool {
+    true
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

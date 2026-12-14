@@ -1669,21 +1669,29 @@ export const zh = {
     /* ⭐ 详情区「改评价」入口（issue #772）—— 四轴仍然不可改 */
     badgeEdit: "改",
 
-    /* 移除（⚠️ 是移进回收站，不是真删 —— 所以叫「移除」不叫「删除」） */
+    /* 移除（⚠️ 软禁用 #1523：记忆留在原地、可恢复，不挪目录、不真删） */
     deleteTitle: (name: string) => `移除 ${name}？`,
-    deleteBody: (size: string) => `它会从伙伴列表里消失。它的全部记忆（${size}）会一起离开。`,
+    deleteBody: "它会从伙伴列表里消失。记忆和所有数据仍留在原地，不会删掉任何东西，随时能请回来。",
     deleteConfirmPrompt: "确认的话，输入它的 id：",
     deleteConfirmPlaceholder: "输入 id",
-    deleteSafeNote: "不会真的删掉 —— 会进回收站，之后还能找回来。",
+    deleteSafeNote: "不会删掉任何东西 —— 只是让它隐身，之后能在下方「已移除」里请回来。",
     deleteCancel: "算了",
-    deleteConfirm: "移进回收站",
+    deleteConfirm: "移除",
     deleteNoMemory: "还没有记忆",
     /* 归档里的「记忆大小」用 MB —— 字节用户没法一眼判断大小 */
-    toastDeleted: (name: string) => `${name} 已移进回收站`,
+    toastDeleted: (name: string) => `${name} 已移除，可在「已移除」里请回来`,
     toastRenamed: (name: string) => `昵称改成「${name}」了`,
     toastRenameFailed: (why: string) => `改昵称失败：${why}`,
     renameHint: "点一下改昵称",
     deleteFailed: (why: string) => `移除失败：${why}`,
+
+    /* 已移除区（软禁用 #1523） */
+    removedTitle: "已移除",
+    removedEmpty: "没有已移除的伙伴",
+    removedRestore: "请回来",
+    removedRestoring: "请回中…",
+    toastRestored: (name: string) => `${name} 已请回来`,
+    toastRestoreFailed: (why: string) => `请回失败：${why}`,
 
     /* 二次确认 */
     confirmTitle: "确定要提交吗？",

@@ -866,6 +866,7 @@ mod tests {
             git_email: None,
             git_username: None,
             git_remote_base: None,
+            enabled: true,
         }
     }
 
@@ -1079,6 +1080,7 @@ mod tests {
             git_email: None,
             git_username: None,
             git_remote_base: None,
+            enabled: true,
         };
         load_from_profiles(&t, [&p]);
 
@@ -1114,6 +1116,7 @@ mod tests {
             git_email: None,
             git_username: None,
             git_remote_base: None,
+            enabled: true,
         };
         load_from_profiles(&t, [&p]);
 

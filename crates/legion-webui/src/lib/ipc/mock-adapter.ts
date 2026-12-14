@@ -562,8 +562,30 @@ export const mockHandlers: MockHandlers = {
     if (i < 0) {
       throw new Error(`agent "${id}" not found`);
     }
-    mockDiscovered.splice(i, 1);
-    return { trashPath: `${MOCK_PROFILES_ROOT}/../trash/profiles/${id}-${Date.now()}` };
+    // ⭐ 软禁用（#1523）：mock 里也「不真删、挪进已移除表」，跟真实现对齐 —— 
+    // 快通道能演「移除后从在编列表消失、在恢复入口里看得见」。
+    const [gone] = mockDiscovered.splice(i, 1);
+    mockDisabled.push(gone);
+    return { trashPath: `${MOCK_PROFILES_ROOT}/${id}` };
+  },
+  /** 软禁用（#1523）：列出「已移除」的 agent —— listAgents 的补集。 */
+  listDisabledAgents: async () => {
+    await maybeDelay();
+    return {
+      root: MOCK_PROFILES_ROOT,
+      agents: mockDisabled.map((a) => withModelPrefs(a)),
+    };
+  },
+  /** 软禁用（#1523）：把「已移除」的请回在编列表，跟真实现同一套语义。 */
+  restoreAgent: async ({ id }) => {
+    await maybeDelay();
+    const i = mockDisabled.findIndex((a) => a.id === id);
+    if (i < 0) {
+      throw new Error(`disabled agent "${id}" not found`);
+    }
+    const [back] = mockDisabled.splice(i, 1);
+    mockDiscovered.push(back);
+    return {};
   },
   /**
    * 改昵称 —— mock 里就地改 + **保住 personality**（跟真实现同一条规矩）。
@@ -3422,6 +3444,9 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
   // ⭐ 样例头像（见 MOCK_AVATARS 的说明）
   ...(MOCK_AVATARS[a.id] ? { avatar: MOCK_AVATARS[a.id] } : {}),
 }));
+
+/** 软禁用（#1523）：快通道里「已移除」的 agent —— deleteAgent 挪进来，restoreAgent 请回去。 */
+const mockDisabled: DiscoveredAgent[] = [];
 
 /**
  * ⭐ **把 `mockConfig.chief` 算成三态 `OrgView`**（#1111）。

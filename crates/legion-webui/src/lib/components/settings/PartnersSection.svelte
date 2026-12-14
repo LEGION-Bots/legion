@@ -69,6 +69,7 @@
   import { randomAvatarSpec } from "$lib/appearance/avatar-random";
   import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
+  import { onMount } from "svelte";
   import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
 
   import * as Card from "$lib/components/ui/card/index.js";
@@ -489,7 +490,7 @@
   let confirmOpen = $state(false);
 
   /** 删除确认 */
-  let deleting = $state<{ id: string; name: string; memory: string } | null>(null);
+  let deleting = $state<{ id: string; name: string } | null>(null);
   let deleteConfirmText = $state("");
   let deleteBusy = $state(false);
   let deleteError = $state<string | null>(null);
@@ -508,7 +509,49 @@
   /** 重新扫一遍（⚠️ 刷的是 store，左栏和这里同时更新） */
   async function reload() {
     await wb.loadAgents();
+    await loadDisabled();
   }
+
+  /* ══════════ 已移除的 agent（软禁用 #1523）══════════
+     ⚠️ 独立的本地视图，不进 workbench store —— 它是「回收站视图」，
+        只有这个设置页要看；左栏 / 聊天 / 工具都不该看到已移除的人。
+     真源在 core：`list()` 只给在编的，`listDisabledAgents()` 只给已移除的。 */
+  let disabledAgents = $state<DiscoveredAgent[]>([]);
+  let restoringId = $state<string | null>(null);
+
+  async function loadDisabled() {
+    try {
+      // 返回类型由 contract.ts 的 listDisabledAgents 推导（ipc.call 只收命令名泛型）。
+      const r = await ipc.call("listDisabledAgents", {});
+      disabledAgents = r.agents;
+    } catch {
+      // 已移除区是旁路：读失败就空着，不挡主列表（跟 announce 的纪律一致）。
+      disabledAgents = [];
+    }
+  }
+
+  /** 请回一个被移除的 agent：清标记 + 刷两边列表。 */
+  async function restoreOne(id: string) {
+    restoringId = id;
+    try {
+      await ipc.call("restoreAgent", { id });
+      say(t().settings.toastRestored(id));
+      await wb.loadAgents();
+      await loadDisabled();
+      if (selected === id) {
+        selected = null;
+        rightPane = "empty";
+      }
+    } catch (e) {
+      say(t().settings.toastRestoreFailed(e instanceof Error ? e.message : String(e)), 4000);
+    } finally {
+      restoringId = null;
+    }
+  }
+
+  onMount(() => {
+    void loadDisabled();
+  });
 
   /* ══════════ id 校验 ══════════
      ⚠️ 规则跟 `contract.ts` 里 `createAgent` 的注释保持一致 ——
@@ -701,9 +744,8 @@
   /* ══════════ 移除（移进回收站）══════════ */
 
   function openDelete(a: { id: string; name: string }): void {
-    // 记忆大小拿不到真实值（前端不知道 memory.redb 多大）⇒ 不显示具体数字
-    // ⚠️ 不编数字。这里只说「它的全部记忆」，不给假的大小。
-    deleting = { id: a.id, name: a.name, memory: t().settings.deleteNoMemory };
+    // ⭐ 软禁用（#1523）：记忆不删、留在原地，所以不再需要「记忆大小」那句话。
+    deleting = { id: a.id, name: a.name };
     deleteConfirmText = "";
     deleteError = null;
   }
@@ -726,8 +768,9 @@
         narrowScreen = "list";
       }
       say(t().settings.toastDeleted(target.name));
-      // ⭐ 刷 store —— 左栏和这里同时更新
+      // ⭐ 刷 store —— 左栏和这里同时更新；已移除区也刷（刚移除的人出现在那里）
       await wb.loadAgents();
+      await loadDisabled();
     } catch (e) {
       deleteError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -1574,6 +1617,37 @@
   </Card.Root>
 </div>
 
+<!-- ══════════ 已移除的伙伴（软禁用 #1523）══════════
+     记忆和目录都在盘上，这里只做「请回来」。没人被移除时整块不出现，不占空间。 -->
+{#if disabledAgents.length > 0}
+  <div class="mt-4" data-testid="removed-section">
+    <div class="mb-2 flex items-center gap-2">
+      <span class="text-muted-foreground text-sm font-medium">{t().settings.removedTitle}</span>
+      <span class="text-muted-foreground text-xs">{disabledAgents.length}</span>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      {#each disabledAgents as a (a.id)}
+        <div
+          class="bg-muted/50 flex items-center gap-2 rounded-lg border px-3 py-2"
+          data-testid="removed-item"
+        >
+          <AgentAvatar avatar={a.avatar} fallback={avatarOf(a.nickname || a.name || a.id)} size={28} />
+          <span class="text-sm">{a.nickname || a.name || a.id}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={restoringId === a.id}
+            data-testid="restore-partner"
+            onclick={() => void restoreOne(a.id)}
+          >
+            {restoringId === a.id ? t().settings.removedRestoring : t().settings.removedRestore}
+          </Button>
+        </div>
+      {/each}
+    </div>
+  </div>
+{/if}
+
 <!--
   ⭐ 换头像 dialog —— **两个入口共用它**（2026-11-21，issue #771）：
     · 详情区那个 40px 头像 → 立刻落盘
@@ -1637,7 +1711,7 @@
   <Dialog.Content class="sm:max-w-md" data-testid="delete-modal">
     <Dialog.Header>
       <Dialog.Title>{deleting ? t().settings.deleteTitle(deleting.name) : ""}</Dialog.Title>
-      <Dialog.Description>{deleting ? t().settings.deleteBody(deleting.memory) : ""}</Dialog.Description>
+      <Dialog.Description>{deleting ? t().settings.deleteBody : ""}</Dialog.Description>
     </Dialog.Header>
 
     <div class="flex flex-col gap-1.5">
