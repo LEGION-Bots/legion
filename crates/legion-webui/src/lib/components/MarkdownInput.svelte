@@ -1280,6 +1280,16 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
    */
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * 这次手势按下的**主键**（`KeyboardEvent.code`）—— **只认它的 keyup 收尾**。
+   *
+   * ⚠️ 为什么必须记（2026-12-14 真机验收暴露）：`keyup` 原来不校验是哪个键，
+   *    理由是「组合键松手顺序不保证」。代价是「按住说话」期间敲任何别的键、
+   *    一松手就把录音收尾了（`x` 的 keyup 被当成空格松手 ⇒ 提前停麦，还回填个空）。
+   *    记到 code 级别就两头都对了：松修饰键不算松手，松主键才算。
+   */
+  let voiceMainKey: string | null = null;
+
   function clearHoldTimer() {
     if (holdTimer !== null) {
       clearTimeout(holdTimer);
@@ -1338,6 +1348,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   /** 停麦并（可选）送识别。`fill=false` = 失焦/取消，只停麦不填字 */
   function endVoice(fill: boolean) {
     clearHoldTimer();
+    voiceMainKey = null;
     const pcm = voiceRec.stop();
     voiceRecording = false;
     voiceLevel = 0;
@@ -1349,6 +1360,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   /** 失焦 / 卸载：无条件收尾，绝不把麦克风挂在后台 */
   function cancelVoice() {
     clearHoldTimer();
+    voiceMainKey = null;
     const a = voiceMachine.handle({ type: "cancel" });
     if (a.type === "tap-space") api.insertText(" ");
     else if (a.type === "record-stop") endVoice(a.fill);
@@ -1356,6 +1368,29 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
 
   function onVoiceKeyDown(e: KeyboardEvent) {
     if (!voiceInput) return;
+
+    /*
+     * ⭐ 手势进行中（pending / recording）：**吞掉所有按键**，一个字符都不许上屏。
+     *
+     * 为什么必须单独一段（真机 bug，煊哥 2026-12-14 反馈「按住空格还能再输空格」）：
+     *   OS 按住不放会自动重复派发 keydown（约 500ms 后每 30ms 一次，`e.repeat=true`）。
+     *   状态机对它们返回 `none`（不重置计时，这是对的），但**「不接管」不等于「该放过去」**——
+     *   放过去的结果就是「按住说话」的整段时间里，空格一个个打进文档。
+     *   更一般地：识别结果反正要整段覆盖，中途敲进去的字符全是噪音。
+     *
+     * ⚠️ **不能用 `blur()` 收掉焦点来实现「取消输入」**：焦点一离开 `.lg-md`，
+     *    `onVoiceFocusOut` 会判成「用户走了」直接 `cancelVoice()` 停麦；而且松手那记
+     *    `keyup` 会派发到别的元素上，手势永远收不了尾（麦克风常开）。
+     *    ⇒ 正解是「**留着焦点、吞掉输入**」。
+     *
+     * ⚠️ 组字中放行：那是输入法自己的领地，抢它会打出半个拼音。
+     */
+    if (voiceMachine.state !== "idle" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
     const a = voiceMachine.handle({
       type: "keydown",
       at: performance.now(),
@@ -1363,9 +1398,10 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
       repeat: e.repeat,
       isComposing: e.isComposing,
     });
-    if (a.type !== "prevent") return; // 非语音键 / 组字中 / 重复 ⇒ 完全不接管
+    if (a.type !== "prevent") return; // 非语音键 / 组字中 / idle 时的重复 ⇒ 完全不接管
     e.preventDefault();
     e.stopPropagation();
+    voiceMainKey = e.code;
     clearHoldTimer();
     holdTimer = setTimeout(() => {
       holdTimer = null;
@@ -1377,10 +1413,16 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   function onVoiceKeyUp(e: KeyboardEvent) {
     if (!voiceInput) return;
     /*
-     * ⚠️ keyup **不**再校验「这个键是不是语音键」：语音键可能是组合键
-     * （`Mod+K`），松手顺序不保证 —— 先松 Mod 的话，K 的 keyup 就匹配不上了，
-     * 于是永远走不到 record-stop，麦克风会一直开着。状态机自己会忽略 idle 时的 keyup。
+     * ⚠️ 只认「按住那个键」的 keyup 收尾（`voiceMainKey`）。
+     *
+     * 之前这里一个都不校验，注释理由是「组合键松手顺序不保证」—— 先松 Mod 的话
+     * 主键 keyup 就匹配不上。但完全不校验会付两个代价：
+     *   ① 按住说话期间敲别的键，一松手就把录音提前收尾了；
+     *   ② 修饰键先松也照样收尾（其实不是用户想停）。
+     * 记到 `code` 级别就两头都稳：松 Ctrl 不算松手，松 K 才算。
+     * 状态机自己仍会忽略 idle 时的 keyup。
      */
+    if (voiceMachine.state !== "idle" && voiceMainKey !== null && e.code !== voiceMainKey) return;
     const a = voiceMachine.handle({ type: "keyup", at: performance.now() });
     if (a.type === "none") return;
     e.preventDefault();
