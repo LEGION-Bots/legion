@@ -4649,6 +4649,33 @@ export interface Events {
   "browser:open": BrowserOpenEvent;
 
   /**
+   * ⭐⭐ **agent 把浏览器关掉了，界面得把投屏口收掉**（煊 2026-12-14「A 才对称」）。
+   *
+   * # 不补这条会怎样
+   *
+   * `legion_browser_ex({action:"close"})` 真退掉了浏览器实例，但帧源断流走的是
+   * **正常 multipart EOF**（`cast.rs` 的 `fill_eof` 写 `--boundary--` + HTTP 200 正常结束）——
+   * `<img>` 既不报错也很少触发 `onerror`。于是右栏**冻在最后一帧**、
+   * `cast-store` 还是 `ready`、tab 还在：界面在骗人，用户看不出浏览器已经没了。
+   *
+   * 这条事件是那个事实的**唯一来源**（浏览器进程、帧源、`<img>` 都不会自己冒泡出来）。
+   *
+   * ## ⚠️ 跟 `browser:open` 的判据**故意不同**
+   *
+   * `browser:open` 只在事件属于当前会话时才动右栏（不抢焦点）。
+   * 这条**不管是不是当前会话都要销 tab**：任何一个 agent 的浏览器没了，
+   * 它那个 tab 就已经是假的 —— 用户切回去看到冻住的画面比 tab 消失更糟。
+   *
+   * ## 契约两头各写一遍
+   *
+   * | 那头 | 在哪 |
+   * |---|---|
+   * | 发 | `src-tauri/src/browser_notifier.rs`（`EVT_BROWSER_CLOSED` + `BrowserClosedPayload`）|
+   * | 收 | 本文件 + `lib/browser/wire.ts` |
+   */
+  "browser:closed": BrowserClosedEvent;
+
+  /**
    * ⭐ **微信扫码登录的进展**（2026-11-29）
    *
    * ## 为什么是事件而不是命令的返回值
@@ -4710,6 +4737,16 @@ export type BrowserOpenEvent = {
    *
    * ⚠️ 界面**只在它是当前会话时才亮投屏** —— 用户正在看 t2 时，
    * t1 在后台开浏览器不该把他的右栏顶掉（不抢焦点）。
+   */
+  agentId: string;
+};
+
+export type BrowserClosedEvent = {
+  /**
+   * 哪个 agent 的浏览器没了。
+   *
+   * ⚠️ 界面用它销**那个 agent** 的投屏 tab —— 不看它是不是当前会话（理由见
+   * `Events["browser:closed"]` 的注释）。
    */
   agentId: string;
 };

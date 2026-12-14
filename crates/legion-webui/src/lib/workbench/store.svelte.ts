@@ -652,6 +652,44 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
   }
 
   /**
+   * ⭐ **agent 把浏览器关掉了 ⇒ 销它那个会话的投屏 tab**（煊 2026-12-14「A 才对称」）。
+   *
+   * ## 为什么不复用 `closeTabById`
+   *
+   * 那个函数有两个前提，这条路径都不成立：
+   * ① 它只操作**当前会话**的 tabs（`tabsOfActive()`）。可 `browser:closed` 带的是
+   *    **事件那个 agent**，可能不是用户正在看的会话 —— tab 是 per-agent 存的
+   *    （`tabs[agentId]`），得直接写那个槽。
+   * ② 它会发 `castCloseTab`（退浏览器实例）。可浏览器**已经退了**，再发一次，
+   *    赶上 agent 刚重新 `open` 就会按 profile 反查把**新实例**杀掉。
+   *
+   * ## 为什么这里不用发 `castClose`
+   *
+   * 当前会话的 tab 一销，`CastApp` 就卸载，它的 `$effect` cleanup 自己会发
+   * `castClose` 停帧源；非当前会话那边压根没挂载的组件（切走时 cleanup 已经停过）。
+   *
+   * @returns 真销了没有（没有那个 tab ⇒ `false`，不是错）
+   */
+  function closeBrowserCastTab(agentId: string): boolean {
+    if (!agentId) return false;
+    const list = tabs[agentId] ?? [];
+    const hit = list.find(
+      (t) => t.target.kind === "app" && t.target.appId === BROWSER_CAST_APP_ID,
+    );
+    if (!hit) return false;
+
+    const after = list.filter((t) => t.id !== hit.id);
+    tabs = { ...tabs, [agentId]: after };
+    // 被销的正好是那个会话的活动 tab ⇒ 顺位落到第一个（同 commitTabs 的判据）。
+    if (activeTabByAgent[agentId] === hit.id) {
+      activeTabByAgent = { ...activeTabByAgent, [agentId]: after[0]?.id ?? null };
+    }
+    // ⚠️ 不走 syncMCP：browser-cast 是内建 app（没有 `serverId`），本来就没有
+    //    「挂/卸 MCP」这回事；真要搬也得按 attachmentDelta 判，不得在这里开例外。
+    return true;
+  }
+
+  /**
    * ⭐ **激活一个 app 的 tab**（按 appId）—— 事件层用。
    *
    * 同一个 app 开了多个 tab 时，激活**第一个**（最靠前的那个）。
@@ -779,6 +817,8 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
     openAppInTab: openTab, // 「在启动台里点了一个 app」= 同一个语义，给组件一个更直白的名字
     closeTabById,
     activateTabById,
+    // 动作（事件层：参数是 **agentId**）—— agent 把浏览器关了，销它那个会话的投屏 tab
+    closeBrowserCastTab,
   };
 }
 

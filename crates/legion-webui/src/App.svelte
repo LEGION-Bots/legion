@@ -90,7 +90,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { registerDomainHandler, wireDomainChanges } from "$lib/platform/change-wire";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
   import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
-  import { wireBrowserOpen } from "$lib/browser/wire";
+  import { wireBrowserClosed, wireBrowserOpen } from "$lib/browser/wire";
   import { getPendingDocsStore } from "$lib/document/pending.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
@@ -689,6 +689,8 @@ const drafts = createDraftStore();
   let unwireDoc: (() => void) | null = null;
   /** `browser:open` 的取消订阅句柄（agent 开浏览器 ⇒ 右栏亮投屏） */
   let unwireBrowser: (() => void) | null = null;
+  /** agent 把浏览器关了 → 销投屏 tab（`browser:closed`）。跟上面那条是一对。 */
+  let unwireBrowserClosed: (() => void) | null = null;
 
   /*
    * ⭐⭐ **`chat.agentId` 跟随 `wb.view.agent`**（issue #886 的根因修复）
@@ -1065,6 +1067,16 @@ const drafts = createDraftStore();
           openCast: (appId) => wb.openOrFocusApp(appId),
         });
       });
+      // ⭐ **`browser:open` 的反向那一半**（煊 2026-12-14「A 才对称」）——
+      //    agent 把浏览器真退掉了，就把它的投屏 tab 销掉。不销的话右栏会停在
+      //    最后一帧：帧源断流是正常 multipart EOF，`<img>` 不报错，界面没有任何别的线索。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 browser:closed", async () => {
+        unwireBrowserClosed = await wireBrowserClosed({
+          // 参数是**事件那个 agent**，不是当前会话 —— 事件自带归属。
+          closeCastTab: (agentId) => wb.closeBrowserCastTab(agentId),
+        });
+      });
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 murmur", () => murmur.connect());
@@ -1157,6 +1169,7 @@ const drafts = createDraftStore();
     unwireChanges?.();
     unwireDoc?.();
     unwireBrowser?.();
+    unwireBrowserClosed?.();
     murmur.disconnect();
     // ⚠️ 不起就没得停；起了不停 ⇒ 关窗后还在打 IPC（issue #972）
     bgRings.stop();
