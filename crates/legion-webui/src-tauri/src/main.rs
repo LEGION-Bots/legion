@@ -899,7 +899,9 @@ async fn cast_start(agent: String) -> Result<String, String> {
     .map_err(|e| format!("投屏任务执行失败：{e}"))?
 }
 
-/// ⭐ Phase2 · 右栏投屏停播：停帧源 + 断开 CDP 连接。不动浏览器/profile。
+/// ⭐ Phase2 · 右栏投屏停播：停帧源 + 断开 CDP 连接。**不动浏览器/profile**。
+///
+/// 切 agent、组件 cleanup 都走这条；用户真正关 tab 时前端另发 `cast_close_tab` 退实例。
 ///
 /// ⚠️ 走线程池：断电时要 `join` 投屏线程（最长 1.5s），同步会卡住 IPC 线程。
 #[tauri::command]
@@ -907,6 +909,20 @@ async fn cast_close(agent: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || legion_ides::cast_tool::cast_close(&agent))
         .await
         .map_err(|e| format!("停止投屏任务执行失败：{e}"))?
+}
+
+/// ⭐ 煊 2026-12-14 · 用户真正关 browser-cast tab ✕：停帧源 + 退出这个 agent 的浏览器实例。
+///
+/// 只由 tab ✕ 那条线（`closeTabById` 判定是 browser-cast 后）发，切 agent 绝不发这条。
+/// 浏览器生命周期据此跟 browser app 对齐（保 profile 登录态）。
+#[tauri::command]
+async fn cast_close_tab(agent: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = legion_core::Roots::detect().browser_profile(&agent);
+        legion_ides::cast_tool::cast_close_and_quit(&agent, &profile)
+    })
+    .await
+    .map_err(|e| format!("关闭浏览器投屏执行失败：{e}"))?
 }
 
 /// ⭐ Phase3 · 右栏 toolbar 的导航控制面（spec §5 B）。
@@ -3889,6 +3905,7 @@ fn main() {
             // ⭐ Phase2 · 右栏投屏（用户点界面触发，非 agent tool）
             cast_start,
             cast_close,
+            cast_close_tab,
             // ⭐ Phase3 · 右栏 toolbar 导航控制面（同上，非 agent tool）
             cast_nav,
             // ⭐ Phase3 · C 阶段：投屏输入回传（同上，非 agent tool）

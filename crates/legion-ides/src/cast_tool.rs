@@ -5,10 +5,18 @@
 //! `legion_browser_ex` 是 **agent 调的 tool**；投屏是**用户点右栏 app**触发的壳 command。
 //! 所以这里只提供纯函数，壳在 `*_cmds` 里注册成 Tauri command。agent 的 toolset 不碰它。
 //!
-//! ## 归属（阿呆口径③ + 三条硬语义）
-//! - 浏览器实例/profile 是 agent 的（`~/.legion/browser/<agent>`），本模块只读它的
-//!   `cdp-port`（带指纹）来 attach，**不启动、不关闭、不删 profile**。
-//! - viewer↔session 1:1：cast_close 只停 CastSession + 注销帧源，不动浏览器。
+//! ## 归属（阿呆口径③ + 煊 2026-12-14 浏览器生命周期对齐 browser app）
+//! - 浏览器实例/profile 是 agent 的（`~/.legion/browser/<agent>`）。开播走 `browser_session::ensure`
+//!   （活则复用、死则新建）。
+//! - **停帧源与退实例是两件事，两条命令**（煊 2026-12-14 拍板解读 B）：
+//!   - `cast_close` = 只停 CastSession + 注销帧源，**不动浏览器**。切 agent、cleanup 都走它，
+//!     绝不因为「切走会话」把人家的浏览器退掉。
+//!   - `cast_close_and_quit` = 停帧源 + 退出这个 agent 的浏览器实例，**只有用户真正关 browser-cast
+//!     tab ✕ 时**前端才发。浏览器生命周期跟 browser app 对齐——关了 app 就不能让视频/脚本在后台跑。
+//! - 退出只 `quit(Some(session_id), false)`：按 profile 精确反查，绝不 `quit(None)`（那是 pop 最后一个
+//!   record，会误关别人的浏览器）；`purge=false` 保住磁盘 profile 的登录态，下次开还在。
+//! - ⚠️ 这跟 mcp-app-dev §7.1「关 tab 不停 MCP server」不冲突：那条是 MCP server 的**进程内状态**
+//!   （工作台视图不管它的生命周期）；这里退的是**浏览器进程本身**，不是一层。
 //! - agent 没开浏览器 / port 文件读不到 ⇒ 空态错误，前端显示「agent 还没打开浏览器」。
 //!
 //! ## ⚠️ 为什么这里要维护一张会话表（2026-12-11 血的教训）
@@ -39,8 +47,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use computer_use::browser::cast::{CastEvent, CastSession, ScreencastConfig, Size};
-use computer_use::browser::BrowserOptions;
+use computer_use::browser::{BrowserCommand, BrowserOptions};
 use legion_core::local_server::cast::{CastFrame, FrameEvent, FrameSource};
+use serde_json::Value;
 
 /// 固定 capture 请求值（阿呆 §4④：只是请求值，不开 emulation；画质按实际 css）。
 const PANEL: Size = Size::new(1000, 700);
@@ -223,10 +232,82 @@ pub fn cast_restart_if_live(session: &str, profile: &Path) -> Option<Result<Stri
     Some(cast_start(session, profile).map(|url| format!("{url}&gen={}", next_generation())))
 }
 
-/// cast_close：停帧源（core 侧）+ 断开真连接；不动浏览器/profile。
+/// 从 computer-use `Sessions` 的返回里，按 profile 精确找出这个 agent 的 session id。
+///
+/// 抽成纯函数是为了单测「绝不误伤」：只有 profile **完全相等**的那一条才算。
+/// 别的 agent 的 profile 不同、用户自己的 Edge/Chrome 根本不在 managed 表里，都匹配不上。
+/// 拿不到 session id 就跳过退出 —— 关 app 是幂等操作，不该因为「实例已经退了」报错。
+fn session_id_for_profile(sessions: &Value, profile: &Path) -> Option<String> {
+    let want = profile.to_string_lossy();
+    sessions
+        .get("sessions")?
+        .as_array()?
+        .iter()
+        .find_map(|entry| {
+            let p = entry.get("profile")?.as_str()?;
+            if p == want {
+                entry.get("session")?.as_str().map(str::to_string)
+            } else {
+                None
+            }
+        })
+}
+
+/// 退出这个 agent 的浏览器实例（煊 2026-12-14：浏览器生命周期跟 browser app 对齐）。
+///
+/// 按 profile 反查到 session id 后 `quit(Some(id), false)`：
+/// - 绝不 `quit(None)` —— 那是 `list_records().pop()`，会误关别人的浏览器
+///   （`browser_session.rs` 反复警告的陷阱）；
+/// - `purge=false` —— per-agent profile 是登录态资产（#223），只退进程不删 profile，
+///   下次开 browser app 重建实例时登录态还在。
+///
+/// 尽力而为：列会话/退实例失败只记 warn，不让「关 tab」这个本地动作报错。
+fn quit_browser_for_profile(profile: &Path) {
+    let opts = BrowserOptions::default();
+    let sessions = match computer_use::browser::run(BrowserCommand::Sessions, &opts) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "列浏览器会话失败，跳过退出实例");
+            return;
+        }
+    };
+    let Some(id) = session_id_for_profile(&sessions, profile) else {
+        return; // 没有这个 agent 的活实例（从没开 / 已退）—— 幂等
+    };
+    if let Err(e) = computer_use::browser::run(
+        BrowserCommand::Quit {
+            session: Some(id),
+            purge: false,
+        },
+        &opts,
+    ) {
+        tracing::warn!(error = %e, "退出浏览器实例失败");
+    }
+}
+
+/// cast_close：停帧源（core 侧）+ 断开真连接；**不动浏览器/profile**。
+///
+/// 切 agent、组件 cleanup 都走这条 —— 只停这一路流，绝不退实例。
+/// 用户真正关 tab 时前端另发 [`cast_close_and_quit`] 退实例。
 pub fn cast_close(session: &str) -> Result<(), String> {
     // 保留 core 的登记项（`stop_frame_source` 只停不删）：重开时 `cast_start` 会覆盖它。
     shutdown(session);
+    Ok(())
+}
+
+/// cast_close_and_quit：停帧源 + 退出这个 agent 的浏览器实例。
+///
+/// ⭐ 煊 2026-12-14 拍板解读 B：只有用户**真正关 browser-cast tab ✕**时前端才发这条。
+/// 切 agent 走 `cast_close`（只停流、不退实例）。这样浏览器生命周期跟 browser app 对齐，
+/// 根治「关了右栏视频还在后台响、脚本还在跑、用户不知道哪个 agent 的浏览器没关」，
+/// 又不会在切会话时误退人家的浏览器。登录态靠 `purge=false` 保住磁盘 profile。
+///
+/// ⚠️ 跟 mcp-app-dev §7.1「关 tab 不停 MCP server」不冲突：那条是 MCP server 的进程内状态；
+/// 这里退的是浏览器进程，两者不是一层，别混。
+pub fn cast_close_and_quit(session: &str, profile: &Path) -> Result<(), String> {
+    // 先停帧源：让在途 HTTP 流 EOF、名额归还，再退浏览器进程。
+    shutdown(session);
+    quit_browser_for_profile(profile);
     Ok(())
 }
 
@@ -246,6 +327,44 @@ mod tests {
     #[test]
     fn close_unknown_session_is_ok() {
         assert!(cast_close("no-such-agent-xyz").is_ok());
+    }
+
+    /// session_id_for_profile：只认 profile 完全相等的那一条 —— 这是「不误伤」的判据。
+    #[test]
+    fn session_id_matches_profile_exactly() {
+        let sessions = serde_json::json!({
+            "sessions": [
+                { "session": "s-yan", "profile": "C:/legion/browser/yan", "alive": true },
+                { "session": "s-t1", "profile": "C:/legion/browser/t1", "alive": true },
+                { "session": "s-user", "profile": "C:/Users/someone/AppData/Edge", "alive": true }
+            ]
+        });
+        assert_eq!(
+            session_id_for_profile(&sessions, Path::new("C:/legion/browser/yan")).as_deref(),
+            Some("s-yan"),
+            "只退这个 agent 的实例"
+        );
+        assert_eq!(
+            session_id_for_profile(&sessions, Path::new("C:/legion/browser/t1")).as_deref(),
+            Some("s-t1")
+        );
+        assert!(
+            session_id_for_profile(&sessions, Path::new("C:/legion/browser/nobody")).is_none(),
+            "没开浏览器的 agent 不该退任何实例"
+        );
+        // 用户自己的浏览器不在 managed 表里拿不到（这里用它的 profile 反查也匹配不上 yan/t1）
+        assert!(session_id_for_profile(&sessions, Path::new("D:/other/profile")).is_none());
+    }
+
+    /// 反向验证：sessions 结构里没有 sessions 数组 / 没有 profile 字段 ⇒ None（不猜、不误退）。
+    #[test]
+    fn session_id_returns_none_on_missing_fields() {
+        assert!(session_id_for_profile(&serde_json::json!({}), Path::new("x")).is_none());
+        assert!(session_id_for_profile(
+            &serde_json::json!({"sessions": [{"session": "s1"}]}),
+            Path::new("x")
+        )
+        .is_none());
     }
 
     /// 代数必须单调递增：前端靠 URL 变串重连，重复代数 = 画面换不过去。

@@ -13,9 +13,12 @@
  * | 动作 | 这层做什么 |
  * |---|---|
  * | 打开 browser-cast tab | `start(agentId)` → `castStart` → 存 castUrl |
- * | 关闭 tab | `close(agentId)` → `castClose` → 清状态（**不动浏览器/profile**）|
- * | 切 agent | 旧 agent 的 state 留着（它的 tab 还在），新 agent 另起 |
+ * | 组件 cleanup / 切 agent | `close(agentId)` → `castClose` → 清状态（**只停帧源，不动浏览器/profile**）|
  * | 切走会话 | `releaseAgent(agentId)` 只清 DOM/引用，浏览器会话不动 |
+ *
+ * ⭐ 退浏览器实例（煊 2026-12-14 解读 B）**不在这层**：只由用户真正关 browser-cast tab ✕ 时，
+ * workbench store 的 `closeTabById` 发 `castCloseTab`（停帧源 + 退实例）完成。切 agent 只走
+ * 本层 `close`，绝不误退人家的浏览器。
  *
  * ⚠️ `cast_start`/`cast_close` 在 Rust 侧才是真的建/停帧泵 + 注册/注销帧源。
  *    这层只存「呈现状态」，帧字节不进 IPC（spec §3.2 控制面/数据面分离）。
@@ -122,7 +125,7 @@ export function createCastStore(transport: IpcAdapter) {
     }
   }
 
-  /** 关一路投屏：停帧泵 + 清状态，不动浏览器/profile（进 per-agent 串行链）。 */
+  /** 停一路投屏：停帧泵 + 清状态，不动浏览器/profile（进 per-agent 串行链）。切 agent 的 cleanup 走它；用户真正关 tab ✕ 的退实例由 workbench store 另发 castCloseTab。 */
   async function close(agentId: string): Promise<void> {
     return enqueue(agentId, () => doClose(agentId));
   }

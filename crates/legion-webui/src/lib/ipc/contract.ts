@@ -2872,12 +2872,23 @@ export interface Commands {
     result: string;
   };
   /**
-   * ⭐ **Phase2 右栏投屏 · 停一路**（关 browser-cast tab 时调）。
+   * ⭐ **Phase2 右栏投屏 · 停一路**（切 agent / 组件 cleanup 时调）。
    *
    * 服务端停帧泵 + 注销帧源 + 让 HTTP 线程退出归还名额（spec §3.3 B）。
-   * **不动浏览器实例 / profile**（登录态资产 #223）。
+   * **不动浏览器实例 / profile**（登录态资产 #223）—— 切走会话绝不误退人家的浏览器。
+   * 用户真正关 tab ✕ 时前端另发 `castCloseTab`。
    */
   castClose: {
+    args: { agent: string };
+    result: void;
+  };
+  /**
+   * ⭐ **用户真正关 browser-cast tab ✕**（煊 2026-12-14 拍板解读 B）。
+   *
+   * 服务端停帧源 + 退出这个 agent 的浏览器实例（`purge=false` 保 profile 登录态）。
+   * 只由 tab ✕ 那条线发；切 agent 只发 `castClose`。浏览器生命周期据此跟 browser app 对齐。
+   */
+  castCloseTab: {
     args: { agent: string };
     result: void;
   };
