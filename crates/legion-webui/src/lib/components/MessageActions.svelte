@@ -22,7 +22,7 @@
    * 组件不该知道「什么是最新」「什么算异常」，那些是业务判据。
    */
   import { t } from "$lib/i18n/index.svelte";
-  import { Copy, Download, RotateCcw } from "@lucide/svelte";
+  import { Copy, Download, RotateCcw, VolumeX, Volume2, Sparkles } from "@lucide/svelte";
 
   let {
     /** 有没有可复制的正文 —— `false` 时复制/下载**禁用**（不做静默空复制） */
@@ -35,6 +35,15 @@
     onContinue,
     /** 复制/下载的瞬时状态 —— 由调用方给，组件只渲染 */
     feedback = null,
+    /**
+     * 朗读模式（#1509）：`off` / `full` / `smart` —— **单个按钮三态循环**。
+     *
+     * ⚠️ 不是 ToggleGroup 三连按钮（煊 2026-12-14 定）：三个图标挤进这条 22px
+     *    的 footer 会把行撑到 28px，不如一个按钮点着轮换。图标 = 当前态。
+     */
+    ttsMode = "off",
+    /** 点朗读按钮 —— 调用方负责把 `ttsMode` 往下推一格（组件不持状态） */
+    onTtsCycle,
   }: {
     hasReportText: boolean;
     canContinue: boolean;
@@ -48,7 +57,15 @@
      * ⚠️ 但「用户取消保存」**不是失败**，不给任何反馈（#334）—— 那一条在调用方就 return 了。
      */
     feedback?: "copied" | "copyFailed" | "downloaded" | "downloadFailed" | "sent" | null;
+    /** 朗读模式（#1509）：关闭 / 全量 / 智能 */
+    ttsMode?: "off" | "full" | "smart";
+    onTtsCycle?: () => void;
   } = $props();
+
+  /** 朗读按钮的 title / aria-label —— 跟着当前态走（三态各一句，i18n） */
+  const ttsLabel = $derived(
+    ttsMode === "off" ? t().chat.ttsOff : ttsMode === "full" ? t().chat.ttsFull : t().chat.ttsSmart,
+  );
 </script>
 
 <div class="acts" data-testid="message-actions">
@@ -70,6 +87,27 @@
       <RotateCcw class="size-3.5" aria-hidden="true" />
     </button>
   {/if}
+
+  <!--
+    朗读（#1509）：单按钮三态循环 —— 关闭 → 全量 → 智能 → 关闭。
+    图标 = 当前态：VolumeX / Volume2 / Sparkles。title 跟着态走。
+  -->
+  <button
+    class="ico-btn"
+    data-role="tts"
+    data-tts={ttsMode}
+    title={ttsLabel}
+    aria-label={ttsLabel}
+    onclick={() => onTtsCycle?.()}
+  >
+    {#if ttsMode === "off"}
+      <VolumeX class="size-3.5" aria-hidden="true" />
+    {:else if ttsMode === "full"}
+      <Volume2 class="size-3.5" aria-hidden="true" />
+    {:else}
+      <Sparkles class="size-3.5" aria-hidden="true" />
+    {/if}
+  </button>
 
   <!--
     复制：没有正文就 **disabled**（`hasReportText === false`）。
@@ -154,6 +192,32 @@
     outline: 2px solid var(--brand-line);
     outline-offset: 1px;
     color: var(--text-1);
+  }
+
+  /*
+   * 朗读三态着色（煊 2026-12-14 定）：
+   *   关闭 → 不写规则，落 .ico-btn 的默认 --text-3
+   *   全量 → 黄：--primary（品牌黄，跟「继续」同一个词）
+   *   智能 → 蓝：--info
+   * ⚠️ 写在 :focus-visible 之后 —— 同特异性（0,2,0），后写的赢；
+   *    否则 Tab 聚焦到它时颜色会被 :focus-visible 的 --text-1 刷掉。
+   */
+  .ico-btn[data-tts="full"] {
+    color: var(--primary);
+  }
+
+  .ico-btn[data-tts="smart"] {
+    color: var(--info);
+  }
+
+  .ico-btn[data-tts="full"]:hover {
+    background: var(--brand-soft);
+    color: var(--primary);
+  }
+
+  .ico-btn[data-tts="smart"]:hover {
+    background: var(--info-bg);
+    color: var(--info);
   }
 
   .ico-btn[disabled] {
