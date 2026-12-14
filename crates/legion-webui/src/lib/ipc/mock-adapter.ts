@@ -1617,6 +1617,29 @@ export const mockHandlers: MockHandlers = {
     return { text: "好的，把这段语音转成文字填进来。" };
   },
 
+  /**
+   * 文字转语音（快通道）—— 不真打 dgc，回一个**能真播的静音 WAV**（data URL）。
+   *
+   * ⚠️ 回 data URL 而不是假路径：`assetUrl()` 在非 Tauri 下是恒等变换，
+   *    假路径会让 `new Audio(...).play()` 当场 404 ⇒ 前端弹「朗读失败」toast。
+   *    静音的 20ms 8k WAV 让整条「speakText → Audio → play → ended」真跑一遍。
+   * ⚠️ 故意验 text 非空（判据在 tts-plan.ts，走到这就是空的说明上游判据坏了）。
+   */
+  speakText: async ({ text, agentId }) => {
+    await maybeDelay();
+    if (!text || !text.trim()) throw new Error("mock: speakText 的 text 是空的");
+    console.info(
+      "[mock] speakText（快通道不真打 dgc）:",
+      `${text.length} 字 → 静音 WAV`,
+      `agent=${agentId ?? "(无)"}`,
+      `| ${text.slice(0, 40)}`,
+    );
+    return {
+      path: "data:audio/wav;base64,UklGRmQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      cached: false,
+    };
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

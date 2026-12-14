@@ -320,6 +320,34 @@ impl Tool for LegionTtsTool {
     }
 }
 
+/// 从壳里直接合成一段文本（issue #1509，聊天消息块朗读）。
+///
+/// ⚠️ 跟 `asr_tool::transcribe_file` 同一个判据：这是给**非 agent 场景**
+///    （webui 用户直接触发）用的薄包装：复用同一个 `LegionTtsTool::call`
+///    （同一份预检 / 账户 / 请求 / 信封），只是跳过 agent 回合那一层。
+///    壳里没有 `ides-core` 依赖，所以由这里代调，**不要让壳自己 impl Tool**。
+///
+/// 返回的是 tool 的原始 JSON 信封（成功含 `saved.file`，失败含 `error`），
+/// 由调用方解析 —— 判据只在一处（tool 的 call），这里不重复。
+///
+/// ⚠️ 调用方应每次传**新的 runtime**（per-runtime 单轮计数没有「回合」来重置）。
+///
+/// `filter_markdown: false` —— 传进来的 text 已经是抽取器剥过记号的纯文本
+/// （`tts-text.ts`）；再让 dgc 剥一遍会把正文里的 `*` / `#` 这类字符也吃掉。
+pub async fn synthesize_text(
+    runtime: Arc<MediaRuntime>,
+    account: Arc<DgcAccount>,
+    text: &str,
+    voice_id: Option<&str>,
+) -> Result<String> {
+    let tool = LegionTtsTool::with_account(runtime, account);
+    let mut args = json!({ "text": text, "filter_markdown": false });
+    if let Some(v) = voice_id {
+        args["voice_id"] = json!(v);
+    }
+    tool.call(&args.to_string()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

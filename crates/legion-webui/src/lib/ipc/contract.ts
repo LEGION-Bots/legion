@@ -3341,6 +3341,20 @@ export interface Commands {
     result: { text: string };
   };
   /**
+   * ⭐ 文字转语音（#1509）—— 聊天消息块朗读。
+   *
+   * `text` 是抽取器抽好的**纯文本**（`tts-plan.ts` 的产物，已无 markdown 记号）；
+   * 壳侧按 `agentId` 读 profile 的 `voice` 选音色（缺格 ⇒ stella 女声），
+   * 合成后落盘并回一个**绝对路径** —— 前端 `assetUrl(path)` 后丢给 `Audio`。
+   *
+   * `cached: true` ⇒ 命中壳侧缓存（同一段文本 + 同一音色），这一次**没有**打 dgc。
+   * ⚠️ 失败走 reject（Tauri Err(String)），前端只弹「朗读失败」，原文进 console。
+   */
+  speakText: {
+    args: { text: string; agentId?: string };
+    result: { path: string; cached: boolean };
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。
