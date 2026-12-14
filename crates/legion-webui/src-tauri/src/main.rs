@@ -1446,10 +1446,43 @@ async fn install_mcp_server(
     let mcp = state.mcp.clone();
     let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        legion_core::mcp::install::install(&mcp, &roots, req).map_err(|e| e.to_string())
+        install_result_for_webui(legion_core::mcp::install::install(&mcp, &roots, req))
     })
     .await
     .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// ⭐ webui 的「装成功」比 core 的 `install()` 宽一层：**配置写盘 + 注册就成了**。
+///
+/// core 的 `InstallError::Handshake{auth:Some}` 说的是「握手没过」，这对 agent 那条路
+/// 是对的（它要知道「工具面还没拿到」）。但对人点「安装」来说那一步的 401 不是「装失败」
+/// —— 是要登录。所以在这里翻译成一条带结构化 `needsAuth` capability 的 `Installed`，
+/// 让对话框直接走成功回执并跳「已安装」展开，而不是把 RFC 9728 那堵文字墙拍到用户脸上。
+///
+/// 判据是 `auth: Some`（类型层，不匹文案）；capability 用 core 现成的
+/// `from_auth_challenge` 投影，跟列表页那条出口同源（同一个事实两个出口会不一致）。
+/// 其余真正的失败（写盘 / 注册 / 非登录握手错）原样返回错误字符串，行为不变。
+fn install_result_for_webui(
+    r: Result<legion_core::mcp::install::Installed, legion_core::mcp::install::InstallError>,
+) -> Result<legion_core::mcp::install::Installed, String> {
+    match r {
+        Ok(installed) => Ok(installed),
+        Err(legion_core::mcp::install::InstallError::Handshake {
+            id,
+            path,
+            reason,
+            auth: Some(challenge),
+        }) => Ok(legion_core::mcp::install::Installed {
+            id,
+            toml: path,
+            replaced: false,
+            tool_count: 0,
+            tools: Vec::new(),
+            capability: Some(CapabilityOutcome::from_auth_challenge(&challenge, &reason)),
+            warnings: Vec::new(),
+        }),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// ⭐ **读一份已有配置的磁盘原样**（`${secret:x}` **不展开**）—— 给「设置」编辑态。
@@ -5610,5 +5643,91 @@ mod say_startup_tests {
             !body.contains("这一条不该出现"),
             "Warn writer 竟然落了 Info —— 级别闸门失效，整个修法的前提没了：{body}"
         );
+    }
+}
+
+/// ⭐ **装成功翻译的判据测试**（install_mcp_server 把 needs-auth 翻成带 capability 的成功）。
+///
+/// ⚠️ 这个模块必须放在文件**最末尾**：`providers_cmds` 的静态闸门用 `include_str!("main.rs")`
+/// 并在**第一个** `#[cfg(test)]` 处截断当「生产代码」。放中间会让它截掉后面的生产函数
+/// （`resolve_provider_sources`）而误报红。放末尾不改变那个截点（仍是原来的第一处）。
+#[cfg(test)]
+mod install_result_for_webui_tests {
+    use super::install_result_for_webui;
+    use legion_core::domain::mcp::AuthChallenge;
+    use legion_core::mcp::install::{InstallError, Installed};
+    use std::path::PathBuf;
+
+    fn needs_auth_error() -> InstallError {
+        InstallError::Handshake {
+            id: "sentry-mcp".into(),
+            path: PathBuf::from("/mcp/sentry-mcp.toml"),
+            reason: "HTTP 401，需要登录".into(),
+            auth: Some(AuthChallenge {
+                resource_metadata:
+                    "https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp".into(),
+            }),
+        }
+    }
+
+    /// ⭐ 核心：needs-auth 从「错误文字墙」变成「带结构化 capability 的成功」。
+    /// 界面据此走成功回执 + 跳「已安装」展开，不再把 RFC 9728 拍到用户脸上。
+    #[test]
+    fn 要登录的握手失败翻成带_needs_auth_的_installed() {
+        let out = install_result_for_webui(Err(needs_auth_error())).expect("该是 Ok");
+        assert_eq!(out.id, "sentry-mcp");
+        assert_eq!(out.toml, PathBuf::from("/mcp/sentry-mcp.toml"));
+        let cap = out.capability.expect("必须带 capability");
+        assert!(!cap.fetched, "工具面没取到");
+        assert!(cap.needs_auth, "界面靠这个字段画「连接」按钮");
+        assert_eq!(
+            cap.login_entry.as_deref(),
+            Some("https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp"),
+            "入口必须是挑战头原值，不拼不猜"
+        );
+        assert_eq!(cap.error.as_deref(), Some("HTTP 401，需要登录"));
+    }
+
+    /// 负控：auth:None 的握手失败（命令不在 PATH 那种）**不许**被翻成成功。
+    #[test]
+    fn 非登录的握手失败仍是错误() {
+        let e = InstallError::Handshake {
+            id: "broken".into(),
+            path: PathBuf::from("/mcp/broken.toml"),
+            reason: "command not found".into(),
+            auth: None,
+        };
+        let err = install_result_for_webui(Err(e)).expect_err("该是 Err");
+        assert!(err.contains("command not found"), "原错误不能丢：{err}");
+        assert!(!err.contains("needsAuth"), "别暴露内部字段给文本错误");
+    }
+
+    /// 负控：其它真实失败（写盘）原样透传。
+    #[test]
+    fn 写盘失败原样透传() {
+        let e = InstallError::Write {
+            path: PathBuf::from("/mcp/x.toml"),
+            reason: "permission denied".into(),
+        };
+        let err = install_result_for_webui(Err(e)).expect_err("该是 Err");
+        assert!(err.contains("permission denied"), "{err}");
+    }
+
+    /// Ok 直通：正常安装不被改动（含它自己的 capability）。
+    #[test]
+    fn 正常安装直通() {
+        let ok = Installed {
+            id: "healthy".into(),
+            toml: PathBuf::from("/mcp/healthy.toml"),
+            replaced: true,
+            tool_count: 3,
+            tools: vec!["a".into(), "b".into(), "c".into()],
+            capability: None,
+            warnings: vec![],
+        };
+        let out = install_result_for_webui(Ok(ok)).expect("该是 Ok");
+        assert_eq!(out.id, "healthy");
+        assert_eq!(out.tool_count, 3);
+        assert!(out.replaced, "直通不丢 replaced");
     }
 }

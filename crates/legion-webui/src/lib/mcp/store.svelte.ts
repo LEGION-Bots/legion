@@ -873,6 +873,23 @@ function createMcpStore() {
     expandedId = expandedId === id ? null : id;
   }
 
+  /**
+   * ⭐ 装完之后「带用户去看刚装的那个」（安装流程顺畅化）。
+   *
+   * 两件事一起做，缺一件都不算「定位到」：
+   * - 切到「已安装」视图（`setView` 里会重拉一次，拿到刚写的那条）；
+   * - 把它那一行展开 —— 需要登录的 server，连接按钮就在展开区里（`AuthBlock`），
+   *   不展开的话用户只看到一行，还是不知道下一步点哪。
+   *
+   * ⚠️ 不动 `detailTarget`：如果用户是从产品页点的安装，装完回到的是「已安装」列表；
+   * `detailTarget` 留着不影响（视图已不在 hub），但清掉它会让「返回」偷偷改变行为，
+   * 所以这里不碰。
+   */
+  function revealInstalled(id: string) {
+    expandedId = id;
+    setView("installed");
+  }
+
   /** ⭐ 从发现页某张卡片下钻进产品页（不弹框） */
   function openDetail(entry: HubEntry) {
     detailTarget = entry;
@@ -1181,6 +1198,7 @@ function createMcpStore() {
     setInstallFilter,
     agentOf,
     toggleExpanded,
+    revealInstalled,
     openDetail,
     closeDetail,
     openInstall,

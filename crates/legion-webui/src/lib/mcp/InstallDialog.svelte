@@ -411,14 +411,20 @@
       error = res.error;
       return;
     }
-    done = {
-      id: res.result.id,
-      tools: res.result.toolCount,
-      toml: res.result.toml,
-      edit: false,
-      capability: res.result.capability ?? null,
-      wasDisabled: false,
-    };
+    /*
+     * ⭐ 装成功就**当场收尾**（安装流程顺畅化）：关掉对话框 + 跳「已安装」并展开
+     * 刚装的那条，不再把用户拦在一张「已装好」回执上多点一次「关闭」。
+     *
+     * 需要登录的 server 现在也能走到这里 —— IPC 把 `Handshake{auth:Some}` 翻成了
+     * 带 `capability.needsAuth` 的 Ok（见 main.rs 的 install_mcp_server）。那条在展开区
+     * 里直接露出 AuthBlock 的「连接」按钮，用户自己点 —— 装的人点了才装，用的人点了
+     * 才授权，不替用户代理 OAuth。
+     *
+     * ⚠️ `done` 回执分支留着，但只服务编辑态（`settingsSaved` 那些）——那边没有「新条目
+     * 要看」，原地给个保存确认就好；安装态从此不再设 done。
+     */
+    mcpStore.closeInstall();
+    mcpStore.revealInstalled(res.result.id);
   }
 
   /**
