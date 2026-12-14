@@ -232,24 +232,46 @@ pub fn cast_restart_if_live(session: &str, profile: &Path) -> Option<Result<Stri
     Some(cast_start(session, profile).map(|url| format!("{url}&gen={}", next_generation())))
 }
 
-/// 从 computer-use `Sessions` 的返回里，按 profile 精确找出这个 agent 的 session id。
+/// 从 computer-use `Sessions` 的返回里，按 profile 精确找出这个 agent **还活着**的 session id。
 ///
 /// 抽成纯函数是为了单测「绝不误伤」：只有 profile **完全相等**的那一条才算。
 /// 别的 agent 的 profile 不同、用户自己的 Edge/Chrome 根本不在 managed 表里，都匹配不上。
 /// 拿不到 session id 就跳过退出 —— 关 app 是幂等操作，不该因为「实例已经退了」报错。
+///
+/// # ⚠️ 必须按 `alive` 过滤（2026-12-14 真机踩到）
+///
+/// `sessions()` 列的是 `list_records()` 的**全部历史 record** —— 死掉的从不清理，
+/// 而且按 `created_unix_ms` **升序**（最老的排第一）。原来这里直接 `find_map` 取第一条
+/// profile 匹配的 ⇒ 拿到的是**最老那条死 record**：
+///
+/// - `quit(Some(死id))` 杀不到活着的 chrome（还真返回 killed=true —— 它对死 pid 早退）；
+/// - 更糟：`quit` 的「不在本进程表里」分支会 `remove_port_file(&profile)` ⇒ **把活着
+///   那个实例的 `cdp-port` 删了**。下次 `cast_start` → `ensure` → `launch` 读不到 port
+///   file，以为没实例 ⇒ 又起一个 Chrome ⇒ 新 Chrome 发现 profile 被占立刻退出（exit 21）
+///   ⇒ 「exited before its debug port opened」。
+///
+/// 所以：只认 `alive == true` 的；同一个 profile 理论上只有一个活实例，多条就取最新那条。
+/// 一条活的都没有 ⇒ `None`（没有可退的，不猜）。
 fn session_id_for_profile(sessions: &Value, profile: &Path) -> Option<String> {
     let want = profile.to_string_lossy();
     sessions
         .get("sessions")?
         .as_array()?
         .iter()
-        .find_map(|entry| {
-            let p = entry.get("profile")?.as_str()?;
-            if p == want {
-                entry.get("session")?.as_str().map(str::to_string)
-            } else {
-                None
-            }
+        .filter(|entry| entry.get("profile").and_then(Value::as_str) == Some(want.as_ref()))
+        // alive 缺字段 ⇒ 当作不活（宁可不退，也别拿死 record 去 quit：它会顺手删活实例的 cdp-port）
+        .filter(|entry| entry.get("alive").and_then(Value::as_bool) == Some(true))
+        .max_by_key(|entry| {
+            entry
+                .get("created_unix_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        })
+        .and_then(|entry| {
+            entry
+                .get("session")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         })
 }
 
@@ -274,14 +296,21 @@ fn quit_browser_for_profile(profile: &Path) {
     let Some(id) = session_id_for_profile(&sessions, profile) else {
         return; // 没有这个 agent 的活实例（从没开 / 已退）—— 幂等
     };
-    if let Err(e) = computer_use::browser::run(
+    match computer_use::browser::run(
         BrowserCommand::Quit {
-            session: Some(id),
+            session: Some(id.clone()),
             purge: false,
         },
         &opts,
     ) {
-        tracing::warn!(error = %e, "退出浏览器实例失败");
+        Ok(v) => {
+            // ⚠️ 选中的是 alive 的 record，quit 却说没杀掉 ⇒ 不可静默（2026-12-14：
+            // 旧实现选了个死 record，quit 返回 killed:true，日志里一个字都没有）。
+            if v.get("killed").and_then(Value::as_bool) != Some(true) {
+                tracing::warn!(session = %id, result = %v, "退出浏览器实例没杀掉（killed != true）");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "退出浏览器实例失败"),
     }
 }
 
@@ -365,6 +394,65 @@ mod tests {
             Path::new("x")
         )
         .is_none());
+    }
+
+    /// ⭐ 真机回归（2026-12-14）：同一 profile 的历史 record 有多条，老的早死了。
+    ///
+    /// 真实现场：`sessions()` 按 `created_unix_ms` 升序，yan 盘上 10 条 record，
+    /// 第一条是 12/12 的 pid（早不在）—— 旧实现 `find_map` 拿到的就是它，
+    /// 关 browser app 时 quit 打空炮、还顺手删了活实例的 cdp-port。
+    #[test]
+    fn session_id_skips_dead_records_and_picks_the_alive_one() {
+        let sessions = serde_json::json!({
+            "sessions": [
+                { "session": "s-old-dead", "profile": "C:/legion/browser/yan", "alive": false, "created_unix_ms": 1 },
+                { "session": "s-new-dead", "profile": "C:/legion/browser/yan", "alive": false, "created_unix_ms": 2 },
+                { "session": "s-live", "profile": "C:/legion/browser/yan", "alive": true, "created_unix_ms": 3 },
+                { "session": "s-other", "profile": "C:/legion/browser/t1", "alive": true, "created_unix_ms": 4 }
+            ]
+        });
+        assert_eq!(
+            session_id_for_profile(&sessions, Path::new("C:/legion/browser/yan")).as_deref(),
+            Some("s-live"),
+            "死的 record 在前也不能拿它们去 quit"
+        );
+    }
+
+    /// 多条活的（理论上不该有，但别靠「应该没有」）⇒ 取最新那条。
+    #[test]
+    fn session_id_picks_the_newest_alive() {
+        let sessions = serde_json::json!({
+            "sessions": [
+                { "session": "s-live-old", "profile": "C:/legion/browser/yan", "alive": true, "created_unix_ms": 10 },
+                { "session": "s-live-new", "profile": "C:/legion/browser/yan", "alive": true, "created_unix_ms": 20 }
+            ]
+        });
+        assert_eq!(
+            session_id_for_profile(&sessions, Path::new("C:/legion/browser/yan")).as_deref(),
+            Some("s-live-new")
+        );
+    }
+
+    /// 全部都是死的 ⇒ None（没东西可退，不猜）。
+    #[test]
+    fn session_id_is_none_when_every_record_is_dead() {
+        let sessions = serde_json::json!({
+            "sessions": [
+                { "session": "s-dead", "profile": "C:/legion/browser/yan", "alive": false, "created_unix_ms": 1 }
+            ]
+        });
+        assert!(session_id_for_profile(&sessions, Path::new("C:/legion/browser/yan")).is_none());
+    }
+
+    /// 缺 `alive` 字段 ⇒ 当作不活（宁可不退，也别拿死 record 去 quit）。
+    #[test]
+    fn session_id_treats_missing_alive_as_not_alive() {
+        let sessions = serde_json::json!({
+            "sessions": [
+                { "session": "s-unknown", "profile": "C:/legion/browser/yan", "created_unix_ms": 1 }
+            ]
+        });
+        assert!(session_id_for_profile(&sessions, Path::new("C:/legion/browser/yan")).is_none());
     }
 
     /// 代数必须单调递增：前端靠 URL 变串重连，重复代数 = 画面换不过去。
