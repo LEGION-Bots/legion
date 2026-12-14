@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 语音输入走前端 getUserMedia({audio:true})，在 WKWebView 里申请麦克风。
+	     macOS TCC 没有这个用途说明会直接拒、且不弹授权框，系统设置里也不出现可授权项。
+	     Windows 侧由 WebView2 的 PermissionRequested 弹窗处理，不需要这一份。 -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>legion 需要访问麦克风，用于长按说话的语音输入。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>legion 可能需要访问摄像头，用于视频输入功能。</string>
+</dict>
+</plist>

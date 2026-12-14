@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Hardened Runtime（tauri 2 默认开）会拦截麦克风/摄像头硬件访问，
+	     即使 Info.plist 写了用途说明也不行——用途说明只提供 TCC 弹窗文案，不是授权本身。
+	     没有这两条 entitlement，TCC 根本不登记请求，app 永远不出现在 Privacy & Security 列表里。 -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+</dict>
+</plist>
