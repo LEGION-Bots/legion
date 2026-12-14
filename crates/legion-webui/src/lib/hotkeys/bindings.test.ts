@@ -7,7 +7,7 @@ import {
   type Bindings,
 } from "./bindings";
 import { DEFAULT_BINDINGS, COMMANDS, COMMAND_BY_ID } from "./registry";
-import { findConflicts } from "./combo";
+import { findConflicts, parseCombo } from "./combo";
 
 describe("registry 表本身", () => {
   it("id 唯一 —— 重复 id 会让配置互相覆盖", () => {
@@ -36,7 +36,20 @@ describe("registry 表本身", () => {
   it("默认键位都能被解析（不能有语法坏的默认值）", () => {
     for (const c of COMMANDS) {
       if (c.defaultCombo === null) continue;
-      expect(c.defaultCombo).toMatch(/^(Mod|Ctrl|Alt|Shift)(\+(Mod|Ctrl|Alt|Shift))*\+.+$/);
+      /*
+       * 普通命令必须有修饰键：裸键在输入框里会被 shouldHandle 让路给打字，
+       * 绑上去就是「设置里显示、按下没反应」的死键（同 #741 那类）。
+       *
+       * ⚠️ hold 命令例外（issue #1490 语音输入）：它不走全局派发，
+       *    由消费组件读 bindings 后本地 keydown/keyup 匹配（matchesCombo，
+       *    不看 shouldHandle），裸键 Space 正是设计——短按=空格、长按=语音。
+       *    对它只要求「能被 parseCombo 解析成有效键」，不放宽普通命令的判据。
+       */
+      if (c.hold) {
+        expect(parseCombo(c.defaultCombo)).not.toBeNull();
+      } else {
+        expect(c.defaultCombo).toMatch(/^(Mod|Ctrl|Alt|Shift)(\+(Mod|Ctrl|Alt|Shift))*\+.+$/);
+      }
     }
   });
 });

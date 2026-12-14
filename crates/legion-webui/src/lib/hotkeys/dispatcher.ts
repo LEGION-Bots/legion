@@ -56,6 +56,17 @@ export function shouldDispatchKey(e: KeyGateInput, recording: boolean): boolean 
   return true;
 }
 
+/**
+ * 命令级门禁：`hold` 命令不交给全局派发器（issue #1490 语音输入）。
+ *
+ * ⚠️ 抽成纯函数才能单测 —— 它挡的是「裸键 Space 绑上去后在输入框外
+ *    被全局吞掉 + 触发一次 keydown 即结束」这类与本地长按冲突的行为。
+ *    语音的触发归 PromptInput 的 keydown/keyup 手势，键位仍进注册表可改。
+ */
+export function isGloballyDispatchable(cmd: { hold?: boolean }): boolean {
+  return !cmd.hold;
+}
+
 /** 一个已注册的监听器（返回解除函数，给组件 onDestroy 用） */
 export type Unlisten = () => void;
 
@@ -78,6 +89,10 @@ export function installHotkeyDispatcher(): Unlisten {
     const activeEl = document.activeElement;
 
     for (const cmd of COMMANDS) {
+      // 本地手势命令（长按语音等）不在这里派发：它们要 keyup 才能判定，
+      // 全局 keydown 即触发会既吞键又永远只触发「按下」那一半。
+      if (!isGloballyDispatchable(cmd)) continue;
+
       const raw = store.bindings[cmd.id];
       const combo = parseCombo(raw);
       if (!combo) continue;
@@ -169,6 +184,7 @@ export function findUnwiredCommands(): string[] {
   return COMMANDS.filter((c) => {
     // 只看**当前真绑了键**的命令：没绑的本来就不该有执行体
     if (!store.bindings[c.id]) return false;
+    // hold 命令也要有执行体（组件在手势成立时 store.exec 调它），门禁不放宽
     return !store.hasHandler(c.id);
   }).map((c) => c.id);
 }

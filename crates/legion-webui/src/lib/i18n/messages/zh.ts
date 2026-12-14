@@ -155,6 +155,8 @@ export const zh = {
   chat: {
     empty: "还没有消息",
     placeholder: "说点什么…",
+    /** A 阶段语音识别的 mock 回填文本（B 阶段接真 ASR 后删） */
+    voiceMockResult: "好的，把这段语音转成文字填进来。",
     attach: "附件",
     send: "发送",
     /**
@@ -1326,6 +1328,7 @@ export const zh = {
       },
       cmd: {
         chatAbort: "停止生成（连按两次）",
+        voiceInput: "语音输入（长按说话）",
         settingsOpen: "打开设置",
         toggleSidebar: "收起 / 展开侧栏",
         focusInput: "聚焦输入框",

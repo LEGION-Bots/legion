@@ -93,6 +93,8 @@ export const en: Messages = {
   chat: {
     empty: "No messages yet",
     placeholder: "Say something…",
+    /** A 阶段语音识别的 mock 回填文本（B 阶段接真 ASR 后删） */
+    voiceMockResult: "OK, here is the text from that voice message.",
     attach: "Attach",
     send: "Send",
     stop: "Stop generating",
@@ -839,6 +841,7 @@ export const en: Messages = {
       },
       cmd: {
         chatAbort: "Stop generating (press twice)",
+        voiceInput: "Voice input (hold to speak)",
         settingsOpen: "Open settings",
         toggleSidebar: "Toggle sidebar",
         focusInput: "Focus input",
