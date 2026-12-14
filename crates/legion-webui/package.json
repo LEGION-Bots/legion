@@ -54,7 +54,8 @@
     "mermaid": "^12.3.0",
     "open-bot-avatar": "^0.3.0",
     "pdfjs-dist": "^6.4.299",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "svelte-sonner": "^1.2.3"
   },
   "devDependencies": {
     "@internationalized/date": "^3.12.0",

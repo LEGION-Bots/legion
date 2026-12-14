@@ -156,7 +156,7 @@ export const zh = {
     empty: "还没有消息",
     placeholder: "说点什么…",
     voiceErrorTooLong: "录音超过 120 秒，没送识别，请重说短一点",
-    voiceErrorGeneric: "语音识别失败，请重试",
+    voiceErrorGeneric: "语音识别失败",
     attach: "附件",
     send: "发送",
     /**

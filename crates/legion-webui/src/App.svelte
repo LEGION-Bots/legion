@@ -188,6 +188,9 @@ import { cn } from "$lib/utils.js";
    */
   import { updater } from "$lib/update/store.svelte";
   import UpdateDialog from "$lib/update/UpdateDialog.svelte";
+  // ⭐ 全局 toast（svelte-sonner，shadcn-svelte 的 sonner 组件）—— 默认右下角
+  //    （声频输入失败这种「用户面一句人话」的提示走它，不再贴输入框上方）
+  import { Toaster } from "$lib/components/ui/sonner/index.js";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
   const auth = getAuth();
@@ -2801,6 +2804,9 @@ const drafts = createDraftStore();
 
 <!-- ⭐ 传呼飞行的光球覆盖层（纯表现；send_msg 工具调用时飞一道弧线） -->
 <MailFlightOverlay flights={mailFlight.active} onDone={mailFlight.dismiss} />
+
+<!-- ⭐ 全局 toast（svelte-sonner）—— 右下角弹。位置写死 bottom-right（默认值，显式写防漂） -->
+<Toaster position="bottom-right" />
 
 <!-- ⭐ 更新弹窗（#700 S4b）—— 全局一个实例，开关在 store 里 -->
 <UpdateDialog />
