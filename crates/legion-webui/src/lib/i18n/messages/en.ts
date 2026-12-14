@@ -94,7 +94,7 @@ export const en: Messages = {
     empty: "No messages yet",
     placeholder: "Say something…",
     voiceErrorTooLong: "Recording exceeded 120s — nothing was sent; please try a shorter one",
-    voiceErrorGeneric: "Voice recognition failed, please try again",
+    voiceErrorGeneric: "Voice recognition failed",
     attach: "Attach",
     send: "Send",
     stop: "Stop generating",

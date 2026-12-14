@@ -183,6 +183,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import { VoiceHoldMachine, HOLD_MS } from "$lib/voice/voice-hold";
   import { createRecorder } from "$lib/voice/recorder";
   import { encodeWav, bytesToBase64, WAV_SAMPLE_RATE } from "$lib/voice/wav-encoder";
+  import { toast } from "svelte-sonner";
   import Mic from "@lucide/svelte/icons/mic";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
@@ -1269,8 +1270,6 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   let voiceLevel = $state(0);
   /** 松开后正在送 ASR（蒙版维持，核心换成转圈） */
   let voiceTranscribing = $state(false);
-  /** 识别失败提示（不回填，短暂显示） */
-  let voiceError = $state("");
 
   /**
    * 长按计时器 —— 到 HOLD_MS 只发**一次** tick。
@@ -1305,7 +1304,6 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   }
 
   function beginVoice() {
-    voiceError = "";
     voiceTranscribing = false;
     voiceRecording = true;
     voiceLevel = 0;
@@ -1321,7 +1319,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   async function finishVoice(pcm: Float32Array) {
     const secs = pcm.length / WAV_SAMPLE_RATE;
     if (secs > 120) {
-      voiceError = t().chat.voiceErrorTooLong;
+      toast.error(t().chat.voiceErrorTooLong);
       return;
     }
     voiceTranscribing = true;
@@ -1334,11 +1332,16 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
         // 覆盖（跟定稿一致，不追加）—— `setMarkdown` 两内核都支持
         api.setMarkdown(res.text);
       } else {
-        voiceError = res?.error || t().chat.voiceErrorGeneric;
+        // ⚠️ 用户面只说一句「语音识别失败」—— dgc 的错误串里带原始 body 和
+        //    给 agent 看的 hint（「别连续重试」之类），不是给用户看的。
+        //    原始串进 console（installLogger 会落盘），排查去日志里看。
+        console.error("[voice] 识别返回空/失败", res);
+        toast.error(t().chat.voiceErrorGeneric);
       }
     } catch (err) {
-      // IPC reject（没登录 / 网络等）—— Tauri 把 Err(String) 变成一个字符串
-      voiceError = typeof err === "string" && err ? err : t().chat.voiceErrorGeneric;
+      // IPC reject（没登录 / 网络等）—— 同上，用户面一句人话，原始串进日志
+      console.error("[voice] 识别调用失败", err);
+      toast.error(t().chat.voiceErrorGeneric);
     } finally {
       voiceTranscribing = false;
       api.focus();
@@ -1953,10 +1956,6 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     </div>
   {/if}
 
-  {#if voiceError}
-    <div class="lg-md-voice-error" data-testid="voice-error">{voiceError}</div>
-  {/if}
-
   <!--
     `/` 补全面板（#4 阶段 3）。
 
@@ -2051,15 +2050,6 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     to {
       transform: rotate(360deg);
     }
-  }
-
-  /* 识别失败提示：贴在输入框上方，不占流式布局（不把内容挤一下） */
-  .lg-md-voice-error {
-    position: absolute;
-    inset-inline-start: 0;
-    bottom: 100%;
-    font-size: var(--fs-meta);
-    color: var(--danger);
   }
 
   /* ═══════════════════════════════════════════════════════════
