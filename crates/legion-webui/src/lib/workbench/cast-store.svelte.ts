@@ -23,6 +23,17 @@
  * ⚠️ `cast_start`/`cast_close` 在 Rust 侧才是真的建/停帧泵 + 注册/注销帧源。
  *    这层只存「呈现状态」，帧字节不进 IPC（spec §3.2 控制面/数据面分离）。
  *
+ * ## ⚠️ 浏览器实例的**四条**生死路径（2026-12-14 对齐后，别记错）
+ *
+ * | 谁发起 | 走哪 | 浏览器实例 |
+ * |---|---|---|
+ * | 用户关 browser app tab ✕ | `closeTabById` → `castCloseTab` | **退** |
+ * | 切 agent / 组件 cleanup | 本层 `close` → `castClose` | 不动 |
+ * | **agent `close` 浏览器** | Rust `BrowserOpenNotifier::closed` → `browser:closed` → `closeBrowserCastTab` → 卸载 cleanup → `castClose` | 已经退了（agent 那边退的）|
+ * | 用户关 browser app 后重开 | `castStart` → `ensure` | 活着就 adopt、死的新建 |
+ *
+ * 前两条互不干扰（解读 B）；第三条是它的**镜像** —— 浏览器先没了，界面才跟着收。
+ *
  * ## ⚠️ 必须是模块级单例（同 runtimes）
  *
  * 右栏收起/展开会让组件重挂。若实例在组件里，`close` 时找不到 session ⇒

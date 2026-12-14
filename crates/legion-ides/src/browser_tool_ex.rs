@@ -46,6 +46,26 @@ use legion_core::vision::{clamp_max_side, encode_image};
 pub trait BrowserOpenNotifier: Send + Sync {
     /// 浏览器 `open` 成功后叫一声。**不返回 Result、不 panic**。
     fn opened(&self, agent_id: &str);
+
+    /// agent 真把浏览器 `close` 掉了之后叫一声（煊 2026-12-14 拍板「A 才对称」）。
+    ///
+    /// # 为什么必须有这一半
+    ///
+    /// 跟 [`Self::opened`] 是**一对**：那边界面亮出投屏口，这边界面把投屏口收掉。
+    /// 不收的话右栏会**冻在最后一帧上骗人** —— 浏览器进程已经没了，可帧源断流走的是
+    /// 正常 multipart EOF（`cast.rs` 的 `fill_eof` 写 `--boundary--` + HTTP 200 正常结束），
+    /// `<img>` 既不报错也很少触发 `onerror`，界面没有任何别的线索知道浏览器没了。
+    ///
+    /// # ⚠️ 只在**真退掉了实例**时叫
+    ///
+    /// 接手的浏览器（`session=None`，`ensure` adopt / 磁盘 attach）`close` 只松开不关闭 ——
+    /// 浏览器还活着，收掉投屏口是错的。`action_close` 里那条 early return 就是这件事。
+    ///
+    /// # ⚠️ 用户自己关 tab ✕ 那条路**不经过这里**
+    ///
+    /// 那是界面发起的（`castCloseTab` → `cast_close_and_quit`），tab 早已关掉，
+    /// 再叫一声只会回声。这里只覆盖「**agent 主动退浏览器**」这半边。
+    fn closed(&self, agent_id: &str);
 }
 
 /// 一次浏览器会话的**端点**（不是常驻连接）。
@@ -289,7 +309,7 @@ fn dispatch(
         "type" => action_type(handle, args),
         "screenshot" => action_screenshot(handle, last_shot, args),
         "status" => action_status(handle, profile),
-        "close" => action_close(handle),
+        "close" => action_close(handle, notice),
         other => Err(anyhow::anyhow!(
             "不认识的 action {other:?}（可用：open / snapshot / eval / click / type / screenshot / status / close）"
         )),
@@ -389,6 +409,19 @@ fn action_open(
 fn signal_opened(notifier: Option<&dyn BrowserOpenNotifier>, agent_id: Option<&str>) {
     if let (Some(n), Some(id)) = (notifier, agent_id) {
         n.opened(id);
+    }
+}
+
+/// 「浏览器没了」的通知出口 —— 判据跟 [`signal_opened`] 一模一样：
+/// 缺 notifier 合法（无头 / 测试），缺 `agent_id` 就不叫（界面判不出归属，
+/// 猜一个只会关错会话的 tab）。
+///
+/// ⚠️ 调用点只有一个：`action_close` 的 **killed 之后**。接手的浏览器（只松开）
+/// 和「本来就没开」两条路都不该走到这里 —— 浏览器还活着 / 根本没有过，
+/// 收掉投屏口都是在骗用户。
+fn signal_closed(notifier: Option<&dyn BrowserOpenNotifier>, agent_id: Option<&str>) {
+    if let (Some(n), Some(id)) = (notifier, agent_id) {
+        n.closed(id);
     }
 }
 
@@ -574,7 +607,10 @@ fn action_status(
 
 // ─────────────── close ───────────────
 
-fn action_close(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<String> {
+fn action_close(
+    handle: &Arc<Mutex<Option<BrowserHandle>>>,
+    notice: OpenNotice<'_>,
+) -> Result<String> {
     let h = handle
         .lock()
         .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?
@@ -605,6 +641,10 @@ fn action_close(handle: &Arc<Mutex<Option<BrowserHandle>>>) -> Result<String> {
                     value
                 ));
             }
+            // ⭐ 真退掉了 ⇒ 叫界面把投屏口收掉（煊 2026-12-14「A 才对称」）。
+            // 放在 killed 判据之后：没真关掉就不该收，否则界面以为浏览器没了、
+            // 实际还在后台跑 —— 正好是这条要消灭的那种不一致。
+            signal_closed(notice.notifier, notice.agent_id);
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "closed": true, "session": handle.session, "status": "ok", "changed": []
             }))?)
@@ -624,12 +664,17 @@ mod tests {
     struct RecordingNotifier {
         calls: AtomicUsize,
         last: Mutex<Option<String>>,
+        /// `closed` 单独一套 —— 见 impl 里的理由。
+        closed_calls: AtomicUsize,
+        closed_last: Mutex<Option<String>>,
     }
     impl RecordingNotifier {
         fn new() -> Self {
             Self {
                 calls: AtomicUsize::new(0),
                 last: Mutex::new(None),
+                closed_calls: AtomicUsize::new(0),
+                closed_last: Mutex::new(None),
             }
         }
     }
@@ -638,6 +683,56 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last.lock().unwrap() = Some(agent_id.to_string());
         }
+
+        /// 单独计数：opened / closed 混在一个计数器里就分不出「叫了哪一声」。
+        fn closed(&self, agent_id: &str) {
+            self.closed_calls.fetch_add(1, Ordering::SeqCst);
+            *self.closed_last.lock().unwrap() = Some(agent_id.to_string());
+        }
+    }
+
+    #[test]
+    fn signal_closed_calls_notifier_with_agent_id() {
+        // 一对：浏览器真退掉了，界面得知道该把投屏口收掉。
+        let n = RecordingNotifier::new();
+        signal_closed(Some(&n), Some("t1"));
+        assert_eq!(n.closed_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(n.closed_last.lock().unwrap().as_deref(), Some("t1"));
+        // 不串台：发 closed 不该顺手发 opened（否则界面一会儿收一会儿亮）。
+        assert_eq!(n.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn signal_closed_skips_when_agent_id_missing() {
+        // 缺 agent_id = 界面判不出是谁的 tab ⇒ 不叫（关错会话的 tab 比不收更糟）。
+        let n = RecordingNotifier::new();
+        signal_closed(Some(&n), None);
+        assert_eq!(n.closed_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn signal_closed_is_noop_without_notifier() {
+        // 无头 / 测试环境没装通知口 —— 合法，不 panic。
+        signal_closed(None, Some("t1"));
+    }
+
+    #[test]
+    fn close_without_open_does_not_signal_closed() {
+        // ⚠️ 本来就没开浏览器 ⇒ 没东西可退，绝不能叫「浏览器没了」：
+        // 否则界面会白白收掉一个用户看着的投屏口。
+        let n = RecordingNotifier::new();
+        let handle = Arc::new(Mutex::new(None));
+        let out = action_close(
+            &handle,
+            OpenNotice {
+                notifier: Some(&n),
+                agent_id: Some("t1"),
+            },
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["closed"], false);
+        assert_eq!(n.closed_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
