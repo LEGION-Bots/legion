@@ -330,6 +330,49 @@
     await wb.loadAgents();
   }
 
+  /* ══════════ 备注标签（2026-12-14）══════════ */
+  // ⚠️ 跟 tags 同一套「点编辑才进输入态」—— 常驻输入框容易误触改磁盘。
+  let editingNoteId = $state<string | null>(null);
+  let noteDraft = $state("");
+  let noteSaving = $state(false);
+  let noteError = $state<string | null>(null);
+
+  function startEditNote(a: DiscoveredAgent) {
+    editingNoteId = a.id;
+    noteDraft = a.note ?? "";
+    noteError = null;
+  }
+
+  function cancelEditNote() {
+    editingNoteId = null;
+    noteDraft = "";
+    noteError = null;
+  }
+
+  /**
+   * 存备注。空串 / 全空格 = 清除（`note: null`），跟后端 `update_note` 同判据。
+   * ⚠️ 200 字上限由 Input 的 `maxlength` + 后端双重挡住；
+   *    存完 `wb.loadAgents()` 拉真源（左栏那一行立刻更新）。
+   */
+  async function saveNote() {
+    if (!detail) return;
+    noteSaving = true;
+    noteError = null;
+    try {
+      const cleaned = noteDraft.trim();
+      await ipc.call("updateAgentNote", {
+        id: detail.id,
+        note: cleaned ? cleaned : null,
+      });
+      cancelEditNote();
+      await wb.loadAgents();
+    } catch (e) {
+      noteError = e instanceof Error ? e.message : String(e);
+    } finally {
+      noteSaving = false;
+    }
+  }
+
   /**
    * dialog 确认时的分流（issue #771）。
    *
@@ -1365,6 +1408,80 @@
               >{t().settings.voiceMale}</ToggleGroup.Item
             >
           </ToggleGroup.Root>
+        </div>
+
+        <!--
+          ⭐ **备注标签**（2026-12-14）—— 用户给伙伴贴的一句话（岗位 / 负责内容）。
+          纯展示、**不进上下文**；显示在左栏名字那一行（放不下省略号）。
+          ⚠️ 编辑入口跟 tags 同构：点「编辑」才进输入态，不为一次误触改磁盘。
+          空串 = 清除。200 字上限：Input `maxlength` + 后端 `NoteTooLong` 双挡。
+        -->
+        <div class="shadow-[0_-1px_0_var(--border)] py-2.5">
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <span class="text-muted-foreground text-[12.5px]">{t().settings.noteLabel}</span>
+            {#if editingNoteId === detail.id}
+              <span class="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="note-cancel"
+                  disabled={noteSaving}
+                  onclick={cancelEditNote}>{t().settings.cancel}</Button
+                >
+                <Button
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  data-testid="note-save"
+                  disabled={noteSaving}
+                  onclick={saveNote}>{t().settings.save}</Button
+                >
+              </span>
+            {:else}
+              <Button
+                variant="ghost"
+                size="sm"
+                class="group h-7 px-2 text-xs"
+                data-testid="note-edit-{detail.id}"
+                onclick={() => startEditNote(detail)}
+              >
+                <Pencil class="size-3.5" />{t().settings.noteEdit}
+              </Button>
+            {/if}
+          </div>
+
+          {#if editingNoteId === detail.id}
+            <Input
+              class="h-8 w-full"
+              data-testid="note-input"
+              bind:value={noteDraft}
+              maxlength={200}
+              placeholder={t().settings.notePlaceholder}
+              aria-label={t().settings.noteLabel}
+              onkeydown={(e: KeyboardEvent) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void saveNote();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelEditNote();
+                }
+              }}
+            />
+            <div class="text-muted-foreground mt-1 flex items-center justify-between gap-2 text-[11px]">
+              <span class="text-destructive">{noteError ?? ""}</span>
+              <span class="tabular-nums" data-testid="note-count">{[...noteDraft].length}/200</span>
+            </div>
+          {:else}
+            <span
+              class="block min-h-6 truncate text-[13.5px] {detail.note
+                ? ''
+                : 'text-muted-foreground'}"
+              data-testid="note-display-{detail.id}"
+              title={detail.note ?? ""}
+            >{detail.note || t().settings.noteEmpty}</span>
+          {/if}
         </div>
 
         <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西。

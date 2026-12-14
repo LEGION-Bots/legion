@@ -1075,6 +1075,11 @@ export const en: Messages = {
     voiceLabel: "Voice",
     voiceFemale: "Female ♀",
     voiceMale: "Male ♂",
+    /** Note label (2026-12-14) — a user-written tag, display-only, not in context */
+    noteLabel: "Note",
+    noteEdit: "Edit",
+    notePlaceholder: "Role, responsibility… (up to 200 chars)",
+    noteEmpty: "No note yet",
     /** aria-label for the growth bar (issue #443) — screen readers only */
     growthBar: "Memory growth progress",
     /**

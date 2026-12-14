@@ -618,6 +618,27 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 改备注标签（2026-12-14）—— mock 里就地改，只动 note。
+   * 跟真后端同一份判据：≤200 码点、trim、空/null 清除、只换一个字段。
+   * ⚠️ 判据跟 core 的 `update_note` 一致 —— 快通道验的是行为，两边漂了等于白验。
+   */
+  updateAgentNote: async ({ id, note }) => {
+    await maybeDelay();
+    const target = mockDiscovered.find((a) => a.id === id);
+    if (!target) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    const cleaned = note?.trim() || undefined;
+    if (cleaned && [...cleaned].length > 200) {
+      throw new Error(`备注最多 200 字，现在 ${[...cleaned].length} 字`);
+    }
+    // ⚠️ 只动 note —— 其它字段原样（undefined = 清除，不是空串占位）
+    if (cleaned) target.note = cleaned;
+    else delete target.note;
+    return { ...target };
+  },
+
+  /**
    * 改评价标签（issue #772）—— mock 里就地改 + **保住四轴**。
    *
    * ⚠️ 跟 `updateAgentNickname` 同一条规矩：只动 tags，四轴原样留着
@@ -3367,6 +3388,8 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
         },
       }
     : {}),
+  // ⭐ 备注标签（2026-12-14）：第一个带、第二个不带 —— 左栏「显示 / 不显示」两态都能在快通道看到
+  ...(i === 0 ? { note: "负责支付与退款" } : {}),
   // ⭐ 样例头像（见 MOCK_AVATARS 的说明）
   ...(MOCK_AVATARS[a.id] ? { avatar: MOCK_AVATARS[a.id] } : {}),
 }));

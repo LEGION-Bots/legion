@@ -170,6 +170,21 @@ pub trait ProfileStore {
     /// 也空了（四轴本来就没设），要写回 `None`，不能留一个空的 `[personality]` 段。
     fn update_tags(&self, id: &str, tags: Vec<String>) -> Result<AgentProfile, ProfileError>;
 
+    /// ⭐ **改备注标签** —— 用户给伙伴贴的一句话，纯展示、**不进 system prompt**。
+    ///
+    /// ## 语义
+    ///
+    /// - `note: None` ⇒ **清除备注**（不是设成空字符串）
+    /// - 超过 200 个码点 ⇒ `NoteTooLong`
+    /// - 这个人不存在 ⇒ `NotFound`
+    /// - 返回**改完重新读出来的** profile
+    ///
+    /// ## ⚠️ 跟 `update_nickname` 完全同一个坑
+    ///
+    /// `legion.toml` 是整文件覆盖写的 ⇒ 必须走 `write_meta_patched`
+    /// （读 → 只换 note → 原子写回），否则会静默清空 nickname / personality / avatar。
+    fn update_note(&self, id: &str, note: Option<String>) -> Result<AgentProfile, ProfileError>;
+
     /// ⭐ **改这个 agent 用哪个模型 / 哪个 provider / 什么思考强度**（#612）。
     ///
     /// ## ⭐ 三个字段是一个整体，一次写

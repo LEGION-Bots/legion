@@ -1460,6 +1460,16 @@ export type DiscoveredAgent = {
    * 是两件事（同 `nickname` / `avatar` 的判据）。
    */
   voice?: VoiceValue;
+  /**
+   * ⭐ **备注标签**（2026-12-14）—— 用户给伙伴贴的一句话（岗位 / 负责内容）。
+   *
+   * ⚠️ **纯展示，不进上下文**：`system_prompt_for()` 不读这个字段。
+   * 显示在左栏伙伴名字那一行，放不下就省略号截断（200 字上限在后端挡）。
+   *
+   * ⚠️ `undefined` = **没填**（老 profile 全都如此）⇒ 左栏**不显示备注**，
+   * **不要回填成空串** —— 「没填」和「填了空」是一回事，都不占位。
+   */
+  note?: string;
 };
 
 /**
@@ -1605,6 +1615,12 @@ export interface Agent {
   model?: string;
   provider?: string;
   effort?: ModelEffortValue;
+  /**
+   * ⭐ **备注标签**（2026-12-14）—— 用户给伙伴贴的一句话，纯展示、不进上下文。
+   * 从 `DiscoveredAgent.note` 透传（跟 `model` / `provider` 同源，`listAgents` 一次带回）。
+   * `undefined` = 没填 ⇒ 左栏不显示。
+   */
+  note?: string;
 }
 
 /**
@@ -2066,6 +2082,24 @@ export interface Commands {
    */
   updateAgentTags: {
     args: { id: string; tags: string[] };
+    result: DiscoveredAgent;
+  };
+  /**
+   * ⭐ **改备注标签**（2026-12-14）—— 用户给伙伴贴的一句话，纯展示、**不进上下文**。
+   *
+   * ## 语义（后端 core 校验，前端不重复实现）
+   *
+   * · `note: null` ⇒ **清除备注**（不是设成空字符串）
+   * · 超过 200 个码点 ⇒ reject（后端 `NoteTooLong`）
+   * · 前后空格会被 trim；全空格归一化成清除
+   * · 返回**改完重新读出来的** profile
+   *
+   * ⚠️ 后端走 `write_meta_patched`（读 → 只换 note → 原子写回），
+   * 不会弄丢 nickname / personality / avatar / voice / model。
+   * 前端改完照例调 `wb.loadAgents()` 统一刷新（左栏 + 设置页两处都更新）。
+   */
+  updateAgentNote: {
+    args: { id: string; note: string | null };
     result: DiscoveredAgent;
   };
   /**
