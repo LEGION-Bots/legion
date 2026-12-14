@@ -22,7 +22,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { shouldDispatchKey } from "./dispatcher";
+import { shouldDispatchKey, isGloballyDispatchable } from "./dispatcher";
 
 describe("shouldDispatchKey（keydown 该不该进派发）", () => {
   it("★ 按住不放（repeat=true）⇒ 不派发", () => {
@@ -49,5 +49,16 @@ describe("shouldDispatchKey（keydown 该不该进派发）", () => {
      */
     expect(shouldDispatchKey({ repeat: false }, false)).toBe(true);
     expect(shouldDispatchKey({ repeat: false }, false)).toBe(true);
+  });
+});
+
+describe("isGloballyDispatchable（命令级门禁，issue #1490 语音输入）", () => {
+  it("★ hold 命令 ⇒ 全局派发器跳过（否则裸键 Space 会被吞、长按被当一次 keydown）", () => {
+    expect(isGloballyDispatchable({ hold: true })).toBe(false);
+  });
+
+  it("普通命令 ⇒ 照常派发（旧行为不受影响）", () => {
+    expect(isGloballyDispatchable({})).toBe(true);
+    expect(isGloballyDispatchable({ hold: false })).toBe(true);
   });
 });

@@ -155,6 +155,8 @@ export const zh = {
   chat: {
     empty: "还没有消息",
     placeholder: "说点什么…",
+    voiceErrorTooLong: "录音超过 120 秒，没送识别，请重说短一点",
+    voiceErrorGeneric: "语音识别失败，请重试",
     attach: "附件",
     send: "发送",
     /**
@@ -1326,6 +1328,7 @@ export const zh = {
       },
       cmd: {
         chatAbort: "停止生成（连按两次）",
+        voiceInput: "语音输入（长按说话）",
         settingsOpen: "打开设置",
         toggleSidebar: "收起 / 展开侧栏",
         focusInput: "聚焦输入框",

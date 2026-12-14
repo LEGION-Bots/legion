@@ -308,6 +308,28 @@ impl Tool for LegionAsrTool {
     }
 }
 
+/// 从壳里直接转写一个本地音频文件（issue #1490 B 阶段，输入框语音输入）。
+///
+/// ⚠️ 这是给**非 agent 场景**（webui 用户直接触发）用的薄包装：
+///    复用同一个 `LegionAsrTool::call`（同一份预检 / 账户 / 请求 / 信封），
+///    只是跳过 agent 回合那一层。壳里没有 `ides-core` 依赖，所以由这里代调，
+///    **不要让壳自己 impl Tool / import ides_core**（ rev 必须完全对齐，否则
+///    cargo 拉两份类型对不上 —— 见 legion-ides/Cargo.toml 的警告）。
+///
+/// 返回的是 tool 的原始 JSON 信封（成功含 `text`，失败含 `error`），
+/// 由调用方解析 —— 判据只在一处（tool 的 call），这里不重复。
+///
+/// ⚠️ 调用方应每次传**新的 runtime**（per-runtime 单轮计数没有「回合」来重置）。
+pub async fn transcribe_file(
+    runtime: Arc<MediaRuntime>,
+    account: Arc<DgcAccount>,
+    path: &std::path::Path,
+) -> Result<String> {
+    let tool = LegionAsrTool::with_account(runtime, account);
+    let args = json!({ "path": path.to_string_lossy() }).to_string();
+    tool.call(&args).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

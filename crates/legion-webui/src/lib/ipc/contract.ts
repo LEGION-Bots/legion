@@ -3314,6 +3314,17 @@ export interface Commands {
     result: string | null;
   };
   /**
+   * ⭐ 语音转文字（issue #1490 B 阶段）—— 输入框长按录音送 dgc ASR。
+   *
+   * args 是 WAV 的 base64（前端 Web Audio 采 PCM 拼的 44 字节标准头）；
+   * Rust 侧落临时文件 → legion-asr tool → 返回识别文本。
+   * ⚠️ 失败走 reject（Tauri Err(String)），或返回 `{ error }` —— 前端两者都处理。
+   */
+  transcribeAudio: {
+    args: { wavBase64: string };
+    result: { text: string };
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。

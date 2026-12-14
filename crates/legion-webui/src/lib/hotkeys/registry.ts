@@ -54,6 +54,19 @@ export type CommandDef = {
    * ⚠️ 写 `Mod` 不写 `⌘` / `Ctrl` —— 见 `combo.ts` 的平台中立约定。
    */
   defaultCombo: string | null;
+  /**
+   * `true` = 这个命令的按键是**本地手势**（长按 / 组合手势），由消费组件
+   * 自己 keydown/keyup 判定，不交给全局派发器（`dispatcher.ts` 会跳过）。
+   *
+   * 为什么需要它：全局派发器是「keydown 即触发 + preventDefault」模型，
+   * 做不了「短按当空格、长按才语音」这种按时长分流的交互；裸键绑上去
+   * 还会在输入框外吞掉空格。语音输入正是这一类 —— 键位照样进注册表
+   * （可显示 / 可改 / 落 ~/.legion/hotkeys.json），但触发归组件。
+   *
+   * ⚠️ 它**仍需 registerHandler**：`store.exec(id)` 由组件在手势成立时调用，
+   *    所以 wiring 契约对 hold 命令同样成立，不是逃门禁的后门。
+   */
+  hold?: boolean;
 };
 
 /**
@@ -98,6 +111,18 @@ export const COMMANDS: readonly CommandDef[] = [
     labelKey: "settings.hotkeys.cmd.chatAbort",
     group: "chat",
     defaultCombo: "Mod+.",
+  },
+  {
+    /*
+     * 语音输入 —— 长按触发、短按让位给普通空格。
+     * ⚠️ `hold: true`：键位进注册表可改，但触发在 PromptInput 本地做，
+     *    全局 dispatcher 跳过（见 dispatcher.ts / registry.ts CommandDef.hold）。
+     */
+    id: "input.voiceInput",
+    labelKey: "settings.hotkeys.cmd.voiceInput",
+    group: "chat",
+    defaultCombo: "Space",
+    hold: true,
   },
   // ── 界面 ──
   {

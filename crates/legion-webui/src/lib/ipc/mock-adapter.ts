@@ -1570,6 +1570,31 @@ export const mockHandlers: MockHandlers = {
     return null;
   },
 
+  /**
+   * 语音转文字（快通道）—— 不真打 dgc，回固定文本让整条交互链可验。
+   * ⚠️ 故意验 wavBase64 非空，这样前端「采到 PCM → 编码 → 传 IPC」那一段是真走通的。
+   */
+  transcribeAudio: async ({ wavBase64 }) => {
+    await maybeDelay();
+    if (!wavBase64) throw new Error("mock: wavBase64 是空的（前端没采到音频？）");
+    let bytes: Uint8Array;
+    try {
+      bytes = Uint8Array.from(atob(wavBase64), (c) => c.charCodeAt(0));
+    } catch {
+      throw new Error("mock: wavBase64 不是合法 base64");
+    }
+    const ascii = (off: number, n: number) =>
+      String.fromCharCode(...bytes.slice(off, off + n));
+    if (bytes.length < 44 || ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WAVE") {
+      throw new Error("mock: 不是合法 WAV（缺 RIFF/WAVE 头）");
+    }
+    console.info(
+      "[mock] transcribeAudio（快通道不真打 dgc）:",
+      `${bytes.length} 字节 WAV → 固定文本`,
+    );
+    return { text: "好的，把这段语音转成文字填进来。" };
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

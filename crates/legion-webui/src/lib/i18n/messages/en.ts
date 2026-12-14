@@ -93,6 +93,8 @@ export const en: Messages = {
   chat: {
     empty: "No messages yet",
     placeholder: "Say something…",
+    voiceErrorTooLong: "Recording exceeded 120s — nothing was sent; please try a shorter one",
+    voiceErrorGeneric: "Voice recognition failed, please try again",
     attach: "Attach",
     send: "Send",
     stop: "Stop generating",
@@ -839,6 +841,7 @@ export const en: Messages = {
       },
       cmd: {
         chatAbort: "Stop generating (press twice)",
+        voiceInput: "Voice input (hold to speak)",
         settingsOpen: "Open settings",
         toggleSidebar: "Toggle sidebar",
         focusInput: "Focus input",
