@@ -174,6 +174,10 @@ if [ "$MODE" != "fast" ]; then
   fi
 
   # ⭐ 第二条：跑过的闸门真的在测东西吗？（防「空壳」）
+  # ⚠️ 两层：先自证判据有区分力，再真检查 —— 同 check-doc-budget.py。
+  #    只跑真检查的话，把判据改成永远通过同样是绿的，且没有任何迹象。
+  step "闸门体检（先自证判据有区分力）" \
+    python3 scripts/check-gate-coverage.py --self-test
   step "闸门体检（每段都真的在测东西吗）" \
     python3 scripts/check-gate-coverage.py "$TEST_LOG"
 
