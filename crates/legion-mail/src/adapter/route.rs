@@ -20,7 +20,10 @@
 //! 但「用户的策略」不等于「用户每次都得自己算一遍」。总管这件事有**唯一事实源**
 //! （`org.toml`），把它翻译成地址这一步该由邮局提供实现，装配层调一行：
 //!
-//! ```ignore
+//! ⚠️ 用 `text` 不是 `ignore`：这段是示意代码，不是测试。
+//! 标 `ignore` 会让 rustdoc 收一个永远不跑的 doc-test，
+//! `check-gate-coverage.py` 把它判成空壳闸门（永久豁免）。
+//! ```text
 //! let owner = chief_inbox_owner(&org, |id| agents.iter().any(|a| a.id == id))?;
 //! poll_into(&db, &mut adapter, &owner)?;
 //! ```
