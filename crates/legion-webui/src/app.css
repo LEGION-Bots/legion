@@ -786,252 +786,82 @@ body {
   overflow: auto;
 }
 
-/* ---- 侧栏头像「忙碌环」：agent 在干活时，一道亮头沿头像外圈匀速扫过 ----
+/* ---- 侧栏头像「忙碌环」：agent 在干活时，一道亮头沿头像外圈匀速扫过 ----/* ---- 侧栏头像「忙碌环」：agent 在干活时，头像外圈挂一截静态短弧 ----
  *
  * 用它的是 `App.svelte` 里那个 `<span class="agent-ring-busy">`，
  * 只在 `isRingBusy(...)` 为真时渲染 —— 判据和理由在 App.svelte 那段大注释里。
  *
- * ## 2026-12-11 改成跟后台任务胶囊同一门动画语言
+ * ## 2026-12-14 从扫光退化成静态短弧（issue #1550）
  *
- * 原来是「3/4 弧 + transform 旋转」—— 本质一个 loading 半圆，
- * 跟胶囊那道彗星扫光放一起是两副语言。现在换成同构的实现：
- * 一小截亮头 + 渐隐尾巴，转的是 `conic-gradient(from ...)` 的角度，
- * 2s 一圈（跟胶囊一致）。胶囊的实现见下面 `.proc-pill-edge`。
+ * 原来是「彗星亮头 + 渐隐尾巴」沿外圈匀速转（渐变角度动画 +
+ * @property 注册角度 + mask 径向挖空）。macOS 的 WebKit/WKWebView 上每帧重绘
+ * 代价极高，煊反馈卡爆并拍板：渐变不能要，退化成静态标记。
  *
- * ## 两条信息仍各占一个维度（B 方案的判据，别再合并）
+ * 静态化后语义不倒退 —— 两个维度本来就不靠动画：
+ *   · 忙不忙 → **有没有这截弧**（条件渲染，出现 = 在跑）
+ *   · 是我打开的 → **颜色**（未选中 `--text-3` 灰 / 选中 `--primary` 橙）
  *
- * 形状学胶囊，但**颜色不跟着写死 `--primary`**：
- *   · 忙不忙 → 有没有亮头在扫；
- *   · 是我打开的 → 颜色（未选中 `--text-3` / 选中 `--primary`）。
- * 若照搬胶囊的纯琥珀，一排里三个在忙时就分不出哪个是自己打开的
- * （App.svelte 那段注释试过）。所以亮头色用组件传的 `--ring-c`。
+ * ## 形态
  *
- * ## 形状怎么来的
+ * `border: 2px` 画一圈透明描边，只给 `border-top-color` 上色 ⇒ 一截弧；
+ * 圆角处自然从有色过渡到透明，两端不带硬切。不再需要那套渐变角度动画 /
+ * 自定义属性注册 / 关键帧 / 动画 / 遮罩。弧的朝向纯视觉摆放，无语义。
  *
- *     conic-gradient → 彗星头（200°~215° 全亮）+ 渐隐尾巴（150°~200°）
- *     mask（径向渐变）→ 把半径 0~14px 挖空，只留 14~16px 那一圈
+ * ⚠️ `--ring-c` 不在本文件给默认值 —— 组件用 Tailwind 任意值类传色
+ *    （`[--ring-c:var(--text-3)]` + `in-data-[active]:[--ring-c:var(--primary)]`，
+ *     生成在 utilities 层），而本文件无层、unlayered 永远赢，写了默认值会把
+ *     组件传的盖掉（实测：忙+选中的环变灰）。只写进 fallback 位。
  *
- * 2px 粗的一圈落在常态那道 `ring-inset` 环的位置上（inset ring 2px 也是
- * 14~16px）—— 忙 / 不忙切换时环**不会跳位**。亮头首尾都在透明区
- * （0°~150°、245°~360°）⇒ 转满一圈接回 0° 时**没有跳变**。
+ * ## 可达性
  *
- * ## 为什么不加胶囊那道 drop-shadow
- *
- * 胶囊的 `--primary` 恒为琥珀，加半透明琥珀光晕是「在跑」的强调。
- * 这里的 `--ring-c` 未选中是**中性灰** —— 给灰亮头套琥珀光晕会把
- * 本该中性的状态点亮，等于替「选中」说话。快通道里 B 版无光晕已认可。
- *
- * ⚠️ mask 里的 `#000` 不是「选了黑色」，是 alpha 掩码的「不透明」那一端。
- *    mask 只看 alpha，写什么不透明色都一样；`#000` 只是惯例。
- *    这个文件是 token 定义处，色值闸门不扫这里（见 `check-tokens.mjs`）。
+ * 静态标记没有动画 ⇒ 没有持续旋转 ⇒ 前庭障碍的纪律天然满足，不需要再写
+ * `prefers-reduced-motion` 的停动画规则（那会是 no-op）。
  */
-@property --avatar-edge-a {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
 .agent-ring-busy {
   position: absolute;
   inset: 0;
   border-radius: 999px;
   pointer-events: none;
   --ring-w: 2px;
-  /* ⚠️ **这里不能给 `--ring-c` 赋默认值**（踩过）。
-   *
-   * 颜色是组件选的（选中 → `--primary`），组件那边用的是 Tailwind 任意值类：
-   * `[--ring-c:var(--text-3)]` + `in-data-[active]:[--ring-c:var(--primary)]`。
-   * 那些类生成在 `@layer utilities` 里，而**这个文件是无层的** ——
-   * CSS 的规则是「unlayered 永远赢 layered」⇒ 这里写一行默认值就会把
-   * 组件传进来的颜色**全部盖掉**，而且不报错、只是「选中时环不变色」。
-   *
-   * 实测代价：mock 页上「忙 + 选中」那枚环是灰的（应该橙），跟上一排
-   * 「空闲 + 选中」的橙环对不上 —— 差一点就当成「颜色本来就该这样」发了。
-   *
-   * ⇒ 值只写进 fallback 位：`var(--ring-c, var(--text-3))`。
-   */
-  /*
-   * 彗星状（头亮、后面拖一条渐暗的尾）——角度分布跟 `.proc-pill-edge` 一致：
-   *   0°→150°    透明（头的前方干净，否则看着像「整圈在亮」）
-   *   150°→200°  渐亮 = 尾巴
-   *   200°→215°  全亮 = 头
-   *   215°→245°  快速收暗 = 头的后沿
-   *   245°→360°  透明
-   * 颜色走 `--ring-c`（未选中灰 / 选中琥珀），不写死 `--primary`。
-   */
-  background: conic-gradient(
-    from var(--avatar-edge-a),
-    transparent 0deg 150deg,
-    var(--ring-c, var(--text-3)) 200deg 215deg,
-    transparent 245deg 360deg
-  );
-  -webkit-mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - var(--ring-w)),
-    #000 calc(100% - var(--ring-w))
-  );
-  mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - var(--ring-w)),
-    #000 calc(100% - var(--ring-w))
-  );
-  /*
-   * 关动画的真开关是 `.agent-ring-still` 类（由外观设置的 avatarAnim 控制），
-   * 它在下面、同层同特异性后置覆盖这里的 animation ⇒ 亮头还在、只是不扫。
-   * `--ring-anim` 是个逃生口：全仓没有任何组件给它赋过值，留着不删是
-   * 不扩大这次改动的范围；别再写「组件传 none」那种没发生过的注释。
-   */
-  animation: var(--ring-anim, avatar-edge-spin 2s linear infinite);
+  border: var(--ring-w) solid transparent;
+  border-top-color: var(--ring-c, var(--text-3));
+  /* 把弧摆到左上（彗星头原来 200° 那带），纯视觉摆放。 */
+  transform: rotate(200deg);
 }
 
-/* 外观设置里关了「头像动画」⇒ 环停住。
- *
- * ⚠️ 为什么是**另起一个类**而不是在组件里传 `style:--ring-anim={none}`：
- *    那条路靠 `var()` 的 fallback 语义 —— 只要变量被定义成空值（哪怕是空串），
- *    `animation: ` 就是一条**无效声明**，结果是「不转」，看上去像「生效了」，
- *    其实跟「没配置」区分不开。两个类靠源码顺序叠，行为是确定的。
- *
- * 位置必须在 `.agent-ring-busy` 之后（同层、同特异性，后者赢）。 */
-.agent-ring-still {
-  animation: none;
-}
-
-@keyframes avatar-edge-spin {
-  to {
-    --avatar-edge-a: 360deg;
-  }
-}
-
-/* 系统级「减少动态效果」—— 无条件盖过 `--ring-anim`。
- * 这不是口味，是可达性：前庭功能障碍的人被持续旋转的图形围住会真的不适。 */
-@media (prefers-reduced-motion: reduce) {
-  .agent-ring-busy {
-    animation: none;
-  }
-}
-
-/* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ */
+/* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ *//* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ */
 /**
  * 用它的是 `ChatPane.svelte` 浮条最左边那个任务胶囊（`procs.hasAny` 才渲染）。
- * 一条琥珀色的亮头沿按钮描边匀速跑，一圈 2s。
+ * 一条琥珀色短弧挂在按钮描边顶上，静态。
  *
  * ## 语义边界：只有真在跑才出现
  *
  * `procs.hasAny` 的来源（`store.svelte.ts` 的 `rows`）只含**活的**任务 ——
- * 后端已经滤过，前端不再判断。⇒ 「在流动」= 「真有任务在跑」。
- * ⚠️ 所以任何让它**常显**的改动都会把这个动效降级成纯装饰 ——
- * 那时它就在撒谎，而这正是它唯一的价值所在。
+ * 后端已经滤过，前端不再判断。⇒ 「有这截弧」= 「真有任务在跑」。
+ * ⚠️ 任何让它常显的改动都会把标记降级成纯装饰 —— 那时它就在撒谎，
+ *    而这正是它唯一的价值所在。
  *
- * ## 为什么住在全局，不住 `ChatPane` 的 scoped `<style>`
+ * ## 2026-12-14 从扫光退化成静态短弧（issue #1550）
  *
- * 两条都不是口味：
- * 1. `@property` 本来就是**全局注册**的（自定义属性跨作用域），写进组件 scoped
- *    样式里 Svelte 会把它当无选择器的 at-rule 处理，行为随编译器版本漂。
- * 2. `prefers-reduced-motion` 那条要跟上面 `.agent-ring-busy` **同一条纪律**，
- *    分住两个文件迟早漂成两副。
+ * 原来是渐变角度动画 + 双层遮罩差集 + 投影光晕，
+ * macOS WebKit 上每帧重绘代价极高。现退化成 `border-top-color` 一截静态弧：
+ * 纯 CSS、零渐变、零动画、零滤镜。颜色维度不变 —— `--primary` 一个变量管两套主题。
  *
- * ## 为什么转渐变角度，不 `transform: rotate` 整个 span
+ * ## 为什么用 border 而不是转元素 / 不用 mask
  *
- * 胶囊是**椭圆环**，而圆是对称的、转 90° 跟没转一模一样 —— 椭圆反过来：
- * 转元素会把形状转出按钮轮廓（歪出去），而且转一圈里有大段位移是「看不出在动」的。
- * ⇒ 转的是 `conic-gradient(from ...)` 的角度。
- * ⚠️ 变量必须用 `@property` 注册成 `<angle>` 才可插值，否则 `from var()` 里是
- *    离散值 ⇒ 动画会一圈跳几下，不是匀速扫过。
- *
- * ## 颜色为什么是 `--primary`
- *
- * 侧栏「agent 正忙」那道环，选中时就是 `var(--primary)`（见 `.agent-ring-busy`）。
- * 两处在说同一个「在跑」⇒ 必须同一色，否则同一语义长出两条色轨。
- * `--primary` 自己是 `light-dark()`（深色 #f5a524 / 浅色 #9c6400），一个变量管两个主题。
+ * 胶囊是椭圆环 —— 转元素会把形状转出按钮轮廓（正圆对称、椭圆不对称）。
+ * `border-top-color` 只给顶边那截上色，不碰几何；圆角处自然过渡到透明。
+ * border 本身就是 2px 环，不再需要 radial/linear-gradient mask 挖空。
  */
-@property --proc-edge-a {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-
 .proc-pill-edge {
   position: absolute;
-  /*
-   * 压住按钮自带的 1px 描边。
-   *
-   * ⚠️ 实测几何（真组件量的，不是推的）：`inset` 的包含块是按钮的 **padding box**，
-   *    所以 `-1.5px` 相对 **border box** 实际是偏外 `0.5px`；再加 `padding: 2px` 那条带，
-   *    亮段覆盖的范围是「边框外 0.5px ⋯ 边框内 1.5px」—— 刚好把那 1px 描边包住且不出毛边。
-   *    （例：按钮 88.02×28 → 环 89.02×29）
-   */
+  /* 压住按钮自带的 1px 描边（实测：inset 的包含块是 padding box，
+     -1.5px 相对 border-box 实际偏外 0.5px，刚好包住那 1px 不出毛边）。 */
   inset: -1.5px;
-  /*
-   * 不用标 `spacing-exempt` —— 实测确认过了（2026-12-11）：`scripts/check-tokens.mjs:670`
-   * 里 `app.css` 是**整份跳过**间距/圆角/裸元素三条闸门的（“它是 token 定义处，写色值/间距是本职”），
-   * 只留变量闸门扫它。⇒ 这里的 px 字面量本来就不会被计账。
-   * ⚠️ 所以我先写了 `spacing-exempt: 描边宽度` 又删了 —— 那条豁免是**空的**，
-   *    它还会告诉下一个读者“这个会被拦”，而事实上不会。一条假的前提比没有注释更坏。
-   */
-  padding: 2px;
   border-radius: 999px;
-  /* ⚠️ 必须写：`.float-bar` 的子元素是 `pointer-events: auto`，
-     这层绝对定位的裙子会盖在按钮中间，不写就把整个按钮点不动了。 */
   pointer-events: none;
-
-  /*
-   * 彗星状（头亮、后面拖一条渐暗的尾），角度增大 = 顺时针：
-   *   0°→150°    透明（头的**前方**必须干净，否则看着像「整圈在亮」）
-   *   150°→200°  渐亮 = 尾巴
-   *   200°→215°  全亮 = 头
-   *   215°→245°  快速收暗 = 头的后沿
-   *   245°→360°  透明
-   * 首尾都落在透明区 ⇒ 转满一圈接回 0° 时**没有跳变**。
-   */
-  background: conic-gradient(
-    from var(--proc-edge-a),
-    transparent 0deg 150deg,
-    var(--primary) 200deg 215deg,
-    transparent 245deg 360deg
-  );
-
-  /*
-   * 发光：`drop-shadow` 作用在 mask **之后** ⇒ 只有亮段那一截带雾。
-   * 只靠 2px 实色线时，深色下跟按钮自带的 `--border` 分不开（快通道实测过一版，
-   * 看着就是「边框稍微亮了点」，读不出「在跑」）。
-   * 颜色用半透的 `--brand-line`（45% 品牌色）：实色光晕在白底上显脏，半透明才像光。
-   *
-   * ⚠️ **不分主题调半径**（写过 `[data-theme="light"]` 又删了）：
-   *    主题默认是「自动」，靠 `:root { color-scheme: light dark }` 走，
-   *    那种情况下根元素上**根本没有 `data-theme` 属性**（见文件开头第 33 行那段）
-   *    ⇒ `[data-theme="light"]` 只覆盖了「手动选浅色」一半场景，
-   *    一条只在一半场景生效的规则比没有更坏。
-   *    而浅色下 `--brand-line` 是暗琥珀（rgba(156,100,0,.45)），本来就比深色收敛一档，
-   *    同一个 3px 在这两个主题里都不越界。
-   */
-  filter: drop-shadow(0 0 3px var(--brand-line));
-
-  /*
-   * 只留 padding 那一圈（2px）—— 内外两层 mask 做**差集**。
-   * ⚠️ 用 `-webkit-mask-composite: xor`，不用标准的 `mask-composite: exclude`：
-   *    旧 WebView2 不认标准版时**不会退化成「没 mask」**，而是按默认 `add`
-   *    ⇒ 整个 span 被填实，看起来像一块渐变糊在按钮上。
-   *    那不是「没效果」那种好认的失败，是「效果错了」（快通道里踩过）。
-   */
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-
-  animation: proc-edge-spin 2s linear infinite;
-}
-
-@keyframes proc-edge-spin {
-  to {
-    --proc-edge-a: 360deg;
-  }
-}
-
-/* 跟 `.agent-ring-busy` 同一条可达性纪律：减少动态效果 ⇒ 停住。
- * 停住不等于消失 —— 亮段还在 200°~215° 那个位置，仍然读得出「有东西挂着」。 */
-@media (prefers-reduced-motion: reduce) {
-  .proc-pill-edge {
-    animation: none;
-  }
+  border: 2px solid transparent;
+  border-top-color: var(--primary);
 }
 
 /* ════════ 输入框外壳（聊天 / 待办新建 / 笔记抽屉 三处共用一份） ════════ */
