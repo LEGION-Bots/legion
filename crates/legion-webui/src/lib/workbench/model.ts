@@ -352,6 +352,9 @@ export function toAgent(profile: DiscoveredAgent): Agent {
     model: profile.model,
     provider: profile.provider,
     effort: profile.effort,
+    // ⭐ 备注标签（2026-12-14）—— 纯展示，左栏名字那一行显示。
+    //    `undefined` = 没填 ⇒ 左栏不显示（不编空串）。
+    note: profile.note,
   };
 }
 

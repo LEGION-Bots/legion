@@ -69,6 +69,7 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
         "id",
         "model",
         "name",
+        "note",
         "online",
         "openTabs",
         "preview",
@@ -93,6 +94,16 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
     expect(a.model).toBe("deepseek-flash");
     expect(a.provider).toBe("dgc");
     expect(a.effort).toBe("high");
+  });
+
+  it("备注（note）原样透传 —— 纯展示、不加工", () => {
+    const a = toAgent(profile({ note: "负责支付与退款" }));
+    expect(a.note).toBe("负责支付与退款");
+  });
+
+  it("⚠️ 没备注 ⇒ note 是 undefined（不编空串 —— 没填就不显示）", () => {
+    const a = toAgent(profile());
+    expect(a.note).toBeUndefined();
   });
 
   it("⚠️ 没有头像 ⇒ avatarSpec 是 undefined，不许编一个默认的形状", () => {

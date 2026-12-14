@@ -183,6 +183,25 @@ pub struct AgentProfile {
     /// 跟 `avatar` 归一类（随时可改的显示层属性），不跟四轴归一类。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub voice: Option<Voice>,
+    /// ⭐ **备注标签**（issue 待填）—— 用户给伙伴贴的一句话，纯展示。
+    ///
+    /// ## 它是干什么的
+    ///
+    /// 用户自己填的备注：比如岗位、负责内容（「负责支付」「总协调」）。
+    /// 显示在左侧栏伙伴名字那一行，一行放不下就省略号截断。
+    ///
+    /// ## ⚠️ 纯展示、**不注入上下文**
+    ///
+    /// 跟 `nickname` / `avatar` / `voice` 归一类（随时可改的显示层），
+    /// **`system_prompt_for()` 不读这个字段** —— 它是写给人看的，不是写给 agent 的。
+    /// 改它不进 system prompt，跟改昵称同一条判据。
+    ///
+    /// ## 字数
+    ///
+    /// 最多 200 个**码点**（`chars().count()`，跟标签一样按码点不按字节）。
+    /// 空串归一化成 `None`（没填），不编默认备注（同 `nickname: None` 的判据）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
     /// ⭐ **git 提交签名用的邮箱** —— 必须是这个 agent 在 Gitea 账号上**已验证**的那个。
     ///
     /// # 它治什么
@@ -512,6 +531,8 @@ pub enum ProfileError {
     TooManyTags { got: usize, max: usize },
     /// 空标签（只打了空格就当标签提交）
     EmptyTag,
+    /// 备注超过 200 个码点
+    NoteTooLong { got: usize, max: usize },
 }
 
 impl std::fmt::Display for ProfileError {
@@ -529,6 +550,7 @@ impl std::fmt::Display for ProfileError {
             Self::NicknameRequired => write!(f, "昵称必填 —— 工牌和左栏头像都取这个名字"),
             Self::TooManyTags { got, max } => write!(f, "评价标签最多 {max} 个，现在 {got} 个"),
             Self::EmptyTag => write!(f, "标签不能是空的"),
+            Self::NoteTooLong { got, max } => write!(f, "备注最多 {max} 字，现在 {got} 字"),
             Self::BadConfig { path, source } => {
                 write!(f, "读不了 {}：{source}", path.display())
             }

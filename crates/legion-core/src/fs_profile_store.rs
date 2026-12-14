@@ -44,6 +44,8 @@ const TRASH_DIR: &str = "trash";
 const CUSTOM_MAX_CHARS: usize = 5;
 /// 评价标签的**个数**上限
 const TAG_MAX_COUNT: usize = 5;
+/// 备注标签的字数上限（**码点**）—— 煊 2026-12-14 定：200 字
+const NOTE_MAX_CHARS: usize = 200;
 
 /// 评价标签的校验 —— **`create` 和 `update_tags` 共用这一份**（issue #772）。
 ///
@@ -329,6 +331,8 @@ impl FsProfileStore {
         let effort = meta.as_ref().and_then(|m| m.effort);
         // ⚠️ 同理 —— voice 也必须在 `meta` 被 move 之前取（#1510）
         let voice = meta.as_ref().and_then(|m| m.voice);
+        // ⚠️ 同理 —— note 必须在 `meta` 被 move 之前取
+        let note = meta.as_ref().and_then(|m| m.note.clone());
         // ⚠️ 同理 —— 必须在 `meta` 被 move 之前
         let git_email = meta.as_ref().and_then(|m| m.git_email.clone());
         // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
@@ -352,6 +356,7 @@ impl FsProfileStore {
             provider,
             effort,
             voice,
+            note,
             git_email,
             git_username,
             git_remote_base,
@@ -414,6 +419,11 @@ struct LegionMeta {
     /// ⭐ **音色偏好**（#1510）—— 同 `AgentProfile.voice`，缺格 `None`。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     voice: Option<Voice>,
+    /// ⭐ **备注标签**（2026-12-14）—— 同 `AgentProfile.note`，纯展示、不进上下文。
+    ///
+    /// ⚠️ 老 `legion.toml` 没有这个键 ⇒ `None` ⇒ UI 不显示备注，行为不变。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    note: Option<String>,
     /// ⭐ **git 提交签名用的邮箱**（见 [`AgentProfile::git_email`]）。
     ///
     /// ⚠️ 它必须是 **Gitea 账号上已验证**（`email_address.is_activated=1`）
@@ -528,6 +538,8 @@ impl ProfileStore for FsProfileStore {
             // ⭐ 新建时不设音色 —— 跟 `avatar` 同类（随时可改的外观），
             //    事后在工牌上用男女 Toggle 设；**不编默认**（缺格消费层回落女声）。
             voice: None,
+            // ⭐ 新建时不设备注 —— 用户事后在伙伴详情里填；**不编默认**。
+            note: None,
             // ⭐ 新建时不设 git 签名邮箱 —— 它必须对应一个**外部系统里已存在的
             //    事实**（Gitea 账号上 `is_activated=1` 那行），
             //    建 profile 的那一刻没有这个事实。
@@ -633,6 +645,35 @@ impl ProfileStore for FsProfileStore {
         }
 
         self.write_meta_patched(&home, |m| m.voice = voice)
+    }
+
+    /// ⭐ **改备注标签**（2026-12-14）—— 纯展示，不进 system prompt。
+    ///
+    /// ## 形状（同 `update_voice`）
+    ///
+    /// 走 `write_meta_patched`（读 → 只换 note → 原子写回），不会弄丢其它字段。
+    /// 字数按**码点**算，超 200 ⇒ `NoteTooLong`。空串 / 全空格 ⇒ `None`（清除），
+    /// 前后空格去掉（`trim`）—— 跟昵称同一套「不留空串占位」的判据。
+    fn update_note(&self, id: &str, note: Option<String>) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+
+        let cleaned = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(s) = &cleaned {
+            let got = s.chars().count();
+            if got > NOTE_MAX_CHARS {
+                return Err(ProfileError::NoteTooLong {
+                    got,
+                    max: NOTE_MAX_CHARS,
+                });
+            }
+        }
+
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        self.write_meta_patched(&home, |m| m.note = cleaned)
     }
 
     fn update_tags(&self, id: &str, tags: Vec<String>) -> Result<AgentProfile, ProfileError> {
@@ -1214,6 +1255,96 @@ mod tests {
             .filter(|n| n.contains("tmp"))
             .collect();
         assert!(leftovers.is_empty(), "不该留下临时文件：{leftovers:?}");
+    }
+
+    // ══════════════════ note（2026-12-14）══════════════════
+
+    /// 正向：存得下、读得回，返回的是磁盘真相。
+    #[test]
+    fn update_note_存得下_读得回() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let after = s
+            .update_note("adai", Some(" 负责支付与退款 ".into()))
+            .expect("设备注该成功");
+        assert_eq!(after.note.as_deref(), Some("负责支付与退款"));
+        assert_eq!(
+            s.get("adai").unwrap().unwrap().note.as_deref(),
+            Some("负责支付与退款"),
+            "必须重新读到磁盘上的值，且前后空格被去掉"
+        );
+    }
+
+    /// 回归：改备注不能弄丢 nickname / personality / avatar / voice（整文件覆盖的坑）。
+    #[test]
+    fn update_note_不能弄丢其它字段() {
+        let (_d, s) = store();
+        let p = crate::domain::Personality {
+            tags: vec!["严谨".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p.clone()), None, None, None)
+            .unwrap();
+        s.update_avatar("adai", Some(sample_avatar())).unwrap();
+        s.update_voice("adai", Some(Voice::Male)).unwrap();
+
+        let after = s.update_note("adai", Some("总协调".into())).unwrap();
+        assert_eq!(after.note.as_deref(), Some("总协调"));
+        assert_eq!(after.nickname.as_deref(), Some("阿呆"), "昵称不能丢");
+        assert_eq!(after.personality, Some(p), "人格不能丢");
+        assert!(after.avatar.is_some(), "头像不能丢");
+        assert_eq!(after.voice, Some(Voice::Male), "音色不能丢");
+    }
+
+    /// 字数：200 码点能存，201 被拒（按码点不按字节 —— 中文一个字一个码点）。
+    #[test]
+    fn update_note_200字边界() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+
+        let at200 = "字".repeat(200);
+        assert!(s.update_note("adai", Some(at200.clone())).is_ok());
+        assert_eq!(
+            s.get("adai").unwrap().unwrap().note.as_deref(),
+            Some(at200.as_str())
+        );
+
+        let at201 = "字".repeat(201);
+        let err = s.update_note("adai", Some(at201)).unwrap_err();
+        assert!(
+            matches!(err, ProfileError::NoteTooLong { got: 201, max: 200 }),
+            "{err}"
+        );
+    }
+
+    /// 空串 / 全空格 = 清除（写回 None，不是空串占位）。
+    #[test]
+    fn update_note_空串是清除() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
+        s.update_note("adai", Some("临时".into())).unwrap();
+
+        let after = s.update_note("adai", Some("   ".into())).unwrap();
+        assert_eq!(after.note, None, "全空格应归一化成 None");
+        assert_eq!(s.get("adai").unwrap().unwrap().note, None);
+
+        let after2 = s.update_note("adai", None).unwrap();
+        assert_eq!(after2.note, None, "None 也是清除");
+    }
+
+    /// 边界：老 profile（无 legion.toml）也能设备注。
+    #[test]
+    fn update_note_给没有_legion_toml_的老_profile_也能用() {
+        let (d, s) = store();
+        std::fs::create_dir_all(d.path().join("profiles").join("oldie")).unwrap();
+
+        let after = s.update_note("oldie", Some("老朋友".into())).unwrap();
+        assert_eq!(after.note.as_deref(), Some("老朋友"));
+        assert_eq!(
+            s.get("oldie").unwrap().unwrap().note.as_deref(),
+            Some("老朋友")
+        );
     }
 
     // ══════════════════ voice（#1510，2026-12-13）══════════════════

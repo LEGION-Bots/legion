@@ -659,6 +659,21 @@ fn update_agent_voice(
     store.update_voice(&id, voice).map_err(|e| e.to_string())
 }
 
+/// ⭐ **改备注标签**（2026-12-14）—— 用户给伙伴贴的一句话，纯展示、**不进 system prompt**。
+///
+/// ## 形状（同 `update_agent_voice`）
+///
+/// 不含逻辑：叫 core 改 + 把结果转出去。走 `write_meta_patched`，
+/// 所以**不会弄丢昵称 / 人格 / 头像 / 音色 / 模型**。
+/// 字数（≤200 码点）、人存在、空串清除这些校验和保字段全在 core 里，且已单测。
+///
+/// `note: null` = 清除备注（不是设成空字符串），语义同 `update_agent_avatar(null)`。
+#[tauri::command]
+fn update_agent_note(id: String, note: Option<String>) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store.update_note(&id, note).map_err(|e| e.to_string())
+}
+
 /// ⭐ **改评价标签**（issue #772）—— 用户对它的看法，可改。
 ///
 /// ## 形状（同 `update_agent_nickname` / `update_agent_avatar`）
@@ -3865,6 +3880,8 @@ fn main() {
             update_agent_avatar,
             // ⭐ 音色偏好可改（#1510）—— 工牌男女 Toggle，人定，agent 工具侧碰不到
             update_agent_voice,
+            // ⭐ 备注标签可改（2026-12-14）—— 左栏名字那一行显示，纯展示不进上下文
+            update_agent_note,
             // ⭐ 评价标签可改（issue #772）—— 只放开 tags，四轴锁死
             update_agent_tags,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲

@@ -1619,6 +1619,11 @@ export const zh = {
     voiceLabel: "朗读音色",
     voiceFemale: "女♀",
     voiceMale: "男♂",
+    /** ⭐ 备注标签（2026-12-14）—— 用户给伙伴贴的一句话，纯展示、不进上下文 */
+    noteLabel: "备注",
+    noteEdit: "编辑",
+    notePlaceholder: "填岗位、负责内容…（最多 200 字）",
+    noteEmpty: "还没填备注",
     /** ⭐ 经验条的 aria-label（issue #443）—— 屏幕阅读器读它，不是可见文案 */
     growthBar: "记忆成长进度",
     /**

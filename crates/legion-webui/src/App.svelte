@@ -1764,7 +1764,28 @@ const drafts = createDraftStore();
                         ⚠️ `growth[a.id]` 是 `number | null | undefined`：
                            只有 `number` 才显示 Lv（`null` = 不知道，不编 Lv.0）。
                       -->
-                      <AgentName name={a.name} growth={wb.growthOf(a.id)} class="text-sm" />
+                      <!--
+                        ⭐ 第一行 = **名字 + 备注**（2026-12-14）
+
+                        备注（note）是用户给伙伴贴的一句话标签（岗位 / 负责内容），
+                        红圈标的位置就是名字**右侧**这块。它跟名字同一行、在名字之后，
+                        `min-w-0 truncate` —— 放不下就省略号，**不换行**（一行就是一行）。
+
+                        ⚠️ 没填（undefined）⇒ 整个 span 不渲染，不留空占位。
+                        ⚠️ 纯展示：note 不进 system prompt，这里只是把它画出来。
+                        ⚠️ `shrink-0` 只给备注吗？不 —— 备注要能让位给名字：
+                           名字是主角，备注放不下先被截（`min-w-0` + truncate）。
+                      -->
+                      <div class="flex min-w-0 items-baseline gap-1.5">
+                        <AgentName name={a.name} growth={wb.growthOf(a.id)} class="text-sm" />
+                        {#if a.note}
+                          <span
+                            class="text-muted-foreground min-w-0 truncate text-xs"
+                            data-testid="agent-note"
+                            title={a.note}
+                          >{a.note}</span>
+                        {/if}
+                      </div>
                       <!--
                         ⭐⭐ murmur 行 = **文字段 + iter 计数段**（issue #582）
 
