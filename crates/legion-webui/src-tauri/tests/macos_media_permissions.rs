@@ -30,8 +30,7 @@ const INFO_PLIST: &str = include_str!("../Info.plist");
 const ENTITLEMENTS: &str = include_str!("../Entitlements.plist");
 
 fn macos_bundle() -> serde_json::Value {
-    let v: serde_json::Value =
-        serde_json::from_str(CONF).expect("tauri.conf.json 不是合法 JSON");
+    let v: serde_json::Value = serde_json::from_str(CONF).expect("tauri.conf.json 不是合法 JSON");
     v["bundle"]["macOS"].clone()
 }
 
