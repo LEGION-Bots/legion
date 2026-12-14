@@ -365,6 +365,8 @@ mod tests {
             effort: None,
             // 2026-12-13：加了 voice（#1510，音色偏好，跟 effort 同层）
             voice: None,
+            // 2026-12-14：加了 note（备注标签，纯展示、不进上下文）
+            note: None,
             // 2026-11-25：加了 git_email（提交签名用，跟 effort 同属「用户偏好」层）
             git_email: None,
             // 2026-11-26：加了 #848 的两个凭据字段（跟 git_email 同一层）
