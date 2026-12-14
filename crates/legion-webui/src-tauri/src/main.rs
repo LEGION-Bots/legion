@@ -3020,6 +3020,29 @@ fn debug_webview_args() -> Option<String> {
     debug_webview_args_from(std::env::var(ENV_WEBVIEW_ARGS).ok().as_deref())
 }
 
+/// 站方视频卡播放器 iframe 的 origin 白名单（issue #1536）。
+///
+/// 这两个域固定、可信，iframe 带 `sandbox`（无 `allow-top-navigation`），
+/// 子 frame 顶不掉 legion 主界面 —— 这是静态放行安全的前提。
+/// 跟 `preview_nav.rs` 的动态放行不同：那边 homeUrl 是无穷多的第三方站点、
+/// 写不死才用运行时注册；视频卡就两个域，写死最省事也最不容易漏。
+const VIDEO_EMBED_ORIGINS: [&str; 2] = [
+    "https://player.bilibili.com",
+    "https://www.youtube-nocookie.com",
+];
+
+/// URL 是不是站方视频卡的播放器 origin。
+///
+/// ⚠️ 用 `Url::origin()` 的 ASCII 序列化做**精确**比较，而不是 host 子串：
+/// scheme / host / 默认端口全锁死，path 和 query 不限（iframe 的 `src` 带
+/// bvid / 分P / rel 等参数，都属同一 origin）。这样 lookalike host
+/// （`player.bilibili.com.evil.com`）和别的 scheme（`http://`）得到不同的
+/// origin 串，天然放行不了 —— 否则就是给「外部页面顶掉 legion 界面」开后门。
+fn is_video_embed_origin(url: &tauri::Url) -> bool {
+    let origin = url.origin().ascii_serialization();
+    VIDEO_EMBED_ORIGINS.contains(&origin.as_str())
+}
+
 /// 这个 URL 是不是「还在 legion 自己里面」。
 ///
 /// ## 为什么要按 scheme + host 判，而不是按路径前缀
@@ -3090,6 +3113,15 @@ fn navigates_within_legion(url: &tauri::Url, is_dev: bool) -> bool {
     //     只认 `localhost` 的话，某天 vite 换成 `127.0.0.1` 监听，
     //     窗口就白屏了 —— 而报错是「导航被拦」，看起来像这段代码坏了。
     if is_dev && url.port() == Some(1420) && matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return true;
+    }
+
+    // ⑤ 站方视频卡播放器 iframe 的 origin（issue #1536）。
+    //
+    // wry 在 macOS 对**每个 frame** 的导航都问到这里（拿不到 isMainFrame），
+    // 子 frame 判 false ⇒ Cancel ⇒ iframe 停在 about:blank ⇒ 16:9 白板。
+    // 前端两个 embed 域固定可信、iframe 带 sandbox，静态放行安全网不动。
+    if is_video_embed_origin(url) {
         return true;
     }
 
@@ -4529,6 +4561,50 @@ mod navigation_tests {
     fn rejects_other_local_ports_even_in_dev() {
         assert!(!navigates_within_legion(&u("http://localhost:3000/"), true));
         assert!(!navigates_within_legion(&u("http://127.0.0.1:8080/"), true));
+    }
+
+    /// ⭐ **视频站播放器 iframe 的 origin 必须放行**（issue #1536）。
+    ///
+    /// 站方视频卡点播放键后把 iframe 的 `src` 设成 `player.bilibili.com` /
+    /// `www.youtube-nocookie.com`。macOS 的 wry 对**每个 frame** 的导航都问
+    /// `on_navigation`，子 frame 返回 false ⇒ `WKNavigationActionPolicy::Cancel`
+    /// ⇒ iframe 停在 `about:blank` ⇒ 玩家看到 16:9 白板（Windows 只挂 top-level
+    /// `NavigationStarting`，子 frame 不过守卫，所以正常）。
+    ///
+    /// 判据：必须是**完整 origin** 精确匹配 —— scheme、host、默认端口都要对。
+    /// 只按 host 子串放行会把 `player.bilibili.com.evil.com` 也放进来，
+    /// 那等于给「外部页面顶掉 legion 界面」开后门。
+    #[test]
+    fn allows_video_embed_player_origins() {
+        for good in [
+            "https://player.bilibili.com/player.html?bvid=BV1x&p=1",
+            "https://www.youtube-nocookie.com/embed/abcdefghijk?rel=0",
+            "https://player.bilibili.com", // 无 path 也是同一 origin
+        ] {
+            assert!(
+                navigates_within_legion(&u(good), false),
+                "播放器 iframe 的 origin 必须放行，否则 macOS 视频卡白板：{good}"
+            );
+        }
+    }
+
+    /// ⚠️ 视频放行**不能**顺带放开 lookalike / 别的 scheme / 别的域 ——
+    /// 这是上一条的守卫（同 `only_srcdoc_is_allowed_among_about_urls` 的手法）。
+    #[test]
+    fn video_embed_allow_is_origin_exact() {
+        for bad in [
+            "http://player.bilibili.com/player.html", // scheme 错
+            "https://player.bilibili.com.evil.com/x", // host 后缀把戏
+            "https://evilplayer.bilibili.com/x",      // host 前缀把戏
+            "https://www.youtube-nocookie.com.evil.com/x",
+            "https://www.youtube.com/embed/abc", // 不是 nocookie 域
+            "https://player.bilibili.com:8443/x", // 非默认端口
+        ] {
+            assert!(
+                !navigates_within_legion(&u(bad), false),
+                "只允许精确的播放器 origin，其它一律拦：{bad}"
+            );
+        }
     }
 
     /// ⚠️ `tauri.localhost` 只在**没有端口或标准端口**时成立；
