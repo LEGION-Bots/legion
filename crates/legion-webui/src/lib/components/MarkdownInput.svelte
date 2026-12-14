@@ -1311,7 +1311,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   }
 
   /**
-   * 识别收尾：PCM → WAV → base64 → IPC → **覆盖**回填。
+   * 识别收尾：PCM → WAV → base64 → IPC → **插入**回填（光标处，保留已有内容）。
    *
    * ⚠️ 失败一律**不回填**（保留用户原输入）—— 静默回填假文本比不识别更坏。
    * ⚠️ 120s 在前端先挡一道，别让后端白收一次再拒（那是真花钱）。
@@ -1329,8 +1329,10 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
         wavBase64: bytesToBase64(wav),
       })) as { text?: string; error?: string };
       if (res && typeof res.text === "string" && res.text.trim()) {
-        // 覆盖（跟定稿一致，不追加）—— `setMarkdown` 两内核都支持
-        api.setMarkdown(res.text);
+        // 插入在说话前的光标处（手势期间空格被吞，光标没动）——跟「引用」同一条路。
+        // 用 insertText 不用 setMarkdown：后者 replaceAll 整篇覆盖，会把用户已经
+        // 写好的内容冲掉（煊 2026-12-14 反馈）。有选区则替换、无选区则插入。
+        api.insertText(res.text);
       } else {
         // ⚠️ 用户面只说一句「语音识别失败」—— dgc 的错误串里带原始 body 和
         //    给 agent 看的 hint（「别连续重试」之类），不是给用户看的。
