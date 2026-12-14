@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantTurn, Iter, MessagePart } from "$lib/chat/reducer";
-import type { LiveProcess, ProcessKind, ProcessStatus } from "$lib/processes/model";
+import type {
+  LiveProcess,
+  ProcessKind,
+  ProcessStatus,
+  WatchdogRow,
+} from "$lib/processes/model";
 import {
   BACKGROUND_KINDS,
   endedWith,
   forSidebar,
+  hasActiveWatchdog,
   hasLiveBackground,
   isBusy,
   isRingBusy,
@@ -359,7 +365,48 @@ describe("hasLiveBackground：这个 agent 还有没有后台任务在跑", () =
   });
 });
 
-describe("isRingBusy：环转不转 —— 两路输入的或", () => {
+/** watchdog 行夹具 —— 只 agent 字段影响判据，其余给合法值 */
+function wd(agent: string): WatchdogRow {
+  return {
+    tag: `wd-${agent}`,
+    command: "echo never",
+    intervalSecs: 30,
+    runningForSecs: 10,
+    agent,
+  };
+}
+
+describe("hasActiveWatchdog：这个 agent 还有没有活跃的 watchdog 监听", () => {
+  it("⭐ 自己的 watchdog 活着 ⇒ true（本 issue 的那句话）", () => {
+    expect(hasActiveWatchdog([wd("t3")], "t3")).toBe(true);
+  });
+
+  it("⚠️ 别人的 watchdog 不点亮自己（负向注入：只判 agent 归属）", () => {
+    const rows = [wd("t1"), wd("t2")];
+    expect(hasActiveWatchdog(rows, "t3")).toBe(false);
+    // 正对照 —— 证明上面的 false 不是「函数恒返回 false」
+    expect(hasActiveWatchdog(rows, "t1")).toBe(true);
+  });
+
+  it("⚠️ 多个 agent 各自独立", () => {
+    const rows = [wd("t1"), wd("t3")];
+    expect(hasActiveWatchdog(rows, "t1")).toBe(true);
+    expect(hasActiveWatchdog(rows, "t3")).toBe(true);
+    expect(hasActiveWatchdog(rows, "t2")).toBe(false);
+  });
+
+  it("⚠️ `null` / `undefined` / 空表 ⇒ false（不知道时转起来就是在编）", () => {
+    expect(hasActiveWatchdog(null, "t3")).toBe(false);
+    expect(hasActiveWatchdog(undefined, "t3")).toBe(false);
+    expect(hasActiveWatchdog([], "t3")).toBe(false);
+  });
+
+  it("⚠️ agentId 大小写敏感 —— 不许做模糊匹配", () => {
+    expect(hasActiveWatchdog([wd("T3")], "t3")).toBe(false);
+  });
+});
+
+describe("isRingBusy：环转不转 —— 四路输入的或", () => {
   const busyTurn = turn("streaming", [iter(1, [thinking("streaming")])]);
   const idleTurn = turn("done", [iter(1, [text("done")])]);
 
@@ -407,5 +454,31 @@ describe("isRingBusy：环转不转 —— 两路输入的或", () => {
   it("⚠️ 别人的后台任务不会让这一轮「忙起来」", () => {
     expect(isRingBusy(idleTurn, [live({ agent: "t1" })], "t3")).toBe(false);
     expect(isRingBusy(busyTurn, [live({ agent: "t1" })], "t3")).toBe(true);
+  });
+
+  // ── 第四路：watchdog 监听（省略时逐字兼容老行为）──
+  it("⭐ watchdog 第四路：闲着 + 自己的 watchdog 活着 ⇒ 转", () => {
+    expect(isRingBusy(idleTurn, [], "t3", null, [wd("t3")])).toBe(true);
+  });
+
+  it("⭐ 回归：省略第四路 ⇒ 跟三路版逐字一致", () => {
+    // 老调用点（App 之外还有测试）不传 watchdogs，行为不能变
+    for (const t of [null, undefined, busyTurn, idleTurn]) {
+      expect(isRingBusy(t, [], "t3")).toBe(isBusy(t));
+      expect(isRingBusy(t, [], "t3", null, null)).toBe(isBusy(t));
+      expect(isRingBusy(t, [], "t3", null, undefined)).toBe(isBusy(t));
+    }
+  });
+
+  it("⚠️ 别人的 watchdog 不点亮这一轮（负向注入）", () => {
+    expect(isRingBusy(idleTurn, [], "t3", null, [wd("t1")])).toBe(false);
+    // 正对照
+    expect(isRingBusy(idleTurn, [], "t3", null, [wd("t1"), wd("t3")])).toBe(true);
+  });
+
+  it("⚠️ watchdog 活跃但轮次刚 done ⇒ isBusy 仍是 false（done 边沿照演）", () => {
+    // 守的是 LiveAgentAvatar 的边沿：环转归环转，庆祝那 4 秒不能被 watchdog 顶掉
+    expect(isBusy(idleTurn)).toBe(false);
+    expect(isRingBusy(idleTurn, [], "t3", null, [wd("t3")])).toBe(true);
   });
 });

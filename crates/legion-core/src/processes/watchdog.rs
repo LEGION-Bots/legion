@@ -278,6 +278,7 @@ fn stop_row(tag: &str) -> Option<WatchdogRow> {
         command: entry.command.clone(),
         interval_secs: entry.interval.as_secs(),
         running_for_secs: entry.started_at.elapsed().as_secs(),
+        agent: entry.agent.clone(),
     };
     entry.cancelled.store(true, Ordering::Relaxed);
     if let Ok(mut active) = entry.active_group.lock() {
@@ -304,7 +305,11 @@ pub fn stop_row_for_ipc(tag: &str) -> Option<WatchdogRow> {
 
 /// 列出活跃 watchdog（覆盖式快照，不是读了一就清的流）。
 /// UI IPC 的一行——serde camelCase，字段与前端 `WatchdogRow` 逐字对齐。
-/// ⚠️ 只有四字段：看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+/// ⚠️ 五字段：看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+///
+/// `agent` 是发起者（issue：watchdog 活跃时点亮侧栏 avatar 环）。看门狗活在
+/// 独立 registry、不在进程表，侧栏那道环的后台任务那路（`listProcesses`）看不到它
+/// —— 必须把归属带出来，前端才能按 agent 过滤、只点亮它自己的头像。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchdogRow {
@@ -312,6 +317,8 @@ pub struct WatchdogRow {
     pub command: String,
     pub interval_secs: u64,
     pub running_for_secs: u64,
+    /// 发起的 agent——侧栏环按它过滤（业务归属在 core，不在前端猜）
+    pub agent: String,
 }
 
 /// agent 工具（`watchdog_list`）用的老签名——继续返回 JSON 字符串信封。
@@ -325,6 +332,7 @@ pub fn list() -> String {
                 "command": r.command,
                 "intervalSecs": r.interval_secs,
                 "runningForSecs": r.running_for_secs,
+                "agent": r.agent,
             })
         })
         .collect();
@@ -343,6 +351,7 @@ fn list_rows_inner(agent: Option<&str>) -> Vec<WatchdogRow> {
             command: e.command.clone(),
             interval_secs: e.interval.as_secs(),
             running_for_secs: e.started_at.elapsed().as_secs(),
+            agent: e.agent.clone(),
         })
         .collect();
     // tag 排序——覆盖式快照要稳定，两次 list 的同一批不该乱序
@@ -653,6 +662,70 @@ mod tests {
             crate::platform::shell_hint(),
             "watchdog 首跑信封的 shellHint 必须与 bash 工具的 shellHint 同源"
         );
+    }
+
+    /// ⭐ WatchdogRow 出去必须带 `agent`（camelCase 下就是 agent，没有下划线问题）。
+    /// 坑跟 `live_process_serializes_to_camel_case` 同源：前端 interface 声明了 agent，
+    /// 后端漏填 ⇒ 编译全绿、运行值 undefined ⇒ 侧栏永远认不出 watchdog 是谁的。
+    #[test]
+    fn watchdog_row_序列化带_agent_归属() {
+        let tag = format!("wd-row-agent-{}", std::process::id());
+        let params = StartParams {
+            tag: tag.clone(),
+            command: "echo never".into(), // 不命中，留着别让它自清
+            match_regex: r"^NO_MATCH_EVER$".into(),
+            interval_secs: 3600,
+            timeout_secs: 3600,
+        };
+        start(params, Arc::new(NoopNotifier), "t2").unwrap();
+        let row = list_rows_inner(None)
+            .into_iter()
+            .find(|r| r.tag == tag)
+            .expect("该在里面");
+        let v = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["agent"], "t2", "归属要带出去（camelCase）：{v}");
+        assert_eq!(v["tag"], tag);
+        // 清理：stop 掉，别让轮询线程留着
+        let _ = stop(&tag);
+    }
+
+    /// ⭐ `list_rows_for_ipc(Some(agent))` 只返回那个 agent 起的 watchdog。
+    /// 这是「按 agent 过滤在后端做」的判据（业务归属在 core），前端拿到就能直接用。
+    #[test]
+    fn list_rows_for_ipc_按_agent_过滤() {
+        let tag_a = format!("wd-filter-a-{}", std::process::id());
+        let tag_b = format!("wd-filter-b-{}", std::process::id());
+        for (tag, agent) in [(&tag_a, "t1"), (&tag_b, "t2")] {
+            start(
+                StartParams {
+                    tag: tag.clone(),
+                    command: "echo never".into(),
+                    match_regex: r"^NO_MATCH_EVER$".into(),
+                    interval_secs: 3600,
+                    timeout_secs: 3600,
+                },
+                Arc::new(NoopNotifier),
+                agent,
+            )
+            .unwrap();
+        }
+        let for_t1 = list_rows_for_ipc(Some("t1"));
+        assert!(for_t1.iter().any(|r| r.tag == tag_a && r.agent == "t1"));
+        assert!(
+            !for_t1.iter().any(|r| r.tag == tag_b),
+            "t1 不该看到 t2 的 watchdog"
+        );
+        let for_t2 = list_rows_for_ipc(Some("t2"));
+        assert!(for_t2.iter().any(|r| r.tag == tag_b && r.agent == "t2"));
+        assert!(
+            !for_t2.iter().any(|r| r.tag == tag_a),
+            "t2 不该看到 t1 的 watchdog"
+        );
+        // None = 两个都看得到（侧栏全量拉取那条路）
+        let all = list_rows_for_ipc(None);
+        assert!(all.iter().any(|r| r.tag == tag_a) && all.iter().any(|r| r.tag == tag_b));
+        let _ = stop(&tag_a);
+        let _ = stop(&tag_b);
     }
 
     #[test]

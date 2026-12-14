@@ -272,7 +272,7 @@ describe("processActivitySignal", () => {
 // ─────────────────────────────────────────────────────────────
 
 function wd(tag: string): WatchdogRow {
-  return { tag, command: `check ${tag}`, intervalSecs: 30, runningForSecs: 42 };
+  return { tag, command: `check ${tag}`, intervalSecs: 30, runningForSecs: 42, agent: "t2" };
 }
 
 function live(id: string): LiveProcess {

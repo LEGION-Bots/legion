@@ -3989,11 +3989,12 @@ export interface Commands {
    * 看门狗在独立 registry（`WATCHDOG_REGISTRY`），**不在进程表**。
    * UI 的 store 把这两条流合流成同一个面板的两组；后端一个字都不用动。
    *
-   * 返回的 item 只有四个字段（tag / command / intervalSecs / runningForSecs）
+   * 返回的 item 五个字段（tag / command / intervalSecs / runningForSecs / agent）
    * —— 看门狗没有 pid / cwd / 累积输出，别拿 `ProcessRow` 的形状套它。
+   * `agent` 是发起者，侧栏 avatar 环按它过滤（watchdog 活跃时点亮自己的头像）。
    *
-   * `agent` 传了就只看那个 agent 起的。⚠️ 快通道的 mock 暂不按 agent 过滤
-   * （mock 的 watchdog 都归当前 agent），真实现按 `watchdog::list()` + agent 过滤。
+   * `agent` 传了就只看那个 agent 起的。真实现按 `watchdog::list_rows_for_ipc(agent)`
+   * 过滤；`null` = 全量（侧栏那道环用这条）。mock 返回带不同 agent 的夹具。
    */
   listWatchdogs: {
     args: { agent?: string | null };
