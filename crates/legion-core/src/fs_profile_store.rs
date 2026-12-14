@@ -338,6 +338,8 @@ impl FsProfileStore {
         // ⚠️ 同理 —— #848 的两个字段也必须在 `meta` 被 move 之前取
         let git_username = meta.as_ref().and_then(|m| m.git_username.clone());
         let git_remote_base = meta.as_ref().and_then(|m| m.git_remote_base.clone());
+        // ⭐ 软删除（#1523）：盘上没这个键 = 在编（默认 true）；显式 false = 已移除。
+        let enabled = meta.as_ref().and_then(|m| m.enabled).unwrap_or(true);
         let personality = meta.and_then(|m| m.personality);
 
         // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -360,6 +362,7 @@ impl FsProfileStore {
             git_email,
             git_username,
             git_remote_base,
+            enabled,
         }))
     }
 }
@@ -448,6 +451,13 @@ struct LegionMeta {
     /// ⭐ **凭据匹配用的 URL 基**（#848）—— 见 [`AgentProfile::git_remote_base`]。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     git_remote_base: Option<String>,
+    /// ⭐ **是否在编**（软删除 / #1523）。
+    ///
+    /// 只有「禁用」时才写盘（`Some(false)`）；`None` = 正常在编 —— 于是在编
+    /// profile 的 `legion.toml` 一个字都不多写，老 profile 也不用迁移。
+    /// 恢复 = 把这个键清回 `None`（不是写 `Some(true)`），toml 回到原样。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    enabled: Option<bool>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -469,13 +479,61 @@ impl ProfileStore for FsProfileStore {
             //    它失败是「读目录这个动作」坏了（EIO / EMFILE / 权限），
             //    不是「某个条目没了」。弄混会把真正的磁盘故障也吞掉。
             if let Some(profile) = self.read_one(&entry.path())? {
-                out.push(profile);
+                // ⭐ 软删除（#1523）：已移除的 agent 从「在编名单」隐身。
+                //    目录和记忆仍在盘上，只是不进任何面向用户/预热/工具的列表。
+                if profile.enabled {
+                    out.push(profile);
+                }
             }
         }
 
         // 稳定排序：列表顺序不该随文件系统而变（否则 UI 会莫名跳动，测试也不稳）
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
+    }
+
+    fn list_disabled(&self) -> Result<Vec<AgentProfile>, ProfileError> {
+        if !self.root.exists() {
+            return Ok(Vec::new());
+        }
+        let entries = std::fs::read_dir(&self.root).map_err(ProfileError::Root)?;
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| ProfileError::Entry {
+                path: self.root.clone(),
+                source: e,
+            })?;
+            if let Some(profile) = self.read_one(&entry.path())? {
+                if !profile.enabled {
+                    out.push(profile);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+        let home = self.root.join(id);
+        if !home.is_dir() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+        // false ⇒ 写 Some(false)（禁用落盘）；true ⇒ 写 None（清键，toml 回原样）。
+        let on_disk = if enabled { None } else { Some(false) };
+        self.write_meta_patched(&home, |m| m.enabled = on_disk)
+    }
+
+    /// 覆写 trait 默认实现：默认走 `list()`，但 `list()` 会过滤已移除的 agent，
+    /// 那样 `set_enabled(false)` 后 `write_meta_patched` 末尾的 `get()` 会把
+    /// 刚写好的 profile 当成 `NotFound`，恢复入口也按 id 读不到它。
+    /// 这里直接按目录读，不看 enabled —— 「取某一个」本就该能取到已移除的。
+    fn get(&self, id: &str) -> Result<Option<AgentProfile>, ProfileError> {
+        if !self.root.exists() {
+            return Ok(None);
+        }
+        let path = self.root.join(id);
+        self.read_one(&path)
     }
 
     fn create(
@@ -554,6 +612,8 @@ impl ProfileStore for FsProfileStore {
             //    ⚠️ 不编默认值 —— 编出来的用户名会静默借走别人的凭据。
             git_username: None,
             git_remote_base: None,
+            // ⭐ 新建 = 在编 ⇒ enabled 不写键（`None`），toml 里一个字不多。
+            enabled: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -2028,5 +2088,80 @@ mod tests {
         // 删掉 toml，**同一个路径**立刻翻转 —— 排除「恒 true」
         std::fs::remove_file(&toml).expect("删");
         assert!(s.gone(&toml), "删掉后 ⇒ 必须说「不在」");
+    }
+
+    // ══════════════ 软禁用（#1523）══════════════
+
+    #[test]
+    fn 软禁用_从在编列表消失_但目录和记忆还在() {
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("test_agent");
+        s.create("test_agent", "测试", None, None, None, None)
+            .unwrap();
+        // 放一个「记忆文件」占位，证明软禁用不碰盘上数据
+        std::fs::write(home.join("memory.redb"), b"fake").unwrap();
+
+        assert_eq!(s.list().unwrap().len(), 1, "禁用前在编列表有 1 个");
+
+        let off = s.set_enabled("test_agent", false).unwrap();
+        assert!(!off.enabled, "返回值反映磁盘真相：已禁用");
+
+        assert!(s.list().unwrap().is_empty(), "⭐ 禁用后从在编列表消失");
+        let disabled = s.list_disabled().unwrap();
+        assert_eq!(disabled.len(), 1, "⭐ 出现在已移除列表");
+        assert_eq!(disabled[0].id, "test_agent");
+
+        // 目录和记忆文件原样在（这是软禁用区别于 rename 的核心）
+        assert!(home.is_dir(), "⭐ 目录还在（没进回收站）");
+        assert!(home.join("memory.redb").exists(), "⭐ 记忆还在");
+    }
+
+    #[test]
+    fn 软禁用_只在toml写false一个键_恢复后清掉() {
+        let (d, s) = store();
+        s.create("test_agent", "测试", None, None, None, None)
+            .unwrap();
+        let toml_path = d
+            .path()
+            .join("profiles")
+            .join("test_agent")
+            .join("legion.toml");
+
+        let before = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(!before.contains("enabled"), "新建的 toml 不该有 enabled 键");
+
+        s.set_enabled("test_agent", false).unwrap();
+        let off = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(off.contains("enabled = false"), "禁用时写 enabled = false");
+
+        // 昵称要保住（整文件覆盖写的经典坑）
+        assert!(off.contains("nickname"), "⭐ 禁用不能弄丢昵称");
+
+        let on = s.set_enabled("test_agent", true).unwrap();
+        assert!(on.enabled, "恢复后 enabled=true");
+        let back = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(
+            !back.contains("enabled"),
+            "⭐ 恢复把 enabled 键清掉（toml 回原样）"
+        );
+        assert_eq!(s.list().unwrap().len(), 1, "恢复后回到在编列表");
+        assert!(s.list_disabled().unwrap().is_empty(), "恢复后已移除列表空");
+    }
+
+    #[test]
+    fn 恢复_能按id读到已禁用的profile() {
+        let (_d, s) = store();
+        s.create("test_agent", "测试", None, None, None, None)
+            .unwrap();
+        s.set_enabled("test_agent", false).unwrap();
+
+        // ⭐ 这条挡的是：get() 若走 list()（过滤 disabled）就读不到，
+        //    write_meta_patched 末尾的 get() 会把刚写的当成 NotFound。
+        let got = s
+            .get("test_agent")
+            .unwrap()
+            .expect("按 id 必须能读到已禁用的");
+        assert_eq!(got.id, "test_agent");
+        assert!(!got.enabled);
     }
 }

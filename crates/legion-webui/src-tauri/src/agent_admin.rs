@@ -276,6 +276,18 @@ fn read_before(store: &FsProfileStore, id: &str) -> Result<Before, String> {
 /// 读不出组织就不知道谁是总管，这时候删人可能删到总管。
 /// 判据跟 `mail` 那边一样：**看不清的时候选那个会报错的**，
 /// 而不是「大概是安全的」。
+/// ## ⭐⭐ 软禁用（#1523 终极方案，2026-12-14）
+///
+/// 三次修复（#1526/#1529/#1533）想让 `memory.redb` 的句柄在 rename 前释放，
+/// 真机日志证明本进程该放的都放了（toolsets/agents/shutdown 全走完），锁仍在 ——
+/// 持有者在另一个还活着的 legion 实例里（关窗没退进程）。redb 是 OS 文件锁，
+/// 跨进程也挡，**本进程怎么改都放不掉别人的锁**。整目录 rename 进废纸篓因此是
+/// 结构性死结（Windows `os error 5`）。
+///
+/// ⇒ 不再 rename：只把 profile 标记成 `enabled=false`，从伙伴列表 / 预热 / 路由里
+/// 隐身，目录和记忆原样留在盘上（可恢复）。写单个 `legion.toml` 不碰 `memory.redb`，
+/// 对任何锁持有情况都免疫。运行态仍调卸载钩子放本进程资源，但失败**只 warn 不阻塞**
+/// —— 软禁用不需要锁释放，一个正在退出失败的 host 不该把用户卡在「移不走」。
 pub(crate) fn delete_profile(id: &str) -> Result<AgentRemoval, String> {
     match crate::org_cmds::configured_chief() {
         Ok(Some(chief)) if chief == id => {
@@ -291,41 +303,46 @@ pub(crate) fn delete_profile(id: &str) -> Result<AgentRemoval, String> {
         }
     }
 
-    // ⭐⭐ **先卸载运行态，再 rename**（#1523）—— 顺序是这件事的全部：
-    //
-    // 已被预热过的 agent 持着 `memory.redb` 的文件锁。整目录 rename 进废纸篓时，
-    // Windows 会报 `os error 5`（拒绝访问），macOS 上也可能留下一个「目录已挪走、
-    // 但内存里的 host 还在跑」的野实例。必须先让它的后台循环停下、把 redb 句柄
-    // 放掉，rename 才安全。
-    //
-    // ⚠️ 放在总管检查**之后**：不能删的人（总管）连卸载都不该发生。
-    // ⚠️ 卸载失败 ⇒ **不碰盘上的数据**、带原因返回：否则 Windows 上又会退化成
-    //    一句莫名其妙的 `os error 5`，把真原因藏起来。
+    // 先卸载本进程运行态（放 host / 后台任务）。失败只 warn —— 软禁用不依赖它成功。
     if let Some(unloader) = AGENT_UNLOADER.get() {
-        unloader(id).map_err(|e| format!("移除前卸载 agent 运行态失败（没动盘上的数据）：{e}"))?;
+        if let Err(e) = unloader(id) {
+            eprintln!("[legion] delete_profile({id}): 卸载运行态失败（继续软禁用）：{e}");
+        }
     }
 
-    // ⭐⭐ rename 前最后一道、无条件的锁探测（#1523 返工）
-    //
-    // 为什么要无条件（不只在 unloader 存在时）：钩子漏注入（setup 少一行）时 destroy
-    // 根本不会被调用，上面那段直接跳过 —— 这时若不在 rename 前拦一道，又会退化成
-    // 老「创建失败：拒绝访问」，跟没修一样、还查不出原因。这道探测让两种根因各有
-    // 明确文案：钩子漏注入 ⇒ 这里报「锁未释放」，持有者没 drop 干净 ⇒ destroy 内部报。
-    // 判据与副作用控制都在 legion_ides::assert_memory_db_unlocked 单一事实源里。
-    let profiles_root = legion_core::default_profiles_root();
-    legion_ides::assembly::assert_memory_db_unlocked(profiles_root.join(id))
-        .map_err(|e| format!("移除前确认 memory.redb 锁已释放失败（没动盘上的数据）：{e}"))?;
-
-    let store = FsProfileStore::new(profiles_root);
-    let trash = store.delete(id).map_err(|e| e.to_string())?;
+    let roots = legion_core::Roots::detect();
+    // ⭐ 软禁用的核心：写 enabled=false + 重载路由表（一次原子写）。
+    let disabled = crate::model_cmds::apply_agent_write(&roots, |store| {
+        store.set_enabled(id, false).map_err(|e| e.to_string())
+    })?;
 
     // ⭐ 人没了是个事件：`org.toml` 里也得抹掉他（#1102）。失败只 warn，不回滚。
     crate::org_cmds::forget_agent_in_org(id);
 
+    // 软禁用没有回收站落点：目录还在原处。trash 字段回填 home 路径（供排查 / 恢复定位）。
     Ok(AgentRemoval {
         id: id.to_string(),
-        trash,
+        trash: disabled.home,
     })
+}
+
+/// 恢复一个被软禁用的 agent（#1523 的「请回来」入口）。
+///
+/// 把 `enabled=false` 清掉（toml 回到原样）+ 重载路由表。目录和记忆一直在盘上，
+/// 所以恢复 = 改一个标记，不是重建。前端收到 `domain:changed(agents)` 会重新
+/// 扫名单并预热 host。
+pub(crate) fn restore_profile(id: &str) -> Result<AgentProfile, String> {
+    let roots = legion_core::Roots::detect();
+    crate::model_cmds::apply_agent_write(&roots, |store| {
+        store.set_enabled(id, true).map_err(|e| e.to_string())
+    })
+}
+
+/// 列出被软禁用的 agent（恢复入口的数据源）。
+pub(crate) fn list_disabled_profiles() -> Result<Vec<AgentProfile>, String> {
+    FsProfileStore::new(legion_core::default_profiles_root())
+        .list_disabled()
+        .map_err(|e| e.to_string())
 }
 
 /// ⭐⭐ **新建 agent 时用什么模型** —— 用户没传就补平台默认（#649）。

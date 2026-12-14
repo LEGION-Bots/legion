@@ -2118,6 +2118,22 @@ export interface Commands {
     result: { trashPath: string };
   };
   /**
+   * ⭐ **列出被移除的 agent**（软禁用 #1523）—— `listAgents` 的补集。
+   * 在编的走 `listAgents`，已移除的走这里，两边互不重叠。
+   */
+  listDisabledAgents: {
+    args: Record<string, never>;
+    result: { agents: DiscoveredAgent[]; root: string };
+  };
+  /**
+   * ⭐ **恢复一个被移除的 agent**（软禁用 #1523）—— 清掉标记、请回来。
+   * 目录和记忆一直在盘上，恢复 = 改一个标记，不是重建。
+   */
+  restoreAgent: {
+    args: { id: string };
+    result: Record<string, never>;
+  };
+  /**
    * ⭐ 发一条用户消息 —— **立刻返回**，不等 agent 跑完。
    *
    * 回复经 `agent:stream` 事件流回来（`start` → 若干 `delta`/`toolCall`/… → `done`）。

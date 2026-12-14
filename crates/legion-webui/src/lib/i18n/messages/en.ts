@@ -1120,18 +1120,26 @@ export const en: Messages = {
     badgeEdit: "Edit",
 
     deleteTitle: (name: string) => `Remove ${name}?`,
-    deleteBody: (size: string) => `It disappears from your partners, and all its memory (${size}) goes with it.`,
+    deleteBody: "It disappears from your partners. Its memory and all data stay right where they are — nothing is deleted, and you can bring them back anytime.",
     deleteConfirmPrompt: "To confirm, type its id:",
     deleteConfirmPlaceholder: "Type the id",
     deleteSafeNote: "Nothing is actually destroyed — it moves to the bin and can be recovered.",
     deleteCancel: "Never mind",
     deleteConfirm: "Move to trash",
     deleteNoMemory: "No memory yet",
-    toastDeleted: (name: string) => `${name} moved to the bin`,
+    toastDeleted: (name: string) => `${name} removed — bring them back from “Removed”`,
     toastRenamed: (name: string) => `Renamed to “${name}”`,
     toastRenameFailed: (why: string) => `Rename failed: ${why}`,
     renameHint: "Click to rename",
     deleteFailed: (why: string) => `Remove failed: ${why}`,
+
+    /* Removed section (soft-disable #1523) */
+    removedTitle: "Removed",
+    removedEmpty: "No removed partners",
+    removedRestore: "Bring back",
+    removedRestoring: "Bringing back…",
+    toastRestored: (name: string) => `${name} is back`,
+    toastRestoreFailed: (why: string) => `Bring-back failed: ${why}`,
 
     confirmTitle: "Submit this application?",
     confirmBody: "Double-check these:",

@@ -30,11 +30,24 @@ use std::sync::Arc;
 /// ⭐ 判据（design.md D8 / AGENTS.md 2026-10-24）：**能改的是昵称，不是 id**。
 /// 昵称是纯显示层，不刻入上下文，所以它有单独的更新路径（后续再加）。
 pub trait ProfileStore {
-    /// 列出全部 agent。
+    /// 列出**在编**的 agent。
     ///
-    /// 语义：**扫出来的** —— 根目录下每个子目录 = 一个 agent。
+    /// 语义：**扫出来的** —— 根目录下每个子目录 = 一个 agent，但已移除的
+    /// （`enabled=false`，软删除 #1523）**不返回**：目录和记忆仍在盘上，
+    /// 只是从面向用户 / 预热 / 工具的名单里隐身。要看它们用 `list_disabled()`。
     /// 根目录不存在时返回**空列表**（不是错误）—— 第一次跑还没有 profiles 是正常状态。
     fn list(&self) -> Result<Vec<AgentProfile>, ProfileError>;
+
+    /// 列出**已移除**的 agent（软删除 #1523）—— `list()` 的补集。
+    /// 给恢复入口用：用户能看到「被移除的」并把它们请回来。
+    fn list_disabled(&self) -> Result<Vec<AgentProfile>, ProfileError>;
+
+    /// 设一个 agent 的在编状态（软删除 #1523）。
+    ///
+    /// `false` = 移除（写盘 `enabled=false`，目录和记忆保留）；
+    /// `true` = 恢复（清掉标记，toml 回到原样）。
+    /// 返回**改完重新读出来的** profile（磁盘真相）。
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<AgentProfile, ProfileError>;
 
     /// 创建一个 agent（= 建一个房间）。
     ///

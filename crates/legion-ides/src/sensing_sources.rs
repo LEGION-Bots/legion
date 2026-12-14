@@ -372,6 +372,7 @@ mod tests {
             // 2026-11-26：加了 #848 的两个凭据字段（跟 git_email 同一层）
             git_username: None,
             git_remote_base: None,
+            enabled: true,
         }
     }
 
