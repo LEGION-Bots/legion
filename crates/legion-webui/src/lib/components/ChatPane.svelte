@@ -1460,6 +1460,12 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
         mode="rich"
         variant="chat"
         /*
+         * 语音输入（issue #1490）—— **只在这里开**。
+         * 本组件是聊天/待办/笔记共用的，长按空格说话只对聊天有意义
+         * （给待办标题那个单行框录一段话进去是灾难）。
+         */
+        voiceInput
+        /*
          * ⭐ 焦点环画在**壳**这一层（本组件的 `InputGroup.Root`），不在 `MarkdownInput` 里 ——
          * 环必须跟用户看见的那条框同一条边（见 MarkdownInput 的 `focusRing` prop）。
          * 壳有 `px-3 py-2` 内边距，环画在里层就会「框里套框」（煊 2026-11-28 报的）。
