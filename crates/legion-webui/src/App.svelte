@@ -108,7 +108,6 @@ import { createDraftStore } from "$lib/chat/drafts";
    * 三态判定全在 `chief.svelte.ts`，这里只消费 `id` / `stale`。
    */
   import { getChiefStore } from "$lib/agent/chief.svelte";
-import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { isRingBusy } from "$lib/avatar/phase";
 import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
 import { createLiveAgents } from "$lib/avatar/live-agents.svelte";
@@ -362,8 +361,6 @@ const drafts = createDraftStore();
       /* 已经存进 `chief.error`，界面会显示 —— 这里不再重复处理 */
     }
   }
-  /** 外观设置 —— 侧栏忙碌环要不要转，听这里那个「头像动画」开关（见「忙碌环」那段注释） */
-  const prefs = getAvatarPrefs();
   /**
    * ⭐ **侧栏那道环的第二路输入**（issue #972）
    *
@@ -1621,22 +1618,23 @@ const drafts = createDraftStore();
                         size={32}
                       />
                       <!--
-                        ⭐ **忙碌环**：agent 在干活时，一道亮头沿头像外圈匀速扫过
+                        ⭐ **忙碌环**：agent 在干活时，头像外圈挂一截静态短弧                        ⭐ **忙碌环**：agent 在干活时，头像外圈挂一截静态短弧
                            （煊 2026-11-21：「agent 在工作中 这个环可以不可以变成 loading 环」；
-                           2026-12-11 改成跟后台任务胶囊同一门彗星扫光，见 app.css `.agent-ring-busy`）
+                           2026-12-11 改成跟胶囊同门的彗星扫光；2026-12-14 因 macOS WebKit
+                           上该动画卡爆，煊拍板退化成静态短弧，见 issue #1550 / app.css）
 
-                        ## 为什么是「一道亮头在扫」，不是「一整圈环在转」
+                        ## 为什么是「一截弧」，不是「一整圈环」
 
-                        一整圈环旋转，肉眼**看不出在转** —— 圆是对称的，转 90° 跟没转一样。
-                        要让人看见「它在动」，环上得有一处比别处亮，绕圈走才有参照。
-                        原来是挖个 108° 缺口做 3/4 弧（老式 spinner 那套）；现在改成
-                        一小截亮头 + 渐隐尾巴 —— 跟后台任务胶囊同构，两处说同一门语言。
+                        一整圈环常显，忙 / 闲两态就分不出来 —— idle 时那道静态 ring-inset
+                        一直在，忙时再画整圈等于没变化。所以忙的标记只占一圈的一小截：
+                        有这截弧 = 忙，没有 = 闲。静态化后这个「有无」比原来的「扫动」
+                        更直接，也不再依赖任何逐帧重绘。
 
                         ## 两条信息各占一个维度
 
                         | | 靠什么区分 |
                         |---|---|
-                        | 忙不忙 | **有没有亮头在扫** |
+                        | 忙不忙 | **有没有这截弧**（条件渲染） |
                         | 是我打开的 | **颜色**（中性灰 / 品牌橙） |
 
                         所以忙的时候**不改变颜色** —— 没选中的照样中性，选中的照样橙。
@@ -1646,14 +1644,13 @@ const drafts = createDraftStore();
 
                         ## 颜色
 
-                        · 未选中 `--text-3`：比常态的 `--border` 亮两档。
-                          亮头扫过来要能被看见，用 `--border` 在侧栏底色上几乎量不出来。
-                          不加胶囊那种光晕：胶囊恒为琥珀可以加，这里的灰亮头加了
+                        · 未选中 `--text-3`：比常态的 `--border` 亮两档，侧栏底色上读得出。
+                          不加胶囊那种光晕：胶囊恒为琥珀可以加，这里的灰弧加了
                           就把中性状态点亮、替「选中」说了话。
                         · 选中 `--primary`：跟静态环的选中色**完全一致**，
                           所以「切走再切回来」时那圈橙不会跳色。
 
-                        ## 什么时候转（`busy`）
+                        ## 什么时候出现（`busy`）
 
                         两路输入的**或**（`isRingBusy`，见 `phase.ts`）：
 
@@ -1663,12 +1660,12 @@ const drafts = createDraftStore();
                         | `hasLiveBackground(rows, a.id)` | 这个 agent 还有 `bash` / `subagent` 后台任务活着 |
 
                         `done` / `blocked` 是**演出来的事件**（见 `LiveAgentAvatar`），
-                        不是「在干活」，所以不转。
+                        不是「在干活」，所以不出现。
 
                         ## ⭐ 为什么还要看后台任务（issue #972，煊 2026-11-24）
 
                         > 左侧栏 agent item 头像，如果 agent 已经空闲，但是还有后台任务在跑，
-                        > 那么那个转圈就继续转。
+                        > 那么那个忙的标记就继续挂着。
 
                         一轮聊完 ≠ 干完活：`background: true` 起的 bash 还活着时，
                         agent **仍在干活**。只按 turn 判就会说它闲了 —— 那是假话。
@@ -1680,8 +1677,8 @@ const drafts = createDraftStore();
                         否则「一轮跑完、后台还在跑」时它永远等不到那个边沿，
                         庆祝就永远不演了。
 
-                        所以「庆祝的 4 秒里环还在转」是对的：表情在说「这轮完了」，
-                        环在说「我手上还有活」，两句都是真的。
+                        所以「庆祝的 4 秒里弧还在」是对的：表情在说「这轮完了」，
+                        弧在说「我手上还有活」，两句都是真的。
 
                         ## 数据从哪来
 
@@ -1693,20 +1690,14 @@ const drafts = createDraftStore();
                           `forSidebar` 会把 `thinking` 变成 `working` 只是为了**画得出来**，
                           「忙不忙」这件事两者都是忙，跟降级无关。
 
-                        ## ⚠️ 两处会关掉这个动画
+                        ## 可达性
 
-                        1. `prefers-reduced-motion`（CSS 里兜，系统级）
-                        2. 外观设置里那个「头像动画」开关 —— 用户说了不动，就不动
-
-                        关了之后**亮头还在、只是不扫**：状态照样看得见，只是不晃。
+                        静态标记没有持续动画，`prefers-reduced-motion` 天然满足；
+                        外观设置里的「头像动画」开关现在只管头像本体的表情，不再管这截弧。
                       -->
                       {#if busy}
                         <span
-                          class={cn(
-                            "agent-ring-busy [--ring-c:var(--text-3)] in-data-[active]:[--ring-c:var(--primary)]",
-                            /* 外观设置里的「头像动画」关了 ⇒ 亮头不扫（见 app.css 里 `.agent-ring-still` 那段） */
-                            !prefs.value.avatarAnim && "agent-ring-still",
-                          )}
+                          class="agent-ring-busy [--ring-c:var(--text-3)] in-data-[active]:[--ring-c:var(--primary)]"
                           aria-hidden="true"
                         ></span>
                       {/if}

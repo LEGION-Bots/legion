@@ -1212,8 +1212,8 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
               {/if}
             </span>
             <!--
-              流边（让「有东西在跑」看得见）—— 图形全在 `app.css` 的 `.proc-pill-edge`，
-              这里只管**挂上去**和**什么时候挂**。
+              静态短弧（让「有东西在跑」看得见）—— 图形全在 `app.css` 的
+              `.proc-pill-edge`，这里只管**挂上去**和**什么时候挂**。
 
               ## 为什么 `relative` 加在按钮上
 
@@ -1224,11 +1224,11 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
 
               它已经在外层 `procs.hasAny` 里面，而那个来源只含**活的**任务
               （`store.svelte.ts` 的 `rows`，后端已经滤过）
-              ⇒ 「环在跑」就是「真有任务在跑」。多写一个条件反而多一个撒谎的机会。
+              ⇒ 「弧在」就是「真有任务在跑」。多写一个条件反而多一个撒谎的机会。
 
               ## 为什么先文字后裙子
 
-              裙子是绝对定位的 `aria-hidden` 装饰，不占布局、不进可达性树；
+              弧是绝对定位的 `aria-hidden` 装饰，不占布局、不进可达性树；
               放在最后只是让「可读内容」在上面，读代码的人和扫读器都不用跨过它。
             -->
             <span class="proc-pill-edge" aria-hidden="true"></span>
