@@ -81,6 +81,14 @@
      * 理由很直白：选项是 **agent 问用户**的，反过来不成立。
      */
     onAskChoice,
+    /**
+     * 朗读三态（#1509）—— 由 `ChatView` 从全局 store 读好传下来（同 `isLatest` 的纪律：
+     * 组件不自己碰全局状态）。缺省 `off` 只是**按钮的显示**；
+     * 「done 那一刻要不要自动念」的判据在 `ChatView`（它才知道整份消息列表）。
+     */
+    ttsMode = "off",
+    /** 点了朗读按钮 —— 交给 `ChatView` 去改全局三态（组件只负责画） */
+    onTtsCycle,
   }: {
     message: ChatMessage;
     peerAvatar?: string;
@@ -99,6 +107,10 @@
      * 理由很直白：选项是 **agent 问用户**的，反过来不成立。
      */
     onAskChoice?: (text: string) => void;
+    /** 朗读三态（#1509）：关闭 / 全量 / 智能 —— 只是**显示**，状态归全局 store */
+    ttsMode?: "off" | "full" | "smart";
+    /** 点了朗读按钮 —— 调用方把全局三态往下推一格 */
+    onTtsCycle?: () => void;
   } = $props();
 
   /** 自己（user）靠右，对方（assistant）靠左 */
@@ -752,9 +764,11 @@
             {hasReportText}
             {canContinue}
             {feedback}
+            {ttsMode}
             onCopy={handleCopy}
             onDownload={handleDownload}
             onContinue={handleContinue}
+            {onTtsCycle}
           />
         </div>
       {/if}

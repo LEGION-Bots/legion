@@ -2507,6 +2507,7 @@ mod logging_bridge;
 mod model_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
+mod tts_cmds;
 // ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
 mod schedule_notifier;
 // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）—— 跟 `todo_notifier` 同一条纪律。
@@ -3965,6 +3966,8 @@ fn main() {
             agent_cmds::agent_abort,
             // ⭐ 语音输入转文字（#1490 B 阶段）—— 输入框长按录音送 dgc ASR
             asr_cmds::transcribe_audio,
+            // ⭐ 聊天消息块朗读（#1509）—— 消息 done 那一刻送 dgc TTS（壳侧有缓存）
+            tts_cmds::speak_text,
             // ⭐ `/` 技能补全（#4 阶段 2）—— 数据源跟感知块同一份；
             // 前端拿它填面板，也拿 `path` 插附件卡
             skill_cmds::list_skills,

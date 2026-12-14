@@ -57,6 +57,10 @@
   import type { ChatMessage } from "$lib/chat/reducer";
   import { dayBreakIndices } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
+  import { getTtsModeStore } from "$lib/chat/tts-mode.svelte";
+  import { planSpeak } from "$lib/chat/tts-plan";
+  import { speakNow } from "$lib/chat/tts-speak";
+  import { extractReportText } from "$lib/chat/turn-footer";
 
   let {
     messages,
@@ -206,6 +210,53 @@
 
   /** 跨天分割：哪几条前面要插分割线（判据在 `records/date.ts`，可单测） */
   const dayBreaks = $derived(dayBreakIndices(messages));
+
+  // ══════════════════════════════════════════════════════════════
+  //  朗读（#1509）——「消息 done 的那一刻」自动念
+  // ══════════════════════════════════════════════════════════════
+
+  /** 全局三态 store（跟主题同款：模块级单例；每条消息 footer 上的按钮只是它的展示） */
+  const ttsMode = getTtsModeStore();
+
+  /**
+   * 上一帧「还在 streaming」的 assistant 消息 id。
+   *
+   * ⚠️ 判据是**跃迁**（streaming → done），不是「现在是 done」：
+   *    挂载时就已经 done 的历史消息、切会话后载入的历史消息**绝不能念**。
+   *    煊 2026-12-14：「一定要用户在场在这个聊天里。不然不念不处理。
+   *    简单的讲就是没渲染就不处理。」
+   *    ⇒ 触发点就放在**被挂载着的 `ChatView`** 里（`App` 切到平台模块会销毁 `ChatPane`）；
+   *    再加一道 `document.visibilityState`（窗口在后台也不念）。
+   */
+  let ttsPrevStreaming = new Set<string>();
+  /** 上一帧这份 `messages` 属于谁（切会话那一帧不该被当成「刚结束」） */
+  let ttsPrevOwner = "";
+
+  $effect(() => {
+    const owner = messagesOwner ?? resetKey;
+    const streamingNow = new Set<string>();
+    for (const m of messages) {
+      if (m.kind === "assistant" && m.status === "streaming") streamingNow.add(m.id);
+    }
+    const prev = ttsPrevStreaming;
+    const prevOwner = ttsPrevOwner;
+    ttsPrevStreaming = streamingNow;
+    ttsPrevOwner = owner;
+
+    // 切会话 / 首帧 —— 这不是「刚刚结束」，不念
+    if (owner !== prevOwner) return;
+
+    for (const m of messages) {
+      if (m.kind !== "assistant" || m.status !== "done") continue;
+      if (!prev.has(m.id)) continue; // 上一帧还在 streaming ⇒ 这一帧刚变成 done
+
+      // 用户在场：窗口在后台 / 最小化时不念（煊：不念不处理）
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") continue;
+
+      const plan = planSpeak(extractReportText(m), ttsMode.mode);
+      void speakNow(plan, owner);
+    }
+  });
 
   /** 距底多少像素（滚到底时是 0） */
   function distanceToBottom(): number {
@@ -1022,6 +1073,8 @@
         isLatest={idx === messages.length - 1}
         animate={isInLastTurn(m)}
         onContinue={onContinue ? () => onContinue(m) : undefined}
+        ttsMode={ttsMode.mode}
+        onTtsCycle={() => ttsMode.cycle()}
         {onAskChoice}
       />
     </div>

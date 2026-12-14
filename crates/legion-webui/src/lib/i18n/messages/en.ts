@@ -126,6 +126,14 @@ export const en: Messages = {
     copyReply: "Copy markdown body",
     downloadReply: "Download as markdown file",
     continueReply: "Continue (pick up where it left off — does not resend the previous message)",
+    /* ── read-aloud toggle (#1509) — single button, 3-state cycle: off → full → smart ── */
+    ttsOff: "Read aloud: off (click to switch)",
+    ttsFull: "Read aloud: full (click to switch)",
+    ttsSmart: "Read aloud: smart — highlights only (click to switch)",
+    /** Too long to read aloud (over the billing-char limit) — skipped with a toast */
+    ttsTooLong: "Message is too long to read aloud",
+    /** Read-aloud failed (synthesis/playback) — human sentence only; raw error goes to the log */
+    ttsFailed: "Read aloud failed",
     /** Selection toolbar (#716) — insert the selected text as quoted lines */
     quote: "Quote",
     /** Copy button of the selection toolbar (no feedback state) */
