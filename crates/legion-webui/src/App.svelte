@@ -108,6 +108,7 @@ import { createDraftStore } from "$lib/chat/drafts";
    * 三态判定全在 `chief.svelte.ts`，这里只消费 `id` / `stale`。
    */
   import { getChiefStore } from "$lib/agent/chief.svelte";
+  import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { isRingBusy } from "$lib/avatar/phase";
 import { createBackgroundRings } from "$lib/avatar/background-ring.svelte";
 import { createLiveAgents } from "$lib/avatar/live-agents.svelte";
@@ -361,6 +362,8 @@ const drafts = createDraftStore();
       /* 已经存进 `chief.error`，界面会显示 —— 这里不再重复处理 */
     }
   }
+  /** 外观设置 —— 侧栏忙碌环要不要转，听这里那个「头像动画」开关（见「忙碌环」那段注释） */
+  const prefs = getAvatarPrefs();
   /**
    * ⭐ **侧栏那道环的第二路输入**（issue #972）
    *
@@ -1620,23 +1623,25 @@ const drafts = createDraftStore();
                         size={32}
                       />
                       <!--
-                        ⭐ **忙碌环**：agent 在干活时，头像外圈挂一截静态短弧                        ⭐ **忙碌环**：agent 在干活时，头像外圈挂一截静态短弧
+                        ⭐ **忙碌环**：agent 在干活时，一截短弧沿头像外圈转
                            （煊 2026-11-21：「agent 在工作中 这个环可以不可以变成 loading 环」；
                            2026-12-11 改成跟胶囊同门的彗星扫光；2026-12-14 因 macOS WebKit
-                           上该动画卡爆，煊拍板退化成静态短弧，见 issue #1550 / app.css）
+                           上该动画卡爆，煊拍板退化成静态短弧（issue #1550）；
+                           同日晚些时候煊又拍板：短弧按 1.8s ease-in-out 慢转 ——
+                           只加 transform: rotate，没有渐变 / mask / filter，见 app.css）
 
                         ## 为什么是「一截弧」，不是「一整圈环」
 
                         一整圈环常显，忙 / 闲两态就分不出来 —— idle 时那道静态 ring-inset
                         一直在，忙时再画整圈等于没变化。所以忙的标记只占一圈的一小截：
-                        有这截弧 = 忙，没有 = 闲。静态化后这个「有无」比原来的「扫动」
-                        更直接，也不再依赖任何逐帧重绘。
+                        有这截弧 = 忙，没有 = 闲。转起来之后它就是 loading 的信号 ——
+                        转的是 transform: rotate（合成层），不重绘渐变。
 
                         ## 两条信息各占一个维度
 
                         | | 靠什么区分 |
                         |---|---|
-                        | 忙不忙 | **有没有这截弧**（条件渲染） |
+                        | 忙不忙 | **有没有这截弧**（条件渲染；它在转） |
                         | 是我打开的 | **颜色**（中性灰 / 品牌橙） |
 
                         所以忙的时候**不改变颜色** —— 没选中的照样中性，选中的照样橙。
@@ -1695,14 +1700,20 @@ const drafts = createDraftStore();
                           `forSidebar` 会把 `thinking` 变成 `working` 只是为了**画得出来**，
                           「忙不忙」这件事两者都是忙，跟降级无关。
 
-                        ## 可达性
+                        ## ⚠️ 两处会关掉这个旋转
 
-                        静态标记没有持续动画，`prefers-reduced-motion` 天然满足；
-                        外观设置里的「头像动画」开关现在只管头像本体的表情，不再管这截弧。
+                        1. `prefers-reduced-motion`（CSS 里兜，系统级）
+                        2. 外观设置里那个「头像动画」开关 ⇒ `.agent-ring-still`
+
+                        关了之后**弧还在、只是不转**：状态照样看得见，只是不晃。
                       -->
                       {#if busy}
                         <span
-                          class="agent-ring-busy [--ring-c:var(--text-3)] in-data-[active]:[--ring-c:var(--primary)]"
+                          class={cn(
+                            "agent-ring-busy [--ring-c:var(--text-3)] in-data-[active]:[--ring-c:var(--primary)]",
+                            /* 外观设置里的「头像动画」关了 ⇒ 弧不转（见 app.css 里 `.agent-ring-still` 那段） */
+                            !prefs.value.avatarAnim && "agent-ring-still",
+                          )}
                           aria-hidden="true"
                         ></span>
                       {/if}

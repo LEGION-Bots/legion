@@ -786,36 +786,49 @@ body {
   overflow: auto;
 }
 
-/* ---- 侧栏头像「忙碌环」：agent 在干活时，一道亮头沿头像外圈匀速扫过 ----/* ---- 侧栏头像「忙碌环」：agent 在干活时，头像外圈挂一截静态短弧 ----
+/* ---- 侧栏头像「忙碌环」：agent 在干活时，一截短弧沿头像外圈转 ----
  *
  * 用它的是 `App.svelte` 里那个 `<span class="agent-ring-busy">`，
  * 只在 `isRingBusy(...)` 为真时渲染 —— 判据和理由在 App.svelte 那段大注释里。
  *
- * ## 2026-12-14 从扫光退化成静态短弧（issue #1550）
+ * ## 2026-12-14 三段路：扫光 → 静态 → 静态短弧慢转
  *
- * 原来是「彗星亮头 + 渐隐尾巴」沿外圈匀速转（渐变角度动画 +
+ * 原来是「彗星亮头 + 渐隐尾巴」沿外圈匀速转（conic-gradient 角度动画 +
  * @property 注册角度 + mask 径向挖空）。macOS 的 WebKit/WKWebView 上每帧重绘
- * 代价极高，煊反馈卡爆并拍板：渐变不能要，退化成静态标记。
+ * 代价极高，煊反馈卡爆并拍板：渐变不能要（issue #1550 / PR #1551）⇒ 退化成
+ * `border-top-color` 一截静态弧。
  *
- * 静态化后语义不倒退 —— 两个维度本来就不靠动画：
+ * 随后煊问「就真的静态的啊……完全不转？」，从 8 个候选里选了 ⑤：
+ * 形态还是那一截纯色弧（零渐变、零 mask、零 filter），只加了一个
+ * `transform: rotate` 动画 —— 合成层动画，不触发每帧重绘渐变。
+ *
+ * 两个维度不靠动画也说得出：
  *   · 忙不忙 → **有没有这截弧**（条件渲染，出现 = 在跑）
  *   · 是我打开的 → **颜色**（未选中 `--text-3` 灰 / 选中 `--primary` 橙）
  *
  * ## 形态
  *
  * `border: 2px` 画一圈透明描边，只给 `border-top-color` 上色 ⇒ 一截弧；
- * 圆角处自然从有色过渡到透明，两端不带硬切。不再需要那套渐变角度动画 /
- * 自定义属性注册 / 关键帧 / 动画 / 遮罩。弧的朝向纯视觉摆放，无语义。
+ * 圆角处自然从有色过渡到透明，两端不带硬切。
  *
  * ⚠️ `--ring-c` 不在本文件给默认值 —— 组件用 Tailwind 任意值类传色
  *    （`[--ring-c:var(--text-3)]` + `in-data-[active]:[--ring-c:var(--primary)]`，
  *     生成在 utilities 层），而本文件无层、unlayered 永远赢，写了默认值会把
  *     组件传的盖掉（实测：忙+选中的环变灰）。只写进 fallback 位。
  *
+ * ## 动画
+ *
+ * `@keyframes avatar-ring-spin` 从 200° 转到 560°（= 200° + 360°）：起点跟静态
+ * 摆位 `rotate(200deg)` 一致 ⇒ 停掉动画时弧留在原位、不跳；终点与起点同角度
+ * （模 360）⇒ 周期接缝不跳。1.8s ease-in-out（煊选的 ⑤），顺时针。
+ *
  * ## 可达性
  *
- * 静态标记没有动画 ⇒ 没有持续旋转 ⇒ 前庭障碍的纪律天然满足，不需要再写
- * `prefers-reduced-motion` 的停动画规则（那会是 no-op）。
+ * 持续旋转对前庭障碍的人是真实的不适 —— 两处兜，都在本文件、都在
+ * `.agent-ring-busy` **之后**（同层同特异性，后写的赢）：
+ * 1. `prefers-reduced-motion: reduce`（系统级，无条件停）
+ * 2. 外观设置里的「头像动画」开关 ⇒ 组件传 `.agent-ring-still`
+ * 停了以后弧还在、只是不转 —— 状态照样看得见。
  */
 .agent-ring-busy {
   position: absolute;
@@ -825,11 +838,36 @@ body {
   --ring-w: 2px;
   border: var(--ring-w) solid transparent;
   border-top-color: var(--ring-c, var(--text-3));
-  /* 把弧摆到左上（彗星头原来 200° 那带），纯视觉摆放。 */
+  /* 起点角度（也是停转时的静态摆位）。keyframes 的 from 跟它一致，停了不跳。 */
   transform: rotate(200deg);
+  animation: avatar-ring-spin 1.8s ease-in-out infinite;
 }
 
-/* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ *//* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ */
+@keyframes avatar-ring-spin {
+  from {
+    transform: rotate(200deg);
+  }
+  to {
+    transform: rotate(560deg);
+  }
+}
+
+/* 外观设置里关了「头像动画」⇒ 环停住（弧还在，只是不转）。
+ *
+ * ⚠️ 位置必须在 `.agent-ring-busy` 之后（同层、同特异性，后者赢）。 */
+.agent-ring-still {
+  animation: none;
+}
+
+/* 系统级「减少动态效果」—— 无条件盖过任何 animation。
+ * 这不是口味，是可达性：前庭功能障碍的人被持续旋转的图形围住会真的不适。 */
+@media (prefers-reduced-motion: reduce) {
+  .agent-ring-busy {
+    animation: none;
+  }
+}
+
+/* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ */
 /**
  * 用它的是 `ChatPane.svelte` 浮条最左边那个任务胶囊（`procs.hasAny` 才渲染）。
  * 一条琥珀色短弧挂在按钮描边顶上，静态。
