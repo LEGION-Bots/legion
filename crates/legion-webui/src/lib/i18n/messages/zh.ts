@@ -155,8 +155,8 @@ export const zh = {
   chat: {
     empty: "还没有消息",
     placeholder: "说点什么…",
-    /** A 阶段语音识别的 mock 回填文本（B 阶段接真 ASR 后删） */
-    voiceMockResult: "好的，把这段语音转成文字填进来。",
+    voiceErrorTooLong: "录音超过 120 秒，没送识别，请重说短一点",
+    voiceErrorGeneric: "语音识别失败，请重试",
     attach: "附件",
     send: "发送",
     /**

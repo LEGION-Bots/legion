@@ -93,8 +93,8 @@ export const en: Messages = {
   chat: {
     empty: "No messages yet",
     placeholder: "Say something…",
-    /** A 阶段语音识别的 mock 回填文本（B 阶段接真 ASR 后删） */
-    voiceMockResult: "OK, here is the text from that voice message.",
+    voiceErrorTooLong: "Recording exceeded 120s — nothing was sent; please try a shorter one",
+    voiceErrorGeneric: "Voice recognition failed, please try again",
     attach: "Attach",
     send: "Send",
     stop: "Stop generating",

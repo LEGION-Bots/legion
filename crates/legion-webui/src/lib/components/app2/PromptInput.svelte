@@ -34,12 +34,14 @@
    */
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { ArrowUp, Square, Mic } from "@lucide/svelte";
+  import { ArrowUp, Square, Mic, LoaderCircle } from "@lucide/svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getHotkeyStore } from "$lib/hotkeys/index.svelte";
   import { parseCombo, matchesCombo } from "$lib/hotkeys/combo";
   import { VoiceHoldMachine } from "$lib/voice/voice-hold";
-  import { createLevelReader } from "$lib/voice/level-reader";
+  import { createRecorder } from "$lib/voice/recorder";
+  import { encodeWav, bytesToBase64, WAV_SAMPLE_RATE } from "$lib/voice/wav-encoder";
+  import { ipc } from "$lib/ipc";
   import { onDestroy } from "svelte";
 
   let {
@@ -61,7 +63,7 @@
   const VOICE_CMD = "input.voiceInput";
   const store = getHotkeyStore();
   const machine = new VoiceHoldMachine();
-  const reader = createLevelReader();
+  const recorder = createRecorder();
 
   let text = $state("");
   let el = $state<HTMLTextAreaElement | null>(null);
@@ -69,6 +71,10 @@
   let recording = $state(false);
   /** 平滑音量 0..1，驱动外圈 scale/opacity */
   let level = $state(0);
+  /** 松开后正在送 ASR 识别 —— 蒙版维持，显示转圈（零文字，跟定稿一致） */
+  let transcribing = $state(false);
+  /** 识别失败的错误提示（不回填，短暂显示） */
+  let voiceError = $state("");
 
   const canSend = $derived(text.trim().length > 0 && !streaming && !disabled);
   /** 当前语音键位的可读文本（设置里改了会自动跟着变，供 aria/提示用） */
@@ -90,7 +96,7 @@
 
   onDestroy(() => {
     unwire();
-    reader.stop(); // 组件销毁时绝不漏一个开着的麦克风
+    recorder.stop(); // 组件销毁时绝不漏一个开着的麦克风
   });
 
   /**
@@ -133,6 +139,39 @@
     });
   }
 
+  /**
+   * 录音收尾：PCM → WAV → base64 → IPC 送 ASR → 覆盖回填。
+   *
+   * ⚠️ 失败一律**不回填**（保留用户原输入），把错误显示出来 —— 静默回填假文本
+   *    比不识别更坏。transcribing 状态让蒙版在等待期间维持、显示转圈。
+   * ⚠️ 校验时长上限（120s）在前端先挡一道，别让后端白收一次再拒。
+   */
+  async function finishVoice(pcm: Float32Array) {
+    const secs = pcm.length / WAV_SAMPLE_RATE;
+    if (secs > 120) {
+      voiceError = t().chat.voiceErrorTooLong;
+      return;
+    }
+    transcribing = true;
+    try {
+      const wav = encodeWav(pcm, WAV_SAMPLE_RATE);
+      const res = (await ipc.call("transcribeAudio", {
+        wavBase64: bytesToBase64(wav),
+      })) as { text?: string; error?: string };
+      if (res && typeof res.text === "string" && res.text.trim()) {
+        text = res.text; // 覆盖（跟定稿一致，不追加）
+        queueMicrotask(autosize);
+      } else {
+        voiceError = res?.error || t().chat.voiceErrorGeneric;
+      }
+    } catch (err) {
+      // IPC reject（没登录 / 网络等）—— Tauri 把 Err(String) 变成一个字符串
+      voiceError = typeof err === "string" && err ? err : t().chat.voiceErrorGeneric;
+    } finally {
+      transcribing = false;
+    }
+  }
+
   /** 执行状态机吐出的动作 —— 组件只做 DOM/媒体，不做判断 */
   function apply(action: ReturnType<VoiceHoldMachine["handle"]>, e: KeyboardEvent) {
     switch (action.type) {
@@ -147,21 +186,26 @@
         return;
       case "record-start":
         e.preventDefault();
+        voiceError = "";
+        transcribing = false;
         recording = true;
         level = 0;
         void store.exec(VOICE_CMD); // 让外部监听也能感知「语音开始」（handler 是 noop）
-        void reader.start((v) => (level = v));
+        void recorder.start((v) => (level = v));
         return;
-      case "record-stop":
-        reader.stop();
+      case "record-stop": {
+        // stop 返回录到的 PCM；失焦取消（fill=false）就停麦不送识别
+        const pcm = recorder.stop();
         recording = false;
         level = 0;
-        if (action.fill) {
-          // A 阶段 mock：固定文本覆盖输入框。B 阶段换成真 ASR tool 结果。
-          text = t().chat.voiceMockResult;
-          queueMicrotask(autosize);
+        if (!action.fill) return;
+        if (pcm.length === 0) {
+          // 没采到音频（没授权 / 太短）：不识别，保留原输入
+          return;
         }
+        void finishVoice(pcm);
         return;
+      }
     }
   }
 
@@ -239,25 +283,36 @@
     />
 
     <!-- 录音蒙版：只覆盖输入框本体，零文字，居中麦克风 + 随音量起伏的外圈 -->
-    {#if recording}
+    <!-- 识别中维持蒙版，核心换转圈（定稿的零文字约束不变） -->
+    {#if recording || transcribing}
       <div
         class="bg-background/70 absolute inset-0 flex items-center justify-center rounded-xl backdrop-blur-sm"
         aria-hidden="true"
         data-testid="voice-recording-veil"
       >
         <div class="relative grid size-14 place-items-center">
-          <!-- 外圈：transform/opacity 随音量，GPU 友好；scale 从 1 起，不塌成 0 -->
+          <!-- 外圈：录音时随音量起伏；识别中停在基础大小 -->
           <div
             class="border-primary absolute inset-0 rounded-full"
-            style={`transform: scale(${(1 + level * 0.55).toFixed(3)}); opacity: ${(0.35 + level * 0.6).toFixed(3)}`}
+            style={`transform: scale(${(1 + (transcribing ? 0 : level) * 0.55).toFixed(3)}); opacity: ${(transcribing ? 0.7 : 0.35 + level * 0.6).toFixed(3)}`}
           ></div>
-          <!-- 核心麦克风 -->
+          <!-- 核心：录音=麦克风；识别中=转圈 -->
           <div
             class="bg-primary text-primary-foreground grid size-10 place-items-center rounded-full"
           >
-            <Mic class="size-5" />
+            {#if transcribing}
+              <LoaderCircle class="size-5 animate-spin" />
+            {:else}
+              <Mic class="size-5" />
+            {/if}
           </div>
         </div>
+      </div>
+    {/if}
+
+    {#if voiceError}
+      <div class="text-destructive absolute -top-6 left-1 text-xs" data-testid="voice-error">
+        {voiceError}
       </div>
     {/if}
 
