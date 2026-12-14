@@ -1102,6 +1102,10 @@ export const mockHandlers: MockHandlers = {
   castClose: async () => {
     await maybeDelay();
   },
+  /** 用户真正关 tab ✕ 退浏览器实例 —— 快通道没有真浏览器，空操作即可（真实现在 Rust）。 */
+  castCloseTab: async () => {
+    await maybeDelay();
+  },
   /**
    * Phase3 导航控制面 —— 快通道**必须报错**，不返回假成功。
    *

@@ -26,6 +26,7 @@ import {
   appIdOfTarget,
   attachmentDelta,
   blankTab,
+  BROWSER_CAST_APP_ID,
   closeTabById as closeTabByIdPure,
   deriveView,
   findAppTab,
@@ -628,6 +629,11 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
    * ⭐ **关掉一个 tab（按泊位 id）** —— 组件点 ✕ 走这里。
    *
    * 这是 tab 有独立 id 换来的好处：**同一个 app 开了两个 tab，关一个不会误伤另一个**。
+   *
+   * ⭐ 煊 2026-12-14 · **只有这里**（用户真正点 ✕）会退浏览器实例：关的是 browser-cast tab
+   * 时发 `castCloseTab`（停帧源 + 退实例）。切 agent 走的是另一条线（`agent/select` →
+   * `releaseAgent` + CastApp effect cleanup），只发 `castClose` 停帧源、不退实例 —— 两条
+   * 语义绝不混，这就是解读 B 的判据。
    */
   function closeTabById(tabId: TabId): void {
     const before = tabsOfActive();
@@ -638,6 +644,11 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
     // 只有装 app 的 tab 才需要问挂载；空白 tab 关掉不涉及任何连接
     const appId = target.target.kind === "app" ? target.target.appId : null;
     commitTabs(after, appId === null ? [] : [appId]);
+
+    // 只有真正关 browser-cast tab ✕ 才退实例；切 agent 不经过这里（走 releaseAgent/cleanup）。
+    if (appId === BROWSER_CAST_APP_ID && activeAgentId) {
+      void ipc.call("castCloseTab", { agent: activeAgentId });
+    }
   }
 
   /**

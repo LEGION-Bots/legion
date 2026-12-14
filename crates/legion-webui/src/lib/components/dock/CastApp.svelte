@@ -25,8 +25,11 @@
    * ## 生命周期（spec §3.3，viewer↔session 1:1）
    *
    * - `$effect` 跟踪 `agentId`：**切 agent → 旧 session close、新 session start**。
-   * - 组件卸载（关 tab / 收起右栏重挂）→ cleanup 里 `close` 停帧泵。
-   * - ⚠️ **切聊天不破坏宿主浏览器会话** —— close 只停帧流，不动浏览器/profile。
+   * - 组件卸载 → cleanup 里 `close` 停帧泵。
+   * - ⚠️ **切聊天不破坏宿主浏览器会话** —— 这里的 `close` 只停帧流，不动浏览器/profile。
+   * - ⭐ 退浏览器实例（煊 2026-12-14 解读 B）**不在 cleanup 里**：只有用户真正点 tab ✕
+   *   （workbench store 的 `closeTabById` 判是 browser-cast）才发 `castCloseTab` 退实例。
+   *   收起右栏重挂、切 agent 都不退 —— 别把退实例挪进 cleanup，否则切走就误退。
    *
    * ## 地址栏：打开投屏后回填浏览器当前地址（2026-12-11 煊报不一致后补）
    *
@@ -107,7 +110,7 @@
         if (state.status === "ready" && agentId === id) void syncAddress(id);
       }),
     );
-    // cleanup：这个 agent 的 viewer 关了 / 切走了 ⇒ 停帧泵（不动浏览器）
+    // cleanup：切 agent / 收起重挂 ⇒ 只停帧泵（不动浏览器）；真正关 tab ✕ 的退实例由 store 的 closeTabById 发 castCloseTab
     return () => {
       untrack(() => void store.close(id));
     };
