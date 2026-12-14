@@ -34,7 +34,7 @@
  * | markdown | 念吗 | 为什么 |
  * |---|---|---|
  * | 正文、标题、列表、引用块 | ✅ 文字 | |
- * | `**强调**` | ✅ 文字；**它所在的整块（一行/一段）**进「重点」集 | 智能模式靠它挑重点（煊 2026-12-14：**按行念**，不拆成碎片） |
+ * | `**强调**` | ✅ 文字；**它所在的那一行**进「重点」集 | 智能模式靠它挑重点（煊 2026-12-14：**按行念**，不拆成碎片） |
  * | `> [!NOTE]` … callout | ✅ **整块**文字，且整块进「重点」集 | 同上（整块都是提醒） |
  * | `*斜体*` / `~~删除线~~` | ✅ 文字，**不**进重点 | 斜体太常见，拿来挑重点全是噪音 |
  * | 行内 `` `code` `` | ✅ 文字 | 多半是名词/命令名，念出来还能听 |
@@ -47,16 +47,22 @@
  * | `---` 分隔线 / 空行 | ❌ | |
  *
  * # 「重点」的粒度：**整块**，不是强调内那几个字
+
+ * 煊 2026-12-14：「带重点的那行念出来。按行念而不是按符号边界，不会割裂成碎片」，
+ * 又钉了一次口径：「**就是按 md 的行概念，不是 html 渲染的行概念 —— 换行只是渲染视觉**」。
  *
- * 煊 2026-12-14：「带重点的那行念出来。按行念而不是按符号边界，不会割裂成碎片」。
+ * ⇒ 行 = **markdown 源里用 `\n` 分隔的一行**（软换行 = text token 里的 `\n`，
+ * 硬换行 = `br`）：
  *
- * ⇒ 一段里只要含一个 `**强调**`，`highlights` 里就放下**整段**（标题 / 列表项 /
- * 引用块同理）；callout 仍是整块——本来就是重点。
- * `*斜体*` / `~~删除线~~` 不让所在块入选（太常见，全是噪音）。
+ * - 一行里只要含一个 `**强调**`，`highlights` 里就放**这一整行**
+ * - 一行里可以含很多字（不是只抠 strong 那几个字）；
+ * - 同一段里换行写的**各算一行** —— 只管 md 的行，**不管**界面上自动折出来的行
+ * - 列表项 / 标题：一行就是一行，不特殊。
  *
- * ⚠️ 「一行」这里是 markdown 的**块**（paragraph / 标题 / 列表项 / callout）：
- *    段内的 `\n` 是软换行，界面上渲染出来就是同一行（自动折行），所以按块
- *    切跟眼睛看到的一致；按符号边界抠 strong 会只剩干巴巴几个字，跟上下文割开。
+ * `*斜体*` / `~~删除线~~` 不让所在行入选（太常见，全是噪音）。
+ * callout 仍是**整块**进重点（本来就是提醒，块内不再逐行划）。
+ *
+ * ⚠️ 别改回「按块（段）」：段内是软换行时，md 里明明是几行，按块会让整段都念。
  *
  * # 计费字符的闸（`too-long`）
  *
@@ -95,7 +101,7 @@ export type TtsMode = "manual" | "auto" | "smart";
 export type SpeechText = {
   /** 全文（剥过记号、去代码/表格/选项） —— `manual` / `auto` / `smart` ≤ 阈值 念它 */
   all: string;
-  /** 重点（含 `**强调**` 的**整块** + callout 块）—— `smart` ＞ 阈值 念它 */
+  /** 重点（含 `**强调**` 的那一整行 + callout 块）—— `smart` ＞ 阈值 念它 */
   highlights: string;
   /** `all` 的字数（**码点，不含空白**）—— 智能模式的阈值判据 */
   allChars: number;
@@ -127,8 +133,13 @@ type Ctx = {
   highlights: string[];
   /** 已经在 callout 里 ⇒ 里面的 `**强调**` 不再单独进集（整块已经进了） */
   inCallout: boolean;
-  /** 当前正在拼的这一块里见过 `**强调**` 没有 —— 块拼完后据此决定要不要整块进重点 */
-  blockHasStrong: boolean;
+};
+
+/** 一「行」= markdown 源里的一行（`\n` 分隔）—— **不是**界面上自动折出来的那一行 */
+type MdLine = {
+  text: string;
+  /** 这一行里有没有 `**强调**` ⇒ 整行进「重点」集 */
+  strong: boolean;
 };
 
 function isAskOption(t: AnyToken): boolean {
@@ -138,36 +149,50 @@ function isAskOption(t: AnyToken): boolean {
 }
 
 // ══════════════════════════════════════════════════════════════
-//  inline：拼文字 + 收重点
+//  inline：按 **md 行**摊平（`lines` 的最后一项是当前行）
 // ══════════════════════════════════════════════════════════════
 
-function inlineText(tokens: AnyToken[] | undefined, ctx: Ctx): string {
-  let out = "";
+/** 往当前行追字；字里带 `\n`（软换行）就另起一行 */
+function appendText(lines: MdLine[], s: string): void {
+  const parts = s.split("\n");
+  lines[lines.length - 1].text += parts[0];
+  for (let i = 1; i < parts.length; i++) lines.push({ text: parts[i], strong: false });
+}
+
+function inlineWalk(tokens: AnyToken[] | undefined, ctx: Ctx, lines: MdLine[]): void {
   for (const t of tokens ?? []) {
     switch (t.type) {
       case "text":
       case "escape":
       case "codespan":
-        out += t.text ?? "";
+        // 软换行：marked 把 `\n` 留在 text token 里（不是 br）
+        appendText(lines, t.text ?? "");
         break;
       case "strong": {
-        const inner = inlineText(t.tokens, ctx);
-        // ⚠️ 只**标记**这一块含重点，不把 strong 内那几个字抠出来进集 ——
-        //    煊 2026-12-14：整块/整行念，别割成碎片（块拼完后由 emitBlock 整块推）
-        if (!ctx.inCallout && inner.trim() !== "") ctx.blockHasStrong = true;
-        out += inner;
+        // ⚠️ 只**标记强调所在的那一行**，不把 strong 内那几个字抠出来进集 ——
+        //    煊 2026-12-14：按 md 行念，别割成碎片（整行由 emitBlock 推）
+        const from = lines.length - 1;
+        const fromLen = lines[from].text.length;
+        inlineWalk(t.tokens, ctx, lines);
+        if (!ctx.inCallout) {
+          for (let i = from; i < lines.length; i++) {
+            const seg = i === from ? lines[i].text.slice(fromLen) : lines[i].text;
+            if (seg.trim() !== "") lines[i].strong = true;
+          }
+        }
         break;
       }
       case "em":
       case "del":
-        out += inlineText(t.tokens, ctx);
+        inlineWalk(t.tokens, ctx, lines);
         break;
       case "link":
         // 选项（legion://ask）是拿来点的，不是听的 ⇒ 连文案一起跳过
-        if (!isAskOption(t)) out += inlineText(t.tokens, ctx);
+        if (!isAskOption(t)) inlineWalk(t.tokens, ctx, lines);
         break;
       case "br":
-        out += "\n";
+        // 硬换行（行尾两空格 / `\`）—— md 里也是另起一行
+        lines.push({ text: "", strong: false });
         break;
       case "image":
       case "html":
@@ -176,30 +201,31 @@ function inlineText(tokens: AnyToken[] | undefined, ctx: Ctx): string {
       default:
         // 不认识的 inline token：有 tokens 就递归进去，只有 text 就用 text。
         // （宁可漏一层壳，也不要把正文丢了 —— 同 render-bubble 的「不丢内容」判据）
-        out += t.tokens ? inlineText(t.tokens, ctx) : (t.text ?? "");
+        if (t.tokens) inlineWalk(t.tokens, ctx, lines);
+        else appendText(lines, t.text ?? "");
         break;
     }
   }
-  return out;
 }
 
 // ══════════════════════════════════════════════════════════════
-//  block：一块一块往 out 里推（每块就是一行）
+//  block：一块一块往 out 里推（块里的**每一 md 行**各推一条）
 // ══════════════════════════════════════════════════════════════
 
 /**
- * 把一个「块」（标题 / 段 / 列表项）的 inline 拼成一行文本。
+ * 把一个「块」（标题 / 段 / 列表项）的 inline 摊成 md 行，**逐行**推。
  *
- * 块里含 `**强调**` ⇒ **整块**同时进 `highlights`（「按行念，不拆碎片」）。
- * blockHasStrong 是**每块复位**的：上一块有重点不会漏到下一块去。
+ * 行里含 `**强调**` ⇒ **这一整行**进 `highlights`（「按 md 行念，不拆碎片」）。
  */
 function emitBlock(tokens: AnyToken[] | undefined, ctx: Ctx, out: string[]): void {
-  // ⚠️ 进块前先复位：上一块的「有重点」不能漏到这一块
-  ctx.blockHasStrong = false;
-  const s = inlineText(tokens, ctx).trim();
-  if (!s) return;
-  out.push(s);
-  if (ctx.blockHasStrong && !ctx.inCallout) ctx.highlights.push(s);
+  const lines: MdLine[] = [{ text: "", strong: false }];
+  inlineWalk(tokens, ctx, lines);
+  for (const l of lines) {
+    const s = l.text.trim();
+    if (!s) continue;
+    out.push(s);
+    if (l.strong && !ctx.inCallout) ctx.highlights.push(s);
+  }
 }
 
 function blockText(tokens: AnyToken[], ctx: Ctx, out: string[]): void {
@@ -291,7 +317,7 @@ export function billingChars(text: string): number {
 export function extractSpeech(source: string): SpeechText {
   ensureMarked();
   const tokens = (marked.lexer(source ?? "") ?? []) as unknown as AnyToken[];
-  const ctx: Ctx = { highlights: [], inCallout: false, blockHasStrong: false };
+  const ctx: Ctx = { highlights: [], inCallout: false };
   const blocks: string[] = [];
   blockText(tokens, ctx, blocks);
 
