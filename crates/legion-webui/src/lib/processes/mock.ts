@@ -49,6 +49,9 @@ const WATCHDOG_DEFS: WatchdogRow[] = [
     command: "gh pr checks 1498 --watch",
     intervalSecs: 30,
     runningForSecs: 5 * 60 + 3,
+    // i18n-exempt: mock 的 agent id（不是界面文案）—— 两条给不同归属，
+    // 快通道里才能验「只点亮自己的头像、不误亮别人」
+    agent: "adai",
   },
   {
     // i18n-exempt: 同上
@@ -56,6 +59,7 @@ const WATCHDOG_DEFS: WatchdogRow[] = [
     command: "test -f dist/app.wasm",
     intervalSecs: 120,
     runningForSecs: 21 * 60 + 40,
+    agent: "t2",
   },
 ];
 
@@ -270,7 +274,11 @@ export const processesMockHandlers = {
       throw new Error("读不到看门狗 registry（mock 的 error 场景）");
     }
     if (scenario === "empty") return [];
-    return WATCHDOG_DEFS.filter((w) => !killedWatchdogs.has(w.tag));
+    // 跟同文件 listProcesses、真后端 list_rows_inner 对齐：agent 为空 ⇒ 全量；否则只给本人的。
+    // 不然快通道里「只点亮自己头像」验到的跟真机不一致。
+    return WATCHDOG_DEFS.filter(
+      (w) => !killedWatchdogs.has(w.tag) && (!args.agent || w.agent === args.agent),
+    );
   },
 
   /** 按 tag 停掉看门狗，返回停之前那条快照（跟 Rust `stop()` 同语义）。 */

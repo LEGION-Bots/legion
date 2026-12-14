@@ -41,7 +41,7 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { LiveProcess } from "$lib/processes/model";
+import type { LiveProcess, WatchdogRow } from "$lib/processes/model";
 
 /**
  * 轮询间隔。
@@ -71,6 +71,12 @@ export function createBackgroundRings(pollMs: number = BACKGROUND_RING_POLL_MS) 
    */
   let rows = $state<LiveProcess[]>([]);
 
+  /**
+   * 全部 agent 的活跃 watchdog（看门狗在独立 registry，不在 `listProcesses`）。
+   * 初值 `[]` 同 rows：首帧空 ⇒ 环不转，拉到后该转的自己转，没有闪烁。
+   */
+  let watchdogs = $state<WatchdogRow[]>([]);
+
   let timer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -95,9 +101,17 @@ export function createBackgroundRings(pollMs: number = BACKGROUND_RING_POLL_MS) 
     inflight = true;
     try {
       // `agent: null` = 全部（`list_live(None)`），见 contract.ts 的注释
-      rows = await ipc.call("listProcesses", { agent: null });
-    } catch {
-      // 见上面「失败不清空」
+      try {
+        rows = await ipc.call("listProcesses", { agent: null });
+      } catch {
+        // 见上面「失败不清空」—— 两条流各自保住上一次的真相，互不影响
+      }
+      // 看门狗独立 registry，不在进程表 —— 单独一条流拉（agent: null = 全量）
+      try {
+        watchdogs = await ipc.call("listWatchdogs", { agent: null });
+      } catch {
+        // 同上：读不到 watchdog 不代表「没人挂看门狗」，保住上一拍
+      }
     } finally {
       inflight = false;
     }
@@ -127,6 +141,10 @@ export function createBackgroundRings(pollMs: number = BACKGROUND_RING_POLL_MS) 
     /** 最新的全量活任务（判据的入参，见 `phase.ts::hasLiveBackground`） */
     get rows() {
       return rows;
+    },
+    /** 最新的全量活跃 watchdog（判据入参，见 `phase.ts::hasActiveWatchdog`） */
+    get watchdogs() {
+      return watchdogs;
     },
     /** 现在在轮询没（调试 / 测试用） */
     get running() {

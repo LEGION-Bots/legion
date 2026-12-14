@@ -44,6 +44,13 @@ export interface WatchdogRow {
   intervalSecs: number;
   /** 已经跑了多久（秒，Rust 单调时钟算好） */
   runningForSecs: number;
+  /**
+   * ⭐ 发起的 agent —— 侧栏 avatar 环按它过滤（watchdog 活跃时点亮自己的头像）。
+   *
+   * 归属在 Rust core 填好（`watchdog::list_rows_inner`），前端只用它过滤、不猜。
+   * 真相源：`crates/legion-core/src/processes/watchdog.rs` 的 `WatchdogRow`。
+   */
+  agent: string;
 }
 
 /**

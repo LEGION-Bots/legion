@@ -34,7 +34,12 @@
  */
 
 import type { AssistantTurn } from "$lib/chat/reducer";
-import type { LiveProcess, ProcessKind, ProcessStatus } from "$lib/processes/model";
+import type {
+  LiveProcess,
+  ProcessKind,
+  ProcessStatus,
+  WatchdogRow,
+} from "$lib/processes/model";
 
 /**
  * 六个状态 —— 跟 `open-bot-avatar` 的 `AvatarState` **一一对应**。
@@ -304,12 +309,42 @@ export function hasLiveBackground(
 }
 
 /**
- * ⭐⭐ **侧栏那道环转不转** —— 两路输入的**或**。
+ * ⭐ **这个 agent 还有没有活跃的 watchdog 监听**（侧栏环的第四路输入）。
+ *
+ * ## ⚠️ 这跟 `BACKGROUND_KINDS` 排除的 `watchdog` 不是一回事
+ *
+ * `hasLiveBackground` 里排除的那种 `watchdog` 是 `ProcessKind`（进程表里的
+ * **常驻进程类型**，规划中、永远在跑）—— 拿恒真量点「此刻」的灯是假话。
+ *
+ * 这里的是 `watchdog_start` 起的**条件监听**：活在独立 registry、不在进程表，
+ * **达成 / 超时 / 失败即自动清**。它有明确的活跃期，是「此刻」量，不是常驻量。
+ * 用户拍板「跟后台进程同一个灯」——活跃期间环该转，跟 bash / subagent 同理。
+ *
+ * ## 为什么前端不判状态
+ *
+ * `WatchdogRow` 没有 status 字段：**后端 `list()` 只返回活跃项**（registry 自动清），
+ * 拉到的每一行都「还活着」。前端只按 `agent` 过滤归属（业务判断在 core 填好），
+ * 不猜状态、不看时长。
+ */
+export function hasActiveWatchdog(
+  rows: readonly WatchdogRow[] | null | undefined,
+  agentId: string,
+): boolean {
+  if (!rows || rows.length === 0) return false;
+  return rows.some((w) => w.agent === agentId);
+}
+
+/**
+ * ⭐⭐ **侧栏那道环转不转** —— 四路输入的**或**。
  *
  * ```
  * isBusy(turn)                       ← 一轮还在跑（老判据）
  *        ∨
- * hasLiveBackground(rows, agentId)   ← 后台任务还活着（本 issue 加的）
+ * hasLiveBackground(rows, agentId)   ← 后台任务还活着（#972）
+ *        ∨
+ * isBusyPhase(livePhase)             ← 没打开过的会话也在跑（#1109）
+ *        ∨
+ * hasActiveWatchdog(watchdogs, id)   ← 活跃的 watchdog 监听（本 issue）
  *        =
  * 环转不转
  * ```
@@ -350,6 +385,17 @@ export function isRingBusy(
    * 省略 / `undefined` ⇒ 行为与 #972 时**逐字一致**（老调用点不受影响）。
    */
   livePhase?: LivePhase | null,
+  /**
+   * 第四路：活跃的 watchdog 监听（全量拉回、带 agent 归属）。
+   *
+   * 省略 / `undefined` ⇒ 返回与旧版逐字一致（老调用点、回归测试不受影响）。
+   */
+  watchdogs?: readonly WatchdogRow[] | null,
 ): boolean {
-  return isBusy(turn) || hasLiveBackground(rows, agentId) || isBusyPhase(livePhase);
+  return (
+    isBusy(turn) ||
+    hasLiveBackground(rows, agentId) ||
+    isBusyPhase(livePhase) ||
+    hasActiveWatchdog(watchdogs, agentId)
+  );
 }

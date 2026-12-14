@@ -1299,6 +1299,8 @@ const drafts = createDraftStore();
                     a.id,
                     /* 第三条输入：没打开过的会话只能靠它（issue #1109） */
                     liveAgents.phaseOf(a.id),
+                    /* 第四条输入：活跃的 watchdog 监听（跟后台任务同一盏灯） */
+                    bgRings.watchdogs,
                   )}
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
@@ -1652,12 +1654,14 @@ const drafts = createDraftStore();
 
                         ## 什么时候出现（`busy`）
 
-                        两路输入的**或**（`isRingBusy`，见 `phase.ts`）：
+                        四路输入的**或**（`isRingBusy`，见 `phase.ts`）：
 
                         | 输入 | 含义 |
                         |---|---|
                         | `isBusy(turn)` | `thinking` / `working` —— 一轮还在跑 |
                         | `hasLiveBackground(rows, a.id)` | 这个 agent 还有 `bash` / `subagent` 后台任务活着 |
+                        | `isBusyPhase(liveAgents.phaseOf(a.id))` | 没打开过的会话也在跑（事件流兜底） |
+                        | `hasActiveWatchdog(watchdogs, a.id)` | 这个 agent 挂着活跃的 watchdog 监听 |
 
                         `done` / `blocked` 是**演出来的事件**（见 `LiveAgentAvatar`），
                         不是「在干活」，所以不出现。
@@ -1683,7 +1687,8 @@ const drafts = createDraftStore();
                         ## 数据从哪来
 
                         `bgRings`（`$lib/avatar/background-ring.svelte.ts`）——每 5 秒
-                        `listProcesses({ agent: null })` 拉**全部** agent 的活任务。
+                        `listProcesses({ agent: null })` 拉**全部** agent 的活任务，
+                        `listWatchdogs({ agent: null })` 拉**全部** agent 的活跃 watchdog。
                         不是 `ChatPane` 那个 store：它的 `agentId` 绑在当前会话上。
 
                         ⚠️ 这里**不用** `LiveAgentAvatar` 内部那个降级过的 phase：
