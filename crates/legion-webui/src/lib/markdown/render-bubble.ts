@@ -702,7 +702,17 @@ const CALLOUT_EXTENSION: TokenizerAndRendererExtension = {
   },
 };
 
-function ensureMarked() {
+/**
+ * 把 marked 的扩展（callout / math / 协议过滤）挂到**全局的 marked 实例**上 —— 只跑一次。
+ *
+ * ⚠️ 导出它是为了 #1509 的**朗读文本抽取**（`$lib/chat/tts-text`）：
+ *    那条路也走 `marked.lexer`，要的正是**同一套**扩展 ——
+ *    不调这一下，`> [!NOTE]` 只是个普通 blockquote（`[!NOTE]` 会被当成正文念出来），
+ *    而界面上它渲染成有色 callout ⇒ 「看到的」和「念的」两套。
+ *
+ * ⚠️ 别在别处再 `marked.use` 一份扩展 —— 那就是第二份真相源。
+ */
+export function ensureMarked() {
   if (configured) return;
   // ⚠️ 语言注册已经挪到 `$lib/code/hljs.ts` 的**模块加载期**（import 进去就必然注过），
   //    这里不再需要显式调用 —— 以前漏掉那一行的症状是「class 对了但里面是纯文本」。
