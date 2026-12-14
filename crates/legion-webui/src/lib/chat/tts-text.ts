@@ -34,8 +34,8 @@
  * | markdown | 念吗 | 为什么 |
  * |---|---|---|
  * | 正文、标题、列表、引用块 | ✅ 文字 | |
- * | `**强调**` | ✅ 文字，且**进「重点」集** | 智能模式靠它挑重点 |
- * | `> [!NOTE]` … callout | ✅ **整块**文字，且**进「重点」集** | 同上（整块都是提醒） |
+ * | `**强调**` | ✅ 文字；**它所在的整块（一行/一段）**进「重点」集 | 智能模式靠它挑重点（煊 2026-12-14：**按行念**，不拆成碎片） |
+ * | `> [!NOTE]` … callout | ✅ **整块**文字，且整块进「重点」集 | 同上（整块都是提醒） |
  * | `*斜体*` / `~~删除线~~` | ✅ 文字，**不**进重点 | 斜体太常见，拿来挑重点全是噪音 |
  * | 行内 `` `code` `` | ✅ 文字 | 多半是名词/命令名，念出来还能听 |
  * | 链接 | ✅ **只念文案**（不念 href） | |
@@ -45,6 +45,18 @@
  * | 图片 `![说明](x)` | ❌ | 念「说明」不如看图 |
  * | 原始 HTML | ❌ | 界面里是转义文字，来源多半是外部文本 |
  * | `---` 分隔线 / 空行 | ❌ | |
+ *
+ * # 「重点」的粒度：**整块**，不是强调内那几个字
+ *
+ * 煊 2026-12-14：「带重点的那行念出来。按行念而不是按符号边界，不会割裂成碎片」。
+ *
+ * ⇒ 一段里只要含一个 `**强调**`，`highlights` 里就放下**整段**（标题 / 列表项 /
+ * 引用块同理）；callout 仍是整块——本来就是重点。
+ * `*斜体*` / `~~删除线~~` 不让所在块入选（太常见，全是噪音）。
+ *
+ * ⚠️ 「一行」这里是 markdown 的**块**（paragraph / 标题 / 列表项 / callout）：
+ *    段内的 `\n` 是软换行，界面上渲染出来就是同一行（自动折行），所以按块
+ *    切跟眼睛看到的一致；按符号边界抠 strong 会只剩干巴巴几个字，跟上下文割开。
  *
  * # 计费字符的闸（`too-long`）
  *
@@ -83,7 +95,7 @@ export type TtsMode = "manual" | "auto" | "smart";
 export type SpeechText = {
   /** 全文（剥过记号、去代码/表格/选项） —— `manual` / `auto` / `smart` ≤ 阈值 念它 */
   all: string;
-  /** 重点（`**强调**` + callout 块） —— `smart` ＞ 阈值 念它 */
+  /** 重点（含 `**强调**` 的**整块** + callout 块）—— `smart` ＞ 阈值 念它 */
   highlights: string;
   /** `all` 的字数（**码点，不含空白**）—— 智能模式的阈值判据 */
   allChars: number;
@@ -115,6 +127,8 @@ type Ctx = {
   highlights: string[];
   /** 已经在 callout 里 ⇒ 里面的 `**强调**` 不再单独进集（整块已经进了） */
   inCallout: boolean;
+  /** 当前正在拼的这一块里见过 `**强调**` 没有 —— 块拼完后据此决定要不要整块进重点 */
+  blockHasStrong: boolean;
 };
 
 function isAskOption(t: AnyToken): boolean {
@@ -138,7 +152,9 @@ function inlineText(tokens: AnyToken[] | undefined, ctx: Ctx): string {
         break;
       case "strong": {
         const inner = inlineText(t.tokens, ctx);
-        if (!ctx.inCallout && inner.trim() !== "") ctx.highlights.push(inner.trim());
+        // ⚠️ 只**标记**这一块含重点，不把 strong 内那几个字抠出来进集 ——
+        //    煊 2026-12-14：整块/整行念，别割成碎片（块拼完后由 emitBlock 整块推）
+        if (!ctx.inCallout && inner.trim() !== "") ctx.blockHasStrong = true;
         out += inner;
         break;
       }
@@ -171,16 +187,32 @@ function inlineText(tokens: AnyToken[] | undefined, ctx: Ctx): string {
 //  block：一块一块往 out 里推（每块就是一行）
 // ══════════════════════════════════════════════════════════════
 
+/**
+ * 把一个「块」（标题 / 段 / 列表项）的 inline 拼成一行文本。
+ *
+ * 块里含 `**强调**` ⇒ **整块**同时进 `highlights`（「按行念，不拆碎片」）。
+ * blockHasStrong 是**每块复位**的：上一块有重点不会漏到下一块去。
+ */
+function emitBlock(tokens: AnyToken[] | undefined, ctx: Ctx, out: string[]): void {
+  // ⚠️ 进块前先复位：上一块的「有重点」不能漏到这一块
+  ctx.blockHasStrong = false;
+  const s = inlineText(tokens, ctx).trim();
+  if (!s) return;
+  out.push(s);
+  if (ctx.blockHasStrong && !ctx.inCallout) ctx.highlights.push(s);
+}
+
 function blockText(tokens: AnyToken[], ctx: Ctx, out: string[]): void {
   for (const t of tokens) {
     switch (t.type) {
       case "heading":
       case "paragraph":
-      case "text": {
-        const s = inlineText(t.tokens, ctx).trim();
-        if (s) out.push(s);
+        emitBlock(t.tokens, ctx, out);
         break;
-      }
+      case "text":
+        if (t.tokens) emitBlock(t.tokens, ctx, out);
+        else if ((t.text ?? "").trim() !== "") out.push((t.text ?? "").trim());
+        break;
       case "blockquote":
         blockText(t.tokens ?? [], ctx, out);
         break;
@@ -259,7 +291,7 @@ export function billingChars(text: string): number {
 export function extractSpeech(source: string): SpeechText {
   ensureMarked();
   const tokens = (marked.lexer(source ?? "") ?? []) as unknown as AnyToken[];
-  const ctx: Ctx = { highlights: [], inCallout: false };
+  const ctx: Ctx = { highlights: [], inCallout: false, blockHasStrong: false };
   const blocks: string[] = [];
   blockText(tokens, ctx, blocks);
 

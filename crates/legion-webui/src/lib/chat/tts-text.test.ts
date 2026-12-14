@@ -15,15 +15,37 @@ describe("extractSpeech —— 剥记号 + 抽两份文本", () => {
   it("剥掉 md 记号：`**` / `#` / 反引号 都不进朗读文本", () => {
     const { all, highlights } = extractSpeech("## 结论\n\n这一轮**修了 A**。");
     expect(all).toBe("结论\n这一轮修了 A。");
-    expect(highlights).toBe("修了 A");
+    // ⭐ 整块（整段）进重点，不是只抠 strong 内那几个字
+    expect(highlights).toBe("这一轮修了 A。");
     expect(all).not.toContain("*");
     expect(all).not.toContain("#");
   });
 
-  it("强调（strong）进 highlights；斜体 / 行内代码**不**进", () => {
+  it("含 **强调** 的整段进 highlights（按行念，不拆碎片）；斜体 / 行内代码不入选", () => {
     const { all, highlights } = extractSpeech("这是 *斜体* 和 `code span`，还有**重点**。");
     expect(all).toBe("这是 斜体 和 code span，还有重点。");
-    expect(highlights).toBe("重点");
+    expect(highlights).toBe("这是 斜体 和 code span，还有重点。");
+  });
+
+  it("不含强调的相邻段落**不**跟着进重点（blockHasStrong 每块复位）", () => {
+    const { highlights } = extractSpeech("上一段没重点。\n\n本段有**重点**。\n\n下一段也没重点。");
+    expect(highlights).toBe("本段有重点。");
+  });
+
+  it("标题含强调 ⇒ 整个标题进重点", () => {
+    const { highlights } = extractSpeech("## 这一轮**修好了**");
+    expect(highlights).toBe("这一轮修好了");
+  });
+
+  it("列表项各自判：只有含强调的那一项入选（整项，不切碎片）", () => {
+    const { all, highlights } = extractSpeech("- 第一条\n- 第二条**加粗项**\n- 第三条");
+    expect(all).toBe("第一条\n第二条加粗项\n第三条");
+    expect(highlights).toBe("第二条加粗项");
+  });
+
+  it("强调只在被跳过的 ask 选项里 ⇒ 整段**不**入选（选项是点的不是听的）", () => {
+    const { highlights } = extractSpeech("正文。\n\n[**选我**](legion://ask)");
+    expect(highlights).toBe("");
   });
 
   it("callout 整块进 highlights，且 `[!NOTE]` 记号不被念", () => {
@@ -121,10 +143,20 @@ describe("pickSpeech —— 三种模式", () => {
     expect(pickSpeech(src, "smart")).toMatchObject({ speak: true, via: "all" });
   });
 
-  it("smart 301 字 ⇒ 只念重点", () => {
-    const src = "字".repeat(SMART_FULL_LIMIT) + "**重点**";
+  it("smart 301 字 ⇒ 只念重点（＝含强调的那一整段）", () => {
+    const src = "字".repeat(SMART_FULL_LIMIT) + "\n\n**重点**";
     const r = pickSpeech(src, "smart");
     expect(r).toMatchObject({ speak: true, via: "highlights", text: "重点" });
+  });
+
+  it("强调在长段中间 ⇒ 整段都念（按行念的代价：不会只剩几个字）", () => {
+    const src = "字".repeat(SMART_FULL_LIMIT) + "\n\n前面半句**重点**后面半句";
+    const r = pickSpeech(src, "smart");
+    expect(r).toMatchObject({
+      speak: true,
+      via: "highlights",
+      text: "前面半句重点后面半句",
+    });
   });
 
   it("smart ＞300 字且零重点 ⇒ 静音（no-highlight）", () => {
@@ -132,12 +164,12 @@ describe("pickSpeech —— 三种模式", () => {
     expect(r).toMatchObject({ speak: false, reason: "no-highlight" });
   });
 
-  it("smart ＞300 字，重点 = 强调 + callout", () => {
+  it("smart ＞300 字，重点 = 含强调的整段 + callout", () => {
     const src = "字".repeat(SMART_FULL_LIMIT) + "\n\n正文里**强调**\n\n> [!TIP]\n> 一句提醒";
     expect(pickSpeech(src, "smart")).toMatchObject({
       speak: true,
       via: "highlights",
-      text: "强调\n一句提醒",
+      text: "正文里强调\n一句提醒",
     });
   });
 
@@ -162,7 +194,7 @@ describe("pickSpeech —— 三种模式", () => {
   });
 
   it("billingChars 跟着选中的那份文本走（smart 只算重点，不算全文）", () => {
-    const src = "字".repeat(TTS_MAX_BILLING_CHARS / 2 + 1) + "**嗯**";
+    const src = "字".repeat(TTS_MAX_BILLING_CHARS / 2 + 1) + "\n\n**嗯**";
     const r = pickSpeech(src, "smart");
     expect(r).toMatchObject({ speak: true, via: "highlights", text: "嗯" });
   });
