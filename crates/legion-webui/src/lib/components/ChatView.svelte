@@ -53,7 +53,6 @@
   import { t } from "$lib/i18n/index.svelte";
   import { turnIdOf, isStreaming } from "$lib/chat/reducer";
   import { noteStreaming, type StreamBaseline } from "$lib/chat/stream-edge";
-  import { scrollDiag, type ScrollSnapshot } from "$lib/chat/scroll-diag";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { dayBreakIndices } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
@@ -264,32 +263,6 @@
     return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
   }
 
-  /**
-   * 切会话落位诊断：抓一条完整现场（只读，不改行为）。
-   *
-   * ⚠️ 全程 `untrack` —— 这个快照会在多个 `$effect` 里调，
-   *    若读 `messages` / `pinnedToBottom` 建了依赖，会把观测代码变成效应的触发源，
-   *    既改变时序又可能自锁。日志绝不能污染被测物。
-   */
-  function diagSnap(overrides?: Partial<ScrollSnapshot>): ScrollSnapshot {
-    return untrack(() => {
-      const el = scrollEl;
-      return {
-        key: resetKey,
-        // 缺省 = 同源（见 props 上 `messagesOwner` 的注释）
-        owner: messagesOwner ?? resetKey,
-        msgs: messages.length,
-        streaming: isStreaming(messages),
-        pinned: pinnedToBottom,
-        gap: el ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : -1,
-        top: el ? Math.round(el.scrollTop) : -1,
-        height: el ? Math.round(el.scrollHeight) : -1,
-        view: el ? Math.round(el.clientHeight) : -1,
-        ...overrides,
-      };
-    });
-  }
-
   /** 更新「在不在底部」（给父组件的 [↓] 按钮用） */
   function syncAtBottom() {
     atBottom = !scrollEl || distanceToBottom() <= JUMP_THRESHOLD;
@@ -467,9 +440,6 @@
     //    判据：**一个意图写一行，别让别的机制替你表达它。**
     pinnedToBottom = false;
     syncAtBottom();
-    // 这是「没到最新」的直接嫌疑人：把视口从底部顶到本轮提问处。
-    // 记下来才能区分「没跟上」和「被 turn-start 故意顶走」。
-    scrollDiag("turn-start", diagSnap(), { mid, delta: Math.round(delta) });
   }
 
   /**
@@ -752,32 +722,9 @@
   let lastResetKey = "";
   $effect(() => {
     if (resetKey === lastResetKey) return;
-    // ⚠️ 在改 pinned 之前抓现场：这一刻 messages 可能还是旧会话的、或还没到，
-    //    「切过去时在不在流、有几条消息」正是这次要查的东西。
-    scrollDiag("switch", diagSnap(), { prevKey: lastResetKey });
     lastResetKey = resetKey;
-    const switchedTo = resetKey;
     pinnedToBottom = true;
     void snapToBottom();
-    // 延时抓「最终落位」—— 用户报的病是「没到最新」，最终 gap 才是判据。
-    // 1.5s 覆盖 mermaid 异步渲染（实测 1.4s）；只读几何、不写 DOM，不改时序。
-    // 若期间又切了会话（key 变了）就不记，避免把 A 的落位记到 B 头上。
-    setTimeout(() => {
-      if (lastResetKey !== switchedTo) return;
-      scrollDiag("settle", diagSnap(), { afterMs: 1500 });
-    }, 1500);
-  });
-
-  // ── 吸底意图翻转（集中记，覆盖所有改 pinned 的地方）──
-  // 单独一个 $effect 监听 pinnedToBottom，比在每个赋值点插日志可靠：
-  // 改 pinned 的地方有 5 处（切会话 / 用户轮 / onScroll / turn-start / jump），逐个插会漏。
-  let lastPinned = true; // 与 pinnedToBottom 初值一致，避免启动瞬间记一条假翻转
-  $effect(() => {
-    const p = pinnedToBottom; // 唯一依赖：pinned 本身
-    const prev = lastPinned;
-    lastPinned = p; // 普通变量，不建依赖 ⇒ 不自锁
-    if (prev === p) return;
-    scrollDiag("pin-flip", diagSnap(), { from: prev, to: p });
   });
 
   // ── 滚动 / 用户意图 / 尺寸变化 ──
@@ -907,43 +854,16 @@
     //    见 props 上 `messagesOwner` 的注释。缺省 = 同源（单会话小场景）。
     const owner = messagesOwner ?? key;
     const flowing = isStreaming(messages);
-    // noteStreaming 会把基线更新成 flowing，所以先读出「上一帧是什么」再调。
-    const wasFlowing = streamBaseline.get(key) ?? false;
-
     /*
      * ⭐⭐ 错配帧：观测属于别人 ⇒ **整帧丢弃，什么都不写**（2026-12-11 煊真机）。
-     *
-     * 现场（`legion-2026-12-11.jsonl`，本地 09:40:19）：
-     *
-     * ```text
-     * switch      key=yan  msgs=16  strm=True   prevKey=paxc   ← 16 条是 paxc 的
-     * stream-edge key=yan  msgs=16  from=False to=True         ← 拿 paxc 的「在流」给 yan 记了 true
-     * stream-edge key=yan  msgs=23  strm=False from=True justEnded=True
-     * turn-start  key=yan  gap=566                             ← 视口被顶走
-     * ```
      *
      * 注意：这里不写基线、不造边沿、也不碰 `pinnedToBottom`。
      * 写 `false` 也是错的（会把「合法的历史」跟「帧 1 的垃圾」混成一样），
      * 不写才是对的 —— 帧 2 就是这个会话**第一次被观测**，天然无边沿。
-     *
-     * 记一条现场再走：不记的话下次排障又只能靠推理，而 `switch` 那条只在切人瞬间抓一次。
      */
-    if (owner !== key) {
-      scrollDiag("stream-edge", diagSnap(), {
-        from: wasFlowing,
-        to: flowing,
-        justEnded: false,
-        mismatched: true,
-      });
-      return;
-    }
+    if (owner !== key) return;
 
     const justEnded = noteStreaming(streamBaseline, key, owner, flowing);
-    // 只在状态真正变化 / turn 结束时记 —— 流式持续期间 flowing 一直是 true，
-    // 每帧记会刷屏且改变时序。这里记的是「边沿」，低频。
-    if (flowing !== wasFlowing || justEnded) {
-      scrollDiag("stream-edge", diagSnap(), { from: wasFlowing, to: flowing, justEnded });
-    }
 
     if (!justEnded) return;
     if (!scrollEl) return;
