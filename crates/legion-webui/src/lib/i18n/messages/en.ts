@@ -2121,6 +2121,18 @@ export const en: Messages = {
     newBadge: "New",
     /** Card "Go to" button: jump to the sender agent's chat. */
     gotoChat: "Go to chat",
+    /** Card is clickable (opens the full-message dialog) — hover hint. */
+    viewFull: "Click to view the full message",
+    /** Loading the full message in the dialog. */
+    detailLoading: "Loading full message…",
+    /** Loaded, but the message has no body (bodyText is null) — not an error. */
+    detailEmptyBody: "This message has no body",
+    /** Backend returned null: the message is no longer in the inbox (distinct from an error). */
+    detailMissing: "This message is no longer in your inbox",
+    /** Failed to load the full message (call threw) — kept distinct from "message is gone". */
+    detailError: (message: string) => `Failed to load the full message: ${message}`,
+    /** Close button at the bottom of the dialog. */
+    close: "Close",
   },
 
 };

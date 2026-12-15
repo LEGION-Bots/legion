@@ -129,3 +129,51 @@ describe("「你的消息」后台红点轮询 —— 只刷 unreadCount，不�
     expect(app).toContain("messagesStore.startUnreadWatcher()");
   });
 });
+
+describe("「你的消息」全文弹窗 —— 点卡片按 id 取全文（#1467 后续）", () => {
+  it("⭐ 点卡走 openDetail → messagesStore.loadDetail(m.id)，不是把 body 塞进列表", () => {
+    const p = stripComments(panel());
+    expect(p).toContain("messagesStore.loadDetail(m.id)");
+    expect(p).toMatch(/onclick=\{\(e\) => \{[\s\S]*?openDetail\(m\)/);
+  });
+
+  it("⭐ 里层「前往」按钮 stopPropagation —— 点它不能顺带把全文弹窗打开", () => {
+    const p = stripComments(panel());
+    expect(p).toMatch(/stopPropagation\(\);[\s\S]{0,40}gotoChat\(m\)/);
+  });
+
+  it("全文 dialog：正文走 MarkdownBody（全仓唯一 md 出口），不直接塞纯文本", () => {
+    const p = stripComments(panel());
+    expect(p).toContain("<MarkdownBody source={detail.bodyText} />");
+    expect(p).toContain('data-testid="message-detail-dialog"');
+  });
+
+  it("missing 与 error 分开说（后端 null ≠ 调用失败）", () => {
+    const p = stripComments(panel());
+    expect(p).toContain('detailPhase === "missing"');
+    expect(p).toContain('detailPhase === "error"');
+    expect(p).toContain("t().messages.detailMissing");
+    expect(p).toContain("t().messages.detailError(detailError)");
+  });
+
+  it("卡片键盘可达：role=button + tabindex + Enter/Space（同 TodoPanel 的卡片写法）", () => {
+    const p = stripComments(panel());
+    expect(p).toContain('role="button"');
+    expect(p).toContain("tabindex={0}");
+    expect(p).toContain("cardKeydown(e, m)");
+  });
+});
+
+describe("「你的消息」store.loadDetail —— 按 id 取全文，不碰列表状态", () => {
+  const store = () => readFileSync(new URL("./store.svelte.ts", import.meta.url), "utf8");
+
+  it("⭐ 调 userMessageDetail + messageId；不碰 items / unreadCount / state", () => {
+    const s = stripComments(store());
+    const body = s.match(/async function loadDetail\([^)]*\)[^{]*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(body).toContain('ipc.call("userMessageDetail"');
+    expect(body).toContain("messageId: id");
+    expect(body).not.toMatch(/\bitems\s*=/);
+    expect(body).not.toMatch(/\bunreadCount\s*=/);
+    expect(body).not.toMatch(/\bstate\s*=(?![=])/);
+  });
+});

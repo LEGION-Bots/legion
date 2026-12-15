@@ -32,7 +32,13 @@
  * 全算非 new。装上那天不会满屏「新」（煊认可的默认口径）。
  */
 import { ipc } from "$lib/ipc";
-import { isNewAt, markFresh, type UserInboxMessage, type FreshMessage } from "./model";
+import {
+  isNewAt,
+  markFresh,
+  type UserInboxDetail,
+  type UserInboxMessage,
+  type FreshMessage,
+} from "./model";
 
 /** 卡片渲染用的形状（model 里定义的纯类型别名，这里再导出供组件用）。 */
 export type DisplayMessage = FreshMessage;
@@ -154,6 +160,40 @@ async function pollUnread(): Promise<void> {
 const UNREAD_POLL_MS = 60_000;
 
 /**
+ * 点开卡片时的**全文**三态（#1467 后续）。
+ *
+ * | kind | 含义 | 界面怎么说 |
+ * |---|---|---|
+ * | `ready` | 拿到了 | 显示正文 |
+ * | `missing` | 后端说 `null` —— 不在收件箱里了 | 「这封信已不在你的收件箱里」 |
+ * | `error` | 调用抛了错 | 「读全文失败：…」 |
+ *
+ * ⚠️ `missing` 和 `error` 不合并：一个是「事实」（信真的没了），一个是「没读到」
+ * （壳 / 调用出错）—— 合并了就会把真故障说成「信没了」。
+ */
+export type MessageDetailOutcome =
+  | { kind: "ready"; detail: UserInboxDetail }
+  | { kind: "missing" }
+  | { kind: "error"; message: string };
+
+/**
+ * ✅ 按 id 取一封信的**全文**（点开卡片时调）。
+ *
+ * ⚠️ 只读不写：不碰 items / 水位 / unreadCount / state —— 那是列表的事。
+ * 失败也不往 store 的 error 里写（列表的错误态不该被一次详情失败污染）。
+ */
+async function loadDetail(id: string): Promise<MessageDetailOutcome> {
+  try {
+    const detail: UserInboxDetail | null = await ipc.call("userMessageDetail", {
+      messageId: id,
+    });
+    return detail ? { kind: "ready", detail } : { kind: "missing" };
+  } catch (e) {
+    return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
  * 注册「窗口 focus / 重新可见 / 定时」三种触发，统一走 pollUnread。
  *
  * 抄 presence / update/store 的成熟三件套：visibilitychange 管最小化/切 tab，
@@ -197,4 +237,5 @@ export const messagesStore = {
   markRead,
   pollUnread,
   startUnreadWatcher,
+  loadDetail,
 };

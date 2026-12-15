@@ -2994,6 +2994,18 @@ export const zh = {
     newBadge: "新",
     /** 卡片「前往」按钮：跳到发信 agent 的聊天。 */
     gotoChat: "前往",
+    /** 卡片可点（打开全文弹窗）—— hover 提示。 */
+    viewFull: "点击查看全文",
+    /** 全文弹窗正在读。 */
+    detailLoading: "正在读全文…",
+    /** 读到了，但这封信没正文（bodyText 为 null）—— 不是错误。 */
+    detailEmptyBody: "这封信没有正文",
+    /** 后端说 null：这封信已经不在收件箱里了（跟「读失败」分开说）。 */
+    detailMissing: "这封信已经不在你的收件箱里了",
+    /** 读全文失败（调用出错）—— 跟「信没了」分开说。 */
+    detailError: (message: string) => `读全文失败：${message}`,
+    /** 全文弹窗底部的关闭按钮。 */
+    close: "关闭",
   },
 
 };

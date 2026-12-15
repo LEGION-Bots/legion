@@ -27,9 +27,22 @@
 use tauri::State;
 
 use legion_mail::address::{Address, Channel};
-use legion_mail::read::{inbox, InboxQuery};
+use legion_mail::read::{inbox, inbox_message, InboxQuery};
 
 use crate::TodoDb;
+
+/// 用户保留地址 —— `user@legion.local`。
+///
+/// ⚠️ 写死在这里（**不让前端传**）：这是「用户只能看自己的消息」的结构性保证。
+/// 两个命令共用这一处，免得一处改了另一处忘改。
+fn user_address() -> Result<Address, String> {
+    Address::parse(&format!(
+        "{}@{}",
+        Channel::USER_LOCAL_PART,
+        Channel::LEGION_DOMAIN
+    ))
+    .map_err(|e| format!("用户保留地址构造失败：{e}"))
+}
 
 /// 一封信挑给前端的字段。
 ///
@@ -61,12 +74,7 @@ pub fn user_messages(
     let db = db.get()?;
 
     // user@legion.local 是保留地址，parse 一定能过；写死在这里（不让前端传）。
-    let addr = Address::parse(&format!(
-        "{}@{}",
-        Channel::USER_LOCAL_PART,
-        Channel::LEGION_DOMAIN
-    ))
-    .map_err(|e| format!("用户保留地址构造失败：{e}"))?;
+    let addr = user_address()?;
 
     let mut q = InboxQuery::new(addr);
     if let Some(n) = limit {
@@ -91,6 +99,57 @@ pub fn user_messages(
         .collect())
 }
 
+/// 一封信全文的 JSON 形状（跟列表的卡片头字段同形，多一个 `bodyText`）。
+///
+/// ⚠️ **不截断**：详情就是拿来读全文的，再截就白点了。
+/// `bodyText` 可能为 `null`（`body_storage` 是 `ref` / `gone` 的信，或发信时就没写正文）——
+/// 前端按「没有正文」说，不是报错。
+fn detail_json(m: &legion_mail::read::VisibleMessage) -> serde_json::Value {
+    serde_json::json!({
+        "id": m.id,
+        "channel": m.channel,
+        "from": m.from.to_string(),
+        "fromName": m.from_name,
+        "subject": m.subject,
+        "createdAt": m.created_at,
+        "expectsReply": m.expects_reply,
+        "bodyText": m.body_text,
+    })
+}
+
+/// `user_message_detail` 的纯逻辑（拿 `&Db`、不走 `State`）—— 单测直接调它。
+fn detail_of(
+    db: &legion_core::db::Db,
+    message_id: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let addr = user_address()?;
+    let row = inbox_message(db, message_id, &addr).map_err(|e| e.to_string())?;
+    Ok(row.as_ref().map(detail_json))
+}
+
+/// ⭐ 一封信的**全文** —— 点开卡片时按 id 取（#1467）。
+///
+/// ## 为什么另开一条命令、不把全文塞进列表
+///
+/// 列表只带 `snippet`（限长）就够画卡片；200 条 × 几百上千字的全文会让每次刷新
+/// 的 IPC payload 白白变大。点开哪封才取哪封（煊 2026-12-15 拍板走 B）。
+///
+/// ## ⚠️ 视野跟列表一模一样
+///
+/// 走 `inbox_message`（只认**投给 user 的 `delivered`**），不是 `read_message` ——
+/// 后者「你是发件人或收件人就看得见」，比列表宽。列表看不到的信，详情也不能靠猜 id 读出来。
+///
+/// `Ok(None)` = 不在收件箱里（没这封信 / 还没投递 / 不是给用户的）—— **不是错误**，
+/// 前端按「这封信不在了」说。
+#[tauri::command]
+pub fn user_message_detail(
+    db: State<'_, TodoDb>,
+    message_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let db = db.get()?;
+    detail_of(db, &message_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,12 +157,7 @@ mod tests {
     #[test]
     fn user_address_is_the_reserved_one() {
         // 钉住「地址写死、前端传不了别人」这个结构性保证。
-        let addr = Address::parse(&format!(
-            "{}@{}",
-            Channel::USER_LOCAL_PART,
-            Channel::LEGION_DOMAIN
-        ))
-        .unwrap();
+        let addr = user_address().unwrap();
         assert!(addr.is_human());
         assert_eq!(addr.key(), "user@legion.local");
     }
@@ -112,10 +166,71 @@ mod tests {
     fn snippet_truncates_by_char_not_byte() {
         // 中文按字符截，不能切出半个汉字。
         let s: String = "很长的内容".repeat(40);
-        // 直接测截断逻辑（不依赖 VisibleMessage 构造）。
         let flat = s.trim();
         let cut: String = flat.chars().take(20).collect();
         assert_eq!(cut.chars().count(), 20);
         assert!(cut.chars().all(|c| !c.is_control()));
+    }
+
+    /// 内存库 + schema（跟 legion-mail 的 Rust 测试同一套）。
+    fn fresh_db() -> legion_core::db::Db {
+        let db = legion_core::db::Db::open_in_memory().unwrap();
+        legion_mail::schema::migrate(&db).unwrap();
+        db
+    }
+
+    fn posting(from: &str, to: &str, subject: &str, body: &str) -> legion_mail::post::NewMessage {
+        use legion_mail::post::{NewMessage, NewRecipient};
+        let mut m = NewMessage::internal_in(
+            Channel::Local(Channel::LEGION.to_string()),
+            Address::parse(from).unwrap(),
+            subject,
+        );
+        m.body_text = Some(body.to_string());
+        m.recipients = vec![NewRecipient::to(Address::parse(to).unwrap())];
+        m
+    }
+
+    #[test]
+    fn detail_json_carries_the_full_body_not_the_snippet() {
+        let db = fresh_db();
+        // 长正文（带 markdown）—— 列表 snippet 只取前 3 行/140 字，详情必须一字不差。
+        let body = format!("**开头**\n\n{}", "很长的正文。".repeat(60));
+        let out = legion_mail::post::post(
+            &db,
+            posting("adai@legion.local", "user@legion.local", "主题", &body),
+        )
+        .unwrap();
+
+        let got = detail_of(&db, &out.message_id)
+            .unwrap()
+            .expect("投给用户的信，详情应该读得到");
+        assert_eq!(got["id"].as_str(), Some(out.message_id.as_str()));
+        assert_eq!(got["subject"].as_str(), Some("主题"));
+        assert_eq!(got["from"].as_str(), Some("adai@legion.local"));
+        assert_eq!(got["expectsReply"].as_bool(), Some(false));
+        assert_eq!(
+            got["bodyText"].as_str(),
+            Some(body.as_str()),
+            "详情必须是全文 —— 不能拿 snippet 那一份"
+        );
+    }
+
+    #[test]
+    fn detail_of_unknown_id_is_none() {
+        let db = fresh_db();
+        assert!(detail_of(&db, "m_no_such").unwrap().is_none());
+    }
+
+    #[test]
+    fn detail_of_sent_mail_is_none() {
+        // 用户自己发出去的信不在她的收件箱里 —— 详情不该返回（跟列表同一视野）
+        let db = fresh_db();
+        let out = legion_mail::post::post(
+            &db,
+            posting("user@legion.local", "adai@legion.local", "我发的", "正文"),
+        )
+        .unwrap();
+        assert!(detail_of(&db, &out.message_id).unwrap().is_none());
     }
 }
