@@ -99,6 +99,8 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { wireEvents } from "$lib/events/wire";
   // ⭐ 埋点接线（#1292）—— 一个入口装配 reporter + 生命周期 + 退出钩子
   import { installTelemetry } from "$lib/telemetry";
+  // ⭐ 反馈待发队列的补发（#1557 → #1234）—— 上次没送出去的，这次开机补上
+  import { flushFeedbackQueue } from "$lib/feedback/submit";
   import { agentToSyncChat } from "$lib/chat/follow-view-agent";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
@@ -781,6 +783,18 @@ const drafts = createDraftStore();
    *（`installTelemetry` 内部处理，这里不用管）。
    */
   onMount(() => installTelemetry(bus));
+
+  /**
+   * ⭐ 反馈待发队列的**开机补发**（#1557 → #1234）。
+   *
+   * 反馈是唯一「不可丢」的上报口：断网 / 5xx 时已经落盘进 localStorage 队列，
+   * 下次启动补上（同一个 `clientId`，服务端幂等）。没有定时器 —— 不是实时通道。
+   *
+   * ⚠️ 失败不报：补发静默（队列还在）；失败自会被下一次提交或下次开机重试。
+   */
+  onMount(() => {
+    void flushFeedbackQueue().catch(() => {});
+  });
 
   /**
    * ⭐ 「你的消息」卡片「前往」——选中发信 agent + 回聊天（跟点侧栏伙伴同一条路）。

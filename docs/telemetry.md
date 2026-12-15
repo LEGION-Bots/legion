@@ -824,8 +824,8 @@ D13 只覆盖**前端**事件。**工具调用失败 / agent 报错 / 进程崩*
 | 端点 | `https://www.digitego.cn/api/v0/{events,errors,feedback}` —— 已公网可达（ten #1557） |
 | App-Key | `legion-desktop` 已签（**标识不是密钥**） |
 | 埋点 transport | ✅ **已接**（#1557）：每条事件 → 壳的 `telemetryPost` → `POST /api/v0/events` |
-| 报错上报 | ⏳ 待接（#1228）—— `POST /api/v0/errors` |
-| 用户反馈 | ⏳ 待接（#1234）—— `POST /api/v0/feedback` |
+| 报错上报 | ✅ **已接**（#1557 → #1228）：前端 `window.error` / `unhandledrejection` + Rust panic hook → `POST /api/v0/errors`（**只送分类**） |
+| 用户反馈 | ✅ **已接**（#1557 → #1234）：设置 > 反馈表单 → `POST /api/v0/feedback`（本地待发队列 + 开机补发） |
 
 #### ⚠️ 为什么 transport 走**壳**而不是前端 `fetch`（也不是 JS SDK）
 

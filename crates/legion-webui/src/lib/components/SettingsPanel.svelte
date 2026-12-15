@@ -36,6 +36,7 @@
   import GeneralSection from "$lib/components/settings/GeneralSection.svelte";
   import ProvidersSection from "$lib/components/settings/ProvidersSection.svelte";
   import AboutSection from "$lib/components/settings/AboutSection.svelte";
+  import FeedbackSection from "$lib/components/settings/FeedbackSection.svelte";
 
   import {
     User as IconAccount,
@@ -51,6 +52,8 @@
     SlidersHorizontal as IconGeneral,
     /* ⭐ 关于（About）—— `Info` 是「信息/说明」的通用意象，贴纯展示的 About。 */
     Info as IconAbout,
+    /* ⭐ 反馈（#1234 / #1557）—— `MessageSquare` 是「说句话」的意象。 */
+    MessageSquare as IconFeedback,
   } from "@lucide/svelte";
 
   /**
@@ -69,7 +72,9 @@
        在场感知阈值。⚠️ 往里加东西前先问：有没有更该去的地方？ */
     | "general"
     /* ⭐ 关于（煊 2026-12-12）—— 放最末，纯展示。 */
-    | "about";
+    | "about"
+    /* ⭐ 反馈（#1234 / #1557）—— 一个表单 → `POST /api/v0/feedback`。 */
+    | "feedback";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -101,6 +106,8 @@
      *    放前面会让「账户在最上」那条（煊 2026-10-18 拍）变得不明显。
      */
     { id: "general", label: () => t().settings.navGeneral, icon: IconGeneral },
+    /* ⭐ 反馈（#1234 / #1557）—— 放在「关于」之前：先说话，再看品牌。 */
+    { id: "feedback", label: () => t().settings.navFeedback, icon: IconFeedback },
     /* ⭐ 关于（煊 2026-12-12）—— 兜底之后是终点，纯展示。 */
     { id: "about", label: () => t().settings.navAbout, icon: IconAbout },
   ];
@@ -415,6 +422,8 @@
             <ToolsSection onDone={onClose} />
           {:else if activeSection === "about"}
             <AboutSection />
+          {:else if activeSection === "feedback"}
+            <FeedbackSection />
           {:else}
             <GeneralSection />
           {/if}
