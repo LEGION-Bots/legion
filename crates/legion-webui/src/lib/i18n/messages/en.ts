@@ -1331,6 +1331,10 @@ export const en: Messages = {
       groups: "Groups",
       ungrouped: "Ungrouped",
     },
+    /** Narrow-screen (medium/small tier) "lists navigation" hamburger (#1568) */
+    tree: {
+      toggle: "Lists navigation",
+    },
     count: (n: number) => `${n} ${n === 1 ? "item" : "items"}`,
     groupHeadings: {
       doing: "In progress",
