@@ -1212,8 +1212,8 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
               {/if}
             </span>
             <!--
-              静态短弧（让「有东西在跑」看得见）—— 图形全在 `app.css` 的
-              `.proc-pill-edge`，这里只管**挂上去**和**什么时候挂**。
+              呼吸圈（让「有东西在跑」看得见）—— 图形全在 `app.css` 的
+              `.proc-pill-edge`，这里只管**挂上去**、**什么时候挂**和**停不停**。
 
               ## 为什么 `relative` 加在按钮上
 
@@ -1224,14 +1224,26 @@ import SkillPinBar from "./palette/SkillPinBar.svelte";
 
               它已经在外层 `procs.hasAny` 里面，而那个来源只含**活的**任务
               （`store.svelte.ts` 的 `rows`，后端已经滤过）
-              ⇒ 「弧在」就是「真有任务在跑」。多写一个条件反而多一个撒谎的机会。
+              ⇒ 「圈在」就是「真有任务在跑」。多写一个条件反而多一个撒谎的机会。
+
+              ## `.proc-pill-still` 是「停呼吸」不是「消失」
+
+              外观设置里关了动画 ⇒ 加这个类让圈停住（`animation: none`）。
+              圈**还在**——「有任务在跑」的状态不丢，只是不晃。
+              系统级 `prefers-reduced-motion` 另在 CSS 里兜，两道都只停动效。
 
               ## 为什么先文字后裙子
 
-              弧是绝对定位的 `aria-hidden` 装饰，不占布局、不进可达性树；
+              圈是绝对定位的 `aria-hidden` 装饰，不占布局、不进可达性树；
               放在最后只是让「可读内容」在上面，读代码的人和扫读器都不用跨过它。
             -->
-            <span class="proc-pill-edge" aria-hidden="true"></span>
+            <span
+              class={cn(
+                "proc-pill-edge",
+                !prefs.value.avatarAnim && "proc-pill-still",
+              )}
+              aria-hidden="true"
+            ></span>
           </button>
         {/if}
 
