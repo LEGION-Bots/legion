@@ -483,6 +483,13 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     let browser_agent_id = scope.agent_id().map(str::to_string);
     let browser_ex = browser_ex.with_open_notifier(browser_agent_id, browser_notify);
     set.add(Arc::new(browser_ex));
+    // ⭐ 桌面自动化（computer-use 桌面地基）—— 跟 `legion_browser_ex` 同一条地基的另一条腿。
+    //    浏览器的事归上面那条（CDP + 投屏）；本机桌面窗口归这条（Windows UIA / macOS AX）。
+    //    ⚠️ `session` 构造时绑死到 agent（`legion-<agent>`）—— computer-use 的 tree
+    //    缓存默认按进程 id 命名空间，多 agent 同进程会串台。
+    set.add(Arc::new(crate::desktop_tool::LegionDesktopTool::new(
+        scope.agent_id(),
+    )));
     // ⭐ 抓网页正文（issue #441）—— **纯 HTTP**，不占浏览器会话。
     //
     // ## 为什么它跟在 browser 后面

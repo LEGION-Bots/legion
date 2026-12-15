@@ -24,6 +24,7 @@ pub mod browser_tools_ex;
 pub mod capability;
 pub mod chat;
 pub mod datapro_tools;
+pub mod desktop_tools;
 pub mod fetch_tools;
 pub mod fs_tools;
 pub mod input;

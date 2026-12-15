@@ -41,6 +41,7 @@ pub mod cast_viewport;
 pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod datapro_tool;
+pub mod desktop_tool;
 pub mod dgc_account;
 pub mod fetch_tool;
 pub mod fs_tools;
