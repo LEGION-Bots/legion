@@ -110,11 +110,41 @@ fn normalize_args(arguments: &str, session: &str) -> Result<serde_json::Value> {
         ));
     }
     object.retain(|_, v| !v.is_null());
+    // drag 的 path：模型爱写成 `[[x,y],…]`，而 computer-use 的 Point 是 `{x,y}` 对象 ——
+    // 二维数组原样塞进去会报 `path x is not an integer: "[[4100"`（真机实测）。
+    // 这里把 `[[x,y],…]` 压平成上游自己的 `x,y,x,y` 字符串；`x,y,x,y` 字符串与
+    // `[{"x":…,"y":…},…]` 原样放行（上游原生能 parse）。
+    if object.get("action").and_then(|v| v.as_str()) == Some("drag") {
+        if let Some(flat) = object.get("path").and_then(flatten_pair_array) {
+            object.insert("path".to_string(), serde_json::Value::String(flat));
+        }
+    }
     object.insert(
         "session".to_string(),
         serde_json::Value::String(session.to_string()),
     );
     Ok(args)
+}
+
+/// 把 `[[x,y],…]` 压平成 `x,y,x,y`。
+/// 不是这个形状（空数组 / 元素不是两元组 / 不是整数）就返回 None —— 原样放行，
+/// 让上游报它自己的 `invalid_arguments`，本层不吞错。
+fn flatten_pair_array(value: &serde_json::Value) -> Option<String> {
+    let items = value.as_array()?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(items.len() * 2);
+    for item in items {
+        let pair = item.as_array()?;
+        if pair.len() != 2 {
+            return None;
+        }
+        for n in pair {
+            parts.push(n.as_i64()?.to_string());
+        }
+    }
+    Some(parts.join(","))
 }
 
 /// 把一个请求 JSON 交给 computer-use 的 dispatch，并把 `Response` 翻成 legion 的返回。
@@ -196,6 +226,48 @@ mod tests {
 
         let err = t.call("{}").await.unwrap_err().to_string();
         assert!(err.contains("缺少 action"), "{err}");
+    }
+
+    /// drag 的 path：`[[x,y],…]` 要能过（模型就这么写）—— 压平成上游的 `x,y,x,y`。
+    #[test]
+    fn drag_path_二维数组_压平成字符串() {
+        let args = normalize_args(
+            r#"{"action":"drag","path":[[4100,700],[4400,700]]}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert_eq!(args["path"], "4100,700,4400,700");
+    }
+
+    /// 原生形状原样放行：`x,y,x,y` 字符串、`[{"x":…,"y":…},…]` 不动。
+    #[test]
+    fn drag_path_原生形状原样放行() {
+        let text = normalize_args(r#"{"action":"drag","path":"1,1,2,2"}"#, "legion-yan").unwrap();
+        assert_eq!(text["path"], "1,1,2,2");
+        let objects = normalize_args(
+            r#"{"action":"drag","path":[{"x":1,"y":1},{"x":2,"y":2}]}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert!(objects["path"].is_array());
+        assert_eq!(objects["path"][0]["x"], 1);
+    }
+
+    /// 不是 `[[x,y],…]` 形状的 path 不动（留给上游报错）；非 drag 的 path 也不动。
+    #[test]
+    fn 非二维数组形状的_path_不归() {
+        let bad = normalize_args(
+            r#"{"action":"drag","path":[[1,2,3],[4,5,6]]}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert!(bad["path"].is_array(), "形状不对就别瞎改：{bad}");
+        let other = normalize_args(
+            r#"{"action":"screenshot","path":[[1,2],[3,4]]}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert!(other["path"].is_array(), "非 drag 不该被归一：{other}");
     }
 
     /// session 一律覆盖（调用方传什么都不能抢命名空间）；null 字段删掉。
