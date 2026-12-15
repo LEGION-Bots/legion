@@ -73,7 +73,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 },
                 "window": {
                     "type": "string",
-                    "description": "目标窗口：标题 / 序号（0=最前）/ `id:<数字>`（list_windows 里那个）。不传 = 该应用的 key window"
+                    "description": "目标窗口：标题 / 序号（0=最前）/ `id:<数字>`（list_windows 里那个）。⚠️ Windows 上 tree / 动作必须给（只给 app 会 window_not_found，上游 #1 未修）"
                 },
                 "element": {
                     "type": "integer",
@@ -89,7 +89,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "dx": { "type": "integer", "description": "scroll 用：横向滚轮量" },
                 "dy": { "type": "integer", "description": "scroll 用：纵向滚轮量（正=向下）" },
                 "path": {
-                    "description": "drag 用：点序列，数组 [[x,y],…] 或 `x,y,x,y` 字符串"
+                    "description": "drag 用：点序列 `x,y,x,y` 或 `[[x,y],…]`（数组会被压平成字符串）"
                 },
                 "output": { "type": "string", "description": "screenshot 用：落盘路径。不传落临时目录" },
                 "region": { "type": "string", "description": "screenshot 用：区域 `x,y,w,h`" },
