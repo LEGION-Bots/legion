@@ -25,6 +25,8 @@ import { describe, expect, it } from "vitest";
 import { itemMenuValue, listIdFromMenuValue } from "./model";
 
 const rawPanel = readFileSync(new URL("./TodoPanel.svelte", import.meta.url), "utf8");
+const rawStore = readFileSync(new URL("./store.svelte.ts", import.meta.url), "utf8");
+const rawToast = readFileSync(new URL("./toast.svelte.ts", import.meta.url), "utf8");
 
 const stripComments = (s: string) =>
   s
@@ -37,6 +39,11 @@ const stripComments = (s: string) =>
 
 const src = stripComments(rawPanel);
 const count = (re: RegExp) => (src.match(re) ?? []).length;
+/** ⚠️ 2026-12-15：「移动条目」的干活代码搬去了 `store.moveItemToList`（抽屉也走同一个入口）—— 这几条判据跟着搬 */
+const storeSrc = stripComments(rawStore);
+const countStore = (re: RegExp) => (storeSrc.match(re) ?? []).length;
+/** 提示条（`todoToast`）也是从 TodoPanel 提出来的一份，常量和撤销顺序都在那儿 */
+const toastSrc = stripComments(rawToast);
 
 // ════════════════════════════════════════════════════════════════
 // 1. 菜单内容只有一份（列表行 / 看板卡片共用）
@@ -139,8 +146,10 @@ describe("接线（读源码锁关键调用）", () => {
     );
   });
 
-  it("写入用 itemMenuValue —— 主路径 + 撤销，恰好两处", () => {
-    expect(count(/patchItem\(item\.id, \{ listId: itemMenuValue\(/g)).toBe(2);
+  it("写入用 itemMenuValue —— 主路径 + 撤销，恰好两处（在 store.moveItemToList）", () => {
+    // ⚠️ 2026-12-15：搬去了 `store.svelte.ts` 的 `moveItemToList`——
+    //    抽屉的「列表」下拉和右键「移动到 ▸」**共用这一个入口**。
+    expect(countStore(/patchItem\(item\.id, \{ listId: itemMenuValue\(/g)).toBe(2);
   });
 
   it("「派给」的 RadioGroup 值走 assigneeMenuValue（null 进 DOM 会变成字符串 \"null\"）", () => {
@@ -187,15 +196,15 @@ describe("接线（读源码锁关键调用）", () => {
   });
 
   it("撤销存的是动手**之前**的值（顺序反了就是拿过期快照反推）", () => {
-    const fromIdx = src.indexOf("const from = item.listId ?? null");
-    const firstPatch = src.indexOf("patchItem(item.id, { listId: itemMenuValue(listId) }");
+    const fromIdx = storeSrc.indexOf("const from = item.listId ?? null");
+    const firstPatch = storeSrc.indexOf("patchItem(item.id, { listId: itemMenuValue(listId) }");
     expect(fromIdx, "找不到 `const from = item.listId ?? null`").toBeGreaterThan(-1);
     expect(firstPatch, "找不到主路径的 patchItem").toBeGreaterThan(-1);
     expect(fromIdx).toBeLessThan(firstPatch);
   });
 
   it("已经在目标列表就不发写请求（否则点当前那项也会刷一次）", () => {
-    expect(src).toContain("if (from === listId)");
+    expect(storeSrc).toContain("if (from === listId)");
   });
 
   it("写失败要看得见（静默失败 = 用户会反复点）", () => {
@@ -217,18 +226,19 @@ describe("撤销 toast", () => {
   });
 
   it("带撤销的留得更久（2.2s 不够读完 + 移鼠标 + 点）", () => {
-    const ms = Number(src.match(/const TOAST_MS = (\d+)/)?.[1]);
-    const undoMs = Number(src.match(/const TOAST_UNDO_MS = (\d+)/)?.[1]);
+    // ⚠️ 超时常量 2026-12-15 跟着 toast 状态一起搬去了 `toast.svelte.ts`
+    const ms = Number(toastSrc.match(/const TOAST_MS = (\d+)/)?.[1]);
+    const undoMs = Number(toastSrc.match(/const TOAST_UNDO_MS = (\d+)/)?.[1]);
     expect(ms).toBeGreaterThan(0);
     expect(undoMs).toBeGreaterThan(ms);
   });
 
   it("先取出 undo 再清空 toast（顺序反了回调里就没得执行了）", () => {
-    const take = src.indexOf("const run = dragToast?.undo;");
+    const take = src.indexOf("const run = todoToast.current?.undo;");
     expect(take, "找不到取出 undo 的那行").toBeGreaterThan(-1);
-    const cleared = src.indexOf("dragToast = null;", take);
+    const cleared = src.indexOf("todoToast.dismiss();", take);
     expect(cleared, "取出之后没有清空 toast").toBeGreaterThan(take);
-    const run = src.indexOf("void run?.();", cleared);
+    const run = src.indexOf("await run();", cleared);
     expect(run, "清空之后没有真正执行撤销").toBeGreaterThan(cleared);
   });
 });

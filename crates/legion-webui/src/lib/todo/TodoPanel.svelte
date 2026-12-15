@@ -50,6 +50,7 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
+  import { todoToast } from "./toast.svelte";
   import { agentIds } from "./agent-ids.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
   import {
@@ -359,7 +360,7 @@
   let dragGhost = $state<{ name: string; target: string | null; x: number; y: number } | null>(null);
 
   /**
-   * 拖拽 / 移动结果的短暂提示。
+   * 拖拽 / 移动结果的短暂提示（`todoToast`，定义在 `./toast.svelte.ts`）。
    *
    * ⚠️ **这不是调试代码，是必需的反馈**：拖拽是"盲操作"，
    * 用户松手之后必须知道"到底成没成、进了哪个组"。
@@ -367,24 +368,11 @@
    *
    * ⭐ 2026-12-06：从「一句字符串」变成 `{ text, undo? }` —— 「移动到…」移完这条
    * 就从当前列表里**消失**了，不给撤销等于逼用户自己去另一个列表里找回来。
-   * 带 undo 的多留几秒（2.2s 来不及读完再点）。
+   *
+   * ⭐ 2026-12-15：状态提去了 `toast.svelte.ts` —— 抽屉的「列表」下拉也要弹同一句
+   * （它在子组件里，碰不到面板的局部 `$state`）。模板留在这里：`.drag-toast` 是
+   * `position: fixed` + `z-index: 2001`，抽屉关掉之后提示还看得见。
    */
-  let dragToast = $state<{ text: string; undo?: () => void | Promise<void> } | null>(null);
-  let dragToastTimer: ReturnType<typeof setTimeout> | null = null;
-
-  /** 不带撤销的超时 —— 拖拽那种「已经看见结果了」的提示，停久了反而挡事 */
-  const TOAST_MS = 2200;
-  /** 带撤销的超时 —— 要留得下人「读完 + 决定 + 移鼠标 + 点」 */
-  const TOAST_UNDO_MS = 6000;
-
-  function showDragToast(msg: string, undo?: () => void | Promise<void>) {
-    dragToast = { text: msg, undo };
-    if (dragToastTimer) clearTimeout(dragToastTimer);
-    dragToastTimer = setTimeout(() => {
-      dragToast = null;
-      dragToastTimer = null;
-    }, undo ? TOAST_UNDO_MS : TOAST_MS);
-  }
 
   /** 移动超过这个像素才算"拖"，否则当点击 —— 否则手一抖就把行拖走了 */
   const DRAG_THRESHOLD_PX = 5;
@@ -501,7 +489,7 @@
     // 没落在任何组上 ⇒ 什么都不发生（**不要**把它当成"拖出去变孤儿"：
     // 那样用户随手拖到空白处就意外解组了。要解组请拖到「未分组」区）
     if (target === null) {
-      showDragToast(t().todo.drag.noTarget);
+      todoToast.show(t().todo.drag.noTarget);
       return;
     }
 
@@ -515,55 +503,44 @@
     try {
       const ok = await todoStore.moveList(listId, groupId);
       writeError = null;
-      showDragToast(t().todo.drag.done);
+      todoToast.show(t().todo.drag.done);
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
     }
   }
 
   /**
-   * 把**一条待办**挪到另一个列表（右键「移动到…」，2026-12-06 煊定：只做右键）。
+   * 点「撤销」：把回调取出来 → 清 toast → 跑回调。
    *
-   * ## 跟 `dropInto` 不是同一件事
+   * ⚠️ 顺序不能反：先 `dismiss()` 再取 `undo` 就取不到了（回调在清掉的那一刻就没了）。
+   * ⚠️ 撤销自己也会失败 —— 那也得看得见（走面板的 `writeError`），
+   *    不然用户以为已经救回来了。
+   */
+  function undoToast() {
+    const run = todoToast.current?.undo;
+    todoToast.dismiss();
+    if (!run) return;
+    void (async () => {
+      try {
+        await run();
+        writeError = null;
+      } catch (e) {
+        writeError = e instanceof Error ? e.message : String(e);
+      }
+    })();
+  }
+
+  /**
+   * 把**一条待办**挪到另一个列表（右键「移动到 ▸」）。
    *
-   * | | 动的是 | 存进哪 |
-   * |---|---|---|
-   * | `dropInto` | **列表**的归属分组 | `moveTodoList`（`group_id`） |
-   * | `moveItemTo` | **条目**的归属列表 | `patchItem` → `listId`（`list_id`） |
-   *
-   * ## ⚠️ 空串不是 null
-   *
-   * `patchItem` 的契约是「`undefined` = 不改，空串 = 清空」（serde 把 null/undefined
-   * 都当 `None`）。所以「移到无列表」必须传 `""`，传 `null` 会变成"什么都不发生"——
-   * 而这种失效**没有任何报错**，只看到点了没反应。
-   *
-   * ## ⚠️ 撤销必须存"原值"而不是"上一跳"
-   *
-   * `from` 在动手**之前**取。移完之后 `item` 对象可能已经被 `refresh()` 换掉
-   * （而且它很可能已经不在当前视图里了）—— 拿它算回去就等于拿一份过期快照反推。
+   * ⚠️ 真正干活的是 `todoStore.moveItemToList` —— 抽屉里「列表」那一行的下拉
+   *    也走**同一个入口**（煊 2026-12-15 派单）。值转换（空串 ⇄ null）、撤销存原值、
+   *    「已移到 X · 撤销」的提示全只在那一处；这里只把写失败搁到面板的 `writeError`。
    */
   async function moveItemTo(item: TodoItem, listId: string | null) {
-    const from = item.listId ?? null;
-    // 已经是这个列表了 ⇒ 不是错误，只是没事可做（菜单里那一项本来就带着勾）
-    if (from === listId) {
-      return;
-    }
-    const targetName = listId === null ? null : (todoStore.lists.find((l) => l.id === listId)?.name ?? null);
     try {
-      await todoStore.patchItem(item.id, { listId: itemMenuValue(listId) });
+      await todoStore.moveItemToList(item, listId);
       writeError = null;
-      showDragToast(
-        targetName === null ? t().todo.move.out : t().todo.move.to(targetName),
-        async () => {
-          try {
-            await todoStore.patchItem(item.id, { listId: itemMenuValue(from) });
-            writeError = null;
-          } catch (e) {
-            // ⚠️ 撤销失败也得看得见 —— 静默失败会让用户以为已经救回来了
-            writeError = e instanceof Error ? e.message : String(e);
-          }
-        },
-      );
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
     }
@@ -1157,29 +1134,16 @@
   ⚠️ `pointer-events: none` **绝对不能省** —— 否则 elementFromPoint 永远返回它自己，
      落点就永远找不到（拖拽预览的经典坑）。
 -->
-{#if dragToast}
-  <div class="drag-toast" class:has-undo={!!dragToast.undo} role="status">
-    <span>{dragToast.text}</span>
-    {#if dragToast.undo}
+{#if todoToast.current}
+  <div class="drag-toast" class:has-undo={!!todoToast.current.undo} role="status">
+    <span>{todoToast.current.text}</span>
+    {#if todoToast.current.undo}
       <!--
         ⭐ 撤销（2026-12-06）：移走一条待办之后它从当前列表里**消失**了。
-        ⚠️ 先把 `undo` 取出来再清 toast —— 否则回调里碰 `dragToast.undo`
-           已经是 null（自己把自己抹掉了）。
+        ⚠️ 先把 `undo` 取出来再清 toast —— 否则回调里碰 `todoToast.current.undo`
+           已经是 null（自己把自己抹掉了）。取 + 清 + 跑收在 `undoToast()` 一个函数里。
       -->
-      <Button
-        variant="ghost"
-        size="sm"
-        class="toast-undo"
-        onclick={() => {
-          const run = dragToast?.undo;
-          dragToast = null;
-          if (dragToastTimer) {
-            clearTimeout(dragToastTimer);
-            dragToastTimer = null;
-          }
-          void run?.();
-        }}
-      >
+      <Button variant="ghost" size="sm" class="toast-undo" onclick={undoToast}>
         {t().todo.move.undo}
       </Button>
     {/if}
