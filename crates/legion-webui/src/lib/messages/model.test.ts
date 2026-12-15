@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   isNewAt,
   markFresh,
+  messagesMockDetail,
   messagesMockHandlers,
   messagesMockList,
   resetMessagesMock,
@@ -43,6 +44,31 @@ describe("「你的消息」mock —— 全进原则", () => {
     const first = messagesMockList().map((m) => m.id);
     resetMessagesMock();
     expect(messagesMockList().map((m) => m.id)).toEqual(first);
+  });
+});
+
+describe("「你的消息」全文 mock（点开卡片时按 id 取）", () => {
+  beforeEach(() => resetMessagesMock());
+
+  it("已知 id → 头部 + bodyText 全文（比 snippet 长，带 markdown）", () => {
+    const d = messagesMockDetail("msg_demo_001");
+    expect(d).not.toBeNull();
+    expect(d!.id).toBe("msg_demo_001");
+    expect(d!.bodyText).toBeTruthy();
+    const head = messagesMockList().find((m) => m.id === "msg_demo_001")!;
+    expect(d!.bodyText!.length).toBeGreaterThan(head.snippet.length);
+    // ⚠️ 不返回 snippet —— 跟后端 detail_json 同形
+    expect(d).not.toHaveProperty("snippet");
+  });
+
+  it("未知 id → null（跟后端 `Ok(None)` 同语义，不是抛错）", () => {
+    expect(messagesMockDetail("nope")).toBeNull();
+  });
+
+  it("handler 形状对齐 contract：userMessageDetail 收 messageId", () => {
+    const out = messagesMockHandlers.userMessageDetail({ messageId: "msg_demo_002" });
+    expect(out?.subject).toBeTruthy();
+    expect(out?.bodyText).toBeTruthy();
   });
 });
 

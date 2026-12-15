@@ -382,6 +382,50 @@ fn read_message_conn(
     build_visible(conn, head, viewer).map(Some)
 }
 
+/// 读某人**收件箱里**的一封 —— 只读 `delivered`（跟 [`inbox`] 同一口径）。
+///
+/// # 为什么要它，而不直接用 [`read_message`]
+///
+/// | | 可见条件 |
+/// |---|---|
+/// | [`read_message`] | 你是发件人**或**收件人（不看投递状态） |
+/// | 本函数 | 有一条**投给你的 `delivered`** 行 |
+///
+/// 「你的消息」列表走 [`inbox`]（只列 `delivered`），**详情必须跟列表同一个视野** ——
+/// 用 `read_message` 的话，列表里看不见的信（还没投递的 / 用户自己发出去的）
+/// 靠猜 id 也能读出来。列表看不到的，详情也该看不到。
+///
+/// | 返回 | 含义 |
+/// |---|---|
+/// | `Ok(Some(_))` | 投给她了，看得到 |
+/// | `Ok(None)` | 不在她的收件箱里（没这封信 / 不是给她的 / 还没投递） |
+pub fn inbox_message(
+    db: &Db,
+    message_id: &str,
+    addr: &Address,
+) -> Result<Option<VisibleMessage>, ReadError> {
+    db.with(|c| Ok(inbox_message_conn(c, message_id, addr)))?
+}
+
+fn inbox_message_conn(
+    conn: &Connection,
+    message_id: &str,
+    addr: &Address,
+) -> Result<Option<VisibleMessage>, ReadError> {
+    // ⚠️ 比的是 `key()`（小写归一）—— 跟 `inbox` 的 `r.addr = ?1` 同一个口径。
+    let delivered: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mail_recipient
+                        WHERE message_id = ?1 AND addr = ?2 AND state = 'delivered')",
+        params![message_id, addr.key()],
+        |r| r.get(0),
+    )?;
+    if !delivered {
+        return Ok(None);
+    }
+    // ⚠️ 走同一个 build_visible：可见性重算 / bcc 过滤不能绕过。
+    read_message_conn(conn, message_id, addr)
+}
+
 /// 一封信的行（不含收件人和附件）
 struct MsgRow {
     id: String,

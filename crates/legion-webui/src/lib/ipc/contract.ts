@@ -22,8 +22,8 @@ export type { AccountInfo, LlmAuthIssue };
 import type { PaymentOrder, PaymentPlan } from "../account/payment";
 export type { PaymentOrder, PaymentPlan };
 // 「你的消息」（#1467）—— 形状在 messages/model，这里只转发给契约。
-import type { UserInboxMessage } from "../messages/model";
-export type { UserInboxMessage };
+import type { UserInboxMessage, UserInboxDetail } from "../messages/model";
+export type { UserInboxMessage, UserInboxDetail };
 
 /**
  * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
@@ -3913,6 +3913,14 @@ export interface Commands {
   // user@legion.local 的已投递信 —— 只读。地址写死在后端（前端传不了别人的），
   // 返回按时间倒序。第 4 条 dgc 云端公告暂不做，但 UserMessage.channel 已留接口。
   userMessages: { args: { limit?: number }; result: UserInboxMessage[] };
+  /**
+   * ⭐ 一封信的**全文**（#1467 后续）—— 点开卡片时按 id 再取。
+   *
+   * 列表只带 `snippet`（限长）；全文按需另调，不把正文塞进列表 payload。
+   * 视野跟列表**一模一样**（后端只认投给 user 的 `delivered`）。
+   * `null` = 不在收件箱里了（没这封信 / 还没投递 / 不是给用户的）—— **不是错误**。
+   */
+  userMessageDetail: { args: { messageId: string }; result: UserInboxDetail | null };
 
   getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
   /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */

@@ -4118,6 +4118,8 @@ fn main() {
             // 而 `crates/legion-webui` 那边没有「命令清单」闸门能替你兜住。
             // ⭐ #1467 用户通知中心：给用户看的消息列表（只读）。
             user_messages_cmds::user_messages,
+            // ⭐ #1467 后续：点开卡片时按 id 取全文（视野跟列表一模一样：只认 delivered）。
+            user_messages_cmds::user_message_detail,
             schedule_cmds::schedule_board,
             schedule_cmds::list_schedule_alarms,
             schedule_cmds::get_schedule_alarm,

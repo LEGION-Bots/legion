@@ -2277,6 +2277,11 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return messagesMockHandlers.userMessages(args);
   },
+  // ⭐ 「你的消息」全文（#1467 后续）—— 点开卡片时按 id 再取；快通道读 model.ts 的假全文。
+  userMessageDetail: async (args) => {
+    await maybeDelay();
+    return messagesMockHandlers.userMessageDetail(args);
+  },
   scheduleBoard: async (args) => {
     await maybeDelay();
     return scheduleMockHandlers.scheduleBoard(args);

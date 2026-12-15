@@ -9,7 +9,8 @@ use legion_mail::post::{
     post, AttachStorage, BodyStorage, Direction, NewAttachment, NewMessage, NewRecipient, Role,
 };
 use legion_mail::read::{
-    inbox, pending, queued_count, read_message, InboxQuery, Mine, ReadError, MAX_INBOX_LIMIT,
+    inbox, inbox_message, pending, queued_count, read_message, InboxQuery, Mine, ReadError,
+    MAX_INBOX_LIMIT,
 };
 use legion_mail::schema::migrate;
 
@@ -332,6 +333,93 @@ fn to_header_survives_case_difference() {
         .expect("地址大小写不该影响可见性判断");
 
     assert_eq!(v.mine, Mine::Recipient(Role::To));
+}
+
+// ═══════════════════ inbox_message：详情跟 inbox 同一个视野 ═══════════════════
+
+#[test]
+fn inbox_message_reads_delivered_mail_for_the_user() {
+    let db = fresh();
+    // post 给人类收件人直接写 delivered（见 post.rs）—— 就是「你的消息」列表看到的那种
+    let out = post(
+        &db,
+        fanout("adai@legion.local", &["user@legion.local"], &[], &[]),
+    )
+    .unwrap();
+
+    let v = inbox_message(&db, &out.message_id, &a("user@legion.local"))
+        .unwrap()
+        .expect("已投递的收件箱里应该读得到");
+    assert_eq!(v.id, out.message_id);
+    assert_eq!(v.body_text.as_deref(), Some("正文"));
+}
+
+#[test]
+fn inbox_message_hides_queued_mail() {
+    let db = fresh();
+    let out = post(
+        &db,
+        fanout("xiaoyue@legion.local", &["ade@legion.local"], &[], &[]),
+    )
+    .unwrap();
+
+    // 还没投（agent 收件是 queued）⇒ 列表看不到它，详情也不能看得到
+    assert!(
+        inbox_message(&db, &out.message_id, &a("ade@legion.local"))
+            .unwrap()
+            .is_none(),
+        "还没投递的信，详情不该读得到 —— 详情必须跟 inbox 同一个视野"
+    );
+    // ⚠️ 对照组：`read_message` 读得到（它只看「是发件人还是收件人」、不看投递状态）
+    //    —— 两者差别就在这儿，别拿 read_message 当详情入口。
+    assert!(read_message(&db, &out.message_id, &a("ade@legion.local"))
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn inbox_message_hides_other_peoples_delivered_mail() {
+    let db = fresh();
+    let out = post(
+        &db,
+        fanout("xiaoyue@legion.local", &["ade@legion.local"], &[], &[]),
+    )
+    .unwrap();
+    deliver(&db, &out.message_id, "ade@legion.local", None);
+
+    assert!(
+        inbox_message(&db, &out.message_id, &a("cet@legion.local"))
+            .unwrap()
+            .is_none(),
+        "别人的收件箱里的信，详情跑出来了"
+    );
+}
+
+#[test]
+fn inbox_message_hides_sent_mail_not_addressed_to_the_user() {
+    // 用户自己发出去的信（发件人是 user）不在她的收件箱里 —— 详情不该返回
+    // （read_message 会返回：它是 is_sender 可见）
+    let db = fresh();
+    let out = post(
+        &db,
+        fanout("user@legion.local", &["adai@legion.local"], &[], &[]),
+    )
+    .unwrap();
+
+    assert!(
+        inbox_message(&db, &out.message_id, &a("user@legion.local"))
+            .unwrap()
+            .is_none(),
+        "发出去的信不在收件箱里，详情不该看得到"
+    );
+}
+
+#[test]
+fn inbox_message_missing_id_is_none() {
+    let db = fresh();
+    assert!(inbox_message(&db, "m_no_such", &a("user@legion.local"))
+        .unwrap()
+        .is_none());
 }
 
 // ═══════════════════ inbox：只读 delivered ═══════════════════

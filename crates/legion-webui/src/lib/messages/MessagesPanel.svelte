@@ -11,9 +11,11 @@
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { messagesStore, type DisplayMessage } from "./store.svelte";
-  import type { UserInboxMessage } from "./model";
+  import type { UserInboxMessage, UserInboxDetail } from "./model";
 
   const bus = getBus();
 
@@ -45,6 +47,55 @@
     return m.channel === "legion" && Boolean(m.from.split("@")[0]);
   }
 
+  /**
+   * ⭐ 点开卡片 → 按 id 调 `userMessageDetail` 取全文 → 弹 dialog（煊 2026-12-15 拍板走 B）。
+   *
+   * 卡片只带 `snippet`（限长）；全文点开再取，不把正文塞进列表 payload。
+   * 三态跟 `messagesStore.loadDetail` 对齐：loading / ready（含空正文）/ missing / error。
+   * ⚠️ missing（后端 null：信不在收件箱里了）和 error（调用抛错）分开说，别合并。
+   */
+  let opened = $state<DisplayMessage | null>(null);
+  let detail = $state<UserInboxDetail | null>(null);
+  let detailPhase = $state<"loading" | "ready" | "missing" | "error">("loading");
+  let detailError = $state("");
+  /** 防竞态：快速连点两封，晚到的响应不能盖掉新的那一封（关了也要作废）。 */
+  let detailSeq = 0;
+
+  async function openDetail(m: DisplayMessage): Promise<void> {
+    const seq = ++detailSeq;
+    opened = m;
+    detail = null;
+    detailPhase = "loading";
+    detailError = "";
+    const out = await messagesStore.loadDetail(m.id);
+    if (seq !== detailSeq) return; // 已关 / 已点开另一封
+    if (out.kind === "ready") {
+      detail = out.detail;
+      detailPhase = "ready";
+    } else if (out.kind === "missing") {
+      detailPhase = "missing";
+    } else {
+      detailError = out.message;
+      detailPhase = "error";
+    }
+  }
+
+  function closeDetail(): void {
+    detailSeq++; // 在飞的响应作废
+    opened = null;
+    detail = null;
+    detailPhase = "loading";
+    detailError = "";
+  }
+
+  /** Enter / Space 等于点击（role="button" 的键盘语义）—— 里层按钮自己处理，不接管。 */
+  function cardKeydown(e: KeyboardEvent, m: DisplayMessage): void {
+    if (e.target !== e.currentTarget) return;
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    void openDetail(m);
+  }
+
   /** RFC3339 UTC → 本地短日期时间。坏串不抛，原样显示（事实优先）。 */
   function fmtTime(raw: string): string {
     const d = new Date(raw);
@@ -73,7 +124,19 @@
 </script>
 
 {#snippet card(m: DisplayMessage)}
-  <article class="card" class:fresh={m.isNew}>
+  <!-- ⭐ 点整张卡 = 看全文（#1467 后续）—— 里层「前往」按钮要 stopPropagation -->
+  <div
+    class="card"
+    class:fresh={m.isNew}
+    role="button"
+    tabindex={0}
+    title={t().messages.viewFull}
+    onclick={(e) => {
+      e.currentTarget.focus();
+      void openDetail(m);
+    }}
+    onkeydown={(e) => cardKeydown(e, m)}
+  >
     <div class="chead">
       <span class="dot" style={`background: hsl(${hue(m)} 55% 55%)`}></span>
       <span class="who" title={m.from}>{sender(m)}</span>
@@ -91,13 +154,16 @@
           variant="ghost"
           size="sm"
           title={t().messages.gotoChat}
-          onclick={() => gotoChat(m)}
+          onclick={(e) => {
+            e.stopPropagation();
+            gotoChat(m);
+          }}
         >
           {t().messages.gotoChat} →
         </Button>
       {/if}
     </div>
-  </article>
+  </div>
 {/snippet}
 
 <PlatformPanel title={t().messages.title}>
@@ -137,6 +203,49 @@
     </div>
   </div>
 </PlatformPanel>
+
+<!--
+  ⭐ 全文弹窗（#1467 后续，煊 2026-12-15 拍板走 B）。
+  头部直接用列表那一份（opened），正文是点开后才取回来的 detail.bodyText。
+  ⚠️ 正文走 `MarkdownBody`（全仓唯一的 md 出口）—— 消息正文本来就是 markdown（带换行 / 列表 / 加粗），
+    塞进纯文本会文形支离破碎。
+-->
+<Dialog.Root open={opened !== null} onOpenChange={(v) => !v && closeDetail()}>
+  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl" data-testid="message-detail-dialog">
+    <Dialog.Header>
+      <Dialog.Title class="pr-8">{opened?.subject ?? ""}</Dialog.Title>
+      <Dialog.Description>
+        {#if opened}
+          <span class="dmeta">
+            <span class="who">{sender(opened)}</span>
+            <span class="when">{fmtTime(opened.createdAt)}</span>
+            <span class="tag" class:wait={opened.expectsReply}>
+              {opened.expectsReply ? t().messages.needsReply : t().messages.fyi}
+            </span>
+          </span>
+        {/if}
+      </Dialog.Description>
+    </Dialog.Header>
+
+    <div class="dbody" data-testid="message-detail-body">
+      {#if detailPhase === "loading"}
+        <div class="hint">{t().messages.detailLoading}</div>
+      {:else if detailPhase === "missing"}
+        <div class="hint" role="status">{t().messages.detailMissing}</div>
+      {:else if detailPhase === "error"}
+        <div class="hint err" role="status">{t().messages.detailError(detailError)}</div>
+      {:else if detail && detail.bodyText}
+        <MarkdownBody source={detail.bodyText} />
+      {:else}
+        <div class="hint">{t().messages.detailEmptyBody}</div>
+      {/if}
+    </div>
+
+    <Dialog.Footer>
+      <Button variant="outline" onclick={closeDetail}>{t().messages.close}</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
   .refresh {
@@ -280,5 +389,34 @@
     justify-content: space-between;
     gap: var(--sp-2);
     margin-top: var(--sp-2);
+  }
+
+  /* ⭐ 卡片可点（看全文）—— 鼠标手感；focus 圈让键盘用户能看见自己在哪张卡上 */
+  .card {
+    cursor: pointer;
+  }
+  .card:hover {
+    border-color: var(--border);
+  }
+  .card:focus-visible {
+    outline: 2px solid var(--accent-line, var(--border));
+    outline-offset: 2px;
+  }
+
+  /* 全文弹窗：头部那一行元信息 + 正文容器 */
+  .dmeta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .dmeta .tag {
+    margin-top: 0;
+  }
+  .dbody {
+    /* token-exempt: 60px 最小高度只是为了 loading 不抽动，无精确 token */
+    min-height: 60px;
+    font-size: var(--fs-body);
+    color: var(--text-1);
   }
 </style>

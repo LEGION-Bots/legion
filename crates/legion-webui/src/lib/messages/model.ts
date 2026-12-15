@@ -55,6 +55,18 @@ export type UserInboxMessage = {
   snippet: string;
 };
 
+/**
+ * 一封信的**全文** —— 点开卡片时按 id 取（`userMessageDetail`）。
+ *
+ * 头部字段跟列表同形（但没有 `snippet` - 那是给卡片的一行摘要），多一个 `bodyText`：
+ * 后端 `detail_json` **不截断**、原样带出。
+ * `bodyText: null` = 这封信没有正文（`body_storage` 是 ref/gone，或发信时就没写）——
+ * 不是错误，界面按「没有正文」说。
+ */
+export type UserInboxDetail = Omit<UserInboxMessage, "snippet"> & {
+  bodyText: string | null;
+};
+
 // ───────────────────── 快通道假数据 ─────────────────────
 //
 // 画像照 2026-12-13 真库里的 27 条：多是 `[变更]` 前缀的 todo_notify 知会，
@@ -119,9 +131,39 @@ const SEED: UserInboxMessage[] = [
 /** 快通道读的消息（模块级，跟 schedule/todo mock 同构）。 */
 let messages: UserInboxMessage[] = [...SEED];
 
+// i18n-exempt-start: 模拟 agent 落进 user 收件箱的样本正文（数据，不是界面文案）
+//
+// 故意写得比卡片 snippet 长、带 markdown（加粗 / 列表 / 换行）——
+// 快通道才看得出「点开看的是全文」而不是把 snippet 再摆一遍。
+const MOCK_BODIES: Record<string, string> = {
+  msg_demo_001:
+    "安装流程顺畅化已做，选了第 2 条方案：红字墙 → 关框直接跳到已安装展开。\n\n**改动**：\n- 红字墙不再拦住安装\n- 关框后自动跳到「已安装」\n- 没改自动 OAuth（那是另一条路）\n\n问题请回信。",
+  msg_demo_002:
+    "代办右侧抽屉的 notes 输入框，打开后自动滚到底部。\n\n改法：打开抽屉时把 notes 的 scrollTop 设到 scrollHeight。\n\n**验过**：长 notes 打开直接看到最新的几行。",
+  msg_demo_003:
+    "PR #1511 的六道闸门终态：**6/6 全绿**，已合入 main。\n\n- frontend 四闸门\n- cargo test\n- windows clippy\n- refs 闸门\n\n无需回复。",
+  msg_demo_004:
+    "已关掉 #1472，另外开了一条 #1474：给阿呆的铃铛主动通知。\n\n那条单子会跟 #1467 用户通知中心联在一起看。",
+  msg_demo_005:
+    "闹钟模块开发 #1277 状态更新：\n\n1. 后端口径已定\n2. 面板在接\n3. 未验：真机 Tauri",
+};
+// i18n-exempt-end
+
 export function messagesMockList(limit?: number): UserInboxMessage[] {
   const n = Math.max(1, Math.min(200, limit ?? 200));
   return messages.slice(0, n);
+}
+
+/**
+ * 快通道读一封信的全文；没有的 id 返回 null（跟后端 `Ok(None)` 同语义）。
+ *
+ * ⚠️ 返回的是头部字段 + `bodyText`（**不**带 `snippet`）—— 跟后端 `detail_json` 同形。
+ */
+export function messagesMockDetail(messageId: string): UserInboxDetail | null {
+  const m = messages.find((x) => x.id === messageId);
+  if (!m) return null;
+  const { snippet: _snippet, ...head } = m;
+  return { ...head, bodyText: MOCK_BODIES[messageId] ?? null };
 }
 
 /** 单测/HMR 复位用。 */
@@ -132,4 +174,5 @@ export function resetMessagesMock(): void {
 /** 快通道 mock 的 handler 集合（供 mock-adapter 挂接）。 */
 export const messagesMockHandlers = {
   userMessages: ({ limit }: { limit?: number }) => messagesMockList(limit),
+  userMessageDetail: ({ messageId }: { messageId: string }) => messagesMockDetail(messageId),
 };
