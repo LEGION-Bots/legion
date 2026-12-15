@@ -25,7 +25,7 @@
    * 选中项 / 筛选 / 数据全在 `todoStore`（组件卸载会丢 `$state`，那是 v9 的坑）。
    * 组件里只有**纯视图状态**（输入框内容、展开/收起）。
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
@@ -76,6 +76,8 @@
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
   import Megaphone from "@lucide/svelte/icons/megaphone";
   import MegaphoneOff from "@lucide/svelte/icons/megaphone-off";
+  import Menu from "@lucide/svelte/icons/menu";
+  import { nextTierOfWindow, tierOfWindow, type Tier } from "$lib/layout/columns";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -96,6 +98,74 @@
   }
 
   const tree = $derived(buildTree(todoStore.groups, todoStore.lists));
+
+  /**
+   * ⭐ **小屏响应式（#1568）**：窗口落到中/小档时，左树从「常驻 244px」变成
+   * 覆盖式抽屉；汉堡按钮在面板标题左边（`PlatformPanel` 的 `leading`）。
+   *
+   * ## 判档复用列宽档位的唯一入口
+   *
+   * `nextTierOfWindow`（带死区）/ `tierOfWindow` 在 `lib/layout/columns.ts` ——
+   * 外壳的「左栏收成 56px 图标栏、右栏转抽屉」用的是**同一套阈值**
+   * （`WINDOW_LARGE_IN = 1008`）。
+   * ⚠️ **不另写 @media 断点** —— 否则会出现「外壳已经收成图标栏了、待办里的树
+   *    还硬占 244px」的两套阈值（#326 / #862 先例）。
+   *
+   * ## ⚠️ 判据必须是**窗口宽**，不能拿 `.cbody` 的实测宽（`bodyW` / `narrow`）
+   *
+   * 树收起来 → 内容区变宽 → `bodyW` 变大 ⇒ 又显示树 ⇒ 又变窄…… 反馈环
+   * （`columns.ts` 里「判档必须用 window.innerWidth」那段说的就是这个）。
+   */
+  let winW = $state(0);
+  let tier = $state<Tier | null>(null);
+
+  $effect(() => {
+    const update = () => (winW = window.innerWidth);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
+
+  $effect(() => {
+    const w = winW;
+    if (w <= 0) return; // 还没量到，别下结论
+    const prev = untrack(() => tier);
+    const next = nextTierOfWindow(prev, w);
+    if (next !== prev) tier = next;
+  });
+
+  /** 渲染用档位：还没量到时按大档（不惊扰人的默认）—— 同 App.svelte 的 activeTier */
+  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
+  /** 左树要不要变成覆盖式抽屉（中/小档） */
+  const treeAsDrawer = $derived(activeTier !== "large");
+  /** 树抽屉开着没（只在 treeAsDrawer 时有意义） */
+  let treeOpen = $state(false);
+
+  /** 收树抽屉 —— 遮罩点击 / Esc 都走这一个 */
+  function closeTreeDrawer() {
+    treeOpen = false;
+  }
+
+  /**
+   * 选中导航（智能视图 / 列表 / 废纸篓）—— **唯一的入口**。
+   * ⚠️ 小屏下树在抽屉里：选完就收，不然遮罩把刚选中的内容盖着。
+   */
+  function pick(next: TodoSelection) {
+    treeOpen = false;
+    void todoStore.select(next);
+  }
+
+  /** 回大档就把抽屉开关复位 —— 不然下次缩回小屏，抽屉会自己弹出来 */
+  $effect(() => {
+    if (!treeAsDrawer) treeOpen = false;
+  });
+
+  /** Esc 关树抽屉（只在它开着时管） */
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && treeAsDrawer && treeOpen) {
+      treeOpen = false;
+    }
+  }
 
   // ── 左树底部的「新建」区（MS To Do 的做法）──
   //
@@ -1127,6 +1197,7 @@
   onmousemove={onWindowMouseMove}
   onmouseup={onWindowMouseUp}
   onmousedown={onWindowMouseDownCloseCreate}
+  onkeydown={onWindowKeydown}
 />
 
 <!--
@@ -1171,15 +1242,52 @@
 {/if}
 
 <PlatformPanel title={t().todo.title}>
+  <!--
+    ⭐ 窄屏的「列表导航」汉堡（#1568）—— 放在标题**左边**（煊定）。
+    ⚠️ 只在左树变成抽屉（`treeAsDrawer`）时渲染：大档下左树就常驻在那里，
+       多一个汉堡等于多一个点了没东西的按钮。
+  -->
+  {#snippet leading()}
+    {#if treeAsDrawer}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="tree-toggle"
+        aria-label={t().todo.tree.toggle}
+        aria-expanded={treeOpen}
+        onclick={() => (treeOpen = !treeOpen)}
+      >
+        <Menu />
+      </Button>
+    {/if}
+  {/snippet}
 
   <div class="tbody">
-    <!-- ═══════ 左树（244px）══════ -->
+    <!--
+      窄屏（树在抽屉里）的遮罩 —— 点它关抽屉。
+      ⚠️ z-index 30/31 是故意压在详情抽屉（TodoDrawer scrim z-20）之上的：
+         小屏下点汉堡就是「我要换一个列表看」，若被详情抽屉压着就点不到了。
+    -->
+    {#if treeAsDrawer && treeOpen}
+      <div
+        class="tree-scrim"
+        role="presentation"
+        onclick={(e) => e.target === e.currentTarget && closeTreeDrawer()}
+      ></div>
+    {/if}
+    <!-- ═══════ 左树（244px；窄屏时变覆盖式抽屉）══════ -->
     <!--
       左栏 = 「可滚的树」+「固定的新建区」。
       ⚠️ 滚动的责任下沉到 `.tnav`：`.tree` 自己不再滚，
       否则底部按钮会跟着列表一起被滚走（MS To Do 里它是钉住的）。
     -->
-    <nav class="tree" class:drag-active={draggingListId !== null} aria-label={t().todo.title}>
+    <nav
+      class="tree"
+      class:as-drawer={treeAsDrawer}
+      class:open={treeAsDrawer && treeOpen}
+      class:drag-active={draggingListId !== null}
+      aria-label={t().todo.title}
+    >
       <div class="tnav">
       <!-- ⭐ 智能视图区：固定高、**不滚**（就 4 行，永远看得见） -->
       <div class="smart-views">
@@ -1188,7 +1296,7 @@
           <Button
             variant="ghost"
             class={cn(navItem, isActive({ kind: "smart", view: v }) ? navOn : navIdle)}
-            onclick={() => todoStore.select({ kind: "smart", view: v })}
+            onclick={() => pick({ kind: "smart", view: v })}
           >
             <!-- ⚠️ 图标是设计稿的一部分（v10 §2）；用 {@html} 因为它是受信静态常量 -->
             <span class="ic">{@html SMART_ICONS[v]}</span>
@@ -1374,7 +1482,7 @@
                         isActive({ kind: "list", id: l.id }) ? navOn : navIdle,
                       )}
                       onmousedown={(e) => onListDown(e, l.id, l.name)}
-                      onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                      onclick={() => pick({ kind: "list", id: l.id })}
                       ondblclick={() => beginRename("list", l.id, l.name)}
                       title={t().todo.actions.renameHint}
                     >
@@ -1493,7 +1601,7 @@
                       isActive({ kind: "list", id: l.id }) ? navOn : navIdle,
                     )}
                     onmousedown={(e) => onListDown(e, l.id, l.name)}
-                    onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                    onclick={() => pick({ kind: "list", id: l.id })}
                     ondblclick={() => beginRename("list", l.id, l.name)}
                     title={t().todo.actions.renameHint}
                   >
@@ -1538,7 +1646,7 @@
             "w-auto flex-1",
             todoStore.selection.kind === "trash" ? navOn : "hover:bg-accent hover:text-foreground",
           )}
-          onclick={() => todoStore.select({ kind: "trash" })}
+          onclick={() => pick({ kind: "trash" })}
           title={t().todo.trash.title}
         >
           <span class="ic">{@html TRASH_ICON}</span>{t().todo.trash.title}
@@ -2214,6 +2322,11 @@
     flex: 1;
     min-height: 0;
     display: flex;
+    /**
+     * ⚠️ 定位锚点（#1568）：窄屏下左树（`.tree.as-drawer`）和遮罩都是 absolute，
+     *    锚点必须是 .tbody（含内容区全高），不能挂到 .content 上（那会只盖内容区）。
+     */
+    position: relative;
   }
 
   /* ═══════ 左树 ═══════
@@ -2236,6 +2349,60 @@
     flex-direction: column;
     align-items: stretch;
     min-height: 0;
+  }
+
+  /**
+   * ⚠️ 窄屏（中/小档，`treeAsDrawer`）下的左树 = **覆盖式抽屉**（#1568）。
+   *
+   * 判档在 JS 里（`treeAsDrawer`，走 `lib/layout/columns.ts` 的 `WINDOW_LARGE_IN`），
+   * 这里只是「抽屉形态长什么样」：
+   *   · 平时 `display: none` —— 不占位（内容区撑满），且 tab 焦点不会跑进去
+   *   · 汉堡点开（`.open`）才显示（display: flex 把 .tree 自己的 flex 布局拿回来）
+   *   · z-index 30/31：盖过详情抽屉（TodoDrawer scrim z-20）—— 小屏下点汉堡
+   *     就是「要换一个列表看」，被详情抽屉压着就点不到
+   *   · 背景用 `--pane`：常驻态它跟 panel 同底、不需要背景；飘在内容上就必须有底，
+   *     否则下面的列表文字会透出来
+   *
+   * ⚠️ 写平铺选择器，不写 `&.as-drawer` 嵌套 —— Svelte 的 CSS 编译器不认（实测 6 error）
+   */
+  .tree.as-drawer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 31;
+    width: 244px;
+    max-width: 85%;
+    display: none;
+    background: var(--pane);
+    border-right: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-side);
+  }
+
+  .tree.as-drawer.open {
+    display: flex;
+    animation: tree-drawer-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @keyframes tree-drawer-in {
+    from {
+      transform: translateX(-24px);
+      opacity: 0.6;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tree.as-drawer.open {
+      animation: none;
+    }
+  }
+
+  /* 窄屏树抽屉的遮罩（点它关）—— 淡一档的 `--scrim-soft`，同 TodoDrawer */
+  .tree-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    background: var(--scrim-soft);
   }
 
   /**

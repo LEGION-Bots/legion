@@ -29,17 +29,23 @@
   interface Props {
     /** 标题 —— ⭐ 用**第一人称**（「我的待办」）：廉价但有效的归属暗示 */
     title: string;
+    /**
+     * 标题**左边**的可选按钮（#1568）—— 比如待办的窄屏「列表导航」汉堡。
+     * ⚠️ 只留给「占位很小、属于壳」的导航按钮；筛选/新建这类操作仍归 `actions`（右侧）。
+     */
+    leading?: Snippet;
     /** 标题栏右侧的操作区（通常是筛选 + 主按钮） */
     actions?: Snippet;
     /** 内容区 */
     children: Snippet;
   }
 
-  let { title, actions, children }: Props = $props();
+  let { title, leading, actions, children }: Props = $props();
 </script>
 
 <div class="panel">
   <div class="panel-head">
+    {#if leading}{@render leading()}{/if}
     <h2>{title}</h2>
     <span class="sp"></span>
     {#if actions}{@render actions()}{/if}
