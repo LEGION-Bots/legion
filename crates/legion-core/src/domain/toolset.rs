@@ -339,6 +339,13 @@ impl PlatformToolset {
         //    模块原地冻结不删 —— 还被 reclaim / quit_guard / show_external 依赖。
         tools.extend(super::browser_tools_ex::tools());
 
+        // ⭐⭐ 桌面自动化（computer-use 桌面地基）住在 `desktop_tools.rs`。
+        //
+        // 跟 `legion_browser_ex` 是 computer-use 的两条腿：那条管浏览器（CDP），
+        // 这条管本机桌面窗口（Windows UI Automation / macOS AX）。执行体在
+        // `legion-ides/src/desktop_tool.rs`。
+        tools.extend(super::desktop_tools::tools());
+
         // ⭐⭐ 网页正文抓取住在 `fetch_tools.rs`（issue #441）。
         //
         // 跟 `legion_browser` 的分工：这一条是**纯 HTTP**（快、可并发、不占会话），
