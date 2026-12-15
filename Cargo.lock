@@ -3173,6 +3173,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "ureq",
  "webview2-com",
  "windows 0.62.2",
 ]

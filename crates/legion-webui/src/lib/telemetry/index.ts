@@ -1,16 +1,17 @@
 /**
  * 埋点模块的**组装点**（对外只暴露这个）。
  *
- * ## 现状（2026-11-30 · issue #1292）
+ * ## 现状（2026-12-15 · #1557）
  *
  * ⭐ **骨架已通**：总线 → 映射 → 统一出口 → transport。
  * ⭐ **接线已挂**（#1292）：`installTelemetry()` —— `App.svelte` 的 `onMount` 调它，
  *    从此「组装好的 reporter」真的接上了总线，并开始报生命周期三个事件。
- * ⏳ **真 transport 待接**：等 ten 的 App-Key + 域名（`digitego.cn/api/v0/*`），
- *    届时把 `memoryTransport` 换成 aptabase SDK 的一层包装即可 ——
- *    **本模块之外不用改任何代码**（契约在 `types.ts`）。
+ * ⭐ **真 transport 已接**（#1557）：每条事件 → 壳的 `telemetryPost` → `POST /api/v0/events`
+ *    （`createDgcTransport`，走壳而不是前端 `fetch` 的原因见那儿）。
  *
- * ⚠️ 为什么现在就能跑：契约先定、实现后接（同 `lib/ipc/` 的手法）。
+ * ⚠️ 为什么走壳：dgc 的 CORS 白名单没放行 `http://tauri.localhost`（Windows 生产的
+ *    webview origin）⇒ 前端直接 `fetch` 会被 WebView2 拦掉，而埋点是「可丢」的
+ *    —— 它会安静地 0 条。实测记录在 `telemetry_cmds.rs` 文件头。
  *
  * ## ⚠️⚠️ 「模块自洽」≠「链路已通」（#1292 的教训）
  *
@@ -34,7 +35,8 @@ import { isDevBuild } from "$lib/platform/build-mode";
 import { localStorageAdapter } from "./install-id";
 import { bindExit, createLifecycle, type Lifecycle } from "./lifecycle";
 import { createReporter, type Reporter } from "./report";
-import { memoryTransport, type TelemetryEvent } from "./types";
+import { type TelemetryEvent, type Transport } from "./types";
+import { currentLocale, newSessionId, toWireEvent, type WireContext } from "./wire";
 
 export { pickTelemetryEnv };
 export type { TelemetryEnv };
@@ -60,6 +62,7 @@ export {
   type TelemetryEvent,
   type Transport,
 } from "./types";
+export { currentLocale, newSessionId, SDK_VERSION, toWireEvent, type WireContext, type WireEvent } from "./wire";
 
 /**
  * 从壳拿环境信息（版本 + OS）—— **这里只负责调 IPC**，判断在 `pickTelemetryEnv`。
@@ -99,16 +102,60 @@ export async function resolveTelemetryEnv(): Promise<TelemetryEnv> {
 }
 
 /**
+ * 拼出本次运行的**线格式上下文**（`sessionId` 一次运行一个 —— 见 `wire.ts::newSessionId`）。
+ */
+function wireContext(env: TelemetryEnv): WireContext {
+  return {
+    sessionId: newSessionId(Date.now()),
+    appVersion: env.appVersion,
+    isDebug: isDevBuild() === true,
+    locale: currentLocale(),
+    now: () => new Date(),
+  };
+}
+
+/**
+ * ⭐ **真 transport**（issue #1557）—— 每条事件立刻 `POST /api/v0/events`（经壳的 `telemetryPost`）。
+ *
+ * ## 三件想清楚的事
+ *
+ * - **为什么走壳的 IPC 而不是前端 `fetch`**：dgc 的 CORS 白名单里没有
+ *   `http://tauri.localhost`（Windows 生产的 webview origin）⇒ WebView2 会拦掉，
+ *   而埋点是「可丢」的 ⇒ 会安静地 0 条。实测见 `telemetry_cmds.rs` 文件头。
+ * - **不攒批**：事件量很小（启动 1 条 + 每小时 1 跳 + 关窗 1 条 + 少量总线事件），
+ *   远低于 120 次/分 的限流。攒批要定时器 + 关窗 flush，换不来东西。
+ * - **不重试**：埋点是「可丢」（`docs/telemetry.md` §6.2）；4xx 更不能重投。
+ *
+ * ⚠️ `sent` 仍然记账 —— **dev 构建挂到 window 上做 CDP 断言用**（见 `installTelemetry`）。
+ * 真环境里这份数组没人看，也只是几个对象。
+ */
+function createDgcTransport(sent: TelemetryEvent[], ctx: WireContext): Transport {
+  return (e) => {
+    sent.push(e);
+    void ipc
+      .call("telemetryPost", { endpoint: "events", body: [toWireEvent(e, ctx)] })
+      .then((r) => {
+        if (r.status >= 300) {
+          // 可丢 —— 但**要出声**：静默兜底会让「埋点整条没通」永远没人发现
+          console.warn(`[legion] 埋点被拒（${r.status}），本条丢弃：${r.body.slice(0, 120)}`);
+        }
+      })
+      .catch((err) => {
+        console.warn("[legion] 埋点上报失败（可丢）", err);
+      });
+  };
+}
+
+/**
  * 组装一个 reporter（真环境用这个）。
  *
- * ⚠️ **transport 目前是内存版**：收在数组里，控制台能看（开发期用）。
- * 换成真 SDK 就在这一行。
+ * transport = 真 dgc 端点（#1557）。单测不走这儿——它们用 `memoryTransport`。
  */
 export async function createTelemetryReporter(): Promise<Reporter> {
-  const { transport } = memoryTransport();
   const env = await resolveTelemetryEnv();
+  const sent: TelemetryEvent[] = [];
   return createReporter({
-    transport,
+    transport: createDgcTransport(sent, wireContext(env)),
     storage: localStorageAdapter(),
     ...env,
   });
@@ -119,7 +166,6 @@ export async function createTelemetryReporter(): Promise<Reporter> {
  *
  * ⭐ 额外返回 `sent`（发出去的事件数组）—— **开发期调试用**：
  * 挂到 window 上就能在 CDP 里断言"到底报了哪些事件"（含红线检查）。
- * 接了真 SDK 之后 `sent` 就没用了（那时去 ten 后台看）。
  */
 export async function setupTelemetry(bus: Bus): Promise<{
   reporter: Reporter;
@@ -128,13 +174,13 @@ export async function setupTelemetry(bus: Bus): Promise<{
   /** 实际用上的环境（调试 / CDP 断言用 —— 一眼看出是真是降级） */
   env: TelemetryEnv;
 }> {
-  const { transport, sent } = memoryTransport();
+  const sent: TelemetryEvent[] = [];
   // ⚠️ **先 await 拿到环境，再挂总线** —— 反过来的话，环境到达前
   //    发生的总线事件会带着降级值发出去（而埋点事件一旦发出就追不回来了）。
   //    代价是 App 启动多等一次本机 IPC（毫秒级）。
   const env = await resolveTelemetryEnv();
   const reporter = createReporter({
-    transport,
+    transport: createDgcTransport(sent, wireContext(env)),
     storage: localStorageAdapter(),
     ...env,
   });

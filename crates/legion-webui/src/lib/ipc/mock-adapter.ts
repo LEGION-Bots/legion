@@ -1640,6 +1640,18 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
+  /**
+   * 遥测上报（#1557）—— 快通道**不真打 dgc**。
+   *
+   * 回一个形状正确的 200 回执（`/api/v0/events` 的期望形状），
+   * 让「发出去 → 看状态码」那条路在快通道里能走通；真网络行为归 `telemetry_cmds.rs`。
+   */
+  telemetryPost: async ({ endpoint }) => {
+    await maybeDelay();
+    console.info("[mock] telemetryPost（快通道不真打 dgc）:", endpoint);
+    return { status: 200, body: '{"accepted":1,"skipped":0}' };
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

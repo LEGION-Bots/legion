@@ -1840,6 +1840,26 @@ export interface Commands {
     result: OsInfo;
   };
   /**
+   * ⭐ **dgc 遥测三端点的壳侧出口**（issue #1557 —— #1292 ③ / #1228 / #1234 共用）。
+   *
+   * `endpoint` 只能是 `events` / `errors` / `feedback` 之一（Rust 侧白名单，不是任意路径）。
+   * `body` 是**已经按 #1557 契约拼好的 JSON**（比如 `events` 是数组，`feedback` 是单对象）——
+   * 壳不碰业务字段，只负责带上 `App-Key` 发出去（`telemetry_cmds.rs`）。
+   *
+   * ⚠️ **为什么不在前端 `fetch`**：dgc 的 CORS 白名单没有 `http://tauri.localhost`
+   * （Windows 生产的 webview origin）⇒ WebView2 会拦掉。实测记录在 `telemetry_cmds.rs` 文件头。
+   *
+   * ## 错误语义
+   *
+   * - **2xx / 4xx / 5xx 都是正常返回**（看 `status` 自己分流：4xx 别重投、5xx 才重投）
+   * - **只有发不出去（DNS / 连接 / 超时）才是 reject**
+   * - 超时 10 秒
+   */
+  telemetryPost: {
+    args: { endpoint: "events" | "errors" | "feedback"; body: unknown };
+    result: { status: number; body: string };
+  };
+  /**
    * ⭐ **读快捷键配置** —— `~/.legion/hotkeys.json`。
    *
    * 返回 `null` = 用户从没改过（或文件不存在）⇒ 前端用默认值。
