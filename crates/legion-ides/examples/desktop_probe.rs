@@ -46,20 +46,23 @@ async fn main() {
         Ok(out) => println!("=== tool get_state\n{}\n", short(&out, 1500)),
         Err(e) => println!("=== tool get_state\nERR: {e}\n"),
     }
-    match tool
-        .call(r#"{"action":"list_windows","all":null}"#)
-        .await
-    {
+    match tool.call(r#"{"action":"list_windows","all":null}"#).await {
         Ok(out) => println!("=== tool list_windows\n{}\n", short(&out, 800)),
         Err(e) => println!("=== tool list_windows\nERR: {e}\n"),
     }
     // 反向：不认识的 action 必须报错
     match tool.call(r#"{"action":"__nope__"}"#).await {
         Ok(out) => println!("=== tool __nope__ 竟然成功：{}\n", short(&out, 400)),
-        Err(e) => println!("=== tool __nope__\nERR（预期）: {}\n", short(&e.to_string(), 200)),
+        Err(e) => println!(
+            "=== tool __nope__\nERR（预期）: {}\n",
+            short(&e.to_string(), 200)
+        ),
     }
     // screenshot 的回流：落盘 + reflow 读回缩略图
-    match tool.call(r#"{"action":"screenshot","max_width":200}"#).await {
+    match tool
+        .call(r#"{"action":"screenshot","max_width":200}"#)
+        .await
+    {
         Ok(out) => {
             let reflow = tool.reflow(r#"{"action":"screenshot"}"#, &out).await;
             println!(
