@@ -867,29 +867,38 @@ body {
   }
 }
 
-/* ════════ 后台任务胶囊的「流边」—— 让「有东西在跑」看得见 ════════ */
+/* ════════ 后台任务胶囊的「呼吸圈」—— 让「有东西在跑」看得见 ════════ */
 /**
  * 用它的是 `ChatPane.svelte` 浮条最左边那个任务胶囊（`procs.hasAny` 才渲染）。
- * 一条琥珀色短弧挂在按钮描边顶上，静态。
+ * 一圈琥珀色描边包住按钮，opacity 缓慢呼吸（不是转）。
  *
  * ## 语义边界：只有真在跑才出现
  *
  * `procs.hasAny` 的来源（`store.svelte.ts` 的 `rows`）只含**活的**任务 ——
- * 后端已经滤过，前端不再判断。⇒ 「有这截弧」= 「真有任务在跑」。
+ * 后端已经滤过，前端不再判断。⇒ 「有这圈」= 「真有任务在跑」。
  * ⚠️ 任何让它常显的改动都会把标记降级成纯装饰 —— 那时它就在撒谎，
  *    而这正是它唯一的价值所在。
  *
- * ## 2026-12-14 从扫光退化成静态短弧（issue #1550）
+ * ## 2026-12-15 从静态短弧改成整圈 + 呼吸（煊拍板方案②）
  *
- * 原来是渐变角度动画 + 双层遮罩差集 + 投影光晕，
- * macOS WebKit 上每帧重绘代价极高。现退化成 `border-top-color` 一截静态弧：
- * 纯 CSS、零渐变、零动画、零滤镜。颜色维度不变 —— `--primary` 一个变量管两套主题。
+ * 历史：原来是渐变角度动画 + 双层遮罩差集 + 投影光晕，macOS WebKit 上
+ * 每帧重绘代价极高 ⇒ #1550 退化成 `border-top-color` 一截静态弧（不动）。
+ * 现在把那截短弧补成一整圈 `border-color`，动效改用 opacity 呼吸：
+ * 纯 CSS、零渐变、零 mask、零 filter，走合成层、不触发重绘。
+ * 颜色维度不变 —— `--primary` 一个变量管两套主题。
  *
- * ## 为什么用 border 而不是转元素 / 不用 mask
+ * ## 为什么呼吸而不是旋转 / 不用锥形渐变
  *
- * 胶囊是椭圆环 —— 转元素会把形状转出按钮轮廓（正圆对称、椭圆不对称）。
- * `border-top-color` 只给顶边那截上色，不碰几何；圆角处自然过渡到透明。
- * border 本身就是 2px 环，不再需要 radial/linear-gradient mask 挖空。
+ * 胶囊是椭圆环 —— 转元素会把形状转出按钮轮廓（正圆对称、椭圆不对称）；
+ * 唯一能「转」的旧办法是锥形渐变角度动画，那正是 #1550 砍掉的卡顿源。
+ * opacity 呼吸两样都避开：不碰几何、不碰渐变。整圈描边本身有 2px，
+ * 不需要径向/线性渐变遮罩挖空。
+ *
+ * ## 可达性（跟侧栏忙碌环同款两道兜底，都在本文件、都在本规则之后）
+ *
+ * 1. `prefers-reduced-motion: reduce`（系统级，无条件停）
+ * 2. 外观设置里那个开关 ⇒ 组件传 `.proc-pill-still`
+ * 停了以后圈还在、只是不呼吸 —— 状态照样看得见。
  */
 .proc-pill-edge {
   position: absolute;
@@ -898,8 +907,27 @@ body {
   inset: -1.5px;
   border-radius: 999px;
   pointer-events: none;
-  border: 2px solid transparent;
-  border-top-color: var(--primary);
+  border: 2px solid var(--primary);
+  animation: proc-pill-breath 1.8s ease-in-out infinite;
+}
+
+@keyframes proc-pill-breath {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.22; }
+}
+
+/* 外观设置里关了动画 ⇒ 圈停呼吸（圈还在，只是不晃）。
+ *
+ * ⚠️ 位置必须在 `.proc-pill-edge` 之后（同层、同特异性，后者赢）。 */
+.proc-pill-still {
+  animation: none;
+}
+
+/* 系统级「减少动态效果」—— 无条件盖过任何 animation。 */
+@media (prefers-reduced-motion: reduce) {
+  .proc-pill-edge {
+    animation: none;
+  }
 }
 
 /* ════════ 输入框外壳（聊天 / 待办新建 / 笔记抽屉 三处共用一份） ════════ */
