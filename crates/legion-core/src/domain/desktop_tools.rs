@@ -73,14 +73,14 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 },
                 "window": {
                     "type": "string",
-                    "description": "目标窗口：标题 / 序号（0=最前）/ `id:<数字>`（list_windows 里那个）。⚠️ Windows 上 tree / 动作必须给（只给 app 会 window_not_found，上游 #1 未修）"
+                    "description": "目标窗口：标题 / 序号（0=最前）/ `id:<数字>`（list_windows 里那个）。给了就按它定位（不必再给 app）；不传 = app 的窗口；两个都不传 = 前台窗口"
                 },
                 "element": {
                     "type": "integer",
                     "description": "tree 返回的 element 序号。对同一 app/window/session 的最近一次 tree 有效；树变了会报 stale_element 而不是点错"
                 },
-                "x": { "type": "integer", "description": "屏幕逻辑坐标 x" },
-                "y": { "type": "integer", "description": "屏幕逻辑坐标 y" },
+                "x": { "type": "integer", "description": "屏幕坐标 x（与 screenshot 的 region / origin 同一空间）" },
+                "y": { "type": "integer", "description": "屏幕坐标 y（与 screenshot 的 region / origin 同一空间）" },
                 "text": { "type": "string", "description": "type 用：要打的字 / wait、verify 的文本条件" },
                 "keys": { "type": "string", "description": "key 用：组合键，如 `ctrl+c`、`enter`、`alt+tab`" },
                 "value": { "type": "string", "description": "set_value 用：新值 / wait、verify 的值条件" },
