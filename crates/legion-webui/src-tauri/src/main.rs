@@ -2505,6 +2505,8 @@ mod logging_bridge;
 /// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
 /// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
 mod model_cmds;
+/// ⭐ dgc 遥测三端点的壳侧出口（#1557）—— 埋点 / 报错 / 反馈共用（为什么在 Rust 发见文件头）
+mod telemetry_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
 mod tts_cmds;
@@ -3968,6 +3970,10 @@ fn main() {
             asr_cmds::transcribe_audio,
             // ⭐ 聊天消息块朗读（#1509）—— 消息 done 那一刻送 dgc TTS（壳侧有缓存）
             tts_cmds::speak_text,
+            // ⭐ dgc 遥测上报（#1557）—— `/api/v0/events` · `/errors` · `/feedback`
+            telemetry_cmds::telemetry_post,
+            // ⭐ 前端把 install_id 同步给壳（#1557 → #1228）—— Rust panic 上报要用它
+            telemetry_cmds::telemetry_set_install_id,
             // ⭐ `/` 技能补全（#4 阶段 2）—— 数据源跟感知块同一份；
             // 前端拿它填面板，也拿 `path` 插附件卡
             skill_cmds::list_skills,

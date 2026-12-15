@@ -249,6 +249,23 @@ pub fn install_panic_hook(log: Arc<LogWriter>, session: String) {
         if let Err(e) = log.write_crash(rec) {
             eprintln!("[legion] crash 日志无路可写（主目录与临时目录都失败）：{e}");
         }
+
+        /*
+         * ⭐ 上报 dgc `POST /api/v0/errors`（#1557 / #1228）。
+         *
+         * ⚠️ 红线：**只送分类** —— `report_panic` 里只拿**文件名 + 行号**
+         *（目录不带），panic 原文与栈只活在本地 crash 日志里。
+         *
+         * ⚠️ 它自己是异步的（另起线程，不阻塞 panic 线程、不再 panic）——
+         * 发不出去就丢，**本地那条 crash 记录才是权威**。
+         */
+        crate::telemetry_cmds::report_panic(
+            &session,
+            info.location().map(|l| l.file()),
+            info.location().map(|l| l.line()),
+            std::thread::current().name().unwrap_or("<unnamed>"),
+        );
+
         default_hook(info);
     }));
 }

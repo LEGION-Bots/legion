@@ -817,6 +817,41 @@ D13 只覆盖**前端**事件。**工具调用失败 / agent 报错 / 进程崩*
 | **⑧** | ⭐ **`account.log` 端点字段结构**（`POST /v1/audit/events`） | ⏳ **可以对齐了** —— 定义已清（§1 四表模型）。⚠️ ten 那边仍标"草案（未冻结）" |
 | ~~⑨~~ | ~~① 的定义~~ | ✅ **已清（煊拍）：四表模型** —— 见 §1 |
 
+### ⭐ 2026-12-15 上线状态（#1557）
+
+| 项 | 现状 |
+|---|---|
+| 端点 | `https://www.digitego.cn/api/v0/{events,errors,feedback}` —— 已公网可达（ten #1557） |
+| App-Key | `legion-desktop` 已签（**标识不是密钥**） |
+| 埋点 transport | ✅ **已接**（#1557）：每条事件 → 壳的 `telemetryPost` → `POST /api/v0/events` |
+| 报错上报 | ✅ **已接**（#1557 → #1228）：前端 `window.error` / `unhandledrejection` + Rust panic hook → `POST /api/v0/errors`（**只送分类**） |
+| 用户反馈 | ✅ **已接**（#1557 → #1234）：设置 > 反馈表单 → `POST /api/v0/feedback`（本地待发队列 + 开机补发） |
+
+#### ⚠️ 为什么 transport 走**壳**而不是前端 `fetch`（也不是 JS SDK）
+
+2026-12-15 实测 dgc 的 CORS 预检：
+
+```text
+Origin: http://tauri.localhost  → 400 {"detail":"Disallowed CORS origin"}   ← Windows 生产的 origin
+Origin: tauri://localhost / http://localhost:1420 / https://www.digitego.cn → 200
+```
+
+**Windows 生产**的 webview origin 就是 `http://tauri.localhost`（§上表）—— 不在白名单里
+⇒ 前端 `fetch` 会被 WebView2 拦掉。而埋点是「可丢」的 ⇒ **它会安静地 0 条**。
+再加上 Rust `panic` 出口只能从 Rust 发 ⇒ 三个端点共用壳侧 `telemetry_cmds.rs`。
+
+#### 这一版的三个取舍
+
+- **不攒批**：事件量小（启动 1 + 每小时 1 跳 + 关窗 1 + 少量总线事件）—— 远低于 120 次/分 的限流
+- **不重试**：埋点是「可丢」（§6.2）；4xx 更不能重投
+- **`sessionId` 一次运行一个**（epoch 秒 + 8 位随机，§4.1）；`props.install_id` 仍由 `report.ts` 统一补
+
+#### 验了的 / 没验的
+
+- ✅ wire 格式打真端点（`systemProps.isDebug=true`，**不计 DAU**）→ `{"accepted":1,"skipped":0}`
+- ✅ Rust 单测：App-Key 头 / body 原样（判据落在服务端收到的字节上）
+- ⚠️ **真 Tauri 壳里没跑过**：IPC 那一跳 + 真关窗时 `app_closed` 发不发得出去未验
+
 ### ⚠️ 附：选定 JS SDK 后，实际「白嫖」到的是什么（推翻前一轮的一个说法）
 
 前一轮我说「用 `@aptabase/web` 就能白嫖**攒批 / 退避重试 / 离线落盘**」—— **这是错的**。

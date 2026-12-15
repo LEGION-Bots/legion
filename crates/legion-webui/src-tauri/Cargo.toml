@@ -96,6 +96,11 @@ serde_json = "1"
 # ⭐ **SHA-256**（#1509）—— 聊天朗读的**缓存键**（`tts_cmds::cache_key`）。
 # ⚠️ 早就在依赖图里（`legion-core` 的 PKCE 用它），这里只是显式声明 —— 不新增编译量。
 sha2 = "0.10"
+# ⭐ **遥测上报**（#1557）—— `/api/v0/events` / `/errors` / `/feedback` 的 HTTP POST（`telemetry_cmds.rs`）。
+# ⚠️ 为什么走壳不走前端 fetch：dgc 的 CORS 白名单没有 `http://tauri.localhost`
+#    （Windows 生产的 origin）⇒ WebView2 会拦掉；详见 `telemetry_cmds.rs` 文件头。
+# ⚠️ 早就在依赖图里（`legion-core` 的 fetch / MCP 传输在用），这里只是显式声明 —— 不新增编译量。
+ureq = "3.4.2"
 # 平台内核 —— 壳依赖它（反过来不行）。它**不依赖 tauri**，能单跑。
 legion-core = { path = "../../legion-core" }
 # ⭐ **base64**：`save_bytes_as` 要解前端传过来的图片数据（#677）。
