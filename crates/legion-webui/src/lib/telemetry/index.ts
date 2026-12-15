@@ -185,6 +185,9 @@ export async function setupTelemetry(bus: Bus): Promise<{
     ...env,
   });
   const detach = attachTelemetry(bus, reporter);
+  // ⭐ 把 install_id 同步给壳 —— Rust panic 上报（`telemetry_cmds::report_panic`）
+  //    读不到 localStorage，只能拿一份拷贝。失败不影响任何事（panic 上报就不带那个键）。
+  void ipc.call("telemetrySetInstallId", { installId: reporter.installId() }).catch(() => {});
   return { reporter, detach, sent, env };
 }
 

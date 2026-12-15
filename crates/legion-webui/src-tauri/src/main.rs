@@ -3972,6 +3972,8 @@ fn main() {
             tts_cmds::speak_text,
             // ⭐ dgc 遥测上报（#1557）—— `/api/v0/events` · `/errors` · `/feedback`
             telemetry_cmds::telemetry_post,
+            // ⭐ 前端把 install_id 同步给壳（#1557 → #1228）—— Rust panic 上报要用它
+            telemetry_cmds::telemetry_set_install_id,
             // ⭐ `/` 技能补全（#4 阶段 2）—— 数据源跟感知块同一份；
             // 前端拿它填面板，也拿 `path` 插附件卡
             skill_cmds::list_skills,

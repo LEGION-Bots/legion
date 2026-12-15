@@ -1652,6 +1652,9 @@ export const mockHandlers: MockHandlers = {
     return { status: 200, body: '{"accepted":1,"skipped":0}' };
   },
 
+  /** install_id 同步给壳（#1228）—— 快通道没壳，空转。 */
+  telemetrySetInstallId: async () => {},
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

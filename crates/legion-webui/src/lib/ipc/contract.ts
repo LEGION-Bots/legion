@@ -1860,6 +1860,16 @@ export interface Commands {
     result: { status: number; body: string };
   };
   /**
+   * 把前端的 `install_id` 同步给壳（#1557 → #1228）。
+   *
+   * 为什么要它：Rust 的 panic 上报（`logging_bridge.rs` 的 panic hook）读不到
+   * localStorage，而 `props.install_id` 是「哪台机器在崩」的唯锚点。
+   * 前端是它的单一事实源（`localStorage.legion.install_id`），壳只拿一份拷贝。
+   *
+   * 幂等、无返回；在 `setupTelemetry` 里调一次。
+   */
+  telemetrySetInstallId: { args: { installId: string }; result: void };
+  /**
    * ⭐ **读快捷键配置** —— `~/.legion/hotkeys.json`。
    *
    * 返回 `null` = 用户从没改过（或文件不存在）⇒ 前端用默认值。

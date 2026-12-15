@@ -20,6 +20,7 @@
  */
 
 import { ipc } from "$lib/ipc";
+import { reportFrontendError } from "$lib/telemetry/errors";
 
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
 
@@ -136,10 +137,13 @@ export function installGlobalHooks(): void {
       lineno: ev.lineno,
       colno: ev.colno,
     });
+    // 上报 dgc `POST /api/v0/errors`（#1557 / #1228）—— **只送分类**，原文留本地
+    void reportFrontendError("window.error", ev.error ?? ev.message);
   });
 
   window.addEventListener("unhandledrejection", (ev) => {
     logError(`unhandledrejection: ${formatError(ev.reason)}`, { kind: "unhandledrejection" });
+    void reportFrontendError("unhandledrejection", ev.reason);
   });
 }
 
