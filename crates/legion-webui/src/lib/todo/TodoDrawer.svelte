@@ -35,6 +35,7 @@
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { Calendar } from "$lib/components/ui/calendar/index.js";
   import * as Popover from "$lib/components/ui/popover/index.js";
+  import * as Select from "$lib/components/ui/select/index.js";
   import { parseDate, type DateValue } from "@internationalized/date";
   import { cn } from "$lib/utils.js";
   import { ArrowUp, Ban, Bell, BellRing, Check, Plus, RotateCcw, X } from "@lucide/svelte";
@@ -45,7 +46,10 @@
   import { getManagers } from "$lib/managers/managers.svelte";
   import {
     assigneeCandidates,
+    buildTree,
     dateInputToIso,
+    listIdFromMenuValue,
+    itemMenuValue,
     dueLabel,
     isApproved,
     isOverdue,
@@ -276,6 +280,26 @@
     "px-0 py-0 text-left text-[length:var(--fs-body)] font-normal " +
     "hover:bg-transparent";
 
+  /**
+   * ⭐ 「列表」那一行的下拉触发器（`Select.Trigger`）—— 跟 `fieldBtn` 同一副长相：
+   * 无边框、文字靠左、hover 高亮由整行（`.d-field:hover`）负责。
+   *
+   * ⚠️ 必须把 shadcn `Select.Trigger` 自带的几条压回去，不压就「抽屉里突然长
+   *    出一个带边框的 h-8 输入框」，跟其它字段不是同一副长相：
+   *    `h-8`（32px，行会变高）· `border`（一圈默认边框）· `rounded-lg` ·
+   *    `px-2 py-1` · `justify-between`。
+   * ⚠️ `focus-visible:ring-0`：跟 `fieldBtn` 同一套焦点语言（行内的
+   *    `focus-within` 已经画了框，再套一圈圆环就是两层）。
+   * ⚠️ `*:data-[slot=select-value]:leading-[1.2]`：shadcn 的 trigger 给 value 那块
+   *    套了 `flex` + 默认行高 ⇒ 实测 20px 高，这一行变成 32px（归属/标签/记录都是 29px）。
+   *    压回 1.2 后 16.8px → 行高 29px，跟其他字段一样高（否则下面整块往下滴 3px）。
+   */
+  const fieldSelect =
+    "h-auto min-w-0 flex-1 shrink justify-start gap-1.5 whitespace-normal rounded-sm " +
+    "border-0 bg-transparent px-0 py-0 text-left text-[length:var(--fs-body)] font-normal " +
+    "shadow-none hover:bg-transparent focus-visible:ring-0 " +
+    "*:data-[slot=select-value]:leading-[1.2]";
+
   const item = $derived(todoStore.openedItem);
 
   /** 抽屉根 —— 焦点陷阱和「关闭后回原行」都要它 */
@@ -414,6 +438,13 @@
    */
   let dueOpen = $state(false);
   let tagDraft = $state("");
+  /**
+   * 「列表」下拉写失败的原文。
+   *
+   * ⚠️ 不共用面板的 `writeError`（抽屉是子组件，拿不到）；也不静静吞掉 ——
+   *    点了没反应 = 用户反复点 = 以为选错人。
+   */
+  let listError = $state<string | null>(null);
 
   /**
    * 铃铛（#1474）：点了之后短暂显示「已响铃」，几秒后恢复，可再点。
@@ -458,6 +489,7 @@
     if (cur === null) {
       editing = null;
       dueOpen = false; // 浮层必须跟着抽屉一起消失（否则会飘在列表上方）
+      listError = null; // 写失败的红字不跨下一次打开
       return;
     }
 
@@ -474,6 +506,7 @@
       tagDraft = "";
       titleDraft = "";
       bellRangAt = 0; // 铃铛的「已响铃」不跨条目残留
+      listError = null; // 「列表」写失败的红字不跨条目残留
     }
     lastId = cur;
   });
@@ -665,6 +698,14 @@
   const candidates = $derived(assigneeCandidates(todoStore.items, agentIds.ids));
 
   /**
+   * 所属列表的候选（分组树）—— **跟条目右键「移动到 ▸」同一份**：
+   * `buildTree(todoStore.groups, todoStore.lists)`。
+   *
+   * ⚠️ 不自己拼 groups / lists：两处口径一分叉，早晚变成「右键里选得到、抽屉里没有」。
+   */
+  const tree = $derived(buildTree(todoStore.groups, todoStore.lists));
+
+  /**
    * 「拉 agent 列表失败」的标志（#1366）—— 直接来自共用模块。
    *
    * ⚠️ 为什么必须**显示出来**而不是只 `console.error`：
@@ -741,6 +782,27 @@
     editing = null;
     // 空串 = 未指派（同上）
     await todoStore.patchItem(cur.id, { assignee: v ?? "" });
+  }
+
+  /**
+   * ⭐ 改「所属列表」（煊 2026-12-15 派单：抽屉的列表字段加下拉选择）。
+   *
+   * ⚠️ 走 `todoStore.moveItemToList` —— 跟条目右键「移动到 ▸」**同一个入口**：
+   *    值转换（空串 ⇄ null）、撤销存原值、「已移到 X · 撤销」的提示全在那一处。
+   *    这里**不直接 patchItem** —— 否则就会变成第二个写法。
+   * ⚠️ 移走之后条目很可能离开当前视图 ⇒ `openedItem` 查不到、抽屉自己关；
+   *    toast 在 TodoPanel（fixed + z-2001），抽屉关了提示还看得见。
+   * ⚠️ 失败写 `listError`（不静默）：列表没改重、界面写一句。
+   */
+  async function pickList(v: string) {
+    const cur = item;
+    if (!cur) return;
+    try {
+      await todoStore.moveItemToList(cur, listIdFromMenuValue(v));
+      listError = null;
+    } catch (e) {
+      listError = e instanceof Error ? e.message : String(e);
+    }
   }
 
   async function addTag() {
@@ -1052,25 +1114,66 @@
         </div>
 
         <!--
-          ⭐ **所属列表**（煊 2026-12-07 派单：「todo item detial 里 作者# 所属 todolist
-             我也想要显示出来」）。
+          ⭐ **所属列表**（煊 2026-12-07 派单：显示出来；2026-12-15 又派单：改成下拉选择改）。
 
-          ⚠️ 用 `item.listName` / `item.groupName`，**不去查树** —— 它们是后端**读时 join**
-             好的（见 `TodoItem.listName` 的注释）。查树要多走一层，还得自己处理
-             「列表被删了但条目还在」的孤儿情况；join 好的字段天然就是 `null`。
-          ⚠️ 只读 —— 改所属列表的入口在列表行 / 看板卡片的右键「移动到」里。
-             抽屉再摆一个下拉 = 同一个动作两个入口，迟早一个改了一个没改。
+          ⚠️ 显示值用 `item.listName` / `item.groupName`，**不去查树** —— 它们是后端
+             **读时 join** 好的（见 `TodoItem.listName` 的注释）。
+          ⚠️ 候选树走 `buildTree(todoStore.groups, todoStore.lists)`（`tree` derived）——
+             跟条目右键「移动到 ▸」**同一份**，不自己拼第二份。
+          ⚠️ 值转换走 `itemMenuValue` / `listIdFromMenuValue`（`""` = 无列表）——
+             不就地手写 `=== "" ? null`：空串 = 清空是后端契约（同右键菜单）。
+          ⚠️ 写库走 `todoStore.moveItemToList` —— 跟右键**同一个入口**
+             （值转换、撤销存原值、「已移到 X · 撤销」提示全在那一处）。
+          ⚠️ 浮层 portal 到 body（z-50）—— 跟「截止」的 Popover 同层级，不算叠三层；
+             content 不在 `.drawer` 里 ⇒ 不参与抽屉的 Tab 焦点陷阱。
+          ⚠️ 移走后条目可能离开当前视图 ⇒ `openedItem` 查不到、抽屉自己会关；
+             toast 挂在 TodoPanel（fixed + z-2001），抽屉关掉也看得见。
         -->
-        <div class="d-field ro">
+        <div class="d-field" class:editing={listError !== null}>
           <span class="k">{t().todo.drawer.list}</span>
-          <span class="v muted2" class:empty={!item.listName}>
-            {#if item.listName}
-              {#if item.groupName}<span class="muted">{item.groupName} / </span>{/if}{item.listName}
-            {:else}
-              {t().todo.drawer.listNone}
-            {/if}
-          </span>
+          <Select.Root
+            type="single"
+            value={itemMenuValue(item.listId)}
+            onValueChange={(v) => void pickList(v)}
+          >
+            <Select.Trigger class={fieldSelect} aria-label={t().todo.drawer.list}>
+              <Select.Value>
+                {#if item.listName}
+                  {#if item.groupName}<span class="muted">{item.groupName} / </span>{/if}{item.listName}
+                {:else}
+                  {t().todo.drawer.listNone}
+                {/if}
+              </Select.Value>
+            </Select.Trigger>
+            <Select.Content>
+              {#each tree.groups as entry (entry.group.id)}
+                {#if entry.lists.length > 0}
+                  <Select.Group>
+                    <Select.GroupHeading>{entry.group.name}</Select.GroupHeading>
+                    {#each entry.lists as l (l.id)}
+                      <!-- ⚠️ `value` 是**列表 id**（已经是 "" 以外的字符串）—— 空串专留给「无列表」 -->
+                      <Select.Item value={l.id}>{l.name}</Select.Item>
+                    {/each}
+                  </Select.Group>
+                {/if}
+              {/each}
+              {#if tree.ungrouped.length > 0}
+                <Select.Group>
+                  <Select.GroupHeading>{t().todo.sections.ungrouped}</Select.GroupHeading>
+                  {#each tree.ungrouped as l (l.id)}
+                    <Select.Item value={l.id}>{l.name}</Select.Item>
+                  {/each}
+                </Select.Group>
+              {/if}
+              <!-- ⭐ 末尾「无列表」：`value=""`（bits-ui 里空串是合法选项值）—— 跟右键子菜单末尾那一项同一句台词 -->
+              <Select.Item value="">{t().todo.actions.moveToNone}</Select.Item>
+            </Select.Content>
+          </Select.Root>
         </div>
+        {#if listError}
+          <!-- ⚠️ 写失败必须看得见（静默失败 = 用户反复选） -->
+          <div class="e-note">{listError}</div>
+        {/if}
 
         <!--
           ⭐ **作者**（`#` 谁建的）—— 详情里**总显示**（同上派单）。

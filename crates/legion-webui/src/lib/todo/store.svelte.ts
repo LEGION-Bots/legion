@@ -12,7 +12,8 @@
 
 import { ipc } from "$lib/ipc";
 import { t } from "../i18n/index.svelte";
-import { reviewPatch, smartViewQuery } from "./model";
+import { itemMenuValue, reviewPatch, smartViewQuery } from "./model";
+import { todoToast } from "./toast.svelte";
 import {
   COLLAPSED_STORAGE_KEY,
   parseCollapsed,
@@ -482,6 +483,50 @@ function createTodoStore() {
     await refresh();
   }
 
+  /**
+   * 把**一条待办**挪到另一个列表 —— **唯一入口**：
+   *   · 条目右键菜单的「移动到 ▸」（`TodoPanel.itemMenuTo`）
+   *   · 详情抽屉里「列表」那一行的下拉（`TodoDrawer`，煊 2026-12-15 派单）
+   *
+   * ## 跟 `moveList` 不是同一件事
+   *
+   * | | 动的是 | 存进哪 |
+   * |---|---|---|
+   * | `moveList` | **列表**的归属分组 | `moveTodoList`（`group_id`） |
+   * | `moveItemToList` | **条目**的归属列表 | `patchItem` → `listId`（`list_id`） |
+   *
+   * ## ⚠️ 空串不是 null
+   *
+   * `patchItem` 的契约是「`undefined` = 不改，空串 = 清空」（serde 把 null/undefined
+   * 都当 `None`）。所以「移到无列表」必须传 `""`，传 `null` 会变成"什么都不发生"——
+   * 而这种失效**没有任何报错**，只看到点了没反应。
+   * 转换只走 `itemMenuValue` / `listIdFromMenuValue`（一对互逆函数，model.ts 里有单测）。
+   *
+   * ## ⚠️ 撤销必须存"原值"而不是"上一跳"
+   *
+   * `from` 在动手**之前**取。移完之后 `item` 对象可能已经被 `refresh()` 换掉
+   * （而且它很可能已经不在当前视图里了）—— 拿它算回去就等于拿一份过期快照反推。
+   *
+   * ## ⚠️ 提示由这里弹，错误**抛回给调用方**
+   *
+   * 「已移到 X · 撤销」是同一个动作的同一句提示（`todoToast`，TodoPanel 渲染）——
+   * 两个入口各写一句台词，迟早一边改了一边没改。
+   * 写失败则**不吞**：面板写自己的 `writeError`，抽屉写自己的 `listError`。
+   */
+  async function moveItemToList(item: TodoItem, listId: string | null) {
+    const from = item.listId ?? null;
+    // 已经是这个列表了 ⇒ 不是错误，只是没事可做（菜单里那一项本来就带着勾）
+    if (from === listId) {
+      return;
+    }
+    const targetName = listId === null ? null : (lists.find((l) => l.id === listId)?.name ?? null);
+    await patchItem(item.id, { listId: itemMenuValue(listId) });
+    todoToast.show(
+      targetName === null ? t().todo.move.out : t().todo.move.to(targetName),
+      () => patchItem(item.id, { listId: itemMenuValue(from) }),
+    );
+  }
+
   return {
     get groups() {
       return groups;
@@ -545,6 +590,7 @@ function createTodoStore() {
     review,
     toggleStar,
     deleteItem,
+    moveItemToList,
     // ── 详情抽屉 ──
     get openedItem() {
       return openedItem;
