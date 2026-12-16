@@ -521,8 +521,16 @@ export const zh = {
     castStarting: "正在接上浏览器画面…",
     /** 投屏 app：还没起流时的空态 */
     castIdle: "还没有投屏画面 —— 点一下开始看这个伙伴的浏览器",
-    /** 投屏 app：这个伙伴还没开浏览器 */
-    castNoBrowser: "还没打开浏览器 —— 先让这个伙伴开一个浏览器再投屏",
+    /** 投屏 app：这个伙伴还没开浏览器（no-browser 空态标题） */
+    castNoBrowserTitle: "这个伙伴还没开浏览器",
+    /** 投屏 app：no-browser 空态的一句说明 */
+    castNoBrowser: "先让它打开浏览器，画面才会出现在这里。",
+    /** 投屏 app：error 态全屏错误页的标题（人话，一眼知道哪坏了） */
+    castErrorTitle: "浏览器画面没接上",
+    /** 投屏 app：error 态错误页的「重试」按钮 */
+    castRetry: "重试",
+    /** 投屏 app：error 态错误页的脚注（重试也不行时的退路） */
+    castRetryHint: "重试还是不行，就关掉这个页签再打开一次",
     /** 投屏画面的无障碍说明 */
     castAlt: "浏览器实时画面",
     /**
@@ -542,6 +550,8 @@ export const zh = {
       openExternal: "在系统浏览器打开",
       /** 导航失败前缀（后面跟底层原话，不吞细节） */
       failed: "导航失败",
+      /** nav 失败浮条右侧 ✕ 的无障碍名称 */
+      dismiss: "关掉这条提示",
     },
     /**
      * ⭐ **文档 app**（`doc-viewer`，右栏第一个内建住户）。

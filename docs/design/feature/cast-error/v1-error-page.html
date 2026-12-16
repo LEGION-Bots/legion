@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>投屏错误页 · v1 设计稿</title>
+<style>
+  /* token 值取自 crates/legion-webui/src/app.css（dark 档），跟真界面同形 */
+  :root {
+    color-scheme: dark;
+    --sunken-2: #0d0d11;
+    --sunken: #101015;
+    --border: #232329;
+    --accent: #23232b;
+    --text-1: #e6e6ec;
+    --text-2: #a5a5b1;
+    --text-3: #8f8f99;
+    --text-5: #4d4d57;
+    --primary: #f5a524;
+    --primary-foreground: #1a1207;
+    --danger: #e06c75;
+    --danger-bg: rgba(224, 108, 117, .1);
+    --danger-line: #452b2b;
+    --radius-sm: 6px;
+    --fs-base: 14px;
+    --fs-meta: 12px;
+    --sp-1: 4px;
+    --sp-2: 8px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+    --sp-5: 24px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #08080b;
+    color: var(--text-1);
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 20px;
+    padding: 24px;
+    flex-wrap: wrap;
+  }
+
+  /* ── 右栏面板外壳（模拟 dock 里的一个 tab）── */
+  .panel {
+    width: 760px;
+    max-width: 100%;
+    height: 620px;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--sunken);
+  }
+  .tabbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 38px;
+    flex: none;
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--sunken-2);
+    font-size: 13px;
+  }
+  .tabbar .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+  }
+  .tabbar .x { color: var(--text-5); margin-left: 2px; }
+  .tabbar .plus { margin-left: auto; color: var(--text-2); font-size: 16px; }
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    background: var(--sunken);
+    overflow: hidden;
+  }
+
+  /* ── 状态切换：只显示当前 data-for 那一块 ── */
+  .stage > [data-for] { display: none; }
+  .stage[data-state="legacy"]  > [data-for="legacy"],
+  .stage[data-state="error"]   > [data-for="error"],
+  .stage[data-state="loading"] > [data-for="loading"],
+  .stage[data-state="nav"]     > [data-for="nav"],
+  .stage[data-state="nobrowser"] > [data-for="nobrowser"] { display: flex; }
+
+  /* ── 现状（改造前）：一行红字，贴左上 ── */
+  .legacy {
+    margin: 0;
+    align-self: flex-start;
+    padding: var(--sp-3) var(--sp-4);
+    font-size: var(--fs-meta);
+    color: var(--danger);
+    white-space: pre-wrap;
+  }
+
+  /* ── 提案：全屏错误页（跟 loading 同一块画布、同一个 56px 槽位）── */
+  .state-page {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5);
+    background: var(--sunken);
+    text-align: center;
+  }
+  .state-badge {
+    width: 56px;
+    height: 56px;
+    flex: none;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--danger);
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-line);
+    margin-bottom: var(--sp-1);
+  }
+  .state-badge svg { width: 22px; height: 22px; }
+  .state-badge.muted { color: var(--text-3); background: var(--sunken-2); border-color: var(--border); }
+  .state-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-1);
+    letter-spacing: .01em;
+  }
+  .state-detail {
+    margin: 0;
+    max-width: 46ch;
+    font-size: var(--fs-meta);
+    line-height: 1.65;
+    color: var(--text-3);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: center;
+    user-select: text;
+    max-height: 7.4em;
+    overflow-y: auto;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 14px;
+    margin-top: var(--sp-1);
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn.primary { background: var(--primary); color: var(--primary-foreground); }
+  .btn.primary:hover { background: #d18c1d; }
+  .btn.ghost { background: transparent; color: var(--text-2); border-color: var(--border); }
+  .state-foot {
+    margin: var(--sp-1) 0 0;
+    font-size: 11px;
+    color: var(--text-5);
+  }
+
+  /* ── 现有 loading 遮罩（对照用，没改）── */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-5);
+    background: var(--sunken);
+  }
+  .spinner {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 4px solid #2a2a34;
+    border-top-color: var(--primary);
+    animation: spin .9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint { margin: 0; color: var(--text-5); font-size: var(--fs-meta); }
+
+  /* ── ready + nav 错误条（浮在画面顶部，不占布局）── */
+  .ready { position: absolute; inset: 0; flex-direction: column; }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 37px;
+    flex: none;
+    padding: 0 var(--sp-2);
+    border-bottom: 1px solid var(--border);
+  }
+  .tbtn {
+    width: 28px; height: 28px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    color: var(--text-2);
+    font-size: 15px;
+  }
+  .tbtn svg { width: 14px; height: 14px; }
+  .tinput {
+    flex: 1;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--sunken);
+    color: var(--text-2);
+    font-size: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .nav-err {
+    position: absolute;
+    left: 0; right: 0;
+    top: 37px;
+    z-index: 3;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px var(--sp-3);
+    background: var(--danger-bg);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--danger-line);
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    color: var(--danger);
+  }
+  .nav-err svg { width: 13px; height: 13px; flex: none; margin-top: 2px; }
+  .nav-err .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .nav-err .close {
+    flex: none;
+    border: 0;
+    background: transparent;
+    color: var(--danger);
+    opacity: .75;
+    cursor: pointer;
+    padding: 0 2px;
+    line-height: 1;
+  }
+  .frame-mock {
+    flex: 1;
+    margin-top: 0;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(120% 90% at 50% 0%, #1b1b24 0%, var(--sunken) 70%);
+  }
+  .frame-mock .page {
+    border: 1px dashed #3a3a46;
+    border-radius: 8px;
+    padding: 24px 36px;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  /* ── 演示控制 ── */
+  .demo-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding: 10px var(--sp-3);
+    border-top: 1px solid var(--border);
+    background: var(--sunken-2);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .demo-bar button {
+    font: inherit;
+    color: var(--text-2);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    cursor: pointer;
+  }
+  .demo-bar button.on {
+    color: #1a1207;
+    background: var(--primary);
+    border-color: transparent;
+  }
+  .demo-bar .state { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-3); }
+
+  /* ── 右侧设计说明 ── */
+  .notes {
+    width: 300px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--text-2);
+  }
+  .notes h3 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    color: var(--text-1);
+  }
+  .notes ol { margin: 0; padding-left: 18px; }
+  .notes li { margin-bottom: 10px; }
+  .notes b { color: var(--text-1); font-weight: 600; }
+  .notes .dim { color: var(--text-3); }
+</style>
+</head>
+<body>
+
+<section class="panel">
+  <div class="tabbar">
+    <span class="tab">🌐 浏览器 <span class="x">✕</span></span>
+    <span class="plus">+</span>
+  </div>
+
+  <div class="stage" id="stage" data-state="error">
+
+    <!-- ① 现状（改造前）：一行红字 -->
+    <p class="legacy" data-for="legacy">无法打开 agent 浏览器投屏：连接 127.0.0.1:9222 被拒绝（Connection refused）</p>
+
+    <!-- ② 提案：全屏错误页 -->
+    <div class="state-page" data-for="error" data-testid="dock-cast-error">
+      <div class="state-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
+          <path d="M12 9v4"/><path d="M12 17h.01"/>
+        </svg>
+      </div>
+      <p class="state-title">浏览器画面没接上</p>
+      <p class="state-detail">无法打开 agent 浏览器投屏：连接 127.0.0.1:9222 被拒绝（Connection refused）</p>
+      <button class="btn primary" id="retry">重试</button>
+      <p class="state-foot">重试还是不行，就关掉这个页签再打开一次</p>
+    </div>
+
+    <!-- ③ 现有：loading 遮罩（对照，没改） -->
+    <div class="overlay" data-for="loading" data-testid="dock-cast-starting">
+      <div class="spinner"></div>
+      <p class="hint">正在接上浏览器画面…</p>
+    </div>
+
+    <!-- ④ ready + nav 错误条：画面正常，只有一条命令失败 -->
+    <div class="ready" data-for="nav">
+      <div class="toolbar">
+        <span class="tbtn">←</span>
+        <span class="tbtn">→</span>
+        <span class="tbtn">⟳</span>
+        <div class="tinput">https://example.com/login</div>
+      </div>
+      <div class="nav-err" data-testid="dock-cast-nav-error">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
+          <path d="M12 9v4"/><path d="M12 17h.01"/>
+        </svg>
+        <span class="msg">导航失败：没有可用的页面（浏览器可能已经关掉）</span>
+        <button class="close" aria-label="关掉这条提示">✕</button>
+      </div>
+      <div class="frame-mock">
+        <div class="page">投屏画面（照常在跑）</div>
+      </div>
+    </div>
+
+    <!-- ⑤ no-browser 空态：同族全屏（可选） -->
+    <div class="state-page" data-for="nobrowser" data-testid="dock-cast-empty">
+      <div class="state-badge muted" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m14.5 12.5-5-5"/><path d="m9.5 12.5 5-5"/>
+          <rect width="20" height="14" x="2" y="3" rx="2"/>
+          <path d="M12 17v4"/><path d="M8 21h8"/>
+        </svg>
+      </div>
+      <p class="state-title">这个伙伴还没开浏览器</p>
+      <p class="state-detail">先让它打开浏览器，画面才会出现在这里。</p>
+    </div>
+
+  </div>
+
+  <div class="demo-bar">
+    <button data-state-btn="legacy">现状 · 一行红字</button>
+    <button data-state-btn="error" class="on">提案 · 错误页</button>
+    <button data-state-btn="loading">loading（现有）</button>
+    <button data-state-btn="nav">nav 失败条</button>
+    <button data-state-btn="nobrowser">no-browser 空态</button>
+    <span class="state" id="stateLabel">state: error</span>
+  </div>
+</section>
+
+<aside class="notes">
+  <h3>这一版改了什么</h3>
+  <ol>
+    <li><b>全屏错误页</b>：跟 loading 同一块画布、同一个 56px 槽位 —— spinner 换成图标、位置不跳。</li>
+    <li><b>三层信息</b>：标题（人话，一眼）→ 原话（不吞细节）→ 动作（重试）。<br>
+        <span class="dim">以前只有第三层的原话、还是全红。</span></li>
+    <li><b>原话不吞也不铺红</b>：12px、text-3、可选中、可换行、过长滚动。红只留在图标和 1px 描边。</li>
+    <li><b>加重试</b>：现在 error 之后没入口（store.start 只在切 agent 时调）。<br>
+        <span class="dim">点重试 = store.start(agentId) → 回 starting → 现有 loading 遮罩。</span></li>
+    <li><b>nav 失败不占全屏</b>：画面是好的，只在画面顶部浮一条可关的细条（absolute，不占布局 —— 改了 .cast-view 尺寸会触发 ResizeObserver → castFit → 重建投屏）。</li>
+    <li><b>no-browser 同族空态</b>（可选，顺手统一）。</li>
+  </ol>
+</aside>
+
+<script>
+  const stage = document.getElementById('stage');
+  const label = document.getElementById('stateLabel');
+  const btns = [...document.querySelectorAll('.demo-bar button[data-state-btn]')];
+  btns.forEach((b) => {
+    b.onclick = () => {
+      const s = b.dataset.stateBtn;
+      stage.dataset.state = s;
+      label.textContent = 'state: ' + s;
+      btns.forEach((x) => x.classList.toggle('on', x === b));
+    };
+  });
+  document.getElementById('retry').onclick = () => {
+    stage.dataset.state = 'loading';
+    label.textContent = 'state: loading（重试中）';
+    btns.forEach((x) => x.classList.toggle('on', x.dataset.stateBtn === 'loading'));
+  };
+</script>
+
+</body>
+</html>

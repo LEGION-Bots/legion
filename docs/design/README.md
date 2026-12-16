@@ -1598,3 +1598,18 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 - spinner 尺寸 56px、淡出 0.42s 是否合适。
 - 小字文案沿用「正在接上浏览器画面…」还是换个说法。
 
+
+### 3.25 `cast-error/` —— ⭐ 投屏 error 态全屏错误页 + nav 失败顶部浮条
+
+> **开这一族的原因**：投屏 `error` 态原来是左上角一行红字（贴左上、没有恢复入口），`navError` 是插在 toolbar 和画面之间的整行红字（一失败画面就往下掉一格，只能等下次导航成功才消失）。煊 2026-12-16 定稿：error 改成跟 loading 同槽位的全屏错误页（56px 圆徽章 + 标题 + 原话 + 重试 + 脚注），nav 失败改 absolute 可关浮条，no-browser 顺手做成同族全屏空态。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/cast-error/v1-error-page.html) | 2026-12-16 | 可交互单文件稿（点按切换 5 个状态：现状 / 提案错误页 / 现有 loading / nav 失败条 / no-browser 空态）；截图见同目录 `shot-error.png` / `shot-nav.png`。token 取自 `app.css` dark 档，跟真界面同形。 | ✅ **煊 2026-12-16 拍板「照这版落地」**；已落 `feat/cast-error-page`（`CastApp.svelte` + zh/en i18n）· issue #1575 |
+
+**判据（这一族要守的）**
+
+- 错误页容器必须 `position:absolute; inset:0; z-index:2`（跟 `.cast-loading` 同槽位）——做成流内元素会挤压 `.cast-view` → ResizeObserver → castFit → 重建投屏。
+- nav 浮条同理必须 absolute（`top:37px`，贴 toolbar 下方）——判据是「出浮条前后 `.cast-view` 的 height 不变」。
+- 原话照原样显示、不吞细节，但不再通体红（红只留在图标和描边）；重试走 `store.start(agentId)`，不动 store 状态机。
+- no-browser 不是故障，**没有**重试按钮。
