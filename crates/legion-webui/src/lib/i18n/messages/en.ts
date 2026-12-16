@@ -1548,7 +1548,8 @@ export const en: Messages = {
     loadingMore: "Loading…",
     loadedCount: (n: number) => n + " loaded",
     needsCredential: "Requires credentials to install",
-    sourceAll: "All",
+    /** Built-in source (dgc registry) label in the discover sidebar */
+    sourceDefault: "Default",
     add: "Add",
     added: "Added",
     fromSource: "from",

@@ -57,6 +57,15 @@ export function filterBySource(entries: HubEntry[], filter: string): HubEntry[] 
 export const ALL_SOURCES = "all";
 
 /**
+ * 内置源（dgc 自营 registry）的固定 id —— 发现页左侧「来源」的默认项。
+ *
+ * ⚠️ 它也是 Rust `Registry::builtin()` 的 id（`registries.toml` 里固定写 `builtin`）。
+ * 界面上**不显示这个机器值**，显示的是 i18n 的 `sourceDefault`（「默认」）。
+ * 不再有「全部」项 ⇒ 筛选永远落在一个具体源上，初始就是它。
+ */
+export const DEFAULT_SOURCE = "builtin";
+
+/**
  * 新增自定义订阅源的 id —— `custom-1`、`custom-2`…（取最小没被占用的）。
  *
  * ⚠️ 它是**文件名**（`~/.legion/mcp/hub-cache/<id>.json` + Rust `validate_id`）：

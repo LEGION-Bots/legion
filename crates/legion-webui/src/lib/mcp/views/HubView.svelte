@@ -18,14 +18,13 @@
   import { t } from "$lib/i18n/index.svelte";
   import {
     ALL_INSTALLS,
-    ALL_SOURCES,
+    DEFAULT_SOURCE,
     countByInstall,
     countBySource,
     filterByInstall,
     filterBySource,
     installKind,
     installKinds,
-    sourceIds,
   } from "../model";
   import type { HubEntry } from "../hub/types";
   import type { InstallKind } from "../model";
@@ -65,14 +64,15 @@
         ? t().mcp.searchNoMatchServer(q)
         : t().mcp.searchNoMatchLocal(q, mcpStore.hubScanned);
     }
-    return t().mcp.sourceAll + " · 0";
+    return sourceLabel(mcpStore.sourceFilter) + " · 0";
   });
 
   /*
-   * ⚠️ 内置源（`builtin` = 「精选」 / dgc 自营 registry）对用户**隐藏**（煊 2026-12-16）：
-   * 来源侧栏只列用户自己加的源。没有自定义源时侧栏整块不出现（见模板）。
+   * ⭐ 左侧「来源」栏列的是**启用的订阅源**（`mcpStore.sourceOptions`），不是从
+   * hub 条目反推 —— 某个源拉失败时它一条条目都没有，从条目反推会让它整行消失。
+   * 内置源（dgc 自营 registry）显示成「默认」，用户自加的源显示自己的名字。
    */
-  let srcIds = $derived(sourceIds(mcpStore.hubEntries).filter((id) => id !== "builtin"));
+  let srcRegs = $derived(mcpStore.sourceOptions);
   let counts = $derived(countBySource(mcpStore.hubEntries));
   let kinds = $derived(installKinds(mcpStore.hubEntries));
   let kindCounts = $derived(countByInstall(mcpStore.hubEntries));
@@ -120,18 +120,12 @@
   /**
    * 来源 id → 显示名。
    *
-   * ⚠️ 不能直接显示 id：`builtin` / `official` 是**机器标识**，
-   * 用户看不懂。未知 id 原样显示（自定义源的名字就是它自己的 id）。
-   */
-
-  /**
-   * 来源 id → 显示名。
-   *
-   * 订阅源列表是**唯一来源** —— 名字取 `mcpStore.registries` 里的 `name`
-   * （自定义源是用户自己填的；内置源不在侧栏出现）。
+   * ⚠️ 不能直接显示 id：`builtin` 是**机器标识**，用户看不懂 ⇒ 显示「默认」。
+   * 自定义源取 `mcpStore.registries` 里的 `name`（用户自己填的）；
    * 删掉了的源在列表里找不到 ⇒ 原样显示 id（不编一个）。
    */
   function sourceLabel(id: string): string {
+    if (id === DEFAULT_SOURCE) return t().mcp.sourceDefault;
     const reg = mcpStore.registries.find((r) => r.id === id);
     return reg?.name ?? id;
   }
@@ -203,13 +197,17 @@
     安装方式降到右主区那条 pill 筛选条。两个轴都保留，只是换了位置。
 
     当前数据源来自**订阅源列表**（`~/.legion/registries.toml`）—— 内置的
-    dgc 自营 registry（「精选」）+ 用户自加的源。侧栏从 hub 条目的 `source` 现扫，
+    dgc 自营 registry（显示成「默认」）+ 用户自加的源（显示用户自己起的名字）。
+    列表从启用的订阅源来，不从 hub 条目反推（煊 2026-12-16：只有内置源时
+    侧栏整块不见了 —— 条目都在内置源里，反推/过滤就一条也没剩）。
     不假造分类（registry 没有可信的分类字段：实测 800 条里带 publisher
     categories 的只有 3 条，keywords 同样 3 条，tag/label/topic 全 0）。
 
+    ⚠️ 没有「全部」这一项：筛选永远落在一个具体源上，默认选「默认」（内置源）。
+
     结构性固定：滚动容器是主区的 `.scroll`，侧栏在它外面，天然不滚。
   -->
-  {#if srcIds.length > 0}
+  {#if srcRegs.length > 0}
   <aside class="side">
     <div class="side-h">{t().mcp.sourceLabel}</div>
     <!--
@@ -217,22 +215,14 @@
       `check:tokens` 的裸元素闸门拦下。组件不能用 `class:on` 指令，
       要写成 `class="... {cond ? 'on' : ''}"`。
     -->
-    <Button
-      variant="ghost"
-      class="side-item {mcpStore.sourceFilter === ALL_SOURCES ? 'on' : ''}"
-      onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
-    >
-      <span class="k">{t().mcp.sourceAll}</span>
-      <i>{mcpStore.hubEntries.length}</i>
-    </Button>
-    {#each srcIds as id (id)}
+    {#each srcRegs as r (r.id)}
       <Button
         variant="ghost"
-        class="side-item {mcpStore.sourceFilter === id ? 'on' : ''}"
-        onclick={() => mcpStore.setSourceFilter(id)}
+        class="side-item {mcpStore.sourceFilter === r.id ? 'on' : ''}"
+        onclick={() => mcpStore.setSourceFilter(r.id)}
       >
-        <span class="k">{sourceLabel(id)}</span>
-        <i>{counts[id] ?? 0}</i>
+        <span class="k">{sourceLabel(r.id)}</span>
+        <i>{counts[r.id] ?? 0}</i>
       </Button>
     {/each}
   </aside>
@@ -302,7 +292,7 @@
     {:else if visible.length === 0}
       <!--
         ⚠️ 空 ≠ 错误，也 ≠ 「没有」：
-        搜过没搜到、还没搜、筛得太窄，是三种不同的事实，不能都说成 `全部 · 0`。
+        搜过没搜到、还没搜、筛得太窄，是三种不同的事实，不能都说成「N · 0」。
       -->
       <div class="empty">
         <p>{stale ? t().mcp.searching : emptyText}</p>

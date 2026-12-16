@@ -242,3 +242,48 @@ describe("loadHub 按订阅源列表取数", () => {
     expect(store.registries.map((r) => r.id)).toEqual(["builtin", "custom-1"]);
   });
 });
+
+describe("发现页左侧「来源」栏（煊 2026-12-16）", () => {
+  it("默认筛选 = 内置源（没有「全部」），sourceOptions 把内置源排第一", async () => {
+    h.registries = [
+      { id: "custom-1", name: "公司内网", url: SRC_B, enabled: true },
+      { id: "builtin", name: "精选", url: null, enabled: true },
+    ];
+    const store = createMcpStore();
+    await store.loadRegistries();
+
+    expect(store.sourceFilter).toBe("builtin");
+    expect(store.sourceOptions.map((r) => r.id)).toEqual(["builtin", "custom-1"]);
+  });
+
+  it("⭐ 只有内置源时 sourceOptions 仍有它（不因 hub 条目为空就没了）", async () => {
+    h.registries = [{ id: "builtin", name: "精选", url: null, enabled: true }];
+    const store = createMcpStore();
+    await store.loadRegistries();
+    expect(store.sourceOptions.map((r) => r.id)).toEqual(["builtin"]);
+    // hub 还没加载 / 拉失败 ⇒ hubEntries 为空，侧栏依旧有「默认」
+    expect(store.hubEntries).toEqual([]);
+  });
+
+  it("关掉的源不进 sourceOptions", async () => {
+    h.registries = [
+      { id: "builtin", name: "精选", url: null, enabled: true },
+      { id: "custom-1", name: "公司内网", url: SRC_B, enabled: false },
+    ];
+    const store = createMcpStore();
+    await store.loadRegistries();
+    expect(store.sourceOptions.map((r) => r.id)).toEqual(["builtin"]);
+  });
+
+  it("删掉当前正在筛选的自定义源 ⇒ 筛选回到内置源（不是「全部」）", async () => {
+    h.registries = [
+      { id: "builtin", name: "精选", url: SRC_A, enabled: true },
+      { id: "custom-1", name: "公司内网", url: SRC_B, enabled: true },
+    ];
+    const store = createMcpStore();
+    await store.loadRegistries();
+    store.setSourceFilter("custom-1");
+    await store.removeRegistry("custom-1");
+    expect(store.sourceFilter).toBe("builtin");
+  });
+});
