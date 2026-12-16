@@ -10,7 +10,7 @@
 //!
 //! ⚠️ **description 不是说明书**（2026-11-09 煊定）：它只回答「该不该用我」
 //! （首行 ≤100 字 + 决策场景 ≤900 字），参数形状归 `input_schema`。
-//! 规范全文 → `.ides/platform-tool-dev/SKILL.md`「六条硬规范」。
+//! 规范全文 → `~/.legion/skills/platform-tool-dev/SKILL.md`「六条硬规范」。
 //!
 //! 以后别的模块（mail / browser）也该有自己的 `xxx_tools.rs`。
 //!
@@ -18,7 +18,7 @@
 //!
 //! - 判据全文：`docs/tool-design.md` §0.5（态势感知）· §2.1（平铺）· §3.4（危险读写拆开）
 //! - 接口定稿：`docs/design/feature/todo-tool/v1-tool-interface.html`
-//! - 开发步骤：`.ides/platform-module-dev/SKILL.md`
+//! - 开发步骤：`~/.legion/skills/platform-module-dev/SKILL.md`
 //!
 //! ## 四条贯穿全部 description 的规矩
 //!
@@ -323,7 +323,7 @@ mod tests {
     /// 守的是：首行 ≤100 字 · 总字符 ≤1000 · 没有 `##` 小节标题。
     /// （另三条 —— 决策场景 ≤900 / 无小作文 / 冷指令 —— 机器判不了，靠 review。）
     ///
-    /// 规范全文 → `.ides/platform-tool-dev/SKILL.md`「六条硬规范」。
+    /// 规范全文 → `~/.legion/skills/platform-tool-dev/SKILL.md`「六条硬规范」。
     /// ⚠️ 这条只管 todo 这一组；**全局闸门见 issue #258**。
     #[test]
     fn descriptions_follow_the_six_rules() {

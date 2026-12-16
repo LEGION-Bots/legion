@@ -9,13 +9,13 @@
 
 | 你想写 | 去哪 |
 |---|---|
-| 做这件事的固定步骤 / 命令 / 检查表 | `.ides/<name>/SKILL.md` |
+| 做这件事的固定步骤 / 命令 / 检查表 | `~/.legion/skills/<name>/SKILL.md` |
 | **打开这个文件才会踩的坑** | ⭐ **代码注释** —— 改代码时自然看到 |
 | 为什么不这么定 / 当时有什么备选 | `docs/design.md` |
 
 **判据：不打开任何文件也会踩的坑 ⇒ 这里。打开某个文件才会踩 ⇒ 注释。**
 
-⚠️ **干活前先看对应模块的 skill** —— **直接 `read`**：`.ides/<名字>/SKILL.md`（模块技能全在仓库 `.ides/` 下，`Get-ChildItem .ides` 列得出来）。没有 cookbook ⇒ 先问人。
+⚠️ **干活前先看对应模块的 skill** —— **直接 `read`**：`~/.legion/skills/<名字>/SKILL.md`（模块技能都装在 legion 的 skill 根 `~/.legion/skills/` 下，`ls ~/.legion/skills` 列得出来，感知块里的 skills 清单就是它）。没有 cookbook ⇒ 先问人。
 
 ## 1. 贡献流程
 
@@ -33,7 +33,7 @@
 | 6 | **谁能合** —— 不碰骨架可自合 | CI 只证明「机器能跑」，不证明「方向对」 |
 | 7 | **关单** —— 三条判据（见下） | 做了不关 ⇒ issue 只涨不减，堆积冲垮所有人的判断 |
 
-⚠️ **四件套具体是哪四件、命令怎么敲、PR 五段写什么 → `read .ides/collab-workflow/SKILL.md`**
+⚠️ **四件套具体是哪四件、命令怎么敲、PR 五段写什么 → `read ~/.legion/skills/collab-workflow/SKILL.md`**
 ⛔ **前端闸门别抄进来，看 `.gitea/workflows/frontend.yaml`** —— 抄一份就会再漂一次，这是本文档已经犯过的错。
 
 ### 地盘分工（谁管哪块）
@@ -112,7 +112,7 @@
 | **cet** `tckm.cet` | **前端负责人 · 账号 · 支付** | `crates/legion-webui/src/`（界面与交互）· 付费能力 chip / 工厂化 store · `topup` 快慢通道 · `pay` 闸门 · 账号系统（前端）· dgc 云服务（前端） | ⚠️ **与 t3（前端打杂）、paxc（用户体验前端）的边界待两人确认** —— 别三个人重写同一块 |
 | **t3** | **前端打杂** | `lib/**` 的界面与交互、边角料 | — |
 | **小月** `xiaoyue` | **传呼中心** | `crates/legion-mail/`（src + tests）· 邮局投递规则 · `expects_reply` / `disposition` · hop 与保留期 · `legion-ides` 侧的 mail 工具面 | — |
-| **阿德** `ade` | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `.ides/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
+| **阿德** `ade` | **skill 系统**（机制 + 内容，2026-11-22 煊定） | `~/.legion/skills/*/SKILL.md` 正文 · `skills()` 换根 · loader / 感知清单 · `docs/skill-spec.md` · lock / 安装 · `/` 补全（#4） | ⚠️ **阿呆让 `legion-core` 里 skill 相关、t3 让 `/` 补全** —— 让路是「归他改」，**不是「没人审」**：碰主干仍要人点头（§1 第 6 条） |
 | **alex** | **项目助理**（macOS 侧） | issue 流转 · PR 五段 · 看板 | 不改代码 |
 | **李维斯** `leevirs` | **项目助理**（Windows 侧） | 派活与对账（细则在 §二 末节） | ⚠️ 不写代码 · 不替人 assign · 不判「该不该做」（§关单 ①） |
 
@@ -153,7 +153,7 @@
 
 | 谁 | 管什么 | 产出形态 |
 |---|---|---|
-| **李维斯** `leevirs` | **派活 + 对账**：派前过期体检（`.ides/collab-workflow/SKILL.md` §4.1）· 四道闸 · PR 卡在哪 · 「六人都以为别人在做」那条缝 · 「已完成」能不能被查 | issue 评论 · 卡点报告 · 对账结论（**不是代码**） |
+| **李维斯** `leevirs` | **派活 + 对账**：派前过期体检（`~/.legion/skills/collab-workflow/SKILL.md` §4.1）· 四道闸 · PR 卡在哪 · 「六人都以为别人在做」那条缝 · 「已完成」能不能被查 | issue 评论 · 卡点报告 · 对账结论（**不是代码**） |
 
 ⚠️ **边界（五条，都不是形式）**：
 
@@ -268,7 +268,7 @@
 **干活**
 - ⛔ **不在 tool description 里写参数说明 / 异常预告** —— 参数进 `input_schema`（机器可校验）；异常走 **toolresult 的 `hint`**（只在真出错时付，而且是这一次的具体建议）。提前写进 desc = agent **没出错就先推一遍**，还可能推歪。200 字有闸门（`toolset_desc_rules.rs`），这一条没有 —— **靠 review**
 - ⛔ **不手搓控件** —— 先查 shadcn 有没有现成的；确要手搓，先征得煊同意
-- ⛔ **不用真数据做破坏性测试** —— `LEGION_HOME=/tmp/xxx` 先隔离（`read .ides/frontend-dev/SKILL.md` §1.3.1）
+- ⛔ **不用真数据做破坏性测试** —— `LEGION_HOME=/tmp/xxx` 先隔离（`read ~/.legion/skills/frontend-dev/SKILL.md` §1.3.1）
 - ⛔ **不在日志里写敏感信息** —— 路径 / token / 记忆内容，日志会被贴进 issue
 
 **通道与凭据（平台有入口，就别自己造一个）**
@@ -276,7 +276,7 @@
   判据（mac）：该 host 下 keychain 条目**恒为 1**，acct 是用户那个。
   ⚠️ 这条**只管 git 传输层**（HTTPS / SSH 的 credential）。PR / issue / CI 走的 API token 是**另一条通道**，见下面那条 —— 两者存储位置、泄漏面、归属判据全不同。混算会得出相反结论：拿 11 个 agent 各自的 token 去撞「只用一份」，会误判成违纪，而那一份一份本来就是设计
   ⚠️ `osxkeychain` 在认证成功后**自己会 `approve` 写回** —— 那不是谁主动做的，但和「自己认证」写出来的东西一模一样。所以判据只能是「恒为 1」，不能是「我没动过」
-  （`.ides/ci-and-probe/SKILL.md` 里在 **CI 容器内**配凭据是另一回事，那条不用禁：CI 里的 token 是一次性的、用完即弃）
+  （`~/.legion/skills/ci-and-probe/SKILL.md` 里在 **CI 容器内**配凭据是另一回事，那条不用禁：CI 里的 token 是一次性的、用完即弃）
   ⚠️ **Windows 上没有 keychain 这个对象**，「入口」分成三处，判据要落到这三处，别照抄「恒为 1」：`.git-credentials`（`credential.helper=store` 的**明文**文件 —— 该 host 行数必须为 **0**）/ 凭据管理器 + GCM（wincred，该 host 的 **HTTP** 条目 ≤ 1）/ `gh auth` 的 keyring（只管 github.com）
   ⚠️ **别拿 `git credential fill` 当判据** —— helper 链是**第一个答上的就赢**，它永远只回一份，分不开「只有一份」和「五份里挑了一份」。这种判据**永远绿**
   ⚠️ **也别按 IP 子串数条目** —— `192.168.0.16` 会把 `ssh@192.168.0.16:22/*` 那几条 SSH key 一起算进来。按 **protocol + host:port** 精确匹配；SSH key 是另一条通道，不混算
@@ -396,7 +396,7 @@ Tool "list_commits" ... is deprecated, enabling "commit_read" methods list   ←
 
 | 这次长出来的是 | 落到 |
 |---|---|
-| 会复发的操作坑 · 一套固定步骤 | `.ides/<X>/SKILL.md` |
+| 会复发的操作坑 · 一套固定步骤 | `~/.legion/skills/<X>/SKILL.md` |
 | 打开某个文件才会踩的坑 | **那个文件的注释** |
 | 跨任务的纪律（不打开任何文件也会踩） | 本文档 |
 | **复盘**（为什么坏、怎么防） | ⭐ **PR 正文**，不新建 md |
@@ -415,4 +415,4 @@ Tool "list_commits" ... is deprecated, enabling "commit_read" methods list   ←
 
 ---
 
-**剩下的都在二跳**：模块怎么改 → `.ides/<name>/SKILL.md` · 为什么这么定 → `docs/design.md` · 平台工具 / 工作台 / 架构图 → `docs/tool-design.md` · `docs/mcp-app.md` · `docs/arch/`
+**剩下的都在二跳**：模块怎么改 → `~/.legion/skills/<name>/SKILL.md` · 为什么这么定 → `docs/design.md` · 平台工具 / 工作台 / 架构图 → `docs/tool-design.md` · `docs/mcp-app.md` · `docs/arch/`

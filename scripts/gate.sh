@@ -116,12 +116,11 @@ step() {
   fi
 }
 
-# ── skill 副本漂移（早跑：秒级，且红了说明 agent 读的是旧手册）─────────
-# ⚠️ **`--require-installed` 不能去掉。** 不加它，`~/.legion/skills` 不存在时脚本
-#    会报「未安装，跳过」并 exit 0 —— 那等于给了一个「`mv` 走目录就全绿」的绕过口。
-#    在开发机上技能就该是装好的；没装 = agent 读不到任何技能，那是红不是跳过。
-step "skill 副本漂移（.ides ↔ ~/.legion/skills）" \
-  ./scripts/check-skill-drift.sh --require-installed
+# ── skill 副本漂移闸门已删（2026-12-16）──────────────────────────────
+# `.ides/` 那 9 本 skill 是 hermes-rs-ides 时代的遗留，煊定「过时了，删掉，用 legion 自己的」
+# ⇒ 它们就是 `~/.legion/skills/` 里那 9 本（legion 的 skill 根是唯一一份，仓库侧不再有副本）。
+# 没有对照物就没有「漂移」可查 ⇒ `scripts/check-skill-drift.sh` 连同 CI 里的 --self-test 一起删了。
+# 别再把它加回来：加回来只会让每一本 skill 的每次编辑都要手动同步两份。
 
 # ── 文档预算 + 判据快照（#916）──────────────────────────────
 # 纯文本扫，秒级 —— 放在 cargo 之前：早失败能省掉后面几分钟编译。

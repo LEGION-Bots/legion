@@ -2002,7 +2002,7 @@ fn secret_refs_error_envelope(errors: &[String], agent: Option<&str>) -> String 
 /// `git_email = None` 也回落 `{agent}@legion.local`）。所以仓级 config 对
 /// **agent 自己提交**零影响，它只对「不经过 legion 的那条路」说话。
 ///
-/// ⇒ 那个老 `[user]` 真正的坑在**发版路径**：`.ides/release/SKILL.md` 的
+/// ⇒ 那个老 `[user]` 真正的坑在**发版路径**：`~/.legion/skills/release/SKILL.md` 的
 /// `cargo release X.Y.Z -x --no-tag --no-push` 若在**无注入的 shell** 里跑，
 /// 它就去读仓级 config。
 ///

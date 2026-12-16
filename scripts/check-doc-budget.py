@@ -287,7 +287,7 @@ def run(files: list[Path], verbose_missing: bool) -> int:
 # 脚本同样让真检查全绿 —— 而且**没有任何迹象**。
 #
 # ⇒ 正负样本各来一遍：能红的必须真红，该绿的必须真绿。
-#    （本仓 check-skill-drift.sh / check-build-parity.sh 同款两层）
+#    （本仓 check-build-parity.sh 同款两层）
 
 SAMPLE_OK = """# 样本
 
