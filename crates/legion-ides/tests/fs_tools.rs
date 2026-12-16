@@ -110,6 +110,10 @@ fn shell_family() -> ShellFamily {
 /// 「把当前路径打印到 stdout」—— cwd 绑定测试用。
 fn cmd_print_cwd() -> &'static str {
     match shell_family() {
+        // ⚠️ Windows + Git Bash（#1577 之后 Windows 的首选）：`pwd` 打的是
+        //    MSYS 形式（`/c/...`、`/tmp/...`），而 agent 的家是 Windows 原生路径
+        //    （`C:\...`）—— 两边直接比会假红。`-W` 是 Git Bash 扩展，给原生形式。
+        ShellFamily::Posix if cfg!(windows) => "pwd -W",
         ShellFamily::Posix => "pwd",
         // ⚠️ 不用 `$PWD` —— 它是 PowerShell 的自动变量，但打印出来可能带引号
         //    / 被格式化；`(Get-Location).Path` 是明确的字符串。
@@ -256,9 +260,26 @@ fn cmd_self_shell_name() -> &'static str {
 ///
 /// 不 trim 的话最后一段会是 `/opt/homebrew/bin\n`，跟进程 PATH 的
 /// `/opt/homebrew/bin` 对不上 ⇒ 报「PATH 丢了」（issue #491 实测踩到）。
+///
+/// ## ⚠️ Windows + Git Bash：`$PATH` 是 POSIX 表示法（#1577）
+///
+/// Windows 上产品默认改成 git-bash 后，`printf '%s' "$PATH"` 吐的是
+/// **冒号分隔、`/c/...` 写法**（`/c/Users/kalul/.cargo/bin:...`），而不是
+/// Windows 原生 `分号分隔`。`std::env::split_paths` 按**编译目标**选分隔符
+/// （Windows 上是 `;`）⇒ 会把整串当成一段。
+/// ⇒ Windows + POSIX 家族时按 `:` 切（MSYS 的 PATH 里不存在段内冒号：
+/// 盘符已被转成 `/c`）。
 fn split_path_list(s: &str) -> Vec<String> {
-    std::env::split_paths(s)
-        .map(|p| p.to_string_lossy().trim().to_string())
+    let segments: Vec<String> = if cfg!(windows) && shell_family() == ShellFamily::Posix {
+        s.split(':').map(str::to_string).collect()
+    } else {
+        std::env::split_paths(s)
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    };
+    segments
+        .into_iter()
+        .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect()
 }
@@ -555,8 +576,9 @@ async fn bash_runs_in_agent_home_not_process_cwd() {
 
     // 命令跟着**产品实际用的 shell** 走（issue #491）—— 不是跟着 `cfg!(windows)`。
     //
-    // ⚠️ 以前这里是 `pwd` / `pwd -W`（后者是 Git Bash 的扩展）。Windows 上
-    //    现在产品探测到的是 pwsh，`pwd` 虽然也是个别名，但 `-W` 它不认。
+    // ⚠️ Windows 上：11-14（#491）那阵产品探测到的是 pwsh，所以当时把 Git Bash
+    //    扩展 `pwd -W` 去掉了；12-16（#1577）起 Windows 首选 git-bash ⇒ 又回到
+    //    `pwd -W`（理由见 `cmd_print_cwd`）。
     let out = call(
         &BashTool::new(scope),
         serde_json::json!({ "command": cmd_print_cwd() }),
