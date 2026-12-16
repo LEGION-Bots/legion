@@ -34,7 +34,7 @@ agent 要细节时自己 `read`。**
 | `~/.legion/skills`（`Roots::skills()`） | legion 自己（agent 自己搜完放进来也算） | 无（就写 `skills`） | 是（今天 0 层） |
 | `~/.agents/skills`（`paths::agents_skills_root()`） | `npx skills add … -g` 或别的 agent 工具 | `ecosystem` | **是（必须）** |
 
-**不许别处拼路径** —— 两个根各有一个 `paths.rs` 里的函数。
+**不许别处拼路径** —— 两个根各有一个 `paths.rs` 里的函数。仓库里**没有** skill 副本：`~/.legion/skills` 是唯一真相源（仓库里那份 `.ides/` 2026-12-16 删了，别再也建一份）。
 
 > 为什么认生态架、为什么**必须**扫两层、为什么 legion 那个根不分组 —— 论证见 [`skill-spec/roots.md`](skill-spec/roots.md)。
 
