@@ -61,6 +61,9 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { ArrowLeft, ArrowRight, RotateCw } from "@lucide/svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
+  import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import MonitorX from "@lucide/svelte/icons/monitor-x";
+  import X from "@lucide/svelte/icons/x";
   import type { CommandArgs } from "$lib/ipc/types";
   import {
     contentRect,
@@ -171,6 +174,21 @@
     const raw = address.trim();
     if (!raw) return;
     void navigate("navigate", raw);
+  }
+
+  /**
+   * 错误页「重试」—— 重新走一遍 store.start（doStart 第一行就把状态置 starting ⇒ 自然接回现有 loading 遮罩）。
+   * ⚠️ 必须在 event handler 里调（不在 $effect 里）—— 不会重演 effect_update_depth_exceeded；
+   *    仍包 untrack：start() 同步段展开读 byAgent，脱开依赖面是双保险。
+   */
+  function retryCast() {
+    const id = agentId;
+    if (!id) return;
+    untrack(() =>
+      void store.start(id).then((state) => {
+        if (state.status === "ready" && agentId === id) void syncAddress(id);
+      }),
+    );
   }
 
   // ─── C 阶段：输入回传 ─────────────────────────────────────────────────────
@@ -548,7 +566,25 @@
       </Button>
     </div>
     {#if navError}
-      <p class="cast-err" data-testid="dock-cast-nav-error">{navError}</p>
+      <!--
+        ⭐ nav 失败浮条（煊 2026-12-16 定稿）：absolute 浮在 toolbar 下方，不占布局、可关。
+        ⚠️ 必须 absolute —— 插进文档流会让 .cast-view 掉高度 ⇒ ResizeObserver → castFit → 重建投屏。
+      -->
+      <div class="cast-nav-error" role="alert" data-testid="dock-cast-nav-error">
+        <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span class="cast-nav-error-msg">{navError}</span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          class="shrink-0 text-[color:var(--danger)] opacity-75 hover:opacity-100"
+          title={t().dock.castNav.dismiss}
+          aria-label={t().dock.castNav.dismiss}
+          data-testid="dock-cast-nav-error-close"
+          onclick={() => (navError = "")}
+        >
+          <X />
+        </Button>
+      </div>
     {/if}
     <!--
       ⭐ MJPEG 多部分流直接喂 <img>：浏览器逐帧替换，不需要 canvas / 解码库。
@@ -621,9 +657,38 @@
       <p class="cast-hint">{t().dock.castStarting}</p>
     </div>
   {:else if castState?.status === "no-browser"}
-    <p class="cast-hint" data-testid="dock-cast-empty">{t().dock.castNoBrowser}</p>
+    <!--
+      ⭐ no-browser 同族全屏空态（煊 2026-12-16 定稿）：不是故障，没有重试按钮 ——
+      只是「这个伙伴还没开浏览器」的一个大一点的告知。
+    -->
+    <div class="cast-state-page" data-testid="dock-cast-empty">
+      <div class="cast-state-badge cast-state-badge-muted" aria-hidden="true">
+        <MonitorX class="size-[22px]" />
+      </div>
+      <p class="cast-state-title">{t().dock.castNoBrowserTitle}</p>
+      <p class="cast-state-detail">{t().dock.castNoBrowser}</p>
+    </div>
   {:else if castState?.status === "error"}
-    <p class="cast-err" data-testid="dock-cast-error">{castState.message}</p>
+    <!--
+      ⭐ error 态：全屏错误页（煊 2026-12-16 定稿）—— 跟 loading 同一槽位（absolute inset-0），
+      三层信息：图标 56px 圆 → 标题（人话）→ 原话（不吞细节、不再通体红）/ 重试 / 脚注。
+      ⚠️ 必须 absolute 盖住投屏区（同 .cast-loading）：流内元素会挤压 .cast-view ⇒
+         ResizeObserver → castFit → 重建投屏。
+      设计稿：docs/design/feature/cast-error/v1-error-page.html。
+    -->
+    <div class="cast-state-page" data-testid="dock-cast-error">
+      <div class="cast-state-badge" aria-hidden="true">
+        <TriangleAlert class="size-[22px]" />
+      </div>
+      <p class="cast-state-title">{t().dock.castErrorTitle}</p>
+      <p class="cast-state-detail">{castState.message}</p>
+      <Button
+        class="h-[30px] px-3.5 text-[13px]"
+        data-testid="dock-cast-retry"
+        onclick={retryCast}
+      >{t().dock.castRetry}</Button>
+      <p class="cast-state-foot">{t().dock.castRetryHint}</p>
+    </div>
   {:else}
     <p class="cast-hint" data-testid="dock-cast-idle">{t().dock.castIdle}</p>
   {/if}
@@ -636,7 +701,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    position: relative; /* starting 遮罩 absolute inset-0 的定位基准 */
+    position: relative; /* loading 遮罩 / 状态页 absolute inset-0、nav 错误浮条 absolute 的定位基准 */
   }
 
   /**
@@ -714,18 +779,104 @@
     outline-offset: -2px;
   }
 
+  /**
+   * ⭐ 同族全屏状态页（error / no-browser）—— 跟 .cast-loading 同一个槽位：
+   * absolute inset-0 盖住投屏区，56px 圆徽章 + 标题 + 原话。
+   * ⚠️ 必须 absolute —— 做成流内元素会挤压 .cast-view ⇒ ResizeObserver → castFit → 重建投屏。
+   */
+  .cast-state-page {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5);
+    background: var(--sunken);
+    text-align: center;
+  }
+
+  .cast-state-badge {
+    width: 56px;
+    height: 56px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    margin-bottom: var(--sp-1);
+    color: var(--danger);
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-line);
+  }
+
+  .cast-state-badge-muted {
+    color: var(--text-3);
+    background: var(--sunken-2);
+    border-color: var(--border);
+  }
+
+  .cast-state-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-1);
+  }
+
+  .cast-state-detail {
+    margin: 0;
+    max-width: 46ch;
+    max-height: 7.4em;
+    overflow-y: auto;
+    font-size: var(--fs-meta);
+    line-height: 1.65;
+    color: var(--text-3);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: center;
+    user-select: text;
+  }
+
+  .cast-state-foot {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-5);
+  }
+
+  /**
+   * ⭐ nav 失败浮条：absolute 浮在 toolbar（高 37px：padding 4+4 + 按钮 28 + 边框 1）下方，
+   * **不占布局** —— 插进文档流会让 .cast-view 掉高度 → ResizeObserver → castFit → 重建投屏。
+   */
+  .cast-nav-error {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 37px;
+    z-index: 3;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-3);
+    background: var(--danger-bg);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--danger-line);
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    color: var(--danger);
+  }
+
+  .cast-nav-error-msg {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .cast-hint {
     margin: 0;
     padding: var(--sp-3) var(--sp-4);
     font-size: var(--fs-meta);
     color: var(--text-5);
-  }
-
-  .cast-err {
-    margin: 0;
-    padding: var(--sp-3) var(--sp-4);
-    font-size: var(--fs-meta);
-    color: var(--danger);
-    white-space: pre-wrap;
   }
 </style>

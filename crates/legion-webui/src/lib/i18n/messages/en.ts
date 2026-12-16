@@ -297,7 +297,11 @@ export const en: Messages = {
     connecting: "Connecting…",
     castStarting: "Connecting to the browser view…",
     castIdle: "No cast yet — click to watch this partner's browser",
-    castNoBrowser: "No browser open — ask this partner to open one first",
+    castNoBrowserTitle: "This partner hasn't opened a browser yet",
+    castNoBrowser: "Ask it to open a browser first — the view will show up here.",
+    castErrorTitle: "Browser view didn't connect",
+    castRetry: "Retry",
+    castRetryHint: "Still not working — close this tab and open it again",
     castAlt: "Live browser view",
     /**
      * Cast toolbar (Phase3 · B control channel) — back / forward / reload / address bar.
@@ -312,6 +316,7 @@ export const en: Messages = {
       addressPlaceholder: "Type an address and press Enter…",
       openExternal: "Open in system browser",
       failed: "Navigation failed",
+      dismiss: "Dismiss this notice",
     },
     docApp: {
       noDoc: "No document open yet",
