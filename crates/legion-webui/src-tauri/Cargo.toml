@@ -6,6 +6,22 @@ authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# ⭐ 产物文件名 = `legion`（issue #1582）：装完的主程序叫 legion.exe / legion，
+#    不再带 `webui` 后缀。
+#
+#    cargo 的 bin 名默认跟 package name（`legion-webui`）走 ⇒ 显式给 bin target 起名。
+#    这是 Tauri 文档自己推荐的那条路（tauri.conf.json 的 `mainBinaryName` 只管
+#    `tauri build` 那一次 rename，cargo metadata 里仍报 legion-webui —— 而
+#    scripts/build-linux.sh 是**从 cargo metadata 问 bin 名**的，用了它反而对不上）。
+#
+#    ⚠️ 改这个 = 改产物文件名。硬编码 exe 名的脚本要一起改：
+#       scripts/build-windows.sh（EXE_PATH）· scripts/build-macos-signed.sh（lipo 路径）
+#       · scripts/verify-deb.sh（/usr/bin/...）。
+#    ⚠️ package name 仍是 `legion-webui`（`cargo -p legion-webui` / 目录名都不动）。
+[[bin]]
+name = "legion"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
