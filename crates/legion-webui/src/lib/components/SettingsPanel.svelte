@@ -37,6 +37,7 @@
   import ProvidersSection from "$lib/components/settings/ProvidersSection.svelte";
   import AboutSection from "$lib/components/settings/AboutSection.svelte";
   import FeedbackSection from "$lib/components/settings/FeedbackSection.svelte";
+  import LicensesSection from "$lib/components/settings/LicensesSection.svelte";
 
   import {
     User as IconAccount,
@@ -54,6 +55,8 @@
     Info as IconAbout,
     /* ⭐ 反馈（#1234 / #1557）—— `MessageSquare` 是「说句话」的意象。 */
     MessageSquare as IconFeedback,
+    /* ⭐ 开源许可（#1587）—— `Scale` 是天平，法律/许可那个意象。 */
+    Scale as IconLicenses,
   } from "@lucide/svelte";
 
   /**
@@ -74,7 +77,9 @@
     /* ⭐ 关于（煊 2026-12-12）—— 放最末，纯展示。 */
     | "about"
     /* ⭐ 反馈（#1234 / #1557）—— 一个表单 → `POST /api/v0/feedback`。 */
-    | "feedback";
+    | "feedback"
+    /* ⭐ 开源许可（#1587）—— 放最末：关于之后，同属「关于这个应用」的纯展示。 */
+    | "licenses";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -110,6 +115,8 @@
     { id: "feedback", label: () => t().settings.navFeedback, icon: IconFeedback },
     /* ⭐ 关于（煊 2026-12-12）—— 兜底之后是终点，纯展示。 */
     { id: "about", label: () => t().settings.navAbout, icon: IconAbout },
+    /* ⭐ 开源许可（#1587）—— 关于的下一格：随包分发的第三方许可清单，纯展示。 */
+    { id: "licenses", label: () => t().settings.navLicenses, icon: IconLicenses },
   ];
 
   /**
@@ -424,6 +431,8 @@
             <AboutSection />
           {:else if activeSection === "feedback"}
             <FeedbackSection />
+          {:else if activeSection === "licenses"}
+            <LicensesSection />
           {:else}
             <GeneralSection />
           {/if}

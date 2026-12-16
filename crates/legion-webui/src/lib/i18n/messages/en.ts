@@ -747,6 +747,14 @@ export const en: Messages = {
     navModel: "Models",
     navAuth: "Permissions",
     navAbout: "About legion",
+    /* Open-source licenses (#1587) — reads the bundled THIRD-PARTY-NOTICES.md */
+    navLicenses: "Open-source licenses",
+    licensesLoading: "Loading open-source licenses…",
+    licensesFailedTitle: "Could not load the open-source licenses",
+    licensesFailedHint: "This list ships with the installer (licenses/THIRD-PARTY-NOTICES.md). It is missing if the install is incomplete.",
+    licensesRetry: "Retry",
+    licensesExcerpt: (shown: number, total: number) => `Showing the first ${shown} of ${total} lines`,
+    licensesMore: "View more",
     /* Feedback (#1234 / #1557) — the settings section */
     navFeedback: "Feedback",
     feedbackSub: "Hit a problem, or have an idea? Tell us directly.",

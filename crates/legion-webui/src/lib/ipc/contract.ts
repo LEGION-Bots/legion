@@ -1844,6 +1844,32 @@ export interface Commands {
     result: OsInfo;
   };
   /**
+   * ⭐ **第三方开源许可清单**（#1587）—— 设置 → 开源许可 的内容。
+   *
+   * 读的是**随安装包分发**的那份 `licenses/THIRD-PARTY-NOTICES.md`
+   * （`tauri.conf.json` 的 `bundle.resources`）；真相源在仓内
+   * `docs/licenses/THIRD-PARTY-NOTICES.md`（#1586，cargo-about 生成，1 MB / 22,613 行）。
+   *
+   * ⚠️ **不 `?raw` 内联进 bundle** —— `about.md` 只有 1.2 KB 没事，这份 1 MB，
+   * 而且本来就该随包里走（它得是**安装包里看得见的一个文件**）。
+   *
+   * ⚠️ 找不到文件时 Rust 返回 `Err(String)`（列出去过哪儿）⇒ Promise reject，
+   * 前端要**显式报错**（这页是合规相关的，不能静默空白）。
+   *
+   * ⚠️ 返回的是 `{ path, text }` 两样东西：**整份 md 只渲染截取的前一段**
+   * （`$lib/licenses/excerpt`，1 MB 太大），剩下的用 `path` 调 `openWithDefault`
+   * 交给系统默认程序打开（「查看更多」）。
+   */
+  readThirdPartyNotices: {
+    args: Record<string, never>;
+    result: {
+      /** 真正读到的那份文件的**绝对路径**（随包 resource 或 dev 仓内那份）—— 「查看更多」拿它去开 */
+      path: string;
+      /** 整份 md 原文（1 MB）：前端只截取前面一段渲染，不整份丢进 MarkdownBody */
+      text: string;
+    };
+  };
+  /**
    * ⭐ **dgc 遥测三端点的壳侧出口**（issue #1557 —— #1292 ③ / #1228 / #1234 共用）。
    *
    * `endpoint` 只能是 `events` / `errors` / `feedback` 之一（Rust 侧白名单，不是任意路径）。
