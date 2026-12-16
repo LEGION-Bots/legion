@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把三平台的构建产物汇总成 `latest.json`，并打成一个可直接发版的压缩包。
+"""把三平台的构建产物（+ macOS dmg 下载附件）汇总成 `latest.json`，并打成一个可直接发版的压缩包。
 
 用法：
 
@@ -30,7 +30,7 @@ latest.json，也不产出压缩包** —— 半成品比没有更危险）。
 
 | # | 判据 | 为什么 |
 |---|---|---|
-| 1 | 三平台产物齐全（win / mac / linux） | 少一个平台就发 ⇒ 那个平台静默失去更新 |
+| 1 | 四件产物齐全（win / mac / linux 三平台 updater 包 + macOS dmg 下载附件） | 少一个平台就发 ⇒ 那个平台静默失去更新；少 dmg ⇒ 官网 macOS 下载按钮静默消失（#1580） |
 | 2 | 每个包的 `.sig` **成对**存在 | 有包没签名 ⇒ 客户端验签失败 |
 | 3 | 每个 `.sig` **真验得过**（拿二进制里那把 pubkey） | 「有 .sig 文件」≠「签得对」 |
 | 4 | `.sig` 里记的 `version` == 仓库版本号 | 陈旧签名 / 签错版本 |
@@ -39,6 +39,25 @@ latest.json，也不产出压缩包** —— 半成品比没有更危险）。
 | 7 | 文件名严格匹配规则，**多一个候选就 fail** | 「挑哪个」不该靠猜 |
 | 8 | `--base-url` 必须 http(s) 且**不允许 query** | url 是拼出来的，不是写死的 |
 | 9 | 打包后**回读压缩包**核对成员与 sha256 | 「拷进去了」≠「打进去了」 |
+
+## macOS dmg 也收进来，但它**不进** `latest.json`
+
+官网首页的 macOS 下载按钮指向 `/download/legion_<ver>_universal.dmg`（#1580）。
+dmg 是**下载附件**，不是 updater 产物：自动更新在 macOS 上用的是
+`.app.tar.gz`，`darwin-aarch64` / `darwin-x86_64` 两个平台块不要动。
+
+所以 `PLATFORM_SPEC` 里它是 `keys=[]` 的一条：
+
+    "mac_dmg": ("legion_{ver}_universal.dmg", [], False)
+
+- `keys == []` ⇒ `build_latest_json` 跳过它，不写平台块（多写一个 key 会
+  让 `validate_latest_json` 的 `platforms` 键断言红掉）；
+- `need_sig=False` ⇒ 不找 `.sig`，`check_against_sig` 遇到 `sig is None` 跳过
+  （dmg 走的是 Apple 公证 / Gatekeeper，不是 Tauri 的 minisign）；
+- 但它**照样在 `collect()` 的必齐清单里**：缺 dmg 和缺任何一个平台包一样
+  整份不生成 —— 官网按钮靠 HEAD 探测，缺了就是静默消失，跟当年缺 dmg
+  却绿着发出去是同一个失败方向。mac job 自己就硬断 dmg 必须存在
+  （`build-macos-signed.sh`），所以这条不会变成「构建其实没打算出 dmg」。
 
 ## 为什么不再对 `.sig` 里记的文件名做硬比对
 
@@ -117,6 +136,8 @@ PLATFORM_SPEC = {
     "mac": ("legion_{ver}_universal.app.tar.gz", ["darwin-aarch64", "darwin-x86_64"], True),
     # deb 进 platforms 但装法特殊（见模块 docstring）：需要一个真 .sig，由 CI 单独签
     "linux": ("legion_{ver}_amd64.deb", ["linux-x86_64"], True),
+    # 官网下载按钮要的 dmg：keys=[] ⇒ 只做下载附件，不写 latest.json 的平台块（#1580）
+    "mac_dmg": ("legion_{ver}_universal.dmg", [], False),
 }
 
 
@@ -325,7 +346,7 @@ def build_latest_json(
     platforms: Dict[str, dict] = {}
     for platform, (tmpl, keys, need_sig) in PLATFORM_SPEC.items():
         if not keys:
-            continue  # 防御：当前没有「只验签、不写平台块」的平台了
+            continue  # 只做下载附件、不进 latest.json 的产物（mac_dmg，见模块 docstring）
         target, _sig = found[platform]
         platforms_entries = {k: {"signature": sig_text[target.name], "url": f"{base}/{target.name}"} for k in keys}
         platforms.update(platforms_entries)
@@ -435,7 +456,7 @@ def make_bundle(
 _SELF_TEST_VERSION = "0.6.0"
 _SELF_TEST_BASE = "https://digitego.cn/download"
 # 计数守卫：有人删用例时，「25 条全绿」和「3 条全绿」要能分开
-_SELF_TEST_MIN_CASES = 25
+_SELF_TEST_MIN_CASES = 27
 
 
 def _st_pkg(platform: str) -> str:
@@ -557,7 +578,7 @@ def self_test() -> int:
             print(detail)
         return ok
 
-    def check(name, prepare, expect=None, *, repeat: int = 1, assert_doc=None):
+    def check(name, prepare, expect=None, *, repeat: int = 1, assert_doc=None, assert_out=None):
         """expect=None ⇒ 应绿；expect=[(...)] ⇒ 应红，且每组子串在同一行。"""
         spec = {}
         # ⚠️ 一个 tempdir 要包住整个 repeat —— repeat>1 测的正是「同一个 out 连跑两遍」。
@@ -597,6 +618,10 @@ def self_test() -> int:
                         )
                     if assert_doc:
                         bad = assert_doc(doc, text)
+                        if bad:
+                            return record(False, name + tag, "      " + bad)
+                    if assert_out:
+                        bad = assert_out(out)
                         if bad:
                             return record(False, name + tag, "      " + bad)
                 else:
@@ -835,6 +860,48 @@ def self_test() -> int:
             return f"notes 不对：{doc.get('notes')!r}"
         return ""
 
+    def p_missing_dmg(root, repo):
+        """dmg 缺了也要红 —— 官网下载按钮靠它，缺了就是静默消失（#1580）。"""
+        dist = _st_dist(root)
+        (dist / _st_pkg("mac_dmg")).unlink()
+        return {"srcs": [dist], "base_url": _SELF_TEST_BASE, "verify_fail": set()}
+
+    def a_dmg_not_in_latest(doc, text):
+        """dmg 是下载附件：latest.json 的 platforms 里不能有它。
+
+        ⚠️ 名字写字面量，不复用 PLATFORM_SPEC —— 表改错时两边一起变就白测了。
+        """
+        platforms = doc.get("platforms", {})
+        bad = [b.get("url", "") for b in platforms.values() if b.get("url", "").endswith(".dmg")]
+        if bad:
+            return f"latest.json 的 platforms 里混进了 dmg：{bad}"
+        for k in ("darwin-aarch64", "darwin-x86_64"):
+            url = platforms.get(k, {}).get("url", "")
+            if not url.endswith(".app.tar.gz"):
+                return f"{k} 的 url 不是 app.tar.gz：{url!r} —— macOS 自动更新用的是它"
+        return ""
+
+    def a_dmg_download_only(out: Path):
+        """下载附件必须真的落到 out / SHA256SUMS.txt / 压缩包里（不是只有 latest.json 对）。"""
+        want = f"legion_{_SELF_TEST_VERSION}_universal.dmg"
+        out_file = out / want
+        if not out_file.is_file():
+            return f"out 里没有 {want} —— 下载附件没落盘"
+        # 独立尺子：dmg 走 Apple 公证、不是 Tauri minisign，所以不该有 .dmg.sig
+        # （这条抓的是 PLATFORM_SPEC 里 need_sig 被改成 True —— stub 会同源跟着变，assert 不会）
+        extras = [p.name for p in out.iterdir() if p.name.endswith(".dmg.sig")]
+        if extras:
+            return f"out 里出现了 dmg 的 .sig：{extras} —— dmg 不需要也不会被签"
+        sums = (out / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
+        want_line = f"{sha256_of(out_file)}  {want}"
+        if want_line not in sums:
+            return f"SHA256SUMS.txt 里没有 `{want}` 的 sha256 行"
+        bundle = out / f"legion-update-{_SELF_TEST_VERSION}.tar.gz"
+        with tarfile.open(bundle, "r:gz") as tar:
+            if want not in tar.getnames():
+                return f"压缩包里没有 {want} —— 进了 out 不等于进了包"
+        return ""
+
     print("assemble-update-bundle.py self-test（判据正负样本）\n")
 
     check("缺 mac 平台", p_missing_mac, [("mac", "缺")])
@@ -857,6 +924,13 @@ def self_test() -> int:
     check("混入旧版本包 ⇒ 不该被误取", p_old_pkg_mixed, assert_doc=a_old_pkg_mixed)
     check("out 在 src 内 ⇒ 连跑两遍仍绿", p_out_inside_src, repeat=2)
     check("--notes-file ⇒ notes 落进 JSON", p_notes, assert_doc=a_notes)
+    check(
+        "macOS dmg 只做下载附件 ⇒ 进 out / SHA256SUMS / 压缩包，不进 latest.json",
+        p_ok,
+        assert_doc=a_dmg_not_in_latest,
+        assert_out=a_dmg_download_only,
+    )
+    check("缺 macOS dmg ⇒ 红（官网下载按钮不能静默消失）", p_missing_dmg, [("mac_dmg", "缺")])
 
     # ── 七、validate_latest_json 独立一层 ─────────────────────────
     def m_path(doc):
