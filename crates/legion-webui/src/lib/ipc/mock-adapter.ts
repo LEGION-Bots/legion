@@ -2208,9 +2208,17 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.restoreTodoList(args);
   },
-  trashTodoLists: async () => {
+  trashTodoBuckets: async () => {
     await maybeDelay();
-    return todoMockHandlers.trashTodoLists();
+    return todoMockHandlers.trashTodoBuckets();
+  },
+  trashTodoItem: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.trashTodoItem(args);
+  },
+  restoreTodoItems: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.restoreTodoItems(args);
   },
   emptyTodoTrash: async () => {
     await maybeDelay();

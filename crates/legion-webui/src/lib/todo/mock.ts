@@ -35,6 +35,7 @@ import type {
   TodoItemPatch,
   TodoList,
   TodoQuery,
+  TodoTrashBucket,
 } from "../todo/model";
 
 /** 场景：空 / 有内容 / 读不到。`?todo=empty` 等。 */
@@ -63,6 +64,15 @@ type State = {
    * 数据还在，只是谁都不显示。跟 core 的 `deleted_at` 对齐。
    */
   deletedListIds: Set<string>;
+  /**
+   * ⭐ v7：**条目单独**进废纸篓（`trashed_at`）的 id。
+   *
+   * ⚠️ 跟 `deletedListIds` 同一条纪律：条目对象本身留在 `items` 里不动 ——
+   * 数据还在，只是谁都不显示。
+   */
+  trashedItemIds: Set<string>;
+  /** 被「清空废纸篓」软删除的条目 id（`deleted_at`）。 */
+  deletedItemIds: Set<string>;
   /** todo 自动通知总开关（省 token）。mock 里默认开，跟 core 的 fail-open 一致。 */
   notifyEnabled: boolean;
 };
@@ -76,7 +86,15 @@ export const TRASH_GROUP_ID = "trash";
 
 function seed(scenario: TodoScenario): State {
   if (scenario === "empty")
-    return { groups: [], lists: [], items: [], deletedListIds: new Set(), notifyEnabled: true };
+    return {
+      groups: [],
+      lists: [],
+      items: [],
+      deletedListIds: new Set(),
+      trashedItemIds: new Set(),
+      deletedItemIds: new Set(),
+      notifyEnabled: true,
+    };
 
   const t = (d: number) => {
     const dt = new Date(Date.now() + d * 86_400_000);
@@ -201,6 +219,8 @@ function seed(scenario: TodoScenario): State {
     lists: [lDesign, lDev, lHome],
     items,
     deletedListIds: new Set(),
+    trashedItemIds: new Set(),
+    deletedItemIds: new Set(),
     notifyEnabled: true,
   };
   recomputeCounts(state);
@@ -234,7 +254,12 @@ function normalizeTags(raw: string[]): string[] {
 function recomputeCounts(s: State) {
   for (const l of s.lists) {
     l.openCount = s.items.filter(
-      (i) => i.listId === l.id && (i.status === "pending" || i.status === "doing"),
+      (i) =>
+        i.listId === l.id &&
+        (i.status === "pending" || i.status === "doing") &&
+        // ⚠️ v7：被单独扔进废纸篓 / 被清空的条目不算未完成（跟 core 一致）
+        !s.trashedItemIds.has(i.id) &&
+        !s.deletedItemIds.has(i.id),
     ).length;
   }
 }
@@ -253,6 +278,8 @@ export function todoMockState(): State {
     lists: state.lists.map((l) => ({ ...l })),
     items: state.items.map((i) => ({ ...i })),
     deletedListIds: new Set(state.deletedListIds),
+    trashedItemIds: new Set(state.trashedItemIds),
+    deletedItemIds: new Set(state.deletedItemIds),
     notifyEnabled: state.notifyEnabled,
   };
 }
@@ -286,6 +313,8 @@ function queryItems(q: TodoQuery): TodoItem[] {
     // ⭐ 跟 core 的 `query_items` 一致：废纸篓里的条目一律查不出来。
     //    ⚠️ 孤儿条目（listId = null）不受影响 —— `isHiddenList(null)` 返回 false。
     .filter((i) => !isHiddenList(i.listId))
+    // ⭐ v7：条目自己被单独扔进废纸篓 / 被清空（`trashed_at` / `deleted_at`）
+    .filter((i) => !state.trashedItemIds.has(i.id) && !state.deletedItemIds.has(i.id))
     .filter((i) => (q.listId === undefined ? true : i.listId === q.listId))
     .filter((i) => (q.starred === undefined ? true : i.starred === q.starred))
     .filter((i) => (q.hasDue === undefined ? true : (i.dueAt !== null) === q.hasDue))
@@ -554,6 +583,10 @@ export const todoMockHandlers = {
     if (!l) return false;
     // 恢复到「未分组」（不猜原来的组 —— 那个组可能已经没了）
     l.groupId = null;
+    // ⚠️ v7：跟 core 的 restore_list 一致 —— 名下被单独扔过（trashed）的条目一起放出来
+    for (const i of state.items) {
+      if (i.listId === id) state.trashedItemIds.delete(i.id);
+    }
     recomputeCounts(state);
     return true;
   },
@@ -569,21 +602,98 @@ export const todoMockHandlers = {
     return true;
   },
 
-  trashTodoLists: async () => {
+  /**
+   * ⭐ v7：废纸篓里的**桶** —— 照着 core 的 `trash_buckets` 实现。
+   *
+   * 两种来源：列表桶（`listInTrash = true`）+ 活列表里被单独扔掉的条目（按 listId 分桶，
+   * `listId = null` 是「未归类」）。顺序：列表桶 → 按名字的条目桶 → 未归类垫底。
+   */
+  trashTodoBuckets: async (): Promise<TodoTrashBucket[]> => {
     assertReadable();
-    return state.lists
-      .filter((l) => l.groupId === TRASH_GROUP_ID && !state.deletedListIds.has(l.id))
-      .map((l) => ({ ...l }));
+    const out: TodoTrashBucket[] = [];
+
+    // ① 列表桶
+    for (const l of state.lists.filter(
+      (l) => l.groupId === TRASH_GROUP_ID && !state.deletedListIds.has(l.id),
+    )) {
+      const items = state.items
+        .filter((i) => i.listId === l.id && !state.deletedItemIds.has(i.id))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(withListNames);
+      out.push({ listId: l.id, name: l.name, listInTrash: true, items });
+    }
+
+    // ② 条目桶
+    const itemOnly = state.items
+      .filter((i) => state.trashedItemIds.has(i.id) && !state.deletedItemIds.has(i.id))
+      .filter((i) => !isHiddenList(i.listId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const byList = new Map<string | null, TodoItem[]>();
+    for (const i of itemOnly) {
+      const k = i.listId;
+      const arr = byList.get(k);
+      if (arr) arr.push(i);
+      else byList.set(k, [i]);
+    }
+    const nameOf = (k: string | null): string => {
+      if (k === null) return "";
+      return state.lists.find((l) => l.id === k)?.name ?? "";
+    };
+    const keys = [...byList.keys()].sort((a, b) => {
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return nameOf(a).localeCompare(nameOf(b)) || a.localeCompare(b);
+    });
+    for (const k of keys) {
+      out.push({
+        listId: k,
+        name: k === null ? null : nameOf(k),
+        listInTrash: false,
+        items: (byList.get(k) ?? []).map(withListNames),
+      });
+    }
+    return out;
   },
 
-  /** 清空废纸篓 = 软删除：只记 id，list 对象本身留在 state 里（模拟"数据还在"）。 */
+  /** ⭐ v7：条目**单独**进废纸篓 —— 不动 status（跟 core 的 `trash_item` 一致）。 */
+  trashTodoItem: async ({ id }: { id: string }): Promise<boolean> => {
+    const it = state.items.find((i) => i.id === id);
+    if (!it) return false;
+    if (state.trashedItemIds.has(id) || state.deletedItemIds.has(id)) return false;
+    state.trashedItemIds.add(id);
+    recomputeCounts(state);
+    return true;
+  },
+
+  /** ⭐ v7：把某个桶里单独进废纸篓的条目放出来（清 `trashedAt`）。 */
+  restoreTodoItems: async ({ listId }: { listId: string | null }): Promise<number> => {
+    const targets = state.items.filter(
+      (i) =>
+        state.trashedItemIds.has(i.id) &&
+        !state.deletedItemIds.has(i.id) &&
+        i.listId === listId &&
+        (listId === null || !isHiddenList(listId)),
+    );
+    for (const i of targets) state.trashedItemIds.delete(i.id);
+    recomputeCounts(state);
+    return targets.length;
+  },
+
+  /**
+   * 清空废纸篓 = 软删除：只记 id，对象本身留在 state 里（模拟"数据还在"）。
+   * ⚠️ v7：列表和条目都标 —— 跟 core 的 `empty_trash` 一致。
+   */
   emptyTodoTrash: async () => {
     assertReadable();
-    const targets = state.lists.filter(
+    const lists = state.lists.filter(
       (l) => l.groupId === TRASH_GROUP_ID && !state.deletedListIds.has(l.id),
     );
-    for (const l of targets) state.deletedListIds.add(l.id);
-    return targets.length;
+    for (const l of lists) state.deletedListIds.add(l.id);
+    const items = state.items.filter(
+      (i) => state.trashedItemIds.has(i.id) && !state.deletedItemIds.has(i.id),
+    );
+    for (const i of items) state.deletedItemIds.add(i.id);
+    return lists.length + items.length;
   },
 
   getTodoNotifyEnabled: async () => state.notifyEnabled,

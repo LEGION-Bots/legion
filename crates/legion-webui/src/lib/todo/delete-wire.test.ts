@@ -127,14 +127,46 @@ describe("文案：取消 ≠ 删除", () => {
   });
 
   // ⚠️ 图标单独一个 it：跟文案拆开，红了才知道是「图标错了」还是「标签错了」。
+  //
+  // ⚠️ 2026-12-16（v7）：原来这里是**整份模板** `not.toMatch(/<Trash2\s*\/>/)`。
+  //    条目也能进废纸篓之后，抽屉头对 done 条目多了一颗 `<Trash2 />`（「移入废纸篓」，
+  //    可恢复）—— 那条尺子把**另一个动作**也管了，过宽。
+  //    所以收窄到它真正要锁的东西：**取消入口所在的 `noteTools` 里不许有垃圾桶**。
+  //    （整份模板那颗 Trash2 由下面最后一个 it 钉住：只能属于「移入废纸篓」。）
   it(`${DRAWER}：取消入口不许再挂垃圾桶（Trash2 = 硬删语义）`, () => {
     const tpl = stripComments(read(DRAWER)).split("<style>")[0] ?? "";
-    expect(tpl, "文案说「取消」、图标写「删」，两句话自己打架").not.toMatch(/<Trash2\s*\/>/);
+    const start = tpl.indexOf("{#snippet noteTools");
+    const end = tpl.indexOf("{/snippet}", start);
+    expect(start, "`noteTools` snippet 不见了").toBeGreaterThan(-1);
+    expect(
+      tpl.slice(start, end),
+      "文案说「取消」、图标写「删」，两句话自己打架",
+    ).not.toMatch(/<Trash2\s*\/>/);
   });
 
   it(`${DRAWER}：取消入口用的是 <Ban />`, () => {
     const tpl = stripComments(read(DRAWER)).split("<style>")[0] ?? "";
     const ban = (tpl.match(/<Ban\s*\/>/g) ?? []).length;
     expect(ban, `取消入口只剩一处，该用 <Ban />，实际 ${ban} 处`).toBe(1);
+  });
+
+  /**
+   * ⭐ v7：抽屉头那颗 `<Trash2 />` 只能是「移入废纸篓」（done 条目，`trashOne`）。
+   *
+   * 锁两件事：① 全模板只有 1 颗粒子（长成第二颗就说明有第二个动作也在用垃圾桶）；
+   * ② 它跟着的 onclick 是 `trashOne()` —— 不能是 `deleteOne()`（那才是「取消」）。
+   */
+  it(`${DRAWER}：<Trash2 /> 只属于「移入废纸篓」（done），不属于取消`, () => {
+    const tpl = stripComments(read(DRAWER)).split("<style>")[0] ?? "";
+    const n = (tpl.match(/<Trash2\s*\/>/g) ?? []).length;
+    expect(n, `<Trash2 /> 应该只有 1 颗（移入废纸篓），实际 ${n}`).toBe(1);
+    const i = tpl.indexOf("<Trash2 />");
+    const around = tpl.slice(Math.max(0, i - 400), i);
+    expect(around, "<Trash2 /> 必须挂在 trashOne() 上").toMatch(/void trashOne\(\)/);
+    expect(around, "<Trash2 /> 不许挂在 deleteOne() 上").not.toMatch(/deleteOne\(\)/);
+    // 而且只给 done 条目（pending / doing 有自己的「取消」）
+    expect(tpl.slice(Math.max(0, i - 600), i), "<Trash2 /> 必须包在 done 的条件里").toMatch(
+      /\{#if item\.status === "done"\}[\s\S]*$/,
+    );
   });
 });

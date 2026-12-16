@@ -83,6 +83,22 @@ export type TodoList = {
 };
 
 /**
+ * ⭐ 废纸篓里的一个**桶** —— 废纸篓界面上的一个可折叠块（v7）。
+ *
+ * 跟 Rust 的 `TodoTrashBucket` 一一对应。两种来源：
+ * - `listInTrash = true`：整个列表被扔进废纸篓，桶里是它的条目 —— 恢复走 `restoreTodoList`
+ * - `listInTrash = false`：列表还活着，其中有几条被单独扔掉（`listId = null` 则是「未归类」的孤儿条目）
+ *   —— 恢复走 `restoreTodoItems`
+ */
+export type TodoTrashBucket = {
+  listId: string | null;
+  /** 桶名；`null` = 未归类（无列表的孤儿条目），文案由界面翻 */
+  name: string | null;
+  listInTrash: boolean;
+  items: TodoItem[];
+};
+
+/**
  * 一条笔记 —— 挂在条目下面的正文片段（**独立表 `todo_note`**）。
  *
  * ⚠️ 2026-10-21 从 `note: string | null` 改成对象数组：

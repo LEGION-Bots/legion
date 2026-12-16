@@ -48,6 +48,7 @@
     ownerMarks,
     type TodoItem,
     type TodoSmartView,
+    type TodoTrashBucket,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
   import { todoToast } from "./toast.svelte";
@@ -650,6 +651,22 @@
     }
   }
 
+  /**
+   * ⭐ 把一条 done 待办**移入废纸篓**（v7；右键菜单与抽屉共用这一个入口）。
+   *
+   * ⚠️ 跟「取消」(`deleteItem` → status 翻 cancelled) 是两件事：这里**不动 status**，
+   *    done 还是 done —— 只是从正常视图消失，在废纸篓里能整桶恢复。
+   * ⚠️ 为什么只给 done：pending / doing 有自己的「取消」通道（抽屉的 `noteTools`）。
+   */
+  async function trashItem(item: TodoItem) {
+    try {
+      await todoStore.trashItem(item.id);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   // ── 右键菜单（危险动作藏在这儿，煊 2026-10-19）──  //
   // 判据：删除是危险动作 ⇒ 不摆在明面上。但**也不用做得特别吓人** ——
   // 「删列表」现在是扔进废纸篓，完全可逆；真正不可逆的是「清空废纸篓」。
@@ -696,9 +713,39 @@
     }
   }
 
-  async function restoreFromTrash(id: string) {
+  /**
+   * 桶的折叠状态 —— **只活在组件里**（v7，煊 2026-12-16 拍板：不落盘）。
+   *
+   * 跟列表视图那四个分组的 `collapsedGroups`（存 store + localStorage）的区别：
+   * 那四个的 key 是 `TodoStatus`（固定 4 个）；桶的 key 是列表 id —— 列表被清空后
+   * 会在 localStorage 里留一条永远对不上的租户。废纸篓又是「清点时看一眼」的地方，
+   * 默认全收起、不记也合理。
+   */
+  let openBuckets = $state<Record<string, boolean>>({});
+
+  /** 「未归类」桶（`listId = null`）的 key —— 不可能跟列表 id 撞。 */
+  const ORPHAN_BUCKET = "\u0000orphan";
+  function bucketKey(b: TodoTrashBucket): string {
+    return b.listId ?? ORPHAN_BUCKET;
+  }
+
+  function toggleBucket(key: string) {
+    openBuckets = { ...openBuckets, [key]: !openBuckets[key] };
+  }
+
+  function bucketName(b: TodoTrashBucket): string {
+    return b.name ?? t().todo.trash.uncategorized;
+  }
+
+  /**
+   * 恢复一整桶 —— **两条路**（见 `TodoTrashBucket.listInTrash`）：
+   * - 列表桶 ⇒ `restoreList`（整列表回「未分组」，名下条目一起回来）
+   * - 条目桶 ⇒ `restoreTrashedItems`（把这桶里的 `trashedAt` 清回来）
+   */
+  async function restoreBucket(b: TodoTrashBucket) {
     try {
-      await todoStore.restoreList(id);
+      if (b.listInTrash && b.listId !== null) await todoStore.restoreList(b.listId);
+      else await todoStore.restoreTrashedItems(b.listId);
       writeError = null;
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
@@ -1690,11 +1737,11 @@
             它显示的是"被扔掉的列表"，不是条目 —— 切 list/board、切已完成与否都无意义。
           -->
           <span class="ct">{t().todo.trash.title}</span>
-          {#if todoStore.trashLists.length > 0}
-            <span class="cc">{t().todo.trash.count(todoStore.trashLists.length)}</span>
+          {#if todoStore.trashBuckets.length > 0}
+            <span class="cc">{t().todo.trash.count(todoStore.trashBuckets.length)}</span>
           {/if}
           <span class="sp"></span>
-          {#if todoStore.trashLists.length > 0}
+          {#if todoStore.trashBuckets.length > 0}
             <!-- ⚠️ 这是全流程里**唯一不可逆**的一步（虽然底层是软删除，但界面上再也看不见了）
                  ⇒ 给一次确认 -->
             <Button
@@ -1894,6 +1941,20 @@
           </ContextMenu.RadioGroup>
         </ContextMenu.SubContent>
       </ContextMenu.Sub>
+
+      <!--
+        ⭐ **移入废纸篓**（v7）—— 只给 done 条目。
+
+        ⚠️ 跟「取消」是两件事：`cancelled` 是「不做了」、还在「已取消」组里看得见；
+           `trashedAt` 是「扔掉了」，从正常视图消失、在废纸篓里整桶恢复。
+        ⚠️ pending / doing 不给这一项：它们有自己的「取消」（抽屉的 `noteTools`）。
+      -->
+      {#if item.status === "done"}
+        <ContextMenu.Separator />
+        <ContextMenu.Item onSelect={() => void trashItem(item)}>
+          {t().todo.actions.trashItem}
+        </ContextMenu.Item>
+      {/if}
     </ContextMenu.Content>
   {/snippet}
 
@@ -2036,23 +2097,58 @@
   {/snippet}
 
       {#if todoStore.selection.kind === "trash"}
-        <!-- ⭐ 废纸篓视图：列出"被扔掉的列表"，每行可恢复。
-             ⚠️ 这里显示的是**列表**不是条目 —— 废纸篓归档的单位就是列表。 -->
-        {#if todoStore.trashLists.length === 0}
+        <!--
+          ⭐ 废纸篓视图（v7）：**每个桶 = 一个可折叠块** —— 列表桶 / 条目桶 / 「未归类」。
+
+          ⚠️ 形态借的是列表视图的四分组（`grp-h`：aria-expanded + ChevronRight），
+             但**不能整行一个 Button** —— 桶头还要并排一颗「恢复」，Button 里套 Button
+             是无效 HTML ⇒ 桶头拆成两个 Button，外层 flex 拼回一行。
+          ⚠️ 默认全收起（清点时看桶不看条目）；折叠状态只活在组件里（见 `openBuckets`）。
+          ⚠️ 桶里的条目**只读** —— 不能点开抽屉、不单独给恢复（条目跟着桶走）。
+        -->
+        {#if todoStore.trashBuckets.length === 0}
           <div class={emptyBox}>
             <h3 class={emptyTitle}>{t().todo.trash.emptyTitle}</h3>
             <p class={emptyBody}>{t().todo.trash.emptyBody}</p>
           </div>
         {:else}
-          <div class="trash-list">
-            {#each todoStore.trashLists as l (l.id)}
-              <div class="trash-row">
-                <span class="ic">{@html LIST_ICON}</span>
-                <span class="nm">{l.name}</span>
-                <span class="n">{l.openCount}</span>
-                <Button variant="outline" size="sm" onclick={() => void restoreFromTrash(l.id)}>
-                  <span class="ic">{@html RESTORE_ICON}</span>{t().todo.trash.restore}
-                </Button>
+          <div class="trash-buckets">
+            {#each todoStore.trashBuckets as b (bucketKey(b))}
+              {@const key = bucketKey(b)}
+              {@const open = !!openBuckets[key]}
+              <div class="tgrp">
+                <div class="tgrp-h">
+                  <Button
+                    variant="ghost"
+                    class="tgrp-toggle h-auto shrink-0 justify-start rounded-md font-normal aria-expanded:bg-transparent"
+                    aria-expanded={open}
+                    onclick={() => toggleBucket(key)}
+                  >
+                    <span class="ic">{@html b.listInTrash ? LIST_ICON : TRASH_ICON}</span>
+                    <span class="lab">{bucketName(b)}</span>
+                    <!-- ⚠️ 计数在 `{#if open}` 外面 —— 收起后还得知道里面有多少 -->
+                    <span class="n">{t().todo.trash.itemCount(b.items.length)}</span>
+                    <span class="ln"></span>
+                    <ChevronRight
+                      class={cn(
+                        "size-3 shrink-0 opacity-60 transition-transform duration-[140ms]",
+                        open && "rotate-90",
+                      )}
+                    />
+                  </Button>
+                  <Button variant="outline" size="sm" onclick={() => void restoreBucket(b)}>
+                    <span class="ric">{@html RESTORE_ICON}</span>{t().todo.trash.restore}
+                  </Button>
+                </div>
+                {#if open}
+                  {#each b.items as item (item.id)}
+                    <div class="trow">
+                      <span class="dot" data-status={item.status}></span>
+                      <span class="tnm">{item.content}</span>
+                      <span class="tn">{t().todo.groupHeadings[item.status]}</span>
+                    </div>
+                  {/each}
+                {/if}
               </div>
             {/each}
           </div>
@@ -3371,33 +3467,95 @@
    * 等于让新写的 utility 静默失效（不报错、不警告、看着像没生效）。
    */
 
-  /* ═══════ 废纸篓视图 ═══════ */
+  /* ═══════ 废纸篓视图（v7：桶 = 可折叠块） ═══════ */
 
-  .trash-list {
+  .trash-buckets {
     display: flex;
     flex-direction: column;
-    padding: 4px 0;
+    padding: 4px 18px 24px;
   }
 
-  .trash-row {
+  .tgrp {
+    margin-top: 12px;
+  }
+
+  /* 桶头：左半（可点展开）+ 右半（恢复按钮）。
+     ⚠️ 不能再像列表视图的 `.grp-h` 那样整行一个 Button —— 桶头还要并排一颗「恢复」，
+        Button 里套 Button 是无效 HTML。外层 flex 把两颗拼回一行。 */
+  .tgrp-h {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /*
+    桶头左半 —— 视觉上跟列表视图的 `.grp-h` 是同一套（字号/字距/灰色/圆角）。
+    ⚠️ `:global()` 不能省：`tgrp-toggle` 是传给 `Button` 的 class，Svelte 编译器
+       在模板里看不到它落在哪个元素 ⇒ 不给它挂 scoped hash ⇒ 整段静默失效
+       （同 `.grp :global(.grp-h)` 那条：只有量 computedStyle 才看得出来）。
+  */
+  .tgrp :global(.tgrp-toggle) {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 6px;
-    border-radius: var(--r-sm);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    letter-spacing: 0.04em;
+    padding: 5px 6px;
+    border-radius: var(--r-item);
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .trash-row:hover {
-    background: var(--accent);
+  .tgrp :global(.tgrp-toggle:hover) {
+    background: var(--sunken);
+    color: var(--text-3);
   }
 
-  .trash-row .ic {
+  .tgrp :global(.tgrp-toggle .ln) {
+    flex: 1;
+    height: 1px;
+    background: var(--border-soft);
+  }
+
+  .tgrp :global(.tgrp-toggle .ic) {
     display: grid;
     place-items: center;
     color: var(--text-5);
   }
 
-  .trash-row .nm {
+  .tgrp :global(.tgrp-toggle .lab) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tgrp :global(.tgrp-toggle .n) {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    white-space: nowrap;
+  }
+
+  .ric {
+    display: grid;
+    place-items: center;
+  }
+
+  /* 桶里的条目 —— **只读**（没有 hover 底色、不点开抽屉）：它们跟着桶走。 */
+  .trow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 6px 7px 14px;
+    border-radius: var(--r-sm);
+  }
+
+  .trow .dot {
+    flex: none;
+  }
+
+  .trow .tnm {
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -3405,18 +3563,16 @@
     white-space: nowrap;
     color: var(--text-3);
     font-size: var(--fs-name);
-    /* 死数据：用删除线提示"它已经不在正常视图里了" */
-    text-decoration: line-through;
   }
 
-  .trash-row .n {
+  .trow .tn {
     font-size: var(--fs-label);
     color: var(--text-5);
+    white-space: nowrap;
   }
 
-  /* ⚠️ 恢复按钮已换成 shadcn `Button variant="outline" size="sm"`；
-     清空废纸篓已换成 `Button variant="destructive"`（2026-12-06，#1382）。
-     原来 `.trash-restore` / `.btn.danger` 已删。 */
+  /* ⚠️ 旧的 `.trash-list` / `.trash-row` 已删（v7 桶视图）——
+     恢复按钮仍用 shadcn `Button variant="outline" size="sm"`。 */
 
   /* ═══════ 拖拽 ghost（跟随鼠标）═══════ */
 

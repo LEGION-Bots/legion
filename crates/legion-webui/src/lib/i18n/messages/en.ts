@@ -1395,6 +1395,8 @@ export const en: Messages = {
       moveToNone: "No list (Tasks only)",
       deleteList: "Delete list (move to trash)",
       deleteGroup: "Delete group",
+      /** ⭐ v7: context-menu action for a done item */
+      trashItem: "Move to Trash",
       star: "Mark as important",
       unstar: "Remove from important",
       /** aria-label for the checkbox circle (#14) — says the ACTION, not just the content */
@@ -1458,6 +1460,9 @@ export const en: Messages = {
        */
       cancelItem: "Cancel this",
       cancelHint: "Can be restored from Cancelled",
+      /** ⭐ v7: the trash icon in the drawer header (done items only) */
+      trashItem: "Move to Trash",
+      trashItemHint: "Move to Trash (restorable from Trash)",
       editTitle: "Click to edit title",
       clear: "Clear",
       assigneeNone: "Unassigned",
@@ -1480,12 +1485,17 @@ export const en: Messages = {
     },
     trash: {
       title: "Trash",
-      count: (n: number) => (n === 1 ? "1 list" : `${n} lists`),
+      /** Header count: **buckets** (list buckets + item buckets) */
+      count: (n: number) => (n === 1 ? "1 item" : `${n} items`),
+      /** Bucket header count: how many entries are inside */
+      itemCount: (n: number) => (n === 1 ? "1 entry" : `${n} entries`),
+      /** Orphan items (no list) land in this bucket (`bucket.name === null`) */
+      uncategorized: "Uncategorized",
       empty: "Empty trash",
       emptyConfirm:
-        "Empty the trash? These lists and their todos will stop showing up (data stays on this device).",
+        "Empty the trash? These lists and items will stop showing up (data stays on this device).",
       emptyTitle: "Trash is empty",
-      emptyBody: "Deleted lists land here first.",
+      emptyBody: "Deleted lists and trashed items land here first.",
       restore: "Restore",
     },
     empty: {

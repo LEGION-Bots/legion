@@ -318,14 +318,38 @@ pub fn delete_todo_group(
     notify_after(&app, todo::delete_group(db.get()?, &id).map_err(err))
 }
 
-/// 废纸篓里的列表。
+/// 废纸篓里的**桶**（v7）：被扔掉的列表 + 被单独扔掉的条目（含「未归类」）。
 #[tauri::command]
-pub fn trash_todo_lists(db: State<'_, TodoDb>) -> Result<Vec<serde_json::Value>, String> {
-    let rows = todo::trash_lists(db.get()?).map_err(err)?;
+pub fn trash_todo_buckets(db: State<'_, TodoDb>) -> Result<Vec<serde_json::Value>, String> {
+    let rows = todo::trash_buckets(db.get()?).map_err(err)?;
     to_json_vec(rows)
 }
 
-/// 清空废纸篓 = **软删除**（标记 `deleted_at`，数据还在）。返回标记了几个列表。
+/// ⭐ 条目**单独**进废纸篓（v7）。不动 status —— done 扔进去还是 done。
+#[tauri::command]
+pub fn trash_todo_item(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    notify_after(&app, todo::trash_item(db.get()?, &id).map_err(err))
+}
+
+/// 把某个桶里单独进废纸篓的条目放出来（清 `trashed_at`）。
+/// `list_id = None` ⇒ 「未归类」桶。
+#[tauri::command]
+pub fn restore_todo_items(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    list_id: Option<String>,
+) -> Result<usize, String> {
+    notify_after(
+        &app,
+        todo::restore_trashed_items(db.get()?, list_id.as_deref()).map_err(err),
+    )
+}
+
+/// 清空废纸篓 = **软删除**（标记 `deleted_at`，数据还在）。返回标了多少样（列表 + 条目）。
 #[tauri::command]
 pub fn empty_todo_trash(db: State<'_, TodoDb>, app: tauri::AppHandle) -> Result<usize, String> {
     notify_after(&app, todo::empty_trash(db.get()?).map_err(err))

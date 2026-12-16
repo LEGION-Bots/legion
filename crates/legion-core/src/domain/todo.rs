@@ -204,6 +204,26 @@ pub struct TodoItem {
     pub group_name: Option<String>,
 }
 
+/// ⭐ 废纸篓里的一个**桶** —— 废纸篓界面上一个可折叠的块（v7）。
+///
+/// | 桶 | `list_in_trash` | `list_id` | `name` |
+/// |---|---|---|---|
+/// | 被扔掉的列表 | `true` | 列表 id | 列表名 |
+/// | 活列表里被单独扔掉的条目 | `false` | 列表 id | 列表名 |
+/// | 「未归类」 | `false` | `None` | `None`（前端翻成「未归类」） |
+///
+/// ⚠️ `list_in_trash` 决定「恢复」走哪条路：
+/// 列表桶 ⇒ [`crate::todo::restore_list`]（整桶），
+/// 条目桶 ⇒ [`crate::todo::restore_trashed_items`]（把这桶里 `trashed_at` 清回来）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoTrashBucket {
+    pub list_id: Option<String>,
+    pub name: Option<String>,
+    pub list_in_trash: bool,
+    pub items: Vec<TodoItem>,
+}
+
 /// ⭐ **目录树**：分组 + 各自的列表 + **散落的列表**（`legion_todo_groups` 的数据源）。
 ///
 /// ## 为什么这个返回树形，而 `legion_todo_list` 返回平铺
@@ -278,7 +298,7 @@ pub struct TodoStats {
     pub lists: i64,
     /// 分组数（不含废纸篓那个 well-known 组）
     pub groups: i64,
-    /// 废纸篓里的列表数 —— **必须报**：
+    /// 废纸篓里的**桶**数（v7 起：列表桶 + 条目桶，跟界面同口径）—— **必须报**：
     /// 它既是「该不该提醒用户清理」的依据，也是「id 找不到，可能被删了」的事实基础
     pub trash: i64,
 }

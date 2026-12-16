@@ -38,7 +38,7 @@
   import * as Select from "$lib/components/ui/select/index.js";
   import { parseDate, type DateValue } from "@internationalized/date";
   import { cn } from "$lib/utils.js";
-  import { ArrowUp, Ban, Bell, BellRing, Check, Plus, RotateCcw, X } from "@lucide/svelte";
+  import { ArrowUp, Ban, Bell, BellRing, Check, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
   import { getLocale, t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
   import { agentIds } from "./agent-ids.svelte";
@@ -614,6 +614,21 @@
     close();
   }
 
+  /**
+   * ⭐ 移入废纸篓（v7）—— 只给 done 条目。
+   *
+   * ⚠️ 跟 `deleteOne()`（status 翻 `cancelled`）**不是一件事**：这里不动 status，
+   *    done 还是 done —— 只是从正常视图消失，废纸篓里能整桶恢复。
+   * ⚠️ 扔完这条就不在当前视图里了 ⇒ `openedItem` 变 null，抽屉自己收到（这里显式关
+   *    一下是为了不留那半帧）。
+   */
+  async function trashOne() {
+    const cur = item;
+    if (!cur || cur.status !== "done") return;
+    await todoStore.trashItem(cur.id);
+    close();
+  }
+
   // ════════════ 标题编辑 ════════════
 
   function startEditTitle() {
@@ -928,6 +943,26 @@
             <Bell />
           {/if}
         </Button>
+        <!--
+          ⭐ 移入废纸篓（v7）—— **只给 done 条目**（跟右键菜单里那一项同一个入口）。
+
+          ⚠️ 为什么是图标按钮而不是按钮行里再加一颗字：done 的按钮行已经有
+             「+ 附件 | 通过/提交 | 打回」三颗，再加一颗会往下一行掉；
+             而这一颗跟铃铛/关闭一样属于「对这条记录动手」的头区动作。
+          ⚠️ pending / doing 不显示：它们有自己的「取消」（`noteTools`）。
+        -->
+        {#if item.status === "done"}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            class={closeBtn}
+            onclick={() => void trashOne()}
+            title={t().todo.drawer.trashItemHint}
+            aria-label={t().todo.drawer.trashItem}
+          >
+            <Trash2 />
+          </Button>
+        {/if}
         <Button
           variant="ghost"
           size="icon-xs"
