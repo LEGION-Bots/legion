@@ -8,7 +8,7 @@ import { normalizeRegistryResponseDetailed } from "./normalize";
  * ## ⚠️ 它现在是**通用**的「按官方 spec 形状的 registry 源」
  *
  * 2026-12-16：社区官方 registry 下线（煊），默认清单里的内置源换成了
- * **dgc 自营 registry**（`mcp.digitego.cn`，issue #1573）；用户自定义的订阅源
+ * **dgc 自营 registry**（issue #1573）；用户自定义的订阅源
  * 也走同一个类 —— 只要 `baseUrl` 兼容这套 spec 形状。
  * → 每个订阅源传自己的 `id` / `name` / `baseUrl`（见 `store.svelte.ts`）。
  *
@@ -35,20 +35,34 @@ import { normalizeRegistryResponseDetailed } from "./normalize";
 const BASE = "https://registry.modelcontextprotocol.io/v0/servers";
 
 /**
- * ⭐ **dgc 自营 MCP registry 的读面地址**（issue #1573）。
+ * ⭐ **dgc 自营 MCP registry 的读面地址**（issue #1573）—— **构建期从环境变量注入**，
+ * 仓库源码里**不写字面量**。
  *
- * ⚠️ **只能活在这里**（煊 2026-12-16：自营地址不要暴露，会被攻击）：
+ * 值的来路（`.gitea/workflows/release.yaml`）：
+ *   Gitea 仓库变量 `vars.DGC_MCP_REGISTRY_URL`
+ *     → 工作流 env `VITE_DGC_MCP_REGISTRY_URL`
+ *     → `npm run build` 时 vite 把 `VITE_*` 烙进 `import.meta.env`
+ *     → 这里的 `dgcRegistryUrl()`。
+ *
+ * ⚠️ **不暴露**（煊 2026-12-16：自营地址不要暴露，会被攻击）：
  * - 不写进 `registries.toml`（`Registry::builtin()` 的 `url` 是 `None`）
  * - 不过 IPC（`listMcpRegistries` 返回的 `builtin.url` 是 `null`）
  * - 不上订阅页（内置那行不显示地址）
+ * - **不入仓库源码**（构建期注入，见上）
  *
- * 前端见到 `id == "builtin"` 且 `url == null` 时，用这个常量拼 baseUrl
+ * 前端见到 `id == "builtin"` 且 `url == null` 时，用这个函数拼 baseUrl
  * （见 `store.svelte.ts` 的 `activeSources()`）。
+ *
+ * 没注入（空串）⇒ 源照建、`fetch()` 抛「没配置地址」—— 不静默当「源里没东西」。
+ * dev / 快通道要真打 dgc registry：shell 里 `export VITE_DGC_MCP_REGISTRY_URL=<地址>`，
+ * 或写进 `crates/legion-webui/.env`（已 gitignore）。
  *
  * 形状对齐官方 MCP registry spec（`/v0.1/servers` 是 spec 规定的路径，别改）。
  * 免鉴权、公开只读。2026-12-16 上线。
  */
-export const DGC_REGISTRY_URL = "https://mcp.digitego.cn/v0.1/servers";
+export function dgcRegistryUrl(): string {
+  return (import.meta.env.VITE_DGC_MCP_REGISTRY_URL ?? "").trim().replace(/\/+$/, "");
+}
 
 /** 每页条数。100 是实测「77 KB / 2.2s」的平衡点 —— 再大单页就慢得难受 */
 const PAGE_SIZE = 100;
@@ -112,6 +126,16 @@ export class OfficialRegistrySource implements HubSource {
   }
 
   async fetch(q?: HubQuery): Promise<HubPage> {
+    /*
+     * ⚠️ `baseUrl` 是空串（构建期没注入 `VITE_DGC_MCP_REGISTRY_URL`）时，
+     * 别让它跌进 `new URL("")` —— 那会抛出一句 `Invalid URL`（看不懂）。
+     * 也不能静默当「这个源里没有东西」—— 如实说没配地址。
+     */
+    if (!this.baseUrl) {
+      throw new Error(
+        this.name + " 没配置地址（构建时没注入 VITE_DGC_MCP_REGISTRY_URL）",
+      );
+    }
     const url = this.buildUrl(q);
 
     let raw: unknown;

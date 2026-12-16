@@ -24,7 +24,7 @@
 import type { HubEntry } from "./hub/types";
 import { nextPageQuery, nextRegistryId, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
-import { DGC_REGISTRY_URL, OfficialRegistrySource } from "./hub/official-source";
+import { dgcRegistryUrl, OfficialRegistrySource } from "./hub/official-source";
 import { mergeEntries } from "./hub/merge";
 import type { HubSource } from "./hub/source";
 import type {
@@ -226,8 +226,8 @@ function createMcpStore() {
    * dgc 自营 registry（内置 `builtin`）和用户自加的源走同一条路。
    *
    * ⚠️ **内置源的地址不在列表里**（煊 2026-12-16：不暴露）：
-   * `builtin.url` 是 `null`，baseUrl 用 `DGC_REGISTRY_URL` 常量（只活在
-   * `hub/official-source.ts`）。
+   * `builtin.url` 是 `null`，baseUrl 走 `dgcRegistryUrl()`（构建期环境变量
+   * `VITE_DGC_MCP_REGISTRY_URL` 注入，只活在 `hub/official-source.ts`）。
    * 自定义源用自己那行的 `url`（用户自己填的，本来就要给他看）。
    *
    * ⚠️ 每次现造（轻量对象）—— 不要缓成常量：源列表会变（添加/删除/启用）。
@@ -241,7 +241,7 @@ function createMcpStore() {
           new OfficialRegistrySource({
             id: r.id,
             name: r.name,
-            baseUrl: r.url ?? (r.id === "builtin" ? DGC_REGISTRY_URL : undefined),
+            baseUrl: r.url ?? (r.id === "builtin" ? dgcRegistryUrl() : undefined),
           }),
       );
   }

@@ -267,6 +267,20 @@ describe("OfficialRegistrySource", () => {
     expect(p.entries[0]!.source).toBe("builtin");
   });
 
+  it("⚠️ 空 baseUrl（构建期没注入地址）⇒ 直接报「没配置地址」，不当空源", async () => {
+    let called = false;
+    const src = new OfficialRegistrySource({
+      name: "精选",
+      baseUrl: "",
+      fetchImpl: (async () => {
+        called = true;
+        return jsonResponse(page([]));
+      }) as unknown as typeof fetch,
+    });
+    await expect(src.fetch()).rejects.toThrow(/没配置地址/);
+    expect(called).toBe(false);
+  });
+
   it("name 会出现在错误提示里（自定义源说清是哪个源连不上）", async () => {
     const src = new OfficialRegistrySource({
       name: "精选",

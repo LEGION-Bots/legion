@@ -82,6 +82,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 const SRC_A = "https://a.example.com/v0/servers";
@@ -106,16 +107,32 @@ describe("loadHub 按订阅源列表取数", () => {
     expect(store.hubError).toBeNull();
   });
 
-  it("⭐ 内置源 url 为 null ⇒ 用前端常量 DGC_REGISTRY_URL 拼 baseUrl", async () => {
+  it("⭐ 内置源 url 为 null ⇒ 用构建期注入的 VITE_DGC_MCP_REGISTRY_URL 拼 baseUrl", async () => {
+    // ⚠️ 地址不入源码：用测试专用占位值验「env 进得来」
+    const injected = "https://dgc-registry.test/v0.1/servers";
+    vi.stubEnv("VITE_DGC_MCP_REGISTRY_URL", injected);
     h.registries = [{ id: "builtin", name: "精选", url: null, enabled: true }];
-    routes.set("https://mcp.digitego.cn/v0.1/servers", () => jsonResponse(page(["cn.digitego/web-search"])));
+    routes.set(injected, () => jsonResponse(page(["cn.digitego/web-search"])));
 
     const store = createMcpStore();
     await store.loadHub();
 
-    expect(h.urls.some((u) => u.startsWith("https://mcp.digitego.cn/v0.1/servers"))).toBe(true);
+    expect(h.urls.some((u) => u.startsWith(injected))).toBe(true);
     expect(store.hubEntries.map((e) => e.name)).toEqual(["cn.digitego/web-search"]);
     expect(store.hubError).toBeNull();
+  });
+
+  it("⚠️ 没注入 VITE_DGC_MCP_REGISTRY_URL ⇒ 内置源报「没配置地址」，不静默当空源", async () => {
+    vi.stubEnv("VITE_DGC_MCP_REGISTRY_URL", "");
+    h.registries = [{ id: "builtin", name: "精选", url: null, enabled: true }];
+
+    const store = createMcpStore();
+    await store.loadHub();
+
+    expect(store.hubEntries).toEqual([]);
+    expect(store.hubError).toContain("没配置地址");
+    // 没地址就不该发请求
+    expect(h.urls).toEqual([]);
   });
 
   it("关掉的源不拉；只剩一个源时只出那个源的条目", async () => {

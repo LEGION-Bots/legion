@@ -171,8 +171,9 @@ export const mockRegistryStore = {
 /**
  * 默认的内置源（dgc 自营 registry）—— 跟 Rust `registries::default_list()` 一字不差。
  *
- * ⚠️ `url: null`（煊 2026-12-16：自营 registry 地址不暴露）—— 地址只活在
- * 前端 `hub/official-source.ts` 的 `DGC_REGISTRY_URL` 常量里，列表这一层不给。
+ * ⚠️ `url: null`（煊 2026-12-16：自营 registry 地址不暴露）—— 地址在构建期从
+ * 环境变量 `VITE_DGC_MCP_REGISTRY_URL` 注进前端（`hub/official-source.ts`
+ * 的 `dgcRegistryUrl()`），列表这一层不给。
  */
 function defaultMockRegistries(): RegistryInfo[] {
   return [

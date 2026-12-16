@@ -110,8 +110,9 @@ impl Registry {
     ///
     /// ⚠️ **`url` 是 `None`（故意不落盘、不过 IPC、不上屏）**：
     /// 自营 registry 的地址**不暴露**（煊 2026-12-16：会被人拿去攻击）。
-    /// 地址只活在前端 `hub/official-source.ts` 的 `DGC_REGISTRY_URL` 常量里，
-    /// 前端见到 `id == "builtin" && url == null` 时自己拼出 baseUrl。
+    /// 地址只在构建期从环境变量 `VITE_DGC_MCP_REGISTRY_URL`（Gitea 仓库变量
+    /// `DGC_MCP_REGISTRY_URL`）注进前端（`hub/official-source.ts` 的 `dgcRegistryUrl()`），
+    /// 源码里也没有字面量；前端见到 `id == "builtin" && url == null` 时自己拼出 baseUrl。
     ///
     /// ⇒ `registries.toml` 里写不出它、`listMcpRegistries` 返回 `null`、
     /// 订阅页也不显示它。用户删不掉这个源（id 固定 `builtin`）。
