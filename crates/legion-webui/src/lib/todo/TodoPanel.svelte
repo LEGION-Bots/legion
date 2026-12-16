@@ -3472,11 +3472,12 @@
   .trash-buckets {
     display: flex;
     flex-direction: column;
-    padding: 4px 18px 24px;
+    /* spacing-exempt: 横向 18px 对齐列表视图 .grp / 看板 .board 的既有内缩（旧债，不在 --sp 阶梯上） */
+    padding: var(--sp-1) 18px var(--sp-5);
   }
 
   .tgrp {
-    margin-top: 12px;
+    margin-top: var(--sp-3);
   }
 
   /* 桶头：左半（可点展开）+ 右半（恢复按钮）。
@@ -3485,7 +3486,7 @@
   .tgrp-h {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
   }
 
   /*
@@ -3499,11 +3500,11 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     font-size: var(--fs-meta);
     color: var(--text-4);
     letter-spacing: 0.04em;
-    padding: 5px 6px;
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-item);
     transition: background-color 120ms ease, color 120ms ease;
   }
@@ -3546,8 +3547,8 @@
   .trow {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 6px 7px 14px;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-4);
     border-radius: var(--r-sm);
   }
 
