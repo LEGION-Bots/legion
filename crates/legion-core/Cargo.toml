@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# 不发布到 crates.io（自家 workspace crate）。⚠️ 这一行有第二个用途：
+# cargo-about 的 `private = { ignore = true }` 只对 publish = false 的 workspace member 生效 ——
+# 删了它，自家 crate 会漏进 docs/licenses/THIRD-PARTY-NOTICES.md 的「第三方」清单。
+publish = false
 
 # ⚠️ 这个 crate **不许依赖 tauri**（AGENTS.md 铁律：「平台能力代码绝不能进 src-tauri」）。
 #    判据：`cargo test -p legion-core` 能单跑 —— 这就是这条铁律的验证方式。

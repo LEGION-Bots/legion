@@ -1,0 +1,24 @@
+{{!-- cargo-about 的 markdown 模板 —— 生成 THIRD-PARTY-NOTICES.md 的「Rust crates」段。
+      ⚠️ 用 {{{…}}}（不转义）：许可证正文里有 `&`、`<` 和引号，走 {{…}} 会被转成 &amp; / &lt;。
+      正文外面套 ``` 围栏：我们核过当前这些版权块里没有出现三连反引号。
+
+      这里的「许可分布」表不在模板里：cargo-about 的 overview 计数是 used_by 条目数、不是
+      去重 crate 数（实测 ISC 报 24、去重只有 4 个），所以那张表由 scripts/gen-third-party-notices.py
+      从这份输出里数出来、再插进来。 --}}
+## Rust crates
+
+{{#each licenses}}
+{{#if first_of_kind}}
+### {{{name}}}
+
+{{/if}}
+**Used by**
+
+{{#each used_by}}
+- `{{crate.name}}` {{crate.version}}{{#if crate.repository}} — <{{crate.repository}}>{{/if}}
+{{/each}}
+
+```
+{{{text}}}
+```
+{{/each}}
