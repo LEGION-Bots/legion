@@ -2028,6 +2028,8 @@ export const zh = {
       moveToNone: "无列表（只留在「任务」里）",
       deleteList: "删除列表（移到废纸篓）",
       deleteGroup: "删除分组",
+      /** ⭐ v7：条目右键菜单的「移入废纸篓」（只给 done 条目） */
+      trashItem: "移入废纸篓",
       /** ⭐ 打星 —— 行尾的星标按钮（hover 才显，打上了就常亮） */
       star: "标记重要",
       unstar: "取消重要",
@@ -2121,6 +2123,9 @@ export const zh = {
        */
       cancelItem: "取消这条",
       cancelHint: "可在「已取消」里改回",
+      /** ⭐ v7：抽屉头那颗废纸篓图标（只给 done 条目） */
+      trashItem: "移入废纸篓",
+      trashItemHint: "移入废纸篓（可在废纸篓里恢复）",
       /** 已取消的条目不能再加笔记 */
       editTitle: "点击编辑标题",
       clear: "清空",
@@ -2151,12 +2156,17 @@ export const zh = {
     /** 废纸篓 —— ⚠️ 它是个 well-known 分组，不是"另一张表" */
     trash: {
       title: "废纸篓",
-      count: (n: number) => `${n} 个列表`,
+      /** 头部计数：**桶数**（列表桶 + 条目桶） */
+      count: (n: number) => `${n} 项`,
+      /** 桶头的计数：桶里**共几条**（v7：不是未完成数） */
+      itemCount: (n: number) => `共 ${n} 条`,
+      /** 无列表的孤儿条目归到这一桶（`bucket.name === null`） */
+      uncategorized: "未归类",
       empty: "清空废纸篓",
       /** ⚠️ 这是全流程唯一不可逆的一步（界面上再也看不见了）⇒ 必须说清楚 */
-      emptyConfirm: "清空废纸篓？这些列表和它们的待办都不会再显示（数据仍保留在本地）。",
+      emptyConfirm: "清空废纸篓？这些列表和条目都不会再显示（数据仍保留在本地）。",
       emptyTitle: "废纸篓是空的",
-      emptyBody: "删掉的列表会先来这里。",
+      emptyBody: "删掉的列表、扔掉的事项会先来这里。",
       restore: "恢复",
     },
     /** 空态 —— 一句话说清这是什么 + 一个明确的第一个动作 */

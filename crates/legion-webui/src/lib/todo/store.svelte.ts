@@ -29,6 +29,7 @@ import type {
   TodoQuery,
   TodoSmartView,
   TodoStatus,
+  TodoTrashBucket,
 } from "./model";
 
 /**
@@ -50,7 +51,7 @@ export type TodoSelection =
    * ⭐ 废纸篓是**第三种选中态**（不是列表）。
    *
    * ⚠️ 它跟「智能视图」的区别：智能视图查的是**活条目**，
-   * 废纸篓查的是**被扔掉的列表**（另一个数据源 `trashTodoLists`）。
+   * 废纸篓查的是**桶**（另一个数据源 `trashTodoBuckets`：列表桶 + 条目桶）。
    * 所以它不能塞进 `TodoQuery` —— 那套 query 明确排除废纸篓。
    */
   | { kind: "trash" };
@@ -98,13 +99,13 @@ function createTodoStore() {
   // ── 当前内容 ──
   let items = $state<TodoItem[]>([]);
   /**
-   * 废纸篓里的列表。
+   * 废纸篓里的**桶**（v7）—— 列表桶 + 被单独扔掉的条目桶（含「未归类」）。
    *
    * ⚠️ 跟 `lists` **分开存**，不是"在 lists 里加个标记"：
    * `lists` 是左树画的活数据（废纸篓里的已被 core 过滤掉），
    * 这里是"死数据"，只有选中废纸篓时才拉。
    */
-  let trashLists = $state<TodoList[]>([]);
+  let trashBuckets = $state<TodoTrashBucket[]>([]);
   let state = $state<LoadState>("idle");
   /** 读失败的原因 —— **如实显示**，不假装成空 */
   let error = $state<string | null>(null);
@@ -175,7 +176,7 @@ function createTodoStore() {
       // ⚠️ 废纸篓走**另一条数据源**：它要的是"被扔掉的列表"，
       //    不是"条目"。`queryTodoItems` 明确排除废纸篓里的东西，所以不能复用它。
       if (selection.kind === "trash") {
-        trashLists = await ipc.call("trashTodoLists", {});
+        trashBuckets = await ipc.call("trashTodoBuckets", {});
         items = [];
         state = "ready";
         return;
@@ -368,14 +369,33 @@ function createTodoStore() {
     return ok;
   }
 
-  /** 从废纸篓恢复（回到「未分组」）。 */
+  /** 从废纸篓恢复（回到「未分组」）—— 列表桶走这条（整桶：名下条目一起回来）。 */
   async function restoreList(id: string) {
     const ok = await ipc.call("restoreTodoList", { id });
     if (ok) await refresh();
     return ok;
   }
 
-  /** 清空废纸篓（软删除）。返回标记了几个列表。 */
+  /**
+   * ⭐ v7：条目**单独**进废纸篓（打 `trashedAt`）。
+   *
+   * ⚠️ 跟 `deleteItem`（status 翻 `cancelled`）是两件事 —— 这里不动 status：
+   * 一条 done 的待办被扔进废纸篓，它仍然是 done。
+   */
+  async function trashItem(id: string) {
+    const ok = await ipc.call("trashTodoItem", { id });
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /** ⭐ v7：把某个桶里单独进废纸篓的条目放出来（`listId = null` ⇒ 「未归类」）。 */
+  async function restoreTrashedItems(listId: string | null) {
+    const n = await ipc.call("restoreTodoItems", { listId });
+    if (n > 0) await refresh();
+    return n;
+  }
+
+  /** 清空废纸篓（软删除；列表 + 条目）。返回标了多少样。 */
   async function emptyTrash() {
     const n = await ipc.call("emptyTodoTrash", {});
     await refresh();
@@ -540,8 +560,8 @@ function createTodoStore() {
     get items() {
       return items;
     },
-    get trashLists() {
-      return trashLists;
+    get trashBuckets() {
+      return trashBuckets;
     },
     get state() {
       return state;
@@ -584,6 +604,8 @@ function createTodoStore() {
     deleteList,
     deleteGroup,
     restoreList,
+    trashItem,
+    restoreTrashedItems,
     emptyTrash,
     patchItem,
     markDone,

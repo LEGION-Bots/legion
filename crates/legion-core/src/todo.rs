@@ -25,7 +25,7 @@ use super::db::{Db, DbError};
 use super::domain::todo::{
     may_delete, may_update_as, new_id, now, DeleteOutcome, TodoGroup, TodoGroupNode, TodoItem,
     TodoItemInput, TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats,
-    TodoStatus, TodoTree, UpdateOutcome,
+    TodoStatus, TodoTrashBucket, TodoTree, UpdateOutcome,
 };
 use rusqlite::{params, OptionalExtension, Row};
 
@@ -33,7 +33,7 @@ use rusqlite::{params, OptionalExtension, Row};
 pub const MODULE: &str = "todo";
 /// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
 /// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// v1：三张表 + 索引。
 ///
@@ -235,8 +235,40 @@ CREATE TABLE IF NOT EXISTS todo_setting (
 );
 ";
 
-/// 迁移表 —— 追加版本时在这里加一行 `(6, V6)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
+/// v7：**条目也能进废纸篓**（煊 2026-12-16 拍板）。
+///
+/// ## 为什么条目要自己两列，而不是继续借 `status = 'cancelled'`
+///
+/// `status` 管「这件事做没做」，`cancelled` 的语义是「不做了」（还在「已取消」组里看得见，能改回）。
+/// 那和「扔进废纸篓」是两件事：用户攒了一堆 done 的孤儿条目想清掉，
+/// 而 done 条目根本没有删除入口。
+///
+/// 所以拆两个维度：
+///
+/// | 列 | 管什么 | 用在哪 |
+/// |---|---|---|
+/// | `trashed_at` | 进废纸篓（可在废纸篓里恢复） | 条目桶的 `WHERE trashed_at IS NOT NULL` |
+/// | `deleted_at` | 已清空（界面永远不再显示，**行还在**） | 跟 `todo_list.deleted_at` 同一含义 |
+///
+/// 列表进废纸篓仍然是「组」那套（`group_id = 'trash'`）—— 不改它们：
+/// 列表桶和条目桶在 `trash_buckets()` 里汇到同一张桶表，界面看不出来。
+///
+/// ⚠️ `query_items` 里**必须**补上这两列的过滤，漏一个就是幽灵数据。
+const V7: &str = "
+ALTER TABLE todo_item ADD COLUMN trashed_at TEXT;
+ALTER TABLE todo_item ADD COLUMN deleted_at TEXT;
+";
+
+/// 迁移表 —— 追加版本时在这里加一行 `(7, V7)`。
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, V1),
+    (2, V2),
+    (3, V3),
+    (4, V4),
+    (5, V5),
+    (6, V6),
+    (7, V7),
+];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -514,7 +546,8 @@ pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
             "SELECT l.*,
                     (SELECT count(*) FROM todo_item i
                       WHERE i.list_id = l.id
-                        AND i.status IN ('pending','doing')) AS open_count
+                        AND i.status IN ('pending','doing')
+                        AND i.trashed_at IS NULL AND i.deleted_at IS NULL) AS open_count
                FROM todo_list l
               WHERE l.deleted_at IS NULL
                 AND (l.group_id IS NULL OR l.group_id <> ?1)
@@ -641,7 +674,8 @@ fn stats_matching(db: &Db, who: Option<&str>) -> Result<TodoStats, DbError> {
         // 条目无条件放进结果，归属过滤当场失效（测试量出来「我名下 2 条」
         // 而实际只有 1 条）。加括号才是 `(A OR B) AND assignee = ...`。
         const VISIBLE: &str = "(list_id IS NULL OR list_id NOT IN \
-             (SELECT id FROM todo_list WHERE group_id = 'trash' OR deleted_at IS NOT NULL))";
+             (SELECT id FROM todo_list WHERE group_id = 'trash' OR deleted_at IS NOT NULL)) \
+             AND trashed_at IS NULL AND deleted_at IS NULL";
 
         // ① 总数
         st.total = c.query_row(
@@ -694,8 +728,18 @@ fn stats_matching(db: &Db, who: Option<&str>) -> Result<TodoStats, DbError> {
             |r| r.get(0),
         )?;
         st.trash = c.query_row(
-            "SELECT count(*) FROM todo_list
-              WHERE deleted_at IS NULL AND group_id = 'trash'",
+            // ⚠️ v7：跟界面的废纸篓同口径 —— **桶数**（列表桶 + 条目桶），不是列表数。
+            //    只数列表的话，「扔掉了 5 条 done」的账面上 trash 还是 0。
+            "SELECT
+               (SELECT count(*) FROM todo_list
+                 WHERE deleted_at IS NULL AND group_id = 'trash')
+             + (SELECT count(*) FROM (
+                  SELECT coalesce(list_id, '') AS k FROM todo_item
+                   WHERE trashed_at IS NOT NULL AND deleted_at IS NULL
+                     AND (list_id IS NULL OR list_id IN
+                          (SELECT id FROM todo_list
+                            WHERE deleted_at IS NULL AND (group_id IS NULL OR group_id <> 'trash')))
+                   GROUP BY k))",
             [],
             |r| r.get(0),
         )?;
@@ -746,6 +790,15 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
           (SELECT id FROM todo_list WHERE group_id = ? OR deleted_at IS NOT NULL))",
     );
     args.push(Value::Text(TRASH_GROUP_ID.to_string()));
+
+    // ⭐ v7：**条目自己也能进废纸篓**（`trashed_at`） / 被清空（`deleted_at`）。
+    //
+    // 跟上面那条列表过滤是两条独立的通道：
+    //   - 列表在废纸篓里 ⇒ 它的条目全看不见（上面那条）
+    //   - 条目被单独扔掉 ⇒ 只挡这一条（这两行）
+    // ⚠️ 两条都得在**同一个出口**（本函数）里 —— 散出去写就一定漏。
+    wheres.push("trashed_at IS NULL");
+    wheres.push("deleted_at IS NULL");
 
     if let Some(list_id) = &q.list_id {
         wheres.push("list_id = ?");
@@ -1003,8 +1056,23 @@ pub fn delete_list(db: &Db, id: &str) -> Result<bool, DbError> {
 ///
 /// ⚠️ 恢复到「未分组」而不是"原来的组"——原来的组可能已经不存在了
 /// （用户可能在同一时间删了那个组）。猜一个不存在的组 = 静默丢数据。
+///
+/// ⚠️ v7：顺便把名下**被单独扔掉的条目**（`trashed_at`）一起放出来。
+/// 桶头「恢复」是整桶动作 —— 恢复完列表还留几条在废纸篓里（多出一个同名条目桶）
+/// 是障眼法。
 pub fn restore_list(db: &Db, id: &str) -> Result<bool, DbError> {
-    move_list(db, id, None)
+    let ok = move_list(db, id, None)?;
+    if ok {
+        db.with(|c| {
+            c.execute(
+                "UPDATE todo_item SET trashed_at = NULL \
+                  WHERE list_id = ?1 AND trashed_at IS NOT NULL",
+                [id],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(ok)
 }
 
 /// 删除组 = **组里的列表全部变成「未分组」，组本身消失**。
@@ -1050,23 +1118,33 @@ pub fn trash_lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
     })
 }
 
-/// 清空废纸篓 = 给里面的列表打上 `deleted_at` —— **软删除，一行都不删**。
+/// 清空废纸篓 = 给废纸篓里的**列表和条目**打上 `deleted_at` —— **软删除，一行都不删**。
 ///
 /// 打上之后：不在废纸篓里显示、[`query_items`] 也查不到。
 /// 但数据还在库里（煊：todo 一辈子装不满 10MB，物理删除只有风险没有收益）。
 ///
-/// 返回：这次标记了几个列表。
+/// ⚠️ v7：除了废纸篓里的列表，**单独进废纸篓的条目**（`trashed_at` 非空）也一起标。
+/// 列表在废纸篓里的那些条目不用标 —— 它们跟着列表一起被挡住（[`query_items`] 第一条）。
+///
+/// 返回：这次标了多少样（列表 + 条目）。
 pub fn empty_trash(db: &Db) -> Result<usize, DbError> {
+    let ts = crate::domain::todo::now();
     db.with(|c| {
-        Ok(c.execute(
+        let lists = c.execute(
             "UPDATE todo_list SET deleted_at = ?2
               WHERE group_id = ?1 AND deleted_at IS NULL",
-            params![TRASH_GROUP_ID, crate::domain::todo::now()],
-        )?)
+            params![TRASH_GROUP_ID, ts],
+        )?;
+        let items = c.execute(
+            "UPDATE todo_item SET deleted_at = ?1
+              WHERE trashed_at IS NOT NULL AND deleted_at IS NULL",
+            params![ts],
+        )?;
+        Ok(lists + items)
     })
 }
 
-/// 这条待办所在的列表**是不是在废纸篓里**。
+/// 这条待办**是不是在废纸篓里**（两种通道：列表在废纸篓，或条目自己被扔进去）。
 ///
 /// ⚠️ 用途是给 agent 的 hint（「这条已进废纸篓」），**不是用来过滤**：
 /// 按 id 操作（mark / update）**照样生效**，只是要告诉 agent 一声。
@@ -1077,13 +1155,153 @@ pub fn item_in_trash(db: &Db, item_id: &str) -> Result<bool, DbError> {
     db.with(|c| {
         Ok(c.query_row(
             "SELECT 1 FROM todo_item i
-               JOIN todo_list l ON l.id = i.list_id
-              WHERE i.id = ?1 AND (l.group_id = ?2 OR l.deleted_at IS NOT NULL)",
+               LEFT JOIN todo_list l ON l.id = i.list_id
+              WHERE i.id = ?1
+                AND (i.trashed_at IS NOT NULL
+                     OR i.deleted_at IS NOT NULL
+                     OR l.group_id = ?2
+                     OR l.deleted_at IS NOT NULL)",
             params![item_id, TRASH_GROUP_ID],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
+    })
+}
+
+/// ⭐ 条目**单独**进废纸篓（v7）：打上 `trashed_at`，可在废纸篓里恢复。
+///
+/// 「进废纸篓」和「`status = cancelled`」是两件事（见 [`V7`]）：
+/// 这里**不动 status** —— 一条 done 的待办被扔进废纸篓，它仍然是 done。
+///
+/// 返回：真的标记了吗（已经扔过 / 没这条 ⇒ `false`）。
+pub fn trash_item(db: &Db, id: &str) -> Result<bool, DbError> {
+    db.with(|c| {
+        let ts = crate::domain::todo::now();
+        Ok(c.execute(
+            "UPDATE todo_item SET trashed_at = ?2, updated_at = ?2
+              WHERE id = ?1 AND trashed_at IS NULL AND deleted_at IS NULL",
+            params![id, ts],
+        )? > 0)
+    })
+}
+
+/// 把某个桶里**单独进废纸篓的条目**放出来（清 `trashed_at`）。
+///
+/// `list_id = None` ⇒ 「未归类」桶（无列表的孤儿条目）。
+///
+/// ⚠️ 只认「列表还活着」的那一支 —— 列表自己在废纸篓里的那些条目归列表桶，
+/// 恢复要走 [`restore_list`]。这里的 WHERE 跟 [`trash_buckets`] 的归桶规则**同一条**，
+/// 改一处就得改另一处。
+///
+/// 返回：放出来了几条。
+pub fn restore_trashed_items(db: &Db, list_id: Option<&str>) -> Result<usize, DbError> {
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE todo_item SET trashed_at = NULL, updated_at = ?2
+              WHERE trashed_at IS NOT NULL AND deleted_at IS NULL
+                AND list_id IS ?1
+                AND (list_id IS NULL OR list_id IN
+                     (SELECT id FROM todo_list
+                       WHERE deleted_at IS NULL AND (group_id IS NULL OR group_id <> ?3)))",
+            params![list_id, crate::domain::todo::now(), TRASH_GROUP_ID],
+        )?)
+    })
+}
+
+/// ⭐ 废纸篓里的**桶** —— 废纸篓界面上的一个可折叠块（v7）。
+///
+/// 两种来源汇成同一种东西：
+///
+/// | 桶 | `list_in_trash` | 怎么来的 |
+/// |---|---|---|
+/// | 被扔掉的列表 | `true` | `todo_list.group_id = 'trash'`，桶里是它的条目 |
+/// | 活列表里被单独扔掉的条目 | `false` | `todo_item.trashed_at` 非空，按 `list_id` 分桶 |
+/// | 「未归类」 | `false`、`list_id = None` | 同上，但条目没有列表（孤儿） |
+///
+/// 顺序：列表桶在前（跟 [`trash_lists`] 同序），条目桶按列表名，未归类垫底。
+///
+/// ⚠️ 归桶规则（「条目的列表还活着」那一支）跟 [`restore_trashed_items`] 同一条。
+pub fn trash_buckets(db: &Db) -> Result<Vec<TodoTrashBucket>, DbError> {
+    let trashed_lists = trash_lists(db)?;
+
+    db.with(|c| {
+        let mut buckets: Vec<TodoTrashBucket> = Vec::new();
+
+        // ① 列表桶 —— 整个列表在废纸篓里
+        for l in &trashed_lists {
+            let mut items = {
+                let mut stmt = c.prepare(
+                    "SELECT * FROM todo_item
+                      WHERE list_id = ?1 AND deleted_at IS NULL
+                      ORDER BY created_at DESC",
+                )?;
+                let rows = stmt.query_map([l.id.as_str()], row_to_item)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            attach_children(c, &mut items)?;
+            buckets.push(TodoTrashBucket {
+                list_id: Some(l.id.clone()),
+                name: Some(l.name.clone()),
+                list_in_trash: true,
+                items,
+            });
+        }
+
+        // ② 条目桶 —— 活列表里被单独扔掉的条目（+ 未归类）
+        let mut item_only = {
+            let mut stmt = c.prepare(
+                "SELECT i.* FROM todo_item i
+                  WHERE i.trashed_at IS NOT NULL AND i.deleted_at IS NULL
+                    AND (i.list_id IS NULL OR i.list_id IN
+                         (SELECT id FROM todo_list
+                           WHERE deleted_at IS NULL AND (group_id IS NULL OR group_id <> ?1)))
+                  ORDER BY i.created_at DESC",
+            )?;
+            let rows = stmt.query_map([TRASH_GROUP_ID], row_to_item)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        attach_children(c, &mut item_only)?;
+
+        // 分桶 → 桶名 → 排序（有列表的按名字，未归类垫底）
+        let mut by_list: std::collections::HashMap<Option<String>, Vec<TodoItem>> =
+            std::collections::HashMap::new();
+        for it in item_only {
+            by_list.entry(it.list_id.clone()).or_default().push(it);
+        }
+        // 列表名（排序 + 桶名都要用）
+        let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        {
+            let mut s = c.prepare("SELECT id, name FROM todo_list WHERE deleted_at IS NULL")?;
+            let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, name) = row?;
+                names.insert(id, name);
+            }
+        }
+        let mut keys: Vec<Option<String>> = by_list.keys().cloned().collect();
+        keys.sort_by(|a, b| match (a, b) {
+            (Some(x), Some(y)) => names
+                .get(x)
+                .cloned()
+                .unwrap_or_default()
+                .cmp(&names.get(y).cloned().unwrap_or_default())
+                .then_with(|| x.cmp(y)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        for k in keys {
+            let name = k.as_ref().and_then(|id| names.get(id).cloned());
+            buckets.push(TodoTrashBucket {
+                list_id: k.clone(),
+                name,
+                list_in_trash: false,
+                items: by_list.remove(&k).unwrap_or_default(),
+            });
+        }
+
+        Ok(buckets)
     })
 }
 
@@ -2522,6 +2740,165 @@ mod tests {
             .unwrap();
         assert_eq!(raw_list, 1, "列表数据必须还在（软删除）");
         assert_eq!(raw_item, 1, "条目数据必须还在（软删除）");
+    }
+
+    /// ⭐ v7：条目**单独**进废纸篓 —— 不动 status，只是从正常视图里消失。
+    #[test]
+    fn trashing_a_done_orphan_item_moves_it_to_an_uncategorized_bucket() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                status: Some(TodoStatus::Done),
+                ..input("做完了的孤儿", None)
+            },
+        )
+        .unwrap();
+
+        assert!(trash_item(&db, &it.id).unwrap());
+        assert!(
+            !trash_item(&db, &it.id).unwrap(),
+            "已经扔过的再扔一次 ⇒ false"
+        );
+
+        // ① 正常视图查不到（include_done 打开也查不到）
+        assert!(!query_items(
+            &db,
+            &TodoQuery {
+                include_done: true,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .iter()
+        .any(|x| x.id == it.id));
+
+        // ② status 没被改 —— 扔进废纸篓不是「取消」
+        assert_eq!(item(&db, &it.id).unwrap().unwrap().status, TodoStatus::Done);
+
+        // ③ 废纸篓里有一个「未归类」桶（list_id = None, name = None）
+        let bs = trash_buckets(&db).unwrap();
+        assert_eq!(bs.len(), 1);
+        assert_eq!(bs[0].list_id, None);
+        assert_eq!(bs[0].name, None);
+        assert!(!bs[0].list_in_trash);
+        assert_eq!(bs[0].items.len(), 1);
+        assert_eq!(bs[0].items[0].id, it.id);
+
+        // ④ item_in_trash 两种通道都认
+        assert!(item_in_trash(&db, &it.id).unwrap());
+    }
+
+    /// ⭐ v7：恢复「未归类」桶 ⇒ 条目回到正常视图。
+    #[test]
+    fn restoring_an_uncategorized_bucket_brings_items_back() {
+        let db = fresh();
+        let a = create_item(&db, input("一", None)).unwrap();
+        let b = create_item(&db, input("二", None)).unwrap();
+        trash_item(&db, &a.id).unwrap();
+        trash_item(&db, &b.id).unwrap();
+
+        assert_eq!(restore_trashed_items(&db, None).unwrap(), 2);
+        let ids: Vec<String> = query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert!(ids.contains(&a.id) && ids.contains(&b.id));
+        assert!(trash_buckets(&db).unwrap().is_empty());
+        assert!(!item_in_trash(&db, &a.id).unwrap());
+    }
+
+    /// ⭐ v7：废纸篓两种桶并存 —— 列表桶（整列表被扔）+ 条目桶（活列表里的几条）。
+    #[test]
+    fn trash_buckets_mix_list_buckets_and_item_buckets() {
+        let db = fresh();
+        let dead = create_list(&db, "被扔掉的列表", None).unwrap();
+        let live = create_list(&db, "还活着的列表", None).unwrap();
+        let dead_it = create_item(&db, input("跟着列表走的", Some(&dead.id))).unwrap();
+        let live_it = create_item(&db, input("被单独扔掉的", Some(&live.id))).unwrap();
+        let live_keep = create_item(&db, input("没被扔的", Some(&live.id))).unwrap();
+
+        delete_list(&db, &dead.id).unwrap();
+        trash_item(&db, &live_it.id).unwrap();
+
+        let bs = trash_buckets(&db).unwrap();
+        assert_eq!(bs.len(), 2);
+
+        // 列表桶在前
+        assert!(bs[0].list_in_trash);
+        assert_eq!(bs[0].list_id.as_deref(), Some(dead.id.as_str()));
+        assert_eq!(bs[0].name.as_deref(), Some("被扔掉的列表"));
+        assert!(bs[0].items.iter().any(|x| x.id == dead_it.id));
+
+        // 条目桶在后：活列表的名字 + 只有被扔掉的那条
+        assert!(!bs[1].list_in_trash);
+        assert_eq!(bs[1].list_id.as_deref(), Some(live.id.as_str()));
+        assert_eq!(bs[1].name.as_deref(), Some("还活着的列表"));
+        assert_eq!(bs[1].items.len(), 1);
+        assert_eq!(bs[1].items[0].id, live_it.id);
+        assert!(!bs[1].items.iter().any(|x| x.id == live_keep.id));
+
+        // 活列表的未完成计数不把被扔掉的算进去
+        let got = lists(&db)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.id == live.id)
+            .unwrap();
+        assert_eq!(got.open_count, 1, "被扔掉的那条不该还占着 open_count");
+
+        // stats.trash 跟界面同口径：桶数
+        assert_eq!(stats(&db).unwrap().trash, 2);
+    }
+
+    /// ⭐ v7：清空废纸篓 ⇒ 条目也被打上 deleted_at（软删除，行还在）。
+    #[test]
+    fn emptying_trash_marks_individually_trashed_items_too() {
+        let db = fresh();
+        let it = create_item(&db, input("要被清空的条目", None)).unwrap();
+        trash_item(&db, &it.id).unwrap();
+
+        assert_eq!(empty_trash(&db).unwrap(), 1, "应该标记了 1 条条目");
+        assert!(trash_buckets(&db).unwrap().is_empty());
+        assert!(!query_items(
+            &db,
+            &TodoQuery {
+                include_done: true,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .iter()
+        .any(|x| x.id == it.id));
+
+        // 行还在（直接查库，绕过业务过滤）
+        let raw: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM todo_item WHERE id = ?1",
+                    [&it.id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(raw, 1, "条目数据必须还在（软删除）");
+    }
+
+    /// ⭐ v7：恢复列表桶时，名下被单独扔掉过的条目也一起回来。
+    #[test]
+    fn restoring_a_list_releases_its_trashed_items() {
+        let db = fresh();
+        let l = create_list(&db, "列表", None).unwrap();
+        let it = create_item(&db, input("列表里的", Some(&l.id))).unwrap();
+        trash_item(&db, &it.id).unwrap();
+        delete_list(&db, &l.id).unwrap();
+
+        assert!(restore_list(&db, &l.id).unwrap());
+        assert!(query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .iter()
+            .any(|x| x.id == it.id));
+        assert!(trash_buckets(&db).unwrap().is_empty());
     }
 
     /// ⭐ 删组 = 组消失、列表全部变「未分组」（MS To Do 的做法）。

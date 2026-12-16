@@ -127,6 +127,7 @@ import type {
   TodoNoteUpdate,
   TodoQuery,
   TodoSmartView,
+  TodoTrashBucket,
 } from "../todo/model";
 /**
  * 闹钟的类型 —— 从 `lib/schedule/model.ts` 转发（同 Todo 的做法）。
@@ -164,6 +165,7 @@ export type {
   TodoNoteUpdate,
   TodoQuery,
   TodoSmartView,
+  TodoTrashBucket,
 };
 
 /**
@@ -3967,12 +3969,31 @@ export interface Commands {
   logSessionId: { args: Record<string, never>; result: string };
   /** 日志目录（设置界面「打开日志目录」用）。 */
   logDir: { args: Record<string, never>; result: string };
-  /** 废纸篓里的列表（正常读路径都看不见它们）。 */
-  trashTodoLists: { args: Record<string, never>; result: TodoList[] };
   /**
-   * 清空废纸篓 = **软删除**：只标记 `deleted_at`，一行都不删。
+   * ⭐ 条目**单独**进废纸篓（v7）：打 `trashed_at`，不动 status。
    *
-   * 返回标记了几个列表（用于反馈「已清空 N 个列表」）。
+   * 跟 `deleteTodoItem`（status 翻 `cancelled`）是**两件事**：
+   * 「不做了」是 status，「扔掉了」是废纸篓。这里只给 done 条目用。
+   * 返回 `false` = 已经扔过 / 没这条。
+   */
+  trashTodoItem: { args: { id: string }; result: boolean };
+  /**
+   * 把某个桶里单独进废纸篓的条目放出来（清 `trashed_at`）。
+   * `listId = null` ⇒ 「未归类」桶（无列表的孤儿条目）。
+   *
+   * ⚠️ 列表桶（`bucket.listInTrash`）**不走这条** —— 走 `restoreTodoList`。
+   */
+  restoreTodoItems: { args: { listId: string | null }; result: number };
+  /**
+   * 废纸篓里的**桶**（v7）：被扔掉的列表 + 被单独扔掉的条目（含「未归类」）。
+   *
+   * 正常读路径（`queryTodoItems`）把两种废纸篓都挡在外面；这里是它们的唯一入口。
+   */
+  trashTodoBuckets: { args: Record<string, never>; result: TodoTrashBucket[] };
+  /**
+   * 清空废纸篓 = **软删除**：只标记 `deleted_at`（列表 + 条目），一行都不删。
+   *
+   * 返回标了多少样（列表 + 条目，用于反馈）。
    */
   emptyTodoTrash: { args: Record<string, never>; result: number };
 
