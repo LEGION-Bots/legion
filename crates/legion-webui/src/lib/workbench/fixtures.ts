@@ -35,16 +35,15 @@ import type { Agent, Workbench } from "./model";
 export const WORKBENCHES: Workbench[] = [
   {
     id: "doc-viewer",
-    name: "文档",
+    // 2026-12-16 改名：「文档」→「交付」。—— 这个栏现在不只装文档：
+    // 视频 / 音频 / 图片 这些 agent 交付产物也在这里看。
+    name: "交付",
     // ⭐ 图标，不是字（2026-11-29）—— 原来这里是 `badge: "文"`，方框里一个字
     //    只说了「这里有个东西」，没说是什么。
     icon: FileText,
     // ⚠️ 这行字会显示在启动台的卡片上 —— 说真话，别写成营销词。
-    //    清单按 `legion-core/src/document/viewers.rs` 的 TABLE 写：
-    //    html / pdf / md / 代码 / docx / pptx / xlsx / 图片 / 纯文本。
-    //    ⚠️ **只认 `.docx` / `.pptx` / `.xlsx`** —— 老的 `.doc` / `.ppt` / `.xls`
-    //    是 OLE 二进制，还是落 `unsupported`。描述里不报它们。
-    src: "内置 · 文档 / 幻灯片 / 表格 / PDF / 网页 / 图片 / 代码，选中一段可引用到输入框",
+    //    ⚠️ 2026-12-16 煊：「描述不要写这么多、纠结」—— 一句话说清这个栏是干什么的。
+    src: "内置 · Agent 交付产物查看",
     mount: { kind: "builtin", app: "doc-viewer" },
   },
   {

@@ -92,6 +92,14 @@ pub enum ViewerId {
     Xlsx,
     /// 图片 —— 浏览器天生会显示
     Image,
+    /// 视频文件（2026-12-16）—— 交给我们自己的 `MediaView`（`<video controls>`）。
+    ///
+    /// ⚠️ 只认「`<video>` 真能解的容器」（`VIDEO_EXTS`）。`.mov` / `.mkv` /
+    /// `.avi` / `.wmv` / `.flv` 扩展名像视频，容器 Chromium 不解 —— 继续落
+    /// `Unsupported`，卡片上给「用系统程序打开」的出口。
+    Video,
+    /// 音频文件（2026-12-16）—— 同 `Video` 一个组件，只是建 `<audio controls>`。
+    Audio,
     /// 纯文本 —— `<pre>` 就够
     PlainText,
     /// legion 真看不了（docx / 二进制 / 未知）
@@ -113,6 +121,8 @@ impl ViewerId {
             Self::Pptx => "pptx",
             Self::Xlsx => "xlsx",
             Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
         }
@@ -134,6 +144,8 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::Pptx,
     ViewerId::Xlsx,
     ViewerId::Image,
+    ViewerId::Video,
+    ViewerId::Audio,
     ViewerId::PlainText,
     ViewerId::Unsupported,
 ];
@@ -236,6 +248,27 @@ const PPTX_EXTS: &[&str] = &[".pptx"];
 /// `.xlsm` / `.xlsb` 同理没验过。`.csv` 不在这里 —— 它是纯文本，`TEXT_EXTS` 已经接了。
 const XLSX_EXTS: &[&str] = &[".xlsx"];
 
+/// 视频后缀 —— 走 [`ViewerId::Video`]（`<video controls>` 直接套 `assetUrl(path)`）。
+///
+/// ⚠️ 跟前端 `lib/markdown/video-file.ts` 的 `MEDIA_EXT` 是**两套判据**：
+/// 那边判「聊天气泡里这个链接要不要变播放卡」，这边判「右栏交付产物交给哪个
+/// viewer」。表要一致，但它们是两个入口 —— 改一边记得看另一边。
+///
+/// ⚠️ **只收 `<video>` 真能解的容器**。`.mov`（QuickTime）/ `.mkv`（Matroska）/
+/// `.avi` / `.wmv` / `.flv` 扩展名像视频，Chromium 不解 ⇒ 一块黑框。没说
+/// 出声的落 `Unsupported`（至少有一句实话 + 出口）。
+const VIDEO_EXTS: &[&str] = &[".mp4", ".m4v", ".webm", ".ogv"];
+
+/// 音频后缀 —— 走 [`ViewerId::Audio`]（`<audio controls>`）。
+///
+/// ⚠️ `.ogg` 是**音频**（Vorbis / Opus），`.ogv` 是**视频**（Theora）——
+/// Ogg 容器两种都装，扩展名是唯一线索。同 `video-file.ts` 里那条分界。
+///
+/// ⚠️ `.wma` / `.amr` / `.ape` 不在表里：Chromium 不解。
+const AUDIO_EXTS: &[&str] = &[
+    ".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus",
+];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
@@ -318,6 +351,24 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         IMAGE_EXTS,
         ViewerSpec {
             id: ViewerId::Image,
+            mode: ShowMode::Embedded,
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        VIDEO_EXTS,
+        ViewerSpec {
+            id: ViewerId::Video,
+            // 右栏（能边看边聊）+ 不弹外部窗口 —— 同 image / xlsx
+            mode: ShowMode::Embedded,
+            // 走前端 `MediaView` 组件，不是「我们的 viewer 页面」
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        AUDIO_EXTS,
+        ViewerSpec {
+            id: ViewerId::Audio,
             mode: ShowMode::Embedded,
             renderer: Renderer::Browser,
         },
@@ -584,6 +635,59 @@ mod tests {
         // 负向：这两个不许被 xlsx 档抢走
         assert_eq!(resolve("/tmp/a.csv").id, ViewerId::PlainText);
         assert_eq!(resolve("/tmp/a.xls").id, ViewerId::Unsupported);
+    }
+
+    /// 视频落 `video` 档，大小写无关；**`.mov` / `.mkv` 仍然落兜底**（Chromium 不解）。
+    #[test]
+    fn video_resolves_to_video() {
+        for p in [
+            "/tmp/a.mp4",
+            "/tmp/A.MP4",
+            "/tmp/a.m4v",
+            "/tmp/a.webm",
+            "/tmp/a.ogv",
+        ] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Video, "{p}");
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
+        }
+        // ⚠️ 扩展名像视频、容器不解的必须继续落兜底（不是「看起来像就写进来」）
+        for p in [
+            "/tmp/a.mov",
+            "/tmp/a.MKV",
+            "/tmp/a.avi",
+            "/tmp/a.wmv",
+            "/tmp/a.flv",
+        ] {
+            assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
+        }
+    }
+
+    /// 音频落 `audio` 档，大小写无关；`.ogg` 是音频、`.ogv` 是视频（只差一个字母）。
+    #[test]
+    fn audio_resolves_to_audio() {
+        for p in [
+            "/tmp/a.mp3",
+            "/tmp/A.MP3",
+            "/tmp/a.m4a",
+            "/tmp/a.aac",
+            "/tmp/a.wav",
+            "/tmp/a.flac",
+            "/tmp/a.ogg",
+            "/tmp/a.oga",
+            "/tmp/a.opus",
+            "/tmp/带 空格/的 录音.wav",
+        ] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Audio, "{p}");
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
+        }
+        // ⚠️ 只差一个字母的 `.ogv` 必须是视频那一档 —— 归错了点开就是一块空盒
+        assert_eq!(resolve("/tmp/a.ogv").id, ViewerId::Video);
+        // 负向：Chromium 不解的三种仍然看不了
+        for p in ["/tmp/a.wma", "/tmp/a.amr", "/tmp/a.ape"] {
+            assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
+        }
     }
 
     /// 表里每一行都真的能被命中（没有够不着的死行）。

@@ -14,13 +14,36 @@
    * ⚠️ **必须 revoke**：`URL.createObjectURL` 的每一份都钉着内存，
    * 换一份图不 revoke 就是泄漏一整份图片字节。
    *
+   * ## 点击放大 → lightbox（2026-12-16）
+   *
+   * 右栏只有六百多宽，大图得缩到看不清 —— 点图弹出 `$lib/ui/lightbox`
+   * （跟聊天气泡里点图同一个全屏浮层：缩放 / 拖拽 / Esc / 点遮罩关）。
+   *
+   * ⚠️ 浮层里的三个动作（打开 / 在文件夹里显示 / 另存为）走的是 `ipc` ——
+   * 外部窗口（`ViewerApp`）走 http 适配器，那三个命令**没有 HTTP 端点**。
+   * 所以只在 `docked`（右栏）时给 `localPath` / 回调；不传 = 那三个按钮不渲染。
+   *
+   * ⚠️ `src` 传的是 `blob:` URL（已经在手里），不是 `asset://` —— 浮层只关心
+   * 「一个能显示的图地址」。`localPath` 才是原件路径（动作按钮用的）。
+   *
    * ## ⚠️ 这里**看不到** SVG 里的脚本
    *
    * `blob:` 在一个不透明源里，`<img>` 本来也不执行 SVG 里的脚本
    * （`<img>` 渲染 SVG 是「静态图」语义，跟 `file://` 直接打开不一样）。
    * 所以这里不需要再加沙箱 —— 但**别**改成 `<object>` / `<embed>`。
    */
-  let { bytes, name = "" }: { bytes: ArrayBuffer | null; name?: string } = $props();
+  import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
+  import { openImageLightbox } from "$lib/ui/lightbox";
+
+  let {
+    bytes,
+    name = "",
+    /** 这一份原件的路径（lightbox 的三个动作要用）。 */
+    path = "",
+    /** 外部窗口里没有 ipc 端点 ⇒ 不给动作按钮。 */
+    docked = false,
+  }: { bytes: ArrayBuffer | null; name?: string; path?: string; docked?: boolean } = $props();
 
   /** 当前这张图的 `blob:` URL（`null` = 没有 / 还没转好）。 */
   let url = $state<string | null>(null);
@@ -35,12 +58,65 @@
     url = u;
     return () => URL.revokeObjectURL(u);
   });
+
+  /**
+   * 点图 → 全屏 lightbox。文案每次现读 `t()`（切语言后闭包不拿旧快照）。
+   *
+   * ⚠️ `localPath` 只在右栏（`docked`）且真有路径时给 —— 不给的话
+   * `openImageLightbox` 会把三个动作按钮置灰（外部窗口里点了必报错）。
+   */
+  function zoom(): void {
+    if (!url) return;
+    const m = t();
+    const canAct = docked && !!path;
+    /** 动作失败必须说出来（同 MarkdownBody 的 lightbox 回调）。 */
+    const fail = (what: string) => (e: unknown) => {
+      console.error("[lightbox]", what, e);
+      alert(`${t().lightbox.actionFailed}\n\n${what}`);
+    };
+    openImageLightbox({
+      src: url,
+      localPath: canAct ? path : null,
+      fileName: name || undefined,
+      alt: name,
+      labels: {
+        close: m.lightbox.close,
+        zoomHint: m.lightbox.zoomHint,
+        actions: {
+          openFile: m.lightbox.openFile,
+          revealInFolder: m.lightbox.revealInFolder,
+          saveAs: m.lightbox.saveAs,
+        },
+      },
+      onOpenFile: canAct
+        ? (p) => {
+            void ipc.call("openWithDefault", { path: p }).catch(fail(p));
+          }
+        : undefined,
+      onRevealInFolder: canAct
+        ? (p) => {
+            void ipc.call("revealInFolder", { path: p }).catch(fail(p));
+          }
+        : undefined,
+      onSaveAs: canAct
+        ? (p, fileName) => {
+            void ipc.call("saveFileAs", { src: p, fileName }).catch(fail(fileName));
+          }
+        : undefined,
+    });
+  }
 </script>
 
 <div class="wrap">
   {#if url}
-    <!-- `alt` 用文件名：读屏和「图裂了」时都靠它，别写空串 -->
-    <img src={url} alt={name} data-testid="image-view" />
+    <!--
+      `alt` 用文件名：读屏和「图裂了」时都靠它，别写空串。
+      点击放大（lightbox）—— 图外面套一层 `<button>`（不直接给 `<img>` 挂 button 角色：
+      svelte 的 a11y 检查不允许非交互元素拿交互角色）。
+    -->
+    <button type="button" class="zoom" aria-label={name || undefined} onclick={zoom}>
+      <img src={url} alt={name} data-testid="image-view" />
+    </button>
   {/if}
 </div>
 
@@ -61,11 +137,20 @@
      */
   }
 
+  /* 包图的那层按钮：把 `<button>` 默认内边距去掉，img 本身的相纸白边不动 */
+  .zoom {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+  }
+
   .wrap img {
     /* 大的缩小到容器宽，小的不放大（放大只会糊） */
     max-width: 100%;
     height: auto;
     object-fit: contain;
+    /* 能点（lightbox）—— 光标要说出来 */
+    cursor: zoom-in;
     /*
      * ⭐ **相纸白边**：图自己那张纸。
      *

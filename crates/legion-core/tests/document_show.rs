@@ -471,11 +471,18 @@ fn non_pdf_goes_dock_without_a_copy() {
     // （#1022 之后 `.docx` 已经是 `Docx` 档，不能再拿它当「看不了」的例子）
     let doc = root.join("老报告.doc");
     std::fs::write(&doc, b"\xd0\xcf\x11\xe0").unwrap();
+    // 音视频交付产物（2026-12-16）：右栏、不给副本 —— 跟 md / png 同一条路
+    let mp4 = root.join("录屏.mp4");
+    std::fs::write(&mp4, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let mp3 = root.join("录音.mp3");
+    std::fs::write(&mp3, b"ID3").unwrap();
 
     for (path, want_kind) in [
         (&md, document::viewers::ViewerId::Markdown),
         (&png, document::viewers::ViewerId::Image),
         (&docx, document::viewers::ViewerId::Docx),
+        (&mp4, document::viewers::ViewerId::Video),
+        (&mp3, document::viewers::ViewerId::Audio),
         (&doc, document::viewers::ViewerId::Unsupported),
     ] {
         let r = document::show_in(&path.to_string_lossy(), &root)

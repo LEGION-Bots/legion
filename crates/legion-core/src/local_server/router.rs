@@ -685,6 +685,16 @@ mod tests {
         assert_eq!(kind_of("/tmp/a.txt"), "plainText");
         assert_eq!(kind_of("/tmp/a.docx"), "docx");
         assert_eq!(kind_of("/tmp/A.DOCX"), "docx");
+        // 交付产物里的音视频（2026-12-16）：两个新档，值跟 Rust `as_str` 一字不差
+        assert_eq!(kind_of("/tmp/a.mp4"), "video");
+        assert_eq!(kind_of("/tmp/A.MP4"), "video");
+        assert_eq!(kind_of("/tmp/a.ogv"), "video");
+        assert_eq!(kind_of("/tmp/a.wav"), "audio");
+        assert_eq!(kind_of("/tmp/A.WAV"), "audio");
+        assert_eq!(kind_of("/tmp/a.ogg"), "audio");
+        // ✗ `.mov` / `.mkv` 落不了 `<video>` ⇒ 仍然看不了（不能算成 video）
+        assert_eq!(kind_of("/tmp/a.mov"), "unsupported");
+        assert_eq!(kind_of("/tmp/a.mkv"), "unsupported");
         // ✗ `.doc` 是老 OLE 格式，docx 档**不许**把它抢走（那会得到一个空右栏）
         assert_eq!(kind_of("/tmp/a.doc"), "unsupported");
         assert_eq!(kind_of("/tmp/无后缀"), "unsupported");

@@ -3153,6 +3153,9 @@ let MOCK_CURRENT: import("./contract").ShowResult | null = null;
  */
 const MOCK_DOC_HISTORY: import("./contract").DocHistoryEntry[] = [
   { path: "~/.legion/workspace/adai/out/Q4 产品路线图.pdf", kind: "pdf", openedAt: Date.now() - 12 * 60_000 },
+  // 2026-12-16：交付产物里的音视频两档（快通道也能点开看）
+  { path: "~/.legion/workspace/adai/out/演示录屏.mp4", kind: "video", openedAt: Date.now() - 20 * 60_000 },
+  { path: "~/.legion/workspace/adai/out/语音交付.wav", kind: "audio", openedAt: Date.now() - 32 * 60_000 },
   { path: "~/.legion/workspace/t3/docs/browser-cast 评审.md", kind: "markdown", openedAt: Date.now() - 62 * 60_000 },
   { path: "~/.legion/workspace/t1/shots/UI 三稿对比.png", kind: "image", openedAt: Date.now() - 26 * 60 * 60_000 },
   { path: "~/.legion/workspace/t4/data/渠道数据 Q3.xlsx", kind: "xlsx", openedAt: Date.now() - 3 * 24 * 60 * 60_000 },
@@ -3226,11 +3229,15 @@ function mockViewerIdOf(path: string): ViewerId {
         ? "sandboxedHtml"
         : /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i.test(path)
           ? "image"
-          : /\.(txt|text|log|csv|tsv)$/i.test(path)
-            ? "plainText"
-            : MOCK_CODE_EXT.test(path)
-              ? "code"
-              : "unsupported";
+          : /\.(mp4|m4v|webm|ogv)$/i.test(path)
+            ? "video"
+            : /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus)$/i.test(path)
+              ? "audio"
+              : /\.(txt|text|log|csv|tsv)$/i.test(path)
+                ? "plainText"
+                : MOCK_CODE_EXT.test(path)
+                  ? "code"
+                  : "unsupported";
 }
 
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
