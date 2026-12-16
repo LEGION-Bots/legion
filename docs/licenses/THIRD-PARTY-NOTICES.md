@@ -1,26 +1,13 @@
 # 第三方开源许可 / Third-Party Notices
 
-legion 的安装包内含下列第三方开源组件。本文件是这份清单的**真相源** ——
-随安装包（tauri `bundle.resources`）分发的那一份就是它，应用内「设置 → 开源许可」直接渲染本文件。
+legion 的安装包里含下列第三方开源组件，按许可分组 —— 每一组是许可正文，
+加使用该许可的组件。
 
 - legion 0.8.2 · 2026-12-16
 
-## 口径
-
-- **Rust crates**：`Cargo.lock` 的依赖图，cargo-about 按 `docs/licenses/about.toml` 的 `accepted`
-  白名单解析；`targets` 取的是**出包的三平台四个 target**（Windows x64 / Linux x64 / macOS
-  x86_64 + arm64），所以只有真的会编进安装包的那些 crate。本仓自己的 workspace crate
-  （`publish = false`）不算第三方，已排除。
-- **npm 包**：`crates/legion-webui/package-lock.json` 里非 dev 的包，且本机 `node_modules`
-  里真装着的。许可正文取自各包目录下的 LICENSE* 文件；没有 license 字段的照实标 `(未声明)`。
-- 许可是按「表达式满足出来的一支」列的：比如 `MIT OR Apache-2.0` 的 crate 记在 MIT 下。
-- 「许可分布」的数字是**去重后**的 crate / 包数；同一个 crate 的许可正文被拆成多块时，
-  它会在每一块的 Used by 里重复出现，但只数一次。
-- 不是法律意见。
-
 ## Rust crates
 
-许可分布（按 crate 去重计数）：
+许可分布：
 
 | 许可 | crate 数 |
 |---|---|
@@ -12133,7 +12120,7 @@ the following restrictions:
 
 ## npm 包（前端）
 
-共 513 个包 —— `crates/legion-webui/package-lock.json` 里非 dev、且本机 node_modules 里真装着的。
+共 513 个包。
 
 | 许可 | 包数 |
 |---|---|
@@ -12153,7 +12140,7 @@ the following restrictions:
 | MIT/X11 | 1 |
 | MPL-2.0 | 1 |
 
-> 本机没装的 10 个平台可选包（package-lock 有、node_modules 里没有，在各自平台上才装）：`@napi-rs/canvas-android-arm64`, `@napi-rs/canvas-darwin-arm64`, `@napi-rs/canvas-darwin-x64`, `@napi-rs/canvas-linux-arm-gnueabihf`, `@napi-rs/canvas-linux-arm64-gnu`, `@napi-rs/canvas-linux-arm64-musl`, `@napi-rs/canvas-linux-riscv64-gnu`, `@napi-rs/canvas-linux-x64-gnu`, `@napi-rs/canvas-linux-x64-musl`, `@napi-rs/canvas-win32-arm64-msvc`
+> 另有 10 个平台专属包只随对应平台的安装包分发，未列入本清单：`@napi-rs/canvas-android-arm64`, `@napi-rs/canvas-darwin-arm64`, `@napi-rs/canvas-darwin-x64`, `@napi-rs/canvas-linux-arm-gnueabihf`, `@napi-rs/canvas-linux-arm64-gnu`, `@napi-rs/canvas-linux-arm64-musl`, `@napi-rs/canvas-linux-riscv64-gnu`, `@napi-rs/canvas-linux-x64-gnu`, `@napi-rs/canvas-linux-x64-musl`, `@napi-rs/canvas-win32-arm64-msvc`
 
 ### (MIT AND Zlib)
 
@@ -13437,7 +13424,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 - `buffers` 0.1.1 — <https://github.com/substack/node-buffers>
 
-> ⚠️ 这个包的 package.json 里**没有 license 字段** —— 照实列出；上面的正文（如果有）是从包内 LICENSE 文件读的。
+> ⚠️ 该包的 package.json 里没有声明 license；以下是它自带的 LICENSE 文件全文（如果有）。
 
 （这个包目录里没有 LICENSE 文件）
 
@@ -13447,7 +13434,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 - `khroma` 2.1.0 — <https://github.com/fabiospampinato/khroma>
 
-> ⚠️ 这个包的 package.json 里**没有 license 字段** —— 照实列出；上面的正文（如果有）是从包内 LICENSE 文件读的。
+> ⚠️ 该包的 package.json 里没有声明 license；以下是它自带的 LICENSE 文件全文（如果有）。
 
 ```
 The MIT License (MIT)

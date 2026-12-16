@@ -26,13 +26,19 @@ cargo-about 不在 PATH 上：`--cargo-about <路径>`，或设环境变量 `CAR
 口径 / 依赖 / 没做的都写在 `scripts/gen-third-party-notices.py` 的 docstring 里
 —— 这里不复述（两处写判据，两处必然漂）。
 
-## 三个容易踩的
+## 四条容易踩的
 
 - `about.toml` 的 `accepted` 是**闸门**：新依赖的许可不在白名单里 ⇒ cargo-about
   直接报错、不出文件。生成失败先看是不是这个。
 - 本仓自己的 workspace crate 不算第三方 —— 靠它们 `Cargo.toml` 里那行
   `publish = false`（`private.ignore` 只对「没发布过」的 member 生效）。
   删了它，自家 crate 会漏进「第三方」清单。
+- ⚠️ **产物里不写方法学（以前的「口径」那一节）**。煊 2026-12-16：「这一段有必要披露吗？
+  感觉把我们内部的决策都暴露出去」—— accepted 白名单、targets、`publish = false`
+  排除自家 crate、本机 node_modules、去重计数，那都是**内部口径**，不是许可义务
+  （MIT / ISC / BSD / Apache 只要求附版权声明 + 许可正文）。
+  口径住在：生成器 docstring + 本文件 + `about.toml` 的注释。
+  产物只装组件列表 + 版权声明 + 许可正文。
 - ⚠️ **`THIRD-PARTY-NOTICES.md` 里不要写 HTML 注释（`<!-- … -->`）或任何原始 HTML**。
   这份文件的应用内那一面走 `MarkdownBody` → `renderBubbleMarkdown`，它对原始 HTML
   是**转义**（#437）⇒ 注释会当成正文**逐字显示在「设置 → 开源许可」页顶上**
