@@ -26,8 +26,7 @@ import { t } from "$lib/i18n/index.svelte";
 import { BRIDGE_MARKER } from "$lib/document/html";
 import { TEXT_RENDER_LIMIT } from "$lib/document/text-view";
 import HtmlReportView from "./HtmlReportView.svelte";
-import MediaView from "./MediaView.svelte";
-import PlainTextView from "./PlainTextView.svelte";
+import MediaView from "./MediaView.svelte";import PlainTextView from "./PlainTextView.svelte";
 import UnsupportedView from "./UnsupportedView.svelte";
 
 describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
@@ -367,6 +366,15 @@ describe("DocViewer 的 docked 形态闸门（装修）", () => {
  * 同 `video-file.ts`）。点击后的播放、错误降级由真机 / 快通道验。
  */
 describe("MediaView —— 视频卡 / 音频卡（交付产物）", () => {
+  it("⭐ 卡片是 shadcn `<Button>` 基元，不是裸 `<button>`（CI 裸元素闸门 GATES_BLOCKING=1 打回过）", () => {
+    // ⚠️ 2026-12-16：第一版写的裸 `<button class="lg-video-cover">`，本地 check:tokens
+    //    是报告模式（exit 0）假绿，CI 带 GATES_BLOCKING=1 直接红。这里是那条闸门的
+    //    前端侧双保险（同 chat-dock-toggle.test.ts）。判据要剥注释 —— 注释里提到了 `<button>`。
+    const p = stripComments(readFileSync(new URL("./MediaView.svelte", import.meta.url), "utf8"));
+    expect(p).toContain("<Button");
+    expect(p, "卡片用了裸 <button>，应用 shadcn Button 基元").not.toMatch(/<button[\s>]/);
+  });
+
   it("视频：先出可点横卡（标题 + 「本地视频 · MP4」），**还没建** `<video>`", () => {
     const out = render(MediaView, {
       props: { path: "/tmp/演示录屏.mp4", name: "演示录屏.mp4", media: "video" },
@@ -413,12 +421,15 @@ describe("ImageView —— 点图弹 lightbox（2026-12-16）", () => {
     expect(src).toContain("image-view");
   });
 
-  it("⭐ 点了调 `openImageLightbox(`，且包图的是一颗真 `<button>`（键盘也能开）", () => {
-    expect(src).toContain("openImageLightbox(");
-    expect(src).toContain("onclick={zoom}");
+  it("⭐ 点了调 `openImageLightbox(`，且包图的是一颗 `<Button>` 基元（键盘也能开）", () => {
+    const p = stripComments(src);
+    expect(p).toContain("openImageLightbox(");
+    expect(p).toContain("onclick={zoom}");
+    // 不许裸 `<button>`（CI 裸元素闸门 GATES_BLOCKING=1）
+    expect(p).toContain("<Button");
+    expect(p, "包图用了裸 <button>，应用 shadcn Button 基元").not.toMatch(/<button[\s>]/);
     // `<img role="button">` 会被 svelte a11y 检查拦（非交互元素不允许拿交互角色）
-    expect(src).toContain("<button");
-    expect(src).not.toContain('role="button"');
+    expect(p).not.toContain('role="button"');
   });
 
   it("⭐ 三个动作只在 `docked`（右栏）时给 —— 外部窗口调 ipc 会 throw", () => {

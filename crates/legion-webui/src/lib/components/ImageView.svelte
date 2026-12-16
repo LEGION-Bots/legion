@@ -35,6 +35,17 @@
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import { openImageLightbox } from "$lib/ui/lightbox";
+  import { Button } from "$lib/components/ui/button/index.js";
+
+  /**
+   * 包裹图片那层按钮的 class —— 把 `Button` 基元的默认外观掰回「无样式包装层」：
+   * 块级、自适应宽高、内边距 0、无圆角 / 底色 / 悬停色。
+   *
+   * ⚠️ 走 tailwind 常量而不是 `<style>` 里的 `.zoom`：class 是表达式传进组件的，
+   * Svelte 不给它加作用域哈希（ChatPane 2026-11-22 实测过），scoped 规则命中不上。
+   */
+  const ZOOM_BTN =
+    "block h-auto w-auto max-w-full p-0 rounded-none border-0 bg-transparent hover:bg-transparent dark:hover:bg-transparent active:translate-y-0!";
 
   let {
     bytes,
@@ -111,12 +122,17 @@
   {#if url}
     <!--
       `alt` 用文件名：读屏和「图裂了」时都靠它，别写空串。
-      点击放大（lightbox）—— 图外面套一层 `<button>`（不直接给 `<img>` 挂 button 角色：
-      svelte 的 a11y 检查不允许非交互元素拿交互角色）。
+      点击放大（lightbox）—— 图外面套一层 `<Button>` 基元（不是裸 `<button>`：裸元素闸门会打回；
+      也不直接给 `<img>` 挂 button 角色：svelte 的 a11y 检查不允许非交互元素拿交互角色）。
     -->
-    <button type="button" class="zoom" aria-label={name || undefined} onclick={zoom}>
+    <Button
+      variant="ghost"
+      class={ZOOM_BTN}
+      aria-label={name || undefined}
+      onclick={zoom}
+    >
       <img src={url} alt={name} data-testid="image-view" />
-    </button>
+    </Button>
   {/if}
 </div>
 
@@ -135,13 +151,6 @@
      * `--doc-bg` 铺（一处），viewer 只负责自己的纸。
      * 原来这里铺的 `--sunken` 是**界面色**，跟文档纸面不是一套。
      */
-  }
-
-  /* 包图的那层按钮：把 `<button>` 默认内边距去掉，img 本身的相纸白边不动 */
-  .zoom {
-    display: block;
-    max-width: 100%;
-    padding: 0;
   }
 
   .wrap img {

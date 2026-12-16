@@ -30,6 +30,7 @@
    */
   import { t } from "$lib/i18n/index.svelte";
   import { assetUrl } from "$lib/ipc";
+  import { Button } from "$lib/components/ui/button/index.js";
   import "$lib/markdown/bubble.css";
 
   let {
@@ -70,10 +71,19 @@
 <div class="wrap" data-testid="media-view" data-media={media}>
   <div class="md-body inner">
     {#if !playing}
+      <!--
+        ⚠️ 卡片是 `<Button>` 基元（不是裸 `<button>`）—— 裸元素闸门打回过（CI `GATES_BLOCKING=1`）。
+
+        外观仍由 bubble.css 的 `.lg-video-cover` 说了算（unlayered，胜过 tailwind 的
+        @layer utilities）；基元自带的那几条它没覆盖的 utility 要在 class 里掰回去：
+        `h-auto`（不然 h-8 = 32px 高）、`justify-start`（不然内容居中）、
+        `shrink`、`whitespace-normal`、`active:translate-y-0!`（基元的 active 位移跟
+        bubble.css 的 `:active` 会叠成 2px）。
+      -->
       <span class="lg-video-embed lg-vfile">
-        <button
-          type="button"
-          class="lg-video-cover lg-vfile-cover"
+        <Button
+          variant="ghost"
+          class="lg-video-cover lg-vfile-cover h-auto justify-start shrink whitespace-normal active:translate-y-0!"
           aria-label={`${t().video.play} · ${shown}`}
           onclick={() => (playing = true)}
         >
@@ -84,7 +94,7 @@
             <span class="lg-video-title">{shown}</span>
             <span class="lg-video-meta">{metaLine}</span>
           </span>
-        </button>
+        </Button>
       </span>
     {:else if failed}
       <p class="lg-vfile-failed" data-testid="media-failed">
