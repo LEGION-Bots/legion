@@ -461,7 +461,7 @@ export function assigneeAgentName(assignee: string | null): string | null {
  *
  * ## ⭐ 设计（v12，煊 2026-10-21 拍板）：`#作者` `@归属`
  *
- * ⚠️ **完整规矩在 `.ides/platform-module-dev/SKILL.md` §1.5**（单一事实源），这里只提要点：
+ * ⚠️ **完整规矩在 `~/.legion/skills/platform-module-dev/SKILL.md` §1.5**（单一事实源），这里只提要点：
  *
  * | 符号 | 语义 | 字段 |
  * |---|---|---|

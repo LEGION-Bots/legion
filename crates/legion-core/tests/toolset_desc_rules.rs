@@ -53,7 +53,7 @@
 //!
 //! # 规范出处
 //!
-//! `.ides/platform-tool-dev/SKILL.md` →「`description` 怎么写」→「硬规范」
+//! `~/.legion/skills/platform-tool-dev/SKILL.md` →「`description` 怎么写」→「硬规范」
 //! （设计判据在 `docs/tool-design.md` §4.5）。
 
 use legion_core::PlatformToolset;
