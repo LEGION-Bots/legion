@@ -149,8 +149,8 @@ const mockPrefStore = {
 /**
  * MCP 订阅源的内存态 —— 同样**刷新即失效**（判据见 `readPreferences`）。
  *
- * ⚠️ `null` = 「没配过」⇒ 返回默认两个源。**空数组是明确的一条事实**
- * （用户把源删光了），必须原样返回 —— 这是 Rust 侧
+ * ⚠️ `null` = 「没配过」⇒ 返回默认源（内置精选 = dgc 自营 registry）。
+ * **空数组是明确的一条事实**（用户把源删光了），必须原样返回 —— 这是 Rust 侧
  * `registries::load` 的 `Ok(None)` vs `Ok(Some(空列表))` 在 mock 这边的对应物。
  * 混成一个值 ⇒ 每次刷新都把用户删掉的源又冒出来。
  */
@@ -168,19 +168,18 @@ export const mockRegistryStore = {
   },
 };
 
-/** 默认的两个源 —— 跟 Rust `registries::default_list()` 一字不差（含 url）。 */
+/**
+ * 默认的内置源（dgc 自营 registry）—— 跟 Rust `registries::default_list()` 一字不差。
+ *
+ * ⚠️ `url: null`（煊 2026-12-16：自营 registry 地址不暴露）—— 地址只活在
+ * 前端 `hub/official-source.ts` 的 `DGC_REGISTRY_URL` 常量里，列表这一层不给。
+ */
 function defaultMockRegistries(): RegistryInfo[] {
   return [
     {
       id: "builtin",
       name: "精选",
       url: null,
-      enabled: true,
-    },
-    {
-      id: "official",
-      name: "官方 MCP Registry",
-      url: "https://registry.modelcontextprotocol.io/v0/servers",
       enabled: true,
     },
   ];

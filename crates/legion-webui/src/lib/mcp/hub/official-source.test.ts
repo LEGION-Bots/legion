@@ -256,4 +256,24 @@ describe("OfficialRegistrySource", () => {
     // ⚠️ 换 baseUrl 也照样带 version=latest
     expect(new URL(seen[0]!).searchParams.get("version")).toBe("latest");
   });
+
+  it("id 可替换（多源时 HubEntry.source 用订阅源的 id）", async () => {
+    const src = new OfficialRegistrySource({
+      id: "builtin",
+      fetchImpl: (async () => jsonResponse(page(["a/b"]))) as unknown as typeof fetch,
+    });
+    const p = await src.fetch();
+    expect(src.id).toBe("builtin");
+    expect(p.entries[0]!.source).toBe("builtin");
+  });
+
+  it("name 会出现在错误提示里（自定义源说清是哪个源连不上）", async () => {
+    const src = new OfficialRegistrySource({
+      name: "精选",
+      fetchImpl: (async () => {
+        throw new Error("fetch failed");
+      }) as unknown as typeof fetch,
+    });
+    await expect(src.fetch()).rejects.toThrow(/连不上精选/);
+  });
 });

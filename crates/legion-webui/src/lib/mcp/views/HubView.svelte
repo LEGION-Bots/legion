@@ -68,7 +68,11 @@
     return t().mcp.sourceAll + " · 0";
   });
 
-  let srcIds = $derived(sourceIds(mcpStore.hubEntries));
+  /*
+   * ⚠️ 内置源（`builtin` = 「精选」 / dgc 自营 registry）对用户**隐藏**（煊 2026-12-16）：
+   * 来源侧栏只列用户自己加的源。没有自定义源时侧栏整块不出现（见模板）。
+   */
+  let srcIds = $derived(sourceIds(mcpStore.hubEntries).filter((id) => id !== "builtin"));
   let counts = $derived(countBySource(mcpStore.hubEntries));
   let kinds = $derived(installKinds(mcpStore.hubEntries));
   let kindCounts = $derived(countByInstall(mcpStore.hubEntries));
@@ -120,12 +124,16 @@
    * 用户看不懂。未知 id 原样显示（自定义源的名字就是它自己的 id）。
    */
 
+  /**
+   * 来源 id → 显示名。
+   *
+   * 订阅源列表是**唯一来源** —— 名字取 `mcpStore.registries` 里的 `name`
+   * （自定义源是用户自己填的；内置源不在侧栏出现）。
+   * 删掉了的源在列表里找不到 ⇒ 原样显示 id（不编一个）。
+   */
   function sourceLabel(id: string): string {
-    // 两个内置源的**人话名字**在 i18n 里（切语言要跟着变）。
-    // 未知 id 原样显示 —— 自定义源的名字就是它自己的 id，没有翻译的必要。
-    if (id === "builtin") return t().mcp.sourceBuiltin;
-    if (id === "official") return t().mcp.sourceOfficial;
-    return id;
+    const reg = mcpStore.registries.find((r) => r.id === id);
+    return reg?.name ?? id;
   }
 
   /**
@@ -194,12 +202,14 @@
     以前这里按「安装方式」（#473，2026-11-21），现在对调：源上左栏，
     安装方式降到右主区那条 pill 筛选条。两个轴都保留，只是换了位置。
 
-    ⚠️ 当前只有 1 个数据源，这里就「全部 + 官方」两项 —— 如实显示就一个源，
+    当前数据源来自**订阅源列表**（`~/.legion/registries.toml`）—— 内置的
+    dgc 自营 registry（「精选」）+ 用户自加的源。侧栏从 hub 条目的 `source` 现扫，
     不假造分类（registry 没有可信的分类字段：实测 800 条里带 publisher
     categories 的只有 3 条，keywords 同样 3 条，tag/label/topic 全 0）。
 
     结构性固定：滚动容器是主区的 `.scroll`，侧栏在它外面，天然不滚。
   -->
+  {#if srcIds.length > 0}
   <aside class="side">
     <div class="side-h">{t().mcp.sourceLabel}</div>
     <!--
@@ -226,6 +236,7 @@
       </Button>
     {/each}
   </aside>
+  {/if}
 
   <div class="main">
     <!--

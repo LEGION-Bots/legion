@@ -168,6 +168,11 @@
       });
     };
   });
+
+  /** 自定义源的显示名（订阅源列表里的 name；找不到就退回 id） */
+  function sourceLabel(id: string): string {
+    return mcpStore.registries.find((r) => r.id === id)?.name ?? id;
+  }
 </script>
 
 {#if entry}
@@ -182,7 +187,13 @@
       {#if entry.version !== "unknown"}
         <Badge variant="secondary">{t().mcp.detailVersion} {entry.version}</Badge>
       {/if}
-      <Badge variant="outline">{entry.source}</Badge>
+      <!--
+        ⚠️ 内置源（`builtin` = 「精选」/ dgc 自营 registry）对用户隐藏（煊 2026-12-16）——
+        这条不显示。自定义源显示它自己的名字（订阅源列表里找，找不到才退回 id）。
+      -->
+      {#if entry.source !== "builtin"}
+        <Badge variant="outline">{sourceLabel(entry.source)}</Badge>
+      {/if}
     </div>
 
     {#if linkError}

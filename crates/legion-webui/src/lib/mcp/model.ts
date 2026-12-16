@@ -56,6 +56,20 @@ export function filterBySource(entries: HubEntry[], filter: string): HubEntry[] 
 
 export const ALL_SOURCES = "all";
 
+/**
+ * 新增自定义订阅源的 id —— `custom-1`、`custom-2`…（取最小没被占用的）。
+ *
+ * ⚠️ 它是**文件名**（`~/.legion/mcp/hub-cache/<id>.json` + Rust `validate_id`）：
+ * 只用 ASCII 字母数字 + `-`。名字（可用中文）走 `name`，不是 id。
+ */
+export function nextRegistryId(existing: { id: string }[]): string {
+  const taken = new Set(existing.map((r) => r.id));
+  for (let n = 1; ; n++) {
+    const id = `custom-${n}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
 /** 按名字 / 描述模糊搜（大小写不敏感） */
 export function searchEntries(entries: HubEntry[], query: string): HubEntry[] {
   const q = query.trim().toLowerCase();

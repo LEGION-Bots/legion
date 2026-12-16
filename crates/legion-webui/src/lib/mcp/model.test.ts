@@ -25,6 +25,7 @@ import {
   installKind,
   installKinds,
   nextPageQuery,
+  nextRegistryId,
   parseMcpJson,
   searchEntries,
   serverHeadline,
@@ -1110,5 +1111,22 @@ describe("authVsCapabilityNote —— 票有了，对方还认吗", () => {
 
   it("还没连上 ⇒ null（这时「票在不在」还没意义）", () => {
     expect(authVsCapabilityNote({ state: "idle" }, { fetched: false, needsAuth: true, declaresTools: true, loginEntry: "x", error: "401" })).toBe(null);
+  });
+});
+
+describe("nextRegistryId", () => {
+  it("空列表从 custom-1 开始", () => {
+    expect(nextRegistryId([])).toBe("custom-1");
+  });
+
+  it("跳过已占用的编号（取最小未用的）", () => {
+    expect(nextRegistryId([{ id: "builtin" }, { id: "custom-1" }])).toBe("custom-2");
+    expect(nextRegistryId([{ id: "custom-1" }, { id: "custom-3" }])).toBe("custom-2");
+  });
+
+  it("生成的 id 是 ASCII、文件名安全（Rust validate_id 只收字母数字 - _ .）", () => {
+    const id = nextRegistryId([{ id: "builtin" }]);
+    expect(id).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(id.startsWith(".")).toBe(false);
   });
 });

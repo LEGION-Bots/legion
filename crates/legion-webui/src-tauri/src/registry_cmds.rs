@@ -59,7 +59,7 @@ fn cache_dir() -> std::path::PathBuf {
 pub struct RegistryWire {
     pub id: String,
     pub name: String,
-    /// `null` = 内置源（数据随包走，不联网）
+    /// `null` = 内置源（地址不暴露：不落盘、不过 IPC）
     pub url: Option<String>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -107,7 +107,7 @@ impl From<RegistryWire> for Registry {
 
 /// ⭐ 读订阅源列表。
 ///
-/// ## ⚠️ 文件不存在 ⇒ 返回**默认的两个源**，不是空数组
+/// ## ⚠️ 文件不存在 ⇒ 返回**默认的内置源**（精选 = dgc 自营 registry），不是空数组
 ///
 /// 「没配过」和「用户删光了」是两件事：
 ///

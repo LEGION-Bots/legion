@@ -2565,36 +2565,39 @@ export const zh = {
     bdJson: "JSON 结构",
 
     // ── 订阅 ──
-    subsIntro:
-      "订阅源只影响「发现」里能看到什么 —— 它是外部世界的宣传材料，不是事实。装了没装、跑没跑，只有已安装里的才算数。从任何源来的数据都不会直接给 agent 看。",
-    builtinBadge: "内置",
-    builtinNoUrl: "编译进二进制",
     fetchFailed: "拉取失败",
     lastFetched: "上次拉取",
     lastOk: "上次成功",
     staleCacheWarn: (at: string) =>
       "现在「发现」里显示的是 " + at + " 的旧缓存 —— 不是最新的。",
-    cacheNoteTitle: "缓存落在 ~/.legion/mcp/hub-cache/ —— 不是浏览器 localStorage。",
-    cacheNoteReason1: "理由：它可能含内网地址（不该写进前端可读的跨页存储），",
-    cacheNoteReason2: "而且跟用户数据是一类东西，该跟着 ~/.legion 走。",
-    cacheNoteWarning: "⚠️ 明文缓存只存公开元信息（名字 / 描述 / env 清单），不存凭据。",
     countServers: (n: number) => n + " 个",
     // ── 订阅源接真数据（#473 / S4）──
     /** 从没拉过 —— ⚠️ 不能显示「0 个」，那是撒谎（不知道≠没有）*/
     loadingSources: "正在读订阅源…",
     /** 已安装列表的错误条标题（2026-11-14 加：错误必须看得见）*/
     installedErrorTitle: "操作没成功",
-    // ── 内置源的显示名（#473 / S4：从 mock-sources 搬进 i18n）──
-    sourceBuiltin: "内置精选",
-    sourceOfficial: "官方 Registry",
     neverFetched: "还没拉过",
     /** 源被用户在订阅视图里关掉了 */
     sourceDisabled: "已关掉",
     /** 关掉一个源的后果说明 —— 不能让人以为是「删掉了」*/
     sourceDisabledNote: "关掉 ≠ 删除：它的数据还在，重新打开就回来了。",
-    sourcesEmpty: "一个订阅源都没有。",
+    sourcesEmpty: "还没有自定义订阅源。",
     /** 订阅源加载失败 —— 要说清是「读不出来」不是「没有源」*/
     sourcesLoadFailed: "读不出订阅源列表",
+    // ── 订阅页列表：新增 / 删除自定义源（2026-12-16）──
+    subsAdd: "添加订阅源",
+    subsName: "名称",
+    subsUrl: "地址",
+    subsNamePlaceholder: "例如：公司内网",
+    subsUrlPlaceholder: "https://registry.example.com/v0/servers",
+    subsUrlHint: "支持 MCP Registry 标准格式的地址（…/v0/servers）。",
+    subsSave: "保存",
+    subsCancel: "取消",
+    subsDelete: "删除",
+    subsNameRequired: "先给这个源起个名字",
+    subsUrlInvalid: "地址要以 http:// 或 https:// 开头",
+    subsAddFailed: (msg: string) => "添加失败：" + msg,
+    subsDeleteFailed: (msg: string) => "删除失败：" + msg,
   },
   /**
    * ⭐ 后台任务面板（issue #571）

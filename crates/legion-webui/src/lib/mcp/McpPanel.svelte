@@ -52,7 +52,8 @@
     //    那些不出现在列表里，计数带它们就是「说 10 个只显示 8 个」。
     if (v === "installed") return mcpStore.installedVisible.length;
     // ⚠️ 真源数，不是 `FAKE_SOURCES.length`（那是写死的 3 —— 截图里那个假「订阅 3」）
-    if (v === "subs") return mcpStore.registries.length;
+    // ⚠️ 只数用户看得到的（自定义源）—— 内置「精选」隐藏了，不计数
+    if (v === "subs") return mcpStore.customRegistries.length;
     return null;
   }
 
@@ -193,6 +194,22 @@
           <PlusIcon data-icon="inline-start" />
           {t().mcp.addCustom}
         </Button>
+        {#if mcpStore.view === "subs"}
+          <!--
+            ⭐ 「添加订阅源」跟「自定义连接器」并排（煊 2026-12-16）——
+            按钮在顶栏、表单在 SubsView，开关状态在 store（`addRegistryOpen`）。
+          -->
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="mcp-add-registry"
+            onclick={() => mcpStore.openAddRegistry()}
+            disabled={mcpStore.addRegistryOpen}
+          >
+            <PlusIcon data-icon="inline-start" />
+            {t().mcp.subsAdd}
+          </Button>
+        {/if}
       </div>
     </div>
 
