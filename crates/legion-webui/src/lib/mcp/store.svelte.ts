@@ -42,7 +42,7 @@ import type {
   McpUpdateRequest,
 } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
-import { ALL_INSTALLS, ALL_SOURCES, canConnect, groupByOwner, shouldReconnect } from "./model";
+import { ALL_INSTALLS, DEFAULT_SOURCE, canConnect, groupByOwner, shouldReconnect } from "./model";
 
 /**
  * 安装弹层的数据来源 —— **两种，不能混**。
@@ -134,7 +134,8 @@ function createMcpStore() {
    * | 空态撒谎 | 输入 `postgres` 但请求还没回来，界面按 `search` 判断「0 条」|
    */
   let loadedQuery = $state("");
-  let sourceFilter = $state<string>(ALL_SOURCES);
+  /** 来源筛选 —— 默认选内置源（侧栏显示成「默认」）；没有「全部」这一项 */
+  let sourceFilter = $state<string>(DEFAULT_SOURCE);
   /**
    * 安装形态筛选（远程 / 包）—— **不是分类**。
    *
@@ -220,6 +221,17 @@ function createMcpStore() {
     new URLSearchParams(window.location.search).get("hub") === "fake";
 
   /**
+   * 「哪些订阅源算数」—— 只有这一份规则。
+   *
+   * `activeSources()`（拉取）和发现页左侧「来源」栏（`sourceOptions`）都从它拿，
+   * 不各写一遍（否则某个源的启用条件改了一边、另一边不跟）。
+   * 内置 `builtin` 的 `url` 是 `null`（地址不暴露），所以它靠 id 放行。
+   */
+  function enabledRegistries(): RegistryInfo[] {
+    return registries.filter((r) => r.enabled && (r.url || r.id === DEFAULT_SOURCE));
+  }
+
+  /**
    * ⭐ **从订阅源列表实例化 HubSource**（issue #1573）。
    *
    * 每个「开着」的订阅源各一个 `OfficialRegistrySource`（同一套官方 spec 形状）——
@@ -234,16 +246,14 @@ function createMcpStore() {
    */
   function activeSources(): HubSource[] {
     if (fakeHubMode) return [new FakeHubSource()];
-    return registries
-      .filter((r) => r.enabled && (r.url || r.id === "builtin"))
-      .map(
-        (r) =>
-          new OfficialRegistrySource({
-            id: r.id,
-            name: r.name,
-            baseUrl: r.url ?? (r.id === "builtin" ? dgcRegistryUrl() : undefined),
-          }),
-      );
+    return enabledRegistries().map(
+      (r) =>
+        new OfficialRegistrySource({
+          id: r.id,
+          name: r.name,
+          baseUrl: r.url ?? (r.id === DEFAULT_SOURCE ? dgcRegistryUrl() : undefined),
+        }),
+    );
   }
 
   /**
@@ -397,7 +407,7 @@ function createMcpStore() {
     const nextList = registries.filter((r) => r.id !== id);
     await ipc.call("saveMcpRegistries", { registries: nextList });
     await loadRegistries();
-    if (sourceFilter === id) sourceFilter = ALL_SOURCES;
+    if (sourceFilter === id) sourceFilter = DEFAULT_SOURCE;
     void loadHub();
   }
 
@@ -1342,6 +1352,21 @@ function createMcpStore() {
      */
     get customRegistries() {
       return registries.filter((r) => r.id !== "builtin");
+    },
+    /**
+     * 发现页左侧「来源」栏要列的源（启用的那几个）。
+     *
+     * - 内置源 `builtin` 排第一（界面上显示「默认」）；
+     * - 其后是用户自加的源，显示用户自己起的名字。
+     *
+     * ⚠️ 从**订阅源列表**扫，不从 `hubEntries` 的 `source` 反推：某个源拉失败时
+     * 它一条条目都没有，从条目反推会让它整行消失 —— 只有内置源时侧栏整块不见
+     * 就是这么来的（煊 2026-12-16 真机）。
+     */
+    get sourceOptions() {
+      return [...enabledRegistries()].sort(
+        (a, b) => Number(b.id === DEFAULT_SOURCE) - Number(a.id === DEFAULT_SOURCE),
+      );
     },
     get registriesLoading() {
       return registriesLoading;

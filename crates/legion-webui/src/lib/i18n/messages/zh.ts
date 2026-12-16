@@ -2257,7 +2257,8 @@ export const zh = {
     loadedCount: (n: number) => "已加载 " + n + " 个",
     /** 锁图标的悬停提示 */
     needsCredential: "安装前需要凭据",
-    sourceAll: "全部",
+    /** 内置源（dgc 自营 registry）在左侧「来源」栏里的显示名 */
+    sourceDefault: "默认",
     add: "添加",
     added: "已添加",
     fromSource: "来自",
