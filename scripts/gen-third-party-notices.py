@@ -14,6 +14,16 @@
 - **npm 包**：`crates/legion-webui/package-lock.json` 里所有**非 dev** 的包，
   且**本机 node_modules 里真装着**的（其它平台的 optional 包不在本机 → 不在清单里）。
   许可正文取自各包目录下的 LICENSE* 文件；package.json 没有 license 字段的，照实标 `(未声明)`。
+- **许可表达式取哪一支**：按 `about.toml` 的 `accepted` 优先顺序满足，取出来的那一支归组
+  （例：`MIT OR Apache-2.0` 记在 MIT 下）。
+- **分布表的数字是去重后的 crate / 包数**：同一个 crate 的许可正文被拆成多块时，
+  它会在每一块的 Used by 里重复出现，但只数一次（cargo-about 自己的 overview 数是
+  used_by 条目数，不是 crate 数 —— 实测 ISC 报 24、去重后 4）。
+- 不是法律意见。
+
+⚠️ **上面这些口径不写进产物**（煊 2026-12-16：「把我们内部的决策都暴露出去」）——
+只留在本 docstring + `docs/licenses/README.md` + `about.toml` 的注释里。
+产物（`THIRD-PARTY-NOTICES.md`）是给买我们东西的人看的，只装组件列表 + 版权声明 + 许可正文。
 
 ## 用法
 
@@ -28,7 +38,8 @@
 ## 没做的（别以为它是自动的）
 
   - **没有 CI 漂移闸门**：Cargo.lock / package-lock.json 变了，没有人提醒你重跑。
-  - 没做 per-target 裁剪：Rust 侧取 cargo-about 的默认（各 target 的并集）。
+  - 没做 per-target 裁剪：Rust 侧按 `about.toml` 的 `targets`（出包的四个 target）过滤，
+    所以只在其它平台的 crate 不会进清单。
 """
 
 from __future__ import annotations
@@ -187,7 +198,7 @@ def rust_overview(rust_md: str) -> str:
             counts[cur].add(f"{name} {ver}")
 
     total = len(set().union(*counts.values())) if counts else 0
-    lines = ["许可分布（按 crate 去重计数）：", "", "| 许可 | crate 数 |", "|---|---|"]
+    lines = ["许可分布：", "", "| 许可 | crate 数 |", "|---|---|"]
     for name, s in sorted(counts.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         lines.append(f"| {name} | {len(s)} |")
     lines.append(f"| **合计** | **{total}** |")
@@ -235,9 +246,7 @@ def npm_section() -> str:
     lines: list[str] = []
     lines.append("## npm 包（前端）")
     lines.append("")
-    lines.append(
-        f"共 {total} 个包 —— `crates/legion-webui/package-lock.json` 里非 dev、且本机 node_modules 里真装着的。"
-    )
+    lines.append(f"共 {total} 个包。")
     lines.append("")
     lines.append("| 许可 | 包数 |")
     lines.append("|---|---|")
@@ -247,8 +256,8 @@ def npm_section() -> str:
 
     if missing_dir:
         lines.append(
-            f"> 本机没装的 {len(missing_dir)} 个平台可选包（package-lock 有、node_modules 里没有，"
-            f"在各自平台上才装）：{', '.join('`' + n + '`' for n in sorted(missing_dir))}"
+            f"> 另有 {len(missing_dir)} 个平台专属包只随对应平台的安装包分发，未列入本清单："
+            f"{', '.join('`' + n + '`' for n in sorted(missing_dir))}"
         )
         lines.append("")
 
@@ -262,8 +271,7 @@ def npm_section() -> str:
         lines.append("")
         if g["license"] == "(未声明)":
             lines.append(
-                "> ⚠️ 这个包的 package.json 里**没有 license 字段** —— 照实列出；"
-                "上面的正文（如果有）是从包内 LICENSE 文件读的。"
+                "> ⚠️ 该包的 package.json 里没有声明 license；以下是它自带的 LICENSE 文件全文（如果有）。"
             )
             lines.append("")
         if g["text"]:
@@ -278,29 +286,37 @@ def npm_section() -> str:
 
 
 def header() -> str:
+    """文件头（`# 第三方开源许可 / Third-Party Notices` 起）。
+
+    ⚠️ **这里不许加 HTML 注释（`<!-- … -->`）**。
+    2026-12-16 煊截图：应用内「设置 → 开源许可」页**顶上挂着一行灰字**
+    「生成文件，别手改。重生成：py scripts/gen-third-party-notices.py（见 docs/licenses/README.md）」
+    —— 那就是原来第一行的 HTML 注释被**当成正文渲染出来了**。
+
+    为什么会漏：那一页走 `MarkdownBody` → `renderBubbleMarkdown`，而它按 #437 的规矩
+    把**原始 HTML token 一律转义**（转义而不是丢弃，内容一个字不少）⇒ `<!-- … -->`
+    在那一页上是**看得见的文字**；只有会吃掉 HTML 的渲染器（Gitea / VS Code 预览）
+    才把它藏起来。
+
+    ⇒ 「这是生成产物 / 怎么重生成」这句话写在 `docs/licenses/README.md` 和本脚本的
+    docstring 里（两处，都是给改它的人看的），**不写进产物本身**。
+
+    ⚠️ **也不要把方法学（「口径」节）写进产物**。
+    煊 2026-12-16：「这一段有必要披露吗？感觉把我们内部的决策都暴露出去。」
+    —— 那一节写的是 cargo-about 的 accepted 白名单、targets、`publish = false`
+    排除自家 crate、本机 node_modules、「去重计数」、「不是法律意见」。
+    那是**给复核的人看的内部口径**，不是许可义务（MIT / ISC / BSD / Apache 只要求
+    附版权声明 + 许可正文）⇒ 它在 docstring 里（本文件顶上「## 口径」）+ README，
+    产物里只留读者要看的东西：组件列表 + 版权声明 + 许可正文。
+    """
     v = workspace_version()
     today = datetime.date.today().isoformat()
-    return f"""<!-- 生成文件，别手改。重生成：py scripts/gen-third-party-notices.py（见 docs/licenses/README.md） -->
+    return f"""# 第三方开源许可 / Third-Party Notices
 
-# 第三方开源许可 / Third-Party Notices
-
-legion 的安装包内含下列第三方开源组件。本文件是这份清单的**真相源** ——
-随安装包（tauri `bundle.resources`）分发的那一份就是它，应用内「设置 → 开源许可」直接渲染本文件。
+legion 的安装包里含下列第三方开源组件，按许可分组 —— 每一组是许可正文，
+加使用该许可的组件。
 
 - legion {v} · {today}
-
-## 口径
-
-- **Rust crates**：`Cargo.lock` 的依赖图，cargo-about 按 `docs/licenses/about.toml` 的 `accepted`
-  白名单解析；`targets` 取的是**出包的三平台四个 target**（Windows x64 / Linux x64 / macOS
-  x86_64 + arm64），所以只有真的会编进安装包的那些 crate。本仓自己的 workspace crate
-  （`publish = false`）不算第三方，已排除。
-- **npm 包**：`crates/legion-webui/package-lock.json` 里非 dev 的包，且本机 `node_modules`
-  里真装着的。许可正文取自各包目录下的 LICENSE* 文件；没有 license 字段的照实标 `(未声明)`。
-- 许可是按「表达式满足出来的一支」列的：比如 `MIT OR Apache-2.0` 的 crate 记在 MIT 下。
-- 「许可分布」的数字是**去重后**的 crate / 包数；同一个 crate 的许可正文被拆成多块时，
-  它会在每一块的 Used by 里重复出现，但只数一次。
-- 不是法律意见。
 """
 
 
