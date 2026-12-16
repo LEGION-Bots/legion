@@ -71,8 +71,8 @@ pub fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
 
 /// 命令没跑对的强特征——**shell 级**错误，不是业务上的非零退出。
 ///
-/// 对齐 bash 工具后 Windows 默认 pwsh；但 agent 仍可能写错语法（或对齐前
-/// 按 pwsh 写、落在别的 shell 上）。这些串是 shell 自己报的「命令根本没起来」，
+/// 对齐 bash 工具后 Windows 优先 git-bash（#1577；没装才 pwsh / powershell / cmd）；
+/// 但 agent 仍可能写错语法（或对齐前按 pwsh 写、落在别的 shell 上）。这些串是 shell 自己报的「命令根本没起来」，
 /// 命中就在首跑信封里提示 agent，别让它等满 timeout 才发现白跑。
 ///
 /// ⚠️ 不拿 exit code 当判据：watchdog 的合法命令经常非零退出（grep 未命中、

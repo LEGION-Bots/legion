@@ -181,7 +181,7 @@ pub const SHELL_BACKEND_ENV: &str = "LEGION_SHELL_BACKEND";
 
 /// 当前平台的**默认 shell 名**（不带路径 ⇒ 交给 PATH 解析）。
 ///
-/// ## Windows 为什么是 `pwsh` 而不是 `cmd`（决策 D1/D2）
+/// ## Windows 为什么是 `pwsh` 而不是 `cmd`（决策 D1/D2，2026-11-14）
 ///
 /// `cmd` 是 1987 年的产物：无管道对象、无 `$()`、旧版不认 `&&`、引号规则
 /// 反直觉，另加 UTF-8 中文输出乱码（除非每次 `chcp 65001`）。
@@ -190,6 +190,15 @@ pub const SHELL_BACKEND_ENV: &str = "LEGION_SHELL_BACKEND";
 /// ⚠️ 这与 hermes 的默认值**不一样**（那边选 `cmd`，因为它 `run_script`
 /// 在 Windows 只能生成 `.bat`、走不了 pwsh）。legion 没有 `run_script`
 /// 这个包袱 ⇒ **可以选更好的那个**。
+///
+/// ## ⚠️ 2026-12-16 起：这只是「探测全失败时的兜底名」，不是 Windows 首选（#1577）
+///
+/// 煊 12-16 拍：Windows 装了 git-bash 就**优先用它**（POSIX 语义、启动更快），
+/// `pwsh` / `powershell` 退成 fallback —— 即 11-14 的 D1「Windows 默认 pwsh」
+/// 被这条推翻（历史留着，不删）。真正的首选是 [`pick_available_shell`] 探测到的
+/// **git-bash 绝对路径**；`shell()` 保持 `pwsh` 是因为它是「兜底名」，
+/// 而裸名 `bash` 在 Windows 上会被 `CreateProcess` 解析到 `System32\bash.exe`
+/// （WSL 启动器）—— 兜底名不能是它。
 pub const fn shell() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -201,14 +210,20 @@ pub const fn shell() -> &'static str {
     }
 }
 
-/// 实际生效的 shell：`LEGION_SHELL_BACKEND` 非空 → 用它；空/缺失 → [`shell()`] 兜底。
+/// 实际生效的 shell：`LEGION_SHELL_BACKEND` 非空 → 用它；空/缺失 → 探测 / 平台默认。
 ///
 /// ⚠️ 空白串当「没设」—— `FOO="  "` 是运维常态，不该当 shell 名。
+///
+/// ⚠️ 返回值统一过 [`resolve_shell_path`]（#1577）：env 里写的是裸名
+/// （`LEGION_SHELL_BACKEND=bash`）也解析成**绝对路径**再交出去 ——
+/// 这样「提示」和「执行」拿到的是同一个字符串（#391 S2），而且 Windows 上
+/// 裸 `bash` 不会落进 `System32` 的 WSL 启动器。
 pub fn effective_shell() -> String {
-    effective_shell_from(
+    let chosen = effective_shell_from(
         std::env::var(SHELL_BACKEND_ENV).ok(),
         pick_available_shell().as_deref(),
-    )
+    );
+    resolve_shell_path(&chosen)
 }
 
 /// [`effective_shell`] 的**纯函数内核**。
@@ -259,8 +274,13 @@ fn custom_shell_from_env(raw: Option<String>) -> Option<String> {
 ///
 /// | 平台 | 顺序 | 理由 |
 /// |---|---|---|
-/// | Windows | `pwsh` → `powershell` → `bash` → `cmd` | 煊 11-14 拍：默认 pwsh（D1/D2） |
+/// | Windows | **git-bash（探测绝对路径）** → `pwsh` → `powershell` → `cmd` | 煊 12-16 拍（#1577）：装了 git-bash 就优先它（POSIX 语义、启动快）；11-14 的 D1 曾定 pwsh 为默认，12-16 因 git-bash 优先而退为 fallback |
 /// | 其他 | `bash` → `zsh` → `sh` | 煊 11-14 拍：Linux/macOS 用 bash |
+///
+/// ⚠️ **Windows 的 git-bash 不在下面这张名字表里** —— 裸名 `bash` 会被
+/// `CreateProcess` 解析到 `System32\bash.exe`（WSL 启动器），所以它走
+/// `windows_git_bash()` 探测**绝对路径**，排在所有名字候选之前
+///（见 [`pick_available_shell`]；完整优先级钉在 `WINDOWS_SHELL_ORDER`）。
 ///
 /// ⚠️ **Windows 上的 `bash` 可能是 WSL 启动器**（`%SystemRoot%\System32\bash.exe`）
 /// —— 它会把命令扔进 Linux 命名空间，**而且不报错**。见 [`is_wsl_launcher_path`]。
@@ -270,7 +290,8 @@ fn custom_shell_from_env(raw: Option<String>) -> Option<String> {
 fn shell_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
-        &["pwsh", "powershell", "bash", "cmd"]
+        // 去掉首项 git-bash（它走绝对路径探测，不在名字表里）
+        &WINDOWS_SHELL_ORDER[1..]
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -278,11 +299,31 @@ fn shell_candidates() -> &'static [&'static str] {
     }
 }
 
-/// 本机真的有哪个候选 shell（名字，不是路径）。
+/// Windows 上 shell 的**完整优先级**（单一事实源 —— 测试钉住顺序）。
+///
+/// `"git-bash"` 是个逻辑名：真值是探测到的 `...\Git\bin\bash.exe`
+/// **绝对路径**，不是能直接交给 `Command::new` 的名字。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+static WINDOWS_SHELL_ORDER: &[&str] = &["git-bash", "pwsh", "powershell", "cmd"];
+
+/// [`pick_available_shell`] 的优先级内核：探测到的 git-bash **永远先于**名字候选。
+fn pick_shell_from(git_bash: Option<String>, named: Option<String>) -> Option<String> {
+    git_bash.or(named)
+}
+
+/// 本机真的有哪个候选 shell —— 返回**绝对路径**（不是名字）。
+///
+/// ## 为什么必须是绝对路径（#1577）
+///
+/// Windows 的 `CreateProcess` 查找顺序：exe 目录 → 当前目录 → **System32** → PATH。
+/// 裸名 `bash` 命中的是 `C:\Windows\System32\bash.exe`（**WSL 启动器**），
+/// 不是 git-bash —— 环境变量全丢、路径全对不上，而且**退出码可能是 0**。
+/// 所以探测到路径就**把路径交出去**，让 `Command::new` 不再走它的搜索顺序。
 ///
 /// ## 为什么要缓存
 ///
-/// 探测要遍历 PATH（几十个目录 × 几个候选 = 上百次 `stat`）。
+/// 探测要遍历 PATH（几十个目录 × 几个候选 = 上百次 `stat`），Windows 上还要
+/// 起一次 `reg query` 查 Git for Windows 安装位置。
 /// 每条 bash 工具调用都做一次就是白发开销。
 ///
 /// 参考量级：Rust 的 `envvars` crate 完整探测一套要 **~1s（Windows）/ ~10ms（Unix）**
@@ -295,15 +336,22 @@ pub fn pick_available_shell() -> Option<String> {
     static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
-            shell_candidates().iter().find_map(|cand| {
+            #[cfg(target_os = "windows")]
+            let git_bash = windows_git_bash();
+            #[cfg(not(target_os = "windows"))]
+            let git_bash: Option<String> = None;
+
+            let named = shell_candidates().iter().find_map(|cand| {
                 let path = find_in_path(cand)?;
                 // ⚠️ Windows 上的 WSL "bash.exe" 不是 git-bash —— 跳过它，
                 //    否则会静默把命令扔进 Linux（opencode #8396 就是这么坏的）
                 if is_wsl_launcher(&path) {
                     return None;
                 }
-                Some((*cand).to_string())
-            })
+                Some(path.display().to_string())
+            });
+
+            pick_shell_from(git_bash, named)
         })
         .clone()
 }
@@ -391,6 +439,18 @@ pub fn resolve_shell_path(shell: &str) -> String {
     if shell.contains('/') || shell.contains('\\') {
         return shell.to_string();
     }
+
+    // ⚠️ Windows 上裸名 `bash` 走 PATH 会命中 System32 的 WSL 启动器 ——
+    //    显式 `LEGION_SHELL_BACKEND=bash` 时先问 git-bash 探测（#1577）。
+    #[cfg(target_os = "windows")]
+    {
+        if shell_basename(shell) == "bash" {
+            if let Some(p) = windows_git_bash() {
+                return p;
+            }
+        }
+    }
+
     find_in_path(shell)
         .map(|p| p.display().to_string())
         // 找不到就老实返回原名 —— 不猜、不编造路径。
@@ -441,6 +501,184 @@ fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+// ============================================================================
+// git-bash 探测（issue #1577，2026-12-16）
+// ============================================================================
+//
+// ## 为什么不能只 `find_in_path("bash")`
+//
+// 1. Windows `CreateProcess` 的查找顺序里 **System32 排在 PATH 前** ⇒ 裸名
+//    `bash` 命中的是 `C:\Windows\System32\bash.exe`（WSL 启动器），不是 git-bash。
+// 2. Git for Windows 安装器默认只往 PATH 加 `Git\cmd`，那里**只有 `git.exe`、
+//    没有 `bash.exe`**；PATH 顺序也不保证 `Git\bin` 在 System32 前面。
+//
+// ⇒ git-bash 必须**探测绝对路径**，并且排在 pwsh 之前（煊 2026-12-16 拍）。
+// 探测来源（本机实测）：注册表 `HKLM\SOFTWARE\GitForWindows\InstallPath` →
+// 常见安装目录 → PATH 里 git.exe 上推 → PATH 里的非 WSL bash。
+//
+// 判路径的几段全拆成**纯字符串内核**（同 is_wsl_launcher_path 那套）：
+// Windows-only 逻辑要在 mac / Linux CI 上也能测。
+
+/// 注册表 `reg query ... /v InstallPath` 输出里抽值（纯字符串）。
+///
+/// 真输出形如：
+/// ```text
+/// HKEY_LOCAL_MACHINE\SOFTWARE\GitForWindows
+///     InstallPath    REG_SZ    C:\Program Files\Git
+/// ```
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_install_path(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("InstallPath") else {
+            continue;
+        };
+        let Some(val) = rest.trim_start().strip_prefix("REG_SZ") else {
+            continue;
+        };
+        let val = val.trim().trim_matches('"').trim_end_matches(['\\', '/']);
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+/// 按「安装根目录 → `bin\bash.exe`」拼候选（纯字符串，`exists` 注入）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn git_bash_from_roots<F: Fn(&str) -> bool>(roots: &[String], exists: &F) -> Option<String> {
+    for root in roots {
+        let root = root.trim().trim_end_matches(['\\', '/']);
+        if root.is_empty() {
+            continue;
+        }
+        let cand = format!("{root}\\bin\\bash.exe");
+        if exists(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// PATH 目录里有 git.exe 时，往上最多 3 层找 `<root>\bin\bash.exe`（纯字符串）。
+///
+/// 典型布局：PATH 里是 `Git\cmd`（只有 git.exe），bash 在 `Git\bin`；
+/// 或 PATH 里是 `Git\mingw64\bin`（git.exe），同样上推回 `Git\bin`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn git_bash_from_path<F: Fn(&str) -> bool>(entries: &[String], exists: &F) -> Option<String> {
+    for entry in entries {
+        let dir = entry.trim().trim_end_matches(['\\', '/']);
+        if dir.is_empty() {
+            continue;
+        }
+        let has_git = exists(&format!("{dir}\\git.exe")) || exists(&format!("{dir}\\git.cmd"));
+        if !has_git {
+            continue;
+        }
+        let mut cur = dir.rsplit_once('\\').map(|(parent, _)| parent.to_string());
+        for _ in 0..3 {
+            let Some(parent) = cur else { break };
+            if parent.is_empty() {
+                break;
+            }
+            let cand = format!("{parent}\\bin\\bash.exe");
+            if exists(&cand) {
+                return Some(cand);
+            }
+            cur = parent.rsplit_once('\\').map(|(p, _)| p.to_string());
+        }
+    }
+    None
+}
+
+/// 注册表里查 Git for Windows 的安装根目录（`reg query`，不引新依赖）。
+#[cfg(windows)]
+fn reg_git_install_path(hive: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
+    /// 不要弹一个控制台窗口（GUI 进程里起 `reg.exe` 会闪一下）。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let key = format!("{hive}\\SOFTWARE\\GitForWindows");
+    let out = Command::new("reg")
+        .args(["query", &key, "/v", "InstallPath"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_reg_install_path(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 探测本机的 git-bash，返回**绝对路径**（`...\Git\bin\bash.exe`）。
+///
+/// 顺序：注册表 → 常见安装目录 → PATH 的 git.exe 上推 → PATH 里的非 WSL bash。
+/// 缓存到进程生命周期（注册表查询要起一次 `reg` 子进程）。
+#[cfg(windows)]
+fn windows_git_bash() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED.get_or_init(probe_windows_git_bash).clone()
+}
+
+#[cfg(windows)]
+fn probe_windows_git_bash() -> Option<String> {
+    use std::path::Path;
+
+    let file_exists = |p: &str| Path::new(p).is_file();
+    let not_wsl = |p: &str| !is_wsl_launcher(Path::new(p));
+
+    // 1) 注册表（装机默认是 per-machine HKLM；HKCU 没实测过，查了不亏）
+    let mut roots: Vec<String> = Vec::new();
+    for hive in ["HKLM", "HKCU"] {
+        if let Some(p) = reg_git_install_path(hive) {
+            roots.push(p);
+        }
+    }
+
+    // 2) 常见安装目录
+    let env_dir = |var: &str| std::env::var_os(var).map(|v| v.to_string_lossy().into_owned());
+    if let Some(base) = env_dir("ProgramFiles") {
+        roots.push(format!("{base}\\Git"));
+    }
+    if let Some(base) = env_dir("ProgramFiles(x86)") {
+        roots.push(format!("{base}\\Git"));
+    }
+    if let Some(base) = env_dir("LOCALAPPDATA") {
+        roots.push(format!("{base}\\Programs\\Git"));
+    }
+    if let Some(p) = git_bash_from_roots(&roots, &file_exists) {
+        if not_wsl(&p) {
+            return Some(p);
+        }
+    }
+
+    // 3) PATH 里 git.exe 上推
+    let path_entries: Vec<String> = std::env::var_os("PATH")
+        .map(|v| {
+            std::env::split_paths(&v)
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(p) = git_bash_from_path(&path_entries, &file_exists) {
+        if not_wsl(&p) {
+            return Some(p);
+        }
+    }
+
+    // 4) PATH 里现成的 bash（非 WSL 才收，如 MSYS2 / 手工加进 PATH 的 Git\bin）
+    let p = find_in_path("bash")?;
+    if is_wsl_launcher(&p) {
+        return None;
+    }
+    Some(p.display().to_string())
 }
 
 /// 这个路径是不是 **WSL 启动器**（`%SystemRoot%\System32\bash.exe`）。
@@ -678,16 +916,19 @@ mod tests {
         assert!(!shell().is_empty(), "默认 shell 名不该是空串");
     }
 
-    /// ⭐ **钉住平台默认值** —— 这两个值是两个决策（D1 / 切换点）。
+    /// ⭐ **钉住平台默认值** —— 这是两个决策（D1 / 切换点）。
     ///
-    /// 改了它就等于改了「agent 写的命令该是什么语法」，应该有人看一眼。
+    /// 改它就等于改了「agent 写的命令该是什么语法」，应该有人看一眼。
+    /// ⚠️ 2026-12-16（#1577）后 `shell()` 只是「探测全失败时的兜底名」：
+    /// Windows 首选是 git-bash（走 `pick_available_shell` 的绝对路径探测），
+    /// 所以这里仍断言 pwsh —— 它不能被换成裸名 `bash`（那会命 WSL）。
     #[test]
     fn platform_default_shell() {
         #[cfg(target_os = "windows")]
         assert_eq!(
             shell(),
             "pwsh",
-            "Windows 默认必须是 pwsh（决策 D1，不是 cmd）"
+            "Windows 兜底名是 pwsh（决策 D1 的历史值；首选 git-bash 不在 shell() 里）"
         );
         #[cfg(not(target_os = "windows"))]
         assert_eq!(
@@ -774,11 +1015,153 @@ mod tests {
 
     /// 候选链必须非空，且**第一项就是平台默认** ——
     /// 否则「没装首选」的机器会拿到一个让人意外的 shell。
+    ///
+    /// ⚠️ Windows 上这张表只剩名字候选（`pwsh → powershell → cmd`）；
+    /// git-bash 排在它们**前面**，但它是探测出来的绝对路径，不在这张表里
+    /// （见 `windows_shell_order_pins_git_bash_first`）。
     #[test]
     fn candidates_start_with_platform_default() {
         let c = shell_candidates();
         assert!(!c.is_empty(), "候选链不能为空");
         assert_eq!(c[0], shell(), "候选链第一项应该就是平台默认");
+    }
+
+    /// ⭐ Windows 完整优先级：git-bash（探测）→ pwsh → powershell → cmd（#1577）。
+    ///
+    /// 煊 2026-12-16 拍；偷改顺序（比如把 pwsh 拉回第一）会直接红。
+    #[test]
+    fn windows_shell_order_pins_git_bash_first() {
+        assert_eq!(
+            WINDOWS_SHELL_ORDER,
+            &["git-bash", "pwsh", "powershell", "cmd"],
+            "Windows shell 优先级被改了 —— 12-16 的决定是 git-bash 优先"
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            shell_candidates(),
+            &["pwsh", "powershell", "cmd"],
+            "git-bash 不在名字候选表里（它走绝对路径探测），名字表从 pwsh 开始"
+        );
+    }
+
+    /// 探测到的 git-bash **永远先于**名字候选。
+    #[test]
+    fn git_bash_wins_over_named_candidates() {
+        let g = "C:\\Program Files\\Git\\bin\\bash.exe".to_string();
+        let named = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".to_string();
+        assert_eq!(
+            pick_shell_from(Some(g.clone()), Some(named.clone())),
+            Some(g),
+            "git-bash 探测到了就该用它，不该被名字候选抢走"
+        );
+        assert_eq!(pick_shell_from(None, Some(named.clone())), Some(named));
+        assert_eq!(pick_shell_from(None, None), None);
+    }
+
+    // ---- git-bash 探测（⭐ 全是跨平台的纯字符串测试，#1577）----
+
+    /// 注册表 `reg query` 输出解析：带空格的值、尾部反斜杠、查不到。
+    #[test]
+    fn reg_install_path_parsing() {
+        let real = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\GitForWindows\r\n    InstallPath    REG_SZ    C:\\Program Files\\Git\r\n\r\n";
+        assert_eq!(
+            parse_reg_install_path(real),
+            Some("C:\\Program Files\\Git".to_string())
+        );
+        assert_eq!(
+            parse_reg_install_path("    InstallPath    REG_SZ    C:\\Tools\\Git for Win\\"),
+            Some("C:\\Tools\\Git for Win".to_string()),
+            "尾部反斜杠要去掉，否则拼出 `Git\\\\bin\\bash.exe`"
+        );
+        // 查不到 / 是别的值 —— 不能把别的值当安装路径
+        assert_eq!(
+            parse_reg_install_path("错误: 系统找不到指定的注册表项或值。"),
+            None
+        );
+        assert_eq!(
+            parse_reg_install_path("    CurrentVersion    REG_SZ    2.42.0.2"),
+            None
+        );
+    }
+
+    /// 安装根目录 → `bin\bash.exe`，取第一个真存在的。
+    #[test]
+    fn git_bash_from_roots_checks_bin_bash_exe() {
+        let roots = vec![
+            "C:\\Program Files\\Git".to_string(),
+            "D:\\Tools\\Git".to_string(),
+        ];
+        let exists = |p: &str| p == "D:\\Tools\\Git\\bin\\bash.exe";
+        assert_eq!(
+            git_bash_from_roots(&roots, &exists),
+            Some("D:\\Tools\\Git\\bin\\bash.exe".to_string())
+        );
+        assert_eq!(
+            git_bash_from_roots(&roots, &|_: &str| false),
+            None,
+            "一个都没有就该 None —— 不猜路径"
+        );
+    }
+
+    /// PATH 里只有 `Git\cmd\git.exe`（安装器默认）时，上推找到 `Git\bin\bash.exe`。
+    #[test]
+    fn git_bash_from_path_climbs_to_git_root() {
+        let entries = vec![
+            "C:\\Windows\\System32".to_string(),
+            "C:\\Program Files\\Git\\cmd".to_string(),
+        ];
+        let exists = |p: &str| {
+            p == "C:\\Program Files\\Git\\cmd\\git.exe"
+                || p == "C:\\Program Files\\Git\\bin\\bash.exe"
+        };
+        assert_eq!(
+            git_bash_from_path(&entries, &exists),
+            Some("C:\\Program Files\\Git\\bin\\bash.exe".to_string())
+        );
+        // 没有 git.exe 的目录不参与（不能让 System32 的 bash 混进来）
+        let only_wsl = |p: &str| p == "C:\\Windows\\System32\\bin\\bash.exe";
+        assert_eq!(git_bash_from_path(&entries, &only_wsl), None);
+    }
+
+    /// 本机自动选出来的 shell **永远不能是 WSL 启动器**（#1577 的硬不变量）。
+    ///
+    /// 不假设本机装了 git-bash（CI 那台机器未必有）—— 只押不变量：
+    /// 选出来的路径如果叫 bash，它不能是 `System32\bash.exe`。
+    #[test]
+    fn picked_shell_is_never_a_wsl_launcher() {
+        if let Some(p) = pick_available_shell() {
+            assert!(
+                !is_wsl_launcher(std::path::Path::new(&p)),
+                "pick_available_shell() 选出了 WSL 启动器：{p} —— 裸名 bash 的坑又回来了"
+            );
+        }
+    }
+
+    /// 模拟「没装 git-bash」：名字候选按 pwsh → powershell → cmd 挨个解析，
+    /// 能拿到一个真的绝对路径（本机没装 pwsh，就应落到 powershell）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn named_fallback_without_git_bash_resolves_an_absolute_path() {
+        let named = shell_candidates().iter().find_map(|cand| {
+            let path = find_in_path(cand)?;
+            if is_wsl_launcher(&path) {
+                return None;
+            }
+            Some(path.display().to_string())
+        });
+        let picked = pick_shell_from(None, named).expect("Windows 上至少有 powershell / cmd");
+        assert!(
+            picked.contains('\\') || picked.contains('/'),
+            "fallback 也必须返回绝对路径，实际：{picked}"
+        );
+        assert!(
+            !is_wsl_launcher(std::path::Path::new(&picked)),
+            "fallback 选出了 WSL：{picked}"
+        );
+        assert!(
+            matches!(get_shell_args(&picked), "-Command" | "/C"),
+            "fallback 应该落到 pwsh/powershell/cmd，实际：{picked}"
+        );
     }
 
     // ---- WSL 启动器识别（⭐ 全是跨平台的字符串测试）----
