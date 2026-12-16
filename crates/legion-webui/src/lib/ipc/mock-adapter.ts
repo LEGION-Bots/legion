@@ -85,6 +85,15 @@ export const mockConfig = {
    * ⚠️ 改完要刷新页面：启动时的「选谁」只在 `loadAgents` 那一次读它。
    */
   chief: "er" as string | null,
+  /**
+   * ⭐ 「开源许可」清单的假结局（#1587）。
+   *
+   * · `"ok"`（默认）= 返回夹具
+   * · `"missing"` = reject（演「安装包里没这份文件」那条路）
+   *
+   * CDP 里切：`__MOCK_CONFIG__.notices = "missing"`，然后重新点一下那一节（会重新挂载、重新发 IPC）。
+   */
+  notices: "ok" as "ok" | "missing",
 };
 
 /**
@@ -354,6 +363,60 @@ export const mockUpdate = {
 // 挂到 window 上，CDP 里能直改（跟 `__MOCK_VIDEO_META__` 那套先例一致）。
 (globalThis as { __MOCK_UPDATE__?: typeof mockUpdate }).__MOCK_UPDATE__ = mockUpdate;
 
+/**
+ * 「开源许可」清单夹具（#1587）—— 真清单是随包的 1 MB `THIRD-PARTY-NOTICES.md`，
+ * 这里只要能把**三类结构**渲染出来：标题/表格、`### 许可名` + Used by、围栏代码块。
+ * ⚠️ 写了 【MOCK】 两个字：快通道里一眼能分清“夹具”还是“真清单”。
+ */
+const MOCK_THIRD_PARTY_NOTICES = [
+  "# 第三方开源许可 / Third-Party Notices",
+  "",
+  "【MOCK】快通道夹具 —— 真实清单是安装包里的 `licenses/THIRD-PARTY-NOTICES.md`，由 Rust 读入。",
+  "",
+  "## Rust crates",
+  "",
+  "| 许可 | crate 数 |",
+  "|---|---|",
+  "| MIT License | 595 |",
+  "| Apache License 2.0 | 17 |",
+  "",
+  "### MIT License",
+  "",
+  "**Used by**",
+  "",
+  "- `serde` 1.0.0 — <https://github.com/serde-rs/serde>",
+  "- `tokio` 1.0.0 — <https://github.com/tokio-rs/tokio>",
+  "",
+  "```",
+  "MIT License",
+  "",
+  "Permission is hereby granted, free of charge, to any person obtaining a copy…",
+  "```",
+  "",
+  "## npm 包（前端）",
+  "",
+  "### MIT",
+  "",
+  "**Used by**",
+  "",
+  "- `marked` 18.1.1 — <https://github.com/markedjs/marked>",
+  "",
+  "```",
+  "MIT License — mock fixture",
+  "```",
+  "",
+  "### Apache License 2.0",
+  "",
+  "**Used by**",
+  "",
+  "- `mock-crate` 0.0.1 — <https://example.com/mock-crate>",
+  "",
+  "```",
+  // ⚠️ 这一段故意撑到 > 6,000 字符（EXCERPT_MAX）—— 快通道里才看得到「截取 + 查看更多」
+  ...Array.from({ length: 300 }, (_, i) => `   mock license body line ${i + 1}`),
+  "```",
+].join("\n");
+
 export const mockHandlers: MockHandlers = {
   greet: async ({ name }) => {
     await maybeDelay();
@@ -377,6 +440,24 @@ export const mockHandlers: MockHandlers = {
   buildInfo: async () => {
     await maybeDelay();
     return { profile: "dev", isDev: true, version: APP_VERSION, build_id: "mock" };
+  },
+  /**
+   * 第三方开源许可清单（`contract.ts::readThirdPartyNotices`，issue #1587）。
+   *
+   * ⚠️ 快通道里返回的是**夹具**（不是 1 MB 真文件）—— 真文件由 Rust 读入安装包的
+   * `licenses/THIRD-PARTY-NOTICES.md`。夹具保留了真清单的三类结构：
+   * 标题 / 口径、分布表格、`### 许可名` + **Used by** + 围栏代码块。
+   */
+  readThirdPartyNotices: async () => {
+    await maybeDelay();
+    if (mockConfig.notices === "missing") {
+      throw (
+        "找不到第三方开源许可清单（docs/licenses/THIRD-PARTY-NOTICES.md）。" +
+        "找过：<mock>/licenses/THIRD-PARTY-NOTICES.md；<repo>/docs/licenses/THIRD-PARTY-NOTICES.md。" +
+        "安装包可能不完整 —— 重装一次试试。"
+      );
+    }
+    return { path: "<mock>/licenses/THIRD-PARTY-NOTICES.md", text: MOCK_THIRD_PARTY_NOTICES };
   },
   /**
    * 平台信息原语（issue #2）。

@@ -62,6 +62,14 @@ struct PlatformState {
     /// ⚠️ 内置根（`resource_dir()/skills`）只有壳能算，所以必须在这一层补进
     /// `SkillShelf`（`from_home` 只管主根 + 生态根）。
     skill_shelf: legion_core::skill_shelf::SkillShelf,
+    /// ⭐ **开源许可清单的候选路径**（#1587）—— 顺序即优先级：
+    /// ① 随包资源 `<resource_dir>/licenses/THIRD-PARTY-NOTICES.md`
+    /// ② dev 兜底：仓内 `docs/licenses/THIRD-PARTY-NOTICES.md`（只 debug 拼）
+    ///
+    /// ⚠️ 跟 `skill_shelf` 的内置根**共用同一个 `resource_dir()`**（`run()` 里算一次）。
+    ///    算两次就是两份「resource 在哪」的答案。怎么找 / 找不到怎么说在
+    ///    `license_cmds`（纯函数，带单测）。
+    license_candidates: Vec<std::path::PathBuf>,
     /// ⭐⭐ **一台按 server id 记住「授权走到哪了」的机器**（#1058 阶段 3a-2）。
     ///
     /// ## ⚠️ 必须是进程内**单例**（放在这里、只 `new()` 一次）
@@ -2655,6 +2663,8 @@ mod registry_cmds;
 mod single_instance;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
+// ⭐ 「设置 → 开源许可」的数据源（#1587）—— 读 resource 里的 THIRD-PARTY-NOTICES.md
+mod license_cmds;
 mod todo_cmds;
 /// ⭐ 系统托盘（2026-12-12：关窗=隐藏、左键显示、菜单退出）—— 见文件头三条判据。
 mod tray;
@@ -3645,6 +3655,11 @@ fn main() {
     // 为了拿 `package_info()` 算 `resource_dir()`。它只能调一次
     // （它会把资源嵌进来），所以下面那个 `.build()` 改成接这个变量。
     let app_ctx = tauri::generate_context!();
+    // ⭐ `resource_dir()` 只算**这一处** —— skill 架子的内置根 和 「开源许可」清单的
+    //    候选路径共用它（两处各算一遍就是两份「resource 在哪」的答案）。
+    let resource_dir =
+        tauri::utils::platform::resource_dir(app_ctx.package_info(), &tauri::utils::Env::default())
+            .ok();
     let skill_shelf = {
         let shelf = legion_core::skill_shelf::SkillShelf::from_home(roots.skills());
         // ⚠️ `.filter(is_dir)` 不是多余：`resource_dir()` 在 dev（exe 在
@@ -3652,18 +3667,17 @@ fn main() {
         //    的**路径不同但都成立** —— 靠 `is_dir` 判断「这一次有没有真资源」，
         //    不靠 cfg(debug_assertions)。源码跑的 CLI / 测试没有这个目录，
         //    那是常态（内置书架为空，不是错误）。
-        let builtin = tauri::utils::platform::resource_dir(
-            app_ctx.package_info(),
-            &tauri::utils::Env::default(),
-        )
-        .ok()
-        .map(|dir| dir.join("skills"))
-        .filter(|dir| dir.is_dir());
+        let builtin = resource_dir
+            .as_ref()
+            .map(|dir| dir.join("skills"))
+            .filter(|dir| dir.is_dir());
         match builtin {
             Some(dir) => shelf.with_builtin(dir),
             None => shelf,
         }
     };
+    // ⭐ 「开源许可」清单的候选路径（#1587）—— 同样要 `resource_dir()`，所以在同一处算。
+    let license_candidates = license_cmds::candidates(resource_dir.as_deref());
 
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
@@ -3891,6 +3905,7 @@ fn main() {
             mcp,
             roots,
             skill_shelf,
+            license_candidates,
             // ⚠️ **这里 `new()` 一次就是全部**（见字段注释：连点幂等靠它）
             auth: AuthCoordinator::new(),
         })
@@ -4013,6 +4028,8 @@ fn main() {
             doc_history_cmds::record_doc_open,
             doc_history_cmds::recent_docs,
             doc_history_cmds::agent_workspace_path,
+            // ⭐ 设置 → 开源许可（#1587）—— 读随包的 THIRD-PARTY-NOTICES.md
+            license_cmds::read_third_party_notices,
             read_doc_file,
             read_doc_annotations,
             add_doc_highlight,

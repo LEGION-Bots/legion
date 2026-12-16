@@ -1223,6 +1223,14 @@ export const zh = {
     navModel: "模型",
     navAuth: "授权",
     navAbout: "关于 legion",
+    /** ⭐ 开源许可（#1587）—— 设置里那一节：读随包的 THIRD-PARTY-NOTICES.md */
+    navLicenses: "开源许可",
+    licensesLoading: "正在读取开源许可清单…",
+    licensesFailedTitle: "读不到开源许可清单",
+    licensesFailedHint: "这份清单随安装包分发（licenses/THIRD-PARTY-NOTICES.md）。安装包不完整时会读不到。",
+    licensesRetry: "重试",
+    licensesExcerpt: (shown: number, total: number) => `已截取前 ${shown} 行（全文 ${total} 行）`,
+    licensesMore: "查看更多",
     /** ⭐ 反馈（#1234 / #1557）—— 设置里那一节 */
     navFeedback: "反馈",
     feedbackSub: "遇到问题，或者想提个建议？直接写给我们",
