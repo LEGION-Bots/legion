@@ -271,17 +271,39 @@ fi
 #    本地有缓存时改值重编**不会**触发重编，搜出来可能是上一次的值。
 #    ⇒ **改了值**再打包时，先 `cargo clean -p legion-ides`，否则这个自证会骗你。
 BASE_HOST="$(printf '%s' "$DGC_BASE_URL" | sed -E 's#^https?://##; s#/.*$##')"
-EXE_PATH="$TARGET_DIR/$MODE/legion.exe"
+
+# ⭐ bin 名**从 cargo metadata 问**（同 build-linux.sh）—— 不硬编码产物名。
+#   本条以前写死 `legion.exe`，而真产物是 `legion-webui.exe` ⇒ `[ -f ]` 假
+#   ⇒ 这个自证一直被**静默跳过**（issue #1582）。改的是 Cargo.toml 的
+#   `[[bin]] name` ⇒ cargo metadata 里 bin target 的 name 就是产物名（唯一真源）。
+BIN_NAME="$(cargo metadata --no-deps --format-version 1 | python -c '
+import sys, json
+m = json.load(sys.stdin)
+bins = [t["name"] for p in m["packages"]
+        if p["manifest_path"].replace("\\", "/").endswith(
+            "crates/legion-webui/src-tauri/Cargo.toml")
+        for t in p["targets"] if "bin" in t["kind"]]
+if len(bins) != 1:
+    sys.exit("期望恰好 1 个 bin target，实际 %d 个：%r" % (len(bins), bins))
+print(bins[0])
+')" || { echo "❌ 没法从 cargo metadata 确定 bin 名（见上）" >&2; exit 1; }
+echo "   bin = $BIN_NAME"
+
+EXE_PATH="$TARGET_DIR/$MODE/$BIN_NAME"
 echo
-if [ -f "$EXE_PATH" ]; then
-  if grep -qa -- "$BASE_HOST" "$EXE_PATH" 2>/dev/null; then
-    echo "🔎 二进制里能搜到 $BASE_HOST ⇒ DGC_BASE_URL 已编入"
-  else
-    echo "⚠️  二进制里搜不到 $BASE_HOST —— 可能没编进去，或编译缓存没刷新"
-    echo "   试试：cargo clean -p legion-ides && 重跑本脚本"
-  fi
+# ⚠️ 「文件在不在」**无条件判**（对齐 build-linux.sh）—— 不再「没找到就跳过自证」：
+#    跳过和通过长得一模一样，等于判据坏了还报绿。
+if [ ! -f "$EXE_PATH" ]; then
+  echo "❌ 构建报成功，却找不到二进制：$EXE_PATH" >&2
+  echo "   这不是「跳过自证」，是**判据本身坏了**：产物名或 target 布局变了。" >&2
+  exit 1
+fi
+if grep -qa -- "$BASE_HOST" "$EXE_PATH" 2>/dev/null; then
+  echo "🔎 二进制里能搜到 $BASE_HOST ⇒ DGC_BASE_URL 已编入"
 else
-  echo "⚠️  没找到 ${EXE_PATH}，跳过二进制自证"
+  echo "❌ 二进制里搜不到 $BASE_HOST —— 可能没编进去，或编译缓存没刷新" >&2
+  echo "   试试：cargo clean -p legion-ides && 重跑本脚本" >&2
+  exit 1
 fi
 
 echo

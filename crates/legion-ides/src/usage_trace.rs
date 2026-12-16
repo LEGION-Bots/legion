@@ -46,7 +46,7 @@
 //! 怎么开（macOS 双击 .app 不传环境变量，要命令行起）：
 //!
 //! ```bash
-//! LEGION_LOG=info /Applications/legion.app/Contents/MacOS/legion-webui
+//! LEGION_LOG=info /Applications/legion.app/Contents/MacOS/legion
 //! ```
 //!
 //! ## ⚠️ `None` 有三层，压成一层就是撒谎

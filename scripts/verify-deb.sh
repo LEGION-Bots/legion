@@ -134,7 +134,7 @@ echo
 echo "=== 5. 装上了吗 ==="
 dpkg -s legion >/dev/null 2>&1 || fail "dpkg -s legion 说没装"
 dpkg -s legion | grep -E '^(Status|Version):'
-BIN=/usr/bin/legion-webui
+BIN=/usr/bin/legion
 [ -f "$BIN" ] || fail "包装上了但 $BIN 不存在"
 [ -x "$BIN" ] || fail "$BIN 不可执行"
 echo "bin=$BIN size=$(stat -c%s "$BIN")"

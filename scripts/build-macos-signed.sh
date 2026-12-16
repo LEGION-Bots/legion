@@ -261,7 +261,7 @@ info "验 app（这一步红 ⇒ Tauri 的公证被跳过了，后面全白做�
 if ! codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | sed 's/^/    /'; then
   die "app 签名验证不过（codesign --verify --deep --strict 红了）"
 fi
-ARCHS="$(lipo -archs "$APP/Contents/MacOS/legion-webui" 2>/dev/null || echo '?')"
+ARCHS="$(lipo -archs "$APP/Contents/MacOS/legion" 2>/dev/null || echo '?')"
 case "$ARCHS" in
   *x86_64*arm64*|*arm64*x86_64*) ok "架构：$ARCHS" ;;
   *) die "架构不对：${ARCHS}（universal 包应该两个都有）" ;;
