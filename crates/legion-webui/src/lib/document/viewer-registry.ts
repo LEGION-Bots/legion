@@ -47,6 +47,7 @@ import DocViewer from "$lib/components/DocViewer.svelte";
 import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
 import ImageView from "$lib/components/ImageView.svelte";
+import MediaView from "$lib/components/MediaView.svelte";
 import CodeView from "$lib/components/CodeView.svelte";
 import DocxView from "$lib/components/DocxView.svelte";
 import PptxView from "$lib/components/PptxView.svelte";
@@ -207,11 +208,42 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     component: ImageView,
     // 只要字节 —— `<img>` 自己会解码，我们不解
     load: async (path) => ({ bytes: await readBytes(path) }),
-    props: () => ({
+    // ⭐ 2026-12-16：`path` / `docked` 给 lightbox 用（点击放大后那三个动作走 ipc，
+    //    外部窗口没有 ipc 端点 ⇒ 按 docked 闸门）
+    props: (docked, path) => ({
       bytes: documentStore.bytes,
       name: documentStore.info?.name ?? "",
+      path,
+      docked,
     }),
     ready: () => documentStore.bytes !== null,
+  },
+  /**
+   * ⭐ **视频 / 音频交付产物**（2026-12-16）—— 复用气泡里的视频卡 / 音频卡。
+   *
+   * ⚠️ `load: null` 是**故意不读字节**：视频几百 MB，读进 `ArrayBuffer` 再转 blob
+   * 是白占内存。`<video src>` / `<audio src>` 直接拿 `assetUrl(path)` 流式取，
+   * 跟 `video-file.ts` 里那条同一条判据。
+   */
+  video: {
+    component: MediaView,
+    load: null,
+    props: (_docked, path) => ({
+      path,
+      name: documentStore.info?.name ?? "",
+      media: "video" as const,
+    }),
+    ready: () => true,
+  },
+  audio: {
+    component: MediaView,
+    load: null,
+    props: (_docked, path) => ({
+      path,
+      name: documentStore.info?.name ?? "",
+      media: "audio" as const,
+    }),
+    ready: () => true,
   },
   plainText: {
     component: PlainTextView,

@@ -26,7 +26,7 @@ import { t } from "$lib/i18n/index.svelte";
 import { BRIDGE_MARKER } from "$lib/document/html";
 import { TEXT_RENDER_LIMIT } from "$lib/document/text-view";
 import HtmlReportView from "./HtmlReportView.svelte";
-import PlainTextView from "./PlainTextView.svelte";
+import MediaView from "./MediaView.svelte";import PlainTextView from "./PlainTextView.svelte";
 import UnsupportedView from "./UnsupportedView.svelte";
 
 describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
@@ -356,5 +356,84 @@ describe("DocViewer 的 docked 形态闸门（装修）", () => {
     // 负向：硬编码的纸张尺寸不许回来（那是 page-fit 的常量的事）
     expect(docViewerSrc).not.toContain("612 * scale");
     expect(docViewerSrc).not.toContain("792 * scale");
+  });
+});
+
+/**
+ * ⭐ **视频 / 音频交付产物 viewer**（2026-12-16）—— `MediaView` 复用气泡里那两张卡。
+ *
+ * ⚠️ SSR 只能验「点之前」那一张卡：点一下才铺开 `<video>` / `<audio>`（懒加载，
+ * 同 `video-file.ts`）。点击后的播放、错误降级由真机 / 快通道验。
+ */
+describe("MediaView —— 视频卡 / 音频卡（交付产物）", () => {
+  it("⭐ 卡片是 shadcn `<Button>` 基元，不是裸 `<button>`（CI 裸元素闸门 GATES_BLOCKING=1 打回过）", () => {
+    // ⚠️ 2026-12-16：第一版写的裸 `<button class="lg-video-cover">`，本地 check:tokens
+    //    是报告模式（exit 0）假绿，CI 带 GATES_BLOCKING=1 直接红。这里是那条闸门的
+    //    前端侧双保险（同 chat-dock-toggle.test.ts）。判据要剥注释 —— 注释里提到了 `<button>`。
+    const p = stripComments(readFileSync(new URL("./MediaView.svelte", import.meta.url), "utf8"));
+    expect(p).toContain("<Button");
+    expect(p, "卡片用了裸 <button>，应用 shadcn Button 基元").not.toMatch(/<button[\s>]/);
+  });
+
+  it("视频：先出可点横卡（标题 + 「本地视频 · MP4」），**还没建** `<video>`", () => {
+    const out = render(MediaView, {
+      props: { path: "/tmp/演示录屏.mp4", name: "演示录屏.mp4", media: "video" },
+    }).body;
+    expect(out).toContain('data-testid="media-view"');
+    expect(out).toContain('data-media="video"');
+    expect(out).toContain("演示录屏.mp4");
+    expect(out).toContain(`${t().video.local} · MP4`);
+    // ⚠️ 点之前不许建媒体元素（字节一帧不读）
+    expect(out).not.toContain("<video");
+    expect(out).not.toContain("<audio");
+  });
+
+  it("音频：副行是「本地音频 · WAV」（不能写成本地视频）", () => {
+    const out = render(MediaView, {
+      props: { path: "/tmp/语音交付.wav", name: "语音交付.wav", media: "audio" },
+    }).body;
+    expect(out).toContain('data-media="audio"');
+    expect(out).toContain(`${t().audio.local} · WAV`);
+    expect(out).not.toContain(t().video.local);
+    expect(out).not.toContain("<video");
+    expect(out).not.toContain("<audio");
+  });
+
+  it("没给 name 时从路径取文件名（不画一个空标题）", () => {
+    const out = render(MediaView, {
+      props: { path: "C:\\\\x\\\\录屏.mp4", name: "", media: "video" },
+    }).body;
+    expect(out).toContain("录屏.mp4");
+  });
+});
+
+/**
+ * ⭐ **图片 viewer 点一下进 lightbox**（2026-12-16）。
+ *
+ * `ImageView` 的 `<img>` 靠 `$effect` 造 `blob:` URL（SSR 不跑 `$effect`）⇒
+ * 这里只能钉**接线**：真调了 `openImageLightbox`、动作按钮只在 `docked` 时给。
+ */
+describe("ImageView —— 点图弹 lightbox（2026-12-16）", () => {
+  const src = readFileSync(new URL("./ImageView.svelte", import.meta.url), "utf8");
+
+  it("前提：源码真读到了", () => {
+    expect(src.length).toBeGreaterThan(1_000);
+    expect(src).toContain("image-view");
+  });
+
+  it("⭐ 点了调 `openImageLightbox(`，且包图的是一颗 `<Button>` 基元（键盘也能开）", () => {
+    const p = stripComments(src);
+    expect(p).toContain("openImageLightbox(");
+    expect(p).toContain("onclick={zoom}");
+    // 不许裸 `<button>`（CI 裸元素闸门 GATES_BLOCKING=1）
+    expect(p).toContain("<Button");
+    expect(p, "包图用了裸 <button>，应用 shadcn Button 基元").not.toMatch(/<button[\s>]/);
+    // `<img role="button">` 会被 svelte a11y 检查拦（非交互元素不允许拿交互角色）
+    expect(p).not.toContain('role="button"');
+  });
+
+  it("⭐ 三个动作只在 `docked`（右栏）时给 —— 外部窗口调 ipc 会 throw", () => {
+    expect(src).toContain("const canAct = docked && !!path;");
+    expect(src).toContain("localPath: canAct ? path : null");
   });
 });

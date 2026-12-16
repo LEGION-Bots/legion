@@ -413,6 +413,8 @@ export const VIEWER_IDS = [
   "pptx",
   "xlsx",
   "image",
+  "video",
+  "audio",
   "plainText",
   "unsupported",
 ] as const;

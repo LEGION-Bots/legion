@@ -182,11 +182,36 @@ describe("viewer 注册表：六档全接 + 取数函数（#918 第 3 步）", (
     }
   });
 
-  it("⭐ 只有 `unsupported` 不读文件（读了也是白读：我们画不了它）", () => {
+  it("⭐ 要读文件的档一定要给 `load`；不读的只有三档：`unsupported` + 音视频（交给媒体元素流式取）", () => {
+    /**
+     * ⚠️ 2026-12-16 从「只有 `unsupported`」扩成了三档：
+     *
+     * | 档 | 不读的理由 |
+     * |---|---|
+     * | `unsupported` | 看不了 —— 读了也是白读 |
+     * | `video` / `audio` | **故意不读字节**：几百 MB 读进 ArrayBuffer 再转 blob 白占内存；
+     *    `<video src>` / `<audio src>` 直接拿 `assetUrl(path)` 流式取（同 `video-file.ts`） |
+     *
+     * ⚠️ 还是用**全集比较**：再多出第四档不读的，这里会红。
+     */
     const noRead = (Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]).filter(
       (id) => viewerFor(id)!.load === null,
     );
-    expect(noRead).toEqual(["unsupported"]);
+    expect(noRead.sort()).toEqual(["audio", "unsupported", "video"]);
+  });
+
+  it("音视频两档：props 把原件路径与 media 都传下去（组件不自己猜）", () => {
+    expect(VIEWERS.video!.props(true, "C:\\x\\录屏.mp4")).toMatchObject({
+      path: "C:\\x\\录屏.mp4",
+      media: "video",
+    });
+    expect(VIEWERS.audio!.props(true, "C:\\x\\录音.wav")).toMatchObject({
+      path: "C:\\x\\录音.wav",
+      media: "audio",
+    });
+    // 音视频不走字节流 ⇒ ready() 不依赖 bytes（恒 true，打开即渲染卡片）
+    expect(VIEWERS.video!.ready()).toBe(true);
+    expect(VIEWERS.audio!.ready()).toBe(true);
   });
 
   it("`props()` 两种宿主都调得通（docked / 整页）", () => {
