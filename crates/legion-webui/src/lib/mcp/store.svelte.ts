@@ -22,9 +22,10 @@
  */
 
 import type { HubEntry } from "./hub/types";
-import { nextPageQuery, searchEntries } from "./model";
+import { nextPageQuery, nextRegistryId, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
-import { OfficialRegistrySource } from "./hub/official-source";
+import { dgcRegistryUrl, OfficialRegistrySource } from "./hub/official-source";
+import { mergeEntries } from "./hub/merge";
 import type { HubSource } from "./hub/source";
 import type {
   DiscoveredAgent,
@@ -179,6 +180,15 @@ function createMcpStore() {
   let registries = $state<RegistryInfo[]>([]);
   let registriesLoading = $state(false);
   let registriesError = $state<string | null>(null);
+  /** 至少成功拉过一次订阅源列表（发现页要先等它，才知道该拉哪些源） */
+  let registriesLoaded = false;
+  /**
+   * 「添加订阅源」表单开着没 —— 按钮在 McpPanel 顶部（跟「自定义连接器」并排），
+   * 表单在 SubsView，所以状态放 store，两边都能读/改。
+   */
+  let addRegistryOpen = $state(false);
+  /** 正在飞的 `listMcpRegistries` —— 并发调用共用同一个（不能靠 `registriesLoading` 早退） */
+  let registriesInFlight: Promise<void> | null = null;
 
   /** 展开的是哪个 server（一行） */
   let expandedId = $state<string | null>(null);
@@ -201,17 +211,40 @@ function createMcpStore() {
 
 
   /**
-   * ⭐ **默认用官方 registry 真源**（{}P4）。
-   *
-   * `?hub=fake` 切回假数据 —— 用途只有一个：**离线开发 / 截图 / 演示**。
-   * 判据：真源要走网络，没网的时候界面不该是空白一片，
+   * `?hub=fake` —— 离线开发 / 截图 / 演示用的假数据源。
+   * 真源（dgc registry / 自定义源）要走网络，没网的时候界面不该空白，
    * 但也不能默认假数据（那会让人以为生态就这么点东西）。
    */
-  const source: HubSource =
+  const fakeHubMode =
     typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("hub") === "fake"
-      ? new FakeHubSource()
-      : new OfficialRegistrySource();
+    new URLSearchParams(window.location.search).get("hub") === "fake";
+
+  /**
+   * ⭐ **从订阅源列表实例化 HubSource**（issue #1573）。
+   *
+   * 每个「开着」的订阅源各一个 `OfficialRegistrySource`（同一套官方 spec 形状）——
+   * dgc 自营 registry（内置 `builtin`）和用户自加的源走同一条路。
+   *
+   * ⚠️ **内置源的地址不在列表里**（煊 2026-12-16：不暴露）：
+   * `builtin.url` 是 `null`，baseUrl 走 `dgcRegistryUrl()`（构建期环境变量
+   * `VITE_DGC_MCP_REGISTRY_URL` 注入，只活在 `hub/official-source.ts`）。
+   * 自定义源用自己那行的 `url`（用户自己填的，本来就要给他看）。
+   *
+   * ⚠️ 每次现造（轻量对象）—— 不要缓成常量：源列表会变（添加/删除/启用）。
+   */
+  function activeSources(): HubSource[] {
+    if (fakeHubMode) return [new FakeHubSource()];
+    return registries
+      .filter((r) => r.enabled && (r.url || r.id === "builtin"))
+      .map(
+        (r) =>
+          new OfficialRegistrySource({
+            id: r.id,
+            name: r.name,
+            baseUrl: r.url ?? (r.id === "builtin" ? dgcRegistryUrl() : undefined),
+          }),
+      );
+  }
 
   /**
    * ⭐ **源实际交回来多少条**（本地兜底筛选**之前**的数量）。
@@ -230,8 +263,8 @@ function createMcpStore() {
    */
   let hubScanned = $state(0);
 
-  /** 下一页游标。`null` = 没有更多了 */
-  let nextCursor = $state<string | null>(null);
+  /** 每个源的下一页游标 —— `Record<sourceId, string | null>`（没有这个源 = 没有下一页） */
+  let nextCursors = $state<Record<string, string | null>>({});
   /** 正在加载下一页（跟首次加载分开 —— 界面上是「显示更多」按钮转圈，不是整页骨架） */
   let loadingMore = $state(false);
 
@@ -306,18 +339,66 @@ function createMcpStore() {
    * | 源列表读不出来 | 订阅页空（`registriesError`）|
    * | 某个源拉不动 | 发现页少一批（那个源的 `lastError`）|
    */
-  async function loadRegistries() {
-    if (registriesLoading) return;
+  async function loadRegistries(): Promise<void> {
+    // 并发调用共用同一个 in-flight —— `loadHub` 要等它回来才能知道有哪些源
+    // （早退会让它拿着空列表当「没有源」）
+    if (registriesInFlight) return registriesInFlight;
     registriesLoading = true;
     registriesError = null;
-    try {
-      registries = await ipc.call("listMcpRegistries", {});
-    } catch (e) {
-      registriesError = e instanceof Error ? e.message : String(e);
-      console.error("[mcp] 拉订阅源失败", e);
-    } finally {
-      registriesLoading = false;
-    }
+    registriesInFlight = (async () => {
+      try {
+        registries = await ipc.call("listMcpRegistries", {});
+        registriesLoaded = true;
+      } catch (e) {
+        registriesError = e instanceof Error ? e.message : String(e);
+        console.error("[mcp] 拉订阅源失败", e);
+      } finally {
+        registriesLoading = false;
+        registriesInFlight = null;
+      }
+    })();
+    return registriesInFlight;
+  }
+
+  /**
+   * ⭐ 添加一个自定义订阅源（2026-12-16：订阅页改成可增删的列表）。
+   *
+   * ⚠️ 整份覆盖写（`saveMcpRegistries` 的契约就是全量）—— 列表很短，个位数。
+   * 新源立刻参与「发现」：保存成功后重读列表 + `loadHub()`。
+   * 失败会 throw（界面显示原文，不能假装保存成功）。
+   */
+  function openAddRegistry() {
+    addRegistryOpen = true;
+  }
+
+  function closeAddRegistry() {
+    addRegistryOpen = false;
+  }
+
+  async function addRegistry(name: string, url: string): Promise<string> {
+    const id = nextRegistryId(registries);
+    const nextList: RegistryInfo[] = [
+      ...registries,
+      { id, name: name.trim(), url: url.trim(), enabled: true },
+    ];
+    await ipc.call("saveMcpRegistries", { registries: nextList });
+    await loadRegistries();
+    void loadHub();
+    return id;
+  }
+
+  /**
+   * 删除一个自定义订阅源（内置 `builtin` 不给删 —— 界面上也没它的按钮）。
+   * 删掉当前正在筛选的源时把筛选回到「全部」。
+   */
+  async function removeRegistry(id: string): Promise<void> {
+    // i18n-exempt: 编程错误，界面走不到（内置源本来就没有删除按钮），不是展示文案
+    if (id === "builtin") throw new Error("内置订阅源不能删");
+    const nextList = registries.filter((r) => r.id !== id);
+    await ipc.call("saveMcpRegistries", { registries: nextList });
+    await loadRegistries();
+    if (sourceFilter === id) sourceFilter = ALL_SOURCES;
+    void loadHub();
   }
 
   /**
@@ -405,25 +486,79 @@ function createMcpStore() {
      */
     if (q !== loadedQuery) {
       hubEntries = [];
-      nextCursor = null;
+      nextCursors = {};
       hubScanned = 0;
     }
     try {
-      // P4：接真源了，`i % 2` 那段假双源的代码已删（那时候是为了让筛选条能验起来）
-      const page = await source.fetch({ cursor: null, query: q });
+      // 订阅源列表是「数据源从哪来」的唯一来源 —— 没读过先读
+      if (!registriesLoaded) await loadRegistries();
+      if (seq !== hubSeq) return;
+      if (registriesError) {
+        // 列表读不出来 ⇒ 不能当「没有源」静默 —— 如实报
+        throw new Error(registriesError);
+      }
+      const sources = activeSources();
+      if (sources.length === 0) {
+        // 没有启用中的源（用户删光了 / 全关了）—— 真的是空的
+        hubEntries = [];
+        nextCursors = {};
+        hubScanned = 0;
+        loadedQuery = q;
+        return;
+      }
+
+      // 所有启用源并发拉一页；一个源挂了不让其它源的条目跟着消失
+      const settled = await Promise.all(
+        sources.map(async (src) => {
+          try {
+            const page = await src.fetch({ cursor: null, query: q });
+            return { src, page, error: null as string | null };
+          } catch (e) {
+            return {
+              src,
+              page: null,
+              error: e instanceof Error ? e.message : String(e),
+            };
+          }
+        }),
+      );
       // 过期响应：有条更新的请求已经发出，这份结果不能再上屏
       if (seq !== hubSeq) return;
+
+      const ok = settled.filter((r) => r.page !== null);
+      const failed = settled.filter((r) => r.page === null);
+
+      // ⭐ 每个源各自记一次拉取结果（成功的写时间、失败的写原因）
+      for (const r of ok) void markFetched(r.src.id, true);
+      for (const r of failed) void markFetched(r.src.id, false, r.error ?? undefined);
+
+      if (ok.length === 0) {
+        // 全部源都挂了：保留上一次拿到的条目（同词刷新失败不该把界面清空）
+        hubError = failed.map((r) => r.error ?? r.src.id).join("; ");
+        loadedQuery = q;
+        return;
+      }
+
       /*
-       * ⚠️ 两种搜索模式**二选一，绝不串**：
-       * 服务端搜完再过一遍本地筛，会把「名字命中但描述里没这个词」的全删掉
-       * （实测 `search=github` 的 100 条，描述里含 github 的是 0 条 —— 全删）。
+       * ⚠️ 两种搜索模式**二选一，绝不串**（逐源判断）：
+       * 服务端搜完再过一遍本地筛，会把「名字命中但描述里没这个词」的全删掉。
        */
-      hubEntries = source.serverSearch ? page.entries : searchEntries(page.entries, q);
-      hubScanned = page.entries.length;
-      nextCursor = page.nextCursor;
+      const groups: HubEntry[][] = [];
+      for (const r of ok) {
+        const page = r.page!;
+        groups.push(r.src.serverSearch ? page.entries : searchEntries(page.entries, q));
+      }
+      hubEntries = mergeEntries(groups);
+      hubScanned = ok.reduce((n, r) => n + r.page!.entries.length, 0);
+      const cursors: Record<string, string | null> = {};
+      for (const r of ok) cursors[r.src.id] = r.page!.nextCursor;
+      nextCursors = cursors;
       loadedQuery = q;
-      // ⭐ 记一次成功（#473 / S4）—— 不记的话订阅页永远显示「还没拉过」
-      void markFetched(source.id, true);
+
+      if (failed.length > 0) {
+        // 部分源失败：成功的照样上屏，失败的原文单独报
+        hubError = failed.map((r) => r.error ?? r.src.id).join("; ");
+      }
     } catch (e) {
       if (seq !== hubSeq) return;
       /**
@@ -434,8 +569,6 @@ function createMcpStore() {
        */
       hubError = e instanceof Error ? e.message : String(e);
       loadedQuery = q;
-      // ⚠️ 失败也记 —— 只记成功的话，界面分不清「没点过」和「点了但源挂了」
-      void markFetched(source.id, false, hubError ?? undefined);
     } finally {
       if (seq === hubSeq) {
         loading = false;
@@ -464,21 +597,57 @@ function createMcpStore() {
      * ⚠️ 两道守卫（翻页必须带上词、词不一致不许翻）在 `nextPageQuery` 里 ——
      * 它们是**静默错**，必须能被单测钉住，不能只活在组件里。
      */
-    const req = nextPageQuery(nextCursor, loadedQuery, search);
-    if (!req) return;
-    const q = req.query;
+    const sources = activeSources();
+    const pend = sources
+      .map((src) => {
+        const req = nextPageQuery(nextCursors[src.id] ?? null, loadedQuery, search);
+        return req ? { src, req } : null;
+      })
+      .filter((x): x is { src: HubSource; req: { cursor: string; query: string } } => x !== null);
+    if (pend.length === 0) return;
+
     loadingMore = true;
     try {
-      const page = await source.fetch(req);
+      const settled = await Promise.all(
+        pend.map(async ({ src, req }) => {
+          try {
+            const page = await src.fetch(req);
+            return { src, page, error: null as string | null };
+          } catch (e) {
+            return {
+              src,
+              page: null,
+              error: e instanceof Error ? e.message : String(e),
+            };
+          }
+        }),
+      );
+
       const seen = new Set(hubEntries.map((e) => e.name));
-      // ⚠️ 新页里跟已加载的重名的，**保留已加载的那条**（先到先得）
-      const fresh = page.entries.filter((e) => !seen.has(e.name));
+      const fresh: HubEntry[] = [];
+      const cursors = { ...nextCursors };
+      let scanned = hubScanned;
+      for (const r of settled) {
+        if (!r.page) {
+          // ⚠️ 加载更多失败**不清空已加载的** —— 用户已经看到的东西不该消失
+          if (r.error) hubError = r.error;
+          continue;
+        }
+        // ⚠️ 新页里跟已加载的重名的，**保留已加载的那条**（先到先得）
+        const entries = r.src.serverSearch
+          ? r.page.entries
+          : searchEntries(r.page.entries, loadedQuery);
+        for (const e of entries) {
+          if (seen.has(e.name)) continue;
+          seen.add(e.name);
+          fresh.push(e);
+        }
+        scanned += r.page.entries.length;
+        cursors[r.src.id] = r.page.nextCursor;
+      }
       hubEntries = [...hubEntries, ...fresh];
-      hubScanned += page.entries.length;
-      nextCursor = page.nextCursor;
-    } catch (e) {
-      // ⚠️ 加载更多失败**不清空已加载的** —— 用户已经看到的东西不该消失
-      hubError = e instanceof Error ? e.message : String(e);
+      hubScanned = scanned;
+      nextCursors = cursors;
     } finally {
       loadingMore = false;
     }
@@ -1086,7 +1255,8 @@ function createMcpStore() {
       return hubError;
     },
     get nextCursor() {
-      return nextCursor;
+      // 任一源还有下一页就显示「显示更多」（UI 只看有没有更多）
+      return Object.values(nextCursors).find((c) => c != null) ?? null;
     },
     get loadingMore() {
       return loadingMore;
@@ -1102,9 +1272,13 @@ function createMcpStore() {
     get hubScanned() {
       return hubScanned;
     },
-    /** ⭐ 当前源支不支持服务端搜索 —— 决定空态该说「全库没搜到」还是「已加载的没匹配」 */
+    /**
+     * ⭐ 启用的源是否**都**支持服务端搜索 —— 决定空态文案的口径。
+     * 混合（有的支持有的不支持）时按「本地兜底」说：至少有一个源是本地筛的。
+     */
     get serverSearch() {
-      return source.serverSearch === true;
+      const sources = activeSources();
+      return sources.length > 0 && sources.every((s) => s.serverSearch === true);
     },
     get sourceFilter() {
       return sourceFilter;
@@ -1156,6 +1330,19 @@ function createMcpStore() {
     get registries() {
       return registries;
     },
+    get addRegistryOpen() {
+      return addRegistryOpen;
+    },
+    /**
+     * ⭐ **用户看得到的那几条** —— 排除内置源 `builtin`（dgc 自营 registry）。
+     *
+     * 煊 2026-12-16：「精选」隐藏了，不需要被用户看到。
+     * ⇒ 订阅页只列自定义源；tab 计数也只数它们。
+     * `registries` 本身仍含 `builtin` —— 发现页要靠它实例化 source。
+     */
+    get customRegistries() {
+      return registries.filter((r) => r.id !== "builtin");
+    },
     get registriesLoading() {
       return registriesLoading;
     },
@@ -1182,6 +1369,10 @@ function createMcpStore() {
     loadInstalled,
     loadAgents,
     loadRegistries,
+    openAddRegistry,
+    closeAddRegistry,
+    addRegistry,
+    removeRegistry,
     setEnabled,
     setView,
     startInFlightPolling,

@@ -1798,34 +1798,34 @@ export const en: Messages = {
     bdJson: "json",
 
     // ── sources ──
-    subsIntro:
-      "Sources only decide what shows up under Discover — they are the outside world's marketing material, not fact. Whether a server is installed or running is only answered under Installed. Data from any source is never handed to an agent directly.",
-    builtinBadge: "built-in",
-    builtinNoUrl: "compiled into the binary",
     fetchFailed: "Fetch failed",
     lastFetched: "Last fetched",
     lastOk: "Last succeeded",
     staleCacheWarn: (at: string) =>
       "Discover is currently showing the stale cache from " + at + " — not the latest.",
-    cacheNoteTitle:
-      "Cache lives in ~/.legion/mcp/hub-cache/ — not browser localStorage.",
-    cacheNoteReason1:
-      "Because it may contain internal network addresses (which should not go into readable cross-page frontend storage),",
-    cacheNoteReason2:
-      "and it is the same kind of thing as user data — it should travel with ~/.legion.",
-    cacheNoteWarning:
-      "⚠️ The plaintext cache holds only public metadata (names / descriptions / env lists), never credentials.",
     countServers: (n: number) => n + (n === 1 ? " server" : " servers"),
     // ── registries from real IPC (#473 / S4) ──
     loadingSources: "Reading registries…",
     installedErrorTitle: "That didn't work",
-    sourceBuiltin: "Built-in picks",
-    sourceOfficial: "Official registry",
     neverFetched: "Never fetched yet",
     sourceDisabled: "Turned off",
     sourceDisabledNote: "Turned off is not deleted — its data is still there; turn it back on anytime.",
-    sourcesEmpty: "No registries configured.",
+    sourcesEmpty: "No custom registries yet.",
     sourcesLoadFailed: "Couldn't read the registry list",
+    // ── subscriptions list: add / delete custom registries (2026-12-16) ──
+    subsAdd: "Add registry",
+    subsName: "Name",
+    subsUrl: "Address",
+    subsNamePlaceholder: "e.g. Company intranet",
+    subsUrlPlaceholder: "https://registry.example.com/v0/servers",
+    subsUrlHint: "MCP Registry standard format (…/v0/servers).",
+    subsSave: "Save",
+    subsCancel: "Cancel",
+    subsDelete: "Delete",
+    subsNameRequired: "Give this registry a name first",
+    subsUrlInvalid: "Address must start with http:// or https://",
+    subsAddFailed: (msg: string) => "Couldn't add: " + msg,
+    subsDeleteFailed: (msg: string) => "Couldn't delete: " + msg,
   },
   // ⭐ Background tasks panel (issue #571)
   //

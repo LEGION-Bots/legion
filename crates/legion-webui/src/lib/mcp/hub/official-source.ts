@@ -3,17 +3,16 @@ import type { HubEntry } from "./types";
 import { normalizeRegistryResponseDetailed } from "./normalize";
 
 /**
- * ⭐ **官方 MCP Registry** —— `registry.modelcontextprotocol.io`。
+ * ⭐ **MCP Registry 源**（官方 spec 形状）—— 默认地址指向 `registry.modelcontextprotocol.io`。
  *
- * ## ⚠️ 这是「基础仓」，不是我们的仓
+ * ## ⚠️ 它现在是**通用**的「按官方 spec 形状的 registry 源」
  *
- * 定位（煊 2026-11-10）：官方 registry 用来**填充生态**，
- * 不然装 MCP 那栏空空如也。等上线后跟 ten 建自己的官方仓专门放我们的 MCP，
- * **在那之前先蹭着这个**。
+ * 2026-12-16：社区官方 registry 下线（煊），默认清单里的内置源换成了
+ * **dgc 自营 registry**（issue #1573）；用户自定义的订阅源
+ * 也走同一个类 —— 只要 `baseUrl` 兼容这套 spec 形状。
+ * → 每个订阅源传自己的 `id` / `name` / `baseUrl`（见 `store.svelte.ts`）。
  *
- * ⇒ 所以它必须是**可替换的**：换源时前端一行都不用改（`HubSource` 接口保证）。
- *
- * ## ⚠️⚠️ `version=latest` 不能省（实测，2026-11-10）
+ * ## ⚠️ `version=latest` 不能省（实测，2026-11-10，官方 registry）
  *
  * ```
  * ?limit=100                → 100 条，只有 59 个唯一 name（41% 是旧版本）
@@ -26,18 +25,44 @@ import { normalizeRegistryResponseDetailed } from "./normalize";
  * **后果**：分页拉取时不带它，最新版会藏在后面的页里 ——
  * 用户看到旧版本，而且**不会自愈**（下次刷新还是按游标顺序来）。
  *
- * ## 国内可达性（实测，关梯子后）
- *
- * 广州联通直连：HTTP 200，**1.2–2.0 秒**，连测 3 次全通。
- * ⚠️ 一条线路的一次实测，不能推广成「全国都通」——
- * 所以失败时的错误提示要说人话（「可能被网络挡了」），不能只说「请求失败」。
- *
- * ## 规模（实测）
+ * ## 规模和可达性（官方 registry 实测，2026-11-10）
  *
  * 1200+ 唯一 server / 每页 100 条 77 KB / 2.2 秒 ⇒ **必须增量拉**。
+ * 国内联通线直连 1.2–2.0 秒（3 连测全通）——但那条不能推广成「全国都通」，
+ * 所以失败时的错误提示要说人话（「可能被网络挡了」），不能只说「请求失败」。
  */
 
 const BASE = "https://registry.modelcontextprotocol.io/v0/servers";
+
+/**
+ * ⭐ **dgc 自营 MCP registry 的读面地址**（issue #1573）—— **构建期从环境变量注入**，
+ * 仓库源码里**不写字面量**。
+ *
+ * 值的来路（`.gitea/workflows/release.yaml`）：
+ *   Gitea 仓库变量 `vars.DGC_MCP_REGISTRY_URL`
+ *     → 工作流 env `VITE_DGC_MCP_REGISTRY_URL`
+ *     → `npm run build` 时 vite 把 `VITE_*` 烙进 `import.meta.env`
+ *     → 这里的 `dgcRegistryUrl()`。
+ *
+ * ⚠️ **不暴露**（煊 2026-12-16：自营地址不要暴露，会被攻击）：
+ * - 不写进 `registries.toml`（`Registry::builtin()` 的 `url` 是 `None`）
+ * - 不过 IPC（`listMcpRegistries` 返回的 `builtin.url` 是 `null`）
+ * - 不上订阅页（内置那行不显示地址）
+ * - **不入仓库源码**（构建期注入，见上）
+ *
+ * 前端见到 `id == "builtin"` 且 `url == null` 时，用这个函数拼 baseUrl
+ * （见 `store.svelte.ts` 的 `activeSources()`）。
+ *
+ * 没注入（空串）⇒ 源照建、`fetch()` 抛「没配置地址」—— 不静默当「源里没东西」。
+ * dev / 快通道要真打 dgc registry：shell 里 `export VITE_DGC_MCP_REGISTRY_URL=<地址>`，
+ * 或写进 `crates/legion-webui/.env`（已 gitignore）。
+ *
+ * 形状对齐官方 MCP registry spec（`/v0.1/servers` 是 spec 规定的路径，别改）。
+ * 免鉴权、公开只读。2026-12-16 上线。
+ */
+export function dgcRegistryUrl(): string {
+  return (import.meta.env.VITE_DGC_MCP_REGISTRY_URL ?? "").trim().replace(/\/+$/, "");
+}
 
 /** 每页条数。100 是实测「77 KB / 2.2s」的平衡点 —— 再大单页就慢得难受 */
 const PAGE_SIZE = 100;
@@ -50,15 +75,28 @@ export interface OfficialRegistryOptions {
    * 基地址。
    *
    * ⚠️ 允许覆盖不是「多余的灵活」—— 它是**自建仓的入口**：
-   * 上线后我们的仓如果兼容同一套协议，换个 URL 就能接上，不用改代码。
+   * 订阅源列表里的每个 `url` 都从这里进来（dgc 自营 / 用户自加）。
    */
   baseUrl?: string;
+  /**
+   * 源 id（= 订阅源 `registry.id`）。
+   *
+   * `HubEntry.source` 记它 —— 界面靠它区分「这条从哪个源来的」、
+   * `markMcpRegistryFetched` 也靠它回写「上次拉取」。
+   * 缺省 `"official"`（旧单源时代的默认）。
+   */
+  id?: string;
+  /** 错误提示里用的显示名（如「精选」「公司内网」）；缺省「官方 MCP Registry」 */
+  name?: string;
   /** 覆盖 fetch 实现（单测注入假 HTTP，不碰真网络） */
   fetchImpl?: typeof fetch;
 }
 
 export class OfficialRegistrySource implements HubSource {
-  readonly id = "official";
+  readonly id: string;
+
+  /** 错误文案里的名字（「连不上 <name>」）—— 自定义源也要说清是哪个源 */
+  private readonly name: string;
 
   /**
    * 官方 registry **支持**服务端搜索（`?search=`）。
@@ -81,11 +119,23 @@ export class OfficialRegistrySource implements HubSource {
   private readonly doFetch: typeof fetch;
 
   constructor(opts: OfficialRegistryOptions = {}) {
+    this.id = opts.id ?? "official";
+    this.name = opts.name ?? "官方 MCP Registry";
     this.baseUrl = opts.baseUrl ?? BASE;
     this.doFetch = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
   async fetch(q?: HubQuery): Promise<HubPage> {
+    /*
+     * ⚠️ `baseUrl` 是空串（构建期没注入 `VITE_DGC_MCP_REGISTRY_URL`）时，
+     * 别让它跌进 `new URL("")` —— 那会抛出一句 `Invalid URL`（看不懂）。
+     * 也不能静默当「这个源里没有东西」—— 如实说没配地址。
+     */
+    if (!this.baseUrl) {
+      throw new Error(
+        this.name + " 没配置地址（构建时没注入 VITE_DGC_MCP_REGISTRY_URL）",
+      );
+    }
     const url = this.buildUrl(q);
 
     let raw: unknown;
@@ -101,7 +151,7 @@ export class OfficialRegistrySource implements HubSource {
          * 用户会以为生态是空的，而不是「网没通」。
          */
         throw new Error(
-          "官方 MCP Registry 返回 HTTP " + res.status + " " + res.statusText +
+          this.name + " 返回 HTTP " + res.status + " " + res.statusText +
           "（" + url + "）",
         );
       }
@@ -117,11 +167,11 @@ export class OfficialRegistrySource implements HubSource {
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("TimeoutError") || msg.includes("aborted")) {
         throw new Error(
-          "连接官方 MCP Registry 超时（" + TIMEOUT_MS / 1000 + " 秒）——" +
+          "连接" + this.name + " 超时（" + TIMEOUT_MS / 1000 + " 秒）——" +
           "网络可能不通，或这个源被挡住了",
         );
       }
-      throw new Error("连不上官方 MCP Registry：" + msg);
+      throw new Error("连不上" + this.name + "：" + msg);
     }
 
     /*

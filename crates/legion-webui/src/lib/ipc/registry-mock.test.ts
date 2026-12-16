@@ -27,14 +27,15 @@ describe("MCP 订阅源（mock）", () => {
    */
   beforeEach(() => mockRegistryStore.reset());
 
-  it("没配过 ⇒ 给默认的两个源（含官方 registry 的 url）", async () => {
+  it("没配过 ⇒ 给默认的内置源（地址不暴露）", async () => {
     const ipc = createMockAdapter();
     const list = await ipc.call("listMcpRegistries", {} as never);
-    expect(list.map((r: RegistryInfo) => r.id)).toEqual(["builtin", "official"]);
-    // ⚠️ 内置源没有 url（数据随包走），官方源有 —— 这条跟 Rust
-    //    `Registry::builtin()` / `::official()` 必须一字不差
+    expect(list.map((r: RegistryInfo) => r.id)).toEqual(["builtin"]);
+    // ⚠️ 跟 Rust `registries::default_list()` 一字不差：内置精选 = dgc 自营 registry
+    //    （2026-12-16 起；社区 official 源已下线）
+    expect(list[0].name).toBe("精选");
+    // ⚠️ 自营 registry 的地址不落盘、不过 IPC、不上屏（煊 2026-12-16）
     expect(list[0].url).toBeNull();
-    expect(list[1].url).toBe("https://registry.modelcontextprotocol.io/v0/servers");
     expect(list.every((r: RegistryInfo) => r.enabled)).toBe(true);
   });
 

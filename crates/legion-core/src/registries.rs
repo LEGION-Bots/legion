@@ -54,6 +54,9 @@ use crate::paths::Roots;
 /// 文件名（住 `~/.legion/`，跟 `hotkeys.json` / `preferences.json` 同级）。
 pub const FILE_NAME: &str = "registries.toml";
 
+/// 2026-12-16 下线的社区官方源的地址 —— 只在迁移老清单时用来认它。
+const LEGACY_COMMUNITY_URL: &str = "https://registry.modelcontextprotocol.io/v0/servers";
+
 /// 一个订阅源。
 ///
 /// ⚠️ **没有任何字段能装凭据** —— `secret_ref` 是名字，不是值。见模块文档。
@@ -68,7 +71,7 @@ pub struct Registry {
     pub id: String,
     /// 显示名。⚠️ 允许中文 / 空格（它不上磁盘路径）。
     pub name: String,
-    /// 拉取地址。`None` = 内置源（不联网，数据随包走）。
+    /// 拉取地址。`None` = 内置源（自营 registry 地址**不落盘**，前端用内置常量解析）。
     pub url: Option<String>,
     /// 用户在订阅视图里关掉它 —— **不删**（关掉还能再开，删了就没了）。
     ///
@@ -103,28 +106,21 @@ fn enabled_by_default() -> bool {
 }
 
 impl Registry {
-    /// 内置精选源（数据随包走，不走网络）—— `url` 为 `None`。
+    /// 内置精选源 —— dgc 自营 MCP registry（issue #1573）。
+    ///
+    /// ⚠️ **`url` 是 `None`（故意不落盘、不过 IPC、不上屏）**：
+    /// 自营 registry 的地址**不暴露**（煊 2026-12-16：会被人拿去攻击）。
+    /// 地址只在构建期从环境变量 `VITE_DGC_MCP_REGISTRY_URL`（Gitea 仓库变量
+    /// `DGC_MCP_REGISTRY_URL`）注进前端（`hub/official-source.ts` 的 `dgcRegistryUrl()`），
+    /// 源码里也没有字面量；前端见到 `id == "builtin" && url == null` 时自己拼出 baseUrl。
+    ///
+    /// ⇒ `registries.toml` 里写不出它、`listMcpRegistries` 返回 `null`、
+    /// 订阅页也不显示它。用户删不掉这个源（id 固定 `builtin`）。
     pub fn builtin() -> Self {
         Self {
             id: "builtin".to_string(),
             name: "精选".to_string(),
             url: None,
-            enabled: true,
-            secret_ref: None,
-            last_fetched_at: None,
-            last_error: None,
-        }
-    }
-
-    /// 官方 MCP Registry（`registry.modelcontextprotocol.io`）。
-    ///
-    /// ⚠️ 内容是**第三方写的、不可信** —— 这条事实属于界面（要显示警告），
-    /// 不属于类型（类型表达"从哪拉"，不表达"可不可信"）。
-    pub fn official() -> Self {
-        Self {
-            id: "official".to_string(),
-            name: "官方 MCP Registry".to_string(),
-            url: Some("https://registry.modelcontextprotocol.io/v0/servers".to_string()),
             enabled: true,
             secret_ref: None,
             last_fetched_at: None,
@@ -163,7 +159,7 @@ pub fn path(data_root: &Path) -> PathBuf {
 /// - `Ok(Some(v))` —— 读到了（可能是空列表 —— 那表示用户**真的删光了**）。
 /// - `Err(e)` —— 真出错（权限 / TOML 坏了）。
 ///
-/// ⚠️ **"没配过" 和 "配成空的" 必须分开**：前者要给默认的两个源，
+/// ⚠️ **"没配过" 和 "配成空的" 必须分开**：前者要给默认清单（dgc 自营内置源），
 /// 后者要尊重用户「我全都不要」。合并成一个 `Vec::new()` 就会
 /// **每次启动都把用户删掉的源又冒出来**。
 pub fn load(data_root: &Path) -> Result<Option<RegistryList>, String> {
@@ -176,8 +172,11 @@ pub fn load(data_root: &Path) -> Result<Option<RegistryList>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let list: RegistryList =
+    let mut list: RegistryList =
         toml::from_str(&text).map_err(|e| format!("{} 不是合法 TOML：{e}", p.display()))?;
+
+    // 老版本的默认清单（builtin 无 url + official 社区源）自动升级到现在的形状。
+    upgrade_legacy(&mut list);
 
     // ⚠️ 校验放在**读的时候**，不是写的时候 —— 文件可能被人手改。
     //    同 loader 的判据：「从 wire / 磁盘上来的一切必须过一道闸」。
@@ -230,14 +229,33 @@ pub fn save(data_root: &Path, list: &RegistryList) -> Result<(), String> {
     Ok(())
 }
 
-/// 默认清单（文件不存在时用）—— 内置精选 + 官方 registry。
+/// 默认清单（文件不存在时用）—— 只有内置精选（dgc 自营 registry）。
 ///
-/// ⚠️ 只有**第一次**给这两个。用户删掉之后就不再塞回来
+/// ⚠️ 只有**第一次**给这一条。用户删掉之后就不再塞回来
 /// （见 [`load`] 的「没配过 vs 配成空的」）。
 pub fn default_list() -> RegistryList {
     RegistryList {
-        registries: vec![Registry::builtin(), Registry::official()],
+        registries: vec![Registry::builtin()],
         unknown: Default::default(),
+    }
+}
+
+/// 老版本默认清单的读时升级（幂等；只在内存里改，不落盘 —— 下一次 `save` 自然写稳）。
+///
+/// 2026-12-16 的两件事：
+/// 1. `official`（社区 `registry.modelcontextprotocol.io`）**下线** ⇒ 删掉。
+///    只认「id + 原 URL」都对得上的那条；用户自己造的别的源不碰。
+/// 2. `builtin` 的地址**不许落盘**（自营 registry 地址不暴露，煊 2026-12-16）
+///    ⇒ 万一盘上写了（早期版本 / 手改），清回 `None`。
+///
+/// ⚠️ 不改「用户真的删光了」的语义：空清单还是空清单。
+pub fn upgrade_legacy(list: &mut RegistryList) {
+    list.registries
+        .retain(|r| !(r.id == "official" && r.url.as_deref() == Some(LEGACY_COMMUNITY_URL)));
+    for r in &mut list.registries {
+        if r.id == "builtin" && r.url.is_some() {
+            r.url = None;
+        }
     }
 }
 
@@ -301,8 +319,19 @@ mod tests {
         tempfile::TempDir::with_prefix(format!("legion-registries-{tag}-")).expect("建测试目录")
     }
 
+    /// 默认清单（dgc 内置源）+ 一条自定义源 —— 测「顺序 + 多源」。
     fn two() -> RegistryList {
-        default_list()
+        let mut list = default_list();
+        list.registries.push(Registry {
+            id: "corp".to_string(),
+            name: "公司内网".to_string(),
+            url: Some("https://registry.corp.internal/v0/servers".to_string()),
+            enabled: true,
+            secret_ref: None,
+            last_fetched_at: None,
+            last_error: None,
+        });
+        list
     }
 
     #[test]
@@ -331,7 +360,81 @@ mod tests {
         assert_eq!(back.registries, list.registries);
         // 顺序真的保住了（不是 set 语义）
         assert_eq!(back.registries[0].id, "builtin");
-        assert_eq!(back.registries[1].id, "official");
+        assert_eq!(back.registries[1].id, "corp");
+    }
+
+    #[test]
+    fn 默认清单只有一条内置源_且地址不落盘() {
+        let l = default_list();
+        assert_eq!(
+            l.registries.len(),
+            1,
+            "社区 official 下线了，默认只剩内置源"
+        );
+        assert_eq!(l.registries[0].id, "builtin");
+        assert_eq!(
+            l.registries[0].url, None,
+            "自营 registry 地址不暴露 —— url 要是 None"
+        );
+    }
+
+    #[test]
+    fn 老默认清单读时升级_删社区源_并清掉内置源地址() {
+        let d = tmp("legacy");
+        std::fs::write(
+            path(d.path()),
+            "[[registries]]\nid = \"builtin\"\nname = \"精选\"\nenabled = true\n\n\
+             [[registries]]\nid = \"official\"\nname = \"官方 MCP Registry\"\n\
+             url = \"https://registry.modelcontextprotocol.io/v0/servers\"\n\
+             enabled = true\nlastFetchedAt = 1797383584\n\n\
+             [[registries]]\nid = \"corp\"\nname = \"公司内网\"\n\
+             url = \"https://registry.corp.internal/v0/servers\"\n",
+        )
+        .unwrap();
+        let got = load(d.path()).unwrap().unwrap();
+        let ids: Vec<&str> = got.registries.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["builtin", "corp"],
+            "社区 official 该被删，自定义源不碰"
+        );
+        assert_eq!(got.registries[0].url, None, "内置源地址不落盘");
+        // 读时升级是幂等的：再 save 再 read 一个样
+        save(d.path(), &got).unwrap();
+        assert_eq!(load(d.path()).unwrap().unwrap().registries, got.registries);
+    }
+
+    #[test]
+    fn 盘上被写了内置源地址也清回来() {
+        let d = tmp("builtin-url");
+        std::fs::write(
+            path(d.path()),
+            "[[registries]]\nid = \"builtin\"\nname = \"精选\"\n\
+             url = \"https://registry.example.com/v0.1/servers\"\n",
+        )
+        .unwrap();
+        let got = load(d.path()).unwrap().unwrap();
+        assert_eq!(
+            got.registries[0].url, None,
+            "内置源地址不许落盘 —— 读回来要清掉"
+        );
+    }
+
+    #[test]
+    fn 自己造的_official_id_但_url_不同_不被删() {
+        let d = tmp("custom-official");
+        std::fs::write(
+            path(d.path()),
+            "[[registries]]\nid = \"official\"\nname = \"自建\"\n\
+             url = \"https://registry.example.com/v0/servers\"\n",
+        )
+        .unwrap();
+        let got = load(d.path()).unwrap().unwrap();
+        assert_eq!(got.registries.len(), 1);
+        assert_eq!(
+            got.registries[0].url.as_deref(),
+            Some("https://registry.example.com/v0/servers")
+        );
     }
 
     #[test]

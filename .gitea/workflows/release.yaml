@@ -90,6 +90,10 @@ env:
   # ⚠️ 必须是 `vars.`，不是 `secrets.` —— 两者是独立命名空间，值在变量表里。
   #    写成 `secrets.` 不会报错，只会求值成空串 ⇒ 下面的断言 exit 1。
   DGC_BASE_URL: ${{ vars.DGC_BASE_URL }}
+  # ⭐ dgc 自营 MCP registry 的读面地址 —— **前端**构建期注入（vite 只认 `VITE_` 前缀）。
+  #    源：legion 仓库「变量」→ `DGC_MCP_REGISTRY_URL`（不带 VITE_ 的那个）。
+  #    ⚠️ 同样是 `vars.` 不是 `secrets.`；下面每条构建 job 都有断言（空了拒绝打包）。
+  VITE_DGC_MCP_REGISTRY_URL: ${{ vars.DGC_MCP_REGISTRY_URL }}
 
 concurrency:
   group: windows-ci
@@ -162,6 +166,29 @@ jobs:
           }
           if ($parsed.Scheme -notin @('http','https')) {
             Write-Output "❌ DGC_BASE_URL 必须是 http/https（当前 scheme=$($parsed.Scheme)）"
+            exit 1
+          }
+
+      # ⭐ dgc 自营 MCP registry 的读面地址 —— 前端**构建期**注入（vite 只认 VITE_ 前缀）。
+      # 不注入 ⇒ 前端包里的「精选」源是空地址，发现页才报「没配置地址」——宁可现在红。
+      - name: 断言 VITE_DGC_MCP_REGISTRY_URL
+        shell: powershell
+        run: |
+          $u = $env:VITE_DGC_MCP_REGISTRY_URL
+          if ([string]::IsNullOrWhiteSpace($u)) {
+            Write-Output "❌ VITE_DGC_MCP_REGISTRY_URL 没注入，拒绝打包"
+            Write-Output "   修法：仓库「设置 → 变量」里要有 DGC_MCP_REGISTRY_URL（dgc 自营 MCP registry 读面地址）"
+            Write-Output "   ⚠️ 是变量 vars.，不是密钥 secrets. —— 写错命名空间会求出空串"
+            exit 1
+          }
+          Write-Output "VITE_DGC_MCP_REGISTRY_URL = $u"
+          $p2 = $null
+          if (-not [System.Uri]::TryCreate($u, [System.UriKind]::Absolute, [ref]$p2)) {
+            Write-Output "❌ VITE_DGC_MCP_REGISTRY_URL 不是绝对的 URL：$u"
+            exit 1
+          }
+          if ($p2.Scheme -ne 'https') {
+            Write-Output "❌ VITE_DGC_MCP_REGISTRY_URL 必须是 https（当前 scheme=$($p2.Scheme)）"
             exit 1
           }
 
@@ -564,6 +591,23 @@ jobs:
           case "$u" in
             http://*|https://*) ;;
             *) echo "❌ DGC_BASE_URL 必须是 http/https 绝对地址（当前：$u）"; exit 1 ;;
+          esac
+
+      # ⭐ dgc 自营 MCP registry 的读面地址 —— 前端**构建期**注入（同另两条 job 的判据）。
+      - name: 断言 VITE_DGC_MCP_REGISTRY_URL
+        run: |
+          set -eu
+          u="${VITE_DGC_MCP_REGISTRY_URL:-}"
+          if [ -z "$u" ]; then
+            echo "❌ VITE_DGC_MCP_REGISTRY_URL 没注入，拒绝打包"
+            echo "   修法：仓库「设置 → 变量」里要有 DGC_MCP_REGISTRY_URL（dgc 自营 MCP registry 读面地址）"
+            echo "   ⚠️ 是**变量 vars.**，不是**密钥 secrets.** —— 两个命名空间独立，写错会安静地求出空串。"
+            exit 1
+          fi
+          echo "VITE_DGC_MCP_REGISTRY_URL = $u"
+          case "$u" in
+            https://*) ;;
+            *) echo "❌ VITE_DGC_MCP_REGISTRY_URL 必须是 https 绝对地址（当前：$u）"; exit 1 ;;
           esac
 
       # ── 私有依赖凭证 ────────────────────────────────────────────────
@@ -1012,6 +1056,24 @@ jobs:
           case "$u" in
             http://*|https://*) ;;
             *) echo "❌ DGC_BASE_URL 必须是 http/https 绝对地址（当前：${u}）"; exit 1 ;;
+          esac
+
+      # ⭐ dgc 自营 MCP registry 的读面地址 —— 前端**构建期**注入（与另两条 job 同判据）。
+      - name: 断言 VITE_DGC_MCP_REGISTRY_URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          u="${VITE_DGC_MCP_REGISTRY_URL:-}"
+          if [ -z "$u" ]; then
+            echo "❌ VITE_DGC_MCP_REGISTRY_URL 没注入，拒绝打包"
+            echo "   修法：仓库「设置 → 变量」里要有 DGC_MCP_REGISTRY_URL（dgc 自营 MCP registry 读面地址）"
+            echo "   ⚠️ 是**变量 vars.**，不是**密钥 secrets.** —— 两个命名空间独立，写错会安静地求出空串。"
+            exit 1
+          fi
+          echo "VITE_DGC_MCP_REGISTRY_URL = $u"
+          case "$u" in
+            https://*) ;;
+            *) echo "❌ VITE_DGC_MCP_REGISTRY_URL 必须是 https 绝对地址（当前：${u}）"; exit 1 ;;
           esac
 
       # ── 私有依赖凭证：**不许**碰开发机上的 ~/.gitconfig / ~/.git-credentials ──

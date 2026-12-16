@@ -9,7 +9,6 @@
   "src/lib/components/StateWall.svelte": 1,
   "src/lib/markdown/bubble.css": 4,
   "src/lib/mcp/views/InstalledView.svelte": 3,
-  "src/lib/mcp/views/SubsView.svelte": 1,
   "src/lib/records/DayPicker.svelte": 3,
   "src/lib/records/RecordsDialog.svelte": 6,
   "src/lib/records/ToolCallDrawer.svelte": 2,
