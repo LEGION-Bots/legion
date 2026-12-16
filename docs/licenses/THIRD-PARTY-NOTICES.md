@@ -1,5 +1,3 @@
-<!-- 生成文件，别手改。重生成：py scripts/gen-third-party-notices.py（见 docs/licenses/README.md） -->
-
 # 第三方开源许可 / Third-Party Notices
 
 legion 的安装包内含下列第三方开源组件。本文件是这份清单的**真相源** ——

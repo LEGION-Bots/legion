@@ -278,11 +278,24 @@ def npm_section() -> str:
 
 
 def header() -> str:
+    """文件头（`# 第三方开源许可 / Third-Party Notices` 起）。
+
+    ⚠️ **这里不许加 HTML 注释（`<!-- … -->`）**。
+    2026-12-16 煊截图：应用内「设置 → 开源许可」页**顶上挂着一行灰字**
+    「生成文件，别手改。重生成：py scripts/gen-third-party-notices.py（见 docs/licenses/README.md）」
+    —— 那就是原来第一行的 HTML 注释被**当成正文渲染出来了**。
+
+    为什么会漏：那一页走 `MarkdownBody` → `renderBubbleMarkdown`，而它按 #437 的规矩
+    把**原始 HTML token 一律转义**（转义而不是丢弃，内容一个字不少）⇒ `<!-- … -->`
+    在那一页上是**看得见的文字**；只有会吃掉 HTML 的渲染器（Gitea / VS Code 预览）
+    才把它藏起来。
+
+    ⇒ 「这是生成产物 / 怎么重生成」这句话写在 `docs/licenses/README.md` 和本脚本的
+    docstring 里（两处，都是给改它的人看的），**不写进产物本身**。
+    """
     v = workspace_version()
     today = datetime.date.today().isoformat()
-    return f"""<!-- 生成文件，别手改。重生成：py scripts/gen-third-party-notices.py（见 docs/licenses/README.md） -->
-
-# 第三方开源许可 / Third-Party Notices
+    return f"""# 第三方开源许可 / Third-Party Notices
 
 legion 的安装包内含下列第三方开源组件。本文件是这份清单的**真相源** ——
 随安装包（tauri `bundle.resources`）分发的那一份就是它，应用内「设置 → 开源许可」直接渲染本文件。
