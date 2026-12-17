@@ -83,16 +83,41 @@ export type ErrorPayloadContext = {
 };
 
 /**
+ * ⭐ 浏览器自己发的**固定文案**错误 —— `window.error` 事件的 `ev.error` 为 `null`，
+ * 钩子只能拿到 `ev.message`。逐字白名单映射成可辨认的分类。
+ *
+ * 为什么需要这张表：这类事件**没有 Error 对象、没有 name** ⇒ 以前全被压成
+ * `uncaught unknown`。而 `ResizeObserver loop`（实测本机日志 12-09~12-16 共 56 条）
+ * 是最大的一坨，跟别的一混就定位不了。
+ *
+ * ⚠️ **只认逐字相等**：同一个通道里 `ev.message` 也可能是 `throw "某个用户字符串"`
+ * 的原文 —— 所以近似匹配、前缀匹配、截取一律不做；对不上就是 `unknown`。
+ * 白名单串本身是浏览器规范/实现的固定输出，不是用户数据。
+ */
+const BROWSER_FIXED_MESSAGES: ReadonlyArray<readonly [message: string, errorType: string]> = [
+  ["ResizeObserver loop completed with undelivered notifications.", "ResizeObserverLoop"],
+  ["ResizeObserver loop limit exceeded", "ResizeObserverLoop"],
+  ["Script error.", "ScriptError"],
+];
+
+/**
  * 取错误类名（`TypeError` / `RangeError` …）。
  *
- * ⚠️ **只认 `name`**，绝不碰 `message` / `stack`。拿不到就 `null`，
- * 由调用方降级成固定分类 —— 不认识的值**不猜**。
+ * ⚠️ Error 只认 `name`，绝不碰 `message` / `stack`；字符串只有命中上面那三个
+ * **浏览器固定文案**才给类型。拿不到就 `null`，由调用方降级成固定分类 ——
+ * 不认识的值**不猜**。
  *
  * 限制长度（≤40 字符）：`name` 理论上可被设成任意字符串（自定义 Error），
  * 不设上限等于留了一条「把长文本塞进 name」的泄漏口。
  */
 function errorNameOf(value: unknown): string | null {
   if (value instanceof Error && value.name) return value.name.slice(0, 40);
+  if (typeof value === "string") {
+    for (const [msg, errorType] of BROWSER_FIXED_MESSAGES) {
+      if (value === msg) return errorType;
+    }
+    return null;
+  }
   if (typeof value === "object" && value !== null) {
     const n = (value as { name?: unknown }).name;
     if (typeof n === "string" && n.length > 0) return n.slice(0, 40);
@@ -105,6 +130,7 @@ function errorNameOf(value: unknown): string | null {
  *
  * ```text
  * window.error        + TypeError("秘密 path...")  → { errorType: "TypeError", message: "uncaught TypeError" }
+ * window.error        + ResizeObserver 固定文案    → { errorType: "ResizeObserverLoop", message: "uncaught ResizeObserverLoop" }
  * unhandledrejection  + 非 Error（字符串）        → { errorType: "unknown",   message: "unhandledrejection unknown" }
  * ```
  */
