@@ -1570,12 +1570,14 @@ export const en: Messages = {
     searchNoMatchServer: (q: string) => "No MCP server name contains \u201C" + q + "\u201D",
     searchNoMatchLocal: (q: string, n: number) =>
       "None of the " + n + " loaded match \u201C" + q + "\u201D (this source has no server-side search)",
+    filterEmpty: "Nothing to install under these filters",
+    hubEmpty: "No servers to install yet",
     sourceLabel: "Source",
     loadMore: "Show more",
     loadingMore: "Loading…",
     loadedCount: (n: number) => n + " loaded",
     needsCredential: "Requires credentials to install",
-    /** Built-in source (dgc registry) label in the discover sidebar */
+    /** Built-in source (dgc registry) label in the discover source filter */
     sourceDefault: "Default",
     add: "Add",
     added: "Added",

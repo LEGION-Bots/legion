@@ -2293,6 +2293,10 @@ export const zh = {
      */
     searchNoMatchLocal: (q: string, n: number) =>
       "已加载的 " + n + " 个里没有匹配「" + q + "」的（这个源不支持全库搜索）",
+    /** 空态：筛选（来源 / 安装方式）筛完一条不剩 */
+    filterEmpty: "当前筛选下没有可装的",
+    /** 空态：没筛也没搜，registry 里就是空的 */
+    hubEmpty: "还没有可装的服务器",
     sourceLabel: "来源",
     /** 显示更多（增量拉，照 magpie）*/
     loadMore: "显示更多",
@@ -2300,7 +2304,7 @@ export const zh = {
     loadedCount: (n: number) => "已加载 " + n + " 个",
     /** 锁图标的悬停提示 */
     needsCredential: "安装前需要凭据",
-    /** 内置源（dgc 自营 registry）在左侧「来源」栏里的显示名 */
+    /** 内置源（dgc 自营 registry）在「来源」筛选里的显示名 */
     sourceDefault: "默认",
     add: "添加",
     added: "已添加",

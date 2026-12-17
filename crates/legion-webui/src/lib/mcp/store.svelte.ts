@@ -42,7 +42,16 @@ import type {
   McpUpdateRequest,
 } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
-import { ALL_INSTALLS, DEFAULT_SOURCE, canConnect, groupByOwner, shouldReconnect } from "./model";
+import {
+  ALL_INSTALLS,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
+  canConnect,
+  filterByInstall,
+  filterBySource,
+  groupByOwner,
+  shouldReconnect,
+} from "./model";
 
 /**
  * 安装弹层的数据来源 —— **两种，不能混**。
@@ -134,8 +143,14 @@ function createMcpStore() {
    * | 空态撒谎 | 输入 `postgres` 但请求还没回来，界面按 `search` 判断「0 条」|
    */
   let loadedQuery = $state("");
-  /** 来源筛选 —— 默认选内置源（侧栏显示成「默认」）；没有「全部」这一项 */
-  let sourceFilter = $state<string>(DEFAULT_SOURCE);
+  /**
+   * 来源筛选 —— 默认「全部」（2026-12-17 方案 B）。
+   *
+   * ⚠️ 以前默认是内置源（`DEFAULT_SOURCE`）、没有「全部」这一项 ——
+   * 那是因为它占着一条左侧竖栏，总得选中一个。现在它是搜索框下面的一排 chip，
+   * 跟安装方式同一层、同一套语法：默认「全部」。
+   */
+  let sourceFilter = $state<string>(ALL_SOURCES);
   /**
    * 安装形态筛选（远程 / 包）—— **不是分类**。
    *
@@ -407,7 +422,8 @@ function createMcpStore() {
     const nextList = registries.filter((r) => r.id !== id);
     await ipc.call("saveMcpRegistries", { registries: nextList });
     await loadRegistries();
-    if (sourceFilter === id) sourceFilter = DEFAULT_SOURCE;
+    // 删掉的那个源可能正是当前筛选 ⇒ 回到「全部」（不是某个具体源）
+    if (sourceFilter === id) sourceFilter = ALL_SOURCES;
     void loadHub();
   }
 
@@ -1258,6 +1274,17 @@ function createMcpStore() {
     get hubEntries() {
       return hubEntries;
     },
+    /**
+     * ⭐ **发现页真看见的那些** —— 来源筛选 + 安装方式筛选之后。
+     *
+     * 2026-12-17：筛选链从 HubView 提到这里 —— 内容头左侧「发现 · N 个」
+     * 和卡片网格要的是同一个数，两处各写一遍迟早不一致。
+     *
+     * ⚠️ 顺序有含义：**先筛来源，再筛形态**（`counts` 看的是原始集合，不受影响）。
+     */
+    get hubVisible() {
+      return filterByInstall(filterBySource(hubEntries, sourceFilter), installFilter);
+    },
     get hubLoading() {
       return hubLoading;
     },
@@ -1354,14 +1381,15 @@ function createMcpStore() {
       return registries.filter((r) => r.id !== "builtin");
     },
     /**
-     * 发现页左侧「来源」栏要列的源（启用的那几个）。
+     * 发现页「来源」筛选（chip 带）要列的源（启用的那几个）。
      *
      * - 内置源 `builtin` 排第一（界面上显示「默认」）；
      * - 其后是用户自加的源，显示用户自己起的名字。
      *
      * ⚠️ 从**订阅源列表**扫，不从 `hubEntries` 的 `source` 反推：某个源拉失败时
-     * 它一条条目都没有，从条目反推会让它整行消失 —— 只有内置源时侧栏整块不见
-     * 就是这么来的（煊 2026-12-16 真机）。
+     * 它一条条目都没有，从条目反推会让它整行消失。
+     * （2026-12-17 方案 B 之前它是一条 168px 左侧竖栏；现在只是搜索框下的一排 chip，
+     * 但「从源列表扫」这条规则不变。）
      */
     get sourceOptions() {
       return [...enabledRegistries()].sort(
