@@ -90,7 +90,17 @@ const EXEMPT_FILES = [
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",
   // 夹具假数据（是数据，不是文案）
-  "fixtures.ts",
+  //
+  // ⭐ #1555：这一条原来是 `"fixtures.ts"`（`includes` 匹配 ⇒ 盖住任意路径下
+  //    叫这个名的文件）。但 `lib/workbench/fixtures.ts` 里住着**真 UI 数据**
+  //    （启动台 app 卡片的 name / src）—— 它被豁免、中文硬编码就从闸门眼底溜过去了。
+  //    ⇒ 改成只豁免两个确实全是假数据的：
+  //      · `lib/chat/fixtures.ts`（假对话）
+  //      · `lib/document/fixtures.ts`（假文档）
+  //    `lib/workbench/fixtures.ts` 不再豁免 —— 里面确实假的 `AGENTS` 那段
+  //    自己注 `i18n-exempt-start/end`（区块豁免）。
+  "lib/chat/fixtures.ts",
+  "lib/document/fixtures.ts",
   // ⭐ App2 骨架的假消息（2026-11-11）。
   //
   // 跟 `fixtures.ts` 同性质：里面是**假的聊天内容**（问行数、看文件大小这种），
@@ -286,6 +296,219 @@ for (const file of walk(SRC)) {
   }
 }
 
+/* ══════════════════════════════════════════════════════════════════════
+ * 第二条规则：硬编码英文（#1555）
+ * ══════════════════════════════════════════════════════════════════════
+ *
+ * 上面那条只认 CJK —— 英文文案完全抓不到。2026-12-14 排查（#1555）实锤：
+ * shadcn 基座（`lib/components/ui/*`）里 6 处写死英文（`Close` / `More` /
+ * `Toggle Sidebar` / `Sidebar` …）—— 中文界面下读屏器念英文，
+ * `dialog-footer` 那个可见的 `Close` 还直接上屏。
+ *
+ * ⚠️ **故意不做「全仓英文文本节点」那一条**：误报率高（品牌 `LEGION`、
+ *    技术标识 `startedAt` / `call id` / `tok`、`<Kbd>Tab</Kbd>`、`svelte/server`
+ *    断言里的…），误报会把人逼到习惯性无视闸门（同 skill §8.1「331 处假阳性」）。
+ *    只钉两块**结构上说得清**的：
+ *
+ *   ① 任何 `.svelte` 里 `class="…sr-only…"` 元素的文本必须是 `{…}`（走 t()）
+ *      —— 读屏文案和可见文案是两类受众，这一类从前**完全没有闸门**。
+ *   ② `lib/components/ui/`（shadcn 基座）里的文本节点不许是字面英文
+ *      —— 那一层是复制粘贴的来源，不拦它，下次丢 shadcn 组件又会重犯。
+ *
+ * 豁免照旧：`i18n-exempt: 理由`（注在文本所在行或前 2 行内）。
+ */
+
+/** shadcn 基座目录（相对 `src/`）—— ② 只扫这一层 */
+const UI_PREFIX = "lib/components/ui/";
+const SR_ONLY_RE = /\bsr-only\b/;
+/** HTML 空元素（没有结束标签，不该入栈） */
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr",
+]);
+
+/**
+ * 扫一个 `.svelte` 的**模板区**里的字面文本节点（#1555）。
+ *
+ * 模板区 = 最后一个 `</script>` 之后、第一个 `<style>` 之前（同 `check-icons.mjs`
+ * 的 `templateRegion`：一个组件可以有两个 script）。
+ *
+ * 逐字符小状态机（不是正则）：要区分「标签里 / 文本里 / `{…}` 表达式里 /
+ * `<!-- -->` 注释里 / 引号里的 `>`」—— 正则分不清，会把属性值里的 `>` 当成标签结束。
+ *
+ * @returns {{ line: number, text: string, why: string }[]}
+ */
+function scanLiteralText(lines, rel) {
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes("</script>")) start = i + 1;
+  }
+  let end = lines.length;
+  for (let i = start; i < lines.length; i++) {
+    if (/<style[^>]*>/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+
+  const isUi = rel.startsWith(UI_PREFIX);
+  /** 当前打开的标签栈（只记 name + 是否 sr-only） */
+  const stack = [];
+  let inComment = false;
+  let inTag = false;
+  let tagBuf = "";
+  let tagStartLine = 0;
+  let quote = "";
+  let braceDepth = 0;
+  let text = "";
+  let textLine = 0;
+
+  const flushText = () => {
+    const trimmed = text.replace(/\s+/g, " ").trim();
+    if (trimmed && /[A-Za-z]{2,}/.test(trimmed)) {
+      const srOnly = stack.some((s) => s.srOnly);
+      if (srOnly || isUi) {
+        out.push({
+          line: textLine,
+          text: trimmed.slice(0, 90),
+          why: srOnly
+            ? "sr-only 里的文案写死了英文 —— 读屏器会念它"
+            : "shadcn 基座（components/ui）里的文案写死了英文",
+        });
+      }
+    }
+    text = "";
+  };
+
+  for (let i = start; i < end; i++) {
+    const lineNo = i + 1;
+    const raw = lines[i];
+    let j = 0;
+    while (j < raw.length) {
+      const c = raw[j];
+
+      if (inComment) {
+        if (raw.startsWith("-->", j)) {
+          inComment = false;
+          j += 3;
+        } else j++;
+        continue;
+      }
+
+      if (braceDepth > 0) {
+        if (c === "{") braceDepth++;
+        else if (c === "}") braceDepth--;
+        j++;
+        continue;
+      }
+
+      if (inTag) {
+        tagBuf += c;
+        j++;
+        if (quote) {
+          if (c === quote) quote = "";
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          quote = c;
+          continue;
+        }
+        if (c === "{") {
+          // 标签里的表达式（`bind:open={() => …}` / `class={cn(…)}`）
+          // ⚠️ 不认它的话，箭头函数里的 `>` 会把标签提前截断，后面的属性值当正文。
+          braceDepth = 1;
+          continue;
+        }
+        if (c === ">") {
+          inTag = false;
+          const tb = tagBuf;
+          tagBuf = "";
+          const srOnlyTag = SR_ONLY_RE.test(tb);
+          // 属性里的字面英文（#1555）：`aria-label="pixels…"` 同样是读屏念的文案。
+          // 只扫 ui 基座 + sr-only 标签（`aria-label={t().x}` 带 `{` ⇒ 跳过）。
+          if (isUi || srOnlyTag) {
+            for (const m of tb.matchAll(/\b(aria-label|title)\s*=\s*"([^"]*)"/g)) {
+              const v = m[2];
+              if (v.includes("{") || !/[A-Za-z]{2,}/.test(v)) continue;
+              const lineOff = (tb.slice(0, m.index).match(/\n/g) || []).length;
+              out.push({
+                line: tagStartLine + lineOff,
+                text: `${m[1]}="${v}"`,
+                why: "aria-label / title 写死了英文 —— 读屏器会念它",
+              });
+            }
+          }
+          const close = tb.match(/^<\s*\/\s*([A-Za-z][\w.:-]*)/);
+          if (close) {
+            // 弹到同名开标签（别把不匹配的也弹了）
+            for (let k = stack.length - 1; k >= 0; k--) {
+              if (stack[k].name === close[1]) {
+                stack.length = k;
+                break;
+              }
+            }
+          } else {
+            const open = tb.match(/^<\s*([A-Za-z][\w.:-]*)/);
+            if (open && !/\/\s*>$/.test(tb) && !VOID_TAGS.has(open[1].toLowerCase())) {
+              stack.push({ name: open[1], srOnly: srOnlyTag });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (c === "{") {
+        flushText();
+        braceDepth = 1;
+        j++;
+        continue;
+      }
+      if (c === "<") {
+        flushText();
+        if (raw.startsWith("<!--", j)) {
+          inComment = true;
+          j += 4;
+        } else {
+          inTag = true;
+          quote = "";
+          tagBuf = "<";
+          tagStartLine = lineNo;
+          j++;
+        }
+        continue;
+      }
+      if (!text) textLine = lineNo;
+      text += c;
+      j++;
+    }
+    // 行尾保留一个空白送进文本缓冲（多行文本拼成一句）；标签里则保留换行
+    //（多行标签的属性行号要靠它算）
+    if (inTag) tagBuf += "\n";
+    else if (!inComment && braceDepth === 0) text += " ";
+  }
+  flushText();
+  return out;
+}
+
+for (const file of walk(SRC)) {
+  if (!file.endsWith(".svelte")) continue;
+  const rel = relative(SRC, file).split("\\").join("/");
+  if (rel.includes(".test.")) continue;
+  if (EXEMPT_FILES.some((e) => rel.includes(e))) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  for (const hit of scanLiteralText(lines, rel)) {
+    const at = hit.line - 1;
+    const exempt =
+      EXEMPT_RE.test(lines[at]) ||
+      (at > 0 && EXEMPT_RE.test(lines[at - 1])) ||
+      (at > 1 && EXEMPT_RE.test(lines[at - 2]));
+    if (!exempt) {
+      problems.push({ file: rel, line: hit.line, text: hit.text, why: hit.why });
+    }
+  }
+}
+
 if (problems.length === 0) {
   console.log(`✅ i18n 校验通过（扫了 ${scanned} 行含中文的代码，无硬编码 UI 文案）`);
   process.exit(0);
@@ -295,6 +518,7 @@ console.error(`\n❌ 发现 ${problems.length} 处硬编码 UI 文案 —— 必
 for (const p of problems) {
   console.error(`  ${p.file}:${p.line}`);
   console.error(`      ${p.text}`);
+  if (p.why) console.error(`      ↳ ${p.why}`);
 }
 console.error(`
 怎么改：加进消息表（src/lib/i18n/messages/zh.ts + en.ts），代码里用 t().xxx。
