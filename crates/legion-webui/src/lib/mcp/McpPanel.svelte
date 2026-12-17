@@ -46,15 +46,22 @@
     return m.viewSubs;
   }
 
-  /** tab 上的计数 —— ⚠️ 只给「有意义的」两栏加，发现那栏计数会一直变（搜索/筛选） */
-  function viewCount(v: McpView): number | null {
+  /**
+   * 当前视图的计数 —— 内容头左侧「发现 · 2 个」那个数。
+   *
+   * ⚠️ 2026-12-17：以前只给已安装 / 订阅两栏用（tab 上的数字），发现那栏故意不给
+   * （搜索 / 筛选时它会变）。现在它是**内容头标题旁的计数**（跟待办「任务 103 项」
+   * 同一个语法）—— 变的那个正是当前内容区里真有几条，本来就该跟着变。
+   */
+  function viewCount(v: McpView): number {
+    // ⚠️ 用 `hubVisible` 不是 `hubEntries` —— 后者没过来源 / 安装方式筛选
+    if (v === "hub") return mcpStore.hubVisible.length;
     // ⚠️ 用 `installedVisible` 不是 `installed` —— 后者含内置的（stopwatch / demo），
     //    那些不出现在列表里，计数带它们就是「说 10 个只显示 8 个」。
     if (v === "installed") return mcpStore.installedVisible.length;
     // ⚠️ 真源数，不是 `FAKE_SOURCES.length`（那是写死的 3 —— 截图里那个假「订阅 3」）
     // ⚠️ 只数用户看得到的（自定义源）—— 内置「精选」隐藏了，不计数
-    if (v === "subs") return mcpStore.customRegistries.length;
-    return null;
+    return mcpStore.customRegistries.length;
   }
 
   /**
@@ -152,11 +159,20 @@
 
 <PlatformPanel title={t().mcp.title}>
   <div class="wrap">
-    <!-- ── 内容区头部：三视图切换 + 操作 ── -->
+    <!-- ── 内容区头部：左 = 当前视图名 + 计数；右 = 三视图切换 + 操作 ── -->
     <div class="chead">
+      <!--
+        ⭐ 2026-12-17（煊拍板方案 B）：内容头左侧 = 当前视图名 + 计数
+        （语法同待办「任务 103 项」）；视图切换挪到右上。
+      -->
+      <span class="ct">{viewLabel(mcpStore.view)}</span>
+      <span class="cc">{t().mcp.serverCount(viewCount(mcpStore.view))}</span>
+      <span class="sp"></span>
+
       <!--
         视图切换用 shadcn ToggleGroup —— 跟待办的「列表 / 看板」同一层、同一个材质。
         原来的 .seg/.tab 是手搓裸 button（煊 2026-12-12：「按钮怪怪的，不像 shadcn」）。
+        ⚠️ 计数不在这里（以前挂在已安装 / 订阅两项上）—— 它在左侧标题旁，只报当前这一栏。
       -->
       <ToggleGroup.Root
         type="single"
@@ -172,9 +188,6 @@
             class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
           >
             {viewLabel(v)}
-            {#if viewCount(v) !== null}
-              <span class="n">{viewCount(v)}</span>
-            {/if}
           </ToggleGroup.Item>
         {/each}
       </ToggleGroup.Root>
@@ -270,14 +283,25 @@
     border-bottom: 1px solid var(--border-soft);
   }
 
-  /** ToggleGroup.Item 里的计数 —— 沿用原来 tab 计数的观感 */
-  .n {
+  /* 内容头左侧的视图名 + 计数 —— 跟待办 `.ct` / `.cc` 同一套尺度 */
+  .ct {
+    color: var(--text-1);
+    font-size: 15px;
+    font-weight: var(--fw-strong);
+    white-space: nowrap;
+  }
+
+  .cc {
     font-size: var(--fs-meta);
     color: var(--text-4);
+    white-space: nowrap;
+  }
+
+  .sp {
+    flex: 1;
   }
 
   .rt {
-    margin-left: auto;
     display: flex;
     gap: var(--sp-1);
   }
@@ -292,11 +316,14 @@
   }
 
   /**
-   * 发现页（HubView）自己管左右栏边界：外层 padding 归零，左栏的
-   * `border-right` 才能从 chead 线一直贯到面板底（跟待办左树同一套）。
+   * 发现页（HubView）自己管 padding / 滚动：外层 padding 归零。
+   * ⚠️ 2026-12-17：以前是因为左侧竖栏要贯通全高；现在竖栏没了，
+   * 但 HubView 的工具栏 / `.scroll` 仍然各自带内边距，所以这条还得留。
    * 产品页（ServerDetail）不走这条，仍然用上面的通用 padding。
    */
   .cbody.hub-mode {
     padding: 0;
+    display: flex;
+    flex-direction: column;
   }
 </style>

@@ -36,6 +36,7 @@ vi.mock("$lib/ipc", () => ({
 }));
 
 import { createMcpStore } from "./store.svelte";
+import { ALL_INSTALLS, ALL_SOURCES } from "./model";
 
 function page(names: string[], nextCursor?: string) {
   return {
@@ -243,8 +244,8 @@ describe("loadHub 按订阅源列表取数", () => {
   });
 });
 
-describe("发现页左侧「来源」栏（煊 2026-12-16）", () => {
-  it("默认筛选 = 内置源（没有「全部」），sourceOptions 把内置源排第一", async () => {
+describe("发现页「来源」筛选（煊 2026-12-17 方案 B：竖栏 → 搜索框下的一排 chip）", () => {
+  it("默认筛选 = 全部（sourceOptions 把内置源排第一）", async () => {
     h.registries = [
       { id: "custom-1", name: "公司内网", url: SRC_B, enabled: true },
       { id: "builtin", name: "精选", url: null, enabled: true },
@@ -252,7 +253,7 @@ describe("发现页左侧「来源」栏（煊 2026-12-16）", () => {
     const store = createMcpStore();
     await store.loadRegistries();
 
-    expect(store.sourceFilter).toBe("builtin");
+    expect(store.sourceFilter).toBe(ALL_SOURCES);
     expect(store.sourceOptions.map((r) => r.id)).toEqual(["builtin", "custom-1"]);
   });
 
@@ -275,7 +276,7 @@ describe("发现页左侧「来源」栏（煊 2026-12-16）", () => {
     expect(store.sourceOptions.map((r) => r.id)).toEqual(["builtin"]);
   });
 
-  it("删掉当前正在筛选的自定义源 ⇒ 筛选回到内置源（不是「全部」）", async () => {
+  it("删掉当前正在筛选的自定义源 ⇒ 筛选回到「全部」（不是某个具体源）", async () => {
     h.registries = [
       { id: "builtin", name: "精选", url: SRC_A, enabled: true },
       { id: "custom-1", name: "公司内网", url: SRC_B, enabled: true },
@@ -284,6 +285,57 @@ describe("发现页左侧「来源」栏（煊 2026-12-16）", () => {
     await store.loadRegistries();
     store.setSourceFilter("custom-1");
     await store.removeRegistry("custom-1");
-    expect(store.sourceFilter).toBe("builtin");
+    expect(store.sourceFilter).toBe(ALL_SOURCES);
+  });
+});
+
+/** 一个只有 npm 包（没有 remotes）的 registry 页 —— 用在「安装方式」筛那条 */
+function npmPage(names: string[]) {
+  return {
+    servers: names.map((name) => ({
+      server: {
+        name,
+        description: "d-" + name,
+        version: "1.0.0",
+        packages: [{ registryType: "npm", identifier: name }],
+      },
+      _meta: { "io.modelcontextprotocol.registry/official": { isLatest: true } },
+    })),
+    metadata: {},
+  };
+}
+
+describe("hubVisible —— 来源 + 安装方式 两条 filter 的合成结果", () => {
+  it("默认两条都是全部；筛来源 / 筛形态各剩自己的（内容头「发现 · N 个」跟网格吃同一个数）", async () => {
+    h.registries = [
+      { id: "builtin", name: "精选", url: SRC_A, enabled: true },
+      { id: "custom-1", name: "公司内网", url: SRC_B, enabled: true },
+    ];
+    routes.set(SRC_A, () => jsonResponse(page(["a/one"])));
+    routes.set(SRC_B, () => jsonResponse(npmPage(["b/two"])));
+
+    const store = createMcpStore();
+    await store.loadHub();
+
+    // 默认全部：两个源的条目都在
+    expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two"]);
+
+    // 筛来源 ⇒ 只剩那个源
+    store.setSourceFilter("custom-1");
+    expect(store.hubVisible.map((e) => e.name)).toEqual(["b/two"]);
+
+    // 来源回全部 + 筛形态 ⇒ 只剩 npm 的
+    store.setSourceFilter(ALL_SOURCES);
+    store.setInstallFilter("npm");
+    expect(store.hubVisible.map((e) => e.name)).toEqual(["b/two"]);
+
+    // 两条都卡 ⇒ 交集
+    store.setSourceFilter("builtin");
+    expect(store.hubVisible).toEqual([]);
+
+    // 回到全开
+    store.setSourceFilter(ALL_SOURCES);
+    store.setInstallFilter(ALL_INSTALLS);
+    expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two"]);
   });
 });
