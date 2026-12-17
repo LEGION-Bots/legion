@@ -2304,6 +2304,15 @@ export const zh = {
     loadedCount: (n: number) => "已加载 " + n + " 个",
     /** 锁图标的悬停提示 */
     needsCredential: "安装前需要凭据",
+    /** registry 登记的认证方式徽章（仅展示）—— 对应 dgc `_meta` 的 auth 枚举 */
+    authOAuth: "OAuth",
+    authDgcToken: "dgc 令牌",
+    authApiKey: "API Key",
+    authNone: "无需认证",
+    /** auth 徽章的悬停提示 */
+    authHint: "registry 登记的认证方式（仅展示，是否需要连接由运行时探测）",
+    /** 发现页标签筛选的组名 */
+    tagLabel: "标签",
     /** 内置源（dgc 自营 registry）在「来源」筛选里的显示名 */
     sourceDefault: "默认",
     add: "添加",

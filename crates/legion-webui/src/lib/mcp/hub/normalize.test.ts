@@ -667,3 +667,95 @@ describe("normalizeRegistryResponse — 产品页链接", () => {
     expect(e.homeUrl).toBeUndefined();
   });
 });
+
+/**
+ * dgc 自营 registry 的 `_meta["cn.digitego/registry"]` —— auth（展示）与 tags（筛选）。
+ * 数据形状来自 legion#1602 / digitego-cloud PR #78（2026-12-17）。
+ */
+describe("normalizeRegistryResponse — dgc _meta（auth / tags）", () => {
+  function withExt(ext: unknown): HubEntry {
+    return one({
+      servers: [
+        {
+          server: {
+            name: "com.excalidraw/excalidraw",
+            description: "d",
+            version: "0.3.2",
+            remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+          },
+          _meta: { "cn.digitego/registry": ext },
+        },
+      ],
+    });
+  }
+
+  it("读到 auth（大小写原样保留）与 tags；无关键（price）忽略", () => {
+    const e = withExt({ auth: "OAuth", price: "free", tags: ["文档", "搜索"] });
+    expect(e.auth).toBe("OAuth");
+    expect(e.tags).toEqual(["文档", "搜索"]);
+  });
+
+  it("未知 auth 值照原文保留（不丢条、不崩）", () => {
+    expect(withExt({ auth: "saml", price: "free" }).auth).toBe("saml");
+  });
+
+  it("auth 不是字符串 / 空白 ⇒ undefined", () => {
+    expect(withExt({ auth: 123 }).auth).toBeUndefined();
+    expect(withExt({ auth: "   " }).auth).toBeUndefined();
+    expect(withExt({}).auth).toBeUndefined();
+  });
+
+  it("tags：trim → 小写 → 去重，非字符串丢掉", () => {
+    expect(withExt({ tags: ["  AI ", "ai", "", 123, null, "文档"] }).tags).toEqual([
+      "ai",
+      "文档",
+    ]);
+  });
+
+  it("⭐ 没有 tags 键 / 空数组 ⇒ undefined（没打标不是空标签）", () => {
+    expect(withExt({ auth: "none" }).tags).toBeUndefined();
+    expect(withExt({ auth: "none", tags: [] }).tags).toBeUndefined();
+  });
+
+  it("tags 不是数组 / 超过 8 个 / 单个超 20 字 ⇒ 丢掉越界的", () => {
+    expect(withExt({ tags: "文档" }).tags).toBeUndefined();
+    const many = Array.from({ length: 12 }, (_, i) => "t" + i);
+    expect(withExt({ tags: many }).tags).toEqual([
+      "t0",
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+      "t7",
+    ]);
+    expect(withExt({ tags: ["x".repeat(21), "ok"] }).tags).toEqual(["ok"]);
+  });
+
+  it("没有 cn.digitego/registry（官方源 / 第三方源）⇒ 两个字段都是 undefined", () => {
+    const e = one({
+      servers: [
+        rec(
+          {
+            name: "ai.demo/server",
+            description: "d",
+            version: "1",
+            remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+          },
+          { isLatest: true },
+        ),
+      ],
+    });
+    expect(e.auth).toBeUndefined();
+    expect(e.tags).toBeUndefined();
+  });
+
+  it("_meta 里 cn.digitego/registry 类型不对 ⇒ 当没有，不抛", () => {
+    for (const bad of [null, "x", [], 1]) {
+      const e = withExt(bad);
+      expect(e.auth).toBeUndefined();
+      expect(e.tags).toBeUndefined();
+    }
+  });
+});

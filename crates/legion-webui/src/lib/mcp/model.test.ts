@@ -5,6 +5,8 @@ import type { CostBreakdown } from "./model";
 import {
   ALL_INSTALLS,
   ALL_SOURCES,
+  ALL_TAGS,
+  authBadgeLabel,
   authExpiryKind,
   authVsCapabilityNote,
   canCancelAuth,
@@ -21,6 +23,7 @@ import {
   dominantShare,
   filterByInstall,
   filterBySource,
+  filterByTag,
   formatTokens,
   installKind,
   installKinds,
@@ -33,6 +36,7 @@ import {
   sourceIds,
   splitCommand,
   suggestCommand,
+  tagOptions,
   totalEnabledCost,
   windowShare,
   CONTEXT_WINDOW,
@@ -1128,5 +1132,65 @@ describe("nextRegistryId", () => {
     const id = nextRegistryId([{ id: "builtin" }]);
     expect(id).toMatch(/^[A-Za-z0-9._-]+$/);
     expect(id.startsWith(".")).toBe(false);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ 标签筛选（dgc registry 的 `_meta["cn.digitego/registry"].tags`）
+   ══════════════════════════════════════════════════════════ */
+
+describe("标签筛选", () => {
+  const TAGGED: HubEntry[] = [
+    { ...hubEntry("a", "builtin"), tags: ["文档", "搜索"] },
+    { ...hubEntry("b", "builtin"), tags: ["搜索"] },
+    { ...hubEntry("c", "builtin"), tags: ["搜索"] },
+    hubEntry("d", "official"), // 没打标签（官方源常态）
+  ];
+
+  it("tagOptions 只含真的有的标签，按条数从多到少", () => {
+    expect(tagOptions(TAGGED)).toEqual([
+      { tag: "搜索", count: 3 },
+      { tag: "文档", count: 1 },
+    ]);
+    expect(tagOptions([])).toEqual([]);
+  });
+
+  it(ALL_TAGS + " 返回全部；具体标签只返回带该标签的", () => {
+    expect(filterByTag(TAGGED, ALL_TAGS)).toHaveLength(4);
+    expect(filterByTag(TAGGED, "搜索").map((e) => e.name)).toEqual(["a", "b", "c"]);
+    expect(filterByTag(TAGGED, "文档").map((e) => e.name)).toEqual(["a"]);
+  });
+
+  it("⭐ 阴性对照：没打标签的条目在具体 tag 下不匹配（不被当空标签）", () => {
+    expect(filterByTag(TAGGED, "搜索").map((e) => e.name)).not.toContain("d");
+    expect(filterByTag(TAGGED, "不存在的标签")).toEqual([]);
+  });
+
+  it("ALL_TAGS 不是 \"all\"（标签值可能真是 all）", () => {
+    expect(ALL_TAGS).not.toBe("all");
+    const withAll = [{ ...hubEntry("x", "builtin"), tags: ["all"] }];
+    expect(filterByTag(withAll, "all").map((e) => e.name)).toEqual(["x"]);
+    expect(filterByTag(withAll, ALL_TAGS)).toHaveLength(1);
+  });
+});
+
+describe("authBadgeLabel", () => {
+  const L = { authOAuth: "O!", authDgcToken: "D!", authApiKey: "K!", authNone: "N!" };
+
+  it("四个已知枚举按字面映射（OAuth 是大写）", () => {
+    expect(authBadgeLabel("OAuth", L)).toBe("O!");
+    expect(authBadgeLabel("dgc-token", L)).toBe("D!");
+    expect(authBadgeLabel("api-key", L)).toBe("K!");
+    expect(authBadgeLabel("none", L)).toBe("N!");
+  });
+
+  it("小写 oauth 不算 OAuth（按字面比，不 toLowerCase）⇒ 照原文", () => {
+    expect(authBadgeLabel("oauth", L)).toBe("oauth");
+  });
+
+  it("未知值照原文显示；没声明 ⇒ undefined", () => {
+    expect(authBadgeLabel("saml", L)).toBe("saml");
+    expect(authBadgeLabel(undefined, L)).toBeUndefined();
+    expect(authBadgeLabel("", L)).toBeUndefined();
   });
 });

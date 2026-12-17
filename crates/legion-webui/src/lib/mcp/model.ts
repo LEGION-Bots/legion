@@ -679,6 +679,93 @@ export function filterByInstall(entries: HubEntry[], filter: string): HubEntry[]
   return entries.filter((e) => installKind(e) === filter);
 }
 
+/* ── 标签筛选（`_meta["cn.digitego/registry"].tags`，2026-12-17） ──
+ *
+ * 标签是 dgc 自营 registry 的私有扩展（官方 registry 没有），所以：
+ * - 从**数据里扫**（`tagOptions`），不硬编码分类表
+ * - 没打标签的条目（官方源全部 / dgc 未打标的）在任何具体 tag 筛选下都**不匹配**
+ *   —— 阴性对照：不能被当成「空标签」或「全部」混进去
+ */
+
+/**
+ * 标签筛选的「全部」哨兵。
+ *
+ * ⚠️ 故意**不用 `"all"`**：来源 / 安装方式的特殊值是 `"all"`，而标签是用户自由输入
+ * 的值（`all` 完全可以是个真标签）—— 撞了就会把「筛标签 all」当成「全部」。
+ * 下划线包起来的值正常不会被当标签（dgc 最多 8 个、每个 ≤ 20 字，但确实可能被输入）；
+ * 这里靠的是「不与 `ALL_SOURCES` / `ALL_INSTALLS` 同值」这一条。
+ */
+export const ALL_TAGS = "__all_tags__";
+
+/** 这条条目的标签；没打标签返回空数组（不编一个） */
+export function entryTags(e: HubEntry): string[] {
+  return e.tags ?? [];
+}
+
+export type TagOption = { tag: string; count: number };
+
+/**
+ * 出现过的标签 + 每条多少条 —— **只含真的有的**。
+ *
+ * 排序：条数从多到少，同数按首次出现顺序（稳定、可预期）。
+ */
+export function tagOptions(entries: HubEntry[]): TagOption[] {
+  const counts = new Map<string, number>();
+  for (const e of entries) {
+    for (const tag of entryTags(e)) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/**
+ * 按标签筛选。
+ *
+ * ⚠️ 没打标签的条目在具体 tag 下**不匹配**（`entryTags` 为空数组）；
+ * 只有 `ALL_TAGS` 才原样返回全部。
+ */
+export function filterByTag(entries: HubEntry[], filter: string): HubEntry[] {
+  if (filter === ALL_TAGS) return entries;
+  return entries.filter((e) => entryTags(e).includes(filter));
+}
+
+/** `auth` 枚举行上屏的文案 —— 调用方传当前语言的消息表（纯函数不写中文） */
+export type AuthLabels = {
+  authOAuth: string;
+  authDgcToken: string;
+  authApiKey: string;
+  authNone: string;
+};
+
+/**
+ * `_meta["cn.digitego/registry"].auth` → 上屏文案。
+ *
+ * - `OAuth` 是大写（dgc 侧按字面校验），其余三个是小写 —— 按字面比，不 toLowerCase
+ * - **未知值原样返回**（枚举还会扩；不能整条丢掉 / 不能显示成空白）
+ * - 没有声明 ⇒ `undefined`（界面不占位）
+ */
+export function authBadgeLabel(
+  auth: string | undefined,
+  labels: AuthLabels,
+): string | undefined {
+  if (!auth) return undefined;
+  switch (auth) {
+    case "OAuth":
+      return labels.authOAuth;
+    case "dgc-token":
+      return labels.authDgcToken;
+    case "api-key":
+      return labels.authApiKey;
+    case "none":
+      return labels.authNone;
+    default:
+      return auth;
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════
  * 安装表单（#798）—— 从 hub 条目预填 + 命令分词
  * ══════════════════════════════════════════════════════════════ */

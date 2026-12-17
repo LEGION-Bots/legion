@@ -45,12 +45,15 @@ import { ipc } from "$lib/ipc";
 import {
   ALL_INSTALLS,
   ALL_SOURCES,
+  ALL_TAGS,
   DEFAULT_SOURCE,
   canConnect,
   filterByInstall,
   filterBySource,
+  filterByTag,
   groupByOwner,
   shouldReconnect,
+  tagOptions,
 } from "./model";
 
 /**
@@ -161,6 +164,13 @@ function createMcpStore() {
    * **100% 判得出来**，这是唯一能当主轴的真数据。
    */
   let installFilter = $state<string>(ALL_INSTALLS);
+  /**
+   * 标签筛选（dgc registry 的 `_meta["cn.digitego/registry"].tags`）。
+   *
+   * 初始「全部」；`ALL_TAGS` 是专用哨兵（不用 `"all"` —— `all` 可能就是一个真标签）。
+   * 换一批数据后筛的标签不存在了的话，`loadHub` 会把它回成全部（不留死筛选）。
+   */
+  let tagFilter = $state<string>(ALL_TAGS);
 
   /**
    * ⭐ **agent 身份表**（`id → {name, avatar}`）—— 分组头要用。
@@ -575,6 +585,10 @@ function createMcpStore() {
         groups.push(r.src.serverSearch ? page.entries : searchEntries(page.entries, q));
       }
       hubEntries = mergeEntries(groups);
+      // 筛选的标签在这批数据里没了（换词 / 源变了）⇒ 回「全部」，不留死筛选
+      if (tagFilter !== ALL_TAGS && !tagOptions(hubEntries).some((o) => o.tag === tagFilter)) {
+        tagFilter = ALL_TAGS;
+      }
       hubScanned = ok.reduce((n, r) => n + r.page!.entries.length, 0);
       const cursors: Record<string, string | null> = {};
       for (const r of ok) cursors[r.src.id] = r.page!.nextCursor;
@@ -1049,6 +1063,10 @@ function createMcpStore() {
     installFilter = k;
   }
 
+  function setTagFilter(t: string) {
+    tagFilter = t;
+  }
+
   /**
    * 按 id 拿 agent 身份 —— **拿不到返回 `null`**。
    *
@@ -1283,7 +1301,10 @@ function createMcpStore() {
      * ⚠️ 顺序有含义：**先筛来源，再筛形态**（`counts` 看的是原始集合，不受影响）。
      */
     get hubVisible() {
-      return filterByInstall(filterBySource(hubEntries, sourceFilter), installFilter);
+      return filterByTag(
+        filterByInstall(filterBySource(hubEntries, sourceFilter), installFilter),
+        tagFilter,
+      );
     },
     get hubLoading() {
       return hubLoading;
@@ -1322,6 +1343,9 @@ function createMcpStore() {
     },
     get installFilter() {
       return installFilter;
+    },
+    get tagFilter() {
+      return tagFilter;
     },
     /** agent 身份表 —— 分组头用（`agentOf` 是它的查询口） */
     get agents() {
@@ -1440,6 +1464,7 @@ function createMcpStore() {
     setSearch,
     setSourceFilter,
     setInstallFilter,
+    setTagFilter,
     agentOf,
     toggleExpanded,
     revealInstalled,

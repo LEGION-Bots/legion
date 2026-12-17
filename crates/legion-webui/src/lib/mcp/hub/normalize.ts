@@ -225,6 +225,7 @@ function toEntry(item: unknown, sourceId: string): HubEntry | null {
     env: collectEnv(server),
     source: sourceId,
     isLatest: readIsLatest(item),
+    ...readDigitegoMeta(item),
   };
 }
 
@@ -365,4 +366,52 @@ function readIsLatest(item: Json): boolean | undefined {
   if (!isObj(official)) return undefined;
   const v = official["isLatest"];
   return typeof v === "boolean" ? v : undefined;
+}
+
+/** dgc 自营 registry 扩展块在 `_meta` 里的键名 */
+const DIGITEGO_META = "cn.digitego/registry";
+/** dgc 侧 tags 上界（跟 dgc 校验同一组数字）：防恶意 / 脏数据把界面撑垮 */
+const TAGS_MAX_COUNT = 8;
+const TAG_MAX_LEN = 20;
+
+/**
+ * `_meta["cn.digitego/registry"]` → `{ auth?, tags? }`。
+ *
+ * 这是 dgc 自营 registry 的**私有扩展**（官方 schema 没有）：
+ * - `auth` —— 凭据获取方式（`dgc-token` / `api-key` / `OAuth` / `none`）。
+ *   **只做展示**，原样保留（大小写敏感：`OAuth` 是大写）；未知值也保留原文，
+ *   将来枚举再扩时照常显示，不丢整条。
+ * - `tags` —— 分类标签（字符串数组，可选）。解析层再归一一次：
+ *   trim → 小写 → 去空 → 去重；非字符串 / 超界（>8 个或单个 >20 字）丢掉。
+ *   没有 / 空数组 ⇒ `undefined`（「没打标签」和「零个标签」不能长得不一样）。
+ *
+ * ⚠️ **整块是外部输入**：`_meta` 缺失、不是对象、类型不对都不能抛 ——
+ * 一律当作「未声明」。未知键（`price` 之类）不读也不报。
+ */
+function readDigitegoMeta(item: Json): { auth?: string; tags?: string[] } {
+  const meta = item["_meta"];
+  if (!isObj(meta)) return {};
+  const ext = meta[DIGITEGO_META];
+  if (!isObj(ext)) return {};
+
+  const authRaw = ext["auth"];
+  const auth = typeof authRaw === "string" && authRaw.trim() !== "" ? authRaw.trim() : undefined;
+
+  const rawTags = ext["tags"];
+  let tags: string[] | undefined;
+  if (Array.isArray(rawTags)) {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawTags) {
+      if (typeof raw !== "string") continue;
+      const tag = raw.trim().toLowerCase();
+      if (!tag || tag.length > TAG_MAX_LEN || seen.has(tag)) continue;
+      seen.add(tag);
+      out.push(tag);
+      if (out.length >= TAGS_MAX_COUNT) break;
+    }
+    if (out.length > 0) tags = out;
+  }
+
+  return { ...(auth ? { auth } : {}), ...(tags ? { tags } : {}) };
 }

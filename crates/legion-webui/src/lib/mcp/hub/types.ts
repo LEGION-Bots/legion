@@ -144,4 +144,27 @@ export type HubEntry = {
    * 说清「同名冲突」是什么情况。择优交给 `mergeEntries` 一处做。
    */
   isLatest?: boolean;
+
+  /**
+   * dgc 自营 registry 登记的凭据获取方式 ——
+   * `_meta["cn.digitego/registry"].auth`（`dgc-token` / `api-key` / `OAuth` / `none`）。
+   *
+   * ⚠️ **纯展示标记，不是判据**：dgc 不据此鉴权，legion 也不拿它决定走不走
+   * OAuth —— 真要登录时由运行时 `401 + WWW-Authenticate: Bearer resource_metadata=…`
+   * 挑战头探出来（`NeedsAuth`）。声明了 `OAuth` 但对方没发挑战头 ⇒ 照常失败；
+   * 反过来声明 `none` 但返 401 ⇒ 仍走 NeedsAuth。
+   *
+   * ⚠️ **原样保留大小写**（`OAuth` 是大写，dgc 侧按字面校验）+ **未知值照常保留**
+   * （枚举以后还会扩，未知值照原文显示，不丢整条、不崩）。
+   * 官方 registry / 第三方源没有这个字段 ⇒ `undefined`。
+   */
+  auth?: string;
+
+  /**
+   * dgc 自营 registry 的分类标签 —— `_meta["cn.digitego/registry"].tags`。
+   *
+   * 解析层已经归一遍：trim → 小写 → 去空 → 去重（第三方源 / 脏数据也走这条）。
+   * 缺失 = 没打标签 ⇒ `undefined`（**不给空数组** —— 否则和「声明了零个标签」分不开）。
+   */
+  tags?: string[];
 };
