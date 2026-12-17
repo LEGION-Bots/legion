@@ -69,7 +69,16 @@
  */
 export type Workbench = {
   id: string;
-  name: string;
+  /**
+   * 显示名。
+   *
+   * ⚠️ **内建 app 不写这里** —— 用 `nameKey` 走 t()（#1555）；
+   *    这个字段只给**外部 MCP app**（名字由 server 给、译不了）和测试样本。
+   *    渲染处一律走 `appNameOf(app)`（key 优先、回退 name）。
+   */
+  name?: string;
+  /** 内建 app 显示名的 i18n key（`dock.catalog.*`，#1555） */
+  nameKey?: AppTextKey;
   /**
    * app 的图标（lucide 组件）。
    *
@@ -91,8 +100,10 @@ export type Workbench = {
    * 不一定给得出图标，那条路才用得上它。
    */
   badge?: string;
-  /** 来源条文字（MCP App 标识） */
-  src: string;
+  /** 来源条文字（MCP App 标识）。⚠️ 内建 app 走 `srcKey`（t()），同 `name` */
+  src?: string;
+  /** 内建 app 来源条文字的 i18n key（`dock.catalog.*`，#1555） */
+  srcKey?: AppTextKey;
   // ⚠️ 曾经有个 `demo?: WorkbenchDemo`（内建演示内容：sub / stats / rows）。
   //
   // **2026-11-22 删掉**（#239）：那是编出来的内容 —— 画出来的东西背后
@@ -249,6 +260,8 @@ export type Tab = {
  * `Agent` / `AgentInstance` 都在说同一个东西）。
  */
 import type { Component } from "svelte";
+import type { Messages } from "$lib/i18n/messages/zh";
+import { t } from "$lib/i18n/index.svelte";
 export type { Agent } from "$lib/ipc/contract";
 import type { Agent, DiscoveredAgent } from "$lib/ipc/contract";
 
@@ -722,6 +735,33 @@ export function extOf(path: string): string {
 }
 
 /**
+ * 内建 app 的卡片文案 key（`dock.catalog` 的成员）。
+ *
+ * ⚠️ 用 `keyof` 而不是 `string`：`zh.ts` 里加一条文案，这里就多一个合法 key，写错字编译期报错。
+ */
+export type AppTextKey = keyof Messages["dock"]["catalog"];
+
+/**
+ * app 的显示名（#1555）。
+ *
+ * | 来源 | 用哪个 |
+ * |---|---|
+ * | 内建 app | `nameKey` → `t().dock.catalog[nameKey]`（切语言跟着变） |
+ * | 外部 MCP app | `name` 原样（server 给的，译不了） |
+ * | 都没有 | `id`（真实的标识，不编一个名字） |
+ *
+ * ⚠️ **不要在组件里直接读 `app.name`** —— 那样内建 app 又变成写死中文（#1555 的漏网本身）。
+ */
+export function appNameOf(app: Workbench): string {
+  return app.nameKey ? t().dock.catalog[app.nameKey] : (app.name ?? app.id);
+}
+
+/** app 的来源条文字（同 `appNameOf` 的 i18n 判据：#1555） */
+export function appSrcOf(app: Workbench): string {
+  return app.srcKey ? t().dock.catalog[app.srcKey] : (app.src ?? "");
+}
+
+/**
  * tab 上显示的名字。
  *
  * | tab | 显示 |
@@ -741,9 +781,11 @@ export function labelOfTab(tab: Tab, apps: Workbench[], blankLabel: string): str
       return blankLabel;
     case "doc":
       return fileNameOf(target.path);
-    case "app":
+    case "app": {
       // ⚠️ 不编一个名字：目录里没有（被卸载）就显示 id，那是真实的标识
-      return apps.find((a) => a.id === target.appId)?.name ?? target.appId;
+      const found = apps.find((a) => a.id === target.appId);
+      return found ? appNameOf(found) : target.appId;
+    }
   }
 }
 

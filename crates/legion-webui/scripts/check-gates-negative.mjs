@@ -1221,6 +1221,100 @@ const locRows = (s) => [...s.matchAll(/^      L(\d+)/gm)].map((m) => m[1]);
 }
 
 // ════════════════════════════════════════════════════════════
+// M. i18n 闸门 —— 硬编码英文（#1555）
+// ════════════════════════════════════════════════════════════
+//
+// check-i18n.mjs 新加了两条规则：
+//   ① 任何 `.svelte` 的 `sr-only` 里文本不许是字面英文
+//   ② `lib/components/ui/`（shadcn 基座）里的文本节点不许是字面英文
+//
+// ⚠️ 跟上面那些闸门**不一样**：check-i18n 没有 GATES_BLOCKING 开关，
+//    发现问题就直接 exit 1。
+
+const I18N_GATE = join(ROOT, "scripts", "check-i18n.mjs");
+function runI18nGate() {
+  try {
+    const out = execFileSync(process.execPath, [I18N_GATE], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+    return { code: 0, out };
+  } catch (e) {
+    return { code: e.status ?? 1, out: (e.stdout ?? "") + (e.stderr ?? "") };
+  }
+}
+
+// M1：sr-only 里写死英文 ⇒ 必须红
+withFixture('<span class="sr-only">Close</span>\n', () => {
+  const r = runI18nGate();
+  expect("M1 sr-only 字面英文 ⇒ 红", r.code === 1 && mentionsFixture(r.out), r.out);
+});
+
+// M2：sr-only 走 t() ⇒ 不红（假阳性防线）
+withFixture('<span class="sr-only">{t().common.close}</span>\n', () => {
+  const r = runI18nGate();
+  expect("M2 sr-only 走 t() ⇒ 不红", !mentionsFixture(r.out), r.out);
+});
+
+// M3：sr-only 容器包着子元素（sidebar 那个形状：Header.sr-only > Title）⇒ 也要红
+withFixture(
+  '<Sheet.Header class="sr-only">\n  <Sheet.Title>Sidebar</Sheet.Title>\n  <Sheet.Description>Displays the mobile sidebar.</Sheet.Description>\n</Sheet.Header>\n',
+  () => {
+    const r = runI18nGate();
+    expect("M3 sr-only 容器里的子元素字面英文 ⇒ 红", r.code === 1 && mentionsFixture(r.out), r.out);
+  }
+);
+
+// M4：非 ui / 非 sr-only 的英文文本节点 ⇒ 不红（故意不扩大扫描面：品牌名 / 技术标识）
+withFixture('<div class="app-title">LEGION</div>\n<code>startedAt</code>\n', () => {
+  const r = runI18nGate();
+  expect("M4 品牌名/技术标识不误伤（扫描面窄是故意的）", !mentionsFixture(r.out), r.out);
+});
+
+// M5：shadcn 基座（lib/components/ui/）里写死英文 ⇒ 必须红
+const UI_FIXTURE = join(ROOT, "src", "lib", "components", "ui", "__i18n-gate-fixture.svelte");
+function withUiFixture(content, fn) {
+  writeFileSync(UI_FIXTURE, content, "utf8");
+  try {
+    return fn();
+  } finally {
+    if (existsSync(UI_FIXTURE)) unlinkSync(UI_FIXTURE);
+  }
+}
+
+withUiFixture('<button>Close</button>\n', () => {
+  const r = runI18nGate();
+  expect(
+    "M5 ui 基座里字面英文 ⇒ 红",
+    r.code === 1 && r.out.includes("__i18n-gate-fixture.svelte"),
+    r.out
+  );
+});
+
+// M6：ui 基座走 t() ⇒ 不红
+withUiFixture('<button>{t().common.close}</button>\n', () => {
+  const r = runI18nGate();
+  expect("M6 ui 基座走 t() ⇒ 不红", !r.out.includes("__i18n-gate-fixture.svelte"), r.out);
+});
+
+// M7：ui 基座的 `aria-label` 字面英文 ⇒ 必须红（sidebar-rail 那个漏网）
+withUiFixture('<button aria-label="Toggle Sidebar">x</button>\n', () => {
+  const r = runI18nGate();
+  expect(
+    "M7 ui 基座 aria-label 字面英文 ⇒ 红",
+    r.code === 1 && r.out.includes("__i18n-gate-fixture.svelte"),
+    r.out
+  );
+});
+
+// M8：ui 基座的 aria-label 走 t() ⇒ 不红
+withUiFixture('<button aria-label={t().sidebar.toggle}>x</button>\n', () => {
+  const r = runI18nGate();
+  expect("M8 ui 基座 aria-label 走 t() ⇒ 不红", !r.out.includes("__i18n-gate-fixture.svelte"), r.out);
+});
+
+// ════════════════════════════════════════════════════════════
 // 报告
 // ════════════════════════════════════════════════════════════
 

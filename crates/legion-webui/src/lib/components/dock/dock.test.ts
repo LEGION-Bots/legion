@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import type { Tab, Workbench } from "$lib/workbench/model";
-import { blankTab, docTab } from "$lib/workbench/model";
+import { blankTab, docTab, appNameOf } from "$lib/workbench/model";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
 import { t } from "$lib/i18n/index.svelte";
 import DockPane from "./DockPane.svelte";
@@ -132,7 +132,7 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     expect(out).toContain('data-testid="dock-launchpad"');
     expect(out).toContain(t().dock.launchTitle);
     // 目录里的 app 都要列出来（「能开什么」）
-    expect(out).toContain(catalogApp.name);
+    expect(out).toContain(appNameOf(catalogApp));
     // 负向：不能是住户
     expect(out).not.toContain('data-testid="dock-resident"');
   });

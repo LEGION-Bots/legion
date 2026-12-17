@@ -47,6 +47,7 @@
    * 理由就是上面这条 HTML 约束，不是图省事。
    */
   import type { Workbench } from "$lib/workbench/model";
+  import { appNameOf, appSrcOf } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import * as Item from "$lib/components/ui/item/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
@@ -106,7 +107,7 @@
               role="button"
               tabindex={0}
               data-app={app.id}
-              title={app.src}
+              title={appSrcOf(app)}
               onclick={() => onPick(app.id)}
               onkeydown={(e) => keyPick(e, app.id)}
             >
@@ -131,14 +132,14 @@
                 <Badge variant="secondary" class="lp-badge" aria-hidden="true">{app.badge}</Badge>
               {/if}
               <Item.Content>
-                <Item.Title>{app.name}</Item.Title>
+                <Item.Title>{appNameOf(app)}</Item.Title>
                 <!--
                   ⚠️ `line-clamp-1` 必须**显式传**：`Item.Description` 自带 `line-clamp-2`，
                      而 `truncate` 跟它不在同一个 tailwind-merge 分组里 —— 两者会共存，
                      `display:-webkit-box` 一在，`text-overflow` 就不生效，还是折两行。
                      传同组的 `line-clamp-1` 才会把 `line-clamp-2` 顶掉。
                 -->
-                <Item.Description class="line-clamp-1">{app.src}</Item.Description>
+                <Item.Description class="line-clamp-1">{appSrcOf(app)}</Item.Description>
               </Item.Content>
             </a>
           {/snippet}

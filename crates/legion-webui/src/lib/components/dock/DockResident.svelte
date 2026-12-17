@@ -41,6 +41,7 @@
    * 走真浏览器验（PR 里贴了截图 + 面板读数）。
    */
   import type { Workbench, DocRef } from "$lib/workbench/model";
+  import { appNameOf } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
@@ -135,7 +136,7 @@
       {:else if app.badge}
         <span class="rs-badge" aria-hidden="true">{app.badge}</span>
       {/if}
-      <span class="rs-name">{app.name}</span>
+      <span class="rs-name">{appNameOf(app)}</span>
       {#if app.mount?.kind === "mcp"}
         <span class="rs-src" title={app.mount.serverId}>{app.mount.serverId}</span>
       {/if}
@@ -155,7 +156,7 @@
         状态不是 ready 时它有可能是空的 —— 那时上面盖一层说明，不盖就是一片白。
       -->
       <div class="rs-view">
-        <iframe bind:this={frame} title={app.name} class="rs-frame"></iframe>
+        <iframe bind:this={frame} title={appNameOf(app)} class="rs-frame"></iframe>
       </div>
 
       {#if session?.status !== "ready"}

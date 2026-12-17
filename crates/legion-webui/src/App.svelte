@@ -592,7 +592,7 @@ const drafts = createDraftStore();
 
    * ⚠️ `items` 非空 = 可折叠展开。系统导航这两个都还没有子项，先留空数组。
    */
-  const navMain = [
+  const navMain = $derived.by(() => [
     {
       // ⭐ **id 就是路由键** —— `shell.selectNav(id)` 和 `moduleFor(id)` 都靠它
       //
@@ -629,7 +629,7 @@ const drafts = createDraftStore();
     },
     { id: "mcp" as const, title: t().nav.mcp, icon: Plug, items: [] as { title: string }[] },
     // { title: "Skills",     icon: Sparkles,   items: [] },
-  ];
+  ]);
 
   /* ══════════════════════════════════════════
      聊天：加载历史

@@ -22,6 +22,7 @@
  */
 
 import { t } from "$lib/i18n/index.svelte";
+import { appNameOf, type Workbench } from "$lib/workbench/model";
 import type { Bus } from "./bus";
 
 /** 接线所需的外部依赖（composition root 传进来 —— 本文件不认识具体实现） */
@@ -51,7 +52,8 @@ export type WireDeps = {
       //   `collapsed` 在 store 里是活的，但 **wire 不读它**（开合由组件自己走）。
       //   声明得比用得宽 = 下一轮会有人照着这个形状写代码。
     };
-    workbenches: { id: string; name: string }[];
+    /** app 目录。⚠️ #1555 起内建 app 的显示名走 `nameKey`（`appNameOf` 解），不能直接读 `.name` */
+    workbenches: Workbench[];
     selectAgent: (id: string) => void;
     /**
      * ⚠️ **下面五个的参数都是 `appId`（工作台 id），不是 `tabId`**。
@@ -98,8 +100,10 @@ export function wireEvents(deps: WireDeps): () => void {
   const { bus, chat, wb, say, runtimes } = deps;
   const offs: (() => void)[] = [];
 
-  const nameOfWb = (id: string) =>
-    wb.workbenches.find((w) => w.id === id)?.name ?? id;
+  const nameOfWb = (id: string) => {
+    const app = wb.workbenches.find((w) => w.id === id);
+    return app ? appNameOf(app) : id;
+  };
 
   // ============ 人的动作（自上而下）============
 

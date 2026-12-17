@@ -30,7 +30,7 @@
 
 import { ipc } from "$lib/ipc";
 import { createManagers, type Managers } from "./index";
-import { toAgent } from "$lib/workbench/model";
+import { toAgent, appNameOf } from "$lib/workbench/model";
 import type { WorkbenchStore } from "$lib/workbench/store.svelte";
 import type { WorkbenchDef } from "./types";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
@@ -126,7 +126,7 @@ function buildManagers(wb: WorkbenchStore): Managers {
             // i18n-exempt: `resourceUri` 的**占位技术值**（不是给人看的文案），
             //   真实现是从 `tools/list` 拿到的 `ui://` 地址。
             resourceUri: mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
-            title: w.name,
+            title: appNameOf(w),
             openedBy: wb.profiles
               .map((p) => p.id)
               .filter((id) => wb.tabsOfAgent(id).includes(w.id)),

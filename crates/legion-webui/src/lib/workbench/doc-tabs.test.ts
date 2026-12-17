@@ -19,6 +19,7 @@
 import { describe, expect, it } from "vitest";
 import {
   appIdOfTarget,
+  appNameOf,
   badgeOfTab,
   iconOfTab,
   blankTab,
@@ -195,10 +196,10 @@ describe("tab 上的名字 / Badge", () => {
     expect(labelOfTab(tab, WORKBENCHES, "新标签页")).toBe("报告 2026-11.pdf");
   });
 
-  it("app tab 仍显示目录里的名字；目录里没有就显示 id（不编）", () => {
+  it("app tab 仍显示目录里的名字（走 i18n：`appNameOf`）；目录里没有就显示 id（不编）", () => {
     const app = WORKBENCHES.find((w) => w.id === "doc-viewer")!;
     expect(labelOfTab({ id: "t", target: { kind: "app", appId: "doc-viewer" } }, WORKBENCHES, "X")).toBe(
-      app.name,
+      appNameOf(app),
     );
     expect(
       labelOfTab({ id: "t", target: { kind: "app", appId: "gone" } }, WORKBENCHES, "X"),
