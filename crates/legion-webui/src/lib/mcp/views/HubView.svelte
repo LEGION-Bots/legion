@@ -14,8 +14,10 @@
    * server 自报的名字 / 描述 / 图标都是**宣传材料**。这里只用来「让人挑」，
    * 永远不进 agent 的 context。界面上也标了「装完才知道要花多少」。
    */
+  import { untrack } from "svelte";
   import { mcpStore } from "../store.svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import { nextTierOfWindow, tierOfWindow, type Tier } from "$lib/layout/columns";
   import {
     ALL_INSTALLS,
     DEFAULT_SOURCE,
@@ -76,6 +78,35 @@
   let counts = $derived(countBySource(mcpStore.hubEntries));
   let kinds = $derived(installKinds(mcpStore.hubEntries));
   let kindCounts = $derived(countByInstall(mcpStore.hubEntries));
+
+  /**
+   * ⭐ **窄屏响应式（2026-12-17）**：窗口落到 `small` 档（< 641，走
+   * `lib/layout/columns.ts` 同一套阈值）时，左侧来源竖栏改为顶部一条
+   * 横向来源带——不另写 @media 断点，跟外壳用同一套 window 档位。
+   *
+   * 为什么必须收：168px 竖栏 + 288px 最小卡 + 主区 padding = ~488，
+   * 窗口 480 时主区只剩 ~240，卡片会横向溢出。
+   */
+  let winW = $state(0);
+  let tier = $state<Tier | null>(null);
+
+  $effect(() => {
+    const update = () => (winW = window.innerWidth);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
+
+  $effect(() => {
+    const w = winW;
+    if (w <= 0) return;
+    const prev = untrack(() => tier);
+    const next = nextTierOfWindow(prev, w);
+    if (next !== prev) tier = next;
+  });
+
+  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
+  const stackSide = $derived(activeTier === "small");
 
   /**
    * ⭐ 按安装方式分组（app store 改造 / 隔断）。
@@ -189,7 +220,7 @@
   }
 </script>
 
-<div class="hub">
+<div class="hub" class:stacked={stackSide}>
   <!--
     ⭐ **左侧源侧栏** —— 按 registry 数据源筛选（app store 改造）。
 
@@ -301,10 +332,13 @@
       {#each grouped as g (g.kind)}
         <!-- 隔断：跟待办「进行中 / 待办 / 已完成」同款——淡分隔线 + 浅灰小标题 + 计数 -->
         <section class="group">
-          <div class="group-h">
-            <Separator class="group-line" />
-            <span class="group-t">{g.label} <i>{g.entries.length}</i></span>
-          </div>
+          <!-- 只有一个分组时标题 + 分隔线不传递任何信息（当前就只有「远程」一种）—— 收起 -->
+          {#if grouped.length > 1}
+            <div class="group-h">
+              <Separator class="group-line" />
+              <span class="group-t">{g.label} <i>{g.entries.length}</i></span>
+            </div>
+          {/if}
           <div class="grid">
         {#each g.entries as e (e.name)}
           <button class="card" onclick={() => mcpStore.openDetail(e)}>
@@ -403,27 +437,64 @@
    *
    * ⭐ 滚动边界下移到 `.scroll`（煊 2026-12-12）：整页不滚，只有卡片滚。
    * 所以侧栏和工具栏都不再需要 sticky —— 它们天然固定。
-   * `height: 100%` 相对 cbody 的 content box（cbody 自己有 padding）。
+   * `height: 100%` 相对 cbody 的 content box（hub 视图下 cbody 的 padding 归零，
+   * 见 McpPanel 的 `.cbody.hub-mode` —— 左右栏各自管自己的内边距）。
    */
   .hub {
     display: flex;
-    gap: var(--sp-4);
     align-items: stretch;
     height: 100%;
   }
 
+  /**
+   * ⭐ 左栏 = 一条**真正的列**（2026-12-17，煊：「左右栏没有明显层次边界」）。
+   *
+   * 跟待办 `.tree` 同款：`border-right` 整高贯穿 + 自己带 padding / 底色。
+   * 以前只有 `gap: 16px` 一条白缝 —— 左右都是白底，没有线、没有底色、
+   * 顶部也不在同一基线上，看起来就是贴在搜索框旁边的一个标签。
+   * 外层 cbody 的 padding 在 hub 视图下归零，这栏才能从 chead 线一直贯到底。
+   */
   .side {
     flex: none;
-    width: 132px;
+    width: 168px;
     display: flex;
     flex-direction: column;
     gap: var(--sp-hair);
+    border-right: 1px solid var(--border-soft);
+    background: var(--pane);
+    padding: var(--sp-3) var(--sp-2);
   }
 
   .side-h {
     font-size: var(--fs-label);
     color: var(--text-4);
     padding: 0 var(--sp-2) var(--sp-1);
+  }
+
+  /* ── 窄屏（small 档）：左栏收成顶部一条来源带 ── */
+  .hub.stacked {
+    flex-direction: column;
+  }
+
+  .hub.stacked .side {
+    width: auto;
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    border-right: 0;
+    border-bottom: 1px solid var(--border-soft);
+    padding: var(--sp-2) var(--sp-4);
+  }
+
+  .hub.stacked .side-h {
+    padding: 0 var(--sp-1) 0 0;
+  }
+
+  .hub.stacked .side :global(.side-item) {
+    width: auto;
+    padding: var(--sp-1) var(--sp-2);
   }
 
   /**
@@ -517,8 +588,8 @@
     position: relative;
     z-index: 1;
     border-bottom: 1px solid var(--border-soft);
-    /* spacing-exempt: 8px 是筛选条到分隔线的呼吸位，不是间距刻度 */
-    padding-bottom: 8px;
+    /* 主区自己的内边距：顶 12 跟左栏顶对齐，左右 16，底 8 呼吸位 */
+    padding: var(--sp-3) var(--sp-4) var(--sp-2);
     box-shadow: var(--shadow-seg);
   }
 
@@ -531,6 +602,8 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* 内边距从 cbody 挪到这里：工具栏自己带 padding，滚动区内容也留一份 */
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
   }
 
   .search-row {

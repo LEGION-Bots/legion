@@ -214,7 +214,10 @@
     </div>
 
     <!-- ── 内容区 ── -->
-    <div class="cbody">
+    <div
+      class="cbody"
+      class:hub-mode={mcpStore.view === "hub" && !mcpStore.detailTarget}
+    >
       {#if mcpStore.view === "hub"}
         {#if mcpStore.detailTarget}
           <!-- 产品页：点发现页卡片下钻进来的独立页，不是对话框 -->
@@ -286,5 +289,14 @@
     overflow-y: auto;
     /* spacing-exempt: 18px 对齐标题（PlatformPanel 硬约束） */
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  }
+
+  /**
+   * 发现页（HubView）自己管左右栏边界：外层 padding 归零，左栏的
+   * `border-right` 才能从 chead 线一直贯到面板底（跟待办左树同一套）。
+   * 产品页（ServerDetail）不走这条，仍然用上面的通用 padding。
+   */
+  .cbody.hub-mode {
+    padding: 0;
   }
 </style>

@@ -2637,7 +2637,11 @@ const drafts = createDraftStore();
     -->
     {#if platformModule}
       {@const Module = platformModule}
-      <div class="flex min-h-0 flex-1 overflow-hidden p-2">
+      <!--
+        平台模块铺满内容区（不留 p-2 边距，2026-12-17 煊定）：「系统模块 ui 容器」
+        的 8px 外边去了，模块自己的左右栏边界才能贴到内容区外缘（见 HubView/McpPanel）。
+      -->
+      <div class="flex min-h-0 flex-1 overflow-hidden">
         <Module />
       </div>
     {:else}
