@@ -30,6 +30,20 @@
  */
 
 export const zh = {
+  /**
+   * 跨域通用文案（基础组件 `components/ui/*` 用的那几个 —— 不属于任何功能域）。
+   *
+   * ⭐ #1555：shadcn 基座里的 Close / More 原来写死英文，中文界面下读屏器念英文。
+   */
+  common: {
+    /** 关闭（对话框 / 抽屉那个 ✕ 的无障碍名称，以及底部「关闭」按钮） */
+    close: "关闭",
+    /** 更多（面包屑省略号的无障碍名称） */
+    more: "更多",
+    /** 面包屑导航的无障碍名称（`<nav aria-label>`，不是可见文案） */
+    breadcrumb: "面包屑",
+  },
+
   /* ⭐ 布局（issue 297：三栏可拖） */
   layout: {
     resizeWorkbench: "拖动调整工作台宽度",
@@ -61,6 +75,11 @@ export const zh = {
     chiefGroup: "总协调",
     /** 顶部团队切换下拉的分组标签 */
     workspace: "工作区",
+    /** 侧栏触发按钮的无障碍名称（图标按钮没有文字 —— 读屏靠这句） */
+    toggle: "收起 / 展开侧栏",
+    /** 窄屏抽屉形态：读屏用的标题 / 说明（`Sheet.Header class="sr-only"`，不上屏） */
+    mobileTitle: "侧栏",
+    mobileDescription: "显示窄屏下的侧栏",
   },
 
   /** agent（= 会话，一个 agent 永远同一个会话）*/
@@ -481,7 +500,20 @@ export const zh = {
     launchHint: "点一个应用，就在这一栏里打开它",
     /** 目录为空（连夹具都没有 —— 正常不会发生，但不能编） */
     launchEmpty: "还没有可用的应用",
-    /** 启动台里每个 app 卡片上没有额外文案，靠 name + src */
+    /**
+     * 应用目录里**内建 app** 的卡片文案（#1555）。
+     *
+     * 目录（`workbench/fixtures.ts`）里的内建条目只填 `nameKey` / `srcKey`，
+     * 文案只在这里一份 —— 从前写死在目录数据里，切英文仍是中文。
+     * 外部 MCP app 的 name/src 由 server 给、译不了，走 `Workbench.name` / `.src` 原样显示。
+     */
+    catalog: {
+      docName: "交付",
+      docSrc: "内置 · Agent 交付产物查看",
+      browserName: "浏览器",
+      browserSrc: "内置 · 实时看这个伙伴的浏览器画面",
+    },
+    /** 启动台里每个 app 卡片上没有额外文案，靠名字 + 描述（`appNameOf` / `appSrcOf`，#1555） */
     /** tab 条右侧的 ＋ */
     addTab: "新标签页",
     /** ⚠️ 0 tab 时 ＋ 置灰的原因 —— 必须能解释，否则像个坏按钮 */
@@ -660,6 +692,9 @@ export const zh = {
     pageOf: (page: number, total: number) => `第 ${page} / ${total} 页`,
     /** 缩放 */
     zoom: (pct: number) => `${pct}%`,
+    /** 缩放按钮的无障碍名称（两个图标按钮只有 − / +，读屏靠这句） */
+    zoomOut: "缩小",
+    zoomIn: "放大",
     /** 关掉文档 */
     close: "关掉文档",
     /** 已经在外部浏览器里打开了 */

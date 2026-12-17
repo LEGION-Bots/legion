@@ -37,23 +37,25 @@ export const WORKBENCHES: Workbench[] = [
     id: "doc-viewer",
     // 2026-12-16 改名：「文档」→「交付」。—— 这个栏现在不只装文档：
     // 视频 / 音频 / 图片 这些 agent 交付产物也在这里看。
-    name: "交付",
+    // ⭐ #1555：内建 app 的名称 / 描述**不写在这里**（以前写死中文，切英文还是中文）
+    //    → 放 `dock.catalog.*`（`i18n` 两份表），这里只填 key，渲染走 `appNameOf()` / `appSrcOf()`
+    nameKey: "docName",
     // ⭐ 图标，不是字（2026-11-29）—— 原来这里是 `badge: "文"`，方框里一个字
     //    只说了「这里有个东西」，没说是什么。
     icon: FileText,
     // ⚠️ 这行字会显示在启动台的卡片上 —— 说真话，别写成营销词。
     //    ⚠️ 2026-12-16 煊：「描述不要写这么多、纠结」—— 一句话说清这个栏是干什么的。
-    src: "内置 · Agent 交付产物查看",
+    srcKey: "docSrc",
     mount: { kind: "builtin", app: "doc-viewer" },
   },
   {
     id: "browser-cast",
-    name: "浏览器",
+    nameKey: "browserName",
     // ⭐ 图标/名字按煊 2026-12-13 定：用 Globe（浏览器语义），名字直接叫「浏览器」。
     //    这个 app 现在既能看也能操作（点/滚/打字/拖拽都回到同一浏览器），
     //    不再是早先「MJPEG 只读画面」那一档 —— 描述别再说只读。
     icon: Globe,
-    src: "内置 · 实时看这个伙伴的浏览器画面",
+    srcKey: "browserSrc",
     mount: { kind: "builtin", app: "browser-cast" },
   },
 ];
@@ -76,6 +78,7 @@ export const WORKBENCHES: Workbench[] = [
  * 那个用法是**合法**的 —— mock 的职责就是"让快通道能跑"。
  * 但**真实现绝不许读它**：判据是「这个值是从磁盘扫出来的，还是编的」。
  */
+// i18n-exempt-start: #1555 夹具假数据（测试样本；界面绝不读它，只有 mock-adapter 的 listAgents 用）
 export const AGENTS: Agent[] = [
   {
     id: "adai",
@@ -95,6 +98,7 @@ export const AGENTS: Agent[] = [
     openTabs: ["doc-viewer"],
   },
 ];
+// i18n-exempt-end
 // ⚠️ **删掉的第三条「小月」**（2026-10-24）：
 //
 // 真实 `~/.legion/profiles/` 里**只有 `adai` 和 `er`**，没有第三个。

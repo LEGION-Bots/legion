@@ -36,6 +36,8 @@
 
 import { describe, expect, it } from "vitest";
 import { WORKBENCHES } from "./fixtures";
+import { appNameOf, appSrcOf } from "./model";
+import { applyLocaleChoice, getLocaleChoice } from "$lib/i18n/index.svelte";
 
 /**
  * 明显是「写」的工具名前缀 / 词干。
@@ -98,8 +100,53 @@ describe("工作台目录 —— 结构约束", () => {
     for (const w of WORKBENCHES) {
       if (w.mount?.kind !== "builtin") continue;
       // 内建 app 的界面是我们自己的组件，它**不连任何 server**
-      expect(w.src).not.toMatch(/server\s*[:：]/i);
+      expect(appSrcOf(w)).not.toMatch(/server\s*[:：]/i);
     }
+  });
+});
+
+/**
+ * ⭐ #1555：内建 app 的卡片文案走 i18n。
+ *
+ * 煊真机报的：右栏启动台「文档 / 浏览器」那两张卡片切英文仍是中文。
+ * 根因：`name` / `src` 写死在 `fixtures.ts`，而那个文件在 `check:i18n` 的豁免表里
+ * （豁免的初衷是「夹具假数据」，但这份目录已经是**真 UI 数据源**了）。
+ *
+ * ⇒ 修法：目录里内建条目只填 `nameKey` / `srcKey`，文案搬进 `dock.catalog`；
+ *    渲染走 `appNameOf` / `appSrcOf`。外部 MCP app 的名字由 server 给、译不了 ⇒ 原样用 `name`。
+ */
+describe("内建 app 的卡片文案走 i18n（#1555）", () => {
+  it("内建 app 只填 nameKey / srcKey，不写字面 name / src（中文只留 zh.ts 一份）", () => {
+    for (const w of WORKBENCHES) {
+      if (w.mount?.kind !== "builtin") continue;
+      expect(w.name, `${w.id}: 内建 app 不该同时写 name（字面文案只能有一份）`).toBeUndefined();
+      expect(w.src, `${w.id}: 内建 app 不该同时写 src`).toBeUndefined();
+      expect(w.nameKey, `${w.id}: 缺 nameKey`).toBeTruthy();
+      expect(w.srcKey, `${w.id}: 缺 srcKey`).toBeTruthy();
+    }
+  });
+
+  it("切语言 ⇒ 启动台卡片的名字 / 描述跟着变（报的就是「切英文仍是中文」）", () => {
+    const doc = WORKBENCHES.find((w) => w.id === "doc-viewer")!;
+    const prev = getLocaleChoice();
+    try {
+      applyLocaleChoice("zh");
+      expect(appNameOf(doc)).toBe("交付");
+      expect(appSrcOf(doc)).toBe("内置 · Agent 交付产物查看");
+
+      applyLocaleChoice("en");
+      expect(appNameOf(doc)).toBe("Delivery");
+      expect(appSrcOf(doc)).toBe("Built-in · Agent deliverables viewer");
+    } finally {
+      // 还原全局语言 —— 别把同进程里别的测试带偏
+      applyLocaleChoice(prev);
+    }
+  });
+
+  it("外部 MCP app（没有 key）原样用 name / src —— 译不了不等于丢", () => {
+    const ext = { id: "ext", name: "Third-party app", src: "MCP · demo" };
+    expect(appNameOf(ext)).toBe("Third-party app");
+    expect(appSrcOf(ext)).toBe("MCP · demo");
   });
 });
 

@@ -22,6 +22,13 @@
 import type { Messages } from "./zh";
 
 export const en: Messages = {
+  /* Cross-domain text used by the base components (`components/ui/*`) — #1555 */
+  common: {
+    close: "Close",
+    more: "More",
+    breadcrumb: "breadcrumb",
+  },
+
   /* ⭐ Layout (issue 297: resizable columns) */
   layout: {
     resizeWorkbench: "Drag to resize the workbench",
@@ -46,6 +53,9 @@ export const en: Messages = {
     chiefGroup: "Chief",
     /** 顶部团队切换下拉的分组标签 */
     workspace: "Workspace",
+    toggle: "Toggle sidebar",
+    mobileTitle: "Sidebar",
+    mobileDescription: "Displays the mobile sidebar.",
   },
 
   agent: {
@@ -273,6 +283,13 @@ export const en: Messages = {
     launchTitle: "Open an app",
     launchHint: "Pick an app to open it in this column",
     launchEmpty: "No apps available yet",
+    /** Built-in app card text (#1555) — the catalogue holds keys only */
+    catalog: {
+      docName: "Delivery",
+      docSrc: "Built-in · Agent deliverables viewer",
+      browserName: "Browser",
+      browserSrc: "Built-in · Live view of this partner's browser",
+    },
     addTab: "New tab",
     addTabDisabled: "You're already on the launchpad — just pick an app below",
     closeTab: "Close this tab",
@@ -368,6 +385,8 @@ export const en: Messages = {
     inkNoText: "(freehand, no text)",
     pageOf: (page, total) => `Page ${page} / ${total}`,
     zoom: (pct) => `${pct}%`,
+    zoomOut: "Zoom out",
+    zoomIn: "Zoom in",
     close: "Close document",
     openedExternal: (browser) => `Opened in ${browser}`,
     someBrowser: "the browser",

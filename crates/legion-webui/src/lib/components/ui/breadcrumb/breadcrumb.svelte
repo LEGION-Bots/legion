@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { WithElementRef } from "$lib/utils.js";
 	import { cn } from "$lib/utils.js";
+	import { t } from "$lib/i18n/index.svelte";
 	import type { HTMLAttributes } from "svelte/elements";
 
 	let {
@@ -14,7 +15,7 @@
 <nav
 	bind:this={ref}
 	data-slot="breadcrumb"
-	aria-label="breadcrumb"
+	aria-label={t().common.breadcrumb}
 	class={cn(className)}
 	{...restProps}
 >

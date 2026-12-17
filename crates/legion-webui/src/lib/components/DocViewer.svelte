@@ -575,9 +575,9 @@
         {t().docViewer.pageOf(currentPage, documentStore.info.pages)}
       </span>
       <span class="sep"></span>
-      <button onclick={() => applyZoom(-0.25)} aria-label="zoom out">−</button>
+      <button onclick={() => applyZoom(-0.25)} aria-label={t().docViewer.zoomOut}>−</button>
       <span class="muted zoom">{t().docViewer.zoom(zoomPct)}</span>
-      <button onclick={() => applyZoom(0.25)} aria-label="zoom in">+</button>
+      <button onclick={() => applyZoom(0.25)} aria-label={t().docViewer.zoomIn}>+</button>
       <span class="spacer"></span>
       {#if documentStore.status}
         <span class="status" class:err={documentStore.status.error}>
