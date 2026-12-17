@@ -187,6 +187,28 @@ function looksLikeBinary(dt: DataTransfer): boolean {
 }
 
 /**
+ * 剪贴板是不是 **VS Code 复制的代码**（带 `vscode-editor-data`）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么必须自己拦（#1598：dgc 上那条 uncaught `MilkdownError`）
+ * ══════════════════════════════════════════════════════════════
+ * Milkdown 的 clipboard 插件（`@milkdown/plugin-clipboard`）看到这个类型就走
+ * VS Code 专支：`getNodeFromSchema("code_block", schema)` 建一个 code_block。
+ * 而本输入框的 `cardOnlySchema`（「md 语法一概不转」）里**没有 code_block**
+ * ⇒ 那一下直接抛 `MilkdownError: Cannot get node: code_block from schema.`
+ *
+ * ⇒ 必须在 `makeSmartPaste` 里**先把它接住**（它 `.use()` 在 clipboard 之前，
+ *   第一个 `handlePaste` 返回 true 的赢），按字面量文本插进去 ——
+ *   跟「md 语法一概不转」同一条判据。
+ *
+ * 只认「这个类型在不在」不 `JSON.parse`：解析坏数据本身也会炸（clipboard 插件里
+ * 就是裸 `JSON.parse`），而我们反正都当文本。
+ */
+export function isVscodeCodeClipboard(dt: Pick<DataTransfer, "getData">): boolean {
+  return (dt.getData("vscode-editor-data") ?? "").length > 0;
+}
+
+/**
  * ⭐ **智能粘贴：剪贴板 → 附件卡片。三级分流（文件 → 图片 → 文本）。**
  *
  * ══════════════════════════════════════════════════════════════
@@ -216,6 +238,10 @@ function looksLikeBinary(dt: DataTransfer): boolean {
  * 而它恰恰是需要走 Rust 的那种。宁可接管后发现真没东西（什么也不插，无害），
  * 也不要放行——放行会让浏览器往 markdown 里插一个 blob:/base64 的 `<img>`，
  * 那会**直接污染存盘内容**。
+ *
+ * ⚠️ 例外（#1598）：剪贴板带 `vscode-editor-data` ⇒ **不放行**（见上面的
+ *   `isVscodeCodeClipboard`）——放行会落到 Milkdown clipboard 插件的 code_block
+ *   分支，而 schema 里没那个节点 ⇒ 抛错。
  */
 export function makeSmartPaste(sink: PasteSink) {
   return $prose(
@@ -231,11 +257,13 @@ export function makeSmartPaste(sink: PasteSink) {
             const path = asFilePath(text);
             const binary = looksLikeBinary(dt);
             const hasText = text.trim().length > 0;
+            // VS Code 复制的代码（#1598）—— 放行就会被 clipboard 插件的 code_block 分支炸掉
+            const vscodeCode = isVscodeCodeClipboard(dt);
 
-            // 唯一放行口：**真的是一段普通文本**（不像路径、也没有二进制）
-            if (!binary && !path && hasText) return false;
+            // 唯一放行口：**真的是一段普通文本**（不像路径、也没有二进制、也不是 VS Code 的代码）
+            if (!binary && !path && hasText && !vscodeCode) return false;
 
-            void pasteIntoPlace(sink, path, text);
+            void pasteIntoPlace(sink, path, text, vscodeCode);
             return true;
           },
         },
@@ -248,18 +276,27 @@ export function makeSmartPaste(sink: PasteSink) {
  *
  * 顺序是有意的：
  * 1. **文本就是路径** —— 最便宜的判断，且用户意图最明确（不用跑三步 IPC）
- * 2. **文件** —— Finder 复制；多文件逐个插，顺序按 pasteboard 的
- * 3. **图片** —— 截屏 / 右键复制图像；Rust 侧已落盘成临时 .png
- * 4. **文本兑底** —— 前三级都空（比如剪贴板只有 HTML）
+ * 2. **VS Code 复制的代码** —— 剪贴板自带 text/plain，直接按字面量插；**不能**落到
+ *    Milkdown clipboard 插件的 code_block 分支（schema 里没那个节点，#1598）
+ * 3. **文件** —— Finder 复制；多文件逐个插，顺序按 pasteboard 的
+ * 4. **图片** —— 截屏 / 右键复制图像；Rust 侧已落盘成临时 .png
+ * 5. **文本兑底** —— 前四级都空（比如剪贴板只有 HTML）
  */
 async function pasteIntoPlace(
   sink: PasteSink,
   pathFromText: string | null,
-  rawText: string
+  rawText: string,
+  vscodeCode = false
 ) {
   // ① 粘的就是一条路径（可能带引号）⇒ 直接变卡片
   if (pathFromText) {
     insertPathAsCard(sink, pathFromText);
+    return;
+  }
+
+  // ② VS Code 复制的代码 ⇒ 按字面量文本插（换行由 insertText 变 hardbreak，#1598）
+  if (vscodeCode) {
+    sink.insertText(rawText);
     return;
   }
 
