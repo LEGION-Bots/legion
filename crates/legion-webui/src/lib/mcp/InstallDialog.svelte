@@ -43,6 +43,8 @@
    * legion 这五样**一个都没有实现**。放上来就是又一个「看着能点、点了没用」。
    */
   import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
+  import { getChiefStore } from "$lib/agent/chief.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
@@ -67,6 +69,7 @@
     suggestCommand,
   } from "./model";
   import { mcpStore } from "./store.svelte";
+  import { buildInstallPrompt, planPromptSend } from "./installPrompt";
 
   /** 弹层开着时正在装的是哪一种（`null` = 关着） */
   const target = $derived(mcpStore.installTarget);
@@ -101,17 +104,29 @@
     "data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs";
 
   /**
-   * 「表单 / JSON」两态（#808）。
+   * 三种安装模式（#1604）：题词 / 表单 / JSON。
    *
-   * ⚠️ JSON 态的作用是**填表单**，不是「直接装」：解析完切回表单，
+   * ⚠️ **单一事实源**：tab 的 value、内容分支、footer 都读这一个 `mode`，
+   * 不要再叠第二个布尔（原来是 `jsonMode: boolean`）。
+   *
+   * JSON 态的作用是**填表单**，不是「直接装」：解析完切回表单，
    * 用户能看见填进去的是什么。直接装的话，一份粘错的 JSON 会变成一个
    * 装了但握手失败的 server —— 而界面上从来没显示过它到底装了什么。
    */
-  let jsonMode = $state(false);
+  type InstallMode = "prompt" | "form" | "json";
+  let mode = $state<InstallMode>("form");
   let jsonText = $state("");
   let jsonError = $state<string | null>(null);
   /** 多条时「用了第一个 X（共 N 个）」—— 不让它静默，但文案在 i18n 里 */
   let jsonExtra = $state<{ used: string; total: number } | null>(null);
+
+  /** 题词态（#1604）：Textarea 内容 + 上一次自动拼出来的基线（判「用户改没改过」） */
+  let promptText = $state("");
+  let promptBase = $state("");
+  /** 题词已发给谁（`null` = 还没发）—— 发给之后的回执 */
+  let sent = $state<{ agentId: string; agentName: string; forPublic: boolean } | null>(null);
+  /** 总管（`~/.legion/org.toml` 的 `chief_of_staff`）—— 选「公共」时题词发给它 */
+  const chief = getChiefStore();
 
   let submitting = $state(false);
   let error = $state<string | null>(null);
@@ -211,7 +226,7 @@
     submitting = false;
     error = null;
     done = null;
-    resetJson();
+    resetModes();
     originalCmdLine = null;
     if (cfg.transport.kind === "http") {
       kind = "http";
@@ -256,14 +271,50 @@
     submitting = false;
     error = null;
     done = null;
-    resetJson();
+    resetModes();
   }
 
-  function resetJson(): void {
-    jsonMode = false;
+  function resetModes(): void {
+    mode = "form";
     jsonText = "";
     jsonError = null;
     jsonExtra = null;
+    promptText = "";
+    promptBase = "";
+    sent = null;
+  }
+
+  /**
+   * 把 registry 条目拼成题词（#1604）—— i18n 标签由这里传给纯函数。
+   *
+   * 来源就三个字段：`name` / `title` / `homeUrl`（websiteUrl 经 https 校验后的值）；
+   * 缺 title / websiteUrl 就不拼那一行 —— 不编一个空「主页：」出来。
+   */
+  function promptFor(e: HubEntry, forPublic: boolean): string {
+    const m = t().mcp;
+    return buildInstallPrompt(e, forPublic, {
+      heading: m.installPromptHeading,
+      name: m.installPromptName,
+      title: m.installPromptTitle,
+      home: m.installPromptHome,
+      publicNote: m.installPromptPublicNote,
+    });
+  }
+
+  /**
+   * 换「装给谁」。
+   *
+   * ⚠️ 题词里那句「装到公共」跟着收件人走 —— 但**只在用户没改过题词时**重拼；
+   * 改过了就不动他的字（那已经是用户自己写的话）。
+   */
+  function changeOwner(v: string): void {
+    const next = v === "__public__" ? null : v;
+    if (next === owner) return;
+    owner = next;
+    if (!entry) return;
+    const nextText = promptFor(entry, next === null);
+    if (promptText === promptBase) promptText = nextText;
+    promptBase = nextText;
   }
 
   function fillFrom(e: HubEntry): void {
@@ -273,7 +324,10 @@
     submitting = false;
     error = null;
     done = null;
-    resetJson();
+    resetModes();
+    // ⭐ 题词预填（默认「装给」是公共 ⇒ 带上「装到公共」那句）
+    promptText = promptFor(e, true);
+    promptBase = promptText;
 
     if (e.install.kind === "remote") {
       kind = "http";
@@ -313,6 +367,22 @@
   const willReplace = $derived(
     mcpStore.installed.some((s) => s.id === (owner ? `${owner}.${short}` : short)),
   );
+
+  /**
+   * 题词态：「发给 agent」会发给谁（只用于说明文字）。
+   *
+   * - 选了具体 agent ⇒ 它
+   * - 选「公共」（`owner === null`）⇒ 总管（`~/.legion/org.toml` 的 `chief_of_staff`）
+   * - 所述二者都没有 ⇒ `null`（界面说清楚，不悄悄改发给别人）
+   */
+  const promptTarget = $derived.by(() => {
+    if (owner !== null) {
+      return { id: owner, name: mcpStore.agentOf(owner)?.name ?? owner, isChief: false };
+    }
+    const id = chief.id;
+    if (!id) return null;
+    return { id, name: mcpStore.agentOf(id)?.name ?? id, isChief: true };
+  });
 
   function close(): void {
     mcpStore.closeInstall();
@@ -428,6 +498,42 @@
   }
 
   /**
+   * ⭐ 题词态的「安装」= **把题词发给 agent**（#1604），不是装。
+   *
+   * ⚠️ 这里**不调 `mcpStore.install`** —— 全仓唯一一处 `installMcpServer` 在
+   * `store.svelte.ts` 的 `install()` 里；走了那条路就会落 `~/.legion/mcp/*.toml`。
+   *
+   * 发出去的是 Textarea 里**当时的内容**（可改，改了按改后的发）；发给谁见
+   * `promptTarget`（选公共 ⇒ 总管）。失败不关弹层、不丢已填的字。
+   */
+  async function submitPrompt(): Promise<void> {
+    error = null;
+    // 选「公共」时收件人是总管 —— 组织关系还没读回来就现读一次（不然会误报「没有总管」）
+    if (owner === null && !chief.ready) await chief.load();
+    const plan = planPromptSend({ owner, chiefId: chief.id, text: promptText });
+    if (!plan.ok) {
+      error = plan.reason === "empty" ? t().mcp.installPromptEmpty : t().mcp.installPromptNoChief;
+      return;
+    }
+    submitting = true;
+    let accepted = false;
+    try {
+      const r = await ipc.call("agentSubmitMessage", { agentId: plan.agentId, text: plan.text });
+      accepted = !!r?.accepted;
+      if (!accepted) error = t().mcp.installPromptRejected;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    submitting = false;
+    if (!accepted) return;
+    sent = {
+      agentId: plan.agentId,
+      agentName: mcpStore.agentOf(plan.agentId)?.name ?? plan.agentId,
+      forPublic: plan.forPublic,
+    };
+  }
+
+  /**
    * 把粘贴的 JSON 解析成表单字段。
    *
    * ⚠️ 成功后**切回表单**（不是直接装）：用户得看见填进去的是什么。
@@ -450,7 +556,7 @@
     cmdLine = d.cmdLine;
     rows = d.rows;
     error = null;
-    jsonMode = false;
+    mode = "form";
     // 多条时那句「用了第一个」要留在表单上 —— 不能解析完就把它吃了
     jsonExtra = r.extra;
   }
@@ -497,6 +603,8 @@
           {:else}
             {t().mcp.installOk(done.id, done.tools)}
           {/if}
+        {:else if sent}
+          {t().mcp.installPromptSentTitle(sent.agentName)}
         {:else if editServer}
           {t().mcp.settingsTitle(editServer.name)}
         {:else}
@@ -504,7 +612,7 @@
         {/if}
       </Dialog.Title>
       <!-- ⚠️ registry 那行副标题只在卡片进来时才有；自定义时它会是空的 -->
-      {#if entry && !done}
+      {#if entry && !done && !sent}
         <Dialog.Description>{entry.name}</Dialog.Description>
       {/if}
     </Dialog.Header>
@@ -542,6 +650,19 @@
         <!-- ⚠️ 成功回执上不能写「取消」：东西已经装上了，没有可取消的 -->
         <Button data-testid="mcp-install-close" onclick={close}>{t().mcp.installClose}</Button>
       </Dialog.Footer>
+    {:else if sent}
+      <!-- ⭐ 题词回执（#1604）：发给谁了、怎么发的 —— 没有东西被装到本机 -->
+      <div class="flex flex-col gap-1 py-2 text-sm" data-testid="mcp-install-prompt-sent">
+        <span class="font-medium">{sent.agentId}</span>
+        <span class="text-muted-foreground text-xs">
+          {sent.forPublic
+            ? t().mcp.installPromptSentChief(sent.agentName)
+            : t().mcp.installPromptSent(sent.agentName)}
+        </span>
+      </div>
+      <Dialog.Footer>
+        <Button data-testid="mcp-install-prompt-sent-close" onclick={close}>{t().mcp.installClose}</Button>
+      </Dialog.Footer>
     {:else if editServer && (loading || loadError)}
       <!--
         ⚠️ 读配置期间**不渲染表单** —— 否则先出现一张空表，手快的人能按到保存，
@@ -568,18 +689,72 @@
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
       {#if !editServer}
-      <!-- ⭐ 连体 Tabs（shadcn Tabs.List/Trigger）：tab = 两种**表单**切换（表单视图 / JSON 视图），
-           跟运行方式的 toggle group（切换模式）语义分工；bits-ui 原生输出 tablist/tab/aria-selected。
-           value 受控于 jsonMode（单一事实源），内容分支与 footer 继续读 jsonMode。 -->
-      <Tabs.Root value={jsonMode ? "json" : "form"} onValueChange={(v) => (jsonMode = v === "json")}>
+      <!--
+        ⭐ 三种安装模式（#1604）：题词 / 表单 / JSON。
+        题词是从 registry 条目的 name / title / websiteUrl 拼的 —— 没有条目（自定义）时不出现。
+        连体 Tabs（shadcn Tabs.List/Trigger）：bits-ui 原生输出 tablist/tab/aria-selected。
+        value 受控于 `mode`（单一事实源），内容分支与 footer 继续读它。
+      -->
+      <Tabs.Root
+        value={mode}
+        onValueChange={(v) => (mode = v === "json" ? "json" : v === "prompt" ? "prompt" : "form")}
+      >
         <Tabs.List>
+          {#if entry}
+            <Tabs.Trigger value="prompt" data-testid="mcp-install-tab-prompt"
+              >{t().mcp.installTabPrompt}</Tabs.Trigger
+            >
+          {/if}
           <Tabs.Trigger value="form" data-testid="mcp-install-tab-form">{t().mcp.installTabForm}</Tabs.Trigger>
           <Tabs.Trigger value="json" data-testid="mcp-install-tab-json">{t().mcp.installTabJson}</Tabs.Trigger>
         </Tabs.List>
       </Tabs.Root>
       {/if}
 
-      {#if jsonMode}
+      {#if mode === "prompt" && entry}
+        <!--
+          ⭐ 题词态（#1604）：「让 agent 去装」—— 不写任何 toml。
+          Textarea 预填 registry 的 name / title / websiteUrl，可编辑；点「发给 agent」
+          把当时的内容当一条用户消息发给选中的 agent（公共 ⇒ 总管）。
+        -->
+        <div class="flex flex-col gap-2 py-1" data-testid="mcp-install-prompt-pane">
+          <Field.FieldGroup class="max-h-[66vh] gap-4 overflow-y-auto py-1 pr-1">
+            <!-- 装给谁（题词态：说明发给谁） -->
+            <Field.Field>
+              <Field.FieldLabel>{t().mcp.installOwner}</Field.FieldLabel>
+              {@render ownerToggle()}
+              <Field.FieldDescription data-testid="mcp-install-prompt-target">
+                {#if promptTarget === null}
+                  {t().mcp.installPromptNoChief}
+                {:else if promptTarget.isChief}
+                  {t().mcp.installPromptToChief(promptTarget.name)}
+                {:else}
+                  {t().mcp.installPromptToAgent(promptTarget.name)}
+                {/if}
+              </Field.FieldDescription>
+            </Field.Field>
+            <Field.Field>
+              <Field.FieldLabel for="mcp-install-prompt-text">{t().mcp.installPromptLabel}</Field.FieldLabel>
+              <Textarea
+                id="mcp-install-prompt-text"
+                class="min-h-40 text-xs"
+                bind:value={promptText}
+                placeholder={t().mcp.installPromptPlaceholder}
+                data-testid="mcp-install-prompt-text"
+              />
+              <Field.FieldDescription>{t().mcp.installPromptHint}</Field.FieldDescription>
+            </Field.Field>
+            {#if error}
+              <div
+                class="border-destructive/40 bg-destructive/5 text-destructive rounded-md border p-2 text-xs whitespace-pre-wrap"
+                data-testid="mcp-install-error"
+              >
+                {error}
+              </div>
+            {/if}
+          </Field.FieldGroup>
+        </div>
+      {:else if mode === "json"}
         <div class="flex flex-col gap-2 py-1">
           <!-- ⚠️ 必须用基元：裸 <textarea> 会让裸元素闸门变红（基元在 components/ui/） -->
           <Textarea
@@ -702,28 +877,7 @@
               {owner ? (mcpStore.agentOf(owner)?.name ?? owner) : t().mcp.installOwnerPublic}
             </span>
           {:else}
-          <ToggleGroup.Root
-            type="single"
-            value={owner ?? "__public__"}
-            onValueChange={(v) => v && (owner = v === "__public__" ? null : v)}
-            spacing={2}
-            class="bg-muted flex-wrap justify-start rounded-lg p-1"
-          >
-            <ToggleGroup.Item value="__public__" size="sm" class={toggleOnCls} data-testid="mcp-install-owner-public"
-              >{t().mcp.installOwnerPublic}</ToggleGroup.Item
-            >
-            {#each mcpStore.agents as a (a.id)}
-              <ToggleGroup.Item
-                value={a.id}
-                size="sm"
-                class={toggleOnCls + " gap-1.5"}
-                data-testid="mcp-install-owner-{a.id}"
-              >
-                <AgentAvatar avatar={a.avatar} fallback={avatarOf(a.name)} size={16} canFollow={false} />
-                {a.name}
-              </ToggleGroup.Item>
-            {/each}
-          </ToggleGroup.Root>
+            {@render ownerToggle()}
           {/if}
           <!--
             ⚠️ **判据在前，解释在后**：`文件：` 那行是「装到哪了」的唯一依据，
@@ -761,13 +915,17 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="outline" onclick={jsonMode ? () => (jsonMode = false) : close}
+        <Button variant="outline" onclick={mode !== "form" ? () => (mode = "form") : close}
           >{t().mcp.installCancel}</Button
         >
-        {#if jsonMode}
+        {#if mode === "json"}
           <Button data-testid="mcp-install-json-apply" onclick={applyJson}
             >{t().mcp.installJsonApply}</Button
           >
+        {:else if mode === "prompt" && entry}
+          <Button disabled={submitting} data-testid="mcp-install-prompt-submit" onclick={submitPrompt}>
+            {submitting ? t().mcp.installPromptSending : t().mcp.installPromptSubmit}
+          </Button>
         {:else}
           <Button disabled={submitting} data-testid="mcp-install-submit" onclick={submit}>
             {#if editServer}
@@ -781,3 +939,32 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
+
+<!--
+  「装给」选择器 —— 表单态和题词态共用同一份（#1604）。
+  ⚠️ 写在 snippet 里而不是抄两遍：两处一旦漂移，题词和表单就会对「装给谁」给出两个答案。
+-->
+{#snippet ownerToggle()}
+  <ToggleGroup.Root
+    type="single"
+    value={owner ?? "__public__"}
+    onValueChange={(v) => v && changeOwner(String(v))}
+    spacing={2}
+    class="bg-muted flex-wrap justify-start rounded-lg p-1"
+  >
+    <ToggleGroup.Item value="__public__" size="sm" class={toggleOnCls} data-testid="mcp-install-owner-public"
+      >{t().mcp.installOwnerPublic}</ToggleGroup.Item
+    >
+    {#each mcpStore.agents as a (a.id)}
+      <ToggleGroup.Item
+        value={a.id}
+        size="sm"
+        class={toggleOnCls + " gap-1.5"}
+        data-testid="mcp-install-owner-{a.id}"
+      >
+        <AgentAvatar avatar={a.avatar} fallback={avatarOf(a.name)} size={16} canFollow={false} />
+        {a.name}
+      </ToggleGroup.Item>
+    {/each}
+  </ToggleGroup.Root>
+{/snippet}

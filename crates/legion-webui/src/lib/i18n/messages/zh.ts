@@ -2419,6 +2419,36 @@ export const zh = {
     /** 分段控件：表单 / JSON */
     installTabForm: "表单",
     installTabJson: "JSON",
+
+    // ── 题词安装（#1604）──
+    /** 分段控件的第一段：题词（把活儿交给 agent） */
+    installTabPrompt: "题词",
+    installPromptHeading: "帮我安装这个 MCP server：",
+    /** 行首带冒号（全角）—— 冒号归各语言文案自己管 */
+    installPromptName: "名称：",
+    installPromptTitle: "标题：",
+    installPromptHome: "主页：",
+    /** 选「公共」时追加的那段：点名装到公共 */
+    installPromptPublicNote: "装到公共（所有 agent 共用一份配置）。",
+    /** 题词态的「装给」说明 */
+    installPromptToAgent: (name: string) =>
+      "这条题词会发给「" + name + "」，由它自己来装。",
+    installPromptToChief: (name: string) =>
+      "选的是公共 ⇒ 发给总管「" + name + "」，题词里点名装到公共。",
+    installPromptNoChief:
+      "没有总管（org.toml 里没设 chief_of_staff）—— 先设一个总管，或改发给具体 agent。",
+    installPromptLabel: "题词",
+    installPromptPlaceholder: "给 agent 的话",
+    installPromptHint: "点「发给 agent」把上面这段原样发给它 —— 可以改。不会替它装。",
+    installPromptSubmit: "发给 agent",
+    installPromptSending: "正在发…",
+    installPromptEmpty: "题词是空的 —— 写点东西再发",
+    installPromptRejected: "没发出去：后端没有接受这条消息",
+    installPromptSentTitle: (name: string) => "已发给 " + name,
+    installPromptSent: (name: string) =>
+      "题词已作为一条消息发给「" + name + "」，它会在聊天里收到并开始一轮。",
+    installPromptSentChief: (name: string) =>
+      "题词已发给总管「" + name + "」—— 里面点名装到公共。",
     installJsonPlaceholder:
       '粘贴一段 JSON —— README 里的 "mcpServers" 写法，或 registry 里的一条都行',
     /** JSON 态底部的按钮：解析后填进表单（不是直接装） */
