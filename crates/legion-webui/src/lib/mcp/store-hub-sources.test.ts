@@ -36,7 +36,7 @@ vi.mock("$lib/ipc", () => ({
 }));
 
 import { createMcpStore } from "./store.svelte";
-import { ALL_INSTALLS, ALL_SOURCES } from "./model";
+import { ALL_INSTALLS, ALL_SOURCES, ALL_TAGS } from "./model";
 
 function page(names: string[], nextCursor?: string) {
   return {
@@ -181,6 +181,22 @@ describe("loadHub 按订阅源列表取数", () => {
 
     expect(store.hubError).toContain("连不上精选");
     expect(store.hubEntries.map((e) => e.name)).toEqual(["a/one"]);
+  });
+
+  it("⭐ 同词再 loadHub（= 每次切到「连接器」都会调）⇒ 重新打网络、能拿到新上架的", async () => {
+    h.registries = [{ id: "builtin", name: "精选", url: SRC_A, enabled: true }];
+    routes.set(SRC_A, () => jsonResponse(page(["a/one"])));
+
+    const store = createMcpStore();
+    await store.loadHub();
+    expect(store.hubEntries.map((e) => e.name)).toEqual(["a/one"]);
+
+    // registry 上架了一个新的 server，用户切回「连接器」⇒ loadHub 再调一次
+    routes.set(SRC_A, () => jsonResponse(page(["a/one", "b/new"])));
+    await store.loadHub();
+
+    expect(store.hubEntries.map((e) => e.name).sort()).toEqual(["a/one", "b/new"]);
+    expect(h.urls.filter((u) => u.startsWith(SRC_A)).length).toBe(2);
   });
 
   it("搜索词进 URL（服务端搜索）", async () => {
@@ -337,5 +353,60 @@ describe("hubVisible —— 来源 + 安装方式 两条 filter 的合成结果"
     store.setSourceFilter(ALL_SOURCES);
     store.setInstallFilter(ALL_INSTALLS);
     expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two"]);
+  });
+});
+
+describe("hubVisible —— 标签筛选（_meta cn.digitego/registry.tags）", () => {
+  function taggedPage(entries: { name: string; tags?: string[] }[]) {
+    return {
+      servers: entries.map((x) => ({
+        server: {
+          name: x.name,
+          description: "d-" + x.name,
+          version: "1.0.0",
+          remotes: [{ type: "streamable-http", url: "https://x/mcp" }],
+        },
+        _meta: {
+          "io.modelcontextprotocol.registry/official": { isLatest: true },
+          "cn.digitego/registry": {
+            auth: "none",
+            ...(x.tags ? { tags: x.tags } : {}),
+          },
+        },
+      })),
+      metadata: {},
+    };
+  }
+
+  it("筛标签只剩带该标签的；没打标签的不匹配；换数据后死筛选回全部", async () => {
+    h.registries = [{ id: "builtin", name: "精选", url: SRC_A, enabled: true }];
+    routes.set(SRC_A, () =>
+      jsonResponse(
+        taggedPage([
+          { name: "a/one", tags: ["文档", "搜索"] },
+          { name: "b/two", tags: ["搜索"] },
+          { name: "c/three" },
+        ]),
+      ),
+    );
+
+    const store = createMcpStore();
+    await store.loadHub();
+    expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two", "c/three"]);
+
+    store.setTagFilter("搜索");
+    expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two"]);
+
+    store.setTagFilter(ALL_TAGS);
+    expect(store.hubVisible.map((e) => e.name).sort()).toEqual(["a/one", "b/two", "c/three"]);
+
+    // 换一批数据（新词 / 源变了）：当前选的标签不在新数据里 ⇒ 重置回「全部」
+    store.setTagFilter("文档");
+    routes.set(SRC_A, () =>
+      jsonResponse(taggedPage([{ name: "c/three" }])),
+    );
+    await store.loadHub();
+    expect(store.tagFilter).toBe(ALL_TAGS);
+    expect(store.hubVisible.map((e) => e.name)).toEqual(["c/three"]);
   });
 });

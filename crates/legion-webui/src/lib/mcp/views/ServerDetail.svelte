@@ -34,6 +34,7 @@
   import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
   import type { HubEntry } from "../hub/types";
+  import { authBadgeLabel } from "../model";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import * as Card from "$lib/components/ui/card/index.js";
@@ -89,6 +90,11 @@
 
   function needsCredential(e: HubEntry): boolean {
     return e.env.some((v) => v.required || v.secret);
+  }
+
+  /** registry 登记的认证方式（纯展示；未知值原文，没声明返回 undefined） */
+  function authLabel(e: HubEntry): string | undefined {
+    return authBadgeLabel(e.auth, t().mcp);
   }
 
   /**
@@ -187,6 +193,9 @@
       {#if entry.version !== "unknown"}
         <Badge variant="secondary">{t().mcp.detailVersion} {entry.version}</Badge>
       {/if}
+      {#if authLabel(entry)}
+        <Badge variant="outline" title={t().mcp.authHint}>{authLabel(entry)}</Badge>
+      {/if}
       <!--
         ⚠️ 内置源（`builtin` = 「精选」/ dgc 自营 registry）对用户隐藏（煊 2026-12-16）——
         这条不显示。自定义源显示它自己的名字（订阅源列表里找，找不到才退回 id）。
@@ -220,6 +229,13 @@
             </div>
           </div>
           <p class="desc">{entry.description || "—"}</p>
+          {#if entry.tags && entry.tags.length > 0}
+            <div class="hero-tags">
+              {#each entry.tags as tag (tag)}
+                <Badge variant="outline">{tag}</Badge>
+              {/each}
+            </div>
+          {/if}
           {#if needsCredential(entry)}
             <span class="cred">
               <LockIcon data-icon="inline-start" />
@@ -404,6 +420,12 @@
     margin-top: var(--sp-3);
     font-size: var(--fs-meta);
     color: var(--text-3);
+  }
+  .hero-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-top: var(--sp-3);
   }
 
   /* 右操作区 —— 安装主按钮 + 分隔 + 外链按钮 */

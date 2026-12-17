@@ -47,33 +47,24 @@
   }
 
   /**
-   * 当前视图的计数 —— 内容头左侧「发现 · 2 个」那个数。
+   * ⭐ 每次切到「连接器」（面板重新挂载）都拉一次发现数据（2026-12-17 煊）。
    *
-   * ⚠️ 2026-12-17：以前只给已安装 / 订阅两栏用（tab 上的数字），发现那栏故意不给
-   * （搜索 / 筛选时它会变）。现在它是**内容头标题旁的计数**（跟待办「任务 103 项」
-   * 同一个语法）—— 变的那个正是当前内容区里真有几条，本来就该跟着变。
-   */
-  function viewCount(v: McpView): number {
-    // ⚠️ 用 `hubVisible` 不是 `hubEntries` —— 后者没过来源 / 安装方式筛选
-    if (v === "hub") return mcpStore.hubVisible.length;
-    // ⚠️ 用 `installedVisible` 不是 `installed` —— 后者含内置的（stopwatch / demo），
-    //    那些不出现在列表里，计数带它们就是「说 10 个只显示 8 个」。
-    if (v === "installed") return mcpStore.installedVisible.length;
-    // ⚠️ 真源数，不是 `FAKE_SOURCES.length`（那是写死的 3 —— 截图里那个假「订阅 3」）
-    // ⚠️ 只数用户看得到的（自定义源）—— 内置「精选」隐藏了，不计数
-    return mcpStore.customRegistries.length;
-  }
-
-  /**
-   * 首次打开拉一次发现数据。
+   * ## 为什么不是「只拉第一次」
    *
-   * ⚠️ 别放 `$effect` —— 那样每次视图切换都会重拉。
-   * 只在挂载时拉，用户点「刷新」才重拉。
+   * 以前是 `if (hubEntries.length === 0) loadHub()` —— `mcpStore` 是模块级单例，
+   * 发现数据一旦拉过就一直留在内存里。后果：dgc registry 上架了新 server，
+   * 用户不重启 App / 不换搜索词就**永远看不到**（发现页没有刷新按钮）。
+   * 也没有 TTL 可等 —— 那套「过期」实际就是 App 重启。
+   *
+   * ⇒ 改成每次挂载都刷一次（用户从侧栏切到「连接器」就刷新）。
+   * 同词刷新时 `loadHub` 保留旧列表不清空（不闪空），`inFlightQuery`
+   * 防并发重入（上一次没回来不会叠第二次）。
+   *
+   * ⚠️ 别放 `$effect` —— 那样每次内部状态变化都会重拉（还有自激风险，
+   * 见 `setView` 里那段注释）。挂在 `onMount` 上：时机是「面板被挂上了」。
    */
   onMount(() => {
-    if (mcpStore.hubEntries.length === 0) {
-      void mcpStore.loadHub();
-    }
+    void mcpStore.loadHub();
     /*
      * ⭐ **已安装也要在挂载时拉**（#473 / S3）。
      *
@@ -159,20 +150,13 @@
 
 <PlatformPanel title={t().mcp.title}>
   <div class="wrap">
-    <!-- ── 内容区头部：左 = 当前视图名 + 计数；右 = 三视图切换 + 操作 ── -->
+    <!-- ── 内容区头部：左 = 三视图切换；右 = 操作 ── -->
     <div class="chead">
       <!--
-        ⭐ 2026-12-17（煊拍板方案 B）：内容头左侧 = 当前视图名 + 计数
-        （语法同待办「任务 103 项」）；视图切换挪到右上。
-      -->
-      <span class="ct">{viewLabel(mcpStore.view)}</span>
-      <span class="cc">{t().mcp.serverCount(viewCount(mcpStore.view))}</span>
-      <span class="sp"></span>
-
-      <!--
+        ⭐ 2026-12-17（煊）：视图切换挪到内容头**左侧**，去掉「发现」「已安装」「订阅」
+        那种视图名标题 —— tab 本身就是标题，再写一遍是多余的。计数也不要了。
         视图切换用 shadcn ToggleGroup —— 跟待办的「列表 / 看板」同一层、同一个材质。
         原来的 .seg/.tab 是手搓裸 button（煊 2026-12-12：「按钮怪怪的，不像 shadcn」）。
-        ⚠️ 计数不在这里（以前挂在已安装 / 订阅两项上）—— 它在左侧标题旁，只报当前这一栏。
       -->
       <ToggleGroup.Root
         type="single"
@@ -191,6 +175,8 @@
           </ToggleGroup.Item>
         {/each}
       </ToggleGroup.Root>
+
+      <span class="sp"></span>
 
       <!--
         ⭐ 「自定义连接器」从发现页搜索行挪到这里（煊 2026-12-12：顶栏右侧，
@@ -281,20 +267,6 @@
     /* spacing-exempt: 18px 是 PlatformPanel 的硬约束（跟标题文字对齐），不是间距刻度 */
     padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-4);
     border-bottom: 1px solid var(--border-soft);
-  }
-
-  /* 内容头左侧的视图名 + 计数 —— 跟待办 `.ct` / `.cc` 同一套尺度 */
-  .ct {
-    color: var(--text-1);
-    font-size: 15px;
-    font-weight: var(--fw-strong);
-    white-space: nowrap;
-  }
-
-  .cc {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    white-space: nowrap;
   }
 
   .sp {

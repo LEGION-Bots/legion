@@ -1577,6 +1577,14 @@ export const en: Messages = {
     loadingMore: "Loading…",
     loadedCount: (n: number) => n + " loaded",
     needsCredential: "Requires credentials to install",
+    /** registry-declared auth method badge (display only) */
+    authOAuth: "OAuth",
+    authDgcToken: "dgc token",
+    authApiKey: "API Key",
+    authNone: "No auth",
+    authHint: "Auth method declared in the registry (display only; actual sign-in is probed at runtime)",
+    /** Discover tag filter group label */
+    tagLabel: "Tags",
     /** Built-in source (dgc registry) label in the discover source filter */
     sourceDefault: "Default",
     add: "Add",

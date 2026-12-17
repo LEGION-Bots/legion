@@ -40,6 +40,7 @@ const SOURCE_ID = "builtin";
  */
 type Fixture = Omit<HubEntry, "author">;
 
+// i18n-exempt-start: 夹具假数据 —— tags / 描述都是 registry 里的**数据**，不是界面文案
 const FROM_REGISTRY: Fixture[] = [
   {
     name: "ai.adside/adside",
@@ -47,6 +48,7 @@ const FROM_REGISTRY: Fixture[] = [
     description:
       "Adside MCP server — manage ad campaigns, creatives and analytics from your AI client.",
     version: "1.0.0",
+    // 逐字真值条目不编 auth/tags（那是 fixture 里其他条目的演示字段）
     install: { kind: "remote", url: "https://api.adside.ai/mcp", transport: "http" },
     // 真值：`isRequired: true`, `isSecret: true` —— 装之前必须有 token。
     // ⚠️ 这类值走 **HTTP 头**，不是环境变量。
@@ -100,6 +102,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Up-to-date documentation and code examples for any library, injected straight into your prompt.",
     version: "2.1.0",
+    auth: "none",
+    tags: ["文档", "搜索"],
     install: { kind: "remote", url: "https://mcp.context7.com/mcp", transport: "http" },
     env: [
       {
@@ -122,6 +126,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Repositories, issues, pull requests, Actions and code search on GitHub.",
     version: "0.27.0",
+    auth: "api-key",
+    tags: ["开发", "代码"],
     install: {
       kind: "remote",
       url: "https://api.githubcopilot.com/mcp",
@@ -146,6 +152,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Issues, errors and traces from Sentry, plus Seer's analysis — sign in with OAuth on first use.",
     version: "1.4.2",
+    auth: "OAuth",
+    tags: ["监控", "告警"],
     install: { kind: "remote", url: "https://mcp.sentry.dev/mcp", transport: "http" },
     env: [],
     source: SOURCE_ID,
@@ -157,6 +165,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Find, create and update Linear issues, projects and comments.",
     version: "1.2.0",
+    auth: "OAuth",
+    tags: ["项目管理"],
     install: { kind: "remote", url: "https://mcp.linear.app/mcp", transport: "http" },
     env: [],
     source: SOURCE_ID,
@@ -168,6 +178,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Search and edit pages and databases in your Notion workspace.",
     version: "1.0.3",
+    auth: "OAuth",
+    tags: ["文档", "知识库"],
     install: { kind: "remote", url: "https://mcp.notion.com/mcp", transport: "http" },
     env: [],
     source: SOURCE_ID,
@@ -179,6 +191,8 @@ const BY_DOCS: Fixture[] = [
     description:
       "Repositories, issues, pull requests and code search on a self-hosted Gitea instance.",
     version: "0.9.0",
+    auth: "api-key",
+    tags: ["开发"],
     // 自建实例 ⇒ URL 是按自己域名填的，不是固定地址（P3 界面要能表达这种）
     install: {
       kind: "remote",
@@ -252,6 +266,8 @@ const BY_DOCS: Fixture[] = [
     title: "Fetch",
     description: "Fetch a web page and convert it to Markdown.",
     version: "2025.4.7",
+    auth: "none",
+    tags: ["搜索"],
     install: {
       kind: "package",
       registryType: "pypi",
@@ -262,6 +278,7 @@ const BY_DOCS: Fixture[] = [
     isLatest: true,
   },
 ];
+// i18n-exempt-end
 
 /** 12 条：2 条逐字真值 + 10 条按文档。顺序稳定（界面快照别抖） */
 const FIXTURES: HubEntry[] = [...FROM_REGISTRY, ...BY_DOCS].map((e) => ({

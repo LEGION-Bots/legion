@@ -19,11 +19,14 @@
   import {
     ALL_INSTALLS,
     ALL_SOURCES,
+    ALL_TAGS,
     DEFAULT_SOURCE,
+    authBadgeLabel,
     countByInstall,
     countBySource,
     installKind,
     installKinds,
+    tagOptions,
   } from "../model";
   import type { HubEntry } from "../hub/types";
   import type { InstallKind } from "../model";
@@ -59,7 +62,10 @@
         : t().mcp.searchNoMatchLocal(q, mcpStore.hubScanned);
     }
     // 没搜过：是「筛选筛没了」还是「本来就一条都没有」—— 两条都是真话，分开说
-    const narrowed = mcpStore.sourceFilter !== ALL_SOURCES || mcpStore.installFilter !== ALL_INSTALLS;
+    const narrowed =
+      mcpStore.sourceFilter !== ALL_SOURCES ||
+      mcpStore.installFilter !== ALL_INSTALLS ||
+      mcpStore.tagFilter !== ALL_TAGS;
     return narrowed ? t().mcp.filterEmpty : t().mcp.hubEmpty;
   });
 
@@ -85,6 +91,15 @@
    */
   let showSourceFilter = $derived(srcRegs.length > 1);
   let showInstallFilter = $derived(kinds.length > 1);
+
+  /**
+   * 标签筛选（dgc 自营 registry 的 `_meta["cn.digitego/registry"].tags`）。
+   *
+   * 跟来源 / 安装方式同一条纪律：**从数据里扫**、只有一种标签时不渲染
+   * （跟「只有一种 kind 时安装方式整组不渲染」同一条判据）。
+   */
+  let tagOpts = $derived(tagOptions(mcpStore.hubEntries));
+  let showTagFilter = $derived(tagOpts.length > 1);
 
   /**
    * ⭐ 按安装方式分组（app store 改造 / 隔断）。
@@ -148,6 +163,11 @@
    */
   function needsCredential(e: HubEntry): boolean {
     return e.env.some((v) => v.required || v.secret);
+  }
+
+  /** registry 登记的认证方式 —— 没声明 / 未知都走 `authBadgeLabel` 的规则（未知原文显示） */
+  function authLabel(e: HubEntry): string | undefined {
+    return authBadgeLabel(e.auth, t().mcp);
   }
 
   /** 图标色 —— 从名字算，保证同一个 server 每次同一个颜色 */
@@ -279,6 +299,31 @@
             </ToggleGroup.Root>
           </div>
         {/if}
+
+        <!-- 标签筛选：dgc registry 的 `_meta["cn.digitego/registry"].tags`；没标签的源/条目整组不渲染 -->
+        {#if showTagFilter}
+          <div class="fgroup tag-group">
+            <span class="sl">{t().mcp.tagLabel}</span>
+            <ToggleGroup.Root
+              type="single"
+              value={mcpStore.tagFilter}
+              onValueChange={(v) => v && mcpStore.setTagFilter(v)}
+              spacing={2}
+              variant="outline"
+              size="sm"
+              class="src-toggle flex-wrap"
+            >
+              <ToggleGroup.Item value={ALL_TAGS}>
+                {t().mcp.installAll} <i>{mcpStore.hubEntries.length}</i>
+              </ToggleGroup.Item>
+              {#each tagOpts as o (o.tag)}
+                <ToggleGroup.Item value={o.tag}>
+                  {o.tag} <i>{o.count}</i>
+                </ToggleGroup.Item>
+              {/each}
+            </ToggleGroup.Root>
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -369,12 +414,32 @@
                     {/if}
                 </span>
               </span>
-              {#if kinds.length > 1}
-                <!-- 徽章说人话（「远程」），不再上屏机器值 `remote`；只有一种 kind 时它恒不变，不占位 -->
-                <span class="kind-badge">{installKindLabel(installKind(e))}</span>
+              {#if kinds.length > 1 || authLabel(e)}
+                <span class="badges">
+                  {#if kinds.length > 1}
+                    <!-- 徽章说人话（「远程」），不再上屏机器值 `remote`；只有一种 kind 时它恒不变，不占位 -->
+                    <span class="kind-badge">{installKindLabel(installKind(e))}</span>
+                  {/if}
+                  <!-- registry 登记的认证方式（纯展示；真正要不要登录由运行时 401 探测） -->
+                  {#if authLabel(e)}
+                    <span class="auth-badge" title={t().mcp.authHint}>{authLabel(e)}</span>
+                  {/if}
+                </span>
               {/if}
             </div>
             <span class="desc">{e.description}</span>
+            <!-- 卡片底部标签（dgc registry 的 tags）：最多显示 3 个，多出来的用 +N 计数，悬停看全部 -->
+            {#if e.tags && e.tags.length > 0}
+              {@const shownTags = e.tags.slice(0, 3)}
+              <span class="tags" title={e.tags.join(" · ")}>
+                {#each shownTags as tag (tag)}
+                  <span class="tag">{tag}</span>
+                {/each}
+                {#if e.tags.length > shownTags.length}
+                  <span class="tag tag-rest">+{e.tags.length - shownTags.length}</span>
+                {/if}
+              </span>
+            {/if}
           </button>
         {/each}
           </div>
@@ -496,9 +561,21 @@
     min-width: 0;
   }
 
+  /**
+   * 标签筛选独占一行（标签多时能换行）。
+   *
+   * ⚠️ 不独占的话，标签 chip 一行放不下会**把组名挤成竖排**（`标`/`签` 两行）
+   * 并且溢出面板右边（实测 2026-12-17）。
+   */
+  .tag-group {
+    flex: 1 1 100%;
+    align-items: baseline;
+  }
+
   .sl {
     font-size: var(--fs-meta);
     color: var(--text-4);
+    white-space: nowrap;
   }
 
   /** ToggleGroup.Item 里的计数 —— scoped 样式跨组件插槽需 :global */
@@ -679,13 +756,24 @@
     min-height: calc(var(--fs-meta) * 1.5);
   }
 
+  /** 右上角的徽章组：安装形态（远程 / npm / pypi）+ registry 登记的认证方式 */
+  .badges {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    white-space: nowrap;
+  }
+
   /**
-   * 右上角的安装形态徽章（远程 / npm / pypi）。
+   * 右上角的安装形态徽章（远程 / npm / pypi）、认证方式徽章、卡片底部标签 —— 同一套 chip 材质。
    *
-   * ⚠️ 2026-12-17：不再用 `--font-mono` —— 它现在说的是人话（`installKindLabel`，
+   * ⚠️ 2026-12-17：不再用 `--font-mono` —— 安装形态现在说的是人话（`installKindLabel`，
    * 「远程」而不是 `remote`）。mono 是给机器标识（比如下一行的 id）的。
    */
-  .kind-badge {
+  .kind-badge,
+  .auth-badge,
+  .tag {
     flex: none;
     font-size: var(--fs-label);
     color: var(--text-4);
@@ -693,6 +781,16 @@
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
     white-space: nowrap;
+  }
+
+  /* 卡片底部标签行：单行不换行（换行会把固定行高 148px 撑破） */
+  .tags {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    overflow: hidden;
+    margin-top: auto;
   }
 
   .desc {
