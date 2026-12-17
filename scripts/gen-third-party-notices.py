@@ -38,6 +38,9 @@
 ## 没做的（别以为它是自动的）
 
   - **没有 CI 漂移闸门**：Cargo.lock / package-lock.json 变了，没有人提醒你重跑。
+  - **没有 release 步骤**：发版流程（bump → 打包）里也没有重生成这一步。
+  - **手动生成**：煊 2026-12-17 定的 —— 依赖不常变，手动重跑；1.0 那次再生成一次。
+    别为这事加闸门。
   - 没做 per-target 裁剪：Rust 侧按 `about.toml` 的 `targets`（出包的四个 target）过滤，
     所以只在其它平台的 crate 不会进清单。
 """
@@ -49,7 +52,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -70,11 +72,9 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def workspace_version() -> str:
-    txt = open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()
-    m = re.search(r'^\[workspace\.package\][^[]*?^version\s*=\s*"([^"]+)"', txt, re.M | re.S)
-    return m.group(1) if m else "?"
-
+# ⚠️ 这里原来有个 workspace_version()，用来在产物头部写「legion {version} · {date}」。
+# 煊 2026-12-17：「THIRD-PARTY-NOTICES.md 里面不要写版本号」—— 那个号码是 bump 后
+# 没人重跑就过期的（0.8.3 的包里自称 0.8.2，#1591）。只留日期。**别加回来。**
 
 def find_cargo_about(explicit: str | None) -> str:
     if explicit:
@@ -308,15 +308,16 @@ def header() -> str:
     那是**给复核的人看的内部口径**，不是许可义务（MIT / ISC / BSD / Apache 只要求
     附版权声明 + 许可正文）⇒ 它在 docstring 里（本文件顶上「## 口径」）+ README，
     产物里只留读者要看的东西：组件列表 + 版权声明 + 许可正文。
+    不写版本号（煊 2026-12-17）：原来是 `- legion {Cargo.toml 的 version} · {生成日期}`，
+    而 bump 后没人重跑 ⇒ 0.8.3 的包里自称 0.8.2（#1591）。只剩日期，它是生成那一刻，不会过期。
     """
-    v = workspace_version()
     today = datetime.date.today().isoformat()
     return f"""# 第三方开源许可 / Third-Party Notices
 
 legion 的安装包里含下列第三方开源组件，按许可分组 —— 每一组是许可正文，
 加使用该许可的组件。
 
-- legion {v} · {today}
+- {today}
 """
 
 
