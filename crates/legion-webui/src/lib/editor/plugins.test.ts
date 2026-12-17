@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { asFilePath } from "./plugins";
+import { asFilePath, isVscodeCodeClipboard } from "./plugins";
 
 describe("asFilePath —— 裸路径", () => {
   it.each([
@@ -126,5 +126,36 @@ describe("asFilePath —— 不该吞的（负向）", () => {
     expect(asFilePath("")).toBeNull();
     expect(asFilePath(null as unknown as string)).toBeNull();
     expect(asFilePath(undefined as unknown as string)).toBeNull();
+  });
+});
+
+/**
+ * VS Code 复制的代码（#1598）。
+ *
+ * Milkdown 的 clipboard 插件看到 `vscode-editor-data` 就去 schema 里找 `code_block`，
+ * 而 `cardOnlySchema` 里没有它 ⇒ 抛 `MilkdownError`。
+ * 所以 `makeSmartPaste` 必须先认出这份剪贴板、按字面量接管（而不是放行）。
+ */
+describe("isVscodeCodeClipboard —— VS Code 剪贴板（#1598）", () => {
+  const dt = (data: Record<string, string>) => ({
+    getData: (type: string) => data[type] ?? "",
+  });
+
+  it("带 vscode-editor-data ⇒ 认", () => {
+    expect(
+      isVscodeCodeClipboard(dt({ "vscode-editor-data": '{"version":1,"mode":"rust"}' }))
+    ).toBe(true);
+  });
+
+  it("载荷是坏 JSON 也认（不 JSON.parse —— 解析本身也可能炸）", () => {
+    expect(isVscodeCodeClipboard(dt({ "vscode-editor-data": "{oops" }))).toBe(true);
+  });
+
+  it("普通文本剪贴板 ⇒ 不认", () => {
+    expect(isVscodeCodeClipboard(dt({ "text/plain": "hello" }))).toBe(false);
+  });
+
+  it("vscode-editor-data 是空串 ⇒ 不认", () => {
+    expect(isVscodeCodeClipboard(dt({ "vscode-editor-data": "" }))).toBe(false);
   });
 });

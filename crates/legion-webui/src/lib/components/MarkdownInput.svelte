@@ -117,6 +117,7 @@
   //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
   import { TextSelection } from "@milkdown/kit/prose/state";
+  import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
   import { splitBlock } from "@milkdown/kit/prose/commands";
   import { needsCaretRepair, shouldClearSelection } from "$lib/editor/selection";
   import {
@@ -1163,9 +1164,34 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
     insertText: (text) => {
       if (!text) return;
       if (isRich) {
-        // `tr.insertText` 默认就落在选区处（有选区则替换），正是要的语义。
         withView((view) => {
-          view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+          /*
+           * ⚠️ **含换行的文本不能直接 `tr.insertText`**（#1598 顺手修）。
+           *
+           * ProseMirror 允许 text 节点里带 `\n`，编辑框里（white-space: pre-wrap）
+           * 也看得见；但序列化成 md 是**软换行** ⇒ 气泡渲染时被吃掉
+           * （render-bubble.ts 那张表：`你好` + 单换行 → 换行没了）。
+           * 换行要活下来就得是 hardbreak 节点（md 里是 `\` + 换行）——
+           * 跟 plain-text-only.ts 的 `literalToInline` 同一套拆法。
+           */
+          if (/[\r\n]/.test(text)) {
+            const { schema } = view.state;
+            const lines = text.replace(/\r\n?/g, "\n").split("\n");
+            const nodes: ProseNode[] = [];
+            lines.forEach((line, i) => {
+              if (i > 0) nodes.push(schema.nodes.hardbreak.create());
+              if (line) nodes.push(schema.text(line));
+            });
+            // 0,0 = inline 切片（不拆包）；replaceSelection 落在选区处（有选区则替换）
+            view.dispatch(
+              view.state.tr
+                .replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0))
+                .scrollIntoView()
+            );
+          } else {
+            // `tr.insertText` 默认就落在选区处（有选区则替换），正是要的语义。
+            view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+          }
           view.focus();
         });
         return;
