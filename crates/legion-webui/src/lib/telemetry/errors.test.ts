@@ -36,6 +36,33 @@ describe("classifyError —— 红线：只送分类", () => {
     expect(classifyError("window.error", undefined).errorType).toBe("unknown");
   });
 
+  it("ResizeObserver loop（ev.error 为 null，只有固定文案）→ 可辨认分类，不再是 unknown", () => {
+    expect(classifyError("window.error", "ResizeObserver loop completed with undelivered notifications.")).toEqual({
+      errorType: "ResizeObserverLoop",
+      message: "uncaught ResizeObserverLoop",
+      severity: "error",
+    });
+    expect(classifyError("window.error", "ResizeObserver loop limit exceeded").errorType).toBe(
+      "ResizeObserverLoop",
+    );
+  });
+
+  it("Script error.（跳源脚本）→ ScriptError", () => {
+    expect(classifyError("window.error", "Script error.")).toEqual({
+      errorType: "ScriptError",
+      message: "uncaught ScriptError",
+      severity: "error",
+    });
+  });
+
+  it("白名单只认逐字相等 —— 近似 / 夹带原文的字符串仍是 unknown", () => {
+    expect(
+      classifyError("window.error", "ResizeObserver loop completed with undelivered notifications. secret").errorType,
+    ).toBe("unknown");
+    expect(classifyError("window.error", "Script error. /Users/kalul").errorType).toBe("unknown");
+    expect(classifyError("window.error", "ResizeObserver loop").errorType).toBe("unknown");
+  });
+
   it("⭐ 原文永远不进分类 —— 含路径 / 密钥的异常，序列化后一个字都不出现", () => {
     const secret = "/Users/kalul/.legion/profiles/t1/secrets/gitea_access_token Bearer xxxx";
     const e = new TypeError(`failed to read ${secret}`);

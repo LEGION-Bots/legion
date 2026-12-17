@@ -743,6 +743,11 @@ legion 的「新手引导」= 从装上到**第一次真用起来**。
 ⚠️ **不带错误消息原文**（可能含路径/用户输入）—— 这是 §2 红线的直接后果。
 定位靠「分类统计 + 用户报障时发本地日志」。
 
+⭐ **`unknown` 里有一部分是可辨认的浏览器固定文案**（`ev.error === null`，只有 `ev.message`）：
+`ResizeObserver loop …` → `ResizeObserverLoop`、`Script error.` → `ScriptError`。
+白名单在 `lib/telemetry/errors.ts`，**只认逐字相等**（同一通道也可能是 `throw "用户字符串"` ⇒ 对不上的仍是 `unknown`）。
+实测：本机 12-09~12-16 日志里 `ResizeObserver loop` 56 条，改前全部报成 `uncaught unknown`。
+
 **总量控制**：业界建议 **30-50 个事件**（神策）。上面约 12 个，留了生长空间。
 **命名**：`动词_对象`（`workbench_opened`），全小写下划线。
 
