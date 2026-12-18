@@ -282,9 +282,20 @@ function toPackage(raw: unknown): HubInstall | null {
   // 撑着。留到 P4 真撞上再说（判据：没观测到的问题不提前治理）。
   const args = staticArgs(raw["packageArguments"], raw["arguments"]);
 
-  return args
-    ? { kind: "package", registryType, identifier, args }
-    : { kind: "package", registryType, identifier };
+  // 题词安装要这两条线索（#1604 补全）：作者写的启动器（npx/uvx…）和
+  // transport.type（stdio）。都是可选字符串：拿不到就不放字段，不编。
+  const runtimeHint = str(raw["runtimeHint"]);
+  const transportRaw = raw["transport"];
+  const transport = isObj(transportRaw) ? str(transportRaw["type"]) : undefined;
+
+  return {
+    kind: "package",
+    registryType,
+    identifier,
+    ...(args ? { args } : {}),
+    ...(runtimeHint ? { runtimeHint } : {}),
+    ...(transport ? { transport } : {}),
+  };
 }
 
 /** 只取「写死的字符串位置参数」，带变量模板的一律丢（解不了就不假装解了） */

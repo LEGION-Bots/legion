@@ -86,6 +86,7 @@ describe("normalizeRegistryResponse — install 选择", () => {
       kind: "package",
       registryType: "npm",
       identifier: "@modelcontextprotocol/server-postgres",
+      transport: "stdio",
     });
 
     const pypi = one({
@@ -103,6 +104,49 @@ describe("normalizeRegistryResponse — install 选择", () => {
       registryType: "pypi",
       identifier: "mcp-server-fetch",
     });
+  });
+
+  it("package 的 runtimeHint / transport 透传（题词安装要的启动器线索）", () => {
+    const e = one({
+      servers: [
+        rec({
+          name: "com.sculta/sculta",
+          description: "d",
+          version: "1.0.0",
+          packages: [
+            {
+              registryType: "npm",
+              identifier: "sculta-3d sculta-mcp",
+              transport: { type: "stdio" },
+              runtimeHint: "npx",
+            },
+          ],
+        }),
+      ],
+    });
+    expect(e.install).toEqual({
+      kind: "package",
+      registryType: "npm",
+      identifier: "sculta-3d sculta-mcp",
+      transport: "stdio",
+      runtimeHint: "npx",
+    });
+  });
+
+  it("package 没写 runtimeHint / transport ⇒ 字段不出现（不编）", () => {
+    const e = one({
+      servers: [
+        rec({
+          name: "x/bare",
+          description: "d",
+          version: "1",
+          packages: [{ registryType: "npm", identifier: "bare" }],
+        }),
+      ],
+    });
+    expect(e.install).toEqual({ kind: "package", registryType: "npm", identifier: "bare" });
+    expect("runtimeHint" in e.install).toBe(false);
+    expect("transport" in e.install).toBe(false);
   });
 
   /**

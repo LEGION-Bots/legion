@@ -1,62 +1,169 @@
 /**
- * 「题词」安装模式（#1604）的纯函数 —— 拼题词 + 定收件人 + 规划发送。
+ * 「题词」安装模式（#1604 + 补全字段）的纯函数 —— 拼题词 + 定收件人 + 规划发送。
  *
  * ## 这条路的语义
  *
  * 表单 / JSON 是「前端自己把配置写进 toml」；题词是「**把活儿交给 agent**」：
- * 前端只把 registry 里这条 server 的 `name` / `title` / `websiteUrl` 拼成一段
- * 可编辑的文字，点「安装」就把这段文字当一条**用户消息**发给选中的 agent
- * （`agentSubmitMessage`），由它自己去装。
+ * 前端把 registry 里这条 server 的信息拼成一段可编辑的文字，点「安装」就把
+ * 这段文字当一条**用户消息**发给选中的 agent（`agentSubmitMessage`），由它
+ * 自己去装。
  *
  * ⚠️ 所以这条路上**不能**调 `installMcpServer` —— 那是表单 / JSON 两态的事
  * （`store.svelte.ts` 的 `install()` 是全仓唯一一处 `installMcpServer`）。
  *
+ * ## 拼什么：按 agent 干活要回答的四件事
+ *
+ * | 问题 | 字段 |
+ * |---|---|
+ * | ① 是哪个 server | `name` / `title` / `version` / `description` |
+ * | ② 去哪看教程（装不上时） | `homeUrl`（websiteUrl）/ `repositoryUrl`（源码） |
+ * | ③ 怎么连 | `install`（remote: url + 传输；package: registryType + identifier + runtimeHint + transport + args） |
+ * | ④ 连之前填什么 | `env[]`（环境变量 / HTTP 请求头，必填？密钥？说明） |
+ *
+ * 其余字段**有就拼、没有就跳过** —— 不编空行、不编默认值。
+ * `websiteUrl` / `repositoryUrl` 只要 registry 给了就一定拼（教程在那；实测
+ * registry 条目常缺其中一个，缺了就跳过那一行，不因此拒绝这条题词）。
+ *
  * ## 为什么拼文本 + 选收件人放这里（而不是写在组件里）
  *
  * 组件（`.svelte`）进不了 vitest —— 只有纯函数能被单测钉住。
- * 文案不写死在这里：调用方把 i18n 的标签传进来（zh / en 共用这一段逻辑）。
+ * 文案不写死在这里：调用方把 i18n 的 mcp 消息对象传进来（zh / en 共用这一段逻辑）。
  */
 
-import type { HubEntry } from "./hub/types";
+import type { EnvSpec, HubEntry } from "./hub/types";
 
-/** 题词只取这三个字段（都来自 registry 条目归一化后的 `HubEntry`） */
-export type PromptFields = Pick<HubEntry, "name" | "title" | "homeUrl">;
+/** 题词要用到的字段（都来自 registry 条目归一化后的 `HubEntry`） */
+export type PromptFields = Pick<
+  HubEntry,
+  | "name"
+  | "title"
+  | "version"
+  | "homeUrl"
+  | "repositoryUrl"
+  | "description"
+  | "install"
+  | "env"
+  | "auth"
+>;
+
+/** 本地包那条题词要的一组值（传给 `installPromptPackage` 这个 i18n 函数） */
+export type PromptPackageParts = {
+  registryType: string;
+  identifier: string;
+  transport?: string;
+  runtimeHint?: string;
+  args?: string[];
+};
 
 /**
- * 题词的 i18n 片段。
+ * 题词要用的 i18n 片段（命名跟 `zh.mcp` 的 key 一一对应 ⇒ 直接传 `t().mcp`）。
  *
- * ⚠️ `name` / `title` / `home` 是**带冒号的行首**（zh 是全角「：」，en 是 ": "）——
- * 拼法交给各语言自己的文案，这里不做「标签 + 冒号」的二次拼接。
+ * ⚠️ 行首标签（`名称：` / `Name: `）的标点归各语言文案自己管，这里不做
+ * 「标签 + 冒号」的二次拼接。
  */
-export type InstallPromptLabels = {
-  /** 开头那句 */
-  heading: string;
-  name: string;
-  title: string;
-  home: string;
+export type InstallPromptMessages = {
+  installPromptHeading: string;
+  installPromptName: string;
+  installPromptTitle: string;
+  installPromptVersion: string;
+  installPromptHome: string;
+  installPromptRepo: string;
+  installPromptDesc: string;
+  installPromptConnect: string;
+  /** 远程连接的描述：`(作者原词传输, url)`；`streamable-http` 由纯函数还原 */
+  installPromptRemote: (transport: string, url: string) => string;
+  /** 本地包的描述 */
+  installPromptPackage: (p: PromptPackageParts) => string;
+  installPromptFillHeading: string;
+  installPromptFillNone: string;
+  installPromptKindEnv: string;
+  installPromptKindHeader: string;
+  installPromptRequired: string;
+  installPromptOptional: string;
+  installPromptSecret: string;
+  installPromptEnvItem: (kind: string, name: string, flags: string[], desc?: string) => string;
+  installPromptAuth: (auth: string) => string;
   /** 选「公共」时追加的那段（点名装到公共） */
-  publicNote: string;
+  installPromptPublicNote: string;
 };
+
+/**
+ * `description` / env 说明都是**开放投稿的外部文本** —— 会进另一个 agent 的
+ * prompt。压缩成一行并截断，别让一整篇长文或换行列表撑进题词。
+ */
+const MAX_TEXT = 200;
+
+function oneLine(v: string | undefined, max: number): string | undefined {
+  const s = v?.replace(/\s+/g, " ").trim();
+  if (!s) return undefined;
+  return s.length > max ? s.slice(0, max) + "…" : s;
+}
 
 /**
  * 把 registry 条目拼成一段题词。
  *
- * ⚠️ `title` / `homeUrl` **缺就不拼那一行** —— 不编一个空「主页：」出来
- * （registry 条目 88/100 有 websiteUrl，剩下 12 条没有）。
+ * ⚠️ 缺字段就**不拼那一行** —— 不编一个空「主页：」出来。
  * `name` 归一化时是必填的（没有 name 的条目根本进不了 `HubEntry`）。
  */
 export function buildInstallPrompt(
   e: PromptFields,
   forPublic: boolean,
-  L: InstallPromptLabels,
+  m: InstallPromptMessages,
 ): string {
-  const lines = [L.heading, "", L.name + e.name];
+  const lines: string[] = [m.installPromptHeading, "", m.installPromptName + e.name];
+
   const title = e.title?.trim();
-  if (title) lines.push(L.title + title);
+  if (title) lines.push(m.installPromptTitle + title);
+
+  // `version` 拿不到时归一化写 "unknown"（诚实兜底）—— 题词里不把它当版本号拼出来
+  const version = e.version?.trim();
+  if (version && version !== "unknown") lines.push(m.installPromptVersion + version);
+
   const home = e.homeUrl?.trim();
-  if (home) lines.push(L.home + home);
-  if (forPublic) lines.push("", L.publicNote);
+  if (home) lines.push(m.installPromptHome + home);
+
+  const repo = e.repositoryUrl?.trim();
+  if (repo) lines.push(m.installPromptRepo + repo);
+
+  const desc = oneLine(e.description, MAX_TEXT);
+  if (desc) lines.push(m.installPromptDesc + desc);
+
+  lines.push("", m.installPromptConnect + installLine(e.install, m));
+
+  if (e.env.length === 0) {
+    lines.push(m.installPromptFillNone);
+  } else {
+    lines.push(m.installPromptFillHeading);
+    for (const spec of e.env) lines.push(envItem(spec, m));
+  }
+
+  const auth = e.auth?.trim();
+  if (auth) lines.push(m.installPromptAuth(auth));
+
+  if (forPublic) lines.push("", m.installPromptPublicNote);
   return lines.join("\n");
+}
+
+/** 连接方式：remote 还原作者原词（归一化把 `streamable-http` 压成了 `http`） */
+function installLine(install: PromptFields["install"], m: InstallPromptMessages): string {
+  if (install.kind === "remote") {
+    const word = install.transport === "http" ? "streamable-http" : install.transport;
+    return m.installPromptRemote(word, install.url);
+  }
+  return m.installPromptPackage({
+    registryType: install.registryType,
+    identifier: install.identifier,
+    transport: install.transport,
+    runtimeHint: install.runtimeHint,
+    args: install.args,
+  });
+}
+
+function envItem(spec: EnvSpec, m: InstallPromptMessages): string {
+  const kind = spec.kind === "header" ? m.installPromptKindHeader : m.installPromptKindEnv;
+  const flags = [spec.required ? m.installPromptRequired : m.installPromptOptional];
+  if (spec.secret) flags.push(m.installPromptSecret);
+  return m.installPromptEnvItem(kind, spec.name, flags, oneLine(spec.description, MAX_TEXT));
 }
 
 export type PromptRecipient = { ok: true; agentId: string } | { ok: false; reason: "no-chief" };
@@ -89,6 +196,6 @@ export function planPromptSend(input: {
   const text = input.text.trim();
   if (!text) return { ok: false, reason: "empty" };
   const r = promptRecipient(input.owner, input.chiefId);
-  if (!r.ok) return { ok: false, reason: "no-chief" };
+  if (!r.ok) return { ok: false, reason: r.reason };
   return { ok: true, agentId: r.agentId, text, forPublic: input.owner === null };
 }

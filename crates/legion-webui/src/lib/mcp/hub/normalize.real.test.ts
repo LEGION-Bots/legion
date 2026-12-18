@@ -84,6 +84,7 @@ describe("真数据回归（官方 registry 原始记录）", () => {
       kind: "package",
       registryType: "npm",
       identifier: "@2kw/ai-mcp-server",
+      transport: "stdio",
     });
   });
 

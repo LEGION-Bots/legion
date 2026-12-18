@@ -1679,7 +1679,47 @@ export const en: Messages = {
     installPromptHeading: "Please install this MCP server:",
     installPromptName: "Name: ",
     installPromptTitle: "Title: ",
+    installPromptVersion: "Version: ",
     installPromptHome: "Homepage: ",
+    installPromptRepo: "Source: ",
+    installPromptDesc: "Summary: ",
+    installPromptConnect: "Connection: ",
+    installPromptRemote: (transport: string, url: string) =>
+      "remote " + transport + " → " + url,
+    installPromptPackage: (p: {
+      registryType: string;
+      identifier: string;
+      transport?: string;
+      runtimeHint?: string;
+      args?: string[];
+    }) => {
+      const bits: string[] = [];
+      if (p.transport) bits.push(p.transport);
+      if (p.runtimeHint) bits.push("start with " + p.runtimeHint);
+      if (p.args?.length) bits.push("args " + p.args.map((a) => "[" + a + "]").join(" "));
+      return (
+        "local package " +
+        p.registryType +
+        " · " +
+        p.identifier +
+        (bits.length ? " (" + bits.join("; ") + ")" : "")
+      );
+    },
+    installPromptFillHeading: "Before connecting:",
+    installPromptFillNone: "Before connecting: none (not declared by the registry)",
+    installPromptKindEnv: "env var",
+    installPromptKindHeader: "HTTP header",
+    installPromptRequired: "required",
+    installPromptOptional: "optional",
+    installPromptSecret: "secret",
+    installPromptEnvItem: (
+      kind: string,
+      name: string,
+      flags: string[],
+      desc?: string,
+    ) => "- " + kind + " " + name + " (" + flags.join(" · ") + ")" + (desc ? " — " + desc : ""),
+    installPromptAuth: (auth: string) =>
+      "Registry annotation: auth " + auth + " (reference only; the actual connection result wins)",
     installPromptPublicNote: "Install it for public (one config shared by all agents).",
     installPromptToAgent: (name: string) =>
       "This prompt will be sent to \"" + name + "\", which will install it.",
