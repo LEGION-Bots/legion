@@ -2440,12 +2440,10 @@ export const zh = {
       identifier: string;
       transport?: string;
       runtimeHint?: string;
-      args?: string[];
     }) => {
       const bits: string[] = [];
       if (p.transport) bits.push(p.transport);
       if (p.runtimeHint) bits.push("用 " + p.runtimeHint + " 启动");
-      if (p.args?.length) bits.push("参数 " + p.args.map((a) => "[" + a + "]").join(" "));
       return (
         "本地包 " +
         p.registryType +
@@ -2454,6 +2452,7 @@ export const zh = {
         (bits.length ? "（" + bits.join("，") + "）" : "")
       );
     },
+    installPromptCommand: "启动命令：",
     installPromptFillHeading: "装前要填：",
     installPromptFillNone: "装前要填：无（registry 未声明）",
     installPromptKindEnv: "环境变量",

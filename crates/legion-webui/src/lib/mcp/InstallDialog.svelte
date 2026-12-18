@@ -62,11 +62,11 @@
     McpUpdateRequest,
   } from "$lib/ipc/contract";
   import {
+    packageCommand,
     parseMcpJson,
     quoteIfNeeded,
     shortNameFromRegistry,
     splitCommand,
-    suggestCommand,
   } from "./model";
   import { mcpStore } from "./store.svelte";
   import { buildInstallPrompt, planPromptSend } from "./installPrompt";
@@ -329,7 +329,7 @@
     } else {
       kind = "stdio";
       url = "";
-      cmdLine = suggestCommand(e.install.registryType, e.install.identifier);
+      cmdLine = packageCommand(e.install);
     }
 
     // 需要的 env / headers 预填成空值行 —— 名字先摆出来，用户只填值

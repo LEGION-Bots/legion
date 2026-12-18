@@ -29,6 +29,7 @@ import {
   installKinds,
   nextPageQuery,
   nextRegistryId,
+  packageCommand,
   parseMcpJson,
   searchEntries,
   serverHeadline,
@@ -544,6 +545,89 @@ describe("suggestCommand —— registry 不给命令，这行是我们拼的", 
     expect(suggestCommand("oci", "ghcr.io/x/y")).toBe("ghcr.io/x/y");
   });
 });
+
+describe("packageCommand —— 有 runtimeHint / runtimeArguments 时的启动命令（唯一拼法）", () => {
+  it("⭐ sculta 真形状：npx + runtimeArgs(-y -p sculta-3d) + packageArguments(sculta-mcp)", () => {
+    expect(
+      packageCommand({
+        registryType: "npm",
+        identifier: "sculta-3d",
+        runtimeHint: "npx",
+        runtimeArgs: ["-y", "-p", "sculta-3d"],
+        args: ["sculta-mcp"],
+      }),
+    ).toBe("npx -y -p sculta-3d sculta-mcp");
+    // 阴性对照：全切回 token，跑得起来的就是这串
+    const split = splitCommand("npx -y -p sculta-3d sculta-mcp");
+    expect(split).toEqual({
+      ok: true,
+      command: "npx",
+      args: ["-y", "-p", "sculta-3d", "sculta-mcp"],
+    });
+  });
+
+  it("⭐ runtimeArgs 已有 -y 不重复补；没写时 npx 补一个（老行为）", () => {
+    expect(
+      packageCommand({
+        registryType: "npm",
+        identifier: "pkg",
+        runtimeHint: "npx",
+        runtimeArgs: ["--yes", "-p", "pkg"],
+      }),
+    ).toBe("npx --yes -p pkg");
+    expect(
+      packageCommand({
+        registryType: "npm",
+        identifier: "pkg",
+        runtimeHint: "npx",
+        runtimeArgs: ["-p", "pkg"],
+      }),
+    ).toBe("npx -y -p pkg");
+  });
+
+  it("没 runtimeHint 但有 runtimeArgs ⇒ 按 registryType 默认启动器拼", () => {
+    expect(
+      packageCommand({
+        registryType: "npm",
+        identifier: "pkg",
+        runtimeArgs: ["-p", "pkg"],
+        args: ["bin"],
+      }),
+    ).toBe("npx -y -p pkg bin");
+    expect(
+      packageCommand({
+        registryType: "pypi",
+        identifier: "pkg",
+        runtimeArgs: ["--from", "pkg==1.0"],
+        args: ["srv"],
+      }),
+    ).toBe("uvx --from pkg==1.0 srv");
+    expect(
+      packageCommand({ registryType: "oci", identifier: "img", runtimeArgs: ["--x"] }),
+    ).toBe("img --x");
+  });
+
+  it("无 runtimeHint / runtimeArgs ⇒ 跟 suggestCommand 一致（单一拼法）", () => {
+    expect(packageCommand({ registryType: "npm", identifier: "a" })).toBe(
+      suggestCommand("npm", "a"),
+    );
+    expect(packageCommand({ registryType: "npm", identifier: "a", args: ["--stdio"] })).toBe(
+      "npx -y a --stdio",
+    );
+  });
+
+  it("参数带空格 ⇒ 加引号，切回来还是一个 token", () => {
+    const cmd = packageCommand({
+      registryType: "npm",
+      identifier: "pkg",
+      runtimeHint: "npx",
+      runtimeArgs: ["--flag=two words"],
+    });
+    expect(cmd).toBe('npx -y "--flag=two words"');
+    const split = splitCommand(cmd);
+    expect(split.ok && split.args).toEqual(["-y", "--flag=two words"]);
+  });
+});
 /* ── 粘贴 JSON → 表单草稿（#808 阶段 2）─────────────���────────── */
 
 describe("parseMcpJson", () => {
@@ -635,6 +719,32 @@ describe("parseMcpJson", () => {
     expect(r.draft.kind).toBe("stdio");
     expect(r.draft.cmdLine).toBe("npx -y @x/y");
     expect(r.draft.rows).toEqual([{ k: "KEY", v: "" }]);
+  });
+
+  it("⭐ registry 原始条目（packages + runtimeArguments）⇒ 启动命令带上 runtimeArgs", () => {
+    const r = parseMcpJson(
+      JSON.stringify({
+        name: "com.sculta/sculta",
+        title: "Sculta",
+        packages: [
+          {
+            registryType: "npm",
+            identifier: "sculta-3d",
+            runtimeHint: "npx",
+            runtimeArguments: [
+              { type: "named", name: "-y" },
+              { type: "named", name: "-p", value: "sculta-3d" },
+            ],
+            packageArguments: [{ type: "positional", value: "sculta-mcp" }],
+          },
+        ],
+      }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.draft.kind).toBe("stdio");
+    expect(r.draft.cmdLine).toBe("npx -y -p sculta-3d sculta-mcp");
+    expect(r.draft.short).toBe("sculta");
   });
 
   it("⭐ 多条 mcpServers ⇒ 取第一条，并用 note 说出来（不静默）", () => {

@@ -275,12 +275,13 @@ function toPackage(raw: unknown): HubInstall | null {
   const identifier = str(raw["identifier"]);
   if (!registryType || !identifier) return null;
 
-  // ⚠️ `packageArguments` 实测 0 条（200 条样本），所以这里**不解析**它，
-  // 只透传 schema 里同名字段中形如 `{value:"…"}` 的静态位置参数。
-  // 为什么不做完整解析：schema 里它是 `Argument`（positional / named 两型，
-  // 还带 `variables` 模板替换），做成通用解析器 = 无限维护，而**没有任何真实数据**
-  // 撑着。留到 P4 真撞上再说（判据：没观测到的问题不提前治理）。
-  const args = staticArgs(raw["packageArguments"], raw["arguments"]);
+  // 两类参数分开收、保序 —— 顺序串了装不起来：
+  // - `runtimeArguments` 是传给启动器（npx/uvx）的，如 `-y -p sculta-3d`
+  // - `packageArguments`（旧别名 `arguments`）是传给包的，如 `sculta-mcp`
+  // 2026-12-18 实测 dgc registry 的 sculta 条目（schema 2025-12-11）两类都有。
+  const runtimeArgs = flattenArguments(raw["runtimeArguments"]);
+  const args =
+    flattenArguments(raw["packageArguments"]) ?? flattenArguments(raw["arguments"]);
 
   // 题词安装要这两条线索（#1604 补全）：作者写的启动器（npx/uvx…）和
   // transport.type（stdio）。都是可选字符串：拿不到就不放字段，不编。
@@ -292,25 +293,43 @@ function toPackage(raw: unknown): HubInstall | null {
     kind: "package",
     registryType,
     identifier,
+    ...(runtimeArgs ? { runtimeArgs } : {}),
     ...(args ? { args } : {}),
     ...(runtimeHint ? { runtimeHint } : {}),
     ...(transport ? { transport } : {}),
   };
 }
 
-/** 只取「写死的字符串位置参数」，带变量模板的一律丢（解不了就不假装解了） */
-function staticArgs(...candidates: unknown[]): string[] | undefined {
-  for (const c of candidates) {
-    if (!Array.isArray(c)) continue;
-    const out: string[] = [];
-    for (const a of c) {
-      if (!isObj(a)) continue;
+/**
+ * schema 的 `Argument[]`（`runtimeArguments` / `packageArguments`）→ 命令行 token。
+ *
+ * - `positional` → `[value]`
+ * - `named` → `[name]` 或 `[name, value]`
+ * - 带 `variables` 模板（占位符要人填）的整项跳过
+ * - 其它类型 / 非对象 / 空串 → 跳过
+ *
+ * 只做这一层：不展开变量、不猜类型。导出给 `model.ts` 的
+ * `fromRegistryEntry` 用 —— 那一份吃的是**未归一化**的原始 JSON，拼法得是同一套。
+ */
+export function flattenArguments(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const a of raw) {
+    if (!isObj(a)) continue;
+    if (a["variables"] !== undefined) continue;
+    const t = a["type"];
+    if (t === "positional") {
       const v = str(a["value"]);
-      if (v && a["type"] === "positional") out.push(v);
+      if (v) out.push(v);
+    } else if (t === "named") {
+      const name = str(a["name"]);
+      if (!name) continue;
+      out.push(name);
+      const v = str(a["value"]);
+      if (v) out.push(v);
     }
-    if (out.length > 0) return out;
   }
-  return undefined;
+  return out.length > 0 ? out : undefined;
 }
 
 /**
