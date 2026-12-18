@@ -417,6 +417,27 @@ export const zh = {
   },
 
   /**
+   * 3D 模型 viewer（`model` 档，`ModelView.svelte`，2026-12-19）—— 只收 `.glb`。
+   *
+   * ⚠️ 这里是**工具栏下的词**：按钮的 aria-label / title、画布操作提示、
+   * 加载与失败时的真话。失败原因的技术串（three.js 的报错）不翻译，
+   * 原样当 `reason` 递进 `UnsupportedView`（同 docx）。
+   */
+  modelViewer: {
+    loading: "正在加载模型…",
+    grid: "网格",
+    axes: "坐标轴",
+    resetView: "重置视角",
+    /** 画布悬停提示（只出现在 title / 读屏） */
+    navHint:
+      "左键旋转 · 右键平移 · 滚轮缩放 · W/S 前进后退 · A/D 左右 · Q/E 上下 · 方向键平移 · 双击复位",
+    /** 解析成功但一个网格都没有（glb 里只有相机 / 灯光 / 空节点） */
+    noMesh: "这个模型里没有可显示的网格",
+    /** WebGL 建不起来（显卡驱动 / 安全策略拦了） */
+    webglFailed: "WebGL 初始化失败（这个环境不支持，或被禁用了）",
+  },
+
+  /**
    * 通用 markdown 输入框（`MarkdownInput.svelte`）—— 三处输入框共用。
    *
    * ⚠️ 只放「组件自己的」文案；**placeholder 由调用方传**，

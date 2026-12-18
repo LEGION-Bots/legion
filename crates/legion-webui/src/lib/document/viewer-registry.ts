@@ -48,6 +48,7 @@ import MarkdownView from "$lib/components/MarkdownView.svelte";
 import HtmlReportView from "$lib/components/HtmlReportView.svelte";
 import ImageView from "$lib/components/ImageView.svelte";
 import MediaView from "$lib/components/MediaView.svelte";
+import ModelView from "$lib/components/ModelView.svelte";
 import CodeView from "$lib/components/CodeView.svelte";
 import DocxView from "$lib/components/DocxView.svelte";
 import PptxView from "$lib/components/PptxView.svelte";
@@ -244,6 +245,26 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
       media: "audio" as const,
     }),
     ready: () => true,
+  },
+  /**
+   * ⭐ **3D 模型**（2026-12-19，issue #1616）—— three.js 渲染 `.glb`。
+   *
+   * 读字节（跟 pdf / docx 一样——`GLTFLoader.parseAsync` 吃 ArrayBuffer；
+   * GLB 是单文件容器，不靠外部资源）。空文件在这里报，别让 three 抛一个
+   * 看不懂的解析错（同 docx / pptx）。
+   *
+   * `path` / `docked` 是失败降级用的：解析不了时换 `UnsupportedView`（同 docx）。
+   */
+  model: {
+    component: ModelView,
+    load: async (path) => {
+      const bytes = await readBytes(path);
+      // ⚠️ 空文件在这里报：three 拿到 0 字节只会抛一句看不懂的解析错
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+      return { bytes };
+    },
+    props: (docked, path) => ({ bytes: documentStore.bytes, path, docked }),
+    ready: () => documentStore.bytes !== null,
   },
   plainText: {
     component: PlainTextView,

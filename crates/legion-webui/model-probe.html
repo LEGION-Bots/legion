@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>3D 模型 probe —— ModelView 真渲染</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px;
+    background: var(--app-bg); color: var(--text-1);
+    font: var(--fs-body) / 1.6 -apple-system, "PingFang SC", sans-serif;
+  }
+  /*
+   * ⚠️ 类名带 `probe-` 前缀：ModelView 组件自己的根元素就是 `.wrap`，
+   * 探针页里的通用 `.wrap` 会串进去（实测：`margin: 0 auto` 让它缩成 300px）。
+   */
+  .probe-wrap { max-width: 700px; margin: 0 auto; }
+  .probe-wrap h1 { font-size: 16px; margin: 0 0 4px; }
+  .probe-wrap .sub { color: var(--text-3); font-size: 11px; margin: 0 0 12px; }
+  .modes { display: flex; gap: 6px; margin-bottom: 12px; }
+  .modes button {
+    font: inherit; font-size: 11px; cursor: pointer; padding: 4px 12px;
+    border-radius: 99px; border: 1px solid var(--border);
+    background: var(--pane-2); color: var(--text-3);
+  }
+  .modes button[aria-pressed="true"] { border-color: var(--brand-line); color: var(--primary); }
+  .probe-out {
+    margin-top: 14px; padding: 10px 12px;
+    border: 1px solid var(--border); border-radius: var(--r-sm);
+    font: 11px/1.7 ui-monospace, Menlo, monospace;
+    color: var(--text-3); white-space: pre-wrap; word-break: break-all;
+  }
+</style>
+<link rel="stylesheet" href="/src/app.css" />
+</head>
+<body>
+<div class="probe-wrap">
+  <h1>3D 模型 probe —— ModelView 真渲染</h1>
+  <p class="sub">真的 <code>ModelView.svelte</code> + 真的 <code>model-scene.ts</code>（three.js）· 容器 620×640（右栏尺寸）</p>
+
+  <div class="modes">
+    <button aria-pressed="true" onclick="setTheme('dark', this)">深色</button>
+    <button aria-pressed="false" onclick="setTheme('light', this)">浅色</button>
+  </div>
+
+  <!--
+    ⚠️ 内联样式给尺寸：app.css 里有 `html, body, #app { height: 100% }`，
+    而这张页面的 `<style>` 在 app.css **之前** ⇒ 同特异性下 app.css 赢
+    （实测：620×640 被压成 620×152）。内联 style 才压得住。
+  -->
+  <div id="app" style="width: 620px; height: 640px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-pane); overflow: hidden; background: var(--doc-bg);"></div>
+
+  <div class="probe-out" id="out">测量中…</div>
+</div>
+
+<script>
+  function setTheme(t, el) {
+    document.documentElement.setAttribute("data-theme", t);
+    for (const b of document.querySelectorAll(".modes button")) b.setAttribute("aria-pressed", "false");
+    el.setAttribute("aria-pressed", "true");
+  }
+  window.setTheme = setTheme;
+</script>
+<script type="module" src="/src/model-probe.ts"></script>
+</body>
+</html>

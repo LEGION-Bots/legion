@@ -214,6 +214,17 @@ describe("viewer 注册表：六档全接 + 取数函数（#918 第 3 步）", (
     expect(VIEWERS.audio!.ready()).toBe(true);
   });
 
+  it("model 档：读字节（GLTFLoader 吃 ArrayBuffer），props 把原件路径与 docked 传下去", () => {
+    // 2026-12-19（issue #1616）：跟 pdf / docx 一样走 `load` 读字节，
+    // 不是 `load: null`（那三档只有 unsupported / video / audio）。
+    expect(typeof VIEWERS.model!.load).toBe("function");
+    expect(VIEWERS.model!.props(true, "/tmp/模型.glb")).toMatchObject({
+      path: "/tmp/模型.glb",
+      docked: true,
+    });
+    expect(VIEWERS.model!.props(false, "/tmp/模型.glb")).toMatchObject({ docked: false });
+  });
+
   it("`props()` 两种宿主都调得通（docked / 整页）", () => {
     // ⚠️ 第二个参数是**这一份的路径**（2026-11-25 多开时才加的）：
     //    `unsupported` 档要给「用系统程序打开」的按钮，得知道是哪份。

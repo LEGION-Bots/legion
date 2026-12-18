@@ -1,4 +1,4 @@
-import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_GLB, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { scheduleMockHandlers } from "../schedule/mock";
 import { messagesMockHandlers } from "../messages/model";
@@ -1853,6 +1853,10 @@ export const mockHandlers: MockHandlers = {
     if (/\.xlsx$/i.test(path)) {
       return MOCK_DOC_XLSX.buffer.slice(0) as ArrayBuffer;
     }
+    // 3D 模型（`model` 档，2026-12-19）⇒ 真 GLB 字节（给别的 three 只会抛解析错）
+    if (/\.glb$/i.test(path)) {
+      return MOCK_DOC_GLB.buffer.slice(0) as ArrayBuffer;
+    }
     return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
   },
 
@@ -3327,7 +3331,9 @@ function mockViewerIdOf(path: string): ViewerId {
         ? "pptx"
         : /\.xlsx$/i.test(path)
           ? "xlsx"
-          : /\.(md|markdown)$/i.test(path)
+          : /\.glb$/i.test(path)
+            ? "model"
+            : /\.(md|markdown)$/i.test(path)
       ? "markdown"
       : /\.(html|htm)$/i.test(path)
         ? "sandboxedHtml"

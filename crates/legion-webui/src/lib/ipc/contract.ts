@@ -415,6 +415,7 @@ export const VIEWER_IDS = [
   "image",
   "video",
   "audio",
+  "model",
   "plainText",
   "unsupported",
 ] as const;

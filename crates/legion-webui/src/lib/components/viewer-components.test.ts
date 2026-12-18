@@ -26,7 +26,9 @@ import { t } from "$lib/i18n/index.svelte";
 import { BRIDGE_MARKER } from "$lib/document/html";
 import { TEXT_RENDER_LIMIT } from "$lib/document/text-view";
 import HtmlReportView from "./HtmlReportView.svelte";
-import MediaView from "./MediaView.svelte";import PlainTextView from "./PlainTextView.svelte";
+import MediaView from "./MediaView.svelte";
+import ModelView from "./ModelView.svelte";
+import PlainTextView from "./PlainTextView.svelte";
 import UnsupportedView from "./UnsupportedView.svelte";
 
 describe("UnsupportedView —— 「看不了」页 + 出口按钮", () => {
@@ -435,5 +437,47 @@ describe("ImageView —— 点图弹 lightbox（2026-12-16）", () => {
   it("⭐ 三个动作只在 `docked`（右栏）时给 —— 外部窗口调 ipc 会 throw", () => {
     expect(src).toContain("const canAct = docked && !!path;");
     expect(src).toContain("localPath: canAct ? path : null");
+  });
+});
+
+/**
+ * ⭐ **3D 模型 viewer**（`model` 档，2026-12-19，issue #1616）。
+ *
+ * ⚠️ SSR 只能验外壳：three 在 `$effect` 里动态 import，SSR 不跑 `$effect`。
+ * 渲染本身（网格 / 坐标轴 / 光照 / 旋转缩放）由快通道截图验。
+ */
+describe("ModelView —— 3D 模型（`.glb`）", () => {
+  const src = readFileSync(new URL("./ModelView.svelte", import.meta.url), "utf8");
+
+  it("前提：源码真读到了", () => {
+    expect(src.length).toBeGreaterThan(1_000);
+    expect(src).toContain("model-view");
+  });
+
+  it("⭐ 工具条是 shadcn `<Button>` 基元，不是裸 `<button>`（裸元素闸门）", () => {
+    const p = stripComments(src);
+    expect(p).toContain("<Button");
+    expect(p, "工具条用了裸 <button>，应用 shadcn Button 基元").not.toMatch(/<button[\s>]/);
+  });
+
+  it("SSR 外壳：舞台 + 三个工具条按钮（网格 / 坐标轴 / 重置视角）+ 加载中文案", () => {
+    const out = render(ModelView, {
+      props: { bytes: new ArrayBuffer(8), path: "/tmp/模型.glb", docked: true },
+    }).body;
+    expect(out).toContain('data-testid="model-view"');
+    expect(out).toContain('data-testid="model-toggle-grid"');
+    expect(out).toContain('data-testid="model-toggle-axes"');
+    expect(out).toContain('data-testid="model-reset-view"');
+    expect(out).toContain(t().modelViewer.grid);
+    expect(out).toContain(t().modelViewer.axes);
+    expect(out).toContain(t().modelViewer.resetView);
+    expect(out).toContain(t().modelViewer.loading);
+  });
+
+  it("⭐ three 是动态 import 的 —— 不打开 3D 模型就不加载它（静态 import 会把它拖进主包）", () => {
+    const p = stripComments(src);
+    expect(p).toMatch(/import\(\s*"\$lib\/document\/model-scene"\s*\)/);
+    // 静态 `import { mountModelScene } from ...` 不许回来（那是另一条路径，会胖一圈）
+    expect(p).not.toMatch(/^import\s+\{[^}]*mountModelScene/m);
   });
 });
