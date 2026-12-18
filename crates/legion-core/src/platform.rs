@@ -459,10 +459,13 @@ pub fn resolve_shell_path(shell: &str) -> String {
 
 /// 在 PATH 里找一个可执行文件，返回**绝对路径**。
 ///
-/// ## Windows 后缀处理
+/// ## Windows 后缀处理（#1609，2026-12-18 修）
 ///
-/// 把 `.exe` / `.cmd` / `.bat` 三个常见可执行后缀全列上，
-/// 并**先试原名**（`LEGION_SHELL_BACKEND=pwsh.exe` 这种已经带了后缀的）。
+/// 候选顺序见 [`candidate_names`]：名字不带后缀时**只试 `.exe` / `.cmd` / `.bat`**，
+/// **不再先试原名** —— 原来 `[原名, .exe, .cmd, .bat]` 的顺序会先命中
+/// 无扩展名的 sh 脚本（`C:\Program Files\nodejs\npx`），而 `is_executable`
+/// 在 Windows 上只是 `is_file()` ⇒ 返回一个 CreateProcess 起不来的路径
+/// （`os error 193`）。详见 [`candidate_names`]。
 ///
 /// 不读 `PATHEXT` —— 它是个半文档化的变量，写死常用的三个更稳。
 ///
@@ -480,19 +483,16 @@ pub fn resolve_shell_path(shell: &str) -> String {
 /// 不是 git-bash —— 那个必须排除（见 [`is_wsl_launcher_path`]）。
 fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
     let path_var = std::env::var_os("PATH")?;
+    find_in_dirs(name, std::env::split_paths(&path_var), cfg!(windows))
+}
 
-    #[cfg(windows)]
-    let candidates: Vec<String> = {
-        let mut v = vec![name.to_string()];
-        for ext in [".exe", ".cmd", ".bat"] {
-            v.push(format!("{name}{ext}"));
-        }
-        v
-    };
-    #[cfg(not(windows))]
-    let candidates: Vec<String> = vec![name.to_string()];
-
-    for dir in std::env::split_paths(&path_var) {
+/// [`find_in_path`] 的可测内核 —— 目录列表是参数（单测不用改全局 PATH）。
+fn find_in_dirs<I>(name: &str, dirs: I, windows: bool) -> Option<std::path::PathBuf>
+where
+    I: IntoIterator<Item = std::path::PathBuf>,
+{
+    let candidates = candidate_names(name, windows);
+    for dir in dirs {
         for cand in &candidates {
             let full = dir.join(cand);
             if is_executable(&full) {
@@ -501,6 +501,76 @@ fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// 找一个名字在 Windows 上要试的文件名候选，**按尝试顺序**（#1609）。
+///
+/// | 输入 | `windows = true` 的候选 |
+/// |---|---|
+/// | `npx`（无后缀） | `npx.exe` → `npx.cmd` → `npx.bat`（**不试原名**） |
+/// | `npx.cmd`（已带后缀） | `npx.cmd`（不拼 `.cmd.exe`） |
+/// | 任何名字，`windows = false` | 原名一个 |
+///
+/// 为什么不先试原名：Windows 的 node 安装只放了 `npx`（无扩展名 sh 脚本）
+/// 和 `npx.cmd`，**没有** `npx.exe`。无扩展名文件在 Windows 上不是可执行体 ——
+/// CreateProcess 起它只会 `os error 193`（%1 不是有效的 Win32 应用程序）。
+/// 2026-12-18 实测（`where npx` 先列无后缀那个），见 #1609。
+fn candidate_names(name: &str, windows: bool) -> Vec<String> {
+    if !windows {
+        return vec![name.to_string()];
+    }
+    if std::path::Path::new(name).extension().is_some() {
+        return vec![name.to_string()];
+    }
+    [".exe", ".cmd", ".bat"]
+        .into_iter()
+        .map(|ext| format!("{name}{ext}"))
+        .collect()
+}
+
+/// Windows 上把配置里写的 `command` 解析成 **CreateProcess 真起得来**的路径（#1609）。
+///
+/// - 裸名（`npx` / `npx.cmd` / `uvx`）→ PATH 里按 `.exe` → `.cmd` → `.bat` 找绝对路径
+/// - 带路径分隔符的无后缀路径（`C:\Program Files\nodejs\npx`）→ 补试 `.exe`/`.cmd`/`.bat`
+/// - 已经带后缀的路径 → 原样
+/// - **解析不到 → 原样返回**（交给 spawn 报原来的 `program not found`，文案不变）
+///
+/// 非 Windows 原样返回：unix 上裸名由 `execvp` 走 PATH，不需要这层。
+///
+/// ## ⚠️ 解析成 `.cmd` 之后，参数怎么走（2026-12-18 本机实测，rustc 1.99）
+///
+/// 直接 `Command::new("...\\npx.cmd")` —— Rust std 对批处理目标自己会加引号 / 转义
+/// （BatBadBut 修复后的路径）。实测这些参数**原样到达**批处理：
+/// 空格（`hello world`）、`&` `|` `<` `>` `^` `( )` `;` `,` `=` `~`、
+/// 带查询串的 URL（`https://x?a=1&b=2`）、带空格的路径、字面 `%PATH%`（**不展开**）。
+///
+/// ⇒ **不要**自己再包一层 `cmd /c`：实测那样反而更坏 —— `%PATH%` 会被展开成
+/// 整条 PATH，`&` 也会断行。
+///
+/// 已知两个边界（std 的批处理引号规则，不归我们改）：参数里有 `"` 会变成两个 `"`，
+/// 尾部 `\`（`C:\a\`）会被多补一个。MCP 的 args 极少撞上，保持原样透传。
+pub fn resolve_spawn_command(command: &str) -> std::path::PathBuf {
+    let cmd = command.trim();
+    if cmd.is_empty() || !cfg!(windows) {
+        return std::path::PathBuf::from(command);
+    }
+
+    let looks_like_path = cmd.contains('\\') || cmd.contains('/');
+    if !looks_like_path {
+        return find_in_path(cmd).unwrap_or_else(|| std::path::PathBuf::from(cmd));
+    }
+
+    let as_written = std::path::PathBuf::from(cmd);
+    if as_written.extension().is_some() {
+        return as_written;
+    }
+    for ext in [".exe", ".cmd", ".bat"] {
+        let cand = std::path::PathBuf::from(format!("{cmd}{ext}"));
+        if is_executable(&cand) {
+            return cand;
+        }
+    }
+    as_written
 }
 
 // ============================================================================
@@ -1244,6 +1314,109 @@ mod tests {
         assert!(
             hint.contains(&effective),
             "shellHint [{hint}] 里没有生效 shell [{effective}]"
+        );
+    }
+
+    // ---- #1609：Windows 上 PATH 解析 / spawn 前解析（无扩展名 sh 脚本不是可执行体）----
+
+    /// Windows 候选顺序：裸名**不先试原名**（会命中无扩展名的 sh 脚本）；
+    /// 已带后缀的只试原样；非 Windows 行为不变。
+    #[test]
+    fn candidate_names_windows_skips_extensionless() {
+        assert_eq!(
+            candidate_names("npx", true),
+            vec!["npx.exe", "npx.cmd", "npx.bat"],
+            "Windows 上裸名必须按 .exe → .cmd → .bat 试，不能先试无扩展名那个"
+        );
+        assert_eq!(
+            candidate_names("npx.cmd", true),
+            vec!["npx.cmd"],
+            "已经带后缀的名字只试原样，不拼 .cmd.exe"
+        );
+        assert_eq!(candidate_names("npx", false), vec!["npx"]);
+    }
+
+    /// #1609 的现场：目录里同时有 `npx`（无扩展名脚本）和 `npx.cmd` ⇒ 必须命中 `.cmd`。
+    #[cfg(windows)]
+    #[test]
+    fn find_in_dirs_prefers_cmd_over_extensionless_shim() {
+        let dir = tempfile::tempdir().expect("建临时目录");
+        std::fs::write(dir.path().join("npx"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("npx.cmd"), "@echo off\r\n").unwrap();
+        let got =
+            find_in_dirs("npx", [dir.path().to_path_buf()], true).expect("有 npx.cmd 就该找得到");
+        assert_eq!(
+            got.file_name().unwrap(),
+            "npx.cmd",
+            "命中了无扩展名脚本就是 #1609 又回来了：{}",
+            got.display()
+        );
+        assert_eq!(
+            got.parent().unwrap(),
+            dir.path(),
+            "应该是绝对路径（目录来自 PATH）"
+        );
+
+        // `.exe` 比 `.cmd` 优先
+        std::fs::write(dir.path().join("npx.exe"), "MZ").unwrap();
+        let got = find_in_dirs("npx", [dir.path().to_path_buf()], true).unwrap();
+        assert_eq!(got.file_name().unwrap(), "npx.exe");
+
+        // 负对照：目录里**只有**无扩展名脚本 ⇒ 返回 None（不能递一个 CreateProcess 起不来的路径）
+        let only_shim = tempfile::tempdir().expect("建临时目录");
+        std::fs::write(only_shim.path().join("npx"), "#!/bin/sh\n").unwrap();
+        assert!(
+            find_in_dirs("npx", [only_shim.path().to_path_buf()], true).is_none(),
+            "只有无扩展名脚本时应该找不到，而不是把它交出去"
+        );
+    }
+
+    /// `resolve_spawn_command`：带路径但无后缀的也补试后缀；已带后缀 / 不存在的原样返回。
+    #[cfg(windows)]
+    #[test]
+    fn resolve_spawn_command_appends_ext_and_keeps_unknown() {
+        let dir = tempfile::tempdir().expect("建临时目录");
+        let bare_path = dir.path().join("npx");
+        std::fs::write(dir.path().join("npx.cmd"), "@echo off\r\n").unwrap();
+        let got = resolve_spawn_command(&bare_path.display().to_string());
+        assert_eq!(got.extension().and_then(|e| e.to_str()), Some("cmd"));
+
+        let suffixed = r"C:\Windows\System32\cmd.exe";
+        assert_eq!(
+            resolve_spawn_command(suffixed),
+            std::path::PathBuf::from(suffixed)
+        );
+
+        let ghost = "definitely-not-a-real-command-xyzzy";
+        assert_eq!(
+            resolve_spawn_command(ghost),
+            std::path::PathBuf::from(ghost)
+        );
+    }
+
+    /// 裸名走 PATH：`cmd` 在 Windows 上必然解析到 `cmd.exe`（且是不带后缀跳过的那个）。
+    #[cfg(windows)]
+    #[test]
+    fn resolve_spawn_command_bare_name_hits_exe() {
+        let got = resolve_spawn_command("cmd");
+        assert!(
+            got.is_absolute() && got.to_string_lossy().to_lowercase().ends_with("cmd.exe"),
+            "裸名 cmd 应该解到绝对路径的 cmd.exe，实际：{}",
+            got.display()
+        );
+    }
+
+    /// 非 Windows：原样返回（unix 裸名由 execvp 走 PATH，不吃这一层）。
+    #[cfg(not(windows))]
+    #[test]
+    fn resolve_spawn_command_is_noop_outside_windows() {
+        assert_eq!(
+            resolve_spawn_command("npx"),
+            std::path::PathBuf::from("npx")
+        );
+        assert_eq!(
+            resolve_spawn_command("/usr/bin/env"),
+            std::path::PathBuf::from("/usr/bin/env")
         );
     }
 }

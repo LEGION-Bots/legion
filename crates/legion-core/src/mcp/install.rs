@@ -304,7 +304,7 @@ impl std::fmt::Display for InstallError {
                  配置文件留着：{}\n\
                  注册名：{id}（状态是 Failed，HUD 看得见）\n\n\
                  常见原因：\n\
-                 · 命令不在 PATH（`which <command>` 看看有没有输出）\n\
+                 · 命令不在 PATH 或起不来（`which <command>` 看看；⚠️ Windows 上 `which npx` **有输出也不一定能跑** —— 有输出那个可能是无扩展名的 sh 脚本，CreateProcess 能跑的是 `npx.cmd`；现在会按 `.exe`→`.cmd`→`.bat` 自动解析，还失败就看 command 拼写）\n\
                  · token 没设（`echo $YOUR_TOKEN` 看空不空）\n\
                  · 网络不通 / 端口被占\n\n\
                  修好之后**再装一次会覆盖**这份配置；不想要了就 remove。",

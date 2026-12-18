@@ -576,7 +576,13 @@ impl StdioTransport {
         env: &[(String, String)],
         call_timeout: std::time::Duration,
     ) -> Result<Self, McpError> {
-        let mut cmd = Command::new(command);
+        // ⚠️ #1609：Windows 上 `Command::new("npx")` 走 CreateProcess，只找 `npx.exe`，
+        // 不读 PATHEXT ⇒ 只有 `.cmd` 入口的（npx / pnpm / yarn）全是 `program not found`。
+        // 先过一道 [`crate::platform::resolve_spawn_command`]：裸名 → PATH 里按
+        // `.exe` → `.cmd` → `.bat` 找绝对路径；解析不到原样返回（报错文案不变）。
+        // 非 Windows 原样返回，行为不变。
+        let program = crate::platform::resolve_spawn_command(command);
+        let mut cmd = Command::new(&program);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
