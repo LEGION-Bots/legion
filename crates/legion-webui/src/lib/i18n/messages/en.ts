@@ -1691,12 +1691,10 @@ export const en: Messages = {
       identifier: string;
       transport?: string;
       runtimeHint?: string;
-      args?: string[];
     }) => {
       const bits: string[] = [];
       if (p.transport) bits.push(p.transport);
       if (p.runtimeHint) bits.push("start with " + p.runtimeHint);
-      if (p.args?.length) bits.push("args " + p.args.map((a) => "[" + a + "]").join(" "));
       return (
         "local package " +
         p.registryType +
@@ -1705,6 +1703,7 @@ export const en: Messages = {
         (bits.length ? " (" + bits.join("; ") + ")" : "")
       );
     },
+    installPromptCommand: "Command: ",
     installPromptFillHeading: "Before connecting:",
     installPromptFillNone: "Before connecting: none (not declared by the registry)",
     installPromptKindEnv: "env var",

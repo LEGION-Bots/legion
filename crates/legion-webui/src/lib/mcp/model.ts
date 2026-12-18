@@ -9,6 +9,7 @@
  */
 
 import type { HubEntry } from "./hub/types";
+import { flattenArguments } from "./hub/normalize";
 import type {
   McpAuthState,
   McpCapability,
@@ -879,10 +880,64 @@ export function shortNameFromRegistry(name: string): string {
  * ⇒ 界面上这一行**必须可编辑**：拼错了用户得能改，
  * 而不是装完收到一个看不懂的握手失败。
  */
+export type PackageCommandParts = {
+  registryType: string;
+  identifier: string;
+  runtimeHint?: string;
+  runtimeArgs?: string[];
+  args?: string[];
+};
+
+/**
+ * package 型的启动命令（一行）—— **这份拼法只写在这里**：
+ * 表单预填、粘 registry 原始条目、题词里的「启动命令」三处共用。
+ *
+ * | 输入 | 拼出来 |
+ * |---|---|
+ * | `runtimeHint: "npx"` + `runtimeArgs: ["-y","-p","sculta-3d"]` + `args: ["sculta-mcp"]` | `npx -y -p sculta-3d sculta-mcp` |
+ * | 无 runtimeHint / runtimeArgs | 老行为：npm → `npx -y <identifier>`，pypi → `uvx <identifier>`，其它 → identifier |
+ *
+ * ⚠️ `runtimeArgs`（传给启动器）排在 `args`（传给包）前面 —— 顺序反了
+ * 就是 `npx -y sculta-mcp -p sculta-3d`，装不起来。
+ * ⚠️ npm 的 `-y` 是我们的老默认：`runtimeArgs` 已经写了 `-y` / `--yes` 就不重复补。
+ */
+export function packageCommand(p: PackageCommandParts): string {
+  const rt = p.runtimeArgs ?? [];
+  const yes = rt.includes("-y") || rt.includes("--yes");
+  let head: string[];
+  if (p.runtimeHint) {
+    head = [p.runtimeHint];
+    if (p.runtimeHint === "npx" && !yes) head.push("-y");
+    head.push(...rt);
+  } else if (rt.length > 0) {
+    const launcher = p.registryType === "npm" ? "npx" : p.registryType === "pypi" ? "uvx" : "";
+    if (launcher) {
+      head = [launcher];
+      if (launcher === "npx" && !yes) head.push("-y");
+      head.push(...rt);
+    } else {
+      head = [p.identifier, ...rt];
+    }
+  } else if (p.registryType === "npm") {
+    head = ["npx", "-y", p.identifier];
+  } else if (p.registryType === "pypi") {
+    head = ["uvx", p.identifier];
+  } else {
+    head = [p.identifier];
+  }
+  return [...head, ...(p.args ?? [])].map(quoteIfNeeded).join(" ");
+}
+
+/**
+ * package 型的默认命令 —— 没有 runtimeArguments 时的老入口。
+ *
+ * registry 的 `packages[]` 早先只有 `{registryType, identifier, version, transport}`，
+ * **没有 `command` 字段**，所以这行早先是纯靠 registryType 猜的。
+ * 现在官方 registry 能给 `runtimeHint` + `runtimeArguments` + `packageArguments`
+ * （sculta，2026-12-18 实测），有新字段时走 `packageCommand`，见那边。
+ */
 export function suggestCommand(registryType: string, identifier: string): string {
-  if (registryType === "npm") return `npx -y ${identifier}`;
-  if (registryType === "pypi") return `uvx ${identifier}`;
-  return identifier;
+  return packageCommand({ registryType, identifier });
 }
 // ─────────────────────────────────────────────────────────────────────────────
 // 从粘贴的 JSON 生成一份「安装草稿」（#808 阶段 2）
@@ -1073,6 +1128,13 @@ function fromRegistryEntry(o: Record<string, unknown>): McpJsonParse {
       typeof p["registryType"] === "string"
         ? (p["registryType"] as string)
         : "";
+    const runtimeHint =
+      typeof p["runtimeHint"] === "string" && p["runtimeHint"].trim() !== ""
+        ? p["runtimeHint"]
+        : undefined;
+    const runtimeArgs = flattenArguments(p["runtimeArguments"]);
+    const pkgArgs =
+      flattenArguments(p["packageArguments"]) ?? flattenArguments(p["arguments"]);
     return {
       ok: true,
       extra: null,
@@ -1081,7 +1143,13 @@ function fromRegistryEntry(o: Record<string, unknown>): McpJsonParse {
         displayName: title,
         kind: "stdio",
         url: "",
-        cmdLine: suggestCommand(rt, ident),
+        cmdLine: packageCommand({
+          registryType: rt,
+          identifier: ident,
+          runtimeHint,
+          runtimeArgs,
+          args: pkgArgs,
+        }),
         rows: (Array.isArray(p["environmentVariables"])
           ? p["environmentVariables"]
           : []

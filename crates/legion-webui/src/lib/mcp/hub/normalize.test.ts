@@ -147,6 +147,75 @@ describe("normalizeRegistryResponse — install 选择", () => {
     expect(e.install).toEqual({ kind: "package", registryType: "npm", identifier: "bare" });
     expect("runtimeHint" in e.install).toBe(false);
     expect("transport" in e.install).toBe(false);
+    expect("runtimeArgs" in e.install).toBe(false);
+    expect("args" in e.install).toBe(false);
+  });
+
+  it("⭐ package 的 runtimeArguments / packageArguments（sculta 真形状）⇒ runtimeArgs 与 args 分开、保序", () => {
+    const e = one({
+      servers: [
+        rec({
+          name: "com.sculta/sculta",
+          description: "d",
+          version: "1.0.0",
+          packages: [
+            {
+              registryType: "npm",
+              identifier: "sculta-3d",
+              transport: { type: "stdio" },
+              runtimeHint: "npx",
+              runtimeArguments: [
+                { type: "named", name: "-y" },
+                { type: "named", name: "-p", value: "sculta-3d" },
+              ],
+              packageArguments: [{ type: "positional", value: "sculta-mcp" }],
+            },
+          ],
+        }),
+      ],
+    });
+    expect(e.install).toEqual({
+      kind: "package",
+      registryType: "npm",
+      identifier: "sculta-3d",
+      runtimeArgs: ["-y", "-p", "sculta-3d"],
+      args: ["sculta-mcp"],
+      runtimeHint: "npx",
+      transport: "stdio",
+    });
+  });
+
+  it("参数里的 variables 模板 / 未知类型 / 缺 name / 空串 ⇒ 跳过，不编", () => {
+    const e = one({
+      servers: [
+        rec({
+          name: "x/args-filter",
+          description: "d",
+          version: "1",
+          packages: [
+            {
+              registryType: "npm",
+              identifier: "x",
+              runtimeArguments: [
+                { type: "named", name: "--token", value: "abc", variables: { T: { isSecret: true } } },
+                { type: "named", name: "--ok", value: "v" },
+                { type: "positional", value: "", variables: { A: {} } },
+                { type: "positional", value: "" },
+                { type: "named", value: "no-name" },
+                { type: "unknown", value: "z" },
+                "not-an-object",
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    expect(e.install).toEqual({
+      kind: "package",
+      registryType: "npm",
+      identifier: "x",
+      runtimeArgs: ["--ok", "v"],
+    });
   });
 
   /**

@@ -31,6 +31,7 @@
  */
 
 import type { EnvSpec, HubEntry } from "./hub/types";
+import { packageCommand } from "./model";
 
 /** 题词要用到的字段（都来自 registry 条目归一化后的 `HubEntry`） */
 export type PromptFields = Pick<
@@ -52,7 +53,6 @@ export type PromptPackageParts = {
   identifier: string;
   transport?: string;
   runtimeHint?: string;
-  args?: string[];
 };
 
 /**
@@ -74,6 +74,8 @@ export type InstallPromptMessages = {
   installPromptRemote: (transport: string, url: string) => string;
   /** 本地包的描述 */
   installPromptPackage: (p: PromptPackageParts) => string;
+  /** 本地包启动命令行的标签（命令本身由 `packageCommand` 拼） */
+  installPromptCommand: string;
   installPromptFillHeading: string;
   installPromptFillNone: string;
   installPromptKindEnv: string;
@@ -128,7 +130,8 @@ export function buildInstallPrompt(
   const desc = oneLine(e.description, MAX_TEXT);
   if (desc) lines.push(m.installPromptDesc + desc);
 
-  lines.push("", m.installPromptConnect + installLine(e.install, m));
+  const connect = installLines(e.install, m);
+  lines.push("", ...connect);
 
   if (e.env.length === 0) {
     lines.push(m.installPromptFillNone);
@@ -144,19 +147,31 @@ export function buildInstallPrompt(
   return lines.join("\n");
 }
 
-/** 连接方式：remote 还原作者原词（归一化把 `streamable-http` 压成了 `http`） */
-function installLine(install: PromptFields["install"], m: InstallPromptMessages): string {
+/**
+ * 连接方式（可能不止一行）：
+ * - remote → 一行「连接方式：远程 …」
+ * - package → 「连接方式：本地包 …」+「启动命令：<整行>」
+ *
+ * 为什么要单独一行启动命令：`runtimeArguments`（如 `-y -p sculta-3d`）
+ * 是给启动器的，拼丢了的后果是 agent 拼出 `npx -y sculta-3d` 或
+ * `npx -y sculta-mcp`，包名/入口错一个就装不起来。命令跟表单预填共用
+ * `packageCommand` —— 同一套拼法只写一份。
+ */
+function installLines(install: PromptFields["install"], m: InstallPromptMessages): string[] {
   if (install.kind === "remote") {
     const word = install.transport === "http" ? "streamable-http" : install.transport;
-    return m.installPromptRemote(word, install.url);
+    return [m.installPromptConnect + m.installPromptRemote(word, install.url)];
   }
-  return m.installPromptPackage({
-    registryType: install.registryType,
-    identifier: install.identifier,
-    transport: install.transport,
-    runtimeHint: install.runtimeHint,
-    args: install.args,
-  });
+  return [
+    m.installPromptConnect +
+      m.installPromptPackage({
+        registryType: install.registryType,
+        identifier: install.identifier,
+        transport: install.transport,
+        runtimeHint: install.runtimeHint,
+      }),
+    m.installPromptCommand + packageCommand(install),
+  ];
 }
 
 function envItem(spec: EnvSpec, m: InstallPromptMessages): string {

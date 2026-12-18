@@ -65,6 +65,19 @@ export type HubInstall =
       identifier: string;
       args?: string[];
       /**
+       * `packages[].runtimeArguments` —— 传给**启动器**（npx/uvx…）的参数，
+       * 按出现顺序压成命令行 token：
+       * `{type:"named", name:"-y"}` → `"-y"`；
+       * `{type:"named", name:"-p", value:"sculta-3d"}` → `"-p", "sculta-3d"`；
+       * `{type:"positional", value:"x"}` → `"x"`。
+       * 带 `variables` 模板（占位符要人填）的整项跳过 —— 解不了就不假装解了。
+       *
+       * ⚠️ 跟 `args` 分开：`args` 是传给**被启动的那个包**的参数
+       * （`packageArguments`），`runtimeArgs` 是传给启动器的。混在一起
+       * 顺序就错了（`npx -y sculta-mcp -p sculta-3d` 装不起来）。
+       */
+      runtimeArgs?: string[];
+      /**
        * `packages[].runtimeHint` —— 作者给的启动器线索（实测见过 `npx`）。
        *
        * ⭐ 题词安装要它：只给 `registryType: npm` + 包名，agent 得自己猜

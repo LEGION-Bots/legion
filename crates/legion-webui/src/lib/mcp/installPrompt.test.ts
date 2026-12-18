@@ -75,7 +75,7 @@ describe("buildInstallPrompt：按 agent 需要的四件事拼题词", () => {
     expect(sseText).toContain("连接方式：远程 sse → https://x.example.com/sse");
   });
 
-  it("⭐ 本地包：拼 registryType · identifier + transport + runtimeHint（npx）+ args", () => {
+  it("⭐ 本地包（sculta 真形状）：拼 registryType · identifier + transport + runtimeHint，并单起一行「启动命令」", () => {
     const text = buildInstallPrompt(
       {
         name: "com.sculta/sculta",
@@ -86,34 +86,60 @@ describe("buildInstallPrompt：按 agent 需要的四件事拼题词", () => {
         install: {
           kind: "package",
           registryType: "npm",
-          identifier: "sculta-3d sculta-mcp",
+          identifier: "sculta-3d",
           transport: "stdio",
           runtimeHint: "npx",
+          runtimeArgs: ["-y", "-p", "sculta-3d"],
+          args: ["sculta-mcp"],
         },
         env: [],
       },
       false,
       M,
     );
-    expect(text).toContain("连接方式：本地包 npm · sculta-3d sculta-mcp（stdio，用 npx 启动）");
+    expect(text).toContain("连接方式：本地包 npm · sculta-3d（stdio，用 npx 启动）");
+    // ⭐ runtimeArguments（-y -p sculta-3d）不能丢 —— 丢了这句就成了装不起来的命令
+    expect(text).toContain("启动命令：npx -y -p sculta-3d sculta-mcp");
     // 没给的字段不出现
     expect(text).not.toContain("主页");
+  });
 
-    const withArgs = buildInstallPrompt(
+  it("本地包只有 identifier（registry 没有任何 args）⇒ 回老行为，不多拼字段", () => {
+    const text = buildInstallPrompt(
       {
         ...remoteEntry,
         install: {
           kind: "package",
           registryType: "npm",
           identifier: "@playwright/mcp",
-          args: ["-y", "--foo"],
         },
         env: [],
       },
       false,
       M,
     );
-    expect(withArgs).toContain("连接方式：本地包 npm · @playwright/mcp（参数 [-y] [--foo]）");
+    expect(text).toContain("连接方式：本地包 npm · @playwright/mcp");
+    expect(text).toContain("启动命令：npx -y @playwright/mcp");
+  });
+
+  it("本地包 runtimeHint 缺失 + 有 runtimeArgs ⇒ 按 registryType 默认启动器拼，不编 runtimeHint 描述", () => {
+    const text = buildInstallPrompt(
+      {
+        ...remoteEntry,
+        install: {
+          kind: "package",
+          registryType: "pypi",
+          identifier: "some-mcp",
+          args: ["--stdio"],
+        },
+        env: [],
+      },
+      false,
+      M,
+    );
+    expect(text).toContain("连接方式：本地包 pypi · some-mcp");
+    expect(text).toContain("启动命令：uvx some-mcp --stdio");
+    expect(text).not.toContain("用 uvx 启动");
   });
 
   it("阴性对照：缺 title / homeUrl / repositoryUrl / 未知版本 / 空简介 ⇒ 都不拼那一行", () => {
@@ -344,5 +370,11 @@ describe("InstallDialog 源码守卫（#1604）", () => {
   it("promptFor 直接把 t().mcp 传给 buildInstallPrompt（改回三个字段的旧标签就会挂）", () => {
     const p = stripComments(dialogSrc());
     expect(p).toContain("buildInstallPrompt(e, forPublic, t().mcp)");
+  });
+
+  it("表单预填走 packageCommand(e.install)（改回 suggestCommand 就会丢 runtimeArgs）", () => {
+    const p = stripComments(dialogSrc());
+    expect(p).toContain("cmdLine = packageCommand(e.install)");
+    expect(p).not.toContain("suggestCommand(");
   });
 });
