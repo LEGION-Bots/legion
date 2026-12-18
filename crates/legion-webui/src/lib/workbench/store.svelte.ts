@@ -21,7 +21,8 @@
 import { ipc } from "$lib/ipc";
 import type { DiscoveredAgent, GrowthInfo } from "$lib/ipc/contract";
 // ⭐ 启动时「先总管、否则第一个」的判定（#1111）—— 纯函数，在 `agent/chief.svelte.ts`
-import { pickInitialAgentId } from "$lib/agent/chief.svelte";
+// ⭐ 还有 `getChiefStore()` —— `loadAgents()` 末尾要重读总管快照（#1605）
+import { getChiefStore, pickInitialAgentId } from "$lib/agent/chief.svelte";
 import {
   appIdOfTarget,
   attachmentDelta,
@@ -220,6 +221,32 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
         // 状态"看起来有"、功能"实际上错"，而且很难查。
         reportActiveAgent(activeAgentId);
       }
+
+      // ⭐⭐ 名单变了 ⇒ **总管快照也重读**（#1605）
+      //
+      // ## ⚠️ 这里原来没有 —— 「全新安装建完第一个 agent，皇冠不亮」就是这么来的
+      //
+      // `org.toml` 的 `chief_of_staff` 会被后端**跟名单同时**改掉（两处）：
+      // - 建 agent：组织还 vacant ⇒ 新来的顶上（`ensure_chief_after_create`）
+      // - 删 agent：删掉的就是总管 ⇒ 那位清空（`forget_agent_in_org`）
+      //
+      // 而 `chief` store 的快照全仓只在 `App.svelte` onMount 里读过一次；
+      // 界面侧建/删之后只有 `wb.loadAgents()`，没人再读 `org.toml`
+      // ⇒ 快照一直停在启动那一瞬的 `vacant` ⇒ `chief.id === null`
+      // ⇒ `chiefAgent` 为 null ⇒ 「总协调」组整块不渲染、人留在「伙伴」组里。
+      //
+      // ## 为什么挂在这里，而不是各个调用点各自补一次
+      //
+      // `loadAgents()` 是「伙伴名单」的**唯一重读口**：启动、
+      // `domain:changed(agents)`（工具侧建 agent 那条路）、`PartnersSection`
+      // 的建/删/改 —— 全走它。挂在调用点上就等于每加一个入口都要记得再补一行
+      // （这次就是这么漏的）。
+      //
+      // ⚠️ 顺序：后端在 `create_agent` / `delete_agent` 返回**之前**就写完了
+      //    `org.toml`，所以这里 listAgents 之后的这次读一定看得到新总管。
+      // ⚠️ `chief.load()` **永不 reject**（失败只记 `chief.error`）—— 总管读不到
+      //    不该让名单也变成加载失败。
+      await getChiefStore().load();
     } catch (e) {
       // ⚠️ 明确记下来（不是静默吞掉）—— 界面会显示它
       agentsError = e instanceof Error ? e.message : String(e);

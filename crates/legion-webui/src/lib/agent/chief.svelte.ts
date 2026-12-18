@@ -150,6 +150,11 @@ export function createChiefStore(storage: ChiefStorage = ipcChiefStorage()) {
   /**
    * 启动时读一次。
    *
+   * ⚠️ **不只启动**（#1605）：`workbench/store.svelte.ts` 的 `loadAgents()` 末尾
+   * 也会调它 —— `org.toml` 的 `chief_of_staff` 会被后端**跟伙伴名单同时**改掉
+   * （全新安装建第一个 agent ⇒ 新来的顶上；删掉总管 ⇒ 清空），名单重读后不跟着重读
+   * 就会停在启动那一瞬的 `vacant`。那个位置是重读的唯一入口，别另开第二条。
+   *
    * ## ⚠️ **永不 reject**
    *
    * 调用点在启动链上（`App.svelte` onMount）。它失败只该导致

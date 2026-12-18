@@ -627,6 +627,12 @@ export const mockHandlers: MockHandlers = {
       ...(personality ? { personality } : {}),
     };
     mockDiscovered.push(created);
+    // ⭐ 跟真后端对齐（#1605）：组织里还没有总管 ⇒ 刚建的这个顶上
+    //    （真侧 `org_cmds::ensure_chief_after_create`：只有 vacant 才动，
+    //     stale 也不抢）。
+    //    ⚠️ 少了这一行，快通道（vite dev）里「建完第一个 agent 皇冠亮没亮」
+    //    永远演不出来 —— mock 会一直回 vacant，把修好的链路也照成红的。
+    if (mockConfig.chief === null) mockConfig.chief = id;
     return { agent: { ...created } };
   },
 
@@ -647,6 +653,9 @@ export const mockHandlers: MockHandlers = {
     // 快通道能演「移除后从在编列表消失、在恢复入口里看得见」。
     const [gone] = mockDiscovered.splice(i, 1);
     mockDisabled.push(gone);
+    // ⭐ 跟真后端对齐（#1605）：删掉的就是总管 ⇒ 总管位清空
+    //    （真侧 `org_cmds::forget_agent_in_org`）。
+    if (mockConfig.chief === id) mockConfig.chief = null;
     return { trashPath: `${MOCK_PROFILES_ROOT}/${id}` };
   },
   /** 软禁用（#1523）：列出「已移除」的 agent —— listAgents 的补集。 */
