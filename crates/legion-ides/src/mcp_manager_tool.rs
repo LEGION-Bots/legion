@@ -26,16 +26,73 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use legion_core::domain::mcp::{McpServerStatus, McpTransport};
+use legion_core::domain::scope::Scope;
+use legion_core::mcp::oauth::connect::{AuthCoordinator, AuthState};
+use legion_core::ports::UrlOpener;
 use legion_core::McpManager;
 
 use crate::mcp_registry::McpRegistry;
 use crate::workbench_refresh::MountNow;
 
-/// `legion_mcp` —— 一个工具，五个动作。
+/// `action=auth` 等 `Pending` 的默认上限（发现链是秒级；超了就如实返 `Starting`）。
+///
+/// ⚠️ 不能等成「几分钟」：这是工具调用，模型在等回包。
+/// 拿不到地址不是失败（状态机还在跑）—— 返回 `Starting` + 稍后再调一次的 hint。
+const DEFAULT_AUTH_WAIT: Duration = Duration::from_secs(15);
+
+/// `action=auth` 要的「授权协调器」形状（#1615）—— 生产是进程里那**同一个** `AuthCoordinator`。
+///
+/// # 为什么抽一层 trait
+///
+/// 真的 `AuthCoordinator::begin` 会起后台线程做网络发现 + 动态注册（DCR）——
+/// 单测不能连外网。假实现只需要按剧本回 `Starting` / `Pending` / `Failed`。
+///
+/// ⚠️ 生产传的必须是**进程里那唯一一个**实例（壳里 `PlatformState.auth` 的同一份）——
+/// 新造一个 `AuthCoordinator::new()` 会让「Pending 期间连点不重新注册」当场失效。
+pub trait McpAuthCoordinator: Send + Sync {
+    /// 现在到哪了（读盘 / 看内存里的槽）。
+    fn status(&self, roots: &legion_core::Roots, scope: &Scope, server_id: &str) -> AuthState;
+    /// 发起一次授权（幂等：在飞就返回现在那个状态，不重新注册）。
+    fn begin(
+        &self,
+        roots: &legion_core::Roots,
+        scope: &Scope,
+        server_id: &str,
+        prm_url: &str,
+    ) -> AuthState;
+}
+
+impl McpAuthCoordinator for AuthCoordinator {
+    fn status(&self, roots: &legion_core::Roots, scope: &Scope, server_id: &str) -> AuthState {
+        AuthCoordinator::status(self, roots, scope, server_id)
+    }
+    fn begin(
+        &self,
+        roots: &legion_core::Roots,
+        scope: &Scope,
+        server_id: &str,
+        prm_url: &str,
+    ) -> AuthState {
+        AuthCoordinator::begin(self, roots, scope, server_id, prm_url)
+    }
+}
+
+/// `action=auth` 的两个依赖 —— **一起给**（缺一个就不算接了，如实回「这个环境不支持 auth」）。
+///
+/// 手法同 `WorkbenchCaller`：coordinator 住 core，opener 的契约在 core、实现在壳（`UrlOpener`）。
+pub struct McpAuthDeps {
+    /// 进程里那**唯一一个** `AuthCoordinator`（跟壳里 `mcp_begin_auth` 同一份）。
+    pub coordinator: Arc<dyn McpAuthCoordinator>,
+    /// 用系统默认浏览器打开授权地址。
+    pub opener: Arc<dyn UrlOpener>,
+}
+
+/// `legion_mcp` —— 一个工具，七个动作。
 pub struct LegionMcpTool {
     /// ⚠️ `None` = 这个环境没有 agent 身份（测试 / 探针）。
     /// `attach` / `detach` 必须**如实说「不知道我是谁」**，不能瞎挂。
@@ -60,6 +117,13 @@ pub struct LegionMcpTool {
     /// 而测试**绝不能读用户真实的 `~/.legion`** —— 否则「你机器上有没有某个
     /// secret」会决定单测红不红（这条纪律见 `expand_map_in` 的文档）。
     roots: Option<legion_core::Roots>,
+    /// ⭐ `action=auth` 的依赖（#1615）—— `None` = 这个环境不支持 auth
+    ///（测试 / 探针 / `scope.mcp()` 那条路径）。
+    ///
+    /// ⚠️ 漏接线不会报错 —— 只会让 `action=auth` 如实回「这个环境不支持 auth」。
+    auth: Option<Arc<McpAuthDeps>>,
+    /// 等 `Pending` 的上限（测试可以缩到毫秒）。
+    auth_wait: Duration,
 }
 
 impl LegionMcpTool {
@@ -76,6 +140,8 @@ impl LegionMcpTool {
             mcp_dir: mcp_dir.into(),
             mount_now: None,
             roots: None,
+            auth: None,
+            auth_wait: DEFAULT_AUTH_WAIT,
         }
     }
 
@@ -300,6 +366,21 @@ impl LegionMcpTool {
         self.mount_now = Some(mount_now);
         self
     }
+
+    /// ⭐ **装上 `action=auth` 的两样依赖**（#1615）—— 进程里那唯一一个 `AuthCoordinator` + 壳注入的 opener。
+    ///
+    /// ⚠️ **漏调它 = `action=auth` 如实回「这个环境不支持 auth」**（不静默成功）。
+    /// 生产路径见 `host.rs` 的 `with_mcp_auth`（缺了它 agent 就只能请人去 MCP 面板点连接）。
+    pub fn with_auth(mut self, deps: Arc<McpAuthDeps>) -> Self {
+        self.auth = Some(deps);
+        self
+    }
+
+    /// 测试用：把等 `Pending` 的上限缩到能在一个用例里跑完。
+    pub fn with_auth_wait(mut self, d: Duration) -> Self {
+        self.auth_wait = d;
+        self
+    }
 }
 
 #[async_trait]
@@ -325,8 +406,9 @@ impl Tool for LegionMcpTool {
             "attach" => self.action_attach(&args),
             "detach" => self.action_detach(&args),
             "restart" => self.action_restart(&args),
+            "auth" => self.action_auth(&args).await,
             other => Err(anyhow::anyhow!(
-                "不认识的 action {other:?}（可用：list / install / remove / attach / detach / restart）"
+                "不认识的 action {other:?}（可用：list / install / remove / attach / detach / restart / auth）"
             )),
         }
     }
@@ -1268,6 +1350,136 @@ impl LegionMcpTool {
         }))?)
     }
 
+    // ─────────────── auth（#1615）───────────────
+
+    /// **发起一次 OAuth 授权** —— agent 只能把人带到授权页，「同意」永远在浏览器里由人点。
+    ///
+    /// # 每一步都在守一条判据
+    ///
+    /// | 步 | 判据 |
+    /// |---|---|
+    /// | ① 没接 coordinator / opener | **如实说这个环境不支持 auth** —— 不静默成功 |
+    /// | ② `ensure_usable` | 存在 / 没被人停用 / 不是别人的私有 —— 跟 attach、restart 同一份 |
+    /// | ③ `login_entry_of` | 没登录入口就**报错** —— 不拿 `mcp.url` / origin 拼 |
+    /// | ④ `begin(roots, scope, id, prm)` | `scope` 跟 **server 配置的 owner** 走（与壳里 `scope_of` 同源）|
+    /// | ⑤ 等 `Pending` | 发现链是网络活（秒级）；超时如实返 `Starting` + 「稍后再调」|
+    /// | ⑥ `Pending` ⇒ opener 开浏览器 | 失败**不算**授权失败 —— `authUrl` 原样进返回值 |
+    ///
+    /// # 幂等
+    ///
+    /// `Starting` / `Pending` 期间再调 ⇒ `begin` 返回同一个地址、不重新注册（`AuthCoordinator` 自带）。
+    /// 浏览器会再开一次 —— 再要一次地址，通常就是那一页已经关了。
+    ///
+    /// # 返回值
+    ///
+    /// `auth` 字段是 `AuthState` 序列化**原样**（`state` 标签直接透传，工具层不另起形状）。
+    async fn action_auth(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+        let Some(deps) = self.auth.as_ref() else {
+            return Err(anyhow::anyhow!(
+                "这个环境不支持 auth —— 没接 AuthCoordinator / 打开浏览器的能力\n\
+                 （测试、探针、`scope.mcp()` 那条装配路径就是这样）。\n\
+                 生产路径要 `IdesAgentHost::with_mcp_auth(...)` 接上；没接上时，\
+                 授权只能请用户去 MCP 面板里点「连接」。"
+            ));
+        };
+        let agent = self.require_agent()?.to_string();
+
+        self.sync_with_disk()?;
+
+        // ── 短锁：三道闸 + 登录入口 + 票该落在谁的域 ──
+        //
+        // ⚠️ 锁必须在这段结束时放掉 —— `begin` 会起后台线程、等状态还会再读盘。
+        let (scope, prm) = {
+            let mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            self.ensure_usable(&mgr, &id, &agent, "授权")?;
+            let (_, cfg, st) = mgr
+                .list()
+                .into_iter()
+                .find(|(sid, _, _)| *sid == id)
+                .ok_or_else(|| self.not_found(&id, &mgr))?;
+            let prm = legion_core::mcp::install::login_entry_of(st).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{id} 现在没有登录入口 —— 「要登录」是 server 回 401 时探测到的\
+                     （tools/list 或 initialize 的挑战头）。\n\
+                     先让它撞一次 401（start / 重启），再看 list 里的 needsAuth / loginEntry。\n\
+                     ⚠️ 不拿 mcp.url / origin 拼地址 —— 拼出来的会被对方的 audience 限制拒。"
+                )
+            })?;
+            (Scope::from_agent(cfg.owner.clone()), prm)
+        }; // ← 锁在这里放掉
+
+        // ── 锁外：发起（幂等）+ 等发现链把地址算出来 ──
+        let roots = self.roots();
+        let mut state = deps.coordinator.begin(&roots, &scope, &id, &prm);
+        if matches!(state, AuthState::Starting) {
+            let deadline = std::time::Instant::now() + self.auth_wait;
+            while std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                state = deps.coordinator.status(&roots, &scope, &id);
+                if !matches!(state, AuthState::Starting) {
+                    break;
+                }
+            }
+        }
+
+        // ── Pending ⇒ 打开系统默认浏览器（失败只记一笔，不算授权失败）──
+        let (opened, opened_error) = match &state {
+            AuthState::Pending { auth_url, .. } => match deps.opener.open_url(auth_url) {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(e)),
+            },
+            _ => (false, None),
+        };
+
+        let hint = match &state {
+            AuthState::Pending { .. } if opened => format!(
+                "已把授权页交给系统默认浏览器 —— 请**在浏览器里点「同意」**（同意只能由人点，agent 代不了）。\n\
+                 同意后会自动落票；然后 action=restart id={id} 重连，再看 list 里能不能拿到工具面。\n\
+                 浏览器没弹出来：把 authUrl 原样给用户，让他自己贴到浏览器里打开。"
+            ),
+            AuthState::Pending { .. } => format!(
+                "授权地址拿到了，但**系统浏览器没打开**（{}）—— 把 authUrl 原样给用户，\
+                 让他自己打开并在页面上点「同意」。",
+                opened_error.as_deref().unwrap_or("没给原因")
+            ),
+            AuthState::Starting => format!(
+                "已经开始授权，但 {} 秒内还没拿到授权地址（发现链还在跑）。\n\
+                 稍后再调一次 action=auth id={id} —— 幂等：同一个地址、不重新注册。",
+                self.auth_wait.as_secs()
+            ),
+            AuthState::Failed { retryable, .. } => {
+                if *retryable {
+                    "这次授权没走到头（看 auth.stage / auth.message）。可以再调一次 action=auth 重试。"
+                        .to_string()
+                } else {
+                    "这次授权断在这一步，重试没有意义（auth.retryable = false，看 auth.stage / auth.message）—— \
+                     别反复调，先看对方文档或本机网络。"
+                        .to_string()
+                }
+            }
+            AuthState::Connected { .. } => {
+                "这个 server 的票已经在盘上了（Connected）—— 不用再发起授权。".to_string()
+            }
+            AuthState::Idle => format!(
+                "现在没有在飞的授权，盘上也没有票（Idle）—— 再调一次 action=auth id={id} 重新发起。"
+            ),
+        };
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "id": id,
+            "agent": agent,
+            // ⭐ AuthState 原样（state 标签透传）—— 工具层不另起形状
+            "auth": serde_json::to_value(&state)?,
+            "opened": opened,
+            "opened_error": opened_error,
+            "hint": hint
+        }))?)
+    }
+
     // ─────────────── 小工具 ───────────────
 
     fn require_agent(&self) -> anyhow::Result<&str> {
@@ -2204,6 +2416,360 @@ mod tests {
             .expect("回收站该有东西")
             .count();
         assert_eq!(n, 1, "公共的那份也要进回收站");
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    // ─────────────── auth（#1615）───────────────
+
+    use super::AuthState;
+
+    /// 一台「已登记」的 manager + 隔离 roots。
+    ///
+    /// `needs_auth = true` ⇒ 状态造在 `Failed { auth: Some(挑战) }`（`initialize` 就 401 那条路）；
+    /// `false` ⇒ 还停在 `Stopped`（没有登录入口）。
+    ///
+    /// ⚠️ 绝不碰真实 `~/.legion`（同 `rm_fixture` 的纪律）。
+    fn auth_fixture(
+        tag: &str,
+        needs_auth: bool,
+    ) -> (
+        legion_core::Roots,
+        std::path::PathBuf,
+        std::sync::Arc<std::sync::Mutex<legion_core::McpManager>>,
+    ) {
+        use std::sync::{Arc, Mutex};
+
+        use legion_core::domain::mcp::{McpError, McpServerConfig, McpTransport};
+        use legion_core::McpManager;
+
+        let home =
+            std::env::temp_dir().join(format!("legion-auth1615-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = legion_core::Roots::from_home(&home);
+        std::fs::create_dir_all(roots.mcp()).unwrap();
+
+        let mut mgr = McpManager::new();
+        mgr.register(McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: "srv".to_string(),
+            name: "srv".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Http {
+                url: "http://127.0.0.1:9/mcp".to_string(),
+                headers: vec![],
+            },
+        })
+        .unwrap();
+        if needs_auth {
+            // 造出「initialize 就 401」那种状态 ⇒ Failed { auth: Some(挑战) }
+            let _ = mgr.adopt(
+                "srv",
+                Err(McpError::NeedsAuth {
+                    resource_metadata: "http://127.0.0.1:9/.well-known/oauth-protected-resource"
+                        .to_string(),
+                    detail: "要登录".to_string(),
+                }),
+            );
+        }
+        (roots, home, Arc::new(Mutex::new(mgr)))
+    }
+
+    /// 假的授权协调器：`first` 是第一次 `begin` 给的；`status` 依次弹 `polls`（只剩一个就停在那）。
+    /// 第二次以后 `begin` 给当前状态 —— 模拟真 `AuthCoordinator` 的幂等。
+    struct FakeAuth {
+        first: AuthState,
+        polls: std::sync::Mutex<std::collections::VecDeque<AuthState>>,
+        begin_calls: std::sync::atomic::AtomicUsize,
+        seen_prm: std::sync::Mutex<Vec<String>>,
+        seen_scope: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeAuth {
+        fn new(first: AuthState, polls: Vec<AuthState>) -> Self {
+            Self {
+                first,
+                polls: std::sync::Mutex::new(polls.into()),
+                begin_calls: std::sync::atomic::AtomicUsize::new(0),
+                seen_prm: std::sync::Mutex::new(Vec::new()),
+                seen_scope: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl super::McpAuthCoordinator for FakeAuth {
+        fn status(
+            &self,
+            _roots: &legion_core::Roots,
+            _scope: &legion_core::domain::scope::Scope,
+            _server_id: &str,
+        ) -> AuthState {
+            let mut q = self.polls.lock().unwrap();
+            if q.len() > 1 {
+                q.pop_front().unwrap()
+            } else {
+                q.front().cloned().unwrap_or_else(|| self.first.clone())
+            }
+        }
+
+        fn begin(
+            &self,
+            roots: &legion_core::Roots,
+            scope: &legion_core::domain::scope::Scope,
+            server_id: &str,
+            prm_url: &str,
+        ) -> AuthState {
+            let n = self
+                .begin_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.seen_prm.lock().unwrap().push(prm_url.to_string());
+            self.seen_scope.lock().unwrap().push(scope.to_string());
+            if n == 0 {
+                self.first.clone()
+            } else {
+                // 幂等：在飞就返回现在那个状态（跟真的 AuthCoordinator 一样）
+                self.status(roots, scope, server_id)
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeOpener {
+        opened: std::sync::Mutex<Vec<String>>,
+        fail: bool,
+    }
+
+    impl legion_core::ports::UrlOpener for FakeOpener {
+        fn open_url(&self, url: &str) -> Result<(), String> {
+            if self.fail {
+                return Err("测试：没有浏览器".to_string());
+            }
+            self.opened.lock().unwrap().push(url.to_string());
+            Ok(())
+        }
+    }
+
+    fn auth_tool(
+        roots: &legion_core::Roots,
+        mgr: std::sync::Arc<std::sync::Mutex<legion_core::McpManager>>,
+        auth: std::sync::Arc<FakeAuth>,
+        opener: std::sync::Arc<FakeOpener>,
+        agent: Option<&str>,
+    ) -> super::LegionMcpTool {
+        use std::sync::Arc;
+
+        let coordinator: Arc<dyn super::McpAuthCoordinator> = auth;
+        let opener: Arc<dyn legion_core::ports::UrlOpener> = opener;
+        super::LegionMcpTool::new(
+            agent,
+            Arc::new(std::sync::Mutex::new(super::McpRegistry::new())),
+            mgr,
+            roots.mcp(),
+        )
+        .with_roots(roots.clone())
+        .with_auth(Arc::new(super::McpAuthDeps {
+            coordinator,
+            opener,
+        }))
+        .with_auth_wait(std::time::Duration::from_millis(400))
+    }
+
+    /// 判据 ①：401 的 server 上调 `action=auth` ⇒ 等出 authUrl + 拉起系统浏览器 + 状态原样带回来。
+    #[tokio::test]
+    async fn auth_正常路_等出地址_开浏览器_带状态() {
+        use std::sync::Arc;
+
+        use ides_core::tool::Tool;
+
+        let (roots, home, mgr) = auth_fixture("ok", true);
+        let url = "https://auth.example.com/authorize?state=x";
+        let auth = Arc::new(FakeAuth::new(
+            AuthState::Starting,
+            vec![AuthState::Pending {
+                auth_url: url.to_string(),
+                expires_in_secs: 300,
+            }],
+        ));
+        let opener = Arc::new(FakeOpener::default());
+        let tool = auth_tool(
+            &roots,
+            mgr,
+            Arc::clone(&auth),
+            Arc::clone(&opener),
+            Some("t1"),
+        );
+
+        let out = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect("401 的 server 上 auth 应该成功");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+
+        assert_eq!(v["auth"]["state"], "pending", "state 标签要原样透传：{out}");
+        assert_eq!(v["auth"]["authUrl"], url, "authUrl 要原样：{out}");
+        assert_eq!(v["opened"].as_bool(), Some(true), "浏览器要真被拉起：{out}");
+        assert_eq!(opener.opened.lock().unwrap().as_slice(), [url]);
+        assert!(
+            v["hint"].as_str().unwrap().contains("同意"),
+            "hint 要说清是人在浏览器里点同意：{out}"
+        );
+        // 登录入口来自挑战头（不是拿 url / origin 拼出来的）
+        assert_eq!(
+            auth.seen_prm.lock().unwrap()[0],
+            "http://127.0.0.1:9/.well-known/oauth-protected-resource"
+        );
+        // 票落公共域（server 的 owner = None）
+        assert_eq!(auth.seen_scope.lock().unwrap()[0], "公共");
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 判据 ②：不需要登录的 server 上 ⇒ **明确报错**，不编一个假的 authUrl 出来（也不去 begin）。
+    #[tokio::test]
+    async fn auth_没有登录入口就报错_不编地址() {
+        use std::sync::Arc;
+
+        use ides_core::tool::Tool;
+
+        let (roots, home, mgr) = auth_fixture("noentry", false);
+        let auth = Arc::new(FakeAuth::new(AuthState::Starting, vec![]));
+        let opener = Arc::new(FakeOpener::default());
+        let tool = auth_tool(&roots, mgr, Arc::clone(&auth), opener, Some("t1"));
+
+        let err = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect_err("没有登录入口就该报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("登录入口"),
+            "报错要说清是「没有登录入口」：{msg}"
+        );
+        assert_eq!(
+            auth.begin_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "没有入口就不该去 begin（更不能拼一个地址）"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 判据 ③：`Pending` 期间再调 ⇒ 同一个 authUrl，不重新注册（`begin` 的幂等）。
+    #[tokio::test]
+    async fn auth_pending_期间再调是同一个地址() {
+        use std::sync::Arc;
+
+        use ides_core::tool::Tool;
+
+        let (roots, home, mgr) = auth_fixture("idem", true);
+        let url = "https://auth.example.com/authorize?state=same";
+        let auth = Arc::new(FakeAuth::new(
+            AuthState::Pending {
+                auth_url: url.to_string(),
+                expires_in_secs: 299,
+            },
+            vec![AuthState::Pending {
+                auth_url: url.to_string(),
+                expires_in_secs: 298,
+            }],
+        ));
+        let opener = Arc::new(FakeOpener::default());
+        let tool = auth_tool(
+            &roots,
+            mgr,
+            Arc::clone(&auth),
+            Arc::clone(&opener),
+            Some("t1"),
+        );
+
+        let out1 = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect("第一次该成功");
+        let out2 = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect("第二次该成功");
+        let v1: serde_json::Value = serde_json::from_str(&out1).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+
+        assert_eq!(v1["auth"]["authUrl"], url);
+        assert_eq!(v2["auth"]["authUrl"], url, "重复调要拿同一个地址：{out2}");
+        assert_eq!(v1["auth"]["state"], "pending");
+        assert_eq!(v2["auth"]["state"], "pending");
+        // 两次都走 begin —— 幂等是协调器保证的（真实现另有 core 的判据守着）
+        assert_eq!(
+            auth.begin_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 判据 ④：没接 coordinator / opener（`scope.mcp()` 那条路径）⇒ **如实拒绝**，不静默成功。
+    #[tokio::test]
+    async fn auth_没接线就如实拒绝() {
+        use ides_core::tool::Tool;
+
+        let (roots, home, mgr) = auth_fixture("unwired", true);
+        // 不走 with_auth 的 tool —— 就是 scope.mcp() 那条装配路径；连 agent 身份也没有
+        let tool = super::LegionMcpTool::new(
+            None,
+            std::sync::Arc::new(std::sync::Mutex::new(super::McpRegistry::new())),
+            mgr,
+            roots.mcp(),
+        )
+        .with_roots(roots.clone());
+
+        let err = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect_err("没接线就该如实拒绝");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("这个环境不支持 auth"),
+            "要如实说「这个环境不支持 auth」（不是静默成功、也不是别的错）：{msg}"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 开不了浏览器**不算**授权失败 —— 地址照样原样交出去（用户能自己复制）。
+    #[tokio::test]
+    async fn auth_浏览器打不开也把地址交出去() {
+        use std::sync::Arc;
+
+        use ides_core::tool::Tool;
+
+        let (roots, home, mgr) = auth_fixture("noopen", true);
+        let url = "https://auth.example.com/authorize?state=nobrowser";
+        let auth = Arc::new(FakeAuth::new(
+            AuthState::Pending {
+                auth_url: url.to_string(),
+                expires_in_secs: 299,
+            },
+            vec![],
+        ));
+        let opener = Arc::new(FakeOpener {
+            fail: true,
+            ..Default::default()
+        });
+        let tool = auth_tool(&roots, mgr, auth, opener, Some("t1"));
+
+        let out = tool
+            .call(r#"{"action":"auth","id":"srv"}"#)
+            .await
+            .expect("浏览器打不开不算授权失败");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["auth"]["authUrl"], url);
+        assert_eq!(v["opened"].as_bool(), Some(false));
+        assert!(v["opened_error"].is_string(), "要带开不了的原因：{out}");
+        assert!(
+            v["hint"].as_str().unwrap().contains("没打开"),
+            "hint 要说清浏览器没打开：{out}"
+        );
 
         std::fs::remove_dir_all(&home).ok();
     }

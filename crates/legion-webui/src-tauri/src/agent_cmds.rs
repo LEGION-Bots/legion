@@ -599,11 +599,11 @@ impl AgentService {
     /// `legion_mcp` 的 `install` / `remove` 要读写 `~/.legion/mcp/*.toml`。
     /// 传进来的必须是**同一个**目录（`roots.mcp()`）—— 自己 `Roots::detect()`
     /// 再算一次也行，但那样「路径只有一个来源」就破了。
-    // ⚠️ 参数已经 8 个（clippy 阈值 7）—— **收成结构体是正解**，
+    // ⚠️ 参数已经 11 个（clippy 阈值 7）—— **收成结构体是正解**，
     //    但那是一条**独立的**重构（只在 `main.rs` 一处调用，改动全在这两个文件）。
-    //    本 PR 是「加 agent 管理工具」，按仓库纪律（「结构重构别混进功能 PR」）
-    //    不在这里顺手改；第 8 个参数跟前面 7 个是同一类东西（装配材料）。
-    //    ⚠️ 下一个人再加第 9 个的时候，先收结构体，别再加 `#[allow]`。
+    //    本 PR 是「加 `action=auth`」，按仓库纪律（「结构重构别混进功能 PR」）
+    //    不在这里顺手改；新加的参数跟前面几个是同一类东西（装配材料）。
+    //    ⚠️ 待办：下次真要动这块，先把这堆参数收成结构体。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         chat_log_db: Option<Arc<legion_core::db::Db>>,
@@ -641,6 +641,11 @@ impl AgentService {
         //    `AppHandle`，所以句柄是 `OnceLock`、`setup` 里补）、这里只是**转手给 host**。
         // ⚠️ 传 `None` ⇒ 所有 agent 的工具面里都**没有** `legion_agent_*` 四条。
         agent_admin: Option<Arc<crate::agent_admin::TauriAgentAdmin>>,
+        // ⭐⭐ **MCP OAuth 发起口**（#1615）—— `legion_mcp action=auth` 要的那两样：
+        //    进程里**唯一那个** `AuthCoordinator`（跟壳里 `mcp_begin_auth` / `PlatformState.auth` 同一份）
+        //    + 用系统默认浏览器打开授权地址。
+        //    ⚠️ 漏传 ⇒ `action=auth` 如实回「这个环境不支持 auth」（不静默成功）。
+        mcp_auth: Arc<legion_ides::mcp_manager_tool::McpAuthDeps>,
     ) -> Result<Self, String> {
         // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
@@ -732,6 +737,10 @@ impl AgentService {
             //    `install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。
             // ⚠️ manager 和 dir **一起传**（缺一个 = agent 装不了 MCP，且不报错）
             .with_mcp(Arc::clone(&mcp), mcp_dir)
+            // ⭐⭐ **`legion_mcp action=auth`**（#1615）—— 跟 `with_mcp` 同一处接线：
+            //    进程里那唯一一个 `AuthCoordinator` + 壳的 opener。
+            //    ⚠️ 漏掉这一行 ⇒ `action=auth` 如实回「这个环境不支持 auth」（不静默成功）。
+            .with_mcp_auth(Arc::clone(&mcp_auth))
             // ⭐⭐ **同事名册**（#354）—— 「有哪些 agent」。
             //
             // ⚠️ 漏掉这一行 ⇒ agent 的 HUD 里永远没有 `agents:` 行，

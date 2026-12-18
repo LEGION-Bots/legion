@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use legion_core::domain::mcp::{McpServerStatus, McpTransport};
 use legion_core::domain::scope::Scope;
 use legion_core::logging::{LogLevel, LogRecord, LogSource, LogWriter};
-use legion_core::mcp::install::CapabilityOutcome;
+use legion_core::mcp::install::{login_entry_of, CapabilityOutcome};
 use legion_core::mcp::oauth::connect::{AuthCoordinator, AuthState};
 use legion_core::{
     default_profiles_root, AgentProfile, Db, FsProfileStore, McpManager, McpServerConfig,
@@ -115,6 +115,22 @@ impl legion_core::WorkbenchCaller for TauriWorkbenchCaller {
         //    一个 server 不吭声 = 全平台的 MCP 操作一起卡。
         //    `call_tool_shared` 内部是「短锁拿句柄 → 锁外调 → 需要时短锁救一次」。
         legion_core::mcp::manager::call_tool_shared(&self.mcp, server_id, tool, args)
+    }
+}
+
+/// ⭐ **用系统默认浏览器打开网址** —— `legion_core::ports::UrlOpener` 的壳侧实现（#1615）。
+///
+/// `legion_mcp action=auth` 拿到授权地址之后调它（`LegionMcpTool` 经 `McpAuthDeps` 持有）。
+/// 只做一件事：把地址递给系统默认浏览器 —— 跟 `open_with_default` 的 URL 分支同一句
+/// （那边是给用户点附件卡片用的，这里是给 agent 的 OAuth 授权用）。
+///
+/// ⚠️ 它**不碰**登录态：同不同意永远在浏览器里、由人点。
+/// 返回 `Err` 不算授权失败 —— 调用方还会把 authUrl 原样交给用户自己复制。
+struct TauriUrlOpener;
+
+impl legion_core::ports::UrlOpener for TauriUrlOpener {
+    fn open_url(&self, url: &str) -> Result<(), String> {
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
     }
 }
 
@@ -1967,29 +1983,9 @@ async fn read_mcp_ui_resource(
  * 拿不到就**报错**，不猜（#1220 删 `resource` 参数的理由）。
  * ════════════════════════════════════ */
 
-/// 从一个 server 的注册表状态里取「登录入口」（RFC 9728 受保护资源元数据地址）。
-///
-/// ## 两个观测点，不是一条路
-///
-/// 「对方要登录」有两个地方能观测到，取决于 401 落在哪一步：
-///
-/// | 401 出现在 | 状态 | 入口在 |
-/// |---|---|---|
-/// | `tools/list` | `Ready(cap)` | `cap.probe` 里的 `NeedsAuth` |
-/// | `initialize` | `Failed { auth: Some(_) }` | 那个 `AuthChallenge` |
-///
-/// ⚠️ **第二个是 2026-11-29 真机才撞出来的**：以前 `Failed` 只剩一句人话字符串
-/// （见 [`legion_core::mcp::domain::AuthChallenge`]），于是 Sentry 类 server
-/// 的 `begin` 必定报错——「按钮就算出现了也点不动」。
-///
-/// 两个都没有 ⇒ `begin` 报错，**不拿 `mcp.url` / origin 拼**（猜出来的会被 audience restrict 拒）。
-fn login_entry_of(st: &McpServerStatus) -> Option<String> {
-    match st {
-        McpServerStatus::Ready(cap) => CapabilityOutcome::from_cap(cap).login_entry,
-        McpServerStatus::Failed { auth: Some(c), .. } => Some(c.resource_metadata.clone()),
-        McpServerStatus::Failed { auth: None, .. } | McpServerStatus::Stopped => None,
-    }
-}
+// ⚠️ `login_entry_of` 已下沉到 `legion_core::mcp::install::login_entry_of`（#1615）——
+//    `legion_mcp action=auth` 也要同一份判断（两个出口各写一遍早晚漂）。
+//    这里用上面 import 进来的那个，不再有自己的实现。
 
 /// 先去注册表里把这个 id 的「归属域」弄清楚 —— 三条命令都要它。
 ///
@@ -3679,6 +3675,19 @@ fn main() {
     // ⭐ 「开源许可」清单的候选路径（#1587）—— 同样要 `resource_dir()`，所以在同一处算。
     let license_candidates = license_cmds::candidates(resource_dir.as_deref());
 
+    // ⭐⭐ **进程内唯一那台授权状态机**（#1615）—— `legion_mcp action=auth` 要跟壳里
+    //    `mcp_begin_auth` 用**同一个**实例（新造一个会让「Pending 期间连点不重新注册」当场失效）。
+    //    只 `new()` 一次：AgentService 的 host 拿一份 clone，`PlatformState.auth` 拿同一份。
+    let auth = AuthCoordinator::new();
+    // ⭐ `legion_mcp action=auth` 的「开浏览器」—— core 定 trait（`UrlOpener`）、壳实现。
+    let auth_coordinator: Arc<dyn legion_ides::mcp_manager_tool::McpAuthCoordinator> =
+        Arc::new(auth.clone());
+    let auth_opener: Arc<dyn legion_core::ports::UrlOpener> = Arc::new(TauriUrlOpener);
+    let mcp_auth = Arc::new(legion_ides::mcp_manager_tool::McpAuthDeps {
+        coordinator: auth_coordinator,
+        opener: auth_opener,
+    });
+
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
         Arc::clone(&mcp),
@@ -3702,6 +3711,8 @@ fn main() {
         skill_shelf.clone(),
         // ⭐ agent 管理（2026-12-07）—— 工具侧出口；`setup` 里再补 `AppHandle`。
         Some(Arc::clone(&agent_admin)),
+        // ⭐⭐ MCP OAuth 发起口（#1615）—— 跟 `PlatformState.auth` **同一份** `AuthCoordinator`。
+        mcp_auth,
     ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
@@ -3906,8 +3917,8 @@ fn main() {
             roots,
             skill_shelf,
             license_candidates,
-            // ⚠️ **这里 `new()` 一次就是全部**（见字段注释：连点幂等靠它）
-            auth: AuthCoordinator::new(),
+            // ⚠️ **跟上面 `mcp_auth` 里那份是同一个**（见字段注释：连点幂等靠它）
+            auth: auth.clone(),
         })
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，

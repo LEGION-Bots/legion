@@ -724,6 +724,10 @@ pub struct IdesAgentHost {
     /// ⚠️ 跟 `mcp` **同进同出**（见 `with_mcp` 的文档）：两个都是
     /// 「agent 管理 MCP」这件事的一部分，缺一个就是静默失效。
     mcp_dir: Option<std::path::PathBuf>,
+    /// ⭐ `legion_mcp action=auth` 要的依赖（#1615）—— 进程里那唯一一个 `AuthCoordinator` + 开浏览器。
+    ///
+    /// ⚠️ `None` = 这个环境不支持 auth（测试 / 探针）：工具会**如实说**，不静默成功。
+    mcp_auth: Option<Arc<crate::mcp_manager_tool::McpAuthDeps>>,
     /// ⭐ **用户界面那边的文档展示口**（2026-11-23）—— `None` = 没界面。
     ///
     /// ## 它解决的问题
@@ -900,6 +904,7 @@ impl IdesAgentHost {
             mount_source: None,
             mcp: None,
             mcp_dir: None,
+            mcp_auth: None,
             // 默认没界面；生产路径由壳显式调 `with_document_presenter`
             document_presenter: None,
             // 同上：默认不通知；生产路径由壳显式调 `with_todo_notifier`
@@ -1159,6 +1164,17 @@ impl IdesAgentHost {
     ) -> Self {
         self.mcp = Some(manager);
         self.mcp_dir = Some(dir.into());
+        self
+    }
+
+    /// ⭐ **装上 `legion_mcp action=auth` 的依赖**（#1615）。
+    ///
+    /// 两样都是壳注入的：进程里那**唯一一个** `AuthCoordinator`（跟 `mcp_begin_auth` 同一份）
+    /// 和 [`legion_core::ports::UrlOpener`] 的壳实现。
+    ///
+    /// ⚠️ 漏调 ⇒ `action=auth` 如实回「这个环境不支持 auth」（不静默成功）。
+    pub fn with_mcp_auth(mut self, deps: Arc<crate::mcp_manager_tool::McpAuthDeps>) -> Self {
+        self.mcp_auth = Some(deps);
         self
     }
 
@@ -1810,6 +1826,12 @@ impl AgentHost for IdesAgentHost {
                     Arc::clone(mgr),
                     dir.clone(),
                 );
+
+                // ⭐ `action=auth` 的依赖（#1615）—— 进程里那唯一一个 `AuthCoordinator` + 壳的 opener。
+                //    ⚠️ 漏接不会报错，只会让 `action=auth` 如实回「这个环境不支持 auth」。
+                if let Some(auth) = &self.mcp_auth {
+                    tool = tool.with_auth(Arc::clone(auth));
+                }
 
                 // ⭐⭐ **attach 立即生效**（issue #216）
                 //
