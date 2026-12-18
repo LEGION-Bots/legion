@@ -476,6 +476,9 @@ fn non_pdf_goes_dock_without_a_copy() {
     std::fs::write(&mp4, b"\x00\x00\x00\x18ftypmp42").unwrap();
     let mp3 = root.join("录音.mp3");
     std::fs::write(&mp3, b"ID3").unwrap();
+    // 3D 模型（2026-12-19）：右栏、不给副本 —— 跟 md / png 同一条路
+    let glb = root.join("模型.glb");
+    std::fs::write(&glb, b"glTF\x02\x00\x00\x00").unwrap();
 
     for (path, want_kind) in [
         (&md, document::viewers::ViewerId::Markdown),
@@ -483,6 +486,7 @@ fn non_pdf_goes_dock_without_a_copy() {
         (&docx, document::viewers::ViewerId::Docx),
         (&mp4, document::viewers::ViewerId::Video),
         (&mp3, document::viewers::ViewerId::Audio),
+        (&glb, document::viewers::ViewerId::Model),
         (&doc, document::viewers::ViewerId::Unsupported),
     ] {
         let r = document::show_in(&path.to_string_lossy(), &root)

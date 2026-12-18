@@ -228,6 +228,20 @@ export const en: Messages = {
     remote: "Remote audio",
   },
 
+  /**
+   * 3D model viewer (`model` tier, `ModelView.svelte`, 2026-12-19) — `.glb` only.
+   */
+  modelViewer: {
+    loading: "Loading model…",
+    grid: "Grid",
+    axes: "Axes",
+    resetView: "Reset view",
+    navHint:
+      "Drag to orbit · right-drag to pan · wheel to zoom · W/S forward/back · A/D left/right · Q/E up/down · arrow keys pan · double-click to reset",
+    noMesh: "This model has no meshes to show",
+    webglFailed: "WebGL failed to start (unsupported or disabled in this environment)",
+  },
+
   editor: {
     attach: "Add file",
     submit: "Submit",

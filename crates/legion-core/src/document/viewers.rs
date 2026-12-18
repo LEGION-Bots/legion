@@ -100,6 +100,13 @@ pub enum ViewerId {
     Video,
     /// 音频文件（2026-12-16）—— 同 `Video` 一个组件，只是建 `<audio controls>`。
     Audio,
+    /// 3D 模型（`.glb`，2026-12-19）—— 前端 `ModelView.svelte` 用 three.js 渲染。
+    ///
+    /// ⚠️ **只认 `.glb`**（glTF 的二进制单文件容器：网格 + 贴图都在一个 buffer 里）。
+    /// `.gltf`（JSON + 外部 `.bin` / 贴图）、`.fbx` / `.obj` 都不在这里 ——
+    /// 我们只读被 show 的那一份文件的字节，外部相对 URI 拉不到；
+    /// 要展示 `.fbx` 的 agent 自己先转成 `.glb`（煊 2026-12-19 定的口径）。
+    Model,
     /// 纯文本 —— `<pre>` 就够
     PlainText,
     /// legion 真看不了（docx / 二进制 / 未知）
@@ -123,6 +130,7 @@ impl ViewerId {
             Self::Image => "image",
             Self::Video => "video",
             Self::Audio => "audio",
+            Self::Model => "model",
             Self::PlainText => "plainText",
             Self::Unsupported => "unsupported",
         }
@@ -146,6 +154,7 @@ pub const ALL: &[ViewerId] = &[
     ViewerId::Image,
     ViewerId::Video,
     ViewerId::Audio,
+    ViewerId::Model,
     ViewerId::PlainText,
     ViewerId::Unsupported,
 ];
@@ -269,6 +278,15 @@ const AUDIO_EXTS: &[&str] = &[
     ".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus",
 ];
 
+/// 3D 模型后缀 —— 走 [`ViewerId::Model`]（`ModelView.svelte` 里 three.js 渲染）。
+///
+/// ⚠️ **只收 `.glb`**（2026-12-19 煊定）：glTF 的二进制单文件容器，网格 + 贴图
+/// 都在同一个 buffer 里，读一份字节就齐了。`.gltf` 是 JSON + 外部 `.bin` /
+/// 贴图（相对 URI），我们只读被 show 的那一份文件，外部资源拉不到 ⇒ 继续落
+/// `Unsupported`。`.fbx` / `.obj` / `.stl` 同理不在这里 —— 要展示的 agent
+/// 自己先转 `.glb`。
+const MODEL_EXTS: &[&str] = &[".glb"];
+
 /// 纯文本后缀。
 ///
 /// ⚠️ 这里列的是「浏览器会当文本显示」的常见后缀。加格式就在这儿加。
@@ -370,6 +388,16 @@ const TABLE: &[(&[&str], ViewerSpec)] = &[
         ViewerSpec {
             id: ViewerId::Audio,
             mode: ShowMode::Embedded,
+            renderer: Renderer::Browser,
+        },
+    ),
+    (
+        MODEL_EXTS,
+        ViewerSpec {
+            id: ViewerId::Model,
+            // 右栏（能边看边聊）+ 不弹外部窗口 —— 同 image / xlsx
+            mode: ShowMode::Embedded,
+            // 走前端 `ModelView` 组件，不是「我们的 viewer 页面」
             renderer: Renderer::Browser,
         },
     ),
@@ -686,6 +714,27 @@ mod tests {
         assert_eq!(resolve("/tmp/a.ogv").id, ViewerId::Video);
         // 负向：Chromium 不解的三种仍然看不了
         for p in ["/tmp/a.wma", "/tmp/a.amr", "/tmp/a.ape"] {
+            assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
+        }
+    }
+
+    /// 模型落 `model` 档，大小写无关；**`.gltf` / `.fbx` 仍然落兜底**
+    /// （2026-12-19 定：只收 `.glb` 单文件）。
+    #[test]
+    fn model_resolves_to_model() {
+        for p in ["/tmp/a.glb", "/tmp/A.GLB", "/tmp/带 空格/的 模型.glb"] {
+            let spec = resolve(p);
+            assert_eq!(spec.id, ViewerId::Model, "{p}");
+            assert_eq!(spec.mode, ShowMode::Embedded, "{p}");
+        }
+        // ⚠️ 这些长得像 3D、但我们不拆单文件以外的资源 —— 必须继续落兜底
+        for p in [
+            "/tmp/a.gltf",
+            "/tmp/a.fbx",
+            "/tmp/a.obj",
+            "/tmp/a.stl",
+            "/tmp/a.usdz",
+        ] {
             assert_eq!(resolve(p).id, ViewerId::Unsupported, "{p}");
         }
     }
