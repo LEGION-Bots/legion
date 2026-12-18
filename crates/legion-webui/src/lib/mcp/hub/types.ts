@@ -59,7 +59,24 @@ export type EnvSpec = {
  */
 export type HubInstall =
   | { kind: "remote"; url: string; transport: "http" | "sse" }
-  | { kind: "package"; registryType: string; identifier: string; args?: string[] };
+  | {
+      kind: "package";
+      registryType: string;
+      identifier: string;
+      args?: string[];
+      /**
+       * `packages[].runtimeHint` —— 作者给的启动器线索（实测见过 `npx`）。
+       *
+       * ⭐ 题词安装要它：只给 `registryType: npm` + 包名，agent 得自己猜
+       * 用 npx 还是 node 起；作者写了就照抄，没写就不编。
+       */
+      runtimeHint?: string;
+      /**
+       * `packages[].transport.type` —— 实测 `stdio`。原样保留字符串
+       * （不认识的类型照抄、不猜，跟 `runtimeHint` 同一条口径）。
+       */
+      transport?: string;
+    };
 
 export type HubEntry = {
   /** 反向 DNS（如 `ai.2kw/mcp-server`），registry 全局唯一 ⇒ **去重键** */

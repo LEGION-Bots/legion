@@ -1,5 +1,5 @@
 /**
- * 「题词」安装模式（#1604）的判据。
+ * 「题词」安装模式（#1604 + 补全字段）的判据。
  *
  * 两部分：
  * - 纯函数（拼题词 / 选收件人 / 规划发送）—— 真跑
@@ -17,65 +17,210 @@ import {
   buildInstallPrompt,
   planPromptSend,
   promptRecipient,
-  type InstallPromptLabels,
+  type PromptFields,
 } from "./installPrompt";
 
-const L: InstallPromptLabels = {
-  heading: zh.mcp.installPromptHeading,
-  name: zh.mcp.installPromptName,
-  title: zh.mcp.installPromptTitle,
-  home: zh.mcp.installPromptHome,
-  publicNote: zh.mcp.installPromptPublicNote,
+/** 直接传 i18n 的 mcp 消息对象（跟 InstallDialog 的 `t().mcp` 同一条路） */
+const M = zh.mcp;
+
+const remoteEntry: PromptFields = {
+  name: "com.excalidraw/excalidraw",
+  title: "Excalidraw白板",
+  version: "0.3.2",
+  homeUrl: "https://plus.excalidraw.com/docs/mcp",
+  repositoryUrl: "https://github.com/excalidraw/excalidraw-mcp",
+  description: "excalidraw 是一款开源免费的虚拟白板。",
+  install: {
+    kind: "remote",
+    url: "https://excalidraw-mcp-app.vercel.app/mcp",
+    transport: "http",
+  },
+  env: [],
 };
 
-const entry = {
-  name: "ai.example/foo",
-  title: "示例 Server",
-  homeUrl: "https://example.com",
-};
-
-describe("buildInstallPrompt：由 name / title / websiteUrl 拼题词", () => {
-  it("三个字段都在 + 公共：逐行都在，且点名装到公共", () => {
-    const text = buildInstallPrompt(entry, true, L);
+describe("buildInstallPrompt：按 agent 需要的四件事拼题词", () => {
+  it("远程条目 + 公共：身份 / 教程（主页+源码）/ 连接方式 / 无要填的都拼出来", () => {
+    const text = buildInstallPrompt(remoteEntry, true, M);
     expect(text).toBe(
       [
         "帮我安装这个 MCP server：",
         "",
-        "名称：ai.example/foo",
-        "标题：示例 Server",
-        "主页：https://example.com",
+        "名称：com.excalidraw/excalidraw",
+        "标题：Excalidraw白板",
+        "版本：0.3.2",
+        "主页：https://plus.excalidraw.com/docs/mcp",
+        "源码：https://github.com/excalidraw/excalidraw-mcp",
+        "简介：excalidraw 是一款开源免费的虚拟白板。",
+        "",
+        "连接方式：远程 streamable-http → https://excalidraw-mcp-app.vercel.app/mcp",
+        "装前要填：无（registry 未声明）",
         "",
         "装到公共（所有 agent 共用一份配置）。",
       ].join("\n"),
     );
-    expect(text).toContain("装到公共");
+  });
+
+  it("⭐ 远程传输还原作者原词：归一化的 http ⇒ 题词里是 streamable-http；sse ⇒ sse", () => {
+    const httpText = buildInstallPrompt(remoteEntry, false, M);
+    expect(httpText).toContain("远程 streamable-http → https://excalidraw-mcp-app.vercel.app/mcp");
+    expect(httpText).not.toContain("远程 http →");
+    const sseText = buildInstallPrompt(
+      {
+        ...remoteEntry,
+        install: { kind: "remote", url: "https://x.example.com/sse", transport: "sse" },
+      },
+      false,
+      M,
+    );
+    expect(sseText).toContain("连接方式：远程 sse → https://x.example.com/sse");
+  });
+
+  it("⭐ 本地包：拼 registryType · identifier + transport + runtimeHint（npx）+ args", () => {
+    const text = buildInstallPrompt(
+      {
+        name: "com.sculta/sculta",
+        title: "Sculta",
+        version: "1.0.0",
+        repositoryUrl: "https://github.com/wrong-nebula/sculta",
+        description: "3D 建模引擎",
+        install: {
+          kind: "package",
+          registryType: "npm",
+          identifier: "sculta-3d sculta-mcp",
+          transport: "stdio",
+          runtimeHint: "npx",
+        },
+        env: [],
+      },
+      false,
+      M,
+    );
+    expect(text).toContain("连接方式：本地包 npm · sculta-3d sculta-mcp（stdio，用 npx 启动）");
+    // 没给的字段不出现
+    expect(text).not.toContain("主页");
+
+    const withArgs = buildInstallPrompt(
+      {
+        ...remoteEntry,
+        install: {
+          kind: "package",
+          registryType: "npm",
+          identifier: "@playwright/mcp",
+          args: ["-y", "--foo"],
+        },
+        env: [],
+      },
+      false,
+      M,
+    );
+    expect(withArgs).toContain("连接方式：本地包 npm · @playwright/mcp（参数 [-y] [--foo]）");
+  });
+
+  it("阴性对照：缺 title / homeUrl / repositoryUrl / 未知版本 / 空简介 ⇒ 都不拼那一行", () => {
+    const text = buildInstallPrompt(
+      {
+        name: "ai.example/bar",
+        version: "unknown",
+        description: "   ",
+        install: { kind: "remote", url: "https://bar.example.com/mcp", transport: "http" },
+        env: [],
+      },
+      false,
+      M,
+    );
+    expect(text).toBe(
+      [
+        "帮我安装这个 MCP server：",
+        "",
+        "名称：ai.example/bar",
+        "",
+        "连接方式：远程 streamable-http → https://bar.example.com/mcp",
+        "装前要填：无（registry 未声明）",
+      ].join("\n"),
+    );
+    expect(text).not.toMatch(/标题：|主页：|源码：|简介：|版本：/);
+  });
+
+  it("只有主页没源码 / 只有源码没主页 ⇒ 各自照拼（缺一不丢另一）", () => {
+    const homeOnly = buildInstallPrompt(
+      { ...remoteEntry, repositoryUrl: undefined },
+      false,
+      M,
+    );
+    expect(homeOnly).toContain("主页：https://plus.excalidraw.com/docs/mcp");
+    expect(homeOnly).not.toContain("源码");
+    const repoOnly = buildInstallPrompt({ ...remoteEntry, homeUrl: undefined }, false, M);
+    expect(repoOnly).toContain("源码：https://github.com/excalidraw/excalidraw-mcp");
+    expect(repoOnly).not.toContain("主页");
+  });
+
+  it("⭐ 装前要填：env 与 header 分开渲染，带必填/可选 + 密钥 + 作者说明", () => {
+    const text = buildInstallPrompt(
+      {
+        ...remoteEntry,
+        env: [
+          {
+            name: "TUSHARE_TOKEN",
+            description: "去 tushare.pro 个人页拿",
+            required: true,
+            secret: true,
+            kind: "env",
+          },
+          { name: "API_BASE", required: false, secret: false, kind: "env" },
+          {
+            name: "Authorization",
+            description: "Bearer <token>",
+            required: true,
+            secret: true,
+            kind: "header",
+          },
+        ],
+      },
+      false,
+      M,
+    );
+    expect(text).toContain(
+      [
+        "装前要填：",
+        "- 环境变量 TUSHARE_TOKEN（必填 · 密钥） —— 去 tushare.pro 个人页拿",
+        "- 环境变量 API_BASE（可选）",
+        "- HTTP 请求头 Authorization（必填 · 密钥） —— Bearer <token>",
+      ].join("\n"),
+    );
+    expect(text).not.toContain("装前要填：无");
+  });
+
+  it("auth 有就拼，并写明只是注册表标注（不当判据）", () => {
+    const text = buildInstallPrompt({ ...remoteEntry, auth: "OAuth" }, false, M);
+    expect(text).toContain("注册表标注：鉴权 OAuth（仅参考，实际以连接结果为准）");
+    expect(buildInstallPrompt(remoteEntry, false, M)).not.toContain("注册表标注");
+  });
+
+  it("简介 / env 说明是外部文本：压成一行、超 200 字截断", () => {
+    const long = "第一行\n第二行 " + "x".repeat(300);
+    const text = buildInstallPrompt(
+      {
+        ...remoteEntry,
+        description: long,
+        env: [
+          { name: "X", description: "a\nb", required: false, secret: false, kind: "env" },
+        ],
+      },
+      false,
+      M,
+    );
+    const descLine = text.split("\n").find((l) => l.startsWith("简介："))!;
+    expect(descLine).not.toContain("\n");
+    expect(descLine).toContain("第一行 第二行");
+    expect(descLine.endsWith("…")).toBe(true);
+    expect(descLine.length).toBeLessThanOrEqual("简介：".length + 201);
+    expect(text).toContain("- 环境变量 X（可选） —— a b");
   });
 
   it("选具体 agent（非公共）：不出现「装到公共」那句", () => {
-    const text = buildInstallPrompt(entry, false, L);
+    const text = buildInstallPrompt(remoteEntry, false, M);
     expect(text).not.toContain("装到公共");
-    expect(text).toContain("名称：ai.example/foo");
-  });
-
-  it("阴性对照：缺 websiteUrl ⇒ 不出现「主页」那一行（不编空的「主页：」）", () => {
-    const text = buildInstallPrompt({ name: "ai.example/foo", title: "示例 Server" }, false, L);
-    expect(text).not.toContain("主页");
-    expect(text).not.toMatch(/主页：\s*$/m);
-    expect(text).toContain("名称：ai.example/foo");
-    expect(text).toContain("标题：示例 Server");
-  });
-
-  it("缺 title ⇒ 不出现「标题」那一行；只有 name 时也成文", () => {
-    const text = buildInstallPrompt({ name: "ai.example/bar" }, false, L);
-    expect(text).not.toContain("标题");
-    expect(text).not.toContain("主页");
-    expect(text).toBe(["帮我安装这个 MCP server：", "", "名称：ai.example/bar"].join("\n"));
-  });
-
-  it("title / homeUrl 是空白串 ⇒ 同样不拼那一行", () => {
-    const text = buildInstallPrompt({ name: "x/y", title: "  ", homeUrl: " " }, false, L);
-    expect(text).not.toContain("标题");
-    expect(text).not.toContain("主页");
+    expect(text).toContain("名称：com.excalidraw/excalidraw");
   });
 });
 
@@ -194,5 +339,10 @@ describe("InstallDialog 源码守卫（#1604）", () => {
     expect(p).toContain("{#snippet ownerToggle()}");
     // 两处 render：题词态 + 表单态
     expect(p.match(/\{@render ownerToggle\(\)\}/g)?.length).toBe(2);
+  });
+
+  it("promptFor 直接把 t().mcp 传给 buildInstallPrompt（改回三个字段的旧标签就会挂）", () => {
+    const p = stripComments(dialogSrc());
+    expect(p).toContain("buildInstallPrompt(e, forPublic, t().mcp)");
   });
 });

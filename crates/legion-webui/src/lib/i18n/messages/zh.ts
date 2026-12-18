@@ -2427,7 +2427,48 @@ export const zh = {
     /** 行首带冒号（全角）—— 冒号归各语言文案自己管 */
     installPromptName: "名称：",
     installPromptTitle: "标题：",
+    installPromptVersion: "版本：",
     installPromptHome: "主页：",
+    installPromptRepo: "源码：",
+    installPromptDesc: "简介：",
+    installPromptConnect: "连接方式：",
+    /** 传输用作者/registry 原词（streamable-http / sse） */
+    installPromptRemote: (transport: string, url: string) =>
+      "远程 " + transport + " → " + url,
+    installPromptPackage: (p: {
+      registryType: string;
+      identifier: string;
+      transport?: string;
+      runtimeHint?: string;
+      args?: string[];
+    }) => {
+      const bits: string[] = [];
+      if (p.transport) bits.push(p.transport);
+      if (p.runtimeHint) bits.push("用 " + p.runtimeHint + " 启动");
+      if (p.args?.length) bits.push("参数 " + p.args.map((a) => "[" + a + "]").join(" "));
+      return (
+        "本地包 " +
+        p.registryType +
+        " · " +
+        p.identifier +
+        (bits.length ? "（" + bits.join("，") + "）" : "")
+      );
+    },
+    installPromptFillHeading: "装前要填：",
+    installPromptFillNone: "装前要填：无（registry 未声明）",
+    installPromptKindEnv: "环境变量",
+    installPromptKindHeader: "HTTP 请求头",
+    installPromptRequired: "必填",
+    installPromptOptional: "可选",
+    installPromptSecret: "密钥",
+    installPromptEnvItem: (
+      kind: string,
+      name: string,
+      flags: string[],
+      desc?: string,
+    ) => "- " + kind + " " + name + "（" + flags.join(" · ") + "）" + (desc ? " —— " + desc : ""),
+    installPromptAuth: (auth: string) =>
+      "注册表标注：鉴权 " + auth + "（仅参考，实际以连接结果为准）",
     /** 选「公共」时追加的那段：点名装到公共 */
     installPromptPublicNote: "装到公共（所有 agent 共用一份配置）。",
     /** 题词态的「装给」说明 */

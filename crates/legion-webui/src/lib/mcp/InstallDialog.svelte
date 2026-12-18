@@ -285,20 +285,13 @@
   }
 
   /**
-   * 把 registry 条目拼成题词（#1604）—— i18n 标签由这里传给纯函数。
+   * 把 registry 条目拼成题词（#1604 / 补全字段）—— i18n 消息对象由这里传给纯函数。
    *
-   * 来源就三个字段：`name` / `title` / `homeUrl`（websiteUrl 经 https 校验后的值）；
-   * 缺 title / websiteUrl 就不拼那一行 —— 不编一个空「主页：」出来。
+   * 拼法见 `installPrompt.ts` 顶部：哪个 server / 去哪看教程（主页 + 源码）/
+   * 怎么连 / 连之前填什么；字段缺就不拼那一行，不编空行。
    */
   function promptFor(e: HubEntry, forPublic: boolean): string {
-    const m = t().mcp;
-    return buildInstallPrompt(e, forPublic, {
-      heading: m.installPromptHeading,
-      name: m.installPromptName,
-      title: m.installPromptTitle,
-      home: m.installPromptHome,
-      publicNote: m.installPromptPublicNote,
-    });
+    return buildInstallPrompt(e, forPublic, t().mcp);
   }
 
   /**
