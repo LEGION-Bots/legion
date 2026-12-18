@@ -1673,6 +1673,33 @@ export const en: Messages = {
 
     installTabForm: "Form",
     installTabJson: "JSON",
+
+    // ── prompt install (#1604) ──
+    installTabPrompt: "Prompt",
+    installPromptHeading: "Please install this MCP server:",
+    installPromptName: "Name: ",
+    installPromptTitle: "Title: ",
+    installPromptHome: "Homepage: ",
+    installPromptPublicNote: "Install it for public (one config shared by all agents).",
+    installPromptToAgent: (name: string) =>
+      "This prompt will be sent to \"" + name + "\", which will install it.",
+    installPromptToChief: (name: string) =>
+      "Public is selected ⇒ sent to the chief of staff \"" + name + "\", naming public as the target.",
+    installPromptNoChief:
+      "No chief of staff (chief_of_staff is not set in org.toml) — set one first, or pick a specific agent.",
+    installPromptLabel: "Prompt",
+    installPromptPlaceholder: "Message to the agent",
+    installPromptHint:
+      "Click \"Send to agent\" to send the text above as-is — it's editable. Nothing is installed here.",
+    installPromptSubmit: "Send to agent",
+    installPromptSending: "Sending…",
+    installPromptEmpty: "The prompt is empty — write something first",
+    installPromptRejected: "Not sent: the backend did not accept the message",
+    installPromptSentTitle: (name: string) => "Sent to " + name,
+    installPromptSent: (name: string) =>
+      "The prompt was sent to \"" + name + "\" as a message; it will show up in its chat and start a turn.",
+    installPromptSentChief: (name: string) =>
+      "The prompt was sent to the chief of staff \"" + name + "\" — it names public as the target.",
     installJsonPlaceholder:
       'Paste JSON — either the "mcpServers" form from a README, or one entry from the registry',
     installJsonApply: "Fill the form",

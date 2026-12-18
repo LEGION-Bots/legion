@@ -976,6 +976,12 @@ export const mockHandlers: MockHandlers = {
 
   agentSubmitMessage: async ({ agentId, text, origin }) => {
     await maybeDelay();
+    // ⭐ 记一笔供快通道断言「题词发给了谁、发了什么」（#1604；照 `__MOCK_BELLS__` 先例）。
+    //    只记录，**不改变投递语义**（下面依旧不推事件）。
+    const g = globalThis as {
+      __MOCK_SUBMITTED__?: { agentId: string; text: string }[];
+    };
+    (g.__MOCK_SUBMITTED__ ??= []).push({ agentId, text });
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
     //    mock 侧没有 runtime ⇒ 只回 accepted，事件由「场景播放器」显式推
     //    （见 $lib/chat/fixtures 的播放器）。
