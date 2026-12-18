@@ -5,7 +5,7 @@
 //! 同 `todo_tools.rs` 的理由：**agent 的说明书很长**，混在 `toolset.rs` 里
 //! 会让「集的定义」变成杂物间。加新模块工具 = 在 `toolset.rs` extend 一行。
 //!
-//! # ⭐ 一个工具 + 六个 action（照 ides 的形状）
+//! # ⭐ 一个工具 + 七个 action（照 ides 的形状）
 //!
 //! | action | 干什么 |
 //! |---|---|
@@ -15,6 +15,14 @@
 //! | `attach` | **挂给我**（工具出现在我的 schema 里） |
 //! | `detach` | **从我身上摘掉**（工具消失，但 server 还在跑、别的 agent 还能用） |
 //! | `restart` | **重启一个僵死的**（收尸 + 重连；进程活着但不应答时唯一的自救手段）|
+//! | `auth` | **发起一次 OAuth 授权**（#1615）—— `begin` → 等 `Pending` 拿地址 → 拉起系统默认浏览器；返回值带 `AuthState` 原样 |
+//!
+//! ## `auth` 的边界（别做错）
+//!
+//! - **agent 发起 ≠ 同意**：同意永远在浏览器里、由人点。agent 只能把人带到授权页。
+//! - **没有登录入口就报错** —— 不拿 `mcp.url` / origin 拼（猜的会被 audience restrict 拒）。
+//! - **幂等**：`Starting` / `Pending` 期间再调 → 同一个 `authUrl`，不重新注册（`begin` 自带）。
+//! - **没接 coordinator / opener 的环境**（测试 / 探针 / `scope.mcp()` 那条路径）→ 如实说「这个环境不支持 auth」。
 //!
 //! # ⚠️⚠️ 没有 `enable` / `disable`（这是本 issue 的核心判据）
 //!
@@ -53,11 +61,12 @@ pub fn tools() -> Vec<ToolDescriptor> {
         icons: vec![],
         name: NAME.to_string(),
         description: Some(
-            "管理 MCP server（**你自己装、自己挂**）。action 的名字就是它干的事。\n\
+            "管理 MCP server（**你自己装、自己挂**）。action 就是它干的事。\n\
              \n\
-             ⚠️ **没有 enable / disable** —— 消失用 `detach`，出现用 `attach`。\n\
-             ⚠️ `0 attach` 不等于「不能用」，只是「还没挂到你身上」—— 一次 `attach` 就够了。\n\
-             ⭐ 需要某个能力 ⇒ 直接 attach，别绕道 bash / curl。"
+             ⚠️ 没有 enable/disable —— 消失 `detach`，出现 `attach`。\n\
+             ⚠️ `0 attach` ≠「不能用」，只是还没挂上你 —— attach 一次就够。\n\
+             ⭐ 要能力直接 attach，别绕道 bash / curl。\n\
+             ⚠️ 要登录 ⇒ `auth`（拉起浏览器，人点同意）。"
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -65,13 +74,21 @@ pub fn tools() -> Vec<ToolDescriptor> {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "install", "remove", "attach", "detach", "restart"],
-                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；**默认装给自己**，`shared=true` 装到公共；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）/ restart=重启一个僵死的（收尸 → 重连 → 验证握手）。**没有 enable / disable**"
+                    "enum": [
+                        "list",
+                        "install",
+                        "remove",
+                        "attach",
+                        "detach",
+                        "restart",
+                        "auth"
+                    ],
+                    "description": "要做什么。list=有哪些 server、各能拿多少工具（拿不到时给原因） / install=装一个（写配置 → 起进程 → 验证握手；**默认装给自己**，`shared=true` 装到公共；装完要 attach 才能用）/ remove=卸一个（停进程 → 配置移进回收站，不是彻底删 → 清注册表 → 清开关记录；只能删自己的和公共的）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）/ restart=重启一个僵死的（收尸 → 重连 → 验证握手）/ auth=发起一次 OAuth 授权（该 server 要登录时；拉起系统默认浏览器，人在浏览器里点同意；返回里带授权地址，Pending 期间再调幂等拿同一地址）。**没有 enable / disable**"
                 },
                 "id": {
                     "type": "string",
                     "description": "server 的 id（= 配置文件名，只能是字母数字 `-` `_` `.`）。\
-                                   install / remove / attach / detach / restart 都要"
+                                   install / remove / attach / detach / restart / auth 都要"
                 },
                 "transport": {
                     "type": "string",
@@ -226,5 +243,45 @@ mod tests {
             desc.contains("公共"),
             "必须说清 true 是装到公共（谁都能 attach）：{desc}"
         );
+    }
+
+    /// ⭐⭐ #1615：`auth` 必须在**声明**里看得见。
+    ///
+    /// 跟 `include` / `shared` 同一病根：执行体里写了 `"auth" => …` 只是代码路径通；
+    /// 模型看到的那份 schema 的 `enum` 里没有它，就永远生成不出这个 action。
+    ///
+    /// ⚠️ 断言打在 `properties.action.enum` 这个**数组**上，不是 `to_string().contains("auth")`
+    /// —— 后者会被任何一段提到 auth 的说明文字命中（假阳性）。
+    #[test]
+    fn auth_的_action_在声明里看得见() {
+        let mcp = tools()
+            .into_iter()
+            .find(|t| t.name == "legion_mcp")
+            .expect("应该有 legion_mcp 这个工具");
+
+        let props = mcp
+            .input_schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("legion_mcp 应该有 properties");
+
+        let action = props.get("action").expect("legion_mcp 应该声明 action");
+        let variants = action
+            .get("enum")
+            .and_then(|e| e.as_array())
+            .expect("action 应该是一个 enum 数组");
+
+        assert!(
+            variants.iter().any(|v| v.as_str() == Some("auth")),
+            "⚠️ schema 的 action enum 里没有 auth —— agent 永远调不到（#1615）：{variants:?}"
+        );
+        // 顺带钉住另外六个还在（没被这次改动掉）
+        for a in ["list", "install", "remove", "attach", "detach", "restart"] {
+            assert!(
+                variants.iter().any(|v| v.as_str() == Some(a)),
+                "action enum 少了 {a}：{variants:?}"
+            );
+        }
     }
 }

@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::domain::mcp::{
-    AuthChallenge, McpError, McpServerConfig, McpTransport, ServerCapability,
+    AuthChallenge, McpError, McpServerConfig, McpServerStatus, McpTransport, ServerCapability,
 };
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
@@ -191,6 +191,33 @@ impl CapabilityOutcome {
             login_entry: Some(challenge.resource_metadata.clone()),
             error: Some(why.to_string()),
         }
+    }
+}
+
+/// 从一个 server 的注册表状态里取「登录入口」（RFC 9728 受保护资源元数据地址）。
+///
+/// # 两个观测点，不是一条路（`#1058` / `#1615`）
+///
+/// 「对方要登录」有两个地方能观测到，取决于 401 落在哪一步：
+///
+/// | 401 出现在 | 状态 | 入口在 |
+/// |---|---|---|
+/// | `tools/list` | `Ready(cap)` | `cap.probe` 里的 `NeedsAuth` |
+/// | `initialize` | `Failed { auth: Some(_) }` | 那个 `AuthChallenge` |
+///
+/// ⚠️ **两个都没有 ⇒ `None`**，调用方要报错 —— 不拿 `mcp.url` / origin 去拼
+///（猜出来的会被 audience restrict 拒）。
+///
+/// # 为什么下沉到 core
+///
+/// 这条投影原来只在壳里（`main.rs` 的 `login_entry_of`，`mcp_begin_auth` 用）。
+/// `legion_mcp action=auth`（#1615）也要同一份判断 —— 两个出口各写一遍早晚漂。
+/// 同一个事实的唯一出口。
+pub fn login_entry_of(st: &McpServerStatus) -> Option<String> {
+    match st {
+        McpServerStatus::Ready(cap) => CapabilityOutcome::from_cap(cap).login_entry,
+        McpServerStatus::Failed { auth: Some(c), .. } => Some(c.resource_metadata.clone()),
+        McpServerStatus::Failed { auth: None, .. } | McpServerStatus::Stopped => None,
     }
 }
 
