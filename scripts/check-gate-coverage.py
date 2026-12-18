@@ -66,6 +66,16 @@ Doc-tests ides_llm_chat  running  3 tests → 0 passed,  3 ignored
 
 ⚠️ doc-test 块映射不回具体源码，仍是保守判空壳 —— 所以示意代码要标
    ` ```text `（`no_run` 会编译运行，示意代码往往编译不过），别标 `ignore`。
+
+## 2026-12-18：#1611 路径分隔符（Windows 假红）
+
+Windows 上 cargo 打的是 `Running tests\\mcp_real_long_call.rs`（**反斜杠**），
+而 `token.startswith("tests/")` 只认正斜杠 ⇒ `cur_src = None` ⇒ 保守判空壳。
+真机实测：同一份日志，`tests\\` 归一成 `tests/` 后 0 bad / 5 justified（都带理由）。
+
+⇒ `normalize_test_path` 把块头 token 的 `\\` 一律改成 `/` 再判（Linux 不变）。
+自证里加了「同一个块、正斜杠与反斜杠两条日志 ⇒ 结论相同」，
+并且反斜杠版不是恒不红（带理由 → justified，裸 ignore / 找不到源码 仍 → bad）。
 """
 
 from __future__ import annotations
@@ -84,6 +94,16 @@ DOC_HEAD = re.compile(r"^\s*Doc-tests (\S+)")
 BIN_HEAD = re.compile(r"^\s*Running (\S+)")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def normalize_test_path(token: str) -> str:
+    """cargo 打的 integration-test 块路径 → 一律正斜杠（#1611）。
+
+    Windows 上 cargo 打的是 `Running tests\\mcp_real_long_call.rs`（反斜杠），
+    而 `tests/` 前缀判断只认正斜杠 ⇒ 判不到源码 ⇒ 保守红 5 条（假红）。
+    Linux 是正斜杠，过这一道不变。
+    """
+    return token.replace("\\", "/")
 
 
 def find_test_source(rel: str, root: Path) -> Path | None:
@@ -140,7 +160,7 @@ def analyze(lines: list[str], root: Path | None = None) -> dict:
             continue
         m = BIN_HEAD.match(line)
         if m:
-            token = m.group(1)
+            token = normalize_test_path(m.group(1))
             cur = f"tests {token}"
             cur_src = (
                 token
@@ -239,9 +259,9 @@ def self_test() -> int:
             "//! 这里提到 #[ignore] 只是文档，不是属性\n", encoding="utf-8"
         )
 
-        def block(name: str, passed: int, ignored: int) -> list[str]:
+        def block(name: str, passed: int, ignored: int, sep: str = "/") -> list[str]:
             return [
-                f"     Running tests/{name} (target/debug/deps/{name}-abc)",
+                f"     Running tests{sep}{name} (target/debug/deps/{name}-abc)",
                 f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; "
                 "0 measured; 0 filtered out",
             ]
@@ -287,6 +307,32 @@ def self_test() -> int:
         # ⑥ 整个 workspace 0 passed → 红
         r = analyze(block("justified.rs", 0, 1), root)
         checks.append(("负向：全 workspace 0 passed 红", r["passed"] == 0))
+
+        # ⑦ #1611：路径分隔符（`/` 与 `\\`）结论必须相同
+        #   —— 反斜杠版本曾是 Windows 上的假红：判不到 `tests/` 前缀 → 保守红。
+        for name, passed_, ignored_ in [
+            ("justified.rs", 0, 1),
+            ("bare.rs", 0, 1),
+            ("nowhere.rs", 0, 1),
+        ]:
+            fwd = analyze(block(name, passed_, ignored_, sep="/") + block("ok.rs", 5, 0), root)
+            win = analyze(block(name, passed_, ignored_, sep="\\") + block("ok.rs", 5, 0), root)
+            checks.append((
+                f"#1611 反斜杠与正斜杠结论相同（{name}）",
+                fwd["shells_bad"] == win["shells_bad"]
+                and fwd["shells_justified"] == win["shells_justified"],
+            ))
+        # 负向自证：反斜杠版不是「恒不红」—— 带理由的进 justified、裸 ignore / 找不到源码 仍进 bad
+        win_just = analyze(block("justified.rs", 0, 1, sep="\\"), root)
+        win_bare = analyze(block("bare.rs", 0, 1, sep="\\"), root)
+        win_miss = analyze(block("nowhere.rs", 0, 1, sep="\\"), root)
+        checks.append((
+            "#1611 反斜杠版：带理由 → justified，裸 ignore / 找不到源码 → bad",
+            len(win_just["shells_justified"]) == 1
+            and not win_just["shells_bad"]
+            and len(win_bare["shells_bad"]) == 1
+            and len(win_miss["shells_bad"]) == 1,
+        ))
 
     ok = True
     print("🧪 自证 check-gate-coverage 判据（正负样本）")
