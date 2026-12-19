@@ -51,9 +51,12 @@ import {
   requiredOf,
   resendLater,
   toolErrorOf,
+  toolInfoOf,
+  connectServer,
 } from "./host";
 import type { ServerConnection } from "./host";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { McpUiHostContextSchema } from "@modelcontextprotocol/ext-apps/app-bridge";
 
 describe("loopbackAlias —— 回环别名互换（沙箱要跟宿主不同源）", () => {
   it("localhost → 127.0.0.1", () => {
@@ -169,6 +172,112 @@ describe("显示模式由「面」决定（#1617 阶段 2）", () => {
     expect(sent).toEqual([{ displayMode: "fullscreen" }]);
     // 定时重发（#1627 C）的计时器收掉 —— 别让它们活过这个用例
     ac.abort();
+  });
+});
+
+/**
+ * ⭐⭐ #1630：`hostContext.toolInfo` —— App 靠它知道自己是被哪个入口工具带出来的。
+ *
+ * 规范（`McpUiHostContext.toolInfo`）：`{ id?, tool: Tool }`，`tool` 是**完整 MCP Tool 定义**。
+ *
+ * - 不填 ⇒ App 永远不知道入口工具是哪个（`origin/main` 上 grep `toolInfo` 零命中）
+ * - 填坏了 ⇒ App 端解析 `ui/initialize` 回包失败，整条 App 起不来
+ *   （SDK 的 Tool schema 要求 `inputSchema.type === "object"`）⇒ 所以用 SDK 自己的
+ *   `McpUiHostContextSchema` 验一遍，不只断言字段名。
+ */
+describe("#1630 —— hostContext.toolInfo（入口工具定义交给 App）", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+  /** Excalidraw 的 create_view 的形（tools/list 原文的口径） */
+  const excalidrawTool = {
+    name: "create_view",
+    description: "Create an Excalidraw view",
+    inputSchema: {
+      type: "object",
+      properties: { elements: { type: "string" } },
+      required: ["elements"],
+    },
+    resourceUri: "ui://excalidraw/mcp-app.html",
+    required: ["elements"],
+  };
+  const hostContextOf = (bridge: ReturnType<typeof createBridge>) =>
+    (bridge as unknown as { _hostContext: Record<string, unknown> })._hostContext;
+
+  it("toolInfo = 入口工具的完整定义（name / description / inputSchema）；不给 id", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, undefined, excalidrawTool);
+    const ctx = hostContextOf(bridge);
+    expect(ctx.toolInfo).toEqual({
+      tool: {
+        name: "create_view",
+        description: "Create an Excalidraw view",
+        inputSchema: excalidrawTool.inputSchema,
+      },
+    });
+    // id 是 tools/call 的 JSON-RPC id —— 前端从来没有，不编一个假的
+    expect("id" in (ctx.toolInfo as object)).toBe(false);
+    expect(McpUiHostContextSchema.safeParse(ctx).success).toBe(true);
+  });
+
+  it("inputSchema 不是对象 / 不是 object 类型 ⇒ 归一化（原字段不丢），且过得了 SDK schema", () => {
+    for (const bad of [undefined, null, "x", 5, [], {}, { type: "string" }]) {
+      const info = toolInfoOf({ ...excalidrawTool, inputSchema: bad });
+      expect((info.tool.inputSchema as { type: string }).type).toBe("object");
+      expect(McpUiHostContextSchema.safeParse({ toolInfo: info }).success).toBe(true);
+    }
+    // 对象形状：typo 的 type 被强制成 object，其余字段原样保留
+    const kept = toolInfoOf({
+      ...excalidrawTool,
+      inputSchema: { type: "string", properties: { a: {} } },
+    });
+    expect((kept.tool.inputSchema as Record<string, unknown>).properties).toEqual({ a: {} });
+  });
+
+  it("没传入口工具 ⇒ hostContext 里没有 toolInfo 这个键（老行为不变）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    expect("toolInfo" in hostContextOf(bridge)).toBe(false);
+  });
+
+  it("⭐ initialized 后补推的 host-context-changed 也带 toolInfo（onhostcontextchanged 注册晚于 initialized）", () => {
+    const ac = new AbortController();
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, ac.signal, excalidrawTool);
+    const sent: unknown[] = [];
+    bridge.sendHostContextChange = async (p) => {
+      sent.push(p);
+    };
+    (
+      bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
+    )._events.dispatch("initialized", {});
+    expect(sent).toEqual([{ displayMode: "fullscreen", toolInfo: toolInfoOf(excalidrawTool) }]);
+    expect(McpUiHostContextSchema.safeParse(sent[0]).success).toBe(true);
+    ac.abort();
+  });
+
+  it("connectServer：uiTools 带上 description / inputSchema（toolInfo 的来源，别在映射里被丢掉）", async () => {
+    h.call.mockResolvedValueOnce([
+      {
+        id: "Excalidraw",
+        name: "Excalidraw",
+        status: "ready",
+        tools: [
+          {
+            name: "create_view",
+            description: "Create an Excalidraw view",
+            inputSchema: { type: "object", properties: { elements: { type: "string" } }, required: ["elements"] },
+            uiResource: "ui://excalidraw/mcp-app.html",
+          },
+          { name: "read_me", inputSchema: { type: "object" } },
+        ],
+      },
+    ]);
+    const c = await connectServer("Excalidraw", () => {});
+    expect(c.uiTools).toHaveLength(1);
+    expect(c.uiTools[0]).toMatchObject({
+      name: "create_view",
+      resourceUri: "ui://excalidraw/mcp-app.html",
+      required: ["elements"],
+      description: "Create an Excalidraw view",
+      inputSchema: { type: "object", properties: { elements: { type: "string" } }, required: ["elements"] },
+    });
   });
 });
 

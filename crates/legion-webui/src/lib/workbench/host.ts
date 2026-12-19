@@ -29,7 +29,11 @@
  */
 
 import { AppBridge, PostMessageTransport, buildAllowAttribute } from "@modelcontextprotocol/ext-apps/app-bridge";
-import type { McpUiDisplayMode, McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
+import type {
+  McpUiDisplayMode,
+  McpUiHostContext,
+  McpUiStyles,
+} from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
 import type {
@@ -65,6 +69,15 @@ type HostInfo = {
 export type UiTool = {
   name: string;
   title?: string;
+  /** 入口工具的说明（tools/list 的 `description`，有就带）—— 给 `hostContext.toolInfo` 用 */
+  description?: string;
+  /**
+   * 入口工具的 `inputSchema` **原文**（外部 server 说了算，形状未知）。
+   *
+   * `required` 从它取（见 `requiredOf`）；`hostContext.toolInfo.tool` 也带它
+   * （见 `toolInfoOf`）—— 那里要的是**完整 Tool 定义**，不是只有 `required`。
+   */
+  inputSchema?: unknown;
   /** View 的 HTML 资源地址（`ui://...`） */
   resourceUri: string;
   /**
@@ -109,6 +122,42 @@ export function requiredOf(schema: unknown): string[] {
   if (!schema || typeof schema !== "object") return [];
   const r = (schema as { required?: unknown }).required;
   return Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [];
+}
+
+/**
+ * 入口工具 → `hostContext.toolInfo`（MCP Apps：*Metadata of the tool call that
+ * instantiated this App*）—— **纯函数**，createBridge 与单测共用。
+ *
+ * ## 是什么
+ *
+ * `{ id?, tool: Tool }`。`tool` 是**完整的 MCP Tool 定义**（`name` / `description?` /
+ * `inputSchema`）—— App 靠它知道「带出我这个 UI 的入口工具是哪个、要什么参数」。
+ *
+ * ## 我们给什么、不给什么
+ *
+ * - `tool`：入口工具（`_meta.ui.resourceUri` 指向本 UI 的那个 tool）的定义。
+ * - `id`：**不给**。规范说它是 `tools/call` 的 JSON-RPC id —— legion 的 tool 调用
+ *   发生在 Rust 侧，前端手里从来没有那个 id（种子路径的 args/result 里也没带）。
+ *   不编一个假的。
+ *
+ * ## ⚠️ `inputSchema` 必须归一化成 `type: "object"`
+ *
+ * 它是外部 server 说了算的 `unknown`；SDK 的 Tool schema 要求 `inputSchema.type === "object"`
+ * （实测：`{}` / `{type:"string"}` / `null` 全部解析失败）。不合格会让 App 端解析
+ * `ui/initialize` 回包直接挂 —— 整条 App 起不来。所以：对象形状的原样保留字段、
+ * `type` 强制成 `"object"`；根本不是对象的给空 schema。
+ */
+export function toolInfoOf(tool: UiTool): NonNullable<McpUiHostContext["toolInfo"]> {
+  const raw = tool.inputSchema;
+  const inputSchema: Record<string, unknown> =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>), type: "object" }
+      : { type: "object", properties: {} };
+  const def: Record<string, unknown> = { name: tool.name, inputSchema };
+  if (typeof tool.description === "string" && tool.description !== "") {
+    def.description = tool.description;
+  }
+  return { tool: def } as unknown as NonNullable<McpUiHostContext["toolInfo"]>;
 }
 
 /**
@@ -237,6 +286,9 @@ export async function connectServer(
       resourceUri: t.uiResource as string,
       // ⭐ 入口工具的必填参数（#1627 A）：无种子时宿主靠它判断「能不能拿 {} 去代调」
       required: requiredOf(t.inputSchema),
+      // ⭐ toolInfo（#1630）：App 靠 hostContext.toolInfo 知道自己是被哪个入口工具带出来的
+      description: t.description,
+      inputSchema: t.inputSchema,
     }));
 
   log(
@@ -390,10 +442,17 @@ export function createBridge(
   surface: HostSurface,
   styles: McpUiStyles = readHostStyles(),
   signal?: AbortSignal,
+  /**
+   * 入口工具（`_meta.ui.resourceUri` 指向这个 UI 的那个 tool）—— 有就写进
+   * `hostContext.toolInfo`（#1630）。不传 ⇒ 不写该字段（老行为）。
+   */
+  entry?: UiTool,
 ) {
   const log = logVia(emit);
   const hostInfo: HostInfo = { name: "legion", version };
   const display = DISPLAY_OF[surface];
+  /** `hostContext.toolInfo`（#1630）：App 靠它知道自己是被哪个入口工具带出来的 */
+  const toolInfo = entry ? toolInfoOf(entry) : undefined;
   const bridge = new AppBridge(
     // ⭐ **传 `null`**（2026-10-16 起）—— MCP client 在 Rust，前端没有它。
     //
@@ -406,6 +465,8 @@ export function createBridge(
     { openLinks: {}, serverTools: {}, serverResources: {} },
     {
       hostContext: {
+        // ⭐ #1630：入口工具的完整定义（name / description? / inputSchema）—— 没有就不写这个键
+        ...(toolInfo ? { toolInfo } : {}),
         theme: "dark",
         platform: "desktop", // ✅ 我们是 desktop host（走"直接渲染"，不需 sandbox-proxy）
         // ⭐ 「面」说了算（见 `DISPLAY_OF`）：dock 面 = fullscreen —— 不再是写死的 inline
@@ -499,11 +560,15 @@ export function createBridge(
   //    `onhostcontextchanged` 也是 `connect()` 之后才注册的 ⇒ initialized 当场
   //    那一条会丢（SDK 的 ONE_SHOT_EVENTS 不缓存）。见 `RESEND_DELAYS_MS`。
   bridge.addEventListener("initialized", () => {
+    // ⭐ #1630：`toolInfo` 也带上 —— 初始 hostContext 里已经有一份（getHostContext()
+    //    读得到），但像 Excalidraw 那类 App 的 `onhostcontextchanged` 注册晚于
+    //    initialized（见上），只靠初始回包它看不见。
+    const payload = toolInfo
+      ? { displayMode: display.displayMode, toolInfo }
+      : { displayMode: display.displayMode };
     const pushDisplayMode = () => {
       if (signal?.aborted) return;
-      void Promise.resolve(
-        bridge.sendHostContextChange({ displayMode: display.displayMode }),
-      ).catch((e: unknown) =>
+      void Promise.resolve(bridge.sendHostContextChange(payload)).catch((e: unknown) =>
         log(`   ✗ 推 displayMode 失败：${e instanceof Error ? e.message : String(e)}`),
       );
     };
