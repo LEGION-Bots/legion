@@ -33,8 +33,25 @@
  * 注释没人读；测试会红。
  */
 
-import { describe, expect, it } from "vitest";
-import { createBridge, loopbackAlias, pushToolCall } from "./host";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  /** `ipc.call` 的替身 —— `feedTool` 的 isError 行为靠它验（#1627 B） */
+  call: vi.fn(),
+}));
+
+vi.mock("$lib/ipc", () => ({ ipc: { call: h.call } }));
+
+import {
+  createBridge,
+  feedPlan,
+  feedTool,
+  loopbackAlias,
+  pushToolCall,
+  requiredOf,
+  resendLater,
+  toolErrorOf,
+} from "./host";
 import type { ServerConnection } from "./host";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 
@@ -136,7 +153,8 @@ describe("显示模式由「面」决定（#1617 阶段 2）", () => {
   });
 
   it("⭐ initialized 之后补推 host-context-changed.displayMode（Excalidraw 不读初始 hostContext.displayMode）", () => {
-    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const ac = new AbortController();
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, ac.signal);
     const sent: unknown[] = [];
     // 出站通知截下来（不真连 transport）
     bridge.sendHostContextChange = async (p) => {
@@ -149,6 +167,8 @@ describe("显示模式由「面」决定（#1617 阶段 2）", () => {
       bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
     )._events.dispatch("initialized", {});
     expect(sent).toEqual([{ displayMode: "fullscreen" }]);
+    // 定时重发（#1627 C）的计时器收掉 —— 别让它们活过这个用例
+    ac.abort();
   });
 });
 
@@ -184,5 +204,183 @@ describe("pushToolCall —— 推那次真实调用，不重调 server", () => {
       ["input", { arguments: args }],
       ["result", result],
     ]);
+  });
+});
+
+/**
+ * ⭐⭐ #1627 的四步：A 无种子不拿 `{}` 撞 server / B isError 不能标 ready /
+ * C 握手后定时重发（handler 注册晚于 initialized，ONE_SHOT 不缓存）。
+ *
+ * 每条都守一个「不修就静默失败」的点：
+ * - `requiredOf` 写错 ⇒ 该走空态的去调 server（`-32602`）或该调的不调（别的 App 空白）
+ * - `toolErrorOf` 写错 ⇒ isError 被吞成 ready（真机：一片灰、没报错）
+ * - 重发写错 ⇒ Excalidraw 的 ontoolresult 收不到（有种子也灰）
+ */
+describe("#1627 A —— requiredOf：入口工具的必填参数", () => {
+  it("取 inputSchema.required 里的字段名（Excalidraw：create_view.minimum required = ['elements']）", () => {
+    expect(requiredOf({ type: "object", properties: { elements: {} }, required: ["elements"] })).toEqual(
+      ["elements"],
+    );
+  });
+
+  it("没有 required / 不是数组 / schema 不是对象 ⇒ []（照旧 feedTool({})）", () => {
+    expect(requiredOf({ type: "object", properties: {} })).toEqual([]);
+    expect(requiredOf({ required: "elements" })).toEqual([]);
+    expect(requiredOf(null)).toEqual([]);
+    expect(requiredOf(undefined)).toEqual([]);
+    expect(requiredOf("x")).toEqual([]);
+  });
+
+  it("数组里非字符串的项丢掉（外部 server 说了算，别崩）", () => {
+    expect(requiredOf({ required: ["a", 1, null, "b"] })).toEqual(["a", "b"]);
+  });
+
+  it("⭐ feedPlan：有种子 ⇒ seed（不管 required）；无种子 + 有必填 ⇒ empty；无必填 ⇒ feed", () => {
+    // Excalidraw：没种子 + create_view 要 elements ⇒ 走空态，**不调 server**
+    expect(feedPlan(false, ["elements"])).toBe("empty");
+    // 有种子（对话里真调过）⇒ 推那次，不重调
+    expect(feedPlan(true, ["elements"])).toBe("seed");
+    // 入口工具没有必填参数 ⇒ 老路（拿 {} 调一次）
+    expect(feedPlan(false, [])).toBe("feed");
+    expect(feedPlan(true, [])).toBe("seed");
+  });
+});
+
+describe("#1627 B —— toolErrorOf / feedTool 不把 isError 当成成功", () => {
+  const conn: ServerConnection = { id: "demo", tools: ["create_view"], uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+
+  beforeEach(() => {
+    h.call.mockReset();
+  });
+
+  it("toolErrorOf：isError===true ⇒ 取 text 块原文；其它一律 null", () => {
+    expect(
+      toolErrorOf({
+        isError: true,
+        content: [{ type: "text", text: "MCP error -32602: elements …" }],
+      }),
+    ).toBe("MCP error -32602: elements …");
+    expect(toolErrorOf({ content: [{ type: "text", text: "ok" }] })).toBeNull();
+    expect(toolErrorOf({ isError: false, content: [] })).toBeNull();
+    expect(toolErrorOf(null)).toBeNull();
+    expect(toolErrorOf("x")).toBeNull();
+  });
+
+  it("isError 但没有正文 ⇒ 给一句兜底（不能是空串 —— 空错误文案屏幕上看不见）", () => {
+    expect(toolErrorOf({ isError: true, content: [] })).toMatch(/isError/);
+  });
+
+  it("⭐ feedTool：result.isError===true ⇒ 抛错（让 sync 标 error），且**不推** tool-result", async () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const sent: unknown[] = [];
+    bridge.sendToolInput = ((p: unknown) => {
+      sent.push(["input", p]);
+    }) as never;
+    bridge.sendToolResult = ((p: unknown) => {
+      sent.push(["result", p]);
+    }) as never;
+    h.call.mockResolvedValue({
+      isError: true,
+      content: [{ type: "text", text: "MCP error -32602: Input validation error" }],
+    });
+
+    await expect(feedTool(conn, bridge, "create_view", {}, () => {})).rejects.toThrow(
+      "MCP error -32602: Input validation error",
+    );
+    // 推了 tool-input（标准 MUST），但结果没推 —— 界面不该拿到一条“成功”的结果
+    expect(sent.filter((x) => Array.isArray(x) && x[0] === "result")).toEqual([]);
+  });
+
+  it("feedTool：正常结果照旧推 tool-result，不抛", async () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const sent: unknown[] = [];
+    bridge.sendToolInput = (() => {}) as never;
+    bridge.sendToolResult = ((p: unknown) => {
+      sent.push(p);
+    }) as never;
+    const ok = { content: [{ type: "text", text: "ok" }] };
+    h.call.mockResolvedValue(ok);
+    await feedTool(conn, bridge, "create_view", {}, () => {});
+    expect(sent).toEqual([ok]);
+  });
+});
+
+describe("#1627 C —— 握手之后定时重发（handler 注册晚于 initialized）", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("resendLater：按时刻重跑 fn；取消后不再跑", () => {
+    vi.useFakeTimers();
+    let n = 0;
+    const stop = resendLater(() => {
+      n++;
+    }, { onError: () => {}, delays: [150, 500, 1500] });
+    expect(n).toBe(0);
+    vi.advanceTimersByTime(150);
+    expect(n).toBe(1);
+    vi.advanceTimersByTime(350);
+    expect(n).toBe(2);
+    stop();
+    vi.advanceTimersByTime(5000);
+    expect(n).toBe(2);
+  });
+
+  it("fn 抛错 ⇒ onError 收到（不许静默吞）", () => {
+    vi.useFakeTimers();
+    const errs: unknown[] = [];
+    resendLater(
+      () => {
+        throw new Error("boom");
+      },
+      { onError: (e) => errs.push(e), delays: [10] },
+    );
+    vi.advanceTimersByTime(10);
+    expect(errs.map((e) => (e as Error).message)).toEqual(["boom"]);
+  });
+
+  it("⭐ createBridge：initialized 当场推一次 + 按 RESEND_DELAYS_MS 再推三次；abort 后不推了", () => {
+    vi.useFakeTimers();
+    const ac = new AbortController();
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, ac.signal);
+    const sent: unknown[] = [];
+    bridge.sendHostContextChange = async (p) => {
+      sent.push(p);
+    };
+    (
+      bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
+    )._events.dispatch("initialized", {});
+    expect(sent.length).toBe(1);
+    vi.advanceTimersByTime(150);
+    expect(sent.length).toBe(2);
+    vi.advanceTimersByTime(350);
+    expect(sent.length).toBe(3);
+    vi.advanceTimersByTime(1000);
+    expect(sent.length).toBe(4);
+    // 推出去的都是 displayMode=fullscreen（dock 面）
+    expect(sent.every((p) => (p as { displayMode?: string }).displayMode === "fullscreen")).toBe(
+      true,
+    );
+  });
+
+  it("abort 之后不再重发（bridge 卸了，别再往 iframe 里打）", () => {
+    vi.useFakeTimers();
+    const ac = new AbortController();
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, ac.signal);
+    const sent: unknown[] = [];
+    bridge.sendHostContextChange = async (p) => {
+      sent.push(p);
+    };
+    (
+      bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
+    )._events.dispatch("initialized", {});
+    expect(sent.length).toBe(1);
+    ac.abort();
+    vi.advanceTimersByTime(5000);
+    expect(sent.length).toBe(1);
   });
 });

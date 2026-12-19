@@ -325,7 +325,11 @@ export const en: Messages = {
       "Docs an agent showed while you were in another session wait here — they never steal your view",
     needsMount: "This workbench has no MCP server yet — a placeholder in the catalog, not a usable app",
     needsAgent: "No conversation selected — workbench instances are per-conversation, pick a partner first",
-    connecting: "Connecting…",
+    appLoading: (name) => `Loading ${name}…`,
+    appEmptyTitle: (name) => `${name} has nothing yet`,
+    appEmptyDetail: (tool) =>
+      `Ask a partner to call ${tool} in the chat — the content will show up here.`,
+    appErrorTitle: (name) => `${name} couldn't open`,
     castStarting: "Connecting to the browser view…",
     castIdle: "No cast yet — click to watch this partner's browser",
     castNoBrowserTitle: "This partner hasn't opened a browser yet",

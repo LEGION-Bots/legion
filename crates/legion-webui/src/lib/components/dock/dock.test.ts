@@ -189,6 +189,24 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     });
 
     /**
+     * ⭐⭐ #1627：还没 `ready` 时**整片区域盖一层 loading**（不是上角一条小字，
+     * 也不是一片灰）、且 **iframe 仍在**（遮罩不能把它挤走 —— `sync()` 正在往里投内容）。
+     *
+     * ⚠️ SSR 里 `$effect` 不跑 ⇒ 模块级 runtimes 里这个 (会话, 工作台) 还是 `idle`
+     *    —— 它必须跟 `connecting` 一样画 loading（否则第一帧是一片灰）。
+     */
+    it("⭐ 还没 ready ⇒ 全屏 loading 遮罩，且 iframe 还在", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain('data-testid="dock-resident-loading"');
+      expect(out).toContain(t().dock.appLoading(appNameOf(withMcp)));
+      // 遮罩不是把 iframe 换掉，而是盖在它上面
+      expect(out).toMatch(/<iframe[^>]*class="[^"]*rs-frame/);
+      // 负向：ready 之外的状态页不该同时出现（三选一）
+      expect(out).not.toContain('data-testid="dock-resident-empty"');
+      expect(out).not.toContain('data-testid="dock-resident-error"');
+    });
+
+    /**
      * ⭐⭐ **负向：没有 `mcp` 的 app 绝不许挂 iframe。**
      *
      * 一个没 server 的 app 给了 iframe，结果就是一片白 —— 人看不出是
@@ -202,7 +220,11 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
       // 负向 ①：不能挂 iframe（会是白屏，看不出是没接还是坏了）
       expect(out).not.toContain("<iframe");
       // 负向 ②：不能编一段假内容顶上（2026-11-22 删掉的那批 demo 就是它）
-      expect(out).not.toContain("data-testid=\"dock-resident-status\"");
+      // ⚠️ 2026-12-19：旧锚是 `dock-resident-status`（那个上角小条已改成全屏状态页
+      //     `ResidentState`）—— 三个状态页的 testid 一个都不能在
+      expect(out).not.toContain('data-testid="dock-resident-loading"');
+      expect(out).not.toContain('data-testid="dock-resident-empty"');
+      expect(out).not.toContain('data-testid="dock-resident-error"');
     });
 
     /** 没选中会话时不能编一个 agentId —— 明说 */
@@ -219,7 +241,9 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
       expect(out).toContain('data-testid="dock-doc-app"');
       expect(out).toContain(`data-status="builtin"`);
       expect(out).not.toContain("<iframe");
-      expect(out).not.toContain(t().dock.connecting);
+      // 也不该出现全屏加载状态页（锚从旧的 `dock.connecting` 换成新状态页的 testid，#1627）
+      expect(out).not.toContain('data-testid="dock-resident-loading"');
+      expect(out).not.toContain(t().dock.appLoading(appNameOf(builtinApp)));
       // 也不该走「没接 server」那条实话 —— 它有界面
       expect(out).not.toContain(t().dock.needsMount);
     });
