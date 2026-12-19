@@ -92,9 +92,9 @@
   import { avatarOf } from "$lib/workbench/model";
 
   /*
-   * ⚠️ 总账算的是**界面上真能看到的那些**（`installedGroups` 已过滤掉内置的）。
+   * ⚠️ 总账算的是**界面上真能看到的那些**（`installedGroups` 已过滤掉 `configPresent: false` 的）。
    *
-   * 用 `installed` 算会把 stopwatch 也算进「全平台总代价」——
+   * 用 `installed` 算会把不在列表里的也统计进「全平台总代价」——
    * 而它根本不在这张列表里，数字就对不上了。
    */
   let visible = $derived(mcpStore.installedVisible);
@@ -144,7 +144,7 @@
       ⭐ **owner 分组**（#473 / S3）—— 界面唯一的归属呈现。
 
       `g.owner` 是「这份配置住在谁的目录里」：`null` = 公共。
-      `configPresent: false` 的（stopwatch / demo）已经在 `groupByOwner` 里滤掉了。
+      `configPresent: false` 的已经在 `groupByOwner` 里滤掉了。
     -->
     {@const who = g.owner ? mcpStore.agentOf(g.owner) : null}
     <div class="grp">

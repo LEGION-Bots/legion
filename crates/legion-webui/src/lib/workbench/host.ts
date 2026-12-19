@@ -206,7 +206,7 @@ export async function readUiResource(
   const { html } = await ipc.call("readMcpUiResource", { id: conn.id, uri });
   // ⚠️ 别用 `html.length` —— 那是 **UTF-16 码元数**，不是字节数。
   //
-  // 实测（2026-11-02）：`stopwatch_app.html` 文件 10987 字节，
+  // 实测（2026-11-02）：一个 HTML 文件 10987 字节，
   // 但 `html.length === 9228`（464 个中文 + 一堆符号，每个多占 2 字节）。
   // 当时日志写的是「9228 **字节**」⇒ 我照着去查「文件是不是被截断了」，
   // 白查一轮。

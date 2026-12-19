@@ -380,21 +380,21 @@ describe("groupByOwner", () => {
     expect(t1.servers.map((s) => s.id)).toEqual(["t1.alpha", "t1.beta"]);
   });
 
-  it("⭐⭐ configPresent 为 false 的不出现在分组里（内置的）", () => {
-    // 这条守的就是煊那句：「stopwatch / demo 属于内置的，不需要被用户知道」
+  it("⭐⭐ configPresent 为 false 的不出现在分组里", () => {
+    // 这条守的就是煊那句：「没有落盘配置的，无法开关，也不需要被用户知道」
     const groups = groupByOwner([
       v("gitea", null),
-      v("stopwatch", null, false),
-      v("demo", null, false),
+      v("ghost", null, false),
+      v("phantom", null, false),
     ]);
     const ids = groups.flatMap((g) => g.servers.map((s) => s.id));
     expect(ids).toEqual(["gitea"]);
-    expect(ids).not.toContain("stopwatch");
-    expect(ids).not.toContain("demo");
+    expect(ids).not.toContain("ghost");
+    expect(ids).not.toContain("phantom");
   });
 
   it("全都被过滤掉时返回空数组（不是返回一组空的）", () => {
-    expect(groupByOwner([v("stopwatch", null, false)])).toEqual([]);
+    expect(groupByOwner([v("ghost", null, false)])).toEqual([]);
   });
 
   it("空输入 ⇒ 空输出", () => {

@@ -555,15 +555,7 @@ export type McpTransport =
   /** 本地子进程，走 stdin/stdout —— ⚠️ **只有 Rust 做得来**（前端够不到那个 fd） */
   | { kind: "stdio"; command: string; args: string[]; env: [string, string][] }
   /** 远程，走 Streamable HTTP */
-  | { kind: "http"; url: string; headers: [string, string][] }
-  /**
-   * **进程内**，server 住在 legion 自己进程里（内置工作台，如秒表）。
-   *
-   * ⚠️ `kind` 必须是整词小写 `"inprocess"` —— Rust 那边
-   * `#[serde(rename = "inprocess")]` 是手写的，因为
-   * `rename_all = "camelCase"` 会拼成 `inProcess`。有测试钉住，别改。
-   */
-  | { kind: "inprocess"; builtin: string };
+  | { kind: "http"; url: string; headers: [string, string][] };
 
 /** 一个 MCP server 的配置（"它是什么、怎么连"）。 */
 export type McpServerConfig = {
@@ -930,20 +922,18 @@ export type McpServerView = {
    *
    * ## 为什么需要它（煊 2026-11-14 定的判据）
    *
-   * hub 回答的是「这份配置在**哪些目录**里有」。没有目录的（`stopwatch` /
-   * `demo` 这类运行时注册的）**不该出现在给人的界面里** ——
+   * hub 回答的是「这份配置在**哪些目录**里有」。没有落盘 toml 的
+   * （只在内存注册表里的）**不该出现在给人的界面里** ——
    * 既无法开关，找到也打不开，纯噪音。
    *
-   * > stopwatch / demo 属于内置的，无法开关，也不需要被用户知道。
-   *
-   * ⚠️ 但后端**不会**在数据层过滤掉：`legion_mcp` 工具那边照旧要能看见它们
-   * （agent 是真能用 stopwatch 的）。过滤只在 UI 层。
+   * ⚠️ 但后端**不会**在数据层过滤掉：`legion_mcp` 工具那边照旧要能看见它们。
+   * 过滤只在 UI 层。
    */
   configPresent: boolean;
   /**
    * **怎么连的**（人话摘要，做副标题）。
    *
-   * `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp` / `builtin:stopwatch`
+   * `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp`
    *
    * ⚠️⚠️ **绝不含环境变量** —— 那里是展开后的真 token。Rust 侧有测试钉住。
    */

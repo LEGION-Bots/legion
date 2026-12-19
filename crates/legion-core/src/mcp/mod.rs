@@ -29,7 +29,9 @@ pub mod client;
 /// 只存**公开元信息**（归一化后的 `HubEntry[]`），结构上装不下凭据。
 /// ⚠️ 文件不存在 ⇒ `Ok(None)`，**不是空数组** —— 「没拉过」和「拉到空的」是两件事。
 pub mod hub_cache;
-pub mod inprocess;
+/// 测试夹具：只有 `#[cfg(test)]` 的单元测试看得见（不是生产传输）。
+#[cfg(test)]
+pub(crate) mod inprocess;
 /// ⭐ **装一个 server**（写盘 + 注册 + 握手）—— issue #798。
 ///
 /// 这段逻辑原来只在 `legion-ides` 的 agent 工具里，**人没有入口**。
@@ -46,7 +48,6 @@ pub mod transport;
 
 pub use client::McpClient;
 pub use hub_cache::HubCache;
-pub use inprocess::InProcessTransport;
 pub use loader::{config_path, LoadFailure, LoadReport, LoadWarning};
 pub use manager::{spawn_start_all, start_all, McpManager, StartReport};
 pub use state::McpState;

@@ -198,7 +198,7 @@ export interface OwnerGroup {
  *
  * ## ⚠️ 这里过滤掉 `configPresent: false`
  *
- * 内置的（`stopwatch` / `demo`）没有配置文件、无法开关，
+ * 没有落盘 toml 的（`configPresent: false`）无法开关，
  * 「不需要被用户知道」。它们留在 store 的 `installed` 里（调试要看），
  * 但**不进这个函数的输出**。
  *
@@ -985,7 +985,7 @@ export type McpJsonParse =
  *
  * ## ⚠️ sse 单独一种 `reason`
  *
- * legion 的 `McpTransport` 只有 `stdio | http | inprocess`，**没有 SSE**。
+ * legion 的 `McpTransport` 只有 `stdio | http`，**没有 SSE**。
  * 报「形状不对」会让用户去改 JSON 找语法错，而实际是这条我们根本不支持。
  */
 export function parseMcpJson(text: string): McpJsonParse {

@@ -1116,12 +1116,10 @@ const drafts = createDraftStore();
       //
       // ## ⚠️ 这里原来还有一步「注册 demo MCP server」
       //
-      // 2026-11-15 拆掉（煊的决定）：`stopwatch` / `demo` 只是**探 MCP App 能力边界**
-      // 的调研件，正式发布不载入。它们的注册逻辑就是那个 `demo-servers.ts`，已删。
-      //
-      // **拆的是接线，不是构想**：`InProcess` 传输层和 `legion-core/src/builtin/`
-      // 都留着 —— 内置 MCP 是我们对 MCP App 三种形态（内置 / 本地 / 云端）之一，
-      // 只是形态**还没定**（无配置内部直连？还是另有载体？），等真做工作台时再盘。
+      // 2026-11-15 拆掉（煊的决定）；2026-12-19 煊再拍板：**「内置 MCP App」设计废弃** ——
+      // MCP App **一定**是外部装进来的 MCP server（`ui://` 资源）。内建能力
+      // （`doc-viewer` / `browser-cast`）直接做成平台 app（Svelte 组件），不绕 MCP App。
+      // 预研遗留（`legion-core/src/builtin/`、`InProcess` 传输、秒表）已清。
       //
       // ⇒ 连带地，原来那条「注册必须在 prewarm 之前」的顺序硬约束**也一起没了**
       //   （它存在的唯一理由就是 `AgentSpec.workbenches` 在建 agent 那一刻装配）。

@@ -41,10 +41,14 @@ impl WorkbenchCaller for NoopCaller {
     }
 }
 
-/// 起一个真的内置秒表 server，返回它的**全量**工具名。
+/// 起一个真的夹具 server（python3 + `legion-core/tests/fixtures/probe_mcp_server.py`），
+/// 返回它的**全量**工具名。
 ///
-/// ⚠️ 不硬编码工具名：判据要引用被测系统，不是引用我记忆里的四个字。
-fn stopwatch_manager(id: &str) -> (Arc<Mutex<legion_core::McpManager>>, Vec<String>) {
+/// ⚠️ 不硬编码工具名：判据要引用被测系统，不是引用我记忆里的名字。
+/// ⚠️ 内置 MCP App 已于 2026-12-19 废弃 —— 测试夹具走真 stdio 子进程。
+fn probe_manager(id: &str) -> (Arc<Mutex<legion_core::McpManager>>, Vec<String>) {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/probe_mcp_server.py");
     let manager = Arc::new(Mutex::new(legion_core::McpManager::new()));
     manager
         .lock()
@@ -55,8 +59,10 @@ fn stopwatch_manager(id: &str) -> (Arc<Mutex<legion_core::McpManager>>, Vec<Stri
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: ToolFilter::default(),
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
+            transport: McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![],
             },
         })
         .unwrap();
@@ -99,8 +105,8 @@ fn build(
 #[test]
 fn include_用原始名能筛出工具() {
     // 先拿全量名，用它当 include —— 不硬编码
-    let (m, all) = stopwatch_manager("sw");
-    assert!(all.len() >= 2, "秒表至少 2 个工具，实际 {all:?}");
+    let (m, all) = probe_manager("sw");
+    assert!(all.len() >= 2, "夹具至少 2 个工具，实际 {all:?}");
     let target = all[0].clone();
 
     let reg = registry_with(
@@ -131,18 +137,18 @@ fn include_用原始名能筛出工具() {
 
 /// ⭐ **B2：glob 也按原始名匹配。**
 ///
-/// `stopwatch_st*` 匹配 `start` / `stop` —— 按带前缀的名字一个都匹配不上。
+/// `probe_st*` 匹配 `start` / `stop` —— 按带前缀的名字一个都匹配不上。
 #[test]
 fn include_glob_按原始名匹配() {
-    let (m, all) = stopwatch_manager("sw");
-    let expect = all.iter().filter(|n| n.starts_with("stopwatch_st")).count();
-    assert!(expect >= 1, "秒表该有 stopwatch_st* 的工具：{all:?}");
+    let (m, all) = probe_manager("sw");
+    let expect = all.iter().filter(|n| n.starts_with("probe_st")).count();
+    assert!(expect >= 1, "夹具该有 probe_st* 的工具：{all:?}");
 
     let reg = registry_with(
         "t1",
         "sw",
         ToolFilter {
-            include: vec!["stopwatch_st*".to_string()],
+            include: vec!["probe_st*".to_string()],
             exclude: vec![],
         },
     );
@@ -150,7 +156,7 @@ fn include_glob_按原始名匹配() {
     assert_eq!(
         tools.len(),
         expect,
-        "stopwatch_st* 该装 {expect} 个（全量 {all:?}），实际 {:?}",
+        "probe_st* 该装 {expect} 个（全量 {all:?}），实际 {:?}",
         tools
             .iter()
             .map(|t| t.spec().name.clone())
@@ -161,7 +167,7 @@ fn include_glob_按原始名匹配() {
 /// ⭐ **B3：空 include = 全量**（回归，防止修 B1 时把它写反）。
 #[test]
 fn 空_include_是全量() {
-    let (m, all) = stopwatch_manager("sw");
+    let (m, all) = probe_manager("sw");
     let reg = registry_with("t1", "sw", ToolFilter::default());
     let tools = build(m, reg).unwrap();
     assert_eq!(
@@ -191,25 +197,22 @@ fn 空_include_是全量() {
 /// ⚠️ 它在修之前是**真红的**（装了 4 个，一个没挡住）—— 有验证力。
 #[test]
 fn exclude_按原始名挡工具() {
-    let (m, all) = stopwatch_manager("sw");
-    let expect = all
-        .iter()
-        .filter(|n| !n.starts_with("stopwatch_st"))
-        .count();
+    let (m, all) = probe_manager("sw");
+    let expect = all.iter().filter(|n| !n.starts_with("probe_st")).count();
 
     let reg = registry_with(
         "t1",
         "sw",
         ToolFilter {
             include: vec![],
-            exclude: vec!["stopwatch_st*".to_string()],
+            exclude: vec!["probe_st*".to_string()],
         },
     );
     let tools = build(m, reg).unwrap();
     assert_eq!(
         tools.len(),
         expect,
-        "stopwatch_st* 该被挡掉（全量 {all:?}），实际装了 {:?}",
+        "probe_st* 该被挡掉（全量 {all:?}），实际装了 {:?}",
         tools
             .iter()
             .map(|t| t.spec().name.clone())
@@ -243,7 +246,7 @@ async fn attach_返回的_installed_tools_和真装进去的一致() {
     use legion_ides::mcp_manager_tool::LegionMcpTool;
     use legion_ides::workbench_refresh::{ManagerMountSource, ToolsetMounter};
 
-    let (manager, all) = stopwatch_manager("sw");
+    let (manager, all) = probe_manager("sw");
     let target = all[0].clone();
     let registry = Arc::new(Mutex::new(McpRegistry::new()));
     let toolset = ToolSet::new();

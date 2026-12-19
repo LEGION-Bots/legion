@@ -204,12 +204,11 @@ struct McpServerView {
     /// ⭐⭐ **盘上真有这份配置文件吗**（#473 / S3，煊 2026-11-14 定的判据）
     ///
     /// 界面**只显示 `true` 的** —— 因为 hub 的语义就是
-    /// 「这份配置在哪些目录里有」。没有目录的（`stopwatch` / `demo`
-    /// 这类运行时注册的）**不该出现在给人的界面里**：
+    /// 「这份配置在哪些目录里有」。没有落盘文件的**不该出现在给人的界面里**：
     /// 既无法开关，找到也打不开，纯噪音。
     ///
     /// ⚠️ 但**别在数据层过滤掉** —— `legion_mcp` 工具那边照旧要能看见它们
-    /// （agent 是真能用 stopwatch 的）。只在 UI 层过滤。
+    /// （只在内存注册表里的也算）。只在 UI 层过滤。
     config_present: bool,
     /// ⭐ **此刻有几个调用压着它、最老那个多久了**（#858）。
     ///
@@ -230,7 +229,7 @@ struct McpServerView {
     in_flight: Option<InFlightView>,
     /// **怎么连的**（人话摘要，给界面做副标题）
     ///
-    /// `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp` / `builtin:stopwatch`
+    /// `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp`
     ///
     /// ⚠️⚠️ **绝不包含 `env`** —— 那里面的 `${VAR}` 在加载时就展开成真 token 了。
     /// 把它显示到界面上 = 把密钥写进截图、写进 issue。只显示命令和参数。
@@ -306,7 +305,6 @@ fn endpoint_of(t: &McpTransport) -> String {
             }
         }
         McpTransport::Http { url, .. } => url.clone(),
-        McpTransport::InProcess { builtin } => format!("builtin:{builtin}"),
     };
     // 按字符（不是字节）截 —— 中文路径不能截半个字
     const MAX: usize = 60;
@@ -3469,8 +3467,8 @@ fn main() {
 
     // ⭐ **侧载 MCP 配置加载**（issue #174）—— 从 `~/.legion/mcp/*.toml` 读。
     //
-    // 在这之前 manager 是纯内存的：内置工作台全靠代码里 `register()`，
-    // 用户没有任何办法装第三方 MCP（「没地方装侧载 MCP」的准确形态）。
+    // 在这之前 manager 是纯内存的：要靠代码里 `register()`，
+    // 用户没有任何办法装 MCP（「没地方装侧载 MCP」的准确形态）。
     //
     // ⚠️ **一个坏文件不能拖垮全部** —— `load_from_dir` 逐文件独立成败，
     //    坏的记进 report，其余照常注册。
@@ -4856,8 +4854,10 @@ mod mcp_view_tests {
             id: "x.y".into(),
             name: "X".into(),
             tools_filter: Default::default(),
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".into(),
+            transport: McpTransport::Stdio {
+                command: "echo".into(),
+                args: vec![],
+                env: vec![],
             },
         }
     }
@@ -5176,10 +5176,10 @@ mod mcp_view_tests {
     /// ⭐⭐ **`config_present`：盘上真有配置文件吗**（煊 2026-11-14 的判据）。
     ///
     /// 界面只显示 `true` 的 —— 因为 hub 回答的是「这份配置在哪些目录里有」。
-    /// `stopwatch` / `demo` 那种运行时注册的**没有目录**，出现在界面里
+    /// 没落盘 toml、只在内存注册表里的**没有目录**，出现在界面里
     /// 既无法开关也打不开，纯噪音。
     ///
-    /// ⚠️ 红的样子：全 `true` ⇒ 界面把 stopwatch / demo 也列出来（10 个而不是 8 个）；
+    /// ⚠️ 红的样子：全 `true` ⇒ 界面把没 toml 的也列出来；
     ///    或者全 `false` ⇒ 界面一个都不显示（更糟，而且看着像「没装」）。
     /// ⭐⭐ **`initialize` 就 401：界面上必须长得出来「连接」按钮**（2026-11-29 真机）
     ///
@@ -5256,8 +5256,8 @@ mod mcp_view_tests {
                 "t1 的 gitea 有 toml",
             ),
             (cfg_owner("t2.gitea", Some("t2")), false, "t2 的目录里没有"),
-            (cfg_owner("stopwatch", None), false, "运行时注册的没有 toml"),
-            (cfg_owner("demo", None), false, "运行时注册的没有 toml"),
+            (cfg_owner("ghost", None), false, "没有 toml"),
+            (cfg_owner("phantom", None), false, "没有 toml"),
         ];
 
         for (c, expect, why) in cases {
@@ -5300,9 +5300,9 @@ mod mcp_view_tests {
         assert!(!ep.contains("SUPER_SECRET"), "密钥值泄漏：{ep}");
     }
 
-    /// `endpoint` 的三种传输都要有人话，且 in-process 能认出来。
+    /// `endpoint` 的两种传输都要有人话。
     #[test]
-    fn endpoint_三种传输都是人话() {
+    fn endpoint_两种传输都是人话() {
         let (r, _home) = fake_roots("endpoint2");
 
         let mut c = cfg(None);
@@ -5314,11 +5314,13 @@ mod mcp_view_tests {
         assert_eq!(j["endpoint"], "https://api.example.com/mcp");
 
         let mut c = cfg(None);
-        c.transport = McpTransport::InProcess {
-            builtin: "stopwatch".into(),
+        c.transport = McpTransport::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "@magpie/mcp-hub".into()],
+            env: vec![],
         };
         let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
-        assert_eq!(j["endpoint"], "builtin:stopwatch", "内置的要能认出来");
+        assert_eq!(j["endpoint"], "npx -y @magpie/mcp-hub");
     }
 
     /// 空工具面 ⇒ 成本是 0（不是 null）—— 它**真测过了**，就是一个都没有。

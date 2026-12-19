@@ -1,17 +1,13 @@
-//! **进程内传输** —— server 住在 legion 自己进程里，走两条 mpsc channel。
+//! **进程内传输（测试夹具 / test double）** —— server 住在测试进程里，走两条 mpsc channel。
 //!
-//! ## 为什么需要它
+//! ## 它现在给谁用
 //!
-//! 内置工作台（秒表是第一个）有两条路：
+//! 只有 `manager.rs` 的单元测试（`慢_server`）：验「在飞登记」这类登记语义时，
+//! 不需要真的 spawn 子进程（用它直接 `McpClient::new(...)` + `adopt`）。
 //!
-//! | 方案 | 代价 |
-//! |---|---|
-//! | A. 打 stdio exe 随包分发 | 要交叉编译、要管 exe 路径、debug/release 两套 |
-//! | **B. 进程内传输（本文）** | 不用管 exe，但要求 `Transport` 形状撑得住 |
-//!
-//! ⚠️ **两者的差别只有传输**。握手 / `tools/list` / `tools/call` 走的都是同一个
-//! [`McpClient`](super::client::McpClient)，一行不改。
-//! 如果发现要为「内置」写第二条调用路径 ⇒ 说明设计错了。
+//! ⚠️ **不是生产传输** —— `McpTransport` 只有 `stdio` / `http` 两种。
+//! 曾经的「内置 MCP App（进程内 server）」设计已于 2026-12-19 废弃：
+//! MCP App 一定是外部装进来的 MCP server；内建能力直接做成平台 app。
 //!
 //! ## ⚠️ 一条形状约束（不是坑，是**前提**）
 //!
@@ -51,7 +47,7 @@ pub type Handler = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sy
 
 /// 一条请求最多等多久。
 ///
-/// ⚠️ 内置 server 是**同步内存调用**，正常情况是微秒级；
+/// ⚠️ 同步内存调用，正常情况是微秒级；
 /// 5 秒是「它卡死了」的判据，不是性能预算。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -86,7 +82,7 @@ impl InProcessTransport {
                     Err(e) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        // ⚠️ -32601 = Method not found。这里是「内置 server 自己报的错」，
+                        // ⚠️ -32601 = Method not found。这里是「测试夹具自己报的错」，
                         //    用这个码不精确但无害 —— 上层只读 message。
                         "error": { "code": -32601, "message": e }
                     }),

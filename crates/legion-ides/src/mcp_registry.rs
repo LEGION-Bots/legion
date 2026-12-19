@@ -40,20 +40,17 @@
 //! 改它——哪怕只增删一个工具——整个 prefix 就变了，**cache 全废**。
 //! （Anthropic 的 `tool_addition` / `tool_removal` 也因此定在 **turn 之间**。）
 //!
-//! # ⭐ 三类 MCP 一视同仁
+//! # ⭐ 有 UI / 无 UI 一视同仁
 //!
-//! 这个注册表**不区分** server 的类型：
+//! 这个注册表**不区分** server 的类型（2026-12-19 起 MCP App 一定是外部装进来的
+//! MCP server；「内置 MCP App」设计已废弃）：
 //!
 //! | 类型 | 怎么进注册表 |
 //! |---|---|
-//! | **内置 MCP App**（秒表） | 打开工作台 tab |
-//! | **第三方 MCP App** | 打开工作台 tab |
+//! | **MCP App**（带 UI 的外部 server） | 打开工作台 tab |
 //! | **侧载 MCP**（无 UI） | 将来由 MCP hub / agent 配置（#133）|
 //!
 //! ⇒ **挂载环节完全不区分。** 都是「查注册表 → `manager.mount(id)` → 装工具」。
-//!
-//! > 「如果我们的设计无法涵盖 mcp、mcp app（builtin）、mcp app（3party），
-//! >  那我们的设计就有点问题了。」—— 煊 2026-11-02
 //!
 //! 判断「是不是工作台」只是**一个标记**（有 UI + `isWorkbench`），
 //! **不影响挂载**。

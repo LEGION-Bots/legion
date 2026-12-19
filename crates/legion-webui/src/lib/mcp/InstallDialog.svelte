@@ -233,7 +233,7 @@
       url = cfg.transport.url;
       cmdLine = "";
       rows = cfg.transport.headers.map(([k, v]) => ({ k, v }));
-    } else if (cfg.transport.kind === "stdio") {
+    } else {
       kind = "stdio";
       url = "";
       cmdLine = [cfg.transport.command, ...cfg.transport.args.map(quoteIfNeeded)].join(" ");
@@ -241,14 +241,6 @@
       //    不经过「拼起来再切开」这一道（切法跟磁盘的 args 不保证逐字一致）
       originalCmdLine = cmdLine;
       rows = cfg.transport.env.map(([k, v]) => ({ k, v }));
-    } else {
-      // inprocess（内置工作台）：正常情况下 `find_config` 根本找不到它，
-      // 走到这里说明有文件 —— 没有表单能表达它，直说。
-      kind = "http";
-      url = "";
-      cmdLine = "";
-      rows = [];
-      loadError = t().mcp.settingsInprocess;
     }
   }
 

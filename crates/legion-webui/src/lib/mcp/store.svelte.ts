@@ -308,9 +308,9 @@ function createMcpStore() {
    *
    * ## 为什么「有配置文件的」要在这里算两次
    *
-   * `installedVisible` 过滤掉 `configPresent: false`（内置的，煊定的：
+   * `installedVisible` 过滤掉 `configPresent: false`（煊定的：
    * 「无法开关，也不需要被用户知道」）。但 `installed` 本身保留全量 ——
-   * 那是注册表的真相，调试和「为什么 stopwatch 不在列表里」都要能查。
+   * 那是注册表的真相，调试和「为什么某个 id 不在列表里」都要能查。
    */
   async function loadInstalled() {
     if (installedLoading) return;

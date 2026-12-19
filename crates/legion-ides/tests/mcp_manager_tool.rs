@@ -31,6 +31,33 @@ fn tmpdir(tag: &str) -> std::path::PathBuf {
     d
 }
 
+/// 真能起来的测试夹具 server 的 transport（python3 + `legion-core/tests/fixtures/probe_mcp_server.py`）。
+///
+/// ⚠️ 内置 MCP App 已于 2026-12-19 废弃 —— 需要「真能起来」的 server 时用真 stdio 子进程夹具。
+fn probe_transport() -> legion_core::domain::mcp::McpTransport {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/probe_mcp_server.py");
+    legion_core::domain::mcp::McpTransport::Stdio {
+        command: "python3".into(),
+        args: vec![script.to_string_lossy().to_string()],
+        env: vec![],
+    }
+}
+
+/// 和 `probe_transport()` 一致的磁盘 toml（`name = "probe"` + owner 可选）。
+fn probe_toml(owner: Option<&str>) -> String {
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legion-core/tests/fixtures/probe_mcp_server.py");
+    let mut s = format!(
+        "name = \"probe\"\ntransport = \"stdio\"\ncommand = \"python3\"\nargs = [{}]\n",
+        serde_json::to_string(&script.to_string_lossy().to_string()).unwrap()
+    );
+    if let Some(o) = owner {
+        s.push_str(&format!("owner = \"{o}\"\n"));
+    }
+    s
+}
+
 /// 造一个工具 + 返回它的三样共享状态（测断言要用）。
 fn make(
     tag: &str,
@@ -463,9 +490,7 @@ async fn 停用的_server_不能_attach() {
             enabled: false,
             id: "off".into(),
             name: "off".into(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".into(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 
@@ -505,7 +530,7 @@ async fn attach_不存在的_server_要提示先_install() {
 #[tokio::test]
 async fn 没有_agent_身份时_attach_报错() {
     let (tool, registry, manager, _) = make("attach-no-agent", None);
-    // 先造一个真 server（inprocess 好起）
+    // 先造一个真 server（用测试夹具）
     manager
         .lock()
         .unwrap()
@@ -606,13 +631,13 @@ async fn 未知_action_要列出可用的() {
 // | 字段 | 实测长度 | 去哪 |
 // |---|---|---|
 // | `title` | magpie 14 字符 | HUD（每轮付钱，但短） |
-// | `description` | stopwatch 33 字符 | HUD |
+// | `description` | 夹具 server 实测 55 字符 | HUD |
 // | `instructions` | magpie **656 字符** | **只能 list**（按需查） |
 //
 // ⇒ 判据：**长的待按需查的地方，短的待每轮付钱的地方。**
 
-/// 装一个**真的能起来**的内置 server（stopwatch），并 start。
-fn start_builtin(
+/// 装一个**真的能起来**的夹具 server（`probe_mcp_server.py`），并 start。
+fn start_probe(
     tool_tag: &str,
 ) -> (
     LegionMcpTool,
@@ -628,10 +653,8 @@ fn start_builtin(
             tools_filter: Default::default(),
             enabled: true,
             id: "sw".into(),
-            name: "秒表".into(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".into(),
-            },
+            name: "探针".into(),
+            transport: probe_transport(),
         })
         .unwrap();
     manager.lock().unwrap().start("sw").unwrap();
@@ -647,19 +670,19 @@ fn start_builtin(
 /// （MCP 规范里的 `initialize` 返回的顶层字段）。
 #[tokio::test]
 async fn list_带上_server_自报的_title_description_instructions() {
-    let (tool, ..) = start_builtin("self-desc");
+    let (tool, ..) = start_probe("self-desc");
 
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    // ⚠️ `start_builtin` 用 `owner: None` 注册 ⇒ 它是**公共**的，在 `public` 段
+    // ⚠️ `start_probe` 用 `owner: None` 注册 ⇒ 它是**公共**的，在 `public` 段
     let server = &out["public"][0];
 
-    // ① stopwatch（内置）实报 33 字符 description —— 这是唯一填了 description 的样本
+    // ① 夹具 server 自报 serverInfo.description（中文）
     let desc = server["description"].as_str().unwrap_or_else(|| {
         panic!("description 丢了 —— 这是 agent 判断「该不该用」的唯一依据：{server}")
     });
-    assert!(desc.contains("秒表"), "描述该说清是干嘛的：{desc}");
+    assert!(desc.contains("测试夹具"), "描述该说清是干嘛的：{desc}");
 
     // ② 三个键**必须存在**（值可以是 null）
     //
@@ -692,9 +715,7 @@ async fn list_没起来的_server_三个字段都是_null() {
             enabled: true,
             id: "never".into(),
             name: "从没起过".into(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".into(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 
@@ -757,9 +778,7 @@ fn register_public_switchable(manager: &Arc<Mutex<McpManager>>, id: &str, enable
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: Default::default(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 }
@@ -949,7 +968,7 @@ fn register_private(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&s
         .unwrap();
 }
 
-/// 造一个**能真起来**的私有 server（内置 stopwatch，不起外部进程）。
+/// 造一个**能真起来**的私有 server（夹具 `probe_mcp_server.py`）。
 ///
 /// ## ⚠️ 为什么「允许」的用例必须用它，而「拒绝」的用坏命令
 ///
@@ -957,7 +976,7 @@ fn register_private(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&s
 ///
 /// | 用例 | 命令 | 能证明什么 |
 /// |---|---|---|
-/// | **允许**（公共 / 自己） | inprocess stopwatch（真能起来） | 走得通 |
+/// | **允许**（公共 / 自己） | 夹具 server（真能起来） | 走得通 |
 /// | **拒绝**（别人私有） | 不存在的命令 | 拒绝发生在 start **之前**（否则会变成 Failed 而不是 Stopped） |
 ///
 /// 用坏命令去验「允许」只会得到「起不来」——那是另一个 bug，会把归属的判据淹掉。
@@ -971,9 +990,7 @@ fn register_private_runnable(manager: &Arc<Mutex<McpManager>>, id: &str, owner: 
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: Default::default(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 }
@@ -1616,9 +1633,9 @@ async fn install_换个agent读的是它自己那份() {
 // `attach` 返回成功、`tool_count: 0`、agent 下一轮发现自己一个工具都没有，
 // 而不知道是名字写错还是被策略挡了。
 
-/// 注册一个内置秒表（4 个工具：start / stop / read / list），
+/// 注册夹具 server（4 个工具：probe_start / probe_read / probe_stop / probe_list），
 /// 可带**平台域**过滤 —— 用来验「agent 的 include 绕不过平台 exclude」。
-fn register_stopwatch(
+fn register_probe(
     manager: &Arc<Mutex<McpManager>>,
     id: &str,
     filter: legion_core::domain::mcp::ToolFilter,
@@ -1632,18 +1649,15 @@ fn register_stopwatch(
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: filter,
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 }
 
 /// 起好 server，返回它的**全量**工具名。
 ///
-/// ⚠️ 不硬编码工具名/个数：它们会随秒表演进，而**判据要引用被测系统**，
-/// 不是引用我记忆里的四个字。硬编码会让这条测试在秒表改名时假红（或者更糟，
-/// 在它加工具时假绿）。
+/// ⚠️ 不硬编码工具名/个数：**判据要引用被测系统**，不是引用记忆里的名字。
+/// 硬编码会让这条测试在夹具工具改名时假红（或者更糟，在它加工具时假绿）。
 fn start_and_names(manager: &Arc<Mutex<McpManager>>, id: &str) -> Vec<String> {
     manager.lock().unwrap().start(id).unwrap();
     manager
@@ -1667,9 +1681,9 @@ fn count_of(out: &serde_json::Value) -> u64 {
 #[tokio::test]
 async fn attach_include_只挂匹配的工具() {
     let (tool, _reg, manager, _dir) = make("471-a1a3", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let names = start_and_names(&manager, "sw");
-    assert!(names.len() >= 2, "秒表至少 2 个工具，实际 {names:?}");
+    assert!(names.len() >= 2, "夹具至少 2 个工具，实际 {names:?}");
 
     // A1：精确一个（用**真实存在的**名字，不硬编码）
     let out = call(
@@ -1683,24 +1697,24 @@ async fn attach_include_只挂匹配的工具() {
     // A3：glob 全匹配 = 全量（同时证明 glob 没把一切挡掉）
     let out = call(
         &tool,
-        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_*"}),
+        serde_json::json!({"action": "attach", "id": "sw", "include": "probe_*"}),
     )
     .await
     .unwrap();
     assert_eq!(
         count_of(&out),
         names.len() as u64,
-        "stopwatch_* 应匹配全部：{out}"
+        "probe_* 应匹配全部：{out}"
     );
 
     // A3：窄 glob 只拿一半
     let out = call(
         &tool,
-        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_st*"}),
+        serde_json::json!({"action": "attach", "id": "sw", "include": "probe_st*"}),
     )
     .await
     .unwrap();
-    assert_eq!(count_of(&out), 2, "stopwatch_st* ⇒ start + stop：{out}");
+    assert_eq!(count_of(&out), 2, "probe_st* ⇒ start + stop：{out}");
 }
 
 /// ⭐ **A2：省略 `include` = 全量**（不是「都不给」）。
@@ -1710,9 +1724,9 @@ async fn attach_include_只挂匹配的工具() {
 #[tokio::test]
 async fn attach_不传_include_是全量() {
     let (tool, _reg, manager, _dir) = make("471-a2", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let names = start_and_names(&manager, "sw");
-    assert!(!names.is_empty(), "秒表该有工具");
+    assert!(!names.is_empty(), "夹具该有工具");
 
     let out = call(&tool, serde_json::json!({"action": "attach", "id": "sw"}))
         .await
@@ -1732,7 +1746,7 @@ async fn attach_不传_include_是全量() {
 #[tokio::test]
 async fn attach_include_一个都没匹配上要报错并列出工具() {
     let (tool, reg, manager, _dir) = make("471-a4", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let names = start_and_names(&manager, "sw");
 
     let err = call(
@@ -1767,12 +1781,12 @@ async fn attach_include_拿不回平台排除的() {
     use legion_core::domain::mcp::ToolFilter;
 
     let (tool, reg, manager, _dir) = make("471-a5", Some("t1"));
-    register_stopwatch(
+    register_probe(
         &manager,
         "sw",
         ToolFilter {
             include: vec![],
-            exclude: vec!["stopwatch_st*".to_string()],
+            exclude: vec!["probe_st*".to_string()],
         },
     );
     let all = start_and_names(&manager, "sw");
@@ -1804,7 +1818,7 @@ async fn attach_include_拿不回平台排除的() {
     //    （agent 改名字怎么试都没用，得找用户 —— 这条不给方向的话它会白折腾）
     let err = call(
         &tool,
-        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_start"}),
+        serde_json::json!({"action": "attach", "id": "sw", "include": "probe_start"}),
     )
     .await
     .expect_err("只匹配到被平台排除的 ⇒ 必须报错，不能挂个空集合");
@@ -1834,12 +1848,12 @@ async fn attach_include_拿不回平台排除的() {
 #[tokio::test]
 async fn attach_include_重复挂是换规则不是叠加() {
     let (tool, _reg, manager, _dir) = make("471-a6", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let names = start_and_names(&manager, "sw");
 
     let seq = [
         (names[0].clone(), 1u64),
-        ("stopwatch_*".to_string(), names.len() as u64),
+        ("probe_*".to_string(), names.len() as u64),
         (names[0].clone(), 1u64),
     ];
     for (rule, want) in seq {
@@ -1865,7 +1879,7 @@ async fn attach_include_重复挂是换规则不是叠加() {
 #[tokio::test]
 async fn attach_include_逗号分隔() {
     let (tool, _reg, manager, _dir) = make("471-comma", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let names = start_and_names(&manager, "sw");
 
     let two = format!("{}, {}", names[0], names[1]);
@@ -1885,7 +1899,7 @@ async fn attach_include_逗号分隔() {
 #[tokio::test]
 async fn attach_include_空串要报错() {
     let (tool, _reg, manager, _dir) = make("471-empty", Some("t1"));
-    register_stopwatch(&manager, "sw", Default::default());
+    register_probe(&manager, "sw", Default::default());
     let _ = start_and_names(&manager, "sw");
 
     let err = call(
@@ -2033,12 +2047,12 @@ fn make_public_cfg(
     (tool, manager, dir)
 }
 
-/// 注册一个**真能起来的** server（内置 stopwatch，不起外部进程）。
+/// 注册一个**真能起来的** server（夹具 `probe_mcp_server.py`）。
 ///
 /// ⚠️ 不用「不存在的命令」：那样 attach 会在 owner 校验之后死在 `start` 上，
 /// 报的是「起不来」——正好和「被 owner 拒绝」混成一个 err 的字符串比较，
 /// 判据会变糊。这里要验的是「能不能挂上」。
-fn register_inprocess(
+fn register_probe_owned(
     manager: &Arc<Mutex<legion_core::McpManager>>,
     id: &str,
     owner: Option<&str>,
@@ -2052,16 +2066,10 @@ fn register_inprocess(
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: Default::default(),
-            transport: legion_core::domain::mcp::McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
-            },
+            transport: probe_transport(),
         })
         .unwrap();
 }
-
-const PROBE_OWNED: &str =
-    "name = \"probe\"\ntransport = \"inprocess\"\nbuiltin = \"stopwatch\"\nowner = \"ade\"\n";
-const PROBE_PUBLIC: &str = "name = \"probe\"\ntransport = \"inprocess\"\nbuiltin = \"stopwatch\"\n";
 
 /// ⭐⭐ **删掉 toml 的 `owner` 行 → 不调 `list`，直接 `attach` 就能挂上**（#524 A2）。
 ///
@@ -2088,8 +2096,8 @@ async fn attach_也会先跟磁盘对账_owner被删掉之后能挂上() {
     let p = dir.join("probe.toml");
 
     // ① 盘上：**别人的**私有 server；内存里一致（模拟启动时加载的旧值）
-    std::fs::write(&p, PROBE_OWNED).unwrap();
-    register_inprocess(&manager, "probe", Some("ade"));
+    std::fs::write(&p, probe_toml(Some("ade"))).unwrap();
+    register_probe_owned(&manager, "probe", Some("ade"));
 
     // ② 前提：此刻 attach 该被拒（内存里 owner 确实是 ade）
     let err = call(
@@ -2104,7 +2112,7 @@ async fn attach_也会先跟磁盘对账_owner被删掉之后能挂上() {
     );
 
     // ③ 手改盘上的 toml：删掉 owner 行 → 公共。**不重启、不 list**
-    std::fs::write(&p, PROBE_PUBLIC).unwrap();
+    std::fs::write(&p, probe_toml(None)).unwrap();
 
     // ④ 直接 attach —— 这条就是 A2
     let out = call(
@@ -2130,11 +2138,11 @@ async fn attach_对账之后别人的owner照样拒() {
     let p = dir.join("probe.toml");
 
     // ① 盘上：公共；内存里一致
-    std::fs::write(&p, PROBE_PUBLIC).unwrap();
-    register_inprocess(&manager, "probe", None);
+    std::fs::write(&p, probe_toml(None)).unwrap();
+    register_probe_owned(&manager, "probe", None);
 
     // ② 手改成别人的私有（不重启、不 list）
-    std::fs::write(&p, PROBE_OWNED).unwrap();
+    std::fs::write(&p, probe_toml(Some("ade"))).unwrap();
 
     // ③ 直接 attach ⇒ 必须被拒（对账把内存更新成 ade 的那份）
     let err = call(
@@ -2157,9 +2165,8 @@ async fn attach_对账之后别人的owner照样拒() {
 
 /// 起一个**真 stdio server**（python fixture），`tools/call` 会磨 `delay_ms`。
 ///
-/// ⚠️ 用它而不是 `inprocess` 的原因：`in_flight` 记录点在 `ServerHandle::call_tool`，
-/// 那条路三种 transport 共用；但**只有真进程**能验到「调用真的在跑」——
-/// inprocess 的 handler 在别的线程里 sleep，语义一样，证据弱一档。
+/// ⚠️ 用真进程的原因：`in_flight` 记录点在 `ServerHandle::call_tool`（两种 transport 共用），
+/// 但**只有真进程**能验到「调用真的在跑」。
 fn 起一个_server(
     manager: &Arc<Mutex<legion_core::McpManager>>,
     id: &str,

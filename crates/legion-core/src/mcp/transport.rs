@@ -259,7 +259,7 @@ pub trait Transport: Send {
     /// ⇒ 超时后调用方需要**能杀掉那个进程**，卡住的 `read_line` 才会返回 EOF、
     ///   线程才会退出。拿不到 pid 就没法中止，**超时就是假的**。
     ///
-    /// ⚠️ 默认 `None`：HTTP / InProcess 没有子进程可杀
+    /// ⚠️ 默认 `None`：HTTP 没有子进程可杀
     /// （HTTP 请求本来就有自己的超时语义）。
     fn pid(&self) -> Option<u32> {
         None
@@ -280,7 +280,7 @@ pub trait Transport: Send {
     /// ## 契约
     ///
     /// - 返回的 group 必须**已经 attach 好**（`StdioTransport` 在 spawn 时做的）
-    /// - `None` = 没有子进程可杀（HTTP / InProcess），超时只能放弃等待
+    /// - `None` = 没有子进程可杀（HTTP），超时只能放弃等待
     /// - 判断「能不能真杀」用 `is_supported()`，**别用 `is_some()`**：
     ///   Windows 上 attach 失败时 group 存在但没护栏，那时要如实说「没杀掉」。
     fn group(&self) -> Option<crate::spawn::ProcessGroup> {
@@ -1601,20 +1601,6 @@ pub fn from_config_with_timeout(
             stdio_call_timeout,
         )?),
         McpTransport::Http { url, headers } => Box::new(HttpTransport::new(url, headers.clone())),
-
-        // ⭐ 内置 server：不走子进程、不连网，查表拿到一个进程内 transport。
-        //
-        // ⚠️ 不认识的名字**必须报错**（`Spawn` 最贴近：「这个 server 起不来」）。
-        // 静默给个空 transport 会让 `start()` 成功、`tools/list` 空、
-        // agent 看到「0 个工具」—— 看起来正常但什么都没接上，最难查。
-        McpTransport::InProcess { builtin } => {
-            crate::builtin::transport_for(builtin).ok_or_else(|| {
-                McpError::Spawn(format!(
-                    "不认识的内置 server：{builtin}（认识的：{:?}）",
-                    crate::builtin::NAMES
-                ))
-            })?
-        }
     })
 }
 
