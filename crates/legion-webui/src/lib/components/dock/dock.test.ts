@@ -174,15 +174,18 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     });
 
     /**
-     * 住户必须报出自己连的是哪个 server。
+     * ⭐⭐ MCP app 住户**不画头部条**（2026-12-19 煊拍：那一条不需要，界面整个让给 App）。
      *
-     * ⚠️ 单独一条，不跟上面 iframe 那条混 —— 「一条测试守两件事」的后果是
-     * 坏了之后看不出是哪件坏的（#239 判据里「判据只写一处」同一条道理）。
-     * 它守的是可见性：连不上时人得知道该去查哪个 server。
+     * 原来的 `rs-head`（badge/图标 + 名字 + serverId）干两件多余的事：tab 条上已有
+     * 名字；它还吃掉 24px 高度，让 MCP app 看着像「嵌在卡片里」。
+     *
+     * 这条同时替掉了旧断言「住户报出自己连的 serverId」—— serverId 以前就写在
+     * 那条头里，头拿掉就不展示了（要看就是设置 → MCP）。
      */
-    it("住户报出自己连的 serverId（连不上时人要查得着）", () => {
+    it("⭐ MCP app 住户不画头部条（界面整个让给 App）", () => {
       const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
-      expect(out).toContain(MCP_SERVER_ID);
+      expect(out).not.toContain("rs-head");
+      expect(out).not.toContain("<header");
     });
 
     /**

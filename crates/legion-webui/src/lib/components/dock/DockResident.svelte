@@ -121,24 +121,11 @@
       <CastApp {agentId} />
     {/if}
   {:else}
-    <header class="rs-head">
-      <!--
-        ⭐ 图标优先，字是降级 —— 跟启动台 / tab 条同一套判据（`Workbench.icon`）。
-        ⚠️ 这一支目前**只有 MCP app 会走到**（内建 app 自己画界面，不画这条 header）。
-           而 MCP app 来自外部、目前没一个给得出图标 ⇒ 实际跑的都是 `rs-badge` 那一支。
-      -->
-      {#if app.icon}
-        {@const Icon = app.icon}
-        <span class="rs-icon" aria-hidden="true"><Icon size={14} /></span>
-      {:else if app.badge}
-        <span class="rs-badge" aria-hidden="true">{app.badge}</span>
-      {/if}
-      <span class="rs-name">{appNameOf(app)}</span>
-      {#if app.mount?.kind === "mcp"}
-        <span class="rs-src" title={app.mount.serverId}>{app.mount.serverId}</span>
-      {/if}
-    </header>
-
+    <!--
+      ⚠️ 2026-12-19 起**不画头部条**（原 `rs-head`：badge/图标 + 名字 + serverId）：
+      界面整个让给 App —— 它自己就是右栏 tab 的主角（tab 条上已有名字）。
+      留着那条只会白白吃掉 24px 高度，还让 MCP app 看着像「嵌在卡片里」。
+    -->
     {#if !app.mount}
       <!--
         目录占位：这个 app 还没有对应的 MCP server。
@@ -179,53 +166,9 @@
     overflow: hidden;
   }
 
-  .rs-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4) 0;
-  }
-
-  .rs-badge {
-    display: grid;
-    place-items: center;
-    width: var(--sp-5);
-    height: var(--sp-5);
-    font-size: var(--fs-meta);
-    font-weight: var(--fw-strong);
-    color: var(--text-2);
-    background: var(--sunken);
-    border-radius: var(--radius-sm);
-  }
-
-  /* 图标版的同一位置 —— 容器尺寸跟 `.rs-badge` 一致，两者切换时名字不横向游 */
-  .rs-icon {
-    display: grid;
-    place-items: center;
-    width: var(--sp-5);
-    height: var(--sp-5);
-    color: var(--text-2);
-  }
-
-  .rs-name {
-    font-size: var(--fs-name);
-    font-weight: var(--fw-strong);
-    color: var(--text-1);
-  }
-
-  .rs-src {
-    margin-left: auto;
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    background: var(--sunken);
-    padding: 0 var(--sp-1);
-    border-radius: var(--radius-sm);
-  }
-
   .rs-view {
     flex: 1;
     min-height: 0;
-    margin-top: var(--sp-2);
     display: flex;
   }
 
@@ -245,7 +188,7 @@
     position: absolute;
     left: var(--sp-4);
     right: var(--sp-4);
-    top: calc(var(--sp-3) + var(--sp-5) + var(--sp-2));
+    top: var(--sp-3);
     padding: var(--sp-2);
     background: var(--pane);
     border: 1px solid var(--border-soft);

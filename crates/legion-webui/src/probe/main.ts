@@ -139,7 +139,8 @@ async function boot() {
   // ③ 建 bridge + 接上 View（先 connect，后导航）
   //    ⚠️ 版本号必须显式传（#365）—— 这里用真 IPC 拿，别写死。
   const version = await ipc.call("getVersion", {});
-  bridge = createBridge(conn, onEvent, version);
+  // 面 = dock（这个探针页就是右栏住户在页面里的替身：整块 iframe 都是 App）
+  bridge = createBridge(conn, onEvent, version, "dock");
   await attachView(
     bridge,
     iframe,
