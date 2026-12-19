@@ -664,3 +664,33 @@ export async function feedTool(
   bridge.sendToolResult(result as never);
   log("   ✓ 已推送 tool-result");
 }
+
+/**
+ * ⑤' 喂**一次已经发生过的**工具调用（`tool-input` → `tool-result`）—— **不调 server**。
+ *
+ * ## 跟 [`feedTool`] 的区别
+ *
+ * | | `feedTool` | `pushToolCall`（本函数） |
+ * |---|---|---|
+ * | 什么时候 | 启动台点图标 / 没对话触发 | 对话里 agent **真调过**这个工具（#1617 阶段 3）|
+ * | 参数 | 空 `{}` | 那次调用的**真 args**（Excalidraw：`elements`）|
+ * | 会不会调 server | 会（`callMcpTool`）| **不会** —— 结果已经有了 |
+ *
+ * ## ⚠️ 为什么带种子的打开**绝不能**再调一次工具
+ *
+ * 对有状态的 server（Excalidraw）：空参/重调会建**新的 checkpoint** 或回 -32602
+ * —— 用户要看的是「对话里刚画的那张」，不是一次新的调用。
+ * ⇒ 种子路径只推通知，不碰 `callMcpTool`。
+ */
+export function pushToolCall(
+  bridge: AppBridge,
+  args: Record<string, unknown>,
+  result: unknown,
+  emit: HostEmit = () => {},
+): void {
+  const log = logVia(emit);
+  log(`⑤ 喂数据（对话里那次调用，不重调）：args ${JSON.stringify(args).length} 字符`);
+  bridge.sendToolInput({ arguments: args });
+  bridge.sendToolResult(result as never);
+  log("   ✓ 已推送 tool-input + tool-result");
+}

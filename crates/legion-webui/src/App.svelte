@@ -91,6 +91,8 @@ import { createDraftStore } from "$lib/chat/drafts";
   // ⭐ `legion_show` 的最后一公里（2026-11-23）—— 后端说「展示这份」⇒ 右栏打开
   import { wireDocShow, DOC_APP_ID } from "$lib/document/wire";
   import { wireBrowserClosed, wireBrowserOpen } from "$lib/browser/wire";
+  // ⭐ 对话里一次 App 入口工具调用（create_view）⇒ 带着真 elements 打开 MCP App（#1617 阶段 3）
+  import { wireMcpAppSeed } from "$lib/workbench/wire";
   import { getPendingDocsStore } from "$lib/document/pending.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
@@ -697,6 +699,8 @@ const drafts = createDraftStore();
   let unwireBrowser: (() => void) | null = null;
   /** agent 把浏览器关了 → 销投屏 tab（`browser:closed`）。跟上面那条是一对。 */
   let unwireBrowserClosed: (() => void) | null = null;
+  /** MCP App 种子：对话里一次成功的入口工具调用 ⇒ 右栏打开并把真 args/result 推给 App */
+  let unwireMcpSeed: (() => void) | null = null;
 
   /*
    * ⭐⭐ **`chat.agentId` 跟随 `wb.view.agent`**（issue #886 的根因修复）
@@ -1100,6 +1104,23 @@ const drafts = createDraftStore();
           closeCastTab: (agentId) => wb.closeBrowserCastTab(agentId),
         });
       });
+      // ⭐ **带真 elements 打开 MCP App**（#1617 阶段 3）—— agent 在对话里调了
+      //    App 的入口工具（Excalidraw 的 `create_view`）并且成功了 ⇒ 右栏打开那个 App，
+      //    把**那次调用**的 args / result 推给 App（不再拿 `{}` 去调 server）。
+      //    ⚠️ 跟 `chat.connect()` 是**两条独立订阅**（同一个 `agent:stream`，
+      //       Tauri / MockBus 都支持多订阅者）。必须 await（listen 是异步注册的）。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 mcp-app 工具调用", async () => {
+        unwireMcpSeed = await wireMcpAppSeed({
+          // 用户**现在**在看谁（每次现读）—— 跟 `doc:show` 同一个判据
+          currentAgentId: () => wb.view.agent?.id ?? "",
+          servers: () => mcpStore.installed,
+          openApp: (appId) => wb.openOrFocusApp(appId),
+          seed: (agentId, appId, s) => {
+            getWorkbenchRuntimes().setSeed(agentId, appId, s);
+          },
+        });
+      });
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 murmur", () => murmur.connect());
@@ -1191,6 +1212,7 @@ const drafts = createDraftStore();
     unwireDoc?.();
     unwireBrowser?.();
     unwireBrowserClosed?.();
+    unwireMcpSeed?.();
     murmur.disconnect();
     // ⚠️ 不起就没得停；起了不停 ⇒ 关窗后还在打 IPC（issue #972）
     bgRings.stop();

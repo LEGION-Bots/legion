@@ -34,7 +34,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { createBridge, loopbackAlias } from "./host";
+import { createBridge, loopbackAlias, pushToolCall } from "./host";
 import type { ServerConnection } from "./host";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 
@@ -149,5 +149,40 @@ describe("显示模式由「面」决定（#1617 阶段 2）", () => {
       bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
     )._events.dispatch("initialized", {});
     expect(sent).toEqual([{ displayMode: "fullscreen" }]);
+  });
+});
+
+/**
+ * ⭐⭐ 阶段 3（带真 elements 打开 App）：`pushToolCall` = 把**对话里那次**调用的
+ * args / result 推给 App，**不调 server**。
+ *
+ * 对比 `feedTool`：那条是拿 `{}` 去 `callMcpTool`（对 Excalidraw 的 `create_view`
+ * 回 -32602）—— 种子路径不能再调一次工具（会新建 checkpoint / 又报一次错）。
+ */
+describe("pushToolCall —— 推那次真实调用，不重调 server", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+
+  it("sendToolInput.arguments = 那次调用的 args；sendToolResult = 那次调用的 result", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const sent: unknown[] = [];
+    bridge.sendToolInput = ((p: unknown) => {
+      sent.push(["input", p]);
+    }) as never;
+    bridge.sendToolResult = ((p: unknown) => {
+      sent.push(["result", p]);
+    }) as never;
+
+    const args = { elements: '[{"type":"rectangle","id":"r1"}]' };
+    const result = {
+      content: [{ type: "text", text: "Diagram displayed!" }],
+      structuredContent: { checkpointId: "abc" },
+    };
+    pushToolCall(bridge, args, result, () => {});
+
+    expect(sent).toEqual([
+      ["input", { arguments: args }],
+      ["result", result],
+    ]);
   });
 });

@@ -25,11 +25,14 @@ import {
   connectServer,
   createBridge,
   feedTool,
+  pushToolCall,
   type HostEmit,
   type HostEvent,
   type ServerConnection,
   type UiTool,
 } from "./host";
+import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
+import type { ToolSeed } from "./app-seed";
 import { t } from "$lib/i18n/index.svelte";
 import { ipc } from "$lib/ipc";
 
@@ -96,8 +99,31 @@ const EMPTY: SessionState = {
 export function createWorkbenchRuntimes() {
   let byTab = $state<Record<string, SessionState>>({});
 
-  /** 已启动的会话（不进 $state：它是"事实"，不是"要渲染的东西"） */
-  const live = new Map<string, { el: HTMLIFrameElement; dispose: () => void }>();
+  /**
+   * 已启动的会话（不进 $state：它是"事实"，不是"要渲染的东西"）
+   *
+   * ⚠️ 记着 `bridge` / `emit`：App 已经挂上之后，对话里再有新的一次工具调用时，
+   *    要**往这个活实例里推** `tool-input` / `tool-result`（`setSeed`），不能重挂 iframe。
+   */
+  const live = new Map<
+    string,
+    { el: HTMLIFrameElement; dispose: () => void; bridge?: AppBridge; emit: HostEmit }
+  >();
+
+  /**
+   * 种子：对话里**最近一次**对某个 App 入口工具的成功调用（`(会话, 工作台)` 各一份）。
+   *
+   * ## 为什么要它（#1617 阶段 3）
+   *
+   * 打开 App 时 `feedTool(conn, bridge, tool, {}, emit)` 拿 `{}` 调入口工具 ——
+   * 对 Excalidraw 的 `create_view` 是 `-32602`（`elements` 必填）⇒ 画布永远空。
+   * 有种子就**不调 server**、直接推那次调用的真 args / result（`pushToolCall`）。
+   *
+   * ⚠️ 种子**不随 `close()` / `releaseAgent()` 清掉**：它是「这个会话对这个 App
+   *    最近一次调用」的事实（跟对话记录同寿），关 tab 再点启动台打开，看到的
+   *    还是那张图 —— 而不是一片空白。
+   */
+  const seeds = new Map<string, ToolSeed>();
 
   /** serverUrl → 连接（**一个 server 只连一次**，多工作台共用） */
   const conns = new Map<string, Promise<ServerConnection>>();
@@ -189,7 +215,9 @@ export function createWorkbenchRuntimes() {
     patch(key, { status: "connecting", message: undefined, logs: [] });
 
     let cancelled = false;
-    live.set(key, { el, dispose: () => (cancelled = true) });
+    const entry: { el: HTMLIFrameElement; dispose: () => void; bridge?: AppBridge; emit: HostEmit } =
+      { el, dispose: () => (cancelled = true), emit };
+    live.set(key, entry);
 
     void (async () => {
       try {
@@ -250,8 +278,18 @@ export function createWorkbenchRuntimes() {
           emit,
         );
         if (cancelled) return;
+        // ⭐ 握手完成之后才登记 bridge（半路失败的 bridge 不该被 setSeed 推到）
+        entry.bridge = bridge;
 
-        await feedTool(conn, bridge, target.tool, {}, emit);
+        // ⭐ 有种子（对话里真调过这个入口工具）⇒ 推那次调用；没有 ⇒ 老路（拿 `{}` 调一次）。
+        //    ⚠️ 种子在这里**现读**（不是 sync 开头抓的）：等连接的这段时间里
+        //       `setSeed` 可能刚好把种子放进来。
+        const seed = seeds.get(key);
+        if (seed) {
+          pushToolCall(bridge, seed.args, seed.result, emit);
+        } else {
+          await feedTool(conn, bridge, target.tool, {}, emit);
+        }
         if (cancelled) return;
 
         patch(key, { status: "ready" });
@@ -261,6 +299,24 @@ export function createWorkbenchRuntimes() {
         if (!cancelled) patch(key, { status: "error", message });
       }
     })();
+  }
+
+  /**
+   * ⭐ **种下一次真实调用**（`workbench/wire.ts` 在 agent 调完 App 入口工具后调）。
+   *
+   * - 种子永远记在 `(agentId, workbenchId)` 名下（见 `seeds` 的注释）
+   * - iframe **已经挂上**（`live` 里有 bridge）⇒ 当场推 `tool-input` + `tool-result`
+   * - 还没挂（tab 没开 / 还在连）⇒ 什么都不用做，等 `sync()` 进场时自己取种子
+   *
+   * 返回「当场推了没有」（调用方 / 测试能说清这次种子落在哪条路上，不是静默）。
+   */
+  function setSeed(agentId: string, workbenchId: string, seed: ToolSeed): boolean {
+    const key = `${agentId}:${workbenchId}`;
+    seeds.set(key, seed);
+    const entry = live.get(key);
+    if (!entry?.bridge) return false;
+    pushToolCall(entry.bridge, seed.args, seed.result, entry.emit);
+    return true;
   }
 
   /**
@@ -304,7 +360,15 @@ export function createWorkbenchRuntimes() {
     onHostEvent = fn;
   }
 
-  return { get, sync, close, releaseAgent, connectionCount, setHostEventHandler };
+  return {
+    get,
+    sync,
+    setSeed,
+    close,
+    releaseAgent,
+    connectionCount,
+    setHostEventHandler,
+  };
 }
 
 export type WorkbenchRuntimes = ReturnType<typeof createWorkbenchRuntimes>;
