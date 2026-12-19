@@ -5030,6 +5030,34 @@ mod mcp_view_tests {
         assert_eq!(j["uiResources"][0]["mime"], "text/html;profile=mcp-app");
     }
 
+    /// ⭐ #146 ②：`tools[].visibility` 必须过线 —— 前端 `oncalltool` 的 `appCallable`
+    /// 判据读的就是它（`ServerConnection.toolVisibility`）。字段丢了 = 谁来调都放行。
+    #[test]
+    fn ready_时_visibility_传到_ui() {
+        let (r, _home) = fake_roots("visibility-wire");
+        let mut model_only = tool("only_model");
+        model_only.visibility = Some(vec!["model".into()]);
+        let mut app_only = tool("export_to_excalidraw");
+        app_only.visibility = Some(vec!["app".into()]);
+        let plain = tool("read_me"); // 没声明 ⇒ 不该有 visibility 键
+        let cap = cap_with(vec![model_only, app_only, plain]);
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
+        assert_eq!(
+            j["tools"][0]["visibility"],
+            serde_json::json!(["model"]),
+            "tools[].visibility 必须过线：{j}"
+        );
+        assert_eq!(
+            j["tools"][1]["visibility"],
+            serde_json::json!(["app"]),
+            "{j}"
+        );
+        assert!(
+            j["tools"][2].get("visibility").is_none(),
+            "没声明 ⇒ 不该有 visibility 键（serde skip_serializing_if）：{j}"
+        );
+    }
+
     /// ⭐ **Ready 才有 cost**，而且数值来自 capability。
     #[test]
     fn ready_时带成本() {

@@ -43,18 +43,22 @@ const h = vi.hoisted(() => ({
 vi.mock("$lib/ipc", () => ({ ipc: { call: h.call } }));
 
 import {
+  FALLBACK_IFRAME_SANDBOX,
+  appCallable,
+  connectServer,
   createBridge,
   feedPlan,
   feedTool,
   loopbackAlias,
+  openLinkDecision,
   pushToolCall,
   requiredOf,
   resendLater,
+  sandboxProxyUrl,
   toolErrorOf,
   toolInfoOf,
-  connectServer,
 } from "./host";
-import type { ServerConnection } from "./host";
+import type { HostEvent, ServerConnection } from "./host";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { McpUiHostContextSchema } from "@modelcontextprotocol/ext-apps/app-bridge";
 
@@ -117,7 +121,7 @@ describe("loopbackAlias —— 回环别名互换（沙箱要跟宿主不同源�
  * ui/initialize 回包里宣告 fullscreen 不够，握手完还得补推一条通知。
  */
 describe("显示模式由「面」决定（#1617 阶段 2）", () => {
-  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
   /** 样式表要 76 个键齐全（省略不传会去读 DOM）—— 测试不关心色板，给个空壳 */
   const noStyles = {} as McpUiStyles;
 
@@ -186,7 +190,7 @@ describe("显示模式由「面」决定（#1617 阶段 2）", () => {
  *   `McpUiHostContextSchema` 验一遍，不只断言字段名。
  */
 describe("#1630 —— hostContext.toolInfo（入口工具定义交给 App）", () => {
-  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
   const noStyles = {} as McpUiStyles;
   /** Excalidraw 的 create_view 的形（tools/list 原文的口径） */
   const excalidrawTool = {
@@ -289,7 +293,7 @@ describe("#1630 —— hostContext.toolInfo（入口工具定义交给 App）", 
  * 回 -32602）—— 种子路径不能再调一次工具（会新建 checkpoint / 又报一次错）。
  */
 describe("pushToolCall —— 推那次真实调用，不重调 server", () => {
-  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
   const noStyles = {} as McpUiStyles;
 
   it("sendToolInput.arguments = 那次调用的 args；sendToolResult = 那次调用的 result", () => {
@@ -356,7 +360,7 @@ describe("#1627 A —— requiredOf：入口工具的必填参数", () => {
 });
 
 describe("#1627 B —— toolErrorOf / feedTool 不把 isError 当成成功", () => {
-  const conn: ServerConnection = { id: "demo", tools: ["create_view"], uiTools: [] };
+  const conn: ServerConnection = { id: "demo", tools: ["create_view"], toolVisibility: {}, uiTools: [] };
   const noStyles = {} as McpUiStyles;
 
   beforeEach(() => {
@@ -416,7 +420,7 @@ describe("#1627 B —— toolErrorOf / feedTool 不把 isError 当成成功", ()
 });
 
 describe("#1627 C —— 握手之后定时重发（handler 注册晚于 initialized）", () => {
-  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
   const noStyles = {} as McpUiStyles;
 
   afterEach(() => {
@@ -491,5 +495,226 @@ describe("#1627 C —— 握手之后定时重发（handler 注册晚于 initial
     ac.abort();
     vi.advanceTimersByTime(5000);
     expect(sent.length).toBe(1);
+  });
+});
+
+/**
+ * ⭐⭐ #146 ①：`ui/open-link` 的判据 —— View 传什么就开什么 ⇒ 任何工作台（含第三方）
+ * 都能把用户的浏览器引到任意 URL。规范允许 host 拒（`Policy violation` / `Invalid URL`）。
+ */
+describe("#146 ① —— openLinkDecision（ui/open-link 只放 https）", () => {
+  it("https 放行（真 Excalidraw 的菜单 / export_to_excalidraw 回来的都是 https）", () => {
+    for (const u of [
+      "https://excalidraw.com/#json=abc",
+      "https://github.com/excalidraw/excalidraw",
+      "https://plus.excalidraw.com?utm_source=mcp_app_menu",
+      "https://discord.gg/UexuTaE",
+    ]) {
+      expect(openLinkDecision(u).ok, u).toBe(true);
+    }
+  });
+
+  it("⚠️ 非 https 一律拒：javascript: / data: / file: / tauri: / http:", () => {
+    for (const u of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+      "tauri://localhost/index.html",
+      "http://example.com/",
+    ]) {
+      const d = openLinkDecision(u);
+      expect(d.ok, u).toBe(false);
+      expect(d.ok ? "" : d.reason).toContain("https");
+    }
+  });
+
+  it("不是合法 URL（空串 / 相对路径 / 没协议）⇒ 拒", () => {
+    for (const u of ["", "example.com", "/index.html", "https://"]) {
+      expect(openLinkDecision(u).ok, JSON.stringify(u)).toBe(false);
+    }
+  });
+
+  it("⭐ userinfo 诱导（https://bank.com@evil.com）⇒ 拒", () => {
+    for (const u of ["https://bank.com@evil.com/", "https://user:pass@evil.com/"]) {
+      const d = openLinkDecision(u);
+      expect(d.ok, u).toBe(false);
+      expect(d.ok ? "" : d.reason).toContain("userinfo");
+    }
+  });
+});
+
+describe("#146 ① —— onopenlink：拒的时候不 window.open，回 {isError:true}", () => {
+  const noStyles = {} as McpUiStyles;
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("⭐ javascript: / http: 链接 ⇒ 不调 window.open、不 emit open-link、回 isError", async () => {
+    const opened: string[] = [];
+    // 这本题跑在 node 环境（没有 window）⇒ 用 stubGlobal 顶一个
+    vi.stubGlobal("window", {
+      open: (u: unknown) => {
+        opened.push(String(u));
+        return null;
+      },
+    });
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+
+    const r1 = await bridge.onopenlink!({ url: "javascript:alert(1)" }, {} as never);
+    const r2 = await bridge.onopenlink!({ url: "http://example.com/" }, {} as never);
+
+    expect(r1).toEqual({ isError: true });
+    expect(r2).toEqual({ isError: true });
+    expect(opened).toEqual([]);
+    expect(events.some((e) => e.type === "open-link")).toBe(false);
+    // 拒了要留痕（日志里能看见理由）
+    expect(events.some((e) => e.type === "log" && e.text.includes("拒绝打开链接"))).toBe(true);
+  });
+
+  it("https 链接照旧开，并 emit open-link", async () => {
+    const opened: string[] = [];
+    vi.stubGlobal("window", {
+      open: (u: unknown) => {
+        opened.push(String(u));
+        return null;
+      },
+    });
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+
+    const r = await bridge.onopenlink!({ url: "https://github.com/excalidraw/excalidraw" }, {} as never);
+
+    expect(r).toEqual({});
+    expect(opened).toEqual(["https://github.com/excalidraw/excalidraw"]);
+    expect(events.some((e) => e.type === "open-link")).toBe(true);
+  });
+});
+
+/**
+ * ⭐⭐ #146 ②：`tools/call` 侧的 visibility —— 规范 MUST：
+ * *Host MUST reject `tools/call` requests from apps for tools that don't include "app"*。
+ */
+describe("#146 ② —— appCallable 真值表（App 只能调含 \"app\" 的工具）", () => {
+  it("没声明 / 含 app ⇒ 放行；只含 model / 空数组 ⇒ 拒", () => {
+    expect(appCallable(undefined)).toBe(true);
+    expect(appCallable(["app"])).toBe(true);
+    expect(appCallable(["model", "app"])).toBe(true);
+    expect(appCallable(["future", "app"])).toBe(true);
+    expect(appCallable(["model"])).toBe(false);
+    expect(appCallable([])).toBe(false);
+  });
+});
+
+describe("#146 ② —— oncalltool 按 visibility 拒绝 / 放行", () => {
+  const noStyles = {} as McpUiStyles;
+
+  beforeEach(() => {
+    h.call.mockReset();
+  });
+
+  it("⭐ visibility=['model'] ⇒ 抛错，且**不调** callMcpTool（App 知道名字也调不了）", async () => {
+    const conn: ServerConnection = {
+      id: "demo",
+      tools: ["only_model"],
+      toolVisibility: { only_model: ["model"] },
+      uiTools: [],
+    };
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    await expect(
+      bridge.oncalltool!({ name: "only_model", arguments: {} }, {} as never),
+    ).rejects.toThrow(/visibility/);
+    expect(h.call).not.toHaveBeenCalled();
+  });
+
+  it("visibility=['app'] ⇒ 放行并转发（Excalidraw 的 export_to_excalidraw / save_checkpoint 走这条）", async () => {
+    const conn: ServerConnection = {
+      id: "Excalidraw",
+      tools: ["export_to_excalidraw"],
+      toolVisibility: { export_to_excalidraw: ["app"] },
+      uiTools: [],
+    };
+    h.call.mockResolvedValue({ content: [{ type: "text", text: "https://excalidraw.com/#json=x" }] });
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+
+    const r = await bridge.oncalltool!(
+      { name: "export_to_excalidraw", arguments: { json: "{}" } },
+      {} as never,
+    );
+
+    expect(r).toEqual({ content: [{ type: "text", text: "https://excalidraw.com/#json=x" }] });
+    expect(h.call).toHaveBeenCalledWith("callMcpTool", {
+      id: "Excalidraw",
+      tool: "export_to_excalidraw",
+      args: { json: "{}" },
+    });
+  });
+
+  it("没声明（toolVisibility 里没这条）⇒ 照旧转发（规范默认 [\"model\",\"app\"]）", async () => {
+    const conn: ServerConnection = { id: "demo", tools: ["create_view"], toolVisibility: {}, uiTools: [] };
+    h.call.mockResolvedValue({ content: [] });
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+
+    await bridge.oncalltool!({ name: "create_view", arguments: {} }, {} as never);
+
+    expect(h.call).toHaveBeenCalledWith("callMcpTool", {
+      id: "demo",
+      tool: "create_view",
+      args: {},
+    });
+  });
+
+  it("connectServer：把 view.tools[].visibility 原样带进 toolVisibility（没声明 ⇒ undefined）", async () => {
+    h.call.mockResolvedValueOnce([
+      {
+        id: "Excalidraw",
+        name: "Excalidraw",
+        status: "ready",
+        tools: [
+          { name: "create_view", uiResource: "ui://excalidraw/mcp-app.html", visibility: ["model", "app"] },
+          { name: "read_me" },
+          { name: "export_to_excalidraw", visibility: ["app"] },
+        ],
+      },
+    ]);
+    const c = await connectServer("Excalidraw", () => {});
+    expect(c.toolVisibility).toEqual({
+      create_view: ["model", "app"],
+      export_to_excalidraw: ["app"],
+    });
+    expect(c.toolVisibility.read_me).toBeUndefined();
+  });
+});
+
+/**
+ * ⭐⭐ #146 / G8：生产（tauri）没有第二源 ⇒ 靠不透明源隔离；`sandboxProxyUrl` 只在
+ * http(s) 下成立。
+ */
+describe("#146 / G8 —— sandboxProxyUrl 只认 http(s)；降级路径用不透明源", () => {
+  it("dev：http://localhost:1420 → http://127.0.0.1:1420/sandbox.html（不同源）", () => {
+    expect(sandboxProxyUrl({ protocol: "http:", hostname: "localhost", port: "1420" })).toBe(
+      "http://127.0.0.1:1420/sandbox.html",
+    );
+  });
+
+  it("dev 反向：127.0.0.1 → localhost", () => {
+    expect(sandboxProxyUrl({ protocol: "http:", hostname: "127.0.0.1", port: "1420" })).toBe(
+      "http://localhost:1420/sandbox.html",
+    );
+  });
+
+  it("⭐ 生产 macOS：tauri://localhost 的 hostname 也叫 localhost ⇒ 必须 null（别算出 tauri://127.0.0.1）", () => {
+    expect(sandboxProxyUrl({ protocol: "tauri:", hostname: "localhost", port: "" })).toBeNull();
+  });
+
+  it("生产 Windows：http://tauri.localhost 没有别名 ⇒ null", () => {
+    expect(sandboxProxyUrl({ protocol: "http:", hostname: "tauri.localhost", port: "" })).toBeNull();
+  });
+
+  it("⚠️ 降级路径的 sandbox 不含 allow-same-origin（不透明源才算隔离）", () => {
+    expect(FALLBACK_IFRAME_SANDBOX).toContain("allow-scripts");
+    expect(FALLBACK_IFRAME_SANDBOX).not.toContain("allow-same-origin");
   });
 });
