@@ -288,7 +288,8 @@ export function createWorkbenchRuntimes() {
         // ⭐ 面 = `dock`（右栏 tab）：displayMode / availableDisplayModes 由面决定（host.ts 的 DISPLAY_OF）。
         //    dock 面 = fullscreen —— 这个 App 就是右栏里的主角，不是聊天气泡里的一段 inline。
         // ⭐ `ac.signal`：dispose 后定时重发（#1627 C）跟着停
-        const bridge = createBridge(conn, emit, version, "dock", undefined, ac.signal);
+        // ⭐ 末尾的 `uiTool` = 入口工具（#1630）—— createBridge 把它写成 hostContext.toolInfo
+        const bridge = createBridge(conn, emit, version, "dock", undefined, ac.signal, uiTool);
         await attachView(
           bridge,
           el,
