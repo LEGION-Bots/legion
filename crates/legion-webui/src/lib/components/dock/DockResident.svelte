@@ -40,6 +40,7 @@
   import type { Workbench, DocRef } from "$lib/workbench/model";
   import { appNameOf } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
+  import { wantFrameBorder } from "$lib/workbench/host";
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
   import CastApp from "./CastApp.svelte";
@@ -84,6 +85,12 @@
    * 在 effect 里读它就成环（`runtimes.svelte.ts` 文件头写着这条）。
    */
   const session = $derived(agentId ? runtimes.get(agentId, app.id) : null);
+
+  /**
+   * ⭐ G10：`_meta.ui.prefersBorder` —— App 说要可见边框 ⇒ iframe 画一圈 1px。
+   * 没声明 ⇒ 宿主自己定：不画（dock 全屏让给 App）。判据在 `wantFrameBorder`。
+   */
+  const framed = $derived(wantFrameBorder(session?.prefersBorder));
 
   /**
    * 宿主盖层该画哪一种（#1627）—— `null` = 没遮罩（`ready`，界面归 App）。
@@ -154,7 +161,12 @@
         状态不是 ready 时它有可能是空的 —— 那时上面盖一层说明，不盖就是一片白。
       -->
       <div class="rs-view">
-        <iframe bind:this={frame} title={appNameOf(app)} class="rs-frame"></iframe>
+        <iframe
+          bind:this={frame}
+          title={appNameOf(app)}
+          class="rs-frame"
+          class:rs-frame-bordered={framed}
+        ></iframe>
       </div>
 
       <!--
@@ -197,6 +209,15 @@
     width: 100%;
     border: 0;
     background: var(--pane);
+  }
+
+  /*
+   * ⭐ G10 `_meta.ui.prefersBorder === true`：给 App 一圈 1px 边框 + 那块底（`--pane` 本来就有）。
+   * ⚠️ 没声明时不加 —— 宿主对「省略」的选择是「不画」（见 host.ts `wantFrameBorder`）。
+   * 写法跟 `.rs-frame` 同级，靠**先后顺序**压住它的 `border: 0`（同特异性）。
+   */
+  .rs-frame-bordered {
+    border: 1px solid var(--border);
   }
 
   .rs-needs {

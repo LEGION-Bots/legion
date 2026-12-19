@@ -189,6 +189,18 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     });
 
     /**
+     * ⭐ G10 `prefersBorder`：**没声明（省略）⇒ 不画边框** —— 宿主对「省略」的选择。
+     *
+     * ⚠️ SSR 里 session 永远是 EMPTY（`$effect` 不跑）⇒ 这里只能验「默认不画」这一向；
+     *    「`prefersBorder:true` ⇒ 画」的判据在 `host.test.ts` 的 `wantFrameBorder` 真值表。
+     */
+    it("G10：prefersBorder 没声明 ⇒ iframe 上不带 rs-frame-bordered", () => {
+      const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
+      expect(out).toContain("rs-frame");
+      expect(out).not.toContain("rs-frame-bordered");
+    });
+
+    /**
      * ⭐⭐ #1627：还没 `ready` 时**整片区域盖一层 loading**（不是上角一条小字，
      * 也不是一片灰）、且 **iframe 仍在**（遮罩不能把它挤走 —— `sync()` 正在往里投内容）。
      *

@@ -28,6 +28,7 @@ import {
   pushToolCall,
   resendLater,
   feedPlan,
+  watchContainerSize,
   type HostEmit,
   type HostEvent,
   type ServerConnection,
@@ -64,6 +65,16 @@ export type SessionState = {
   context: string | null;
   /** 上报过多少次（用来证明"覆盖"：计数在涨、快照只有一条） */
   contextSeq: number;
+  /**
+   * ⭐ G10：View 最近一次报的**内容尺寸**（`ui/notifications/size-changed`）。
+   * dock 面是固定尺寸（宿主控），不按它改 iframe —— 只记下来供调试看。
+   */
+  contentSize?: { width?: number; height?: number };
+  /**
+   * ⭐ G10：`_meta.ui.prefersBorder` 原文（`null` / 没这个键 = server 没声明 ⇒ 宿主自己定）。
+   * DockResident 的 `wantFrameBorder(session.prefersBorder)` 决定要不要画那圈 1px 边框。
+   */
+  prefersBorder?: boolean | null;
 };
 
 /** 要挂载一个工作台所需的最小信息 */
@@ -176,7 +187,10 @@ export function createWorkbenchRuntimes() {
     (e) => {
       const key = refKey(ref);
       if (e.type === "log") pushLog(key, e.text);
-      else if (e.type === "context") {
+      else if (e.type === "size") {
+        // ⭐ G10：View 报的内容尺寸 → 只进运行态（调试看），**不是**领域事件、不往外捅
+        patch(key, { contentSize: { width: e.width, height: e.height } });
+      } else if (e.type === "context") {
         // ② 覆盖：只留最后一条（标准原文 "overwrites the previous"）
         patch(key, { context: e.text, contextSeq: e.seq });
         onHostEvent(ref, e);
@@ -266,6 +280,8 @@ export function createWorkbenchRuntimes() {
         }
         const { html, meta } = await readUiResource(conn, uiTool.resourceUri, emit);
         if (cancelled) return;
+        // ⭐ G10：`_meta.ui.prefersBorder` 过线到住户（DockResident 画不画那圈边框）
+        patch(key, { prefersBorder: meta?.prefersBorder ?? null });
 
         // ⭐ 版本号走 IPC（#365）—— 全仓只有这一条路，**没有构建期宏了**。
         //
@@ -289,7 +305,11 @@ export function createWorkbenchRuntimes() {
         //    dock 面 = fullscreen —— 这个 App 就是右栏里的主角，不是聊天气泡里的一段 inline。
         // ⭐ `ac.signal`：dispose 后定时重发（#1627 C）跟着停
         // ⭐ 末尾的 `uiTool` = 入口工具（#1630）—— createBridge 把它写成 hostContext.toolInfo
-        const bridge = createBridge(conn, emit, version, "dock", undefined, ac.signal, uiTool);
+        // ⭐ G10：把右栏量到的**真实**宽高交进去（hostContext.containerDimensions 报固定尺寸）
+        const bridge = createBridge(conn, emit, version, "dock", undefined, ac.signal, uiTool, {
+          width: el.clientWidth,
+          height: el.clientHeight,
+        });
         await attachView(
           bridge,
           el,
@@ -305,6 +325,11 @@ export function createWorkbenchRuntimes() {
         if (cancelled) return;
         // ⭐ 握手完成之后才登记 bridge（半路失败的 bridge 不该被 setSeed 推到）
         entry.bridge = bridge;
+
+        // ⭐ G10：右栏尺寸变了（拖宽 / 窗口缩放）⇒ 推新的 containerDimensions。
+        //    ⚠️ 必须在 `attachView` 之后：连上之前发通知会报「没连上」。
+        const stopWatch = watchContainerSize(bridge, el, emit);
+        ac.signal.addEventListener("abort", stopWatch, { once: true });
 
         // ⭐ 有种子（对话里真调过这个入口工具）⇒ 推那次调用；
         //    没种子 + 入口工具有必填参数 ⇒ **不调 server**，宿主画空态（#1627 A）；
