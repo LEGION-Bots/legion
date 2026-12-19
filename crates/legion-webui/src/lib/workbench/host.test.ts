@@ -34,7 +34,9 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { loopbackAlias } from "./host";
+import { createBridge, loopbackAlias } from "./host";
+import type { ServerConnection } from "./host";
+import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 
 describe("loopbackAlias —— 回环别名互换（沙箱要跟宿主不同源）", () => {
   it("localhost → 127.0.0.1", () => {
@@ -77,5 +79,75 @@ describe("loopbackAlias —— 回环别名互换（沙箱要跟宿主不同源�
     for (const host of ["tauri.localhost", "192.168.1.10", "example.com", ""]) {
       expect(loopbackAlias(host)).toBeNull();
     }
+  });
+});
+
+/**
+ * ⭐⭐ 显示模式（#1617 阶段 2）：**displayMode 由「面」决定**，不由 App 选。
+ *
+ * ## 为什么值得单测（2026-12-19 真机踩的）
+ *
+ * 右栏 tab 里的 Excalidraw 点 Edit 没反应 —— 因为 `createBridge` 把
+ * `displayMode: "inline"` 写死了（跟 App 在哪个面无关），而 AppBridge 的默认
+ * `ui/request-display-mode` 处理器回的是「当前 hostContext.displayMode」
+ * （SDK 文档原话）⇒ App 收到 `{mode:"inline"}` ⇒ 按返回值写回状态 ⇒ 不动。
+ *
+ * 另外：Excalidraw 的 bundle **不读** `getHostContext().displayMode`，只在
+ * `onhostcontextchanged` 里更新（它把状态硬编码初始成 "inline"）⇒ 光在
+ * ui/initialize 回包里宣告 fullscreen 不够，握手完还得补推一条通知。
+ */
+describe("显示模式由「面」决定（#1617 阶段 2）", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], uiTools: [] };
+  /** 样式表要 76 个键齐全（省略不传会去读 DOM）—— 测试不关心色板，给个空壳 */
+  const noStyles = {} as McpUiStyles;
+
+  /**
+   * ⚠️ 读的是 AppBridge 实例上的私有字段 `_hostContext`（vitest 跑的是未压缩的
+   * SDK 源码）—— 它就是 `ui/initialize` 回包里带给 App 的那张 hostContext。
+   * 只断言 `DISPLAY_OF` 表等于没验「表真的接到 bridge 上了」。
+   */
+  const hostContextOf = (bridge: ReturnType<typeof createBridge>) =>
+    (
+      bridge as unknown as {
+        _hostContext: { displayMode: string; availableDisplayModes: string[] };
+      }
+    )._hostContext;
+
+  it("dock 面：hostContext 宣告 displayMode=fullscreen，available 只有 fullscreen（pip 不声明）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const ctx = hostContextOf(bridge);
+    expect(ctx.displayMode).toBe("fullscreen");
+    expect(ctx.availableDisplayModes).toEqual(["fullscreen"]);
+  });
+
+  it("⭐ Excalidraw 的 Edit = requestDisplayMode({mode:'fullscreen'}) ⇒ 回 fullscreen", async () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    expect(bridge.onrequestdisplaymode, "createBridge 没注册 onrequestdisplaymode").toBeTruthy();
+    const got = await bridge.onrequestdisplaymode!({ mode: "fullscreen" }, {} as never);
+    expect(got).toEqual({ mode: "fullscreen" });
+  });
+
+  it("dock 面请求 inline / pip 也回 fullscreen（不降档）", async () => {
+    for (const mode of ["inline", "pip"] as const) {
+      const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+      const got = await bridge.onrequestdisplaymode!({ mode }, {} as never);
+      expect(got).toEqual({ mode: "fullscreen" });
+    }
+  });
+
+  it("⭐ initialized 之后补推 host-context-changed.displayMode（Excalidraw 不读初始 hostContext.displayMode）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const sent: unknown[] = [];
+    // 出站通知截下来（不真连 transport）
+    bridge.sendHostContextChange = async (p) => {
+      sent.push(p);
+    };
+    // 触发 SDK 的 initialized 事件分发。⚠️ attachView 用的是 `oninitialized`
+    // 单处理器（setter），这边挂的是 `addEventListener("initialized")` 多监听器 ——
+    // 所以必须走 dispatch 才能证明 listener 真的挂上了，不能只调 oninitialized。
+    (
+      bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
+    )._events.dispatch("initialized", {});
+    expect(sent).toEqual([{ displayMode: "fullscreen" }]);
   });
 });

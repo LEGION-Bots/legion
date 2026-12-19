@@ -234,7 +234,9 @@ export function createWorkbenchRuntimes() {
         if (cancelled) return;
 
         // ⭐ 传 `conn`（不是 `conn.client` —— MCP client 现在在 Rust 了）
-        const bridge = createBridge(conn, emit, version);
+        // ⭐ 面 = `dock`（右栏 tab）：displayMode / availableDisplayModes 由面决定（host.ts 的 DISPLAY_OF）。
+        //    dock 面 = fullscreen —— 这个 App 就是右栏里的主角，不是聊天气泡里的一段 inline。
+        const bridge = createBridge(conn, emit, version, "dock");
         await attachView(
           bridge,
           el,

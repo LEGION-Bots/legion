@@ -29,7 +29,7 @@
  */
 
 import { AppBridge, PostMessageTransport, buildAllowAttribute } from "@modelcontextprotocol/ext-apps/app-bridge";
-import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
+import type { McpUiDisplayMode, McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
 import type {
@@ -235,6 +235,46 @@ function byteLength(s: string): number {
 }
 
 /**
+ * ⭐ 「面」—— 这个 App 此刻待在宿主的哪个地方。
+ *
+ * ## 为什么要有这个类型
+ *
+ * `displayMode` 不是 App 挑的，是**面的事实**：右栏 tab 里那个 App 从第一帧起
+ * 就占满整个 tab（= `fullscreen`）。
+ *
+ * ⚠️ 2026-12-19 之前 `createBridge` 把 `displayMode: "inline"` 写死，跟 App 在哪个
+ * 面无关 ⇒ Excalidraw 在右栏里也以 inline 自居（只画一条工具栏，画布不挂 ——
+ * 它渲染画布的条件里就有 `displayMode === "fullscreen"`）。
+ *
+ * ## 只有 `dock` 一个面
+ *
+ * 聊天气泡里的 `inline` 面**还没建** ⇒ 类型里不预埋一个空壳值（煊 2026-12-19 拍：
+ * 「inline 之后看情况，现在都按右侧栏 fullscreen 呈现」）。真要建时这里再加一项。
+ *
+ * ## pip（画中画）不声明
+ *
+ * 规范三档是 `inline | fullscreen | pip`。legion 没有画中画窗 ⇒ 不进
+ * `availableDisplayModes`（**不声明 = 不支持**）。Excalidraw 也不请求 pip。
+ */
+export type HostSurface = "dock";
+
+/**
+ * 每个面对外宣告的显示模式 —— **唯一的事实源**（hostContext 与请求处理都读它）。
+ *
+ * | 面 | displayMode | availableDisplayModes |
+ * |---|---|---|
+ * | `dock`（右栏 tab） | `fullscreen` | `["fullscreen"]` |
+ *
+ * ⚠️ 别在别处再写一份 displayMode 字面量 —— 两处判据就会互相兜住（同 `mount.kind`）。
+ */
+export const DISPLAY_OF: Record<
+  HostSurface,
+  { displayMode: McpUiDisplayMode; availableDisplayModes: McpUiDisplayMode[] }
+> = {
+  dock: { displayMode: "fullscreen", availableDisplayModes: ["fullscreen"] },
+};
+
+/**
  * ③ 建 bridge 并**注册好全部 handler**（必须在 `connect()` 之前）。
  *
  * 官方注释原话：*"The view can start sending requests immediately after the
@@ -256,10 +296,12 @@ export function createBridge(
   conn: ServerConnection,
   emit: HostEmit = () => {},
   version: string,
+  surface: HostSurface,
   styles: McpUiStyles = readHostStyles(),
 ) {
   const log = logVia(emit);
   const hostInfo: HostInfo = { name: "legion", version };
+  const display = DISPLAY_OF[surface];
   const bridge = new AppBridge(
     // ⭐ **传 `null`**（2026-10-16 起）—— MCP client 在 Rust，前端没有它。
     //
@@ -274,8 +316,9 @@ export function createBridge(
       hostContext: {
         theme: "dark",
         platform: "desktop", // ✅ 我们是 desktop host（走"直接渲染"，不需 sandbox-proxy）
-        displayMode: "inline",
-        availableDisplayModes: ["inline", "fullscreen"],
+        // ⭐ 「面」说了算（见 `DISPLAY_OF`）：dock 面 = fullscreen —— 不再是写死的 inline
+        displayMode: display.displayMode,
+        availableDisplayModes: display.availableDisplayModes,
         containerDimensions: { maxHeight: 6000 },
         // ⭐ 色板注入（标准通道）—— 工作台跑在**跨源 iframe** 里，它的 JS
         //    够不到宿主 DOM ⇒ 读不到 `:root` ⇒ **只能由宿主推给它**。
@@ -332,6 +375,40 @@ export function createBridge(
     window.open(url, "_blank", "noopener,noreferrer");
     return {};
   };
+
+  // ---- 显示模式（`ui/request-display-mode`）：⭐ 「面」说了算，不由 App 选 ----
+  //
+  // ⚠️ AppBridge 的**默认**处理器回的是「当前 hostContext.displayMode」
+  //    （SDK 文档原话：*By default, AppBridge returns the current displayMode
+  //    from host context (or "inline")*）—— 所以以前 dock 里写死 inline 时，
+  //    Excalidraw 点 Edit（`requestDisplayMode({mode:"fullscreen"})`）拿到的是
+  //    `{mode:"inline"}` ⇒ 它按返回值把状态写回 inline ⇒ 界面上什么都不动。
+  //
+  // 现在：dock 面永远给 fullscreen —— App 请求 inline / pip 也回 fullscreen
+  // （返回的是「实际生效的模式」，规范明确允许跟请求的不同）。
+  bridge.onrequestdisplaymode = async ({ mode }) => {
+    if (mode !== display.displayMode) {
+      log(`   ← View 请求显示模式 ${mode}（${surface} 面只给 ${display.displayMode}）`);
+    }
+    return { mode: display.displayMode };
+  };
+
+  // ⚠️ 握手完成后**再推一次** displayMode（`ui/notifications/host-context-changed`）。
+  //
+  // 规范里初始值随 `ui/initialize` 的 `hostContext.displayMode` 回去 —— 读初始值的
+  // App 已经够用。但真 Excalidraw（2026-12-19 读它 432238 字符的 bundle）把
+  // displayMode 状态**硬编码初始成 "inline"**，不读 `getHostContext().displayMode`，
+  // 只在 `onhostcontextchanged` 里更新 ⇒ 初始值它永远看不见，得有一条通知把它叫醒。
+  //
+  // 用 addEventListener("initialized")（多监听器）：attachView 还挂着
+  // `bridge.oninitialized` 那个单处理器，用 setter 会把先前那个顶掉（SDK 会 warn）。
+  bridge.addEventListener("initialized", () => {
+    void Promise.resolve(
+      bridge.sendHostContextChange({ displayMode: display.displayMode }),
+    ).catch((e: unknown) =>
+      log(`   ✗ 推 displayMode 失败：${e instanceof Error ? e.message : String(e)}`),
+    );
+  });
   bridge.onloggingmessage = (params) => {
     // ⚠️ 这条是**给人和运维**的（console/file/monitoring），不是给模型的（D12 §6）
     log(`   ← View 日志：${JSON.stringify(params).slice(0, 80)}`);
