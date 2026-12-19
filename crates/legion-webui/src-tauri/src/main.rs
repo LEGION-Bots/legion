@@ -470,28 +470,6 @@ fn build_info() -> BuildInfo {
     }
 }
 
-#[cfg(test)]
-mod build_info_tests {
-    use super::*;
-
-    /// `buildInfo` 的 JSON 键是**契约**（`contract.ts::buildInfo`）——
-    /// `profile` / `isDev` / `version` / `buildId`，一个 snake_case 都不许漏。
-    ///
-    /// 负向验证：把 `#[serde(rename_all = "camelCase")]` 删掉 ⇒ 这里红（#1608 闸门那一格的 Rust 侧）。
-    #[test]
-    fn build_info_json_keys_match_contract() {
-        let v = serde_json::to_value(build_info()).unwrap();
-        assert_eq!(v["isDev"], serde_json::Value::Bool(cfg!(dev)));
-        assert_eq!(v["profile"], if cfg!(dev) { "dev" } else { "release" });
-        assert!(v["version"].is_string());
-        assert!(v["buildId"].is_string());
-        assert!(
-            v.get("is_dev").is_none() && v.get("build_id").is_none(),
-            "旧 snake_case 键会让前端读 undefined（isDev）/ v0.8.4 · undefined（buildId）"
-        );
-    }
-}
-
 /// ⭐ **平台信息原语**（issue #2）—— **「壳开原语」的模板**。
 ///
 /// ## 这个函数为什么长这样
@@ -5863,5 +5841,30 @@ mod install_result_for_webui_tests {
         assert_eq!(out.id, "healthy");
         assert_eq!(out.tool_count, 3);
         assert!(out.replaced, "直通不丢 replaced");
+    }
+}
+
+/// ⭐ **`buildInfo` 的 JSON 键契约**（#1608）—— `contract.ts::buildInfo` 读的是
+/// `profile` / `isDev` / `version` / `buildId`，这里逐个钉住。
+///
+/// ⚠️ 这个模块必须放在文件**最末尾**：`providers_cmds` 的静态闸门用 `include_str!("main.rs")`
+/// 并在**第一个** `#[cfg(test)]` 处截断当「生产代码」。#1608 第一版就把它插在
+/// `build_info()` 下面，把 `resolve_provider_sources` 一起截掉 ⇒ 闸门红（#1287 同一坑）。
+#[cfg(test)]
+mod build_info_tests {
+    use super::*;
+
+    /// 负向验证：把 `#[serde(rename_all = "camelCase")]` 删掉 ⇒ 这里红（#1608 闸门那一格的 Rust 侧）。
+    #[test]
+    fn build_info_json_keys_match_contract() {
+        let v = serde_json::to_value(build_info()).unwrap();
+        assert_eq!(v["isDev"], serde_json::Value::Bool(cfg!(dev)));
+        assert_eq!(v["profile"], if cfg!(dev) { "dev" } else { "release" });
+        assert!(v["version"].is_string());
+        assert!(v["buildId"].is_string());
+        assert!(
+            v.get("is_dev").is_none() && v.get("build_id").is_none(),
+            "旧 snake_case 键会让前端读 undefined（isDev）/ v0.8.4 · undefined（buildId）"
+        );
     }
 }
