@@ -36,6 +36,8 @@ import type {
   Trigger,
   WriteOutcome,
 } from "./model";
+// ⭐ 宣传片演示夹具（`?promo=1`，2026-12-19）—— 见 `../ipc/promo-fixture.ts` 的 `promoAlarms()`。
+import { promoActive, promoAlarms } from "../ipc/promo-fixture";
 
 // ─────────────────────── 假数据 ───────────────────────
 
@@ -102,6 +104,9 @@ function makeAlarm(
  * 会落在窗口外（那是**对的**语义，但快通道里一打开就看见半天空网格，容易被当成 bug）。
  */
 function seed(): Alarm[] {
+  // ⭐ 宣传片夹具（`?promo=1`）：整套泳道 / 闹钟换那套演示数据。
+  if (promoActive()) return promoSeed();
+
   // 下面的中文是**假闹钟名 / 假 prompt**（假后端返回的数据），不是 UI 文案 ——
   // 真界面上显示的是从库里读出来的**用户数据**，那本来就不该翻译。
   // 豁免在 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`（跟 `todo/mock.ts` 同性质）。
@@ -189,6 +194,33 @@ function seed(): Alarm[] {
   const now = nowSecs();
   for (const a of list) {
     if (missedDemo.has(a.id)) continue;
+    const past = pointsBetween(a.trigger, a.window.startAt, now).filter((t) => t < now);
+    const last = past[past.length - 1];
+    if (last !== undefined) {
+      a.lastFiredKey = last;
+      a.lastFiredAt = last + 3;
+    }
+  }
+  return list;
+}
+
+/**
+ * 宣传片夹具（`?promo=1`）的闹钟种子 —— 数据在 `../ipc/promo-fixture.ts::promoAlarms()`。
+ *
+ * 窗口一律从「今天 00:00」起（同默认 seed）；`lastFired*` 也按点阵回填，
+ * 否则夹具自己就矛盾（点画成响过、闹钟头上却写着从未响过）。
+ *
+ * ⚠️ 这里**不去填 `missedDemo`** —— 演示画面里不需要那个「到了没响」的红圈。
+ */
+function promoSeed(): Alarm[] {
+  const today = localMidnight(nowSecs());
+  const list = promoAlarms(today).map((s) =>
+    makeAlarm(s.agentId, s.name, s.prompt, s.trigger, { enabled: s.enabled, windowStart: today }),
+  );
+  missedDemo.clear();
+
+  const now = nowSecs();
+  for (const a of list) {
     const past = pointsBetween(a.trigger, a.window.startAt, now).filter((t) => t < now);
     const last = past[past.length - 1];
     if (last !== undefined) {

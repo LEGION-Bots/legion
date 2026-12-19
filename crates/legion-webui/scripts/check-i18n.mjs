@@ -109,6 +109,9 @@ const EXEMPT_FILES = [
   // ⚠️ 这个文件在接真 store 那天就删掉（`ChatPane2` 改成从 chat store 拿消息）。
   "app2/fake-messages.ts",
   "mock-adapter.ts",
+  // 宣传片演示夹具（2026-12-19）—— 里面全是**假人设 / 假对话 / 假待办**（数据，
+  // 不是 UI 文案），跟 `mock-adapter.ts` 同性质。只有 `?promo=1` 的快通道会读到它。
+  "lib/ipc/promo-fixture.ts",
   // todo 的假后端：里面是**假任务内容**（"买猫粮"这种），跟 fixtures.ts 同性质。
   // ⚠️ 只有 `mock.ts` 豁免；`TodoPanel.svelte` / `store.svelte.ts` 里**没有**豁免，
   //    那些是真 UI 文案，走 t()。

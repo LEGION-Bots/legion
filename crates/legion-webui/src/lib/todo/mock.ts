@@ -37,6 +37,8 @@ import type {
   TodoQuery,
   TodoTrashBucket,
 } from "../todo/model";
+// ⭐ 宣传片演示夹具（`?promo=1`，2026-12-19）—— 见 `../ipc/promo-fixture.ts` 的 `promoTodo()`。
+import { promoActive, promoTodo } from "../ipc/promo-fixture";
 
 /** 场景：空 / 有内容 / 读不到。`?todo=empty` 等。 */
 export type TodoScenario = "filled" | "empty" | "error";
@@ -85,6 +87,9 @@ type State = {
 export const TRASH_GROUP_ID = "trash";
 
 function seed(scenario: TodoScenario): State {
+  // ⭐ 宣传片夹具（`?promo=1`）：默认的「有内容」换成那套演示数据（带 `?todo=empty/error` 时照旧）。
+  if (scenario === "filled" && promoActive()) return promoSeed();
+
   if (scenario === "empty")
     return {
       groups: [],
@@ -262,6 +267,27 @@ function recomputeCounts(s: State) {
         !s.deletedItemIds.has(i.id),
     ).length;
   }
+}
+
+/**
+ * 宣传片夹具（`?promo=1`）的待办种子 —— 数据在 `../ipc/promo-fixture.ts::promoTodo()`。
+ *
+ * ⚠️ `openCount` 不采用种子里的值（那里面全是 0）—— 统一过一遍 `recomputeCounts`，
+ *    跟默认种子同一条路（「计数是算的」）。
+ */
+function promoSeed(): State {
+  const p = promoTodo();
+  const s: State = {
+    groups: p.groups,
+    lists: p.lists,
+    items: p.items,
+    deletedListIds: new Set(),
+    trashedItemIds: new Set(),
+    deletedItemIds: new Set(),
+    notifyEnabled: true,
+  };
+  recomputeCounts(s);
+  return s;
 }
 
 let state: State = seed(readScenario());
