@@ -1838,8 +1838,13 @@ export interface Commands {
        */
       isDev: boolean;
       version: string;
-      /** 构建号 `<commit sha> · <build time>`，转发 `legion_core::sensing::BUILD_ID` */
-      build_id: string;
+      /**
+       * 构建号 `<commit sha> · <build time>`，转发 `legion_core::sensing::BUILD_ID`。
+       *
+       * ⚠️ 键名是 camelCase —— Rust 侧 `struct BuildInfo` 带 `rename_all = "camelCase"`
+       * （#1608：少了那行就发 `build_id` / `is_dev`，前端读出来全是 undefined）。
+       */
+      buildId: string;
     };
   };
   /**

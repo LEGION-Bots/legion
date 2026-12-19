@@ -20,9 +20,9 @@
    * ## ⚠️ 版本行的两条纪律
    *
    * ① **mock 模式不显示**（跟 `App.svelte` 侧栏版本同款）：那边 `buildInfo` 返回
-   *    `0.0.0-mock` / `build_id:"mock"`，摆出来等于让人以为真版本叫这个。
+   *    `0.0.0-mock` / `buildId:"mock"`，摆出来等于让人以为真版本叫这个。
    * ② 拿不到 / 报错就保持 `null`、**不渲染** —— 不用 `…` 占位（11px 里省略号比没有更像 bug）。
-   * ③ 版本与 hash 同源：`buildInfo` 的 `version` 和 `build_id` 背后都是同一个
+   * ③ 版本与 hash 同源：`buildInfo` 的 `version` 和 `buildId` 背后都是同一个
    *    `env!("CARGO_PKG_VERSION")` / `BUILD_ID` 编译期常量，不是两个事实源。
    */
   import { onMount } from "svelte";
@@ -39,7 +39,7 @@
     void (async () => {
       try {
         const info = await ipc.call("buildInfo", {});
-        versionLine = `v${info.version} · ${info.build_id}`;
+        versionLine = `v${info.version} · ${info.buildId}`;
       } catch {
         versionLine = null;
       }

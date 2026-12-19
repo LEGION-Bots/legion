@@ -439,7 +439,7 @@ export const mockHandlers: MockHandlers = {
    */
   buildInfo: async () => {
     await maybeDelay();
-    return { profile: "dev", isDev: true, version: APP_VERSION, build_id: "mock" };
+    return { profile: "dev", isDev: true, version: APP_VERSION, buildId: "mock" };
   },
   /**
    * 第三方开源许可清单（`contract.ts::readThirdPartyNotices`，issue #1587）。

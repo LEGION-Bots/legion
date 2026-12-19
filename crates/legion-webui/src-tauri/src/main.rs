@@ -415,11 +415,19 @@ fn get_version() -> String {
 }
 
 /// 构建模式（issue #486 §5.2）—— **跟 `get_version()` 同形状的一个原语**。
+///
+/// ⚠️⚠️ JSON 键是**契约**（`contract.ts::buildInfo`）—— 全是 camelCase：
+/// `profile` / `isDev` / `version` / `buildId`。
+/// 少了 `rename_all = "camelCase"` serde 会照 Rust 字段名发 `is_dev` / `build_id`，
+/// 前端读 `info.isDev` 拿到 `undefined`（不是 null、是 falsy）⇒ `isDevBuild()` 恒 false：
+/// dev 构建的 `?skip-login=1` 逃生阀失效、登录页「跳过登录」不渲染、
+/// 埋点 `isDebug` 恒 false（被当正式用户）、dev 下错误也不显示上游原文（#1608，2026-12-19 真机踩到）。
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BuildInfo {
     /// `"dev"` / `"release"` —— 与 `#[cfg(dev)]` 同一个判据。
     profile: &'static str,
-    /// 同一个事实的布尔形式 —— 前端写 `if (info.isDev)` 比比字符串省事。
+    /// 同一个事实的布尔形式 —— 前端写 `if (info.isDev)` 比字符串省事。
     ///
     /// ⚠️ 两个字段是同一个事实的两种写法（必一致），不是两个独立开关。
     is_dev: bool,
@@ -459,6 +467,28 @@ fn build_info() -> BuildInfo {
         is_dev: cfg!(dev),
         version: env!("CARGO_PKG_VERSION"),
         build_id: legion_core::sensing::BUILD_ID,
+    }
+}
+
+#[cfg(test)]
+mod build_info_tests {
+    use super::*;
+
+    /// `buildInfo` 的 JSON 键是**契约**（`contract.ts::buildInfo`）——
+    /// `profile` / `isDev` / `version` / `buildId`，一个 snake_case 都不许漏。
+    ///
+    /// 负向验证：把 `#[serde(rename_all = "camelCase")]` 删掉 ⇒ 这里红（#1608 闸门那一格的 Rust 侧）。
+    #[test]
+    fn build_info_json_keys_match_contract() {
+        let v = serde_json::to_value(build_info()).unwrap();
+        assert_eq!(v["isDev"], serde_json::Value::Bool(cfg!(dev)));
+        assert_eq!(v["profile"], if cfg!(dev) { "dev" } else { "release" });
+        assert!(v["version"].is_string());
+        assert!(v["buildId"].is_string());
+        assert!(
+            v.get("is_dev").is_none() && v.get("build_id").is_none(),
+            "旧 snake_case 键会让前端读 undefined（isDev）/ v0.8.4 · undefined（buildId）"
+        );
     }
 }
 
