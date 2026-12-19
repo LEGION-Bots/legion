@@ -61,6 +61,25 @@ pub const PROTOCOL_VERSION: &str = "2025-11-25";
 /// 客户端标识（server 那边能看到"谁在连"）。
 pub const CLIENT_INFO: (&str, &str) = ("legion", env!("CARGO_PKG_VERSION"));
 
+/// MCP Apps 扩展 id —— 规范（2026-01-26 稳定版，Extension Identifier）原话：
+/// *This extension is identified as: `io.modelcontextprotocol/ui`*。
+///
+/// ⭐ **G4（2026-12-19）**：我们（作为 MCP client）在 `initialize` 的
+/// `capabilities.extensions` 里**声明**它：
+///
+/// ```json
+/// { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } }
+/// ```
+///
+/// 不声明 ⇒ 按规范「没看见客户端要 UI 的 server 可以不注册带 UI 的工具」。
+/// 真 Excalidraw 不吃这条（2026-12-19 核过：不声明它也把 `create_view` 注册出来），
+/// 但别的 server 会 —— 所以按规范走。
+pub const UI_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+
+/// MCP App 资源的唯一 MIME —— 规范 MUST：`mimeType` MUST be `text/html;profile=mcp-app`。
+/// 也是 `initialize` 里 `extensions["io.modelcontextprotocol/ui"].mimeTypes` 该报的值。
+pub const UI_RESOURCE_MIME: &str = "text/html;profile=mcp-app";
+
 /// ⭐ 从一条工具的 `_meta` 里掏出它的**界面地址**（有的话）。
 ///
 /// ## 照抄官方的两条规则（`getToolUiResourceUri`，ext-apps）
@@ -290,7 +309,13 @@ impl McpClient {
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
+                // ⭐ G4：client 侧能力面 —— 声明 MCP Apps 扩展。
+                //   ⚠️ 别写回 `{}`：那等于告诉 server「这个客户端不认 UI」。
+                "capabilities": {
+                    "extensions": {
+                        UI_EXTENSION_ID: { "mimeTypes": [UI_RESOURCE_MIME] }
+                    }
+                },
                 "clientInfo": { "name": CLIENT_INFO.0, "version": CLIENT_INFO.1 }
             }),
         )?;
@@ -523,6 +548,8 @@ mod tests {
         /// - 不用裸 `RefCell` —— 它 `clone()` 是**深拷贝**，测试里 clone 出来的是另一份空数据（踩过）
         /// - 也不用 `Rc<RefCell<…>>` —— 那**不是 `Send`**，而 `Transport: Send`（传输要能跨线程，见 transport.rs）
         sent: Arc<Mutex<Vec<String>>>,
+        /// 记下 request 的 **params 原文**（跟 `sent` 同序）—— 要验「握手发了什么」就读它（G4）。
+        sent_params: Arc<Mutex<Vec<Value>>>,
         notified: Arc<Mutex<Vec<String>>>,
     }
 
@@ -531,14 +558,16 @@ mod tests {
             Self {
                 replies: RefCell::new(replies.into()),
                 sent: Arc::new(Mutex::new(vec![])),
+                sent_params: Arc::new(Mutex::new(vec![])),
                 notified: Arc::new(Mutex::new(vec![])),
             }
         }
     }
 
     impl Transport for Scripted {
-        fn request(&mut self, _id: i64, method: &str, _params: Value) -> Result<Value, McpError> {
+        fn request(&mut self, _id: i64, method: &str, params: Value) -> Result<Value, McpError> {
             self.sent.lock().unwrap().push(method.to_string());
+            self.sent_params.lock().unwrap().push(params);
             self.replies
                 .borrow_mut()
                 .pop_front()
@@ -589,6 +618,40 @@ mod tests {
             &*notified_log.lock().unwrap(),
             &["notifications/initialized"]
         );
+    }
+
+    /// ⭐ G4：MCP client 的 `initialize` 要**声明 MCP Apps 扩展**。
+    ///
+    /// 规范（apps.mdx §Client<>Server Capability Negotiation）原话：
+    ///   capabilities.extensions["io.modelcontextprotocol/ui"] = { mimeTypes: ["text/html;profile=mcp-app"] }
+    ///
+    /// 之前这里写的是 `"capabilities": {}` —— 全仓 grep `io.modelcontextprotocol/ui` 0 命中。
+    /// 判据：读 **发出去的 params 原文**（不是读常量），否则把常量改了没接上也绿。
+    #[test]
+    fn connect_declares_mcp_apps_extension_capability() {
+        let t = Scripted::new(vec![
+            ok(json!({
+                "protocolVersion": "2025-11-25",
+                "serverInfo": { "name": "x", "version": "1.0.0" }
+            })),
+            ok(json!({ "tools": [] })),
+            ok(json!({ "resources": [] })),
+        ]);
+        let params_log = t.sent_params.clone();
+        let mut c = McpClient::new(Box::new(t));
+        c.connect().unwrap();
+
+        let sent = params_log.lock().unwrap();
+        // 第一条就是 initialize（后面才是 tools/list、resources/list）
+        let init = &sent[0];
+        assert_eq!(
+            init["capabilities"]["extensions"][UI_EXTENSION_ID]["mimeTypes"],
+            json!([UI_RESOURCE_MIME]),
+            "initialize 没声明 MCP Apps 扩展（或 mimeTypes 写错了）：{init}"
+        );
+        // 原样把规范要求的那两个值再钉一次 —— 常量被改掉时这里也要红
+        assert_eq!(UI_EXTENSION_ID, "io.modelcontextprotocol/ui");
+        assert_eq!(UI_RESOURCE_MIME, "text/html;profile=mcp-app");
     }
 
     /// ⭐⭐ `serverInfo.title` 和**顶层** `instructions` 都要读进来。#315

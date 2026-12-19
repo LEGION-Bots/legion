@@ -267,12 +267,16 @@ export function openLinkDecision(raw: string): { ok: true } | { ok: false; reaso
  * ⚠️ 领域事件的名字跟 D12 §6 的三条通道对齐，别混：
  *   `message` = `ui/message`（痕迹，进对话）
  *   `context` = `ui/update-model-context`（快照，**覆盖**，不进对话）
+ *
+ * `size` 是 G10 的：View 报自己内容的尺寸（`ui/notifications/size-changed`）——
+ * 只进运行态（`contentSize`），**不是**领域事件（不往对话/总线捅）。
  */
 export type HostEvent =
   | { type: "log"; text: string }
   | { type: "message"; role: string; text: string }
   | { type: "context"; text: string; seq: number }
-  | { type: "open-link"; url: string };
+  | { type: "open-link"; url: string }
+  | { type: "size"; width?: number; height?: number };
 
 export type HostEmit = (e: HostEvent) => void;
 
@@ -456,6 +460,47 @@ export const DISPLAY_OF: Record<
 };
 
 /**
+ * ⭐ G10：`hostContext.containerDimensions` —— **dock 面报「固定尺寸」**（量到的真实宽高）。
+ *
+ * 规范把尺寸分三档（apps.mdx §Container Dimensions）：
+ *
+ * | 档 | 字段 | 谁说了算 |
+ * |---|---|---|
+ * | 固定 | `width` / `height` | 宿主控尺寸，View 填满 |
+ * | 灵活 | `maxWidth` / `maxHeight` | View 自己长到上限 |
+ * | 无界 | 都不给 | View 自己长，无上限 |
+ *
+ * 以前写死 `{ maxHeight: 6000 }`（**灵活**）—— 那是 inline 时代的口径。
+ * 现在 dock 面是 fullscreen（`DISPLAY_OF`），iframe `flex:1` 填满右栏 ⇒ **宿主控尺寸**
+ * ⇒ 该报固定尺寸。真 Excalidraw 读 `containerDimensions.height`（450KB bundle 里
+ * `I.containerDimensions.height && m(...)`，fullscreen 时拿它设 `documentElement.style.height`）
+ * ——给它 `maxHeight` 等于没给（它只认 `.height`）。
+ *
+ * ⚠️ 量不到（还没布局 / jsdom 里是 0×0）⇒ 退回老口径 `{ maxHeight: 6000 }`：
+ *    报一个 `0×0` 的固定尺寸会把 App 压成 0。这是兜底，不是正常路。
+ */
+export function containerDimensionsOf(
+  size?: { width?: number; height?: number },
+): NonNullable<McpUiHostContext["containerDimensions"]> {
+  const w = size?.width ?? 0;
+  const h = size?.height ?? 0;
+  if (w > 0 && h > 0) return { width: w, height: h };
+  return { maxHeight: 6000 };
+}
+
+/**
+ * ⭐ G10：`_meta.ui.prefersBorder` → 宿主画不画那圈边框。
+ *
+ * 规范原话：`true` 要可见边框 + 背景 / `false` 不要 / **省略 = 宿主自己定**。
+ * 我们省略时的决定：**不画** —— dock 面是全屏让给 App（2026-12-19 起连头
+ * 部条都删了），App 就是这一栏的主角，不加「嵌在卡片里」的那种 chrome。
+ * 背景本来就是 `--pane`（iframe / 宿主同一块底）。
+ */
+export function wantFrameBorder(prefersBorder?: boolean | null): boolean {
+  return prefersBorder === true;
+}
+
+/**
  * ⭐ 握手之后**定时重发**的时机（毫秒）—— #1627 C 的兜底。
  *
  * ## 为什么必须重发（真根因，读代码得出）
@@ -500,6 +545,44 @@ export function resendLater(
 }
 
 /**
+ * ⭐ G10：右栏尺寸变了（拖宽 / 窗口缩放）⇒ 把新的 `containerDimensions` 推给 View。
+ *
+ * ## 为什么用 `sendHostContextChange`（局部通知），不用 `setHostContext`
+ *
+ * 读 `app-bridge.js`：`setHostContext(ctx)` 会把内部 `_hostContext` **整个换成传进来的那份**
+ * （`this._hostContext = G`）—— 只带 `containerDimensions` 会把 displayMode / toolInfo /
+ * styles 全冲掉。而 `sendHostContextChange` 就是一条**局部**通知（规范：View SHOULD merge），
+ * 正是这里要的。
+ *
+ * ⚠️ 尺寸没变时不推：拖拽 / 缩放会连发几十次 ResizeObserver 回调。
+ * 返回**取消函数**（`ResizeObserver.disconnect`）—— 调用方 dispose 时调。
+ * 没有 `ResizeObserver`（单测 / 老引擎）⇒ 空取消函数，不装。
+ */
+export function watchContainerSize(
+  bridge: AppBridge,
+  el: Element,
+  emit: HostEmit = () => {},
+): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  let last = "";
+  const ro = new ResizeObserver(() => {
+    const dims = containerDimensionsOf({ width: el.clientWidth, height: el.clientHeight });
+    const key = JSON.stringify(dims);
+    if (key === last) return;
+    last = key;
+    void Promise.resolve(bridge.sendHostContextChange({ containerDimensions: dims })).catch(
+      (e: unknown) =>
+        emit({
+          type: "log",
+          text: `   ✗ 推 containerDimensions 失败：${e instanceof Error ? e.message : String(e)}`,
+        }),
+    );
+  });
+  ro.observe(el);
+  return () => ro.disconnect();
+}
+
+/**
  * ③ 建 bridge 并**注册好全部 handler**（必须在 `connect()` 之前）。
  *
  * 官方注释原话：*"The view can start sending requests immediately after the
@@ -529,6 +612,12 @@ export function createBridge(
    * `hostContext.toolInfo`（#1630）。不传 ⇒ 不写该字段（老行为）。
    */
   entry?: UiTool,
+  /**
+   * ⭐ G10：右栏量到的真实容器尺寸（iframe 的 `clientWidth/clientHeight`）。
+   * 决定 `hostContext.containerDimensions` 报固定还是灵活（见 [`containerDimensionsOf`]）。
+   * 不传 / 0×0 ⇒ 退回老口径 `{ maxHeight: 6000 }`。
+   */
+  container?: { width?: number; height?: number },
 ) {
   const log = logVia(emit);
   const hostInfo: HostInfo = { name: "legion", version };
@@ -554,7 +643,7 @@ export function createBridge(
         // ⭐ 「面」说了算（见 `DISPLAY_OF`）：dock 面 = fullscreen —— 不再是写死的 inline
         displayMode: display.displayMode,
         availableDisplayModes: display.availableDisplayModes,
-        containerDimensions: { maxHeight: 6000 },
+        containerDimensions: containerDimensionsOf(container),
         // ⭐ 色板注入（标准通道）—— 工作台跑在**跨源 iframe** 里，它的 JS
         //    够不到宿主 DOM ⇒ 读不到 `:root` ⇒ **只能由宿主推给它**。
         //    值来自 app.css（单一事实源），名字映射见 `lib/theme/host-styles.ts`。
@@ -680,6 +769,23 @@ export function createBridge(
     });
     signal?.addEventListener("abort", stop, { once: true });
   });
+
+  // ---- ⭐ G10：`ui/notifications/size-changed`（View → Host）----
+  //
+  // View 报自己渲染内容的尺寸（SDK 的 ResizeObserver 自动发，已 debounce）。
+  //
+  // ⚠️ **收到了，但不按它改 iframe 大小**：规范那条 MUST（「flexible 尺寸时宿主必须听
+  //    size-changed 改 iframe」）只对灵活/无界尺寸成立；dock 面报的是**固定**
+  //    `{width, height}`（全屏，宿主控尺寸，见 `containerDimensionsOf`）。
+  //    若是按 View 报的宽高改 iframe，Excalidraw（报自己 body 的尺寸）会把右栏拉来拉去。
+  //
+  // 但照样收下来、emit 出去（runtimes 记进 `contentSize`）：
+  //    ① 证明这条约没接丢；② 调试时能看到「View 觉得它自己多大」。
+  // 用 addEventListener（多监听器）而不是 `onsizechange=`（单抢占，已 deprecated）。
+  bridge.addEventListener("sizechange", (params) => {
+    emit({ type: "size", width: params.width, height: params.height });
+  });
+
   bridge.onloggingmessage = (params) => {
     // ⚠️ 这条是**给人和运维**的（console/file/monitoring），不是给模型的（D12 §6）
     log(`   ← View 日志：${JSON.stringify(params).slice(0, 80)}`);

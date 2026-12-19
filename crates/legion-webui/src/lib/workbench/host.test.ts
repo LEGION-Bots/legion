@@ -46,6 +46,7 @@ import {
   FALLBACK_IFRAME_SANDBOX,
   appCallable,
   connectServer,
+  containerDimensionsOf,
   createBridge,
   feedPlan,
   feedTool,
@@ -57,6 +58,8 @@ import {
   sandboxProxyUrl,
   toolErrorOf,
   toolInfoOf,
+  wantFrameBorder,
+  watchContainerSize,
 } from "./host";
 import type { HostEvent, ServerConnection } from "./host";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -716,5 +719,121 @@ describe("#146 / G8 —— sandboxProxyUrl 只认 http(s)；降级路径用不�
   it("⚠️ 降级路径的 sandbox 不含 allow-same-origin（不透明源才算隔离）", () => {
     expect(FALLBACK_IFRAME_SANDBOX).toContain("allow-scripts");
     expect(FALLBACK_IFRAME_SANDBOX).not.toContain("allow-same-origin");
+  });
+});
+
+/**
+ * ⭐ G10：尺寸协商 —— `containerDimensions` / `size-changed` / `prefersBorder`。
+ *
+ * 规范（apps.mdx §Container Dimensions）把尺寸分三档：固定（`width`/`height`，宿主控）、
+ * 灵活（`maxHeight`/`maxWidth`，View 控）、无界（都不给）。dock 面是 fullscreen
+ * （`DISPLAY_OF`，iframe `flex:1` 填满右栏）⇒ 宿主控尺寸 ⇒ 该报**固定**。
+ *
+ * 之前写死 `{ maxHeight: 6000 }`（灵活）、`size-changed` 收到了不用、`prefersBorder`
+ * 过了线没人读。
+ */
+describe("G10 —— 尺寸协商（containerDimensions / size-changed / prefersBorder）", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+  const hostContextOf = (bridge: ReturnType<typeof createBridge>) =>
+    (
+      bridge as unknown as {
+        _hostContext: { containerDimensions?: Record<string, number> };
+      }
+    )._hostContext;
+
+  it("containerDimensionsOf：量到了 ⇒ 固定 {width,height}（宿主控尺寸）", () => {
+    expect(containerDimensionsOf({ width: 619, height: 761 })).toEqual({ width: 619, height: 761 });
+  });
+
+  it("⚠️ 量不到（缺 / 0）⇒ 退回老口径 { maxHeight: 6000 }，绝不报 0×0", () => {
+    expect(containerDimensionsOf(undefined)).toEqual({ maxHeight: 6000 });
+    expect(containerDimensionsOf({ width: 0, height: 761 })).toEqual({ maxHeight: 6000 });
+    expect(containerDimensionsOf({ width: 619, height: 0 })).toEqual({ maxHeight: 6000 });
+  });
+
+  it("⭐ createBridge：量到的尺寸报进 hostContext.containerDimensions（不是 maxHeight）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles, undefined, undefined, {
+      width: 619,
+      height: 761,
+    });
+    const ctx = hostContextOf(bridge);
+    expect(ctx.containerDimensions).toEqual({ width: 619, height: 761 });
+    // 过 SDK 自己的 schema（别塞一个 SDK 不认的形状给 View）
+    expect(McpUiHostContextSchema.safeParse(ctx).success).toBe(true);
+  });
+
+  it("createBridge：没传容器（量不到）⇒ 老口径 maxHeight 6000（不把 0×0 报给 App）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    expect(hostContextOf(bridge).containerDimensions).toEqual({ maxHeight: 6000 });
+  });
+
+  it("⭐ size-changed 收得到：emit 出 {type:'size', width, height}", () => {
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    (
+      bridge as unknown as { _events: { dispatch: (n: string, p: unknown) => void } }
+    )._events.dispatch("sizechange", { width: 640, height: 480 });
+    expect(events).toContainEqual({ type: "size", width: 640, height: 480 });
+  });
+
+  it("⭐ watchContainerSize：尺寸变了才推 containerDimensions（局部通知），同尺寸不推；dispose 后断开", () => {
+    const cbs: Array<() => void> = [];
+    let disconnected = 0;
+    class FakeRO {
+      constructor(cb: () => void) {
+        cbs.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        disconnected += 1;
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeRO);
+    try {
+      const sent: unknown[] = [];
+      const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+      bridge.sendHostContextChange = (p) => {
+        sent.push(p);
+      };
+      const el = { clientWidth: 700, clientHeight: 500 } as unknown as Element;
+      const stop = watchContainerSize(bridge, el, () => {});
+      expect(cbs.length, "watchContainerSize 没装 ResizeObserver").toBe(1);
+
+      cbs[0]();
+      expect(sent).toEqual([{ containerDimensions: { width: 700, height: 500 } }]);
+
+      // 同一尺寸再触发不推（拖拽 / 缩放会连发几十次）
+      cbs[0]();
+      expect(sent.length).toBe(1);
+
+      (el as unknown as { clientWidth: number }).clientWidth = 800;
+      cbs[0]();
+      expect(sent.length).toBe(2);
+      expect(sent[1]).toEqual({ containerDimensions: { width: 800, height: 500 } });
+
+      stop();
+      expect(disconnected).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("watchContainerSize：没有 ResizeObserver 的环境 ⇒ 不装、返回空取消函数（不炸）", () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    try {
+      const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+      const stop = watchContainerSize(bridge, { clientWidth: 1, clientHeight: 1 } as unknown as Element, () => {});
+      expect(() => stop()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("wantFrameBorder：只有 true 画；false / 省略 / null ⇒ 不画（宿主对「省略」的选择）", () => {
+    expect(wantFrameBorder(true)).toBe(true);
+    expect(wantFrameBorder(false)).toBe(false);
+    expect(wantFrameBorder(undefined)).toBe(false);
+    expect(wantFrameBorder(null)).toBe(false);
   });
 });
