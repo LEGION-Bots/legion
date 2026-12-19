@@ -47,6 +47,13 @@
  * 闸门看着绿，实际一行属性都没有。这是「判据本身没量」的典型写法，
  * 所以这里只收集紧邻的 `#[...]` 属性块（含多行续行），不碰注释。
  *
+ * ## ⚠️ 可见性不是免检牌（#1608）
+ *
+ * 旧口径只收 `pub struct` + `pub` 字段 + `pub fn` 命令 —— 于是
+ * `struct BuildInfo`（私有结构体、字段没写 pub）整个没被扫到，
+ * 掉了 `rename_all` 也没人叫。 `#[tauri::command]` 返回什么跟 `pub` 与否无关，
+ * 所以现在三个正则的 `pub` 都是**可选**的。
+ *
  * ## ⚠️ 已知不覆盖
  *
  * - **非** `#[tauri::command]` 的 serde 类型（如落盘缓存 `CachedAvailable`）
@@ -70,7 +77,7 @@ type StructDef = {
   file: string;
   /** 紧邻的 `#[...]` 属性块（**不含**文档注释）。 */
   attrs: string;
-  /** 带下划线的 `pub` 字段。 */
+  /** 带下划线的字段（`pub` 与否都算 —— 私有结构体也走 IPC）。 */
   multiWordFields: string[];
 };
 
@@ -110,20 +117,20 @@ function collectAttrs(lines: string[], structLine: number): string {
   return out.join("\n");
 }
 
-/** 解析本仓所有 `pub struct`。 */
+/** 解析本仓所有 `struct`（`pub` 与否都算 —— `pub` 只是可见性，不是免检牌）。 */
 function parseStructs(sources: Record<string, string>): Map<string, StructDef> {
   const out = new Map<string, StructDef>();
   for (const [file, src] of Object.entries(sources)) {
     const lines = src.split("\n");
     for (let i = 0; i < lines.length; i++) {
-      const m = /^\s*pub struct (\w+)/.exec(lines[i]);
+      const m = /^\s*(?:pub(?:\([^)]*\))?\s+)?struct (\w+)/.exec(lines[i]);
       if (!m) continue;
       const name = m[1];
 
       const multiWordFields: string[] = [];
       for (let k = i + 1; k < lines.length; k++) {
         if (/^\}/.test(lines[k])) break;
-        const f = /^\s*pub (\w+)\s*:/.exec(lines[k]);
+        const f = /^\s*(?:pub(?:\([^)]*\))?\s+)?(\w+)\s*:/.exec(lines[k]);
         if (f && f[1].includes("_")) multiWordFields.push(f[1]);
       }
 
@@ -177,11 +184,12 @@ function parseCommandReturns(sources: Record<string, string>): CommandReturn[] {
     for (let i = 0; i < lines.length; i++) {
       if (!/^\s*#\[tauri::command/.test(lines[i])) continue;
 
-      // 往下找签名起点
+      // 往下找签名起点（`pub` 与否都算；`#[tauri::command]` 也可以挂在私有 `fn` 上）
+      const sigRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/;
       let j = i + 1;
-      while (j < lines.length && !/pub fn \w+/.test(lines[j])) j++;
+      while (j < lines.length && !sigRe.test(lines[j])) j++;
       if (j >= lines.length) continue;
-      const cmd = /pub fn (\w+)/.exec(lines[j])![1];
+      const cmd = sigRe.exec(lines[j])![1];
 
       // 把签名拼全（多行参数），直到 `->` 与 `{` 都出现
       let sig = "";
