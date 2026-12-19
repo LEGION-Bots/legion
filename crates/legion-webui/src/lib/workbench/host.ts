@@ -176,9 +176,86 @@ export type ServerConnection = {
   id: string;
   /** 该 server 的全部工具名 */
   tools: string[];
+  /**
+   * 工具名 → `_meta.ui.visibility` 原文（server 没声明 ⇒ 没有这个键）。
+   *
+   * ⭐ #146 ②：View 的 `tools/call`（`bridge.oncalltool`）靠它判「这条工具是不是给 app 调的」。
+   * 判据在 [`appCallable`]；数据是 Rust 的 `ToolDescriptor.visibility`（`tools/list` 的
+   * `_meta.ui.visibility`，原样过线）。
+   */
+  toolVisibility: Record<string, readonly string[] | undefined>;
   /** 其中带 UI 的（= 可做工作台的那些） */
   uiTools: UiTool[];
 };
+
+/**
+ * ⭐ #146 ②：**这条工具能不能被 App（View）调** —— 规范 `tools/call` 侧的判据。
+ *
+ * 规范原文（apps.mdx §Visibility，2026-01-26 稳定版）：
+ *
+ * ```text
+ * - tools/list behavior: Host MUST NOT include tools in the agent's tool list when
+ *   their visibility does not include "model"
+ * - tools/call behavior: Host MUST reject `tools/call` requests from apps for tools
+ *   that don't include "app" in visibility
+ * ```
+ *
+ * ## 判据只有一条：`visibility` 里**含不含 `"app"`**
+ *
+ * | `visibility` | App 可调？ | 为什么 |
+ * |---|---|---|
+ * | 没声明（`undefined`） | ✅ | 规范默认 `["model","app"]` |
+ * | `["app"]` | ✅ | 只给界面自己调（Excalidraw 的 `export_to_excalidraw` 等）|
+ * | `["model","app"]` | ✅ | 两个面都能调 |
+ * | `["model"]` | ❌ **拒绝** | 只给 agent —— App 知道名字也不能调 |
+ * | `[]` | ❌ **拒绝** | 空数组不含 `"app"` |
+ *
+ * ⚠️ 跟 Rust 的 `is_agent_visible()` 对 `[]` 的取法**故意不同**：那边空数组放行
+ *    （「静默少给 agent 一个工具」查不出原因）；这边空数组拒绝 —— 拒绝是对 App
+ *    当场报错、看得见，而且 App 是不可信的那一方，宁严勿松。
+ *
+ * ⚠️ 它**不是权限系统**（规范明说 `visibility` 不是 authz）：它管「谁看得见、谁调得到」，
+ *    不管「这个人有没有权」。
+ */
+export function appCallable(visibility: readonly string[] | undefined): boolean {
+  if (visibility === undefined) return true;
+  return visibility.includes("app");
+}
+
+/**
+ * ⭐ #146 ①：**`ui/open-link` 的判据** —— View 请求宿主开一个链接，开不开。
+ *
+ * 规范允许 host 拒（`ui/open-link` 的错误返回写着 `Policy violation` / `Invalid URL`）：
+ *   原文: *Host SHOULD open the URL in the user's default browser or a new tab.*
+ * SDK 的 `McpUiOpenLinkResult` 形状是 `{ isError?: boolean }` —— 注释原话
+ * *"True if the host failed to open the URL (e.g., due to security policy)"*。
+ *
+ * ## 判据（只有这一份，handler 与单测共用）
+ *
+ * - 必须是能 parse 的**绝对 URL**
+ * - 协议**只认 `https:`** —— `javascript:` / `data:` / `file:` / `tauri:` 这些一律拒；
+ *   `http:` 也拒（要开明文网页得先有那个决定）
+ * - URL 里不能带 userinfo（`https://bank.com@evil.com` 那种诱导）
+ *
+ * 为什么是白名单不是黑名单：黑名单永远漏（`javascript:` 的各种变体、以后新协议），
+ * 而 App 真正要开的就那几种（真 Excalidraw 的菜单：excalidraw.com / github.com / x.com /
+ * discord.gg—— 全是 https）。
+ */
+export function openLinkDecision(raw: string): { ok: true } | { ok: false; reason: string } {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return { ok: false, reason: "不是合法 URL" };
+  }
+  if (u.protocol !== "https:") {
+    return { ok: false, reason: `只允许 https:（收到 ${u.protocol}）` };
+  }
+  if (u.username || u.password) {
+    return { ok: false, reason: "URL 里带用户名/密码（userinfo）" };
+  }
+  return { ok: true };
+}
 
 /**
  * 宿主往外发的事件 —— **一个出口，全部类型都走它**。
@@ -296,7 +373,12 @@ export async function connectServer(
       (uiTools.map((t) => t.name).join(", ") || "（无）"),
   );
 
-  return { id, tools: view.tools.map((t) => t.name), uiTools };
+  // ⭐ #146 ②：每条工具的 `_meta.ui.visibility` 原文 —— View 的 `tools/call` 要拿它判
+  //    「这条工具是不是给 app 调的」（[`appCallable`]）。没声明的不写进去（= undefined）。
+  const toolVisibility: Record<string, readonly string[] | undefined> = {};
+  for (const t of view.tools) toolVisibility[t.name] = t.visibility;
+
+  return { id, tools: view.tools.map((t) => t.name), toolVisibility, uiTools };
 }
 
 /** 读 UI 资源（`ui://` → 打包好的 HTML）—— 连同 `_meta.ui`（csp / permissions）。这才是 View 的正确来源。 */
@@ -512,6 +594,16 @@ export function createBridge(
   // ⚠️ 这是 `client=null` 之后**必须**设的 handler（官方文档明说）。
   //    原来靠 SDK 默认实现（自动转发给本地 client），现在本地没 client 了。
   bridge.oncalltool = async (params) => {
+    // ⭐ #146 ②：规范 MUST —— App 来的 `tools/call`，`visibility` 不含 `"app"` 就拒。
+    //    判据只有一条（[`appCallable`]）；没声明的工具不在这里被挡，交给 server 自己答。
+    const vis = conn.toolVisibility[params.name];
+    if (!appCallable(vis)) {
+      const msg =
+        `宿主拒绝：工具「${params.name}」的 visibility 不含 "app"` +
+        `（声明为 ${JSON.stringify(vis)}）—— 它只给 agent 调，界面不能调。`;
+      log(`   ✗ ${msg}`);
+      throw new Error(msg);
+    }
     log(`   ← View 调工具：${params.name}`);
     const result = await ipc.call("callMcpTool", {
       id: conn.id,
@@ -524,6 +616,15 @@ export function createBridge(
   };
 
   bridge.onopenlink = async ({ url }) => {
+    // ⭐ #146 ①：View 传什么就开什么 ⇒ 任何工作台都能把用户的浏览器引到任处。
+    //    判据在 [`openLinkDecision`]；拒的时候不 `window.open`，回 SDK 的
+    //    `{ isError: true }`（McpUiOpenLinkResult）。
+    const d = openLinkDecision(url);
+    if (!d.ok) {
+      const brief = url.length > 120 ? `${url.slice(0, 120)}…` : url;
+      log(`   ✗ 拒绝打开链接（${d.reason}）：${brief}`);
+      return { isError: true };
+    }
     emit({ type: "open-link", url });
     window.open(url, "_blank", "noopener,noreferrer");
     return {};
@@ -654,14 +755,40 @@ export type ViewSource =
  * 两者**都解析到 IPv4**（浏览器和 vite 都是），所以都能连通；
  * 而 host 字符串不同 ⇒ **仍是两个 origin** ✓ 满足「Host 与 Sandbox 必须不同源」。
  *
- * ⚠️ **只在 dev 成立**。生产（tauri，`tauri://localhost`）没有第二个别名
- * ⇒ 返回 `null`（调用方降级到同源 / srcdoc）。
+ * ⚠️ **只在 dev（http/https）成立**。生产（tauri）没有第二个别名 ⇒ 返回 `null`
+ * （调用方降级到 [`FALLBACK_IFRAME_SANDBOX`]）。
+ *
+ * ## ⚠️ 为什么必须判 protocol（2026-12-19，#146 / G8）
+ *
+ * macOS 生产的 webview 是 `tauri://localhost` —— `location.hostname` **也叫
+ * `"localhost"`**。不判 protocol 的话这里会算出 `tauri://127.0.0.1/sandbox.html`：
+ * 它既不是「第二个源」，也不是能打开的地址（`sandbox.html` 的 referrer 白名单只认
+ * http(s)）⇒ macOS 生产会走进「路径 A」，在 5s 后报一句骗人的
+ * 「沙箱容器 5s 内没有报 ready」。
+ *
+ * ⇒ 协议不是 http/https 一律 `null`（走降级路径：不透明源隔离）。
  */
-export function sandboxProxyUrl(): string | null {
-  const alt = loopbackAlias(location.hostname);
+export function sandboxProxyUrl(
+  loc: Pick<Location, "protocol" | "hostname" | "port"> = location,
+): string | null {
+  if (loc.protocol !== "http:" && loc.protocol !== "https:") return null;
+  const alt = loopbackAlias(loc.hostname);
   if (!alt) return null;
-  return `${location.protocol}//${alt}${location.port ? `:${location.port}` : ""}/sandbox.html`;
+  return `${loc.protocol}//${alt}${loc.port ? `:${loc.port}` : ""}/sandbox.html`;
 }
+
+/**
+ * 降级路径（拿不到第二源：生产 tauri）时 iframe 的 `sandbox` —— **故意不带
+ * `allow-same-origin`**。
+ *
+ * 没有 `allow-same-origin` ⇒ 文档的源是**不透明源**（opaque origin）⇒ 跟宿主不同源
+ * ⇒ 碰不到宿主 DOM / 不带宿主的 cookie / localStorage。跟 `DOC_IFRAME_SANDBOX`
+ * （HTML 报告，`lib/document/html.ts`）同一条隔离手法。
+ *
+ * ⚠️ 别加回 `allow-same-origin`：srcdoc 会继承宿主源（生产是 `tauri://localhost`）
+ * ⇒ 等于跟宿主同源 ⇒ 隔离不成立。原来那行就是这么写的（G8）。
+ */
+export const FALLBACK_IFRAME_SANDBOX = "allow-scripts allow-forms";
 
 /**
  * 给一个回环主机名，返回**另一个**回环别名（同服务、不同 origin）。
@@ -785,18 +912,20 @@ export async function attachView(
     return;
   }
 
-  // ---------- 路径 B：直接加载（无隔离；只有 `url` 或没独立源时用）----------
+  // ---------- 路径 B：没有第二源（生产 tauri）或 `url` 来源 ----------
   await bridge.connect(new PostMessageTransport(win, win));
 
   if (view.kind === "url") {
     log(`④ 加载 View（${view.url}）…`);
     iframe.src = view.url;
   } else {
-    log(`④ ⚠️ 没有独立源可用 ⇒ 退到 srcdoc（**同源，隔离不成立**）`);
-    // ⚠️ TODO(隔离)：tauri 环境下没有第二个别名 ⇒ 这里是裸奔的。
-    //    生产要真隔离，得给沙箱一个自己的源（本地端口 / 自定义协议）—— 待设计。
-    // ⭐ CSP 照样注入：至少「连哪些外网域名」还是按 `_meta.ui.csp` 卡死的。
-    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    // ⭐ #146 / G8：没有第二个源 ⇒ 用**不透明源**隔离（iframe sandbox 不带
+    //    `allow-same-origin`）。srcdoc 继承宿主源 —— 只有去掉 allow-same-origin
+    //    才真正不同源。握手不受影响：App 的 `postMessage` 照常走（bridge 比的是
+    //    `event.source`，不是 origin）。
+    log(`④ 没有第二源 ⇒ srcdoc + 不透明源 sandbox（不同源 ✓）`);
+    // ⭐ CSP 照样注入：连哪些外网域名按 `_meta.ui.csp` 卡死。
+    iframe.setAttribute("sandbox", FALLBACK_IFRAME_SANDBOX);
     const allow = buildAllowAttribute(toSpecPermissions(view.permissions));
     if (allow) iframe.setAttribute("allow", allow);
     iframe.srcdoc = withCspMeta(view.html, view.csp);

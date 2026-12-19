@@ -348,6 +348,20 @@ export type ToolDescriptor = {
    * ⚠️ 平台工具**永远没有**（它们没有界面）。
    */
   uiResource?: string;
+  /**
+   * ⭐ 这条工具**给谁调**（MCP Apps 的 `_meta.ui.visibility`，原样过线）。
+   *
+   * 规范：省略 = `["model","app"]`（两边都能调）；`["app"]` = 只给界面调（agent 的
+   * 工具清单里不应出现）；`["model"]` = 只给 agent 调。
+   * Rust 侧字段 `ToolDescriptor.visibility: Option<Vec<String>>`（`skip_serializing_if`：
+   * 没声明就**没有这个键**）。
+   *
+   * ⭐ 前端消费者：`workbench/host.ts` 的 `connectServer` → `ServerConnection.toolVisibility`
+   * → `oncalltool` 的 `appCallable` 判据（#146 ②：App 来的 `tools/call`，不含 `"app"` 就拒）。
+   *
+   * ⚠ 平台工具永远没有（它们不走 MCP，无 `_meta`）。
+   */
+  visibility?: string[];
 };
 
 // ---------- ⭐ 文档（`legion_show` 的载体）----------
