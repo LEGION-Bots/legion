@@ -1119,11 +1119,12 @@ mod tests {
         use std::sync::Arc;
 
         // ① 要一个系统分配的空闲端口（避开被并发测试抢的 9333~9433）
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("要一个空闲端口")
-            .local_addr()
-            .expect("读本地地址")
-            .port();
+        //
+        // ⚠️ **listener 从头一直握着**，不许「bind 拿端口 → drop → 再 bind 同端口」——
+        //    那是 TOCTOU：窗口里同进程并发的 `bind(":0")` 会把端口拿走 ⇒ 下面
+        //    「假 CDP 绑端口」偶发 `AddrInUse`（CI 实测 2026-12-19，PR #1618）。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("要一个空闲端口");
+        let port = listener.local_addr().expect("读本地地址").port();
 
         // ② 造一个**已经退出**的子进程，登记到这个端口名下
         let mut child = spawn_quick_exit();
@@ -1139,8 +1140,7 @@ mod tests {
             stderr_tail,
         );
 
-        // ③ 同一个端口上起一个假 CDP —— 扮「别人的浏览器」
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("假 CDP 绑端口");
+        // ③ 同一个端口上起一个假 CDP —— 扮「别人的浏览器」（listener 是 ① 那个，没松过手）
         listener.set_nonblocking(true).expect("设非阻塞");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_in_server = Arc::clone(&stop);
