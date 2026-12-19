@@ -30,7 +30,7 @@ use super::transport::Transport;
 use crate::domain::agent::ToolDescriptor;
 use crate::domain::mcp::{
     CapabilityProbe, DeclaredCapabilities, Icon, McpCost, McpError, ResourceRef, ServerCapability,
-    UiResource,
+    UiResource, UiResourceCsp, UiResourceMeta, UiResourcePermissions,
 };
 
 /// 我们支持的协议版本。
@@ -136,6 +136,82 @@ fn visibility_of(tool: &Value) -> Option<Vec<String>> {
         None => {
             eprintln!("[legion] 忽略一条坏的工具 meta：visibility 不是数组（{raw:?}）");
             None
+        }
+    }
+}
+
+/// ⭐ 从 `resources/read` 的 `contents[0]` 里掏 `_meta.ui`（MCP App 的资源元数据）。
+///
+/// ## 为什么要读它
+///
+/// `resources/read` 回的不只是 HTML：真 Excalidraw 在 `contents[0]._meta.ui` 里给了
+/// `csp`（esm.sh 白名单）/ `prefersBorder` / `permissions.clipboardWrite`。
+/// 之前 `read_resource` 只取 uri / mimeType / text，**把 `_meta` 整块丢掉了**
+/// ⇒ Host 不知道 App 要连谁，只能裸跑。
+///
+/// ## 容错
+///
+/// 跟 [`ui_resource_of`] 同一个判据：**坏 meta 不能把整份资源读失败**。
+/// 形状不对的字段各自丢（打一行警告），不影响 html 本身。
+fn ui_meta_of(first: &Value) -> Option<UiResourceMeta> {
+    let ui = first.pointer("/_meta/ui")?;
+    if !ui.is_object() {
+        eprintln!("[legion] 忽略一条坏的 UI 资源 meta：_meta.ui 不是对象（{ui:?}）");
+        return None;
+    }
+    let csp = match ui.get("csp") {
+        None => None,
+        Some(c) if c.is_object() => Some(UiResourceCsp {
+            connect_domains: csp_domains(c.get("connectDomains"), "connectDomains"),
+            resource_domains: csp_domains(c.get("resourceDomains"), "resourceDomains"),
+            frame_domains: csp_domains(c.get("frameDomains"), "frameDomains"),
+            base_uri_domains: csp_domains(c.get("baseUriDomains"), "baseUriDomains"),
+        }),
+        Some(other) => {
+            eprintln!("[legion] 忽略一条坏的 UI 资源 meta：csp 不是对象（{other:?}）");
+            None
+        }
+    };
+    let permissions = match ui.get("permissions") {
+        None => None,
+        Some(p) if p.is_object() => {
+            // 规范里 `{ camera: {} }` 的语义是「键存在 = 要这个权限」；布尔 false / null 当没有。
+            let wants = |k: &str| {
+                p.get(k)
+                    .map(|v| !v.is_null() && v != &Value::Bool(false))
+                    .unwrap_or(false)
+            };
+            Some(UiResourcePermissions {
+                camera: wants("camera"),
+                microphone: wants("microphone"),
+                geolocation: wants("geolocation"),
+                clipboard_write: wants("clipboardWrite"),
+            })
+        }
+        Some(other) => {
+            eprintln!("[legion] 忽略一条坏的 UI 资源 meta：permissions 不是对象（{other:?}）");
+            None
+        }
+    };
+    let prefers_border = ui.get("prefersBorder").and_then(|b| b.as_bool());
+    Some(UiResourceMeta {
+        csp,
+        permissions,
+        prefers_border,
+    })
+}
+
+/// 一个域名列表字段：**不是数组 ⇒ 当空 + 警告**（不丢整份 meta）
+fn csp_domains(raw: Option<&Value>, field: &str) -> Vec<String> {
+    let Some(v) = raw else { return Vec::new() };
+    match v.as_array() {
+        Some(arr) => arr
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect(),
+        None => {
+            eprintln!("[legion] 忽略一条坏的 UI 资源 meta：csp.{field} 不是数组（{v:?}）");
+            Vec::new()
         }
     }
 }
@@ -399,6 +475,7 @@ impl McpClient {
                 .unwrap_or("text/html")
                 .to_string(),
             html: first["text"].as_str().unwrap_or_default().to_string(),
+            meta: ui_meta_of(first),
         })
     }
 
@@ -622,6 +699,77 @@ mod tests {
         let u = c.read_resource("ui://x/a.html").unwrap();
         assert_eq!(u.html, "<html>hi</html>");
         assert!(u.mime.contains("mcp-app"));
+        assert_eq!(u.meta, None, "没有 _meta ⇒ None（不是空 meta）");
+    }
+
+    /// ⭐ `resources/read` 的 `contents[0]._meta.ui` —— **不能丢**。
+    ///
+    /// 真 Excalidraw 的 csp 就在这（esm.sh 白名单）；丢了 Host 就只能让 App 裸跑。
+    #[test]
+    fn read_resource_keeps_ui_meta() {
+        let t = Scripted::new(vec![
+            ok(json!({ "protocolVersion": "x", "serverInfo": {} })),
+            ok(json!({ "tools": [] })),
+            ok(json!({ "resources": [] })),
+            ok(json!({ "contents": [{
+                "uri": "ui://x/a.html",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<html>hi</html>",
+                "_meta": { "ui": {
+                    "csp": {
+                        "resourceDomains": ["https://esm.sh"],
+                        "connectDomains": ["https://esm.sh", "wss://ws.example.com"],
+                        "frameDomains": ["https://frame.example.com"],
+                        "baseUriDomains": ["https://base.example.com"]
+                    },
+                    "permissions": { "clipboardWrite": {} },
+                    "prefersBorder": true
+                }}
+            }]})),
+        ]);
+        let mut c = McpClient::new(Box::new(t));
+        c.connect().unwrap();
+        let u = c.read_resource("ui://x/a.html").unwrap();
+        let m = u.meta.expect("_meta.ui 应该留下");
+        let csp = m.csp.expect("csp 应该留下");
+        assert_eq!(csp.resource_domains, vec!["https://esm.sh"]);
+        assert_eq!(
+            csp.connect_domains,
+            vec!["https://esm.sh", "wss://ws.example.com"]
+        );
+        assert_eq!(csp.frame_domains, vec!["https://frame.example.com"]);
+        assert_eq!(csp.base_uri_domains, vec!["https://base.example.com"]);
+        let p = m.permissions.expect("permissions 应该留下");
+        assert!(p.clipboard_write, "键存在 ⇒ 要这个权限");
+        assert!(!p.camera && !p.microphone && !p.geolocation);
+        assert_eq!(m.prefers_border, Some(true));
+    }
+
+    /// 形状不对的 meta 字段各自丢（警告），**不甩掉整份资源**。
+    #[test]
+    fn ui_meta_tolerates_bad_shapes() {
+        let first = json!({
+            "_meta": { "ui": {
+                "csp": { "resourceDomains": "esm.sh", "connectDomains": ["https://esm.sh", 42] },
+                "permissions": "yes",
+                "prefersBorder": "maybe"
+            }}
+        });
+        let m = ui_meta_of(&first).expect("ui 是对象 ⇒ meta 还在");
+        let csp = m.csp.expect("csp 是对象 ⇒ 还留着");
+        assert!(csp.resource_domains.is_empty(), "非数组 ⇒ 当空");
+        assert_eq!(
+            csp.connect_domains,
+            vec!["https://esm.sh"],
+            "非字符串项被过滤"
+        );
+        assert_eq!(m.permissions, None, "permissions 不是对象 ⇒ 当没声明");
+        assert_eq!(m.prefers_border, None, "prefersBorder 不是 bool ⇒ None");
+
+        // `_meta.ui` 自身形状不对 ⇒ 直接 None（不是 panic）
+        assert_eq!(ui_meta_of(&json!({ "_meta": { "ui": "x" } })), None);
+        assert_eq!(ui_meta_of(&json!({ "_meta": {} })), None);
+        assert_eq!(ui_meta_of(&json!({})), None);
     }
 
     /// ⚠️ 这条测的是**契约**：`call_tool` **原样**返回 `result`，**不加工**。

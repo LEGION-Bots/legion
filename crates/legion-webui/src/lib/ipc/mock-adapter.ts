@@ -2154,7 +2154,19 @@ export const mockHandlers: MockHandlers = {
 
   readMcpUiResource: async ({ uri }) => {
     await maybeDelay();
-    return { html: MOCK_UI_HTML(uri), mime: "text/html;profile=mcp-app" };
+    /*
+     * ⭐ 带上 `_meta.ui`（跟真 Excalidraw 同形状）—— 快通道要走一遍
+     * csp 注入 / permissions → allow 属性的那条路，不然它们只有单测见过。
+     */
+    return {
+      html: MOCK_UI_HTML(uri),
+      mime: "text/html;profile=mcp-app",
+      meta: {
+        csp: { resourceDomains: ["https://esm.sh"], connectDomains: ["https://esm.sh"] },
+        permissions: { clipboardWrite: true },
+        prefersBorder: true,
+      },
+    };
   },
 
   // ---------- ⭐ OAuth 授权（#1058 阶段 3a-2）----------

@@ -960,6 +960,63 @@ pub struct UiResource {
     pub mime: String,
     /// HTML 原文（实测 CesiumJS Map Server 那份 **268074 字节**）
     pub html: String,
+    /// ⭐ MCP App 的资源元数据（`contents[0]._meta.ui`）—— **`None` = server 没给**。
+    ///
+    /// 之前这里只留了 uri / mime / html，把 `_meta` 整块丢了 ⇒ `csp` /
+    /// `permissions` / `prefersBorder` 到不了 Host ⇒ 沙箱只能按「什么都能连」裸跑（G7）。
+    /// 真 Excalidraw 的 `resources/read` 就给了 `_meta.ui.csp`（esm.sh 两份白名单）。
+    pub meta: Option<UiResourceMeta>,
+}
+
+/// MCP App 的 UI 资源元数据（`_meta.ui`，SEP-1865 / ext-apps 2026-01-26）。
+///
+/// ⚠️ 只收 Host **真会消费**的那几样：`csp` / `permissions` / `prefersBorder`。
+/// `domain`（专属 origin）我们还没有这个能力，不解析也不假装支持。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UiResourceMeta {
+    /// 内容安全策略白名单。**省略** = 默认拒绝外网（见前端 `csp.ts`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csp: Option<UiResourceCsp>,
+    /// App 请求的权限（camera / microphone / geolocation / clipboardWrite）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<UiResourcePermissions>,
+    /// App 想要可见边框 + 背景（Host 可以不听）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefers_border: Option<bool>,
+}
+
+/// MCP App 声明的 CSP 域名白名单（照 ext-apps 的 `McpUiResourceCsp`）。
+///
+/// 空 list / 省略 ⇒ 对应指令按规范走**安全默认**（`'none'`），不是「随便连」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UiResourceCsp {
+    /// → `connect-src`（fetch / XHR / WebSocket）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect_domains: Vec<String>,
+    /// → `img-src` / `script-src` / `style-src` / `font-src` / `media-src` / `worker-src`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_domains: Vec<String>,
+    /// → `frame-src`（省略 ⇒ `'none'`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_domains: Vec<String>,
+    /// → `base-uri`（省略 ⇒ `'none'`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_uri_domains: Vec<String>,
+}
+
+/// MCP App 请求的权限（键存在 = 要这个权限）。
+///
+/// 照 ext-apps 的 `McpUiResourcePermissions`：规范里是 `{ camera: {}, ... }`，
+/// 这里压成 bool 更好传，前端再翻回 `allow` 属性的那套名字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UiResourcePermissions {
+    pub camera: bool,
+    pub microphone: bool,
+    pub geolocation: bool,
+    pub clipboard_write: bool,
 }
 
 // ============ ③ 错误 ============

@@ -21,12 +21,9 @@
    *
    * ## ⚠️ 这一层**不负责**「有哪些 app」
    *
-   * tab 里的 app 从 `store` 的 `activeApp` 来，而 `store` 的目录是
-   * `fixtures.ts` 的 `WORKBENCHES`。**目录从哪发现**（`tools/list` 扫 `ui://`）
-   * 是另一件事 —— 2026-11-23 之前它一直是空的，因为目录里那五条全是假货。
-   * 现在目录里有**一个真住户**（`doc-viewer`）；真发现路径等第二个外部 app 再说。
-   *
-   * ⇒ 本组件只回答「给我一个 app，我怎么把它挂起来」，**不回答「目录该有谁」**。
+   * tab 里的 app 从 `store` 的 `activeApp` 来，而 `store` 的目录是真发现出来的
+   * （`workbench/catalog.ts`：内建平台 app + 已安装 server 的 `tools[].uiResource`）。
+   * 目录怎么来是另一件事 —— 本组件只回答「给我一个 app，我怎么把它挂起来」。
    *
    * ## ⚠️ 为什么 `agentId` 必须有
    *

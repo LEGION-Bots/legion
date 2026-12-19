@@ -94,6 +94,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { getPendingDocsStore } from "$lib/document/pending.svelte";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
+  import { mcpStore } from "$lib/mcp/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
@@ -974,6 +975,11 @@ const drafts = createDraftStore();
       //    ⚠️ 读到之前 `wb.panePref.ready === false`，那个档位 effect 会直接 return
       //    —— 右栏保持默认收起（用户要的），不会拿未读到的默认值当真值。
       void wb.loadPanePref();
+
+      // ⭐ **已安装 MCP server**（阶段 1）—— 工作台目录里那些 MCP App 从它身上发现
+      //    （`wb` 的 `catalog` 是 `mcpStore.installed` 的 $derived）。不 await：
+      //    目录晚一拍到没关系，别挡住首屏。
+      void mcpStore.loadInstalled();
 
       // ②.5 ⭐ **平台模块的数据变更接线**（Rust → 前端）
       //

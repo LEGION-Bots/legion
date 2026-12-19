@@ -86,13 +86,13 @@ describe("工作台目录 —— 结构约束", () => {
     ).toEqual([]);
   });
 
-  it("⚠️ 今天目录里没有 MCP app ⇒ 下面那条闸门**没有对象**（有的话就红，接回来）", () => {
+  it("⚠️ `WORKBENCHES` 常量里没有 MCP app（MCP App 已改成从 catalog.ts 发现，不手写）", () => {
     const mcpApps = WORKBENCHES.filter((w) => w.mount?.kind === "mcp").map((w) => w.id);
     expect(
       mcpApps,
-      "\n目录里出现 MCP app 了。\n" +
-        "⇒ 请把「挂载工具必须是**读**操作」那条闸门留在下面那个循环里（它一直在），\n" +
-        "   并把本条用例删掉（它存在的唯一意义就是提醒这件事）。\n",
+      "\n`WORKBENCHES` 只是**内建平台 app** 的常量了（阶段 1 2026-12-19）。\n" +
+        "MCP App 由 `catalog.ts` 的 `catalogOf()` 从已安装 server 的 `tools[].uiResource` 发现\n" +
+        "（闸门在 `catalog.test.ts`）—— 别再手写回这个常量里。\n",
     ).toEqual([]);
   });
 
@@ -166,8 +166,10 @@ describe("内建 app 的卡片文案走 i18n（#1555）", () => {
  *
  * **判据：挂载 = 打开看一眼，它不该产生副作用。**
  *
- * ⚠️ 这条约束**没法从类型上表达**（它是个字符串），所以用测试守住。
- * ⚠️ 今天目录里没有 MCP app ⇒ 这个循环空跑。上面那条用例盯着这件事。
+ * ⚠️ 2026-12-19（阶段 1）：MCP App 改成从已安装 server 的 `tools[].uiResource`
+ * **发现**（`catalog.ts`），`WORKBENCHES` 只剩内建平台 app ⇒ 这个循环只对那两条跑，
+ * 对发现的 MCP App 不适用（工具是 server 声明的 UI 入口，不是我们挑的）。
+ * 下面还有一条专门钉住「`WORKBENCHES` 里不许再出现 mcp 条目」。
  */
 describe("工作台目录 —— 挂载不许有副作用", () => {
   it("每个 mcp 型 app 的挂载工具都不是写操作", () => {

@@ -78,18 +78,23 @@
       }
 
       if (event.data && event.data.method === RESOURCE_READY) {
+        // CSP → Host 已经把 `<meta http-equiv="Content-Security-Policy">` 插进 HTML（lib/workbench/csp.ts）
         const { html, sandbox, permissions } = event.data.params ?? {};
         // 允许宿主按资源元数据覆盖内层沙箱属性 / 权限
         if (typeof sandbox === "string") inner.setAttribute("sandbox", sandbox);
-        if (permissions && Array.isArray(permissions)) {
-          // 权限 → iframe `allow` 属性（骨架期先只处理常见几个）
+        // permissions 是 ext-apps 规范的对象形状（`{ camera: {}, clipboardWrite: {} }`）：
+        // 键存在 = 要这个权限。
+        if (permissions && typeof permissions === "object" && !Array.isArray(permissions)) {
           const map = {
             camera: "camera",
             microphone: "microphone",
             geolocation: "geolocation",
             clipboardWrite: "clipboard-write",
           };
-          const allow = permissions.map((p) => map[p]).filter(Boolean).join("; ");
+          const allow = Object.keys(map)
+            .filter((k) => permissions[k])
+            .map((k) => map[k])
+            .join("; ");
           if (allow) inner.setAttribute("allow", allow);
         }
         if (typeof html === "string") {

@@ -28,10 +28,16 @@
  *   `bus.emit(...)`，去 `lib/events/wire.ts` 接线（唯一知道"谁关心什么"的地方）。见 docs/design.md D13。
  */
 
-import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { AppBridge, PostMessageTransport, buildAllowAttribute } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
+import type {
+  McpUiResourceCsp,
+  McpUiResourceMeta,
+  McpUiResourcePermissions,
+} from "$lib/ipc/contract";
+import { toSpecPermissions, withCspMeta } from "./csp";
 
 /**
  * 宿主身份 —— **工作台 View 看到的「我是被谁加载的」**（MCP 标准 `Implementation`）。
@@ -194,16 +200,17 @@ export async function connectServer(
   return { id, tools: view.tools.map((t) => t.name), uiTools };
 }
 
-/** 读 UI 资源（`ui://` → 打包好的 HTML）。这才是 View 的正确来源。 */
+/** 读 UI 资源（`ui://` → 打包好的 HTML）—— 连同 `_meta.ui`（csp / permissions）。这才是 View 的正确来源。 */
 export async function readUiResource(
   conn: ServerConnection,
   uri: string,
   emit: HostEmit = () => {},
-): Promise<string> {
+): Promise<{ html: string; meta: McpUiResourceMeta | null }> {
   const log = logVia(emit);
   log(`② 读 UI 资源 ${uri} …（**这一步也在 Rust 侧**）`);
   // ⭐ 这就是「host 要交给 iframe 的那份 HTML」—— Rust 读好、经 IPC 递过来。
-  const { html } = await ipc.call("readMcpUiResource", { id: conn.id, uri });
+  //    `meta` 是 `contents[0]._meta.ui`（csp / permissions / prefersBorder）。
+  const { html, meta } = await ipc.call("readMcpUiResource", { id: conn.id, uri });
   // ⚠️ 别用 `html.length` —— 那是 **UTF-16 码元数**，不是字节数。
   //
   // 实测（2026-11-02）：一个 HTML 文件 10987 字节，
@@ -214,7 +221,7 @@ export async function readUiResource(
   // ⇒ 判据：**数字是真的，但标签解释错了，比数字错更难查**。
   //   要么算真字节，要么把标签写对。这里选算真字节（能跟 `wc -c` 直接对账）。
   log(`   ✓ ${byteLength(html)} 字节（${html.length} 字符）`);
-  return html;
+  return { html, meta: meta ?? null };
 }
 
 /**
@@ -352,7 +359,14 @@ export function createBridge(
  */
 export type ViewSource =
   | { kind: "url"; url: string }
-  | { kind: "html"; html: string };
+  | {
+      kind: "html";
+      html: string;
+      /** `_meta.ui.csp` —— 由 [`withCspMeta`] 注入成 `<meta http-equiv>`（没给 ⇒ 默认拒外网） */
+      csp?: McpUiResourceCsp | null;
+      /** `_meta.ui.permissions`（布尔形态，见 contract.ts）—— 翻成 iframe 的 `allow` 属性 */
+      permissions?: McpUiResourcePermissions | null;
+    };
 
 /**
  * 算出**沙箱容器的地址** —— 跟宿主**不同源**的那一个。
@@ -507,9 +521,17 @@ export async function attachView(
     await ready;
 
     await bridge.connect(new PostMessageTransport(win, win));
+    // ⭐ CSP 注入（阶段 1）：把 `_meta.ui.csp` 拼成 `<meta http-equiv>` 插在 HTML 最前面。
+    //   没声明 ⇒ 默认拒外网（见 csp.ts）。
+    const htmlWithCsp = withCspMeta(view.html, view.csp);
     // 同上：用真字节数，别用 `.length`
-    log(`④ 把 ${byteLength(view.html)} 字节 HTML 交给沙箱（它写进内层 iframe）…`);
-    await bridge.sendSandboxResourceReady({ html: view.html });
+    log(`④ 把 ${byteLength(htmlWithCsp)} 字节 HTML 交给沙箱（它写进内层 iframe）…`);
+    const perms = toSpecPermissions(view.permissions);
+    await bridge.sendSandboxResourceReady({
+      html: htmlWithCsp,
+      // 没要权限就不带这个字段（别传 undefined 进 schema）
+      ...(perms ? { permissions: perms } : {}),
+    });
 
     await initialized;
     log("   ✓ 隔离成立：View 跑在独立源里，够不到宿主 DOM");
@@ -526,7 +548,11 @@ export async function attachView(
     log(`④ ⚠️ 没有独立源可用 ⇒ 退到 srcdoc（**同源，隔离不成立**）`);
     // ⚠️ TODO(隔离)：tauri 环境下没有第二个别名 ⇒ 这里是裸奔的。
     //    生产要真隔离，得给沙箱一个自己的源（本地端口 / 自定义协议）—— 待设计。
-    iframe.srcdoc = view.html;
+    // ⭐ CSP 照样注入：至少「连哪些外网域名」还是按 `_meta.ui.csp` 卡死的。
+    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    const allow = buildAllowAttribute(toSpecPermissions(view.permissions));
+    if (allow) iframe.setAttribute("allow", allow);
+    iframe.srcdoc = withCspMeta(view.html, view.csp);
   }
 
   await initialized;

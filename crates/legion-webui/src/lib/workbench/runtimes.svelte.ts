@@ -213,7 +213,7 @@ export function createWorkbenchRuntimes() {
             ),
           );
         }
-        const html = await readUiResource(conn, uiTool.resourceUri, emit);
+        const { html, meta } = await readUiResource(conn, uiTool.resourceUri, emit);
         if (cancelled) return;
 
         // ⭐ 版本号走 IPC（#365）—— 全仓只有这一条路，**没有构建期宏了**。
@@ -235,7 +235,18 @@ export function createWorkbenchRuntimes() {
 
         // ⭐ 传 `conn`（不是 `conn.client` —— MCP client 现在在 Rust 了）
         const bridge = createBridge(conn, emit, version);
-        await attachView(bridge, el, { kind: "html", html }, emit);
+        await attachView(
+          bridge,
+          el,
+          {
+            kind: "html",
+            html,
+            // ⭐ 阶段 1：`_meta.ui` 一路交给沙箱（CSP 注入 + allow 属性）
+            csp: meta?.csp,
+            permissions: meta?.permissions,
+          },
+          emit,
+        );
         if (cancelled) return;
 
         await feedTool(conn, bridge, target.tool, {}, emit);
