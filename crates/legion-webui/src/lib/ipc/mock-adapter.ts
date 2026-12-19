@@ -2,6 +2,17 @@ import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_GLB, MOCK_DO
 import { todoMockHandlers } from "../todo/mock";
 import { scheduleMockHandlers } from "../schedule/mock";
 import { messagesMockHandlers } from "../messages/model";
+// ⭐ 宣传片演示夹具（`?promo=1`，2026-12-19）—— 一套专门为对外演示写的人设。
+//    开关在 `promoActive()`（查 `location.search`）；非浏览器环境永远 false ⇒ 原夹具不变。
+import {
+  PROMO_ACCOUNT,
+  PROMO_CHIEF_ID,
+  PROMO_GROWTH,
+  promoActive,
+  promoAgents,
+  promoDiscovered,
+  promoTurns,
+} from "./promo-fixture";
 import { processesMockHandlers } from "../processes/mock";
 import { providersMockHandlers } from "../providers/mock";
 import {
@@ -84,7 +95,7 @@ export const mockConfig = {
    *
    * ⚠️ 改完要刷新页面：启动时的「选谁」只在 `loadAgents` 那一次读它。
    */
-  chief: "er" as string | null,
+  chief: (promoActive() ? PROMO_CHIEF_ID : "er") as string | null,
   /**
    * ⭐ 「开源许可」清单的假结局（#1587）。
    *
@@ -845,6 +856,10 @@ export const mockHandlers: MockHandlers = {
    * 而多一份曲线实现是**真的真**的漂移风险。两害相权。
    */
   agentGrowth: async () => {
+    // ⭐ 宣传片夹具（`?promo=1`）：每条都有等级（演员表里按 `10n²` 算好的）。
+    if (promoActive()) {
+      return mockDiscovered.map((a) => ({ id: a.id, growth: PROMO_GROWTH[a.id] ?? null }));
+    }
     /** 136 条 → Lv.3（地板 90 / 天花板 160 / 还差 24） */
     const adai = {
       count: 136,
@@ -2927,6 +2942,9 @@ const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
     };
   }
 
+  // ⭐ 宣传片夹具（`?promo=1`）：已登录的演示账户（见 `promo-fixture.ts` 的 `PROMO_ACCOUNT`）
+  if (promoActive()) return { ...PROMO_ACCOUNT };
+
   const low = mode === "low";
   return {
     signedIn: true,
@@ -2968,6 +2986,16 @@ let MOCK_IDENTIFIER: string | null = null;
 if (typeof location !== "undefined" && new URLSearchParams(location.search).get("signedIn") === "1") {
   MOCK_SIGNED_IN = true;
   MOCK_IDENTIFIER = "paxc@legion.local";
+}
+
+// ⭐ 宣传片夹具（`?promo=1`）—— **冷启动就是已登录**。
+//
+// 不带这一条的话左下角那条永远写着「未登录」（`MOCK_SIGNED_IN` 的初值是 false）——
+// 对外演示里「未登录」那三个字比假名字更抢眼。
+// 同上：release 不走 mock adapter，这个 URL 参数在生产里无效。
+if (promoActive()) {
+  MOCK_SIGNED_IN = true;
+  MOCK_IDENTIFIER = PROMO_ACCOUNT.email;
 }
 
 
@@ -3298,7 +3326,9 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
  * ⚠️ 这里的 id 与 `$lib/workbench/fixtures` 的 agent id **必须一致** ——
  * 因为消息是按 agent id 取的。两处对不上，切 agent 就会拿到空历史。
  */
-export const mockAgents: Agent[] = [
+export const mockAgents: Agent[] = promoActive()
+  ? promoAgents()
+  : [
   {
     id: "adai",
     name: "阿呆",
@@ -3354,7 +3384,9 @@ const MOCK_AVATARS: Record<string, AvatarSpec> = {
   },
 };
 
-const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
+const mockDiscovered: DiscoveredAgent[] = promoActive()
+  ? promoDiscovered()
+  : mockAgents.map((a, i) => ({
   id: a.id,
   name: a.name,
   home: `${MOCK_PROFILES_ROOT}/${a.id}`,
@@ -3448,7 +3480,9 @@ function withModelPrefs(a: DiscoveredAgent): DiscoveredAgent {
  * - 工具结果靠 `toolCallId` 配回 → 验配对（不按 name）
  * - `er` 最后一轮**只有 user 没有 assistant** → 验「问了没答」不产出空 turn
  */
-export const mockTurns: Record<string, StoredTurn[]> = {
+export const mockTurns: Record<string, StoredTurn[]> = promoActive()
+  ? promoTurns()
+  : {
   adai: [
     {
       id: "adai#1",

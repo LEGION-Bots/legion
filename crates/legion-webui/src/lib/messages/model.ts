@@ -12,6 +12,9 @@
  * `"legion"`；将来云端公告若以别的 channel 落进同一张表，前端靠这个字段
  * 区分来源，**不用改 contract**。本模块现在不实现任何入站通道。
  */
+// ⭐ 宣传片演示夹具（`?promo=1`，2026-12-19）—— 见 `../ipc/promo-fixture.ts` 的 `promoInbox()`。
+import { promoActive, promoInbox, promoInboxBodies } from "../ipc/promo-fixture";
+
 /** 卡片渲染用的形状：后端字段 + 前端固化的 isNew 快照。 */
 export type FreshMessage = UserInboxMessage & { isNew: boolean };
 
@@ -129,7 +132,11 @@ const SEED: UserInboxMessage[] = [
 // i18n-exempt-end
 
 /** 快通道读的消息（模块级，跟 schedule/todo mock 同构）。 */
-let messages: UserInboxMessage[] = [...SEED];
+const seedMessages = promoActive() ? promoInbox() : SEED;
+let messages: UserInboxMessage[] = [...seedMessages];
+
+/** 全文——默认夹具的 + promo 夹具的（`promoActive()` 时两份合起来，id 不撞）。 */
+const PROMO_BODIES: Record<string, string> = promoActive() ? promoInboxBodies() : {};
 
 // i18n-exempt-start: 模拟 agent 落进 user 收件箱的样本正文（数据，不是界面文案）
 //
@@ -163,12 +170,12 @@ export function messagesMockDetail(messageId: string): UserInboxDetail | null {
   const m = messages.find((x) => x.id === messageId);
   if (!m) return null;
   const { snippet: _snippet, ...head } = m;
-  return { ...head, bodyText: MOCK_BODIES[messageId] ?? null };
+  return { ...head, bodyText: MOCK_BODIES[messageId] ?? PROMO_BODIES[messageId] ?? null };
 }
 
 /** 单测/HMR 复位用。 */
 export function resetMessagesMock(): void {
-  messages = [...SEED];
+  messages = [...seedMessages];
 }
 
 /** 快通道 mock 的 handler 集合（供 mock-adapter 挂接）。 */
