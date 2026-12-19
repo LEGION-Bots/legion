@@ -49,6 +49,35 @@ describe("mcpWorkbenches —— 从已安装 server 的 UI 工具发现", () => 
     expect(apps[0].nameKey).toBeUndefined();
   });
 
+  it("⭐ 副行 `desc` 用入口工具 description 的首行（不是 `serverId · 工具名`）", () => {
+    const s = server({
+      id: "excalidraw",
+      name: "Excalidraw",
+      tools: [
+        {
+          ...uiTool("create_view"),
+          description:
+            "Renders a hand-drawn diagram using Excalidraw elements.\nElements stream in one by one.\nCall read_me first.",
+        },
+      ],
+    });
+    const [app] = mcpWorkbenches([s]);
+    expect(app.desc).toBe("Renders a hand-drawn diagram using Excalidraw elements.");
+    // `src` 不变（技术身份，tooltip 用）
+    expect(app.src).toBe("excalidraw · create_view");
+  });
+
+  it("⚠️ description 没给 / 全空白 ⇒ 不填 desc（appDescOf 退回 src）—— 不编", () => {
+    const s1 = server({ id: "x", name: "X", tools: [uiTool("ok")] });
+    const s2 = server({
+      id: "y",
+      name: "Y",
+      tools: [{ ...uiTool("ok"), description: "  \n  " }],
+    });
+    expect(mcpWorkbenches([s1])[0].desc).toBeUndefined();
+    expect(mcpWorkbenches([s2])[0].desc).toBeUndefined();
+  });
+
   it("一个 server 多个 UI 工具 ⇒ 每个一条，名字带上工具名（tab 上分得清）", () => {
     const s = server({
       id: "multi",
