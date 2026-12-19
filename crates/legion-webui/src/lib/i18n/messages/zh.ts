@@ -568,8 +568,19 @@ export const zh = {
     needsMount: "这个工作台还没有对应的 MCP server —— 目录里的占位，不是能用的应用",
     /** 住户：还没选中会话（新装 / profiles 目录空） */
     needsAgent: "还没有选中会话 —— 工作台实例是按会话各一份的，先选一个伙伴",
-    /** 住户：连接中（连 server → 读 ui:// → 握手） */
-    connecting: "连接中…",
+    /**
+     * 住户：全屏加载遮罩里的那句话（#1627）—— 煊的口径是「学浏览器」
+     * （连 server → 读 ui:// → 握手 → 首次喂数据 都算在内）
+     */
+    appLoading: (name: string) => `正在加载 ${name}…`,
+    /**
+     * 住户空态（#1627 A）：入口工具要必填参数、又没种子 ⇒ 宿主**不拿 `{}` 去撞 server**，
+     * 自己画空态（`ResidentState`）。标题用 app 的名字，正文告诉人该怎么把它填上。
+     */
+    appEmptyTitle: (name: string) => `${name} 还没有内容`,
+    appEmptyDetail: (tool: string) => `在对话里让伙伴调一次 ${tool}，内容就会出现在这里。`,
+    /** 住户错误态（#1627 B）：人话标题；原话单独一行在下面（不吞细节） */
+    appErrorTitle: (name: string) => `${name} 没能打开`,
     /** 投屏 app：正在 attach 浏览器 / 起帧源 */
     castStarting: "正在接上浏览器画面…",
     /** 投屏 app：还没起流时的空态 */

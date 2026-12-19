@@ -43,6 +43,7 @@
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
   import CastApp from "./CastApp.svelte";
+  import ResidentState from "./ResidentState.svelte";
 
   interface Props {
     app: Workbench;
@@ -83,6 +84,19 @@
    * 在 effect 里读它就成环（`runtimes.svelte.ts` 文件头写着这条）。
    */
   const session = $derived(agentId ? runtimes.get(agentId, app.id) : null);
+
+  /**
+   * 宿主盖层该画哪一种（#1627）—— `null` = 没遮罩（`ready`，界面归 App）。
+   *
+   * ⚠️ `idle` / `connecting` 都算 loading：`idle` 是 `sync()` 还没跑（`$effect` 不在
+   *    SSR 里跑；真浏览器里也就是第一帧）—— 把它也当「不是 ready」才会一闪灰。
+   */
+  const phase = $derived.by((): "loading" | "empty" | "error" | null => {
+    const s = session?.status;
+    if (s === "ready") return null;
+    if (s === "empty" || s === "error") return s;
+    return "loading";
+  });
 
   /**
    * `data-status` 的值 —— **只给测试 / 排查看的一个字**。
@@ -143,14 +157,19 @@
         <iframe bind:this={frame} title={appNameOf(app)} class="rs-frame"></iframe>
       </div>
 
-      {#if session?.status !== "ready"}
-        <div class="rs-status" data-testid="dock-resident-status">
-          {#if session?.status === "error"}
-            <p class="rs-err">{session.message}</p>
-          {:else}
-            <p class="rs-hint">{t().dock.connecting}</p>
-          {/if}
-        </div>
+      <!--
+        ⭐ 宿主盖在 iframe 上的状态页（#1627）—— 全屏 loading / 空态 / 错误。
+        ⚠️ `ready` 时一个都不画（`phase === null`）：界面归 App。
+      -->
+      {#if phase}
+        <ResidentState
+          {phase}
+          name={appNameOf(app)}
+          badge={app.badge}
+          icon={app.icon}
+          tool={target?.tool}
+          message={session?.message}
+        />
       {/if}
     {/if}
   {/if}
@@ -178,34 +197,6 @@
     width: 100%;
     border: 0;
     background: var(--pane);
-  }
-
-  /**
-   * ⚠️ 浮在 iframe 上面（不是挤掉它）：`sync()` 已经在往里投内容了，
-   * 挪走 iframe 会让这一帧的握手白做。
-   */
-  .rs-status {
-    position: absolute;
-    left: var(--sp-4);
-    right: var(--sp-4);
-    top: var(--sp-3);
-    padding: var(--sp-2);
-    background: var(--pane);
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius-sm);
-  }
-
-  .rs-hint {
-    margin: 0;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  .rs-err {
-    margin: 0;
-    font-size: var(--fs-meta);
-    color: var(--danger);
-    white-space: pre-wrap;
   }
 
   .rs-needs {

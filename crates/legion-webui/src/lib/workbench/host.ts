@@ -67,7 +67,49 @@ export type UiTool = {
   title?: string;
   /** View 的 HTML 资源地址（`ui://...`） */
   resourceUri: string;
+  /**
+   * ⭐ 入口工具 `inputSchema.required` 里的字段名（没写 / 写坏了 ⇒ `[]`）。
+   *
+   * ## 宿主为什么需要它（#1627 A）
+   *
+   * 启动台点开 App 时宿主拿 `{}` 去调入口工具（`feedTool`）。Excalidraw 的
+   * `create_view` 要求 `elements` 必填 ⇒ `{}` 必被 server 回 `-32602` ⇒ App
+   * 永远拿不到数据 ⇒ 整片灰（真机现象：「点开 Excalidraw白板 → 灰屏」）。
+   *
+   * ⇒ `required` 非空（而 `{}` 一个必填都没给）时**别去撞 server** ——
+   * 宿主自己画空态（`DockResident` → `ResidentState`）。
+   *
+   * ⚠️ 别指望「让 server 建个空板」绕过去：`create_view({elements:"[]"})` 是回成功，
+   *    但 App 挂画布的条件里还有 `elements.length > 0` ⇒ 空板照样灰。
+   */
+  required: string[];
 };
+
+/**
+ * 无种子时宿主该走哪条路（#1627 A）—— **纯函数**，sync() 与单测共用这一份判据。
+ *
+ * | 情况 | 走哪条 | 为什么 |
+ * |---|---|---|
+ * | 有种子（对话里真调过） | `seed` | 推那次真调用（`pushToolCall`，不调 server）|
+ * | 没种子 + 入口工具要必填参数 | `empty` | 拿 `{}` 去撞只会换回 `-32602` ⇒ 宿主画空态 |
+ * | 没种子 + `required` 为空 | `feed` | 老路：拿 `{}` 调一次（有些 App 的入口工具无必填）|
+ */
+export function feedPlan(hasSeed: boolean, required: readonly string[]): "seed" | "empty" | "feed" {
+  if (hasSeed) return "seed";
+  return required.length > 0 ? "empty" : "feed";
+}
+
+/**
+ * 从工具的 `inputSchema` 里取 `required`（字段名数组）；没有 / 写坏了 ⇒ `[]`。
+ *
+ * ⚠️ `inputSchema` 在契约里是 `unknown`（外部 server 说了算）—— 按原样解析，
+ *    别假设它一定是对象 / `required` 一定是数组。
+ */
+export function requiredOf(schema: unknown): string[] {
+  if (!schema || typeof schema !== "object") return [];
+  const r = (schema as { required?: unknown }).required;
+  return Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [];
+}
 
 /**
  * 到一个 MCP server 的**连接**（⭐ 2026-10-16 起：**前端不持 MCP client 了**）。
@@ -190,7 +232,12 @@ export async function connectServer(
   //    前端不再自己调 `getToolUiResourceUri`（少一个要跟协议对齐的地方）。
   const uiTools: UiTool[] = view.tools
     .filter((t) => t.uiResource)
-    .map((t) => ({ name: t.name, resourceUri: t.uiResource as string }));
+    .map((t) => ({
+      name: t.name,
+      resourceUri: t.uiResource as string,
+      // ⭐ 入口工具的必填参数（#1627 A）：无种子时宿主靠它判断「能不能拿 {} 去代调」
+      required: requiredOf(t.inputSchema),
+    }));
 
   log(
     `   ✓ 连上（${view.status}），${view.tools.length} 个工具，其中带 UI 的 ${uiTools.length} 个：` +
@@ -275,6 +322,50 @@ export const DISPLAY_OF: Record<
 };
 
 /**
+ * ⭐ 握手之后**定时重发**的时机（毫秒）—— #1627 C 的兜底。
+ *
+ * ## 为什么必须重发（真根因，读代码得出）
+ *
+ * 规范里**没有**「App 的 handler 已注册」这个信号。真 Excalidraw 的 bundle 在
+ * `useApp()` 的 `connect()` resolve **之后**才挂 `<M app={app}>`，而
+ * `ontoolinput` / `ontoolresult` / `onhostcontextchanged` 是在那之后的 `useEffect`
+ * 里赋值的 —— 那时 `ui/notifications/initialized` 已经发出去了。
+ * ext-apps 的 App 类把 toolinput / toolresult 列为 `ONE_SHOT_EVENTS`（**不缓存**）
+ * ⇒ 宿主在 initialized 当场推的那一条直接丢（有种子也灰屏，`#1627` C）。
+ *
+ * ⇒ 按这几个时刻再推一遍。时间点是经验值：足够覆盖 React 首次 effect（＋首次
+ * IPC 往返），又不至于刷屏。
+ */
+export const RESEND_DELAYS_MS = [150, 500, 1500] as const;
+
+/**
+ * 按 `delays` 定时重跑 `fn`；返回**取消函数**。
+ *
+ * ⚠️ `onError` 必填 —— 调用方自己决定推到哪儿（日志 / emit），不许静默吞。
+ * ⚠️ 调用方 dispose 时调返回的取消函数：定时器不该打在已经卸掉的 bridge 上。
+ */
+export function resendLater(
+  fn: () => void | Promise<void>,
+  opts: { onError: (e: unknown) => void; delays?: readonly number[] },
+): () => void {
+  const timers = (opts.delays ?? RESEND_DELAYS_MS).map((ms) =>
+    setTimeout(() => {
+      try {
+        const r = fn();
+        if (r && typeof (r as Promise<void>).catch === "function") {
+          void (r as Promise<void>).catch(opts.onError);
+        }
+      } catch (e) {
+        opts.onError(e);
+      }
+    }, ms),
+  );
+  return () => {
+    for (const id of timers) clearTimeout(id);
+  };
+}
+
+/**
  * ③ 建 bridge 并**注册好全部 handler**（必须在 `connect()` 之前）。
  *
  * 官方注释原话：*"The view can start sending requests immediately after the
@@ -298,6 +389,7 @@ export function createBridge(
   version: string,
   surface: HostSurface,
   styles: McpUiStyles = readHostStyles(),
+  signal?: AbortSignal,
 ) {
   const log = logVia(emit);
   const hostInfo: HostInfo = { name: "legion", version };
@@ -402,12 +494,25 @@ export function createBridge(
   //
   // 用 addEventListener("initialized")（多监听器）：attachView 还挂着
   // `bridge.oninitialized` 那个单处理器，用 setter 会把先前那个顶掉（SDK 会 warn）。
+  //
+  // ⚠️ 现在不只推一次，而是**定时重发**（#1627 C）：Excalidraw 的
+  //    `onhostcontextchanged` 也是 `connect()` 之后才注册的 ⇒ initialized 当场
+  //    那一条会丢（SDK 的 ONE_SHOT_EVENTS 不缓存）。见 `RESEND_DELAYS_MS`。
   bridge.addEventListener("initialized", () => {
-    void Promise.resolve(
-      bridge.sendHostContextChange({ displayMode: display.displayMode }),
-    ).catch((e: unknown) =>
-      log(`   ✗ 推 displayMode 失败：${e instanceof Error ? e.message : String(e)}`),
-    );
+    const pushDisplayMode = () => {
+      if (signal?.aborted) return;
+      void Promise.resolve(
+        bridge.sendHostContextChange({ displayMode: display.displayMode }),
+      ).catch((e: unknown) =>
+        log(`   ✗ 推 displayMode 失败：${e instanceof Error ? e.message : String(e)}`),
+      );
+    };
+    pushDisplayMode();
+    const stop = resendLater(pushDisplayMode, {
+      onError: (e) =>
+        log(`   ✗ 重发 displayMode 失败：${e instanceof Error ? e.message : String(e)}`),
+    });
+    signal?.addEventListener("abort", stop, { once: true });
   });
   bridge.onloggingmessage = (params) => {
     // ⚠️ 这条是**给人和运维**的（console/file/monitoring），不是给模型的（D12 §6）
@@ -644,6 +749,21 @@ export async function attachView(
  *   - `tool-input` 发**空参数** `{}`（标准没说必须非空）
  *   - 照样调一次工具、把结果发过去（否则 View 拿不到数据 = 停在 Loading）
  */
+/**
+ * `CallToolResult.isError === true` ⇒ 返回它的正文（给人看的原话）；否则 `null`。
+ *
+ * ⚠️ `isError` 在 MCP 里是**业务失败**（工具跑了、结果是错），走的是**正常返回**
+ * 路径（Rust 侧 `client.rs` 的 `call_tool` 原样透传 JSON，不当 Err）——
+ * 所以调用方只能自己看它。`#1627` B：不看它 = 把错标成 `ready`。
+ */
+export function toolErrorOf(result: unknown): string | null {
+  if (!result || typeof result !== "object") return null;
+  const r = result as { isError?: unknown; content?: unknown };
+  if (r.isError !== true) return null;
+  const text = textOf(r.content).trim();
+  return text || "MCP 工具返回了 isError（没有说明文字）";
+}
+
 export async function feedTool(
   conn: ServerConnection,
   bridge: AppBridge,
@@ -661,6 +781,13 @@ export async function feedTool(
     tool: toolName,
     args,
   });
+  // ⭐ `isError` 不能当成成功（#1627 B）：以前不看它，状态照样标 `ready`
+  //    ⇒ 界面上是一块灰加一个「连接中…」也没有、错误也没有。
+  const err = toolErrorOf(result);
+  if (err) {
+    log(`   ✗ 工具回了 isError：${err.slice(0, 200)}`);
+    throw new Error(err);
+  }
   bridge.sendToolResult(result as never);
   log("   ✓ 已推送 tool-result");
 }
@@ -687,8 +814,10 @@ export function pushToolCall(
   args: Record<string, unknown>,
   result: unknown,
   emit: HostEmit = () => {},
+  opts: { quiet?: boolean } = {},
 ): void {
-  const log = logVia(emit);
+  // `quiet`：定时重发（#1627 C）时用 —— 同一条已经记过一次日志，别刷屏
+  const log = opts.quiet ? () => {} : logVia(emit);
   log(`⑤ 喂数据（对话里那次调用，不重调）：args ${JSON.stringify(args).length} 字符`);
   bridge.sendToolInput({ arguments: args });
   bridge.sendToolResult(result as never);

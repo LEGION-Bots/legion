@@ -26,6 +26,8 @@ import {
   createBridge,
   feedTool,
   pushToolCall,
+  resendLater,
+  feedPlan,
   type HostEmit,
   type HostEvent,
   type ServerConnection,
@@ -36,7 +38,16 @@ import type { ToolSeed } from "./app-seed";
 import { t } from "$lib/i18n/index.svelte";
 import { ipc } from "$lib/ipc";
 
-export type SessionStatus = "idle" | "connecting" | "ready" | "error";
+/**
+ * 运行态：
+ * - `connecting` 连 server → 读 ui:// → 握手 → 首次喂数据；
+ * - `ready` 数据已推给 App（界面才归 App）；
+ * - `empty` ⭐ **宿主画的空态**（#1627 A）：没种子、入口工具又要必填参数 ⇒
+ *   没拿 `{}` 去撞 server（那只会换回一个 `-32602`）。等对话里有一次真调用
+ *   （`setSeed`）就变 `ready`；
+ * - `error` 错了（连不上 / isError 等），`message` 是原话。
+ */
+export type SessionStatus = "idle" | "connecting" | "ready" | "empty" | "error";
 
 export type SessionState = {
   status: SessionStatus;
@@ -215,8 +226,20 @@ export function createWorkbenchRuntimes() {
     patch(key, { status: "connecting", message: undefined, logs: [] });
 
     let cancelled = false;
+    /**
+     * dispose 时 abort：定时重发（#1627 C，见 `RESEND_DELAYS_MS`）跟着停，
+     * 别把消息打在已经卸掉的 bridge / iframe 上。
+     */
+    const ac = new AbortController();
     const entry: { el: HTMLIFrameElement; dispose: () => void; bridge?: AppBridge; emit: HostEmit } =
-      { el, dispose: () => (cancelled = true), emit };
+      {
+        el,
+        dispose: () => {
+          cancelled = true;
+          ac.abort();
+        },
+        emit,
+      };
     live.set(key, entry);
 
     void (async () => {
@@ -264,7 +287,8 @@ export function createWorkbenchRuntimes() {
         // ⭐ 传 `conn`（不是 `conn.client` —— MCP client 现在在 Rust 了）
         // ⭐ 面 = `dock`（右栏 tab）：displayMode / availableDisplayModes 由面决定（host.ts 的 DISPLAY_OF）。
         //    dock 面 = fullscreen —— 这个 App 就是右栏里的主角，不是聊天气泡里的一段 inline。
-        const bridge = createBridge(conn, emit, version, "dock");
+        // ⭐ `ac.signal`：dispose 后定时重发（#1627 C）跟着停
+        const bridge = createBridge(conn, emit, version, "dock", undefined, ac.signal);
         await attachView(
           bridge,
           el,
@@ -281,12 +305,33 @@ export function createWorkbenchRuntimes() {
         // ⭐ 握手完成之后才登记 bridge（半路失败的 bridge 不该被 setSeed 推到）
         entry.bridge = bridge;
 
-        // ⭐ 有种子（对话里真调过这个入口工具）⇒ 推那次调用；没有 ⇒ 老路（拿 `{}` 调一次）。
+        // ⭐ 有种子（对话里真调过这个入口工具）⇒ 推那次调用；
+        //    没种子 + 入口工具有必填参数 ⇒ **不调 server**，宿主画空态（#1627 A）；
+        //    没种子 + `required` 为空 ⇒ 老路（拿 `{}` 调一次，别的 App 靠这条）。
         //    ⚠️ 种子在这里**现读**（不是 sync 开头抓的）：等连接的这段时间里
         //       `setSeed` 可能刚好把种子放进来。
         const seed = seeds.get(key);
-        if (seed) {
+        const plan = feedPlan(!!seed, uiTool.required);
+        if (plan === "seed" && seed) {
           pushToolCall(bridge, seed.args, seed.result, emit);
+          // ⭐ 重发（#1627 C）：`ontoolresult` 是 App 握手**之后**才注册的（Excalidraw
+          //    在 `connect()` resolve 后的 `useEffect` 里赋值）⇒ initialized 当场推的那条会丢。
+          const stop = resendLater(
+            () => pushToolCall(bridge, seed.args, seed.result, emit, { quiet: true }),
+            {
+              onError: (e) =>
+                emit({
+                  type: "log",
+                  text: `✗ ${e instanceof Error ? e.message : String(e)}`,
+                }),
+            },
+          );
+          ac.signal.addEventListener("abort", stop, { once: true });
+        } else if (plan === "empty") {
+          // ⭐ 拿 `{}` 去调一个必填参数没给的入口工具，server 必回 `-32602`
+          //    （Excalidraw `create_view` 的 `elements`）—— 不去撞，直接告诉人
+          patch(key, { status: "empty" });
+          return;
         } else {
           await feedTool(conn, bridge, target.tool, {}, emit);
         }
@@ -316,6 +361,8 @@ export function createWorkbenchRuntimes() {
     const entry = live.get(key);
     if (!entry?.bridge) return false;
     pushToolCall(entry.bridge, seed.args, seed.result, entry.emit);
+    // ⭐ 这次真调用把「空态」顶掉了 —— 遮罩要撤（`empty` → `ready`）
+    patch(key, { status: "ready" });
     return true;
   }
 
