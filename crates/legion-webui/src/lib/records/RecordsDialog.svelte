@@ -44,6 +44,7 @@
   import DayPicker from "./DayPicker.svelte";
   import ToolCallDrawer from "./ToolCallDrawer.svelte";
   import TurnDrawer from "./TurnDrawer.svelte";
+  import { CHAT_PAGE_SIZE, hasMoreChatPage, nextChatCursor } from "./paging";
 
   let { agentId, agentName, onClose }: {
     agentId: string;
@@ -124,12 +125,15 @@
     try {
       const rows = await ipc.call("agentGetMessages", {
         agentId,
-        limit: 100,
+        limit: CHAT_PAGE_SIZE,
         ...(q ? { q } : {}),
         ...(r ? { from: r.from, to: r.to } : {}),
       });
       chatItems = rows;
-      chatHasMore = rows.length >= 100;
+      // ⭐ 翻页游标：下一页的 `beforeSeq` = 本页**最后一条**的 cursor（新的在前）
+      //    以前这里漏了赋值 ⇒ `loadMoreChat` 第一行 `chatCursor === undefined` 直接返回
+      chatCursor = nextChatCursor(rows);
+      chatHasMore = hasMoreChatPage(rows);
     } catch (e) {
       // ⚠️ 失败要**如实说**，不能显示成「没有记录」
       chatError = String(e);
@@ -186,22 +190,27 @@
   }
 
   async function loadMoreChat() {
-    if (chatCursor === undefined) return;
+    // ⚠️ `chatLoading` 兼作**连点防线**：await 期间 chatCursor 还没推进，
+    //    连点两次会把同一页塞两遍。
+    if (chatCursor === undefined || chatLoading) return;
+    chatLoading = true;
     const q = chatQ.trim();
     const r = range;
     try {
       const rows = await ipc.call("agentGetMessages", {
         agentId,
         beforeSeq: chatCursor,
-        limit: 100,
+        limit: CHAT_PAGE_SIZE,
         ...(q ? { q } : {}),
         ...(r ? { from: r.from, to: r.to } : {}),
       });
       chatItems = [...chatItems, ...rows];
-      if (rows.length > 0) chatCursor = rows[rows.length - 1].cursor;
-      chatHasMore = rows.length >= 100;
+      chatCursor = nextChatCursor(rows);
+      chatHasMore = hasMoreChatPage(rows);
     } catch (e) {
       chatError = String(e);
+    } finally {
+      chatLoading = false;
     }
   }
 
