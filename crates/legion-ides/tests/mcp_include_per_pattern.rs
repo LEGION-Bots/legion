@@ -62,8 +62,13 @@ impl Harness {
                 id: "sw".to_string(),
                 name: "sw".to_string(),
                 tools_filter: platform_filter,
-                transport: McpTransport::InProcess {
-                    builtin: "stopwatch".to_string(),
+                transport: McpTransport::Stdio {
+                    command: "python3".to_string(),
+                    args: vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../legion-core/tests/fixtures/probe_mcp_server.py")
+                        .to_string_lossy()
+                        .to_string()],
+                    env: vec![],
                 },
             })
             .unwrap();
@@ -74,7 +79,7 @@ impl Harness {
             .capability("sw")
             .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
             .unwrap_or_default();
-        assert!(!all.is_empty(), "秒表该有工具，否则整批测试没对象");
+        assert!(!all.is_empty(), "夹具该有工具，否则整批测试没对象");
 
         let registry = Arc::new(Mutex::new(McpRegistry::new()));
         let toolset = ToolSet::new();
@@ -152,7 +157,7 @@ fn good_and_typo(all: &[String], prefix: &str) -> (String, String) {
     let good = all
         .iter()
         .find(|n| n.starts_with(prefix))
-        .unwrap_or_else(|| panic!("秒表该有 {prefix}* 的工具，实际 {all:?}"))
+        .unwrap_or_else(|| panic!("夹具该有 {prefix}* 的工具，实际 {all:?}"))
         .clone();
     let typo = format!("{good}d");
     (good, typo)
@@ -166,7 +171,7 @@ fn good_and_typo(all: &[String], prefix: &str) -> (String, String) {
 ///
 /// 1. **不能只断言「返回 Err」** —— 那被任何红满足（比如参数校验先炸）。
 /// 2. **不能断言「错误文本不含正确那个」（裸名）** —— 报错文案会列出全部可用工具，
-///    那段清单里**就有** `stopwatch_read` 这样的裸名 ⇒ 永远失败。adai 在
+///    那段清单里**就有** `probe_read` 这样的裸名 ⇒ 永远失败。adai 在
 ///    #1139 comment 21058 里指出了这条。
 ///
 /// 区别在**引号**：pattern 回显带引号（`{:?}`），可用工具清单是**裸名**（`join(", ")`）。
@@ -174,7 +179,7 @@ fn good_and_typo(all: &[String], prefix: &str) -> (String, String) {
 #[tokio::test]
 async fn include_里漏一个名字必须报错并点名是哪一个() {
     let h = Harness::new("typo", ToolFilter::default());
-    let (good, typo) = good_and_typo(&h.all, "stopwatch_st");
+    let (good, typo) = good_and_typo(&h.all, "probe_st");
 
     let err = h
         .attach(&format!("{good},{typo}"))
@@ -207,7 +212,7 @@ async fn include_里漏一个名字必须报错并点名是哪一个() {
 #[tokio::test]
 async fn 失败的_attach_不留注册表痕迹() {
     let h = Harness::new("dirty", ToolFilter::default());
-    let (good, typo) = good_and_typo(&h.all, "stopwatch_st");
+    let (good, typo) = good_and_typo(&h.all, "probe_st");
 
     let err = h.attach(&format!("{good},{typo}")).await.unwrap_err();
     assert!(err.contains(&typo), "{err}");
@@ -225,12 +230,12 @@ async fn 失败的_attach_不留注册表痕迹() {
 #[tokio::test]
 async fn 两个都对_照常挂上一个不多一个不少() {
     let h = Harness::new("ok2", ToolFilter::default());
-    let (a, _) = good_and_typo(&h.all, "stopwatch_st");
+    let (a, _) = good_and_typo(&h.all, "probe_st");
     let b = h
         .all
         .iter()
-        .find(|n| n.starts_with("stopwatch_re"))
-        .expect("秒表该有 read")
+        .find(|n| n.starts_with("probe_re"))
+        .expect("夹具该有 read")
         .clone();
 
     let out = h
@@ -255,11 +260,11 @@ async fn 两个都对_照常挂上一个不多一个不少() {
 async fn glob_一个_pattern_挂多个工具是正常的() {
     let h = Harness::new("glob", ToolFilter::default());
 
-    let out = h.attach("stopwatch_*").await.expect("glob 该成功");
+    let out = h.attach("probe_*").await.expect("glob 该成功");
     assert_eq!(
         out["tool_count"].as_u64(),
         Some(h.all.len() as u64),
-        "stopwatch_* 该挂上全部 {} 个：{out}",
+        "probe_* 该挂上全部 {} 个：{out}",
         h.all.len()
     );
     assert!(
@@ -295,10 +300,10 @@ async fn 平台域全挡_文案指向人的开关() {
         "platall",
         ToolFilter {
             include: vec![],
-            exclude: vec!["stopwatch_*".to_string()],
+            exclude: vec!["probe_*".to_string()],
         },
     );
-    let (good, _) = good_and_typo(&h.all, "stopwatch_st");
+    let (good, _) = good_and_typo(&h.all, "probe_st");
 
     let err = h.attach(&good).await.unwrap_err();
     assert!(err.contains("平台域 exclude"), "该说是平台域挡的：\n{err}");
@@ -320,15 +325,15 @@ async fn 平台域部分挡_也要点名是哪几个() {
         ToolFilter {
             include: vec![],
             // 挡掉 start / stop，放行 read / list
-            exclude: vec!["stopwatch_st*".to_string()],
+            exclude: vec!["probe_st*".to_string()],
         },
     );
-    let (start, _) = good_and_typo(&h.all, "stopwatch_st");
+    let (start, _) = good_and_typo(&h.all, "probe_st");
     let read = h
         .all
         .iter()
-        .find(|n| n.starts_with("stopwatch_re"))
-        .expect("秒表该有 read")
+        .find(|n| n.starts_with("probe_re"))
+        .expect("夹具该有 read")
         .clone();
 
     let err = h
@@ -359,12 +364,12 @@ async fn 平台域部分挡_也要点名是哪几个() {
 #[tokio::test]
 async fn 失败的_attach_不改上一次成功的规则() {
     let h = Harness::new("keepold", ToolFilter::default());
-    let (a, typo) = good_and_typo(&h.all, "stopwatch_st");
+    let (a, typo) = good_and_typo(&h.all, "probe_st");
     let b = h
         .all
         .iter()
-        .find(|n| n.starts_with("stopwatch_re"))
-        .expect("秒表该有 read")
+        .find(|n| n.starts_with("probe_re"))
+        .expect("夹具该有 read")
         .clone();
 
     // ① 先成功挂 2 个

@@ -1,5 +1,12 @@
 # 内置 MCP App —— 怎么设计
 
+> ⚠️⚠️ **已过期勿作依据（2026-12-19）** —— 煊拍板：**「内置 MCP App」设计废弃**。
+> MCP App **一定**是外部装进来的 MCP server（`ui://` 资源）；内建能力（`doc-viewer` / `browser-cast`）
+> 直接做成平台 app（Svelte 组件），不绕 MCP App。本文提到的 `legion-core/src/builtin/`、
+> `McpTransport::InProcess`、秒表样本均已从代码里删除。保留只为回溯当时的想法 —— **别照它开发**。
+>
+> 当前阶段的调研与计划见 issue #1617。
+
 > **这份文档管什么**：内置工作台（MCP App）**实现层**的判据 —— 什么算对、哪里会翻车。
 >
 > **不管什么**：为什么选 MCP Apps 标准 → [`design.md`](./design.md) D11；

@@ -1665,7 +1665,6 @@ export const en: Messages = {
       "Saved " + id + " (it's disabled — it will connect once you turn it on)",
     settingsFixedHint:
       "Name and owner can't change — editing either one makes it a different config. Add a new one for that.",
-    settingsInprocess: "This is an in-process builtin server — there is no config file to edit.",
     // ── Remove (#798's last piece) ──
     removeTitle: (name: string) => "Delete \"" + name + "\"?",
     removeWhat:

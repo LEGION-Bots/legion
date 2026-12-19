@@ -17,16 +17,21 @@ use legion_core::domain::mcp::{McpServerConfig, McpServerStatus, McpTransport};
 use legion_core::mcp::{spawn_start_all, start_all};
 use legion_core::McpManager;
 
-/// 内置 stopwatch —— 真握手、真 `tools/list`，但**不用**spawn 外部进程。
-fn builtin(id: &str) -> McpServerConfig {
+/// **真能起来**的测试夹具 server（python3 + `tests/fixtures/probe_mcp_server.py`）：
+/// 真握手、真 `tools/list`。（内置 MCP App 已于 2026-12-19 废弃，没有进程内内置 server 了。）
+fn runnable(id: &str) -> McpServerConfig {
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe_mcp_server.py");
     McpServerConfig {
         owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: id.to_string(),
         name: id.to_string(),
-        transport: McpTransport::InProcess {
-            builtin: "stopwatch".to_string(),
+        transport: McpTransport::Stdio {
+            command: "python3".to_string(),
+            args: vec![script.to_string_lossy().to_string()],
+            env: vec![],
         },
     }
 }
@@ -69,7 +74,7 @@ fn 一个起不来_其余照常起来() {
     let mut m = McpManager::new();
     // ⚠️ 顺序有讲究：坏的放**前面**，才能验「坏的不中断后面的」
     m.register(broken("aaa-broken")).expect("注册失败");
-    m.register(builtin("zzz-good")).expect("注册失败");
+    m.register(runnable("zzz-good")).expect("注册失败");
     let shared = shared(m);
 
     let report = start_all(&shared);
@@ -95,49 +100,38 @@ fn 一个起不来_其余照常起来() {
 #[test]
 fn 停用的不拉起来() {
     let mut m = McpManager::new();
-    let mut off = builtin("stopwatch-off");
+    let mut off = runnable("ok-off");
     off.enabled = false;
     m.register(off).expect("注册失败");
-    m.register(builtin("stopwatch-on")).expect("注册失败");
+    m.register(runnable("ok-on")).expect("注册失败");
     let shared = shared(m);
 
     let report = start_all(&shared);
 
-    assert_eq!(
-        report.disabled,
-        vec!["stopwatch-off".to_string()],
-        "{report:?}"
-    );
-    assert_eq!(
-        report.started,
-        vec!["stopwatch-on".to_string()],
-        "{report:?}"
-    );
+    assert_eq!(report.disabled, vec!["ok-off".to_string()], "{report:?}");
+    assert_eq!(report.started, vec!["ok-on".to_string()], "{report:?}");
     // 停用的那个必须**还是 Stopped** —— 不能「报告说跳过了，其实起了」
     assert!(
-        matches!(
-            status_of(&shared, "stopwatch-off"),
-            McpServerStatus::Stopped
-        ),
+        matches!(status_of(&shared, "ok-off"), McpServerStatus::Stopped),
         "停用的不该被起"
     );
 }
 
 /// ⭐ **幂等**：已经在跑的**不重建**。
 ///
-/// 这条不是优化，是**正确性** —— 有状态的 server（秒表）重建 = 清库，
+/// 这条不是优化，是**正确性** —— 有状态的 server 重建 = 清库，
 /// 表现是「我的表自己消失」。`start()` 原本就有这条短路，
 /// `start_all` 不能绕过它。
 #[test]
 fn 已经在跑的不重建() {
     let mut m = McpManager::new();
-    m.register(builtin("stopwatch")).expect("注册失败");
-    m.start("stopwatch").expect("第一次起不来");
+    m.register(runnable("ok")).expect("注册失败");
+    m.start("ok").expect("第一次起不来");
     let shared = shared(m);
 
     let report = start_all(&shared);
 
-    assert_eq!(report.already, vec!["stopwatch".to_string()], "{report:?}");
+    assert_eq!(report.already, vec!["ok".to_string()], "{report:?}");
     assert!(report.started.is_empty(), "不该重复起：{report:?}");
 }
 
@@ -225,7 +219,7 @@ fn 两个_server_是并发连的() {
 #[test]
 fn 后台启动也能拿到账() {
     let mut m = McpManager::new();
-    m.register(builtin("bg")).expect("注册失败");
+    m.register(runnable("bg")).expect("注册失败");
     let shared = shared(m);
 
     let handle = spawn_start_all(Arc::clone(&shared)).expect("开线程失败");

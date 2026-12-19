@@ -1216,9 +1216,9 @@ const CONNECT_TIMEOUT_SECS: u64 = 30;
 ///   ③ 主线程放弃等待，返回超时错误
 /// ```
 ///
-/// ⚠️ **拿不到进程组就没有真超时**。HTTP / InProcess 没有子进程
-/// （前者有自己的请求超时，后者是进程内调用不会卡），`group()` 返回 `None`，
-/// 这时只能「放弃等待但线程可能还活着」—— 但那两种通道本来就不会卡死。
+/// ⚠️ **拿不到进程组就没有真超时**。HTTP 没有子进程
+/// （它有自己的请求超时），`group()` 返回 `None`，
+/// 这时只能「放弃等待但线程可能还活着」—— 但那条通道本来就不会卡死。
 ///
 /// ## 为什么参数是 `ProcessGroup` 而不是 pid（issue #479）
 ///
@@ -1495,9 +1495,9 @@ mod tests {
     // 这条链要证明的是「卡住能被看见」。它有个天然陷阱：**假状态**——
     // 一个永不清除的标记，比不报更糟（人会去找一个已经不存在的卡住）。
 
-    /// 进程内慢 server：`tools/call` 磨 `delay`。
+    /// 进程内假 server（`inprocess` 模块的 test double）：`tools/call` 磨 `delay`。
     ///
-    /// ⚠️ 用 inprocess 而不是 python 子进程：这里验的是**登记语义**，
+    /// ⚠️ 用进程内 test double 而不是 python 子进程：这里验的是**登记语义**，
     /// 不是传输 —— 真进程那条链在 `legion-ides` 的端到端测试里。
     fn 慢_server(delay: Duration) -> (McpClient, ServerCapability) {
         use crate::mcp::inprocess::InProcessTransport;
@@ -1532,8 +1532,10 @@ mod tests {
             tools_filter: Default::default(),
             // ⚠️ 配置里的 transport 只是让 `register` 有东西可记 ——
             //    连接是测试自己塞进去的（`adopt`），所以这里写什么都不影响行为
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
+            transport: McpTransport::Stdio {
+                command: "__unused__".to_string(),
+                args: vec![],
+                env: vec![],
             },
         }
     }
@@ -2253,6 +2255,27 @@ mod tests {
         }
     }
 
+    /// 能真起来的测试夹具 server（python3 + `tests/fixtures/probe_mcp_server.py`）。
+    ///
+    /// ⚠️ 内置 MCP App 设计已废弃（2026-12-19）—— 测试里要「真能起来的 server」
+    /// 就用真 stdio 子进程，不再有进程内内置 server。
+    fn probe_fixture(id: &str, name: &str) -> McpServerConfig {
+        let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/probe_mcp_server.py");
+        McpServerConfig {
+            owner: None,
+            tools_filter: Default::default(),
+            enabled: true,
+            id: id.to_string(),
+            name: name.to_string(),
+            transport: McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![],
+            },
+        }
+    }
+
     /// ⭐ **端到端：`start()` 之后 capability 里真的有成本**（#341）。
     ///
     /// 前面的 `mcp_cost.rs` 测的是纯函数（随便造 `ToolDescriptor`）。
@@ -2263,17 +2286,7 @@ mod tests {
     #[test]
     fn start_之后有成本数据() {
         let mut m = McpManager::new();
-        m.register(McpServerConfig {
-            owner: None,
-            tools_filter: Default::default(),
-            enabled: true,
-            id: "sw".to_string(),
-            name: "sw".to_string(),
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
-            },
-        })
-        .unwrap();
+        m.register(probe_fixture("sw", "sw")).unwrap();
         m.start("sw").unwrap();
 
         let cap = match m.list().into_iter().next().unwrap().2 {
@@ -2281,7 +2294,7 @@ mod tests {
             other => panic!("应该 Ready，实际：{other:?}"),
         };
 
-        assert!(!cap.tools.is_empty(), "stopwatch 有工具");
+        assert!(!cap.tools.is_empty(), "夹具 server 有工具");
         assert!(
             cap.cost.tools_tokens_est > 0,
             "start() 之后成本必须算出来，否则 UI 上「0」会被当成「免费」"
@@ -2294,8 +2307,8 @@ mod tests {
         // 四块加起来等于总数（不然 UI 的占比会不对）
         let (n, d, s, o) = cap.cost.breakdown();
         assert_eq!(n + d + s + o, cap.cost.tools_tokens_est);
-        // stopwatch 的工具带中文 description ⇒ description 那块不该是 0
-        assert!(d > 0, "stopwatch 的工具都有中文说明，不该算成 0");
+        // 夹具的工具带中文 description ⇒ description 那块不该是 0
+        assert!(d > 0, "夹具的工具都有中文说明，不该算成 0");
     }
 
     #[test]
@@ -2338,14 +2351,14 @@ mod tests {
     /// ## 为什么用「数数量」而不是「检查某个名字不在」
     ///
     /// 第一版我写的是「`*_delete` 不许出现」—— **那条是恒真的**
-    /// （stopwatch 本来就没有 delete 工具），删掉过滤逻辑照样绿。
+    /// （夹具 server 本来就没有 delete 工具），删掉过滤逻辑照样绿。
     /// 这就是「断言引用被测常量」那类假测试。
     ///
     /// ⇒ 改成用**已知的 4 个工具**做数量断言：过滤前后条数必须真的变。
     #[test]
     fn mount_会按平台域过滤掉工具() {
         use crate::domain::mcp::ToolFilter;
-        // stopwatch 的 4 个工具：start / list / read / stop
+        // 夹具的 4 个工具：probe_start / probe_read / probe_stop / probe_list
         for (filter, expect) in [
             // 空规则 = 全量
             (ToolFilter::default(), 4),
@@ -2353,14 +2366,14 @@ mod tests {
             (
                 ToolFilter {
                     include: vec![],
-                    exclude: vec!["stopwatch_st*".to_string()],
+                    exclude: vec!["probe_st*".to_string()],
                 },
                 2,
             ),
             // include 只留一个
             (
                 ToolFilter {
-                    include: vec!["stopwatch_start".to_string()],
+                    include: vec!["probe_start".to_string()],
                     exclude: vec![],
                 },
                 1,
@@ -2369,22 +2382,14 @@ mod tests {
             (
                 ToolFilter {
                     include: vec![],
-                    exclude: vec!["stopwatch_*".to_string()],
+                    exclude: vec!["probe_*".to_string()],
                 },
                 0,
             ),
         ] {
             let mut m = McpManager::new();
-            let c = McpServerConfig {
-                owner: None,
-                enabled: true,
-                id: "x".to_string(),
-                name: "x".to_string(),
-                tools_filter: filter.clone(),
-                transport: McpTransport::InProcess {
-                    builtin: "stopwatch".to_string(),
-                },
-            };
+            let mut c = probe_fixture("x", "x");
+            c.tools_filter = filter.clone();
             m.register(c).unwrap();
             m.start("x").unwrap();
 
@@ -2430,22 +2435,26 @@ mod tests {
 
 /// **`set_enabled` —— 人的开关**（#473 / S2）。
 ///
-/// 用内置秒表当被测对象（in-process，不用起子进程，秒级跑完）。
+/// 用测试夹具 server（真 stdio python 子进程）当被测对象。
 #[cfg(test)]
 mod set_enabled_tests {
     use super::*;
     use crate::domain::mcp::McpTransport;
 
     fn mgr_with_sw() -> McpManager {
+        let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/probe_mcp_server.py");
         let mut m = McpManager::new();
         m.register(McpServerConfig {
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "sw".to_string(),
-            name: "秒表".to_string(),
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".to_string(),
+            name: "探针".to_string(),
+            transport: McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![script.to_string_lossy().to_string()],
+                env: vec![],
             },
         })
         .unwrap();

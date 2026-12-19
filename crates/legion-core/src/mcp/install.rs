@@ -275,7 +275,7 @@ pub enum InstallError {
     ///
     /// ⚠️ 单独一个变体而不是塞进 `BadRequest`：调用方要能把
     /// 「你改的东西不对」和「这条压根没有文件」分开说 ——
-    /// 后者不是用户的错，他可能是在一个 stopwatch 上点了「设置」。
+    /// 后者不是用户的错，他可能是在一个没落盘配置的 server 上点了「设置」。
     NotEditable(String),
 }
 
@@ -444,7 +444,6 @@ pub fn plaintext_secret_warnings(config: &McpServerConfig) -> Vec<String> {
                 }
             }
         }
-        McpTransport::InProcess { .. } => {}
     }
     out
 }
@@ -649,11 +648,7 @@ pub fn update(
 ) -> Result<Installed, InstallError> {
     // ── ① 盘上那份在哪（扫，不拼路径）──
     let (path, owner) = super::loader::find_config(roots, &req.id).ok_or_else(|| {
-        InstallError::NotEditable(format!(
-            "找不到 {} 的配置文件 —— 它可能是运行时注册的（stopwatch 那类），\
-             这种没有文件可改",
-            req.id
-        ))
+        InstallError::NotEditable(format!("找不到 {} 的配置文件 —— 没有磁盘文件可改", req.id))
     })?;
 
     // ── ② 读原样（引用形式，**没展开**）──
@@ -1422,13 +1417,13 @@ mod update_tests {
 
     /// **没有磁盘文件的东西改不了** —— 而且要能跟「你填错了」分开。
     ///
-    /// stopwatch 这类运行时注册的 server 在界面上也能看到，但点「设置」
+    /// 没落盘配置的 server（只在内存注册表里）点「设置」
     /// 不该崩、也不该报一个「名字不合法」那种误导的错。
     #[test]
     fn 没有配置文件时报不可编辑() {
         let (roots, home) = tmp_roots("nofile");
         let mgr = Arc::new(Mutex::new(McpManager::new()));
-        let err = update(&mgr, &roots, update_req("stopwatch", None)).unwrap_err();
+        let err = update(&mgr, &roots, update_req("ghost", None)).unwrap_err();
         assert!(
             matches!(err, InstallError::NotEditable(_)),
             "该是 NotEditable，实际 {err:?}"
@@ -1644,9 +1639,9 @@ mod remove_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// **运行时注册的（没有文件）也能删** —— 而且回执如实说「本来就没文件」。
+    /// **没有文件可删的东西也能删** —— 而且回执如实说「本来就没文件」。
     ///
-    /// `stopwatch` 这类在界面上也能看到。删它必须成功（否则界面那个按钮
+    /// 只在内存注册表里、没有落盘 toml 的 server。删它必须成功（否则界面那个按钮
     /// 又是个死的），但**不能**编一个回收站路径出来。
     #[test]
     fn 没有配置文件的也能删且如实回报() {
@@ -1656,17 +1651,19 @@ mod remove_tests {
             .unwrap()
             .register(McpServerConfig {
                 enabled: true,
-                id: "stopwatch".into(),
-                name: "秒表".into(),
+                id: "ghost".into(),
+                name: "幽灵".into(),
                 tools_filter: Default::default(),
                 owner: None,
-                transport: McpTransport::InProcess {
-                    builtin: "stopwatch".into(),
+                transport: McpTransport::Stdio {
+                    command: "__legion_test_should_not_spawn__".into(),
+                    args: vec![],
+                    env: vec![],
                 },
             })
             .unwrap();
 
-        let out = remove(&mgr, &roots, "stopwatch").expect("该删成功");
+        let out = remove(&mgr, &roots, "ghost").expect("该删成功");
         assert_eq!(out.trash, None, "没有文件就**不能编一个回收站路径**");
         assert!(out.was_registered);
         assert!(!out.cleared_state, "本来就没记录");

@@ -13,10 +13,10 @@
  * > **挂载工作台时自动调一次，用来给 View 喂初始数据**
  * > （见 `runtimes.svelte.ts` 的 `feedTool`）
  *
- * 我一开始给秒表填的是 `stopwatch_start` —— 当时心想「反正它返回一个表，
+ * 我一开始给一个计数台填的是 `counter_start` —— 当时心想「反正它返回一个表，
  * 界面就有数据了」。
  *
- * ⇒ 结果：**每挂载一次就凭空多一个秒表**。
+ * ⇒ 结果：**每挂载一次就凭空多一个计数器**。
  *
  * ```text
  * 打开工作台      → +1 个表
@@ -158,10 +158,10 @@ describe("内建 app 的卡片文案走 i18n（#1555）", () => {
  * > **挂载工作台时自动调一次，用来给 View 喂初始数据**
  * > （见 `runtimes.svelte.ts` 的 `feedTool`）
  *
- * 我一开始给秒表填的是 `stopwatch_start` —— 当时心想「反正它返回一个表，
+ * 我一开始给一个计数台填的是 `counter_start` —— 当时心想「反正它返回一个表，
  * 界面就有数据了」。
  *
- * ⇒ 结果：**每挂载一次就凭空多一个秒表**（打开 +1、切 agent +1、切回来 +1）。
+ * ⇒ 结果：**每挂载一次就凭空多一个计数器**（打开 +1、切 agent +1、切回来 +1）。
  * 用户看到的是「我什么都没点，怎么越来越多表」。
  *
  * **判据：挂载 = 打开看一眼，它不该产生副作用。**
@@ -187,7 +187,7 @@ describe("工作台目录 —— 挂载不许有副作用", () => {
     expect(
       offenders,
       `\n挂载工作台会自动调一次 mount.tool 喂数据，所以它必须是**读**操作。\n\n` +
-        `踩过的例子：tool="stopwatch_start" ⇒ 每挂载一次多一个秒表。\n\n` +
+        `踩过的例子：tool="counter_start" ⇒ 每挂载一次多一个计数器。\n\n` +
         offenders.join("\n"),
     ).toEqual([]);
   });
@@ -199,7 +199,7 @@ describe("工作台目录 —— 挂载不许有副作用", () => {
    * 判据：**验证器本身也要被验证。**
    */
   it("检测器本身有效（负向：写动词能被认出来）", () => {
-    expect(looksLikeWrite("stopwatch_start")).toBe("start");
+    expect(looksLikeWrite("counter_start")).toBe("start");
     expect(looksLikeWrite("todo_add")).toBe("add");
     // ⚠️ 2026-11-13：这里原本拿 `legion_theme` 当反例，那个工具已删（#453）。
     //    换成同样「名字里不含写动词」的 `legion_account`（它还在）。

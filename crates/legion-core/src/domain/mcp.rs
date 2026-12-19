@@ -61,19 +61,6 @@ pub enum McpTransport {
         #[serde(default)]
         headers: Vec<(String, String)>,
     },
-    /// **进程内**，走两条 mpsc channel（server 住在 legion 自己进程里）。
-    ///
-    /// 给**内置工作台**用 —— 不用打 stdio exe 随包分发，也就不必管 exe 路径
-    /// 和 debug/release 两套。
-    ///
-    /// ⚠️ 跟 Stdio / Http 的差别**只有传输**：握手、tools/list、tools/call
-    /// 走的都是同一个 [`McpClient`]，一行不改。
-    /// 如果发现要为「内置」写第二条调用路径 ⇒ 说明设计错了。
-    #[serde(rename = "inprocess")]
-    InProcess {
-        /// 内置 server 的名字（查 `builtin::transport_for` 这张表）
-        builtin: String,
-    },
 }
 
 /// 一个 MCP server 的**配置**（"它是什么、怎么连"）。
@@ -792,7 +779,7 @@ pub struct ServerCapability {
     /// |---|---|---|
     /// | gitea-mcp 1.7.0 | ❌ 空 | ❌ 空 |
     /// | magpie 0.1.3246 | ❌ 空 | ✅ `"Magpie MCP hub"`（14 字符）|
-    /// | 内置 stopwatch | ✅ 33 字符 | ❌ 空 |
+    /// | 预研期进程内 stopwatch（2026-12-19 已删） | ✅ 33 字符 | ❌ 空 |
     ///
     /// ⇒ **真实生态里 `title` 填得比 `description` 多**，因为它是「名字的副标题」，
     /// 写起来比「介绍一下自己是干嘛的」便宜得多。

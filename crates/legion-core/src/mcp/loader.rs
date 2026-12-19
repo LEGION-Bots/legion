@@ -9,8 +9,8 @@
 //! （零结果）
 //! ```
 //!
-//! 内置工作台全靠**代码里 `register()`**。所以「legion 没地方装侧载 MCP」
-//! 的准确形态是 —— **加载入口缺**，不是界面缺。界面再漂亮，没有这条路也是空的。
+//! 之前 `McpManager` 只有**内存里的 `register()`**（测试 / 代码内部用）。
+//! 所以「legion 没地方装侧载 MCP」的准确形态是 —— **加载入口缺**，不是界面缺。界面再漂亮，没有这条路也是空的。
 //!
 //! # ⭐ 为什么「一个 server 一个文件」
 //!
@@ -150,7 +150,7 @@ struct TomlConfig {
     /// 用户手写也合法 —— 但**人写的它就是人的意图**，agent 写的由 scope 决定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
-    /// `"stdio"` | `"http"` | `"inprocess"`
+    /// `"stdio"` | `"http"`
     transport: String,
 
     // ── stdio ──
@@ -168,10 +168,6 @@ struct TomlConfig {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
-
-    // ── inprocess ──
-    #[serde(default)]
-    builtin: Option<String>,
 
     // ───── ⚠️ 以下是「ides 有、legion 暂时不认」的字段 ─────
     //
@@ -497,11 +493,6 @@ pub fn to_toml(config: &McpServerConfig) -> String {
                     s.push_str(&format!("{} = {}\n", toml_str(k), toml_str(v)));
                 }
             }
-        }
-        // ⚠️ inprocess 是内置工作台用的，侧载不该出现 ⇒ 不写
-        McpTransport::InProcess { builtin } => {
-            s.push_str("transport = \"inprocess\"\n");
-            s.push_str(&format!("builtin = {}\n", toml_str(builtin)));
         }
     }
     s
@@ -1204,14 +1195,9 @@ fn parse_raw(
                 .ok_or_else(|| "transport = \"http\" 但没写 url".to_string())?,
             headers: cfg.headers.into_iter().collect(),
         },
-        "inprocess" => McpTransport::InProcess {
-            builtin: cfg
-                .builtin
-                .ok_or_else(|| "transport = \"inprocess\" 但没写 builtin".to_string())?,
-        },
         other => {
             return Err(format!(
-                "不认识的 transport = \"{other}\"（只支持 stdio / http / inprocess）"
+                "不认识的 transport = \"{other}\"（只支持 stdio / http）"
             ))
         }
     };
@@ -1615,8 +1601,6 @@ where
                 headers: headers.into_iter().collect(),
             }
         }
-        // 进程内 builtin 没有 env / headers —— 原样返回，别造一个新东西
-        other => other.clone(),
     };
     Ok((
         McpServerConfig {
@@ -2152,9 +2136,9 @@ command = "echo"
         assert!(out.enabled, "也不能丢掉 enabled");
     }
 
-    /// ⭐ 三种传输都能读
+    /// ⭐ 两种传输都能读（stdio / http）
     #[test]
-    fn 三种传输都认() {
+    fn 两种传输都认() {
         let d = tmpdir("three");
         write(&d, "a.toml", "transport = \"stdio\"\ncommand = \"echo\"\n");
         write(
@@ -2162,15 +2146,27 @@ command = "echo"
             "b.toml",
             "transport = \"http\"\nurl = \"https://x/mcp\"\n",
         );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.loaded, vec!["a", "b"]);
+    }
+
+    /// ⚠️ 旧格式 `transport = "inprocess"` 现在必须**报错**（不再支持）。
+    ///
+    /// 2026-12-19 「内置 MCP App」设计废弃 —— 读到旧 toml 不能静默当别的传输。
+    #[test]
+    fn 旧_inprocess_配置会报错而不是静默吞掉() {
+        let d = tmpdir("inprocess-gone");
         write(
             &d,
             "c.toml",
             "transport = \"inprocess\"\nbuiltin = \"stopwatch\"\n",
         );
-
         let mut m = McpManager::new();
         let r = m.load_from_dir(&d);
-        assert_eq!(r.loaded, vec!["a", "b", "c"]);
+        assert!(r.loaded.is_empty(), "旧 inprocess 配置不该加载成功：{r:?}");
+        assert_eq!(r.failed.len(), 1, "应该记进 failed：{r:?}");
     }
 
     // ── ⭐ 失败隔离（本 issue 的核心判据）──
@@ -2915,7 +2911,7 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
 /// 界面上要回答「哪些目录有这份配置」。这条判据的正确性全押在这个函数上：
 ///
 /// ```text
-/// 算对了 ⇒ 按 owner 分组是对的、内置的能被过滤掉
+/// 算对了 ⇒ 按 owner 分组是对的、没有 toml 的能被过滤掉
 /// 算错了 ⇒ 公共的去 profiles/ 找、私有的去公共找 —— 全都显示成「没有配置」
 /// ```
 ///
@@ -2932,8 +2928,10 @@ mod config_path_tests {
             id: id.into(),
             name: id.into(),
             tools_filter: Default::default(),
-            transport: McpTransport::InProcess {
-                builtin: "stopwatch".into(),
+            transport: McpTransport::Stdio {
+                command: "echo".into(),
+                args: vec![],
+                env: vec![],
             },
         }
     }
@@ -2982,11 +2980,11 @@ mod config_path_tests {
         assert_eq!(p, r.profile_mcp("t2").join("gitea.toml"));
     }
 
-    /// ⭐⭐ **内置的（运行时注册、没有 toml）⇒ 路径算得出来但那儿没文件。**
+    /// ⭐⭐ **没有落盘 toml 的 id ⇒ 路径算得出来但那儿没文件。**
     ///
-    /// 这就是界面过滤的依据 —— 而 `legion_mcp` 那边照旧能看见它（不走这个判断）。
+    /// 这就是界面过滤的依据（`configPresent`）。
     #[test]
-    fn 内置的算出来指向不存在的文件() {
+    fn 没有_toml_的算出来指向不存在的文件() {
         let (r, _home) = roots("builtin");
         // 造一份真的公共配置，确认 exists() 是有区分力的
         std::fs::create_dir_all(r.mcp()).unwrap();
@@ -2997,8 +2995,8 @@ mod config_path_tests {
             "真有配置的该 exists"
         );
         assert!(
-            !config_path(&cfg("stopwatch", None), &r).exists(),
-            "stopwatch 没有 toml ⇒ exists 必须是 false（界面靠它过滤）"
+            !config_path(&cfg("ghost", None), &r).exists(),
+            "ghost 没有 toml ⇒ exists 必须是 false（界面靠它过滤）"
         );
     }
 
@@ -3039,7 +3037,7 @@ mod to_toml_roundtrip_tests {
         (crate::paths::Roots::from_home(&home), home)
     }
 
-    /// 三种 transport 各来一份 —— 每一份都要能原样回来。
+    /// 两种 transport 各来一份 —— 每一份都要能原样回来。
     fn samples() -> Vec<McpServerConfig> {
         vec![
             McpServerConfig {
@@ -3065,22 +3063,12 @@ mod to_toml_roundtrip_tests {
                     headers: vec![("Authorization".into(), "Bearer literal".into())],
                 },
             },
-            McpServerConfig {
-                owner: Some("t2".into()),
-                enabled: true,
-                id: "t2.stopwatch".into(),
-                name: "秒表".into(),
-                tools_filter: ToolFilter::default(),
-                transport: McpTransport::InProcess {
-                    builtin: "stopwatch".into(),
-                },
-            },
         ]
     }
 
-    /// ⭐⭐ **写 → 读 → 一模一样**（三种 transport 都过一遍）。
+    /// ⭐⭐ **写 → 读 → 一模一样**（两种 transport 都过一遍）。
     ///
-    /// 红的样子：`to_toml` 漏写一个字段（owner / enabled / env / headers / builtin），
+    /// 红的样子：`to_toml` 漏写一个字段（owner / enabled / env / headers），
     /// 读回来就少一块 —— 而**内存里那份是对的**，所以只有重启后才暴露。
     ///
     /// ⚠️ 走**真文件 + 生产路径 `load_from_dir_owned`** —— 不用另一套解析。
