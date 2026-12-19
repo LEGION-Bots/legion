@@ -821,6 +821,38 @@ export type McpUiResource = {
 };
 
 /**
+ * MCP App 的 CSP 域名白名单（对齐 Rust `UiResourceCsp` / ext-apps `McpUiResourceCsp`）。
+ *
+ * ⚠️ 空 list / 省略 ⇒ 对应指令按规范走**安全默认**（`'none'`）——
+ * 不是「不限」。映射见 `lib/workbench/csp.ts`。
+ */
+export type McpUiResourceCsp = {
+  /** → `connect-src`（fetch / XHR / WebSocket） */
+  connectDomains?: string[];
+  /** → `img-src` / `script-src` / `style-src` / `font-src` / `media-src` / `worker-src` */
+  resourceDomains?: string[];
+  /** → `frame-src`（省略 ⇒ `'none'`） */
+  frameDomains?: string[];
+  /** → `base-uri`（省略 ⇒ `'none'`） */
+  baseUriDomains?: string[];
+};
+
+/** MCP App 请求的权限（对齐 Rust `UiResourcePermissions`；键存在 = 要这个权限） */
+export type McpUiResourcePermissions = {
+  camera?: boolean;
+  microphone?: boolean;
+  geolocation?: boolean;
+  clipboardWrite?: boolean;
+};
+
+/** `resources/read` 的 `contents[0]._meta.ui`（对齐 Rust `UiResourceMeta`） */
+export type McpUiResourceMeta = {
+  csp?: McpUiResourceCsp;
+  permissions?: McpUiResourcePermissions;
+  prefersBorder?: boolean;
+};
+
+/**
  * 一条工具的成本（对齐 Rust `ToolCost`）。
  *
  * ⚠️ 全是**估算**（`cl100k_base` 基准，不是目标模型的 tokenizer）——
@@ -3579,7 +3611,7 @@ export interface Commands {
   /** ⭐ 读一份界面资源（`ui://` → HTML）—— **要交给 iframe 的就是它**。 */
   readMcpUiResource: {
     args: { id: string; uri: string };
-    result: { html: string; mime: string };
+    result: { html: string; mime: string; meta?: McpUiResourceMeta | null };
   };
 
   // ============ ⭐ OAuth 授权（#1058 阶段 3a-2）============

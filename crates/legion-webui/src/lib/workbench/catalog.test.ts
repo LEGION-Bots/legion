@@ -1,0 +1,108 @@
+/**
+ * 工作台目录的**真发现**（阶段 1，`lib/workbench/catalog.ts`）。
+ *
+ * 之前 `workbenches` 只返回 `WORKBENCHES` 常量（2 条内建），已安装 server 的
+ * `tools[].uiResource` 零消费者 ⇒ G1–G3。这里钉的是：**发现规则**。
+ */
+
+import { describe, expect, it } from "vitest";
+import type { McpServerView } from "$lib/ipc/contract";
+import { WORKBENCHES } from "./fixtures";
+import { catalogOf, mcpAppId, mcpWorkbenches } from "./catalog";
+
+/** 造一个「就绪的、盘上有配置的」已安装 server（其余字段不关心） */
+function server(over: Partial<McpServerView> & { id: string }): McpServerView {
+  return {
+    name: over.id,
+    enabled: true,
+    status: "ready",
+    tools: [],
+    uiResources: [],
+    configPresent: true,
+    endpoint: "https://example.test/mcp",
+    ...over,
+  } as McpServerView;
+}
+
+const uiTool = (name: string, uiResource = "ui://excalidraw/mcp-app.html") => ({
+  name,
+  uiResource,
+});
+
+describe("mcpWorkbenches —— 从已安装 server 的 UI 工具发现", () => {
+  it("★ ready + 带 uiResource 的工具 ⇒ 一条工作台，mount 指回真 server 与工具", () => {
+    const s = server({
+      id: "excalidraw",
+      name: "Excalidraw白板",
+      tools: [uiTool("create_view")],
+    });
+    const apps = mcpWorkbenches([s]);
+    expect(apps).toHaveLength(1);
+    expect(apps[0]).toMatchObject({
+      id: mcpAppId("excalidraw", "create_view"),
+      name: "Excalidraw白板", // 单 UI 工具 ⇒ 用 server 的名字（用户认的是它）
+      badge: "E",
+      src: "excalidraw · create_view",
+      mount: { kind: "mcp", serverId: "excalidraw", tool: "create_view" },
+    });
+    // MCP app 不发 i18n key（名字是 server 给的，译不了）
+    expect(apps[0].nameKey).toBeUndefined();
+  });
+
+  it("一个 server 多个 UI 工具 ⇒ 每个一条，名字带上工具名（tab 上分得清）", () => {
+    const s = server({
+      id: "multi",
+      name: "Multi",
+      tools: [uiTool("draw"), uiTool("chart"), { name: "read_me" }],
+    });
+    const apps = mcpWorkbenches([s]);
+    expect(apps.map((a) => a.id)).toEqual([
+      mcpAppId("multi", "draw"),
+      mcpAppId("multi", "chart"),
+    ]);
+    expect(apps.map((a) => a.name)).toEqual(["Multi · draw", "Multi · chart"]);
+  });
+
+  it("⚠️ 没有 uiResource 的工具、非 ui:// 的坏地址 ⇒ 都不算 app", () => {
+    const s = server({
+      id: "x",
+      tools: [{ name: "read_me" }, uiTool("bad", "http://evil.test/app.html"), uiTool("ok")],
+    });
+    const apps = mcpWorkbenches([s]);
+    expect(apps.map((a) => a.mount && a.mount.kind === "mcp" && a.mount.tool)).toEqual(["ok"]);
+  });
+
+  it("没就绪（stopped / failed）的 server 不进目录（没跑过 tools/list）", () => {
+    for (const status of ["stopped", "failed"] as const) {
+      const s = server({ id: "x", status, tools: [uiTool("create_view")] });
+      expect(mcpWorkbenches([s])).toEqual([]);
+    }
+  });
+
+  it("configPresent: false（只在内存里的）不进目录 —— 同 installedVisible 的口径", () => {
+    const s = server({ id: "x", configPresent: false, tools: [uiTool("create_view")] });
+    expect(mcpWorkbenches([s])).toEqual([]);
+  });
+
+  it("id 带 serverId + 工具名 ⇒ 两个 server 同名工具不撞", () => {
+    const a = server({ id: "a", tools: [uiTool("create_view")] });
+    const b = server({ id: "b", tools: [uiTool("create_view")] });
+    const ids = mcpWorkbenches([a, b]).map((w) => w.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => id.startsWith("mcp:"))).toBe(true);
+  });
+});
+
+describe("catalogOf —— 内建平台 app + 发现的 MCP App（唯一入口）", () => {
+  it("内建在前且原样保留，MCP App 接在后面", () => {
+    const s = server({ id: "excalidraw", tools: [uiTool("create_view")] });
+    const cat = catalogOf(WORKBENCHES, [s]);
+    expect(cat.slice(0, WORKBENCHES.length)).toEqual(WORKBENCHES);
+    expect(cat).toHaveLength(WORKBENCHES.length + 1);
+    expect(cat[cat.length - 1].id).toBe(mcpAppId("excalidraw", "create_view"));
+  });
+
+  it("没有已安装 server ⇒ 就是内建那几条（不编假 app）", () => {
+    expect(catalogOf(WORKBENCHES, [])).toEqual(WORKBENCHES);
+  });
+});

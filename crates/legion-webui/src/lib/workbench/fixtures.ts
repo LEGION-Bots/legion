@@ -13,19 +13,23 @@
  *
  * 煊 2026-11-23：「我觉得这些假的都要去掉了，我们要接真东西。」
  *
- * ## 现在唯一的住户：文档（`doc-viewer`）
+ * ## 这里只有**内建平台 app**（两条：交付 / 浏览器）
+ *
+ * ⭐ 阶段 1（2026-12-19）起：**MCP App 的目录是发现出来的**，不住这里 ——
+ * 已安装 server 的 `tools[].uiResource` 由 `catalog.ts` 的 `catalogOf()` 拼进
+ * 完整目录（`store.workbenches`），这里只当作「内建那几条」的常量。
  *
  * ```mermaid
  * flowchart LR
  *   T["右栏 tab"] --> R["DockResident"]
- *   R -->|"mount.kind === 'builtin'"| D["DocApp.svelte<br/>legion 自己画的界面"]
+ *   R -->|"mount.kind === 'builtin'"| D["DocApp / CastApp.svelte<br/>legion 自己画的界面"]
  *   R -->|"mount.kind === 'mcp'"| H["host.ts 挂 iframe<br/>外部 server 的 ui://"]
  *   R -->|"mount 缺失"| N["一行实话：还没接"]
  * ```
  *
- * 它是**平台域**的内建 app：不连 server、不按会话隔离、不需要挂载握手。
- * ⇒ 也是「工作台形态」那个悬了一个月的坎落地的第一块砖：目录不必再靠手写
- * 夹具撑着，真 app 先有一个，`tools/list` 扫 `ui://` 那条发现路径以后再接。
+ * 内建 app 是**平台域**的内建能力：不连 server、不按会话隔离、不需要挂载握手。
+ * （2026-12-19 煊定：**内置 MCP App 设计废弃** —— MCP App 一定是外部装进来的
+ *  MCP server；`mount.kind === "builtin"` 是平台 app，跟 MCP App 无关。）
  *
  * ⚠️ **别往这里补「看起来能用」的条目**。要让某个 app 出现，先让它真有界面。
  */

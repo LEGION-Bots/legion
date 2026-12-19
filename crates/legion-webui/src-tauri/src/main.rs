@@ -1938,6 +1938,11 @@ async fn call_mcp_tool(
 struct UiHtml {
     html: String,
     mime: String,
+    /// ⭐ `contents[0]._meta.ui`（csp / permissions / prefersBorder）—— 没有就是 `null`。
+    ///
+    /// 前端拿它给沙箱注入 CSP（`lib/workbench/csp.ts`）并设 iframe 的 allow 属性。
+    /// 丢它 ⇒ 真 Excalidraw 的 esm.sh 白名单到不了 Host（阶段 1 硬前提）。
+    meta: Option<legion_core::domain::mcp::UiResourceMeta>,
 }
 
 #[tauri::command]
@@ -1953,6 +1958,7 @@ async fn read_mcp_ui_resource(
         Ok(UiHtml {
             html: u.html,
             mime: u.mime,
+            meta: u.meta,
         })
     })
     .await
@@ -4778,7 +4784,7 @@ mod mcp_view_tests {
     use legion_core::domain::agent::ToolDescriptor;
     use legion_core::{
         AuthChallenge, CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig,
-        McpServerStatus, McpTransport, ServerCapability,
+        McpServerStatus, McpTransport, ResourceRef, ServerCapability,
     };
 
     fn tool(name: &str) -> ToolDescriptor {
@@ -4986,6 +4992,34 @@ mod mcp_view_tests {
         // ⭐ 最贵的那条：有调用在飞 **不是** 失败。
         assert_eq!(j["status"], "ready", "在飞不改状态：{j}");
         assert!(j["error"].is_null(), "在飞不是错误：{j}");
+    }
+
+    /// ⭐ 阶段 1（2026-12-19）：**目录发现就靠这两个字段过线** ——
+    /// `tools[].uiResource`（哪个工具带界面）与 `uiResources`（server 级资源清单）。
+    ///
+    /// 判据同样打在**序列化后的 JSON** 上：前端看到的只有它。
+    #[test]
+    fn ready_时_ui_发现字段传到_ui() {
+        let (r, _home) = fake_roots("ui-discovery");
+        let mut t = tool("create_view");
+        t.ui_resource = Some("ui://excalidraw/mcp-app.html".into());
+        let mut cap = cap_with(vec![t]);
+        cap.resources = vec![ResourceRef {
+            uri: "ui://excalidraw/mcp-app.html".into(),
+            mime: Some("text/html;profile=mcp-app".into()),
+            name: None,
+            icons: vec![],
+        }];
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
+        assert_eq!(
+            j["tools"][0]["uiResource"], "ui://excalidraw/mcp-app.html",
+            "tools[].uiResource 必须过线（目录发现读它）：{j}"
+        );
+        assert_eq!(
+            j["uiResources"][0]["uri"], "ui://excalidraw/mcp-app.html",
+            "uiResources 必须过线：{j}"
+        );
+        assert_eq!(j["uiResources"][0]["mime"], "text/html;profile=mcp-app");
     }
 
     /// ⭐ **Ready 才有 cost**，而且数值来自 capability。

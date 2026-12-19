@@ -33,7 +33,6 @@ import { createManagers, type Managers } from "./index";
 import { toAgent, appNameOf } from "$lib/workbench/model";
 import type { WorkbenchStore } from "$lib/workbench/store.svelte";
 import type { WorkbenchDef } from "./types";
-import { WORKBENCHES } from "$lib/workbench/fixtures";
 
 /**
  * 装配 managers —— **全 App 只调一次**（在 `App.svelte` 里）。
@@ -104,14 +103,11 @@ function buildManagers(wb: WorkbenchStore): Managers {
 
     workbenches: {
       /**
-       * 工作台定义。
-       *
-       * ⚠️ 这里**仍是 fixtures** —— 真实定义要从 `tools/list` 发现
-       *    （`WorkbenchDef` 的注释写明「天然标识 = serverUrl + tool」）。
-       *    那是另一条线（MCP 发现），不塞进本 issue。
+       * 工作台定义 —— 真源是 `wb.workbenches`（阶段 1 起 = 内建 app + 从已安装
+       * MCP server 的 UI 工具发现出来的 MCP App，见 `workbench/catalog.ts`）。
        */
       defs: () =>
-        WORKBENCHES.map((w) => {
+        wb.workbenches.map((w) => {
           /*
            * ⚠️ 内建 app（`mount.kind === "builtin"`）**没有 server**：
            * 它的 `serverId` / `tool` / `resourceUri` 三格都填 `builtin:<id>`，

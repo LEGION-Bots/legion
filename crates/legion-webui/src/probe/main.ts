@@ -134,13 +134,18 @@ async function boot() {
   $("tool").textContent = `${uiTool.name} → ${uiTool.resourceUri}`;
 
   // ② 从 ui:// 读 HTML —— ⭐ 真实世界走这条（不是给 iframe 一个 URL）
-  const html = await readUiResource(conn, uiTool.resourceUri, onEvent);
+  const { html, meta } = await readUiResource(conn, uiTool.resourceUri, onEvent);
 
   // ③ 建 bridge + 接上 View（先 connect，后导航）
   //    ⚠️ 版本号必须显式传（#365）—— 这里用真 IPC 拿，别写死。
   const version = await ipc.call("getVersion", {});
   bridge = createBridge(conn, onEvent, version);
-  await attachView(bridge, iframe, { kind: "html", html }, onEvent);
+  await attachView(
+    bridge,
+    iframe,
+    { kind: "html", html, csp: meta?.csp, permissions: meta?.permissions },
+    onEvent,
+  );
 
   $("handshake").textContent = "✓ 已握手";
   $("handshake").className = "badge ok";

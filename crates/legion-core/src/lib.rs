@@ -254,6 +254,7 @@ pub use domain::capability::{
 pub use domain::mcp::{
     AuthChallenge, CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig,
     McpServerStatus, McpTransport, ResourceRef, ServerCapability, ToolCost, UiResource,
+    UiResourceCsp, UiResourceMeta, UiResourcePermissions,
 };
 pub use domain::toolset::{PlatformToolset, EXPECTS_REPLY_KEY};
 pub use domain::{AgentProfile, ProfileError};

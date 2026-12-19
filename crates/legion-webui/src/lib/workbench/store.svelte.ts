@@ -42,6 +42,9 @@ import {
   type Workbench,
 } from "./model";
 import { WORKBENCHES } from "./fixtures";
+import { catalogOf } from "./catalog";
+import { mcpStore } from "$lib/mcp/store.svelte";
+import type { McpServerView } from "$lib/ipc/contract";
 import {
   WORKBENCH_OPEN_DEFAULT,
   ipcPanePrefStorage,
@@ -52,8 +55,13 @@ import {
 /**
  * @param panePref 右栏开合偏好的存取。默认走 `~/.legion/preferences.json`；
  *                 单测注入 `memoryPanePrefStorage()`（**只为可测**，别在生产代码里传别的）。
+ * @param servers 已安装 MCP server 的只读来源。默认 `mcpStore.installed`（单源：
+ *                安装 / 卸载 / 启动 / 停止后，目录靠它自动跟着变）；单测可注入固定数组。
  */
-export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStorage()) {
+export function createWorkbenchStore(
+  panePref: PanePrefStorage = ipcPanePrefStorage(),
+  servers: () => McpServerView[] = () => mcpStore.installed,
+) {
   // ---- 原始状态 ----
   /**
    * ⭐ **真实的 agent 列表** —— 从 `~/.legion/profiles/` 扫出来的。
@@ -158,7 +166,15 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
     tabs,
     activeTabByAgent,
   });
-  const view = $derived(deriveView(ui, agents, WORKBENCHES));
+  /**
+   * ⭐ 工作台目录（阶段 1：不再只读 `WORKBENCHES` 常量）。
+   *
+   * = 内建平台 app + 从已安装 server 的 `tools[].uiResource` 发现的 MCP App。
+   * **唯一一份**：`view` / `workbenches` / `candidates` / `syncMCP` 都读它。
+   * 源是 `mcpStore.installed`（`listMcpServers` 的结果）⇒ 装 / 卸 / 开关后自动变。
+   */
+  const catalog = $derived<Workbench[]>(catalogOf(WORKBENCHES, servers()));
+  const view = $derived(deriveView(ui, agents, catalog));
 
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
@@ -475,7 +491,7 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
   function syncMCP(appId: string, before: Tab[], after: Tab[]): void {
     // ⚠️ 只有 `mount.kind === "mcp"` 才有 server 可挂。内建 app（`doc-viewer`）
     //    和目录占位（`mount` 缺失）都是 **不适用** —— 直说没有，别`?? ""` 糊过去。
-    const mount = WORKBENCHES.find((w) => w.id === appId)?.mount;
+    const mount = catalog.find((w) => w.id === appId)?.mount;
     if (mount?.kind !== "mcp") return;
     const serverId = mount.serverId;
 
@@ -783,7 +799,7 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
     /** ⭐ 启动时预创建全部 agent（+ 建完拉条数）—— 见函数头的回归说明 */
     prewarmAll,
     get workbenches(): Workbench[] {
-      return WORKBENCHES;
+      return catalog;
     },
     // 推导
     get view() {
@@ -791,7 +807,7 @@ export function createWorkbenchStore(panePref: PanePrefStorage = ipcPanePrefStor
     },
     /** 「打开一个 app」的候选（= 还没开着的）*/
     get candidates(): Workbench[] {
-      return openCandidates(tabsOfActive(), WORKBENCHES);
+      return openCandidates(tabsOfActive(), catalog);
     },
     // 小工具
     nameOf,
