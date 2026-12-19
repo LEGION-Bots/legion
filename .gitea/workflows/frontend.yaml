@@ -122,6 +122,12 @@ jobs:
       # 将来若有人在里面调 Rust 工具，这个变量已经在位。
       LEGION_HOME: /tmp/legion-home-ci
 
+      # ⭐ node 版本的单一来源（#1643）：下面的「预热 node toolcache」读它，
+      # `setup-node` 那边写的是 '22'（大版本线）—— 它命中缓存的判据是
+      # `tc.find('node','22','x64')`，会在 toolcache 里挑匹配 `22` 的最高版本，
+      # 也就是这里钉的那个。**改这里就该重看那一步**。
+      NODE_VERSION: 22.24.0
+
     # 所有 step 都在 webui 目录里跑 —— 那里才有 package.json
     defaults:
       run:
@@ -130,6 +136,52 @@ jobs:
     steps:
       - name: 取代码
         uses: actions/checkout@v4
+
+      # ⭐ 预热 node toolcache —— 把 GitHub release 这条慢链路从闸门里摘掉（#1643）
+      #
+      # 现象（2026-12-19：run 13178 / 13183 的 frontend job 死在同一行）：
+      #   Acquiring 22.24.0 - x64 from https://github.com/actions/node-versions/releases/download/...
+      #   从这行到死住了 19 分多 ⇒ 撞 job 的 `timeout-minutes: 20` ⇒
+      #   `Error: context deadline exceeded`
+      #   ⚠️ 这句是 act runner 的 job 超时文本（Go 的 context），**不是** setup-node 报的；
+      #   同一屏的 `DEP0040 punycode` 也只是个 deprecation 提示，跟失败无关。
+      #
+      # 为什么会去下 GitHub：这个 runner 的 `tool_cache_mode` 是默认的 none ⇒
+      # job 容器里 `/opt/hostedtoolcache` 只是**镜像自带**的那份（只有 node 24.24.0）
+      # ⇒ `tc.find('node','22','x64')` 不命中 ⇒ 每次都现下（包 57MB）。
+      # 而 e3 到 GitHub release 的链路时快时慢：同 URL 三次 curl 分别
+      # 25.8KB/s、连不上（TCP 都没建）、19.4KB/s；快的时候 17s，慢的时候 12 分钟下不完。
+      #
+      # 这里先从国内镜像把 22.24.0 装进 toolcache：
+      #   · 目录布局跟 setup-node 自己解的一样：`node/<ver>/x64/` + `x64.complete`
+      #   · 下一步 setup-node 就会打印 `Found in cache @ ...`，不再出网
+      #   · 实测（e3 docker，2026-12-19）：56.9MB 下载 4~8s；把这份 toolcache 喂给
+      #     setup-node 的 dist 真跑 → `Found in cache @ /opt/hostedtoolcache/node/22.24.0/x64`
+      #
+      # ⚠️ 为什么不是给 setup-node 加 `mirror:`：stable 版走 OfficialBuilds，
+      #    downloadUrl 来自 actions/node-versions manifest（写死的 GitHub release 地址），
+      #    mirror 只作用于 nodejs.org/dist 那条 fallback。
+      #
+      # ⚠️ 镜像挂了就在这里红（几秒就看见）—— 不静默退回 GitHub 那条 20 分钟的死路。
+      - name: 预热 node toolcache（国内镜像）
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TOOL_CACHE:?RUNNER_TOOL_CACHE 没设 —— 预热会写错地方}"
+          dest="${RUNNER_TOOL_CACHE}/node/${NODE_VERSION}"
+          if [ -x "${dest}/x64/bin/node" ] && [ -f "${dest}/x64.complete" ]; then
+            echo "toolcache 已有 node ${NODE_VERSION}，跳过下载"
+            exit 0
+          fi
+          tarball="/tmp/node-v${NODE_VERSION}-linux-x64.tar.gz"
+          mkdir -p "${dest}/x64"
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "${tarball}" \
+            "https://cdn.npmmirror.com/binaries/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz"
+          echo "下载 ${NODE_VERSION}: $(stat -c %s "${tarball}") bytes"
+          tar -xzf "${tarball}" -C "${dest}/x64" --strip-components=1
+          touch "${dest}/x64.complete"
+          rm -f "${tarball}"
+          echo "toolcache 里现在是: $("${dest}/x64/bin/node" -v)"
 
       # ⚠️ **锁 node 版本**
       #
@@ -149,6 +201,7 @@ jobs:
       - name: 装 node 22
         uses: actions/setup-node@v4
         with:
+          # ⚠️ '22' 这条线要和 job env 里的 NODE_VERSION 对齐（看上面「预热 node toolcache」）
           node-version: '22'
 
       # `npm ci` 而不是 `npm install`：前者严格按 lockfile 装，且会**报错**如果
