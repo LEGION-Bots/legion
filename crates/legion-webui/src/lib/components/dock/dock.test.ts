@@ -153,6 +153,47 @@ describe("右栏容器 —— 内容分派（#239 判据：三分支收成两支
     expect(cut(b).startsWith(cut(a))).toBe(true);
   });
 
+  /**
+   * ⭐ 启动台副行：MCP App 用入口工具自己报的 `description`（`desc`），
+   *    没有就退回 `src`（`serverId · 工具名`）—— 不编。
+   */
+  it("⭐ 启动台副行：有 desc 就用 desc（不是 `excalidraw · create_view`），没有才退回 src", () => {
+    const descOf = (html: string) => {
+      const at = html.indexOf('<p data-slot="item-description"');
+      if (at < 0) return "";
+      const start = html.indexOf('">', at) + 2;
+      const end = html.indexOf("</p>", start);
+      return html
+        .slice(start, end)
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .trim();
+    };
+    const withDesc: Workbench = {
+      ...withMcp,
+      desc: "Renders a hand-drawn diagram using Excalidraw elements.",
+    };
+    const a = renderDock({ tabs: [], active: null, apps: [withDesc] });
+    expect(descOf(a)).toBe(withDesc.desc!);
+    // 来源条（技术身份）仍在 `title`/tooltip 上 —— 不是丢了，是退到悬停
+    expect(a).toContain(`title="${withDesc.src!}"`);
+
+    const b = renderDock({ tabs: [], active: null, apps: [withMcp] });
+    expect(descOf(b)).toBe(withMcp.src!); // 没 description ⇒ 退回来源条（不编一句）
+  });
+
+  /**
+   * ⭐ 首字 badge 要跟内建图标占**同一块 40px 的 `Item.Media`**（2026-12-19 煊：
+   *    「跟浏览器那些 app 的图标没对齐，大小不一样、偏左」）—— 不能裸挂一个 Badge。
+   */
+  it("⭐ 首字 badge 走 Item.Media 块（跟图标同一个 40px 槽位）", () => {
+    const out = renderDock({ tabs: [], active: null, apps: [WORKBENCHES[0], withMcp] });
+    // 两个条目各一块 item-media（有图标的 + 首字的）—— 首字没掉出去
+    expect(out.match(/data-slot="item-media"/g)?.length).toBe(2);
+    expect(out).toMatch(/data-slot="item-media"[^>]*lp-badge-tile/);
+    expect(out).toContain("lp-glyph");
+    expect(out).toContain(withMcp.badge!);
+  });
+
   it("有 app 的 tab ⇒ 住户（不再是启动台）", () => {
     const out = renderDock({ tabs: [appTab], active: appTab, activeApp: withMcp });
       expect(out).toContain('data-testid="dock-resident"');

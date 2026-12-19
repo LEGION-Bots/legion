@@ -27,6 +27,11 @@
  *
  * ⚠️ **不编名字/图标**：`badge` 取名字第一个字（MCP App 没有可用的图标来源），
  *    `src` 写「serverId · 工具名」—— 全部来自真数据。
+ *
+ * ⭐ 副行（`desc`）用**入口工具自己报的 `description`** —— 首行、有就填。
+ *    之前副行只有 `src`（`excalidraw · create_view` 那种技术标识）—— 那是「哪来的」，
+ *    不是「是干嘛的」。真数据里本来就有说明，别拿一句 id 顶上去。
+ *    `description` 空/全空白 ⇒ 不填（`appDescOf` 退回 `src`）—— 不编。
  */
 
 import type { McpServerView } from "$lib/ipc/contract";
@@ -51,6 +56,17 @@ function firstGlyph(s: string): string {
 }
 
 /**
+ * 工具说明的**首行**（空 / 空白 ⇒ `undefined`）。
+ *
+ * ⚠️ 只取首行：create_view 的 description 是三行（后面两行是给模型看的调用建议），
+ *    启动台卡片只有一行（`line-clamp-1`）。全给进去也只会被截成第一行。
+ */
+function firstLine(s: string | undefined): string | undefined {
+  const line = s?.split(/\r?\n/)[0]?.trim();
+  return line ? line : undefined;
+}
+
+/**
  * 把已安装 server 的「UI 工具」翻成工作台条目。
  *
  * 判据见文件头。输入是 `listMcpServers` 的返回值（`McpServerView[]`）—— 它由
@@ -72,6 +88,8 @@ export function mcpWorkbenches(servers: McpServerView[]): Workbench[] {
         badge: firstGlyph(s.name || s.id),
         // 来源条：技术标识（serverId · 工具名）—— 一眼看出是哪个 server 的哪个入口
         src: `${s.id} · ${t.name}`,
+        // 副行：入口工具自己的说明首行（没给 ⇒ undefined ⇒ 退回 src）
+        desc: firstLine(t.description),
         mount: { kind: "mcp", serverId: s.id, tool: t.name },
       });
     }

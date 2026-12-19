@@ -47,10 +47,9 @@
    * 理由就是上面这条 HTML 约束，不是图省事。
    */
   import type { Workbench } from "$lib/workbench/model";
-  import { appNameOf, appSrcOf } from "$lib/workbench/model";
+  import { appDescOf, appNameOf, appSrcOf } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import * as Item from "$lib/components/ui/item/index.js";
-  import { Badge } from "$lib/components/ui/badge/index.js";
 
   interface Props {
     /** 应用目录（`wb.workbenches`） */
@@ -129,7 +128,15 @@
                   <Icon class="size-5" />
                 </Item.Media>
               {:else if app.badge}
-                <Badge variant="secondary" class="lp-badge" aria-hidden="true">{app.badge}</Badge>
+                <!--
+                  ⚠️ 首字也占**同一块 40px 的 media 块**（2026-12-19 煊：「跟浏览器那些 app 的
+                     图标没对齐，大小不一样、偏左」）—— 原来这里裸挂一个 Badge（约 20px 宽、
+                     不在 Item.Media 里），文字列就比有图标的条目左 20px。
+                  ⇒ 块形 / 底色 / 居中全复用 `.lp-icon` 那一套，只把字放进块中心。
+                -->
+                <Item.Media variant="icon" class="lp-icon lp-badge-tile size-10 rounded-md">
+                  <span class="lp-glyph" aria-hidden="true">{app.badge}</span>
+                </Item.Media>
               {/if}
               <Item.Content>
                 <Item.Title>{appNameOf(app)}</Item.Title>
@@ -139,7 +146,7 @@
                      `display:-webkit-box` 一在，`text-overflow` 就不生效，还是折两行。
                      传同组的 `line-clamp-1` 才会把 `line-clamp-2` 顶掉。
                 -->
-                <Item.Description class="line-clamp-1">{appSrcOf(app)}</Item.Description>
+                <Item.Description class="line-clamp-1">{appDescOf(app)}</Item.Description>
               </Item.Content>
             </a>
           {/snippet}
@@ -210,10 +217,15 @@
     outline-offset: 2px;
   }
 
-  .lp :global(.lp-badge) {
-    flex: 0 0 auto;
-    border-radius: var(--radius-sm);
+  /*
+   * 首字降级在 40px 块里（同 `.lp-icon` 的块）—— 字居中、粗一点，字号跟 `size-5`（20px）
+   * 图标同量级（18px）。
+   * ⚠️ 底色 / 圆角 / 居中不在这里写（走 `lp-icon` + `size-10 rounded-md`）。
+   */
+  .lp :global(.lp-glyph) {
+    font-size: 18px;
     font-weight: var(--fw-strong);
+    line-height: 1;
   }
 
   /*

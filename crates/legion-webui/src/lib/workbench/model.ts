@@ -104,6 +104,15 @@ export type Workbench = {
   src?: string;
   /** 内建 app 来源条文字的 i18n key（`dock.catalog.*`，#1555） */
   srcKey?: AppTextKey;
+  /**
+   * ⭐ 一句话说明（启动台卡片的副行）—— MCP App 用**入口工具自己报的
+   * `description`**（首行；见 `catalog.ts` 的 `mcpWorkbenches`），不是我们拼的
+   * 「serverId · 工具名」。
+   *
+   * ⚠️ 没填就退回 `src`（见 `appDescOf`）—— **不编一句文案**。
+   * ⚠️ 内建 app 仍走 `srcKey`（那句话是人写的、要翻译）；这个字段只给外部 MCP App。
+   */
+  desc?: string;
   // ⚠️ 曾经有个 `demo?: WorkbenchDemo`（内建演示内容：sub / stats / rows）。
   //
   // **2026-11-22 删掉**（#239）：那是编出来的内容 —— 画出来的东西背后
@@ -759,6 +768,15 @@ export function appNameOf(app: Workbench): string {
 /** app 的来源条文字（同 `appNameOf` 的 i18n 判据：#1555） */
 export function appSrcOf(app: Workbench): string {
   return app.srcKey ? t().dock.catalog[app.srcKey] : (app.src ?? "");
+}
+
+/**
+ * 启动台副行（「这个 app 是干嘛的」）—— 有 `desc` 就用它，没有退回 `src`。
+ *
+ * ⚠️ 唯一判据：别在组件里直接读 `app.desc ?? app.src`（那就成了第二份）。
+ */
+export function appDescOf(app: Workbench): string {
+  return app.desc ?? appSrcOf(app);
 }
 
 /**
