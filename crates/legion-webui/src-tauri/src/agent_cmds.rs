@@ -1220,6 +1220,12 @@ impl AgentService {
         self.host.set_active_agent(agent_id);
     }
 
+    /// ⭐ #1668：工作台上下文快照写入（只转发，判断在 host / core）。
+    /// ⚠️ 不等 create —— App 可能在 agent 预创建前就上报，写早了不丢。
+    pub fn set_workbench_context(&self, agent_id: String, text: String, seq: u64) {
+        self.host.set_workbench_context(&agent_id, &text, seq);
+    }
+
     // ─────────── 用户在场（issue #155）───────────
     //
     // ⚠️ 全部只转发。理由同 `set_active_agent`：判断在 core。
@@ -2342,6 +2348,23 @@ pub fn set_active_agent(
 ) -> Result<(), String> {
     let svc = state.get()?;
     svc.set_active_agent(agent_id);
+    Ok(())
+}
+
+/// ⭐ #1668：工作台 `ui/update-model-context` 的快照写入（覆盖、不进对话）。
+///
+/// 只转发，不判断 —— 语义在 core 的 `MemoryWorkbenchContext::set`（seq 单调）。
+/// 参数名照前端 contract：`agentId` ↔ Rust `agent_id`（Tauri 自动 camelCase 映射，
+/// ⚠️ 别手动把 agent_id 转回去传 —— 那是 #platform-module-dev 记过的静默 None 坑）。
+#[tauri::command]
+pub fn set_workbench_context(
+    state: tauri::State<'_, AgentState>,
+    agent_id: String,
+    text: String,
+    seq: u64,
+) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.set_workbench_context(agent_id, text, seq);
     Ok(())
 }
 

@@ -200,7 +200,7 @@ describe("toTelemetry", () => {
       toTelemetry({ type: "workbench/say", agentId: "a1", workbenchId: "wb", text: "x" }),
     ).toBeNull();
     expect(
-      toTelemetry({ type: "workbench/context", agentId: "a1", workbenchId: "wb", text: "x" }),
+      toTelemetry({ type: "workbench/context", agentId: "a1", workbenchId: "wb", text: "x", seq: 1 }),
     ).toBeNull();
   });
 
@@ -213,7 +213,7 @@ describe("toTelemetry", () => {
       { type: "workbench/toggle" },
       { type: "chat/send", text: "hi", source: "user" },
       { type: "workbench/say", agentId: "a1", workbenchId: "w", text: "hi" },
-      { type: "workbench/context", agentId: "a1", workbenchId: "w", text: "hi" },
+      { type: "workbench/context", agentId: "a1", workbenchId: "w", text: "hi", seq: 1 },
     ];
     // 能跑完不抛就行（每个分支都有交代）
     for (const e of all) expect(() => toTelemetry(e)).not.toThrow();

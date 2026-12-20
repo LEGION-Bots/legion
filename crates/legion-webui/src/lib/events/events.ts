@@ -73,7 +73,7 @@ export type DomainEvent =
    *
    * 同样带 `agentId`：快照是**会话级**的（每个会话一份），不是全局一份。
    */
-  | { type: "workbench/context"; agentId: string; workbenchId: string; text: string };
+  | { type: "workbench/context"; agentId: string; workbenchId: string; text: string; seq: number };
 
 export type DomainEventType = DomainEvent["type"];
 

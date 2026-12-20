@@ -124,7 +124,12 @@ function makeApp() {
     chat,
     wb,
     say: () => {},
-    runtimes: { close: () => {}, releaseAgent: () => {} },
+    runtimes: {
+      close: () => {},
+      releaseAgent: () => {},
+      setHostEventHandler: () => {},
+    },
+    setWorkbenchContext: () => {},
   });
 
   /**

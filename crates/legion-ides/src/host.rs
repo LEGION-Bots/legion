@@ -596,6 +596,12 @@ pub struct IdesAgentHost {
     /// ⚠️ `None` 表示**不知道**（还没同步过），不是「用户不在」——
     /// 边界由 `SessionFocus::Unknown` 兜住。
     active_agent: Arc<legion_core::sensing::MemoryActiveAgent>,
+    /// ⭐ **工作台报给模型的上下文快照**（#1668）—— per-agent map，覆盖式。
+    ///
+    /// 前端 `setWorkbenchContext` IPC 写这里；每个 agent 的 `create` 把同一个
+    /// Arc clone 进 SensingTarget，由 WorkbenchContextSensor 按自己的 agent id 读。
+    /// 快照是会话级的（t1/t2 各一份），所以跟 `active_agent` 不同：这里是 map 不是单值。
+    workbench_context: Arc<legion_core::sensing::MemoryWorkbenchContext>,
     /// ⭐ **用户在场状态**（issue #155）—— 「用户还在电脑前吗」。
     ///
     /// ## 为什么也是**平台级一份**（跟 `active_agent` 同理由）
@@ -921,6 +927,8 @@ impl IdesAgentHost {
             //    `Unknown` 时感知不注入任何 session 信息，agent 按默认行事（正常对话），
             //    这才是安全的 fallback。
             active_agent: Arc::new(legion_core::sensing::MemoryActiveAgent::new()),
+            // ⭐ 工作台快照初始为空 —— 没有 App 报过就不注入（不编）。
+            workbench_context: Arc::new(legion_core::sensing::MemoryWorkbenchContext::new()),
             // ⚠️ 初始 `Unknown`（不注入）—— 同 active_agent 那条：
             //    不要初始化成「在场」或「不在」，那都是编事实。
             //    收到第一条 `report_activity` 之后才会变成 Present。
@@ -1315,6 +1323,20 @@ impl IdesAgentHost {
     pub fn active_agent_id(&self) -> Option<String> {
         use legion_core::sensing::ActiveAgentSource;
         self.active_agent.active_agent_id()
+    }
+
+    /// ⭐ #1668：前端 `setWorkbenchContext` 写入的落点。
+    ///
+    /// 覆盖式 + seq 单调（判据在 core 的 `MemoryWorkbenchContext::set`）。
+    /// ⚠️ 日志必须留：这是「前端上报真到了后端」的唯一证据（同 set_active_agent）。
+    pub fn set_workbench_context(&self, agent_id: &str, text: &str, seq: u64) {
+        self.workbench_context.set(agent_id, text, seq);
+        tracing::debug!(
+            target: "legion::sensing",
+            agent = %agent_id,
+            seq,
+            "工作台上下文快照更新"
+        );
     }
 
     // ───────────── 用户在场（issue #155） ─────────────
@@ -1756,6 +1778,8 @@ impl AgentHost for IdesAgentHost {
                             },
                         )) as Arc<dyn legion_core::sensing::TodoSource>
                     }),
+                    // ⭐ #1668：工作台上下文快照源 —— 共享的 per-agent map（clone）。
+                    workbench_context: Some(self.workbench_context.clone()),
                 }),
                 // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
                 workbenches: workbench_binding,

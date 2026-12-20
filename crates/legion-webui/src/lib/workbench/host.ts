@@ -633,7 +633,16 @@ export function createBridge(
     //   `No oncalltool handler set`。
     null,
     hostInfo,
-    { openLinks: {}, serverTools: {}, serverResources: {} },
+    {
+      openLinks: {},
+      serverTools: {},
+      serverResources: {},
+      // ⭐ #1668：声明接受 ui/update-model-context。消费者已接好
+      // （workbench/context → 后端快照 → 感知层进下一轮 prompt）——
+      // 顺序不能倒，否则是假承诺：View 会以为上报被消费，实际石沉大海。
+      // 形状按规范 SupportedContentBlockModalities；不写 = 先看能力的 View 一个请求都不发。
+      updateModelContext: { text: {}, structuredContent: {} },
+    },
     {
       hostContext: {
         // ⭐ #1630：入口工具的完整定义（name / description? / inputSchema）—— 没有就不写这个键

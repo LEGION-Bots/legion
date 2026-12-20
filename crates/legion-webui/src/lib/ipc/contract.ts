@@ -2447,6 +2447,18 @@ export interface Commands {
     result: void;
   };
 
+  /**
+   * ⭐ #1668：工作台 `ui/update-model-context` 的快照（覆盖、不进对话）。
+   *
+   * 写进后端 per-agent store，下一轮请求模型时由感知层读进 system prompt。
+   * `seq` 单调递增（host.ts 里 ++），后端据此判单调、防乱序覆盖。
+   * 这是「写状态」，不是请求动作 —— 失败不该阻塞（跟 setActiveAgent 同一档）。
+   */
+  setWorkbenchContext: {
+    args: { agentId: string; text: string; seq: number };
+    result: void;
+  };
+
   // ───────────── 用户在场感知（issue #155）─────────────
   //
   // ## ⚠️ 这一组跟 `setActiveAgent` 是**两根正交的轴**

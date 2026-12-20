@@ -86,6 +86,7 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
             skill_shelf: None,
             // #859：也不测语言 ⇒ 留空
             preferences_root: None,
+            workbench_context: None,
         })
         .build();
 

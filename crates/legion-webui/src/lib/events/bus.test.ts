@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import type { HostEventHandler } from "$lib/workbench/runtimes.svelte";
 import { createBus, type LogEntry } from "./bus";
 import { describe as describeEvent, type DomainEvent } from "./events";
 import { wireEvents } from "./wire";
@@ -108,7 +109,15 @@ function fakes() {
   const sent: string[] = [];
   const stopped: boolean[] = [];
   const calls: string[] = [];
+  const contexts: { agentId: string; text: string; seq: number }[] = [];
   const bus = createBus();
+
+  /**
+   * ⭐ #1640：接住 wire 挂进来的 host 事件处理器，方便测试直接触发。
+   * 真机上它来自 View（ui/message / ui/update-model-context）→ host.emit；
+   * 单测里绕开 iframe，直接调同一个入口。
+   */
+  let hostHandler: HostEventHandler = () => {};
 
   /**
    * ⭐ 提出来当有名变量：`togglePane` 要能**真的翻转** `collapsed`。
@@ -156,11 +165,28 @@ function fakes() {
       close: (agentId: string, workbenchId: string) =>
         calls.push(`runtimes.close:${agentId}:${workbenchId}`),
       releaseAgent: (agentId: string) => calls.push(`runtimes.releaseAgent:${agentId}`),
+      setHostEventHandler: (fn: HostEventHandler) => {
+        hostHandler = fn;
+      },
+    },
+    setWorkbenchContext: (agentId: string, text: string, seq: number) => {
+      contexts.push({ agentId, text, seq });
     },
   };
 
   const disconnect = wireEvents(deps);
-  return { deps, said, sent, calls, bus, disconnect };
+  return {
+    deps,
+    said,
+    sent,
+    calls,
+    contexts,
+    bus,
+    disconnect,
+    /** 模拟 View → host 的一条领域事件（带实例标识） */
+    fireHost: (ref: { agentId: string; workbenchId: string }, e: Parameters<HostEventHandler>[1]) =>
+      hostHandler(ref, e),
+  };
 }
 
 describe("⭐ 接线板 —— workbench/say 的落点（策略点）", () => {
@@ -202,6 +228,68 @@ describe("⭐ 接线板 —— workbench/say 的落点（策略点）", () => {
       }),
     ).not.toThrow();
     f.disconnect();
+  });
+});
+
+describe("⭐⭐ 接线板 —— View 的领域事件 → 总线（#1640 前半截）", () => {
+  it("⭐ ui/message → workbench/say → chat/send（带实例标识的落点）", () => {
+    const f = fakes();
+    f.fireHost(
+      { agentId: "a1", workbenchId: "wb-media" },
+      { type: "message", role: "user", text: "帮我剪一下" },
+    );
+    expect(f.sent).toEqual(["帮我剪一下"]);
+    expect(f.said.some((s) => s.includes("代你说话"))).toBe(true);
+    f.disconnect();
+  });
+
+  it("⭐ 别的会话的实例发 message → 不进对话（落点判据照样生效）", () => {
+    const f = fakes();
+    f.fireHost(
+      { agentId: "a2", workbenchId: "wb-media" },
+      { type: "message", role: "user", text: "越界的一句" },
+    );
+    expect(f.sent).toEqual([]);
+    f.disconnect();
+  });
+
+  it("⭐ ui/update-model-context → workbench/context（到了总线、但不进对话）", () => {
+    const f = fakes();
+    const seen: unknown[] = [];
+    f.bus.on("workbench/context", (e) => seen.push(e));
+    f.fireHost(
+      { agentId: "a1", workbenchId: "wb-media" },
+      { type: "context", text: "现在显示 24h", seq: 3 },
+    );
+    expect(seen).toEqual([
+      { type: "workbench/context", agentId: "a1", workbenchId: "wb-media", text: "现在显示 24h", seq: 3 },
+    ]);
+    // ⭐ #1668：同一条事件还写进了后端快照（带 seq），且不产生用户轮
+    expect(f.contexts).toEqual([{ agentId: "a1", text: "现在显示 24h", seq: 3 }]);
+    expect(f.sent).toEqual([]);
+    f.disconnect();
+  });
+
+  it("log / size / open-link 不往总线捅（只有 message / context 是领域事件）", () => {
+    const f = fakes();
+    const seen: unknown[] = [];
+    f.bus.on("workbench/context", (e) => seen.push(e));
+    f.fireHost({ agentId: "a1", workbenchId: "wb" }, { type: "log", text: "progress" });
+    f.fireHost({ agentId: "a1", workbenchId: "wb" }, { type: "size", width: 100 });
+    f.fireHost({ agentId: "a1", workbenchId: "wb" }, { type: "open-link", url: "https://x" });
+    expect(seen).toEqual([]);
+    expect(f.sent).toEqual([]);
+    f.disconnect();
+  });
+
+  it("⭐ 退订后 handler 复位 —— 再来的 View 事件不再进对话", () => {
+    const f = fakes();
+    f.disconnect();
+    f.fireHost(
+      { agentId: "a1", workbenchId: "wb-media" },
+      { type: "message", role: "user", text: "卸载之后" },
+    );
+    expect(f.sent).toEqual([]);
   });
 });
 
