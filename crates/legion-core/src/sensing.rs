@@ -79,6 +79,7 @@
 //! ⇒ 装配顺序 = 输出顺序，**稳定项在前、易变项在后**（见 [`Sensor`] 的说明）。
 //! 这里刻意**不做自动排序** —— 那是加机制；顺序由装配方显式决定，一眼看得见。
 
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use crate::domain::level::{growth_from_count, GrowthInfo};
@@ -3123,6 +3124,100 @@ pub fn compose(readings: &[Reading]) -> Option<String> {
     }
     let lines: Vec<String> = readings.iter().map(|(k, v)| format!("{k}: {v}")).collect();
     Some(lines.join("\n"))
+}
+
+// ───────────────── ③ 外来数据：工作台报给模型的上下文快照（#1640 / #1668）─────────────────
+//
+// MCP App 通过 `ui/update-model-context` 上报的「现在显示什么」。
+//
+// ## 语义（D12 §6 定案，原版壳 2026-10-30 验过）
+// - **快照、覆盖**：只留每个会话最新一条，不是队列、不累积；
+// - **不触发、不进对话**：它不产生用户轮、不打扰人；
+// - **下一轮喂给模型**：在 TurnStart 由感知层取最新快照注入 system prompt。
+//
+// ## ⚠️ 为什么是 per-agent map，而不是像 active_agent 那样单份
+// `ui/update-model-context` 是**会话级**的：t1 的 Sentry 图表和 t2 的是两份。
+// 快照按 agent id 索引；sensor 造的时候带自己的 agent id，只取自己那份。
+//
+// ## ⚠️ 安全边界
+// 这是**第三方 App 上报的文本**，进 system prompt 时和其余感知项一样
+// 被 `<perception>…</perception>` 当**数据**包裹（`compose` 产 `key: value`），
+// 不是指令、不改变 agent 的身份/纪律。绝不拼进身份锚（`whereabouts`）。
+
+/// 工作台上下文快照源 —— 「每个会话最新一条 `ui/update-model-context`」。
+///
+/// `None` = 这个会话没报过（不注入，不编）。
+pub trait WorkbenchContextSource: Send + Sync {
+    /// 取某个 agent 会话的最新快照（含序号，便于判定覆盖）。
+    fn context_of(&self, agent_id: &str) -> Option<(String, u64)>;
+}
+
+/// 内存实现。壳的 IPC 命令写入（`set_workbench_context`），sensor 读。
+#[derive(Debug, Default)]
+pub struct MemoryWorkbenchContext {
+    /// agent id → (文本, 序号)
+    inner: RwLock<HashMap<String, (String, u64)>>,
+}
+
+impl MemoryWorkbenchContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 写入一条快照（覆盖式，仅当 `seq` 更大）。
+    ///
+    /// ⚠️ 判据是 **seq 单调**：同一会话连报多条、IPC 可能乱序到达时，
+    /// 序号小的不能盖掉序号大的（否则「最新快照」变成「最后到达的旧快照」）。
+    /// 前端 `ui/update-model-context` 的 seq 在 `host.ts` 里单调递增。
+    pub fn set(&self, agent_id: impl Into<String>, text: impl Into<String>, seq: u64) {
+        if let Ok(mut g) = self.inner.write() {
+            let entry = g.entry(agent_id.into()).or_insert((String::new(), 0));
+            if seq >= entry.1 {
+                *entry = (text.into(), seq);
+            }
+        }
+    }
+}
+
+impl WorkbenchContextSource for MemoryWorkbenchContext {
+    fn context_of(&self, agent_id: &str) -> Option<(String, u64)> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.get(agent_id).cloned())
+    }
+}
+
+/// 把快照读成感知读数。`workbench_context` 这个 key 进 `<perception>` 块。
+pub struct WorkbenchContextSensor {
+    agent_id: String,
+    source: Arc<dyn WorkbenchContextSource>,
+}
+
+impl WorkbenchContextSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn WorkbenchContextSource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+}
+
+impl Sensor for WorkbenchContextSensor {
+    fn name(&self) -> &str {
+        "workbench-context"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        // 没报过 ⇒ 不产出这一行（空块浪费 token）。文本原样当数据，
+        // 由 compose + <perception> 包裹，不解析、不提权。
+        match self.source.context_of(&self.agent_id) {
+            Some((text, _)) if !text.is_empty() => {
+                vec![("workbench_context".to_string(), text)]
+            }
+            _ => vec![],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -6201,5 +6296,51 @@ mod tests {
         let readings = sensor.read();
         assert_eq!(readings.len(), 1, "没有可选列表 ⇒ 不产空块，省 token");
         assert_eq!(readings[0].0, "todo");
+    }
+
+    // ═══════════════ 工作台上下文快照（#1668）═══════════════
+
+    #[test]
+    fn workbench_context_覆盖语义_seq单调() {
+        let store = MemoryWorkbenchContext::new();
+        store.set("t1", "24h 视图", 3);
+        store.set("t1", "7d 视图", 5);
+        // 迟到的旧 seq 不能盖掉更新的（防 IPC 乱序）
+        store.set("t1", "1h 视图（迟到）", 2);
+        assert_eq!(
+            store.context_of("t1"),
+            Some(("7d 视图".to_string(), 5)),
+            "只留 seq 最大的那条"
+        );
+    }
+
+    #[test]
+    fn workbench_context_per_agent_隔离() {
+        let store = MemoryWorkbenchContext::new();
+        store.set("t1", "t1 的图表", 1);
+        store.set("t2", "t2 的图表", 1);
+        let s1 =
+            WorkbenchContextSensor::new("t1", Arc::new(store) as Arc<dyn WorkbenchContextSource>);
+        assert_eq!(
+            s1.read(),
+            vec![("workbench_context".to_string(), "t1 的图表".to_string())]
+        );
+        // 没报过的 agent 不产 reading（不编）
+        let s3 = WorkbenchContextSensor::new("t3", Arc::new(MemoryWorkbenchContext::new()));
+        assert!(s3.read().is_empty());
+    }
+
+    #[test]
+    fn workbench_context_空文本不注入() {
+        let store = MemoryWorkbenchContext::new();
+        store.set("t1", "", 1);
+        let sensor = WorkbenchContextSensor::new("t1", Arc::new(store));
+        assert!(sensor.read().is_empty(), "空快照不占 token");
+    }
+
+    #[test]
+    fn workbench_context_sensor_name_稳定() {
+        let sensor = WorkbenchContextSensor::new("t1", Arc::new(MemoryWorkbenchContext::new()));
+        assert_eq!(sensor.name(), "workbench-context");
     }
 }

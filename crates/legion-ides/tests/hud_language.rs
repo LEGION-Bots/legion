@@ -66,6 +66,7 @@ async fn prompt_with_prefs(preferences_root: Option<std::path::PathBuf>) -> Stri
         agent_memory: None,
         skill_shelf: None,
         preferences_root,
+        workbench_context: None,
     })
     .build();
 
@@ -167,6 +168,7 @@ async fn language_sits_before_skills_in_the_prompt() {
         agent_memory: None,
         skill_shelf: Some(SkillShelf::new(skills.path().to_path_buf())),
         preferences_root: Some(lang.path().to_path_buf()),
+        workbench_context: None,
     })
     .build();
 

@@ -52,6 +52,7 @@ async fn prompt_with(source: Option<Arc<dyn TodoSource>>) -> String {
         agent_memory: None,
         skill_shelf: None,
         preferences_root: None,
+        workbench_context: None,
     })
     .build();
 

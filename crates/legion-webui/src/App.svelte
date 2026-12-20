@@ -1045,7 +1045,18 @@ const drafts = createDraftStore();
       // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("接线事件总线", async () => {
         const runtimes = getWorkbenchRuntimes();
-        unwire = wireEvents({ bus, chat, wb, say, runtimes });
+        unwire = wireEvents({
+          bus,
+          chat,
+          wb,
+          say,
+          runtimes,
+          // ⭐ #1668：工作台快照写后端（覆盖、不进对话）。
+          // 失败不阻塞 —— setWorkbenchContext 是写状态，不是请求动作。
+          setWorkbenchContext: (agentId, text, seq) => {
+            void ipc.call("setWorkbenchContext", { agentId, text, seq });
+          },
+        });
       });
 
       // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑

@@ -965,6 +965,12 @@ pub struct SensingTarget {
     /// 表现是「agent 不知道自己有什么活、也不被提醒流程纪律」而**不报错** ——
     /// 同 `mcp_inventory` 一类。⇒ `install_sensing` 里对 `None` 发 warn。
     pub todo_source: Option<Arc<dyn legion_core::sensing::TodoSource>>,
+
+    /// ⭐ **工作台上下文快照源**（#1668）—— 「这个会话的 MCP App 报给模型什么」。
+    ///
+    /// 快照按 agent id 索引，sensor 只取自己那份（会话级，不是全局一份）。
+    /// `None` = 测试路径没装；生产由壳在 IdesAgentHost 上装。
+    pub workbench_context: Option<Arc<dyn legion_core::sensing::WorkbenchContextSource>>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -1200,6 +1206,25 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
                 "SensingTarget 有 agent_roster 但没 agent_activity —— \
                  这个 agent 能看到同事名单，但**不知道谁在忙**"
             );
+        }
+
+        // ⭐⭐ 工作台报给模型的上下文快照（#1668）—— **挂最末尾**。
+        //    它随 App 上报变，是感知里最易变的一项 ⇒ 放最后不破坏前缀缓存。
+        match &t.workbench_context {
+            Some(src) => {
+                sensors = super::sensing_hook::SensingHook::with_workbench_context(
+                    sensors,
+                    Arc::new(legion_core::sensing::WorkbenchContextSensor::new(
+                        t.agent_id.clone(),
+                        src.clone(),
+                    )),
+                );
+            }
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 workbench_context —— 这个 agent 看不到工作台报来的状态快照"
+            ),
         }
     }
 

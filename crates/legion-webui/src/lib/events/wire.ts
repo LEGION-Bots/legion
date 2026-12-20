@@ -23,6 +23,7 @@
 
 import { t } from "$lib/i18n/index.svelte";
 import { appNameOf, type Workbench } from "$lib/workbench/model";
+import type { HostEventHandler } from "$lib/workbench/runtimes.svelte";
 import type { Bus } from "./bus";
 
 /** 接线所需的外部依赖（composition root 传进来 —— 本文件不认识具体实现） */
@@ -81,7 +82,17 @@ export type WireDeps = {
     close: (agentId: string, workbenchId: string) => void;
     /** 释放某个会话**所有**实例（切走时调；只放 DOM 引用，状态保留） */
     releaseAgent: (agentId: string) => void;
+    /**
+     * ⭐ #1640：App 启动时把 View 的领域事件出口交给接线板。
+     * 必填（不是可选）—— 少一个构造点漏了它，ui/message 就静默丢进空函数。
+     */
+    setHostEventHandler: (fn: HostEventHandler) => void;
   };
+  /**
+   * ⭐ #1668：把工作台报来的上下文快照写进后端 per-agent store。
+   * 下一轮请求模型时由感知层读取（顺序：先消费者、后声明能力）。
+   */
+  setWorkbenchContext: (agentId: string, text: string, seq: number) => void;
   say: (msg: string) => void;
   /*
    * ⚠️ 这里原来还有 `loadMessages`（#886 删的）。
@@ -99,6 +110,35 @@ export type WireDeps = {
 export function wireEvents(deps: WireDeps): () => void {
   const { bus, chat, wb, say, runtimes } = deps;
   const offs: (() => void)[] = [];
+
+  // ⭐⭐ #1640：View 的领域事件 → 总线（App2 转正 2288c0ad 漏掉的那一跳）。
+  // 旧版在 App.svelte:729 挂；现在接线板已经拿到 runtimes，收在这里最干净 ——
+  // 订阅关系只有这一处知道，退订也一并把 handler 复位。
+  //
+  // ⚠️ 落点用的是 ref（实例标识 = 会话 + 工作台），不是"找主理人"：
+  //    host 知道这句话是哪个会话的实例说的，结构上唯一（D12 §6）。
+  runtimes.setHostEventHandler((ref, e) => {
+    if (e.type === "message") {
+      bus.emit({
+        type: "workbench/say",
+        agentId: ref.agentId,
+        workbenchId: ref.workbenchId,
+        text: e.text,
+      });
+    } else if (e.type === "context") {
+      bus.emit({
+        type: "workbench/context",
+        agentId: ref.agentId,
+        workbenchId: ref.workbenchId,
+        text: e.text,
+        seq: e.seq,
+      });
+    }
+    // log / size / open-link 不进总线：log 留运行态、size 是 G10 内部量、
+    // open-link 由 host 自己 window.open（见 host.ts）。
+  });
+  // 退订时复位成空函数 —— 别让卸载后的 View 事件打到旧闭包上。
+  offs.push(() => runtimes.setHostEventHandler(() => {}));
 
   const nameOfWb = (id: string) => {
     const app = wb.workbenches.find((w) => w.id === id);
@@ -220,11 +260,11 @@ export function wireEvents(deps: WireDeps): () => void {
    * 这里只记一笔日志，证明"它到了、但没打扰人"。
    */
   offs.push(
-    bus.on("workbench/context", ({ agentId, workbenchId, text }) => {
-      void agentId;
+    bus.on("workbench/context", ({ agentId, workbenchId, text, seq }) => {
       void workbenchId;
-      void text;
-      // TODO(#event-bus): 这个快照要在"下一次请求模型"时附上（还没有真模型请求）
+      // ⭐ #1668：写进后端快照（覆盖式，后端按 seq 判单调）。
+      // 不进对话、不打扰人 —— 这里的落点只有 store，没有 say / chat.send。
+      deps.setWorkbenchContext(agentId, text, seq);
     }),
   );
 

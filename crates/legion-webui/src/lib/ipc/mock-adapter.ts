@@ -910,6 +910,13 @@ export const mockHandlers: MockHandlers = {
     (globalThis as { __ACTIVE_AGENT__?: string | null }).__ACTIVE_AGENT__ = agentId;
   },
 
+  // ⭐ #1668：工作台上下文快照。快通道记到 window 供 CDP 断言；
+  // 真快照进 prompt 是慢通道（Rust + 感知层），agent 验不了，如实说明。
+  setWorkbenchContext: async ({ agentId, text, seq }) => {
+    (globalThis as { __WORKBENCH_CONTEXT__?: { agentId: string; text: string; seq: number } }).__WORKBENCH_CONTEXT__ =
+      { agentId, text, seq };
+  },
+
   // ⭐ 用户在场感知（issue #155）。
   //
   // ## ⚠️⚠️ 这一段是**测试替身**，不是判据

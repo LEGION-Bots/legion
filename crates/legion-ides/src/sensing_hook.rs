@@ -377,6 +377,18 @@ impl SensingHook {
         sensors
     }
 
+    /// 在列表末尾追加 `workbench-context`（#1668）。
+    ///
+    /// 它随 MCP App 每次 `ui/update-model-context` 变（用户点 1h/24h 之类），
+    /// 跟 `agent-status` 同属最易变档 ⇒ 放最后，不破坏前面各行的缓存前缀。
+    pub fn with_workbench_context(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        sensors.push(sensor);
+        sensors
+    }
+
     /// 读一遍所有 sensor（放开给测试与调试用）。
     pub fn read_all(&self) -> Vec<Reading> {
         // ⚠️ 故意**不加** catch_unwind：`Sensor` 的契约是「不许 panic」，
@@ -1147,5 +1159,61 @@ mod tests {
 
         let (a, b) = pair.expect("三次取样都没落进同一分钟（墙钟被跳了？）—— 前置条件建立不起来");
         assert_eq!(a, b, "同一分钟内感知必须完全一致");
+    }
+
+    // ═══════════════ 工作台上下文快照进 prompt（#1668 验收①②）═══════════════
+
+    #[tokio::test]
+    async fn workbench_context_快照进渲染视图_带perception标签_不进system() {
+        // 真 source + 真 sensor（不掺假）—— 验的是「快照→感知块→agent 眼前」整条。
+        let store = legion_core::sensing::MemoryWorkbenchContext::new();
+        store.set("t1", "Sentry 现在显示 7d / count()", 7);
+        let sensor = legion_core::sensing::WorkbenchContextSensor::new(
+            "t1",
+            Arc::new(store) as Arc<dyn legion_core::sensing::WorkbenchContextSource>,
+        );
+        let sensors =
+            SensingHook::with_workbench_context(SensingHook::default_sensors(), Arc::new(sensor));
+        let hook = SensingHook::new(sensors);
+
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let view = rendered(&c);
+        // ⭐ 验收①：读真实发出去的视图，快照文本必须出现
+        assert!(
+            view.contains("Sentry 现在显示 7d / count()"),
+            "快照没进 agent 眼前：{view}"
+        );
+        assert!(view.contains("workbench_context:"), "快照行缺 key：{view}");
+        // ⭐ 安全：作为 <perception> 数据被包裹，不进 system 前缀
+        assert!(view.contains("<perception>"), "快照应在感知块里：{view}");
+        assert!(
+            !c.system_prompt().contains("Sentry 现在显示"),
+            "快照不该进 system prompt（会废掉缓存前缀）"
+        );
+    }
+
+    #[tokio::test]
+    async fn workbench_context_只取自己会话的快照() {
+        let store = legion_core::sensing::MemoryWorkbenchContext::new();
+        store.set("t1", "t1 的图", 1);
+        store.set("t2", "t2 的图", 1);
+        // 给 t2 装 hook —— 它只能看到自己的快照
+        let sensor = legion_core::sensing::WorkbenchContextSensor::new(
+            "t2",
+            Arc::new(store) as Arc<dyn legion_core::sensing::WorkbenchContextSource>,
+        );
+        let sensors =
+            SensingHook::with_workbench_context(SensingHook::default_sensors(), Arc::new(sensor));
+        let hook = SensingHook::new(sensors);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+        let view = rendered(&c);
+        assert!(view.contains("t2 的图"), "t2 要看到自己的：{view}");
+        assert!(
+            !view.contains("t1 的图"),
+            "t2 不该看到 t1 的快照（会话隔离）：{view}"
+        );
     }
 }

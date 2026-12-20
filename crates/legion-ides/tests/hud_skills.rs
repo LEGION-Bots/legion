@@ -86,6 +86,7 @@ async fn prompt_with_shelf(skill_shelf: Option<SkillShelf>) -> String {
         skill_shelf,
         // #859：这个测试不测语言 ⇒ 留空（`install_sensing` 会 warn，不影响断言）
         preferences_root: None,
+        workbench_context: None,
     })
     .build();
 
@@ -180,6 +181,7 @@ async fn skills_sit_before_mcp_in_the_prompt() {
         skill_shelf: Some(SkillShelf::new(d.path().to_path_buf())),
         // #859：这个测试不测语言 ⇒ 留空
         preferences_root: None,
+        workbench_context: None,
     })
     .build();
 
