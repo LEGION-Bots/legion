@@ -2459,6 +2459,28 @@ export interface Commands {
     result: void;
   };
 
+  /**
+   * ⭐ #1668 后续：工作台 `ui/update-model-context` 报来的一张图片 → 落盘、
+   * 返回**绝对路径**。
+   *
+   * `dataBase64` **不带** `data:image/png;base64,` 前缀（同 `saveBytesAs`）。
+   * 落到 `~/.legion/attachments/<今天>/legion-wb-<毫秒>-<序号>.<后缀>`，
+   * 后缀按**魔数**定（png/jpg/gif/webp）—— 认不出就 reject，不编假后缀
+   * （agent 的 vision 按扩展名认图）。
+   *
+   * ## 为什么是「落盘 + 路径」而不是把 base64 塞进 prompt
+   *
+   * 2026-12-20 用户定：用路径就够了。快照里写 `![工作台图片](/abs/path)`，
+   * agent 想看就自己调 `legion_vision` —— 不把多模态无条件灌进上下文。
+   *
+   * ⚠️ 不弹保存对话框（那是 `saveBytesAs`）：这是 App 自己报上来的，
+   * 没人坐在那里点对话框。
+   */
+  saveWorkbenchImage: {
+    args: { dataBase64: string };
+    result: string;
+  };
+
   // ───────────── 用户在场感知（issue #155）─────────────
   //
   // ## ⚠️ 这一组跟 `setActiveAgent` 是**两根正交的轴**

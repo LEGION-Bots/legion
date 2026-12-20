@@ -107,13 +107,15 @@ app.connect();                                   // View 发起 ui/initialize
 
 - SDK：`app.updateModelContext({ content: [{ type: "text", text: "用户在图表上框选了 12-01~12-07" }], structuredContent?: {...} })`
 - 语义：告诉模型「我现在显示什么 / 用户做了什么」，**覆盖式**（只保留最后一条），用于**未来轮次**，不触发立刻回答（要立刻说一句用 `ui/message`）。
-- **先查宿主声明**：`app.getHostCapabilities()?.updateModelContext` 为真才发；没声明就别依赖（legion 当前没有声明 ⇒ 发了不会生效）。
+- **先查宿主声明**：`app.getHostCapabilities()?.updateModelContext` 为真才发；没声明就别依赖。legion 0.9.0 起已声明 `text` / `structuredContent` / `image`。
+- `image` 块 `{ type: "image", data: <base64>, mimeType }`：legion **落盘、快照里只写路径**（`![工作台图片](/abs/path)`）—— agent 自己调 `legion_vision` 去看，不把 base64 灌进 prompt。别指望「模型立刻看见图」。
+- 读不出内容的上报（没 text、也没可识别的图）**不会覆盖**旧快照。
 - 用它把用户在界面上的动作报给 agent，下一个用户消息到来时 agent 能读懂上下文。
 
 ### 4.3 `ui/message` 别乱用
 
 - SDK：`app.sendMessage({ role: "user", content: [...] })`——请宿主把一句「用户说的话」放进对话。
-- **别拿它替用户发指令**：界面是外部内容，不能伪造用户轮次；legion 里这条路当前也不通。
+- **别拿它替用户发指令**：界面是外部内容，不能伪造用户轮次。legion 里这条路是通的（#1640）：消息会进对话（和用户手打的 user 消息同一个落点）。
 - 想让 agent 干活：让用户自己在对话里说，或走宿主「帮帮我」（§3）；界面上的按钮→动作，走 `callServerTool`（§4.4）。
 
 ### 4.4 界面自己调工具：`callServerTool`
@@ -179,7 +181,7 @@ app.connect();                                   // View 发起 ui/initialize
    - [ ] 对话里让用户/自己调一次入口工具：右栏自动打开并显示结果；再调一次 ⇒ 界面刷新。
    - [ ] 界面上的按钮调 `callServerTool`：数据回来了、界面变了。
    - [ ] `required` 非空 / 回 isError 的情况：看到空态或错误页 + 「帮帮我」按钮；点它 ⇒ 对话出现用户消息 ⇒ agent 调工具 ⇒ 右栏变正常。
-   - [ ] `getHostCapabilities()` 里没有的能力（`updateModelContext`、`message`、`sampling`、`viewState`）不要依赖。
+   - [ ] `getHostCapabilities()` 里没有的能力（`message`、`sampling`、`viewState`）不要依赖（`updateModelContext` 是有的）。
    - [ ] 打包版（Tauri 真机）上再点一次——dev 与真机的沙箱不一样。
 
 ## 8. 坑表（真踩过的）

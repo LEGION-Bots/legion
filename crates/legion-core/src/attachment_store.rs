@@ -373,6 +373,76 @@ pub fn save_mail_blob(root: &Path, bytes: &[u8], ext: Option<&str>) -> std::io::
     Ok(format!("{}/{}", day_dir_name(0), name))
 }
 
+// ────────────── 工作台 model-context 图片（#1668 后续） ──────────────
+
+/// 工作台 `ui/update-model-context` 报来的图片 —— 文件名前缀。
+///
+/// 跟用户贴图（`legion-paste-*`）、邮件附件（`legion-mail-*`）分开：
+/// 「这张图哪来的」从文件名就能看出来，排查时不用翻库。
+pub const WORKBENCH_IMAGE_PREFIX: &str = "legion-wb-";
+
+/// 一张工作台报来的图片的上限（解码后的字节数）。
+///
+/// 为什么要有：`ui/update-model-context` 是**第三方 App** 说了算的通道，
+/// 它传多大我们没得商量 —— 落盘 + 进快照都会把进程拖住。
+/// 超了明确拒绝（Err），不悄悄写一个半截文件。
+pub const MAX_WORKBENCH_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// 工作台图片的进程内序号 —— 同一毫秒落两张不许撞名（`std::fs::write` 会静默覆盖）。
+static WORKBENCH_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 把工作台报来的一张图片落盘，返回**绝对路径**。
+///
+/// ## 为什么是「落盘 + 路径」而不是把 base64 塞进 prompt
+///
+/// 2026-12-20 用户定的口径：**用路径就够了**。无条件把多模态灌进上下文
+/// 价值不高，图平时用不上、还每轮重发。写一行路径进 `<perception>`，
+/// agent 想看的时候自己调 `legion_vision`。
+///
+/// ## 后缀只按魔数
+///
+/// `sniff_ext` 认得出的这几种（png/jpg/gif/webp）才落；认不出 ⇒ `Err`。
+/// 不拿对方给的 `mimeType` 编后缀（它可能错），也不落 `.bin` 这种假后缀 ——
+/// agent 侧的 vision **按扩展名**认图，假后缀等于图看不见。
+///
+/// ## 落哪、什么时候没
+///
+/// `<root>/<今天>/`（附件区），跟着 `prune_attachments` 的保留期走。
+/// 它跟用户贴图一样是**缓存**，不是用户的资产。
+pub fn save_workbench_image(root: &Path, bytes: &[u8]) -> std::io::Result<String> {
+    use std::sync::atomic::Ordering;
+    if bytes.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "图片数据是空的",
+        ));
+    }
+    if bytes.len() > MAX_WORKBENCH_IMAGE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "图片太大（{} 字节 > 上限 {MAX_WORKBENCH_IMAGE_BYTES}）",
+                bytes.len()
+            ),
+        ));
+    }
+    let ext = match sniff_ext(bytes) {
+        Some(e @ ("png" | "jpg" | "gif" | "webp")) => e,
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "认不出的图片格式（魔数不是 png/jpg/gif/webp）",
+            ));
+        }
+    };
+    let dir = ensure_today_dir(root)?;
+    let ms = chrono::Utc::now().timestamp_millis();
+    let n = WORKBENCH_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{WORKBENCH_IMAGE_PREFIX}{ms}-{n}.{ext}"));
+    std::fs::write(&path, bytes)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +680,70 @@ mod mail_blob_tests {
         assert_eq!(safe_ext_from_filename("../etc/passwd"), None);
         assert_eq!(safe_ext_from_filename("a.\"x\""), None);
         assert_eq!(safe_ext_from_filename(""), None);
+    }
+
+    // ───────────── 工作台 model-context 图片（#1668 后续） ─────────────
+
+    const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+
+    /// 主格：真落盘、回**绝对路径**（agent 要能直接读）、后缀按魔数定。
+    #[test]
+    fn workbench_image_lands_with_absolute_path_and_magic_suffix() {
+        let t = crate::test_support::TestDir::new("wb-image-main");
+        let path = save_workbench_image(t.path(), PNG_MAGIC).unwrap();
+        let p = std::path::Path::new(&path);
+        assert!(
+            p.is_absolute(),
+            "返回的必须是绝对路径（agent 直接读）：{path}"
+        );
+        assert!(p.is_file(), "盘上没这个文件：{path}");
+        assert_eq!(std::fs::read(p).unwrap(), PNG_MAGIC);
+        let name = p.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(WORKBENCH_IMAGE_PREFIX), "{name}");
+        assert!(name.ends_with(".png"), "vision 按扩展名认图：{name}");
+        // 落在今天的日期目录下（跟 prune_attachments 的粒度对齐）。
+        assert_eq!(p.parent(), Some(today_dir(t.path()).as_path()));
+    }
+
+    /// 后缀只信魔数：jpeg 魔数 ⇒ `.jpg`；认不出的 ⇒ Err（不编 `.bin`）。
+    #[test]
+    fn workbench_image_suffix_comes_from_magic_not_from_caller() {
+        let t = crate::test_support::TestDir::new("wb-image-ext");
+        let jpg = save_workbench_image(t.path(), &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        assert!(jpg.ends_with(".jpg"), "{jpg}");
+        let e = save_workbench_image(t.path(), b"hello world").unwrap_err();
+        assert!(e.to_string().contains("认不出"), "{e}");
+        // 空图 ⇒ Err（不是写一个 0 字节文件）
+        let e = save_workbench_image(t.path(), &[]).unwrap_err();
+        assert!(e.to_string().contains("空"), "{e}");
+    }
+
+    /// 超限 ⇒ Err（不落盘）。上限本身也得是「我们说了算」，不是 App 说了算。
+    #[test]
+    fn workbench_image_over_limit_is_rejected() {
+        let t = crate::test_support::TestDir::new("wb-image-big");
+        let mut big = PNG_MAGIC.to_vec();
+        big.resize(MAX_WORKBENCH_IMAGE_BYTES + 1, 0);
+        let e = save_workbench_image(t.path(), &big).unwrap_err();
+        assert!(e.to_string().contains("太大"), "{e}");
+        // 没落出半截文件（目录里一个东西都没有）
+        let dir = today_dir(t.path());
+        assert!(
+            !dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "拒绝时不许留下文件"
+        );
+    }
+
+    /// 同一毫秒两张不许撞名（`fs::write` 是静默覆盖的）。
+    #[test]
+    fn two_workbench_images_never_collide() {
+        let t = crate::test_support::TestDir::new("wb-image-two");
+        let a = save_workbench_image(t.path(), PNG_MAGIC).unwrap();
+        let mut b2 = PNG_MAGIC.to_vec();
+        b2.push(9);
+        let b = save_workbench_image(t.path(), &b2).unwrap();
+        assert_ne!(a, b, "同毫秒撞名了 —— 后一张会覆盖前一张");
+        assert_eq!(std::fs::read(&a).unwrap(), PNG_MAGIC);
+        assert_eq!(std::fs::read(&b).unwrap(), b2);
     }
 }

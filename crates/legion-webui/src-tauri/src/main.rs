@@ -1355,6 +1355,27 @@ async fn save_bytes_as(
     Ok(Some(dest_path.to_string_lossy().into_owned()))
 }
 
+/// ⭐ 把工作台 `ui/update-model-context` 报来的一张图片落盘，返回**绝对路径**
+/// （#1668 后续）。
+///
+/// 前端拿到路径后写进快照文本（`![工作台图片](/abs/path)`）—— 下一轮
+/// `<perception>` 里看到的是**路径**，agent 想看就自己调 `legion_vision`。
+/// 不把 base64 灌进 prompt：图平时用不上，还会每轮重发（2026-12-20 用户定的口径）。
+///
+/// ⚠️ 跟 `save_bytes_as` 不一样：**不弹保存框**。这是 App 自己报上来的，
+///    没人坐在那里点对话框 —— 直接落进附件区（跟着 `prune_attachments` 的保留期走）。
+#[tauri::command]
+fn save_workbench_image(data_base64: String) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| format!("图片数据解码失败：{e}"))?;
+    let root = legion_core::paths::Roots::detect().attachments();
+    legion_core::attachment_store::save_workbench_image(&root, &bytes)
+        .map_err(|e| format!("工作台报来的图片落盘失败：{e}"))
+}
+
 /// 判断一个文件该用哪种方式展示（`inline` = 内置 viewer / `external` = 浏览器窗口）。
 #[tauri::command]
 fn show_mode(path: String) -> String {
@@ -4080,6 +4101,8 @@ fn main() {
             paths_exist,
             save_file_as,
             save_bytes_as,
+            // ⭐ #1668 后续：工作台报来的 model-context 图片 → 落盘、返回绝对路径
+            save_workbench_image,
             show_mode,
             doc_info,
             // ⭐ 最近打开文档历史（#1468）—— 三条命令：记一笔 / 读列表 / workspace 路径。

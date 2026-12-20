@@ -47,6 +47,7 @@ import {
   appCallable,
   connectServer,
   containerDimensionsOf,
+  contextTextOf,
   createBridge,
   feedPlan,
   feedTool,
@@ -835,5 +836,115 @@ describe("G10 —— 尺寸协商（containerDimensions / size-changed / prefers
     expect(wantFrameBorder(false)).toBe(false);
     expect(wantFrameBorder(undefined)).toBe(false);
     expect(wantFrameBorder(null)).toBe(false);
+  });
+});
+
+/**
+ * ⭐ #1668 后续（2026-12-20）—— `ui/update-model-context` 里的图：
+ * **落盘 + 写路径**，不把 base64 灌进 prompt。
+ *
+ * 真机踩到的病：只带图的 `Update (Image)` 被旧 `textOf()` 吃成空串，
+ * 空串带着更大的 seq 把用户刚填的快照整条**静默清掉**。
+ */
+describe("#1668 后续 —— update-model-context 的 image：落盘写路径，读不出就别覆盖", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+  const ABS = "/Users/x/.legion/attachments/2026-12-20/legion-wb-1.png";
+
+  it("⭐ image 块 ⇒ 调 saveWorkbenchImage 落盘；快照里写路径（base64 不进 prompt）", async () => {
+    const save = vi.fn().mockResolvedValue(ABS);
+    const text = await contextTextOf(
+      { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] },
+      save,
+    );
+    expect(save).toHaveBeenCalledWith("QUJD");
+    expect(text).toBe(`![工作台图片](${ABS})`);
+    expect(text).not.toContain("QUJD");
+  });
+
+  it("text + image ⇒ 两样都在（按 content 块顺序）", async () => {
+    const save = vi.fn().mockResolvedValue(ABS);
+    const text = await contextTextOf(
+      {
+        content: [
+          { type: "text", text: "现在看的是销售报表" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+        ],
+      },
+      save,
+    );
+    expect(text).toContain("现在看的是销售报表");
+    expect(text).toContain(`![工作台图片](${ABS})`);
+    expect(text.indexOf("报表")).toBeLessThan(text.indexOf("![工作台图片]"));
+  });
+
+  it("structuredContent 真读：JSON 进快照（声明了的就得真被消费）", async () => {
+    const save = vi.fn();
+    const text = await contextTextOf({ structuredContent: { view: "chart", range: "24h" } }, save);
+    expect(save).not.toHaveBeenCalled();
+    expect(JSON.parse(text)).toEqual({ view: "chart", range: "24h" });
+  });
+
+  it("⭐ 读不出内容（空 content / 不认识的块）⇒ 返回空串（调用方不得拿它覆盖旧快照）", async () => {
+    const save = vi.fn();
+    expect(await contextTextOf({ content: [] }, save)).toBe("");
+    expect(await contextTextOf({ content: [{ type: "audio", data: "x" }] }, save)).toBe("");
+    expect(await contextTextOf({ content: [{ type: "image", data: "" }] }, save)).toBe("");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("落盘失败 ⇒ 写一句失败提示（仍然 emit）—— 不静默丢图，也不假装成功", async () => {
+    const logs: string[] = [];
+    const save = vi.fn().mockRejectedValue(new Error("磁盘满了"));
+    const text = await contextTextOf(
+      { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] },
+      save,
+      (m) => logs.push(m),
+    );
+    expect(text).toContain("落盘失败");
+    expect(text).not.toContain("QUJD");
+    expect(logs.some((l) => l.includes("落盘失败"))).toBe(true);
+  });
+
+  it("⭐ 走 bridge：image ⇒ ipc 叫 saveWorkbenchImage，emit 的 text 是路径", async () => {
+    h.call.mockReset();
+    h.call.mockResolvedValueOnce(ABS);
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    await bridge.onupdatemodelcontext!(
+      { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] },
+      {} as never,
+    );
+    expect(h.call).toHaveBeenCalledWith("saveWorkbenchImage", { dataBase64: "QUJD" });
+    const ctx = events.filter((e): e is Extract<HostEvent, { type: "context" }> => e.type === "context");
+    expect(ctx).toHaveLength(1);
+    expect(ctx[0].text).toBe(`![工作台图片](${ABS})`);
+  });
+
+  it("⭐ 走 bridge：读不出内容的那次上报**不 emit context**（旧快照不被空串抹掉）", async () => {
+    h.call.mockReset();
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    await bridge.onupdatemodelcontext!(
+      { content: [{ type: "audio", data: "x", mimeType: "audio/wav" }] },
+      {} as never,
+    );
+    await bridge.onupdatemodelcontext!({ content: [] }, {} as never);
+    expect(events.filter((e) => e.type === "context")).toEqual([]);
+    expect(
+      events.some((e) => e.type === "log" && e.text.includes("保留旧快照")),
+      "不覆盖也得留下痕迹（日志里能看见为什么）",
+    ).toBe(true);
+  });
+
+  it("声明里有 image（否则先看能力的 View 根本不会发）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const caps = (
+      bridge as unknown as {
+        _hostCapabilities?: { updateModelContext?: Record<string, unknown> };
+      }
+    )._hostCapabilities;
+    expect(caps?.updateModelContext).toBeTruthy();
+    expect(Object.keys(caps!.updateModelContext!)).toContain("image");
   });
 });
