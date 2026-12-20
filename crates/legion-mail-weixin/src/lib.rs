@@ -74,9 +74,15 @@ use legion_mail::adapter::{
     SendReceipt,
 };
 use legion_mail::{Address, Channel};
+use md5::Digest;
+use rand::Rng;
 use serde_json::Value;
 use wechat_ilink::cdn::CdnClient;
-use wechat_ilink::protocol::{build_text_message_with_client_id, GetUpdatesResponse, ILinkClient};
+use wechat_ilink::crypto;
+use wechat_ilink::protocol::{
+    build_cdn_upload_url, build_text_message_with_client_id, GetUpdatesResponse,
+    GetUploadUrlParams, ILinkClient, CDN_BASE_URL,
+};
 use wechat_ilink::types::CDNMedia;
 use wechat_ilink::WechatIlinkError;
 
@@ -136,6 +142,24 @@ pub trait Transport: Send + Sync {
         media: &CDNMedia,
         aes_key_override: Option<&str>,
     ) -> Result<Vec<u8>, WechatIlinkError>;
+
+    /// 上传一条出站媒体，返回可放进 item 的 CDNMedia 引用（#1336 阶段 E）。
+    ///
+    /// ⚠️ 整条链（随机 aes key → AES-128-ECB 加密 → md5 → getuploadurl →
+    ///    CDN POST → 取 x-encrypted-param）**封装在这里**，是 adapter **内部**注入点。
+    ///    测试用假货替掉，`MailAdapter` 契约不加方法（#1336 §三末）。
+    ///    真实现复刻 `wechat-ilink` 的 `bot::cdn_upload`（协议层，不是 bot 的游标状态机）。
+    ///
+    /// `media_type` 用 proto 的 i32（1 Image / 3 File / 4 Voice / 2 Video）——
+    /// ⚠️ 跟消息 item 的 `type` **顺序不同**，别复用（A 闸门 wire 事实）。
+    fn upload_media(
+        &self,
+        base_url: &str,
+        token: &str,
+        data: &[u8],
+        to_user_id: &str,
+        media_type: i32,
+    ) -> Result<CDNMedia, WechatIlinkError>;
 }
 
 /// 真传输：`wechat-ilink` 的 `protocol::ILinkClient` + 一个自带 runtime。
@@ -197,6 +221,70 @@ impl Transport for ILinkTransport {
         aes_key_override: Option<&str>,
     ) -> Result<Vec<u8>, WechatIlinkError> {
         self.rt.block_on(self.cdn.download(media, aes_key_override))
+    }
+
+    fn upload_media(
+        &self,
+        base_url: &str,
+        token: &str,
+        data: &[u8],
+        to_user_id: &str,
+        media_type: i32,
+    ) -> Result<CDNMedia, WechatIlinkError> {
+        // 复刻 `wechat-ilink::bot::cdn_upload`（协议层，不碰 bot 的游标状态机）。
+        let aes_key = crypto::generate_aes_key();
+        let ciphertext = crypto::encrypt_aes_ecb(data, &aes_key);
+
+        let mut filekey_buf = [0u8; 16];
+        rand::rng().fill_bytes(&mut filekey_buf);
+        let filekey = hex::encode(filekey_buf);
+        let raw_md5 = hex::encode(md5::Md5::digest(data));
+
+        let params = GetUploadUrlParams {
+            filekey: filekey.clone(),
+            media_type,
+            to_user_id: to_user_id.to_string(),
+            rawsize: data.len(),
+            rawfilemd5: raw_md5,
+            filesize: ciphertext.len(),
+            thumb_rawsize: None,
+            thumb_rawfilemd5: None,
+            thumb_filesize: None,
+            no_need_thumb: true,
+            aeskey: crypto::encode_aes_key_hex(&aes_key),
+        };
+
+        let upload_resp = self
+            .rt
+            .block_on(self.client.get_upload_url(base_url, token, &params))?;
+        let upload_url = upload_resp
+            .upload_full_url
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                upload_resp
+                    .upload_param
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                    .map(|p| build_cdn_upload_url(CDN_BASE_URL, p, &filekey))
+            })
+            .ok_or_else(|| {
+                WechatIlinkError::Media(
+                    "getuploadurl 既没给 upload_full_url 也没给 upload_param".into(),
+                )
+            })?;
+
+        let encrypt_query_param = self
+            .rt
+            .block_on(self.client.upload_to_cdn(&upload_url, &ciphertext))?;
+
+        Ok(CDNMedia {
+            encrypt_query_param: Some(encrypt_query_param),
+            aes_key: Some(crypto::encode_aes_key_base64(&aes_key)),
+            encrypt_type: Some(1),
+            full_url: None,
+        })
     }
 }
 
@@ -432,6 +520,112 @@ impl WeixinAdapter {
     }
 }
 
+// ─────────────── 出站媒体：形状判定与 payload 构造（#1336 阶段 E） ───────────────
+
+/// 邮局只给 `path` + 可缺的 `filename`/`mime`，adapter 按 mime 粗分媒体形状。
+///
+/// ⚠️ **不做格式理解**（§六⑩）：只看上游给的 mime 字符串前缀，不读魔数、不转码、
+/// 不猜。认不出就当 File —— 那是最保守的「确实不知道」，不是编一个类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Voice,
+    Video,
+    File,
+}
+
+impl MediaKind {
+    fn from_mime(mime: Option<&str>) -> Self {
+        match mime.map(|m| m.to_ascii_lowercase()) {
+            Some(m) if m.starts_with("image/") => MediaKind::Image,
+            Some(m) if m.starts_with("audio/") => MediaKind::Voice,
+            Some(m) if m.starts_with("video/") => MediaKind::Video,
+            _ => MediaKind::File,
+        }
+    }
+
+    /// getuploadurl 的 `media_type`（⚠️ 跟消息 item 的 type 顺序不同！）。
+    /// 1 Image / 2 Video / 3 File / 4 Voice —— A 闸门 wire 事实。
+    fn upload_media_type(self) -> i32 {
+        match self {
+            MediaKind::Image => 1,
+            MediaKind::Video => 2,
+            MediaKind::File => 3,
+            MediaKind::Voice => 4,
+        }
+    }
+
+    /// 消息 item 的 `type`（2 image / 3 voice / 4 file / 5 video）。
+    fn item_type(self) -> i32 {
+        match self {
+            MediaKind::Image => 2,
+            MediaKind::Voice => 3,
+            MediaKind::File => 4,
+            MediaKind::Video => 5,
+        }
+    }
+
+    /// 把一个已上传的 CDNMedia 拼成 item_list 里的一条。
+    fn build_item(
+        self,
+        media: &CDNMedia,
+        att: &legion_mail::adapter::OutboundAttachment,
+        raw_len: usize,
+    ) -> Value {
+        let media_val = serde_json::to_value(media).expect("CDNMedia 一定可序列化");
+        let inner = match self {
+            MediaKind::Image => serde_json::json!({
+                "media": media_val,
+                "mid_size": raw_len as i64,
+            }),
+            MediaKind::File => serde_json::json!({
+                "media": media_val,
+                "file_name": att.filename,
+                "len": raw_len.to_string(),
+            }),
+            // voice / video 也用各自的 item 键；media 引用是共用的那份。
+            MediaKind::Voice => serde_json::json!({
+                "media": media_val,
+            }),
+            MediaKind::Video => serde_json::json!({
+                "media": media_val,
+            }),
+        };
+        let key = match self {
+            MediaKind::Image => "image_item",
+            MediaKind::Voice => "voice_item",
+            MediaKind::File => "file_item",
+            MediaKind::Video => "video_item",
+        };
+        serde_json::json!({ "type": self.item_type(), key: inner })
+    }
+}
+
+fn media_kind(att: &legion_mail::adapter::OutboundAttachment) -> MediaKind {
+    MediaKind::from_mime(att.mime.as_deref())
+}
+
+/// 读文件失败 → 结构化 Fatal（不是 Retryable：重试读同一个不存在的文件没用）。
+fn adapter_error_for_io(
+    att: &legion_mail::adapter::OutboundAttachment,
+    e: std::io::Error,
+) -> AdapterError {
+    AdapterError::Fatal {
+        detail: format!("读出站附件 {} 失败：{e}", att.path),
+    }
+}
+
+/// 上传失败 → Retryable（CDN 5xx / 网络抖动重试可能好；4xx 的细分在 SDK 里已定）。
+/// 无论哪档，都**不是** Ok —— 绝不静默当纯文本发。
+fn adapter_error_for_upload(
+    att: &legion_mail::adapter::OutboundAttachment,
+    e: WechatIlinkError,
+) -> AdapterError {
+    AdapterError::Retryable {
+        detail: format!("出站附件 {} 上传失败：{e}", att.path),
+    }
+}
+
 impl MailAdapter for WeixinAdapter {
     fn channel(&self) -> Channel {
         // ⚠️ 走 `Channel::WEIXIN` 常量而不是字面量 —— 地址空间的判据在邮局
@@ -638,8 +832,54 @@ impl MailAdapter for WeixinAdapter {
 
         // ⑤ 发。`client_id` 用我们自己的幂等键 —— 实测服务端不做 client_id 去重，
         //    所以不能指望它，但带上无害（万一以后认了）。
-        let msg =
-            build_text_message_with_client_id(&user_id, &context, &item.text, &item.message_id);
+        let msg = if item.attachments.is_empty() {
+            build_text_message_with_client_id(&user_id, &context, &item.text, &item.message_id)
+        } else {
+            // 阶段 E（#1336）：每条附件读字节 → 上传 → 拼 item。
+            // 全程不静默：任何一条读不到 / 超限 / 上传失败都直接返回错误，
+            // 绝不退回纯文本发（那会让「我发的是不是我发的」无法回答）。
+            let mut items: Vec<Value> = Vec::new();
+            // 正文作为第一个 text_item 原样带上（不编内容）。
+            if !item.text.trim().is_empty() {
+                items.push(serde_json::json!({
+                    "type": 1,
+                    "text_item": { "text": item.text },
+                }));
+            }
+            for att in &item.attachments {
+                let bytes = std::fs::read(&att.path).map_err(|e| adapter_error_for_io(att, e))?;
+                // defense in depth：邮局侧已按 §六⑨ 守过，这里再守一次大小 ——
+                // adapter 是「读文件那一侧」，不能假设调用方一定守了。
+                if bytes.len() as u64 > legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES {
+                    return Err(AdapterError::Fatal {
+                        detail: format!(
+                            "附件 {} 有 {} 字节，超过出站上限 {}（§六⑨ R6）",
+                            att.path,
+                            bytes.len(),
+                            legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES
+                        ),
+                    });
+                }
+                let kind = media_kind(att);
+                let media = self
+                    .transport
+                    .upload_media(
+                        &self.cfg.base_url,
+                        &self.cfg.token,
+                        &bytes,
+                        &user_id,
+                        kind.upload_media_type(),
+                    )
+                    .map_err(|e| adapter_error_for_upload(att, e))?;
+                items.push(kind.build_item(&media, att, bytes.len()));
+            }
+            wechat_ilink::protocol::build_media_message_with_client_id(
+                &user_id,
+                &context,
+                items,
+                &item.message_id,
+            )
+        };
         let resp = match self
             .transport
             .send_message(&self.cfg.base_url, &self.cfg.token, &msg)
@@ -756,6 +996,16 @@ mod tests {
             _: Option<&str>,
         ) -> Result<Vec<u8>, WechatIlinkError> {
             unreachable!("这些用例不该真的下载")
+        }
+        fn upload_media(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &str,
+            _: i32,
+        ) -> Result<CDNMedia, WechatIlinkError> {
+            unreachable!("这些用例不该真的上传")
         }
     }
 

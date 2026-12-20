@@ -34,17 +34,19 @@
 //!
 //! 代价是每封信多一次 SELECT。以今天的量（人跟 agent 聊天）不值一提。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use legion_core::db::Db;
-use legion_mail::adapter::{AdapterError, MailAdapter, OutboundItem};
+use legion_mail::adapter::{AdapterError, MailAdapter, OutboundAttachment, OutboundItem};
 use legion_mail::deliver::{
     mark_delivered_at, mark_failed_at, pack, who_has_outbound, RetryPolicy,
 };
 use legion_mail::id::{epoch_now, rfc3339};
+use legion_mail::outbound_attachments::{guard_outbound_path, OutboundRoots, PathVerdict};
 use legion_mail::post::BodyStorage;
 use legion_mail::read::read_message;
 use legion_mail::Address;
@@ -68,14 +70,23 @@ pub struct OutboundConfig {
     pub idle_after_error: Duration,
     /// 跟泵同一套曲线 —— 别人算出来的「几次放弃、退多久」不该有两个版本。
     pub retry: RetryPolicy,
+    /// 出站附件路径守卫的两条免检根（#1336 §六⑨）。
+    /// 装配层可用 `Roots::detect()` 精确设；默认给保守值（见 Default）。
+    pub attachments_root: PathBuf,
+    pub agent_home_root: PathBuf,
 }
 
 impl Default for OutboundConfig {
     fn default() -> Self {
+        let roots = legion_core::paths::Roots::detect();
         Self {
             idle_when_empty: IDLE_WHEN_EMPTY,
             idle_after_error: IDLE_AFTER_ERROR,
             retry: RetryPolicy::default(),
+            attachments_root: roots.attachments(),
+            // 放宽到整个 output（`~/Documents/legion_home`）：宁可免检宽一点，
+            // 也不能 fail-open 把 agent 自己的合法文件全拒掉。
+            agent_home_root: roots.output().to_path_buf(),
         }
     }
 }
@@ -100,6 +111,8 @@ struct LoopState {
     db: Arc<Db>,
     cfg: OutboundConfig,
     stop: Arc<AtomicBool>,
+    /// 出站附件路径守卫的免检根（#1336 §六⑨）。
+    outbound_roots: OutboundRoots,
 }
 
 impl LoopState {
@@ -225,17 +238,59 @@ impl LoopState {
             .map_err(|e| SendFailure::Rejected(format!("读不到这封信（{message_id}）：{e}")))?
             .ok_or_else(|| SendFailure::Rejected(format!("信 {message_id} 已经不在库里了")))?;
 
-        // ⚠️ 阶段 C（#1336）临时闸：契约里已经有 `OutboundItem.attachments` 了，
-        //    但「读盘上字节 → 上传 → 发出去」的接线在阶段 E。
-        //    在那之前，一封带附件的信**不许**按纯文本发出去 ——
-        //    那等于静默把附件丢了，而库里还会记成「已发」。
-        //    ⚠️ 阶段 E 把它换成真接线时，这道闸一起删。
-        if !msg.attachments.is_empty() {
-            return Err(SendFailure::Rejected(format!(
-                "信 {message_id} 带 {} 个附件 —— 出站附件还没接线（#1336 阶段 E），\
-                 不按纯文本发出去",
-                msg.attachments.len()
-            )));
+        // ⚠️ 阶段 E（#1336）：把库里的附件行转成出站附件。
+        //    这一步同时是**路径安全门**（§六⑨）—— 出站附件是把字节交给外部人，
+        //    判据不能跟本地 read 共用。canonicalize → 免检根（先）→ R1..R6。
+        //
+        //    只有 `blob` 有真字节可发。`unavailable`（没拿到）/ `ref`（源头在别处）/
+        //    `gone`（按保留期烧了）**不许静默当成「没附件」** —— 那会让发件人
+        //    以为图发了、收件人只看到正文，而库里记成「已发」（§五.4 同一个病）。
+        //    这里直接拒，说清哪一条没字节。
+        let mut outbound_atts: Vec<OutboundAttachment> = Vec::new();
+        for att in &msg.attachments {
+            match att.storage.as_str() {
+                "blob" => {
+                    let rel = att.blob_path.as_deref().ok_or_else(|| {
+                        SendFailure::Rejected(format!(
+                            "信 {message_id} 的附件 {} 标着 blob 却没有 blob_path —— 库不一致",
+                            att.id
+                        ))
+                    })?;
+                    let abs = self.cfg.attachments_root.join(rel);
+                    match guard_outbound_path(
+                        &abs,
+                        &self.outbound_roots,
+                        att.size_bytes.max(0) as u64,
+                    ) {
+                        PathVerdict::Allowed { canonical } => {
+                            outbound_atts.push(OutboundAttachment {
+                                path: canonical.to_string_lossy().into_owned(),
+                                filename: att.filename.clone(),
+                                mime: (!att.mime.is_empty()).then(|| att.mime.clone()),
+                            });
+                        }
+                        PathVerdict::Rejected { rule, hint } => {
+                            return Err(SendFailure::Rejected(format!(
+                                "信 {message_id} 的附件 {} 被路径安全规则 {rule} 拒：{hint}",
+                                att.id
+                            )));
+                        }
+                        PathVerdict::Missing { hint } => {
+                            return Err(SendFailure::Rejected(format!(
+                                "信 {message_id} 的附件 {} 发不出去（路径问题，不是授权问题）：{hint}",
+                                att.id
+                            )));
+                        }
+                    }
+                }
+                other => {
+                    return Err(SendFailure::Rejected(format!(
+                        "信 {message_id} 的附件 {} 状态是 `{other}`（没有本地字节）—— \
+                         不静默当纯文本发，先解决这个附件",
+                        att.id
+                    )));
+                }
+            }
         }
 
         // ⚠️ 正文三态必须分开判。混成 `body_text.unwrap_or_default()` 的话，
@@ -270,8 +325,8 @@ impl LoopState {
             text,
             // 微信不需要「在回哪一条」，但结构上留着 —— 别的通道要用。
             reply_to_ext: None,
-            // 出站附件（#1336 阶段 E）还没接线 —— 见 send_one 顶部那道「有附件就拒」的闸。
-            attachments: Vec::new(),
+            // 出站附件（#1336 阶段 E）—— 上面已过路径守卫，交给 adapter 真发。
+            attachments: outbound_atts,
         };
 
         match self.adapter.send(&item) {
@@ -361,12 +416,17 @@ pub fn start(
         );
     }
 
+    let outbound_roots = OutboundRoots {
+        attachments: cfg.attachments_root.clone(),
+        agent_home: cfg.agent_home_root.clone(),
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let state = LoopState {
         adapter,
         db,
         cfg,
         stop: Arc::clone(&stop),
+        outbound_roots,
     };
 
     let thread_channel = channel.as_str().to_string();
@@ -433,6 +493,7 @@ mod tests {
             idle_when_empty: Duration::from_millis(20),
             idle_after_error: Duration::from_millis(20),
             retry: RetryPolicy::default(),
+            ..OutboundConfig::default()
         }
     }
 
@@ -595,10 +656,21 @@ mod tests {
         assert_eq!(addrs[0].domain(), "weixin.local");
     }
 
-    /// 只会数「send 被调了几次」的 adapter —— 验「不该发」时看它是不是真没发。
+    /// 数「send 被调了几次」+ 捕获最后一次的 OutboundItem —— 验「附件真递到了 adapter」。
     struct CountingAdapter {
         inner: FakeAdapter,
         sends: Arc<AtomicUsize>,
+        captured: Arc<std::sync::Mutex<Option<OutboundItem>>>,
+    }
+
+    impl CountingAdapter {
+        fn new() -> Self {
+            Self {
+                inner: FakeAdapter::new(),
+                sends: Arc::new(AtomicUsize::new(0)),
+                captured: Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
     }
 
     impl MailAdapter for CountingAdapter {
@@ -619,53 +691,117 @@ mod tests {
             item: &OutboundItem,
         ) -> Result<legion_mail::adapter::SendReceipt, AdapterError> {
             self.sends.fetch_add(1, Ordering::SeqCst);
+            *self.captured.lock().unwrap() = Some(item.clone());
             self.inner.send(item)
         }
     }
 
-    /// 出站附件还没接线（#1336 阶段 E）⇒ 带附件的信 **不许** 按纯文本发出去。
+    /// 阶段 C 的旧用例（「带附件不许按纯文本发」）在 E 已作废：
+    /// 现在带真附件的信该被 adapter 真发出去，且 OutboundItem.attachments 非空。
     ///
     /// 这是阶段 C 的临时闸：`OutboundItem.attachments` 字段有了，接线在阶段 E。
-    /// 没这道闸的话，一封带图附件的信会按纯文本发出去、收件人只看到正文、
-    /// 库里还记成「已发」—— 附件没了，账却是平的。
+    /// 临时附件根：放真文件、把守卫的两条免检根指过去。
+    fn fresh_roots(tag: &str) -> (std::path::PathBuf, OutboundConfig) {
+        let base = std::env::temp_dir().join(format!(
+            "lg-e-out-{tag}-{}-{}",
+            std::process::id(),
+            epoch_now()
+        ));
+        let att = base.join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        let mut cfg = fast_cfg();
+        cfg.attachments_root = att.clone();
+        cfg.agent_home_root = base.join("workspace");
+        (att, cfg)
+    }
+
+    /// 阶段 E：带**真附件**（盘上有字节、在免检根下）的信该被 adapter 真发出去，
+    /// 且 `OutboundItem.attachments` 非空、path 是绝对路径、filename/mime 原样带过去。
     #[test]
-    fn letter_with_attachment_is_refused_not_sent_as_text_only() {
+    fn letter_with_real_attachment_is_sent_with_attachment_to_adapter() {
+        let (att_root, cfg) = fresh_roots("real");
+        let rel = "2026-12-20/legion-mail-test.png";
+        let abs = att_root.join(rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, b"\x89PNG\r\n\x1a\n").unwrap();
         let db = empty_db();
         let id = seed_outbound_with(
             &db,
             "wxid_abc@weixin.local",
             "在的",
             vec![NewAttachment {
-                filename: Some("a.png".to_string()),
+                filename: Some("照片.png".to_string()),
                 mime: Some("image/png".to_string()),
                 storage: AttachStorage::Blob {
-                    path: "C:/nonexistent/a.png".to_string(),
-                    size: 3,
+                    path: rel.to_string(),
+                    size: 8,
                 },
             }],
         );
 
-        let sends = Arc::new(AtomicUsize::new(0));
-        let a = CountingAdapter {
-            inner: FakeAdapter::new(),
-            sends: Arc::clone(&sends),
-        };
-        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+        let a = CountingAdapter::new();
+        let sends = Arc::clone(&a.sends);
+        let captured = Arc::clone(&a.captured);
+        let mut h = start(Arc::clone(&db), Box::new(a), cfg);
 
-        let ok = wait_until(|| recipient_state(&db, &id).1 >= 1, Duration::from_secs(2));
+        let ok = wait_until(
+            || recipient_state(&db, &id).1 >= 1 && sends.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(2),
+        );
         h.stop();
         h.join();
 
-        assert!(ok, "带附件的信该被记一笔（attempts 要涨），不是静静压着");
+        assert!(ok, "带真附件的信该被 adapter 发出去（send 调用数要涨）");
+        let (state, _) = recipient_state(&db, &id);
+        assert_eq!(state, "delivered", "真发出去后状态该是 delivered");
+        assert_eq!(sends.load(Ordering::SeqCst), 1, "只发一次");
+        let item = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("adapter 该收到 OutboundItem");
         assert_eq!(
-            sends.load(Ordering::SeqCst),
-            0,
-            "adapter 一次 send 都不许被调到 —— 不许按纯文本发出去"
+            item.attachments.len(),
+            1,
+            "附件该真递给 adapter，不是被剪掉"
         );
-        let (state, attempts) = recipient_state(&db, &id);
-        assert_eq!(state, "queued", "第一次失败还在退避中，不是终态");
-        assert_eq!(attempts, 1, "一次失败 = attempts 1");
+        let got = &item.attachments[0];
+        assert_eq!(
+            std::path::Path::new(&got.path).canonicalize().unwrap(),
+            abs.canonicalize().unwrap(),
+            "path 该指向真文件"
+        );
+        assert_eq!(got.filename.as_deref(), Some("照片.png"), "filename 原样带");
+        assert_eq!(got.mime.as_deref(), Some("image/png"), "mime 原样带");
+    }
 
+    /// `unavailable`（引用了但没拿到字节）不许静默当成「没附件」按纯文本发 ——
+    /// 那会让发件人以为图发了、收件人只看到正文，而库里记成「已发」（§五.4）。
+    #[test]
+    fn unavailable_attachment_is_rejected_not_sent_as_text_only() {
+        let (_att, cfg) = fresh_roots("unavail");
+        let db = empty_db();
+        let id = seed_outbound_with(
+            &db,
+            "wxid_abc@weixin.local",
+            "在的",
+            vec![NewAttachment {
+                filename: None,
+                mime: None,
+                storage: AttachStorage::Unavailable {
+                    reason: "too_large(26214400)".to_string(),
+                    upstream: Default::default(),
+                },
+            }],
+        );
+        let a = CountingAdapter::new();
+        let sends = Arc::clone(&a.sends);
+        let mut h = start(Arc::clone(&db), Box::new(a), cfg);
+        let ok = wait_until(|| recipient_state(&db, &id).1 >= 1, Duration::from_secs(2));
+        h.stop();
+        h.join();
+        assert!(ok, "没字节的附件该被记一笔，不是静静压着");
+        assert_eq!(sends.load(Ordering::SeqCst), 0, "不许按纯文本发出去");
         let err: Option<String> = db
             .with(|c| {
                 Ok(c.query_row(
@@ -675,10 +811,10 @@ mod tests {
                 )?)
             })
             .expect("查 last_error");
-        let err = err.expect("last_error 要写下来，不然人不知道为什么没发");
+        let err = err.expect("last_error 要写下来");
         assert!(
-            err.contains("附件"),
-            "last_error 要说清卡在附件上，实际：{err}"
+            err.contains("unavailable") || err.contains("没有本地字节"),
+            "说清卡在附件：{err}"
         );
     }
 }
