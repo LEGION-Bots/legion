@@ -752,6 +752,7 @@ mod tests {
             subject: String::new(),
             text: "hi".into(),
             reply_to_ext: None,
+            attachments: Vec::new(),
         };
         assert_eq!(
             a.send(&out).unwrap_err(),
@@ -863,6 +864,7 @@ mod tests {
             subject: String::new(),
             text: "hi".into(),
             reply_to_ext: None,
+            attachments: Vec::new(),
         };
         assert!(matches!(
             a.send(&out).unwrap_err(),
@@ -879,6 +881,7 @@ mod tests {
             subject: String::new(),
             text: "hi".into(),
             reply_to_ext: None,
+            attachments: Vec::new(),
         };
         assert!(matches!(
             a.send(&out).unwrap_err(),

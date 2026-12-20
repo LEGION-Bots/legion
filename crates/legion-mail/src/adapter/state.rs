@@ -409,6 +409,25 @@ pub fn poll_into(
     let mut inserted = 0usize;
     let mut duplicated = 0usize;
     for item in &batch.items {
+        // ⚠️ 阶段 C（#1336）临时闸：契约里已经有 `attachments` 这个位置了，
+        //    但「入站附件 → 落盘 + `mail_attachment` 那一行」的接线在阶段 D。
+        //    在那之前，谁要真把附件填进来了，这里必须吵 ——
+        //    静默丢掉附件跟当年静默丢掉 `from_name`（见 `inbound_message` 的注释）
+        //    是同一个病，只是这次我们**提前**知道。
+        //    ⚠️ 阶段 D 把这行换成真翻译时，这道闸一起删。
+        if !item.attachments.is_empty() {
+            let line = format!(
+                "入站附件还没接线（#1336：字段已进契约，落盘/入库是阶段 D）：\
+                 external_id={} 带了 {} 个附件 —— 本轮不推游标（不静默丢附件）",
+                item.external_id,
+                item.attachments.len()
+            );
+            let _ = CursorState::record_attempt(db, &channel, &now, &line);
+            return Err(PollError::Internal {
+                what: "attachments",
+                detail: line,
+            });
+        }
         match post(db, inbound_message(item, &channel, inbox_owner)) {
             Ok(out) => {
                 if out.inserted {

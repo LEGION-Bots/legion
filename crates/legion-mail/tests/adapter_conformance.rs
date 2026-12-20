@@ -18,11 +18,12 @@
 
 use legion_core::db::Db;
 use legion_mail::adapter::{
-    fake_address, poll_into, AdapterError, Cursor, FakeAdapter, InboundItem, MailAdapter, Need,
-    OutboundItem, PollError,
+    fake_address, poll_into, AdapterError, AttachmentBytes, Cursor, FakeAdapter, InboundAttachment,
+    InboundItem, MailAdapter, Need, OutboundItem, PollError,
 };
 use legion_mail::address::{Address, Channel};
 use legion_mail::read::{inbox, InboxQuery};
+use std::collections::BTreeMap;
 
 // ─────────────────────── 底座 ───────────────────────
 
@@ -61,11 +62,18 @@ fn out(message_id: &str) -> OutboundItem {
         subject: "回信".to_string(),
         text: "收到".to_string(),
         reply_to_ext: None,
+        attachments: Vec::new(),
     }
 }
 
 fn message_count(db: &Db) -> i64 {
     db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .unwrap()
+}
+
+/// `mail_attachment` 有几行 —— 「没附件」和「附件被静默丢了」得分得开。
+fn attachment_count(db: &Db) -> i64 {
+    db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_attachment", [], |r| r.get(0))?))
         .unwrap()
 }
 
@@ -673,4 +681,117 @@ fn poll_into_keeps_from_name_bytes_except_outer_whitespace() {
         Some("张三 丰 b\u{00e9}ta"),
         "只剥外层空白，里面的字一个都不该动"
     );
+}
+
+// ─────────────────────── 附件：契约里有一个位置（#1336 阶段 C） ───────────────────────
+//
+// 阶段 C 只把 `attachments` 这个位置放进契约（**必填、无缺省**），
+// 「把字节落成 blob + `mail_attachment` 的行」是阶段 D 的活。
+// 所以这里守的是三件**此刻就已经成立**的事：
+//   1. 没附件的信不许多出一行 `mail_attachment`（空就是空）；
+//   2. adapter 真要填了附件 ⇒ `poll_into` 必须**吵**（本轮不落、游标不推）——
+//      阶段 C 这个中转窗口里，静默丢附件是唯一可能的错法；
+//   3. `Unavailable` 也算「有附件」（「引用了但拿不到」和「没有」不许长一样）。
+
+/// 不给附件的正常信 ⇒ `mail_attachment` 一行都不该有。
+#[test]
+fn poll_into_writes_no_attachment_rows_for_a_plain_letter() {
+    let db = db();
+    let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
+
+    poll_into(&db, &mut a, &owner()).unwrap();
+
+    assert_eq!(message_count(&db), 1, "正常信该落下来");
+    assert_eq!(
+        attachment_count(&db),
+        0,
+        "空 attachments 不许变出一行 mail_attachment"
+    );
+}
+
+/// 把一种字节态塞进一条入站信 —— 这层只看「有没有条目」。
+fn inbound_with(att: InboundAttachment) -> InboundItem {
+    let mut it = item("w1");
+    it.attachments.push(att);
+    it
+}
+
+/// adapter 填了附件 ⇒ **吵**，不许静默把它丢掉。
+///
+/// 两种字节态（`Bytes` / `Unavailable`）都要吵：`Unavailable` 也算有附件 ——
+/// 「引用了但拿不到」不许长得像「压根没有」（#1336 §五.4）。
+///
+/// ⚠️ 这道闸是**临时**的（阶段 D 把它换成真翻译时一起删）。
+/// 它串的是：阶段 C 之后某个 adapter 先把附件填上了，而 `inbound_message`
+/// 还不知道怎么落 —— 那时这封信会带着附件进来、正文照旧落库、
+/// 附件**无声无息地没了**。当年 `from_name` 正是这么丢的。
+#[test]
+fn poll_into_refuses_attachments_until_the_wiring_exists() {
+    let cases: [(&str, InboundAttachment); 2] = [
+        (
+            "bytes",
+            InboundAttachment {
+                external_ref: "encrypt_query_param=abc".to_string(),
+                bytes: AttachmentBytes::Bytes(vec![0x89, 0x50, 0x4e, 0x47]),
+                filename: Some("a.png".to_string()),
+                mime: Some("image/png".to_string()),
+            },
+        ),
+        (
+            "unavailable",
+            InboundAttachment {
+                external_ref: "file_id=xyz".to_string(),
+                bytes: AttachmentBytes::Unavailable {
+                    reason: "expired".to_string(),
+                    upstream: BTreeMap::from([("file_id".to_string(), "xyz".to_string())]),
+                },
+                filename: None,
+                mime: None,
+            },
+        ),
+    ];
+
+    for (name, att) in cases {
+        let db = db();
+        let mut a = FakeAdapter::new().with_messages(vec![inbound_with(att)]);
+        let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+
+        match &err {
+            PollError::Internal { what, detail } => {
+                assert_eq!(
+                    *what, "attachments",
+                    "{name}: 该报 attachments，实际 {err:?}"
+                );
+                assert!(
+                    detail.contains("external_id=w1"),
+                    "{name}: 报错要能定位到这一条：{detail}"
+                );
+                assert!(
+                    detail.contains("1 个附件"),
+                    "{name}: 要说清带了几个附件：{detail}"
+                );
+            }
+            other => panic!("{name}: 应该是 Internal，实际：{other:?}"),
+        }
+        assert_eq!(
+            message_count(&db),
+            0,
+            "{name}: 不许落库（不许正文落了、附件丢了）"
+        );
+        assert_eq!(attachment_count(&db), 0, "{name}: 不许悄悄写 attachment 行");
+        assert_eq!(
+            stored_cursor(&db, "fake"),
+            None,
+            "{name}: 游标一步都不能动（下一轮还要重拉）"
+        );
+        // 失败要**看得见**：last_error 里有原话
+        let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
+        assert!(
+            row.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("附件")),
+            "{name}: last_error 里要留下这条原因，实际 {:?}",
+            row.last_error
+        );
+    }
 }

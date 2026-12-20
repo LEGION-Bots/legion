@@ -108,9 +108,9 @@ pub mod schema;
 pub mod trust;
 
 pub use adapter::{
-    chief_inbox_owner, fake_address, poll_into, AdapterError, AdapterStatus, Cursor, CursorState,
-    FakeAdapter, InboundItem, MailAdapter, Need, OutboundItem, PollBatch, PollError, PollReport,
-    RouteError, SendReceipt,
+    chief_inbox_owner, fake_address, poll_into, AdapterError, AdapterStatus, AttachmentBytes,
+    Cursor, CursorState, FakeAdapter, InboundAttachment, InboundItem, MailAdapter, Need,
+    OutboundAttachment, OutboundItem, PollBatch, PollError, PollReport, RouteError, SendReceipt,
 };
 pub use address::{Address, AddressError, Channel, Scope};
 pub use deliver::{
