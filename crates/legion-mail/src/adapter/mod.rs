@@ -91,6 +91,7 @@ pub use fake::{fake_address, FakeAdapter};
 pub use route::{chief_inbox_owner, RouteError};
 pub use state::{poll_into, CursorState, PollError, PollReport};
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::Value;
@@ -299,12 +300,43 @@ pub struct InboundItem {
     pub timestamp: String,
     /// 上游那边「在回哪一条」的原串。微信没有 ⇒ `None`。
     pub reply_to: Option<String>,
+    /// 附件。**空 = 没有附件**（不是「不知道」）。
+    ///
+    /// ⚠️ **必填、无缺省**（#1336 §五.8）：字段必须在这里亲手写下来，
+    /// 写成 `Option`/`Default` 会让漏传静默变成「没附件」—— 跟 `hop` / `expects_reply`
+    /// 同一个形状。
+    ///
+    /// 漏写这个字段是**编译错误**（下面这条 `compile_fail` doc 用例钉的就是它）：
+    ///
+    /// ```compile_fail
+    /// # use legion_mail::adapter::InboundItem;
+    /// # use legion_mail::address::Address;
+    /// # fn build(from: Address) -> InboundItem {
+    /// InboundItem {
+    ///     external_id: "w1".into(),
+    ///     from,
+    ///     from_name: None,
+    ///     subject: String::new(),
+    ///     text: "hi".into(),
+    ///     timestamp: String::new(),
+    ///     reply_to: None,
+    ///     raw: serde_json::Value::Null,
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// ⚠️ 它钉住的只是「字面构造时不能省」。要是有人把字段改成 `Option<...>`，它仍会绿
+    /// （那个类型也省不得）—— 防那个的是 review，不是这条用例。
+    pub attachments: Vec<InboundAttachment>,
     /// adapter 私货 → 原样落 `mail_message.headers`。
     pub raw: Value,
 }
 
 impl InboundItem {
     /// 造一条最小的入站消息（测试和 FakeAdapter 用）。
+    ///
+    /// ⚠️ 「最小」= **没有附件**。要带附件的用例自己往 `.attachments` 里放 ——
+    /// 这里给 `Vec::new()` 是这条构造器**写死的**，不是字段的缺省值。
     pub fn new(external_id: impl Into<String>, from: Address, text: impl Into<String>) -> Self {
         Self {
             external_id: external_id.into(),
@@ -314,9 +346,72 @@ impl InboundItem {
             text: text.into(),
             timestamp: String::new(),
             reply_to: None,
+            attachments: Vec::new(),
             raw: Value::Null,
         }
     }
+}
+
+// ─────────────────────── 附件 ───────────────────────
+
+/// 入站附件 —— adapter 在 `poll()` 里**已经把字节换出来了**（或者明说没换到）。
+///
+/// # ⚠️ 出入站故意不对称（#1336 §六④）
+///
+/// | | 给什么 | 为什么 |
+/// |---|---|---|
+/// | 入站 | `Vec<u8>` 或 [`AttachmentBytes::Unavailable`] | `poll()` 那一刻是唯一确定字节还在的时刻 —— 上游引用（微信 CDN / Telegram `file_path`）**会过期**，落成 `Ref` 就是落一个将来取不到、且没人报警的地址 |
+/// | 出站 | [`OutboundAttachment`]（**路径**） | 字节在盘上，给路径就行；再抄一份进内存、穿过 IPC 是两跳白费 |
+///
+/// 「把上游引用换成字节」是 **adapter 的差事**，不是 agent 的（#1336 §六⑩）：
+/// adapter 是可卸载的，让读一封老信的附件依赖它记得协议细节，等于让每个 agent 重造一个 iLink。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundAttachment {
+    /// 上游那条引用（`encrypt_query_param` / `file_id` / `image_key` …）。
+    ///
+    /// ⚠️ **不是幂等键** —— 幂等键是 [`InboundItem::external_id`]。
+    pub external_ref: String,
+    /// 字节 —— 或者「引用了，但没拿到」。两态见 [`AttachmentBytes`]。
+    pub bytes: AttachmentBytes,
+    /// 上游给的文件名。没有就 `None`（**不编**）。
+    pub filename: Option<String>,
+    /// 上游声明的 mime。**不知道就 `None`，不猜**（#1336 §六⑩）——
+    /// 传呼中心不做格式理解：不转码、不抽帧、不 OCR。
+    pub mime: Option<String>,
+}
+
+/// 入站附件的字节两态。
+///
+/// ⚠️ 「引用了但拿不到」和「根本没有附件」**不能长得一样**（#1336 §五.4）：
+/// 前者是 `Unavailable`（`attachments` 里有一条），后者是 `attachments` 为空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentBytes {
+    /// adapter 把字节换出来了。
+    Bytes(Vec<u8>),
+    /// 上游给了引用，但字节没拿到（过期 / 超限 / 上游拒 / 解密失败 …）。
+    ///
+    /// `upstream` 是**上游给的可重放引用原样**（键值对：adapter 原样搬、不做解释）——
+    /// 例如 `{"encrypt_query_param": "…", "aes_key": "…"}`。
+    /// 这样「我们拿不到」不堵死「你自己有本事就自己取一次」（#1336 §六⑩）。
+    ///
+    /// ⚠️ 这种条目**不许**为它编一个路径（§五.4）——「库里有、盘上没有」比「没附件」更难查。
+    Unavailable {
+        reason: String,
+        upstream: BTreeMap<String, String>,
+    },
+}
+
+/// 出站附件 —— 字节在盘上，**给路径不给字节**（#1336 §六④）。
+///
+/// 路径的安全边界（#1336 §六⑨：黑名单 + 免检根、canonicalize 之后判）由**读文件的那一侧**守；
+/// 这个结构只负责把「要发哪个文件」写清楚。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundAttachment {
+    pub path: String,
+    /// 上游显示用的文件名。没有就 `None` —— 不许编。
+    pub filename: Option<String>,
+    /// 没有就 `None` —— 不猜。
+    pub mime: Option<String>,
 }
 
 /// 交给外部世界的一条。
@@ -332,6 +427,10 @@ pub struct OutboundItem {
     pub text: String,
     /// 对方那条消息的 `external_id`（如果这封是在回它）。
     pub reply_to_ext: Option<String>,
+    /// 附件。**空 = 没有附件**。
+    ///
+    /// ⚠️ **必填、无缺省**（#1336 §五.8）—— 理由跟 `InboundItem.attachments` 一样。
+    pub attachments: Vec<OutboundAttachment>,
 }
 
 /// `send` 成功了 —— 事后能对上账的凭据。

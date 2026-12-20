@@ -93,6 +93,10 @@ pub fn inbound(m: &WireMessage) -> Option<InboundItem> {
         text,
         timestamp: rfc3339_from_ms(m.create_time_ms),
         reply_to: reply_target_of(m),
+        // ⚠️ 阶段 C（#1336）：契约里已经有 `attachments` 这个位置了 ——
+        // 「把字节换出来、落盘」是阶段 D 的活。在那之前这里交不出附件，
+        // 所以是空 vec（= 没有附件），而不是编的内容。
+        attachments: Vec::new(),
         raw: redacted_raw(m),
     })
 }

@@ -333,6 +333,17 @@ fn non_text_message_lands_as_a_notice_not_silently_dropped() {
         .with(|c| Ok(c.query_row("SELECT from_addr FROM mail_message", [], |r| r.get(0))?))
         .unwrap();
     assert_eq!(from, "wxid_abc@weixin.local");
+
+    // ⚠️ 阶段 C（#1336）：契约里已经有 attachments 这个位置了，但「把字节换出来」
+    //    是阶段 D —— 这条 image 说明信落库时**不许**多出一行 mail_attachment。
+    //    （说明信是「我看到了但读不了」，不是附件。）
+    let attach_rows: i64 = db
+        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_attachment", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(
+        attach_rows, 0,
+        "说明信不是附件：阶段 C 不许凭空多出一行 mail_attachment"
+    );
 }
 
 #[test]
@@ -531,6 +542,7 @@ fn out(message_id: &str, to: &str) -> OutboundItem {
         subject: String::new(),
         text: "收到啦".to_string(),
         reply_to_ext: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -686,6 +698,7 @@ fn share_state_is_one_state_not_a_copy() {
         subject: String::new(),
         text: "在的".into(),
         reply_to_ext: None,
+        attachments: Vec::new(),
     };
 
     outbound.send(&item).expect("出站该发成功");

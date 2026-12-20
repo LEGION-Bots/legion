@@ -225,6 +225,19 @@ impl LoopState {
             .map_err(|e| SendFailure::Rejected(format!("读不到这封信（{message_id}）：{e}")))?
             .ok_or_else(|| SendFailure::Rejected(format!("信 {message_id} 已经不在库里了")))?;
 
+        // ⚠️ 阶段 C（#1336）临时闸：契约里已经有 `OutboundItem.attachments` 了，
+        //    但「读盘上字节 → 上传 → 发出去」的接线在阶段 E。
+        //    在那之前，一封带附件的信**不许**按纯文本发出去 ——
+        //    那等于静默把附件丢了，而库里还会记成「已发」。
+        //    ⚠️ 阶段 E 把它换成真接线时，这道闸一起删。
+        if !msg.attachments.is_empty() {
+            return Err(SendFailure::Rejected(format!(
+                "信 {message_id} 带 {} 个附件 —— 出站附件还没接线（#1336 阶段 E），\
+                 不按纯文本发出去",
+                msg.attachments.len()
+            )));
+        }
+
         // ⚠️ 正文三态必须分开判。混成 `body_text.unwrap_or_default()` 的话，
         //    `Ref`（正文在源头）和 `Gone`（按保留期烧了）都会变成「发一条空消息」——
         //    用户那边收到一个空的，而我们这边记成「已发」。
@@ -257,6 +270,8 @@ impl LoopState {
             text,
             // 微信不需要「在回哪一条」，但结构上留着 —— 别的通道要用。
             reply_to_ext: None,
+            // 出站附件（#1336 阶段 E）还没接线 —— 见 send_one 顶部那道「有附件就拒」的闸。
+            attachments: Vec::new(),
         };
 
         match self.adapter.send(&item) {
@@ -390,8 +405,11 @@ pub fn start(
 mod tests {
     use super::*;
     use legion_mail::adapter::FakeAdapter;
-    use legion_mail::post::{post, Direction, NewMessage, NewRecipient, PostOrigin};
+    use legion_mail::post::{
+        post, AttachStorage, Direction, NewAttachment, NewMessage, NewRecipient, PostOrigin,
+    };
     use legion_mail::schema;
+    use std::sync::atomic::AtomicUsize;
 
     fn empty_db() -> Arc<Db> {
         let db = Db::open_in_memory().expect("内存库");
@@ -424,6 +442,16 @@ mod tests {
     ///    它属于 `legion` 通道；只是**收件人**在 `weixin.local` 上。
     ///    通道跟地址域是两个字段，别地把它们往一起揉。
     fn seed_outbound(db: &Db, to: &str, text: &str) -> String {
+        seed_outbound_with(db, to, text, Vec::new())
+    }
+
+    /// 同上，但带附件 —— 验「出站附件未接线时不许按纯文本发出去」用。
+    fn seed_outbound_with(
+        db: &Db,
+        to: &str,
+        text: &str,
+        attachments: Vec<NewAttachment>,
+    ) -> String {
         let to_addr = Address::parse(to).expect("合法地址");
         let from = Address::parse("xiaoyue@legion.local").expect("合法地址");
         let msg = NewMessage {
@@ -445,7 +473,7 @@ mod tests {
             refs: Vec::new(),
             headers: serde_json::json!({}),
             recipients: vec![NewRecipient::to(to_addr)],
-            attachments: Vec::new(),
+            attachments,
         };
         post(db, msg).expect("落库").message_id
     }
@@ -565,5 +593,92 @@ mod tests {
 
         assert_eq!(addrs.len(), 1, "只该有一个外通道地址，得到 {addrs:?}");
         assert_eq!(addrs[0].domain(), "weixin.local");
+    }
+
+    /// 只会数「send 被调了几次」的 adapter —— 验「不该发」时看它是不是真没发。
+    struct CountingAdapter {
+        inner: FakeAdapter,
+        sends: Arc<AtomicUsize>,
+    }
+
+    impl MailAdapter for CountingAdapter {
+        fn channel(&self) -> legion_mail::Channel {
+            self.inner.channel()
+        }
+        fn status(&mut self) -> legion_mail::adapter::AdapterStatus {
+            self.inner.status()
+        }
+        fn poll(
+            &mut self,
+            cursor: &legion_mail::Cursor,
+        ) -> Result<legion_mail::adapter::PollBatch, AdapterError> {
+            self.inner.poll(cursor)
+        }
+        fn send(
+            &mut self,
+            item: &OutboundItem,
+        ) -> Result<legion_mail::adapter::SendReceipt, AdapterError> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner.send(item)
+        }
+    }
+
+    /// 出站附件还没接线（#1336 阶段 E）⇒ 带附件的信 **不许** 按纯文本发出去。
+    ///
+    /// 这是阶段 C 的临时闸：`OutboundItem.attachments` 字段有了，接线在阶段 E。
+    /// 没这道闸的话，一封带图附件的信会按纯文本发出去、收件人只看到正文、
+    /// 库里还记成「已发」—— 附件没了，账却是平的。
+    #[test]
+    fn letter_with_attachment_is_refused_not_sent_as_text_only() {
+        let db = empty_db();
+        let id = seed_outbound_with(
+            &db,
+            "wxid_abc@weixin.local",
+            "在的",
+            vec![NewAttachment {
+                filename: Some("a.png".to_string()),
+                mime: Some("image/png".to_string()),
+                storage: AttachStorage::Blob {
+                    path: "C:/nonexistent/a.png".to_string(),
+                    size: 3,
+                },
+            }],
+        );
+
+        let sends = Arc::new(AtomicUsize::new(0));
+        let a = CountingAdapter {
+            inner: FakeAdapter::new(),
+            sends: Arc::clone(&sends),
+        };
+        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+
+        let ok = wait_until(|| recipient_state(&db, &id).1 >= 1, Duration::from_secs(2));
+        h.stop();
+        h.join();
+
+        assert!(ok, "带附件的信该被记一笔（attempts 要涨），不是静静压着");
+        assert_eq!(
+            sends.load(Ordering::SeqCst),
+            0,
+            "adapter 一次 send 都不许被调到 —— 不许按纯文本发出去"
+        );
+        let (state, attempts) = recipient_state(&db, &id);
+        assert_eq!(state, "queued", "第一次失败还在退避中，不是终态");
+        assert_eq!(attempts, 1, "一次失败 = attempts 1");
+
+        let err: Option<String> = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT last_error FROM mail_recipient WHERE message_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("查 last_error");
+        let err = err.expect("last_error 要写下来，不然人不知道为什么没发");
+        assert!(
+            err.contains("附件"),
+            "last_error 要说清卡在附件上，实际：{err}"
+        );
     }
 }
