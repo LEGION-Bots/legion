@@ -863,11 +863,29 @@ impl MailAdapter for WeixinAdapter {
             return Ok(receipt);
         }
 
-        // 先把每条附件都读出来、传上去 —— 读不到 / 超限 / 上传失败**在发任何消息之前**
-        // 就报错：第一次尝试时手机上一条都不会出现（不会「只有文字没图」）。
+        // 断点续：`sent_parts` 记「发到第几段 + 最后一段的 message_id」。
+        // 段序：正文（非空才算一段）在前，附件按原顺序在后。
+        //
+        // ⚠️ 已经发出去的附件**不再重读、不再重传**（#1676 复核 ①）：只从 `done`
+        //    记的附件位置往后算 —— 否则多一次上传不算，已发那段的重传失败还会
+        //    挡住还没发的段。
+        let has_text = !item.text.trim().is_empty();
+        let (mut done, mut last_id) = self
+            .st()
+            .sent_parts
+            .get(&item.message_id)
+            .cloned()
+            .unwrap_or((0, String::new()));
+        let att_done = done
+            .saturating_sub(usize::from(has_text))
+            .min(item.attachments.len());
+
+        // 先把**还没发出去的**附件读出来、传上去 —— 读不到 / 超限 / 上传失败
+        // **在发任何新消息之前**报错（第一次尝试时手机上一条都不会出现，
+        // 不会「只有文字没图」）。
         // 全程不静默：绝不退回纯文本发（那会让「我发的是不是我发的」无法回答）。
-        let mut media_msgs: Vec<Value> = Vec::with_capacity(item.attachments.len());
-        for (i, att) in item.attachments.iter().enumerate() {
+        let mut media_msgs: Vec<Value> = Vec::with_capacity(item.attachments.len() - att_done);
+        for (i, att) in item.attachments.iter().enumerate().skip(att_done) {
             let bytes = std::fs::read(&att.path).map_err(|e| adapter_error_for_io(att, e))?;
             // defense in depth：邮局侧已按 §六⑨ 守过，这里再守一次大小 ——
             // adapter 是「读文件那一侧」，不能假设调用方一定守了。
@@ -900,32 +918,30 @@ impl MailAdapter for WeixinAdapter {
             ));
         }
 
-        // 分段顺序：正文（非空才算一段）在前，附件按原顺序在后。
-        // 断点续：`sent_parts` 记「发到第几段 + 最后一段的 message_id」——
-        // 中途失败后重投从断点续，已发出去的段不再重发。
-        let mut plan: Vec<Value> = Vec::with_capacity(media_msgs.len() + 1);
-        if !item.text.trim().is_empty() {
-            plan.push(build_text_message_with_client_id(
+        // 正文段：只有 `done == 0` 时才还没发。
+        if has_text && done == 0 {
+            let msg = build_text_message_with_client_id(
                 &user_id,
                 &context,
                 &item.text,
                 &format!("{}-text", item.message_id),
-            ));
+            );
+            last_id = self.send_one_message(&msg)?;
+            done = 1;
+            self.st()
+                .sent_parts
+                .insert(item.message_id.clone(), (done, last_id.clone()));
         }
-        plan.extend(media_msgs);
 
-        let (mut done, mut last_id) = self
-            .st()
-            .sent_parts
-            .get(&item.message_id)
-            .cloned()
-            .unwrap_or((0, String::new()));
-        for (i, msg) in plan.iter().enumerate() {
-            if i < done {
+        // 附件段：`media_msgs[k]` 的段号是 `has_text + att_done + k`。
+        let base = usize::from(has_text) + att_done;
+        for (k, msg) in media_msgs.iter().enumerate() {
+            let seg = base + k;
+            if seg < done {
                 continue;
             }
             last_id = self.send_one_message(msg)?;
-            done = i + 1;
+            done = seg + 1;
             self.st()
                 .sent_parts
                 .insert(item.message_id.clone(), (done, last_id.clone()));

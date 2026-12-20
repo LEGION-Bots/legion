@@ -1251,3 +1251,56 @@ fn partial_send_failure_resumes_without_resending_sent_parts() {
         "external_id = 最后一段的 message_id"
     );
 }
+
+/// 断点续**不重传已发出去的附件**（#1676 复核 ①）：2 附件，text + att0 发成功、
+/// att1 挂 ⇒ 重投只上传 att1（upload_calls 只 +1，不回到第 0 条重来）。
+#[test]
+fn resume_does_not_reupload_already_sent_attachment() {
+    let (mut item, _f) = out_with_attachment("m_e09", "wxid_abc@weixin.local", "image/png");
+    let second = item.attachments[0].clone();
+    item.attachments.push(second);
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media())); // att0 上传
+    h.push_upload(Ok(uploaded_media())); // att1 上传
+    h.push_send(Ok(json!({ "message_id": 111i64 }))); // text 成功
+    h.push_send(Ok(json!({ "message_id": 112i64 }))); // att0 成功
+    h.push_send(Err(WechatIlinkError::Media("boom".to_string()))); // att1 挂
+    let err = a.send(&item).unwrap_err();
+    assert!(matches!(err, AdapterError::Retryable { .. }), "{err:?}");
+    assert_eq!(h.upload_calls(), 2, "第一次：两条附件各传一次");
+    assert_eq!(h.sent_count(), 2, "text + att0 已发出去");
+
+    // 重投：只补 att1 —— 只上传 att1 一次，不重传 att0
+    h.push_upload(Ok(uploaded_media()));
+    h.push_send(Ok(json!({ "message_id": 222i64 })));
+    a.send(&item).expect("重投该从断点续成功");
+    assert_eq!(h.upload_calls(), 3, "重投只传 att1（不重传已发出的 att0）");
+    assert_eq!(h.send_calls(), 4, "第一次 3 次 send + 重投 1 次 send");
+    assert_eq!(h.sent_count(), 3, "text + att0 + att1，各一次");
+    let payloads = h.sent_payloads();
+    assert_eq!(payloads[2]["client_id"], json!("m_e09-att1"));
+}
+
+/// 2 个附件：第 2 个 upload 失败 ⇒ **一条都不发**（上传在发任何消息之前）。
+/// （#1676 复核 ③：这条顺序保证之前只有 1 个附件的用例在钉。）
+#[test]
+fn second_upload_failure_sends_nothing() {
+    let (mut item, _f) = out_with_attachment("m_e10", "wxid_abc@weixin.local", "image/png");
+    let second = item.attachments[0].clone();
+    item.attachments.push(second);
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media())); // att0 上传成功
+    h.push_upload(Err(WechatIlinkError::Media("cdn 500".to_string()))); // att1 挂
+    let err = a.send(&item).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Retryable { .. }),
+        "上传失败该退避重试（retryable），得到 {err:?}"
+    );
+    assert_eq!(h.upload_calls(), 2, "两条都试过上传");
+    assert_eq!(
+        h.send_calls(),
+        0,
+        "第 2 个附件传不上去 ⇒ 一条消息都不发（否走不到文字）"
+    );
+    assert_eq!(h.sent_count(), 0);
+}
