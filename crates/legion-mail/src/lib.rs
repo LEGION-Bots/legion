@@ -99,6 +99,7 @@ pub mod address;
 pub mod deliver;
 pub mod id;
 pub mod outbound;
+pub mod outbound_attachments;
 pub mod post;
 pub mod pump;
 pub mod read;

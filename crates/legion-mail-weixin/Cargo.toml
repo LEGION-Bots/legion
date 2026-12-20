@@ -66,6 +66,12 @@ base64 = "0.22"
 # `InboundItem.raw` 要装原样 JSON（上游原始结构，排障用）。
 serde_json = "1"
 
+# 出站上传链（#1336 阶段 E）：算原始字节 md5、随机 aes key / filekey。
+# 版本跟 `wechat-ilink` 0.6 对齐（见它自己的 Cargo.toml），不额外拉一份。
+md-5 = "0.10"
+hex = "0.4"
+rand = "0.10"
+
 # 脱敏退化、被吞的超时、非文本消息被跳过 —— 这三类都必须留痕。
 tracing = "0.1"
 
@@ -73,3 +79,5 @@ tracing = "0.1"
 # 内存库底座：验证「adapter → poll_into → 库」这条完整链路，而不是只测 adapter 自己。
 # 同一个 path 不会拉两份。
 legion-core = { path = "../legion-core" }
+# 出站附件用例要真落文件 —— 用 tempfile 建唯一临时目录（lint_tempdir 的硬要求）。
+tempfile = "3"

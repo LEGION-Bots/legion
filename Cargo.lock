@@ -3142,9 +3142,13 @@ name = "legion-mail-weixin"
 version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
+ "hex",
  "legion-core",
  "legion-mail",
+ "md-5 0.10.6",
+ "rand 0.10.3",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "wechat-ilink",

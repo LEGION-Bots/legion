@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use legion_core::Db;
-use legion_mail::adapter::{poll_into, AdapterError, MailAdapter, Need, OutboundItem, PollError};
+use legion_mail::adapter::{
+    poll_into, AdapterError, MailAdapter, Need, OutboundAttachment, OutboundItem, PollError,
+};
 use legion_mail::{Address, Cursor};
 use legion_mail_weixin::{WeixinAdapter, WeixinConfig, DEFAULT_BASE_URL};
 use serde_json::{json, Value};
@@ -132,6 +134,11 @@ struct Inner {
     /// 下载脚本（#1336 阶段 D）—— 没排就返 `no download scripted`
     downloads: Mutex<VecDeque<Result<Vec<u8>, WechatIlinkError>>>,
     download_calls: Mutex<usize>,
+    /// 上传脚本（#1336 阶段 E）—— 没排就返 `no upload scripted`
+    uploads: Mutex<VecDeque<Result<CDNMedia, WechatIlinkError>>>,
+    upload_calls: Mutex<usize>,
+    /// 记下每次 upload 的 media_type（验两套枚举顺序不同）。
+    upload_media_types: Mutex<Vec<i32>>,
     delay: Duration,
 }
 
@@ -148,6 +155,9 @@ impl FakeTransport {
                 cursors_seen: Mutex::new(Vec::new()),
                 downloads: Mutex::new(VecDeque::new()),
                 download_calls: Mutex::new(0),
+                uploads: Mutex::new(VecDeque::new()),
+                upload_calls: Mutex::new(0),
+                upload_media_types: Mutex::new(Vec::new()),
                 delay,
             }),
         }
@@ -175,6 +185,18 @@ impl FakeTransport {
 
     fn download_calls(&self) -> usize {
         *self.inner.download_calls.lock().unwrap()
+    }
+
+    fn push_upload(&self, r: Result<CDNMedia, WechatIlinkError>) {
+        self.inner.uploads.lock().unwrap().push_back(r);
+    }
+
+    fn upload_calls(&self) -> usize {
+        *self.inner.upload_calls.lock().unwrap()
+    }
+
+    fn upload_media_types(&self) -> Vec<i32> {
+        self.inner.upload_media_types.lock().unwrap().clone()
     }
 }
 
@@ -223,6 +245,28 @@ impl legion_mail_weixin::Transport for FakeTransport {
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| Err(WechatIlinkError::Media("no download scripted".to_string())))
+    }
+
+    fn upload_media(
+        &self,
+        _base_url: &str,
+        _token: &str,
+        _data: &[u8],
+        _to_user_id: &str,
+        media_type: i32,
+    ) -> Result<CDNMedia, WechatIlinkError> {
+        *self.inner.upload_calls.lock().unwrap() += 1;
+        self.inner
+            .upload_media_types
+            .lock()
+            .unwrap()
+            .push(media_type);
+        self.inner
+            .uploads
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err(WechatIlinkError::Media("no upload scripted".to_string())))
     }
 }
 
@@ -812,6 +856,16 @@ fn upstream_without_message_id_is_fatal_not_retried() {
         ) -> Result<Vec<u8>, WechatIlinkError> {
             unreachable!()
         }
+        fn upload_media(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &str,
+            _: i32,
+        ) -> Result<CDNMedia, WechatIlinkError> {
+            unreachable!()
+        }
     }
     let mut a = WeixinAdapter::with_transport(fake_cfg(), Box::new(NoIdTransport));
     let err = a.send(&out("m_005", "wxid_abc@weixin.local")).unwrap_err();
@@ -910,4 +964,160 @@ fn share_state_is_one_state_not_a_copy() {
         inbound.status().detail,
         "health 是同一份"
     );
+}
+
+// ─────────────────────── 阶段 E：出站发附件 ───────────────────────
+
+fn out_with_attachment(
+    message_id: &str,
+    to: &str,
+    mime: &str,
+) -> (OutboundItem, tempfile::TempDir) {
+    // 真文件落唯一临时目录（adapter 是「读文件那一侧」，会真 fs::read）。
+    // TempDir 交给调用方保持存活 —— 一 drop 文件就没了。
+    let dir = tempfile::Builder::new()
+        .prefix("legion-e-wx-")
+        .tempdir()
+        .expect("建唯一临时目录");
+    let f = dir.path().join("payload.png");
+    std::fs::write(&f, b"\x89PNG\r\n\x1a\noutbound-bytes").unwrap();
+    let item = OutboundItem {
+        message_id: message_id.to_string(),
+        to: Address::parse(to).unwrap(),
+        subject: String::new(),
+        text: "收到啦".to_string(),
+        reply_to_ext: None,
+        attachments: vec![OutboundAttachment {
+            path: f.to_string_lossy().into_owned(),
+            filename: Some("照片.png".to_string()),
+            mime: Some(mime.to_string()),
+        }],
+    };
+    (item, dir)
+}
+
+fn uploaded_media() -> CDNMedia {
+    CDNMedia {
+        encrypt_query_param: Some("encrypted_query_param=abc".to_string()),
+        aes_key: Some("a2V5".to_string()),
+        encrypt_type: Some(1),
+        full_url: None,
+    }
+}
+
+/// 带附件的 send 走 media 分支：真上传一次，发出去的 payload 含 image_item + client_id == message_id。
+#[test]
+fn send_with_attachment_uploads_and_emits_media_payload() {
+    let (item, _f) = out_with_attachment("m_e01", "wxid_abc@weixin.local", "image/png");
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media()));
+    a.send(&item).expect("带附件的 send 该成功");
+
+    assert_eq!(h.upload_calls(), 1, "真上传了一次");
+    assert_eq!(h.sent_count(), 1, "真发了一条");
+    let payload = &h.sent_payloads()[0];
+    assert_eq!(payload["client_id"], json!("m_e01"), "client_id 用幂等键");
+    let items = payload["item_list"].as_array().unwrap();
+    // 正文 text_item 在最前，媒体在后。
+    assert!(
+        items
+            .iter()
+            .any(|it| it["type"] == 1 && it["text_item"]["text"] == json!("收到啦")),
+        "正文原样带"
+    );
+    let img = items
+        .iter()
+        .find(|it| it["type"] == 2)
+        .expect("image item type 应是 2");
+    assert!(
+        img["image_item"]["media"].is_object(),
+        "image_item 带 media 引用"
+    );
+    assert_eq!(
+        img["image_item"]["media"]["encrypt_query_param"],
+        json!("encrypted_query_param=abc")
+    );
+}
+
+/// mime 粗分：image/png 用 upload media_type=1（不是 item type=2）——
+/// A 闸门 wire 事实里两套枚举顺序不同，别复用常量。
+#[test]
+fn upload_media_type_differs_from_item_type() {
+    for (mime, want_upload, want_item) in [
+        ("image/png", 1, 2),
+        ("audio/silk", 4, 3),
+        ("video/mp4", 2, 5),
+        ("application/pdf", 3, 4),
+    ] {
+        let (item, _f) = out_with_attachment("m_e02", "wxid_abc@weixin.local", mime);
+        let (mut a, h) = adapter_with(FakeTransport::new());
+        h.push_upload(Ok(uploaded_media()));
+        a.send(&item).unwrap();
+        let payload = &h.sent_payloads()[0];
+        let media = payload["item_list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["type"] == want_item)
+            .unwrap_or_else(|| panic!("{mime} 该出 item type {want_item}"));
+        assert!(
+            media.as_object().unwrap().values().any(|v| v.is_object()),
+            "{mime} 的 item 里有媒体对象"
+        );
+        assert_eq!(
+            h.upload_media_types(),
+            vec![want_upload],
+            "{mime} 的 upload media_type 该是 {want_upload}（跟 item type {want_item} 不同序）"
+        );
+    }
+}
+
+/// 上传失败不许静默当纯文本发出去 —— 必须返回错误，且不 send。
+#[test]
+fn upload_failure_is_error_not_silent_text_fallback() {
+    let (item, _f) = out_with_attachment("m_e03", "wxid_abc@weixin.local", "image/png");
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Err(WechatIlinkError::Media("cdn 500".to_string())));
+    let err = a.send(&item).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Retryable { .. }),
+        "上传失败该是可重试错误，得到 {err:?}"
+    );
+    assert_eq!(
+        h.sent_count(),
+        0,
+        "上传失败时不许发出任何 payload（尤其不许退回纯文本）"
+    );
+}
+
+/// 幂等对 media 分支同样生效：同 message_id 重投，上游只发一次、只上传一次。
+#[test]
+fn media_send_is_idempotent_on_message_id() {
+    let (item, _f) = out_with_attachment("m_e04", "wxid_abc@weixin.local", "image/png");
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media()));
+    a.send(&item).unwrap();
+    h.push_upload(Ok(uploaded_media()));
+    a.send(&item).expect("重投该命中幂等，直接返回回执");
+    assert_eq!(h.sent_count(), 1, "同 message_id 只真发一次");
+    assert_eq!(h.upload_calls(), 1, "重投不该再传一遍");
+}
+
+/// 文件不存在 ⇒ Fatal（不是静默跳过，也不是 Retryable）。
+#[test]
+fn missing_attachment_file_is_fatal_not_silent() {
+    let (mut item, dir) = out_with_attachment("m_e05", "wxid_abc@weixin.local", "image/png");
+    item.attachments[0].path = dir
+        .path()
+        .join("does-not-exist.bin")
+        .to_string_lossy()
+        .into_owned();
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    let err = a.send(&item).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Fatal { .. }),
+        "读不到文件该 Fatal，得到 {err:?}"
+    );
+    assert_eq!(h.sent_count(), 0, "不许发出去");
+    assert_eq!(h.upload_calls(), 0, "读都没读到就不该上传");
 }
