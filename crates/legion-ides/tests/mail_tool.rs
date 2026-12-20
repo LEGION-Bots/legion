@@ -2029,3 +2029,329 @@ async fn inbox_renders_blob_as_absolute_path_and_unavailable_with_reason() {
         "上游可重放引用要带上：{got}"
     );
 }
+
+// ─────────────────────── send_msg 带附件（#1336 阶段 F） ───────────────────────
+
+/// 在**这个 test binary 专用**的家里造一个文件，返回它的绝对路径。
+///
+/// ⚠️ 放进 `probe_home()`（= 这个 scope 的 workspace、也是一条免检根）——
+///    跟真实布局一样：agent 在 `workspace/<id>`、附件根在 `~/.legion/attachments`。
+fn workspace_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let p = probe_home().join(name);
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).expect("造 workspace 子目录");
+    }
+    std::fs::write(&p, bytes).expect("写 workspace 文件");
+    p
+}
+
+/// 一条信的 `mail_attachment` 行：`(storage, blob_path, filename, size_bytes)`。
+fn att_rows(db: &Db, message_id: &str) -> Vec<(String, Option<String>, Option<String>, i64)> {
+    db.with(|c| {
+        let mut stmt = c.prepare(
+            "SELECT storage, blob_path, filename, size_bytes FROM mail_attachment \
+             WHERE message_id = ?1 ORDER BY rowid",
+        )?;
+        let it = stmt.query_map([message_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        let mut v = Vec::new();
+        for x in it {
+            v.push(x?);
+        }
+        Ok(v)
+    })
+    .expect("查 mail_attachment")
+}
+
+fn message_count(db: &Db) -> i64 {
+    db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_message", [], |r| r.get(0))?))
+        .expect("数 mail_message")
+}
+
+/// 附件根里有没有哪个文件**逐字节**带着这串字节（给「不留孤儿」那条当判据）。
+///
+/// ⚠️ 不数文件个数 —— 附件根是整个 test binary 共享的，并行兄弟测试随时会写它。
+fn files_carrying(root: &std::path::Path, needle: &[u8]) -> usize {
+    let mut n = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if std::fs::read(&p).map(|b| b == needle).unwrap_or(false) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// 造一个**在两条免检根之外**、带点目录的文件（R1 的靶子）。
+fn dot_dir_file_outside(tag: &str) -> std::path::PathBuf {
+    let base = std::env::temp_dir().join(format!(
+        "legion-mail-f-outside-{tag}-{}",
+        std::process::id()
+    ));
+    let p = base.join(".ssh").join("id_rsa");
+    std::fs::create_dir_all(p.parent().unwrap()).expect("造 .ssh");
+    std::fs::write(&p, b"PRIVATE KEY").expect("写 id_rsa");
+    p
+}
+
+#[tokio::test]
+async fn send_msg_with_attachment_lands_blob_row_and_real_bytes() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let bytes = b"%PDF-1.7 hello-xiaoyue-f";
+    let src = workspace_file("f-stage-report.pdf", bytes);
+
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "带附件",
+                "expects_reply": false,
+                "body": "见附件",
+                "attachments": [src.to_string_lossy()],
+            }),
+        )
+        .await,
+    );
+    let mid = out["message_id"].as_str().expect("要有 message_id");
+
+    let rows = att_rows(&db, mid);
+    assert_eq!(rows.len(), 1, "该落一行 mail_attachment：{out}");
+    let (storage, blob_path, filename, size) = rows[0].clone();
+    assert_eq!(storage, "blob");
+    let rel = blob_path.expect("blob 必须有 blob_path");
+    assert!(!rel.contains('\\'), "blob_path 用 / 分隔：{rel}");
+    assert!(
+        !std::path::Path::new(&rel).is_absolute(),
+        "blob_path 存相对附件根（§七.5）：{rel}"
+    );
+    assert_eq!(size, bytes.len() as i64);
+    assert_eq!(filename.as_deref(), Some("f-stage-report.pdf"));
+
+    let root = legion_core::paths::Roots::detect().attachments();
+    assert_eq!(
+        std::fs::read(root.join(&rel)).expect("库里写了有 ⇒ 盘上必须真有"),
+        bytes,
+        "字节要逐字节相等"
+    );
+    assert_eq!(out["attachments"][0]["referenced"], false, "{out}");
+}
+
+#[tokio::test]
+async fn send_msg_attachment_under_attachments_root_is_referenced_not_copied() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let root = legion_core::paths::Roots::detect().attachments();
+    let day = root.join("2026-12-20");
+    std::fs::create_dir_all(&day).expect("造日期目录");
+    let blob = day.join("legion-mail-f-ref-test.jpg");
+    std::fs::write(&blob, b"jpeg-ref-bytes").expect("写 blob");
+
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "引用已有 blob",
+                "expects_reply": false,
+                "body": "见附件",
+                "attachments": [blob.to_string_lossy()],
+            }),
+        )
+        .await,
+    );
+    let mid = out["message_id"].as_str().expect("要有 message_id");
+    let rows = att_rows(&db, mid);
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some("2026-12-20/legion-mail-f-ref-test.jpg"),
+        "已在附件根下 ⇒ 引用原路径，不另拷一份（§六⑪）"
+    );
+    assert_eq!(out["attachments"][0]["referenced"], true, "{out}");
+    assert_eq!(
+        std::fs::read(&blob).expect("原 blob 仍在"),
+        b"jpeg-ref-bytes"
+    );
+}
+
+#[tokio::test]
+async fn send_msg_rejects_dot_dir_attachment_and_sends_nothing() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let f = dot_dir_file_outside("r1");
+
+    let err = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "不能发",
+                "expects_reply": false,
+                "body": "x",
+                "attachments": [f.to_string_lossy()],
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("点目录里的文件不该发出去");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("R1"), "要说清命中了哪条规则：{msg}");
+    assert!(msg.contains("整封都没发"), "{msg}");
+    assert_eq!(message_count(&db), 0, "被拒的信不该落库");
+    assert_eq!(
+        files_carrying(
+            &legion_core::paths::Roots::detect().attachments(),
+            b"PRIVATE KEY"
+        ),
+        0,
+        "被拒时一个字节都不该进附件根"
+    );
+}
+
+#[tokio::test]
+async fn send_msg_rejects_directory_oversize_and_missing_attachments() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+
+    let base = serde_json::json!({
+        "to": ["ade@legion.local"],
+        "subject": "不能发",
+        "expects_reply": false,
+        "body": "x",
+    });
+
+    // 目录 ⇒ R5
+    let d = probe_home().join("f-subdir");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut a = base.clone();
+    a["attachments"] = serde_json::json!([d.to_string_lossy()]);
+    let e = send_tool(&me)
+        .call(&a.to_string())
+        .await
+        .expect_err("目录不该发");
+    assert!(format!("{e:#}").contains("R5"), "{e:#}");
+
+    // 超 25 MiB ⇒ R6（用字面量 26214401 造，不引用 MAX_OUTBOUND_BYTES —— 同源假绿）
+    let big = probe_home().join("f-big.bin");
+    let fh = std::fs::File::create(&big).unwrap();
+    fh.set_len(26_214_401).unwrap();
+    drop(fh);
+    let mut a = base.clone();
+    a["attachments"] = serde_json::json!([big.to_string_lossy()]);
+    let e = send_tool(&me)
+        .call(&a.to_string())
+        .await
+        .expect_err("超 25 MiB 不该发");
+    assert!(format!("{e:#}").contains("R6"), "{e:#}");
+
+    // 不存在 ⇒ 说「路径不存在」，不是「安全拒绝」
+    let missing = probe_home().join("f-nope-xyz.bin");
+    let _ = std::fs::remove_file(&missing);
+    let mut a = base.clone();
+    a["attachments"] = serde_json::json!([missing.to_string_lossy()]);
+    let e = send_tool(&me)
+        .call(&a.to_string())
+        .await
+        .expect_err("不存在的文件不该发");
+    let m = format!("{e:#}");
+    assert!(m.contains("路径不存在"), "{m}");
+    assert!(
+        !m.contains("命中出站安全规则"),
+        "Missing 不是 Rejected（下一步动作不同）：{m}"
+    );
+
+    assert_eq!(message_count(&db), 0, "整封拒 —— 一封都没落");
+}
+
+#[tokio::test]
+async fn send_msg_without_attachments_lands_zero_attachment_rows() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "没附件",
+                "expects_reply": false,
+                "body": "x",
+            }),
+        )
+        .await,
+    );
+    let mid = out["message_id"].as_str().expect("要有 message_id");
+    assert!(
+        att_rows(&db, mid).is_empty(),
+        "不给 attachments ⇒ 一行附件都不该有"
+    );
+    assert_eq!(out["attachments"], serde_json::json!([]), "{out}");
+}
+
+#[tokio::test]
+async fn send_msg_empty_attachment_path_is_an_error_not_an_absent_attachment() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let e = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "空路径",
+                "expects_reply": false,
+                "body": "x",
+                "attachments": [""],
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("空路径该报错");
+    let m = format!("{e:#}");
+    assert!(m.contains("空路径"), "{m}");
+    assert_eq!(message_count(&db), 0, "空路径不是「没附件」—— 整封不发");
+}
+
+#[tokio::test]
+async fn send_msg_removes_copied_blob_when_post_fails() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let magic = b"ORPHAN-CHECK-f-stage-7c1f2a";
+    let src = workspace_file("f-orphan.bin", magic);
+    let root = legion_core::paths::Roots::detect().attachments();
+    assert_eq!(files_carrying(&root, magic), 0, "开跑前该是 0");
+
+    // 让 post 在事务里失败：把 mail_message 表拿走（post 第一步就要写它）
+    db.with(|c| {
+        c.execute_batch("DROP TABLE mail_message")?;
+        Ok(())
+    })
+    .unwrap();
+
+    send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "post 会失败",
+                "expects_reply": false,
+                "body": "x",
+                "attachments": [src.to_string_lossy()],
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("post 失败该报错");
+
+    assert_eq!(
+        files_carrying(&root, magic),
+        0,
+        "post 没落成 ⇒ 本次新拷的 blob 不留孤儿"
+    );
+}

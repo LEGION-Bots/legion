@@ -196,6 +196,130 @@ pub fn guard_outbound_path(path: &Path, roots: &OutboundRoots, size: u64) -> Pat
     PathVerdict::Allowed { canonical }
 }
 
+// ══════════════════════════════════════════════════════════════
+// send_msg 的附件入口（#1336 阶段 F）
+// ══════════════════════════════════════════════════════════════
+
+/// 一条**已就绪、可以落库**的出站附件（#1336 阶段 F）。
+///
+/// `blob_path` 是**相对附件根**的路径（`/` 分隔）—— 直接写进 `mail_attachment.blob_path`
+/// （§七.5：库里存相对根，读时拼根）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedAttachment {
+    pub blob_path: String,
+    /// 原始字节数（写 `size_bytes`）
+    pub size: u64,
+    /// 这次准备**新造**了盘上的一个文件吗 —— `true` ⇒ 调用方（`send_msg`）失败时要删它。
+    ///
+    /// ⚠️ 引用来的（`false`）**不能删**：那份文件是别人的（入站 blob / 另一封信），
+    /// 删了就是「库里有、盘上没有」（§五.4）。
+    pub created_new_file: bool,
+}
+
+/// [`prepare_outbound_attachment`] 的三种失败。**分开** —— 下一步动作不同
+/// （[`PathVerdict`] 同一条判据）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareError {
+    /// 守卫命中黑名单（带规则号 R1..R6）
+    Rejected { rule: &'static str, hint: String },
+    /// 路径不存在 / 读不出属性 —— **不是**安全拒绝
+    Missing { hint: String },
+    /// 读 / 写盘失败
+    Io { detail: String },
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PrepareError::Rejected { rule, hint } => {
+                write!(f, "命中出站安全规则 {rule} —— {hint}")
+            }
+            PrepareError::Missing { hint } => {
+                write!(f, "路径不存在或读不出来（不是安全拒绝）：{hint}")
+            }
+            PrepareError::Io { detail } => write!(f, "读写附件失败：{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for PrepareError {}
+
+/// `send_msg` 的一条附件：**守卫 → 落库形态**（#1336 阶段 F）。
+///
+/// 两条路径：
+/// - 已在附件根下 ⇒ **引用**，不拷贝（§六⑪ 转发 = 引用）。`created_new_file = false`
+/// - 否则（agent 家 / 别处）⇒ 拷进附件根（`legion-mail-*`，§六⑥），新 blob
+///
+/// ⚠️ 守卫跟出站循环那条是**同一份实现**（[`guard_outbound_path`]）—— 不能一处收一处放。
+pub fn prepare_outbound_attachment(
+    path: &Path,
+    roots: &OutboundRoots,
+) -> Result<PreparedAttachment, PrepareError> {
+    // ① 大小：守卫要 size 参数 ⇒ 先 stat；stat 失败是 Missing（不是安全拒绝）
+    let size = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            return Err(PrepareError::Missing {
+                hint: format!("路径不存在或读不出属性（{}）：{e}", path.display()),
+            })
+        }
+    };
+
+    // ② 守卫（§六⑨）
+    let canonical = match guard_outbound_path(path, roots, size) {
+        PathVerdict::Allowed { canonical } => canonical,
+        PathVerdict::Rejected { rule, hint } => return Err(PrepareError::Rejected { rule, hint }),
+        PathVerdict::Missing { hint } => return Err(PrepareError::Missing { hint }),
+    };
+
+    // ③ 已在附件根下 ⇒ 引用（§六⑪）
+    if let Some(blob_path) = relative_blob_path(&canonical, &roots.attachments) {
+        return Ok(PreparedAttachment {
+            blob_path,
+            size,
+            created_new_file: false,
+        });
+    }
+
+    // ④ 其余 ⇒ 拷进附件根。`blob_path` 的语义是「相对附件根的路径」——
+    //    指向根外面的路径落进去就成了「库里写着、读时拼根拼不出」。
+    let bytes = std::fs::read(&canonical).map_err(|e| PrepareError::Io {
+        detail: format!("读 {} 失败：{e}", canonical.display()),
+    })?;
+    let ext = canonical
+        .file_name()
+        .and_then(|n| legion_core::attachment_store::safe_ext_from_filename(&n.to_string_lossy()));
+    let blob_path =
+        legion_core::attachment_store::save_mail_blob(&roots.attachments, &bytes, ext.as_deref())
+            .map_err(|e| PrepareError::Io {
+            detail: format!("写进附件根失败：{e}"),
+        })?;
+    Ok(PreparedAttachment {
+        blob_path,
+        size: bytes.len() as u64,
+        created_new_file: true,
+    })
+}
+
+/// `canonical` 在附件根下的相对路径（`/` 分隔）；不在根下 ⇒ `None`。
+///
+/// ⚠️ 根也 canonicalize —— 跟 [`guard_outbound_path`] 同一把尺（两边都带 `\\?\` 前缀）。
+fn relative_blob_path(canonical: &Path, attachments_root: &Path) -> Option<String> {
+    let root = canonical_root(attachments_root);
+    let rel = canonical.strip_prefix(&root).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +458,118 @@ mod tests {
         let r = roots(&base.join("attachments"), &base.join("home"));
         let v = guard_outbound_path(&base.join("does-not-exist.bin"), &r, 0);
         assert!(matches!(v, PathVerdict::Missing { .. }), "实际：{v:?}");
+    }
+
+    // ────────── prepare_outbound_attachment（#1336 阶段 F） ──────────
+
+    #[test]
+    fn prepare_copies_agent_home_file_into_attachments_root_and_marks_it_new() {
+        let base = tmp_root("prep-copy");
+        let att = base.join(".legion").join("attachments");
+        let home = base.join("workspace").join("xiaoyue");
+        fs::create_dir_all(&att).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let f = home.join("report.pdf");
+        fs::write(&f, b"%PDF-1.4 payload").unwrap();
+        let r = roots(&att, &home);
+
+        let p = prepare_outbound_attachment(&f, &r).expect("workspace 里的文件该放过");
+        assert!(p.created_new_file, "workspace 文件要拷进附件根，不是引用");
+        assert_eq!(p.size, 16);
+        assert!(
+            p.blob_path.ends_with(".pdf"),
+            "后缀该跟源文件走：{}",
+            p.blob_path
+        );
+        assert!(
+            !p.blob_path.contains('\\'),
+            "blob_path 用 / 分隔：{}",
+            p.blob_path
+        );
+        let on_disk = att.join(&p.blob_path);
+        assert_eq!(
+            fs::read(&on_disk).unwrap(),
+            b"%PDF-1.4 payload",
+            "盘上的字节要跟源文件逐字节相等"
+        );
+    }
+
+    #[test]
+    fn prepare_references_file_already_under_attachments_root_without_copying() {
+        let base = tmp_root("prep-ref");
+        let att = base.join(".legion").join("attachments");
+        let day = att.join("2026-12-20");
+        fs::create_dir_all(&day).unwrap();
+        let home = base.join("workspace").join("xiaoyue");
+        let f = day.join("legion-mail-1-0.jpg");
+        fs::write(&f, b"jpegbytes").unwrap();
+        let r = roots(&att, &home);
+
+        let before = fs::read_dir(&day).unwrap().count();
+        let p = prepare_outbound_attachment(&f, &r).expect("附件根下的文件该放过");
+        assert!(!p.created_new_file, "已在附件根下 ⇒ 引用，不拷贝（§六⑪）");
+        assert_eq!(p.blob_path, "2026-12-20/legion-mail-1-0.jpg");
+        assert_eq!(p.size, 9);
+        assert_eq!(
+            fs::read_dir(&day).unwrap().count(),
+            before,
+            "引用不该在盘上多出文件"
+        );
+    }
+
+    #[test]
+    fn prepare_rejects_dot_dir_with_r1() {
+        let base = tmp_root("prep-dot");
+        let home = base.join("workspace").join("xiaoyue");
+        fs::create_dir_all(&home).unwrap();
+        let ssh = base.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        let f = ssh.join("id_rsa");
+        fs::write(&f, b"secret").unwrap();
+        let r = roots(&base.join("attachments"), &home);
+        match prepare_outbound_attachment(&f, &r) {
+            Err(PrepareError::Rejected { rule, .. }) => assert_eq!(rule, "R1"),
+            other => panic!("点目录该被 R1 拒：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn prepare_reports_missing_separately_from_rejected() {
+        let base = tmp_root("prep-miss");
+        let r = roots(&base.join("attachments"), &base.join("workspace"));
+        let v = prepare_outbound_attachment(&base.join("nope.bin"), &r);
+        assert!(
+            matches!(v, Err(PrepareError::Missing { .. })),
+            "不存在的路径是 Missing，不是 Rejected：{v:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_rejects_directory_r5_and_oversize_r6() {
+        let base = tmp_root("prep-r5r6");
+        let att = base.join(".legion").join("attachments");
+        let home = base.join("workspace").join("xiaoyue");
+        fs::create_dir_all(&att).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let r = roots(&att, &home);
+
+        let d = home.join("subdir");
+        fs::create_dir_all(&d).unwrap();
+        match prepare_outbound_attachment(&d, &r) {
+            Err(PrepareError::Rejected { rule, .. }) => assert_eq!(rule, "R5"),
+            other => panic!("目录该被 R5 拒：{other:?}"),
+        }
+
+        // ⚠️ 用**字面量** 26214401 造（25 MiB + 1），不引用 MAX_OUTBOUND_BYTES ——
+        //    同源会把变异吃掉（E 阶段 MUT-B 假绿那个教训）。
+        let big = home.join("big.bin");
+        let fh = fs::File::create(&big).unwrap();
+        fh.set_len(26_214_401).unwrap();
+        drop(fh);
+        match prepare_outbound_attachment(&big, &r) {
+            Err(PrepareError::Rejected { rule, .. }) => assert_eq!(rule, "R6"),
+            other => panic!("超 25 MiB 该被 R6 拒：{other:?}"),
+        }
     }
 
     impl PathVerdict {

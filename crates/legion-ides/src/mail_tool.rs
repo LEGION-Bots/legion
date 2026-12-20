@@ -28,7 +28,13 @@ use ides_core::tool::{Tool, ToolSpec};
 use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::outbound::OutboundPolicy;
-use legion_mail::post::{post, BodyStorage, Direction, NewMessage, NewRecipient, PostOrigin};
+use legion_mail::outbound_attachments::{
+    prepare_outbound_attachment, OutboundRoots, PreparedAttachment,
+};
+use legion_mail::post::{
+    post, AttachStorage, BodyStorage, Direction, NewAttachment, NewMessage, NewRecipient,
+    PostOrigin,
+};
 use legion_mail::read::{
     inbox, queued_count, rejected, rejected_count, undelivered, InboxQuery, Mine, RejectedRow,
     UndeliveredKind, VisibleAttachment, VisibleMessage,
@@ -178,6 +184,74 @@ fn dedupe(
 
 // ─────────────────────── send_msg ───────────────────────
 
+/// `attachments` 参数里的一条（#1336 阶段 F）。
+struct AttachmentArg {
+    path: String,
+    filename: Option<String>,
+    mime: Option<String>,
+}
+
+/// 解析 `attachments`。
+///
+/// 形状：每项是一个路径字符串，或 `{path, filename?, mime?}`；单个（不是数组）也收 ——
+/// 跟 `addr_list` 同一条判据（模型经常把「一个」写成裸值）。
+///
+/// ⚠️ **空串报错**，不当「没附件」—— 「没给 path 就是没有附件」和「给了一个空路径」
+/// 必须是两回事（§六⑨ 末条）。
+fn attachment_args(v: &serde_json::Value) -> Result<Vec<AttachmentArg>> {
+    let Some(node) = v.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    if node.is_null() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<&serde_json::Value> = match node {
+        serde_json::Value::Array(a) => a.iter().collect(),
+        serde_json::Value::String(_) | serde_json::Value::Object(_) => vec![node],
+        other => anyhow::bail!(
+            "`attachments` 应该是数组（每项是路径字符串或 {{path, filename?, mime?}}），收到 {other}"
+        ),
+    };
+    let mut out = Vec::new();
+    for it in items {
+        match it {
+            serde_json::Value::String(s) => {
+                let p = s.trim();
+                if p.is_empty() {
+                    anyhow::bail!(
+                        "`attachments` 里有一条**空路径** —— 不给 attachments 才是「没有附件」；\
+                         要发就得写清文件路径。"
+                    );
+                }
+                out.push(AttachmentArg {
+                    path: p.to_string(),
+                    filename: None,
+                    mime: None,
+                });
+            }
+            serde_json::Value::Object(_) => {
+                let p = it
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("`attachments` 里有一条缺 `path`（或它是空串）")
+                    })?;
+                out.push(AttachmentArg {
+                    path: p.to_string(),
+                    filename: opt_str(it, "filename"),
+                    mime: opt_str(it, "mime"),
+                });
+            }
+            other => anyhow::bail!(
+                "`attachments` 里的每项应该是路径字符串或 {{path, filename?, mime?}}，收到 {other}"
+            ),
+        }
+    }
+    Ok(out)
+}
+
 /// 域内在册名单的**生产来源**：`~/.legion/profiles/` 下每个目录 = 一个 agent。
 ///
 /// ## 为什么是闭包而不是一份快照
@@ -221,6 +295,10 @@ pub struct LegionSendMsgTool {
     /// 读法只有一种：`self.turn_origin.as_ref().and_then(|rt| rt.current())`。
     /// `None` 说的是「不知道这一轮是谁起的」，**不是**「人起的」。
     turn_origin: Option<std::sync::Arc<crate::turn_origin::TurnOriginRuntime>>,
+    /// 这个 agent 的家 —— `attachments` 里**相对路径**的基准，也是 §六⑨ 的一条免检根。
+    ///
+    /// ⚠️ 走 `FsScope::resolve`（跟 `read` / `write` 同一个口径），不自己写第二份。
+    fs: crate::fs_tools::FsScope,
 }
 
 impl LegionSendMsgTool {
@@ -239,6 +317,7 @@ impl LegionSendMsgTool {
             //   不接的话 `t1@legion.local` 这类写错的名字能过闸、落库、然后每分钟重试一次。
             policy: OutboundPolicy::safe_default().with_local_roster(default_local_roster()),
             turn_origin: None,
+            fs: scope.fs(),
         })
     }
 
@@ -442,11 +521,80 @@ impl Tool for LegionSendMsgTool {
             .chain(bcc_u.iter().map(|a| NewRecipient::bcc(a.clone())))
             .collect();
 
+        // ── 附件（#1336 阶段 F）──
+        //
+        // 每条：路径守卫（§六⑨，跟出站循环同一份 `guard_outbound_path`）→
+        // 「已在附件根下 ⇒ 引用不拷贝（§六⑪）／否则拷进附件根成新 blob」。
+        // ⚠️ **整封拒**：任何一条过不了就整封不发（不留孤儿文件、不丢条）；
+        //    prepare 中途 / post 失败时把**本次新拷的**文件删掉（引用的不动）。
+        let att_args = attachment_args(&args)?;
+        let mut prepared: Vec<PreparedAttachment> = Vec::new();
+        let mut new_blob_files: Vec<std::path::PathBuf> = Vec::new();
+        if !att_args.is_empty() {
+            let roots = legion_core::paths::Roots::try_detect()
+                .map_err(|e| anyhow::anyhow!("拿不到附件根（{e}）—— 带附件的信发不出去"))?;
+            let att_root = roots.attachments();
+            let ob_roots = OutboundRoots {
+                attachments: att_root.clone(),
+                agent_home: self.fs.root().to_path_buf(),
+            };
+            for a in &att_args {
+                let p = self.fs.resolve(&a.path);
+                match prepare_outbound_attachment(&p, &ob_roots) {
+                    Ok(prep) => {
+                        if prep.created_new_file {
+                            new_blob_files.push(att_root.join(&prep.blob_path));
+                        }
+                        prepared.push(prep);
+                    }
+                    Err(e) => {
+                        for f in &new_blob_files {
+                            let _ = std::fs::remove_file(f);
+                        }
+                        anyhow::bail!(
+                            "附件 `{}` 发不出去：{e}\n\
+                             ⚠️ 整封都没发 —— 不会只丢这一个附件。",
+                            a.path
+                        );
+                    }
+                }
+            }
+            for (a, p) in att_args.iter().zip(prepared.iter()) {
+                msg.attachments.push(NewAttachment {
+                    filename: a.filename.clone().or_else(|| {
+                        std::path::Path::new(&a.path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                    }),
+                    // ⚠️ mime 不给就 `None` —— 不猜（§六⑩）
+                    mime: a.mime.clone(),
+                    storage: AttachStorage::Blob {
+                        path: p.blob_path.clone(),
+                        size: p.size as i64,
+                    },
+                });
+            }
+        }
+
         // ⚠️ SQLite 是阻塞的 ⇒ 别卡在 async 线程上
         let db = self.db.clone();
-        let outcome = tokio::task::spawn_blocking(move || post(&db, msg))
-            .await
-            .context("投递任务崩了")??;
+        let posted = tokio::task::spawn_blocking(move || post(&db, msg)).await;
+        let outcome = match posted {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                // post 没落成 ⇒ 本次新拷的 blob 删掉（不留孤儿）；引用的不动
+                for f in &new_blob_files {
+                    let _ = std::fs::remove_file(f);
+                }
+                return Err(e.into());
+            }
+            Err(e) => {
+                for f in &new_blob_files {
+                    let _ = std::fs::remove_file(f);
+                }
+                return Err(anyhow::anyhow!("投递任务崩了：{e}"));
+            }
+        };
 
         // ⚠️ 2026-11-25：「叫不叫醒」**不再由信里的字段决定** —— 所有信都会被叫醒。
         //    2026-12-03（#1032）：连那个字段本身也删了。这里只剩一句话。
@@ -503,12 +651,22 @@ impl Tool for LegionSendMsgTool {
             ""
         };
 
+        let att_note = if prepared.is_empty() {
+            String::new()
+        } else {
+            let total: u64 = prepared.iter().map(|p| p.size).sum();
+            format!(
+                "\n⭐ 已带 {} 个附件（共 {total} 字节）—— 落成 mail_attachment 的 blob 行。",
+                prepared.len()
+            )
+        };
+
         Ok(serde_json::json!({
             "item": null,
             "status": { "available": true },
             "changed": [outcome.message_id],
             "message": format!(
-                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{hop_note}{origin_note}",
+                "已放进邮局：{count} 个收件人，串 {}。\n{wake_note}{reply_note}{hop_note}{origin_note}{att_note}",
                 outcome.thread_id
             ),
             "message_id": outcome.message_id,
@@ -517,6 +675,18 @@ impl Tool for LegionSendMsgTool {
             // ⚠️ 写重了要**说出来**，不静默合并 —— 否则「我写了 3 个人，
             //    怎么只到 2 个」就成了没处查的谜
             "deduplicated": deduped,
+            // ⭐ 带出去的附件（#1336 阶段 F）—— 落库后的真实样子：
+            //   `referenced: true` = 引用已有 blob（没拷贝），false = 这次新拷进附件根。
+            "attachments": prepared
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "blob_path": p.blob_path,
+                        "size_bytes": p.size,
+                        "referenced": !p.created_new_file,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "thread_created": outcome.thread_created,
             // ⚠️ 恒 `true`，不再从任何字段算：所有信都会叫醒收件人。
             "wakes_recipient": true,

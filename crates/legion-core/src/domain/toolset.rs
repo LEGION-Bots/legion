@@ -226,6 +226,24 @@ impl PlatformToolset {
                         "expects_reply": {
                             "type": "boolean",
                             "description": "给**收件人**看的一句话：**你需不需要他回信？必填，没有缺省。**\n· true  —— 我在等他回答（他在 inbox 里看到 expects_reply=true，知道欠你一封）\n· false —— 知会一下，他读过就行（expects_reply=false）\n⚠️ 这个字段**不改投递**：信照投、人照叫。它只告诉对方欠不欠回。\n⚠️ 缺省不欠回，是为了不发回声震荡；真在等人答话就必须自己说。"
+                        },
+                        "attachments": {
+                            "type": "array",
+                            "description": "要随信发出去的本机文件（#1336 阶段 F）。每项是路径字符串，或 {\"path\", \"filename\"?, \"mime\"?}。路径走 §六⑨ 出站安全边界：点目录（.ssh 等）/ AppData / 系统目录 / 盘符根 / 目录 拒；单条上限 25 MiB（原始字节）；~/.legion/attachments/** 和你自己的家免检。已在附件根下的文件**引用不拷贝**。相对路径按你的家解析。mime 不给就 null（不猜；想让它按图片发就带 image/…）。",
+                            "items": {
+                                "oneOf": [
+                                    { "type": "string" },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "path": { "type": "string", "description": "文件路径（绝对，或相对你的家）" },
+                                            "filename": { "type": "string", "description": "收件人看到的名字；省略用源文件名" },
+                                            "mime": { "type": "string", "description": "MIME 类型；不知道就省略（不猜）" }
+                                        },
+                                        "required": ["path"]
+                                    }
+                                ]
+                            }
                         }
                     },
                     "required": ["to", "subject", "body", "expects_reply"]
