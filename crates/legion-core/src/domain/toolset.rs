@@ -229,7 +229,7 @@ impl PlatformToolset {
                         },
                         "attachments": {
                             "type": "array",
-                            "description": "要随信发出去的本机文件（#1336 阶段 F）。每项是路径字符串，或 {\"path\", \"filename\"?, \"mime\"?}。路径走 §六⑨ 出站安全边界：点目录（.ssh 等）/ AppData / 系统目录 / 盘符根 / 目录 拒；单条上限 25 MiB（原始字节）；~/.legion/attachments/** 和你自己的家免检。已在附件根下的文件**引用不拷贝**（filename 不写就用盘上那个文件名，`legion-mail-…` 这种）。相对路径按你的家解析。mime 不给就 null（不猜；想让它按图片发就带 image/…）。",
+                            "description": "要随信发出去的本机文件（#1336 阶段 F）。每项是路径字符串，或 {\"path\", \"filename\"?, \"mime\"?}。路径走 §六⑨ 出站安全边界：点目录（.ssh 等）/ AppData / 系统目录 / 盘符根 / 目录 拒；单条上限 25 MiB（原始字节）；~/.legion/attachments/** 和你自己的家免检。已在附件根下的文件**引用不拷贝**。filename 不写就用源路径上的文件名 —— 新拷进来的是源文件名；引用已有 blob 的是它落盘的名字（`legion-mail-…` 这种）。相对路径按你的家解析。mime 不给就 null（不猜；想让它按图片发就带 image/…）。",
                             "items": {
                                 "oneOf": [
                                     { "type": "string" },
