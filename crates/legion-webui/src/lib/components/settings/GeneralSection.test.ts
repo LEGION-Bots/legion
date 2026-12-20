@@ -31,7 +31,7 @@ import GeneralSection from "./GeneralSection.svelte";
  *
  * ⚠️ 这是**防御性**的，不是必需：`readFileSync` 读的是 svelte，不是这个测试文件。
  *    svelte 里目前没任何注释含 `pickMailKeepDays` / `catch` ⇒ 不剥也命中
- *    （李维斯 25943 核过）。别把「必须剥」当判据；成例见
+ *    （李维斯 25931 核过）。别把「必须剥」当判据；成例见
  *    `chat-dock-toggle.test.ts`（那份才是**非剥不可**，注释里真写了 token）。
  */
 function stripComments(s: string): string {
@@ -118,8 +118,10 @@ describe("通用节渲染", () => {
    *    它防**回退**，不证明点击后真的报错（那一步要靠真 Tauri 验）。
    *
    * 余量：`async function pickMailKeepDays` 到底下 `catch` 占 182 字符
-   * （李维斯 25943 实测）→ 窗口给 600（他说 400 只剩 5 行，加两行就假红）。
-   * 尾段锚 `mailKeepErr =` 而不锁参数名（叫 `err` 也不假红）。
+   * （李维斯 25931 实测）→ 窗口给 600（他说 400 只剩 5 行，加两行就假红）。
+   * 尾段锚 `mailKeepErr =` 而不锁参数名（叫 `err` 也不假红）—— 这是取舍：
+   * 锚的是**状态名**，把它改叫 `mailErr` 会假红（李维斯 25934 实测 match False）；
+   * 那名字在模板 `:292` / `:295` 也出现，改名本来就要动两处 ⇒ 可接受。
    */
   it("⭐ pickMailKeepDays 的 catch 与那行错误渲染都在（SSR 触发不了，只能针源码）", () => {
     const src = stripComments(
