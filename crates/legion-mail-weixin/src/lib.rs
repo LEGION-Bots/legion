@@ -343,6 +343,15 @@ struct AdapterState {
     /// 同一个进程的泵里（落库成功、推队列失败那种窗口）。跨进程去重由
     /// 邮局自己的 `mail_message` 状态机负责，不是 adapter 的责任。
     sent: HashMap<String, SendReceipt>,
+    /// `OutboundItem.message_id` → （已发出去几段，最后那段的 `message_id`）。
+    ///
+    /// 分段发（#1675）才用得上：有附件时一封会拆成「正文一条 text message +
+    /// 每条附件一条 media message」（iLink 拒收 text item 和 media item 混着的
+    /// `item_list`）。中途失败后重投**从断点续** —— 不把已经发出去的段重发一遍
+    /// （否则一句 caption 会被刷成 20 条）。
+    ///
+    /// ⚠️ 跟 `sent` 一样是**进程内**的；全部段落发完 ⇒ 写 `sent` + 删这里。
+    sent_parts: HashMap<String, (usize, String)>,
     /// `from_user_id` → 最近一条消息的 `context_token`。出站要用它
     /// （官方文档：回复必须回传）。实测裸发也能到，所以是「有就带」。
     context: HashMap<String, String>,
@@ -414,6 +423,7 @@ impl WeixinAdapter {
             state: Arc::new(Mutex::new(AdapterState {
                 health,
                 sent: HashMap::new(),
+                sent_parts: HashMap::new(),
                 context: HashMap::new(),
                 known_ids: HashMap::new(),
             })),
@@ -832,100 +842,144 @@ impl MailAdapter for WeixinAdapter {
 
         // ⑤ 发。`client_id` 用我们自己的幂等键 —— 实测服务端不做 client_id 去重，
         //    所以不能指望它，但带上无害（万一以后认了）。
-        let msg = if item.attachments.is_empty() {
-            build_text_message_with_client_id(&user_id, &context, &item.text, &item.message_id)
-        } else {
-            // 阶段 E（#1336）：每条附件读字节 → 上传 → 拼 item。
-            // 全程不静默：任何一条读不到 / 超限 / 上传失败都直接返回错误，
-            // 绝不退回纯文本发（那会让「我发的是不是我发的」无法回答）。
-            let mut items: Vec<Value> = Vec::new();
-            // 正文作为第一个 text_item 原样带上（不编内容）。
-            if !item.text.trim().is_empty() {
-                items.push(serde_json::json!({
-                    "type": 1,
-                    "text_item": { "text": item.text },
-                }));
-            }
-            for att in &item.attachments {
-                let bytes = std::fs::read(&att.path).map_err(|e| adapter_error_for_io(att, e))?;
-                // defense in depth：邮局侧已按 §六⑨ 守过，这里再守一次大小 ——
-                // adapter 是「读文件那一侧」，不能假设调用方一定守了。
-                if bytes.len() as u64 > legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES {
-                    return Err(AdapterError::Fatal {
-                        detail: format!(
-                            "附件 {} 有 {} 字节，超过出站上限 {}（§六⑨ R6）",
-                            att.path,
-                            bytes.len(),
-                            legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES
-                        ),
-                    });
-                }
-                let kind = media_kind(att);
-                let media = self
-                    .transport
-                    .upload_media(
-                        &self.cfg.base_url,
-                        &self.cfg.token,
-                        &bytes,
-                        &user_id,
-                        kind.upload_media_type(),
-                    )
-                    .map_err(|e| adapter_error_for_upload(att, e))?;
-                items.push(kind.build_item(&media, att, bytes.len()));
-            }
-            wechat_ilink::protocol::build_media_message_with_client_id(
-                &user_id,
-                &context,
-                items,
-                &item.message_id,
-            )
-        };
-        let resp = match self
-            .transport
-            .send_message(&self.cfg.base_url, &self.cfg.token, &msg)
-        {
-            Ok(v) => v,
-            Err(e) => {
-                if let (Some(health), err) = Self::classify(&e) {
-                    self.st().health = health;
-                    return Err(err);
-                }
-                return Err(Self::classify(&e).1);
-            }
-        };
-
-        // ⑥ 上游给的 id。取不到 ⇒ `Fatal`，**不是** Retryable：
-        //    消息很可能已经发出去了，重试就是在真人群里刷屏。
         //
-        //    ⚠️ 这里同时记一条账：「返回了 message_id」只等于**已提交**，
-        //       不等于**已送达**（腾讯云社区有对照实验：sendmessage 返回 ret=0，
-        //       消息从未到手机，换号立刻正常 —— 账号级绑定残留 bug）。
-        //       契约里 `SendReceipt` 的语义就是「事后能对上账的凭据」，不是送达证明。
-        let external_id = match resp.get("message_id") {
-            Some(Value::Number(n)) => n.to_string(),
-            Some(Value::String(s)) if !s.is_empty() => s.clone(),
-            _ => {
+        // ⚠️ **有附件 ⇒ 分段发**（#1675，2026-12-20 真机）：iLink 拒收同一封里
+        //    text item 和 media item 混着的 `item_list` —— 回
+        //    `{"ret":-2,"errmsg":"invalid arguments"}`（两种 item 同封、msg_id
+        //    各不相同照样拒 ⇒ 不是 msg_id 撞车）。所以跟 SDK 的 caption 同形：
+        //    正文（非空）单独一条 text message；**每条附件各一条** media message
+        //    （`item_list` 里只有它一个）。每段一个 client_id：
+        //    `{message_id}-text` / `{message_id}-att{i}`。
+        if item.attachments.is_empty() {
+            let msg =
+                build_text_message_with_client_id(&user_id, &context, &item.text, &item.message_id);
+            let receipt = SendReceipt {
+                external_id: self.send_one_message(&msg)?,
+                sent_at: legion_mail::now(),
+            };
+            self.st()
+                .sent
+                .insert(item.message_id.clone(), receipt.clone());
+            return Ok(receipt);
+        }
+
+        // 先把每条附件都读出来、传上去 —— 读不到 / 超限 / 上传失败**在发任何消息之前**
+        // 就报错：第一次尝试时手机上一条都不会出现（不会「只有文字没图」）。
+        // 全程不静默：绝不退回纯文本发（那会让「我发的是不是我发的」无法回答）。
+        let mut media_msgs: Vec<Value> = Vec::with_capacity(item.attachments.len());
+        for (i, att) in item.attachments.iter().enumerate() {
+            let bytes = std::fs::read(&att.path).map_err(|e| adapter_error_for_io(att, e))?;
+            // defense in depth：邮局侧已按 §六⑨ 守过，这里再守一次大小 ——
+            // adapter 是「读文件那一侧」，不能假设调用方一定守了。
+            if bytes.len() as u64 > legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES {
                 return Err(AdapterError::Fatal {
                     detail: format!(
-                        "上游返回成功但没有 message_id（响应：{resp}）—— 查不到这条，\
-                         不重试（重试会重复投递）"
+                        "附件 {} 有 {} 字节，超过出站上限 {}（§六⑨ R6）",
+                        att.path,
+                        bytes.len(),
+                        legion_mail::outbound_attachments::MAX_OUTBOUND_BYTES
                     ),
-                })
+                });
             }
-        };
+            let kind = media_kind(att);
+            let media = self
+                .transport
+                .upload_media(
+                    &self.cfg.base_url,
+                    &self.cfg.token,
+                    &bytes,
+                    &user_id,
+                    kind.upload_media_type(),
+                )
+                .map_err(|e| adapter_error_for_upload(att, e))?;
+            media_msgs.push(wechat_ilink::protocol::build_media_message_with_client_id(
+                &user_id,
+                &context,
+                vec![kind.build_item(&media, att, bytes.len())],
+                &format!("{}-att{}", item.message_id, i),
+            ));
+        }
 
+        // 分段顺序：正文（非空才算一段）在前，附件按原顺序在后。
+        // 断点续：`sent_parts` 记「发到第几段 + 最后一段的 message_id」——
+        // 中途失败后重投从断点续，已发出去的段不再重发。
+        let mut plan: Vec<Value> = Vec::with_capacity(media_msgs.len() + 1);
+        if !item.text.trim().is_empty() {
+            plan.push(build_text_message_with_client_id(
+                &user_id,
+                &context,
+                &item.text,
+                &format!("{}-text", item.message_id),
+            ));
+        }
+        plan.extend(media_msgs);
+
+        let (mut done, mut last_id) = self
+            .st()
+            .sent_parts
+            .get(&item.message_id)
+            .cloned()
+            .unwrap_or((0, String::new()));
+        for (i, msg) in plan.iter().enumerate() {
+            if i < done {
+                continue;
+            }
+            last_id = self.send_one_message(msg)?;
+            done = i + 1;
+            self.st()
+                .sent_parts
+                .insert(item.message_id.clone(), (done, last_id.clone()));
+        }
+
+        // ⑥ 全部段落都发出去了 ⇒ 落回执（external_id = 最后一段的 message_id）。
         let receipt = SendReceipt {
-            external_id,
+            external_id: last_id,
             sent_at: legion_mail::now(),
         };
-        self.st()
-            .sent
-            .insert(item.message_id.clone(), receipt.clone());
+        {
+            let mut st = self.st();
+            st.sent.insert(item.message_id.clone(), receipt.clone());
+            st.sent_parts.remove(&item.message_id);
+        }
         Ok(receipt)
     }
 }
 
 impl WeixinAdapter {
+    /// 发**一条** `sendmessage`，返回上游给的 `message_id`。
+    ///
+    /// ⚠️ 上游说成功却没有 `message_id` ⇒ `Fatal`，**不是** Retryable：
+    /// 消息很可能已经发出去了，重试就是在真人群里刷屏。
+    ///
+    /// 「返回了 message_id」只等于**已提交**，不等于**已送达**（腾讯云社区有对照实验：
+    /// sendmessage 返回 ret=0，消息从未到手机，换号立刻正常 —— 账号级绑定残留 bug）。
+    /// 契约里 `SendReceipt` 的语义就是「事后能对上账的凭据」，不是送达证明。
+    fn send_one_message(&self, msg: &Value) -> Result<String, AdapterError> {
+        let resp = match self
+            .transport
+            .send_message(&self.cfg.base_url, &self.cfg.token, msg)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let (health, err) = Self::classify(&e);
+                if let Some(h) = health {
+                    self.st().health = h;
+                }
+                return Err(err);
+            }
+        };
+        match resp.get("message_id") {
+            Some(Value::Number(n)) => Ok(n.to_string()),
+            Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+            _ => Err(AdapterError::Fatal {
+                detail: format!(
+                    "上游返回成功但没有 message_id（响应：{resp}）—— 查不到这条，\
+                     不重试（重试会重复投递）"
+                ),
+            }),
+        }
+    }
+
     /// 收件人地址 → 上游要的 `user_id`。别的一律 `None`（只发本通道）。
     ///
     /// ## 两种域都得认

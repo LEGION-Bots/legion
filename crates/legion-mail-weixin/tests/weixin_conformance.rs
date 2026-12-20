@@ -137,6 +137,10 @@ struct Inner {
     /// 上传脚本（#1336 阶段 E）—— 没排就返 `no upload scripted`
     uploads: Mutex<VecDeque<Result<CDNMedia, WechatIlinkError>>>,
     upload_calls: Mutex<usize>,
+    /// 发送脚本（#1675）—— 没排就 Ok（message_id 固定）
+    send_scripts: Mutex<VecDeque<Result<Value, WechatIlinkError>>>,
+    /// `send_message` 被叫了几次（包括失败的那次）
+    send_calls: Mutex<usize>,
     /// 记下每次 upload 的 media_type（验两套枚举顺序不同）。
     upload_media_types: Mutex<Vec<i32>>,
     delay: Duration,
@@ -157,6 +161,8 @@ impl FakeTransport {
                 download_calls: Mutex::new(0),
                 uploads: Mutex::new(VecDeque::new()),
                 upload_calls: Mutex::new(0),
+                send_scripts: Mutex::new(VecDeque::new()),
+                send_calls: Mutex::new(0),
                 upload_media_types: Mutex::new(Vec::new()),
                 delay,
             }),
@@ -195,6 +201,14 @@ impl FakeTransport {
         *self.inner.upload_calls.lock().unwrap()
     }
 
+    fn push_send(&self, r: Result<Value, WechatIlinkError>) {
+        self.inner.send_scripts.lock().unwrap().push_back(r);
+    }
+
+    fn send_calls(&self) -> usize {
+        *self.inner.send_calls.lock().unwrap()
+    }
+
     fn upload_media_types(&self) -> Vec<i32> {
         self.inner.upload_media_types.lock().unwrap().clone()
     }
@@ -229,8 +243,19 @@ impl legion_mail_weixin::Transport for FakeTransport {
         _token: &str,
         msg: &Value,
     ) -> Result<Value, WechatIlinkError> {
-        self.inner.sent.lock().unwrap().push(msg.clone());
-        Ok(json!({ "message_id": 7_532_336_678_267_677_576i64 }))
+        *self.inner.send_calls.lock().unwrap() += 1;
+        let scripted = self.inner.send_scripts.lock().unwrap().pop_front();
+        match scripted {
+            Some(Err(e)) => Err(e),
+            Some(Ok(v)) => {
+                self.inner.sent.lock().unwrap().push(msg.clone());
+                Ok(v)
+            }
+            None => {
+                self.inner.sent.lock().unwrap().push(msg.clone());
+                Ok(json!({ "message_id": 7_532_336_678_267_677_576i64 }))
+            }
+        }
     }
 
     fn download_media(
@@ -1005,30 +1030,46 @@ fn uploaded_media() -> CDNMedia {
     }
 }
 
-/// 带附件的 send 走 media 分支：真上传一次，发出去的 payload 含 image_item + client_id == message_id。
+/// 带附件的 send ⇒ **分段发**（#1675）：正文一条 text message，附件一条 media message。
+///
+/// ⚠️ 2026-12-20 真机：iLink 拒收「text item 和 media item 同封」的 item_list
+/// （`{"ret":-2,"errmsg":"invalid arguments"}`，跟 msg_id 撞不撞车无关）。
 #[test]
-fn send_with_attachment_uploads_and_emits_media_payload() {
+fn send_with_attachment_splits_caption_and_media_into_two_messages() {
     let (item, _f) = out_with_attachment("m_e01", "wxid_abc@weixin.local", "image/png");
     let (mut a, h) = adapter_with(FakeTransport::new());
     h.push_upload(Ok(uploaded_media()));
     a.send(&item).expect("带附件的 send 该成功");
 
     assert_eq!(h.upload_calls(), 1, "真上传了一次");
-    assert_eq!(h.sent_count(), 1, "真发了一条");
-    let payload = &h.sent_payloads()[0];
-    assert_eq!(payload["client_id"], json!("m_e01"), "client_id 用幂等键");
-    let items = payload["item_list"].as_array().unwrap();
-    // 正文 text_item 在最前，媒体在后。
-    assert!(
-        items
-            .iter()
-            .any(|it| it["type"] == 1 && it["text_item"]["text"] == json!("收到啦")),
+    assert_eq!(h.sent_count(), 2, "正文一条 + 附件一条（不能同封）");
+    let payloads = h.sent_payloads();
+
+    // ① 正文段：只有 text_item
+    assert_eq!(
+        payloads[0]["client_id"],
+        json!("m_e01-text"),
+        "正文段的 client_id"
+    );
+    let t_items = payloads[0]["item_list"].as_array().unwrap();
+    assert_eq!(t_items.len(), 1, "正文段只有 text_item 一个 item");
+    assert_eq!(t_items[0]["type"], json!(1));
+    assert_eq!(
+        t_items[0]["text_item"]["text"],
+        json!("收到啦"),
         "正文原样带"
     );
-    let img = items
-        .iter()
-        .find(|it| it["type"] == 2)
-        .expect("image item type 应是 2");
+
+    // ② 附件段：只有 image_item
+    assert_eq!(
+        payloads[1]["client_id"],
+        json!("m_e01-att0"),
+        "附件段的 client_id"
+    );
+    let m_items = payloads[1]["item_list"].as_array().unwrap();
+    assert_eq!(m_items.len(), 1, "media 段只有它一个 item");
+    let img = &m_items[0];
+    assert_eq!(img["type"], json!(2), "image item type 应是 2");
     assert!(
         img["image_item"]["media"].is_object(),
         "image_item 带 media 引用"
@@ -1037,6 +1078,17 @@ fn send_with_attachment_uploads_and_emits_media_payload() {
         img["image_item"]["media"]["encrypt_query_param"],
         json!("encrypted_query_param=abc")
     );
+
+    // 回归栅栏：**任何一条** payload 的 item_list 都不许同时含 text item 和 media item。
+    for p in &payloads {
+        let items = p["item_list"].as_array().unwrap();
+        let has_text = items.iter().any(|it| it["type"] == 1);
+        let has_media = items.iter().any(|it| it["type"] != 1);
+        assert!(
+            !(has_text && has_media),
+            "iLink 拒收 text item 和 media item 混着的 item_list（#1675）：{p}"
+        );
+    }
 }
 
 /// mime 粗分：image/png 用 upload media_type=1（不是 item type=2）——
@@ -1053,11 +1105,10 @@ fn upload_media_type_differs_from_item_type() {
         let (mut a, h) = adapter_with(FakeTransport::new());
         h.push_upload(Ok(uploaded_media()));
         a.send(&item).unwrap();
-        let payload = &h.sent_payloads()[0];
-        let media = payload["item_list"]
-            .as_array()
-            .unwrap()
+        let payloads = h.sent_payloads();
+        let media = payloads
             .iter()
+            .flat_map(|p| p["item_list"].as_array().unwrap().iter())
             .find(|it| it["type"] == want_item)
             .unwrap_or_else(|| panic!("{mime} 该出 item type {want_item}"));
         assert!(
@@ -1099,7 +1150,11 @@ fn media_send_is_idempotent_on_message_id() {
     a.send(&item).unwrap();
     h.push_upload(Ok(uploaded_media()));
     a.send(&item).expect("重投该命中幂等，直接返回回执");
-    assert_eq!(h.sent_count(), 1, "同 message_id 只真发一次");
+    assert_eq!(
+        h.sent_count(),
+        2,
+        "同 message_id 只真发一次（正文一条 + 附件一条）"
+    );
     assert_eq!(h.upload_calls(), 1, "重投不该再传一遍");
 }
 
@@ -1120,4 +1175,79 @@ fn missing_attachment_file_is_fatal_not_silent() {
     );
     assert_eq!(h.sent_count(), 0, "不许发出去");
     assert_eq!(h.upload_calls(), 0, "读都没读到就不该上传");
+}
+
+/// 正文为空（或全是空白）⇒ 不发 text 段，只发附件那一条 media message。
+#[test]
+fn attachment_with_empty_text_sends_only_one_media_message() {
+    let (mut item, _f) = out_with_attachment("m_e06", "wxid_abc@weixin.local", "image/png");
+    item.text = "   ".to_string();
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media()));
+    a.send(&item).unwrap();
+
+    assert_eq!(h.sent_count(), 1, "没正文就不发 text 段");
+    let payloads = h.sent_payloads();
+    assert_eq!(payloads[0]["client_id"], json!("m_e06-att0"));
+    assert_eq!(payloads[0]["item_list"].as_array().unwrap().len(), 1);
+}
+
+/// 两个附件 ⇒ 三段：正文一条 + 每条附件各一条（`item_list` 各一个 item）。
+#[test]
+fn two_attachments_go_as_two_media_messages() {
+    let (mut item, _f) = out_with_attachment("m_e07", "wxid_abc@weixin.local", "image/png");
+    let second = item.attachments[0].clone();
+    item.attachments.push(second);
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media()));
+    h.push_upload(Ok(uploaded_media()));
+    a.send(&item).unwrap();
+
+    assert_eq!(h.upload_calls(), 2, "每条附件各上传一次");
+    assert_eq!(h.sent_count(), 3, "1 条正文 + 2 条附件");
+    let payloads = h.sent_payloads();
+    assert_eq!(payloads[0]["client_id"], json!("m_e07-text"));
+    assert_eq!(payloads[1]["client_id"], json!("m_e07-att0"));
+    assert_eq!(payloads[2]["client_id"], json!("m_e07-att1"));
+    for p in &payloads[1..] {
+        assert_eq!(
+            p["item_list"].as_array().unwrap().len(),
+            1,
+            "每条附件各一封"
+        );
+    }
+}
+
+/// 分段途中失败 ⇒ 重投**从断点续**：已发出去的段不重发（否则 caption 会被刷到 20 条）。
+#[test]
+fn partial_send_failure_resumes_without_resending_sent_parts() {
+    let (item, _f) = out_with_attachment("m_e08", "wxid_abc@weixin.local", "image/png");
+    let (mut a, h) = adapter_with(FakeTransport::new());
+    h.push_upload(Ok(uploaded_media()));
+    h.push_send(Ok(json!({ "message_id": 111i64 }))); // 正文段成功
+    h.push_send(Err(WechatIlinkError::Media("boom".to_string()))); // 附件段挂
+    let err = a.send(&item).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Retryable { .. }),
+        "附件段失败该是 Retryable，得到 {err:?}"
+    );
+    assert_eq!(h.send_calls(), 2, "第一次：正文 + 附件各试了一次");
+    assert_eq!(h.sent_count(), 1, "只有正文段成功");
+
+    // 重投：只补发附件段
+    h.push_upload(Ok(uploaded_media()));
+    h.push_send(Ok(json!({ "message_id": 222i64 })));
+    let receipt = a.send(&item).expect("重投该从断点续成功");
+    assert_eq!(h.send_calls(), 3, "第二次只发了一段（不重发正文）");
+    assert_eq!(h.sent_count(), 2, "成功发出两条：正文 + 附件，各一次");
+    let payloads = h.sent_payloads();
+    assert_eq!(
+        payloads[1]["client_id"],
+        json!("m_e08-att0"),
+        "补发的是附件段"
+    );
+    assert_eq!(
+        receipt.external_id, "222",
+        "external_id = 最后一段的 message_id"
+    );
 }
