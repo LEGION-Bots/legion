@@ -63,6 +63,7 @@ use super::manager::{connect_one, McpManager};
 /// 的症状是「装好了但 attach 找不到」，报错里只有「没有叫 t1.gitea 的 server」，
 /// **看不出是双前缀造成的**。让调用方碰不到完整 id，这一类错就不存在。
 #[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallRequest {
     /// 短名（`gitea` / `apogee`）。不能含 `.` `/` `\`，不能为空。
     pub short: String,
@@ -81,7 +82,12 @@ pub struct InstallRequest {
     pub transport: McpTransport,
     /// ⭐ 装的是不是 dgc 自营 MCP（#1657）—— 带标记的 registry 条目安装时为 true。
     /// 默认 false；落进 toml（`dgc_credential`），重启后读回来。
-    #[serde(default)]
+    ///
+    /// ⚠️ IPC（`install_mcp_server`）把前端 JS 对象直接反序列化成这个结构。
+    /// 本结构 `rename_all = "camelCase"` ⇒ JSON 侧是 **`dgcCredential`**（`alias`
+    /// 兜住旧的 snake 写法）。没有它的话 serde 静默忽略未知键 → default →
+    /// false → 装完不注 `X-DGC-Credential`（#1657 ten 审出的断链）。
+    #[serde(default, alias = "dgc_credential")]
     pub dgc_credential: bool,
 }
 
@@ -957,6 +963,39 @@ mod tests {
                 env: vec![],
             },
         }
+    }
+
+    /// ⭐⭐ IPC（`install_mcp_server`）把前端 JS 对象直接反序列化成 `InstallRequest`（#1657）。
+    /// 键是 **camelCase 的 `dgcCredential`**：此前结构没 `rename_all`，serde 静默忽略它
+    /// → `default` → false → 装了也不注 `X-DGC-Credential`（ten 审出的断链）。
+    #[test]
+    fn install_request_反序列化认_dgc_credential_并兼容_snake() {
+        let transport =
+            serde_json::json!({"kind": "stdio", "command": "npx", "args": [], "env": []});
+
+        let camel = serde_json::json!({
+            "short": "sentry", "name": null, "owner": null,
+            "transport": transport, "dgcCredential": true,
+        });
+        let r: InstallRequest = serde_json::from_value(camel).unwrap();
+        assert!(
+            r.dgc_credential,
+            "camelCase 的 dgcCredential 没被认 → 会静默落回 false"
+        );
+
+        let snake = serde_json::json!({
+            "short": "sentry", "name": null, "owner": null,
+            "transport": transport, "dgc_credential": true,
+        });
+        let r: InstallRequest = serde_json::from_value(snake).unwrap();
+        assert!(r.dgc_credential, "旧 snake 写法要能读（alias）");
+
+        let missing = serde_json::json!({
+            "short": "sentry", "name": null, "owner": null,
+            "transport": transport,
+        });
+        let r: InstallRequest = serde_json::from_value(missing).unwrap();
+        assert!(!r.dgc_credential, "没传 ⇒ false");
     }
 
     /// ⭐⭐ `qualify` 和 `config_path` **必须互逆** ——

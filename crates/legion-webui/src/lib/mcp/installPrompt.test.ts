@@ -222,6 +222,16 @@ describe("buildInstallPrompt：按 agent 需要的四件事拼题词", () => {
     expect(buildInstallPrompt(remoteEntry, false, M)).not.toContain("注册表标注");
   });
 
+  it("#1657：auth === dgc-token 时题词里点名传 dgcCredential: true（别人不拼）", () => {
+    const dgc = buildInstallPrompt({ ...remoteEntry, auth: "dgc-token" }, false, M);
+    expect(dgc).toContain("dgcCredential: true");
+    // 负控：OAuth / 无 auth 都不该出现这句
+    expect(buildInstallPrompt({ ...remoteEntry, auth: "OAuth" }, false, M)).not.toContain("dgcCredential");
+    expect(buildInstallPrompt(remoteEntry, false, M)).not.toContain("dgcCredential");
+    // 大小写不模糊：Dgc-Token 不是 dgc-token
+    expect(buildInstallPrompt({ ...remoteEntry, auth: "Dgc-Token" }, false, M)).not.toContain("dgcCredential");
+  });
+
   it("简介 / env 说明是外部文本：压成一行、超 200 字截断", () => {
     const long = "第一行\n第二行 " + "x".repeat(300);
     const text = buildInstallPrompt(
@@ -376,5 +386,13 @@ describe("InstallDialog 源码守卫（#1604）", () => {
     const p = stripComments(dialogSrc());
     expect(p).toContain("cmdLine = packageCommand(e.install)");
     expect(p).not.toContain("suggestCommand(");
+  });
+
+  it("#1657：安装请求带 dgcCredential，值来自 isDgcTokenAuth(entry?.auth)", () => {
+    const p = stripComments(dialogSrc());
+    const at = p.indexOf("const req: McpInstallRequest");
+    expect(at).toBeGreaterThan(-1);
+    const body = p.slice(at, p.indexOf("mcpStore.install(", at));
+    expect(body).toContain("dgcCredential: isDgcTokenAuth(entry?.auth)");
   });
 });

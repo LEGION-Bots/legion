@@ -27,6 +27,7 @@ import {
   formatTokens,
   installKind,
   installKinds,
+  isDgcTokenAuth,
   nextPageQuery,
   nextRegistryId,
   packageCommand,
@@ -1302,5 +1303,19 @@ describe("authBadgeLabel", () => {
     expect(authBadgeLabel("saml", L)).toBe("saml");
     expect(authBadgeLabel(undefined, L)).toBeUndefined();
     expect(authBadgeLabel("", L)).toBeUndefined();
+  });
+});
+
+describe("isDgcTokenAuth（#1657）—— 只有字面 dgc-token 算", () => {
+  it("字面 dgc-token ⇒ true", () => {
+    expect(isDgcTokenAuth("dgc-token")).toBe(true);
+  });
+
+  it("大小写变体 / 其它 enum / 空 ⇒ false（不模糊匹配）", () => {
+    expect(isDgcTokenAuth("OAuth")).toBe(false);
+    expect(isDgcTokenAuth("DGC-Token")).toBe(false);
+    expect(isDgcTokenAuth("api-key")).toBe(false);
+    expect(isDgcTokenAuth("")).toBe(false);
+    expect(isDgcTokenAuth(undefined)).toBe(false);
   });
 });

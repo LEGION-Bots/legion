@@ -179,10 +179,15 @@ export type HubEntry = {
    * dgc 自营 registry 登记的凭据获取方式 ——
    * `_meta["cn.digitego/registry"].auth`（`dgc-token` / `api-key` / `OAuth` / `none`）。
    *
-   * ⚠️ **纯展示标记，不是判据**：dgc 不据此鉴权，legion 也不拿它决定走不走
-   * OAuth —— 真要登录时由运行时 `401 + WWW-Authenticate: Bearer resource_metadata=…`
-   * 挑战头探出来（`NeedsAuth`）。声明了 `OAuth` 但对方没发挑战头 ⇒ 照常失败；
+   * ⚠️ **不据此鉴权，也不据此决定走不走 OAuth**：dgc 不拿它鉴权；legion 的
+   * OAuth 入口只看运行时 `401 + WWW-Authenticate: Bearer resource_metadata=…`
+   * 挑战头（`NeedsAuth`）。声明了 `OAuth` 但对方没发挑战头 ⇒ 照常失败；
    * 反过来声明 `none` 但返 401 ⇒ 仍走 NeedsAuth。
+   *
+   * ⭐ **但安装时 `dgc-token` 是 `dgcCredential` 的唯一真值**（#1657）：
+   * `isDgcTokenAuth`（`mcp/model.ts`，字面等值、跟 `authBadgeLabel` 同一口径）
+   * 据此决定 `InstallDialog` 写不写 `dgcCredential: true`、题词追加不追加那句；
+   * 落盘后只有带 `dgc_credential` 标记的 server 才注 `X-DGC-Credential`。
    *
    * ⚠️ **原样保留大小写**（`OAuth` 是大写，dgc 侧按字面校验）+ **未知值照常保留**
    * （枚举以后还会扩，未知值照原文显示，不丢整条、不崩）。

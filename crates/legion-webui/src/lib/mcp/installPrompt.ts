@@ -31,7 +31,7 @@
  */
 
 import type { EnvSpec, HubEntry } from "./hub/types";
-import { packageCommand } from "./model";
+import { isDgcTokenAuth, packageCommand } from "./model";
 
 /** 题词要用到的字段（都来自 registry 条目归一化后的 `HubEntry`） */
 export type PromptFields = Pick<
@@ -85,6 +85,8 @@ export type InstallPromptMessages = {
   installPromptSecret: string;
   installPromptEnvItem: (kind: string, name: string, flags: string[], desc?: string) => string;
   installPromptAuth: (auth: string) => string;
+  /** `auth === "dgc-token"` 时追加：告诉 agent 安装时传 `dgcCredential: true`（#1657） */
+  installPromptDgcCredentialNote: string;
   /** 选「公共」时追加的那段（点名装到公共） */
   installPromptPublicNote: string;
 };
@@ -142,6 +144,8 @@ export function buildInstallPrompt(
 
   const auth = e.auth?.trim();
   if (auth) lines.push(m.installPromptAuth(auth));
+  // #1657：dgc 自营条目 —— agent 装时要传 `dgcCredential: true`，不传 = false ⇒ 不注头。
+  if (isDgcTokenAuth(auth)) lines.push(m.installPromptDgcCredentialNote);
 
   if (forPublic) lines.push("", m.installPromptPublicNote);
   return lines.join("\n");
