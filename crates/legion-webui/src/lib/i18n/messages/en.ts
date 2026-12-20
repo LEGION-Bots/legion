@@ -871,8 +871,8 @@ export const en: Messages = {
     mailKeepDays: "{n} days",
     mailKeepNever: "Never",
     mailKeepHintDefault: "Default: 30 days. Takes effect within an hour (the pump checks once an hour).",
-    mailKeepHintNever:
-      "Never = attachment files stay on disk until you delete them. This means \"no sweep at all\" only while the body-retention setting is also unset.",
+    mailKeepHintNever: "Never = attachment files stay on disk until you delete them.",
+    mailKeepSaveFailed: (why: string) => `Not saved: ${why}`,
 
     /** ⭐ Self-check line — the only way to tell this works, since silence is normal */
     presenceSelfCheck: "Now: {state} · {detail}",

@@ -199,7 +199,9 @@ impl<D: Deliverer> MailPump<D> {
 
     /// 跑一轮，用**当前时刻**。
     ///
-    /// 测试想要确定的时刻就别调这个，直接拿 `legion_mail::pump::Pump::tick`。
+    /// 测试想要确定的时刻就用 [`Self::tick_once_at`]。
+    /// ⚠️ **别**退回 `legion_mail::pump::Pump::tick`（李维斯 25922）：那条路会绕过
+    ///    `refresh_attach_ttl` 和 #1678 C3 那两条日志 —— 测出来的不是生产走的那条路。
     pub fn tick_once(&mut self) -> Result<TickReport, DeliverError> {
         self.tick_once_at(epoch_now())
     }

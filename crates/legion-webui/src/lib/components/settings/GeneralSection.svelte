@@ -64,6 +64,14 @@
    */
   let mailKeepDays = $state<number | null>(null);
 
+  /**
+   * 写入失败的原因（null = 没事）—— 李维斯 25922 nit 3。
+   *
+   * ⚠️ 后端的「读不出来 ⇒ 拒绝写入」是**故意**的（宁可不改，也不拿默认值盖掉其它设置）。
+   * 不接住的话：用户点了档位、什么都不变、一个字也没有，看着像没点中。
+   */
+  let mailKeepErr = $state<string | null>(null);
+
   onMount(() => {
     void (async () => {
       // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
@@ -80,7 +88,12 @@
 
   /** 改附件保留天数 —— 返回值同样是**落盘后的实际值**。 */
   async function pickMailKeepDays(days: number | null): Promise<void> {
-    mailKeepDays = await ipc.call("setMailAttachKeepDays", { days });
+    mailKeepErr = null;
+    try {
+      mailKeepDays = await ipc.call("setMailAttachKeepDays", { days });
+    } catch (e) {
+      mailKeepErr = e instanceof Error ? e.message : String(e);
+    }
   }
 
   /** 附件档位文案：`0` 走「永不清理」，其余是「N 天」。 */
@@ -276,6 +289,12 @@
             ? t().settings.mailKeepHintNever
             : t().settings.mailKeepHintDefault}
         </span>
+        {#if mailKeepErr}
+          <span
+            class="text-destructive text-[11.5px] leading-snug"
+            data-testid="mail-keep-days-err">{t().settings.mailKeepSaveFailed(mailKeepErr)}</span
+          >
+        {/if}
       </div>
     </Card.Content>
   </Card.Root>

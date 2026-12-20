@@ -72,4 +72,19 @@ describe("通用节渲染", () => {
     expect(self).toContain("还不知道");
     expect(self).not.toContain("离开");
   });
+
+  /**
+   * #1678 C2 的**接线**断言（李维斯 25922 建议 1）。
+   *
+   * ⚠️ 没有它，把那一整块从 Svelte 里删掉 3955 条测试照样全绿 ——
+   *    `format.test.ts` 只证明「数怎么变字」，证明不了界面上有没有那个卡片。
+   */
+  it("⭐ 消息附件清理那一块在，且四档都带 `data-keep-days`", () => {
+    const h = html();
+    expect(h).toContain('data-testid="mail-keep-days-row"');
+    expect(h).toContain('data-testid="mail-keep-days-cards"');
+    for (const d of ["7", "30", "90", "never"]) {
+      expect(h, `少了 ${d} 这一档`).toContain(`data-keep-days="${d}"`);
+    }
+  });
 });

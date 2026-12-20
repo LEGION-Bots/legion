@@ -219,4 +219,26 @@ mod mail_keep_days_ipc_tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// 李维斯 25922 nit：`None`（清回缺省 = 30 天）也要走一遍。
+    ///
+    /// ⚠️ 它跟 `Some(0)`（永不清理）不是一回事 —— 落成 0 就是「从此再也不烧」。
+    #[test]
+    fn clearing_back_to_default_is_not_zero() {
+        let root = tmp_root("clear");
+        assert_eq!(
+            apply_mail_attach_keep_days(&root, Some(90)).unwrap(),
+            Some(90)
+        );
+        assert_eq!(apply_mail_attach_keep_days(&root, None).unwrap(), None);
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .mail_attach_keep_days,
+            None,
+            "清回缺省却落成了另一个值（0 = 永不清理，会再也烧不起来）"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
