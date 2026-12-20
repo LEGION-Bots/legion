@@ -29,8 +29,10 @@ import GeneralSection from "./GeneralSection.svelte";
 /**
  * 剥掉注释（`<!-- -->` / 块 / 行）。
  *
- * ⚠️ 必须剥 —— 本文件上方那段注释里**原样写了**函数名和 `catch`，不剥会命中注释
- *    （同 `chat-dock-toggle.test.ts` / `avatar-mount-deps.test.ts`）。
+ * ⚠️ 这是**防御性**的，不是必需：`readFileSync` 读的是 svelte，不是这个测试文件。
+ *    svelte 里目前没任何注释含 `pickMailKeepDays` / `catch` ⇒ 不剥也命中
+ *    （李维斯 25943 核过）。别把「必须剥」当判据；成例见
+ *    `chat-dock-toggle.test.ts`（那份才是**非剥不可**，注释里真写了 token）。
  */
 function stripComments(s: string): string {
   return s
@@ -112,8 +114,12 @@ describe("通用节渲染", () => {
    *
    * ⚠️ 这是针，**不是**渲染断言：SSR 里 `mailKeepErr` 恒 `null` ⇒
    *    `mail-keep-days-err` 那一行渲染不出来，上面那条 SSR 断言盖不到它。
-   *    谁重构时顺手把 `catch` 删了，3956 条照样全绿 —— 所以针在源码上。
+   *    谁重构时顺手把 `catch` 删了，全绿 —— 所以针在源码上。
    *    它防**回退**，不证明点击后真的报错（那一步要靠真 Tauri 验）。
+   *
+   * 余量：`async function pickMailKeepDays` 到底下 `catch` 占 182 字符
+   * （李维斯 25943 实测）→ 窗口给 600（他说 400 只剩 5 行，加两行就假红）。
+   * 尾段锚 `mailKeepErr =` 而不锁参数名（叫 `err` 也不假红）。
    */
   it("⭐ pickMailKeepDays 的 catch 与那行错误渲染都在（SSR 触发不了，只能针源码）", () => {
     const src = stripComments(
@@ -122,8 +128,10 @@ describe("通用节渲染", () => {
         "utf8",
       ),
     );
-    // ⚠️ 剥了注释再匹配 —— 不剥的话上面那段注释自己就命中了
-    expect(src).toMatch(/async function pickMailKeepDays[\s\S]{0,400}?catch\s*\(\s*e\s*\)/);
+    // `catch` 在 `{0,600}` 窗口里就这一处（svelte 里另一个是 def 之前的 `.catch(() => null)`）
+    expect(src).toMatch(
+      /async function pickMailKeepDays[\s\S]{0,600}?catch\s*\([^)]*\)[\s\S]{0,200}?mailKeepErr\s*=/,
+    );
     expect(src).toContain('data-testid="mail-keep-days-err"');
   });
 });
