@@ -28,22 +28,33 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: START_NAME.to_string(),
             // ⚠️ ≤200 字 / 首行 ≤100（toolset_desc_rules.rs 硬闸门）。
-            // 只说「该不该用我」：会话内盯长任务、不阻塞、条件达成叫醒你。
+            // 只说「该不该用我」：会话内盯长任务（跑命令或盯 MCP tool）、不阻塞、条件达成叫醒你。
             description: Some(
-                "起一个看门狗：后台反复跑一条命令，某行命中正则就叫醒你。适合盯 CI / 文件 / API，不阻塞你继续干活。复杂逻辑建议写 python 脚本封装轮询，跨 shell 通用。\n\
-                 start 会同步首跑一次（≤10s）回显真实输出，正则写错当场能看出来。会话内一次性，超时自动停。"
+                "起一个看门狗：后台反复跑一条 command，或反复调一个 MCP tool（mcp），某行命中正则就叫醒你。适合盯 CI / 文件 / API / 长任务状态，不阻塞你继续干活。\n\
+                 start 会同步首跑一次回显，正则写错当场能看出来。复杂逻辑（command 模式）建议写 python 脚本封装轮询，跨 shell 通用。会话内一次性，超时自动停。"
                     .to_string(),
             ),
             input_schema: Some(json!({
                 "type": "object",
                 "properties": {
                     "tag": { "type": "string", "description": "任务标识（通知里带，用来认领 / stop）。同名已存在会拒绝，先 stop 再 start" },
-                    "command": { "type": "string", "description": "每拍跑的 shell 命令（与 bash 工具同一 shell；Windows 装了 git-bash 就用它，否则 pwsh → powershell → cmd），stdout+stderr 合并后按行匹配。复杂轮询逻辑建议写成 python 脚本再调 python <脚本>，跨 shell 通用、不受方言影响" },
+                    "command": { "type": "string", "description": "每拍跑的 shell 命令（与 bash 工具同一 shell；Windows 装了 git-bash 就用它，否则 pwsh → powershell → cmd），stdout+stderr 合并后按行匹配。复杂轮询逻辑建议写成 python 脚本再调 python <脚本>，跨 shell 通用、不受方言影响。与 mcp 二选一（两个都给会报错）" },
+                    "mcp": {
+                        "type": "object",
+                        "description": "MCP tool 探针（与 command 二选一）：每拍在宿主里调一次 MCP tool，拿结果（或 field 指的那个字段）按行匹配 matchRegex。适合轮询 server 自己的查状态 tool（如 meshy 的 get_task）：先正常调创建类 tool 拿到 task_id，再起 watchdog 盯 get_task。只能调公共 server 或你自己 attach 的",
+                        "properties": {
+                            "server": { "type": "string", "description": "MCP server 的 id（legion_mcp list 里那个，如 meshy）" },
+                            "tool": { "type": "string", "description": "要调的 tool 名（如 get_task）" },
+                            "args": { "type": "object", "description": "原样传给 tool 的参数（如 {\"task_id\":\"...\"}）" },
+                            "field": { "type": "string", "description": "从 tool 结果里取哪个字段当匹配文本（点分路径，如 status / data.status）；省略则用结果里的 text 内容。字段值按行匹配" }
+                        },
+                        "required": ["server", "tool"]
+                    },
                     "matchRegex": { "type": "string", "description": "按行匹配的正则，任一行命中即达成。务必写锚定整行结论（如 ^SUCCESS$），别写裸词 success——会命中 not success 造成假阳性" },
                     "intervalSecs": { "type": "integer", "description": "轮询间隔秒", "default": 30 },
                     "timeoutSecs": { "type": "integer", "description": "总超时秒，到点未达成会通知并停止", "default": 1800 }
                 },
-                "required": ["tag", "command", "matchRegex"]
+                "required": ["tag", "matchRegex"]
             })),
             ui_resource: None,
             visibility: None,
