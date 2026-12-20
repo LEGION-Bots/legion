@@ -182,6 +182,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
   import { getHotkeyStore } from "$lib/hotkeys/index.svelte";
   import { parseCombo, matchesCombo } from "$lib/hotkeys/combo";
   import { VoiceHoldMachine, HOLD_MS } from "$lib/voice/voice-hold";
+  import { isImeComposing } from "$lib/ime";
   import { createRecorder } from "$lib/voice/recorder";
   import { encodeWav, bytesToBase64, WAV_SAMPLE_RATE } from "$lib/voice/wav-encoder";
   import { toast } from "svelte-sonner";
@@ -1416,7 +1417,7 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
      *
      * ⚠️ 组字中放行：那是输入法自己的领地，抢它会打出半个拼音。
      */
-    if (voiceMachine.state !== "idle" && !e.isComposing) {
+    if (voiceMachine.state !== "idle" && !isImeComposing(e)) {
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1428,6 +1429,8 @@ import { getPinnedSkills } from "$lib/palette/pinned-skills.svelte";
       matches: voiceKeyMatches(e),
       repeat: e.repeat,
       isComposing: e.isComposing,
+      keyCode: e.keyCode,
+      key: e.key,
     });
     if (a.type !== "prevent") return; // 非语音键 / 组字中 / idle 时的重复 ⇒ 完全不接管
     e.preventDefault();

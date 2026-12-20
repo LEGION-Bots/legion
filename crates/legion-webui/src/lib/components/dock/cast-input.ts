@@ -134,23 +134,9 @@ export function keyEvent(
 // 输入法在它上面组字；combination 期间的 keydown 不转发，成字后用现有的 `text`
 // 通道（后端就是 Input.insertText）送进投屏页面。这些判定抽成纯函数单测，不靠读码猜。
 
-/**
- * 组合态 keydown 判定：此刻按键属于本地输入法（拼音/五笔的组字键），**不送远端**，
- * 也不 preventDefault —— 要让输入法继续在 textarea 里组字。
- * 四个标志对齐 Chromium 的组合态行为（isComposing 是标准，其余是兼容兜底）。
- */
-export function isImeComposing(e: {
-  isComposing: boolean;
-  keyCode?: number;
-  key?: string;
-}): boolean {
-  return (
-    e.isComposing ||
-    e.keyCode === 229 ||
-    e.key === "Process" ||
-    e.key === "Unidentified"
-  );
-}
+// 组合态 keydown 判定（组字键不送远端、不 preventDefault，让输入法继续组字）。
+// 实现收在 $lib/ime.ts 单一事实源 —— 语音长按、中文回车、投屏共用同一份判据。
+export { isImeComposing } from "../../ime";
 
 /**
  * 隐藏 textarea 里放的零宽空格哨兵：让输入法/软键盘始终有东西可删，
