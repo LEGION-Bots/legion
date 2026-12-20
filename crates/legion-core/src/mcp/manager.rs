@@ -1525,6 +1525,8 @@ mod tests {
 
     fn 慢_cfg(id: &str) -> McpServerConfig {
         McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: id.to_string(),
@@ -1920,6 +1922,8 @@ mod tests {
         };
 
         McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: id.to_string(),
@@ -2242,6 +2246,8 @@ mod tests {
         // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，
         // 不 spawn 任何东西（真进程验证走 examples/）。
         McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -2263,6 +2269,8 @@ mod tests {
         let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/probe_mcp_server.py");
         McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -2446,6 +2454,8 @@ mod set_enabled_tests {
             .join("tests/fixtures/probe_mcp_server.py");
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,

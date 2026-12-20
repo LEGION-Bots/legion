@@ -201,6 +201,8 @@ mod tests {
         let mut m = McpManager::new();
         for id in ids {
             m.register(McpServerConfig {
+                dgc_credential: false,
+
                 owner: None,
                 tools_filter: Default::default(),
                 enabled: true,

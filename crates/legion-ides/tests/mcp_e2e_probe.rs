@@ -41,6 +41,8 @@ fn server_script() -> PathBuf {
 
 fn config() -> McpServerConfig {
     McpServerConfig {
+        dgc_credential: false,
+
         owner: None,
         tools_filter: Default::default(),
         enabled: true,

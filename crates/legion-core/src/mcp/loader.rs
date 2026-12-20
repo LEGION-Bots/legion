@@ -169,6 +169,12 @@ struct TomlConfig {
     #[serde(default)]
     headers: BTreeMap<String, String>,
 
+    /// ⭐ dgc 自营 MCP 标记（#1657）—— `true` 时 transport 才注 X-DGC-Credential。
+    /// 默认 false。`deny_unknown_fields` 下 ≤0.9.0 读到这个键会加载失败（跨版本契约，
+    /// 发版顺序见 issue）。toml 里 snake_case，跟本 struct 其余 11 个键一致。
+    #[serde(default)]
+    dgc_credential: bool,
+
     // ───── ⚠️ 以下是「ides 有、legion 暂时不认」的字段 ─────
     //
     // ## 为什么显式声明而不是靠 `deny_unknown_fields` 一律拒掉
@@ -494,6 +500,14 @@ pub fn to_toml(config: &McpServerConfig) -> String {
                 }
             }
         }
+    }
+    // ⭐⭐ dgc 自营 MCP 标记（#1657）—— 只有 true 才注 X-DGC-Credential。
+    //    必须写在顶层（不在 [headers] 表内层），TomlConfig 才读得到。
+    //    行注释是跨版本提示（leevirs 25590）：≤0.9.0 读到这键会加载失败，
+    //    所以 0.9.1 要先铺开、dgc registry 才上架带标记的条目。
+    if config.dgc_credential {
+        s.push_str("\n# 需要 legion ≥ 0.9.1\n");
+        s.push_str("dgc_credential = true\n");
     }
     s
 }
@@ -1241,6 +1255,8 @@ fn parse_raw(
                 include: vec![],
                 exclude: cfg.exclude,
             },
+            // ⭐ dgc 标记从 toml 读（省略 = false，第三方 server 不注凭据）
+            dgc_credential: cfg.dgc_credential,
             transport,
         },
         warnings,
@@ -1610,6 +1626,8 @@ where
             id: cfg.id.clone(),
             name: cfg.name.clone(),
             tools_filter: cfg.tools_filter.clone(),
+            // ⚠️ 展开只换 env / headers，其余字段（含 dgc 标记）一个字都不能动
+            dgc_credential: cfg.dgc_credential,
             transport,
         },
         uses,
@@ -2118,6 +2136,8 @@ command = "echo"
         let sdir = tmpdir("expand-owner");
         crate::secrets::write_to(&sdir, "k", "real").unwrap();
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: Some("t1".to_string()),
             enabled: true,
             id: "x".to_string(),
@@ -2218,6 +2238,8 @@ command = "echo"
 
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -2431,6 +2453,8 @@ command = "echo"
         crate::secrets::write_to(&sdir, "t1gitea", "real-token-abc\n").unwrap();
 
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "t1gitea".to_string(),
@@ -2470,6 +2494,8 @@ command = "echo"
     fn expand_secrets_明文env原样保留() {
         let sdir = tmpdir("expand-secrets-plain");
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "x".to_string(),
@@ -2497,6 +2523,8 @@ command = "echo"
     fn expand_secrets_引用不存在时报错不静默() {
         let sdir = tmpdir("expand-secrets-missing");
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "x".to_string(),
@@ -2520,6 +2548,8 @@ command = "echo"
         let sdir = tmpdir("expand-secrets-http");
         crate::secrets::write_to(&sdir, "corp", "xyz").unwrap();
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "h".to_string(),
@@ -2556,6 +2586,8 @@ command = "echo"
         let sdir = tmpdir("expand-secrets-pure");
         crate::secrets::write_to(&sdir, "k", "real").unwrap();
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "p".to_string(),
@@ -2923,6 +2955,8 @@ mod config_path_tests {
 
     fn cfg(id: &str, owner: Option<&str>) -> McpServerConfig {
         McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(str::to_string),
             enabled: true,
             id: id.into(),
@@ -3041,6 +3075,8 @@ mod to_toml_roundtrip_tests {
     fn samples() -> Vec<McpServerConfig> {
         vec![
             McpServerConfig {
+                dgc_credential: false,
+
                 owner: None,
                 enabled: true,
                 id: "gitea".into(),
@@ -3053,6 +3089,8 @@ mod to_toml_roundtrip_tests {
                 },
             },
             McpServerConfig {
+                dgc_credential: false,
+
                 owner: Some("t1".into()),
                 enabled: false,
                 id: "t1.remote".into(),
@@ -3061,6 +3099,20 @@ mod to_toml_roundtrip_tests {
                 transport: McpTransport::Http {
                     url: "https://api.example.com/mcp".into(),
                     headers: vec![("Authorization".into(), "Bearer literal".into())],
+                },
+            },
+            // ⭐ #1657：dgc 标记 true 也要能写出去读回来（to_toml ↔ load_one 互逆）。
+            //    to_toml 漏写这个键，读回来就是 false，这条立刻红。
+            McpServerConfig {
+                dgc_credential: true,
+                owner: None,
+                enabled: true,
+                id: "dgc-mcp".into(),
+                name: "DGC 自营".into(),
+                tools_filter: ToolFilter::default(),
+                transport: McpTransport::Http {
+                    url: "https://mcp.digitego.cn/mcp".into(),
+                    headers: vec![],
                 },
             },
         ]
@@ -3216,6 +3268,8 @@ mod mcp_state_apply_tests {
     /// 在公共目录里放一个能加载的 server 配置。
     fn put_server(r: &crate::paths::Roots, id: &str) {
         let cfg = crate::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: id.to_string(),
@@ -3362,6 +3416,8 @@ url = "http://127.0.0.1:1/mcp"
         let dir = r.profile_mcp("t1");
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = crate::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some("t1".to_string()),
             enabled: true,
             id: "t1.gitea".to_string(),
@@ -3417,6 +3473,8 @@ mod sync_from_disk_tests {
 
     fn cfg(id: &str, url: &str) -> McpServerConfig {
         McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: id.to_string(),
@@ -3794,6 +3852,8 @@ mod secret_origin {
 
     fn config_with_env(id: &str, owner: Option<&str>, env: &[(&str, &str)]) -> McpServerConfig {
         McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(str::to_string),
             enabled: true,
             id: id.to_string(),

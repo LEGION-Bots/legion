@@ -245,7 +245,10 @@ pub use db::{Db, DbError};
 pub use paths::{audit_dump_root, Roots};
 
 pub use authority::{AuthorityTable, Grant};
-pub use credentials::{CredentialError, CredentialSource, LlmCredentials};
+pub use credentials::{
+    clear_bearer_source, install_bearer_source, BearerSource, CredentialError, CredentialSource,
+    LlmCredentials,
+};
 pub use domain::account::{AccountInfo, QuotaLevel};
 pub use domain::agent::{AgentEvent, AgentSpec, HostError, ToolDescriptor, WorkbenchMount};
 pub use domain::capability::{

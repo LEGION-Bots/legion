@@ -178,6 +178,8 @@ impl FakeAs {
 
 fn server_config(id: &str, url: &str) -> McpServerConfig {
     McpServerConfig {
+        dgc_credential: false,
+
         id: id.to_string(),
         name: id.to_string(),
         enabled: true,

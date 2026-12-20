@@ -38,6 +38,7 @@
 //! （判据：**能靠替身验的，别押在外部服务上**。）
 
 use std::fmt;
+use std::sync::Arc;
 
 /// 一次请求要用的凭据。
 ///
@@ -128,6 +129,67 @@ impl std::error::Error for CredentialError {}
 /// 「每次问一次」的开销是内存读，可以忽略。
 pub trait CredentialSource: Send + Sync {
     fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError>;
+}
+
+/// **现取的 Bearer 凭据** —— MCP HTTP transport 用它给每个请求注入自定义鉴权头
+///（dgc 自营 MCP 走 `X-DGC-Credential`，#1657）。
+///
+/// # ⚠️ 为什么返回 `Result<Option<String>, CredentialError>` 而不是 `Option<String>`
+///
+/// `Option` 只有两态，会把「没登录」和「刷新挂了」压成同一个 `None`（#1657 ①）：
+/// 调用方拿到 `None` 没法区分「该请用户重新登录」和「网络抽风、等下再试」，
+/// 而这两件事的下一步动作相反。三态分开：
+///
+/// | 返回 | 语义 | transport 该怎么办 |
+/// |---|---|---|
+/// | `Ok(Some(token))` | 拿到票 | 注入这个头，正常发请求 |
+/// | `Ok(None)` | 这次主动不注入（源存在但选择匿名） | **不**吞掉配置里手写的同名头 |
+/// | `Err(e)` | 取票失败（没登录 / 刷新挂 / 网络） | **发请求之前就失败**，绝不退化成匿名请求 |
+///
+/// ⚠️ `Err` 必须在**发请求前**拦下：退化成「不带头」会变成匿名请求 ⇒ 服务端 401，
+/// 而用户一头雾水（他明明登录了）。这也是 `DgcAccount` 那套现成映射的语义。
+///
+/// 跟 [`CredentialSource`] 一样是 `Send + Sync`：transport 是 `Box<dyn Transport>`，
+/// 请求在 ureq 的工作线程里现读，句柄要能跨线程共享。
+pub trait BearerSource: Send + Sync {
+    fn bearer(&self) -> Result<Option<String>, CredentialError>;
+}
+
+// ─────────────────────────────────────────────────────────────
+// 全局 BearerSource 槽（#1657 ④）—— 照抄 domain/account.rs 的三件套
+// ─────────────────────────────────────────────────────────────
+//
+// 为什么是全局槽而不是给 transport 一条条传句柄：`from_server_config` 在生产
+// 只有 `manager.rs::connect_one_with_budget` 一处调用，`install` 装完就握手的
+// `connect_one` 最后也汇合到它。槽一读，两条路都覆盖，不用改 4 层函数签名。
+
+static BEARER_SOURCE: std::sync::OnceLock<std::sync::RwLock<Option<Arc<dyn BearerSource>>>> =
+    std::sync::OnceLock::new();
+
+fn source_slot() -> &'static std::sync::RwLock<Option<Arc<dyn BearerSource>>> {
+    BEARER_SOURCE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// ⭐ **装上 BearerSource**（壳里启动时调一次，login 换账号后再调一次覆盖）。
+///
+/// ⚠️ 装谁都行 —— transport 侧**只在 server 带 `dgc_credential` 标记时**才读槽
+/// （见 `from_server_config`），所以第三方 http MCP 不会因此把凭据发出去。
+pub fn install_bearer_source(src: Arc<dyn BearerSource>) {
+    if let Ok(mut w) = source_slot().write() {
+        *w = Some(src);
+    }
+}
+
+/// 摘掉源（测试用；也用于「用户登出后不该再拿票」）。
+pub fn clear_bearer_source() {
+    if let Ok(mut w) = source_slot().write() {
+        *w = None;
+    }
+}
+
+/// 当前装着的源。`None` = 没装（dgc server 遇到这个要走 Err，不匿名发）。
+pub fn current_bearer_source() -> Option<Arc<dyn BearerSource>> {
+    source_slot().read().ok()?.clone()
 }
 
 #[cfg(test)]

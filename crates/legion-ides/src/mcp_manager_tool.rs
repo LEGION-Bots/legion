@@ -763,11 +763,16 @@ impl LegionMcpTool {
         // 提示文案也该一样；否则无身份那条会以为「装的是自己的」。
         let is_public = owner.is_none();
 
+        // ⭐ #1657：dgc 自营 MCP 标记（JSON 侧 camelCase，跟 McpServerConfig 一致）。
+        //    只有 registry 带标记的条目才传 true；普通安装不传 = false。
+        let dgc_credential = read_bool(args, "dgcCredential")?;
+
         let req = legion_core::mcp::install::InstallRequest {
             short: short.clone(),
             name: args.get("name").and_then(|v| v.as_str()).map(String::from),
             owner,
             transport,
+            dgc_credential,
         };
 
         let out = legion_core::mcp::install::install(&self.manager, &self.roots(), req)
@@ -1884,6 +1889,8 @@ mod tests {
     #[test]
     fn to_toml_写owner() {
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: Some("t1".to_string()),
             enabled: true,
             id: "x".to_string(),
@@ -1906,6 +1913,8 @@ mod tests {
     #[test]
     fn to_toml_公共时不写owner() {
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "x".to_string(),
@@ -2179,6 +2188,8 @@ mod tests {
     /// 在盘上写一份配置（模拟「装过」）。
     fn rm_write_cfg(path: &std::path::Path, short: &str, owner: Option<&str>) {
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(String::from),
             enabled: true,
             id: short.to_string(),
@@ -2357,6 +2368,8 @@ mod tests {
         {
             let mut mgr = tool.manager.lock().unwrap();
             mgr.register(McpServerConfig {
+                dgc_credential: false,
+
                 owner: Some("t2".to_string()),
                 enabled: true,
                 id: "t2.other".to_string(),
@@ -2452,6 +2465,8 @@ mod tests {
 
         let mut mgr = McpManager::new();
         mgr.register(McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled: true,
             id: "srv".to_string(),
