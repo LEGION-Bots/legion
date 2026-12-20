@@ -2355,3 +2355,90 @@ async fn send_msg_removes_copied_blob_when_post_fails() {
         "post 没落成 ⇒ 本次新拷的 blob 不留孤儿"
     );
 }
+
+/// 复核（#1673 comment 25743）第 1 条：**prepare 中途失败的回滚分支**要有覆盖。
+///
+/// 第 1 条合法（拷进附件根成新 blob）+ 第 2 条是 .ssh 里的文件 ⇒ 第 2 条被 R1 拒、
+/// 整封不发、**第 1 条刚拷进去的那个文件要删掉**（不留孤儿）。
+///
+/// 删掉 `mail_tool.rs` 里那段 `for f in &new_blob_files { remove_file }` 这条就会红。
+#[tokio::test]
+async fn send_msg_midway_attachment_failure_rolls_back_earlier_copies() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let magic = b"MIDWAY-ROLLBACK-f-stage-9a3b";
+    let ok_src = workspace_file("f-midway-ok.bin", magic);
+    let bad = dot_dir_file_outside("midway");
+    let root = legion_core::paths::Roots::detect().attachments();
+    assert_eq!(files_carrying(&root, magic), 0, "开跑前该是 0");
+
+    let e = send_tool(&me)
+        .call(
+            &serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "第二条过不了守卫",
+                "expects_reply": false,
+                "body": "x",
+                "attachments": [ok_src.to_string_lossy(), bad.to_string_lossy()],
+            })
+            .to_string(),
+        )
+        .await
+        .expect_err("第二条是点目录 ⇒ 整封不发");
+    let m = format!("{e:#}");
+    assert!(m.contains("R1"), "要说清命中了哪条规则：{m}");
+    assert!(m.contains("整封都没发"), "{m}");
+    assert_eq!(message_count(&db), 0, "整封拒 —— 一封都不该落");
+    assert_eq!(
+        files_carrying(&root, magic),
+        0,
+        "第一条已经拷进附件根的那个新 blob 要回滚掉（不留孤儿）"
+    );
+}
+
+/// 复核（#1673 comment 25743）第 2 条：`{path, filename?, mime?}` 对象形态要有人走。
+///
+/// `filename` 覆写 + `mime` 透传给到 `mail_attachment` 行；同时收**单个对象**
+/// （不是数组）—— schema 描述恰好教模型走这条路。
+#[tokio::test]
+async fn send_msg_attachment_object_form_overrides_filename_and_passes_mime() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let src = workspace_file("f-obj-src.bin", b"%PDF-1.4 obj-form-payload");
+
+    // ⚠️ 这里**给的是单个对象**，不是数组 —— 跟 `addr_list` 同一条判据：单值也收。
+    let out = parse(
+        &call(
+            &send_tool(&me),
+            serde_json::json!({
+                "to": ["ade@legion.local"],
+                "subject": "对象形态",
+                "expects_reply": false,
+                "body": "见附件",
+                "attachments": {
+                    "path": src.to_string_lossy(),
+                    "filename": "季度报告.pdf",
+                    "mime": "application/pdf",
+                },
+            }),
+        )
+        .await,
+    );
+    let mid = out["message_id"].as_str().expect("要有 message_id");
+
+    let row: (Option<String>, String) = db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT filename, mime FROM mail_attachment WHERE message_id = ?1",
+                [mid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        row.0.as_deref(),
+        Some("季度报告.pdf"),
+        "filename 覆写要落到 mail_attachment.filename"
+    );
+    assert_eq!(row.1, "application/pdf", "mime 要原样透传");
+}
