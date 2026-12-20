@@ -95,7 +95,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "region": { "type": "string", "description": "screenshot 用：区域 `x,y,w,h`" },
                 "marks": { "type": "boolean", "description": "screenshot 用：在图上标出 element 编号（跟 tree 的序号对得上）" },
                 "return_state": { "type": "boolean", "description": "动作执行后带回无障碍树（看这一下点对了没）" },
-                "state_diff": { "type": "boolean", "description": "只带回树的 diff（比 return_state 省 token）" },
+                "state_diff": { "type": "boolean", "description": "只带回树的 diff（比 return_state 省 token）。⚠️ Windows 上 diff 目前恒为 null（上游未实现），等于只挂 state、不带树" },
+                "include_screenshot": { "type": "boolean", "description": "动作执行后另拍一张图，缩略图在同一回合回流给你看（省掉一次 screenshot 往返）。只对会改状态的动作有效，只读动作（tree/get_state/wait/verify…）不拍。图是动作刚结束那一刻的，界面可能还没稳定。为挂回执 legion 会自动补 state_diff" },
                 "require_background": { "type": "boolean", "description": "true = 不许走前台（Windows 上的 click/type/key/scroll 会直接失败，不抢焦点）" },
                 "timeout_ms": { "type": "integer", "description": "wait / verify 用：超时毫秒（wait 默认 10000，verify 默认 2000）" },
                 "ms": { "type": "integer", "description": "wait 用：纯睡眠毫秒（不给条件时）" },
@@ -176,6 +177,20 @@ mod tests {
             .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(from_schema, ACTIONS);
+    }
+
+    #[test]
+    fn include_screenshot_在_schema_里且写的是动作后() {
+        let t = tools().into_iter().next().unwrap();
+        let schema = t.input_schema.unwrap();
+        let prop = &schema["properties"]["include_screenshot"];
+        assert_eq!(
+            prop["type"], "boolean",
+            "缺 include_screenshot 属性：{prop}"
+        );
+        let desc = prop["description"].as_str().unwrap_or("");
+        assert!(desc.contains("动作"), "描述得说清是动作之后的图：{desc}");
+        assert!(desc.contains("只读"), "只读动作不拍 —— 得写出来：{desc}");
     }
 
     #[test]
