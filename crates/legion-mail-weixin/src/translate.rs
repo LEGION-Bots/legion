@@ -55,15 +55,32 @@ pub const UPSTREAM_DOMAIN: &str = "im.wechat";
 
 /// 翻译一条上游消息。`None` = 这条不该变成一封信（不是故障）。
 ///
-/// 三种 `None`，每一种都留了 `warn!`（静默跳过是这里最危险的形态：
-/// 用户发了张图，我们这边什么都没有，日志也什么都没有）：
+/// 两种 `None`，各自留了 `warn!`（静默跳过是这里最危险的形态）：
 /// - 没发信人 ⇒ 拼不出地址
-/// - 全是非文本 item ⇒ 本轮只支持文本
 /// - 没有可用幂等键 ⇒ 落库会变成两条
+///
+/// ⚠️ **没有可用文本不再是 `None`**（#1336 阶段 B · #1651）。
+/// 以前 `let text = text_of(m)?;` 对非文本消息返回 `None`，`filter_map` 整条滤掉 ——
+/// 用户发了张图，邮局里一行都没有。现在落一封**说明信**（[`unsupported_notice`]）：
+/// 只说「这是什么类型的 item」，**不编内容**。
 pub fn inbound(m: &WireMessage) -> Option<InboundItem> {
     let external_id = external_id_of(m)?;
     let from = address_of(m)?;
-    let text = text_of(m)?;
+    let text = match text_of(m) {
+        Some(t) => match extra_unsupported_note(m) {
+            Some(note) => format!("{t}{note}"),
+            None => t,
+        },
+        None => {
+            tracing::warn!(
+                target: "legion_mail_weixin::translate",
+                seq = m.seq,
+                items = m.item_list.len(),
+                "这条消息里没有可用文本 —— 落一封说明信（阶段 B 止血；内容未读取）"
+            );
+            unsupported_notice(m)
+        }
+    };
 
     Some(InboundItem {
         external_id,
@@ -165,10 +182,10 @@ pub(crate) fn canonical_key_of(user_id: &str) -> String {
 }
 
 /// 取文本：`item_list` 里第一个 `type == Text` 且 `text` 非空的。
+///
+/// 拿不到 ⇒ `None`。**调用方不许因此整条丢** —— 会落到 [`unsupported_notice`] 上。
 fn text_of(m: &WireMessage) -> Option<String> {
-    let mut saw_item = false;
     for item in &m.item_list {
-        saw_item = true;
         if item.item_type == MessageItemType::Text {
             if let Some(t) = item.text_item.as_ref().and_then(|t| t.text.as_ref()) {
                 if !t.trim().is_empty() {
@@ -177,14 +194,69 @@ fn text_of(m: &WireMessage) -> Option<String> {
             }
         }
     }
-    tracing::warn!(
-        target: "legion_mail_weixin::translate",
-        seq = m.seq,
-        items = m.item_list.len(),
-        saw_item,
-        "这条消息里没有可用文本（图片 / 语音 / 文件，或空文本）—— 本轮只支持文本，跳过"
-    );
     None
+}
+
+/// item 类型名 —— 说明信只报**类型**，不带上游内容（文件名 / 尺寸 / 语音转写都不带）。
+fn kind_name(t: MessageItemType) -> &'static str {
+    match t {
+        MessageItemType::Text => "text(空)",
+        MessageItemType::Image => "image",
+        MessageItemType::Voice => "voice",
+        MessageItemType::File => "file",
+        MessageItemType::Video => "video",
+        MessageItemType::None => "unknown",
+    }
+}
+
+/// 按类型计数 → `image ×1、file ×2`（`BTreeMap` ⇒ 顺序稳定，落库字面量可断言）。
+fn kinds_summary(kinds: impl Iterator<Item = MessageItemType>) -> Option<String> {
+    let mut counts: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
+    for t in kinds {
+        *counts.entry(kind_name(t)).or_default() += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    Some(
+        counts
+            .iter()
+            .map(|(k, n)| format!("{k} ×{n}"))
+            .collect::<Vec<_>>()
+            .join("、"),
+    )
+}
+
+/// 说明信正文 —— 整条消息没有可用文本时用它顶上。
+///
+/// #1336 §五.5：**不许编内容**（不许说「这是一张风景照」）。
+/// 只准说「对方发来一条本通道还不支持的 `image` 消息」；原文照旧进 `raw` → `headers`。
+fn unsupported_notice(m: &WireMessage) -> String {
+    match kinds_summary(m.item_list.iter().map(|it| it.item_type)) {
+        Some(summary) => {
+            format!("[说明信] 对方发来一条本通道还不支持的消息：{summary} —— 内容未读取。")
+        }
+        None => {
+            "[说明信] 对方发来一条消息，但这封里没有内容项（item_list 为空）—— 没有可读的内容。"
+                .to_string()
+        }
+    }
+}
+
+/// 有正文、但同一条里还夹着非文本 item ⇒ 正文原样保留 + 末尾补一行说明。
+///
+/// 不补的话「文本 + 图片」这种消息里的图片仍然静默消失 —— 跟整条丢是同一个病。
+fn extra_unsupported_note(m: &WireMessage) -> Option<String> {
+    let summary = kinds_summary(
+        m.item_list
+            .iter()
+            .filter(|it| it.item_type != MessageItemType::Text)
+            .map(|it| it.item_type),
+    )?;
+    Some(format!(
+        "\n\n[说明信] 同一封里另有本通道还不支持的 item：{summary} —— 内容未读取。"
+    ))
 }
 
 /// 「在回哪一条」。取第一个带 `message_id` 的 `ref_msg`。
@@ -259,7 +331,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wechat_ilink::types::TextItem;
+    use wechat_ilink::types::{FileItem, TextItem, VoiceItem, WireMessageItem};
 
     fn msg_with(message_id: Option<i64>, from: &str, text: Option<&str>) -> WireMessage {
         WireMessage {
@@ -295,6 +367,29 @@ mod tests {
                     }]
                 })
                 .unwrap_or_default(),
+        }
+    }
+
+    fn msg_with_items(from: &str, items: Vec<WireMessageItem>) -> WireMessage {
+        let mut m = msg_with(Some(42), from, None);
+        m.item_list = items;
+        m
+    }
+
+    /// 一个只有类型、没有载荷的 item（真机上 type 先到、payload 可以空）。
+    fn item_of(item_type: MessageItemType) -> WireMessageItem {
+        WireMessageItem {
+            item_type,
+            create_time_ms: None,
+            update_time_ms: None,
+            is_completed: None,
+            msg_id: Some("item-x".to_string()),
+            text_item: None,
+            image_item: None,
+            voice_item: None,
+            file_item: None,
+            video_item: None,
+            ref_msg: None,
         }
     }
 
@@ -389,9 +484,137 @@ mod tests {
     }
 
     #[test]
-    fn non_text_message_is_skipped_not_faked() {
-        let m = msg_with(Some(42), "wxid", None);
-        assert!(inbound(&m).is_none(), "没有文本就不该造出一封空信");
+    fn non_text_message_becomes_a_notice_not_silently_dropped() {
+        // #1336 阶段 B · #1651：以前非文本 ⇒ `None` ⇒ filter_map 整条滤掉。
+        // 现在落一封说明信 —— 只说 item 类型，**不编内容**；原文照旧进 raw。
+        let m = msg_with_items("wxid", vec![item_of(MessageItemType::Image)]);
+        let it = inbound(&m).expect("非文本不再整条丢 —— 要落成说明信");
+        assert_eq!(
+            it.text,
+            "[说明信] 对方发来一条本通道还不支持的消息：image ×1 —— 内容未读取。"
+        );
+        // 原文（item 类型）必须原样进 raw → headers
+        assert_eq!(it.raw["item_list"][0]["type"], json!(2));
+    }
+
+    #[test]
+    fn every_item_kind_is_named_in_the_notice() {
+        // 穷举 MessageItemType：一个都不能回到「没文本 ⇒ 丢」。
+        for (t, name) in [
+            (MessageItemType::Image, "image"),
+            (MessageItemType::Voice, "voice"),
+            (MessageItemType::File, "file"),
+            (MessageItemType::Video, "video"),
+            (MessageItemType::None, "unknown"),
+        ] {
+            let m = msg_with_items("wxid", vec![item_of(t)]);
+            let it = inbound(&m).expect("每种 item 都要有说明信");
+            assert!(
+                it.text.contains(name),
+                "{t:?} 的说明信里要有 {name}：{}",
+                it.text
+            );
+            assert!(it.text.contains("内容未读取"), "{}", it.text);
+        }
+    }
+
+    #[test]
+    fn blank_text_message_becomes_a_notice() {
+        let m = msg_with(Some(42), "wxid", Some("   "));
+        let it = inbound(&m).expect("空文本也不许整条丢");
+        assert!(
+            it.text.contains("text(空) ×1"),
+            "空文本要说清是 text 空：{}",
+            it.text
+        );
+    }
+
+    #[test]
+    fn empty_item_list_becomes_a_notice() {
+        let m = msg_with(Some(42), "wxid", None); // item_list 为空
+        let it = inbound(&m).expect("item_list 为空也不许静默丢");
+        assert!(
+            it.text.contains("item_list 为空"),
+            "要分开说「没有内容项」：{}",
+            it.text
+        );
+    }
+
+    #[test]
+    fn notice_names_the_kind_but_never_guesses_the_content() {
+        // file item 带着真文件名 / 大小 —— 说明信只准报类型，**不许把文件名当内容讲**。
+        let mut it = item_of(MessageItemType::File);
+        it.file_item = Some(FileItem {
+            media: None,
+            file_name: Some("合同.pdf".to_string()),
+            md5: Some("deadbeef".to_string()),
+            len: Some("12345".to_string()),
+        });
+        let m = msg_with_items("wxid", vec![it]);
+        let got = inbound(&m).unwrap();
+        assert!(got.text.contains("file"), "{}", got.text);
+        assert!(
+            !got.text.contains("合同.pdf"),
+            "说明信只报类型：{}",
+            got.text
+        );
+        assert!(!got.text.contains("12345"), "说明信不报大小：{}", got.text);
+        // 但原文没丢 —— 文件名仍在 raw（→ headers）里
+        assert!(
+            got.raw.to_string().contains("合同.pdf"),
+            "原文应原样进 raw：{}",
+            got.raw
+        );
+    }
+
+    #[test]
+    fn voice_asr_text_is_not_echoed_in_the_notice() {
+        // #1336 §不做什么：不做转写。VoiceItem.text 就算有，也不读。
+        let mut it = item_of(MessageItemType::Voice);
+        it.voice_item = Some(VoiceItem {
+            media: None,
+            encode_type: None,
+            bits_per_sample: None,
+            sample_rate: None,
+            text: Some("这是语音转写".to_string()),
+            playtime: Some(3),
+        });
+        let m = msg_with_items("wxid", vec![it]);
+        let got = inbound(&m).unwrap();
+        assert!(got.text.contains("voice"), "{}", got.text);
+        assert!(
+            !got.text.contains("语音转写"),
+            "VoiceItem.text 不许被读进正文：{}",
+            got.text
+        );
+    }
+
+    #[test]
+    fn text_with_an_extra_image_keeps_the_text_and_adds_a_note() {
+        // 混合消息：原文原样保留，另补一行说明 —— 图片也不能静默消失。
+        let mut m = msg_with(Some(42), "wxid", Some("看这张图"));
+        m.item_list.push(item_of(MessageItemType::Image));
+        let it = inbound(&m).unwrap();
+        assert!(it.text.starts_with("看这张图"), "原文要在开头：{}", it.text);
+        assert!(it.text.contains("image ×1"), "{}", it.text);
+    }
+
+    #[test]
+    fn multiple_items_are_counted_in_a_stable_order() {
+        let m = msg_with_items(
+            "wxid",
+            vec![
+                item_of(MessageItemType::Video),
+                item_of(MessageItemType::Image),
+                item_of(MessageItemType::Image),
+            ],
+        );
+        let it = inbound(&m).unwrap();
+        assert!(
+            it.text.contains("image ×2、video ×1"),
+            "计数与顺序都要稳定：{}",
+            it.text
+        );
     }
 
     #[test]
