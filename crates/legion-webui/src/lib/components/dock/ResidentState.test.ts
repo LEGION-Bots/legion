@@ -57,4 +57,27 @@ describe("ResidentState —— 住户的宿主状态页（#1627）", () => {
     // 负向：不是 loading
     expect(out).not.toContain("rst-spinner");
   });
+
+  it("⭐ 「帮帮我」按钮：empty / error 有 onHelp 才画，文案是 t().dock.appHelp（#1659）", () => {
+    const onHelp = () => {};
+    const empty = html({ phase: "empty", name: "Excalidraw", tool: "create_view", onHelp });
+    const error = html({ phase: "error", name: "Excalidraw", message: "boom", onHelp });
+    for (const out of [empty, error]) {
+      expect(out).toContain('data-testid="dock-resident-help"');
+      expect(out).toContain(t().dock.appHelp);
+      // 是一个真 <button>（键盘 / 无障碍）—— 不是 div 装样子
+      expect(out).toMatch(/<button[^>]*data-testid="dock-resident-help"/);
+    }
+  });
+
+  it("⚠️ loading 态不画「帮帮我」—— 还不知道发生了什么，没有可转给伙伴的事", () => {
+    const out = html({ phase: "loading", name: "Excalidraw", onHelp: () => {} });
+    expect(out).not.toContain("dock-resident-help");
+    expect(out).not.toContain(t().dock.appHelp);
+  });
+
+  it("不给 onHelp ⇒ 不画按钮（只读渲染 / 未接线时不凭空多一个点不动的钮）", () => {
+    const out = html({ phase: "empty", name: "Excalidraw", tool: "create_view" });
+    expect(out).not.toContain("dock-resident-help");
+  });
 });
