@@ -29,12 +29,15 @@
 //! 代价是**一条坏信会卡住整条通道**。这在真 adapter 上线前必须有个说法
 //! （跳过 = 丢信，得单独判断，不在这一轮）。见 `PollError::Internal` 的注释。
 
-use legion_core::db::{Db, DbError};
+use std::path::Path;
 
-use super::{AdapterError, AdapterStatus, Cursor, InboundItem, MailAdapter, Need};
+use legion_core::db::{Db, DbError};
+use rusqlite::OptionalExtension;
+
+use super::{AdapterError, AdapterStatus, AttachmentBytes, Cursor, InboundItem, MailAdapter, Need};
 use crate::address::{Address, Channel};
 use crate::id::{epoch_now, rfc3339};
-use crate::post::{post, BodyStorage, NewMessage, NewRecipient};
+use crate::post::{post, AttachStorage, BodyStorage, NewAttachment, NewMessage, NewRecipient};
 
 // ─────────────────────── 库里的那一行 ───────────────────────
 
@@ -291,6 +294,12 @@ pub struct PollReport {
 /// （adapter 不认识 legion 的 agent），也不是邮局能猜的。
 /// 装配层决定，每轮传进来。
 ///
+/// ## `attachments_root` 是什么
+///
+/// 附件的落盘根（生产 = `~/.legion/attachments/`，装配层 `Roots::detect().attachments()`）。
+/// 入站附件的字节在**这一层**落盘（`legion-mail-*`，相对根记进 `mail_attachment.blob_path`，
+/// #1336 §七.5）—— adapter 只负责把上游引用换成字节，存哪、存成什么样归邮局（§三）。
+///
 /// ## ⚠️ 这轮不做的两件事
 ///
 /// 1. **入站白名单还没实现**（`outbound.rs` 只管出站）。真 adapter 接上之前，
@@ -301,6 +310,7 @@ pub fn poll_into(
     db: &Db,
     adapter: &mut dyn MailAdapter,
     inbox_owner: &Address,
+    attachments_root: &Path,
 ) -> Result<PollReport, PollError> {
     let channel = adapter.channel();
     let now = rfc3339(epoch_now());
@@ -409,26 +419,46 @@ pub fn poll_into(
     let mut inserted = 0usize;
     let mut duplicated = 0usize;
     for item in &batch.items {
-        // ⚠️ 阶段 C（#1336）临时闸：契约里已经有 `attachments` 这个位置了，
-        //    但「入站附件 → 落盘 + `mail_attachment` 那一行」的接线在阶段 D。
-        //    在那之前，谁要真把附件填进来了，这里必须吵 ——
-        //    静默丢掉附件跟当年静默丢掉 `from_name`（见 `inbound_message` 的注释）
-        //    是同一个病，只是这次我们**提前**知道。
-        //    ⚠️ 阶段 D 把这行换成真翻译时，这道闸一起删。
-        if !item.attachments.is_empty() {
-            let line = format!(
-                "入站附件还没接线（#1336：字段已进契约，落盘/入库是阶段 D）：\
-                 external_id={} 带了 {} 个附件 —— 本轮不推游标（不静默丢附件）",
-                item.external_id,
-                item.attachments.len()
-            );
-            let _ = CursorState::record_attempt(db, &channel, &now, &line);
-            return Err(PollError::Internal {
-                what: "attachments",
-                detail: line,
-            });
-        }
-        match post(db, inbound_message(item, &channel, inbox_owner)) {
+        // ⚠️ 附件在**这一层**落盘（#1336 阶段 D）—— adapter 已经把字节换出来了，
+        //    「存哪 / 存成什么样」是邮局的活（§三）。落盘失败 ⇒ 不推游标、下一轮重来：
+        //    库里有行、盘上没文件是 §五.4 禁止的形状，宁可整批重拉。
+        // ⚠️ **幂等重放不涨文件**（#1336 阶段 D）——
+        //    这封信之前已经落过了（游标没推 / 崩了重拉），就别再为它写一份盘上文件。
+        //    （`post` 的幂等分支本来就不会插行；这里不拦文件，盘上就会多出孤儿。）
+        let already = match message_already_landed(db, &channel, &item.external_id) {
+            Ok(b) => b,
+            Err(e) => {
+                let line = format!("查幂等（external_id={}）失败：{e}", item.external_id);
+                let _ = CursorState::record_attempt(db, &channel, &now, &line);
+                return Err(PollError::Internal {
+                    what: "db",
+                    detail: line,
+                });
+            }
+        };
+        let built = if already {
+            let mut replay = item.clone();
+            replay.attachments.clear();
+            inbound_message(&replay, &channel, inbox_owner, attachments_root)
+        } else {
+            inbound_message(item, &channel, inbox_owner, attachments_root)
+        };
+        let msg = match built {
+            Ok(m) => m,
+            Err(e) => {
+                let line = format!(
+                    "入站附件落盘失败（external_id={}，{} 个附件）：{e} —— 本轮不推游标",
+                    item.external_id,
+                    item.attachments.len()
+                );
+                let _ = CursorState::record_attempt(db, &channel, &now, &line);
+                return Err(PollError::Internal {
+                    what: "attachments",
+                    detail: line,
+                });
+            }
+        };
+        match post(db, msg) {
             Ok(out) => {
                 if out.inserted {
                     inserted += 1;
@@ -467,6 +497,23 @@ pub fn poll_into(
     })
 }
 
+/// 这封信之前是不是已经落过（`(channel, external_id)` 幂等键）。
+///
+/// 幂等命中时 `post` 不会再插行 —— 但它**也不管**盘上那张文件已经被写了一份。
+/// 所以「重放」要先在这里认出来，别为它再写一份（#1336 阶段 D）。
+fn message_already_landed(db: &Db, channel: &Channel, external_id: &str) -> Result<bool, DbError> {
+    db.with(|c| {
+        let found: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM mail_message WHERE channel = ?1 AND external_id = ?2",
+                rusqlite::params![channel.as_str(), external_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
 /// `InboundItem` → `NewMessage`。**这是唯一一处翻译层**。
 ///
 /// 两个字段这里不动，因为构造器已经给对了：
@@ -489,7 +536,12 @@ pub fn poll_into(
 /// 文字进 `Inline`：外部正文我们确实存了（有 IMAP 箱子那种「本来就不该我存」
 /// 是 `Ref`，但 adapter 送来的是**内容**不是指针）。要变成 `Ref` 得 adapter
 /// 明确给 `body_ref` —— 这一版契约没有这个字段，等 imap adapter 那天再加。
-fn inbound_message(item: &InboundItem, channel: &Channel, owner: &Address) -> NewMessage {
+fn inbound_message(
+    item: &InboundItem,
+    channel: &Channel,
+    owner: &Address,
+    attachments_root: &Path,
+) -> Result<NewMessage, std::io::Error> {
     let mut msg = NewMessage::internal_in(channel.clone(), item.from.clone(), item.subject.clone());
     // 发信人**自称**的名字 —— 只落到 `mail_message.from_name`，不参与任何判断。
     // 空白等于没给：`Some("")` 在库里是一行「有名字但空白」，跟「没有名字」不是一回事。
@@ -499,7 +551,65 @@ fn inbound_message(item: &InboundItem, channel: &Channel, owner: &Address) -> Ne
     msg.external_id = Some(item.external_id.clone());
     msg.headers = item.raw.clone();
     msg.recipients = vec![NewRecipient::to(owner.clone())];
-    msg
+
+    // ── 附件（#1336 阶段 D）──
+    //
+    // `Bytes` ⇒ 落盘 + `storage='blob'`（`blob_path` 存**相对附件根**，§七.5）
+    // `Unavailable` ⇒ `storage='unavailable'`（**不许**编一个 path，§五.4）
+    // 两者都往正文补一行（§六⑤：路径要写进正文，agent 才会去读）。
+    let mut lines: Vec<String> = Vec::new();
+    for att in &item.attachments {
+        match &att.bytes {
+            AttachmentBytes::Bytes(data) => {
+                // 后缀：上游文件名带的 > 魔数认的；都不中就无后缀（**不编**）
+                let ext = att
+                    .filename
+                    .as_deref()
+                    .and_then(legion_core::attachment_store::safe_ext_from_filename)
+                    .or_else(|| legion_core::attachment_store::sniff_ext(data).map(str::to_string));
+                let rel = legion_core::attachment_store::save_mail_blob(
+                    attachments_root,
+                    data,
+                    ext.as_deref(),
+                )?;
+                msg.attachments.push(NewAttachment {
+                    filename: att.filename.clone(),
+                    mime: att.mime.clone(),
+                    storage: AttachStorage::Blob {
+                        path: rel.clone(),
+                        size: data.len() as i64,
+                    },
+                });
+                // 正文给的是**绝对**路径（写库那一刻拼根）—— agent 拿到就能 `read`。
+                let abs = attachments_root.join(&rel);
+                lines.push(match att.filename.as_deref() {
+                    Some(name) => format!("[附件] {name} → {}", abs.display()),
+                    None => format!("[附件] {}", abs.display()),
+                });
+            }
+            AttachmentBytes::Unavailable { reason, upstream } => {
+                msg.attachments.push(NewAttachment {
+                    filename: att.filename.clone(),
+                    mime: att.mime.clone(),
+                    storage: AttachStorage::Unavailable {
+                        reason: reason.clone(),
+                        upstream: upstream.clone(),
+                    },
+                });
+                lines.push(format!("[附件未取得] {reason}"));
+            }
+        }
+    }
+    if !lines.is_empty() {
+        let mut text = item.text.clone();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&lines.join("\n"));
+        msg.body_text = Some(text);
+    }
+
+    Ok(msg)
 }
 
 /// 发信人**自称**的名字归一。

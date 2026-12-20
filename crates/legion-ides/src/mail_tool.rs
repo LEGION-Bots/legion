@@ -575,6 +575,17 @@ fn mine_str(m: Mine) -> &'static str {
 }
 
 fn render_attachment(at: &VisibleAttachment) -> serde_json::Value {
+    // `blob_path` 在库里是**相对附件根**的路径（`<日期>/legion-mail-…`，#1336 §七.5）——
+    // 给 agent 之前拼成绝对路径，否则它照着这个串去 `read` 打不开。
+    let blob_path = at.blob_path.as_deref().map(|rel| {
+        legion_core::paths::Roots::try_detect()
+            .map(|r| r.attachments().join(rel).to_string_lossy().into_owned())
+            .unwrap_or_else(|_| rel.to_string())
+    });
+    // `upstream_refs` 库里是 JSON 串（上游的可重放引用原样搬）—— 能解析就还原成对象。
+    let upstream_refs = at.upstream_refs.as_deref().map(|s| {
+        serde_json::from_str::<serde_json::Value>(s).unwrap_or_else(|_| serde_json::json!(s))
+    });
     serde_json::json!({
         "filename": at.filename,
         // ⚠️ 只给元数据，不给字节 —— 一封带 10 MB 附件的信混进 turn 上下文时
@@ -583,7 +594,10 @@ fn render_attachment(at: &VisibleAttachment) -> serde_json::Value {
         "size_bytes": at.size_bytes,
         "storage": at.storage,
         "uri": at.uri,
-        "blob_path": at.blob_path,
+        "blob_path": blob_path,
+        // `unavailable` 时才有：为什么没拿到 + 上游可重放引用（其余格子是 null）
+        "unavailable_reason": at.unavailable_reason,
+        "upstream_refs": upstream_refs,
     })
 }
 

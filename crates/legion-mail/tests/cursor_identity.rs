@@ -42,6 +42,12 @@ fn owner() -> Address {
     Address::parse("leevirs@legion.local").unwrap()
 }
 
+/// 附件落盘根 —— 测试进程里 `Roots::detect()` 会隔离到临时家（见 `legion_core::paths`）。
+/// `poll_into` 会把入站附件的字节写到这棵树下面（#1336 阶段 D）。
+fn att_root() -> std::path::PathBuf {
+    legion_core::paths::Roots::detect().attachments()
+}
+
 fn five_messages() -> Vec<InboundItem> {
     (1..=5)
         .map(|i| InboundItem::new(format!("m-{i}"), fake_address("xuan"), format!("第 {i} 条")))
@@ -87,7 +93,7 @@ fn same_account_keeps_the_cursor() {
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
 
-    let report = poll_into(&db, &mut a, &owner()).unwrap();
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(
         a.poll_calls(),
@@ -119,7 +125,7 @@ fn switched_account_drops_the_stale_cursor() {
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
 
-    let report = poll_into(&db, &mut a, &owner()).unwrap();
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(
         a.poll_calls(),
@@ -152,7 +158,7 @@ fn legacy_row_without_identity_is_treated_as_stale() {
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(
         a.poll_calls(),
@@ -175,7 +181,7 @@ fn adapter_without_identity_is_never_judged() {
         .with_channel(weixin())
         .with_messages(five_messages());
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(
         a.poll_calls(),
@@ -200,7 +206,7 @@ fn no_cursor_at_all_is_just_the_first_poll() {
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(a.poll_calls(), &[Cursor::initial()]);
     assert_eq!(
@@ -251,14 +257,14 @@ fn the_reset_happens_once_not_every_round() {
         .with_channel(weixin())
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
-    poll_into(&db, &mut first, &owner()).unwrap();
+    poll_into(&db, &mut first, &owner(), &att_root()).unwrap();
     assert_eq!(first.poll_calls(), &[Cursor::initial()], "第一轮作废");
 
     let mut second = FakeAdapter::new()
         .with_channel(weixin())
         .with_identity("735a7cad61e3")
         .with_messages(five_messages());
-    poll_into(&db, &mut second, &owner()).unwrap();
+    poll_into(&db, &mut second, &owner(), &att_root()).unwrap();
     assert_eq!(
         second.poll_calls(),
         &[Cursor::new("5")],

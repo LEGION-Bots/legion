@@ -154,6 +154,9 @@ struct LoopState {
     adapter: Box<dyn MailAdapter + Send>,
     db: Arc<Db>,
     owner: OwnerSource,
+    /// 入站附件的落盘根（`~/.legion/attachments/`）—— 由 [`start`] 现算一次传进来
+    /// （#1336 阶段 D）。`poll_into` 会把附件写到这棵树下面、库里记相对路径。
+    attachments_root: PathBuf,
     cfg: IngressConfig,
     stop: Arc<AtomicBool>,
     last: LastState,
@@ -200,7 +203,7 @@ impl LoopState {
         };
 
         // ── ② 拉一轮并落库 ──
-        match poll_into(&self.db, &mut *self.adapter, &owner) {
+        match poll_into(&self.db, &mut *self.adapter, &owner, &self.attachments_root) {
             Ok(report) => {
                 // 状态变化才说 —— 不然每 19 秒一条，日志就没法看了
                 if self.last != LastState::Flowing {
@@ -354,10 +357,14 @@ pub fn start(
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    // 附件的落盘根（#1336 阶段 D）。现算一次 —— 它跟别的数据根同一个来源
+    // （`Roots::detect()`），测试里会被隔离到临时目录。
+    let attachments_root = legion_core::paths::Roots::detect().attachments();
     let state = LoopState {
         adapter,
         db,
         owner,
+        attachments_root,
         cfg,
         stop: Arc::clone(&stop),
         last: LastState::Fresh,

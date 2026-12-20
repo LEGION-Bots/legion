@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// v1：四张表 + 索引。
 ///
@@ -518,6 +518,54 @@ ALTER TABLE mail_thread DROP COLUMN closed_at;
 ALTER TABLE mail_message DROP COLUMN disposition;
 ";
 
+/// **v12：`mail_attachment.storage` 加一格 `unavailable` —— 「引用了、但字节没拿到」。**
+///
+/// # 为什么非得新开一格
+///
+/// #1336 §六④：「引用了但拿不到」和「根本没有附件」**不能长得一样**。
+/// 现有四格每一格都会撒谎：
+///
+/// | 格 | 它的意思 | 拿它放 `Unavailable` 为什么不行 |
+/// |---|---|---|
+/// | `ref` | 源头还在，只记指针 | 试过了、没拿到 —— 说「源头还在」是骗人 |
+/// | `gone` | 曾经有、已经删了 | 从来没有过 |
+/// | `blob` | 我们存了字节 | 没有字节（不许编一个 path，§五.4） |
+/// | `inline` | 字节在库里 | 同上 |
+///
+/// # 为什么是重建表，不是 ALTER
+///
+/// SQLite 改不了已有的 CHECK（`storage IN (…)` 是 v1 就写死的）。
+/// ⇒ 标准 12 步表重建的简版：建新表 → 原样搬 → 删旧表 → 改名 → 重建索引。
+/// 老行**原样搬过去**（一列都不丢）—— 「老数据不用迁」跟「老数据丢了」不是一回事。
+///
+/// 两列只给 `unavailable` 用：
+/// - `unavailable_reason`：为什么没拿到（如 `too_large(26214400)`）
+/// - `upstream_refs`：上游给的可重放引用**原样**（JSON 对象，adapter 不解释）
+const V12: &str = "
+CREATE TABLE mail_attachment_v12 (
+    id          TEXT PRIMARY KEY,
+    message_id  TEXT NOT NULL REFERENCES mail_message(id) ON DELETE CASCADE,
+    filename    TEXT,
+    mime        TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes  INTEGER NOT NULL DEFAULT 0,
+    sha256      TEXT,
+    storage     TEXT NOT NULL
+                CHECK (storage IN ('ref','blob','inline','gone','unavailable')),
+    uri         TEXT,
+    blob_path   TEXT,
+    inline_data BLOB,
+    unavailable_reason TEXT,
+    upstream_refs      TEXT
+);
+INSERT INTO mail_attachment_v12
+   (id, message_id, filename, mime, size_bytes, sha256, storage, uri, blob_path, inline_data)
+SELECT id, message_id, filename, mime, size_bytes, sha256, storage, uri, blob_path, inline_data
+  FROM mail_attachment;
+DROP TABLE mail_attachment;
+ALTER TABLE mail_attachment_v12 RENAME TO mail_attachment;
+CREATE INDEX IF NOT EXISTS idx_mail_attachment_msg ON mail_attachment(message_id);
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -531,6 +579,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, V9),
     (10, V10),
     (11, V11),
+    (12, V12),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。
@@ -632,6 +681,129 @@ mod tests {
             )?;
             assert_eq!(msg_count, 3, "删列不能丢串的计数");
             assert_eq!(last_at, "2026-01-02T00:00:00Z");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// ⭐ v12：`mail_attachment` 重建表 —— `storage` 多一格 `unavailable` + 两列。
+    ///
+    /// 重建表（建新 → 搬 → 删旧 → 改名）是**最容易丢行**的一种迁移。
+    /// 判据不能只看「新列在不在」——要同时验：**老行原样还在、字面字段一个不少**，
+    /// 而且新的一格真能写、旧的非法值仍被 CHECK 拒。
+    #[test]
+    fn v12_upgrade_keeps_attachment_rows_and_allows_unavailable() {
+        let db = Db::open_in_memory().unwrap();
+        for (version, sql) in [
+            (1i64, V1),
+            (2, V2),
+            (3, V3),
+            (4, V4),
+            (5, V5),
+            (6, V6),
+            (7, V7),
+            (8, V8),
+            (9, V9),
+            (10, V10),
+            (11, V11),
+        ] {
+            db.migrate(MODULE, version, sql).unwrap();
+        }
+        // v11 时期的现场：一封带两条附件的老信（blob + inline）
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO mail_thread (id, channel, created_at, last_at, msg_count)
+                 VALUES ('th_v12', 'weixin', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 1)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_message (id, thread_id, channel, from_addr, subject,
+                    created_at, body_storage, direction)
+                 VALUES ('m_v12', 'th_v12', 'weixin', 'a@im.wechat', '',
+                    '2026-12-01T00:00:00Z', 'inline', 'in')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_attachment
+                   (id, message_id, filename, mime, size_bytes, storage, uri, blob_path, inline_data)
+                 VALUES ('at_blob', 'm_v12', 'a.jpg', 'image/jpeg', 4, 'blob',
+                         NULL, '2026-12-01/legion-mail-1-0.jpg', NULL)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mail_attachment
+                   (id, message_id, filename, mime, size_bytes, storage, inline_data)
+                 VALUES ('at_inline', 'm_v12', NULL, 'application/octet-stream', 2, 'inline', X'0203')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+
+        db.with(|c| {
+            // ⭐ 老行原样还在，字面字段一个不少
+            let (n, filename, storage, blob_path, size): (
+                i64,
+                Option<String>,
+                String,
+                Option<String>,
+                i64,
+            ) = c.query_row(
+                "SELECT COUNT(*), MAX(filename), MAX(storage), MAX(blob_path), MAX(size_bytes)
+                   FROM mail_attachment
+                  WHERE message_id = 'm_v12' AND storage = 'blob'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(n, 1, "重建表不能丢附件行");
+            assert_eq!(filename.as_deref(), Some("a.jpg"));
+            assert_eq!(storage, "blob");
+            assert_eq!(blob_path.as_deref(), Some("2026-12-01/legion-mail-1-0.jpg"));
+            assert_eq!(size, 4);
+
+            let (n2, storage2): (i64, String) = c.query_row(
+                "SELECT COUNT(*), MAX(storage) FROM mail_attachment
+                  WHERE message_id = 'm_v12' AND storage = 'inline'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((n2, storage2.as_str()), (1, "inline"), "inline 那行也要在");
+
+            let inline: Vec<u8> = c.query_row(
+                "SELECT inline_data FROM mail_attachment WHERE id = 'at_inline'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(inline, vec![2u8, 3], "inline_data 要原样搬过来");
+
+            // 索引还在（DROP TABLE 会把索引一起带走）
+            let idx: i64 = c.query_row(
+                "SELECT count(*) FROM sqlite_master
+                  WHERE type='index' AND name='idx_mail_attachment_msg'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(idx, 1, "idx_mail_attachment_msg 要重建");
+
+            // ⭐ 新的一格能写（CHECK 认 unavailable）
+            c.execute(
+                "INSERT INTO mail_attachment
+                   (id, message_id, storage, unavailable_reason, upstream_refs)
+                 VALUES ('at_unavail', 'm_v12', 'unavailable', 'too_large(26214400)', '{\"a\":\"b\"}')",
+                [],
+            )
+            .expect("v12 的 storage CHECK 要认 unavailable");
+
+            // 旧的非法值仍被拒（CHECK 没被搬松）
+            let bad = c.execute(
+                "INSERT INTO mail_attachment (id, message_id, storage)
+                 VALUES ('at_bad', 'm_v12', 'nope')",
+                [],
+            );
+            assert!(bad.is_err(), "CHECK 被搬松了：非法 storage 写进去了");
             Ok(())
         })
         .unwrap();
