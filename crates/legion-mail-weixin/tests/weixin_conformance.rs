@@ -276,7 +276,10 @@ fn same_batch_twice_inserts_once() {
 }
 
 #[test]
-fn non_text_message_is_skipped_not_faked() {
+fn non_text_message_lands_as_a_notice_not_silently_dropped() {
+    // #1336 阶段 B · #1651。以前这条断言「不造空信」—— 守的是不伪造内容，
+    // 但代价是「连『他发了张图』都不说」。现在落一封说明信：
+    // 说清 item 类型、不编内容，原文进 headers。
     let db = db();
     let t = FakeTransport::new();
     let mut m = wire(3001, "wxid_abc", "占位");
@@ -298,8 +301,38 @@ fn non_text_message_is_skipped_not_faked() {
 
     let report = poll_into(&db, &mut a, &owner()).unwrap();
 
-    assert_eq!(report.fetched, 0, "没文本就不该造出一封空信");
-    assert_eq!(message_count(&db), 0);
+    assert_eq!(
+        report.fetched, 1,
+        "非文本必须进 batch，不再被 filter_map 滤掉"
+    );
+    assert_eq!(report.inserted, 1);
+    assert_eq!(message_count(&db), 1);
+
+    let (body, headers): (String, String) = db
+        .with(|c| {
+            Ok(
+                c.query_row("SELECT body_text, headers FROM mail_message", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        body, "[说明信] 对方发来一条本通道还不支持的消息：image ×1 —— 内容未读取。",
+        "说明信要原样落库：只说类型，不编内容"
+    );
+    assert!(
+        headers.contains("\"type\":2"),
+        "原文（item 类型）要在 headers 里：{headers}"
+    );
+    assert!(
+        !headers.contains("CTX-TOKEN-MUST-NOT-LEAK"),
+        "context_token 仍不许落库：{headers}"
+    );
+    let from: String = db
+        .with(|c| Ok(c.query_row("SELECT from_addr FROM mail_message", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(from, "wxid_abc@weixin.local");
 }
 
 #[test]
