@@ -9,7 +9,7 @@
 
 [简体中文](./README.md) | **English**
 
-![legion](./crates/legion-webui/public/promo/cover-v4.png)
+![legion: one person, a team of agents](./docs/readme/cover.png)
 
 ## What is legion
 
