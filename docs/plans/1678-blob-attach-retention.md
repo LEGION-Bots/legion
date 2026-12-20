@@ -64,6 +64,6 @@
 - 根是 `blob_root` 注入的：`None` 时 `blob_skipped_no_root = true`（生产上 `Roots::try_detect()` 失败才会是这样）。
 - 合入即开，但 `Sweeper` 的 cfg 是 `Pump::new` 时 clone 的 ⇒ **要重打包 + 重启**才真跑。
 - **`sweep_blobs` 一轮只跑一批**（`LIMIT batch`，缺省 500 个 `blob_path` / 小时）；`burn()` 那个 `max_batches=20` 的循环 blob 段没跟。积压 > 500 时要多花几个钟头（不丢，下一轮接着烧）。
-- **越界（被拒）的 `blob_path` 留在候选里、占名额**（不静默的代价）：每轮重挑、每次 `warn`。若这种脏数据多到填满 `batch`，会把后面的正常候选挤到下一轮。
+- **越界（被拒）的 `blob_path` 留在候选里、占名额**（不静默的代价）：每轮重挑、每次 `warn`。若这种脏数据多到填满 `batch`，会把后面的正常候选挤到下一轮；而且 `capped` 能被它们**单独点亮**（各计数全 0）⇒ 泵里那条 `info!` 已改成中性文案（“清扫了一轮，数字见字段”），不再写「烧到了」。
 - **`prune_attachments` 碰到日期目录里的子目录**：记进 `failures`、收不掉（以前 `remove_dir_all` 会连带删）—— mail 不会造子目录，所以只在“根下别的东西”时才会遇到。
 - `ATTACHMENTS`（inline 那条）现在也写 `gone_at`（`?2`）—— 跟 blob 一致；v13 之前的 gone 行 `gone_at` 为 NULL（历史不可考）。

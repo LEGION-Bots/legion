@@ -158,8 +158,12 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
                                 );
                             }
                             // ⚠️ 保留期（默认关着）。烧掉的东西是**不可逆**的，
-                            //    所以只在本轮真动了东西时说一句 —— 每小时一条「扫了、什么都没烧」
-                            //    会把日志淹掉，而淹掉的日志等于没日志。
+                            //    所以只在本轮真动了东西（或碰了壁/撞了上限）时说一句 —— 每小时一条
+                            //    「扫了、什么都没发生」会把日志淹掉，而淹掉的日志等于没日志。
+                            //
+                            // ⚠️ 文案别写「烧到了」：`capped` 可以被**被拒的脏行单独点亮**
+                            //    （batch 条全是越界行 ⇒ 什么也没动、各计数全 0），
+                            //    「烧到了」会跟数字对不上（李维斯 25856）。
                             if let Some(b) = &report.burned {
                                 if !b.is_noop() || b.capped {
                                     tracing::info!(
@@ -172,7 +176,7 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
                                         rejected = b.blob_paths_rejected,
                                         skipped_no_root = b.blob_skipped_no_root,
                                         capped = b.capped,
-                                        "保留期：烧到了一批到期的正文"
+                                        "保留期：清扫了一轮（数字见字段；capped = 还有下一轮）"
                                     );
                                 }
                             }
