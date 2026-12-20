@@ -62,6 +62,7 @@
     McpUpdateRequest,
   } from "$lib/ipc/contract";
   import {
+    isDgcTokenAuth,
     packageCommand,
     parseMcpJson,
     quoteIfNeeded,
@@ -456,6 +457,9 @@
       name: displayName.trim() || null,
       owner,
       transport,
+      // #1657：registry 条目 `auth: dgc-token` ⇒ 装带 `dgc_credential = true`，
+      // 运行时才会读槽注 `X-DGC-Credential`。手填 / 编辑路径没有 `entry` ⇒ false。
+      dgcCredential: isDgcTokenAuth(entry?.auth),
     };
 
     const res = await mcpStore.install(req);

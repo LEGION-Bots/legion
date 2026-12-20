@@ -2525,6 +2525,8 @@ export const zh = {
     ) => "- " + kind + " " + name + "（" + flags.join(" · ") + "）" + (desc ? " —— " + desc : ""),
     installPromptAuth: (auth: string) =>
       "注册表标注：鉴权 " + auth + "（仅参考，实际以连接结果为准）",
+    installPromptDgcCredentialNote:
+      "这个 server 要带 dgc 凭据装：安装时传 dgcCredential: true（不传就不注 X-DGC-Credential）。",
     /** 选「公共」时追加的那段：点名装到公共 */
     installPromptPublicNote: "装到公共（所有 agent 共用一份配置）。",
     /** 题词态的「装给」说明 */

@@ -593,6 +593,11 @@ export type McpInstallRequest = {
   /** 归属：具体 agent id；`null` = 公共 */
   owner: string | null;
   transport: McpTransport;
+  /**
+   * dgc 自营 MCP 标记（#1657）—— registry 条目 `_meta.auth === "dgc-token"` 时 true。
+   * 不传 = false；Rust 侧 `InstallRequest` 是 `rename_all = "camelCase"`。
+   */
+  dgcCredential?: boolean;
 };
 
 /**

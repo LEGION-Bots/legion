@@ -1759,6 +1759,8 @@ export const en: Messages = {
     ) => "- " + kind + " " + name + " (" + flags.join(" · ") + ")" + (desc ? " — " + desc : ""),
     installPromptAuth: (auth: string) =>
       "Registry annotation: auth " + auth + " (reference only; the actual connection result wins)",
+    installPromptDgcCredentialNote:
+      "This server needs dgc credentials: pass dgcCredential: true when installing it (otherwise X-DGC-Credential won't be injected).",
     installPromptPublicNote: "Install it for public (one config shared by all agents).",
     installPromptToAgent: (name: string) =>
       "This prompt will be sent to \"" + name + "\", which will install it.",

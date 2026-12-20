@@ -772,6 +772,17 @@ export function authBadgeLabel(
  * ══════════════════════════════════════════════════════════════ */
 
 /**
+ * registry 条目声明了 `auth: dgc-token` ⇒ 安装时要在 `InstallRequest` 写
+ * `dgcCredential: true`（#1657）：只有 true 的 server 才读槽注 `X-DGC-Credential`。
+ *
+ * ⚠️ **精确等值（大小写敏感）** —— 同一个字段还有 `OAuth` 这种大写值；
+ * 写成模糊匹配就会把别的鉴权方式也算成 dgc 凭据。
+ */
+export function isDgcTokenAuth(auth: string | undefined): boolean {
+  return auth === "dgc-token";
+}
+
+/**
  * 命令分词的结果。
  *
  * ⚠️ **失败要说清是哪一种**，不能只返回空数组 ——
