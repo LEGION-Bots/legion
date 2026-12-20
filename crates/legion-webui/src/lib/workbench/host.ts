@@ -36,6 +36,10 @@ import type {
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
+// ⭐ #1677：View 的 `notifications/message` 要落宿主日志 —— 走前端日志的单一出口
+// （`$lib/logger` → `logWrite` IPC → `~/.legion/logs` 的 jsonl）。别名避免和下面
+// 本模块的 `const log = logVia(emit)`（只上面板）撞名。
+import { log as writeHostLog } from "$lib/logger";
 import type {
   McpUiResourceCsp,
   McpUiResourceMeta,
@@ -284,6 +288,53 @@ export type Log = (msg: string) => void;
 
 /** 把「进度日志」接到统一出口上（这样各函数内部仍可写 log("…")） */
 const logVia = (emit: HostEmit): Log => (text) => emit({ type: "log", text });
+
+/**
+ * View 日志（`notifications/message`）的接收上限 —— **#1677**。
+ *
+ * View 是**不可信 HTML**：`while (true) app.sendLog({...})` 会无限发，而声明了
+ * `hostCapabilities.logging` 之后守规矩的 View 才会开始发 —— 接得住得靠这三条硬上限：
+ *
+ * - [`VIEW_LOG_MAX_CHARS`]：单条 `data` 序列化后最多留这么多字符（超出截断并注明原长）；
+ * - [`VIEW_LOG_PER_WINDOW`] / [`VIEW_LOG_WINDOW_MS`]：限流窗口；超出的只计数，
+ *   窗口翻篇时补一条「丢弃 N 条」—— 不逐条记，也不静默吐。
+ */
+export const VIEW_LOG_MAX_CHARS = 500;
+export const VIEW_LOG_PER_WINDOW = 20;
+export const VIEW_LOG_WINDOW_MS = 10_000;
+
+/**
+ * MCP 日志级别（8 档）→ 前端 logger 的级别（5 档，`logWrite` 只认这五个）。
+ *
+ * 规范 `LoggingLevel`：debug / info / notice / warning / error / critical / alert / emergency。
+ * 映射口径：**越严重越靠上**（critical / alert / emergency 都算 error；warning → warn；
+ * notice 与 info 同档；认不出的一律 info，不抛）。
+ */
+export function viewLogLevel(lvl: unknown): "error" | "warn" | "info" | "debug" {
+  switch (typeof lvl === "string" ? lvl.trim().toLowerCase() : "") {
+    case "emergency":
+    case "alert":
+    case "critical":
+    case "error":
+      return "error";
+    case "warning":
+      return "warn";
+    case "debug":
+      return "debug";
+    default:
+      return "info";
+  }
+}
+
+/** 任意 data → 一行文本（字符串原样；对象 JSON；JSON 失败退 String）。 */
+const oneLineText = (v: unknown): string => {
+  if (typeof v === "string") return v;
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+};
 
 /**
  * 从 content blocks 里**只取 text 块**拼成文本。
@@ -700,6 +751,7 @@ export function watchContainerSize(
  *   | ① `ui/message`             | `bridge.onmessage`            | 消息丢掉   |
  *   | ② `ui/update-model-context`| `bridge.onupdatemodelcontext` | **View 调用报错** |
  *   | ③ `tools/call`             | `bridge.oncalltool`           | 默认转发，开箱即通 |
+ *   | ④ `notifications/message`  | `bridge.onloggingmessage`     | 日志丢掉（#1677）|
  *
  * ⚠️ `version` **必须由调用方传**（#365）—— 本模块不自己去 IPC。
  * 传进来的应该是 `ipc.call("getVersion")` 的结果，不是任何写死的字符串。
@@ -758,6 +810,15 @@ export function createBridge(
         resource: {},
         resourceLink: {},
       },
+      // ⭐ #1677：`logging` —— Host 接收 `notifications/message`（`app.sendLog`）。
+      // 消费者：`bridge.onloggingmessage`（拆 level/logger/data → 面板 + 宿主日志 + 限流）。
+      // 不写这个键，守规矩的 View（先查 `getHostCapabilities()?.logging`）一条日志也不发。
+      logging: {},
+      // ⭐ #1677：`message` —— Host 接收 `ui/message`（`app.sendMessage`）。
+      // ⚠️ **只声明 `text`** —— `bridge.onmessage` 的 `textOf` 只取 text 块，
+      //    声明 image/audio/... 就是假承诺（View 发了会被丢成空串）。
+      //    与上面 updateModelContext 的六 modality 有意不同，别照抄。
+      message: { text: {} },
     },
     {
       hostContext: {
@@ -926,9 +987,51 @@ export function createBridge(
     emit({ type: "size", width: params.width, height: params.height });
   });
 
+  // ---- ⭐ #1677：`notifications/message`（View → Host，`app.sendLog`）----
+  //
+  // 单向通知、**无回执**；规范：不进对话、不进模型上下文，只给人和运维看（D12 §6）。
+  // `hostCapabilities.logging` 上面声明了 ⇒ 守规矩的 View 会真的发 —— 两个落点都要有：
+  //   ① 面板：`emit log` → runtimes 的 `logs`（调试时看得见）；
+  //   ② 宿主日志：`$lib/logger` → `logWrite` IPC → `~/.legion/logs` 的 jsonl
+  //      （release 下 LogWriter 只落 Warn 及以下：View 的 warning/error 落盘，info 只在 dev 落盘）。
+  //
+  // 拆开 level / logger / data（以前整包 JSON.stringify 截 80 字符，level 被淹、长 data 被截）。
+  // ⚠️ 长度上限 + 限流：View 是不可信 HTML，`while(true) sendLog()` 不能把日志刷爆。
+  let vlWindowAt = 0;
+  let vlInWindow = 0;
+  let vlDropped = 0;
+  const flushDroppedViewLogs = () => {
+    if (vlDropped === 0) return;
+    const n = vlDropped;
+    vlDropped = 0;
+    log(`   ← View 日志：限流丢弃了上个窗口的 ${n} 条（上限 ${VIEW_LOG_PER_WINDOW} 条/${VIEW_LOG_WINDOW_MS / 1000}s）`);
+  };
   bridge.onloggingmessage = (params) => {
-    // ⚠️ 这条是**给人和运维**的（console/file/monitoring），不是给模型的（D12 §6）
-    log(`   ← View 日志：${JSON.stringify(params).slice(0, 80)}`);
+    const now = Date.now();
+    if (now - vlWindowAt >= VIEW_LOG_WINDOW_MS) {
+      flushDroppedViewLogs();
+      vlWindowAt = now;
+      vlInWindow = 0;
+    }
+    if (vlInWindow >= VIEW_LOG_PER_WINDOW) {
+      vlDropped++;
+      return;
+    }
+    vlInWindow++;
+    // 三个字段都来自不可信 View：类型不对就退默认值，长度也截（`level` / `logger` 也截）
+    const level = (typeof params?.level === "string" ? params.level : "info").slice(0, 32);
+    const who = (typeof params?.logger === "string" ? params.logger : "").slice(0, 64);
+    const raw = oneLineText(params?.data);
+    const cut = raw.length > VIEW_LOG_MAX_CHARS;
+    const body = cut ? `${raw.slice(0, VIEW_LOG_MAX_CHARS)}…（截断，原 ${raw.length} 字符）` : raw;
+    const tag = `[${level}]${who ? ` ${who}` : ""}`;
+    log(`   ← View 日志 ${tag}: ${body}`);
+    writeHostLog(viewLogLevel(level), `View 日志 ${tag}`, {
+      viewLevel: level,
+      viewLogger: who,
+      data: body,
+      truncated: cut,
+    });
   };
   return bridge;
 }
