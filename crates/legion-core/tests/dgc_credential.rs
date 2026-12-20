@@ -300,6 +300,11 @@ fn 槽已装但普通server不注dgc头() {
 }
 
 /// ⭐ leevirs 25590 ③：dgc server 但槽没装 ⇒ 建传输就报错，不退化成匿名请求。
+///
+/// 文案单独一句（leevirs 25599 留的尾巴）：说的是「这个构建没装配凭据源」，
+/// **不**把人指去「设置页重新登录」（dev 构建里根本没有那个 DGC 账号）。
+/// 对照：`阴性_取凭据失败时一次请求都不发且明确请重新登录` 钉的是另一条
+/// （源在、这次取票失败）—— 那条仍该让人去重新登录。
 #[test]
 fn dgc_server槽没装就报错不是匿名() {
     let _g = lock();
@@ -320,7 +325,16 @@ fn dgc_server槽没装就报错不是匿名() {
         "不该画假 OAuth 按钮：{err:?}"
     );
     let msg = err.to_string();
-    assert!(msg.contains("重新登录"), "文案要指路：{msg}");
+    // 判据 3：说清是「没装配凭据源」，且不把人指去「设置页重新登录」。
+    assert!(
+        msg.contains("没有装配 DGC 凭据源"),
+        "文案要说出槽没装这件事：{msg}"
+    );
+    assert!(msg.contains("没有发出"), "文案要说清请求没发出：{msg}");
+    assert!(
+        !msg.contains("设置页") && !msg.contains("重新登录"),
+        "槽没装不该把人指去重新登录一个不存在的账号：{msg}"
+    );
     assert_eq!(spy.hits.load(Ordering::SeqCst), 0, "槽没装却还是发了请求");
 }
 

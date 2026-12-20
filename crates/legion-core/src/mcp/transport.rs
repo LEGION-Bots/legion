@@ -1238,6 +1238,24 @@ impl HttpTransport {
         ))
     }
 
+    /// 「全局凭据槽没装」的文案（#1657，leevirs 25599 留的尾巴）。
+    ///
+    /// ⚠️ **不能复用 [`Self::credential_failure`]**：那条是「源在、这一次取票失败」，
+    /// 「到设置页重新登录」是正解；这条是「这个构建压根没装配 DGC 凭据源」——
+    /// 最常见的原因是开发/测试构建没有 `DGC_BASE_URL` ⇒ `DgcAccount::from_env()` 失败
+    /// ⇒ 槽从头没装（见 `main.rs` 的账户装配块）。把他指去「设置页重新登录」等于
+    /// 指去登录一个这个构建里根本不存在的 DGC 账号。
+    ///
+    /// 仍用 [`McpError::Transport`]（不是 `NeedsAuth`）：不画那个不存在的 OAuth 按钮。
+    fn credential_slot_missing() -> McpError {
+        McpError::Transport(
+            "这个 MCP 需要 DGC 登录凭据，但这个构建没有装配 DGC 凭据源（没接上 DGC 账号），\
+             请求没有发出（不是匿名 401）。多为开发/测试构建（没有 DGC_BASE_URL）——\
+             换用正式安装版并登录 DGC 账号后再连；正式版仍报请看启动日志里 [account] 那行。"
+                .to_string(),
+        )
+    }
+
     /// dgc 连接被服务端 401 拒了的文案（#1657 ③）。
     ///
     /// 用 [`McpError::Transport`] 而非 `NeedsAuth`：告诉用户「登录态可能对不上了，
@@ -1685,12 +1703,10 @@ pub fn from_server_config_with_roots(
             //    不是「槽里有东西就发」—— 用户装个第三方 http MCP 也装了 dgc 槽时，
             //    绝不能把登录凭据发给它（leevirs 25590 ②）。
             if server.dgc_credential {
-                let src = crate::credentials::current_bearer_source().ok_or_else(|| {
-                    // 槽没装 ⇒ 发请求前就失败，绝不退化成匿名 401（③）。
-                    HttpTransport::credential_failure(&CredentialError::NotAvailable(
-                        "没有装好的 DGC 凭据源".to_string(),
-                    ))
-                })?;
+                // 槽没装 ⇒ 发请求前就失败，绝不退化成匿名 401（③）。
+                // ⚠️ 走「槽没装」自己的文案，不是「取票失败」那条（#1657 尾巴，leevirs 25599）。
+                let src = crate::credentials::current_bearer_source()
+                    .ok_or_else(HttpTransport::credential_slot_missing)?;
                 t = t.with_credential(Some(src));
             }
             Ok(Box::new(t))
