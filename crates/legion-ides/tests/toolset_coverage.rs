@@ -746,3 +746,45 @@ fn agent_tools_need_admin() {
         );
     }
 }
+
+/// `send_msg` 的 schema 里必须有 `attachments`，而且它**不许**在 `required` 里。
+///
+/// 成对的两半：
+/// - 在 `properties` 里 ⇒ 模型看得见（看不见就永远不知道能带附件）
+/// - **不在** `required` 里 ⇒ 不带附件的信照发（#1336 阶段 F 是可选能力）
+///
+/// ⚠️ 跟 `expects_reply` 那条正好相反 —— 那个是必填（不问就会丢决策），
+///    这个是可选（没有它才是「普通的信」）。
+#[test]
+fn send_msg_schema_exposes_optional_attachments() {
+    let home = std::env::temp_dir().join(format!("legion-coverage-f-{}", std::process::id()));
+    let set = legion_toolset(ToolDeps::new(full_scope(&home)));
+    let spec = set
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "send_msg")
+        .expect("send_msg 该在工具表里");
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&spec.parameters).expect("parameters 必须是合法 JSON");
+
+    let prop = schema
+        .get("properties")
+        .and_then(|p| p.get("attachments"))
+        .unwrap_or_else(|| panic!("schema 里没有 attachments —— agent 看不见这个参数：{schema}"));
+    assert_eq!(
+        prop.get("type").and_then(|t| t.as_str()),
+        Some("array"),
+        "它得是 array：{prop}"
+    );
+
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        !required.contains(&"attachments"),
+        "attachments 是**可选**的 —— 放进 required 等于逼每封信都表态带不带附件：{required:?}"
+    );
+}
