@@ -60,6 +60,8 @@ fn 只回401的server(prm: &'static str) -> String {
 
 fn cfg(id: &str, url: &str) -> McpServerConfig {
     McpServerConfig {
+        dgc_credential: false,
+
         id: id.to_string(),
         name: id.to_string(),
         enabled: true,

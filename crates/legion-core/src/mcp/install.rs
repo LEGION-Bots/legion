@@ -79,6 +79,10 @@ pub struct InstallRequest {
     /// | IPC（人） | 界面选的 | 人本来就有全权 |
     pub owner: Option<String>,
     pub transport: McpTransport,
+    /// ⭐ 装的是不是 dgc 自营 MCP（#1657）—— 带标记的 registry 条目安装时为 true。
+    /// 默认 false；落进 toml（`dgc_credential`），重启后读回来。
+    #[serde(default)]
+    pub dgc_credential: bool,
 }
 
 /// 装成了。
@@ -469,6 +473,8 @@ pub fn install(
         //    以后要支持「人装的时候顺手划掉几个工具」，在这里加一个字段即可。
         tools_filter: Default::default(),
         owner: req.owner.clone(),
+        // ⭐ dgc 标记跟着安装请求走（registry 带标记的条目带 true）
+        dgc_credential: req.dgc_credential,
         transport: req.transport,
     };
 
@@ -938,6 +944,8 @@ mod tests {
 
     fn stdio_req(short: &str, owner: Option<&str>) -> InstallRequest {
         InstallRequest {
+            dgc_credential: false,
+
             short: short.into(),
             name: None,
             owner: owner.map(String::from),
@@ -968,6 +976,8 @@ mod tests {
 
             let id = qualify(short, owner);
             let cfg = McpServerConfig {
+                dgc_credential: false,
+
                 enabled: true,
                 id: id.clone(),
                 name: short.into(),
@@ -1097,6 +1107,8 @@ mod tests {
         let mgr = Arc::new(Mutex::new(McpManager::new()));
 
         let req = InstallRequest {
+            dgc_credential: false,
+
             short: "probe-nosecret".into(),
             name: None,
             owner: None,
@@ -1142,6 +1154,8 @@ mod tests {
         std::fs::write(secrets.join("probe-token"), "REAL-VALUE-123").unwrap();
 
         let req = InstallRequest {
+            dgc_credential: false,
+
             short: "probe-expand".into(),
             name: None,
             owner: None,
@@ -1508,6 +1522,8 @@ mod remove_tests {
     fn install_one(roots: &Roots, short: &str, owner: Option<&str>) -> Arc<Mutex<McpManager>> {
         let mgr = Arc::new(Mutex::new(McpManager::new()));
         let req = InstallRequest {
+            dgc_credential: false,
+
             short: short.into(),
             name: None,
             owner: owner.map(String::from),
@@ -1650,6 +1666,8 @@ mod remove_tests {
         mgr.lock()
             .unwrap()
             .register(McpServerConfig {
+                dgc_credential: false,
+
                 enabled: true,
                 id: "ghost".into(),
                 name: "幽灵".into(),
@@ -1696,6 +1714,8 @@ mod remove_tests {
 
         // 再装一次同名
         let req = InstallRequest {
+            dgc_credential: false,
+
             short: "re".into(),
             name: None,
             owner: None,

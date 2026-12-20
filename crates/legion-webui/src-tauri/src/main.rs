@@ -3561,7 +3561,11 @@ fn main() {
     // 线程由 core 开（`spawn_start_all`）—— 壳不写后台线程（铁律 2）。
     //
     // ⚠️ 起不来**不阻塞**：坏 server 落 `failed` 打日志，其余照常起。
-    let _ = legion_core::mcp::spawn_start_all(Arc::clone(&mcp));
+    //
+    // ⭐⭐ #1657：spawn 刻意放到下面装完 BearerSource 槽之后 ——
+    //    `start_all` 在后台线程里同步连 dgc MCP，若槽没装就连接，dgc server
+    //    会当场报「没有装好的凭据源」→ 装完就 Failed。所以必须先装槽再 spawn。
+    //    （见下面账户装配块末尾的 spawn 调用。）
 
     // ⭐⭐ **账户数据源**（余额那半段）—— 界面和 `legion_account` 工具共用。
     //
@@ -3583,9 +3587,18 @@ fn main() {
         match DgcAccount::from_env() {
             Ok(dgc) => {
                 let signed_in = dgc.is_signed_in();
-                legion_core::domain::account::install_source(Arc::new(dgc));
+                // ⭐⭐ #1657：**同一个 Arc 装两个槽** —— 余额那半段用 AccountSource，
+                //    MCP 注入那半段用 BearerSource，两者必须是同一实例（共享
+                //    single-flight refresh + TTL 缓存），不能各 new 一个 DgcAccount。
+                let dgc: Arc<DgcAccount> = Arc::new(dgc);
+                legion_core::domain::account::install_source(
+                    dgc.clone() as Arc<dyn legion_core::domain::account::AccountSource>
+                );
+                legion_core::credentials::install_bearer_source(
+                    dgc.clone() as Arc<dyn legion_core::credentials::BearerSource>
+                );
                 eprintln!(
-                    "[account] 账户数据源已装上（{}）",
+                    "[account] 账户数据源 + MCP BearerSource 已装上（{}）",
                     if signed_in {
                         "已登录"
                     } else {
@@ -3599,6 +3612,9 @@ fn main() {
             }
         }
     }
+
+    // ⭐ 装完槽了，现在才让后台线程去连（#1657，见上面 spawn 处的说明）。
+    let _ = legion_core::mcp::spawn_start_all(Arc::clone(&mcp));
 
     // ⚠️ **在 `roots` 被 move 进 `PlatformState` 之前取出来**（那是 1730 行）。
     //    取一次，别在下面各处重复 `Roots::detect()` ——
@@ -4863,6 +4879,8 @@ mod mcp_view_tests {
 
     fn cfg(owner: Option<&str>) -> McpServerConfig {
         McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(str::to_string),
             enabled: true,
             id: "x.y".into(),

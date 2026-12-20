@@ -33,6 +33,8 @@ fn server(id: &str, log: &std::path::Path, max_starts: Option<u32>) -> McpServer
         env.push(("LEGION_FIXTURE_MAX_STARTS".to_string(), n.to_string()));
     }
     McpServerConfig {
+        dgc_credential: false,
+
         owner: None,
         tools_filter: Default::default(),
         enabled: true,

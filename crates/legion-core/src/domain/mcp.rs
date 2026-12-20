@@ -251,6 +251,18 @@ pub struct McpServerConfig {
     /// 它必须来自 `LegionScope`（构造时绑定，agent 不能自称，跟 uid 同构）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+
+    /// ⭐ **这个 server 要不要注入 dgc 登录凭据**（#1657）。
+    ///
+    /// 只有 `true` 时 transport 才去全局 BearerSource 槽里现取票、注进
+    /// `X-DGC-Credential` 头。**默认 `false`** —— 第三方 http MCP 绝不因为
+    /// 用户装了 dgc 槽就把登录凭据发出去（leevirs 25590 ②）。
+    ///
+    /// toml 里写 `dgc_credential = true`（snake_case）；本结构带
+    /// `rename_all = "camelCase"`，所以 IPC / JSON 侧自动是 `dgcCredential`。
+    /// 这是跨版本契约（≤0.9.0 读到这个键会加载失败），发版顺序见 issue。
+    #[serde(default)]
+    pub dgc_credential: bool,
 }
 
 /// `enabled` 的缺省值 —— **`true`**。
@@ -1177,6 +1189,8 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let cfg = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -1192,6 +1206,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), cfg);
 
         let http = McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,

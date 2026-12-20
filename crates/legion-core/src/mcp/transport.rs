@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::credentials::{BearerSource, CredentialError};
 use crate::domain::mcp::{McpError, McpTransport};
 
 /// 读线程往上送的一条东西（#857）。
@@ -1023,6 +1024,13 @@ pub const HTTP_TIMEOUT_CONNECT: Duration = Duration::from_secs(10);
 /// 而它又远小于 120s —— 卡住的解析不会拖住那把全局 MCP 锁。
 pub const HTTP_TIMEOUT_RESOLVE: Duration = Duration::from_secs(10);
 
+/// dgc 自营 MCP 的自定义鉴权头名（#1657，煊拍板定值，issue 评论 25589）。
+///
+/// ⚠️ 这是**跨版本契约**：已装客户端都发这个名字，dgc 侧 `get_principal` 读它，
+/// 改名要改所有已装客户端。匹配时按 HTTP 头名大小写不敏感（`eq_ignore_ascii_case`），
+/// 但源码 / 文档里写出来的字面量**只此一处**。
+pub const DGC_CREDENTIAL_HEADER: &str = "X-DGC-Credential";
+
 /// 远程，走 Streamable HTTP。
 ///
 /// ⚠️ **响应可能是 SSE** —— 实测官方参考 server 回的是
@@ -1049,6 +1057,13 @@ pub struct HttpTransport {
     /// 但这条连接还在用旧的那把」—— 日志上写着刷新成功，行为上一直 401。
     /// ⇒ 存**句柄**，每次发请求现读（[`Self::apply_headers`]）。
     auth: Option<Arc<crate::mcp::oauth::session::OAuthSession>>,
+    /// ⭐ dgc 自营 MCP 的现取凭据（#1657）。走 `X-DGC-Credential`，跟 `auth` 那条
+    /// OAuth 的 `Authorization` **互不相干** —— `post()` 里 401→refresh→重发 的专属
+    /// 逻辑保持原样，dgc 这条独立注入。`None` = 这个 server 不用 dgc 凭据。
+    ///
+    /// 同样是**句柄现读**：dgc 的 access_token 会在一次连接期间刷新，不能拼进
+    /// 构造时的 `headers`（那是定值，刷新后这条连接会一直用旧票）。
+    credential: Option<Arc<dyn BearerSource>>,
 }
 
 impl HttpTransport {
@@ -1122,6 +1137,7 @@ impl HttpTransport {
             agent,
             timeout,
             auth: None,
+            credential: None,
         }
     }
 
@@ -1134,6 +1150,14 @@ impl HttpTransport {
         self
     }
 
+    /// 挂上 dgc 现取凭据（builder）—— 让这条连接用 [`DGC_CREDENTIAL_HEADER`] 注入 fresh token。
+    ///
+    /// ⚠️ 跟 [`Self::with_auth`] 是两条独立的头：OAuth 仍走 `Authorization`，dgc 走自定义头。
+    pub fn with_credential(mut self, credential: Option<Arc<dyn BearerSource>>) -> Self {
+        self.credential = credential;
+        self
+    }
+
     /// 发给 server 的公共头。
     ///
     /// ⚠️ `Accept` **两个都要写**（实测：只写 `application/json` 会被拒）——
@@ -1141,18 +1165,56 @@ impl HttpTransport {
     ///
     /// 泛型 `B`：`ureq` 的 `RequestBuilder` 是 typestate 的
     /// （`post()` 给 `RequestBuilder<WithBody>`）；`header()` 返回 `Self` ⇒ 泛型能穿过去。
-    fn apply_headers<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    ///
+    /// # ⚠️ 返回 `Result`（#1657 ①）
+    ///
+    /// dgc 凭据取不到时**必须在这里失败**，绝不能退化成「不带头照发」——
+    /// 那会变成匿名请求 ⇒ 服务端 401 ⇒ 用户一头雾水（他明明登录了）。
+    /// 调用方 [`Self::post_once`] 拿到 `Err` 后**一次都不发**。
+    fn apply_headers<B>(
+        &self,
+        req: ureq::RequestBuilder<B>,
+    ) -> Result<ureq::RequestBuilder<B>, McpError> {
         let mut req = req
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
-        // ⭐ 每次请求**现读** Bearer —— 刷过之后这里立刻拿到新值（见 `auth` 字段的说明）。
-        //    同时挡住一条很隐蔽的错：配置里已经手写了 `Authorization`，这里再叠一个
-        //    ⇒ 两个头。所以手写的那个在下面循环里**跳过**，以后者为准。
-        if let Some(token) = self.auth.as_ref().and_then(|a| a.bearer()) {
+
+        // ── OAuth：现读 Bearer（#1058 专属逻辑，一字不改）──
+        // 同时挡住一条隐蔽的错：配置里手写了 `Authorization`，这里再叠一个 ⇒ 两个头。
+        // 判据用「这次**确实注入了**」（见下面 for 循环），不是「有源」—— Exactly
+        // leevirs ④：有源但 bearer 拿不到时不该把手写头也吞掉。
+        let oauth_injected = if let Some(token) = self.auth.as_ref().and_then(|a| a.bearer()) {
             req = req.header("Authorization", &format!("Bearer {token}"));
-        }
+            true
+        } else {
+            false
+        };
+
+        // ── dgc：现读 X-DGC-Credential（#1657，跟 OAuth 两条头互不相干）──
+        let dgc_injected = match self.credential.as_ref() {
+            Some(source) => match source.bearer() {
+                // 三态之一：拿到票 ⇒ 注入头，这次确实注入了。
+                Ok(Some(token)) => {
+                    req = req.header(DGC_CREDENTIAL_HEADER, &token);
+                    true
+                }
+                // 三态之二：源主动选择匿名 ⇒ 不注入，也不吞掉配置里手写的同名头。
+                Ok(None) => false,
+                // 三态之三：取票失败 ⇒ **发请求前**失败（文案见 credential_failure）。
+                Err(e) => return Err(Self::credential_failure(&e)),
+            },
+            None => false,
+        };
+
         for (k, v) in &self.headers {
-            if self.auth.is_some() && k.eq_ignore_ascii_case("authorization") {
+            // ⭐ 判据是「这次确实注入了这个头」，不是「有源」
+            //    （leevirs 评审信第 ④ 条 / issue 评论 25585「还有几件小的」那条）。
+            //    头名字符串只留一处：OAuth 的字面量还是 "authorization"（那是 OAuth 的，
+            //    不归本 issue 改），dgc 的走常量。
+            if oauth_injected && k.eq_ignore_ascii_case("authorization") {
+                continue;
+            }
+            if dgc_injected && k.eq_ignore_ascii_case(DGC_CREDENTIAL_HEADER) {
                 continue;
             }
             req = req.header(k, v);
@@ -1160,7 +1222,31 @@ impl HttpTransport {
         if let Some(s) = &self.session {
             req = req.header("mcp-session-id", s);
         }
-        req
+        Ok(req)
+    }
+
+    /// 取 dgc 凭据失败的定稿文案（#1657 待定死那条，cet 定稿）。
+    ///
+    /// 判据（leevirs 25585 ② + 煊）：让用户看懂「请重新登录」这层意思，且**绝不说成
+    /// 「请连 OAuth」**——用 [`McpError::Transport`] 而不是 `NeedsAuth`，否则面板会画
+    /// 一个不存在的 OAuth「连接」按钮（③）。同时明确「请求没发出」，免得用户以为是
+    /// server 挂了。`CredentialError` 的两种变体文案都带上去，不丢原始原因。
+    fn credential_failure(e: &CredentialError) -> McpError {
+        McpError::Transport(format!(
+            "这个 MCP 需要 DGC 登录凭据，但现在取不到：{e}。请求没有发出（不是匿名 401）。\
+             请到设置页重新登录 DGC 账号后重试；确认已登录仍报则是服务/网络问题，稍后再试。"
+        ))
+    }
+
+    /// dgc 连接被服务端 401 拒了的文案（#1657 ③）。
+    ///
+    /// 用 [`McpError::Transport`] 而非 `NeedsAuth`：告诉用户「登录态可能对不上了，
+    /// 去重新登录 DGC」，而不是把他引去点那个不存在的 OAuth「连接」按钮。
+    fn dgc_rejected_message(code: u16) -> McpError {
+        McpError::Transport(format!(
+            "HTTP {code}：DGC 凭据被这个 MCP server 拒绝了。多半是登录态失效了——\
+             请到设置页重新登录 DGC 账号后重试（这不是 OAuth 授权入口）。"
+        ))
     }
 
     /// 发一次，**带一层 OAuth 刷新**（#1058 阶段 2）。
@@ -1229,7 +1315,11 @@ impl HttpTransport {
     ) -> Result<(Option<String>, String), (u16, McpError)> {
         // ⚠️ `self.agent.post()`，不是 `ureq::post()` —— 后者走全局默认 agent，
         //    配不了 timeout（#812）。
-        let req = self.apply_headers(self.agent.post(&self.url));
+        // ⚠️ 凭据取不到 ⇒ 这里就返回，**一次请求都不发**（#1657 ①）。
+        //    code=0 表示「没走到 HTTP」——post() 的 401 刷新分支不会误触发。
+        let req = self
+            .apply_headers(self.agent.post(&self.url))
+            .map_err(|e| (0, e))?;
         let mut res = req
             .send(body.to_string().as_str())
             .map_err(|e| (0, self.classify(e)))?;
@@ -1251,8 +1341,20 @@ impl HttpTransport {
 
             // ⭐ 审计：**只对 401 记**。这是鉴权那本账；500 / 403 有自己的错误链，
             //    混进来会让「这条日志说明登录有问题」这个读法失效。
+            //
+            // ⚠️ 审计只属于 OAuth（#1237 ①）—— dgc 这条连接没有 OAuth 会话，
+            //    `audit_rejected` 内部会自己 `return`（见那里的 `let Some(auth) else`）。
             if code == 401 {
                 self.audit_rejected(www.as_deref(), code, after_refresh);
+            }
+
+            // ⭐⭐ #1657 ③：dgc 注入的连接收到 401 时，**即使挑战头带 resource_metadata
+            //    也不许落 NeedsAuth** —— 那会让面板画「连接」按钮走 OAuth 授权，
+            //    而 dgc 自营 MCP 根本没有那条 OAuth 入口（不存在的按钮）。
+            //    分叉按「这条路挂了 dgc 凭据」判定，不碰 OAuth 那条 status_error。
+            //    （ten 侧约定 dgc 401 不回 resource_metadata；这条是 transport 侧双保险。）
+            if code == 401 && self.credential.is_some() {
+                return Err((code, Self::dgc_rejected_message(code)));
             }
             return Err((code, Self::status_error(code, www.as_deref())));
         }
@@ -1577,10 +1679,23 @@ pub fn from_server_config_with_roots(
     })?;
 
     match &server.transport {
-        McpTransport::Http { url, headers } => Ok(Box::new(
-            HttpTransport::new(url, headers.clone()).with_auth(auth),
-        )),
-        // 其余传输类型跟 OAuth 无关 —— 原样走老路。
+        McpTransport::Http { url, headers } => {
+            let mut t = HttpTransport::new(url, headers.clone()).with_auth(auth);
+            // ⭐⭐ #1657 ④：只有标了 dgc 的 server 才去槽里取凭据。
+            //    不是「槽里有东西就发」—— 用户装个第三方 http MCP 也装了 dgc 槽时，
+            //    绝不能把登录凭据发给它（leevirs 25590 ②）。
+            if server.dgc_credential {
+                let src = crate::credentials::current_bearer_source().ok_or_else(|| {
+                    // 槽没装 ⇒ 发请求前就失败，绝不退化成匿名 401（③）。
+                    HttpTransport::credential_failure(&CredentialError::NotAvailable(
+                        "没有装好的 DGC 凭据源".to_string(),
+                    ))
+                })?;
+                t = t.with_credential(Some(src));
+            }
+            Ok(Box::new(t))
+        }
+        // 其余传输类型跟 OAuth / dgc 凭据都无关 —— 原样走老路。
         other => from_config_with_timeout(other, stdio_call_timeout),
     }
 }

@@ -54,6 +54,8 @@ fn probe_manager(id: &str) -> (Arc<Mutex<legion_core::McpManager>>, Vec<String>)
         .lock()
         .unwrap()
         .register(McpServerConfig {
+            dgc_credential: false,
+
             owner: Some("t1".to_string()),
             enabled: true,
             id: id.to_string(),

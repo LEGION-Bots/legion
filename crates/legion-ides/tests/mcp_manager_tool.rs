@@ -484,6 +484,8 @@ async fn 停用的_server_不能_attach() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             // ⚠️ 这里是全场唯一的 `false`
@@ -535,6 +537,8 @@ async fn 没有_agent_身份时_attach_报错() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -649,6 +653,8 @@ fn start_probe(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -710,6 +716,8 @@ async fn list_没起来的_server_三个字段都是_null() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             tools_filter: Default::default(),
             enabled: true,
@@ -773,6 +781,8 @@ fn register_public_switchable(manager: &Arc<Mutex<McpManager>>, id: &str, enable
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: None,
             enabled,
             id: id.to_string(),
@@ -953,6 +963,8 @@ fn register_private(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&s
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(String::from),
             enabled: true,
             id: id.to_string(),
@@ -985,6 +997,8 @@ fn register_private_runnable(manager: &Arc<Mutex<McpManager>>, id: &str, owner: 
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(String::from),
             enabled: true,
             id: id.to_string(),
@@ -1173,6 +1187,8 @@ fn register_owned(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&str
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(String::from),
             enabled: true,
             id: id.to_string(),
@@ -1456,6 +1472,8 @@ async fn attach_别人的完整id要说清是别人的() {
     {
         let mut m = manager.lock().unwrap();
         let cfg = legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             enabled: true,
             id: "t2.gitea".to_string(),
             name: "t2 的 gitea".to_string(),
@@ -1644,6 +1662,8 @@ fn register_probe(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some("t1".to_string()),
             enabled: true,
             id: id.to_string(),
@@ -2061,6 +2081,8 @@ fn register_probe_owned(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: owner.map(String::from),
             enabled: true,
             id: id.to_string(),
@@ -2179,6 +2201,8 @@ fn 起一个_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some(owner.to_string()),
             enabled: true,
             id: id.to_string(),
@@ -2377,6 +2401,8 @@ fn 起一个会挂住的_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some(owner.to_string()),
             enabled: true,
             id: id.to_string(),
@@ -2427,6 +2453,8 @@ fn 起一个会挂住的_server_带标记(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some(owner.to_string()),
             enabled: true,
             id: id.to_string(),
@@ -2785,6 +2813,8 @@ fn 起一个被停用的_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            dgc_credential: false,
+
             owner: Some(owner.to_string()),
             enabled: false,
             id: id.to_string(),

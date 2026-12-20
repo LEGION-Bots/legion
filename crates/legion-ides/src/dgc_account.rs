@@ -48,7 +48,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use legion_core::credentials::{CredentialError, CredentialSource, LlmCredentials};
+use legion_core::credentials::{BearerSource, CredentialError, CredentialSource, LlmCredentials};
 // ⚠️ 充值相关类型从 core 引（#655）—— 形状在 core 定，这里只做 HTTP。
 use legion_core::domain::account::{OrderStatus, PaymentError, PaymentOrder, PaymentPlan};
 
@@ -1867,6 +1867,34 @@ impl CredentialSource for DgcAccount {
             api_key: api_key.to_string(),
             base_url,
         })
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
+// BearerSource —— 给 MCP HTTP transport 现取 dgc 访问票（#1657）
+// ─────────────────────────────────────────────────────────────
+
+impl BearerSource for DgcAccount {
+    /// 现取 fresh dgc access_token，注入 `X-DGC-Credential`。
+    ///
+    /// ⚠️ 直接复用 [`Self::access_token`] 的 single-flight refresh + TTL 缓存 ——
+    /// **不再加一层缓存**（煊定的是 fresh，`DgcAccount` 自己就是唯一事实源）。
+    ///
+    /// 错误映射跟上面 `CredentialSource::llm_credentials` 同源（`access_token()`
+    /// 是同一把入口）：没登录 / refresh 失效 = `NotAvailable`（用户该重新登录），
+    /// 网络 / 5xx / 没配 base_url = `Failed`（不是用户能修的）。
+    /// transport 拿到 `Err` 会在**发请求前**失败，绝不退化成匿名请求。
+    fn bearer(&self) -> Result<Option<String>, CredentialError> {
+        match self.access_token() {
+            Ok(token) => Ok(Some(token)),
+            Err(DgcError::NotLoggedIn) => Err(CredentialError::NotAvailable(
+                "还没登录 DGC 账号".to_string(),
+            )),
+            Err(DgcError::Unauthorized(why)) => Err(CredentialError::NotAvailable(format!(
+                "登录态已失效（{why}）"
+            ))),
+            Err(other) => Err(CredentialError::Failed(other.to_string())),
+        }
     }
 }
 
