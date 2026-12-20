@@ -410,3 +410,332 @@ fn 烧过之后信还读得到_只少了正文() {
         "投递回执还在 ⇒ 它该留在收件箱列表里"
     );
 }
+
+// ═══════════════════ blob 附件到期（#1678） ═══════════════════
+//
+// 判据是**文件层**的：按 `blob_path` 分组，按**最晚**那封信的 `created_at` 算。
+// 到期 → 所有指向它的行 `storage='gone'` + `blob_path=NULL` → 文件删掉。
+// ⚠️ 根是**注入**的（`RetentionConfig::blob_root`）—— 全指到临时目录。
+
+use std::path::{Path, PathBuf};
+
+/// 独占的附件根（并行的测试各用各的）。
+fn fresh_root(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("legion-blob-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// 在根下写一个 blob 文件，返回**相对**的 `blob_path`（`<日期>/legion-mail-…`）。
+fn put_blob(root: &Path, day: &str, name: &str) -> String {
+    let dir = root.join(day);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), b"bytes").unwrap();
+    format!("{day}/{name}")
+}
+
+/// 发一封带 blob 附件的信。`out = true` ⇒ 出站。
+fn mail_with_blob(db: &Db, blob_path: &str, out: bool) -> String {
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a("xiaoyue@legion.local"),
+        "带附件的信",
+    );
+    m.body_text = Some("正文".to_string());
+    m.recipients = vec![NewRecipient::to(a("ade@legion.local"))];
+    m.attachments = vec![NewAttachment {
+        filename: Some("一张图".to_string()),
+        mime: Some("image/jpeg".to_string()),
+        storage: AttachStorage::Blob {
+            path: blob_path.to_string(),
+            size: 5,
+        },
+    }];
+    if out {
+        m.direction = Direction::Out;
+        m.origin = PostOrigin::Fresh;
+    }
+    post(db, m).unwrap().message_id
+}
+
+/// 打开 blob 清扫的清扫器（根注入进去）。
+fn blob_sweeper(root: &Path, ttl_days: i64) -> Sweeper {
+    Sweeper::new(RetentionConfig {
+        attach_ttl_secs: Some(ttl_days * DAY),
+        blob_root: Some(root.to_path_buf()),
+        ..Default::default()
+    })
+}
+
+/// `(storage, blob_path, gone_at)`
+fn att_row(db: &Db, message_id: &str) -> (String, Option<String>, Option<String>) {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT storage, blob_path, gone_at FROM mail_attachment
+              WHERE message_id = ?1 ORDER BY rowid LIMIT 1",
+            params![message_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+// ───────── 判据 1：文件层、取最晚 ─────────
+
+#[test]
+fn blob_到期按最晚那封信算_老信到期不删文件() {
+    let db = fresh();
+    let root = fresh_root("newest");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-1-0.jpg");
+
+    // 夹具照真库那对形状：`in` 老 + `out` 新，共享一个 blob_path（引用式共享是真数据）
+    let old = mail_with_blob(&db, &rel, false);
+    age(&db, &old, 40 * DAY);
+    deliver(&db, &old);
+    let new = mail_with_blob(&db, &rel, true);
+    age(&db, &new, 2 * DAY);
+    deliver(&db, &new);
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blobs_gone, 0, "按最晚那封算：还没到期：{r:?}");
+    assert_eq!(r.files_removed, 0, "{r:?}");
+    assert!(root.join(&rel).is_file(), "⚠️ 老信到期 ≠ 文件到期");
+    assert_eq!(att_row(&db, &old).0, "blob");
+    assert_eq!(att_row(&db, &new).0, "blob");
+}
+
+#[test]
+fn blob_出站行也算活引用_方向不筛() {
+    // 不数出站行 ⇒ 出站行指着被删的文件 ⇒ 悬空
+    let db = fresh();
+    let root = fresh_root("out");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-2-0.jpg");
+    let out = mail_with_blob(&db, &rel, true);
+    age(&db, &out, 40 * DAY);
+    deliver(&db, &out);
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blobs_gone, 1, "出站的 blob 到期也算到期：{r:?}");
+    assert!(!root.join(&rel).exists());
+    assert_eq!(att_row(&db, &out).0, "gone");
+}
+
+// ───────── 判据 2：到期 ─────────
+
+#[test]
+fn blob_到期_文件没了_所有指向它的行_gone_且清掉_blob_path() {
+    let db = fresh();
+    let root = fresh_root("expire");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-3-0.jpg");
+    let a_id = mail_with_blob(&db, &rel, false);
+    let b_id = mail_with_blob(&db, &rel, true);
+    for id in [&a_id, &b_id] {
+        age(&db, id, 40 * DAY);
+        deliver(&db, id);
+    }
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blobs_gone, 2, "两行都改 gone：{r:?}");
+    assert_eq!(r.files_removed, 1, "⚠️ 行数 ≠ 文件数：{r:?}");
+    assert!(!root.join(&rel).exists(), "文件该删了");
+    for id in [&a_id, &b_id] {
+        let (storage, path, gone_at) = att_row(&db, id);
+        assert_eq!(storage, "gone", "{id}");
+        assert_eq!(
+            path, None,
+            "⚠️ blob_path 必须清 —— 否则给 agent 一条走不通的路径"
+        );
+        assert!(gone_at.is_some(), "gone_at 记下附件离开的时刻：{id}");
+    }
+}
+
+// ───────── 判据 3：queued 保护 ─────────
+
+#[test]
+fn blob_还有_queued_的信就整组不删() {
+    let db = fresh();
+    let root = fresh_root("queued");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-4-0.jpg");
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    // ⚠️ 不 deliver：收件行还是 queued ⇒ 还没人读过 ⇒ 不许删
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+    assert_eq!(r.blobs_gone, 0, "{r:?}");
+    assert!(r.is_noop(), "{r:?}");
+    assert!(root.join(&rel).is_file());
+    assert_eq!(att_row(&db, &id).0, "blob");
+
+    // 投出去之后，它才进 TTL 的射程
+    deliver(&db, &id);
+    let r2 = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+    assert_eq!(r2.blobs_gone, 1, "{r2:?}");
+    assert_eq!(att_row(&db, &id).0, "gone");
+}
+
+// ───────── 判据 4：根不存在 ⇒ 跳过（一行都不改） ─────────
+
+#[test]
+fn 根不存在或拿不到_这一轮跳过_blob_清扫_一行都不改() {
+    let db = fresh();
+    let root = fresh_root("noroot");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-5-0.jpg");
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    deliver(&db, &id);
+
+    // ① 根指到一个**不存在**的目录
+    let missing = blob_sweeper(&root.join("no-such-dir"), 30);
+    let r = missing.sweep(&db, epoch_now()).unwrap();
+    assert!(
+        r.blob_skipped_no_root,
+        "根不存在要说出来（跟「烧了 0 行」是两件事）"
+    );
+    assert_eq!(r.blobs_gone, 0, "{r:?}");
+    assert_eq!(r.files_removed, 0, "{r:?}");
+    assert_eq!(att_row(&db, &id).0, "blob", "⚠️ 一行都不许改");
+    assert!(root.join(&rel).is_file());
+
+    // ② 根本来就没有（`blob_root: None`）
+    let none = Sweeper::new(RetentionConfig {
+        attach_ttl_secs: Some(30 * DAY),
+        ..Default::default()
+    });
+    let r2 = none.sweep(&db, epoch_now()).unwrap();
+    assert!(r2.blob_skipped_no_root);
+    assert_eq!(r2.blobs_gone, 0);
+    assert_eq!(att_row(&db, &id).0, "blob");
+}
+
+// ───────── 判据 5：脏数据不 panic ─────────
+
+#[test]
+fn blob_行缺_blob_path_不_panic_也不误删() {
+    let db = fresh();
+    let root = fresh_root("nullpath");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-6-0.jpg");
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    deliver(&db, &id);
+    // 打成脏数据：storage='blob' 但 blob_path 是 NULL
+    db.with(|c| {
+        c.execute(
+            "UPDATE mail_attachment SET blob_path = NULL WHERE message_id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blobs_gone, 0, "没路径的挑不出来：{r:?}");
+    assert!(root.join(&rel).is_file(), "不许拿空路径去删东西");
+}
+
+// ───────── 判据 7：失败方向 ─────────
+
+/// 让 `path` 删不掉：**在它的位置放一个目录**。
+///
+/// 为什么不用「只读文件」：实测（Windows）`set_readonly(true)` 之后
+/// `std::fs::remove_file` 照样删掉了（现代 std 对只读文件会自己清位）；
+/// Unix 上 unlink 看的是**目录**的写位，跟文件权限位无关。
+/// 「那个位置是个目录」两种平台上 `remove_file` 都失败 —— 同一条夹具、同一个断言。
+fn block_path(path: &Path) {
+    std::fs::remove_file(path).unwrap();
+    std::fs::create_dir(path).unwrap();
+}
+
+/// 放回「那里又是个普通文件了」（模拟锁松开）。
+fn unblock_path(path: &Path) {
+    std::fs::remove_dir(path).unwrap();
+    std::fs::write(path, b"bytes").unwrap();
+}
+
+#[test]
+fn 删文件失败_行已经_gone_不留悬空路径_下一轮孤儿回收收走() {
+    let db = fresh();
+    let root = fresh_root("faildel");
+    // 日期目录得**早于 cutoff 日**（本地时区）：孤儿回收按日期目录挑
+    let rel = put_blob(&root, "2026-01-01", "legion-mail-7-0.jpg");
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    deliver(&db, &id);
+
+    let abs = root.join(&rel);
+    block_path(&abs);
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blobs_gone, 1, "行该先改 gone：{r:?}");
+    assert_eq!(r.files_removed, 0, "文件删不掉：{r:?}");
+    assert!(r.files_failed >= 1, "删失败要数出来：{r:?}");
+    let (storage, path, gone_at) = att_row(&db, &id);
+    assert_eq!(storage, "gone");
+    assert_eq!(path, None, "⚠️ 不能留下一条指向不存在文件的路径");
+    assert!(gone_at.is_some());
+    assert!(abs.is_dir(), "那里还占着（等下一轮）");
+
+    // 下一轮：锁松开了 ⇒ 孤儿回收按日期目录 + 前缀把它收走
+    unblock_path(&abs);
+    let r2 = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+    assert_eq!(r2.blobs_gone, 0, "行已经 gone 了：{r2:?}");
+    assert_eq!(r2.orphans_removed, 1, "孤儿回收该收走它：{r2:?}");
+    assert_eq!(r2.files_removed, 1, "{r2:?}");
+    assert!(!abs.exists());
+}
+
+// ───────── 判据 8：越界 ─────────
+
+#[test]
+fn blob_path_越界_不删_也不碰根外的文件() {
+    let db = fresh();
+    let root = fresh_root("escape");
+    // 根外（根的上一级）放一个文件，blob_path 用 `..` 指它
+    let outside = root.parent().unwrap().join("legion-mail-evil.jpg");
+    std::fs::write(&outside, b"evil").unwrap();
+    let rel = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    deliver(&db, &id);
+
+    let r = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+
+    assert_eq!(r.blob_paths_rejected, 1, "越界要报出来：{r:?}");
+    assert_eq!(r.files_removed, 0, "{r:?}");
+    assert!(outside.is_file(), "⚠️ 根外的文件一个字节都不许动");
+    let _ = std::fs::remove_file(&outside);
+}
+
+// ───────── 判据 10：幂等 ─────────
+
+#[test]
+fn blob_扫两遍跟扫一遍一样() {
+    let db = fresh();
+    let root = fresh_root("idem");
+    let rel = put_blob(&root, "2026-12-20", "legion-mail-8-0.jpg");
+    let id = mail_with_blob(&db, &rel, false);
+    age(&db, &id, 40 * DAY);
+    deliver(&db, &id);
+
+    let s = blob_sweeper(&root, 30);
+    let now = epoch_now();
+    let first = s.sweep(&db, now).unwrap();
+    let second = s.sweep(&db, now).unwrap();
+
+    assert_eq!(first.blobs_gone, 1, "{first:?}");
+    assert_eq!(
+        second.blobs_gone, 0,
+        "第二遍挑不到（blob_path 已经是 NULL）：{second:?}"
+    );
+    assert_eq!(second.files_removed, 0, "{second:?}");
+    assert!(second.is_noop(), "{second:?}");
+}

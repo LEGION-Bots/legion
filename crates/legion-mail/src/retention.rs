@@ -41,7 +41,35 @@
 //! | `body_storage = 'ref'` | 源头有箱子（IMAP / Gitea）。本来就不该我存，也轮不到我焚 |
 //! | `body_storage = 'gone'` | 已经烧过了。幂等靠它 |
 //! | 还有收件行是 `queued` 的 | **还没人读过**。烧掉 = 让别人没读到的话消失，而且没人知道 |
-//! | 附件里 `storage = 'blob'` 的 | 字节在**盘上**不在库里。只烧指针不删文件 ⇒ 留一个永远找不回来的孤儿，比不烧更坏。等有 file store 的归属规则再说 |
+//! | 附件里 `storage = 'inline'` 的 | 字节在**库里**，烧了就真没了 |
+//!
+//! ⚠️ **2026-12-20 起（#1678）这张表里多了一行，原来的第五行也改了**：
+//! `storage = 'blob'` 的**不再是「绝不烧」** —— 字节在盘上，现在有自己的到期路径
+//! （见下一节）。它不归 `ATTACHMENTS` 那条 SQL 管（那条只看 `storage = 'inline'`）。
+//!
+//! # blob 附件：到期的是**文件**，不是信
+//!
+//! `mail_attachment.storage = 'blob'` 的字节在 `~/.legion/attachments/<日期>/legion-mail-*`（盘上）。
+//! 它们按**文件层**判据到期（#1336 §六⑪）：
+//!
+//! - 按 `blob_path` 分组，一个文件到期 ⇔ 这组里 **`MAX(m.created_at) < cutoff`**
+//!   （**按最晚那封信算**，不是最早的：同一文件可能被多封信引用 —— 引用式共享）；
+//! - 组里还有 `mail_recipient.state = 'queued'` 的信 ⇒ **不删**（跟 inline 那条同一个保护）；
+//! - 动作：把指向它的**所有**行 `storage = 'gone'`、`blob_path = NULL`、`gone_at = now`；
+//!   文件在**事务外**才删（删文件进不了 SQL 事务）。
+//!
+//! ⚠️ **失败方向定死：先改行 commit → 再删文件**。删失败（Windows 被占用）
+//! ⇒ 剩一个没人引用的孤儿文件，下一轮的孤儿回收能收；反过来（先删文件、改行失败）
+//! ⇒ 行还是 `blob` 指着一个不存在的文件，收不回来。
+//!
+//! ⇒ **blob 段不能放进 [`burn`]**（那个把所有批套在同一个事务里）。
+//!
+//! 孤儿回收：另一遍扫「附件根/<日期>/legion-mail-*」—— 日期早于 cutoff 日
+//! （**本地时区**，跟落盘的目录名同一个口径）且没有任何 `storage='blob'` 行指向它 ⇒ 删。
+//! **只能按前缀认**（[`MAIL_BLOB_PREFIX`]）—— 那个目录里还有用户贴图 / 工作台 blob，不是 mail 的。
+//!
+//! **根是参数注入的**（[`RetentionConfig::blob_root`]）：`None` / 不存在 ⇒ 这一轮**跳过**
+//! blob 清扫（一行都不改），**不是**「当空根 ⇒ 全改 gone」。
 //!
 //! 最后那条（`queued`）值得多说一句：TTL 是天级，一封信用天级的时间还没投出去，
 //! 说明 adapter 或 pump 早就坏了。**但「系统坏了」不该由「把这封信烧掉」来表达** ——
@@ -58,7 +86,10 @@
 use legion_core::db::{Db, DbError};
 use rusqlite::params;
 
+use std::path::{Component, Path, PathBuf};
+
 use crate::id::rfc3339;
+use legion_core::attachment_store::{day_name_of, is_date_dir_name, MAIL_BLOB_PREFIX};
 
 /// 保留期参数。
 #[derive(Debug, Clone)]
@@ -83,6 +114,12 @@ pub struct RetentionConfig {
     /// 拿着写锁跑几十万行，泵的投递在这一轮全被卡住 —— 症状是「legion 启动后
     /// 头一分钟不收信」。跑不完的下一轮接着烧，不丢。
     pub max_batches: usize,
+    /// 邮件 blob 的附件根（`~/.legion/attachments/`）—— 库里 `blob_path` 是相对它的。
+    ///
+    /// ⚠️ **注入进来，不在这里 `Roots::try_detect()`**：测试要能指到临时目录。
+    /// `None`（生产上拿不到家）/ 目录不存在 ⇒ 这一轮**跳过** blob 清扫
+    /// （一行都不改）—— 跟「扫了、烧了 0 行」是两件事。
+    pub blob_root: Option<PathBuf>,
 }
 
 impl Default for RetentionConfig {
@@ -93,6 +130,7 @@ impl Default for RetentionConfig {
             sweep_every_secs: 3600,
             batch: 500,
             max_batches: 20,
+            blob_root: None,
         }
     }
 }
@@ -113,6 +151,19 @@ pub struct BurnReport {
     pub bodies_gone: usize,
     /// 库内附件被烧掉的个数（`inline → gone`）
     pub attachments_gone: usize,
+    /// **blob 附件被标 `gone` 的行数**（#1678）—— 一组行可能共用一个 `blob_path` ⇒
+    /// 「行数」跟「文件数」不是一个数，别合成一个。
+    pub blobs_gone: usize,
+    /// **真删掉的文件数**（blob + 孤儿）
+    pub files_removed: usize,
+    /// 删文件失败的个数（行已经 `gone`，下轮的孤儿回收会再试）
+    pub files_failed: usize,
+    /// 孤儿回收删掉的个数（已经归在 `files_removed` 里，单独记一份）
+    pub orphans_removed: usize,
+    /// `blob_path` 越界（不在附件根内）而**没删**的个数 —— 该报出来
+    pub blob_paths_rejected: usize,
+    /// 根拿不到 / 不存在 ⇒ 这一轮**跳过了** blob 清扫（跟「烧了 0 行」不是一回事）
+    pub blob_skipped_no_root: bool,
     /// 这一轮**碰到了批量上限** ⇒ 还有到期的没烧完，下一轮接着烧。
     ///
     /// ⚠️ 它是「没做完」，不是「出错」。看见它是 `true` 只需要知道
@@ -127,7 +178,10 @@ pub struct BurnReport {
 impl BurnReport {
     /// 这一轮有没有真动到东西
     pub fn is_noop(&self) -> bool {
-        self.bodies_gone == 0 && self.attachments_gone == 0
+        self.bodies_gone == 0
+            && self.attachments_gone == 0
+            && self.blobs_gone == 0
+            && self.files_removed == 0
     }
 }
 
@@ -177,6 +231,50 @@ UPDATE mail_attachment
         LIMIT ?2
  )";
 
+/// 到期的 **blob 文件**候选。参数：`?1` 截止时刻、`?2` 批量。
+///
+/// ⚠️ 判据是**文件层**的：按 `blob_path` 分组，取**最晚**那封信的 `created_at`
+/// （`MAX`，不是 `MIN`）—— 同一个文件可能被多封信引用（引用式共享）。
+///
+/// 两个排除：
+/// - `a.blob_path IS NOT NULL` —— 脏数据（`storage='blob'` 但没路径）不进来，不 panic
+/// - 组里还有 `queued` 的收件行 ⇒ 整组不进来（跟 inline 那条同一个保护）
+///
+/// ⚠️ **方向不筛**：出站行也算活引用（不数它 ⇒ 出站行指着被删的文件 ⇒ 悬空）。
+pub const BLOB_CANDIDATES: &str = "\
+SELECT a.blob_path
+  FROM mail_attachment a
+  JOIN mail_message m ON m.id = a.message_id
+ WHERE a.storage    = 'blob'
+   AND a.blob_path  IS NOT NULL
+   AND a.blob_path NOT IN (
+         SELECT a2.blob_path
+           FROM mail_attachment a2
+           JOIN mail_recipient r ON r.message_id = a2.message_id
+          WHERE a2.storage = 'blob'
+            AND a2.blob_path IS NOT NULL
+            AND r.state = 'queued')
+ GROUP BY a.blob_path
+HAVING MAX(m.created_at) < ?1
+ ORDER BY a.blob_path
+ LIMIT ?2";
+
+/// 把一个到期的 blob 文件对应的**所有**行标 `gone`。参数：`?1` blob_path、`?2` 现在（写进 `gone_at`）。
+///
+/// ⚠️ `blob_path = NULL` 必须清：`render_attachment` 会原样吐它
+/// ⇒ 不清就是给 agent 一条指向不存在文件的路径（§五.4）。
+pub const BLOB_MARK_GONE: &str = "\
+UPDATE mail_attachment
+   SET storage   = 'gone',
+       blob_path = NULL,
+       gone_at   = ?2
+ WHERE blob_path = ?1
+   AND storage   = 'blob'";
+
+/// 还活着的 blob 引用（孤儿回收要问「这个文件还有没有人指着」）。
+const BLOB_REFS: &str =
+    "SELECT DISTINCT blob_path FROM mail_attachment WHERE storage = 'blob' AND blob_path IS NOT NULL";
+
 // ─────────────────────── 扫 ───────────────────────
 
 /// 清扫器。**有状态**（记上一次扫的时刻），没有自己的线程 —— 谁来驱动由调用方定。
@@ -203,6 +301,17 @@ impl Sweeper {
     /// 上一次真扫是什么时候（`None` = 还没扫过）
     pub fn last_sweep_at(&self) -> Option<i64> {
         self.last_sweep_at
+    }
+
+    /// 改附件 TTL（「永不清理」= `None`）。
+    ///
+    /// ⚠️ **只改 cfg，不碰 `last_sweep_at`** —— 别用「重建 `Sweeper`」来现读偏好：
+    /// `Sweeper::new` 把 `last_sweep_at` 置 `None`，而 [`Self::maybe_sweep`] 对 `None`
+    /// 跳过节流（「第一次一定扫」）⇒ 每 tick 新建 = **每 2 秒扫一次**。
+    ///
+    /// 什么时候用：偏好里的「消息附件缓存超时清理」改了之后。#1678 C2 接。【#1678】
+    pub fn set_attach_ttl_secs(&mut self, ttl: Option<i64>) {
+        self.cfg.attach_ttl_secs = ttl;
     }
 
     /// 到点了就扫一遍。
@@ -254,7 +363,34 @@ impl Sweeper {
             })?;
             report.attachments_gone = n;
             report.capped = report.capped || capped;
-            report.cutoff_attachments = Some(cutoff);
+            report.cutoff_attachments = Some(cutoff.clone());
+
+            // ── blob 文件（#1678 A 段）──
+            //
+            // ⚠️ **不放进 `burn()`**：那里整轮一个事务，删文件落在事务里 ⇒
+            //    回滚就是「文件没了、行还在」。这里是：事务内改行 → commit →
+            //    出事务才 `remove_file`。
+            match self.cfg.blob_root.as_deref() {
+                Some(root) if root.is_dir() => {
+                    let now_rfc = rfc3339(now_secs);
+                    let b = sweep_blobs(db, &self.cfg, root, &cutoff, &now_rfc)?;
+                    report.blobs_gone = b.blobs_gone;
+                    report.files_removed = b.files_removed;
+                    report.files_failed = b.files_failed;
+                    report.blob_paths_rejected = b.rejected;
+                    report.capped = report.capped || b.capped;
+                    // 孤儿回收：早于 cutoff 日、没人引用的 `legion-mail-*`
+                    if let Some(cutoff_day) = day_name_of(now_secs - ttl.max(0)) {
+                        let (o, f) = sweep_orphans(db, root, &cutoff_day)?;
+                        report.orphans_removed = o;
+                        report.files_removed += o;
+                        report.files_failed += f;
+                    }
+                }
+                // ⚠️ 根拿不到 / 不存在 ⇒ **这一轮跳过 blob 清扫，一行都不改**。
+                //    不是「当空根 ⇒ 全改 gone」——那是把库里的活引用全赊了。
+                _ => report.blob_skipped_no_root = true,
+            }
         }
 
         Ok(report)
@@ -300,6 +436,167 @@ fn burn(
         tx.commit().map_err(DbError::from)?;
         Ok((total, capped))
     })
+}
+
+// ─────────────────────── blob 段（#1678） ───────────────────────
+
+/// 一轮 blob 清扫的内部记录（对外是 [`BurnReport`] 的字段）。
+#[derive(Debug, Default)]
+struct BlobSweep {
+    blobs_gone: usize,
+    files_removed: usize,
+    files_failed: usize,
+    rejected: usize,
+    capped: bool,
+}
+
+/// 把一个相对 `blob_path` 拼到附件根下，并**确认它没跑出根**（防 `..` / 绝对路径）。
+///
+/// `None` = 越界或认不出的形态 ⇒ **不删**（调用方数进 `blob_paths_rejected`）。
+fn resolve_blob(root: &Path, rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return None;
+    }
+    let mut out = root.to_path_buf();
+    let mut normal = 0usize;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(s) => {
+                out.push(s);
+                normal += 1;
+            }
+            Component::CurDir => {}
+            // `..` / 盘符根 / 前缀 —— 一概不认。
+            _ => return None,
+        }
+    }
+    if normal == 0 {
+        return None;
+    }
+    Some(out)
+}
+
+/// 到期 blob 的**改行 + 删文件**。
+///
+/// ⚠️ **顺序定死**：事务内改行 → `COMMIT` → 出事务才 `remove_file`。
+/// 删失败（Windows 被占用）只记数、**不改行**（行已经 `gone`）——
+/// 剩下的孤儿文件下一轮的 [`sweep_orphans`] 会收。
+fn sweep_blobs(
+    db: &Db,
+    cfg: &RetentionConfig,
+    root: &Path,
+    cutoff: &str,
+    now_rfc: &str,
+) -> Result<BlobSweep, DbError> {
+    let batch = cfg.batch.max(1);
+
+    let (paths, rows) = db.with(|conn| {
+        let tx = conn.unchecked_transaction().map_err(DbError::from)?;
+        let paths: Vec<String> = {
+            let mut st = tx.prepare(BLOB_CANDIDATES).map_err(DbError::from)?;
+            let it = st
+                .query_map(params![cutoff, batch as i64], |r| r.get::<_, String>(0))
+                .map_err(DbError::from)?;
+            it.collect::<Result<Vec<String>, _>>()
+                .map_err(DbError::from)?
+        };
+        let mut rows = 0usize;
+        for p in &paths {
+            rows += tx
+                .execute(BLOB_MARK_GONE, params![p, now_rfc])
+                .map_err(DbError::from)?;
+        }
+        tx.commit().map_err(DbError::from)?;
+        Ok((paths, rows))
+    })?;
+
+    let mut out = BlobSweep {
+        blobs_gone: rows,
+        capped: paths.len() >= batch,
+        ..Default::default()
+    };
+
+    // ⚠️ 到这里事务已经 commit 了 —— 下面才碰盘。
+    for rel in &paths {
+        let Some(abs) = resolve_blob(root, rel) else {
+            tracing::warn!(blob_path = %rel, "blob 路径越界（不在附件根内）—— 没删它");
+            out.rejected += 1;
+            continue;
+        };
+        match std::fs::remove_file(&abs) {
+            Ok(()) => {
+                out.files_removed += 1;
+                // 空了就顺手收掉；不空（还有别的文件）就静默失败，正常。
+                if let Some(dir) = abs.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
+            // 文件已经不在了（手动删了？）—— 行已经 gone，不是错误。
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => out.files_failed += 1,
+        }
+    }
+
+    Ok(out)
+}
+
+/// 孤儿回收：早于 `cutoff_day` 的日期目录里、**没有任何 `storage='blob'` 行**引用的
+/// `legion-mail-*` 删掉。返回 `(删掉了几个, 失败几个)`。
+///
+/// 为何需要它：`storage='gone'` 之后文件可能删失败（被占用），或者**上一版**删了行、
+/// 没删掉文件 —— 那些文件没人指向，只能靠目录扫回来。
+///
+/// ⚠️ **只能按前缀认**（[`MAIL_BLOB_PREFIX`]）：同一目录里还有用户贴图 / 工作台 blob。
+fn sweep_orphans(db: &Db, root: &Path, cutoff_day: &str) -> Result<(usize, usize), DbError> {
+    let referenced: std::collections::HashSet<String> = db.with(|c| {
+        let mut st = c.prepare(BLOB_REFS).map_err(DbError::from)?;
+        let it = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(DbError::from)?;
+        it.collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(DbError::from)
+    })?;
+
+    let mut removed = 0usize;
+    let mut failed = 0usize;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Ok((0, 0));
+    };
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !is_date_dir_name(name) || name >= cutoff_day {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let fname_os = f.file_name();
+            let fname = fname_os.to_string_lossy();
+            if !fname.starts_with(MAIL_BLOB_PREFIX) {
+                continue;
+            }
+            let rel = format!("{name}/{fname}");
+            if referenced.contains(&rel) {
+                continue;
+            }
+            match std::fs::remove_file(f.path()) {
+                Ok(()) => removed += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        // 空了才收得掉。
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok((removed, failed))
 }
 
 #[cfg(test)]
@@ -369,5 +666,35 @@ mod tests {
         assert!(s.maybe_sweep(&db, 1_000).unwrap().is_some());
         assert_eq!(s.maybe_sweep(&db, 1_001).unwrap(), None, "间隔没到就不该扫");
         assert!(s.maybe_sweep(&db, 4_600).unwrap().is_some(), "到点要扫");
+    }
+
+    /// ⭐ 改附件 TTL **只改 cfg**，不动 `last_sweep_at`（#1678 C2 要靠它现读偏好）。
+    ///
+    /// 反例：拿「重建 Sweeper」来现读 ⇒ `last_sweep_at` 被置 None ⇒
+    /// `maybe_sweep` 对 None 跳过节流 ⇒ **每 tick 扫一次**。
+    #[test]
+    fn set_attach_ttl_secs_keeps_the_throttle_clock() {
+        let db = Db::open_in_memory().unwrap();
+        crate::schema::migrate(&db).unwrap();
+        let mut s = Sweeper::new(RetentionConfig {
+            attach_ttl_secs: Some(1),
+            sweep_every_secs: 3600,
+            ..Default::default()
+        });
+        assert!(s.maybe_sweep(&db, 1_000).unwrap().is_some());
+
+        // 「永不清理」= None ⇒ is_on() false ⇒ 直接不扫
+        s.set_attach_ttl_secs(None);
+        assert_eq!(s.maybe_sweep(&db, 2_000).unwrap(), None);
+
+        // 又开回来：**节流照旧生效**（不是「刚改完就立刻扫」）
+        s.set_attach_ttl_secs(Some(1));
+        assert_eq!(s.last_sweep_at(), Some(1_000), "⚠️ 时刻不许被重置");
+        assert_eq!(
+            s.maybe_sweep(&db, 2_001).unwrap(),
+            None,
+            "⚠️ 改 cfg 不等于绕过节流"
+        );
+        assert!(s.maybe_sweep(&db, 4_600).unwrap().is_some(), "到点才扫");
     }
 }
