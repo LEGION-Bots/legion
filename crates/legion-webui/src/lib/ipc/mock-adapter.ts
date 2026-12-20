@@ -917,6 +917,16 @@ export const mockHandlers: MockHandlers = {
       { agentId, text, seq };
   },
 
+  // ⭐ #1668 后续：工作台报来的附件（图/音频/资源 blob）→ 快通道里不真写盘，
+  // 只记录 + 回一个假路径。
+  //
+  // 真判据在 `legion_core::attachment_store::save_workbench_blob`（魔数 / mime 白名单
+  // 定后缀、大小上限、真的写盘）—— 单测验。这里只要让快通道的界面能演起来。
+  saveWorkbenchBlob: async ({ dataBase64, mimeType }) => {
+    (globalThis as { __WORKBENCH_BLOB_LEN__?: number }).__WORKBENCH_BLOB_LEN__ = dataBase64.length;
+    return `/mock/attachments/legion-wb-${dataBase64.length}${mimeType ? `-${mimeType.replace(/\W/g, "_")}` : ""}.bin`;
+  },
+
   // ⭐ 用户在场感知（issue #155）。
   //
   // ## ⚠️⚠️ 这一段是**测试替身**，不是判据

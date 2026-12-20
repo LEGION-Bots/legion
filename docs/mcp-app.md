@@ -165,21 +165,20 @@ View 请求 inline / pip 也回 `fullscreen`（规范允许「实际生效的模
 | 通道 | 落点（`createBridge`） | 做什么 / 不接会怎样 |
 |---|---|---|
 | `ui/message` | `bridge.onmessage` | host 发出 `message` 事件（`role` / `text`）—— **⚠️ 下一跳在 main 上断了，见下** |
-| `ui/update-model-context` | `bridge.onupdatemodelcontext` | 存进 `SessionState.context`（**覆盖**，只有一条）+ `contextSeq`；**没有消费者**（不进 system prompt）；不接的话 View 调用会 `Method not found` |
+| `ui/update-model-context` | `bridge.onupdatemodelcontext` | `contextTextOf` 拼快照文本：六种 modality 全声明（text / structuredContent / image / audio / resource / resourceLink）。二进制一律**落盘写文字路径**（`![工作台图片](/abs/path)`、`工作台音频：/abs/path`、`工作台资源 <uri>：…`、`工作台资源链接：<uri>（name）`），`text` 原样、`structuredContent` → JSON；读不出内容**不覆盖**旧快照。→ `workbench/context` → `setWorkbenchContext` → 后端 per-agent 快照 → 下一轮 `<perception>`（#1668） |
 | `tools/call` | `bridge.oncalltool` | 先 `appCallable(visibility)` 拒 ⇒ 抛错回 View（JSON-RPC error），**不调** server；过了才 `ipc.call("callMcpTool")`，结果原样回 |
 | `ui/open-link` | `bridge.onopenlink` | `openLinkDecision`：**只放 https**、拒 userinfo、拒非法 URL；拒时回 `{isError:true}`，**不** `window.open` |
 | `ui/request-display-mode` | `bridge.onrequestdisplaymode` | 一律回 `{mode: "fullscreen"}`（「面」说了算）|
 | `ui/notifications/logging-message` | `bridge.onloggingmessage` | 记 log（给人看，不进对话）|
 | `ui/notifications/size-changed` | `bridge.addEventListener("sizechange")` | 记 `contentSize`（只供调试看）|
 
-> ⚠️ **`ui/message` / `ui/update-model-context` 的下一跳断了（2026-12-19 读代码查出）**
+> ✅ **2026-12-20 已修**：`#1640`（前半截，把 `setHostEventHandler` 接回 `wireEvents`）+ `#1668`（后半截，快照进下一轮 prompt）+ `#1668` 后续（六种 modality 全收、二进制落盘写路径）。
+> 下面是当时（2026-12-19）查出的断点，留着记账 —— 别再拿它当现状：
 >
 > 原本 `App.svelte` 里 `getWorkbenchRuntimes().setHostEventHandler(...)` 把 `HostEvent` 转成
 > `bus.emit("workbench/say" | "workbench/context")`（`lib/events/wire.ts` 里两个 listener 都还在）。
 > **2026-11-11 App2 转正（`2288c0ad`）删原版 `App.svelte` 时这一句没搬过来** ——
-> `setHostEventHandler` 现在全仓无调用者，`onHostEvent` 默认是 `() => {}`。
-> ⇒ View 发 `ui/message` 到不了对话；`update-model-context` 只活在 `SessionState` 里，不进 prompt。
-> 2026-10-30 预研期验通的「进对话 / 进 system prompt」是**原版壳**上验的，不适用现在。
+> `setHostEventHandler` 当时全仓无调用者，`onHostEvent` 默认是 `() => {}`。
 
 **`visibility`**（规范 apps.mdx §Visibility）—— 判据只有「含不含 `"app"`」/「含不含 `"model"`」：
 
@@ -286,7 +285,7 @@ App 侧拒绝（拒绝会当场报错、看得见；App 是不可信的那一方
 
 - **inline / pip**：经煊拍板推迟（dock 只有 fullscreen）。
 - **种子只认当前会话**：别的会话的调用 `ignored-other-agent`；没有待看队列；没有「从历史手动重开」。
-- **`ui/message` / `ui/update-model-context` 的宿主事件没有订阅者**（§3.4 那条）—— 缺口，不是设计。
+- **`ui/message` / `ui/update-model-context` 的宿主事件没有订阅者** —— 已修（#1640 / #1668，2026-12-20）。
 - **图标**：一律首字；`icons` 没过线到前端。
 - 目录只收 `ready` 的 server（无能力缓存）。
 - `visibility` 是连接时的快照。

@@ -2459,6 +2459,31 @@ export interface Commands {
     result: void;
   };
 
+  /**
+   * ⭐ #1668 后续：工作台 `ui/update-model-context` 报来的二进制附件
+   * （image / audio / resource blob）→ 落盘、返回**绝对路径**。
+   *
+   * `dataBase64` **不带** `data:image/png;base64,` 前缀（同 `saveBytesAs`）。
+   * 落到 `~/.legion/attachments/<今天>/legion-wb-<毫秒>-<序号>.<后缀>`。
+   * 后缀：魔数认得出（png/jpg/gif/webp/pdf）就用它；认不出查 `mimeType`
+   * 白名单（audio/ogg→ogg、audio/wav→wav、audio/mpeg→mp3、text/plain→txt…，
+   * 见 `legion_core::attachment_store::ext_from_mime`）。
+   * 认不出就 reject，绝不编假后缀（agent 的 vision / asr 按扩展名认格式）。
+   *
+   * ## 为什么是「落盘 + 路径」而不是把 base64 塞进 prompt
+   *
+   * 2026-12-20 用户定：用路径就够了。快照里写 `![工作台图片](/abs/path)` /
+   * `工作台音频：/abs/path`，agent 想看自己调 `legion_vision` —— 不把多模态
+   * 无条件灌进上下文。
+   *
+   * ⚠️ 不弹保存对话框（那是 `saveBytesAs`）：这是 App 自己报上来的，
+   * 没人坐在那里点对话框。
+   */
+  saveWorkbenchBlob: {
+    args: { dataBase64: string; mimeType?: string };
+    result: string;
+  };
+
   // ───────────── 用户在场感知（issue #155）─────────────
   //
   // ## ⚠️ 这一组跟 `setActiveAgent` 是**两根正交的轴**

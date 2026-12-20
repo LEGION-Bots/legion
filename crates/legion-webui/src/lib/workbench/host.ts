@@ -301,6 +301,110 @@ const textOf = (content: unknown): string =>
     .join("");
 
 /**
+ * 把 `ui/update-model-context` 的 params 拼成快照文本（#1668 后续）。
+ *
+ * ⭐ 用户定的口径（2026-12-20）：**全是文字路径**。所有二进制都落盘、快照里
+ *    只写一行路径 —— 不把 base64 灌进 prompt（图 / 音频平时用不上、还每轮重发），
+ *    agent 想看自己 `legion_vision`、想听自己 `legion-asr`。
+ *
+ * | 块 / 字段 | 进快照的样子（纯文本） |
+ * |---|---|
+ * | `text` | 原样拼进文本 |
+ * | `image` | 落盘 → `![工作台图片](/abs/path)` |
+ * | `audio` | 落盘 → `工作台音频：/abs/path` |
+ * | `resource`（带 `text`） | `工作台资源 <uri>：<text>` |
+ * | `resource`（带 `blob`） | 落盘 → `工作台资源 <uri>：/abs/path` |
+ * | `resource`（只有 `uri`） | `工作台资源：<uri>` |
+ * | `resource_link` | `工作台资源链接：<uri>（<name>）` |
+ * | `structuredContent` | `JSON.stringify` 后接在末尾 |
+ * | 其它块（不认识的） | 忽略（不写） |
+ *
+ * ⚠️ 返回 `""` = 「这次上报里没有能进上下文的东西」—— 调用方**不许**拿空串
+ *    去覆盖旧快照（2026-12-20 实测：`Update (Image)` 曾把用户刚填的一句清掉）。
+ */
+export async function contextTextOf(
+  params: { content?: unknown; structuredContent?: unknown },
+  saveBlob: (dataBase64: string, mimeType?: string) => Promise<string>,
+  log: Log = () => {},
+): Promise<string> {
+  const blocks = Array.isArray(params.content) ? params.content : [];
+  const pieces: string[] = [];
+
+  /** 落盘一个 base64 附件；失败时许一句提示（仍进快照），不静默丢。 */
+  const land = async (kind: string, data: string, mime?: string): Promise<string> => {
+    try {
+      return await saveBlob(data, mime);
+    } catch (e) {
+      log(`   ⚠️ 工作台报来的${kind}落盘失败：${String(e)}`);
+      return "";
+    }
+  };
+
+  for (const c of blocks) {
+    if (!c || typeof c !== "object") continue;
+    const b = c as {
+      type?: string;
+      text?: string;
+      data?: string;
+      mimeType?: string;
+      uri?: string;
+      name?: string;
+      resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+    };
+    switch (b.type) {
+      case "text":
+        pieces.push(b.text ?? "");
+        break;
+      case "image": {
+        const data = b.data ?? "";
+        if (!data) break;
+        const path = await land("图片", data, b.mimeType);
+        pieces.push(path ? `\n![工作台图片](${path})\n` : "\n（工作台报来一张图片，但落盘失败）\n");
+        break;
+      }
+      case "audio": {
+        const data = b.data ?? "";
+        if (!data) break;
+        const path = await land("音频", data, b.mimeType);
+        pieces.push(path ? `\n工作台音频：${path}\n` : "\n（工作台报来一段音频，但落盘失败）\n");
+        break;
+      }
+      case "resource": {
+        const r = b.resource;
+        if (!r || typeof r !== "object") break;
+        const uri = r.uri ?? "";
+        if (typeof r.text === "string") {
+          pieces.push(uri ? `\n工作台资源 ${uri}：${r.text}\n` : `\n${r.text}\n`);
+        } else if (r.blob) {
+          const path = await land("资源", r.blob, r.mimeType);
+          pieces.push(
+            path
+              ? `\n工作台资源 ${uri}：${path}\n`
+              : `\n（工作台报来一份资源 ${uri}，但落盘失败）\n`,
+          );
+        } else if (uri) {
+          pieces.push(`\n工作台资源：${uri}\n`);
+        }
+        break;
+      }
+      case "resource_link": {
+        const uri = b.uri ?? "";
+        if (!uri) break;
+        pieces.push(b.name ? `\n工作台资源链接：${uri}（${b.name}）\n` : `\n工作台资源链接：${uri}\n`);
+        break;
+      }
+      default:
+        break; // 不认识的块 ⇒ 不写（但也不因此覆盖旧快照，见上面的空串约定）
+    }
+  }
+  const structured = params.structuredContent;
+  if (structured !== undefined && structured !== null) {
+    pieces.push("\n" + JSON.stringify(structured));
+  }
+  return pieces.join("").trim();
+}
+
+/**
  * ① 连上 MCP server，并**发现带 UI 的工具**。
  *
  * 判据：工具元数据里有 `_meta.ui.resourceUri`（`getToolUiResourceUri` 兼容新旧两种写法）。
@@ -641,7 +745,19 @@ export function createBridge(
       // （workbench/context → 后端快照 → 感知层进下一轮 prompt）——
       // 顺序不能倒，否则是假承诺：View 会以为上报被消费，实际石沉大海。
       // 形状按规范 SupportedContentBlockModalities；不写 = 先看能力的 View 一个请求都不发。
-      updateModelContext: { text: {}, structuredContent: {} },
+      //
+      // ⭐ #1668 后续：**全部六种 modality 都声明**（规范 SupportedContentBlockModalities
+      // 的 text / image / audio / resource / resourceLink / structuredContent）。
+      // 消费方式统一是「落盘 → 快照里只写文字路径」（`contextTextOf`）：不把 base64
+      // 灌进 prompt。声明了的就得真被消费 —— 别只声明一半。
+      updateModelContext: {
+        text: {},
+        structuredContent: {},
+        image: {},
+        audio: {},
+        resource: {},
+        resourceLink: {},
+      },
     },
     {
       hostContext: {
@@ -681,7 +797,22 @@ export function createBridge(
   //    这里是"只记最后一次 + 计数"，真要喂给模型时取 `text`，别把历史当上下文。
   let ctxSeq = 0;
   bridge.onupdatemodelcontext = async (params) => {
-    emit({ type: "context", text: textOf(params.content), seq: ++ctxSeq });
+    // ⭐ #1668 后续：图 → 落盘、写路径（`contextTextOf` 统一拼文本）。
+    // 旧实现只挑 text 块 ⇒ 只带图的 `Update (Image)` 拿到空串，
+    // 空串带着更大的 seq 把用户刚填的快照**静默清掉**（2026-12-20 真机踩到）。
+    const text = await contextTextOf(
+      params,
+      (dataBase64, mimeType) =>
+        ipc.call("saveWorkbenchBlob", { dataBase64, ...(mimeType ? { mimeType } : {}) }),
+      log,
+    );
+    // ⚠️ 读不出内容（只有不认识的块 / 落盘全失败到空）⇒ **不覆盖旧快照**。
+    //    我们读不懂这条上报，就拿空串去抹掉已有的上下文，比不生效更坏。
+    if (!text) {
+      log("   ⚠️ ui/update-model-context 里没有能进上下文的内容 —— 保留旧快照，不覆盖");
+      return {};
+    }
+    emit({ type: "context", text, seq: ++ctxSeq });
     return {};
   };
 
