@@ -22,6 +22,17 @@ One person, an army. Your team of partners on the left, the conversation in the 
 - **It acts** — opens files, runs commands, has its own browser, and connects to your own MCP tools.
 - **It's a team** — a coordinator hands the work to the right partner; todos, alarms and messages live in the same window.
 
+## Why this design
+
+Most agents treat chat history as the main source of truth. legion inverts the relationship: **autobiographical memory stays resident in context; chat history moves outside and is searched when needed.**
+
+- Every agent keeps its own **autobiographical memories**, written from its own point of view and rebuilt into the context on every turn.
+- The last 10 turns of raw conversation are a **thin anchor** — enough referential detail without letting the full history dominate.
+- Older chat history is **not loaded by default**; the agent searches it when it needs to, the same way it searches git history.
+- Agents **do not share a memory store** — shared knowledge lives only in external artifacts that carry authorship and timestamps: git history, issue comments, code comments.
+
+This is the architecture legion has been developing itself under for over two months. Full article: *[We Stopped Treating Chat History as the Source of Truth](./docs/why-legion.en.md)* ([中文](./docs/why-legion.md))
+
 ## What it can do
 
 | | |
