@@ -373,72 +373,112 @@ pub fn save_mail_blob(root: &Path, bytes: &[u8], ext: Option<&str>) -> std::io::
     Ok(format!("{}/{}", day_dir_name(0), name))
 }
 
-// ────────────── 工作台 model-context 图片（#1668 后续） ──────────────
+// ────────────── 工作台 model-context 报来的附件（#1668 后续） ──────────────
 
-/// 工作台 `ui/update-model-context` 报来的图片 —— 文件名前缀。
+/// 工作台 `ui/update-model-context` 报来的二进制（图 / 音频 / resource blob）—— 文件名前缀。
 ///
 /// 跟用户贴图（`legion-paste-*`）、邮件附件（`legion-mail-*`）分开：
-/// 「这张图哪来的」从文件名就能看出来，排查时不用翻库。
-pub const WORKBENCH_IMAGE_PREFIX: &str = "legion-wb-";
+/// 「这个文件哪来的」从文件名就能看出来，排查时不用翻库。
+pub const WORKBENCH_BLOB_PREFIX: &str = "legion-wb-";
 
-/// 一张工作台报来的图片的上限（解码后的字节数）。
+/// 一个工作台报来的附件的上限（解码后的字节数）。
 ///
 /// 为什么要有：`ui/update-model-context` 是**第三方 App** 说了算的通道，
 /// 它传多大我们没得商量 —— 落盘 + 进快照都会把进程拖住。
 /// 超了明确拒绝（Err），不悄悄写一个半截文件。
-pub const MAX_WORKBENCH_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_WORKBENCH_BLOB_BYTES: usize = 10 * 1024 * 1024;
 
-/// 工作台图片的进程内序号 —— 同一毫秒落两张不许撞名（`std::fs::write` 会静默覆盖）。
-static WORKBENCH_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 工作台附件的进程内序号 —— 同一毫秒落两个不许撞名（`std::fs::write` 会静默覆盖）。
+static WORKBENCH_BLOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 把工作台报来的一张图片落盘，返回**绝对路径**。
+/// `mimeType` → 文件后缀的白名单。
+///
+/// ⚠️ **只认这张表** —— App 给的 mimeType 是一个外部字符串，绝不拿来直接拼
+/// 文件名（`../../x` 之类）。认不出就 `None`（不编假后缀）。
+///
+/// 为什么需要它：`sniff_ext` 只认图 / pdf 的魔数；音频（ogg/wav/mp3…）和
+/// 纯文本 blob 没有魔数可认，只能靠 mime —— 但只认白名单里的那几个。
+pub fn ext_from_mime(mime: &str) -> Option<&'static str> {
+    // `audio/ogg; codecs=opus` 这种带参数的也算 audio/ogg。
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    Some(match base.as_str() {
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/webm" => "webm",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        "text/html" => "html",
+        "text/csv" => "csv",
+        "application/json" => "json",
+        "application/pdf" => "pdf",
+        _ => return None,
+    })
+}
+
+/// 把工作台报来的一个二进制附件落盘，返回**绝对路径**。
 ///
 /// ## 为什么是「落盘 + 路径」而不是把 base64 塞进 prompt
 ///
 /// 2026-12-20 用户定的口径：**用路径就够了**。无条件把多模态灌进上下文
-/// 价值不高，图平时用不上、还每轮重发。写一行路径进 `<perception>`，
-/// agent 想看的时候自己调 `legion_vision`。
+/// 价值不高（图 / 音频平时用不上、还每轮重发）。写一行路径进 `<perception>`：
+/// agent 想看就自己 `legion_vision`、想听就自己 `legion-asr`。
 ///
-/// ## 后缀只按魔数
+/// ## 后缀：魔数优先，mime 白名单兜底
 ///
-/// `sniff_ext` 认得出的这几种（png/jpg/gif/webp）才落；认不出 ⇒ `Err`。
-/// 不拿对方给的 `mimeType` 编后缀（它可能错），也不落 `.bin` 这种假后缀 ——
-/// agent 侧的 vision **按扩展名**认图，假后缀等于图看不见。
+/// 1. 魔数认得出（png/jpg/gif/webp/pdf）⇒ 就用它（魔数比对方所述的 mime 可信）；
+/// 2. 认不出 ⇒ 查 `ext_from_mime`（音频 / 文本只有 mime 可认）；
+/// 3. 仍认不出 ⇒ `Err`。
+///
+/// 不落 `.bin` 这种假后缀 —— agent 侧的 vision / asr **按扩展名**认格式，
+/// 假后缀等于附件看不见。
 ///
 /// ## 落哪、什么时候没
 ///
 /// `<root>/<今天>/`（附件区），跟着 `prune_attachments` 的保留期走。
 /// 它跟用户贴图一样是**缓存**，不是用户的资产。
-pub fn save_workbench_image(root: &Path, bytes: &[u8]) -> std::io::Result<String> {
+pub fn save_workbench_blob(
+    root: &Path,
+    bytes: &[u8],
+    mime: Option<&str>,
+) -> std::io::Result<String> {
     use std::sync::atomic::Ordering;
     if bytes.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "图片数据是空的",
+            "附件数据是空的",
         ));
     }
-    if bytes.len() > MAX_WORKBENCH_IMAGE_BYTES {
+    if bytes.len() > MAX_WORKBENCH_BLOB_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "图片太大（{} 字节 > 上限 {MAX_WORKBENCH_IMAGE_BYTES}）",
+                "附件太大（{} 字节 > 上限 {MAX_WORKBENCH_BLOB_BYTES}）",
                 bytes.len()
             ),
         ));
     }
     let ext = match sniff_ext(bytes) {
-        Some(e @ ("png" | "jpg" | "gif" | "webp")) => e,
-        _ => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "认不出的图片格式（魔数不是 png/jpg/gif/webp）",
-            ));
-        }
+        Some(e @ ("png" | "jpg" | "gif" | "webp" | "pdf")) => Some(e),
+        _ => mime.and_then(ext_from_mime),
+    };
+    let Some(ext) = ext else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("认不出的附件格式（魔数不是图/pdf，mimeType 也不在白名单：{mime:?}）"),
+        ));
     };
     let dir = ensure_today_dir(root)?;
     let ms = chrono::Utc::now().timestamp_millis();
-    let n = WORKBENCH_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("{WORKBENCH_IMAGE_PREFIX}{ms}-{n}.{ext}"));
+    let n = WORKBENCH_BLOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{WORKBENCH_BLOB_PREFIX}{ms}-{n}.{ext}"));
     std::fs::write(&path, bytes)?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -682,15 +722,15 @@ mod mail_blob_tests {
         assert_eq!(safe_ext_from_filename(""), None);
     }
 
-    // ───────────── 工作台 model-context 图片（#1668 后续） ─────────────
+    // ───────────── 工作台 model-context 报来的附件（#1668 后续） ─────────────
 
     const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
 
     /// 主格：真落盘、回**绝对路径**（agent 要能直接读）、后缀按魔数定。
     #[test]
-    fn workbench_image_lands_with_absolute_path_and_magic_suffix() {
-        let t = crate::test_support::TestDir::new("wb-image-main");
-        let path = save_workbench_image(t.path(), PNG_MAGIC).unwrap();
+    fn workbench_blob_lands_with_absolute_path_and_magic_suffix() {
+        let t = crate::test_support::TestDir::new("wb-blob-main");
+        let path = save_workbench_blob(t.path(), PNG_MAGIC, Some("image/png")).unwrap();
         let p = std::path::Path::new(&path);
         assert!(
             p.is_absolute(),
@@ -699,7 +739,7 @@ mod mail_blob_tests {
         assert!(p.is_file(), "盘上没这个文件：{path}");
         assert_eq!(std::fs::read(p).unwrap(), PNG_MAGIC);
         let name = p.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(WORKBENCH_IMAGE_PREFIX), "{name}");
+        assert!(name.starts_with(WORKBENCH_BLOB_PREFIX), "{name}");
         assert!(name.ends_with(".png"), "vision 按扩展名认图：{name}");
         // 落在今天的日期目录下（跟 prune_attachments 的粒度对齐）。
         assert_eq!(p.parent(), Some(today_dir(t.path()).as_path()));
@@ -707,24 +747,50 @@ mod mail_blob_tests {
 
     /// 后缀只信魔数：jpeg 魔数 ⇒ `.jpg`；认不出的 ⇒ Err（不编 `.bin`）。
     #[test]
-    fn workbench_image_suffix_comes_from_magic_not_from_caller() {
-        let t = crate::test_support::TestDir::new("wb-image-ext");
-        let jpg = save_workbench_image(t.path(), &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+    fn workbench_blob_suffix_comes_from_magic_not_from_caller() {
+        let t = crate::test_support::TestDir::new("wb-blob-ext");
+        let jpg = save_workbench_blob(t.path(), &[0xFF, 0xD8, 0xFF, 0xE0], None).unwrap();
         assert!(jpg.ends_with(".jpg"), "{jpg}");
-        let e = save_workbench_image(t.path(), b"hello world").unwrap_err();
+        // mime 说有图、魔数说不是 ⇒ 不信 mime（image/png 不在白名单里）
+        let e = save_workbench_blob(t.path(), b"hello world", Some("image/png")).unwrap_err();
         assert!(e.to_string().contains("认不出"), "{e}");
-        // 空图 ⇒ Err（不是写一个 0 字节文件）
-        let e = save_workbench_image(t.path(), &[]).unwrap_err();
+        let e = save_workbench_blob(t.path(), b"hello world", None).unwrap_err();
+        assert!(e.to_string().contains("认不出"), "{e}");
+        // 空数据 ⇒ Err（不是写一个 0 字节文件）
+        let e = save_workbench_blob(t.path(), &[], Some("text/plain")).unwrap_err();
         assert!(e.to_string().contains("空"), "{e}");
+    }
+
+    /// 音频 / 文本没有魔数可认 ⇒ 靠 mime **白名单**（带参数的 mime 也算）。
+    /// 不认识 / 想注入的 mime ⇒ 不落盘。
+    #[test]
+    fn workbench_blob_audio_and_text_use_the_mime_whitelist() {
+        let t = crate::test_support::TestDir::new("wb-blob-mime");
+        let ogg =
+            save_workbench_blob(t.path(), b"OggS....", Some("audio/ogg; codecs=opus")).unwrap();
+        assert!(ogg.ends_with(".ogg"), "{ogg}");
+        let wav = save_workbench_blob(t.path(), b"RIFF....WAVE", Some("audio/wav")).unwrap();
+        assert!(wav.ends_with(".wav"), "{wav}");
+        let txt = save_workbench_blob(t.path(), b"hello", Some("text/plain")).unwrap();
+        assert!(txt.ends_with(".txt"), "{txt}");
+
+        assert_eq!(ext_from_mime("audio/ogg; codecs=opus"), Some("ogg"));
+        assert_eq!(ext_from_mime("audio/wav"), Some("wav"));
+        assert_eq!(ext_from_mime("text/plain"), Some("txt"));
+        // 白名单里没有的、想注入的 ⇒ None
+        assert_eq!(ext_from_mime("application/octet-stream"), None);
+        assert_eq!(ext_from_mime("../../etc/passwd"), None);
+        assert_eq!(ext_from_mime("audio/ogg\"><script>"), None);
+        assert_eq!(ext_from_mime(""), None);
     }
 
     /// 超限 ⇒ Err（不落盘）。上限本身也得是「我们说了算」，不是 App 说了算。
     #[test]
-    fn workbench_image_over_limit_is_rejected() {
-        let t = crate::test_support::TestDir::new("wb-image-big");
+    fn workbench_blob_over_limit_is_rejected() {
+        let t = crate::test_support::TestDir::new("wb-blob-big");
         let mut big = PNG_MAGIC.to_vec();
-        big.resize(MAX_WORKBENCH_IMAGE_BYTES + 1, 0);
-        let e = save_workbench_image(t.path(), &big).unwrap_err();
+        big.resize(MAX_WORKBENCH_BLOB_BYTES + 1, 0);
+        let e = save_workbench_blob(t.path(), &big, Some("image/png")).unwrap_err();
         assert!(e.to_string().contains("太大"), "{e}");
         // 没落出半截文件（目录里一个东西都没有）
         let dir = today_dir(t.path());
@@ -734,15 +800,15 @@ mod mail_blob_tests {
         );
     }
 
-    /// 同一毫秒两张不许撞名（`fs::write` 是静默覆盖的）。
+    /// 同一毫秒两个不许撞名（`fs::write` 是静默覆盖的）。
     #[test]
-    fn two_workbench_images_never_collide() {
-        let t = crate::test_support::TestDir::new("wb-image-two");
-        let a = save_workbench_image(t.path(), PNG_MAGIC).unwrap();
+    fn two_workbench_blobs_never_collide() {
+        let t = crate::test_support::TestDir::new("wb-blob-two");
+        let a = save_workbench_blob(t.path(), PNG_MAGIC, Some("image/png")).unwrap();
         let mut b2 = PNG_MAGIC.to_vec();
         b2.push(9);
-        let b = save_workbench_image(t.path(), &b2).unwrap();
-        assert_ne!(a, b, "同毫秒撞名了 —— 后一张会覆盖前一张");
+        let b = save_workbench_blob(t.path(), &b2, Some("image/png")).unwrap();
+        assert_ne!(a, b, "同毫秒撞名了 —— 后一个会覆盖前一个");
         assert_eq!(std::fs::read(&a).unwrap(), PNG_MAGIC);
         assert_eq!(std::fs::read(&b).unwrap(), b2);
     }

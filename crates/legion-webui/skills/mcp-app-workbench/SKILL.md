@@ -107,9 +107,10 @@ app.connect();                                   // View 发起 ui/initialize
 
 - SDK：`app.updateModelContext({ content: [{ type: "text", text: "用户在图表上框选了 12-01~12-07" }], structuredContent?: {...} })`
 - 语义：告诉模型「我现在显示什么 / 用户做了什么」，**覆盖式**（只保留最后一条），用于**未来轮次**，不触发立刻回答（要立刻说一句用 `ui/message`）。
-- **先查宿主声明**：`app.getHostCapabilities()?.updateModelContext` 为真才发；没声明就别依赖。legion 0.9.0 起已声明 `text` / `structuredContent` / `image`。
-- `image` 块 `{ type: "image", data: <base64>, mimeType }`：legion **落盘、快照里只写路径**（`![工作台图片](/abs/path)`）—— agent 自己调 `legion_vision` 去看，不把 base64 灌进 prompt。别指望「模型立刻看见图」。
-- 读不出内容的上报（没 text、也没可识别的图）**不会覆盖**旧快照。
+- **先查宿主声明**：`app.getHostCapabilities()?.updateModelContext` 为真才发；没声明就别依赖。legion 0.9.0 起六种 modality 全声明（`text` / `structuredContent` / `image` / `audio` / `resource` / `resourceLink`）。
+- `image` / `audio` 块（`{ type, data: <base64>, mimeType }`）：legion **落盘、快照里只写文字路径**（`![工作台图片](/abs/path)` / `工作台音频：/abs/path`）—— agent 想看自己调 `legion_vision`、想听自己 `legion-asr`，不把 base64 灌进 prompt。别指望「模型立刻看见图 / 听见声音」。
+- `resource`（带 text 的写文本、带 blob 的落盘写路径、只有 uri 的写 uri）与 `resource_link`（写 uri + name）同理，都是文字。
+- 读不出内容的上报（没 text、也没可识别的块）**不会覆盖**旧快照。
 - 用它把用户在界面上的动作报给 agent，下一个用户消息到来时 agent 能读懂上下文。
 
 ### 4.3 `ui/message` 别乱用

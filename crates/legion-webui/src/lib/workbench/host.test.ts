@@ -846,18 +846,18 @@ describe("G10 —— 尺寸协商（containerDimensions / size-changed / prefers
  * 真机踩到的病：只带图的 `Update (Image)` 被旧 `textOf()` 吃成空串，
  * 空串带着更大的 seq 把用户刚填的快照整条**静默清掉**。
  */
-describe("#1668 后续 —— update-model-context 的 image：落盘写路径，读不出就别覆盖", () => {
+describe("#1668 后续 —— update-model-context：所有 modality 都落盘写文字路径，读不出就别覆盖", () => {
   const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
   const noStyles = {} as McpUiStyles;
   const ABS = "/Users/x/.legion/attachments/2026-12-20/legion-wb-1.png";
 
-  it("⭐ image 块 ⇒ 调 saveWorkbenchImage 落盘；快照里写路径（base64 不进 prompt）", async () => {
+  it("⭐ image 块 ⇒ 调 saveWorkbenchBlob（带 mimeType）落盘；快照里写路径（base64 不进 prompt）", async () => {
     const save = vi.fn().mockResolvedValue(ABS);
     const text = await contextTextOf(
       { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] },
       save,
     );
-    expect(save).toHaveBeenCalledWith("QUJD");
+    expect(save).toHaveBeenCalledWith("QUJD", "image/png");
     expect(text).toBe(`![工作台图片](${ABS})`);
     expect(text).not.toContain("QUJD");
   });
@@ -878,6 +878,70 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
     expect(text.indexOf("报表")).toBeLessThan(text.indexOf("![工作台图片]"));
   });
 
+  it("⭐ audio 块 ⇒ 落盘、快照里写 `工作台音频：<路径>`（base64 不进 prompt）", async () => {
+    const save = vi.fn().mockResolvedValue("/Users/x/.legion/attachments/2026-12-20/legion-wb-2.ogg");
+    const text = await contextTextOf(
+      { content: [{ type: "audio", data: "T2dnUw==", mimeType: "audio/ogg" }] },
+      save,
+    );
+    expect(save).toHaveBeenCalledWith("T2dnUw==", "audio/ogg");
+    expect(text).toBe("工作台音频：/Users/x/.legion/attachments/2026-12-20/legion-wb-2.ogg");
+    expect(text).not.toContain("T2dnUw==");
+  });
+
+  it("⭐ resource 带 text ⇒ 文本进快照（带 uri），不落盘", async () => {
+    const save = vi.fn();
+    const text = await contextTextOf(
+      {
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "ui://demo/data", mimeType: "text/plain", text: "hello" },
+          },
+        ],
+      },
+      save,
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(text).toBe("工作台资源 ui://demo/data：hello");
+  });
+
+  it("⭐ resource 带 blob ⇒ 落盘写路径", async () => {
+    const save = vi.fn().mockResolvedValue(ABS);
+    const text = await contextTextOf(
+      {
+        content: [
+          { type: "resource", resource: { uri: "ui://demo/file", mimeType: "application/pdf", blob: "JVBERi0=" } },
+        ],
+      },
+      save,
+    );
+    expect(save).toHaveBeenCalledWith("JVBERi0=", "application/pdf");
+    expect(text).toBe(`工作台资源 ui://demo/file：${ABS}`);
+  });
+
+  it("resource 只有 uri ⇒ 写 uri", async () => {
+    const save = vi.fn();
+    const text = await contextTextOf(
+      { content: [{ type: "resource", resource: { uri: "ui://demo/only" } }] },
+      save,
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(text).toBe("工作台资源：ui://demo/only");
+  });
+
+  it("⭐ resource_link ⇒ 写 uri（+ name）", async () => {
+    const save = vi.fn();
+    const text = await contextTextOf(
+      { content: [{ type: "resource_link", uri: "file:///tmp/report.pdf", name: "report.pdf" }] },
+      save,
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(text).toBe("工作台资源链接：file:///tmp/report.pdf（report.pdf）");
+    const bare = await contextTextOf({ content: [{ type: "resource_link", uri: "https://x/y" }] }, save);
+    expect(bare).toBe("工作台资源链接：https://x/y");
+  });
+
   it("structuredContent 真读：JSON 进快照（声明了的就得真被消费）", async () => {
     const save = vi.fn();
     const text = await contextTextOf({ structuredContent: { view: "chart", range: "24h" } }, save);
@@ -885,15 +949,18 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
     expect(JSON.parse(text)).toEqual({ view: "chart", range: "24h" });
   });
 
-  it("⭐ 读不出内容（空 content / 不认识的块）⇒ 返回空串（调用方不得拿它覆盖旧快照）", async () => {
+  it("⭐ 读不出内容（空 content / 不认识的块 / 空数据）⇒ 返回空串（调用方不得拿它覆盖旧快照）", async () => {
     const save = vi.fn();
     expect(await contextTextOf({ content: [] }, save)).toBe("");
-    expect(await contextTextOf({ content: [{ type: "audio", data: "x" }] }, save)).toBe("");
+    expect(await contextTextOf({ content: [{ type: "video", data: "x" }] }, save)).toBe("");
+    expect(await contextTextOf({ content: [{ type: "text", text: "  " }] }, save)).toBe("");
+    // base64 是空串 ⇒ 当没给（不落 0 字节文件、不写占位）
     expect(await contextTextOf({ content: [{ type: "image", data: "" }] }, save)).toBe("");
+    expect(await contextTextOf({ content: [{ type: "audio", data: "" }] }, save)).toBe("");
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("落盘失败 ⇒ 写一句失败提示（仍然 emit）—— 不静默丢图，也不假装成功", async () => {
+  it("落盘失败 ⇒ 写一句失败提示（仍然 emit）—— 不静默丢，也不假装成功", async () => {
     const logs: string[] = [];
     const save = vi.fn().mockRejectedValue(new Error("磁盘满了"));
     const text = await contextTextOf(
@@ -906,7 +973,7 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
     expect(logs.some((l) => l.includes("落盘失败"))).toBe(true);
   });
 
-  it("⭐ 走 bridge：image ⇒ ipc 叫 saveWorkbenchImage，emit 的 text 是路径", async () => {
+  it("⭐ 走 bridge：image ⇒ ipc 叫 saveWorkbenchBlob（带 mimeType），emit 的 text 是路径", async () => {
     h.call.mockReset();
     h.call.mockResolvedValueOnce(ABS);
     const events: HostEvent[] = [];
@@ -915,21 +982,34 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
       { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] },
       {} as never,
     );
-    expect(h.call).toHaveBeenCalledWith("saveWorkbenchImage", { dataBase64: "QUJD" });
+    expect(h.call).toHaveBeenCalledWith("saveWorkbenchBlob", {
+      dataBase64: "QUJD",
+      mimeType: "image/png",
+    });
     const ctx = events.filter((e): e is Extract<HostEvent, { type: "context" }> => e.type === "context");
     expect(ctx).toHaveLength(1);
     expect(ctx[0].text).toBe(`![工作台图片](${ABS})`);
+  });
+
+  it("⭐ 走 bridge：resource_link 也走通（不走 IPC 的块不该碰 ipc）", async () => {
+    h.call.mockReset();
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    await bridge.onupdatemodelcontext!(
+      { content: [{ type: "resource_link", uri: "ui://demo/x", name: "x" }] },
+      {} as never,
+    );
+    expect(h.call).not.toHaveBeenCalled();
+    const ctx = events.filter((e): e is Extract<HostEvent, { type: "context" }> => e.type === "context");
+    expect(ctx.map((e) => e.text)).toEqual(["工作台资源链接：ui://demo/x（x）"]);
   });
 
   it("⭐ 走 bridge：读不出内容的那次上报**不 emit context**（旧快照不被空串抹掉）", async () => {
     h.call.mockReset();
     const events: HostEvent[] = [];
     const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
-    await bridge.onupdatemodelcontext!(
-      { content: [{ type: "audio", data: "x", mimeType: "audio/wav" }] },
-      {} as never,
-    );
     await bridge.onupdatemodelcontext!({ content: [] }, {} as never);
+    await bridge.onupdatemodelcontext!({ content: [{ type: "text", text: "   " }] }, {} as never);
     expect(events.filter((e) => e.type === "context")).toEqual([]);
     expect(
       events.some((e) => e.type === "log" && e.text.includes("保留旧快照")),
@@ -937,7 +1017,7 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
     ).toBe(true);
   });
 
-  it("声明里有 image（否则先看能力的 View 根本不会发）", () => {
+  it("声明里六种 modality 都在（否则先看能力的 View 根本不会发）", () => {
     const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
     const caps = (
       bridge as unknown as {
@@ -945,6 +1025,9 @@ describe("#1668 后续 —— update-model-context 的 image：落盘写路径�
       }
     )._hostCapabilities;
     expect(caps?.updateModelContext).toBeTruthy();
-    expect(Object.keys(caps!.updateModelContext!)).toContain("image");
+    // 规范 SupportedContentBlockModalities 的全部六个键
+    expect(Object.keys(caps!.updateModelContext!).sort()).toEqual(
+      ["audio", "image", "resource", "resourceLink", "structuredContent", "text"].sort(),
+    );
   });
 });
