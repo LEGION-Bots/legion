@@ -327,9 +327,9 @@ impl Sweeper {
     /// 返回 `Ok(None)` = **这一轮不该扫**（没配天数，或者没到间隔）——
     /// 跟「扫了」（`Some(report)`）是两件事。
     ///
-    /// ⚠️ `Some(report)` **不等于**「动到了东西」：`[`BurnReport::is_noop`]` 在新语义下
-    /// 把「碰了壁」（`files_failed` / `blob_paths_rejected` / `blob_skipped_no_root`）
-    /// 也算进去 ⇒ 「扫了、什么都没发生」不是 `is_noop()`，是「没动到也没碰壁」。
+    /// ⚠️ `Some(report)` **不等于**「动到了东西」：[`BurnReport::is_noop`] 为真 =
+    /// 既没动到东西、也没碰壁（`files_failed` / `blob_paths_rejected` /
+    /// `blob_skipped_no_root` 任一非零都算碰壁 ⇒ `!is_noop()`）。
     ///
     /// ⚠️ 第一次调用**一定扫**：`last_sweep_at` 是 `None`。这就是
     /// 「启动时扫一遍」—— 不需要另写一条启动路径。
