@@ -27,6 +27,20 @@
 //! 终局只有四种：达成 / 超时 / spawn 失败 / 取消静默（取消**不通知**）。
 //! 文案全部自带，走 [`crate::ports::ProcessNotifier::notify`]，不复用
 //! `ProcessNotice::message()`（那句写死「后台结束」，watchdog 要说「条件达到了」）。
+//!
+//! # 两种探针（#1645）：shell 命令 / MCP tool
+//!
+//! 每拍「拿什么去跟 `matchRegex` 对」由 [`Probe`] 决定（枚举，**互斥**，不是两个 `Option` 字段）：
+//!
+//! | | `Probe::Command` | `Probe::McpTool` |
+//! |---|---|---|
+//! | 每拍跑什么 | 一条 shell 命令（已有行为，一字不动） | 在宿主进程里调一次 MCP tool |
+//! | 谁去调 | `run_once` spawn 子进程 | [`crate::ports::McpProbeCaller`]（**不经过 bash、不开端口**） |
+//! | 匹配什么 | stdout+stderr 合并输出 | `field` 取出的字段值（或结果里的 text） |
+//! | 为什么要它 | 盯 CI / 文件 / API | 盯 server 自己的「查状态」tool（如 meshy 的 `get_task`）|
+//!
+//! ⇒ 这是「tasks 想要的后台 job + 完成通知」的 watchdog 版：轮询方是宿主，不是 agent。
+//! 不碰 tasks 协议一个字段，也不要求 server 声明什么扩展。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 
-use crate::ports::ProcessNotifier;
+use crate::ports::{McpProbeCaller, ProbeCallError, ProcessNotifier};
 use crate::spawn::{ensure_path, ProcessGroup};
 
 /// 轮询间隔默认值（秒）。
@@ -44,6 +58,31 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 30;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 1800;
 /// start 同步首跑的硬上限——10s vs 等满 1800s 超时差 180 倍。
 pub const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 每拍「拿什么去跟 `matchRegex` 对」。
+///
+/// ⚠️ **枚举而不是两个可选字段**：`command` 和 `mcp` 互斥由类型顶住，
+/// 不可能出现「两个都给」的中间态（也就不用写「两个都给时听谁的」）。
+pub enum Probe {
+    /// 跑一条 shell 命令，stdout+stderr 合并输出当匹配文本（已有行为）。
+    Command(String),
+    /// 在宿主进程里调一次 MCP tool（#1645）。
+    McpTool(McpToolProbe),
+}
+
+/// MCP tool 探针的参数。
+pub struct McpToolProbe {
+    /// MCP server 的 id（manager 里的 key，如 `meshy`）。
+    pub server: String,
+    /// 要调的 tool 名（如 `get_task`）。
+    pub tool: String,
+    /// 原样传给 tool 的参数（一个 JSON 对象）。
+    pub args: serde_json::Value,
+    /// 点分路径（`status` / `data.status`）：从 tool 结果里取这个字段的值当匹配输出。
+    ///
+    /// `None` = 用结果里 `content` 的 text（没 text 就整个结果的 JSON）。
+    pub field: Option<String>,
+}
 
 /// 行级正则匹配（#973 假阳性根治）：按行拆，**任一行命中**才算达成。
 ///
@@ -127,12 +166,226 @@ pub fn first_run_envelope(
     envelope.to_string()
 }
 
+/// MCP tool 结果 → 通知/首跑里带的原文（pretty JSON）。
+///
+/// ⚠️ 是 **tool 返回的原文**（含 `content` / `structuredContent` / `isError`），不是只给
+///       正则匹配的那一段——达成时 agent 拿到的是 server 的整个结果。
+pub fn result_to_text(result: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string())
+}
+
+/// 点分路径取值（对象键；数字段当成数组下标）。`None` = 找不到。
+fn resolve_path<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut cur = v;
+    for seg in path.split('.') {
+        if seg.is_empty() {
+            return None;
+        }
+        cur = match cur {
+            serde_json::Value::Array(arr) => arr.get(seg.parse::<usize>().ok()?)?,
+            _ => cur.get(seg)?,
+        };
+    }
+    Some(cur)
+}
+
+/// 一个字段值 → 拿去匹配的文本。字符串给本身（不加引号，方便 `^SUCCEEDED$`）；
+/// 其余（数字 / 布尔 / 对象 / 数组）给紧凑 JSON。
+fn value_to_match_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// 从 tool 结果里按路径取字段文本。
+///
+/// 取值顺序（为什么不是只认一层）：MCP 的 `CallToolResult` 三个字段里，
+/// `structuredContent` 是新式的结构化回包；旧式 server 把 JSON 塞在 `content[].text` 里；
+/// 还有的直接把字段平铺在结果上。**不赌 server 落在哪一层** —— 三层都认。
+pub fn extract_field_text(result: &serde_json::Value, path: &str) -> Option<String> {
+    if let Some(sc) = result.get("structuredContent") {
+        if let Some(v) = resolve_path(sc, path) {
+            return Some(value_to_match_text(v));
+        }
+    }
+    if let Some(arr) = result.get("content").and_then(|c| c.as_array()) {
+        for item in arr {
+            if item.get("type").and_then(|t| t.as_str()) != Some("text") {
+                continue;
+            }
+            if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
+                    if let Some(v) = resolve_path(&parsed, path) {
+                        return Some(value_to_match_text(v));
+                    }
+                }
+            }
+        }
+    }
+    resolve_path(result, path).map(value_to_match_text)
+}
+
+/// 从 tool 结果里取「给正则匹配的文本」。
+///
+/// - `field` 给了：取那个字段（三层任一层，见 [`extract_field_text`]）；找不到给一句哨兵。
+///   ⚠️ 哨兵带方括号且写「字段不存在」：它不会碰巧撞上任何正常的状态值，
+///   agent 在首跑里一眼看得出是路径写错了还是状态没到。
+/// - `field` 没给：拼 `content` 里的 text（没 text 就给整个结果的紧凑 JSON）。
+pub fn match_text_from_result(result: &serde_json::Value, field: Option<&str>) -> String {
+    if let Some(path) = field {
+        return extract_field_text(result, path)
+            .unwrap_or_else(|| format!("[探针字段不存在：{path}]"));
+    }
+    let texts: Vec<&str> = result
+        .get("content")
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    if it.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        it.get("text").and_then(|t| t.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !texts.is_empty() {
+        return texts.join("\n");
+    }
+    serde_json::to_string(result).unwrap_or_default()
+}
+
+/// 一拍的探针描述（人看的，进通知 / UI 悬停）。
+fn probe_headline(probe: &Probe) -> String {
+    match probe {
+        Probe::Command(c) => format!("命令：{c}"),
+        Probe::McpTool(p) => format!(
+            "探针：mcp {}/{}（args：{}）",
+            p.server,
+            p.tool,
+            serde_json::to_string(&p.args).unwrap_or_default()
+        ),
+    }
+}
+
+/// 进 `WatchdogRow.command` 的探针描述（IPC 字段名不变：命令原文 / `mcp:<server>/<tool> <args>`）。
+fn probe_label(probe: &Probe) -> String {
+    match probe {
+        Probe::Command(c) => c.clone(),
+        Probe::McpTool(p) => format!(
+            "mcp:{}/{} {}",
+            p.server,
+            p.tool,
+            serde_json::to_string(&p.args).unwrap_or_default()
+        ),
+    }
+}
+
+/// 一拍的结果。
+enum Tick {
+    /// 拿到输出：`match_text` 给正则匹配，`display` 是通知里要带的原文。
+    Output { match_text: String, display: String },
+    /// 永久失败 → 终局（命令跑不起来；tool 探针没权限 / 没这个 server / 没这个 tool…）。
+    Fatal(String),
+    /// 这一拍没拿到（超时 / 传输抖动）→ 当未命中，下一拍再试。
+    Transient(String),
+}
+
+/// 跑一拍：按 `probe` 分发到「跑命令」或「调 tool」。
+///
+/// `cmd_timeout` 只对 `Probe::Command` 生效（`run_once` 的硬上限）；
+/// `Probe::McpTool` 的超时由 MCP 层自己的往返预算管（`call_tool_shared` / HTTP 120s 档），
+/// 这里插不了手——所以 stop 在一次 tool 调用期间不会立刻生效（与命令的 30s 上限不同）。
+fn run_tick(
+    probe: &Probe,
+    caller: Option<&dyn McpProbeCaller>,
+    cmd_timeout: Duration,
+    active_group: &Arc<Mutex<Option<ProcessGroup>>>,
+) -> Tick {
+    match probe {
+        Probe::Command(command) => {
+            let output = run_once(command, cmd_timeout, active_group);
+            if output.starts_with("[命令无法启动]") || output.starts_with("[命令执行错误]")
+            {
+                Tick::Fatal(output)
+            } else {
+                Tick::Output {
+                    match_text: output.clone(),
+                    display: output,
+                }
+            }
+        }
+        Probe::McpTool(p) => {
+            let Some(caller) = caller else {
+                return Tick::Fatal("这个环境没有 MCP 能力 —— 调不了 tool 探针".to_string());
+            };
+            match caller.call_tool(&p.server, &p.tool, &p.args) {
+                Ok(v) => Tick::Output {
+                    match_text: match_text_from_result(&v, p.field.as_deref()),
+                    display: result_to_text(&v),
+                },
+                Err(ProbeCallError::Fatal(msg)) => Tick::Fatal(msg),
+                Err(ProbeCallError::Transient(msg)) => Tick::Transient(msg),
+            }
+        }
+    }
+}
+
+/// MCP tool 探针的首跑信封字段。
+pub struct McpFirstRun<'a> {
+    pub tag: &'a str,
+    pub server: &'a str,
+    pub tool: &'a str,
+    pub field: Option<&'a str>,
+    /// 真正拿去匹配的文本（`field` 的值，或 content text）。
+    pub match_text: &'a str,
+    pub matched: bool,
+    /// tool 结果原文（pretty JSON）—— agent 看它判断 `field` / 正则对不对。
+    pub result_text: &'a str,
+    pub interval: u64,
+    pub timeout: u64,
+}
+
+/// 首跑信封（MCP tool 探针）——  跟命令模式同一套字段，但 **不带 `shellHint`**（跟 shell 无关），
+/// 换成 `probe` 描述 + `firstResult`（原文前 10 行）。
+pub fn mcp_first_run_envelope(r: &McpFirstRun<'_>) -> String {
+    let lines: Vec<&str> = r.result_text.lines().collect();
+    let mut envelope = serde_json::json!({
+        "started": true,
+        "tag": r.tag,
+        "probe": {
+            "kind": "mcp",
+            "server": r.server,
+            "tool": r.tool,
+            "field": r.field,
+        },
+        "intervalSecs": r.interval,
+        "timeoutSecs": r.timeout,
+        "firstOutput": r.match_text,
+        "firstResult": format!(
+            "（前 10 行，共 {} 行）\n{}",
+            lines.len(),
+            lines.iter().take(10).copied().collect::<Vec<_>>().join("\n")
+        ),
+        "firstMatched": r.matched,
+    });
+    // `field: null` 看着容易误读成「字段叫 null」—— 省略掉
+    if r.field.is_none() {
+        envelope["probe"].as_object_mut().unwrap().remove("field");
+    }
+    envelope.to_string()
+}
+
 /// 一个 watchdog 条目。
 struct WatchdogEntry {
     tag: String,
     /// 发起的 agent——UI IPC 按 agent 过滤要用（业务判断在 core，不在壳/前端）。
     agent: String,
-    command: String,
+    /// 给人看的探针描述（命令原文，或 `mcp:<server>/<tool> <args>`）—— UI / 诊断用。
+    label: String,
     interval: Duration,
     started_at: Instant,
     /// 取消标志：stop 置 true ⇒ 轮询线程在 sleep 边界 / wait 返回后退出。
@@ -144,9 +397,11 @@ struct WatchdogEntry {
 /// 轮询线程的共享上下文。
 struct WatchdogContext {
     notifier: Arc<dyn ProcessNotifier>,
+    /// MCP tool 探针的调用口（`Probe::Command` 时用不着，为 `None`）。
+    caller: Option<Arc<dyn McpProbeCaller>>,
     agent: String,
     tag: String,
-    command: String,
+    probe: Probe,
     match_regex: Regex,
     interval: Duration,
     timeout: Duration,
@@ -161,7 +416,8 @@ static WATCHDOG_REGISTRY: LazyLock<Mutex<HashMap<String, WatchdogEntry>>> =
 /// start 的输入（工具层解析 JSON 后传进来；业务逻辑不碰 JSON）。
 pub struct StartParams {
     pub tag: String,
-    pub command: String,
+    /// 每拍拿什么去匹配（`command` / `mcp` 二选一由这个枚举顶住，不可能两个都给）。
+    pub probe: Probe,
     pub match_regex: String,
     pub interval_secs: u64,
     pub timeout_secs: u64,
@@ -174,22 +430,47 @@ pub type StartResult = Result<String, String>;
 ///
 /// # 顺序（每一步都有理由）
 /// 1. 编译正则——非法当场拒，不让 agent 白等首次执行
-/// 2. 查重——同 tag 已存在就拒，先 stop 再 start
-/// 3. 同步首跑（≤10s）——拿真实输出 + 是否命中回显给 agent
-/// 4. spawn 轮询线程
-/// 5. insert 进注册表（首跑期间可能有人插了同 tag ⇒ 复查）
+/// 2. 校验探针参数（`command` 非空 / `mcp.server` `mcp.tool` 非空 + 必须有调用口）
+/// 3. 查重——同 tag 已存在就拒，先 stop 再 start
+/// 4. 同步首跑——拿这次的真实结果 / 输出回显给 agent，当场判断正则写没写对
+///    - ⚠️ `Probe::McpTool` 首跑就是**永久失败**（没权限 / 没这个 server / 没这个 tool）：直接拒，不起 watchdog
+///    - 命令模式保持旧行为：spawn 失败也先起（信封回显），轮询线程首拍走失败终局
+/// 5. spawn 轮询线程
+/// 6. insert 进注册表（首跑期间可能有人插了同 tag ⇒ 复查）
 ///
-/// ⚠️ 首跑命令**不能在持注册表锁时跑**——那会阻塞 stop/list，
+/// ⚠️ 首跑**不能在持注册表锁时跑**——那会阻塞 stop/list，
 /// 违背 watchdog「不阻塞」的设计（蓝本 #559 同款教训）。
-pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &str) -> StartResult {
+pub fn start(
+    params: StartParams,
+    notifier: Arc<dyn ProcessNotifier>,
+    caller: Option<Arc<dyn McpProbeCaller>>,
+    agent: &str,
+) -> StartResult {
     let compiled =
         Regex::new(&params.match_regex).map_err(|e| format!("matchRegex 不是合法正则：{e}"))?;
 
     if params.tag.trim().is_empty() {
         return Err("tag 不能为空".to_string());
     }
-    if params.command.trim().is_empty() {
-        return Err("command 不能为空".to_string());
+    match &params.probe {
+        Probe::Command(command) => {
+            if command.trim().is_empty() {
+                return Err("command 不能为空".to_string());
+            }
+        }
+        Probe::McpTool(p) => {
+            if p.server.trim().is_empty() {
+                return Err("mcp.server 不能为空".to_string());
+            }
+            if p.tool.trim().is_empty() {
+                return Err("mcp.tool 不能为空".to_string());
+            }
+            if caller.is_none() {
+                return Err(
+                    "这个环境没有 MCP 能力 —— 起不了 tool 探针（没有 McpProbeCaller）".to_string(),
+                );
+            }
+        }
     }
 
     {
@@ -204,17 +485,60 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
 
     let active_group: Arc<Mutex<Option<ProcessGroup>>> = Arc::new(Mutex::new(None));
 
-    // 同步首跑——超时/失败都回显文本，不让 start 中断；
-    // agent 从 firstOutput / firstMatched 当场判断正则写没写对。
-    let first_output = run_once(&params.command, FIRST_RUN_TIMEOUT, &active_group);
-    let first_matched = regex_matches_any_line(&compiled, &first_output);
+    // 同步首跑——拿这次的真实结果 / 输出回显给 agent，当场判断正则写没写对。
+    let first_tick = run_tick(
+        &params.probe,
+        caller.as_deref(),
+        FIRST_RUN_TIMEOUT,
+        &active_group,
+    );
+    let (first_match_text, first_display) = match first_tick {
+        Tick::Output {
+            match_text,
+            display,
+        } => (match_text, display),
+        // 命令模式：spawn 失败先起（旧行为），轮询线程首拍会走失败终局并通知。
+        Tick::Fatal(detail) if matches!(&params.probe, Probe::Command(_)) => {
+            (detail.clone(), detail)
+        }
+        // tool 探针：首跑就永久失败 ⇒ 直接拒，不白起一个 watchdog。
+        Tick::Fatal(detail) => return Err(detail),
+        Tick::Transient(msg) => {
+            let text = format!("[探针这一拍没成] {msg}");
+            (text.clone(), text)
+        }
+    };
+    let first_matched = regex_matches_any_line(&compiled, &first_match_text);
+
+    let envelope = match &params.probe {
+        Probe::Command(_) => first_run_envelope(
+            &params.tag,
+            &first_match_text,
+            first_matched,
+            params.interval_secs,
+            params.timeout_secs,
+        ),
+        Probe::McpTool(p) => mcp_first_run_envelope(&McpFirstRun {
+            tag: &params.tag,
+            server: &p.server,
+            tool: &p.tool,
+            field: p.field.as_deref(),
+            match_text: &first_match_text,
+            matched: first_matched,
+            result_text: &first_display,
+            interval: params.interval_secs,
+            timeout: params.timeout_secs,
+        }),
+    };
 
     let cancelled = Arc::new(AtomicBool::new(false));
+    let label = probe_label(&params.probe);
     let ctx = WatchdogContext {
         notifier,
+        caller,
         agent: agent.to_string(),
         tag: params.tag.clone(),
-        command: params.command.clone(),
+        probe: params.probe,
         match_regex: compiled,
         interval: Duration::from_secs(params.interval_secs),
         timeout: Duration::from_secs(params.timeout_secs),
@@ -237,7 +561,7 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
             WatchdogEntry {
                 tag: params.tag.clone(),
                 agent: agent.to_string(),
-                command: params.command.clone(),
+                label,
                 interval: ctx_interval(params.interval_secs),
                 started_at: Instant::now(),
                 cancelled,
@@ -247,13 +571,7 @@ pub fn start(params: StartParams, notifier: Arc<dyn ProcessNotifier>, agent: &st
     }
     std::thread::spawn(move || poll_loop(ctx));
 
-    Ok(first_run_envelope(
-        &params.tag,
-        &first_output,
-        first_matched,
-        params.interval_secs,
-        params.timeout_secs,
-    ))
+    Ok(envelope)
 }
 
 fn ctx_interval(secs: u64) -> Duration {
@@ -275,7 +593,7 @@ fn stop_row(tag: &str) -> Option<WatchdogRow> {
     let entry = entry?;
     let row = WatchdogRow {
         tag: entry.tag.clone(),
-        command: entry.command.clone(),
+        command: entry.label.clone(),
         interval_secs: entry.interval.as_secs(),
         running_for_secs: entry.started_at.elapsed().as_secs(),
         agent: entry.agent.clone(),
@@ -314,6 +632,8 @@ pub fn stop_row_for_ipc(tag: &str) -> Option<WatchdogRow> {
 #[serde(rename_all = "camelCase")]
 pub struct WatchdogRow {
     pub tag: String,
+    /// 探针描述：命令原文；tool 探针是 `mcp:<server>/<tool> <args>`。
+    /// （字段名保持 `command` 不动 —— IPC 契约 / 前端 `WatchdogRow` 就认这个名）
     pub command: String,
     pub interval_secs: u64,
     pub running_for_secs: u64,
@@ -348,7 +668,7 @@ fn list_rows_inner(agent: Option<&str>) -> Vec<WatchdogRow> {
         .filter(|e| agent.is_none() || e.agent == agent.unwrap())
         .map(|e| WatchdogRow {
             tag: e.tag.clone(),
-            command: e.command.clone(),
+            command: e.label.clone(),
             interval_secs: e.interval.as_secs(),
             running_for_secs: e.started_at.elapsed().as_secs(),
             agent: e.agent.clone(),
@@ -449,7 +769,7 @@ fn remove_self(tag: &str, cancelled: &Arc<AtomicBool>) {
     }
 }
 
-/// 轮询主循环——跑命令 → 行级匹配 → 四终局。
+/// 轮询主循环——按探针跑一拍 → 行级匹配 → 四终局。
 fn poll_loop(ctx: WatchdogContext) {
     let start = Instant::now();
 
@@ -467,32 +787,42 @@ fn poll_loop(ctx: WatchdogContext) {
             return;
         }
 
-        let output = run_once(
-            &ctx.command,
+        let tick = run_tick(
+            &ctx.probe,
+            ctx.caller.as_deref(),
             ctx.timeout.min(Duration::from_secs(30)),
             &ctx.active_group,
         );
 
-        // ⚠️ wait 返回后**复查取消位**（#447）：
-        // stop 可能在 run_once 阻塞期间 drop guard 杀了进程，
-        // 这里不复查就会把「被杀的命令输出」当成一次正常轮询，误发达成通知。
+        // ⚠️ 这一拍返回后**复查取消位**（#447）：
+        // stop 可能在 run_once 阻塞期间 drop guard 杀了进程（或在 tool 调用期间置了位），
+        // 这里不复查就会把「刚被杀出来的输出 / 刚返回的结果」当成一次正常轮询，误发达成通知。
         if ctx.cancelled.load(Ordering::Relaxed) {
             remove_self(&ctx.tag, &ctx.cancelled);
             return;
         }
 
-        if output.starts_with("[命令无法启动]") || output.starts_with("[命令执行错误]")
-        {
-            remove_self(&ctx.tag, &ctx.cancelled);
-            notify(&ctx, Terminal::SpawnFailed(output));
-            return;
-        }
-
-        if regex_matches_any_line(&ctx.match_regex, &output) {
-            // 先清注册表再通知：收到「达成」时 list 已经干净，无残留窗口。
-            remove_self(&ctx.tag, &ctx.cancelled);
-            notify(&ctx, Terminal::Matched(output));
-            return;
+        match tick {
+            Tick::Fatal(detail) => {
+                remove_self(&ctx.tag, &ctx.cancelled);
+                notify(&ctx, Terminal::Failed(detail));
+                return;
+            }
+            Tick::Transient(_) => {
+                // 这一拍没拿到（超时 / 传输抖动）：当未命中，下一拍再试。
+                // 不通知 —— 只有「达成 / 超时 / 永久失败」才叫醒 agent。
+            }
+            Tick::Output {
+                match_text,
+                display,
+            } => {
+                if regex_matches_any_line(&ctx.match_regex, &match_text) {
+                    // 先清注册表再通知：收到「达成」时 list 已经干净，无残留窗口。
+                    remove_self(&ctx.tag, &ctx.cancelled);
+                    notify(&ctx, Terminal::Matched(display));
+                    return;
+                }
+            }
         }
 
         // 未命中 → sleep 间隔（分片，能被 stop 及时打断）
@@ -510,23 +840,27 @@ fn poll_loop(ctx: WatchdogContext) {
 
 /// 四种终局——文案自带，不复用「后台结束」那句。
 enum Terminal {
+    /// `display`：命令模式是合并输出；tool 探针是 tool 结果原文（pretty JSON）。
     Matched(String),
     Timeout,
-    SpawnFailed(String),
+    /// 命令跑不起来，或 tool 探针永久失败（没权限 / 没这个 server / 没这个 tool…）。
+    Failed(String),
 }
 
 fn notify(ctx: &WatchdogContext, terminal: Terminal) {
     let msg = match terminal {
         Terminal::Matched(output) => format!(
-            "【watchdog ✅ 达成】tag={}\n命令：{}\n输出：\n{}",
-            ctx.tag, ctx.command, output
+            "【watchdog ✅ 达成】tag={}\n{}\n输出：\n{}",
+            ctx.tag,
+            probe_headline(&ctx.probe),
+            output
         ),
         Terminal::Timeout => format!(
             "【watchdog ⏰ 超时】tag={}（{}s 内未达成，已停止轮询）",
             ctx.tag,
             ctx.timeout.as_secs()
         ),
-        Terminal::SpawnFailed(detail) => format!("【watchdog ❌ 失败】tag={}\n{detail}", ctx.tag),
+        Terminal::Failed(detail) => format!("【watchdog ❌ 失败】tag={}\n{detail}", ctx.tag),
     };
     ctx.notifier.notify(&ctx.agent, msg);
 }
@@ -672,12 +1006,12 @@ mod tests {
         let tag = format!("wd-row-agent-{}", std::process::id());
         let params = StartParams {
             tag: tag.clone(),
-            command: "echo never".into(), // 不命中，留着别让它自清
+            probe: Probe::Command("echo never".into()), // 不命中，留着别让它自清
             match_regex: r"^NO_MATCH_EVER$".into(),
             interval_secs: 3600,
             timeout_secs: 3600,
         };
-        start(params, Arc::new(NoopNotifier), "t2").unwrap();
+        start(params, Arc::new(NoopNotifier), None, "t2").unwrap();
         let row = list_rows_inner(None)
             .into_iter()
             .find(|r| r.tag == tag)
@@ -699,12 +1033,13 @@ mod tests {
             start(
                 StartParams {
                     tag: tag.clone(),
-                    command: "echo never".into(),
+                    probe: Probe::Command("echo never".into()),
                     match_regex: r"^NO_MATCH_EVER$".into(),
                     interval_secs: 3600,
                     timeout_secs: 3600,
                 },
                 Arc::new(NoopNotifier),
+                None,
                 agent,
             )
             .unwrap();
@@ -732,12 +1067,12 @@ mod tests {
     fn 非法正则当场拒() {
         let params = StartParams {
             tag: "t".into(),
-            command: "echo hi".into(),
+            probe: Probe::Command("echo hi".into()),
             match_regex: "[".into(), // 非法
             interval_secs: 1,
             timeout_secs: 10,
         };
-        let err = start(params, Arc::new(NoopNotifier), "agent").unwrap_err();
+        let err = start(params, Arc::new(NoopNotifier), None, "agent").unwrap_err();
         assert!(err.contains("不是合法正则"), "{err}");
     }
 
@@ -745,12 +1080,12 @@ mod tests {
     fn 首跑真跑命令_回显真实输出() {
         let params = StartParams {
             tag: format!("ftp-{}", std::process::id()),
-            command: "echo ALL_GREEN".into(),
+            probe: Probe::Command("echo ALL_GREEN".into()),
             match_regex: r"^ALL_GREEN$".into(),
             interval_secs: 1,
             timeout_secs: 30,
         };
-        let out = start(params, Arc::new(NoopNotifier), "agent").unwrap();
+        let out = start(params, Arc::new(NoopNotifier), None, "agent").unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["firstMatched"], true, "首跑命中应回显 true：{out}");
         assert!(v["firstOutput"].as_str().unwrap().contains("ALL_GREEN"));
@@ -778,9 +1113,10 @@ mod tests {
     fn test_ctx(notifier: Arc<dyn ProcessNotifier>) -> WatchdogContext {
         WatchdogContext {
             notifier,
+            caller: None,
             agent: "t2".to_string(),
             tag: "ci-443".to_string(),
-            command: "echo hi".to_string(),
+            probe: Probe::Command("echo hi".to_string()),
             match_regex: Regex::new(r"^hi$").unwrap(),
             interval: Duration::from_secs(1),
             timeout: Duration::from_secs(1800),
@@ -815,10 +1151,7 @@ mod tests {
         let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
         let ctx = test_ctx(rec.clone());
         notify(&ctx, Terminal::Timeout);
-        notify(
-            &ctx,
-            Terminal::SpawnFailed("[命令无法启动] boom".to_string()),
-        );
+        notify(&ctx, Terminal::Failed("[命令无法启动] boom".to_string()));
         let got = rec.0.lock().unwrap();
         assert_eq!(got.len(), 2);
         assert!(got[0].1.contains("超时"), "{}", got[0].1);
@@ -836,12 +1169,12 @@ mod tests {
         let tag = format!("v221-clean-{}", std::process::id());
         let params = StartParams {
             tag: tag.clone(),
-            command: "echo V221_DONE".into(),
+            probe: Probe::Command("echo V221_DONE".into()),
             match_regex: r"^V221_DONE$".into(),
             interval_secs: 1,
             timeout_secs: 30,
         };
-        start(params, Arc::new(NoopNotifier), "t2").unwrap();
+        start(params, Arc::new(NoopNotifier), None, "t2").unwrap();
         // poll_loop 首轮就命中 → 等注册表把它清掉（带超时，避免死等）。
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -870,7 +1203,7 @@ mod tests {
                 WatchdogEntry {
                     tag: tag.clone(),
                     agent: "t2".into(),
-                    command: "echo A".into(),
+                    label: "echo A".into(),
                     interval: Duration::from_secs(1),
                     started_at: Instant::now(),
                     cancelled: cancelled_a.clone(),
@@ -886,7 +1219,7 @@ mod tests {
                 WatchdogEntry {
                     tag: tag.clone(),
                     agent: "t2".into(),
-                    command: "echo B".into(),
+                    label: "echo B".into(),
                     interval: Duration::from_secs(1),
                     started_at: Instant::now(),
                     cancelled: cancelled_b.clone(),
@@ -908,5 +1241,293 @@ mod tests {
             !list_rows_inner(None).iter().any(|r| r.tag == tag),
             "B 自己的清理应生效"
         );
+    }
+
+    // ── MCP tool 探针（#1645）──
+
+    use std::collections::VecDeque;
+
+    /// 按脚本回话的调用口：把回话一条条弹完；弹完就一直重复最后一条。
+    struct ScriptedCaller {
+        replies: Mutex<VecDeque<Result<serde_json::Value, ProbeCallError>>>,
+        last: Mutex<Result<serde_json::Value, ProbeCallError>>,
+        calls: Mutex<Vec<(String, String, serde_json::Value)>>,
+    }
+    impl ScriptedCaller {
+        fn new(replies: Vec<Result<serde_json::Value, ProbeCallError>>) -> Arc<Self> {
+            Arc::new(Self {
+                replies: Mutex::new(replies.into_iter().collect()),
+                last: Mutex::new(Err(ProbeCallError::Fatal("script exhausted".into()))),
+                calls: Mutex::new(vec![]),
+            })
+        }
+    }
+    impl McpProbeCaller for ScriptedCaller {
+        fn call_tool(
+            &self,
+            server: &str,
+            tool: &str,
+            args: &serde_json::Value,
+        ) -> Result<serde_json::Value, ProbeCallError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((server.to_string(), tool.to_string(), args.clone()));
+            let next = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| self.last.lock().unwrap().clone());
+            *self.last.lock().unwrap() = next.clone();
+            next
+        }
+    }
+
+    fn mcp_params(tag: &str, field: Option<&str>) -> StartParams {
+        StartParams {
+            tag: tag.to_string(),
+            probe: Probe::McpTool(McpToolProbe {
+                server: "meshy".into(),
+                tool: "get_task".into(),
+                args: serde_json::json!({ "task_id": "abc" }),
+                field: field.map(str::to_string),
+            }),
+            match_regex: r"^(SUCCEEDED|FAILED)$".into(),
+            interval_secs: 1,
+            timeout_secs: 30,
+        }
+    }
+
+    fn wait_until(mut cond: impl FnMut() -> bool, secs: u64, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !cond() {
+            assert!(Instant::now() < deadline, "{secs}s 内没等到：{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn mcp_probe_字段取值_三层都认() {
+        let v = serde_json::json!({
+            "structuredContent": { "status": "SUCCEEDED" },
+            "content": []
+        });
+        assert_eq!(
+            extract_field_text(&v, "status").as_deref(),
+            Some("SUCCEEDED")
+        );
+
+        // 旧式：JSON 嵌在 content[].text 里
+        let v = serde_json::json!({
+            "content": [{"type": "text", "text": "{\"task_id\": \"abc\", \"status\": \"IN_PROGRESS\"}"}]
+        });
+        assert_eq!(
+            extract_field_text(&v, "status").as_deref(),
+            Some("IN_PROGRESS")
+        );
+
+        // 平铺在结果上
+        let v = serde_json::json!({ "status": "FAILED" });
+        assert_eq!(extract_field_text(&v, "status").as_deref(), Some("FAILED"));
+
+        // 嵌套 + 数字
+        let v = serde_json::json!({"structuredContent": {"data": {"progress": 42}}});
+        assert_eq!(
+            extract_field_text(&v, "data.progress").as_deref(),
+            Some("42")
+        );
+    }
+
+    #[test]
+    fn mcp_probe_字段不存在给哨兵_不误命中() {
+        let v = serde_json::json!({"structuredContent": {"status": "SUCCEEDED"}});
+        let text = match_text_from_result(&v, Some("nope"));
+        assert!(text.contains("探针字段不存在"), "{text}");
+        let re = Regex::new(r"^SUCCEEDED$").unwrap();
+        assert!(!regex_matches_any_line(&re, &text));
+    }
+
+    #[test]
+    fn mcp_probe_不指定字段用_content文本() {
+        let v = serde_json::json!({
+            "content": [
+                {"type": "text", "text": "HELLO"},
+                {"type": "image", "data": "xxx"},
+                {"type": "text", "text": "WORLD"}
+            ]
+        });
+        assert_eq!(match_text_from_result(&v, None), "HELLO\nWORLD");
+        // 没有 text 内容 → 退成整个结果的紧凑 JSON
+        let v = serde_json::json!({"structuredContent": {"status": "SUCCEEDED"}});
+        let text = match_text_from_result(&v, None);
+        assert!(text.contains("SUCCEEDED"), "{text}");
+    }
+
+    #[test]
+    fn mcp_probe_首跑回显_字段命中() {
+        let tag = format!("mcp-first-{}", std::process::id());
+        let caller = ScriptedCaller::new(vec![Ok(serde_json::json!({
+            "content": [{"type":"text","text":"{\"task_id\":\"abc\",\"status\":\"SUCCEEDED\"}"}]
+        }))]);
+        let out = start(
+            mcp_params(&tag, Some("status")),
+            Arc::new(NoopNotifier),
+            Some(caller.clone()),
+            "t2",
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["firstMatched"], true, "{out}");
+        assert_eq!(v["firstOutput"], "SUCCEEDED");
+        assert_eq!(v["probe"]["kind"], "mcp");
+        assert_eq!(v["probe"]["server"], "meshy");
+        assert_eq!(v["probe"]["field"], "status");
+        assert!(v.get("shellHint").is_none(), "tool 探针不该带 shellHint");
+        assert!(
+            v["firstResult"].as_str().unwrap().contains("SUCCEEDED"),
+            "首跑要回显 tool 结果原文"
+        );
+        let _ = stop(&tag);
+    }
+
+    #[test]
+    fn mcp_probe_轮询到命中_通知带_result_原文() {
+        let tag = format!("mcp-poll-{}", std::process::id());
+        let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
+        let caller = ScriptedCaller::new(vec![
+            Ok(serde_json::json!({"structuredContent": {"status": "IN_PROGRESS"}})),
+            Ok(serde_json::json!({
+                "structuredContent": {"status": "SUCCEEDED"},
+                "content": [{"type":"text","text":"model ready: https://x/m.glb"}]
+            })),
+        ]);
+        let out = start(
+            mcp_params(&tag, Some("status")),
+            rec.clone(),
+            Some(caller.clone()),
+            "t2",
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["firstMatched"], false,
+            "首跑是 IN_PROGRESS，不该命中：{out}"
+        );
+
+        wait_until(|| !rec.0.lock().unwrap().is_empty(), 8, "达成通知");
+        let got = rec.0.lock().unwrap();
+        assert_eq!(got.len(), 1, "只该发一条（达成后线程退出）");
+        assert_eq!(got[0].0, "t2");
+        assert!(got[0].1.contains("达成"), "{}", got[0].1);
+        assert!(
+            got[0].1.contains("探针：mcp meshy/get_task"),
+            "通知要说清是哪个 tool：{}",
+            got[0].1
+        );
+        assert!(
+            got[0].1.contains("model ready"),
+            "通知要带最后一拍 tool 结果原文：{}",
+            got[0].1
+        );
+        let calls = caller.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "首跑+一拍：{calls:?}");
+        assert_eq!(calls[0].2, serde_json::json!({"task_id": "abc"}));
+    }
+
+    #[test]
+    fn mcp_probe_首跑永久失败_直接拒不知watchdog() {
+        let tag = format!("mcp-deny-{}", std::process::id());
+        let caller = ScriptedCaller::new(vec![Err(ProbeCallError::Fatal("不够权".into()))]);
+        let err = start(
+            mcp_params(&tag, Some("status")),
+            Arc::new(NoopNotifier),
+            Some(caller),
+            "t2",
+        )
+        .unwrap_err();
+        assert!(err.contains("不够权"), "{err}");
+        assert!(
+            !list_rows_inner(None).iter().any(|r| r.tag == tag),
+            "被拒就不该有条目"
+        );
+    }
+
+    #[test]
+    fn mcp_probe_轮询中永久失败_直接终局并通知失败() {
+        let tag = format!("mcp-fatal-{}", std::process::id());
+        let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
+        let caller = ScriptedCaller::new(vec![
+            Ok(serde_json::json!({"structuredContent": {"status": "IN_PROGRESS"}})),
+            Err(ProbeCallError::Fatal("没有这个 server：meshy".into())),
+        ]);
+        start(
+            mcp_params(&tag, Some("status")),
+            rec.clone(),
+            Some(caller),
+            "t2",
+        )
+        .unwrap();
+        wait_until(|| !rec.0.lock().unwrap().is_empty(), 8, "失败通知");
+        let got = rec.0.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].1.contains("失败") && got[0].1.contains("没有这个 server"),
+            "{}",
+            got[0].1
+        );
+    }
+
+    #[test]
+    fn mcp_probe_临时错当未命中_下一拍接着试() {
+        let tag = format!("mcp-trans-{}", std::process::id());
+        let rec = Arc::new(RecordingNotifier(std::sync::Mutex::new(vec![])));
+        let caller = ScriptedCaller::new(vec![
+            Err(ProbeCallError::Transient("超时".into())),
+            Ok(serde_json::json!({"structuredContent": {"status": "SUCCEEDED"}})),
+        ]);
+        let out = start(
+            mcp_params(&tag, Some("status")),
+            rec.clone(),
+            Some(caller),
+            "t2",
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["firstMatched"], false);
+        assert!(
+            v["firstOutput"]
+                .as_str()
+                .unwrap()
+                .contains("探针这一拍没成"),
+            "{out}"
+        );
+        wait_until(|| !rec.0.lock().unwrap().is_empty(), 8, "达成通知");
+        assert!(rec.0.lock().unwrap()[0].1.contains("达成"));
+    }
+
+    #[test]
+    fn mcp_probe_没有调用口拒() {
+        let tag = format!("mcp-nocaller-{}", std::process::id());
+        let err = start(
+            mcp_params(&tag, Some("status")),
+            Arc::new(NoopNotifier),
+            None,
+            "t2",
+        )
+        .unwrap_err();
+        assert!(err.contains("MCP 能力"), "{err}");
+    }
+
+    #[test]
+    fn mcp_probe_空server或空tool拒() {
+        let tag = format!("mcp-empty-{}", std::process::id());
+        let mut p = mcp_params(&tag, Some("status"));
+        if let Probe::McpTool(m) = &mut p.probe {
+            m.server = "  ".into();
+        }
+        let caller = ScriptedCaller::new(vec![Ok(serde_json::json!({}))]);
+        let err = start(p, Arc::new(NoopNotifier), Some(caller), "t2").unwrap_err();
+        assert!(err.contains("mcp.server"), "{err}");
     }
 }

@@ -549,9 +549,20 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
 
         // ⭐ 看门狗三件套（issue #221）—— 同一道归属门：通知只发回发起的 agent。
         //    start 要绑 agent（要拿它做通知对象）；stop/list 用全局 registry，无需身份。
-        set.add(Arc::new(crate::watchdog_tool::WatchdogStartTool::new(
-            Some(agent),
-        )));
+        //
+        // ⭐ MCP tool 探针（#1645）：`scope.mcp()` 有才装调用口（跟 `legion_mcp` 同一道门：
+        //    无 MCP 能力的环境不装 —— 不能静默当 `None` 然后报一个「没有这个 server」的假错）。
+        //    授权判据在 `watchdog_probe::authorize`：只准公共 + 发起 agent 自己 attach 的，其余拒。
+        let mut watchdog_start = crate::watchdog_tool::WatchdogStartTool::new(Some(agent));
+        if let Some(mcp) = scope.mcp() {
+            watchdog_start =
+                watchdog_start.with_mcp_probe(Arc::new(crate::watchdog_probe::HostMcpProbe::new(
+                    agent.to_string(),
+                    mcp.registry().clone(),
+                    mcp.manager().clone(),
+                )));
+        }
+        set.add(Arc::new(watchdog_start));
         set.add(Arc::new(crate::watchdog_tool::WatchdogStopTool));
         set.add(Arc::new(crate::watchdog_tool::WatchdogListTool));
     }

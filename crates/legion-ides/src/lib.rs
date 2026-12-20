@@ -138,6 +138,7 @@ pub mod turn_origin;
 pub mod usage_trace;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;
+pub mod watchdog_probe;
 pub mod watchdog_tool;
 pub mod websearch_tool;
 pub mod workbench_refresh;

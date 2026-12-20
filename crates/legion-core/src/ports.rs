@@ -656,6 +656,54 @@ pub trait ProcessNotifier: Send + Sync {
     }
 }
 
+// ============================================================================
+// watchdog 的 MCP tool 探针：调一次 tool（#1645）
+// ============================================================================
+
+/// **watchdog 的 tool 探针要用的调用口** —— 宿主替 agent 反复调一个 MCP tool，
+/// 命中才叫醒 agent。
+///
+/// ## 为什么单开一个 port，不复用 [`WorkbenchCaller`]
+///
+/// | | [`WorkbenchCaller`] | 这个 |
+/// |---|---|---|
+/// | 谁在用 | 工作台工具执行体（`Tool::call`） | watchdog 的轮询线程 |
+/// | 授权 | 调用方已过 toolset 门（attach 了才有那个 tool） | **没有 toolset 门** —— 宿主进程内直调，得在这里自己判（公共 / 本人 attach 的，见 `legion-ides::watchdog_probe::authorize`） |
+/// | 失败怎么分 | 一律 `McpError` | 要分「永久失败 → 终局」/「这一拍没成 → 下一拍再试」 |
+///
+/// 授权判据住在实现层（`legion-ides`）：谁 attach 了什么（`McpRegistry`）只有那里知道；
+/// `processes::watchdog` 不认识 `McpRegistry`。
+///
+/// ## ⚠️ 必须**同步**（同 [`WorkbenchCaller`] 的理由）
+///
+/// watchdog 的轮询驻在自己的 `std::thread` 里；MCP 层 `call_tool_shared` 也是同步的。
+/// 「锁只在短活上持有」那条纪律由实现方负责 —— 不许 `.lock()` 跨着网络调用。
+pub trait McpProbeCaller: Send + Sync {
+    /// 调 `server` 的 `tool`，`args` 原样传给 MCP。
+    ///
+    /// 返回的是 MCP `CallToolResult` **原样**（怎么呈现、怎么匹配是 watchdog 的事）。
+    fn call_tool(
+        &self,
+        server: &str,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, ProbeCallError>;
+}
+
+/// 探针这一拍**为什么没拿到结果** —— 分两类，因为处置完全不同。
+///
+/// ⚠️ 靠**类型**分，不靠文案匹配（同 `McpError::is_timeout` 那条纪律）：
+/// 改一个字不该静默改变「是终局还是接着等」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeCallError {
+    /// **永久性失败**（没权限 / 没这个 server / 没这个工具 / 要登录……）
+    /// ⇒ watchdog 直接走失败终局，别白等 timeout。
+    Fatal(String),
+    /// **这一拍没拿到**（超时 / 传输抖动）
+    /// ⇒ 当未命中，下一拍接着试。
+    Transient(String),
+}
+
 /// 一个后台进程结束时，agent 需要知道的最小事实集。
 ///
 /// ## ⚠️ 这里**故意不带输出全文**
