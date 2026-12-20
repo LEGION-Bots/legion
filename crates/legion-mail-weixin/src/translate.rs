@@ -121,11 +121,19 @@ pub fn inbound_with(m: &WireMessage, fetch: MediaFetch<'_>) -> Result<Option<Inb
                     img.and_then(|i| i.mid_size),
                     None,
                     None,
+                    None,
                 )?);
             }
             MessageItemType::Voice => {
                 let v = item.voice_item.as_ref();
-                // ⚠️ `VoiceItem.text`（上游转写）**不读**（§六⑩ 不做转写）。
+                // #1660：`VoiceItem.text` 是上游**白给**的转写 —— 收进 `transcript`，
+                // 只搬不转写（不解 SILK、不跑 ASR，§六⑩）。
+                // 空 / 纯空白 ≡ 没给（正文要跟改前逐字一致）。
+                let transcript = v
+                    .and_then(|v| v.text.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 attachments.push(fetch_one(
                     fetch,
                     v.and_then(|v| v.media.as_ref()),
@@ -133,6 +141,7 @@ pub fn inbound_with(m: &WireMessage, fetch: MediaFetch<'_>) -> Result<Option<Inb
                     None,
                     None,
                     None,
+                    transcript,
                 )?);
             }
             MessageItemType::File => {
@@ -145,6 +154,7 @@ pub fn inbound_with(m: &WireMessage, fetch: MediaFetch<'_>) -> Result<Option<Inb
                         .and_then(|s| s.parse::<i64>().ok()),
                     f.and_then(|f| f.file_name.clone()),
                     None,
+                    None,
                 )?);
             }
             MessageItemType::Video => {
@@ -154,6 +164,7 @@ pub fn inbound_with(m: &WireMessage, fetch: MediaFetch<'_>) -> Result<Option<Inb
                     v.and_then(|v| v.media.as_ref()),
                     None,
                     v.and_then(|v| v.video_size),
+                    None,
                     None,
                     None,
                 )?);
@@ -232,6 +243,7 @@ fn fetch_one(
     size_hint: Option<i64>,
     filename: Option<String>,
     mime: Option<String>,
+    transcript: Option<String>,
 ) -> Result<InboundAttachment, String> {
     let Some(media) = media else {
         // 上游给了这个 item 类型、却没给 media 引用 —— 想取也取不了。
@@ -244,6 +256,7 @@ fn fetch_one(
             },
             filename,
             mime,
+            transcript,
         });
     };
     let upstream = upstream_of(media);
@@ -264,6 +277,7 @@ fn fetch_one(
                 },
                 filename,
                 mime,
+                transcript,
             });
         }
     }
@@ -279,6 +293,7 @@ fn fetch_one(
                     },
                     filename,
                     mime,
+                    transcript,
                 });
             }
             Ok(InboundAttachment {
@@ -286,6 +301,7 @@ fn fetch_one(
                 bytes: AttachmentBytes::Bytes(bytes),
                 filename,
                 mime,
+                transcript,
             })
         }
         Err(e) if is_retryable_download(&e) => Err(format!(
@@ -299,6 +315,7 @@ fn fetch_one(
             },
             filename,
             mime,
+            transcript,
         }),
     }
 }
@@ -781,25 +798,97 @@ mod tests {
     }
 
     #[test]
-    fn voice_asr_text_is_not_echoed() {
-        // #1336 §不做什么：不做转写。VoiceItem.text 就算有，也不读。
+    fn voice_upstream_text_lands_in_transcript_not_in_body() {
+        // #1660：上游白给的转写收进 `transcript`；正文由邮局那一层拼（带 `[语音转写·上游]` 标注）。
         let mut it = item_of(MessageItemType::Voice);
         it.voice_item = Some(VoiceItem {
             media: None,
             encode_type: None,
             bits_per_sample: None,
             sample_rate: None,
-            text: Some("这是语音转写".to_string()),
-            playtime: Some(3),
+            text: Some("我发了一条语音给你，你好吗，李维斯".to_string()),
+            playtime: Some(7817),
         });
         let m = msg_with_items("wxid", vec![it]);
         let got = inbound(&m).unwrap();
         assert_eq!(got.attachments.len(), 1);
-        assert!(
-            !got.text.contains("语音转写"),
-            "VoiceItem.text 不许被读进正文：{}",
+        assert_eq!(
+            got.attachments[0].transcript.as_deref(),
+            Some("我发了一条语音给你，你好吗，李维斯"),
+            "上游给的转写要原样搬进 transcript"
+        );
+        assert_eq!(
+            got.text, "",
+            "转写不许裸拼进正文 —— 拼在邮局那一层、带来源标注：{}",
             got.text
         );
+        // 原文没丢：转写仍在 raw（→ headers）里
+        assert!(
+            got.raw.to_string().contains("我发了一条语音给你"),
+            "原文应原样进 raw：{}",
+            got.raw
+        );
+    }
+
+    #[test]
+    fn voice_without_text_or_blank_text_has_no_transcript() {
+        // #1660：`None` / 空串 / 纯空白 ≡ 没给 —— 正文与改前逐字一致（只有 `[附件]` 行）。
+        for t in [None, Some(""), Some("   \n\t ")] {
+            let mut it = item_of(MessageItemType::Voice);
+            it.voice_item = Some(VoiceItem {
+                media: None,
+                encode_type: None,
+                bits_per_sample: None,
+                sample_rate: None,
+                text: t.map(str::to_string),
+                playtime: Some(3),
+            });
+            let m = msg_with_items("wxid", vec![it]);
+            let got = inbound(&m).unwrap();
+            assert_eq!(got.attachments.len(), 1);
+            assert!(
+                got.attachments[0].transcript.is_none(),
+                "{t:?} 不许拼出 transcript：{:?}",
+                got.attachments[0].transcript
+            );
+            assert_eq!(got.text, "", "{t:?}");
+        }
+    }
+
+    #[test]
+    fn transcript_only_trims_edges_never_rewrites_content() {
+        let mut it = item_of(MessageItemType::Voice);
+        it.voice_item = Some(VoiceItem {
+            media: None,
+            encode_type: None,
+            bits_per_sample: None,
+            sample_rate: None,
+            text: Some("  我发了一条语音  ".to_string()),
+            playtime: Some(3),
+        });
+        let m = msg_with_items("wxid", vec![it]);
+        let got = inbound(&m).unwrap();
+        assert_eq!(
+            got.attachments[0].transcript.as_deref(),
+            Some("我发了一条语音")
+        );
+    }
+
+    #[test]
+    fn non_voice_items_never_carry_a_transcript() {
+        for t in [
+            MessageItemType::Image,
+            MessageItemType::File,
+            MessageItemType::Video,
+        ] {
+            let m = msg_with_items("wxid", vec![item_of(t)]);
+            let got = inbound(&m).unwrap();
+            assert_eq!(got.attachments.len(), 1, "{t:?}");
+            assert!(
+                got.attachments[0].transcript.is_none(),
+                "只有语音才有上游转写：{t:?}"
+            );
+        }
     }
 
     #[test]
@@ -1008,5 +1097,34 @@ mod tests {
             format!("{}.local", legion_mail::Channel::WEIXIN),
             WEIXIN_DOMAIN
         );
+    }
+
+    /// #1660 判据：2026-12-20 真机那条语音（`m_f8cc5a7c…`，external_id 7540331508448498824）
+    /// 的 `WireMessage` 原文 —— 从 `mail_message.headers` 抄下来的。
+    ///
+    /// ⚠️ 两处脱敏（leevirs 复核 #1661 提的）：`context_token` 落库时已被 `redacted_raw`
+    /// 打成 `"<redacted>"`；`voice_item.media` 的三处凭据（`aes_key` / `encrypt_query_param` /
+    /// `full_url`）换成**等长占位串** —— 那是这条语音的下载密钥/地址。
+    /// 判据只用 `text` / `playtime` / `sample_rate` 与结构，与这三处无关。
+    #[test]
+    fn real_voice_sample_from_1660_yields_upstream_transcript() {
+        let raw = r#"{"client_id":"mmassistant_bypmsg_inbox_aea1cddd29f0831e497e440fd77e9c61_178_1797755120","context_token":"<redacted>","create_time_ms":1797755123509,"delete_time_ms":0,"from_user_id":"o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat","group_id":"","item_list":[{"create_time_ms":1797755123509,"is_completed":true,"msg_id":"v1:14767838159195886014","type":3,"update_time_ms":1797755123509,"voice_item":{"bits_per_sample":16,"encode_type":4,"media":{"aes_key":"RkVERkVERkVERkVERkVERkVERkVERkVERkVERkVERkVE","encrypt_query_param":"RUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVE","full_url":"https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=RUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVERUVE&taskid=deadbeefdeadbeefdeadbeefdeadbeef"},"playtime":7817,"sample_rate":16000,"text":"我发了一条语音给你，你好吗，李维斯"}}],"message_id":7540331508448498824,"message_state":2,"message_type":1,"seq":21,"session_id":"","to_user_id":"8ab62bff4595@im.bot","update_time_ms":1797755124241}"#;
+        let m: WireMessage = serde_json::from_str(raw).expect("真样本要能反序列化回 WireMessage");
+        let got = inbound(&m).expect("语音要翻成一封信（不是整条丢）");
+        assert_eq!(got.attachments.len(), 1);
+        assert_eq!(
+            got.attachments[0].transcript.as_deref(),
+            Some("我发了一条语音给你，你好吗，李维斯"),
+            "上游白给的转写要因子落地"
+        );
+        // 没有下载器 ⇒ 字节那条是 Unavailable（不是「没附件」），转写照样在
+        assert!(
+            matches!(
+                got.attachments[0].bytes,
+                AttachmentBytes::Unavailable { .. }
+            ),
+            "没下载器要落 Unavailable，不是「没附件」"
+        );
+        assert_eq!(got.text, "", "转写不许裸拼进正文");
     }
 }

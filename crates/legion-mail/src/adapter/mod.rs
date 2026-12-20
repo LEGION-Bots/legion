@@ -365,6 +365,21 @@ impl InboundItem {
 ///
 /// 「把上游引用换成字节」是 **adapter 的差事**，不是 agent 的（#1336 §六⑩）：
 /// adapter 是可卸载的，让读一封老信的附件依赖它记得协议细节，等于让每个 agent 重造一个 iLink。
+///
+/// ⚠️ **`transcript` 必填、无缺省**（#1660）：字面构造时省了它就是编译错误（下面这条
+/// `compile_fail` doc 用例钉的就是它）。
+///
+/// ```compile_fail
+/// # use legion_mail::adapter::{AttachmentBytes, InboundAttachment};
+/// # fn build() -> InboundAttachment {
+/// InboundAttachment {
+///     external_ref: String::new(),
+///     bytes: AttachmentBytes::Bytes(vec![]),
+///     filename: None,
+///     mime: None,
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundAttachment {
     /// 上游那条引用（`encrypt_query_param` / `file_id` / `image_key` …）。
@@ -378,6 +393,17 @@ pub struct InboundAttachment {
     /// 上游声明的 mime。**不知道就 `None`，不猜**（#1336 §六⑩）——
     /// 传呼中心不做格式理解：不转码、不抽帧、不 OCR。
     pub mime: Option<String>,
+    /// 上游**白给**的转写（微信 `voice_item.text` / 飞书语音转写 …）。没有就 `None`。
+    ///
+    /// ⚠️ **必填、无缺省**（跟 [`InboundItem::attachments`] 同一个形状）——
+    /// 漏写是编译错误，不是静默 `None`。
+    ///
+    /// 这一层只管「搬」：**我们自己不做转写**（不解 SILK、不跑 ASR，§六⑩）；
+    /// 上游给的也要**标来源**才能进正文（邮局那一层拼 `[语音转写·上游]`），
+    /// 否则 agent 会把它当用户原话引用（#1660）。
+    ///
+    /// 空串 / 纯空白等同没给 ⇒ `None`（正文与没有这条逐字一致）。
+    pub transcript: Option<String>,
 }
 
 /// 入站附件的字节两态。
