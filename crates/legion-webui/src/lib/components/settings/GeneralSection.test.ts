@@ -16,9 +16,28 @@
  * - **自检行的数值跟着 Rust 变**：SSR 只渲染初始 `unknown`。
  */
 
+// ⚠️ 本仓库**没装 `@types/node`**（`tsconfig` 只 include `src`）—— 同 `avatar-mount-deps.test.ts`：
+//    运行时存在，只是 tsc 不认识 `node:` 模块。
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，见上）
+import { readFileSync } from "node:fs";
+// @ts-expect-error —— TS2307：找不到模块 "node:url"（运行时存在，见上）
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import GeneralSection from "./GeneralSection.svelte";
+
+/**
+ * 剥掉注释（`<!-- -->` / 块 / 行）。
+ *
+ * ⚠️ 必须剥 —— 本文件上方那段注释里**原样写了**函数名和 `catch`，不剥会命中注释
+ *    （同 `chat-dock-toggle.test.ts` / `avatar-mount-deps.test.ts`）。
+ */
+function stripComments(s: string): string {
+  return s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+}
 
 /** 渲染一次，拿到 HTML 字符串（跟浏览器里那坨同源）。 */
 function html(): string {
@@ -86,5 +105,25 @@ describe("通用节渲染", () => {
     for (const d of ["7", "30", "90", "never"]) {
       expect(h, `少了 ${d} 这一档`).toContain(`data-keep-days="${d}"`);
     }
+  });
+
+  /**
+   * ⭐ **源码针**：`pickMailKeepDays` 的 `catch` 不许被删（李维斯 25925 的已知边界）。
+   *
+   * ⚠️ 这是针，**不是**渲染断言：SSR 里 `mailKeepErr` 恒 `null` ⇒
+   *    `mail-keep-days-err` 那一行渲染不出来，上面那条 SSR 断言盖不到它。
+   *    谁重构时顺手把 `catch` 删了，3956 条照样全绿 —— 所以针在源码上。
+   *    它防**回退**，不证明点击后真的报错（那一步要靠真 Tauri 验）。
+   */
+  it("⭐ pickMailKeepDays 的 catch 与那行错误渲染都在（SSR 触发不了，只能针源码）", () => {
+    const src = stripComments(
+      readFileSync(
+        fileURLToPath(new URL("./GeneralSection.svelte", import.meta.url)),
+        "utf8",
+      ),
+    );
+    // ⚠️ 剥了注释再匹配 —— 不剥的话上面那段注释自己就命中了
+    expect(src).toMatch(/async function pickMailKeepDays[\s\S]{0,400}?catch\s*\(\s*e\s*\)/);
+    expect(src).toContain('data-testid="mail-keep-days-err"');
   });
 });
