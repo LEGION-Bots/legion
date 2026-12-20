@@ -177,11 +177,18 @@ pub struct BurnReport {
 
 impl BurnReport {
     /// 这一轮有没有真动到东西
+    ///
+    /// ⚠️ **「碰了一鼻子灰」也算不得空转**（`files_failed` / `blob_paths_rejected` /
+    /// `blob_skipped_no_root`）：泵里那条日志挂的是 `!is_noop() || capped`，
+    /// 只数「动到了几行」的话，删不掉、越界、根拿不到都成了**每小时静默跳过**。
     pub fn is_noop(&self) -> bool {
         self.bodies_gone == 0
             && self.attachments_gone == 0
             && self.blobs_gone == 0
             && self.files_removed == 0
+            && self.files_failed == 0
+            && self.blob_paths_rejected == 0
+            && !self.blob_skipped_no_root
     }
 }
 
@@ -216,7 +223,8 @@ UPDATE mail_message
 pub const ATTACHMENTS: &str = "\
 UPDATE mail_attachment
    SET inline_data = NULL,
-       storage     = 'gone'
+       storage     = 'gone',
+       gone_at     = ?2
  WHERE id IN (
        SELECT a.id
          FROM mail_attachment a
@@ -228,7 +236,7 @@ UPDATE mail_attachment
                 SELECT 1 FROM mail_recipient r
                  WHERE r.message_id = m.id
                    AND r.state = 'queued')
-        LIMIT ?2
+        LIMIT ?3
  )";
 
 /// 到期的 **blob 文件**候选。参数：`?1` 截止时刻、`?2` 批量。
@@ -357,8 +365,9 @@ impl Sweeper {
 
         if let Some(ttl) = self.cfg.attach_ttl_secs {
             let cutoff = cutoff_of(now_secs, ttl);
+            let gone = rfc3339(now_secs);
             let (n, capped) = burn(db, self.cfg.batch, self.cfg.max_batches, |conn| {
-                conn.execute(ATTACHMENTS, params![cutoff, self.cfg.batch as i64])
+                conn.execute(ATTACHMENTS, params![cutoff, gone, self.cfg.batch as i64])
                     .map_err(DbError::from)
             })?;
             report.attachments_gone = n;
@@ -482,6 +491,11 @@ fn resolve_blob(root: &Path, rel: &str) -> Option<PathBuf> {
 /// ⚠️ **顺序定死**：事务内改行 → `COMMIT` → 出事务才 `remove_file`。
 /// 删失败（Windows 被占用）只记数、**不改行**（行已经 `gone`）——
 /// 剩下的孤儿文件下一轮的 [`sweep_orphans`] 会收。
+///
+/// ⚠️ **`resolve_blob` 在开事务之前**（李维斯 25852）：越界的 `blob_path`
+/// （`..` / 绝对路径）**不进事务**。进了就会被标 `gone` + `blob_path = NULL`，
+/// 而文件在根外根本删不掉 ⇒ 下一轮再也挑不到它 = **报一次之后静默**。
+/// 被拒的保持 `storage='blob'` 原样 ⇒ 每一轮都会重挑到、每一次都 `warn`。
 fn sweep_blobs(
     db: &Db,
     cfg: &RetentionConfig,
@@ -491,40 +505,53 @@ fn sweep_blobs(
 ) -> Result<BlobSweep, DbError> {
     let batch = cfg.batch.max(1);
 
-    let (paths, rows) = db.with(|conn| {
-        let tx = conn.unchecked_transaction().map_err(DbError::from)?;
-        let paths: Vec<String> = {
-            let mut st = tx.prepare(BLOB_CANDIDATES).map_err(DbError::from)?;
+    let (resolved, rejected, rows) = db.with(|conn| {
+        let cand: Vec<String> = {
+            let mut st = conn.prepare(BLOB_CANDIDATES).map_err(DbError::from)?;
             let it = st
                 .query_map(params![cutoff, batch as i64], |r| r.get::<_, String>(0))
                 .map_err(DbError::from)?;
             it.collect::<Result<Vec<String>, _>>()
                 .map_err(DbError::from)?
         };
+
+        let mut resolved: Vec<(String, PathBuf)> = Vec::new();
+        let mut rejected = 0usize;
+        for rel in cand {
+            match resolve_blob(root, &rel) {
+                Some(abs) => resolved.push((rel, abs)),
+                None => {
+                    tracing::warn!(
+                        blob_path = %rel,
+                        "blob 路径越界（不在附件根内）—— 没删它，也不改它（下一轮还会报）"
+                    );
+                    rejected += 1;
+                }
+            }
+        }
+
+        let tx = conn.unchecked_transaction().map_err(DbError::from)?;
         let mut rows = 0usize;
-        for p in &paths {
+        for (rel, _) in &resolved {
             rows += tx
-                .execute(BLOB_MARK_GONE, params![p, now_rfc])
+                .execute(BLOB_MARK_GONE, params![rel, now_rfc])
                 .map_err(DbError::from)?;
         }
         tx.commit().map_err(DbError::from)?;
-        Ok((paths, rows))
+        Ok((resolved, rejected, rows))
     })?;
 
     let mut out = BlobSweep {
         blobs_gone: rows,
-        capped: paths.len() >= batch,
+        rejected,
+        // 被拒的也算「占了一个名额」—— 它们每轮都排在候选里（不静默的代价）。
+        capped: resolved.len() + rejected >= batch,
         ..Default::default()
     };
 
     // ⚠️ 到这里事务已经 commit 了 —— 下面才碰盘。
-    for rel in &paths {
-        let Some(abs) = resolve_blob(root, rel) else {
-            tracing::warn!(blob_path = %rel, "blob 路径越界（不在附件根内）—— 没删它");
-            out.rejected += 1;
-            continue;
-        };
-        match std::fs::remove_file(&abs) {
+    for (_, abs) in &resolved {
+        match std::fs::remove_file(abs) {
             Ok(()) => {
                 out.files_removed += 1;
                 // 空了就顺手收掉；不空（还有别的文件）就静默失败，正常。

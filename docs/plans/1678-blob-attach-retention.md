@@ -31,14 +31,16 @@
 | 5 | `blob_path` 为 NULL 的脏数据不 panic、不误删 | `blob_行缺_blob_path_不_panic_也不误删` |
 | 6 | prune 不许删 `legion-mail-*`（整目录删也红） | `prune_skips_mail_blobs_and_keeps_the_dir`（`legion-core` lib） |
 | 7 | 删文件失败 ⇒ 行已 gone、无悬空路径；下轮孤儿回收收走 | `删文件失败_行已经_gone_不留悬空路径_下一轮孤儿回收收走` |
-| 8 | `blob_path` 越界（`..`）⇒ 不删 + 报出来（`blob_paths_rejected`） | `blob_path_越界_不删_也不碰根外的文件` |
+| 8 | `blob_path` 越界（`..`）⇒ 不删 + 报出来（`blob_paths_rejected`）；**行原样不动**（`storage` 仍 `blob` / `blob_path` 不清 / 不写 `gone_at`），下一轮还挑得到、还会报（李维斯 25852） | `blob_path_越界_不删_也不碰根外的文件` |
 | 10 | 幂等 | `blob_扫两遍跟扫一遍一样` |
 | 11 | 生产真的开着：`attach_ttl_secs == Some(30*86400)`、`body_ttl_secs == None`，且 `start_mail_pump` 一行委派 | `production_pump_config_opens_attach_ttl_only` + `start_mail_pump_delegates_to_the_production_config`（`mail_pump.rs`） |
+| 12 | 读侧 `gone` 附件：**一律不吐 `blob_path`**（库里还留着也不吐）+ 一句 `note` | `inbox_renders_gone_attachment_without_blob_path_and_with_note`（`crates/legion-ides/tests/mail_tool.rs`） |
+| — | `is_noop` 把「碰了一鼻子灰」也算进去（`files_failed` / `blob_paths_rejected` / `blob_skipped_no_root`）—— 不数它，泵里 `!is_noop()` 那条日志就不打印 = 每小时静默跳过 | `根不存在或拿不到_...`、`blob_path_越界_...` 里的 `!is_noop()` 断言 |
 | — | 改 cfg 不动节流钟（= 别用重建 Sweeper 来现读） | `set_attach_ttl_secs_keeps_the_throttle_clock`（`retention.rs` lib） |
 
 判据 **9（设置项：缺键 / `0` / 坏 JSON / 溢出钳位）不在本 PR** —— 它是 C2 的活。
 
-## 变异（`tmp/mut_1678.py`，8/8 红在断言上，还原后复绿）
+## 变异（`tmp/mut_1678.py`，10/10 红在断言上，还原后复绿）
 
 | 变异 | 打哪条 |
 |---|---|
@@ -50,6 +52,10 @@
 | `set_attach_ttl_secs` 里把 `last_sweep_at` 抹了 | 节流钟 |
 | `queued` 保护去掉 | 判据 3 |
 | 根拿不到时静默（不置 `blob_skipped_no_root`） | 判据 4 |
+| 越界的 path 也进事务标 `gone`（李维斯 25852） | 判据 8（`blobs_gone` / 行状态 / `!is_noop` 三条同时红） |
+| `is_noop` 只数「动到了几行」 | 判据 4 / 8 里的 `!is_noop()` |
+
+另一条手验（不在脚本里）：把 `render_attachment` 的 `if at.storage == "gone"` 改成 `if false && …` ⇒ 判据 12 红在 `blob_path` 那条断言（脏数据那格）。
 
 ## 已知边界
 
@@ -57,3 +63,7 @@
 - 孤儿回收的 cutoff 日是**本地时区**的 `day_name_of(now - ttl)`，跟 `day_dir_name` 同一个口径（目录名本来就是本地日期）。
 - 根是 `blob_root` 注入的：`None` 时 `blob_skipped_no_root = true`（生产上 `Roots::try_detect()` 失败才会是这样）。
 - 合入即开，但 `Sweeper` 的 cfg 是 `Pump::new` 时 clone 的 ⇒ **要重打包 + 重启**才真跑。
+- **`sweep_blobs` 一轮只跑一批**（`LIMIT batch`，缺省 500 个 `blob_path` / 小时）；`burn()` 那个 `max_batches=20` 的循环 blob 段没跟。积压 > 500 时要多花几个钟头（不丢，下一轮接着烧）。
+- **越界（被拒）的 `blob_path` 留在候选里、占名额**（不静默的代价）：每轮重挑、每次 `warn`。若这种脏数据多到填满 `batch`，会把后面的正常候选挤到下一轮。
+- **`prune_attachments` 碰到日期目录里的子目录**：记进 `failures`、收不掉（以前 `remove_dir_all` 会连带删）—— mail 不会造子目录，所以只在“根下别的东西”时才会遇到。
+- `ATTACHMENTS`（inline 那条）现在也写 `gone_at`（`?2`）—— 跟 blob 一致；v13 之前的 gone 行 `gone_at` 为 NULL（历史不可考）。

@@ -2030,6 +2030,91 @@ async fn inbox_renders_blob_as_absolute_path_and_unavailable_with_reason() {
     );
 }
 
+/// `gone` 的附件（#1678）：**一律不吐 `blob_path`** + 一句 `note`
+/// （「曾经有过」不是「本来就没有」）。
+///
+/// 两格都要钉：
+/// ① 清扫器干完之后的样子（`storage='gone'` / `blob_path=NULL` / `gone_at` 有值）
+/// ② 脏数据：`storage='gone'` 但库里 `blob_path` 还留着（老行 / 手工改）—— 照样不许吐
+#[tokio::test]
+async fn inbox_renders_gone_attachment_without_blob_path_and_with_note() {
+    use legion_mail::address::{Address, Channel};
+    use legion_mail::post::{post, AttachStorage, NewAttachment, NewRecipient, PostOrigin};
+
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let ade = other_scope("ade", &db);
+    let a = |s: &str| Address::parse(s).expect("测试地址必须合法");
+
+    let mut m = legion_mail::NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a("xiaoyue@legion.local"),
+        "附件已过保留期",
+    );
+    m.body_text = Some("见附件".to_string());
+    m.recipients = vec![NewRecipient::to(a("ade@legion.local"))];
+    m.origin = PostOrigin::Fresh;
+    m.attachments = vec![
+        NewAttachment {
+            filename: Some("干净gone.jpg".to_string()),
+            mime: Some("image/jpeg".to_string()),
+            storage: AttachStorage::Blob {
+                path: "2026-12-20/legion-mail-9-0.jpg".to_string(),
+                size: 4,
+            },
+        },
+        NewAttachment {
+            filename: Some("脏gone.jpg".to_string()),
+            mime: Some("image/png".to_string()),
+            storage: AttachStorage::Blob {
+                path: "2026-12-20/legion-mail-9-1.png".to_string(),
+                size: 4,
+            },
+        },
+    ];
+    post(&db, m).expect("信该能落");
+    deliver_all(&db, "ade@legion.local");
+
+    let ts = legion_mail::id::after(-60);
+    db.with(|c| {
+        // ① 清扫器干完后的样子
+        c.execute(
+            "UPDATE mail_attachment SET storage='gone', blob_path=NULL, gone_at=?1 \
+              WHERE filename=?2",
+            [ts.as_str(), "干净gone.jpg"],
+        )?;
+        // ② 脏数据：`storage='gone'` 但 `blob_path` 还留着
+        c.execute(
+            "UPDATE mail_attachment SET storage='gone', gone_at=?1 WHERE filename=?2",
+            [ts.as_str(), "脏gone.jpg"],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
+    let ats = got["messages"][0]["attachments"]
+        .as_array()
+        .expect("attachments 该是数组");
+    assert_eq!(ats.len(), 2, "{got}");
+
+    for name in ["干净gone.jpg", "脏gone.jpg"] {
+        let at = ats
+            .iter()
+            .find(|x| x["filename"] == serde_json::json!(name))
+            .unwrap_or_else(|| panic!("找不到 {name}：{got}"));
+        assert_eq!(at["storage"], "gone", "{got}");
+        assert!(
+            at["blob_path"].is_null(),
+            "⚠️ `gone` 一律不吐 blob_path（库里还留着也不吐）：{got}"
+        );
+        assert!(
+            at["note"].as_str().is_some_and(|s| !s.is_empty()),
+            "`gone` 要带一句人话：{got}"
+        );
+    }
+}
+
 // ─────────────────────── send_msg 带附件（#1336 阶段 F） ───────────────────────
 
 /// 在**这个 test binary 专用**的家里造一个文件，返回它的绝对路径。

@@ -598,6 +598,10 @@ fn 根不存在或拿不到_这一轮跳过_blob_清扫_一行都不改() {
         r.blob_skipped_no_root,
         "根不存在要说出来（跟「烧了 0 行」是两件事）"
     );
+    assert!(
+        !r.is_noop(),
+        "跳过了不算空转 —— 不然后台那条日志（`!is_noop()`）不打印：{r:?}"
+    );
     assert_eq!(r.blobs_gone, 0, "{r:?}");
     assert_eq!(r.files_removed, 0, "{r:?}");
     assert_eq!(att_row(&db, &id).0, "blob", "⚠️ 一行都不许改");
@@ -712,6 +716,28 @@ fn blob_path_越界_不删_也不碰根外的文件() {
     assert_eq!(r.blob_paths_rejected, 1, "越界要报出来：{r:?}");
     assert_eq!(r.files_removed, 0, "{r:?}");
     assert!(outside.is_file(), "⚠️ 根外的文件一个字节都不许动");
+
+    // ⚠️ 被拒的那一行**保持 blob 原样**（李维斯 25852）：标了 gone + blob_path=NULL
+    //    就再也挑不到它了 —— 报一次之后静默。留着它 = 每小时重挑、每小时报。
+    assert_eq!(r.blobs_gone, 0, "越界的行不许标 gone：{r:?}");
+    let (storage, path, gone_at) = att_row(&db, &id);
+    assert_eq!(storage, "blob", "越界 ⇒ 行原样不动：{r:?}");
+    assert_eq!(path, Some(rel.clone()), "blob_path 不许清：{r:?}");
+    assert!(gone_at.is_none(), "gone_at 不许写：{r:?}");
+    assert!(
+        !r.is_noop(),
+        "被拒也算不得空转 —— 不然泵里那条日志不打印：{r:?}"
+    );
+
+    // 下一轮还在候选里、还会报 —— 不静默
+    let again = blob_sweeper(&root, 30).sweep(&db, epoch_now()).unwrap();
+    assert_eq!(
+        again.blob_paths_rejected, 1,
+        "下一轮还要挑得到它：{again:?}"
+    );
+    assert_eq!(again.blobs_gone, 0, "{again:?}");
+    assert_eq!(att_row(&db, &id).0, "blob", "{again:?}");
+
     let _ = std::fs::remove_file(&outside);
 }
 
