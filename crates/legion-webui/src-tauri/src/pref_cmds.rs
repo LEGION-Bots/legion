@@ -117,3 +117,106 @@ pub fn set_mcp_attach_ttl_secs(secs: Option<u64>) -> Result<Option<u64>, String>
     preferences::save(&root, &prefs)?;
     Ok(prefs.mcp_attach_ttl_secs)
 }
+
+/// ⭐ **消息附件缓存超时清理**的档位（`mailAttachKeepDays`，#1678 C2）。
+///
+/// # ⚠️ 只有一个写入入口
+///
+/// 前端不许自己拼一份 `Preferences` 再 `writePreferences` —— 同 `setMcpAttachTtlSecs`。
+///
+/// # ⚠️ 读不出来时**拒绝写入**
+///
+/// 这个文件里可能还有用户的其它设置。`load` 失败就拿 `Preferences::default()`
+/// 接着写 = 把手改坏的文件**整份抹掉**，而用户只是点了一下档位。
+/// ⇒ 宁可这次改不成，也不静默毁掉别的设置。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**：`null` = 没设过（泵按缺省 **30 天**）；`0` = **永不清理**。
+/// 前端拿它回写显示，不自己猜。
+#[tauri::command]
+pub fn set_mail_attach_keep_days(days: Option<u64>) -> Result<Option<u64>, String> {
+    apply_mail_attach_keep_days(&data_root(), days)
+}
+
+/// `set_mail_attach_keep_days` 的实体 —— 抽出来是为了能用临时目录单测（判据 9）。
+fn apply_mail_attach_keep_days(
+    root: &std::path::Path,
+    days: Option<u64>,
+) -> Result<Option<u64>, String> {
+    let mut prefs = match preferences::load(root) {
+        Ok(Some(p)) => p,
+        // 文件不存在 / 空 —— 新装或用户从没改过任何设置，从默认起步是安全的
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    prefs.mail_attach_keep_days = days;
+    preferences::save(root, &prefs)?;
+    Ok(prefs.mail_attach_keep_days)
+}
+
+#[cfg(test)]
+mod mail_keep_days_ipc_tests {
+    use super::apply_mail_attach_keep_days;
+    use legion_core::preferences;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("legion-pref-mkd-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 判据 9：返回值 = **落盘后的实际值**（写进去什么，读回来就是什么）。
+    #[test]
+    fn returns_what_actually_landed() {
+        let root = tmp_root("ok");
+        assert_eq!(
+            apply_mail_attach_keep_days(&root, Some(90)).unwrap(),
+            Some(90)
+        );
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .mail_attach_keep_days,
+            Some(90),
+            "返回值和盘上不一致 —— 前端会显示一个没生效的数"
+        );
+
+        // 0 = 永不清理，必须原样落盘（不是 None / 不是 30）
+        assert_eq!(
+            apply_mail_attach_keep_days(&root, Some(0)).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .mail_attach_keep_days,
+            Some(0)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 判据 9：读不出来时**拒绝写入**，盘上的文件一个字节都不动。
+    #[test]
+    fn refuses_to_write_when_the_file_is_unreadable() {
+        let root = tmp_root("broken");
+        let p = preferences::path(&root);
+        std::fs::write(&p, "{ 这不是 json").unwrap();
+
+        let err = apply_mail_attach_keep_days(&root, Some(7)).unwrap_err();
+        assert!(err.contains("没有写入"), "错误要说清没写：{err}");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "{ 这不是 json",
+            "拒绝写入却改了文件（用默认值把手改坏的文件覆盖了）"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

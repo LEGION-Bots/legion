@@ -2575,6 +2575,27 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **消息附件缓存超时清理**的档位（天）—— #1678 C2。
+   *
+   * `days`：`null` = 没设过 ⇒ **30 天**（缺省）；`0` = **永不清理**；`N` = N 天。
+   *
+   * # ⚠️ `0` 不是「没设」
+   *
+   * 缺键 / null 走缺省 30 天，`0` 是「用户明确选了永不清理」—— 同一个值两个意思。
+   *
+   * # 生效时机
+   *
+   * 传呼泵在 sweep 节流点现读（`sweep_every_secs` 缺省 3600）⇒ 改完**最多一小时**生效，
+   * 不用重启。**不是即时生效** —— 文案别承诺「立刻」。
+   *
+   * @returns 落盘后的实际值（`null` = 没设过 ⇒ 30 天）。前端拿它回写显示，不自己猜。
+   */
+  setMailAttachKeepDays: {
+    args: { days: number | null };
+    result: number | null;
+  };
+
+  /**
    * 读回在场状态 —— **badge 和设置页自检行的唯一数据源**。
    *
    * # ⚠️⚠️ 前端不许自己算
@@ -5035,6 +5056,15 @@ export type PreferencesFile = {
    * 就会变成「写进去了永远读不回来」，`submitMode` 那条实测踩过。
    */
   mcpAttachTtlSecs?: number | null;
+
+  /**
+   * ⭐ **消息附件（盘上 blob）保留多少天**（#1678 C2）—— 单位是**天**，不是秒。
+   *
+   * 缺键 / null ⇒ 30 天（缺省）；`0` ⇒ 永不清理；`N` ⇒ N 天（超过 3650 钳到 3650）。
+   *
+   * ⚠️ 落盘键名是 `mailAttachKeepDays`（camelCase）—— 同 `mcpAttachTtlSecs`。
+   */
+  mailAttachKeepDays?: number | null;
 
   /**
    * ⭐ **头像显示偏好**（2026-11-12，煊定）—— 五个开关。

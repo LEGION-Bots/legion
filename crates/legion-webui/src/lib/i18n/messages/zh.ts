@@ -1376,6 +1376,17 @@ export const zh = {
     mcpTtlForever: "永久",
     mcpTtlHintForever: "默认：挂上就一直挂着，直到你手动摘掉或重启 legion。",
 
+    /** 消息附件缓存超时清理（#1678 C2）—— 盘上 blob 留多少天 */
+    mailKeepSection: "消息附件缓存超时清理",
+    mailKeepSectionHint:
+      "收到的图片 / 文件会在本机磁盘存一份。超期就清掉那一份（消息本身还在）。",
+    mailKeepLabel: "多久没清就删掉",
+    mailKeepDays: "{n} 天",
+    mailKeepNever: "永不清理",
+    mailKeepHintDefault: "默认 30 天。改完最多一小时生效（泵每小时才看一眼）。",
+    mailKeepHintNever:
+      "永不清理 = 本机的附件文件一直留着，不会自动删。只在「正文保留」也没设时才是完全不扫。",
+
     /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
     presenceSelfCheck: "当前：{state} · {detail}",
     presenceStatePresent: "在场",

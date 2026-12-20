@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   formatDuration,
+  MAIL_ATTACH_KEEP_DAYS_PRESETS,
+  mailKeepDaysFromValue,
+  mailKeepDaysValue,
   MCP_ATTACH_TTL_PRESETS,
   mcpTtlFromValue,
   mcpTtlValue,
@@ -127,5 +130,24 @@ describe("MCP attach TTL 档位", () => {
     expect(mcpTtlFromValue("")).toBeNull();
     // 而字面写 0 是**另一个意思**，要照字面传下去（Rust 当「立刻到期」）
     expect(mcpTtlFromValue("0")).toBe(0);
+  });
+  it("消息附件保留天数：0 = 永不清理，不是「没设」", () => {
+    expect(mailKeepDaysValue(0)).toBe("never");
+    expect(mailKeepDaysFromValue("never")).toBe(0);
+    // 缺键 / null ⇒ 缺省 30 天 ⇒ 高亮 30 那一档
+    expect(mailKeepDaysValue(null)).toBe("30");
+    expect(mailKeepDaysFromValue("30")).toBe(30);
+    for (const d of MAIL_ATTACH_KEEP_DAYS_PRESETS) {
+      expect(mailKeepDaysFromValue(mailKeepDaysValue(d))).toBe(d);
+    }
+    // 档位里必须有「永不清理」那一档（0）
+    expect(MAIL_ATTACH_KEEP_DAYS_PRESETS).toContain(0);
+  });
+
+  it("⭐ 附件天数：空串不许读成 0（0 在这里是「永不清理」）", () => {
+    expect(mailKeepDaysFromValue("")).toBeNull();
+    expect(mailKeepDaysFromValue("   ")).toBeNull();
+    expect(mailKeepDaysFromValue("abc")).toBeNull();
+    expect(mailKeepDaysFromValue("-1")).toBeNull();
   });
 });

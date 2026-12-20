@@ -280,6 +280,40 @@ pub struct Preferences {
     )]
     pub mcp_attach_ttl_secs: Option<u64>,
 
+    /// ⭐ **消息附件（盘上 blob）保留多少天**（#1678 C2）—— 单位是**天**，不是秒。
+    ///
+    /// ## 语义
+    ///
+    /// | 值 | 表现 |
+    /// |---|---|
+    /// | 缺键 / `null` | **30 天**（缺省，跟 C1 的 `MAIL_ATTACH_KEEP_DAYS` 同数）|
+    /// | `Some(N)` | N 天 |
+    /// | `Some(0)` | **永不清理**（`attach_ttl_secs = None`）|
+    ///
+    /// ⚠️ **`0` 不许偷偷当缺省 30**：同一个值两个意思。「永不清理」是用户会长期停着的一档。
+    ///
+    /// ## 消费侧
+    ///
+    /// 传呼泵在 sweep 节流点**现读**（`legion_ides::mail_pump`）→
+    /// `Sweeper::set_attach_ttl_secs`。只改 cfg、不重建 `Sweeper`。
+    /// ⇒ 改完最多一小时内生效（`sweep_every_secs` 的节流）。
+    ///
+    /// 写入只有一个入口：壳侧的 `setMailAttachKeepDays` IPC。**前端不许自己拼一份
+    /// `Preferences` 再 `writePreferences`**（同 `mcpAttachTtlSecs` 那条判据）。
+    ///
+    /// ## ⚠️ 上限钳在消费侧，不在这一层
+    ///
+    /// 值本身是 `u64` 原样存 —— `999999999999999999` 这种手改值会收到；
+    /// 「钳到 3650 天 + warn」在 `legion_ides::mail_pump::attach_ttl_secs_for_days`。
+    /// 这一层不钳，是因为钳了之后用户就分不出来「他写的值」和「真值」了。
+    #[serde(
+        default,
+        rename = "mailAttachKeepDays",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_ttl_secs_lenient"
+    )]
+    pub mail_attach_keep_days: Option<u64>,
+
     /// ⭐ **右栏（工作台）开合偏好**（#1291）—— **全局一份，不带 agentId**。
     ///
     /// ## 语义
@@ -821,6 +855,90 @@ mod tests {
                 "垃圾值 {bad} 把别的设置拖没了 —— 那比这一个字段读不出来更贵"
             );
         }
+    }
+
+    // ═══════════ #1678 C2：消息附件保留天数（`mailAttachKeepDays`）═══════════
+
+    /// 落盘名必须是 `mailAttachKeepDays`，而且**读得回来**（判据 5）。
+    ///
+    /// ⚠️ 漏了 `rename` 文件里就是 `mail_attach_keep_days`，而 `default` 会让读回来
+    /// 永远是 `None` ⇒ 「用户改了档位，重启又是 30 天」，**不报错**。
+    #[test]
+    fn mail_keep_days_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("mail-keep-days");
+        let root = dir.path();
+
+        let p = Preferences {
+            mail_attach_keep_days: Some(90),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"mailAttachKeepDays\"") && text.contains("90"),
+            "落盘名错了（读回来会永远是 None ⇒ 永远 30 天）：{text}"
+        );
+        assert!(
+            !text.contains("mail_attach_keep_days"),
+            "落盘漏成 snake_case 了：{text}"
+        );
+
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(back.mail_attach_keep_days, Some(90), "写进去要读得回来");
+    }
+
+    /// ⚠️ `0` 是**有语义的真值**（永不清理），不是「没设」—— 写进去读回来必须还是 `Some(0)`。
+    #[test]
+    fn mail_keep_days_的_0_读回来还是_0() {
+        let dir = tmp_root("mail-keep-days-zero");
+        let root = dir.path();
+
+        let p = Preferences {
+            mail_attach_keep_days: Some(0),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"mailAttachKeepDays\""),
+            "0 写了但键名不对：{text}"
+        );
+        // ⚠️ 不盯空格：pretty 格式是 `"mailAttachKeepDays": 0`（冒号后面一个空格）
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v.get("mailAttachKeepDays").and_then(|x| x.as_u64()),
+            Some(0),
+            "0 被写成了别的东西（或干脆没写）：{text}"
+        );
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(
+            back.mail_attach_keep_days,
+            Some(0),
+            "0 读回来变成了 {back:?}"
+        );
+    }
+
+    /// 没设过 ⇒ 盘上**不写这个键**（`skip_serializing_if = "Option::is_none"` 那条）。
+    ///
+    /// ⚠️ 漏了它就会写成 `"mailAttachKeepDays": null` —— 跟「没设过」同义但多一个键，
+    /// 下一个人读盘分不清「写了 null」和「没写」。
+    #[test]
+    fn mail_keep_days_没设过就不写这个键() {
+        let dir = tmp_root("mail-keep-days-absent");
+        let root = dir.path();
+        let p = Preferences {
+            submit_mode: Some("send".to_string()),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            !text.contains("mailAttachKeepDays"),
+            "没设过也写了这个键（`skip_serializing_if` 漏了？）：{text}"
+        );
     }
 
     /// ⭐ **右栏开合偏好**：落盘名是 `workbenchOpen`（camelCase），读写往返不丢（#1291）。

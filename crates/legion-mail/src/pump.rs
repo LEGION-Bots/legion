@@ -182,6 +182,14 @@ impl Pump {
         &self.sweeper
     }
 
+    /// 清扫器的**可变**引用 —— 现读偏好后改 TTL 用的那条路（#1678 C2）。
+    ///
+    /// ⚠️ 只该拿它调 [`Sweeper::set_attach_ttl_secs`]（只改 cfg、不碰 `last_sweep_at`）。
+    /// 别用 `Sweeper::new(..)` 重造一个 —— 那会把"第一次一定扫"的节流钟一起清掉。
+    pub fn sweeper_mut(&mut self) -> &mut Sweeper {
+        &mut self.sweeper
+    }
+
     /// 跑一轮。
     ///
     /// `now_secs` 由调用方给 —— 测试要能问「8 秒后这一轮该投什么」而不靠睡。

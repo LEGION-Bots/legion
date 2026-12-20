@@ -1018,6 +1018,14 @@ impl IdesAgentHost {
         self
     }
 
+    /// 偏好目录（`~/.legion`）—— `None` = 没装（测试路径默认）。
+    ///
+    /// #1678 C2：传呼泵靠它现读 `mailAttachKeepDays`。壳里拿它发生在
+    /// `.with_preferences_root(..)` 把值 move 走之后，所以必须有个 getter。
+    pub fn preferences_root(&self) -> Option<&std::path::PathBuf> {
+        self.preferences_root.as_ref()
+    }
+
     /// ⭐ 接上「用户界面怎么展示文档」（2026-11-23）—— `legion_show` 的 HTML 那条路。
     ///
     /// ⚠️ **必须在 `create` 之前调**（跟 `with_chat_log` 同一个性质）。
@@ -3069,6 +3077,43 @@ mod worker_threads_tests {
         assert!(
             declared >= 8,
             "降到 {declared} 会让 5 个并行调用重新退化成一波串行（#903 实测）"
+        );
+    }
+}
+
+/// #1678 C2：`preferences_root()` getter —— 壳靠它把偏好目录传给传呼泵。
+///
+/// 没有它壳只能改调 `.with_preferences_root(..)` 的先后顺序（值被 move 走了），
+/// 或者干脆传 `None`（判据 10 那条源码针钉的就是这一步）。
+#[cfg(test)]
+mod preferences_root_tests {
+    use super::{HostError, IdesAgentHost};
+
+    fn a_host() -> IdesAgentHost {
+        IdesAgentHost::with_llm_factory(|_, _| {
+            Err(HostError::Kernel("测试不该走到建 client".into()))
+        })
+        .expect("建 host 不该需要真凭据")
+    }
+
+    /// 没装 ⇒ `None`（测试路径默认）。
+    #[test]
+    fn 没装_preferences_root_时返回_none() {
+        assert!(
+            a_host().preferences_root().is_none(),
+            "默认该是 None（测试路径不读 preferences）"
+        );
+    }
+
+    /// 装了 ⇒ `Some`，而且就是装进去的那个目录。
+    #[test]
+    fn 装了_preferences_root_就能拿出来() {
+        let root = std::path::PathBuf::from("C:/profiles/prefs-root-test");
+        let host = a_host().with_preferences_root(root.clone());
+        assert_eq!(
+            host.preferences_root().cloned(),
+            Some(root),
+            "getter 拿不到装进去的那个目录 —— 壳传 host.preferences_root().cloned() 会变 None"
         );
     }
 }
