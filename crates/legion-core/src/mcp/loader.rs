@@ -457,6 +457,18 @@ pub fn to_toml(config: &McpServerConfig) -> String {
             .collect();
         s.push_str(&format!("exclude = [{}]\n", list.join(", ")));
     }
+    // ⭐⭐ dgc 自营 MCP 标记（#1657）—— 只有 true 才注 X-DGC-Credential。
+    //    ⚠️⚠️ **必须写在顶层**（`match transport` 之前，跟 exclude 同段）：
+    //    下面 stdio / http 分支会写 `[env]` / `[headers]` 表头，一旦写到它们之后，
+    //    这个键就归了表，变成 `headers.dgc_credential`（bool）——
+    //    `TomlConfig.headers: BTreeMap<String,String>` 反序列化类型错 ⇒ load_one
+    //    失败 ⇒「这个 server 加载失败」（leevirs 25595 用 tomllib 实测过）。
+    //    行注释是跨版本提示（leevirs 25590）：≤0.9.0 读到这键会加载失败，
+    //    所以 0.9.1 要先铺开、dgc registry 才上架带标记的条目。
+    if config.dgc_credential {
+        s.push_str("\n# 需要 legion ≥ 0.9.1\n");
+        s.push_str("dgc_credential = true\n");
+    }
     // ⭐⭐ **`enabled` 不再写进 toml**（2026-11-15，状态外置到 `mcp-state.json`）
     //
     // # 为什么拿掉了（一次真事故）
@@ -500,14 +512,6 @@ pub fn to_toml(config: &McpServerConfig) -> String {
                 }
             }
         }
-    }
-    // ⭐⭐ dgc 自营 MCP 标记（#1657）—— 只有 true 才注 X-DGC-Credential。
-    //    必须写在顶层（不在 [headers] 表内层），TomlConfig 才读得到。
-    //    行注释是跨版本提示（leevirs 25590）：≤0.9.0 读到这键会加载失败，
-    //    所以 0.9.1 要先铺开、dgc registry 才上架带标记的条目。
-    if config.dgc_credential {
-        s.push_str("\n# 需要 legion ≥ 0.9.1\n");
-        s.push_str("dgc_credential = true\n");
     }
     s
 }
@@ -3101,8 +3105,10 @@ mod to_toml_roundtrip_tests {
                     headers: vec![("Authorization".into(), "Bearer literal".into())],
                 },
             },
-            // ⭐ #1657：dgc 标记 true 也要能写出去读回来（to_toml ↔ load_one 互逆）。
-            //    to_toml 漏写这个键，读回来就是 false，这条立刻红。
+            // ⭐⭐ #1657 / leevirs 25595：dgc 标记 true **且带非空 headers** —— 这正是
+            //    写盘 bug 的触发面：dgc_credential 若被追加在 `[headers]` 表头之后，
+            //    就变成 `headers.dgc_credential`（bool）⇒ 类型错 ⇒ load_one 失败。
+            //    旧样本 headers 为空，所以 bug 在场时 4/4 还是绿。
             McpServerConfig {
                 dgc_credential: true,
                 owner: None,
@@ -3112,7 +3118,21 @@ mod to_toml_roundtrip_tests {
                 tools_filter: ToolFilter::default(),
                 transport: McpTransport::Http {
                     url: "https://mcp.digitego.cn/mcp".into(),
-                    headers: vec![],
+                    headers: vec![("X-Tenant".into(), "digitego".into())],
+                },
+            },
+            // ⭐ 同一 bug 的另一条表：`[env]`（stdio + env 非空），对称钉住。
+            McpServerConfig {
+                dgc_credential: true,
+                owner: None,
+                enabled: true,
+                id: "dgc-stdio".into(),
+                name: "DGC 自营 stdio".into(),
+                tools_filter: ToolFilter::default(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@dgc/mcp".into()],
+                    env: vec![("DGC_REGION".into(), "cn".into())],
                 },
             },
         ]
@@ -3166,6 +3186,12 @@ mod to_toml_roundtrip_tests {
                 });
 
             assert_eq!(back.owner, orig.owner, "owner 丢了\n{text}");
+            // ⭐ #1657 / leevirs 25595：标记本身也要往返 —— 以前没有这条断言，
+            //    dgc_credential 写进表里读丢 / 读失败时，这条测试都是绿的。
+            assert_eq!(
+                back.dgc_credential, orig.dgc_credential,
+                "dgc_credential 丢了\n{text}"
+            );
             // ⚠️⚠️ `enabled` **不在往返范围内了**（2026-11-15）—— 它不再写进 toml，
             //    开关状态在 `~/.legion/mcp-state.json`。
             //
