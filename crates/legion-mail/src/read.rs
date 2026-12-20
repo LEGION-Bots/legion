@@ -88,8 +88,13 @@ pub struct VisibleAttachment {
     pub storage: String,
     /// `ref` 时源头地址
     pub uri: Option<String>,
-    /// `blob` 时本地路径
+    /// `blob` 时**相对附件根**的路径（`<日期>/legion-mail-…`，#1336 §七.5）——
+    /// 拼根是读侧（`mail_tool`）的事。⚠️ 不是绝对路径，别直接 `fs::read`。
     pub blob_path: Option<String>,
+    /// `unavailable` 时：为什么没拿到（如 `too_large(26214400)`）
+    pub unavailable_reason: Option<String>,
+    /// `unavailable` 时：上游给的可重放引用原样（JSON 对象串）
+    pub upstream_refs: Option<String>,
 }
 
 /// 一封信，按 viewer 重算过信头。
@@ -529,7 +534,8 @@ fn build_visible(
     {
         // ⚠️ 不选 inline_data —— 见 VisibleAttachment 的注释
         let mut stmt = conn.prepare(
-            "SELECT id, filename, mime, size_bytes, storage, uri, blob_path
+            "SELECT id, filename, mime, size_bytes, storage, uri, blob_path,
+                    unavailable_reason, upstream_refs
                FROM mail_attachment WHERE message_id = ?1 ORDER BY rowid",
         )?;
         let iter = stmt.query_map([&head.id], |r| {
@@ -541,6 +547,8 @@ fn build_visible(
                 storage: r.get(4)?,
                 uri: r.get(5)?,
                 blob_path: r.get(6)?,
+                unavailable_reason: r.get(7)?,
+                upstream_refs: r.get(8)?,
             })
         })?;
         for it in iter {

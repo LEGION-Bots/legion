@@ -38,6 +38,12 @@ fn owner() -> Address {
     Address::parse("xiaoyue@legion.local").unwrap()
 }
 
+/// 附件落盘根 —— 测试进程里 `Roots::detect()` 会隔离到临时家（见 `legion_core::paths`）。
+/// `poll_into` 会把入站附件的字节写到这棵树下面（#1336 阶段 D）。
+fn att_root() -> std::path::PathBuf {
+    legion_core::paths::Roots::detect().attachments()
+}
+
 fn item(id: &str) -> InboundItem {
     InboundItem::new(id, fake_address("xuan"), format!("第 {id} 条"))
 }
@@ -157,7 +163,7 @@ fn c02_polling_same_batch_twice_inserts_once() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
 
-    let first = poll_into(&db, &mut a, &owner()).unwrap();
+    let first = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     assert_eq!(first.inserted, 3);
     assert_eq!(first.duplicated, 0);
     assert_eq!(message_count(&db), 3);
@@ -165,7 +171,7 @@ fn c02_polling_same_batch_twice_inserts_once() {
     // 崩溃窗口：库里有信，游标还在原地
     force_cursor(&db, "fake", "");
 
-    let second = poll_into(&db, &mut a, &owner()).unwrap();
+    let second = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     assert_eq!(second.inserted, 0, "同一批重拉不该落新行");
     assert_eq!(second.duplicated, 3, "3 条都该被幂等吃掉");
     assert_eq!(message_count(&db), 3, "库里仍然是 3 行");
@@ -196,14 +202,14 @@ fn c03_same_cursor_returns_empty() {
 fn c04_retryable_poll_error_does_not_advance_cursor() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
-    let ok = poll_into(&db, &mut a, &owner()).unwrap();
+    let ok = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     assert_eq!(ok.cursor_after.as_str(), "2");
     assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("2"));
 
     let mut a = a.fail_next_poll(AdapterError::Retryable {
         detail: "网络抖了".to_string(),
     });
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     assert_eq!(err.kind(), "retryable");
     assert_eq!(
         stored_cursor(&db, "fake").as_deref(),
@@ -217,12 +223,12 @@ fn c04_retryable_poll_error_does_not_advance_cursor() {
 fn c05_not_ready_poll_error_does_not_advance_cursor() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
-    let _ = poll_into(&db, &mut a, &owner()).unwrap();
+    let _ = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
 
     // 掉线：status 仍是 ready（还没被问到），但 poll 自己发现要重新登录
     let mut a = a.fail_next_poll(AdapterError::NotReady { need: Need::Login });
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     assert_eq!(err.kind(), "not_ready");
     assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
 }
@@ -348,7 +354,7 @@ fn poll_into_skips_poll_when_not_ready() {
         .not_ready(Need::Login)
         .with_messages(vec![item("w1")]);
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     assert_eq!(err.kind(), "not_ready");
     assert!(
         a.poll_calls().is_empty(),
@@ -367,12 +373,12 @@ fn poll_into_clears_last_error_after_success() {
     let mut failing = FakeAdapter::new().fail_next_poll(AdapterError::Retryable {
         detail: "网络抖了".to_string(),
     });
-    let _ = poll_into(&db, &mut failing, &owner()).unwrap_err();
+    let _ = poll_into(&db, &mut failing, &owner(), &att_root()).unwrap_err();
     let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
     assert!(row.last_error.is_some(), "失败要留痕");
     assert!(row.last_ok_at.is_none(), "从没成功过");
 
-    let ok = poll_into(&db, &mut a, &owner()).unwrap();
+    let ok = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     assert_eq!(ok.inserted, 1);
 
     let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
@@ -398,14 +404,16 @@ fn poll_into_does_not_advance_cursor_when_post_fails() {
     let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
     let channel = a.channel();
 
-    // 把信表拿掉（外键先关，否则 DROP 被拒绝）
+    // 把**收件人表**拿掉（外键先关，否则 DROP 被拒绝）——
+    // ⚠️ 不拿 `mail_message`：它现在会被入站前的幂等查读到（`message_already_landed`），
+    //    失败会先发生在那里，验的就不是「post 在事务里失败」了。
     db.with(|c| {
-        c.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE mail_message;")?;
+        c.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE mail_recipient;")?;
         Ok(())
     })
     .unwrap();
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     assert_eq!(
         err.kind(),
         "internal",
@@ -434,12 +442,12 @@ fn poll_into_feeds_adapter_the_cursor_from_db() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
 
-    let _ = poll_into(&db, &mut a, &owner()).unwrap();
-    let _ = poll_into(&db, &mut a, &owner()).unwrap();
+    let _ = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
+    let _ = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     // 库里回退一格 ⇒ adapter 下一轮必须从 2 开始（而不是它自己记的 3）
     force_cursor(&db, "fake", "2");
-    let report = poll_into(&db, &mut a, &owner()).unwrap();
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(report.cursor_before.as_ref().map(|c| c.as_str()), Some("2"));
     assert_eq!(report.fetched, 1, "从第 2 条之后只有一条");
@@ -475,7 +483,7 @@ fn poll_into_rejects_impersonation_as_a_whole_batch() {
     ]);
     let channel = a.channel();
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
 
     assert_eq!(
         err.kind(),
@@ -523,7 +531,7 @@ fn poll_into_does_not_mistake_weixin_for_a_family_member() {
         .with_channel(Channel::Local("weixin".to_string()))
         .with_messages(vec![from_addr("wx1", "xuan@weixin.local")]);
 
-    let report = poll_into(&db, &mut a, &owner()).expect("微信来信是正常来信，不许拒");
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).expect("微信来信是正常来信，不许拒");
     assert_eq!(report.inserted, 1);
     assert_eq!(message_count(&db), 1);
 }
@@ -539,7 +547,7 @@ fn poll_into_rejects_uppercase_legion_domain() {
     let mut a =
         FakeAdapter::new().with_messages(vec![item("w1"), from_addr("w2", "X@LEGION.LOCAL")]);
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     assert_eq!(
         err.kind(),
         "impersonation",
@@ -560,7 +568,7 @@ fn poll_into_counts_every_impersonation() {
         from_addr("w3", "xuan@legion.local"),
     ]);
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     match &err {
         PollError::Impersonation {
             external_id, count, ..
@@ -590,7 +598,7 @@ fn poll_into_carries_adapter_reported_from_name() {
     it.from_name = Some("张三".to_string());
     let mut a = FakeAdapter::new().with_messages(vec![it]);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     // 分两段断言，是为了让红的时候能直接指出断在哪一段：
     // 第一段红了 = 翻译层丢掉（`inbound_message` 没赋）；
@@ -620,7 +628,7 @@ fn poll_into_leaves_from_name_null_when_adapter_gives_none() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     deliver_all(&db, &owner());
     let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
@@ -645,7 +653,7 @@ fn poll_into_normalizes_blank_from_name_to_null() {
     spaces.from_name = Some(" \t\n ".to_string());
     let mut a = FakeAdapter::new().with_messages(vec![blank, spaces]);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     deliver_all(&db, &owner());
     let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
@@ -671,7 +679,7 @@ fn poll_into_keeps_from_name_bytes_except_outer_whitespace() {
     it.from_name = Some("  张三 丰 b\u{00e9}ta  ".to_string());
     let mut a = FakeAdapter::new().with_messages(vec![it]);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     deliver_all(&db, &owner());
     let got = inbox(&db, &InboxQuery::new(owner())).unwrap();
@@ -683,15 +691,14 @@ fn poll_into_keeps_from_name_bytes_except_outer_whitespace() {
     );
 }
 
-// ─────────────────────── 附件：契约里有一个位置（#1336 阶段 C） ───────────────────────
+// ─────────────────────── 附件：入站真收（#1336 阶段 D） ───────────────────────
 //
-// 阶段 C 只把 `attachments` 这个位置放进契约（**必填、无缺省**），
-// 「把字节落成 blob + `mail_attachment` 的行」是阶段 D 的活。
-// 所以这里守的是三件**此刻就已经成立**的事：
-//   1. 没附件的信不许多出一行 `mail_attachment`（空就是空）；
-//   2. adapter 真要填了附件 ⇒ `poll_into` 必须**吵**（本轮不落、游标不推）——
-//      阶段 C 这个中转窗口里，静默丢附件是唯一可能的错法；
-//   3. `Unavailable` 也算「有附件」（「引用了但拿不到」和「没有」不许长一样）。
+// 阶段 C 在这里立过一道临时闸（adapter 填了附件 ⇒ `poll_into` 报错）。
+// 阶段 D 把闸拆了 ⇒ 现在附件要**真的落成 `mail_attachment` 行 + 盘上文件**：
+//   · `Bytes` ⇒ `storage='blob'`（`blob_path` 相对附件根）+ 字节真在盘上
+//   · `Unavailable` ⇒ `storage='unavailable'` + reason + upstream（**不许**编 path）
+//   · 重放（游标没推、同一批再来一遍）⇒ 不许多写一份文件
+//   · 落盘失败 ⇒ 不推游标（库里有行、盘上没文件是 §五.4 禁止的形状）
 
 /// 不给附件的正常信 ⇒ `mail_attachment` 一行都不该有。
 #[test]
@@ -699,7 +706,7 @@ fn poll_into_writes_no_attachment_rows_for_a_plain_letter() {
     let db = db();
     let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(message_count(&db), 1, "正常信该落下来");
     assert_eq!(
@@ -709,89 +716,262 @@ fn poll_into_writes_no_attachment_rows_for_a_plain_letter() {
     );
 }
 
-/// 把一种字节态塞进一条入站信 —— 这层只看「有没有条目」。
+/// 把一种字节态塞进一条入站信。
 fn inbound_with(att: InboundAttachment) -> InboundItem {
     let mut it = item("w1");
     it.attachments.push(att);
     it
 }
 
-/// adapter 填了附件 ⇒ **吵**，不许静默把它丢掉。
-///
-/// 两种字节态（`Bytes` / `Unavailable`）都要吵：`Unavailable` 也算有附件 ——
-/// 「引用了但拿不到」不许长得像「压根没有」（#1336 §五.4）。
-///
-/// ⚠️ 这道闸是**临时**的（阶段 D 把它换成真翻译时一起删）。
-/// 它串的是：阶段 C 之后某个 adapter 先把附件填上了，而 `inbound_message`
-/// 还不知道怎么落 —— 那时这封信会带着附件进来、正文照旧落库、
-/// 附件**无声无息地没了**。当年 `from_name` 正是这么丢的。
-#[test]
-fn poll_into_refuses_attachments_until_the_wiring_exists() {
-    let cases: [(&str, InboundAttachment); 2] = [
-        (
-            "bytes",
-            InboundAttachment {
-                external_ref: "encrypt_query_param=abc".to_string(),
-                bytes: AttachmentBytes::Bytes(vec![0x89, 0x50, 0x4e, 0x47]),
-                filename: Some("a.png".to_string()),
-                mime: Some("image/png".to_string()),
+/// 读 `mail_attachment` 那一行（storage, blob_path, size, filename, mime, reason）。
+fn attachment_row(
+    db: &Db,
+) -> (
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+    String,
+    Option<String>,
+) {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT storage, blob_path, size_bytes, filename, mime, unavailable_reason
+               FROM mail_attachment",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             },
-        ),
-        (
-            "unavailable",
-            InboundAttachment {
-                external_ref: "file_id=xyz".to_string(),
-                bytes: AttachmentBytes::Unavailable {
-                    reason: "expired".to_string(),
-                    upstream: BTreeMap::from([("file_id".to_string(), "xyz".to_string())]),
-                },
-                filename: None,
-                mime: None,
-            },
-        ),
-    ];
+        )?)
+    })
+    .unwrap()
+}
 
-    for (name, att) in cases {
-        let db = db();
-        let mut a = FakeAdapter::new().with_messages(vec![inbound_with(att)]);
-        let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+fn body_text(db: &Db) -> String {
+    db.with(|c| Ok(c.query_row("SELECT body_text FROM mail_message", [], |r| r.get(0))?))
+        .unwrap()
+}
 
-        match &err {
-            PollError::Internal { what, detail } => {
-                assert_eq!(
-                    *what, "attachments",
-                    "{name}: 该报 attachments，实际 {err:?}"
-                );
-                assert!(
-                    detail.contains("external_id=w1"),
-                    "{name}: 报错要能定位到这一条：{detail}"
-                );
-                assert!(
-                    detail.contains("1 个附件"),
-                    "{name}: 要说清带了几个附件：{detail}"
-                );
-            }
-            other => panic!("{name}: 应该是 Internal，实际：{other:?}"),
+/// 每次一个**独占**的附件根 —— 并行的测试各用各的，`mail_blob_files` 的数才是准的。
+/// （`att_root()` 是全进程共用的隔离家：只读不数可以，数数会被兄弟测试干扰。）
+fn fresh_att_root(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("legion-att-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    p
+}
+
+/// 附件根下有几个 `legion-mail-*` 文件（递归数）。
+fn mail_blob_files(root: &std::path::Path) -> usize {
+    let mut n = 0;
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            n += mail_blob_files(&p);
+        } else if p
+            .file_name()
+            .map(|s| s.to_string_lossy().starts_with("legion-mail-"))
+            .unwrap_or(false)
+        {
+            n += 1;
         }
-        assert_eq!(
-            message_count(&db),
-            0,
-            "{name}: 不许落库（不许正文落了、附件丢了）"
-        );
-        assert_eq!(attachment_count(&db), 0, "{name}: 不许悄悄写 attachment 行");
-        assert_eq!(
-            stored_cursor(&db, "fake"),
-            None,
-            "{name}: 游标一步都不能动（下一轮还要重拉）"
-        );
-        // 失败要**看得见**：last_error 里有原话
-        let row = legion_mail::adapter::CursorState::load(&db, &a.channel()).unwrap();
-        assert!(
-            row.last_error
-                .as_deref()
-                .is_some_and(|e| e.contains("附件")),
-            "{name}: last_error 里要留下这条原因，实际 {:?}",
-            row.last_error
-        );
     }
+    n
+}
+
+/// `Bytes` ⇒ `storage='blob'`：行在、文件真在、字节真对（§五.2）、正文有绝对路径（§六⑤）。
+#[test]
+fn poll_into_lands_bytes_as_blob_file_and_row() {
+    let db = db();
+    let root = fresh_att_root("bytes");
+    let payload = vec![0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+        external_ref: "encrypt_query_param=abc".to_string(),
+        bytes: AttachmentBytes::Bytes(payload.clone()),
+        filename: Some("合同.pdf".to_string()),
+        mime: Some("application/pdf".to_string()),
+    })]);
+
+    let report = poll_into(&db, &mut a, &owner(), &root).unwrap();
+    assert_eq!(report.inserted, 1);
+    assert_eq!(
+        attachment_count(&db),
+        1,
+        "带附件的信要有一行 mail_attachment"
+    );
+
+    let (storage, blob_path, size, filename, mime, reason) = attachment_row(&db);
+    assert_eq!(storage, "blob");
+    assert_eq!(size, payload.len() as i64);
+    assert_eq!(
+        filename.as_deref(),
+        Some("合同.pdf"),
+        "文件名照搬（不改名）"
+    );
+    assert_eq!(mime, "application/pdf");
+    assert!(reason.is_none(), "blob 没有 unavailable_reason");
+
+    let rel = blob_path.expect("blob 必须有 blob_path");
+    assert!(
+        !std::path::Path::new(&rel).is_absolute(),
+        "blob_path 是相对附件根的路径（§七.5）：{rel}"
+    );
+    assert!(
+        rel.contains("legion-mail-"),
+        "邮件附件要有自己的前缀（§六⑥）：{rel}"
+    );
+    assert!(rel.ends_with(".pdf"), "上游文件名带的后缀照用：{rel}");
+
+    // ⚠️ 字节真比：盘上文件 == 进来的字节
+    let abs = root.join(&rel);
+    assert_eq!(
+        std::fs::read(&abs).unwrap(),
+        payload,
+        "盘上字节要跟传进来的一致"
+    );
+
+    // 正文里有 [附件] 和绝对路径（agent 拿到就能 read）—— 原正文在前、补行在末尾
+    let body = body_text(&db);
+    assert!(body.starts_with("第 w1 条"), "原正文不许被动：{body}");
+    assert!(body.contains("[附件] 合同.pdf → "), "{body}");
+    assert!(
+        body.contains(&abs.to_string_lossy().to_string()),
+        "正文要带绝对路径：{body}"
+    );
+}
+
+/// `Unavailable` ⇒ `storage='unavailable'`：跟「没有附件」不长一样，且不许编 path。
+#[test]
+fn poll_into_lands_unavailable_as_unavailable_row() {
+    let db = db();
+    let root = fresh_att_root("unavail");
+    let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+        external_ref: "file_id=xyz".to_string(),
+        bytes: AttachmentBytes::Unavailable {
+            reason: "expired".to_string(),
+            upstream: BTreeMap::from([("file_id".to_string(), "xyz".to_string())]),
+        },
+        filename: None,
+        mime: None,
+    })]);
+
+    let report = poll_into(&db, &mut a, &owner(), &root).unwrap();
+    assert_eq!(report.inserted, 1);
+    assert_eq!(
+        attachment_count(&db),
+        1,
+        "「引用了但拿不到」也要有一行 —— 不能长得像「没有附件」"
+    );
+
+    let (storage, blob_path, size, _, _, reason) = attachment_row(&db);
+    assert_eq!(storage, "unavailable");
+    assert!(
+        blob_path.is_none(),
+        "不许为 unavailable 编一个 path：{blob_path:?}"
+    );
+    assert_eq!(size, 0);
+    assert_eq!(reason.as_deref(), Some("expired"));
+
+    // upstream 原样落进 upstream_refs（JSON）
+    let upstream: Option<String> = db
+        .with(|c| {
+            Ok(
+                c.query_row("SELECT upstream_refs FROM mail_attachment", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .unwrap();
+    assert!(
+        upstream.as_deref().unwrap_or("").contains("file_id"),
+        "上游引用要原样留下：{upstream:?}"
+    );
+
+    let body = body_text(&db);
+    assert_eq!(body, "第 w1 条\n\n[附件未取得] expired", "{body}");
+    assert_eq!(mail_blob_files(&root), 0, "unavailable 不许写任何文件");
+}
+
+/// 重放（游标没推 ⇒ 同一批再来一遍）⇒ 不许多写一份文件、也不许多一行。
+#[test]
+fn replay_does_not_write_a_second_blob_file() {
+    let db = db();
+    let root = fresh_att_root("replay");
+    let before = mail_blob_files(&root);
+    assert_eq!(before, 0, "独占根应当从空开始");
+
+    let mk = || {
+        FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+            external_ref: "encrypt_query_param=abc".to_string(),
+            bytes: AttachmentBytes::Bytes(vec![1u8, 2, 3, 4]),
+            filename: Some("a.jpg".to_string()),
+            mime: None,
+        })])
+    };
+
+    let mut first = mk();
+    poll_into(&db, &mut first, &owner(), &root).unwrap();
+    assert_eq!(mail_blob_files(&root), before + 1, "第一次落盘要有一份文件");
+    assert_eq!(attachment_count(&db), 1);
+
+    // 模拟「落库成功了，但推游标之前崩了」⇒ 游标打回去，同样一批重拉
+    force_cursor(&db, "fake", "");
+
+    let mut second = mk();
+    let report = poll_into(&db, &mut second, &owner(), &root).unwrap();
+    assert_eq!(report.duplicated, 1, "幂等命中，不是新信");
+    assert_eq!(report.inserted, 0);
+    assert_eq!(
+        mail_blob_files(&root),
+        before + 1,
+        "重放不许多写一份文件（盘上不涨）"
+    );
+    assert_eq!(attachment_count(&db), 1, "也不许多一行 attachment");
+}
+
+/// 落盘失败 ⇒ 不推游标、一封都不落（库里有行、盘上没文件是 §五.4 禁止的形状）。
+#[test]
+fn blob_write_failure_holds_the_cursor() {
+    let db = db();
+    // 拿一个**文件**当附件根 ⇒ 建不了日期目录
+    let blocker =
+        std::env::temp_dir().join(format!("legion-att-root-blocker-{}", std::process::id()));
+    std::fs::write(&blocker, b"i am a file").unwrap();
+
+    let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+        external_ref: "q".to_string(),
+        bytes: AttachmentBytes::Bytes(vec![1u8, 2, 3, 4]),
+        filename: None,
+        mime: None,
+    })]);
+
+    let err = poll_into(&db, &mut a, &owner(), &blocker).unwrap_err();
+    match &err {
+        PollError::Internal { what, detail } => {
+            assert_eq!(*what, "attachments", "{err:?}");
+            assert!(detail.contains("external_id=w1"), "{detail}");
+        }
+        other => panic!("应该是 Internal，实际：{other:?}"),
+    }
+    assert_eq!(
+        message_count(&db),
+        0,
+        "不许落一封没有附件的信（附件会静默丢）"
+    );
+    assert_eq!(attachment_count(&db), 0);
+    assert_eq!(stored_cursor(&db, "fake"), None, "游标一步都不能动");
+
+    let _ = std::fs::remove_file(&blocker);
 }

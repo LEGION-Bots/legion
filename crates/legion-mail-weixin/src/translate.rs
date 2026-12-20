@@ -16,10 +16,13 @@
 //! ⚠️ 文本在 **`item_list[].text_item.text`**，不在消息对象上。我第一版探针
 //! 读的是 `msg.text_item`，打出 `<no-text>` —— 那是读法错，不是接口没有文本。
 
-use legion_mail::adapter::InboundItem;
+use std::collections::BTreeMap;
+
+use legion_mail::adapter::{AttachmentBytes, InboundAttachment, InboundItem};
 use legion_mail::Address;
 use serde_json::{json, Value};
-use wechat_ilink::types::{MessageItemType, WireMessage};
+use wechat_ilink::types::{CDNMedia, MessageItemType, WireMessage};
+use wechat_ilink::WechatIlinkError;
 
 /// 本通道「老格式」的地址后缀。跟 `legion_mail::Channel::WEIXIN` 是同一个名字
 /// （`WEIXIN + ".local"`），下面有一条测试盯着它俩不漂。
@@ -53,52 +56,251 @@ pub const WEIXIN_DOMAIN: &str = "weixin.local";
 ///    不靠「它叫什么后缀」猜。
 pub const UPSTREAM_DOMAIN: &str = "im.wechat";
 
+/// 入站附件的大小上限（#1336 §六⑨）—— 跟出站共用同一条**我方线**。
+///
+/// ⚠️ 这个数是我们自己定的可预测上限，**不是上游的线**（上游其实允许多少还不知道，
+/// 见 #1336 §七.3）。撞上它 ⇒ `Unavailable { reason: "too_large(26214400)" }`，
+/// 不是整条丢 —— 「超限拒绝了」和「没有附件」不能长得一样（§五.4）。
+pub const INBOUND_MAX_BYTES: i64 = 25 * 1024 * 1024; // 26214400
+
+/// 下载一条媒体用的注入点 —— 由 `poll` 传进来（真货是 `CdnClient::download`）。
+pub type MediaFetch<'a> =
+    &'a mut dyn FnMut(&CDNMedia, Option<&str>) -> Result<Vec<u8>, WechatIlinkError>;
+
 /// 翻译一条上游消息。`None` = 这条不该变成一封信（不是故障）。
 ///
 /// 两种 `None`，各自留了 `warn!`（静默跳过是这里最危险的形态）：
 /// - 没发信人 ⇒ 拼不出地址
 /// - 没有可用幂等键 ⇒ 落库会变成两条
 ///
-/// ⚠️ **没有可用文本不再是 `None`**（#1336 阶段 B · #1651）。
-/// 以前 `let text = text_of(m)?;` 对非文本消息返回 `None`，`filter_map` 整条滤掉 ——
-/// 用户发了张图，邮局里一行都没有。现在落一封**说明信**（[`unsupported_notice`]）：
+/// ⚠️ **没有可用文本不再是 `None`**（#1336 阶段 B · #1651）。没有文本、也没有
+/// 可取的附件（`unknown` / 空 `item_list`）⇒ 落一封**说明信**（[`unsupported_notice`]）：
 /// 只说「这是什么类型的 item」，**不编内容**。
+///
+/// ⚠️ 这个函数**不带下载器** —— 附件一律 `Unavailable`（只有老测试 / 没接 CDN 的
+/// 调用方走它）。真路径是 [`inbound_with`]。
 pub fn inbound(m: &WireMessage) -> Option<InboundItem> {
-    let external_id = external_id_of(m)?;
-    let from = address_of(m)?;
+    inbound_with(m, &mut |_, _| {
+        Err(WechatIlinkError::Media("no media fetcher".to_string()))
+    })
+    .ok()
+    .flatten()
+}
+
+/// 带下载器的翻译（#1336 阶段 D）。
+///
+/// `Err(String)` = **可重试**的下载失败（网络 / 5xx / 限流）—— 整批重拉，
+/// 不把它写成 `Unavailable` 把一次网络抖动钉成「永久没拿到」。
+/// `Ok(None)` = 这条不该变成信（没幂等键 / 没发信人）。
+///
+/// 附件（`image` / `voice` / `file` / `video`）逐条换成 [`InboundAttachment`]：
+/// - 拿到字节 ⇒ `Bytes`
+/// - 拿不到（没引用 / 解密失败 / 404 / 超 25 MiB）⇒ `Unavailable { reason, upstream }`
+/// - 上游给的引用**原样**放进 `upstream`（可重放，§六⑩）
+pub fn inbound_with(m: &WireMessage, fetch: MediaFetch<'_>) -> Result<Option<InboundItem>, String> {
+    let Some(external_id) = external_id_of(m) else {
+        return Ok(None);
+    };
+    let Some(from) = address_of(m) else {
+        return Ok(None);
+    };
+
+    let mut attachments: Vec<InboundAttachment> = Vec::new();
+    // 非文本、又不是可下载的四种 item（即 `MessageItemType::None`）⇒ 仍走说明信。
+    let mut unsupported: Vec<MessageItemType> = Vec::new();
+
+    for item in &m.item_list {
+        match item.item_type {
+            MessageItemType::Text => {}
+            MessageItemType::Image => {
+                let img = item.image_item.as_ref();
+                attachments.push(fetch_one(
+                    fetch,
+                    img.and_then(|i| i.media.as_ref()),
+                    img.and_then(|i| i.aeskey.as_deref()),
+                    img.and_then(|i| i.mid_size),
+                    None,
+                    None,
+                )?);
+            }
+            MessageItemType::Voice => {
+                let v = item.voice_item.as_ref();
+                // ⚠️ `VoiceItem.text`（上游转写）**不读**（§六⑩ 不做转写）。
+                attachments.push(fetch_one(
+                    fetch,
+                    v.and_then(|v| v.media.as_ref()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )?);
+            }
+            MessageItemType::File => {
+                let f = item.file_item.as_ref();
+                attachments.push(fetch_one(
+                    fetch,
+                    f.and_then(|f| f.media.as_ref()),
+                    None,
+                    f.and_then(|f| f.len.as_deref())
+                        .and_then(|s| s.parse::<i64>().ok()),
+                    f.and_then(|f| f.file_name.clone()),
+                    None,
+                )?);
+            }
+            MessageItemType::Video => {
+                let v = item.video_item.as_ref();
+                attachments.push(fetch_one(
+                    fetch,
+                    v.and_then(|v| v.media.as_ref()),
+                    None,
+                    v.and_then(|v| v.video_size),
+                    None,
+                    None,
+                )?);
+            }
+            MessageItemType::None => unsupported.push(item.item_type),
+        }
+    }
+
+    // 正文怎么拼：
+    // - 有文本 ⇒ 原样（同一条里夹着 `unknown` 时补一行说明）
+    // - 没文本、有附件 ⇒ **留空**：邮局落盘之后会补 `[附件] <路径>` 行（§六⑤）
+    // - 没文本、也没附件 ⇒ 阶段 B 的说明信
     let text = match text_of(m) {
-        Some(t) => match extra_unsupported_note(m) {
+        Some(t) => match extra_unsupported_note(&unsupported) {
             Some(note) => format!("{t}{note}"),
             None => t,
         },
-        None => {
-            tracing::warn!(
-                target: "legion_mail_weixin::translate",
-                seq = m.seq,
-                items = m.item_list.len(),
-                "这条消息里没有可用文本 —— 落一封说明信（阶段 B 止血；内容未读取）"
-            );
-            unsupported_notice(m)
-        }
+        None if !attachments.is_empty() => String::new(),
+        None => unsupported_notice(m),
     };
 
-    Some(InboundItem {
+    Ok(Some(InboundItem {
         external_id,
         from,
-        // iLink 的 WireMessage 里没有「昵称」字段（实测 JSON 里就没有）。
-        // 不是我们没取 —— 是这个协议不提供。留 `None`，将来有字段再填。
         from_name: None,
-        // 微信没有 subject 这个概念，契约里也写了「微信没有 ⇒ 空串」
         subject: String::new(),
         text,
         timestamp: rfc3339_from_ms(m.create_time_ms),
         reply_to: reply_target_of(m),
-        // ⚠️ 阶段 C（#1336）：契约里已经有 `attachments` 这个位置了 ——
-        // 「把字节换出来、落盘」是阶段 D 的活。在那之前这里交不出附件，
-        // 所以是空 vec（= 没有附件），而不是编的内容。
-        attachments: Vec::new(),
+        attachments,
         raw: redacted_raw(m),
-    })
+    }))
+}
+
+/// 上游给的可重放引用**原样**装成键值对（adapter 原样搬、不解释，§六⑩）。
+fn upstream_of(media: &CDNMedia) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    if let Some(v) = &media.encrypt_query_param {
+        m.insert("encrypt_query_param".to_string(), v.clone());
+    }
+    if let Some(v) = &media.aes_key {
+        m.insert("aes_key".to_string(), v.clone());
+    }
+    if let Some(v) = &media.full_url {
+        m.insert("full_url".to_string(), v.clone());
+    }
+    if let Some(v) = &media.encrypt_type {
+        m.insert("encrypt_type".to_string(), v.to_string());
+    }
+    m
+}
+
+/// 下载失败是不是「再试一次可能就好了」。
+///
+/// 只有可重试的那一类才把整批推回 `Err`（游标不动、下一轮重拉）；
+/// 其余一律 `Unavailable` —— 别让一个永久坏掉的引用把整条通道卡死。
+///
+/// ⚠️ `Media` 里的 HTTP 状态码只能从字符串里认（SDK 没把 status 结构化成字段）。
+/// 这是**没有办法的将就**：认错方向的代价是「多试一轮」或「一次就判死」，
+/// 两种都看得见（`Unavailable` 有 reason）。SDK 哪天把它结构化了就换掉。
+fn is_retryable_download(e: &WechatIlinkError) -> bool {
+    match e {
+        WechatIlinkError::Transport(_) | WechatIlinkError::Io(_) => true,
+        WechatIlinkError::RateLimited { .. } => true,
+        WechatIlinkError::Media(msg) => msg.contains("HTTP 5") || msg.contains("HTTP 429"),
+        WechatIlinkError::Api { http_status, .. } => *http_status >= 500,
+        _ => false,
+    }
+}
+
+/// 一条 item 的字节 → [`InboundAttachment`]（`Err` = 可重试，整批重拉）。
+fn fetch_one(
+    fetch: MediaFetch<'_>,
+    media: Option<&CDNMedia>,
+    aes_key_override: Option<&str>,
+    size_hint: Option<i64>,
+    filename: Option<String>,
+    mime: Option<String>,
+) -> Result<InboundAttachment, String> {
+    let Some(media) = media else {
+        // 上游给了这个 item 类型、却没给 media 引用 —— 想取也取不了。
+        // 这不是「没有附件」：一条 `Unavailable` 照样落库（§五.4）。
+        return Ok(InboundAttachment {
+            external_ref: String::new(),
+            bytes: AttachmentBytes::Unavailable {
+                reason: "no_media".to_string(),
+                upstream: BTreeMap::new(),
+            },
+            filename,
+            mime,
+        });
+    };
+    let upstream = upstream_of(media);
+    let external_ref = media
+        .encrypt_query_param
+        .clone()
+        .or_else(|| media.full_url.clone())
+        .unwrap_or_default();
+
+    // 上游自己说了大小、而且超了我们的线 ⇒ **根本不去下**（省一战流量）。
+    if let Some(h) = size_hint {
+        if h > INBOUND_MAX_BYTES {
+            return Ok(InboundAttachment {
+                external_ref,
+                bytes: AttachmentBytes::Unavailable {
+                    reason: format!("too_large({INBOUND_MAX_BYTES})"),
+                    upstream,
+                },
+                filename,
+                mime,
+            });
+        }
+    }
+
+    match fetch(media, aes_key_override) {
+        Ok(bytes) => {
+            if bytes.len() as i64 > INBOUND_MAX_BYTES {
+                return Ok(InboundAttachment {
+                    external_ref,
+                    bytes: AttachmentBytes::Unavailable {
+                        reason: format!("too_large({INBOUND_MAX_BYTES})"),
+                        upstream,
+                    },
+                    filename,
+                    mime,
+                });
+            }
+            Ok(InboundAttachment {
+                external_ref,
+                bytes: AttachmentBytes::Bytes(bytes),
+                filename,
+                mime,
+            })
+        }
+        Err(e) if is_retryable_download(&e) => Err(format!(
+            "附件下载失败（可重试，external_ref={external_ref}）：{e}"
+        )),
+        Err(e) => Ok(InboundAttachment {
+            external_ref,
+            bytes: AttachmentBytes::Unavailable {
+                reason: format!("download_failed: {e}"),
+                upstream,
+            },
+            filename,
+            mime,
+        }),
+    }
 }
 
 /// 幂等键。**这是整条通道唯一防重复的支点**，所以优先级写死在这里：
@@ -251,13 +453,8 @@ fn unsupported_notice(m: &WireMessage) -> String {
 /// 有正文、但同一条里还夹着非文本 item ⇒ 正文原样保留 + 末尾补一行说明。
 ///
 /// 不补的话「文本 + 图片」这种消息里的图片仍然静默消失 —— 跟整条丢是同一个病。
-fn extra_unsupported_note(m: &WireMessage) -> Option<String> {
-    let summary = kinds_summary(
-        m.item_list
-            .iter()
-            .filter(|it| it.item_type != MessageItemType::Text)
-            .map(|it| it.item_type),
-    )?;
+fn extra_unsupported_note(unsupported: &[MessageItemType]) -> Option<String> {
+    let summary = kinds_summary(unsupported.iter().copied())?;
     Some(format!(
         "\n\n[说明信] 同一封里另有本通道还不支持的 item：{summary} —— 内容未读取。"
     ))
@@ -335,7 +532,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wechat_ilink::types::{FileItem, TextItem, VoiceItem, WireMessageItem};
+    use wechat_ilink::types::{
+        CDNMedia, FileItem, ImageItem, TextItem, VoiceItem, WireMessageItem,
+    };
 
     fn msg_with(message_id: Option<i64>, from: &str, text: Option<&str>) -> WireMessage {
         WireMessage {
@@ -488,38 +687,43 @@ mod tests {
     }
 
     #[test]
-    fn non_text_message_becomes_a_notice_not_silently_dropped() {
-        // #1336 阶段 B · #1651：以前非文本 ⇒ `None` ⇒ filter_map 整条滤掉。
-        // 现在落一封说明信 —— 只说 item 类型，**不编内容**；原文照旧进 raw。
+    fn image_item_becomes_an_attachment_not_a_notice() {
+        // #1336 阶段 D：image 是可收的附件类型 —— 不再落「说明信」。
+        // 这条没给 media 引用 ⇒ Unavailable { reason: "no_media" }（不是「没附件」）。
         let m = msg_with_items("wxid", vec![item_of(MessageItemType::Image)]);
-        let it = inbound(&m).expect("非文本不再整条丢 —— 要落成说明信");
-        assert_eq!(
-            it.text,
-            "[说明信] 对方发来一条本通道还不支持的消息：image ×1 —— 内容未读取。"
-        );
+        let it = inbound(&m).expect("非文本不再整条丢 —— 要变成附件");
+        assert_eq!(it.attachments.len(), 1);
+        match &it.attachments[0].bytes {
+            AttachmentBytes::Unavailable { reason, .. } => assert_eq!(reason, "no_media"),
+            other => panic!("没给 media 引用只能是 Unavailable：{other:?}"),
+        }
+        assert_eq!(it.text, "", "有附件时正文留空 —— 邮局落盘后补 [附件] 行");
         // 原文（item 类型）必须原样进 raw → headers
         assert_eq!(it.raw["item_list"][0]["type"], json!(2));
     }
 
     #[test]
-    fn every_item_kind_is_named_in_the_notice() {
-        // 穷举 MessageItemType：一个都不能回到「没文本 ⇒ 丢」。
-        for (t, name) in [
-            (MessageItemType::Image, "image"),
-            (MessageItemType::Voice, "voice"),
-            (MessageItemType::File, "file"),
-            (MessageItemType::Video, "video"),
-            (MessageItemType::None, "unknown"),
+    fn every_attachment_kind_yields_one_attachment() {
+        // 穷举可下载的四种 item：每种都要变成一条 attachment（不能回到「丢」）。
+        for t in [
+            MessageItemType::Image,
+            MessageItemType::Voice,
+            MessageItemType::File,
+            MessageItemType::Video,
         ] {
             let m = msg_with_items("wxid", vec![item_of(t)]);
-            let it = inbound(&m).expect("每种 item 都要有说明信");
-            assert!(
-                it.text.contains(name),
-                "{t:?} 的说明信里要有 {name}：{}",
-                it.text
-            );
-            assert!(it.text.contains("内容未读取"), "{}", it.text);
+            let it = inbound(&m).expect("每种都要有附件");
+            assert_eq!(it.attachments.len(), 1, "{t:?}");
         }
+    }
+
+    #[test]
+    fn unknown_item_still_lands_as_a_notice() {
+        // 既不是文本、也不是可下载的四种 ⇒ 阶段 B 的说明信（没东西可收）。
+        let m = msg_with_items("wxid", vec![item_of(MessageItemType::None)]);
+        let it = inbound(&m).expect("unknown 也不许静默丢");
+        assert!(it.text.contains("unknown"), "{}", it.text);
+        assert!(it.attachments.is_empty());
     }
 
     #[test]
@@ -531,6 +735,7 @@ mod tests {
             "空文本要说清是 text 空：{}",
             it.text
         );
+        assert!(it.attachments.is_empty());
     }
 
     #[test]
@@ -545,8 +750,8 @@ mod tests {
     }
 
     #[test]
-    fn notice_names_the_kind_but_never_guesses_the_content() {
-        // file item 带着真文件名 / 大小 —— 说明信只准报类型，**不许把文件名当内容讲**。
+    fn file_item_keeps_its_filename_as_metadata_but_not_as_body() {
+        // 文件名是上游给的元数据 —— 挂在 attachment 上（不改名、不进正文）。
         let mut it = item_of(MessageItemType::File);
         it.file_item = Some(FileItem {
             media: None,
@@ -556,13 +761,17 @@ mod tests {
         });
         let m = msg_with_items("wxid", vec![it]);
         let got = inbound(&m).unwrap();
-        assert!(got.text.contains("file"), "{}", got.text);
-        assert!(
-            !got.text.contains("合同.pdf"),
-            "说明信只报类型：{}",
-            got.text
+        assert_eq!(got.attachments.len(), 1);
+        assert_eq!(
+            got.attachments[0].filename.as_deref(),
+            Some("合同.pdf"),
+            "上游给的文件名照搬（不改名）"
         );
-        assert!(!got.text.contains("12345"), "说明信不报大小：{}", got.text);
+        assert!(
+            got.attachments[0].mime.is_none(),
+            "上游没给 mime ⇒ None（不猜）"
+        );
+        assert_eq!(got.text, "", "正文留空：文件名/大小不写进正文");
         // 但原文没丢 —— 文件名仍在 raw（→ headers）里
         assert!(
             got.raw.to_string().contains("合同.pdf"),
@@ -572,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_asr_text_is_not_echoed_in_the_notice() {
+    fn voice_asr_text_is_not_echoed() {
         // #1336 §不做什么：不做转写。VoiceItem.text 就算有，也不读。
         let mut it = item_of(MessageItemType::Voice);
         it.voice_item = Some(VoiceItem {
@@ -585,7 +794,7 @@ mod tests {
         });
         let m = msg_with_items("wxid", vec![it]);
         let got = inbound(&m).unwrap();
-        assert!(got.text.contains("voice"), "{}", got.text);
+        assert_eq!(got.attachments.len(), 1);
         assert!(
             !got.text.contains("语音转写"),
             "VoiceItem.text 不许被读进正文：{}",
@@ -594,17 +803,17 @@ mod tests {
     }
 
     #[test]
-    fn text_with_an_extra_image_keeps_the_text_and_adds_a_note() {
-        // 混合消息：原文原样保留，另补一行说明 —— 图片也不能静默消失。
+    fn text_with_an_extra_image_keeps_the_text_and_carries_the_attachment() {
+        // 混合消息：原文原样保留；图片变成附件（不再是一句「不支持」的说明）。
         let mut m = msg_with(Some(42), "wxid", Some("看这张图"));
         m.item_list.push(item_of(MessageItemType::Image));
         let it = inbound(&m).unwrap();
-        assert!(it.text.starts_with("看这张图"), "原文要在开头：{}", it.text);
-        assert!(it.text.contains("image ×1"), "{}", it.text);
+        assert_eq!(it.text, "看这张图", "原文原样、不补说明：{}", it.text);
+        assert_eq!(it.attachments.len(), 1);
     }
 
     #[test]
-    fn multiple_items_are_counted_in_a_stable_order() {
+    fn multiple_items_yield_multiple_attachments_in_order() {
         let m = msg_with_items(
             "wxid",
             vec![
@@ -614,11 +823,154 @@ mod tests {
             ],
         );
         let it = inbound(&m).unwrap();
-        assert!(
-            it.text.contains("image ×2、video ×1"),
-            "计数与顺序都要稳定：{}",
-            it.text
+        assert_eq!(
+            it.attachments.len(),
+            3,
+            "一条 item 一条 attachment，顺序照 item_list"
         );
+        assert_eq!(it.text, "");
+    }
+
+    // ── 带下载器的翻译（#1336 阶段 D 的主体） ──
+
+    fn image_msg(media: Option<CDNMedia>, mid_size: Option<i64>) -> WireMessage {
+        let mut it = item_of(MessageItemType::Image);
+        it.image_item = Some(ImageItem {
+            media,
+            thumb_media: None,
+            aeskey: None,
+            url: None,
+            mid_size,
+            thumb_size: None,
+            thumb_width: None,
+            thumb_height: None,
+            hd_size: None,
+        });
+        msg_with_items("wxid", vec![it])
+    }
+
+    fn media() -> CDNMedia {
+        CDNMedia {
+            encrypt_query_param: Some("q-enc-1".to_string()),
+            aes_key: Some("k-b64-1".to_string()),
+            encrypt_type: None,
+            full_url: None,
+        }
+    }
+
+    #[test]
+    fn downloaded_bytes_are_carried_as_bytes() {
+        let m = image_msg(Some(media()), Some(4));
+        let payload = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+        let mut got_media: Option<String> = None;
+        let got = inbound_with(&m, &mut |md, key| {
+            got_media = md.encrypt_query_param.clone();
+            assert!(key.is_none(), "没给 aeskey override 就该走 media.aes_key");
+            Ok(payload.clone())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(got_media.as_deref(), Some("q-enc-1"));
+        assert_eq!(got.attachments.len(), 1);
+        match &got.attachments[0].bytes {
+            AttachmentBytes::Bytes(b) => assert_eq!(b, &payload),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(got.attachments[0].external_ref, "q-enc-1");
+    }
+
+    #[test]
+    fn unavailable_carries_reason_and_upstream_refs() {
+        // 404 ⇒ 永久拿不到 ⇒ Unavailable（不是 Err、也不是「没附件」）。
+        let m = image_msg(Some(media()), Some(4));
+        let got = inbound_with(&m, &mut |_, _| {
+            Err(WechatIlinkError::Media(
+                "CDN download failed: HTTP 404".to_string(),
+            ))
+        })
+        .unwrap()
+        .unwrap();
+        match &got.attachments[0].bytes {
+            AttachmentBytes::Unavailable { reason, upstream } => {
+                assert!(reason.contains("404"), "{reason}");
+                assert_eq!(
+                    upstream.get("encrypt_query_param").map(String::as_str),
+                    Some("q-enc-1"),
+                    "上游引用原样带上（可重放）：{upstream:?}"
+                );
+                assert_eq!(upstream.get("aes_key").map(String::as_str), Some("k-b64-1"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn retryable_download_error_bubbles_as_err() {
+        // 网络类失败 ⇒ Err(String)，由 poll 变成 `AdapterError::Retryable` 整批重拉。
+        let m = image_msg(Some(media()), Some(4));
+        let e = inbound_with(&m, &mut |_, _| {
+            Err(WechatIlinkError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out",
+            )))
+        })
+        .unwrap_err();
+        assert!(e.contains("附件下载失败"), "{e}");
+    }
+
+    #[test]
+    fn too_large_hint_never_calls_the_fetcher() {
+        let m = image_msg(Some(media()), Some(25 * 1024 * 1024 + 1));
+        let got = inbound_with(&m, &mut |_, _| panic!("说了超上限就不该去下"))
+            .unwrap()
+            .unwrap();
+        match &got.attachments[0].bytes {
+            AttachmentBytes::Unavailable { reason, .. } => {
+                assert_eq!(reason, "too_large(26214400)")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn oversized_payload_after_download_is_too_large() {
+        let m = image_msg(Some(media()), None); // 上游没说大小
+        let got = inbound_with(&m, &mut |_, _| Ok(vec![0u8; 25 * 1024 * 1024 + 1]))
+            .unwrap()
+            .unwrap();
+        match &got.attachments[0].bytes {
+            AttachmentBytes::Unavailable { reason, .. } => {
+                assert_eq!(reason, "too_large(26214400)")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_aeskey_from_item_is_passed_as_override() {
+        // 实测（A 闸门）：image_item.aeskey 是 hex32，media.aes_key 是 base64(hex32)。
+        // 这里把 item 上的 aeskey 当 override 传下去（SDK 的 CdnClient 按它解）。
+        let mut it = item_of(MessageItemType::Image);
+        it.image_item = Some(ImageItem {
+            media: Some(media()),
+            thumb_media: None,
+            aeskey: Some("b196b17bd778e6bab23c0d40e42c2eec".to_string()),
+            url: None,
+            mid_size: None,
+            thumb_size: None,
+            thumb_width: None,
+            thumb_height: None,
+            hd_size: None,
+        });
+        let m = msg_with_items("wxid", vec![it]);
+        let mut seen: Option<String> = None;
+        inbound_with(&m, &mut |_, key| {
+            seen = key.map(str::to_string);
+            Ok(vec![1u8])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(seen.as_deref(), Some("b196b17bd778e6bab23c0d40e42c2eec"));
     }
 
     #[test]

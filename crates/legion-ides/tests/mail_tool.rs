@@ -1950,3 +1950,82 @@ async fn letter_to_others_only_still_sends() {
         .unwrap();
     assert_eq!(n, 1, "正常信该落库一封");
 }
+
+// ═══════════════════ 附件渲染（#1336 阶段 D） ═══════════════════
+
+/// `blob` 的 `blob_path` 在库里是**相对附件根**的路径（§七.5）——
+/// inbox 渲染给 agent 之前要拼成绝对路径（否则它照那串 `read` 打不开）；
+/// `unavailable` 要带 `unavailable_reason` + `upstream_refs`（「拿不到」不是「没有」）。
+#[tokio::test]
+async fn inbox_renders_blob_as_absolute_path_and_unavailable_with_reason() {
+    use legion_mail::address::{Address, Channel};
+    use legion_mail::post::{post, AttachStorage, NewAttachment, NewRecipient, PostOrigin};
+
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let ade = other_scope("ade", &db);
+    let a = |s: &str| Address::parse(s).expect("测试地址必须合法");
+
+    let mut m = legion_mail::NewMessage::internal_in(
+        Channel::Local(Channel::LEGION.to_string()),
+        a("xiaoyue@legion.local"),
+        "带附件",
+    );
+    m.body_text = Some("见附件".to_string());
+    m.recipients = vec![NewRecipient::to(a("ade@legion.local"))];
+    m.origin = PostOrigin::Fresh;
+    m.attachments = vec![
+        NewAttachment {
+            filename: Some("a.jpg".to_string()),
+            mime: Some("image/jpeg".to_string()),
+            storage: AttachStorage::Blob {
+                path: "2026-12-20/legion-mail-1-0.jpg".to_string(),
+                size: 4,
+            },
+        },
+        NewAttachment {
+            filename: None,
+            mime: None,
+            storage: AttachStorage::Unavailable {
+                reason: "too_large(26214400)".to_string(),
+                upstream: [("encrypt_query_param".to_string(), "q-x".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+    ];
+    post(&db, m).expect("信该能落");
+    deliver_all(&db, "ade@legion.local");
+
+    let got = parse(&call(&inbox_tool(&ade), serde_json::json!({})).await);
+    let ats = got["messages"][0]["attachments"]
+        .as_array()
+        .expect("attachments 该是数组");
+    assert_eq!(ats.len(), 2, "{got}");
+
+    let root = legion_core::paths::Roots::detect().attachments();
+    let expect_abs = root.join("2026-12-20/legion-mail-1-0.jpg");
+    assert_eq!(ats[0]["storage"], "blob", "第一行是 blob：{got}");
+    assert_eq!(
+        ats[0]["blob_path"],
+        serde_json::json!(expect_abs.to_string_lossy().to_string()),
+        "blob_path 要拼成绝对路径（相对根 ⇒ 绝对）：{got}"
+    );
+    assert!(ats[0]["unavailable_reason"].is_null(), "{got}");
+
+    assert_eq!(ats[1]["storage"], "unavailable", "{got}");
+    assert!(
+        ats[1]["blob_path"].is_null(),
+        "unavailable 不许有 blob_path：{got}"
+    );
+    assert_eq!(
+        ats[1]["unavailable_reason"],
+        serde_json::json!("too_large(26214400)"),
+        "{got}"
+    );
+    assert_eq!(
+        ats[1]["upstream_refs"]["encrypt_query_param"],
+        serde_json::json!("q-x"),
+        "上游可重放引用要带上：{got}"
+    );
+}

@@ -175,6 +175,17 @@ pub enum AttachStorage {
     Inline { data: Vec<u8> },
     /// 曾经有、已经没了
     Gone,
+    /// 上游给了引用，但字节没拿到（过期 / 超限 / 上游拒 / 解密失败 …）——
+    /// #1336 §六④：**「引用了但拿不到」和「根本没有附件」不能长得一样**。
+    ///
+    /// · `reason` 只说为什么（如 `too_large(26214400)`）
+    /// · `upstream` 是上游给的可重放引用**原样**（键值对，adapter 原样搬、不解释）
+    ///
+    /// ⚠️ 这一格**不许**带 `path` —— 「库里有、盘上没有」比「没附件」更难查（§五.4）。
+    Unavailable {
+        reason: String,
+        upstream: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl AttachStorage {
@@ -184,6 +195,7 @@ impl AttachStorage {
             AttachStorage::Blob { .. } => "blob",
             AttachStorage::Inline { .. } => "inline",
             AttachStorage::Gone => "gone",
+            AttachStorage::Unavailable { .. } => "unavailable",
         }
     }
 }
@@ -856,16 +868,29 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
     }
 
     for a in &msg.attachments {
-        let (uri, blob_path, inline_data, size) = match &a.storage {
-            AttachStorage::Ref { uri } => (Some(uri.clone()), None, None, 0i64),
-            AttachStorage::Blob { path, size } => (None, Some(path.clone()), None, *size),
-            AttachStorage::Inline { data } => (None, None, Some(data.clone()), data.len() as i64),
-            AttachStorage::Gone => (None, None, None, 0i64),
+        let (uri, blob_path, inline_data, size, reason) = match &a.storage {
+            AttachStorage::Ref { uri } => (Some(uri.clone()), None, None, 0i64, None),
+            AttachStorage::Blob { path, size } => (None, Some(path.clone()), None, *size, None),
+            AttachStorage::Inline { data } => {
+                (None, None, Some(data.clone()), data.len() as i64, None)
+            }
+            AttachStorage::Gone => (None, None, None, 0i64, None),
+            AttachStorage::Unavailable { reason, .. } => {
+                (None, None, None, 0i64, Some(reason.clone()))
+            }
+        };
+        // `upstream` 落成 JSON 一列 —— 原样搬（键值对不解释）。
+        let upstream_refs = match &a.storage {
+            AttachStorage::Unavailable { upstream, .. } => {
+                Some(serde_json::to_string(upstream).unwrap_or_else(|_| "{}".to_string()))
+            }
+            _ => None,
         };
         tx.execute(
             "INSERT INTO mail_attachment
-               (id, message_id, filename, mime, size_bytes, storage, uri, blob_path, inline_data)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+               (id, message_id, filename, mime, size_bytes, storage, uri, blob_path, inline_data,
+                unavailable_reason, upstream_refs)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 new_id("at_"),
                 message_id,
@@ -878,6 +903,8 @@ fn post_tx(conn: &Connection, msg: &NewMessage) -> Result<PostOutcome, PostError
                 uri,
                 blob_path,
                 inline_data,
+                reason,
+                upstream_refs,
             ],
         )?;
     }

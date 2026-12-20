@@ -307,6 +307,72 @@ pub fn prune_attachments_on_startup(root: &Path) -> Option<(i64, AttachmentPrune
     Some((days, prune_attachments(root, &cutoff)))
 }
 
+// ─────────────────────── 邮件入站附件（#1336 阶段 D） ───────────────────────
+
+/// 邮件入站附件的前缀 —— 跟聊天贴图（`legion-paste-*`）分开（#1336 §六⑥）。
+pub const MAIL_BLOB_PREFIX: &str = "legion-mail-";
+
+/// 邮件附件的进程内序号 —— 同一毫秒落两个附件不许撞名。
+static MAIL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 按**魔数**认后缀 —— 这是定后缀，**不是猜 mime**（mime 仍由上游给，不知道就 `None`）。
+///
+/// 只认最常见的几种；认不出就 `None`（不编一个 `.bin` 之类的假后缀）。
+pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return Some("pdf");
+    }
+    None
+}
+
+/// 从上游给的文件名里取一个**安全的**后缀（1~8 位 ASCII 字母数字，转小写）。
+///
+/// 不信任上游串：路径分隔符、点、空白一律不要；取不到就 `None`（不编）。
+pub fn safe_ext_from_filename(name: &str) -> Option<String> {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let (_, ext) = file.rsplit_once('.')?;
+    let ok = (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric());
+    if ok {
+        Some(ext.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// 给一封**邮件**的入站附件落盘（#1336 阶段 D）。
+///
+/// 位置：`<root>/<今天>/legion-mail-<毫秒>-<序号>[.<后缀>]`。
+/// 返回**相对 `root`** 的路径（`<日期>/<文件名>`，分隔符统一 `/`）——
+/// 库里 `mail_attachment.blob_path` 存的就是它（#1336 §七.5），读时拼根。
+///
+/// ⚠️ 落盘是「库里写着有 ⇒ 盘上真有」那条判据的第一步：
+/// 写失败必须冒泡（调用方不推游标、下一轮重来），**不许**吞掉之后继续写行。
+pub fn save_mail_blob(root: &Path, bytes: &[u8], ext: Option<&str>) -> std::io::Result<String> {
+    use std::sync::atomic::Ordering;
+    let dir = ensure_today_dir(root)?;
+    let ms = chrono::Utc::now().timestamp_millis();
+    let n = MAIL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ext = ext
+        .filter(|e| !e.is_empty())
+        .map(|e| format!(".{}", e.trim_start_matches('.').to_ascii_lowercase()));
+    let name = format!("{MAIL_BLOB_PREFIX}{ms}-{n}{}", ext.unwrap_or_default());
+    std::fs::write(dir.join(&name), bytes)?;
+    // 相对路径用 `/`：DB 里那串是逻辑路径，不跟着 Windows 的反斜杠跑。
+    Ok(format!("{}/{}", day_dir_name(0), name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +552,63 @@ mod tests {
         // 对照：root 存在但空 ⇒ 同样全 0，不 panic。
         let st0 = prune_attachments(t.path(), "2026-11-27");
         assert!(st0.is_empty(), "{st0:?}");
+    }
+}
+
+#[cfg(test)]
+mod mail_blob_tests {
+    use super::*;
+
+    #[test]
+    fn save_mail_blob_writes_under_today_and_returns_relative() {
+        let t = crate::test_support::TestDir::new("mail-blob");
+        let root = t.path();
+        let rel = save_mail_blob(root, b"%PDF-1.4 hello", Some("pdf")).unwrap();
+
+        // 相对根、以日期目录开头、带 legion-mail- 前缀（#1336 §六⑥）
+        let (day, name) = rel.split_once('/').expect("相对路径要带日期目录");
+        assert!(is_date_dir_name(day), "日期目录名要是清理认的形态：{rel}");
+        assert!(name.starts_with(MAIL_BLOB_PREFIX), "{rel}");
+        assert!(name.ends_with(".pdf"), "{rel}");
+        // 盘上真有，字节一模一样
+        let abs = root.join(&rel);
+        let got = std::fs::read(&abs).unwrap();
+        assert_eq!(got, b"%PDF-1.4 hello");
+    }
+
+    #[test]
+    fn two_blobs_in_the_same_millisecond_never_collide() {
+        let t = crate::test_support::TestDir::new("mail-blob-two");
+        let a = save_mail_blob(t.path(), b"a", Some("jpg")).unwrap();
+        let b = save_mail_blob(t.path(), b"b", Some("jpg")).unwrap();
+        assert_ne!(a, b, "同毫秒两次落盘不许撞名（会静默覆盖）");
+        assert_eq!(std::fs::read(t.path().join(&a)).unwrap(), b"a");
+        assert_eq!(std::fs::read(t.path().join(&b)).unwrap(), b"b");
+    }
+
+    #[test]
+    fn sniff_ext_reads_magic_but_never_guesses() {
+        assert_eq!(sniff_ext(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(
+            sniff_ext(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("png")
+        );
+        assert_eq!(sniff_ext(b"GIF89a...."), Some("gif"));
+        assert_eq!(sniff_ext(b"RIFF....WEBPVP8 "), Some("webp"));
+        assert_eq!(sniff_ext(b"%PDF-1.4"), Some("pdf"));
+        // 认不出 ⇒ None（不编一个假后缀）
+        assert_eq!(sniff_ext(b"hello world"), None);
+        assert_eq!(sniff_ext(b""), None);
+    }
+
+    #[test]
+    fn safe_ext_rejects_paths_and_junk() {
+        assert_eq!(safe_ext_from_filename("合同.PDF").as_deref(), Some("pdf"));
+        assert_eq!(safe_ext_from_filename("a.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(safe_ext_from_filename("noext"), None);
+        assert_eq!(safe_ext_from_filename("a."), None);
+        assert_eq!(safe_ext_from_filename("../etc/passwd"), None);
+        assert_eq!(safe_ext_from_filename("a.\"x\""), None);
+        assert_eq!(safe_ext_from_filename(""), None);
     }
 }

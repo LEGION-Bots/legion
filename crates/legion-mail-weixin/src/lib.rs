@@ -63,7 +63,7 @@ pub use config::{
 };
 pub use cursor::{contains_credential, scrub};
 pub use login::{classify, LoginClient, LoginCredentials, PollOutcome, QrTicket, QR_BASE_URL};
-pub use translate::{UPSTREAM_DOMAIN, WEIXIN_DOMAIN};
+pub use translate::{inbound, inbound_with, UPSTREAM_DOMAIN, WEIXIN_DOMAIN};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,7 +75,9 @@ use legion_mail::adapter::{
 };
 use legion_mail::{Address, Channel};
 use serde_json::Value;
+use wechat_ilink::cdn::CdnClient;
 use wechat_ilink::protocol::{build_text_message_with_client_id, GetUpdatesResponse, ILinkClient};
+use wechat_ilink::types::CDNMedia;
 use wechat_ilink::WechatIlinkError;
 
 /// 一次 `poll` 里最多收多少条。
@@ -124,6 +126,16 @@ pub trait Transport: Send + Sync {
         token: &str,
         msg: &Value,
     ) -> Result<Value, WechatIlinkError>;
+
+    /// 下载 + 解密一条 CDN 媒体（#1336 阶段 D）。
+    ///
+    /// ⚠️ 这是 **adapter 内部**的注入点（测试用假货替掉网络）——
+    /// `MailAdapter` 那个契约**没加方法**（#1336 §三末：「没有新方法，就没有地方能忘了实现」）。
+    fn download_media(
+        &self,
+        media: &CDNMedia,
+        aes_key_override: Option<&str>,
+    ) -> Result<Vec<u8>, WechatIlinkError>;
 }
 
 /// 真传输：`wechat-ilink` 的 `protocol::ILinkClient` + 一个自带 runtime。
@@ -135,6 +147,9 @@ pub trait Transport: Send + Sync {
 pub struct ILinkTransport {
     rt: tokio::runtime::Runtime,
     client: ILinkClient,
+    /// 下载媒体用的低层客户端（#1336 阶段 D）—— `CdnClient` 是 SDK 给的
+    /// 「你自己驱动 get_updates 时按需下载某一条」的那块（它自己的文档说的）。
+    cdn: CdnClient,
 }
 
 impl ILinkTransport {
@@ -150,6 +165,7 @@ impl ILinkTransport {
         Ok(Self {
             rt,
             client: ILinkClient::new(),
+            cdn: CdnClient::new(),
         })
     }
 }
@@ -173,6 +189,14 @@ impl Transport for ILinkTransport {
     ) -> Result<Value, WechatIlinkError> {
         self.rt
             .block_on(self.client.send_message(base_url, token, msg))
+    }
+
+    fn download_media(
+        &self,
+        media: &CDNMedia,
+        aes_key_override: Option<&str>,
+    ) -> Result<Vec<u8>, WechatIlinkError> {
+        self.rt.block_on(self.cdn.download(media, aes_key_override))
     }
 }
 
@@ -511,8 +535,24 @@ impl MailAdapter for WeixinAdapter {
             }
         }
 
-        // ⑤ 翻译。非文本 / 没发信人 / 没幂等键的会被跳过（各自留了 warn）。
-        let mut items: Vec<InboundItem> = resp.msgs.iter().filter_map(translate::inbound).collect();
+        // ⑤ 翻译（#1336 阶段 D）：非文本 item 在这一步把 CDN 引用换成字节。
+        //
+        // ⚠️ 下载器借 `self.transport`（`Arc::clone` 出来，**不持锁**）。
+        //    可重试的下载失败（网络 / 5xx / 限流）⇒ 整批 `Err(Retryable)`：
+        //    游标不动、下一轮重拉 —— 不许把一次网络抖动写成 `Unavailable`。
+        //    永久拿不到（解密失败 / 404 / 没引用 / 超 25 MiB）⇒ `Unavailable` 落库。
+        let mut items: Vec<InboundItem> = Vec::new();
+        {
+            let t = Arc::clone(&self.transport);
+            let mut fetch = |media: &CDNMedia, key: Option<&str>| t.download_media(media, key);
+            for m in &resp.msgs {
+                match translate::inbound_with(m, &mut fetch) {
+                    Ok(Some(it)) => items.push(it),
+                    Ok(None) => {}
+                    Err(detail) => return Err(AdapterError::Retryable { detail }),
+                }
+            }
+        }
 
         // ⑥ 截断（见 MAX_ITEMS_PER_BATCH：这条路径正常不走）。
         if items.len() > MAX_ITEMS_PER_BATCH {
@@ -709,6 +749,13 @@ mod tests {
         }
         fn send_message(&self, _: &str, _: &str, _: &Value) -> Result<Value, WechatIlinkError> {
             unreachable!("这些用例不该真的发")
+        }
+        fn download_media(
+            &self,
+            _: &CDNMedia,
+            _: Option<&str>,
+        ) -> Result<Vec<u8>, WechatIlinkError> {
+            unreachable!("这些用例不该真的下载")
         }
     }
 

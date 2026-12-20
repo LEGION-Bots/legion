@@ -27,7 +27,9 @@ use legion_mail::{Address, Cursor};
 use legion_mail_weixin::{WeixinAdapter, WeixinConfig, DEFAULT_BASE_URL};
 use serde_json::{json, Value};
 use wechat_ilink::protocol::GetUpdatesResponse;
-use wechat_ilink::types::{MessageItemType, TextItem, WireMessage, WireMessageItem};
+use wechat_ilink::types::{
+    CDNMedia, ImageItem, MessageItemType, TextItem, WireMessage, WireMessageItem,
+};
 use wechat_ilink::WechatIlinkError;
 
 // ─────────────────────── 底座 ───────────────────────
@@ -40,6 +42,11 @@ fn db() -> Db {
 
 fn owner() -> Address {
     Address::parse("xiaoyue@legion.local").unwrap()
+}
+
+/// 附件落盘根 —— 测试进程里 `Roots::detect()` 隔离到临时家（`legion_core::paths`）。
+fn att_root() -> std::path::PathBuf {
+    legion_core::paths::Roots::detect().attachments()
 }
 
 fn fake_cfg() -> WeixinConfig {
@@ -122,6 +129,9 @@ struct Inner {
     updates: Mutex<VecDeque<Result<GetUpdatesResponse, WechatIlinkError>>>,
     sent: Mutex<Vec<Value>>,
     cursors_seen: Mutex<Vec<String>>,
+    /// 下载脚本（#1336 阶段 D）—— 没排就返 `no download scripted`
+    downloads: Mutex<VecDeque<Result<Vec<u8>, WechatIlinkError>>>,
+    download_calls: Mutex<usize>,
     delay: Duration,
 }
 
@@ -136,6 +146,8 @@ impl FakeTransport {
                 updates: Mutex::new(VecDeque::new()),
                 sent: Mutex::new(Vec::new()),
                 cursors_seen: Mutex::new(Vec::new()),
+                downloads: Mutex::new(VecDeque::new()),
+                download_calls: Mutex::new(0),
                 delay,
             }),
         }
@@ -155,6 +167,14 @@ impl FakeTransport {
 
     fn cursors_seen(&self) -> Vec<String> {
         self.inner.cursors_seen.lock().unwrap().clone()
+    }
+
+    fn push_download(&self, r: Result<Vec<u8>, WechatIlinkError>) {
+        self.inner.downloads.lock().unwrap().push_back(r);
+    }
+
+    fn download_calls(&self) -> usize {
+        *self.inner.download_calls.lock().unwrap()
     }
 }
 
@@ -189,6 +209,20 @@ impl legion_mail_weixin::Transport for FakeTransport {
     ) -> Result<Value, WechatIlinkError> {
         self.inner.sent.lock().unwrap().push(msg.clone());
         Ok(json!({ "message_id": 7_532_336_678_267_677_576i64 }))
+    }
+
+    fn download_media(
+        &self,
+        _media: &CDNMedia,
+        _aes_key_override: Option<&str>,
+    ) -> Result<Vec<u8>, WechatIlinkError> {
+        *self.inner.download_calls.lock().unwrap() += 1;
+        self.inner
+            .downloads
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err(WechatIlinkError::Media("no download scripted".to_string())))
     }
 }
 
@@ -241,7 +275,7 @@ fn inbound_text_lands_in_the_post_office() {
     )));
     let (mut a, _h) = adapter_with(t);
 
-    let report = poll_into(&db, &mut a, &owner()).expect("应该落库成功");
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).expect("应该落库成功");
 
     assert_eq!(report.fetched, 1);
     assert_eq!(report.inserted, 1);
@@ -266,20 +300,72 @@ fn same_batch_twice_inserts_once() {
     t.push(Ok(ok_updates(vec![wire(2001, "wxid_abc", "第一条")], &buf)));
     let (mut a, _h) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     force_cursor(&db, "weixin", ""); // 模拟游标没推上去
-    let second = poll_into(&db, &mut a, &owner()).unwrap();
+    let second = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(second.inserted, 0, "第二遍不该落新信");
     assert_eq!(second.duplicated, 1, "应该被唯一索引吃掉");
     assert_eq!(message_count(&db), 1, "用户只能看到一条");
 }
 
+/// 造一条「实测形状」的图片消息（`type=2`、带 `image_item.media`）。
+fn wire_image(message_id: i64, from: &str, mid_size: Option<i64>) -> WireMessage {
+    let mut m = wire(message_id, from, "占位");
+    m.item_list = vec![WireMessageItem {
+        item_type: MessageItemType::Image,
+        create_time_ms: None,
+        update_time_ms: None,
+        is_completed: None,
+        msg_id: Some(format!("img-{message_id}")),
+        text_item: None,
+        image_item: Some(ImageItem {
+            media: Some(CDNMedia {
+                encrypt_query_param: Some("q-enc-1".to_string()),
+                aes_key: Some("k-b64-1".to_string()),
+                encrypt_type: None,
+                full_url: None,
+            }),
+            thumb_media: None,
+            aeskey: None,
+            url: None,
+            mid_size,
+            thumb_size: None,
+            thumb_width: None,
+            thumb_height: None,
+            hd_size: None,
+        }),
+        voice_item: None,
+        file_item: None,
+        video_item: None,
+        ref_msg: None,
+    }];
+    m
+}
+
+fn body_of(db: &Db) -> String {
+    db.with(|c| Ok(c.query_row("SELECT body_text FROM mail_message", [], |r| r.get(0))?))
+        .unwrap()
+}
+
+/// 附件行（storage, blob_path, size, unavailable_reason）。
+fn attachment_row(db: &Db) -> (String, Option<String>, i64, Option<String>) {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT storage, blob_path, size_bytes, unavailable_reason FROM mail_attachment",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+/// 图片 item 但没有 media 引用 ⇒ 落成 `unavailable`（不是「没附件」，也不是说明信）。
 #[test]
-fn non_text_message_lands_as_a_notice_not_silently_dropped() {
-    // #1336 阶段 B · #1651。以前这条断言「不造空信」—— 守的是不伪造内容，
-    // 但代价是「连『他发了张图』都不说」。现在落一封说明信：
-    // 说清 item 类型、不编内容，原文进 headers。
+fn image_without_media_lands_as_unavailable_not_silently_dropped() {
+    // #1336 阶段 D：这条以前是阶段 B 的「说明信」（`image ×1，内容未读取`）。
+    // 现在 image 是可收的附件类型 —— 上游没给 media 引用 ⇒ `Unavailable { reason: "no_media" }`。
+    // 「引用了但拿不到」和「没有附件」**不能长得一样**（§五.4）。
     let db = db();
     let t = FakeTransport::new();
     let mut m = wire(3001, "wxid_abc", "占位");
@@ -299,7 +385,7 @@ fn non_text_message_lands_as_a_notice_not_silently_dropped() {
     t.push(Ok(ok_updates(vec![m], &cursor_with_credential())));
     let (mut a, _h) = adapter_with(t);
 
-    let report = poll_into(&db, &mut a, &owner()).unwrap();
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     assert_eq!(
         report.fetched, 1,
@@ -308,42 +394,141 @@ fn non_text_message_lands_as_a_notice_not_silently_dropped() {
     assert_eq!(report.inserted, 1);
     assert_eq!(message_count(&db), 1);
 
-    let (body, headers): (String, String) = db
-        .with(|c| {
-            Ok(
-                c.query_row("SELECT body_text, headers FROM mail_message", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?,
-            )
-        })
-        .unwrap();
+    let (storage, blob_path, _, reason) = attachment_row(&db);
+    assert_eq!(storage, "unavailable", "没拿到 ⇒ unavailable");
     assert_eq!(
-        body, "[说明信] 对方发来一条本通道还不支持的消息：image ×1 —— 内容未读取。",
-        "说明信要原样落库：只说类型，不编内容"
+        reason.as_deref(),
+        Some("no_media"),
+        "要说清为什么：{reason:?}"
     );
     assert!(
-        headers.contains("\"type\":2"),
-        "原文（item 类型）要在 headers 里：{headers}"
+        blob_path.is_none(),
+        "unavailable 不许编一个 path（§五.4）：{blob_path:?}"
     );
-    assert!(
-        !headers.contains("CTX-TOKEN-MUST-NOT-LEAK"),
-        "context_token 仍不许落库：{headers}"
-    );
-    let from: String = db
-        .with(|c| Ok(c.query_row("SELECT from_addr FROM mail_message", [], |r| r.get(0))?))
-        .unwrap();
-    assert_eq!(from, "wxid_abc@weixin.local");
+    let body = body_of(&db);
+    assert_eq!(body, "[附件未取得] no_media", "正文要写出来，别静默");
+}
 
-    // ⚠️ 阶段 C（#1336）：契约里已经有 attachments 这个位置了，但「把字节换出来」
-    //    是阶段 D —— 这条 image 说明信落库时**不许**多出一行 mail_attachment。
-    //    （说明信是「我看到了但读不了」，不是附件。）
-    let attach_rows: i64 = db
-        .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_attachment", [], |r| r.get(0))?))
-        .unwrap();
-    assert_eq!(
-        attach_rows, 0,
-        "说明信不是附件：阶段 C 不许凭空多出一行 mail_attachment"
+/// 图片带 media、下载拿到字节 ⇒ 落成 blob 文件 + `mail_attachment` 真行 + 正文有绝对路径。
+#[test]
+fn image_bytes_land_as_blob_file_and_row() {
+    let db = db();
+    let t = FakeTransport::new();
+    t.push(Ok(ok_updates(
+        vec![wire_image(4001, "wxid_abc", Some(4))],
+        &cursor_with_credential(),
+    )));
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    t.push_download(Ok(jpeg.clone()));
+    let (mut a, h) = adapter_with(t);
+
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
+    assert_eq!(report.inserted, 1, "带附件的信也要落库");
+    assert_eq!(h.download_calls(), 1, "真的去下了一次");
+
+    let (storage, blob_path, size, reason) = attachment_row(&db);
+    assert_eq!(storage, "blob");
+    assert!(reason.is_none());
+    assert_eq!(size, 4, "size_bytes 要跟真字节对上");
+    let rel = blob_path.expect("blob 必须有 blob_path");
+    assert!(
+        !std::path::Path::new(&rel).is_absolute(),
+        "blob_path 存的是**相对附件根**的路径（§七.5）：{rel}"
     );
+    assert!(rel.contains("legion-mail-"), "前缀要对：{rel}");
+    assert!(rel.ends_with(".jpg"), "按魔数认到 jpg 后缀：{rel}");
+
+    // ⚠️ 字节要**真比**（§五.2）——不是「下载成功」这个返回值
+    let abs = att_root().join(&rel);
+    assert_eq!(std::fs::read(&abs).unwrap(), jpeg, "盘上字节要跟拿到的一致");
+
+    // 正文有绝对路径（agent 直接能 read）
+    let body = body_of(&db);
+    assert!(body.starts_with("[附件] "), "{body}");
+    assert!(
+        body.contains(&abs.to_string_lossy().to_string()),
+        "正文里要是绝对路径：{body} / abs={:?}",
+        abs
+    );
+}
+
+/// 下载 404（永久拿不到）⇒ `Unavailable` 落库，不是整批重试、也不是没附件。
+#[test]
+fn download_404_lands_as_unavailable_with_reason() {
+    let db = db();
+    let t = FakeTransport::new();
+    t.push(Ok(ok_updates(
+        vec![wire_image(4002, "wxid_abc", Some(4))],
+        &cursor_with_credential(),
+    )));
+    t.push_download(Err(WechatIlinkError::Media(
+        "CDN download failed: HTTP 404".to_string(),
+    )));
+    let (mut a, _h) = adapter_with(t);
+
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
+    assert_eq!(report.inserted, 1);
+
+    let (storage, blob_path, size, reason) = attachment_row(&db);
+    assert_eq!(storage, "unavailable");
+    assert!(blob_path.is_none(), "不许编 path：{blob_path:?}");
+    assert_eq!(size, 0);
+    let reason = reason.expect("要有 reason");
+    assert!(reason.contains("404"), "reason 要带原话：{reason}");
+    assert!(
+        body_of(&db).starts_with("[附件未取得] "),
+        "{}",
+        body_of(&db)
+    );
+}
+
+/// 网络类失败（可重试）⇒ 整批 `Err`、游标不动、一封都不落。
+///
+/// 不许把一次网络抖动写成 `Unavailable`（那会把「永久没拿到」钉死）。
+#[test]
+fn retryable_download_error_holds_the_cursor() {
+    let db = db();
+    let t = FakeTransport::new();
+    t.push(Ok(ok_updates(
+        vec![wire_image(4003, "wxid_abc", Some(4))],
+        &cursor_with_credential(),
+    )));
+    t.push_download(Err(WechatIlinkError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "timed out",
+    ))));
+    let (mut a, _h) = adapter_with(t);
+
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
+    match err {
+        PollError::Adapter(AdapterError::Retryable { detail }) => {
+            assert!(detail.contains("附件下载失败"), "{detail}");
+        }
+        other => panic!("可重试的下载失败要报 Retryable，实际：{other:?}"),
+    }
+    assert_eq!(message_count(&db), 0, "整批不落");
+    assert_eq!(stored_cursor(&db, "weixin"), None, "游标一步不动");
+}
+
+/// 上游自己说了超 25 MiB ⇒ 根本不去下载，直接 `Unavailable too_large`。
+#[test]
+fn too_large_hint_skips_the_download() {
+    let db = db();
+    let t = FakeTransport::new();
+    let over = 25 * 1024 * 1024 + 1;
+    t.push(Ok(ok_updates(
+        vec![wire_image(4004, "wxid_abc", Some(over))],
+        &cursor_with_credential(),
+    )));
+    let (mut a, h) = adapter_with(t);
+
+    let report = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
+    assert_eq!(report.inserted, 1);
+    assert_eq!(h.download_calls(), 0, "明说超了就不该去下");
+
+    let (storage, _, _, reason) = attachment_row(&db);
+    assert_eq!(storage, "unavailable");
+    assert_eq!(reason.as_deref(), Some("too_large(26214400)"));
 }
 
 #[test]
@@ -358,7 +543,7 @@ fn context_token_never_reaches_headers() {
     )));
     let (mut a, _h) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     let headers: String = db
         .with(|c| Ok(c.query_row("SELECT headers FROM mail_message", [], |r| r.get(0))?))
@@ -386,7 +571,7 @@ fn cursor_never_carries_the_bot_token() {
     )));
     let (mut a, _h) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     let stored = stored_cursor(&db, "weixin").expect("应该已经推了游标");
     assert!(
@@ -412,8 +597,8 @@ fn scrubbed_cursor_is_what_we_send_back_upstream() {
     t.push(Ok(ok_updates(Vec::new(), "SECOND-BUF")));
     let (mut a, handle) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     let seen = handle.cursors_seen();
     assert_eq!(seen.len(), 2, "应该拉了两次");
@@ -435,9 +620,9 @@ fn upstream_empty_buf_does_not_reset_cursor() {
     t.push(Ok(ok_updates(Vec::new(), ""))); // 上游没给新 buf
     let (mut a, _h) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     let first = stored_cursor(&db, "weixin").unwrap();
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
     let second = stored_cursor(&db, "weixin").unwrap();
 
     assert_eq!(first, second, "上游没给新 buf 时游标必须原地不动");
@@ -456,7 +641,7 @@ fn swallowed_timeout_is_reported_not_silently_empty() {
     let (a, _h) = adapter_with(t);
     let mut a = a.with_suspicious_elapsed(Duration::from_millis(20));
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
 
     match err {
         PollError::Adapter(e) => {
@@ -484,7 +669,7 @@ fn not_ready_rejects_poll_instead_of_empty_batch() {
         Box::new(FakeTransport::new()),
     );
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     match err {
         PollError::NotReady { need, .. } => assert_eq!(need, Some(Need::Login)),
         other => panic!("未就绪应该是 NotReady，得到 {other:?}"),
@@ -503,7 +688,7 @@ fn session_expired_becomes_reauth_and_stops_polling() {
     }));
     let (mut a, _h) = adapter_with(t);
 
-    let err = poll_into(&db, &mut a, &owner()).unwrap_err();
+    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
     match err {
         PollError::Adapter(e) => {
             assert_eq!(e, AdapterError::NotReady { need: Need::Reauth });
@@ -620,6 +805,13 @@ fn upstream_without_message_id_is_fatal_not_retried() {
         fn send_message(&self, _: &str, _: &str, _: &Value) -> Result<Value, WechatIlinkError> {
             Ok(json!({})) // 成功但没有 message_id
         }
+        fn download_media(
+            &self,
+            _: &CDNMedia,
+            _: Option<&str>,
+        ) -> Result<Vec<u8>, WechatIlinkError> {
+            unreachable!()
+        }
     }
     let mut a = WeixinAdapter::with_transport(fake_cfg(), Box::new(NoIdTransport));
     let err = a.send(&out("m_005", "wxid_abc@weixin.local")).unwrap_err();
@@ -636,7 +828,7 @@ fn adapter_channel_matches_what_poll_into_writes() {
     t.push(Ok(ok_updates(Vec::new(), "")));
     let (mut a, _h) = adapter_with(t);
 
-    poll_into(&db, &mut a, &owner()).unwrap();
+    poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
 
     // poll_into 用 adapter.channel().as_str() 当游标表的键
     let row: String = db
