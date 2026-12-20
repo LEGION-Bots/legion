@@ -3597,18 +3597,35 @@ fn main() {
                 legion_core::credentials::install_bearer_source(
                     dgc.clone() as Arc<dyn legion_core::credentials::BearerSource>
                 );
-                eprintln!(
-                    "[account] 账户数据源 + MCP BearerSource 已装上（{}）",
-                    if signed_in {
-                        "已登录"
-                    } else {
-                        "未登录 —— 界面会显示「—」"
-                    }
+                // ⭐ #1657 尾巴（leevirs 评论 25696）：走 `say_startup` —— stderr + JSONL 双写。
+                //    ⚠️ 不能只 `eprintln!`：`windows_subsystem = "windows"` 的 release 包没
+                //    console，`~/.legion/logs/legion-*.jsonl` 里也 grep 不到 [account]。
+                //    而 #1669 的文案就指着这行看。
+                say_startup(
+                    &log,
+                    &session,
+                    StartupLevel::Warn,
+                    format!(
+                        "[account] 账户数据源 + MCP BearerSource 已装上（{}）",
+                        if signed_in {
+                            "已登录"
+                        } else {
+                            "未登录 —— 界面会显示「—」"
+                        }
+                    ),
+                    None,
                 );
             }
             Err(e) => {
                 // ⚠️ **不是错误，是配置状态**。dev 用 .env 跑时本来就没有 dgc。
-                eprintln!("[account] 没有账户数据源（{e}）⇒ 余额一律显示「未登录」");
+                // ⭐ 同上（#1657）：走 say_startup，release 的 JSONL 里才看得到。
+                say_startup(
+                    &log,
+                    &session,
+                    StartupLevel::Warn,
+                    format!("[account] 没有账户数据源（{e}）⇒ 余额一律显示「未登录」"),
+                    None,
+                );
             }
         }
     }
@@ -5800,6 +5817,33 @@ mod say_startup_tests {
         assert!(
             !body.contains("这一条不该出现"),
             "Warn writer 竟然落了 Info —— 级别闸门失效，整个修法的前提没了：{body}"
+        );
+    }
+
+    /// ⭐⭐ #1657 尾巴：两条 `[account]` 启动日志必须走 `say_startup`（stderr + JSONL 双写）。
+    ///
+    /// `windows_subsystem = "windows"` 的 release 包没 console，`eprintln!` 直写等于
+    /// 没写（leevirs 评论 25696：`~/.legion/logs/*.jsonl` 里 grep 不到 `[account]`）。
+    /// 漏了它：#1669 的文案「正式版仍报请看启动日志里 [account] 那行」就指回一个空处。
+    ///
+    /// 源码闸门（`main()` 里那块装配不好单测）：截掉 `#[cfg(test)]` 之后的生产代码，
+    /// 钉住两点——没有 `eprintln!("[account]…` 直写；两条 `[account]` 消息仍在。
+    #[test]
+    fn account_lines_go_through_say_startup() {
+        let src = include_str!("main.rs");
+        let cut = src.find("#[cfg(test)]").unwrap_or(src.len());
+        let prod = &src[..cut];
+        assert!(
+            !prod.contains("eprintln!(\"[account]"),
+            "又有 [account] 行走 eprintln! 直写 —— release 包看不见"
+        );
+        assert!(
+            prod.contains("\"[account] 账户数据源"),
+            "生产代码里找不到「已装上」那条 [account] 消息"
+        );
+        assert!(
+            prod.contains("\"[account] 没有账户数据源"),
+            "生产代码里找不到「没有账户数据源」那条 [account] 消息"
         );
     }
 }
