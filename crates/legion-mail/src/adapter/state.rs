@@ -599,6 +599,15 @@ fn inbound_message(
                 lines.push(format!("[附件未取得] {reason}"));
             }
         }
+        // #1660：上游**白给**的转写 —— 紧跟在这一条的 `[附件]` 行之后。
+        //
+        // ⚠️ 前缀不能省：不标来源，agent 会把它当用户亲自打的字引用（#1660 硬约束）。
+        // ⚠️ 转写里的换行要压掉：标注只盖第一行，第二行起就看不出是上游转写的了。
+        // 空串 / 纯空白 ≡ 没给 ⇒ 一行都不补（正文与改前逐字一致）。
+        let flat = att.transcript.as_deref().map(flatten_transcript);
+        if let Some(t) = flat.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!("[语音转写·上游] {t}"));
+        }
     }
     if !lines.is_empty() {
         let mut text = item.text.clone();
@@ -610,6 +619,19 @@ fn inbound_message(
     }
 
     Ok(msg)
+}
+
+/// 上游转写压成**一行**（#1660 复核）。
+///
+/// 标注 `[语音转写·上游]` 只盖第一行 —— 转写里带换行的话，第二行起就成了一句
+/// 看不出出处的字。所以按行切开、trim、丢空行、拿一个空格接起来。
+/// 全是空白 ⇒ 空串（调用方据此「一行都不补」）。
+fn flatten_transcript(t: &str) -> String {
+    t.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// 发信人**自称**的名字归一。

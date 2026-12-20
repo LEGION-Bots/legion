@@ -802,6 +802,7 @@ fn poll_into_lands_bytes_as_blob_file_and_row() {
         bytes: AttachmentBytes::Bytes(payload.clone()),
         filename: Some("合同.pdf".to_string()),
         mime: Some("application/pdf".to_string()),
+        transcript: None,
     })]);
 
     let report = poll_into(&db, &mut a, &owner(), &root).unwrap();
@@ -865,6 +866,7 @@ fn poll_into_lands_unavailable_as_unavailable_row() {
         },
         filename: None,
         mime: None,
+        transcript: None,
     })]);
 
     let report = poll_into(&db, &mut a, &owner(), &root).unwrap();
@@ -918,6 +920,7 @@ fn replay_does_not_write_a_second_blob_file() {
             bytes: AttachmentBytes::Bytes(vec![1u8, 2, 3, 4]),
             filename: Some("a.jpg".to_string()),
             mime: None,
+            transcript: None,
         })])
     };
 
@@ -955,6 +958,7 @@ fn blob_write_failure_holds_the_cursor() {
         bytes: AttachmentBytes::Bytes(vec![1u8, 2, 3, 4]),
         filename: None,
         mime: None,
+        transcript: None,
     })]);
 
     let err = poll_into(&db, &mut a, &owner(), &blocker).unwrap_err();
@@ -974,4 +978,133 @@ fn blob_write_failure_holds_the_cursor() {
     assert_eq!(stored_cursor(&db, "fake"), None, "游标一步都不能动");
 
     let _ = std::fs::remove_file(&blocker);
+}
+
+/// 上游转写（#1660）⇒ 正文多一行 `[语音转写·上游]`，**紧跟这一条的 `[附件]` 行之后**，
+/// 而且**必须带来源标注**（不标，agent 会当用户原话引用）。
+#[test]
+fn poll_into_renders_upstream_transcript_right_after_the_attachment_line() {
+    let db = db();
+    let root = fresh_att_root("transcript");
+    let payload = vec![0x02u8, b'#', b'!', b'S', b'I', b'L', b'K'];
+    let transcript = "我发了一条语音给你，你好吗，李维斯";
+    let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+        external_ref: "encrypt_query_param=abc".to_string(),
+        bytes: AttachmentBytes::Bytes(payload),
+        filename: None,
+        mime: None,
+        transcript: Some(transcript.to_string()),
+    })]);
+
+    poll_into(&db, &mut a, &owner(), &root).unwrap();
+
+    let body = body_text(&db);
+    let marker = format!("[语音转写·上游] {transcript}");
+    let lines: Vec<&str> = body.lines().collect();
+
+    let att_i = lines
+        .iter()
+        .position(|l| l.starts_with("[附件] "))
+        .unwrap_or_else(|| panic!("要有 [附件] 行：{body}"));
+    let tr_i = lines
+        .iter()
+        .position(|l| *l == marker)
+        .unwrap_or_else(|| panic!("正文要有带来源标注的转写行：{body}"));
+    assert_eq!(tr_i, att_i + 1, "转写行要紧跟 [附件] 行：{lines:?}");
+
+    // 不许无标注裸拼：把带标注的那一行拿掉之后，正文里不该再有那串字
+    let without_marked: String = lines
+        .iter()
+        .filter(|l| !l.starts_with("[语音转写·上游] "))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !without_marked.contains(transcript),
+        "去掉标注行后转写不许还在正文里（= 裸拼）：{without_marked}"
+    );
+    // 原正文仍在前
+    assert!(body.starts_with("第 w1 条"), "原正文不许被动：{body}");
+}
+
+/// 空 / 纯空白 / None 的转写 ≡ 没给：正文**逐字一致**、一行都不多。
+///
+/// 用 `Unavailable` 那条（正文里没有带时间戳的 blob 路径）当基准 —— 这样「逐字」是真比得出来的。
+#[test]
+fn blank_transcript_leaves_the_body_byte_identical() {
+    let render = |t: Option<String>| -> String {
+        let db = db();
+        let root = fresh_att_root("transcript-blank");
+        let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+            external_ref: "file_id=xyz".to_string(),
+            bytes: AttachmentBytes::Unavailable {
+                reason: "expired".to_string(),
+                upstream: BTreeMap::new(),
+            },
+            filename: None,
+            mime: None,
+            transcript: t,
+        })]);
+        poll_into(&db, &mut a, &owner(), &root).unwrap();
+        body_text(&db)
+    };
+
+    let baseline = "第 w1 条\n\n[附件未取得] expired";
+    assert_eq!(
+        render(None),
+        baseline,
+        "transcript=None 时正文与改前逐字一致"
+    );
+    assert_eq!(render(Some(String::new())), baseline, "空串不许拼出空行");
+    assert_eq!(
+        render(Some("   \n\t ".to_string())),
+        baseline,
+        "纯空白不许拼出空行"
+    );
+    assert_eq!(
+        render(Some("嗯".to_string())),
+        format!("{baseline}\n[语音转写·上游] 嗯"),
+        "有字时那行紧跟在 [附件未取得] 之后、带标注"
+    );
+}
+
+/// 转写里带换行 ⇒ 压成**一行**（标注只盖第一行，第二行起就看不出是上游转写）。
+#[test]
+fn multiline_transcript_is_flattened_onto_the_labelled_line() {
+    let db = db();
+    let root = fresh_att_root("transcript-multiline");
+    let mut a = FakeAdapter::new().with_messages(vec![inbound_with(InboundAttachment {
+        external_ref: "file_id=xyz".to_string(),
+        bytes: AttachmentBytes::Unavailable {
+            reason: "expired".to_string(),
+            upstream: BTreeMap::new(),
+        },
+        filename: None,
+        mime: None,
+        transcript: Some("第一行\n第二行\r\n\r\n第三行".to_string()),
+    })]);
+
+    poll_into(&db, &mut a, &owner(), &root).unwrap();
+
+    let body = body_text(&db);
+    assert_eq!(
+        body, "第 w1 条\n\n[附件未取得] expired\n[语音转写·上游] 第一行 第二行 第三行",
+        "换行要压成一个空格、空行丢掉，整条转写只占一行"
+    );
+    // 逐行看：带标注的行只有一条，而且它是最后一行
+    let lines: Vec<&str> = body.lines().collect();
+    let labelled: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("[语音转写·上游] "))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(labelled, vec![lines.len() - 1], "{lines:?}");
+    // 没标注的行里不许还留着转写的碎片
+    for l in &lines[..lines.len() - 1] {
+        assert!(
+            !l.contains("第一行") && !l.contains("第二行") && !l.contains("第三行"),
+            "转写不许溢出到没标注的行：{l}"
+        );
+    }
 }
