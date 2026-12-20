@@ -330,6 +330,29 @@ export const en: Messages = {
     appEmptyDetail: (tool) =>
       `Ask a partner to call ${tool} in the chat — the content will show up here.`,
     appErrorTitle: (name) => `${name} couldn't open`,
+    /** "Help me" button on the empty / error screen (#1659) — see zh.ts. */
+    appHelp: "Help me",
+    /**
+     * The whole message sent to the agent by "Help me" — see zh.ts.
+     * Four facts: server id (so the agent can attach it itself) · tool name ·
+     * required list · raw error text. `required = null` = unknown ⇒ omit that part.
+     */
+    appHelpMessage: (
+      server: string,
+      tool: string,
+      required: readonly string[] | null,
+      error: string | null,
+    ) => {
+      let s = `Please call ${tool} on the MCP server "${server}" once — I want to see its UI.`;
+      if (required !== null) {
+        s +=
+          required.length > 0
+            ? ` Required arguments: ${required.join(", ")}.`
+            : " It has no required arguments.";
+      }
+      if (error) s += ` It errored when opening: ${error}`;
+      return s;
+    },
     castStarting: "Connecting to the browser view…",
     castIdle: "No cast yet — click to watch this partner's browser",
     castNoBrowserTitle: "This partner hasn't opened a browser yet",

@@ -18,6 +18,7 @@
    */
   import type { Component } from "svelte";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import { Button } from "$lib/components/ui/button/index.js";
   import { t } from "$lib/i18n/index.svelte";
 
   interface Props {
@@ -32,9 +33,16 @@
     tool?: string;
     /** error：原话（不吞细节） */
     message?: string;
+    /**
+     * ⭐ 「帮帮我」按钮的回调（#1659）—— 空态 / 错误态才有，点了由宿主拼一条
+     * `chat/send` 发给当前会话的伙伴（拼法在 `lib/workbench/app-help.ts`）。
+     *
+     * `undefined` = 不画按钮（loading 态不该有；只读渲染 / 测试也走这条）。
+     */
+    onHelp?: () => void;
   }
 
-  let { phase, name, badge, icon, tool, message }: Props = $props();
+  let { phase, name, badge, icon, tool, message, onHelp }: Props = $props();
 </script>
 
 <div
@@ -63,6 +71,16 @@
     </div>
     <p class="rst-title">{t().dock.appErrorTitle(name)}</p>
     <p class="rst-detail rst-msg">{message}</p>
+  {/if}
+
+  <!--
+    ⭐ 「帮帮我」—— 只给空态 / 错误态（loading 时还不知道发生了什么，没有可转给伙伴的事）。
+    ⚠️ 按钮在**宿主这侧**：不能让 App 自己发 `ui/message`（不可信方伪造用户轮次，#1640）。
+  -->
+  {#if phase !== "loading" && onHelp}
+    <Button size="sm" data-testid="dock-resident-help" onclick={onHelp}>
+      {t().dock.appHelp}
+    </Button>
   {/if}
 </div>
 

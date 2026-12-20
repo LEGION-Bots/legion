@@ -581,6 +581,32 @@ export const zh = {
     appEmptyDetail: (tool: string) => `在对话里让伙伴调一次 ${tool}，内容就会出现在这里。`,
     /** 住户错误态（#1627 B）：人话标题；原话单独一行在下面（不吞细节） */
     appErrorTitle: (name: string) => `${name} 没能打开`,
+    /**
+     * 住户空态 / 错误页的「帮帮我」按钮（#1659）—— 把「让伙伴调一次」那句
+     * **只能读的话**变成动作。点了 ⇒ 宿主拼一条 `chat/send`（`source: "workbench"`）
+     * 发给当前会话的伙伴，它去 attach / 调入口工具 ⇒ 结果回同一个 bridge。
+     */
+    appHelp: "帮帮我",
+    /**
+     * 「帮帮我」发给 agent 的整句话（`lib/workbench/app-help.ts` 的 `helpMessageOf`）。
+     *
+     * 带四样事实：server id（agent 靠它自己 attach）· 工具名 · required 清单 ·
+     * 出错原文。`required = null` = 还不知道（没拿到 tools/list）⇒ 整句不提必填。
+     * ⚠️ 它会以「工作台代你说话：…」上屏，所以写成人话，不是一串字段。
+     */
+    appHelpMessage: (
+      server: string,
+      tool: string,
+      required: readonly string[] | null,
+      error: string | null,
+    ) => {
+      let s = `帮我把 MCP server「${server}」的 ${tool} 调一次，我要看它的界面。`;
+      if (required !== null) {
+        s += required.length > 0 ? `它必填的参数：${required.join("、")}。` : "它没有必填参数。";
+      }
+      if (error) s += `打开时它报错：${error}`;
+      return s;
+    },
     /** 投屏 app：正在 attach 浏览器 / 起帧源 */
     castStarting: "正在接上浏览器画面…",
     /** 投屏 app：还没起流时的空态 */

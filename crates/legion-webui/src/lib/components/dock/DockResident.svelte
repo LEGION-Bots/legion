@@ -41,6 +41,8 @@
   import { appNameOf } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { wantFrameBorder } from "$lib/workbench/host";
+  import { helpFactsOf, helpRequestOf } from "$lib/workbench/app-help";
+  import { getBus } from "$lib/events/bus.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import DocApp from "./DocApp.svelte";
   import CastApp from "./CastApp.svelte";
@@ -120,6 +122,31 @@
   /** iframe 元素 —— `sync()` 拿它去挂 View */
   let frame = $state<HTMLIFrameElement | null>(null);
 
+  /**
+   * ⭐ 状态页的「帮帮我」（#1659）—— 把「在对话里让伙伴调一次 xxx」变成动作。
+   *
+   * 宿主拼一条 `chat/send`（`source: "workbench"`）⇒ `events/wire.ts` 接住：
+   * `chat.send(text)` + 一句「工作台代你说话：…」→ agent 自己 attach / 调入口工具
+   * ⇒ `agent:stream` → `wire.ts` 的 `seedOfCall → setSeed` ⇒ 同一个 bridge 变 ready。
+   *
+   * 判据（server id / tool / required / error 原文）全在 `helpFactsOf`（纯函数，可单测）；
+   * 这里只把当下的 session 状态倒进去。
+   */
+  function askPartner(): void {
+    if (!target) return;
+    getBus().emit(
+      helpRequestOf(
+        helpFactsOf({
+          serverId: target.serverId,
+          tool: target.tool,
+          uiTools: session?.uiTools ?? [],
+          phase,
+          message: session?.message,
+        }),
+      ),
+    );
+  }
+
   $effect(() => {
     if (target && frame) runtimes.sync(target, frame);
   });
@@ -181,6 +208,7 @@
           icon={app.icon}
           tool={target?.tool}
           message={session?.message}
+          onHelp={askPartner}
         />
       {/if}
     {/if}
