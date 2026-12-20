@@ -15,6 +15,8 @@
  * ⚠️ 时间全部由事件带 `at`（毫秒），状态机自己不读时钟 —— 单测可喂假时间。
  */
 
+import { isImeComposing } from "../ime";
+
 /** 长按阈值：按下到这个时长才认语音；短于它按普通键处理。 */
 export const HOLD_MS = 260;
 
@@ -26,8 +28,14 @@ export type VoiceHoldEvent =
       matches: boolean;
       /** OS 按住不放的重复派发 —— 忽略，不重置计时 */
       repeat: boolean;
-      /** 输入法组字中 —— 忽略，否则中文打字误触语音 */
+      /**
+       * 输入法组字相关原始字段 —— 判定交给 isImeComposing（四标志）。
+       * ⚠️ macOS WKWebView 上 compositionend 早于空格 keydown，isComposing
+       *    会提前变 false，必须靠 keyCode 229 兜底，不能单看 isComposing。
+       */
       isComposing: boolean;
+      keyCode?: number;
+      key?: string;
     }
   | { type: "keyup"; at: number }
   | { type: "tick"; at: number }
@@ -58,7 +66,7 @@ export class VoiceHoldMachine {
     switch (e.type) {
       case "keydown": {
         // 组字 / 重复 / 没命中：完全不接管，让输入法与浏览器自己走
-        if (e.isComposing || e.repeat || !e.matches) return { type: "none" };
+        if (isImeComposing(e) || e.repeat || !e.matches) return { type: "none" };
         // 已经在 pending（真正的第一次）或 recording（按住不放）时，重复 keydown 一律忽略
         if (this.phase !== "idle") return { type: "none" };
         this.phase = "pending";

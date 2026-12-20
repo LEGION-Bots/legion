@@ -1,12 +1,21 @@
 import { describe, it, expect } from "vitest";
 import { VoiceHoldMachine, HOLD_MS } from "./voice-hold";
 
-const down = (at: number, over: Partial<{ matches: boolean; repeat: boolean; isComposing: boolean }> = {}) => ({
+type Over = Partial<{
+  matches: boolean;
+  repeat: boolean;
+  isComposing: boolean;
+  keyCode: number;
+  key: string;
+}>;
+const down = (at: number, over: Over = {}) => ({
   type: "keydown" as const,
   at,
   matches: over.matches ?? true,
   repeat: over.repeat ?? false,
   isComposing: over.isComposing ?? false,
+  keyCode: over.keyCode,
+  key: over.key,
 });
 
 describe("VoiceHoldMachine（语音长按手势判据，issue #1490）", () => {
@@ -36,10 +45,33 @@ describe("VoiceHoldMachine（语音长按手势判据，issue #1490）", () => {
     expect(m.state).toBe("idle");
   });
 
-  it("输入法组字中 ⇒ 不接管（中文打字误触防护）", () => {
+  it("输入法组字中（isComposing 标准标志）⇒ 不接管", () => {
     const m = new VoiceHoldMachine();
     expect(m.handle(down(1000, { isComposing: true }))).toEqual({ type: "none" });
     expect(m.state).toBe("idle");
+  });
+
+  it("★ WKWebView：isComposing=false 但 keyCode 229 ⇒ 不接管（空格选字不误触语音）", () => {
+    const m = new VoiceHoldMachine();
+    // compositionend 早于空格 keydown 触发 ⇒ 判据拿到的 isComposing 已是 false，
+    // 但 IME 触发的 keydown 恒为 229（物理空格键永不产生）—— 靠它兜底。
+    expect(m.handle(down(1000, { isComposing: false, keyCode: 229, key: " " }))).toEqual({
+      type: "none",
+    });
+    expect(m.state).toBe("idle");
+  });
+
+  it("Process / Unidentified 键名兜底 ⇒ 不接管", () => {
+    const m = new VoiceHoldMachine();
+    expect(m.handle(down(1000, { key: "Process" }))).toEqual({ type: "none" });
+    expect(m.handle(down(1000, { key: "Unidentified" }))).toEqual({ type: "none" });
+    expect(m.state).toBe("idle");
+  });
+
+  it("★ 负向对照：实体空格键（keyCode 32 / key 空格）照常接管，语音键不失效", () => {
+    const m = new VoiceHoldMachine();
+    expect(m.handle(down(1000, { keyCode: 32, key: " " }))).toEqual({ type: "prevent" });
+    expect(m.state).toBe("pending");
   });
 
   it("OS repeat keydown ⇒ 不重置计时、不重复触发", () => {
