@@ -29,7 +29,7 @@ use legion_core::db::{Db, DbError};
 pub const MODULE: &str = "mail";
 
 /// schema 版本。⚠️ **加迁移就必须改这里**，它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// v1：四张表 + 索引。
 ///
@@ -566,6 +566,17 @@ ALTER TABLE mail_attachment_v12 RENAME TO mail_attachment;
 CREATE INDEX IF NOT EXISTS idx_mail_attachment_msg ON mail_attachment(message_id);
 ";
 
+/// **v13：`mail_attachment.gone_at` —— blob 到期删掉的那一刻（#1678）。**
+///
+/// 没有这一列时，「附件曾经存过、过期删了」跟「从来没有过这个附件」
+/// 在库里长得一模一样（都是 `storage = 'gone'`，且 `blob_path` 已被清空）。
+/// 正文那边早就有 `body_gone_at` 这个成例。
+///
+/// 纯加列，不动老行（全为 NULL = 没记过）。
+const V13: &str = "
+ALTER TABLE mail_attachment ADD COLUMN gone_at TEXT;
+";
+
 /// 版本 → DDL。加迁移就往后追加，**不跳版**。
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
@@ -580,6 +591,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, V10),
     (11, V11),
     (12, V12),
+    (13, V13),
 ];
 
 /// 把邮局的表迁到 [`SCHEMA_VERSION`]。**幂等**，每次启动都可以无条件调。

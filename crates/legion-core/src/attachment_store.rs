@@ -97,6 +97,11 @@ pub struct AttachmentPruneStats {
     pub bytes_freed: u64,
     /// 删失败的目录数。`0` 是正常；非 `0` 时目录还在、下次启动会再试。
     pub failures: usize,
+    /// 因为**是 mail 的 blob**（`legion-mail-*`）而没删的文件数。
+    ///
+    /// ⚠️ 这些文件归 mail 的 sweeper 按「文件层判据」管（#1678 A 段）——
+    /// 这里只跳过、不删。它们的日期目录**因此留了下来**（不空）。
+    pub mail_blobs_skipped: usize,
 }
 
 impl AttachmentPruneStats {
@@ -143,6 +148,22 @@ pub fn attachment_keep_days() -> Option<i64> {
 pub fn day_dir_name(days_ago: i64) -> String {
     let d = chrono::Local::now() - chrono::Duration::days(days_ago);
     d.format(DAY_FMT).to_string()
+}
+
+/// 给定 unix 秒，算出它**本地时区**的日期目录名 `YYYY-MM-DD`（跟 [`day_dir_name`] 同一个口径）。
+///
+/// 何时需要它：调用方手上有一个**算好的时刻**（而不是「现在」）——
+/// 比如 mail 的 sweeper 用 `now - ttl` 算 `cutoff`，要给「日期目录名」一条路
+/// （#1678 的孤儿回收）。别在那边重新用 `chrono::Local::now()`：那样就跟
+/// 「给进去的 now」不是同一个时间轴了（测试也给不了确定的时刻）。
+///
+/// `None` = 那个时刻本地区域解不出来（实测碰不到；碰到就不做按日期挑的活）。
+pub fn day_name_of(secs: i64) -> Option<String> {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .map(|d| d.format(DAY_FMT).to_string())
 }
 
 /// 今天（本地）的附件目录。
@@ -205,7 +226,7 @@ pub fn is_date_dir_name(name: &str) -> bool {
     digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)
 }
 
-/// 删掉 `root` 下**名字严格早于** `cutoff_day` 的日期目录。
+/// 删掉 `root` 下**名字严格早于** `cutoff_day` 的日期目录里的文件。
 ///
 /// 参数是字符串而不是 `chrono::NaiveDate`：目录名的判据就是**字典序**，
 /// 定宽同形 ⇒ 字典序 == 时间序（跟 `chat_log::cutoff_days_ago` 同一条判据）。
@@ -214,18 +235,29 @@ pub fn is_date_dir_name(name: &str) -> bool {
 /// 返回值里的 `files_removed` / `bytes_freed` 是**删之前**数的
 /// —— 删完就数不出来了。
 ///
+/// # ⚠️ 逐文件删，不是 `remove_dir_all`（#1678 B 段）
+///
+/// 目录里可能有 **mail 的 blob**（`legion-mail-*`，见 [`MAIL_BLOB_PREFIX`]）——
+/// 它们的到期判据是**文件层**的（按引用它的最晚那封信算），归 mail 的 sweeper
+/// （`legion_mail::retention`）管。整目录 `remove_dir_all` 会把还活着的 blob
+/// 连着删掉（晚信引的可能是早目录里的文件）⇒ 「库里有、盘上没有」。
+///
+/// 所以：逐文件删，**跳过 `legion-mail-*`**，删完把空目录收掉。
+/// 两个机制从此不耦合：这边的目录清理只管贴图等别的文件。
+///
 /// # 边界
 ///
 /// | 情形 | 行为 |
 /// |---|---|
 /// | `root` 不存在 | `Ok`，全 `0`（第一次启动就这样，不是错误）|
 /// | `root` 不是目录 | `Ok`，全 `0`（别在这里报错打断启动）|
-/// | 某个目录删失败 | 记进 `failures`，**继续删别的**，不中断 |
+/// | 某个文件删失败 | 记进 `failures`，**继续删别的**，不中断 |
+/// | 目录里有 `legion-mail-*` | **不删它**，记进 `mail_blobs_skipped`；目录不空 ⇒ 不收掉 |
 /// | `root` 下的散文件 | **不动**（它们不是「某一天的目录」）|
 /// | 名字不是严格日期 | **不动** |
 ///
 /// 不返回值型 `io::Error` 的原因是逐条失败不该整体失败 ——
-/// 一个被占用的目录（Windows 上很常见：资源管理器开着、杀毒在扫）
+/// 一个被占用的文件（Windows 上很常见：资源管理器开着、杀毒在扫）
 /// 不该让其余几天的清理也停掉。
 pub fn prune_attachments(root: &Path, cutoff_day: &str) -> AttachmentPruneStats {
     let mut stats = AttachmentPruneStats {
@@ -252,45 +284,54 @@ pub fn prune_attachments(root: &Path, cutoff_day: &str) -> AttachmentPruneStats 
             continue;
         }
 
-        // 先量再删：删完 `read_dir` 就空了。
-        let (files, bytes) = measure_tree(&path);
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => {
-                stats.days_removed += 1;
-                stats.files_removed += files;
-                stats.bytes_freed += bytes;
+        let Ok(it) = std::fs::read_dir(&path) else {
+            stats.failures += 1;
+            continue;
+        };
+
+        let mut hit_failure = false;
+        let mut kept_mail = 0usize;
+        for f in it.flatten() {
+            let fname = f.file_name();
+            let fname = fname.to_string_lossy();
+            if fname.starts_with(MAIL_BLOB_PREFIX) {
+                // ⚠️ mail 的 blob：归 mail 的 sweeper 管，这里只跳过。
+                kept_mail += 1;
+                continue;
             }
-            // 删失败：目录还在、下次启动会再试。数不进 `files_removed`
-            // —— 那个字段的语义是「真的没了」，不是「本来打算删」。
+            let p = f.path();
+            if p.is_dir() {
+                // 不该有子目录（我们是扁平落盘的）；有就不动它，也不算删掉。
+                hit_failure = true;
+                continue;
+            }
+            // 先量再删：删完就数不出来了。
+            let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
+            match std::fs::remove_file(&p) {
+                Ok(()) => {
+                    stats.files_removed += 1;
+                    stats.bytes_freed += bytes;
+                }
+                // 删失败：文件还在、下次启动会再试。数不进 `files_removed`
+                // —— 那个字段的语义是「真的没了」，不是「本来打算删」。
+                Err(_) => hit_failure = true,
+            }
+        }
+        stats.mail_blobs_skipped += kept_mail;
+        if hit_failure {
+            stats.failures += 1;
+            continue;
+        }
+        // 目录空了才收掉。⚠️ 有 `legion-mail-*` 留着 ⇒ `remove_dir` 会失败
+        // （ENOTEMPTY）—— 那不是故障，是「这天的 blob 还归 mail 管」。
+        match std::fs::remove_dir(&path) {
+            Ok(()) => stats.days_removed += 1,
+            Err(_) if kept_mail > 0 => {}
             Err(_) => stats.failures += 1,
         }
     }
 
     stats
-}
-
-/// 数一棵子树里的（文件数，总字节）。
-///
-/// 读不到的项**跳过不计数**：这里的数字只用于日志和测试断言，
-/// 不该因为它而中断清理。⚠️ 但测试里造的都是能读的，所以断言仍然严格。
-fn measure_tree(dir: &Path) -> (usize, u64) {
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return (0, 0);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let (f, b) = measure_tree(&path);
-            files += f;
-            bytes += b;
-        } else if let Ok(meta) = entry.metadata() {
-            files += 1;
-            bytes += meta.len();
-        }
-    }
-    (files, bytes)
 }
 
 /// 启动时做一次的入口：读保留天数、算截止日、清理。
@@ -645,6 +686,41 @@ mod tests {
             day_dir_name(1),
             day_dir_name(0)
         );
+    }
+
+    /// ⭐ **#1678 B 段栅栏**：目录过期了，但里面有 `legion-mail-*` ⇒ **不删那个文件**。
+    ///
+    /// 删掉「跳过前缀」那两行 ⇒ 这条红（文件没了）；改回 `remove_dir_all` 也红。
+    ///
+    /// 为什么：mail 的 blob 到期判据是**文件层**的（按引用它的最晚那封信算），
+    /// 归 mail 的 sweeper 管。整目录删会把还活着的 blob 删掉
+    /// （晚信引的可能是早目录里的文件）。
+    #[test]
+    fn prune_skips_mail_blobs_and_keeps_the_dir() {
+        let t = TestDir::new("attach-prune-mail");
+        let root = t.path();
+        mk_day(root, "2026-11-19", 2, 10);
+        let dir = root.join("2026-11-19");
+        let blob = dir.join("legion-mail-1797755063806-0.jpg");
+        std::fs::write(&blob, vec![0u8; 32]).unwrap();
+
+        let st = prune_attachments(root, "2026-11-20");
+
+        assert!(
+            blob.is_file(),
+            "⚠️ mail 的 blob 归 mail 的 sweeper 管 —— 这里只跳过：{st:?}"
+        );
+        assert_eq!(st.mail_blobs_skipped, 1, "{st:?}");
+        assert_eq!(st.days_removed, 0, "目录里还有 blob ⇒ 不收掉：{st:?}");
+        assert_eq!(st.files_removed, 2, "那两个贴图该删：{st:?}");
+        assert!(dir.is_dir(), "目录还在（里面还有 blob）");
+        assert_eq!(st.failures, 0, "有 blob 留着不是故障：{st:?}");
+
+        // 对照：同一天把 blob 拿走（模拟 mail sweeper 删掉了它）⇒ 目录就能收掉。
+        std::fs::remove_file(&blob).unwrap();
+        let st2 = prune_attachments(root, "2026-11-20");
+        assert_eq!(st2.days_removed, 1, "目录空了就该收掉：{st2:?}");
+        assert!(!dir.exists());
     }
 
     /// 边界：`root` 不存在 / 不是目录 ⇒ 不报错、不 panic，全 0。

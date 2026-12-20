@@ -30,11 +30,20 @@ use legion_mail::address::{Address, Channel};
 use legion_mail::deliver::DeliverError;
 use legion_mail::id::epoch_now;
 use legion_mail::pump::{Deliverer, Pump, PumpConfig, TickReport};
+use legion_mail::retention::RetentionConfig;
 
 use crate::host::HostDeliverer;
 
 /// 一轮跑完之后睡多久。跟 `legion_mail::pump::TICK_SECS` 是同一个数。
 pub const TICK: Duration = Duration::from_secs(legion_mail::pump::TICK_SECS);
+
+/// 邮件附件（盘上 blob）保留多少天 —— **编译期缺省值，合入即开**（煊 2026-12-20 冒）。
+///
+/// #1678 C1：不读任何环境变量（「没人会去设它」）。用户的口子在
+/// `preferences.json` 的 `mailAttachKeepDays`（C2），这里只是「没设时走什么」。
+///
+/// ⚠️ 改它 = 改**所有人的默认行为**（默认从「不烧」变成「烧」）—— 不是能随手拍的数。
+pub const MAIL_ATTACH_KEEP_DAYS: i64 = 30;
 
 /// 睡觉切片 —— 决定「按停之后多久真的停」。
 ///
@@ -149,15 +158,25 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
                                 );
                             }
                             // ⚠️ 保留期（默认关着）。烧掉的东西是**不可逆**的，
-                            //    所以只在本轮真动了东西时说一句 —— 每小时一条「扫了、什么都没烧」
-                            //    会把日志淹掉，而淹掉的日志等于没日志。
+                            //    所以只在本轮真动了东西（或碰了壁/撞了上限）时说一句 —— 每小时一条
+                            //    「扫了、什么都没发生」会把日志淹掉，而淹掉的日志等于没日志。
+                            //
+                            // ⚠️ 文案别写「烧到了」：`capped` 可以被**被拒的脏行单独点亮**
+                            //    （batch 条全是越界行 ⇒ 什么也没动、各计数全 0），
+                            //    「烧到了」会跟数字对不上（李维斯 25856）。
                             if let Some(b) = &report.burned {
                                 if !b.is_noop() || b.capped {
                                     tracing::info!(
                                         bodies = b.bodies_gone,
                                         attachments = b.attachments_gone,
+                                        blobs = b.blobs_gone,
+                                        files_removed = b.files_removed,
+                                        files_failed = b.files_failed,
+                                        orphans = b.orphans_removed,
+                                        rejected = b.blob_paths_rejected,
+                                        skipped_no_root = b.blob_skipped_no_root,
                                         capped = b.capped,
-                                        "保留期：烧到了一批到期的正文"
+                                        "保留期：清扫了一轮（数字见字段；capped = 还有下一轮）"
                                     );
                                 }
                             }
@@ -205,7 +224,35 @@ impl<D: Deliverer + Send + Sync + 'static> MailPump<D> {
 ///
 /// 传另一个库不会报错 —— 泵会每两秒安静地查到零封信。
 pub fn start_mail_pump(db: Arc<Db>, deliverer: Arc<HostDeliverer>) -> PumpHandle {
-    start_mail_pump_with(db, deliverer, PumpConfig::default(), TICK)
+    start_mail_pump_with(db, deliverer, production_pump_config(), TICK)
+}
+
+/// 生产用的泵策略 —— **只在这一处给**。
+///
+/// #1678 C1（煊 2026-12-20 冒）：**附件缺省 30 天，合入即开**。
+///
+/// | 项 | 生产的值 |
+/// |---|---|
+/// | `attach_ttl_secs` | `Some(30 * 86400)`（[`MAIL_ATTACH_KEEP_DAYS`]）|
+/// | `body_ttl_secs` | `None` —— **另一条决定**，别顺手开 |
+/// | `blob_root` | `Roots::try_detect().attachments()`；拿不到 ⇒ `None` ⇒ 本轮跳过 blob 清扫 |
+///
+/// ⚠️ **别改 `RetentionConfig::default()`**：库层「默认不焚」是既有语义，
+/// 一堆测试拿它当夹具（`default_is_off`）。生产那一份在这里给。
+///
+/// ⚠️ 开了 `attach_ttl_secs` 会把 `ATTACHMENTS` 那条 inline SQL 也带着跑
+/// （它看 `storage = 'inline'`）—— 真库 inline 0 行，眼下无害。
+pub fn production_pump_config() -> PumpConfig {
+    PumpConfig {
+        retention: RetentionConfig {
+            attach_ttl_secs: Some(MAIL_ATTACH_KEEP_DAYS * 86_400),
+            blob_root: legion_core::paths::Roots::try_detect()
+                .ok()
+                .map(|r| r.attachments()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 /// 同上，但节拍和策略可换。
@@ -531,6 +578,59 @@ mod tests {
         assert!(
             !wait_until(|| !rec.seen().is_empty(), Duration::from_millis(600)),
             "句柄都丢了泵还在投 —— `Drop` 没立旗子"
+        );
+    }
+
+    // ───────── 生产策略（#1678 C1 / 判据 11）─────────
+
+    /// ⭐ 生产**真的开着**附件 TTL（缺省 30 天），而正文 TTL 仍关。
+    ///
+    /// 反例：`start_mail_pump()` 换回 `PumpConfig::default()`（那就是全关 ——
+    /// 「合进去了、但什么都没烧」）⇒ 这条红。
+    #[test]
+    fn production_pump_config_opens_attach_ttl_only() {
+        let c = production_pump_config();
+        assert_eq!(
+            c.retention.attach_ttl_secs,
+            Some(30 * 86_400),
+            "附件缺省 30 天、合入即开"
+        );
+        assert_eq!(
+            c.retention.attach_ttl_secs,
+            Some(MAIL_ATTACH_KEEP_DAYS * 86_400),
+            "常量与接线处必须同一个数"
+        );
+        assert_eq!(
+            c.retention.body_ttl_secs, None,
+            "⚠️ 正文 TTL 是另一条决定 —— 别顺手开"
+        );
+        assert!(c.retention.is_on(), "生产不该是「什么都没配」");
+        // 库层的默认仍然是「不焚」（不能把生产那份写进 Default）
+        assert!(!RetentionConfig::default().is_on());
+    }
+
+    /// ⭐ `start_mail_pump()` 必须**委派给** `production_pump_config()`。
+    ///
+    /// 它现在是**一行**委派（第三个参数是 `production_pump_config()`）——
+    /// 换回 `PumpConfig::default()` 就红（那就是「合进去了、但什么都没烧」）。
+    ///
+    /// 为何不用行为断言：「泵用的是哪份 cfg」从 `PumpHandle` 上看不出来，
+    /// 而跑一轮真 sweep 需要造库 + 倒时间。把那一行钉在源码上是同一件事的**直接**做法。
+    ///
+    /// ⚠️ 针是**拼出来的**：`include_str!` 连本测试的源码一起读进来 —— 写成字面量的话
+    /// 它自己就算「命中了」，变异打不红。
+    #[test]
+    fn start_mail_pump_delegates_to_the_production_config() {
+        const SRC: &str = include_str!("mail_pump.rs");
+        let good = ["production_pump_config()", ",", " TICK)"].concat();
+        let bad = ["PumpConfig::default()", ", TICK)"].concat();
+        assert!(
+            SRC.contains(&good),
+            "⚠️ start_mail_pump 必须一行委派给 production_pump_config()"
+        );
+        assert!(
+            !SRC.contains(&bad),
+            "⚠️ start_mail_pump 不许退回 PumpConfig::default()"
         );
     }
 }
