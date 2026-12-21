@@ -74,18 +74,43 @@ impl Tool for LegionDesktopTool {
             .context("桌面任务挂了")?
     }
 
-    async fn reflow(&self, arguments: &str, _output: &str) -> Option<Reflow> {
+    /// 把这次调用拍到的图读回来给模型看。两条来源，**互不串**：
+    ///
+    /// - `action == "screenshot"` ⇒ `last_shot`（`call` 里记的落盘路径，`take()` 一次就清空）；
+    /// - 其余动作的 `include_screenshot: true` ⇒ 从 **`output`** 里解析 `state.screenshot.path`
+    ///   （上游 `attach_post_state` 把图挂在那里）。
+    ///
+    /// ⚠️ 动作回执的图**不走 `last_shot`** —— 那是 `screenshot` 的私账，混用会串图
+    ///    （一个 `include_screenshot` 的 click 把 `last_shot` 填了，后面别人的图就被它顶走）。
+    ///
+    /// 读不到图（没 state / 截图失败 / 编码失败）⇒ `None`：失败原因得写在 `call` 的返回
+    /// 文本里（`dispatch` 会往 `warnings` 塞一句），reflow 没错误通道。
+    async fn reflow(&self, arguments: &str, output: &str) -> Option<Reflow> {
         let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
-        if args.get("action").and_then(|v| v.as_str()) != Some("screenshot") {
+        let action = args.get("action").and_then(|v| v.as_str())?;
+
+        if action == "screenshot" {
+            let path = {
+                let mut guard = self.last_shot.lock().ok()?;
+                guard.take()?
+            };
+            let img = encode_image(&path, clamp_max_side(None)).ok()?;
+            return Some(Reflow {
+                text: "这是你刚才 screenshot 截的屏幕图（落盘的是原图，这张是缩放过的缩略图）。如果看不到，说明主模型不支持图像理解，不要猜内容。".to_string(),
+                images: vec![img.data_url],
+            });
+        }
+
+        if args.get("include_screenshot").and_then(|v| v.as_bool()) != Some(true) {
             return None;
         }
-        let path = {
-            let mut guard = self.last_shot.lock().ok()?;
-            guard.take()?
-        };
-        let img = encode_image(&path, clamp_max_side(None)).ok()?;
+        let output: serde_json::Value = serde_json::from_str(output).ok()?;
+        let path = output
+            .pointer("/state/screenshot/path")
+            .and_then(|v| v.as_str())?;
+        let img = encode_image(std::path::Path::new(path), clamp_max_side(None)).ok()?;
         Some(Reflow {
-            text: "这是你刚才 screenshot 截的屏幕图（落盘的是原图，这张是缩放过的缩略图）。如果看不到，说明主模型不支持图像理解，不要猜内容。".to_string(),
+            text: "这是你上一个动作执行完之后立刻拍的屏幕图（落盘的是原图，这张是缩放过的缩略图）。它不代表动作之前的样子，也可能还没等界面稳定；如果看不到，说明主模型不支持图像理解，不要猜内容。".to_string(),
             images: vec![img.data_url],
         })
     }
@@ -110,6 +135,18 @@ fn normalize_args(arguments: &str, session: &str) -> Result<serde_json::Value> {
         ));
     }
     object.retain(|_, v| !v.is_null());
+    // include_screenshot 在上游**不是独立开关**：`attach_post_state` 的早退条件是
+    // `!(return_state || state_diff)` —— 只给 include_screenshot 时既不拍图也不挂 state
+    // （上游 protocol.rs attach_post_state，legion 钉的 rev 5f3e923 实测如此）。
+    // ⇒ 两个触发器都没给时补上最便宜的那个 `state_diff`：它是 diff 而不是整棵树。
+    //   ⚠️ 补 `return_state` 会把 4-6k token 的整棵树拖进来，不要。
+    //   ⚠️ Windows 上 diff 目前恒为 null（uia::to_report 写死 `diff: None`）⇒ 实际只挂图。
+    if object.get("include_screenshot").and_then(|v| v.as_bool()) == Some(true)
+        && !is_true(object, "return_state")
+        && !is_true(object, "state_diff")
+    {
+        object.insert("state_diff".to_string(), serde_json::Value::Bool(true));
+    }
     // drag 的 path：模型爱写成 `[[x,y],…]`，而 computer-use 的 Point 是 `{x,y}` 对象 ——
     // 二维数组原样塞进去会报 `path x is not an integer: "[[4100"`（真机实测）。
     // 这里把 `[[x,y],…]` 压平成上游自己的 `x,y,x,y` 字符串；`x,y,x,y` 字符串与
@@ -124,6 +161,11 @@ fn normalize_args(arguments: &str, session: &str) -> Result<serde_json::Value> {
         serde_json::Value::String(session.to_string()),
     );
     Ok(args)
+}
+
+/// 对象里某个键是不是字面 `true`（不是 `"true"`，也不是 `at`、缺省）。
+fn is_true(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> bool {
+    object.get(key).and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// 把 `[[x,y],…]` 压平成 `x,y,x,y`。
@@ -180,6 +222,15 @@ fn dispatch(args: &serde_json::Value, last_shot: &Arc<Mutex<Option<PathBuf>>>) -
         }
     }
 
+    // include_screenshot 要了图、回执里却没有 —— 要说出来。静默没图跟「图给了但模型瞎」
+    // 长得一模一样。
+    let wants_shot = args.get("include_screenshot").and_then(|v| v.as_bool()) == Some(true);
+    let shot_missing = wants_shot
+        && value
+            .pointer("/state/screenshot/path")
+            .and_then(|v| v.as_str())
+            .is_none();
+
     let mut object = match value {
         serde_json::Value::Object(map) => map,
         other => {
@@ -188,6 +239,16 @@ fn dispatch(args: &serde_json::Value, last_shot: &Arc<Mutex<Option<PathBuf>>>) -
             map
         }
     };
+    if shot_missing {
+        let note =
+            "include_screenshot: 这次回执里没有图（只读动作不拍图；截图失败的上游原因看 warnings）";
+        match object.get_mut("warnings") {
+            Some(serde_json::Value::Array(items)) => items.push(serde_json::json!(note)),
+            _ => {
+                object.insert("warnings".to_string(), serde_json::json!([note]));
+            }
+        }
+    }
     // legion 平台工具的统一信封（跟 browser_tool_ex 同形）。
     object.insert("status".to_string(), serde_json::json!("ok"));
     object.insert("changed".to_string(), serde_json::json!([]));
@@ -281,5 +342,179 @@ mod tests {
         assert_eq!(args["session"], "legion-yan");
         assert!(args.get("x").is_none(), "null 字段该被删掉");
         assert_eq!(args["app"], "note");
+    }
+
+    // ─────────── #1683 include_screenshot → reflow 挂图 ───────────
+
+    /// 在临时目录里放一张真 PNG（`encode_image` 要读真文件）。
+    fn png_in(dir: &std::path::Path, name: &str) -> PathBuf {
+        let img = image::ImageBuffer::from_pixel(40, 30, image::Rgba([200u8, 100, 50, 255]));
+        let path = dir.join(name);
+        img.save(&path).unwrap();
+        path
+    }
+
+    /// 上游回执的形状：`state.screenshot` 是 screenshot 的整个返回对象（带 `path`），
+    /// 外面再裹一层 legion 信封。
+    fn output_with_shot(path: &std::path::Path) -> String {
+        serde_json::json!({
+            "status": "ok",
+            "state": {
+                "diff": null,
+                "screenshot": { "path": path.to_string_lossy(), "format": "png" }
+            }
+        })
+        .to_string()
+    }
+
+    /// 正向：`include_screenshot: true` 的 click ⇒ reflow 把回执里的那张图挂出来，
+    /// 文案说的是「动作之后」。
+    #[tokio::test]
+    async fn include_screenshot_的_click_reflow_挂回执里的图() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = png_in(dir.path(), "after.png");
+        let t = LegionDesktopTool::new(Some("yan"));
+
+        let reflow = t
+            .reflow(
+                r#"{"action":"click","x":10,"y":20,"include_screenshot":true}"#,
+                &output_with_shot(&path),
+            )
+            .await
+            .expect("带 include_screenshot 的 click 应该回流图");
+
+        assert_eq!(reflow.images.len(), 1);
+        assert!(reflow.images[0].starts_with("data:image/png;base64,"));
+        assert!(
+            reflow.text.contains("之后"),
+            "要说是动作之后的图：{}",
+            reflow.text
+        );
+        assert!(
+            reflow.text.contains("看不到"),
+            "要带「看不到就说」：{}",
+            reflow.text
+        );
+    }
+
+    /// 反向：不带 include_screenshot 的 click 不回流；而且 click 的 reflow
+    /// **不吃** `screenshot` 的 `last_shot`（先 screenshot，再 click(include_screenshot)，
+    /// 再 click 不带 ⇒ 第三次必须是 None；last_shot 仍留给 screenshot）。
+    #[tokio::test]
+    async fn 不带_include_screenshot_的_click_不回流也不碰_last_shot() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = png_in(dir.path(), "before.png");
+        let after = png_in(dir.path(), "after.png");
+        let t = LegionDesktopTool::new(Some("yan"));
+
+        // 前一步：`action == "screenshot"` 把路径记到 last_shot（dispatch 里干的）。
+        *t.last_shot.lock().unwrap() = Some(before.clone());
+
+        // 第二步：click(include_screenshot) ⇒ 挂 output 里那张（after），不是 last_shot 那张。
+        let with = t
+            .reflow(
+                r#"{"action":"click","include_screenshot":true}"#,
+                &output_with_shot(&after),
+            )
+            .await
+            .expect("带 include_screenshot 应该回流");
+        let expected = encode_image(&after, clamp_max_side(None)).unwrap().data_url;
+        assert_eq!(
+            with.images[0], expected,
+            "挂的该是回执里那张，不是 last_shot"
+        );
+
+        // 第三步：click 不带 ⇒ None（不把上一张图 / 别人的图顶出来）。
+        let plain = t
+            .reflow(
+                r#"{"action":"click","x":1,"y":2}"#,
+                &output_with_shot(&after),
+            )
+            .await;
+        assert!(plain.is_none(), "不带 include_screenshot 的 click 不该回流");
+
+        // last_shot 没被两次 click 的 reflow 吃掉：screenshot 自己的图还在。
+        let shot = t
+            .reflow(r#"{"action":"screenshot"}"#, "")
+            .await
+            .expect("screenshot 的图还应该在 last_shot 里");
+        assert_eq!(shot.images.len(), 1);
+        assert!(
+            t.reflow(r#"{"action":"screenshot"}"#, "").await.is_none(),
+            "take 一次就该清空"
+        );
+    }
+
+    /// `state.screenshot` 缺 path / 是 null / 压根没 state（只读动作）⇒ None，不 panic。
+    #[tokio::test]
+    async fn 回执里没图就是_none_不崩() {
+        let t = LegionDesktopTool::new(Some("yan"));
+        let args = r#"{"action":"click","include_screenshot":true}"#;
+        for output in [
+            r#"{"status":"ok"}"#.to_string(),
+            r#"{"status":"ok","state":{"screenshot":null}}"#.to_string(),
+            r#"{"status":"ok","state":{"screenshot":{}}}"#.to_string(),
+            r#"{"status":"ok","state":{"screenshot":{"path":"/no/such/图.png"}}}"#.to_string(),
+            "not json".to_string(),
+        ] {
+            assert!(
+                t.reflow(args, &output).await.is_none(),
+                "没图就不该回流：{output}"
+            );
+        }
+    }
+
+    /// include_screenshot 在上游不是独立开关：两个触发器都没给 ⇒ 补上最便宜的 state_diff。
+    #[test]
+    fn include_screenshot_自动补_state_diff_触发器() {
+        let bare = normalize_args(
+            r#"{"action":"click","x":1,"y":2,"include_screenshot":true}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert_eq!(bare["state_diff"], true, "不补触发器上游就不拍图");
+
+        let with_return = normalize_args(
+            r#"{"action":"click","include_screenshot":true,"return_state":true}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert!(
+            with_return.get("state_diff").is_none(),
+            "已经给了 return_state 就别再补 state_diff"
+        );
+
+        let with_diff = normalize_args(
+            r#"{"action":"click","include_screenshot":true,"state_diff":true}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert_eq!(with_diff["state_diff"], true);
+
+        let no_shot = normalize_args(r#"{"action":"click","x":1,"y":2}"#, "legion-yan").unwrap();
+        assert!(no_shot.get("state_diff").is_none(), "没要图不该顺手补");
+        let shot_false = normalize_args(
+            r#"{"action":"click","include_screenshot":false}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        assert!(shot_false.get("state_diff").is_none(), "显式 false 不该补");
+    }
+
+    /// 归一后的参数真能被上游 parse，且 context 里确实同时有 include_screenshot 和触发器
+    /// （上游 `attach_post_state` 就靠这两个布尔值决定拍不拍图）。
+    #[test]
+    fn include_screenshot_归一后上游真的认() {
+        let args = normalize_args(
+            r#"{"action":"click","x":1,"y":2,"include_screenshot":true}"#,
+            "legion-yan",
+        )
+        .unwrap();
+        let request = computer_use::parse_request(args).expect("上游 parse 得过");
+        assert!(request.context.include_screenshot);
+        assert!(
+            request.context.state_diff || request.context.return_state,
+            "两个触发器都没给的话上游直接早退，图根本不会拍"
+        );
     }
 }
