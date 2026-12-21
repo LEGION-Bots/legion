@@ -123,4 +123,16 @@ describe("工作台 store × 真发现（阶段 1）", () => {
       tool: "create_view",
     });
   });
+
+  it("⭐ #1701 store.toolLaunchers 真的从 listMcpServers 带出来（没 entrypoints 的 UI 工具）", async () => {
+    const store = createWorkbenchStore(memoryPanePrefStorage(), () => [server]);
+    await store.loadAgents();
+    expect(store.toolLaunchers).toHaveLength(1);
+    expect(store.toolLaunchers[0].serverId).toBe("excalidraw");
+    expect(store.toolLaunchers[0].tools.map((t) => t.name)).toEqual(["create_view"]);
+    // 跟启动台真入口（launcherApps）是两个东西：这个 server 没声明 entrypoints ⇒ 不在那里面
+    expect(store.launcherApps).not.toContainEqual(
+      expect.objectContaining({ mount: { kind: "mcp", serverId: "excalidraw", tool: "create_view" } }),
+    );
+  });
 });

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import type { Tab, Workbench } from "$lib/workbench/model";
+import type { ToolLauncherGroup } from "$lib/workbench/catalog";
 import { blankTab, docTab, appNameOf } from "$lib/workbench/model";
 import { WORKBENCHES } from "$lib/workbench/fixtures";
 import { t } from "$lib/i18n/index.svelte";
@@ -57,6 +58,8 @@ function renderDock(over: {
   presentation?: "column" | "drawer";
   /** ⭐ #1116：待看队列（省略 = 空队列，那条不渲染） */
   pending?: ReturnType<typeof createPendingDocsStore>;
+  /** ⭐ #1701：工具启动器（省略 = 空） */
+  toolLaunchers?: ToolLauncherGroup[];
 }): string {
   const tabs = over.tabs ?? [];
   const active = "active" in over ? (over.active ?? null) : null;
@@ -66,6 +69,7 @@ function renderDock(over: {
       active,
       activeApp: over.activeApp ?? null,
       apps: over.apps ?? WORKBENCHES,
+      toolLaunchers: over.toolLaunchers ?? [],
       // ⚠️ 默认给一个 id：住户挂 iframe 要它（runtimes 的实例是 (会话, 工作台) 各一份）
       //    ⚠️ 不能用 `?? "adai"` —— 那会把**显式传的 null**（“没选中会话”那个用例）
       //    换回 “adai”，后面那条断言就变成验一个永远不会进的分支。
@@ -766,5 +770,52 @@ describe("#1116 —— 待看那条", () => {
     pending.enqueue({ agentId: "t1", path: "/tmp/a.html", editing: null, at: 2 });
     const body = renderDock({ pending });
     expect(body).toContain('data-count="1"');
+  });
+});
+
+// ============ #1701：工具启动器（启动台里「让伙伴帮你调」的卡）============
+//
+// SSR 测得到：卡渲染（data-tool-launcher + server 名 + 副行）、空态不被误判、
+// 接线（LaunchPad 里真的接了 Dialog / toolAskRequestOf / bus.emit）。
+// 测不到：点击 → 弹 dialog → 选 tool（无 DOM 事件）—— 要真机手点验。
+
+const launcherGroup: ToolLauncherGroup = {
+  id: "tool-launcher:debug-server",
+  serverId: "debug-server",
+  serverName: "Debug Server",
+  badge: "D",
+  tools: [
+    { name: "debug-tool", desc: "Comprehensive debug tool", required: ["mode"] },
+    { name: "debug-other", required: [] },
+  ],
+};
+
+describe("#1701 —— 工具启动器卡（启动台）", () => {
+  it("★ 启动台平铺里出现 server 级工具启动器卡（data-tool-launcher + 名字 + 工具数）", () => {
+    const out = renderDock({ tabs: [], active: null, toolLaunchers: [launcherGroup] });
+    expect(out).toContain('data-tool-launcher="debug-server"');
+    expect(out).toContain("Debug Server");
+    expect(out).toContain(t().dock.toolLauncherCard(2));
+  });
+
+  it("⚠️ apps 空但 toolLaunchers 非空 ⇒ 不是空态（不能写「还没有可用的应用」）", () => {
+    const out = renderDock({ tabs: [], active: null, apps: [], toolLaunchers: [launcherGroup] });
+    expect(out).toContain('data-tool-launcher="debug-server"');
+    expect(out).not.toContain(t().dock.launchEmpty);
+  });
+
+  it("不传 toolLaunchers（默认空）⇒ 输出里没有启动器卡（不影响旧用例）", () => {
+    const out = renderDock({ tabs: [], active: null });
+    expect(out).not.toContain("data-tool-launcher");
+  });
+
+  it("⭐ 接线：LaunchPad 点了 tool 真的走 toolAskRequestOf → bus.emit；dialog 存在", () => {
+    const src = stripComments(
+      readFileSync(new URL("./LaunchPad.svelte", import.meta.url), "utf8"),
+    );
+    expect(src).toContain("toolAskRequestOf(");
+    expect(src).toMatch(/getBus\(\)\.emit\(\s*toolAskRequestOf\(/);
+    expect(src).toContain("Dialog.Root");
+    expect(src).toContain("openGroup = null");
   });
 });

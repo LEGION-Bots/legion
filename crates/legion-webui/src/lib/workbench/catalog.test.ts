@@ -14,6 +14,7 @@ import {
   launcherCatalogOf,
   mcpAppId,
   mcpLauncherEntries,
+  mcpToolLaunchers,
   mcpWorkbenches,
 } from "./catalog";
 
@@ -237,5 +238,125 @@ describe("launcherCatalogOf —— 内建 app 一直是入口 + 入口级 MCP Ap
       ...WORKBENCHES.map((w) => w.id),
       mcpAppId("system-monitor", "get-system-info"),
     ]);
+  });
+});
+
+// ============ #1701：工具启动器（没有 entrypoints 的 UI 工具，让伙伴代你调）============
+//
+// 判据表在 `catalog.ts` 的 `mcpToolLaunchers` 头上。这里钉的是：
+//   ① app-only（visibility:["app"]）的工具**不能**列（agent 看不见，点了也调不成）
+//   ② 有 entrypoints 的**不重复列**（它已经是真入口，启动台里就有）
+//   ③ 没 UI 的、没就绪的、盘上没配置的不进
+//   ④ required 从 inputSchema 取；desc 取说明首行
+
+describe("mcpToolLaunchers —— 没有 entrypoints、但 agent 调得动的 UI 工具", () => {
+  it("★ debug-server：debug-tool 列进去；debug-refresh/debug-log（visibility:[app]）不列", () => {
+    const s = server({
+      id: "debug-server",
+      name: "Debug Server",
+      tools: [
+        { ...uiTool("debug-tool") },
+        { ...uiTool("debug-refresh"), visibility: ["app"] },
+        { ...uiTool("debug-log"), visibility: ["app"] },
+      ],
+    });
+    const groups = mcpToolLaunchers([s]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      id: "tool-launcher:debug-server",
+      serverId: "debug-server",
+      serverName: "Debug Server",
+      badge: "D",
+    });
+    expect(groups[0].tools.map((t) => t.name)).toEqual(["debug-tool"]);
+  });
+
+  it("★ 有 entrypoints 的工具不列（system-monitor 的 get-system-info 已是真入口；poll 是 app-only）", () => {
+    const s = server({
+      id: "system-monitor",
+      name: "System Monitor",
+      tools: [
+        { ...uiTool("get-system-info"), entrypoints: ["global"] },
+        { ...uiTool("poll-system-stats"), visibility: ["app"] },
+      ],
+    });
+    expect(mcpToolLaunchers([s])).toEqual([]);
+  });
+
+  it("同一 server 可两者共存：真入口进 launcher，非入口进 toolLauncher", () => {
+    const s = server({
+      id: "mixed",
+      name: "Mixed",
+      tools: [
+        { ...uiTool("entry"), entrypoints: ["global"] },
+        { ...uiTool("plain") },
+      ],
+    });
+    expect(mcpLauncherEntries([s]).map((a) => a.mount)).toEqual([
+      { kind: "mcp", serverId: "mixed", tool: "entry" },
+    ]);
+    expect(mcpToolLaunchers([s])[0].tools.map((t) => t.name)).toEqual(["plain"]);
+  });
+
+  it("visibility 含 \"model\"（或省略）⇒ agent 调得动 ⇒ 列；只有别的值 ⇒ 不列", () => {
+    const s = server({
+      id: "x",
+      tools: [
+        { ...uiTool("a"), visibility: ["model"] },
+        { ...uiTool("b"), visibility: ["model", "app"] },
+        { ...uiTool("c"), visibility: ["app"] },
+      ],
+    });
+    expect(mcpToolLaunchers([s])[0].tools.map((t) => t.name)).toEqual(["a", "b"]);
+  });
+
+  it("门槛：没就绪 / 盘上没配置 ⇒ 不进（同 mcpWorkbenches 的口径）", () => {
+    expect(
+      mcpToolLaunchers([
+        server({ id: "stopped", tools: [uiTool("t")], status: "stopped" }),
+        server({ id: "failed", tools: [uiTool("t")], status: "failed" }),
+        server({ id: "nocfg", tools: [uiTool("t")], configPresent: false }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("没 UI 的工具（没 uiResource）不进；uiResource 不是 ui:// 也不进", () => {
+    const s = server({
+      id: "x",
+      tools: [
+        { name: "plain" },
+        { name: "weird", uiResource: "http://example.test/x" },
+      ],
+    });
+    expect(mcpToolLaunchers([s])).toEqual([]);
+  });
+
+  it("★ required 从 inputSchema.required 取；desc 取 description 首行；没 schema ⇒ []", () => {
+    const s = server({
+      id: "x",
+      tools: [
+        {
+          ...uiTool("a"),
+          description: "Render a chart.\nSecond line for the model.",
+          inputSchema: { type: "object", properties: {}, required: ["dataset", "yAxis"] },
+        },
+        { ...uiTool("b") },
+        { ...uiTool("c"), inputSchema: { type: "object", required: "oops" } },
+      ],
+    });
+    const tools = mcpToolLaunchers([s])[0].tools;
+    expect(tools[0]).toEqual({
+      name: "a",
+      desc: "Render a chart.",
+      required: ["dataset", "yAxis"],
+    });
+    expect(tools[1]).toEqual({ name: "b", desc: undefined, required: [] });
+    // required 不是字符串数组（脏数据）⇒ []，不抛
+    expect(tools[2]).toEqual({ name: "c", desc: undefined, required: [] });
+  });
+
+  it("server 没有 name ⇒ serverName 退回 id（不编一个）", () => {
+    const s = server({ id: "x", name: "", tools: [uiTool("t")] });
+    expect(mcpToolLaunchers([s])[0].serverName).toBe("x");
   });
 });

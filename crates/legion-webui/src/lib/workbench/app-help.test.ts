@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { helpFactsOf, helpMessageOf, helpRequestOf } from "./app-help";
+import { helpFactsOf, helpMessageOf, helpRequestOf, toolAskRequestOf } from "./app-help";
 
 describe("helpMessageOf —— 工作台替你说的那句话（#1659）", () => {
   it("空态：server id + 工具名 + required 清单；没有报错", () => {
@@ -113,5 +113,29 @@ describe("helpFactsOf —— 从住户状态里挑四样事实（DockResident.as
     expect(f.error).toBeNull();
     // 拼出来不能有「没有必填参数」这种编的话
     expect(helpMessageOf(f)).not.toContain("必填");
+  });
+});
+
+// ============ #1701：工具启动器（启动台 dialog 选一条 tool ⇒ 让伙伴代你调）============
+
+describe("toolAskRequestOf —— 工具启动器选一条 tool 时发给伙伴的那句", () => {
+  it("★ source 是 workbench（不冒充用户）；text 带 server id + 工具名 + required", () => {
+    const ev = toolAskRequestOf("debug-server", {
+      name: "debug-tool",
+      required: ["dataset", "yAxis"],
+    });
+    expect(ev.type).toBe("chat/send");
+    expect(ev.source).toBe("workbench");
+    expect(ev.text).toContain("debug-server");
+    expect(ev.text).toContain("debug-tool");
+    expect(ev.text).toContain("dataset");
+    expect(ev.text).toContain("yAxis");
+    // 空态没有开过的错误 ⇒ 不该提「报错」
+    expect(ev.text).not.toContain("报错");
+  });
+
+  it("required = []（schema 没写）⇒ 文案说「没有必填参数」（不是「还不知道」）", () => {
+    const ev = toolAskRequestOf("x", { name: "t", required: [] });
+    expect(ev.text).toContain("没有必填参数");
   });
 });
