@@ -17,7 +17,7 @@
 //!
 //! | 字段 | 必填 | 说明 |
 //! |---|---|---|
-//! | `to` | ✅ | 字符串或数组；`zg` 与 `zg@legion.local` 都收（也认 URL 的 `?to=`） |
+//! | `to` | — | 字符串或数组；`zg` 与 `zg@legion.local` 都收（也认 URL 的 `?to=`）。**payload 事件可以不写 ⇒ 按 payload 路由**（见 ②）；直接信必须写 |
 //! | `subject` | — | 缺了就按 ② 从 payload 里推 |
 //! | `body` | — | 同上 |
 //! | `expectsReply` | — | 缺省 `false`（外部来源没声明过「要人回」） |
@@ -27,9 +27,34 @@
 //! ### ② Gitea / GitHub 自己的 webhook payload
 //!
 //! 没写 `subject` / `body` 时，按 `X-Gitea-Event` / `X-GitHub-Event` + payload
-//! 生成一封摘要。**收件人仍要在 `?to=` 里写明** —— 第一版**不从 Gitea 账号
-//! 推断 agent**（两边的邮箱命名对不上：`tckm_er@tachikoma-homebase…` /
-//! `paxc@legion.local` / … 。猜错 = 信落到错的人手里，而没人会发现）。
+//! 生成一封摘要。
+//!
+//! **收件人**：写了 `to` / `?to=` 就照写的（**显式优先** —— 手测、特殊投递用）；
+//! **没写 ⇒ 按 payload 路由**（2026-12-21 煊定：全局一条 webhook 当入口，
+//! 路由在 legion 里做，不给每个 agent 配一条）：
+//!
+//! | 事件 | 收件人 |
+//! |---|---|
+//! | `issues` / `issue_*` / `issue_comment` | `issue.assignee(s)` → 没有就 `issue.user`（发帖人）→ 再没有 `sender` |
+//! | `pull_request` / `pull_request_*` | `pull_request.assignee(s)` → 没有就 `pull_request.user` → `sender` |
+//! | `workflow_run` | `workflow_run.actor`（谁触发谁收）→ `sender` |
+//! | `workflow_job` / `push` / 其它 | `sender`（`push` 先看 `pusher`） |
+//!
+//! 路由出来的 login 归一成 `<login>@legion.local`；**在不在册**由落信那一步的
+//! roster 闸判（不在册 ⇒ `skipped` 里 `reason: "blocked: …"`）。
+//! 一个都路由不出来（比如没人领的 issue）⇒ **200** +
+//! `skipped: [{"reason":"no-recipient"}]` —— **不是 400**：回 400 Gitea 会把它
+//! 记成投递失败、重试。
+//!
+//! ⚠️ 为什么不按 email：Gitea payload 里 `assignee.email` / `sender.email` 是
+//! 隐私模板 `<uid>+<login>@noreply.localhost`（2026-12-21 er 从 hook_task 实证），
+//! **不是** `user.email` ⇒ 只有 login 能用。
+//!
+//! ## ⚠️ CI 事件只放行「跑完了的」
+//!
+//! 一次 CI 会吐好几封（`requested` / `queued` / `in_progress` / `completed`）——
+//! 中间态在 [`filter_recipients`] 里**整封跳过**（`reason: "ci-not-completed"`），
+//! 只在跑完之后投一封（各 conclusion 都投）。
 //!
 //! ## ⚠️ 为什么 `sender` 命中就跳过（自激闸）
 //!
@@ -41,8 +66,9 @@
 //! CI 也是自己触发的（push / PR 跑起来的结果），但结果就是要通知自己看的 ——
 //! 不问自激，直接投。
 //!
-//! ⚠️ 只对「名字对得上」的情况生效：webhook 只认 payload 里明写的地址，
-//! 而 Gitea 登录名（`achen`）≠ agent id（`zg`）。对不上就靠静音名单兜底。
+//! ⚠️ 只对「名字对得上」的情况生效：路由出来的 login 要跟 legion 的 agent id
+//! 逐字一致（2026-12-21 逐条核过：ade / er / … / zg 都一致）—— 对不上就落不到位
+//! （roster 闸拦）。Gitea 上叫 `achen` 的那位现在登录名是 `zg`。
 //!
 //! ## ⚠️ 幂等
 //!
@@ -73,6 +99,10 @@ pub struct Inbound {
     pub sender: Option<String>,
     /// 事件名（`X-Gitea-Event` / `X-GitHub-Event`）。给自激闸分辨 CI 事件用。
     pub event: Option<String>,
+    /// CI 事件跑完了没有：`Some(true)` = 跑完了（`status: completed` / 有 conclusion），
+    /// `Some(false)` = 还在跑（requested / queued / in_progress），`None` = 不是 CI 事件。
+    /// `Some(false)` 的整封不投（见 [`filter_recipients`]）。
+    pub ci_done: Option<bool>,
     /// 幂等键（同一个 delivery 重复送只有一封）。
     pub external_id: Option<String>,
     /// 串键（把同一件事的几封信放同一条串里）。
@@ -130,14 +160,29 @@ pub fn parse(
             to.push(a);
         }
     }
-    if to.is_empty() {
-        return Err(
-            "没写收件人 —— 在 JSON 的 `to` 字段或 URL 的 `?to=` 里写明（`zg@legion.local`，也可以只写 `zg`）"
-                .to_string(),
-        );
-    }
-
     let event = header(headers, "x-gitea-event").or_else(|| header(headers, "x-github-event"));
+
+    // 没写收件人 ⇒ 按 payload 路由（写了 `to` / `?to=` 就是显式优先，不走这里）。
+    // 路由不出来 + 又没有事件头（= 直接信）⇒ 还是 400，让人把 `to` 补上；
+    // 有事件头 ⇒ `to` 留空，server 回 200 + `skipped: no-recipient`（不是 400 ——
+    // 回 400 Gitea 会记成投递失败、重试）。
+    if to.is_empty() {
+        if let Some(v) = payload.as_ref() {
+            for login in route_logins(event.as_deref(), v) {
+                if let Ok(a) = normalize_target(&login) {
+                    if !to.contains(&a) {
+                        to.push(a);
+                    }
+                }
+            }
+        }
+        if to.is_empty() && event.is_none() {
+            return Err(
+                "没写收件人 —— 在 JSON 的 `to` 字段或 URL 的 `?to=` 里写明（`zg@legion.local`，也可以只写 `zg`）"
+                    .to_string(),
+            );
+        }
+    }
     let (derived_subject, derived_body) = match payload.as_ref() {
         Some(v) => summarize(event.as_deref(), v),
         None => (
@@ -204,6 +249,12 @@ pub fn parse(
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
+    let ci_done = if is_ci_event(event.as_deref()) {
+        Some(payload.as_ref().map(ci_is_done).unwrap_or(false))
+    } else {
+        None
+    };
+
     Ok(Inbound {
         to,
         subject,
@@ -211,6 +262,7 @@ pub fn parse(
         expects_reply,
         sender,
         event,
+        ci_done,
         external_id,
         external_key,
     })
@@ -220,6 +272,85 @@ pub fn parse(
 /// 但要通知给自己看 ⇒ 不过自激闸。
 fn is_ci_event(event: Option<&str>) -> bool {
     matches!(event, Some("workflow_run") | Some("workflow_job"))
+}
+
+/// CI 事件是不是跑完了（`status: completed` / 有 conclusion / `action: completed`）。
+///
+/// 中间态（`requested` / `queued` / `in_progress`）不算 —— 一次 CI 会吐好几封，
+/// 只在跑完时通知一声。
+fn ci_is_done(v: &Value) -> bool {
+    let status = str_of(v, "/workflow_run/status").or_else(|| str_of(v, "/workflow_job/status"));
+    let conclusion =
+        str_of(v, "/workflow_run/conclusion").or_else(|| str_of(v, "/workflow_job/conclusion"));
+    status == Some("completed") || conclusion.is_some() || str_of(v, "/action") == Some("completed")
+}
+
+/// payload → 该收信的 login（小写、去重、保序）。
+///
+/// 规则（2026-12-21 煊定）：一个全局 webhook 当入口，路由在 legion 里做。
+///
+/// - `issues` / `issue_*` / `issue_comment`：`issue.assignee` + `issue.assignees[]`
+///   → 没有就 `issue.user`（发帖人）→ 再没有 `sender`
+/// - `pull_request` / `pull_request_*`：`pull_request.assignee(s)` → `pull_request.user` → `sender`
+/// - `workflow_run`：`workflow_run.actor`（谁触发谁收）→ `sender`
+/// - `push`：`pusher` → `sender`
+/// - 其它：`sender`
+///
+/// ⚠️ 只认 login —— Gitea payload 里的 `email` 是 `<uid>+<login>@noreply.localhost`
+/// 的隐私模板，不是 `user.email`（实证）。
+fn route_logins(event: Option<&str>, v: &Value) -> Vec<String> {
+    let ev = event.unwrap_or("");
+    let mut out: Vec<String> = Vec::new();
+
+    // ① 分配类：分给了谁就归谁；没人领就归帖子作者。
+    let base = if ev == "issues" || ev.starts_with("issue_") {
+        Some("/issue")
+    } else if ev.starts_with("pull_request") {
+        Some("/pull_request")
+    } else {
+        None
+    };
+    if let Some(b) = base {
+        push_login(&mut out, str_of(v, &format!("{b}/assignee/login")));
+        if let Some(arr) = v
+            .pointer(&format!("{b}/assignees"))
+            .and_then(|a| a.as_array())
+        {
+            for a in arr {
+                push_login(&mut out, a.get("login").and_then(|x| x.as_str()));
+            }
+        }
+        if out.is_empty() {
+            push_login(&mut out, str_of(v, &format!("{b}/user/login")));
+        }
+    }
+
+    // ② CI / push：谁触发谁收。
+    if ev == "workflow_run" {
+        push_login(&mut out, str_of(v, "/workflow_run/actor/login"));
+    }
+    if ev == "push" {
+        push_login(
+            &mut out,
+            str_of(v, "/pusher/login").or_else(|| str_of(v, "/pusher/name")),
+        );
+    }
+
+    // ③ 兜底：上面一条都没路由出来才看 payload 的 sender（触发者）。
+    if out.is_empty() {
+        push_login(&mut out, str_of(v, "/sender/login"));
+    }
+    out
+}
+
+/// 收一个 login（小写、非空、去重）。
+fn push_login(out: &mut Vec<String>, s: Option<&str>) {
+    if let Some(s) = s {
+        let s = s.trim().to_ascii_lowercase();
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
 }
 
 /// 投递前的两道过滤 —— 返回 `(要投的, 跳过的)`，跳过带原因。
@@ -235,6 +366,13 @@ pub fn filter_recipients(
     let mut keep = Vec::new();
     let mut skipped = Vec::new();
     let ci = is_ci_event(inbound.event.as_deref());
+    if inbound.ci_done == Some(false) {
+        // CI 还在跑（requested / queued / in_progress）—— 整封不投，等跑完那一封
+        for to in &inbound.to {
+            skipped.push((to.clone(), "ci-not-completed".to_string()));
+        }
+        return (keep, skipped);
+    }
     for to in &inbound.to {
         if muted_keys.iter().any(|m| m == to) {
             skipped.push((to.clone(), "muted".to_string()));
@@ -912,6 +1050,7 @@ mod tests {
             expects_reply: false,
             sender: Some("achen".into()),
             event: None,
+            ci_done: None,
             external_id: None,
             external_key: None,
         };
@@ -992,6 +1131,7 @@ mod tests {
             expects_reply: false,
             sender: None,
             event: None,
+            ci_done: None,
             external_id: None,
             external_key: None,
         };
@@ -1007,5 +1147,221 @@ mod tests {
         let m = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap();
         assert!(m.subject.chars().count() <= 160);
         assert!(m.subject.ends_with('…'));
+    }
+
+    #[test]
+    fn issue_comment_routes_to_the_assignee() {
+        // 2026-12-21 17:06 那封真 payload 的形状（webhook-spool 里那份）
+        let body = json!({
+            "action": "created",
+            "issue": {
+                "number": 1703,
+                "title": "测试webhook 给阿沉",
+                "user": {"login": "dengxuan"},
+                "assignee": {"login": "zg"},
+                "assignees": [{"login": "zg"}],
+                "pull_request": null
+            },
+            "comment": {"body": "收到了吗", "user": {"login": "dengxuan"}},
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "dengxuan"},
+            "is_pull": false
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["zg@legion.local"], "不写 to ⇒ 按 assignee 路由");
+        assert_eq!(m.ci_done, None, "不是 CI 事件");
+    }
+
+    #[test]
+    fn issue_routes_to_every_assignee() {
+        let body = json!({
+            "action": "assigned",
+            "issue": {
+                "number": 1,
+                "title": "t",
+                "assignee": {"login": "ade"},
+                "assignees": [{"login": "ade"}, {"login": "zg"}]
+            },
+            "sender": {"login": "dengxuan"},
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "issues")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["ade@legion.local", "zg@legion.local"]);
+    }
+
+    #[test]
+    fn unassigned_issue_falls_back_to_the_author() {
+        let body = json!({
+            "action": "opened",
+            "issue": {
+                "number": 2,
+                "title": "t",
+                "user": {"login": "zg"},
+                "assignee": null,
+                "assignees": []
+            },
+            "sender": {"login": "dengxuan"},
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "issues")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["zg@legion.local"], "没人领 → 归发帖人");
+    }
+
+    #[test]
+    fn workflow_run_routes_to_its_actor() {
+        let body = json!({
+            "action": "completed",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "completed",
+                "conclusion": "success",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "dengxuan"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["zg@legion.local"], "谁触发谁收（不是 sender）");
+        assert_eq!(m.ci_done, Some(true));
+    }
+
+    #[test]
+    fn workflow_job_routes_to_its_sender() {
+        let body = json!({
+            "action": "completed",
+            "workflow_job": {
+                "id": 1,
+                "name": "windows / clippy",
+                "status": "completed",
+                "conclusion": "success",
+                "run_id": 13691
+            },
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "rush"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "workflow_job")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["rush@legion.local"]);
+        assert_eq!(m.ci_done, Some(true));
+    }
+
+    #[test]
+    fn push_routes_to_the_pusher() {
+        let body = json!({
+            "ref": "refs/heads/main",
+            "repository": {"full_name": "r/x"},
+            "pusher": {"login": "ade"},
+            "sender": {"login": "ade"},
+            "commits": []
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "push")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["ade@legion.local"]);
+    }
+
+    #[test]
+    fn explicit_to_wins_over_routing() {
+        let body = json!({
+            "action": "created",
+            "issue": {"number": 1703, "title": "t", "assignee": {"login": "zg"}},
+            "comment": {"body": "hi"},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "dengxuan"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "ade")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.to, vec!["ade@legion.local"], "写了 to 就不路由");
+    }
+
+    #[test]
+    fn payload_without_anyone_to_route_to_leaves_to_empty() {
+        // 没人领、没作者、没 sender —— 不报错，to 留空（server 回 200 + no-recipient）
+        let body = json!({
+            "action": "opened",
+            "issue": {"number": 3, "title": "t"},
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "issues")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert!(m.to.is_empty(), "{:?}", m.to);
+    }
+
+    #[test]
+    fn ci_in_progress_is_skipped_until_completed() {
+        let body = json!({
+            "action": "requested",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "queued",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.ci_done, Some(false));
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert!(keep.is_empty(), "还在跑的 CI 不投");
+        assert_eq!(
+            skipped,
+            vec![(
+                "zg@legion.local".to_string(),
+                "ci-not-completed".to_string()
+            )]
+        );
     }
 }

@@ -191,6 +191,7 @@ mod tests {
             expects_reply: false,
             sender: Some("achen".into()),
             event: None,
+            ci_done: None,
             external_id: ext.map(|s| s.to_string()),
             external_key: None,
         }

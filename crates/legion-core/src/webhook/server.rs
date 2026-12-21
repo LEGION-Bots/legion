@@ -14,7 +14,8 @@
 //! | 限流（每 IP 60 次 / 60 秒） | 拿到钥匙后打满 CPU | 429 |
 //! | 体长 ≤ 64 KiB | 往这儿灌大包 | 413 |
 //! | JSON 解析 + 地址归一 | 写错 / 写歪 | 400 |
-//! | 静音名单 · 自激闸 | 用户配的 / 写死的 | 200（`skipped` 里带原因） |
+//! | 静音名单 · 自激闸 · CI 未完成 | 用户配的 / 写死的 | 200（`skipped` 里带原因） |
+//! | 路由不出收件人（payload 没 assignee / 没 sender） | 没人该收这一封 | 200（`skipped: no-recipient`） |
 //!
 //! ## ⚠️ 为什么这里**不做 Host / Origin 校验**（跟 local_server 不一样）
 //!
@@ -338,6 +339,20 @@ fn handle(mut req: Request, ctx: &Ctx) {
             Ok(p) => append_line(&mut inbound.body, &format!("原文: {}", p.display())),
             Err(e) => tracing::warn!(error = %e, "webhook 原文落盘失败（通知里不带路径）"),
         }
+    }
+
+    // 路由不出来（比如没人领的 issue）—— 不是 400：Gitea 会把 400 记成投递失败、重试。
+    if inbound.to.is_empty() {
+        tracing::info!(event = ?inbound.event, "webhook 路由不出收件人");
+        return reply_json(
+            req,
+            200,
+            serde_json::json!({
+                "ok": true,
+                "delivered": [],
+                "skipped": [{"reason": "no-recipient"}]
+            }),
+        );
     }
 
     // 过滤：静音名单 + 自激闸
@@ -714,6 +729,110 @@ mod tests {
         assert_eq!(v["delivered"].as_array().unwrap().len(), 1);
         assert_eq!(v["skipped"][0]["to"], "achen@legion.local");
         assert_eq!(v["skipped"][0]["reason"], "self-trigger");
+        srv.stop();
+    }
+
+    #[test]
+    fn payload_is_routed_to_the_assignee_without_any_to() {
+        // 2026-12-21 煊定：一个全局 webhook 当入口，路由在 legion 里做 ——
+        // URL 上不写 `?to=` 也能按 payload 的 assignee 投到人。
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let port = srv.addr().port();
+        let body = serde_json::json!({
+            "action": "created",
+            "issue": {"number": 1703, "title": "t", "assignee": {"login": "zg"}, "user": {"login": "dengxuan"}},
+            "comment": {"body": "hi", "user": {"login": "dengxuan"}},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "dengxuan"}
+        })
+        .to_string();
+        let (code, resp) = http(
+            port,
+            "POST",
+            PATH,
+            &[("Authorization", TOKEN), ("X-Gitea-Event", "issue_comment")],
+            &body,
+        );
+        assert_eq!(code, 200, "{resp}");
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["delivered"][0]["to"], "zg@legion.local");
+        assert_eq!(got.lock().unwrap()[0].to, vec!["zg@legion.local"]);
+        srv.stop();
+    }
+
+    #[test]
+    fn payload_without_recipient_is_200_no_recipient() {
+        // 路由不出来也不能回 400 —— Gitea 会把它记成投递失败、重试。
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let port = srv.addr().port();
+        let body = serde_json::json!({
+            "action": "opened",
+            "issue": {"number": 1, "title": "t"},
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let (code, resp) = http(
+            port,
+            "POST",
+            PATH,
+            &[("Authorization", TOKEN), ("X-Gitea-Event", "issues")],
+            &body,
+        );
+        assert_eq!(code, 200, "{resp}");
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert!(v["delivered"].as_array().unwrap().is_empty());
+        assert_eq!(v["skipped"][0]["reason"], "no-recipient");
+        assert!(got.lock().unwrap().is_empty());
+        srv.stop();
+    }
+
+    #[test]
+    fn ci_in_progress_is_skipped_and_completed_is_delivered() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let port = srv.addr().port();
+        // 还在跑：整封不投
+        let running = serde_json::json!({
+            "action": "requested",
+            "workflow": {"name": "ci"},
+            "workflow_run": {"run_number": 1, "display_title": "x", "status": "queued", "actor": {"login": "zg"}},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let (code, resp) = http(
+            port,
+            "POST",
+            PATH,
+            &[("Authorization", TOKEN), ("X-Gitea-Event", "workflow_run")],
+            &running,
+        );
+        assert_eq!(code, 200, "{resp}");
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["skipped"][0]["reason"], "ci-not-completed");
+        assert!(got.lock().unwrap().is_empty(), "没跑完的不该投");
+
+        // 跑完了（失败也算）：投给 actor
+        let done = serde_json::json!({
+            "action": "completed",
+            "workflow": {"name": "ci"},
+            "workflow_run": {"run_number": 1, "display_title": "x", "status": "completed", "conclusion": "failure", "actor": {"login": "zg"}},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let (code, resp) = http(
+            port,
+            "POST",
+            PATH,
+            &[("Authorization", TOKEN), ("X-Gitea-Event", "workflow_run")],
+            &done,
+        );
+        assert_eq!(code, 200, "{resp}");
+        let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["delivered"][0]["to"], "zg@legion.local");
         srv.stop();
     }
 

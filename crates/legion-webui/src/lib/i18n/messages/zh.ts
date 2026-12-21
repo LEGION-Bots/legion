@@ -1353,7 +1353,8 @@ export const zh = {
       "对方的授权标头填 `Authorization: Bearer <这串>`（或直接填这串）。轮换后要把对方那边写的旧值换掉。",
     webhookRotate: "轮换",
     webhookMutedLabel: "静音名单",
-    webhookMutedHint: "开着的人跳过不投。另外写死一条：触发者本人不投。",
+    webhookMutedHint:
+      "开着的人跳过不投。另外写死一条：触发者本人不投（CI 事件除外 —— 谁触发谁收）。",
     webhookMutedExtraLabel: "名单里还有（不在 agent 名单中）",
     webhookMutedRosterEmpty: "没读到 agent 名单 —— 只能看到已保存的条目",
     webhookUnparsedMuted: "没生效的条目（写错了）",
