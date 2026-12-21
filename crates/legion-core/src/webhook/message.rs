@@ -272,10 +272,19 @@ fn repo_of(v: &Value) -> String {
         .to_string()
 }
 
+/// 评论正文在通知里最多留多少字 —— 通知是叫醒人用的，不是搬运评论的；
+/// 全文看 `comment.html_url`。
+const COMMENT_BODY_CHARS: usize = 400;
+
+/// 认不得的事件走兜底时，JSON 原文最多留多少字。
+/// 本来是 4000（一整份 pretty JSON）—— 一封通知就是上千 token，太贵。
+const FALLBACK_JSON_CHARS: usize = 800;
+
 /// Gitea / GitHub payload → 一封摘要信。
 ///
-/// 认得 `push` / `pull_request` / `issues` 三种（最常见的那三种）；
-/// 别的走通用兜底：`[<event>] <repo>` + 截断的 JSON 原文。
+/// 认得 `push` / `pull_request` / `issues` / `issue_comment` 四种；
+/// 别的走通用兜底：`[<event>] <repo>` + 截断的 JSON 原文（只留一小口 ——
+/// 通知是叫醒人用的，不是搬运 payload 的）。
 fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
     let repo = repo_of(v);
     let ev = event.unwrap_or("webhook");
@@ -368,11 +377,40 @@ fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
             }
             format!("[issue] {repo} #{num} {action}: {title}")
         }
+        "issue_comment" => {
+            let action = str_of(v, "/action").unwrap_or("?");
+            let is_pr = v
+                .pointer("/issue/pull_request")
+                .map(|x| !x.is_null())
+                .unwrap_or(false);
+            let kind = if is_pr { "PR" } else { "issue" };
+            let num = v
+                .pointer("/issue/number")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let title = str_of(v, "/issue/title").unwrap_or("");
+            let who = str_of(v, "/comment/user/login")
+                .or_else(|| str_of(v, "/sender/login"))
+                .unwrap_or("?");
+            let text = str_of(v, "/comment/body").map(str::trim).unwrap_or("");
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("{kind}: #{num} · {action} · {who}"));
+            lines.push(format!("标题: {title}"));
+            if !text.is_empty() {
+                lines.push(truncate_chars(text, COMMENT_BODY_CHARS));
+            }
+            if let Some(u) = str_of(v, "/comment/html_url").or_else(|| str_of(v, "/issue/html_url"))
+            {
+                lines.push(u.to_string());
+            }
+            format!("[comment] {repo} #{num}: {title}")
+        }
         other => {
             lines.push(format!("事件: {other}"));
             lines.push(format!("仓库: {repo}"));
             let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
-            lines.push(truncate_chars(&pretty, 4000));
+            lines.push(truncate_chars(&pretty, FALLBACK_JSON_CHARS));
             format!("[{other}] {repo}")
         }
     };
@@ -562,6 +600,111 @@ mod tests {
         .unwrap();
         assert_eq!(m.subject, "[workflow_run] x/y");
         assert!(m.body.contains("\"foo\": \"bar\""), "{}", m.body);
+        assert!(
+            m.body.chars().count() <= FALLBACK_JSON_CHARS + 100,
+            "兜底 JSON 也要有一口上限，实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
+    fn gitea_issue_comment_gets_a_compact_summary() {
+        let body = json!({
+            "action": "created",
+            "issue": {
+                "number": 1703,
+                "title": "测试webhook 给阿沉",
+                "html_url": "http://gitea/tachikoma-big-family/legion/issues/1703",
+                "pull_request": null
+            },
+            "comment": {
+                "body": "收到了吗？这是跑通测试 to=zg",
+                "html_url": "http://gitea/tachikoma-big-family/legion/issues/1703#issuecomment-26102",
+                "user": {"login": "dengxuan"}
+            },
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "dengxuan"},
+            "padding": "x".repeat(6000)
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[comment] tachikoma-big-family/legion #1703: 测试webhook 给阿沉"
+        );
+        assert!(
+            m.body.contains("issue: #1703 · created · dengxuan"),
+            "{}",
+            m.body
+        );
+        assert!(m.body.contains("标题: 测试webhook 给阿沉"), "{}", m.body);
+        assert!(
+            m.body.contains("收到了吗？这是跑通测试 to=zg"),
+            "{}",
+            m.body
+        );
+        assert!(m.body.contains("#issuecomment-26102"), "{}", m.body);
+        assert!(
+            m.body.chars().count() < 600,
+            "摘要信要小，实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
+    fn issue_comment_body_is_truncated_and_keeps_the_link() {
+        let body = json!({
+            "action": "created",
+            "issue": {"number": 7, "title": "t", "html_url": "http://gitea/r/issues/7"},
+            "comment": {
+                "body": "长".repeat(3000),
+                "html_url": "http://gitea/r/issues/7#issuecomment-1",
+                "user": {"login": "achen"}
+            },
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert!(m.body.contains('…'), "被截了要留个 …");
+        assert!(m.body.contains("#issuecomment-1"), "全文靠链接回去看");
+        assert!(
+            m.body.chars().count() < COMMENT_BODY_CHARS + 300,
+            "实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
+    fn pull_request_comment_is_labelled_pr() {
+        let body = json!({
+            "action": "created",
+            "issue": {
+                "number": 9,
+                "title": "feat: x",
+                "pull_request": {"url": "http://gitea/api/v1/repos/r/x/pulls/9"}
+            },
+            "comment": {"body": "LGTM", "user": {"login": "xiaoyue"}},
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.subject, "[comment] r/x #9: feat: x");
+        assert!(m.body.contains("PR: #9 · created · xiaoyue"), "{}", m.body);
     }
 
     #[test]
