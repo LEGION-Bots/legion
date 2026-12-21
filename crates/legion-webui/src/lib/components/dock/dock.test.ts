@@ -819,3 +819,48 @@ describe("#1701 —— 工具启动器卡（启动台）", () => {
     expect(src).toContain("openGroup = null");
   });
 });
+
+/**
+ * ⭐⭐ **展开预热 installed**（#1716）—— 两端接线，缺一就断。
+ *
+ * 为什么只能靠源码断言：`onWarmup()` 在 `onMount` 里，**SSR 不跑 onMount**
+ * ⇒ 渲染断言看不到它（跟本文件「拖拽 / 点击」那几组同一个理由）。
+ * 判据做成结构上可失败的形式：
+ *   - DockPane：onMount 回调体内**先**调 onWarmup()，再碰 `if (!area) return`
+ *     —— 放早退后面就会在「没量到 area」那一帧漏掉，正是要挡的。
+ *   - App：onWarmup 绑到 `mcpStore.loadInstalled()`（不是别的操作 / 不是 noop）。
+ */
+describe("展开预热 —— 右栏展开补拉 installed（不开 hub 也能发现 MCP App）", () => {
+  const dockSrc = stripComments(
+    readFileSync(new URL("./DockPane.svelte", import.meta.url), "utf8"),
+  );
+  const appSrc = stripComments(
+    readFileSync(new URL("../../../App.svelte", import.meta.url), "utf8"),
+  );
+
+  it("⭐ DockPane：onMount 里、area 判空早退之前调 onWarmup()", () => {
+    // 顺序钉死：onWarmup(); 必须出现在 onMount 体内、且在 `if (!area) return` 之前
+    const onMountBody = dockSrc.match(/onMount\(\(\) => \{([\s\S]*?)\n  \}\);/);
+    expect(onMountBody, "找不到 onMount 回调体").not.toBeNull();
+    const body = onMountBody![1];
+    const warmAt = body.indexOf("onWarmup();");
+    const earlyReturnAt = body.indexOf("if (!area) return");
+    expect(warmAt, "onMount 里没调 onWarmup()").toBeGreaterThanOrEqual(0);
+    expect(earlyReturnAt, "找不到 area 判空早退").toBeGreaterThanOrEqual(0);
+    expect(warmAt, "onWarmup 必须在 area 判空早退之前").toBeLessThan(earlyReturnAt);
+  });
+
+  it("⭐ App：onWarmup 绑到 mcpStore.loadInstalled()（真重拉，不是空操作）", () => {
+    expect(appSrc).toMatch(
+      /onWarmup=\{\(\) => void mcpStore\.loadInstalled\(\)\}/,
+    );
+  });
+
+  it("⭐ 无调用方时安全：onWarmup 有空函数默认值（不传不报错）", () => {
+    expect(dockSrc).toMatch(/onWarmup\s*=\s*\(\) => \{\}/);
+  });
+
+  it("⚠️ 别 import mcpStore 进 DockPane（保持「只读 props / 只调回调」纪律）", () => {
+    expect(dockSrc).not.toMatch(/import[^;]*mcpStore/);
+  });
+});
