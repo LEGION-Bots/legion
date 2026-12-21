@@ -53,8 +53,14 @@
   let labelDraft = $state("");
   let noteDraft = $state("");
   let saving = $state(false);
-  /** 写失败的原因（null = 没事）—— ⚠️ 不许 catch 完不说话。 */
-  let saveErr = $state<string | null>(null);
+  /**
+   * 写失败的原因 + 是哪一行（`null` = 没事）—— ⚠️ 不许 catch 完不说话。
+   *
+   * ⚠️ 必须带 `addr`：原来是个裸字符串、画在每个 `<li>` 里 ⇒ 任一行失败，
+   * **每一行**都挂一条红字，`data-testid="mail-contact-err"` 重复 N 份
+   * （李维斯 26001 ③）。带上行键，只有出事的那一行说这句话。
+   */
+  let saveErr = $state<{ addr: string; msg: string } | null>(null);
 
   async function refresh(): Promise<void> {
     try {
@@ -86,7 +92,7 @@
   async function save(row: MailContactRow): Promise<void> {
     // 前端先拦一句空名字：别让它绕一圈 IPC 再回来报错
     if (!labelDraft.trim()) {
-      saveErr = t().settings.mailContactsLabelRequired;
+      saveErr = { addr: row.addr, msg: t().settings.mailContactsLabelRequired };
       return;
     }
     saving = true;
@@ -100,7 +106,7 @@
       await refresh();
       editing = null;
     } catch (e) {
-      saveErr = e instanceof Error ? e.message : String(e);
+      saveErr = { addr: row.addr, msg: e instanceof Error ? e.message : String(e) };
     } finally {
       saving = false;
     }
@@ -113,7 +119,7 @@
       await refresh();
       if (editing === row.addr) editing = null;
     } catch (e) {
-      saveErr = e instanceof Error ? e.message : String(e);
+      saveErr = { addr: row.addr, msg: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -254,10 +260,11 @@
                 </div>
               {/if}
 
-              {#if saveErr}
+              <!-- ⚠️ 按行键控（`saveErr.addr`）—— 裸 `{#if saveErr}` 会让每一行都挂同一条红字 -->
+              {#if saveErr && saveErr.addr === row.addr}
                 <span
                   class="text-destructive text-[11.5px] leading-snug"
-                  data-testid="mail-contact-err">{t().settings.mailContactsSaveFailed(saveErr)}</span
+                  data-testid="mail-contact-err">{t().settings.mailContactsSaveFailed(saveErr.msg)}</span
                 >
               {/if}
             </li>
