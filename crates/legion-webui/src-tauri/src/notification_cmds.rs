@@ -4,8 +4,9 @@
 //!
 //! - **声音交给 Windows**：不调 `sound()`，走系统默认（专注助手 / 音量归系统管）。
 //! - **正文**：legion 的 `AgentEvent::Done` **不带回复正文**（只有 turn_id / elapsed_ms /
-//!   last_finish），跟 hermes 的 `Done { content }` 不同。所以 body 是「谁完成了」的提示，
-//!   不是「回复前 80 字符」。要正文得改 core 的 Done 契约，那是另一件事。
+//!   last_finish），跟 hermes 的 `Done { content }` 不同。改法是在壳侧 `TauriSink` 累积
+//!   `Delta { text }`（每 agent 一个 sink，不串台），Done 时 take 出来作通知 body 的
+//!   前 [`BODY_MAX_CHARS`] 字符——不改 core 契约。
 //! - **点击跳转**：通知 extra 里塞 `agentId`，点击回传时从 extra 取出来 emit 事件，
 //!   前端走现成的 `messages/goto-agent` 路径跳到对应 agent。
 //! - **开关**：`preferences.json` 的 `notifyOnDone`（默认开），settings → 通用 控制。
@@ -28,7 +29,7 @@ pub const GOTO_AGENT_EVENT: &str = "notification:goto-agent";
 const EXTRA_AGENT_ID: &str = "agentId";
 
 /// 正文上限（字符，按 char 切不按 byte，避免截断 UTF-8）。
-const BODY_MAX_CHARS: usize = 80;
+pub(crate) const BODY_MAX_CHARS: usize = 100;
 
 /// 失焦判据：`visible` / `focused` 是查询结果，`None` = 查失败。
 ///
@@ -92,7 +93,18 @@ pub(crate) fn register_click_handler(app: &AppHandle) {
 ///
 /// 从 `agent_cmds.rs` 的 `TauriSink::emit` Done 分支调用（那里有 `app` 和 `agent_id`）。
 /// 所有失败都静默降级（记日志）——通知是锦上添花，不该让 agent 事件链崩掉。
-pub(crate) fn notify_done(app: &AppHandle, agent_id: &str) {
+/// 通知正文：有回复正文就取前 [`BODY_MAX_CHARS`] 字符；没有（如纯工具轮 / 被打断）
+/// 就退回「谁完成了」的提示。抽成纯函数好单测。
+pub(crate) fn notification_body(agent_id: &str, reply_text: &str) -> String {
+    let trimmed = reply_text.trim();
+    if trimmed.is_empty() {
+        format!("{agent_id} 的一轮对话已完成")
+    } else {
+        truncate_body(trimmed, BODY_MAX_CHARS)
+    }
+}
+
+pub(crate) fn notify_done(app: &AppHandle, agent_id: &str, reply_text: &str) {
     // 1. 开关：读 preferences.json（每次现读，不用内存副本）。
     let root = legion_core::paths::Roots::detect().data().to_path_buf();
     let prefs = legion_core::preferences::load(&root).ok().flatten();
@@ -117,7 +129,7 @@ pub(crate) fn notify_done(app: &AppHandle, agent_id: &str) {
     // 4. 发通知：title 带 agentId（用户看得出谁完成），extra 塞 agentId 供点击回传。
     //    不设 sound()——白嫖系统音量/专注助手。
     let title = format!("{agent_id} 完成");
-    let body = truncate_body(&format!("{agent_id} 的一轮对话已完成"), BODY_MAX_CHARS);
+    let body = notification_body(agent_id, reply_text);
     if let Err(e) = app
         .notification()
         .builder()
@@ -160,6 +172,31 @@ mod tests {
         let cn = "一二三四五";
         assert_eq!(truncate_body(cn, 3), "一二三…");
         assert_eq!(truncate_body("短", 80), "短");
+    }
+
+    #[test]
+    fn notification_body_有正文取前100字_无正文回退() {
+        assert_eq!(
+            notification_body("t1", ""),
+            "t1 的一轮对话已完成",
+            "空正文回退到提示"
+        );
+        assert_eq!(
+            notification_body("t1", "  短回复  "),
+            "短回复",
+            "短回复原样"
+        );
+        // 断言钉死字面量 100，不引用 BODY_MAX_CHARS —— 否则改常量时两边一起变，
+        // 判据失去牙齿（变异验证实测过：钉在常量上，把 100 改成 80 测试照样绿）。
+        let long = "一二三四五六七八九零".repeat(20); // 200 字
+        let body = notification_body("t1", &long);
+        assert_eq!(body.chars().count(), 101, "100 字 + 省略号");
+        assert!(body.ends_with('…'), "超长加省略号");
+        assert_eq!(
+            body.chars().take(100).collect::<String>(),
+            long.chars().take(100).collect::<String>(),
+            "前 100 字正确"
+        );
     }
 
     #[test]
