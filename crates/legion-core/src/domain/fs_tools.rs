@@ -104,6 +104,7 @@ fn read() -> ToolDescriptor {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }
 }
 
@@ -179,6 +180,7 @@ fn edit() -> ToolDescriptor {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }
 }
 
@@ -210,6 +212,7 @@ fn write() -> ToolDescriptor {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }
 }
 
@@ -262,5 +265,6 @@ fn bash() -> ToolDescriptor {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }
 }

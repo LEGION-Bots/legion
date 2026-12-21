@@ -109,6 +109,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
             ToolDescriptor {
                 icons: vec![],
@@ -134,6 +135,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
             // ⭐⭐ **让 agent 自己看图**（issue #194）—— 亲看回流，不转述。
             //
@@ -177,6 +179,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
             // ⭐⭐ 传呼中心（#817）—— 两个工具，执行体在 `legion-ides/src/mail_tool.rs`。
             //
@@ -250,6 +253,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
             ToolDescriptor {
                 icons: vec![],
@@ -280,6 +284,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
             ToolDescriptor {
                 icons: vec![],
@@ -318,6 +323,7 @@ impl PlatformToolset {
                 })),
                 ui_resource: None,
                 visibility: None,
+                entrypoints: None,
             },
         ];
 
@@ -479,6 +485,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         tools.push(ToolDescriptor {
@@ -506,6 +513,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         // ⭐⭐ 调档（一天一档）—— 结果全文不进上下文，只给文件路径。
@@ -536,6 +544,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         // ⭐ 聊天记录调档（issue #755）—— 跟 audit 那份**分工**：
@@ -567,6 +576,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         // ⭐ 后台任务的输出（issue #495 阶段 ③，bash 的 background 配套）
@@ -594,6 +604,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         // ⭐ 停掉一个后台任务（issue #495 阶段 ④）
@@ -622,6 +633,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         // ⭐ 列出自己的后台任务（issue #495 §五 ① 的验收判据）
@@ -652,6 +664,7 @@ impl PlatformToolset {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         });
 
         Self::new(tools)

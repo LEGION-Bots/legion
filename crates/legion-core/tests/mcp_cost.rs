@@ -21,6 +21,7 @@ fn tool(name: &str, desc: Option<&str>, schema: Option<serde_json::Value>) -> To
         input_schema: schema,
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
         icons: vec![],
     }
 }

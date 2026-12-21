@@ -207,6 +207,7 @@ async fn 调不存在的工具_报错() {
             input_schema: None,
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         caller,
     );

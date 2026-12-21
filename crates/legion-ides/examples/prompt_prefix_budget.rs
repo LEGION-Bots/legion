@@ -101,6 +101,7 @@ fn measure_builtin() -> usize {
             ui_resource: None,
             icons: vec![],
             visibility: None,
+            entrypoints: None,
         })
         .collect();
 
@@ -321,6 +322,7 @@ fn tokens(s: &str) -> usize {
         ui_resource: None,
         icons: vec![],
         visibility: None,
+        entrypoints: None,
     }])
     .tools_tokens_est
 }

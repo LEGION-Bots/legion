@@ -362,6 +362,18 @@ export type ToolDescriptor = {
    * ⚠ 平台工具永远没有（它们不走 MCP，无 `_meta`）。
    */
   visibility?: string[];
+  /**
+   * ⭐ 这条工具**能不能被用户从宿主 UI 当「入口」直接打开**（MCP Apps 的 `entrypoints`）。
+   *
+   * `tools/list` 的 `_meta.ui.entrypoints[].type` 原样过线（**只存 type 字符串**，
+   * 不认识的也留着）；`undefined` = server 没声明（`skip_serializing_if`：没声明就没这个键）。
+   *
+   * ⭐ 消费者：`workbench/catalog.ts` 的 `isEntrypointTool` —— 右栏启动台只列
+   * 声明了宿主认识的 type（`"global"` / `"thread"`）的工具。
+   * ⚠️ **只管启动台入口** —— 没声明的 UI 工具仍然是 app 定义，agent 调它时右栏照旧开 View。
+   * ⚠️ 平台工具永远没有。
+   */
+  entrypoints?: string[];
 };
 
 // ---------- ⭐ 文档（`legion_show` 的载体）----------

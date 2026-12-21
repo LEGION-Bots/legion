@@ -4866,6 +4866,7 @@ mod mcp_view_tests {
             ui_resource: None,
             icons: vec![],
             visibility: None,
+            entrypoints: None,
         }
     }
 
@@ -5120,6 +5121,30 @@ mod mcp_view_tests {
         assert!(
             j["tools"][2].get("visibility").is_none(),
             "没声明 ⇒ 不该有 visibility 键（serde skip_serializing_if）：{j}"
+        );
+    }
+
+    /// ⭐ #1681：`tools[].entrypoints` 必须过线 —— 前端启动台（`isEntrypointTool`）
+    /// 就靠它决定能不能把这条 UI 工具列成用户入口。字段丢了 = 启动台永远没卡片。
+    #[test]
+    fn ready_时_entrypoints_传到_ui() {
+        let (r, _home) = fake_roots("entrypoints-wire");
+        let mut entry = tool("get-system-info");
+        entry.ui_resource = Some("ui://system-monitor/mcp-app.html".into());
+        entry.entrypoints = Some(vec!["global".into()]);
+        let mut plain = tool("create_view");
+        plain.ui_resource = Some("ui://excalidraw/mcp-app.html".into());
+        // 没声明 entrypoints ⇒ 不该有 entrypoints 键
+        let cap = cap_with(vec![entry, plain]);
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r, None));
+        assert_eq!(
+            j["tools"][0]["entrypoints"],
+            serde_json::json!(["global"]),
+            "tools[].entrypoints 必须过线（启动台入口读它）：{j}"
+        );
+        assert!(
+            j["tools"][1].get("entrypoints").is_none(),
+            "没声明 ⇒ 不该有 entrypoints 键（serde skip_serializing_if）：{j}"
         );
     }
 

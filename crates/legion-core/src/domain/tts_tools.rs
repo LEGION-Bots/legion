@@ -80,5 +80,6 @@ pub fn tools() -> Vec<ToolDescriptor> {
         ui_resource: None,
         // 平台工具不走 MCP、没有 `_meta` ⇒ 「没声明」是**事实**，不是占位
         visibility: None,
+        entrypoints: None,
     }]
 }

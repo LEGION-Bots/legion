@@ -87,7 +87,7 @@ app.connect();                                   // View 发起 ui/initialize
 1. 入口工具写成 `z.object({})`（没有任何参数），或全部字段 `.optional()` / `.default()` —— zod 转 JSON Schema 后它们不会进 `required`。
 2. **`{}` 必须返回一条能画的结果**，不是 `isError`。反例：一条「画 issue 图表」的工具 `required` 是空的，但调 `{}` 时回 `isError: "Either issueId or issueUrl must be provided"` ⇒ 点开就是错误页。
 3. `{}` 该返回什么？**默认视图**：最近的数据、空的表格、等你下一步的界面。**打开时不许有副作用**（别创建、别扣费、别改状态）——设 `annotations: { readOnlyHint: true }`。
-4. 按 draft 规范声明 `_meta.ui.entrypoints: [{ type: "global" }]`（从应用列表打开）或 `[{ type: "thread" }]`（在对话里打开）。规范要求入口工具：**MUST 接受 `{}`**、成功时**必须返回能渲染的结果**、**SHOULD NOT 改东西**。（在 legion 里：声明了更好；没声明也不会被藏起来——所有带 `resourceUri` 的 tool 都会出现在启动台。）
+4. 按 draft 规范声明 `_meta.ui.entrypoints: [{ type: "global" }]`（从应用列表打开）或 `[{ type: "thread" }]`（在对话里打开）。规范要求入口工具：**MUST 接受 `{}`**、成功时**必须返回能渲染的结果**、**SHOULD NOT 改东西**。（在 legion 里：**声明了才会出现在启动台**；没声明的话，agent 调这个工具时右栏照旧会打开它的 View，但启动台没有可直接点开的卡片。）
 5. View 收到 `tool-result` 就画，不要自己再调一次入口工具去补数据（会变成两次调用）。
 
 **不能直接打开时**：空态 / 错误页上 legion 宿主自带「帮帮我」按钮。用户点了，宿主会发一条消息给当前会话的 agent（带上 MCP server id、工具名、必填参数清单、出错原文），agent 自己去 attach / 调 —— 你不需要写任何东西，把 `description` 和 `inputSchema` 写清楚就行（agent 靠它们补参数）。
@@ -194,7 +194,7 @@ app.connect();                                   // View 发起 ui/initialize
 | 界面里的 `callServerTool` 报错 | 该工具 `visibility` 是 `["model"]` 或 `[]` | 给界面用的工具标 `visibility: ["app"]`；或去掉声明 |
 | `ontoolresult` 没被叫 | 注册晚于 `connect()`（事件不缓存） | 在 `connect()` 前注册 |
 | `fetch` 外网被拒 | 没声明 `_meta.ui.csp` | 在 resource `_meta.ui.csp` 写 `connectDomains` / `resourceDomains`，或单文件内联 |
-| 装完启动台没卡片 | 目录没刷新 / server 没 ready / 工具没有 `_meta.ui.resourceUri` | 刷新页面；查 `tools/list` 原文里那条工具的 `uiResource` 是不是 `ui://…` |
+| 装完启动台没卡片 | 目录没刷新 / server 没 ready / 工具没有 `_meta.ui.resourceUri` / 没声明 `_meta.ui.entrypoints` | 刷新页面；查 `tools/list` 原文里那条工具的 `uiResource` 是不是 `ui://…`、`entrypoints` 是不是有 `{type:"global"}` 或 `{type:"thread"}`（没声明 entrypoints 的 tool UI 只在 agent 调它时开 View，不进启动台） |
 | 想让「用户点一下 → agent 干活」 | 用 `ui/message` 发对话 | 用户自己说 / 宿主「帮帮我」；界面内动作走 `callServerTool` |
 | 错误页里 `**Input Error**` 星号原样 | 宿主按纯文本显示原文，不美化、不吞细节 | 不是 bug |
 | 界面用的 `size-changed` 没效果 | 宿主不按 View 报的尺寸改 iframe | 用 `containerDimensions` 自适应布局 |

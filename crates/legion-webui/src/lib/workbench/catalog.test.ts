@@ -8,7 +8,14 @@
 import { describe, expect, it } from "vitest";
 import type { McpServerView } from "$lib/ipc/contract";
 import { WORKBENCHES } from "./fixtures";
-import { catalogOf, mcpAppId, mcpWorkbenches } from "./catalog";
+import {
+  catalogOf,
+  isEntrypointTool,
+  launcherCatalogOf,
+  mcpAppId,
+  mcpLauncherEntries,
+  mcpWorkbenches,
+} from "./catalog";
 
 /** 造一个「就绪的、盘上有配置的」已安装 server（其余字段不关心） */
 function server(over: Partial<McpServerView> & { id: string }): McpServerView {
@@ -133,5 +140,102 @@ describe("catalogOf —— 内建平台 app + 发现的 MCP App（唯一入口�
 
   it("没有已安装 server ⇒ 就是内建那几条（不编假 app）", () => {
     expect(catalogOf(WORKBENCHES, [])).toEqual(WORKBENCHES);
+  });
+});
+
+// ============ #1681：启动台入口（entrypoints）============
+//
+// 只影响**右栏启动台能看到什么**（视觉层）—— app 定义（mcpWorkbenches）不变，
+// agent 调工具打开 View 的路也不变。
+
+describe("isEntrypointTool —— 只有声明了宿主认识的 entrypoints 才算入口", () => {
+  it("global / thread ⇒ 是入口", () => {
+    expect(isEntrypointTool({ entrypoints: ["global"] })).toBe(true);
+    expect(isEntrypointTool({ entrypoints: ["thread"] })).toBe(true);
+  });
+
+  it("没声明 / 空数组 / 只有不认识的 type ⇒ 不是入口（不认识的 MUST ignore）", () => {
+    expect(isEntrypointTool({})).toBe(false);
+    expect(isEntrypointTool({ entrypoints: [] })).toBe(false);
+    expect(isEntrypointTool({ entrypoints: ["file"] })).toBe(false);
+    expect(isEntrypointTool({ entrypoints: ["com.example/custom", "future"] })).toBe(false);
+  });
+
+  it("混了不认识的 type，但有认识的 ⇒ 仍算入口", () => {
+    expect(isEntrypointTool({ entrypoints: ["future", "global"] })).toBe(true);
+  });
+});
+
+describe("mcpLauncherEntries —— 启动台只列声明了 entrypoints 的 UI 工具", () => {
+  const entryTool = (name: string, type = "global") => ({
+    ...uiTool(name),
+    entrypoints: [type],
+  });
+
+  it("★ 声明了 entrypoints 的 ⇒ 进启动台；没声明的 ⇒ 不进（但仍是 app 定义）", () => {
+    const s = server({
+      id: "system-monitor",
+      name: "System Monitor",
+      tools: [
+        entryTool("get-system-info"),
+        { ...uiTool("debug-tool") }, // 没 entrypoints
+      ],
+    });
+    const entries = mcpLauncherEntries([s]);
+    expect(entries.map((a) => a.id)).toEqual([mcpAppId("system-monitor", "get-system-info")]);
+    // 同一个 server 的全量定义仍在（两条）——视觉过滤不删定义
+    expect(mcpWorkbenches([s]).map((a) => a.id)).toEqual([
+      mcpAppId("system-monitor", "get-system-info"),
+      mcpAppId("system-monitor", "debug-tool"),
+    ]);
+  });
+
+  it("⭐ visibility:[\"app\"] + entrypoints ⇒ 仍算入口（visibility 不管用户打开）", () => {
+    const s = server({
+      id: "x",
+      tools: [{ ...uiTool("entry"), visibility: ["app"], entrypoints: ["global"] }],
+    });
+    expect(mcpLauncherEntries([s]).map((a) => a.mount)).toEqual([
+      { kind: "mcp", serverId: "x", tool: "entry" },
+    ]);
+  });
+
+  it("visibility:[\"app\"] 但没 entrypoints ⇒ 不进启动台", () => {
+    const s = server({
+      id: "x",
+      tools: [{ ...uiTool("refresh"), visibility: ["app"] }, { ...uiTool("log"), visibility: ["app"] }],
+    });
+    expect(mcpLauncherEntries([s])).toEqual([]);
+  });
+
+  it("thread 型 entrypoint 也进启动台（宿主两个 type 都认）", () => {
+    const s = server({ id: "x", name: "X", tools: [entryTool("view", "thread")] });
+    expect(mcpLauncherEntries([s]).map((a) => a.name)).toEqual(["X"]);
+  });
+});
+
+describe("launcherCatalogOf —— 内建 app 一直是入口 + 入口级 MCP App", () => {
+  it("内建保留；只有 entrypoint 的 MCP App 接在后面；没 entrypoints 的不进启动台", () => {
+    const s = server({
+      id: "debug-server",
+      name: "Debug Server",
+      tools: [
+        { ...uiTool("debug-tool") },
+        { ...uiTool("debug-refresh"), visibility: ["app"] },
+      ],
+    });
+    expect(launcherCatalogOf(WORKBENCHES, [s])).toEqual(WORKBENCHES);
+
+    const m = server({
+      id: "system-monitor",
+      name: "System Monitor",
+      tools: [{ ...uiTool("get-system-info"), entrypoints: ["global"] }],
+    });
+    const cat = launcherCatalogOf(WORKBENCHES, [s, m]);
+    expect(cat.slice(0, WORKBENCHES.length)).toEqual(WORKBENCHES);
+    expect(cat.map((w) => w.id)).toEqual([
+      ...WORKBENCHES.map((w) => w.id),
+      mcpAppId("system-monitor", "get-system-info"),
+    ]);
   });
 });

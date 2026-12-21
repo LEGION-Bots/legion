@@ -420,6 +420,31 @@ pub struct ToolDescriptor {
     /// 判据只有一条：**含不含 `"model"`**（见 [`Self::is_agent_visible`]）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<Vec<String>>,
+
+    /// ⭐ 这条工具**能不能被用户从宿主 UI 当「入口」直接打开**（MCP Apps 的 `entrypoints`）。
+    ///
+    /// ## 规范原文（`specification/draft/apps.mdx` §Entrypoints）
+    ///
+    /// ```text
+    /// _meta.ui.entrypoints?: [{ type: "global" | "thread" }]
+    /// - A View is normally created when the agent calls its tool. With entrypoints,
+    ///   a Server marks a tool whose View the user can also open directly from the Host's own UI.
+    /// - Host MUST NOT open as an entrypoint a tool that its Server has not declared as one
+    /// - Host MUST ignore an entry whose type it does not support or that is malformed
+    /// ```
+    ///
+    /// ## ⚠️ 这里只存 `type` 字符串（原样，不认识的也留着）
+    ///
+    /// 规范以后可能加新 type（`"file"` 已预留），存成 enum 会让「不认识的值」
+    /// 变成解析失败 —— 那**不该**让整份工具清单丢掉。
+    /// 「哪个 type 是宿主支持的」由消费者判（前端 `catalog.ts`）。
+    ///
+    /// `None` = server 没声明（或没写 `_meta.ui.entrypoints`）⇒ 不是入口。
+    /// `Some([])` = 写了但空 / 全是坏条目 ⇒ 也不是入口（但排查时答得出「它写过」）。
+    ///
+    /// ⚠️ 平台工具永远 `None`（它们没有 `_meta`，也没有界面）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoints: Option<Vec<String>>,
 }
 
 impl ToolDescriptor {
@@ -663,6 +688,7 @@ mod tool_visibility_tests {
             input_schema: None,
             ui_resource: None,
             visibility: v.map(|xs| xs.into_iter().map(str::to_string).collect()),
+            entrypoints: None,
         }
     }
 
@@ -752,6 +778,25 @@ mod tool_visibility_tests {
         }))
         .unwrap();
         assert_eq!(t.visibility, None);
+        assert_eq!(t.entrypoints, None);
         assert!(t.is_agent_visible());
+    }
+
+    /// `entrypoints: None` 不序列化出去（同 `visibility`）—— 前端不该看见 `entrypoints: null`。
+    #[test]
+    fn entrypoints_none_is_skipped_but_some_is_kept() {
+        let d = |eps: Option<Vec<&str>>| ToolDescriptor {
+            icons: vec![],
+            name: "t".into(),
+            description: None,
+            input_schema: None,
+            ui_resource: None,
+            visibility: None,
+            entrypoints: eps.map(|xs| xs.into_iter().map(str::to_string).collect()),
+        };
+        let v = serde_json::to_value(d(None)).unwrap();
+        assert!(v.get("entrypoints").is_none());
+        let v = serde_json::to_value(d(Some(vec!["global"]))).unwrap();
+        assert_eq!(v["entrypoints"], serde_json::json!(["global"]));
     }
 }

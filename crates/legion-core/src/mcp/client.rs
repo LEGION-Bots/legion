@@ -159,6 +159,42 @@ fn visibility_of(tool: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// ⭐ 从一条工具的 `_meta` 里掏出它的 **`entrypoints`**（用户能不能从宿主 UI 直接打开）。
+///
+/// ## 规范原文（`specification/draft/apps.mdx` §Entrypoints）
+///
+/// ```text
+/// _meta.ui.entrypoints?: [{ type: "global" | "thread" }]
+/// - 有它 = Server 把这个 tool 的 View 标成「用户也能从 Host 自己的 UI 直接打开」
+/// - Host MUST NOT open as an entrypoint a tool that its Server has not declared as one
+/// - Host MUST ignore an entry whose type it does not support or that is malformed
+/// ```
+///
+/// ## 返回值语义（跟 [`visibility_of`] 同一个取向）
+///
+/// - `None` = server 没声明（没 `_meta` / 没 `ui.entrypoints` / 形状不对）
+/// - `Some(v)` = 声明了；`v` 是逐个条目的 `type` 字符串（不认识的也留着，
+///   「哪个 type 算支持」是消费者的事）
+///
+/// ⚠️ 只认官方字段 `_meta.ui.entrypoints`（issue #1681 的口径）—— 不读旧写法。
+/// ⚠️ 坏条目（不是对象 / `type` 不是字符串）逐个跳过，不整条拒绝（规范说 MUST ignore）。
+/// ⚠️ **这里只负责"读懂"，不负责"过滤"** —— 目录（启动台）要不要列它由
+///    前端 `workbench/catalog.ts` 判。
+fn entrypoints_of(tool: &Value) -> Option<Vec<String>> {
+    let raw = tool.get("_meta")?.pointer("/ui/entrypoints")?;
+    match raw.as_array() {
+        Some(arr) => Some(
+            arr.iter()
+                .filter_map(|e| e.get("type").and_then(|t| t.as_str()).map(str::to_string))
+                .collect(),
+        ),
+        None => {
+            eprintln!("[legion] 忽略一条坏的工具 meta：entrypoints 不是数组（{raw:?}）");
+            None
+        }
+    }
+}
+
 /// ⭐ 从 `resources/read` 的 `contents[0]` 里掏 `_meta.ui`（MCP App 的资源元数据）。
 ///
 /// ## 为什么要读它
@@ -455,6 +491,7 @@ impl McpClient {
                         input_schema: t.get("inputSchema").cloned(),
                         ui_resource: ui_resource_of(t),
                         visibility: visibility_of(t),
+                        entrypoints: entrypoints_of(t),
                         // ⚠️ 同样走安全闸：工具图标也是 server 自报的不可信 URI
                         icons: Icon::parse_all(t.get("icons")).0,
                     })
@@ -948,5 +985,84 @@ mod tests {
         assert!(tools[1].is_agent_visible(), "含 model ⇒ 可见");
         assert_eq!(tools[2].visibility, None, "没声明 ⇒ None");
         assert!(tools[2].is_agent_visible(), "没声明 ⇒ 可见");
+    }
+
+    // ============ `entrypoints` 解析 ============
+    //
+    // 守的是「server 声明了入口 → legion 读得到」这一跳。
+    // 「哪个 type 算入口」是前端的判据（`workbench/catalog.ts`），这里只测解析。
+
+    /// `_meta.ui.entrypoints: [{type:"global"}]` ⇒ 读到 `["global"]`。
+    #[test]
+    fn entrypoints_global_is_read() {
+        let t = json!({ "_meta": { "ui": { "entrypoints": [{ "type": "global" }] } } });
+        assert_eq!(entrypoints_of(&t), Some(vec!["global".to_string()]));
+    }
+
+    /// 多个 type（`global` + `thread`）按顺序全收。
+    #[test]
+    fn entrypoints_multiple_types_are_read() {
+        let t = json!({
+            "_meta": { "ui": { "entrypoints": [{ "type": "global" }, { "type": "thread" }] } }
+        });
+        assert_eq!(
+            entrypoints_of(&t),
+            Some(vec!["global".to_string(), "thread".to_string()])
+        );
+    }
+
+    /// 没声明 ⇒ `None`（不是 `Some([])`）：排查时答得出「它到底写了没写」。
+    #[test]
+    fn entrypoints_absent_is_none_not_empty_vec() {
+        let t = json!({ "name": "x" });
+        assert_eq!(entrypoints_of(&t), None);
+        let t2 = json!({ "_meta": { "ui": { "resourceUri": "ui://x" } } });
+        assert_eq!(entrypoints_of(&t2), None, "有 ui 但没 entrypoints ⇒ None");
+    }
+
+    /// 写了空数组 ⇒ `Some([])`（写了但空）：跟「没写」分开。
+    #[test]
+    fn entrypoints_empty_array_is_some_empty() {
+        let t = json!({ "_meta": { "ui": { "entrypoints": [] } } });
+        assert_eq!(entrypoints_of(&t), Some(vec![]));
+    }
+
+    /// 形状不对（不是数组）⇒ `None` + 警告，不 panic。
+    #[test]
+    fn entrypoints_wrong_shape_falls_back_to_none() {
+        let t = json!({ "_meta": { "ui": { "entrypoints": { "type": "global" } } } });
+        assert_eq!(entrypoints_of(&t), None);
+        let t2 = json!({ "_meta": { "ui": { "entrypoints": "global" } } });
+        assert_eq!(entrypoints_of(&t2), None);
+    }
+
+    /// 不认识 / 坏的条目逐个跳过（规范：MUST ignore），其余照收。
+    #[test]
+    fn entrypoints_malformed_or_unknown_entries_are_skipped() {
+        let t = json!({
+            "_meta": { "ui": { "entrypoints": [
+                { "type": "future" }, { "type": 42 }, "global", { "kind": "x" }, { "type": "thread" }
+            ] } }
+        });
+        assert_eq!(
+            entrypoints_of(&t),
+            Some(vec!["future".to_string(), "thread".to_string()]),
+            "认识的与不认识的字符串 type 都留着；非对象 / type 非字符串的坏条目跳过"
+        );
+    }
+
+    /// ⭐ 端到端：`list_tools` 真把 `entrypoints` 填进 `ToolDescriptor`。
+    #[test]
+    fn list_tools_fills_entrypoints_into_descriptor() {
+        let t = Scripted::new(vec![ok(json!({ "tools": [
+            { "name": "entry", "_meta": { "ui": { "resourceUri": "ui://a", "entrypoints": [{ "type": "global" }] } } },
+            { "name": "plain", "_meta": { "ui": { "resourceUri": "ui://a" } } }
+        ]}))]);
+        let mut c = McpClient::new(Box::new(t));
+        let tools = c.list_tools().unwrap();
+
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].entrypoints, Some(vec!["global".to_string()]));
+        assert_eq!(tools[1].entrypoints, None, "没声明 entrypoints ⇒ None");
     }
 }

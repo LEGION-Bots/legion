@@ -165,6 +165,7 @@ fn run() {
             ui_resource: None,
             icons: vec![],
             visibility: None,
+            entrypoints: None,
         })
         .collect();
     let cost = legion_core::McpCost::probe(&descs);
