@@ -348,6 +348,9 @@ impl AgentEventSink for TauriSink {
         // ⚠️ 只打「第一类事件」的摘要，不打正文（正文已经在前端渲染了，
         //    日志里再来一份既浪费又泄隐私）。这里要能回答的是：
         //    **「事件到底有没有从 runtime 流出来」**
+        // ⭐ 是否刚收到 Done —— 通知在这一轮 emit 之后发，避免 borrow 冲突。
+        //    （match 用的是 &event，Done 里要读 self.app 发通知，分开做。）
+        let mut just_done = false;
         match &event {
             AgentEvent::TurnStart { turn_id } => {
                 eprintln!("[agent] → turnStart（{turn_id}）")
@@ -358,6 +361,7 @@ impl AgentEventSink for TauriSink {
                 eprintln!("[agent] → iterStart（{turn_id} iter={iter}）")
             }
             AgentEvent::Done { turn_id, .. } => {
+                just_done = true;
                 // ⭐ 增量段数 —— 「真流式 vs 憋到最后」的**现有**证据。
                 //
                 // ⚠️ 「现有」不是「唯一」：严格判据是「增量分散在 turn 期间
@@ -400,6 +404,11 @@ impl AgentEventSink for TauriSink {
             .emit(EVT_AGENT_STREAM, &with_owner(&event, &self.agent_id))
         {
             eprintln!("[legion] agent 事件发不出去（前端可能已关）：{e}");
+        }
+        // ⭐ agent turn 结束系统通知（2026-12-21）：窗口失焦时弹，自带开关。
+        //    放在 emit 之后、纯副作用；失败在 notification_cmds 内部静默降级。
+        if just_done {
+            crate::notification_cmds::notify_done(&self.app, &self.agent_id);
         }
     }
 }

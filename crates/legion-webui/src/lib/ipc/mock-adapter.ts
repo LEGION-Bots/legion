@@ -1084,6 +1084,20 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 快通道里的 agent 完成通知开关（2026-12-21）—— 写进 mockPrefStore，
+   * 这样 `readPreferences` 能读回、设置页开关能真生效（判据见 `readPreferences`）。
+   */
+  setNotifyOnDone: async ({ enabled }) => {
+    const cur = mockPrefStore.get() ?? {};
+    // null = 没设过 ⇒ 去掉这个键（跟 Rust skip_serializing_if 对齐），读回走默认开。
+    const next = { ...cur };
+    if (enabled === null) delete next.notifyOnDone;
+    else next.notifyOnDone = enabled;
+    mockPrefStore.set(next);
+    return enabled;
+  },
+
+  /**
    * 电脑操控活跃检测的读数（#1688）。
    *
    * 快通道里没人调 desktop ⇒ 两个 remaining 都是 0（条不显示）。

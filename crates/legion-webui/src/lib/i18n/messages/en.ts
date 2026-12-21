@@ -913,6 +913,16 @@ export const en: Messages = {
     mailKeepHintNever: "Never = attachment files stay on disk until you delete them.",
     mailKeepSaveFailed: (why: string) => `Not saved: ${why}`,
 
+    /* Agent-turn-end system notification (2026-12-21) — toast when unfocused; sound is Windows'. */
+    notifyOnDoneSection: "Notify on completion",
+    notifyOnDoneHint:
+      "When a partner finishes a turn and the window isn't in front of you, a system notification lets you know. No interruption while the window is focused.",
+    notifyOnDoneLabel: "Notifications",
+    notifyOnDoneOn: "On",
+    notifyOnDoneOff: "Off",
+    notifyOnDoneDetail:
+      "On by default. The sound is controlled by Windows (volume / Focus assist) — legion doesn't set one. Click a notification to jump to that partner's chat.",
+
     /* ⭐ Trust list (#1283) — seen addresses + label. **Mark only, never block**
        ⚠️ Never word it as "allowlist" / "blocking": registering only changes the marker. */
     mailContactsSub:

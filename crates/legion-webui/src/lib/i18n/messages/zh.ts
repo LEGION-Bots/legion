@@ -1435,6 +1435,16 @@ export const zh = {
     /** 写入失败的原因（后端「读不出来 ⇒ 拒绝写入」的那句） */
     mailKeepSaveFailed: (why: string) => `没改成：${why}`,
 
+    /** agent turn 结束系统通知（2026-12-21）—— 失焦时弹系统通知；声音归 Windows 系统 */
+    notifyOnDoneSection: "完成时通知",
+    notifyOnDoneHint:
+      "伙伴回完一轮、而窗口不在眼前时，弹一条系统通知提醒你。窗口正开着就不会打扰你。",
+    notifyOnDoneLabel: "通知开关",
+    notifyOnDoneOn: "开",
+    notifyOnDoneOff: "关",
+    notifyOnDoneDetail:
+      "默认开。提示音由 Windows 系统控制（音量 / 专注助手），legion 不单独设。点通知可跳到那个伙伴的聊天。",
+
     /* ⭐ 授信名单（#1283）—— 见过的地址 + 打标。**只标不拦**（#1062 / #1275）
        ⚠️ 文案不许说成「白名单」/「拦截」：登记只改那个标记，不改收信/叫醒/出站。 */
     mailContactsSub:
