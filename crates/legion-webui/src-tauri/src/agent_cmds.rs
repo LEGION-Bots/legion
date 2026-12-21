@@ -470,6 +470,8 @@ pub struct AgentService {
     todo_notifier: Arc<crate::todo_notifier::TauriTodoNotifier>,
     /// ⭐ **闹钟改完通知界面**（2026-12-08）。同 `todo_notifier` 的理由。
     schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
+    /// ⭐ **装/卸 MCP server 后通知界面刷启动台**（#1691）。同 `todo_notifier` 的理由。
+    mcp_notifier: Arc<crate::mcp_notifier::TauriMcpNotifier>,
     /// ⭐ **agent 开浏览器后让界面亮出投屏**（A 方案）。同 `todo_notifier` 的理由。
     browser_notifier: Arc<crate::browser_notifier::TauriBrowserNotifier>,
     /// ⭐ **agent 管理**（2026-12-07）—— 留一份是为了 `setup` 里补 `AppHandle`
@@ -625,6 +627,9 @@ impl AgentService {
         //    ⚠️ 漏传的症状：agent 建了一个闹钟，用户开着面板就是看不见 ——
         //    而工具不报错、库也真写进去了。
         schedule_notifier: Arc<crate::schedule_notifier::TauriScheduleNotifier>,
+        // ⭐ **MCP 清单通知口**（#1691）—— 跟 `todo_notifier` 完全同构。
+        //    漏传的症状：agent 装完 MCP，用户开着的右栏启动台不出现新入口。
+        mcp_notifier: Arc<crate::mcp_notifier::TauriMcpNotifier>,
         // ⭐ **浏览器开屏通知口**（A 方案）—— 跟 `todo_notifier` 完全同构。
         browser_notifier: Arc<crate::browser_notifier::TauriBrowserNotifier>,
         // ⭐⭐ **skill 架子**（2026-11-26 重构）—— 三个根（主根/内置/生态）的
@@ -796,6 +801,12 @@ impl AgentService {
             //    而且面板不会自己刷（只在 `onMount` 里刷一次）。
             .with_schedule_notify(Arc::clone(&schedule_notifier)
                 as Arc<dyn legion_ides::schedule_tool::ScheduleNotifier>)
+            // ⭐ MCP 装/卸后通知界面刷启动台（#1691）—— 同一句、同一个缺口。
+            //
+            // ⚠️ 漏掉这一行 ⇒ `legion_mcp install/remove` 照旧成功、配置照旧落盘，
+            //    只是用户开着的右栏启动台不出现新入口。
+            .with_mcp_notifier(Arc::clone(&mcp_notifier)
+                as Arc<dyn legion_ides::mcp_manager_tool::McpChangedNotifier>)
             // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）。
             //    漏掉这一行 ⇒ 浏览器照开、agent 照旧成功，只是右栏不亮 —— 用户看不到它。
             .with_browser_notifier(Arc::clone(&browser_notifier)
@@ -961,6 +972,7 @@ impl AgentService {
             doc_presenter: docs,
             todo_notifier,
             schedule_notifier,
+            mcp_notifier,
             browser_notifier,
             agent_admin,
             created: Mutex::new(HashMap::new()),
@@ -1401,6 +1413,15 @@ impl AgentService {
     /// 没补上的后果：agent 改了闹钟，界面不刷新，而工具不报错。
     pub fn attach_schedule_notifier(&self, app: tauri::AppHandle) {
         self.schedule_notifier.attach(app);
+    }
+
+    /// ⭐ **给 MCP 清单通知口补 `AppHandle`**（#1691）。
+    ///
+    /// 跟 `attach_todo_notifier` **同一个时序**：`AgentService::new` 跑在
+    /// `tauri::Builder::build()` 之前，那时还没有 `AppHandle` ⇒ 起窗口后补一次。
+    /// 没补上的后果：agent 装完 MCP，启动台不刷新，而工具不报错。
+    pub fn attach_mcp_notifier(&self, app: tauri::AppHandle) {
+        self.mcp_notifier.attach(app);
     }
 
     /// ⭐ **给浏览器开屏通知口补 `AppHandle`**（A 方案）。

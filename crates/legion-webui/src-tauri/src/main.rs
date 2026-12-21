@@ -1519,16 +1519,23 @@ async fn register_mcp_server(
 /// 否则同一条纪律就有两份实现。
 #[tauri::command]
 async fn install_mcp_server(
+    app: tauri::AppHandle,
     req: legion_core::mcp::install::InstallRequest,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<legion_core::mcp::install::Installed, String> {
     let mcp = state.mcp.clone();
     let roots = state.roots.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let out = tauri::async_runtime::spawn_blocking(move || {
         install_result_for_webui(legion_core::mcp::install::install(&mcp, &roots, req))
     })
     .await
-    .map_err(|e| format!("后台任务失败：{e}"))?
+    .map_err(|e| format!("后台任务失败：{e}"))?;
+
+    // ⭐ 装完（成功含「需要登录」那种）→ 让当前窗口重拉 server 清单（#1691）。
+    //    core install() 返回前已握手 + adopt，前端 loadInstalled() 拉到的 tools 是就绪的。
+    //    前端 InstallDialog 自己也会 loadInstalled()，这里是幂等冗余 + 覆盖别的窗口。
+    change_events::mcp_changed(&app, change_events::ChangedBy::User);
+    out
 }
 
 /// ⭐ webui 的「装成功」比 core 的 `install()` 宽一层：**配置写盘 + 注册就成了**。
@@ -1654,6 +1661,7 @@ async fn update_mcp_server(
 /// 而删除不连。
 #[tauri::command]
 async fn remove_mcp_server(
+    app: tauri::AppHandle,
     id: String,
     state: tauri::State<'_, PlatformState>,
     agents: tauri::State<'_, agent_cmds::AgentState>,
@@ -1682,6 +1690,8 @@ async fn remove_mcp_server(
         eprintln!("[legion] remove {id}：摘掉了 {n} 个 agent 的 attach");
     }
 
+    // ⭐ 删完 → 让当前窗口重拉 server 清单（#1691）。
+    change_events::mcp_changed(&app, change_events::ChangedBy::User);
     Ok(out)
 }
 
@@ -1832,6 +1842,7 @@ async fn start_mcp_server(
 /// 如实写进返回的 `error` 里。
 #[tauri::command]
 async fn set_mcp_server_enabled(
+    app: tauri::AppHandle,
     id: String,
     enabled: bool,
     state: tauri::State<'_, PlatformState>,
@@ -1922,7 +1933,7 @@ async fn set_mcp_server_enabled(
         None
     };
 
-    with_mcp(&state, move |m| {
+    let out = with_mcp(&state, move |m| {
         let (sid, cfg2, st) = m
             .list()
             .into_iter()
@@ -1936,7 +1947,12 @@ async fn set_mcp_server_enabled(
         }
         Ok(v)
     })
-    .await
+    .await?;
+
+    // ⭐ 开关变了 → 让当前窗口重拉 server 清单（#1691）。
+    //    上面 `start_one_shared` 已完成握手，前端拉到的 tools 是就绪的。
+    change_events::mcp_changed(&app, change_events::ChangedBy::User);
+    Ok(out)
 }
 
 /// 停一个 server（收进程 / 断连接）。配置**留着**（下次还能起）。
@@ -2552,6 +2568,8 @@ mod todo_notifier;
 mod tts_cmds;
 // ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
 mod schedule_notifier;
+// ⭐ MCP 装/卸后通知界面刷启动台（#1691）—— 跟 `todo_notifier` 同一条纪律。
+mod mcp_notifier;
 // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）—— 跟 `todo_notifier` 同一条纪律。
 mod browser_notifier;
 // ⭐ 电脑操控活跃检测（#1688）—— 顶部指示条的壳那一半（轮询读数 + 全局鼠标钩子）。
@@ -3696,6 +3714,10 @@ fn main() {
     //    这次不留「将来再补」（todo 那个 `Agent` 变体挂了两个月没人接）。
     let schedule_notifier = Arc::new(schedule_notifier::TauriScheduleNotifier::new());
 
+    // ⭐ **MCP 清单通知口**（#1691）—— agent 用 `legion_mcp install/remove` 装/卸后，
+    //    右栏启动台自己刷。跟 `todo_notifier` 同一个时序理由（这里还没有 `AppHandle`，`setup` 里补）。
+    let mcp_notifier = Arc::new(mcp_notifier::TauriMcpNotifier::new());
+
     // ⭐ **浏览器开屏通知口**（A 方案）—— agent 开浏览器后让右栏亮出投屏。
     //
     // ⚠️ 跟 `todo_notifier` 同一个时序理由（这里还没有 `AppHandle`，`setup` 里补）。
@@ -3777,6 +3799,8 @@ fn main() {
         Arc::clone(&todo_notifier),
         // ⭐ 闹钟通知口（同上）。agent 建/改/删闹钟之后，用户开着的面板要跟着动。
         Arc::clone(&schedule_notifier),
+        // ⭐ MCP 清单通知口（同上）。agent 装/卸 server 后，用户开着的启动台要跟着刷。
+        Arc::clone(&mcp_notifier),
         Arc::clone(&browser_notifier),
         // ⭐⭐ skill 架子 —— 跟 `/` 面板**同一个值**（上面构造的那份）。
         skill_shelf.clone(),
@@ -3919,6 +3943,8 @@ fn main() {
                         svc.attach_todo_notifier(app.handle().clone());
                         // ⭐ 闹钟同理（2026-12-08）—— 同一时序、同一句。
                         svc.attach_schedule_notifier(app.handle().clone());
+                        // ⭐ MCP 清单通知（#1691）—— 同一时序、同一句。
+                        svc.attach_mcp_notifier(app.handle().clone());
                         // ⭐ 浏览器开屏通知（A 方案）—— 同一时序、同一句。
                         svc.attach_browser_notifier(app.handle().clone());
                         // ⭐ agent 管理（2026-12-07）—— 同一时序、同一句。

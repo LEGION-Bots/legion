@@ -132,3 +132,15 @@ pub fn todo_changed(app: &tauri::AppHandle, by: ChangedBy) {
 pub fn schedule_changed(app: &tauri::AppHandle, by: ChangedBy) {
     emit_domain_changed(app, "schedule", by);
 }
+
+/// `mcp` 域的便捷入口（#1691）。
+///
+/// ⚠️ 两个入口，`by` 不同：
+///
+/// | 入口 | `by` | 为什么 |
+/// |---|---|---|
+/// | `mcp_cmds`（人在界面上装/删/开关） | `User` | 前端自己有 loadInstalled，这里是幂等冗余 + 给日志 |
+/// | `mcp_notifier.rs`（agent 走 `legion_mcp` 工具装/卸） | `Agent` | 执行体在 ides，前端只能靠这条 |
+pub fn mcp_changed(app: &tauri::AppHandle, by: ChangedBy) {
+    emit_domain_changed(app, "mcp", by);
+}

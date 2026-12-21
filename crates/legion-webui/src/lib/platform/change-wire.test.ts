@@ -82,6 +82,18 @@ describe("⭐ 接线必须真的接上（不是只把机制写好）", () => {
   });
 
   /**
+   * ⭐ MCP 域（#1691）—— agent 用 `legion_mcp install/remove` 装完 server，
+   * 右栏启动台的源 `mcpStore.installed` 要靠这条 handler 重拉。
+   * 漏了这条的症状：工具报成功、配置落盘，但启动台就是不出现新入口。
+   */
+  it("登记了 mcp 域，且 handler 会重拉 server 清单", () => {
+    expect(Object.keys(DOMAIN_HANDLERS)).toContain("mcp");
+    expect(DOMAIN_HANDLERS["mcp"]).toBeTypeOf("function");
+    // 真调一次（loadInstalled 内部有防重入，mock IPC 下是空操作，不抛即可）
+    expect(() => DOMAIN_HANDLERS["mcp"]()).not.toThrow();
+  });
+
+  /**
    * ⭐ `agents` 域（2026-12-07）—— agent 通过工具建 / 改 / 移了伙伴。
    *
    * 它跟 `todo` / `models` 不一样：**没有模块级单例 store**（`wb` 是 App 造的），
