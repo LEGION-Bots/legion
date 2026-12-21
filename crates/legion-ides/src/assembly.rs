@@ -254,6 +254,13 @@ pub struct AssembleOpts {
     /// 而闹钟面板是按天铺的网格，少一行不会被当场发现。
     pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
 
+    /// ⭐ **MCP 装/卸后通知界面刷启动台**（#1691）—— `None` = 这个环境没界面。
+    ///
+    /// 跟 `todo_notify` 同一条判据：工具在 ides 里跑、拿不到 `AppHandle`。
+    /// 不装的话 `legion_mcp install/remove` 照旧成功、配置照旧落盘，
+    /// 只是用户开着的右栏启动台不出现新入口。
+    pub mcp_notify: Option<Arc<dyn crate::mcp_manager_tool::McpChangedNotifier>>,
+
     /// ⭐ **agent 开浏览器后通知界面开投屏口**（A 方案）—— `None` = 这个环境没界面。
     ///
     /// 跟 `todo_notify` 同一条判据：工具在 ides 里跑、拿不到 `AppHandle`。
@@ -562,6 +569,7 @@ pub fn assemble_streaming_with_refresh(
         docs,
         todo_notify,
         schedule_notify,
+        mcp_notify,
         browser_notify,
         agent_admin,
         git_email,
@@ -699,6 +707,10 @@ pub fn assemble_streaming_with_refresh(
     // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
     if let Some(n) = schedule_notify.clone() {
         deps = deps.with_schedule_notify(n);
+    }
+    // ⭐ MCP 清单变更通知界面（#1691）—— 同一条判据、同一个缺口。
+    if let Some(n) = mcp_notify.clone() {
+        deps = deps.with_mcp_notify(n);
     }
     // ⭐ agent 开浏览器后让界面开投屏口（A 方案）—— 同一条判据。
     if let Some(n) = browser_notify.clone() {
@@ -1277,6 +1289,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         docs,
         todo_notify,
         schedule_notify,
+        mcp_notify,
         browser_notify,
         agent_admin,
         git_email,
@@ -1414,6 +1427,10 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     // ⭐ 闹钟改完通知界面（2026-12-08）—— 同一条判据、同一个缺口。
     if let Some(n) = schedule_notify.clone() {
         deps = deps.with_schedule_notify(n);
+    }
+    // ⭐ MCP 清单变更通知界面（#1691）—— 同一条判据、同一个缺口。
+    if let Some(n) = mcp_notify.clone() {
+        deps = deps.with_mcp_notify(n);
     }
     // ⭐ agent 开浏览器后让界面开投屏口（A 方案）—— 同一条判据。
     if let Some(n) = browser_notify.clone() {

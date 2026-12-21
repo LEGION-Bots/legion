@@ -220,6 +220,11 @@ pub struct ToolDeps {
     ///
     /// ⚠️ `None` **不是错**（无头环境合法）；生产漏接才是「agent 说建了、用户看不见」。
     pub schedule_notify: Option<Arc<dyn crate::schedule_tool::ScheduleNotifier>>,
+    /// ⭐ **MCP server 清单变了通知界面**（#1691）—— `None` = 无界面 / 测试。
+    ///
+    /// 跟 `todo_notify` 同一个缺口：agent 用 `legion_mcp install/remove` 装完，
+    /// 右栏启动台的源 `mcpStore.installed` 不刷就看不到新入口。
+    pub mcp_notify: Option<Arc<dyn crate::mcp_manager_tool::McpChangedNotifier>>,
     /// ⭐ agent 开浏览器后通知界面开投屏口（A 方案）。`None` = 无界面 / 测试。
     pub browser_notify: Option<Arc<dyn crate::browser_tool_ex::BrowserOpenNotifier>>,
 }
@@ -239,6 +244,7 @@ impl ToolDeps {
             todo_notify: None,
             agent_admin: None,
             schedule_notify: None,
+            mcp_notify: None,
             browser_notify: None,
         }
     }
@@ -281,6 +287,18 @@ impl ToolDeps {
         notifier: Arc<dyn crate::schedule_tool::ScheduleNotifier>,
     ) -> Self {
         self.schedule_notify = Some(notifier);
+        self
+    }
+
+    /// ⭐ 接上「MCP 清单变了通知界面」那个口（#1691）。
+    ///
+    /// ⚠️ 跟 `with_todo_notify` 完全同构：漏了这行，`legion_mcp install/remove`
+    /// 照旧成功、配置照旧落盘，只是用户开着的右栏启动台不出现新入口。
+    pub fn with_mcp_notify(
+        mut self,
+        notifier: Arc<dyn crate::mcp_manager_tool::McpChangedNotifier>,
+    ) -> Self {
+        self.mcp_notify = Some(notifier);
         self
     }
 
@@ -414,6 +432,7 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         todo_notify,
         agent_admin,
         schedule_notify,
+        mcp_notify,
         browser_notify,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
@@ -695,12 +714,18 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         //    生产路径（`IdesAgentHost::create`）**有**接上，见 `host.rs` 的
         //    「attach 立即生效」那段。将来若把 scope 统一成一条路径，
         //    这里也要接 —— 否则又变成「两条装配路径漏装一条」。
-        set.add(Arc::new(crate::mcp_manager_tool::LegionMcpTool::new(
+        let mut mcp_tool = crate::mcp_manager_tool::LegionMcpTool::new(
             scope.agent_id(),
             Arc::clone(mcp.registry()),
             Arc::clone(mcp.manager()),
             mcp.dir().to_path_buf(),
-        )));
+        );
+        // ⭐ 通知口接上（#1691）—— 跟 todo/schedule 那两行同一处。
+        //    漏了这行：这条 scope 装配路径装完 server 右栏不刷。
+        if let Some(n) = mcp_notify {
+            mcp_tool = mcp_tool.with_notifier(n);
+        }
+        set.add(Arc::new(mcp_tool));
     }
 
     // ⭐ Todo（2026-12-03 阶段三）—— **9 条全部接上**。

@@ -62,6 +62,7 @@ import { todoStore } from "$lib/todo/store.svelte";
 import { modelsStore } from "$lib/models/store.svelte";
 import { scheduleStore } from "$lib/schedule/store.svelte";
 import { messagesStore } from "$lib/messages/store.svelte";
+import { mcpStore } from "$lib/mcp/store.svelte";
 
 /**
  * 哪个域变了 ⇒ 谁来刷新。
@@ -126,6 +127,22 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
    */
   messages: () => {
     void messagesStore.refresh();
+  },
+  /**
+   * ⭐ MCP server 清单变了（#1691）。
+   *
+   * ## 什么时候会发
+   *
+   * | 谁改的 | 入口 | `by` |
+   * |---|---|---|
+   * | 用户在 MCP 面板装/删/开关 | `mcp_cmds.rs` | `user`（前端自己也会 loadInstalled，这里是幂等冗余） |
+   * | agent 用 `legion_mcp install/remove` | `mcp_notifier.rs` | `agent`（前端只能靠这条） |
+   *
+   * 右栏启动台的源就是 `mcpStore.installed`，重拉一次入口就跟着更新。
+   * `loadInstalled()` 内部有防重入，重复调不会打架。
+   */
+  mcp: () => {
+    void mcpStore.loadInstalled();
   },
 };
 

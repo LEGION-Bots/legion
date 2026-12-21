@@ -588,6 +588,8 @@ impl TestAgent {
             docs: self.docs,
             todo_notify: self.todo_notify,
             schedule_notify: self.schedule_notify,
+            // ⭐ 测试不装 MCP notifier（无界面，agent 装完不需要刷启动台）。
+            mcp_notify: None,
             browser_notify: self.browser_notify,
             // ⚠️ 默认 `None` —— 测试不装 agent 管理（它是壳的能力，
             //    替身会掩盖「谁真的有这个工具」这个问题）。

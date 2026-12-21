@@ -734,6 +734,12 @@ pub struct IdesAgentHost {
     ///
     /// ⚠️ `None` = 这个环境不支持 auth（测试 / 探针）：工具会**如实说**，不静默成功。
     mcp_auth: Option<Arc<crate::mcp_manager_tool::McpAuthDeps>>,
+    /// ⭐ **装 / 卸 MCP server 后通知界面刷新**（#1691）—— 跟 `todo_notifier` 完全同构。
+    ///
+    /// ⚠️ 漏装的后果：agent 用 `legion_mcp install` 装完、配置也落盘了，
+    /// 但右栏启动台的源 `mcpStore.installed` 不刷 ⇒ 新入口不出现，
+    /// 而工具不报错、agent 觉得装好了。
+    mcp_notifier: Option<Arc<dyn crate::mcp_manager_tool::McpChangedNotifier>>,
     /// ⭐ **用户界面那边的文档展示口**（2026-11-23）—— `None` = 没界面。
     ///
     /// ## 它解决的问题
@@ -911,6 +917,8 @@ impl IdesAgentHost {
             mcp: None,
             mcp_dir: None,
             mcp_auth: None,
+            // 同上：默认不通知；生产路径由壳显式调 `with_mcp_notifier`
+            mcp_notifier: None,
             // 默认没界面；生产路径由壳显式调 `with_document_presenter`
             document_presenter: None,
             // 同上：默认不通知；生产路径由壳显式调 `with_todo_notifier`
@@ -1191,6 +1199,18 @@ impl IdesAgentHost {
     /// ⚠️ 漏调 ⇒ `action=auth` 如实回「这个环境不支持 auth」（不静默成功）。
     pub fn with_mcp_auth(mut self, deps: Arc<crate::mcp_manager_tool::McpAuthDeps>) -> Self {
         self.mcp_auth = Some(deps);
+        self
+    }
+
+    /// ⭐ 接上「装 / 卸 MCP server 后通知界面刷新」那个口（#1691）。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**；漏装不报错，只是右栏启动台不刷。
+    /// 跟 `with_todo_notifier` 完全同构。
+    pub fn with_mcp_notifier(
+        mut self,
+        notifier: Arc<dyn crate::mcp_manager_tool::McpChangedNotifier>,
+    ) -> Self {
+        self.mcp_notifier = Some(notifier);
         self
     }
 
@@ -1823,6 +1843,8 @@ impl AgentHost for IdesAgentHost {
                 todo_notify: self.todo_notifier.as_ref().map(Arc::clone),
                 // ⭐ 闹钟同理（2026-12-08）—— `None` ⇒ 不发事件（测试/探针）。
                 schedule_notify: self.schedule_notifier.as_ref().map(Arc::clone),
+                // ⭐ MCP 清单变更通知（#1691）—— `None` ⇒ 不通知（测试/探针）。
+                mcp_notify: self.mcp_notifier.as_ref().map(Arc::clone),
                 // ⭐ 浏览器开屏通知（A 方案）—— `None` ⇒ 不通知（测试/探针）。
                 browser_notify: self.browser_notifier.as_ref().map(Arc::clone),
                 // ⭐ agent 管理（2026-12-07）—— 没装 ⇒ 四条工具不出现（不是调不通）
@@ -1863,6 +1885,12 @@ impl AgentHost for IdesAgentHost {
                 //    ⚠️ 漏接不会报错，只会让 `action=auth` 如实回「这个环境不支持 auth」。
                 if let Some(auth) = &self.mcp_auth {
                     tool = tool.with_auth(Arc::clone(auth));
+                }
+
+                // ⭐ 装 / 卸后通知界面重拉 server 清单（#1691）—— 跟 auth 同一处接线。
+                //    漏接不报错，只是 agent 装完右栏启动台不刷。
+                if let Some(n) = &self.mcp_notifier {
+                    tool = tool.with_notifier(Arc::clone(n));
                 }
 
                 // ⭐⭐ **attach 立即生效**（issue #216）

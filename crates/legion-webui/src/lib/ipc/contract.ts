@@ -5086,8 +5086,15 @@ export type DomainChangedEvent = {
  * | `todo` | agent 通过 tool 改了待办 |
  * | `models` | 登录/登出/启动后台拉到 —— 平台模型清单变了（#612 / 2026-11-17）|
  * | `agents` | agent 通过 tool 建 / 改 / 移了伙伴（2026-12-07）|
+ * | `mcp` | agent 用 `legion_mcp install/remove` 装/卸了 server（#1691）|
  */
-export type PlatformDomain = "todo" | "models" | "agents" | "schedule" | "messages";
+export type PlatformDomain =
+  | "todo"
+  | "models"
+  | "agents"
+  | "schedule"
+  | "messages"
+  | "mcp";
 
 /**
  * 快捷键配置的形状：`命令 id → 组合串 / null`。

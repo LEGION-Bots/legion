@@ -39,6 +39,18 @@ use legion_core::McpManager;
 use crate::mcp_registry::McpRegistry;
 use crate::workbench_refresh::MountNow;
 
+/// **「MCP server 清单变了」怎么告诉界面**（#1691）。
+///
+/// 跟 `TodoNotifier` / `ScheduleNotifier` 同一个缺口：agent 走 `legion_mcp` 工具
+/// 装 / 卸 server，而右栏启动台的源是 `mcpStore.installed` —— 前端不刷就看不到新入口。
+/// 但工具在 `legion-ides` 里跑，`AppHandle` 是 tauri 的类型（铁律：core / ides 不碰 tauri）
+/// ⇒ 收窄成 trait，由壳层装配点注入。
+///
+/// fire-and-forget：通知失败不该让业务失败（配置已经落盘了，agent 也做不了什么）。
+pub trait McpChangedNotifier: Send + Sync {
+    fn changed(&self);
+}
+
 /// `action=auth` 等 `Pending` 的默认上限（发现链是秒级；超了就如实返 `Starting`）。
 ///
 /// ⚠️ 不能等成「几分钟」：这是工具调用，模型在等回包。
@@ -124,6 +136,9 @@ pub struct LegionMcpTool {
     auth: Option<Arc<McpAuthDeps>>,
     /// 等 `Pending` 的上限（测试可以缩到毫秒）。
     auth_wait: Duration,
+    /// ⭐ **装 / 卸 server 后通知界面刷新**（#1691）—— `None` = 无界面（测试 / 探针）。
+    /// 跟 `TodoNotifier` 同构：漏接不报错，只是 agent 装完右栏启动台不刷。
+    notifier: Option<Arc<dyn McpChangedNotifier>>,
 }
 
 impl LegionMcpTool {
@@ -142,6 +157,7 @@ impl LegionMcpTool {
             roots: None,
             auth: None,
             auth_wait: DEFAULT_AUTH_WAIT,
+            notifier: None,
         }
     }
 
@@ -374,6 +390,23 @@ impl LegionMcpTool {
     pub fn with_auth(mut self, deps: Arc<McpAuthDeps>) -> Self {
         self.auth = Some(deps);
         self
+    }
+
+    /// ⭐ 接上「装 / 卸后通知界面刷新」那个口（#1691）。
+    ///
+    /// ⚠️ 跟 todo/schedule 的 `with_notifier` 同构：漏接不报错，
+    /// 只是 agent 装完 server 后右栏启动台不出现新入口。
+    pub fn with_notifier(mut self, notifier: Arc<dyn McpChangedNotifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+
+    /// 装 / 卸成功后叫一声。**只在 core 返回 Ok 之后调**
+    ///（失败时配置可能已经变了，但那不是「装好了一个 server」）。
+    fn notify_changed(&self) {
+        if let Some(n) = &self.notifier {
+            n.changed();
+        }
     }
 
     /// 测试用：把等 `Pending` 的上限缩到能在一个用例里跑完。
@@ -778,6 +811,11 @@ impl LegionMcpTool {
         let out = legion_core::mcp::install::install(&self.manager, &self.roots(), req)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
+        // ⭐ 装成功了 → 告诉界面重拉 server 清单（#1691）。
+        //    core install() 返回前已握手 + adopt，capability 里有 tools ⇒
+        //    此刻前端 loadInstalled() 拉到的 entrypoints 是就绪的。
+        self.notify_changed();
+
         // ⭐⭐ **回显完整 id** —— 私有装成 `t1.gitea` 而不是 `gitea`。
         //
         // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
@@ -938,6 +976,9 @@ impl LegionMcpTool {
         // 🐛 2026-11-03 的 bug 正是漏了第一张 ⇒ 同一个 id 永远重名、卸载后再也装不回来。
         let removed = legion_core::mcp::install::remove(&self.manager, &roots, &id)
             .map_err(|e| anyhow::anyhow!("删不掉 {id:?}：{e}"))?;
+
+        // ⭐ 删成功了 → 告诉界面重拉 server 清单（#1691）。
+        self.notify_changed();
 
         // ③ 摘 attach 记录 —— 按 agent 归属，是适配层的概念，core 不管。
         //    跟 IPC 的 `remove_mcp_server` 同一分工（那边也是 core 成功之后才做，
@@ -2787,5 +2828,69 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // ⭐ 装/卸通知界面（#1691）：执行体这一半
+    // ════════════════════════════════════════════════════════════════
+
+    /// 记录 `changed()` 被叫了几次。
+    #[derive(Default)]
+    struct CountingNotifier(std::sync::atomic::AtomicUsize);
+
+    impl super::McpChangedNotifier for CountingNotifier {
+        fn changed(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// ⭐ 注入口有效：`with_notifier` 之后 `notify_changed()` 真能叫到它。
+    ///
+    /// 这条守的是 trait 分发那一段（方法级）。「`action_install`/`action_remove`
+    /// 成功路径真的调了 `notify_changed()`」由 `tests/mcp_notify_wire.rs`
+    /// 的源码接线断言守着（没有能成功握手的测试 server，硬跑会假绿）。
+    #[test]
+    fn with_notifier_notify_changed_真的叫到注入口() {
+        use legion_core::McpManager;
+        use std::sync::{Arc, Mutex};
+
+        let n = Arc::new(CountingNotifier::default());
+        let tool = super::LegionMcpTool::new(
+            Some("t1"),
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            std::env::temp_dir(),
+        )
+        .with_notifier(n.clone());
+
+        assert_eq!(n.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        tool.notify_changed();
+        assert_eq!(
+            n.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "notify_changed 要真的叫到注入的 notifier"
+        );
+        tool.notify_changed();
+        assert_eq!(
+            n.0.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "每叫一次加一次"
+        );
+    }
+
+    /// ⭐ 反面对照：没注入 notifier 时 `notify_changed()` 是空操作、不 panic。
+    /// 无头环境（测试 / 探针）本来就不该发界面事件。
+    #[test]
+    fn without_notifier_notify_changed_是空操作() {
+        use legion_core::McpManager;
+        use std::sync::{Arc, Mutex};
+
+        let tool = super::LegionMcpTool::new(
+            Some("t1"),
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            std::env::temp_dir(),
+        );
+        tool.notify_changed(); // 不 panic 就算过
     }
 }
