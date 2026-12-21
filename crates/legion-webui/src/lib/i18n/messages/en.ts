@@ -2311,4 +2311,27 @@ export const en: Messages = {
     close: "Close",
   },
 
+
+  /* ⭐ Desktop-control watchdog (#1688) — the top indicator + the General settings row */
+  desktopActivity: {
+    settingsSection: "Desktop-control watchdog",
+    settingsSectionHint:
+      "While an agent drives this computer, how long the top indicator stays after its last action; and after you take over with the mouse, how long until control is handed back.",
+    settingsLabel: "Hide after idle for",
+    settingsHint: "Takes effect immediately. 5s is handy for testing; 30s is the default.",
+    seconds: "{n}s",
+
+    blue: "An agent is controlling your computer",
+    green: "You are controlling the computer",
+    moreBlue: "· {agent} · hides in {n}s",
+    moreGreen: "· {agent} yielded · returns in {n}s",
+    resumeTitle: "Continue (hand control back to the agent)",
+    cancelTitle: "Cancel control (stop the agent now)",
+
+    msgUserTookOver:
+      "The user is using the computer — desktop tool calls are rejected until they hand it back. Do not retry.",
+    msgUserReturned: "The user handed control back — you can use desktop tools again.",
+    msgUserCancelled: "The user cancelled your control.",
+  },
+
 };

@@ -280,6 +280,34 @@ pub struct Preferences {
     )]
     pub mcp_attach_ttl_secs: Option<u64>,
 
+    /// ⭐ **电脑操控活跃检测的阈值**（秒）（#1688）—— 顶部那条指示条多久没动静就收起，
+    /// 以及用户动鼠标后多久把操控还回去。
+    ///
+    /// | 值 | 意思 |
+    /// |---|---|
+    /// | 缺键 / `null` | **30 秒**（缺省，[`crate::desktop_activity::DEFAULT_TTL_SECS`]）|
+    /// | 5 / 10 / 20 / 30 / 60 | 五档之一（[`crate::desktop_activity::TTL_OPTIONS`]）|
+    ///
+    /// ⚠️ **不在五档里的值归 `None`（= 缺省 30），不报错** —— 文件可能被手改。判据同
+    /// [`de_ttl_secs_lenient`]：一个字段类型不对会让**整份** `load` 失败（其余设置一起读不回来）。
+    ///
+    /// ## 消费侧
+    ///
+    /// 壳启动时读一次 + 改档位时再写进 [`crate::desktop_activity::set_ttl_secs`]（内存里那份）。
+    /// 执行体（`desktop_tool`）**不读盘**，只读内存 —— 「改档位当次生效」靠壳那一次写入。
+    ///
+    /// ## 写入只有一个入口
+    ///
+    /// `set_desktop_activity_ttl_secs` 那个 IPC 命令（壳侧）。前端不许自己拼一份 `Preferences`
+    /// 再 `write_preferences` —— 同 `mcp_attach_ttl_secs` 那条判据。
+    #[serde(
+        default,
+        rename = "desktopActivityTtlSecs",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_desktop_activity_ttl_lenient"
+    )]
+    pub desktop_activity_ttl_secs: Option<u64>,
+
     /// ⭐ **消息附件（盘上 blob）保留多少天**（#1678 C2）—— 单位是**天**，不是秒。
     ///
     /// ## 语义
@@ -386,6 +414,23 @@ where
     let raw = Option::<serde_json::Value>::deserialize(d)?;
     Ok(match raw {
         Some(serde_json::Value::Number(n)) => n.as_u64(),
+        _ => None,
+    })
+}
+
+/// 宽进地读 `desktopActivityTtlSecs`：**不在五档里的一律归 `None`**（= 缺省 30），不报错（#1688）。
+///
+/// 判据同 [`de_ttl_secs_lenient`]：整份文件一次性反序列化，一个字段坏掉会连累所有设置。
+/// ⚠️ 不把 `"10"`（字符串）/ 负数 / 小数猜成档位 —— 那是在猜用户意图。
+fn de_desktop_activity_ttl_lenient<'de, D>(d: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match raw {
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .filter(|v| crate::desktop_activity::TTL_OPTIONS.contains(v)),
         _ => None,
     })
 }
@@ -779,6 +824,72 @@ mod tests {
             p.data_pro.is_none(),
             "缺键 ⇒ None（区分「没动过」和「动过但都关」）"
         );
+    }
+
+    // ═══════════ #1688：电脑操控活跃检测阈值 ═══════════
+
+    /// 落盘名必须是 `desktopActivityTtlSecs`，读得回来；缺键 ⇒ `None`（= 缺省 30）。
+    #[test]
+    fn 桌面活跃阈值_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("desktop-activity-ttl");
+        let root = dir.path();
+
+        let p = Preferences {
+            desktop_activity_ttl_secs: Some(20),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"desktopActivityTtlSecs\"") && text.contains("20"),
+            "落盘名错了：{text}"
+        );
+        assert!(
+            !text.contains("desktop_activity_ttl_secs"),
+            "落盘漏成 snake_case：{text}"
+        );
+
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(back.desktop_activity_ttl_secs, Some(20));
+    }
+
+    /// 垃圾值 **宽进**：不在五档里的归 `None`（缺省 30），而且**不拖垮其它设置**。
+    #[test]
+    fn 桌面活跃阈值_垃圾值归缺省不报错() {
+        let dir = tmp_root("desktop-activity-ttl-junk");
+        let root = dir.path();
+        for junk in ["7", "\"10\"", "-5", "1.5", "999", "null", "{}"] {
+            std::fs::write(
+                path(root),
+                format!(r#"{{"desktopActivityTtlSecs":{junk},"submitMode":"send"}}"#),
+            )
+            .unwrap();
+            let p = load(root).unwrap().unwrap();
+            assert_eq!(
+                p.desktop_activity_ttl_secs, None,
+                "垃圾值 {junk} ⇒ None（缺省 30）"
+            );
+            assert_eq!(
+                p.submit_mode.as_deref(),
+                Some("send"),
+                "别的设置照常读得回来"
+            );
+        }
+    }
+
+    /// 五档全部合法（跟 `desktop_activity::TTL_OPTIONS` 是对表）。
+    #[test]
+    fn 桌面活跃阈值_五档全合法() {
+        for s in crate::desktop_activity::TTL_OPTIONS {
+            let dir = tmp_root(&format!("desktop-activity-ok-{s}"));
+            let root = dir.path();
+            std::fs::write(path(root), format!(r#"{{"desktopActivityTtlSecs":{s}}}"#)).unwrap();
+            assert_eq!(
+                load(root).unwrap().unwrap().desktop_activity_ttl_secs,
+                Some(s)
+            );
+        }
     }
 
     // ═══════════ #1135：MCP attach TTL ═══════════

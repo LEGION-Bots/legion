@@ -42,6 +42,10 @@
     THRESHOLD_PRESETS,
     thresholdIndex,
   } from "$lib/presence/format";
+  import {
+    DEFAULT_DESKTOP_ACTIVITY_TTL,
+    DESKTOP_ACTIVITY_TTL_OPTIONS,
+  } from "$lib/desktop-activity/activity";
 
   const presence = getUserPresenceStore();
 
@@ -72,12 +76,21 @@
    */
   let mailKeepErr = $state<string | null>(null);
 
+  /**
+   * 电脑操控活跃检测的阈值（秒）—— #1688。
+   *
+   * ⚠️ 真值在 `preferences.json`（落盘名 `desktopActivityTtlSecs`）；消费侧是
+   * Rust 内存里那份（`set_desktop_activity_ttl_secs` 写完盘顺手写内存）⇒ 改完**当次生效**。
+   */
+  let desktopTtl = $state<number>(DEFAULT_DESKTOP_ACTIVITY_TTL);
+
   onMount(() => {
     void (async () => {
       // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
       const prefs = await ipc.call("readPreferences", {}).catch(() => null);
       attachTtl = prefs?.mcpAttachTtlSecs ?? null;
       mailKeepDays = prefs?.mailAttachKeepDays ?? null;
+      desktopTtl = prefs?.desktopActivityTtlSecs ?? DEFAULT_DESKTOP_ACTIVITY_TTL;
     })();
   });
 
@@ -94,6 +107,11 @@
     } catch (e) {
       mailKeepErr = e instanceof Error ? e.message : String(e);
     }
+  }
+
+  /** 改阈值 —— 返回值是**落盘后的实际值**，直接用它回写显示。 */
+  async function pickDesktopTtl(secs: number): Promise<void> {
+    desktopTtl = await ipc.call("setDesktopActivityTtlSecs", { secs });
   }
 
   /** 附件档位文案：`0` 走「永不清理」，其余是「N 天」。 */
@@ -295,6 +313,49 @@
             data-testid="mail-keep-days-err">{t().settings.mailKeepSaveFailed(mailKeepErr)}</span
           >
         {/if}
+      </div>
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ⭐ 电脑操控活跃检测（#1688）—— 顶部那条指示条多久没动静就收起。
+
+    ⚠️ 五档离散（跟 Rust 的 `TTL_OPTIONS` 一致：5/10/20/30/60）。
+    ⚠️ 改完**当次生效**（这一个入口写盘 + 写内存）—— 跟上面两条不一样，不承诺「稍后」。
+    ⚠️ 5 秒那一档是验收必需（同在场阈值第一档 10 秒的判据）。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="desktop-activity-ttl-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().desktopActivity.settingsSection}</span>
+        <span class="text-muted-foreground text-xs">{t().desktopActivity.settingsSectionHint}</span>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-muted-foreground text-xs">{t().desktopActivity.settingsLabel}</span>
+        <ToggleGroup.Root
+          type="single"
+          value={String(desktopTtl)}
+          onValueChange={(v) => v && void pickDesktopTtl(Number(v))}
+          spacing={2}
+          class="grid w-full grid-cols-5 gap-2.5 rounded-none"
+          data-testid="desktop-activity-ttl-cards"
+        >
+          {#each DESKTOP_ACTIVITY_TTL_OPTIONS as secs (secs)}
+            <ToggleGroup.Item
+              value={String(secs)}
+              data-ttl-secs={secs}
+              class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+            >
+              <span class="text-[12px] font-medium whitespace-normal">
+                {t().desktopActivity.seconds.replace("{n}", String(secs))}
+              </span>
+            </ToggleGroup.Item>
+          {/each}
+        </ToggleGroup.Root>
+        <span class="text-muted-foreground text-[11.5px] leading-snug">
+          {t().desktopActivity.settingsHint}
+        </span>
       </div>
     </Card.Content>
   </Card.Root>

@@ -113,6 +113,12 @@ pub mod skill_shelf;
 pub mod db;
 pub mod paths;
 
+/// ⭐ **电脑操控活跃检测** —— 两个 deadline 的共享时间戳（#1688）。
+///
+/// 判据：**壳（鼠标钩子 / 轮询）+ 执行体（`legion_desktop` 的拒门）两边都要读写同一张表**，
+/// 住在任何一边都会让另一边够不着 —— 这一层是中立的。
+pub mod desktop_activity;
+
 /// ⭐ **spawn 地基** —— PATH 分层 + 孤儿回收（issue #200）。
 ///
 /// 判据：**这是所有 spawn 点共用的地基，不是某个消费者的私事。**

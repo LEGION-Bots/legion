@@ -3240,6 +3240,37 @@ export const zh = {
     close: "关闭",
   },
 
+
+  /** ⭐ 电脑操控活跃检测（#1688）—— 顶部指示条 + 设置·通用 那一行 */
+  desktopActivity: {
+    /** 设置行 —— 卡片标题 */
+    settingsSection: "电脑操控活跃检测",
+    settingsSectionHint:
+      "agent 操控本机时，顶部那条指示多久没动静就收起；你动鼠标接管后，多久自动把操控还回去。",
+    settingsLabel: "多久没动静就收起",
+    settingsHint: "改完立即生效。5 秒适合验收；30 秒是默认。",
+    /** 档位文案（秒） */
+    seconds: "{n} 秒",
+
+    /** 指示条 —— 蓝 = agent 在操控 */
+    blue: "Agent 正在操控你的电脑",
+    /** 指示条 —— 绿 = 用户接管 */
+    green: "你正在操控电脑",
+    /** hover 展开的「谁 + 还剩几秒」—— 蓝 */
+    moreBlue: "· {agent} · {n} 秒后自动收起",
+    /** hover 展开的「谁 + 还剩几秒」—— 绿 */
+    moreGreen: "· {agent} 已让位 · {n} 秒后自动归还",
+    /** 绿条上的「继续」按钮 title */
+    resumeTitle: "继续（把操控还给 Agent）",
+    /** 「×」按钮 title */
+    cancelTitle: "取消控制（立刻停掉 Agent）",
+
+    /** 发给 agent 的系统消息（origin: "system" ⇒ 不进用户气泡） */
+    msgUserTookOver: "用户正在操控电脑 —— 桌面工具调用在用户归还前会被拒绝，别重试。",
+    msgUserReturned: "用户已归还操控 —— 可以继续用桌面工具了。",
+    msgUserCancelled: "用户取消了你的操控。",
+  },
+
 };
 
 /** ⭐ 消息契约：其它语言必须是这个形状（结构 + 值类型，值本身可以不同） */

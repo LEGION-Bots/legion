@@ -1,6 +1,7 @@
 {
   "src/lib/components/ChatMessage.svelte": 1,
   "src/lib/components/ChatPane.svelte": 3,
+  "src/lib/components/DesktopActivityIsland.svelte": 2,
   "src/lib/components/DocViewer.svelte": 5,
   "src/lib/components/ElapsedProbe.svelte": 1,
   "src/lib/components/LoginPage.svelte": 2,
