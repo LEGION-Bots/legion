@@ -204,30 +204,35 @@ fn no_token_is_401() {
 /// ⭐ 绑**这张网卡的 IP**（不是 0.0.0.0，也不是 127.0.0.1）—— 真的能听、能连、能收。
 ///
 /// 判据：Gitea / runner 在**别的机器**上，只能打到 LAN IP。
-/// 这条在本机有非 loopback 网卡时才跑；没有就跳过（**不算过**，打印 skip）。
+///
+/// ⚠️ **opt-in**：只有显式设了 `WEBHOOK_TEST_BIND_IP=<网卡 IP>`（真机验收时用，
+/// 如 `WEBHOOK_TEST_BIND_IP=192.168.0.8`）才跑；没设就打印 skip 直接 return。
+///
+/// 为什么不再「自己拿默认路由那张网卡的 IP 来 listen」（#1697）：Windows 上
+/// 程序 listen 一个非回环地址、又没有现成的防火墙规则 ⇒ 系统弹「Windows 安全
+/// 中心」的允许访问框，人不在就挂着；测试 exe 每次重编 hash 都变，旧规则匹配
+/// 不上又弹一次（本机积了 16 条 Allow 规则，CI 的 windows job 也弹过）。
+/// 绑 `127.0.0.1` 的那几条（`cfg()` 里 `bind: "127.0.0.1"`）不弹。
+///
+/// 代价：无人值守 / CI 不再自动验「绑 LAN IP 真能听」这一条 —— 这是有意的：
+/// 让「跑测试」不再变成「得有人在 Windows 桌面前点一下允许」。
 #[test]
 fn binds_to_this_machines_lan_ip_when_it_has_one() {
-    // 指定要绑的 IP（真机验收时用：`WEBHOOK_TEST_BIND_IP=192.168.0.8`）
-    let ip: std::net::IpAddr = match std::env::var("WEBHOOK_TEST_BIND_IP") {
-        Ok(s) if !s.trim().is_empty() => s
-            .trim()
-            .parse()
-            .expect("WEBHOOK_TEST_BIND_IP 得是 IP 字面量"),
+    let raw = match std::env::var("WEBHOOK_TEST_BIND_IP") {
+        Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => {
-            // 用一个不出包的 UDP connect 让内核告诉我们「走默认路由用哪个源 IP」
-            let sock = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-            if sock.connect("8.8.8.8:80").is_err() {
-                eprintln!("[skip] 这台机器没有默认路由 —— 跳过 LAN 绑定测试");
-                return;
-            }
-            sock.local_addr().unwrap().ip()
+            eprintln!(
+                "[skip] 没设 WEBHOOK_TEST_BIND_IP —— 跳过 LAN 绑定测试（Windows 上绑非回环地址会弹防火墙框，#1697）"
+            );
+            return;
         }
     };
+    let ip: std::net::IpAddr = raw.parse().expect("WEBHOOK_TEST_BIND_IP 得是 IP 字面量");
     if ip.is_loopback() || ip.is_unspecified() {
-        eprintln!("[skip] 拿不到非 loopback 的网卡 IP（{ip}）—— 跳过");
+        eprintln!("[skip] WEBHOOK_TEST_BIND_IP={ip} 是 loopback / 未指定地址 —— 这条要的是网卡 IP");
         return;
     }
-    eprintln!("[info] 绑的 LAN IP = {ip}（指定 IP 用 WEBHOOK_TEST_BIND_IP）");
+    eprintln!("[info] 绑的 LAN IP = {ip}");
     ensure_profile("zg");
     let db = fresh_db();
     let cfg = WebhookConfig {
