@@ -809,6 +809,31 @@ export const en: Messages = {
     navAbout: "About legion",
     /* Open-source licenses (#1587) — reads the bundled THIRD-PARTY-NOTICES.md */
     navLicenses: "Open-source licenses",
+
+    /* ⭐ Webhook receiver (#1534) — Gitea / CI POST here → mail inbox */
+    navWebhook: "Webhook receiver",
+    webhookSection: "Webhook receiver endpoint",
+    webhookSectionHint:
+      "Gitea / CI POST an event to /api/webhook and it lands in the recipients' inbox as a message",
+    webhookRunning: "Listening:",
+    webhookNotRunning: "Not listening",
+    webhookBindLabel: "Listen address (IP)",
+    webhookBindHint:
+      "One IP only (e.g. 192.168.0.8). 0.0.0.0 is rejected — that's every interface; 127.0.0.1 is this machine only.",
+    webhookPortLabel: "Port",
+    webhookLoopbackHint:
+      "Bound to loopback (127.0.0.1) only — if Gitea / the runner live on another machine, put this machine's NIC IP above.",
+    webhookTokenLabel: "Authorization header token",
+    webhookTokenHint:
+      "In Gitea's auth header field put `Authorization: Bearer <token>` (or the token alone). After rotating, update it in Gitea.",
+    webhookRotate: "Rotate",
+    webhookMutedLabel: "Mute list",
+    webhookMutedPlaceholder: "zg, ade@legion.local",
+    webhookMutedHint:
+      "Comma separated; matching recipients are skipped (agent id or full address). One built-in rule: the trigger's own agent is never notified.",
+    webhookUnparsedMuted: "Ignored entries (typo)",
+    webhookSave: "Save & apply",
+    webhookSaved: "Saved",
     licensesLoading: "Loading open-source licenses…",
     licensesFailedTitle: "Could not load the open-source licenses",
     licensesFailedHint: "This list ships with the installer (licenses/THIRD-PARTY-NOTICES.md). It is missing if the install is incomplete.",

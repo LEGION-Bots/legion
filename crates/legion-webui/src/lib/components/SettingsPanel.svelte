@@ -38,6 +38,7 @@
   import AboutSection from "$lib/components/settings/AboutSection.svelte";
   import FeedbackSection from "$lib/components/settings/FeedbackSection.svelte";
   import LicensesSection from "$lib/components/settings/LicensesSection.svelte";
+  import WebhookSection from "$lib/components/settings/WebhookSection.svelte";
 
   import {
     User as IconAccount,
@@ -57,6 +58,8 @@
     MessageSquare as IconFeedback,
     /* ⭐ 开源许可（#1587）—— `Scale` 是天平，法律/许可那个意象。 */
     Scale as IconLicenses,
+    /* ⭐ webhook 接收端点（#1534）—— `Webhook` 就是那个意象。 */
+    Webhook as IconWebhook,
   } from "@lucide/svelte";
 
   /**
@@ -79,7 +82,9 @@
     /* ⭐ 反馈（#1234 / #1557）—— 一个表单 → `POST /api/v0/feedback`。 */
     | "feedback"
     /* ⭐ 开源许可（#1587）—— 放最末：关于之后，同属「关于这个应用」的纯展示。 */
-    | "licenses";
+    | "licenses"
+    /* ⭐ webhook 接收端点（#1534）—— 外部系统（Gitea / CI）推事件进来的入口。 */
+    | "webhook";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -117,6 +122,8 @@
     { id: "about", label: () => t().settings.navAbout, icon: IconAbout },
     /* ⭐ 开源许可（#1587）—— 关于的下一格：随包分发的第三方许可清单，纯展示。 */
     { id: "licenses", label: () => t().settings.navLicenses, icon: IconLicenses },
+    /* ⭐ webhook 接收端点（#1534）—— 放在许可之后：它是「接外部」的入口，不是常改的偏好。 */
+    { id: "webhook", label: () => t().settings.navWebhook, icon: IconWebhook },
   ];
 
   /**
@@ -433,6 +440,8 @@
             <FeedbackSection />
           {:else if activeSection === "licenses"}
             <LicensesSection />
+          {:else if activeSection === "webhook"}
+            <WebhookSection />
           {:else}
             <GeneralSection />
           {/if}

@@ -140,6 +140,8 @@ pub mod usage_trace;
 pub mod vision_tool;
 pub mod watchdog_probe;
 pub mod watchdog_tool;
+/// ⭐ **webhook → 传呼的落信那一步**（#1534）—— `Inbound` → `legion_mail::post::post`。
+pub mod webhook_inbox;
 pub mod websearch_tool;
 pub mod workbench_refresh;
 pub mod workbench_tool;

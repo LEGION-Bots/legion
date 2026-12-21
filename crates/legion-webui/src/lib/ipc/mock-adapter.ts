@@ -1043,6 +1043,63 @@ export const mockHandlers: MockHandlers = {
     delete (globalThis as { __DESKTOP_ACTIVITY__?: unknown }).__DESKTOP_ACTIVITY__;
   },
 
+  /**
+   * ⭐ webhook 端点读数（#1534）—— 快通道里只存内存。
+   *
+   * 默认是「没启用、绑 127.0.0.1、没在听」。可以在控制台设
+   * `globalThis.__WEBHOOK_STATUS__` 摆一个在听的状态。
+   */
+  webhookStatus: async () => {
+    const g = globalThis as { __WEBHOOK_STATUS__?: unknown };
+    if (g.__WEBHOOK_STATUS__) return g.__WEBHOOK_STATUS__ as never;
+    return {
+      enabled: false,
+      bind: "127.0.0.1",
+      port: 18990,
+      token: "0".repeat(32),
+      muted: [],
+      running: false,
+      address: null,
+      url: null,
+      lastError: null,
+      loopbackOnly: true,
+      unparsedMuted: [],
+    } as never;
+  },
+
+  webhookSave: async ({ config }) => {
+    const view = config as {
+      enabled: boolean;
+      bind: string;
+      port: number;
+      token: string;
+      muted: string[];
+    };
+    const g = globalThis as { __WEBHOOK_STATUS__?: unknown };
+    const status = {
+      ...view,
+      running: view.enabled,
+      address: view.enabled ? `${view.bind}:${view.port}` : null,
+      url: view.enabled ? `http://${view.bind}:${view.port}/api/webhook` : null,
+      lastError: null,
+      loopbackOnly: view.bind === "127.0.0.1" || view.bind === "::1",
+      unparsedMuted: [],
+    };
+    g.__WEBHOOK_STATUS__ = status;
+    return status as never;
+  },
+
+  webhookRotateToken: async () => {
+    const g = globalThis as { __WEBHOOK_STATUS__?: Record<string, unknown> };
+    const cur = (g.__WEBHOOK_STATUS__ ?? { enabled: false, bind: "127.0.0.1", port: 18990, muted: [] }) as Record<
+      string,
+      unknown
+    >;
+    cur.token = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+    g.__WEBHOOK_STATUS__ = cur;
+    return cur as never;
+  },
+
   userPresenceState: async () => {
     type G = {
       __USER_MOCK_PRESENCE__?: {

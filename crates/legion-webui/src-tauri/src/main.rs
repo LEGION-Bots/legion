@@ -2724,6 +2724,13 @@ mod video_cmds;
 // ⚠️ 它跟 `agent_cmds::start_weixin_loops` 是一对：那个负责**用** token
 //    （进程启动时的装配），这个负责**拿** token（用户扫码）。两件事的失败
 //    形态完全不同，混在一起会让「登录失败」和「adapter 起不来」共用一条日志。
+/// ⭐ **webhook 接收端点**（#1534）—— Gitea / CI POST 进来 → 传呼 inbox。
+///
+/// ⚠️ 它是个**独立 listener**（不是 `local_server` 的一部分）：
+/// `local_server` 只绑 127.0.0.1，而 Gitea / runner 在别的机器上。
+/// 业务全在 `legion_core::webhook` + `legion_ides::webhook_inbox`，
+/// 这里只做「启动时起一次 + IPC 转发」。
+mod webhook_cmds;
 mod weixin_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
@@ -3890,6 +3897,15 @@ fn main() {
             // ⭐ 电脑操控活跃检测（#1688）：把阈值读进内存 + 挂全局鼠标钩子。
             //    ⚠️ 得在窗口起来之后：钩子那条线程要一个消息循环（它自己起了一个）。
             desktop_activity_cmds::init();
+            // ⭐ webhook 接收端点（#1534）—— 读 `~/.legion/webhook.json`；
+            //    `enabled` 才起 listener（默认不启用，也不默认露 LAN）。
+            {
+                use tauri::Manager as _;
+                match app.state::<TodoDb>().arc() {
+                    Ok(db) => webhook_cmds::init(db, &app.state::<webhook_cmds::WebhookState>()),
+                    Err(e) => eprintln!("[webhook] 持久化层不可用，webhook 没起：{e}"),
+                }
+            }
             /*
              * ⭐ 系统托盘（2026-12-12）—— 必须在主窗口建好之后：
              *    图标的左键事件要能立刻找到 label=main 的窗口。
@@ -3994,6 +4010,8 @@ fn main() {
             // ⚠️ **跟上面 `mcp_auth` 里那份是同一个**（见字段注释：连点幂等靠它）
             auth: auth.clone(),
         })
+        // ⭐ webhook 接收端点（#1534）—— 配置 + 跑着的 listener（- 启动时按配置起）
+        .manage(webhook_cmds::WebhookState::default())
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
         //    但**不让整个 app 起不来**（用户还能用别的功能，且能看到日志）。
@@ -4191,6 +4209,10 @@ fn main() {
             desktop_activity_cmds::desktop_activity_status,
             desktop_activity_cmds::desktop_activity_resume,
             desktop_activity_cmds::desktop_activity_cancel,
+            // ⭐ webhook 接收端点（#1534）—— 读状态 / 存配置并生效 / 轮换 token
+            webhook_cmds::webhook_status,
+            webhook_cmds::webhook_save,
+            webhook_cmds::webhook_rotate_token,
             // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
             //
             // ⚠️ 四条命令**都在这里**是故意的：它们构成一个完整的「配置面」。
