@@ -182,7 +182,7 @@ app.connect();                                   // View 发起 ui/initialize
    - [ ] 对话里让用户/自己调一次入口工具：右栏自动打开并显示结果；再调一次 ⇒ 界面刷新。
    - [ ] 界面上的按钮调 `callServerTool`：数据回来了、界面变了。
    - [ ] `required` 非空 / 回 isError 的情况：看到空态或错误页 + 「帮帮我」按钮；点它 ⇒ 对话出现用户消息 ⇒ agent 调工具 ⇒ 右栏变正常。
-   - [ ] `getHostCapabilities()` 里没有的能力（`message`、`sampling`、`viewState`）不要依赖（`updateModelContext` 是有的）。
+   - [ ] `getHostCapabilities()` 里没有的能力（`sampling`、`viewState`）不要依赖；有的：`updateModelContext`（六种 modality）、`logging`、`message`（**只 text 块**，其余 modality 没声明）。
    - [ ] 打包版（Tauri 真机）上再点一次——dev 与真机的沙箱不一样。
 
 ## 8. 坑表（真踩过的）

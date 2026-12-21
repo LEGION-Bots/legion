@@ -59,6 +59,10 @@ import {
   sandboxProxyUrl,
   toolErrorOf,
   toolInfoOf,
+  VIEW_LOG_MAX_CHARS,
+  VIEW_LOG_PER_WINDOW,
+  VIEW_LOG_WINDOW_MS,
+  viewLogLevel,
   wantFrameBorder,
   watchContainerSize,
 } from "./host";
@@ -1029,5 +1033,127 @@ describe("#1668 后续 —— update-model-context：所有 modality 都落盘�
     expect(Object.keys(caps!.updateModelContext!).sort()).toEqual(
       ["audio", "image", "resource", "resourceLink", "structuredContent", "text"].sort(),
     );
+  });
+});
+
+/**
+ * ⭐⭐ #1677：`hostCapabilities` 补 `message` / `logging` 两个声明。
+ *
+ * 两件事必须分开验（这是本单的全部要点）：
+ *   ① 声明**在** —— 守规矩的 View（先查 `getHostCapabilities()?.message`）才会发；
+ *   ② 声明里的每个 modality 都有**真实消费者** —— 没消费的别声明（假承诺）。
+ */
+describe("#1677 —— hostCapabilities：message / logging", () => {
+  const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
+  const noStyles = {} as McpUiStyles;
+
+  beforeEach(() => {
+    h.call.mockReset();
+    h.call.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("声明：logging 在，message 在且**只有 text**（onmessage 的 textOf 只取 text 块）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    const caps = bridge.getCapabilities();
+    expect(caps.logging).toEqual({});
+    expect(caps.message).toBeTruthy();
+    expect(Object.keys(caps.message!)).toEqual(["text"]);
+  });
+
+  it("守规矩的 View：先查 getHostCapabilities().message → 有 ⇒ 发 → 进 message 事件", async () => {
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    if (bridge.getCapabilities().message) {
+      await bridge.onmessage!(
+        { role: "user", content: [{ type: "text", text: "Hello from debug app!" }] },
+        {} as never,
+      );
+    }
+    expect(events.filter((e) => e.type === "message")).toEqual([
+      { type: "message", role: "user", text: "Hello from debug app!" },
+    ]);
+  });
+
+  it("logging：拆开 level / logger / data，面板与宿主日志都写了", () => {
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    bridge.onloggingmessage!({ level: "warning", logger: "debug-app", data: { step: 3 } });
+    const line = events.find(
+      (e): e is Extract<HostEvent, { type: "log" }> => e.type === "log" && e.text.includes("View 日志"),
+    );
+    expect(line?.text).toContain("[warning] debug-app");
+    expect(line?.text).toContain('{"step":3}');
+    // 宿主日志：走 logWrite（前端日志的单一出口）
+    expect(h.call).toHaveBeenCalledWith("logWrite", {
+      level: "warn",
+      msg: expect.stringContaining("View 日志"),
+      fields: expect.objectContaining({
+        viewLevel: "warning",
+        viewLogger: "debug-app",
+        data: '{"step":3}',
+        truncated: false,
+      }),
+    });
+    // 不进对话、不进模型上下文
+    expect(events.filter((e) => e.type === "message" || e.type === "context")).toEqual([]);
+  });
+
+  it("data 超长被截断并注明原长（不可信 HTML 不能把一条日志变几十 KB）", () => {
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    const big = "x".repeat(VIEW_LOG_MAX_CHARS + 50);
+    bridge.onloggingmessage!({ level: "info", data: big });
+    const line = events.find(
+      (e): e is Extract<HostEvent, { type: "log" }> => e.type === "log" && e.text.includes("View 日志"),
+    );
+    expect(line?.text).toContain(`截断，原 ${big.length} 字符`);
+    expect(line!.text.length).toBeLessThan(VIEW_LOG_MAX_CHARS + 200);
+  });
+
+  it("限流：窗口内最多记 VIEW_LOG_PER_WINDOW 条，超出的只计数；翻篇后补一条「丢弃 N 条」", () => {
+    vi.useFakeTimers();
+    const events: HostEvent[] = [];
+    const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
+    const logs = () =>
+      events.filter((e): e is Extract<HostEvent, { type: "log" }> => e.type === "log").map((e) => e.text);
+    for (let i = 0; i < VIEW_LOG_PER_WINDOW + 5; i++) {
+      bridge.onloggingmessage!({ level: "info", data: i });
+    }
+    expect(logs().filter((t) => t.includes("View 日志 ["))).toHaveLength(VIEW_LOG_PER_WINDOW);
+    expect(logs().some((t) => t.includes("丢弃"))).toBe(false);
+    // 下一个窗口的第一条：先把上个窗口丢的 5 条汇总出来
+    vi.advanceTimersByTime(VIEW_LOG_WINDOW_MS);
+    bridge.onloggingmessage!({ level: "info", data: "next-window" });
+    const after = logs();
+    expect(after.some((t) => t.includes("丢弃了上个窗口的 5 条"))).toBe(true);
+    expect(after.some((t) => t.includes("next-window"))).toBe(true);
+    // 宿主日志里只有 20 条 view log，没有被洪水灌满
+    expect(h.call.mock.calls.filter((c) => c[0] === "logWrite")).toHaveLength(VIEW_LOG_PER_WINDOW + 1);
+  });
+
+  it("level 非法 / 缺字段都不抛（不可信 View：类型可能不对）", () => {
+    const bridge = createBridge(conn, () => {}, "1.0.0", "dock", noStyles);
+    expect(() =>
+      bridge.onloggingmessage!({ level: 123 as never, logger: null as never, data: undefined }),
+    ).not.toThrow();
+  });
+});
+
+describe("#1677 —— viewLogLevel 真值表（MCP 8 档 → 前端 logger 5 档）", () => {
+  it("critical / alert / emergency → error；warning → warn；debug → debug；info / notice / 认不出 → info", () => {
+    expect(viewLogLevel("emergency")).toBe("error");
+    expect(viewLogLevel("alert")).toBe("error");
+    expect(viewLogLevel("critical")).toBe("error");
+    expect(viewLogLevel("error")).toBe("error");
+    expect(viewLogLevel("warning")).toBe("warn");
+    expect(viewLogLevel("debug")).toBe("debug");
+    expect(viewLogLevel("info")).toBe("info");
+    expect(viewLogLevel("notice")).toBe("info");
+    expect(viewLogLevel(undefined)).toBe("info");
+    expect(viewLogLevel("something-else")).toBe("info");
   });
 });

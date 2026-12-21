@@ -164,12 +164,12 @@ View 请求 inline / pip 也回 `fullscreen`（规范允许「实际生效的模
 
 | 通道 | 落点（`createBridge`） | 做什么 / 不接会怎样 |
 |---|---|---|
-| `ui/message` | `bridge.onmessage` | host 发出 `message` 事件（`role` / `text`）—— **⚠️ 下一跳在 main 上断了，见下** |
+| `ui/message` | `bridge.onmessage` | host 发出 `message` 事件（`role` / `text`）→ `workbench/say` → 进对话（#1640）。`hostCapabilities.message` **只声明 `{ text: {} }`**：`textOf` 只取 text 块，别声明没消费的 modality（#1677）|
 | `ui/update-model-context` | `bridge.onupdatemodelcontext` | `contextTextOf` 拼快照文本：六种 modality 全声明（text / structuredContent / image / audio / resource / resourceLink）。二进制一律**落盘写文字路径**（`![工作台图片](/abs/path)`、`工作台音频：/abs/path`、`工作台资源 <uri>：…`、`工作台资源链接：<uri>（name）`），`text` 原样、`structuredContent` → JSON；读不出内容**不覆盖**旧快照。→ `workbench/context` → `setWorkbenchContext` → 后端 per-agent 快照 → 下一轮 `<perception>`（#1668） |
 | `tools/call` | `bridge.oncalltool` | 先 `appCallable(visibility)` 拒 ⇒ 抛错回 View（JSON-RPC error），**不调** server；过了才 `ipc.call("callMcpTool")`，结果原样回 |
 | `ui/open-link` | `bridge.onopenlink` | `openLinkDecision`：**只放 https**、拒 userinfo、拒非法 URL；拒时回 `{isError:true}`，**不** `window.open` |
 | `ui/request-display-mode` | `bridge.onrequestdisplaymode` | 一律回 `{mode: "fullscreen"}`（「面」说了算）|
-| `ui/notifications/logging-message` | `bridge.onloggingmessage` | 记 log（给人看，不进对话）|
+| `notifications/message`（`app.sendLog`）| `bridge.onloggingmessage` | `hostCapabilities.logging: {}` 已声明（#1677）。拆开 `level` / `logger` / `data` **两个落点**：面板（`emit log`）+ 宿主日志（`$lib/logger` → `logWrite` → `~/.legion/logs` 的 jsonl；release 下 LogWriter 只落 Warn 及以下，所以 View 的 warning/error 落盘、info 只在 dev 落盘）。硬上限：单条 data 序列化后 500 字符（超出截断并注明原长）；每 10s 最多 20 条，超出的只计数、下个窗口开头补一条「丢弃 N 条」。**不进对话、不进模型上下文** |
 | `ui/notifications/size-changed` | `bridge.addEventListener("sizechange")` | 记 `contentSize`（只供调试看）|
 
 > ✅ **2026-12-20 已修**：`#1640`（前半截，把 `setHostEventHandler` 接回 `wireEvents`）+ `#1668`（后半截，快照进下一轮 prompt）+ `#1668` 后续（六种 modality 全收、二进制落盘写路径）。
