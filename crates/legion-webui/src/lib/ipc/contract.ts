@@ -2608,6 +2608,58 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **电脑操控活跃检测的阈值**（秒，#1688）。
+   *
+   * 五档：5 / 10 / 20 / 30 / 60。两个 deadline（`agentDeadline` / `userDeadline`）都用它。
+   *
+   * # 生效时机
+   *
+   * **当次生效**：这个命令除了落盘，还把新值写进内存里那份 TTL
+   * （`legion_core::desktop_activity::set_ttl_secs`）—— 执行体（`desktop_tool` 的拒门）
+   * 不读盘、只读内存。
+   *
+   * # 非法档位直接报错
+   *
+   * 不在五档里 ⇒ `Err`（不静默夹到最近档）。
+   *
+   * @returns 落盘后的实际值（秒）。前端拿它回写显示，不自己猜。
+   */
+  setDesktopActivityTtlSecs: {
+    args: { secs: number };
+    result: number;
+  };
+
+  /**
+   * ⭐ 电脑操控活跃检测的读数（#1688）—— 顶部那条指示条**轮询**它。
+   *
+   * 两个 deadline 的剩余毫秒 + 阈值 + 谁在操控。>
+   * 前端拿 `ttlSecs` 当分母算进度，本地按 rAF 递减（不靠轮询频率画动画）。
+   *
+   * ⚠️ 这是**读**，不改任何时间戳。
+   */
+  desktopActivityStatus: {
+    args: Record<string, never>;
+    result: {
+      agentId: string | null;
+      ttlSecs: number;
+      agentRemainingMs: number;
+      userRemainingMs: number;
+    };
+  };
+
+  /** 用户点绿条上的「继续」⇒ 清 `userDeadline`（下一个 tick 就回蓝）。 */
+  desktopActivityResume: {
+    args: Record<string, never>;
+    result: void;
+  };
+
+  /** 用户点「×」⇒ 两个 deadline 都清，条立刻消失（`agentAbort` 另行叫）。 */
+  desktopActivityCancel: {
+    args: Record<string, never>;
+    result: void;
+  };
+
+  /**
    * 读回在场状态 —— **badge 和设置页自检行的唯一数据源**。
    *
    * # ⚠️⚠️ 前端不许自己算
@@ -5077,6 +5129,16 @@ export type PreferencesFile = {
    * ⚠️ 落盘键名是 `mailAttachKeepDays`（camelCase）—— 同 `mcpAttachTtlSecs`。
    */
   mailAttachKeepDays?: number | null;
+
+  /**
+   * ⭐ **电脑操控活跃检测的阈值**（秒，#1688）—— 顶部指示条多久没动静就收起。
+   *
+   * 五档：5 / 10 / 20 / 30 / 60；缺键 / null ⇒ **30 秒**（Rust 的 `DEFAULT_TTL_SECS`）。
+   *
+   * ⚠️ 落盘键名是 `desktopActivityTtlSecs`（camelCase）—— 同 `mcpAttachTtlSecs`。
+   * ⚠️ 写入只走 `setDesktopActivityTtlSecs`（一个入口：写盘 + 写内存）。
+   */
+  desktopActivityTtlSecs?: number | null;
 
   /**
    * ⭐ **头像显示偏好**（2026-11-12，煊定）—— 五个开关。

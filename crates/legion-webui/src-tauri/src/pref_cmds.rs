@@ -159,6 +159,95 @@ fn apply_mail_attach_keep_days(
     Ok(prefs.mail_attach_keep_days)
 }
 
+/// ⭐ **电脑操控活跃检测的阈值**（`desktopActivityTtlSecs`，#1688）。
+///
+/// 跟 `set_mcp_attach_ttl_secs` 同一条路子（一个入口、`load` 失败就拒绝写入），多一步：
+/// **写进内存里那一份**（`legion_core::desktop_activity::set_ttl_secs`）——
+/// 执行体（`desktop_tool` 的拒门）不读盘、只读内存 ⇒ 「改档位当次生效」全靠这一次写入。
+///
+/// ⚠️ 只认五档（`TTL_OPTIONS`）：传别的值直接拒（不静默夹到最近档）。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**（秒）。前端拿它回写显示，不自己猜。
+#[tauri::command]
+pub fn set_desktop_activity_ttl_secs(secs: u64) -> Result<u64, String> {
+    apply_desktop_activity_ttl_secs(&data_root(), secs)
+}
+
+/// `set_desktop_activity_ttl_secs` 的实体 —— 抽出来为了能用临时目录单测。
+fn apply_desktop_activity_ttl_secs(root: &std::path::Path, secs: u64) -> Result<u64, String> {
+    if !legion_core::desktop_activity::TTL_OPTIONS.contains(&secs) {
+        return Err(format!(
+            "不是合法档位：{secs}（只有 5 / 10 / 20 / 30 / 60 秒）"
+        ));
+    }
+    let mut prefs = match preferences::load(root) {
+        Ok(Some(p)) => p,
+        // 文件不存在 / 空 —— 新装或用户从没改过任何设置，从默认起步是安全的
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    prefs.desktop_activity_ttl_secs = Some(secs);
+    preferences::save(root, &prefs)?;
+    // ⚠️ 落盘成功后才写内存 —— 反了就会出现「界面显示改了、其实没存下」。
+    legion_core::desktop_activity::set_ttl_secs(secs);
+    Ok(secs)
+}
+
+#[cfg(test)]
+mod desktop_activity_ttl_ipc_tests {
+    use super::apply_desktop_activity_ttl_secs;
+    use legion_core::preferences;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("legion-pref-dact-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 返回值 = 落盘后的实际值；而且**内存里那份 TTL 也改了**（当次生效）。
+    #[test]
+    fn 写了盘也写了内存() {
+        let root = tmp_root("ok");
+        assert_eq!(apply_desktop_activity_ttl_secs(&root, 10).unwrap(), 10);
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .desktop_activity_ttl_secs,
+            Some(10)
+        );
+        assert_eq!(
+            legion_core::desktop_activity::ttl_secs(),
+            10,
+            "没写内存 ⇒ 改档位不是当次生效"
+        );
+        legion_core::desktop_activity::set_ttl_secs(
+            legion_core::desktop_activity::DEFAULT_TTL_SECS,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 不在五档里的值直接拒（不静默夹到最近档），也不改盘。
+    #[test]
+    fn 非法档位拒掉() {
+        let root = tmp_root("bad");
+        let err = apply_desktop_activity_ttl_secs(&root, 7).unwrap_err();
+        assert!(err.contains("不是合法档位"), "{err}");
+        assert!(
+            preferences::load(&root).unwrap().is_none(),
+            "拒了就不该写盘"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(test)]
 mod mail_keep_days_ipc_tests {
     use super::apply_mail_attach_keep_days;

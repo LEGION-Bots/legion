@@ -985,6 +985,64 @@ export const mockHandlers: MockHandlers = {
     return days;
   },
 
+  /**
+   * 快通道里的「电脑操控活跃检测阈值」（#1688）—— 跟上面一样**只存内存**。
+   * ⚠️ 只认五档（跟 Rust `TTL_OPTIONS` 同一条规矩）：别的值直接拒。
+   */
+  setDesktopActivityTtlSecs: async ({ secs }) => {
+    if (![5, 10, 20, 30, 60].includes(secs)) {
+      throw new Error(`不是合法档位：${secs}（只有 5 / 10 / 20 / 30 / 60 秒）`);
+    }
+    (globalThis as { __DESKTOP_ACTIVITY_TTL__?: number }).__DESKTOP_ACTIVITY_TTL__ = secs;
+    return secs;
+  },
+
+  /**
+   * 电脑操控活跃检测的读数（#1688）。
+   *
+   * 快通道里没人调 desktop ⇒ 两个 remaining 都是 0（条不显示）。
+   * 要摆蓝/绿态就在控制台设 `globalThis.__DESKTOP_ACTIVITY__`：
+   * `{ agentId: "yan", ttlSecs: 30, agentRemainingMs: 20000, userRemainingMs: 0 }`。
+   */
+  desktopActivityStatus: async () => {
+    type G = {
+      __DESKTOP_ACTIVITY__?: {
+        agentId: string | null;
+        ttlSecs: number;
+        agentRemainingMs: number;
+        userRemainingMs: number;
+      };
+    };
+    const g = globalThis as G;
+    return (
+      g.__DESKTOP_ACTIVITY__ ?? {
+        agentId: null,
+        ttlSecs: 30,
+        agentRemainingMs: 0,
+        userRemainingMs: 0,
+      }
+    );
+  },
+
+  /** 点「继续」⇒ 清掉快通道里那份 userRemaining（没有就什么都不做）。 */
+  desktopActivityResume: async () => {
+    type G = {
+      __DESKTOP_ACTIVITY__?: {
+        agentId: string | null;
+        ttlSecs: number;
+        agentRemainingMs: number;
+        userRemainingMs: number;
+      };
+    };
+    const g = globalThis as G;
+    if (g.__DESKTOP_ACTIVITY__) g.__DESKTOP_ACTIVITY__.userRemainingMs = 0;
+  },
+
+  /** 点「×」⇒ 快通道里那份整个清掉（条直接消失）。 */
+  desktopActivityCancel: async () => {
+    delete (globalThis as { __DESKTOP_ACTIVITY__?: unknown }).__DESKTOP_ACTIVITY__;
+  },
+
   userPresenceState: async () => {
     type G = {
       __USER_MOCK_PRESENCE__?: {

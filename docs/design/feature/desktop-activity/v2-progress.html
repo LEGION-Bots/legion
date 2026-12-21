@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>电脑操控活跃检测 · v2 · 倒计时指示两方案</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v2 · 电脑操控活跃检测 —— 倒计时指示：两种方案（2026-12-21）· issue #1688
+
+  v1 是整稿（岛的形状、deadline 模型、判据、落地清单全在 v1-island.html）。
+  **v2 只改一件事：那条「还剩多久」怎么画。**
+
+  煊提了两个：
+
+    A  整岛当 progressbar —— 一层半透前景，宽 = 剩余比例
+    B  保持 v1 的底边细线，线改成品牌色琥珀（--primary）
+
+  ## ⚠️ 实测（WCAG 算的，② 有表）
+
+  · B（琥珀）**亮度对比不达标** —— --primary 对岛底只有 1.1:1，两种主题都是：
+        light  --primary #9c6400 on --info #1a6f9c  = 1.12
+        dark   --primary #f5a524 on --info #8fc6e0  = 1.10
+    靠色相还辨得出那条黄线，但它跟岛底**同亮**（浅色主题的 --primary 是深棕，
+    深色主题的是亮橙，正好各自跟岛底一个深浅）⇒ 细线一缩就糊。
+    非文本对比 WCAG 要 3:1；「换另一档琥珀」也只有 2.6–2.7:1，仍不够。
+  · v1 那条 fg@45% 细线本身也只有 2.37 / 2.8 : 1 —— 也不达标。
+    线看不清的真因是 45% 透明度，不是颜色。
+  · A 的代价：半透层在字下面 ⇒ 浅色主题叠到 12% 就把白字压到 4.37（AA 要 4.5）。
+    深色起点高（10.7），叠 22% 还有 6.76。⇒ k 要按主题给（浅 ≤10% / 深可到 22%）。
+
+  ⇒ 加了 B′：底线用 --isl-fg 实色（= 字色，5.5 / 10.7）。
+
+  ## Al（煊：「我的意思是 bg 浅蓝，前景进度深蓝」）—— 浅底 + 深填充
+
+  底 = #a8d8ec（浅蓝），进度 = #1a6f9c（--info 深档），宽 = 剩余比例。
+    字(深)/底 9.49 · 白/填充 5.53 · 填充/底 3.61 ✓（绿：#a6dbb8 / #1e7a44，9.32 / 5.35 / 3.43）
+  ⚠ 字跨两块底 → 单一字色必挂一边（深字压填充 3.58 ✗、白字压底 1.53 ✗）
+    ⇒ 叠「反色内容层」：同一份内容再做一份全白，clip-path 按 --p 裁到填充区。
+  备选（不做反色层）：fill 抬到 #2f7fa8（中蓝）+ 字纯黑 → 4.7 / 13.7，但 fill 就没那么深了。
+
+  ## Ar（上一版）—— 暗轨 + 亮填充
+
+  煊：方案 A，但「进度前景亮点，bg 暗点」。
+
+  做法：岛固定深底（不跟主题翻），填充 = 状态色 +8% 白，宽 = 剩余比例，字白。
+    底 / 填充                白字/底   白字/填充   填充/底
+    blue  #05161f / #2c7ba4   18.40     4.69        3.92
+    green #06180e / #308553   18.34     4.56        4.02
+  ⚠ 填充亮不上去：白字压在填充上，蓝 +12% 白 = 4.37（AA 要 4.5）⇒ 只能 +8%。
+  ⚠ 深色主题下深轨跟 app 背景几乎同亮（#061c27 vs #0a0a0a = 1.13:1）⇒ 靠 inset ring（白 14%）撑边。
+
+  ## 这一版要煊挑的
+
+  倒计时指示：**Al（浅底 + 深填充）** 定稿？（右上角可切 Al / Ar / A / B′ / B / v1）
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --radius: .625rem;
+    /* ⭐ 以下 token 抄自 crates/legion-webui/src/tailwind.css 与 app.css，不另造一套 */
+    --background: light-dark(oklch(1 0 0), oklch(.145 0 0));
+    --foreground: light-dark(oklch(.145 0 0), oklch(.985 0 0));
+    --card: light-dark(oklch(1 0 0), oklch(.205 0 0));
+    --muted: light-dark(oklch(.97 0 0), oklch(.269 0 0));
+    --muted-foreground: light-dark(oklch(.556 0 0), oklch(.708 0 0));
+    --border: light-dark(oklch(.922 0 0), oklch(1 0 0 / 10%));
+    --sidebar: light-dark(oklch(.985 0 0), oklch(.205 0 0));
+    --info: light-dark(#1a6f9c, #8fc6e0);
+    --ok: light-dark(#1e7a44, #6fae86);
+    --primary: light-dark(#9c6400, #f5a524);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"]  { color-scheme: dark; }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font: 14px/1.65 ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+
+  /* ───────── 文档外壳 ───────── */
+  .topbar {
+    position: sticky; top: 0; z-index: 100;
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 20px;
+    background: color-mix(in oklab, var(--background) 88%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar .brand { font-weight: 600; font-size: 13px; letter-spacing: .02em; }
+  .topbar .sp { flex: 1; }
+  .topbar label { font-size: 12px; color: var(--muted-foreground); display: flex; align-items: center; gap: 6px; }
+  .topbar select, .topbar button {
+    font: inherit; font-size: 12px; color: var(--foreground);
+    background: var(--muted); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px 10px; cursor: pointer;
+  }
+  .doc { max-width: 1020px; margin: 0 auto; padding: 28px 24px 80px; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -.01em; }
+  h2 { font-size: 16px; margin: 44px 0 10px; padding-top: 18px; border-top: 1px solid var(--border); }
+  .lede { color: var(--muted-foreground); margin: 0 0 8px; }
+  code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .92em;
+         background: var(--muted); padding: 1px 5px; border-radius: 5px; }
+  .note { font-size: 12.5px; color: var(--muted-foreground); }
+
+  /* ───────── 假 app 壳（灵动岛的背景） ───────── */
+  .stage {
+    position: relative;
+    margin: 16px 0 10px;
+  }
+  .appmock {
+    display: flex; height: 380px; overflow: hidden;
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card);
+  }
+  .am-side {
+    width: 168px; flex: none; padding: 12px 10px;
+    background: var(--sidebar); border-right: 1px solid var(--border);
+    font-size: 12px; color: var(--muted-foreground);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .am-brand { font-weight: 700; letter-spacing: .12em; color: var(--foreground); padding: 2px 6px 10px; font-size: 11px; }
+  .am-row { padding: 5px 8px; border-radius: 7px; }
+  .am-row.on { background: var(--muted); color: var(--foreground); font-weight: 600; }
+  .am-gap { height: 10px; }
+  .am-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .am-tabs {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted-foreground);
+  }
+  .am-tab { padding: 3px 8px; border-radius: 6px; display: flex; gap: 6px; align-items: center; }
+  .am-tab.on { background: var(--muted); color: var(--foreground); }
+  .am-body { flex: 1; display: flex; min-height: 0; }
+  .am-chat { flex: 1; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+  .am-bub { max-width: 78%; padding: 7px 11px; border-radius: 12px; background: var(--muted); }
+  .am-bub.me { align-self: flex-end; background: color-mix(in oklab, var(--primary) 22%, transparent); }
+  .am-right { width: 38%; flex: none; border-left: 1px solid var(--border); padding: 14px; }
+  .am-ghost { height: 8px; border-radius: 4px; background: var(--muted); margin-bottom: 8px; }
+
+  /* ═════════ 灵动岛 ═════════ */
+  .island-slot {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 60; display: flex; justify-content: center;
+    pointer-events: none;            /* 只有岛自己接收事件，其余透传给底下的界面 */
+  }
+  .island {
+    --isl-bg: var(--info);
+    --isl-fg: var(--background);
+    position: relative;
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 36px; padding: 0 6px 0 7px;
+    border-radius: 999px;
+    background: var(--isl-bg); color: var(--isl-fg);
+    font: 500 12.5px/1 ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+    letter-spacing: .01em; white-space: nowrap; overflow: hidden;
+    pointer-events: auto;
+    box-shadow:
+      0 10px 24px -12px color-mix(in oklab, var(--isl-bg) 75%, transparent),
+      0 2px 8px -2px oklch(0 0 0 / .26),
+      inset 0 0 0 1px color-mix(in oklab, var(--isl-fg) 14%, transparent);
+    /* 入场 / 收起 */
+    opacity: 0; transform: scale(.9) translateY(-6px);
+    transition:
+      opacity .18s ease,
+      transform .28s cubic-bezier(.2, .9, .3, 1.1),
+      background-color .3s ease, color .3s ease;
+  }
+  .island.on { opacity: 1; transform: none; }
+  .island[data-mode="green"] { --isl-bg: var(--ok); }
+
+  .isl-ic {
+    flex: none; display: grid; place-items: center;
+    width: 22px; height: 22px; border-radius: 999px;
+    background: color-mix(in oklab, var(--isl-fg) 16%, transparent);
+  }
+  .isl-ic svg { width: 13px; height: 13px; display: none; }
+  .island[data-mode="blue"]  .ic-bot  { display: block; }
+  .island[data-mode="green"] .ic-user { display: block; }
+
+  .isl-more {
+    display: inline-block; max-width: 0; opacity: 0; overflow: hidden;
+    font-weight: 400; font-size: 12px;
+    transition: max-width .22s ease, opacity .16s ease;
+  }
+  .island:hover .isl-more { max-width: 260px; opacity: .82; }
+
+  .isl-acts { display: flex; align-items: center; gap: 2px; }
+  .isl-btn {
+    display: grid; place-items: center;
+    width: 24px; height: 24px; padding: 0; border: 0;
+    border-radius: 999px; background: transparent; color: inherit;
+    opacity: .85; cursor: pointer;
+    transition: background-color .15s ease, opacity .15s ease;
+  }
+  .isl-btn:hover { background: color-mix(in oklab, var(--isl-fg) 18%, transparent); opacity: 1; }
+  .isl-btn:focus-visible { outline: 2px solid var(--isl-fg); outline-offset: 1px; }
+  .isl-btn svg { width: 13px; height: 13px; }
+  .isl-btn.resume { display: none; }
+  .island[data-mode="green"] .isl-btn.resume { display: grid; }
+
+  /* 底边 2px 倒计时细线：宽 = 剩余比例 */
+  .isl-bar {
+    position: absolute; left: 0; bottom: 0; height: 2px;
+    width: calc(var(--p, 0) * 100%);
+    background: color-mix(in oklab, var(--isl-fg) 45%, transparent);
+  }
+
+  /* ───────── 控制台 + 日志 ───────── */
+  .controls { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+  .ctl-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ctl {
+    font: inherit; font-size: 12.5px; color: var(--foreground);
+    background: var(--muted); border: 1px solid var(--border);
+    border-radius: 9px; padding: 6px 11px; cursor: pointer;
+  }
+  .ctl:hover { border-color: var(--muted-foreground); }
+  .ctl.primary { background: var(--foreground); color: var(--background); border-color: transparent; }
+  .log {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px;
+    background: var(--muted); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 10px; height: 168px; overflow: auto; line-height: 1.7;
+  }
+  .log .ln { display: flex; gap: 8px; }
+  .log .t { color: var(--muted-foreground); flex: none; width: 46px; text-align: right; }
+  .log .k { flex: none; width: 34px; text-align: center; border-radius: 4px; font-size: 10.5px; }
+  .log .k.blue  { background: color-mix(in oklab, var(--info) 24%, transparent); }
+  .log .k.green { background: color-mix(in oklab, var(--ok) 26%, transparent); }
+  .log .k.bad   { background: color-mix(in oklab, #c0392b 22%, transparent); }
+  .log .k.mute  { color: var(--muted-foreground); }
+
+  /* ───────── 三态静态对照 ───────── */
+  .states { display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 0 4px; }
+  .state-card {
+    flex: 1 1 280px; min-width: 260px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 18px 12px 12px; border: 1px solid var(--border); border-radius: 12px;
+    background: var(--muted);
+  }
+  .state-card .island { pointer-events: none; }
+  .state-cap { font-size: 12px; color: var(--muted-foreground); text-align: center; }
+  .state-card .hint { font-size: 11px; color: var(--muted-foreground); opacity: .8; }
+
+  /* ───────── 表格 ───────── */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 10px 0; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted-foreground); font-weight: 600; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
+  .sw.info { background: light-dark(#1a6f9c, #8fc6e0); }
+  .sw.ok   { background: light-dark(#1e7a44, #6fae86); }
+
+  .judge { display: flex; gap: 12px; margin: 10px 0; }
+  .judge-n {
+    flex: none; width: 24px; height: 24px; border-radius: 999px; display: grid; place-items: center;
+    background: var(--muted); font-size: 12px; color: var(--muted-foreground);
+  }
+  .judge-body { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .judge-body b { font-weight: 600; }
+  .judge-body span { color: var(--muted-foreground); }
+
+  /* 设置行小样 */
+  .setcard {
+    border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    display: flex; flex-direction: column; gap: 12px; background: var(--card); max-width: 560px;
+  }
+  .settitle { font-size: 13px; }
+  .sethint { font-size: 12px; color: var(--muted-foreground); }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .seg button {
+    font: inherit; font-size: 12px; font-weight: 500; color: var(--foreground);
+    background: var(--muted); border: 0; border-radius: 10px; padding: 10px;
+    cursor: pointer;
+  }
+  .seg button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--muted-foreground); }
+
+  /* ═════════ v2：倒计时指示（data-proto 切换）═════════ */
+  .island .isl-fill { display: none; }
+  .island[data-proto="A"] .isl-fill {
+    display: block; position: absolute; left: 0; top: 0; bottom: 0;
+    width: calc(var(--p, 0) * 100%);
+    background: color-mix(in oklab, var(--isl-fg) var(--k, 10%), transparent);
+    pointer-events: none;
+  }
+  .island[data-proto="A"] .isl-bar { display: none; }
+  .island[data-proto="A"] .isl-ic,
+  .island[data-proto="A"] .isl-text,
+  .island[data-proto="A"] .isl-more,
+  .island[data-proto="A"] .isl-acts { position: relative; z-index: 1; }
+
+  .island[data-proto="B"]  .isl-bar { background: var(--primary); height: 3px; }
+  .island[data-proto="B2"] .isl-bar { background: var(--isl-fg); height: 2px; }
+  .island[data-proto="v1"] .isl-bar { background: color-mix(in oklab, var(--isl-fg) 45%, transparent); }
+
+  /* ═════════ Ar：颜色反转 —— 暗轨 + 亮填充（煊：进度前景亮点，bg 暗点）═════════
+     两种主题同一套（岛是「灵动岛」，固定深底，不跟主题翻）
+         底 / 填充                白字/底      白字/填充     填充/底
+     blue  #05161f / #2c7ba4     18.40  ✓     4.69  ✓      3.92  ✓
+     green #06180e / #308553     18.34  ✓     4.56  ✓      4.02  ✓
+     ↑ 填充 = 状态色 +8% 白（--info / --ok 是 light 档 #1a6f9c / #1e7a44）；
+       底 = 状态色压暗 80%。**填充不能再亮**：再亮白字就掉出 AA（蓝 +12% 白 → 4.37）。 */
+  .island[data-proto="Ar"] { --isl-bg: var(--isl-track); --isl-fg: #ffffff; }
+  .island[data-proto="Ar"][data-mode="blue"]  { --isl-track: #05161f; --isl-fill: #2c7ba4; }
+  .island[data-proto="Ar"][data-mode="green"] { --isl-track: #06180e; --isl-fill: #308553; }
+  .island[data-proto="Ar"] .isl-fill {
+    display: block; position: absolute; left: 0; top: 0; bottom: 0;
+    width: calc(var(--p, 0) * 100%);
+    background: var(--isl-fill);
+    pointer-events: none;
+  }
+  .island[data-proto="Ar"] .isl-bar { display: none; }
+  .island[data-proto="Ar"] .isl-ic,
+  .island[data-proto="Ar"] .isl-text,
+  .island[data-proto="Ar"] .isl-more,
+  .island[data-proto="Ar"] .isl-acts { position: relative; z-index: 1; }
+
+  /* ═════════ Al：浅蓝底 + 深蓝进度（煊：bg 浅蓝、前景进度深蓝）═════════
+     两种主题同一套配色（岛不跟主题翻）：
+        底 / 填充                  字(深)/底    白/填充    填充/底
+     blue  #a8d8ec / #1a6f9c        9.49 ✓     5.53 ✓     3.61 ✓
+     green #a6dbb8 / #1e7a44        9.32 ✓     5.35 ✓     3.43 ✓
+
+     ⚠ 字跨两块底 ⇒ **单一字色走不通**：深字压填充 3.58 ✗（#0a2c3e on #1a6f9c），
+       白字压底 1.53 ✗。⇒ 叠一层「反色内容层」.isl-ovl：同一份内容再做一份、
+       全白，clip-path 按 --p 裁到填充区（clip 的 % 就是岛宽 ⇒ 纯 CSS，不用量像素）。
+     ⚠ 所以 Al 的 DOM 是两套内容：真内容（深色，永远完整）+ 反色层（白，裁到填充区）。 */
+  .island[data-proto="Al"] { --isl-bg: var(--isl-track); --isl-fg: #0a2c3e; }
+  .island[data-proto="Al"][data-mode="blue"]  { --isl-track: #a8d8ec; --isl-fill: #1a6f9c; }
+  .island[data-proto="Al"][data-mode="green"] { --isl-track: #a6dbb8; --isl-fill: #1e7a44; }
+  .island[data-proto="Al"] .isl-fill {
+    display: block; position: absolute; left: 0; top: 0; bottom: 0;
+    width: calc(var(--p, 0) * 100%);
+    background: var(--isl-fill);
+    pointer-events: none;
+  }
+  .island[data-proto="Al"] .isl-bar { display: none; }
+  .island[data-proto="Al"] .isl-ic,
+  .island[data-proto="Al"] .isl-text,
+  .island[data-proto="Al"] .isl-more,
+  .island[data-proto="Al"] .isl-acts { position: relative; z-index: 1; }
+
+  /* 反色层：默认藏；Al 才出现，只露填充区那一段 */
+  .island .isl-ovl { display: none; }
+  .island[data-proto="Al"] .isl-ovl {
+    position: absolute; inset: 0; z-index: 2;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 0 6px 0 7px;              /* 跟岛本身一样 ⇒ 两层逐字对齐 */
+    color: #fff;
+    pointer-events: none;
+    clip-path: inset(0 calc(100% - var(--p, 0) * 100%) 0 0);
+  }
+  .island[data-proto="Al"] .isl-ovl .isl-ic {
+    background: color-mix(in oklab, #fff 20%, transparent);
+  }
+
+  /* 演示控制条里的下拉 / 滑块 */
+  .ctl-row select, .ctl-row input[type=range] {
+    font: inherit; font-size: 12px; color: var(--foreground);
+    background: var(--muted); border: 1px solid var(--border);
+    border-radius: 8px; padding: 3px 8px;
+  }
+  .ctl-row input[type=range] { padding: 0; width: 110px; }
+
+  /* ② 并排卡片 */
+  .pcard { align-items: stretch; gap: 6px; }
+  .pcard-head { display: flex; flex-direction: column; gap: 2px; text-align: left; width: 100%; }
+  .pcard-head b { font-size: 12.5px; }
+  .pcard-head span { font-size: 11px; color: var(--muted-foreground); }
+  .prow { display: flex; align-items: center; gap: 8px; }
+  .plab { flex: none; width: 40px; text-align: right; font-size: 11px; color: var(--muted-foreground); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .island, .isl-more, .isl-btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <span class="brand">legion · 设计稿 · 电脑操控活跃检测 v2</span>
+  <span class="sp"></span>
+  <label>方案
+    <select id="protoSel">
+      <option value="Al" selected>Al · 浅底 + 深填充（煊要的）</option>
+      <option value="Ar">Ar · 反转（暗轨 + 亮填充）</option>
+      <option value="A">A · 整岛半透</option>
+      <option value="B2">B′ · 底线字色实线</option>
+      <option value="B">B · 底线琥珀</option>
+      <option value="v1">v1 · 底线 fg@45%</option>
+    </select>
+  </label>
+  <label>k
+    <input id="kSel" type="range" min="4" max="22" step="2" value="10">
+    <b id="kShow">10</b>%
+  </label>
+  <label>阈值 T
+    <select id="tSel">
+      <option value="5" selected>5s</option>
+      <option value="10">10s</option>
+      <option value="20">20s</option>
+      <option value="30">30s</option>
+      <option value="60">60s</option>
+    </select>
+  </label>
+  <button id="themeBtn" type="button">切到浅色</button>
+</div>
+
+<div class="doc">
+
+  <h1>电脑操控活跃检测 · v2 —— 倒计时指示：Al / Ar / A / B′ / B / v1</h1>
+  <p class="lede">
+    岛的形状、两个 deadline 的模型、判据与落地清单都照 <code>v1-island.html</code>。
+    <b>这一版只改「还剩多久」怎么画</b>：右上角可切 <b>Al（浅蓝底 + 深蓝进度 —— 煊要的）</b> / Ar（暗轨 + 亮填充）/ A（整岛半透）/ B′（底线字色实线）/ B（底线琥珀）/ v1（原样）。
+  </p>
+
+  <!-- ═══════════ ① 可交互 demo ═══════════ -->
+  <h2>① 真跑一遍：两个 deadline 互相顶</h2>
+  <p class="note">
+    下面的按钮就是在模拟两边发生的事：中间那条岛是真的在跑 <code>agentDeadline</code> / <code>userDeadline</code> 两个时间戳的判定。
+    <b>鼠标移到岛上看 hover 展开。</b>
+  </p>
+
+  <div class="stage">
+    <div class="appmock">
+      <aside class="am-side">
+        <div class="am-brand">LEGION</div>
+        <div class="am-row">工作台</div>
+        <div class="am-row">我的待办</div>
+        <div class="am-row">我的日程</div>
+        <div class="am-gap"></div>
+        <div class="am-row on">YAN·砚</div>
+        <div class="am-row">阿呆</div>
+        <div class="am-row">ER·迹</div>
+      </aside>
+      <div class="am-main">
+        <div class="am-tabs">
+          <span class="am-tab on">设计稿评审.pdf</span>
+          <span class="am-tab">新标签页</span>
+          <span class="am-tab">+</span>
+        </div>
+        <div class="am-body">
+          <div class="am-chat">
+            <div class="am-bub me">帮我把这个窗口里的按钮点一下</div>
+            <div class="am-bub">好，我调一下桌面工具。</div>
+            <div class="am-ghost" style="width: 56%"></div>
+            <div class="am-ghost" style="width: 38%"></div>
+          </div>
+          <div class="am-right">
+            <div class="am-ghost" style="width: 72%"></div>
+            <div class="am-ghost" style="width: 88%"></div>
+            <div class="am-ghost" style="width: 62%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 灵动岛本体 -->
+    <div class="island-slot">
+      <div class="island" id="isl" data-mode="blue" data-proto="Al" aria-live="polite">
+        <span class="isl-fill"></span>
+        <span class="isl-ic" aria-hidden="true">
+          <svg class="ic-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/>
+            <path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>
+          </svg>
+          <svg class="ic-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"/>
+          </svg>
+        </span>
+        <span class="isl-text" id="islText">Agent 正在操控你的电脑</span>
+        <span class="isl-more" id="islMore"></span>
+        <span class="isl-acts">
+          <button class="isl-btn resume" id="btnResume" type="button" title="继续（把操控还给 Agent）" aria-label="继续（把操控还给 Agent）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="6 3 20 12 6 21 6 3"/>
+            </svg>
+          </button>
+          <button class="isl-btn cancel" id="btnCancel" type="button" title="取消控制（立刻停掉 Agent）" aria-label="取消控制">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+          </button>
+        </span>
+        <span class="isl-bar" id="islBar"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="ctl-row">
+      <button class="ctl" id="simAgent" type="button">模拟：Agent 调一次 desktop 工具</button>
+      <button class="ctl" id="simUser" type="button">模拟：你动了一下鼠标</button>
+      <button class="ctl primary" id="simAuto" type="button">自动演一遍</button>
+      <span class="note">当前 T = <b id="tShow">5</b>s · 右上角可切方案 / k / T</span>
+    </div>
+    <div class="log" id="log" aria-label="事件日志"></div>
+  </div>
+
+  <!-- ═══════════ ② 方案并排 + 实测 ═══════════ -->
+  <h2>② 六种画法并排 · 实测对比度</h2>
+  <p class="note">
+    每张卡是同一个岛在四个时刻的静态快照（满 / 一半 / 快到了 / 绿）。
+    k 是 A 的半透层浓度（右上角滑块）。
+  </p>
+  <div class="states" id="states"></div>
+
+  <table>
+    <tr><th style="width:230px">倒计时画法</th><th style="width:120px">浅色</th><th style="width:120px">深色</th><th>判读</th></tr>
+    <tr><td><b>Al · 浅蓝底 + 深蓝进度</b>（蓝）</td><td><b>5.53 / 9.49</b> ✓</td><td><b>5.53 / 9.49</b> ✓</td><td>两种主题同一套。字分两段：压在填充上白 <b>5.53</b>（vs #1a6f9c）· 压在底上深 <b>9.49</b>（vs #a8d8ec）；填充 vs 底 <b>3.61</b> ✓。绿 #a6dbb8/#1e7a44 = 5.35 / 9.32 / 3.43</td></tr>
+    <tr><td>Al · 单一字色（不做反色层）</td><td>3.58 ✗</td><td>3.58 ✗</td><td>深字压填充不到 4.5；白字压浅底 1.53 ✗ ⇒ 字必须分两色</td></tr>
+    <tr><td>Al 单色字的退路：fill 抬到 #2f7fa8 + 字 #000</td><td>4.70 ✓</td><td>4.70 ✓</td><td>能过 AA，但 fill 只能算「中蓝」；填充/底 3.19 也刚过线</td></tr>
+    <tr><td><b>Ar · 反转（暗轨 + 亮填充）</b></td><td><b>4.69</b> ✓</td><td><b>4.69</b> ✓</td><td>白字压填充上；白字压底上 18.4；填充 vs 底 3.92 ≥ 3:1 ✓。两种主题同一套配色</td></tr>
+    <tr><td>Ar · 填充再亮一点（+12% 白）</td><td>4.37 ✗</td><td>4.37 ✗</td><td>白字掉出 AA ⇒ 填充最亮就停在 +8%</td></tr>
+    <tr><td><b>A · 整岛半透</b> k=10%</td><td><b>4.55</b> ✓</td><td><b>8.73</b> ✓</td><td>刚过 AA 线（4.5），没余量</td></tr>
+    <tr><td>A · k=12%</td><td>4.37 ✗</td><td>8.34 ✓</td><td>浅色掉下 AA</td></tr>
+    <tr><td>A · k=16%</td><td>4.03 ✗</td><td>7.70 ✓</td><td>同上</td></tr>
+    <tr><td>A · k=22%</td><td>3.57 ✗</td><td>6.76 ✓</td><td>深色富余多，浅色早就不行了</td></tr>
+    <tr><td><b>B · 底线琥珀</b>（<code>--primary</code>）</td><td><b>1.12</b> ✗</td><td><b>1.10</b> ✗</td><td>亮度对比不达标（非文本要 3:1）。色相不同 ⇒ 近看还辨得出黄线，但它跟岛底<b>同亮</b>（浅色 <code>--primary</code> 是深棕 #9c6400、深色是亮橙 #f5a524）—— 线一细一缩就糊</td></tr>
+    <tr><td>B · 另一档琥珀</td><td>2.71 ✗</td><td>2.67 ✗</td><td>两档对调也到不了 3:1</td></tr>
+    <tr><td>v1 · 底线 fg@45%（原样）</td><td>2.37 ✗</td><td>2.80 ✗</td><td>看不清的真因：45% 透明度，不是颜色</td></tr>
+    <tr><td><b>B′ · 底线 fg 实色</b></td><td><b>5.53</b> ✓</td><td><b>10.67</b> ✓</td><td>跟字同色，永远够</td></tr>
+  </table>
+  <p class="note">
+    测的是「字 on 岛」（A 的 k 是 p=100% 时最差的那一瞬；线是 on 岛底）。
+    绿色那半同理，还会更紧一点：<code>--ok</code> 浅色 #1e7a44 配白字 5.35 → A 的 k=8% 就只剩 4.56，k=12% 到 4.24；
+    深色 #6fae86 配近黑字 7.61 → k=22% 仍 4.97。
+    ⇒ <b>A 要过 AA，浅色主题 k 只能 ≤8–10%</b>；深色可到 22%。
+  </p>
+
+  <table>
+    <tr><th style="width:200px">事件</th><th>结果</th></tr>
+    <tr><td>agent 调一次 desktop 工具</td><td><code>agentDeadline = now + T</code> → 蓝（如果此刻不是绿）</td></tr>
+    <tr><td>你动鼠标（<b>蓝在显示时才算</b>）</td><td><code>userDeadline = now + T</code> → 切绿 + <code>submit(system)</code>「用户正在操控电脑」</td></tr>
+    <tr><td>你持续移动</td><td>继续续 <code>userDeadline</code>，绿保持</td></tr>
+    <tr><td>你停手 T 秒</td><td>绿到期 → 回蓝（若 agent 仍活跃）+ <code>submit</code>「用户已归还操控」</td></tr>
+    <tr><td>绿时 agent 还在调 desktop</td><td><b>被拒</b>（回执「用户正在操作电脑」）—— 但这次尝试照样续 <code>agentDeadline</code></td></tr>
+    <tr><td>点 ▶ 继续</td><td>立刻回蓝 + <code>submit</code>「用户已归还操控」</td></tr>
+    <tr><td>点 ✕ 取消</td><td><code>agent_abort</code> + <code>submit</code>「用户取消了你的操控」→ 条消失</td></tr>
+  </table>
+
+  <!-- ═══════════ ③ 尺寸 / 颜色 ═══════════ -->
+  <h2>③ 尺寸 · 颜色 · 动效</h2>
+  <table>
+    <tr><th style="width:170px">项</th><th>值</th></tr>
+    <tr><td>挂载</td><td><code>position: fixed; top: 10px; left: 50%; transform: translateX(-50%)</code>；<b>不占流内高度</b>。它会浮在 tab 栏 / 聊天头<b>上面</b>，盖住中间那一段（临时浮层，本来就是「盖着提醒」）；岛外面照常能点底下的界</td></tr>
+    <tr><td>容器</td><td>不接收鼠标（<code>pointer-events: none</code>），只有岛本身 <code>auto</code> —— 岛旁边照常能点底下的界</td></tr>
+    <tr><td>尺寸</td><td>高 36px · 圆角 999px · 内边距 左 7 / 右 6 · 图标与字间距 8px</td></tr>
+    <tr><td>图标</td><td>22px 圆底（<code>fg@16%</code>），svg 13px · 蓝 = 机器人 Bot / 绿 = 指针 MousePointer2</td></tr>
+    <tr><td>文字</td><td>12.5px / 500 / <code>letter-spacing: .01em</code> · 单行不换行</td></tr>
+    <tr><td>按钮</td><td>24×24 圆 · svg 13 · hover 底 <code>fg@18%</code> · focus-visible 2px <code>fg</code> 环</td></tr>
+    <tr><td><span class="sw info"></span>蓝（Agent 在操控）</td><td>底 <code>--info</code>（浅 #1a6f9c / 深 #8fc6e0）· 字 <code>--background</code>（浅白 / 深近黑）</td></tr>
+    <tr><td><span class="sw ok"></span>绿（你在操控）</td><td>底 <code>--ok</code>（浅 #1e7a44 / 深 #6fae86）· 字 <code>--background</code></td></tr>
+    <tr><td>对比度（算过）</td><td>浅：白 on #1a6f9c = <b>5.5:1</b> · 白 on #1e7a44 = <b>5.4:1</b>；深：近黑 on #8fc6e0 = <b>10.7:1</b> · 近黑 on #6fae86 = <b>7.6:1</b>（都过 WCAG AA 4.5）</td></tr>
+    <tr><td>阴影</td><td>彩色投影（同色 75%）+ 1px 内描边 <code>fg@14%</code> —— 光晕跟状态同色</td></tr>
+    <tr><td>层级</td><td><code>z-index: 60</code>（toast 是 z-50，岛在它上面）</td></tr>
+    <tr><td>入场 / 收起</td><td>opacity 180ms + (scale .9 → 1 · translateY -6 → 0) 280ms <code>cubic-bezier(.2,.9,.3,1.1)</code></td></tr>
+    <tr><td>换色</td><td>背景 / 字色 300ms</td></tr>
+    <tr><td>倒计时</td><td>底边 2px 细线，宽 = 剩余比例（<code>--p</code>），<code>fg@45%</code></td></tr>
+    <tr><td>reduced-motion</td><td>全部动画去掉，只留显隐</td></tr>
+  </table>
+
+  <!-- ═══════════ ④ 判据 ═══════════ -->
+  <h2>④ 为什么长这样</h2>
+
+  <div class="judge"><div class="judge-n">1</div><div class="judge-body">
+    <b>纯计时器，没有状态机，不读锁。</b>
+    <span>两个时间戳（agentDeadline / userDeadline）谁大听谁的。没有「当前 holder」这种状态位 ⇒ 丢一个事件 T 秒后自己好，不会像锁那样卡死。</span>
+  </div></div>
+
+  <div class="judge"><div class="judge-n">2</div><div class="judge-body">
+    <b>绿的时候真的拒门。</b>
+    <span><code>LegionDesktopTool::call</code> 入口查 <code>now &lt; userDeadline</code> → 直接回错「用户正在操作电脑」。这样「你正在操控电脑」是字面为真，不是「我已通知它了但它在干嘛我不管」。仍然是时间戳比较，不是状态机。</span>
+  </div></div>
+
+  <div class="judge"><div class="judge-n">3</div><div class="judge-body">
+    <b>只有蓝在显示时，鼠标才算接管。</b>
+    <span>不然平时鼠标一动就给空闲 agent <code>submit</code> 一条 → 起一个 turn 白烧 token。</span>
+  </div></div>
+
+  <div class="judge"><div class="judge-n">4</div><div class="judge-body">
+    <b>✕ 是真停，▶ 是软归还。</b>
+    <span>✕ 走 <code>agent_abort</code>（引擎强制打断）；▶ 走 <code>submit</code> 系统消息（<code>Origin::Injected</code>，不进用户气泡，iter 边界就看到）。两个语义不一样，文案也跟着分开。</span>
+  </div></div>
+
+  <div class="judge"><div class="judge-n">5</div><div class="judge-body">
+    <b>手搓，不用 shadcn，也不用 sonner。</b>
+    <span>sonner 是队列 + 自动消失 + 位置写死 bottom-right（<code>App.svelte:2871</code>）；这里要的是<b>常驻、换色、带两个按钮、顶部居中</b>。形态不同，不是同一个东西。</span>
+  </div></div>
+
+  <!-- ═══════════ ⑤ 待拍板 ═══════════ -->
+  <h2>⑤ 要拍板的</h2>
+  <table>
+    <tr><th style="width:36px">#</th><th style="width:220px">取舍</th><th>我的倾向</th></tr>
+    <tr><td>1</td><td><b>倒计时指示取哪一版</b>（v2 新）</td><td>煊：<b>bg 浅蓝、前景进度深蓝</b> ⇒ <b>Al</b>。要叠一层「反色内容层」（内容是两套）—— 若嫌重，退路是 fill 抬到 #2f7fa8 + 字纯黑（单层，4.70）</td></tr>
+    <tr><td>1b</td><td>A 的 k 按主题分（浅 10% / 深 22%）</td><td>要；一个值两主题的话只能取短板 10%</td></tr>
+    <tr><td>1c</td><td>A 的半透层宽 = <b>剩余</b>（剩得多 = 淡，耗尽 = 原色）</td><td>跟 v1 的细线同向、同义；要反过来（「越耗尽越白」）也行，改一行</td></tr>
+    <tr><td>2</td><td>hover 展开「谁 + 还剩几秒」</td><td><b>留</b>：平时一句话，鼠标放上去才多出 <code>YAN·砚 · 4s 后自动收起</code>。多 agent 时才有意义</td></tr>
+    <tr><td>3</td><td>绿色那句话</td><td><b>「你正在操控电脑」</b>（主语是你）。备选：「Agent 已让位」</td></tr>
+    <tr><td>4</td><td>默认档位</td><td><b>30s</b>（10s 在 LLM 思考间隙会让蓝条一闪一闪）</td></tr>
+    <tr><td>5</td><td>「用户活动」算哪些</td><td><b>先只算鼠标</b>（<code>WH_MOUSE_LL</code>）。键盘要另挂 <code>WH_KEYBOARD_LL</code>，而且 <code>type</code> / <code>key</code> 也会产生按键</td></tr>
+    <tr><td>6</td><td>✕ 之后要不要 0.6s「已取消」过渡</td><td><b>不要</b>，直接消失</td></tr>
+  </table>
+
+  <!-- ═══════════ ⑥ 设置项 ═══════════ -->
+  <h2>⑥ 配套的设置行（设置 / 通用）</h2>
+  <p class="note">照 <code>GeneralSection.svelte</code> 的 <code>mcp-ttl-row</code> 那张卡来：<code>ToggleGroup</code> 离散档位、<code>grid-cols-3</code>。</p>
+  <div class="setcard">
+    <div>
+      <div class="settitle">电脑操控活跃检测</div>
+      <div class="sethint">Agent 操控本机时顶部那条指示多久没动静就收起；你动鼠标后多久自动把操控还回去。</div>
+    </div>
+    <div class="seg" id="seg" role="radiogroup" aria-label="电脑操控活跃检测">
+      <button type="button" aria-checked="true">5 秒</button>
+      <button type="button" aria-checked="false">10 秒</button>
+      <button type="button" aria-checked="false">20 秒</button>
+      <button type="button" aria-checked="false">30 秒</button>
+      <button type="button" aria-checked="false">60 秒</button>
+    </div>
+  </div>
+
+  <!-- ═══════════ ⑦ 落地 ═══════════ -->
+  <h2>⑦ 落地要动的东西</h2>
+  <table>
+    <tr><th style="width:200px">在哪</th><th>加什么</th></tr>
+    <tr><td><code>legion-core/src/preferences.rs</code></td><td><code>desktop_activity_ttl_secs: Option&lt;u64&gt;</code>，<code>rename = "desktopActivityTtlSecs"</code>，宽进读取（垃圾值归默认）—— 照 <code>mcp_attach_ttl_secs</code>（:281）</td></tr>
+    <tr><td><code>src-tauri/pref_cmds.rs</code></td><td><code>set_desktop_activity_ttl_secs</code>（照 <code>set_mcp_attach_ttl_secs</code> :104）+ <code>main.rs</code> invoke_handler 注册</td></tr>
+    <tr><td><code>src-tauri/</code> 新文件</td><td>全局鼠标钩子（Windows <code>WH_MOUSE_LL</code>，滤 <code>LLMHF_INJECTED</code>；macOS <code>CGEventTap</code>）→ 记 <code>userDeadline</code>；两个时间戳放壳里，<b>前端轮询一个命令</b>拿状态（如 500ms）</td></tr>
+    <tr><td><code>legion-ides/src/desktop_tool.rs</code></td><td>调 <code>call</code> 时置 <code>agentDeadline</code>；<code>now &lt; userDeadline</code> 时直接拒（<b>拒门</b>）</td></tr>
+    <tr><td><code>src/lib/ipc/contract.ts</code> + <code>mock-adapter.ts</code></td><td>读状态命令 + 写阈值命令 + <code>readPreferences</code> 的字段（照 <code>mcpAttachTtlSecs</code> :2572）</td></tr>
+    <tr><td>新组件 <code>DesktopActivityIsland.svelte</code></td><td>本稿手搓的岛（不用 shadcn）；<code>App.svelte</code> 里挂一份</td></tr>
+    <tr><td><code>src/lib/i18n/messages/zh.ts</code> + <code>en.ts</code></td><td>岛四句 + hover 两句 + 设置行三句</td></tr>
+    <tr><td><code>GeneralSection.svelte</code></td><td>「电脑操控活跃检测」卡（照 <code>mcp-ttl-row</code>）</td></tr>
+  </table>
+
+  <p class="note" style="margin-top:28px">
+    2026-12-21 · yan · 稿：<code>docs/design/feature/desktop-activity/v1-island.html</code> · issue #1688
+  </p>
+</div>
+
+<script>
+(() => {
+  // ── 状态（全部按「秒」）────────
+  let T = 5;
+  let kPct = 10;
+  let agentUntil = 0, userUntil = 0;
+  let mode = 'off';
+  const AGENT = 'YAN·砚';
+  const t0 = performance.now() / 1000;
+  const now = () => performance.now() / 1000;
+
+  const $ = (id) => document.getElementById(id);
+  const isl = $('isl');
+
+  // ── Al 的反色层：同一份内容再叠一份（全白，aria-hidden），clip 到填充区 ──
+  //    让 Al 下「字/图标在深蓝填充上变白、在浅蓝底上保持深色」不靠量像素。
+  function addInvertLayer(el) {
+    if (el.querySelector(':scope > .isl-ovl')) return;
+    const ovl = document.createElement('span');
+    ovl.className = 'isl-ovl';
+    ovl.setAttribute('aria-hidden', 'true');
+    for (const ch of [...el.children]) {
+      if (ch.classList.contains('isl-fill') || ch.classList.contains('isl-bar')) continue;
+      const c = ch.cloneNode(true);
+      c.removeAttribute('id');
+      if (c.querySelectorAll) c.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+      ovl.appendChild(c);
+    }
+    el.appendChild(ovl);
+  }
+  addInvertLayer(isl);
+
+  // ── 日志 ─────────
+  const logEl = $('log');
+  function log(kind, text) {
+    const t = (now() - t0).toFixed(1).padStart(5, ' ');
+    const k = kind.toUpperCase().slice(0, 5);
+    const div = document.createElement('div');
+    div.className = 'ln';
+    div.innerHTML = `<span class="t">${t}s</span><span class="k ${kind}">${k}</span><span></span>`;
+    div.lastChild.textContent = text;
+    logEl.appendChild(div);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // ── 判据：两个 deadline 谁晚听谁 ─────────
+  function computeMode() {
+    const n = now();
+    if (n < userUntil) return 'green';
+    if (n < agentUntil) return 'blue';
+    return 'off';
+  }
+
+  // ── 事件 ─────────
+  function agentCall() {
+    const m = computeMode();
+    if (m === 'green') {
+      agentUntil = now() + T;
+      log('bad', 'LegionDesktopTool::call → 被拒：「用户正在操作电脑」（这次尝试照样续 agentDeadline）');
+      return;
+    }
+    agentUntil = now() + T;
+    log('blue', m === 'off' ? 'desktop 工具调用 → 蓝条亮' : 'desktop 工具调用 → 蓝条续期');
+  }
+  function userMove() {
+    const m = computeMode();
+    if (m === 'off') { log('mute', '鼠标动了，但蓝条不在 → 忽略（不 submit）'); return; }
+    const wasGreen = m === 'green';
+    userUntil = now() + T;
+    log('green', wasGreen
+      ? '你继续动鼠标 → 绿续期'
+      : '你动了鼠标 → 切绿 + submit「用户正在操控电脑」');
+  }
+  function resume() {
+    if (computeMode() !== 'green') return;
+    userUntil = 0;
+    log('green', '点 ▶ 继续 → submit「用户已归还操控」→ 立刻回蓝');
+  }
+  function cancel() {
+    agentUntil = 0; userUntil = 0;
+    log('bad', '点 ✕ 取消 → agent_abort + submit「用户取消了你的操控」 → 条消失');
+  }
+
+  // ── 渲染 ─────────
+  function render() {
+    isl.classList.toggle('on', mode !== 'off');
+    if (mode === 'off') return;
+    isl.dataset.mode = mode;
+
+    const rem = Math.max(0, (mode === 'green' ? userUntil : agentUntil) - now());
+    isl.style.setProperty('--p', String(Math.min(1, rem / T)));
+    isl.style.setProperty('--k', kPct + '%');
+
+    const txt = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
+    const more = mode === 'blue'
+      ? `· ${AGENT} · ${Math.ceil(rem)}s 后自动收起`
+      : `· 已让位（${AGENT}）· ${Math.ceil(rem)}s 后自动归还`;
+    isl.querySelectorAll('.isl-text').forEach((n) => { n.textContent = txt; });
+    isl.querySelectorAll('.isl-more').forEach((n) => { n.textContent = more; });
+  }
+
+  // ── tick：判状态变化 + 更新进度 ─────────
+  function tick() {
+    const m = computeMode();
+    if (m !== mode) {
+      if (mode === 'green' && m === 'blue') log('green', '绿到期 → 回蓝 + submit「用户已归还操控」');
+      if (mode === 'green' && m === 'off')  log('green', '绿到期，agent 也没有新的调用 → 条消失');
+      if (mode === 'blue'  && m === 'off')  log('mute',  '蓝到期（T 秒没有 desktop 调用）→ 条消失');
+      if (mode === 'blue'  && m === 'green') log('green', '你动了鼠标 → 切绿 + submit「用户正在操控电脑」');
+      mode = m;
+    }
+    render();
+    requestAnimationFrame(tick);
+  }
+
+  // ── 按钮 ─────────
+  $('simAgent').addEventListener('click', () => { stopAuto(); agentCall(); });
+  $('simUser').addEventListener('click', () => { stopAuto(); userMove(); });
+  $('btnResume').addEventListener('click', () => { stopAuto(); resume(); });
+  $('btnCancel').addEventListener('click', () => { stopAuto(); cancel(); });
+
+  // ── 自动演示：按 T 的比例排一整套 ─────────
+  let autoTimers = [], autoRunning = false;
+  function stopAuto() {
+    if (autoTimers.length) { autoTimers.forEach(clearTimeout); autoTimers = []; }
+    if (autoRunning) { autoRunning = false; $('simAuto').textContent = '自动演一遍'; log('mute', '— 自动演示停止 —'); }
+  }
+  function runAuto() {
+    const savedT = T;
+    stopAuto();
+    T = Math.min(T, 5); $('tShow').textContent = T;
+    autoRunning = true;
+    $('simAuto').textContent = '停止演示';
+    log('mute', `— 自动演示开始（按 T = ${T}s 跑）—`);
+
+    const steps = [
+      [0.0, agentCall],
+      [0.4, agentCall],
+      [0.8, userMove],
+      [1.2, userMove],
+      [1.4, agentCall],
+      [1.7, agentCall],
+      [1.9, userMove],
+      [2.4, agentCall],
+    ];
+    steps.forEach(([f, fn]) => autoTimers.push(setTimeout(fn, f * T * 1000)));
+    autoTimers.push(setTimeout(() => {
+      autoTimers = [];
+      autoRunning = false;
+      $('simAuto').textContent = '自动演一遍';
+      T = savedT; $('tShow').textContent = T;
+    }, 3.4 * T * 1000 + 200));
+  }
+  $('simAuto').addEventListener('click', () => { autoRunning ? stopAuto() : runAuto(); });
+
+  // ── 阈值 ─────────
+  $('tSel').addEventListener('change', (e) => {
+    T = Number(e.target.value);
+    $('tShow').textContent = T;
+    log('mute', `阈值改成 ${T}s（两个 deadline 都按新 T 续）`);
+  });
+
+  // ── 方案 / k ─────────
+  $('protoSel').addEventListener('change', (e) => {
+    isl.dataset.proto = e.target.value;
+    log('mute', `倒计时画法 → ${e.target.value}`);
+  });
+  $('kSel').addEventListener('input', (e) => {
+    kPct = Number(e.target.value);
+    $('kShow').textContent = kPct;
+    log('mute', `半透层浓度 k = ${kPct}%（只在 A 看得到）`);
+  });
+
+  // ── 主题 ─────────
+  const root = document.documentElement;
+  let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  function paintTheme() {
+    root.dataset.theme = dark ? 'dark' : 'light';
+    $('themeBtn').textContent = dark ? '切到浅色' : '切到深色';
+  }
+  $('themeBtn').addEventListener('click', () => { dark = !dark; paintTheme(); });
+  paintTheme();
+
+  // ── ② 并排：六种画法 × 四个时刻 ─────────
+  const PROTOS = [
+    { id: 'Al', name: 'Al · 浅蓝底 + 深蓝进度', note: '煊要的 · 白/填充 5.53 · 深字/底 9.49 · 填充/底 3.61（字随边界反色）' },
+    { id: 'Ar', name: 'Ar · 反转（暗轨 + 亮填充）', note: '上一版 · 白/底 18.4 · 白/填充 4.69 · 填充/底 3.92' },
+    { id: 'A',  name: 'A · 整岛半透',           note: '半透层宽 = 剩余比例（k=10%）· 对比 4.55 / 8.73' },
+    { id: 'B2', name: 'B′ · 底线字色实线',       note: 'fg 100% · 对比 5.53 / 10.67' },
+    { id: 'B',  name: 'B · 底线琥珀（照你说的）', note: '--primary · 亮度对比 1.12 / 1.10（< 3:1）→ 靠色相看，同亮' },
+    { id: 'v1', name: 'v1 · 底线 fg@45%',        note: '原样 · 对比 2.37 / 2.80' },
+  ];
+  const wrap = $('states');
+  function miniIsland(proto, mode, p) {
+    const clone = isl.cloneNode(true);
+    clone.removeAttribute('id');
+    clone.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+    clone.classList.add('on');
+    clone.dataset.mode = mode;
+    clone.dataset.proto = proto;
+    clone.style.setProperty('--p', String(p));
+    clone.style.setProperty('--k', '10%');
+    const mtxt = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
+    clone.querySelectorAll('.isl-text').forEach((n) => { n.textContent = mtxt; });
+    clone.querySelectorAll('.isl-more').forEach((n) => { n.textContent = ''; });
+    return clone;
+  }
+  for (const pr of PROTOS) {
+    const card = document.createElement('div');
+    card.className = 'state-card pcard';
+    const head = document.createElement('div');
+    head.className = 'pcard-head';
+    const b = document.createElement('b'); b.textContent = pr.name;
+    const sp = document.createElement('span'); sp.textContent = pr.note;
+    head.appendChild(b); head.appendChild(sp);
+    card.appendChild(head);
+    const rows = [
+      ['blue', 1, '满'], ['blue', 0.55, '一半'], ['blue', 0.12, '快到了'], ['green', 0.35, '绿'],
+    ];
+    for (const [mode, p, cap] of rows) {
+      const row = document.createElement('div'); row.className = 'prow';
+      const lab = document.createElement('span'); lab.className = 'plab'; lab.textContent = cap;
+      row.appendChild(lab); row.appendChild(miniIsland(pr.id, mode, p));
+      card.appendChild(row);
+    }
+    wrap.appendChild(card);
+  }
+
+  // ── 设置行小样（只让选中的那格像被选）────────
+  const seg = $('seg');
+  seg.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    [...seg.children].forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+  });
+
+  // ── 启动 ─────────
+  isl.classList.remove('on');
+  mode = 'off';
+  log('mute', '就绪：点「模拟：Agent 调一次 desktop 工具」开始；或点「自动演一遍」。');
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

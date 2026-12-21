@@ -59,6 +59,9 @@ const EXEMPT_FILES = [
   // 页面上全是「三种状态各自的测量说明」，不进产品包。
   "elapsed-probe.ts",
   "lib/components/ElapsedProbe.svelte",
+  // 电脑操控活跃检测 probe（2026-12-21，#1688）—— 同性质：dev-only 挂载页，
+  // 页面上的中文是「按哪个按钮看哪个状态」的说明，不进产品包。
+  "desktop-activity-probe.ts",
   // 快捷键 tip 查证页（2026-11-09，#304）—— 同性质：dev-only 挂载页。
   // 为什么需要它：`use:hotkeyTip` 是 DOM action，项目**没有 jsdom**
   // ⇒ 单测跑不了；只能像 code-probe 那样在真浏览器里挂最小页面验。

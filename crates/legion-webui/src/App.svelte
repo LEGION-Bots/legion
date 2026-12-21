@@ -196,6 +196,9 @@ import { cn } from "$lib/utils.js";
   // ⭐ 全局 toast（svelte-sonner，shadcn-svelte 的 sonner 组件）—— 默认右下角
   //    （声频输入失败这种「用户面一句人话」的提示走它，不再贴输入框上方）
   import { Toaster } from "$lib/components/ui/sonner/index.js";
+  // ⭐ 电脑操控活跃检测（#1688）—— 顶部那条指示条。⚠️ 全局只能一个实例
+  //    （蓝↔绿的切换边沿靠它的 rAF 唯一一份，两个实例会发两遍消息）。
+  import DesktopActivityIsland from "$lib/components/DesktopActivityIsland.svelte";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
   const auth = getAuth();
@@ -2869,6 +2872,10 @@ const drafts = createDraftStore();
 
 <!-- ⭐ 全局 toast（svelte-sonner）—— 右下角弹。位置写死 bottom-right（默认值，显式写防漂） -->
 <Toaster position="bottom-right" />
+
+<!-- ⭐ 电脑操控活跃检测（#1688）—— 顶部居中的那条指示条（蓝 = agent 操控 / 绿 = 你接管）。
+     浮层不占流内高度；平时（两边 deadline 都过期）不渲染。 -->
+<DesktopActivityIsland />
 
 <!-- ⭐ 更新弹窗（#700 S4b）—— 全局一个实例，开关在 store 里 -->
 <UpdateDialog />

@@ -2554,6 +2554,8 @@ mod tts_cmds;
 mod schedule_notifier;
 // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）—— 跟 `todo_notifier` 同一条纪律。
 mod browser_notifier;
+// ⭐ 电脑操控活跃检测（#1688）—— 顶部指示条的壳那一半（轮询读数 + 全局鼠标钩子）。
+mod desktop_activity_cmds;
 
 /// ⭐ **组织关系（总管 / 部门）的 IPC**（#1102）。
 ///
@@ -3885,6 +3887,9 @@ fn main() {
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {
             build_main_window(app)?;
+            // ⭐ 电脑操控活跃检测（#1688）：把阈值读进内存 + 挂全局鼠标钩子。
+            //    ⚠️ 得在窗口起来之后：钩子那条线程要一个消息循环（它自己起了一个）。
+            desktop_activity_cmds::init();
             /*
              * ⭐ 系统托盘（2026-12-12）—— 必须在主窗口建好之后：
              *    图标的左键事件要能立刻找到 label=main 的窗口。
@@ -4180,6 +4185,12 @@ fn main() {
             pref_cmds::set_mcp_attach_ttl_secs,
             // ⭐ 消息附件保留天数（#1678 C2）—— 一个入口，只写盘；传呼泵在 sweep 节流点现读
             pref_cmds::set_mail_attach_keep_days,
+            // ⭐ 电脑操控活跃检测的阈值（#1688）—— 写盘 + 写内存（当次生效）
+            pref_cmds::set_desktop_activity_ttl_secs,
+            // ⭐ 电脑操控活跃检测（#1688）—— 指示条读数 + 「继续」/「×」两个动作
+            desktop_activity_cmds::desktop_activity_status,
+            desktop_activity_cmds::desktop_activity_resume,
+            desktop_activity_cmds::desktop_activity_cancel,
             // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
             //
             // ⚠️ 四条命令**都在这里**是故意的：它们构成一个完整的「配置面」。

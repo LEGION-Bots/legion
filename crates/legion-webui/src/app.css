@@ -160,6 +160,23 @@
   --info: light-dark(#1a6f9c, #8fc6e0);
   --info-bg: light-dark(rgba(26, 111, 156, 0.07), rgba(143, 198, 224, 0.08));
   --info-line: light-dark(rgba(26, 111, 156, 0.35), #2c3a45);
+  /* ⭐ 电脑操控活跃检测 · 顶部指示条（#1688）—— **固定配色，不跟主题翻**。
+     设计稿定稿 = `docs/design/feature/desktop-activity/v2-progress.html` 的 Al：
+     浅蓝底（track）+ 深蓝进度（fill）+ 字随进度边界反色（ink ⇄ on-fill）。
+
+     | | 底 track | 填充 fill | 字/底 | 白/填充 | 填充/底 |
+     |---|---|---|---|---|---|
+     | 蓝 | #a8d8ec | #1a6f9c | 9.49 | 5.53 | 3.61 |
+     | 绿 | #a6dbb8 | #1e7a44 | 9.32 | 5.35 | 3.43 |
+
+     ⚠️ 不用 light-dark()：岛是「浮在界面上的那一块」，两种主题长得一样（跟灵动岛同理）。
+     ⚠️ 填充 / 底 要 ≥ 3:1（非文本对比），否则进度边界看不清 —— 改色前先算。 */
+  --dact-track-blue: #a8d8ec;
+  --dact-fill-blue: #1a6f9c;
+  --dact-track-green: #a6dbb8;
+  --dact-fill-green: #1e7a44;
+  --dact-ink: #0a2c3e;
+  --dact-on-fill: #ffffff;
   /* "需要你注意但没到危险" —— callout 的 IMPORTANT 用（#1326）。
      ⚠️ 为什么不复用 `--brand-*`：那个是暖橘（#9c6400），跟
      `--effort-warm`（#a05c00）差不到一个档，并排时**扫不出来**。

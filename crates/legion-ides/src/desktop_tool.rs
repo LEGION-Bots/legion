@@ -36,6 +36,8 @@ use legion_core::vision::{clamp_max_side, encode_image};
 
 /// `legion_desktop` 的执行体。一个 agent 一个实例（构造时绑 session）。
 pub struct LegionDesktopTool {
+    /// 谁在用（agent id）—— #1688 的活跃检测要报「谁在操控」。
+    agent: String,
     /// computer-use cache 命名空间：`legion-<agent>`（无身份时 `legion`）。
     session: String,
     /// 最近一次 screenshot 落盘的路径 —— reflow 把它读回来给模型看。
@@ -49,6 +51,7 @@ impl LegionDesktopTool {
             None => "legion".to_string(),
         };
         Self {
+            agent: agent_id.unwrap_or("legion").to_string(),
             session,
             last_shot: Arc::new(Mutex::new(None)),
         }
@@ -66,6 +69,18 @@ impl Tool for LegionDesktopTool {
     }
 
     async fn call(&self, arguments: &str) -> Result<String> {
+        // #1688 拒门：用户接管中（`now < userDeadline`）⇒ 直接拒，**不碰桌面**。
+        //
+        // ⚠️ 无论拒不拒都先续上 agentDeadline（煊定的表：绿时被拒的尝试照样续）——
+        //    被拒说明 agent 还在跑；它一停才该收条。
+        // ⚠️ 这只是时间戳比较，不是状态机：T 秒没有鼠标活动就自己放过。
+        if legion_core::desktop_activity::note_agent_call(&self.agent) {
+            return Err(anyhow::anyhow!(
+                "用户正在操作电脑 —— 接管中，这次没有执行。\
+                 （用户停止鼠标活动、或点顶部的「继续」后，过一会儿再试。）"
+            ));
+        }
+
         let args = normalize_args(arguments, &self.session)?;
 
         let last_shot = Arc::clone(&self.last_shot);
@@ -259,6 +274,13 @@ fn dispatch(args: &serde_json::Value, last_shot: &Arc<Mutex<Option<PathBuf>>>) -
 mod tests {
     use super::*;
 
+    /// ⚠️ #1688 的拒门用**进程内全局**时间戳（`legion_core::desktop_activity`）——
+    /// 会把它打开的那条测试跟同模块里别的 `t.call(...)` 并行跑会打架 ⇒ 用这把锁岔开。
+    ///
+    /// ⚠️ 用 tokio 的锁：这两条都是 `#[tokio::test]`，锁要跨 `await` 握着——
+    /// `std::sync::MutexGuard` 跨 await 会被 `clippy::await_holding_lock` 拦（-D warnings）。
+    static GATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[test]
     fn session_绑到_agent_名字() {
         let t = LegionDesktopTool::new(Some("yan"));
@@ -278,6 +300,7 @@ mod tests {
     /// 参数不是 JSON 对象 / 缺 action ⇒ 报错里要说人话（不是 panic）。
     #[tokio::test]
     async fn 坏参数给清晰报错() {
+        let _g = GATE_LOCK.lock().await;
         let t = LegionDesktopTool::new(Some("yan"));
         let err = t.call("not json").await.unwrap_err().to_string();
         assert!(err.contains("参数不是合法 JSON"), "{err}");
@@ -287,6 +310,30 @@ mod tests {
 
         let err = t.call("{}").await.unwrap_err().to_string();
         assert!(err.contains("缺少 action"), "{err}");
+    }
+
+    /// #1688 拒门：用户接管中（`now < userDeadline`）⇒ `call` 直接拒，**不碰桌面**；
+    /// 而且被拒的那一次也能续上 `agentDeadline`（煊定的表）。
+    #[tokio::test]
+    async fn 用户接管中_desktop_调用被拒且照样续蓝条() {
+        let _g = GATE_LOCK.lock().await;
+        use legion_core::desktop_activity as da;
+        da::reset_for_test();
+        da::note_user_activity(); // 用户在动鼠标 ⇒ 绿
+
+        let t = LegionDesktopTool::new(Some("yan"));
+        let err = t
+            .call(r#"{"action":"get_state"}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("用户正在操作电脑"), "{err}");
+
+        let s = da::snapshot();
+        assert!(s.agent_remaining_ms > 0, "被拒也要续 agentDeadline");
+        assert_eq!(s.agent_id.as_deref(), Some("yan"), "要报是谁在操控");
+
+        da::reset_for_test();
     }
 
     /// drag 的 path：`[[x,y],…]` 要能过（模型就这么写）—— 压平成上游的 `x,y,x,y`。
