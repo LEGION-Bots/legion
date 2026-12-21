@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -132,12 +132,65 @@ impl WebhookServer {
         self.addr
     }
 
-    /// 停掉并等线程退出（**消费 self** —— 返回后端口已经放掉了，可以立刻重绑）。
+    /// 停掉并等端口**真的放掉**（**消费 self** —— 返回后在同一个 `addr` 上立刻
+    /// `start` 不会撞 EADDRINUSE）。
+    ///
+    /// ⚠️ 「我们的线程 join 完了」≠「端口放掉了」：`tiny_http::Server` 的 accept
+    /// 线程是它自己 spawn 的 **detached** 线程，listener 握在那根线程手里；
+    /// `Drop for Server` 只 `close=true` + connect 自己一下把它戳醒，**不等它退**
+    /// （tiny_http 0.12 `src/lib.rs:421-445`）。所以 join 之后还得等端口真能 bind 上
+    /// —— 不然 CI 上 `stopping_releases_the_port` 会随机红（#1695）。
+    ///
+    /// **尽力**等端口放掉：最多 `STOP_WAIT`（1s），到点还是绑不上就如实打一行
+    /// 到 stderr 后返回 —— 别把「停 listener」变成卡死。`stop()` 没有失败通道（返回 `()`），
+    /// 所以**不静默**：那一行就是超时的痕迹（多半是别的进程占着这个端口，不是我们这边）。
+    ///
+    /// ⚠️ 探针绑上之后**立刻 drop**（`wait_port_free` 里做了）：忘 drop 的话 `stop()`
+    /// 返回时端口就被探针自己占着，紧接着的 `start()` 会撞上自己。
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+        if !wait_port_free(self.addr, STOP_WAIT) {
+            eprintln!(
+                "[webhook] stop() 等了 {STOP_WAIT:?} 端口 {} 还没放掉（可能被别的进程占着）",
+                self.addr
+            );
+        }
+    }
+}
+
+/// `stop()` 里等端口放掉的上限。正常情况被戳醒的 accept 线程几毫秒就退了。
+///
+/// 实测（Windows，2026-12-21，30 轮）：~2s 的停顿落在 `join` 里（tiny_http 的
+/// `Server::drop` 里 connect 自己；join 的 p50 2047ms / max 2068ms），**已经
+/// 被 join 等掉了**；join 之后到能 bind 上只剩 p50 0ms / max 7ms。
+/// ⇒ 1s 是那截余量的 ~140 倍。（#1695 评论 26040 的 drop 最长 2.06s 也是
+/// 那一段 —— 它在 join 里，不在这个 deadline 内。）
+const STOP_WAIT: Duration = Duration::from_millis(1000);
+/// 等端口时两次探针的间隔。
+const STOP_POLL: Duration = Duration::from_millis(5);
+
+/// 等 `addr` 能 `TcpListener::bind` 上（**绑上就立刻放掉**）—— `true` = 端口空了。
+///
+/// 判据是「能不能绑上」，不是「线程还在不在」：别的进程占着同一个端口也会一直
+/// 绑不上，那种情况到 `deadline` 就返回 `false`，别硬等。
+///
+/// ⚠️ 探针本身是一次**真 bind**：Linux 的 `TcpListener::bind` 带 SO_REUSEADDR，
+/// 但那只放过 TIME_WAIT —— 旧 listener 还在 LISTEN 时照样 EADDRINUSE
+/// ⇒ 「绑上了」确实等于「旧的已经不听了」。
+fn wait_port_free(addr: SocketAddr, deadline: Duration) -> bool {
+    let t0 = Instant::now();
+    loop {
+        if let Ok(l) = TcpListener::bind(addr) {
+            drop(l);
+            return true;
+        }
+        if t0.elapsed() >= deadline {
+            return false;
+        }
+        std::thread::sleep(STOP_POLL);
     }
 }
 
@@ -667,6 +720,68 @@ mod tests {
             WebhookServer::start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])));
         assert!(again.is_ok(), "stop 之后同一个端口应该能立刻重绑");
         again.unwrap().stop();
+    }
+
+    /// 同一个端口上 `start → stop → start` 转 10 圈（`stopping_releases_the_port`
+    /// 只转一圈，竞态不一定命中）。
+    #[test]
+    fn stop_then_start_same_port_in_a_loop() {
+        let first = WebhookServer::start(&cfg(), Arc::new(|_| Ok(vec![]))).unwrap();
+        let port = first.addr().port();
+        first.stop();
+        for i in 0..10 {
+            let srv =
+                WebhookServer::start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])))
+                    .unwrap_or_else(|e| {
+                        panic!("第 {i} 圈：stop 之后同一个端口 {port} 重绑不上：{e}")
+                    });
+            assert_eq!(srv.addr().port(), port);
+            srv.stop();
+        }
+    }
+
+    /// 正向对照（会红的那种）：端口还被占着 ⇒ 探针必须一直 `false`。
+    ///
+    /// 这条不红，下面那条「等到了」就是假的 —— 探针要是对占着的端口也说空，
+    /// `wait_port_free` 永远立刻回 `true`，`stop()` 就等于没等。
+    #[test]
+    fn port_probe_says_busy_while_a_listener_holds_the_port() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let t0 = Instant::now();
+        assert!(
+            !wait_port_free(addr, Duration::from_millis(120)),
+            "端口还被占着（{addr}），探针不该说空"
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_millis(120),
+            "该等满 deadline 才放弃，实际只等了 {:?}",
+            t0.elapsed()
+        );
+        drop(held);
+    }
+
+    /// 真等到：别的线程占 150ms 才放 ⇒ 探针得等到「放了」之后才回 `true`。
+    #[test]
+    fn port_probe_waits_until_the_listener_is_really_gone() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let hold = Duration::from_millis(150);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(hold);
+            drop(held); // 放掉端口
+        });
+        let t0 = Instant::now();
+        assert!(
+            wait_port_free(addr, Duration::from_secs(2)),
+            "端口放掉之后探针该说空"
+        );
+        let waited = t0.elapsed();
+        assert!(
+            waited >= hold,
+            "提前说空了：只等了 {waited:?}，而对面 {hold:?} 才放"
+        );
+        holder.join().unwrap();
     }
 
     #[test]
