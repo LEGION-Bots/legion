@@ -38,7 +38,7 @@ pub struct Ctx {
     pub llm: Option<Arc<super::llm_router::LlmUpstream>>,
 }
 
-type Q = HashMap<String, String>;
+pub(crate) type Q = HashMap<String, String>;
 
 /// 处理一个请求（**永不 panic** —— 错误都变成 HTTP 响应）。
 pub fn handle(req: Request, ctx: &Arc<Ctx>) {
@@ -571,7 +571,7 @@ fn header(req: &Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().to_string())
 }
 
-fn split_url(url: &str) -> (&str, &str) {
+pub(crate) fn split_url(url: &str) -> (&str, &str) {
     match url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (url, ""),
@@ -601,7 +601,7 @@ pub fn needs_copy_before_view(path: &str) -> bool {
     crate::document::viewers::resolve(path).id == crate::document::viewers::ViewerId::Pdf
 }
 
-fn parse_query(q: &str) -> Q {
+pub(crate) fn parse_query(q: &str) -> Q {
     let mut m = Q::new();
     for pair in q.split('&').filter(|s| !s.is_empty()) {
         let (k, v) = match pair.split_once('=') {

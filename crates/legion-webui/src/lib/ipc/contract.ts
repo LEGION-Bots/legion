@@ -1819,6 +1819,40 @@ export interface UpdateProgress {
  */
 export const UPDATE_PROGRESS_EVENT = "update:download-progress";
 
+/**
+ * ⭐ **webhook 配置**（#1534）—— `~/.legion/webhook.json` 的形状（camelCase）。
+ *
+ * ⚠️ `bind` 只收 IP 字面量，**不收 `0.0.0.0`**（那是所有网卡）——
+ * 后端 `validate` 会拒。要露 LAN 就写明那张网卡的 IP（如 `192.168.0.8`）。
+ */
+export type WebhookConfigView = {
+  enabled: boolean;
+  bind: string;
+  port: number;
+  /** 32 hex = 128 bit。要换走 `webhookRotateToken`，前端不自己造 */
+  token: string;
+  /** 静音名单：命中的收件人跳过（`zg` 或 `zg@legion.local` 都行） */
+  muted: string[];
+};
+
+/**
+ * ⭐ **webhook 端点的读数**（#1534）—— 配置 + 现在在不在听。
+ */
+export type WebhookStatus = WebhookConfigView & {
+  /** listener 现在在不在跑 */
+  running: boolean;
+  /** 实际监听地址（`running=false` ⇒ `null`） */
+  address: string | null;
+  /** 给 Gitea 填的「目标 URL」（`running=false` ⇒ `null`） */
+  url: string | null;
+  /** 上一次存配置时 listener 没起来的原因（**不吞**） */
+  lastError: string | null;
+  /** 现在只绑 loopback（= 只有本机能调） */
+  loopbackOnly: boolean;
+  /** 静音名单里写错、没生效的那几格 */
+  unparsedMuted: string[];
+};
+
 export interface Commands {
   /** 骨架探针：验证 IPC 链路 */
   greet: {
@@ -4507,6 +4541,39 @@ export interface Commands {
   updateRelaunch: {
     args: Record<string, never>;
     result: void;
+  };
+
+  /**
+   * ⭐ **webhook 接收端点**（#1534）—— 读当前状态（配置 + 在不在听）。
+   *
+   * 它是个**独立 listener**（不是 `local_server`）：绑的是设置里写的那张网卡，
+   * 默认只绑 `127.0.0.1`。`running=false` 时 `url` / `address` 是 `null`。
+   */
+  webhookStatus: {
+    args: Record<string, never>;
+    result: WebhookStatus;
+  };
+
+  /**
+   * ⭐ **存 webhook 配置并生效**（#1534）。
+   *
+   * 校验不过 ⇒ Promise reject（**一个字不写**）。
+   * 存盘成功但 listener 起不来（端口被占 / 这张网卡现在没有这个 IP）
+   * ⇒ **resolve**，原因在 `status.lastError`。
+   */
+  webhookSave: {
+    args: { config: WebhookConfigView };
+    result: WebhookStatus;
+  };
+
+  /**
+   * ⭐ **轮换 webhook token**（#1534）—— 生成只有后端一处，前端不自己造。
+   *
+   * ⚠️ 轮换之后**得去 Gitea 把授权标头里的旧 token 换掉**（界面要给这句）。
+   */
+  webhookRotateToken: {
+    args: Record<string, never>;
+    result: WebhookStatus;
   };
 }
 

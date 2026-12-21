@@ -1,0 +1,618 @@
+//! HTTP 请求 → 一封传呼（**纯函数**，不碰网络、不碰库）。
+//!
+//! ## 契约（`POST /api/webhook`）
+//!
+//! 请求体可以是**两种**，按有没有写 `subject` / `body` 自动分：
+//!
+//! ### ① 直接信（推荐 —— CI 最后一步用这个）
+//!
+//! ```json
+//! {
+//!   "to": ["zg@legion.local"],
+//!   "subject": "门禁红了: legion / main",
+//!   "body": "cargo test 失败 3 条 —— <run 链接>",
+//!   "expectsReply": false
+//! }
+//! ```
+//!
+//! | 字段 | 必填 | 说明 |
+//! |---|---|---|
+//! | `to` | ✅ | 字符串或数组；`zg` 与 `zg@legion.local` 都收（也认 URL 的 `?to=`） |
+//! | `subject` | — | 缺了就按 ② 从 payload 里推 |
+//! | `body` | — | 同上 |
+//! | `expectsReply` | — | 缺省 `false`（外部来源没声明过「要人回」） |
+//! | `sender` | — | 触发者（登录名）。命中的收件人会被跳过 —— 防自激（见下） |
+//! | `externalKey` | — | 串键（同一条串的几封信放一起） |
+//!
+//! ### ② Gitea / GitHub 自己的 webhook payload
+//!
+//! 没写 `subject` / `body` 时，按 `X-Gitea-Event` / `X-GitHub-Event` + payload
+//! 生成一封摘要。**收件人仍要在 `?to=` 里写明** —— 第一版**不从 Gitea 账号
+//! 推断 agent**（两边的邮箱命名对不上：`tckm_er@tachikoma-homebase…` /
+//! `paxc@legion.local` / … 。猜错 = 信落到错的人手里，而没人会发现）。
+//!
+//! ## ⚠️ 为什么 `sender` 命中就跳过（自激闸）
+//!
+//! 推代码 → webhook 叫醒自己 → 自己又推 → … 这个环一旦出现，烧的是 token
+//! 和轮次。所以**写死一条**（不是设置项）：收件人的 local part 跟 payload
+//! 里的 `sender` 相同 ⇒ 跳过，`reason: "self-trigger"`。
+//!
+//! ⚠️ 只对「名字对得上」的情况生效：webhook 只认 payload 里明写的地址，
+//! 而 Gitea 登录名（`achen`）≠ agent id（`zg`）。对不上就靠静音名单兜底。
+//!
+//! ## ⚠️ 幂等
+//!
+//! `X-Gitea-Delivery` / `X-GitHub-Delivery`（或 JSON 里的 `deliveryId`）
+//! 原样当 `external_id` 交给邮局 ⇒ 同一个 delivery 重复送只会有**一封**。
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use super::config::normalize_target;
+
+/// 请求体上限（64 KiB）。
+///
+/// 一个 webhook 的 payload 远小于这个（Gitea push 最大也不到 30 KB）。
+/// 上限是给「有人往这儿灌 100 MB」兜底的 —— 超了回 413，不去读。
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// 解析好的一封待投信。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inbound {
+    /// 归一后的收件地址（`local@legion.local`，小写，去重，保序）。
+    pub to: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub expects_reply: bool,
+    /// 触发者（Gitea 的 `sender.login` 之类）。给自激闸用。
+    pub sender: Option<String>,
+    /// 幂等键（同一个 delivery 重复送只有一封）。
+    pub external_id: Option<String>,
+    /// 串键（把同一件事的几封信放同一条串里）。
+    pub external_key: Option<String>,
+}
+
+/// 解析 **一次** webhook 请求。
+///
+/// - `query`：URL query（`?to=…`）—— 用 `local_server::router::parse_query` 的形状
+/// - `headers`：**名字小写**的 `(name, value)` 列表
+/// - `body`：原始请求体
+pub fn parse(
+    query: &HashMap<String, String>,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Inbound, String> {
+    let payload: Option<Value> = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(v) => Some(v),
+            Err(e) => return Err(format!("请求体不是合法 JSON：{e}")),
+        }
+    };
+    // 只有对象才有「字段」可读；数组/标量当它只是一个 payload。
+    let obj = payload.as_ref().and_then(|v| v.as_object());
+
+    let mut raw_to: Vec<String> = Vec::new();
+    if let Some(q) = query.get("to") {
+        raw_to.extend(q.split(',').map(|s| s.to_string()));
+    }
+    if let Some(o) = obj {
+        match o.get("to") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => raw_to.extend(s.split(',').map(|x| x.to_string())),
+            Some(Value::Array(items)) => {
+                for it in items {
+                    match it.as_str() {
+                        Some(s) => raw_to.push(s.to_string()),
+                        None => return Err(format!("`to` 数组里只能是地址字符串，收到 {it}")),
+                    }
+                }
+            }
+            Some(other) => return Err(format!("`to` 应该是字符串或字符串数组，收到 {other}")),
+        }
+    }
+
+    let mut to: Vec<String> = Vec::new();
+    for raw in &raw_to {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let a = normalize_target(raw)?;
+        if !to.contains(&a) {
+            to.push(a);
+        }
+    }
+    if to.is_empty() {
+        return Err(
+            "没写收件人 —— 在 JSON 的 `to` 字段或 URL 的 `?to=` 里写明（`zg@legion.local`，也可以只写 `zg`）"
+                .to_string(),
+        );
+    }
+
+    let event = header(headers, "x-gitea-event").or_else(|| header(headers, "x-github-event"));
+    let (derived_subject, derived_body) = match payload.as_ref() {
+        Some(v) => summarize(event.as_deref(), v),
+        None => (
+            format!(
+                "[webhook] {}",
+                event.clone().unwrap_or_else(|| "ping".into())
+            ),
+            String::new(),
+        ),
+    };
+
+    let subject = obj
+        .and_then(|o| o.get("subject"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 160))
+        .unwrap_or(derived_subject);
+
+    let body_text = obj
+        .and_then(|o| o.get("body"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            other => Some(other.to_string()),
+        })
+        .unwrap_or(derived_body);
+
+    let expects_reply = obj
+        .and_then(|o| o.get("expectsReply").or_else(|| o.get("expects_reply")))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let sender = obj
+        .and_then(|o| o.get("sender"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(_) => v
+                .get("login")
+                .or_else(|| v.get("username"))
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
+            _ => None,
+        })
+        .or_else(|| {
+            obj.and_then(|o| o.get("pusher"))
+                .and_then(|p| p.get("login").or_else(|| p.get("name")))
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+        })
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let external_id = header(headers, "x-gitea-delivery")
+        .or_else(|| header(headers, "x-github-delivery"))
+        .or_else(|| {
+            obj.and_then(|o| o.get("deliveryId"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+
+    let external_key = obj
+        .and_then(|o| o.get("externalKey").or_else(|| o.get("external_key")))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    Ok(Inbound {
+        to,
+        subject,
+        body: body_text,
+        expects_reply,
+        sender,
+        external_id,
+        external_key,
+    })
+}
+
+/// 投递前的两道过滤 —— 返回 `(要投的, 跳过的)`，跳过带原因。
+///
+/// | 原因 | 谁 | |
+/// |---|---|---|
+/// | `muted` | 设置里的静音名单 | 用户配的 |
+/// | `self-trigger` | 收件人 local part == payload 的 sender | **写死**的（防自激） |
+pub fn filter_recipients(
+    inbound: &Inbound,
+    muted_keys: &[String],
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mut keep = Vec::new();
+    let mut skipped = Vec::new();
+    for to in &inbound.to {
+        if muted_keys.iter().any(|m| m == to) {
+            skipped.push((to.clone(), "muted".to_string()));
+            continue;
+        }
+        if let Some(sender) = inbound.sender.as_deref() {
+            let local = to.split_once('@').map(|(l, _)| l).unwrap_or(to);
+            if local.eq_ignore_ascii_case(sender) {
+                skipped.push((to.clone(), "self-trigger".to_string()));
+                continue;
+            }
+        }
+        keep.push(to.clone());
+    }
+    (keep, skipped)
+}
+
+fn header(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// 按字符（不是字节）截断 —— 中文按字节截会截在字中间。
+fn truncate_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(n.saturating_sub(1)).collect();
+    format!("{cut}…")
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("").trim()
+}
+
+fn str_of<'a>(v: &'a Value, ptr: &str) -> Option<&'a str> {
+    v.pointer(ptr)
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+fn repo_of(v: &Value) -> String {
+    str_of(v, "/repository/full_name")
+        .or_else(|| str_of(v, "/repository/name"))
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// Gitea / GitHub payload → 一封摘要信。
+///
+/// 认得 `push` / `pull_request` / `issues` 三种（最常见的那三种）；
+/// 别的走通用兜底：`[<event>] <repo>` + 截断的 JSON 原文。
+fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
+    let repo = repo_of(v);
+    let ev = event.unwrap_or("webhook");
+    let mut lines: Vec<String> = Vec::new();
+
+    let subject = match ev {
+        "push" => {
+            let branch = str_of(v, "/ref")
+                .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r))
+                .unwrap_or("?");
+            let commits = v
+                .get("commits")
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let n = commits.len();
+            let top = commits
+                .first()
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.as_str())
+                .map(first_line)
+                .unwrap_or("");
+            let pusher = str_of(v, "/pusher/login")
+                .or_else(|| str_of(v, "/pusher/name"))
+                .or_else(|| str_of(v, "/sender/login"))
+                .unwrap_or("?");
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("分支: {branch}"));
+            lines.push(format!("推送者: {pusher}"));
+            lines.push(format!("提交 ({n}):"));
+            for c in commits.iter().take(10) {
+                let sha = c.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let sha = &sha[..sha.len().min(7)];
+                let msg = c
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .map(first_line)
+                    .unwrap_or("");
+                let author = c
+                    .pointer("/author/name")
+                    .or_else(|| c.pointer("/author/login"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                lines.push(format!("  - {sha} {msg} — {author}"));
+            }
+            if let Some(u) = str_of(v, "/compare_url").or_else(|| str_of(v, "/repository/html_url"))
+            {
+                lines.push(u.to_string());
+            }
+            if !top.is_empty() {
+                format!("[push] {repo}@{branch}: {top}")
+            } else {
+                format!("[push] {repo}@{branch} ({n} commits)")
+            }
+        }
+        "pull_request" => {
+            let action = str_of(v, "/action").unwrap_or("?");
+            let num = v
+                .pointer("/pull_request/number")
+                .or_else(|| v.get("number"))
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let title = str_of(v, "/pull_request/title").unwrap_or("");
+            let who = str_of(v, "/pull_request/user/login")
+                .or_else(|| str_of(v, "/sender/login"))
+                .unwrap_or("?");
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("PR: #{num} · {action} · {who}"));
+            lines.push(format!("标题: {title}"));
+            if let Some(u) = str_of(v, "/pull_request/html_url") {
+                lines.push(u.to_string());
+            }
+            format!("[pr] {repo} #{num} {action}: {title}")
+        }
+        "issues" => {
+            let action = str_of(v, "/action").unwrap_or("?");
+            let num = v
+                .pointer("/issue/number")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let title = str_of(v, "/issue/title").unwrap_or("");
+            let who = str_of(v, "/sender/login").unwrap_or("?");
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("issue: #{num} · {action} · {who}"));
+            lines.push(format!("标题: {title}"));
+            if let Some(u) = str_of(v, "/issue/html_url") {
+                lines.push(u.to_string());
+            }
+            format!("[issue] {repo} #{num} {action}: {title}")
+        }
+        other => {
+            lines.push(format!("事件: {other}"));
+            lines.push(format!("仓库: {repo}"));
+            let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
+            lines.push(truncate_chars(&pretty, 4000));
+            format!("[{other}] {repo}")
+        }
+    };
+
+    (truncate_chars(&subject, 160), lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn q(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn h(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn direct_message_parses() {
+        let body = json!({
+            "to": ["zg@legion.local"],
+            "subject": "门禁红了: legion",
+            "body": "cargo test 失败 3 条",
+        })
+        .to_string();
+        let m = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap();
+        assert_eq!(m.to, vec!["zg@legion.local"]);
+        assert_eq!(m.subject, "门禁红了: legion");
+        assert_eq!(m.body, "cargo test 失败 3 条");
+        assert!(!m.expects_reply, "没写就是 false");
+        assert!(m.external_id.is_none());
+    }
+
+    #[test]
+    fn to_can_be_bare_id_string_or_query() {
+        // JSON 里写裸 id
+        let body = json!({"to": "ZG", "subject": "s", "body": "b"}).to_string();
+        let m = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap();
+        assert_eq!(m.to, vec!["zg@legion.local"]);
+
+        // 只在 query 里写
+        let m = parse(&q(&[("to", "ade, zg@legion.local")]), &h(&[]), b"").unwrap();
+        assert_eq!(
+            m.to,
+            vec!["ade@legion.local", "zg@legion.local"],
+            "去重+保序"
+        );
+    }
+
+    #[test]
+    fn query_and_body_to_are_merged_and_deduped() {
+        let body = json!({"to": ["zg@legion.local"], "subject": "s", "body": "b"}).to_string();
+        let m = parse(&q(&[("to", "ade")]), &h(&[]), body.as_bytes()).unwrap();
+        assert_eq!(m.to, vec!["ade@legion.local", "zg@legion.local"]);
+    }
+
+    #[test]
+    fn missing_to_is_an_error() {
+        let body = json!({"subject": "s", "body": "b"}).to_string();
+        let e = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap_err();
+        assert!(e.contains("没写收件人"), "{e}");
+    }
+
+    #[test]
+    fn bad_json_is_an_error() {
+        let e = parse(&HashMap::new(), &h(&[]), b"{oops").unwrap_err();
+        assert!(e.contains("JSON"), "{e}");
+    }
+
+    #[test]
+    fn non_legion_domain_is_rejected() {
+        let body = json!({"to": "a@qq.com", "subject": "s", "body": "b"}).to_string();
+        let e = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap_err();
+        assert!(e.contains("legion.local"), "{e}");
+    }
+
+    #[test]
+    fn expects_reply_and_sender_and_delivery_are_read() {
+        let body = json!({
+            "to": "zg",
+            "subject": "s",
+            "body": "b",
+            "expectsReply": true,
+            "sender": "SomeOne",
+            "externalKey": "gitea:issue:42",
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-delivery", "d-123")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert!(m.expects_reply);
+        assert_eq!(m.sender.as_deref(), Some("someone"));
+        assert_eq!(m.external_id.as_deref(), Some("d-123"));
+        assert_eq!(m.external_key.as_deref(), Some("gitea:issue:42"));
+    }
+
+    #[test]
+    fn gitea_push_payload_gets_a_summary_subject() {
+        let body = json!({
+            "ref": "refs/heads/main",
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "pusher": {"login": "achen"},
+            "commits": [
+                {"id": "abcdef1234567", "message": "feat: x\n\nbody", "author": {"name": "achen"}},
+                {"id": "1234567890abc", "message": "fix: y", "author": {"name": "achen"}}
+            ],
+            "compare_url": "http://gitea/t/tachikoma-big-family/legion/compare/abc...def"
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "push")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[push] tachikoma-big-family/legion@main: feat: x"
+        );
+        assert!(m.body.contains("推送者: achen"), "{}", m.body);
+        assert!(m.body.contains("- abcdef1 feat: x — achen"), "{}", m.body);
+        assert!(m.body.contains("提交 (2)"), "{}", m.body);
+        assert_eq!(m.sender.as_deref(), Some("achen"));
+    }
+
+    #[test]
+    fn gitea_pull_request_payload_gets_a_summary_subject() {
+        let body = json!({
+            "action": "opened",
+            "number": 1534,
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "pull_request": {"number": 1534, "title": "feat: webhook", "user": {"login": "achen"}, "html_url": "http://x/pr/1534"},
+            "sender": {"login": "achen"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "pull_request")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[pr] tachikoma-big-family/legion #1534 opened: feat: webhook"
+        );
+        assert!(m.body.contains("http://x/pr/1534"));
+    }
+
+    #[test]
+    fn explicit_subject_wins_over_summary() {
+        let body = json!({
+            "to": "zg",
+            "subject": "我要这个",
+            "repository": {"full_name": "x/y"},
+            "sender": {"login": "achen"}
+        })
+        .to_string();
+        let m = parse(
+            &HashMap::new(),
+            &h(&[("x-gitea-event", "push")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.subject, "我要这个");
+    }
+
+    #[test]
+    fn unknown_event_falls_back_to_json_dump() {
+        let body = json!({"repository": {"full_name": "x/y"}, "foo": "bar"}).to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.subject, "[workflow_run] x/y");
+        assert!(m.body.contains("\"foo\": \"bar\""), "{}", m.body);
+    }
+
+    #[test]
+    fn filter_drops_muted_and_self_trigger() {
+        let m = Inbound {
+            to: vec![
+                "zg@legion.local".into(),
+                "ade@legion.local".into(),
+                "achen@legion.local".into(),
+            ],
+            subject: "s".into(),
+            body: "b".into(),
+            expects_reply: false,
+            sender: Some("achen".into()),
+            external_id: None,
+            external_key: None,
+        };
+        let muted = vec!["ade@legion.local".to_string()];
+        let (keep, skipped) = filter_recipients(&m, &muted);
+        assert_eq!(keep, vec!["zg@legion.local"]);
+        assert_eq!(
+            skipped,
+            vec![
+                ("ade@legion.local".to_string(), "muted".to_string()),
+                ("achen@legion.local".to_string(), "self-trigger".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_without_sender_keeps_everyone_unmuted() {
+        let m = Inbound {
+            to: vec!["zg@legion.local".into()],
+            subject: "s".into(),
+            body: "b".into(),
+            expects_reply: false,
+            sender: None,
+            external_id: None,
+            external_key: None,
+        };
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert_eq!(keep.len(), 1);
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn long_subject_is_truncated_by_chars_not_bytes() {
+        let long = "门".repeat(200);
+        let body = json!({"to": "zg", "subject": long, "body": "b"}).to_string();
+        let m = parse(&HashMap::new(), &h(&[]), body.as_bytes()).unwrap();
+        assert!(m.subject.chars().count() <= 160);
+        assert!(m.subject.ends_with('…'));
+    }
+}

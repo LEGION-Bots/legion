@@ -86,6 +86,11 @@ pub mod providers;
 /// （[`sensing::SessionFocus::Unknown`] vs `Elsewhere`）——
 /// 混了会让正在跟用户聊天的 agent 以为没人在看，然后不说话了。
 pub mod sensing;
+/// ⭐ **webhook 接收**（#1534）—— 外部系统（Gitea / CI）POST 进来转成传呼。
+///
+/// ⚠️ 跟 `local_server` 是**两个口**：那个只绑 127.0.0.1（viewer / LLM router），
+/// 这个绑用户配的那张网卡（Gitea / runner 在别的机器上）。理由见模块文档。
+pub mod webhook;
 
 /// ⭐ `/` 技能补全面板的清单形状（#4 阶段 2）—— 跟感知块同一份数据源，
 /// 只是多带一个 `SKILL.md` 绝对路径。
