@@ -614,6 +614,26 @@ fn fetch_spill_root_in(data: &Path) -> PathBuf {
     data.join("fetch-spill")
 }
 
+/// webhook 原文落盘的根 —— **数据根下**的 `webhook-spool/`。
+///
+/// # 为什么不放 `temp_dir`
+///
+/// 通知正文里给 agent 的是一行 `原文: <path>`，它**后面真的会去 `read`**
+/// （跟 [`fetch_spill_root`] 同一个理由，见上面那段 ⚠️）。
+/// 重启即清的目录付不起：给了路径、回头去读已经没了 = 静默失效。
+///
+/// # 谁清
+///
+/// 不靠人清 —— 落盘时自带上限（[`crate::webhook::spool::MAX_SPOOL_FILES`]），
+/// 超了删最老的。整个目录删掉也是安全的（只是老通知里的路径失效）。
+pub fn webhook_spool_root() -> PathBuf {
+    webhook_spool_root_in(Roots::detect().data())
+}
+
+fn webhook_spool_root_in(data: &Path) -> PathBuf {
+    data.join("webhook-spool")
+}
+
 /// 两个调档根共用的「隔离 vs 生产」选择 —— **只写一处**。
 fn dump_root(dir: &str, production: fn() -> PathBuf) -> PathBuf {
     if should_isolate_test_home() {
@@ -2158,6 +2178,28 @@ mod fetch_spill_root_tests {
     fn is_not_any_of_the_dump_roots() {
         let roots = Roots::from_home(Path::new("/home/tester"));
         let p = fetch_spill_root_in(roots.data());
+        assert_ne!(p, roots.data().join("audit-dump"));
+        assert_ne!(p, roots.data().join("chat-dump"));
+    }
+}
+
+/// webhook 原文落盘根的位置策略 —— 跟 `fetch-spill` 同一档：**数据根下，不在临时目录**。
+#[cfg(test)]
+mod webhook_spool_root_tests {
+    use super::*;
+
+    #[test]
+    fn spools_under_the_data_root_and_nowhere_else() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let p = webhook_spool_root_in(roots.data());
+        assert!(p.starts_with(roots.data()), "{}", p.display());
+        assert!(p.ends_with("webhook-spool"), "{}", p.display());
+        assert!(
+            !p.starts_with(std::env::temp_dir()),
+            "落盘根不该在临时目录里：{}",
+            p.display()
+        );
+        assert_ne!(p, roots.data().join("fetch-spill"));
         assert_ne!(p, roots.data().join("audit-dump"));
         assert_ne!(p, roots.data().join("chat-dump"));
     }
