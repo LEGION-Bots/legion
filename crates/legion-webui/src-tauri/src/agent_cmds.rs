@@ -309,6 +309,11 @@ struct TauriSink {
     /// `legion.toml`（`model` + `provider`）决定。**这条教训仍然成立**：
     /// 换模型先看它会不会 reasoning。
     reasoning_count: legion_core::delta_counter::DeltaCounter,
+    /// 本轮的回复正文缓冲（**只累积 `Delta { text }`，不累积思维链**）。
+    ///
+    /// 每 agent 一个 sink ⇒ 不串台；`TurnStart` 清空、`Done` take 走，读完即清。
+    /// 通知 body 取它的前 [`crate::notification_cmds::BODY_MAX_CHARS`] 字符。
+    reply_text: Mutex<String>,
 }
 
 impl TauriSink {
@@ -351,8 +356,15 @@ impl AgentEventSink for TauriSink {
         // ⭐ 是否刚收到 Done —— 通知在这一轮 emit 之后发，避免 borrow 冲突。
         //    （match 用的是 &event，Done 里要读 self.app 发通知，分开做。）
         let mut just_done = false;
+        // Done 分支 take 出来的正文，match 之后喂给通知（避开 `&event` 的 borrow）。
+        let mut done_reply = String::new();
         match &event {
             AgentEvent::TurnStart { turn_id } => {
+                // 新一轮开始：清空上一轮正文，避免没走到 Done 的轮残留串进本轮。
+                self.reply_text
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
                 eprintln!("[agent] → turnStart（{turn_id}）")
             }
             AgentEvent::IterStart { turn_id, iter } => {
@@ -362,6 +374,9 @@ impl AgentEventSink for TauriSink {
             }
             AgentEvent::Done { turn_id, .. } => {
                 just_done = true;
+                // take 走本轮正文（读完即清，不给下一轮留残留）。
+                done_reply =
+                    std::mem::take(&mut *self.reply_text.lock().unwrap_or_else(|e| e.into_inner()));
                 // ⭐ 增量段数 —— 「真流式 vs 憋到最后」的**现有**证据。
                 //
                 // ⚠️ 「现有」不是「唯一」：严格判据是「增量分散在 turn 期间
@@ -376,8 +391,13 @@ impl AgentEventSink for TauriSink {
                     n + r
                 );
             }
-            AgentEvent::Delta { .. } => {
+            AgentEvent::Delta { text, .. } => {
                 self.delta_count.bump();
+                // 累积正文给通知用；通知侧只取前 100 字符，这里留够即可，不无限增长。
+                let mut buf = self.reply_text.lock().unwrap_or_else(|e| e.into_inner());
+                if buf.chars().count() < crate::notification_cmds::BODY_MAX_CHARS + 20 {
+                    buf.push_str(text);
+                }
             }
             AgentEvent::ThinkingDelta { .. } => {
                 // 只计数，不逐条打日志（每段一行会淹掉真信息），
@@ -408,7 +428,7 @@ impl AgentEventSink for TauriSink {
         // ⭐ agent turn 结束系统通知（2026-12-21）：窗口失焦时弹，自带开关。
         //    放在 emit 之后、纯副作用；失败在 notification_cmds 内部静默降级。
         if just_done {
-            crate::notification_cmds::notify_done(&self.app, &self.agent_id);
+            crate::notification_cmds::notify_done(&self.app, &self.agent_id, &done_reply);
         }
     }
 }
@@ -1306,6 +1326,7 @@ impl AgentService {
             agent_id: spec.id().to_string(),
             delta_count: legion_core::delta_counter::DeltaCounter::new(),
             reasoning_count: legion_core::delta_counter::DeltaCounter::new(),
+            reply_text: Mutex::new(String::new()),
         });
         // ⭐ 先确保**家**存在 —— read/write/bash 的 cwd 就是它，不存在会报 no_cwd。
         //    幂等；只建家不建本体（本体由 profile store 负责）。
