@@ -50,6 +50,7 @@
 pub mod config;
 pub mod message;
 pub mod server;
+pub mod spool;
 
 pub use config::{new_token, WebhookConfig, DEFAULT_BIND, DEFAULT_PORT, FILE_NAME, TOKEN_HEX_LEN};
 pub use message::{Inbound, MAX_BODY_BYTES};

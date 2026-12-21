@@ -33,6 +33,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -84,7 +85,22 @@ impl WebhookServer {
     ///
     /// ⚠️ 绑不上（端口被占 / 这张网卡现在没有这个 IP）⇒ `Err`。
     /// 调用方要把它如实报出来 —— 「配置里写着启用、其实没在听」是最坏的静默。
+    ///
+    /// 收到请求会把**原文**落到 [`crate::paths::webhook_spool_root`]，
+    /// 并在通知正文末尾给一行 `原文: <path>`（见 [`Self::start_with_spool`]）。
     pub fn start(cfg: &WebhookConfig, deliver: Deliverer) -> std::io::Result<Self> {
+        Self::start_with_spool(cfg, deliver, Some(crate::paths::webhook_spool_root()))
+    }
+
+    /// 跟 [`Self::start`] 一样，但**原文落盘根可以指定**：`None` = 不落盘。
+    ///
+    /// 生产走 [`Self::start`]（数据根下的 `webhook-spool/`）；测试传 `None`
+    /// 或临时目录 —— 别让测试往数据根里写。
+    pub fn start_with_spool(
+        cfg: &WebhookConfig,
+        deliver: Deliverer,
+        spool_root: Option<PathBuf>,
+    ) -> std::io::Result<Self> {
         let ip: IpAddr = cfg.bind.trim().parse().map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -106,6 +122,7 @@ impl WebhookServer {
             muted_keys: cfg.muted_keys(),
             deliver,
             limiter: Limiter::new(),
+            spool_root,
         });
 
         let handle = std::thread::Builder::new()
@@ -210,6 +227,16 @@ struct Ctx {
     muted_keys: Vec<String>,
     deliver: Deliverer,
     limiter: Limiter,
+    /// 原文落盘的根；`None` = 不落盘（测试）。
+    spool_root: Option<PathBuf>,
+}
+
+/// 往通知正文末尾加一行；正文为空时不留空行。
+fn append_line(body: &mut String, line: &str) {
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    body.push_str(line);
 }
 
 fn handle(mut req: Request, ctx: &Ctx) {
@@ -297,12 +324,21 @@ fn handle(mut req: Request, ctx: &Ctx) {
         })
         .collect();
 
-    let inbound = match message::parse(&query, &headers, &buf) {
+    let mut inbound = match message::parse(&query, &headers, &buf) {
         Ok(x) => x,
         Err(e) => {
             return reply_json(req, 400, serde_json::json!({"ok": false, "error": e}));
         }
     };
+
+    // 原文落盘：通知里只放摘要 + 一行 `原文: <path>` —— 要细节的 agent 自己 `read`。
+    // ⚠️ 落盘失败**不改 HTTP 结果**：信还是要送到的，只是正文里没有那一行。
+    if let Some(root) = ctx.spool_root.as_deref() {
+        match super::spool::write(root, &buf) {
+            Ok(p) => append_line(&mut inbound.body, &format!("原文: {}", p.display())),
+            Err(e) => tracing::warn!(error = %e, "webhook 原文落盘失败（通知里不带路径）"),
+        }
+    }
 
     // 过滤：静音名单 + 自激闸
     let (keep, pre_skipped) = message::filter_recipients(&inbound, &ctx.muted_keys);
@@ -535,6 +571,12 @@ mod tests {
         })
     }
 
+    /// 测试起的 listener 一律**不落盘**（`spool_root = None`）—— 别往（隔离的）数据根写。
+    /// 落盘那一条单独用 [`start_with_spool`] 验。
+    fn start(cfg: &WebhookConfig, d: Deliverer) -> std::io::Result<WebhookServer> {
+        WebhookServer::start_with_spool(cfg, d, None)
+    }
+
     #[test]
     fn token_chars_are_accepted_with_and_without_bearer_prefix() {
         assert!(token_ok("abc", Some("abc")));
@@ -549,7 +591,7 @@ mod tests {
     #[test]
     fn valid_post_is_delivered() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
 
         let body = serde_json::json!({
@@ -582,7 +624,7 @@ mod tests {
     #[test]
     fn wrong_token_is_401_and_deliverer_is_not_called() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
         let body = serde_json::json!({"to": "zg", "subject": "s", "body": "b"}).to_string();
         let (code, _) = http(
@@ -600,7 +642,7 @@ mod tests {
     #[test]
     fn other_paths_are_404_and_get_is_405() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
 
         let (c1, _) = http(
@@ -621,7 +663,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let mut c = cfg();
         c.muted = vec!["ade".into()];
-        let srv = WebhookServer::start(&c, deliverer_of(got.clone())).unwrap();
+        let srv = start(&c, deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
 
         let body =
@@ -642,7 +684,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let mut c = cfg();
         c.muted = vec!["zg".into()];
-        let srv = WebhookServer::start(&c, deliverer_of(got.clone())).unwrap();
+        let srv = start(&c, deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
         let body = serde_json::json!({"to": "zg", "subject": "s", "body": "b"}).to_string();
         let (code, resp) = http(port, "POST", PATH, &[("Authorization", TOKEN)], &body);
@@ -657,7 +699,7 @@ mod tests {
     #[test]
     fn self_trigger_is_skipped() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
         let body = serde_json::json!({
             "to": ["zg", "achen"],
@@ -678,7 +720,7 @@ mod tests {
     #[test]
     fn bad_json_is_400() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
         let (code, resp) = http(port, "POST", PATH, &[("Authorization", TOKEN)], "{not json");
         assert_eq!(code, 400, "{resp}");
@@ -688,7 +730,7 @@ mod tests {
     #[test]
     fn oversized_body_is_413() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
         let port = srv.addr().port();
         let big = "x".repeat(MAX_BODY_BYTES + 10);
         let body = serde_json::json!({"to": "zg", "subject": "s", "body": big}).to_string();
@@ -701,7 +743,7 @@ mod tests {
     #[test]
     fn deliverer_error_is_500() {
         let d: Deliverer = Arc::new(|_| Err("库挂了".to_string()));
-        let srv = WebhookServer::start(&cfg(), d).unwrap();
+        let srv = start(&cfg(), d).unwrap();
         let port = srv.addr().port();
         let body = serde_json::json!({"to": "zg", "subject": "s", "body": "b"}).to_string();
         let (code, resp) = http(port, "POST", PATH, &[("Authorization", TOKEN)], &body);
@@ -712,12 +754,11 @@ mod tests {
     #[test]
     fn stopping_releases_the_port() {
         let got = Arc::new(Mutex::new(Vec::new()));
-        let srv = WebhookServer::start(&cfg(), deliverer_of(got)).unwrap();
+        let srv = start(&cfg(), deliverer_of(got)).unwrap();
         let port = srv.addr().port();
         srv.stop();
         // 端口能立刻重绑 ⇒ stop 真的等到了线程退出
-        let again =
-            WebhookServer::start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])));
+        let again = start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])));
         assert!(again.is_ok(), "stop 之后同一个端口应该能立刻重绑");
         again.unwrap().stop();
     }
@@ -726,15 +767,12 @@ mod tests {
     /// 只转一圈，竞态不一定命中）。
     #[test]
     fn stop_then_start_same_port_in_a_loop() {
-        let first = WebhookServer::start(&cfg(), Arc::new(|_| Ok(vec![]))).unwrap();
+        let first = start(&cfg(), Arc::new(|_| Ok(vec![]))).unwrap();
         let port = first.addr().port();
         first.stop();
         for i in 0..10 {
-            let srv =
-                WebhookServer::start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])))
-                    .unwrap_or_else(|e| {
-                        panic!("第 {i} 圈：stop 之后同一个端口 {port} 重绑不上：{e}")
-                    });
+            let srv = start(&WebhookConfig { port, ..cfg() }, Arc::new(|_| Ok(vec![])))
+                .unwrap_or_else(|e| panic!("第 {i} 圈：stop 之后同一个端口 {port} 重绑不上：{e}"));
             assert_eq!(srv.addr().port(), port);
             srv.stop();
         }
@@ -795,5 +833,128 @@ mod tests {
         assert!(!l.allow(ip), "第 61 次该被限流");
         // 别的 IP 不受影响
         assert!(l.allow("10.0.0.10".parse().unwrap()));
+    }
+
+    // ─────────── 原文落盘 + 通知里那一行 `原文: <path>` ───────────
+
+    /// 一次请求一个临时目录（不碰数据根）。
+    fn spool_tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "legion-webhook-srv-spool-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    /// ⭐ 原文落到指定目录，通知正文末尾多一行 `原文: <path>`；文件里是**原样字节**。
+    #[test]
+    fn payload_is_spooled_and_its_path_is_in_the_body() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let dir = spool_tmp("yes");
+        let srv =
+            WebhookServer::start_with_spool(&cfg(), deliverer_of(got.clone()), Some(dir.clone()))
+                .unwrap();
+        let port = srv.addr().port();
+
+        let body = serde_json::json!({
+            "to": "zg",
+            "subject": "s",
+            "body": "b",
+            "padding": "x".repeat(2000)
+        })
+        .to_string();
+        let (code, resp) = http(port, "POST", PATH, &[("Authorization", TOKEN)], &body);
+        assert_eq!(code, 200, "{resp}");
+
+        let rec = got.lock().unwrap();
+        let last = rec[0].body.lines().last().unwrap_or("");
+        let path = last
+            .strip_prefix("原文: ")
+            .unwrap_or_else(|| panic!("正文最后一行得是 `原文: <path>`，实际：{last:?}"));
+        let path = PathBuf::from(path);
+        assert!(path.starts_with(&dir), "{}", path.display());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            body.as_bytes(),
+            "落盘的是原样的请求体"
+        );
+        drop(rec);
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `spool_root = None` ⇒ 不写文件，正文里也没有 `原文:` 那一行。
+    #[test]
+    fn without_a_spool_root_there_is_no_path_line() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let srv = start(&cfg(), deliverer_of(got.clone())).unwrap();
+        let port = srv.addr().port();
+        let body = serde_json::json!({"to": "zg", "subject": "s", "body": "b"}).to_string();
+        let (code, _) = http(port, "POST", PATH, &[("Authorization", TOKEN)], &body);
+        assert_eq!(code, 200);
+
+        let rec = got.lock().unwrap();
+        assert!(!rec[0].body.contains("原文: "), "{}", rec[0].body);
+        drop(rec);
+        srv.stop();
+    }
+
+    /// 收件人全被拦（静音 / 自激）时原文**也落** —— 它不靠投递成功才有。
+    #[test]
+    fn payload_is_spooled_even_when_every_recipient_is_skipped() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let dir = spool_tmp("muted");
+        let mut c = cfg();
+        c.muted = vec!["zg".into()];
+        let srv = WebhookServer::start_with_spool(&c, deliverer_of(got.clone()), Some(dir.clone()))
+            .unwrap();
+        let port = srv.addr().port();
+        let body = serde_json::json!({"to": "zg", "subject": "s", "body": "b"}).to_string();
+        let (code, _) = http(port, "POST", PATH, &[("Authorization", TOKEN)], &body);
+        assert_eq!(code, 200);
+        assert!(got.lock().unwrap().is_empty(), "静音了就不该落信");
+
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            assert_eq!(std::fs::read(e.path()).unwrap(), body.as_bytes());
+            n += 1;
+        }
+        assert_eq!(n, 1, "被跳过也留一份原文");
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 解析失败（400）不落盘 —— 垃圾请求不该往盘上写东西。
+    #[test]
+    fn a_bad_request_is_not_spooled() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let dir = spool_tmp("bad");
+        let srv =
+            WebhookServer::start_with_spool(&cfg(), deliverer_of(got.clone()), Some(dir.clone()))
+                .unwrap();
+        let port = srv.addr().port();
+        let (code, _) = http(port, "POST", PATH, &[("Authorization", TOKEN)], "{not json");
+        assert_eq!(code, 400);
+        assert!(!dir.exists(), "400 不该建落盘目录：{}", dir.display());
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 正文为空时，路径行前面不留空行（`append_line`）。
+    #[test]
+    fn append_line_does_not_leave_a_blank_line() {
+        let mut b = String::new();
+        append_line(&mut b, "原文: x");
+        assert_eq!(b, "原文: x");
+
+        let mut b = String::from("第一行");
+        append_line(&mut b, "原文: x");
+        assert_eq!(
+            b,
+            "第一行
+原文: x"
+        );
     }
 }
