@@ -139,6 +139,16 @@
     agentName: (id: string) => string;
     /** agentId → 头像主色（待看那条的色点；`undefined` = 没设过 ⇒ 用默认色） */
     agentColor?: (id: string) => string | undefined;
+    /**
+     * ⭐ **展开预热**（#1716）—— 每次右栏展开（`onMount`）调一次。
+     *
+     * 为什么需要它：工作台目录只认 `status === "ready"` 的 server，而启动那次
+     * `loadInstalled()` 跑在 server 连到 ready **之前** ⇒ `installed` 是旧快照；
+     * server 从 connecting→ready **不发事件** ⇒ 不打开 MCP hub 就再也没人重拉，
+     * 启动台一直空。这里补一次重拉兜底（跟 `domain:changed` 那次互补）。
+     * 省略 = 空操作（单测 / 无调用方的旧用法）。
+     */
+    onWarmup?: () => void;
   }
 
   let {
@@ -158,6 +168,7 @@
     onOpenPending,
     agentName,
     agentColor,
+    onWarmup = () => {},
   }: Props = $props();
 
   const isDrawer = $derived(presentation === "drawer");
@@ -171,6 +182,11 @@
   const width = $derived(dockWidth(areaW, desired));
 
   onMount(() => {
+    // ⭐ 展开预热（#1716）：先于下面 `if (!area) return` 的早退，保证每次展开都调。
+    //    收起时本组件被 `{#if !view.collapsed}` 销毁 ⇒ 每次展开重新 onMount ⇒ 这里重拉一次。
+    //    留在回调 prop 里（不 import mcpStore），遵守本文件「只读 props / 只调回调」的纪律。
+    onWarmup();
+
     // ⚠️ 先读持久化值再挂 observer —— 顺序反了会先按默认值画一帧再跳变
     desired = parseRightWidth(localStorage.getItem(RIGHT_WIDTH_KEY));
 

@@ -2847,6 +2847,7 @@ const drafts = createDraftStore();
           activeApp={view.activeApp}
           apps={wb.launcherApps}
           toolLaunchers={wb.toolLaunchers}
+          onWarmup={() => void mcpStore.loadInstalled()}
           agentId={view.agent?.id ?? null}
           presentation={dockMode}
           onActivate={(id) => wb.activateTabById(id)}
