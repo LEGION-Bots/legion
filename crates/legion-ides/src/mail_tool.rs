@@ -1239,3 +1239,119 @@ fn human_age(secs: i64) -> String {
         format!("{secs}s")
     }
 }
+
+// ═══════════════════ mail_contacts（#1283） ═══════════════════
+
+/// `mail_contacts` 的执行体 —— 「授信名单上都有谁」（**只读**）。
+///
+/// # 它是投影，不是一张要人填的表
+///
+/// 名单 = 邮局见过的外部地址（入站发件人 ∪ 出站收件人，按 `Address::key()` 去重），
+/// 再加上用户打过的标。跟设置 → 授信名单读的是**同一份**
+/// `legion_mail::trust::seen_addresses` —— 两处各算一遍迟早漂（#1062 判据 4）。
+///
+/// # ⚠️ 只读（v1 没有写入口）
+///
+/// `mail_contact` 是**整机一份**（不分 agent）；而「登记」的根据是**用户**在界面上
+/// 亲手点的。要开放写，得另存一栏带 `by` 的「agent 自己的判断」——另开单。
+///
+/// # ⚠️ 不回 `raw` 原文
+///
+/// 要原件（微信 openid 的大小写）从 `inbox` 出来的地址里拄 —— 这张表只给 `addr`（key）。
+///
+/// # ⚠️ 查不了要报错，不能装成空名单
+///
+/// `seen_addresses` 失败（表不在 / 库坏了）直接 `?` 上去 —— 「查不了」和
+/// 「一个人都没见过」对 agent 是两件事。
+pub struct LegionMailContactsTool {
+    db: std::sync::Arc<Db>,
+}
+
+impl LegionMailContactsTool {
+    pub fn from_scope(scope: &LegionScope) -> Option<Self> {
+        let target = scope.audit_target()?;
+        // ⚠️ 跟 send_msg / inbox / delivery_status 同一条：没身份就不装
+        //   （装一个一调就报错的空壳比不装更糟）。
+        scope.agent_id()?;
+        Some(Self {
+            db: target.db().clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for LegionMailContactsTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("mail_contacts")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        // 没参数（资源型：空参 = 读）—— 但非空参数也不拒：解一下看是不是合法 JSON
+        let _ = parse_args(arguments)?;
+
+        let db = self.db.clone();
+        let rows = tokio::task::spawn_blocking(move || legion_mail::trust::seen_addresses(&db))
+            .await
+            .context("查授信名单的任务崩了")??;
+
+        if rows.is_empty() {
+            return Ok(serde_json::json!({
+                "count": 0,
+                "items": [],
+                "message": "还没有见过任何外部地址。（这是真查过：表在，只是空。）",
+            })
+            .to_string());
+        }
+
+        let mut lines = Vec::with_capacity(rows.len() + 3);
+        lines.push(format!(
+            "授信名单上有 **{}** 个外部地址（只标不拦 —— 未登记 ≠ 坏人，也不影响收信 / 叫醒 / 发信）。",
+            rows.len()
+        ));
+        for (i, r) in rows.iter().enumerate() {
+            // ⚠️ `FromTrust::label()` 是给人看的那句：`登记：老婆` / `未登记`
+            lines.push(format!(
+                "\n{}. {} · {} · 收到 {} 封 · 发出 {} 封 · 最后 {}",
+                i + 1,
+                r.trust.label(),
+                r.addr,
+                r.received,
+                r.sent,
+                r.last_at.as_deref().unwrap_or("—"),
+            ));
+        }
+        lines.push(
+            "\n\n⚠️ `登记：名字` 里的名字是**用户**起的，不是发信人自称的 `from_name`。\n\
+             要给他打标只能在「设置 → 授信名单」里点 —— 这个工具只读。"
+                .to_string(),
+        );
+
+        let items: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let (state, label) = match &r.trust {
+                    legion_mail::trust::FromTrust::Registered { label } => {
+                        ("registered", Some(label.clone()))
+                    }
+                    _ => ("unknown", None),
+                };
+                serde_json::json!({
+                    "addr": r.addr,
+                    "state": state,
+                    "label": label,
+                    "received": r.received,
+                    "sent": r.sent,
+                    "channel": r.channel,
+                    "last_at": r.last_at,
+                })
+            })
+            .collect();
+
+        Ok(serde_json::json!({
+            "count": rows.len(),
+            "items": items,
+            "message": lines.join("\n"),
+        })
+        .to_string())
+    }
+}

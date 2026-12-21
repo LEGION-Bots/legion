@@ -2686,6 +2686,8 @@ pub(crate) fn resolve_provider_sources(
     out
 }
 
+/// ⭐ 授信名单的 IPC 转发（#1283）—— 投影 / 打标都在 `legion_mail::trust`，壳里只转。
+mod mail_contact_cmds;
 /// ⭐ **平台模型清单的刷新**（#612）—— 拿 JWT 拉 `available-models`，
 /// 把 `default_model` 填进路由表。
 ///
@@ -4231,6 +4233,10 @@ fn main() {
             pref_cmds::set_mail_attach_keep_days,
             // ⭐ 电脑操控活跃检测的阈值（#1688）—— 写盘 + 写内存（当次生效）
             pref_cmds::set_desktop_activity_ttl_secs,
+            // ⭐ 授信名单（#1283）—— 见过的地址投影（只读）+ 打标 / 去标（只写 `mail_contact`）
+            mail_contact_cmds::list_mail_contacts,
+            mail_contact_cmds::set_mail_contact_label,
+            mail_contact_cmds::delete_mail_contact,
             // ⭐ 电脑操控活跃检测（#1688）—— 指示条读数 + 「继续」/「×」两个动作
             desktop_activity_cmds::desktop_activity_status,
             desktop_activity_cmds::desktop_activity_resume,

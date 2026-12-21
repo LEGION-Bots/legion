@@ -899,6 +899,32 @@ export const en: Messages = {
     mailKeepHintNever: "Never = attachment files stay on disk until you delete them.",
     mailKeepSaveFailed: (why: string) => `Not saved: ${why}`,
 
+    /* ⭐ Trust list (#1283) — seen addresses + label. **Mark only, never block**
+       ⚠️ Never word it as "allowlist" / "blocking": registering only changes the marker. */
+    mailContactsSub:
+      "People who have written to you, or been written to. Give one a name = registered — it only marks them: it never blocks mail and never lets you write out to them.",
+    mailContactsLoading: "Loading the trust list…",
+    mailContactsError: "Couldn't load the trust list",
+    mailContactsRetry: "Try again",
+    mailContactsEmpty: "Nobody has written yet",
+    mailContactsEmptyHint:
+      "Anyone who writes to you (or is written to) shows up here by itself — no typing an address.",
+    mailContactsStateUnknown: "Unregistered",
+    mailContactsRegisteredAs: "Registered: {label}",
+    mailContactsMeta: "{received} received · {sent} sent · last {at}",
+    mailContactsOnlyInList: "In the list only — no mail seen yet",
+    mailContactsName: "Register",
+    mailContactsRename: "Rename",
+    mailContactsDelete: "Delete",
+    mailContactsLabelPlaceholder: "Who is this? (required)",
+    mailContactsNotePlaceholder: "Note (optional)",
+    mailContactsLabelRequired: "A name is required",
+    mailContactsSave: "Save",
+    mailContactsCancel: "Cancel",
+    mailContactsSaveFailed: (why: string) => `Not saved: ${why}`,
+    mailContactsNote:
+      "Registering only changes the marker (\"Unregistered\" → \"Registered: name\"): it does not block mail, change waking, or allow sending to them.",
+
     /** ⭐ Self-check line — the only way to tell this works, since silence is normal */
     presenceSelfCheck: "Now: {state} · {detail}",
     presenceStatePresent: "present",
@@ -1055,6 +1081,8 @@ export const en: Messages = {
 
     /* ── Partners (4th section) — list + create agent ── */
     navPartners: "Partners",
+    /** ⭐ Trust list (#1283) — right after Partners: people outside the house */
+    navContacts: "Trust list",
     partnersSub: "Agents living on this machine",
 
     partnersLoading: "Looking…",

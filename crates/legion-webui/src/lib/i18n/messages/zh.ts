@@ -1420,6 +1420,33 @@ export const zh = {
     /** 写入失败的原因（后端「读不出来 ⇒ 拒绝写入」的那句） */
     mailKeepSaveFailed: (why: string) => `没改成：${why}`,
 
+    /* ⭐ 授信名单（#1283）—— 见过的地址 + 打标。**只标不拦**（#1062 / #1275）
+       ⚠️ 文案不许说成「白名单」/「拦截」：登记只改那个标记，不改收信/叫醒/出站。 */
+    mailContactsSub:
+      "给你写过信、或被写过信的人。标上名字 = 登记 —— 只是标出来，不拦信，也不放行往他发信。",
+    mailContactsLoading: "正在读取授信名单…",
+    mailContactsError: "读不到授信名单",
+    mailContactsRetry: "重试",
+    mailContactsEmpty: "还没有人来过信",
+    mailContactsEmptyHint:
+      "有人给你写过信（或被写过信），就会自己出现在这里 —— 不用手填地址。",
+    mailContactsStateUnknown: "未登记",
+    /** 登记过的那一行：`登记：老婆`（跟 Rust `FromTrust::label()` 同一句话） */
+    mailContactsRegisteredAs: "登记：{label}",
+    mailContactsMeta: "收到 {received} 封 · 发出 {sent} 封 · 最后 {at}",
+    mailContactsOnlyInList: "只在名单里，还没见过信",
+    mailContactsName: "登记",
+    mailContactsRename: "改名",
+    mailContactsDelete: "删除",
+    mailContactsLabelPlaceholder: "他是谁（必填）",
+    mailContactsNotePlaceholder: "备注（可选）",
+    mailContactsLabelRequired: "名字不能是空的",
+    mailContactsSave: "保存",
+    mailContactsCancel: "取消",
+    mailContactsSaveFailed: (why: string) => `没改成：${why}`,
+    mailContactsNote:
+      "登记只改那个标记（「未登记」→「登记：名字」）：不拦信、不改叫醒，也不放行往他发信。",
+
     /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
     presenceSelfCheck: "当前：{state} · {detail}",
     presenceStatePresent: "在场",
@@ -1606,6 +1633,8 @@ export const zh = {
        用户只需要知道「我身边有谁」和「新建一个伙伴要填什么」。
        */
     navPartners: "伙伴",
+    /** ⭐ 授信名单（#1283）—— 紧跟伙伴：楼里的人 vs 楼外的人 */
+    navContacts: "授信名单",
     partnersSub: "住在这台机器上的伙伴",
 
     /* ── 列表状态：三种必须分开，不能合并成一个空列表 ── */

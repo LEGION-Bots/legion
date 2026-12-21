@@ -59,6 +59,7 @@
 //! 将来拿历史信的 label 当「我当时就知道他是谁」的证据，是错的。
 //! 要把「当时的判断」留下来，得另外存一份快照，那是另一个决定 —— 现在没做。
 
+use legion_core::db::Db;
 use rusqlite::Connection;
 
 use crate::{Address, Channel};
@@ -210,6 +211,15 @@ impl std::fmt::Display for TrustError {
     }
 }
 
+impl std::error::Error for TrustError {}
+
+/// `db.with` 的闭包只认 `DbError` ⇒ 拿不到连接也归成 `Db`（它不是「不认识他」）。
+impl From<legion_core::db::DbError> for TrustError {
+    fn from(e: legion_core::db::DbError) -> Self {
+        Self::Db(e.to_string())
+    }
+}
+
 /// `no such table: mail_contact`
 fn is_no_table(e: &rusqlite::Error) -> bool {
     let msg = e.to_string();
@@ -245,6 +255,322 @@ pub fn remember(
 pub fn forget(conn: &Connection, addr: &Address) -> rusqlite::Result<usize> {
     let sql = format!("DELETE FROM {CONTACT_TABLE} WHERE addr = ?1");
     conn.execute(&sql, [addr.key()])
+}
+
+// ─────────────────────── 投影：见过的地址（读侧） ───────────────────────
+
+/// 投影里的一行 —— **邮局见过**的一个外部地址 + 它在授信名单上的状态。
+///
+/// # 它不是一张表
+///
+/// 「见过的地址」不落盘：它是 `mail_message.from_addr`（入站发件人）
+/// ∪ `mail_recipient.addr`（出站收件人）按 [`Address::key`] 去重**现算**的。
+/// 唯一落盘的名单仍然只有 [`CONTACT_TABLE`]（用户说的话）。
+///
+/// 为什么要有这个投影（#1283）：微信来的是 openid（`o9cq…@im.wechat`，32 个字符），
+/// 让用户手打一串去「登记」根本不成其为入口。见过的人自己冒出来、
+/// 点一行打个名字 —— 那才是界面能做的事。
+///
+/// # ⚠️ 比较口径 `addr` 是 `key()`，原文在 `raw`
+///
+/// 微信 openid 大小写敏感（schema v7）：拿 `key()` 回信，上游回 `-3 invalid arguments`。
+/// `raw` 只在**和 `addr` 不一样**时才有值（v9 的纪律：v7 落下的 `addr_raw` 抄的就是
+/// `key()` —— 非 NULL 不等于有原文）。
+///
+/// # ⚠️ `channel` 取**入站信**那一列的 `mail_message.channel`
+///
+/// 不是 [`Address::channel`]：那是后缀推断，`im.wechat` 会被猜成 `Email`。
+/// 真机上那列写的是 `weixin`。只有出站过、没来过信的地址 ⇒ `None`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenAddress {
+    /// `Address::key()`（local part 小写归一）—— 去重键，也是写回 [`CONTACT_TABLE`] 的键
+    pub addr: String,
+    /// 原文（`from_raw` / `addr_raw`，且 `<> addr`）；没有 ⇒ `None`（界面回落 `addr`）
+    pub raw: Option<String>,
+    /// ⭐ [`resolve_checked`] 算出来的 —— **单一真相**：界面 / 工具都不许自己拿 `label` 拼。
+    pub trust: FromTrust,
+    /// `mail_contact.note`（人给自己看的备注）
+    pub note: Option<String>,
+    /// 最近一封**入站信**的 `mail_message.channel`（真机上是 `weixin`）
+    pub channel: Option<String>,
+    /// 入站封数（以这个地址为发件人）
+    pub received: u32,
+    /// 出站封数（以这个地址为收件人）
+    pub sent: u32,
+    /// 最近一封（入站或出站）的 `created_at`（UTC RFC3339）。
+    /// 只在名单里、见过 0 封 ⇒ `None`
+    pub last_at: Option<String>,
+}
+
+/// ⭐ **见过的地址** —— 授信名单那张单的「投影」（#1283）。
+///
+/// 两路并起来按 `addr` 聚合：
+///
+/// | 来源 | 谁 |
+/// |---|---|
+/// | `mail_message.from_addr` | 入站信的**发件人** |
+/// | `mail_recipient.addr` | 出站信的**收件人** |
+///
+/// 再并上 `mail_contact` 里已有的行（手工 SQL 插的、或信已经删了的登记要留着 ——
+/// 不然设置页上看不到、也删不掉）。
+///
+/// 排除 `@legion.local`：家里人恒 `Local`，不需要登记；留在单里会让人以为要登记自己。
+///
+/// # ⚠️ 失败要报出来，不许退化成空列表
+///
+/// 「查不了」和「一个人都没来过」在界面上是两句完全不同的话。所以这里返回
+/// `Result<…, TrustError>`，**不是** `Vec` 配一个 `.unwrap_or_default()` ——
+/// 那会让用户看着空名单以为「真没人来过」。
+///
+/// # 排序
+///
+/// 最近来过信的在前（`last_at DESC`），没有信的排最后；同刻按 `addr`。
+/// [`seen_addresses_conn`] 的 `Db` 口（IPC 走这个）—— 跟 `read::inbox` 同一套两层 Result：
+/// 外层是「拿不到连接」，内层才是「查不了 / 表不在」。
+pub fn seen_addresses(db: &Db) -> Result<Vec<SeenAddress>, TrustError> {
+    db.with(|c| Ok(seen_addresses_conn(c)))?
+}
+
+/// 投影 SQL 的中间一行：`(addr, raw, channel, received, sent, last_at)`。
+///
+/// 单独起个名字是为了 `clippy::type_complexity` —— 六个元组下标早就够不清谁是谁了。
+type ProjectedRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+    Option<String>,
+);
+
+/// 投影的实体（拿 `&Connection`）—— 单测和库内调用用这个。
+pub fn seen_addresses_conn(conn: &Connection) -> Result<Vec<SeenAddress>, TrustError> {
+    let db_err = |e: rusqlite::Error| TrustError::Db(e.to_string());
+
+    // ⚠️ `MAX(raw)` 忽略 NULL ⇒ 同一个人有几封老信（`from_raw` 是 NULL）时
+    //    仍然拿得到那条有原文的。
+    // ⚠️ `channel` 走子查询：最近一封**入站信**的 `mail_message.channel`。
+    //    不取 `Address::channel()`（后缀推断，见 `SeenAddress` 的文档）。
+    const SQL: &str = "
+        SELECT s.addr, s.raw,
+               (SELECT m.channel FROM mail_message m
+                 WHERE m.from_addr = s.addr
+                 ORDER BY m.created_at DESC LIMIT 1) AS channel,
+               s.received, s.sent, s.last_at
+          FROM (
+                SELECT addr,
+                       MAX(raw)    AS raw,
+                       SUM(is_in)  AS received,
+                       SUM(is_out) AS sent,
+                       MAX(at)     AS last_at
+                  FROM (
+                        SELECT from_addr AS addr,
+                               CASE WHEN from_raw IS NOT NULL AND from_raw <> from_addr
+                                    THEN from_raw END AS raw,
+                               1 AS is_in, 0 AS is_out, created_at AS at
+                          FROM mail_message
+                        UNION ALL
+                        SELECT r.addr AS addr,
+                               CASE WHEN r.addr_raw IS NOT NULL AND r.addr_raw <> r.addr
+                                    THEN r.addr_raw END AS raw,
+                               0 AS is_in, 1 AS is_out, m.created_at AS at
+                          FROM mail_recipient r
+                          JOIN mail_message m ON m.id = r.message_id
+                  )
+                 GROUP BY addr
+          ) s
+    ";
+
+    let mut stmt = conn.prepare(SQL).map_err(db_err)?;
+    let raw_rows: Vec<ProjectedRow> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    let mut out: Vec<SeenAddress> = Vec::with_capacity(raw_rows.len());
+    for (addr, raw, channel, received, sent, last_at) in raw_rows {
+        // ⚠️ 库里手改出来的脏 addr（parse 不了）跳过 —— 没有 `Address` 就没法算
+        //    trust；编一个出来比不显示更糟。
+        let Ok(a) = Address::parse(&addr) else {
+            continue;
+        };
+        if a.domain() == Channel::LEGION_DOMAIN {
+            continue;
+        }
+        // ⭐ trust 一律走 `resolve_checked`（单一真相）。`NoTable` / `Db` 都往上抛 ——
+        //    这条路径是设置页，不是读信路径：这里要看得到「登记表到底跑起来没」。
+        let trust = resolve_checked(conn, &a)?;
+        out.push(SeenAddress {
+            addr: a.key(),
+            raw,
+            trust,
+            note: None,
+            channel,
+            received: received.max(0) as u32,
+            sent: sent.max(0) as u32,
+            last_at,
+        });
+    }
+
+    // ── 并上 `mail_contact` 里已有的行（只在名单里、信里没见过）──
+    let sql = format!("SELECT addr, note FROM {CONTACT_TABLE}");
+    let mut stmt = conn.prepare(&sql).map_err(|e| {
+        if is_no_table(&e) {
+            TrustError::NoTable
+        } else {
+            TrustError::Db(e.to_string())
+        }
+    })?;
+    let contacts: Vec<(String, Option<String>)> = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    for (addr, note) in contacts {
+        let Ok(a) = Address::parse(&addr) else {
+            continue;
+        };
+        if a.domain() == Channel::LEGION_DOMAIN {
+            continue;
+        }
+        let key = a.key();
+        match out.iter_mut().find(|x| x.addr == key) {
+            Some(row) => row.note = note,
+            None => {
+                let trust = resolve_checked(conn, &a)?;
+                out.push(SeenAddress {
+                    addr: key,
+                    raw: None,
+                    trust,
+                    note,
+                    channel: None,
+                    received: 0,
+                    sent: 0,
+                    last_at: None,
+                });
+            }
+        }
+    }
+
+    // `Option<String>` 的序：None < Some ⇒ `b.cmp(a)` 让 Some 在前、None 在后，
+    // 且 Some 之间是降序（最近的在前）。
+    out.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.addr.cmp(&b.addr)));
+    Ok(out)
+}
+
+// ─────────────────────── 写侧：打标 / 去掉标（#1283） ───────────────────────
+
+/// 打标时的输入错误（#1283 判据 9）。
+///
+/// 每一条都对应一句**能直接给用户看**的话 —— 不写成「参数错误」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelError {
+    /// `addr` 根本不是个地址（`Address::parse` 失败）
+    BadAddress(String),
+    /// `addr` 不是 `key()` 形态（大小写没归一 / 带空白）—— 只认列表里那一行的串
+    NotNormalized { given: String, expected: String },
+    /// `label` 去空白之后是空的（名字是登记本身，空名字不是登记）
+    EmptyLabel,
+    /// 库报错
+    Db(String),
+}
+
+impl std::fmt::Display for LabelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadAddress(a) => {
+                write!(f, "`{a}` 不是合法地址 —— 只能在列表里点那一行来登记")
+            }
+            Self::NotNormalized { given, expected } => write!(
+                f,
+                "`{given}` 不是规范化后的地址（要的是 `{expected}`）—— 把列表里那一行原样传过来"
+            ),
+            Self::EmptyLabel => write!(f, "名字不能是空的 —— 这行字就是登记本身"),
+            Self::Db(e) => write!(f, "{} 写不进去：{e}", CONTACT_TABLE),
+        }
+    }
+}
+
+impl std::error::Error for LabelError {}
+
+impl From<legion_core::db::DbError> for LabelError {
+    fn from(e: legion_core::db::DbError) -> Self {
+        Self::Db(e.to_string())
+    }
+}
+
+/// ⭐ 给一个见过的地址打标（**写侧唯一入口**，#1283）—— 设置页那条路走这里。
+///
+/// 校验之后调 [`remember`]（不新写 SQL）。`at` 由这里给（`id::now()` — UTC RFC3339）。
+///
+/// # 为什么 `addr` 必须是 `key()` 形态
+///
+/// `mail_contact.addr` 存的是 [`Address::key`]（local part 小写归一）。
+/// 收下 `Xuan@QQ.com` 这种裸串会写成一行 `resolve()` 永远查不到的数据 ——
+/// 症状是「明明登记了，却还显示未登记」，而且只有真人踩到才发现（#1062 判据 5）。
+/// 设置页传的本来就是列表里那一行，天然就是 `key()`。
+pub fn set_label(db: &Db, addr: &str, label: &str, note: Option<&str>) -> Result<(), LabelError> {
+    let at = crate::id::now();
+    db.with(|c| Ok(set_label_conn(c, addr, label, note, &at)))?
+}
+
+fn set_label_conn(
+    conn: &Connection,
+    addr: &str,
+    label: &str,
+    note: Option<&str>,
+    at: &str,
+) -> Result<(), LabelError> {
+    let a = Address::parse(addr).map_err(|_| LabelError::BadAddress(addr.to_string()))?;
+    let key = a.key();
+    if key != addr {
+        return Err(LabelError::NotNormalized {
+            given: addr.to_string(),
+            expected: key,
+        });
+    }
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(LabelError::EmptyLabel);
+    }
+    // 备注：去空白；空串当成没填（存 NULL，不是存一个空字符串）
+    let note = note.map(str::trim).filter(|s| !s.is_empty());
+    remember(conn, &a, label, note, at).map_err(|e| LabelError::Db(e.to_string()))?;
+    Ok(())
+}
+
+/// 去掉一个人的标（**写侧唯一入口**）—— 走 [`forget`]。
+///
+/// ⚠️ 只删那一行标，历史信不动（`trust` 模块文档「标记在读取时算」）——
+/// 删完那封信立刻回到「未登记」。
+pub fn clear_label(db: &Db, addr: &str) -> Result<(), LabelError> {
+    db.with(|c| Ok(clear_label_conn(c, addr)))?
+}
+
+fn clear_label_conn(conn: &Connection, addr: &str) -> Result<(), LabelError> {
+    let a = Address::parse(addr).map_err(|_| LabelError::BadAddress(addr.to_string()))?;
+    let key = a.key();
+    if key != addr {
+        return Err(LabelError::NotNormalized {
+            given: addr.to_string(),
+            expected: key,
+        });
+    }
+    forget(conn, &a).map_err(|e| LabelError::Db(e.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -606,5 +932,371 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    // ─────────────────── 投影：见过的地址（#1283） ───────────────────
+
+    /// 插一封信（只要 `seen_addresses` 用得到的那几列）。
+    fn insert_msg(
+        c: &Connection,
+        id: &str,
+        channel: &str,
+        from_addr: &str,
+        from_raw: Option<&str>,
+        created_at: &str,
+    ) -> rusqlite::Result<()> {
+        c.execute(
+            "INSERT INTO mail_thread (id, channel, created_at, last_at) VALUES (?1, ?2, ?3, ?3)",
+            rusqlite::params![format!("th_{id}"), channel, created_at],
+        )?;
+        c.execute(
+            "INSERT INTO mail_message (id, thread_id, channel, from_addr, from_raw, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                id,
+                format!("th_{id}"),
+                channel,
+                from_addr,
+                from_raw,
+                created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 给某封信插一个收件人（出站那一路的来源）。
+    fn insert_recipient(
+        c: &Connection,
+        message_id: &str,
+        addr: &str,
+        addr_raw: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        c.execute(
+            "INSERT INTO mail_recipient (message_id, addr, addr_raw, role) VALUES (?1, ?2, ?3, 'to')",
+            rusqlite::params![message_id, addr, addr_raw],
+        )?;
+        Ok(())
+    }
+
+    /// 判据 1：投影 = 入站发件人 ∪ 出站收件人，按 `key()` 去重 ——
+    /// 同一个人收过 1 封、发过 1 封 ⇒ **一行**，两个计数分开。
+    #[test]
+    fn projection_unions_both_sides_and_dedups_by_key() {
+        let db = fresh();
+        db.with(|c| {
+            insert_msg(
+                c,
+                "m_in",
+                "weixin",
+                "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat",
+                Some("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat"),
+                "2026-12-20T14:03:37Z",
+            )?;
+            insert_msg(
+                c,
+                "m_out",
+                "legion",
+                "xiaoyue@legion.local",
+                None,
+                "2026-12-20T14:05:00Z",
+            )?;
+            insert_recipient(c, "m_out", "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat", None)?;
+
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            assert_eq!(rows.len(), 1, "同一个人只能是一行：{rows:?}");
+            let r = &rows[0];
+            assert_eq!(r.addr, "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat");
+            assert_eq!(r.received, 1);
+            assert_eq!(r.sent, 1);
+            assert_eq!(r.trust, FromTrust::Unknown, "没登记过 ⇒ Unknown");
+            assert_eq!(r.last_at.as_deref(), Some("2026-12-20T14:05:00Z"));
+            // ⭐ 通道取的是入站信那一列（weixin），不是 `Address::channel()` 猜的 Email
+            assert_eq!(r.channel.as_deref(), Some("weixin"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 判据 2：`legion.local` 不在单里 —— 家里人恒 `Local`，不需要登记；
+    /// 留在名单里会让人以为要登记自己。
+    #[test]
+    fn projection_excludes_legion_local() {
+        let db = fresh();
+        db.with(|c| {
+            insert_msg(
+                c,
+                "m1",
+                "legion",
+                "ade@legion.local",
+                None,
+                "2026-12-20T14:00:00Z",
+            )?;
+            insert_recipient(c, "m1", "xiaoyue@legion.local", None)?;
+            assert!(
+                seen_addresses_conn(c).expect("投影不该失败").is_empty(),
+                "legion.local 不该出现在名单里"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 判据 3：`raw` 只在**真的和 key 不一样**时才有值（v9 的纪律）。
+    #[test]
+    fn projection_raw_only_when_it_differs_from_the_key() {
+        let db = fresh();
+        db.with(|c| {
+            insert_msg(
+                c,
+                "m1",
+                "weixin",
+                "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat",
+                Some("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat"),
+                "2026-12-20T14:00:00Z",
+            )?;
+            insert_msg(
+                c,
+                "m2",
+                "weixin",
+                "lower@im.wechat",
+                Some("lower@im.wechat"),
+                "2026-12-20T14:01:00Z",
+            )?;
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            let wx = rows
+                .iter()
+                .find(|r| r.addr.starts_with("o9cq"))
+                .expect("缺微信那行");
+            assert_eq!(
+                wx.raw.as_deref(),
+                Some("o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat")
+            );
+            let lower = rows
+                .iter()
+                .find(|r| r.addr == "lower@im.wechat")
+                .expect("缺小写那行");
+            assert_eq!(lower.raw, None, "原文 == key 时不算原文（v7 落下的那种行）");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 判据 4/5：`trust` 就是 `resolve` 的结果（单一真相），不是自己拿 `label` 拼的。
+    #[test]
+    fn projection_trust_comes_from_resolve() {
+        let db = fresh();
+        db.with(|c| {
+            remember(
+                c,
+                &a("laopo@qq.com"),
+                "老婆",
+                Some("产品群里的那个"),
+                "2026-12-20T00:00:00Z",
+            )?;
+            insert_msg(
+                c,
+                "m1",
+                "imap",
+                "laopo@qq.com",
+                None,
+                "2026-12-20T14:00:00Z",
+            )?;
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            let r = rows
+                .iter()
+                .find(|r| r.addr == "laopo@qq.com")
+                .expect("缺那一行");
+            assert_eq!(r.trust, resolve(c, &a("laopo@qq.com")));
+            assert_eq!(
+                r.trust,
+                FromTrust::Registered {
+                    label: "老婆".to_string()
+                }
+            );
+            assert_eq!(r.note.as_deref(), Some("产品群里的那个"));
+
+            // 改个名字 ⇒ 同一张投影立刻跟着变（没有第二次缓存）
+            remember(c, &a("laopo@qq.com"), "太太", None, "2026-12-20T00:00:00Z")?;
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            let r = rows
+                .iter()
+                .find(|r| r.addr == "laopo@qq.com")
+                .expect("缺那一行");
+            assert_eq!(
+                r.trust,
+                FromTrust::Registered {
+                    label: "太太".to_string()
+                }
+            );
+            assert_eq!(r.note, None, "note 跟着 remember 的入参走");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 判据 6：只在 `mail_contact` 里、一封信用都没有的行也要出现 ——
+    /// 手工 SQL 插的、或者信删了的登记，看不到也就删不掉。
+    #[test]
+    fn projection_keeps_registered_rows_without_any_mail() {
+        let db = fresh();
+        db.with(|c| {
+            remember(c, &a("old@qq.com"), "老朋友", None, "2026-11-30T00:00:00Z")?;
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].addr, "old@qq.com");
+            assert_eq!(rows[0].received, 0);
+            assert_eq!(rows[0].sent, 0);
+            assert_eq!(rows[0].last_at, None);
+            assert_eq!(rows[0].channel, None);
+            assert_eq!(rows[0].trust, resolve(c, &a("old@qq.com")));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 排序：最近来过信的在前；没见过信的排最后。
+    #[test]
+    fn projection_orders_by_last_activity() {
+        let db = fresh();
+        db.with(|c| {
+            insert_msg(
+                c,
+                "m1",
+                "imap",
+                "early@qq.com",
+                None,
+                "2026-12-01T00:00:00Z",
+            )?;
+            insert_msg(c, "m2", "imap", "late@qq.com", None, "2026-12-20T00:00:00Z")?;
+            remember(
+                c,
+                &a("never@qq.com"),
+                "只在名单里",
+                None,
+                "2026-11-01T00:00:00Z",
+            )?;
+            let rows = seen_addresses_conn(c).expect("投影不该失败");
+            let order: Vec<&str> = rows.iter().map(|r| r.addr.as_str()).collect();
+            assert_eq!(order, vec!["late@qq.com", "early@qq.com", "never@qq.com"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 判据 10：**查不了 ≠ 空列表** —— 两种失败都要变成 `Err`，不许退成 `Ok(vec![])`。
+    #[test]
+    fn projection_never_turns_a_failure_into_an_empty_list() {
+        // (a) 库根本没迁过表 —— 空库不是「没人来过」
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            assert!(seen_addresses_conn(c).is_err(), "没迁表的库不能返回空列表");
+            Ok(())
+        })
+        .unwrap();
+
+        // (b) 信表都在、`mail_contact` 没了 ⇒ NoTable（跟 resolve_checked 同一套分类）
+        let db = fresh();
+        db.with(|c| {
+            c.execute("DROP TABLE mail_contact", [])?;
+            match seen_addresses_conn(c) {
+                Err(TrustError::NoTable) => Ok(()),
+                other => panic!("应该是 TrustError::NoTable，收到 {other:?}"),
+            }
+        })
+        .unwrap();
+    }
+
+    /// 判据 9：非法 `addr` / 空 `label` 被拒 —— 而且拒的时候库里什么都没多。
+    #[test]
+    fn set_label_rejects_bad_input_and_writes_nothing() {
+        let db = fresh();
+        // 不是地址
+        let e = set_label(&db, "不是地址", "老婆", None).unwrap_err();
+        assert!(matches!(e, LabelError::BadAddress(_)), "{e}");
+        // 不是 key 形态（大写没归一）—— 只认列表里那一行的串
+        let e = set_label(&db, "Laopo@QQ.com", "老婆", None).unwrap_err();
+        match &e {
+            LabelError::NotNormalized { expected, .. } => assert_eq!(expected, "laopo@qq.com"),
+            other => panic!("应该是 NotNormalized，收到 {other:?}"),
+        }
+        // 空 / 只有空白的名字
+        assert_eq!(
+            set_label(&db, "laopo@qq.com", "   ", None).unwrap_err(),
+            LabelError::EmptyLabel
+        );
+        db.with(|c| {
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM mail_contact", [], |r| r.get(0))?;
+            assert_eq!(n, 0, "被拒的写入不许在库里留下东西");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 打标 ⇒ 那一行变 `Registered`；`clear_label` ⇒ 回到 `Unknown`（判据 6）。
+    #[test]
+    fn set_and_clear_label_round_trip() {
+        let db = fresh();
+        let key = "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat";
+        db.with(|c| {
+            insert_msg(c, "m1", "weixin", key, None, "2026-12-20T14:00:00Z")?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 名字两边的空白会被削掉；备注同理，空串当没填（NULL）
+        set_label(&db, key, "  老婆 ", Some("  ")).unwrap();
+        let rows = seen_addresses(&db).expect("投影不该失败");
+        assert_eq!(
+            rows[0].trust,
+            FromTrust::Registered {
+                label: "老婆".to_string()
+            }
+        );
+        assert_eq!(rows[0].note, None, "备注全是空白 ⇒ 存 NULL");
+        db.with(|c| {
+            let at: String = c.query_row(
+                "SELECT created_at FROM mail_contact WHERE addr = ?1",
+                [key],
+                |r| r.get(0),
+            )?;
+            assert!(at.ends_with('Z'), "created_at 存 UTC RFC3339，收到 {at:?}");
+            Ok(())
+        })
+        .unwrap();
+
+        clear_label(&db, key).unwrap();
+        let rows = seen_addresses(&db).expect("投影不该失败");
+        assert_eq!(rows.len(), 1, "去标只删标，不删见过的地址");
+        assert_eq!(rows[0].trust, FromTrust::Unknown);
+    }
+
+    /// 同一个人只是大小写不同的串 = 同一个人：`Laopo@qq.com` 被搢下来（NotNormalized），
+    /// 规范后的 `laopo@qq.com` 打标之后，大写原文那个地址也看得出是登记过的。
+    /// #1062 判据 5 这条规矩在投影里同样成立。
+    #[test]
+    fn label_keyed_by_normalized_address_shows_on_the_raw_spelling() {
+        let db = fresh();
+        db.with(|c| {
+            insert_msg(
+                c,
+                "m1",
+                "imap",
+                "laopo@qq.com",
+                Some("Laopo@QQ.com"),
+                "2026-12-20T14:00:00Z",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        set_label(&db, "laopo@qq.com", "老婆", None).unwrap();
+        let rows = seen_addresses(&db).expect("投影不该失败");
+        assert_eq!(
+            rows[0].trust,
+            FromTrust::Registered {
+                label: "老婆".to_string()
+            },
+            "登记了就应该看到，不管原文怎么拼"
+        );
+        assert_eq!(rows[0].raw.as_deref(), Some("Laopo@QQ.com"));
     }
 }

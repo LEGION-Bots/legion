@@ -642,6 +642,13 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     if let Some(tool) = crate::mail_tool::LegionDeliveryStatusTool::from_scope(&scope) {
         set.add(Arc::new(tool));
     }
+    // ⭐ 授信名单（#1283）—— **只读**（v1 没有 agent 写入口）。
+    //
+    // ⚠️ 它跟上面三个读的不是同一类东西：那三个看的是「信」，它看的是「人呢 —— 我认得谁」。
+    //    读的是投影（见过的地址 + 用户打过的标），跟设置 → 授信名单同一份。
+    if let Some(tool) = crate::mail_tool::LegionMailContactsTool::from_scope(&scope) {
+        set.add(Arc::new(tool));
+    }
 
     // ⭐⭐ 记忆三件套（issue #215）—— **接了记忆才装**
     //
