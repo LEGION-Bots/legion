@@ -52,17 +52,31 @@
    */
   import type { Workbench } from "$lib/workbench/model";
   import { appDescOf, appNameOf, appSrcOf } from "$lib/workbench/model";
+  import type { ToolLauncherGroup, ToolLauncherTool } from "$lib/workbench/catalog";
+  import { toolAskRequestOf } from "$lib/workbench/app-help";
+  import { getBus } from "$lib/events/bus.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import * as Item from "$lib/components/ui/item/index.js";
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
 
   interface Props {
     /** 启动台入口（`wb.launcherApps`，#1681） */
     apps: Workbench[];
+    /**
+     * ⭐ **工具启动器**（#1701）—— 没有 entrypoints、但 agent 调得动的 UI 工具（按 server 归组）。
+     *
+     * 跟 `apps` 不同：点它不是开 tab，而是弹 dialog 选一条 tool ⇒ 发一条 `chat/send`
+     * 让当前会话的伙伴代你调一次（复用 #1659「帮帮我」那条链）。
+     */
+    toolLaunchers?: ToolLauncherGroup[];
     /** 人点了一个 app ⇒ 当前 tab 就地变身 */
     onPick: (appId: string) => void;
   }
 
-  let { apps, onPick }: Props = $props();
+  let { apps, toolLaunchers = [], onPick }: Props = $props();
+
+  /** 正在选工具的那个 server（`null` = dialog 关着） */
+  let openGroup = $state<ToolLauncherGroup | null>(null);
 
   /** Enter / Space 等同于点击 —— 给 `role="button"` 补上键盘语义 */
   function keyPick(e: KeyboardEvent, appId: string) {
@@ -70,6 +84,39 @@
     // Space 默认会滚页面
     e.preventDefault();
     onPick(appId);
+  }
+
+  /**
+   * ⭐ 选了一条 tool ⇒ 让伙伴代你调一次（#1701）。
+   *
+   * 发的是 `chat/send`（`source: "workbench"`，同「帮帮我」）—— `events/wire.ts` 接住后
+   * 会是 `chat.send(text)` + 一句「工作台代你说话：…」。 agent 调完的结果走
+   * `agent:stream` → `seedOfCall → setSeed` ⇒ 右栏同一个 bridge 变 ready。
+   */
+  function askTool(g: ToolLauncherGroup, tool: ToolLauncherTool) {
+    getBus().emit(toolAskRequestOf(g.serverId, tool));
+    openGroup = null;
+  }
+
+  function keyAsk(e: KeyboardEvent, g: ToolLauncherGroup, tool: ToolLauncherTool) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    askTool(g, tool);
+  }
+
+  /** 启动台里那张 server 卡：Enter / Space 同样开 dialog */
+  function keyPickLauncher(e: KeyboardEvent, g: ToolLauncherGroup) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    openGroup = g;
+  }
+
+  /** dialog 里一条 tool 的副行：有 description 用 description；没有就退必填 / 「没有说明」 */
+  function toolLine(tool: ToolLauncherTool): string {
+    if (tool.desc) return tool.desc;
+    return tool.required.length > 0
+      ? t().dock.toolLauncherRequired(tool.required)
+      : t().dock.toolLauncherNoDesc;
   }
 </script>
 
@@ -79,7 +126,7 @@
     <p class="lp-hint">{t().dock.launchHint}</p>
   </div>
 
-  {#if apps.length === 0}
+  {#if apps.length === 0 && toolLaunchers.length === 0}
     <p class="lp-empty">{t().dock.launchEmpty}</p>
   {:else}
     <!--
@@ -156,9 +203,83 @@
           {/snippet}
         </Item.Root>
       {/each}
+      <!--
+        ⭐ **工具启动器卡**（#1701）—— 没有 entrypoints 的 MCP App，一个 server 一张卡。
+
+        为什么接在同一个 Item.Group 里平铺（而不是另起一个分组标题）：
+        ⚠️ 本文件开头写过「不要分组」（煊 2026-11-22 砍的）—— 不要去加回分组。
+
+        为什么是首字块而不是 Icon：这些 server 没有图标来源（同 MCP App 的降级链）；
+        块形 / 底色 / 居中复用 `.lp-icon` 那一套，跟有图标的条目对齐。
+      -->
+      {#each toolLaunchers as g (g.id)}
+        <Item.Root variant="outline" class="lp-item">
+          {#snippet child({ props })}
+            <a
+              {...props}
+              role="button"
+              tabindex={0}
+              data-tool-launcher={g.serverId}
+              title={g.serverId}
+              onclick={() => (openGroup = g)}
+              onkeydown={(e) => keyPickLauncher(e, g)}
+            >
+              <Item.Media variant="icon" class="lp-icon lp-badge-tile size-10 rounded-md">
+                <span class="lp-glyph" aria-hidden="true">{g.badge}</span>
+              </Item.Media>
+              <Item.Content>
+                <Item.Title>{g.serverName}</Item.Title>
+                <Item.Description class="line-clamp-1">{t().dock.toolLauncherCard(g.tools.length)}</Item.Description>
+              </Item.Content>
+            </a>
+          {/snippet}
+        </Item.Root>
+      {/each}
     </Item.Group>
   {/if}
 </div>
+
+<!--
+  ⭐ **工具启动器 dialog**（#1701）—— 选一个 tool ⇒ 让伙伴代你调一次。
+
+  ⚠️ list item 用的是**跟启动台同一套 `Item` 样式**（煊：这样不用另设计）。
+  ⚠️ 这里**不是**走的 entrypoint 那条路：宿主不能自己把没声明 entrypoint 的 tool
+     当入口打开（规范 §Entrypoints），但可以「asks the agent to make that call」——
+     所以我们只发一条 `chat/send`，由 agent 自己看 schema 定参数、调它。
+-->
+<Dialog.Root open={openGroup !== null} onOpenChange={(v) => { if (!v) openGroup = null; }}>
+  <Dialog.Content class="sm:max-w-md" data-testid="tool-launcher-dialog">
+    <Dialog.Header>
+      <Dialog.Title>{openGroup?.serverName ?? ""}</Dialog.Title>
+      <Dialog.Description>{t().dock.toolLauncherHint}</Dialog.Description>
+    </Dialog.Header>
+    {#if openGroup}
+      {@const g = openGroup}
+      <Item.Group>
+        {#each g.tools as tool (tool.name)}
+          <Item.Root variant="outline" class="lp-item">
+            {#snippet child({ props })}
+              <a
+                {...props}
+                role="button"
+                tabindex={0}
+                data-tool={tool.name}
+                title={tool.desc ?? tool.name}
+                onclick={() => askTool(g, tool)}
+                onkeydown={(e) => keyAsk(e, g, tool)}
+              >
+                <Item.Content>
+                  <Item.Title>{tool.name}</Item.Title>
+                  <Item.Description class="line-clamp-1">{toolLine(tool)}</Item.Description>
+                </Item.Content>
+              </a>
+            {/snippet}
+          </Item.Root>
+        {/each}
+      </Item.Group>
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
   .lp {

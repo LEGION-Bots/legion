@@ -82,6 +82,23 @@ export function helpRequestOf(f: HelpFacts): Extract<DomainEvent, { type: "chat/
   return { type: "chat/send", text: helpMessageOf(f), source: "workbench" };
 }
 
+/**
+ * ⭐ **工具启动器**（#1701）选了一条 tool ⇒ 让伙伴代你调一次。
+ *
+ * 跟「帮帮我」是**同一条链**（`helpRequestOf`）—— 区别只在调用方：那个是住户空态 / 错误页，
+ * 这个是启动台 dialog。文案也相同（server id + 工具名 + required + 无 error）：
+ * 「帮我把 MCP server「x」的 tool 调一次，我要看它的界面。它没有必填参数。」
+ *
+ * ⚠️ `required` 用 `[]` 表示「schema 里没写 required」—— 此时文案会说「它没有必填参数」，
+ *    这跟 `null`（还不知道）不是一回事，所以签名只收 `readonly string[]`。
+ */
+export function toolAskRequestOf(
+  serverId: string,
+  tool: { name: string; required: readonly string[] },
+): Extract<DomainEvent, { type: "chat/send" }> {
+  return helpRequestOf({ serverId, tool: tool.name, required: tool.required, error: null });
+}
+
 /** 住户当下的状态（只挑拼句要用的那几样） */
 export type HelpSource = {
   serverId: string;

@@ -522,6 +522,18 @@ export const zh = {
     /** 目录为空（连夹具都没有 —— 正常不会发生，但不能编） */
     launchEmpty: "还没有可用的应用",
     /**
+     * 工具启动器（#1701）—— 没有 entrypoints 的 MCP App 卡片副行。
+     *
+     * 点它弹 dialog 选 tool ⇒ 发一条 prompt 让伙伴代你调一次（不直接开 tab）。
+     */
+    toolLauncherCard: (n: number) => `${n} 个工具 · 让伙伴帮你调一次`,
+    /** dialog 里的一句说明：选一条 tool 之后会发生什么 */
+    toolLauncherHint: "选一个工具，让伙伴替你调一次 —— 它的界面会出现在这一栏。",
+    /** dialog 里一条 tool 没有 description 时的兼底①：有必填参数就列出来 */
+    toolLauncherRequired: (required: readonly string[]) => `必填：${required.join("、")}`,
+    /** dialog 里一条 tool 既没 description 也没必填参数时的兼底② */
+    toolLauncherNoDesc: "没有说明",
+    /**
      * 应用目录里**内建 app** 的卡片文案（#1555）。
      *
      * 目录（`workbench/fixtures.ts`）里的内建条目只填 `nameKey` / `srcKey`，

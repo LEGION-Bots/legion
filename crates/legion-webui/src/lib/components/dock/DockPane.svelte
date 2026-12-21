@@ -80,6 +80,7 @@
    */
   import { onMount } from "svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
+  import type { ToolLauncherGroup } from "$lib/workbench/catalog";
   import type { DockPresentation } from "$lib/layout/columns";
   import {
     DEFAULT_RIGHT_WIDTH,
@@ -103,6 +104,13 @@
     activeApp: Workbench | null;
     /** 启动台入口（`wb.launcherApps`）—— 启动台要展示「能开什么」（只算入口） */
     apps: Workbench[];
+    /**
+     * ⭐ **工具启动器**（#1701）—— 没有 entrypoints、但 agent 调得动的 UI 工具（按 server 归组）。
+     *
+     * 点一张卡 ⇒ 弹 dialog 选 tool ⇒ 发 `chat/send` 让伙伴去调（不产生 tab）。
+     * 省略 = 空（单测 / 无 MCP 时）。
+     */
+    toolLaunchers?: ToolLauncherGroup[];
     /**
      * 当前会话的 agent id —— **住户挂 iframe 要它**。
      *
@@ -138,6 +146,7 @@
     active,
     activeApp,
     apps,
+    toolLaunchers = [],
     agentId,
     onActivate,
     onClose,
@@ -275,7 +284,7 @@
           ⚠️ 0 个 tab 和 1 个 blank tab **都走这里** —— 同一个组件、同一份布局。
              把它俩画成两个样子，人会以为「关光 = 出错了」。
         -->
-        <LaunchPad apps={apps} onPick={onPickApp} />
+        <LaunchPad apps={apps} {toolLaunchers} onPick={onPickApp} />
       {/if}
     </div>
   </section>

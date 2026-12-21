@@ -42,7 +42,7 @@ import {
   type Workbench,
 } from "./model";
 import { WORKBENCHES } from "./fixtures";
-import { catalogOf, launcherCatalogOf } from "./catalog";
+import { catalogOf, launcherCatalogOf, mcpToolLaunchers, type ToolLauncherGroup } from "./catalog";
 import { mcpStore } from "$lib/mcp/store.svelte";
 import type { McpServerView } from "$lib/ipc/contract";
 import {
@@ -183,6 +183,14 @@ export function createWorkbenchStore(
    *    agent 调它时右栏照旧要打开 View。
    */
   const launcher = $derived<Workbench[]>(launcherCatalogOf(WORKBENCHES, servers()));
+  /**
+   * ⭐ **工具启动器**（#1701）—— 没有 entrypoints、但 agent 调得动的 UI 工具，按 server 归组。
+   *
+   * 跟 `launcher` 是两个东西：`launcher` 是「能直接点开的入口」（点了开 tab），
+   * 这个是「让伙伴代你调的入口」（点了弹 dialog + 发 prompt）。
+   * 源同样是 `servers()`（`mcpStore.installed`）⇒ 装 / 卸 / 开关 / 就绪后自动跟着变。
+   */
+  const toolLaunchers = $derived<ToolLauncherGroup[]>(mcpToolLaunchers(servers()));
   const view = $derived(deriveView(ui, agents, catalog));
 
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
@@ -817,6 +825,15 @@ export function createWorkbenchStore(
      */
     get launcherApps(): Workbench[] {
       return launcher;
+    },
+    /**
+     * ⭐ **工具启动器**（#1701）—— 启动台里「让伙伴帮你调」的那些 server 卡。
+     *
+     * ⚠️ 跟 `launcherApps` 分开的两个口子：那些是 Workbench（有 `mount`、点了开 tab），
+     *    这些是 ToolLauncherGroup（点了弹 dialog 发 prompt，不产生 tab）。
+     */
+    get toolLaunchers(): ToolLauncherGroup[] {
+      return toolLaunchers;
     },
     // 推导
     get view() {

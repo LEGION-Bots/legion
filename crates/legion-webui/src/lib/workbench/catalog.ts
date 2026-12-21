@@ -163,6 +163,91 @@ export function mcpLauncherEntries(servers: McpServerView[]): Workbench[] {
   return buildWorkbenches(servers, true);
 }
 
+// ============ 工具启动器（#1701）============
+//
+// 「有 UI、但没有 entrypoints」的工具：宿主**不能**把它当入口直接打开（规范 §Entrypoints），
+// 但可以「asks the agent to make that call」（同一节 Host behavior）。
+// ⇒ 启动台给一张 **server 级**的卡，点开 dialog 列可委托的工具，选一条 ⇒ 发一条
+//   `chat/send` 给当前会话的伙伴，让它去调（复用 #1659「帮帮我」那条链）。
+//
+// ⚠️ 这是**便利功能**，不是 entrypoint：它不直接开 View、也不保证无副作用。
+// ⚠️ 只列 **agent 调得动** 的工具（规范 §visibility：`["app"]` 的不在 agent 的工具清单里，
+//    列了也点不成，比如 debug-server 的 debug-refresh / debug-log）。
+
+/** 一条可委托的工具（给 dialog 的 list item 用） */
+export type ToolLauncherTool = {
+  name: string;
+  /** 工具说明的**首行**（同 `Workbench.desc` 的口径；没给 ⇒ `undefined`） */
+  desc?: string;
+  /** `inputSchema.required` 里认出来的字段名（`[]` = schema 没写 / 认不出） */
+  required: string[];
+};
+
+/** 一个 server 下可委托的工具（启动台里的一张卡 = 一个 server） */
+export type ToolLauncherGroup = {
+  /** 卡片键 —— **不是** Workbench id（它不产生 tab） */
+  id: string;
+  serverId: string;
+  serverName: string;
+  badge: string;
+  tools: ToolLauncherTool[];
+};
+
+/** 从 `inputSchema`（JSON Schema）里取 `required` —— 不是字符串数组就 `[]`（不编） */
+function requiredOf(schema: unknown): string[] {
+  if (!schema || typeof schema !== "object") return [];
+  const r = (schema as { required?: unknown }).required;
+  if (!Array.isArray(r)) return [];
+  return r.filter((x): x is string => typeof x === "string");
+}
+
+/**
+ * 这条工具 **agent 能不能调**（它在不在 agent 的工具清单里）。
+ *
+ * 规范 §visibility：省略 = `["model", "app"]`（两边都能调）；含 `"model"` ⇒ agent 能调；
+ * `["app"]` = 只给界面调。
+ */
+function agentCallable(t: { visibility?: string[] }): boolean {
+  return t.visibility === undefined || t.visibility.includes("model");
+}
+
+/**
+ * ⭐ **工具启动器**（#1701）：没有 entrypoints、但 agent 调得动的 UI 工具 —— 按 server 归组。
+ *
+ * 判据（每一条都对应一个真场景，别放宽）：
+ *
+ * | 判据 | 为什么 |
+ * |---|---|
+ * | `configPresent === true` + `status === "ready"` | 同 `mcpWorkbenches`：没起来 ⇒ 没有 `tools/list` |
+ * | `uiResource` 以 `ui://` 开头 | 有界面才有 View 可看 |
+ * | **不是** entrypoint（`!isEntrypointTool`）| 有 entrypoint 的已经是真入口，启动台里已有它 |
+ * | **agent 调得动**（见 `agentCallable`）| 委托的是 agent；`visibility:["app"]` 它看不见也调不了 |
+ *
+ * ⚠️ entrypoint 是 **tool 级** 的：同一个 server 可以既有真入口卡、又有工具启动器卡
+ *    （前者只列有 entrypoints 的，后者只列没有的）。
+ */
+export function mcpToolLaunchers(servers: McpServerView[]): ToolLauncherGroup[] {
+  const out: ToolLauncherGroup[] = [];
+  for (const s of servers) {
+    if (!s.configPresent) continue; // 盘上没文件的不进界面（同 installedVisible 的口径）
+    if (s.status !== "ready") continue; // 没起来 ⇒ 没有 tools/list ⇒ 不知道有哪些工具
+    const tools = uiToolsOf(s).filter((t) => !isEntrypointTool(t) && agentCallable(t));
+    if (tools.length === 0) continue;
+    out.push({
+      id: `tool-launcher:${s.id}`,
+      serverId: s.id,
+      serverName: s.name || s.id,
+      badge: firstGlyph(s.name || s.id),
+      tools: tools.map((t) => ({
+        name: t.name,
+        desc: firstLine(t.description),
+        required: requiredOf(t.inputSchema),
+      })),
+    });
+  }
+  return out;
+}
+
 /**
  * 完整目录（**app 定义**）：内建平台 app 在前，MCP App 在后。
  *

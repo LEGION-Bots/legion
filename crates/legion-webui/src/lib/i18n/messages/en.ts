@@ -297,6 +297,16 @@ export const en: Messages = {
     launchTitle: "Open an app",
     launchHint: "Pick an app to open it in this column",
     launchEmpty: "No apps available yet",
+    /** Tool launcher (#1701) — subtitle of a no-entrypoint MCP app card. */
+    toolLauncherCard: (n: number) =>
+      `${n} ${n === 1 ? "tool" : "tools"} · ask a partner to call one`,
+    /** Dialog hint: what happens after picking a tool */
+    toolLauncherHint:
+      "Pick a tool and a partner will call it once — its UI shows up in this column.",
+    /** Fallback ①: no description on a tool, but it has required args */
+    toolLauncherRequired: (required: readonly string[]) => `Required: ${required.join(", ")}`,
+    /** Fallback ②: no description and no required args */
+    toolLauncherNoDesc: "No description",
     /** Built-in app card text (#1555) — the catalogue holds keys only */
     catalog: {
       docName: "Delivery",
