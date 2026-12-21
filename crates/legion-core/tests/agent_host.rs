@@ -188,6 +188,7 @@ fn 一份规格() -> AgentSpec {
                     input_schema: None,
                     ui_resource: None,
                     visibility: None,
+                    entrypoints: None,
                 },
                 ToolDescriptor {
                     icons: vec![],
@@ -196,6 +197,7 @@ fn 一份规格() -> AgentSpec {
                     input_schema: None,
                     ui_resource: None,
                     visibility: None,
+                    entrypoints: None,
                 },
             ],
         }],

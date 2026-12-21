@@ -101,7 +101,7 @@
     tabs: Tab[];
     active: Tab | null;
     activeApp: Workbench | null;
-    /** 应用目录（`wb.workbenches`）—— 启动台要展示「能开什么」 */
+    /** 启动台入口（`wb.launcherApps`）—— 启动台要展示「能开什么」（只算入口） */
     apps: Workbench[];
     /**
      * 当前会话的 agent id —— **住户挂 iframe 要它**。

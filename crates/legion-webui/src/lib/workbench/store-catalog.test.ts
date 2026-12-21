@@ -76,4 +76,51 @@ describe("工作台 store × 真发现（阶段 1）", () => {
       args: { agentId, serverId: "excalidraw" },
     });
   });
+
+  // ============ #1681：启动台入口只算 entrypoints，但 app 定义 / 挂载不变 ============
+
+  it("★ 没声明 entrypoints 的 UI 工具：不进 launcherApps，但在 workbenches 里（定义不删）", async () => {
+    const store = createWorkbenchStore(memoryPanePrefStorage(), () => [server]);
+    await store.loadAgents();
+    const id = mcpAppId("excalidraw", "create_view");
+
+    expect(store.workbenches.map((w) => w.id)).toContain(id);
+    expect(store.launcherApps.map((w) => w.id)).not.toContain(id);
+    // 内建 app 一直在启动台（它们不靠 MCP entrypoints）
+    expect(store.launcherApps.length).toBeGreaterThan(0);
+  });
+
+  it("⭐ 声明了 entrypoints 的 UI 工具 ⇒ 进 launcherApps", async () => {
+    const withEntry = {
+      ...server,
+      tools: [
+        {
+          name: "create_view",
+          uiResource: "ui://excalidraw/mcp-app.html",
+          entrypoints: ["global"],
+        },
+      ],
+    } as McpServerView;
+    const store = createWorkbenchStore(memoryPanePrefStorage(), () => [withEntry]);
+    await store.loadAgents();
+    expect(store.launcherApps.map((w) => w.id)).toContain(
+      mcpAppId("excalidraw", "create_view"),
+    );
+  });
+
+  it("⭐ 非入口 app 被 agent 打开（openOrFocusApp）⇒ 仍能挂 tab、activeApp 找得到（不是后端干掉）", async () => {
+    const store = createWorkbenchStore(memoryPanePrefStorage(), () => [server]);
+    await store.loadAgents();
+    vi.spyOn(ipc, "call").mockImplementation((async () => undefined) as never);
+    const id = mcpAppId("excalidraw", "create_view");
+
+    store.openOrFocusApp(id);
+
+    expect(store.view.activeApp?.id).toBe(id);
+    expect(store.view.activeApp?.mount).toEqual({
+      kind: "mcp",
+      serverId: "excalidraw",
+      tool: "create_view",
+    });
+  });
 });

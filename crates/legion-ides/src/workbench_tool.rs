@@ -437,6 +437,7 @@ mod tests {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         }
     }
 

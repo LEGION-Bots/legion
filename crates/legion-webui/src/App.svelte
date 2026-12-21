@@ -2820,7 +2820,7 @@ const drafts = createDraftStore();
           tabs={view.tabs}
           active={view.active}
           activeApp={view.activeApp}
-          apps={wb.workbenches}
+          apps={wb.launcherApps}
           agentId={view.agent?.id ?? null}
           presentation={dockMode}
           onActivate={(id) => wb.activateTabById(id)}

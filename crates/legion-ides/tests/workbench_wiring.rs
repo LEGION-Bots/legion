@@ -52,6 +52,7 @@ fn tool_desc(name: &str) -> ToolDescriptor {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }
 }
 

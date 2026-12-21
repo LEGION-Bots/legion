@@ -66,6 +66,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -85,6 +86,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -104,6 +106,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -123,6 +126,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         // ══════════════════════════════════════════════════════════
         // 写
@@ -155,6 +159,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -181,6 +186,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -202,6 +208,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -223,6 +230,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         ToolDescriptor {
             icons: vec![],
@@ -243,6 +251,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
         // ══════════════════════════════════════════════════════════
         // 全局设置
@@ -269,6 +278,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
             visibility: None,
+            entrypoints: None,
         },
     ]
 }

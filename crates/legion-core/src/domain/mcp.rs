@@ -687,8 +687,8 @@ impl McpCost {
 
     /// 按 **wire 形状**把工具列表序列化（`name` / `description` / `inputSchema`）。
     ///
-    /// ⚠️ 不用 `ToolDescriptor` 直接序列化：它带 `ui_resource` / `visibility` / `icons`
-    /// 这些**不进 tools 数组**的字段，算进去会高估。
+    /// ⚠️ 不用 `ToolDescriptor` 直接序列化：它带 `ui_resource` / `visibility` /
+    /// `entrypoints` / `icons` 这些**不进 tools 数组**的字段，算进去会高估。
     fn payload_of(tools: &[ToolDescriptor]) -> String {
         let wire: Vec<serde_json::Value> = tools
             .iter()

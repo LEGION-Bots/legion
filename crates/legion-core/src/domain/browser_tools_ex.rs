@@ -72,6 +72,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
         })),
         ui_resource: None,
         visibility: None,
+        entrypoints: None,
     }]
 }
 

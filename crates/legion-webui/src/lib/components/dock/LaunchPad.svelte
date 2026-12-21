@@ -16,9 +16,13 @@
    *
    * ## 数据从哪来
    *
-   * `apps` 是**目录**（`wb.workbenches`），不是「候选」——
+   * `apps` 是**启动台入口**（`wb.launcherApps`：#1681 起 = 内建 app + 声明了
+   * `_meta.ui.entrypoints` 的 MCP App），不是「候选」——
    * 启动台要展示「能开什么」，而同一个 app 开两个 tab 是合法的，
    * 所以这里**不过滤已开的**（那套过滤是 `openCandidates`，属于另一个场景）。
+   *
+   * ⚠️ 没声明 entrypoints 的 tool UI 不在这里（它们只在 agent 调工具时右栏开 View），
+   *    但仍是 app 定义（`wb.workbenches`）—— 别把二者弄成一份。
    *
    * ## 为什么没有「侧载 / 已装 MCP」分组
    *
@@ -52,7 +56,7 @@
   import * as Item from "$lib/components/ui/item/index.js";
 
   interface Props {
-    /** 应用目录（`wb.workbenches`） */
+    /** 启动台入口（`wb.launcherApps`，#1681） */
     apps: Workbench[];
     /** 人点了一个 app ⇒ 当前 tab 就地变身 */
     onPick: (appId: string) => void;

@@ -42,7 +42,7 @@ import {
   type Workbench,
 } from "./model";
 import { WORKBENCHES } from "./fixtures";
-import { catalogOf } from "./catalog";
+import { catalogOf, launcherCatalogOf } from "./catalog";
 import { mcpStore } from "$lib/mcp/store.svelte";
 import type { McpServerView } from "$lib/ipc/contract";
 import {
@@ -174,6 +174,15 @@ export function createWorkbenchStore(
    * 源是 `mcpStore.installed`（`listMcpServers` 的结果）⇒ 装 / 卸 / 开关后自动变。
    */
   const catalog = $derived<Workbench[]>(catalogOf(WORKBENCHES, servers()));
+  /**
+   * ⭐ **启动台入口**（#1681）—— 右栏启动台（`LaunchPad`）只列这一份：
+   * 内建 app + 声明了 `entrypoints` 的 MCP App。
+   *
+   * ⚠️ 只给启动台吃，**不参与** `view` / `syncMCP` / `candidates`：
+   *    那些必须看全量 app 定义（`catalog`）—— 没声明 entrypoints 的 UI 工具
+   *    agent 调它时右栏照旧要打开 View。
+   */
+  const launcher = $derived<Workbench[]>(launcherCatalogOf(WORKBENCHES, servers()));
   const view = $derived(deriveView(ui, agents, catalog));
 
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
@@ -800,6 +809,14 @@ export function createWorkbenchStore(
     prewarmAll,
     get workbenches(): Workbench[] {
       return catalog;
+    },
+    /**
+     * ⭐ **启动台能列的入口**（#1681）—— 内建 app + 声明了 `entrypoints` 的
+     * MCP App。`workbenches` 仍是全量 app 定义（包含没声明 entrypoints 的
+     * tool UI：它们不能从启动台点开，但 agent 调工具时右栏照旧开 View）。
+     */
+    get launcherApps(): Workbench[] {
+      return launcher;
     },
     // 推导
     get view() {

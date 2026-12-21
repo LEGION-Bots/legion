@@ -32,6 +32,25 @@
  *    之前副行只有 `src`（`excalidraw · create_view` 那种技术标识）—— 那是「哪来的」，
  *    不是「是干嘛的」。真数据里本来就有说明，别拿一句 id 顶上去。
  *    `description` 空/全空白 ⇒ 不填（`appDescOf` 退回 `src`）—— 不编。
+ *
+ * ## ⭐ 两份名单，别合成一份（#1681）
+ *
+ * | 名单 | 是什么 | 谁在吃 |
+ * |---|---|---|
+ * | [`catalogOf`]（= `mcpWorkbenches`） | **app 定义**：每条带 `uiResource` 的 UI 工具 | `view.activeApp` / `syncMCP` / `appOfTab` —— 按 id 找得着就能挂 |
+ * | [`launcherCatalogOf`]（= `mcpLauncherEntries`） | **启动台入口**：内建 app + 声明了 `entrypoints` 的 MCP App | 右栏启动台（`LaunchPad`）|
+ *
+ * 规范 §Entrypoints：一个 View 通常是 agent 调它的工具时创建的；只有 Server
+ * 声明了 `_meta.ui.entrypoints`，用户才能从 Host 自己的 UI 直接打开它
+ * （"Host MUST NOT open as an entrypoint a tool that its Server has not declared as one"）。
+ *
+ * ⚠️ **只筛启动台的可见入口，不删 app 定义**：没声明 entrypoints 的 UI 工具
+ *    （比如 debug-server 的 `debug-tool`）依然在 `catalogOf` 里 —— agent 调它时
+ *    右栏照旧挂出 View（`wire.ts` → `openOrFocusApp`）、tab 照旧能挂 iframe。
+ *    只是人不能从启动台直接点开（跟内建「文档」的文件 viewer 不占入口一个道理）。
+ *
+ * ⚠️ 内建 app（文档 / 浏览器等）**一直是入口** —— 它们是 legion 自己的页面，
+ *    不靠 MCP 的 entrypoints 声明。
  */
 
 import type { McpServerView } from "$lib/ipc/contract";
@@ -40,6 +59,28 @@ import type { Workbench } from "./model";
 /** MCP App 的工作台 id —— **不是 URL**，只用于 tab / 目录键。 */
 export function mcpAppId(serverId: string, tool: string): string {
   return `mcp:${serverId}:${tool}`;
+}
+
+/**
+ * 宿主（legion）认的 entrypoint type。
+ *
+ * 规范 §Entrypoints：`"global"`（从 app 列表直接开）/ `"thread"`（在对话里开）；
+ * `"file"` 是 reserved（未来）。**不认识的 type 宿主 MUST ignore** ⇒ 只认这两个。
+ */
+const SUPPORTED_ENTRYPOINT_TYPES: ReadonlySet<string> = new Set(["global", "thread"]);
+
+/**
+ * 这条工具是不是「用户能从宿主 UI 直接打开」的入口。
+ *
+ * 判据（规范 §Entrypoints）：`_meta.ui.entrypoints` 里有没有宿主认识的 `type`。
+ * 没声明 / 空数组 / 只有不认识的 type ⇒ **不是入口**（只在 agent 调它时开 View）。
+ *
+ * ⚠️ `visibility` **不参与**这个判据 —— 规范明说 `visibility` 管的是 agent / app 的
+ *    调用，不管「用户从入口打开」那一次（`["app"]` + entrypoints 也能当入口）。
+ * ⚠️ 这里只判数据（`t.entrypoints` 是 `tools/list` 解析后过线的 `string[]`）。
+ */
+export function isEntrypointTool(t: { entrypoints?: string[] }): boolean {
+  return (t.entrypoints ?? []).some((type) => SUPPORTED_ENTRYPOINT_TYPES.has(type));
 }
 
 /** 一个 server 里带界面的那些工具 */
@@ -71,13 +112,16 @@ function firstLine(s: string | undefined): string | undefined {
  *
  * 判据见文件头。输入是 `listMcpServers` 的返回值（`McpServerView[]`）—— 它由
  * `mcpStore.installed` 提供，所以安装 / 卸载 / 停止 / 重启后目录**自动**跟着变。
+ *
+ * ⚠️ `onlyEntrypoints` 只决定**哪些工具出列表**（启动台入口）—— 条目形状一模一样；
+ *    没声明 entrypoints 的工具仍在「全量定义」那份里（`mcpWorkbenches`）。
  */
-export function mcpWorkbenches(servers: McpServerView[]): Workbench[] {
+function buildWorkbenches(servers: McpServerView[], onlyEntrypoints: boolean): Workbench[] {
   const out: Workbench[] = [];
   for (const s of servers) {
     if (!s.configPresent) continue; // 盘上没文件的不进界面（同 installedVisible 的口径）
     if (s.status !== "ready") continue; // 没起来 ⇒ 没有 tools/list ⇒ 不知道有没有 UI
-    const tools = uiToolsOf(s);
+    const tools = uiToolsOf(s).filter((t) => !onlyEntrypoints || isEntrypointTool(t));
     if (tools.length === 0) continue;
     const multi = tools.length > 1;
     for (const t of tools) {
@@ -98,11 +142,44 @@ export function mcpWorkbenches(servers: McpServerView[]): Workbench[] {
 }
 
 /**
- * 完整目录：内建平台 app 在前，MCP App 在后。
+ * **app 定义**（全量）：每条带 `uiResource` 的 UI 工具都算一条 ——
+ * 不管它申没声明 `entrypoints`。
+ *
+ * ⚠️ 这份决定「按 id 能不能找到这个 app、能不能挂 tab」（`view.activeApp` /
+ *    `syncMCP` / agent 调工具后的 `openOrFocusApp`），**不是**启动台要列什么。
+ *    启动台看 [`mcpLauncherEntries`]。
+ */
+export function mcpWorkbenches(servers: McpServerView[]): Workbench[] {
+  return buildWorkbenches(servers, false);
+}
+
+/**
+ * **启动台入口**：只取声明了 `entrypoints`（宿主认识的 type）的 UI 工具。
+ *
+ * 这是**视觉层面**的过滤（#1681）：人能从右栏启动台点开的 app 入口。
+ * 没声明的 UI 工具不进启动台，但仍是 app 定义（agent 调它时右栏照旧开 View）。
+ */
+export function mcpLauncherEntries(servers: McpServerView[]): Workbench[] {
+  return buildWorkbenches(servers, true);
+}
+
+/**
+ * 完整目录（**app 定义**）：内建平台 app 在前，MCP App 在后。
  *
  * ⚠️ **这是唯一入口** —— store 的 `workbenches` / `view` / `syncMCP` / candidates
  * 都用它算出来的那一份，别在别处再拼一次。
  */
 export function catalogOf(builtins: Workbench[], servers: McpServerView[]): Workbench[] {
   return [...builtins, ...mcpWorkbenches(servers)];
+}
+
+/**
+ * **启动台目录**（人能在右栏启动台点的入口）：内建 app 全算入口 + 声明了
+ * `entrypoints` 的 MCP App。
+ *
+ * ⚠️ 只给启动台（`LaunchPad`）吃 —— `view` / `syncMCP` 那边拿的必须是
+ *    [`catalogOf`] 的全量定义，否则 agent 调工具打开的非入口 View 会找不到 app。
+ */
+export function launcherCatalogOf(builtins: Workbench[], servers: McpServerView[]): Workbench[] {
+  return [...builtins, ...mcpLauncherEntries(servers)];
 }

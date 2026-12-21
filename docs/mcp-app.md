@@ -41,8 +41,16 @@ MCP server（外部：stdio / http）
 
 ## 2. 一条 server 怎么变成一条 App（发现）
 
-唯一入口：`catalog.ts` 的 `catalogOf(builtins, servers)`。
+唯一入口：`catalog.ts` 的 `catalogOf(builtins, servers)`（**app 定义**，全量）。
 `store.workbenches` / `view` / `candidates` / `syncMCP` 全读它算出来的那一份，别在别处再拼。
+
+⭐ **启动台入口是另一份**：`launcherCatalogOf(builtins, servers)`（`store.launcherApps`）=
+内建 app + **声明了 `_meta.ui.entrypoints`**（宿主认识的 `global` / `thread`）的 MCP App。
+右栏启动台只列这一份（#1681）。
+
+⚠️ 两份分开是**视觉层过滤**：没声明 `entrypoints` 的 UI 工具（例如 debug-server 的
+`debug-tool`）仍在 app 定义里 —— agent 调它时右栏照旧挂 View，tab 照旧能挂 iframe，
+只是人不能从启动台直接点开（同一个道理：内建「文档」的文件 viewer 也不占入口）。
 
 | 判据 | 为什么 |
 |---|---|
@@ -50,6 +58,7 @@ MCP server（外部：stdio / http）
 | `status === "ready"` | 没 ready ⇒ 没跑过 `tools/list` ⇒ 无从发现 |
 | `tools[].uiResource` 以 `ui://` 开头 | `_meta.ui.resourceUri` 是**唯一**能指认入口的东西（不凭工具名猜）|
 | 一个 server 有**多条** UI 工具 | 每条一条 App；id = `mcp:<serverId>:<tool>`（**不是 URL**，只做 tab / 目录键）|
+| （仅启动台）`tools[].entrypoints` 含 `global` / `thread` | 规范 §Entrypoints：没声明入口的工具宿主 MUST NOT 当入口打开；不认识的 type MUST ignore |
 
 启动台卡片上的字（全部来自真数据）：
 
@@ -267,8 +276,8 @@ App 侧拒绝（拒绝会当场报错、看得见；App 是不可信的那一方
 | 文件 | 干什么 |
 |---|---|
 | `crates/legion-core/src/mcp/client.rs` | MCP client；`initialize` 声明 MCP Apps 扩展（`UI_EXTENSION_ID` / `UI_RESOURCE_MIME`）|
-| `crates/legion-core/src/domain/agent.rs` | `ToolDescriptor.visibility` + `is_agent_visible`（agent 侧过滤）|
-| `crates/legion-webui/src/lib/workbench/catalog.ts` | 目录唯一入口 `catalogOf` |
+| `crates/legion-core/src/domain/agent.rs` | `ToolDescriptor.visibility` + `is_agent_visible`（agent 侧过滤）；`ToolDescriptor.entrypoints`（过线的入口声明）|
+| `crates/legion-webui/src/lib/workbench/catalog.ts` | 目录唯一入口 `catalogOf`（app 定义，全量）/ `launcherCatalogOf`（启动台入口，只算 entrypoints）|
 | `crates/legion-webui/src/lib/workbench/host.ts` | 宿主原语：`createBridge` / `attachView` / `openLinkDecision` / `appCallable` / `containerDimensionsOf` / `wantFrameBorder` / `watchContainerSize` / `resendLater` / `sandboxProxyUrl` / `feedTool` / `pushToolCall` |
 | `crates/legion-webui/src/lib/workbench/csp.ts` | `_meta.ui.csp` → `<meta>`；`permissions` → 对象形状 |
 | `crates/legion-webui/src/lib/workbench/app-seed.ts` | `mcpAppOfTool` / `seedOfCall` / `sanitizeToolName` |
