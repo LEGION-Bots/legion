@@ -21,7 +21,7 @@
 //! | `subject` | — | 缺了就按 ② 从 payload 里推 |
 //! | `body` | — | 同上 |
 //! | `expectsReply` | — | 缺省 `false`（外部来源没声明过「要人回」） |
-//! | `sender` | — | 触发者（登录名）。命中的收件人会被跳过 —— 防自激（见下） |
+//! | `sender` | — | 触发者（登录名）。命中的收件人会被跳过 —— 防自激（见下）；**CI 事件除外** |
 //! | `externalKey` | — | 串键（同一条串的几封信放一起） |
 //!
 //! ### ② Gitea / GitHub 自己的 webhook payload
@@ -36,6 +36,10 @@
 //! 推代码 → webhook 叫醒自己 → 自己又推 → … 这个环一旦出现，烧的是 token
 //! 和轮次。所以**写死一条**（不是设置项）：收件人的 local part 跟 payload
 //! 里的 `sender` 相同 ⇒ 跳过，`reason: "self-trigger"`。
+//!
+//! ⚠️ **CI 事件（`workflow_run` / `workflow_job`）不过这道闸**（2026-12-21 煊定）：
+//! CI 也是自己触发的（push / PR 跑起来的结果），但结果就是要通知自己看的 ——
+//! 不问自激，直接投。
 //!
 //! ⚠️ 只对「名字对得上」的情况生效：webhook 只认 payload 里明写的地址，
 //! 而 Gitea 登录名（`achen`）≠ agent id（`zg`）。对不上就靠静音名单兜底。
@@ -67,6 +71,8 @@ pub struct Inbound {
     pub expects_reply: bool,
     /// 触发者（Gitea 的 `sender.login` 之类）。给自激闸用。
     pub sender: Option<String>,
+    /// 事件名（`X-Gitea-Event` / `X-GitHub-Event`）。给自激闸分辨 CI 事件用。
+    pub event: Option<String>,
     /// 幂等键（同一个 delivery 重复送只有一封）。
     pub external_id: Option<String>,
     /// 串键（把同一件事的几封信放同一条串里）。
@@ -204,9 +210,16 @@ pub fn parse(
         body: body_text,
         expects_reply,
         sender,
+        event,
         external_id,
         external_key,
     })
+}
+
+/// CI 事件：它本来就是「自己触发的」（push / PR 跑起来的结果），
+/// 但要通知给自己看 ⇒ 不过自激闸。
+fn is_ci_event(event: Option<&str>) -> bool {
+    matches!(event, Some("workflow_run") | Some("workflow_job"))
 }
 
 /// 投递前的两道过滤 —— 返回 `(要投的, 跳过的)`，跳过带原因。
@@ -214,16 +227,21 @@ pub fn parse(
 /// | 原因 | 谁 | |
 /// |---|---|---|
 /// | `muted` | 设置里的静音名单 | 用户配的 |
-/// | `self-trigger` | 收件人 local part == payload 的 sender | **写死**的（防自激） |
+/// | `self-trigger` | 收件人 local part == payload 的 sender | **写死**的（防自激）；CI 事件不过闸 |
 pub fn filter_recipients(
     inbound: &Inbound,
     muted_keys: &[String],
 ) -> (Vec<String>, Vec<(String, String)>) {
     let mut keep = Vec::new();
     let mut skipped = Vec::new();
+    let ci = is_ci_event(inbound.event.as_deref());
     for to in &inbound.to {
         if muted_keys.iter().any(|m| m == to) {
             skipped.push((to.clone(), "muted".to_string()));
+            continue;
+        }
+        if ci {
+            keep.push(to.clone());
             continue;
         }
         if let Some(sender) = inbound.sender.as_deref() {
@@ -282,7 +300,7 @@ const FALLBACK_JSON_CHARS: usize = 800;
 
 /// Gitea / GitHub payload → 一封摘要信。
 ///
-/// 认得 `push` / `pull_request` / `issues` / `issue_comment` 四种；
+/// 认得 `push` / `pull_request` / `issues` / `issue_comment` / `workflow_run` / `workflow_job` 六种；
 /// 别的走通用兜底：`[<event>] <repo>` + 截断的 JSON 原文（只留一小口 ——
 /// 通知是叫醒人用的，不是搬运 payload 的）。
 fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
@@ -405,6 +423,61 @@ fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
                 lines.push(u.to_string());
             }
             format!("[comment] {repo} #{num}: {title}")
+        }
+        "workflow_run" => {
+            // Gitea 的 workflow_run payload：`workflow_run.name` 没有（0/58），
+            // 工作流名在顶层 `workflow.name`；标题在 `display_title`。
+            let num = v
+                .pointer("/workflow_run/run_number")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let wf = str_of(v, "/workflow/name").unwrap_or("?");
+            let state = str_of(v, "/workflow_run/conclusion")
+                .or_else(|| str_of(v, "/workflow_run/status"))
+                .unwrap_or("?");
+            let title = str_of(v, "/workflow_run/display_title").unwrap_or("");
+            let who = str_of(v, "/workflow_run/actor/login").or_else(|| str_of(v, "/sender/login"));
+            lines.push(format!("仓库: {repo}"));
+            match who {
+                Some(w) => lines.push(format!("工作流: {wf} #{num} · {state} · {w}")),
+                None => lines.push(format!("工作流: {wf} #{num} · {state}")),
+            }
+            if !title.is_empty() {
+                lines.push(format!("标题: {title}"));
+            }
+            if let Some(u) = str_of(v, "/workflow_run/html_url") {
+                lines.push(u.to_string());
+            }
+            if title.is_empty() {
+                format!("[ci] {repo} #{num} {wf} {state}")
+            } else {
+                format!("[ci] {repo} #{num} {wf} {state}: {title}")
+            }
+        }
+        "workflow_job" => {
+            // job 事件没有 workflow 对象（0/36），也没有 run_number / actor；
+            // 只有 job 名（`windows / clippy` 这种）+ 状态 + run_id。
+            let job = str_of(v, "/workflow_job/name").unwrap_or("?");
+            let state = str_of(v, "/workflow_job/conclusion")
+                .or_else(|| str_of(v, "/workflow_job/status"))
+                .unwrap_or("?");
+            let run_id = v
+                .pointer("/workflow_job/run_id")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string());
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("job: {job} · {state}"));
+            if let Some(r) = &run_id {
+                lines.push(format!("run: {r}"));
+            }
+            if let Some(u) = str_of(v, "/workflow_job/html_url") {
+                lines.push(u.to_string());
+            }
+            match &run_id {
+                Some(r) => format!("[ci-job] {repo} {job} {state} (run {r})"),
+                None => format!("[ci-job] {repo} {job} {state}"),
+            }
         }
         other => {
             lines.push(format!("事件: {other}"));
@@ -594,11 +667,11 @@ mod tests {
         let body = json!({"repository": {"full_name": "x/y"}, "foo": "bar"}).to_string();
         let m = parse(
             &q(&[("to", "zg")]),
-            &h(&[("x-gitea-event", "workflow_run")]),
+            &h(&[("x-gitea-event", "release")]),
             body.as_bytes(),
         )
         .unwrap();
-        assert_eq!(m.subject, "[workflow_run] x/y");
+        assert_eq!(m.subject, "[release] x/y");
         assert!(m.body.contains("\"foo\": \"bar\""), "{}", m.body);
         assert!(
             m.body.chars().count() <= FALLBACK_JSON_CHARS + 100,
@@ -708,6 +781,125 @@ mod tests {
     }
 
     #[test]
+    fn gitea_workflow_run_gets_a_compact_summary() {
+        // 字段名字照 er 从 hook_task 里拉的实解（hook_id=9，58 条）：
+        // workflow_run 没有 name，工作流名在顶层 workflow.name，标题在 display_title
+        let body = json!({
+            "action": "completed",
+            "workflow": {"name": "ci", "path": ".gitea/workflows/ci.yml"},
+            "workflow_run": {
+                "id": 13691,
+                "run_number": 10760,
+                "display_title": "feat(webhook): issue_comment 走短摘要…(Closes #1704)",
+                "status": "completed",
+                "conclusion": "success",
+                "event": "pull_request",
+                "head_sha": "d5bb2e21",
+                "actor": {"login": "zg"},
+                "html_url": "http://gitea/tachikoma-big-family/legion/actions/runs/13691"
+            },
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "zg"},
+            "organization": {"login": "tachikoma-big-family"},
+            "padding": "x".repeat(6000)
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[ci] tachikoma-big-family/legion #10760 ci success: feat(webhook): issue_comment 走短摘要…(Closes #1704)"
+        );
+        assert!(
+            m.body.contains("工作流: ci #10760 · success · zg"),
+            "{}",
+            m.body
+        );
+        assert!(
+            m.body
+                .contains("http://gitea/tachikoma-big-family/legion/actions/runs/13691"),
+            "{}",
+            m.body
+        );
+        assert!(
+            m.body.chars().count() < 400,
+            "摘要信要小，实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
+    fn workflow_run_without_conclusion_shows_status() {
+        // action=requested 时没有 conclusion，只有 status=queued
+        let body = json!({
+            "action": "requested",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "queued",
+                "html_url": "http://gitea/r/actions/runs/1",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.subject, "[ci] r/x #10760 ci queued: feat: x");
+    }
+
+    #[test]
+    fn gitea_workflow_job_gets_a_compact_summary() {
+        // job 事件没有 workflow 对象、没有 run_number / actor（0/36）
+        let body = json!({
+            "action": "completed",
+            "workflow_job": {
+                "id": 22851,
+                "name": "windows / clippy",
+                "status": "completed",
+                "conclusion": "success",
+                "run_id": 13691,
+                "head_sha": "d5bb2e21",
+                "html_url": "http://gitea/tachikoma-big-family/legion/actions/runs/13691/jobs/22851"
+            },
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "zg"},
+            "padding": "x".repeat(6000)
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_job")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[ci-job] tachikoma-big-family/legion windows / clippy success (run 13691)"
+        );
+        assert!(
+            m.body.contains("job: windows / clippy · success"),
+            "{}",
+            m.body
+        );
+        assert!(m.body.contains("run: 13691"), "{}", m.body);
+        assert!(
+            m.body.chars().count() < 400,
+            "摘要信要小，实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
     fn filter_drops_muted_and_self_trigger() {
         let m = Inbound {
             to: vec![
@@ -719,6 +911,7 @@ mod tests {
             body: "b".into(),
             expects_reply: false,
             sender: Some("achen".into()),
+            event: None,
             external_id: None,
             external_key: None,
         };
@@ -735,6 +928,62 @@ mod tests {
     }
 
     #[test]
+    fn ci_events_are_exempt_from_self_trigger() {
+        // 2026-12-21 煊定：自己的 CI 结果也要通知。
+        // workflow_run / workflow_job 不受自激闸拦（静音还是拦的）。
+        let body = json!({
+            "action": "completed",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "completed",
+                "conclusion": "success",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.sender.as_deref(), Some("zg"));
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert_eq!(keep, vec!["zg@legion.local"], "CI 事件不过自激闸");
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // 静音还是拦
+        let (keep, _) = filter_recipients(&m, &["zg@legion.local".to_string()]);
+        assert!(keep.is_empty(), "静音优先");
+
+        // 非 CI 事件（自己的评论）照旧拦
+        let comment = json!({
+            "action": "created",
+            "issue": {"number": 1, "title": "t"},
+            "comment": {"body": "x"},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            comment.as_bytes(),
+        )
+        .unwrap();
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert!(keep.is_empty());
+        assert_eq!(
+            skipped,
+            vec![("zg@legion.local".to_string(), "self-trigger".to_string())]
+        );
+    }
+
+    #[test]
     fn filter_without_sender_keeps_everyone_unmuted() {
         let m = Inbound {
             to: vec!["zg@legion.local".into()],
@@ -742,6 +991,7 @@ mod tests {
             body: "b".into(),
             expects_reply: false,
             sender: None,
+            event: None,
             external_id: None,
             external_key: None,
         };
