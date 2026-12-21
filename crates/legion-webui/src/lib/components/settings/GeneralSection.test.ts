@@ -16,9 +16,30 @@
  * - **自检行的数值跟着 Rust 变**：SSR 只渲染初始 `unknown`。
  */
 
+// ⚠️ 本仓库**没装 `@types/node`**（`tsconfig` 只 include `src`）—— 同 `avatar-mount-deps.test.ts`：
+//    运行时存在，只是 tsc 不认识 `node:` 模块。
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，见上）
+import { readFileSync } from "node:fs";
+// @ts-expect-error —— TS2307：找不到模块 "node:url"（运行时存在，见上）
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import GeneralSection from "./GeneralSection.svelte";
+
+/**
+ * 剥掉注释（`<!-- -->` / 块 / 行）。
+ *
+ * ⚠️ 这是**防御性**的，不是必需：`readFileSync` 读的是 svelte，不是这个测试文件。
+ *    svelte 里目前没任何注释含 `pickMailKeepDays` / `catch` ⇒ 不剥也命中
+ *    （李维斯 25931 核过）。别把「必须剥」当判据；成例见
+ *    `chat-dock-toggle.test.ts`（那份才是**非剥不可**，注释里真写了 token）。
+ */
+function stripComments(s: string): string {
+  return s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+}
 
 /** 渲染一次，拿到 HTML 字符串（跟浏览器里那坨同源）。 */
 function html(): string {
@@ -71,5 +92,48 @@ describe("通用节渲染", () => {
     const self = selfCheckHtml();
     expect(self).toContain("还不知道");
     expect(self).not.toContain("离开");
+  });
+
+  /**
+   * #1678 C2 的**接线**断言（李维斯 25922 建议 1）。
+   *
+   * ⚠️ 没有它，把那一整块从 Svelte 里删掉 3955 条测试照样全绿 ——
+   *    `format.test.ts` 只证明「数怎么变字」，证明不了界面上有没有那个卡片。
+   */
+  it("⭐ 消息附件清理那一块在，且四档都带 `data-keep-days`", () => {
+    const h = html();
+    expect(h).toContain('data-testid="mail-keep-days-row"');
+    expect(h).toContain('data-testid="mail-keep-days-cards"');
+    for (const d of ["7", "30", "90", "never"]) {
+      expect(h, `少了 ${d} 这一档`).toContain(`data-keep-days="${d}"`);
+    }
+  });
+
+  /**
+   * ⭐ **源码针**：`pickMailKeepDays` 的 `catch` 不许被删（李维斯 25925 的已知边界）。
+   *
+   * ⚠️ 这是针，**不是**渲染断言：SSR 里 `mailKeepErr` 恒 `null` ⇒
+   *    `mail-keep-days-err` 那一行渲染不出来，上面那条 SSR 断言盖不到它。
+   *    谁重构时顺手把 `catch` 删了，全绿 —— 所以针在源码上。
+   *    它防**回退**，不证明点击后真的报错（那一步要靠真 Tauri 验）。
+   *
+   * 余量：`async function pickMailKeepDays` 到底下 `catch` 占 182 字符
+   * （李维斯 25931 实测）→ 窗口给 600（他说 400 只剩 5 行，加两行就假红）。
+   * 尾段锚 `mailKeepErr =` 而不锁参数名（叫 `err` 也不假红）—— 这是取舍：
+   * 锚的是**状态名**，把它改叫 `mailErr` 会假红（李维斯 25934 实测 match False）；
+   * 那名字在模板 `:292` / `:295` 也出现，改名本来就要动两处 ⇒ 可接受。
+   */
+  it("⭐ pickMailKeepDays 的 catch 与那行错误渲染都在（SSR 触发不了，只能针源码）", () => {
+    const src = stripComments(
+      readFileSync(
+        fileURLToPath(new URL("./GeneralSection.svelte", import.meta.url)),
+        "utf8",
+      ),
+    );
+    // `catch` 在 `{0,600}` 窗口里就这一处（svelte 里另一个是 def 之前的 `.catch(() => null)`）
+    expect(src).toMatch(
+      /async function pickMailKeepDays[\s\S]{0,600}?catch\s*\([^)]*\)[\s\S]{0,200}?mailKeepErr\s*=/,
+    );
+    expect(src).toContain('data-testid="mail-keep-days-err"');
   });
 });

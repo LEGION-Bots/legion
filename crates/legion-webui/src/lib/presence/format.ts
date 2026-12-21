@@ -88,6 +88,39 @@ export function mcpTtlFromValue(v: string): number | null {
   return n;
 }
 
+/**
+ * **消息附件缓存超时清理**的档位（天）—— #1678 C2。
+ *
+ * | 档 | 含义 |
+ * |---|---|
+ * | `7` / `30` / `90` | 保留 N 天（`30` 就是缺省，跟 `MAIL_ATTACH_KEEP_DAYS` 同数） |
+ * | `0` | **永不清理** |
+ *
+ * ⚠️ 单位是**天**（`MCP_ATTACH_TTL_PRESETS` 是秒 —— 别混）。
+ * ⚠️ `0` 是**有语义的真值**（永不清理），不是「没设」：缺键 / `null` 走缺省 **30 天**。
+ */
+export const MAIL_ATTACH_KEEP_DAYS_PRESETS: readonly number[] = [7, 30, 90, 0];
+
+/** 附件保留天数 → ToggleGroup 的 value（`0` 用 `"never"` 哨兵；`null` = 缺省 30 天 ⇒ 高亮 30 那一档）。 */
+export function mailKeepDaysValue(days: number | null): string {
+  if (days === null) return "30";
+  return days === 0 ? "never" : String(days);
+}
+
+/**
+ * ToggleGroup 的 value → 天数。`"never"` ⇒ `0`；数字串 ⇒ 那个数；认不出来 ⇒ `null`。
+ *
+ * ⚠️ **空串不许读成 0**：`Number("") === 0`，而 0 在这里是「**永不清理**」——
+ * 「没选」会被读成「永不清理」，附件就再也不会被清了。
+ */
+export function mailKeepDaysFromValue(v: string): number | null {
+  if (v === "never") return 0;
+  if (v.trim() === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+
 /** 当前值落在哪一档（对不上任何档 ⇒ `-1`，见 `thresholdIndex`）。 */
 export function thresholdIndex(secs: number): number {
   return THRESHOLD_PRESETS.indexOf(secs);

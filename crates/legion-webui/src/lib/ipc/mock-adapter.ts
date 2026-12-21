@@ -975,6 +975,16 @@ export const mockHandlers: MockHandlers = {
     return secs;
   },
 
+  /**
+   * 快通道里的「消息附件缓存超时清理」（#1678 C2）—— 跟上面一样**只存内存**。
+   * ⚠️ `null` = 没设过（泵按缺省 30 天）；`0` = 永不清理 —— 两个不是一个值。
+   */
+  setMailAttachKeepDays: async ({ days }) => {
+    (globalThis as { __MAIL_ATTACH_KEEP_DAYS__?: number | null }).__MAIL_ATTACH_KEEP_DAYS__ =
+      days;
+    return days;
+  },
+
   userPresenceState: async () => {
     type G = {
       __USER_MOCK_PRESENCE__?: {

@@ -1376,6 +1376,25 @@ export const zh = {
     mcpTtlForever: "永久",
     mcpTtlHintForever: "默认：挂上就一直挂着，直到你手动摘掉或重启 legion。",
 
+    /** 消息附件缓存超时清理（#1678 C2）—— 盘上 blob 留多少天 */
+    mailKeepSection: "消息附件缓存超时清理",
+    mailKeepSectionHint:
+      "收到的图片 / 文件会在本机磁盘存一份。超期就清掉那一份（消息本身还在）。",
+    mailKeepLabel: "多久没清就删掉",
+    mailKeepDays: "{n} 天",
+    mailKeepNever: "永不清理",
+    mailKeepHintDefault: "默认 30 天。改完最多一小时生效（泵每小时才看一眼）。",
+    /**
+     * 「永不清理」那一档的说明。
+     *
+     * ⚠️ 不提「正文保留」那个旋钮（李维斯 25922 nit）—— 设置页上**没有**这一项，
+     *    提了会让人去找一个根本不存在的开关。那个符注（只在 body_ttl_secs 也 None 时
+     *    才是完全不扫）留在 `mail_pump.rs` 的代码注释里。
+     */
+    mailKeepHintNever: "永不清理 = 本机的附件文件一直留着，不会自动删。",
+    /** 写入失败的原因（后端「读不出来 ⇒ 拒绝写入」的那句） */
+    mailKeepSaveFailed: (why: string) => `没改成：${why}`,
+
     /** ⭐ 自检行 —— 「沉默即正常」的 UI 唯一能看出它在工作的地方 */
     presenceSelfCheck: "当前：{state} · {detail}",
     presenceStatePresent: "在场",

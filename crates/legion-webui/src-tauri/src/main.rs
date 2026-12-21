@@ -4178,6 +4178,8 @@ fn main() {
             pref_cmds::write_preferences,
             // ⭐ MCP attach 的 TTL（#1135）—— 一个入口，只写盘；消费侧每 turn 现读
             pref_cmds::set_mcp_attach_ttl_secs,
+            // ⭐ 消息附件保留天数（#1678 C2）—— 一个入口，只写盘；传呼泵在 sweep 节流点现读
+            pref_cmds::set_mail_attach_keep_days,
             // ⭐⭐ 模型供应商设置页（#614）—— ~/.legion/providers.toml
             //
             // ⚠️ 四条命令**都在这里**是故意的：它们构成一个完整的「配置面」。

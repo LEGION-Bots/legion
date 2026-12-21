@@ -33,6 +33,9 @@
   import { getUserPresenceStore } from "$lib/presence/user-presence.svelte";
   import {
     formatDuration,
+    MAIL_ATTACH_KEEP_DAYS_PRESETS,
+    mailKeepDaysFromValue,
+    mailKeepDaysValue,
     MCP_ATTACH_TTL_PRESETS,
     mcpTtlFromValue,
     mcpTtlValue,
@@ -52,17 +55,51 @@
    */
   let attachTtl = $state<number | null>(null);
 
+  /**
+   * 消息附件缓存超时清理（天；`null` = 没设过 ⇒ 缺省 30 天）—— #1678 C2。
+   *
+   * ⚠️ 真值在 `preferences.json`（落盘名 `mailAttachKeepDays`），消费侧是
+   * **传呼泵**在 sweep 节流点现读 ⇒ 改完**最多一小时**生效，不是立刻。
+   * 写入一律走 `setMailAttachKeepDays` 那条 IPC（一个规则一个出口）。
+   */
+  let mailKeepDays = $state<number | null>(null);
+
+  /**
+   * 写入失败的原因（null = 没事）—— 李维斯 25922 nit 3。
+   *
+   * ⚠️ 后端的「读不出来 ⇒ 拒绝写入」是**故意**的（宁可不改，也不拿默认值盖掉其它设置）。
+   * 不接住的话：用户点了档位、什么都不变、一个字也没有，看着像没点中。
+   */
+  let mailKeepErr = $state<string | null>(null);
+
   onMount(() => {
     void (async () => {
       // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
       const prefs = await ipc.call("readPreferences", {}).catch(() => null);
       attachTtl = prefs?.mcpAttachTtlSecs ?? null;
+      mailKeepDays = prefs?.mailAttachKeepDays ?? null;
     })();
   });
 
   /** 改 TTL —— 返回值是**落盘后的实际值**，直接用它回写显示。 */
   async function pickTtl(secs: number | null): Promise<void> {
     attachTtl = await ipc.call("setMcpAttachTtlSecs", { secs });
+  }
+
+  /** 改附件保留天数 —— 返回值同样是**落盘后的实际值**。 */
+  async function pickMailKeepDays(days: number | null): Promise<void> {
+    mailKeepErr = null;
+    try {
+      mailKeepDays = await ipc.call("setMailAttachKeepDays", { days });
+    } catch (e) {
+      mailKeepErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 附件档位文案：`0` 走「永不清理」，其余是「N 天」。 */
+  function mailKeepText(days: number): string {
+    if (days === 0) return t().settings.mailKeepNever;
+    return t().settings.mailKeepDays.replace("{n}", String(days));
   }
 
   /** 档位文案：`null` 走「永久」，其余复用在场感知那套 `formatDuration`。 */
@@ -208,6 +245,55 @@
           <span class="text-muted-foreground text-[11.5px] leading-snug">
             {t().settings.mcpTtlHintForever}
           </span>
+        {/if}
+      </div>
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ⭐ 消息附件缓存超时清理（#1678 C2）—— 盘上 blob（收到的图片 / 文件）留多少天。
+
+    ⚠️ 默认 30 天（跟 Rust 的 MAIL_ATTACH_KEEP_DAYS 同数）；「永不清理」= 0，
+       不是一个值两个意思（缺键 / null 是 30 天）。
+    ⚠️ 改完最多一小时生效（泵在 sweep 节流点现读）—— 文案别承诺「立刻」。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="mail-keep-days-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.mailKeepSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.mailKeepSectionHint}</span>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-muted-foreground text-xs">{t().settings.mailKeepLabel}</span>
+        <ToggleGroup.Root
+          type="single"
+          value={mailKeepDaysValue(mailKeepDays)}
+          onValueChange={(v) => v && void pickMailKeepDays(mailKeepDaysFromValue(v))}
+          spacing={2}
+          class="grid w-full grid-cols-4 gap-2.5 rounded-none"
+          data-testid="mail-keep-days-cards"
+        >
+          {#each MAIL_ATTACH_KEEP_DAYS_PRESETS as days (days)}
+            <ToggleGroup.Item
+              value={mailKeepDaysValue(days)}
+              data-keep-days={days === 0 ? "never" : days}
+              class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+            >
+              <span class="text-[12px] font-medium whitespace-normal">{mailKeepText(days)}</span>
+            </ToggleGroup.Item>
+          {/each}
+        </ToggleGroup.Root>
+        <span class="text-muted-foreground text-[11.5px] leading-snug">
+          {mailKeepDays === 0
+            ? t().settings.mailKeepHintNever
+            : t().settings.mailKeepHintDefault}
+        </span>
+        {#if mailKeepErr}
+          <span
+            class="text-destructive text-[11.5px] leading-snug"
+            data-testid="mail-keep-days-err">{t().settings.mailKeepSaveFailed(mailKeepErr)}</span
+          >
         {/if}
       </div>
     </Card.Content>

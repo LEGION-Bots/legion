@@ -907,9 +907,13 @@ impl AgentService {
         });
 
         let mail_pump = match mail_db {
+            // ⚠️ 第三参是 host 的偏好根（不是 `None`）：传 `None` 的话
+            //    用户改了「消息附件缓存超时清理」永远不生效，而**所有测试照样绿**
+            //    （测试路径本来就不现读）。判据 10 的源码针钉的就是这一行。
             Some(db) => Some(legion_ides::mail_pump::start_mail_pump(
                 db,
                 host.mail_deliverer().with_ensurer(from_slot),
+                host.preferences_root().cloned(),
             )),
             None => {
                 eprintln!("[legion] 传呼泵没起（没有持久化库，信无处可存）");
@@ -3348,5 +3352,29 @@ mod git_identity_wiring_tests {
         assert_eq!(plain.git_username(), None);
         assert_eq!(plain.git_remote_base(), None);
         assert_eq!(plain.git_email(), None);
+    }
+}
+
+/// #1678 C2 判据 10：生产路径**真的把偏好根传给了传呼泵**。
+///
+/// 没有它：壳传 `None` ⇒ 泵永远用 cfg 里那份 30 天 ⇒ 用户改档位永远不生效，
+/// 而所有测试照样全绿（测试路径本来就不现读偏好）。
+///
+/// ⚠️ 针放在这个文件自己的 `#[cfg(test)]` 里（`include_str!("agent_cmds.rs")` 自读）——
+/// 全仓 8 个 `include_str!` 都是本 crate 内；从别的 crate 写 `../../legion-webui/…`
+/// 能编，但这边目录一动就编译错。
+/// ⚠️ 针是**拼出来的**：`include_str!` 连本测试的源码一起读 ⇒ 写成一个字面量会自己命中自己。
+/// ⚠️ 针只写子串、**不带 `host.`**：那行加第三参之后必折成竖排（参数总宽 > `fn_call_width`）。
+/// 断言文案里也不许把这串原样写出来。
+#[cfg(test)]
+mod mail_pump_prefs_root_tests {
+    #[test]
+    fn shell_passes_the_preferences_root_to_the_mail_pump() {
+        const SRC: &str = include_str!("agent_cmds.rs");
+        let needle = ["preferences_root()", ".", "cloned()"].concat();
+        assert!(
+            SRC.contains(&needle),
+            "壳没把偏好根交给传呼泵 —— 用户改了「消息附件缓存超时清理」会在真机上永不生效"
+        );
     }
 }

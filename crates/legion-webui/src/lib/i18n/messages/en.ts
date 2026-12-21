@@ -863,6 +863,17 @@ export const en: Messages = {
     mcpTtlForever: "Never",
     mcpTtlHintForever: "Default: stays attached until you detach it or restart legion.",
 
+    /* Mail attachment cache cleanup (#1678 C2) — how many days disk blobs are kept */
+    mailKeepSection: "Mail attachment cache cleanup",
+    mailKeepSectionHint:
+      "Incoming images / files are kept as a copy on this machine. Older than this many days, that copy is removed (the message itself stays).",
+    mailKeepLabel: "Delete copies older than",
+    mailKeepDays: "{n} days",
+    mailKeepNever: "Never",
+    mailKeepHintDefault: "Default: 30 days. Takes effect within an hour (the pump checks once an hour).",
+    mailKeepHintNever: "Never = attachment files stay on disk until you delete them.",
+    mailKeepSaveFailed: (why: string) => `Not saved: ${why}`,
+
     /** ⭐ Self-check line — the only way to tell this works, since silence is normal */
     presenceSelfCheck: "Now: {state} · {detail}",
     presenceStatePresent: "present",
