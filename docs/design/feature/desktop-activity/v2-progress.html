@@ -30,9 +30,20 @@
 
   ⇒ 加了 B′：底线用 --isl-fg 实色（= 字色，5.5 / 10.7）。
 
+  ## Ar（煊拍板 A + 「颜色深浅反过来」）—— 暗轨 + 亮填充
+
+  煊：方案 A，但「进度前景亮点，bg 暗点」。
+
+  做法：岛固定深底（不跟主题翻），填充 = 状态色 +8% 白，宽 = 剩余比例，字白。
+    底 / 填充                白字/底   白字/填充   填充/底
+    blue  #05161f / #2c7ba4   18.40     4.69        3.92
+    green #06180e / #308553   18.34     4.56        4.02
+  ⚠ 填充亮不上去：白字压在填充上，蓝 +12% 白 = 4.37（AA 要 4.5）⇒ 只能 +8%。
+  ⚠ 深色主题下深轨跟 app 背景几乎同亮（#061c27 vs #0a0a0a = 1.13:1）⇒ 靠 inset ring（白 14%）撑边。
+
   ## 这一版要煊挑的
 
-  倒计时指示取 A / B′ / v1 哪一版？（右上角可切，交互 demo 里跟着变）
+  倒计时指示取 Ar（反转）/ A（原 A）/ B′ / v1 哪一版？（右上角可切）
   ════════════════════════════════════════════════════════════════
 -->
 <style>
@@ -275,6 +286,28 @@
   .island[data-proto="B2"] .isl-bar { background: var(--isl-fg); height: 2px; }
   .island[data-proto="v1"] .isl-bar { background: color-mix(in oklab, var(--isl-fg) 45%, transparent); }
 
+  /* ═════════ Ar：颜色反转 —— 暗轨 + 亮填充（煊：进度前景亮点，bg 暗点）═════════
+     两种主题同一套（岛是「灵动岛」，固定深底，不跟主题翻）
+         底 / 填充                白字/底      白字/填充     填充/底
+     blue  #05161f / #2c7ba4     18.40  ✓     4.69  ✓      3.92  ✓
+     green #06180e / #308553     18.34  ✓     4.56  ✓      4.02  ✓
+     ↑ 填充 = 状态色 +8% 白（--info / --ok 是 light 档 #1a6f9c / #1e7a44）；
+       底 = 状态色压暗 80%。**填充不能再亮**：再亮白字就掉出 AA（蓝 +12% 白 → 4.37）。 */
+  .island[data-proto="Ar"] { --isl-bg: var(--isl-track); --isl-fg: #ffffff; }
+  .island[data-proto="Ar"][data-mode="blue"]  { --isl-track: #05161f; --isl-fill: #2c7ba4; }
+  .island[data-proto="Ar"][data-mode="green"] { --isl-track: #06180e; --isl-fill: #308553; }
+  .island[data-proto="Ar"] .isl-fill {
+    display: block; position: absolute; left: 0; top: 0; bottom: 0;
+    width: calc(var(--p, 0) * 100%);
+    background: var(--isl-fill);
+    pointer-events: none;
+  }
+  .island[data-proto="Ar"] .isl-bar { display: none; }
+  .island[data-proto="Ar"] .isl-ic,
+  .island[data-proto="Ar"] .isl-text,
+  .island[data-proto="Ar"] .isl-more,
+  .island[data-proto="Ar"] .isl-acts { position: relative; z-index: 1; }
+
   /* 演示控制条里的下拉 / 滑块 */
   .ctl-row select, .ctl-row input[type=range] {
     font: inherit; font-size: 12px; color: var(--foreground);
@@ -303,7 +336,8 @@
   <span class="sp"></span>
   <label>方案
     <select id="protoSel">
-      <option value="A" selected>A · 整岛半透</option>
+      <option value="Ar" selected>Ar · 反转（暗轨 + 亮填充）</option>
+      <option value="A">A · 整岛半透</option>
       <option value="B2">B′ · 底线字色实线</option>
       <option value="B">B · 底线琥珀</option>
       <option value="v1">v1 · 底线 fg@45%</option>
@@ -376,7 +410,7 @@
 
     <!-- 灵动岛本体 -->
     <div class="island-slot">
-      <div class="island" id="isl" data-mode="blue" data-proto="A" aria-live="polite">
+      <div class="island" id="isl" data-mode="blue" data-proto="Ar" aria-live="polite">
         <span class="isl-fill"></span>
         <span class="isl-ic" aria-hidden="true">
           <svg class="ic-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -426,6 +460,8 @@
 
   <table>
     <tr><th style="width:230px">倒计时画法</th><th style="width:120px">浅色</th><th style="width:120px">深色</th><th>判读</th></tr>
+    <tr><td><b>Ar · 反转（暗轨 + 亮填充）</b></td><td><b>4.69</b> ✓</td><td><b>4.69</b> ✓</td><td>白字压填充上；白字压底上 18.4；填充 vs 底 3.92 ≥ 3:1 ✓。两种主题同一套配色</td></tr>
+    <tr><td>Ar · 填充再亮一点（+12% 白）</td><td>4.37 ✗</td><td>4.37 ✗</td><td>白字掉出 AA ⇒ 填充最亮就停在 +8%</td></tr>
     <tr><td><b>A · 整岛半透</b> k=10%</td><td><b>4.55</b> ✓</td><td><b>8.73</b> ✓</td><td>刚过 AA 线（4.5），没余量</td></tr>
     <tr><td>A · k=12%</td><td>4.37 ✗</td><td>8.34 ✓</td><td>浅色掉下 AA</td></tr>
     <tr><td>A · k=16%</td><td>4.03 ✗</td><td>7.70 ✓</td><td>同上</td></tr>
@@ -506,7 +542,7 @@
   <h2>⑤ 要拍板的</h2>
   <table>
     <tr><th style="width:36px">#</th><th style="width:220px">取舍</th><th>我的倾向</th></tr>
-    <tr><td>1</td><td><b>倒计时指示取哪一版</b>（v2 新）</td><td>A 整岛半透 k=10%（浅色余量只有 0.05，得按主题给 k）/ B′ 底线字色实线（最稳，5.53 / 10.67）/ B 琥珀（亮度 1.1:1，不达 WCAG 3:1，但色相看得见）。<b>我偏 A</b>（整岛在退，一眼有数）；要「线」就选 B′ 不选 B</td></tr>
+    <tr><td>1</td><td><b>倒计时指示取哪一版</b>（v2 新）</td><td>煊已拍板 <b>Ar = A 的颜色反转</b>（暗轨 + 亮填充，宽 = 剩余）。A 原版 / B′ / B / v1 留作对照</td></tr>
     <tr><td>1b</td><td>A 的 k 按主题分（浅 10% / 深 22%）</td><td>要；一个值两主题的话只能取短板 10%</td></tr>
     <tr><td>1c</td><td>A 的半透层宽 = <b>剩余</b>（剩得多 = 淡，耗尽 = 原色）</td><td>跟 v1 的细线同向、同义；要反过来（「越耗尽越白」）也行，改一行</td></tr>
     <tr><td>2</td><td>hover 展开「谁 + 还剩几秒」</td><td><b>留</b>：平时一句话，鼠标放上去才多出 <code>YAN·砚 · 4s 后自动收起</code>。多 agent 时才有意义</td></tr>
@@ -717,6 +753,7 @@
 
   // ── ② 并排：四种画法 × 四个时刻 ─────────
   const PROTOS = [
+    { id: 'Ar', name: 'Ar · 反转（暗轨 + 亮填充）', note: '煊拍板的方向 · 白/底 18.4 · 白/填充 4.69 · 填充/底 3.92' },
     { id: 'A',  name: 'A · 整岛半透',           note: '半透层宽 = 剩余比例（k=10%）· 对比 4.55 / 8.73' },
     { id: 'B2', name: 'B′ · 底线字色实线',       note: 'fg 100% · 对比 5.53 / 10.67' },
     { id: 'B',  name: 'B · 底线琥珀（照你说的）', note: '--primary · 亮度对比 1.12 / 1.10（< 3:1）→ 靠色相看，同亮' },
