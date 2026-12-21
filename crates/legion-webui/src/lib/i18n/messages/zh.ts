@@ -1323,26 +1323,29 @@ export const zh = {
     navWebhook: "Webhook 接收",
     webhookSection: "Webhook 接收端点",
     webhookSectionHint:
-      "Gitea / CI 把事件 POST 到 /api/webhook，转成一封传呼落进收件人的 inbox",
+      "外部服务把事件 POST 到 /api/webhook，转成一封传呼落进收件人的 inbox",
     webhookRunning: "在听：",
     webhookNotRunning: "现在没在听",
+    webhookTargetUrlLabel: "目标 URL",
+    webhookTargetUrlEmpty: "填了监听地址和端口就有",
+    webhookTargetUrlHint:
+      "按上面填的监听地址和端口拼出来 —— 保存并打开开关之后这个地址才真在听。",
     webhookBindLabel: "监听地址（IP）",
     webhookBindHint:
       "只能填一个 IP（比如 192.168.0.8）。不能填 0.0.0.0 —— 那是所有网卡；127.0.0.1 只有本机能调。",
     webhookPortLabel: "端口",
     webhookLoopbackHint:
-      "现在只绑在本机（127.0.0.1）—— Gitea / runner 在别的机器上就把上面那个地址填成这张网卡的 IP。",
+      "现在只绑在本机（127.0.0.1）—— 发请求的机器在别处，就把上面那个地址填成这张网卡的 IP。",
     webhookTokenLabel: "授权标头 token",
     webhookTokenHint:
-      "Gitea 的「授权标头」填 `Authorization: Bearer <这串>`（或直接填这串）。轮换后得去 Gitea 把旧的换掉。",
+      "对方的授权标头填 `Authorization: Bearer <这串>`（或直接填这串）。轮换后要把对方那边写的旧值换掉。",
     webhookRotate: "轮换",
     webhookMutedLabel: "静音名单",
-    webhookMutedPlaceholder: "zg, ade@legion.local",
-    webhookMutedHint:
-      "逗号隔开；命中的收件人跳过不投（写 agent id 或完整地址都行）。另外写死一条：触发者本人不投。",
+    webhookMutedHint: "开着的人跳过不投。另外写死一条：触发者本人不投。",
+    webhookMutedExtraLabel: "名单里还有（不在 agent 名单中）",
+    webhookMutedRosterEmpty: "没读到 agent 名单 —— 只能看到已保存的条目",
     webhookUnparsedMuted: "没生效的条目（写错了）",
     webhookSave: "保存并应用",
-    webhookSaved: "已保存",
     licensesLoading: "正在读取开源许可清单…",
     licensesFailedTitle: "读不到开源许可清单",
     licensesFailedHint: "这份清单随安装包分发（licenses/THIRD-PARTY-NOTICES.md）。安装包不完整时会读不到。",
