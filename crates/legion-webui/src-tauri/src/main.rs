@@ -2561,6 +2561,7 @@ mod logging_bridge;
 /// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
 /// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
 mod model_cmds;
+mod notification_cmds;
 /// ⭐ dgc 遥测三端点的壳侧出口（#1557）—— 埋点 / 报错 / 反馈共用（为什么在 Rust 发见文件头）
 mod telemetry_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
@@ -3920,6 +3921,9 @@ fn main() {
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {
             build_main_window(app)?;
+            // ⭐ 系统通知点击回调（2026-12-21）—— 必须在发通知之前注册，
+            //    插件规定「监听器建立之前发出的通知不报告点击」。
+            notification_cmds::register_click_handler(app.handle());
             // ⭐ 电脑操控活跃检测（#1688）：把阈值读进内存 + 挂全局鼠标钩子。
             //    ⚠️ 得在窗口起来之后：钩子那条线程要一个消息循环（它自己起了一个）。
             desktop_activity_cmds::init();
@@ -4020,6 +4024,8 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         // ⭐ 文件选择框（输入框的「＋」）—— 只为了拿**绝对路径**，见 clipboard_cmds.rs
         .plugin(tauri_plugin_dialog::init())
+        // ⭐ agent turn 结束失焦时弹系统通知（2026-12-21）。声音交给 Windows 系统。
+        .plugin(tauri_plugin_notification::init())
         // ⭐ 自更新（#700 S4b）。
         //
         // ⚠️ 这里**只用默认配置**（端点 / 公钥 / `requireSignedVersion` 全在
@@ -4233,6 +4239,8 @@ fn main() {
             pref_cmds::set_mail_attach_keep_days,
             // ⭐ 电脑操控活跃检测的阈值（#1688）—— 写盘 + 写内存（当次生效）
             pref_cmds::set_desktop_activity_ttl_secs,
+            // ⭐ agent turn 结束系统通知开关（2026-12-21）—— 一个入口，只写盘；Rust 侧每 turn 现读
+            pref_cmds::set_notify_on_done,
             // ⭐ 授信名单（#1283）—— 见过的地址投影（只读）+ 打标 / 去标（只写 `mail_contact`）
             mail_contact_cmds::list_mail_contacts,
             mail_contact_cmds::set_mail_contact_label,

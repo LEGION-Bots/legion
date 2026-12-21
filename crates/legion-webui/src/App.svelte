@@ -816,6 +816,28 @@ const drafts = createDraftStore();
   );
 
   /**
+   * ⭐ 点了系统通知跳到对应 agent（2026-12-21）—— 跟「你的消息·前往」同一条路。
+   * Rust 侧通知点击回调 emit `notification:goto-agent`（payload = agentId），这里接住。
+   * 用 ipc.listen（不是 bus）—— 它来自 Tauri 事件流，不是前端领域事件。
+   */
+  onMount(() => {
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void ipc.listen("notification:goto-agent", (agentId) => {
+      if (disposed || !agentId) return;
+      bus.emit({ type: "agent/select", agentId });
+      shell.selectNav("");
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else off = unlisten;
+    });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  });
+
+  /**
    * 侧栏数字徽标要有数：启动加载一次「你的消息」（幂等，面板 onMount 还会再刷），
    * 并注册窗口 focus / 重新可见 / 定时的后台轮询 —— 没有真事件通道时靠它让红点
    * 在新消息到来后能亮起来（只刷 unreadCount，不碰面板 items 快照）。

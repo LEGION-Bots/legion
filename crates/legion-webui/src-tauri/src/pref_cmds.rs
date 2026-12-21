@@ -118,6 +118,38 @@ pub fn set_mcp_attach_ttl_secs(secs: Option<u64>) -> Result<Option<u64>, String>
     Ok(prefs.mcp_attach_ttl_secs)
 }
 
+/// ⭐ **agent turn 结束系统通知开关**（2026-12-21）。
+///
+/// # ⚠️ 只有一个写入入口
+///
+/// 前端不许自己拼一份 `Preferences` 再 `writePreferences` —— 同 `setMcpAttachTtlSecs`。
+///
+/// # ⚠️ 读不出来时**拒绝写入**
+///
+/// 这个文件里可能还有用户的其它设置。`load` 失败就拿默认值接着写 =
+/// 把手改坏的文件整份抹掉。宁可这次改不成，也不静默毁掉别的设置。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**：`null` = 没设过（= 默认开）；`true` / `false` = 显式选择。
+/// 前端拿它回写显示，不自己猜。
+#[tauri::command]
+pub fn set_notify_on_done(enabled: Option<bool>) -> Result<Option<bool>, String> {
+    let root = data_root();
+    let mut prefs = match preferences::load(&root) {
+        Ok(Some(p)) => p,
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    prefs.notify_on_done = enabled;
+    preferences::save(&root, &prefs)?;
+    Ok(prefs.notify_on_done)
+}
+
 /// ⭐ **消息附件缓存超时清理**的档位（`mailAttachKeepDays`，#1678 C2）。
 ///
 /// # ⚠️ 只有一个写入入口

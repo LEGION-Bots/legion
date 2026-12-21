@@ -2708,6 +2708,19 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **agent turn 结束系统通知开关**（2026-12-21）。
+   *
+   * `enabled`：`null` = 没设过（= 默认开）；`true` / `false` = 显式选择。
+   * Rust 侧每 turn 读盘消费，改完下一个 turn 就生效，不用重启。
+   *
+   * @returns 落盘后的实际值。前端拿它回写显示，不自己猜。
+   */
+  setNotifyOnDone: {
+    args: { enabled: boolean | null };
+    result: boolean | null;
+  };
+
+  /**
    * ⭐ 电脑操控活跃检测的读数（#1688）—— 顶部那条指示条**轮询**它。
    *
    * 两个 deadline 的剩余毫秒 + 阈值 + 谁在操控。>
@@ -4898,6 +4911,17 @@ export interface Events {
   "agent:stream": AgentStreamEvent;
 
   /**
+   * ⭐ **点了系统通知，跳到对应 agent**（2026-12-21）。
+   *
+   * payload 是 agentId 字符串。Rust 侧通知点击回调从 extra 取出 agentId emit 出来
+   * （`src-tauri/src/notification_cmds.rs` 的 `GOTO_AGENT_EVENT`），App.svelte 接住，
+   * 走跟 `messages/goto-agent` 同一条路（选中 agent + 回聊天）。
+   *
+   * ⚠️ 事件名两边各写一次：Rust 常量 + 这里。拼错了 Rust 编译不报错、前端收不到（静默）。
+   */
+  "notification:goto-agent": string;
+
+  /**
    * ⭐ **下载进度**（#700 S4b）—— `update_download` 期间推，**已节流到 200ms**。
    *
    * ## ⚠️ 为什么走事件而不是返回值
@@ -5317,6 +5341,20 @@ export type PreferencesFile = {
    * `undefined` 和 `false` 行为相同（都是收起）⇒ 不需要三态。
    */
   workbenchOpen?: boolean;
+
+  /**
+   * ⭐ **agent turn 结束系统通知开关**（2026-12-21）—— 全局一份，不按 agent 分桶。
+   *
+   * | 值 | 表现 |
+   * |---|---|
+   * | `undefined`（默认）| **开**（缺键 = 用户从没表态 = 开）|
+   * | `true` | 开 |
+   * | `false` | 关 |
+   *
+   * ⚠️ 落盘键名 `notifyOnDone`（camelCase）。写入只走 `setNotifyOnDone`。
+   * ⚠️ Rust 侧 `notify_enabled` 也按「缺键默认开」读，两边同一口径。
+   */
+  notifyOnDone?: boolean;
 
   /**
    * ⭐ **联网搜索开关**（#855）—— 输入框那个胶囊按钮。

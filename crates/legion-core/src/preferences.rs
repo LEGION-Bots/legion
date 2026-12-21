@@ -379,6 +379,30 @@ pub struct Preferences {
     )]
     pub workbench_open: Option<bool>,
 
+    /// ⭐ **agent turn 结束系统通知开关**（2026-12-21）—— 全局一份，不按 agent 分桶。
+    ///
+    /// 跟 [`workbench_open`](Self::workbench_open) 同构：不是能力开关、不花钱、不按会话路由，
+    /// 是「这个人要不要被打扰」的整体偏好。失焦弹通知在 Rust 侧（`notification_cmds`）做，
+    /// 这里只负责**如实存着 + 读写往返不丢**。
+    ///
+    /// ## ⚠️ `None` / 缺键 = **开**（默认开）
+    ///
+    /// 用户要的就是通知，不能因为手改坏了文件就静默不通知。显式 `false` 才关。
+    /// 判据同 `web_search` 的「默认开」：缺省状态是用户从没表态，不是用户选了关。
+    ///
+    /// ## ⚠️ `rename` 不能省 + 宽进反序列化
+    ///
+    /// 落盘是 camelCase（`notifyOnDone`）。漏了 `rename` 就是「写进去永远读不回来」——
+    /// 跟 `submitMode` 那条实测踩过的坑同型。用 [`de_opt_bool_lenient`] 而不是裸 `Option<bool>`：
+    /// 一个字段类型不对不该让**整份** `load` 失败、连累用户其它设置。
+    #[serde(
+        default,
+        rename = "notifyOnDone",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_bool_lenient"
+    )]
+    pub notify_on_done: Option<bool>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。

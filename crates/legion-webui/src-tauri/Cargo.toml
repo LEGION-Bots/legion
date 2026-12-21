@@ -95,6 +95,10 @@ tauri-plugin-dialog = "2"
 # 也在线上 deb 的二进制里验到 `__TAURI_BUNDLE_TYPE_VAR_DEB` 标记）。
 # 写 `2` 而不是 `=2.14.1`：minor 升级是同一套语义，锁死反而挡住安全修复。
 tauri-plugin-updater = "2"
+
+# ⭐ agent turn 结束、窗口失焦时弹系统通知（照搬 hermes-rs-ides 的成熟做法）。
+# 声音交给 Windows 系统（专注助手/音量）管，应用不设 sound()。
+tauri-plugin-notification = "2"
 # ⭐ **剪贴板读取**（粘贴附件：截图 / 复制图片 / 复制文件路径）
 #
 # 为什么不用官方的 `tauri-plugin-clipboard-manager`：它**只支持 text / image /

@@ -84,6 +84,15 @@
    */
   let desktopTtl = $state<number>(DEFAULT_DESKTOP_ACTIVITY_TTL);
 
+  /**
+   * agent turn 结束系统通知开关（2026-12-21）—— 全局一份。
+   *
+   * ⚠️ 真值在 `preferences.json`（落盘名 `notifyOnDone`）；默认开（缺键 = 开）。
+   * 消费侧是 Rust 的 `TauriSink` 每 turn 现读盘 ⇒ 改完下一个 turn 生效。
+   * 写入一律走 `setNotifyOnDone` 那条 IPC（一个规则一个出口）。
+   */
+  let notifyOnDone = $state(true);
+
   onMount(() => {
     void (async () => {
       // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
@@ -91,6 +100,8 @@
       attachTtl = prefs?.mcpAttachTtlSecs ?? null;
       mailKeepDays = prefs?.mailAttachKeepDays ?? null;
       desktopTtl = prefs?.desktopActivityTtlSecs ?? DEFAULT_DESKTOP_ACTIVITY_TTL;
+      // 通知开关：缺键 = 默认开（跟 Rust notify_enabled 同一口径）
+      notifyOnDone = prefs?.notifyOnDone ?? true;
     })();
   });
 
@@ -112,6 +123,12 @@
   /** 改阈值 —— 返回值是**落盘后的实际值**，直接用它回写显示。 */
   async function pickDesktopTtl(secs: number): Promise<void> {
     desktopTtl = await ipc.call("setDesktopActivityTtlSecs", { secs });
+  }
+
+  /** 改通知开关 —— 返回值是**落盘后的实际值**；null 不会发生（我们只传 true/false）。 */
+  async function pickNotifyOnDone(enabled: boolean): Promise<void> {
+    const actual = await ipc.call("setNotifyOnDone", { enabled });
+    notifyOnDone = actual ?? true;
   }
 
   /** 附件档位文案：`0` 走「永不清理」，其余是「N 天」。 */
@@ -355,6 +372,44 @@
         </ToggleGroup.Root>
         <span class="text-muted-foreground text-[11.5px] leading-snug">
           {t().desktopActivity.settingsHint}
+        </span>
+      </div>
+    </Card.Content>
+  </Card.Root>
+
+  <!-- ⭐ agent turn 结束系统通知开关（2026-12-21）—— 失焦时弹系统通知；声音归 Windows 系统 -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="notify-on-done-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.notifyOnDoneSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.notifyOnDoneHint}</span>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-muted-foreground text-xs">{t().settings.notifyOnDoneLabel}</span>
+        <ToggleGroup.Root
+          type="single"
+          value={notifyOnDone ? "on" : "off"}
+          onValueChange={(v) => v && void pickNotifyOnDone(v === "on")}
+          spacing={2}
+          class="grid w-full grid-cols-2 gap-2.5 rounded-none"
+          data-testid="notify-on-done-cards"
+        >
+          <ToggleGroup.Item
+            value="on"
+            class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <span class="text-[12px] font-medium whitespace-normal">{t().settings.notifyOnDoneOn}</span>
+          </ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="off"
+            class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <span class="text-[12px] font-medium whitespace-normal">{t().settings.notifyOnDoneOff}</span>
+          </ToggleGroup.Item>
+        </ToggleGroup.Root>
+        <span class="text-muted-foreground text-[11.5px] leading-snug">
+          {t().settings.notifyOnDoneDetail}
         </span>
       </div>
     </Card.Content>
