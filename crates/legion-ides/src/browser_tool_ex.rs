@@ -427,17 +427,56 @@ fn signal_closed(notifier: Option<&dyn BrowserOpenNotifier>, agent_id: Option<&s
 
 // ─────────────── snapshot ───────────────
 
+/// snapshot 的三个可选开关 —— 原样透传给 computer-use 的 `BrowserCommand::Snapshot`。
+///
+/// #1638：这三个原本在 `action_snapshot` 里写死成字面量（`false` / `false` / `None`），
+/// agent 完全够不着 —— `interactive_only` 是 #592 验收 ⑤ 缺的那条，`max_nodes` 是
+/// 唯一能调 token 成本的旋钮（上游默认 400）。不给 = 走上游现默认，不改变既有行为。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SnapshotOpts {
+    diff: bool,
+    interactive_only: bool,
+    max_nodes: Option<usize>,
+}
+
+/// 从 tool 参数取 snapshot 开关。**纯函数**：不碰浏览器，单测直接钉透传。
+///
+/// ⚠️ `max_nodes` 给错类型 / 给 0 明确报错，**不**静默回落到上游 400 ——
+/// 「调小没生效又没报错」会让 agent 以为自己在省 token。
+fn snapshot_opts(args: &serde_json::Value) -> Result<SnapshotOpts> {
+    let max_nodes = match args.get("max_nodes") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| anyhow::anyhow!("max_nodes 必须是 ≥1 的整数（现在是 {v}）"))?;
+            Some(n)
+        }
+    };
+    Ok(SnapshotOpts {
+        diff: args.get("diff").and_then(|v| v.as_bool()).unwrap_or(false),
+        interactive_only: args
+            .get("interactive_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        max_nodes,
+    })
+}
+
 fn action_snapshot(
     handle: &Arc<Mutex<Option<BrowserHandle>>>,
-    _args: &serde_json::Value,
+    args: &serde_json::Value,
 ) -> Result<String> {
+    let opts = snapshot_opts(args)?;
     let h = require_handle(handle)?;
     let value = browser::run(
         BrowserCommand::Snapshot {
             target: h.target(),
-            diff: false,
-            interactive_only: false,
-            max_nodes: None,
+            diff: opts.diff,
+            interactive_only: opts.interactive_only,
+            max_nodes: opts.max_nodes,
         },
         &h.options(),
     )
@@ -833,5 +872,44 @@ mod tests {
         // 二选一：同时给 / 都不给都要报错，不能静默挑一个（对齐 CU 的 element_args）。
         assert!(element_target(&serde_json::json!({ "ref": "e1", "selector": "#x" })).is_err());
         assert!(element_target(&serde_json::json!({})).is_err());
+    }
+
+    // ─────────── #1638 snapshot 三个开关透传 ───────────
+
+    #[test]
+    fn snapshot_opts_default_to_upstream_defaults() {
+        // 不给 = 原样走上游默认（diff=false / interactive_only=false / max_nodes=None → 400），
+        // 既有调用行为不变。
+        let o = snapshot_opts(&serde_json::json!({ "action": "snapshot" })).unwrap();
+        assert_eq!(o, SnapshotOpts::default());
+    }
+
+    #[test]
+    fn snapshot_opts_pass_through_all_three_switches() {
+        // 三个开关都透传（#1638 的正向判据：这原本写死成字面量，agent 够不着）。
+        let o = snapshot_opts(&serde_json::json!({
+            "action": "snapshot",
+            "diff": true,
+            "interactive_only": true,
+            "max_nodes": 120
+        }))
+        .unwrap();
+        assert!(o.diff);
+        assert!(o.interactive_only);
+        assert_eq!(o.max_nodes, Some(120));
+    }
+
+    #[test]
+    fn snapshot_opts_reject_bad_max_nodes() {
+        // 0 / 负数 / 字符串 / 小数都要报错，不静默回落 400。
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("200"),
+            serde_json::json!(1.5),
+        ] {
+            let args = serde_json::json!({ "action": "snapshot", "max_nodes": bad });
+            assert!(snapshot_opts(&args).is_err(), "max_nodes={bad} 该报错");
+        }
     }
 }
