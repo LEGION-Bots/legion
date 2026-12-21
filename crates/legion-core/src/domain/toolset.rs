@@ -325,6 +325,29 @@ impl PlatformToolset {
                 visibility: None,
                 entrypoints: None,
             },
+            /*
+             * ⭐ 授信名单（#1283）—— 只读（v1 没有写入口）。
+             *
+             * 读的是**投影**（见过的地址 + 用户打过的标）—— 跟设置页同一份。
+             * ⚠️ 描述里必须说清「登记」不是白名单：只改那个标记，不拦信。
+             */
+            ToolDescriptor {
+                icons: vec![],
+                name: "mail_contacts".to_string(),
+                description: Some(
+                    "看授信名单：给你写过信、或被写过信的人，各自的名字 + 收发封数 —— **只读**。\n\
+                     ⚠️ `登记：老婆` 里的名字是**用户**起的，不是发信人自称；\
+                     `未登记` = 还没标过，不等于坏人、不拦信。"
+                        .to_string(),
+                ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {}
+                })),
+                ui_resource: None,
+                visibility: None,
+                entrypoints: None,
+            },
         ];
 
         // ⭐⭐ todo 这一组（8 个）住在 `todo_tools.rs` ——

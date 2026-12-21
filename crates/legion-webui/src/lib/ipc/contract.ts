@@ -24,6 +24,9 @@ export type { PaymentOrder, PaymentPlan };
 // 「你的消息」（#1467）—— 形状在 messages/model，这里只转发给契约。
 import type { UserInboxMessage, UserInboxDetail } from "../messages/model";
 export type { UserInboxMessage, UserInboxDetail };
+// ⭐ 授信名单（#1283）—— 形状在 mail/contacts，这里只转发给契约。
+import type { MailContactRow } from "../mail/contacts";
+export type { MailContactRow };
 
 /**
  * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
@@ -2639,6 +2642,47 @@ export interface Commands {
   setMailAttachKeepDays: {
     args: { days: number | null };
     result: number | null;
+  };
+
+  /**
+   * ⭐ **授信名单：见过的地址 + 各自的标记**（#1283）。
+   *
+   * 不是要用户手填的表 —— **投影**：给邮局写过信、或被写过信的人（按 `Address::key()`
+   * 去重），`@legion.local` 不在里面（家里人恒可信）。
+   *
+   * 两态：`registered`（用户打了名字）/ `unknown`（没标过）。
+   * ⚠️ **只标不拦**：不改收信 / 叫醒，也不放行出站（#1062 / #1275）。
+   *
+   * ⚠️ **查不了 ≠ 空列表**：Rust 那边失败会 reject（带原因）—— 界面要显示错误态，
+   * 不得渲染成「还没人来过信」。
+   */
+  listMailContacts: {
+    args: Record<string, never>;
+    result: MailContactRow[];
+  };
+
+  /**
+   * ⭐ 给名单里的一行打上名字（登记）（#1283）。
+   *
+   * `addr` 必须是 `listMailContacts` 回来的那一行的 `addr`（`key()` 形态）。
+   * `label` 去空白后不能为空 —— 两条后端都拒。
+   *
+   * ⚠️ 只是标出来：不改收信 / 叫醒，也不放行出站。
+   * 生效时机：**下一封就生效**（`trust::resolve` 每封现算，无缓存）—— 不用重启。
+   */
+  setMailContactLabel: {
+    args: { addr: string; label: string; note?: string | null };
+    result: void;
+  };
+
+  /**
+   * ⭐ 去掉一个人的标（回到「未登记」）（#1283）。
+   *
+   * ⚠️ 只删那一行标，**不动历史信** —— 那些信照旧在，只是从此显示「未登记」。
+   */
+  deleteMailContact: {
+    args: { addr: string };
+    result: void;
   };
 
   /**

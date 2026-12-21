@@ -19,7 +19,9 @@ use ides_core::Tool;
 use legion_core::db::Db;
 use legion_mail::schema::migrate;
 
-use legion_ides::mail_tool::{LegionDeliveryStatusTool, LegionInboxTool, LegionSendMsgTool};
+use legion_ides::mail_tool::{
+    LegionDeliveryStatusTool, LegionInboxTool, LegionMailContactsTool, LegionSendMsgTool,
+};
 use legion_ides::scope::LegionScope;
 
 /// 这个 test binary 专用的临时根。
@@ -2526,4 +2528,121 @@ async fn send_msg_attachment_object_form_overrides_filename_and_passes_mime() {
         "filename 覆写要落到 mail_attachment.filename"
     );
     assert_eq!(row.1, "application/pdf", "mime 要原样透传");
+}
+
+// ─────────────────────── mail_contacts（#1283） ───────────────────────
+
+fn contacts_tool(scope: &LegionScope) -> LegionMailContactsTool {
+    LegionMailContactsTool::from_scope(scope).expect("满配 scope 该装得上 mail_contacts")
+}
+
+/// ⚠️ 跟其他三个传呼工具同一条：没身份 / 没库 ⇒ 不装。
+#[test]
+fn mail_contacts_is_conditional_too() {
+    let bare = LegionScope::bare(std::env::temp_dir());
+    assert!(LegionMailContactsTool::from_scope(&bare).is_none());
+    let agent_only = LegionScope::bare(std::env::temp_dir()).with_agent("ade");
+    assert!(LegionMailContactsTool::from_scope(&agent_only).is_none());
+}
+
+/// ⭐ 名单 = 见过的外部地址（入站发件人）+ 用户打过的标；`未登记` 要显式说出来。
+#[tokio::test]
+async fn mail_contacts_reports_seen_addresses_and_their_labels() {
+    use legion_mail::address::{Address, Channel};
+    use legion_mail::post::{post, BodyStorage, Direction, NewMessage, NewRecipient};
+
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    let a = |s: &str| Address::parse(s).expect("测试地址必须合法");
+
+    // 一封外部来信（微信 openid 那种形状）—— 它自己该冒到名单上
+    let wx_key = "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat";
+    let mut m = NewMessage::internal_in(
+        Channel::Local(Channel::WEIXIN.to_string()),
+        a(wx_key),
+        "在吗",
+    );
+    m.direction = Direction::In;
+    m.body_text = Some("在吗".to_string());
+    m.body_storage = BodyStorage::Inline;
+    m.recipients = vec![NewRecipient::to(a("xiaoyue@legion.local"))];
+    post(&db, m).expect("信该能落");
+
+    // 用户打过的标（没来过信也要在名单上）—— 走生产那个入口
+    legion_mail::trust::set_label(&db, "laopo@qq.com", "老婆", None).expect("打标");
+
+    let out = parse(&call(&contacts_tool(&me), serde_json::json!({})).await);
+    assert_eq!(out["count"], 2, "{out}");
+    let items = out["items"].as_array().expect("items 该是数组");
+    let wx = items
+        .iter()
+        .find(|i| i["addr"] == wx_key)
+        .expect("微信那个地址该在名单上");
+    assert_eq!(wx["state"], "unknown", "没标过 ⇒ 未登记：{out}");
+    assert_eq!(wx["received"], 1);
+    assert_eq!(wx["sent"], 0);
+    assert_eq!(
+        wx["channel"], "weixin",
+        "通道取入站信那一列，不是 Address::channel() 猜的"
+    );
+    let lp = items
+        .iter()
+        .find(|i| i["addr"] == "laopo@qq.com")
+        .expect("打过标的那个人该在名单上");
+    assert_eq!(lp["state"], "registered");
+    assert_eq!(lp["label"], "老婆");
+
+    // ⚠️ 「未登记」必须显式出现在给人看的那段里（它就是这个字段存在的理由）
+    let msg = out["message"].as_str().expect("message 该是字符串");
+    assert!(msg.contains("未登记"), "未登记要显式说出来：{msg}");
+    assert!(
+        msg.contains("登记：老婆"),
+        "登记过的要显示用户给的名字：{msg}"
+    );
+    assert!(msg.contains("只标不拦"), "不能让人把登记当白名单：{msg}");
+
+    // 去掉标 ⇒ 那个没来过信的人整行消失（名单 = 见过的地址 ∪ 打过标的人）；
+    // 微信那个人还在（信来过是事实，不随标走）。
+    legion_mail::trust::clear_label(&db, "laopo@qq.com").expect("去标");
+    let after = parse(&call(&contacts_tool(&me), serde_json::json!({})).await);
+    let items = after["items"].as_array().expect("items 该是数组");
+    assert!(
+        items.iter().all(|i| i["addr"] != "laopo@qq.com"),
+        "没见过信、又去掉了标 ⇒ 不该还在名单上：{after}"
+    );
+    assert!(
+        items.iter().any(|i| i["addr"] == wx_key),
+        "微信那行还在：{after}"
+    );
+
+    // 去过标的人也回来过信的话，那一行仍然在、只是回到未登记
+    let mut m2 = NewMessage::internal_in(
+        Channel::Local(Channel::WEIXIN.to_string()),
+        a("laopo@qq.com"),
+        "来了",
+    );
+    m2.direction = Direction::In;
+    m2.body_text = Some("来了".to_string());
+    m2.body_storage = BodyStorage::Inline;
+    m2.recipients = vec![NewRecipient::to(a("xiaoyue@legion.local"))];
+    post(&db, m2).expect("信该能落");
+    let after2 = parse(&call(&contacts_tool(&me), serde_json::json!({})).await);
+    let lp = after2["items"]
+        .as_array()
+        .expect("items 该是数组")
+        .iter()
+        .find(|i| i["addr"] == "laopo@qq.com")
+        .expect("来过信之后那一行该在");
+    assert_eq!(lp["state"], "unknown", "去标之后回到未登记：{after2}");
+}
+
+/// ⭐ 只读：名单里没有 `raw` 原文（要原文从 inbox 抄）。
+#[tokio::test]
+async fn mail_contacts_never_exposes_the_raw_spelling() {
+    let me = scope("xiaoyue");
+    let db = db_of(&me);
+    legion_mail::trust::set_label(&db, "laopo@qq.com", "老婆", None).expect("打标");
+    let out = call(&contacts_tool(&me), serde_json::json!({})).await;
+    assert!(out.contains("laopo@qq.com"));
+    assert!(!out.contains("\"raw\""), "不该带 raw 字段：{out}");
 }

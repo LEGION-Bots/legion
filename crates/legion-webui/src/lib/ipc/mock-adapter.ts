@@ -31,6 +31,7 @@ import type {
   McpCost,
   McpServerConfig,
   McpServerView,
+  MailContactRow,
   OrgView,
   RegistryInfo,
   StoredMessage,
@@ -152,6 +153,53 @@ const mockHotkeyStore = {
   },
   set(v: Record<string, string | null>) {
     this._v = v;
+  },
+};
+
+/**
+ * 授信名单的内存态（#1283）—— 「见过的地址」在快通道里只能用假数据演。
+ *
+ * ⚠️ 刷新即失效（跟 `mockPrefStore` 一样）。场景用 `?contacts=empty|error` 切：
+ * `filled`（缺省）→ 两行假数据（一行未登记、一行登记过）；
+ * `empty` → 空表（「还没人来过信」）；`error` → 读不到（要在界面上看到错误态而不是空表）。
+ */
+function contactsScenario(): "filled" | "empty" | "error" {
+  if (typeof location === "undefined") return "filled";
+  const q = new URLSearchParams(location.search).get("contacts");
+  return q === "empty" || q === "error" ? q : "filled";
+}
+
+const mockMailContactsStore = {
+  _v: null as MailContactRow[] | null,
+  seed(): MailContactRow[] {
+    return [
+      {
+        addr: "o9cq80yv5zbbqgsbubdsa0th88qe@im.wechat",
+        raw: "o9cq80yv5ZBbqGSbubDsA0Th88QE@im.wechat",
+        state: "unknown",
+        label: null,
+        note: null,
+        channel: "weixin",
+        received: 32,
+        sent: 28,
+        lastAt: "2026-12-20T14:03:37Z",
+      },
+      {
+        addr: "laopo@qq.com",
+        raw: null,
+        state: "registered",
+        label: "老婆",
+        note: "产品群里的那个",
+        channel: "email",
+        received: 3,
+        sent: 2,
+        lastAt: "2026-12-18T09:12:00Z",
+      },
+    ];
+  },
+  get(): MailContactRow[] {
+    if (this._v === null) this._v = this.seed();
+    return this._v;
   },
 };
 
@@ -983,6 +1031,44 @@ export const mockHandlers: MockHandlers = {
     (globalThis as { __MAIL_ATTACH_KEEP_DAYS__?: number | null }).__MAIL_ATTACH_KEEP_DAYS__ =
       days;
     return days;
+  },
+
+  /**
+   * ⭐ 授信名单（#1283）—— 快通道里的假后端（内存态，刷新即失效）。
+   *
+   * ⚠️ 这里抄的规则必须跟 Rust 对得上：`label` 去空白后不能空；只能改名单里已有的
+   * 那一行（`addr` 是 key）；去掉标只把 state 改回 `unknown`（信来过的事实不消失）。
+   * 不同之处：Rust 那边被拒的时候真不写库，这里同样先校验再改。
+   */
+  listMailContacts: async () => {
+    const sc = contactsScenario();
+    if (sc === "error") throw new Error("mock：授信名单读不出来（?contacts=error）");
+    if (sc === "empty") return [];
+    return mockMailContactsStore.get().map((r) => ({ ...r }));
+  },
+
+  setMailContactLabel: async ({ addr, label, note }) => {
+    const row = mockMailContactsStore.get().find((r) => r.addr === addr);
+    if (!row) throw new Error(`名单里没有这一行：${addr}`);
+    const clean = label.trim();
+    if (!clean) throw new Error("名字不能是空的 —— 这行字就是登记本身");
+    row.state = "registered";
+    row.label = clean;
+    row.note = note == null ? null : note.trim() || null;
+  },
+
+  deleteMailContact: async ({ addr }) => {
+    const rows = mockMailContactsStore.get();
+    const row = rows.find((r) => r.addr === addr);
+    if (!row) throw new Error(`名单里没有这一行：${addr}`);
+    // ⚠️ 信来过的事实不丢：只把标记改回未登记；没见过信、只在名单里的行直接拿掉
+    if (row.received === 0 && row.sent === 0) {
+      mockMailContactsStore._v = rows.filter((r) => r.addr !== addr);
+    } else {
+      row.state = "unknown";
+      row.label = null;
+      row.note = null;
+    }
   },
 
   /**

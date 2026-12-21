@@ -39,6 +39,8 @@
   import FeedbackSection from "$lib/components/settings/FeedbackSection.svelte";
   import LicensesSection from "$lib/components/settings/LicensesSection.svelte";
   import WebhookSection from "$lib/components/settings/WebhookSection.svelte";
+  /* ⭐ 授信名单（#1283）—— 见过的地址 + 打标（只标不拦） */
+  import ContactsSection from "$lib/components/settings/ContactsSection.svelte";
 
   import {
     User as IconAccount,
@@ -60,6 +62,9 @@
     Scale as IconLicenses,
     /* ⭐ webhook 接收端点（#1534）—— `Webhook` 就是那个意象。 */
     Webhook as IconWebhook,
+    /* ⭐ 授信名单（#1283）—— `Contact` 是「联系人」那个意象；
+       它比 `Users`（伙伴）多一层「这人我认得」的意思。 */
+    Contact as IconContacts,
   } from "@lucide/svelte";
 
   /**
@@ -70,6 +75,8 @@
   type SettingsSection =
     | "account"
     | "partners"
+    /* ⭐ 授信名单（#1283）—— 「楼外的人」。放伙伴之后：伙伴是楼里的人，这张单是楼外的人。 */
+    | "contacts"
     | "appearance"
     | "providers"
     | "shortcut"
@@ -98,6 +105,10 @@
   const NAV_ITEMS: { id: SettingsSection; label: () => string; icon: typeof IconAccount }[] = [
     { id: "account", label: () => t().settings.navAccount, icon: IconAccount },
     { id: "partners", label: () => t().settings.navPartners, icon: IconPartners },
+    /* ⭐ 授信名单（#1283）—— 紧跟伙伴：楼里的人 vs 楼外的人。
+       ⚠️ 不塞「通用」（那是兜底分类），也不塞伙伴的「通信」tab（那是一伙伴一页，
+          这张单整机一份）。 */
+    { id: "contacts", label: () => t().settings.navContacts, icon: IconContacts },
     { id: "appearance", label: () => t().settings.navAppearance, icon: IconAppearance },
     /*
      * ⭐ 模型供应商（BYOK）—— #614。
@@ -424,6 +435,8 @@
           <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {#if activeSection === "partners"}
             <PartnersSection {wb} />
+          {:else if activeSection === "contacts"}
+            <ContactsSection />
           {:else if activeSection === "account"}
             <AccountSection />
           {:else if activeSection === "appearance"}
