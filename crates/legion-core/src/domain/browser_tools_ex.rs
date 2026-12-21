@@ -66,6 +66,21 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "type": "integer",
                     "description": "screenshot 用：回流缩略图长边上限。看不清传 1024 / 1920",
                     "default": 512
+                },
+                "interactive_only": {
+                    "type": "boolean",
+                    "description": "snapshot 用：只留可交互控件（按钮 / 链接 / 输入框…），省 token。默认 false = 整棵树",
+                    "default": false
+                },
+                "max_nodes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "snapshot 用：最多渲染几个节点（≥1 的整数）。不传 = 上游默认 400（复杂页可调大，省 token 可调小）"
+                },
+                "diff": {
+                    "type": "boolean",
+                    "description": "snapshot 用：只要相对上一次 snapshot 的变化（delta）。没有基线时上游给全量、返回里的 \"diff\" 为 false。默认 false",
+                    "default": false
                 }
             },
             "required": ["action"]
@@ -143,5 +158,28 @@ mod tests {
             ref_desc.contains("snapshot") && ref_desc.contains("selector"),
             "ref 的 description 没说清它来自 snapshot、跟 selector 二选一：{ref_desc}"
         );
+    }
+
+    #[test]
+    fn schema_exposes_snapshot_switches() {
+        // #1638：三个开关原本写死在执行体里、schema 里也没有 —— agent 根本够不着。
+        // 这里钉 schema 侧（执行体侧透传在 legion-ides 的单测里钉）。
+        let t = tools().into_iter().next().unwrap();
+        let schema = t.input_schema.expect("必须有 schema");
+        let p = &schema["properties"];
+        assert_eq!(p["interactive_only"]["type"], "boolean");
+        assert_eq!(p["diff"]["type"], "boolean");
+        assert_eq!(p["max_nodes"]["type"], "integer");
+        assert_eq!(
+            p["max_nodes"]["minimum"], 1,
+            "max_nodes 的 minimum 该跟执行体的 ≥1 一致"
+        );
+        for k in ["interactive_only", "max_nodes", "diff"] {
+            let d = p[k]["description"].as_str().unwrap_or("");
+            assert!(
+                d.contains("snapshot"),
+                "{k} 的 description 没说清是 snapshot 用的：{d}"
+            );
+        }
     }
 }
