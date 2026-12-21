@@ -50,7 +50,8 @@ docs/design/
     ├── topup-dialog/          #   ⭐ 购买积分 dialog（档位页 → 等待支付 → 结果态）
     ├── md-render/             #   ⭐ md 渲染的结构块（任务列表 / callout / 语言标签 / 表格溢出）
     ├── login-page/            #   ⭐ 登录页（单栅居中 + LEGION 大字 + 粒子场背景）
-    └── schedule-new-alarm/    #   ⭐ 闹钟新建交互（空组头 + 分组内 + + dialog 表单）
+    ├── schedule-new-alarm/    #   ⭐ 闹钟新建交互（空组头 + 分组内 + + dialog 表单）
+    └── desktop-activity/      #   ⭐ 电脑操控活跃检测 —— 顶部灵动岛（蓝=Agent 操控 / 绿=用户接管）
 ```
 
 ## 规矩
@@ -1614,3 +1615,19 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 - nav 浮条同理必须 absolute（`top:37px`，贴 toolbar 下方）——判据是「出浮条前后 `.cast-view` 的 height 不变」。
 - 原话照原样显示、不吞细节，但不再通体红（红只留在图标和描边）；重试走 `store.start(agentId)`，不动 store 状态机。
 - no-browser 不是故障，**没有**重试按钮。
+
+### 3.26 `desktop-activity/` —— ⭐ 电脑操控活跃检测：顶部灵动岛（蓝 = Agent 操控 / 绿 = 用户接管）
+
+> **开这一族的原因**：煊 2026-12-21 提出（issue #1688）—— agent 用 `legion_desktop` 操控本机时，用户**看不见**也**抢不回**；要做一条**顶部正中的灵动岛**（手搓，不用 shadcn / sonner），纯计时器驱动：`agentDeadline = 最近一次 desktop 调用 + T`、`userDeadline = 最近一次用户鼠标 + T`，谁晚听谁的，**没有状态机、不读锁**。设置·通用加一行「电脑操控活跃检测」（5 / 10 / 20 / 30 / 60 秒）。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/desktop-activity/v1-island.html) | 2026-12-21 | 可交互单文件稿（yan 出稿）：假 app 壳里真跑两个 deadline（「模拟：Agent 调一次 desktop 工具 / 你动一下鼠标 / 自动演一遍 / 改 T 5–60s」+ 事件日志），蓝/绿三态静态对照，尺寸·颜色·动效表，判据 5 条，待拍板 6 条，设置行小样，落地清单。手搓 pill：高 36 · 蓝 `--info` / 绿 `--ok` · 字 `--background` · 底边 2px 倒计时细线 · hover 展开「谁 + 还剩几秒」。 | ⏳ 待煊拍板（① 倒计时细线 ② hover 展开 ③ 绿句文案 ④ 默认档位 ⑤ 只算鼠标 ⑥ ✕ 后无过渡） |
+
+**判据（这一族要守的）**
+
+- **纯计时器**：两个 deadline 互相顶，丢一个事件 T 秒后自愈；不读 `foreground.lock`（Windows 上坐标点击根本不拿锁）。
+- **绿的时候真拒门**：`LegionDesktopTool::call` 入口查 `now < userDeadline` → 直接回错「用户正在操作电脑」。
+- **只有蓝在显示时，鼠标才算接管**（否则鼠标一抖就给空闲 agent `submit`，白烧 token）。
+- **✕ 是真停（`agent_abort`），▶ 是软归还（`submit` 系统消息）**。
+- 手搓：不用 shadcn 组件，也不用 sonner Toaster（队列 + 自动消失 + 位置写死 bottom-right）。
