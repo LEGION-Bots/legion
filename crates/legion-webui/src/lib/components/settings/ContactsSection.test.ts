@@ -42,12 +42,16 @@ function html(): string {
  * ⚠️ 为什么不用「从函数名起 N 个字符」的窗口：`{0,1400}` 会把下一个函数 `remove`
  * 的 `catch (e)` 也算进 `save` 里 —— 删掉 `save` 的 `catch` 整块（`try/finally` 仍合法），
  * 针还是绿的（李维斯 26001 实测）。拿函数边界切，窗口就不再是判据。
+ *
+ * ⚠️ 右边界也要算 `onMount(`：`refresh` 后面紧跟的是 `onMount(() => {…})`
+ * （不是 `function` 声明）—— 不切在它前面的话，将来 onMount 里加个 try/catch
+ * 就能顶替 `refresh` 自己的 catch（李维斯 26007 nit）。
  */
 function fnBody(src: string, name: string): string {
   const m = new RegExp(`(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(src);
   if (!m) throw new Error(`找不到函数 ${name} —— 它不见了`);
   const rest = src.slice(m.index);
-  const next = /\n[ \t]*(?:async\s+)?function\s+[A-Za-z_$]/.exec(rest.slice(1));
+  const next = /\n[ \t]*(?:(?:async\s+)?function\s+[A-Za-z_$]|onMount\s*\()/.exec(rest.slice(1));
   return next ? rest.slice(0, next.index + 1) : rest;
 }
 
@@ -124,5 +128,11 @@ describe("授信名单节 —— 源码针（SSR 触发不了的东西）", () =
   it("⭐ 写完要重新拉列表（不刷新 ⇒ 界面还停在旧名字）", () => {
     expect(fnBody(src, "save")).toMatch(/await\s+refresh\s*\(/);
     expect(fnBody(src, "remove")).toMatch(/await\s+refresh\s*\(/);
+  });
+
+  it("⭐ fnBody 的右边界切在 onMount 前（onMount 里的 catch 不能顶替 refresh 的）", () => {
+    // 李维斯 26007 nit：refresh 后面紧跟的是 onMount(...)，不是 function 声明。
+    // 边界只认 function 的话，将来 onMount 里加个 try/catch 就能把 refresh 的 catch 顶掉。
+    expect(fnBody(src, "refresh")).not.toContain("onMount");
   });
 });

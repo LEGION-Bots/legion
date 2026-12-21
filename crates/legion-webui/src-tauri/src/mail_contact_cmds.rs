@@ -96,17 +96,17 @@ fn row_of(s: legion_mail::trust::SeenAddress) -> MailContactRow {
 ///
 /// ⚠️ **查不了 ≠ 空列表**：`TodoDb::Broken` 的原因、`mail_contact` 表不在、
 /// 库报错 —— 一律 `Err(原因)`。前端把它显示成错误态，不渲染成「还没人来过信」。
-/// `list_mail_contacts` 的实体 —— 抽出来为了不借 tauri `State` 也能单测。
-fn list_from_state(db: &TodoDb) -> Result<Vec<MailContactRow>, String> {
-    list_contacts(db.get()?)
-}
-
 #[tauri::command]
 pub fn list_mail_contacts(db: State<'_, TodoDb>) -> Result<Vec<MailContactRow>, String> {
     list_from_state(&db)
 }
 
-/// `list_mail_contacts` 的实体 —— 抽出来为了不借 tauri `State` 也能单测。
+/// 从 `TodoDb` 拿连接 —— 抽出来为了不借 tauri `State` 也能单测 `Broken` 那一支。
+fn list_from_state(db: &TodoDb) -> Result<Vec<MailContactRow>, String> {
+    list_contacts(db.get()?)
+}
+
+/// `list_mail_contacts` 的实体 —— 拿 `legion_core::db::Db`，不借 tauri `State` 也能单测。
 fn list_contacts(db: &legion_core::db::Db) -> Result<Vec<MailContactRow>, String> {
     legion_mail::trust::seen_addresses(db)
         .map(|rows| rows.into_iter().map(row_of).collect())
@@ -209,11 +209,13 @@ mod tests {
     /// 判据 10 的另一半：`TodoDb::Broken` 的原因**原样**转出去（不是假装空列表）。
     ///
     /// 李维斯 26001 nit：这一支先前没有单测 —— 只有「没迁表的内存库」那一半。
+    /// 李维斯 26007 nit：前缀 `待办不可用：`（`TodoDb::get` 写的）也要钉 —— 只
+    /// `contains("disk gone")` 的话，换成「持久化层不可用：」照样绿。
     #[test]
     fn broken_db_reason_reaches_the_caller() {
         let broken = TodoDb::Broken("disk gone".to_string());
         let e = list_from_state(&broken).unwrap_err();
-        assert!(e.contains("disk gone"), "要把原因带出来：{e}");
+        assert_eq!(e, "待办不可用：disk gone", "要把原因原样带出来：{e}");
     }
 
     /// IPC 形状：字段名是 camelCase 的 `lastAt`，`state` 是那两个字符串之一。
