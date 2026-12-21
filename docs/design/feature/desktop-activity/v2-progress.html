@@ -30,7 +30,15 @@
 
   ⇒ 加了 B′：底线用 --isl-fg 实色（= 字色，5.5 / 10.7）。
 
-  ## Ar（煊拍板 A + 「颜色深浅反过来」）—— 暗轨 + 亮填充
+  ## Al（煊：「我的意思是 bg 浅蓝，前景进度深蓝」）—— 浅底 + 深填充
+
+  底 = #a8d8ec（浅蓝），进度 = #1a6f9c（--info 深档），宽 = 剩余比例。
+    字(深)/底 9.49 · 白/填充 5.53 · 填充/底 3.61 ✓（绿：#a6dbb8 / #1e7a44，9.32 / 5.35 / 3.43）
+  ⚠ 字跨两块底 → 单一字色必挂一边（深字压填充 3.58 ✗、白字压底 1.53 ✗）
+    ⇒ 叠「反色内容层」：同一份内容再做一份全白，clip-path 按 --p 裁到填充区。
+  备选（不做反色层）：fill 抬到 #2f7fa8（中蓝）+ 字纯黑 → 4.7 / 13.7，但 fill 就没那么深了。
+
+  ## Ar（上一版）—— 暗轨 + 亮填充
 
   煊：方案 A，但「进度前景亮点，bg 暗点」。
 
@@ -43,7 +51,7 @@
 
   ## 这一版要煊挑的
 
-  倒计时指示取 Ar（反转）/ A（原 A）/ B′ / v1 哪一版？（右上角可切）
+  倒计时指示：**Al（浅底 + 深填充）** 定稿？（右上角可切 Al / Ar / A / B′ / B / v1）
   ════════════════════════════════════════════════════════════════
 -->
 <style>
@@ -308,6 +316,45 @@
   .island[data-proto="Ar"] .isl-more,
   .island[data-proto="Ar"] .isl-acts { position: relative; z-index: 1; }
 
+  /* ═════════ Al：浅蓝底 + 深蓝进度（煊：bg 浅蓝、前景进度深蓝）═════════
+     两种主题同一套配色（岛不跟主题翻）：
+        底 / 填充                  字(深)/底    白/填充    填充/底
+     blue  #a8d8ec / #1a6f9c        9.49 ✓     5.53 ✓     3.61 ✓
+     green #a6dbb8 / #1e7a44        9.32 ✓     5.35 ✓     3.43 ✓
+
+     ⚠ 字跨两块底 ⇒ **单一字色走不通**：深字压填充 3.58 ✗（#0a2c3e on #1a6f9c），
+       白字压底 1.53 ✗。⇒ 叠一层「反色内容层」.isl-ovl：同一份内容再做一份、
+       全白，clip-path 按 --p 裁到填充区（clip 的 % 就是岛宽 ⇒ 纯 CSS，不用量像素）。
+     ⚠ 所以 Al 的 DOM 是两套内容：真内容（深色，永远完整）+ 反色层（白，裁到填充区）。 */
+  .island[data-proto="Al"] { --isl-bg: var(--isl-track); --isl-fg: #0a2c3e; }
+  .island[data-proto="Al"][data-mode="blue"]  { --isl-track: #a8d8ec; --isl-fill: #1a6f9c; }
+  .island[data-proto="Al"][data-mode="green"] { --isl-track: #a6dbb8; --isl-fill: #1e7a44; }
+  .island[data-proto="Al"] .isl-fill {
+    display: block; position: absolute; left: 0; top: 0; bottom: 0;
+    width: calc(var(--p, 0) * 100%);
+    background: var(--isl-fill);
+    pointer-events: none;
+  }
+  .island[data-proto="Al"] .isl-bar { display: none; }
+  .island[data-proto="Al"] .isl-ic,
+  .island[data-proto="Al"] .isl-text,
+  .island[data-proto="Al"] .isl-more,
+  .island[data-proto="Al"] .isl-acts { position: relative; z-index: 1; }
+
+  /* 反色层：默认藏；Al 才出现，只露填充区那一段 */
+  .island .isl-ovl { display: none; }
+  .island[data-proto="Al"] .isl-ovl {
+    position: absolute; inset: 0; z-index: 2;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 0 6px 0 7px;              /* 跟岛本身一样 ⇒ 两层逐字对齐 */
+    color: #fff;
+    pointer-events: none;
+    clip-path: inset(0 calc(100% - var(--p, 0) * 100%) 0 0);
+  }
+  .island[data-proto="Al"] .isl-ovl .isl-ic {
+    background: color-mix(in oklab, #fff 20%, transparent);
+  }
+
   /* 演示控制条里的下拉 / 滑块 */
   .ctl-row select, .ctl-row input[type=range] {
     font: inherit; font-size: 12px; color: var(--foreground);
@@ -336,7 +383,8 @@
   <span class="sp"></span>
   <label>方案
     <select id="protoSel">
-      <option value="Ar" selected>Ar · 反转（暗轨 + 亮填充）</option>
+      <option value="Al" selected>Al · 浅底 + 深填充（煊要的）</option>
+      <option value="Ar">Ar · 反转（暗轨 + 亮填充）</option>
       <option value="A">A · 整岛半透</option>
       <option value="B2">B′ · 底线字色实线</option>
       <option value="B">B · 底线琥珀</option>
@@ -361,10 +409,10 @@
 
 <div class="doc">
 
-  <h1>电脑操控活跃检测 · v2 —— 倒计时指示：A / B′ / B / v1</h1>
+  <h1>电脑操控活跃检测 · v2 —— 倒计时指示：Al / Ar / A / B′ / B / v1</h1>
   <p class="lede">
     岛的形状、两个 deadline 的模型、判据与落地清单都照 <code>v1-island.html</code>。
-    <b>这一版只改「还剩多久」怎么画</b>：右上角可切 A（整岛半透）/ B′（底线字色实线）/ B（底线琥珀）/ v1（原样）。
+    <b>这一版只改「还剩多久」怎么画</b>：右上角可切 <b>Al（浅蓝底 + 深蓝进度 —— 煊要的）</b> / Ar（暗轨 + 亮填充）/ A（整岛半透）/ B′（底线字色实线）/ B（底线琥珀）/ v1（原样）。
   </p>
 
   <!-- ═══════════ ① 可交互 demo ═══════════ -->
@@ -410,7 +458,7 @@
 
     <!-- 灵动岛本体 -->
     <div class="island-slot">
-      <div class="island" id="isl" data-mode="blue" data-proto="Ar" aria-live="polite">
+      <div class="island" id="isl" data-mode="blue" data-proto="Al" aria-live="polite">
         <span class="isl-fill"></span>
         <span class="isl-ic" aria-hidden="true">
           <svg class="ic-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -451,7 +499,7 @@
   </div>
 
   <!-- ═══════════ ② 方案并排 + 实测 ═══════════ -->
-  <h2>② 四种画法并排 · 实测对比度</h2>
+  <h2>② 六种画法并排 · 实测对比度</h2>
   <p class="note">
     每张卡是同一个岛在四个时刻的静态快照（满 / 一半 / 快到了 / 绿）。
     k 是 A 的半透层浓度（右上角滑块）。
@@ -460,6 +508,9 @@
 
   <table>
     <tr><th style="width:230px">倒计时画法</th><th style="width:120px">浅色</th><th style="width:120px">深色</th><th>判读</th></tr>
+    <tr><td><b>Al · 浅蓝底 + 深蓝进度</b>（蓝）</td><td><b>5.53 / 9.49</b> ✓</td><td><b>5.53 / 9.49</b> ✓</td><td>两种主题同一套。字分两段：压在填充上白 <b>5.53</b>（vs #1a6f9c）· 压在底上深 <b>9.49</b>（vs #a8d8ec）；填充 vs 底 <b>3.61</b> ✓。绿 #a6dbb8/#1e7a44 = 5.35 / 9.32 / 3.43</td></tr>
+    <tr><td>Al · 单一字色（不做反色层）</td><td>3.58 ✗</td><td>3.58 ✗</td><td>深字压填充不到 4.5；白字压浅底 1.53 ✗ ⇒ 字必须分两色</td></tr>
+    <tr><td>Al 单色字的退路：fill 抬到 #2f7fa8 + 字 #000</td><td>4.70 ✓</td><td>4.70 ✓</td><td>能过 AA，但 fill 只能算「中蓝」；填充/底 3.19 也刚过线</td></tr>
     <tr><td><b>Ar · 反转（暗轨 + 亮填充）</b></td><td><b>4.69</b> ✓</td><td><b>4.69</b> ✓</td><td>白字压填充上；白字压底上 18.4；填充 vs 底 3.92 ≥ 3:1 ✓。两种主题同一套配色</td></tr>
     <tr><td>Ar · 填充再亮一点（+12% 白）</td><td>4.37 ✗</td><td>4.37 ✗</td><td>白字掉出 AA ⇒ 填充最亮就停在 +8%</td></tr>
     <tr><td><b>A · 整岛半透</b> k=10%</td><td><b>4.55</b> ✓</td><td><b>8.73</b> ✓</td><td>刚过 AA 线（4.5），没余量</td></tr>
@@ -542,7 +593,7 @@
   <h2>⑤ 要拍板的</h2>
   <table>
     <tr><th style="width:36px">#</th><th style="width:220px">取舍</th><th>我的倾向</th></tr>
-    <tr><td>1</td><td><b>倒计时指示取哪一版</b>（v2 新）</td><td>煊已拍板 <b>Ar = A 的颜色反转</b>（暗轨 + 亮填充，宽 = 剩余）。A 原版 / B′ / B / v1 留作对照</td></tr>
+    <tr><td>1</td><td><b>倒计时指示取哪一版</b>（v2 新）</td><td>煊：<b>bg 浅蓝、前景进度深蓝</b> ⇒ <b>Al</b>。要叠一层「反色内容层」（内容是两套）—— 若嫌重，退路是 fill 抬到 #2f7fa8 + 字纯黑（单层，4.70）</td></tr>
     <tr><td>1b</td><td>A 的 k 按主题分（浅 10% / 深 22%）</td><td>要；一个值两主题的话只能取短板 10%</td></tr>
     <tr><td>1c</td><td>A 的半透层宽 = <b>剩余</b>（剩得多 = 淡，耗尽 = 原色）</td><td>跟 v1 的细线同向、同义；要反过来（「越耗尽越白」）也行，改一行</td></tr>
     <tr><td>2</td><td>hover 展开「谁 + 还剩几秒」</td><td><b>留</b>：平时一句话，鼠标放上去才多出 <code>YAN·砚 · 4s 后自动收起</code>。多 agent 时才有意义</td></tr>
@@ -601,6 +652,24 @@
 
   const $ = (id) => document.getElementById(id);
   const isl = $('isl');
+
+  // ── Al 的反色层：同一份内容再叠一份（全白，aria-hidden），clip 到填充区 ──
+  //    让 Al 下「字/图标在深蓝填充上变白、在浅蓝底上保持深色」不靠量像素。
+  function addInvertLayer(el) {
+    if (el.querySelector(':scope > .isl-ovl')) return;
+    const ovl = document.createElement('span');
+    ovl.className = 'isl-ovl';
+    ovl.setAttribute('aria-hidden', 'true');
+    for (const ch of [...el.children]) {
+      if (ch.classList.contains('isl-fill') || ch.classList.contains('isl-bar')) continue;
+      const c = ch.cloneNode(true);
+      c.removeAttribute('id');
+      if (c.querySelectorAll) c.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+      ovl.appendChild(c);
+    }
+    el.appendChild(ovl);
+  }
+  addInvertLayer(isl);
 
   // ── 日志 ─────────
   const logEl = $('log');
@@ -663,10 +732,12 @@
     isl.style.setProperty('--p', String(Math.min(1, rem / T)));
     isl.style.setProperty('--k', kPct + '%');
 
-    $('islText').textContent = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
-    $('islMore').textContent = mode === 'blue'
+    const txt = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
+    const more = mode === 'blue'
       ? `· ${AGENT} · ${Math.ceil(rem)}s 后自动收起`
       : `· 已让位（${AGENT}）· ${Math.ceil(rem)}s 后自动归还`;
+    isl.querySelectorAll('.isl-text').forEach((n) => { n.textContent = txt; });
+    isl.querySelectorAll('.isl-more').forEach((n) => { n.textContent = more; });
   }
 
   // ── tick：判状态变化 + 更新进度 ─────────
@@ -751,9 +822,10 @@
   $('themeBtn').addEventListener('click', () => { dark = !dark; paintTheme(); });
   paintTheme();
 
-  // ── ② 并排：四种画法 × 四个时刻 ─────────
+  // ── ② 并排：六种画法 × 四个时刻 ─────────
   const PROTOS = [
-    { id: 'Ar', name: 'Ar · 反转（暗轨 + 亮填充）', note: '煊拍板的方向 · 白/底 18.4 · 白/填充 4.69 · 填充/底 3.92' },
+    { id: 'Al', name: 'Al · 浅蓝底 + 深蓝进度', note: '煊要的 · 白/填充 5.53 · 深字/底 9.49 · 填充/底 3.61（字随边界反色）' },
+    { id: 'Ar', name: 'Ar · 反转（暗轨 + 亮填充）', note: '上一版 · 白/底 18.4 · 白/填充 4.69 · 填充/底 3.92' },
     { id: 'A',  name: 'A · 整岛半透',           note: '半透层宽 = 剩余比例（k=10%）· 对比 4.55 / 8.73' },
     { id: 'B2', name: 'B′ · 底线字色实线',       note: 'fg 100% · 对比 5.53 / 10.67' },
     { id: 'B',  name: 'B · 底线琥珀（照你说的）', note: '--primary · 亮度对比 1.12 / 1.10（< 3:1）→ 靠色相看，同亮' },
@@ -769,8 +841,9 @@
     clone.dataset.proto = proto;
     clone.style.setProperty('--p', String(p));
     clone.style.setProperty('--k', '10%');
-    clone.querySelector('.isl-text').textContent = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
-    clone.querySelector('.isl-more').textContent = '';
+    const mtxt = mode === 'blue' ? 'Agent 正在操控你的电脑' : '你正在操控电脑';
+    clone.querySelectorAll('.isl-text').forEach((n) => { n.textContent = mtxt; });
+    clone.querySelectorAll('.isl-more').forEach((n) => { n.textContent = ''; });
     return clone;
   }
   for (const pr of PROTOS) {
