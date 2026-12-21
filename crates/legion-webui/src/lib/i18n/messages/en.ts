@@ -843,7 +843,7 @@ export const en: Messages = {
     webhookRotate: "Rotate",
     webhookMutedLabel: "Mute list",
     webhookMutedHint:
-      "Anyone switched on is skipped. One built-in rule: the trigger's own agent is never notified.",
+      "Anyone switched on is skipped. One built-in rule: the trigger's own agent is never notified (CI events excepted — the trigger gets the CI result).",
     webhookMutedExtraLabel: "Also in the list (not in the agent roster)",
     webhookMutedRosterEmpty: "Could not read the agent roster — showing only saved entries",
     webhookUnparsedMuted: "Ignored entries (typo)",
