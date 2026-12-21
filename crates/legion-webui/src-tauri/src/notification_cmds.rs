@@ -136,7 +136,10 @@ mod tests {
 
     #[test]
     fn should_notify_只在_失焦或不可见时弹() {
-        assert!(!should_notify(Some(true), Some(true)), "看得见且有焦点：不弹");
+        assert!(
+            !should_notify(Some(true), Some(true)),
+            "看得见且有焦点：不弹"
+        );
         assert!(should_notify(Some(false), Some(true)), "不可见：弹");
         assert!(should_notify(Some(true), Some(false)), "可见但没焦点：弹");
         assert!(should_notify(Some(false), Some(false)), "都 false：弹");
