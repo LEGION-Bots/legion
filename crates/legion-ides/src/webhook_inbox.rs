@@ -190,6 +190,7 @@ mod tests {
             body: "cargo test 失败 3 条".into(),
             expects_reply: false,
             sender: Some("achen".into()),
+            event: None,
             external_id: ext.map(|s| s.to_string()),
             external_key: None,
         }

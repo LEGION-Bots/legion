@@ -21,7 +21,7 @@
 //! | `subject` | — | 缺了就按 ② 从 payload 里推 |
 //! | `body` | — | 同上 |
 //! | `expectsReply` | — | 缺省 `false`（外部来源没声明过「要人回」） |
-//! | `sender` | — | 触发者（登录名）。命中的收件人会被跳过 —— 防自激（见下） |
+//! | `sender` | — | 触发者（登录名）。命中的收件人会被跳过 —— 防自激（见下）；**CI 事件除外** |
 //! | `externalKey` | — | 串键（同一条串的几封信放一起） |
 //!
 //! ### ② Gitea / GitHub 自己的 webhook payload
@@ -36,6 +36,10 @@
 //! 推代码 → webhook 叫醒自己 → 自己又推 → … 这个环一旦出现，烧的是 token
 //! 和轮次。所以**写死一条**（不是设置项）：收件人的 local part 跟 payload
 //! 里的 `sender` 相同 ⇒ 跳过，`reason: "self-trigger"`。
+//!
+//! ⚠️ **CI 事件（`workflow_run` / `workflow_job`）不过这道闸**（2026-12-21 煊定）：
+//! CI 也是自己触发的（push / PR 跑起来的结果），但结果就是要通知自己看的 ——
+//! 不问自激，直接投。
 //!
 //! ⚠️ 只对「名字对得上」的情况生效：webhook 只认 payload 里明写的地址，
 //! 而 Gitea 登录名（`achen`）≠ agent id（`zg`）。对不上就靠静音名单兜底。
@@ -67,6 +71,8 @@ pub struct Inbound {
     pub expects_reply: bool,
     /// 触发者（Gitea 的 `sender.login` 之类）。给自激闸用。
     pub sender: Option<String>,
+    /// 事件名（`X-Gitea-Event` / `X-GitHub-Event`）。给自激闸分辨 CI 事件用。
+    pub event: Option<String>,
     /// 幂等键（同一个 delivery 重复送只有一封）。
     pub external_id: Option<String>,
     /// 串键（把同一件事的几封信放同一条串里）。
@@ -204,9 +210,16 @@ pub fn parse(
         body: body_text,
         expects_reply,
         sender,
+        event,
         external_id,
         external_key,
     })
+}
+
+/// CI 事件：它本来就是「自己触发的」（push / PR 跑起来的结果），
+/// 但要通知给自己看 ⇒ 不过自激闸。
+fn is_ci_event(event: Option<&str>) -> bool {
+    matches!(event, Some("workflow_run") | Some("workflow_job"))
 }
 
 /// 投递前的两道过滤 —— 返回 `(要投的, 跳过的)`，跳过带原因。
@@ -214,16 +227,21 @@ pub fn parse(
 /// | 原因 | 谁 | |
 /// |---|---|---|
 /// | `muted` | 设置里的静音名单 | 用户配的 |
-/// | `self-trigger` | 收件人 local part == payload 的 sender | **写死**的（防自激） |
+/// | `self-trigger` | 收件人 local part == payload 的 sender | **写死**的（防自激）；CI 事件不过闸 |
 pub fn filter_recipients(
     inbound: &Inbound,
     muted_keys: &[String],
 ) -> (Vec<String>, Vec<(String, String)>) {
     let mut keep = Vec::new();
     let mut skipped = Vec::new();
+    let ci = is_ci_event(inbound.event.as_deref());
     for to in &inbound.to {
         if muted_keys.iter().any(|m| m == to) {
             skipped.push((to.clone(), "muted".to_string()));
+            continue;
+        }
+        if ci {
+            keep.push(to.clone());
             continue;
         }
         if let Some(sender) = inbound.sender.as_deref() {
@@ -893,6 +911,7 @@ mod tests {
             body: "b".into(),
             expects_reply: false,
             sender: Some("achen".into()),
+            event: None,
             external_id: None,
             external_key: None,
         };
@@ -909,6 +928,62 @@ mod tests {
     }
 
     #[test]
+    fn ci_events_are_exempt_from_self_trigger() {
+        // 2026-12-21 煊定：自己的 CI 结果也要通知。
+        // workflow_run / workflow_job 不受自激闸拦（静音还是拦的）。
+        let body = json!({
+            "action": "completed",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "completed",
+                "conclusion": "success",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.sender.as_deref(), Some("zg"));
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert_eq!(keep, vec!["zg@legion.local"], "CI 事件不过自激闸");
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // 静音还是拦
+        let (keep, _) = filter_recipients(&m, &["zg@legion.local".to_string()]);
+        assert!(keep.is_empty(), "静音优先");
+
+        // 非 CI 事件（自己的评论）照旧拦
+        let comment = json!({
+            "action": "created",
+            "issue": {"number": 1, "title": "t"},
+            "comment": {"body": "x"},
+            "repository": {"full_name": "r/x"},
+            "sender": {"login": "zg"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "issue_comment")]),
+            comment.as_bytes(),
+        )
+        .unwrap();
+        let (keep, skipped) = filter_recipients(&m, &[]);
+        assert!(keep.is_empty());
+        assert_eq!(
+            skipped,
+            vec![("zg@legion.local".to_string(), "self-trigger".to_string())]
+        );
+    }
+
+    #[test]
     fn filter_without_sender_keeps_everyone_unmuted() {
         let m = Inbound {
             to: vec!["zg@legion.local".into()],
@@ -916,6 +991,7 @@ mod tests {
             body: "b".into(),
             expects_reply: false,
             sender: None,
+            event: None,
             external_id: None,
             external_key: None,
         };
