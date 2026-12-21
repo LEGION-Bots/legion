@@ -282,7 +282,7 @@ const FALLBACK_JSON_CHARS: usize = 800;
 
 /// Gitea / GitHub payload → 一封摘要信。
 ///
-/// 认得 `push` / `pull_request` / `issues` / `issue_comment` 四种；
+/// 认得 `push` / `pull_request` / `issues` / `issue_comment` / `workflow_run` / `workflow_job` 六种；
 /// 别的走通用兜底：`[<event>] <repo>` + 截断的 JSON 原文（只留一小口 ——
 /// 通知是叫醒人用的，不是搬运 payload 的）。
 fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
@@ -405,6 +405,61 @@ fn summarize(event: Option<&str>, v: &Value) -> (String, String) {
                 lines.push(u.to_string());
             }
             format!("[comment] {repo} #{num}: {title}")
+        }
+        "workflow_run" => {
+            // Gitea 的 workflow_run payload：`workflow_run.name` 没有（0/58），
+            // 工作流名在顶层 `workflow.name`；标题在 `display_title`。
+            let num = v
+                .pointer("/workflow_run/run_number")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let wf = str_of(v, "/workflow/name").unwrap_or("?");
+            let state = str_of(v, "/workflow_run/conclusion")
+                .or_else(|| str_of(v, "/workflow_run/status"))
+                .unwrap_or("?");
+            let title = str_of(v, "/workflow_run/display_title").unwrap_or("");
+            let who = str_of(v, "/workflow_run/actor/login").or_else(|| str_of(v, "/sender/login"));
+            lines.push(format!("仓库: {repo}"));
+            match who {
+                Some(w) => lines.push(format!("工作流: {wf} #{num} · {state} · {w}")),
+                None => lines.push(format!("工作流: {wf} #{num} · {state}")),
+            }
+            if !title.is_empty() {
+                lines.push(format!("标题: {title}"));
+            }
+            if let Some(u) = str_of(v, "/workflow_run/html_url") {
+                lines.push(u.to_string());
+            }
+            if title.is_empty() {
+                format!("[ci] {repo} #{num} {wf} {state}")
+            } else {
+                format!("[ci] {repo} #{num} {wf} {state}: {title}")
+            }
+        }
+        "workflow_job" => {
+            // job 事件没有 workflow 对象（0/36），也没有 run_number / actor；
+            // 只有 job 名（`windows / clippy` 这种）+ 状态 + run_id。
+            let job = str_of(v, "/workflow_job/name").unwrap_or("?");
+            let state = str_of(v, "/workflow_job/conclusion")
+                .or_else(|| str_of(v, "/workflow_job/status"))
+                .unwrap_or("?");
+            let run_id = v
+                .pointer("/workflow_job/run_id")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string());
+            lines.push(format!("仓库: {repo}"));
+            lines.push(format!("job: {job} · {state}"));
+            if let Some(r) = &run_id {
+                lines.push(format!("run: {r}"));
+            }
+            if let Some(u) = str_of(v, "/workflow_job/html_url") {
+                lines.push(u.to_string());
+            }
+            match &run_id {
+                Some(r) => format!("[ci-job] {repo} {job} {state} (run {r})"),
+                None => format!("[ci-job] {repo} {job} {state}"),
+            }
         }
         other => {
             lines.push(format!("事件: {other}"));
@@ -594,11 +649,11 @@ mod tests {
         let body = json!({"repository": {"full_name": "x/y"}, "foo": "bar"}).to_string();
         let m = parse(
             &q(&[("to", "zg")]),
-            &h(&[("x-gitea-event", "workflow_run")]),
+            &h(&[("x-gitea-event", "release")]),
             body.as_bytes(),
         )
         .unwrap();
-        assert_eq!(m.subject, "[workflow_run] x/y");
+        assert_eq!(m.subject, "[release] x/y");
         assert!(m.body.contains("\"foo\": \"bar\""), "{}", m.body);
         assert!(
             m.body.chars().count() <= FALLBACK_JSON_CHARS + 100,
@@ -705,6 +760,125 @@ mod tests {
         .unwrap();
         assert_eq!(m.subject, "[comment] r/x #9: feat: x");
         assert!(m.body.contains("PR: #9 · created · xiaoyue"), "{}", m.body);
+    }
+
+    #[test]
+    fn gitea_workflow_run_gets_a_compact_summary() {
+        // 字段名字照 er 从 hook_task 里拉的实解（hook_id=9，58 条）：
+        // workflow_run 没有 name，工作流名在顶层 workflow.name，标题在 display_title
+        let body = json!({
+            "action": "completed",
+            "workflow": {"name": "ci", "path": ".gitea/workflows/ci.yml"},
+            "workflow_run": {
+                "id": 13691,
+                "run_number": 10760,
+                "display_title": "feat(webhook): issue_comment 走短摘要…(Closes #1704)",
+                "status": "completed",
+                "conclusion": "success",
+                "event": "pull_request",
+                "head_sha": "d5bb2e21",
+                "actor": {"login": "zg"},
+                "html_url": "http://gitea/tachikoma-big-family/legion/actions/runs/13691"
+            },
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "zg"},
+            "organization": {"login": "tachikoma-big-family"},
+            "padding": "x".repeat(6000)
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[ci] tachikoma-big-family/legion #10760 ci success: feat(webhook): issue_comment 走短摘要…(Closes #1704)"
+        );
+        assert!(
+            m.body.contains("工作流: ci #10760 · success · zg"),
+            "{}",
+            m.body
+        );
+        assert!(
+            m.body
+                .contains("http://gitea/tachikoma-big-family/legion/actions/runs/13691"),
+            "{}",
+            m.body
+        );
+        assert!(
+            m.body.chars().count() < 400,
+            "摘要信要小，实际 {} 字",
+            m.body.chars().count()
+        );
+    }
+
+    #[test]
+    fn workflow_run_without_conclusion_shows_status() {
+        // action=requested 时没有 conclusion，只有 status=queued
+        let body = json!({
+            "action": "requested",
+            "workflow": {"name": "ci"},
+            "workflow_run": {
+                "run_number": 10760,
+                "display_title": "feat: x",
+                "status": "queued",
+                "html_url": "http://gitea/r/actions/runs/1",
+                "actor": {"login": "zg"}
+            },
+            "repository": {"full_name": "r/x"}
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_run")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.subject, "[ci] r/x #10760 ci queued: feat: x");
+    }
+
+    #[test]
+    fn gitea_workflow_job_gets_a_compact_summary() {
+        // job 事件没有 workflow 对象、没有 run_number / actor（0/36）
+        let body = json!({
+            "action": "completed",
+            "workflow_job": {
+                "id": 22851,
+                "name": "windows / clippy",
+                "status": "completed",
+                "conclusion": "success",
+                "run_id": 13691,
+                "head_sha": "d5bb2e21",
+                "html_url": "http://gitea/tachikoma-big-family/legion/actions/runs/13691/jobs/22851"
+            },
+            "repository": {"full_name": "tachikoma-big-family/legion"},
+            "sender": {"login": "zg"},
+            "padding": "x".repeat(6000)
+        })
+        .to_string();
+        let m = parse(
+            &q(&[("to", "zg")]),
+            &h(&[("x-gitea-event", "workflow_job")]),
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.subject,
+            "[ci-job] tachikoma-big-family/legion windows / clippy success (run 13691)"
+        );
+        assert!(
+            m.body.contains("job: windows / clippy · success"),
+            "{}",
+            m.body
+        );
+        assert!(m.body.contains("run: 13691"), "{}", m.body);
+        assert!(
+            m.body.chars().count() < 400,
+            "摘要信要小，实际 {} 字",
+            m.body.chars().count()
+        );
     }
 
     #[test]
