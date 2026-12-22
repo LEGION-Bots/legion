@@ -1273,6 +1273,22 @@ const drafts = createDraftStore();
 
   /** 点伙伴列表的 `＋` = 直接打开 settings/伙伴（唯一的那一处创建入口） */
   const openPartnerSettings = () => openSettings("partners");
+
+  /**
+   * ⭐ 跳 MCP 面板的「已安装」视图（#1229 ④）—— 伙伴「通信」tab 里那几行 MCP 通道的
+   * 「在 MCP 里查看」走这里。
+   *
+   * 三件事都要做：
+   * - `closeSettings()`：设置是**覆盖层**（#1476），不关的话 MCP 面板虽然切过去了、还被盖着；
+   * - `selectNav("mcp")`：`mcp` 是平台模块路由键（`platform/registry.ts`）；
+   * - `setView("installed")`：MCP 面板默认落在 `hub`，而这里要的是「已安装」。
+   *   `setView("installed")` 自己会重拉一次（store 里写好的）。
+   */
+  function openMcpInstalled() {
+    shell.closeSettings();
+    shell.selectNav("mcp");
+    mcpStore.setView("installed");
+  }
 </script>
 
 <!--
@@ -2889,6 +2905,7 @@ const drafts = createDraftStore();
   onClose={() => shell.closeSettings()}
   section={settingsSection}
   {wb}
+  onOpenMcp={openMcpInstalled}
 />
 
 <!-- ⭐ 传呼飞行的光球覆盖层（纯表现；send_msg 工具调用时飞一道弧线） -->
