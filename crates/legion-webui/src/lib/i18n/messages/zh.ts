@@ -1717,7 +1717,6 @@ export const zh = {
     /* ── MCP 通道投影（#1229 ④）── */
     /** 只列**此刻连上的**（tools 只在 ready 时有）—— 不写「你有几条通道」 */
     channelMcpSection: "MCP 通道（现在连上的）",
-    channelMcpOpen: "在 MCP 里查看",
     channelMcpLoadFailed: (why: string) => `读不出 MCP server 列表：${why}`,
 
     /* ── 扫码 dialog ── */

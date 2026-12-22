@@ -1151,7 +1151,6 @@ export const en: Messages = {
 
     /* ── MCP channel projection (#1229 ④) ── */
     channelMcpSection: "MCP channels (connected now)",
-    channelMcpOpen: "Open in MCP",
     channelMcpLoadFailed: (why: string) => `Couldn't read MCP servers: ${why}`,
 
     loginTitle: "Scan to sign in to WeChat",

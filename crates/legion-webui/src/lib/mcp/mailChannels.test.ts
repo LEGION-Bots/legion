@@ -101,7 +101,7 @@ describe("mailChannelsOf —— 伙伴「通信」tab 列哪几行", () => {
 });
 
 /* ══════════════════════════════════════════════════════════
-   ⭐ 接线断言（#1229 ④：「在 MCP 里查看」这条链路要通到 App）
+   ⭐ 接线断言（#1229 ④：伙伴「通信」tab 的「设置」要通到 MCP 的编辑对话框）
    ══════════════════════════════════════════════════════════
 
    ⚠️ 只能靠源码断言：跳转在 `onclick` / 点击里，**SSR 没有 DOM 事件**
@@ -119,35 +119,44 @@ function stripComments(s: string): string {
 const srcOf = (rel: string) =>
   stripComments(readFileSync(new URL(rel, import.meta.url), "utf8"));
 
-describe("「在 MCP 里查看」的接线（#1229 ④）", () => {
+describe("「设置」的接线（#1229 ④）", () => {
   const app = srcOf("../../App.svelte");
   const panel = srcOf("../components/SettingsPanel.svelte");
   const partners = srcOf("../components/settings/PartnersSection.svelte");
   const tab = srcOf("../components/settings/PartnerChannelTab.svelte");
 
-  it("App.openMcpInstalled：关设置 → 切到 mcp → 已安装视图（三件都要做）", () => {
-    const m = app.match(/function openMcpInstalled\(\) \{([\s\S]*?)\n  \}/);
-    expect(m, "App.svelte 里找不到 openMcpInstalled").not.toBeNull();
+  it("App.openMcpSettings：关设置 → 切到 mcp → 已安装 → openEdit（四件都要做）", () => {
+    const m = app.match(/function openMcpSettings\(server: McpServerView\) \{([\s\S]*?)\n  \}/);
+    expect(m, "App.svelte 里找不到 openMcpSettings").not.toBeNull();
     const body = m![1];
     expect(body).toMatch(/shell\.closeSettings\(\)/);
     expect(body).toMatch(/shell\.selectNav\("mcp"\)/);
     expect(body).toMatch(/mcpStore\.setView\("installed"\)/);
+    expect(body).toMatch(/mcpStore\.openEdit\(server\)/);
   });
 
-  it("App → SettingsPanel 传了 onOpenMcp", () => {
-    expect(app).toMatch(/<SettingsPanel[\s\S]*?onOpenMcp=\{openMcpInstalled\}/);
+  it("⚠️ openEdit 在 selectNav 之后 —— McpPanel 没挂上就没人渲染 InstallDialog（#798 那个坑）", () => {
+    const m = app.match(/function openMcpSettings\(server: McpServerView\) \{([\s\S]*?)\n  \}/);
+    const body = m![1];
+    expect(body.indexOf("mcpStore.openEdit(server)")).toBeGreaterThan(
+      body.indexOf('shell.selectNav("mcp")'),
+    );
   });
 
-  it("SettingsPanel → PartnersSection 传了 onOpenMcp", () => {
-    expect(panel).toMatch(/<PartnersSection[^>]*\{onOpenMcp\}/);
+  it("App → SettingsPanel 传了 onOpenMcpSettings", () => {
+    expect(app).toMatch(/<SettingsPanel[\s\S]*?onOpenMcpSettings=\{openMcpSettings\}/);
   });
 
-  it("PartnersSection → PartnerChannelTab 传了 onOpenMcp", () => {
-    expect(partners).toMatch(/<PartnerChannelTab[^>]*\{onOpenMcp\}/);
+  it("SettingsPanel → PartnersSection 传了 onOpenMcpSettings", () => {
+    expect(panel).toMatch(/<PartnersSection[^>]*\{onOpenMcpSettings\}/);
   });
 
-  it("PartnerChannelTab：按钮的 onclick 调到 onOpenMcp（不是空操作）", () => {
-    expect(tab).toMatch(/onclick=\{\(\) => onOpenMcp\?\.\(\)\}/);
+  it("PartnersSection → PartnerChannelTab 传了 onOpenMcpSettings", () => {
+    expect(partners).toMatch(/<PartnerChannelTab[^>]*\{onOpenMcpSettings\}/);
+  });
+
+  it("PartnerChannelTab：按钮的 onclick 带着这条 server 调到 onOpenMcpSettings（不是空操作）", () => {
+    expect(tab).toMatch(/onclick=\{\(\) => onOpenMcpSettings\?\.\(s\)\}/);
   });
 
   it("⚠️ 拉 mcpStore.installed 挂 onMount（放 $effect 会自激，见 store 的 setView 注释）", () => {
