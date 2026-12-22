@@ -53,6 +53,16 @@
 //! 半截 body 直接 `serde_json` 解析失败（完整性校验靠它 + [`validate`] 的非空校验）。
 //! ⚠️ **不要强制 `-4`** —— 那会把本来能通的那条路砍掉。
 //!
+//! ## 网关前缀（#1732）
+//!
+//! 网关会给出 `auto/deepseek-v4-pro`、`opencode-go/…`、`deepseek/deepseek-v4-flash` 这类带路由前缀的 id。
+//! 查价时**原名精确优先**；原名查不到才把最后一个 `/` 之前的前缀剥掉再**精确**查一次
+//! （见 [`strip_gateway`]）。只剥前缀 —— 不大小写、不相似/子串匹配；剥完还查不到仍是
+//! [`CostError::UnknownModel`]。命中时 [`CostEstimate::aliased_from`] 留原始名可追溯。
+//!
+//! ⚠️ 名字里根本没有网关前缀（`deepseek-flash`）⇒ 不归一，原样查。
+//! 「`deepseek-flash` 该算哪个价表 id」不是前缀问题，**代码不猜**（#1732 待拍）。
+//!
 //! ## 没建模的东西（有意）
 //!
 //! - **`cache_write` 分档**（Anthropic `5m`/`1h`、OpenAI `30m`/`12h`）：上游价表里有这些字段，
@@ -61,8 +71,6 @@
 //!   留在 `snapshot.json` 里**不读**（serde 忽略未知字段）。
 //! - **长上下文档位**（`-272k` / `-100k`）：上游把它们拆成了**独立的 id**
 //!   （`gpt-5.2`、`gpt-5.2-272k`）—— 这里只按 id 精确查，不替调用方切档位。
-//! - **网关别名**：`auto/deepseek-v4.1-flash` 这类带路由前缀的 id 查不到 ⇒
-//!   [`CostError::UnknownModel`]（要不要别名映射，等真有需求再说，别在这里猜）。
 //! - **汇率 / 人民币**：价表是 USD，只回 USD。
 
 use std::path::{Path, PathBuf};
@@ -163,7 +171,8 @@ impl PriceTable {
 
     /// 按模型 id 找价目（**精确匹配**，两头空白先 `trim`）。
     ///
-    /// ⚠️ 不猜别名、不切档位（见模块头「没建模的东西」）。
+    /// ⚠️ 不猜别名、不切档位（见模块头「没建模的东西」）。网关前缀由 [`estimate`] 在
+    /// 这里查不到时再做一步剥前缀（[`strip_gateway`]）—— `lookup` 本身只认字面。
     /// 上游有重复 id（`grok-4-fast` 出现两条、价格相同）⇒ 取第一条。
     pub fn lookup(&self, model: &str) -> Option<&PriceEntry> {
         let id = model.trim();
@@ -232,8 +241,11 @@ impl std::error::Error for CostError {}
 /// 一次估算的结果（USD）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CostEstimate {
-    /// 命中的价目 id（价表里的规范写法）
+    /// 命中的价目 id（价表里的规范写法 —— 剥过网关前缀就是剥完的那个）
     pub model: String,
+    /// ⭐ 原名带网关前缀、剥掉后才命中价表时的**原始名**（如 `auto/deepseek-v4-pro`）；
+    /// 原名直接命中 ⇒ `None`。对账时要能看出这一条是按别名算的（#1732）。
+    pub aliased_from: Option<String>,
     /// 按 input 正价计费的 token（= 总输入 − 命中）
     pub uncached_input_tokens: u64,
     /// 按缓存价计费的 token（`cached_tokens` 为 `None` 时这里是 0）
@@ -275,6 +287,25 @@ fn per_million(tokens: u64, usd_per_million: f64) -> f64 {
     tokens as f64 * usd_per_million / 1_000_000.0
 }
 
+/// 剥掉网关 / 路由前缀：`auto/deepseek-v4-pro` → `deepseek-v4-pro`（#1732）。
+///
+/// 只认**最后一个** `/` 之后那一段 —— `opencode-go/…` 这种多段前缀也一次剥到只剩模型名。
+/// 没有 `/`、`/` 后面是空的、剥完跟原名一样 ⇒ `None`（没剥出东西）。
+///
+/// ⚠️ 这里只做「剥前缀」这一件事：
+/// - **不**大小写归一（`Alpha` ≠ `alpha`）
+/// - **不**做相似 / 子串 / 版本号归一（`v4.1-flash` 不会变 `v4-flash`）
+/// - **不** trim 中间空白（调用方已 `trim` 两头）
+///
+/// 这些都属于「猜映射」，得有人拍板才能做（见模块头「网关前缀」）。
+fn strip_gateway(id: &str) -> Option<&str> {
+    let (_, tail) = id.rsplit_once('/')?;
+    if tail.is_empty() || tail == id {
+        return None;
+    }
+    Some(tail)
+}
+
 /// 算一次调用的估算费用。
 ///
 /// 纯函数：**不发网络**、不读盘 —— 价表由调用方传进来（[`embedded`] / [`load`] /
@@ -296,11 +327,25 @@ pub fn estimate(
     model: &str,
     usage: &UsageTokens,
 ) -> Result<CostEstimate, CostError> {
-    let entry = prices
-        .lookup(model)
-        .ok_or_else(|| CostError::UnknownModel {
-            model: model.trim().to_string(),
-        })?;
+    let requested = model.trim();
+
+    // 查价两步（#1732）：
+    //   1. **原名精确**（trim 后）—— 原来就命中价表的路径一个字都不变
+    //   2. 原名查不到，才剥掉网关前缀再**精确**查一次（不做近似匹配）
+    //
+    // ⚠️ 顺序不能反：价表里如果同时有 `vendor/x` 和 `x`（价可能不同），
+    //    原名命中的必须用原名那份 —— 剥前缀是兜底，不是归一化后的唯一入口。
+    let (entry, aliased_from) = match prices.lookup(requested) {
+        Some(e) => (e, None),
+        None => match strip_gateway(requested).and_then(|id| prices.lookup(id)) {
+            Some(e) => (e, Some(requested.to_string())),
+            None => {
+                return Err(CostError::UnknownModel {
+                    model: requested.to_string(),
+                })
+            }
+        },
+    };
 
     // cached 的三态（同 usage_trace 的口径）：
     //   Some(n) → 就是它；Some(0) → 明确没命中；None → 「不知道」⇒ 按 0 命中算 + 打标记
@@ -328,6 +373,7 @@ pub fn estimate(
 
     Ok(CostEstimate {
         model: entry.id.clone(),
+        aliased_from,
         uncached_input_tokens,
         cached_input_tokens,
         output_tokens: usage.output_tokens,
@@ -707,6 +753,94 @@ mod tests {
         );
         // 报错的文案里要带模型名（不然没法查）
         assert!(err.to_string().contains("no-such-model"));
+    }
+
+    // ── 网关前缀归一（#1732）────────────────────────────────────
+
+    fn usage_1m() -> UsageTokens {
+        UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(0),
+            output_tokens: 0,
+        }
+    }
+
+    /// ⭐ 带网关前缀 ⇒ 剥掉后按**同一份价目**算，并在结果里留原始名。
+    ///
+    /// `auto/alpha` 和 `alpha` 必须是同一个钱、同一个规范 id，
+    /// 但 `aliased_from` 能分出哪条是剥出来的。
+    #[test]
+    fn 网关前缀剥掉后命中同一份价目() {
+        let direct = estimate(&table(), "alpha", &usage_1m()).unwrap();
+        let aliased = estimate(&table(), "auto/alpha", &usage_1m()).unwrap();
+
+        assert!(close(direct.total_usd, aliased.total_usd));
+        assert_eq!(aliased.model, "alpha", "结果里的 id 是价表规范写法");
+        assert_eq!(aliased.aliased_from.as_deref(), Some("auto/alpha"));
+        assert_eq!(direct.aliased_from, None, "原名直接命中 ⇒ 不留痕");
+    }
+
+    /// 多段前缀也只剥到最后一个 `/` 之后那一段。
+    #[test]
+    fn 多段前缀剥到最后一个斜杠() {
+        let e = estimate(&table(), "opencode-go/vendor/alpha", &usage_1m()).unwrap();
+        assert_eq!(e.model, "alpha");
+        assert_eq!(e.aliased_from.as_deref(), Some("opencode-go/vendor/alpha"));
+    }
+
+    /// ⚠️ **原名精确优先**：价表里同时有 `vendor/alpha` 和 `alpha` 时，
+    /// 请求 `vendor/alpha` 必须用 `vendor/alpha` 那份价（不能剥成 `alpha` 的价）。
+    #[test]
+    fn 原名命中时不剥前缀() {
+        let mut t = table();
+        t.prices.push(PriceEntry {
+            id: "vendor/alpha".to_string(),
+            vendor: "acme".to_string(),
+            name: "Alpha (vendor)".to_string(),
+            input: 9.0,
+            output: 90.0,
+            input_cached: None,
+        });
+
+        let e = estimate(&t, "vendor/alpha", &usage_1m()).unwrap();
+        assert_eq!(e.model, "vendor/alpha");
+        assert_eq!(e.aliased_from, None, "原名命中 ⇒ 不算别名");
+        assert!(close(e.total_usd, 9.0), "用的是 vendor/alpha 自己的价");
+    }
+
+    /// ⚠️ 负向：剥完还是查不到 ⇒ **照旧报错**，不模糊匹配、不兜底 0 元。
+    #[test]
+    fn 剥完查不到仍是_err_且报原名() {
+        let u = usage_1m();
+
+        // 前缀剥掉 = `no-such-model`，价表里没有
+        let err = estimate(&table(), "auto/no-such-model", &u).unwrap_err();
+        assert_eq!(
+            err,
+            CostError::UnknownModel {
+                model: "auto/no-such-model".to_string()
+            },
+            "报错要带**原名**，不然不知道是哪个请求没算出来"
+        );
+
+        // 大小写不归一（`Alpha` ≠ `alpha`）
+        assert!(estimate(&table(), "auto/Alpha", &u).is_err());
+        // 子串 / 相似不匹配（`alpha-mini` 不会变 `alpha`）
+        assert!(estimate(&table(), "alpha-mini", &u).is_err());
+        // 只有前缀、没有模型名
+        assert!(estimate(&table(), "auto/", &u).is_err());
+        // 压根没前缀的名字（`deepseek-flash` 这类）原样查，不归一
+        assert!(estimate(&table(), "deepseek-flash", &u).is_err());
+    }
+
+    /// `strip_gateway` 的形状判据（边界情况自己看）。
+    #[test]
+    fn strip_gateway_只剥前缀() {
+        assert_eq!(strip_gateway("auto/alpha"), Some("alpha"));
+        assert_eq!(strip_gateway("a/b/alpha"), Some("alpha"));
+        assert_eq!(strip_gateway("alpha"), None, "没斜杠 ⇒ 不剥");
+        assert_eq!(strip_gateway("auto/"), None, "剥完是空的 ⇒ 不算");
+        assert_eq!(strip_gateway("/alpha"), Some("alpha"), "空前缀也可以剥");
     }
 
     /// ⚠️ `cached_tokens > input_tokens` ⇒ 报错，**不替调用方 clamp**。

@@ -627,6 +627,26 @@ mod tests {
         assert_eq!(s.input_tokens, 10, "token 数照样给");
     }
 
+    /// ⭐ 网关前缀（#1732）：账本里 `real_model = auto/<价表 id>` 的轮次也要能算出 ≈$。
+    ///
+    /// 账本存的是**真实观察到的名字**（不在这里改写），归一化在 `cost::estimate` 里做。
+    #[test]
+    fn 网关前缀的真模型名也能算价() {
+        let root = tmp_root("gateway");
+        let l = UsageLedger::new(&root);
+        let id = cost::embedded().prices[0].id.clone();
+        l.record(rec(
+            1000,
+            "legion/adai",
+            &format!("auto/{id}"),
+            1000,
+            Some(200),
+            100,
+        ));
+        let s = l.summarize("legion/adai", 900).unwrap();
+        assert!(s.total_usd.is_some(), "剥掉 auto/ 之后应命中价表");
+    }
+
     #[test]
     fn 落盘再读回还是同一份() {
         let root = tmp_root("disk");
