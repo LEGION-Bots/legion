@@ -143,4 +143,20 @@ pub fn schedule_changed(app: &tauri::AppHandle, by: ChangedBy) {
 /// | `mcp_notifier.rs`（agent 走 `legion_mcp` 工具装/卸） | `Agent` | 执行体在 ides，前端只能靠这条 |
 pub fn mcp_changed(app: &tauri::AppHandle, by: ChangedBy) {
     emit_domain_changed(app, "mcp", by);
+
+    // ⭐ #1229：MCP 清单变了 ⇒ 重新对一遍 MCP 通道。
+    //    装 / 卸 / 开关 / 认证 四条路都经过这里 —— 挂在这一处比四个调用点各加一行更不容易漏。
+    //
+    //    ⚠️ `spawn_blocking`：同步后要 probe（`mail_status` 同步调用，最长 120 秒），
+    //       压在 IPC 线程上就是卡界面。
+    //    ⚠️ 拿不到 `AgentState`（启动极早期 / 测试里没 manage）⇒ 什么都不做，不 panic。
+    {
+        use tauri::Manager as _;
+        if let Some(state) = app.try_state::<crate::agent_cmds::AgentState>() {
+            if let crate::agent_cmds::AgentState::Ready(svc) = &*state {
+                let svc = std::sync::Arc::clone(svc);
+                tauri::async_runtime::spawn_blocking(move || svc.sync_mcp_mail_channels());
+            }
+        }
+    }
 }

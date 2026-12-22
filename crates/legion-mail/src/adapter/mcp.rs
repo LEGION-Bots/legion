@@ -105,6 +105,7 @@ pub trait McpToolbox {
 }
 
 /// 生产实现：短锁拿句柄 → 锁外真调 → 死了救一次（全在 `call_tool_shared` 里）。
+#[derive(Clone)]
 pub struct SharedMcpToolbox {
     pub manager: Arc<Mutex<McpManager>>,
     pub server_id: String,
@@ -185,6 +186,21 @@ impl<T: McpToolbox> McpAdapter<T> {
     /// 这条 adapter 的通道名（= `mail_status.channel`）。
     pub fn channel_name(&self) -> &str {
         &self.channel
+    }
+
+    /// 再造一份**指向同一条 server / 同一个通道名**的 adapter（出站那份）。
+    ///
+    /// 入站和出站各要一个 `Box<dyn MailAdapter + Send>`。`McpAdapter` 没有共享状态
+    /// （没有内存幂等表、没有 context_token —— 那些是内置 weixin adapter 才有的，
+    /// 见 `mail_outbound::start` 的文档），所以「share」在这里只是 clone 一份 toolbox。
+    pub fn fork(&self) -> Self
+    where
+        T: Clone,
+    {
+        Self {
+            toolbox: self.toolbox.clone(),
+            channel: self.channel.clone(),
+        }
     }
 
     /// 调一个工具，把 `tools/call` 的结果翻译成「契约里的那段 JSON」或一个 [`AdapterError`]。

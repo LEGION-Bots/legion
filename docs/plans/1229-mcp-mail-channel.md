@@ -136,10 +136,41 @@ MCP `tools/call` 的结果原样是 `{"content": [...], "isError": bool}`。
 ## 域名与出站闸
 
 - 入站地址：`<上游 id>@<channel>.local`（`Channel::Local(channel)`）。
-- 出站：`<channel>.local` 由装配层在 **握手 + `mail_status.ready` 之后**登记进 `DOMAIN_ROUTES`
+- 出站：`<channel>.local` 由装配层在 **入站 + 出站两条循环真的起来之后**登记进 `DOMAIN_ROUTES`
   （`register_domain_route("<channel>.local", "<channel>")`）；卸下 / 停用 ⇒ `unregister_domain_route`。
   没登记 ⇒ 闸 2 见 `None` ⇒ `ChannelNotInstalled`。
-- `mail_status.domains` 给了的话逐个登记（上游要用真域名时用）。
+  - ⚠️ **不是「`mail_status.ready` 之后」**（2026-12-22 改）：未就绪（没填 token / 等授权）是**正常的、
+    会过去的**状态 —— 出站循环遇到 `NotReady` 会**把信 held 住**（不记失败），就绪了照发；
+    而按 ready 闸登记的话，后来就绪了**没有任何东西再把它登记上**。
+    跟 weixin 那条同一条口径：路由登记答的是「**有人投**」（adapter 在跑），不是「此刻能发」。
+- `mail_status.domains` 给了的话逐个登记（上游要用真域名时用）—— ⚠️ **规范里有、v1 装配层没实现**
+  （只登 `<channel>.local` 一条）。
+
+## 装配层（legion 侧，2026-12-22）
+
+不新增任何对外 API。「显式装配」= Tauri 壳里一段 `sync_mcp_mail_channels`（幂等 reconcile），
+跟着 weixin 的 `start_weixin_loops` 同一个形状。
+
+**候选判据**（`crates/legion-webui/src-tauri/src/mcp_mail_channels.rs`，纯函数，能测）：
+
+1. `enabled`（人关了的不管）
+2. 起来了吗（`status == Ready`；没起来 ⇒ 工具面不存在 ⇒ 跳过，等下一次同步）
+3. 工具面有 `mail_status` + `mail_poll` + `mail_send`（`mail_identity` 可缺）
+4. **私人装**（`owner: Some(agent)`）—— 公共装（shared）⇒ **拒并报出来**（没有「装它的那个 agent」）
+
+**装配**：`McpAdapter::probe`（`mail_status`）→ `channel` 名 → 撞名两个都拒（`pick_unique_claims`）→
+起 ingress + outbound → `register_domain_route("<channel>.local", channel)`。
+
+**收件人 = 装它的那个 agent**（`<owner>@legion.local`，每轮现查 roster —— 同 weixin「没 fallback」）。
+排他锁：`profiles/<owner>/mcp-mail-<channel>.lock`。
+
+**触发点**（两个）：
+
+- legion 启动：`spawn_start_all` 跑完（MCP server 是后台线程异步起的 ⇒ `AgentService::new` 那一刻还没 Ready）
+- MCP 清单变了：`change_events::mcp_changed`（装 / 卸 / 开关 / 认证 四条路都过它）
+
+**多通道出站**：出站循环按 `channel_of_address(addr)` 筛「归我的地址」——跟出站闸 2 同一个判据。
+不过滤的话两条循环（weixin + 一条 MCP 通道）会把同一封信各发一遍。
 
 ## 凭据不进契约
 
