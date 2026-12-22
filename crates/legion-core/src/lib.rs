@@ -42,6 +42,12 @@ pub mod authority;
 /// 判据：至少三类场景要用它（展示 HTML 报告 / agent 驱动真浏览器 / 打开 PDF），
 /// 每个 tool 各写一遍必然有人漏 `--user-data-dir`（然后 CDP 永远连不上）。
 pub mod browser;
+/// ⭐ **token 费用估算**（#1720）—— 模型名 + input / 缓存命中 / output token → USD。
+///
+/// 纯算价（[`cost::estimate`]）不碰网络；价表三档：**新鲜拉取 > 本地缓存 > 内嵌快照**。
+/// 价表来源（`price_source`）与日期（`price_updated_at`）跟着结果一起给 ——
+/// 用兜底算出来的钱要能看出是旧价。
+pub mod cost;
 /// ⭐ **凭据从哪来** —— trait 表达，不碰具体实现（同 [`ports`] 的手法）。
 ///
 /// 判据：同一句「拿 api_key / base_url」，开发（`.env`）和生产（云服务下发）
