@@ -1867,6 +1867,8 @@ export const zh = {
 
     /* 昵称 */
     nickLabel: "昵称",
+    /* ⭐ 随机英文名（nickname = id）的「再抽一个」按钮 —— 不提交，只换两个框里的值 */
+    nameShuffle: "换一个",
     nickPlaceholder: "例如 阿呆",
     nickRequired: "必填",
     nickTooLong: "昵称最多 12 个字",

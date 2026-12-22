@@ -1276,6 +1276,8 @@ export const en: Messages = {
     idTaken: "A partner with this id already exists",
 
     nickLabel: "Nickname",
+    /* Random English name (nickname = id) shuffle button — fills the two fields, does not submit */
+    nameShuffle: "Another one",
     nickPlaceholder: "e.g. Addy",
     nickHint: "What you call it — the badge and the sidebar avatar both use this name.",
     nickRequired: "Required",
