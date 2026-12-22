@@ -4,7 +4,7 @@
 //!
 //! `IterDone.usage` 只有 token 数，**没有真模型名** —— agent 发给 router 的是逻辑名
 //! （`adai`），真模型名只在 router 的 `rewrite_request_body` 里解析出来。
-//! 价表按真模型 id 精确查（`cost::estimate`），拿逻辑名查必然 `UnknownModel`。
+//! 价表按真模型 id 查（`cost::estimate`：源表 → 补充表 → 别名），拿逻辑名查必然 `UnknownModel`。
 //! 而且 refine（记忆提炼）不走 `IterDone` —— 要在那边算账，只能从 router 看。
 //!
 //! ⇒ 账本**只有一个事实源**：router 转发时顺带把响应里的 `usage` 抄下来。
@@ -86,10 +86,11 @@ pub struct TurnUsage {
     pub calls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_usd: Option<f64>,
-    /// 算价用的价表是哪一档（`fresh` / `cache` / `embedded`）—— 给界面说清「旧价」
+    /// 算价用的价表是哪一档（`fresh` / `cache` / `embedded`；命中补充表 ⇒ `supplement`）
+    /// —— 给界面说清「旧价」/「自己补的价」
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_source: Option<String>,
-    /// 价表日期（上游 `updated_at`）
+    /// 价目日期（源表 `updated_at`；命中补充表 ⇒ 补充表 `updated_at`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_updated_at: Option<String>,
 }
@@ -385,7 +386,7 @@ impl UsageLedger {
                         *t += e.total_usd;
                     }
                     if price_source.is_none() {
-                        price_source = Some(e.price_source.to_string());
+                        price_source = Some(e.source_label().to_string());
                         price_updated_at = Some(e.price_updated_at.clone());
                     }
                 }
@@ -684,5 +685,34 @@ mod tests {
         let expect = table.prices[0].input + table.prices[1].input;
         let got = s.total_usd.unwrap();
         assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
+    }
+
+    /// 源表查不到的模型经补充表别名也能算出价 —— 来源标明 `supplement`。
+    #[test]
+    fn 别名走补充表也能算价_来源标_supplement() {
+        let root = tmp_root("supp");
+        let l = UsageLedger::new(&root);
+        let entry = cost::supplement()
+            .lookup("deepseek-flash")
+            .expect("内嵌补充表里该有 deepseek-flash")
+            .clone();
+        // 这一轮：100 万输入全未命中缓存 + 10 万输出
+        l.record(rec(
+            1000,
+            "legion/adai",
+            "auto/deepseek-v4.1-flash",
+            1_000_000,
+            Some(0),
+            100_000,
+        ));
+        let s = l.summarize("legion/adai", 900).unwrap();
+        let expect = entry.input + entry.output * 0.1;
+        let got = s.total_usd.expect("别名走补充表该算得出来");
+        assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
+        assert_eq!(s.price_source.as_deref(), Some("supplement"));
+        assert_eq!(
+            s.price_updated_at.as_deref(),
+            Some(cost::supplement().updated_at.as_str())
+        );
     }
 }

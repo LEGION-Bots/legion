@@ -45,6 +45,17 @@
 //! 每条结果都带 [`CostEstimate::price_source`] 与 [`CostEstimate::price_updated_at`] ——
 //! **用兜底算出来的钱要能看出是旧价**，别让人以为就是最新价。
 //!
+//! ## 补充价表（`supplement.json` —— 我们自己维护的那份）
+//!
+//! 源价表**查不到**的模型（上游还没收 / 改名）由包内自带的 `supplement.json` 兜底。
+//! 查价顺序：**源表精确 → 补充表精确 → 补充表的别名（只跳一跳）→ [`CostError::UnknownModel`]**。
+//!
+//! - **源表有的一律用源表价** —— 手抄的价不能盖住上游的新价
+//! - 命中补充表 ⇒ [`CostEstimate::price_origin`] 是 [`PriceOrigin::Supplement`]、
+//!   `price_updated_at` 是补充表的日期；走别名 ⇒ `matched_alias` 有值 —— **这条价不是上游给的，看得出来**
+//! - 别名**只认 `aliases` 里显式写的**（`deepseek-v4.1-flash → deepseek-flash`）：不猜、不做相似匹配；
+//!   网关前缀那层归 [`strip_gateway`] 管（见下），别名表里**不写**带前缀的名字
+//!
 //! ### 为什么要重试 + 完整性校验
 //!
 //! 2026-12-21 本机直连实测（国内、没挂梯子）：这个站 IPv4 全挂、IPv6 通但**会断流**——
@@ -56,12 +67,15 @@
 //! ## 网关前缀（#1732）
 //!
 //! 网关会给出 `auto/deepseek-v4-pro`、`opencode-go/…`、`deepseek/deepseek-v4-flash` 这类带路由前缀的 id。
-//! 查价时**原名精确优先**；原名查不到才把最后一个 `/` 之前的前缀剥掉再**精确**查一次
-//! （见 [`strip_gateway`]）。只剥前缀 —— 不大小写、不相似/子串匹配；剥完还查不到仍是
-//! [`CostError::UnknownModel`]。命中时 [`CostEstimate::aliased_from`] 留原始名可追溯。
+//! 查价分两步：**原名先走完整查价链（源表 → 补充表 → 别名）**；原名查不到才把最后一个 `/`
+//! 之前的前缀剥掉（[`strip_gateway`]）**再走一遍同一条链** —— 不大小写、不相似/子串匹配；
+//! 剥完还查不到仍是 [`CostError::UnknownModel`]（报**原名**）。
 //!
-//! ⚠️ 名字里根本没有网关前缀（`deepseek-flash`）⇒ 不归一，原样查。
-//! 「`deepseek-flash` 该算哪个价表 id」不是前缀问题，**代码不猜**（#1732 待拍）。
+//! - 原名直接命中 ⇒ [`CostEstimate::aliased_from`] 是 `None`
+//! - 剥过前缀才命中 ⇒ `aliased_from` 留原名（如 `auto/deepseek-v4-pro`）；剥完那一段又走了
+//!   补充表别名 ⇒ `matched_alias` 记的是别名键（如 `deepseek-v4.1-flash`）
+//! - ⚠️ 原名带 `/` 且 `aliases` 里显式写了它 ⇒ 别名优先（显式 > 剥前缀的兜底）
+//! - 名字里根本没有网关前缀（`deepseek-flash`）⇒ 不剥；它在 `supplement.json` 的价目里，原样就能算
 //!
 //! ## 没建模的东西（有意）
 //!
@@ -73,6 +87,7 @@
 //!   （`gpt-5.2`、`gpt-5.2-272k`）—— 这里只按 id 精确查，不替调用方切档位。
 //! - **汇率 / 人民币**：价表是 USD，只回 USD。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -100,6 +115,9 @@ const FILE_NAME: &str = "llm-prices-cache.json";
 /// 包内自带的价表快照 —— 拉不到、没缓存时的兜底。
 const SNAPSHOT: &str = include_str!("snapshot.json");
 
+/// 我们自己维护的补充价表 —— 源表查不到的模型（上游还没收 / 网关别名）在这里兜底。
+const SUPPLEMENT_JSON: &str = include_str!("supplement.json");
+
 // ── 类型 ──────────────────────────────────────────────────────────────
 
 /// 这份价表是从哪一档来的（**三档要能分开说**）。
@@ -114,12 +132,37 @@ pub enum PriceSource {
     Embedded,
 }
 
-impl std::fmt::Display for PriceSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl PriceSource {
+    /// 给人看的短名（`fresh` / `cache` / `embedded`）。
+    pub fn as_str(self) -> &'static str {
+        match self {
             Self::Fresh => "fresh",
             Self::Cache => "cache",
             Self::Embedded => "embedded",
+        }
+    }
+}
+
+impl std::fmt::Display for PriceSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 价目是从哪来的：**源价表**（fresh / cache / embedded）还是我们自己的**补充表**。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceOrigin {
+    /// 源价表命中（含经别名跳到源表）
+    Upstream,
+    /// 补充表命中（源表没有这个 id）
+    Supplement,
+}
+
+impl std::fmt::Display for PriceOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Upstream => "upstream",
+            Self::Supplement => "supplement",
         })
     }
 }
@@ -142,6 +185,10 @@ pub struct PriceEntry {
     /// 缓存命中（cache read）的价：USD / 1M token。`None` = 上游没给这个模型的缓存价
     #[serde(default)]
     pub input_cached: Option<f64>,
+    /// 备注（人看的）—— 只有补充表会写（为什么补这条 / 价从哪来 / 有什么坑）；
+    /// 源表条目没有这个字段，也不写进缓存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 一份价表。
@@ -263,10 +310,25 @@ pub struct CostEstimate {
     pub cached_unknown: bool,
     /// 给了 `cached_tokens > 0`，但价表里这个模型没有 `input_cached` ⇒ 那部分按 input 正价算
     pub cached_price_missing: bool,
-    /// 这份价表是哪一档来的
+    /// 这份价表是哪一档来的（`price_origin == Supplement` 时这条价不是源表给的）
     pub price_source: PriceSource,
-    /// 价表的日期（上游 `updated_at`）
+    /// 价目的日期：源表命中 = 源表的 `updated_at`；补充表命中 = 补充表的 `updated_at`
     pub price_updated_at: String,
+    /// 价目来自**源表**还是我们自己的**补充表**
+    pub price_origin: PriceOrigin,
+    /// 走别名命中时命中的那个别名（原样）；不是别名命中 = `None`
+    pub matched_alias: Option<String>,
+}
+
+impl CostEstimate {
+    /// 给人看的来源标签（`TurnUsage.price_source` 用）：
+    /// 补充表命中 ⇒ `"supplement"`；否则是源表那一档（`fresh` / `cache` / `embedded`）。
+    pub fn source_label(&self) -> &'static str {
+        match self.price_origin {
+            PriceOrigin::Supplement => "supplement",
+            PriceOrigin::Upstream => self.price_source.as_str(),
+        }
+    }
 }
 
 /// [`resolve`] 的结果。
@@ -306,10 +368,74 @@ fn strip_gateway(id: &str) -> Option<&str> {
     Some(tail)
 }
 
+/// 一次查价的结果（内部用）。
+struct PriceHit<'a> {
+    entry: &'a PriceEntry,
+    origin: PriceOrigin,
+    /// 命中的那份表的日期
+    updated_at: &'a str,
+    /// 走别名时命中的别名
+    alias: Option<String>,
+}
+
+/// 按 **源表精确 → 补充表精确 → 别名（只跳一跳）** 找价目。
+///
+/// - 源表有的一律用源表价（补充表/别名不能盖住上游）
+/// - 别名目标先查源表、再查补充表
+/// - 都不命中 ⇒ `None`（调用方报 [`CostError::UnknownModel`]，**不填 0 价**）
+///
+/// ⚠️ 只管**一个**名字的字面查价，不剥前缀 —— 剥前缀那一步在 [`estimate_with`] 里
+/// （原名查不到才剥，且剥完要再走一遍这条链）。
+fn resolve_price<'a>(
+    prices: &'a PriceTable,
+    supplement: &'a Supplement,
+    model: &str,
+) -> Option<PriceHit<'a>> {
+    let id = model.trim();
+    if id.is_empty() {
+        return None;
+    }
+    if let Some(entry) = prices.lookup(id) {
+        return Some(PriceHit {
+            entry,
+            origin: PriceOrigin::Upstream,
+            updated_at: &prices.updated_at,
+            alias: None,
+        });
+    }
+    if let Some(entry) = supplement.lookup(id) {
+        return Some(PriceHit {
+            entry,
+            origin: PriceOrigin::Supplement,
+            updated_at: &supplement.updated_at,
+            alias: None,
+        });
+    }
+    let target = supplement.alias_target(id)?;
+    if let Some(entry) = prices.lookup(target) {
+        return Some(PriceHit {
+            entry,
+            origin: PriceOrigin::Upstream,
+            updated_at: &prices.updated_at,
+            alias: Some(id.to_string()),
+        });
+    }
+    if let Some(entry) = supplement.lookup(target) {
+        return Some(PriceHit {
+            entry,
+            origin: PriceOrigin::Supplement,
+            updated_at: &supplement.updated_at,
+            alias: Some(id.to_string()),
+        });
+    }
+    None
+}
+
 /// 算一次调用的估算费用。
 ///
 /// 纯函数：**不发网络**、不读盘 —— 价表由调用方传进来（[`embedded`] / [`load`] /
-/// [`resolve`] 都行）。
+/// [`resolve`] 都行）。查价链见模块头：**源表 → 补充表（[`supplement`]）→ 别名**；
+/// 原名查不到才剥网关前缀再走一遍。
 ///
 /// ## 怎么拆
 ///
@@ -327,18 +453,30 @@ pub fn estimate(
     model: &str,
     usage: &UsageTokens,
 ) -> Result<CostEstimate, CostError> {
+    estimate_with(prices, supplement(), model, usage)
+}
+
+/// 同 [`estimate`]，但补充表由调用方传入（测试 / 自定义补充表用）。
+pub fn estimate_with(
+    prices: &PriceTable,
+    supplement: &Supplement,
+    model: &str,
+    usage: &UsageTokens,
+) -> Result<CostEstimate, CostError> {
     let requested = model.trim();
 
-    // 查价两步（#1732）：
-    //   1. **原名精确**（trim 后）—— 原来就命中价表的路径一个字都不变
-    //   2. 原名查不到，才剥掉网关前缀再**精确**查一次（不做近似匹配）
+    // 查价两步（#1732 网关前缀 + 补充表）：
+    //   1. **原名**走完整查价链：源表精确 → 补充表精确 → 补充表别名（只跳一跳）
+    //   2. 原名查不到，才剥掉网关前缀再**走一遍同一条链**（不做近似匹配）
     //
     // ⚠️ 顺序不能反：价表里如果同时有 `vendor/x` 和 `x`（价可能不同），
     //    原名命中的必须用原名那份 —— 剥前缀是兜底，不是归一化后的唯一入口。
-    let (entry, aliased_from) = match prices.lookup(requested) {
-        Some(e) => (e, None),
-        None => match strip_gateway(requested).and_then(|id| prices.lookup(id)) {
-            Some(e) => (e, Some(requested.to_string())),
+    let (hit, aliased_from) = match resolve_price(prices, supplement, requested) {
+        Some(hit) => (hit, None),
+        None => match strip_gateway(requested)
+            .and_then(|tail| resolve_price(prices, supplement, tail))
+        {
+            Some(hit) => (hit, Some(requested.to_string())),
             None => {
                 return Err(CostError::UnknownModel {
                     model: requested.to_string(),
@@ -346,6 +484,7 @@ pub fn estimate(
             }
         },
     };
+    let entry = hit.entry;
 
     // cached 的三态（同 usage_trace 的口径）：
     //   Some(n) → 就是它；Some(0) → 明确没命中；None → 「不知道」⇒ 按 0 命中算 + 打标记
@@ -384,7 +523,9 @@ pub fn estimate(
         cached_unknown,
         cached_price_missing,
         price_source: prices.source,
-        price_updated_at: prices.updated_at.clone(),
+        price_updated_at: hit.updated_at.to_string(),
+        price_origin: hit.origin,
+        matched_alias: hit.alias,
     })
 }
 
@@ -399,6 +540,114 @@ pub fn embedded() -> &'static PriceTable {
     EMBEDDED.get_or_init(|| {
         parse_table(SNAPSHOT).expect("内嵌价表快照 snapshot.json 必须是合法的价表 JSON")
     })
+}
+
+// ── 补充价表（我们自己维护的 supplement.json）──────────────────────────
+
+/// 我们自己维护的补充价表 —— `supplement.json`（`include_str!` 内嵌在二进制里）。
+///
+/// 只兜**源价表查不到**的模型：源表有的一律用源表价（见 [`resolve_price`]）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Supplement {
+    /// 这份补充表最后一次改动的日期（形如 `2026-12-22`）—— 命中时作为 `price_updated_at`
+    pub updated_at: String,
+    /// 补充的价目（源表没有的模型 id）
+    #[serde(default)]
+    pub prices: Vec<PriceEntry>,
+    /// 别名：另一个写法（网关前缀等）→ 目标 id。**只跳一跳**；目标可以是源表或补充表的 id
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+}
+
+impl Supplement {
+    /// 按 id 精确找补充价目（两头空白先 trim）。
+    pub fn lookup(&self, model: &str) -> Option<&PriceEntry> {
+        let id = model.trim();
+        if id.is_empty() {
+            return None;
+        }
+        self.prices.iter().find(|p| p.id == id)
+    }
+
+    /// 别名的目标 id（没有这个别名 ⇒ `None`）。
+    pub fn alias_target(&self, model: &str) -> Option<&str> {
+        let id = model.trim();
+        if id.is_empty() {
+            return None;
+        }
+        self.aliases.get(id).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.prices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.prices.is_empty()
+    }
+}
+
+/// 内嵌的补充价表（已解析 + 自洽校验）。进程内只解析一次。
+pub fn supplement() -> &'static Supplement {
+    static SUPPLEMENT: OnceLock<Supplement> = OnceLock::new();
+    SUPPLEMENT.get_or_init(|| {
+        let s = parse_supplement(SUPPLEMENT_JSON)
+            .expect("内嵌补充价表 supplement.json 必须是合法的补充价表 JSON");
+        validate_supplement(&s, embedded())
+            .expect("内嵌补充价表必须自洽（别名要指向真实存在的 id）");
+        s
+    })
+}
+
+/// 解析补充表 JSON 并校验它自己（不查上游）。
+pub fn parse_supplement(json: &str) -> Result<Supplement, String> {
+    let s: Supplement =
+        serde_json::from_str(json).map_err(|e| format!("补充价表 JSON 解析失败：{e}"))?;
+    if s.updated_at.trim().is_empty() {
+        return Err("补充价表里 updated_at 是空的 —— 不能确认这份表是哪天的".to_string());
+    }
+    validate_entries(&s.prices).map_err(|e| format!("补充价表：{e}"))?;
+    let mut seen = BTreeSet::new();
+    for p in &s.prices {
+        if !seen.insert(p.id.trim()) {
+            return Err(format!("补充价表里 {:?} 出现不止一次", p.id));
+        }
+    }
+    for (from, to) in &s.aliases {
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err("补充价表的 aliases 里有一条空键或空目标".to_string());
+        }
+        if from.trim() == to.trim() {
+            return Err(format!("补充价表里别名 {from:?} 指向自己"));
+        }
+    }
+    Ok(s)
+}
+
+/// 补充表 + 源表的**自洽**校验：别名不能指空、不能跟已有 id 重名、不能链式。
+///
+/// 在 [`supplement`] 第一次加载时跑 —— 写错一个别名当场就炸，不会静默失效。
+pub fn validate_supplement(s: &Supplement, upstream: &PriceTable) -> Result<(), String> {
+    for (from, to) in &s.aliases {
+        let from = from.trim();
+        let to = to.trim();
+        if upstream.lookup(from).is_some() || s.lookup(from).is_some() {
+            return Err(format!(
+                "补充价表里别名 {from:?} 跟一个已有的 id 重名 —— 精确匹配先命中，它永远轮不到"
+            ));
+        }
+        if s.alias_target(to).is_some() {
+            return Err(format!(
+                "补充价表里别名 {from:?} → {to:?} 指向的是另一个别名 —— 只跳一跳，不链式"
+            ));
+        }
+        if upstream.lookup(to).is_none() && s.lookup(to).is_none() {
+            return Err(format!(
+                "补充价表里别名 {from:?} → {to:?}，但目标 id 在源表和补充表里都没有"
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ── 解析 / 校验 ───────────────────────────────────────────────────────
@@ -425,7 +674,15 @@ fn validate(t: &PriceTable) -> Result<(), String> {
     if t.prices.is_empty() {
         return Err("价表里一条价格都没有 —— 空表不收".to_string());
     }
-    for p in &t.prices {
+    validate_entries(&t.prices)
+}
+
+/// 一批价目条目的校验（源表和补充表共用）：
+///
+/// - 每条要有 id
+/// - 价格必须是有限非负数（`serde_json` 会拒 NaN / Infinity，这里堵负数）
+fn validate_entries(prices: &[PriceEntry]) -> Result<(), String> {
+    for p in prices {
         if p.id.trim().is_empty() {
             return Err("价表里有一条没有 id 的条目".to_string());
         }
@@ -625,6 +882,7 @@ mod tests {
                     input: 2.0,
                     output: 10.0,
                     input_cached: Some(0.2),
+                    note: None,
                 },
                 PriceEntry {
                     id: "beta".to_string(),
@@ -633,6 +891,7 @@ mod tests {
                     input: 1.0,
                     output: 4.0,
                     input_cached: None,
+                    note: None,
                 },
             ],
             fetched_at: None,
@@ -800,6 +1059,7 @@ mod tests {
             input: 9.0,
             output: 90.0,
             input_cached: None,
+            note: None,
         });
 
         let e = estimate(&t, "vendor/alpha", &usage_1m()).unwrap();
@@ -829,8 +1089,9 @@ mod tests {
         assert!(estimate(&table(), "alpha-mini", &u).is_err());
         // 只有前缀、没有模型名
         assert!(estimate(&table(), "auto/", &u).is_err());
-        // 压根没前缀的名字（`deepseek-flash` 这类）原样查，不归一
-        assert!(estimate(&table(), "deepseek-flash", &u).is_err());
+        // 压根没前缀的名字照样走查价链（不剥）；查不到就报错。
+        // ⚠️ 别拿 `deepseek-flash` 当例 —— 它在 `supplement.json` 里，能算出价（见补充表那条测试）。
+        assert!(estimate(&table(), "no-such-model", &u).is_err());
     }
 
     /// `strip_gateway` 的形状判据（边界情况自己看）。
@@ -899,6 +1160,247 @@ mod tests {
         assert!(t.lookup("   ").is_none());
         assert!(t.lookup("ALPHA").is_none(), "大小写不同就是不同 id");
         assert!(t.lookup("alp").is_none(), "不做前缀匹配");
+    }
+
+    // ── 补充价表 + 别名 ────────────────────────────────────────────────
+
+    /// 补充表用的小表：`gamma`（源表没有）；别名 `vendor/alpha` → 源表 `alpha`、
+    /// `vendor/gamma` → 补充表 `gamma`。
+    fn supp() -> Supplement {
+        Supplement {
+            updated_at: "2026-12-22".to_string(),
+            prices: vec![PriceEntry {
+                id: "gamma".to_string(),
+                vendor: "acme".to_string(),
+                name: "Gamma".to_string(),
+                input: 3.0,
+                output: 6.0,
+                input_cached: Some(0.3),
+                note: Some("test".to_string()),
+            }],
+            aliases: BTreeMap::from([
+                ("vendor/alpha".to_string(), "alpha".to_string()),
+                ("vendor/gamma".to_string(), "gamma".to_string()),
+            ]),
+        }
+    }
+
+    /// 源表没 `gamma`、补充表有 ⇒ 用补充表算，并标明来源/日期。
+    ///
+    /// 800k×3.0 + 200k×0.3 + 100k×6.0 = 2.4 + 0.06 + 0.6 = 3.06
+    #[test]
+    fn 源表没有时走补充表_并标明来源() {
+        let u = UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(200_000),
+            output_tokens: 100_000,
+        };
+        let e = estimate_with(&table(), &supp(), "gamma", &u).expect("补充表里该有 gamma");
+
+        assert!(close(e.total_usd, 3.06), "total_usd = {}", e.total_usd);
+        assert_eq!(e.model, "gamma");
+        assert_eq!(e.price_origin, PriceOrigin::Supplement);
+        assert_eq!(e.price_updated_at, "2026-12-22");
+        assert_eq!(e.source_label(), "supplement");
+        assert!(e.matched_alias.is_none(), "精确命中补充表，不是走别名");
+    }
+
+    /// ⭐ 源表有的一律用源表价 —— 补充表里同名条目的价再便宜也不用。
+    #[test]
+    fn 源表命中时补充表的同名条目不算数() {
+        let mut s = supp();
+        s.prices.push(PriceEntry {
+            id: "alpha".to_string(),
+            vendor: "acme".to_string(),
+            name: "Alpha (bogus)".to_string(),
+            input: 999.0,
+            output: 999.0,
+            input_cached: Some(999.0),
+            note: None,
+        });
+        let u = UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(200_000),
+            output_tokens: 100_000,
+        };
+        let e = estimate_with(&table(), &s, "alpha", &u).unwrap();
+        assert_eq!(e.price_origin, PriceOrigin::Upstream);
+        assert_eq!(e.price_updated_at, "2026-12-21");
+        assert_eq!(e.source_label(), "embedded");
+        assert!(close(e.total_usd, 2.64), "源表价：{}", e.total_usd);
+    }
+
+    /// 源表、补充表、别名都不命中 ⇒ 还是 `UnknownModel`（不填 0 价）。
+    #[test]
+    fn 源表和补充表都没有才报_unknown() {
+        let u = UsageTokens {
+            input_tokens: 1000,
+            cached_tokens: None,
+            output_tokens: 10,
+        };
+        let err = estimate_with(&table(), &supp(), "no-such-model", &u).unwrap_err();
+        assert_eq!(
+            err,
+            CostError::UnknownModel {
+                model: "no-such-model".to_string()
+            }
+        );
+    }
+
+    /// 别名跳到源表：算源表价，`price_origin` 是源表，但 `matched_alias` 留着痕迹。
+    #[test]
+    fn 别名命中_跳到源表并留痕() {
+        let u = UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(200_000),
+            output_tokens: 100_000,
+        };
+        let e = estimate_with(&table(), &supp(), "vendor/alpha", &u).unwrap();
+        assert_eq!(e.model, "alpha");
+        assert_eq!(e.price_origin, PriceOrigin::Upstream);
+        assert_eq!(e.price_updated_at, "2026-12-21");
+        assert_eq!(e.source_label(), "embedded");
+        assert_eq!(e.matched_alias.as_deref(), Some("vendor/alpha"));
+        assert!(close(e.total_usd, 2.64), "total_usd = {}", e.total_usd);
+    }
+
+    /// 别名跳到补充表：来源标成补充表，日期取补充表的。
+    #[test]
+    fn 别名命中_跳到补充表() {
+        let u = UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(200_000),
+            output_tokens: 100_000,
+        };
+        let e = estimate_with(&table(), &supp(), "vendor/gamma", &u).unwrap();
+        assert_eq!(e.model, "gamma");
+        assert_eq!(e.price_origin, PriceOrigin::Supplement);
+        assert_eq!(e.price_updated_at, "2026-12-22");
+        assert_eq!(e.source_label(), "supplement");
+        assert_eq!(e.matched_alias.as_deref(), Some("vendor/gamma"));
+        assert!(close(e.total_usd, 3.06), "total_usd = {}", e.total_usd);
+    }
+
+    /// 别名指向不存在的 id ⇒ 查不到，还是 `UnknownModel`（不把别名当 id 拿默认价）。
+    #[test]
+    fn 别名指向不存在的目标是_unknown() {
+        let mut s = supp();
+        s.aliases
+            .insert("vendor/nope".to_string(), "does-not-exist".to_string());
+        let u = UsageTokens {
+            input_tokens: 1000,
+            cached_tokens: None,
+            output_tokens: 10,
+        };
+        let err = estimate_with(&table(), &s, "vendor/nope", &u).unwrap_err();
+        assert_eq!(
+            err,
+            CostError::UnknownModel {
+                model: "vendor/nope".to_string()
+            }
+        );
+    }
+
+    /// 校验：别名指向空气 / 跟已有 id 重名 / 链式 —— 都拒。
+    #[test]
+    fn 自洽校验拒绝指空_重名_链式别名() {
+        // 指空
+        let mut s = supp();
+        s.aliases
+            .insert("vendor/nope".to_string(), "does-not-exist".to_string());
+        assert!(
+            validate_supplement(&s, &table())
+                .unwrap_err()
+                .contains("目标 id"),
+            "指空必须拒"
+        );
+
+        // 跟已有 id 重名（源表里有 alpha）
+        let mut s = supp();
+        s.aliases.insert("alpha".to_string(), "gamma".to_string());
+        assert!(
+            validate_supplement(&s, &table())
+                .unwrap_err()
+                .contains("重名"),
+            "跟已有 id 重名必须拒"
+        );
+
+        // 链式（target 自己也是别名）
+        let mut s = supp();
+        s.aliases
+            .insert("vendor/chain".to_string(), "vendor/alpha".to_string());
+        assert!(
+            validate_supplement(&s, &table())
+                .unwrap_err()
+                .contains("不链式"),
+            "链式别名必须拒"
+        );
+
+        // 上面这些临时表都是坏的；原来的 supp() 必须过
+        assert!(validate_supplement(&supp(), &table()).is_ok());
+    }
+
+    /// 内嵌的 `supplement.json` 必须能解析、自洽 —— 并且真能算出 `deepseek-flash` 的价
+    /// （源表 202 条里没有它）。
+    ///
+    /// 官方价（高峰）：input 0.3 / cached 0.006 / output 1.2
+    /// ⇒ 800k×0.3 + 200k×0.006 + 100k×1.2 = 0.24 + 0.0012 + 0.12 = 0.3612
+    #[test]
+    fn 内嵌补充表自洽_且_deepseek_flash_能算价() {
+        let s = supplement();
+        validate_supplement(s, embedded()).expect("内嵌 supplement.json 必须自洽");
+        assert!(!s.is_empty());
+        assert!(
+            embedded().lookup("deepseek-flash").is_none(),
+            "前提：源表快照里没有 deepseek-flash（有了这条测试就该删）"
+        );
+
+        let u = UsageTokens {
+            input_tokens: 1_000_000,
+            cached_tokens: Some(200_000),
+            output_tokens: 100_000,
+        };
+        let e = estimate(embedded(), "deepseek-flash", &u).unwrap();
+        assert!(close(e.total_usd, 0.3612), "total_usd = {}", e.total_usd);
+        assert_eq!(e.model, "deepseek-flash");
+        assert_eq!(e.price_origin, PriceOrigin::Supplement);
+        assert_eq!(e.price_updated_at, "2026-12-22");
+        assert_eq!(e.source_label(), "supplement");
+
+        // 网关前缀（#1732）：auto/deepseek-v4.1-flash → 剥前缀 → deepseek-v4.1-flash
+        //   → 补充表别名 → deepseek-flash。两道留痕都要有：剥了前缀 + 走了别名。
+        let a = estimate(embedded(), "auto/deepseek-v4.1-flash", &u).unwrap();
+        assert_eq!(a.model, "deepseek-flash");
+        assert_eq!(a.price_origin, PriceOrigin::Supplement);
+        assert_eq!(a.aliased_from.as_deref(), Some("auto/deepseek-v4.1-flash"));
+        assert_eq!(a.matched_alias.as_deref(), Some("deepseek-v4.1-flash"));
+        assert!(close(a.total_usd, e.total_usd));
+
+        // 网关前缀：auto/deepseek-v4-pro → 剥前缀 → 源表 deepseek-v4-pro（没走别名）
+        let p = estimate(embedded(), "auto/deepseek-v4-pro", &u).unwrap();
+        assert_eq!(p.model, "deepseek-v4-pro");
+        assert_eq!(p.price_origin, PriceOrigin::Upstream);
+        assert_eq!(p.aliased_from.as_deref(), Some("auto/deepseek-v4-pro"));
+        assert!(p.matched_alias.is_none(), "剥完直接精确命中源表 ⇒ 不算别名");
+
+        // 别名本身不用带前缀写：真实 id 之间的映射就够（前缀那层归 strip_gateway）
+        let bare = estimate(embedded(), "deepseek-v4.1-flash", &u).unwrap();
+        assert_eq!(bare.model, "deepseek-flash");
+        assert_eq!(bare.aliased_from, None, "原名没有前缀 ⇒ 不算剥前缀");
+        assert_eq!(bare.matched_alias.as_deref(), Some("deepseek-v4.1-flash"));
+    }
+
+    /// 补充表自己的解析校验：空日期 / 重复 id / 负价 —— 不收。
+    #[test]
+    fn 补充表校验_空日期重复负价都不收() {
+        assert!(parse_supplement(r#"{"updated_at":"","prices":[]}"#).is_err());
+        let dup = r#"{"updated_at":"2026-12-22","prices":[
+            {"id":"x","input":1,"output":1},
+            {"id":"x","input":2,"output":2}
+        ]}"#;
+        assert!(parse_supplement(dup).unwrap_err().contains("不止一次"));
+        let neg = r#"{"updated_at":"2026-12-22","prices":[{"id":"x","input":-1,"output":1}]}"#;
+        assert!(parse_supplement(neg).unwrap_err().contains("不合法"));
     }
 
     // ── 解析 / 校验 ────────────────────────────────────────────────────
