@@ -2721,6 +2721,37 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **开机自启动**（#1719）—— 设置 → 通用 最顶上第一张卡的开关**回显**。
+   *
+   * ⚠️ 真值在**系统**，不在 `preferences.json`：
+   *   · Windows：`HKCU\…\Run` 的 `legion` 值 **且** 任务管理器的启用标记没被关掉
+   *   · macOS：`~/Library/LaunchAgents/legion.plist`（LaunchAgent）
+   *   · Linux：`~/.config/autostart/legion.desktop`
+   *
+   * `true` = 系统里那条自启项现在真挂着；`false` = 没有（默认）。
+   * 任务管理器里手动禁掉后这里会回 `false` —— 不读任何本地副本。
+   *
+   * ⚠️ dev（debug 构建 / 隔离验证实例）固定回 `false`，也不往系统里写（Rust 侧判据）。
+   */
+  autostartStatus: {
+    args: Record<string, never>;
+    result: boolean;
+  };
+
+  /**
+   * ⭐ **开机自启动**（#1719）—— 点「开 / 关」：写系统自启项，**然后回读**。
+   *
+   * `enabled`：`true` = 开机自己起来；`false` = 不自启。
+   *
+   * @returns 写完**从系统读回来**的实际值（不是把传进去的值原样吐回）。
+   *   失败（写不进系统 / dev 构建）抛错：`Err(String)` → 界面那一行要显示原因。
+   */
+  setAutostart: {
+    args: { enabled: boolean };
+    result: boolean;
+  };
+
+  /**
    * ⭐ 电脑操控活跃检测的读数（#1688）—— 顶部那条指示条**轮询**它。
    *
    * 两个 deadline 的剩余毫秒 + 阈值 + 谁在操控。>

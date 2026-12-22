@@ -1103,6 +1103,21 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 快通道里的开机自启动（#1719）—— 真值在系统，所以 mock 里也只存一个全局布尔（默认 false = 关）。
+   *
+   * ⚠️ 跟 `preferences.json` 无关（不写 mockPrefStore）—— 真 Rust 也不读 preferences。
+   * 要摆「开」态就在控制台设 `globalThis.__AUTOSTART__ = true`。
+   */
+  autostartStatus: async () => {
+    return (globalThis as { __AUTOSTART__?: boolean }).__AUTOSTART__ === true;
+  },
+
+  setAutostart: async ({ enabled }) => {
+    (globalThis as { __AUTOSTART__?: boolean }).__AUTOSTART__ = enabled;
+    return enabled;
+  },
+
+  /**
    * 电脑操控活跃检测的读数（#1688）。
    *
    * 快通道里没人调 desktop ⇒ 两个 remaining 都是 0（条不显示）。

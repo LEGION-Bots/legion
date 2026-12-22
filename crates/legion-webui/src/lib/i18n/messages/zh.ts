@@ -1436,6 +1436,17 @@ export const zh = {
     /** 写入失败的原因（后端「读不出来 ⇒ 拒绝写入」的那句） */
     mailKeepSaveFailed: (why: string) => `没改成：${why}`,
 
+    /** 开机自启动（#1719）—— 设置·通用最顶上第一张卡 */
+    autostartSection: "开机自启动",
+    autostartHint:
+      "登录系统后自动拉起 legion。默认关 —— 只有点了「开」才会往系统里写自启项。",
+    autostartLabel: "开机自启动",
+    autostartOn: "开",
+    autostartOff: "关",
+    autostartDetail:
+      "启动时正常弹出主窗（跟手动打开一样）。回显读的是系统实际状态 —— 在任务管理器的「启动」里关掉后，这里也会显示「关」。",
+    autostartSaveFailed: (why: string) => `没改成：${why}`,
+
     /** agent turn 结束系统通知（2026-12-21）—— 失焦时弹系统通知；声音归 Windows 系统 */
     notifyOnDoneSection: "完成时通知",
     notifyOnDoneHint:

@@ -61,6 +61,58 @@ function selfCheckHtml(): string {
 }
 
 describe("通用节渲染", () => {
+  /**
+   * ⭐⭐ **开机自启动是第一张卡**（#1719）—— 煊 2026-12-21：「这是很常见的设置」。
+   *
+   * ⚠️ 不只验「在」，还要验**排在最顶**（在 `presence-threshold-row` 之前）——
+   *    两张卡都在而顺序反了，这两条断言不会绿。
+   */
+  it("⭐ 开机自启动是第一张卡（排在在场感知阈值之前）", () => {
+    const h = html();
+    expect(h).toContain('data-testid="launch-at-login-row"');
+    expect(h).toContain('data-testid="launch-at-login-cards"');
+    const iAuto = h.indexOf('data-testid="launch-at-login-row"');
+    const iPres = h.indexOf('data-testid="presence-threshold-row"');
+    expect(iAuto, "少了开机自启动那张卡").toBeGreaterThanOrEqual(0);
+    expect(iPres).toBeGreaterThan(iAuto);
+  });
+
+  /**
+   * 两档（开 / 关）都要在，而且**初始回显是关**（煊 2026-12-21 定：默认关）。
+   * ⚠️ SSR 初始 `autostart = false` ⇒ 选中的是 `off` 那档。
+   */
+  it("开机自启动两档都在，默认回显是「关」", () => {
+    const h = html();
+    const start = h.indexOf('data-testid="launch-at-login-cards"');
+    // 切到「下一个 data-testid」之前为止 —— 不依赖具体标签嵌套
+    const end = h.indexOf('data-testid="launch-at-login-err"', start) >= 0
+      ? h.indexOf('data-testid="launch-at-login-err"', start)
+      : h.length;
+    const cards = h.slice(start, end);
+    expect(start, "没找到 launch-at-login-cards").toBeGreaterThanOrEqual(0);
+    expect(cards).toContain('value="on"');
+    expect(cards).toContain('value="off"');
+    // 选中的是 off（bits-ui 的 ToggleGroup Item 选中时带 data-state="on"）
+    expect(cards).toMatch(/data-state="on"[^>]*value="off"|value="off"[^>]*data-state="on"/);
+  });
+
+  /**
+   * ⭐ **源码针**：`setAutostart` 的 `catch` 与错误行都在（SSR 里 `autostartErr` 恒 null
+   * ⇒ 渲染断言盖不到它）。同 `pickMailKeepDays` 那条 —— 防回退，不证明点击后真报错。
+   */
+  it("⭐ pickAutostart 的 catch 与那行错误渲染都在（SSR 触发不了，只能针源码）", () => {
+    const src = stripComments(
+      readFileSync(
+        fileURLToPath(new URL("./GeneralSection.svelte", import.meta.url)),
+        "utf8",
+      ),
+    );
+    expect(src).toMatch(
+      /async function pickAutostart[\s\S]{0,600}?catch\s*\([^)]*\)[\s\S]{0,200}?autostartErr\s*=/,
+    );
+    expect(src).toContain('data-testid="launch-at-login-err"');
+  });
+
   it("有在场感知那一块（标题 + 说明）", () => {
     const h = html();
     // ⚠️ 断言**语义锚点**（data-testid / 档位值），不断言中文字面量：

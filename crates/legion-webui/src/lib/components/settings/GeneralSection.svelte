@@ -1,6 +1,8 @@
 <script lang="ts">
   /**
-   * 设置 · 通用（#155）—— 第一项是**在场感知阈值**。
+   * 设置 · 通用（#155）—— 第一张卡是**开机自启动**（#1719），它下面是**在场感知阈值**。
+   *
+   * ⚠️ 「第一张」是煊 2026-12-21 定的：开机自启动「是很常见的设置」，排最顶上。
    *
    * ## ⚠️ 这一节是什么、不是什么
    *
@@ -93,6 +95,19 @@
    */
   let notifyOnDone = $state(true);
 
+  /**
+   * 开机自启动开关（#1719）—— **真值在系统**（不是 `preferences.json`）。
+   *
+   * · Windows：`HKCU\…\Run` 的 `legion` 值 + 任务管理器的启用标记；macOS LaunchAgent；
+   *   Linux XDG autostart。
+   * · 进设置页现读 `autostartStatus`（Rust 那边是 `is_enabled()`）⇒ 在任务管理器里
+   *   手动禁掉后回来显示「关」，不靠任何本地副本。默认关（系统里本来没条目）。
+   * · 写入只走 `setAutostart`（一个规则一个出口）；回写的是**系统读回来**的实际值。
+   */
+  let autostart = $state(false);
+  /** 写系统自启失败的原因（null = 没事）。dev 构建点开关会落到这里。 */
+  let autostartErr = $state<string | null>(null);
+
   onMount(() => {
     void (async () => {
       // 读不到就用默认（永久）—— 跟 Rust 侧「读不出来按永久处理」同一条判据
@@ -102,6 +117,8 @@
       desktopTtl = prefs?.desktopActivityTtlSecs ?? DEFAULT_DESKTOP_ACTIVITY_TTL;
       // 通知开关：缺键 = 默认开（跟 Rust notify_enabled 同一口径）
       notifyOnDone = prefs?.notifyOnDone ?? true;
+      // 开机自启动：读系统实际状态（不是 preferences）；读不到就当关
+      autostart = await ipc.call("autostartStatus", {}).catch(() => false);
     })();
   });
 
@@ -129,6 +146,16 @@
   async function pickNotifyOnDone(enabled: boolean): Promise<void> {
     const actual = await ipc.call("setNotifyOnDone", { enabled });
     notifyOnDone = actual ?? true;
+  }
+
+  /** 改开机自启动 —— 返回值是**系统读回来的实际值**；失败（写不进 / dev 构建）把原因显示出来。 */
+  async function pickAutostart(enabled: boolean): Promise<void> {
+    autostartErr = null;
+    try {
+      autostart = await ipc.call("setAutostart", { enabled });
+    } catch (e) {
+      autostartErr = e instanceof Error ? e.message : String(e);
+    }
   }
 
   /** 附件档位文案：`0` 走「永不清理」，其余是「N 天」。 */
@@ -189,6 +216,56 @@
 </script>
 
 <section class="flex flex-col gap-5" data-testid="general-section">
+  <!--
+    ⭐ 开机自启动（#1719）—— 通用页**最顶上第一张卡**（煊 2026-12-21：「这是很常见的设置」）。
+
+    ⚠️ 开关回显读的是**系统实际状态**（`autostartStatus` → `is_enabled()`），不是 preferences。
+    ⚠️ 默认关：用户点了「开」才往系统里写自启项。
+    ⚠️ 自启拉起来时**正常弹主窗**（不做静默进托盘 ⇒ 没有 argv 解析、没有 --autostart）。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="launch-at-login-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.autostartSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.autostartHint}</span>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-muted-foreground text-xs">{t().settings.autostartLabel}</span>
+        <ToggleGroup.Root
+          type="single"
+          value={autostart ? "on" : "off"}
+          onValueChange={(v) => v && void pickAutostart(v === "on")}
+          spacing={2}
+          class="grid w-full grid-cols-2 gap-2.5 rounded-none"
+          data-testid="launch-at-login-cards"
+        >
+          <ToggleGroup.Item
+            value="on"
+            class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <span class="text-[12px] font-medium whitespace-normal">{t().settings.autostartOn}</span>
+          </ToggleGroup.Item>
+          <ToggleGroup.Item
+            value="off"
+            class="h-auto w-full items-center justify-center rounded-[10px] bg-muted p-2.5 transition-shadow hover:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <span class="text-[12px] font-medium whitespace-normal">{t().settings.autostartOff}</span>
+          </ToggleGroup.Item>
+        </ToggleGroup.Root>
+        <span class="text-muted-foreground text-[11.5px] leading-snug">
+          {t().settings.autostartDetail}
+        </span>
+        {#if autostartErr}
+          <span
+            class="text-destructive text-[11.5px] leading-snug"
+            data-testid="launch-at-login-err">{t().settings.autostartSaveFailed(autostartErr)}</span
+          >
+        {/if}
+      </div>
+    </Card.Content>
+  </Card.Root>
+
   <Card.Root class="[--card-spacing:--spacing(5)]">
     <Card.Content class="flex flex-col gap-4" data-testid="presence-threshold-row">
       <div class="flex flex-col gap-0.5">

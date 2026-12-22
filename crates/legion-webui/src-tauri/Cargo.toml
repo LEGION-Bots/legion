@@ -111,6 +111,19 @@ tauri-plugin-updater = "2"
 # ⭐ agent turn 结束、窗口失焦时弹系统通知（照搬 hermes-rs-ides 的成熟做法）。
 # 声音交给 Windows 系统（专注助手/音量）管，应用不设 sound()。
 tauri-plugin-notification = "2"
+# ⭐ **开机自启动**（#1719）—— 设置 → 通用 最顶上第一张卡。
+#
+# 用官方 `tauri-plugin-autostart` 2.7.0（三平台 full）：
+#   · Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 一个值
+#     （name = 包名 `legion`，值 = 当前 exe 的绝对路径）
+#   · macOS 默认 LaunchAgent（`MacosLauncher::LaunchAgent`，煊 2026-12-21 拍板）
+#     → `~/Library/LaunchAgents/<name>.plist`，写的是 `.app/Contents/MacOS/<exe>`
+#     **已知取舍**：登录项里显示成 "Unix Executable"（插件自己的注释也这么写）——别擅自切 AppleScript
+#   · Linux XDG autostart → `~/.config/autostart/<name>.desktop`
+#
+# ⚠️ 不手写注册表：插件 2.x 已处理 Windows「本来就禁用时 disable 抛 NotFound」的坑。
+# ⚠️ 不用 `3.0.0-alpha.*`。
+tauri-plugin-autostart = "2.7.0"
 # ⭐ **剪贴板读取**（粘贴附件：截图 / 复制图片 / 复制文件路径）
 #
 # 为什么不用官方的 `tauri-plugin-clipboard-manager`：它**只支持 text / image /
