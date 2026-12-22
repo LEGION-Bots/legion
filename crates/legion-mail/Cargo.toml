@@ -30,6 +30,10 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 #    而这两种形状的第一条真实数据就会带上引号、换行或非 ASCII。
 serde_json = "1"
 
+# ⚠️ **零新增下载**：`base64 0.22` 已在 Cargo.lock（`legion-mail-weixin` 用的就是同一版）。
+#    MCP 的 `tools/call` 内容只有 text —— 入站附件的字节在契约里是 base64 字符串。
+base64 = "0.22"
+
 # ⚠️ **零新增下载**：`uuid 1.28.0` 已在 Cargo.lock（`tauri-codegen` / `tauri-utils` /
 #    `schemars` / `zbus` / `cfb` 四处带进来的），`getrandom 0.4.3` 也已就位。
 #

@@ -124,6 +124,32 @@ impl FakeAdapter {
         &self.sends
     }
 
+    // ── `&mut self` 版（conformance 的 rig 用）────────────────────────
+    //
+    // builder 风格那几条（`not_ready` / `fail_next_*`）是 `mut self -> Self` ——
+    // 用在「已经 poll 过一轮、现在要把它弄坏」的场景里就得重建整个对象。
+    // 12 条断言里 c04 / c05 / c06 / c07 / c09 / c10 全是那种场景。
+
+    /// 换掉上游手上的消息列表（不动游标或幂等表）。
+    pub fn set_messages(&mut self, messages: Vec<InboundItem>) {
+        self.messages = messages;
+    }
+
+    /// `Some(need)` = 未就绪；`None` = 回到就绪。
+    pub fn set_not_ready(&mut self, need: Option<Need>) {
+        self.need = need;
+    }
+
+    /// 让下一次 poll 报这个错（`fail_next_poll` 的 `&mut self` 版）。
+    pub fn arm_fail_next_poll(&mut self, err: AdapterError) {
+        self.fail_next_poll = Some(err);
+    }
+
+    /// 让下一次 send 报这个错（`fail_next_send` 的 `&mut self` 版）。
+    pub fn arm_fail_next_send(&mut self, err: AdapterError) {
+        self.fail_next_send = Some(err);
+    }
+
     /// 每次 `poll` 收到的游标（按调用顺序）。
     pub fn poll_calls(&self) -> &[Cursor] {
         &self.poll_calls

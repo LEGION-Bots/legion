@@ -18,12 +18,14 @@
 
 use legion_core::db::Db;
 use legion_mail::adapter::{
-    fake_address, poll_into, AdapterError, AttachmentBytes, Cursor, FakeAdapter, InboundAttachment,
-    InboundItem, MailAdapter, Need, OutboundItem, PollError,
+    fake_address, poll_into, AdapterError, AttachmentBytes, FakeAdapter, InboundAttachment,
+    InboundItem, MailAdapter, Need, PollError,
 };
 use legion_mail::address::{Address, Channel};
 use legion_mail::read::{inbox, InboxQuery};
 use std::collections::BTreeMap;
+
+mod conformance;
 
 // ─────────────────────── 底座 ───────────────────────
 
@@ -59,17 +61,6 @@ fn from_addr(id: &str, raw: &str) -> InboundItem {
         Address::parse(raw).expect("测试地址必须能解析"),
         format!("第 {id} 条"),
     )
-}
-
-fn out(message_id: &str) -> OutboundItem {
-    OutboundItem {
-        message_id: message_id.to_string(),
-        to: fake_address("xuan"),
-        subject: "回信".to_string(),
-        text: "收到".to_string(),
-        reply_to_ext: None,
-        attachments: Vec::new(),
-    }
 }
 
 fn message_count(db: &Db) -> i64 {
@@ -138,206 +129,105 @@ fn force_cursor(db: &Db, channel: &str, cursor: &str) {
 
 // ─────────────────────── 12 条 ───────────────────────
 
-/// 1. poll 拉回来的每条都必须有幂等键。
-///
-/// 没有 external_id ⇒ 重投时落成新信 ⇒ 用户看到两遍。
+// ─────────────────────── c01–c12 的 rig ───────────────────────
+//
+// 12 条断言的正文在 `conformance/mod.rs`（`FakeAdapter` 与 `McpAdapter` 共用同一份）。
+// 这里只给被断言的对象包一层 `Rig`：注入故障 + 观测「真发出去几条」。
+
+struct FakeRig {
+    a: FakeAdapter,
+}
+
+impl FakeRig {
+    fn new() -> Self {
+        Self {
+            a: FakeAdapter::new(),
+        }
+    }
+}
+
+impl conformance::Rig for FakeRig {
+    fn adapter(&mut self) -> &mut dyn MailAdapter {
+        &mut self.a
+    }
+    fn channel_name(&self) -> &str {
+        "fake"
+    }
+    fn set_messages(&mut self, messages: Vec<InboundItem>) {
+        self.a.set_messages(messages);
+    }
+    fn make_not_ready(&mut self, need: Need) {
+        self.a.set_not_ready(Some(need));
+    }
+    fn fail_next_poll(&mut self, err: AdapterError) {
+        self.a.arm_fail_next_poll(err);
+    }
+    fn fail_next_send(&mut self, err: AdapterError) {
+        self.a.arm_fail_next_send(err);
+    }
+    fn sent_count(&self) -> usize {
+        self.a.sends().len()
+    }
+}
+
 #[test]
 fn c01_poll_items_all_have_external_id() {
-    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
-    let batch = a.poll(&Cursor::initial()).unwrap();
-    assert_eq!(batch.items.len(), 3);
-    for it in &batch.items {
-        assert!(
-            !it.external_id.is_empty(),
-            "拉回来的每条都必须有幂等键，否则重投会落成新信：{it:?}"
-        );
-    }
+    conformance::c01_poll_items_all_have_external_id(&mut FakeRig::new());
 }
 
-/// 2. 同一批拉两遍 ⇒ 邮局只落一份（at-least-once 的重复被唯一索引吃掉）。
-///
-/// 这里用 `force_cursor` 制造真实的崩溃窗口：**落库成功、游标没推**。
-/// 不做这一步，第二遍自然拉到空批次 —— 那条测试什么也没验。
 #[test]
 fn c02_polling_same_batch_twice_inserts_once() {
-    let db = db();
-    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2"), item("w3")]);
-
-    let first = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
-    assert_eq!(first.inserted, 3);
-    assert_eq!(first.duplicated, 0);
-    assert_eq!(message_count(&db), 3);
-
-    // 崩溃窗口：库里有信，游标还在原地
-    force_cursor(&db, "fake", "");
-
-    let second = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
-    assert_eq!(second.inserted, 0, "同一批重拉不该落新行");
-    assert_eq!(second.duplicated, 3, "3 条都该被幂等吃掉");
-    assert_eq!(message_count(&db), 3, "库里仍然是 3 行");
+    conformance::c02_polling_same_batch_twice_inserts_once(&mut FakeRig::new());
 }
 
-/// 3. 游标不动时 poll 返回空 —— 不是重拉全量。
-///
-/// 这条守的是「adapter 真的在看游标」，而不只是「每次都给全部」。
 #[test]
 fn c03_same_cursor_returns_empty() {
-    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
-    let first = a.poll(&Cursor::initial()).unwrap();
-    assert_eq!(first.items.len(), 2);
-
-    let again = a.poll(&first.next_cursor).unwrap();
-    assert!(
-        again.items.is_empty(),
-        "游标没动时不该重拉全量：{:?}",
-        again.items
-    );
-    assert_eq!(again.next_cursor, first.next_cursor);
+    conformance::c03_same_cursor_returns_empty(&mut FakeRig::new());
 }
 
-/// 4. poll 报 `Retryable` ⇒ 游标**不**前进。
-///
-/// 反了就是静默丢信：拉到了、没落库、游标已过。
 #[test]
 fn c04_retryable_poll_error_does_not_advance_cursor() {
-    let db = db();
-    let mut a = FakeAdapter::new().with_messages(vec![item("w1"), item("w2")]);
-    let ok = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
-    assert_eq!(ok.cursor_after.as_str(), "2");
-    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("2"));
-
-    let mut a = a.fail_next_poll(AdapterError::Retryable {
-        detail: "网络抖了".to_string(),
-    });
-    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
-    assert_eq!(err.kind(), "retryable");
-    assert_eq!(
-        stored_cursor(&db, "fake").as_deref(),
-        Some("2"),
-        "poll 报错时游标一步都不能动"
-    );
+    conformance::c04_retryable_poll_error_does_not_advance_cursor(&mut FakeRig::new());
 }
 
-/// 5. poll 报 `NotReady` ⇒ 游标不前进（同一条判据，另一种来路）。
 #[test]
 fn c05_not_ready_poll_error_does_not_advance_cursor() {
-    let db = db();
-    let mut a = FakeAdapter::new().with_messages(vec![item("w1")]);
-    let _ = poll_into(&db, &mut a, &owner(), &att_root()).unwrap();
-    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
-
-    // 掉线：status 仍是 ready（还没被问到），但 poll 自己发现要重新登录
-    let mut a = a.fail_next_poll(AdapterError::NotReady { need: Need::Login });
-    let err = poll_into(&db, &mut a, &owner(), &att_root()).unwrap_err();
-    assert_eq!(err.kind(), "not_ready");
-    assert_eq!(stored_cursor(&db, "fake").as_deref(), Some("1"));
+    conformance::c05_not_ready_poll_error_does_not_advance_cursor(&mut FakeRig::new());
 }
 
-/// 6. `ready=false` ⇒ poll 被**拒**（`Err`），不是返回空批次。
-///
-/// 这是整个契约里最贵的一条：「adapter 坏了」和「今天没人找我」
-/// 一旦同形，后面所有排查都从这里开始歪。
 #[test]
 fn c06_not_ready_rejects_poll_instead_of_returning_empty() {
-    let mut a = FakeAdapter::new()
-        .not_ready(Need::Login)
-        .with_messages(vec![item("w1")]);
-
-    match a.poll(&Cursor::initial()) {
-        Err(AdapterError::NotReady { need }) => assert_eq!(need, Need::Login),
-        Ok(batch) => panic!(
-            "未就绪必须报 Err(NotReady)，不能返回「空批次」—— 那就跟「没新消息」分不开了：{batch:?}"
-        ),
-        Err(other) => panic!("未就绪应该报 NotReady，实际是：{other}"),
-    }
+    conformance::c06_not_ready_rejects_poll_instead_of_returning_empty(&mut FakeRig::new());
 }
 
-/// 7. `ready=false` ⇒ send 被拒。
-///
-/// 未登录时「发成功」是假的：消息进不了上游，而我们的状态机会记成已投递。
 #[test]
 fn c07_not_ready_rejects_send() {
-    let mut a = FakeAdapter::new().not_ready(Need::Reauth);
-    let err = a.send(&out("m_1")).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::NotReady { need: Need::Reauth }),
-        "未就绪时 send 必须被拒：{err}"
-    );
-    assert!(a.sends().is_empty(), "被拒的 send 不能算真发出去");
+    conformance::c07_not_ready_rejects_send(&mut FakeRig::new());
 }
 
-/// 8. 同一个 `message_id` 发两次 ⇒ adapter 侧只真发一次。
-///
-/// 我们重投时不换 id，adapter 不认这个键 ⇒ 微信用户收到两遍。
-/// 我们库里有幂等键，adapter 那边没有，所以这个责任只能压在 adapter 身上。
 #[test]
 fn c08_send_is_idempotent_on_message_id() {
-    let mut a = FakeAdapter::new();
-    let r1 = a.send(&out("m_1")).unwrap();
-    let r2 = a.send(&out("m_1")).unwrap();
-
-    assert_eq!(a.sends().len(), 1, "同一个 message_id 重投不许真发第二遍");
-    assert_eq!(r1, r2, "第二次必须返回第一次的回执，否则对不上账");
+    conformance::c08_send_is_idempotent_on_message_id(&mut FakeRig::new());
 }
 
-/// 9. send 报 `Retryable` ⇒ 允许重投，且失败**不能**污染幂等表。
-///
-/// 失败后把 id 记成「已发」是最难查的一类 bug：库里显示投递成功，
-/// 用户那边永远没收到。
 #[test]
 fn c09_retryable_send_error_allows_redelivery() {
-    let mut a = FakeAdapter::new().fail_next_send(AdapterError::Retryable {
-        detail: "超时".to_string(),
-    });
-
-    let err = a.send(&out("m_1")).unwrap_err();
-    assert!(err.is_retryable(), "网络抖了必须可重试：{err}");
-    assert!(a.sends().is_empty(), "失败不算发出去");
-
-    let receipt = a.send(&out("m_1")).expect("可重试失败之后，重投必须成功");
-    assert!(!receipt.external_id.is_empty());
-    assert_eq!(a.sends().len(), 1, "重投成功只该留下一条");
+    conformance::c09_retryable_send_error_allows_redelivery(&mut FakeRig::new());
 }
 
-/// 10. send 报 `Fatal` ⇒ 不可重试。
-///
-/// ⚠️ 这条**只验错误分类**。「真的不再重投」是出站循环的行为，
-/// 那个循环这一轮没写 —— 等它写出来，这条要升级成行为断言。
 #[test]
 fn c10_fatal_send_error_is_not_retryable() {
-    let mut a = FakeAdapter::new().fail_next_send(AdapterError::Fatal {
-        detail: "对方把我拉黑了".to_string(),
-    });
-    let err = a.send(&out("m_1")).unwrap_err();
-    assert!(!err.is_retryable(), "「被拉黑」不是可重试的：{err}");
-    assert_eq!(err.kind(), "fatal");
+    conformance::c10_fatal_send_error_is_not_retryable(&mut FakeRig::new());
 }
 
-/// 11. `OutboundItem.message_id` 必带 —— **空串算错**。
-///
-/// 空串不是「没填」，是「填了但填错了」。允许它过去的后果：
-/// 每一条空 id 的消息在 adapter 侧都是同一条 ⇒ 第二条起被当成重投吞掉。
 #[test]
 fn c11_empty_message_id_is_rejected() {
-    let mut a = FakeAdapter::new();
-    let err = a.send(&out("")).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Fatal { .. }),
-        "空 message_id 是调用方的错，不能当成正常消息发出去：{err}"
-    );
-    assert!(a.sends().is_empty());
+    conformance::c11_empty_message_id_is_rejected(&mut FakeRig::new());
 }
 
-/// 12. send 成功 ⇒ 返回非空 `external_id`。
 #[test]
 fn c12_successful_send_returns_external_id() {
-    let mut a = FakeAdapter::new();
-    let receipt = a.send(&out("m_1")).unwrap();
-    assert!(
-        !receipt.external_id.is_empty(),
-        "发出去了就得能对上账，空 external_id 等于查不到是哪条"
-    );
-    assert!(!receipt.sent_at.is_empty());
+    conformance::c12_successful_send_returns_external_id(&mut FakeRig::new());
 }
 
 // ─────────────────────── poll_into 自己的行为 ───────────────────────
