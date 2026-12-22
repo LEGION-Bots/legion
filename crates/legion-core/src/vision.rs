@@ -140,7 +140,8 @@ impl std::fmt::Display for VisionError {
             Self::UnsupportedFormat { path, detected } => write!(
                 f,
                 "不支持的图片格式 {detected}：{}。\
-                 模型只收 PNG / JPEG / GIF / WebP —— 请转成这四种之一再给我。",
+                 模型只收 PNG / JPEG / GIF / WebP —— 请转成这四种之一再给我。\
+                 如果是视频：别转格式，用 ffmpeg 抽几帧拼成一张带时间轴的 sheet（PNG）再来。",
                 path.display()
             ),
             Self::TooLarge { path, bytes } => write!(
@@ -559,6 +560,24 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("BMP"), "要说出是 BMP: {msg}");
         assert!(msg.contains("PNG"), "要告诉对方转成什么: {msg}");
+    }
+
+    /// 视频（MP4 家族）同样在本地拦掉，但提示不能只说「转格式」——
+    /// 要指去看视频的路：抽帧拼 sheet。
+    #[test]
+    fn video_is_rejected_with_sheet_hint() {
+        let dir = tmpdir();
+        let p = dir.path().join("clip.mp4");
+        std::fs::write(&p, b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00").unwrap();
+
+        let err = encode_image(&p, 512).unwrap_err();
+        assert!(
+            matches!(err, VisionError::UnsupportedFormat { .. }),
+            "实际: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("ffmpeg"), "要指出抽帧的路: {msg}");
+        assert!(msg.contains("sheet"), "要说出拼 sheet: {msg}");
     }
 
     #[test]
