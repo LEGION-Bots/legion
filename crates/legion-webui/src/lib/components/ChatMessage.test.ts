@@ -328,3 +328,65 @@ describe("ChatMessage —— 错误详情行（接线）", () => {
     expect(out).toContain(t().chat.errorUnknown);
   });
 });
+/**
+ * ⭐ **消息 footer 的 token 用量 / 估算费用**（#1593，煊 2026-12-22 拍的 A 案）。
+ *
+ * 口径：`inputTokens` **含**缓存命中（`prompt_tokens` 子集关系）⇒ 写成
+ * 「输入 15.2k（缓存 3.1k）」括号从属，不平铺成并列项；`cachedTokens`
+ * 不知道就只有「输入 15.2k」（不编 0），`totalUsd` 不知道就不出现 `≈$`。
+ */
+describe("ChatMessage —— footer usage（#1593 接线）", () => {
+  const withUsage = (usage: NonNullable<AssistantTurn["usage"]>): AssistantTurn => ({
+    kind: "assistant",
+    id: "a1",
+    status: "done",
+    iters: [{ index: 1, parts: [{ kind: "text", text: "收工。", status: "done" }] }],
+    usage,
+  });
+
+  it("⭐ 有缓存命中 ⇒ 输入括号里带缓存数（不单列百分比、不平铺成并列项）", () => {
+    const out = html(
+      withUsage({
+        inputTokens: 15200,
+        outputTokens: 2400,
+        cachedTokens: 3100,
+        calls: 2,
+        totalUsd: 0.0143,
+        priceSource: "fresh",
+        priceUpdatedAt: "2026-12-21",
+      }),
+    );
+    expect(out).toContain("输入 15.2k（缓存 3.1k）");
+    expect(out).toContain("输出 2.4k");
+    expect(out).toContain("≈$0.014");
+    // 百分比退到 hover 提示，不单独占位
+    expect(out).not.toContain("缓存 20%");
+    expect(out).toContain("缓存命中 20%");
+    // 顺序：输入 → 输出 → ≈$
+    expect(out.indexOf("输入 15.2k")).toBeLessThan(out.indexOf("输出 2.4k"));
+    expect(out.indexOf("输出 2.4k")).toBeLessThan(out.indexOf("≈$0.014"));
+  });
+
+  it("⭐ cachedTokens 不知道 ⇒ 只有「输入 15.2k」，不出现「缓存」也不编 0", () => {
+    const out = html(withUsage({ inputTokens: 15200, outputTokens: 2400, calls: 1 }));
+    expect(out).toContain("输入 15.2k");
+    expect(out).toContain("输出 2.4k");
+    expect(out).not.toContain("缓存");
+  });
+
+  it("⭐ totalUsd 不知道（未知模型）⇒ 不出现 ≈$，token 照画", () => {
+    const out = html(
+      withUsage({ inputTokens: 15200, outputTokens: 2400, cachedTokens: 0, calls: 1 }),
+    );
+    expect(out).toContain("输入 15.2k（缓存 0）");
+    expect(out).toContain("输出 2.4k");
+    expect(out).not.toContain("≈$");
+  });
+
+  it("没有 usage ⇒ 整个 usage 段不出现", () => {
+    const out = html({ kind: "assistant", id: "a2", status: "done", iters: [], elapsedMs: 7000 });
+    expect(out).toContain("7秒");
+    expect(out).not.toContain("输入 ");
+    expect(out).not.toContain("≈$");
+  });
+});

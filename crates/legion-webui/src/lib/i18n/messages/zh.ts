@@ -245,9 +245,15 @@ export const zh = {
     stamp: "{m}月{d}日{hh}:{mm}",
     /** ⭐ 本轮 token 用量（消息 footer，#1593）。`{n}` 是格式化后的数（如 15.2k） */
     usageIn: "输入 {n}",
+    /**
+     * ⭐ 输入**含缓存命中**时的写法 —— `inputTokens` 是总输入（OpenAI `prompt_tokens`
+     * 口径），缓存是它的**子集**，所以用括号表达从属、不平铺成并列项（煊 2026-12-22 拍的）。
+     * `{c}` 是格式化后的缓存 token 数（已用 `cachedTokens !== undefined` 把未知挡在外面）。
+     */
+    usageInCached: "输入 {n}（缓存 {c}）",
     usageOut: "输出 {n}",
-    /** 缓存命中率（百分比）；`{n}` 是 0~100 的整数 */
-    usageCached: "缓存 {n}%",
+    /** 缓存命中率（百分比）；`{n}` 是 0~100 的整数 —— 只作输入项的 hover 提示，不占位 */
+    usageCacheHint: "缓存命中 {n}%",
     /** 估算费用（USD，不换汇率）；`{usd}` 已是带 $ 的字符串 */
     usageCost: "≈{usd}",
     /** 费用悬浮提示：价表哪天的 / 哪一档 —— 旧价要能看出来 */
