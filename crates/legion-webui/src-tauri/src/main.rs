@@ -2720,7 +2720,7 @@ mod providers_cmds;
 mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
 mod registry_cmds;
-/// ⭐ 首次运行 seed 一个「总管」伙伴（2026-12-22）—— 新装用户不用先建第一个 agent。
+/// ⭐ 首次运行 seed 一个默认伙伴（随机英文名，会成为总管）（2026-12-22）—— 新装用户不用先建第一个 agent。
 mod seed;
 /// ⭐ 单实例守卫（2026-12-12）—— 只允许一个 legion 进程；隔离验证实例走逃生舱。
 mod single_instance;
@@ -3940,7 +3940,7 @@ fn main() {
         // ⭐ **主窗口在这里建**（不在 tauri.conf.json）—— 因为要挂 `on_navigation`。
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(move |app| {
-            // ⭐ 首次运行 seed 一个「总管」伙伴（2026-12-22）—— 在窗口建出来**之前**做，
+            // ⭐ 首次运行 seed 一个默认伙伴（2026-12-22）—— 在窗口建出来**之前**做，
             //    这样前端第一次 `listAgents` 就已经能看到它（不用额外发事件）。
             //    一个档案都没有才 seed；已有任何 agent 就什么都不碰（判据在 seed.rs）。
             crate::seed::seed_on_startup();
