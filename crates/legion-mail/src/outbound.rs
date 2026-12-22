@@ -153,6 +153,23 @@ pub fn channel_for_domain(domain: &str) -> Option<String> {
     r.get(&domain.trim().to_ascii_lowercase()).cloned()
 }
 
+/// 一个收件地址**该由哪条通道投** —— 跟 [`OutboundPolicy::check`] 闸 2 同一个判据。
+///
+/// 两条路：运行时的域名路由（`im.wechat` → `weixin`）优先；没登记就退回后缀推断
+/// （`x@weixin.local` → `weixin`、`x@telegram.local` → `telegram`）。
+///
+/// ## 谁在用
+///
+/// 出站循环按它筛「哪些地址归我这条 adapter」—— 多通道并存时每条循环只碰自己的
+/// 地址（#1229）。以前只有一条 weixin 循环，「不管地址是谁的一起发」侥幸没出事；
+/// 加第二条的那一刻就会**两边都抢所有信**（同一封被两条循环各发一遍）。
+///
+/// ⚠️ 别拿 `Address::channel()` 顶替它：`o9cq…@im.wechat` 按后缀是 `Email`，
+/// 实际投它的是 `weixin`（`channel_for_domain` 的文档就是讲这条）。
+pub fn channel_of_address(to: &Address) -> String {
+    channel_for_domain(to.domain()).unwrap_or_else(|| to.channel().as_str().to_string())
+}
+
 /// 一条放行规则。
 ///
 /// ⚠️ **只用于公网**。域内地址不走白名单（见模块注释）。
@@ -373,9 +390,7 @@ impl OutboundPolicy {
         //
         // ② 不能省：`register_domain_route` 的语义就是「我起来了、这个域归我」，
         // 那时白名单里没有它才是正常的（没人手写 install 过）。
-        let name = routed
-            .clone()
-            .unwrap_or_else(|| to.channel().as_str().to_string());
+        let name = channel_of_address(to);
         if !self.channels.is_installed(&name) && routed.is_none() {
             let mut installed: Vec<String> = self
                 .channels

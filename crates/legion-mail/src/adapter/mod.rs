@@ -84,10 +84,15 @@
 //! 真 adapter 造不出来（你没法让微信恰好断网、恰好被拉黑）。
 
 mod fake;
+mod mcp;
 mod route;
 mod state;
 
 pub use fake::{fake_address, FakeAdapter};
+pub use mcp::{
+    validate_channel_name, McpAdapter, McpProbeError, McpToolbox, SharedMcpToolbox,
+    RESERVED_CHANNELS, TOOL_IDENTITY, TOOL_POLL, TOOL_SEND, TOOL_STATUS,
+};
 pub use route::{chief_inbox_owner, RouteError};
 pub use state::{poll_into, CursorState, PollError, PollReport};
 

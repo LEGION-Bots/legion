@@ -2571,6 +2571,8 @@ mod tts_cmds;
 mod schedule_notifier;
 // ⭐ MCP 装/卸后通知界面刷启动台（#1691）—— 跟 `todo_notifier` 同一条纪律。
 mod mcp_notifier;
+// ⭐ MCP 通道装配的判据（#1229）—— 纯函数，判据能测。
+mod mcp_mail_channels;
 // ⭐ agent 开浏览器后让界面亮出投屏口（A 方案）—— 跟 `todo_notifier` 同一条纪律。
 mod browser_notifier;
 // ⭐ 电脑操控活跃检测（#1688）—— 顶部指示条的壳那一半（轮询读数 + 全局鼠标钩子）。
@@ -3685,7 +3687,9 @@ fn main() {
     }
 
     // ⭐ 装完槽了，现在才让后台线程去连（#1657，见上面 spawn 处的说明）。
-    let _ = legion_core::mcp::spawn_start_all(Arc::clone(&mcp));
+    // ⚠️ 句柄留着（#1229：`setup` 里等它跑完再对一遍 MCP 通道 —— server 是**后台线程**
+    //    异步起的，`AgentService::new` 那一刻它们还没 Ready）
+    let mcp_start_all = legion_core::mcp::spawn_start_all(Arc::clone(&mcp)).ok();
 
     // ⚠️ **在 `roots` 被 move 进 `PlatformState` 之前取出来**（那是 1730 行）。
     //    取一次，别在下面各处重复 `Roots::detect()` ——
@@ -3919,7 +3923,7 @@ fn main() {
         })
         // ⭐ **主窗口在这里建**（不在 tauri.conf.json）—— 因为要挂 `on_navigation`。
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
-        .setup(|app| {
+        .setup(move |app| {
             build_main_window(app)?;
             // ⭐ 系统通知点击回调（2026-12-21）—— 必须在发通知之前注册，
             //    插件规定「监听器建立之前发出的通知不报告点击」。
@@ -3979,6 +3983,16 @@ fn main() {
                         // ⭐ 投递前按需预热（方案 B）—— 同一时序、同一句。
                         //    ⚠️ 漏了这一行 ⇒ 总管建的人若前端没预热，传呼叫不醒（不报错）。
                         svc.attach_delivery_ensurer(app.handle().clone());
+                        // ⭐ MCP 通道装配（#1229）—— 等 `spawn_start_all` 跑完再对一遍。
+                        //    ⚠️ 必须在 `spawn_blocking` 里：probe 是同步的 `mail_status` 调用
+                        //       （最长 120 秒），压在 setup 线程上就是卡启动。
+                        if let Some(handle) = mcp_start_all {
+                            let svc = std::sync::Arc::clone(svc);
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = handle.join();
+                                svc.sync_mcp_mail_channels();
+                            });
+                        }
                     }
                     agent_cmds::AgentState::Broken(why) => {
                         // ⚠️ agent 服务没起来 ⇒ 不会有人调 legion_show，

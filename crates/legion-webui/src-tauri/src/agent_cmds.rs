@@ -548,7 +548,7 @@ pub struct AgentService {
     ///
     /// 两个把手**不同命**：泵停了 = 信不再被叫醒（可恢复）；入站停了 = 外部来信
     /// 再也不会进库（丢了就是丢了）—— 所以两个都得存。
-    mail_ingress: Mutex<Option<legion_ides::mail_ingress::IngressHandle>>,
+    mail_ingress: Mutex<HashMap<String, legion_ides::mail_ingress::IngressHandle>>,
     /// ⭐ **出站循环的把手**（#1206 的第一步）。
     ///
     /// 存的理由跟上面两个一样：`OutboundHandle` 的 `Drop` 只立旗子，
@@ -557,18 +557,19 @@ pub struct AgentService {
     /// ⚠️ 它跟入站**共用一份 adapter 状态**（`WeixinAdapter::share_state`），
     /// 不共用的话出站看不见入站攒的 `context_token`（回复裸发），
     /// 幂等记录也各一份（重投会真发第二遍）。
-    mail_outbound: Mutex<Option<legion_ides::mail_outbound::OutboundHandle>>,
-    /// ⭐⭐ **微信循环的库句柄**（2026-11-29「绑定后不用重启」）。
+    mail_outbound: Mutex<HashMap<String, legion_ides::mail_outbound::OutboundHandle>>,
+    /// ⭐⭐ **邮局循环的库句柄**（2026-11-29「绑定后不用重启」；#1229 起多条通道共用）。
     ///
     /// ## 为什么它必须住在 `self` 里
     ///
-    /// 装配这两个循环要一个库句柄，而原来那份 `ingress_db` 在 `new` 里被
-    /// move 掉了。要想**重新**装配一次（`reload_weixin_loops`），就得留一份。
+    /// 装配这些循环要一个库句柄，而原来那份 `ingress_db` 在 `new` 里被
+    /// move 掉了。要想**重新**装配一次（`reload_weixin_loops` / MCP 通道的
+    /// `sync_mcp_mail_channels`），就得留一份。
     ///
     /// ⚠️ 克隆 `Arc` 不等于「第二个库」—— 底下还是同一个 `Db`。
     ///    真·第二个库会撞 `Database already open. Cannot acquire lock.`
     ///    （`new` 头部那段注释说的就是这个）。
-    weixin_db: Option<Arc<legion_core::db::Db>>,
+    mail_db: Option<Arc<legion_core::db::Db>>,
     /// 切换绑定的门闩 —— 同一时刻只允许一次 reload。
     ///
     /// ## ⚠️ 为什么非有不可
@@ -587,6 +588,16 @@ pub struct AgentService {
     /// 用 `try_lock` 而不是 `lock`：拿不到就直接告诉调用方「正在切换」，
     /// 让它排队重试 —— 阻塞在这里会让 UI 卡几十秒（`join` 要等一轮长轮询）。
     weixin_reload: Mutex<()>,
+    /// ⭐⭐ **MCP 通道的装配账**（#1229）—— channel 名 → 装出它的那个 MCP server id。
+    ///
+    /// 存下来的理由：收摊时要分得清「这条通道是不是 MCP 装配出来的」—— weixin 那条
+    /// 不归这里管（`mail_ingress` 那个 map 里两条通道长得一样）。
+    mcp_mail_channels: Mutex<HashMap<String, String>>,
+    /// ⭐ **同一个 `McpManager`**（#1229）—— 装配 MCP 通道要 `list()` + probe。
+    ///
+    /// ⚠️ 必须是 `new()` 传进来的那一个（`Arc::clone`）—— 新造一个就是两批连接、
+    ///    两种状态（`AgentService::new` 的文档就写着这条）。
+    mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
 }
 
 impl AgentService {
@@ -856,7 +867,7 @@ impl AgentService {
         let ingress_db = mail_db.clone();
         // ⚠️ 再来一个：`ingress_db` 紧接着会被 move 进 `start_weixin_loops`，
         //    而「绑定后不用重启」要能**再装配一次** —— 那份得留在 `self` 里。
-        let weixin_db = ingress_db.clone();
+        let loops_db = ingress_db.clone();
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
             None => {
@@ -978,23 +989,29 @@ impl AgentService {
         // ⚠️ 必须用**另一个**库句柄：上面那个 `match mail_db` 已经把 `Arc`
         //    move 给泵了。传错库不报错，只会每 19 秒安静地拉到 0 条
         //    （信落到泵看不见的那一边）。
-        let (mail_ingress, mail_outbound) = match ingress_db {
+        // ⚠️ 按 channel 分行（#1229）：一条通道一个入站/出站把手。
+        //    以前是 `Option<...>` 单槽 —— weixin 一个人就占满了；加第二条通道（MCP 通道）
+        //    时必须按名字分开，否则后来的人会把前一个静默顶掉（丢掉返回值 = 线程自己退）。
+        let mut mail_ingress: HashMap<String, legion_ides::mail_ingress::IngressHandle> =
+            HashMap::new();
+        let mut mail_outbound: HashMap<String, legion_ides::mail_outbound::OutboundHandle> =
+            HashMap::new();
+        match ingress_db {
             // ⚠️ `Ok(None)` 是「没有任何伙伴登录过微信」—— **正常状态**，不是错误。
             //    和 `Err` 分开是本单的关键：不分开的话，用户点「断开」之后那次
             //    热重载会报一个臭长的假错误（"还没有任何伙伴登录过微信"）。
             Some(db) => match start_weixin_loops(db) {
-                Ok(Some((_owner, i, o))) => (Some(i), Some(o)),
-                Ok(None) => (None, None),
-                Err(why) => {
-                    eprintln!("[legion] 微信没起：{why}");
-                    (None, None)
+                Ok(Some((_owner, i, o))) => {
+                    mail_ingress.insert(i.channel().to_string(), i);
+                    mail_outbound.insert(o.channel().to_string(), o);
                 }
+                Ok(None) => {}
+                Err(why) => eprintln!("[legion] 微信没起：{why}"),
             },
             None => {
                 eprintln!("[legion] 微信入站没起（没有持久化库，信无处可存）");
-                (None, None)
             }
-        };
+        }
 
         Ok(Self {
             host,
@@ -1010,8 +1027,10 @@ impl AgentService {
             schedule_runner: Mutex::new(schedule_runner),
             mail_ingress: Mutex::new(mail_ingress),
             mail_outbound: Mutex::new(mail_outbound),
-            weixin_db,
+            mail_db: loops_db,
             weixin_reload: Mutex::new(()),
+            mcp_mail_channels: Mutex::new(HashMap::new()),
+            mcp,
         })
     }
 
@@ -1087,11 +1106,11 @@ impl AgentService {
     ///
     /// 幂等：停两次不 panic；没起也无害。
     pub fn stop_mail_ingress(&self) {
-        let taken = {
+        let taken: Vec<_> = {
             let mut guard = self.mail_ingress.lock().unwrap_or_else(|e| e.into_inner());
-            guard.take()
+            guard.drain().map(|(_, h)| h).collect()
         };
-        if let Some(mut handle) = taken {
+        for mut handle in taken {
             handle.stop();
         }
     }
@@ -1116,11 +1135,11 @@ impl AgentService {
     ///
     /// 幂等：停两次不 panic；没起也无害。
     pub fn stop_mail_outbound(&self) {
-        let taken = {
+        let taken: Vec<_> = {
             let mut guard = self.mail_outbound.lock().unwrap_or_else(|e| e.into_inner());
-            guard.take()
+            guard.drain().map(|(_, h)| h).collect()
         };
-        if let Some(mut handle) = taken {
+        for mut handle in taken {
             handle.stop();
         }
     }
@@ -1184,7 +1203,7 @@ impl AgentService {
             .try_lock()
             .map_err(|_| "微信正在切换绑定，稍等一下再试".to_string())?;
 
-        let Some(db) = self.weixin_db.clone() else {
+        let Some(db) = self.mail_db.clone() else {
             return Err("没有持久化库，微信循环起不来".to_string());
         };
 
@@ -1200,12 +1219,12 @@ impl AgentService {
                 .mail_ingress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take();
+                .remove(legion_mail::Channel::WEIXIN);
             let o = self
                 .mail_outbound
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take();
+                .remove(legion_mail::Channel::WEIXIN);
             (i, o)
         };
         if let Some(h) = ingress.as_mut() {
@@ -1237,8 +1256,14 @@ impl AgentService {
         };
         match started {
             Some((owner, i, o)) => {
-                *self.mail_ingress.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
-                *self.mail_outbound.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
+                self.mail_ingress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(i.channel().to_string(), i);
+                self.mail_outbound
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(o.channel().to_string(), o);
                 Ok(Some(owner))
             }
             None => {
@@ -1247,6 +1272,193 @@ impl AgentService {
                 Ok(None)
             }
         }
+    }
+
+    /// ⭐⭐ **MCP 通道的装配 / 收摊**（#1229）—— 幂等 reconcile。
+    ///
+    /// ## 什么时候调
+    ///
+    /// - legion 启动：MCP `start_all` 跑完之后（server 是**后台线程**异步起的，
+    ///   `AgentService::new` 那一刻它们大概率还没 Ready）
+    /// - MCP 清单变了：装 / 卸 / 开关 / 认证 —— 都经过 `change_events::mcp_changed`
+    ///
+    /// ## ⚠️ 调用方必须已经在**后台线程**里
+    ///
+    /// probe 是一次 `mail_status` 的同步调用（`call_tool_shared`，最长 120 秒），
+    /// 压在 IPC 线程上 = 卡界面。两个调用点都是 `spawn_blocking`。
+    ///
+    /// ## 它干什么
+    ///
+    /// ```text
+    /// McpManager::list() → judge_servers（纯函数：哪个不像通道 / 公共装 ⇒ 拒）
+    ///   候选 → McpAdapter::probe（mail_status）→ channel 名
+    ///   撞名 → pick_unique_claims（撞的两个都拒）
+    ///   没撞 → 起 ingress + outbound 两条循环 → register_domain_route("<channel>.local")
+    /// 上一轮装过、这一轮不在名单里（卸了 / 停了 / 改名）→ stop + 摘域名路由
+    /// ```
+    pub fn sync_mcp_mail_channels(&self) {
+        use crate::mcp_mail_channels::{
+            judge_servers, pick_unique_claims, Claim, ServerFacts, Verdict,
+        };
+        use legion_core::domain::mcp::McpServerStatus;
+        use legion_mail::adapter::{McpAdapter, SharedMcpToolbox};
+
+        let Some(db) = self.mail_db.clone() else {
+            eprintln!("[legion] MCP 通道装配跳过：没有持久化库，信无处可存");
+            return;
+        };
+
+        // ① 事实表（短锁：只 list，不调任何工具）
+        let facts: Vec<ServerFacts> = {
+            let mgr = self.mcp.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.list()
+                .into_iter()
+                .map(|(id, cfg, st)| ServerFacts {
+                    id: id.to_string(),
+                    owner: cfg.owner.clone(),
+                    enabled: cfg.enabled,
+                    tools: match st {
+                        McpServerStatus::Ready(cap) => {
+                            Some(cap.tools.iter().map(|t| t.name.clone()).collect())
+                        }
+                        _ => None,
+                    },
+                })
+                .collect()
+        };
+
+        // ② 判 → probe。⚠️ probe 在**锁外**（最长 120 秒 —— 持锁会把整个 MCP 面板堵住）
+        let mut claims: Vec<Claim> = Vec::new();
+        let mut probed: HashMap<String, McpAdapter<SharedMcpToolbox>> = HashMap::new();
+        for v in judge_servers(&facts) {
+            match v {
+                Verdict::Skip => {}
+                Verdict::Reject { server_id, why } => {
+                    eprintln!("[legion] MCP 通道不装（{server_id}）：{why}");
+                }
+                Verdict::Try { server_id, owner } => {
+                    let toolbox = SharedMcpToolbox {
+                        manager: Arc::clone(&self.mcp),
+                        server_id: server_id.clone(),
+                    };
+                    match McpAdapter::probe(toolbox) {
+                        Ok(adapter) => {
+                            claims.push(Claim {
+                                server_id: server_id.clone(),
+                                owner,
+                                channel: adapter.channel_name().to_string(),
+                            });
+                            probed.insert(server_id, adapter);
+                        }
+                        Err(e) => eprintln!("[legion] MCP 通道 probe 没过（{server_id}）：{e}"),
+                    }
+                }
+            }
+        }
+
+        // ③ 撞名：两个都拒
+        let (ok, rejected) = pick_unique_claims(claims);
+        for (sid, why) in rejected {
+            eprintln!("[legion] MCP 通道不装（{sid}）：{why}");
+        }
+
+        // ④ 收摊：上一轮装过、这一轮不在名单里的（卸了 / 停了 / 撞名被拒）
+        let wanted: Vec<&str> = ok.iter().map(|c| c.channel.as_str()).collect();
+        let stale: Vec<(String, String)> = {
+            let mut guard = self
+                .mcp_mail_channels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let stale: Vec<(String, String)> = guard
+                .iter()
+                .filter(|(ch, _)| !wanted.contains(&ch.as_str()))
+                .map(|(ch, sid)| (ch.clone(), sid.clone()))
+                .collect();
+            for (ch, _) in &stale {
+                guard.remove(ch);
+            }
+            stale
+        };
+        for (channel, server_id) in stale {
+            self.teardown_mcp_channel(&channel, &server_id);
+        }
+
+        // ⑤ 装配新的（已经装着的跳过 —— 幂等）
+        for claim in ok {
+            if self
+                .mcp_mail_channels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&claim.channel)
+            {
+                continue;
+            }
+            // 撞上一条**已经活着的通道**（名字撞了不许静默顶掉）
+            if self
+                .mail_ingress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&claim.channel)
+            {
+                eprintln!(
+                    "[legion] MCP 通道 {:?} 撞上一条已经在跑的通道 —— 不装（{}）",
+                    claim.channel, claim.server_id
+                );
+                continue;
+            }
+            let Some(adapter) = probed.remove(&claim.server_id) else {
+                continue;
+            };
+            match start_mcp_channel_loops(Arc::clone(&db), &claim.owner, adapter) {
+                Ok((i, o)) => {
+                    let ch = i.channel().to_string();
+                    self.mail_ingress
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(ch.clone(), i);
+                    self.mail_outbound
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(ch.clone(), o);
+                    self.mcp_mail_channels
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(ch, claim.server_id);
+                }
+                Err(why) => eprintln!(
+                    "[legion] MCP 通道 {:?} 没起来（{}）：{why}",
+                    claim.channel, claim.server_id
+                ),
+            }
+        }
+    }
+
+    /// 摘掉一条 MCP 通道（server 卸了 / 停了 / 改名 / 撞名）。
+    ///
+    /// ⚠️ 只 `stop` 不 `join`：`IngressHandle::stop` 只立旗子（线程可能还卡在
+    ///    一轮 `mail_poll` 里，最长 120 秒）—— join 会把这次 reconcile 卡死。
+    ///
+    /// ⚠️ 必须连 `unregister_domain_route` 一起摘：留着就是「闸放行、信落库、
+    ///    永远没人发」（`settle_weixin_route` 的文档讲的就是这一格）。
+    fn teardown_mcp_channel(&self, channel: &str, server_id: &str) {
+        if let Some(mut h) = self
+            .mail_ingress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(channel)
+        {
+            h.stop();
+        }
+        if let Some(mut h) = self
+            .mail_outbound
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(channel)
+        {
+            h.stop();
+        }
+        legion_mail::outbound::unregister_domain_route(&format!("{channel}.local"));
+        eprintln!("[legion] MCP 通道已卸：{channel}（来自 {server_id}）");
     }
 
     /// ⭐ 把「用户在看谁」转给 host（issue #145 §9.2）。
@@ -2666,6 +2878,88 @@ fn settle_weixin_route(listening: bool) {
     if !listening {
         legion_mail::outbound::unregister_domain_route(legion_mail_weixin::UPSTREAM_DOMAIN);
     }
+}
+
+/// 起一条 **MCP 通道**的两条循环（入站 + 出站），返回把手。
+///
+/// 跟 [`start_weixin_loops`] 同一个形状。差别：
+///
+/// - adapter 是外面 probe 好的（`McpAdapter`，channel 名就在里面）
+/// - 收件人 = **装它的那个 agent**（`owner_id`）—— 跟 weixin「一个号只投给主人、
+///   没有 fallback」同一个形状：每轮现查 roster，人被删了就报错，不流到别处。
+/// - 排他锁按 `profiles/<owner>/mcp-mail-<channel>.lock` 分 —— 同一个 channel 名
+///   在进程里只许一条通道（两个 legion 进程扫同一份 MCP 配置时会撞上，#1231 同一本账）
+fn start_mcp_channel_loops(
+    db: Arc<legion_core::db::Db>,
+    owner_id: &str,
+    adapter: legion_mail::adapter::McpAdapter<legion_mail::adapter::SharedMcpToolbox>,
+) -> Result<
+    (
+        legion_ides::mail_ingress::IngressHandle,
+        legion_ides::mail_outbound::OutboundHandle,
+    ),
+    String,
+> {
+    use legion_core::ProfileStore as _;
+
+    let channel = adapter.channel_name().to_string();
+    let profiles_root = legion_core::default_profiles_root();
+
+    // ① 收件人 = 装它的那个 agent（每轮现算 —— 同 weixin）
+    let roster_root = profiles_root.clone();
+    let owner_for_loop = owner_id.to_string();
+    let owner: legion_ides::mail_ingress::OwnerSource = Arc::new(move || {
+        let roster = FsProfileStore::new(roster_root.clone())
+            .list()
+            .map_err(|e| format!("列不出 profile：{e}"))?;
+        if !roster.iter().any(|p| p.id == owner_for_loop) {
+            return Err(format!(
+                "MCP 通道绑在 `{owner_for_loop}` 上，但这个伙伴已经不在楼里了 —— \
+                 这封来信没有收件人"
+            ));
+        }
+        legion_mail::Address::parse(&format!(
+            "{owner_for_loop}@{}",
+            legion_mail::Channel::LEGION_DOMAIN
+        ))
+        .map_err(|e| format!("主人 id `{owner_for_loop}` 拼不成地址：{e}"))
+    });
+
+    // ② 排他锁（#1231）：一个 channel 只许一个轮询者。
+    //    放在 owner 的 profile 目录里 —— 同一份 MCP 配置无论从哪条路径启动（dev / 打包版）
+    //    算出来的路径是同一个。
+    let owner_home = FsProfileStore::new(profiles_root.clone())
+        .list()
+        .map_err(|e| format!("列不出 profile：{e}"))?
+        .into_iter()
+        .find(|p| p.id == owner_id)
+        .map(|p| p.home)
+        .ok_or_else(|| format!("找不到 `{owner_id}` 的 profile 目录（锁没处放）"))?;
+    let lock_path = owner_home.join(format!("mcp-mail-{channel}.lock"));
+
+    // ③ 两个循环。`McpAdapter` 没有共享状态（没内存幂等表 / 没 context_token），
+    //    出站那份 `fork()` 只是 clone 一份 toolbox。
+    let outbound_adapter = adapter.fork();
+    let ingress = legion_ides::mail_ingress::start(
+        Arc::clone(&db),
+        Box::new(adapter),
+        owner,
+        legion_ides::mail_ingress::IngressConfig::default(),
+        lock_path,
+    )
+    .map_err(|held| held.to_string())?;
+    let outbound = legion_ides::mail_outbound::start(
+        db,
+        Box::new(outbound_adapter),
+        legion_ides::mail_outbound::OutboundConfig::default(),
+    );
+
+    // ④ 「这个域名归我投」—— **两条循环真的起来之后**才登记（同 weixin `:2844`）。
+    //    登记早了就是「闸放行、信落库、永远没人发」。
+    legion_mail::outbound::register_domain_route(&format!("{channel}.local"), &channel);
+
+    eprintln!("[legion] MCP 通道已起：{channel}（来信投给 {owner_id}）");
+    Ok((ingress, outbound))
 }
 
 fn start_weixin_loops(

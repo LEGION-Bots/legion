@@ -120,6 +120,16 @@ impl LoopState {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// 这个地址归不归**我这条**通道发（#1229 多通道）。
+    ///
+    /// 判据：`legion_mail::outbound::channel_of_address`（域名路由 → 后缀推断，
+    /// 跟出站闸 2 同一个）== 本 adapter 的通道名。
+    ///
+    /// ⚠️ 不比较时两条循环会各自把同一封抢着发一遍 —— 两边日志都是绿的。
+    fn owns(&self, addr: &Address) -> bool {
+        legion_mail::outbound::channel_of_address(addr) == self.adapter.channel().as_str()
+    }
+
     /// 睡一会儿，但按 100 ms 切片醒来检查旗子。
     fn sleep(&self, d: Duration) {
         let deadline = std::time::Instant::now() + d;
@@ -146,7 +156,12 @@ impl LoopState {
             }
         };
 
-        for addr in &addrs {
+        // ⚠️ 多通道并存（#1229）：`who_has_outbound` 给的是**所有**外通道地址。
+        //    不过滤的话，两条循环（weixin + 一条 MCP 通道）会各自把同一封信都发一遍。
+        //    判据跟闸 2 是同一个（`channel_of_address`），不是后缀推断。
+        let mine: Vec<Address> = addrs.into_iter().filter(|a| self.owns(a)).collect();
+
+        for addr in &mine {
             if self.stopped() {
                 break;
             }
@@ -497,6 +512,14 @@ mod tests {
         }
     }
 
+    /// 一条「归 weixin 通道」的假 adapter。
+    ///
+    /// ⚠️ #1229 起出站循环**按通道筛地址**（`owns`）—— `FakeAdapter::new()` 的默认
+    ///    通道是 `fake`，拿它发 `x@weixin.local` 会被筛掉（以前能捡起来纯属没筛）。
+    fn weixin_adapter() -> FakeAdapter {
+        FakeAdapter::new().with_channel(legion_mail::Channel::Local("weixin".to_string()))
+    }
+
     /// 落一封「给外部世界」的信，返回 message_id。
     ///
     /// ⚠️ `channel` 是 **`legion`** 而不是 `weixin`：这封信是楼里发出的，
@@ -587,7 +610,7 @@ mod tests {
         let db = empty_db();
         let id = seed_outbound(&db, "wxid_abc@weixin.local", "在的");
 
-        let a = FakeAdapter::new();
+        let a = weixin_adapter();
         let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
 
         // 等它发出去（最多 2 秒）
@@ -612,7 +635,7 @@ mod tests {
         let db = empty_db();
         let id = seed_outbound(&db, "wxid_abc@weixin.local", "在的");
         let a = RefusingAdapter {
-            inner: FakeAdapter::new(),
+            inner: weixin_adapter(),
         };
         let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
 
@@ -664,9 +687,10 @@ mod tests {
     }
 
     impl CountingAdapter {
-        fn new() -> Self {
+        fn new(channel: &str) -> Self {
             Self {
-                inner: FakeAdapter::new(),
+                inner: FakeAdapter::new()
+                    .with_channel(legion_mail::Channel::Local(channel.to_string())),
                 sends: Arc::new(AtomicUsize::new(0)),
                 captured: Arc::new(std::sync::Mutex::new(None)),
             }
@@ -739,7 +763,7 @@ mod tests {
             }],
         );
 
-        let a = CountingAdapter::new();
+        let a = CountingAdapter::new("weixin");
         let sends = Arc::clone(&a.sends);
         let captured = Arc::clone(&a.captured);
         let mut h = start(Arc::clone(&db), Box::new(a), cfg);
@@ -794,7 +818,7 @@ mod tests {
                 },
             }],
         );
-        let a = CountingAdapter::new();
+        let a = CountingAdapter::new("weixin");
         let sends = Arc::clone(&a.sends);
         let mut h = start(Arc::clone(&db), Box::new(a), cfg);
         let ok = wait_until(|| recipient_state(&db, &id).1 >= 1, Duration::from_secs(2));
@@ -816,5 +840,49 @@ mod tests {
             err.contains("unavailable") || err.contains("没有本地字节"),
             "说清卡在附件：{err}"
         );
+    }
+
+    /// ⭐ 多通道并存（#1229）：一条通道的循环**只碰自己的地址**。
+    ///
+    /// 以前只有 weixin 一条循环，`who_has_outbound` 把**所有**外通道地址都给它也没事。
+    /// 加第二条（一条 MCP 通道）的那一刻，两条循环会各自把同一封信抢着发一遍 ——
+    /// 两边日志都绿、收件人收两遍。所以这里把它钉死：
+    ///  ① 不对路的循环一次 `send` 都不该发，信原封不动留 `queued`；
+    ///  ② 对路的循环才把它发出去，而且只发一次。
+    #[test]
+    fn a_loop_only_touches_addresses_of_its_own_channel() {
+        let db = empty_db();
+        let tg = seed_outbound(&db, "12345@telegram.local", "给 telegram 的");
+
+        let a = CountingAdapter::new("weixin");
+        let sends = Arc::clone(&a.sends);
+        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+        std::thread::sleep(Duration::from_millis(200)); // 让 tick 转几轮
+        h.stop();
+        h.join();
+
+        assert_eq!(
+            sends.load(Ordering::SeqCst),
+            0,
+            "weixin 循环不该去发 telegram 地址的信"
+        );
+        assert_eq!(
+            recipient_state(&db, &tg).0,
+            "queued",
+            "不归它发的信要原封不动留在 queued"
+        );
+
+        // 换一条 telegram 的循环 ⇒ 这封才被发出去。
+        let a = CountingAdapter::new("telegram");
+        let sends = Arc::clone(&a.sends);
+        let mut h = start(Arc::clone(&db), Box::new(a), fast_cfg());
+        let ok = wait_until(
+            || recipient_state(&db, &tg).0 == "delivered",
+            Duration::from_secs(2),
+        );
+        h.stop();
+        h.join();
+        assert!(ok, "归它的信该被发出去");
+        assert_eq!(sends.load(Ordering::SeqCst), 1, "只发一次");
     }
 }
