@@ -56,22 +56,35 @@
    */
   const usage = $derived(message.usage);
 
-  /** 输入 token 文案（格式化好的） */
+  /**
+   * 输入 token 文案（格式化好的）。
+   *
+   * ⚠️ `inputTokens` **含**缓存命中（`prompt_tokens` 口径，见 `usage_ledger.rs`）——
+   * 缓存数是它的**子集**，所以不能平铺成并列项（会被读成「输入+缓存+输出」）。
+   * 有 `cachedTokens` 就写成「输入 15.2k（缓存 3.1k）」；`undefined` = 不知道 ⇒
+   * 只有「输入 15.2k」，不补一个假 0（煊 2026-12-22 拍的 A 案）。
+   */
   const usageIn = $derived(
-    usage ? t().chat.usageIn.replace("{n}", formatTokens(usage.inputTokens)) : undefined,
+    usage
+      ? usage.cachedTokens === undefined
+        ? t().chat.usageIn.replace("{n}", formatTokens(usage.inputTokens))
+        : t()
+            .chat.usageInCached.replace("{n}", formatTokens(usage.inputTokens))
+            .replace("{c}", formatTokens(usage.cachedTokens))
+      : undefined,
   );
   /** 输出 token 文案 */
   const usageOut = $derived(
     usage ? t().chat.usageOut.replace("{n}", formatTokens(usage.outputTokens)) : undefined,
   );
-  /** 缓存命中率（不知道就不画） */
-  const usageCache = $derived(
+  /** 缓存命中率（不知道就不画）—— 只作输入项的 hover 提示，不单独占位 */
+  const usageCacheHint = $derived(
     usage
       ? (() => {
           const pct = cacheHitPct(usage.inputTokens, usage.cachedTokens);
           return pct === undefined
             ? undefined
-            : t().chat.usageCached.replace("{n}", String(pct));
+            : t().chat.usageCacheHint.replace("{n}", String(pct));
         })()
       : undefined,
   );
@@ -108,13 +121,10 @@
     <!-- ⭐ 本轮 token 用量 + 估算费用（#1593）—— 跟耗时/时间戳同一行。
          没有数据就不画（缺席 = 没采到，不编 0）。 -->
     {#if usage !== undefined}
-      <span class="item" data-pri="3">{usageIn}</span>
+      <span class="item" data-pri="3" title={usageCacheHint}>{usageIn}</span>
       <span class="item" data-pri="4">{usageOut}</span>
-      {#if usageCache !== undefined}
-        <span class="item" data-pri="5">{usageCache}</span>
-      {/if}
       {#if usageCost !== undefined}
-        <span class="item" data-pri="6" title={usageTitle}>{usageCost}</span>
+        <span class="item" data-pri="5" title={usageTitle}>{usageCost}</span>
       {/if}
     {/if}
   </div>

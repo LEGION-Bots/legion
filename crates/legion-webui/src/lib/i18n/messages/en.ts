@@ -133,8 +133,11 @@ export const en: Messages = {
      */
     stamp: "{m}/{d} {hh}:{mm}",
     usageIn: "in {n}",
+    /** Input when cached tokens are known: cached is a SUBSET of input (`prompt_tokens` semantics) ⇒ parenthesised, not a sibling item */
+    usageInCached: "in {n} (cached {c})",
     usageOut: "out {n}",
-    usageCached: "cached {n}%",
+    /** Cache hit ratio (percent) — hover hint on the input item only, takes no slot */
+    usageCacheHint: "cache hit {n}%",
     usageCost: "≈{usd}",
     usageTitle: "Estimated cost (price table {date} · {source})",
     /* ── message footer actions (#292 / #276) ── */
