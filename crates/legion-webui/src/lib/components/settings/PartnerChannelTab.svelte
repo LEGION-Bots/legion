@@ -28,8 +28,22 @@
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import WeixinLoginDialog from "./WeixinLoginDialog.svelte";
+  import { mcpStore } from "$lib/mcp/store.svelte";
+  import { mailChannelsOf } from "$lib/mcp/mailChannels";
+  import { onMount } from "svelte";
 
-  let { agentId, agentName }: { agentId: string; agentName: string } = $props();
+  let {
+    agentId,
+    agentName,
+    /**
+     * ⭐ 「在 MCP 里查看」→ 跳 MCP 面板的「已安装」视图（#1229 ④）。
+     *
+     * `shell` 是 `App.svelte` 的局部实例，组件够不着 ⇒ 由 App 把动作传下来
+     * （`shell.closeSettings()` + `shell.selectNav("mcp")` + `mcpStore.setView("installed")`）。
+     * 不传 = 按钮不做事（渲染测试里可以省）。
+     */
+    onOpenMcp,
+  }: { agentId: string; agentName: string; onOpenMcp?: () => void } = $props();
 
   /**
    * 绑定状态。`undefined` = 还没查；`null` = 查失败。
@@ -56,6 +70,21 @@
 
   /** 绑着的那个伙伴的显示名。查不到就用 id（`owner` 是 id）。 */
   let ownerLabel = $derived(bind?.owner ?? "");
+
+  /**
+   * ⭐ **这个伙伴的 MCP 通道**（#1229 ④）—— 投影自 `mcpStore.installed`。
+   *
+   * 纯数据呈现：筛的判据在 `$lib/mcp/mailChannels`（有单测），这里只渲染。
+   * ⚠️ 只列**此刻连上的**（`tools` 只在 ready 时有）；空态什么都不画 ——
+   *    不写「你没装通道」（权威的「装没装」在 MCP 面板）。
+   */
+  let mcpRows = $derived(mailChannelsOf(mcpStore.installed, agentId));
+
+  // ⚠️ 拉已安装列表挂 `onMount`，**不能放 `$effect`** —— `loadInstalled` 读又写
+  //    `installedLoading`，effect 里调会自激（`store.svelte.ts` 的 `setView` 那段注释）。
+  onMount(() => {
+    void mcpStore.loadInstalled();
+  });
 
   async function refresh() {
     error = null;
@@ -208,6 +237,55 @@
           </Button>
         {/if}
       </div>
+    </div>
+  {/if}
+
+  <!--
+    ⭐⭐ **MCP 通道**（#1229 ④，煊 2026-12-22）—— 投影，不是状态
+
+    - 不问后端要新接口：读 `mcpStore.installed`，按三个工具名（mail_status /
+      mail_poll / mail_send）筛这个伙伴的 server。
+    - ⚠️ 命中 ≠ 装配成功（拿不到锁 / channel 撞名 / 公共装被拒都会命中）
+      ⇒ 这行是**入口**，不写「已连接」。
+    - ⚠️ 空态不画、不写「你没装通道」：server 挂了 tools 就是空的，
+      按 tools 筛它会在挂掉那一刻消失 —— 「现在连上的」本来就列不出它。
+  -->
+  {#if mcpRows.length > 0 || mcpStore.installedError}
+    <div class="flex flex-col gap-2" data-testid="channel-mcp">
+      <span class="text-muted-foreground text-[11.5px] font-medium">
+        {t().settings.channelMcpSection}
+      </span>
+      {#if mcpStore.installedError}
+        <span class="text-destructive text-[12.5px]" data-testid="channel-mcp-error">
+          {t().settings.channelMcpLoadFailed(mcpStore.installedError)}
+        </span>
+      {/if}
+      {#each mcpRows as s (s.id)}
+        <div
+          class="ring-border flex items-start justify-between gap-3 rounded-lg px-3 py-3 ring-1"
+          data-testid="channel-mcp-row"
+        >
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <span class="text-[13.5px] font-medium">{s.name}</span>
+            {#if s.endpoint}
+              <span class="text-muted-foreground truncate text-[12px] leading-relaxed">
+                {s.endpoint}
+              </span>
+            {/if}
+          </div>
+          <div class="shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-7 px-2 text-xs"
+              data-testid="channel-mcp-open"
+              onclick={() => onOpenMcp?.()}
+            >
+              {t().settings.channelMcpOpen}
+            </Button>
+          </div>
+        </div>
+      {/each}
     </div>
   {/if}
 </div>

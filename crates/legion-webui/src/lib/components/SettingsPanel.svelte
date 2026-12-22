@@ -156,6 +156,7 @@
     onClose,
     section,
     wb,
+    onOpenMcp,
   }: {
     open: boolean;
     onClose: () => void;
@@ -167,6 +168,11 @@
      *    那样创建完只刷新它自己，**左栏还是旧的**（2026-10-25 实测）。
      */
     wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore>;
+    /**
+     * ⭐ 跳 MCP 面板「已安装」（#1229 ④）—— 伙伴「通信」tab 里那几行 MCP 通道的
+     * 「在 MCP 里查看」。`shell` 是 App 的局部实例，这里只穿手。
+     */
+    onOpenMcp?: () => void;
   } = $props();
 
   /** 现在是哪一栏（纯视图状态）—— 默认 `account`，见上面 `section` 那段 */
@@ -434,7 +440,7 @@
           -->
           <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {#if activeSection === "partners"}
-            <PartnersSection {wb} />
+            <PartnersSection {wb} {onOpenMcp} />
           {:else if activeSection === "contacts"}
             <ContactsSection />
           {:else if activeSection === "account"}

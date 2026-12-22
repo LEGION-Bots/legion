@@ -1714,6 +1714,12 @@ export const zh = {
     /** 解绑后的热重载失败 —— 文件没了但旧循环还在跑，必须说出来 */
     channelApplyFailed: (why: string) => `绑定改动已落盘，但收发循环没切过来：${why}。重启 Legion 一下。`,
 
+    /* ── MCP 通道投影（#1229 ④）── */
+    /** 只列**此刻连上的**（tools 只在 ready 时有）—— 不写「你有几条通道」 */
+    channelMcpSection: "MCP 通道（现在连上的）",
+    channelMcpOpen: "在 MCP 里查看",
+    channelMcpLoadFailed: (why: string) => `读不出 MCP server 列表：${why}`,
+
     /* ── 扫码 dialog ── */
     loginTitle: "扫码登录微信",
     loginBindNote: (name: string) => `这个微信会绑给「${name}」—— 以后它的来信只送到这里。`,

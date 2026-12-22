@@ -96,8 +96,11 @@
    *
    * ⇒ 现在读 `wb.profiles`，创建完调 `wb.loadAgents()` 刷新**同一份**。
    */
-  let { wb }: { wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore> } =
-    $props();
+  let { wb, onOpenMcp }: {
+    wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore>;
+    /** 跳 MCP 面板「已安装」（#1229 ④）—— 只穿手给 `PartnerChannelTab`，见 `App.svelte` 的同名函数 */
+    onOpenMcp?: () => void;
+  } = $props();
 
   /* ══════════ 个性底色：4 个对立轴 ══════════
      ⚠️ 「不选」是有意义的选项（= 没有先验设定，全靠 SELF 长），**不是漏填**。
@@ -1346,7 +1349,7 @@
         </div>
 
         {#if detailTab === "channel"}
-          <PartnerChannelTab agentId={detail.id} agentName={name} />
+          <PartnerChannelTab agentId={detail.id} agentName={name} {onOpenMcp} />
         {:else}
           <!--
           ⭐⭐ **等级 / 经验条**（issue #443，2026-11-13 煊定）

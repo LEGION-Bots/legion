@@ -1149,6 +1149,11 @@ export const en: Messages = {
     channelApplyFailed: (why: string) =>
       `The change was saved, but the send/receive loop didn't switch over: ${why}. Restart Legion once.`,
 
+    /* ── MCP channel projection (#1229 ④) ── */
+    channelMcpSection: "MCP channels (connected now)",
+    channelMcpOpen: "Open in MCP",
+    channelMcpLoadFailed: (why: string) => `Couldn't read MCP servers: ${why}`,
+
     loginTitle: "Scan to sign in to WeChat",
     loginBindNote: (name: string) => `This account will be bound to “${name}” — its messages will only go there.`,
     loginScanHint: "Scan this code with WeChat on your phone",
