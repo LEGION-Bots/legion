@@ -70,7 +70,7 @@
   import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
   import { onMount } from "svelte";
-  import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
+  import type { DiscoveredAgent, McpServerView, Personality } from "$lib/ipc/contract";
 
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
@@ -96,10 +96,13 @@
    *
    * ⇒ 现在读 `wb.profiles`，创建完调 `wb.loadAgents()` 刷新**同一份**。
    */
-  let { wb, onOpenMcp }: {
+  let { wb, onOpenMcpSettings }: {
     wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore>;
-    /** 跳 MCP 面板「已安装」（#1229 ④）—— 只穿手给 `PartnerChannelTab`，见 `App.svelte` 的同名函数 */
-    onOpenMcp?: () => void;
+    /**
+     * 「设置」→ 打开这条 MCP server 的编辑对话框（#1229 ④）—— 只穿手给
+     * `PartnerChannelTab`，见 `App.svelte` 的 `openMcpSettings`。
+     */
+    onOpenMcpSettings?: (s: McpServerView) => void;
   } = $props();
 
   /* ══════════ 个性底色：4 个对立轴 ══════════
@@ -1349,7 +1352,7 @@
         </div>
 
         {#if detailTab === "channel"}
-          <PartnerChannelTab agentId={detail.id} agentName={name} {onOpenMcp} />
+          <PartnerChannelTab agentId={detail.id} agentName={name} {onOpenMcpSettings} />
         {:else}
           <!--
           ⭐⭐ **等级 / 经验条**（issue #443，2026-11-13 煊定）

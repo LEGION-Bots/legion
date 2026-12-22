@@ -30,20 +30,28 @@
   import WeixinLoginDialog from "./WeixinLoginDialog.svelte";
   import { mcpStore } from "$lib/mcp/store.svelte";
   import { mailChannelsOf } from "$lib/mcp/mailChannels";
+  import type { McpServerView } from "$lib/ipc/contract";
   import { onMount } from "svelte";
 
   let {
     agentId,
     agentName,
     /**
-     * ⭐ 「在 MCP 里查看」→ 跳 MCP 面板的「已安装」视图（#1229 ④）。
+     * ⭐ 「设置」→ 打开这条 MCP server 的**编辑对话框**（#1229 ④）。
      *
-     * `shell` 是 `App.svelte` 的局部实例，组件够不着 ⇒ 由 App 把动作传下来
-     * （`shell.closeSettings()` + `shell.selectNav("mcp")` + `mcpStore.setView("installed")`）。
+     * 它调的是 `mcpStore.openEdit(server)`（MCP 面板里那条「设置」按钮的同一个入口），
+     * 但 InstallDialog 挂在 McpPanel 里、只在 `activeNav === "mcp"` 时挂载 ⇒
+     * 光调 `openEdit` 没人渲染它（静默无事发生）。所以由 App 把整串动作传下来：
+     * `shell.closeSettings()` + `shell.selectNav("mcp")` + `mcpStore.setView("installed")`
+     * + `mcpStore.openEdit(server)`。
      * 不传 = 按钮不做事（渲染测试里可以省）。
      */
-    onOpenMcp,
-  }: { agentId: string; agentName: string; onOpenMcp?: () => void } = $props();
+    onOpenMcpSettings,
+  }: {
+    agentId: string;
+    agentName: string;
+    onOpenMcpSettings?: (s: McpServerView) => void;
+  } = $props();
 
   /**
    * 绑定状态。`undefined` = 还没查；`null` = 查失败。
@@ -274,14 +282,18 @@
             {/if}
           </div>
           <div class="shrink-0">
+            <!--
+              ⭐ 「设置」打开的是 MCP 面板里那条 server 的编辑对话框（同一个入口：
+              `mcpStore.openEdit`）。它是**入口**不是状态 —— 不写「已连接」。
+            -->
             <Button
               variant="ghost"
               size="sm"
               class="h-7 px-2 text-xs"
-              data-testid="channel-mcp-open"
-              onclick={() => onOpenMcp?.()}
+              data-testid="channel-mcp-settings"
+              onclick={() => onOpenMcpSettings?.(s)}
             >
-              {t().settings.channelMcpOpen}
+              {t().mcp.settings}
             </Button>
           </div>
         </div>

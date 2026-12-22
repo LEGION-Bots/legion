@@ -97,6 +97,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
   import { mcpStore } from "$lib/mcp/store.svelte";
+  import type { McpServerView } from "$lib/ipc/contract";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
@@ -1275,19 +1276,26 @@ const drafts = createDraftStore();
   const openPartnerSettings = () => openSettings("partners");
 
   /**
-   * ⭐ 跳 MCP 面板的「已安装」视图（#1229 ④）—— 伙伴「通信」tab 里那几行 MCP 通道的
-   * 「在 MCP 里查看」走这里。
+   * ⭐ 「设置」→ 打开这条 MCP server 的编辑对话框（#1229 ④）—— 伙伴「通信」tab 里
+   * 那几行 MCP 通道的「设置」走这里。
    *
-   * 三件事都要做：
+   * 四件事都要做（少一件就静默不弹）：
    * - `closeSettings()`：设置是**覆盖层**（#1476），不关的话 MCP 面板虽然切过去了、还被盖着；
-   * - `selectNav("mcp")`：`mcp` 是平台模块路由键（`platform/registry.ts`）；
-   * - `setView("installed")`：MCP 面板默认落在 `hub`，而这里要的是「已安装」。
-   *   `setView("installed")` 自己会重拉一次（store 里写好的）。
+   * - `selectNav("mcp")`：`mcp` 是平台模块路由键（`platform/registry.ts`）——
+   *   ⚠️ **McpPanel 只在 `activeNav === "mcp"` 时才挂载**，而 InstallDialog 挂在
+   *   McpPanel 里（它读 `mcpStore.installTarget` 决定开不开）；
+   * - `setView("installed")`：MCP 面板默认落在 `hub`，而这里要的是「已安装」；
+   *   `setView("installed")` 自己会重拉一次（store 里写好的）；
+   * - `openEdit(server)`：**最后**设 `installTarget` —— 等 McpPanel 挂上，InstallDialog
+   *   一挂载就看到非空 target，对话框当场弹出来。
+   *
+   * ⚠️ 不能只调 `openEdit`：那正是 #798 那个「设了 target 没人渲染它」的坑。
    */
-  function openMcpInstalled() {
+  function openMcpSettings(server: McpServerView) {
     shell.closeSettings();
     shell.selectNav("mcp");
     mcpStore.setView("installed");
+    mcpStore.openEdit(server);
   }
 </script>
 
@@ -2905,7 +2913,7 @@ const drafts = createDraftStore();
   onClose={() => shell.closeSettings()}
   section={settingsSection}
   {wb}
-  onOpenMcp={openMcpInstalled}
+  onOpenMcpSettings={openMcpSettings}
 />
 
 <!-- ⭐ 传呼飞行的光球覆盖层（纯表现；send_msg 工具调用时飞一道弧线） -->

@@ -23,6 +23,7 @@
    * 这里只读、只分发。
    */
   import { t } from "$lib/i18n/index.svelte";
+  import type { McpServerView } from "$lib/ipc/contract";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
   import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
@@ -156,7 +157,7 @@
     onClose,
     section,
     wb,
-    onOpenMcp,
+    onOpenMcpSettings,
   }: {
     open: boolean;
     onClose: () => void;
@@ -169,10 +170,10 @@
      */
     wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore>;
     /**
-     * ⭐ 跳 MCP 面板「已安装」（#1229 ④）—— 伙伴「通信」tab 里那几行 MCP 通道的
-     * 「在 MCP 里查看」。`shell` 是 App 的局部实例，这里只穿手。
+     * 「设置」→ 打开这条 MCP server 的编辑对话框（#1229 ④）—— 伙伴「通信」tab 里
+     * 那几行 MCP 通道的「设置」。`shell` 是 App 的局部实例，这里只穿手。
      */
-    onOpenMcp?: () => void;
+    onOpenMcpSettings?: (s: McpServerView) => void;
   } = $props();
 
   /** 现在是哪一栏（纯视图状态）—— 默认 `account`，见上面 `section` 那段 */
@@ -440,7 +441,7 @@
           -->
           <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {#if activeSection === "partners"}
-            <PartnersSection {wb} {onOpenMcp} />
+            <PartnersSection {wb} {onOpenMcpSettings} />
           {:else if activeSection === "contacts"}
             <ContactsSection />
           {:else if activeSection === "account"}
