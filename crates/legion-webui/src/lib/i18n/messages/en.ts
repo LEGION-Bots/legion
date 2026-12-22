@@ -913,6 +913,17 @@ export const en: Messages = {
     mailKeepHintNever: "Never = attachment files stay on disk until you delete them.",
     mailKeepSaveFailed: (why: string) => `Not saved: ${why}`,
 
+    /* Launch at login (#1719) — the top card on the General page */
+    autostartSection: "Launch at login",
+    autostartHint:
+      "Start legion automatically after you log in. Off by default — the startup entry is only written when you turn it on.",
+    autostartLabel: "Launch at login",
+    autostartOn: "On",
+    autostartOff: "Off",
+    autostartDetail:
+      "Starts with the main window, just like opening it yourself. This reflects the actual system state — disabling it in Task Manager's Startup tab flips this back to Off.",
+    autostartSaveFailed: (why: string) => `Not saved: ${why}`,
+
     /* Agent-turn-end system notification (2026-12-21) — toast when unfocused; sound is Windows'. */
     notifyOnDoneSection: "Notify on completion",
     notifyOnDoneHint:

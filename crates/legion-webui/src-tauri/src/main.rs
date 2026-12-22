@@ -2547,6 +2547,8 @@ mod audit_cmds;
 /// ⚠️ 它**不属于** `agent_cmds`：`agent_cmds` 管的是「agent 怎么拿到凭据」，
 /// 这里管的是「用户怎么拿到登录态」—— 两者共用 `DgcAccount`，但入口完全不同。
 mod auth_cmds;
+/// ⭐ **开机自启动**（#1719）—— 设置 → 通用 最顶上第一张卡（开关读写走官方 autostart 插件）。
+mod autostart_cmds;
 mod change_events;
 /// ⭐ 剪贴板平台原语（文件 / 图片 / 文本）—— 粘贴附件走这条路，见文件头注释。
 mod clipboard_cmds;
@@ -3906,6 +3908,14 @@ fn main() {
     let app = builder
         // ⭐ `legion://` 深链（2026-12-22）—— 必须排在 single-instance **之后**（它要求自己是第一个 plugin）。
         .plugin(tauri_plugin_deep_link::init())
+        // ⭐ 开机自启动（#1719）—— 设置 → 通用 最顶上第一张卡。
+        //    macOS 用默认 LaunchAgent（煊 2026-12-21 拍板；别擅自切 AppleScript）。
+        //    插件在这里**只**读 `current_exe()` 建档，不写任何东西 —— 写只在用户点开关 /
+        //    release 启动对齐时发生（判据见 autostart_cmds.rs 的 may_touch）。
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         /*
          * ⭐⭐ **关窗也要确认**（2026-11-11 用户拍板 B）
          *
@@ -3933,6 +3943,9 @@ fn main() {
             //    + （release 构建）把 `legion://` 注册到系统。
             //    前端 onMount 先 `listen("deeplink:changed")` 再 `deep_link_take` 把队取走。
             deeplink::setup(app.handle());
+            // ⭐ 开机自启动（#1719）—— 系统里已开着 ⇒ 用当前 exe 路径重写一遍（升级 / 挪位置后
+            //    修掉悬空的旧路径）；关着 ⇒ 不碰。dev / 隔离实例什么都不做（见 autostart_cmds.rs）。
+            autostart_cmds::setup(app.handle());
             // ⭐ 系统通知点击回调（2026-12-21）—— 必须在发通知之前注册，
             //    插件规定「监听器建立之前发出的通知不报告点击」。
             notification_cmds::register_click_handler(app.handle());
@@ -4265,6 +4278,10 @@ fn main() {
             pref_cmds::set_desktop_activity_ttl_secs,
             // ⭐ agent turn 结束系统通知开关（2026-12-21）—— 一个入口，只写盘；Rust 侧每 turn 现读
             pref_cmds::set_notify_on_done,
+            // ⭐ 开机自启动（#1719）—— 真值在**系统**（不读 preferences.json）：
+            //    读 = is_enabled()；写 = 插件 enable/disable 之后回读 is_enabled()
+            autostart_cmds::autostart_status,
+            autostart_cmds::set_autostart,
             // ⭐ 授信名单（#1283）—— 见过的地址投影（只读）+ 打标 / 去标（只写 `mail_contact`）
             mail_contact_cmds::list_mail_contacts,
             mail_contact_cmds::set_mail_contact_label,
