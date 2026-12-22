@@ -1,0 +1,18 @@
+{
+  "updated_at": "2026-12-22",
+  "prices": [
+    {
+      "id": "deepseek-flash",
+      "vendor": "deepseek",
+      "name": "DeepSeek V4.1 Flash",
+      "input": 0.3,
+      "output": 1.2,
+      "input_cached": 0.006,
+      "note": "DeepSeek 官方价（USD/1M）· 高峰时段：input 0.3 / cached 0.006 / output 1.2；空闲时段减半 = 0.15 / 0.003 / 0.6（北京时间周一至周五 9:00-12:00、14:00-18:00 为高峰）。官方 id 就是 deepseek-flash，现由 DeepSeek-V4.1-Flash-1214 提供服务（旧名 deepseek-v4-flash 仍受理，按 Flash 价计费）。来源 https://api-docs.deepseek.com/quick_start/pricing/ ，2026-12-22 查"
+    }
+  ],
+  "aliases": {
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4.1-flash-1214": "deepseek-flash"
+  }
+}
