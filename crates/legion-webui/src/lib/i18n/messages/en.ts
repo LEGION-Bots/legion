@@ -1742,6 +1742,8 @@ export const en: Messages = {
     // ── install dialog (#798) ──
     addCustom: "Custom connector",
     installTitle: "Add an MCP server",
+    /** Prefill came from a deep link (`legion://mcp/install?...`) — nothing installs until you confirm */
+    installFromLink: "These values came from a link — check them before pressing Install.",
     installName: "Name",
     installNameHint: "Short name. The prefix is added for you, by who you install it for.",
     installDisplayName: "Display name",

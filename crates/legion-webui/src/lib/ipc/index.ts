@@ -4,6 +4,7 @@ import {
   mockBus,
   mockClipboard,
   mockConfig,
+  mockDeepLink,
   mockHubCacheStore,
   mockSkills,
   mockVideoMeta,
@@ -69,6 +70,9 @@ if (typeof window !== "undefined") {
   if (ipc.mode === "mock") {
     w.__MOCK_CONFIG__ = mockConfig; // CDP: __MOCK_CONFIG__.latency = 300
     w.__MOCK_BUS__ = mockBus; // CDP: __MOCK_BUS__.emit("agent:stream", {...})
+    // ⭐ 深链队列（2026-12-22）—— 快通道里验 `legion://` 深链 / 安装对话框预填
+    //    CDP: __MOCK_DEEPLINK__.push("legion://mcp/install?json=...")
+    w.__MOCK_DEEPLINK__ = mockDeepLink;
     // ⭐ hub 缓存的内存态 —— 快通道里验「有缓存 / 没拉过 / 缓存是空的」三态
     //    CDP: __MOCK_HUB_CACHE__.set("builtin", { entries: [...], fetchedAt: 1700000000 })
     w.__MOCK_HUB_CACHE__ = mockHubCacheStore;

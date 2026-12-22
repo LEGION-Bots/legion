@@ -71,6 +71,7 @@
   } from "./model";
   import { mcpStore } from "./store.svelte";
   import { buildInstallPrompt, planPromptSend } from "./installPrompt";
+  import type { McpInstallDraft } from "$lib/deeplink/parse";
 
   /** 弹层开着时正在装的是哪一种（`null` = 关着） */
   const target = $derived(mcpStore.installTarget);
@@ -78,6 +79,8 @@
   const entry = $derived(target?.kind === "hub" ? target.entry : null);
   /** 编辑态要改的那条（`null` = 不是编辑） */
   const editServer = $derived(target?.kind === "edit" ? target.server : null);
+  /** 这次安装是不是从 `legion://mcp/install?...` 深链进来的（只影响一行提示） */
+  const fromLink = $derived(target?.kind === "link");
 
   /**
    * 编辑态：**磁盘上那份配置**（`env` 里是 `${secret:x}` 引用）。
@@ -184,6 +187,7 @@
     lastFilled = tg;
     if (tg.kind === "hub") fillFrom(tg.entry);
     else if (tg.kind === "custom") fillEmpty();
+    else if (tg.kind === "link") fillFromLink(tg.draft);
     else void fillFromDisk(tg.server);
   });
 
@@ -275,6 +279,29 @@
     promptText = "";
     promptBase = "";
     sent = null;
+  }
+
+  /**
+   * ⭐ **深链预填**（`legion://mcp/install?...`，2026-12-22）。
+   *
+   * - `json`：塞进 JSON 页签 + 走**同一个** `applyJson()`（成功切回表单；失败留在 JSON 态
+   *   把错误显示出来 —— 链接里的 JSON 坏了要让用户看见，不静默丢）。
+   * - `remote`：直接填 http 两格（`short` 可能为空 —— 空的话提交时会被「名称必填」拦住）。
+   *
+   * ⚠️ **只预填、不提交**：要人按「安装」才落盘（深链谁都能发，见 store 的 link 支注释）。
+   */
+  function fillFromLink(draft: McpInstallDraft): void {
+    fillEmpty();
+    if (draft.kind === "json") {
+      mode = "json";
+      jsonText = draft.text;
+      applyJson();
+    } else {
+      kind = "http";
+      url = draft.url;
+      short = draft.name;
+      displayName = draft.name;
+    }
   }
 
   /**
@@ -677,6 +704,12 @@
       -->
       <!-- ⚠️ 编辑态没有 JSON tab：粘一段 JSON 改一份**已有**配置，
            会连 id / 归属一起变 —— 那不是「设置」，是「再装一份」。 -->
+      {#if fromLink}
+        <!-- ⚠️ 告诉用户「这些值是链接给的」—— 看一眼再按安装，别把它当自己填的 -->
+        <p class="text-muted-foreground text-xs" data-testid="mcp-install-from-link">
+          {t().mcp.installFromLink}
+        </p>
+      {/if}
       {#if !editServer}
       <!--
         ⭐ 三种安装模式（#1604）：题词 / 表单 / JSON。

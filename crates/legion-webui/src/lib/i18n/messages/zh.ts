@@ -2501,6 +2501,8 @@ export const zh = {
     addCustom: "自定义连接器",
     /** 弹层标题 */
     installTitle: "添加 MCP 服务器",
+    /** 深链进来的预填提示（`legion://mcp/install?...`）—— 只预填，人确认才安装 */
+    installFromLink: "这些值来自链接，确认无误后再按「安装」。",
     installName: "名称",
     /** ⚠️ 说「前缀自动加」是因为表单里**不允许**填完整 id —— 从源头消灭双前缀 */
     installNameHint: "短名。前缀按「装给谁」自动加。",
