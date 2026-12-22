@@ -37,7 +37,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.2"
+version = "1.0.0"
 edition = "2021"
 authors = ["kaluluosi"]
 license = "BUSL-1.1"
