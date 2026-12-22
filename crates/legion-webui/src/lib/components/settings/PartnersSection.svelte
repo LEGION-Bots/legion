@@ -67,6 +67,7 @@
   //    （「取一个能认出这个人的最短前缀」：中文一个字，拉丁两个）
   import { avatarOf } from "$lib/workbench/model";
   import { randomAvatarSpec } from "$lib/appearance/avatar-random";
+  import { randomAgentName } from "$lib/agent/agent-name";
   import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
   import { onMount } from "svelte";
@@ -78,7 +79,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
-  import { Plus, ChevronLeft, Pencil, User } from "@lucide/svelte";
+  import { Plus, ChevronLeft, Pencil, User, Dices } from "@lucide/svelte";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
@@ -625,6 +626,28 @@
   /** 新建表单里的兜底首字母 —— `avatarOf` 跟主界面共用（**只是兜底**） */
   const fallbackAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
 
+  /**
+   * ⭐ **随机名字**（2026-12-22 煊选：英文名表，nickname = id）。
+   *
+   * 规则、词表、为什么不用 faker 全在 `$lib/agent/agent-name.ts` 的文件头。
+   * 这里只负责把结果填进两个框 —— **不提交**（id 是身份，创建后不可改，
+   * 得让人看着不对能改，提交仍走下面那个「创建」按钮）。
+   *
+   * 已占用的 id = 在编的 + 已移除的（回收站里的也能恢复，同样不能被顶掉）。
+   * 表全被占满 `randomAgentName` 返回 null ⇒ 什么都不动，框里留空让人自己填。
+   */
+  function shuffleName() {
+    const pick = randomAgentName(Math.random, [
+      ...agents.map((a) => a.id),
+      ...disabledAgents.map((a) => a.id),
+      // ⚠️ 当前框里那个也排掉 —— 「换一个」就得真换一个，不能连点两次同一个
+      newId.trim(),
+    ]);
+    if (!pick) return;
+    newId = pick.id;
+    newNick = pick.nickname;
+  }
+
   /* ══════════ 创建 ══════════ */
 
   function resetForm() {
@@ -648,6 +671,7 @@
   /** 点「+」—— 右栏变成表单（列表不动，左栏还看得见） */
   function openCreate() {
     resetForm();
+    shuffleName();
     rightPane = "form";
     narrowScreen = "detail"; // 窄屏：进右栏那一屏
     selected = null;
@@ -1095,9 +1119,13 @@
             <span class="truncate text-sm font-medium" data-testid="badge-nick">
               {newNick.trim() || newId.trim() || t().settings.badgeUnnamed}
             </span>
-            <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
-              {newId.trim() || "—"}
-            </span>
+            <!-- ⚠️ 昵称跟 id 相同时不重复显示（跟左栏 / 详情同一判据 —— "marco / marco" 是噪音）；
+                 随机名字默认 nickname = id，不隐藏的话预览工牌永远重复两行同一个词 -->
+            {#if !newId.trim() || (newNick.trim() && newNick.trim() !== newId.trim())}
+              <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
+                {newId.trim() || "—"}
+              </span>
+            {/if}
           </div>
         </div>
 
@@ -1127,10 +1155,23 @@
         <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 -mx-1">
           <!-- 昵称 -->
           <div class="flex flex-col gap-1.5">
-            <label class="text-[12.5px] font-medium" for="in-nick">
-              {t().settings.nickLabel}
-              <span class="text-destructive">*</span>
-            </label>
+            <div class="flex items-center justify-between">
+              <label class="text-[12.5px] font-medium" for="in-nick">
+                {t().settings.nickLabel}
+                <span class="text-destructive">*</span>
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="text-muted-foreground h-6 gap-1 px-1.5 text-[11.5px]"
+                data-testid="btn-shuffle-name"
+                onclick={shuffleName}
+              >
+                <Dices class="size-3.5" />
+                {t().settings.nameShuffle}
+              </Button>
+            </div>
             <Input
               id="in-nick"
               class={nickError ? "border-destructive" : ""}
