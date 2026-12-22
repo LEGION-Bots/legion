@@ -391,7 +391,7 @@ pub fn conclusion_of(text: &str) -> Option<String> {
 pub const CONCL_MIN_CHARS: usize = 20;
 
 /// 一轮完整对话 —— **元数据 + 消息**。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatTurn {
     /// 唯一 id，形如 `{agent_id}#{turn_id}`（跟事件里的 `turn_id` 对齐）。
     pub id: String,
@@ -412,6 +412,11 @@ pub struct ChatTurn {
     pub last_finish: Option<ReplyFinish>,
     /// 错误详情（`end_reason = Failed` 时有）。
     pub error: Option<String>,
+    /// ⭐ 本轮 token 用量 + 估算费用（#1593）—— turn 级，跟 `elapsed_ms` 同层。
+    ///
+    /// ⚠️ `None` = 没采到（老数据 / 那一轮没走 router）⇒ 展示层不画，不编 0。
+    /// 来源：router 旁路账本（`usage_ledger::summarize`），落库为 JSON 列 `usage_json`。
+    pub usage: Option<crate::local_server::usage_ledger::TurnUsage>,
     /// 本轮全部消息，**按发生顺序**。
     pub messages: Vec<ChatMessage>,
     /// 本轮在库里的自增序号 —— **翻页游标**（「比这个 seq 更老」= `cursor`）。
@@ -818,6 +823,7 @@ mod tests {
     #[test]
     fn iter_count_is_assistant_message_count() {
         let turn = ChatTurn {
+            usage: None,
             id: "t1#1".into(),
             agent_id: "t1".into(),
             started_at: "2026-10-27T12:00:00Z".into(),

@@ -283,8 +283,16 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
           // ⚠️ 显式写 `undefined` 而不是省略：`done` 可能带 `lastFinish`，
           //    也可能不带（正常收尾）。带的时候必须落到 turn 上，否则
           //    「实时看得见、一刷新就没了」—— 历史走 history.ts 的字段。
+          // ⭐ `usage` 跟 `lastFinish` 同层、同样只给最后一段（turn 级）。
+          //    ⚠️ 必须走实时通路（不能只靠落库）：否则「实时看得见、刷新就没了」，
+          //       历史走 history.ts 的 `turn.usage`（同一个结构）。
           return i === last
-            ? { ...closed, elapsedMs: e.elapsedMs, lastFinish: e.lastFinish }
+            ? {
+                ...closed,
+                elapsedMs: e.elapsedMs,
+                lastFinish: e.lastFinish,
+                usage: e.usage,
+              }
             : closed;
         }),
       };

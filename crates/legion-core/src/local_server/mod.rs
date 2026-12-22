@@ -47,6 +47,7 @@ pub mod llm_router;
 /// 「提炼一定是 low」那条判据就得靠读 HTTP 处理代码才能验。
 pub mod model_routes;
 pub mod router;
+pub mod usage_ledger;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +86,8 @@ pub struct Server {
     /// ⚠️ **不存的话**，`build_llm` 就只能直连上游拿真 key ——
     /// 那等于 agent 手里攥着上游凭据，而且逻辑名没人改写。
     llm: Option<Arc<llm_router::LlmUpstream>>,
+    /// ⭐ 用量账本（#1593）—— router 记账、宿主 Done 汇总共用**同一个**实例。
+    usage: Arc<usage_ledger::UsageLedger>,
 }
 
 /// agent 侧的 `ChatClient` 该怎么配 —— **只有这两个字段**。
@@ -342,12 +345,19 @@ impl Server {
         let llm_for_agents = opts.llm.clone();
 
         let cast = cast::CastRegistry::new();
+        // ⭐ 用量账本（#1593）：全局的优先（`init` 里建过、宿主 Done 汇总用的是同一个），
+        //    没有就自己建一个（测试直接 `Server::start` 的情况）。
+        let usage = match usage_ledger::global() {
+            Some(l) => Arc::clone(l),
+            None => Arc::new(usage_ledger::UsageLedger::new(&default_data_root())),
+        };
         let ctx = Arc::new(router::Ctx {
             token: token.clone(),
             assets: opts.assets,
             port,
             llm: opts.llm,
             cast: cast.clone(),
+            usage: Arc::clone(&usage),
         });
 
         let stop2 = stop.clone();
@@ -395,6 +405,7 @@ impl Server {
             token,
             stop,
             llm: llm_for_agents,
+            usage,
         })
     }
 
@@ -408,6 +419,11 @@ impl Server {
     ///
     /// 开个 `Arc` 出去，测试可以一行 `set` 进去然后发请求。
     /// 壳里将来做模型选择器也是同一条路。
+    /// ⭐ 用量账本（#1593）。给测试断言「router 真的记了一条」用。
+    pub fn usage(&self) -> &usage_ledger::UsageLedger {
+        &self.usage
+    }
+
     pub fn routes(&self) -> Option<Arc<model_routes::RouteTable>> {
         self.llm.as_ref().map(|u| Arc::clone(&u.routes))
     }
@@ -529,6 +545,17 @@ fn urlencode(s: &str) -> String {
 /// 而"起了又停"会引入"这次怎么没起来"的状态机，不值。
 static SERVER: std::sync::OnceLock<Server> = std::sync::OnceLock::new();
 
+/// 数据根（`~/.legion` 那种）= `<root>/providers.toml` 的父目录。
+///
+/// ⚠️ 走 `Roots::providers()` 而不是读私有字段 —— 跟 `providers.rs` 里同一个拼法。
+fn default_data_root() -> std::path::PathBuf {
+    crate::Roots::detect()
+        .providers()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 /// 初始化（宿主在启动时调一次）。
 ///
 /// 重复调用是安全的（第二次直接返回已有的）。
@@ -536,6 +563,9 @@ pub fn init(opts: ServerOptions) -> std::io::Result<()> {
     if SERVER.get().is_some() {
         return Ok(());
     }
+    // ⭐ 用量账本：全局单例（跟 SERVER 同款）。不碰网络 —— 价表先取本地缓存 / 内嵌快照；
+    //    新鲜价表的拉取由宿主在后台线程调 `usage_ledger::spawn_price_refresh()`。
+    usage_ledger::init_global(&default_data_root());
     let srv = Server::start(opts)?;
     let _ = SERVER.set(srv);
     Ok(())

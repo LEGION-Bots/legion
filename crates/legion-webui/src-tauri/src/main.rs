@@ -4637,6 +4637,9 @@ fn main() {
             llm: llm_upstream,
         }) {
             Ok(()) => {
+                // ⭐ 后台拉一次价表（用了算 ≈USD）—— 不挡启动，不挡请求。
+                //    缓存新鲜时 `cost::resolve` 直接返缓存，不碰网络。
+                legion_core::local_server::usage_ledger::spawn_price_refresh();
                 if let Some(srv) = legion_core::local_server::global() {
                     eprintln!("[server] http://127.0.0.1:{} （viewer 用）", srv.port);
 

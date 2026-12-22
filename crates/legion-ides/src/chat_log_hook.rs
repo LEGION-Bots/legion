@@ -75,6 +75,8 @@ struct StartedInfo {
     /// 这一轮在 legion 里的真实时长。前端那份是**另一个进程的视角**
     /// （含 IPC 和渲染排队），两者语义不同，各自诚实。
     at: std::time::Instant,
+    /// 同一刻的墙钟 epoch ms —— 给 `usage_ledger::summarize` 用（账本记的就是 epoch ms）。
+    at_ms: u64,
 }
 
 type Started = Arc<Mutex<Option<StartedInfo>>>;
@@ -160,6 +162,10 @@ impl Hook for ChatLogHook {
                         turn_id: ctx.turn_id,
                         iso: legion_core::logging::now_iso8601(),
                         at: std::time::Instant::now(),
+                        at_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0),
                     });
                 }
                 Ok(())
@@ -178,14 +184,14 @@ impl ChatLogHook {
         // ⚠️ 兜底：没记到开始时间时，`started_at` 退化成结束时间、
         //    `elapsed_ms` 留 `None`（**不编一个猜的数**），并在日志里喊一声。
         //    正常情况一定会命中（TurnStart hook 在循环开始前跑）。
-        let (started_at, elapsed_ms) = {
+        let (started_at, elapsed_ms, at_ms) = {
             let mut guard = self.started.lock().ok();
             match guard.as_mut().and_then(|g| g.take()) {
                 Some(info) if info.turn_id == ctx.turn_id => {
                     // ⚠️ `as_millis()` 是 u128，转 i64 前先夹住 —— 超过
                     //    i64::MAX 毫秒是 2.9 亿年，但别让转换溢出（panic）。
                     let ms = info.at.elapsed().as_millis().min(i64::MAX as u128) as i64;
-                    (info.iso, Some(ms))
+                    (info.iso, Some(ms), Some(info.at_ms))
                 }
                 _ => {
                     tracing::warn!(
@@ -194,7 +200,7 @@ impl ChatLogHook {
                          started_at 退化成结束时间，耗时留空（不编）",
                         ctx.turn_id
                     );
-                    (legion_core::logging::now_iso8601(), None)
+                    (legion_core::logging::now_iso8601(), None, None)
                 }
             }
         };
@@ -264,6 +270,17 @@ impl ChatLogHook {
             // ⚠️ 错误详情 `TurnCtx` 里没有（`end_reason` 只说是 Failed，不说为什么）。
             //    留 None，不编。
             error: None,
+            // ⭐ 本轮用量（#1593）：跟 `Done` 事件同一个来源（router 旁路账本），
+            //    `TurnEnd` hook 早于 `Done` emit，所以这里用 `at_ms`（TurnStart 墙钟）
+            //    直接汇总 —— 不用等 `Done`。
+            usage: at_ms.and_then(|since| {
+                legion_core::local_server::usage_ledger::global().and_then(|l| {
+                    l.summarize(
+                        &legion_core::local_server::usage_ledger::agent_tag_for(&self.agent_id),
+                        since,
+                    )
+                })
+            }),
             messages,
             // 写入这一刻还没有 seq（自增主键由 SQLite 分配）——
             // 翻页用的是**读出来**的 seq，见 `list_turns_full`。

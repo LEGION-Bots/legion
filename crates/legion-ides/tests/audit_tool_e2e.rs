@@ -279,6 +279,7 @@ fn seed_with_result(db: &Db, agent: &str, call_id: &str, result: &str) {
     chat_log::append_turn(
         db,
         &ChatTurn {
+            usage: None,
             id: turn_id.clone(),
             agent_id: agent.into(),
             started_at: at.into(),

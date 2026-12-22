@@ -53,7 +53,19 @@ export const scenes: Record<string, Scene> = {
       { type: "iterStart", turnId: TID, iter: 1 },
       ...spell("你好，我是 legion。"),
       { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
-      { type: "done", turnId: TID, elapsedMs: 3200 },
+      // ⭐ 带 usage 的样本（#1593）—— StateWall 的「普通对话」能看到 footer 里的用量/费用。
+      {
+        type: "done",
+        turnId: TID,
+        elapsedMs: 3200,
+        usage: {
+          inputTokens: 15200,
+          outputTokens: 2400,
+          cachedTokens: 9300,
+          calls: 1,
+          totalUsd: 0.0142,
+        },
+      },
     ],
   },
 
@@ -237,7 +249,18 @@ export const scenes: Record<string, Scene> = {
       { type: "iterDone", turnId: TID, iter: 3, hasMessage: true },
 
       // 4分38秒 ⇒ 考试 turn 总耗时脚注会显示
-      { type: "done", turnId: TID, elapsedMs: 278000 },
+      {
+        type: "done",
+        turnId: TID,
+        elapsedMs: 278000,
+        // ⭐ 多 iter 的一轮：calls=3，cached“不知道”（有 iter 的 provider 没说缓存）⇒ 不画命中率
+        usage: {
+          inputTokens: 48000,
+          outputTokens: 6100,
+          calls: 3,
+          totalUsd: 0.089,
+        },
+      },
     ],
   },
 

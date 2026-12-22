@@ -478,6 +478,31 @@ describe("reducer（纯函数状态机）", () => {
     expect(turnOf(noMs).elapsedMs).toBeUndefined();
   });
 
+  it("⭐ done 带 usage 就落到最后一段 turn 上；不带就保持 undefined", () => {
+    const usage = {
+      inputTokens: 15000,
+      outputTokens: 2400,
+      cachedTokens: 9300,
+      calls: 2,
+      totalUsd: 0.0142,
+    };
+    const withUsage = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "delta", turnId: TID, iter: 1, text: "x" },
+      { type: "done", turnId: TID, usage },
+    ]);
+    expect(turnOf(withUsage).usage).toEqual(usage);
+
+    const noUsage = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "delta", turnId: TID, iter: 1, text: "x" },
+      { type: "done", turnId: TID },
+    ]);
+    expect(turnOf(noUsage).usage).toBeUndefined();
+  });
+
   it("事件指向未知 turn 时不炸、不乱改", () => {
     const s = run([
       { type: "turnStart", turnId: TID },

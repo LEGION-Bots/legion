@@ -127,6 +127,9 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
       // 跟实时流 `done.lastFinish` 落到的层级一致 ⇒ 两条路径天然对齐，
       // 不会重演 `endReason` 那次「实时有、刷新没」（见下方那段说明）。
       ...(turn.lastFinish !== undefined ? { lastFinish: turn.lastFinish } : {}),
+      // ⭐ 本轮 token 用量 + 估算费用（#1593）—— 跟 `done.usage` 同一个结构、
+      //    同一个层级（turn 级）⇒ 实时跟刷新后长得一样。
+      ...(turn.usage !== undefined ? { usage: turn.usage } : {}),
     });
     iters.length = 0;
     segStart = -1;

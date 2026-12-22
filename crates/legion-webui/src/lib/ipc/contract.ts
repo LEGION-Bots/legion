@@ -1182,6 +1182,8 @@ export type StoredTurn = {
   endReason?: IterEndReason;
   /** 最后一次模型回复怎么停的（截断 / 被拦截才有值）。`undefined` = 正常 */
   lastFinish?: ReplyFinishKind;
+  /** ⭐ 本轮 token 用量 + 估算费用（#1593）。`undefined` = 没采到 */
+  usage?: TurnUsage;
   /** `endReason = "failed"` 时的错误详情 */
   error?: string;
   /** 详情读回来时是 0（游标只对列表有意义） */
@@ -1389,6 +1391,41 @@ export type AssistantTurn = {
    * 见 `ChatMessage.svelte` 的 `reasonText`。
    */
   lastFinish?: ReplyFinishKind;
+  /**
+   * ⭐ 本轮 token 用量 + 估算费用（#1593）—— turn 级，跟 `elapsedMs` 同层。
+   *
+   * 两个来源（**同一个事实源**：router 旁路账本 `usage_ledger::summarize`）：
+   * - **实时**：`done` 事件带回来
+   * - **历史**：从 `chat_turn.usage_json` 读（同一个结构）
+   *
+   * ⚠️ `undefined` = 没采到（老数据 / 那一轮没走 router）⇒ **不画**，不编 0。
+   */
+  usage?: TurnUsage;
+};
+
+/**
+ * ⭐ 一轮的 token 用量汇总（#1593）—— 对应 Rust 的 `TurnUsage`。
+ *
+ * ⚠️ 三个「不知道」要保持 `undefined`，不能压成 0：
+ * - `cachedTokens` 缺席 = 有一条记录的 provider 没说缓存命中（**不知道**，不显示命中率）
+ * - `totalUsd` 缺席 = 至少一个真模型在价表里查不到（**不填 0 价**）
+ * - `priceSource` / `priceUpdatedAt` = 算价用的价表哪一档 / 哪一天的价
+ */
+export type TurnUsage = {
+  /** 总输入 token（含缓存命中部分） */
+  inputTokens: number;
+  /** 输出 token */
+  outputTokens: number;
+  /** 其中命中缓存的部分；`undefined` = 不知道 */
+  cachedTokens?: number;
+  /** 这一轮里成功采到 usage 的请求数（iter 数） */
+  calls: number;
+  /** 估算费用（USD）；`undefined` = 有模型查不到价，不算 */
+  totalUsd?: number;
+  /** 价表来源：`fresh` / `cache` / `embedded` */
+  priceSource?: string;
+  /** 价表日期（上游 `updated_at`） */
+  priceUpdatedAt?: string;
 };
 
 /**
@@ -4822,6 +4859,12 @@ type AgentStreamPayload =
        * 跟 `iterDone.endReason` 是**两个维度**，见 {@link AssistantTurn.lastFinish}。
        */
       lastFinish?: ReplyFinishKind;
+      /**
+       * ⭐ 本轮 token 用量 + 估算费用（#1593）。
+       *
+       * ⚠️ 缺席 = 没采到（老数据 / 那一轮没走 router）—— 展示层**不画**。
+       */
+      usage?: TurnUsage;
     }
   /**
    * 一轮失败 —— 对应上游 `Error`。
