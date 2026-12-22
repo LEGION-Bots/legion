@@ -551,9 +551,13 @@ describe("#146 ① —— openLinkDecision（ui/open-link 只放 https）", () =
   });
 });
 
-describe("#146 ① —— onopenlink：拒的时候不 window.open，回 {isError:true}", () => {
+describe("#146 ① —— onopenlink：拒绝回 isError，放行走 openWithDefault（#1721）", () => {
   const noStyles = {} as McpUiStyles;
   const conn: ServerConnection = { id: "demo", tools: [], toolVisibility: {}, uiTools: [] };
+
+  beforeEach(() => {
+    h.call.mockReset();
+  });
 
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -578,11 +582,13 @@ describe("#146 ① —— onopenlink：拒的时候不 window.open，回 {isErro
     expect(r2).toEqual({ isError: true });
     expect(opened).toEqual([]);
     expect(events.some((e) => e.type === "open-link")).toBe(false);
+    // 拒绝分支不碰 openWithDefault（不放行就不该打开）
+    expect(h.call).not.toHaveBeenCalled();
     // 拒了要留痕（日志里能看见理由）
     expect(events.some((e) => e.type === "log" && e.text.includes("拒绝打开链接"))).toBe(true);
   });
 
-  it("https 链接照旧开，并 emit open-link", async () => {
+  it("⭐ https 放行 ⇒ 走 openWithDefault 交给系统浏览器，不再 window.open（#1721）", async () => {
     const opened: string[] = [];
     vi.stubGlobal("window", {
       open: (u: unknown) => {
@@ -593,10 +599,14 @@ describe("#146 ① —— onopenlink：拒的时候不 window.open，回 {isErro
     const events: HostEvent[] = [];
     const bridge = createBridge(conn, (e) => events.push(e), "1.0.0", "dock", noStyles);
 
-    const r = await bridge.onopenlink!({ url: "https://github.com/excalidraw/excalidraw" }, {} as never);
+    const url = "https://github.com/excalidraw/excalidraw";
+    const r = await bridge.onopenlink!({ url }, {} as never);
 
     expect(r).toEqual({});
-    expect(opened).toEqual(["https://github.com/excalidraw/excalidraw"]);
+    // 核心判据：交给系统浏览器（Tauri WebView 里 window.open("_blank") 点了没反应）
+    expect(h.call).toHaveBeenCalledWith("openWithDefault", { path: url });
+    // window.open 不再被调用 —— 这条把「假绿」钉死
+    expect(opened).toEqual([]);
     expect(events.some((e) => e.type === "open-link")).toBe(true);
   });
 });
