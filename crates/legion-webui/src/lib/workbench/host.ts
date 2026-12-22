@@ -907,8 +907,13 @@ export function createBridge(
 
   bridge.onopenlink = async ({ url }) => {
     // ⭐ #146 ①：View 传什么就开什么 ⇒ 任何工作台都能把用户的浏览器引到任处。
-    //    判据在 [`openLinkDecision`]；拒的时候不 `window.open`，回 SDK 的
-    //    `{ isError: true }`（McpUiOpenLinkResult）。
+    //    判据在 [`openLinkDecision`]；拒的时候回 SDK 的 `{ isError: true }`
+    //    （McpUiOpenLinkResult）。
+    //
+    // ⚠️ 放行时用 `openWithDefault` 交给系统浏览器（#1721），不用 `window.open`：
+    //    Tauri WebView 里 `_blank` 不转给系统浏览器，点了没反应（真包两平台复现，
+    //    见 ServerDetail.svelte 的同一条注释）。`window.open` 无论成没成都 return {}，
+    //    会静默失败 —— App 侧只看到 `open-link-result: {}` 却什么都没打开。
     const d = openLinkDecision(url);
     if (!d.ok) {
       const brief = url.length > 120 ? `${url.slice(0, 120)}…` : url;
@@ -916,7 +921,7 @@ export function createBridge(
       return { isError: true };
     }
     emit({ type: "open-link", url });
-    window.open(url, "_blank", "noopener,noreferrer");
+    await ipc.call("openWithDefault", { path: url });
     return {};
   };
 
