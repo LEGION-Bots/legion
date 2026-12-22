@@ -481,6 +481,11 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return `【MOCK】你好，${name || "匿名"}！这是假后端返回的，没有碰 Rust。`;
   },
+  /** 深链队列（mock）—— 见 `mockDeepLink`（CDP: `__MOCK_DEEPLINK__.push(...)`） */
+  deepLinkTake: async () => {
+    await maybeDelay();
+    return mockDeepLink.take();
+  },
   getVersion: async () => {
     await maybeDelay();
     return APP_VERSION;
@@ -3996,6 +4001,23 @@ class MockBus {
 }
 
 export const mockBus = new MockBus();
+
+/**
+ * mock 的深链队列（快通道 / CDP 验深链用）—— 模拟 Rust 的 `DeepLinkQueue`。
+ *
+ * 用法（CDP）：`__MOCK_DEEPLINK__.push("legion://mcp/install?json=...")`
+ * 行为跟 Rust 一样：入队 + emit `deeplink:changed`；`deepLinkTake` 一次取空（drain-once）。
+ */
+export const mockDeepLink = {
+  pending: [] as string[],
+  push(url: string) {
+    this.pending.push(url);
+    mockBus.emit("deeplink:changed", null);
+  },
+  take(): string[] {
+    return this.pending.splice(0);
+  },
+};
 
 /**
  * 假数据适配器。可传 overrides 临时替换某条命令的返回，方便调 UI 边界态

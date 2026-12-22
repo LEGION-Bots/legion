@@ -22,6 +22,7 @@
  */
 
 import type { HubEntry } from "./hub/types";
+import type { McpInstallDraft } from "$lib/deeplink/parse";
 import { nextPageQuery, nextRegistryId, searchEntries } from "./model";
 import { FakeHubSource } from "./hub/fake-source";
 import { dgcRegistryUrl, OfficialRegistrySource } from "./hub/official-source";
@@ -71,6 +72,14 @@ import {
 export type InstallTarget =
   | { kind: "hub"; entry: HubEntry }
   | { kind: "custom" }
+  /**
+   * ⭐ **从 `legion://mcp/install?...` 深链进来**（2026-12-22）—— `draft` 是链接里带的预填
+   * （JSON 文本 / 远程 url + name）。
+   *
+   * ⚠️ **只是预填**：要人按「安装」才落盘。深链任何网页都能发，
+   * 自动提交 = 任意网页能让 legion 跑一条命令。
+   */
+  | { kind: "link"; draft: McpInstallDraft }
   /**
    * ⭐ **改一份已有的**（#798「设置」）—— 复用同一个对话框。
    *
@@ -1128,6 +1137,19 @@ function createMcpStore() {
     installTarget = { kind: "custom" };
   }
 
+  /**
+   * ⭐ **从 `legion://` 深链打开安装对话框（预填）**（2026-12-22）。
+   *
+   * - 切回 hub 视图、清掉下钻目标：用户点了一条链接，看到的应该是「发现页 + 安装对话框」
+   *   （停在产品页底下会看不见对话框从哪儿冒出来）。
+   * - ⚠️ **不调 `install()`**：只设 `installTarget`，提交按钮仍在用户手里。
+   */
+  function openInstallFromLink(draft: McpInstallDraft) {
+    detailTarget = null;
+    setView("hub");
+    installTarget = { kind: "link", draft };
+  }
+
   function closeInstall() {
     installTarget = null;
   }
@@ -1472,6 +1494,7 @@ function createMcpStore() {
     closeDetail,
     openInstall,
     openCustomInstall,
+    openInstallFromLink,
     closeInstall,
     install,
     openEdit,

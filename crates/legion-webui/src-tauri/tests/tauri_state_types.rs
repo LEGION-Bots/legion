@@ -64,6 +64,7 @@ const MANAGED: &[&str] = &[
     "UpdateState",         // 更新器手上那一次更新（检查 → 下载 → 装，三段同一个版本）
     "PreviewNavAllowlist", // MCP hub 预览的动态放行集合（守卫 + 两条 IPC 命令共用）
     "WebhookState",        // webhook 接收端（config + 跑着的 listener，设置页三条命令共用）
+    "DeepLinkQueue",       // `legion://` 深链队列（deeplink.rs；`deep_link_take` 取走）
 ];
 
 fn src_dir() -> PathBuf {

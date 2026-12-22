@@ -60,7 +60,19 @@ tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"]
 #    ⚠️ 注册顺序在 main.rs 里必须是所有 plugin 的第一个（见那处注释）。
 #    ⚠️ 新增下载：这个 crate 之前不在依赖图里。文档 MSRV 说法不一（1.90/1.94），
 #       本机与 CI 都是 1.99.0，满足。
-tauri-plugin-single-instance = "2"
+#    ⭐ `deep-link` feature（2026-12-22）：第二个实例的 argv 在回调**之前**先转给
+#       `tauri-plugin-deep-link` → 第一个实例的 `on_open_url` 收到 `legion://...`。
+#       不开这个 feature 的话，被拦下的那个进程带来的 URL **直接丢掉**（回调只看得到 args，
+#       而我们的回调只 reveal 窗口）。
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# ⭐ **`legion://` 深链**（2026-12-22）—— 把本应用注册成 `legion://` 的默认处理器，
+#    像 vscode 的 `vscode://` 一样从浏览器/文档里点链接跳进来。
+#    - 协议名在 `tauri.conf.json` 的 `plugins.deep-link.desktop.schemes` 里声明
+#      （静态 config 是插件认识 scheme 的唯一来源：`get_current` 也按它校验 argv）。
+#    - Windows / Linux 的写入注册表（HKCU\Software\Classes\legion）+ .desktop 由
+#      `deeplink::setup` 里 `register_all()` 在 release 构建启动时做（见 deeplink.rs 的判据）。
+#    - macOS 走 Info.plist 的 CFBundleURLTypes（插件 build.rs 只管 mobile，桌面这格要自己写）。
+tauri-plugin-deep-link = "2"
 # ⭐ **用系统默认程序**打开文件/链接。
 #
 # 跟 `legion_core::browser::open`（`open_external` 命令）**语义不同，别混用**：

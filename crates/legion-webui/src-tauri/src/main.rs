@@ -2689,6 +2689,8 @@ pub(crate) fn resolve_provider_sources(
     out
 }
 
+/// ⭐ `legion://` 深链（2026-12-22）—— 系统 URL protocol 注册 + URL 队列（给前端 `deep_link_take` 取）。
+mod deeplink;
 /// ⭐ 授信名单的 IPC 转发（#1283）—— 投影 / 打标都在 `legion_mail::trust`，壳里只转。
 mod mail_contact_cmds;
 /// ⭐ **平台模型清单的刷新**（#612）—— 拿 JWT 拉 `available-models`，
@@ -3902,6 +3904,8 @@ fn main() {
     };
 
     let app = builder
+        // ⭐ `legion://` 深链（2026-12-22）—— 必须排在 single-instance **之后**（它要求自己是第一个 plugin）。
+        .plugin(tauri_plugin_deep_link::init())
         /*
          * ⭐⭐ **关窗也要确认**（2026-11-11 用户拍板 B）
          *
@@ -3925,6 +3929,10 @@ fn main() {
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(move |app| {
             build_main_window(app)?;
+            // ⭐ `legion://` 深链（2026-12-22）—— 冷启动 URL 入队 + 登记热路径（运行中又来的）
+            //    + （release 构建）把 `legion://` 注册到系统。
+            //    前端 onMount 先 `listen("deeplink:changed")` 再 `deep_link_take` 把队取走。
+            deeplink::setup(app.handle());
             // ⭐ 系统通知点击回调（2026-12-21）—— 必须在发通知之前注册，
             //    插件规定「监听器建立之前发出的通知不报告点击」。
             notification_cmds::register_click_handler(app.handle());
@@ -4069,6 +4077,8 @@ fn main() {
         .manage(logging_bridge::SessionId(session.clone()))
         // ⭐ 更新器手上那一次更新（检查到 → 下载 → 装，三段要同一个版本）
         .manage(update_cmds::UpdateState::default())
+        // ⭐ `legion://` 深链队列（2026-12-22）—— 命令 `deep_link_take` 的 State，类型名在白名单里登记（tauri_state_types.rs）
+        .manage(deeplink::DeepLinkQueue::default())
         // ⭐ MCP hub 预览的动态放行集合（守卫 + 两条 IPC 命令共用同一个 Arc）
         .manage(preview_nav::PreviewNavAllowlist::default())
         .invoke_handler(tauri::generate_handler![
@@ -4340,7 +4350,9 @@ fn main() {
             update_cmds::update_relaunch,
             // ⭐ MCP hub 预览的动态临时放行（挂 iframe 前注册 / 离开时注销）
             preview_nav::allow_preview_nav,
-            preview_nav::unallow_preview_nav
+            preview_nav::unallow_preview_nav,
+            // ⭐ `legion://` 深链（2026-12-22）—— 前端 listen 之后取一次（drain-once）
+            deeplink::deep_link_take
         ])
         .build(app_ctx)
         .expect("error while building tauri application");

@@ -98,6 +98,7 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { modelsStore } from "$lib/models/store.svelte";
   import { mcpStore } from "$lib/mcp/store.svelte";
   import type { McpServerView } from "$lib/ipc/contract";
+  import { parseDeepLink } from "$lib/deeplink/parse";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
@@ -831,6 +832,59 @@ const drafts = createDraftStore();
     }).then((unlisten) => {
       if (disposed) unlisten();
       else off = unlisten;
+    });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  });
+
+  /**
+   * ⭐ **`legion://` 深链**（2026-12-22）—— 把 Rust `DeepLinkQueue` 里的 URL 取出来逐条路由。
+   *
+   * 现在只认一种：`legion://mcp/install?...` → 切到 MCP hub + 打开安装对话框**预填**。
+   *
+   * ⚠️ **只预填，不自动安装** —— 链接任何网页都能发，stdio 安装会执行命令；
+   * 提交按钮在用户手里（`openInstallFromLink` 只设 `installTarget`）。
+   * ⚠️ 认不出的 URL（`legion://ask` 之类）静默忽略。
+   */
+  async function drainDeepLinks(): Promise<void> {
+    let urls: string[];
+    try {
+      urls = await ipc.call("deepLinkTake", {});
+    } catch (e) {
+      console.warn("[deeplink] 取深链队列失败", e);
+      return;
+    }
+    for (const raw of urls) {
+      const action = parseDeepLink(raw);
+      if (!action) continue;
+      if (action.kind === "mcp-install") {
+        shell.closeSettings();
+        shell.selectNav("mcp");
+        mcpStore.openInstallFromLink(action.draft);
+      }
+    }
+  }
+
+  /**
+   * ⭐ 接 `legion://` 深链（2026-12-22）。
+   *
+   * ⚠️ **先 `listen` 成功再取队列**：中间到的 URL 留在队列里，下一次 drain 取走
+   * （Rust 侧 drain-once，不丢不重）。冷启动那条 URL 就在第一次 drain 里。
+   */
+  onMount(() => {
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void ipc.listen("deeplink:changed", () => {
+      if (!disposed) void drainDeepLinks();
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+        return;
+      }
+      off = unlisten;
+      void drainDeepLinks();
     });
     return () => {
       disposed = true;

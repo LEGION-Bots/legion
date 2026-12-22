@@ -9,5 +9,21 @@
 	<string>legion 需要访问麦克风，用于长按说话的语音输入。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>legion 可能需要访问摄像头，用于视频输入功能。</string>
+	<!-- 2026-12-22：`legion://` 系统 URL 协议（deep link）。
+	     Windows/Linux 走 tauri-plugin-deep-link 的运行时注册；macOS 只能在
+	     Info.plist 里声明（插件的 build.rs 只管 mobile 的 CFBundleURLTypes）。
+	     ⚠️ 仅声明，未在 macOS 真机验过。合法 scheme 的唯一来源仍是
+	     tauri.conf.json 的 plugins.deep-link.desktop.schemes 。 -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.legion.desktop</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>legion</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

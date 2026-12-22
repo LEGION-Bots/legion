@@ -4632,6 +4632,20 @@ export interface Commands {
     args: Record<string, never>;
     result: WebhookStatus;
   };
+
+  /**
+   * ⭐ **取走攒着的 `legion://` 深链**（2026-12-22）。
+   *
+   * Rust 侧 `DeepLinkQueue` 是 drain-once（调一次返回并清空）。
+   * 前端在 `listen("deeplink:changed")` 之后调一次 —— 冷启动那条 URL 就在里面。
+   *
+   * ⚠️ 返回的是**原始 URL 字符串**；解析/路由在 `lib/deeplink/parse.ts`（纯函数、有单测）。
+   * ⚠️ 链接只能**预填安装对话框**，绝不自动提交（见 `openInstallFromLink`）。
+   */
+  deepLinkTake: {
+    args: Record<string, never>;
+    result: string[];
+  };
 }
 
 // ---------- 事件流 ----------
@@ -4920,6 +4934,16 @@ export interface Events {
    * ⚠️ 事件名两边各写一次：Rust 常量 + 这里。拼错了 Rust 编译不报错、前端收不到（静默）。
    */
   "notification:goto-agent": string;
+
+  /**
+   * ⭐ **来了一条 `legion://` 深链**（2026-12-22）。
+   *
+   * 载荷是 `null` —— 它只是「队列里有东西了，来 `deep_link_take` 取」的信号；
+   * Rust 的 `DeepLinkQueue`（drain-once）才是唯一事实源。
+   *
+   * 事件名两边各写一次：Rust `deeplink::CHANGED_EVENT` + 这里。拼错了前端收不到（静默）。
+   */
+  "deeplink:changed": null;
 
   /**
    * ⭐ **下载进度**（#700 S4b）—— `update_download` 期间推，**已节流到 200ms**。
