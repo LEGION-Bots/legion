@@ -525,7 +525,7 @@ impl ToolDescriptor {
 /// 值是 **`"{agent_id}#{turn_id}"`**（`host.rs` 的 `Mid`）——
 /// 上游的 `turn_id` 是**实例内**自增，不全局唯一，所以必须拼上 agent 身份。
 /// 前端只要「同一轮的所有事件 turnId 相同」这一个性质。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 // ⚠️⚠️ **两个 rename_all 缺一不可**（2026-10-24 实测踩过）：
 //
 //   `rename_all`         → 只改变**变体名**（`ToolCall` → `toolCall`）
@@ -626,6 +626,12 @@ pub enum AgentEvent {
         /// （2026-10-31 在 `endReason` 上踩过一模一样的坑，见 `history.test.ts`）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_finish: Option<crate::domain::chat::ReplyFinish>,
+        /// 本轮 token 用量 + 估算费用（turn 级，跟 `elapsedMs` 同层）。
+        ///
+        /// ⚠️ 数据来源：router 旁路账本（`usage_ledger::summarize`）—— 按 `agent_id` + 本轮
+        /// 起点汇总。缺席 = 这一轮没采到 usage（或老历史）⇒ 前端**不画**，不编 0。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::local_server::usage_ledger::TurnUsage>,
     },
     /// 出错了（内核失败 / LLM 报错 / panic）
     Error { turn_id: String, detail: String },

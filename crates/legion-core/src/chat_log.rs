@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// 审计列表里 `args_preview` 最多留多少**字节**。
 ///
@@ -437,6 +437,14 @@ UPDATE chat_message
           WHERE c.call_id IS NULL);
 ";
 
+/// v8：本轮 token 用量 + 估算费用（#1593）。
+///
+/// JSON 存 [`crate::local_server::usage_ledger::TurnUsage`]（camelCase）。
+/// ⚠️ 不加 `DEFAULT` —— `NULL` = 没采到（老数据 / 那一轮没走 router），不编 0。
+const V8: &str = "
+ALTER TABLE chat_turn ADD COLUMN usage_json TEXT;
+";
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V1),
     (2, V2),
@@ -445,6 +453,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, V5),
     (6, V6),
     (7, V7),
+    (8, V8),
 ];
 
 /// 建表（幂等，每次启动都可以无条件调）。
@@ -461,6 +470,7 @@ pub fn migrate(db: &Db) -> Result<(), DbError> {
 fn row_to_turn_head(r: &Row) -> rusqlite::Result<TurnHead> {
     let end_reason: Option<String> = r.get("end_reason")?;
     let last_finish: Option<String> = r.get("last_finish")?;
+    let usage_json: Option<String> = r.get("usage_json")?;
     Ok(TurnHead {
         seq: r.get("seq")?,
         id: r.get("id")?,
@@ -470,6 +480,14 @@ fn row_to_turn_head(r: &Row) -> rusqlite::Result<TurnHead> {
         end_reason: end_reason.as_deref().and_then(ChatTurnEnd::parse),
         last_finish: last_finish.as_deref().and_then(ReplyFinish::parse),
         error: r.get("error")?,
+        // ⚠️ 跟 `parts` / `reasoning` 同一条约定：JSON 列坏了**报错不吞**
+        //    （吞掉就是把「存坏了」伪装成「没这个数据」）。
+        usage: match usage_json.as_deref() {
+            None => None,
+            Some(s) => {
+                Some(serde_json::from_str(s).map_err(|e| json_err("usage_json", &e.to_string()))?)
+            }
+        },
     })
 }
 
@@ -482,6 +500,7 @@ struct TurnHead {
     end_reason: Option<ChatTurnEnd>,
     last_finish: Option<ReplyFinish>,
     error: Option<String>,
+    usage: Option<crate::local_server::usage_ledger::TurnUsage>,
 }
 
 /// 库里的 JSON 列解析失败 —— 报错不吞（吞掉就是把「存坏了」伪装成「没这个数据」）。
@@ -577,7 +596,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
     db.with(|conn| {
         let head = conn
             .query_row(
-                "SELECT seq, id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error
+                "SELECT seq, id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error, usage_json
                  FROM chat_turn WHERE id = ?1",
                 [id],
                 row_to_turn_head,
@@ -605,6 +624,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
             end_reason: head.end_reason,
             last_finish: head.last_finish,
             error: head.error,
+            usage: head.usage,
             messages,
             // 单查也有 seq —— 填上，别让它变成「假 0游标」
             seq: Some(head.seq),
@@ -783,7 +803,7 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
         // ── ① 先拿这一页的轮头 ──
         let (where_sql, binds) = turn_where(agent_id, q, limit);
         let head_sql = format!(
-            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.last_finish, t.error
+            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.last_finish, t.error, t.usage_json
                FROM chat_turn t{where_sql}"
         );
         let mut stmt = conn.prepare(&head_sql)?;
@@ -838,6 +858,7 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
                 end_reason: h.end_reason,
                 last_finish: h.last_finish,
                 error: h.error,
+                usage: h.usage,
                 // 没有消息的轮（异常的）给空数组，不塞假数据
                 messages: by_turn.remove(&h.seq).unwrap_or_default(),
                 // ⚠️⚠️ **必须搬**（2026-11-08 真 bug）：
@@ -964,8 +985,8 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
         let tx = conn.unchecked_transaction()?;
 
         tx.execute(
-            "INSERT INTO chat_turn (id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO chat_turn (id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error, usage_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 turn.id,
                 turn.agent_id,
@@ -974,6 +995,9 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
                 turn.end_reason.map(|e| e.as_str()),
                 turn.last_finish.map(|f| f.as_str()),
                 turn.error,
+                turn.usage
+                    .as_ref()
+                    .and_then(|u| serde_json::to_string(u).ok()),
             ],
         )?;
 
@@ -3114,6 +3138,7 @@ mod tests {
 
     fn turn(id: &str, agent: &str, started: &str) -> ChatTurn {
         ChatTurn {
+            usage: None,
             id: id.into(),
             agent_id: agent.into(),
             started_at: started.into(),
@@ -3182,6 +3207,44 @@ mod tests {
         // ⚠️ 负向对照：三条 role 完全一样，只有 origin 不同 ——
         //    能分得开才说明这一列真的存进去、真的读出来了。
         assert!(got.messages.iter().all(|m| m.role == ChatRole::User));
+    }
+
+    /// ⭐ 本轮 usage 往返（v8 `usage_json`）：存进去读出来是同一份；
+    /// 没采到（None）就是 NULL ⇒ 读回 None（不编 0）。
+    ///
+    /// 两条读路径都验（`get_turn` 单查 + `list_turns_full` 一页）——
+    /// 漏一条就是「详情看得到、刷新列表没了」。
+    #[test]
+    fn usage_json_roundtrip_and_none() {
+        let db = fresh();
+        let u = crate::local_server::usage_ledger::TurnUsage {
+            input_tokens: 15000,
+            output_tokens: 2400,
+            cached_tokens: Some(9300),
+            calls: 2,
+            total_usd: Some(0.0142),
+            price_source: Some("embedded".into()),
+            price_updated_at: Some("2026-12-21".into()),
+        };
+        let mut t = turn("t1#usage", "t1", "2026-12-22T10:00:00Z");
+        t.usage = Some(u.clone());
+        append_turn(&db, &t).unwrap();
+
+        let got = get_turn(&db, "t1#usage").unwrap().expect("刚写的该读得到");
+        assert_eq!(got.usage, Some(u.clone()), "get_turn 要读回同一份 usage");
+
+        let page = list_turns_full(&db, "t1", &TurnQuery::default()).unwrap();
+        let hit = page
+            .iter()
+            .find(|x| x.id == "t1#usage")
+            .expect("在列表页里");
+        assert_eq!(hit.usage, Some(u), "list_turns_full 也要带 usage");
+
+        // None ⇒ NULL ⇒ 读回 None（不编 0）
+        let t2 = turn("t1#usage-none", "t1", "2026-12-22T10:01:00Z");
+        append_turn(&db, &t2).unwrap();
+        let got2 = get_turn(&db, "t1#usage-none").unwrap().unwrap();
+        assert_eq!(got2.usage, None);
     }
 
     /// ⭐ 老库升级：v3 的表既没有 `origin` 也没有 `last_finish`，
@@ -3316,6 +3379,7 @@ mod tests {
         assert!(got.seq.is_some(), "读回来的轮必须有 seq（翻页游标）");
         assert_eq!(
             ChatTurn {
+                usage: None,
                 seq: None,
                 ..got.clone()
             },
@@ -4904,6 +4968,7 @@ mod tests {
         append_turn(
             db,
             &ChatTurn {
+                usage: None,
                 id: turn_id.into(),
                 agent_id: "t1".into(),
                 started_at: "2026-11-19T01:00:00.000Z".into(),
@@ -5075,6 +5140,7 @@ mod turn_query_tests {
     fn seed(db: &Db, id: &str, started: &str, user: &str, reply: &str) {
         let agent = id.split('#').next().unwrap_or("t1");
         let t = ChatTurn {
+            usage: None,
             id: id.into(),
             agent_id: agent.into(),
             started_at: started.into(),
@@ -5343,6 +5409,7 @@ mod list_turns_full_tests {
     fn seed(db: &Db, id: &str, started: &str, msgs: Vec<ChatMessage>) {
         let agent = id.split('#').next().unwrap_or("t1");
         let t = ChatTurn {
+            usage: None,
             id: id.into(),
             agent_id: agent.into(),
             started_at: started.into(),
@@ -5724,6 +5791,7 @@ mod dump_day_tests {
         append_turn(
             db,
             &ChatTurn {
+                usage: None,
                 id: turn_id.into(),
                 agent_id: agent.into(),
                 started_at: at.into(),
@@ -5998,6 +6066,7 @@ mod chat_dump_tests {
         append_turn(
             db,
             &ChatTurn {
+                usage: None,
                 id: turn_id.into(),
                 agent_id: agent.into(),
                 started_at: at.into(),
@@ -6140,6 +6209,7 @@ mod chat_dump_tests {
         append_turn(
             &db,
             &ChatTurn {
+                usage: None,
                 id: "t1#1".into(),
                 agent_id: "t1".into(),
                 started_at: "2026-11-19T01:00:00.000Z".into(),
@@ -6182,6 +6252,7 @@ mod chat_dump_tests {
         append_turn(
             &db,
             &ChatTurn {
+                usage: None,
                 id: "t1#1".into(),
                 agent_id: "t1".into(),
                 started_at: "2026-11-19T01:00:00.000Z".into(),
@@ -6246,6 +6317,7 @@ mod chat_dump_tests {
         append_turn(
             &db,
             &ChatTurn {
+                usage: None,
                 id: "t1#1".into(),
                 agent_id: "t1".into(),
                 started_at: "2026-11-19T01:00:00.000Z".into(),
@@ -6411,6 +6483,7 @@ mod tool_ttl_tests {
     /// 造一轮：user 提问 → assistant 声明调 `read` → tool 返回结果。
     fn turn_with_tool(id: &str, agent: &str, started: &str, call_id: &str) -> ChatTurn {
         ChatTurn {
+            usage: None,
             id: id.into(),
             agent_id: agent.into(),
             started_at: started.into(),
@@ -6798,6 +6871,7 @@ mod tool_ttl_tests {
         // ⚠️ 不用 `tests::turn()` / `tests::msg()` —— 那两个 helper 在另一个 mod 里
         //    （`mod tests`），从 `tool_ttl_tests` 里看不见。自足构造更稳。
         ChatTurn {
+            usage: None,
             id: id.into(),
             agent_id: "a1".into(),
             started_at: "2026-11-20T10:00:00Z".into(),

@@ -1822,6 +1822,11 @@ pub struct TurnDto {
     pub last_finish: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// ⭐ 本轮 token 用量 + 估算费用（#1593）—— turn 级，跟 `elapsedMs` 同层。
+    ///
+    /// ⚠️ `None` = 没采到（老数据 / 那一轮没走 router）⇒ 不画，不编 0。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<legion_core::local_server::usage_ledger::TurnUsage>,
     pub cursor: i64,
     pub messages: Vec<StoredMessageDto>,
 }
@@ -1924,6 +1929,7 @@ impl From<legion_core::domain::chat::ChatTurn> for TurnDto {
             end_reason: t.end_reason.map(|e| e.as_str().to_string()),
             last_finish: t.last_finish.map(|f| f.as_str().to_string()),
             error: t.error,
+            usage: t.usage,
             // ⚠️⚠️ **这里不能写死 0**（2026-11-08 真 bug）
             //
             // 原来的注释是「详情读回来时没有游标概念，填 0 表示不适用」——
@@ -3344,6 +3350,7 @@ mod serialize_tests {
             turn_id: "adai#1".into(),
             elapsed_ms: None,
             last_finish: None,
+            usage: None,
         };
         let v = with_owner(&e, "adai");
         assert_eq!(v["turnId"], serde_json::json!("adai#1"));
@@ -3455,6 +3462,7 @@ mod serialize_tests {
             elapsed_ms: None,
             end_reason: None,
             error: None,
+            usage: None,
             cursor: 0,
             messages: vec![],
         };
@@ -3478,6 +3486,7 @@ mod serialize_tests {
             elapsed_ms: Some(4200),
             end_reason: Some("failed".into()),
             error: Some("炸了".into()),
+            usage: None,
             cursor: 0,
             messages: vec![],
         };

@@ -746,6 +746,7 @@ mod tests {
         chat_log::append_turn(
             db,
             &ChatTurn {
+                usage: None,
                 id: turn_id.clone(),
                 agent_id: agent.into(),
                 started_at: at.into(),

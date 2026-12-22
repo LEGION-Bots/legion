@@ -36,6 +36,8 @@ pub struct Ctx {
     /// 但一旦有人以为「不配也能跑」就会得到一堆 503。
     /// 所以装配方漏传时要 **warn**（见 `mod.rs::init` 的兄弟函数）。
     pub llm: Option<Arc<super::llm_router::LlmUpstream>>,
+    /// ⭐ 用量账本（#1593）—— router 转发时旁路记一条；`Server` 和宿主 Done 汇总共用同一个。
+    pub usage: Arc<super::usage_ledger::UsageLedger>,
 }
 
 pub(crate) type Q = HashMap<String, String>;

@@ -117,6 +117,12 @@ struct Emitter {
     /// ⚠️ 它是 `Arc<dyn AgentEventSink>`（`Send + Sync`）—— 所以可以**直接**
     /// 从 runtime 的任意线程调到壳里，不需要 channel 转运。
     sink: Arc<dyn AgentEventSink>,
+    /// 本轮 `TurnStart` 的墙钟（epoch ms）—— `Done` 时按它去
+    /// `usage_ledger::summarize` 汇总用量。
+    ///
+    /// ⚠️ 用 `SystemTime`（epoch ms）而不是 `Instant`：账本里记的 `ts_ms` 是
+    /// epoch ms，两边要同一条时间线。
+    turn_started_ms: std::sync::Mutex<Option<u64>>,
     // ⭐ 2026-10-26：这里原来有 `current_turn` / `current_iter` 两个 `AtomicU64` /
     //   `AtomicUsize`，用来「记最近一次 TurnStart / IterStart」，因为当时上游的
     //   `DeltaSink` 和工具事件都不带归属。
@@ -127,11 +133,20 @@ struct Emitter {
     //   ⇒ 删掉的不是「优化空间」，是**一处会静默标错的猜测**。
 }
 
+/// 墙钟 epoch 毫秒（跟 `usage_ledger` 的 `ts_ms` 同一条时间线）。
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 impl Emitter {
     fn new(agent_id: impl Into<String>, sink: Arc<dyn AgentEventSink>) -> Self {
         Self {
             agent_id: agent_id.into(),
             sink,
+            turn_started_ms: std::sync::Mutex::new(None),
         }
     }
 
@@ -191,6 +206,11 @@ impl ides_core::event::EventSink for Emitter {
 
         match event {
             E::TurnStart { turn_id, .. } => {
+                // 记本轮起点（墙钟）—— `Done` 时拿它去账本汇总这一轮的 usage。
+                *self
+                    .turn_started_ms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(now_ms());
                 // ⭐ 纯减法：这里原来有一个 `current_turn.store(turn_id)`。
                 //   现在不记了 —— `ScopedDeltaSink::on_content` 直接把 turn_id 给过来。
                 self.send(LegionEvent::TurnStart {
@@ -429,9 +449,34 @@ impl ides_core::event::EventSink for Emitter {
                     turn_id: self.turn_key(turn_id),
                     elapsed_ms: None,
                     last_finish: crate::translate::finish(last_finish),
+                    // ⭐ router 旁路账本 → 本轮汇总（token + ≈USD）。
+                    //    窗口 = [TurnStart 墙钟, 现在]；按 `agent_tag = legion/<agent>` 精确匹配，
+                    //    refine（`:refine`）不算进来。
+                    //    ⚠️ 没有记录 ⇒ `None`（前端不画），不编 0。
+                    usage: self
+                        .turn_started_ms
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .and_then(|since| {
+                            legion_core::local_server::usage_ledger::global().and_then(|l| {
+                                l.summarize(
+                                    &legion_core::local_server::usage_ledger::agent_tag_for(
+                                        &self.agent_id,
+                                    ),
+                                    since,
+                                )
+                            })
+                        }),
                 });
             }
             E::Error { turn_id, message } => {
+                // 错误也是终点 —— 把起点清掉（不残留）；错误轮次不汇总 usage
+                //（没出结果的请求账本里也没记录）。
+                *self
+                    .turn_started_ms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 self.send(LegionEvent::Error {
                     turn_id: self.turn_key(turn_id),
                     detail: message,

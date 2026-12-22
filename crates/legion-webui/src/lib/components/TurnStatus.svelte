@@ -22,6 +22,7 @@
   import { t } from "$lib/i18n/index.svelte";
   import type { AssistantTurn } from "$lib/ipc/contract";
   import { formatElapsed } from "$lib/chat/format";
+  import { cacheHitPct, formatTokens, formatUsd } from "$lib/chat/usage-format";
 
   let { message, elapsedText, stamp }: {
     message: AssistantTurn;
@@ -53,7 +54,45 @@
    * 老数据可能没 `elapsed_ms` 但有 `at` ⇒ 那时只画时间，不能因为
    * 没了耗时就把整块（连带时间）吞掉。
    */
-  const hasAny = $derived(elapsedText !== undefined || stamp !== undefined);
+  const usage = $derived(message.usage);
+
+  /** 输入 token 文案（格式化好的） */
+  const usageIn = $derived(
+    usage ? t().chat.usageIn.replace("{n}", formatTokens(usage.inputTokens)) : undefined,
+  );
+  /** 输出 token 文案 */
+  const usageOut = $derived(
+    usage ? t().chat.usageOut.replace("{n}", formatTokens(usage.outputTokens)) : undefined,
+  );
+  /** 缓存命中率（不知道就不画） */
+  const usageCache = $derived(
+    usage
+      ? (() => {
+          const pct = cacheHitPct(usage.inputTokens, usage.cachedTokens);
+          return pct === undefined
+            ? undefined
+            : t().chat.usageCached.replace("{n}", String(pct));
+        })()
+      : undefined,
+  );
+  /** 估算费用（未知模型 / 没采到价 ⇒ 不画，不填 0） */
+  const usageCost = $derived(
+    usage && usage.totalUsd !== undefined
+      ? t().chat.usageCost.replace("{usd}", formatUsd(usage.totalUsd))
+      : undefined,
+  );
+  /** hover 提示：价表哪天的 / 哪一档（旧价要能看出来） */
+  const usageTitle = $derived(
+    usage && usage.priceUpdatedAt !== undefined
+      ? t()
+          .chat.usageTitle.replace("{date}", usage.priceUpdatedAt)
+          .replace("{source}", usage.priceSource ?? "")
+      : undefined,
+  );
+
+  const hasAny = $derived(
+    elapsedText !== undefined || stamp !== undefined || usage !== undefined,
+  );
 </script>
 
 {#if hasAny}
@@ -65,6 +104,18 @@
          数据是 `message.at` = `turn.startedAt`，跟同轮的 user 消息**同一个值**。 -->
     {#if stamp !== undefined}
       <span class="item" data-pri="2">{stamp}</span>
+    {/if}
+    <!-- ⭐ 本轮 token 用量 + 估算费用（#1593）—— 跟耗时/时间戳同一行。
+         没有数据就不画（缺席 = 没采到，不编 0）。 -->
+    {#if usage !== undefined}
+      <span class="item" data-pri="3">{usageIn}</span>
+      <span class="item" data-pri="4">{usageOut}</span>
+      {#if usageCache !== undefined}
+        <span class="item" data-pri="5">{usageCache}</span>
+      {/if}
+      {#if usageCost !== undefined}
+        <span class="item" data-pri="6" title={usageTitle}>{usageCost}</span>
+      {/if}
     {/if}
   </div>
 {/if}

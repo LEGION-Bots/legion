@@ -132,6 +132,11 @@ export const en: Messages = {
      * (`records/date.ts`) — the pure function carries no language.
      */
     stamp: "{m}/{d} {hh}:{mm}",
+    usageIn: "in {n}",
+    usageOut: "out {n}",
+    usageCached: "cached {n}%",
+    usageCost: "≈{usd}",
+    usageTitle: "Estimated cost (price table {date} · {source})",
     /* ── message footer actions (#292 / #276) ── */
     copyReply: "Copy markdown body",
     downloadReply: "Download as markdown file",

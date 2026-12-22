@@ -1467,3 +1467,146 @@ fn json_response_is_untouched_by_html_guard() {
 
     srv.stop();
 }
+
+// ─────────────────────── 用量账本（#1593） ───────────────────────
+
+/// 墙钟 epoch ms（跟 `usage_ledger` 的 `ts_ms` 同一条时间线）。
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// ⭐ 流式响应最后一片带 usage ⇒ router 旁路记一条；`summarize` 能汇总出这一轮。
+///
+/// 判据是**端到端**的：探针接上了、`Ctx.usage` 拿到了、record 真的写了、算价能算。
+/// 只测 `UsageProbe` 的单测证明不了「router 这一跳把字节喂给了探针」。
+#[test]
+fn records_usage_from_streaming_response() {
+    let (up_port, _seen) = fake_upstream(|_, s| {
+        let _ = s.write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: text/event-stream\r\n\
+              Transfer-Encoding: chunked\r\n\
+              Connection: close\r\n\r\n",
+        );
+        write_chunk(
+            s,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        );
+        write_chunk(
+            s,
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":600}}}\n\n",
+        );
+        write_chunk(s, "data: [DONE]\n\n");
+        let _ = s.write_all(b"0\r\n\r\n");
+        let _ = s.flush();
+    });
+    let srv = router_server(up_port);
+    // 让逻辑名 `deepseek-flash` 解析成一个**价表里有的**真模型 —— 验证「按真模型查价」这一路。
+    srv.routes().expect("有表").set(
+        "deepseek-flash",
+        ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
+            model: "deepseek-v4-flash".into(),
+            effort: None,
+        },
+    );
+    let tag = "legion/adai-usage-stream-test";
+
+    let body =
+        r#"{"model":"deepseek-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+    let before = now_ms();
+    let mut res = post_completions_with(&srv, Some(INBOUND_TOKEN), body, &[("x-ides-agent", tag)])
+        .expect("请求失败");
+    let _ = res.body_mut().read_to_string().expect("读响应失败");
+
+    let recs: Vec<_> = srv
+        .usage()
+        .records()
+        .into_iter()
+        .filter(|r| r.agent_tag == tag)
+        .collect();
+    assert_eq!(recs.len(), 1, "应当恰好记一条：{recs:?}");
+    assert_eq!(recs[0].real_model, "deepseek-v4-flash");
+    assert_eq!(recs[0].logical_model, "deepseek-flash");
+    assert_eq!(recs[0].provider_id, DEFAULT_PROVIDER_ID);
+    assert_eq!(recs[0].input_tokens, 1000);
+    assert_eq!(recs[0].cached_tokens, Some(600));
+    assert_eq!(recs[0].output_tokens, 20);
+
+    let s = srv.usage().summarize(tag, before).expect("该汇总出这一轮");
+    assert_eq!(s.calls, 1);
+    assert_eq!(s.input_tokens, 1000);
+    assert_eq!(s.output_tokens, 20);
+    assert_eq!(s.cached_tokens, Some(600));
+    assert!(s.total_usd.is_some(), "价表里 deepseek-flash 该查得到");
+
+    // refine（:refine 后缀）不算进这个 agent 的主轮
+    assert!(
+        srv.usage()
+            .summarize(&format!("{tag}:refine"), before)
+            .is_none(),
+        ":refine 不该被算进主轮"
+    );
+
+    srv.stop();
+}
+
+/// 非流式 JSON 响应：顶层 `usage` 也要采到（走另一条解析路）。
+#[test]
+fn records_usage_from_non_streaming_response() {
+    let body_with_usage = r#"{"id":"x","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":500,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0}}}"#;
+    let (up_port, _seen) = fake_upstream(move |_, s| {
+        response_with_ct(s, "200 OK", "application/json", body_with_usage)
+    });
+    let srv = router_server(up_port);
+    let tag = "legion/adai-usage-nonstream-test";
+
+    let req = r#"{"model":"deepseek-flash","messages":[{"role":"user","content":"hi"}]}"#;
+    let mut res = post_completions_with(&srv, Some(INBOUND_TOKEN), req, &[("x-ides-agent", tag)])
+        .expect("请求失败");
+    let _ = res.body_mut().read_to_string().expect("读响应失败");
+
+    let recs: Vec<_> = srv
+        .usage()
+        .records()
+        .into_iter()
+        .filter(|r| r.agent_tag == tag)
+        .collect();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].input_tokens, 500);
+    assert_eq!(recs[0].cached_tokens, Some(0), "明确 0 命中 ⇒ Some(0)");
+    assert_eq!(recs[0].output_tokens, 10);
+
+    srv.stop();
+}
+
+/// 上游没给 usage ⇒ 不记（不编 0）。
+#[test]
+fn no_usage_means_no_record() {
+    let (up_port, _seen) =
+        fake_upstream(|_, s| response_with_ct(s, "200 OK", "application/json", FAKE_BODY));
+    let srv = router_server(up_port);
+    let tag = "legion/adai-usage-none-test";
+
+    let mut res = post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"deepseek-flash","messages":[]}"#,
+        &[("x-ides-agent", tag)],
+    )
+    .expect("请求失败");
+    let _ = res.body_mut().read_to_string().expect("读响应失败");
+
+    let n: usize = srv
+        .usage()
+        .records()
+        .into_iter()
+        .filter(|r| r.agent_tag == tag)
+        .count();
+    assert_eq!(n, 0, "没采到 usage 就不该记（不编 0）");
+
+    srv.stop();
+}

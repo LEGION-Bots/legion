@@ -357,6 +357,7 @@ mod tests {
         append_turn(
             db,
             &ChatTurn {
+                usage: None,
                 id: format!("{agent}#1"),
                 agent_id: agent.into(),
                 started_at: at.into(),

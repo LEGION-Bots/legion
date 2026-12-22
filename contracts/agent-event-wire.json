@@ -79,7 +79,16 @@
       "type": "done",
       "turnId": "adai#1",
       "elapsedMs": 72000,
-      "lastFinish": "length"
+      "lastFinish": "length",
+      "usage": {
+        "inputTokens": 15000,
+        "outputTokens": 2400,
+        "cachedTokens": 9300,
+        "calls": 2,
+        "totalUsd": 0.0142,
+        "priceSource": "embedded",
+        "priceUpdatedAt": "2026-12-21"
+      }
     },
     "error": {
       "type": "error",

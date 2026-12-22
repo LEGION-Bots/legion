@@ -243,6 +243,15 @@ export const zh = {
      *    每条 footer 再重复一遍年份只是噪音。
      */
     stamp: "{m}月{d}日{hh}:{mm}",
+    /** ⭐ 本轮 token 用量（消息 footer，#1593）。`{n}` 是格式化后的数（如 15.2k） */
+    usageIn: "输入 {n}",
+    usageOut: "输出 {n}",
+    /** 缓存命中率（百分比）；`{n}` 是 0~100 的整数 */
+    usageCached: "缓存 {n}%",
+    /** 估算费用（USD，不换汇率）；`{usd}` 已是带 $ 的字符串 */
+    usageCost: "≈{usd}",
+    /** 费用悬浮提示：价表哪天的 / 哪一档 —— 旧价要能看出来 */
+    usageTitle: "估算费用（价表 {date} · {source}）",
 
     /* ── 消息 footer 的动作按钮（#292 / #276）──
        ⚠️ 这些是 `title` / `aria-label` 用的**可读文案**，

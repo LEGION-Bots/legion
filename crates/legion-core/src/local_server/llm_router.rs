@@ -516,6 +516,10 @@ pub fn owns(path: &str) -> bool {
 struct Rewritten {
     body: Vec<u8>,
     provider_id: String,
+    /// 请求体里的逻辑名（`adai` / `deepseek` …）；非 JSON / 没 `model` ⇒ `None`
+    logical_model: Option<String>,
+    /// 解析出的真模型（价表按它查）；没解析到 ⇒ `None`
+    real_model: Option<String>,
 }
 
 fn rewrite_request_body(
@@ -526,6 +530,8 @@ fn rewrite_request_body(
     let dflt = || Rewritten {
         body: body.to_vec(),
         provider_id: up.routes.default_provider().to_string(),
+        logical_model: None,
+        real_model: None,
     };
 
     // ⚠️ 不是 JSON ⇒ 原样转发。现在这个端点的调用方都是 OpenAI 兼容 client，
@@ -577,6 +583,8 @@ fn rewrite_request_body(
         return Ok(Rewritten {
             body: body.to_vec(),
             provider_id: resolved.provider_id,
+            logical_model: Some(logical),
+            real_model: Some(resolved.model),
         });
     }
 
@@ -592,7 +600,7 @@ fn rewrite_request_body(
     //    打一行就是持续噪音（原注释里也写着这条判据）。
     //    真要排查「配了没生效」，现在是看错误信息，不是翻日志。
 
-    v["model"] = serde_json::Value::String(resolved.model);
+    v["model"] = serde_json::Value::String(resolved.model.clone());
 
     match resolved.effort {
         Some(e) => {
@@ -608,6 +616,8 @@ fn rewrite_request_body(
     Ok(Rewritten {
         body: serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()),
         provider_id: resolved.provider_id,
+        logical_model: Some(logical),
+        real_model: Some(resolved.model),
     })
 }
 
@@ -669,9 +679,15 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     //
     // ⚠️ **只改 POST 的 chat/completions**。`/v1/models` 是 GET、没 body，
     //    硬改只会多一个可能错的路径。
+    let mut logical_model: Option<String> = None;
+    let mut real_model: Option<String> = None;
     let (body, provider_id) = if is_post && path.ends_with("/chat/completions") {
         match rewrite_request_body(up, &body) {
-            Ok(r) => (r.body, r.provider_id),
+            Ok(r) => {
+                logical_model = r.logical_model;
+                real_model = r.real_model;
+                (r.body, r.provider_id)
+            }
             // ⚠️⚠️ **400 而不是 503**（#648 改了这里）。
             //
             // 以前是 503，理由是「我们这边还没就绪（模型清单没拉下来）」。
@@ -988,6 +1004,11 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // ── 边读上游边转，**每块 flush** ──
     //
     // ⚠️ 不攒批：上游吐多少就转多少。这是「行为跟现在完全一样」的全部含义。
+    //
+    // ⭐ 用量账本挂在**旁路**：同一片字节另喂一份 `UsageProbe`（只解析 usage，不攒整份 body）。
+    //    它出错静默吞掉，不挡首字节、不改转发字节。
+    let mut probe = super::usage_ledger::UsageProbe::new(&content_type);
+    let mut client_gone = false;
     let mut upstream = res.body_mut().as_reader();
     let mut buf = [0u8; 8192];
     loop {
@@ -1005,8 +1026,34 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         {
             // 客户端断开（用户切走了 / 关了）—— 直接停，不报错。
             // ⚠️ 这跟「上游出错」是两件事，别混淆成 502。
-            return;
+            client_gone = true;
+            break;
         }
+        probe.feed(&buf[..n]);
+    }
+
+    // ── 记账（旁路：采到 usage 才记；没采到就不记，不编 0）──
+    probe.finish();
+    if is_post && path.ends_with("/chat/completions") {
+        if let (Some(u), Some(real)) = (probe.usage(), real_model.as_deref()) {
+            ctx.usage.record(super::usage_ledger::UsageRecord {
+                ts_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                agent_tag: agent_tag.clone().unwrap_or_default(),
+                provider_id: provider_id.clone(),
+                logical_model: logical_model.clone().unwrap_or_default(),
+                real_model: real.to_string(),
+                input_tokens: u.input_tokens,
+                cached_tokens: u.cached_tokens,
+                output_tokens: u.output_tokens,
+            });
+        }
+    }
+
+    if client_gone {
+        return;
     }
 
     // 结束帧

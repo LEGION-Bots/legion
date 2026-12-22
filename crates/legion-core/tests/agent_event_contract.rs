@@ -116,6 +116,15 @@ fn samples() -> Vec<(&'static str, AgentEvent)> {
                 turn_id: "adai#1".into(),
                 elapsed_ms: Some(72000),
                 last_finish: Some(ReplyFinish::Length),
+                usage: Some(legion_core::local_server::usage_ledger::TurnUsage {
+                    input_tokens: 15000,
+                    output_tokens: 2400,
+                    cached_tokens: Some(9300),
+                    calls: 2,
+                    total_usd: Some(0.0142),
+                    price_source: Some("embedded".into()),
+                    price_updated_at: Some("2026-12-21".into()),
+                }),
             },
         ),
         (
@@ -302,6 +311,7 @@ fn done不带正文() {
         turn_id: "m".into(),
         elapsed_ms: None,
         last_finish: None,
+        usage: None,
     });
     assert!(
         done.get("text").is_none(),

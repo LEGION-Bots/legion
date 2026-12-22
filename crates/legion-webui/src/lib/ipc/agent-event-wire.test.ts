@@ -95,7 +95,7 @@ describe("agent 事件线格式（与 contracts/agent-event-wire.json 对齐）"
       // ⚠️ `lastFinish` 是**可选**的（只在这轮被截断/被拦截时才有），
       //    但样本里故意给上 —— 因为「可选字段」最容易被漏掉，样本带一个
       //    才能真正验到这条线路上它存在。
-      done: ["type", "turnId", "elapsedMs", "lastFinish"],
+      done: ["type", "turnId", "elapsedMs", "lastFinish", "usage"],
       error: ["type", "turnId", "detail"],
     };
 

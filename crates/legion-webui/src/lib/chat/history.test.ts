@@ -210,6 +210,28 @@ describe("turnToChatMessages", () => {
     expect(got[1]).toMatchObject({ elapsedMs: 2340 });
   });
 
+  it("⭐ usage 原样透传到 AssistantTurn（刷新后还在）；没采到就不传", () => {
+    const usage = {
+      inputTokens: 15000,
+      outputTokens: 2400,
+      cachedTokens: 9300,
+      calls: 2,
+      totalUsd: 0.0142,
+    };
+    const got = turnToChatMessages(
+      turn({
+        usage,
+        messages: [msg({ role: "user", content: "q" }), msg({ role: "assistant", content: "a" })],
+      }),
+    );
+    expect(got[1]).toMatchObject({ usage });
+
+    const none = turnToChatMessages(
+      turn({ messages: [msg({ role: "user", content: "q" }), msg({ role: "assistant", content: "a" })] }),
+    );
+    expect("usage" in (none[1] as object)).toBe(false);
+  });
+
   it("空的 reasoning 不产生空 thinking part", () => {
     const got = turnToChatMessages(
       turn({
