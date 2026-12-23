@@ -1,4 +1,4 @@
-//! 侧栏底部用量摘要的 IPC（今日 token / 累计估算费用）。
+//! 侧栏底部用量摘要的 IPC（今日 token / 今日估算费用）。
 //!
 //! ## 数据从哪来
 //!
@@ -12,9 +12,9 @@
 
 use legion_core::local_server::usage_ledger;
 
-/// 读一次用量总览（本地日今日 token + 全历史累计估算 USD）。
+/// 读一次用量总览（本地日今日 token + **今日**估算 USD）。
 ///
-/// 不发网络；只读内存里的累计 + 当前价表。
+/// 不发网络；只读内存里的当日汇总 + 当前价表。
 #[tauri::command]
 pub fn get_usage_stats() -> Result<usage_ledger::UsageStats, String> {
     let ledger = usage_ledger::global()

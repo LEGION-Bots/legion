@@ -985,18 +985,18 @@ export const zh = {
   },
 
   /**
-   * ⭐ 侧栏底部的用量摘要（今日 token / 累计估算 USD）—— 替代账号名，分享截图不泄露账号。
+   * ⭐ 侧栏底部的用量摘要（今日 token / 今日估算 USD）—— 替代账号名，分享截图不泄露账号。
    * 数据源：`usage_ledger::stats`（router 旁路账本，含 refine）。
+   * ⚠️ 两行都只讲**今天**；历史累计不再展示（用户在乎今天用量）。
    */
   usage: {
     /** 还没读到 / 读失败（不是 0） */
     noData: "—",
     today: "今日 {n} tokens",
-    costApprox: "累计估算 ≈ {usd}",
-    costAtLeast: "累计估算 ≥ {usd}",
+    costApprox: "今日估算 ≈ {usd}",
+    costAtLeast: "今日估算 ≥ {usd}",
     todayDetail: "今日 {calls} 次请求 · 输入 {in}（缓存 {cached}）/ 输出 {out}",
     todayDetailNoCache: "今日 {calls} 次请求 · 输入 {in} / 输出 {out}",
-    totalDetail: "累计 {total} tokens",
     unpricedHint: "另有 {n} 个模型查不到价，估算只是下限",
     priceHint: "价表 {date}（{source}）",
   },

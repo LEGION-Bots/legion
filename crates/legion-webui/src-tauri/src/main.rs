@@ -2546,7 +2546,7 @@ mod telemetry_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
 mod tts_cmds;
-/// ⭐ 侧栏底部用量摘要（今日 token / 累计估算 USD）—— 只转发 core 的账本。
+/// ⭐ 侧栏底部用量摘要（今日 token / 今日估算 USD）—— 只转发 core 的账本。
 mod usage_cmds;
 // ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
 mod schedule_notifier;
