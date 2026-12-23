@@ -395,8 +395,17 @@ async fn judge4_status_still_reports_real_blank_after_birth() {
     //    原来写死「13 天前出生」的版本不再落在这条判据上 ——
     //    30 天窗口里，13 天前出生 ⇒ 前面 16 天是出生前。
     //    所以这里跟 `STATUS_DAYS` 走，不再写死天数。
-    seed_one(&store, "出生那天的记忆", now() - (STATUS_DAYS - 1) * DAY);
-    seed_one(&store, "今天的记忆", now() - 60_000);
+    // ⚠️ 只取一次：两次 now() 之间若跨过午夜，两个种子会差一天
+    let now = now();
+    // ⚠️ 「今天」的种子不能用 `now() - 60_000`（#1687）：00:00:00–00:00:59 那一分钟里
+    //    它落在**昨天**（UTC runner 上就是 UTC 午夜后 1 分钟），今天那格变空 ⇒
+    //    空白段少一天（连续 27 天而不是 28）⇒ 这条测试必红。
+    //    取「今天已过去那段的正中间」：既不在未来，也不会跨到昨天
+    //    （00:00:00.x 那一瞬 `now == today_start`，取它自己也仍在今天）。
+    //    写法照同文件 `judge8_chart_distinguishes_three_kinds_of_zero` 的成例。
+    let today_start = local_day_start(now);
+    seed_one(&store, "出生那天的记忆", now - (STATUS_DAYS - 1) * DAY);
+    seed_one(&store, "今天的记忆", today_start + (now - today_start) / 2);
 
     let view = LegionMemoryView::new(store);
     let tool = LegionMemoryStatusTool::new(view);
@@ -564,9 +573,15 @@ async fn fix516_lived_days_is_not_window_length() {
 #[tokio::test]
 async fn fix516_no_extra_backtrack_when_head_has_memory() {
     let store = Arc::new(InMemoryStore::new());
+    // ⚠️ 只取一次：两次 now() 之间若跨过午夜，两个种子会差一天
+    let now = now();
     // 窗口首日就有一条 —— 空白看得见头，不该扩窗
-    seed_one(&store, "窗口首日的记忆", now() - (STATUS_DAYS - 1) * DAY);
-    seed_one(&store, "今天的记忆", now() - 60_000);
+    // ⚠️ 「今天」的种子不能用 `now() - 60_000`（#1687）：00:00:00–00:00:59 那一分钟里
+    //    它落在昨天 ⇒ 空白段少一天（27≠28）⇒ CI 在午夜后必红。
+    //    取「今天已过去那段的正中间」（同 `judge8` 成例）：不未来、不跨昨天。
+    let today_start = local_day_start(now);
+    seed_one(&store, "窗口首日的记忆", now - (STATUS_DAYS - 1) * DAY);
+    seed_one(&store, "今天的记忆", today_start + (now - today_start) / 2);
 
     let view = LegionMemoryView::new(store);
     let out = LegionMemoryStatusTool::new(view)
