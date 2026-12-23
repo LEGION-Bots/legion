@@ -154,12 +154,15 @@ const REGISTRY = "../../lib/document/viewer-registry.ts";
 /**
  * 从 `VIEWERS` 表里解析出组件名。
  *
- * 锚的是 `component: XxxView,` 这个形状 —— 类型声明里那行是
- * `component: Component<any, any, any>;`，后面跟 `<` 不跟 `,`，所以不会误命中。
+ * 锚的是 `component: () => import("$lib/components/XxxView.svelte"),` 这个形状
+ * （#1451 改成 loader 了）—— 类型声明里那行是
+ * `component: () => Promise<{ default: Component<any, any, any> }>;`，没有组件名，不会误命中。
  */
 const registryComponents = (): string[] => {
   const src = stripComments(read(REGISTRY));
-  return [...src.matchAll(/^\s*component:\s*([A-Z]\w+)\s*,/gm)].map((m) => m[1]);
+  return [
+    ...src.matchAll(/^\s*component:\s*\(\)\s*=>\s*import\(\s*"\$lib\/components\/([A-Z]\w+)\.svelte"\s*\),?\s*$/gm),
+  ].map((m) => m[1]);
 };
 
 describe("⭐ viewer 链不许有可写控件（quicklook 不能变成半个编辑器）", () => {

@@ -94,7 +94,7 @@ describe("viewer 注册表：前后端 id 对账（#918 第 2 步）", () => {
     }
   });
 
-  it("`viewerFor` 对已接的档返回组件 + 取数函数 + ready", () => {
+  it("`viewerFor` 对已接的档返回 loader + 取数函数 + ready", () => {
     for (const id of Object.keys(VIEWERS) as (keyof typeof VIEWERS)[]) {
       const entry = viewerFor(id);
       expect(entry, `${id} 接了却查不到`).not.toBeNull();
@@ -102,6 +102,30 @@ describe("viewer 注册表：前后端 id 对账（#918 第 2 步）", () => {
       expect(typeof entry!.props).toBe("function");
       expect(typeof entry!.ready).toBe("function");
     }
+  });
+
+  it("⭐ `component` 必须是**懒加载 loader**（#1451）—— 静态 import 不许回来", () => {
+    /**
+     * 这条钉的是 2026-12-23 的拆包改法：原来 `component: DocViewer` 静态 import，
+     * 把 pdfjs / pptx-renderer / echarts / exceljs 全拖进了主包（~5.2MB）。
+     *
+     * ⚠️ 判据是文本级（同本文件其他几条）：真去 `await entry.component()` 会在
+     *    vitest 里把整棵组件树（含 `.svelte` 的 style 块）拉进来，
+     *    `@tailwindcss/vite` 转 style 时会报 CssSyntaxError（实测）——
+     *    拆包效果的硬证据在 `npm run build` 的输出（主包 5.99MB → ~1MB）。
+     */
+    const src = stripComments(read("./viewer-registry.ts"));
+    // 1) 静态 import 任何一个 viewer 组件 = 又把它的库拖回主包
+    expect(
+      [...src.matchAll(/^\s*import\s+\w+\s+from\s+"\$lib\/components\/[A-Z]\w+\.svelte"/gm)],
+    ).toEqual([]);
+    // 2) 表里每条 `component` 都是 `() => import("$lib/components/X.svelte")`
+    const loaders = [
+      ...src.matchAll(/^\s*component:\s*\(\)\s*=>\s*import\("\$lib\/components\/([A-Z]\w+)\.svelte"\),?\s*$/gm),
+    ];
+    expect(loaders.length, "VIEWERS 里的 component 不是 loader 写法（或正则失效）").toBe(
+      Object.keys(VIEWERS).length,
+    );
   });
 });
 

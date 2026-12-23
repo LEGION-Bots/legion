@@ -28,6 +28,7 @@
    * 落点，不是「发起展示」的入口（发起会再开一个新窗口 —— 无限套娃）。
    */
   import { onMount } from "svelte";
+  import type { Component } from "svelte";
   import type { ViewerId } from "$lib/ipc/contract";
   import { ipc } from "$lib/ipc";
   import { t } from "$lib/i18n/index.svelte";
@@ -47,12 +48,48 @@
    * 拿不到响应性（store 变了不会重渲）。
    */
   const entry = $derived(kind ? viewerFor(kind) : null);
-  /** ⚠️ 大写开头：Svelte 5 里小写标签会被当成 HTML 元素（不报错，也不画）。 */
-  const ViewerComp = $derived(entry?.component ?? null);
+  /**
+   * ⭐ **组件按需加载**（#1451）：`entry.component` 是 loader（`() => import(...)`），
+   * 不是组件本体。
+   *
+   * ⚠️ 大写开头：Svelte 5 里小写标签会被当成 HTML 元素（不报错，也不画）。
+   */
+  let loadedComp = $state<Component<any, any, any> | null>(null);
+  /** 上面那个组件是给哪一档加载的 —— 换档瞬间不许拿旧组件顶上。 */
+  let loadedKind = $state<ViewerId | null>(null);
+  const ViewerComp = $derived(
+    loadedKind !== null && loadedKind === kind ? loadedComp : null,
+  );
   // ⚠️ 外部窗口是**整页独占** ⇒ docked = false（覆盖层形态 / 无 IPC 按钮）
   // 第二个参数：这一份的路径（外部窗口里就是 URL 里那个，服务端已保证是副本）
   const viewerProps = $derived(entry?.props(false, file) ?? {});
   const ready = $derived(entry ? entry.ready() : false);
+
+  /** 这一档的组件：`kind` 一变就重新去加载（动态 import 的模块浏览器自己有缓存）。 */
+  $effect(() => {
+    const k = kind;
+    const e = entry;
+    if (!k || !e) {
+      loadedComp = null;
+      loadedKind = null;
+      return;
+    }
+    let cancelled = false;
+    void e
+      .component()
+      .then((m) => {
+        if (cancelled) return;
+        loadedComp = m.default;
+        loadedKind = k;
+      })
+      .catch(() => {
+        // ⚠️ 组件 chunk 拉不下来时 `ViewerComp` 保持 null ⇒ 走下面的「看不了」告示牌，
+        //    不抛到 console（同 `load()` 里那条「不造 unhandled rejection」）。
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   onMount(() => {
     // ⚠️ 第二个参数是 `file`，这是**对的**、不是手滑：
@@ -87,13 +124,13 @@
     {:else}
       <p class="v-msg">{t().viewer.loading}</p>
     {/if}
-  {:else if !ViewerComp}
+  {:else if !entry}
     <!--
       表里没有这一档。六档全接了 ⇒ 这是「契约漂了」的告示牌，不是正常路径。
       ⚠️ 说真话：不是「文件坏了」，是「这个窗口里暂时看不了」。
     -->
     <p class="v-msg">{t().viewer.unsupported}</p>
-  {:else if !ready}
+  {:else if !ViewerComp || !ready}
     <p class="v-msg">{t().viewer.loading}</p>
   {:else}
     <ViewerComp {...viewerProps} />
