@@ -177,15 +177,7 @@ fn toggle_main_window<R: Runtime>(app: &AppHandle<R>) {
             eprintln!("[tray] 隐藏窗口失败：{e}");
         }
     } else {
-        if let Err(e) = window.unminimize() {
-            eprintln!("[tray] 取消最小化失败：{e}");
-        }
-        if let Err(e) = window.show() {
-            eprintln!("[tray] 显示窗口失败：{e}");
-        }
-        if let Err(e) = window.set_focus() {
-            eprintln!("[tray] 前置窗口失败：{e}");
-        }
+        crate::main_window::reveal_main_window(app);
     }
 }
 

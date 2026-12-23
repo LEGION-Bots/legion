@@ -2533,6 +2533,8 @@ mod file_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
+/// ⭐ 把主窗口叫回用户面前（托盘左键 / 第二个实例 / macOS Dock 点回共用）。
+mod main_window;
 /// ⭐ **模型选择的 IPC**（#612）—— 输入框那两个选择器要的 `list_models` / `set_agent_model`。
 ///
 /// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
@@ -4489,11 +4491,26 @@ fn main() {
         }
     }
 
-    app.run(move |_app, event| {
-        // ⭐ **正常退出才写 `session_end`** —— 没有这条，下次启动会把它当崩溃。
-        //    反过来说：这里**永远不会**在「被强杀」时执行，那正是哨兵能工作的前提。
-        if let tauri::RunEvent::Exit = event {
-            logging_bridge::write_session_end(&log, &session);
+    app.run(move |app, event| {
+        // ⚠️ Windows / Linux 上 Reopen 臂不存在 ⇒ 这里的 app 没被用到。
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
+        match event {
+            // ⭐ **正常退出才写 `session_end`** —— 没有这条，下次启动会把它当崩溃。
+            //    反过来说：这里**永远不会**在「被强杀」时执行，那正是哨兵能工作的前提。
+            tauri::RunEvent::Exit => {
+                logging_bridge::write_session_end(&log, &session);
+            }
+            // ⭐ **macOS 点 Dock 图标把 legion 叫回来**（2026-12-23）。
+            //    关窗=隐藏到托盘后窗口是 `hide()` 状态；点 Dock 时 macOS 只激活 App，
+            //    再走 `applicationShouldHandleReopen` → tao `Event::Reopen` → 这里。
+            //    不处理它，隐藏的窗口就再也显示不出来。`has_visible_windows` 不参与
+            //    判断 —— 不管窗口是隐藏、最小化还是已在后台，点 Dock 都该把它抬回来。
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                main_window::reveal_main_window(app);
+            }
+            _ => {}
         }
 
         // ⭐ **浏览器在哪个点关**（2026-11-12 煊拍板，翻了 2026-10-17 的定案）
