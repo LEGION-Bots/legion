@@ -28,6 +28,7 @@
    * 平级。它头部注释里那句「不属于工作台，属于平台域」对它仍然成立 ——
    * 但「谁是 PDF 的 viewer」这件事已经不在本组件里判断了。
    */
+  import type { Component } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import { documentStore } from "$lib/document/store.svelte";
@@ -96,13 +97,47 @@
   /** 表里查到的注册项（`null` = 还没问出来，或者表里没有这一档）。 */
   const entry = $derived(kind ? viewerFor(kind) : null);
   /**
+   * ⭐ **组件按需加载**（#1451）：`entry.component` 现在是 loader（`() => import(...)`），
+   * 不是组件本体。
+   *
    * ⚠️ **变量名大写**：Svelte 5 里小写标签会被当成 HTML 元素
    * （`<comp>` 就是造一个叫 `comp` 的未知标签，页面上什么也不画、控制台不报错）。
    */
-  const ViewerComp = $derived(entry?.component ?? null);
+  let loadedComp = $state<Component<any, any, any> | null>(null);
+  /** 上面那个组件是给哪一档加载的 —— 换档瞬间（新组件还没回来）不许拿旧组件顶上。 */
+  let loadedKind = $state<ViewerId | null>(null);
+  const ViewerComp = $derived(
+    loadedKind !== null && loadedKind === kind ? loadedComp : null,
+  );
   const viewerProps = $derived(entry?.props(true, doc?.path ?? "") ?? {});
   /** 数据到位了没（每档自己的判据，见 `VIEWERS[...].ready`）。 */
   const ready = $derived(entry ? entry.ready() : false);
+
+  /** 这一档的组件：`kind` 一变就重新去加载（动态 import 的模块浏览器自己有缓存）。 */
+  $effect(() => {
+    const k = kind;
+    const e = entry;
+    if (!k || !e) {
+      loadedComp = null;
+      loadedKind = null;
+      return;
+    }
+    let cancelled = false;
+    void e
+      .component()
+      .then((m) => {
+        if (cancelled) return;
+        loadedComp = m.default;
+        loadedKind = k;
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        error = t().dock.docApp.openFailed(errText(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   /** 已经加载出来的那一份（跟 `docApp.path` 可能短暂不同 —— 正在读文件时）。 */
   let loadedPath = $state<string | null>(null);
@@ -646,6 +681,15 @@
           </Button>
         </div>
       </div>
+    {:else if !kind}
+      <!-- 还在问 `docInfo` / 数据还没到（首帧）—— 别显示成「空态」，那是错的 -->
+      <p class="msg hint">{t().dock.docApp.reading}</p>
+    {:else if !entry}
+      <!--
+        表里**没有**这一档。六档全接了 ⇒ 真跑到这里说明契约漂了
+        （`VIEWER_IDS` 加了项却没在 `VIEWERS` 里接）。说真话，别装成「文件坏了」。
+      -->
+      <p class="msg" data-testid="doc-app-unsupported">{t().viewer.unsupported}</p>
     {:else if ViewerComp && ready}
       <!--
         ⭐ 各档走**同一张表**（`viewerFor(kind)`）—— 跟外部窗口的 `ViewerApp`
@@ -655,13 +699,7 @@
         首字母大写才会被当成组件。
       -->
       <ViewerComp {...viewerProps} />
-    {:else if kind && !ViewerComp}
-      <!--
-        表里**没有**这一档。六档全接了 ⇒ 真跑到这里说明契约漂了
-        （`VIEWER_IDS` 加了项却没在 `VIEWERS` 里接）。说真话，别装成「文件坏了」。
-      -->
-      <p class="msg" data-testid="doc-app-unsupported">{t().viewer.unsupported}</p>
-    {:else if kind}
+    {:else if ViewerComp}
       <!--
         ⭐ **组件查到了、但数据没到位** —— 这跟「正在读」是两件事。
 
@@ -673,7 +711,7 @@
       -->
       <p class="msg" data-testid="doc-app-no-data">{t().dock.docApp.notLoaded}</p>
     {:else}
-      <!-- 还在问 `docInfo` / 数据还没到（首帧）—— 别显示成「空态」，那是错的 -->
+      <!-- 组件还在按需加载（#1451）—— 同「读取中」，别显示成「表里没有这一档」 -->
       <p class="msg hint">{t().dock.docApp.reading}</p>
     {/if}
   </div>

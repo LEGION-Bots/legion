@@ -32,10 +32,23 @@
  *   **少改这里的代价是可见的**：`viewerFor()` 返回 `null` ⇒ 走兜底文案，
  *   不是白屏。而且 `viewer-registry.test.ts` 会红。
  *
- * ## ⚠️ 这里**没有**「优先级」和「动态加载」
+ * ## ⚠️ 这里**没有**「优先级」和「插件式动态加载」
  *
  * QuickLook 有多候选、有插件优先级，是因为它有第三方插件生态。
- * 我们没有（也不想有 —— 动态加载是纯攻击面）。一个 id 只该有一个答案。
+ * 我们没有（也不想有 —— 从外部注册 viewer 是纯攻击面）。一个 id 只该有一个答案。
+ *
+ * ## ⭐ 组件本体是**按需加载**的（#1451，2026-12-23）
+ *
+ * 这张表的 `component` 存的是 `() => import(...)` —— **loader，不是组件**。
+ *
+ * 理由：文档 viewer 那几个渲染库加起来 ~5.2MB ——
+ * `@aiden0z/pptx-renderer` 1.33MB + `echarts` 1.25MB + `zrender` 0.45MB（pptx 带进来的）、
+ * `pdfjs-dist` 1.06MB、`exceljs` 0.95MB、`docx-preview` 0.15MB ——
+ * 全是「真打开那一类文件才需要」，以前却全部静态 import 进 `index` 主包
+ * （5.99MB / gzip 1.78MB）。改成 loader 之后它们各去各的 chunk，首屏不再下载。
+ *
+ * 调用方（`DocApp` / `ViewerApp`）`await entry.component()` 拿 `{ default }` ——
+ * ⚠️ **别把 `component` 直接当组件渲染**（它现在是函数，会被当成无 props 组件）。
  */
 import type { Component } from "svelte";
 import type { DocAnnotation, DocInfo, ViewerId } from "$lib/ipc/contract";
@@ -43,18 +56,6 @@ import { ipc } from "$lib/ipc";
 import { t } from "$lib/i18n/index.svelte";
 import { toArrayBuffer, toUtf8Text } from "$lib/document/bytes";
 import { documentStore } from "$lib/document/store.svelte";
-import DocViewer from "$lib/components/DocViewer.svelte";
-import MarkdownView from "$lib/components/MarkdownView.svelte";
-import HtmlReportView from "$lib/components/HtmlReportView.svelte";
-import ImageView from "$lib/components/ImageView.svelte";
-import MediaView from "$lib/components/MediaView.svelte";
-import ModelView from "$lib/components/ModelView.svelte";
-import CodeView from "$lib/components/CodeView.svelte";
-import DocxView from "$lib/components/DocxView.svelte";
-import PptxView from "$lib/components/PptxView.svelte";
-import XlsxView from "$lib/components/XlsxView.svelte";
-import PlainTextView from "$lib/components/PlainTextView.svelte";
-import UnsupportedView from "$lib/components/UnsupportedView.svelte";
 
 /**
  * ⭐ **一次加载拿回来的东西**。
@@ -81,13 +82,15 @@ export type ViewerLoader = (path: string) => Promise<LoadedDoc>;
 
 export type ViewerEntry = {
   /**
-   * 渲染它的组件。
+   * 渲染它的组件的 **loader**（`() => import("…/XxxView.svelte")`）—— 不是组件本体。
+   *
+   * ⚠️ 要 `await` 它、取 `.default`（见文件头「组件本体是按需加载的」）。
    *
    * ⚠️ 泛型写 `any` 不写 `never`：`DocViewer` 零 props、`MarkdownView` 要
    * `source`，两者塞进同一张表就只能是 `any`。**props 的约束不在类型上，
    * 在 `props()` 那个函数里**（每档自己说清怎么取）。
    */
-  component: Component<any, any, any>;
+  component: () => Promise<{ default: Component<any, any, any> }>;
   /**
    * ⚠️ 组件**自带它自己的工具栏**（pdf 的页码/缩放、txt 的换行开关……），
    * 宿主的工具栏只有「出口」三项（外部打开 / 打开到目录 / 另存为）。
@@ -168,7 +171,7 @@ async function readText(path: string): Promise<string> {
  */
 export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
   sandboxedHtml: {
-    component: HtmlReportView,
+    component: () => import("$lib/components/HtmlReportView.svelte"),
     // HTML 要的是**源码**（塞 srcdoc），不是字节
     load: async (path) => ({ text: await readText(path) }),
     // `title` 给 iframe 的 `title` 属性（无障碍/调试都看它）
@@ -179,7 +182,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     ready: () => documentStore.text !== null,
   },
   pdf: {
-    component: DocViewer,
+    component: () => import("$lib/components/DocViewer.svelte"),
     // ⭐ 唯一读标注的一档：写入会**改文件**（改的是副本，见 `show_inline`）
     load: async (path) => {
       const bytes = await readBytes(path);
@@ -192,7 +195,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     ready: () => documentStore.visible,
   },
   markdown: {
-    component: MarkdownView,
+    component: () => import("$lib/components/MarkdownView.svelte"),
     load: async (path) => ({ text: await readText(path) }),
     // markdown 两种宿主长得一样（都是流式文本），不吃 `docked`
     //
@@ -206,7 +209,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     ready: () => documentStore.text !== null,
   },
   image: {
-    component: ImageView,
+    component: () => import("$lib/components/ImageView.svelte"),
     // 只要字节 —— `<img>` 自己会解码，我们不解
     load: async (path) => ({ bytes: await readBytes(path) }),
     // ⭐ 2026-12-16：`path` / `docked` 给 lightbox 用（点击放大后那三个动作走 ipc，
@@ -227,7 +230,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * 跟 `video-file.ts` 里那条同一条判据。
    */
   video: {
-    component: MediaView,
+    component: () => import("$lib/components/MediaView.svelte"),
     load: null,
     props: (_docked, path) => ({
       path,
@@ -237,7 +240,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     ready: () => true,
   },
   audio: {
-    component: MediaView,
+    component: () => import("$lib/components/MediaView.svelte"),
     load: null,
     props: (_docked, path) => ({
       path,
@@ -256,7 +259,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * `path` / `docked` 是失败降级用的：解析不了时换 `UnsupportedView`（同 docx）。
    */
   model: {
-    component: ModelView,
+    component: () => import("$lib/components/ModelView.svelte"),
     load: async (path) => {
       const bytes = await readBytes(path);
       // ⚠️ 空文件在这里报：three 拿到 0 字节只会抛一句看不懂的解析错
@@ -267,7 +270,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
     ready: () => documentStore.bytes !== null,
   },
   plainText: {
-    component: PlainTextView,
+    component: () => import("$lib/components/PlainTextView.svelte"),
     load: async (path) => ({ text: await readText(path) }),
     props: () => ({ text: documentStore.text ?? "" }),
     ready: () => documentStore.text !== null,
@@ -282,7 +285,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * 写在 `DocxView.svelte` 文件头，改之前先读。
    */
   docx: {
-    component: DocxView,
+    component: () => import("$lib/components/DocxView.svelte"),
     load: async (path) => {
       const bytes = await readBytes(path);
       // ⚠️ 空文件在这里报：docx-preview 拿到 0 字节只会抛一个 JSZip 的内部错误，
@@ -307,7 +310,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * 对账在 `PptxView` 里做，判据在 `pptx-audit.ts`。改之前先读那两个文件头。
    */
   pptx: {
-    component: PptxView,
+    component: () => import("$lib/components/PptxView.svelte"),
     load: async (path) => {
       const bytes = await readBytes(path);
       // ⚠️ 空文件在这里报：走到 zip 解析只会抛一个 JSZip 内部错误，
@@ -331,7 +334,7 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * `xlsx-grid.ts`，单元格文本在 `xlsx-cell.ts`，都有单测。
    */
   xlsx: {
-    component: XlsxView,
+    component: () => import("$lib/components/XlsxView.svelte"),
     load: async (path) => {
       const bytes = await readBytes(path);
       // ⚠️ 空文件在这里报：走到 zip 解析只会抛一个 JSZip 内部错误，
@@ -354,13 +357,13 @@ export const VIEWERS: Partial<Record<ViewerId, ViewerEntry>> = {
    * 组件不二次判 kind。
    */
   code: {
-    component: CodeView,
+    component: () => import("$lib/components/CodeView.svelte"),
     load: async (path) => ({ text: await readText(path) }),
     props: (_docked, path) => ({ text: documentStore.text ?? "", path }),
     ready: () => documentStore.text !== null,
   },
   unsupported: {
-    component: UnsupportedView,
+    component: () => import("$lib/components/UnsupportedView.svelte"),
     // ⭐ **什么都不读**：这档不展示内容，只说真话 + 给一个出口。
     //    读一份 docx 进来既画不出来，又白占内存。
     load: null,
