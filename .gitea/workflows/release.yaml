@@ -500,13 +500,15 @@ jobs:
             $f = $_.FullName
             $filename = $_.Name
             # 同名 asset 已存在时先删，否则 Gitea 会建出重复附件
-            try {
-              $existing = Invoke-RestMethod -Uri "$server/api/v1/repos/$repo/releases/$releaseId/assets?name=$filename" -Headers $headers
-              if ($existing) {
-                Invoke-RestMethod -Method Delete -Uri "$server/api/v1/repos/$repo/releases/$releaseId/assets/$($existing.id)" -Headers $headers
-                Write-Output "已删除同名旧 asset: $filename"
-              }
-            } catch { Write-Output "无同名旧 asset（继续）" }
+            # ⚠️ 不要用 `?name=$filename` 过滤 —— Gitea 的 release assets 列表接口会
+            #    **忽略** name 参数、返回全量（#1642 实测：?name=zzzz-not-exist 照样
+            #    返回全部）。信它就会把「当前唯一那个」当成同名旧 asset 删掉，
+            #    也就是刚上传成功的别家包。⇒ 过全量 → 按名字精确匹配 → 删（同名多条全删）。
+            $all = Invoke-RestMethod -Uri "$server/api/v1/repos/$repo/releases/$releaseId/assets" -Headers $headers
+            foreach ($old in @($all) | Where-Object { $_.name -eq $filename }) {
+              Invoke-RestMethod -Method Delete -Uri "$server/api/v1/repos/$repo/releases/$releaseId/assets/$($old.id)" -Headers $headers
+              Write-Output "已删除同名旧 asset: $filename (id=$($old.id))"
+            }
 
             Write-Output "Uploading $filename..."
             curl.exe -sf -X POST -H "Authorization: token $env:GITEA_TOKEN" `
@@ -854,18 +856,24 @@ jobs:
           rid=$(printf '%s' "$rel" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
           echo "Release ID: $rid"
 
-          for f in dist/*.deb; do
+          # ⚠️ `.deb.sig` 也要传：latest.json 里 `linux-x86_64` 的 signature 就是它，
+          #    release 页的「三平台 + .sig 配对齐全」也包括它（#1642）。
+          #    原来只扫 `dist/*.deb`，.sig 一直在 runner 上转一圈就没了。
+          for f in dist/*.deb dist/*.deb.sig; do
             [ -f "$f" ] || continue
             name=$(basename "$f")
-            # 同名 asset 先删，否则 Gitea 会建出重复附件
-            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name" || true)
+            # 同名 asset 先删，否则 Gitea 会建出重复附件。
+            # ⚠️ 不要用 `?name=$name` 过滤：Gitea 这个列表接口**忽略** name 参数、返回全量
+            #    （#1642 实测：?name=zzzz-not-exist 照样返回全部 assets）。信它取 d[0]
+            #    就会删掉「当前第一个」= 刚上传的别家包。⇒ 过全量 → 按名字精确匹配（同名多条全删）。
+            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets" || true)
             if [ -n "$old" ]; then
-              aid=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d[0]["id"] if isinstance(d,list) and d else "")')
-              if [ -n "$aid" ]; then
+              aids=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);n=sys.argv[1];print("\n".join(str(x["id"]) for x in d if x["name"]==n))' "$name")
+              for aid in $aids; do
                 curl -sf -X DELETE -H "Authorization: token $GITEA_TOKEN" \
                   "$server/api/v1/repos/$REPO/releases/$rid/assets/$aid"
-                echo "已删除同名旧 asset: $name"
-              fi
+                echo "已删除同名旧 asset: $name (id=$aid)"
+              done
             fi
             echo "Uploading $name..."
             curl -sf -X POST -H "Authorization: token $GITEA_TOKEN" \
@@ -1246,14 +1254,17 @@ jobs:
           for f in dist/*; do
             [ -f "$f" ] || continue
             name=$(basename "$f")
-            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets?name=$name" || true)
+            # 同名 asset 先删，否则 Gitea 会建出重复附件。
+            # ⚠️ 不要用 `?name=$name` 过滤：Gitea 这个列表接口**忽略** name 参数、返回全量
+            #    （#1642 实测）。信它取 d[0] 就会删掉「当前第一个」→ 过全量 → 按名字精确匹配。
+            old=$(authed "$server/api/v1/repos/$REPO/releases/$rid/assets" || true)
             if [ -n "$old" ]; then
-              aid=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d[0]["id"] if isinstance(d,list) and d else "")')
-              if [ -n "$aid" ]; then
+              aids=$(printf '%s' "$old" | python3 -c 'import sys,json;d=json.load(sys.stdin);n=sys.argv[1];print("\n".join(str(x["id"]) for x in d if x["name"]==n))' "$name")
+              for aid in $aids; do
                 curl -sf -X DELETE -H "Authorization: token $GITEA_TOKEN" \
                   "$server/api/v1/repos/$REPO/releases/$rid/assets/$aid"
-                echo "已删除同名旧 asset: $name"
-              fi
+                echo "已删除同名旧 asset: $name (id=$aid)"
+              done
             fi
             echo "Uploading $name..."
             curl -sf -X POST -H "Authorization: token $GITEA_TOKEN" \
@@ -1558,3 +1569,63 @@ jobs:
           # 传**目录**而不是 glob：由脚本自己找唯一的 legion-update-*.tar.gz，
           # 匹配到多个就红（不猜）。在 yaml 里写 glob 会把歧义交给 curl。
           bash scripts/push-release-bundle.sh out
+
+      # ── 复核：release 页上的资产必须真的齐（#1642）─────────────────────
+      # ⚠️ 为什么要有这一步：三个 build job 的「Publish release assets」都显示
+      #    `completed`，但 v0.5.3–v1.0.2 每一版 release 页面上都只剩 1 个 asset
+      #    （同名旧 asset 的删除逻辑用 `?name=` 过滤，Gitea 忽略了这个参数、
+      #    删掉的是刚传好的包）。**步骤状态绿 ≠ 资产还在** —— 判据只能看 assets 列表。
+      #    放在最后 + always()：不挡上面的 dgc 推送（那条才是用户更新的主路），
+      #    但列表不齐一定让这个 job 变红。
+      - name: 复核 release assets 三平台齐
+        if: ${{ always() && gitea.event_name == 'release' }}
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          TAG_NAME: ${{ gitea.ref_name }}
+          REPO: ${{ gitea.repository }}
+        run: |
+          set -eu
+          [ -n "${GITEA_TOKEN:-}" ] || { echo "❌ GITEA_TOKEN 空"; exit 1; }
+          server="http://192.168.0.16:3000"
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          [ -n "$ver" ] || { echo "❌ 读不到 Cargo.toml 的 version"; exit 1; }
+          echo "repo=$REPO tag=$TAG_NAME ver=$ver"
+          curl -sf -H "Authorization: token $GITEA_TOKEN" \
+            "$server/api/v1/repos/$REPO/releases/tags/$TAG_NAME" -o release-check.json \
+            || { echo "❌ 取 release $TAG_NAME 失败"; exit 1; }
+          rid=$(python3 -c 'import json;print(json.load(open("release-check.json"))["id"])')
+          echo "Release ID: $rid"
+          # ⚠️ 这里**故意不带 `?name=`** —— Gitea 会忽略它（#1642），必须拿全量自己比。
+          curl -sf -H "Authorization: token $GITEA_TOKEN" \
+            "$server/api/v1/repos/$REPO/releases/$rid/assets" -o release-assets.json \
+            || { echo "❌ 取 release assets 失败"; exit 1; }
+          python3 - "$ver" <<'PY'
+          import json, sys
+          ver = sys.argv[1]
+          want = [
+              f"legion_{ver}_x64_en-US.msi",
+              f"legion_{ver}_x64_en-US.msi.sig",
+              f"legion_{ver}_amd64.deb",
+              f"legion_{ver}_amd64.deb.sig",
+              f"legion_{ver}_universal.app.tar.gz",
+              f"legion_{ver}_universal.app.tar.gz.sig",
+              f"legion_{ver}_universal.dmg",
+              "SHA256SUMS",
+          ]
+          assets = json.load(open("release-assets.json", encoding="utf-8"))
+          have = {}
+          for a in assets:
+              have.setdefault(a.get("name"), []).append(a)
+          print("release 上有 %d 个 asset：" % len(assets))
+          for n in sorted(x for x in have if x):
+              print("  %-44s %s" % (n, ", ".join(str(a.get("size")) for a in have[n])))
+          missing = [n for n in want if n not in have]
+          empty = [n for n in want if n in have and all(not (a.get("size") or 0) for a in have[n])]
+          dupes = [n for n in want if len(have.get(n, [])) > 1]
+          if missing or empty or dupes:
+              if missing: print("❌ 缺 asset:", missing)
+              if empty:   print("❌ asset 大小为 0:", empty)
+              if dupes:   print("❌ 同名重复 asset:", dupes)
+              sys.exit(1)
+          print("✅ release assets 三平台 + .sig 齐全（%d/%d）" % (len(want), len(want)))
+          PY
