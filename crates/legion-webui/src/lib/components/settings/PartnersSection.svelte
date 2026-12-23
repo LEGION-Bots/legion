@@ -1392,6 +1392,17 @@
           </Button>
         </div>
 
+        <!--
+          ⭐ 详情正文 = **唯一滚动区**（跟上面新建表单同一条判据）。
+
+          ⚠️ 原来正文是 `overflow: visible`、整块又被 Card 的 `overflow-hidden` 裁掉 ——
+             底下的「移除」按钮在卡片矮于内容时（有「已移除」区 / 窗口矮）
+             **直接被裁掉、也没有滚动条** ⇒ 界面上找不到移除入口（2026-12-23 煊反馈）。
+
+          `px-1 -mx-1` 同表单：`overflow-y-auto` 会把 `overflow-x` 强制成 auto，
+          给 focus ring 留 4px 溢出区，又不改变内容位置。
+        -->
+        <div class="min-h-0 flex-1 overflow-y-auto px-1 -mx-1" data-testid="partner-detail-body">
         {#if detailTab === "channel"}
           <PartnerChannelTab agentId={detail.id} agentName={name} {onOpenMcpSettings} />
         {:else}
@@ -1635,9 +1646,10 @@
         </div>
 
         {/if}
+        </div>
 
-        <!-- 动作（底部右下角） -->
-        <div class="mt-auto flex justify-end pt-5">
+        <!-- 动作（底部右下角，钉住不跟着滚） -->
+        <div class="mt-3 flex shrink-0 justify-end pt-3 shadow-[0_-1px_0_var(--border)]">
           <Button
             variant="destructive"
             size="sm"
