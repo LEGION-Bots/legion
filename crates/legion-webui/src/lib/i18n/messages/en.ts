@@ -590,11 +590,10 @@ export const en: Messages = {
   usage: {
     noData: "—",
     today: "Today {n} tokens",
-    costApprox: "Est. total ≈ {usd}",
-    costAtLeast: "Est. total ≥ {usd}",
+    costApprox: "Today est. ≈ {usd}",
+    costAtLeast: "Today est. ≥ {usd}",
     todayDetail: "Today {calls} calls · input {in} (cached {cached}) / output {out}",
     todayDetailNoCache: "Today {calls} calls · input {in} / output {out}",
-    totalDetail: "Total {total} tokens",
     unpricedHint: "{n} model(s) have no price — estimate is a lower bound",
     priceHint: "Price table {date} ({source})",
   },

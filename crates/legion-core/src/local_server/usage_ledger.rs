@@ -95,10 +95,11 @@ pub struct TurnUsage {
     pub price_updated_at: Option<String>,
 }
 
-/// 侧栏底部用的总览（今日 token + 累计估算费用，USD）。
+/// 侧栏底部用的总览（今日 token + 今日估算费用，USD）。
 ///
 /// ⚠️ 跟 [`TurnUsage`] 一样**不把价格写进记录**：每次 [UsageLedger::stats] 现算，
 /// 价表刷新后自然按新价重算。
+/// ⚠️ 只看**本地日当天**（用户在乎今天用量，不展示历史累计）；过 0 点自然归零。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStats {
@@ -112,11 +113,9 @@ pub struct UsageStats {
     pub today_cached_tokens: Option<u64>,
     /// 今日成功采到 usage 的请求数
     pub today_calls: u32,
-    /// 账本全部历史 token 合计
-    pub total_tokens: u64,
-    /// 累计估算 USD；**无记录 = Some(0)**（真的 0）；**所有模型都查不到价 = None**
-    pub total_usd: Option<f64>,
-    /// 价表里查不到（或 token 对不上）的模型 —— 非空 ⇒ `total_usd` 只是下限
+    /// 今日估算 USD；**今天无记录 = Some(0)**（真的 0）；**今天所有模型都查不到价 = None**
+    pub today_usd: Option<f64>,
+    /// 今日价表里查不到（或 token 对不上）的模型 —— 非空 ⇒ `today_usd` 只是下限
     pub unpriced_models: Vec<String>,
     /// 算价用的价表档位（第一个有价模型的来源；全无价 ⇒ None）
     pub price_source: Option<String>,
@@ -276,14 +275,30 @@ pub struct UsageLedger {
 }
 
 /// 内存里的账本状态：`records` 只留最近 [`KEEP_IN_MEMORY`] 条（够按轮 summarize）；
-/// 累计（`models` / `days`）**扫全文件建**，`record` 时增量更新 —— 不受那 2000 条上限影响。
+/// 按日汇总（`days`）**扫全文件建**，`record` 时增量更新 —— 不受那 2000 条上限影响。
 #[derive(Debug, Default)]
 struct LedgerState {
     records: Vec<UsageRecord>,
-    /// `real_model` → 全历史累加
+    /// 本地日零点 epoch ms → 当天（合计 + 按 `real_model` 分组的 token）
+    days: BTreeMap<i64, DayAccum>,
+}
+
+/// 一个本地日的累加：合计给今日 token，分模型给今日估算价。
+#[derive(Debug, Default)]
+struct DayAccum {
+    total: TokenAccum,
+    /// `real_model` → 当天累加（只算当天，昨天/历史不混进今日估算）
     models: BTreeMap<String, TokenAccum>,
-    /// 本地日零点 epoch ms → 当天累加
-    days: BTreeMap<i64, TokenAccum>,
+}
+
+impl DayAccum {
+    fn add(&mut self, rec: &UsageRecord) {
+        self.total.add(rec);
+        self.models
+            .entry(rec.real_model.clone())
+            .or_default()
+            .add(rec);
+    }
 }
 
 /// 一组记录的 token 累加（模型维度 / 日维度共用）。
@@ -320,10 +335,6 @@ impl TokenAccum {
 
 impl LedgerState {
     fn accumulate(&mut self, rec: &UsageRecord) {
-        self.models
-            .entry(rec.real_model.clone())
-            .or_default()
-            .add(rec);
         if let Some(day) = local_day_start_ms(rec.ts_ms) {
             self.days.entry(day).or_default().add(rec);
         }
@@ -423,7 +434,7 @@ impl UsageLedger {
             let mut prices = self.prices.write().unwrap_or_else(|e| e.into_inner());
             *prices = r.table;
         }
-        // 价表换了 ⇒ 累计估算要重算给界面看。
+        // 价表换了 ⇒ 今日估算要重算给界面看。
         notify_changed();
         r.fetch_error
     }
@@ -436,22 +447,21 @@ impl UsageLedger {
             .clone()
     }
 
-    /// ⭐ 侧栏 footer 的总览：今日 token（本地日） + 累计估算 USD（全历史、含 refine）。
+    /// ⭐ 侧栏 footer 的总览：今日 token + 今日估算 USD（本地日，含 refine）。
     ///
     /// - 今日 = `ts_ms` 落在 `now_ms` 所在**本地日**的记录；过零点自然归零
-    /// - 累计 = 账本全文件（不只内存里那 2000 条）
+    /// - 今日估算 = 当天按 `real_model` 分组后逐组调 [`cost::estimate`] 求和
+    ///   （**昨天/历史不混进来**；账本全文件扫过的当天记录不受内存 2000 条上限影响）
     /// - 价表查不到 / token 对不上的模型进 `unpriced_models`；
-    ///   有价的和进 `total_usd`，**全查不到 ⇒ `total_usd = None`**（不填 0）
+    ///   有价的和进 `today_usd`，**全查不到 ⇒ `today_usd = None`**（不填 0）
     pub fn stats(&self, now_ms: u64) -> UsageStats {
         let today_key = local_day_start_ms(now_ms);
-        let (today, models, total_tokens) = {
+        let (today, models) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let today = today_key
-                .and_then(|k| st.days.get(&k))
-                .cloned()
-                .unwrap_or_default();
-            let total_tokens: u64 = st.models.values().map(TokenAccum::tokens).sum();
-            (today, st.models.clone(), total_tokens)
+            let day = today_key.and_then(|k| st.days.get(&k));
+            let today = day.map(|d| d.total.clone()).unwrap_or_default();
+            let models = day.map(|d| d.models.clone()).unwrap_or_default();
+            (today, models)
         };
 
         let table = self
@@ -494,9 +504,8 @@ impl UsageLedger {
                 today.cached_tokens
             },
             today_calls: today.calls,
-            total_tokens,
-            // 无记录 ⇒ Some(0)；有记录但一个价都查不到 ⇒ None。
-            total_usd: if models.is_empty() || priced_any {
+            // 今天无记录 ⇒ Some(0)；有记录但一个价都查不到 ⇒ None。
+            today_usd: if models.is_empty() || priced_any {
                 Some(priced_sum)
             } else {
                 None
@@ -919,8 +928,14 @@ mod tests {
             .timestamp_millis() as u64
     }
 
+    fn usd_of(table: &PriceTable, model: &str, tokens: &UsageTokens) -> f64 {
+        cost::estimate(table, model, tokens)
+            .expect("该模型应有价")
+            .total_usd
+    }
+
     #[test]
-    fn 总览_今日只算本地当天_累计覆盖全历史() {
+    fn 总览_今日只算本地当天_今日估算不含昨天() {
         let root = tmp_root("stats-today");
         let l = UsageLedger::new(&root);
         let table = cost::embedded();
@@ -942,48 +957,83 @@ mod tests {
         let s = l.stats(today + 2000);
         assert_eq!(s.today_input_tokens, 1300);
         assert_eq!(s.today_output_tokens, 130);
-        assert_eq!(s.today_tokens, 1430, "今日 = 输入 + 输出");
+        assert_eq!(s.today_tokens, 1430, "今日 = 输入 + 输出（含 refine）");
         assert_eq!(s.today_calls, 2);
         assert_eq!(
             s.today_cached_tokens, None,
             "今日有一条 provider 没说缓存 ⇒ 不知道（不是 0）"
         );
-        assert_eq!(s.total_tokens, 1980, "累计含昨天 + refine");
         assert!(s.unpriced_models.is_empty());
 
-        // 累计算价 = 全历史聚合成同一个模型后的 estimate
-        // （该模型有一条 cached=None ⇒ 整体按「缓存未知」算，与 summarize 同语义）
-        let all = UsageTokens {
-            input_tokens: 1800,
+        // 今日估算 = 当天聚合成同一个模型后的 estimate
+        // （该模型今天有一条 cached=None ⇒ 按「当日缓存未知」算，昨天不混进来）
+        let today_tokens = UsageTokens {
+            input_tokens: 1300,
             cached_tokens: None,
-            output_tokens: 180,
+            output_tokens: 130,
         };
-        let expect = cost::estimate(table, &model, &all).unwrap().total_usd;
-        let got = s.total_usd.expect("有价模型应算出累计");
+        let expect = usd_of(table, &model, &today_tokens);
+        let got = s.today_usd.expect("有价模型应算出今日估算");
         assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
+
+        // 负向对照：如果错把昨天也算进来，金额会明显不同
+        let with_yesterday = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: 1800,
+                cached_tokens: None,
+                output_tokens: 180,
+            },
+        );
+        assert!(
+            (got - with_yesterday).abs() > 1e-6,
+            "今日估算不应包含昨天的 token"
+        );
     }
 
     #[test]
-    fn 总览_跨本地零点今日归零_累计不变() {
+    fn 总览_跨本地零点今日清零_今日估算也归零() {
         let root = tmp_root("stats-rollover");
         let l = UsageLedger::new(&root);
-        let model = cost::embedded().prices[0].id.clone();
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
         let day1 = local_ms(2026, 12, 23, 12, 0);
         let day2 = local_ms(2026, 12, 24, 0, 1);
         l.record(rec(day1, "legion/adai", &model, 1000, Some(0), 100));
         let before = l.stats(day1 + 1000);
+        let expect_before = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: 1000,
+                cached_tokens: Some(0),
+                output_tokens: 100,
+            },
+        );
+        assert!((before.today_usd.unwrap() - expect_before).abs() < 1e-9);
 
         let after = l.stats(day2);
         assert_eq!(after.today_tokens, 0, "过零点后今日归零");
         assert_eq!(after.today_calls, 0);
         assert_eq!(after.today_cached_tokens, Some(0));
-        assert_eq!(after.total_tokens, before.total_tokens);
-        assert_eq!(after.total_usd, before.total_usd);
+        assert_eq!(after.today_usd, Some(0.0), "清零后的今日估算 = 0");
+        assert!(after.unpriced_models.is_empty());
+        assert_eq!(after.price_source, None, "今天没记录，不带昨天的价表档位");
 
         l.record(rec(day2 + 1000, "legion/adai", &model, 10, Some(0), 1));
         let after2 = l.stats(day2 + 2000);
         assert_eq!(after2.today_tokens, 11);
-        assert_eq!(after2.total_tokens, before.total_tokens + 11);
+        let expect2 = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: 10,
+                cached_tokens: Some(0),
+                output_tokens: 1,
+            },
+        );
+        assert!((after2.today_usd.unwrap() - expect2).abs() < 1e-9);
     }
 
     #[test]
@@ -1005,17 +1055,92 @@ mod tests {
 
         let s = l.stats(t + 2);
         assert_eq!(s.unpriced_models, vec!["no-such-model-xyz".to_string()]);
-        let expect = table.lookup(&model).expect("embedded 第一条该有价").input;
-        let got = s.total_usd.expect("有价的那部分照样给");
+        let expect = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: 1_000_000,
+                cached_tokens: Some(0),
+                output_tokens: 0,
+            },
+        );
+        let got = s.today_usd.expect("有价的那部分照样给");
         assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
-        assert_eq!(s.total_tokens, 1_000_101, "token 数照给");
+        assert_eq!(s.today_tokens, 1_000_101, "token 数照给");
 
         let root2 = tmp_root("stats-all-unknown");
         let l2 = UsageLedger::new(&root2);
         l2.record(rec(t, "legion/adai", "no-such-model-xyz", 100, Some(0), 1));
         let s2 = l2.stats(t + 2);
-        assert_eq!(s2.total_usd, None, "全查不到 ⇒ None，不填 0");
+        assert_eq!(s2.today_usd, None, "今天全查不到 ⇒ None，不填 0");
         assert_eq!(s2.unpriced_models.len(), 1);
+    }
+
+    #[test]
+    fn 总览_昨天模型无价不污染今日估算() {
+        let root = tmp_root("stats-yesterday-unknown");
+        let l = UsageLedger::new(&root);
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
+        let today = local_ms(2026, 12, 23, 12, 0);
+        let yesterday = local_ms(2026, 12, 22, 12, 0);
+        l.record(rec(
+            yesterday,
+            "legion/adai",
+            "no-such-model-xyz",
+            500,
+            Some(0),
+            50,
+        ));
+        l.record(rec(today, "legion/adai", &model, 1000, Some(0), 100));
+
+        let s = l.stats(today + 1);
+        assert!(
+            s.unpriced_models.is_empty(),
+            "今天只用了这个有价模型 ⇒ 昨天无价模型不该进今日 unpriced_models"
+        );
+        assert_eq!(s.today_tokens, 1100, "今日 token 也不含昨天");
+        let expect = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: 1000,
+                cached_tokens: Some(0),
+                output_tokens: 100,
+            },
+        );
+        assert!((s.today_usd.unwrap() - expect).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 总览_今日多模型分别算价相加() {
+        let root = tmp_root("stats-multi-model");
+        let l = UsageLedger::new(&root);
+        let table = cost::embedded();
+        let a = table.prices[0].id.clone();
+        let b = table.prices[1].id.clone();
+        let t = local_ms(2026, 12, 23, 12, 0);
+        l.record(rec(t, "legion/adai", &a, 1_000_000, Some(0), 0));
+        l.record(rec(t + 1, "legion/adai", &b, 0, Some(0), 1_000_000));
+        let s = l.stats(t + 2);
+        let expect = usd_of(
+            table,
+            &a,
+            &UsageTokens {
+                input_tokens: 1_000_000,
+                cached_tokens: Some(0),
+                output_tokens: 0,
+            },
+        ) + usd_of(
+            table,
+            &b,
+            &UsageTokens {
+                input_tokens: 0,
+                cached_tokens: Some(0),
+                output_tokens: 1_000_000,
+            },
+        );
+        assert!((s.today_usd.unwrap() - expect).abs() < 1e-9);
     }
 
     #[test]
@@ -1024,9 +1149,10 @@ mod tests {
         let l = UsageLedger::new(&root);
         let s = l.stats(local_ms(2026, 12, 23, 12, 0));
         assert_eq!(s.today_tokens, 0);
-        assert_eq!(s.total_tokens, 0);
-        assert_eq!(s.total_usd, Some(0.0), "没记录 = 真的零，不是不知道");
+        assert_eq!(s.today_calls, 0);
+        assert_eq!(s.today_usd, Some(0.0), "没记录 = 真的零，不是不知道");
         assert!(s.unpriced_models.is_empty());
+        assert_eq!(s.price_source, None);
     }
 
     #[test]
@@ -1041,12 +1167,14 @@ mod tests {
     }
 
     #[test]
-    fn 总览_重启后累计扫全文件_不受内存_2000_条上限影响() {
+    fn 总览_重启后当天扫全文件_不受内存_2000_条上限影响() {
         let root = tmp_root("stats-fullfile");
-        let model = cost::embedded().prices[0].id.clone();
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
         let t = local_ms(2026, 12, 23, 12, 0);
+        let n = KEEP_IN_MEMORY + 5;
         let mut body = String::new();
-        for i in 0..(KEEP_IN_MEMORY + 5) {
+        for i in 0..n {
             let r = rec(t + i as u64, "legion/adai", &model, 1000, Some(0), 0);
             body.push_str(&serde_json::to_string(&r).unwrap());
             body.push('\n');
@@ -1055,13 +1183,24 @@ mod tests {
         let l = UsageLedger::new(&root);
         assert_eq!(l.records().len(), KEEP_IN_MEMORY, "内存只留最近 2000 条");
         let s = l.stats(t + 10_000);
-        assert_eq!(s.total_tokens, (KEEP_IN_MEMORY as u64 + 5) * 1000);
-        assert_eq!(s.today_calls as usize, KEEP_IN_MEMORY + 5);
-        assert_eq!(s.today_tokens, s.total_tokens);
+        assert_eq!(s.today_calls as usize, n);
+        assert_eq!(s.today_tokens, n as u64 * 1000);
+        let s_keep = l.stats(t + 10_000);
+        assert!(s_keep.today_usd.is_some());
+        let expect = usd_of(
+            table,
+            &model,
+            &UsageTokens {
+                input_tokens: n as u64 * 1000,
+                cached_tokens: Some(0),
+                output_tokens: 0,
+            },
+        );
+        assert!((s_keep.today_usd.unwrap() - expect).abs() < 1e-9);
     }
 
     #[test]
-    fn 总览_价表替换后累计估算跟着重算() {
+    fn 总览_价表替换后今日估算跟着重算() {
         let root = tmp_root("stats-price-recalc");
         let l = UsageLedger::new(&root);
         let table = cost::embedded();
@@ -1070,7 +1209,7 @@ mod tests {
         let t = local_ms(2026, 12, 23, 12, 0);
         l.record(rec(t, "legion/adai", &model, 1_000_000, Some(0), 0));
         let s1 = l.stats(t + 1);
-        assert!((s1.total_usd.unwrap() - p0).abs() < 1e-9);
+        assert!((s1.today_usd.unwrap() - p0).abs() < 1e-9);
 
         let mut doubled = l.prices();
         let e = doubled
@@ -1082,8 +1221,8 @@ mod tests {
         *l.prices.write().unwrap() = doubled;
         let s2 = l.stats(t + 1);
         assert!(
-            (s2.total_usd.unwrap() - p0 * 2.0).abs() < 1e-9,
-            "价表换了，累计应该按新价重算"
+            (s2.today_usd.unwrap() - p0 * 2.0).abs() < 1e-9,
+            "价表换了，今日估算应该按新价重算"
         );
     }
 }

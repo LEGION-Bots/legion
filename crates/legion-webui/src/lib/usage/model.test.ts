@@ -9,18 +9,18 @@ const base: UsageStats = {
   todayTokens: 46_499_789,
   todayCachedTokens: 44_505_536,
   todayCalls: 395,
-  totalTokens: 46_499_789,
-  totalUsd: 1.124,
+  todayUsd: 1.124,
   unpricedModels: [],
   priceSource: "supplement",
   priceUpdatedAt: "2026-12-22",
 };
 
-describe("侧栏用量摘要 —— 两行文案", () => {
-  it("正常：今日 tokens + 累计估算 ≈ $", () => {
+describe("侧栏用量摘要 —— 两行文案（都只讲今日）", () => {
+  it("正常：今日 tokens + 今日估算 ≈ $", () => {
     const v = usageView(base, zh);
     expect(v.todayText).toBe("今日 46.5M tokens");
-    expect(v.costText).toBe("累计估算 ≈ $1.12");
+    expect(v.costText).toBe("今日估算 ≈ $1.12");
+    expect(v.costText).not.toContain("累计");
     expect(v.costKind).toBe("approx");
   });
 
@@ -33,23 +33,22 @@ describe("侧栏用量摘要 —— 两行文案", () => {
         todayTokens: 0,
         todayCachedTokens: 0,
         todayCalls: 0,
-        totalTokens: 0,
-        totalUsd: 0,
+        todayUsd: 0,
       },
       zh,
     );
     expect(v.todayText).toBe("今日 0 tokens");
-    expect(v.costText).toBe("累计估算 ≈ $0");
+    expect(v.costText).toBe("今日估算 ≈ $0");
   });
 
   it("有模型无价 ⇒ ≥（只是下限）", () => {
     const v = usageView({ ...base, unpricedModels: ["mystery-model"] }, zh);
     expect(v.costKind).toBe("atLeast");
-    expect(v.costText).toBe("累计估算 ≥ $1.12");
+    expect(v.costText).toBe("今日估算 ≥ $1.12");
   });
 
-  it("全部模型无价（totalUsd=null）⇒ —，绝不显示 $0", () => {
-    const v = usageView({ ...base, totalUsd: null, unpricedModels: ["m"] }, zh);
+  it("全部模型无价（todayUsd=null）⇒ —，绝不显示 $0", () => {
+    const v = usageView({ ...base, todayUsd: null, unpricedModels: ["m"] }, zh);
     expect(v.costKind).toBe("unavailable");
     expect(v.costText).toBe("—");
     expect(v.costText).not.toContain("$0");
@@ -65,16 +64,16 @@ describe("侧栏用量摘要 —— 两行文案", () => {
   it("英文同形", () => {
     const v = usageView(base, en);
     expect(v.todayText).toBe("Today 46.5M tokens");
-    expect(v.costText).toBe("Est. total ≈ $1.12");
+    expect(v.costText).toBe("Today est. ≈ $1.12");
   });
 });
 
 describe("悬停明细", () => {
-  it("带缓存命中数 / 累计 / 价表日期", () => {
+  it("带缓存命中数 / 价表日期（不再有累计行）", () => {
     const tip = usageTooltip(base, zh);
     expect(tip).toContain("今日 395 次请求");
     expect(tip).toContain("输入 46.2M（缓存 44.5M）/ 输出 287.5k");
-    expect(tip).toContain("累计 46.5M tokens");
+    expect(tip).not.toContain("累计");
     expect(tip).toContain("价表 2026-12-22（supplement）");
     expect(tip).not.toContain("查不到价");
   });

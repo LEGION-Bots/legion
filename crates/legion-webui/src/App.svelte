@@ -1021,7 +1021,7 @@ const drafts = createDraftStore();
      * 已知 agent id 用 $effect 持续同步（agent 列表加载 / 增删都会跟上）。
      */
     void mailFlight.start();
-    // ⭐ 侧栏底部用量摘要（今日 token / 累计估算）—— 跟 agent 扫盘无关，先拉一次；
+    // ⭐ 侧栏底部用量摘要（今日 token / 今日估算）—— 跟 agent 扫盘无关，先拉一次；
     //    之后靠 `domain:changed{usage}` 更新。
     void usage.load();
 

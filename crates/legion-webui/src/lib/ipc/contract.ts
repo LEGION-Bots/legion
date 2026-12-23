@@ -18,7 +18,7 @@
  */
 import type { AccountInfo, LlmAuthIssue } from "../account/model";
 export type { AccountInfo, LlmAuthIssue };
-// ⭐ 侧栏底部用量摘要（今日 token / 累计估算 USD）—— 形状在 `usage/model.ts`，这里只转发。
+// ⭐ 侧栏底部用量摘要（今日 token / 今日估算 USD）—— 形状在 `usage/model.ts`，这里只转发。
 import type { UsageStats } from "../usage/model";
 export type { UsageStats };
 // 充值（#655）—— 形状定义在 `account/payment.ts`（纯逻辑档），这里只转发。
@@ -3096,11 +3096,11 @@ export interface Commands {
     result: { account: AccountInfo };
   };
   /**
-   * ⭐ **侧栏底部用量摘要**（2026-12-23）—— 今日 token + 累计估算 USD。
+   * ⭐ **侧栏底部用量摘要**（2026-12-23）—— 今日 token + **今日**估算 USD。
    *
    * 数据源是本地 `usage-ledger.jsonl`（router 旁路账本，含 refine）；
-   * 不发网络。`totalUsd === null` = 全部模型无价（界面显示 `—`，不填 0）；
-   * `unpricedModels` 非空 = 只有下限（界面用 `≥`）。
+   * 不发网络。`todayUsd === null` = 今日全部模型无价（界面显示 `—`，不填 0）；
+   * `unpricedModels` 非空 = 今日估算只有下限（界面用 `≥`）。
    *
    * 变更推送走已有通用事件 `domain:changed{usage}`（不另开事件）。
    */

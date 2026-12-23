@@ -146,7 +146,7 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
     void mcpStore.loadInstalled();
   },
   /**
-   * ⭐ 用量账本 / 价表变了（2026-12-23）—— 侧栏 footer 的今日 token / 累计估算。
+   * ⭐ 用量账本 / 价表变了（2026-12-23）—— 侧栏 footer 的今日 token / 今日估算。
    *
    * 后端每记一笔 LLM 请求、价表后台刷新完都发 `domain:changed{usage}`；
    * 这里只重拉 `getUsageStats`（本地读，微秒级）。
