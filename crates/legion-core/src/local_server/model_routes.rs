@@ -575,6 +575,85 @@ pub fn load_from_profiles<'a>(
     n
 }
 
+/// 整表替换的**进程级串行锁**（#721）—— 从壳（`model_cmds.rs`）搬来（#1738）。
+///
+/// # 为什么需要它
+///
+/// 重读路由表（[`reload_from_profiles`]）不是「增量改表」，而是**从盘读全表 →
+/// `replace_all` 整表替换**。两个写者交错时，先读快照的那个会把后写的那个盖掉：
+///
+/// ```text
+/// auth_login    读盘快照 {old}          ← 此刻 t1 还没写
+/// create_agent  写 t1，替换成 {old, t1}
+/// auth_login    替换成 {old}            ← t1 从内存表消失，但盘上有
+/// ```
+///
+/// ⇒ **重启才自愈**。症状与 #654 一模一样，成因完全不同。
+///
+/// # ⚠️ 这是真并发，不是理论上的可能
+///
+/// | 调用者 | 形状 | 跑在哪 |
+/// |---|---|---|
+/// | `auth_login` → `prime_after_login` → `migrate_missing_models_at` | `async fn` | runtime 线程 |
+/// | `create_agent` | 同步 `fn` | 主线程 |
+///
+/// 触发窗口：**登录成功后立刻新建 agent**。
+///
+/// # ⚠️ 所有整表替换都要走这里
+///
+/// 现在有两条 `load_from_profiles` 调用链（启动装表 / 写盘后重载），两条都走
+/// 这把锁。**别在外面直接调 `load_from_profiles`** —— 那等于让不变量只在一处成立，
+/// 而「同一个不变量只在一处成立」就是 #654 的成因。
+///
+/// # ⚠️ 别在闭包里调 `apply_agent_write`
+///
+/// std 的 `Mutex` **不可重入**，会当场死锁。现在三个调用点都只是「写一次盘」。
+///
+/// # 中毒怎么办
+///
+/// 吃下去继续用（`unwrap_or_else`）。这把锁保护的是「两次整表替换不要交错」，
+/// 不是「数据必须绝对正确」—— 毒化后直接失败会让后续所有改模型都不可用，那更糟。
+pub fn with_table_write<T>(f: impl FnOnce() -> T) -> T {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    f()
+}
+
+/// 真正干活的那一段（**不拿锁** —— 调用方要么已持锁，要么走 [`reload_from_profiles`]）。
+fn reload_routes_now(roots: &crate::paths::Roots) -> Result<usize, String> {
+    use crate::ports::ProfileStore as _;
+
+    let Some(routes) = crate::local_server::global().and_then(|s| s.routes()) else {
+        // 没起 server / 没接 llm ⇒ 没有路由表（测试、viewer）—— 不是错误
+        return Ok(0);
+    };
+    let profiles = crate::FsProfileStore::new(roots.profiles())
+        .list()
+        .map_err(|e| format!("读 profile 列表失败：{e}"))?;
+    Ok(load_from_profiles(&routes, &profiles))
+}
+
+/// 从**盘上的 profiles** 重读整张路由表（**自己拿 [with_table_write] 的锁**）。
+///
+/// 壳的启动（在 `migrate_missing_models` 之后）和将来的 CLI 都走这里 ——
+/// 以前这段「读 profile 列表 → `load_from_profiles`」在两个地方各写一遍
+/// （壳的 `main.rs` 装表 + `model_cmds.rs` 重载），#1738 收成一处。
+///
+/// # 返回
+///
+/// 装进去几条。没起 router ⇒ `Ok(0)`（不是错，见 [`reload_routes_now`]）。
+pub fn reload_from_profiles(roots: &crate::paths::Roots) -> Result<usize, String> {
+    with_table_write(|| reload_routes_now(roots))
+}
+
+/// 跟 [`reload_from_profiles`] 一样，**但调用方已经拿着 [with_table_write] 的锁**。
+///
+/// 给「写盘 + 重载」必须在同一个临界区里的那条链用（壳的 `apply_agent_write`）。
+/// ⚠️ 没拿锁就别调它 —— 那是把 #721 绕过去。
+pub fn reload_from_profiles_locked(roots: &crate::paths::Roots) -> Result<usize, String> {
+    reload_routes_now(roots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

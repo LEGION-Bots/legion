@@ -13,7 +13,7 @@
 //! 做成「全局单例」要付两笔代价：
 //!
 //! ① 「当前登录是谁」会有两个事实源（内存里的 + 文件里的）；
-//! ② release 的 `agent_cmds::build_credential_source` 曾经在**未登录时构造失败**
+//! ② release 的凭据源构造（现在在 `legion_ides::boot::credential_source`）曾经在**未登录时构造失败**
 //!    （issue #486 要的那个保证），于是「登录命令靠它拿实例」就变成死锁 ——
 //!    没登录就永远登录不了。
 //!
@@ -332,7 +332,7 @@ fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
     //    而 dgc 的凭据要**登录后**才拿得到。首次安装的用户启动那一刻必然没登录
     //    ⇒ 建出来是空表。以前没有任何人在登录后往里填 ⇒ 现象是
     //    `[models] 拉到了默认模型 ...，但没起 router ⇒ 不填`。
-    let sources = crate::resolve_provider_sources(&data_root);
+    let sources = legion_ides::boot::resolve_provider_sources(&data_root);
     match legion_core::local_server::global() {
         Some(srv) => {
             let n = srv.sync_llm_providers(&sources);
