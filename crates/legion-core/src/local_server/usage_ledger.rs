@@ -95,6 +95,35 @@ pub struct TurnUsage {
     pub price_updated_at: Option<String>,
 }
 
+/// 侧栏底部用的总览（今日 token + 累计估算费用，USD）。
+///
+/// ⚠️ 跟 [`TurnUsage`] 一样**不把价格写进记录**：每次 [UsageLedger::stats] 现算，
+/// 价表刷新后自然按新价重算。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStats {
+    /// 今日输入 token（含缓存命中）
+    pub today_input_tokens: u64,
+    /// 今日输出 token
+    pub today_output_tokens: u64,
+    /// 今日 token 合计 = 输入 + 输出
+    pub today_tokens: u64,
+    /// 今日缓存命中 token；今天有任一记录 provider 没说 ⇒ `None`（**不是 0**）
+    pub today_cached_tokens: Option<u64>,
+    /// 今日成功采到 usage 的请求数
+    pub today_calls: u32,
+    /// 账本全部历史 token 合计
+    pub total_tokens: u64,
+    /// 累计估算 USD；**无记录 = Some(0)**（真的 0）；**所有模型都查不到价 = None**
+    pub total_usd: Option<f64>,
+    /// 价表里查不到（或 token 对不上）的模型 —— 非空 ⇒ `total_usd` 只是下限
+    pub unpriced_models: Vec<String>,
+    /// 算价用的价表档位（第一个有价模型的来源；全无价 ⇒ None）
+    pub price_source: Option<String>,
+    /// 价目日期（同上）
+    pub price_updated_at: Option<String>,
+}
+
 // ── 增量解析 ──────────────────────────────────────────────────────────
 
 /// 从响应字节流里捞 `usage` 的探针。
@@ -241,18 +270,96 @@ fn usage_from_json(v: &serde_json::Value) -> Option<UsageTokens> {
 pub struct UsageLedger {
     data_root: PathBuf,
     path: PathBuf,
-    records: Mutex<Vec<UsageRecord>>,
+    state: Mutex<LedgerState>,
     /// 当前价表（先读本地缓存 / 内嵌快照；后台 `refresh_prices` 替换成新鲜拉取）
     prices: RwLock<PriceTable>,
 }
 
+/// 内存里的账本状态：`records` 只留最近 [`KEEP_IN_MEMORY`] 条（够按轮 summarize）；
+/// 累计（`models` / `days`）**扫全文件建**，`record` 时增量更新 —— 不受那 2000 条上限影响。
+#[derive(Debug, Default)]
+struct LedgerState {
+    records: Vec<UsageRecord>,
+    /// `real_model` → 全历史累加
+    models: BTreeMap<String, TokenAccum>,
+    /// 本地日零点 epoch ms → 当天累加
+    days: BTreeMap<i64, TokenAccum>,
+}
+
+/// 一组记录的 token 累加（模型维度 / 日维度共用）。
+///
+/// `cached_tokens` 跟 `TurnUsage` 同语义：第一条决定初始值；
+/// 之后有任一条 `None` ⇒ 整体 `None`（不知道，不冒充 0）。
+#[derive(Debug, Clone, Default)]
+struct TokenAccum {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_tokens: Option<u64>,
+    calls: u32,
+}
+
+impl TokenAccum {
+    fn add(&mut self, rec: &UsageRecord) {
+        self.input_tokens = self.input_tokens.saturating_add(rec.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(rec.output_tokens);
+        if self.calls == 0 {
+            self.cached_tokens = rec.cached_tokens;
+        } else {
+            self.cached_tokens = match (self.cached_tokens, rec.cached_tokens) {
+                (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                _ => None,
+            };
+        }
+        self.calls = self.calls.saturating_add(1);
+    }
+
+    fn tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
+impl LedgerState {
+    fn accumulate(&mut self, rec: &UsageRecord) {
+        self.models
+            .entry(rec.real_model.clone())
+            .or_default()
+            .add(rec);
+        if let Some(day) = local_day_start_ms(rec.ts_ms) {
+            self.days.entry(day).or_default().add(rec);
+        }
+    }
+}
+
+/// `ts_ms` 所在**本地日**的零点 epoch ms。
+///
+/// ⚠️ 必须走 `Local`（复用 `domain::schedule::local_day_bounds`，跟闹钟同一个口径）；
+/// 用 UTC 天数算会在 UTC+8 的凌晨把`今日`归错一天。
+fn local_day_start_ms(ts_ms: u64) -> Option<i64> {
+    let secs = i64::try_from(ts_ms / 1000).ok()?;
+    crate::domain::schedule::local_day_bounds(secs).map(|(start, _)| start.saturating_mul(1000))
+}
+
 static GLOBAL: OnceLock<Arc<UsageLedger>> = OnceLock::new();
+
+/// 壳注入的「账本/价表变了」通知器（core 不碰 tauri，所以只存一个回调）。
+static CHANGE_NOTIFIER: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// 装一次变更通知器（宿主启动时调）。重复调用忽略 —— 跟 [`init_global`] 一样只装一次。
+pub fn set_change_notifier(f: impl Fn() + Send + Sync + 'static) {
+    let _ = CHANGE_NOTIFIER.set(Arc::new(f));
+}
+
+fn notify_changed() {
+    if let Some(f) = CHANGE_NOTIFIER.get() {
+        f();
+    }
+}
 
 impl UsageLedger {
     /// 建一个账本（不碰网络 —— 价表先取本地缓存或内嵌快照）。
     pub fn new(data_root: &Path) -> Self {
         let path = data_root.join(FILE_NAME);
-        let records = load_records(&path);
+        let state = load_state(&path);
         let prices = cost::load_cache(data_root)
             .ok()
             .flatten()
@@ -260,7 +367,7 @@ impl UsageLedger {
         Self {
             data_root: data_root.to_path_buf(),
             path,
-            records: Mutex::new(records),
+            state: Mutex::new(state),
             prices: RwLock::new(prices),
         }
     }
@@ -270,11 +377,12 @@ impl UsageLedger {
     /// ⚠️ 写盘失败只告警 —— 采集是旁路，不能影响主链路。
     pub fn record(&self, rec: UsageRecord) {
         {
-            let mut recs = self.records.lock().unwrap_or_else(|e| e.into_inner());
-            recs.push(rec.clone());
-            if recs.len() > KEEP_IN_MEMORY {
-                let drop_n = recs.len() - KEEP_IN_MEMORY;
-                recs.drain(..drop_n);
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.accumulate(&rec);
+            st.records.push(rec.clone());
+            if st.records.len() > KEEP_IN_MEMORY {
+                let drop_n = st.records.len() - KEEP_IN_MEMORY;
+                st.records.drain(..drop_n);
             }
         }
         if let Some(dir) = self.path.parent() {
@@ -297,6 +405,8 @@ impl UsageLedger {
                 );
             }
         }
+        // 侧栏摘要跟着新的一笔更新（壳注入后才会发事件；单测不装 ⇒ 空操作）。
+        notify_changed();
     }
 
     /// 后台刷新价表（`cost::resolve`：新鲜 > 缓存 > 内嵌）。
@@ -309,8 +419,12 @@ impl UsageLedger {
             cost::DEFAULT_TIMEOUT,
             cost::DEFAULT_ATTEMPTS,
         );
-        let mut prices = self.prices.write().unwrap_or_else(|e| e.into_inner());
-        *prices = r.table;
+        {
+            let mut prices = self.prices.write().unwrap_or_else(|e| e.into_inner());
+            *prices = r.table;
+        }
+        // 价表换了 ⇒ 累计估算要重算给界面看。
+        notify_changed();
         r.fetch_error
     }
 
@@ -320,6 +434,77 @@ impl UsageLedger {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// ⭐ 侧栏 footer 的总览：今日 token（本地日） + 累计估算 USD（全历史、含 refine）。
+    ///
+    /// - 今日 = `ts_ms` 落在 `now_ms` 所在**本地日**的记录；过零点自然归零
+    /// - 累计 = 账本全文件（不只内存里那 2000 条）
+    /// - 价表查不到 / token 对不上的模型进 `unpriced_models`；
+    ///   有价的和进 `total_usd`，**全查不到 ⇒ `total_usd = None`**（不填 0）
+    pub fn stats(&self, now_ms: u64) -> UsageStats {
+        let today_key = local_day_start_ms(now_ms);
+        let (today, models, total_tokens) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let today = today_key
+                .and_then(|k| st.days.get(&k))
+                .cloned()
+                .unwrap_or_default();
+            let total_tokens: u64 = st.models.values().map(TokenAccum::tokens).sum();
+            (today, st.models.clone(), total_tokens)
+        };
+
+        let table = self
+            .prices
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut priced_sum = 0.0f64;
+        let mut priced_any = false;
+        let mut unpriced_models = Vec::new();
+        let mut price_source: Option<String> = None;
+        let mut price_updated_at: Option<String> = None;
+
+        for (model, acc) in &models {
+            let tokens = UsageTokens {
+                input_tokens: acc.input_tokens,
+                cached_tokens: acc.cached_tokens,
+                output_tokens: acc.output_tokens,
+            };
+            match cost::estimate(&table, model, &tokens) {
+                Ok(e) => {
+                    priced_any = true;
+                    priced_sum += e.total_usd;
+                    if price_source.is_none() {
+                        price_source = Some(e.source_label().to_string());
+                        price_updated_at = Some(e.price_updated_at.clone());
+                    }
+                }
+                Err(_) => unpriced_models.push(model.clone()),
+            }
+        }
+
+        UsageStats {
+            today_input_tokens: today.input_tokens,
+            today_output_tokens: today.output_tokens,
+            today_tokens: today.tokens(),
+            today_cached_tokens: if today.calls == 0 {
+                Some(0)
+            } else {
+                today.cached_tokens
+            },
+            today_calls: today.calls,
+            total_tokens,
+            // 无记录 ⇒ Some(0)；有记录但一个价都查不到 ⇒ None。
+            total_usd: if models.is_empty() || priced_any {
+                Some(priced_sum)
+            } else {
+                None
+            },
+            unpriced_models,
+            price_source,
+            price_updated_at,
+        }
     }
 
     /// 一轮的汇总：`agent_tag` 精确匹配、`ts_ms >= since_ms`（再放一点容差）。
@@ -334,8 +519,9 @@ impl UsageLedger {
         //    TurnStart 的墙钟 ⇒ `>= since_ms` 就够。
         let from = since_ms;
         let recs: Vec<UsageRecord> = {
-            let all = self.records.lock().unwrap_or_else(|e| e.into_inner());
-            all.iter()
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.records
+                .iter()
                 .filter(|r| r.agent_tag == agent_tag && r.ts_ms >= from)
                 .cloned()
                 .collect()
@@ -408,9 +594,10 @@ impl UsageLedger {
 
     /// 全部记录的快照（测试 / 排查用）。
     pub fn records(&self) -> Vec<UsageRecord> {
-        self.records
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .records
             .clone()
     }
 
@@ -420,19 +607,23 @@ impl UsageLedger {
     }
 }
 
-fn load_records(path: &Path) -> Vec<UsageRecord> {
+fn load_state(path: &Path) -> LedgerState {
+    let mut st = LedgerState::default();
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return st;
     };
-    let mut out: Vec<UsageRecord> = text
+    for rec in text
         .lines()
         .filter_map(|l| serde_json::from_str::<UsageRecord>(l).ok())
-        .collect();
-    if out.len() > KEEP_IN_MEMORY {
-        let drop_n = out.len() - KEEP_IN_MEMORY;
-        out.drain(..drop_n);
+    {
+        st.accumulate(&rec);
+        st.records.push(rec);
     }
-    out
+    if st.records.len() > KEEP_IN_MEMORY {
+        let drop_n = st.records.len() - KEEP_IN_MEMORY;
+        st.records.drain(..drop_n);
+    }
+    st
 }
 
 /// 初始化全局账本（`local_server::init` 调一次）。重复调用安全。
@@ -713,6 +904,186 @@ mod tests {
         assert_eq!(
             s.price_updated_at.as_deref(),
             Some(cost::supplement().updated_at.as_str())
+        );
+    }
+
+    // ── 侧栏总览（stats）────────────────────────────────────────────
+
+    /// 本地时间 → epoch ms（固定日期，不依赖跑测机器时区）。
+    fn local_ms(y: i32, m: u32, d: u32, h: u32, min: u32) -> u64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(y, m, d, h, min, 0)
+            .single()
+            .expect("本地时间构造失败")
+            .timestamp_millis() as u64
+    }
+
+    #[test]
+    fn 总览_今日只算本地当天_累计覆盖全历史() {
+        let root = tmp_root("stats-today");
+        let l = UsageLedger::new(&root);
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
+        let today = local_ms(2026, 12, 23, 12, 0);
+        let yesterday = local_ms(2026, 12, 22, 23, 59);
+
+        l.record(rec(yesterday, "legion/adai", &model, 500, Some(100), 50));
+        l.record(rec(today, "legion/adai", &model, 1000, Some(200), 100));
+        l.record(rec(
+            today + 1000,
+            "legion/adai:refine",
+            &model,
+            300,
+            None,
+            30,
+        ));
+
+        let s = l.stats(today + 2000);
+        assert_eq!(s.today_input_tokens, 1300);
+        assert_eq!(s.today_output_tokens, 130);
+        assert_eq!(s.today_tokens, 1430, "今日 = 输入 + 输出");
+        assert_eq!(s.today_calls, 2);
+        assert_eq!(
+            s.today_cached_tokens, None,
+            "今日有一条 provider 没说缓存 ⇒ 不知道（不是 0）"
+        );
+        assert_eq!(s.total_tokens, 1980, "累计含昨天 + refine");
+        assert!(s.unpriced_models.is_empty());
+
+        // 累计算价 = 全历史聚合成同一个模型后的 estimate
+        // （该模型有一条 cached=None ⇒ 整体按「缓存未知」算，与 summarize 同语义）
+        let all = UsageTokens {
+            input_tokens: 1800,
+            cached_tokens: None,
+            output_tokens: 180,
+        };
+        let expect = cost::estimate(table, &model, &all).unwrap().total_usd;
+        let got = s.total_usd.expect("有价模型应算出累计");
+        assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
+    }
+
+    #[test]
+    fn 总览_跨本地零点今日归零_累计不变() {
+        let root = tmp_root("stats-rollover");
+        let l = UsageLedger::new(&root);
+        let model = cost::embedded().prices[0].id.clone();
+        let day1 = local_ms(2026, 12, 23, 12, 0);
+        let day2 = local_ms(2026, 12, 24, 0, 1);
+        l.record(rec(day1, "legion/adai", &model, 1000, Some(0), 100));
+        let before = l.stats(day1 + 1000);
+
+        let after = l.stats(day2);
+        assert_eq!(after.today_tokens, 0, "过零点后今日归零");
+        assert_eq!(after.today_calls, 0);
+        assert_eq!(after.today_cached_tokens, Some(0));
+        assert_eq!(after.total_tokens, before.total_tokens);
+        assert_eq!(after.total_usd, before.total_usd);
+
+        l.record(rec(day2 + 1000, "legion/adai", &model, 10, Some(0), 1));
+        let after2 = l.stats(day2 + 2000);
+        assert_eq!(after2.today_tokens, 11);
+        assert_eq!(after2.total_tokens, before.total_tokens + 11);
+    }
+
+    #[test]
+    fn 总览_未知模型只当下限_全未知才是_none() {
+        let root = tmp_root("stats-unknown");
+        let l = UsageLedger::new(&root);
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
+        let t = local_ms(2026, 12, 23, 12, 0);
+        l.record(rec(t, "legion/adai", &model, 1_000_000, Some(0), 0));
+        l.record(rec(
+            t + 1,
+            "legion/adai",
+            "no-such-model-xyz",
+            100,
+            Some(0),
+            1,
+        ));
+
+        let s = l.stats(t + 2);
+        assert_eq!(s.unpriced_models, vec!["no-such-model-xyz".to_string()]);
+        let expect = table.lookup(&model).expect("embedded 第一条该有价").input;
+        let got = s.total_usd.expect("有价的那部分照样给");
+        assert!((got - expect).abs() < 1e-9, "{got} vs {expect}");
+        assert_eq!(s.total_tokens, 1_000_101, "token 数照给");
+
+        let root2 = tmp_root("stats-all-unknown");
+        let l2 = UsageLedger::new(&root2);
+        l2.record(rec(t, "legion/adai", "no-such-model-xyz", 100, Some(0), 1));
+        let s2 = l2.stats(t + 2);
+        assert_eq!(s2.total_usd, None, "全查不到 ⇒ None，不填 0");
+        assert_eq!(s2.unpriced_models.len(), 1);
+    }
+
+    #[test]
+    fn 总览_无记录是真的零() {
+        let root = tmp_root("stats-empty");
+        let l = UsageLedger::new(&root);
+        let s = l.stats(local_ms(2026, 12, 23, 12, 0));
+        assert_eq!(s.today_tokens, 0);
+        assert_eq!(s.total_tokens, 0);
+        assert_eq!(s.total_usd, Some(0.0), "没记录 = 真的零，不是不知道");
+        assert!(s.unpriced_models.is_empty());
+    }
+
+    #[test]
+    fn 总览_今日缓存明确为零和不知道是两件事() {
+        let root = tmp_root("stats-cached");
+        let l = UsageLedger::new(&root);
+        let model = cost::embedded().prices[0].id.clone();
+        let t = local_ms(2026, 12, 23, 12, 0);
+        l.record(rec(t, "legion/adai", &model, 100, Some(0), 10));
+        let s = l.stats(t + 1);
+        assert_eq!(s.today_cached_tokens, Some(0), "明确 0 命中");
+    }
+
+    #[test]
+    fn 总览_重启后累计扫全文件_不受内存_2000_条上限影响() {
+        let root = tmp_root("stats-fullfile");
+        let model = cost::embedded().prices[0].id.clone();
+        let t = local_ms(2026, 12, 23, 12, 0);
+        let mut body = String::new();
+        for i in 0..(KEEP_IN_MEMORY + 5) {
+            let r = rec(t + i as u64, "legion/adai", &model, 1000, Some(0), 0);
+            body.push_str(&serde_json::to_string(&r).unwrap());
+            body.push('\n');
+        }
+        std::fs::write(root.join(FILE_NAME), body).unwrap();
+        let l = UsageLedger::new(&root);
+        assert_eq!(l.records().len(), KEEP_IN_MEMORY, "内存只留最近 2000 条");
+        let s = l.stats(t + 10_000);
+        assert_eq!(s.total_tokens, (KEEP_IN_MEMORY as u64 + 5) * 1000);
+        assert_eq!(s.today_calls as usize, KEEP_IN_MEMORY + 5);
+        assert_eq!(s.today_tokens, s.total_tokens);
+    }
+
+    #[test]
+    fn 总览_价表替换后累计估算跟着重算() {
+        let root = tmp_root("stats-price-recalc");
+        let l = UsageLedger::new(&root);
+        let table = cost::embedded();
+        let model = table.prices[0].id.clone();
+        let p0 = table.prices[0].input;
+        let t = local_ms(2026, 12, 23, 12, 0);
+        l.record(rec(t, "legion/adai", &model, 1_000_000, Some(0), 0));
+        let s1 = l.stats(t + 1);
+        assert!((s1.total_usd.unwrap() - p0).abs() < 1e-9);
+
+        let mut doubled = l.prices();
+        let e = doubled
+            .prices
+            .iter_mut()
+            .find(|p| p.id == model)
+            .expect("价表里应有该模型");
+        e.input *= 2.0;
+        *l.prices.write().unwrap() = doubled;
+        let s2 = l.stats(t + 1);
+        assert!(
+            (s2.total_usd.unwrap() - p0 * 2.0).abs() < 1e-9,
+            "价表换了，累计应该按新价重算"
         );
     }
 }

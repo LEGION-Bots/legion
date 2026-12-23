@@ -97,6 +97,10 @@ import { createDraftStore } from "$lib/chat/drafts";
   import { documentStore } from "$lib/document/store.svelte";
   import { modelsStore } from "$lib/models/store.svelte";
   import { mcpStore } from "$lib/mcp/store.svelte";
+  // ⭐ 侧栏底部用量摘要（2026-12-23）—— 不再露账号名/邮箱
+  import UsageSummary from "$lib/usage/UsageSummary.svelte";
+  import { getUsageStore } from "$lib/usage/store.svelte";
+  import { usageTooltip } from "$lib/usage/model";
   import type { McpServerView } from "$lib/ipc/contract";
   import { parseDeepLink } from "$lib/deeplink/parse";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
@@ -107,7 +111,6 @@ import { createDraftStore } from "$lib/chat/drafts";
   // ⭐ 反馈待发队列的补发（#1557 → #1234）—— 上次没送出去的，这次开机补上
   import { flushFeedbackQueue } from "$lib/feedback/submit";
   import { agentToSyncChat } from "$lib/chat/follow-view-agent";
-  import { getAccountStore } from "$lib/account/store.svelte";
   import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
   /*
@@ -178,6 +181,7 @@ import { cn } from "$lib/utils.js";
     Mail,
     ChevronsUpDown,
     ChevronRight,
+    ChartNoAxesColumn,
     Plus,
     Settings,
     Pin,
@@ -450,7 +454,7 @@ const drafts = createDraftStore();
     orderedAgents.some((a) => pinnedAgents.isPinned(a.id)) &&
       orderedAgents.some((a) => !pinnedAgents.isPinned(a.id)),
   );
-  const account = getAccountStore();
+  const usage = getUsageStore();
   const bus = getBus();
 
   /** 当前会话（`agent` 可能为 null —— profiles 目录可以是空的） */
@@ -1017,6 +1021,9 @@ const drafts = createDraftStore();
      * 已知 agent id 用 $effect 持续同步（agent 列表加载 / 增删都会跟上）。
      */
     void mailFlight.start();
+    // ⭐ 侧栏底部用量摘要（今日 token / 累计估算）—— 跟 agent 扫盘无关，先拉一次；
+    //    之后靠 `domain:changed{usage}` 更新。
+    void usage.load();
 
     void (async () => {
       // ① **先问一句「谁是总管」**（issue #1111，不阻塞启动）
@@ -2495,7 +2502,7 @@ const drafts = createDraftStore();
       </Sidebar.Group>
     </Sidebar.Content>
 
-    <!-- ───── 底部：账户 ───── -->
+    <!-- ───── 底部：用量摘要（2026-12-23 起不再显示账号名 / 邮箱）───── -->
     <Sidebar.Footer>
       <Sidebar.Menu>
         <Sidebar.MenuItem>
@@ -2505,6 +2512,7 @@ const drafts = createDraftStore();
                 <Sidebar.MenuButton
                   {...props}
                   size="lg"
+                  title={usageTooltip(usage.stats, t())}
                   class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent!"
                 >
                   <!--
@@ -2568,7 +2576,7 @@ const drafts = createDraftStore();
                       <Avatar.Fallback
                         class="transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
                       >
-                        {(account.info.name ?? "?").slice(0, 1)}
+                        <ChartNoAxesColumn class="size-4" />
                       </Avatar.Fallback>
                     </Avatar.Root>
                     {#if presence.badgeVisible}
@@ -2581,14 +2589,7 @@ const drafts = createDraftStore();
                       ></span>
                     {/if}
                   </div>
-                  <div class="grid flex-1 text-start leading-tight">
-                    <span class="truncate text-sm font-medium">
-                      {account.info.name ?? t().account.signedOut}
-                    </span>
-                    <span class="text-muted-foreground truncate text-xs">
-                      {account.info.email ?? ""}
-                    </span>
-                  </div>
+                  <UsageSummary stats={usage.stats} />
                   {#if updater.hasPendingUpdate}
                     <!--
                       新的版本角标（煊 2026-12-02 画的框就在这里：ChevronsUpDown 左边）。

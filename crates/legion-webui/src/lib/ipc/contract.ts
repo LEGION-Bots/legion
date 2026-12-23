@@ -18,6 +18,9 @@
  */
 import type { AccountInfo, LlmAuthIssue } from "../account/model";
 export type { AccountInfo, LlmAuthIssue };
+// ⭐ 侧栏底部用量摘要（今日 token / 累计估算 USD）—— 形状在 `usage/model.ts`，这里只转发。
+import type { UsageStats } from "../usage/model";
+export type { UsageStats };
 // 充值（#655）—— 形状定义在 `account/payment.ts`（纯逻辑档），这里只转发。
 import type { PaymentOrder, PaymentPlan } from "../account/payment";
 export type { PaymentOrder, PaymentPlan };
@@ -3093,6 +3096,19 @@ export interface Commands {
     result: { account: AccountInfo };
   };
   /**
+   * ⭐ **侧栏底部用量摘要**（2026-12-23）—— 今日 token + 累计估算 USD。
+   *
+   * 数据源是本地 `usage-ledger.jsonl`（router 旁路账本，含 refine）；
+   * 不发网络。`totalUsd === null` = 全部模型无价（界面显示 `—`，不填 0）；
+   * `unpricedModels` 非空 = 只有下限（界面用 `≥`）。
+   *
+   * 变更推送走已有通用事件 `domain:changed{usage}`（不另开事件）。
+   */
+  getUsageStats: {
+    args: Record<string, never>;
+    result: UsageStats;
+  };
+  /**
    * ⭐ **读积分档位列表**（`GET /v1/payment/plans`，**免鉴权**）。
    *
    * ⚠️ **不要 onMount 就调** —— 用户不点「购买积分」就不该打这个请求。
@@ -5327,7 +5343,8 @@ export type PlatformDomain =
   | "agents"
   | "schedule"
   | "messages"
-  | "mcp";
+  | "mcp"
+  | "usage";
 
 /**
  * 快捷键配置的形状：`命令 id → 组合串 / null`。
