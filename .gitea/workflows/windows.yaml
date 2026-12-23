@@ -273,6 +273,19 @@ jobs:
       #    两个 job 同时跑时，A 的 secret 会被 B 的 remove_file 删掉。
       #
       #    判据：目录名里必须带 run_id + attempt，两个 run 永远不可能是同一份。
+      # ⭐ 并行编译路数 —— **不设 = cargo 按核数默认 -j 24**（2026-12-23 实测）
+      #
+      # 这台 runner 是 host 模式，机器 24 个逻辑核。24 个 rustc 同时冷编
+      # `legion-ides` / `windows` / `chromiumoxide_cdp` 这些大 crate，commit
+      # 会从基线 29.5 GB 冲到 **68.2 / 76.5 GB（89%）**（12:05:43 那个 job 实测），
+      # 编译一结束立刻回落 29.6 GB ⇒ 吃内存的是**编译期**，不是 test 跑起来。
+      #
+      # 撞顶的代价（12:00 同款）：Windows 报「系统虚拟内存太低」→ 同一台机上的
+      # rustc 自己 `memory allocation of 2097152 bytes failed`（job 假红），
+      # 还顺手把同一台机上的 legion.exe 带走（分配失败走 abort，0xc0000409）。
+      #
+      # 6 路 ≈ 峰值的 1/4，换的是冷编慢几分钟 —— 别调回 0（= 按核数）。
+      CARGO_BUILD_JOBS: "6"
       LEGION_HOME: C:/act_runner-ci/legion-home-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
@@ -400,6 +413,19 @@ jobs:
       # ⭐ 测试进程的数据根（issue #514）—— **这一行不能删**（理由同 clippy job）
       # ⚠️ 带 run_id + attempt：两个 run 共用一份数据根会在 `memory.redb`
       #    （redb 有文件锁）和 `secrets/` 的「写了又删」上互相踩（理由同 clippy job）。
+      # ⭐ 并行编译路数 —— **不设 = cargo 按核数默认 -j 24**（2026-12-23 实测）
+      #
+      # 这台 runner 是 host 模式，机器 24 个逻辑核。24 个 rustc 同时冷编
+      # `legion-ides` / `windows` / `chromiumoxide_cdp` 这些大 crate，commit
+      # 会从基线 29.5 GB 冲到 **68.2 / 76.5 GB（89%）**（12:05:43 那个 job 实测），
+      # 编译一结束立刻回落 29.6 GB ⇒ 吃内存的是**编译期**，不是 test 跑起来。
+      #
+      # 撞顶的代价（12:00 同款）：Windows 报「系统虚拟内存太低」→ 同一台机上的
+      # rustc 自己 `memory allocation of 2097152 bytes failed`（job 假红），
+      # 还顺手把同一台机上的 legion.exe 带走（分配失败走 abort，0xc0000409）。
+      #
+      # 6 路 ≈ 峰值的 1/4，换的是冷编慢几分钟 —— 别调回 0（= 按核数）。
+      CARGO_BUILD_JOBS: "6"
       LEGION_HOME: C:/act_runner-ci/legion-home-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
