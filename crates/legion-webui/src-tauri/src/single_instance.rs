@@ -47,29 +47,10 @@ pub(crate) fn enforce_from_env() -> bool {
 
 /// 第二个实例被拦下时，把**第一个实例**的主窗口叫到用户面前。
 ///
-/// ⚠️ 三段顺序不能省（理由见模块判据 2）：
-/// `unminimize` → `show` → `set_focus`。隐藏窗口只 set_focus 等于没做。
-/// label 复用 `quit_guard::MAIN_WINDOW_LABEL`，与托盘保持同一个事实源。
+/// 具体动作（unminimize → show → set_focus）在 `main_window::reveal_main_window`
+/// 与托盘 / macOS Dock 点回共用同一份。
 pub(crate) fn reveal_existing_window<R: Runtime>(app: &AppHandle<R>) {
-    use tauri::Manager as _;
-    let Some(window) = app.get_webview_window(crate::quit_guard::MAIN_WINDOW_LABEL) else {
-        eprintln!(
-            "[single-instance] 第二个实例被拦下，但第一个实例找不到主窗口（label={}）",
-            crate::quit_guard::MAIN_WINDOW_LABEL
-        );
-        return;
-    };
-    // 每一步都不让失败中断后面 —— 前置窗口是尽力而为，不该因为某一步
-    // 平台不支持就把另外两步也跳过（真机上每一步的失败各自 eprintln 留证）。
-    if let Err(e) = window.unminimize() {
-        eprintln!("[single-instance] 取消最小化失败：{e}");
-    }
-    if let Err(e) = window.show() {
-        eprintln!("[single-instance] 显示窗口失败：{e}");
-    }
-    if let Err(e) = window.set_focus() {
-        eprintln!("[single-instance] 前置窗口失败：{e}");
-    }
+    crate::main_window::reveal_main_window(app);
 }
 
 #[cfg(test)]
