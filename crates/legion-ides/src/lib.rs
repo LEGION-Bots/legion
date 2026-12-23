@@ -27,6 +27,10 @@ pub mod agent_tool;
 // ⚠️ 跟 `account::FakeAccount` 是一对 —— 开发读 .env，生产走登录。
 pub mod assembly;
 pub mod audit_tool;
+/// ⭐ **入口共用的「开机装配」**（#1738）—— 桌面壳与将来的 CLI 共用这一份：
+/// 凭据源 · profile→AgentSpec · 开库+迁移 · provider 凭据 · 起 local_server+LLM router。
+/// ⚠️ 以前这些是 `src-tauri` 里的私有 fn；搬来是为了另一个入口不用照抄（抄漏 = 静默不生效）。
+pub mod boot;
 pub mod browser_session;
 pub mod browser_tool;
 pub mod browser_tool_ex;

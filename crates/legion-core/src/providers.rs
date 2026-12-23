@@ -803,7 +803,7 @@ impl ProviderEntry {
     /// # 为什么必须是一个函数而不是两处 `if let`
     ///
     /// 这个判据原本写在**两处**（`legion-ides/src/account.rs` 的兜底路径、
-    /// `legion-webui/src-tauri/src/main.rs` 的 `resolve_provider_sources` 主路径）。
+    /// `legion-ides/src/boot/provider_sources.rs` 的 `resolve_provider_sources` 主路径）。
     /// 两处各写一遍 `if let Some(secret) = ...` 时已经很难一致了，
     /// 再加一个「二选一」的分支，**分叉是必然的**——而分叉的现象是
     /// 「装配时用了一个 key、拉清单时用了另一个」，两处各自都能跑。

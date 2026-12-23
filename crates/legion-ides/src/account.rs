@@ -125,7 +125,7 @@ impl CredentialSource for ProvidersCredentials {
             }
             // ⭐ 取 key **不再在这里判「明文 / secrets」**（#630）——
             //    那个判据在 [`ProviderEntry::resolve_api_key`] 里，
-            //    主路径（`main.rs::resolve_provider_sources`）调的也是同一个函数。
+            //    主路径（`legion_ides::boot::provider_sources::resolve_provider_sources`）调的也是同一个函数。
             //
             //    ⚠️ 两处各写一遍时只是「都读 secrets」，很难写得不一致；
             //    加了「二选一」之后，分叉就是必然的 —— 而分叉的现象是

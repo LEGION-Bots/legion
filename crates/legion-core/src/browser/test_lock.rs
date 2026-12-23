@@ -60,11 +60,23 @@
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-/// 锁占用的端口。
+/// 锁占用的**候选端口段**（#697 / #1016）。
 ///
-/// ⚠️ 选在 `PORT_RANGE_START..PORT_RANGE_END`（`9333..9433`）**之外** ——
+/// ⚠️ 全部选在 `PORT_RANGE_START..PORT_RANGE_END`（`9333..9433`）**之外** ——
 /// 否则它会成为产品/测试端口分配的一个「永远被占用」的坑。
-const LOCK_PORT: u16 = 9434;
+///
+/// 为什么不写死一个端口（2026-12-23，Windows runner 实测）：
+/// Windows 上 WSL / Hyper-V 每次开机都会重抽动态保留区间
+/// （`netsh interface ipv4 show excludedportrange protocol=tcp`）。
+/// 那次 `9432..9531` 把 9434 划走，`bind` 报 `WSAEACCES (os error 10013)`；
+/// 写死别的端口，下次开机也可能再中。⇒ 按**固定顺序**扫这一段，第一个能
+/// bind 的当锁；所有进程扫同一个序列，拿到的就是同一把锁
+/// （`AddrInUse` 一律停住等，不许跳下一个候选）。
+///
+/// 应急：`LEGION_BROWSER_TEST_LOCK_PORT` 指定单个端口（优先于这段序列）。
+const LOCK_PORT_CANDIDATE_START: u16 = 9434;
+const LOCK_PORT_CANDIDATE_END: u16 = 12034;
+const LOCK_PORT_ENV: &str = "LEGION_BROWSER_TEST_LOCK_PORT";
 
 /// 默认最多等多久。真机上 `browser_tool` 一个 binary 就要 40~80 秒，
 /// 留足余量：等不到说明**有另一个进程真的卡住了**，那时该报错而不是无限等。
@@ -111,34 +123,119 @@ pub fn acquire_uncontended() -> BrowserTestLock {
     BrowserTestLock { listener }
 }
 
+/// 读 `LEGION_BROWSER_TEST_LOCK_PORT` → 候选列表。
+///
+/// 没设 ⇒ `LOCK_PORT_CANDIDATE_START..=LOCK_PORT_CANDIDATE_END`（按序）；
+/// 设了 ⇒ 只有它一个，**坏值直接 panic**（静默忽略会把应急端口变成空话）。
+fn lock_port_candidates() -> Vec<u16> {
+    match std::env::var(LOCK_PORT_ENV) {
+        Ok(raw) => {
+            let port = parse_explicit_lock_port(&raw)
+                .unwrap_or_else(|msg| panic!("环境变量 {LOCK_PORT_ENV}={raw:?} 不可用：{msg}"));
+            vec![port]
+        }
+        Err(std::env::VarError::NotPresent) => {
+            (LOCK_PORT_CANDIDATE_START..=LOCK_PORT_CANDIDATE_END).collect()
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            panic!("环境变量 {LOCK_PORT_ENV} 不是合法的 Unicode 文本")
+        }
+    }
+}
+
+/// 解析显式指定的锁端口（1..=65535）。
+fn parse_explicit_lock_port(raw: &str) -> Result<u16, String> {
+    let trimmed = raw.trim();
+    let port: u16 = trimmed
+        .parse()
+        .map_err(|_| format!("要 1..=65535 的数字，拿到 {raw:?}"))?;
+    if port == 0 {
+        return Err("0 不是指定端口（等于让系统挑，锁就不共享了）；要 1..=65535".into());
+    }
+    Ok(port)
+}
+
+/// 这个 bind 错误是不是「端口被别人占着」（= 可能是在等锁）。
+///
+/// ⚠️ 只有 `AddrInUse` 才该排队等；`PermissionDenied`（Windows 上是
+/// `WSAEACCES 10013`，端口落进系统 / WSL 保留区间）等多久都不会好。
+fn is_lock_contention(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AddrInUse
+}
+
 /// 同 [`acquire_blocking`]，但可以指定等多久。
+///
+/// 先按候选顺序找第一个**本机绑得上**的端口（见 [`LOCK_PORT_CANDIDATE_START`]）。
+/// 碰到 `AddrInUse` 就**停在这个端口上等**（不许跳下一个：跳了就是两个进程
+/// 各占一个端口，互斥静默失效）；只有端口本机不可用（`PermissionDenied` 等）
+/// 才试下一个候选。候选全不可用 ⇒ 立刻 panic，不白等满 timeout。
 pub fn acquire_with_timeout(timeout: Duration) -> BrowserTestLock {
-    acquire_at(LOCK_PORT, timeout)
+    let deadline = Instant::now() + timeout;
+    let candidates = lock_port_candidates();
+    let mut last_unavailable: Option<(u16, std::io::Error)> = None;
+    for &port in &candidates {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return BrowserTestLock { listener },
+            Err(e) if is_lock_contention(&e) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                return acquire_at(port, remaining);
+            }
+            Err(e) => last_unavailable = Some((port, e)),
+        }
+    }
+    let (last_port, last_err) = last_unavailable.expect("候选端口列表不可能为空");
+    let span = if candidates.len() == 1 {
+        format!("{}", candidates[0])
+    } else {
+        format!(
+            "{}..={}，共 {} 个",
+            candidates[0],
+            candidates[candidates.len() - 1],
+            candidates.len()
+        )
+    };
+    let hint = if std::env::var_os(LOCK_PORT_ENV).is_some() {
+        format!("{LOCK_PORT_ENV} 已指定了不可用的端口；换一个本机可用的端口后再跑。")
+    } else {
+        format!("绕：设环境变量 {LOCK_PORT_ENV}=<一个本机可用的端口> 后再跑。")
+    };
+    panic!(
+        "找不到可用的浏览器测试跨进程锁端口（候选 {span}，全部 bind 失败）。\n\
+         这不是「另一个测试进程还占着锁」—— 是这些端口在本机全都不可用\n\
+         （被系统保留区间排除 / 权限拒绝）。\n\
+         最后一个候选 {last_port} 的 bind 错误：{last_err}\n\
+         Windows 查：netsh interface ipv4 show excludedportrange protocol=tcp\n\
+         {hint}"
+    );
 }
 
 /// 同 [`acquire_with_timeout`]，但可以**指定端口**。
 ///
 /// # 为什么要有这个参数（#937 / #866）
 ///
-/// 负向测试（「拿着的时候别人拿不到」）原来硬把 `LOCK_PORT` 写成常量，于是它
+/// 负向测试（「拿着的时候别人拿不到」）原来硬把锁端口写成常量，于是它
 /// 必须去抢**全机器共用**的那个端口。结果是两件事同时会把它弄红：
 ///
 /// | 情况 | 旧结果 | 为什么错 |
 /// |---|---|---|
-/// | 另一个进程**合法持有** 9434（浏览器测试要 40~80s） | 红（等 5s 超时） | 锁工作正常却报错（#937）|
+/// | 另一个进程**合法持有**锁端口（浏览器测试要 40~80s） | 红（等 5s 超时） | 锁工作正常却报错（#937）|
 /// | 刚 `drop` 后有个等待者每 200ms 重试 | 红（端口被抢走） | 释放正确却报错（#866）|
 ///
 /// ⇒ **两个相反的原因给出同一个信号**。把端口变成参数后，负向测试可以传 `0`
 /// 让**系统原子地**挑一个空闲端口：没人会来抢，也没有 TOCTOU 窗口。
 ///
 /// ⚠ `0` = 让系统挑端口，不是“端口 0”。这是 `TcpListener::bind` 自己的语义。
+///
+/// ⚠️ 只有 `AddrInUse` 才排队等；其它 bind 错误（如 Windows 保留区间的
+/// `PermissionDenied` 10013）**立刻 panic** —— 等多久都不会好，也不该把锅
+/// 甩给「另一个测试进程」。
 pub fn acquire_at(port: u16, timeout: Duration) -> BrowserTestLock {
     let deadline = Instant::now() + timeout;
     let mut announced = false;
     loop {
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => return BrowserTestLock { listener },
-            Err(e) => {
+            Err(e) if is_lock_contention(&e) => {
                 if Instant::now() >= deadline {
                     panic!(
                         "等不到浏览器测试的跨进程锁（端口 {port}，等了 {timeout:?}）。\n\
@@ -155,6 +252,13 @@ pub fn acquire_at(port: u16, timeout: Duration) -> BrowserTestLock {
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
+            Err(e) => panic!(
+                "bind 127.0.0.1:{port} 失败：{e}\n\
+                 这不是「另一个测试进程还占着锁」—— 是这个端口在本机不可用\n\
+                 （被系统保留区间排除 / 权限拒绝 / 其它）。\n\
+                 Windows 查：netsh interface ipv4 show excludedportrange protocol=tcp\n\
+                 绕：设环境变量 {LOCK_PORT_ENV} 指定一个本机可用的端口。"
+            ),
         }
     }
 }
@@ -170,12 +274,12 @@ mod tests {
     ///
     /// # ⚠️ 为什么用 `acquire_at(0, ..)` 而不是 `acquire_with_timeout`（#937 / #866）
     ///
-    /// 旧版在这条测试里硬邦邦地等着 `LOCK_PORT`（9434）—— 而那是**全机器共用**
-    /// 的端口，浏览器测试会合法地持有它 **40~80 秒**。于是：
+    /// 旧版在这条测试里硬邦邦地等着全机器共用的锁端口（当时是 9434）——
+    /// 浏览器测试会合法地持有它 **40~80 秒**。于是：
     ///
     /// | 情况 | 旧结果 | 这一版 |
     /// |---|---|---|
-    /// | 别人合法持锁中 | ❌ 红（等 5s 超时，#937）| ✅ 不碰 9434，绿 |
+    /// | 别人合法持锁中 | ❌ 红（等 5s 超时，#937）| ✅ 不碰固定锁端口，绿 |
     /// | 刚 drop 后等待者抢走端口 | ❌ 红（#866）| ✅ 随机端口没人抢，绿 |
     ///
     /// `0` ⇒ 系统在**同一次 bind 里**原子地挑一个空闲端口：没有 TOCTOU 窗口，
@@ -199,8 +303,8 @@ mod tests {
     ///
     /// 修法：不再用裸 `bind` 验「能不能再拿到」，改用 `acquire_at(port, 5s)`
     /// —— 它本来就有重试循环。真正要验的命题是「**能再拿到**」（否则跑完
-    /// 一轮就再也跑不了），不是「在微秒内立刻能拿到」。生产用的 9434 是固定
-    /// 端口、不在临时端口段，根本不会被抢。
+    /// 一轮就再也跑不了），不是「在微秒内立刻能拿到」。生产用的锁端口来自
+    /// 固定候选序列（`9434..=12034`）、不在临时端口段，根本不会被抢。
     #[test]
     fn 拿着锁的时候别人拿不到() {
         // 0 = 让系统挑一个确定空闲的端口（不是“端口 0”）
@@ -231,7 +335,7 @@ mod tests {
     /// 这是上面那条测试能稳定的**原因**：它重拿端口靠的就是这个重试循环。
     /// 如果哪天有人把 `acquire_at` 改成「bind 一次失败就 panic」，这条立刻红。
     ///
-    /// ⚠️ 不拿固定端口 9434 做实验（那会把 #937 引回来）。这里自己先 bind 一个
+    /// ⚠️ 不拿固定锁端口做实验（那会把 #937 引回来）。这里自己先 bind 一个
     /// 临时端口得到的真实端口号，用 channel 递出来 —— 不靠猜、不靠碰运气。
     #[test]
     fn 端口被短暂占着时会排队等到放出来() {
@@ -300,24 +404,72 @@ mod tests {
         drop(other);
     }
 
-    /// `LOCK_PORT` 不能落在产品用端口段里。
+    /// 锁端口候选段既不能碰产品端口段，也不能落进系统临时端口段。
     ///
     /// ⚠️ 这个不变量原本**只活在注释里**（「选在 `PORT_RANGE_START..PORT_RANGE_END`
     /// 之外 —— 否则它会成为产品/测试端口分配的一个「永远被占用」的坑」）。
-    /// 注释拦不住任何人把 9434 改成 9400。现在它是一条闸门。
+    /// 注释拦不住任何人把起始端口改成 9400；现在它是一条闸门。
+    /// 2026-12-23 起候选不是一个常量而是一段（`9434..=12034`，躲 Windows
+    /// WSL/Hyper-V 开机重抽的保留区间）—— 闸门断的是整段，不是单个点。
     ///
     /// ⚠️ **纯算术、零 IO**：不 bind 任何端口，所以永远不会因「有人占着」而假红。
-    /// （一开始我在这里加了「acquire_with_timeout 真的占 LOCK_PORT」的断言，
-    ///  但它必须 bind 9434 ⇒ 又把 #937 原样引回来了。删掉。
-    ///  `acquire_with_timeout` 现在是一行 `acquire_at(LOCK_PORT, t)`，
-    ///  唯一的漂移方式就是有人手动改那一行；为这个加一条会 flake 的断言不值。）
     #[test]
-    fn 锁端口不在产品端口段里() {
+    fn 锁端口候选段不在产品端口段也不在临时端口段里() {
         use super::super::launch::{PORT_RANGE_END, PORT_RANGE_START};
+        // 这些本来全是编译期常量，clippy 要求放进 const 块。
+        // 改错常量时 cargo test / clippy 直接编译不过（比跑出红更早），
+        // 负向对照：把 START 改成 9400 ⇒ 这个 const 断言编译失败。
+        const {
+            assert!(
+                LOCK_PORT_CANDIDATE_START <= LOCK_PORT_CANDIDATE_END,
+                "锁端口候选段是空的：起始 > 上界"
+            );
+        }
+        const {
+            assert!(
+                PORT_RANGE_START < PORT_RANGE_END && LOCK_PORT_CANDIDATE_START > PORT_RANGE_END,
+                "锁端口候选段压进了产品端口段 PORT_RANGE_START..PORT_RANGE_END —— 锁会永久占住产品要用的端口"
+            );
+        }
+        // 最小的一档系统临时端口段是 Linux 的 32768 起（macOS / Windows 都是 49152 起）。
+        // 候选上界必须低于它，否则 #866 的「临时端口被 outbound 连接抢走」会原样复发。
+        const {
+            assert!(
+                LOCK_PORT_CANDIDATE_END < 32768,
+                "锁端口候选段上界落进系统临时端口段（最低 32768 起）—— 会被并发测试的 outbound 连接抢走（#866）"
+            );
+        }
+    }
+
+    /// 只有 `AddrInUse` 才算「别人持锁、要排队等」。
+    ///
+    /// 2026-12-23 Windows runner 实测：9434 落在 WSL/Hyper-V 的动态保留区间里，
+    /// bind 报 `WSAEACCES (os error 10013)` → `PermissionDenied`。旧代码对它
+    /// 也走 200ms 重试循环，白等满 600s 再把锅甩给「另一个测试进程」。
+    #[test]
+    fn 只有_addr_in_use_才算别人持锁() {
+        use std::io::{Error, ErrorKind};
+        assert!(is_lock_contention(&Error::from(ErrorKind::AddrInUse)));
         assert!(
-            !(PORT_RANGE_START..PORT_RANGE_END).contains(&LOCK_PORT),
-            "LOCK_PORT={LOCK_PORT} 落在产品端口段 {PORT_RANGE_START}..{PORT_RANGE_END} 里 —— \
-             它会把那个端口永久占住，端口分配跑到那里就找不到空闲端口"
+            !is_lock_contention(&Error::from(ErrorKind::PermissionDenied)),
+            "PermissionDenied（Windows 10013）是端口被保留区间排除，永远不会等到放出来 —— \
+             必须立刻报错，不能排队"
         );
+        assert!(!is_lock_contention(&Error::from(
+            ErrorKind::AddrNotAvailable
+        )));
+    }
+
+    /// 显式端口环境变量只认 1..=65535；坏值直接报错，不静默忽略。
+    #[test]
+    fn 显式端口环境变量只认_1_到_65535() {
+        assert_eq!(parse_explicit_lock_port("11000").unwrap(), 11000);
+        assert_eq!(parse_explicit_lock_port(" 11000 ").unwrap(), 11000);
+        assert!(
+            parse_explicit_lock_port("0").is_err(),
+            "0 会让系统挑端口，锁就不共享了"
+        );
+        assert!(parse_explicit_lock_port("65536").is_err());
+        assert!(parse_explicit_lock_port("abc").is_err());
     }
 }

@@ -57,7 +57,7 @@
 use legion_core::paths::Roots;
 use legion_core::providers::{self, ProviderEntry, ProviderKind, ProviderList, DGC_PROVIDER_ID};
 
-use crate::resolve_provider_sources;
+use legion_ides::boot::resolve_provider_sources;
 
 /// 数据根（`~/.legion`）—— 跟 MCP 配置同级。
 fn data_root() -> std::path::PathBuf {
@@ -954,19 +954,6 @@ mod tests {
     /// 要被扫的源文件（`include_str!` 要编译期字面量，所以列成这样）。
     const SRC_PROVIDERS: &str = include_str!("providers_cmds.rs");
     const SRC_MODEL: &str = include_str!("model_cmds.rs");
-    /// ⚠️ `main.rs` 只为了扫一条装配（#902 的手工模型清单）—— 它是唯一
-    /// 把 `ProviderEntry` 变成 `ProviderSource` 的生产路径。
-    ///
-    /// ⚠️⚠️ **`main.rs` 里所有 `#[cfg(test)]` 必须排在生产代码之后**（#1287 踩过）。
-    ///
-    /// `prod_src` 是在**第一个** `#[cfg(test)]` 处截断的。往 main.rs 中间随手
-    /// 插一个内联测试模块，`resolve_provider_sources` 就被当成“测试代码”切掉，
-    /// 本文件的闸门随即报「生产代码里找不到 `fn resolve_provider_sources`」——
-    /// 那句话听起来像是函数被改名了，真相却是一个跟它毫无关系的测试模块。
-    ///
-    /// 判据：要么把测试模块放到文件末尾，要么把 `prod_src` 改成能剥掉测试模块
-    /// 的解析器（后者动静太大，没做）。
-    const SRC_MAIN: &str = include_str!("main.rs");
 
     /// 某份源码的生产代码那一段（`#[cfg(test)]` 之前，已剥注释）。
     fn prod_src(all: &str) -> String {
@@ -995,37 +982,6 @@ mod tests {
             }
         }
         panic!("`{pat}` 的花括号没闭合");
-    }
-
-    /// ⭐⭐ **装配必须把「手工模型清单」传下去**（#902）。
-    ///
-    /// # 为什么这里是源码闸门而不是行为测试
-    ///
-    /// `resolve_provider_sources` 里读 `providers.toml` 那句走的是**编译期常量**
-    /// `BYOK_ENABLED` —— 默认 feature 下怎么写都读不到 custom provider
-    /// （#909 已把这个可测性缺陷记在 PR 里）。于是行为测试覆盖不到这一步，
-    /// 只能守源码。
-    ///
-    /// # 漏了它的现象
-    ///
-    /// 用户在设置里填了模型清单 → 保存成功 → `providers.toml` 里也对 →
-    /// **菜单里一个模型都没有**。因为装配时把它丢了，`fetch_all` 不知道
-    /// 该用清单，只好去拉 `/models`（而那个上游根本没有）。
-    #[test]
-    fn 闸门_装配必须把手工模型清单传下去() {
-        let code = prod_src(SRC_MAIN);
-        let body = fn_body(&code, "resolve_provider_sources");
-        // ⚠️⚠️ 判据必须盯**值从哪来**，不能只盯字段名。
-        //
-        // 第一版写的是 `body.contains("manual_models")` —— 负向注入
-        // （把它改成 `manual_models: Vec::new()`）照样**全绿**：
-        // 字段名还在，只是值不再来自 `p.models`。那是个空闸门。
-        let flat: String = body.split_whitespace().collect();
-        assert!(
-            flat.contains("manual_models:p.models"),
-            "resolve_provider_sources 没把 `p.models` 传下去 —— \
-             用户填了也白填，菜单里还是空的（#902）"
-        );
     }
 
     /// ⭐⭐ **保存一条 provider 之后必须触发重拉**（#890 的主判据）。
@@ -1213,7 +1169,7 @@ mod tests {
             //
             // ⚠️ 别断言 `sources.len() == 1`：dgc 那条在「已登录」的机器上会多出来。
             //    断言「有它」而不是「只有它」—— 断多了会让这条测试在别人机器上假红。
-            let sources = crate::resolve_provider_sources(root);
+            let sources = legion_ides::boot::resolve_provider_sources(root);
             assert!(
                 sources.iter().any(|s| s.id == "deepseek-official"),
                 "providers.toml 里那条没被读成 source：{sources:?}"
@@ -1327,7 +1283,7 @@ mod tests {
                     id: p.id.clone(),
                     base_url: p.base_url.clone()?,
                     api_key: p.resolve_api_key(&root.join("secrets")).ok().flatten()?,
-                    // ⚠️ 这里必须跟生产装配（`main.rs::resolve_provider_sources`）**一致**，
+                    // ⚠️ 这里必须跟生产装配（`legion_ides::boot::resolve_provider_sources`）**一致**，
                     //    否则这条全链路测试测的就不是真那条路了（#902）。
                     manual_models: p.models.clone().unwrap_or_default(),
                 })

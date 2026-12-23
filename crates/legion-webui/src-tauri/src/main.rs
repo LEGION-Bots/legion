@@ -452,14 +452,15 @@ struct BuildInfo {
 /// 只会让 release 包里多出一个「本地模式」按钮 —— 点了要么报错、
 /// 要么更糟：界面上有个入口，背后的能力根本不存在。
 ///
-/// ⇒ 前端只能问这里，而这里跟 `build_credential_source` 用**同一个**
-/// `cfg!(dev)` ⇒ 两边不可能持反。
+/// ⇒ 前端只能问这里，而这里跟 `legion_ides::boot::credential_source(data_root, cfg!(dev))`
+/// 用**同一个** `cfg!(dev)` ⇒ 两边不可能持反。
 ///
 /// ## ⚠️ 为什么这里用 `cfg!(dev)` 而不是 `#[cfg]`
 ///
 /// 这不是「能力有无」的问题，是「报一个值」的问题 —— 两个分支都要编译，
 /// 只是值不同。判断式在这里是**对的**。
-/// （`build_credential_source` 那边是能力有无，所以那边必须 `#[cfg]`。）
+/// （`credential_source` 那边 #1738 起由本文件传值 —— `dev` 两条分支都合法编译进产物，
+/// 不再是 `#[cfg]` 删代码，见 `legion_ides::boot::credential` 的模块文档。）
 #[tauri::command]
 fn build_info() -> BuildInfo {
     BuildInfo {
@@ -2328,9 +2329,10 @@ fn say_startup(
 
 fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
     let roots = legion_core::Roots::detect();
-    roots
-        .ensure_dirs()
-        .map_err(|e| format!("建目录失败（{}）：{e}", roots.data().display()))?;
+
+    // ⭐ 打开库 + 所有模块的建表/迁移 —— 搬到 `legion_ides::boot::open_db`（#1738）。
+    //    「哪个模块要建表」只写一处（漏一行的后果见那边文档）；CLI 将来调同一个。
+    let db = legion_ides::boot::open_db(&roots)?;
 
     // ⭐ **skills 根的现状**（#1034）—— 目录刚建好，正好是唯一能看清「新根空着」
     //    而「旧根还有货」的时刻。
@@ -2348,23 +2350,6 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
     //   日志时机安全：`main.rs` 里 `logging_bridge::init` 在 `init_db()` 之前
     //   （subscriber 先装好，这里的事件落得下去）。
     legion_core::paths::log_skills_root(&roots);
-
-    let db = Db::open(&roots.legion_db())
-        .map_err(|e| format!("打开数据库失败（{}）：{e}", roots.legion_db().display()))?;
-
-    legion_core::todo::migrate(&db).map_err(|e| format!("todo 迁移失败：{e}"))?;
-    // ⭐ 闹钟的表（2026-12-08）—— 同一个库、同一个实例。
-    //    ⚠️ 忘这行不会在启动时报错：agent 第一次调 `legion_schedule_*` 才炸，
-    //    而且那时错误是 `no such table: schedule_alarm` —— 看起来像工具坏了。
-    legion_core::schedule::migrate(&db).map_err(|e| format!("schedule 迁移失败：{e}"))?;
-    // ⭐ 聊天记录的表也在这里建 —— 同一个库、同一个实例（v6 纪律①）。
-    //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
-    //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
-    legion_core::chat_log::migrate(&db).map_err(|e| format!("chat 迁移失败：{e}"))?;
-    // ⭐ 最近打开文档历史的表（#1468）—— 同一个库、同一个实例。
-    //    忘这行：前端 `recordDocOpen` 第一次调用才炸 `no such table`，
-    //    而错误被 IPC 转成字符串 ⇒ 用户只看到空的最近列表。
-    legion_core::doc_history::migrate(&db).map_err(|e| format!("doc_history 迁移失败：{e}"))?;
 
     // ⭐ 工具历史的 TTL（#1064）。桌面没有 cron ⇒ 启动时做一次（同 `logging` 的判据）。
     //
@@ -2525,16 +2510,6 @@ fn init_db(log: &LogWriter, session: &str) -> Result<Db, String> {
         ),
     }
 
-    // ⭐ 传呼中心的四张表（#817）。
-    //
-    // ⚠️ 跟上面 chat_log 完全是同一个坑：忘了这行**不会立刻报错** ——
-    //    `send_msg` 一调才报 `no such table: mail_thread`，而那个错会
-    //    包在工具返回里交给 agent，看起来像「工具坏了」。
-    //
-    // ⚠️ 这里**只管建表**。泵（投递循环）不在这里起 —— 它是「后台线程」，
-    //    按本文件顶那一段「壳归壳」的判据不该出现在壳里。
-    legion_mail::schema::migrate(&db).map_err(|e| format!("mail 迁移失败：{e}"))?;
-
     Ok(db)
 }
 
@@ -2585,111 +2560,6 @@ mod desktop_activity_cmds;
 /// ⚠️ 它跳两个 store：`org.toml` 记「谁是总管」、`profiles/` 记「有没有这个人」。
 /// 只读前者会得到一个可能指向死人的 id —— 具体见文件头。
 mod org_cmds;
-
-/// ⭐ **provider → 已解析的凭据**（#487 / #622）。
-///
-/// # ⚠️⚠️ 为什么它是独立函数，不是 `main()` 里的闭包
-///
-/// 它要在**两个时机**跑：
-///
-/// | 时机 | 为什么 |
-/// |---|---|
-/// | 启动时 | custom provider（用户自己配的 key）不需要登录，启动就该能用 |
-/// | **登录成功后** | dgc 那条这时才拿得到凭据（#622）|
-///
-/// 写两份必然漂 —— 两份「dgc 登录了没」的判断会在不同时刻得出不同答案，
-/// 表现为「上游用一组凭据、模型清单用另一组」。
-///
-/// # 返回
-///
-/// **有凭据的** provider 列表（顺序 = `providers.toml` 的顺序）。
-/// 空列表 = 一条都没有（首次安装、还没登录）—— 那是**合法状态**。
-///
-/// # ⚠️ dgc 那条拿不到凭据时**跳过，不是报错**
-///
-/// 「还没登录」不是故障。真把它当错误，首次安装的用户一启动就看见一堆红字。
-/// 调用方（`Server::sync_llm_providers`）拿到空表时自己会吭声（503 那条日志）。
-pub(crate) fn resolve_provider_sources(
-    data_root: &std::path::Path,
-) -> Vec<legion_core::model_catalog::ProviderSource> {
-    use legion_core::credentials::CredentialSource as _;
-    let prov_list = legion_core::providers::load(data_root)
-        .map_err(|e| eprintln!("[providers] ⚠️ providers.toml 读不了：{e}"))
-        .ok()
-        .flatten()
-        .unwrap_or_else(legion_core::providers::default_list);
-
-    // ⚠️⚠️ **不能直接遍历 `prov_list`**（#646）。
-    //
-    // `providers.toml` 存在时，`load()` 给的就是**文件里那几条**（整体替换，
-    // 不是追加）—— 于是用户为了用 BYOK 加一条 magpie，dgc 就没了。
-    // 而模型清单那边（`available-models`，走登录态）照常给 dgc 的模型
-    // ⇒ 用户能选到一个**永远发不出去的模型** ⇒ 502。
-    //
-    // ⇒ 过 [`legion_core::providers::with_platform_entries`]：dgc 恒在最前。
-    let entries = legion_core::providers::with_platform_entries(&prov_list);
-
-    let mut out = Vec::new();
-    let secrets_dir = data_root.join("secrets");
-
-    for p in &entries {
-        match p.kind {
-            // dgc：凭据来自登录态（运行时换的临时 sk）
-            legion_core::providers::ProviderKind::Dgc => {
-                match legion_ides::dgc_account::DgcAccount::from_env() {
-                    Ok(acc) if acc.is_signed_in() => match acc.llm_credentials() {
-                        Ok(c) => out.push(legion_core::model_catalog::ProviderSource {
-                            id: p.id.clone(),
-                            base_url: c.base_url,
-                            api_key: c.api_key,
-                            // dgc 的模型清单由平台下发，不用手工清单
-                            manual_models: Vec::new(),
-                        }),
-                        // ⚠️ 这条以前是静静吞掉的 —— 而它的现象就是「菜单里有 dgc 的模型、
-                        //    但一发就 502」，排障时会往网络/网关方向查半天。
-                        Err(e) => eprintln!(
-                            "[providers] ⚠️ 已登录但拿不到 dgc 的凭据（{e}）⇒ 云端模型这次发不出去"
-                        ),
-                    },
-                    // 没登录不是错 —— 首次安装的用户就是这样。
-                    _ => {}
-                }
-            }
-            // custom：凭据来自 provider 自己（明文 key 或 secrets/，二选一 —— #630）
-            legion_core::providers::ProviderKind::Custom => {
-                let Some(base) = p.base_url.clone() else {
-                    continue;
-                };
-                // ⚠️ 取 key 的判据**只在 `ProviderEntry::resolve_api_key` 一处**。
-                //    以前这里是手写的 `read_from(&secrets_dir, &secret)`，
-                //    而 `legion-ides/src/account.rs` 里另有一份 ——
-                //    两份分叉的现象是「装配用了一个 key、拉清单用了另一个」。
-                match p.resolve_api_key(&secrets_dir) {
-                    Ok(Some(key)) => out.push(legion_core::model_catalog::ProviderSource {
-                        id: p.id.clone(),
-                        base_url: base,
-                        api_key: key,
-                        // ⭐ 手工模型清单（#902）：火山这类数据面没有 `/models` 的上游
-                        //    只能靠它 —— 不给传下去，用户填了也白填。
-                        manual_models: p.models.clone().unwrap_or_default(),
-                    }),
-                    // 「本来就没配 key」—— `validate` 已拦，这里是防御
-                    Ok(None) => {}
-                    // ⚠️ 这里跟 `account.rs` 不同：那边要报错（它是兜底路径，
-                    //    拿不到就得明确失败）；这边是**一条 provider 失败不影响其它**，
-                    //    所以只吭一声就跳。
-                    Err(msg) => eprintln!("[providers] ⚠️ {msg} ⇒ 跳过"),
-                }
-            }
-        }
-    }
-    eprintln!(
-        "[providers] 目录 {} 条（dgc 恒在）⇒ 拿到凭据的：{:?}",
-        entries.len(),
-        out.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-    );
-    out
-}
 
 /// ⭐ `legion://` 深链（2026-12-22）—— 系统 URL protocol 注册 + URL 队列（给前端 `deep_link_take` 取）。
 mod deeplink;
@@ -4444,131 +4314,20 @@ fn main() {
             ))
         };
 
-        // ⭐⭐ **LLM router 的上游**（#548 第 1 步：直通）
+        // ⭐⭐ **起 local_server + LLM router**（#1738：从本文件的 `setup` 块搬到 `legion_ides::boot`）
         //
-        // 这一步**不改写任何东西** —— `model` 原样传、key 用配置里这个。
-        // 验的是「多一跳会不会出问题」，尤其**流式**。
+        // 做的事：解析 provider 凭据 → 建 `LlmUpstream`（空表也建，见 #622）→ `local_server::init`
+        //         → 后台拉价表。**壳只留下自己的两件**：
+        //           · 模型清单的后台刷新（拉完要 emit 给前端 ⇒ 要 `AppHandle`）
+        //           · 「先 `migrate_missing_models` → 再装路由表」这两步（顺序由壳定，见下）
         //
-        // ⚠️ **agent 现在还不走这条路**（`build_llm` 没改）。这一步只把端点立起来，
-        //    可以用 curl 验。把它接给 agent 是第 2 步的事（那时要先有逻辑名）。
-        // ⭐⭐ **provider → 已解析的凭据**（#487）。
-        //
-        // ⚠️ 抽成闭包是为了**只解析一次**：
-        //    `llm_upstream` 装配要它、模型清单拉取也要它。
-        //    写两遍的后果是两处各判一次「dgc 登录了没」——
-        //    而登录态是**会变的**，两次判断之间可能不同 ⇒ 上游用一组、清单用另一组。
-        let sources = resolve_provider_sources(&data_root);
-
-        // ⭐ **默认 provider 的 id —— 即使一条凭据都没有也要知道**（#622）
-        //
-        // 它只有一个用途：`RouteTable.default_provider`（逻辑名查不到时落到哪）。
-        // **没凭据也仍然是个确定的名字** —— providers.toml 里第一条的 id 是配置，
-        // 不是运行时状态。
-        //
-        // ⚠️ 别用 `sources.first()` —— 那是「**有凭据的**第一条」，
-        //    没登录时它是空的，而我们正要处理那种情况。
-        let default_provider_id = {
-            let pl = legion_core::providers::load(&data_root)
-                .ok()
-                .flatten()
-                .unwrap_or_else(legion_core::providers::default_list);
-            pl.providers
-                .first()
-                .map(|p| p.id.clone())
-                .unwrap_or_else(|| {
-                    legion_core::local_server::llm_router::DEFAULT_PROVIDER_ID.to_string()
-                })
-        };
-        let llm_upstream = {
-            // ⭐⭐ **上游从 `providers.toml` 来**（#487）—— 不再读环境变量。
-            //
-            // ⚠️ `IDES_*` 三个环境变量已退役（煊 2026-11-16 拍板）。
-            //    凭据解析在 `sources` 里已经做过一次（`resolve_sources` 闭包）。
-
-            // ⭐⭐⭐ **路由表里没有「默认模型」这个概念了**（#648）
-            //
-            // 历史上这里换过三种形状，每一种都在兜底：
-            //
-            // | 形状 | 问题 |
-            // |---|---|
-            // | 写死 `default_model = "deepseek-flash"` | 靠 magpie 裸名透传碰巧能跑，换网关就 404 |
-            // | 构造时空 + `set_default_model()` 热填（#612）| 多一层「拉到之前是错的」状态 |
-            // | 现在：**没有这个概念** | —— |
-            //
-            // 煊 2026-11-18：
-            //
-            // > 「默认模型自动策略我觉得 router 不用管，应该是 model-selector 的行为。
-            // >  router 静默兜底越兜越莫名其妙。」
-            //
-            // ⇒ 「用哪个模型」的唯一来源是 `legion.toml`（经 `load_from_profiles` 进表）。
-            //    查不到就报错（`RouteError::LogicNameNotConfigured`），文案指向
-            //    「去选择器里选一个」。
-            //
-            // ⚠️ 而「一定有模型」由创建 / 迁移保证（#649 第二步：
-            //    建 agent 时就落盘，老 agent 登录时自动补齐）。
-
-            // ⭐⭐⭐ **无条件建，能填什么填什么**（#622，2026-11-17）
-            //
-            // ## 以前是什么样（「倒反天罡」）
-            //
-            // ```ignore
-            // match sources.split_first() {
-            //     None => None,                    // ← 一条凭据都没有 ⇒ **没有 router**
-            //     Some(def) => Some(LlmUpstream::new(..)),
-            // }
-            // ```
-            //
-            // 首次安装的用户**启动那一刻必然没登录** ⇒ `sources` 空（dgc 那条
-            // 拿不到凭据）⇒ `llm = None`。而 `local_server::init` 是**幂等**的
-            // （起了就不再起）⇒ **登录之后永远填不进来**。
-            //
-            // 实测（#622 日志）：
-            //
-            // ```text
-            // [models] 拉到了默认模型 "deepseek-flash"，但没起 router ⇒ 不填
-            // ```
-            //
-            // 清单拉到了、默认模型拿到了，**但填不进去**——因为 router 不存在。
-            //
-            // ## 现在
-            //
-            // 启动建一个**空表的** `LlmUpstream`（`is_configured()` = false，
-            // `/v1/*` 回 503 并说清缺什么 —— 那是「还没就绪」该有的样子），
-            // **登录成功后 `sync_llm_providers()` 把凭据填进去**。
-            //
-            // ⚠️ custom provider（用户自己配的 key）**不需要登录**，所以启动时
-            //    就该能用 ⇒ 正确形状不是「只在登录后建」，而是**两个时机都做**。
-            //    只是以前只有启动那一次，登录后那次根本不存在。
-            let token = legion_core::local_server::auth::new_token();
-            // dev 才打 token（方便 curl 验）；release 不打 —— 那是长期凭据，
-            // 日志文件在 `~/.legion/logs/`，没必要让它在盘上多躺一份。
-            if cfg!(debug_assertions) {
-                eprintln!("[llm-router] curl 用的 token: {token}");
-            }
-
-            // ⚠️ 第一个参数是 **provider_id**，必须是配置里第一条的 id ——
-            //    固定用 DEFAULT_PROVIDER_ID 的话，用户配了 `provider = "magpie"`
-            //    会查不到上游 ⇒ 502（回归测试抓过这个）。
-            let up = legion_core::local_server::llm_router::LlmUpstream::pending(
-                default_provider_id,
-                token,
-            );
-
-            let n = up.sync_providers(&sources);
-            if n == 0 {
-                // ⚠️ **不静默降级成「不校验」** —— 那等于开一个无鉴权代理。
-                //    宁可整条 `/v1/*` 503，而且日志里说清楚缺什么。
-                eprintln!(
-                    "[llm-router] ⚠️ 还没有可用的 provider ⇒ /v1/* 会回 503。\n\
-                     [llm-router]    要么登录 dgc（登录后会自动填），要么配 {}",
-                    legion_core::providers::path(&data_root).display()
-                );
-            } else if cfg!(debug_assertions) {
-                for s in &sources {
-                    eprintln!("[llm-router] provider {} → {}", s.id, s.base_url);
-                }
-            }
-            Some(std::sync::Arc::new(up))
+        // ⚠️ 返回值就是装配时用的那份「已解析凭据」——模型清单拉取直接用它，
+        //    别在这里再解析一遍（两次之间「dgc 登录了没」可能不同 ⇒ 上游用一组、清单用另一组）。
+        let booted = legion_ides::boot::start_llm_router(&data_root, assets);
+        let sources: Vec<legion_core::model_catalog::ProviderSource> = match &booted {
+            Ok(s) => s.clone(),
+            // 起不来时没有凭据 ⇒ 模型清单这次不拉（下面 match 的 Err 臂会吭声）
+            Err(_) => Vec::new(),
         };
 
         // ⭐⭐ **模型候选清单**（#487）—— 标准 OpenAI `/models`，各 provider 拉一遍合并。
@@ -4638,17 +4397,9 @@ fn main() {
             }
         }
 
-        match legion_core::local_server::init(legion_core::local_server::ServerOptions {
-            assets,
-            llm: llm_upstream,
-        }) {
-            Ok(()) => {
-                // ⭐ 后台拉一次价表（用了算 ≈USD）—— 不挡启动，不挡请求。
-                //    缓存新鲜时 `cost::resolve` 直接返缓存，不碰网络。
-                legion_core::local_server::usage_ledger::spawn_price_refresh();
-                if let Some(srv) = legion_core::local_server::global() {
-                    eprintln!("[server] http://127.0.0.1:{} （viewer 用）", srv.port);
-
+        match booted {
+            Ok(_) => {
+                if legion_core::local_server::global().is_some() {
                     // ⚠️ **只 `detect()` 一次** —— 迁移和装表共用同一个 `Roots`，
                     //    否则「profile 在哪」就有了第二个答案。
                     let r = legion_core::Roots::detect();
@@ -4689,31 +4440,20 @@ fn main() {
 
                     // ⭐ **把用户给每个 agent 配的模型装进路由表**（#548 第 2 步）。
                     //
-                    // ⚠️ 这一步不做的话整条链是**断的**：`AgentProfile.model`
-                    //    躺在磁盘上，而 router 每请求查的是表 ——
-                    //    现象是「改了配置、重启、什么都没变」，且不报错。
+                    // ⚠️ 这一步不做的话整条链是**断的**：`AgentProfile.model` 躺在磁盘上，
+                    //    而 router 每请求查的是表 ⇒ 现象是「改了配置、重启、什么都没变」，且不报错。
                     //
-                    // ⚠️ 读失败不当错误：老 profile 可能没有 legion.toml。
-                    //    拿不到 ⇒ 表是空的 ⇒ 所有逻辑名落回平台默认模型，
-                    //    也就是「第 2 步之前的行为」。**这是可用的降级，不是故障。**
-                    if let Some(routes) = srv.routes() {
-                        // ⚠️ 走临界区（#721）：`load_from_profiles` 内部是
-                        //    「读全表 → `replace_all` 整表替换」—— 跟写盘后的
-                        //    重载是同一个不变量，两条调用链必须拿同一把锁。
-                        //    否则「同一时刻只有一个写者在换整表」只在一处成立。
-                        let loaded = model_cmds::with_table_write(|| {
-                            FsProfileStore::new(r.profiles()).list().map(|profiles| {
-                                legion_core::local_server::model_routes::load_from_profiles(
-                                    &routes, &profiles,
-                                )
-                            })
-                        });
-                        match loaded {
-                            Ok(n) => eprintln!("[llm-router] 装入了 {n} 个 agent 的模型配置"),
-                            Err(e) => {
-                                // ⚠️ 要说出来 —— 否则「配了 model 没生效」查不到原因
-                                eprintln!("[llm-router] ⚠️ 读 profile 列表失败，路由表为空：{e}");
-                            }
+                    // ⚠️ 读失败不当错误：老 profile 可能没有 legion.toml。拿不到 ⇒ 表是空的 ⇒
+                    //    所有逻辑名落回平台默认模型（那是**可用的降级**，不是故障）。
+                    //
+                    // ⚠️ #1738：原先内联在这儿的「读 profile 列表 → `load_from_profiles`
+                    //    （在 #721 那把写锁的临界区里）」收到 `model_routes::reload_from_profiles`
+                    //    —— 壳和 CLI 同一个答案，锁也只有一把。
+                    match legion_core::local_server::model_routes::reload_from_profiles(&r) {
+                        Ok(n) => eprintln!("[llm-router] 装入了 {n} 个 agent 的模型配置"),
+                        Err(e) => {
+                            // ⚠️ 要说出来 —— 否则「配了 model 没生效」查不到原因
+                            eprintln!("[llm-router] ⚠️ 读 profile 列表失败，路由表为空：{e}");
                         }
                     }
 
@@ -6030,9 +5770,9 @@ mod say_startup_tests {
 
 /// ⭐ **装成功翻译的判据测试**（install_mcp_server 把 needs-auth 翻成带 capability 的成功）。
 ///
-/// ⚠️ 这个模块必须放在文件**最末尾**：`providers_cmds` 的静态闸门用 `include_str!("main.rs")`
-/// 并在**第一个** `#[cfg(test)]` 处截断当「生产代码」。放中间会让它截掉后面的生产函数
-/// （`resolve_provider_sources`）而误报红。放末尾不改变那个截点（仍是原来的第一处）。
+/// ⚠️ 这个模块必须放在文件**最末尾**：本文件自读的静态闸门（`include_str!("main.rs")`，
+/// 如 `account_lines_go_through_say_startup`）在**第一个** `#[cfg(test)]` 处截断当「生产代码」。
+/// 放中间会让它截掉后面的生产函数而误报红。放末尾不改变那个截点（仍是原来的第一处）。
 #[cfg(test)]
 mod install_result_for_webui_tests {
     use super::install_result_for_webui;
@@ -6117,9 +5857,9 @@ mod install_result_for_webui_tests {
 /// ⭐ **`buildInfo` 的 JSON 键契约**（#1608）—— `contract.ts::buildInfo` 读的是
 /// `profile` / `isDev` / `version` / `buildId`，这里逐个钉住。
 ///
-/// ⚠️ 这个模块必须放在文件**最末尾**：`providers_cmds` 的静态闸门用 `include_str!("main.rs")`
-/// 并在**第一个** `#[cfg(test)]` 处截断当「生产代码」。#1608 第一版就把它插在
-/// `build_info()` 下面，把 `resolve_provider_sources` 一起截掉 ⇒ 闸门红（#1287 同一坑）。
+/// ⚠️ 这个模块必须放在文件**最末尾**：本文件自读的静态闸门（`include_str!("main.rs")`）
+/// 在**第一个** `#[cfg(test)]` 处截断当「生产代码」。#1608 第一版就把它插在
+/// `build_info()` 下面，把后面的生产函数一起截掉 ⇒ 闸门红（#1287 同一坑）。
 #[cfg(test)]
 mod build_info_tests {
     use super::*;

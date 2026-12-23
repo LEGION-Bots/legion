@@ -346,7 +346,7 @@ fn merge_byok(dgc_part: ModelChoices, data_root: &std::path::Path, force: bool) 
 /// 当成「没有 byok 模型」继续，把原因交给 `unavailable_reason` 说清楚。
 fn byok_choices(data_root: &std::path::Path, force: bool) -> ModelChoices {
     byok_choices_with(data_root, force, || {
-        crate::resolve_provider_sources(data_root)
+        legion_ides::boot::resolve_provider_sources(data_root)
     })
 }
 
@@ -674,48 +674,23 @@ pub(crate) fn apply_agent_write<T>(
     })
 }
 
-/// 整表替换的**进程级串行锁**（#721）。
+/// 整表替换的**进程级串行锁**（#721）—— **锁本体搬到 `legion_core::local_server::model_routes`**
+/// （#1738）。
 ///
-/// # 为什么需要它
+/// # 为什么搬
 ///
-/// [`reload_routes`] 不是「增量改表」，而是**从盘读全表 → `replace_all`
-/// 整表替换**。两个写者交错时，先读快照的那个会把后写的那个盖掉：
+/// 这把锁守的是「同一时刻只有一个写者在整表替换」。启动装表那条调用链（`main.rs` 的
+/// setup）现在走 [`legion_core::local_server::model_routes::reload_from_profiles`]，
+/// 壳这边「写盘 + 重载」那条链（[`apply_agent_write`]）得拿**同一把锁** ——
+/// 两把锁 = 两条链各自以为自己是唯一的写者。
 ///
-/// ```text
-/// auth_login    读盘快照 {old}          ← 此刻 t1 还没写
-/// create_agent  写 t1，替换成 {old, t1}
-/// auth_login    替换成 {old}            ← t1 从内存表消失，但盘上有
-/// ```
+/// ⚠️ 为什么不在这里直接 `use` 那个函数：本文件有一堆东西靠这个名字引用它
+/// （[`apply_agent_write`] 的文档、[`TABLE_SERIAL`] 的层级注释）。留一个厚度为一行的
+/// 门面，壳里调用点一个字都不用改。
 ///
-/// ⇒ **重启才自愈**。症状与 #654 一模一样，成因完全不同。
-///
-/// # ⚠️ 这是真并发，不是理论上的可能
-///
-/// | 调用者 | 形状 | 跑在哪 |
-/// |---|---|---|
-/// | `auth_login` → `prime_after_login` → `migrate_missing_models_at` | `async fn` | runtime 线程 |
-/// | `create_agent` | 同步 `fn` | 主线程 |
-///
-/// 触发窗口：**登录成功后立刻新建 agent**。
-///
-/// # ⚠️ 所有整表替换都要走这里
-///
-/// 现在有两条 `load_from_profiles` 调用链（启动装表 / 写盘后重载），两条都走
-/// 这把锁。**别在外面直接调 `load_from_profiles`** —— 那等于让不变量只在一处成立，
-/// 而「同一个不变量只在一处成立」就是 #654 的成因。
-///
-/// # ⚠️ 别在闭包里调 `apply_agent_write`
-///
-/// std 的 `Mutex` **不可重入**，会当场死锁。现在三个调用点都只是「写一次盘」。
-///
-/// # 中毒怎么办
-///
-/// 吃下去继续用（`unwrap_or_else`）。这把锁保护的是「两次整表替换不要交错」，
-/// 不是「数据必须绝对正确」—— 毒化后直接失败会让后续所有改模型都不可用，那更糟。
+/// ⚠️ **别在闭包里调 [`apply_agent_write`]** —— std 的 `Mutex` 不可重入，会当场死锁。
 pub(crate) fn with_table_write<T>(f: impl FnOnce() -> T) -> T {
-    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    f()
+    legion_core::local_server::model_routes::with_table_write(f)
 }
 
 /// 串行锁（#721）—— `local_server::global()` 是**进程级单例**，而所有碰
@@ -779,15 +754,11 @@ pub(crate) fn ensure_router() {
 /// ⇒ 故意不是 `pub(crate)`：就一个调用点，收成私有后「绕过锁」在编译期
 /// 就不可能，而不是靠人记住。
 fn reload_routes(roots: &Roots) -> Result<usize, String> {
-    let Some(routes) = legion_core::local_server::global().and_then(|s| s.routes()) else {
-        return Ok(0);
-    };
-    let profiles = FsProfileStore::new(roots.profiles())
-        .list()
-        .map_err(|e| format!("读 profile 列表失败：{e}"))?;
-    Ok(legion_core::local_server::model_routes::load_from_profiles(
-        &routes, &profiles,
-    ))
+    // ⚠️ 本函数**只在 [`with_table_write`] 的临界区里**被调（唯一的调用点是 [`apply_agent_write`]）——
+    //    所以走 `_locked` 那个口（它自己不拿锁，std 的 `Mutex` 不可重入）。
+    // ⚠️ #1738：整段「读 profile 列表 → load_from_profiles」收到 core 的同一个函数里，
+    //    启动装表（main.rs 的 setup）走的是它的自拿锁版本 `reload_from_profiles`。
+    legion_core::local_server::model_routes::reload_from_profiles_locked(roots)
 }
 
 #[cfg(test)]

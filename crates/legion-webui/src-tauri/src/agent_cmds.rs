@@ -29,210 +29,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
 use legion_core::domain::input::Input;
-use legion_core::{
-    AgentEventSink, AgentHost, FsProfileStore, OrgStore, PlatformToolset, ProfileStore,
-};
+use legion_core::{AgentEventSink, AgentHost, FsProfileStore, OrgStore, ProfileStore};
 use legion_ides::IdesAgentHost;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-// ============ ⭐ 凭据源装配：dev / release 的差别**只在这一处** ============
-//
-// ## ⚠️⚠️ 为什么是两个同名函数，而不是一个 `if`（issue #486 的整个重点）
-//
-// | 写法 | release 二进制里 `FakeAccount` | 能不能绕过 |
-// |---|---|---|
-// | `if cfg!(dev) { .. } else { .. }` | **还在**（两个分支都编译） | ✅ 能 |
-// | `#[cfg(dev)]` / `#[cfg(not(dev))]` 两份 | **不存在**（整块没参与编译） | ❌ 不能 |
-//
-// 判据：**`cfg!(..)` 是运行期取一个布尔值，`#[cfg(..)]` 是编译期删代码。**
-// 要「那个能力在产物里不存在」，只能用后者。
-//
-// ## ⚠️ 为什么判据是 `dev` 而不是 `debug_assertions`
-//
-// 2026-11-06 实测：`tauri build --debug` 打出来的包 `dev=false` 但
-// `debug_assertions=true`。用 `debug_assertions` 会把「给用户调试的 debug 包」
-// 误判成开发态 ⇒ 去读一个在用户机器上不存在的源码路径。
-//
-// `cfg(dev)` 由 `tauri-build` 设（`tauri-build/src/lib.rs:714` 的
-// `cfg_alias("dev", is_dev())`，底层读 tauri crate 传出的 `DEP_TAURI_DEV`），
-// 它才真正区分「tauri dev / tauri build --debug / tauri build」。
-//
-// （tauri 自己在 `tauri/src/lib.rs:360` 也用了 `#[cfg(dev)]` —— 属性位置可用，
-//   不是只能用在 `cfg!()` 宏里。）
-
-/// **dev**：两条路 —— `.env` 里有 `DGC_BASE_URL` 就走真账户，没有才是本地模式。
-///
-/// ⚠️ 这个函数**只在 dev 编译**。release 产物里搜不到它，也就搜不到 `dotenvy`。
-///
-/// # ⭐ 两条路（issue #580）
-///
-/// | `.env` 里 | 装配成什么 | 干什么用 |
-/// |---|---|---|
-/// | 有 `DGC_BASE_URL` | `DgcAccount` | **dev 联调**：发码 / 登录真打到 dev server |
-/// | 没有 / 空串 | `FakeAccount` | **本地模式**：读 `IDES_*`，没 dev server 时的唯一活路 |
-///
-/// 「没有 dev server 也得能跑」是煊 2026-11-14 定的（#486 §三）⇒
-/// `DGC_BASE_URL` 是**可选开关**，不是必需配置，**缺了不许报错**。
-///
-/// ## ⚠️ 顺序不能反：`.env` 不会自己进进程环境
-///
-/// `DgcAccount::from_env()` 只读 `std::env::var`，**它自己不碰 `.env`**。
-/// `.env` → 进程环境的唯一通道是 `FakeAccount::from_file()` 里的
-/// `dotenvy::from_path`（`LOAD_ONCE` 保证只跑一次）。
-///
-/// 实测（2026-11-16）：`.env` 里写了 `DGC_BASE_URL`、不设环境变量，直接跑
-/// `cargo run -p legion-ides --example dgc_probe -- whoami` ⇒ 报「没配 DGC_BASE_URL」。
-/// 所以下面**必须先构造本地那份**（触发 dotenvy），再去判。
-/// **dev**：两条路 —— 配了 `DGC_BASE_URL` 就走真账户（能测登录），
-/// 否则从 `providers.toml` 读 custom provider 的凭据。
-///
-/// # ⚠️⚠️ 这个函数**不再碰 `.env`**（煊 2026-11-16 拍板）
-///
-/// 以前它调 `FakeAccount::from_file()` —— 那一步**顺带把 `.env` 注进进程环境**。
-/// 副作用藏在类型构造里，而且「读哪个文件」被一个叫 account 的类型决定了。
-///
-/// 现在：
-///
-/// | 事 | 归谁 |
-/// |---|---|
-/// | 加载 `.env`（dev 便利，如 `DGC_BASE_URL`） | **`main.rs`**，`#[cfg(dev)]` 门控 |
-/// | 凭据从哪来 | `providers.toml`（本函数） |
-///
-/// `IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL` **全部退役** ——
-/// 它们只有「一组」凭据 + 一个全局模型，撑不起多 provider（#487 的起因）。
-#[cfg(dev)]
-fn build_credential_source(
-    data_root: std::path::PathBuf,
-) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
-    // ① 配了 `DGC_BASE_URL` ⇒ 接真账户，dev 也能测登录。
-    //
-    // ⚠️ 这一条**先判**：它优先于 providers.toml 里的 custom。
-    //    理由：dev 想测登录链路时，用的必须是 dgc 的凭据，
-    //    不然「登录成功了但请求发去了 magpie」这种组合根本验不了。
-    if let Some(base) = dev_dgc_base_url() {
-        eprintln!("[legion] 🔗 dev 连账户服务：{base}");
-        let dgc = legion_ides::dgc_account::DgcAccount::from_env().map_err(|e| {
-            format!("dev 里 DGC_BASE_URL 已配（{base}），但构造 DgcAccount 失败：{e}")
-        })?;
-        // ⚠️ **这里不判 `is_signed_in()`** —— 那是 release 的判据（#486）。
-        //    dev 第一次测登录时**必然**没登录，提前拦就永远走不到登录页。
-        return Ok(Arc::new(dgc));
-    }
-
-    // ② 没配 ⇒ 从 providers.toml 读 custom provider 的凭据。
-    let prov = legion_ides::ProvidersCredentials::new(&data_root);
-    let path = data_root.join("providers.toml");
-    if !path.exists() {
-        // ⚠️ **一定要吭声**，不能静默：没 providers.toml ⇒ 没 custom provider
-        //   ⇒ agent 能建但一发消息就报错，而用户看到的只是「点了没反应」。
-        eprintln!(
-            "[legion] ⚠️ 没找到 {} —— agent 能建起来，但一发消息会报「没有可用的 provider」。\n\
-             [legion]    要用自己的网关：cp 仓库根的 providers.toml.example 到那个位置再改，\n\
-             [legion]    或者先登录 dgc（登录后走云端，不需要这个文件）。",
-            path.display()
-        );
-    }
-    Ok(Arc::new(prov))
-}
-
-/// dev 里配的账户服务地址 —— **空串 / 纯空白算没配**。
-///
-/// `.env` 里写 `DGC_BASE_URL=`（复制模板忘了填）是常见事故；当成「配了一个空地址」
-/// 的话，ureq 会报一个跟真实原因完全无关的错。判据与 `dgc_account::resolve_base_url`
-/// 里的 `normalize_base_url` 同源（**别在这儿另写一套**）。
-#[cfg(dev)]
-fn dev_dgc_base_url() -> Option<String> {
-    std::env::var(legion_ides::dgc_account::BASE_URL_ENV)
-        .ok()
-        .map(|v| v.trim().trim_end_matches('/').to_string())
-        .filter(|v| !v.is_empty())
-}
-
-/// **release**：只有 dgc 一条路。
-///
-/// ## ⚠️⚠️ 这里**不再**判 `is_signed_in()`（#609）
-///
-/// 原来这一段是：
-///
-/// ```text
-/// if !dgc.is_signed_in() { return Err("未登录") }   ← 已删除
-/// ```
-///
-/// 意图是对的（「不登录不能用」要是一条能说清的错误，不是「点了没反应」），
-/// **但放错了位置**：
-///
-/// 这个函数在 `AgentService::new` 里被调，而那是**进程启动那一刻**——
-/// 窗口都还没出来。首次安装的用户此刻必然没登录 ⇒ 构造失败 ⇒
-/// `main.rs` 把结果钉成 `AgentState::Broken("未登录")`（`.manage()` 是个**不可变值**）
-/// ⇒ 用户登录成功后，**没有任何代码去重建它**
-/// ⇒ 整条 agent 链全挂，直到重启应用。
-///
-/// 这就是 #609 的根因。而且它**只在打包版**现形 ——
-/// `tauri dev` / `build --debug` 走上面 `#[cfg(dev)]` 那条，压根不判登录。
-///
-/// ## 修法：把「未登录不能用」从**手段**换回**结果**
-///
-/// | | 旧（错） | 新 |
-/// |---|---|---|
-/// | 何时判定 | 构造期（进程启动） | 真正要凭据那一刻（`llm_credentials()`）|
-/// | 没登录的后果 | 整个服务 `Broken`，永不恢复 | 这一次调用返错，登录后**下一次就通了** |
-/// | 登录之后 | 要重启 | 不用重启 |
-///
-/// 成立的地基（核过，不是推测）：
-///
-/// - `DgcAccount::from_env()` 只读 `DGC_BASE_URL`，**不看登录态** ⇒ 没登录也能构造
-/// - `load_session()`（`dgc_account.rs:768`）**每次现读文件、不缓存**
-///   ⇒ 登录写下的 `session.toml` 下一次调用就能读到，不用重建服务
-/// - `access_token()`（`:566`）每次现刷，也没有跨调用缓存
-///
-/// ⚠️ **#486 的保证一点没动**：它要禁的是「release 里存在 `FakeAccount`
-/// 这条路拿凭据」，那条结构上仍然不存在（这段代码里没有任何 `.env` 分支）。
-/// 被去掉的只是「构造期必须失败」这个**手段**，
-/// 而「未登录不能用」这个**结果**由 `llm_credentials()` 继续保证。
-#[cfg(not(dev))]
-fn build_credential_source(
-    _data_root: std::path::PathBuf,
-) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
-    use legion_ides::dgc_account::DgcAccount;
-
-    let dgc = DgcAccount::from_env().map_err(|e| {
-        // ⚠️ 走到这里有两种可能，错误文案要能区分（用户分不清就是我们的错）：
-        //
-        // | 可能 | 该谁修 |
-        // |---|---|
-        // | **构建配置缺失**（打 release 包时没注 `DGC_BASE_URL`） | 我们（CI / 打包脚本） |
-        // | **用户环境异常**（路径权限导致读不到） | 用户（但极少见） |
-        //
-        // 实际几乎总是前者：`DgcAccount::from_env()` 现在会**先**看运行期 env，
-        // 没才落到 `option_env!` 焊进二进制的那个值。两个都没有 ⇒ 包本身就打错了。
-        //
-        // ⇒ 文案必须说「这是构建配置缺失，不是你的操作问题」，否则用户会去
-        //    重装、重启、查网络 —— 而真正的修法在打包机上。
-        format!(
-            "legion 未配置 DGC 服务地址（{e}）。\n\
-             这是**构建配置缺失**，不是你的操作问题：\n\
-             release 包必须在构建时注入 DGC_BASE_URL（见 dgc_account::resolve_base_url）。"
-        )
-    })?;
-
-    // ⚠️⚠️ **没登录也构造成功**（#609）。
-    //
-    // 这是有意为之，不是漏判：判定推到 `llm_credentials()` 那一刻，
-    // 这样首次安装的用户「启动 → 登录 → 马上就能用」，不用重启。
-    // 理由和地基见上面函数文档。
-    //
-    //  ⚠️ 日志里要说一声 —— 不然「没登录但服务是 Ready」看着像忘了检查。
-    if !dgc.is_signed_in() {
-        eprintln!(
-            "[legion] agent 服务已就绪，但还没登录 DGC ⇒ 发消息时会报「未登录」。\n\
-             [legion]    登录后会自动生效，不用重启。"
-        );
-    }
-
-    Ok(Arc::new(dgc))
-}
-
+// ⭐ 凭据源装配（dev / release 两种）：搬到 `legion_ides::boot::credential_source`（#1738）——
+//    壳只传 `cfg!(dev)`；那一整段「为什么曾是两个同名函数」的解释也在那边。
 /// IPC 事件名 —— **必须跟前端 `contract.ts` 里的字符串一致**。
 ///
 /// ⚠️ 两个地方各写一份是没办法（Rust 和 TS 不共享常量），
@@ -692,7 +495,7 @@ impl AgentService {
         //    ⚠️ 漏传 ⇒ `action=auth` 如实回「这个环境不支持 auth」（不静默成功）。
         mcp_auth: Arc<legion_ides::mcp_manager_tool::McpAuthDeps>,
     ) -> Result<Self, String> {
-        // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
+        // ⭐ 凭据源走 `legion_ides::boot::credential_source`（#1738 从本文件搬走）—— `dev` 由这里传。
         //
         // ⚠️ 2026-11-16 之后这个名字更彻底地消失了：`FakeAccount` 整个类型
         //    已经不存在（它原来既读 `.env` 又当凭据源，两件事都搬走了）。
@@ -706,7 +509,7 @@ impl AgentService {
         //
         // 凭据来自 `<data>/providers.toml`（+ `secrets/` 下的真值）。
         // `.env` 的加载归 `main.rs`，跟这里无关。
-        // ⚠️ `data_root` 紧接着就被 move 进 `build_credential_source` 了 ——
+        // ⚠️ `data_root` 紧接着就被 move 进 `boot::credential_source` 了 ——
         //    skills 根必须在它之前算好。
         //
         // ⭐ skill 根（以及内置/生态根）**不在这里算** —— 见参数 `skill_shelf` 的注释。
@@ -715,7 +518,7 @@ impl AgentService {
         //    现在是 `legion_core::skill_shelf` 一处。
         // ⭐ **语言偏好**（#859）—— 要的也是 data 根（`preferences.json` 就在那一层）。
         //
-        // ⚠️ 必须在 `build_credential_source(data_root)` **之前**拿走 ——
+        // ⚠️ 必须在 `boot::credential_source(data_root, ..)` **之前**拿走 ——
         //    那一行是 move，之后 `data_root` 就没了（同上面 skills 根那条注释）。
         //    走 `clone()` 而不是另一个 `*_in`：**根的布局还是只认 `paths.rs`**，
         //    这里只是「同一个根、第二个用途」。
@@ -733,7 +536,7 @@ impl AgentService {
             .ok()
             .flatten()
             .and_then(|p| p.user_idle_threshold_secs);
-        let account = build_credential_source(data_root)?;
+        let account = legion_ides::boot::credential_source(data_root, cfg!(dev))?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
         //    直接 `Arc::new(...)` 内联会让 `mcp` 被 move 走、第二处拿不到。
@@ -1750,7 +1553,7 @@ impl AgentService {
 /// | 适配器起不来 | ❌ 代码/环境坏了 | ✅ 该 |
 ///
 /// 判据：**「能不能不重启就恢复」** —— 能，就不是 `Broken`，
-/// 而应该让它真的跑起来、到用的时候再报错（见 `build_credential_source` 文档）。
+/// 而应该让它真的跑起来、到用的时候再报错（见 `legion_ides::boot::credential_source` 文档）。
 pub enum AgentState {
     Ready(Arc<AgentService>),
     Broken(String),
@@ -2474,124 +2277,7 @@ fn spec_for(
     agent_id: &str,
     workbenches: Vec<legion_core::domain::agent::WorkbenchMount>,
 ) -> Result<AgentSpec, String> {
-    spec_for_in(&legion_core::paths::Roots::detect(), agent_id, workbenches)
-}
-
-/// [`spec_for`] 的实现 —— **根目录是参数，不是环境**。
-///
-/// ## ⚠️ 为什么必须拆开
-///
-/// `Roots::detect()` 读 `HOME`，而 `set_var` 在多线程测试里不安全
-/// （`paths.rs:608` 的注释就是为这件事写的）。不拆的话，这个函数
-/// **没法被任何判据覆盖** —— 而 2026-11-26 断掉的那一环恰好就在它里面
-/// （profile 的三个 git 字段只搬了一个）。
-///
-/// 拆开之后判据能拿 `Roots::new(data, output)` 造一棵临时树，**走完
-/// 整个 `spec_for_in`**：建 spec → 读 profile → 装字段。所以「装字段那行
-/// 被删掉」会当场红，而不是像只测搬运函数那样绕过去（那次变异 5 全绿，
-/// 漏掉的正是原 bug 本身）。
-fn spec_for_in(
-    roots: &legion_core::paths::Roots,
-    agent_id: &str,
-    workbenches: Vec<legion_core::domain::agent::WorkbenchMount>,
-) -> Result<AgentSpec, String> {
-    // ⚠️ `profile()` = **本体**（gnm 记忆 / 配置），不是 cwd。
-    //    cwd 是 `workspace()` —— 所有工具的默认目标，命门不能摆那儿（v5 三层模型）。
-    let home = roots.profile(agent_id);
-    if !home.exists() {
-        return Err(format!("没有这个 agent：{agent_id}（{home:?} 不存在）"));
-    }
-    // ⭐ **读它的个性底色 + 评价标签** —— 这是 system prompt 里「你 <tags>」的来源。
-    //
-    // ⚠️ 读失败不当错误（老 profile 可能没有 legion.toml / 文件坏了）：
-    //    拿不到 ⇒ `None` ⇒ prompt 里**不提个性这一段**，绝不编默认值。
-    // ⚠️ 只读一次列表（个性）。两次读会多一遍磁盘扫描，而且两次之间
-    //    profile 可能被改 —— 那就拿到一半新一半旧的 spec。
-    let profile = FsProfileStore::new(roots.profiles())
-        .list()
-        .ok()
-        .and_then(|all| all.into_iter().find(|p| p.id == agent_id));
-    let personality = profile.as_ref().and_then(|p| p.personality.clone());
-    // ⭐⭐ **三个 git 身份字段**（`legion.toml` 的 `git_email` /
-    //    `git_username` / `git_remote_base`）**统一交给
-    //    [`with_profile_git_identity`]**，不在这里各自读一遍。
-    //
-    // 判据跟 `personality` 同源、同一条：拿不到就是 `None`，**不编默认值**。
-    //
-    // ⚠️ 三者**都推不出来**：`pax` ↔ 凭据记录名 `tckm.paxc` ↔ 邮箱
-    //    `tckm_paxc@…` 之间没有规则；`git_remote_base` 还必须写
-    //    `insteadOf` 改写**之后**的地址（写域名不生效、也不报错）。
-    //
-    // ⚠️ 为什么抽成一个函数：这条链断过一次（2026-11-26 实测）。当时只接了
-    //    `git_email`，另外两个既没读也没装，而**下游整条管道都通着**
-    //    （`AgentSpec` → `AssembleOpts` → `LegionScope` → `BashTool` →
-    //    `GIT_CONFIG_*`）⇒ 用户在 `legion.toml` 里配了也一律 `None` ⇒
-    //    bash 一条凭据配置都不注 ⇒ 静默继续借共享凭据库里别人的身份，
-    //    同时每条 git 远程命令还顶着「你没配」的警告。
-    //    ⇒ 抽出来的那个函数**能被测试直接喂 profile**，断链会当场红。
-    // ⚠️ **这里刻意不把 `model` 递给 `AgentSpec`**（#641 删掉的）。
-    //
-    // 那个字段曾经存在，注释写「模型（逻辑名）」——但它装的是 profile 里的
-    // **真模型名**（`auto/deepseek-flash`），而 `route_name()` 拿它当逻辑名查表，
-    // 于是配了 model 的 agent 三样配置全失效。
-    //
-    // 现在真模型名的路只有一条：`legion.toml` → `load_from_profiles` → `RouteTable`，
-    // router 每请求现查（#548 第 2 步），逻辑名恒等于 agent id。
-
-    let config = home.join("config.toml");
-    let spec = AgentSpec::new(
-        legion_core::domain::AgentIdentity {
-            id: agent_id.to_string(),
-            home,
-            // ⭐ 家 = 工具干活的地方（跟本体分开）
-            workspace: roots.workspace(agent_id),
-        },
-        config,
-        // ⭐ 2026-11-02 接线：以前这里是硬编码 `Vec::new()` ——
-        //    `McpManager::mount()` 的产出**从来没到过 agent**。
-        //    现在由调用方从 manager 收集（见 `ready_mounts`）。
-        workbenches,
-        PlatformToolset::legion_default().tools().to_vec(),
-        personality,
-    );
-    // ⚠️ 走 builder 而不是第六个参数：**大多数测试/探针不需要邮箱**，
-    //    加成必填参数会逼所有调用点写一下（那些地方只能瞎填）。
-    //
-    // ⭐ 三个 git 身份字段一次装齐（#848）—— 混在这里而不是各写一个 `match`，
-    //    是为了让「profile 里有哪些、spec 里就装哪些」在**同一个地方**可读；
-    //    分成三处 match 就是三个漏一个的机会。
-    Ok(with_profile_git_identity(spec, profile.as_ref()))
-}
-
-/// 把 profile 里的三个 git 身份字段装到 spec 上（`None` 就跳过，**不编默认值**）。
-///
-/// ## 为什么要单独成函数
-///
-/// 这条链断过一次（2026-11-26）：`git_email` 接了，`git_username` /
-/// `git_remote_base` 没接，而 `#1039` 的 PR 正文写着「两个新字段跟 `git_email`
-/// 同族，住 `AgentSpec` / `AgentProfile`」——**字段确实在，但没人搬**。
-/// 下游全通、上游不通，表现是「配了跟没配一样」。
-///
-/// 拆出来是为了**能被测试直接喂 profile**：`spec_for` 自己去 `Roots::detect()`
-/// 扫真磁盘，测试没法在不起别名、不写进程环境的前提下覆盖它（#1015 / #1038
-/// 的纪律）。而这个函数只做搬运，正是断链发生的那一步。
-fn with_profile_git_identity(
-    mut spec: AgentSpec,
-    profile: Option<&legion_core::domain::AgentProfile>,
-) -> AgentSpec {
-    let Some(p) = profile else {
-        return spec;
-    };
-    if let Some(e) = p.git_email.clone() {
-        spec = spec.with_git_email(e);
-    }
-    if let Some(u) = p.git_username.clone() {
-        spec = spec.with_git_username(u);
-    }
-    if let Some(b) = p.git_remote_base.clone() {
-        spec = spec.with_git_remote_base(b);
-    }
-    spec
+    legion_ides::boot::spec_for_in(&legion_core::paths::Roots::detect(), agent_id, workbenches)
 }
 
 /// ⭐ **告诉平台：用户现在在看哪个 agent**（issue #145 §9.2）。
@@ -3571,141 +3257,6 @@ mod origin_dto_tests {
             json.get("origin").is_none(),
             "老数据不该有 origin 键（要 undefined 不要 null）：{json}"
         );
-    }
-}
-
-// ══════════════════════════════════════════════════════════════
-//  profile → AgentSpec 的 git 身份搬运（#848 / #1078，2026-11-26 断链）
-// ══════════════════════════════════════════════════════════════
-
-#[cfg(test)]
-mod git_identity_wiring_tests {
-    use super::*;
-    use legion_core::paths::Roots;
-
-    /// 造一棵**临时**的 legion 树，返回 (roots, 清理句柄)。
-    ///
-    /// ⚠️ 全程**不写进程环境**（#1015 / #1038 的纪律）：`Roots::new(data, output)`
-    /// 是纯函数，不读 `HOME`。这是 `spec_for` 能被判据覆盖的前提。
-    fn temp_tree(tag: &str) -> (Roots, std::path::PathBuf) {
-        let base = std::env::temp_dir().join(format!(
-            "legion-git-wiring-{}-{}-{}",
-            std::process::id(),
-            tag,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let roots = Roots::new(base.join("data"), base.join("out"));
-        (roots, base)
-    }
-
-    /// 在临时树里造一个带 `legion.toml` 的 agent。
-    fn write_profile(roots: &Roots, id: &str, toml: &str) {
-        let home = roots.profile(id);
-        std::fs::create_dir_all(&home).expect("建 profile 目录");
-        std::fs::write(home.join("legion.toml"), toml).expect("写 legion.toml");
-    }
-
-    /// ⭐⭐ 走完 `spec_for_in` 全程：`legion.toml` 的三个 git 字段都要到 spec 上。
-    ///
-    /// ## 这条守的是哪件事
-    ///
-    /// **不是**搬运函数写得对不对（那个有自己的一条），是 **`spec_for` 有没有调它**。
-    /// 2026-11-26 的断链现场就是这个：`git_email` 接了，`git_username` /
-    /// `git_remote_base` 既没读也没装，而下游（`AssembleOpts` → `LegionScope` →
-    /// `BashTool` → `GIT_CONFIG_*`）每一个环节都通着 —— 用户在 `legion.toml`
-    /// 里配了也一律 `None`，bash 一条凭据配置都不注，静默继续借共享凭据库里
-    /// 别人的身份，同时每条 git 远程命令还顶着「你没配」的警告。
-    ///
-    /// ⚠️ 第一版判据直接调搬运函数、绕开了 `spec_for_in`，于是「把调用删掉」
-    /// 这个变异**全绿** —— 漏掉的正是原 bug 本身。所以这里必须从 `spec_for_in`
-    /// 进，宁可多建一棵临时树。
-    #[test]
-    fn spec_for_wires_all_three_git_fields() {
-        let (roots, base) = temp_tree("full");
-        write_profile(
-            &roots,
-            "t1",
-            "git_email = \"t1@legion.local\"\n\
-             git_username = \"t1\"\n\
-             git_remote_base = \"http://gitea.example:3000\"\n",
-        );
-
-        let s = spec_for_in(&roots, "t1", Vec::new()).expect("该能造出 spec");
-        assert_eq!(s.git_email(), Some("t1@legion.local"));
-        assert_eq!(
-            s.git_username(),
-            Some("t1"),
-            "git_username 没从 profile 走到 spec —— bash 里永远注不出凭据，配置等于白写"
-        );
-        assert_eq!(
-            s.git_remote_base(),
-            Some("http://gitea.example:3000"),
-            "git_remote_base 没走到 spec —— 拼不出 credential.<host>.username 段名"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// ⚠️ 反向控制：`legion.toml` 里一个都没写 ⇒ spec 上一个都不许有。
-    ///
-    /// 判据必须能分清「没搬」和「搬了个默认值」—— 编一个「看起来对」的用户名
-    /// 正是 #848 的病根：它会静默命中凭据库里别人的那条记录。
-    #[test]
-    fn spec_for_invents_nothing_when_profile_is_silent() {
-        let (roots, base) = temp_tree("empty");
-        write_profile(&roots, "t1", "model = \"auto/deepseek-flash\"\n");
-
-        let s = spec_for_in(&roots, "t1", Vec::new()).expect("该能造出 spec");
-        assert_eq!(s.git_email(), None);
-        assert_eq!(s.git_username(), None, "编了默认用户名 = 静默借人凭据");
-        assert_eq!(s.git_remote_base(), None, "编了默认 host 段 = 静默借人凭据");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// 只配了一半 ⇒ 原样装上去，**不替它补齐另一半**。
-    ///
-    /// 「配不齐就一条都不注」是 `git_identity_env` 的判断；这里要是先补齐，
-    /// 下游那条「不配齐就不碰」就永远走不到 —— 而且补出来的 host 段会把
-    /// 别的站点的凭据一起改掉（#1039 实测踩过）。
-    #[test]
-    fn spec_for_does_not_complete_a_half_configured_pair() {
-        let (roots, base) = temp_tree("half");
-        write_profile(&roots, "t1", "git_username = \"t1\"\n");
-
-        let s = spec_for_in(&roots, "t1", Vec::new()).expect("该能造出 spec");
-        assert_eq!(s.git_username(), Some("t1"));
-        assert_eq!(
-            s.git_remote_base(),
-            None,
-            "不许替用户编一个 host 段 —— 编出来的会静默改掉别的站点的凭据"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// 搬运函数本身的三条边界（它是判据的**辅助**，不是替代）。
-    ///
-    /// ⚠️ 这三条**守不住 `spec_for` 断链**（直接调函数，绕开调用点）——
-    /// 上面第一条才守得住。留着是因为它能分清是「哪一半」错的：
-    /// 搬运错了 vs 根本没调用。两条都红 = 搬运错；只有上面红 = 没调用。
-    #[test]
-    fn helper_skips_none_and_never_invents() {
-        let spec = AgentSpec::new(
-            legion_core::domain::AgentIdentity {
-                id: "t1".into(),
-                home: std::path::PathBuf::from("/nonexistent/profiles/t1"),
-                workspace: std::path::PathBuf::from("/nonexistent/workspace/t1"),
-            },
-            std::path::PathBuf::from("/nonexistent/profiles/t1/config.toml"),
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
-        let plain = with_profile_git_identity(spec, None);
-        assert_eq!(plain.git_username(), None);
-        assert_eq!(plain.git_remote_base(), None);
-        assert_eq!(plain.git_email(), None);
     }
 }
 
