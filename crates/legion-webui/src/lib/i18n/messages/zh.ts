@@ -985,6 +985,23 @@ export const zh = {
   },
 
   /**
+   * ⭐ 侧栏底部的用量摘要（今日 token / 累计估算 USD）—— 替代账号名，分享截图不泄露账号。
+   * 数据源：`usage_ledger::stats`（router 旁路账本，含 refine）。
+   */
+  usage: {
+    /** 还没读到 / 读失败（不是 0） */
+    noData: "—",
+    today: "今日 {n} tokens",
+    costApprox: "累计估算 ≈ {usd}",
+    costAtLeast: "累计估算 ≥ {usd}",
+    todayDetail: "今日 {calls} 次请求 · 输入 {in}（缓存 {cached}）/ 输出 {out}",
+    todayDetailNoCache: "今日 {calls} 次请求 · 输入 {in} / 输出 {out}",
+    totalDetail: "累计 {total} tokens",
+    unpricedHint: "另有 {n} 个模型查不到价，估算只是下限",
+    priceHint: "价表 {date}（{source}）",
+  },
+
+  /**
    * **购买积分 dialog**（#655）—— 充值那条链路的全部文案。
    *
    * ⚠️ 花钱的界面，文案比别处重要：每条都要回答「我现在该做什么」

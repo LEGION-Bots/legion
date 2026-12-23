@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 侧栏底部用量摘要 v1</title>
+<!--
+  稿子：侧栏 footer 不再显示账号名 / 手机号 / 邮箱（分享截图不用打码），
+  改成「今日 token 消耗 + 累计估算费用」。
+  2026-12-23 煊拍板开工（USD，含 refine）。
+  配色借 app.css 的暗色 sidebar token，只作意图记录；落地以真组件为准。
+
+  可切换：展开 / 折叠 | 正常 / 零用量 / 部分无价 / 全部无价 / 未读出
+-->
+<style>
+  :root {
+    --bg: #08080a;
+    --panel: #14141a;
+    --sidebar: #0f0f13;
+    --sidebar-accent: #1f1f26;
+    --text-1: #e6e6ec;
+    --text-2: #a5a5b1;
+    --text-3: #8f8f99;
+    --muted: #26262e;
+    --border: #232329;
+    --amber: #f5a524;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text-1);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    display: flex; flex-direction: column; align-items: center; padding: 28px 20px 48px;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+  .sub { color: var(--text-3); font-size: 12px; margin-bottom: 20px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 20px; }
+  .bar button {
+    border: 1px solid var(--border); background: var(--panel); color: var(--text-2);
+    padding: 5px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
+  }
+  .bar button.on { border-color: var(--amber); color: var(--amber); }
+  .stage {
+    width: 100%; max-width: 760px; display: grid; grid-template-columns: 1fr 260px; gap: 28px;
+    align-items: end; background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 22px 24px; min-height: 370px;
+  }
+  .side {
+    align-self: stretch; background: var(--sidebar); border: 1px solid var(--border);
+    border-radius: 10px; display: flex; flex-direction: column; justify-content: space-between;
+    padding: 10px; transition: width .2s ease; width: 240px;
+  }
+  .side.collapsed { width: 52px; padding: 8px; }
+  .side .fake-nav { display: flex; flex-direction: column; gap: 5px; }
+  .side .fake-nav .row { height: 30px; border-radius: 6px; background: var(--muted); opacity: .5; }
+  .side.collapsed .fake-nav .row { width: 30px; }
+  .side .fake-nav .row.short { width: 68%; }
+  .side.collapsed .fake-nav .row.short { width: 30px; }
+
+  .footer-wrap { position: relative; }
+  .trigger {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px;
+    border-radius: 7px; border: 1px solid transparent; background: transparent;
+    color: var(--text-1); text-align: left; cursor: pointer;
+  }
+  .trigger:hover { background: var(--sidebar-accent); }
+  .side.collapsed .trigger { padding: 0; justify-content: center; width: 34px; height: 34px; }
+  .icon-wrap { position: relative; flex: 0 0 auto; width: 30px; height: 30px; }
+  .icon {
+    width: 30px; height: 30px; border-radius: 999px; background: var(--muted);
+    display: grid; place-items: center; color: var(--text-2);
+  }
+  .icon svg { width: 15px; height: 15px; }
+  .dot {
+    position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 999px;
+    background: var(--text-3); box-shadow: 0 0 0 2px var(--sidebar); display: none;
+  }
+  .dot.show { display: block; }
+  .lines { display: grid; min-width: 0; flex: 1; line-height: 1.25; }
+  .today { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .total { font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chev { margin-left: auto; color: var(--text-3); flex: 0 0 auto; }
+  .chev svg { width: 14px; height: 14px; display: block; }
+  .side.collapsed .lines, .side.collapsed .chev { display: none; }
+
+  .menu {
+    width: 214px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 5px; box-shadow: 0 12px 32px rgba(0,0,0,.35);
+    color: var(--text-2); font-size: 13px;
+  }
+  .menu .item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; }
+  .menu .item:hover { background: var(--sidebar-accent); color: var(--text-1); }
+  .menu .check { width: 14px; color: var(--text-1); }
+  .menu .sep { height: 1px; background: var(--border); margin: 4px 0; }
+  .menu .hint { color: var(--text-3); font-size: 11px; padding: 2px 8px 4px; }
+  .caption { color: var(--text-3); font-size: 11px; margin-top: 8px; }
+  .before {
+    margin-top: 16px; width: 100%; max-width: 760px; background: var(--sidebar);
+    border: 1px dashed var(--border); border-radius: 10px; padding: 10px 14px;
+    color: var(--text-3); font-size: 12px; display: flex; gap: 14px; align-items: center;
+  }
+  .before .acct { display: flex; gap: 8px; align-items: center; color: var(--text-2); }
+  .before .acct .av {
+    width: 28px; height: 28px; border-radius: 999px; background: var(--muted);
+    display: grid; place-items: center; font-size: 12px;
+  }
+  .before strong { color: var(--text-2); font-weight: 500; }
+</style>
+</head>
+<body>
+  <h1>侧栏底部：用量摘要替换账号条目</h1>
+  <div class="sub">2026-12-23 · 稿 v1 · 点击右侧下拉仍进设置 / 在场 / 更新 / 退出</div>
+
+  <div class="bar">
+    <button class="on" data-toggle="expanded">展开</button>
+    <button data-toggle="collapsed">折叠（图标）</button>
+    <span style="width:1px;background:var(--border)"></span>
+    <button class="on" data-state="normal">正常</button>
+    <button data-state="zero">零用量</button>
+    <button data-state="partial">部分无价</button>
+    <button data-state="unknown">全部无价</button>
+    <button data-state="nodata">未读出</button>
+    <button class="on" data-dot="hide">无离开点</button>
+    <button data-dot="show">离开点</button>
+  </div>
+
+  <div class="stage">
+    <div class="side" id="side">
+      <div class="fake-nav">
+        <div class="row"></div><div class="row short"></div><div class="row"></div><div class="row short"></div>
+      </div>
+      <div class="footer-wrap">
+        <button class="trigger" id="trigger" title="今日 395 次请求 · 输入 46.2M（缓存 44.5M）/ 输出 287.5k&#10;累计 46.5M tokens&#10;价表 2026-12-22（supplement）">
+          <span class="icon-wrap">
+            <span class="icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16v-3"/><path d="M12 16V8"/><path d="M17 16V5"/></svg>
+            </span>
+            <span class="dot" id="dot"></span>
+          </span>
+          <span class="lines">
+            <span class="today" id="today">今日 46.5M tokens</span>
+            <span class="total" id="total">累计估算 ≈ $1.12</span>
+          </span>
+          <span class="chev">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="menu" aria-label="设置下拉">
+        <div class="item"><span class="check">✓</span>在场</div>
+        <div class="item"><span class="check"></span>离开</div>
+        <div class="hint">手动设的会一直留着</div>
+        <div class="sep"></div>
+        <div class="item">⚙︎ 设置</div>
+        <div class="item">⤓ 检查更新</div>
+        <div class="sep"></div>
+        <div class="item">↪ 退出登录</div>
+      </div>
+      <div class="caption">下拉内容不变，只是触发区不再露账号。折叠态只留柱状图图标，悬停 tooltip 给同样两行明细。</div>
+    </div>
+  </div>
+
+  <div class="before">
+    <strong>改前（隐私）</strong>
+    <span class="acct"><span class="av">1</span><span>13242851945 / 13242851945</span></span>
+    <span>→ 这些不再出现在侧栏；账号信息只留在「设置 → 账户」。</span>
+  </div>
+
+<script>
+  const side = document.getElementById('side');
+  const todayEl = document.getElementById('today');
+  const totalEl = document.getElementById('total');
+  const dot = document.getElementById('dot');
+  const states = {
+    normal: { today: '今日 46.5M tokens', total: '累计估算 ≈ $1.12' },
+    zero:   { today: '今日 0 tokens', total: '累计估算 ≈ $0' },
+    partial:{ today: '今日 46.5M tokens', total: '累计估算 ≥ $1.12' },
+    unknown:{ today: '今日 46.5M tokens', total: '累计估算 —' },
+    nodata: { today: '—', total: '—' },
+  };
+  document.querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-toggle]').forEach(x => x.classList.toggle('on', x === b));
+    side.classList.toggle('collapsed', b.dataset.toggle === 'collapsed');
+  });
+  document.querySelectorAll('[data-state]').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-state]').forEach(x => x.classList.toggle('on', x === b));
+    const s = states[b.dataset.state];
+    todayEl.textContent = s.today; totalEl.textContent = s.total;
+  });
+  document.querySelectorAll('[data-dot]').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-dot]').forEach(x => x.classList.toggle('on', x === b));
+    dot.classList.toggle('show', b.dataset.dot === 'show');
+  });
+</script>
+</body>
+</html>

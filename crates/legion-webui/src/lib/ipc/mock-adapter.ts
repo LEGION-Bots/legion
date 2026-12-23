@@ -1584,6 +1584,74 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * ⭐ 侧栏底部用量摘要（2026-12-23）—— 快通道夹具 + 四态 URL 开关：
+   * `?usage=zero`（零用量）/ `?usage=partial`（有模型无价 ⇒ ≥）/
+   * `?usage=unknown`（全无价 ⇒ —）/ `?usage=error`（读不到 ⇒ —）。
+   */
+  getUsageStats: async () => {
+    await maybeDelay();
+    const mode =
+      typeof globalThis.location !== "undefined"
+        ? new URLSearchParams(globalThis.location.search).get("usage")
+        : null;
+    if (mode === "error") throw new Error("mock: usage stats unavailable");
+    if (mode === "zero") {
+      return {
+        todayInputTokens: 0,
+        todayOutputTokens: 0,
+        todayTokens: 0,
+        todayCachedTokens: 0,
+        todayCalls: 0,
+        totalTokens: 0,
+        totalUsd: 0,
+        unpricedModels: [] as string[],
+        priceSource: null as string | null,
+        priceUpdatedAt: null as string | null,
+      };
+    }
+    if (mode === "unknown") {
+      return {
+        todayInputTokens: 46212327,
+        todayOutputTokens: 287462,
+        todayTokens: 46499789,
+        todayCachedTokens: 44505536,
+        todayCalls: 395,
+        totalTokens: 46499789,
+        totalUsd: null as number | null,
+        unpricedModels: ["mystery-model"],
+        priceSource: null as string | null,
+        priceUpdatedAt: null as string | null,
+      };
+    }
+    if (mode === "partial") {
+      return {
+        todayInputTokens: 46212327,
+        todayOutputTokens: 287462,
+        todayTokens: 46499789,
+        todayCachedTokens: 44505536,
+        todayCalls: 395,
+        totalTokens: 46499789,
+        totalUsd: 1.124,
+        unpricedModels: ["mystery-model"],
+        priceSource: "supplement",
+        priceUpdatedAt: "2026-12-22",
+      };
+    }
+    return {
+      todayInputTokens: 46212327,
+      todayOutputTokens: 287462,
+      todayTokens: 46499789,
+      todayCachedTokens: 44505536,
+      todayCalls: 395,
+      totalTokens: 46499789,
+      totalUsd: 1.124,
+      unpricedModels: [] as string[],
+      priceSource: "supplement",
+      priceUpdatedAt: "2026-12-22",
+    };
+  },
+
+  /**
    * LLM 401 诊断（#621）—— 快通道返回一种可预测的结论。
    *
    * 为什么给 `quota_exhausted` 而不是 `null`：`null` 的语义是

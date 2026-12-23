@@ -63,6 +63,7 @@ import { modelsStore } from "$lib/models/store.svelte";
 import { scheduleStore } from "$lib/schedule/store.svelte";
 import { messagesStore } from "$lib/messages/store.svelte";
 import { mcpStore } from "$lib/mcp/store.svelte";
+import { getUsageStore } from "$lib/usage/store.svelte";
 
 /**
  * 哪个域变了 ⇒ 谁来刷新。
@@ -143,6 +144,15 @@ export const DOMAIN_HANDLERS: Record<string, () => void> = {
    */
   mcp: () => {
     void mcpStore.loadInstalled();
+  },
+  /**
+   * ⭐ 用量账本 / 价表变了（2026-12-23）—— 侧栏 footer 的今日 token / 累计估算。
+   *
+   * 后端每记一笔 LLM 请求、价表后台刷新完都发 `domain:changed{usage}`；
+   * 这里只重拉 `getUsageStats`（本地读，微秒级）。
+   */
+  usage: () => {
+    void getUsageStore().load();
   },
 };
 

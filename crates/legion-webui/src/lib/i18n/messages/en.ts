@@ -584,6 +584,22 @@ export const en: Messages = {
   },
 
   /**
+   * ⭐ Sidebar footer usage summary (today's tokens / lifetime estimated USD).
+   * Replaces the account name so screenshots do not leak the account.
+   */
+  usage: {
+    noData: "—",
+    today: "Today {n} tokens",
+    costApprox: "Est. total ≈ {usd}",
+    costAtLeast: "Est. total ≥ {usd}",
+    todayDetail: "Today {calls} calls · input {in} (cached {cached}) / output {out}",
+    todayDetailNoCache: "Today {calls} calls · input {in} / output {out}",
+    totalDetail: "Total {total} tokens",
+    unpricedHint: "{n} model(s) have no price — estimate is a lower bound",
+    priceHint: "Price table {date} ({source})",
+  },
+
+  /**
    * **Top-up dialog** (#655) — every string for the top-up flow.
    */
   topup: {

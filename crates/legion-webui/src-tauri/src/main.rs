@@ -2546,6 +2546,8 @@ mod telemetry_cmds;
 /// ⭐ todo 改完通知界面（2026-12-03 阶段三）—— 见文件头：为什么它住在壳里。
 mod todo_notifier;
 mod tts_cmds;
+/// ⭐ 侧栏底部用量摘要（今日 token / 累计估算 USD）—— 只转发 core 的账本。
+mod usage_cmds;
 // ⭐ 闹钟改完通知界面（2026-12-08）—— 跟 `todo_notifier` 同一个缺口、同一条纪律。
 mod schedule_notifier;
 // ⭐ MCP 装/卸后通知界面刷启动台（#1691）—— 跟 `todo_notifier` 同一条纪律。
@@ -4051,6 +4053,8 @@ fn main() {
             video_cmds::video_meta,
             list_platform_tools,
             get_account,
+            // ⭐ 侧栏底部用量摘要——只读本地账本 + 价表，不发网络
+            usage_cmds::get_usage_stats,
             diagnose_llm_auth,
             // 充值（#655）—— ⚠️ 只注册 IPC，**不要**把它们包成 agent tool
             payment_plans,
@@ -4315,6 +4319,22 @@ fn main() {
                 },
             ))
         };
+
+        // ⭐ 账本/价表变了 ⇒ `domain:changed(usage)`（#1720）。
+        //
+        // core 不碰 tauri，所以它只存一个回调；壳在启动装配前装上这条翻译。
+        // 每记一笔请求、价表刷新完都会调这个回调；前端 `usage` 域重新拉一次
+        // `get_usage_stats`（本地读，微秒级，不挡转发）。
+        {
+            let handle = app.handle().clone();
+            legion_core::local_server::usage_ledger::set_change_notifier(move || {
+                change_events::emit_domain_changed(
+                    &handle,
+                    "usage",
+                    change_events::ChangedBy::System,
+                );
+            });
+        }
 
         // ⭐⭐ **起 local_server + LLM router**（#1738：从本文件的 `setup` 块搬到 `legion_ides::boot`）
         //

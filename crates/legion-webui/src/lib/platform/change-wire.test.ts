@@ -94,6 +94,17 @@ describe("⭐ 接线必须真的接上（不是只把机制写好）", () => {
   });
 
   /**
+   * ⭐ `usage` 域（2026-12-23）—— 侧栏底部今日 token / 累计估算。
+   * 后端每记一笔请求、价表刷新完都会发 `domain:changed{usage}`；
+   * 漏了这条的症状：数字只在启动时拉一次，之后再不变（不报错）。
+   */
+  it("登记了 usage 域，且 handler 会重拉摘要", () => {
+    expect(Object.keys(DOMAIN_HANDLERS)).toContain("usage");
+    expect(DOMAIN_HANDLERS["usage"]).toBeTypeOf("function");
+    expect(() => DOMAIN_HANDLERS["usage"]()).not.toThrow();
+  });
+
+  /**
    * ⭐ `agents` 域（2026-12-07）—— agent 通过工具建 / 改 / 移了伙伴。
    *
    * 它跟 `todo` / `models` 不一样：**没有模块级单例 store**（`wb` 是 App 造的），
