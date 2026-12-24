@@ -741,9 +741,10 @@ async fn bash_timeout_kills_the_whole_process_group() {
         .expect("命令该把 pid 写进文件（如果连这个都没写，说明命令根本没跑起来）");
     let pid: i32 = pid_txt.trim().parse().expect("pid 该是数字");
 
-    // 给 kill 一点时间生效
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-
+    // ⚠️ 等孙进程真的消失 —— **轮询到总超时**，不是固定 sleep 一次就判（#1016）：
+    //    固定 300ms 的余量在 CI runner 负载下不够，会把「已经杀掉了、
+    //    只是还没从进程表里消失」判成「还活着」（2026-12-24 两次重跑转绿）。
+    //
     // ⚠️⚠️ **不能用 `kill -0` 判断**（2026-10-26 CI 抓到）
     //
     // `kill -0` 对**僵尸进程**也返回成功 —— 而僵尸恰恰说明
@@ -757,17 +758,11 @@ async fn bash_timeout_kills_the_whole_process_group() {
     //   · 查不到进程   → 死了 ✅
     //   · 状态是 Z     → 僵尸（已死，等回收）✅
     //   · 状态是 R/S/D → **真的还活着** ❌
-    let state = process_state(pid);
-
-    let dead = match state.as_deref() {
-        None => true,                          // 查不到 ⇒ 没了
-        Some(s) if s.starts_with('Z') => true, // 僵尸 ⇒ 已死
-        Some(_) => false,                      // 还在跑
-    };
+    let (dead, state, waited) = await_process_gone(pid, std::time::Duration::from_secs(10)).await;
 
     assert!(
         dead,
-        "⚠️ 孙进程 {pid} 还活着（状态 {state:?}）！超时只杀了 sh，\
+        "⚠️ 孙进程 {pid} 还活着（状态 {state:?}，轮询等了 {waited:?}）！超时只杀了 sh，\
          sleep 变孤儿继续跑 ——\n\
          这正是慢通道里 agent 抓到的缺陷（PID 45984 状态 S+）。\n\
          修法是 process_group(0) + killpg(-pid)，\
@@ -820,6 +815,56 @@ fn process_state(pid: i32) -> Option<String> {
             None
         }
     }
+}
+
+/// 等一个进程**真的没了**（或成了僵尸）为止 —— 轮询 + 总超时。
+///
+/// ## 为什么不是「sleep 一下、判一次」（issue #1016，2026-12-24）
+///
+/// 「整树杀」之后，孙进程从进程表里消失所需的时间**不是常数** ——
+/// Windows CI runner 负载下 300ms / 500ms 的固定余量不够，于是
+/// `bash_timeout_kills_the_whole_process_group` 与 `process_stop_kills_the_whole_tree`
+/// 在 2026-12-24 一天内各红一回，重跑同 sha 即绿。
+///
+/// 判据的分辨力不变（**这才是不把固定 sleep 调大的原因**）：
+/// - 真没杀掉（孙进程成了孤儿继续睡）⇒ 它一直在，轮询到总超时仍是 `Some(_)` ⇒ 断言红
+/// - 只是慢了点 ⇒ 在总超时之前等到 `None` / 僵尸 ⇒ 绿
+///
+/// 返回 `(是否已死, 最后一次查到的状态, 实际等了多久)` —— 红的时候把
+/// 「等了多久、最后看到什么状态」写进断言语，下一个人不用猜。
+async fn await_process_gone(
+    pid: i32,
+    total: std::time::Duration,
+) -> (bool, Option<String>, std::time::Duration) {
+    let started = std::time::Instant::now();
+    loop {
+        let state = process_state(pid);
+        let dead = match state.as_deref() {
+            None => true,                          // 查不到 ⇒ 没了
+            Some(s) if s.starts_with('Z') => true, // 僵尸 ⇒ 已死
+            Some(_) => false,                      // 还在跑
+        };
+        if dead || started.elapsed() >= total {
+            return (dead, state, started.elapsed());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// `await_process_gone` 的**负对照**：活着的进程轮询到超时必须返回「没死」。
+///
+/// 这是判据的分辨力自证 —— 如果哪天 `process_state` 对活进程也返回 `None`
+/// （比如查进程的工具起不来，被 `.ok()?` 吞成 None），这条会立刻红。
+#[tokio::test]
+async fn await_process_gone_reports_live_process_as_alive() {
+    let me = std::process::id() as i32;
+    let (dead, state, _waited) =
+        await_process_gone(me, std::time::Duration::from_millis(300)).await;
+    assert!(
+        !dead,
+        "自己明明是活的（pid {me}），却被判死了（state={state:?}）—— 轮询里的 process_state 坏了"
+    );
+    assert!(state.is_some(), "活着的进程该查到状态：{state:?}");
 }
 
 /// 从 `tasklist /FO CSV` 的输出判断某个 pid 在不在（**纯函数 —— 能跨平台测**）。
@@ -3258,14 +3303,14 @@ async fn process_stop_kills_the_whole_tree() {
     )
     .await;
 
-    // ⚠️ 给 kill 一点时间生效
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
     let pid: i32 = std::fs::read_to_string(&pid_file)
         .expect("pid 文件该在")
         .trim()
         .parse()
         .expect("pid 该是数字");
+
+    // ⚠️ 等孙进程真的消失 —— **轮询到总超时**，不是固定 sleep 一次就判（#1016）
+    let (dead, state, waited) = await_process_gone(pid, std::time::Duration::from_secs(10)).await;
 
     // ⚠️⚠️ 判定必须看**进程状态**，不能只看「在不在」（#479 的教训）：
     //    SIGKILL 之后父进程已死 ⇒ 它被挂到 PID 1 名下，容器里未必及时回收
@@ -3273,15 +3318,9 @@ async fn process_stop_kills_the_whole_tree() {
     //
     // ⚠️ 用本文件已有的 `process_state`（Unix `ps` / Windows `tasklist`）——
     //    别在这儿再写一份平台分支（那是第二个事实源）。
-    let state = process_state(pid);
-    let dead = match state.as_deref() {
-        None => true,                          // 查不到 ⇒ 没了
-        Some(s) if s.starts_with('Z') => true, // 僵尸 ⇒ 已死
-        Some(_) => false,                      // 还在跑
-    };
     assert!(
         dead,
-        "⚠️ 孙进程（pid {pid}）还活着，状态 {state:?} —— 整树杀没生效"
+        "⚠️ 孙进程（pid {pid}）还活着，状态 {state:?}（轮询等了 {waited:?}）—— 整树杀没生效"
     );
 }
 
