@@ -61,7 +61,7 @@ export const boardStore = {
     return boardError;
   },
 
-  /** 拉全部未归档部门。失败也置 `sectionsLoaded`（区分「没拉完」和「真没有」）。 */
+  /** 拉全部部门。失败也置 `sectionsLoaded`（区分「没拉完」和「真没有」）。 */
   async loadSections(): Promise<void> {
     try {
       sections = await ipc.call("boardListSections", {});
@@ -98,6 +98,29 @@ export const boardStore = {
     return ok;
   },
 
+  /** 改部门：名称 + 成员 + 领队（一个事务）。 */
+  async updateSection(
+    id: string,
+    name: string,
+    members: string[],
+    leadId: string | null,
+  ): Promise<SectionView> {
+    const updated = await ipc.call("boardUpdateSection", { id, name, members, leadId });
+    await this.loadSections();
+    if (board?.section.id === id) await this.loadBoard(id);
+    return updated;
+  },
+
+  /** 解散部门 —— 硬删（帖子/成员/水位一起没；todo 列表不动）。 */
+  async deleteSection(id: string): Promise<boolean> {
+    const ok = await ipc.call("boardDeleteSection", { id });
+    if (ok) {
+      sections = sections.filter((s) => s.id !== id);
+      if (board?.section.id === id) board = null;
+    }
+    return ok;
+  },
+
   async addMember(sectionId: string, agentId: string): Promise<void> {
     const updated = await ipc.call("boardAddMember", { sectionId, agentId });
     patchSection(updated);
@@ -128,10 +151,15 @@ export const boardStore = {
     return post;
   },
 
+  /**
+   * 拍板。`label` = 回复前缀标签（i18n：采纳 / 驳回 / 撤回）——
+   * 服务端把拍板落成一条回复：`[label]` + outcome/reason。
+   */
   async decide(
     sectionId: string,
     postId: string,
     state: "accepted" | "rejected" | "withdrawn",
+    label: string,
     extra: { outcome?: string; reason?: string } = {},
   ): Promise<BoardPost> {
     const post = await ipc.call("boardDecide", {
@@ -140,21 +168,29 @@ export const boardStore = {
       state,
       outcome: extra.outcome,
       reason: extra.reason,
+      label,
     });
     await this.loadBoard(sectionId);
     return post;
   },
 
-  /** 改一条公告（就地改；服务端不重发叫醒）。 */
+  /** 改一条公告 —— 版本 +1；urgent 勾了就叫醒全员（除作者），没勾不发。 */
   async editNotice(sectionId: string, postId: string, input: NoticeEditInput): Promise<BoardPost> {
     const post = await ipc.call("boardEditNotice", { sectionId, postId, input });
     await this.loadBoard(sectionId);
     return post;
   },
 
-  /** 软删一条公告（`deleted_at`，板上不再出现）。 */
+  /** 硬删一条公告（没有废纸篓）。 */
   async deleteNotice(sectionId: string, postId: string): Promise<boolean> {
     const ok = await ipc.call("boardDeleteNotice", { sectionId, postId });
+    if (ok) await this.loadBoard(sectionId);
+    return ok;
+  },
+
+  /** 硬删一条 propose（连同回复；自动建的待办不动）。 */
+  async deletePropose(sectionId: string, postId: string): Promise<boolean> {
+    const ok = await ipc.call("boardDeletePropose", { sectionId, postId });
     if (ok) await this.loadBoard(sectionId);
     return ok;
   },

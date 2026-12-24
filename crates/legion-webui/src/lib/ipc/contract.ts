@@ -4268,7 +4268,7 @@ export interface Commands {
   //
   // 一块板 = 一个部门（section）：章程（永远一份）+ 公告 + propose 流 + reply。
   // 作者不由前端传（壳写死 user）；agent 走 `legion_board_*` 工具（P2）。
-  /** 全部未归档的部门（侧栏「部门白板」组的数据源）。 */
+  /** 全部部门（侧栏「部门白板」组的数据源）。 */
   boardListSections: { args: Record<string, never>; result: SectionView[] };
   /** 建部门：名字 + 勾选的成员 + 可选领队。一 agent 一部门（V9）。 */
   boardCreateSection: {
@@ -4276,7 +4276,13 @@ export interface Commands {
     result: SectionView;
   };
   boardRenameSection: { args: { id: string; name: string }; result: boolean };
-  boardArchiveSection: { args: { id: string }; result: boolean };
+  /** 改部门：名称 + 成员 + 领队（一个事务）。 */
+  boardUpdateSection: {
+    args: { id: string; name: string; members: string[]; leadId: string | null };
+    result: SectionView;
+  };
+  /** 解散部门 —— 硬删（部门 + 成员 + 水位 + 该部门全部帖子；todo 列表/条目不动）。 */
+  boardDeleteSection: { args: { id: string }; result: boolean };
   boardAddMember: { args: { sectionId: string; agentId: string }; result: SectionView };
   boardRemoveMember: { args: { sectionId: string; agentId: string }; result: boolean };
   /** 设 / 清领队（`leadId: null` ⇒ 清空）。 */
@@ -4293,8 +4299,8 @@ export interface Commands {
   /** 回一条 propose（charter / notice 不可回，V7）。 */
   boardReply: { args: { sectionId: string; postId: string; body: string }; result: BoardPost };
   /**
-   * 拍板：accepted 自动建一条 pending 待办（`outcome` 可选自由文本；不填 → 系统写 `todo:<id>`）；
-   * rejected 必带 reason；withdrawn 可空。
+   * 拍板：accepted 自动建一条 pending 待办（`outcome` 可选自由文本）；rejected 必带 reason；
+   * withdrawn 可空。⭐ P5：拍板落成一条回复 —— `label` 是前缀标签（i18n：采纳/驳回/撤回）。
    */
   boardDecide: {
     args: {
@@ -4303,16 +4309,22 @@ export interface Commands {
       state: PostState;
       outcome?: string;
       reason?: string;
+      label: string;
     };
     result: BoardPost;
   };
-  /** 改一条公告（就地改；不重发叫醒）。 */
+  /** 改一条公告 —— 版本 +1；urgent 勾了就叫醒全员（除作者），没勾不发。 */
   boardEditNotice: {
     args: { sectionId: string; postId: string; input: NoticeEditInput };
     result: BoardPost;
   };
-  /** 软删一条公告（`deleted_at`，板上不再出现，数据留库）。 */
+  /** 硬删一条公告（没有废纸篓）。 */
   boardDeleteNotice: {
+    args: { sectionId: string; postId: string };
+    result: boolean;
+  };
+  /** 硬删一条 propose（连同它的回复；自动建的待办不动）。 */
+  boardDeletePropose: {
     args: { sectionId: string; postId: string };
     result: boolean;
   };

@@ -2751,9 +2751,13 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return boardMockHandlers.boardRenameSection(args);
   },
-  boardArchiveSection: async (args) => {
+  boardDeleteSection: async (args) => {
     await maybeDelay();
-    return boardMockHandlers.boardArchiveSection(args);
+    return boardMockHandlers.boardDeleteSection(args);
+  },
+  boardUpdateSection: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardUpdateSection(args);
   },
   boardAddMember: async (args) => {
     await maybeDelay();
@@ -2794,6 +2798,10 @@ export const mockHandlers: MockHandlers = {
   boardDeleteNotice: async (args) => {
     await maybeDelay();
     return boardMockHandlers.boardDeleteNotice(args);
+  },
+  boardDeletePropose: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardDeletePropose(args);
   },
   scheduleBoard: async (args) => {
     await maybeDelay();

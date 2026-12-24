@@ -29,12 +29,24 @@ export type Section = {
   sortOrder: number;
   leadId: string | null;
   createdAt: string;
-  archivedAt: string | null;
   /** 关联的 todo 列表（P1.1；`null` = P1.1 之前建的板） */
   todoListId: string | null;
 };
 
 export type SectionView = Section & { members: string[] };
+
+/**
+ * 成员选择器 / 成员头像条用的名册项（App.svelte 装配）：名字 + 头像。
+ *
+ * ⚠️ `label` 走 `labelOf(id)`（`昵称(id)`）；`avatar` 是首字母 fallback；
+ *    `avatarSpec` 是有没有设过头像（`undefined` ⇒ 退回首字母）。
+ */
+export type RosterEntry = {
+  id: string;
+  label: string;
+  avatar?: string;
+  avatarSpec?: import("$lib/ipc/contract").AvatarSpec | null;
+};
 
 export type BoardPost = {
   id: string;
@@ -56,8 +68,9 @@ export type BoardPost = {
   state: PostState;
   decidedBy: string | null;
   decidedAt: string | null;
+  /** ⚠️ P5 起不再写（旧数据还在）：理由现在落成一条回复（`[驳回]理由`） */
   decisionReason: string | null;
-  /** accepted 的产出说明（自由文本；不填时系统写 `todo:<新待办 id>`） */
+  /** ⚠️ P5 起不再写（旧数据还在）：产出说明现在落成一条回复（`[采纳]说明`） */
   outcome: string | null;
   version: number;
   supersedes: string | null;
@@ -315,6 +328,21 @@ export function canSaveCharter(form: CharterForm): boolean {
 /** 帖子的版本标签：`v{n}`。 */
 export function versionLabel(of: BoardPost): string {
   return `v${of.version}`;
+}
+
+/**
+ * propose 状态 → 列表行的视觉档（煊 2026-12-24：照待办抽屉的做法）。
+ *
+ * | tone | 状态 | 文字 | Badge |
+ * |---|---|---|---|
+ * | `open` | open 待拍板 | 默认 | 不戴 |
+ * | `accepted` | accepted 已采纳 | 淡 `--text-4` + 划线 | 「已采纳」ok 绿 |
+ * | `closed` | rejected / withdrawn | 更淡 `--text-5` + 划线 | 不戴 |
+ */
+export type ProposeTone = "open" | "accepted" | "closed";
+export function proposeTone(state: PostState): ProposeTone {
+  if (state === "open") return "open";
+  return state === "accepted" ? "accepted" : "closed";
 }
 
 /** 时间显示：RFC3339 → 本地 MM-DD HH:mm（坏串原样，不编）。 */

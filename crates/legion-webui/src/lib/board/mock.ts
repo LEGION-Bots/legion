@@ -64,7 +64,6 @@ function seed() {
     sortOrder: 1,
     leadId: "er",
     createdAt: now(),
-    archivedAt: null,
     todoListId: "list_rd",
     // ⚠️ 跟 mock roster 对齐（`list_agents` 只回 adai / er）—— 成员勾选框要能看到人
     members: ["er", "adai"],
@@ -176,7 +175,6 @@ export const boardMockHandlers = {
       sortOrder: db.sections.length + 1,
       leadId: args.leadId ?? null,
       createdAt: now(),
-      archivedAt: null,
       todoListId: null,
       members: [...args.members],
     };
@@ -191,11 +189,32 @@ export const boardMockHandlers = {
     return true;
   },
 
-  boardArchiveSection: async (args: { id: string }): Promise<boolean> => {
-    const s = db.sections.find((x) => x.id === args.id);
-    if (!s || s.archivedAt) return false;
-    s.archivedAt = now();
+  /** 解散部门 —— 硬删（连帖子/成员一起；todo 列表不动）。 */
+  boardDeleteSection: async (args: { id: string }): Promise<boolean> => {
+    const i = db.sections.findIndex((x) => x.id === args.id);
+    if (i < 0) return false;
+    db.sections.splice(i, 1);
+    db.posts = db.posts.filter((p) => p.sectionId !== args.id);
     return true;
+  },
+
+  /** 改部门：名称 + 成员 + 领队（一个事务）。 */
+  boardUpdateSection: async (args: {
+    id: string;
+    name: string;
+    members: string[];
+    leadId: string | null;
+  }): Promise<SectionView> => {
+    const s = db.sections.find((x) => x.id === args.id);
+    if (!s) throw new Error(`部门不存在：${args.id}`);
+    if (!args.name.trim()) throw new Error("部门名不能为空");
+    if (args.leadId && !args.members.includes(args.leadId)) {
+      throw new Error(`领队「${args.leadId}」不在这个部门的成员里`);
+    }
+    s.name = args.name.trim();
+    s.members = [...args.members];
+    s.leadId = args.leadId;
+    return { ...s, members: [...s.members] };
   },
 
   boardAddMember: async (args: { sectionId: string; agentId: string }): Promise<SectionView> => {
@@ -295,17 +314,48 @@ export const boardMockHandlers = {
     state: "open" | "accepted" | "rejected" | "withdrawn";
     outcome?: string;
     reason?: string;
+    /** 拍板回复的标签（界面传 i18n 的 采纳 / 驳回 / 撤回） */
+    label: string;
   }): Promise<BoardPost> => {
     const p = db.posts.find((x) => x.id === args.postId && x.sectionId === args.sectionId);
     if (!p) throw new Error(`帖子不存在：${args.postId}`);
+    if (p.kind !== "propose") throw new Error("只有 propose 能拍板");
+    if (p.state !== "open") throw new Error("这条 propose 已经拍过板了 —— 不再改判");
     p.state = args.state;
-    p.outcome =
-      args.state === "accepted" ? args.outcome?.trim() || `todo:todo_mock_${++seq}` : null;
-    p.decisionReason = args.reason ?? null;
     p.decidedBy = "user";
     p.decidedAt = now();
     p.updatedAt = now();
+    // 拍板落成一条回复：`[label]` + 文本（空 ⇒ `[label]`），作者 = 拍板人
+    const text =
+      args.state === "accepted"
+        ? (args.outcome ?? "").trim()
+        : (args.reason ?? "").trim();
+    const list = db.posts.filter((x) => x.sectionId === args.sectionId);
+    const maxSeq = list.reduce((m, x) => Math.max(m, x.seq), 0);
+    db.posts.push(
+      basePost({
+        id: nextId(),
+        kind: "reply",
+        sectionId: args.sectionId,
+        replyTo: args.postId,
+        seq: maxSeq + 1,
+        body: `[${args.label.trim()}]${text}`,
+      }),
+    );
     return p;
+  },
+
+  boardDeletePropose: async (args: { sectionId: string; postId: string }): Promise<boolean> => {
+    const i = db.posts.findIndex(
+      (x) => x.id === args.postId && x.sectionId === args.sectionId && x.kind === "propose",
+    );
+    if (i < 0) return false;
+    db.posts = db.posts.filter(
+      (x) => !(x.sectionId === args.sectionId && x.replyTo === args.postId),
+    );
+    const j = db.posts.findIndex((x) => x.id === args.postId);
+    db.posts.splice(j, 1);
+    return true;
   },
 
   boardEditNotice: async (args: {
@@ -322,6 +372,7 @@ export const boardMockHandlers = {
     p.urgent = args.input.urgent;
     p.validUntil = args.input.validUntil?.trim() || null;
     p.reviewBy = args.input.reviewBy?.trim() || null;
+    p.version += 1;
     p.updatedAt = now();
     return p;
   },
