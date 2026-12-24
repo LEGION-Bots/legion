@@ -153,7 +153,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "note":     { "type": "string", "description": "顺手写的第一段正文（markdown），落成第一条笔记" },
                     "tags":     { "type": "array", "items": { "type": "string" }, "description": "自由标签" },
                     "assignee": { "type": "string", "description": "派给谁。\"user\" 或 \"agent:<名字>\"" },
-                    "dueAt":    { "type": "string", "description": "截止时间（ISO 8601 / UTC RFC3339）" }
+                    "dueAt":    { "type": "string", "description": "截止日：写 `YYYY-MM-DD`（**本地日历日**，推荐 —— 会归一成当天本地 00:00）；要精确到时刻就写带偏移的 RFC3339（如 `2026-12-25T10:00:00+08:00`）。⚠️ 别拿 UTC 的 `…T00:00:00Z` / `…T23:59:59Z` 去凑「某一天」—— 本地日历日会读成另一天；认不出的写法会被拒" }
                 },
                 "required": ["content"]
             })),
@@ -177,7 +177,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "content":  { "type": "string", "description": "改标题。⚠️ 空串会被拒（那会是界面上看不见的空白行）；不想改就别传" },
                     "status":   { "type": "string", "enum": ["pending", "doing", "done"], "description": "改状态。⚠️ `cancelled` 不在这个枚举里 —— 收起用 `legion_todo_delete`" },
                     "assignee": { "type": "string", "description": "派活：填别人或 \"user\"。⚠️ **不能填自己** —— 认领用 `legion_todo_claim`。空串 = 清空；不传 = 不改" },
-                    "dueAt":    { "type": "string", "description": "改截止。⚠️ 空串 = 清空；不传 = 不改" },
+                    "dueAt":    { "type": "string", "description": "改截止。同 add：`YYYY-MM-DD`（本地日历日）或带偏移 RFC3339；⚠️ 空串 = 清空；不传 = 不改" },
                     "listId":   { "type": "string", "description": "挪到哪个列表。⚠️ 空串 = 挪回未分组；不传 = 不改。用 `legion_todo_groups` 看有哪些列表 id（空列表只有那里看得见）" },
                     "tags":     { "type": "array", "items": { "type": "string" }, "description": "⚠️ 全量替换，不是追加" },
                     "starred":  { "type": "boolean", "description": "星标" }

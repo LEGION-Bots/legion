@@ -23,9 +23,9 @@
 
 use super::db::{Db, DbError};
 use super::domain::todo::{
-    may_delete, may_update_as, new_id, now, DeleteOutcome, TodoGroup, TodoGroupNode, TodoItem,
-    TodoItemInput, TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats,
-    TodoStatus, TodoTrashBucket, TodoTree, UpdateOutcome,
+    may_delete, may_update_as, new_id, normalize_due_at, now, DeleteOutcome, TodoGroup,
+    TodoGroupNode, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoListBrief, TodoNote,
+    TodoQuery, TodoStats, TodoStatus, TodoTrashBucket, TodoTree, UpdateOutcome,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -1368,8 +1368,20 @@ pub fn trash_buckets(db: &Db) -> Result<Vec<TodoTrashBucket>, DbError> {
     })
 }
 
+/// `dueAt` 写入口径的仓储层入口：None / 空串 ⇒ None；认不出来 ⇒ 拒（`DbError::InvalidInput`）。
+///
+/// ⚠️ 归一不在这里写第二份 —— 口径只在 [`normalize_due_at`] 一处（#1767）。
+fn due_at_or_reject(raw: Option<&str>) -> Result<Option<String>, DbError> {
+    match raw {
+        None => Ok(None),
+        Some(s) => normalize_due_at(s).map_err(DbError::InvalidInput),
+    }
+}
+
 /// 把 [`TodoItemInput`] 展开成要落库的一行 + 首条正文 + 规范化标签（纯数据整理）。
-fn prepare_item(input: TodoItemInput) -> (TodoItem, Option<TodoNote>, Vec<String>) {
+fn prepare_item(
+    input: TodoItemInput,
+) -> Result<(TodoItem, Option<TodoNote>, Vec<String>), DbError> {
     let ts = now();
     let it = TodoItem {
         id: new_id(),
@@ -1380,7 +1392,8 @@ fn prepare_item(input: TodoItemInput) -> (TodoItem, Option<TodoNote>, Vec<String
         status: input.status.unwrap_or(TodoStatus::Pending),
         starred: input.starred.unwrap_or(false),
         assignee: input.assignee.filter(|s| !s.is_empty()),
-        due_at: input.due_at.filter(|s| !s.is_empty()),
+        // #1767：裸日期归一成当地 00:00 的 UTC；RFC3339 归一到 UTC 毫秒串；认不出 ⇒ 拒
+        due_at: due_at_or_reject(input.due_at.as_deref())?,
         my_day_at: None,
         completed_at: None,
         approved_at: None,
@@ -1409,7 +1422,7 @@ fn prepare_item(input: TodoItemInput) -> (TodoItem, Option<TodoNote>, Vec<String
             sort_order: 0,
         });
     let tags = normalize_tags(input.tags.unwrap_or_default());
-    (it, first_note, tags)
+    Ok((it, first_note, tags))
 }
 
 /// 把一条已准备好的条目落库（**不 commit、不 attach_children**）——
@@ -1471,7 +1484,7 @@ fn insert_item_in(
 /// ⚠️ 不 commit、不开事务 —— 要跟调用方的写入一起回滚；也不 `attach_children`
 /// （调用方只需要 id / 原字段，补全是读视图的事）。
 pub fn create_item_in(c: &Connection, input: TodoItemInput) -> Result<TodoItem, DbError> {
-    let (mut it, first_note, tags) = prepare_item(input);
+    let (mut it, first_note, tags) = prepare_item(input)?;
     insert_item_in(c, &it, first_note.as_ref(), &tags)?;
     it.notes = first_note.into_iter().collect();
     it.tags = tags;
@@ -1483,7 +1496,7 @@ pub fn create_item_in(c: &Connection, input: TodoItemInput) -> Result<TodoItem, 
 /// ⚠️ `note` 列**不再写**（v3 起是历史化石），初始正文落成第一条 `todo_note`。
 /// 整件事在一个事务里：条目建了但正文没落进去 = 数据悄悄少了半截。
 pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
-    let (mut it, first_note, tags) = prepare_item(input);
+    let (mut it, first_note, tags) = prepare_item(input)?;
 
     db.with(|c| {
         let tx = c.unchecked_transaction()?;
@@ -1551,7 +1564,8 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
         cur.assignee = if v.is_empty() { None } else { Some(v.clone()) };
     }
     if let Some(v) = &patch.due_at {
-        cur.due_at = if v.is_empty() { None } else { Some(v.clone()) };
+        // #1767：跟新建走同一个口径（空串 = 清空；认不出 ⇒ 拒，不原样落库）
+        cur.due_at = due_at_or_reject(Some(v))?;
     }
     if let Some(v) = &patch.list_id {
         cur.list_id = if v.is_empty() { None } else { Some(v.clone()) };
@@ -3965,5 +3979,85 @@ mod tests {
         assert_ne!(fresh_one.id, old.id);
         assert_eq!(lists(&db).unwrap().len(), 1, "左树只看见新那张");
         assert_eq!(trash_lists(&db).unwrap().len(), 1, "旧的在废纸篓里");
+    }
+
+    // ─────────── dueAt 的写入口径（#1767） ───────────
+
+    /// 裸日期 `2026-12-25` ⇒ 落库是**当天本地 00:00** 的 UTC 毫秒串
+    /// （跟前端日期选择器 `dateInputToIso()` 写出来的同形）。
+    #[test]
+    fn create_item_normalizes_bare_due_date_to_local_midnight() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                due_at: Some("2026-12-25".into()),
+                ..input("有截止", None)
+            },
+        )
+        .unwrap();
+        let expect = crate::domain::todo::normalize_due_at("2026-12-25")
+            .unwrap()
+            .unwrap();
+        assert_eq!(it.due_at.as_deref(), Some(expect.as_str()));
+        assert!(expect.ends_with('Z'), "落库形态是 UTC `…Z`：{expect}");
+        // 读回来的库里值也是归一后的（不是只在返回值上好看）
+        let back = item(&db, &it.id).unwrap().unwrap();
+        assert_eq!(back.due_at, it.due_at);
+    }
+
+    /// 认不出来的 `dueAt` ⇒ **拒**（不原样落库）。
+    #[test]
+    fn create_item_rejects_unrecognized_due_at() {
+        let db = fresh();
+        let err = create_item(
+            &db,
+            TodoItemInput {
+                due_at: Some("2026-12-25T00:00:00".into()), // 没偏移 —— 正是「差一天」的来源
+                ..input("坏截止", None)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, DbError::InvalidInput(_)),
+            "应该是 InvalidInput，得到 {err}"
+        );
+        assert!(
+            query_items(&db, &TodoQuery::default()).unwrap().is_empty(),
+            "被拒的创建不该留下半截条目"
+        );
+    }
+
+    /// `update_item` 走同一个口径：裸日期归一；空串清空；坏值 ⇒ 拒且库里的值不动。
+    #[test]
+    fn update_item_normalizes_and_rejects_due_at() {
+        let db = fresh();
+        let it = create_item(&db, input("改截止", None)).unwrap();
+
+        let patch = |v: &str| TodoItemPatch {
+            due_at: Some(v.to_string()),
+            ..Default::default()
+        };
+
+        let up = update_item(&db, &it.id, patch("2026-12-25"))
+            .unwrap()
+            .unwrap();
+        let expect = crate::domain::todo::normalize_due_at("2026-12-25")
+            .unwrap()
+            .unwrap();
+        assert_eq!(up.due_at.as_deref(), Some(expect.as_str()));
+
+        // 坏值 ⇒ 拒，库里还是刚才那个值
+        let err = update_item(&db, &it.id, patch("明天")).unwrap_err();
+        assert!(matches!(err, DbError::InvalidInput(_)), "得到 {err}");
+        assert_eq!(
+            item(&db, &it.id).unwrap().unwrap().due_at.as_deref(),
+            Some(expect.as_str()),
+            "被拒的更新不能动库里存的值"
+        );
+
+        // 空串 ⇒ 清空
+        let cleared = update_item(&db, &it.id, patch("")).unwrap().unwrap();
+        assert_eq!(cleared.due_at, None);
     }
 }

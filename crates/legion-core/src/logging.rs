@@ -392,10 +392,17 @@ struct State {
 pub struct LogWriter {
     cfg: LogConfig,
     state: Mutex<State>,
+    /// `(UTC 秒, 本地相对 UTC 的偏移秒)` —— 单测把「现在」钉成一个固定时刻用；
+    /// 生产恒为 `None`（走真实时钟）。
+    fixed_clock: Option<(u64, i32)>,
 }
 
 impl LogWriter {
     pub fn new(cfg: LogConfig) -> Self {
+        Self::with_clock(cfg, None)
+    }
+
+    fn with_clock(cfg: LogConfig, fixed_clock: Option<(u64, i32)>) -> Self {
         Self {
             cfg,
             state: Mutex::new(State {
@@ -404,7 +411,17 @@ impl LogWriter {
                 seq: 0,
                 bytes: 0,
             }),
+            fixed_clock,
         }
+    }
+
+    /// 单测用：把「现在」钉成 `utc_secs`（本地偏移 `local_offset_secs`）。
+    ///
+    /// ⚠️ #1767 的凌晨边界（本地 00:30 / 07:59 / 08:01）要能验**实际写出的文件名** ——
+    /// 拿真实时钟跑测试等于「看跑测试那会儿几点了」，白天恒绿。
+    #[cfg(test)]
+    fn new_at(cfg: LogConfig, utc_secs: u64, local_offset_secs: i32) -> Self {
+        Self::with_clock(cfg, Some((utc_secs, local_offset_secs)))
     }
 
     pub fn config(&self) -> &LogConfig {
@@ -425,8 +442,23 @@ impl LogWriter {
             return Ok(());
         }
 
-        let now = now_iso8601();
-        let day = today_from_iso(&now);
+        // 「现在是哪一刻」：生产取真实时钟；单测可以把它钉死（`new_at`）。
+        let (secs, offset, millis) = match self.fixed_clock {
+            Some((secs, offset)) => (secs, offset, 0),
+            None => {
+                let t = chrono::Local::now();
+                (
+                    t.timestamp() as u64,
+                    t.offset().local_minus_utc(),
+                    t.timestamp_subsec_millis(),
+                )
+            }
+        };
+        let now = format_iso8601(secs, millis);
+        // ⚠️ `ts` 保持 UTC（存储统一），但「今天是哪一天」这个 key 走**本地日历日**（#1767）：
+        //    原来用 UTC 日期 ⇒ 东八区下换日发生在本地 08:00，本地 00:00–08:00 写的日志
+        //    会落进前一天的文件（真盘实测：`legion-2026-12-23.jsonl` 里装着本地 12-24 凌晨的日志）。
+        let day = local_day_from_unix(secs, offset);
         record.ts = now;
 
         let mut line = serde_json::to_string(&record)
@@ -555,7 +587,7 @@ fn cleanup_one(dir: &Path, cfg: &LogConfig) -> std::io::Result<usize> {
         Err(e) => return Err(e),
     };
 
-    let today = today_from_iso(&now_iso8601());
+    let today = local_today();
     let mut files: Vec<(PathBuf, String, u64, bool)> = Vec::new(); // (path, date, size, is_crash)
 
     for entry in entries.flatten() {
@@ -668,7 +700,7 @@ pub struct CrashedSession {
 
 /// 扫最近 `lookback_days` 天的日志，找出没写 end 的 session。
 pub fn find_crashed_sessions(dir: &Path, lookback_days: u64) -> Vec<CrashedSession> {
-    let today = today_from_iso(&now_iso8601());
+    let today = local_today();
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return Vec::new(),
@@ -784,8 +816,32 @@ fn format_iso8601(secs: u64, millis: u32) -> String {
 }
 
 /// ISO 8601 → 日期部分（`2026-10-19`）。
+///
+/// ⚠️ 这是 **UTC 的日期部分** —— `ts` 字段用。文件名 / 切日 / TTL / crash 扫描
+/// 用的是 [`local_today`]，别拿这个去当「今天」（#1767）。
+/// 生产代码里已经没人该调它了（只剩测试当负对照）⇒ `#[cfg(test)]`。
+#[cfg(test)]
 fn today_from_iso(iso: &str) -> String {
     iso.split('T').next().unwrap_or(iso).to_string()
+}
+
+/// 本地时区的「今天」（`YYYY-MM-DD`）—— 文件名 / 跨天轮转 / TTL / crash 扫描共用这一个 key。
+///
+/// ⚠️ **不要**换成 `expect_local_today()`（UTC 日期）：
+/// 东八区下那等于「本地 08:00 才换日」，本地凌晨的日志会写进前一天的文件。
+fn local_today() -> String {
+    let now = chrono::Local::now();
+    local_day_from_unix(now.timestamp() as u64, now.offset().local_minus_utc())
+}
+
+/// 给定 UTC 秒 + 本地相对 UTC 的偏移秒数 → 该时刻的**本地日历日**（`YYYY-MM-DD`）。
+///
+/// 纯函数（偏移当参数传）：单测能注入「本地 00:30 / 07:59 / 08:01」三个点，
+/// 不用依赖跑测那台机器的时区。
+fn local_day_from_unix(secs: u64, offset_secs: i32) -> String {
+    let shifted = secs as i64 + offset_secs as i64;
+    let (y, m, d) = civil_from_days(shifted.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// Unix 秒 → (年, 月, 日, 时, 分, 秒)，UTC。
@@ -855,6 +911,12 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 mod tests {
     use super::*;
 
+    /// 测试用的「今天」—— 用 chrono 的本地日期分量算，**不调被测的 `local_today()`**
+    /// （同义反复的断言证明不了任何事）。
+    fn expect_local_today() -> String {
+        chrono::Local::now().format("%Y-%m-%d").to_string()
+    }
+
     fn cfg(dir: &Path) -> LogConfig {
         LogConfig {
             dir: dir.to_path_buf(),
@@ -895,6 +957,89 @@ mod tests {
         ] {
             let day = today_from_iso(iso);
             assert_eq!(days_between(&day, &day), 0, "{iso} 自己跟自己应该是 0 天");
+        }
+    }
+
+    /// ⭐ #1767：日志按**本地零点**切日，不是 UTC 零点。
+    ///
+    /// 东八区下：本地 00:30 / 07:59（UTC 还在前一天）→ 算新的一天；
+    /// 本地 08:01（UTC 也刚过零点）→ 同一天。
+    #[test]
+    fn local_day_switches_at_local_midnight_not_utc() {
+        const CST: i32 = 8 * 3600;
+        let secs = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .timestamp() as u64
+        };
+
+        // 本地 12-23 23:59 = UTC 12-23 15:59 ⇒ 12-23
+        assert_eq!(
+            local_day_from_unix(secs("2026-12-23T15:59:00Z"), CST),
+            "2026-12-23"
+        );
+        // 本地 12-24 00:30 = UTC 12-23 16:30 ⇒ 12-24
+        assert_eq!(
+            local_day_from_unix(secs("2026-12-23T16:30:00Z"), CST),
+            "2026-12-24"
+        );
+        // 本地 12-24 07:59 = UTC 12-23 23:59 ⇒ 12-24
+        assert_eq!(
+            local_day_from_unix(secs("2026-12-23T23:59:00Z"), CST),
+            "2026-12-24"
+        );
+        // 本地 12-24 08:01 = UTC 12-24 00:01 ⇒ 12-24
+        assert_eq!(
+            local_day_from_unix(secs("2026-12-24T00:01:00Z"), CST),
+            "2026-12-24"
+        );
+
+        // ⚠️ 负对照：UTC 判日在同一时刻给的是**前一天** —— 那就是修之前的行为
+        assert_eq!(today_from_iso("2026-12-23T16:30:00.000Z"), "2026-12-23");
+    }
+
+    /// ⭐ #1767：**实际写出的文件名**按本地零点切 —— 把「现在」钉死在三个边界点上验。
+    ///
+    /// 用 `new_at` 注入固定时刻（不靠跑测试那会儿几点了）；偏移传东八区。
+    #[test]
+    fn write_names_file_by_local_day() {
+        const CST: i32 = 8 * 3600;
+        let secs = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .timestamp() as u64
+        };
+
+        for (iso, expect_file) in [
+            // 本地 12-23 23:59 → 还是 12-23
+            ("2026-12-23T15:59:00Z", "legion-2026-12-23.jsonl"),
+            // 本地 12-24 00:30（UTC 还在 12-23）→ 新的一天
+            ("2026-12-23T16:30:00Z", "legion-2026-12-24.jsonl"),
+            // 本地 12-24 07:59（UTC 还在 12-23）→ 还是 12-24
+            ("2026-12-23T23:59:00Z", "legion-2026-12-24.jsonl"),
+            // 本地 12-24 08:01（UTC 刚过零点）→ 12-24
+            ("2026-12-24T00:01:00Z", "legion-2026-12-24.jsonl"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = LogWriter::new_at(cfg(tmp.path()), secs(iso), CST);
+            w.write(LogRecord::new(LogSource::Rust, LogLevel::Info, "hi"))
+                .unwrap();
+
+            let names: Vec<String> = std::fs::read_dir(tmp.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            assert_eq!(names, vec![expect_file.to_string()], "时刻 {iso}");
+
+            // `ts` 字段仍然是 UTC（只改文件名/切日的 key，存储口径不动）
+            let text = std::fs::read_to_string(tmp.path().join(expect_file)).unwrap();
+            let v: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+            assert!(
+                v["ts"].as_str().unwrap().ends_with('Z'),
+                "ts 要留 UTC：{}",
+                v["ts"]
+            );
         }
     }
 
@@ -940,12 +1085,9 @@ mod tests {
         )
         .unwrap();
 
-        let text = std::fs::read_to_string(
-            w.cfg
-                .dir
-                .join(legion_file_name(&today_from_iso(&now_iso8601()), 0)),
-        )
-        .unwrap();
+        let text =
+            std::fs::read_to_string(w.cfg.dir.join(legion_file_name(&expect_local_today(), 0)))
+                .unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
 
@@ -972,10 +1114,7 @@ mod tests {
             .unwrap();
 
         // 不 drop writer、不 flush，直接另开句柄读
-        let path = w
-            .cfg
-            .dir
-            .join(legion_file_name(&today_from_iso(&now_iso8601()), 0));
+        let path = w.cfg.dir.join(legion_file_name(&expect_local_today(), 0));
         let text = std::fs::read_to_string(&path).expect("数据应该已经在盘上了（进了内核）");
         assert!(text.contains("visible"));
     }
@@ -996,7 +1135,7 @@ mod tests {
             .unwrap();
         }
 
-        let day = today_from_iso(&now_iso8601());
+        let day = expect_local_today();
         assert!(w.cfg.dir.join(legion_file_name(&day, 0)).exists());
         assert!(
             w.cfg.dir.join(legion_file_name(&day, 1)).exists(),
@@ -1184,7 +1323,7 @@ mod tests {
         std::fs::create_dir_all(&fb).unwrap();
 
         // ⚠️ 相对 `today` 往前推，**不写死日期**（写死日期是定时炸弹，见上面那条测试）
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let days = parse_date(&today).expect("today 必须能解析") - 40;
         let (y, m, d) = civil_from_days(days);
         let old = format!("{y:04}-{m:02}-{d:02}");
@@ -1217,7 +1356,7 @@ mod tests {
         let mut c = cfg(&blocked);
         c.fallback_dir = fb.clone();
 
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let days = parse_date(&today).expect("today 必须能解析") - 40;
         let (y, m, d) = civil_from_days(days);
         let old = format!("{y:04}-{m:02}-{d:02}");
@@ -1280,7 +1419,7 @@ mod tests {
         std::fs::write(c.dir.join("unrelated.txt"), "keep me").unwrap();
 
         // ⚠️ 这条测试依赖「今天」——用真日期写文件名才稳
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         std::fs::remove_file(c.dir.join("legion-2026-10-19.jsonl")).unwrap();
         std::fs::write(c.dir.join(format!("legion-{today}.jsonl")), "{}").unwrap();
 
@@ -1307,7 +1446,7 @@ mod tests {
 
         // 40 天前：普通日志该删，crash 该留（30 天阈值…40>30 也该删）
         // 用 20 天前：普通删（>7）、crash 留（<=30）
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let old = {
             // ⚠️⚠️ **必须相对 `today` 往前推，绝不能写死某个日期**（2026-10-31 修）。
             //
@@ -1349,7 +1488,7 @@ mod tests {
         //    两个 200 字节文件 = 400；上限 300 ⇒ 只能删掉一个。
         c.max_total_bytes = 300;
 
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         // ⚠️ **相对日期，不许写死**（#150）。两条理由，都是实测出来的：
         //
         // ① 写死日期是定时炸弹 —— 同一条测试里另一个写死的日期 2026-10-30 就炸过。
@@ -1390,7 +1529,7 @@ mod tests {
     fn sentinel_detects_session_without_end() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path()).unwrap();
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let path = tmp.path().join(format!("legion-{today}.jsonl"));
 
         let lines = [
@@ -1435,7 +1574,7 @@ mod tests {
     #[test]
     fn crash_report_does_not_pollute_last_seen() {
         let tmp = tempfile::tempdir().unwrap();
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let path = tmp.path().join(format!("legion-{today}.jsonl"));
 
         let lines = [
@@ -1468,7 +1607,7 @@ mod tests {
     #[test]
     fn crash_report_with_current_session_is_harmless() {
         let tmp = tempfile::tempdir().unwrap();
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         let path = tmp.path().join(format!("legion-{today}.jsonl"));
 
         let lines = [
@@ -1497,7 +1636,7 @@ mod tests {
     #[test]
     fn sentinel_ignores_malformed_lines() {
         let tmp = tempfile::tempdir().unwrap();
-        let today = today_from_iso(&now_iso8601());
+        let today = expect_local_today();
         std::fs::write(
             tmp.path().join(format!("legion-{today}.jsonl")),
             "这不是 json\n{\"broken\":\n",

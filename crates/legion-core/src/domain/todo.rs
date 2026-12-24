@@ -515,6 +515,58 @@ fn fmt_rfc3339(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
+/// `dueAt` 的**写入口径**（#1767）—— 把「截止」归一成存库形态：UTC 的 RFC3339 毫秒串。
+///
+/// | 输入 | 落库 | 为什么 |
+/// |---|---|---|
+/// | `2026-12-25`（裸日期） | 当天**本地 00:00** 的 UTC（东八区 = `2026-12-24T16:00:00.000Z`） | agent 说「25 号到期」指的是**本地那一天**；跟日期选择器 `dateInputToIso()` 写出来的同形 |
+/// | RFC3339（`…Z` / `+08:00`） | 同一瞬间的 UTC 毫秒串 | 写的是**时刻**，不是日历日 |
+/// | 空串 / 纯空白 | `None`（清空） | 跟 `assignee` / `listId` 的「空串清空」一致 |
+/// | 认不出来 | `Err` | 原样落库 UI 会**静默**显示成另一天：`2026-12-09T23:59:59Z` 在东八区是 12-10 07:59 ⇒ 显示 12-10 |
+///
+/// ⚠️ 只认两种写法：`YYYY-MM-DD` 或带偏移的 RFC3339（如 `2026-12-25T10:00:00+08:00`）。
+/// 不带偏移的 `…T00:00:00` 会被拒 —— 那正是「差一天」的来源（不知道写的是哪个时区的零点）。
+pub fn normalize_due_at(raw: &str) -> Result<Option<String>, String> {
+    use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
+
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        let Some(naive) = d.and_hms_opt(0, 0, 0) else {
+            return Err(format!("`{raw}` 不是合法的日期"));
+        };
+        let local = match Local.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => dt,
+            // 夏令时「重叠」的 00:00（极少见）：取较早的那一次
+            chrono::LocalResult::Ambiguous(a, _) => a,
+            // 夏令时「跳过」的 00:00：本地不存在这个时刻
+            chrono::LocalResult::None => {
+                return Err(format!("`{raw}` 这个本地日期没有 00:00（夏令时跳变）"))
+            }
+        };
+        return Ok(Some(
+            local
+                .with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
+        ));
+    }
+
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(Some(
+            dt.with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
+        ));
+    }
+
+    Err(format!(
+        "`{raw}` 看不懂 —— 只认两种写法：`YYYY-MM-DD`（本地日历日，推荐）\
+         或带偏移的 RFC3339（如 `2026-12-25T10:00:00+08:00`）"
+    ))
+}
+
 /// 「谁记的 / 分给谁」的两种取值。
 pub const ASSIGNEE_USER: &str = "user";
 
@@ -1494,5 +1546,65 @@ mod tests {
             n.changed.iter().any(|c| c.field == "notes"),
             "笔记字段没被触发门吞掉"
         );
+    }
+
+    // ─────────── dueAt 的写入口径（#1767） ───────────
+
+    /// 裸日期 ⇒ **当天本地 00:00** 的 UTC 毫秒串（跟日期选择器写出来的同形）。
+    #[test]
+    fn normalize_due_at_bare_date_is_local_midnight() {
+        use chrono::{Local, TimeZone};
+        let got = normalize_due_at("2026-12-25").unwrap().unwrap();
+        let expect = Local
+            .with_ymd_and_hms(2026, 12, 25, 0, 0, 0)
+            .single()
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        assert_eq!(got, expect);
+        assert!(got.ends_with('Z'), "落库形态应该是 UTC `…Z`：{got}");
+    }
+
+    /// RFC3339 ⇒ 按**时刻**归一（同一瞬间，改成 UTC 毫秒串）；空串 ⇒ 清空。
+    #[test]
+    fn normalize_due_at_rfc3339_is_an_instant() {
+        assert_eq!(
+            normalize_due_at("2026-12-25T10:00:00+08:00")
+                .unwrap()
+                .unwrap(),
+            "2026-12-25T02:00:00.000Z"
+        );
+        // UTC 23:59 的边界样本 —— 写的是时刻，不改日历日
+        assert_eq!(
+            normalize_due_at("2026-12-25T23:59:59Z").unwrap().unwrap(),
+            "2026-12-25T23:59:59.000Z"
+        );
+        // 已经归一过的串再归一一次不变（幂等）
+        assert_eq!(
+            normalize_due_at("2026-12-25T02:00:00.000Z")
+                .unwrap()
+                .unwrap(),
+            "2026-12-25T02:00:00.000Z"
+        );
+        assert_eq!(normalize_due_at("").unwrap(), None);
+        assert_eq!(normalize_due_at("   ").unwrap(), None);
+    }
+
+    /// 认不出来 ⇒ 拒，不原样落库。
+    #[test]
+    fn normalize_due_at_rejects_unknown_shapes() {
+        for bad in [
+            "2026-02-30", // 不存在的日期（不能静默进位）
+            "2026-13-01",
+            "2026-12-25T00:00:00", // 没偏移的 RFC3339 —— 正是「差一天」的来源
+            "25/12/2026",
+            "明天",
+            "2026-12",
+        ] {
+            assert!(
+                normalize_due_at(bad).is_err(),
+                "{bad:?} 必须被拒（原样落库 UI 会静默显示成另一天）"
+            );
+        }
     }
 }
