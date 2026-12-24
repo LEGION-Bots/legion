@@ -62,11 +62,12 @@ function seed() {
     id: "sec_rd",
     name: "研发部",
     sortOrder: 1,
-    leadId: "cet",
+    leadId: "er",
     createdAt: now(),
     archivedAt: null,
     todoListId: "list_rd",
-    members: ["cet", "zg", "ade"],
+    // ⚠️ 跟 mock roster 对齐（`list_agents` 只回 adai / er）—— 成员勾选框要能看到人
+    members: ["er", "adai"],
   };
 
   const charter = basePost({
@@ -90,7 +91,7 @@ function seed() {
     kind: "propose",
     seq: 3,
     authorKind: "agent",
-    authorId: "zg",
+    authorId: "er",
     title: "把 board 的测试挪到单独的 crate",
     body: "core 的 board 测试越来越长。",
     wish: "拆出 legion-board 测试模块",
@@ -104,7 +105,7 @@ function seed() {
     kind: "propose",
     seq: 4,
     authorKind: "agent",
-    authorId: "ade",
+    authorId: "adai",
     title: "侧栏组可折叠",
     body: "……",
     wish: "部门多的时候折叠",
@@ -118,7 +119,7 @@ function seed() {
     seq: 5,
     replyTo: "post_propose_1",
     authorKind: "agent",
-    authorId: "cet",
+    authorId: "adai",
     body: "我看看。",
   });
   const r2 = basePost({

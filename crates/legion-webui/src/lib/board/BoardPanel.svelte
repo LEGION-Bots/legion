@@ -170,9 +170,9 @@
         {:else}
           <div class="flex flex-col gap-2">
             {#each b.proposes as p (p.id)}
-              <button
-                type="button"
-                class="flex flex-col gap-1 rounded-md border p-3 text-left"
+              <Button
+                variant="outline"
+                class="flex h-auto flex-col items-start gap-1 rounded-md p-3 text-left whitespace-normal"
                 onclick={() => (detail = p)}
                 data-testid="board-propose"
               >
@@ -183,7 +183,7 @@
                 <span class="text-muted-foreground text-xs">
                   {authorText(p)} · {fmtShortTime(p.createdAt)}
                 </span>
-              </button>
+              </Button>
             {/each}
           </div>
         {/if}
