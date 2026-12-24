@@ -3196,6 +3196,8 @@ impl Sensor for BoardSensor {
 const BOARD_CHARTER_MAX_ITEMS: usize = 4;
 /// 单条章程正文的字符上限 —— 超了截断 + `…`（全文用 `legion_board_read`）。
 const BOARD_CHARTER_BODY_MAX: usize = 300;
+/// 单条章程**标题**的字符上限（复核 nit：标题不 cap 照样顶常驻前缀）。
+const BOARD_CHARTER_TITLE_MAX: usize = 60;
 
 /// 把「部门白板」的当前版章程渲染成一个 reading 的值。
 ///
@@ -3209,9 +3211,12 @@ fn render_board_charter(brief: &BoardBrief) -> Option<String> {
     let shown = total.min(BOARD_CHARTER_MAX_ITEMS);
     let mut out = format!("部门白板（{}）· 章程", brief.section_name);
     for c in &brief.charters[..shown] {
+        let (title, tcut) = cap_chars(c.title.trim(), BOARD_CHARTER_TITLE_MAX);
         out.push_str(&format!(
-            "\n  - v{} · {} · {}",
-            c.version, c.author, c.title
+            "\n  - v{} · {} · {title}{}",
+            c.version,
+            c.author,
+            if tcut { "…" } else { "" }
         ));
         let body = c.body.trim();
         if !body.is_empty() {
@@ -6626,5 +6631,22 @@ mod tests {
     fn board_sensor_name_稳定() {
         let s = BoardSensor::new("cet", Arc::new(FakeBoard(None)));
         assert_eq!(s.name(), "board");
+    }
+    #[test]
+    fn board_charter_标题也有上限_按字符截() {
+        let long = "标".repeat(BOARD_CHARTER_TITLE_MAX + 20);
+        let b = board_brief(
+            vec![board_charter(&long, "正文", 1, "user")],
+            HintCounts::default(),
+        );
+        let text = render_board_charter(&b).unwrap();
+        let title_line = text.lines().nth(1).unwrap();
+        assert!(
+            title_line.ends_with('…'),
+            "长标题要截到上限 + …：{title_line}"
+        );
+        // `  - v1 · user · ` 前缀之后的标题部分 = 60 + 1 个字符
+        let shown = title_line.split(" · ").nth(2).unwrap();
+        assert_eq!(shown.chars().count(), BOARD_CHARTER_TITLE_MAX + 1);
     }
 }

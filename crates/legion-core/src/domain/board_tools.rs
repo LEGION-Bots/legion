@@ -86,8 +86,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "在部门白板发帖：`charter`（章程）/ `notice`（公告）/ `propose`（请人拍板的提议）。\n\
                  \n\
-                 ⚠️ 只有 propose 叫醒 `ask` 那**一个**人（1 封传呼）；charter / notice 不叫醒谁。\n\
-                 ⚠️ propose 必填 `wish` / `why` / `evidence`（evidence 存码，不写中文）。"
+                 ⚠️ 叫醒只两种：propose 只叫醒 `ask` 那一个人；notice 标 `urgent:true` 叫醒本部门全员。charter / 普通 notice 不叫醒谁。\n\
+                 ⚠️ propose 必填 `wish` / `why` / `evidence`。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({

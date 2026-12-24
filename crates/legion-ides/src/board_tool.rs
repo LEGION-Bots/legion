@@ -25,16 +25,17 @@
 //! 失败也是信封：`{ error, message, hint, status, changed: [] }`。
 //! 只有**内部错误**（库挂了、参数不是 JSON）才 `Err`。
 //!
-//! ## ③ 通知**只发 1:1 那两条例外**（设计稿 v5.1 §5）
+//! ## ③ 通知**只发 1:1 那三条例外**（设计稿 v5.1 §5）
 //!
 //! | 事件 | 谁被叫醒 |
 //! |---|---|
 //! | `propose` 发出去 | **只有 `ask` 那一个人**（1 封，`expects_reply=false`） |
-//! | `reply` 正文里 `@<agent id>` | **只有被 @ 的人**（每人 1 封） |
-//! | 其他（charter / notice / 不带 @ 的 reply） | **谁都不叫醒** |
+//! | `reply` 正文里 `@<成员 id>` | **只有被 @ 的人**（每人 1 封） |
+//! | `notice` 且 `urgent = true` | **本部门每个成员**（除作者本人，每人 1 封，V4） |
+//! | 其他（charter / 普通 notice / 不带 @ 的 reply） | **谁都不叫醒** |
 //!
-//! ⚠️ `notice` 的 `urgent = true`（叫醒全部门）**不在这一层** —— 见设计稿 §6：
-//! v1 撤了闸也撤了「urgent 的说明」；P2 的口径（#1748 正文）只有上面两条叫醒路径。
+//! ⚠️ 发信逻辑不在本文件 —— 在 [`crate::board_notify`]（`pub`）：P3 的 Tauri command 层
+//! 写 notice / propose 走同一份，不另抄一份叫醒规则。
 //!
 //! ⚠️ **发不出去不拖垮业务**：帖子已经在库里了 —— 失败写进返回的 `status.notify`
 //! （`sent: false` + `why`），让 agent 看到并自己转达，而不是整条写失败。
@@ -46,23 +47,18 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
 
+use crate::board_notify::{mentioned_members, BoardNotify};
+use crate::scope::LegionScope;
+use crate::tools::platform_spec;
 use legion_core::board::{self, BoardError};
 use legion_core::db::Db;
 use legion_core::domain::board::{
     Author, AuthorKind, BoardPost, BoardPostInput, Evidence, PostKind, Section,
 };
-use legion_mail::address::Address;
-
-use crate::scope::LegionScope;
-use crate::todo_notify;
-use crate::tools::platform_spec;
 
 /// `legion_board_list` 的 `limit` 默认 / 上限（跟 `legion_todo_list` 同一套数）。
 pub(crate) const DEFAULT_LIMIT: usize = 20;
 pub(crate) const MAX_LIMIT: usize = 200;
-
-/// 传呼标题被截到多长（主题太长会被 ad-hoc 截，这里先截好加 `…`）。
-const SUBJECT_MAX_CHARS: usize = 60;
 
 // ───────────────────────── 上下文 ─────────────────────────
 
@@ -94,6 +90,11 @@ impl BoardCtx {
             agent_id: agent_id.to_string(),
             roster: crate::mail_tool::default_local_roster(),
         })
+    }
+
+    /// 出站通知 —— 工具与 P3 的 Tauri command 共用 `board_notify` 那一份（含同一份名册）。
+    fn notifier(&self) -> BoardNotify {
+        BoardNotify::new(Arc::clone(&self.db)).with_roster(Arc::clone(&self.roster))
     }
 
     /// 测试用：直接给库 + 身份。名册默认是空的（谁都不在册 ⇒ 发信会被出站闸拦下，
@@ -267,186 +268,6 @@ fn status_post_total(ctx: &BoardCtx, sec: &Section) -> Value {
         // 读失败不给假 0 —— 给 null（「不知道」不是 0）
         Err(_) => Value::Null,
     }
-}
-
-// ───────────────────────── 出站通知 ─────────────────────────
-
-fn address_of_agent(agent_id: &str) -> Option<Address> {
-    todo_notify::address_of(&format!("agent:{agent_id}"))
-}
-
-/// `ask` 的取值 → 收件地址：`user` 是保留地址，其余当 agent id。
-fn ask_address(ask: &str) -> Option<Address> {
-    let a = ask.trim();
-    if a.is_empty() {
-        return None;
-    }
-    let plain = a.strip_prefix("agent:").unwrap_or(a);
-    todo_notify::address_of(&format!("agent:{plain}"))
-}
-
-/// 发一封 1:1 传呼（`expects_reply = false`）—— **失败不抛**，写进返回值。
-///
-/// ⚠️ 不给自己发（`from == to`）：发出去只是回声、白叫醒一次。
-fn send_one(ctx: &BoardCtx, to: &Address, subject: String, body: String) -> Value {
-    let Some(from) = address_of_agent(&ctx.agent_id) else {
-        return json!({
-            "to": to.to_string(),
-            "sent": false,
-            "why": format!("发件人 {} 换算不出合法地址", ctx.agent_id),
-        });
-    };
-    if from.key() == to.key() {
-        return json!({
-            "to": to.to_string(),
-            "sent": false,
-            "why": "收件人是自己 —— 不给自己发传呼",
-        });
-    }
-    let pol = legion_mail::outbound::OutboundPolicy::safe_default()
-        .with_local_roster(Arc::clone(&ctx.roster));
-    if let Err(e) = pol.check(to) {
-        return json!({
-            "to": to.to_string(),
-            "sent": false,
-            "why": format!("出站闸不让发：{e}"),
-        });
-    }
-    match todo_notify::send(&ctx.db, &from, std::slice::from_ref(to), subject, body) {
-        Ok(()) => json!({ "to": to.to_string(), "sent": true }),
-        Err(e) => json!({
-            "to": to.to_string(),
-            "sent": false,
-            "why": format!("投信失败：{e}"),
-        }),
-    }
-}
-
-fn evidence_label(e: Evidence) -> &'static str {
-    match e {
-        Evidence::Verified => "verified / 核过",
-        Evidence::Inferred => "inferred / 推演",
-        Evidence::Unverified => "unverified / 未核",
-    }
-}
-
-fn subject_with_title(prefix: &str, title: &str) -> String {
-    let head: String = title.chars().take(SUBJECT_MAX_CHARS).collect();
-    let cut = title.chars().count() > SUBJECT_MAX_CHARS;
-    format!("{prefix}{head}{}", if cut { "…" } else { "" })
-}
-
-/// `propose` 发出去之后那**一封**（只给 `ask` 那个人）。
-///
-/// ⚠️ 全部门其他人 **0 封**（V6）。
-fn notify_propose(ctx: &BoardCtx, sec: &Section, post: &BoardPost) -> Value {
-    let ask = post.ask.clone().unwrap_or_else(|| "user".to_string());
-    let Some(to) = ask_address(&ask) else {
-        return json!({ "to": ask, "sent": false, "why": "ask 换算不出合法地址" });
-    };
-    let subject = subject_with_title(&format!("[部门白板·{}] 请你拍板：", sec.name), &post.title);
-    let mut body = String::new();
-    body.push_str(&format!(
-        "{} 在部门白板「{}」发了一条 propose（{}）：\n\n{}\n\n",
-        ctx.agent_id, sec.name, post.id, post.title
-    ));
-    if let Some(w) = &post.wish {
-        body.push_str(&format!("我希望：{w}\n"));
-    }
-    if let Some(w) = &post.why {
-        body.push_str(&format!("依据：{w}\n"));
-    }
-    if let Some(e) = post.evidence {
-        body.push_str(&format!("证据：{}\n", evidence_label(e)));
-    }
-    if let Some(s) = &post.scope {
-        body.push_str(&format!("影响：{s}\n"));
-    }
-    if let Some(c) = &post.cost {
-        body.push_str(&format!("代价：{c}\n"));
-    }
-    if !post.refs.is_empty() {
-        body.push_str(&format!("引用：{}\n", post.refs.join(" · ")));
-    }
-    body.push_str(&format!(
-        "\n看全文和回复：`legion_board_read` id={} 。这条请你拍板（同意 / 拒绝）—— 拍板在界面上做。",
-        post.id
-    ));
-    send_one(ctx, &to, subject, body)
-}
-
-fn is_id_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'
-}
-
-/// 从回复正文里找出被 `@` 的**本部门成员**（排除自己）。
-///
-/// 判据：`@` 前面不是 id 字符 / `@`（否则是邮箱 `a@cet`），后面紧跟成员 id 且
-/// id 之后那个字符不是 id 字符（`@cet请看` 命中，`@cet2` 不命中 `cet`）。
-/// 只认**成员 id** —— 写在正文里的其他名字不叫醒谁。
-fn mentioned_members(body: &str, members: &[String], me: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (i, ch) in body.char_indices() {
-        if ch != '@' {
-            continue;
-        }
-        if let Some(prev) = body[..i].chars().next_back() {
-            if is_id_char(prev) || prev == '@' {
-                continue;
-            }
-        }
-        let rest = &body[i + 1..];
-        for m in members {
-            if m.is_empty() || m == me {
-                continue;
-            }
-            if !rest.starts_with(m.as_str()) {
-                continue;
-            }
-            let after = rest[m.len()..].chars().next();
-            if after.map(is_id_char).unwrap_or(false) {
-                continue;
-            }
-            if !out.iter().any(|x| x == m) {
-                out.push(m.clone());
-            }
-        }
-    }
-    out
-}
-
-/// `reply` 里 @ 了谁 ⇒ 每人 1 封（**只叫醒被 @ 的人**）。
-fn notify_mentions(
-    ctx: &BoardCtx,
-    sec: &Section,
-    propose: Option<&BoardPost>,
-    reply: &BoardPost,
-    mentions: &[String],
-) -> Vec<Value> {
-    let propose_title = propose.map(|p| p.title.as_str()).unwrap_or("（propose）");
-    let propose_id = propose.map(|p| p.id.as_str()).unwrap_or("");
-    mentions
-        .iter()
-        .map(|who| {
-            let Some(to) = ask_address(who) else {
-                return json!({ "to": who, "sent": false, "why": "被 @ 的人换算不出合法地址" });
-            };
-            let subject = subject_with_title(
-                &format!(
-                    "[部门白板·{}] {} 在 propose 下 @ 了你：",
-                    sec.name, ctx.agent_id
-                ),
-                propose_title,
-            );
-            let body = format!(
-                "{} 在部门白板「{}」的一条 propose 下回复并 @ 了你。\n\n\
-                 propose：{}（{}）\n\n回复：{}\n\n\
-                 去看全文和上下文：`legion_board_read` id={} 。",
-                ctx.agent_id, sec.name, propose_title, propose_id, reply.body, propose_id
-            );
-            send_one(ctx, &to, subject, body)
-        })
-        .collect()
 }
 
 // ══════════════════════════════ 读 ══════════════════════════════
@@ -747,11 +568,20 @@ impl Tool for LegionBoardPostTool {
             Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
         };
 
-        // ⭐ 只有 propose 叫醒人（1 封，只给 ask 那一个）；charter / notice 不叫醒谁。
-        let notify = if post.kind == PostKind::Propose {
-            notify_propose(&self.ctx, &sec, &post)
-        } else {
-            Value::Null
+        // ⭐ 叫醒只三条例外（v5.1 §5）：propose → 只 ask 那一个；urgent notice → 本部门每个成员（除作者）。
+        //    charter / 普通 notice 不叫醒谁。
+        let notifier = self.ctx.notifier();
+        let notify = match post.kind {
+            PostKind::Propose => notifier.notify_propose(&author, &sec, &post),
+            PostKind::Notice if post.urgent => {
+                let members: Vec<String> = board::get_section(&self.ctx.db, &sec.id)
+                    .ok()
+                    .flatten()
+                    .map(|v| v.members)
+                    .unwrap_or_default();
+                json!(notifier.notify_urgent_notice(&author, &sec, &members, &post))
+            }
+            _ => Value::Null,
         };
 
         Ok(json!({
@@ -816,7 +646,9 @@ impl Tool for LegionBoardReplyTool {
         let notify = if mentions.is_empty() {
             Vec::new()
         } else {
-            notify_mentions(&self.ctx, &sec, propose.as_ref(), &post, &mentions)
+            self.ctx
+                .notifier()
+                .notify_mentions(&author, &sec, propose.as_ref(), &post, &mentions)
         };
 
         Ok(json!({
@@ -1350,5 +1182,145 @@ mod tests {
         assert_eq!(out["error"], "board_missing_id");
         let out = call(&read, json!({ "id": "不存在的id" })).await;
         assert_eq!(out["error"], "board_post_not_found");
+    }
+    // ─────────────────── V4：urgent notice 叫醒全员 ───────────────────
+
+    #[tokio::test]
+    async fn v4_urgent_notice_本部门每成员恰好_1_封_作者除外_非成员_0_封() {
+        let db = fresh();
+        mk(&db, &["cet", "er", "xiao"], None);
+        board::create_section(&db, "设计", &["outsider".to_string()], None).unwrap();
+        let tool = LegionBoardPostTool::new(ctx(&db, "cet"));
+
+        let out = call(
+            &tool,
+            json!({
+                "kind": "notice",
+                "title": "紧急：全员停手",
+                "body": "先别动 main",
+                "urgent": true
+            }),
+        )
+        .await;
+        assert_eq!(out["post"]["urgent"], true, "urgent flag 落库");
+        assert_eq!(
+            recipients(&db),
+            vec![
+                "er@legion.local".to_string(),
+                "xiao@legion.local".to_string()
+            ],
+            "V4：er + xiao 各 1 封（作者 cet 除外；非成员 0 封）"
+        );
+        assert_eq!(mail_total(&db), 2, "恰好成员数 − 1 封");
+        let n = out["status"]["notify"].as_array().expect("逐成员报的数组");
+        assert_eq!(n.len(), 2);
+        assert!(n.iter().all(|x| x["sent"] == true), "{n:?}");
+        assert_eq!(
+            scalar(&db, "SELECT expects_reply FROM mail_message LIMIT 1"),
+            0,
+            "urgent notice 也是知会（expects_reply=false）"
+        );
+        let body: String = db
+            .with(|c| {
+                let b: String =
+                    c.query_row("SELECT body_text FROM mail_message LIMIT 1", [], |r| {
+                        r.get(0)
+                    })?;
+                Ok(b)
+            })
+            .unwrap();
+        assert!(body.contains("agent:cet"), "公告正文带作者（V15）：{body}");
+        assert!(body.contains("紧急：全员停手"));
+        assert!(body.contains("先别动 main"));
+    }
+
+    #[tokio::test]
+    async fn v4_普通_notice_urgent_false_不发信() {
+        let db = fresh();
+        mk(&db, &["cet", "er", "xiao"], None);
+        let tool = LegionBoardPostTool::new(ctx(&db, "cet"));
+        let out = call(
+            &tool,
+            json!({ "kind": "notice", "title": "公告", "body": "正文" }),
+        )
+        .await;
+        assert_eq!(out["post"]["urgent"], false);
+        assert_eq!(out["status"]["notify"], Value::Null);
+        assert_eq!(mail_total(&db), 0, "普通公告不叫醒谁");
+    }
+
+    #[tokio::test]
+    async fn v4_charter_和_propose_标_urgent_不生效_也不发全员() {
+        let db = fresh();
+        mk(&db, &["cet", "er", "xiao"], None);
+        let tool = LegionBoardPostTool::new(ctx(&db, "cet"));
+
+        let out = call(
+            &tool,
+            json!({ "kind": "charter", "title": "章程", "body": "正文", "urgent": true }),
+        )
+        .await;
+        assert_eq!(
+            out["post"]["urgent"], false,
+            "charter 上 urgent 不生效（flag 存 0）"
+        );
+        assert_eq!(mail_total(&db), 0);
+
+        let mut a = propose_args("提议");
+        a["urgent"] = json!(true);
+        let out = call(&tool, a).await;
+        assert_eq!(out["post"]["urgent"], false, "propose 上 urgent 不生效");
+        assert_eq!(
+            mail_total(&db),
+            1,
+            "propose 仍只给 ask 一个人 1 封（不是全员）"
+        );
+        assert_eq!(recipients(&db), vec!["user@legion.local".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn v4_用户写的_urgent_notice_同一份通知_全员都收到() {
+        use crate::board_notify::BoardNotify;
+        use std::collections::BTreeSet;
+        let db = fresh();
+        let sec = board::create_section(&db, "开发", &["cet".to_string(), "er".to_string()], None)
+            .unwrap();
+        let input = BoardPostInput {
+            section_id: sec.section.id.clone(),
+            kind: PostKind::Notice,
+            title: "公告".into(),
+            body: "正文".into(),
+            wish: None,
+            why: None,
+            evidence: None,
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: true,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        };
+        // P3 的 Tauri command 走 Author::user() + 同一个 BoardNotify（规则只有一份）
+        let post = board::create_post(&db, &input, &Author::user()).unwrap();
+        assert!(post.urgent);
+        let set: BTreeSet<String> = ["cet", "er"].iter().map(|s| s.to_string()).collect();
+        let n = BoardNotify::new(db.clone()).with_roster(Arc::new(move || Ok(set.clone())));
+        let out = n.notify_urgent_notice(&Author::user(), &sec.section, &sec.members, &post);
+        assert_eq!(
+            out.len(),
+            2,
+            "用户写的没有「除作者本人」这一格（作者不是成员）"
+        );
+        assert!(out.iter().all(|v| v["sent"] == true), "{out:?}");
+        assert_eq!(
+            recipients(&db),
+            vec![
+                "cet@legion.local".to_string(),
+                "er@legion.local".to_string()
+            ]
+        );
     }
 }
