@@ -1,17 +1,15 @@
 <script lang="ts">
   /**
-   * ⭐ 新建部门对话框（#1749 · V1）—— 照微信拉群：
-   * 部门名 + 勾选成员 +（可选）选领队。
+   * ⭐ 新建部门（P5）—— 部门名 + 共用 `MemberPicker`（成员 Toggle + 皇冠领队 toggle）。
+   * 跟「管理成员 / 编辑部门」同一套选择器（之前是同一模板的第二份副本）。
    */
   import { t } from "$lib/i18n/index.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
-  import * as Select from "$lib/components/ui/select/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { Input } from "$lib/components/ui/input/index.js";
-  import { Checkbox } from "$lib/components/ui/checkbox/index.js";
-  import Label from "$lib/components/ui/label/label.svelte";
-  import type { SectionView } from "./model";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import MemberPicker from "./MemberPicker.svelte";
+  import type { RosterEntry, SectionView } from "./model";
   import { boardStore } from "./store.svelte";
 
   let {
@@ -19,39 +17,25 @@
     onCreated,
     onClose,
   }: {
-    roster: { id: string; label: string }[];
+    roster: RosterEntry[];
     onCreated: (s: SectionView) => void;
     onClose: () => void;
   } = $props();
 
   const f = $derived(t().board);
-  const NONE = "__none__";
 
   let name = $state("");
   let members = $state<string[]>([]);
-  let leadId = $state<string>(NONE);
+  let leadId = $state<string | null>(null);
   let saving = $state(false);
   let error = $state("");
-
-  function toggleMember(id: string, on: boolean): void {
-    members = on ? [...members, id] : members.filter((m) => m !== id);
-    if (!on && leadId === id) leadId = NONE;
-  }
-
-  const leadLabel = $derived(
-    leadId === NONE ? f.leadNone : (roster.find((r) => r.id === leadId)?.label ?? leadId),
-  );
 
   async function submit(): Promise<void> {
     if (saving || !name.trim()) return;
     saving = true;
     error = "";
     try {
-      const s = await boardStore.createSection(
-        name.trim(),
-        members,
-        leadId === NONE ? undefined : leadId,
-      );
+      const s = await boardStore.createSection(name.trim(), members, leadId ?? undefined);
       onCreated(s);
       onClose();
     } catch (e) {
@@ -63,48 +47,29 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(v) => !v && onClose()}>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-md" data-testid="board-new-section">
+  <Dialog.Content
+    class="grid max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-md"
+    data-testid="board-new-section"
+  >
     <Dialog.Header>
       <Dialog.Title>{f.newSectionTitle}</Dialog.Title>
     </Dialog.Header>
 
-    <Field.FieldGroup class="gap-5 py-2">
+    <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
       <Field.Field>
         <Field.FieldLabel for="bs-name">{f.nameLabel}</Field.FieldLabel>
-        <Input id="bs-name" bind:value={name} placeholder={f.namePlaceholder} />
+        <InputGroup.Root>
+          <InputGroup.Input id="bs-name" bind:value={name} placeholder={f.namePlaceholder} />
+        </InputGroup.Root>
       </Field.Field>
 
       <Field.FieldSet class="border-0">
         <Field.FieldLegend>{f.membersLabel}</Field.FieldLegend>
         <Field.FieldDescription>{f.membersHint}</Field.FieldDescription>
-        <div class="mt-2 flex max-h-56 flex-wrap gap-x-4 gap-y-2 overflow-y-auto">
-          {#each roster as r (r.id)}
-            <div class="flex items-center gap-2">
-              <Checkbox
-                id="bs-m-{r.id}"
-                checked={members.includes(r.id)}
-                onCheckedChange={(v) => toggleMember(r.id, v === true)}
-              />
-              <Label for="bs-m-{r.id}">{r.label}</Label>
-            </div>
-          {/each}
+        <div class="mt-2">
+          <MemberPicker {roster} bind:selected={members} bind:leadId idPrefix="bs" />
         </div>
       </Field.FieldSet>
-
-      <Field.Field>
-        <Field.FieldLabel for="bs-lead">{f.leadLabel}</Field.FieldLabel>
-        <Select.Root type="single" value={leadId} onValueChange={(v) => v && (leadId = v)}>
-          <Select.Trigger id="bs-lead">{leadLabel}</Select.Trigger>
-          <Select.Content>
-            <Select.Group>
-              <Select.Item value={NONE}>{f.leadNone}</Select.Item>
-              {#each roster.filter((r) => members.includes(r.id)) as r (r.id)}
-                <Select.Item value={r.id}>{r.label}</Select.Item>
-              {/each}
-            </Select.Group>
-          </Select.Content>
-        </Select.Root>
-      </Field.Field>
     </Field.FieldGroup>
 
     {#if error}
