@@ -275,15 +275,19 @@
               <Item.Root variant="outline" class="group relative items-center" data-testid="board-propose-row">
                 <Item.Content>
                   <Item.Title class="line-clamp-2">
-                    <button
-                      type="button"
-                      class="text-left after:absolute after:inset-0 after:content-[''] {tone === 'accepted'
+                    <!-- 标题整行可点：Button variant=link 拉伸链（after 铺满 Item.Root），
+                         外观叠回普通标题字（裸 <button> 被 check:tokens 裸元素闸门拦） -->
+                    <Button
+                      variant="link"
+                      size="sm"
+                      class="inline h-auto min-w-0 justify-start whitespace-normal rounded-none border-0 bg-transparent p-0 text-left no-underline hover:no-underline text-inherit after:absolute after:inset-0 after:content-[''] {tone ===
+                      'accepted'
                         ? 'text-[color:var(--text-4)] line-through'
                         : tone === 'closed'
                           ? 'text-[color:var(--text-5)] line-through'
                           : ''}"
                       onclick={() => (detail = p)}
-                      data-testid="board-propose">{p.title}</button
+                      data-testid="board-propose">{p.title}</Button
                     >
                     {#if tone === "accepted"}
                       <Badge
