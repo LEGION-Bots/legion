@@ -385,6 +385,8 @@ fn create_section_in(
     if name.is_empty() {
         return Err(BoardError::Invalid("部门名不能为空".into()));
     }
+    // 空白 = 没设领队（`Some("")` 不留空串）
+    let lead_id = lead_id.map(str::trim).filter(|s| !s.is_empty());
     let dup: Option<i64> = c
         .query_row("SELECT 1 FROM board_section WHERE name = ?1", [name], |r| {
             r.get(0)
@@ -462,6 +464,12 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
     if name.is_empty() {
         return Err(BoardError::Invalid("部门名不能为空".into()));
     }
+    let Some(sec) = section_in(c, id)? else {
+        return Ok(false);
+    };
+    if sec.archived_at.is_some() {
+        return Err(BoardError::Invalid("部门已归档，不能改名".into()));
+    }
     let dup: Option<i64> = c
         .query_row(
             "SELECT 1 FROM board_section WHERE name = ?1 AND id <> ?2",
@@ -481,13 +489,27 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
     Ok(n > 0)
 }
 
-/// 归档（v1 不删部门，只有归档）。返回 `false` = 没这个部门 / 已经归档过了。
+/// 归档 = **解散**部门：设 `archived_at`，同时删掉成员行（人放回池子）。
+/// 返回 `false` = 没这个部门 / 已经归档过了。
+///
+/// ⚠️ 成员行**必须**跟着删：`ux_board_section_member_agent` 建在 `agent_id` 上是全表唯一。
+/// 不删的话归档部门的成员会永久占着那个坑 —— 之后他既建不了新部门（V9 拦）、
+/// 也加不进别的部门（V9 拦），而 `list_sections` 只回未归档的，界面上根本点不到
+/// 那个部门去 `remove_member`。「归档 = 解散、人放回池子」这条生命周期就断了。
 pub fn archive_section(db: &Db, id: &str) -> Result<bool, BoardError> {
     db.with(|c| {
-        let n = c.execute(
+        let tx = c.unchecked_transaction()?;
+        let n = tx.execute(
             "UPDATE board_section SET archived_at = ?2 WHERE id = ?1 AND archived_at IS NULL",
             params![id, now()],
         )?;
+        if n > 0 {
+            tx.execute(
+                "DELETE FROM board_section_member WHERE section_id = ?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
         Ok(n > 0)
     })
     .map_err(BoardError::from)
@@ -562,13 +584,18 @@ fn set_lead_in(
     section_id: &str,
     lead: Option<&str>,
 ) -> Result<SectionView, BoardError> {
-    let n = c.execute(
+    // 空白 = 清空（`Some("")` 不该在库里留一个空串领队）
+    let lead = lead.map(str::trim).filter(|s| !s.is_empty());
+    let Some(sec) = section_in(c, section_id)? else {
+        return Err(BoardError::NotFound(format!("部门不存在：{section_id}")));
+    };
+    if sec.archived_at.is_some() {
+        return Err(BoardError::Invalid("部门已归档，不能改领队".into()));
+    }
+    c.execute(
         "UPDATE board_section SET lead_id = ?2 WHERE id = ?1",
         params![section_id, lead],
     )?;
-    if n == 0 {
-        return Err(BoardError::NotFound(format!("部门不存在：{section_id}")));
-    }
     section_view_in(c, section_id)
 }
 
@@ -943,39 +970,51 @@ pub fn reply(
 /// | `withdrawn` | 不要额外字段 |
 /// | `open` | **拒** —— 终态改不回 open |
 ///
+/// 还有两条数据边界：
+///
+/// - **带 `section_id` filter**（V10）：别的部门的 `post_id` ⇒ `NotFound`
+/// - **已经拍过板的不再改判**（`state != open` ⇒ 拒）：一条 propose 只有一个终态；
+///   改判会把上一次的 `outcome` / `decided_by` 覆写掉，追不回来
+///
 /// ⚠️ **没有权限门**（v5）：谁都能拍，`decided_by` 记的是谁拍的。
 pub fn decide(
     db: &Db,
+    section_id: &str,
     post_id: &str,
     state: PostState,
     outcome: Option<&str>,
     reason: Option<&str>,
     decided_by: &str,
 ) -> Result<BoardPost, BoardError> {
-    db.with(|c| Ok::<_, DbError>(decide_in(c, post_id, state, outcome, reason, decided_by)))?
+    db.with(|c| {
+        Ok::<_, DbError>(decide_in(
+            c, section_id, post_id, state, outcome, reason, decided_by,
+        ))
+    })?
 }
 
 fn decide_in(
     c: &Connection,
+    section_id: &str,
     post_id: &str,
     state: PostState,
     outcome: Option<&str>,
     reason: Option<&str>,
     decided_by: &str,
 ) -> Result<BoardPost, BoardError> {
-    let mut post: BoardPost = c
-        .query_row(
-            "SELECT * FROM board_post WHERE id = ?1",
-            [post_id],
-            row_to_post,
-        )
-        .optional()?
-        .ok_or_else(|| BoardError::NotFound(format!("帖子不存在：{post_id}")))?;
+    let mut post: BoardPost = post_in_section(c, section_id, post_id)?
+        .ok_or_else(|| BoardError::NotFound(format!("这条 propose 不在本部门里：{post_id}")))?;
 
     if post.kind != PostKind::Propose {
         return Err(BoardError::Invalid(format!(
             "只有 propose 能拍板 —— 这是一条 {}",
             post.kind
+        )));
+    }
+    if post.state != PostState::Open {
+        return Err(BoardError::Invalid(format!(
+            "这条 propose 已经拍过板了（{}）—— 一条 propose 只有一个终态，不再改判",
+            post.state
         )));
     }
     if state == PostState::Open {
@@ -984,6 +1023,11 @@ fn decide_in(
 
     let outcome_s = non_empty(outcome);
     let reason_s = non_empty(reason);
+    if state != PostState::Accepted && outcome_s.is_some() {
+        return Err(BoardError::Invalid(format!(
+            "只有 accepted 才带 outcome —— {state} 不带"
+        )));
+    }
 
     match state {
         PostState::Accepted => {
@@ -1010,7 +1054,7 @@ fn decide_in(
     }
 
     let now = now();
-    // 改判会覆盖上一份结果 —— 这是有意的（v5 没有权限门，谁都能改）。
+    // 只从 open 迁过来（上面已经拦了终态）—— v1 没有改判这条路。
     c.execute(
         "UPDATE board_post SET \
            state = ?2, decided_by = ?3, decided_at = ?4, \
@@ -1353,7 +1397,16 @@ mod tests {
         let s = mk_section(&db, "开发", &["cet"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
 
-        let e = decide(&db, &p.id, PostState::Accepted, None, None, "user").unwrap_err();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Accepted,
+            None,
+            None,
+            "user",
+        )
+        .unwrap_err();
         assert!(
             matches!(e, BoardError::Invalid(_)),
             "没有 outcome 的 accepted 是假动作：{e}"
@@ -1372,6 +1425,7 @@ mod tests {
 
         let e = decide(
             &db,
+            &s.section.id,
             &p.id,
             PostState::Accepted,
             Some("随便写写"),
@@ -1386,6 +1440,7 @@ mod tests {
 
         let got = decide(
             &db,
+            &s.section.id,
             &p.id,
             PostState::Accepted,
             Some("issue:tachikoma-big-family/legion#1746"),
@@ -1404,11 +1459,93 @@ mod tests {
         let s = mk_section(&db, "开发", &["cet"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
 
-        let e = decide(&db, &p.id, PostState::Rejected, None, None, "user").unwrap_err();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Rejected,
+            None,
+            None,
+            "user",
+        )
+        .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
-        let got = decide(&db, &p.id, PostState::Rejected, None, Some("太贵"), "user").unwrap();
+        let got = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Rejected,
+            None,
+            Some("太贵"),
+            "user",
+        )
+        .unwrap();
         assert_eq!(got.state, PostState::Rejected);
         assert_eq!(got.decision_reason.as_deref(), Some("太贵"));
+        assert!(got.outcome.is_none(), "rejected 不该带 outcome");
+    }
+
+    #[test]
+    fn v8_非_accepted_带_outcome_被拒() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Rejected,
+            Some("随便写写"),
+            Some("太贵"),
+            "user",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BoardError::Invalid(_)),
+            "outcome 只属于 accepted：{e}"
+        );
+        let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
+        assert_eq!(back.state, PostState::Open);
+    }
+
+    #[test]
+    fn v8_拍过板的不再改判() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
+        decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Accepted,
+            Some("issue:tachikoma-big-family/legion#1746"),
+            None,
+            "user",
+        )
+        .unwrap();
+
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Rejected,
+            None,
+            Some("又变卦了"),
+            "user",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BoardError::Invalid(_)),
+            "一条 propose 只有一个终态：{e}"
+        );
+        // 上一次的结果得原封不动
+        let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
+        assert_eq!(back.state, PostState::Accepted);
+        assert_eq!(
+            back.outcome.as_deref(),
+            Some("issue:tachikoma-big-family/legion#1746")
+        );
+        assert!(back.decision_reason.is_none());
     }
 
     #[test]
@@ -1416,19 +1553,77 @@ mod tests {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
         let c = create_post(&db, &charter_input(&s.section.id, "目标", "正文"), &user()).unwrap();
-        let e = decide(&db, &c.id, PostState::Rejected, None, Some("x"), "user").unwrap_err();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &c.id,
+            PostState::Rejected,
+            None,
+            Some("x"),
+            "user",
+        )
+        .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
 
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
-        let e = decide(&db, &p.id, PostState::Open, None, None, "user").unwrap_err();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Open,
+            None,
+            None,
+            "user",
+        )
+        .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
     }
 
     #[test]
     fn 拍板不存在的帖子是_not_found() {
         let db = mem();
-        let e = decide(&db, "没有这条", PostState::Withdrawn, None, None, "user").unwrap_err();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let e = decide(
+            &db,
+            &s.section.id,
+            "没有这条",
+            PostState::Withdrawn,
+            None,
+            None,
+            "user",
+        )
+        .unwrap_err();
         assert!(matches!(e, BoardError::NotFound(_)));
+    }
+
+    #[test]
+    fn v10_拿别的部门_id_拍板是_not_found() {
+        let db = mem();
+        let a = mk_section(&db, "开发", &["cet"]);
+        let b = mk_section(&db, "QA", &["xiaoyue"]);
+        let pb = create_post(
+            &db,
+            &propose_input(&b.section.id, "QA 的事"),
+            &agent("xiaoyue"),
+        )
+        .unwrap();
+
+        let e = decide(
+            &db,
+            &a.section.id,
+            &pb.id,
+            PostState::Withdrawn,
+            None,
+            None,
+            "user",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BoardError::NotFound(_)),
+            "拿 A 的 section_id 拍 B 的帖 ⇒ 看不见：{e}"
+        );
+        let back = post(&db, &b.section.id, &pb.id).unwrap().unwrap();
+        assert_eq!(back.state, PostState::Open, "拒了就不能把状态改脏");
     }
 
     // ─────────── V9 一 agent 一 section ───────────
@@ -1756,6 +1951,53 @@ mod tests {
         assert!(matches!(e, BoardError::Invalid(_)));
         assert_eq!(board(&db, &s.section.id).unwrap().proposes.len(), 1);
         assert!(post(&db, &s.section.id, &p.id).unwrap().is_some());
+    }
+
+    // ─────────── 归档 = 解散（成员放回池子） ───────────
+
+    #[test]
+    fn 归档把成员放回池子_之后还能建新部门() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet", "er"]);
+        assert!(archive_section(&db, &s.section.id).unwrap());
+
+        let back = get_section(&db, &s.section.id).unwrap().unwrap();
+        assert!(back.members.is_empty(), "归档 = 解散：成员行不能留");
+        assert!(!agent_sections(&db).unwrap().contains_key("cet"));
+
+        // 之前被永久占住的 agent 现在能进新部门（F1：归档后成员被 V9 锁死）
+        let s2 =
+            create_section(&db, "新开发", &names(&["cet"]), None).expect("归档后 cet 放回池子");
+        assert_eq!(s2.members, vec!["cet".to_string()]);
+        let s3 = mk_section(&db, "QA", &["er"]);
+        assert_eq!(s3.members, vec!["er".to_string()]);
+    }
+
+    #[test]
+    fn 归档后改名和设领队被拒() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        archive_section(&db, &s.section.id).unwrap();
+        assert!(matches!(
+            rename_section(&db, &s.section.id, "新名字"),
+            Err(BoardError::Invalid(_))
+        ));
+        assert!(matches!(
+            set_lead(&db, &s.section.id, Some("cet")),
+            Err(BoardError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn 领队传空白等于清空() {
+        let db = mem();
+        let s = create_section(&db, "开发", &[], Some("   ")).unwrap();
+        assert!(s.section.lead_id.is_none(), "Some(空串) 不该存成空串领队");
+
+        let s = set_lead(&db, &s.section.id, Some("cet")).unwrap();
+        assert_eq!(s.section.lead_id.as_deref(), Some("cet"));
+        let s = set_lead(&db, &s.section.id, Some("  ")).unwrap();
+        assert!(s.section.lead_id.is_none(), "空白 ⇒ 清空");
     }
 
     #[test]

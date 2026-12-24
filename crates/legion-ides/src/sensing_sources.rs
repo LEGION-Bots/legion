@@ -413,7 +413,7 @@ mod tests {
         }
     }
 
-    /// 没有组织的 roster（省得每个用例都写一遍空 chart）    /// 没有组织 / 没有部门的 roster（省得每个用例都写一遍空 chart + 空部门表）
+    /// 没有组织 / 没有部门的 roster（省得每个用例都写一遍空 chart + 空部门表）
     fn roster_of(ps: Vec<AgentProfile>) -> impl AgentRoster {
         FsAgentRoster::new(
             move || Ok(ps.clone()),

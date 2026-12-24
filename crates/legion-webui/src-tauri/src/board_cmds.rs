@@ -83,7 +83,8 @@ pub fn board_rename_section(
     board::rename_section(db, &id, &name).map_err(err)
 }
 
-/// 归档（v1 不删部门，只有归档）。返回 `false` = 没这个部门 / 已经归档过。
+/// 归档 = 解散部门（成员行一并删掉，人放回池子）。v1 不删部门本身；
+/// 返回 `false` = 没这个部门 / 已经归档过。
 #[tauri::command]
 pub fn board_archive_section(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
     let db = db.get()?;
@@ -182,12 +183,14 @@ pub fn board_reply(
 /// 拍板一条 propose：`state` = `accepted` / `rejected` / `withdrawn`。
 ///
 /// `accepted` 要带 `outcome`（`issue:…` / `todo:…` / `charter:…`）；
-/// `rejected` 要带 `reason` —— 校验全在 core（V8）。
+/// `rejected` 要带 `reason`；`section_id` 是 V10 的部门隔离 filter；
+/// 已拍过板的不能再拍 —— 校验全在 core（V8）。
 ///
 /// ⚠️ 拍板人写死 `"user"`（同 [`Author::user`] 那条判据：身份从入口来）。
 #[tauri::command]
 pub fn board_decide(
     db: State<'_, TodoDb>,
+    section_id: String,
     post_id: String,
     state: PostState,
     outcome: Option<String>,
@@ -196,6 +199,7 @@ pub fn board_decide(
     let db = db.get()?;
     let post = board::decide(
         db,
+        &section_id,
         &post_id,
         state,
         outcome.as_deref(),
