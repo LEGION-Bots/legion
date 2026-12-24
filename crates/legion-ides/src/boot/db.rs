@@ -60,5 +60,42 @@ pub fn open_db(roots: &Roots) -> Result<Db, String> {
     //    按壳那一段「壳归壳」的判据不该出现在壳里（更不该在这里）。
     legion_mail::schema::migrate(&db).map_err(|e| format!("mail 迁移失败：{e}"))?;
 
+    // ⭐ 部门白板（#1746 / #1747）—— 四张表：board_section / board_section_member /
+    //    board_post / board_read。同一个库、同一个实例。
+    //    ⚠️ 忘这行不会在启动时报错 —— 第一次调 `board_*`（或 agent 的工具）才炸
+    //       `no such table: board_section`。
+    legion_core::board::migrate(&db).map_err(|e| format!("board 迁移失败：{e}"))?;
+
     Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ⭐ `open_db` 之后 board 的四张表都得在（#1747）。
+    ///
+    /// 漏掉 `board::migrate` 那一行**不会在启动时报错** ——
+    /// 第一次调 `board_*` 才炸 `no such table`。这条测试就钉住那行。
+    #[test]
+    fn open_db_之后_board_四张表都在() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(tmp.path().join("data"), tmp.path().join("out"));
+        let db = open_db(&roots).expect("open_db");
+
+        let n: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                     AND name IN ('board_section','board_section_member','board_post','board_read')",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(n, 4, "board 四张表要都在");
+
+        // 不是「表名在但用不了」：真调一下仓储
+        legion_core::board::list_sections(&db).expect("board 仓储能跑");
+    }
 }

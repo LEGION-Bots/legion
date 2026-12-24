@@ -19,6 +19,7 @@ pub mod account;
 pub mod agent;
 pub mod agent_tools;
 pub mod asr_tools;
+pub mod board;
 pub mod browser_tools;
 pub mod browser_tools_ex;
 pub mod capability;

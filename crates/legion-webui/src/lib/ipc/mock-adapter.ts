@@ -3765,7 +3765,7 @@ function mockOrgView(): OrgView {
         ? { kind: "chief", id }
         : { kind: "stale", id };
 
-  return { sections: {}, chief, path: "~/.legion/org.toml" };
+  return { chief, path: "~/.legion/org.toml" };
 }
 
 /**

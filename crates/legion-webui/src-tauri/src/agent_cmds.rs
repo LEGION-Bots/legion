@@ -602,9 +602,17 @@ impl AgentService {
                 // org.toml 住在 `~/.legion/` 下（profiles 的**上一层**）——
                 // 因为它是「楼」层面的东西，不是某个房间的（#360）。
                 let org_path = legion_core::default_org_toml_path();
+                // ⚠️ 部门标签从 DB 读（#1746：「org.toml 的 [sections] 退役」）——
+                //    漏传 / 漏接这条是**静默**的：白板正常，唯独同事行上的部门标签还是旧的。
+                //    `chat_log_db` 就是那个唯一实例的 `Arc<Db>`；`None`（库起不来）⇒ 全员无标签。
+                let board_db = chat_log_db.clone();
                 Arc::new(legion_ides::sensing_sources::FsAgentRoster::new(
                     move || FsProfileStore::new(profiles_root.clone()).list(),
                     move || legion_core::fs_org_store::FsOrgStore::new(org_path.clone()).read(),
+                    move || match &board_db {
+                        Some(db) => legion_core::board::agent_sections(db),
+                        None => Ok(std::collections::BTreeMap::new()),
+                    },
                 )) as Arc<dyn legion_core::sensing::AgentRoster>
             })
             // ⭐⭐ **skills 清单**（#765）—— 「装了哪些工具书」。

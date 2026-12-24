@@ -1776,16 +1776,18 @@ export type ChiefView =
   | { kind: "vacant" }
   | { kind: "stale"; id: string };
 
-/** 一次 `orgGet` 的完整回执（镜像 Rust 侧 `OrgView`）。 */
+/** 一次 `orgGet` 的完整回执（镜像 Rust 侧 `OrgView`）。
+ *
+ * ⚠️ 2026-12-24：`sections`（部门 → 成员）**退役**了（#1746）——
+ * 部门现在是 DB 实体，白板走 `board_*` 命令（P3 接契约）。
+ */
 export type OrgView = {
-  /** 部门 → 成员 id。⚠️ Rust 用 `BTreeMap`，出去已按部门名有序，前端**不用再排** */
-  sections: Record<string, string[]>;
   /** 谁是总管（三态） */
   chief: ChiefView;
   /**
    * `org.toml` 在磁盘哪儿。
    *
-   * ⚠️ 文件可能**还不存在**（从没设过总管 / 部门），这时仍然给出路径。
+   * ⚠️ 文件可能**还不存在**（从没设过总管），这时仍然给出路径。
    * 技术细节，不直接显示给用户。
    */
   path: string;

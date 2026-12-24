@@ -11,6 +11,9 @@
 //!
 //! ⇒ core 依然能 `cargo test -p legion-core` 单跑（不依赖 tauri / 不依赖 ides_core）。
 
+use std::collections::BTreeMap;
+
+use legion_core::db::DbError;
 use legion_core::domain::todo::TodoListBrief;
 use legion_core::domain::{AgentProfile, ProfileError};
 use legion_core::org::{ChiefLookup, OrgChart};
@@ -31,19 +34,27 @@ use legion_mail::address::{Address, Channel};
 ///
 /// ⇒ 便宜的事实就现查，别为它引入一个会漏的缓存。
 /// 真到「几百个 agent」那种量级再谈优化（那时才有实测依据）。
-pub struct FsAgentRoster<F, G>
+pub struct FsAgentRoster<F, G, H>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
     G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
+    H: Fn() -> Result<BTreeMap<String, String>, DbError> + Send + Sync,
 {
     list: F,
     org: G,
+    /// `agent_id → 部门名` —— **从 `legion.db` 读**（2026-12-24 起，#1746）。
+    ///
+    /// ⚠️ 以前部门在 `org.toml` 的 `[sections]` 里（`org.section_of`）。
+    /// 那张表**退役**了：部门现在是 DB 实体（`board_section` / `board_section_member`）。
+    /// 漏改这条是静默的 —— 白板正常，唯独同事行上的部门标签还是旧的。
+    sections: H,
 }
 
-impl<F, G> FsAgentRoster<F, G>
+impl<F, G, H> FsAgentRoster<F, G, H>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
     G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
+    H: Fn() -> Result<BTreeMap<String, String>, DbError> + Send + Sync,
 {
     /// ⭐ **两个数据源的 join**（#360）：
     ///
@@ -71,15 +82,20 @@ where
     /// `ProfileStore` / `OrgStore` 服务单线程装配路径，而 `AgentRoster` 要求
     /// `Send + Sync`（sensor 要跨线程）。闭包是**最窄的接口**：
     /// 这里只需要「列一下」「读一下」两个能力。
-    pub fn new(list: F, org: G) -> Self {
-        Self { list, org }
+    pub fn new(list: F, org: G, sections: H) -> Self {
+        Self {
+            list,
+            org,
+            sections,
+        }
     }
 }
 
-impl<F, G> AgentRoster for FsAgentRoster<F, G>
+impl<F, G, H> AgentRoster for FsAgentRoster<F, G, H>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
     G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
+    H: Fn() -> Result<BTreeMap<String, String>, DbError> + Send + Sync,
 {
     fn peers(&self) -> Vec<PeerEntry> {
         let profiles = match (self.list)() {
@@ -138,9 +154,25 @@ where
             );
         }
 
+        /*
+         * 部门表（`board_section_member`）读失败 ⇒ 同样退回「都没部门标签」。
+         * 那不是「没有部门」的证据，所以**要留痕**（同 org 那条）。
+         */
+        let sections = match (self.sections)() {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(
+                    target: "legion::sensing",
+                    error = %e,
+                    "读部门表（board_section_member）失败 —— 同事名单照常，但都没有部门标签"
+                );
+                BTreeMap::new()
+            }
+        };
+
         profiles
             .iter()
-            .map(|p| to_peer(p, &org, &chief))
+            .map(|p| to_peer(p, &chief, &sections))
             .collect::<Vec<_>>()
     }
 
@@ -179,11 +211,16 @@ fn agent_address(agent_id: &str) -> Option<String> {
 ///
 /// ⚠️ `chief` 是**已经解好的三态**（不是布尔）：只有它真的指向这个人时才算。
 /// 传布尔进来的话，本函数就没机会区分「空位」和「配了个死人」。
-fn to_peer(p: &AgentProfile, org: &OrgChart, chief: &ChiefLookup) -> PeerEntry {
+fn to_peer(
+    p: &AgentProfile,
+    chief: &ChiefLookup,
+    sections: &BTreeMap<String, String>,
+) -> PeerEntry {
     PeerEntry {
         id: p.id.clone(),
         name: p.name.clone(),
-        section: org.section_of(&p.id).map(|s| s.to_string()),
+        // ⚠️ 部门标签从 DB（board）读 —— 不再从 org.toml 的 [sections]（退役，#1746）
+        section: sections.get(&p.id).cloned(),
         chief_of_staff: matches!(chief, ChiefLookup::Chief(id) if id == &p.id),
         address: agent_address(&p.id),
     }
@@ -376,9 +413,20 @@ mod tests {
         }
     }
 
-    /// 没有组织的 roster（省得每个用例都写一遍空 chart）
+    /// 没有组织 / 没有部门的 roster（省得每个用例都写一遍空 chart + 空部门表）
     fn roster_of(ps: Vec<AgentProfile>) -> impl AgentRoster {
-        FsAgentRoster::new(move || Ok(ps.clone()), || Ok(OrgChart::default()))
+        FsAgentRoster::new(
+            move || Ok(ps.clone()),
+            || Ok(OrgChart::default()),
+            || Ok(BTreeMap::new()),
+        )
+    }
+
+    fn sections(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(a, s)| (a.to_string(), s.to_string()))
+            .collect()
     }
 
     #[test]
@@ -420,12 +468,13 @@ mod tests {
         let r = FsAgentRoster::new(
             || Err(ProfileError::Root(std::io::Error::other("模拟磁盘坏了"))),
             || Ok(OrgChart::default()),
+            || Ok(BTreeMap::new()),
         );
         assert!(r.peers().is_empty(), "读失败必须返回空而不是 panic");
     }
 
     // ══════════════════════════════════════════════════════════
-    //  ⭐ #360：profile × org 的 join
+    //  ⭐ #360：profile × org 的 join（部门那一半 2026-12-24 起读 DB）
     // ══════════════════════════════════════════════════════════
 
     #[test]
@@ -439,23 +488,28 @@ mod tests {
 
     #[test]
     fn join_能带出部门() {
-        let mut org = OrgChart::default();
-        org.put_member("开发", "adai");
-        let r = FsAgentRoster::new(|| Ok(vec![prof("adai", "阿呆")]), move || Ok(org.clone()));
+        // 部门现在从 DB（board）来 —— roster 的第三个闭包
+        let secs = sections(&[("adai", "开发")]);
+        let r = FsAgentRoster::new(
+            || Ok(vec![prof("adai", "阿呆")]),
+            || Ok(OrgChart::default()),
+            move || Ok(secs.clone()),
+        );
         let peers = r.peers();
         assert_eq!(peers[0].section.as_deref(), Some("开发"));
     }
 
     #[test]
     fn join_能带出总管标记() {
-        let mut org = OrgChart::default();
-        org.put_member("开发", "adai");
-        org.put_member("开发", "er");
-        org.chief_of_staff = Some("adai".into());
+        let org = OrgChart {
+            chief_of_staff: Some("adai".into()),
+        };
+        let secs = sections(&[("adai", "开发"), ("er", "开发")]);
 
         let r = FsAgentRoster::new(
             || Ok(vec![prof("adai", "阿呆"), prof("er", "er")]),
             move || Ok(org.clone()),
+            move || Ok(secs.clone()),
         );
         let peers = r.peers();
         let adai = peers.iter().find(|p| p.id == "adai").unwrap();
@@ -469,10 +523,11 @@ mod tests {
     #[test]
     fn 组织读失败_人还是要列出来_只是没有部门() {
         // org.toml 坏了不该让「有哪些同事」也一起消失 ——
-        // 那两件事的真源不同：人在 profiles，部门在 org.toml
+        // 那两件事的真源不同：人在 profiles，部门在 DB（board）
         let r = FsAgentRoster::new(
             || Ok(vec![prof("adai", "阿呆"), prof("er", "er")]),
             || Err(ProfileError::Root(std::io::Error::other("org.toml 坏了"))),
+            || Ok(BTreeMap::new()),
         );
         let peers = r.peers();
         assert_eq!(peers.len(), 2, "⭐ 人还在（org 坏了不影响名单）");
@@ -481,14 +536,42 @@ mod tests {
     }
 
     #[test]
-    fn 组织里有不存在的_agent_不影响别人() {
-        // org.toml 里写了个已经删掉的 agent
-        let mut org = OrgChart::default();
-        org.put_member("开发", "已删除的");
-        org.put_member("开发", "adai");
-        org.chief_of_staff = Some("已删除的".into());
+    fn 部门表读失败_人照常列_总管标记也还在() {
+        // 部门读不到 ≠ 没人；也不该把总管那半丢掉
+        let r = FsAgentRoster::new(
+            || Ok(vec![prof("adai", "阿呆")]),
+            || {
+                Ok(OrgChart {
+                    chief_of_staff: Some("adai".into()),
+                })
+            },
+            || {
+                Err(DbError::MigrationOutOfOrder {
+                    module: "board".into(),
+                    current: 0,
+                    attempted: 1,
+                })
+            },
+        );
+        let peers = r.peers();
+        assert_eq!(peers.len(), 1);
+        assert!(peers[0].section.is_none(), "读不到部门表 ⇒ 只是没标签");
+        assert!(peers[0].chief_of_staff, "org 那半边是好的，总管标记不能丢");
+    }
 
-        let r = FsAgentRoster::new(|| Ok(vec![prof("adai", "阿呆")]), move || Ok(org.clone()));
+    #[test]
+    fn 部门里有不存在的_agent_不影响别人() {
+        // board_section_member 里还挂着一个已经删掉的 agent（不对 profiles 建外键）
+        let secs = sections(&[("已删除的", "开发"), ("adai", "开发")]);
+        let org = OrgChart {
+            chief_of_staff: Some("已删除的".into()),
+        };
+
+        let r = FsAgentRoster::new(
+            || Ok(vec![prof("adai", "阿呆")]),
+            move || Ok(org.clone()),
+            move || Ok(secs.clone()),
+        );
         let peers = r.peers();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].section.as_deref(), Some("开发"));
