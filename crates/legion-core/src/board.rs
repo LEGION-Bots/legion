@@ -39,11 +39,13 @@ use crate::domain::board::{
 // ⚠️ 复用 todo 的那两个零依赖小工具（时间戳 id / RFC3339 时间）——
 //    不再抄一份（抄了就会有两套时间格式）。
 use crate::domain::todo::{new_id, now};
+// ⭐ P1.1：建板时顺带建它那张 todo 列表（走 todo 自己的建列入口 —— SQL 不留两份）。
+use crate::todo;
 
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
 pub const MODULE: &str = "board";
 /// ⚠️ 跟 `MIGRATIONS` 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// v1：四张表 + 索引（设计稿 v5.1 §2.4 / §3.3）。
 ///
@@ -120,7 +122,17 @@ CREATE TABLE IF NOT EXISTS board_read (
 );
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+/// v2（P1.1）：`board_section.todo_list_id` → 这块板关联的 todo 列表（建板时同事务建）。
+///
+/// ⚠️ 1:1：`ux_board_section_todo_list` 是唯一索引。老行（v1 建的）是 `NULL`——
+/// 空是真实状态，不回填一个凭空造的列表。
+const V2: &str = "
+ALTER TABLE board_section ADD COLUMN todo_list_id TEXT REFERENCES todo_list(id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_board_section_todo_list
+    ON board_section(todo_list_id) WHERE todo_list_id IS NOT NULL;
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -187,6 +199,7 @@ fn row_to_section(r: &Row<'_>) -> rusqlite::Result<Section> {
         lead_id: r.get("lead_id")?,
         created_at: r.get("created_at")?,
         archived_at: r.get("archived_at")?,
+        todo_list_id: r.get("todo_list_id")?,
     })
 }
 
@@ -366,6 +379,8 @@ pub fn get_section(db: &Db, id: &str) -> Result<Option<SectionView>, BoardError>
 /// - 名字去空白后不能空；不能跟已有部门重名
 /// - 成员逐个查「一 agent 一 section」（V9）→ 撞了报可读的错，不写任何一行
 /// - `lead_id` 不做「必须是本部门成员」的校验（v5 默认不做，见设计稿 §6.0）
+/// - ⭐ P1.1：同一个事务里顺手建一张同名、未分组的 todo 列表，
+///   并把它的 id 写到 `todo_list_id`（P3 右栏直接投影这张列表）。
 pub fn create_section(
     db: &Db,
     name: &str,
@@ -437,6 +452,14 @@ fn create_section_in(
             params![id, m, now],
         )?;
     }
+    // ⭐ P1.1：建板顺手建它那张 todo 列表（同名、未分组）——**同一个事务**。
+    //    列表建不出来 ⇒ 整个板也回滚（不留“没有列表的板” / 孤儿列表）。
+    //    ⚠️ 先插板再建列表：列表的 INSERT 挂掉时，板行已经写了（回滚真的在考）。
+    let list = todo::create_list_in(&tx, name)?;
+    tx.execute(
+        "UPDATE board_section SET todo_list_id = ?2 WHERE id = ?1",
+        params![id, list.id],
+    )?;
     tx.commit()?;
 
     Ok(SectionView {
@@ -447,6 +470,7 @@ fn create_section_in(
             lead_id: lead_id.map(str::to_string),
             created_at: now,
             archived_at: None,
+            todo_list_id: Some(list.id),
         },
         members: uniq,
     })
@@ -482,10 +506,22 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
             "已经有一个叫「{name}」的部门了"
         )));
     }
-    let n = c.execute(
+    let tx = c.unchecked_transaction()?;
+    let n = tx.execute(
         "UPDATE board_section SET name = ?2 WHERE id = ?1",
         params![id, name],
     )?;
+    // ⭐ P1.1：列表名跟着改（同事务）。两边各存一份名字 —— 只在 board 这里同步：
+    //    在 todo 模块单方面改列表名**不会**回灌到这里（P3 右栏以白板名为准）。
+    if n > 0 {
+        if let Some(lid) = sec.todo_list_id.as_deref() {
+            tx.execute(
+                "UPDATE todo_list SET name = ?2 WHERE id = ?1",
+                params![lid, name],
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(n > 0)
 }
 
@@ -496,6 +532,8 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
 /// 不删的话归档部门的成员会永久占着那个坑 —— 之后他既建不了新部门（V9 拦）、
 /// 也加不进别的部门（V9 拦），而 `list_sections` 只回未归档的，界面上根本点不到
 /// 那个部门去 `remove_member`。「归档 = 解散、人放回池子」这条生命周期就断了。
+///
+/// ⭐ P1.1：归档**不动**关联的 todo 列表 —— 列表上的条目是用户数据，不级联删。
 pub fn archive_section(db: &Db, id: &str) -> Result<bool, BoardError> {
     db.with(|c| {
         let tx = c.unchecked_transaction()?;
@@ -1182,6 +1220,8 @@ mod tests {
 
     fn mem() -> Db {
         let db = Db::open_in_memory().expect("内存库");
+        // ⭐ P1.1：建板要建 todo 列表 ⇒ 测试库也得有 todo_list 表（跟 open_db 一样先 todo 后 board）。
+        todo::migrate(&db).expect("todo 迁移");
         migrate(&db).expect("board 迁移");
         db
     }
@@ -2062,5 +2102,140 @@ mod tests {
         let c = cursor(&db, &s.section.id, "cet").unwrap();
         assert_eq!(c.last_propose_seq, 7);
         assert!(!c.updated_at.is_empty());
+    }
+
+    // ─────────── P1.1：建板顺手建 todo 列表 ───────────
+
+    #[test]
+    fn p1_1_建部门顺手建一张同名_todo_列表() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let lid = s
+            .section
+            .todo_list_id
+            .clone()
+            .expect("建板要带 todo_list_id");
+        let l = todo::list(&db, &lid)
+            .unwrap()
+            .expect("列表要在 todo_list 里");
+        assert_eq!(l.name, "开发", "同名");
+        assert_eq!(l.group_id, None, "落在未分组");
+        assert!(
+            todo::lists(&db).unwrap().iter().any(|x| x.id == lid),
+            "todo 自己的列表清单里看得到它"
+        );
+        assert_eq!(
+            get_section(&db, &s.section.id)
+                .unwrap()
+                .unwrap()
+                .section
+                .todo_list_id
+                .as_deref(),
+            Some(lid.as_str()),
+            "落库了"
+        );
+    }
+
+    #[test]
+    fn p1_1_改部门名同步改列表名() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &[]);
+        let lid = s.section.todo_list_id.clone().unwrap();
+        assert!(rename_section(&db, &s.section.id, "前端").unwrap());
+        assert_eq!(todo::list(&db, &lid).unwrap().unwrap().name, "前端");
+    }
+
+    #[test]
+    fn p1_1_列表改名失败_板名也不改() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &[]);
+        let lid = s.section.todo_list_id.clone().unwrap();
+        // 让 todo_list 的 UPDATE 必炸：考的是「板名 + 列表名同一个事务」。
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER boom BEFORE UPDATE ON todo_list \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let e = rename_section(&db, &s.section.id, "前端").unwrap_err();
+        assert!(
+            matches!(e, BoardError::Db(_)),
+            "列表改名写不进去要报错：{e}"
+        );
+        assert_eq!(
+            get_section(&db, &s.section.id)
+                .unwrap()
+                .unwrap()
+                .section
+                .name,
+            "开发",
+            "板名跟着回滚"
+        );
+        assert_eq!(todo::list(&db, &lid).unwrap().unwrap().name, "开发");
+    }
+
+    #[test]
+    fn p1_1_归档不动关联的_todo_列表() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let lid = s.section.todo_list_id.clone().unwrap();
+        assert!(archive_section(&db, &s.section.id).unwrap());
+        let l = todo::list(&db, &lid)
+            .unwrap()
+            .expect("归档只是解散部门 —— 列表（用户数据）不能跟着没");
+        assert_eq!(l.name, "开发");
+    }
+
+    #[test]
+    fn p1_1_列表建不出来_板也不留下() {
+        let db = mem();
+        // 让 todo_list 的 INSERT 必炸（触发器）：考的是「板 + 列表同一个事务」。
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON todo_list \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let e = create_section(&db, "开发", &names(&["cet"]), None).unwrap_err();
+        assert!(matches!(e, BoardError::Db(_)), "列表写不进去要报错：{e}");
+        assert!(list_sections(&db).unwrap().is_empty(), "板行回滚了");
+        let members: i64 = db
+            .with(|c| {
+                Ok(
+                    c.query_row("SELECT count(*) FROM board_section_member", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        assert_eq!(members, 0, "成员行也回滚了");
+    }
+
+    #[test]
+    fn p1_1_旧_v1_库迁到_v2_todo_list_id_为空() {
+        let db = Db::open_in_memory().unwrap();
+        todo::migrate(&db).unwrap();
+        // 只跑到 v1 的库 + 一行老朋友（P1.1 之前建的板）
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO board_section (id, name, sort_order, created_at) \
+                 VALUES ('s1', '老部门', 0, 't')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), 2);
+        let s = get_section(&db, "s1").unwrap().unwrap();
+        assert_eq!(
+            s.section.todo_list_id, None,
+            "老行不回填凭空造的列表 —— 空就是空"
+        );
     }
 }

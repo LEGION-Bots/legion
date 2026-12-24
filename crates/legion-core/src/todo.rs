@@ -27,7 +27,7 @@ use super::domain::todo::{
     TodoItemInput, TodoItemPatch, TodoList, TodoListBrief, TodoNote, TodoQuery, TodoStats,
     TodoStatus, TodoTrashBucket, TodoTree, UpdateOutcome,
 };
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
 pub const MODULE: &str = "todo";
@@ -956,14 +956,27 @@ pub fn create_group(db: &Db, name: &str) -> Result<TodoGroup, DbError> {
 /// ⚠️ `sort_order` **取同组内的最大值 + 1** —— 不能固定写 0：
 /// 那样新建的列表顺序全靠名字排，「我刚建的列表跑中间去了」。
 pub fn create_list(db: &Db, name: &str, group_id: Option<&str>) -> Result<TodoList, DbError> {
-    let next_order: i64 = db.with(|c| {
-        Ok(c.query_row(
-            "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_list
-              WHERE group_id IS ?1",
-            [group_id],
-            |r| r.get(0),
-        )?)
-    })?;
+    db.with(|c| insert_list_in(c, name, group_id))
+}
+
+/// ⭐ P1.1（`#1756`）：在**调用方的事务里**建一张未分组的列表。
+///
+/// 建白板时顺带建它那张 todo 列表（`board::create_section` 里的同一个 tx）——
+/// 所以不自己开路闭包、不开事务：失败要跟调用方的写入一起回滚。
+///
+/// ⚠️ SQL 仍然只在本模块：board 不直接 `INSERT INTO todo_list`。
+/// 不要传 `group_id`（白板的列表落在未分组）—— 现在的调用方只有那里。
+pub fn create_list_in(c: &Connection, name: &str) -> Result<TodoList, DbError> {
+    insert_list_in(c, name, None)
+}
+
+fn insert_list_in(c: &Connection, name: &str, group_id: Option<&str>) -> Result<TodoList, DbError> {
+    let next_order: i64 = c.query_row(
+        "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_list
+          WHERE group_id IS ?1",
+        [group_id],
+        |r| r.get(0),
+    )?;
     let l = TodoList {
         id: new_id(),
         name: name.to_string(),
@@ -972,14 +985,11 @@ pub fn create_list(db: &Db, name: &str, group_id: Option<&str>) -> Result<TodoLi
         created_at: now(),
         open_count: 0,
     };
-    db.with(|c| {
-        c.execute(
-            "INSERT INTO todo_list (id, name, group_id, sort_order, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![l.id, l.name, l.group_id, l.sort_order, l.created_at],
-        )?;
-        Ok(())
-    })?;
+    c.execute(
+        "INSERT INTO todo_list (id, name, group_id, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![l.id, l.name, l.group_id, l.sort_order, l.created_at],
+    )?;
     Ok(l)
 }
 
