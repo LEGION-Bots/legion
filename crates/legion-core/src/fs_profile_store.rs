@@ -884,23 +884,27 @@ fn created_date(path: &Path) -> Option<String> {
     Some(unix_to_ymd(secs))
 }
 
-/// Unix 秒 → `YYYY-MM-DD`（UTC）。
+/// Unix 秒 → `YYYY-MM-DD`（**本地时区**的日历日）。
 ///
-/// 自己算而不是拉 `chrono`：只要一个日期格式化，不值得为它加依赖。
-/// 算法是 Howard Hinnant 的 `civil_from_days`（公历，处理闰年）。
+/// ⚠️ 2026-12-24（#1767）：原来按 UTC 除 86400 取日期 —— 本地 00:00–08:00 之间
+/// 创建的伙伴目录，工牌上那行「加入」会显示成前一天。现在按本地偏移算
+/// （偏移**按那个时刻**从 `chrono::Local` 取，不拿「现在」的顶 —— DST 区不同季节不一样）。
 fn unix_to_ymd(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    // civil_from_days：把「1970-01-01 起的天数」转成年月日
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    let y = if m <= 2 { y + 1 } else { y };
+    use chrono::TimeZone;
+    let offset = chrono::Local
+        .timestamp_opt(secs as i64, 0)
+        .single()
+        .map(|dt| dt.offset().local_minus_utc())
+        .unwrap_or(0);
+    unix_to_ymd_with_offset(secs, offset)
+}
+
+/// 纯函数（偏移当参数传）—— 单测注入固定偏移验凌晨边界，不依赖跑测机器的时区。
+///
+/// 日期算法复用 [`crate::logging::civil_from_days`]（同一份算法只留一处）。
+fn unix_to_ymd_with_offset(secs: u64, offset_secs: i32) -> String {
+    let days = (secs as i64 + offset_secs as i64).div_euclid(86_400);
+    let (y, m, d) = crate::logging::civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -1869,12 +1873,54 @@ mod tests {
 
     #[test]
     fn unix_to_ymd_known_dates() {
-        // 2026-10-25 00:00:00 UTC = 1792886400
-        assert_eq!(unix_to_ymd(1_792_886_400), "2026-10-25");
+        // 固定偏移（东八区）验日期算法本身 —— 不依赖跑测机器的时区
+        const CST: i32 = 8 * 3600;
+        // 2026-10-25 00:00:00 UTC = 本地 08:00 → 2026-10-25
+        assert_eq!(unix_to_ymd_with_offset(1_792_886_400, CST), "2026-10-25");
         // 1970-01-01
-        assert_eq!(unix_to_ymd(0), "1970-01-01");
+        assert_eq!(unix_to_ymd_with_offset(0, 0), "1970-01-01");
         // 2024-02-29（闰日）
-        assert_eq!(unix_to_ymd(1_709_164_800), "2024-02-29");
+        assert_eq!(unix_to_ymd_with_offset(1_709_164_800, 0), "2024-02-29");
+    }
+
+    /// ⭐ #1767：工牌的「加入」日期走**本地日** —— 凌晨创建的目录不能显示成前一天。
+    #[test]
+    fn unix_to_ymd_uses_local_day_not_utc() {
+        const CST: i32 = 8 * 3600;
+        let secs = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .timestamp() as u64
+        };
+        // 本地 12-24 00:30 = UTC 12-23 16:30 ⇒ 12-24
+        assert_eq!(
+            unix_to_ymd_with_offset(secs("2026-12-23T16:30:00Z"), CST),
+            "2026-12-24"
+        );
+        // 本地 12-24 07:59 = UTC 12-23 23:59 ⇒ 12-24
+        assert_eq!(
+            unix_to_ymd_with_offset(secs("2026-12-23T23:59:00Z"), CST),
+            "2026-12-24"
+        );
+        // 本地 12-23 23:59 = UTC 12-23 15:59 ⇒ 12-23
+        assert_eq!(
+            unix_to_ymd_with_offset(secs("2026-12-23T15:59:00Z"), CST),
+            "2026-12-23"
+        );
+        // ⚠️ 负对照：UTC 除 86400（修之前的行为）会把前两点切成 12-23
+        assert_eq!(
+            unix_to_ymd_with_offset(secs("2026-12-23T16:30:00Z"), 0),
+            "2026-12-23"
+        );
+        // `unix_to_ymd` 本体跟着本机时区走，不给固定值 —— 只钉它与 Local 一致
+        assert_eq!(
+            unix_to_ymd(secs("2026-12-23T16:30:00Z")),
+            chrono::DateTime::parse_from_rfc3339("2026-12-23T16:30:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        );
     }
 
     #[test]
