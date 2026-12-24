@@ -39,17 +39,12 @@ struct OrgFile {
     /// 总管的 agent id。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     chief_of_staff: Option<String>,
-
-    /// 部门 → 成员。
-    #[serde(default)]
-    sections: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl From<OrgFile> for OrgChart {
     fn from(f: OrgFile) -> Self {
         Self {
             chief_of_staff: f.chief_of_staff,
-            sections: f.sections,
         }
     }
 }
@@ -58,7 +53,6 @@ impl From<&OrgChart> for OrgFile {
     fn from(c: &OrgChart) -> Self {
         Self {
             chief_of_staff: c.chief_of_staff.clone(),
-            sections: c.sections.clone(),
         }
     }
 }
@@ -188,11 +182,9 @@ mod tests {
         let (dir, f) = tmp_root();
         let s = FsOrgStore::new(&f);
 
-        let mut c = OrgChart::default();
-        c.put_member("开发", "adai");
-        c.put_member("开发", "er");
-        c.put_member("QA", "xiaoyue");
-        c.chief_of_staff = Some("adai".into());
+        let c = OrgChart {
+            chief_of_staff: Some("adai".into()),
+        };
 
         s.write(&c).unwrap();
         let back = s.read().unwrap();
@@ -204,15 +196,44 @@ mod tests {
     fn 落盘格式是人能读的_toml() {
         let (dir, f) = tmp_root();
         let s = FsOrgStore::new(&f);
-        let mut c = OrgChart::default();
-        c.put_member("开发", "adai");
-        c.chief_of_staff = Some("adai".into());
+        let c = OrgChart {
+            chief_of_staff: Some("adai".into()),
+        };
         s.write(&c).unwrap();
 
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.contains("chief_of_staff"), "实际：{text}");
-        assert!(text.contains("[sections]"), "实际：{text}");
-        assert!(text.contains("开发"), "实际：{text}");
+        assert!(
+            !text.contains("[sections]"),
+            "[sections] 已退役，写回不该再写它：{text}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// V11：手改 `org.toml` 里写一个 `[sections]` —— **不再被任何地方读到**。
+    ///
+    /// 旧文件还在磁盘上（用户手写的）时：能正常读（不报错）、总管还是那个总管，
+    /// **老板子里的部门已经搬进 DB 了**（`legion_core::board`）。
+    #[test]
+    fn v11_手写的_sections_不再被读到_也不报错() {
+        let (dir, f) = tmp_root();
+        let s = FsOrgStore::new(&f);
+        std::fs::write(
+            &f,
+            "chief_of_staff = \"adai\"\n\n[sections]\n\"开发\" = [\"adai\", \"er\"]\n",
+        )
+        .unwrap();
+
+        let c = s.read().expect("带 [sections] 的旧文件照样能读，不报错");
+        assert_eq!(c.chief_of_staff.as_deref(), Some("adai"));
+
+        // 再写回去：文件里不再有 [sections]
+        s.write(&c).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            !text.contains("[sections]"),
+            "写回之后 [sections] 没了：{text}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -13,11 +13,14 @@
 //! ```text
 //! ~/.legion/org.toml
 //!   chief_of_staff = "adai"        ← 谁是总管（全局唯一）
-//!
-//!   [sections]                     ← 部门 → 成员（一个 agent 只能在一个部门）
-//!   开发 = ["adai", "er"]
-//!   QA   = ["xiaoyue"]
 //! ```
+//!
+//! ## ⚠️ 2026-12-24：`[sections]` 退役了（#1746 部门白板）
+//!
+//! 原来这里还有一张 `[sections]`（部门 → 成员）。它**搬进了 `legion.db`**
+//! （`board_section` / `board_section_member`，见 [`crate::board`]）——
+//! 名字当 key、没有 id 的那一套会一改名就让帖子全成孤儿。
+//! 现在 `org.toml` **只留 `chief_of_staff`**。
 //!
 //! ## ⭐ 为什么**不**放在 `legion.toml`
 //!
@@ -42,8 +45,6 @@
 //!
 //! ⇒ **扁平化的合租房**：一群人住一栋楼，各自有房间（profile），公共区是合租的。
 //! 部门是墙上贴的标签，**不构成层级**。
-
-use std::collections::BTreeMap;
 
 /// 「谁是总管」的查询结果 —— **三态，不是一个 `Option<String>`**（#1102）。
 ///
@@ -113,13 +114,12 @@ impl ChiefLookup {
     }
 }
 
-/// 一张**分工图** —— 谁在哪个部门、谁是总管。
+/// 一张**分工图** —— 目前只有一样东西：谁是总管。
 ///
-/// ## ⚠️ 为什么 `sections` 用 `BTreeMap` 而不是 `HashMap`
-///
-/// 同 `sensing` 那条：**顺序必须稳定**。这张图会被渲染进 agent 的 HUD，
-/// 而 prompt caching 是**前缀匹配** —— 每次遍历顺序不同会让整块感知每轮都变，
-/// 那**比不注入还糟**。`BTreeMap` 按 key 排序，天然稳定。
+/// ⚠️ 2026-12-24：原来的 `sections`（部门 → 成员）**退役**了（#1746）。
+/// 部门进了 `legion.db`（[`crate::board`]），`org.toml` 只留 `chief_of_staff`。
+/// 为什么搬：名字当 key、没有 id，帖子只能存名字 ⇒ 一改名全表孤儿；
+/// 而且 `org.toml` 是用户可手改的文件，SQLite 管不到它。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrgChart {
     /// 总管的 agent id —— `None` = **没有总管**（默认状态）。
@@ -142,44 +142,9 @@ pub struct OrgChart {
     ///
     /// ⚠️ 别读到旧判据就把自动指定删掉 —— 消费方在 `legion-mail` 那边。
     pub chief_of_staff: Option<String>,
-
-    /// 部门 → 成员 id 列表。
-    ///
-    /// ⚠️ **成员列表的顺序由调用方保证（按 id 排序）**，见 [`Self::section_of`]
-    /// 和 `OrgStore` 的写入路径。
-    pub sections: BTreeMap<String, Vec<String>>,
 }
 
 impl OrgChart {
-    /// 这个 agent 在哪个部门（**反向查找**）。
-    ///
-    /// ## ⚠️ 一个 agent 只能在一个部门
-    ///
-    /// 磁盘上的数据**可能**违反这条（手改 `org.toml`、或者写了一半崩了）。
-    /// 这时候取**第一个**（`BTreeMap` 按部门名排序 ⇒ 结果确定，不是随机的），
-    /// 并**留痕**给上层。
-    ///
-    /// 不 panic、不报错 —— 读配置失败不该让 agent 起不来。
-    /// 但**必须让调用方知道数据有问题**，否则就是静默吞掉。
-    pub fn section_of(&self, agent_id: &str) -> Option<&str> {
-        let mut found: Option<&str> = None;
-        for (name, members) in &self.sections {
-            if members.iter().any(|m| m == agent_id) {
-                if found.is_some() {
-                    // ⚠️ 违反「一个 agent 只能在一个部门」⇒ 留痕，取第一个
-                    tracing::warn!(
-                        target: "legion::org",
-                        agent = %agent_id,
-                        "这个 agent 出现在多个部门里 —— 数据违反「一人一部」约定，取按名字排序的第一个"
-                    );
-                } else {
-                    found = Some(name.as_str());
-                }
-            }
-        }
-        found
-    }
-
     /// ⭐ **谁是总管** —— 唯一的查询入口，返回三态（#1102 / #1203）。
     ///
     /// | 输入 | 输出 | 谁用 |
@@ -247,22 +212,20 @@ impl OrgChart {
         Ok(())
     }
 
-    /// ⭐ **这个人没了** —— 从所有部门里摘掉，**如果是总管就顺手清空**。
+    /// ⭐ **这个人没了** —— 如果是总管就顺手清空。
     ///
-    /// ## ⚠️ 为什么这两件事要在一个方法里
+    /// ## ⚠️ 为什么清总管要跟着「人没了」这个事件
     ///
-    /// 删 agent 的调用方（壳 / 将来的 CLI）很容易只记得摘部门、忘了清总管，
+    /// 删 agent 的调用方（壳 / 将来的 CLI）很容易忘了清总管，
     /// 结果 `org.toml` 里留一个指向死人的 `chief_of_staff` —— 读回来是
     /// [`ChiefLookup::Stale`]，而那时**已经没有任何人负责收尾了**。
     ///
-    /// ⇒ 把「人没了」当成一个**事件**处理，而不是让调用方记得调两个方法。
+    /// （部门成员不在这里 —— 部门已经搬进 DB，见 [`crate::board`]。）
     ///
     /// ## 返回值
     ///
     /// 是否**顺手清掉了总管** —— 壳拿它写 log（「删的这个人是总管，总管位已空」）。
     pub fn forget_agent(&mut self, agent_id: &str) -> bool {
-        self.remove_member(agent_id);
-
         if self.chief_of_staff.as_deref() == Some(agent_id) {
             self.chief_of_staff = None;
             return true;
@@ -270,33 +233,11 @@ impl OrgChart {
         false
     }
 
-    /// 整个组织是不是空的（没有任何部门、也没有总管）。
+    /// 整个组织是不是空的（没有总管）。
     ///
     /// ⚠️ 空组织是**正常状态**（刚装的 legion、单 agent），不是错误。
     pub fn is_empty(&self) -> bool {
-        self.chief_of_staff.is_none() && self.sections.is_empty()
-    }
-
-    /// 把某个 agent 从所有部门里摘掉（换部门 / 移除成员时用）。
-    ///
-    /// ⚠️ 这是**保证「一人一部」的唯一入口** —— 先摘干净再插新的，
-    /// 就不会出现「同时属于两个部门」。
-    pub fn remove_member(&mut self, agent_id: &str) {
-        for members in self.sections.values_mut() {
-            members.retain(|m| m != agent_id);
-        }
-        // 摘空了的部门保留还是删掉？
-        // ⚠️ **保留** —— 空的部门也是组织的一部分（「我们有个 QA 组，现在没人」），
-        // 删掉会让用户辛苦建的部门莫名消失。
-    }
-
-    /// 把某个 agent 放进指定部门（**会先把它从别的部门摘掉**）。
-    pub fn put_member(&mut self, section: &str, agent_id: &str) {
-        self.remove_member(agent_id);
-        let members = self.sections.entry(section.to_string()).or_default();
-        members.push(agent_id.to_string());
-        // ⚠️ 成员按 id 排序 —— 保证渲染顺序稳定（prompt cache）
-        members.sort();
+        self.chief_of_staff.is_none()
     }
 }
 
@@ -305,20 +246,9 @@ mod tests {
     use super::*;
 
     fn chart() -> OrgChart {
-        let mut c = OrgChart::default();
-        c.put_member("开发", "adai");
-        c.put_member("开发", "er");
-        c.put_member("QA", "xiaoyue");
-        c.chief_of_staff = Some("adai".into());
-        c
-    }
-
-    #[test]
-    fn section_of_能反查到部门() {
-        let c = chart();
-        assert_eq!(c.section_of("adai"), Some("开发"));
-        assert_eq!(c.section_of("xiaoyue"), Some("QA"));
-        assert_eq!(c.section_of("不存在"), None);
+        OrgChart {
+            chief_of_staff: Some("adai".into()),
+        }
     }
 
     #[test]
@@ -329,50 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn put_member_会把_agent_从原部门摘掉_保证一人一部() {
-        let mut c = chart();
-        assert_eq!(c.section_of("adai"), Some("开发"));
-        c.put_member("QA", "adai");
-        assert_eq!(c.section_of("adai"), Some("QA"), "换部门后只在新部门");
-        // 原部门里不该还有它
-        assert!(!c.sections["开发"].contains(&"adai".to_string()));
-    }
-
-    #[test]
-    fn put_member_成员按_id_排序_渲染顺序稳定() {
-        let mut c = OrgChart::default();
-        c.put_member("开发", "zzz");
-        c.put_member("开发", "aaa");
-        c.put_member("开发", "mmm");
-        assert_eq!(c.sections["开发"], vec!["aaa", "mmm", "zzz"]);
-    }
-
-    #[test]
-    fn remove_member_摘空部门_但部门本身保留() {
-        let mut c = chart();
-        c.remove_member("xiaoyue");
-        assert!(c.sections.contains_key("QA"), "空部门要留着（用户建的）");
-        assert!(c.sections["QA"].is_empty());
-    }
-
-    #[test]
-    fn 一人出现在两个部门时取排序第一个_不_panic() {
-        // 磁盘上的脏数据（手改 org.toml）
-        let mut c = OrgChart::default();
-        c.sections.insert("B部门".into(), vec!["adai".into()]);
-        c.sections.insert("A部门".into(), vec!["adai".into()]);
-        // BTreeMap 按 key 排 ⇒ A部门 在前 ⇒ 取它（结果确定，不是随机的）
-        assert_eq!(c.section_of("adai"), Some("A部门"));
-    }
-
-    #[test]
-    fn sections_遍历顺序稳定_btree_map_按名字排() {
-        let mut c = OrgChart::default();
-        c.put_member("Z", "z1");
-        c.put_member("A", "a1");
-        c.put_member("M", "m1");
-        let names: Vec<&String> = c.sections.keys().collect();
-        assert_eq!(names, vec!["A", "M", "Z"]);
+    fn 有总管就不是空组织() {
+        let c = chart();
+        assert!(!c.is_empty());
     }
 
     // ===== #1102：总管的真相源 getter =====
@@ -477,7 +366,6 @@ mod tests {
             ChiefLookup::Vacant,
             "不能留一个指向死人的 id"
         );
-        assert_eq!(c.section_of("adai"), None, "部门里也得摘掉");
     }
 
     #[test]
@@ -491,6 +379,5 @@ mod tests {
             Some("adai"),
             "删同事不该把总管撸了"
         );
-        assert_eq!(c.section_of("er"), None);
     }
 }

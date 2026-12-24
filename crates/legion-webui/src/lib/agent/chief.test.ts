@@ -23,17 +23,14 @@ import {
 } from "./chief.svelte";
 
 const withChief = (id: string): OrgView => ({
-  sections: {},
   chief: { kind: "chief", id },
   path: "~/.legion/org.toml",
 });
 const vacant: OrgView = {
-  sections: {},
   chief: { kind: "vacant" },
   path: "~/.legion/org.toml",
 };
 const withStale = (id: string): OrgView => ({
-  sections: {},
   chief: { kind: "stale", id },
   path: "~/.legion/org.toml",
 });

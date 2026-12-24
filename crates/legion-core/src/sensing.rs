@@ -2130,7 +2130,8 @@ pub struct PeerEntry {
     pub id: String,
     /// 显示名（昵称，**随便改**）
     pub name: String,
-    /// **部门** —— 它在哪个组（`~/.legion/org.toml` 的 `[sections]`）。
+    /// **部门** —— 它在哪个组（`legion.db` 的 `board_section` / `board_section_member`；
+    /// 2026-12-24 之前是 `~/.legion/org.toml` 的 `[sections]`，已退役，#1746）。
     ///
     /// ⚠️ `None` = **没有被分到任何部门**（默认状态，不是错误）。
     /// 别回填成「未分组」之类的假值 —— 那是 UI 的词，不是数据。

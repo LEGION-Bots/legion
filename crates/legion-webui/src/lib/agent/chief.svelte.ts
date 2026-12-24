@@ -119,7 +119,7 @@ export function memoryChiefStorage(
     if (chief === null) c = { kind: "vacant" };
     else if (known.has(chief)) c = { kind: "chief", id: chief };
     else c = { kind: "stale", id: chief };
-    return { sections: {}, chief: c, path: "~/.legion/org.toml" };
+    return { chief: c, path: "~/.legion/org.toml" };
   };
 
   return {

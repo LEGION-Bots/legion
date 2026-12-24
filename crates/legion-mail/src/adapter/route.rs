@@ -128,7 +128,6 @@ mod tests {
     fn org_with(chief: Option<&str>) -> OrgChart {
         OrgChart {
             chief_of_staff: chief.map(|s| s.to_string()),
-            sections: Default::default(),
         }
     }
 

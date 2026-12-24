@@ -1,4 +1,7 @@
-//! **组织关系（总管 / 部门）的 IPC 转发**（#1102）。
+//! **组织关系（总管）的 IPC 转发**（#1102）。
+//!
+//! ⚠️ 2026-12-24：部门（`sections`）**已退役**（#1746）—— 它在 `legion.db` 的
+//! board 表里，前端读白板的 `board_*` 命令。这里只剩「谁是总管」。
 //!
 //! ══════════════════════════════════════════════════════════════
 //! 这个文件在做的事：**翻译 + 编排**
@@ -37,8 +40,6 @@
 //!
 //! ⚠️ 特别注意：`org.toml` 是**用户可能手改的文件**，缓存连 invalidation
 //! 的钩子都找不到（没有 watcher）—— 那就更不该缓存。
-
-use std::collections::BTreeMap;
 
 use legion_core::fs_org_store::FsOrgStore;
 use legion_core::fs_profile_store::FsProfileStore;
@@ -83,17 +84,12 @@ impl From<ChiefLookup> for ChiefView {
 /// 一次 `org_get` 的完整回执。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OrgView {
-    /// 部门 → 成员 id。
-    ///
-    /// ⚠️ `BTreeMap` 出去是有序的（按部门名），前端**不用再排**。
-    pub sections: BTreeMap<String, Vec<String>>,
-
     /// 谁是总管（三态）。
     pub chief: ChiefView,
 
     /// `org.toml` 在磁盘哪儿 —— 给界面显示「配置存在哪」。
     ///
-    /// ⚠️ 文件可能**还不存在**（从没设过总管 / 部门），这时仍然给出路径
+    /// ⚠️ 文件可能**还不存在**（从没设过总管），这时仍然给出路径
     /// （用户点「打开配置目录」时目录得先建出来）。
     pub path: String,
 }
@@ -151,7 +147,6 @@ fn view_of(chart: OrgChart, agent_ids: &[String]) -> OrgView {
     let chief = chart.resolve_chief(|id| agent_ids.iter().any(|a| a == id));
 
     OrgView {
-        sections: chart.sections,
         chief: chief.into(),
         path: legion_core::default_org_toml_path().display().to_string(),
     }
@@ -335,7 +330,6 @@ mod tests {
 
         let chart = OrgChart {
             chief_of_staff: Some("er".into()),
-            ..Default::default()
         };
         assert!(matches!(
             view_of(chart, &ids).chief,
@@ -344,7 +338,6 @@ mod tests {
 
         let chart = OrgChart {
             chief_of_staff: Some("查无此人".into()),
-            ..Default::default()
         };
         assert!(
             matches!(view_of(chart, &ids).chief, ChiefView::Stale { .. }),
@@ -361,7 +354,6 @@ mod tests {
         let ids = vec!["er".to_string()];
         let chart = OrgChart {
             chief_of_staff: Some("e".into()), // er 的前缀
-            ..Default::default()
         };
         assert!(
             matches!(view_of(chart, &ids).chief, ChiefView::Stale { .. }),

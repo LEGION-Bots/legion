@@ -185,6 +185,15 @@ pub mod attachment_store;
 /// 见 [`domain::todo`]（类型 + 纯函数）与本模块（SQL）。
 pub mod todo;
 
+/// ⭐ **部门白板（section board）**（#1746 / #1747）—— 一个 section 一块帖子板。
+///
+/// 四种帖子：`charter` / `notice` / `propose` / `reply`（同表不同 kind）。
+/// 类型在 [`domain::board`]，SQL 在本模块。
+///
+/// 判据（煊 2026-12-24）：**不是群聊、不是 todo、不是 issue**；
+/// 板不叫醒人（只有 urgent notice 和 @ 两个例外，都在上层）。
+pub mod board;
+
 /// ⭐ 快捷键配置的持久化（`~/.legion/hotkeys.json`）。
 ///
 /// 跟 `todo` 一样：**业务判断住 core，壳只转发**。

@@ -2601,6 +2601,8 @@ mod single_instance;
 /// ⭐ `/` 技能补全面板的 IPC（#4 阶段 2）—— 数据源跟感知块同一份。
 mod skill_cmds;
 // ⭐ 「设置 → 开源许可」的数据源（#1587）—— 读 resource 里的 THIRD-PARTY-NOTICES.md
+/// ⭐ 部门白板（#1746 / #1747）的 IPC 转发 —— 只转发，业务在 `legion_core::board`。
+mod board_cmds;
 mod license_cmds;
 mod todo_cmds;
 /// ⭐ 系统托盘（2026-12-12：关窗=隐藏、左键显示、菜单退出）—— 见文件头三条判据。
@@ -4009,6 +4011,20 @@ fn main() {
             // ⭐ 组织关系（#1102）—— 「谁是总管」的真相源出口 + 设/清总管
             org_cmds::org_get,
             org_cmds::org_set_chief,
+            // ⭐ 部门白板（#1746 / #1747）—— 一个 section 一块帖子板
+            //    （部门已经从 org.toml 搬进 DB；org_get 不再读它）
+            board_cmds::board_list_sections,
+            board_cmds::board_create_section,
+            board_cmds::board_rename_section,
+            board_cmds::board_archive_section,
+            board_cmds::board_add_member,
+            board_cmds::board_remove_member,
+            board_cmds::board_set_lead,
+            board_cmds::board_get_board,
+            board_cmds::board_read_post,
+            board_cmds::board_create_post,
+            board_cmds::board_reply,
+            board_cmds::board_decide,
             update_agent_nickname,
             update_agent_avatar,
             // ⭐ 音色偏好可改（#1510）—— 工牌男女 Toggle，人定，agent 工具侧碰不到
