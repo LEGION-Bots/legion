@@ -353,9 +353,7 @@ pub fn list_sections(db: &Db) -> Result<Vec<SectionView>, BoardError> {
 }
 
 fn list_sections_in(c: &Connection) -> Result<Vec<SectionView>, BoardError> {
-    let mut stmt = c.prepare(
-        "SELECT * FROM board_section ORDER BY sort_order, created_at, id",
-    )?;
+    let mut stmt = c.prepare("SELECT * FROM board_section ORDER BY sort_order, created_at, id")?;
     let rows = stmt
         .query_map([], row_to_section)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -554,8 +552,8 @@ fn update_section_in(
     if name.is_empty() {
         return Err(BoardError::Invalid("部门名不能为空".into()));
     }
-    let sec = section_in(c, id)?
-        .ok_or_else(|| BoardError::NotFound(format!("部门不存在：{id}")))?;
+    let sec =
+        section_in(c, id)?.ok_or_else(|| BoardError::NotFound(format!("部门不存在：{id}")))?;
 
     let dup: Option<i64> = c
         .query_row(
@@ -657,7 +655,9 @@ pub fn delete_section(db: &Db, id: &str) -> Result<bool, BoardError> {
     db.with(|c| {
         let tx = c.unchecked_transaction()?;
         let exists: Option<i64> = tx
-            .query_row("SELECT 1 FROM board_section WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT 1 FROM board_section WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Ok(false);
@@ -668,7 +668,10 @@ pub fn delete_section(db: &Db, id: &str) -> Result<bool, BoardError> {
         )?;
         tx.execute("DELETE FROM board_post WHERE section_id = ?1", [id])?;
         tx.execute("DELETE FROM board_read WHERE section_id = ?1", [id])?;
-        tx.execute("DELETE FROM board_section_member WHERE section_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM board_section_member WHERE section_id = ?1",
+            [id],
+        )?;
         tx.execute("DELETE FROM board_section WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(true)
@@ -1172,7 +1175,28 @@ pub fn reply(
 
 // ─────────────────────── 拍板（state 迁移）───────────────────────
 
-/// 给一条 propose 拍板：`accepted` / `rejected` / `withdrawn`。/// 给一条 propose 拍板：`accepted` / `rejected` / `withdrawn`。
+/// 拍板一条 propose 的输入：`state` + 文本 + 谁拍的 + 回复标签。
+///
+/// ## 为什么打成一个结构体，而不是继续摊参数
+///
+/// `outcome` / `reason` / `decided_by` / `label` 全是 `&str` —— **位置传反了编译器一声不响**
+/// （同 `processes::ProcessMeta` 那条理由）；加上 `label` 之后 `decide()` 就是 8 个参数，
+/// clippy `too_many_arguments` 直接红 —— 而它在这里是说对了：这五个字段本来就是一组
+/// （「这一次拍板是什么」），打包之后每个字段有名字，传不反。
+pub struct Decision<'a> {
+    /// `accepted` / `rejected` / `withdrawn`（`open` 会被拒）
+    pub state: PostState,
+    /// accepted 的产出文本（自由文本，可空；只有 accepted 才能带）
+    pub outcome: Option<&'a str>,
+    /// rejected 必带（非空）；withdrawn 可空
+    pub reason: Option<&'a str>,
+    /// 谁拍的：`agent:<id>` ⇒ 回复作者是 agent，其余 ⇒ user
+    pub decided_by: &'a str,
+    /// 拍板回复的前缀标签（i18n：界面传 采纳 / 驳回 / 撤回；agent 工具传中文常量），不能空
+    pub label: &'a str,
+}
+
+/// 给一条 propose 拍板：`accepted` / `rejected` / `withdrawn`。
 ///
 /// 判据（P5，煊 2026-12-24 定）：
 ///
@@ -1205,17 +1229,9 @@ pub fn decide(
     db: &Db,
     section_id: &str,
     post_id: &str,
-    state: PostState,
-    outcome: Option<&str>,
-    reason: Option<&str>,
-    decided_by: &str,
-    label: &str,
+    d: Decision<'_>,
 ) -> Result<BoardPost, BoardError> {
-    db.with(|c| {
-        Ok::<_, DbError>(decide_in(
-            c, section_id, post_id, state, outcome, reason, decided_by, label,
-        ))
-    })?
+    db.with(|c| Ok::<_, DbError>(decide_in(c, section_id, post_id, d)))?
 }
 
 /// `decided_by` → 回复的作者：`agent:<id>` ⇒ agent，其余 ⇒ user。
@@ -1230,12 +1246,15 @@ fn decide_in(
     c: &Connection,
     section_id: &str,
     post_id: &str,
-    state: PostState,
-    outcome: Option<&str>,
-    reason: Option<&str>,
-    decided_by: &str,
-    label: &str,
+    d: Decision<'_>,
 ) -> Result<BoardPost, BoardError> {
+    let Decision {
+        state,
+        outcome,
+        reason,
+        decided_by,
+        label,
+    } = d;
     let mut post: BoardPost = post_in_section(c, section_id, post_id)?
         .ok_or_else(|| BoardError::NotFound(format!("这条 propose 不在本部门里：{post_id}")))?;
 
@@ -1877,11 +1896,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            None,
-            None,
-            "user",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: None,
+                reason: None,
+                decided_by: "user",
+                label: "采纳",
+            },
         )
         .unwrap();
         assert_eq!(got.state, PostState::Accepted);
@@ -1949,11 +1970,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            Some("随便写写"),
-            None,
-            "user",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: Some("随便写写"),
+                reason: None,
+                decided_by: "user",
+                label: "采纳",
+            },
         )
         .unwrap();
         assert_eq!(got.state, PostState::Accepted);
@@ -1986,11 +2009,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Accepted,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap();
         assert!(got.outcome.is_none());
@@ -2019,11 +2044,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Accepted,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         );
         assert!(e.is_err(), "触发器该把这一笔打回");
         let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
@@ -2142,24 +2169,39 @@ mod tests {
     fn delete_propose_硬删连回复_待办留着不动() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        let p = create_post(&db, &propose_input(&s.section.id, "要删的提议"), &agent("cet")).unwrap();
-        let other = create_post(&db, &propose_input(&s.section.id, "留着的提议"), &agent("cet")).unwrap();
+        let p = create_post(
+            &db,
+            &propose_input(&s.section.id, "要删的提议"),
+            &agent("cet"),
+        )
+        .unwrap();
+        let other = create_post(
+            &db,
+            &propose_input(&s.section.id, "留着的提议"),
+            &agent("cet"),
+        )
+        .unwrap();
         // 先采纳一条（自动建待办 + 拍板回复），另一条回一句
         decide(
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            None,
-            None,
-            "user",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: None,
+                reason: None,
+                decided_by: "user",
+                label: "采纳",
+            },
         )
         .unwrap();
         reply(&db, &s.section.id, &other.id, "一句回复", &user()).unwrap();
 
         assert!(delete_propose(&db, &s.section.id, &p.id).unwrap());
-        assert!(post(&db, &s.section.id, &p.id).unwrap().is_none(), "propose 行没了");
+        assert!(
+            post(&db, &s.section.id, &p.id).unwrap().is_none(),
+            "propose 行没了"
+        );
         let posts: i64 = db
             .with(|c| {
                 let n: i64 = c.query_row(
@@ -2178,8 +2220,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(todos, 1, "已采纳自动建的待办不动");
-        assert!(read_post(&db, &s.section.id, &other.id).unwrap().unwrap().replies.len() == 1);
-        assert!(!delete_propose(&db, &s.section.id, &p.id).unwrap(), "再删返回 false");
+        assert!(
+            read_post(&db, &s.section.id, &other.id)
+                .unwrap()
+                .unwrap()
+                .replies
+                .len()
+                == 1
+        );
+        assert!(
+            !delete_propose(&db, &s.section.id, &p.id).unwrap(),
+            "再删返回 false"
+        );
         // 只删提议
         let c = create_post(&db, &charter_input(&s.section.id, "目标", "正文"), &user()).unwrap();
         assert!(matches!(
@@ -2198,11 +2250,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Rejected,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Rejected,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
@@ -2210,11 +2264,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Rejected,
-            None,
-            Some("太贵"),
-            "user",
-            "驳回",
+            Decision {
+                state: PostState::Rejected,
+                outcome: None,
+                reason: Some("太贵"),
+                decided_by: "user",
+                label: "驳回",
+            },
         )
         .unwrap();
         assert_eq!(got.state, PostState::Rejected);
@@ -2234,11 +2290,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Rejected,
-            Some("随便写写"),
-            Some("太贵"),
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Rejected,
+                outcome: Some("随便写写"),
+                reason: Some("太贵"),
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(
@@ -2258,11 +2316,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Accepted,
-            Some("issue:tachikoma-big-family/legion#1746"),
-            None,
-            "user",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: Some("issue:tachikoma-big-family/legion#1746"),
+                reason: None,
+                decided_by: "user",
+                label: "采纳",
+            },
         )
         .unwrap();
 
@@ -2270,11 +2330,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Rejected,
-            None,
-            Some("又变卦了"),
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Rejected,
+                outcome: None,
+                reason: Some("又变卦了"),
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(
@@ -2301,11 +2363,13 @@ mod tests {
             &db,
             &s.section.id,
             &c.id,
-            PostState::Rejected,
-            None,
-            Some("x"),
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Rejected,
+                outcome: None,
+                reason: Some("x"),
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
@@ -2315,11 +2379,13 @@ mod tests {
             &db,
             &s.section.id,
             &p.id,
-            PostState::Open,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Open,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
@@ -2333,11 +2399,13 @@ mod tests {
             &db,
             &s.section.id,
             "没有这条",
-            PostState::Withdrawn,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Withdrawn,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(matches!(e, BoardError::NotFound(_)));
@@ -2359,11 +2427,13 @@ mod tests {
             &db,
             &a.section.id,
             &pb.id,
-            PostState::Withdrawn,
-            None,
-            None,
-                "标签",
-            "标签",
+            Decision {
+                state: PostState::Withdrawn,
+                outcome: None,
+                reason: None,
+                decided_by: "标签",
+                label: "标签",
+            },
         )
         .unwrap_err();
         assert!(
@@ -2753,24 +2823,37 @@ mod tests {
             &db,
             &a.section.id,
             &p.id,
-            PostState::Accepted,
-            None,
-            None,
-            "user",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: None,
+                reason: None,
+                decided_by: "user",
+                label: "采纳",
+            },
         )
         .unwrap();
         advance_propose_cursor(&db, &a.section.id, "cet", 1).unwrap();
-        let qa_post = create_post(&db, &propose_input(&b.section.id, "QA 的事"), &agent("xiaoyue")).unwrap();
+        let qa_post = create_post(
+            &db,
+            &propose_input(&b.section.id, "QA 的事"),
+            &agent("xiaoyue"),
+        )
+        .unwrap();
 
         assert!(delete_section(&db, &a.section.id).unwrap());
-        assert!(!delete_section(&db, &a.section.id).unwrap(), "再删返回 false");
+        assert!(
+            !delete_section(&db, &a.section.id).unwrap(),
+            "再删返回 false"
+        );
         assert!(!delete_section(&db, "没这个部门").unwrap());
 
         assert_eq!(list_sections(&db).unwrap().len(), 1, "侧栏只剩 QA");
         assert_eq!(list_sections(&db).unwrap()[0].section.id, b.section.id);
         assert!(get_section(&db, &a.section.id).unwrap().is_none());
-        assert!(matches!(board(&db, &a.section.id), Err(BoardError::NotFound(_))));
+        assert!(matches!(
+            board(&db, &a.section.id),
+            Err(BoardError::NotFound(_))
+        ));
         assert!(matches!(
             create_post(&db, &propose_input(&a.section.id, "x"), &agent("cet")),
             Err(BoardError::NotFound(_))
@@ -2792,20 +2875,36 @@ mod tests {
                 ))
             })
             .unwrap();
-        assert_eq!(rows, (0, 0, 0, 0), "帖子（含回复）/ 成员 / 水位 / 部门行全没");
+        assert_eq!(
+            rows,
+            (0, 0, 0, 0),
+            "帖子（含回复）/ 成员 / 水位 / 部门行全没"
+        );
         assert!(!agent_sections(&db).unwrap().contains_key("cet"));
 
         // todo 列表 + 条目不动
         let lid = a.section.todo_list_id.clone().unwrap();
-        assert!(todo::list(&db, &lid).unwrap().is_some(), "关联的 todo 列表不动");
+        assert!(
+            todo::list(&db, &lid).unwrap().is_some(),
+            "关联的 todo 列表不动"
+        );
         let todos: i64 = db
-            .with(|c| Ok::<_, DbError>(c.query_row("SELECT COUNT(*) FROM todo_item", [], |r| r.get(0))?))
+            .with(|c| {
+                Ok::<_, DbError>(c.query_row("SELECT COUNT(*) FROM todo_item", [], |r| r.get(0))?)
+            })
             .unwrap();
         assert_eq!(todos, 1, "已采纳自动建的待办不动");
 
         // 别的部门不受影响
         assert!(post(&db, &b.section.id, &qa_post.id).unwrap().is_some());
-        assert_eq!(read_post(&db, &b.section.id, &qa_post.id).unwrap().unwrap().replies.len(), 0);
+        assert_eq!(
+            read_post(&db, &b.section.id, &qa_post.id)
+                .unwrap()
+                .unwrap()
+                .replies
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -2816,7 +2915,8 @@ mod tests {
         assert!(!agent_sections(&db).unwrap().contains_key("cet"));
 
         // 之前被占住的 agent 现在能进新部门
-        let s2 = create_section(&db, "新开发", &names(&["cet"]), None).expect("删部门后 cet 放回池子");
+        let s2 =
+            create_section(&db, "新开发", &names(&["cet"]), None).expect("删部门后 cet 放回池子");
         assert_eq!(s2.members, vec!["cet".to_string()]);
         let s3 = mk_section(&db, "QA", &["er"]);
         assert_eq!(s3.members, vec!["er".to_string()]);
@@ -2846,7 +2946,12 @@ mod tests {
         // 移除非领队 ⇒ 领队不动
         assert!(remove_member(&db, &s.section.id, "er").unwrap());
         assert_eq!(
-            get_section(&db, &s.section.id).unwrap().unwrap().section.lead_id.as_deref(),
+            get_section(&db, &s.section.id)
+                .unwrap()
+                .unwrap()
+                .section
+                .lead_id
+                .as_deref(),
             Some("cet")
         );
         // 移除领队 ⇒ 同事务清 lead_id，不留悬空
@@ -2867,7 +2972,14 @@ mod tests {
         set_lead(&db, &a.section.id, Some("cet")).unwrap();
         mk_section(&db, "QA", &["xiaoyue"]);
 
-        let got = update_section(&db, &a.section.id, "新开发", &names(&["er", "cet"]), Some("er")).unwrap();
+        let got = update_section(
+            &db,
+            &a.section.id,
+            "新开发",
+            &names(&["er", "cet"]),
+            Some("er"),
+        )
+        .unwrap();
         assert_eq!(got.section.name, "新开发");
         assert_eq!(got.section.lead_id.as_deref(), Some("er"));
         assert_eq!(got.members, vec!["cet".to_string(), "er".to_string()]);
@@ -2884,7 +2996,8 @@ mod tests {
         assert_eq!(back.members, vec!["cet".to_string(), "er".to_string()]);
 
         // 领队不在成员里 ⇒ 拒
-        let e = update_section(&db, &a.section.id, "新开发", &names(&["cet"]), Some("er")).unwrap_err();
+        let e =
+            update_section(&db, &a.section.id, "新开发", &names(&["cet"]), Some("er")).unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
 
         // 清领队 + 减成员
@@ -2912,12 +3025,39 @@ mod tests {
         let s = mk_section(&db, "开发", &["cet", "er"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
         // 标签空 ⇒ 拒
-        let e = decide(&db, &s.section.id, &p.id, PostState::Withdrawn, None, None, "user", "   ").unwrap_err();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            Decision {
+                state: PostState::Withdrawn,
+                outcome: None,
+                reason: None,
+                decided_by: "user",
+                label: "   ",
+            },
+        )
+        .unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
-        assert_eq!(post(&db, &s.section.id, &p.id).unwrap().unwrap().state, PostState::Open);
+        assert_eq!(
+            post(&db, &s.section.id, &p.id).unwrap().unwrap().state,
+            PostState::Open
+        );
 
         // agent 拍板 ⇒ 回复作者是那个 agent；撤回理由可空
-        decide(&db, &s.section.id, &p.id, PostState::Withdrawn, None, None, "agent:er", "撤回").unwrap();
+        decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            Decision {
+                state: PostState::Withdrawn,
+                outcome: None,
+                reason: None,
+                decided_by: "agent:er",
+                label: "撤回",
+            },
+        )
+        .unwrap();
         let th = read_post(&db, &s.section.id, &p.id).unwrap().unwrap();
         assert_eq!(th.replies.len(), 1);
         assert_eq!(th.replies[0].body, "[撤回]");
@@ -2926,8 +3066,25 @@ mod tests {
         assert_eq!(th.post.decided_by.as_deref(), Some("agent:er"));
 
         // 撤回带理由 ⇒ [撤回]理由
-        let p2 = create_post(&db, &propose_input(&s.section.id, "再提一条"), &agent("cet")).unwrap();
-        decide(&db, &s.section.id, &p2.id, PostState::Withdrawn, None, Some("不做了"), "user", "撤回").unwrap();
+        let p2 = create_post(
+            &db,
+            &propose_input(&s.section.id, "再提一条"),
+            &agent("cet"),
+        )
+        .unwrap();
+        decide(
+            &db,
+            &s.section.id,
+            &p2.id,
+            Decision {
+                state: PostState::Withdrawn,
+                outcome: None,
+                reason: Some("不做了"),
+                decided_by: "user",
+                label: "撤回",
+            },
+        )
+        .unwrap();
         let th2 = read_post(&db, &s.section.id, &p2.id).unwrap().unwrap();
         assert_eq!(th2.replies[0].body, "[撤回]不做了");
     }
@@ -3252,11 +3409,13 @@ mod tests {
             &db,
             &s.section.id,
             &p1.id,
-            PostState::Accepted,
-            Some("todo:t1"),
-            None,
-            "agent:cet",
-            "采纳",
+            Decision {
+                state: PostState::Accepted,
+                outcome: Some("todo:t1"),
+                reason: None,
+                decided_by: "agent:cet",
+                label: "采纳",
+            },
         )
         .unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();

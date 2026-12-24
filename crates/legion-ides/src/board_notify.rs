@@ -553,10 +553,17 @@ mod tests {
         .unwrap();
         assert_eq!(edited.version, 2, "编辑后升版本");
         let out = roster_notifier(&db, &["cet", "er"]).notify_post(&Author::user(), &edited);
-        assert_eq!(out.as_array().unwrap().len(), 2, "编辑时勾了紧急 ⇒ 全员各 1 封");
+        assert_eq!(
+            out.as_array().unwrap().len(),
+            2,
+            "编辑时勾了紧急 ⇒ 全员各 1 封"
+        );
         assert_eq!(
             recipients(&db),
-            vec!["cet@legion.local".to_string(), "er@legion.local".to_string()]
+            vec![
+                "cet@legion.local".to_string(),
+                "er@legion.local".to_string()
+            ]
         );
 
         // 再编辑一次、取消「紧急」⇒ 不发（入口层不会调 notify_post；就算调也不出信）

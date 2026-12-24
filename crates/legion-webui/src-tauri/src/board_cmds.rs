@@ -230,11 +230,13 @@ pub fn board_decide(
         db,
         &section_id,
         &post_id,
-        state,
-        outcome.as_deref(),
-        reason.as_deref(),
-        "user",
-        &label,
+        board::Decision {
+            state,
+            outcome: outcome.as_deref(),
+            reason: reason.as_deref(),
+            decided_by: "user",
+            label: &label,
+        },
     )
     .map_err(err)?;
     to_json(post)

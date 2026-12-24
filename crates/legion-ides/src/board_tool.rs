@@ -701,11 +701,13 @@ impl Tool for LegionBoardDecideTool {
             &self.ctx.db,
             &sec.id,
             &id,
-            state,
-            outcome.as_deref(),
-            reason.as_deref(),
-            &decided_by,
-            label,
+            board::Decision {
+                state,
+                outcome: outcome.as_deref(),
+                reason: reason.as_deref(),
+                decided_by: &decided_by,
+                label,
+            },
         ) {
             Ok(p) => p,
             Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
@@ -1402,7 +1404,11 @@ mod tests {
         );
         let todo_id: String = db
             .with(|c| {
-                Ok::<_, legion_core::db::DbError>(c.query_row("SELECT id FROM todo_item LIMIT 1", [], |r| r.get(0))?)
+                Ok::<_, legion_core::db::DbError>(c.query_row(
+                    "SELECT id FROM todo_item LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )?)
             })
             .unwrap();
         let n: i64 = scalar(
