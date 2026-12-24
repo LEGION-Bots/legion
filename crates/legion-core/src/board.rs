@@ -18,7 +18,8 @@
 //! | 一 agent 一 section | `ux_board_section_member_agent`（+ 先查一次给可读的错） |
 //! | 只读 / 只写本 section | 仓储函数都带 `section_id` filter（V10） |
 //! | `reply` 只挂 `propose` | [`create_post_in`]（V7） |
-//! | `accepted` 必带 `outcome`（且验前缀）；`rejected` 必带理由 | [`decide`]（V8） |
+//! | `accepted` 自动建一条 pending 待办（`outcome` 自由文本；不填 → `todo:<id>`）；`rejected` 必带理由 | [`decide`]（V8′） |
+//! | 公告可改 / 可软删（`deleted_at`） | [`edit_notice`] / [`delete_notice`] |
 //! | 一条 charter / notice 改版只认一个「下一版」 | [`create_post_in`] |
 //!
 //! ## ⚠️ 三条写法纪律（同 `todo`）
@@ -33,19 +34,19 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::db::{Db, DbError};
 use crate::domain::board::{
-    outcome_is_valid, Author, AuthorKind, BoardPost, BoardPostInput, BoardView, Evidence,
-    HintCounts, PostKind, PostState, ReadCursor, Section, SectionView, Thread,
+    Author, AuthorKind, BoardPost, BoardPostInput, BoardView, Evidence, HintCounts,
+    NoticeEditInput, PostKind, PostState, ReadCursor, Section, SectionView, Thread,
 };
 // ⚠️ 复用 todo 的那两个零依赖小工具（时间戳 id / RFC3339 时间）——
 //    不再抄一份（抄了就会有两套时间格式）。
-use crate::domain::todo::{new_id, now};
+use crate::domain::todo::{new_id, now, TodoItemInput};
 // ⭐ P1.1：建板时顺带建它那张 todo 列表（走 todo 自己的建列入口 —— SQL 不留两份）。
 use crate::todo;
 
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
 pub const MODULE: &str = "board";
 /// ⚠️ 跟 `MIGRATIONS` 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// v1：四张表 + 索引（设计稿 v5.1 §2.4 / §3.3）。
 ///
@@ -132,7 +133,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_board_section_todo_list
     ON board_section(todo_list_id) WHERE todo_list_id IS NOT NULL;
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+/// v3（P4）：公告软删 —— `deleted_at` 有值就不在板上出现（数据留库，可恢复）。
+///
+/// ⚠️ 只加列、不动旧行：空（NULL）= 没删。
+const V3: &str = "
+ALTER TABLE board_post ADD COLUMN deleted_at TEXT;
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -312,7 +320,7 @@ fn post_in_section(
     post_id: &str,
 ) -> rusqlite::Result<Option<BoardPost>> {
     c.query_row(
-        "SELECT * FROM board_post WHERE section_id = ?1 AND id = ?2",
+        "SELECT * FROM board_post WHERE section_id = ?1 AND id = ?2 AND deleted_at IS NULL",
         params![section_id, post_id],
         row_to_post,
     )
@@ -329,7 +337,7 @@ fn current_of_kind(
     let order = if newest_first { "DESC" } else { "ASC" };
     let sql = format!(
         "SELECT * FROM board_post p \
-          WHERE p.section_id = ?1 AND p.kind = ?2 \
+          WHERE p.section_id = ?1 AND p.kind = ?2 AND p.deleted_at IS NULL \
             AND NOT EXISTS (SELECT 1 FROM board_post n WHERE n.supersedes = p.id) \
           ORDER BY p.seq {order}"
     );
@@ -695,7 +703,7 @@ fn board_in(c: &Connection, section_id: &str) -> Result<BoardView, BoardError> {
 
     let mut stmt = c.prepare(
         "SELECT * FROM board_post \
-          WHERE section_id = ?1 AND kind = 'propose' \
+          WHERE section_id = ?1 AND kind = 'propose' AND deleted_at IS NULL \
           ORDER BY seq DESC",
     )?;
     let proposes = stmt
@@ -742,7 +750,7 @@ fn read_post_in(
     };
     let mut stmt = c.prepare(
         "SELECT * FROM board_post \
-          WHERE section_id = ?1 AND reply_to = ?2 \
+          WHERE section_id = ?1 AND reply_to = ?2 AND deleted_at IS NULL \
           ORDER BY seq ASC",
     )?;
     let replies = stmt
@@ -1050,11 +1058,11 @@ pub fn reply(
 
 /// 给一条 propose 拍板：`accepted` / `rejected` / `withdrawn`。
 ///
-/// 判据（V8）：
+/// 判据（V8′，2026-12-24 煊定）：
 ///
 /// | state | 要求 |
 /// |---|---|
-/// | `accepted` | 必带 `outcome`，且 [`outcome_is_valid`] 通过（只认三种前缀） |
+/// | `accepted` | **自动建一条 pending 待办**（该部门的 todo 列表、不指派、正文 = propose 正文 + propose id）；`outcome` 可选 —— 自由文本，不填就系统写 `todo:<新待办 id>` |
 /// | `rejected` | 必带 `decision_reason`（非空） |
 /// | `withdrawn` | 不要额外字段 |
 /// | `open` | **拒** —— 终态改不回 open |
@@ -1066,6 +1074,7 @@ pub fn reply(
 ///   改判会把上一次的 `outcome` / `decided_by` 覆写掉，追不回来
 ///
 /// ⚠️ **没有权限门**（v5）：谁都能拍，`decided_by` 记的是谁拍的。
+/// ⚠️ accepted 的建待办 + 改帖在**同一个事务**里：要么都成，要么都回滚。
 pub fn decide(
     db: &Db,
     section_id: &str,
@@ -1110,7 +1119,7 @@ fn decide_in(
         return Err(BoardError::Invalid("拍板不能改回 open（终态）".into()));
     }
 
-    let outcome_s = non_empty(outcome);
+    let mut outcome_s = non_empty(outcome);
     let reason_s = non_empty(reason);
     if state != PostState::Accepted && outcome_s.is_some() {
         return Err(BoardError::Invalid(format!(
@@ -1118,46 +1127,78 @@ fn decide_in(
         )));
     }
 
-    match state {
-        PostState::Accepted => {
-            let o = outcome_s.as_deref().ok_or_else(|| {
-                BoardError::Invalid(
-                    "accepted 必带 outcome（issue:<repo>#<n> / todo:<id> / charter:<post id>）—— 没有指针的 accepted 是假动作（V8）".into(),
-                )
-            })?;
-            if !outcome_is_valid(o) {
-                return Err(BoardError::Invalid(format!(
-                    "outcome 不合法：{o} —— 只认 issue:<repo>#<n> / todo:<id> / charter:<post id>"
-                )));
-            }
-        }
-        PostState::Rejected => {
-            if reason_s.is_none() {
-                return Err(BoardError::Invalid(
-                    "rejected 必带 decision_reason（为什么拒）".into(),
-                ));
-            }
-        }
-        PostState::Withdrawn => {}
-        PostState::Open => unreachable!("上面已经拦掉了"),
+    if state == PostState::Rejected && reason_s.is_none() {
+        return Err(BoardError::Invalid(
+            "rejected 必带 decision_reason（为什么拒）".into(),
+        ));
     }
 
     let now = now();
-    // 只从 open 迁过来（上面已经拦了终态）—— v1 没有改判这条路。
-    c.execute(
-        "UPDATE board_post SET \
-           state = ?2, decided_by = ?3, decided_at = ?4, \
-           decision_reason = ?5, outcome = ?6, updated_at = ?4 \
-         WHERE id = ?1",
-        params![
-            post_id,
-            state.as_str(),
-            decided_by,
-            now,
-            reason_s,
-            outcome_s
-        ],
-    )?;
+
+    if state == PostState::Accepted {
+        // 该部门关联的 todo 列表（老数据没有就同事务补建一张同名列表）
+        let section = section_in(c, section_id)?
+            .ok_or_else(|| BoardError::NotFound(format!("部门不存在：{section_id}")))?;
+
+        let tx = c.unchecked_transaction()?;
+        let mut list_id = section.todo_list_id.clone();
+        if list_id.is_none() {
+            let list = todo::create_list_in(&tx, &section.name)?;
+            tx.execute(
+                "UPDATE board_section SET todo_list_id = ?2 WHERE id = ?1",
+                params![section_id, list.id],
+            )?;
+            list_id = Some(list.id);
+        }
+        let note = format!("{}\n\n—— propose: {}", post.body.trim(), post.id);
+        let item = todo::create_item_in(
+            &tx,
+            TodoItemInput {
+                list_id,
+                content: post.title.trim().to_string(),
+                note: Some(note),
+                tags: None,
+                starred: None,
+                assignee: None,
+                due_at: None,
+                status: None,
+                created_by: Some(decided_by.to_string()),
+            },
+        )?;
+        if outcome_s.is_none() {
+            outcome_s = Some(format!("todo:{}", item.id));
+        }
+        tx.execute(
+            "UPDATE board_post SET \
+               state = ?2, decided_by = ?3, decided_at = ?4, \
+               decision_reason = ?5, outcome = ?6, updated_at = ?4 \
+             WHERE id = ?1",
+            params![
+                post_id,
+                state.as_str(),
+                decided_by,
+                now,
+                reason_s,
+                outcome_s
+            ],
+        )?;
+        tx.commit()?;
+    } else {
+        c.execute(
+            "UPDATE board_post SET \
+               state = ?2, decided_by = ?3, decided_at = ?4, \
+               decision_reason = ?5, outcome = ?6, updated_at = ?4 \
+             WHERE id = ?1",
+            params![
+                post_id,
+                state.as_str(),
+                decided_by,
+                now,
+                reason_s,
+                outcome_s
+            ],
+        )?;
+    }
 
     post.state = state;
     post.decided_by = Some(decided_by.to_string());
@@ -1166,6 +1207,119 @@ fn decide_in(
     post.outcome = outcome_s;
     post.updated_at = now;
     Ok(post)
+}
+
+/// 这条帖子是不是已经被别的版本 `supersedes` 掉了（旧版不许再改 / 删）。
+fn is_superseded(c: &Connection, post_id: &str) -> rusqlite::Result<bool> {
+    let taken: Option<i64> = c
+        .query_row(
+            "SELECT 1 FROM board_post WHERE supersedes = ?1 LIMIT 1",
+            [post_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(taken.is_some())
+}
+
+/// 改一条公告（**就地改**：`title` / `body` / `urgent` / `validUntil` / `reviewBy`）。
+///
+/// - 只认 `notice`；旧版（被 supersedes 掉的）不许改 —— 改当前版
+/// - **不刷 `version`**（改内容不另开一新版）
+/// - **不重发叫醒**（叫醒只发生在新发布时）
+pub fn edit_notice(
+    db: &Db,
+    section_id: &str,
+    post_id: &str,
+    input: &NoticeEditInput,
+) -> Result<BoardPost, BoardError> {
+    db.with(|c| Ok::<_, DbError>(edit_notice_in(c, section_id, post_id, input)))?
+}
+
+fn edit_notice_in(
+    c: &Connection,
+    section_id: &str,
+    post_id: &str,
+    input: &NoticeEditInput,
+) -> Result<BoardPost, BoardError> {
+    let mut post = post_in_section(c, section_id, post_id)?
+        .ok_or_else(|| BoardError::NotFound(format!("这条公告不在本部门里：{post_id}")))?;
+    if post.kind != PostKind::Notice {
+        return Err(BoardError::Invalid(format!(
+            "只能编辑公告 —— 这是一条 {}",
+            post.kind
+        )));
+    }
+    if is_superseded(c, post_id)? {
+        return Err(BoardError::Invalid(
+            "这是旧版公告（已被新版取代）—— 改当前版".into(),
+        ));
+    }
+    let title = input.title.trim().to_string();
+    let body = input.body.trim().to_string();
+    if title.is_empty() {
+        return Err(BoardError::Invalid("公告的 title 不能为空".into()));
+    }
+    if body.is_empty() {
+        return Err(BoardError::Invalid("公告的 body 不能为空".into()));
+    }
+    let urgent = input.urgent;
+    let valid_until = non_empty(input.valid_until.as_deref());
+    let review_by = non_empty(input.review_by.as_deref());
+    let now = now();
+
+    c.execute(
+        "UPDATE board_post SET \
+           title = ?2, body = ?3, urgent = ?4, valid_until = ?5, review_by = ?6, updated_at = ?7 \
+         WHERE id = ?1 AND section_id = ?8",
+        params![
+            post_id,
+            title,
+            body,
+            if urgent { 1i64 } else { 0i64 },
+            valid_until,
+            review_by,
+            now,
+            section_id
+        ],
+    )?;
+
+    post.title = title;
+    post.body = body;
+    post.urgent = urgent;
+    post.valid_until = valid_until;
+    post.review_by = review_by;
+    post.updated_at = now;
+    Ok(post)
+}
+
+/// 删（软删）一条公告：`deleted_at` 打上时间，板上不再出现，数据留库可恢复。
+///
+/// 返回 `false` = 没这条（或已经删了）。只认 `notice`；旧版不许单独删。
+pub fn delete_notice(db: &Db, section_id: &str, post_id: &str) -> Result<bool, BoardError> {
+    db.with(|c| Ok::<_, DbError>(delete_notice_in(c, section_id, post_id)))?
+}
+
+fn delete_notice_in(c: &Connection, section_id: &str, post_id: &str) -> Result<bool, BoardError> {
+    let Some(post) = post_in_section(c, section_id, post_id)? else {
+        return Ok(false);
+    };
+    if post.kind != PostKind::Notice {
+        return Err(BoardError::Invalid(format!(
+            "只能删除公告 —— 这是一条 {}",
+            post.kind
+        )));
+    }
+    if is_superseded(c, post_id)? {
+        return Err(BoardError::Invalid(
+            "这是旧版公告（已被新版取代）—— 删当前版".into(),
+        ));
+    }
+    let n = c.execute(
+        "UPDATE board_post SET deleted_at = ?3, updated_at = ?3 \
+          WHERE id = ?1 AND section_id = ?2 AND deleted_at IS NULL",
+        params![post_id, section_id, now()],
+    )?;
+    Ok(n > 0)
 }
 
 // ─────────────────────── 读游标 board_read ───────────────────────
@@ -1530,12 +1684,16 @@ mod tests {
     // ─────────── V8 拍板 ───────────
 
     #[test]
-    fn v8_accepted_不带_outcome_被拒() {
+    fn v8p_accepted_自动建一条_pending_待办_不指派() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
-
-        let e = decide(
+        let p = create_post(
+            &db,
+            &propose_input(&s.section.id, "把白板做出来"),
+            &agent("cet"),
+        )
+        .unwrap();
+        let got = decide(
             &db,
             &s.section.id,
             &p.id,
@@ -1544,24 +1702,60 @@ mod tests {
             None,
             "user",
         )
-        .unwrap_err();
-        assert!(
-            matches!(e, BoardError::Invalid(_)),
-            "没有 outcome 的 accepted 是假动作：{e}"
-        );
-        // 拒了就不能把状态改脏
-        let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
-        assert_eq!(back.state, PostState::Open);
-        assert!(back.decided_at.is_none());
+        .unwrap();
+        assert_eq!(got.state, PostState::Accepted);
+        assert_eq!(got.decided_by.as_deref(), Some("user"));
+        assert!(got.decided_at.is_some());
+        let todo_id = got
+            .outcome
+            .as_deref()
+            .unwrap()
+            .strip_prefix("todo:")
+            .expect("系统写 todo:<id>")
+            .to_string();
+
+        let list_id = s.section.todo_list_id.clone().expect("建部门时有列表");
+        let row: (String, String, Option<String>, String, String) = db
+            .with(|c| {
+                let r = c.query_row(
+                    "SELECT content, status, assignee, created_by, list_id FROM todo_item WHERE id = ?1",
+                    [&todo_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                Ok::<_, DbError>(r)
+            })
+            .unwrap();
+        assert_eq!(row.0, "把白板做出来", "待办标题 = propose 标题");
+        assert_eq!(row.1, "pending");
+        assert_eq!(row.2, None, "不指派");
+        assert_eq!(row.3, "user");
+        assert_eq!(row.4, list_id);
+        let note: String = db
+            .with(|c| {
+                let b: String = c.query_row(
+                    "SELECT body FROM todo_note WHERE item_id = ?1 ORDER BY sort_order LIMIT 1",
+                    [&todo_id],
+                    |r| r.get(0),
+                )?;
+                Ok::<_, DbError>(b)
+            })
+            .unwrap();
+        assert_eq!(note, format!("展开\n\n—— propose: {}", p.id));
+        let n: i64 = db
+            .with(|c| {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM todo_item", [], |r| r.get(0))?;
+                Ok::<_, DbError>(n)
+            })
+            .unwrap();
+        assert_eq!(n, 1, "只建一条");
     }
 
     #[test]
-    fn v8_outcome_要验前缀() {
+    fn v8p_accepted_可以带自由文本_outcome() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
-
-        let e = decide(
+        let got = decide(
             &db,
             &s.section.id,
             &p.id,
@@ -1570,25 +1764,162 @@ mod tests {
             None,
             "user",
         )
-        .unwrap_err();
-        assert!(
-            matches!(e, BoardError::Invalid(_)),
-            "不带前缀的 outcome 要拒：{e}"
-        );
+        .unwrap();
+        assert_eq!(got.state, PostState::Accepted);
+        assert_eq!(got.outcome.as_deref(), Some("随便写写"));
+        let n: i64 = db
+            .with(|c| {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM todo_item", [], |r| r.get(0))?;
+                Ok::<_, DbError>(n)
+            })
+            .unwrap();
+        assert_eq!(n, 1, "就算带了自由文本，采纳也照样建待办");
+    }
 
+    #[test]
+    fn v8p_老部门没列表_同事务补建() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        db.with(|c| {
+            c.execute(
+                "UPDATE board_section SET todo_list_id = NULL WHERE id = ?1",
+                [&s.section.id],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
         let got = decide(
             &db,
             &s.section.id,
             &p.id,
             PostState::Accepted,
-            Some("issue:tachikoma-big-family/legion#1746"),
+            None,
             None,
             "user",
         )
         .unwrap();
-        assert_eq!(got.state, PostState::Accepted);
-        assert_eq!(got.decided_by.as_deref(), Some("user"));
-        assert!(got.decided_at.is_some());
+        assert!(got.outcome.as_deref().unwrap().starts_with("todo:"));
+        let sec = get_section(&db, &s.section.id).unwrap().unwrap();
+        assert!(sec.section.todo_list_id.is_some(), "补建并挂上列表");
+    }
+
+    #[test]
+    fn v8p_建待办失败_整笔回滚() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
+        // 逼炸：待办插入成功之后，改 board_post 那一步抛错
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER boom BEFORE UPDATE ON board_post \
+                 WHEN NEW.state = 'accepted' \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+        let e = decide(
+            &db,
+            &s.section.id,
+            &p.id,
+            PostState::Accepted,
+            None,
+            None,
+            "user",
+        );
+        assert!(e.is_err(), "触发器该把这一笔打回");
+        let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
+        assert_eq!(back.state, PostState::Open, "帖子还得是 open");
+        let n: i64 = db
+            .with(|c| {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM todo_item", [], |r| r.get(0))?;
+                Ok::<_, DbError>(n)
+            })
+            .unwrap();
+        assert_eq!(n, 0, "待办也一起回滚，不留半截");
+    }
+
+    #[test]
+    fn edit_notice_就地改_不刷版本() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let n = create_post(&db, &notice_input(&s.section.id, "旧标题", false), &user()).unwrap();
+        let got = edit_notice(
+            &db,
+            &s.section.id,
+            &n.id,
+            &NoticeEditInput {
+                title: "新标题".into(),
+                body: "新正文".into(),
+                urgent: true,
+                valid_until: Some("2026-12-31".into()),
+                review_by: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(got.title, "新标题");
+        assert_eq!(got.body, "新正文");
+        assert!(got.urgent);
+        assert_eq!(got.valid_until.as_deref(), Some("2026-12-31"));
+        assert_eq!(got.version, 1, "就地改，不刷版本");
+        let b = board(&db, &s.section.id).unwrap();
+        assert_eq!(b.notices[0].title, "新标题");
+        assert_eq!(b.notices[0].body, "新正文");
+    }
+
+    #[test]
+    fn edit_notice_只认公告() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
+        let e = edit_notice(
+            &db,
+            &s.section.id,
+            &p.id,
+            &NoticeEditInput {
+                title: "x".into(),
+                body: "y".into(),
+                urgent: false,
+                valid_until: None,
+                review_by: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(e, BoardError::Invalid(_)));
+    }
+
+    #[test]
+    fn delete_notice_软删_板上不见_行还在() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let n = create_post(&db, &notice_input(&s.section.id, "要删的", false), &user()).unwrap();
+        assert!(delete_notice(&db, &s.section.id, &n.id).unwrap());
+        assert!(board(&db, &s.section.id).unwrap().notices.is_empty());
+        assert!(post(&db, &s.section.id, &n.id).unwrap().is_none());
+        let exists: i64 = db
+            .with(|c| {
+                let n: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM board_post WHERE id = ?1 AND deleted_at IS NOT NULL",
+                    [&n.id],
+                    |r| r.get(0),
+                )?;
+                Ok::<_, DbError>(n)
+            })
+            .unwrap();
+        assert_eq!(exists, 1, "软删：数据留库");
+        assert!(
+            !delete_notice(&db, &s.section.id, &n.id).unwrap(),
+            "再删返回 false"
+        );
+        let e = delete_notice(
+            &db,
+            &s.section.id,
+            &create_post(&db, &propose_input(&s.section.id, "x"), &agent("cet"))
+                .unwrap()
+                .id,
+        );
+        assert!(matches!(e, Err(BoardError::Invalid(_))), "只删公告");
     }
 
     #[test]
@@ -2395,7 +2726,7 @@ mod tests {
         })
         .unwrap();
         migrate(&db).unwrap();
-        assert_eq!(db.schema_version(MODULE).unwrap(), 2);
+        assert_eq!(db.schema_version(MODULE).unwrap(), 3);
         let s = get_section(&db, "s1").unwrap().unwrap();
         assert_eq!(
             s.section.todo_list_id, None,

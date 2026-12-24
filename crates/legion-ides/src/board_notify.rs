@@ -29,8 +29,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use legion_core::board;
 use legion_core::db::Db;
-use legion_core::domain::board::{Author, AuthorKind, BoardPost, Evidence, Section};
+use legion_core::domain::board::{Author, AuthorKind, BoardPost, Evidence, PostKind, Section};
 use legion_mail::address::Address;
 use legion_mail::outbound::OutboundPolicy;
 
@@ -327,11 +328,62 @@ impl BoardNotify {
             })
             .collect()
     }
+
+    /// 一条**新发**帖的出站通知（按 kind 只做那两条例外）：
+    /// `propose` → 只给 `ask` 那一个；`notice` 且 `urgent` → 本部门全员除作者；
+    /// 其它（charter / 普通 notice）：`null`，不发任何信。
+    ///
+    /// 工具与 Tauri command（界面）**共用这一份** —— 不在调用方各自写 match。
+    pub fn notify_post(&self, author: &Author, post: &BoardPost) -> Value {
+        if post.kind != PostKind::Propose && !(post.kind == PostKind::Notice && post.urgent) {
+            return Value::Null;
+        }
+        let Some(sv) = board::get_section(&self.db, &post.section_id)
+            .ok()
+            .flatten()
+        else {
+            return Value::Null;
+        };
+        match post.kind {
+            PostKind::Propose => self.notify_propose(author, &sv.section, post),
+            PostKind::Notice if post.urgent => {
+                json!(self.notify_urgent_notice(author, &sv.section, &sv.members, post))
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// 一条 reply 的 `@` 通知 —— 返回 `(被 @ 的成员, 逐人结果)`。
+    /// `me` 用来排除自己（不回自己）。
+    pub fn notify_reply(
+        &self,
+        author: &Author,
+        reply: &BoardPost,
+        me: &str,
+    ) -> (Vec<String>, Vec<Value>) {
+        let Some(sv) = board::get_section(&self.db, &reply.section_id)
+            .ok()
+            .flatten()
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let mentions = mentioned_members(&reply.body, &sv.members, me);
+        if mentions.is_empty() {
+            return (mentions, Vec::new());
+        }
+        let propose = reply
+            .reply_to
+            .as_deref()
+            .and_then(|pid| board::post(&self.db, &reply.section_id, pid).ok().flatten());
+        let out = self.notify_mentions(author, &sv.section, propose.as_ref(), reply, &mentions);
+        (mentions, out)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_core::domain::board::BoardPostInput;
 
     #[test]
     fn mention_解析_只认成员_id_和边界() {
@@ -363,5 +415,132 @@ mod tests {
         );
         assert!(ask_address("").is_none());
         assert!(ask_address("agent:").is_none());
+    }
+
+    fn fresh_db() -> Arc<Db> {
+        let db = Db::open_in_memory().unwrap();
+        legion_core::todo::migrate(&db).unwrap();
+        legion_core::board::migrate(&db).unwrap();
+        legion_mail::schema::migrate(&db).unwrap();
+        Arc::new(db)
+    }
+
+    fn roster_notifier(db: &Arc<Db>, ids: &[&str]) -> BoardNotify {
+        let set: std::collections::BTreeSet<String> = ids.iter().map(|s| s.to_string()).collect();
+        BoardNotify::new(db.clone()).with_roster(Arc::new(move || Ok(set.clone())))
+    }
+
+    fn recipients(db: &Db) -> Vec<String> {
+        db.with(|c| {
+            let mut st = c.prepare("SELECT addr FROM mail_recipient ORDER BY addr")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn notify_post_用户发urgent公告_同一份规则_全员都收到() {
+        let db = fresh_db();
+        let sec = board::create_section(&db, "开发", &["cet".to_string(), "er".to_string()], None)
+            .unwrap();
+        let input = BoardPostInput {
+            section_id: sec.section.id.clone(),
+            kind: PostKind::Notice,
+            title: "紧急".into(),
+            body: "看这里".into(),
+            wish: None,
+            why: None,
+            evidence: None,
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: true,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        };
+        let post = board::create_post(&db, &input, &Author::user()).unwrap();
+        let n = roster_notifier(&db, &["cet", "er"]);
+        let out = n.notify_post(&Author::user(), &post);
+        assert_eq!(
+            out.as_array().unwrap().len(),
+            2,
+            "用户发的 urgent 公告全员各 1 封"
+        );
+        assert_eq!(
+            recipients(&db),
+            vec![
+                "cet@legion.local".to_string(),
+                "er@legion.local".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn notify_post_普通公告不出信() {
+        let db = fresh_db();
+        let sec = board::create_section(&db, "开发", &["cet".to_string()], None).unwrap();
+        let input = BoardPostInput {
+            section_id: sec.section.id.clone(),
+            kind: PostKind::Notice,
+            title: "普通".into(),
+            body: "不叫醒".into(),
+            wish: None,
+            why: None,
+            evidence: None,
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: false,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        };
+        let post = board::create_post(&db, &input, &Author::user()).unwrap();
+        let out = roster_notifier(&db, &["cet"]).notify_post(&Author::user(), &post);
+        assert!(out.is_null(), "普通公告不发信");
+        assert!(recipients(&db).is_empty());
+    }
+
+    #[test]
+    fn notify_reply_用户回复_at_成员_只叫醒被_at_的人() {
+        let db = fresh_db();
+        let sec = board::create_section(&db, "开发", &["cet".to_string(), "er".to_string()], None)
+            .unwrap();
+        let input = BoardPostInput {
+            section_id: sec.section.id.clone(),
+            kind: PostKind::Propose,
+            title: "提议".into(),
+            body: "正文".into(),
+            wish: Some("我想要".into()),
+            why: Some("因为".into()),
+            evidence: Some(Evidence::Verified),
+            scope: None,
+            ask: Some("user".into()),
+            cost: None,
+            refs: vec![],
+            urgent: false,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        };
+        let p = board::create_post(&db, &input, &Author::agent("er")).unwrap();
+        let reply =
+            board::reply(&db, &sec.section.id, &p.id, "@cet 你看下", &Author::user()).unwrap();
+        let (mentions, out) =
+            roster_notifier(&db, &["cet", "er"]).notify_reply(&Author::user(), &reply, "user");
+        assert_eq!(mentions, vec!["cet".to_string()]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(recipients(&db), vec!["cet@legion.local".to_string()]);
     }
 }

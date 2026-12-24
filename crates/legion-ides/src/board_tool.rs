@@ -1,4 +1,4 @@
-//! **`legion_board_*` 四个工具的执行体**（#1748 / P2 —— 部门白板）。
+//! **`legion_board_*` 五个工具的执行体**（#1748 / P2 + P4 —— 部门白板）。
 //!
 //! | 工具 | 干什么 |
 //! |---|---|
@@ -6,6 +6,7 @@
 //! | [`LegionBoardReadTool`] | 一条帖全文 + 回复（并按 kind 推对应水位） |
 //! | [`LegionBoardPostTool`] | 发 charter / notice / propose |
 //! | [`LegionBoardReplyTool`] | 回一条 propose（@ 谁只叫醒谁） |
+//! | [`LegionBoardDecideTool`] | 给一条 propose 拍板（accepted 自动建待办；谁都能拍） |
 //!
 //! # 三条贯穿全部 4 条工具的规矩
 //!
@@ -47,13 +48,13 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
 
-use crate::board_notify::{mentioned_members, BoardNotify};
+use crate::board_notify::BoardNotify;
 use crate::scope::LegionScope;
 use crate::tools::platform_spec;
 use legion_core::board::{self, BoardError};
 use legion_core::db::Db;
 use legion_core::domain::board::{
-    Author, AuthorKind, BoardPost, BoardPostInput, Evidence, PostKind, Section,
+    Author, AuthorKind, BoardPost, BoardPostInput, Evidence, PostKind, PostState, Section,
 };
 
 /// `legion_board_list` 的 `limit` 默认 / 上限（跟 `legion_todo_list` 同一套数）。
@@ -526,8 +527,8 @@ impl Tool for LegionBoardPostTool {
                 return Ok(bad_arg(
                     &self.ctx,
                     "board_bad_refs",
-                    "`refs` 要是字符串数组（issue # / todo id / 文件 / 传呼 id）。",
-                    "例：[\"#1748\", \"t18f…\"]。",
+                    "`refs` 要是字符串数组（自由文本，可选）。",
+                    "例：[\"某条出处\"]。",
                 )
                 .to_string())
             }
@@ -568,21 +569,8 @@ impl Tool for LegionBoardPostTool {
             Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
         };
 
-        // ⭐ 叫醒只三条例外（v5.1 §5）：propose → 只 ask 那一个；urgent notice → 本部门每个成员（除作者）。
-        //    charter / 普通 notice 不叫醒谁。
-        let notifier = self.ctx.notifier();
-        let notify = match post.kind {
-            PostKind::Propose => notifier.notify_propose(&author, &sec, &post),
-            PostKind::Notice if post.urgent => {
-                let members: Vec<String> = board::get_section(&self.ctx.db, &sec.id)
-                    .ok()
-                    .flatten()
-                    .map(|v| v.members)
-                    .unwrap_or_default();
-                json!(notifier.notify_urgent_notice(&author, &sec, &members, &post))
-            }
-            _ => Value::Null,
-        };
+        // ⭐ 叫醒规则只一份（`board_notify::notify_post`）：propose → ask；urgent notice → 全员。
+        let notify = self.ctx.notifier().notify_post(&author, &post);
 
         Ok(json!({
             "post": post,
@@ -635,21 +623,11 @@ impl Tool for LegionBoardReplyTool {
             Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
         };
 
-        // 父 propose（通知正文里带标题）+ 成员名单（只认成员 id）。
-        let propose = board::post(&self.ctx.db, &sec.id, &id).ok().flatten();
-        let members: Vec<String> = board::get_section(&self.ctx.db, &sec.id)
-            .ok()
-            .flatten()
-            .map(|v| v.members)
-            .unwrap_or_default();
-        let mentions = mentioned_members(&body, &members, &self.ctx.agent_id);
-        let notify = if mentions.is_empty() {
-            Vec::new()
-        } else {
+        // 父 propose + 成员名单 + @ 解析 —— 全在 `board_notify::notify_reply`（界面那条路也调它）。
+        let (mentions, notify) =
             self.ctx
                 .notifier()
-                .notify_mentions(&author, &sec, propose.as_ref(), &post, &mentions)
-        };
+                .notify_reply(&author, &post, &self.ctx.agent_id);
 
         Ok(json!({
             "post": post,
@@ -665,11 +643,84 @@ impl Tool for LegionBoardReplyTool {
     }
 }
 
+/// `legion_board_decide` —— 给本部门一条 propose 拍板（**谁都能拍**，没有权限门）。
+pub struct LegionBoardDecideTool {
+    ctx: BoardCtx,
+}
+
+impl LegionBoardDecideTool {
+    pub(crate) fn new(ctx: BoardCtx) -> Self {
+        Self { ctx }
+    }
+}
+
+#[async_trait]
+impl Tool for LegionBoardDecideTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("legion_board_decide")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args = parse_args(arguments)?;
+        let id = match req_id(&args, &self.ctx) {
+            Ok(id) => id,
+            Err(v) => return Ok(v.to_string()),
+        };
+        let state_s = args
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let state = match PostState::parse(state_s) {
+            Some(s) if s != PostState::Open => s,
+            _ => {
+                return Ok(bad_arg(
+                    &self.ctx,
+                    "board_bad_state",
+                    format!("state 只能是 accepted / rejected / withdrawn，收到 `{state_s}`。"),
+                    "accepted 采纳（自动建待办）/ rejected 拒绝（带 reason）/ withdrawn 撤回。",
+                )
+                .to_string())
+            }
+        };
+        let outcome = opt_str(&args, "outcome");
+        let reason = opt_str(&args, "reason");
+        let sec = match my_section(&self.ctx) {
+            Ok(s) => s,
+            Err(v) => return Ok(v.to_string()),
+        };
+        let decided_by = format!("agent:{}", self.ctx.agent_id);
+        let post = match board::decide(
+            &self.ctx.db,
+            &sec.id,
+            &id,
+            state,
+            outcome.as_deref(),
+            reason.as_deref(),
+            &decided_by,
+        ) {
+            Ok(p) => p,
+            Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
+        };
+
+        Ok(json!({
+            "post": post,
+            "status": {
+                "section": sec.name,
+                "counts": status_post_total(&self.ctx, &sec),
+            },
+            "changed": [post.id],
+        })
+        .to_string())
+    }
+}
+
 // ══════════════════════════════════ 测试 ══════════════════════════════════
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board_notify::mentioned_members;
 
     fn fresh() -> Arc<Db> {
         let db = Db::open_in_memory().unwrap();
@@ -1322,5 +1373,30 @@ mod tests {
                 "er@legion.local".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn p4_决定工具_谁都能拍_采纳自动建待办() {
+        let db = fresh();
+        mk(&db, &["cet", "er"], None);
+        let poster = LegionBoardPostTool::new(ctx(&db, "cet"));
+        let out = call(&poster, propose_args("拿个主意")).await;
+        let pid = out["post"]["id"].as_str().unwrap().to_string();
+
+        // er 不是作者也能拍（v5：没有权限门）
+        let decider = LegionBoardDecideTool::new(ctx(&db, "er"));
+        let out = call(&decider, json!({ "id": pid, "state": "accepted" })).await;
+        assert_eq!(out["post"]["state"], "accepted", "{out}");
+        assert_eq!(out["post"]["decidedBy"], "agent:er");
+        let outcome = out["post"]["outcome"].as_str().unwrap();
+        assert!(outcome.starts_with("todo:"), "系统写 todo:<id>：{outcome}");
+        let todo_id = outcome.strip_prefix("todo:").unwrap().to_string();
+        let n: i64 = scalar(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM todo_item WHERE id = '{todo_id}' AND status = 'pending' AND assignee IS NULL"
+            ),
+        );
+        assert_eq!(n, 1, "采纳自动建一条 pending、不指派的待办");
     }
 }

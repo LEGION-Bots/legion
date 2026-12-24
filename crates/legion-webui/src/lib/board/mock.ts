@@ -299,11 +299,39 @@ export const boardMockHandlers = {
     const p = db.posts.find((x) => x.id === args.postId && x.sectionId === args.sectionId);
     if (!p) throw new Error(`帖子不存在：${args.postId}`);
     p.state = args.state;
-    p.outcome = args.outcome ?? null;
+    p.outcome =
+      args.state === "accepted" ? args.outcome?.trim() || `todo:todo_mock_${++seq}` : null;
     p.decisionReason = args.reason ?? null;
     p.decidedBy = "user";
     p.decidedAt = now();
     p.updatedAt = now();
     return p;
+  },
+
+  boardEditNotice: async (args: {
+    sectionId: string;
+    postId: string;
+    input: import("./model").NoticeEditInput;
+  }): Promise<BoardPost> => {
+    const p = db.posts.find(
+      (x) => x.id === args.postId && x.sectionId === args.sectionId && x.kind === "notice",
+    );
+    if (!p) throw new Error(`公告不存在：${args.postId}`);
+    p.title = args.input.title.trim();
+    p.body = args.input.body.trim();
+    p.urgent = args.input.urgent;
+    p.validUntil = args.input.validUntil?.trim() || null;
+    p.reviewBy = args.input.reviewBy?.trim() || null;
+    p.updatedAt = now();
+    return p;
+  },
+
+  boardDeleteNotice: async (args: { sectionId: string; postId: string }): Promise<boolean> => {
+    const i = db.posts.findIndex(
+      (x) => x.id === args.postId && x.sectionId === args.sectionId && x.kind === "notice",
+    );
+    if (i < 0) return false;
+    db.posts.splice(i, 1);
+    return true;
   },
 };

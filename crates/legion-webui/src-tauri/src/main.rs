@@ -4033,6 +4033,8 @@ fn main() {
             board_cmds::board_create_post,
             board_cmds::board_reply,
             board_cmds::board_decide,
+            board_cmds::board_edit_notice,
+            board_cmds::board_delete_notice,
             update_agent_nickname,
             update_agent_avatar,
             // ⭐ 音色偏好可改（#1510）—— 工牌男女 Toggle，人定，agent 工具侧碰不到

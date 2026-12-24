@@ -1,4 +1,4 @@
-//! **部门白板这一组平台工具**（`legion_board_*`，共 4 个）—— P2（#1748）。
+//! **部门白板这一组平台工具**（`legion_board_*`，共 5 个）—— P2（#1748）+ P4。
 //!
 //! | 工具 | 干什么 |
 //! |---|---|
@@ -6,6 +6,7 @@
 //! | [`legion_board_read`] | 一条帖全文 + 它下面的回复（并推对应水位） |
 //! | [`legion_board_post`] | 发 `charter` / `notice` / `propose` |
 //! | [`legion_board_reply`] | 回一条 `propose`（@ 谁就只叫醒谁） |
+//! | [`legion_board_decide`] | 给一条 `propose` 拍板（accepted 自动建待办；谁都能拍） |
 //!
 //! ## 跟 todo / schedule 那两组不同的是「没有 section 参数」
 //!
@@ -117,7 +118,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "refs": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "propose：引用（issue # / todo id / 文件 / 传呼 id）"
+                        "description": "propose：引用（自由文本，可选）"
                     },
                     "supersedes": {
                         "type": "string",
@@ -152,6 +153,36 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "properties": {
                     "id": { "type": "string", "description": "回哪条 propose（帖子 id）" },
                     "body": { "type": "string", "description": "回复正文；@<agent id> 会叫醒那个人" }
+                }
+            })),
+            ui_resource: None,
+            visibility: None,
+            entrypoints: None,
+        },
+        ToolDescriptor {
+            icons: vec![],
+            name: "legion_board_decide".to_string(),
+            description: Some(
+                "给本部门一条 propose 拍板：`accepted`（采纳，自动建一条待办）/ `rejected`（要写理由）/ `withdrawn`。\n\
+                 \n\
+                 ⚠️ 谁都能拍板（不设权限门）；只有 `open` 的 propose 能拍，拍过的不再改判。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["id", "state"],
+                "properties": {
+                    "id": { "type": "string", "description": "propose 的帖子 id" },
+                    "state": {
+                        "type": "string",
+                        "enum": ["accepted", "rejected", "withdrawn"],
+                        "description": "accepted 采纳 / rejected 拒绝 / withdrawn 撤回"
+                    },
+                    "outcome": {
+                        "type": "string",
+                        "description": "accepted：产出说明（自由文本，可选；不填 → 系统写 todo:<新待办 id>）"
+                    },
+                    "reason": { "type": "string", "description": "rejected 必填：为什么拒" }
                 }
             })),
             ui_resource: None,
