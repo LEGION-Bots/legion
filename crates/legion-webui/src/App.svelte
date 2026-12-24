@@ -2390,7 +2390,7 @@ const drafts = createDraftStore();
         <Sidebar.GroupAction
           title={t().board.newSection}
           onclick={() => (newSectionOpen = true)}
-          data-testid="board-new-section"
+          data-testid="board-new-section-button"
         >
           <Plus />
         </Sidebar.GroupAction>
