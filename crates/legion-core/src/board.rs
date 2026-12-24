@@ -506,7 +506,8 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
             "已经有一个叫「{name}」的部门了"
         )));
     }
-    let n = c.execute(
+    let tx = c.unchecked_transaction()?;
+    let n = tx.execute(
         "UPDATE board_section SET name = ?2 WHERE id = ?1",
         params![id, name],
     )?;
@@ -514,12 +515,13 @@ fn rename_section_in(c: &Connection, id: &str, name: &str) -> Result<bool, Board
     //    在 todo 模块单方面改列表名**不会**回灌到这里（P3 右栏以白板名为准）。
     if n > 0 {
         if let Some(lid) = sec.todo_list_id.as_deref() {
-            c.execute(
+            tx.execute(
                 "UPDATE todo_list SET name = ?2 WHERE id = ?1",
                 params![lid, name],
             )?;
         }
     }
+    tx.commit()?;
     Ok(n > 0)
 }
 
@@ -2141,6 +2143,37 @@ mod tests {
         let lid = s.section.todo_list_id.clone().unwrap();
         assert!(rename_section(&db, &s.section.id, "前端").unwrap());
         assert_eq!(todo::list(&db, &lid).unwrap().unwrap().name, "前端");
+    }
+
+    #[test]
+    fn p1_1_列表改名失败_板名也不改() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &[]);
+        let lid = s.section.todo_list_id.clone().unwrap();
+        // 让 todo_list 的 UPDATE 必炸：考的是「板名 + 列表名同一个事务」。
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER boom BEFORE UPDATE ON todo_list \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let e = rename_section(&db, &s.section.id, "前端").unwrap_err();
+        assert!(
+            matches!(e, BoardError::Db(_)),
+            "列表改名写不进去要报错：{e}"
+        );
+        assert_eq!(
+            get_section(&db, &s.section.id)
+                .unwrap()
+                .unwrap()
+                .section
+                .name,
+            "开发",
+            "板名跟着回滚"
+        );
+        assert_eq!(todo::list(&db, &lid).unwrap().unwrap().name, "开发");
     }
 
     #[test]
