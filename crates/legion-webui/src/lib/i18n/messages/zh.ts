@@ -3467,7 +3467,8 @@ export const zh = {
     noticeUrgentLabel: "紧急（叫醒本部门全员）",
     noticeUrgentHint: "勾上：保存/发布就叫醒本部门全员（除作者本人）；不勾不发。新建、编辑同一套规则",
     noticeValidUntilLabel: "有效期（可选）",
-    noticeValidUntilPlaceholder: "YYYY-MM-DD 或 RFC3339",
+    noticeValidUntilPlaceholder: "选日期",
+    noticeValidUntilClear: "清除有效期",
     noticeSend: "发布",
     urgentTag: "紧急",
     validUntil: (d: string) => `有效期到 ${d}`,
@@ -3488,7 +3489,7 @@ export const zh = {
 
     sectionEdit: "编辑",
     sectionEditTitle: "编辑部门",
-    sectionDelete: "解散部门",
+    sectionDelete: "解散",
     sectionDeleteConfirm: (name: string) => `解散「${name}」？部门里的帖子、成员、已读记录会一起删掉，不能恢复（待办列表和条目保留）。`,
     leadSet: "设为领队",
     leadUnset: "取消领队",

@@ -3,15 +3,15 @@
    * ⭐ 提提议（P5）—— 提议区标题行右边「提提议」打开（人类也能提 propose）。
    *
    * 字段（core 校验：title / body / wish / why 必填；用户发不必填 evidence）：
-   * 标题、正文（MarkdownInput）、我希望、依据，其余可选（证据 / 影响谁 / 请谁拍板 / 代价 / 引用）。
+   * 标题、正文（shadcn `Textarea`）、我希望、依据，其余可选（证据 / 影响谁 / 请谁拍板 / 代价 / 引用）。
    */
   import { t } from "$lib/i18n/index.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import MarkdownInput from "$lib/components/MarkdownInput.svelte";
+  import { Input } from "$lib/components/ui/input/index.js";
+  import { Textarea } from "$lib/components/ui/textarea/index.js";
   import type { Evidence } from "./model";
   import { boardStore } from "./store.svelte";
 
@@ -91,41 +91,28 @@
     <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
       <Field.Field>
         <Field.FieldLabel for="bp-title">{f.noticeTitleLabel}</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-title" bind:value={title} />
-        </InputGroup.Root>
+        <Input id="bp-title" bind:value={title} />
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-body">{f.noticeBodyLabel}</Field.FieldLabel>
-        <div class="border-input rounded-lg border" data-testid="board-propose-body">
-          <MarkdownInput
-            placeholder={f.proposeBodyPlaceholder}
-            mode="rich"
-            variant="note"
-            layout="stack"
-            submitMode="cmd-enter"
-            onchange={(md) => (body = md)}
-            onsubmit={(md) => {
-              body = md;
-              void submit();
-            }}
-          />
-        </div>
+        <Textarea
+          id="bp-body"
+          bind:value={body}
+          placeholder={f.proposeBodyPlaceholder}
+          rows={5}
+          data-testid="board-propose-body"
+        />
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-wish">{f.wish}</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-wish" bind:value={wish} />
-        </InputGroup.Root>
+        <Input id="bp-wish" bind:value={wish} />
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-why">{f.why}</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-why" bind:value={why} />
-        </InputGroup.Root>
+        <Input id="bp-why" bind:value={why} />
       </Field.Field>
 
       <Field.Field>
@@ -149,31 +136,23 @@
 
       <Field.Field>
         <Field.FieldLabel for="bp-scope">{f.scope}（{f.optional}）</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-scope" bind:value={scope} />
-        </InputGroup.Root>
+        <Input id="bp-scope" bind:value={scope} />
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-ask">{f.ask}（{f.optional}）</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-ask" bind:value={ask} placeholder={f.proposeAskPlaceholder} />
-        </InputGroup.Root>
+        <Input id="bp-ask" bind:value={ask} placeholder={f.proposeAskPlaceholder} />
         <Field.FieldDescription>{f.proposeAskHint}</Field.FieldDescription>
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-cost">{f.cost}（{f.optional}）</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-cost" bind:value={cost} />
-        </InputGroup.Root>
+        <Input id="bp-cost" bind:value={cost} />
       </Field.Field>
 
       <Field.Field>
         <Field.FieldLabel for="bp-refs">{f.refs}（{f.optional}）</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bp-refs" bind:value={refs} placeholder={f.proposeRefsPlaceholder} />
-        </InputGroup.Root>
+        <Input id="bp-refs" bind:value={refs} placeholder={f.proposeRefsPlaceholder} />
       </Field.Field>
     </Field.FieldGroup>
 

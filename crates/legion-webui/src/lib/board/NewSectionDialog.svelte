@@ -7,7 +7,7 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
   import MemberPicker from "./MemberPicker.svelte";
   import type { RosterEntry, SectionView } from "./model";
   import { boardStore } from "./store.svelte";
@@ -58,9 +58,7 @@
     <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
       <Field.Field>
         <Field.FieldLabel for="bs-name">{f.nameLabel}</Field.FieldLabel>
-        <InputGroup.Root>
-          <InputGroup.Input id="bs-name" bind:value={name} placeholder={f.namePlaceholder} />
-        </InputGroup.Root>
+        <Input id="bs-name" bind:value={name} placeholder={f.namePlaceholder} />
       </Field.Field>
 
       <Field.FieldSet class="border-0">
