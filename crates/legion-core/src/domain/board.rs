@@ -207,6 +207,10 @@ pub struct Section {
     pub lead_id: Option<String>,
     pub created_at: String,
     pub archived_at: Option<String>,
+    /// ⭐ P1.1：这块白板关联的 todo_list（建板时同事务建出来的那张；P3 右栏直接投影它）。
+    ///
+    /// `None` = P1.1 之前建的板（没有这张列表）—— 空是真实状态，不回填假值。
+    pub todo_list_id: Option<String>,
 }
 
 /// 一个部门 + 它的成员（界面 / 侧栏要的那一份）。
