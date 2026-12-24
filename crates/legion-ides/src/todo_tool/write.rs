@@ -40,6 +40,28 @@ fn opt_strings(args: &serde_json::Value, key: &str) -> Option<Vec<String>> {
     })
 }
 
+/// `dueAt` 参数（#1767）—— 归一成存库形态（UTC RFC3339 毫秒串）；认不出来返回 `fail` 信封。
+///
+/// ⚠️ 口径只在 `legion_core::domain::todo::normalize_due_at` 一处，这里不再写第二份判断。
+fn parse_due_at(
+    args: &serde_json::Value,
+    status: serde_json::Value,
+) -> Result<Option<String>, String> {
+    match opt_str(args, "dueAt") {
+        None => Ok(None),
+        Some(v) => match legion_core::domain::todo::normalize_due_at(&v) {
+            Ok(n) => Ok(n),
+            Err(msg) => Err(fail(
+                "todo_bad_due_at",
+                format!("`dueAt` 不合法：{msg}"),
+                "写 `YYYY-MM-DD`（**本地日历日**，会归一成当天本地 00:00）                 或带偏移的 RFC3339（如 `2026-12-25T10:00:00+08:00`）。                 ⚠️ 别为了表示「某一天」去写 UTC 的 `…T00:00:00Z` / `…T23:59:59Z` ——                  东八区下本地日历日会读成另一天。",
+                status,
+            )
+            .to_string()),
+        },
+    }
+}
+
 // ═════════════════════════════ legion_todo_add ═════════════════════════════
 
 /// 新建一条 —— `createdBy` 由平台注入。
@@ -131,6 +153,12 @@ impl Tool for LegionTodoAddTool {
             }
         }
 
+        // 截止日（#1767）：裸日期 ⇒ 本地当天 00:00；RFC3339 ⇒ 按时刻归一；认不出 ⇒ 当场拒
+        let due_at = match parse_due_at(&args, status.clone()) {
+            Ok(v) => v,
+            Err(e) => return Ok(e),
+        };
+
         let item = todo::create_item(
             db,
             TodoItemInput {
@@ -140,7 +168,7 @@ impl Tool for LegionTodoAddTool {
                 tags: opt_strings(&args, "tags"),
                 starred: opt_bool(&args, "starred"),
                 assignee,
-                due_at: opt_str(&args, "dueAt"),
+                due_at,
                 status: initial_status,
                 // ⚠️ 作者是**注入**的：agent 建的就是 agent:xxx
                 created_by: Some(self.ctx.actor.clone()),
@@ -239,8 +267,12 @@ impl Tool for LegionTodoUpdateTool {
             patch.assignee = Some(v);
             any_field = true;
         }
-        if let Some(v) = opt_str(&args, "dueAt") {
-            patch.due_at = Some(v);
+        if opt_str(&args, "dueAt").is_some() {
+            // 空串 ⇒ 清空（`Some("")` 落库时变 None）；认不出 ⇒ 当场拒（#1767）
+            match parse_due_at(&args, brief_status(db)) {
+                Ok(n) => patch.due_at = Some(n.unwrap_or_default()),
+                Err(e) => return Ok(e),
+            }
             any_field = true;
         }
         // 挪列表（#1442）。⚠️ 空串 = 挪回未分组（仓储层把 Some("") 落成 None），
@@ -1387,5 +1419,76 @@ mod tests {
         call(&LegionTodoGroupsTool::new(ctx.clone()), json!({})).await;
 
         assert_eq!(n.count(), 0, "读操作不该通知界面");
+    }
+
+    /// ⭐ #1767：`legion_todo_add` 收裸日期 `YYYY-MM-DD` ⇒ 落成**本地当天 00:00** 的 UTC；
+    /// 认不出来的写法 ⇒ `todo_bad_due_at`（当场拒，留下 hint 指正确的两种写法）。
+    #[tokio::test]
+    async fn add_normalizes_due_at_and_rejects_bad_shapes() {
+        let db = fresh();
+        let ctx = TodoCtx::with_identity(db.clone(), "agent:adai");
+        let add = LegionTodoAddTool::new(ctx.clone());
+
+        let ok = call(&add, json!({ "content": "有截止", "dueAt": "2026-12-25" })).await;
+        let expect = legion_core::domain::todo::normalize_due_at("2026-12-25")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ok["item"]["dueAt"],
+            json!(expect),
+            "裸日期要归一成当地 00:00 的 UTC"
+        );
+        assert_eq!(field(&ok["changed"], "dueAt"), Some(&json!(expect)));
+
+        // 带偏移的 RFC3339 按**时刻**归一（同一瞬间，改写成 UTC）
+        let ok2 = call(
+            &add,
+            json!({ "content": "带偏移", "dueAt": "2026-12-25T10:00:00+08:00" }),
+        )
+        .await;
+        assert_eq!(ok2["item"]["dueAt"], json!("2026-12-25T02:00:00.000Z"));
+
+        // 坏值（没偏移的 RFC3339 —— 正是「差一天」的来源）⇒ 拒
+        let bad = call(
+            &add,
+            json!({ "content": "坏的", "dueAt": "2026-12-25T00:00:00" }),
+        )
+        .await;
+        assert_eq!(bad["error"], "todo_bad_due_at");
+        assert!(
+            bad["hint"].as_str().unwrap().contains("YYYY-MM-DD"),
+            "hint 要指出正确写法：{}",
+            bad["hint"]
+        );
+        assert_eq!(
+            bad["status"]["total"], 2,
+            "被拒的 add 不能落库（前面那两条还在）"
+        );
+    }
+
+    /// `legion_todo_update` 的 `dueAt` 走同一个口径：空串清空、坏值拒、不传不改。
+    #[tokio::test]
+    async fn update_due_at_follows_the_same_contract() {
+        let db = fresh();
+        let id = make(&db, "有截止", "agent:adai");
+        let tool = LegionTodoUpdateTool::new(TodoCtx::with_identity(db.clone(), "agent:adai"));
+
+        let set = call(&tool, json!({ "id": id, "dueAt": "2026-12-25" })).await;
+        let expect = legion_core::domain::todo::normalize_due_at("2026-12-25")
+            .unwrap()
+            .unwrap();
+        assert_eq!(set["item"]["dueAt"], json!(expect));
+
+        let bad = call(&tool, json!({ "id": id, "dueAt": "12-25-2026" })).await;
+        assert_eq!(bad["error"], "todo_bad_due_at");
+        assert_eq!(
+            bad["item"],
+            serde_json::Value::Null,
+            "被拒的 update 不该报出一个「改完」的条目"
+        );
+
+        let cleared = call(&tool, json!({ "id": id, "dueAt": "" })).await;
+        assert_eq!(cleared["item"]["dueAt"], serde_json::Value::Null);
+        assert_eq!(field(&cleared["changed"], "dueAt"), Some(&json!(null)));
     }
 }

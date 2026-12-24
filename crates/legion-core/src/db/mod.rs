@@ -59,6 +59,10 @@ pub enum DbError {
         version: i64,
         source: rusqlite::Error,
     },
+    /// 要写的字段不合法（不是 SQLite 报的错）—— 比如 todo 的 `dueAt` 认不出来。
+    ///
+    /// ⚠️ 拒绝而不是原样落库：原样落库 UI 会静默显示成另一天（#1767）。
+    InvalidInput(String),
 }
 
 impl std::fmt::Display for DbError {
@@ -72,6 +76,7 @@ impl std::fmt::Display for DbError {
             Self::MigrationFailed { module, version, source } => {
                 write!(f, "迁移失败：模块 {module} v{version} —— {source}")
             }
+            Self::InvalidInput(msg) => write!(f, "输入不合法：{msg}"),
         }
     }
 }
@@ -82,6 +87,7 @@ impl std::error::Error for DbError {
             Self::Sqlite(e) => Some(e),
             Self::MigrationFailed { source, .. } => Some(source),
             Self::MigrationOutOfOrder { .. } => None,
+            Self::InvalidInput(_) => None,
         }
     }
 }
