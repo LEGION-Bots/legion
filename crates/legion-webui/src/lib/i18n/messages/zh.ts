@@ -3486,6 +3486,7 @@ export const zh = {
     optional: "可选",
     evidenceNone: "不标",
     refresh: "刷新",
+    more: "更多",
 
     todoPaneTitle: "部门待办",
     todoPaneShow: "展开部门待办",

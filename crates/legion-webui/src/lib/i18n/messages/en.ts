@@ -2536,6 +2536,7 @@ export const en: Messages = {
     optional: "optional",
     evidenceNone: "None",
     refresh: "Refresh",
+    more: "More",
 
     todoPaneTitle: "Department todo",
     todoPaneShow: "Show department todo",

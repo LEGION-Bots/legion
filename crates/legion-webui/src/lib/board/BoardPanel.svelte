@@ -12,6 +12,11 @@
    * - 公告行：画笔 + 垃圾桶图标 hover 才显（Tooltip + aria-label）；删除二次确认
    * - 提议行：`ui/item`；状态 Badge 照待办抽屉（已采纳=ok 绿）；accepted 淡+划线、rejected/withdrawn 更淡+划线；
    *   hover 出删除图标（二次确认）
+   *
+   * ## P8 改动（煊 2026-12-24）
+   *
+   * - 顶栏右侧：刷新 / 编辑 / 解散收进 `…` 菜单（低频动作，避免误触）；右栏开合贴最右，
+   *   图标用与聊天头同款 `PanelRight`（两个状态不换形）
    */
   import { onMount, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -24,15 +29,14 @@
   } from "$lib/layout/columns";
   import TodoDrawer from "$lib/todo/TodoDrawer.svelte";
   import BoardTodoPane from "./BoardTodoPane.svelte";
-  import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
-  import PanelRightOpen from "@lucide/svelte/icons/panel-right-open";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import * as Item from "$lib/components/ui/item/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
-  import { Pencil, Trash2 } from "@lucide/svelte";
+  import { MoreHorizontal, PanelRight, Pencil, Trash2 } from "@lucide/svelte";
   import {
     fmtShortTime,
     proposeTone,
@@ -218,35 +222,60 @@
 
 <PlatformPanel title={board?.section.name ?? f.group}>
   {#snippet actions()}
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      title={f.refresh}
-      aria-label={f.refresh}
-      disabled={boardStore.boardLoading}
-      onclick={() => boardStore.loadBoard(sectionId)}>↻</Button
-    >
+    <!-- 顶栏右侧（P8）：低频动作收进 `…` 菜单，右栏开合贴最右（跟聊天头同一版式：`…` → `PanelRight`） -->
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger>
+        {#snippet child({ props })}
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon-sm"
+            title={f.more}
+            aria-label={f.more}
+            data-testid="board-more"
+          >
+            <MoreHorizontal class="size-4" />
+          </Button>
+        {/snippet}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content align="end" sideOffset={4}>
+        <!-- ⚠️ 用 `onSelect` 不用 `onclick`：bits-ui 的 item 在 onclick 里先查 disabled，
+             而刷新一点下去 `boardLoading` 就变 true ⇒ 那份 disabled 把关闭菜单的路径也一起挡了，
+             菜单会赖着不收。`onSelect` 是官方回调（关菜单在它之后，不再回头查 disabled）。 -->
+        <DropdownMenu.Item
+          data-testid="board-refresh"
+          disabled={boardStore.boardLoading}
+          onSelect={() => boardStore.loadBoard(sectionId)}>{f.refresh}</DropdownMenu.Item
+        >
+        {#if board}
+          <DropdownMenu.Item
+            data-testid="board-section-edit"
+            onSelect={() => (sectionEditOpen = true)}>{f.sectionEdit}</DropdownMenu.Item
+          >
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            variant="destructive"
+            data-testid="board-section-delete"
+            onSelect={() => void dissolveSection()}>{f.sectionDelete}</DropdownMenu.Item
+          >
+        {/if}
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
     {#if board}
       <Button
         variant="ghost"
         size="icon-sm"
+        class={showPane
+          ? "aria-expanded:bg-[var(--brand-soft)] aria-expanded:text-[color:var(--primary)] hover:bg-[var(--brand-soft)]"
+          : undefined}
         title={showPane ? f.todoPaneHide : f.todoPaneShow}
         aria-label={showPane ? f.todoPaneHide : f.todoPaneShow}
         aria-expanded={showPane}
         onclick={togglePane}
         data-testid="board-todo-pane-toggle"
       >
-        {#if showPane}<PanelRightClose />{:else}<PanelRightOpen />{/if}
+        <PanelRight class="size-4" />
       </Button>
-      <Button size="sm" onclick={() => (sectionEditOpen = true)} data-testid="board-section-edit">
-        {f.sectionEdit}
-      </Button>
-      <Button
-        variant="destructive"
-        size="sm"
-        onclick={() => void dissolveSection()}
-        data-testid="board-section-delete">{f.sectionDelete}</Button
-      >
     {/if}
   {/snippet}
 
