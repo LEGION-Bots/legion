@@ -136,6 +136,21 @@ import type {
   TodoTrashBucket,
 } from "../todo/model";
 /**
+ * 部门白板（board）的类型 —— 从 `lib/board/model.ts` 转发（同 Todo 的做法）。
+ *
+ * ⚠️ 形状的权威定义在 Rust `legion-core::domain::board`，TS 那份是同形状镜像。
+ */
+import type {
+  BoardPost,
+  BoardPostInput,
+  BoardView,
+  PostKind,
+  PostState,
+  SectionView,
+  Thread,
+} from "../board/model";
+export type { BoardPost, BoardPostInput, BoardView, PostKind, PostState, SectionView, Thread };
+/**
  * 闹钟的类型 —— 从 `lib/schedule/model.ts` 转发（同 Todo 的做法）。
  *
  * ⚠️ 那份是 **core 的 TS 镜像**（权威定义在 `crates/legion-core/src/domain/schedule.rs`），
@@ -3519,6 +3534,16 @@ export interface Commands {
     result: string[];
   };
   /**
+   * ⭐ **弹系统目录选择框，返回选中目录的绝对路径**（白板章程表单的「项目目录」）。
+   *
+   * ⚠️ 取消 ⇒ `null`（不是错）—— 跟 `saveTextFile` 同一条三态判据。
+   * ⚠️ 只给路径文本，**不校验存在**；之后目录没了不管。
+   */
+  pickFolder: {
+    args: Record<string, never>;
+    result: string | null;
+  };
+  /**
    * ⭐ **弹系统「另存为」对话框，把一段文本写到用户选的路径**（issue #334）。
    *
    * ## 为什么必须过 Rust
@@ -4228,6 +4253,46 @@ export interface Commands {
   restoreTodoList: { args: { id: string }; result: boolean };
   /** 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。 */
   deleteTodoGroup: { args: { id: string }; result: boolean };
+
+  // ============ ⭐ 部门白板（board —— P1 后端 #1747 / P3 前端 #1749）============
+  //
+  // 一块板 = 一个部门（section）：章程（永远一份）+ 公告 + propose 流 + reply。
+  // 作者不由前端传（壳写死 user）；agent 走 `legion_board_*` 工具（P2）。
+  /** 全部未归档的部门（侧栏「部门白板」组的数据源）。 */
+  boardListSections: { args: Record<string, never>; result: SectionView[] };
+  /** 建部门：名字 + 勾选的成员 + 可选领队。一 agent 一部门（V9）。 */
+  boardCreateSection: {
+    args: { name: string; members: string[]; leadId?: string };
+    result: SectionView;
+  };
+  boardRenameSection: { args: { id: string; name: string }; result: boolean };
+  boardArchiveSection: { args: { id: string }; result: boolean };
+  boardAddMember: { args: { sectionId: string; agentId: string }; result: SectionView };
+  boardRemoveMember: { args: { sectionId: string; agentId: string }; result: boolean };
+  /** 设 / 清领队（`leadId: null` ⇒ 清空）。 */
+  boardSetLead: {
+    args: { sectionId: string; leadId: string | null };
+    result: SectionView;
+  };
+  /** 一块板的全部内容（charters / notices = 当前版；proposes 最新在上）。 */
+  boardGetBoard: { args: { sectionId: string }; result: BoardView };
+  /** 一条帖全文 + 回复（别的部门的 id ⇒ `null`，V10）。 */
+  boardReadPost: { args: { sectionId: string; postId: string }; result: Thread | null };
+  /** 发一条帖（charter / notice / propose）。改版带 `input.supersedes`。 */
+  boardCreatePost: { args: { input: BoardPostInput }; result: BoardPost };
+  /** 回一条 propose（charter / notice 不可回，V7）。 */
+  boardReply: { args: { sectionId: string; postId: string; body: string }; result: BoardPost };
+  /** 拍板：accepted 必带 outcome；rejected 必带 reason。 */
+  boardDecide: {
+    args: {
+      sectionId: string;
+      postId: string;
+      state: PostState;
+      outcome?: string;
+      reason?: string;
+    };
+    result: BoardPost;
+  };
 
   // ============ ⭐ 闹钟（schedule —— 平台模块）============
   //

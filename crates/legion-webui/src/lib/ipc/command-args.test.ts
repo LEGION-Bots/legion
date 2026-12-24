@@ -61,22 +61,10 @@ const INJECTED = ["AppHandle", "State<", "Window", "Webview"];
 /**
  * ⚠️ **先有 Rust 命令、前端契约还没接**（有截止日的欠账，不是永久豁免）
  *
- * `board_*` 是 #1747（P1 后端）落的；前端契约 / 面板是 #1749（P3）。
- * 在 P3 接上 `contract.ts` 之前，它们的 camelCase 参数名在前端源码里本来就不存在。
- *
- * 🔚 **#1749 接上契约后把这份名单清空** —— 下面那条「欠账名单不许过期」会提醒：
- * 某个命令的多词参数已经全部出现在前端源码里（或命令本身没了）⇒ 豁免该删了。
+ * #1749（P3）已把 `board_*` 全部接进 `contract.ts` —— 名单已清空。
+ * 下次再欠新的走这里，并且要写清截止单号。
  */
-const PENDING_CONTRACT = new Set([
-  "board_create_section",
-  "board_add_member",
-  "board_remove_member",
-  "board_set_lead",
-  "board_get_board",
-  "board_read_post",
-  "board_reply",
-  "board_decide",
-]);
+const PENDING_CONTRACT = new Set<string>([]);
 
 type CommandParam = { command: string; param: string; camel: string };
 
