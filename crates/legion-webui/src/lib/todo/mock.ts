@@ -134,6 +134,17 @@ function seed(scenario: TodoScenario): State {
     openCount: 0,
   };
 
+  // ⭐ 部门白板右栏（P7）投射的那张列表 —— id 必须跟 `board/mock.ts` 的
+  //    `section.todoListId` 对上（真壳里是建部门时同事务建的那张同名列表）
+  const lRd: TodoList = {
+    id: "list_rd",
+    name: "研发部",
+    groupId: gWork.id,
+    sortOrder: 2,
+    createdAt: t(-1),
+    openCount: 0,
+  };
+
   const it = (
     id: string,
     content: string,
@@ -217,11 +228,36 @@ function seed(scenario: TodoScenario): State {
     // ⭐ 已取消的 —— **夹具必须带这个状态**，否则「看全部时画不出 cancelled」这个 bug
     //    在快通道里永远看不见（好看的假数据会把问题藏起来，2026-10-19 补）
     it("i10", "这条被取消了（软删除）", lHome.id, { status: "cancelled" }),
+    // ⭐ 部门白板右栏（P7）的夹具 —— 四态各一条，快通道里能把分组 / 勾选 / 淡色都看见
+    it("ir1", "把部门白板右栏的 todo 投射接上", lRd.id, {
+      status: "doing",
+      assignee: "agent:er",
+      dueAt: t(1),
+    }),
+    it("ir2", "给右栏补一条快通道夹具", lRd.id, {
+      assignee: "user",
+      notes: [
+        {
+          id: "nr1",
+          itemId: "ir2",
+          body: "带一条笔记，验右栏的笔记计数。",
+          author: "user",
+          createdAt: t(-1),
+          sortOrder: 0,
+        },
+      ],
+    }),
+    it("ir3", "核对部门列表的 openCount 对不对", lRd.id, {
+      status: "done",
+      completedAt: t(-1),
+      approvedAt: t(-1),
+    }),
+    it("ir4", "这条不做了（取消）", lRd.id, { status: "cancelled" }),
   ];
 
   const state: State = {
     groups: [gWork, gLife],
-    lists: [lDesign, lDev, lHome],
+    lists: [lDesign, lDev, lHome, lRd],
     items,
     deletedListIds: new Set(),
     trashedItemIds: new Set(),

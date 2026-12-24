@@ -1,0 +1,231 @@
+<script lang="ts">
+  /**
+   * ⭐ 部门白板右栏 —— 「这个部门的 todo 列表」的投射视图（P7，煊 2026-12-24 晚）。
+   *
+   * ## 它是什么
+   *
+   * 白板建部门时同事务建的那张同名 todo 列表（`board_section.todo_list_id`），
+   * 就是这张部门的需求池（P1.1）。这里把它**投到板面右边**：不用切去待办页，
+   * 一边看章程 / 公告 / 提议，一边看这个部门还欠哪些活。
+   *
+   * ## 口径（照待办列表那套，不另立一套）
+   *
+   * | 项 | 定法 |
+   * |---|---|
+   * | 数据 | 复用全局 `todoStore` 单例（`select({kind:'list', id})`）—— 跟待办页同一份数据 |
+   * | 分组 | `groupForListView` + `LIST_GROUP_ORDER`（进行中 / 待办 / 已完成 / 已取消）|
+   * | 折叠 | `todoStore.isGroupCollapsed` / `toggleGroupCollapsed`（默认 done / cancelled 收起）|
+   * | 勾完成 | `todoStore.markDone` —— **单向**（done 是终态，点圈 = 点行 = 打开详情）|
+   * | 点行 | `todoStore.openItem` → `TodoDrawer`（由 `BoardPanel` 挂在板面的 relative 容器上）|
+   * | 不做的 | 新建输入框 / 看板视图 / 右键菜单 —— 那些去待办页（这栏是「看一眼」，不是第二个待办面板）|
+   *
+   * ⚠️ **不进 `todoStore` 之外另查一份**：另查一份就得另搭详情抽屉（`TodoDrawer` 绑的是
+   *    `todoStore.openedItem`），写完还要两头同步。代价是「进板面会把待办页的选中项换成
+   *    这张列表」—— 这正是「投射」想要的意思（切回待办页看到的就是这个部门那张列表）。
+   */
+  import { untrack } from "svelte";
+  import { t } from "$lib/i18n/index.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { cn } from "$lib/utils.js";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import Check from "@lucide/svelte/icons/check";
+  import Minus from "@lucide/svelte/icons/minus";
+  import X from "@lucide/svelte/icons/x";
+  import MessageSquareText from "@lucide/svelte/icons/message-square-text";
+  import { getManagers } from "$lib/managers/managers.svelte";
+  import { todoStore } from "$lib/todo/store.svelte";
+  import { LIST_GROUP_ORDER } from "$lib/todo/collapsed";
+  import {
+    dueLabel,
+    groupForListView,
+    isApproved,
+    isOverdue,
+    ownerName,
+    type TodoItem,
+  } from "$lib/todo/model";
+
+  let {
+    todoListId,
+    nowMs,
+    onClose,
+  }: {
+    /** 该部门关联的 todo 列表 id（老部门可能没有 → `null`，此时给一句说明） */
+    todoListId: string | null;
+    /** 渲染「今天 / 明天 / 逾期」这类相对日期用的「现在」 */
+    nowMs: number;
+    /** 收起右栏（顶栏的开合按钮 / 栏头 ✕ 都走它） */
+    onClose: () => void;
+  } = $props();
+
+  const f = $derived(t().board);
+  const td = $derived(t().todo);
+
+  const labelOf = (id: string) => getManagers().agents.labelOf(id);
+
+  /**
+   * 进板面（或换部门）就把全局 todoStore 选到「这个部门那张列表」。
+   * `loadTree()` 一起补上：抽屉里的「移动到 ▸」候选树要 `lists` / `groups`。
+   */
+  // ⚠️ `untrack` 不能省：`select()` 同步部分会写 `selection`、`loadContent()` 又同步读它，
+  //    两样都在这个 $effect 里 ⇒ 不 untrack 就是「自己触发自己」的死循环（实测页面卡死）。
+  $effect(() => {
+    const id = todoListId;
+    if (!id) return;
+    untrack(() => {
+      void (async () => {
+        await todoStore.select({ kind: "list", id });
+        void todoStore.loadTree();
+      })();
+    });
+  });
+
+  const groups = $derived(groupForListView(todoStore.items));
+
+  /** 行里那颗圈子的状态配色 —— 照 TodoPanel `.ck` 的四态（pending/doing/done/cancelled） */
+  function ckClass(item: TodoItem): string {
+    if (item.status === "done")
+      return "border-[color:var(--ok)] bg-[color:var(--ok)] text-[color:var(--pane)] hover:bg-[color:var(--ok)]";
+    if (item.status === "doing") return "border-[color:var(--primary)] text-transparent";
+    if (item.status === "cancelled")
+      return "border-[color:var(--border)] bg-[var(--sunken)] text-[color:var(--text-5)]";
+    return "border-[color:var(--border-hi)] text-transparent hover:border-[color:var(--primary)] hover:bg-[var(--brand-soft)]";
+  }
+
+  /** 标题淡淡淡 —— 照 TodoPanel `.rt` 的规则：done 淡（approved 才划线）、cancelled 更淡 + 划线 */
+  function titleClass(item: TodoItem): string {
+    if (item.status === "done")
+      return isApproved(item)
+        ? "text-[color:var(--text-4)] line-through"
+        : "text-[color:var(--text-4)]";
+    if (item.status === "cancelled") return "text-[color:var(--text-5)] line-through";
+    return "";
+  }
+
+  function assigneeText(item: TodoItem): string | null {
+    return ownerName(item.assignee, td.badge.me, null, labelOf);
+  }
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col" data-testid="board-todo-pane">
+  <div class="flex shrink-0 items-center gap-2 px-4 py-2.5">
+    <h3 class="text-sm font-medium">{f.todoPaneTitle}</h3>
+    <span class="flex-1"></span>
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      aria-label={f.todoPaneHide}
+      title={f.todoPaneHide}
+      onclick={onClose}
+      data-testid="board-todo-pane-close"
+    >
+      <X class="size-3.5" />
+    </Button>
+  </div>
+
+  {#if !todoListId}
+    <p class="text-muted-foreground px-4 text-xs">{f.todoPaneNoList}</p>
+  {:else if todoStore.state === "error"}
+    <p class="text-destructive px-4 text-xs" role="alert">
+      {f.todoPaneLoadFailed(todoStore.error ?? "")}
+    </p>
+  {:else if todoStore.state !== "ready" && todoStore.items.length === 0}
+    <p class="text-muted-foreground px-4 text-xs">{f.todoPaneLoading}</p>
+  {:else if todoStore.items.length === 0}
+    <p class="text-muted-foreground px-4 text-xs">{f.todoPaneEmpty}</p>
+  {:else}
+    <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      {#each LIST_GROUP_ORDER as key (key)}
+        {#if groups[key].length > 0}
+          {@const collapsed = todoStore.isGroupCollapsed(key)}
+          <div class="mb-1">
+            <Button
+              variant="ghost"
+              class="aria-expanded:bg-transparent h-7 w-full justify-start gap-1.5 px-2 text-xs font-medium"
+              aria-expanded={!collapsed}
+              onclick={() => todoStore.toggleGroupCollapsed(key)}
+              data-testid="board-todo-group-{key}"
+            >
+              <span>{td.groupHeadings[key]}</span>
+              <span class="text-muted-foreground font-normal">{groups[key].length}</span>
+              <span class="flex-1"></span>
+              <ChevronRight
+                class={cn(
+                  "size-3 shrink-0 opacity-60 transition-transform",
+                  !collapsed && "rotate-90",
+                )}
+              />
+            </Button>
+            {#if !collapsed}
+              {#each groups[key] as item (item.id)}
+                {@const assignee = assigneeText(item)}
+                {@const due = dueLabel(item.dueAt, nowMs, td.due)}
+                <div
+                  class="hover:bg-accent flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5"
+                  class:bg-accent={todoStore.openedItem?.id === item.id}
+                  role="button"
+                  tabindex="0"
+                  data-testid="board-todo-row"
+                  onclick={(e) => {
+                    // ⚠️ 先手动聚焦这一行（鼠标点 div 不会自动聚焦）—— 抽屉关闭时要还焦点
+                    e.currentTarget.focus();
+                    todoStore.openItem(item);
+                  }}
+                  onkeydown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      todoStore.openItem(item);
+                    }
+                  }}
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    class={cn("mt-0.5 size-4 shrink-0 rounded-full border p-0", ckClass(item))}
+                    aria-label={item.status === "done"
+                      ? td.actions.doneLocked(item.content)
+                      : td.actions.markDone(item.content)}
+                    onclick={(e) => {
+                      // done 是终态：不放行、也不拦冒泡 —— 让这一下变成「打开详情」（同 TodoPanel）
+                      if (item.status === "done") return;
+                      e.stopPropagation();
+                      void todoStore.markDone(item);
+                    }}
+                  >
+                    {#if item.status === "done"}
+                      <Check class="size-3" />
+                    {:else if item.status === "cancelled"}
+                      <Minus class="size-3" />
+                    {/if}
+                  </Button>
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span class={cn("line-clamp-2 text-sm", titleClass(item))}>{item.content}</span>
+                    {#if assignee !== null || due || item.notes.length > 0}
+                      <div class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+                        {#if assignee !== null}
+                          <span>@{assignee}</span>
+                        {/if}
+                        {#if item.notes.length > 0}
+                          <span
+                            class="inline-flex items-center gap-0.5"
+                            title={td.badge.noteCount(String(item.notes.length))}
+                          >
+                            <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />
+                            {item.notes.length}
+                          </span>
+                        {/if}
+                        {#if due}
+                          <span class:text-[color:var(--destructive)]={isOverdue(item, nowMs)}>{due}</span>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
+  {/if}
+</div>

@@ -3486,6 +3486,15 @@ export const zh = {
     optional: "可选",
     evidenceNone: "不标",
     refresh: "刷新",
+    more: "更多",
+
+    todoPaneTitle: "部门待办",
+    todoPaneShow: "展开部门待办",
+    todoPaneHide: "收起部门待办",
+    todoPaneLoading: "加载中…",
+    todoPaneLoadFailed: (msg: string) => `加载失败：${msg}`,
+    todoPaneEmpty: "这个部门还没有待办",
+    todoPaneNoList: "这个部门还没关联待办列表",
 
     sectionEdit: "编辑",
     sectionEditTitle: "编辑部门",

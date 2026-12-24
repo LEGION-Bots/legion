@@ -2536,6 +2536,15 @@ export const en: Messages = {
     optional: "optional",
     evidenceNone: "None",
     refresh: "Refresh",
+    more: "More",
+
+    todoPaneTitle: "Department todo",
+    todoPaneShow: "Show department todo",
+    todoPaneHide: "Hide department todo",
+    todoPaneLoading: "Loading…",
+    todoPaneLoadFailed: (msg: string) => `Failed to load: ${msg}`,
+    todoPaneEmpty: "No todo items in this department yet",
+    todoPaneNoList: "This department has no todo list yet",
 
     sectionEdit: "Edit",
     sectionEditTitle: "Edit section",

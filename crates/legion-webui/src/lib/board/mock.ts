@@ -7,6 +7,7 @@
  */
 
 import type { BoardPost, BoardView, SectionView, Thread } from "./model";
+import { todoMockHandlers } from "$lib/todo/mock";
 
 const now = (): string => new Date().toISOString();
 
@@ -169,13 +170,16 @@ export const boardMockHandlers = {
     members: string[];
     leadId?: string;
   }): Promise<SectionView> => {
+    // ⚠️ 跟 core 的 `create_section` 一致（P1.1）：建部门**同事务建一张同名 todo 列表**，
+    //    挂到 `todo_list_id` —— 不然快通道里新建的部门右栏永远「还没关联待办列表」。
+    const list = await todoMockHandlers.createTodoList({ name: args.name });
     const s: SectionView = {
       id: `sec_mock_${db.sections.length + 1}`,
       name: args.name,
       sortOrder: db.sections.length + 1,
       leadId: args.leadId ?? null,
       createdAt: now(),
-      todoListId: null,
+      todoListId: list.id,
       members: [...args.members],
     };
     db.sections.push(s);
