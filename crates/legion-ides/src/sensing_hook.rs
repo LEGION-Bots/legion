@@ -245,6 +245,25 @@ impl SensingHook {
         Self::insert_before_time(sensors, sensor)
     }
 
+    /// 在 **`time` 之前**插入 `board`（部门白板：章程 + 计数 hint，#1748）。
+    ///
+    /// ## 为什么排 `time` 之前
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | **`board`** | **章程改版 / 发帖 / 读帖才变**（比每分钟稀疏） |
+    /// | `time` | 每分钟 |
+    ///
+    /// ⇒ 排在 `time` 前，每分钟的 time 变化不会带着它重算。
+    /// ⚠️ 一个 sensor 出两个 reading，**顺序即输出顺序**：`board_charter` 在前、
+    ///    `board_hint` 在后（charter 更稳，hint 更易变）。
+    pub fn with_board(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        Self::insert_before_time(sensors, sensor)
+    }
+
     /// 把 sensor 插在 `time` 之前（找不到 time 就 append）。
     ///
     /// ⚠️ 「按名字找 `time` 的位置」看着有点隐晦，但**比硬编码下标好**：
@@ -1215,5 +1234,40 @@ mod tests {
             !view.contains("t1 的图"),
             "t2 不该看到 t1 的快照（会话隔离）：{view}"
         );
+    }
+    // ── 部门白板（#1748）──
+
+    /// ⭐⭐ **board 必须排在 `time` 之前**（缓存判据，同 todo）。
+    ///
+    /// 而且同一个 sensor 出两个 reading：**`board_charter` 在前、`board_hint` 在后**。
+    #[test]
+    fn board_sits_before_time_and_charter_comes_before_hint() {
+        struct BoardPair;
+        impl Sensor for BoardPair {
+            fn name(&self) -> &str {
+                "board"
+            }
+            fn read(&self) -> Vec<Reading> {
+                vec![
+                    ("board_charter".to_string(), "章程".to_string()),
+                    ("board_hint".to_string(), "计数".to_string()),
+                ]
+            }
+        }
+        let sensors = SensingHook::with_board(SensingHook::default_sensors(), Arc::new(BoardPair));
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let board_pos = names.iter().position(|n| *n == "board").unwrap();
+        let time_pos = names.iter().position(|n| *n == "time").unwrap();
+        assert!(
+            board_pos < time_pos,
+            "board 必须在 time 之前（否则每分钟跟着重算）：{names:?}"
+        );
+
+        // 输出里的顺序 = reading 的顺序（compose 不排序）
+        let board = sensors[board_pos].read();
+        let composed = compose(&board).unwrap();
+        let ci = composed.find("board_charter:").unwrap();
+        let hi = composed.find("board_hint:").unwrap();
+        assert!(ci < hi, "charter 在前、hint 在后：{composed}");
     }
 }

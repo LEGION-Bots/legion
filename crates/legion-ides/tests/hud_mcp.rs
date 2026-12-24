@@ -73,6 +73,7 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
             agent_id: "t1".to_string(),
             active_agent: Arc::new(MemoryActiveAgent::new()),
             todo_source: None,
+            board_source: None,
             // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
             user_presence: Arc::new(MemoryUserPresence::new()),
             mcp_inventory: inventory,

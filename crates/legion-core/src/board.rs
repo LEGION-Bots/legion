@@ -33,8 +33,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::db::{Db, DbError};
 use crate::domain::board::{
-    outcome_is_valid, Author, AuthorKind, BoardPost, BoardPostInput, BoardView, Evidence, PostKind,
-    PostState, ReadCursor, Section, SectionView, Thread,
+    outcome_is_valid, Author, AuthorKind, BoardPost, BoardPostInput, BoardView, Evidence,
+    HintCounts, PostKind, PostState, ReadCursor, Section, SectionView, Thread,
 };
 // ⚠️ 复用 todo 的那两个零依赖小工具（时间戳 id / RFC3339 时间）——
 //    不再抄一份（抄了就会有两套时间格式）。
@@ -658,6 +658,25 @@ pub fn agent_sections(db: &Db) -> Result<BTreeMap<String, String>, DbError> {
     })
 }
 
+/// 这个 agent 所在的部门（**未归档**；不在任何部门 / 部门已归档 ⇒ `None`）。
+///
+/// 给感知层（`board_charter` / `board_hint`）与 `legion_board_*` 工具用 ——
+/// 两边都靠它拿「我在哪个 section」，**不是参数**（V10）。
+pub fn section_of_agent(db: &Db, agent_id: &str) -> Result<Option<Section>, DbError> {
+    db.with(|c| {
+        let row = c
+            .query_row(
+                "SELECT s.* FROM board_section_member m \
+                   JOIN board_section s ON s.id = m.section_id \
+                  WHERE m.agent_id = ?1 AND s.archived_at IS NULL",
+                [agent_id],
+                row_to_section,
+            )
+            .optional()?;
+        Ok(row)
+    })
+}
+
 // ─────────────────────── 读板 ───────────────────────
 
 /// 一块板的全部内容（`board_get_board` 的数据源）。
@@ -689,6 +708,16 @@ fn board_in(c: &Connection, section_id: &str) -> Result<BoardView, BoardError> {
         notices,
         proposes,
     })
+}
+
+/// 这块板上**当前版**的章程（按 `seq` 升序；被 `supersedes` 掉的旧版不算）。
+///
+/// 给感知 `board_charter` 用 —— 它只需要章程，不必把整块板（所有 propose）都读出来。
+pub fn charters(db: &Db, section_id: &str) -> Result<Vec<BoardPost>, BoardError> {
+    let v = db.with(|c| {
+        current_of_kind(c, section_id, PostKind::Charter, false).map_err(DbError::Sqlite)
+    })?;
+    Ok(v)
 }
 
 /// 一条帖子（**带 section filter**：别的 section 的 id ⇒ `None`，V10）。
@@ -1121,24 +1150,71 @@ fn decide_in(
 
 /// 某个 agent 在这块板上的读游标（没有行 ⇒ 两条水位 0）。
 pub fn cursor(db: &Db, section_id: &str, agent_id: &str) -> Result<ReadCursor, DbError> {
+    db.with(|c| cursor_in(c, section_id, agent_id).map_err(DbError::Sqlite))
+}
+
+fn cursor_in(c: &Connection, section_id: &str, agent_id: &str) -> rusqlite::Result<ReadCursor> {
+    let row = c
+        .query_row(
+            "SELECT section_id, agent_id, last_propose_seq, last_reply_seq, updated_at \
+               FROM board_read WHERE section_id = ?1 AND agent_id = ?2",
+            params![section_id, agent_id],
+            |r| {
+                Ok(ReadCursor {
+                    section_id: r.get(0)?,
+                    agent_id: r.get(1)?,
+                    last_propose_seq: r.get(2)?,
+                    last_reply_seq: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_else(|| ReadCursor::empty(section_id, agent_id)))
+}
+
+/// 部门白板的三项计数（`board_hint` 的来源，V13）—— **只有数，不带任何标题**。
+///
+/// | 计数 | 怎么算 |
+/// |---|---|
+/// | `my_open_proposes` | 我 authored、`state = 'open'` 的 propose 条数 |
+/// | `replied_to_mine` | 我 authored 的 propose 里，有 `seq > last_reply_seq` 的 reply 的 —— **按 propose 条数** |
+/// | `new_proposes` | 本 section 的 propose 里 `seq > last_propose_seq` 的条数 |
+///
+/// ⚠️ 两条水位分开（`last_propose_seq` / `last_reply_seq`）—— 一个水位会串味（v5.1）。
+pub fn hint_counts(db: &Db, section_id: &str, agent_id: &str) -> Result<HintCounts, DbError> {
     db.with(|c| {
-        let row = c
-            .query_row(
-                "SELECT section_id, agent_id, last_propose_seq, last_reply_seq, updated_at \
-                   FROM board_read WHERE section_id = ?1 AND agent_id = ?2",
-                params![section_id, agent_id],
-                |r| {
-                    Ok(ReadCursor {
-                        section_id: r.get(0)?,
-                        agent_id: r.get(1)?,
-                        last_propose_seq: r.get(2)?,
-                        last_reply_seq: r.get(3)?,
-                        updated_at: r.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_else(|| ReadCursor::empty(section_id, agent_id)))
+        let cur = cursor_in(c, section_id, agent_id)?;
+        let my_open: i64 = c.query_row(
+            "SELECT COUNT(*) FROM board_post \
+              WHERE section_id = ?1 AND kind = 'propose' \
+                AND author_kind = 'agent' AND author_id = ?2 AND state = 'open'",
+            params![section_id, agent_id],
+            |r| r.get(0),
+        )?;
+        let replied: i64 = c.query_row(
+            "SELECT COUNT(*) FROM board_post p \
+              WHERE p.section_id = ?1 AND p.kind = 'propose' \
+                AND p.author_kind = 'agent' AND p.author_id = ?2 \
+                AND EXISTS (\
+                  SELECT 1 FROM board_post r \
+                   WHERE r.section_id = p.section_id AND r.reply_to = p.id \
+                     AND r.kind = 'reply' AND r.seq > ?3\
+                )",
+            params![section_id, agent_id, cur.last_reply_seq],
+            |r| r.get(0),
+        )?;
+        let new_proposes: i64 = c.query_row(
+            "SELECT COUNT(*) FROM board_post \
+              WHERE section_id = ?1 AND kind = 'propose' AND seq > ?2",
+            params![section_id, cur.last_propose_seq],
+            |r| r.get(0),
+        )?;
+        Ok(HintCounts {
+            my_open_proposes: my_open.max(0) as usize,
+            replied_to_mine: replied.max(0) as usize,
+            new_proposes: new_proposes.max(0) as usize,
+        })
     })
 }
 
@@ -2237,5 +2313,148 @@ mod tests {
             s.section.todo_list_id, None,
             "老行不回填凭空造的列表 —— 空就是空"
         );
+    }
+
+    // ─────────── P2（#1748）：section_of_agent / charters / hint_counts ───────────
+
+    #[test]
+    fn p2_agent_在哪个部门_不在或归档就是_none() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let sec = section_of_agent(&db, "cet").unwrap().expect("在部门里");
+        assert_eq!(sec.id, s.section.id);
+        assert_eq!(sec.name, "开发");
+        assert!(
+            section_of_agent(&db, "没加入的人").unwrap().is_none(),
+            "不在任何部门 ⇒ None（不是报错）"
+        );
+        archive_section(&db, &s.section.id).unwrap();
+        assert!(
+            section_of_agent(&db, "cet").unwrap().is_none(),
+            "归档的部门不算「我在部门里」"
+        );
+    }
+
+    #[test]
+    fn p2_charters_只给当前版() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let v1 = create_post(
+            &db,
+            &charter_input(&s.section.id, "目标", "第一版"),
+            &user(),
+        )
+        .unwrap();
+        let mut v2in = charter_input(&s.section.id, "目标", "第二版");
+        v2in.supersedes = Some(v1.id.clone());
+        let _v2 = create_post(&db, &v2in, &user()).unwrap();
+        // 公告不是章程 —— 不能混进来
+        create_post(&db, &notice_input(&s.section.id, "公告", false), &user()).unwrap();
+
+        let cs = charters(&db, &s.section.id).unwrap();
+        assert_eq!(cs.len(), 1, "只给当前版");
+        assert_eq!(cs[0].body, "第二版");
+        assert_eq!(cs[0].version, 2);
+    }
+
+    #[test]
+    fn p2_hint_三项计数_只数_propose_且两条水位分开() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet", "er"]);
+
+        // 刚建部门什么都没有 ⇒ 三项全 0（整行不出现）
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert!(h.is_zero(), "起初全 0");
+
+        let p1 = create_post(
+            &db,
+            &propose_input(&s.section.id, "我的提议"),
+            &agent("cet"),
+        )
+        .unwrap();
+        let p2 = create_post(
+            &db,
+            &propose_input(&s.section.id, "别人的提议"),
+            &agent("er"),
+        )
+        .unwrap();
+
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.my_open_proposes, 1, "我 authored、open 的 propose");
+        assert_eq!(h.replied_to_mine, 0);
+        assert_eq!(h.new_proposes, 2, "两条 propose 都 > 水位 0");
+
+        // 读到最大 propose seq ⇒ 新 propose 归零（别人那一条也算读过）
+        advance_propose_cursor(&db, &s.section.id, "cet", p2.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.new_proposes, 0);
+        assert_eq!(h.my_open_proposes, 1, "没拍板，还是 open");
+
+        // er 给我那条 propose 回了两条 reply ⇒ replied_to_mine 按 **propose 条数** = 1（不是 2）
+        let r1 = reply(&db, &s.section.id, &p1.id, "回复一", &agent("er")).unwrap();
+        let r2 = reply(&db, &s.section.id, &p1.id, "回复二", &agent("er")).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.replied_to_mine, 1, "按 propose 条数，不是回复条数");
+        assert_eq!(h.new_proposes, 0, "reply 不算新 propose");
+
+        // V16：er 又发一条新 propose；我再读旧 propose / 旧回复 ⇒ 两条水位分开，不串味
+        let p3 = create_post(&db, &propose_input(&s.section.id, "又一条"), &agent("er")).unwrap();
+        assert!(p3.seq > r2.seq);
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.new_proposes, 1);
+
+        advance_propose_cursor(&db, &s.section.id, "cet", p1.seq).unwrap(); // 只升不降
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(
+            h.new_proposes, 1,
+            "读旧的 propose 不会把新 propose 的计数归零"
+        );
+
+        advance_reply_cursor(&db, &s.section.id, "cet", r1.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.replied_to_mine, 1, "还有 r2 的 seq 没读 —— 仍算有新回复");
+
+        advance_reply_cursor(&db, &s.section.id, "cet", r2.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.replied_to_mine, 0, "读了 reply ⇒ 有新回复归零");
+        assert_eq!(h.new_proposes, 1, "而「新 propose」还在（两条水位分开）");
+
+        // 拍板之后 open 的不再算
+        decide(
+            &db,
+            &s.section.id,
+            &p1.id,
+            PostState::Accepted,
+            Some("todo:t1"),
+            None,
+            "cet",
+        )
+        .unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.my_open_proposes, 0);
+    }
+
+    #[test]
+    fn p2_hint_只认自己_authored_的_propose() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet", "er"]);
+        // er 的 propose 不能被算成 cet 的「我的 propose」/「有新回复」
+        let p = create_post(
+            &db,
+            &propose_input(&s.section.id, "er 的提议"),
+            &agent("er"),
+        )
+        .unwrap();
+        reply(&db, &s.section.id, &p.id, "cet 回一句", &agent("cet")).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.my_open_proposes, 0);
+        assert_eq!(h.replied_to_mine, 0);
+        assert_eq!(h.new_proposes, 1, "别人的 propose 只进「新 propose」");
+        // 用户发的 propose 不算「我 authored」
+        let up = create_post(&db, &propose_input(&s.section.id, "用户说的"), &user()).unwrap();
+        let _ = up;
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.my_open_proposes, 0, "用户 authored 的不算我的");
+        assert_eq!(h.new_proposes, 2);
     }
 }

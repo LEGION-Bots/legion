@@ -12,8 +12,11 @@
 //! ⇒ core 依然能 `cargo test -p legion-core` 单跑（不依赖 tauri / 不依赖 ides_core）。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use legion_core::db::Db;
 use legion_core::db::DbError;
+
 use legion_core::domain::todo::TodoListBrief;
 use legion_core::domain::{AgentProfile, ProfileError};
 use legion_core::org::{ChiefLookup, OrgChart};
@@ -378,6 +381,100 @@ where
     }
 }
 
+/// **我的部门白板数据源** —— 把 `legion_core::board` 的读翻成 [`BoardSource`]（#1748）。
+///
+/// ## ⚠️ 一次读回两个 reading 的原料
+///
+/// `BoardSensor` 要 `board_charter` + `board_hint` 两个读数；`brief()` 一次给齐。
+///
+/// | 情况 | 返回 |
+/// |---|---|
+/// | 不在任何部门（或部门已归档） | `None` ⇒ 两个 reading 都不出 |
+/// | 在部门里、没章程、三项全 0 | `Some(brief)`，但 `BoardSensor` 一个字也不出 |
+/// | 读库失败 | `None`（log + 不 panic —— Sensor 契约） |
+///
+/// ⚠️ **不在任何部门不是错误**：很多 agent 还没被拉进部门（部署初期）。
+/// 那不是「读失败」，但两者都不该往 prompt 里塞空块。
+pub struct DbBoardSource {
+    db: Arc<Db>,
+}
+
+impl DbBoardSource {
+    pub fn new(db: Arc<Db>) -> Self {
+        Self { db }
+    }
+}
+
+impl legion_core::sensing::BoardSource for DbBoardSource {
+    fn brief(&self, agent_id: &str) -> Option<legion_core::sensing::BoardBrief> {
+        let sec = match legion_core::board::section_of_agent(&self.db, agent_id) {
+            Ok(Some(s)) => s,
+            Ok(None) => return None,
+            Err(err) => {
+                tracing::warn!(
+                    target: "legion::sensing",
+                    agent = %agent_id,
+                    %err,
+                    "读部门白板的部门失败 —— 这个 agent 的 HUD 里不会有 board 段"
+                );
+                return None;
+            }
+        };
+
+        let charters = match legion_core::board::charters(&self.db, &sec.id) {
+            Ok(c) => c,
+            Err(err) => {
+                // ⚠️ 章程读失败不拖垮 hint —— 两件事，少一样就少一样
+                tracing::warn!(
+                    target: "legion::sensing",
+                    agent = %agent_id,
+                    %err,
+                    "读部门章程失败 —— 这个 agent 的 HUD 里不会有 board_charter 行"
+                );
+                Vec::new()
+            }
+        };
+        let charters = charters
+            .into_iter()
+            .map(|p| legion_core::sensing::BoardCharterBrief {
+                title: p.title,
+                body: p.body,
+                version: p.version,
+                // V15：注入带作者 —— `user` / `agent:<id>`
+                author: match p.author_kind {
+                    legion_core::domain::board::AuthorKind::User => "user".to_string(),
+                    legion_core::domain::board::AuthorKind::Agent => {
+                        format!("agent:{}", p.author_id)
+                    }
+                },
+            })
+            .collect();
+
+        let hint = match legion_core::board::hint_counts(&self.db, &sec.id, agent_id) {
+            Ok(h) => h,
+            Err(err) => {
+                tracing::warn!(
+                    target: "legion::sensing",
+                    agent = %agent_id,
+                    %err,
+                    "读部门白板计数失败 —— 这个 agent 的 HUD 里不会有 board_hint 行"
+                );
+                Default::default()
+            }
+        };
+
+        Some(legion_core::sensing::BoardBrief {
+            section_name: sec.name,
+            charters,
+            hint,
+        })
+    }
+
+    fn name(&self) -> &str {
+        "db-board"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +687,113 @@ mod tests {
         // 往安全侧倒：最多没告诉它有人在忙，不会误报成「别去打扰」
         let a = HostAgentActivity::new(|_: &str| false);
         assert_eq!(a.activity_of("不存在的agent"), AgentActivity::Idle);
+    }
+    // ── 部门白板数据源（#1748）──
+
+    fn board_db() -> Arc<Db> {
+        let db = Db::open_in_memory().unwrap();
+        legion_core::todo::migrate(&db).unwrap();
+        legion_core::board::migrate(&db).unwrap();
+        Arc::new(db)
+    }
+
+    fn charter_in(
+        sid: &str,
+        title: &str,
+        body: &str,
+    ) -> legion_core::domain::board::BoardPostInput {
+        use legion_core::domain::board::{BoardPostInput, PostKind};
+        BoardPostInput {
+            section_id: sid.into(),
+            kind: PostKind::Charter,
+            title: title.into(),
+            body: body.into(),
+            wish: None,
+            why: None,
+            evidence: None,
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: false,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        }
+    }
+
+    fn propose_in(sid: &str) -> legion_core::domain::board::BoardPostInput {
+        use legion_core::domain::board::{BoardPostInput, Evidence, PostKind};
+        BoardPostInput {
+            section_id: sid.into(),
+            kind: PostKind::Propose,
+            title: "提议".into(),
+            body: "展开".into(),
+            wish: Some("我希望".into()),
+            why: Some("依据".into()),
+            evidence: Some(Evidence::Verified),
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: false,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        }
+    }
+
+    #[test]
+    fn db_board_source_不在部门里_不出_brief() {
+        use legion_core::sensing::BoardSource;
+        let db = board_db();
+        legion_core::board::create_section(&db, "开发", &["cet".to_string()], None).unwrap();
+        let src = DbBoardSource::new(db);
+        assert!(
+            src.brief("没进部门的人").is_none(),
+            "不在部门 ⇒ None（不编）"
+        );
+        assert_eq!(src.name(), "db-board");
+    }
+
+    #[test]
+    fn db_board_source_读章程带作者_和三项计数() {
+        use legion_core::domain::board::Author;
+        use legion_core::sensing::BoardSource;
+        let db = board_db();
+        let sec = legion_core::board::create_section(
+            &db,
+            "开发",
+            &["cet".to_string(), "er".to_string()],
+            Some("er"),
+        )
+        .unwrap();
+        let sid = &sec.section.id;
+        // agent 写的章程（V15：作者 `agent:<id>`）
+        legion_core::board::create_post(
+            &db,
+            &charter_in(sid, "目标", "把白板做出来"),
+            &Author::agent("cet"),
+        )
+        .unwrap();
+        // 用户写的另一条章程（作者 `user`）
+        legion_core::board::create_post(&db, &charter_in(sid, "铁律", "先证据"), &Author::user())
+            .unwrap();
+        // er 发一条 propose ⇒ cet 的「新 propose」= 1
+        legion_core::board::create_post(&db, &propose_in(sid), &Author::agent("er")).unwrap();
+
+        let src = DbBoardSource::new(db.clone());
+        let b = src.brief("cet").expect("在部门里");
+        assert_eq!(b.section_name, "开发");
+        assert_eq!(b.charters.len(), 2);
+        assert_eq!(b.charters[0].author, "agent:cet");
+        assert_eq!(b.charters[0].title, "目标");
+        assert_eq!(b.charters[0].body, "把白板做出来");
+        assert_eq!(b.charters[1].author, "user");
+        assert_eq!(b.hint.new_proposes, 1);
+        assert_eq!(b.hint.my_open_proposes, 0);
+        assert_eq!(b.hint.replied_to_mine, 0);
     }
 }
