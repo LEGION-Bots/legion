@@ -303,11 +303,6 @@ export function canSaveCharter(form: CharterForm): boolean {
   );
 }
 
-/** 作者短标签：`user` 或 `agent:<id>` —— 跟感知 `board_charter` 那个口径一致。 */
-export function authorLabel(of: BoardPost): string {
-  return of.authorKind === "agent" ? `agent:${of.authorId}` : "user";
-}
-
 /** 帖子的版本标签：`v{n}`。 */
 export function versionLabel(of: BoardPost): string {
   return `v${of.version}`;

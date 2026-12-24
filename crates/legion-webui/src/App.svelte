@@ -3039,7 +3039,11 @@ const drafts = createDraftStore();
 {#if newSectionOpen}
   <NewSectionDialog
     roster={boardRoster}
-    onCreated={(s) => (currentSectionId = s.id)}
+    onCreated={(s) => {
+      currentSectionId = s.id;
+      // 同点侧栏部门：新建完也让主区切到白板（否则停在原平台模块里看不到）
+      shell.selectNav("");
+    }}
     onClose={() => (newSectionOpen = false)}
   />
 {/if}
