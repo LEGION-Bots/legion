@@ -978,6 +978,15 @@ pub struct SensingTarget {
     /// 同 `mcp_inventory` 一类。⇒ `install_sensing` 里对 `None` 发 warn。
     pub todo_source: Option<Arc<dyn legion_core::sensing::TodoSource>>,
 
+    /// ⭐ **我的部门白板数据源**（#1748）—— `board_charter` + `board_hint`。
+    ///
+    /// `None` = 测试路径 / 没接库；生产由 `host.rs` 从同一个 `Arc<Db>` 造
+    /// [`crate::sensing_sources::DbBoardSource`]。
+    ///
+    /// ⚠️ 漏传的后果：agent 看不到本部门章程、也没白板计数提示，**而不报错**
+    /// ⇒ `install_sensing` 对 `None` 发 warn。
+    pub board_source: Option<Arc<dyn legion_core::sensing::BoardSource>>,
+
     /// ⭐ **工作台上下文快照源**（#1668）—— 「这个会话的 MCP App 报给模型什么」。
     ///
     /// 快照按 agent id 索引，sensor 只取自己那份（会话级，不是全局一份）。
@@ -1170,6 +1179,31 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
                 "SensingTarget 没带 todo_source —— 这个 agent 感知里不会有 `todo` 段\
                  （不知道自己名下有什么活、也没流程纪律提醒）。生产路径应在 \
                  IdesAgentHost 上装 with_todo_db。"
+            ),
+        }
+
+        // ⭐⭐ 我的部门白板（#1748）—— **插在 `time` 之前**。
+        //
+        // 一个 sensor 出两个 reading：`board_charter` 在前、`board_hint` 在后
+        // （顺序 = 输出顺序）。两个都排在 `time` 前（派活 / 发帖 / 读帖才变，比每分钟稀疏）。
+        match t.board_source {
+            Some(src) => {
+                sensors = super::sensing_hook::SensingHook::with_board(
+                    sensors,
+                    Arc::new(legion_core::sensing::BoardSensor::new(
+                        t.agent_id.clone(),
+                        src,
+                    )),
+                );
+            }
+            // ⚠️ 不静默：漏传的后果是「agent 看不到本部门章程、也没白板计数提示」，
+            //    而 HUD 看起来完全正常。测试路径确实没有，生产路径由壳装。
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 board_source —— 这个 agent 感知里不会有 `board` 段\
+                 （看不到部门章程、也不知道白板上有新 propose）。生产路径应在 \
+                 IdesAgentHost 上装 board_source。"
             ),
         }
 

@@ -1851,6 +1851,14 @@ impl AgentHost for IdesAgentHost {
                             },
                         )) as Arc<dyn legion_core::sensing::TodoSource>
                     }),
+                    // ⭐ 我的部门白板（#1748）—— 跟 todo 走同一个 db（chat_log / todo / mail 共用一份 Arc<Db>）。
+                    //
+                    // ⚠️ 读失败/不在任何部门由 DbBoardSource 自己吞（log + 不出行）—— 不拖垮整轮感知。
+                    board_source: self.chat_log.as_ref().map(|t| {
+                        Arc::new(crate::sensing_sources::DbBoardSource::new(Arc::clone(
+                            &t.db,
+                        ))) as Arc<dyn legion_core::sensing::BoardSource>
+                    }),
                     // ⭐ #1668：工作台上下文快照源 —— 共享的 per-agent map（clone）。
                     workbench_context: Some(self.workbench_context.clone()),
                 }),

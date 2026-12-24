@@ -45,6 +45,7 @@ async fn prompt_with(source: Option<Arc<dyn TodoSource>>) -> String {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
         todo_source: source,
+        board_source: None,
         user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: None,
         agent_roster: None,

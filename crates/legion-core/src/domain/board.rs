@@ -360,6 +360,28 @@ impl ReadCursor {
     }
 }
 
+/// 部门白板的三项计数 —— 感知块 `board_hint` 读数的**唯一**来源（V13）。
+///
+/// ⚠️ **只有计数，没有标题 / 正文**（煊 v3 定：摘要里只报数，不注入帖子标题）。
+/// 三项全 0 ⇒ 整行 `board_hint` 不出现。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HintCounts {
+    /// 我 authored、还没拍板（`state = 'open'`）的 propose 条数。
+    pub my_open_proposes: usize,
+    /// 我 authored 的 propose 里、有 `seq > last_reply_seq` 的 reply 的 —— **按 propose 条数**，不是回复条数。
+    pub replied_to_mine: usize,
+    /// 本部门里 `seq > last_propose_seq` 的 propose 条数。
+    pub new_proposes: usize,
+}
+
+impl HintCounts {
+    /// 三项全 0 ⇒ 整行不出现（不是显示一行 0）。
+    pub fn is_zero(&self) -> bool {
+        self.my_open_proposes == 0 && self.replied_to_mine == 0 && self.new_proposes == 0
+    }
+}
+
 /// accepted 的 `outcome` 指针合法吗（v5.1：**验前缀**）。
 ///
 /// 只认三种（见 #1747 DDL 注释）：

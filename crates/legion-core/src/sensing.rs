@@ -82,6 +82,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use crate::domain::board::HintCounts;
 use crate::domain::level::{growth_from_count, GrowthInfo};
 use crate::domain::mcp::McpServerStatus;
 use crate::domain::todo::TodoListBrief;
@@ -3105,6 +3106,149 @@ fn render_todo_lists_block(lists: &[TodoListBrief]) -> String {
         ));
     }
     body
+}
+
+// ───────────────── ④ 部门白板（`board_charter` / `board_hint`）─────────────────
+
+/// 一条当前版章程（渲染用）。
+///
+/// ⚠️ 只带渲染用得上的字段 —— 感知块每轮都注入，别把整个 `BoardPost` 塞进去。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardCharterBrief {
+    pub title: String,
+    pub body: String,
+    pub version: i64,
+    /// 作者标签：`user` / `agent:<id>`（V15：注入时带出处）。
+    pub author: String,
+}
+
+/// 「我的部门白板」的摘要—— 一次读回两个 reading 的全部原料。
+///
+/// 一个 sensor 出两个 reading：**`board_charter` 在前、`board_hint` 在后**
+/// （顺序 = 输出顺序，不自动排序）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardBrief {
+    pub section_name: String,
+    /// 当前版章程（按 `seq` 升序）；空 ⇒ `board_charter` 不出现。
+    pub charters: Vec<BoardCharterBrief>,
+    /// 三项计数（V13）；全 0 ⇒ `board_hint` 不出现。
+    pub hint: HintCounts,
+}
+
+/// 「我的部门白板」的权威数据源。
+///
+/// ⚠️ 形状同 [`TodoSource`]：core 只认 trait，ides 提供 `DbBoardSource`。
+/// ⚠️ 不在任何部门（或读失败）⇒ `None` ⇒ 两个 reading 都不出（不编空块）。
+pub trait BoardSource: Send + Sync {
+    fn brief(&self, agent_id: &str) -> Option<BoardBrief>;
+    fn name(&self) -> &str;
+}
+
+/// 部门白板感知器。
+///
+/// ## ⚠️ 为什么是「一个 sensor、两个 reading」
+///
+/// - **charter 在前**： charter 改版才变（比 hint 更稳）—— 排在 hint 前面，
+///   hint 变化时不带着 charter 重算（prompt caching 是前缀匹配）
+/// - **hint 在后**： 派活 / 发帖 / 读帖才变（比 `time` 的每分钟稀疏）
+///
+/// ⇒ 两个 reading 一起在 `time` 之前（装配点 `with_board` 用 `insert_before_time`）。
+///
+/// ## ⚠️ charter 正文不带时间戳、每轮一个字节不变
+///
+/// 前缀一断，它之后（time / session-focus / agent-status…）全重算。
+/// 正文有**上限**（[`BOARD_CHARTER_BODY_MAX`]）—— 它是常驻前缀。
+pub struct BoardSensor {
+    agent_id: String,
+    source: Arc<dyn BoardSource>,
+}
+
+impl BoardSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn BoardSource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+}
+
+impl Sensor for BoardSensor {
+    fn name(&self) -> &str {
+        "board"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let Some(b) = self.source.brief(&self.agent_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(text) = render_board_charter(&b) {
+            out.push(("board_charter".to_string(), text));
+        }
+        if let Some(text) = render_board_hint(&b) {
+            out.push(("board_hint".to_string(), text));
+        }
+        out
+    }
+}
+
+/// 章程最多注入几条 —— 超了只报个数（常驻前缀，不能膨胀）。
+const BOARD_CHARTER_MAX_ITEMS: usize = 4;
+/// 单条章程正文的字符上限 —— 超了截断 + `…`（全文用 `legion_board_read`）。
+const BOARD_CHARTER_BODY_MAX: usize = 300;
+
+/// 把「部门白板」的当前版章程渲染成一个 reading 的值。
+///
+/// 没有章程 ⇒ `None`（整行不出现，不是空行）。
+/// **纯函数** —— 入参定输出，好单测。
+fn render_board_charter(brief: &BoardBrief) -> Option<String> {
+    if brief.charters.is_empty() {
+        return None;
+    }
+    let total = brief.charters.len();
+    let shown = total.min(BOARD_CHARTER_MAX_ITEMS);
+    let mut out = format!("部门白板（{}）· 章程", brief.section_name);
+    for c in &brief.charters[..shown] {
+        out.push_str(&format!(
+            "\n  - v{} · {} · {}",
+            c.version, c.author, c.title
+        ));
+        let body = c.body.trim();
+        if !body.is_empty() {
+            let (text, cut) = cap_chars(body, BOARD_CHARTER_BODY_MAX);
+            out.push_str(&format!("\n    {text}{}", if cut { "…" } else { "" }));
+        }
+    }
+    if total > shown {
+        out.push_str(&format!(
+            "\n  …还有 {} 条章程（用 legion_board_list 看全部）",
+            total - shown
+        ));
+    }
+    Some(out)
+}
+
+/// 把部门白板的三项计数渲染成一个 reading 的值。
+///
+/// ⚠️ **只有计数，没有任何标题 / 正文**（V13，煊 v3 定）。
+/// 三项全 0 ⇒ `None`（整行不出现）。
+fn render_board_hint(brief: &BoardBrief) -> Option<String> {
+    let h = &brief.hint;
+    if h.is_zero() {
+        return None;
+    }
+    Some(format!(
+        "部门白板（{}）：我的 propose {} 条 · 我提的 propose 有新回复 {} 条 · 新 propose {} 条",
+        brief.section_name, h.my_open_proposes, h.replied_to_mine, h.new_proposes
+    ))
+}
+
+/// 按字符（不是字节）截到 `max`，返回 `(截断后, 有没有截)` —— 中文不能按字节切。
+fn cap_chars(s: &str, max: usize) -> (String, bool) {
+    if s.chars().count() <= max {
+        return (s.to_string(), false);
+    }
+    (s.chars().take(max).collect(), true)
 }
 
 /// 把读数拼成一段**纯内容**（`key: value` 一行一个）。
@@ -6343,5 +6487,144 @@ mod tests {
     fn workbench_context_sensor_name_稳定() {
         let sensor = WorkbenchContextSensor::new("t1", Arc::new(MemoryWorkbenchContext::new()));
         assert_eq!(sensor.name(), "workbench-context");
+    }
+
+    // ═══════════════════ 部门白板（#1748）：board_charter / board_hint ═══════════════════
+
+    struct FakeBoard(Option<BoardBrief>);
+    impl BoardSource for FakeBoard {
+        fn brief(&self, _agent_id: &str) -> Option<BoardBrief> {
+            self.0.clone()
+        }
+        fn name(&self) -> &str {
+            "fake-board"
+        }
+    }
+
+    fn board_charter(title: &str, body: &str, version: i64, author: &str) -> BoardCharterBrief {
+        BoardCharterBrief {
+            title: title.into(),
+            body: body.into(),
+            version,
+            author: author.into(),
+        }
+    }
+
+    fn board_brief(charters: Vec<BoardCharterBrief>, hint: HintCounts) -> BoardBrief {
+        BoardBrief {
+            section_name: "开发".into(),
+            charters,
+            hint,
+        }
+    }
+
+    #[test]
+    fn board_sensor_两个_reading_顺序是_charter_在前_hint_在后() {
+        let s = BoardSensor::new(
+            "cet",
+            Arc::new(FakeBoard(Some(board_brief(
+                vec![board_charter("目标", "把白板做出来", 2, "user")],
+                HintCounts {
+                    my_open_proposes: 2,
+                    replied_to_mine: 1,
+                    new_proposes: 3,
+                },
+            )))),
+        );
+        let r = s.read();
+        assert_eq!(r.len(), 2, "一个 sensor 出两个 reading");
+        assert_eq!(r[0].0, "board_charter", "章程在前（更稳）");
+        assert_eq!(r[1].0, "board_hint", "计数在后（更易变）");
+        // V13：一行三段，格式照设计稿
+        assert_eq!(
+            r[1].1,
+            "部门白板（开发）：我的 propose 2 条 · 我提的 propose 有新回复 1 条 · 新 propose 3 条"
+        );
+        assert!(!r[1].1.contains("目标"), "V13：hint 里不能出现任何标题");
+        // V15：charter 带版本 + 作者
+        assert!(r[0].1.contains("v2 · user · 目标"), "实际：{}", r[0].1);
+        assert!(r[0].1.contains("把白板做出来"));
+    }
+
+    #[test]
+    fn board_sensor_全_0_就不出_hint_没章程就不出_charter() {
+        let s = BoardSensor::new(
+            "cet",
+            Arc::new(FakeBoard(Some(board_brief(vec![], HintCounts::default())))),
+        );
+        assert!(s.read().is_empty(), "三项全 0 + 没章程 ⇒ 一个字都不出");
+
+        // 只有 hint
+        let s = BoardSensor::new(
+            "cet",
+            Arc::new(FakeBoard(Some(board_brief(
+                vec![],
+                HintCounts {
+                    my_open_proposes: 1,
+                    ..Default::default()
+                },
+            )))),
+        );
+        let r = s.read();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "board_hint");
+
+        // 只有章程
+        let s = BoardSensor::new(
+            "cet",
+            Arc::new(FakeBoard(Some(board_brief(
+                vec![board_charter("目标", "正文", 1, "user")],
+                HintCounts::default(),
+            )))),
+        );
+        let r = s.read();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "board_charter");
+    }
+
+    #[test]
+    fn board_sensor_不在任何部门_一个_reading_都不出() {
+        let s = BoardSensor::new("cet", Arc::new(FakeBoard(None)));
+        assert!(s.read().is_empty(), "不在部门里 ⇒ 不注入、也不编空块");
+        assert!(compose(&s.read()).is_none());
+    }
+
+    #[test]
+    fn board_charter_正文有上限_按字符截_带作者() {
+        let long = "字".repeat(BOARD_CHARTER_BODY_MAX + 50);
+        let b = board_brief(
+            vec![board_charter("长章程", &long, 1, "agent:ade")],
+            HintCounts::default(),
+        );
+        let text = render_board_charter(&b).unwrap();
+        assert!(text.contains("…"), "超长要截断并加 …");
+        assert!(
+            text.contains("v1 · agent:ade · 长章程"),
+            "agent 写的也带作者（V15）：{text}"
+        );
+        let body_line = text.lines().nth(2).unwrap().trim();
+        assert_eq!(
+            body_line.chars().count(),
+            BOARD_CHARTER_BODY_MAX + 1,
+            "正文按字符截到上限 + 一个 …"
+        );
+    }
+
+    #[test]
+    fn board_charter_条数有上限() {
+        let many: Vec<_> = (0..6)
+            .map(|i| board_charter(&format!("章{i}"), "正文", 1, "user"))
+            .collect();
+        let b = board_brief(many, HintCounts::default());
+        let text = render_board_charter(&b).unwrap();
+        assert!(text.contains("章0") && text.contains("章3"));
+        assert!(!text.contains("章4"), "超过 4 条不展开：{text}");
+        assert!(text.contains("…还有 2 条章程"), "但要说还剩几条：{text}");
+    }
+
+    #[test]
+    fn board_sensor_name_稳定() {
+        let s = BoardSensor::new("cet", Arc::new(FakeBoard(None)));
+        assert_eq!(s.name(), "board");
     }
 }

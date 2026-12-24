@@ -355,6 +355,11 @@ impl PlatformToolset {
         // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
         tools.extend(super::todo_tools::tools());
 
+        // ⭐⭐ 部门白板这一组（4 个）住在 `board_tools.rs`（#1748，P2）。
+        //
+        // ⚠️ 「我在哪个部门」不是参数 —— 执行体从身份推（V10 的部门隔离）。
+        tools.extend(super::board_tools::tools());
+
         // ⭐⭐ 闹钟这一组（4 个）住在 `schedule_tools.rs`（2026-12-08）。
         //
         // ⚠️ 它跟 todo 的区别是「到点会**自己**发生」：那些工具只在被调的那一刻起作用，

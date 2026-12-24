@@ -58,6 +58,7 @@ async fn prompt_with_prefs(preferences_root: Option<std::path::PathBuf>) -> Stri
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
         todo_source: None,
+        board_source: None,
         // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
         user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: None,
@@ -160,6 +161,7 @@ async fn language_sits_before_skills_in_the_prompt() {
         agent_id: "t1".to_string(),
         active_agent: Arc::new(MemoryActiveAgent::new()),
         todo_source: None,
+        board_source: None,
         // #155：这些测试不测在场感知 ⇒ 内存实现（默认 Unknown，不注入）
         user_presence: Arc::new(MemoryUserPresence::new()),
         mcp_inventory: None,
