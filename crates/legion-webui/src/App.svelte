@@ -267,9 +267,14 @@ const drafts = createDraftStore();
   const currentSection = $derived(
     boardStore.sections.find((s) => s.id === currentSectionId) ?? null,
   );
-  /** 白板表单 / 成员选择用的 agent roster（显示名统一走 `labelOf`） */
+  /** 白板表单 / 成员选择用的 agent roster（显示名统一走 `labelOf`；头像给成员条/选择器用） */
   const boardRoster = $derived(
-    wb.agents.map((a) => ({ id: a.id, label: managers.agents.labelOf(a.id) })),
+    wb.agents.map((a) => ({
+      id: a.id,
+      label: managers.agents.labelOf(a.id),
+      avatar: a.avatar,
+      avatarSpec: a.avatarSpec ?? null,
+    })),
   );
 
   /*
@@ -2862,7 +2867,15 @@ const drafts = createDraftStore();
       -->
       <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="board-panel">
         {#key currentSection.id}
-          <BoardPanel sectionId={currentSection.id} roster={boardRoster} />
+          <BoardPanel
+            sectionId={currentSection.id}
+            roster={boardRoster}
+            onDeleted={() => {
+              // 解散部门（硬删）后：清当前部门 + 跳到待办（煊 2026-12-24：删完部门跳待办，省事）
+              currentSectionId = null;
+              shell.selectNav("todo");
+            }}
+          />
         {/key}
       </div>
     {:else}

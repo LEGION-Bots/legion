@@ -83,12 +83,28 @@ pub fn board_rename_section(
     board::rename_section(db, &id, &name).map_err(err)
 }
 
-/// 归档 = 解散部门（成员行一并删掉，人放回池子）。v1 不删部门本身；
-/// 返回 `false` = 没这个部门 / 已经归档过。
+/// 解散部门 —— **硬删**（部门 + 成员 + 已读水位 + 该部门全部帖子）。
+/// 返回 `false` = 没这个部门。
+///
+/// ⚠️ 不动关联的 todo 列表 / 条目（core 里保证）。二次确认由界面层做。
 #[tauri::command]
-pub fn board_archive_section(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
+pub fn board_delete_section(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
     let db = db.get()?;
-    board::archive_section(db, &id).map_err(err)
+    board::delete_section(db, &id).map_err(err)
+}
+
+/// 改一个部门：名称 + 成员 + 领队（**一个事务**，界面「编辑部门」dialog 用）。
+#[tauri::command]
+pub fn board_update_section(
+    db: State<'_, TodoDb>,
+    id: String,
+    name: String,
+    members: Vec<String>,
+    lead_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let db = db.get()?;
+    let v = board::update_section(db, &id, &name, &members, lead_id.as_deref()).map_err(err)?;
+    to_json(v)
 }
 
 /// 加一个成员（返回改完的整个部门 —— 界面一次刷新到位）。
@@ -191,9 +207,12 @@ pub fn board_reply(
 
 /// 拍板一条 propose：`state` = `accepted` / `rejected` / `withdrawn`。
 ///
-/// `accepted` 自动建一条 pending 待办（`outcome` 可选自由文本；不填 → 系统写
-/// `todo:<新待办 id>`）；`rejected` 要带 `reason`；`section_id` 是 V10 的部门隔离
-/// filter；已拍过板的不能再拍 —— 校验全在 core（V8′）。
+/// `accepted` 自动建一条 pending 待办（`outcome` 可选自由文本）；`rejected` 要带
+/// `reason`；`section_id` 是 V10 的部门隔离 filter；已拍过板的不能再拍 —— 校验全在
+/// core。
+///
+/// ⭐ P5：拍板落成一条**回复** —— `label` 是回复前缀的标签（i18n：界面传
+/// `t().board.accept / reject / withdraw`；正文 = `[label]` + outcome/reason）。
 ///
 /// ⚠️ 拍板人写死 `"user"`（同 [`Author::user`] 那条判据：身份从入口来）。
 #[tauri::command]
@@ -204,35 +223,45 @@ pub fn board_decide(
     state: PostState,
     outcome: Option<String>,
     reason: Option<String>,
+    label: String,
 ) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let post = board::decide(
         db,
         &section_id,
         &post_id,
-        state,
-        outcome.as_deref(),
-        reason.as_deref(),
-        "user",
+        board::Decision {
+            state,
+            outcome: outcome.as_deref(),
+            reason: reason.as_deref(),
+            decided_by: "user",
+            label: &label,
+        },
     )
     .map_err(err)?;
     to_json(post)
 }
 
-/// 改一条公告（就地改；不重发叫醒）。
+/// 改一条公告 —— **版本 +1**；`urgent` 开关为准：勾了就叫醒本部门全员（除作者），
+/// 没勾就不发（跟新建公告同一套通知规则）。
 #[tauri::command]
 pub fn board_edit_notice(
-    db: State<'_, TodoDb>,
+    db_state: State<'_, TodoDb>,
     section_id: String,
     post_id: String,
     input: NoticeEditInput,
 ) -> Result<serde_json::Value, String> {
-    let db = db.get()?;
+    let db = db_state.get()?;
     let post = board::edit_notice(db, &section_id, &post_id, &input).map_err(err)?;
+    if post.urgent {
+        let author = Author::user();
+        let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
+        let _ = notifier.notify_post(&author, &post);
+    }
     to_json(post)
 }
 
-/// 软删一条公告（`deleted_at`，板上不再出现，数据留库）。
+/// **硬删**一条公告（没有废纸篓）。
 #[tauri::command]
 pub fn board_delete_notice(
     db: State<'_, TodoDb>,
@@ -241,4 +270,15 @@ pub fn board_delete_notice(
 ) -> Result<bool, String> {
     let db = db.get()?;
     board::delete_notice(db, &section_id, &post_id).map_err(err)
+}
+
+/// **硬删**一条 propose（连同它的回复；自动建的待办不动）。
+#[tauri::command]
+pub fn board_delete_propose(
+    db: State<'_, TodoDb>,
+    section_id: String,
+    post_id: String,
+) -> Result<bool, String> {
+    let db = db.get()?;
+    board::delete_propose(db, &section_id, &post_id).map_err(err)
 }

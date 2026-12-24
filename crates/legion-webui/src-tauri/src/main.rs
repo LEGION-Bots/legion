@@ -4024,7 +4024,8 @@ fn main() {
             board_cmds::board_list_sections,
             board_cmds::board_create_section,
             board_cmds::board_rename_section,
-            board_cmds::board_archive_section,
+            board_cmds::board_update_section,
+            board_cmds::board_delete_section,
             board_cmds::board_add_member,
             board_cmds::board_remove_member,
             board_cmds::board_set_lead,
@@ -4035,6 +4036,7 @@ fn main() {
             board_cmds::board_decide,
             board_cmds::board_edit_notice,
             board_cmds::board_delete_notice,
+            board_cmds::board_delete_propose,
             update_agent_nickname,
             update_agent_avatar,
             // ⭐ 音色偏好可改（#1510）—— 工牌男女 Toggle，人定，agent 工具侧碰不到

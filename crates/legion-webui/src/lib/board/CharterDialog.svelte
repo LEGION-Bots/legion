@@ -109,7 +109,7 @@
 
 <Dialog.Root open={true} onOpenChange={(v) => !v && onClose()}>
   <Dialog.Content
-    class="max-h-[90vh] overflow-y-auto sm:max-w-xl"
+    class="grid max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl"
     data-testid="board-charter-dialog"
   >
     <Dialog.Header>
@@ -117,7 +117,7 @@
       <Dialog.Description>{f.charterHint}</Dialog.Description>
     </Dialog.Header>
 
-    <Field.FieldGroup class="gap-5 py-2">
+    <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
       <!-- 标题 -->
       <Field.Field>
         <Field.FieldLabel for="bc-title">{f.charterTitleLabel}</Field.FieldLabel>

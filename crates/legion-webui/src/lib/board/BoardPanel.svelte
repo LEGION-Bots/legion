@@ -1,31 +1,53 @@
 <script lang="ts">
   /**
-   * ⭐ 部门白板面板（#1749 · P3）。
+   * ⭐ 部门白板面板（P5：UX 打磨版）。
    *
-   * 版式（煊定的顺序）：**顶部成员区 → 章程置顶块 → 公告（置顶）→ propose 流（最新在上）**。
-   * 章程永远只有一份（core 不变量）；表单编辑见 `CharterDialog.svelte`。
+   * 版式（煊定的顺序）：**顶部成员头像条 → 章程置顶块 → 公告（置顶）→ propose 流（最新在上）**。
    *
-   * ⚠️ v1 不实时推送：`onMount` 刷一次 + 操作后自己刷（同 messages）。
+   * ## P5 改动（煊 2026-12-24）
+   *
+   * - 顶栏：只留刷新；**编辑**（名称+成员+领队一个 dialog）与**解散部门**（硬删，二次确认）搬到这里
+   * - 「发公告」→ 公告区标题行右侧；「提提议」→ 提议区标题行右侧（人类也能提）
+   * - 成员区：`MemberStrip`（头像 + 名牌 + 皇冠角标）
+   * - 公告行：画笔 + 垃圾桶图标 hover 才显（Tooltip + aria-label）；删除二次确认
+   * - 提议行：`ui/item`；状态 Badge 照待办抽屉（已采纳=ok 绿）；accepted 淡+划线、rejected/withdrawn 更淡+划线；
+   *   hover 出删除图标（二次确认）
    */
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import * as Item from "$lib/components/ui/item/index.js";
+  import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
-  import { fmtShortTime, versionLabel, type BoardPost, type PostState } from "./model";
+  import { Pencil, Trash2 } from "@lucide/svelte";
+  import {
+    fmtShortTime,
+    proposeTone,
+    versionLabel,
+    type BoardPost,
+    type RosterEntry,
+  } from "./model";
   import { boardStore } from "./store.svelte";
+  import MemberStrip from "./MemberStrip.svelte";
   import CharterDialog from "./CharterDialog.svelte";
   import MembersDialog from "./MembersDialog.svelte";
   import NoticeDialog from "./NoticeDialog.svelte";
   import ProposeDetailDialog from "./ProposeDetailDialog.svelte";
+  import ProposeCreateDialog from "./ProposeCreateDialog.svelte";
+  import SectionEditDialog from "./SectionEditDialog.svelte";
 
   let {
     sectionId,
     roster,
+    onDeleted,
   }: {
     sectionId: string;
-    roster: { id: string; label: string }[];
+    roster: RosterEntry[];
+    /** 解散成功后回调（App：清 currentSectionId + selectNav("todo")） */
+    onDeleted?: () => void;
   } = $props();
 
   const f = $derived(t().board);
@@ -33,8 +55,10 @@
   const board = $derived(boardStore.board?.section.id === sectionId ? boardStore.board : null);
 
   let membersOpen = $state(false);
+  let sectionEditOpen = $state(false);
   let noticeDialog = $state<{ editing: BoardPost | null } | null>(null);
   let charterDialog = $state<{ editing: BoardPost | null } | null>(null);
+  let proposeNewOpen = $state(false);
   let detail = $state<BoardPost | null>(null);
   let actionError = $state("");
 
@@ -50,17 +74,6 @@
     return p.authorKind === "agent" ? `agent:${labelOf(p.authorId)}` : "user";
   }
 
-  function stateLabel(s: PostState): string {
-    const b = f;
-    return s === "open"
-      ? b.stateOpen
-      : s === "accepted"
-        ? b.stateAccepted
-        : s === "rejected"
-          ? b.stateRejected
-          : b.stateWithdrawn;
-  }
-
   async function removeNotice(n: BoardPost): Promise<void> {
     if (!confirm(f.noticeDeleteConfirm)) return;
     actionError = "";
@@ -70,7 +83,53 @@
       actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
     }
   }
+
+  async function removePropose(p: BoardPost): Promise<void> {
+    if (!confirm(f.proposeDeleteConfirm)) return;
+    actionError = "";
+    try {
+      await boardStore.deletePropose(sectionId, p.id);
+    } catch (e) {
+      actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function dissolveSection(): Promise<void> {
+    if (!board) return;
+    if (!confirm(f.sectionDeleteConfirm(board.section.name))) return;
+    actionError = "";
+    try {
+      const ok = await boardStore.deleteSection(sectionId);
+      if (ok) onDeleted?.();
+    } catch (e) {
+      actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
+    }
+  }
 </script>
+
+{#snippet actionIcon(label: string, testid: string, onclick: () => void, danger = false)}
+  <Tooltip.Provider>
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon-sm"
+            class={danger ? "hover:text-destructive text-muted-foreground" : "text-muted-foreground"}
+            aria-label={label}
+            title={label}
+            {onclick}
+            data-testid={testid}
+          >
+            {#if danger}<Trash2 class="size-4" />{:else}<Pencil class="size-4" />{/if}
+          </Button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content>{label}</Tooltip.Content>
+    </Tooltip.Root>
+  </Tooltip.Provider>
+{/snippet}
 
 <PlatformPanel title={board?.section.name ?? f.group}>
   {#snippet actions()}
@@ -82,9 +141,18 @@
       disabled={boardStore.boardLoading}
       onclick={() => boardStore.loadBoard(sectionId)}>↻</Button
     >
-    <Button size="sm" onclick={() => (noticeDialog = { editing: null })} data-testid="board-new-notice">
-      {f.noticeNew}
-    </Button>
+    {#if board}
+      <Button size="sm" onclick={() => (sectionEditOpen = true)} data-testid="board-section-edit">
+        {f.sectionEdit}
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        class="text-destructive hover:text-destructive"
+        onclick={() => void dissolveSection()}
+        data-testid="board-section-delete">{f.sectionDelete}</Button
+      >
+    {/if}
   {/snippet}
 
   {#if boardStore.boardLoading && !board}
@@ -96,23 +164,17 @@
   {:else if board}
     {@const b = board}
     <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <!-- 顶部成员区：成员 + 领队标记 + ＋ -->
-      <div class="flex flex-wrap items-center gap-2" data-testid="board-members">
-        {#each b.section.members as m (m)}
-          <span class="rounded-full border px-2 py-0.5 text-xs">
-            {labelOf(m)}{#if b.section.leadId === m}<span class="text-muted-foreground">
-                · {f.leadTag}</span>{/if}
-          </span>
-        {/each}
-        <Button
-          variant="outline"
-          size="icon-xs"
-          title={f.manageMembers}
-          aria-label={f.manageMembers}
-          onclick={() => (membersOpen = true)}
-          data-testid="board-members-open">＋</Button
-        >
-      </div>
+      <!-- 顶部成员头像条：头像 + 名牌 + 领队皇冠角标；＋ 钉在条外 -->
+      <MemberStrip
+        members={b.section.members}
+        leadId={b.section.leadId}
+        {roster}
+        onManage={() => (membersOpen = true)}
+      />
+
+      {#if actionError}
+        <p class="text-destructive text-sm" role="alert">{actionError}</p>
+      {/if}
 
       <!-- 章程置顶块 -->
       <section class="rounded-lg border p-3" data-testid="board-charter">
@@ -147,40 +209,46 @@
         {/if}
       </section>
 
-      <!-- 公告（置顶）-->
+      <!-- 公告（置顶）—— 「发公告」在标题行右侧 -->
       <section data-testid="board-notices">
-        <h3 class="mb-2 text-sm font-medium">{f.noticesHeading}</h3>
-        {#if actionError}
-          <p class="text-destructive mb-2 text-sm" role="alert">{actionError}</p>
-        {/if}
+        <div class="mb-2 flex items-center gap-2">
+          <h3 class="text-sm font-medium">{f.noticesHeading}</h3>
+          <span class="flex-1"></span>
+          <Button size="sm" onclick={() => (noticeDialog = { editing: null })} data-testid="board-new-notice">
+            {f.noticeNew}
+          </Button>
+        </div>
         {#if b.notices.length === 0}
           <p class="text-muted-foreground text-sm">{f.noticesEmpty}</p>
         {:else}
           <div class="flex flex-col gap-2">
             {#each b.notices as n (n.id)}
-              <article class="rounded-md border p-3" data-testid="board-notice">
+              <article class="group relative rounded-md border p-3" data-testid="board-notice">
                 <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-2 text-xs">
                   <span class="text-foreground text-sm font-medium">{n.title}</span>
                   <span>v{n.version} · {authorText(n)} · {fmtShortTime(n.createdAt)}</span>
                   {#if n.urgent}
-                    <span class="text-destructive rounded-full border px-1.5">{f.urgentTag}</span>
+                    <Badge
+                      variant="secondary"
+                      class="h-auto rounded-full border-[color:var(--destructive)] bg-transparent px-1.5 py-0 text-[length:var(--fs-label)] font-normal text-[color:var(--destructive)]"
+                      >{f.urgentTag}</Badge
+                    >
                   {/if}
                   {#if n.validUntil}
                     <span>{f.validUntil(n.validUntil)}</span>
                   {/if}
                   <span class="flex-1"></span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => (noticeDialog = { editing: n })}
-                    data-testid="board-notice-edit">{f.noticeEdit}</Button
-                  >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => removeNotice(n)}
-                    data-testid="board-notice-delete">{f.noticeDelete}</Button
-                  >
+                  <span class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    {@render actionIcon(f.noticeEdit, "board-notice-edit", () =>
+                      (noticeDialog = { editing: n }),
+                    )}
+                    {@render actionIcon(
+                      f.noticeDelete,
+                      "board-notice-delete",
+                      () => void removeNotice(n),
+                      true,
+                    )}
+                  </span>
                 </div>
                 <MarkdownBody source={n.body} />
               </article>
@@ -189,28 +257,65 @@
         {/if}
       </section>
 
-      <!-- propose 流（最新在上）-->
+      <!-- propose 流（最新在上）—— 「提提议」在标题行右侧 -->
       <section data-testid="board-proposes">
-        <h3 class="mb-2 text-sm font-medium">{f.proposesHeading}</h3>
+        <div class="mb-2 flex items-center gap-2">
+          <h3 class="text-sm font-medium">{f.proposesHeading}</h3>
+          <span class="flex-1"></span>
+          <Button size="sm" onclick={() => (proposeNewOpen = true)} data-testid="board-new-propose">
+            {f.proposeNew}
+          </Button>
+        </div>
         {#if b.proposes.length === 0}
           <p class="text-muted-foreground text-sm">{f.proposesEmpty}</p>
         {:else}
           <div class="flex flex-col gap-2">
             {#each b.proposes as p (p.id)}
-              <Button
-                variant="outline"
-                class="flex h-auto flex-col items-start gap-1 rounded-md p-3 text-left whitespace-normal"
-                onclick={() => (detail = p)}
-                data-testid="board-propose"
-              >
-                <span class="flex items-center gap-2">
-                  <span class="text-sm font-medium">{p.title}</span>
-                  <span class="text-muted-foreground text-xs">{stateLabel(p.state)}</span>
-                </span>
-                <span class="text-muted-foreground text-xs">
-                  {authorText(p)} · {fmtShortTime(p.createdAt)}
-                </span>
-              </Button>
+              {@const tone = proposeTone(p.state)}
+              <Item.Root variant="outline" class="group relative items-center" data-testid="board-propose-row">
+                <Item.Content>
+                  <Item.Title class="line-clamp-2">
+                    <!-- 标题整行可点：Button variant=link 拉伸链（after 铺满 Item.Root），
+                         外观叠回普通标题字（裸 <button> 被 check:tokens 裸元素闸门拦） -->
+                    <Button
+                      variant="link"
+                      size="sm"
+                      class="inline h-auto min-w-0 justify-start whitespace-normal rounded-none border-0 bg-transparent p-0 text-left no-underline hover:no-underline text-inherit after:absolute after:inset-0 after:content-[''] {tone ===
+                      'accepted'
+                        ? 'text-[color:var(--text-4)] line-through'
+                        : tone === 'closed'
+                          ? 'text-[color:var(--text-5)] line-through'
+                          : ''}"
+                      onclick={() => (detail = p)}
+                      data-testid="board-propose">{p.title}</Button
+                    >
+                    {#if tone === "accepted"}
+                      <Badge
+                        variant="secondary"
+                        class="h-auto shrink-0 rounded-sm border-[color:var(--ok-line)] bg-[var(--ok-bg)] px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--ok)]"
+                        >{f.stateAccepted}</Badge
+                      >
+                    {/if}
+                  </Item.Title>
+                  <Item.Description
+                    class="text-xs {tone === 'accepted'
+                      ? 'text-[color:var(--text-4)] line-through'
+                      : tone === 'closed'
+                        ? 'text-[color:var(--text-5)] line-through'
+                        : ''}"
+                  >
+                    {authorText(p)} · {fmtShortTime(p.createdAt)}
+                  </Item.Description>
+                </Item.Content>
+                <Item.Actions class="relative z-10 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  {@render actionIcon(
+                    f.proposeDelete,
+                    "board-propose-delete",
+                    () => void removePropose(p),
+                    true,
+                  )}
+                </Item.Actions>
+              </Item.Root>
             {/each}
           </div>
         {/if}
@@ -222,20 +327,17 @@
 {#if membersOpen && board}
   <MembersDialog section={board.section} {roster} onClose={() => (membersOpen = false)} />
 {/if}
+{#if sectionEditOpen && board}
+  <SectionEditDialog section={board.section} {roster} onClose={() => (sectionEditOpen = false)} />
+{/if}
 {#if noticeDialog}
-  <NoticeDialog
-    {sectionId}
-    editing={noticeDialog.editing}
-    onClose={() => (noticeDialog = null)}
-  />
+  <NoticeDialog sectionId={sectionId} editing={noticeDialog.editing} onClose={() => (noticeDialog = null)} />
 {/if}
 {#if charterDialog}
-  <CharterDialog
-    {sectionId}
-    editing={charterDialog.editing}
-    {roster}
-    onClose={() => (charterDialog = null)}
-  />
+  <CharterDialog sectionId={sectionId} editing={charterDialog.editing} {roster} onClose={() => (charterDialog = null)} />
+{/if}
+{#if proposeNewOpen}
+  <ProposeCreateDialog {sectionId} onClose={() => (proposeNewOpen = false)} />
 {/if}
 {#if detail}
   <ProposeDetailDialog {sectionId} post={detail} onClose={() => (detail = null)} />

@@ -6,6 +6,7 @@ import {
   emptyCharterForm,
   parseCharter,
   parseDuty,
+  proposeTone,
   resolveDuties,
 } from "./model";
 
@@ -134,5 +135,14 @@ describe("章程 markdown 往返", () => {
     ).toBe(true);
     // 标题空也不行
     expect(canSaveCharter({ ...emptyCharterForm(), title: " ", discipline: "x" })).toBe(false);
+  });
+});
+
+describe("proposeTone —— 列表行的视觉档（照待办抽屉）", () => {
+  it("open 默认；accepted = 淡+划线+绿 Badge；rejected / withdrawn = 更淡+划线、不戴 Badge", () => {
+    expect(proposeTone("open")).toBe("open");
+    expect(proposeTone("accepted")).toBe("accepted");
+    expect(proposeTone("rejected")).toBe("closed");
+    expect(proposeTone("withdrawn")).toBe("closed");
   });
 });

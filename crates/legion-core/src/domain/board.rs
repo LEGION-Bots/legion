@@ -206,7 +206,6 @@ pub struct Section {
     /// 领队 —— v5 起只是约定（`ask` 的缺省值 + 界面标签），不是权限判据。
     pub lead_id: Option<String>,
     pub created_at: String,
-    pub archived_at: Option<String>,
     /// ⭐ P1.1：这块白板关联的 todo_list（建板时同事务建出来的那张；P3 右栏直接投影它）。
     ///
     /// `None` = P1.1 之前建的板（没有这张列表）—— 空是真实状态，不回填假值。
@@ -252,8 +251,9 @@ pub struct BoardPost {
     pub state: PostState,
     pub decided_by: Option<String>,
     pub decided_at: Option<String>,
+    /// ⚠️ P5 起不再写（旧数据还在）：理由现在落成一条回复（`[驳回]理由`）。
     pub decision_reason: Option<String>,
-    /// accepted 的产出说明（自由文本；不填时系统写 `todo:<新待办 id>`）。
+    /// ⚠️ P5 起不再写（旧数据还在）：产出说明现在落成一条回复（`[采纳]说明`）。
     pub outcome: Option<String>,
     // ── charter / notice 专用 ──
     pub version: i64,

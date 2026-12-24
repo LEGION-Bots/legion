@@ -165,7 +165,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "给本部门一条 propose 拍板：`accepted`（采纳，自动建一条待办）/ `rejected`（要写理由）/ `withdrawn`。\n\
                  \n\
-                 ⚠️ 谁都能拍板（不设权限门）；只有 `open` 的 propose 能拍，拍过的不再改判。"
+                 ⚠️ 谁都能拍板（不设权限门）；只有 `open` 的 propose 能拍，拍过的不再改判。\n\
+                 ⭐ 拍板会落成一条回复（`[采纳]/[驳回]/[撤回]` + 你写的 outcome / reason）。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -180,9 +181,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     },
                     "outcome": {
                         "type": "string",
-                        "description": "accepted：产出说明（自由文本，可选；不填 → 系统写 todo:<新待办 id>）"
+                        "description": "accepted：补充说明（自由文本，可选）—— 拼在回复 `[采纳]` 后面"
                     },
-                    "reason": { "type": "string", "description": "rejected 必填：为什么拒" }
+                    "reason": { "type": "string", "description": "rejected 必填：为什么拒（拼在回复 `[驳回]` 后面）；withdrawn 可选" }
                 }
             })),
             ui_resource: None,
