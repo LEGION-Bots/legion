@@ -772,17 +772,18 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(LegionTodoNotifyTool::new(ctx.clone())));
     }
 
-    // ⭐ 部门白板（#1748 / P2）—— **4 条全部接上**，条件跟 todo 完全一样：
+    // ⭐ 部门白板（#1748 / P2 + P4）—— **5 条全部接上**，条件跟 todo 完全一样：
     //    没「身份 + 库」就一条都不装（装一个一调就报「你没身份」的空壳比不装更糟）。
     //
     // ⚠️ 「我在哪个部门」不是参数 —— 执行体从 agent_id 推（V10 的部门隔离）。
-    // ⚠️ 4 条共用一份 `BoardCtx`（同一个库 + 同一个身份）。
+    // ⚠️ 5 条共用一份 `BoardCtx`（同一个库 + 同一个身份）。
     if let Some(ctx) = crate::board_tool::BoardCtx::from_scope(&scope) {
         use crate::board_tool::*;
         set.add(Arc::new(LegionBoardListTool::new(ctx.clone())));
         set.add(Arc::new(LegionBoardReadTool::new(ctx.clone())));
         set.add(Arc::new(LegionBoardPostTool::new(ctx.clone())));
-        set.add(Arc::new(LegionBoardReplyTool::new(ctx)));
+        set.add(Arc::new(LegionBoardReplyTool::new(ctx.clone())));
+        set.add(Arc::new(LegionBoardDecideTool::new(ctx)));
     }
 
     // ⭐ 闹钟（2026-12-08）—— **4 条全部接上**，条件跟 todo 完全一样：

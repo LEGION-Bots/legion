@@ -144,12 +144,22 @@ import type {
   BoardPost,
   BoardPostInput,
   BoardView,
+  NoticeEditInput,
   PostKind,
   PostState,
   SectionView,
   Thread,
 } from "../board/model";
-export type { BoardPost, BoardPostInput, BoardView, PostKind, PostState, SectionView, Thread };
+export type {
+  BoardPost,
+  BoardPostInput,
+  BoardView,
+  NoticeEditInput,
+  PostKind,
+  PostState,
+  SectionView,
+  Thread,
+};
 /**
  * 闹钟的类型 —— 从 `lib/schedule/model.ts` 转发（同 Todo 的做法）。
  *
@@ -4282,7 +4292,10 @@ export interface Commands {
   boardCreatePost: { args: { input: BoardPostInput }; result: BoardPost };
   /** 回一条 propose（charter / notice 不可回，V7）。 */
   boardReply: { args: { sectionId: string; postId: string; body: string }; result: BoardPost };
-  /** 拍板：accepted 必带 outcome；rejected 必带 reason。 */
+  /**
+   * 拍板：accepted 自动建一条 pending 待办（`outcome` 可选自由文本；不填 → 系统写 `todo:<id>`）；
+   * rejected 必带 reason；withdrawn 可空。
+   */
   boardDecide: {
     args: {
       sectionId: string;
@@ -4292,6 +4305,16 @@ export interface Commands {
       reason?: string;
     };
     result: BoardPost;
+  };
+  /** 改一条公告（就地改；不重发叫醒）。 */
+  boardEditNotice: {
+    args: { sectionId: string; postId: string; input: NoticeEditInput };
+    result: BoardPost;
+  };
+  /** 软删一条公告（`deleted_at`，板上不再出现，数据留库）。 */
+  boardDeleteNotice: {
+    args: { sectionId: string; postId: string };
+    result: boolean;
   };
 
   // ============ ⭐ 闹钟（schedule —— 平台模块）============

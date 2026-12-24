@@ -1368,13 +1368,10 @@ pub fn trash_buckets(db: &Db) -> Result<Vec<TodoTrashBucket>, DbError> {
     })
 }
 
-/// 新建条目。
-///
-/// ⚠️ `note` 列**不再写**（v3 起是历史化石），初始正文落成第一条 `todo_note`。
-/// 整件事在一个事务里：条目建了但正文没落进去 = 数据悄悄少了半截。
-pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
+/// 把 [`TodoItemInput`] 展开成要落库的一行 + 首条正文 + 规范化标签（纯数据整理）。
+fn prepare_item(input: TodoItemInput) -> (TodoItem, Option<TodoNote>, Vec<String>) {
     let ts = now();
-    let mut it = TodoItem {
+    let it = TodoItem {
         id: new_id(),
         list_id: input.list_id.filter(|s| !s.is_empty()),
         content: input.content,
@@ -1412,52 +1409,85 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
             sort_order: 0,
         });
     let tags = normalize_tags(input.tags.unwrap_or_default());
+    (it, first_note, tags)
+}
+
+/// 把一条已准备好的条目落库（**不 commit、不 attach_children**）——
+/// `create_item` 与 `create_item_in` 共用这一份 SQL。
+fn insert_item_in(
+    c: &Connection,
+    it: &TodoItem,
+    first_note: Option<&TodoNote>,
+    tags: &[String],
+) -> Result<(), DbError> {
+    c.execute(
+        "INSERT INTO todo_item
+            (id, list_id, content, status, starred, assignee, due_at,
+             my_day_at, completed_at, created_by, created_at, updated_at, sort_order)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8,?9,?10,?11)",
+        params![
+            it.id,
+            it.list_id,
+            it.content,
+            it.status.as_str(),
+            it.starred as i64,
+            it.assignee,
+            it.due_at,
+            it.created_by,
+            it.created_at,
+            it.updated_at,
+            it.sort_order
+        ],
+    )?;
+    if let Some(n) = first_note {
+        // ⚠️ 首条正文的 author **直接沿用 `created_by`**，不另开一个入参：
+        //    「我建的条目，顺手写的第一段正文」——作者必然是创建者。
+        //    多一个参数就多一个可以填错的地方（还会造出
+        //    created_by=user 但 note.author=agent:xxx 这种怪状态）。
+        c.execute(
+            "INSERT INTO todo_note (id, item_id, body, author, created_at, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                n.id,
+                n.item_id,
+                n.body,
+                n.author,
+                n.created_at,
+                n.sort_order
+            ],
+        )?;
+    }
+    for tag in tags {
+        c.execute(
+            "INSERT OR IGNORE INTO todo_tag (item_id, tag) VALUES (?1, ?2)",
+            params![it.id, tag],
+        )?;
+    }
+    Ok(())
+}
+
+/// ⭐ 在**调用方的事务里**建条目（`legion_core::board::decide` 的 accepted 用）。
+///
+/// ⚠️ 不 commit、不开事务 —— 要跟调用方的写入一起回滚；也不 `attach_children`
+/// （调用方只需要 id / 原字段，补全是读视图的事）。
+pub fn create_item_in(c: &Connection, input: TodoItemInput) -> Result<TodoItem, DbError> {
+    let (mut it, first_note, tags) = prepare_item(input);
+    insert_item_in(c, &it, first_note.as_ref(), &tags)?;
+    it.notes = first_note.into_iter().collect();
+    it.tags = tags;
+    Ok(it)
+}
+
+/// 新建条目。
+///
+/// ⚠️ `note` 列**不再写**（v3 起是历史化石），初始正文落成第一条 `todo_note`。
+/// 整件事在一个事务里：条目建了但正文没落进去 = 数据悄悄少了半截。
+pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
+    let (mut it, first_note, tags) = prepare_item(input);
 
     db.with(|c| {
         let tx = c.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO todo_item
-                (id, list_id, content, status, starred, assignee, due_at,
-                 my_day_at, completed_at, created_by, created_at, updated_at, sort_order)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8,?9,?10,?11)",
-            params![
-                it.id,
-                it.list_id,
-                it.content,
-                it.status.as_str(),
-                it.starred as i64,
-                it.assignee,
-                it.due_at,
-                it.created_by,
-                it.created_at,
-                it.updated_at,
-                it.sort_order
-            ],
-        )?;
-        if let Some(n) = &first_note {
-            // ⚠️ 首条正文的 author **直接沿用 `created_by`**，不另开一个入参：
-            //    「我建的条目，顺手写的第一段正文」——作者必然是创建者。
-            //    多一个参数就多一个可以填错的地方（还会造出
-            //    created_by=user 但 note.author=agent:xxx 这种怪状态）。
-            tx.execute(
-                "INSERT INTO todo_note (id, item_id, body, author, created_at, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    n.id,
-                    n.item_id,
-                    n.body,
-                    n.author,
-                    n.created_at,
-                    n.sort_order
-                ],
-            )?;
-        }
-        for tag in &tags {
-            tx.execute(
-                "INSERT OR IGNORE INTO todo_tag (item_id, tag) VALUES (?1, ?2)",
-                params![it.id, tag],
-            )?;
-        }
+        insert_item_in(&tx, &it, first_note.as_ref(), &tags)?;
         tx.commit()?;
         Ok(())
     })?;

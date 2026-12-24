@@ -57,7 +57,7 @@ export type BoardPost = {
   decidedBy: string | null;
   decidedAt: string | null;
   decisionReason: string | null;
-  /** accepted 必填：`issue:<repo>#<n>` | `todo:<id>` | `charter:<post id>` */
+  /** accepted 的产出说明（自由文本；不填时系统写 `todo:<新待办 id>`） */
   outcome: string | null;
   version: number;
   supersedes: string | null;
@@ -98,6 +98,15 @@ export type BoardPostInput = {
   supersedes?: string;
   /** kind=reply 必填 */
   replyTo?: string;
+};
+
+/** `board_edit_notice` 的入参（Rust `NoticeEditInput`）。 */
+export type NoticeEditInput = {
+  title: string;
+  body: string;
+  urgent: boolean;
+  validUntil?: string;
+  reviewBy?: string;
 };
 
 // ───────────────────────── 章程 markdown 往返 ─────────────────────────

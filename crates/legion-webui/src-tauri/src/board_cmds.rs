@@ -30,7 +30,7 @@
 //! #1747 只落 Rust 侧的命令；前端契约 / 面板是 #1749（P3）的事。
 
 use legion_core::board;
-use legion_core::domain::board::{Author, BoardPostInput, PostState};
+use legion_core::domain::board::{Author, BoardPostInput, NoticeEditInput, PostState};
 use tauri::State;
 
 use crate::TodoDb;
@@ -159,32 +159,41 @@ pub fn board_read_post(
 /// ⚠️ 作者**写死 [`Author::user`]** —— 这条 IPC 的调用方只有人类界面。
 #[tauri::command]
 pub fn board_create_post(
-    db: State<'_, TodoDb>,
+    db_state: State<'_, TodoDb>,
     input: BoardPostInput,
 ) -> Result<serde_json::Value, String> {
-    let db = db.get()?;
-    let post = board::create_post(db, &input, &Author::user()).map_err(err)?;
+    let db = db_state.get()?;
+    let author = Author::user();
+    let post = board::create_post(db, &input, &author).map_err(err)?;
+    // ⭐ 跟 agent 工具走**同一份**出站规则（`board_notify`）——
+    //    之前这里漏了，界面发的 urgent 公告 / 带 ask 的 propose 都不叫醒人。
+    let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
+    let _ = notifier.notify_post(&author, &post);
     to_json(post)
 }
 
 /// 用户回一条 propose。
 #[tauri::command]
 pub fn board_reply(
-    db: State<'_, TodoDb>,
+    db_state: State<'_, TodoDb>,
     section_id: String,
     post_id: String,
     body: String,
 ) -> Result<serde_json::Value, String> {
-    let db = db.get()?;
-    let post = board::reply(db, &section_id, &post_id, &body, &Author::user()).map_err(err)?;
+    let db = db_state.get()?;
+    let author = Author::user();
+    let post = board::reply(db, &section_id, &post_id, &body, &author).map_err(err)?;
+    // ⭐ 正文里 @ 了谁 ⇒ 同一份 `board_notify` 发传呼（跟 agent 的 reply 工具一致）。
+    let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
+    let _ = notifier.notify_reply(&author, &post, "user");
     to_json(post)
 }
 
 /// 拍板一条 propose：`state` = `accepted` / `rejected` / `withdrawn`。
 ///
-/// `accepted` 要带 `outcome`（`issue:…` / `todo:…` / `charter:…`）；
-/// `rejected` 要带 `reason`；`section_id` 是 V10 的部门隔离 filter；
-/// 已拍过板的不能再拍 —— 校验全在 core（V8）。
+/// `accepted` 自动建一条 pending 待办（`outcome` 可选自由文本；不填 → 系统写
+/// `todo:<新待办 id>`）；`rejected` 要带 `reason`；`section_id` 是 V10 的部门隔离
+/// filter；已拍过板的不能再拍 —— 校验全在 core（V8′）。
 ///
 /// ⚠️ 拍板人写死 `"user"`（同 [`Author::user`] 那条判据：身份从入口来）。
 #[tauri::command]
@@ -208,4 +217,28 @@ pub fn board_decide(
     )
     .map_err(err)?;
     to_json(post)
+}
+
+/// 改一条公告（就地改；不重发叫醒）。
+#[tauri::command]
+pub fn board_edit_notice(
+    db: State<'_, TodoDb>,
+    section_id: String,
+    post_id: String,
+    input: NoticeEditInput,
+) -> Result<serde_json::Value, String> {
+    let db = db.get()?;
+    let post = board::edit_notice(db, &section_id, &post_id, &input).map_err(err)?;
+    to_json(post)
+}
+
+/// 软删一条公告（`deleted_at`，板上不再出现，数据留库）。
+#[tauri::command]
+pub fn board_delete_notice(
+    db: State<'_, TodoDb>,
+    section_id: String,
+    post_id: String,
+) -> Result<bool, String> {
+    let db = db.get()?;
+    board::delete_notice(db, &section_id, &post_id).map_err(err)
 }

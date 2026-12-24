@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * ⭐ 发公告（#1749）—— `notice` 帖：标题 + 正文 + `urgent` 开关 + 可选 `validUntil`。
+   * ⭐ 发 / 改公告（#1749 / P4）—— `notice` 帖：标题 + 正文 + `urgent` 开关 + 可选 `validUntil`。
    *
+   * `editing` 传入时是**就地改**（不刷版本、不重发叫醒）；不传就是新发一条。
    * ⚠️ 公告不可回复（V7）；`urgent=true` 会叫醒本部门全员（除作者本人，V4）。
    */
   import { t } from "$lib/i18n/index.svelte";
@@ -12,22 +13,25 @@
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import Label from "$lib/components/ui/label/label.svelte";
+  import type { BoardPost } from "./model";
   import { boardStore } from "./store.svelte";
 
   let {
     sectionId,
+    editing = null,
     onClose,
   }: {
     sectionId: string;
+    editing?: BoardPost | null;
     onClose: () => void;
   } = $props();
 
   const f = $derived(t().board);
 
-  let title = $state("");
-  let body = $state("");
-  let urgent = $state(false);
-  let validUntil = $state("");
+  let title = $state(editing?.title ?? "");
+  let body = $state(editing?.body ?? "");
+  let urgent = $state(editing?.urgent ?? false);
+  let validUntil = $state(editing?.validUntil ?? "");
   let saving = $state(false);
   let error = $state("");
 
@@ -38,14 +42,24 @@
     saving = true;
     error = "";
     try {
-      await boardStore.createPost({
-        sectionId,
-        kind: "notice",
-        title: title.trim(),
-        body: body.trim(),
-        urgent,
-        validUntil: validUntil.trim() || undefined,
-      });
+      if (editing) {
+        await boardStore.editNotice(sectionId, editing.id, {
+          title: title.trim(),
+          body: body.trim(),
+          urgent,
+          validUntil: validUntil.trim() || undefined,
+          reviewBy: editing.reviewBy ?? undefined,
+        });
+      } else {
+        await boardStore.createPost({
+          sectionId,
+          kind: "notice",
+          title: title.trim(),
+          body: body.trim(),
+          urgent,
+          validUntil: validUntil.trim() || undefined,
+        });
+      }
       onClose();
     } catch (e) {
       error = f.saveFailed(e instanceof Error ? e.message : String(e));
@@ -58,7 +72,7 @@
 <Dialog.Root open={true} onOpenChange={(v) => !v && onClose()}>
   <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-xl" data-testid="board-notice-dialog">
     <Dialog.Header>
-      <Dialog.Title>{f.noticeDialogTitle}</Dialog.Title>
+      <Dialog.Title>{editing ? f.noticeEditTitle : f.noticeDialogTitle}</Dialog.Title>
     </Dialog.Header>
 
     <Field.FieldGroup class="gap-5 py-2">
@@ -92,8 +106,12 @@
 
     <Dialog.Footer>
       <Button variant="outline" onclick={onClose}>{f.cancel}</Button>
-      <Button disabled={saving || !canSave} onclick={submit} data-testid="board-notice-send">
-        {saving ? f.saving : f.noticeSend}
+      <Button
+        disabled={saving || !canSave}
+        onclick={submit}
+        data-testid={editing ? "board-notice-save" : "board-notice-send"}
+      >
+        {saving ? f.saving : editing ? f.save : f.noticeSend}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>

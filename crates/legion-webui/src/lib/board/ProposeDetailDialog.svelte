@@ -1,26 +1,27 @@
 <script lang="ts">
   /**
-   * ⭐ propose 详情（#1749）：全文 + 回复（时间正序）+ 回复框 + 拍板（accepted / rejected）。
+   * ⭐ propose 详情（#1749 / P4）：全文 + 回复（时间正序）+ 底部一体输入区。
+   *
+   * 一块输入框 + 一个「类型」Select（回复 / 采纳 / 拒绝 / 撤回）+ 右下角按钮：
+   * - 回复：正文必填；@ 成员会叫醒他
+   * - 采纳：`outcome` 自由文本，可空；core 自动建一条 pending 待办，空则系统写 `todo:<新待办 id>`
+   * - 拒绝：理由必填
+   * - 撤回：原因可空
    *
    * ⚠️ 只有 `propose` 能回帖（V7）—— 这里只有 propose 的详情。
-   * ⚠️ `accepted` 必带 `outcome`（`issue:…` / `todo:…` / `charter:…`）；`rejected` 必带理由（V8）。
    */
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import * as Field from "$lib/components/ui/field/index.js";
+  import * as Select from "$lib/components/ui/select/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { Input } from "$lib/components/ui/input/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
-  import {
-    fmtShortTime,
-    type BoardPost,
-    type PostState,
-    type Thread,
-  } from "./model";
+  import { fmtShortTime, type BoardPost, type PostState, type Thread } from "./model";
   import { boardStore } from "./store.svelte";
+
+  type ComposerKind = "reply" | "accepted" | "rejected" | "withdrawn";
 
   let {
     sectionId,
@@ -38,17 +39,44 @@
   let loading = $state(true);
   let error = $state("");
 
-  let replyText = $state("");
-  let replying = $state(false);
-
-  let mode = $state<"none" | "accepted" | "rejected">("none");
-  let outcome = $state("");
-  let reason = $state("");
-  let deciding = $state(false);
+  let text = $state("");
+  let kind = $state<ComposerKind>("reply");
+  let busy = $state(false);
 
   const cur = $derived(thread?.post ?? post);
   const replies = $derived(thread?.replies ?? []);
   const isOpen = $derived(cur.state === "open");
+  /** 已拍板的 propose 只能继续回复 —— 类型选择只在 open 时出现 */
+  const effectiveKind = $derived<ComposerKind>(isOpen ? kind : "reply");
+
+  const placeholder = $derived(
+    effectiveKind === "reply"
+      ? f.replyPlaceholder
+      : effectiveKind === "accepted"
+        ? f.outcomePlaceholder
+        : effectiveKind === "rejected"
+          ? f.reasonPlaceholder
+          : f.withdrawPlaceholder,
+  );
+
+  const actionLabel = $derived(
+    effectiveKind === "reply"
+      ? f.replySend
+      : effectiveKind === "accepted"
+        ? f.accept
+        : effectiveKind === "rejected"
+          ? f.reject
+          : f.withdraw,
+  );
+
+  const canSubmit = $derived(
+    !busy &&
+      (effectiveKind === "reply"
+        ? text.trim() !== ""
+        : effectiveKind === "rejected"
+          ? text.trim() !== ""
+          : true),
+  );
 
   function authorText(p: BoardPost): string {
     if (p.authorKind !== "agent") return "user";
@@ -73,6 +101,16 @@
     return "";
   }
 
+  function kindLabel(k: ComposerKind): string {
+    return k === "reply"
+      ? f.replySend
+      : k === "accepted"
+        ? f.accept
+        : k === "rejected"
+          ? f.reject
+          : f.withdraw;
+  }
+
   async function reload(): Promise<void> {
     try {
       thread = await boardStore.readPost(sectionId, post.id);
@@ -88,40 +126,28 @@
     void reload();
   });
 
-  async function sendReply(): Promise<void> {
-    if (replying || !replyText.trim()) return;
-    replying = true;
+  async function submit(): Promise<void> {
+    if (!canSubmit) return;
+    busy = true;
     error = "";
+    const trimmed = text.trim();
     try {
-      await boardStore.reply(sectionId, post.id, replyText.trim());
-      replyText = "";
-      await reload();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      replying = false;
-    }
-  }
-
-  async function decide(): Promise<void> {
-    if (deciding || mode === "none") return;
-    if (mode === "accepted" && !outcome.trim()) return;
-    if (mode === "rejected" && !reason.trim()) return;
-    deciding = true;
-    error = "";
-    try {
-      await boardStore.decide(
-        sectionId,
-        post.id,
-        mode,
-        mode === "accepted" ? { outcome: outcome.trim() } : { reason: reason.trim() },
-      );
-      mode = "none";
+      if (effectiveKind === "reply") {
+        await boardStore.reply(sectionId, post.id, trimmed);
+      } else {
+        const extra: { outcome?: string; reason?: string } = {};
+        if (effectiveKind === "accepted" && trimmed) extra.outcome = trimmed;
+        if (effectiveKind === "rejected") extra.reason = trimmed;
+        if (effectiveKind === "withdrawn" && trimmed) extra.reason = trimmed;
+        await boardStore.decide(sectionId, post.id, effectiveKind, extra);
+      }
+      text = "";
+      kind = "reply";
       await reload();
     } catch (e) {
       error = f.saveFailed(e instanceof Error ? e.message : String(e));
     } finally {
-      deciding = false;
+      busy = false;
     }
   }
 </script>
@@ -182,87 +208,46 @@
             {/each}
           </ul>
         {/if}
-
-        <div class="mt-3 flex flex-col gap-2">
-          <Textarea
-            id="bp-reply"
-            bind:value={replyText}
-            placeholder={f.replyPlaceholder}
-            rows={2}
-            aria-label={f.replyPlaceholder}
-          />
-          <div>
-            <Button
-              size="sm"
-              disabled={replying || !replyText.trim()}
-              onclick={sendReply}
-              data-testid="board-reply-send">{f.replySend}</Button
-            >
-          </div>
-        </div>
       </div>
 
-      <!-- 拍板（只在 open 时） -->
-      {#if isOpen}
-        <div class="border-t pt-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onclick={() => (mode = "accepted")}
-              data-testid="board-decide-accept">{f.accept}</Button
+      <!-- 一体输入区：文本框 + 类型 Select + 右下角按钮 -->
+      <div class="flex flex-col gap-2 border-t pt-3">
+        <Textarea
+          id="bp-composer"
+          bind:value={text}
+          placeholder={placeholder}
+          rows={3}
+          aria-label={placeholder}
+          data-testid="board-composer-text"
+        />
+        {#if effectiveKind === "accepted"}
+          <p class="text-muted-foreground text-xs">{f.outcomeHint}</p>
+        {/if}
+        <div class="flex items-center justify-end gap-2">
+          {#if isOpen}
+            <Select.Root
+              type="single"
+              value={kind}
+              onValueChange={(v) => v && (kind = v as ComposerKind)}
             >
-            <Button
-              size="sm"
-              variant="outline"
-              onclick={() => (mode = "rejected")}
-              data-testid="board-decide-reject">{f.reject}</Button
-            >
-            {#if mode !== "none"}
-              <Button size="sm" variant="ghost" onclick={() => (mode = "none")}>
-                {f.cancel}
-              </Button>
-            {/if}
-          </div>
-
-          {#if mode === "accepted"}
-            <Field.Field class="mt-3">
-              <Field.FieldLabel for="bp-outcome">{f.outcomeLabel}</Field.FieldLabel>
-              <Input
-                id="bp-outcome"
-                bind:value={outcome}
-                placeholder={f.outcomePlaceholder}
-              />
-              <Field.FieldDescription>{f.outcomeHint}</Field.FieldDescription>
-              <div>
-                <Button
-                  size="sm"
-                  disabled={deciding || !outcome.trim()}
-                  onclick={decide}
-                  data-testid="board-decide-confirm-accept">{deciding ? f.saving : f.confirmAccept}</Button
-                >
-              </div>
-            </Field.Field>
-          {:else if mode === "rejected"}
-            <Field.Field class="mt-3">
-              <Field.FieldLabel for="bp-reason">{f.reasonLabel}</Field.FieldLabel>
-              <Input
-                id="bp-reason"
-                bind:value={reason}
-                placeholder={f.reasonPlaceholder}
-              />
-              <div>
-                <Button
-                  size="sm"
-                  disabled={deciding || !reason.trim()}
-                  onclick={decide}
-                  data-testid="board-decide-confirm-reject">{deciding ? f.saving : f.confirmReject}</Button
-                >
-              </div>
-            </Field.Field>
+              <Select.Trigger class="w-32" aria-label={f.replyTypeLabel}>
+                {kindLabel(kind)}
+              </Select.Trigger>
+              <Select.Content>
+                <Select.Group>
+                  <Select.Item value="reply">{f.replySend}</Select.Item>
+                  <Select.Item value="accepted">{f.accept}</Select.Item>
+                  <Select.Item value="rejected">{f.reject}</Select.Item>
+                  <Select.Item value="withdrawn">{f.withdraw}</Select.Item>
+                </Select.Group>
+              </Select.Content>
+            </Select.Root>
           {/if}
+          <Button size="sm" disabled={!canSubmit} onclick={submit} data-testid="board-composer-send">
+            {busy ? f.saving : actionLabel}
+          </Button>
         </div>
-      {/if}
+      </div>
 
       {#if error}
         <p class="text-destructive text-sm" role="alert">{error}</p>

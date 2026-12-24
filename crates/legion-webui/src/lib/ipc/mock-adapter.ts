@@ -2787,6 +2787,14 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return boardMockHandlers.boardDecide(args);
   },
+  boardEditNotice: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardEditNotice(args);
+  },
+  boardDeleteNotice: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardDeleteNotice(args);
+  },
   scheduleBoard: async (args) => {
     await maybeDelay();
     return scheduleMockHandlers.scheduleBoard(args);

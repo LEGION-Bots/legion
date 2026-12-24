@@ -465,6 +465,7 @@ impl legion_core::sensing::BoardSource for DbBoardSource {
 
         Some(legion_core::sensing::BoardBrief {
             section_name: sec.name,
+            lead: sec.lead_id.clone(),
             charters,
             hint,
         })
@@ -784,6 +785,7 @@ mod tests {
         let src = DbBoardSource::new(db.clone());
         let b = src.brief("cet").expect("在部门里");
         assert_eq!(b.section_name, "开发");
+        assert_eq!(b.lead.as_deref(), Some("er"));
         assert_eq!(b.charters.len(), 1);
         assert_eq!(b.charters[0].author, "agent:cet");
         assert_eq!(b.charters[0].title, "目标");

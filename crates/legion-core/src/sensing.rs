@@ -3129,6 +3129,8 @@ pub struct BoardCharterBrief {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardBrief {
     pub section_name: String,
+    /// 领队（`board_section.lead_id`）；`None` = 没设。渲染进 `board_charter` 头行。
+    pub lead: Option<String>,
     /// 当前版章程（按 `seq` 升序）；空 ⇒ `board_charter` 不出现。
     pub charters: Vec<BoardCharterBrief>,
     /// 三项计数（V13）；全 0 ⇒ `board_hint` 不出现。
@@ -3211,7 +3213,16 @@ fn render_board_charter(brief: &BoardBrief) -> Option<String> {
     }
     let total = brief.charters.len();
     let shown = total.min(BOARD_CHARTER_MAX_ITEMS);
-    let mut out = format!("部门白板（{}）· 章程", brief.section_name);
+    let lead = brief
+        .lead
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let mut out = format!("部门白板（{}）", brief.section_name);
+    if let Some(l) = lead {
+        out.push_str(&format!(" · 领队：{l}"));
+    }
+    out.push_str(" · 章程");
     for c in &brief.charters[..shown] {
         let (title, tcut) = cap_chars(c.title.trim(), BOARD_CHARTER_TITLE_MAX);
         out.push_str(&format!(
@@ -6520,6 +6531,7 @@ mod tests {
     fn board_brief(charters: Vec<BoardCharterBrief>, hint: HintCounts) -> BoardBrief {
         BoardBrief {
             section_name: "开发".into(),
+            lead: None,
             charters,
             hint,
         }
@@ -6594,6 +6606,20 @@ mod tests {
         let s = BoardSensor::new("cet", Arc::new(FakeBoard(None)));
         assert!(s.read().is_empty(), "不在部门里 ⇒ 不注入、也不编空块");
         assert!(compose(&s.read()).is_none());
+    }
+
+    #[test]
+    fn board_charter_头行带领队() {
+        let mut b = board_brief(
+            vec![board_charter("目标", "正文", 1, "user")],
+            HintCounts::default(),
+        );
+        b.lead = Some("er".into());
+        let text = render_board_charter(&b).unwrap();
+        assert!(
+            text.starts_with("部门白板（开发） · 领队：er · 章程"),
+            "领队要 hint 进 board_charter 头行：{text}"
+        );
     }
 
     #[test]

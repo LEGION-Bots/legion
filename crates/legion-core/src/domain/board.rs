@@ -246,14 +246,14 @@ pub struct BoardPost {
     pub scope: Option<String>,
     pub ask: Option<String>,
     pub cost: Option<String>,
-    /// 引用（issue # / todo id / 文件 / 传呼 id）。
+    /// 引用（自由文本，可选）。
     pub refs: Vec<String>,
     // ── 生命周期（只有 propose 用；其它 kind 恒 open）──
     pub state: PostState,
     pub decided_by: Option<String>,
     pub decided_at: Option<String>,
     pub decision_reason: Option<String>,
-    /// accepted 必填：`issue:<repo>#<n>` | `todo:<id>` | `charter:<post id>`。
+    /// accepted 的产出说明（自由文本；不填时系统写 `todo:<新待办 id>`）。
     pub outcome: Option<String>,
     // ── charter / notice 专用 ──
     pub version: i64,
@@ -306,6 +306,21 @@ pub struct BoardPostInput {
     /// `kind = reply` 时必填：回哪条 propose。
     #[serde(default)]
     pub reply_to: Option<String>,
+}
+
+/// 改一条公告的输入（`board_edit_notice` / 界面编辑框的形状）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeEditInput {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub urgent: bool,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    #[serde(default)]
+    pub review_by: Option<String>,
 }
 
 /// 一块板（`board` 读出来的形状）。
@@ -382,40 +397,6 @@ impl HintCounts {
     }
 }
 
-/// accepted 的 `outcome` 指针合法吗（v5.1：**验前缀**）。
-///
-/// 只认三种（见 #1747 DDL 注释）：
-///
-/// | 形状 | 例子 |
-/// |---|---|
-/// | `issue:<repo>#<n>` | `issue:tachikoma-big-family/legion#1746` |
-/// | `todo:<id>` | `todo:t18f2e6e2a15f85a4d3af` |
-/// | `charter:<post id>` | `charter:t1a2b3…` |
-///
-/// ⚠️ 不验的后果：指针写成随便一个字符串 = 空指针（等于没写），而
-/// 「accepted 必带 outcome」那条门形同虚设。
-pub fn outcome_is_valid(outcome: &str) -> bool {
-    let s = outcome.trim();
-    if let Some(rest) = s.strip_prefix("issue:") {
-        // issue:<repo>#<n> —— repo 非空、数字是纯 ASCII 数字
-        return match rest.rsplit_once('#') {
-            Some((repo, num)) => {
-                !repo.trim().is_empty()
-                    && !num.is_empty()
-                    && num.chars().all(|c| c.is_ascii_digit())
-            }
-            None => false,
-        };
-    }
-    if let Some(rest) = s.strip_prefix("todo:") {
-        return !rest.trim().is_empty();
-    }
-    if let Some(rest) = s.strip_prefix("charter:") {
-        return !rest.trim().is_empty();
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,20 +434,5 @@ mod tests {
         assert!(!PostKind::Charter.replyable());
         assert!(!PostKind::Notice.replyable());
         assert!(!PostKind::Reply.replyable());
-    }
-
-    #[test]
-    fn outcome_只认三种前缀() {
-        assert!(outcome_is_valid("issue:tachikoma-big-family/legion#1746"));
-        assert!(outcome_is_valid("todo:t18f2e6e2a15f85a4d3af"));
-        assert!(outcome_is_valid("charter:t1a2b3"));
-
-        assert!(!outcome_is_valid(""), "空不是合法指针");
-        assert!(!outcome_is_valid("1746"), "裸数字没有前缀");
-        assert!(!outcome_is_valid("issue:没有井号"), "issue 要 <repo>#<n>");
-        assert!(!outcome_is_valid("issue:repo#abc"), "编号要是数字");
-        assert!(!outcome_is_valid("issue:#12"), "repo 不能空");
-        assert!(!outcome_is_valid("todo:"), "todo: 后面不能空");
-        assert!(!outcome_is_valid("pr:12"), "不在白名单里的前缀拒");
     }
 }

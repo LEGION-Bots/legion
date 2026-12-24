@@ -8,7 +8,14 @@
  * ⚠️ 不实时推送（v1）：`onMount` 刷一次 + 用户操作后自己刷新（同 messages）。
  */
 import { ipc } from "$lib/ipc";
-import type { BoardPost, BoardPostInput, BoardView, SectionView, Thread } from "./model";
+import type {
+  BoardPost,
+  BoardPostInput,
+  BoardView,
+  NoticeEditInput,
+  SectionView,
+  Thread,
+} from "./model";
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -136,6 +143,20 @@ export const boardStore = {
     });
     await this.loadBoard(sectionId);
     return post;
+  },
+
+  /** 改一条公告（就地改；服务端不重发叫醒）。 */
+  async editNotice(sectionId: string, postId: string, input: NoticeEditInput): Promise<BoardPost> {
+    const post = await ipc.call("boardEditNotice", { sectionId, postId, input });
+    await this.loadBoard(sectionId);
+    return post;
+  },
+
+  /** 软删一条公告（`deleted_at`，板上不再出现）。 */
+  async deleteNotice(sectionId: string, postId: string): Promise<boolean> {
+    const ok = await ipc.call("boardDeleteNotice", { sectionId, postId });
+    if (ok) await this.loadBoard(sectionId);
+    return ok;
   },
 
   /** 读一条帖 + 回复（详情 dialog 用）。`null` = 不在这个部门里。 */

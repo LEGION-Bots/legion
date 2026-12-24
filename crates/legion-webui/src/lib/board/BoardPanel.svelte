@@ -33,9 +33,10 @@
   const board = $derived(boardStore.board?.section.id === sectionId ? boardStore.board : null);
 
   let membersOpen = $state(false);
-  let noticeOpen = $state(false);
+  let noticeDialog = $state<{ editing: BoardPost | null } | null>(null);
   let charterDialog = $state<{ editing: BoardPost | null } | null>(null);
   let detail = $state<BoardPost | null>(null);
+  let actionError = $state("");
 
   onMount(() => {
     void boardStore.loadBoard(sectionId);
@@ -59,6 +60,16 @@
           ? b.stateRejected
           : b.stateWithdrawn;
   }
+
+  async function removeNotice(n: BoardPost): Promise<void> {
+    if (!confirm(f.noticeDeleteConfirm)) return;
+    actionError = "";
+    try {
+      await boardStore.deleteNotice(sectionId, n.id);
+    } catch (e) {
+      actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
+    }
+  }
 </script>
 
 <PlatformPanel title={board?.section.name ?? f.group}>
@@ -71,7 +82,7 @@
       disabled={boardStore.boardLoading}
       onclick={() => boardStore.loadBoard(sectionId)}>↻</Button
     >
-    <Button size="sm" onclick={() => (noticeOpen = true)} data-testid="board-new-notice">
+    <Button size="sm" onclick={() => (noticeDialog = { editing: null })} data-testid="board-new-notice">
       {f.noticeNew}
     </Button>
   {/snippet}
@@ -139,6 +150,9 @@
       <!-- 公告（置顶）-->
       <section data-testid="board-notices">
         <h3 class="mb-2 text-sm font-medium">{f.noticesHeading}</h3>
+        {#if actionError}
+          <p class="text-destructive mb-2 text-sm" role="alert">{actionError}</p>
+        {/if}
         {#if b.notices.length === 0}
           <p class="text-muted-foreground text-sm">{f.noticesEmpty}</p>
         {:else}
@@ -154,6 +168,19 @@
                   {#if n.validUntil}
                     <span>{f.validUntil(n.validUntil)}</span>
                   {/if}
+                  <span class="flex-1"></span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onclick={() => (noticeDialog = { editing: n })}
+                    data-testid="board-notice-edit">{f.noticeEdit}</Button
+                  >
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onclick={() => removeNotice(n)}
+                    data-testid="board-notice-delete">{f.noticeDelete}</Button
+                  >
                 </div>
                 <MarkdownBody source={n.body} />
               </article>
@@ -195,8 +222,12 @@
 {#if membersOpen && board}
   <MembersDialog section={board.section} {roster} onClose={() => (membersOpen = false)} />
 {/if}
-{#if noticeOpen}
-  <NoticeDialog {sectionId} onClose={() => (noticeOpen = false)} />
+{#if noticeDialog}
+  <NoticeDialog
+    {sectionId}
+    editing={noticeDialog.editing}
+    onClose={() => (noticeDialog = null)}
+  />
 {/if}
 {#if charterDialog}
   <CharterDialog
