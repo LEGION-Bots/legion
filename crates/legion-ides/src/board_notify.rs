@@ -512,6 +512,73 @@ mod tests {
     }
 
     #[test]
+    fn notify_post_编辑后的_urgent_公告_v2_同样发全员() {
+        let db = fresh_db();
+        let sec = board::create_section(&db, "开发", &["cet".to_string(), "er".to_string()], None)
+            .unwrap();
+        let input = BoardPostInput {
+            section_id: sec.section.id.clone(),
+            kind: PostKind::Notice,
+            title: "普通".into(),
+            body: "一开始不叫醒".into(),
+            wish: None,
+            why: None,
+            evidence: None,
+            scope: None,
+            ask: None,
+            cost: None,
+            refs: vec![],
+            urgent: false,
+            valid_until: None,
+            review_by: None,
+            supersedes: None,
+            reply_to: None,
+        };
+        let post = board::create_post(&db, &input, &Author::user()).unwrap();
+        assert!(recipients(&db).is_empty(), "新建时没勾紧急 ⇒ 不发");
+
+        // 编辑时勾上「紧急」⇒ version +1 + 同一份 notify_post 发全员（除作者）
+        let edited = board::edit_notice(
+            &db,
+            &sec.section.id,
+            &post.id,
+            &legion_core::domain::board::NoticeEditInput {
+                title: "紧急".into(),
+                body: "改一版".into(),
+                urgent: true,
+                valid_until: None,
+                review_by: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.version, 2, "编辑后升版本");
+        let out = roster_notifier(&db, &["cet", "er"]).notify_post(&Author::user(), &edited);
+        assert_eq!(out.as_array().unwrap().len(), 2, "编辑时勾了紧急 ⇒ 全员各 1 封");
+        assert_eq!(
+            recipients(&db),
+            vec!["cet@legion.local".to_string(), "er@legion.local".to_string()]
+        );
+
+        // 再编辑一次、取消「紧急」⇒ 不发（入口层不会调 notify_post；就算调也不出信）
+        let quiet = board::edit_notice(
+            &db,
+            &sec.section.id,
+            &post.id,
+            &legion_core::domain::board::NoticeEditInput {
+                title: "不紧急了".into(),
+                body: "改二版".into(),
+                urgent: false,
+                valid_until: None,
+                review_by: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(quiet.version, 3);
+        let out = roster_notifier(&db, &["cet", "er"]).notify_post(&Author::user(), &quiet);
+        assert!(out.is_null(), "没勾紧急 ⇒ 不发");
+    }
+
+    #[test]
     fn notify_reply_用户回复_at_成员_只叫醒被_at_的人() {
         let db = fresh_db();
         let sec = board::create_section(&db, "开发", &["cet".to_string(), "er".to_string()], None)

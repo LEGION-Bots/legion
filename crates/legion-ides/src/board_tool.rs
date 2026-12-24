@@ -690,6 +690,13 @@ impl Tool for LegionBoardDecideTool {
             Err(v) => return Ok(v.to_string()),
         };
         let decided_by = format!("agent:{}", self.ctx.agent_id);
+        // 拍板回复的标签（中文常量）；界面那边走 i18n
+        let label = match state {
+            PostState::Accepted => "采纳",
+            PostState::Rejected => "驳回",
+            PostState::Withdrawn => "撤回",
+            PostState::Open => unreachable!("上面已经拒了 open"),
+        };
         let post = match board::decide(
             &self.ctx.db,
             &sec.id,
@@ -698,6 +705,7 @@ impl Tool for LegionBoardDecideTool {
             outcome.as_deref(),
             reason.as_deref(),
             &decided_by,
+            label,
         ) {
             Ok(p) => p,
             Err(e) => return Ok(board_err(&self.ctx, e).to_string()),
@@ -1388,9 +1396,15 @@ mod tests {
         let out = call(&decider, json!({ "id": pid, "state": "accepted" })).await;
         assert_eq!(out["post"]["state"], "accepted", "{out}");
         assert_eq!(out["post"]["decidedBy"], "agent:er");
-        let outcome = out["post"]["outcome"].as_str().unwrap();
-        assert!(outcome.starts_with("todo:"), "系统写 todo:<id>：{outcome}");
-        let todo_id = outcome.strip_prefix("todo:").unwrap().to_string();
+        assert!(
+            out["post"]["outcome"].is_null(),
+            "outcome 列不再写 —— 产出说明在回复里：{out}"
+        );
+        let todo_id: String = db
+            .with(|c| {
+                Ok::<_, legion_core::db::DbError>(c.query_row("SELECT id FROM todo_item LIMIT 1", [], |r| r.get(0))?)
+            })
+            .unwrap();
         let n: i64 = scalar(
             &db,
             &format!(
@@ -1398,5 +1412,18 @@ mod tests {
             ),
         );
         assert_eq!(n, 1, "采纳自动建一条 pending、不指派的待办");
+        // 拍板落成一条回复：`[采纳]`，作者 = 拍板人（agent er）
+        let reply: (String, String, String) = db
+            .with(|c| {
+                Ok::<_, legion_core::db::DbError>(c.query_row(
+                    "SELECT body, author_kind, author_id FROM board_post WHERE reply_to = ?1 AND kind = 'reply'",
+                    [&pid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(reply.0, "[采纳]");
+        assert_eq!(reply.1, "agent");
+        assert_eq!(reply.2, "er");
     }
 }
