@@ -2517,7 +2517,8 @@ export const en: Messages = {
     noticeUrgentLabel: "Urgent (wake every member)",
     noticeUrgentHint: "Checked: posting/saving wakes every member (except the author); unchecked: no wake-up. Same rule for new and edited notices",
     noticeValidUntilLabel: "Valid until (optional)",
-    noticeValidUntilPlaceholder: "YYYY-MM-DD or RFC3339",
+    noticeValidUntilPlaceholder: "Pick a date",
+    noticeValidUntilClear: "Clear valid until",
     noticeSend: "Post",
     urgentTag: "Urgent",
     validUntil: (d: string) => `Valid until ${d}`,
@@ -2538,7 +2539,7 @@ export const en: Messages = {
 
     sectionEdit: "Edit",
     sectionEditTitle: "Edit section",
-    sectionDelete: "Dissolve section",
+    sectionDelete: "Dissolve",
     sectionDeleteConfirm: (name: string) => `Dissolve "${name}"? All posts, members and read cursors in this section will be deleted permanently (todo lists and items are kept).`,
     leadSet: "Make lead",
     leadUnset: "Remove lead",

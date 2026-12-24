@@ -8,7 +8,8 @@
    * Dialog.Content  grid-rows-[auto_minmax(0,1fr)_auto] max-h-[90vh]
    *   Dialog.Header   固定（标题 + 作者·时间·状态）
    *   中间楼层         flex-1 min-h-0 overflow-y-auto（正文 + 字段 + 回复列表）
-   *   Dialog.Footer   分色固定底栏 = 输入框（InputGroup + MarkdownInput）
+   *   Dialog.Footer   分色固定底栏 = 输入框（InputGroup + MarkdownInput；**只有回帖用它**，
+   *                   壳同聊天 / 待办抽屉：`.composer-shell` + `focusRing="host"`）
    *                   toolbar：类型 Select（回复 / 采纳 / 驳回 / 撤回）+ 发送
    * ```
    *
@@ -265,7 +266,13 @@
       {#if effectiveKind === "accepted"}
         <p class="text-muted-foreground text-xs">{f.outcomeHint}</p>
       {/if}
-      <InputGroup.Root class="h-auto rounded-xl px-3 py-2">
+      <!-- 壳 = shadcn InputGroup.Root + `.composer-shell`（跟聊天 / 待办抽屉同一套）：
+           focus 环画在壳这一层（`focusRing="host"` + `.composer-shell`），不画在里层 `.lg-md` 上
+           —— 否则就是「框里套框」（煊 2026-12-24 报的 outline 怪样子）。 -->
+      <InputGroup.Root
+        class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100"
+        data-resize-edge
+      >
         <MarkdownInput
           placeholder={placeholder}
           mode="rich"
@@ -274,6 +281,8 @@
           submitMode="cmd-enter"
           toolbar={composerTools}
           toolbarWrap
+          resizable
+          focusRing="host"
           onchange={(md) => (text = md)}
           onsubmit={(md) => void send(md)}
           onapi={(a) => (composerApi = a)}

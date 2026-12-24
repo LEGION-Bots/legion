@@ -107,7 +107,7 @@
   }
 </script>
 
-{#snippet actionIcon(label: string, testid: string, onclick: () => void, danger = false)}
+{#snippet actionIcon(label: string, testid: string, onclick: (e: MouseEvent) => void, danger = false)}
   <Tooltip.Provider>
     <Tooltip.Root>
       <Tooltip.Trigger>
@@ -146,9 +146,8 @@
         {f.sectionEdit}
       </Button>
       <Button
-        variant="outline"
+        variant="destructive"
         size="sm"
-        class="text-destructive hover:text-destructive"
         onclick={() => void dissolveSection()}
         data-testid="board-section-delete">{f.sectionDelete}</Button
       >
@@ -272,22 +271,35 @@
           <div class="flex flex-col gap-2">
             {#each b.proposes as p (p.id)}
               {@const tone = proposeTone(p.state)}
-              <Item.Root variant="outline" class="group relative items-center" data-testid="board-propose-row">
+              <Item.Root
+                variant="outline"
+                role="button"
+                tabindex={0}
+                class="group relative cursor-pointer items-center"
+                data-testid="board-propose-row"
+                onclick={() => (detail = p)}
+                onkeydown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    detail = p;
+                  }
+                }}
+              >
                 <Item.Content>
                   <Item.Title class="line-clamp-2">
-                    <!-- 标题整行可点：Button variant=link 拉伸链（after 铺满 Item.Root），
-                         外观叠回普通标题字（裸 <button> 被 check:tokens 裸元素闸门拦） -->
-                    <Button
-                      variant="link"
-                      size="sm"
-                      class="inline h-auto min-w-0 justify-start whitespace-normal rounded-none border-0 bg-transparent p-0 text-left no-underline hover:no-underline text-inherit after:absolute after:inset-0 after:content-[''] {tone ===
-                      'accepted'
+                    <!-- 整行可点：点击落在 Item.Root 自己身上（role=button + tabindex）。
+                         ⚠️ 别改回「标题 Button + after:inset-0 铺满整行」—— 那条链会在按下时失效：
+                            Button 基线的 `active:translate-y-px` 给按钮建了新的包含块，
+                            ::after 从整行缩回按钮自身 ⇒ mouseup 落到 item-content ⇒ click 传不到按钮
+                            （煊 2026-12-24 报：只有标题能点开，点条目没反应） -->
+                    <span
+                      class="inline {tone === 'accepted'
                         ? 'text-[color:var(--text-4)] line-through'
                         : tone === 'closed'
                           ? 'text-[color:var(--text-5)] line-through'
                           : ''}"
-                      onclick={() => (detail = p)}
-                      data-testid="board-propose">{p.title}</Button
+                      data-testid="board-propose">{p.title}</span
                     >
                     {#if tone === "accepted"}
                       <Badge
@@ -311,7 +323,10 @@
                   {@render actionIcon(
                     f.proposeDelete,
                     "board-propose-delete",
-                    () => void removePropose(p),
+                    (e) => {
+                      e.stopPropagation();
+                      void removePropose(p);
+                    },
                     true,
                   )}
                 </Item.Actions>
