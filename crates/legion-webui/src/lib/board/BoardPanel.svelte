@@ -13,9 +13,19 @@
    * - 提议行：`ui/item`；状态 Badge 照待办抽屉（已采纳=ok 绿）；accepted 淡+划线、rejected/withdrawn 更淡+划线；
    *   hover 出删除图标（二次确认）
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  import { cn } from "$lib/utils.js";
+  import {
+    nextTierOfWindow,
+    tierOfWindow,
+    type Tier,
+  } from "$lib/layout/columns";
+  import TodoDrawer from "$lib/todo/TodoDrawer.svelte";
+  import BoardTodoPane from "./BoardTodoPane.svelte";
+  import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
+  import PanelRightOpen from "@lucide/svelte/icons/panel-right-open";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import * as Item from "$lib/components/ui/item/index.js";
@@ -62,7 +72,82 @@
   let detail = $state<BoardPost | null>(null);
   let actionError = $state("");
 
+  // ── 右栏「部门待办」投射（P7）──────────────────────────────────────────
+  //
+  // 版式：左（章程 / 公告 / 提议）| 右（该部门 todo 列表）。大档下常驻、可收起；
+  // 小档（`activeTier !== "large"`）下不占位，点开是覆盖在板面上的浮层。
+  //
+  // ⚠️ 开合状态记 localStorage（`legion.board.todoPane`）：键不存在 = 默认**展开**。
+  //    存储挂了（隐私模式）只该「记不住」，不该让右栏跟着挂 —— 所以 try/catch。
+  const PANE_STORAGE_KEY = "legion.board.todoPane";
+
+  function readPaneOpen(): boolean {
+    try {
+      const raw = localStorage.getItem(PANE_STORAGE_KEY);
+      return raw === null ? true : raw === "1";
+    } catch {
+      return true;
+    }
+  }
+
+  function writePaneOpen(v: boolean): void {
+    try {
+      localStorage.setItem(PANE_STORAGE_KEY, v ? "1" : "0");
+    } catch {
+      // 存储写失败 = 只是记不住，不影响这次开合
+    }
+  }
+
+  /** 大档下的常驻开合 */
+  let paneOpen = $state(readPaneOpen());
+  /** 小档下的浮层开合（默认关；不落存储 —— 它只描述这一次「临时看一眼」） */
+  let paneOverlayOpen = $state(false);
+
+  /** 「现在」—— 只在挂载时取一次（同 TodoPanel：渲染里反复取系统时间会让 dueLabel 抖动） */
+  let nowMs = $state(Date.now());
+
+  /** 窗口宽 → 档位（带死区；判据用 window.innerWidth，同 TodoPanel / App 外壳） */
+  let winW = $state(0);
+  let tier = $state<Tier | null>(null);
+
+  $effect(() => {
+    const update = () => (winW = window.innerWidth);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
+
+  $effect(() => {
+    const w = winW;
+    if (w <= 0) return;
+    const prev = untrack(() => tier);
+    const next = nextTierOfWindow(prev, w);
+    if (next !== prev) tier = next;
+  });
+
+  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
+  /** 小档：右栏不占位，点开是覆盖浮层 */
+  const paneAsOverlay = $derived(activeTier !== "large");
+  /** 右栏这会儿渲染不渲染 */
+  const showPane = $derived(paneAsOverlay ? paneOverlayOpen : paneOpen);
+
+  /** 回大档就把浮层开关复位（同 TodoPanel 的树抽屉：不然下次缩回小屏它会自己弹出来） */
+  $effect(() => {
+    if (!paneAsOverlay) paneOverlayOpen = false;
+  });
+
+  /** 顶栏那颗开合按钮 / 栏头 ✕ / 浮层遮罩 —— 都走这里 */
+  function togglePane(): void {
+    if (paneAsOverlay) {
+      paneOverlayOpen = !paneOverlayOpen;
+      return;
+    }
+    paneOpen = !paneOpen;
+    writePaneOpen(paneOpen);
+  }
+
   onMount(() => {
+    nowMs = Date.now();
     void boardStore.loadBoard(sectionId);
   });
 
@@ -142,6 +227,17 @@
       onclick={() => boardStore.loadBoard(sectionId)}>↻</Button
     >
     {#if board}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        title={showPane ? f.todoPaneHide : f.todoPaneShow}
+        aria-label={showPane ? f.todoPaneHide : f.todoPaneShow}
+        aria-expanded={showPane}
+        onclick={togglePane}
+        data-testid="board-todo-pane-toggle"
+      >
+        {#if showPane}<PanelRightClose />{:else}<PanelRightOpen />{/if}
+      </Button>
       <Button size="sm" onclick={() => (sectionEditOpen = true)} data-testid="board-section-edit">
         {f.sectionEdit}
       </Button>
@@ -162,7 +258,10 @@
     </div>
   {:else if board}
     {@const b = board}
-    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+    <!-- 左右分栏（P7）：左 = 板面内容（自己滚），右 = 该部门 todo 投射（可开合）
+         ⚠️ `relative` 是给两件绝对定位的东西锚的：小档下的右栏浮层 + 详情抽屉（TodoDrawer） -->
+    <div class="relative flex min-h-0 flex-1">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <!-- 顶部成员头像条：头像 + 名牌 + 领队皇冠角标；＋ 钉在条外 -->
       <MemberStrip
         members={b.section.members}
@@ -335,6 +434,30 @@
           </div>
         {/if}
       </section>
+      </div>
+
+      {#if showPane}
+        {#if paneAsOverlay}
+          <!-- 小档：右栏盖在板面上（点遮罩关） -->
+          <div
+            class="absolute inset-0 z-10 bg-[var(--scrim-soft)]"
+            role="presentation"
+            onclick={(e) => e.target === e.currentTarget && (paneOverlayOpen = false)}
+          ></div>
+        {/if}
+        <aside
+          class={cn(
+            "flex w-[320px] shrink-0 flex-col border-l",
+            paneAsOverlay && "absolute inset-y-0 right-0 z-20 bg-[var(--pane)] shadow-[var(--shadow-side)]",
+          )}
+          data-testid="board-todo-pane-wrap"
+        >
+          <BoardTodoPane todoListId={b.section.todoListId} {nowMs} onClose={togglePane} />
+        </aside>
+      {/if}
+
+      <!-- 条目详情抽屉（复用待办那一个；position:absolute 盖整个板面联动区） -->
+      <TodoDrawer {nowMs} />
     </div>
   {/if}
 </PlatformPanel>
