@@ -1,5 +1,6 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS, MOCK_DOC_DOCX, MOCK_DOC_GLB, MOCK_DOC_HTML, MOCK_DOC_MD, MOCK_DOC_PPTX, MOCK_DOC_XLSX } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
+import { boardMockHandlers } from "../board/mock";
 import { scheduleMockHandlers } from "../schedule/mock";
 import { messagesMockHandlers } from "../messages/model";
 // ⭐ 宣传片演示夹具（`?promo=1`，2026-12-19）—— 一套专门为对外演示写的人设。
@@ -1853,6 +1854,15 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * 目录选择框（#1749 白板章程表单）—— 取消 ⇒ `null`。
+   * ⚠️ 跟 `pickFiles` 同样的口径：返回明确标注的 mock 路径（不伪造成真选择）。
+   */
+  pickFolder: async () => {
+    await maybeDelay();
+    return "/Users/x/Desktop/示例工程";
+  },
+
+  /**
    * ⭐ 「另存为」对话框（#334）—— 三种结局由 `mockConfig.saveText` 切。
    *
    * | 开关 | 返回 | 前端应该看到 |
@@ -2727,6 +2737,55 @@ export const mockHandlers: MockHandlers = {
   userMessageDetail: async (args) => {
     await maybeDelay();
     return messagesMockHandlers.userMessageDetail(args);
+  },
+  // ⭐ 部门白板（#1749，P3 前端）—— 快通道走 `board/mock.ts` 的内存假数据。
+  boardListSections: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardListSections(args);
+  },
+  boardCreateSection: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardCreateSection(args);
+  },
+  boardRenameSection: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardRenameSection(args);
+  },
+  boardArchiveSection: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardArchiveSection(args);
+  },
+  boardAddMember: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardAddMember(args);
+  },
+  boardRemoveMember: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardRemoveMember(args);
+  },
+  boardSetLead: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardSetLead(args);
+  },
+  boardGetBoard: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardGetBoard(args);
+  },
+  boardReadPost: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardReadPost(args);
+  },
+  boardCreatePost: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardCreatePost(args);
+  },
+  boardReply: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardReply(args);
+  },
+  boardDecide: async (args) => {
+    await maybeDelay();
+    return boardMockHandlers.boardDecide(args);
   },
   scheduleBoard: async (args) => {
     await maybeDelay();

@@ -3157,7 +3157,8 @@ pub trait BoardSource: Send + Sync {
 /// ## ⚠️ charter 正文不带时间戳、每轮一个字节不变
 ///
 /// 前缀一断，它之后（time / session-focus / agent-status…）全重算。
-/// 正文有**上限**（[`BOARD_CHARTER_BODY_MAX`]）—— 它是常驻前缀。
+/// 正文**不做长度截断**（煊 2026-12-24：「规章+分工」很容易超 300 字，先不做限制）——
+/// 它是常驻前缀，但一个部门只有一份章程、只有改版才变。
 pub struct BoardSensor {
     agent_id: String,
     source: Arc<dyn BoardSource>,
@@ -3193,9 +3194,10 @@ impl Sensor for BoardSensor {
 }
 
 /// 章程最多注入几条 —— 超了只报个数（常驻前缀，不能膨胀）。
+///
+/// 注：core 已保证「一个部门永远只有一份当前章程」（`create_post_in` 的不变量），
+/// 这个上限正常永不触发；留着是防御 + `charter` 历史数据（P3 之前可能有多条）。
 const BOARD_CHARTER_MAX_ITEMS: usize = 4;
-/// 单条章程正文的字符上限 —— 超了截断 + `…`（全文用 `legion_board_read`）。
-const BOARD_CHARTER_BODY_MAX: usize = 300;
 /// 单条章程**标题**的字符上限（复核 nit：标题不 cap 照样顶常驻前缀）。
 const BOARD_CHARTER_TITLE_MAX: usize = 60;
 
@@ -3220,8 +3222,8 @@ fn render_board_charter(brief: &BoardBrief) -> Option<String> {
         ));
         let body = c.body.trim();
         if !body.is_empty() {
-            let (text, cut) = cap_chars(body, BOARD_CHARTER_BODY_MAX);
-            out.push_str(&format!("\n    {text}{}", if cut { "…" } else { "" }));
+            // ⚠️ 正文不截断（煊 2026-12-24）——「规章+分工」300 字很容易超。
+            out.push_str(&format!("\n    {body}"));
         }
     }
     if total > shown {
@@ -6595,14 +6597,15 @@ mod tests {
     }
 
     #[test]
-    fn board_charter_正文有上限_按字符截_带作者() {
-        let long = "字".repeat(BOARD_CHARTER_BODY_MAX + 50);
+    fn board_charter_正文不截断_带作者() {
+        // 煊 2026-12-24：章程正文先不做长度限制 —— 长正文要原样全出，不截、不加 …
+        let long = "字".repeat(2000);
         let b = board_brief(
             vec![board_charter("长章程", &long, 1, "agent:ade")],
             HintCounts::default(),
         );
         let text = render_board_charter(&b).unwrap();
-        assert!(text.contains("…"), "超长要截断并加 …");
+        assert!(!text.contains('…'), "不截断就不该有 …：{text}");
         assert!(
             text.contains("v1 · agent:ade · 长章程"),
             "agent 写的也带作者（V15）：{text}"
@@ -6610,8 +6613,8 @@ mod tests {
         let body_line = text.lines().nth(2).unwrap().trim();
         assert_eq!(
             body_line.chars().count(),
-            BOARD_CHARTER_BODY_MAX + 1,
-            "正文按字符截到上限 + 一个 …"
+            2000,
+            "正文原样全量（不按 300 字截）"
         );
     }
 

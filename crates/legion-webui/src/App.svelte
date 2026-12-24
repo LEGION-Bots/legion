@@ -172,6 +172,10 @@ import { cn } from "$lib/utils.js";
   import { formatDuration } from "$lib/presence/format";
   import { moduleFor } from "$lib/platform/registry";
   import { messagesStore } from "$lib/messages/store.svelte";
+  // ⭐ 部门白板（#1749）—— 侧栏组 / 面板 / 新建部门对话框
+  import { boardStore } from "$lib/board/store.svelte";
+  import BoardPanel from "$lib/board/BoardPanel.svelte";
+  import NewSectionDialog from "$lib/board/NewSectionDialog.svelte";
   import {
     ListChecks,
     Plug,
@@ -244,6 +248,29 @@ const drafts = createDraftStore();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
+  /**
+   * managers 单例（`agents.labelOf` 等统一出口）。
+   * ⚠️ 必须在 `wb` 之后（闭包读 `wb.profiles`）；原来在下面第 ~300 行，
+   *    #1749 把它提到这里 —— `boardRoster` 的 `$derived` 要引它（存闭包，不快照）。
+   */
+  const managers = initManagers(wb);
+
+  /**
+   * ⭐ **当前对象 = 某个部门（#1749）** —— 跟 `view.agent` 并排的另一条「当前对象」。
+   *
+   * v4 定：**不碰 `activeNav` / `moduleFor` / `NavId`**。点部门项 = 像点 agent 一样
+   * 「选当前对象 + `shell.selectNav("")`」，主区自己分派到 `BoardPanel`。
+   * 点伙伴 / 其它导航时清掉（`agentRow` 的 onclick 里）。
+   */
+  let currentSectionId = $state<string | null>(null);
+  let newSectionOpen = $state(false);
+  const currentSection = $derived(
+    boardStore.sections.find((s) => s.id === currentSectionId) ?? null,
+  );
+  /** 白板表单 / 成员选择用的 agent roster（显示名统一走 `labelOf`） */
+  const boardRoster = $derived(
+    wb.agents.map((a) => ({ id: a.id, label: managers.agents.labelOf(a.id) })),
+  );
 
   /*
    * ⭐ **agent 名单变了**（2026-12-07）—— agent 通过工具建 / 改 / 移了伙伴。
@@ -276,8 +303,9 @@ const drafts = createDraftStore();
    * ① 子组件（`TodoDrawer` 等）都在下面的模板里，**先 init 再渲染**，顺序天然对；
    * ② `buildManagers` 里存的是 `() => wb.profiles` 这种**闭包**，不是快照 ——
    *    所以此刻 `profiles` 还是空数组也没关系，之后 `loadAgents()` 填上就自动跟上。
+   *
+   * ⚠️ 调用已提到 `const wb` 紧后面（`const managers = initManagers(wb)`）—— #1749。
    */
-  initManagers(wb);
   /*
    * ⭐ **把「摆到右栏」这件事交给 workbench**（2026-11-25）。
    *
@@ -778,6 +806,10 @@ const drafts = createDraftStore();
    * ⚠️ 返回值是清理函数（解绑监听 + 停轮询），Svelte 会自动在卸载时调。
    */
   onMount(() => presence.bind());
+  /** 部门白板（#1749）：启动拉一次部门清单（侧栏那组的数据源）。 */
+  onMount(() => {
+    void boardStore.loadSections();
+  });
 
   /**
    * ⭐ **埋点接线**（issue #1292）—— 又一个**独立 `onMount`**，理由同上面 `presence`：
@@ -1469,6 +1501,8 @@ const drafts = createDraftStore();
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
                     onclick={() => {
+                      // 点了伙伴 ⇒ 当前对象不再是部门（白板不退到聊天）
+                      currentSectionId = null;
                       bus.emit({ type: "agent/select", agentId: a.id });
                       /*
                        * ⭐ **点伙伴 = 回聊天**（2026-11-14）
@@ -2350,6 +2384,42 @@ const drafts = createDraftStore();
         </Sidebar.Menu>
       </Sidebar.Group>
 
+      <!-- ───── 部门白板（#1749）—— 在「总协调」之前，条目形式照 agent item ───── -->
+      <Sidebar.Group data-testid="board-group">
+        <Sidebar.GroupLabel>{t().board.group}</Sidebar.GroupLabel>
+        <Sidebar.GroupAction
+          title={t().board.newSection}
+          onclick={() => (newSectionOpen = true)}
+          data-testid="board-new-section-button"
+        >
+          <Plus />
+        </Sidebar.GroupAction>
+        <Sidebar.Menu>
+          {#each boardStore.sections as s (s.id)}
+            <Sidebar.MenuItem>
+              <Sidebar.MenuButton
+                tooltipContent={s.name}
+                isActive={currentSectionId === s.id && !platformModule}
+                onclick={() => {
+                  currentSectionId = s.id;
+                  shell.selectNav("");
+                }}
+                data-testid="board-section-item-{s.id}"
+              >
+                <span class="truncate">{s.name}</span>
+              </Sidebar.MenuButton>
+            </Sidebar.MenuItem>
+          {/each}
+          {#if boardStore.sectionsLoaded && boardStore.sections.length === 0}
+            <Sidebar.MenuItem>
+              <div class="text-muted-foreground px-2 py-1.5 text-xs">
+                {t().board.emptySections}
+              </div>
+            </Sidebar.MenuItem>
+          {/if}
+        </Sidebar.Menu>
+      </Sidebar.Group>
+
       <!--
         ───── 总协调（独占一格，不参与下面的伙伴排序）─────
 
@@ -2785,6 +2855,16 @@ const drafts = createDraftStore();
       <div class="flex min-h-0 flex-1 overflow-hidden">
         <Module />
       </div>
+    {:else if currentSection}
+      <!--
+        ⭐ 当前对象 = 部门（#1749）—— 主区渲染 BoardPanel。
+        ⚠️ 不在 `activeNav` 里：平台模块分支先偷笑，点部门时 `selectNav("")`。
+      -->
+      <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="board-panel">
+        {#key currentSection.id}
+          <BoardPanel sectionId={currentSection.id} roster={boardRoster} />
+        {/key}
+      </div>
     {:else}
     <div
       class="relative flex min-h-0 flex-1 p-2"
@@ -2954,6 +3034,19 @@ const drafts = createDraftStore();
     {/if}
   </Sidebar.Inset>
 </Sidebar.Provider>
+
+<!-- ⭐ 新建部门对话框（#1749）—— 只在侧栏 `＋` 点开时挂载 -->
+{#if newSectionOpen}
+  <NewSectionDialog
+    roster={boardRoster}
+    onCreated={(s) => {
+      currentSectionId = s.id;
+      // 同点侧栏部门：新建完也让主区切到白板（否则停在原平台模块里看不到）
+      shell.selectNav("");
+    }}
+    onClose={() => (newSectionOpen = false)}
+  />
+{/if}
 
 <!--
   ⭐ 设置面板 —— 覆盖层

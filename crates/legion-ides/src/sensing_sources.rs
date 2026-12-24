@@ -772,28 +772,34 @@ mod tests {
         .unwrap();
         let sid = &sec.section.id;
         // agent 写的章程（V15：作者 `agent:<id>`）
-        legion_core::board::create_post(
+        let c1 = legion_core::board::create_post(
             &db,
             &charter_in(sid, "目标", "把白板做出来"),
             &Author::agent("cet"),
         )
         .unwrap();
-        // 用户写的另一条章程（作者 `user`）
-        legion_core::board::create_post(&db, &charter_in(sid, "铁律", "先证据"), &Author::user())
-            .unwrap();
         // er 发一条 propose ⇒ cet 的「新 propose」= 1
         legion_core::board::create_post(&db, &propose_in(sid), &Author::agent("er")).unwrap();
 
         let src = DbBoardSource::new(db.clone());
         let b = src.brief("cet").expect("在部门里");
         assert_eq!(b.section_name, "开发");
-        assert_eq!(b.charters.len(), 2);
+        assert_eq!(b.charters.len(), 1);
         assert_eq!(b.charters[0].author, "agent:cet");
         assert_eq!(b.charters[0].title, "目标");
         assert_eq!(b.charters[0].body, "把白板做出来");
-        assert_eq!(b.charters[1].author, "user");
         assert_eq!(b.hint.new_proposes, 1);
         assert_eq!(b.hint.my_open_proposes, 0);
         assert_eq!(b.hint.replied_to_mine, 0);
+
+        // 用户写的另一条章程（改版带 supersedes；一份章程不变量下板上仍只 1 条）
+        let mut c2 = charter_in(sid, "铁律", "先证据");
+        c2.supersedes = Some(c1.id.clone());
+        legion_core::board::create_post(&db, &c2, &Author::user()).unwrap();
+        let b2 = src.brief("cet").expect("在部门里");
+        assert_eq!(b2.charters.len(), 1, "永远只有一份当前章程");
+        assert_eq!(b2.charters[0].author, "user");
+        assert_eq!(b2.charters[0].title, "铁律");
+        assert_eq!(b2.charters[0].body, "先证据");
     }
 }

@@ -132,6 +132,9 @@ const EXEMPT_FILES = [
   //    将来有人删了另一个以为没用 ⇒ 静默失效。当时那边另有一份**文件内区块豁免**，
   //    已撤，原因写在 `lib/schedule/mock.ts` 的注释里。判据：`check:i18n` 绿。
   "lib/schedule/mock.ts",
+  // 部门白板的假后端（#1749）：假章程 / 假公告 / 假 propose，跟 `todo/mock.ts` 同性质。
+  // ⚠️ 只有 `mock.ts` 豁免；`BoardPanel.svelte` / 弹窗 / `store.svelte.ts` 不豁免，那些走 t()。
+  "lib/board/mock.ts",
   // ⭐ `lib/mcp/mock-installed.ts` 已删（2026-11-14，#473 S3）——
   //    已安装列表接上真 IPC 了，假后端**整个消失**（注释里当初预告的就是这一步）。
   //    `breakdown` / `CostBreakdown` 搬进了 `lib/mcp/model.ts`（那是纯函数，该在的地方）。
