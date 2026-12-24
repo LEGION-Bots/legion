@@ -993,6 +993,59 @@ fn insert_list_in(c: &Connection, name: &str, group_id: Option<&str>) -> Result<
     Ok(l)
 }
 
+/// ⭐ 伙伴自带的 todo 列表 —— 名字后缀。
+///
+/// 名字长成 `<昵称>的todo`（如「小拓的todo」）：感知信息里的 `todo_lists`
+/// 会把列表名连同 id 一起报给 agent，带自己名字的那张它一眼就认得出是自己的
+/// —— 不用另教「你的 todo 该记到哪张列表」。
+pub const AGENT_TODO_LIST_SUFFIX: &str = "的todo";
+
+/// 伙伴的 todo 列表归到哪个组 —— **按名字现找**，不写死 id。
+///
+/// 组是用户建的（id 是时间戳生成的，记不住）；找不着就叫未分组，
+/// 不为了这个自动造一个组（组是用户的界面）。
+pub const AGENT_TODO_GROUP_NAME: &str = "Agents";
+
+/// 伙伴的 todo 列表叫什么：`<昵称>的todo`。
+pub fn agent_todo_list_name(nickname: &str) -> String {
+    format!("{}{}", nickname.trim(), AGENT_TODO_LIST_SUFFIX)
+}
+
+/// ⭐ 新建伙伴时给他建一张自己的 todo 列表（`<昵称>的todo`）。
+///
+/// 返回 `Some(list)` = 这次真建了；`None` = 已经有同名（活着）的列表 —— 不重复建。
+///
+/// - 归组：有叫 `Agents` 的组就进去；没有就未分组
+/// - 「已有」的判据跟 [`lists`] 一个口径：废纸篓里的、清空过的都不算
+pub fn ensure_agent_todo_list(db: &Db, nickname: &str) -> Result<Option<TodoList>, DbError> {
+    let name = agent_todo_list_name(nickname);
+    db.with(|c| {
+        let existed: Option<String> = c
+            .query_row(
+                "SELECT id FROM todo_list
+                  WHERE name = ?1 AND deleted_at IS NULL
+                    AND (group_id IS NULL OR group_id <> ?2)
+                  LIMIT 1",
+                params![name, TRASH_GROUP_ID],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existed.is_some() {
+            return Ok(None);
+        }
+        let group_id: Option<String> = c
+            .query_row(
+                "SELECT id FROM todo_group WHERE name = ?1 AND id <> ?2
+                  ORDER BY sort_order, created_at LIMIT 1",
+                params![AGENT_TODO_GROUP_NAME, TRASH_GROUP_ID],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let list = insert_list_in(c, &name, group_id.as_deref())?;
+        Ok(Some(list))
+    })
+}
+
 /// 给组改名。返回 `false` = **没改**（空名字，或者 id 不存在）。
 ///
 /// ⚠️ 空名字**不写库**：用户把名字删光点确认，期望是"没改成"。
@@ -3822,5 +3875,65 @@ mod tests {
         assert_eq!(v["kind"], "updated");
         assert_eq!(v["id"], it.id, "字段该铺平在同一层");
         assert_eq!(v["content"], "随便一条");
+    }
+
+    // ───── 伙伴自带的 todo 列表（ensure_agent_todo_list）─────
+
+    #[test]
+    fn agent_todo_list_name_带上昵称_去掉首尾空白() {
+        assert_eq!(agent_todo_list_name("小拓"), "小拓的todo");
+        assert_eq!(agent_todo_list_name("  小拓 "), "小拓的todo");
+    }
+
+    /// 有叫 `Agents` 的组 ⇒ 新列表就归在它下面（按名字找，不认死 id）。
+    #[test]
+    fn ensure_agent_todo_list_归到_agents_组() {
+        let db = fresh();
+        let g = create_group(&db, AGENT_TODO_GROUP_NAME).unwrap();
+        let l = ensure_agent_todo_list(&db, "小拓")
+            .unwrap()
+            .expect("该建一张");
+        assert_eq!(l.name, "小拓的todo");
+        assert_eq!(l.group_id.as_deref(), Some(g.id.as_str()));
+        let all = lists(&db).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "小拓的todo");
+    }
+
+    /// 没有 `Agents` 组 ⇒ 未分组（**不**自动造组，组是用户的界面）。
+    #[test]
+    fn ensure_agent_todo_list_没有_agents_组就未分组() {
+        let db = fresh();
+        let l = ensure_agent_todo_list(&db, "小拓")
+            .unwrap()
+            .expect("该建一张");
+        assert_eq!(l.name, "小拓的todo");
+        assert!(l.group_id.is_none(), "不该顺手造组：{:?}", l.group_id);
+        assert!(groups(&db).unwrap().is_empty());
+    }
+
+    /// 已有同名（活着）的列表 ⇒ 不重复建，返回 `None`。
+    #[test]
+    fn ensure_agent_todo_list_同名只建一张() {
+        let db = fresh();
+        let first = ensure_agent_todo_list(&db, "小拓").unwrap().unwrap();
+        assert!(ensure_agent_todo_list(&db, "小拓").unwrap().is_none());
+        let all = lists(&db).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, first.id);
+    }
+
+    /// 废纸篓里的那张不算「已有」—— 再建一张新的（旧的不动）。
+    #[test]
+    fn ensure_agent_todo_list_废纸篓里的不算已有() {
+        let db = fresh();
+        let old = ensure_agent_todo_list(&db, "小拓").unwrap().unwrap();
+        delete_list(&db, &old.id).unwrap();
+        let fresh_one = ensure_agent_todo_list(&db, "小拓")
+            .unwrap()
+            .expect("该再建一张");
+        assert_ne!(fresh_one.id, old.id);
+        assert_eq!(lists(&db).unwrap().len(), 1, "左树只看见新那张");
+        assert_eq!(trash_lists(&db).unwrap().len(), 1, "旧的在废纸篓里");
     }
 }

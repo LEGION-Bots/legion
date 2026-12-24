@@ -105,15 +105,25 @@ fn seed_model(data_root: &std::path::Path) -> (Option<String>, Option<String>) {
 /// 首次启动的入口（`main.rs` 的 `setup` 里调一次，在窗口建出来之前）。
 ///
 /// 不返回错误：seed 失败不该挡住启动 —— 记一条日志，下次启动再试。
-pub(crate) fn seed_on_startup() {
+pub(crate) fn seed_on_startup(app: &tauri::AppHandle) {
     let roots = Roots::detect();
     match ensure_default_chief(&roots) {
-        Ok(Some(p)) => eprintln!(
-            "[seed] ⭐ 首次运行：已 seed 默认伙伴 {}（id={}，model={:?}）",
-            p.nickname.as_deref().unwrap_or("?"),
-            p.id,
-            p.model
-        ),
+        Ok(Some(p)) => {
+            // ⭐ 跟手动新建的伙伴一样：seed 出来的这位也带一张自己的 todo 列表
+            //    （`<名字>的todo`）。失败只 warn，不影响 seed 本身。
+            let nickname = p.nickname.as_deref().unwrap_or(&p.id);
+            crate::agent_admin::ensure_agent_todo_list(
+                Some(app),
+                nickname,
+                crate::change_events::ChangedBy::System,
+            );
+            eprintln!(
+                "[seed] ⭐ 首次运行：已 seed 默认伙伴 {}（id={}，model={:?}）",
+                p.nickname.as_deref().unwrap_or("?"),
+                p.id,
+                p.model
+            )
+        }
         Ok(None) => {}
         Err(e) => {
             eprintln!("[seed] ⚠️ 首次运行 seed 默认伙伴失败（不影响启动，下次启动再试）：{e}")

@@ -573,19 +573,25 @@ fn create_agent(
     model: Option<String>,
     provider: Option<String>,
     effort: Option<legion_core::local_server::model_routes::ModelEffort>,
+    // ⭐ 只为了建完那张同名 todo 列表（建完发 `domain:changed(todo)`）—— Tauri 注入
+    app: tauri::AppHandle,
 ) -> Result<AgentProfile, String> {
     // ⭐ **只打包** —— 业务在 `agent_admin::create_profile` 里，工具侧走的是同一个。
     //
     // ⚠️ 那条路必须走 `apply_agent_write`（#654：只写盘不重载路由表 ⇒
     //    新建的 agent 立刻发不出消息，要重启才自愈）—— 现在那条纪律收在一处。
-    crate::agent_admin::create_profile(legion_core::ports::AgentDraft {
-        id,
-        nickname,
-        personality,
-        model,
-        provider,
-        effort,
-    })
+    crate::agent_admin::create_profile(
+        legion_core::ports::AgentDraft {
+            id,
+            nickname,
+            personality,
+            model,
+            provider,
+            effort,
+        },
+        Some(&app),
+        change_events::ChangedBy::User,
+    )
 }
 
 /// 让一个 agent 离开 —— ⭐ **移进回收站，不是 `rm -rf`**。
@@ -3819,7 +3825,7 @@ fn main() {
             // ⭐ 首次运行 seed 一个默认伙伴（2026-12-22）—— 在窗口建出来**之前**做，
             //    这样前端第一次 `listAgents` 就已经能看到它（不用额外发事件）。
             //    一个档案都没有才 seed；已有任何 agent 就什么都不碰（判据在 seed.rs）。
-            crate::seed::seed_on_startup();
+            crate::seed::seed_on_startup(app.handle());
             build_main_window(app)?;
             // ⭐ `legion://` 深链（2026-12-22）—— 冷启动 URL 入队 + 登记热路径（运行中又来的）
             //    + （release 构建）把 `legion://` 注册到系统。

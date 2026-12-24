@@ -10,6 +10,7 @@
 //! | **重载路由表**（#654） | 新建 / 改完的 agent **发不出消息**，必须重启才自愈 |
 //! | **写组织收尾**（#1102） | 删掉的人还挂在 `org.toml`；新人来了总管位没人顶 |
 //! | **通知界面**（`domain:changed`） | 用户开着「伙伴」页看不见 agent 的改动 |
+//! | **建同名 todo 列表**（`<昵称>的todo`） | 新伙伴没有自己的列表 —— 感知里只有别的伙伴的列表，它认不出哪张是自己的 |
 //!
 //! 那三件都住在壳里（全局路由表 / `AppHandle`）⇒ 工具那边只能倒过来走
 //! [`legion_core::ports::AgentAdmin`]。
@@ -115,7 +116,11 @@ impl AgentAdmin for TauriAgentAdmin {
     }
 
     fn create(&self, draft: AgentDraft) -> Result<AgentProfile, String> {
-        let created = create_profile(draft)?;
+        let created = create_profile(
+            draft,
+            self.app.get(),
+            crate::change_events::ChangedBy::Agent,
+        )?;
         self.announce();
         Ok(created)
     }
@@ -149,7 +154,17 @@ pub(crate) fn list_profiles() -> Result<Vec<AgentProfile>, String> {
 /// `create_agent` 现在只是把参数打包成 [`AgentDraft`] 再调这里 ——
 /// 校验（id 格式 / 保留名 / 重名 / 标签长度）全在 core 的 store 里，
 /// 模型默认在 [`resolve_new_agent_model`]。
-pub(crate) fn create_profile(draft: AgentDraft) -> Result<AgentProfile, String> {
+///
+/// ## `app` / `by` 只服务一件事：建完顺手建那张同名 todo 列表
+///
+/// 列表建完要发 `domain:changed(todo)` 让开着的界面刷到 —— 那要 `AppHandle`。
+/// 两个入口的 `by` 不同（IPC = 人点的 User，工具 = Agent），所以从调用方传。
+/// `app = None`（测试 / 极早期没有句柄）⇒ 跳过并留一条，**不阻塞建人**。
+pub(crate) fn create_profile(
+    draft: AgentDraft,
+    app: Option<&tauri::AppHandle>,
+    by: crate::change_events::ChangedBy,
+) -> Result<AgentProfile, String> {
     let (model, provider, effort) =
         resolve_new_agent_model(draft.model, draft.provider, draft.effort)?;
 
@@ -172,7 +187,61 @@ pub(crate) fn create_profile(draft: AgentDraft) -> Result<AgentProfile, String> 
     // ⭐ 组织里还没有总管 ⇒ 刚建的这个顶上（#1102）。失败不影响创建。
     crate::org_cmds::ensure_chief_after_create(&draft.id);
 
+    // ⭐ 新伙伴自带一张同名 todo 列表（`<昵称>的todo`）—— 失败不影响创建。
+    //    昵称取落盘后的那个（跟 `legion.toml` 里写的一致，不是调用方口里那个）。
+    let nickname = created.nickname.as_deref().unwrap_or(&draft.nickname);
+    ensure_agent_todo_list(app, nickname, by);
+
     Ok(created)
+}
+
+/// ⭐ 给新建的伙伴建一张自己的 todo 列表（`<昵称>的todo`）。
+///
+/// ## 为什么建在 todo 里（而不是靠约定）
+///
+/// 感知信息里的 `todo_lists` 会把列表名（连 id）报给 agent —— 带自己名字的
+/// 那张它一眼就认得出是自己的，不用另教「你的 todo 该记到哪张列表」。
+///
+/// ## 失败不阻塞建伙伴
+///
+/// 同 `ensure_chief_after_create`：留一条 stderr，不报错、不回滚
+/// （人已经建出来了，不该因为一张列表把建人打回去）。
+/// 但**不静默**：建成了也说一声（建了哪张、id 是多少）。
+///
+/// `app = None`（测试 / 极早期没有句柄）⇒ 跳过并留一条。
+pub(crate) fn ensure_agent_todo_list(
+    app: Option<&tauri::AppHandle>,
+    nickname: &str,
+    by: crate::change_events::ChangedBy,
+) {
+    let Some(app) = app else {
+        eprintln!("[legion] agent_admin: 还没有 AppHandle，跳过给「{nickname}」建 todo 列表");
+        return;
+    };
+    use tauri::Manager as _;
+    let state = app.state::<crate::TodoDb>();
+    let db = match state.get() {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("[legion] 给「{nickname}」建 todo 列表：{e}（不影响建伙伴）");
+            return;
+        }
+    };
+    match legion_core::todo::ensure_agent_todo_list(db, nickname) {
+        Ok(Some(list)) => {
+            eprintln!(
+                "[legion] 新伙伴「{nickname}」的 todo 列表已建：{}（{}）",
+                list.name, list.id
+            );
+            crate::change_events::todo_changed(app, by);
+        }
+        Ok(None) => {
+            eprintln!("[legion] 「{nickname}」已有同名 todo 列表 —— 不重复建");
+        }
+        Err(e) => {
+            eprintln!("[legion] 给「{nickname}」建 todo 列表失败（不影响建伙伴）：{e}");
+        }
+    }
 }
 
 /// 改一个 agent 的**可改字段**（昵称 / 评价 / 模型三件套）。
