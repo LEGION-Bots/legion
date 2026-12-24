@@ -903,6 +903,28 @@ fn create_post_in(
                 version = old.version + 1;
                 supersedes = Some(old_id);
             }
+
+            // ⭐ **章程永远只有一份**（煊 2026-12-24）：「一份章程、置顶、不允许创建多个、永远一份」
+            // 已有当前版章程时，不带 `supersedes` 再发一条 charter ⇒ 拒。
+            // 不带 supersedes 就是「想再建一份」——不拦就成了两条当前版。
+            // 「当前版」= 没有别的行拿 supersedes 指着它（同 `current_of_kind`）。
+            if kind == PostKind::Charter && supersedes.is_none() {
+                let current: Option<(String, i64)> = c
+                    .query_row(
+                        "SELECT p.id, p.version FROM board_post p \
+                          WHERE p.section_id = ?1 AND p.kind = 'charter' \
+                            AND NOT EXISTS (SELECT 1 FROM board_post n WHERE n.supersedes = p.id) \
+                          ORDER BY p.seq ASC LIMIT 1",
+                        [section_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((cur_id, cur_version)) = current {
+                    return Err(BoardError::Invalid(format!(
+                        "本部门已有一份章程（v{cur_version}，id={cur_id}）—— 一个部门永远只有一份章程；改版请带 supersedes: {cur_id}"
+                    )));
+                }
+            }
         }
     }
 
@@ -1941,22 +1963,88 @@ mod tests {
     }
 
     #[test]
-    fn 板上的顺序_charter_正序_notice_和_propose_最新在上() {
+    fn 板上的顺序_charter_只有一份_notice_和_propose_最新在上() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        create_post(&db, &charter_input(&s.section.id, "章程一", "a"), &user()).unwrap();
-        create_post(&db, &charter_input(&s.section.id, "章程二", "b"), &user()).unwrap();
+        let c1 = create_post(&db, &charter_input(&s.section.id, "章程一", "a"), &user()).unwrap();
+        // 改版（second charter 必须带 supersedes；带了两条也仍只有一条当前版）
+        let mut c2in = charter_input(&s.section.id, "章程二", "b");
+        c2in.supersedes = Some(c1.id.clone());
+        create_post(&db, &c2in, &user()).unwrap();
         create_post(&db, &notice_input(&s.section.id, "公告一", false), &user()).unwrap();
         create_post(&db, &notice_input(&s.section.id, "公告二", false), &user()).unwrap();
         let p1 = create_post(&db, &propose_input(&s.section.id, "提议一"), &agent("cet")).unwrap();
         let p2 = create_post(&db, &propose_input(&s.section.id, "提议二"), &agent("cet")).unwrap();
 
         let v = board(&db, &s.section.id).unwrap();
-        assert_eq!(v.charters[0].title, "章程一");
+        assert_eq!(v.charters.len(), 1, "永远只有一份当前章程");
+        assert_eq!(v.charters[0].title, "章程二");
+        assert_eq!(v.charters[0].version, 2);
         assert_eq!(v.notices[0].title, "公告二", "公告最新在上");
         assert_eq!(v.proposes[0].id, p2.id, "propose 最新在上");
         assert_eq!(v.proposes[1].id, p1.id);
         assert!(p2.seq > p1.seq);
+    }
+
+    // ─────────── 章程永远只有一份（煊 2026-12-24）───────────
+
+    #[test]
+    fn 章程永远只有一份_第二份不带_supersedes_被拒() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let c1 = create_post(
+            &db,
+            &charter_input(&s.section.id, "目标", "v1 正文"),
+            &user(),
+        )
+        .unwrap();
+
+        // 不带 supersedes 再发一条 charter  ⇒ 拒（不然就是两条当前版）
+        let e = create_post(
+            &db,
+            &charter_input(&s.section.id, "又一份", "第二条"),
+            &user(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BoardError::Invalid(_)),
+            "第二份不带 supersedes 要被拒：{e}"
+        );
+        assert!(
+            e.to_string().contains(&c1.id),
+            "报错里要直接给可用的 supersedes id：{e}"
+        );
+
+        // agent 走同一条路（同一个 create_post_in）——也拒
+        let e = create_post(
+            &db,
+            &charter_input(&s.section.id, "agent 也发", "x"),
+            &agent("cet"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BoardError::Invalid(_)),
+            "agent 也不能建第二份：{e}"
+        );
+
+        // 带 supersedes ⇒ 正常改版，板上仍只有一份
+        let mut c2in = charter_input(&s.section.id, "目标 vs", "v2 正文");
+        c2in.supersedes = Some(c1.id.clone());
+        let c2 = create_post(&db, &c2in, &user()).unwrap();
+        assert_eq!(c2.version, 2);
+        let v = board(&db, &s.section.id).unwrap();
+        assert_eq!(v.charters.len(), 1);
+        assert_eq!(v.charters[0].id, c2.id);
+
+        // 别的部门各自可以有一份（不变量是 per-section 的）
+        let other = mk_section(&db, "QA", &["xiaoyue"]);
+        create_post(
+            &db,
+            &charter_input(&other.section.id, "QA 章程", "ok"),
+            &user(),
+        )
+        .unwrap();
+        assert_eq!(board(&db, &other.section.id).unwrap().charters.len(), 1);
     }
 
     #[test]
