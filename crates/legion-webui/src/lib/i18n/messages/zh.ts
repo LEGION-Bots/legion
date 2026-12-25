@@ -3495,6 +3495,7 @@ export const zh = {
     todoPaneLoadFailed: (msg: string) => `加载失败：${msg}`,
     todoPaneEmpty: "这个部门还没有待办",
     todoPaneNoList: "这个部门还没关联待办列表",
+    todoPaneResize: "拖动调整部门待办栏宽度",
 
     sectionEdit: "编辑",
     sectionEditTitle: "编辑部门",

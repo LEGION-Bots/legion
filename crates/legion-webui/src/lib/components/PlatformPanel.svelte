@@ -87,6 +87,12 @@
   .panel-body {
     flex: 1;
     min-height: 0;
+    /*
+     * ⚠️ `min-width: 0` 不能省（P9）——`.panel-body` 是 flex 项，默认 `min-width: auto`
+     *    会把内容的 min-content 往上顶到 `Sidebar.Inset`（也是 min-width:auto），
+     *    一旦内容里有个不折行的长串，整块面板就会比窗口宽（白板右栏因此被裁）。
+     */
+    min-width: 0;
     /* ⚠️ 内容自己滚，标题栏不滚 */
     overflow: hidden;
     /**

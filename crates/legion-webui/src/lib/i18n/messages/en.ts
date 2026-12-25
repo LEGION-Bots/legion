@@ -2545,6 +2545,7 @@ export const en: Messages = {
     todoPaneLoadFailed: (msg: string) => `Failed to load: ${msg}`,
     todoPaneEmpty: "No todo items in this department yet",
     todoPaneNoList: "This department has no todo list yet",
+    todoPaneResize: "Drag to resize the department todo pane",
 
     sectionEdit: "Edit",
     sectionEditTitle: "Edit section",

@@ -2793,7 +2793,13 @@ const drafts = createDraftStore();
   </Sidebar.Root>
 
   <!-- ════════════ 右侧：内容区 ════════════ -->
-  <Sidebar.Inset>
+  <!--
+    ⚠️ `min-w-0` 不能省（P9）——这是「白板右栏被挤到容不下」的根因那一环：
+      `Sidebar.Inset` 是 row flex 里的 `flex-1`，默认 `min-width: auto` 等于内容的 min-content。
+      板面里一旦出现一个不折行的长串（长路径 / 很长的不换行标题），min-content 就比可用宽还大，
+      `flex-1` 不肯缩 ⇒ 整块内容区比窗口宽，`overflow-hidden` 把右栏从右边裁掉。
+  -->
+  <Sidebar.Inset class="min-w-0">
     <!--
       ⭐ **没有 header**（煊 2026-11-11 定）
 
@@ -2865,7 +2871,7 @@ const drafts = createDraftStore();
         ⭐ 当前对象 = 部门（#1749）—— 主区渲染 BoardPanel。
         ⚠️ 不在 `activeNav` 里：平台模块分支先偷笑，点部门时 `selectNav("")`。
       -->
-      <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="board-panel">
+      <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="board-panel">
         {#key currentSection.id}
           <BoardPanel
             sectionId={currentSection.id}

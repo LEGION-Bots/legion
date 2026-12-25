@@ -17,16 +17,28 @@
    *
    * - 顶栏右侧：刷新 / 编辑 / 解散收进 `…` 菜单（低频动作，避免误触）；右栏开合贴最右，
    *   图标用与聊天头同款 `PanelRight`（两个状态不换形）
+   *
+   * ## P9 改动（煊 2026-12-25）
+   *
+   * - 右栏**不再拿 `window.innerWidth` 判响应式**（白板不住在窗口里，住在 `Sidebar.Inset` 里，
+   *   左栏展开就吃掉 256px ⇒ 同一扇窗下白板比窗口窄一截）。改量**白板自己的容器宽**
+   *   （`ResizeObserver` 盯 `.relative` 那一行），判据在 `./pane-layout`。
+   * - 右栏画法照聊天右栏（`DockPane`）那套：内联一栏 + 拖拽条（`role=separator`）可调宽、
+   *   记忆宽度（`legion.board.todoPaneWidth`）；窄了转**浮层**（`position:absolute` + 遮罩 + shadow-side）。
+   * - 默认宽度 320 → **640**（煊：「默认宽度加宽一倍」）。
    */
   import { onMount, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
-  import { cn } from "$lib/utils.js";
   import {
-    nextTierOfWindow,
-    tierOfWindow,
-    type Tier,
-  } from "$lib/layout/columns";
+    BOARD_PANE_WIDTH_KEY,
+    DEFAULT_BOARD_PANE_WIDTH,
+    boardPaneDrawerWidth,
+    boardPaneMode,
+    boardPaneWidth,
+    parseBoardPaneWidth,
+    persistBoardPaneWidth,
+  } from "./pane-layout";
   import TodoDrawer from "$lib/todo/TodoDrawer.svelte";
   import BoardTodoPane from "./BoardTodoPane.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -76,10 +88,14 @@
   let detail = $state<BoardPost | null>(null);
   let actionError = $state("");
 
-  // ── 右栏「部门待办」投射（P7）──────────────────────────────────────────
+  // ── 右栏「部门待办」投射（P7 / P9）──────────────────────────────────────
   //
-  // 版式：左（章程 / 公告 / 提议）| 右（该部门 todo 列表）。大档下常驻、可收起；
-  // 小档（`activeTier !== "large"`）下不占位，点开是覆盖在板面上的浮层。
+  // 版式：左（章程 / 公告 / 提议）| 右（该部门 todo 列表）—— 照**聊天右栏**（`DockPane`）那一套：
+  // - 容器够宽（`boardPaneMode(areaW) === "column"`）：内联一栏，带拖拽条（可调宽、记忆宽度）
+  // - 容器窄了（`"drawer"`）：不占位，点开是覆盖在板面上的浮层（同聊天右栏的抽屉）
+  //
+  // ⚠️ 判据的尺子是**这块白板自己的容器宽**（`areaW`，`ResizeObserver` 量这一行），
+  //    不是 `window.innerWidth` —— 白板住在 `Sidebar.Inset` 里，左栏展开吃掉 256px。
   //
   // ⚠️ 开合状态记 localStorage（`legion.board.todoPane`）：键不存在 = 默认**展开**。
   //    存储挂了（隐私模式）只该「记不住」，不该让右栏跟着挂 —— 所以 try/catch。
@@ -102,40 +118,52 @@
     }
   }
 
-  /** 大档下的常驻开合 */
+  function readPaneWidth(): number {
+    try {
+      return parseBoardPaneWidth(localStorage.getItem(BOARD_PANE_WIDTH_KEY));
+    } catch {
+      return DEFAULT_BOARD_PANE_WIDTH;
+    }
+  }
+
+  /** 内联一栏时的常驻开合 */
   let paneOpen = $state(readPaneOpen());
-  /** 小档下的浮层开合（默认关；不落存储 —— 它只描述这一次「临时看一眼」） */
+  /** 浮层（窄了）时的开合（默认关；不落存储 —— 它只描述这一次「临时看一眼」） */
   let paneOverlayOpen = $state(false);
 
   /** 「现在」—— 只在挂载时取一次（同 TodoPanel：渲染里反复取系统时间会让 dueLabel 抖动） */
   let nowMs = $state(Date.now());
 
-  /** 窗口宽 → 档位（带死区；判据用 window.innerWidth，同 TodoPanel / App 外壳） */
-  let winW = $state(0);
-  let tier = $state<Tier | null>(null);
+  /** 左右分栏那一行（量容器宽 + 给浮层/抽屉当 `relative` 锚点） */
+  let rowEl = $state<HTMLDivElement | null>(null);
+  /** 这一行的实际宽（**不是** `window.innerWidth`）。0 = 还没量到 */
+  let areaW = $state(0);
+  /** 用户想要的右栏宽（内存里的意图；松手才落盘） */
+  let desired = $state(DEFAULT_BOARD_PANE_WIDTH);
 
   $effect(() => {
-    const update = () => (winW = window.innerWidth);
-    update();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    const el = rowEl;
+    if (!el) return;
+    // ⚠️ 先读持久化值再挂 observer —— 顺序反了会先按默认值画一帧再跳变（同 DockPane）
+    desired = untrack(readPaneWidth);
+    const ro = new ResizeObserver(() => {
+      areaW = el.clientWidth;
+    });
+    ro.observe(el);
+    areaW = el.clientWidth;
+    return () => ro.disconnect();
   });
 
-  $effect(() => {
-    const w = winW;
-    if (w <= 0) return;
-    const prev = untrack(() => tier);
-    const next = nextTierOfWindow(prev, w);
-    if (next !== prev) tier = next;
-  });
-
-  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
-  /** 小档：右栏不占位，点开是覆盖浮层 */
-  const paneAsOverlay = $derived(activeTier !== "large");
+  /** 画法：内联一栏 / 浮层（判据在 `./pane-layout`，量不到宽默认按内联画） */
+  const paneAsOverlay = $derived(boardPaneMode(areaW) === "drawer");
+  /** 内联时的实际渲染宽（动态夹上下限；没量到 → desired） */
+  const paneWidth = $derived(boardPaneWidth(areaW, desired));
+  /** 浮层宽（容器百分比：中档 90%、小档 100%） */
+  const paneOverlayW = $derived(boardPaneDrawerWidth(areaW));
   /** 右栏这会儿渲染不渲染 */
   const showPane = $derived(paneAsOverlay ? paneOverlayOpen : paneOpen);
 
-  /** 回大档就把浮层开关复位（同 TodoPanel 的树抽屉：不然下次缩回小屏它会自己弹出来） */
+  /** 回到内联就把浮层开关复位（同 TodoPanel 的树抽屉：不然下次缩窄它会自己弹出来） */
   $effect(() => {
     if (!paneAsOverlay) paneOverlayOpen = false;
   });
@@ -148,6 +176,46 @@
     }
     paneOpen = !paneOpen;
     writePaneOpen(paneOpen);
+  }
+
+  /**
+   * 拖拽调宽。
+   *
+   * ⚠️ 用 `pointermove` 挂在 `window` 上，不挂在拖拽条自己身上 ——
+   *    鼠标移动比拖拽条快得多，挂在自己身上时指针一出边界就丢事件。
+   * ⚠️ 每次 move 都过一遍 `boardPaneWidth()`：`desired` 不存越界值，
+   *    否则松手后再拉回来会有一段「死行程」。
+   */
+  function startDrag(e: PointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = paneWidth;
+
+    // i18n-exempt: 拖拽过程不产生任何用户可见文案
+    const onMove = (ev: PointerEvent) => {
+      // 往左拖 = 更宽
+      desired = boardPaneWidth(areaW, startW + (startX - ev.clientX));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      /*
+       * ⚠️ 走 `persistBoardPaneWidth()`，不裸写 `String(Math.round(desired))`：
+       *    否则「放不下时存个 0 进去」会盖掉用户上次的真实意图（判据在 columns.ts 那一份）。
+       */
+      const next = persistBoardPaneWidth(areaW, desired);
+      if (next !== null) {
+        try {
+          localStorage.setItem(BOARD_PANE_WIDTH_KEY, next);
+        } catch {
+          // 存储写失败 = 只是记不住，不影响这次拖动
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   }
 
   onMount(() => {
@@ -289,7 +357,12 @@
     {@const b = board}
     <!-- 左右分栏（P7）：左 = 板面内容（自己滚），右 = 该部门 todo 投射（可开合）
          ⚠️ `relative` 是给两件绝对定位的东西锚的：小档下的右栏浮层 + 详情抽屉（TodoDrawer） -->
-    <div class="relative flex min-h-0 flex-1">
+    <div
+      class="relative flex min-h-0 min-w-0 flex-1"
+      bind:this={rowEl}
+      style="--board-overlay-w: {paneOverlayW}"
+      data-testid="board-row"
+    >
       <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <!-- 顶部成员头像条：头像 + 名牌 + 领队皇冠角标；＋ 钉在条外 -->
       <MemberStrip
@@ -467,22 +540,43 @@
 
       {#if showPane}
         {#if paneAsOverlay}
-          <!-- 小档：右栏盖在板面上（点遮罩关） -->
+          <!-- 窄容器：右栏变浮层盖在板面上（点遮罩关）—— 同聊天右栏抽屉 -->
           <div
             class="absolute inset-0 z-10 bg-[var(--scrim-soft)]"
             role="presentation"
+            data-testid="board-todo-pane-scrim"
             onclick={(e) => e.target === e.currentTarget && (paneOverlayOpen = false)}
           ></div>
         {/if}
-        <aside
-          class={cn(
-            "flex w-[320px] shrink-0 flex-col border-l",
-            paneAsOverlay && "absolute inset-y-0 right-0 z-20 bg-[var(--pane)] shadow-[var(--shadow-side)]",
-          )}
+        <!--
+          右栏容器 —— 版式照聊天右栏 `DockPane`：
+          - 内联：`dock-w` + 拖拽条（`role=separator`，可调宽）/ 浮层：`absolute` 贴右、带 shadow-side
+          - 面板本身是「下沉的一块」：`--sunken` 底 + 弱描边 + 圆角（跟聊天右栏同一套）
+          ⚠️ 拖拽条在浮层形态**不渲染**：浮层宽是容器百分比，拖了也不变（同 DockPane）。
+        -->
+        <div
+          class="board-dock"
+          class:drawer={paneAsOverlay}
+          style="--dock-w: {paneWidth}px"
           data-testid="board-todo-pane-wrap"
+          data-presentation={paneAsOverlay ? "drawer" : "column"}
         >
-          <BoardTodoPane todoListId={b.section.todoListId} {nowMs} onClose={togglePane} />
-        </aside>
+          {#if !paneAsOverlay}
+            <div
+              class="gutter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={f.todoPaneResize}
+              data-gutter
+              onpointerdown={startDrag}
+            >
+              <span class="grip"></span>
+            </div>
+          {/if}
+          <section class="panel">
+            <BoardTodoPane todoListId={b.section.todoListId} {nowMs} onClose={togglePane} />
+          </section>
+        </div>
       {/if}
 
       <!-- 条目详情抽屉（复用待办那一个；position:absolute 盖整个板面联动区） -->
@@ -509,3 +603,68 @@
 {#if detail}
   <ProposeDetailDialog {sectionId} post={detail} onClose={() => (detail = null)} />
 {/if}
+
+<style>
+  /*
+   * 右栏容器 —— 抄聊天右栏 `DockPane` 的配方（同一套尺寸、同一套 token），不另造一套形状。
+   * ⚠️ 这里的数字跟 `DockPane.svelte` 是孪生：改那边先看这边要不要跟。
+   */
+  .board-dock {
+    flex: 0 0 auto;
+    /* 面板 + 两侧 gutter 的视觉留白（`rightLimits` 口径里的 `GUTTER`） */
+    width: calc(var(--dock-w) + var(--sp-2));
+    display: flex;
+    align-items: stretch;
+    min-height: 0;
+    margin-left: var(--sp-1);
+  }
+
+  /* 浮层形态：不占布局，贴右、上下撑满（`inset: 0 0 0 auto`） */
+  .board-dock.drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 20;
+    width: var(--board-overlay-w, 90%);
+    margin-left: 0;
+    padding: var(--sp-1);
+  }
+
+  .board-dock.drawer .panel {
+    /* `--shadow-side` 就是「从侧面滑入」那个阴影（同 DockPane） */
+    box-shadow: var(--shadow-side);
+  }
+
+  .gutter {
+    flex: 0 0 var(--sp-1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: col-resize;
+    /* 触摸设备上别把拖拽变成滚动 */
+    touch-action: none;
+  }
+
+  /* 只有悬停时露出来的抓手 —— 平时保持安静（同 DockPane） */
+  .grip {
+    width: 2px;
+    height: var(--sp-6);
+    border-radius: 999px;
+    background: transparent;
+  }
+
+  .gutter:hover .grip {
+    background: var(--border-soft);
+  }
+
+  .panel {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /* 右栏比板面低一层底色 —— 它是「另一个东西」，不是板面的延长线（同 DockPane） */
+    background: var(--sunken);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+  }
+</style>
