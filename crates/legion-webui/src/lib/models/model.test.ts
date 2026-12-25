@@ -192,9 +192,14 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     expect(currentPick("deepseek-flash", c, "dgc").key).toBe("dgc:deepseek-flash");
     expect(currentPick("deepseek-flash", c, "magpie").key).toBe("magpie:deepseek-flash");
     // 存的是谁都没有的 provider ⇒ 清单外，**不许**借前两条任何一个的 key
-    const p = currentPick("deepseek-flash", c, "deepseek");
-    expect(p.key).toBe("deepseek:deepseek-flash");
-    expect(p.offCatalog).toBe(true);
+    expect(currentPick("deepseek-flash", c, "deepseek")).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      provider: "deepseek",
+      display: "deepseek-flash",
+      key: "deepseek:deepseek-flash",
+      offCatalog: true,
+    });
   });
 
   it("provider 对得上 ⇒ 照旧命中清单里那条（不当成清单外）", () => {
