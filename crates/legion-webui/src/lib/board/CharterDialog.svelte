@@ -9,7 +9,9 @@
    * 打开时从当前章程的 `body` 用 `parseCharter` 解析回来。
    *
    * ⚠️ 一个部门**永远只有一份章程**（core 有校验）—— 所以总是 `supersedes` 当前那份。
-   * ⚠️ 认不得的段落（agent / 手写）进「其他内容」原样展示，保存时原样带回去。
+   * ⚠️ 认不得的段落（agent / 手写）不再进「其他内容」—— 全部算项目纪律原文；
+   *    表单生成的块（项目目录 / 分工）用 `<! 表单生成>` 一行分割标记隔开
+   *    （煊 2026-12-25：原样保留取消）。
    */
   import { t } from "$lib/i18n/index.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
@@ -204,15 +206,6 @@
           </div>
         </div>
       </Field.Field>
-
-      <!-- 认不得的段落：只读展示，原样带回去 -->
-      {#if form.others}
-        <Field.Field>
-          <Field.FieldLabel for="bc-others">{f.othersLabel}</Field.FieldLabel>
-          <Textarea id="bc-others" value={form.others} readonly rows={3} />
-          <Field.FieldDescription>{f.othersHint}</Field.FieldDescription>
-        </Field.Field>
-      {/if}
     </Field.FieldGroup>
 
     {#if error}

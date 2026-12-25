@@ -13,7 +13,11 @@
  *   - 编辑：读取帖子的 `body` → {@link parseCharter} → 填回表单
  *
  * 三个固定 `##` 小标题做锚点：`项目纪律` / `项目目录` / `分工`；空块整段不写。
- * **认不得的段落原样进 `others`，保存时原样带回去**（agent / 手写 charter 不能被编辑一次就吃掉）。
+ *
+ * ⭐ 2026-12-25（煊）：**「原样保留（others）」取消** —— 认不得的段落直接算项目纪律原文
+ * （旧版把它们塞进只读的 others，结果一份手写章程打开后纪律只剩第一行）。
+ * 表单生成的块（项目目录 / 分工）用一行 `<! 表单生成>` 分割标记隔开：
+ * 标记之前整块原文 = 项目纪律。
  */
 
 // ───────────────────────── 契约类型（镜像 Rust）─────────────────────────
@@ -137,17 +141,15 @@ export type Duty = {
   note: string;
 };
 
-/** 章程表单的形状（= 三段 + 标题 + 认不出的原文）。 */
+/** 章程表单的形状（= 标题 + 三段）。 */
 export type CharterForm = {
   title: string;
-  /** 1. 项目纪律（多行纯文本） */
+  /** 1. 项目纪律（多行原文，可自带任意 markdown 小标题） */
   discipline: string;
   /** 2. 项目目录（一个路径文本，不验存在） */
   projectPath: string;
   /** 3. 分工 */
   duties: Duty[];
-  /** 认不出的段落（原样保留，保存时原样带回去） */
-  others: string;
 };
 
 /** 新章程的默认标题（煊 2026-12-24 定：表单顶部有标题输入框，默认这一句）。 */
@@ -162,6 +164,17 @@ export const CHARTER_HEADINGS = {
   duties: "分工", // i18n-exempt: markdown 锚点（同上）
 } as const;
 
+/**
+ * 表单生成部分的**分割标记**（煊 2026-12-25 定）。
+ *
+ * 独立一行；标记**之前**整块原文 = 项目纪律（可自带 `##` 小标题，不再被切开），
+ * 标记**之后** = 表单生成的 `## 项目目录` / `## 分工`。
+ * 写法用煊原话的 `<! 表单生成>`。渲染出来的帖子会看到这一行（我们的 markdown
+ * 渲染把 HTML 转义成纯文本 —— 写成 `<!-- -->` 会变成 `&lt;!-- --&gt;` 那种丑样子）。
+ */
+// i18n-exempt: 章程 markdown 的数据格式契约（同上，不是 UI 文案）
+export const CHARTER_FORM_MARKER = "<! 表单生成>";
+
 /** 空表单（写新章程时用）。 */
 export function emptyCharterForm(): CharterForm {
   return {
@@ -169,7 +182,6 @@ export function emptyCharterForm(): CharterForm {
     discipline: "",
     projectPath: "",
     duties: [],
-    others: "",
   };
 }
 
@@ -189,25 +201,31 @@ function stripCodeSpan(line: string): string {
 
 /** 表单 → markdown（存成 `board_post.body`）。空块整段不写。
  *
- * ⚠️ `others`（认不得的段）摆在**最前**：它可能含“第一个标题之前的散字”——
- * 放到后面会被归到上一个 `##` 块里（实测：前言会被吞进 `项目纪律`）。
+ * 新格式：`## 项目纪律` + 纪律原文（可带自己的 `##` 小标题） → 分割标记
+ * `<! 表单生成>` → 表单生成的 `## 项目目录` / `## 分工`。
+ * 没有表单生成的块（项目目录 / 分工 都空）⇒ 不写标记（纯纪律，解析回去就是纪律原文）。
  */
 export function charterToMarkdown(form: CharterForm): string {
   const blocks: string[] = [];
-  const others = form.others.trim();
-  if (others) blocks.push(others);
   const discipline = form.discipline.trim();
   if (discipline) blocks.push(`## ${CHARTER_HEADINGS.discipline}\n\n${discipline}`);
 
+  const generated: string[] = [];
   const path = form.projectPath.trim();
-  if (path) blocks.push(`## ${CHARTER_HEADINGS.projectPath}\n\n${codeSpan(path)}`);
+  if (path) generated.push(`## ${CHARTER_HEADINGS.projectPath}\n\n${codeSpan(path)}`);
 
   const duties = form.duties
     .map((d) => ({ ...d, label: d.label.trim(), note: d.note.trim() }))
     .filter((d) => d.label !== "" && d.note !== "");
   if (duties.length > 0) {
     const lines = duties.map((d) => `- ${d.label}：${d.note}`);
-    blocks.push(`## ${CHARTER_HEADINGS.duties}\n\n${lines.join("\n")}`);
+    generated.push(`## ${CHARTER_HEADINGS.duties}\n\n${lines.join("\n")}`);
+  }
+
+  if (generated.length > 0) {
+    // 纪律块存在时上一行分割标记：标记之前整块 = 项目纪律，之后 = 表单生成
+    if (blocks.length > 0) blocks.push(CHARTER_FORM_MARKER);
+    blocks.push(...generated);
   }
 
   return blocks.join("\n\n");
@@ -236,64 +254,100 @@ export function parseDuty(rest: string): Duty {
 /**
  * markdown → 表单（解析回显）。**认不得的东西进 `others`**（原样保留）。
  *
- * 规则：按 `^## (.+)$` 切段；认得的三个小标题分别填三段；其余段（含第一个
- * 标题之前的散字）逐字原样收进 `others`（按原顺序拼回去）。
+ * 两种正文都认：
+ *
+ * - **新格式**（带 `<! 表单生成>` 分割标记）：标记之前整块原文 = `discipline`
+ *   （只剥掉 `## 项目纪律` 那一行锚点；里面的 `## 责任链原则` 这类小标题原样保留）；
+ *   标记之后按 `## 项目目录` / `## 分工` 两个锚点解析。
+ * - **旧格式**（还没带标记的章程，如 v1）：拿 `## 项目目录` / `## 分工` 两个锚点切；
+ *   其余全部（前言、`## 目标` 这类自己写的 `##` 小标题）**归进 `discipline`** 原文。
+ *   两个锚点都没有 ⇒ 全文即纪律。
+ *
+ * 锚点外认不得的字不再丢进 `others`（已取消）—— 全部原样归纪律，保存时带回去。
  */
 export function parseCharter(body: string): CharterForm {
   const form = emptyCharterForm();
   const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const markerAt = lines.findIndex((l) => l.trim() === CHARTER_FORM_MARKER);
 
-  const unknown: string[] = [];
-  let current: "discipline" | "projectPath" | "duties" | "unknown" = "unknown";
+  // 标记之前 = 项目纪律原文（新格式）；旧格式（没标记）整篇按锚点切
+  const headRaw = markerAt >= 0 ? lines.slice(0, markerAt).join("\n") : "";
+  const restLines = markerAt >= 0 ? lines.slice(markerAt + 1) : lines;
+
+  const stray: string[] = [];
+  let current: "stray" | "projectPath" | "duties" = "stray";
   let buf: string[] = [];
 
   const flush = () => {
     const text = buf.join("\n").trim();
     buf = [];
-    if (current === "unknown") {
-      if (text) unknown.push(text);
+    if (!text) return;
+    if (current === "stray") {
+      stray.push(text);
       return;
     }
-    if (!text) return;
-    if (current === "discipline") form.discipline = text;
-    else if (current === "projectPath") form.projectPath = stripCodeSpan(text.split("\n")[0]!);
-    else {
-      for (const raw of text.split("\n")) {
-        const line = raw.trimEnd();
-        if (!line.trim()) continue;
-        if (/^[-*]\s+/.test(line)) {
-          form.duties.push(parseDuty(line.replace(/^[-*]\s+/, "")));
-        } else if (form.duties.length > 0) {
-          // 分工块里不符合 `- ` 的行：挂到上一条的描述后面（不丢字）
-          const last = form.duties[form.duties.length - 1]!;
-          last.note = last.note ? `${last.note}\n${line.trim()}` : line.trim();
-        } else {
-          unknown.push(line.trim());
-        }
+    if (current === "projectPath") {
+      form.projectPath = stripCodeSpan(text.split("\n")[0]!);
+      return;
+    }
+    for (const raw of text.split("\n")) {
+      const line = raw.trimEnd();
+      if (!line.trim()) continue;
+      if (/^[-*]\s+/.test(line)) {
+        form.duties.push(parseDuty(line.replace(/^[-*]\s+/, "")));
+      } else if (form.duties.length > 0) {
+        // 分工块里不符合 `- ` 的行：挂到上一条的描述后面（不丢字）
+        const last = form.duties[form.duties.length - 1]!;
+        last.note = last.note ? `${last.note}\n${line.trim()}` : line.trim();
+      } else {
+        stray.push(line.trim());
       }
     }
   };
 
-  for (const line of lines) {
+  for (const line of restLines) {
     const h = /^##\s+(.+?)\s*$/.exec(line);
     if (h) {
       flush();
       const name = h[1]!.trim();
-      if (name === CHARTER_HEADINGS.discipline) current = "discipline";
-      else if (name === CHARTER_HEADINGS.projectPath) current = "projectPath";
-      else if (name === CHARTER_HEADINGS.duties) current = "duties";
-      else {
-        current = "unknown";
-        buf.push(line);
+      if (name === CHARTER_HEADINGS.projectPath) {
+        current = "projectPath";
+        continue;
       }
+      if (name === CHARTER_HEADINGS.duties) {
+        current = "duties";
+        continue;
+      }
+      // 认不得的标题：不是锚点，留在纪律原文里（旧格式的 `## 目标` 等）
+      current = "stray";
+      buf.push(line);
       continue;
     }
     buf.push(line);
   }
   flush();
 
-  form.others = unknown.join("\n\n");
+  const pieces: string[] = [];
+  const head = headRaw.trim();
+  if (head) pieces.push(head);
+  for (const s of stray) pieces.push(s);
+  form.discipline = stripDisciplineAnchor(pieces.join("\n\n"));
   return form;
+}
+
+/** 把纪律原文里第一行 `## 项目纪律` 锚点剥掉（写回去时 `charterToMarkdown` 会重加）。 */
+function stripDisciplineAnchor(raw: string): string {
+  const anchor = new RegExp(`^##\\s+${CHARTER_HEADINGS.discipline}\\s*$`);
+  const out: string[] = [];
+  let dropped = false;
+  for (const line of raw.split("\n")) {
+    if (!dropped && anchor.test(line.trim())) {
+      dropped = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n").trim();
 }
 
 /**
@@ -317,11 +371,7 @@ export function resolveDuties(
 export function canSaveCharter(form: CharterForm): boolean {
   const hasDuty = form.duties.some((d) => d.label.trim() !== "" && d.note.trim() !== "");
   return (
-    form.title.trim() !== "" &&
-    (form.discipline.trim() !== "" ||
-      form.projectPath.trim() !== "" ||
-      hasDuty ||
-      form.others.trim() !== "")
+    form.title.trim() !== "" && (form.discipline.trim() !== "" || form.projectPath.trim() !== "" || hasDuty)
   );
 }
 

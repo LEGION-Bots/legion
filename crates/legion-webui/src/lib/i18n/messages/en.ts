@@ -2500,8 +2500,6 @@ export const en: Messages = {
     dutyNote: "Role description",
     dutyNotePlaceholder: "What they own",
     dutyRemove: "Remove this role",
-    othersLabel: "Other content (kept as-is)",
-    othersHint: "These blocks were not produced by the form — they are written back verbatim",
 
     noticesHeading: "Notices",
     noticesEmpty: "No notices yet",
