@@ -169,6 +169,46 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     });
   });
 
+  it("⭐ 写了 provider、清单里只有**别的 provider** 的同名模型 ⇒ 不许拿来当己用", () => {
+    // 2026-12-25 真机（#1772）：profile 存 `deepseek:deepseek-flash`（BYOK provider 迁移
+    // 没带过来），清单里只剩 `dgc:deepseek-flash`。以前 loose 只按 model 找 ⇒ key 拼成
+    // `dgc:deepseek-flash` ⇒ 界面在 dgc 那条打勾 ⇒ 点它值不变 ⇒ 不触发 onValueChange
+    // ⇒ 不写盘 ⇒ 永远切不过来。
+    const p = currentPick("deepseek-flash", choices(), "deepseek");
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      provider: "deepseek",
+      display: "deepseek-flash",
+      key: "deepseek:deepseek-flash",
+      offCatalog: true,
+    });
+  });
+
+  it("同名两条（dgc + magpie）⇒ 打勾打到**存的那个 provider** 上，不是排在前面的那条", () => {
+    const c = choices({
+      models: [opt({ provider: "magpie" }), opt({ provider: "dgc" })],
+    });
+    expect(currentPick("deepseek-flash", c, "dgc").key).toBe("dgc:deepseek-flash");
+    expect(currentPick("deepseek-flash", c, "magpie").key).toBe("magpie:deepseek-flash");
+    // 存的是谁都没有的 provider ⇒ 清单外，**不许**借前两条任何一个的 key
+    const p = currentPick("deepseek-flash", c, "deepseek");
+    expect(p.key).toBe("deepseek:deepseek-flash");
+    expect(p.offCatalog).toBe(true);
+  });
+
+  it("provider 对得上 ⇒ 照旧命中清单里那条（不当成清单外）", () => {
+    const p = currentPick("deepseek-flash", choices(), "dgc");
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      provider: "dgc",
+      display: "DeepSeek V4.1 Flash",
+      key: "dgc:deepseek-flash",
+      offCatalog: false,
+    });
+  });
+
   it("空串等同「没配」—— 不把它当成一个叫 \"\" 的模型", () => {
     expect(currentPick("   ", choices())).toEqual({
       kind: "default",

@@ -259,21 +259,49 @@ export function currentPick(
 
   // ── 显式配了 ──
   //
-  // ⚠️ 先按 `(provider, model)` 精确匹配；老 profile 没写 provider（`null`）
-  //    ⇒ 退化成只按 model 找（那时它确实走的是平台默认 provider）。
-  const exact =
-    (agentProvider
-      ? choices?.models.find(
-          (m) => m.model === id && m.provider === agentProvider,
-        )
-      : null) ?? null;
-  const loose = exact ?? choices?.models.find((m) => m.model === id) ?? null;
+  // ⚠️ 写了 provider 就必须**精确命中** `(provider, model)` —— 不许按 model 名去借别的 provider。
+  //
+  //    2026-12-25 真机：profile 存的是 `deepseek:deepseek-flash`（这个 BYOK provider
+  //    迁移时没带过来），清单里只剩 `dgc:deepseek-flash`（外加别的 provider 的同名条目）。
+  //    以前 `loose` 只按 model 找 ⇒ 命中别人的同名那条 ⇒ `key` 拼成**那条的** key ⇒
+  //    界面在别人的「DeepSeek V4.1 Flash」上打勾；用户点 dgc 那条，值跟它一样，
+  //    RadioGroup **不触发 onValueChange** ⇒ 不写盘 ⇒ 永远切不过来。
+  if (agentProvider) {
+    const exact =
+      choices?.models.find(
+        (m) => m.model === id && m.provider === agentProvider,
+      ) ?? null;
+    if (exact) {
+      return {
+        kind: "explicit",
+        model: id,
+        provider: agentProvider,
+        display: modelLabel(exact),
+        key: pickKey(exact.provider, exact.model),
+        offCatalog: false,
+      };
+    }
+    // provider 对不上任何一条（provider 被删 / 没迁过来）⇒ 就是「清单外」，不纠正。
+    // `key` 用**存着的**那个 `(provider, model)`：清单外那条自己打勾，用户看得见自己
+    // 配的到底是谁；点清单里任一真条目 ⇒ 值变了 ⇒ 会写盘。
+    return {
+      kind: "explicit",
+      model: id,
+      provider: agentProvider,
+      display: id,
+      key: pickKey(agentProvider, id),
+      offCatalog: true,
+    };
+  }
+
+  // ── 老 profile 没写 provider（`null`）⇒ 退化成只按 model 找（那时它确实走的是平台默认 provider）──
+  const loose = choices?.models.find((m) => m.model === id) ?? null;
 
   if (loose) {
     return {
       kind: "explicit",
       model: id,
-      provider: agentProvider ?? loose.provider,
+      provider: loose.provider,
       display: modelLabel(loose),
       key: pickKey(loose.provider, loose.model),
       offCatalog: false,
@@ -282,7 +310,7 @@ export function currentPick(
   return {
     kind: "explicit",
     model: id,
-    provider: agentProvider ?? null,
+    provider: null,
     display: id,
     key: null,
     offCatalog: true,
