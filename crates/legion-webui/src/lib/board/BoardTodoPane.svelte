@@ -81,11 +81,15 @@
 
   const groups = $derived(groupForListView(todoStore.items));
 
-  /** 行里那颗圈子的状态配色 —— 照 TodoPanel `.ck` 的四态（pending/doing/done/cancelled） */
+  /**
+   * 行里那颗圈子的状态配色 —— 照 TodoPanel `.ck` 的四态（pending/doing/done/cancelled）。
+   * ⚠️ 「进行中」不在这里给颜色：它是**一圈带缺口的琥珀弧 + 慢转**（见文件尾 `<style>` 的
+   *    `.bd-ck.doing`，照 TodoPanel `.ck.doing` 搬过来的）—— 光一个整圈橙边看不出「它在跑」。
+   */
   function ckClass(item: TodoItem): string {
     if (item.status === "done")
       return "border-[color:var(--ok)] bg-[color:var(--ok)] text-[color:var(--pane)] hover:bg-[color:var(--ok)]";
-    if (item.status === "doing") return "border-[color:var(--primary)] text-transparent";
+    if (item.status === "doing") return "";
     if (item.status === "cancelled")
       return "border-[color:var(--border)] bg-[var(--sunken)] text-[color:var(--text-5)]";
     return "border-[color:var(--border-hi)] text-transparent hover:border-[color:var(--primary)] hover:bg-[var(--brand-soft)]";
@@ -178,10 +182,19 @@
                     }
                   }}
                 >
+                  <!--
+                    ⚠️ 「进行中」的转圈用**自己的子元素**（`span.bd-spinner`）而不是给 Button 挂
+                      `::before` —— Svelte 的 scoped `<style>` 只给本组件模板里的元素加 hash 类，
+                      `<Button>` 渲染出来的根元素拿不到，`.bd-ck.doing::before` 会静默不生效
+                      （实测 computed animation-name = none）。
+                  -->
                   <Button
                     variant="ghost"
                     size="icon-xs"
-                    class={cn("mt-0.5 size-4 shrink-0 rounded-full border p-0", ckClass(item))}
+                    class={cn(
+                      "mt-0.5 size-4 shrink-0 rounded-full border p-0",
+                      item.status === "doing" ? "relative border-transparent" : ckClass(item),
+                    )}
                     aria-label={item.status === "done"
                       ? td.actions.doneLocked(item.content)
                       : td.actions.markDone(item.content)}
@@ -192,7 +205,9 @@
                       void todoStore.markDone(item);
                     }}
                   >
-                    {#if item.status === "done"}
+                    {#if item.status === "doing"}
+                      <span class="bd-spinner" aria-hidden="true"></span>
+                    {:else if item.status === "done"}
                       <Check class="size-3" />
                     {:else if item.status === "cancelled"}
                       <Minus class="size-3" />
@@ -229,3 +244,36 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /*
+   * 「进行中」那颗圈 —— 照 TodoPanel 的 `.ck.doing` 搬过来的：一圈带缺口的琥珀弧在慢转。
+   *
+   * ⚠️ 静态差异（颜色 + 缺口）才是主信号，旋转只负责「它还活着」——
+   *    把原来那颗「整圈橙边」换成「灰底圈 + 上下各一段橙弧」（只在 doing 时露）。
+   * ⚠️ 2.4s 不是 0.7s（同 TodoPanel）：快转像「加载中」，慢转才是「还在做，不用等」。
+   * ⚠️ reduced-motion 时停转 —— 弧的缺口自己就够表达状态。
+   */
+  .bd-spinner {
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    border-top-color: var(--primary);
+    border-right-color: var(--primary);
+    animation: bd-ck-spin 2.4s linear infinite;
+    pointer-events: none;
+  }
+
+  @keyframes bd-ck-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bd-spinner {
+      animation: none;
+    }
+  }
+</style>
