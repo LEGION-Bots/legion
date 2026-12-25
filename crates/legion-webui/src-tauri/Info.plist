@@ -14,6 +14,19 @@
 	     Info.plist 里声明（插件的 build.rs 只管 mobile 的 CFBundleURLTypes）。
 	     ⚠️ 仅声明，未在 macOS 真机验过。合法 scheme 的唯一来源仍是
 	     tauri.conf.json 的 plugins.deep-link.desktop.schemes 。 -->
+	<!-- 2026-12-25：macOS 选 app 语言的依据是 bundle 的本地化声明，不是系统语言本身。
+	     tauri bundler 的 macOS Info.plist 默认只写 CFBundleDevelopmentRegion = English、
+	     不写 CFBundleLocalizations ⇒ macOS 把 app 当成只支持英语，
+	     中文系统下 WKWebView 原生右键菜单（Cut / Copy / Paste …）与原生对话框仍是英文。
+	     这里声明 legion 自己的两套界面语言；zh-Hans 是 Apple 对简体中文的标识符。
+	     ⚠️ 只在打包出的 .app 上生效（tauri dev 不是 bundle），未在 macOS 真机验过。 -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
