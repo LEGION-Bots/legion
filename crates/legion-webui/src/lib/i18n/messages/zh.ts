@@ -3450,8 +3450,6 @@ export const zh = {
     dutyNote: "分工描述",
     dutyNotePlaceholder: "负责什么",
     dutyRemove: "删除这条分工",
-    othersLabel: "其他内容（原样保留）",
-    othersHint: "这些段落不是表单生成的 —— 保存时会原样写回去",
 
     noticesHeading: "公告",
     noticesEmpty: "还没有公告",

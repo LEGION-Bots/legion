@@ -48,6 +48,8 @@ const CHARTER_BODY = `## 项目纪律
 - 先读设计稿再动手
 - 改 core 要跑 board 测试
 
+<! 表单生成>
+
 ## 项目目录
 
 \`C:/Users/kalul/Documents/GitHub/legion\`
