@@ -1000,6 +1000,22 @@ export const en: Messages = {
     presenceBadgeAwayManual: "You set \"Away\" — agents act on their own",
     presenceBadgeAwayIdle: "You\u2019ve been away {n} — agents act on their own",
 
+    /* ⭐ Work signature (2026-12-26) — the user's own line; an axis of its own, not presence */
+    signatureMenuLabel: (sig: string) => `Signature: ${sig}`,
+    signatureMenuEmpty: "Signature…",
+    signatureDialogTitle: "Work signature",
+    signatureDialogHint:
+      "One line about how you are right now — partners see it (as user_signature in their perception). It does not change your Present / Away status.",
+    signatureClear: "Clear signature",
+    signatureEditList: "Edit list",
+    signatureDoneEdit: "Done",
+    signatureAddPlaceholder: "Write your own signature…",
+    signatureAdd: "Add",
+    signatureRemove: "Remove this option",
+    signatureEmptyList: "No options — use Edit list to add a few",
+    signatureConfirm: "OK",
+    signatureSaveFailed: (why: string) => `Not saved: ${why}`,
+
     /* ⭐ Language (#859) — 中文 / English are **the same in both tables**:
        a language name must not be translated (whoever looks for it needs to find it). */
     languageSection: "Language",

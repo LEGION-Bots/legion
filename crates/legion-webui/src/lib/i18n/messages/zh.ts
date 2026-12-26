@@ -1535,6 +1535,22 @@ export const zh = {
     presenceBadgeAwayManual: "你设了「离开」—— agent 会自己拍板",
     presenceBadgeAwayIdle: "你已离开 {n} —— agent 会自己拍板",
 
+    /* ── ⭐ 工作签名（2026-12-26）—— 用户自己写的一句话，跟在场状态是两根轴 ── */
+    signatureMenuLabel: (sig: string) => `签名：${sig}`,
+    signatureMenuEmpty: "签名…",
+    signatureDialogTitle: "工作签名",
+    signatureDialogHint:
+      "写一句你现在的状态 —— 伙伴看得到（感知里一行 user_signature）。它不改你的「在场 / 离开」。",
+    signatureClear: "清除签名",
+    signatureEditList: "编辑备选",
+    signatureDoneEdit: "完成",
+    signatureAddPlaceholder: "写一条自己的签名…",
+    signatureAdd: "添加",
+    signatureRemove: "删掉这条备选",
+    signatureEmptyList: "备选是空的 —— 点「编辑备选」添几条",
+    signatureConfirm: "确定",
+    signatureSaveFailed: (why: string) => `没存上：${why}`,
+
     /* ── ⭐ 语言（#859）—— 三态：跟随系统 / 中文 / English ──
        ⚠️ `languageZh` / `languageEn` 两份表里写的是**同一个值**：
           语言名不该被翻译（中文用户找 English、英文用户找 中文，都得能找到）。 */

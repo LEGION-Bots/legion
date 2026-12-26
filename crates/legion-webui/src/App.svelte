@@ -169,6 +169,9 @@ import { cn } from "$lib/utils.js";
   import { verifyHotkeyWiring } from "$lib/hotkeys/dispatcher";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
   import { getUserPresenceStore } from "$lib/presence/user-presence.svelte";
+  // ⭐ 工作签名（2026-12-26）—— 用户自己写的一句话，跟在场状态是两根轴
+  import { getWorkSignatureStore } from "$lib/signature/work-signature.svelte";
+  import WorkSignatureDialog from "$lib/signature/WorkSignatureDialog.svelte";
   import { formatDuration } from "$lib/presence/format";
   import { moduleFor } from "$lib/platform/registry";
   import { messagesStore } from "$lib/messages/store.svelte";
@@ -193,6 +196,7 @@ import { cn } from "$lib/utils.js";
     LogOut,
     Check,
     ArrowDownToLine,
+    PenLine,
   } from "@lucide/svelte";
   import { startupStep } from "$lib/startup-step";
   /**
@@ -799,6 +803,16 @@ const drafts = createDraftStore();
    * （设置页的通用节读的是**同一份**，见 `getUserPresenceStore` 的单例注释）。
    */
   const presence = getUserPresenceStore();
+
+  /*
+   * ⭐ 工作签名（2026-12-26）—— 同一个 store 实例，菜单和弹窗读的是同一份。
+   * 启动拉一次（失败就停在「没签名 + 内置六条」，界面不报错）。
+   */
+  const signature = getWorkSignatureStore();
+  let signatureDialogOpen = $state(false);
+  onMount(() => {
+    void signature.load();
+  });
 
   /*
    * ⚠️ **独立一个 `onMount`**，不并进下面那个 giant 的。
@@ -2730,6 +2744,26 @@ const drafts = createDraftStore();
                 菜单底部那句 hint 说明「手动设的会一直留着」，
                 两者不冲突（一个是「现在算什么」，一个是「你设过什么」）。
               -->
+              <!--
+                ⭐ **工作签名**（2026-12-26，煊：「点击后打开这个 dialog」）——
+                菜单最顶上一行，点开弹窗。
+
+                ⚠️ 跟下面的「在场 / 离开」**不是一组**—— 中间隔一条 Separator：
+                它们是两根轴（一个推断 + 手动，一个用户自己写的一句话）。
+                放在「在场」上面、单独隔开，就是为了不让人读成「第三个在场状态」。
+              -->
+              <DropdownMenu.Item
+                onclick={() => (signatureDialogOpen = true)}
+                data-testid="menu-work-signature"
+              >
+                <PenLine />
+                <span class="truncate">
+                  {signature.value
+                    ? t().settings.signatureMenuLabel(signature.value)
+                    : t().settings.signatureMenuEmpty}
+                </span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator />
               <DropdownMenu.Item
                 onclick={() => void presence.setManualAway(false)}
                 data-testid="presence-menu-present"
@@ -3095,6 +3129,9 @@ const drafts = createDraftStore();
 
 <!-- ⭐ 更新弹窗（#700 S4b）—— 全局一个实例，开关在 store 里 -->
 <UpdateDialog />
+
+<!-- ⭐ 工作签名（2026-12-26）—— 左下菜单那一行点开的就是它 -->
+<WorkSignatureDialog bind:open={signatureDialogOpen} />
 
 {#if toast}
   <div
