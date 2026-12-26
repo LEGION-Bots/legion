@@ -308,6 +308,27 @@ impl SensingHook {
         sensors
     }
 
+    /// 在 **`time` 之前**插入 `work-signature`（工作签名，2026-12-26）。
+    ///
+    /// ## 为什么排 `time` 之前
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | **`work-signature`** | **用户改签名才变**（比每分钟稀疏） |
+    /// | `time` | 每分钟 |
+    ///
+    /// ⇒ 排在 `time` 前，每分钟的 time 变化不会带着它重算。
+    /// ⚠️ 用 `insert_before_time`（按名字定位），理由同 `with_mcp`。
+    ///
+    /// ⚠️ 它跟 `user-presence` 是两根轴：不排在一起、互不覆盖。
+    /// 签名是用户手写的（稳定），presence 会自己变（易变）⇒ 两者本就不同档。
+    pub fn with_work_signature(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        Self::insert_before_time(sensors, sensor)
+    }
+
     /// 在 **`time` 之前**插入 `mcp` 清单（issue #173）。
     ///
     /// ## ⚠️ 为什么不能 append 到末尾
@@ -608,6 +629,27 @@ mod tests {
             mcp_pos < time_pos,
             "mcp 必须排在 time 之前（格式：{:?}）—— 否则每分钟跟着重算",
             names
+        );
+    }
+
+    // ── work-signature 的位置（2026-12-26）──
+
+    /// 工作签名用户改才变（比每分钟的 time 稳）⇒ 必须排 time 前。
+    #[test]
+    fn work_signature_sits_before_time() {
+        let sensors = SensingHook::with_work_signature(
+            SensingHook::default_sensors(),
+            fixed("work-signature", "user_signature", "在忙"),
+        );
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        let sig_pos = names
+            .iter()
+            .position(|n| *n == "work-signature")
+            .expect("work-signature 在");
+        let time_pos = names.iter().position(|n| *n == "time").expect("time 在");
+        assert!(
+            sig_pos < time_pos,
+            "work-signature 必须排在 time 之前（用户改签名才变）\n实际：{names:?}"
         );
     }
 

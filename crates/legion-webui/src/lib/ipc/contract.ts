@@ -2788,6 +2788,35 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **工作签名**（2026-12-26）—— 用户自己写的一句话，注入感知的 `user_signature`。
+   *
+   * 空串 / 全空白 = **清掉**（Rust 落成 `null`，感知那边就不注入了）。
+   *
+   * ⚠️ 跟在场状态（`setUserManualAway`）**两根轴**：设签名不改 presence，切在场/离开也不清签名。
+   * ⚠️ 一个入口一个规则（同 `setUserIdleThreshold`）：归一（去空白/压行/截断）在 Rust，
+   *   前端不许自己拼整份 `Preferences` 再 `writePreferences`。
+   *
+   * @returns 落盘后的实际值：`null` = 没设（被清掉）；否则是归一后的文本。
+   */
+  setWorkSignature: {
+    args: { signature: string };
+    result: string | null;
+  };
+
+  /**
+   * ⭐ **工作签名的备选列表**（2026-12-26）—— 用户在弹窗里自己加减的那一列，整份写盘。
+   *
+   * 空数组也存（`Some([])`）—— 「我把列表删光了」是一个真实选择，不能变成缺键
+   * （那会悄悄变回内置默认）。
+   *
+   * @returns 落盘后的实际值（归一后：去空、去重、限条数）。
+   */
+  setWorkSignaturePresets: {
+    args: { presets: string[] };
+    result: string[];
+  };
+
+  /**
    * ⭐ **开机自启动**（#1719）—— 设置 → 通用 最顶上第一张卡的开关**回显**。
    *
    * ⚠️ 真值在**系统**，不在 `preferences.json`：
@@ -5587,6 +5616,28 @@ export type PreferencesFile = {
    * ⚠️ Rust 侧 `notify_enabled` 也按「缺键默认开」读，两边同一口径。
    */
   notifyOnDone?: boolean;
+
+  /**
+   * ⭐ **工作签名**（2026-12-26）—— 用户自己写的一句话（「生病难受中」）。
+   *
+   * `undefined` / 缺键 = 没设；否则是归一后的一行文本。
+   * ⚠️ 落盘键名 `workSignature`（camelCase）。写入只走 `setWorkSignature`。
+   * ⚠️ 它跟在场状态（`userPresence`）是两根轴：这里只管签名，不碰 presence。
+   */
+  workSignature?: string;
+
+  /**
+   * ⭐ **工作签名的备选列表**（2026-12-26）—— 弹窗里那一列可选的签名。
+   *
+   * | 值 | 意思 |
+   * |---|---|
+   * | `undefined`（缺键）| 用户没编辑过 ⇒ 界面用内置的六条默认 |
+   * | `string[]` | 用户编辑过的完整列表（**可以是空** —— 用户有权删光）|
+   *
+   * ⚠️ 「缺键」和「空数组」**不是一回事**。落盘键名 `workSignaturePresets`。
+   * 写入只走 `setWorkSignaturePresets`。
+   */
+  workSignaturePresets?: string[];
 
   /**
    * ⭐ **联网搜索开关**（#855）—— 输入框那个胶囊按钮。

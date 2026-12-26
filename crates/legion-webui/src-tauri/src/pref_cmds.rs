@@ -231,6 +231,155 @@ fn apply_desktop_activity_ttl_secs(root: &std::path::Path, secs: u64) -> Result<
     Ok(secs)
 }
 
+/// ⭐ **工作签名**（2026-12-26）—— 用户自己写的一句话，给它写盘。
+///
+/// 空串 / 全空白 = **清掉**（落成 `None`，不是空串）—— 感知那边就不注入了。
+///
+/// # ⚠️ 只有一个写入入口
+///
+/// 前端不许自己拼一份 `Preferences` 再 `writePreferences` —— 同 `setMailAttachKeepDays`。
+/// 归一（去空白、压行、截断）也在 Rust 这边做（`normalize_work_signature`）—— 前端的 maxlength 只是提前拦一道。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**：`null` = 没设（被清掉）；否则是归一后的文本。前端拿它回写显示。
+#[tauri::command]
+pub fn set_work_signature(signature: String) -> Result<Option<String>, String> {
+    apply_set_work_signature(&data_root(), &signature)
+}
+
+/// `set_work_signature` 的实体 —— 抽出来为了能用临时目录单测。
+fn apply_set_work_signature(
+    root: &std::path::Path,
+    signature: &str,
+) -> Result<Option<String>, String> {
+    let mut prefs = match preferences::load(root) {
+        Ok(Some(p)) => p,
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    let normalized = preferences::normalize_work_signature(signature);
+    prefs.work_signature = normalized.clone();
+    preferences::save(root, &prefs)?;
+    Ok(normalized)
+}
+
+/// ⭐ **工作签名的备选列表**（2026-12-26）—— 用户在弹窗里自己加减的那一列，整份写盘。
+///
+/// 空列表也存（`Some(vec![])`）—— 「我把列表删光了」是一个真实选择，
+/// 不能变成 `None`（那会悄悄变回内置默认）。
+///
+/// # 返回值
+///
+/// 落盘后的**实际值**（归一后：去空、去重、限条数）。前端拿它回写显示。
+#[tauri::command]
+pub fn set_work_signature_presets(presets: Vec<String>) -> Result<Vec<String>, String> {
+    apply_set_work_signature_presets(&data_root(), &presets)
+}
+
+/// `set_work_signature_presets` 的实体 —— 同 `apply_set_work_signature`。
+fn apply_set_work_signature_presets(
+    root: &std::path::Path,
+    presets: &[String],
+) -> Result<Vec<String>, String> {
+    let mut prefs = match preferences::load(root) {
+        Ok(Some(p)) => p,
+        Ok(None) => Preferences::default(),
+        Err(e) => {
+            return Err(format!(
+                "preferences.json 读不出来，这次没有写入（免得用默认值把你的其它设置覆盖掉）：{e}"
+            ))
+        }
+    };
+    let normalized = preferences::normalize_work_signature_presets(presets);
+    prefs.work_signature_presets = Some(normalized.clone());
+    preferences::save(root, &prefs)?;
+    Ok(normalized)
+}
+
+#[cfg(test)]
+mod work_signature_ipc_tests {
+    use super::{apply_set_work_signature, apply_set_work_signature_presets};
+    use legion_core::preferences;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("legion-pref-sig-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 写进去什么读回来就是什么；空串 = 清掉（落 `None`），不是落一个空串。
+    #[test]
+    fn 签名写完能读回_清掉是_none() {
+        let root = tmp_root("sig");
+        assert_eq!(
+            apply_set_work_signature(&root, "  生病难受中 ").unwrap(),
+            Some("生病难受中".to_string())
+        );
+        assert_eq!(
+            preferences::load(&root).unwrap().unwrap().work_signature,
+            Some("生病难受中".to_string())
+        );
+
+        assert_eq!(apply_set_work_signature(&root, "   ").unwrap(), None);
+        assert_eq!(
+            preferences::load(&root).unwrap().unwrap().work_signature,
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 备选列表：归一后落盘；空列表 = `Some(vec![])`（不是 `None` —— 那会变回内置默认）。
+    #[test]
+    fn 备选列表落盘_空列表不变成_none() {
+        let root = tmp_root("presets");
+        let got = apply_set_work_signature_presets(
+            &root,
+            &[" 在忙 ".to_string(), "".to_string(), "在忙".to_string()],
+        )
+        .unwrap();
+        assert_eq!(got, vec!["在忙".to_string()]);
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .work_signature_presets,
+            Some(vec!["在忙".to_string()])
+        );
+
+        assert_eq!(
+            apply_set_work_signature_presets(&root, &[]).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            preferences::load(&root)
+                .unwrap()
+                .unwrap()
+                .work_signature_presets,
+            Some(vec![]),
+            "空列表要存成 Some([]) —— 存成 None 就变回内置默认了"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 读不出来时拒绝写入，盘上的文件一个字节都不动。
+    #[test]
+    fn 文件坏了就拒写() {
+        let root = tmp_root("broken");
+        let p = preferences::path(&root);
+        std::fs::write(&p, "{ 这不是 json").unwrap();
+        assert!(apply_set_work_signature(&root, "在忙").is_err());
+        assert!(apply_set_work_signature_presets(&root, &["在忙".to_string()]).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ 这不是 json");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(test)]
 mod desktop_activity_ttl_ipc_tests {
     use super::apply_desktop_activity_ttl_secs;

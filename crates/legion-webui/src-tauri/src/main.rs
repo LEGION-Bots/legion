@@ -4188,6 +4188,10 @@ fn main() {
             pref_cmds::set_desktop_activity_ttl_secs,
             // ⭐ agent turn 结束系统通知开关（2026-12-21）—— 一个入口，只写盘；Rust 侧每 turn 现读
             pref_cmds::set_notify_on_done,
+            // ⭐ 工作签名（2026-12-26）—— 两条写入口：当前签名 + 备选列表。
+            //    只写盘；感知侧（`WorkSignatureSensor`）每轮现读。
+            pref_cmds::set_work_signature,
+            pref_cmds::set_work_signature_presets,
             // ⭐ 开机自启动（#1719）—— 真值在**系统**（不读 preferences.json）：
             //    读 = is_enabled()；写 = 插件 enable/disable 之后回读 is_enabled()
             autostart_cmds::autostart_status,

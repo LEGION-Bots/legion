@@ -1104,6 +1104,40 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
+   * ⭐ 快通道里的**工作签名**（2026-12-26）—— 写进 mockPrefStore，
+   * 这样 `readPreferences` 能读回、菜单那一行能真跟着变。
+   * ⚠️ 归一规则是**抄来的**（真值在 Rust `normalize_work_signature`）：去空白 + 空白压一个空格 + 截 30 字。
+   */
+  setWorkSignature: async ({ signature }) => {
+    const cur = mockPrefStore.get() ?? {};
+    const one = signature.trim().split(/\s+/).join(" ");
+    const capped = Array.from(one).slice(0, 30).join("").trimEnd();
+    const next = { ...cur };
+    if (capped) next.workSignature = capped;
+    else delete next.workSignature;
+    mockPrefStore.set(next);
+    return capped || null;
+  },
+
+  /**
+   * 快通道里的**备选签名列表**（2026-12-26）—— 整份写进 mockPrefStore。
+   * ⚠️ 归一规则同样是抄 Rust 的：逐条归一、去空、去重（保序）、限 16 条。
+   */
+  setWorkSignaturePresets: async ({ presets }) => {
+    const cur = mockPrefStore.get() ?? {};
+    const out: string[] = [];
+    for (const raw of presets) {
+      const one = raw.trim().split(/\s+/).join(" ");
+      const item = Array.from(one).slice(0, 30).join("").trimEnd();
+      if (!item || out.includes(item)) continue;
+      out.push(item);
+      if (out.length >= 16) break;
+    }
+    mockPrefStore.set({ ...cur, workSignaturePresets: out });
+    return out;
+  },
+
+  /**
    * 快通道里的开机自启动（#1719）—— 真值在系统，所以 mock 里也只存一个全局布尔（默认 false = 关）。
    *
    * ⚠️ 跟 `preferences.json` 无关（不写 mockPrefStore）—— 真 Rust 也不读 preferences。

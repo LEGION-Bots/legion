@@ -1918,6 +1918,87 @@ impl Sensor for LanguageSensor {
     }
 }
 
+// ────────────────── ④ 用户自报：工作签名（2026-12-26）──────────────────
+
+/// 工作签名在感知里的键名：`user_signature: 生病难受中`。
+pub const USER_SIGNATURE_KEY: &str = "user_signature";
+
+/// 工作签名的**只读来源** —— 抽成 trait 是为了能用假 source 单测（同 `LanguageSource`）。
+pub trait WorkSignatureSource: Send + Sync {
+    /// 当前签名（原样，不保证已归一）。`None` = 没设。
+    fn current(&self) -> Option<String>;
+}
+
+/// 从磁盘 `preferences.json` 的 `workSignature` 读 —— **每轮现读，不缓存**。
+///
+/// 理由同 `FsLanguageSource`：缓存了用户改签名要等重启；
+/// 而 `preferences.json` 是文件，改了不会通知任何人。
+pub struct FsWorkSignatureSource {
+    /// `preferences.json` 所在的目录（`~/.legion`）—— 走 [`crate::preferences::load`]，
+    /// 不自己拼文件名。
+    prefs_root: std::path::PathBuf,
+}
+
+impl FsWorkSignatureSource {
+    pub fn new(prefs_root: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            prefs_root: prefs_root.into(),
+        }
+    }
+}
+
+impl WorkSignatureSource for FsWorkSignatureSource {
+    fn current(&self) -> Option<String> {
+        crate::preferences::load(&self.prefs_root)
+            .ok()
+            .flatten()
+            .and_then(|p| p.work_signature)
+    }
+}
+
+/// **工作签名**（2026-12-26）—— 用户自己写的一句话，一条 `user_signature: <签名>`。
+///
+/// ## ⚠️ 跟 `user_presence` 是两根正交的轴（别混）
+///
+/// | 传感器 | 说什么 | 来源 |
+/// |---|---|---|
+/// | `UserPresenceSensor` | 「人在不在电脑前」 | **推断**（idle / 可见性）+ 手动 |
+/// | **`WorkSignatureSensor`** | 「这个人现在是什么状态」 | 用户**自己写的一句话** |
+///
+/// ⇒ 两行可以同时出现、互不覆盖：设签名不改在场状态，切在场/离开也不清签名。
+/// **非空就注入**（present 也注入）—— 签名是用户的明说，没有「默认常态不占 token」那回事。
+///
+/// ⚠️ **空 / 没设 ⇒ 一个字都不注入**（同 `skills` 空清单、`UserPresence::Present`）。
+/// ⚠️ **只报事实，不写祈使句**（同 `SessionFocusSensor` #248 的判据）——
+///    「所以该怎么做」由读到它的 agent 自己定。
+pub struct WorkSignatureSensor {
+    source: Arc<dyn WorkSignatureSource>,
+}
+
+impl WorkSignatureSensor {
+    pub fn new(source: Arc<dyn WorkSignatureSource>) -> Self {
+        Self { source }
+    }
+}
+
+impl Sensor for WorkSignatureSensor {
+    fn name(&self) -> &str {
+        "work-signature"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        // ⚠️ 信任边界：source 可能给回带换行 / 超长的原文（手改 preferences、旧版本写过）
+        //    ⇒ 再归一一次。那个换行会把 HUD 的行结构破掉，不能直接信 source。
+        let Some(v) = self.source.current() else {
+            return vec![];
+        };
+        match crate::preferences::normalize_work_signature(&v) {
+            Some(sig) => vec![(USER_SIGNATURE_KEY.to_string(), sig)],
+            None => vec![],
+        }
+    }
+}
+
 /// 读文件头前 `limit` 字节。
 fn read_head(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::Read;
@@ -6677,5 +6758,68 @@ mod tests {
         // `  - v1 · user · ` 前缀之后的标题部分 = 60 + 1 个字符
         let shown = title_line.split(" · ").nth(2).unwrap();
         assert_eq!(shown.chars().count(), BOARD_CHARTER_TITLE_MAX + 1);
+    }
+
+    // ═══════════════════ 工作签名（2026-12-26） ═══════════════════
+
+    struct FakeSignature(Option<String>);
+
+    impl WorkSignatureSource for FakeSignature {
+        fn current(&self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn work_signature_sensor_name_is_stable() {
+        // ⚠️ `Hooks::add` 按名字静默覆盖 —— 改名等于改契约
+        let s = WorkSignatureSensor::new(Arc::new(FakeSignature(None)));
+        assert_eq!(s.name(), "work-signature");
+    }
+
+    #[test]
+    fn work_signature_sensor_injects_one_reading_when_set() {
+        let s = WorkSignatureSensor::new(Arc::new(FakeSignature(Some("生病难受中".into()))));
+        assert_eq!(
+            s.read(),
+            vec![("user_signature".to_string(), "生病难受中".to_string())]
+        );
+    }
+
+    /// 没设 / 全是空白 ⇒ **一个字都不注入**（同 `skills` 空清单、`Present`）。
+    #[test]
+    fn work_signature_sensor_silent_when_unset_or_blank() {
+        for raw in [None, Some(String::new()), Some("  \n ".to_string())] {
+            let s = WorkSignatureSensor::new(Arc::new(FakeSignature(raw)));
+            assert!(s.read().is_empty());
+        }
+    }
+
+    /// 信任边界：source 给回带换行的原文 ⇒ 传感器再归一一次（HUD 一行不能破）。
+    #[test]
+    fn work_signature_sensor_sanitizes_newlines() {
+        let s = WorkSignatureSensor::new(Arc::new(FakeSignature(Some("吃饭\n有事call".into()))));
+        assert_eq!(
+            s.read(),
+            vec![("user_signature".to_string(), "吃饭 有事call".to_string())]
+        );
+    }
+
+    /// 真路径：从 `preferences.json` 读 → 落盘到感知的往返。
+    #[test]
+    fn fs_work_signature_source_reads_preferences_and_sensor_says_it() {
+        let dir = tempfile::TempDir::with_prefix("legion-sig-").unwrap();
+        let s = WorkSignatureSensor::new(Arc::new(FsWorkSignatureSource::new(dir.path())));
+        assert!(s.read().is_empty(), "没设过 ⇒ 不注入");
+
+        let p = crate::preferences::Preferences {
+            work_signature: Some("生病难受中".into()),
+            ..Default::default()
+        };
+        crate::preferences::save(dir.path(), &p).unwrap();
+        assert_eq!(
+            s.read(),
+            vec![("user_signature".to_string(), "生病难受中".to_string())]
+        );
     }
 }
