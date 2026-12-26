@@ -52,7 +52,8 @@ const CHARTER_BODY = `## 项目纪律
 
 ## 项目目录
 
-\`C:/Users/kalul/Documents/GitHub/legion\`
+- \`C:/Users/kalul/Documents/GitHub/legion\`
+- \`C:/Users/kalul/Documents/legion_home\`
 
 ## 分工
 

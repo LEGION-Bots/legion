@@ -18,7 +18,7 @@ describe("章程 markdown 往返", () => {
       ...emptyCharterForm(),
       title: "部门章程",
       discipline: "- 先读设计稿再动手\n- 改 core 要跑 board 测试",
-      projectPath: "C:/Users/kalul/Documents/GitHub/legion",
+      projectPaths: ["C:/Users/kalul/Documents/GitHub/legion", "C:/Users/kalul/Documents/other"],
       duties: [
         { agentId: "zg", label: "阿沉(zg)", note: "后端 / 工具链" },
         { agentId: "xiaoyue", label: "小月(xiaoyue)", note: "mail 域 QA" },
@@ -35,15 +35,15 @@ describe("章程 markdown 往返", () => {
     const back = parseCharter(md);
     expect(back.title).toBe(DEFAULT_CHARTER_TITLE);
     expect(back.discipline).toBe(form.discipline);
-    expect(back.projectPath).toBe(form.projectPath);
+    expect(back.projectPaths).toEqual(form.projectPaths);
     expect(back.duties).toEqual(form.duties);
   });
 
   it("空块整段不写；三段全空 ⇒ 空串；没有表单生成的块就不写分割标记", () => {
     const form = { ...emptyCharterForm(), discipline: "  " };
     expect(charterToMarkdown(form)).toBe("");
-    const onlyPath = charterToMarkdown({ ...emptyCharterForm(), projectPath: "/p" });
-    expect(onlyPath).toBe("## 项目目录\n\n`/p`");
+    const onlyPath = charterToMarkdown({ ...emptyCharterForm(), projectPaths: ["/p"] });
+    expect(onlyPath).toBe("## 项目目录\n\n- `/p`");
     expect(onlyPath).not.toContain("项目纪律");
     expect(onlyPath).not.toContain("分工");
     expect(onlyPath).not.toContain(CHARTER_FORM_MARKER);
@@ -58,12 +58,12 @@ describe("章程 markdown 往返", () => {
     const form = {
       ...emptyCharterForm(),
       discipline: "第一段。\n\n## 责任链原则\n\n- 谁分派谁监督\n\n## 协作\n\n- 先对齐",
-      projectPath: "/p",
+      projectPaths: ["/p"],
     };
     const md = charterToMarkdown(form);
     const back = parseCharter(md);
     expect(back.discipline).toBe(form.discipline);
-    expect(back.projectPath).toBe("/p");
+    expect(back.projectPaths).toEqual(["/p"]);
     // 再存一次不漂
     expect(charterToMarkdown(back)).toBe(md);
   });
@@ -96,7 +96,7 @@ describe("章程 markdown 往返", () => {
     expect(form.discipline).toContain("## 发版");
     expect(form.discipline).toContain("1. 由煊发起");
     expect(form.discipline).not.toContain("## 项目纪律");
-    expect(form.projectPath).toBe("/legion");
+    expect(form.projectPaths).toEqual(["/legion"]);
     expect(form.duties).toEqual([
       { agentId: "zg", label: "阿沉(zg)", note: "后端 / 工具链" },
       { agentId: "xiaoyue", label: "小月(xiaoyue)", note: "mail 域 QA" },
@@ -131,7 +131,7 @@ describe("章程 markdown 往返", () => {
     expect(form.discipline).toContain("## 杂项");
     expect(form.discipline).toContain("- 一条列表");
     expect(form.discipline).not.toContain("## 项目纪律");
-    expect(form.projectPath).toBe("");
+    expect(form.projectPaths).toEqual([]);
     expect(form.duties).toEqual([]);
     // 改一刀再存：散字都还在（进纪律原文）
     const out = charterToMarkdown({ ...form, discipline: "新版纪律\n\n" + form.discipline });
@@ -139,10 +139,20 @@ describe("章程 markdown 往返", () => {
     expect(parseCharter(out).discipline).toContain("- 一条列表");
   });
 
+  it("多个项目目录：列表往返；旧格式（单个裸代码跨度）也能读成一条", () => {
+    const ps = ["/a", "/b/c"];
+    const md = charterToMarkdown({ ...emptyCharterForm(), projectPaths: ps });
+    expect(md).toBe("## 项目目录\n\n- `/a`\n- `/b/c`");
+    expect(parseCharter(md).projectPaths).toEqual(ps);
+    // 旧数据（v1/v2 章程里就是一个裸代码跨度）：读成单条，再存就是新格式
+    const legacy = "## 项目目录\n\n`/legion`";
+    expect(parseCharter(legacy).projectPaths).toEqual(["/legion"]);
+  });
+
   it("路径带反引号也能解析回来", () => {
     const p = "/odd/pa`th/x";
-    const md = charterToMarkdown({ ...emptyCharterForm(), projectPath: p });
-    expect(parseCharter(md).projectPath).toBe(p);
+    const md = charterToMarkdown({ ...emptyCharterForm(), projectPaths: [p] });
+    expect(parseCharter(md).projectPaths).toEqual([p]);
   });
 
 
@@ -190,7 +200,8 @@ describe("章程 markdown 往返", () => {
   it("canSaveCharter：标题 + 至少一块内容，空表单不行", () => {
     expect(canSaveCharter(emptyCharterForm())).toBe(false);
     expect(canSaveCharter({ ...emptyCharterForm(), discipline: "x" })).toBe(true);
-    expect(canSaveCharter({ ...emptyCharterForm(), projectPath: "/x" })).toBe(true);
+    expect(canSaveCharter({ ...emptyCharterForm(), projectPaths: ["/x"] })).toBe(true);
+    expect(canSaveCharter({ ...emptyCharterForm(), projectPaths: ["  "] })).toBe(false);
     expect(
       canSaveCharter({
         ...emptyCharterForm(),

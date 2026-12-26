@@ -146,8 +146,8 @@ export type CharterForm = {
   title: string;
   /** 1. 项目纪律（多行原文，可自带任意 markdown 小标题） */
   discipline: string;
-  /** 2. 项目目录（一个路径文本，不验存在） */
-  projectPath: string;
+  /** 2. 项目目录（多个路径，一行一条；不验存在） */
+  projectPaths: string[];
   /** 3. 分工 */
   duties: Duty[];
 };
@@ -180,7 +180,7 @@ export function emptyCharterForm(): CharterForm {
   return {
     title: DEFAULT_CHARTER_TITLE,
     discipline: "",
-    projectPath: "",
+    projectPaths: [],
     duties: [],
   };
 }
@@ -211,8 +211,12 @@ export function charterToMarkdown(form: CharterForm): string {
   if (discipline) blocks.push(`## ${CHARTER_HEADINGS.discipline}\n\n${discipline}`);
 
   const generated: string[] = [];
-  const path = form.projectPath.trim();
-  if (path) generated.push(`## ${CHARTER_HEADINGS.projectPath}\n\n${codeSpan(path)}`);
+  const paths = form.projectPaths.map((p) => p.trim()).filter((p) => p !== "");
+  if (paths.length > 0) {
+    // 多个目录写成无序列表（单个也写 `- `）：markdown 渲染才不会把两行并成一段
+    const lines = paths.map((p) => `- ${codeSpan(p)}`);
+    generated.push(`## ${CHARTER_HEADINGS.projectPath}\n\n${lines.join("\n")}`);
+  }
 
   const duties = form.duties
     .map((d) => ({ ...d, label: d.label.trim(), note: d.note.trim() }))
@@ -287,7 +291,11 @@ export function parseCharter(body: string): CharterForm {
       return;
     }
     if (current === "projectPath") {
-      form.projectPath = stripCodeSpan(text.split("\n")[0]!);
+      // 一行一个路径：新格式是 `- ` 列表，旧数据（单个路径裸代码跨度 / 纯文本）也认
+      for (const raw of text.split("\n")) {
+        const item = stripCodeSpan(raw.trim().replace(/^[-*]\s+/, ""));
+        if (item) form.projectPaths.push(item);
+      }
       return;
     }
     for (const raw of text.split("\n")) {
@@ -371,7 +379,10 @@ export function resolveDuties(
 export function canSaveCharter(form: CharterForm): boolean {
   const hasDuty = form.duties.some((d) => d.label.trim() !== "" && d.note.trim() !== "");
   return (
-    form.title.trim() !== "" && (form.discipline.trim() !== "" || form.projectPath.trim() !== "" || hasDuty)
+    form.title.trim() !== "" &&
+    (form.discipline.trim() !== "" ||
+      form.projectPaths.some((p) => p.trim() !== "") ||
+      hasDuty)
   );
 }
 

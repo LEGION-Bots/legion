@@ -1854,12 +1854,14 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
-   * 目录选择框（#1749 白板章程表单）—— 取消 ⇒ `null`。
+   * 目录选择框（#1749 白板章程表单）—— 取消 ⇒ `[]`。
    * ⚠️ 跟 `pickFiles` 同样的口径：返回明确标注的 mock 路径（不伪造成真选择）。
+   * 回两个不同目录：快通道里正好验「多选追加 + 已在列表里的不重复加」。
    */
-  pickFolder: async () => {
+  pickFolder: async ({ multiple } = {}) => {
     await maybeDelay();
-    return "/Users/x/Desktop/示例工程";
+    const all = ["/Users/x/Desktop/示例工程", "/Users/x/Desktop/另一个工程"];
+    return multiple === false ? all.slice(0, 1) : all;
   },
 
   /**

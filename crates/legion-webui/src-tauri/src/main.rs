@@ -4005,7 +4005,7 @@ fn main() {
             clipboard_cmds::read_clipboard_text,
             // ⭐ 文件选择框（「＋」按钮）—— 契约早就声明了，Rust 侧之前一直没实现
             clipboard_cmds::pick_files,
-            // ⭐ 目录选择框（白板章程表单的「项目目录」）—— 取消 ⇒ null
+            // ⭐ 目录选择框（白板章程表单的「项目目录」）—— 取消 ⇒ 空数组（可多选）
             clipboard_cmds::pick_folder,
             // ⭐ 另存为对话框（issue #334）—— 目录下载的「用户选路径」那一半
             file_cmds::save_text_file,

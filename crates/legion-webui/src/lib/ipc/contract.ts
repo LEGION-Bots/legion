@@ -3546,12 +3546,13 @@ export interface Commands {
   /**
    * ⭐ **弹系统目录选择框，返回选中目录的绝对路径**（白板章程表单的「项目目录」）。
    *
-   * ⚠️ 取消 ⇒ `null`（不是错）—— 跟 `saveTextFile` 同一条三态判据。
+   * ⚠️ 取消 ⇒ **空数组**（不是错）—— 同 `pickFiles` 的取消语义，前端靠判空。
+   * ⚠️ `multiple` 默认 true —— 同 `pickFiles`：多选是能力，单选是它的特例。
    * ⚠️ 只给路径文本，**不校验存在**；之后目录没了不管。
    */
   pickFolder: {
-    args: Record<string, never>;
-    result: string | null;
+    args: { multiple?: boolean };
+    result: string[];
   };
   /**
    * ⭐ **弹系统「另存为」对话框，把一段文本写到用户选的路径**（issue #334）。
