@@ -33,7 +33,7 @@ use legion_core::db::Db;
 use legion_mail::address::{Address, Channel};
 use legion_mail::outbound::OutboundPolicy;
 use legion_mail::post::{
-    post, BodyStorage, Direction, NewMessage, NewRecipient, PostOutcome, PostOrigin,
+    post, BodyStorage, Direction, NewMessage, NewRecipient, PostOrigin, PostOutcome,
 };
 use legion_mail::read::inbox_message;
 
@@ -141,8 +141,9 @@ mod tests {
     /// 固定 roster 的闸 —— 不依赖本机 profiles 目录里恰好有谁。
     fn policy_with(names: &[&str]) -> OutboundPolicy {
         let roster: Vec<String> = names.iter().map(|s| s.to_string()).collect();
-        OutboundPolicy::safe_default()
-            .with_local_roster(std::sync::Arc::new(move || Ok(roster.iter().cloned().collect())))
+        OutboundPolicy::safe_default().with_local_roster(std::sync::Arc::new(move || {
+            Ok(roster.iter().cloned().collect())
+        }))
     }
 
     /// 造一封 agent → 用户的信（投进 `user@legion.local` 的收件箱）。
@@ -176,7 +177,11 @@ mod tests {
         .unwrap()
         .expect("原发信人（收件人）应该读得到这封回信");
 
-        assert_eq!(got.from.key(), "user@legion.local", "以用户保留地址的名义发");
+        assert_eq!(
+            got.from.key(),
+            "user@legion.local",
+            "以用户保留地址的名义发"
+        );
         assert_eq!(got.subject, "Re: 主题原文");
         assert_eq!(got.body_text.as_deref(), Some("收到，我来看看"));
         assert_eq!(got.direction, Direction::Out);
