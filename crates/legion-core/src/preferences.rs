@@ -53,6 +53,18 @@ pub const DEFAULT_SUBMIT_MODE: &str = "send";
 /// 判据：**三态是三个状态，不是「有值 / 没值」两态**。
 pub const LANGUAGE_SYSTEM: &str = "system";
 
+/// 工作签名的最长字数（按 `char` 计，不是字节）。
+///
+/// 判据：签名是给 agent 感知里的一行（`user_signature: …`）+ 界面上一行 ——
+/// 一行话，不是一段话。超了**截断**（不是拒），前端输入框另有一道 `maxlength` 提前拦。
+/// ⚠️ 这个数也是前端 `MAX_SIGNATURE_CHARS` 的同值（跨语言只能靠注释 + 测试盯）。
+pub const WORK_SIGNATURE_MAX_CHARS: usize = 30;
+
+/// 工作签名备选列表最多几条。
+///
+/// 判据：列表是弹窗里滚着挑的一列 —— 条数无上限就成墙。
+pub const WORK_SIGNATURE_PRESETS_MAX: usize = 16;
+
 /// 偏好设置的**整体形状**。
 ///
 /// ⚠️ 用 `#[serde(default)]` + `BTreeMap` 装未识别的字段：
@@ -403,6 +415,52 @@ pub struct Preferences {
     )]
     pub notify_on_done: Option<bool>,
 
+    /// ⭐ **工作签名**（2026-12-26，煊定）—— 用户自己写的一句话（「生病难受中」）。
+    ///
+    /// # ⚠️ 它跟在场状态（`user_presence`）是两根轴，别混
+    ///
+    /// | | 在场状态 | 工作签名 |
+    /// |---|---|---|
+    /// | 从哪来 | **推断**（idle 超时 / 窗口可见性）+ 手动开关 | 用户**自己写**的一句话 |
+    /// | 回答 | 「人还在电脑前吗」 | 「这个人现在是什么状态」 |
+    /// | 注入给 agent | `user_presence`（只在 away 时） | `user_signature`（非空就注入） |
+    ///
+    /// ⇒ 设签名**不改**在场状态，切在场/离开**不清**签名。两件事互不碰。
+    ///
+    /// ## 值
+    ///
+    /// 归一后的一行文本（[`normalize_work_signature`]）：首尾空白去掉、所有空白压成一个空格、
+    /// 截到 [`WORK_SIGNATURE_MAX_CHARS`] 字。`None` = 没设 / 被清掉。
+    ///
+    /// ⚠️ 落盘是 camelCase（`workSignature`）—— 漏了 `rename` 就是「写进去了永远读不回来」
+    /// （跟 `submitMode` 那条实测踩过的坑同型）。
+    /// ⚠️ 写入只有一个入口：壳侧的 `set_work_signature` IPC（前端不许自己拼整份再 `writePreferences`）。
+    #[serde(
+        default,
+        rename = "workSignature",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub work_signature: Option<String>,
+
+    /// ⭐ **工作签名的备选列表** —— 用户可以在弹窗里自己加减的那一列。
+    ///
+    /// | 值 | 意思 |
+    /// |---|---|
+    /// | `None`（缺键） | 用户**没编辑过** ⇒ 界面用内置的六条默认（企微那套） |
+    /// | `Some(list)` | 用户编辑过的**完整**列表（**可以是空** —— 用户有权删光） |
+    ///
+    /// ⚠️ `None` 和 `Some(vec![])` **不是一回事**：前者 = 用默认值，后者 = 「我就要空」。
+    /// 跟 `avatarAnim` 的 undefined 判据同型（「没表态」≠「表态了不要」）。
+    ///
+    /// 每项都是归一后的一行文本（[`normalize_work_signature_presets`]：去空、去重、限条数）。
+    /// ⚠️ 落盘是 camelCase（`workSignaturePresets`）。
+    #[serde(
+        default,
+        rename = "workSignaturePresets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub work_signature_presets: Option<Vec<String>>,
+
     /// 本模块不认识的字段 —— 原样保留，写回时带出去。
     ///
     /// ⚠️ 这是「向前兼容」的关键：新版本加的偏好，旧版本不会静默删掉。
@@ -532,6 +590,41 @@ pub fn normalize_language(raw: &str) -> Option<String> {
         }
     }
     Some(v.to_string())
+}
+
+/// 归一一条工作签名：**一行 + 截到上限**。空 ⇒ `None`（= 没设）。
+///
+/// ⚠️ 空白（含换行 / tab）必须压成一个空格 —— 签名会被塞进感知的 `user_signature: <值>` 一行里。
+/// 里面留一个换行，HUD 的行结构就破了（同 `sanitize_for_hud` 那条理由）。
+///
+/// 超长**截断**而不是拒：签名是「一行话」，截断后用户一眼能看出短了（前端还有 maxlength 先拦一道）。
+pub fn normalize_work_signature(raw: &str) -> Option<String> {
+    let one_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.is_empty() {
+        return None;
+    }
+    let capped: String = one_line.chars().take(WORK_SIGNATURE_MAX_CHARS).collect();
+    Some(capped.trim_end().to_string())
+}
+
+/// 归一「备选签名列表」：**逐条走 [`normalize_work_signature`]、去空、去重（保序）、限条数**。
+///
+/// 去重的口径是**归一后的文本**（`" 在忙 "` 和 `"在忙"` 是同一条）。
+pub fn normalize_work_signature_presets(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let Some(item) = normalize_work_signature(raw) else {
+            continue;
+        };
+        if out.contains(&item) {
+            continue;
+        }
+        out.push(item);
+        if out.len() >= WORK_SIGNATURE_PRESETS_MAX {
+            break;
+        }
+    }
+    out
 }
 
 /// `preferences.json` 的完整路径。
@@ -1158,5 +1251,95 @@ mod tests {
                 "垃圾值 {bad} 把别的设置拖没了"
             );
         }
+    }
+
+    // ═══════════════════ 工作签名（2026-12-26） ═══════════════════
+
+    /// `workSignature` / `workSignaturePresets` 的落盘名是 camelCase，且读写往返不丢。
+    #[test]
+    fn 工作签名_落盘名是_camel_case_且能读回() {
+        let dir = tmp_root("work-signature");
+        let root = dir.path();
+
+        let p = Preferences {
+            work_signature: Some("生病难受中".into()),
+            work_signature_presets: Some(vec!["开会中".into(), "出差中".into()]),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert!(
+            text.contains("\"workSignature\"") && text.contains("\"workSignaturePresets\""),
+            "落盘名错了（前端读回来永远是 undefined）：{text}"
+        );
+        assert!(
+            !text.contains("work_signature"),
+            "落盘漏成 snake_case 了：{text}"
+        );
+
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(back.work_signature.as_deref(), Some("生病难受中"));
+        assert_eq!(
+            back.work_signature_presets,
+            Some(vec!["开会中".to_string(), "出差中".to_string()])
+        );
+    }
+
+    /// `None`（没编辑过 ⇒ 用内置默认）≠ `Some(vec![])`（用户把列表删光了）。
+    #[test]
+    fn 工作签名备选_空列表不等于没编辑过() {
+        let dir = tmp_root("work-signature-empty-presets");
+        let root = dir.path();
+        let p = Preferences {
+            work_signature_presets: Some(vec![]),
+            ..Default::default()
+        };
+        save(root, &p).unwrap();
+        let back = load(root).unwrap().unwrap();
+        assert_eq!(
+            back.work_signature_presets,
+            Some(vec![]),
+            "空列表要能存住 —— 存成 None 就会悄悄变回内置默认"
+        );
+    }
+
+    /// 归一：去首尾空白 + 空白压成一个空格（含换行）+ 超长截断 + 空 ⇒ None。
+    #[test]
+    fn 工作签名_归一_压行去空截断() {
+        assert_eq!(normalize_work_signature(""), None);
+        assert_eq!(normalize_work_signature("   \n\t "), None);
+        assert_eq!(
+            normalize_work_signature("  我去吃饭了\n有事微信call我  ").as_deref(),
+            Some("我去吃饭了 有事微信call我"),
+            "换行必须压成空格 —— 不然 HUD 的行结构破了"
+        );
+        let long = "一".repeat(WORK_SIGNATURE_MAX_CHARS + 10);
+        let got = normalize_work_signature(&long).unwrap();
+        assert_eq!(got.chars().count(), WORK_SIGNATURE_MAX_CHARS);
+    }
+
+    /// 备选列表：逐条归一、去空、去重（保序）、限条数。
+    #[test]
+    fn 备选列表_去空去重保序限条() {
+        let raw = vec![
+            "  在忙 ".to_string(),
+            "".to_string(),
+            "在忙".to_string(),
+            "出差中".to_string(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            normalize_work_signature_presets(&raw),
+            vec!["在忙", "出差中"]
+        );
+
+        let many: Vec<String> = (0..WORK_SIGNATURE_PRESETS_MAX + 5)
+            .map(|i| format!("备选{i}"))
+            .collect();
+        assert_eq!(
+            normalize_work_signature_presets(&many).len(),
+            WORK_SIGNATURE_PRESETS_MAX
+        );
     }
 }

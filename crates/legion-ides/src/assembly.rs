@@ -1026,9 +1026,19 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
                         legion_core::sensing::FsLanguageSource::new(root.clone()),
                     ))),
                 );
+                // ⭐ 工作签名（2026-12-26）—— 同一个 preferences_root，**每轮现读**。
+                //    跟在场状态（user_presence）是两根轴：这一行的来源是用户自己写的
+                //    一句话，不是推断；插入位置在 `time` 前（用户改才变，比 time 稳）。
+                sensors = super::sensing_hook::SensingHook::with_work_signature(
+                    sensors,
+                    Arc::new(legion_core::sensing::WorkSignatureSensor::new(Arc::new(
+                        legion_core::sensing::FsWorkSignatureSource::new(root.clone()),
+                    ))),
+                );
             }
             // ⚠️ 不静默：漏传的后果是「agent 不知道用户的界面语言」，
             //    而这个 bug 在 HUD 里表现得跟「用户真没设过」一模一样。
+            //    ⇒ 工作签名同样拿不到 root，也会静默消失。
             None => tracing::warn!(
                 target: "legion::sensing",
                 agent = %t.agent_id,
