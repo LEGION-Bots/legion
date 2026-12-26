@@ -31,6 +31,7 @@
     type CharterForm,
   } from "./model";
   import { boardStore } from "./store.svelte";
+  import X from "@lucide/svelte/icons/x";
 
   let {
     sectionId,
@@ -174,7 +175,10 @@
                   size="icon-xs"
                   title={f.projectPathRemove}
                   aria-label={f.projectPathRemove}
-                  onclick={() => removePath(i)}>✕</Button
+                  onclick={() => removePath(i)}
+                >
+                  <X class="size-3" />
+                </Button
                 >
               {/if}
             </div>
@@ -227,7 +231,10 @@
                 size="icon-xs"
                 title={f.dutyRemove}
                 aria-label={f.dutyRemove}
-                onclick={() => removeDuty(i)}>✕</Button
+                onclick={() => removeDuty(i)}
+              >
+                <X class="size-3" />
+              </Button
               >
             </div>
           {/each}

@@ -17,7 +17,8 @@
    * | 折叠 | `todoStore.isGroupCollapsed` / `toggleGroupCollapsed`（默认 done / cancelled 收起）|
    * | 勾完成 | `todoStore.markDone` —— **单向**（done 是终态，点圈 = 点行 = 打开详情）|
    * | 点行 | `todoStore.openItem` → `TodoDrawer`（由 `BoardPanel` 挂在板面的 relative 容器上）|
-   * | 不做的 | 新建输入框 / 看板视图 / 右键菜单 —— 那些去待办页（这栏是「看一眼」，不是第二个待办面板）|
+   * | 新建一条 | 底部**单行小条**（照待办页 `.compose`：`InputGroup.Root` + `MarkdownInput` plain/singleLine）→ `todoStore.createItem` 落到本部门那张列表 |
+   * | 不做的 | 看板视图 / 右键菜单 —— 那些去待办页（这栏是「看一眼」，不是第二个待办面板）|
    *
    * ⚠️ **不进 `todoStore` 之外另查一份**：另查一份就得另搭详情抽屉（`TodoDrawer` 绑的是
    *    `todoStore.openedItem`），写完还要两头同步。代价是「进板面会把待办页的选中项换成
@@ -26,6 +27,8 @@
   import { untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import { cn } from "$lib/utils.js";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Check from "@lucide/svelte/icons/check";
@@ -108,6 +111,31 @@
   function assigneeText(item: TodoItem): string | null {
     return ownerName(item.assignee, td.badge.me, null, labelOf);
   }
+
+  // ── 底部「新建一条」小条（煊 2026-12-26：右侧 todo 下方加个 input 直接建 todo）──
+  //
+  // ⚠️ 照待办页 TodoPanel 底部那条抄：`InputGroup.Root` + `MarkdownInput`
+  //    （plain / singleLine / inline / submitMode=send）—— 同一个 app 里「输入 + 提交」只一套长相。
+  // ⚠️ 落点固定 = 本部门那张列表（`todoListId`），**不看** `todoStore.selection`：
+  //    右栏的投射语义是「这个部门的需求池」，新建的就是它。
+  // ⚠️ 草稿真相在 MarkdownInput 里（受控状态不在 Svelte）—— 这里只留命令式句柄。
+  let draftApi: MarkdownInputApi | null = $state(null);
+  let writeError = $state<string | null>(null);
+
+  async function submitDraft(md: string) {
+    const content = md.trim();
+    if (!content || !todoListId) return;
+    try {
+      await todoStore.createItem({ content, listId: todoListId });
+      draftApi?.clear();
+      writeError = null;
+      // ⚠️ 不清焦点：连着录是常见动作（同 TodoPanel）
+      draftApi?.focus();
+    } catch (e) {
+      // ⚠️ 不许静默失败：写库失败时保留草稿 + 红字（同 TodoPanel）
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="board-todo-pane">
@@ -133,9 +161,9 @@
       {f.todoPaneLoadFailed(todoStore.error ?? "")}
     </p>
   {:else if todoStore.state !== "ready" && todoStore.items.length === 0}
-    <p class="text-muted-foreground px-4 text-xs">{f.todoPaneLoading}</p>
+    <p class="text-muted-foreground flex-1 px-4 text-xs">{f.todoPaneLoading}</p>
   {:else if todoStore.items.length === 0}
-    <p class="text-muted-foreground px-4 text-xs">{f.todoPaneEmpty}</p>
+    <p class="text-muted-foreground flex-1 px-4 text-xs">{f.todoPaneEmpty}</p>
   {:else}
     <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
       {#each LIST_GROUP_ORDER as key (key)}
@@ -243,9 +271,59 @@
       {/each}
     </div>
   {/if}
+
+  <!--
+    ⭐ 底部「新建一条」小条（煊 2026-12-26）。
+    形状照待办页底部那条（InputGroup 壳 + MarkdownInput plain 单行 + 圆形 ↑ 按钮），
+    只是更矮一点：右栏是「顺手加一条」，不是主目录。
+    ⚠️ error 态不给（读都失败，写进去也没法确认）；没有 todoListId 时也不给（无处可落）。
+  -->
+  {#if todoListId && todoStore.state !== "error"}
+    {#if writeError}
+      <div class="bd-write-err" role="alert">{writeError}</div>
+    {/if}
+    <div class="bd-compose" data-testid="board-todo-compose">
+      <InputGroup.Root class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100">
+        <MarkdownInput
+          placeholder={td.actions.addItem}
+          mode="plain"
+          singleLine
+          variant="todo"
+          layout="inline"
+          submitMode="send"
+          focusRing="host"
+          onsubmit={(md) => void submitDraft(md)}
+          onescape={() => {
+            draftApi?.clear();
+            draftApi?.focus();
+          }}
+          onapi={(a) => (draftApi = a)}
+        />
+      </InputGroup.Root>
+    </div>
+  {/if}
 </div>
 
 <style>
+  /*
+   * 底部「新建一条」小条的留白（形状在 MarkdownInput + composer-shell 里，跟待办页共用一份）。
+   * ⚠️ 不加 border-top：框本身就悬在底部，再压一条线就是「三道横线」（待办页踩过的同一坑）。
+   */
+  .bd-compose {
+    flex: 0 0 auto;
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  }
+
+  /* 写失败的红字（同 TodoPanel `.write-err`）：自己带 padding，不占位 */
+  .bd-write-err {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--danger);
+    padding: var(--sp-2) var(--sp-3) 0;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
   /*
    * 「进行中」那颗圈 —— 照 TodoPanel 的 `.ck.doing` 搬过来的：一圈带缺口的琥珀弧在慢转。
    *
