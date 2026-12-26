@@ -4249,6 +4249,8 @@ fn main() {
             user_messages_cmds::user_messages,
             // ⭐ #1467 后续：点开卡片时按 id 取全文（视野跟列表一模一样：只认 delivered）。
             user_messages_cmds::user_message_detail,
+            // ⭐ 2026-12-26：以 user@legion.local 的名义回信（in_reply_to 挂原信）。
+            user_messages_cmds::user_message_reply,
             schedule_cmds::schedule_board,
             schedule_cmds::list_schedule_alarms,
             schedule_cmds::get_schedule_alarm,

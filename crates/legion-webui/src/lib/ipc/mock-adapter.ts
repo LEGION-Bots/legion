@@ -2740,6 +2740,11 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return messagesMockHandlers.userMessageDetail(args);
   },
+  // ⭐ 「你的消息」回信（2026-12-26）—— 快通道记下回复并回假 id；真通道走 user_message_reply command。
+  userMessageReply: async (args) => {
+    await maybeDelay();
+    return messagesMockHandlers.userMessageReply(args);
+  },
   // ⭐ 部门白板（#1749，P3 前端）—— 快通道走 `board/mock.ts` 的内存假数据。
   boardListSections: async (args) => {
     await maybeDelay();

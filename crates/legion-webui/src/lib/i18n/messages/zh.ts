@@ -3368,8 +3368,12 @@ export const zh = {
     detailMissing: "这封信已经不在你的收件箱里了",
     /** 读全文失败（调用出错）—— 跟「信没了」分开说。 */
     detailError: (message: string) => `读全文失败：${message}`,
-    /** 全文弹窗底部的关闭按钮。 */
-    close: "关闭",
+    /** 全文弹窗底部回复框的占位符（2026-12-26 起：底部关闭按钮换成回复框）。 */
+    replyPlaceholder: "回一封信…",
+    /** 回复发送成功（输入框清空后的一行确认）。 */
+    replySent: "已发送",
+    /** 回复发送失败（后端给的原因）。 */
+    replyError: (message: string) => `回复失败：${message}`,
   },
 
 

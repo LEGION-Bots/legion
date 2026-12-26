@@ -2426,8 +2426,12 @@ export const en: Messages = {
     detailMissing: "This message is no longer in your inbox",
     /** Failed to load the full message (call threw) — kept distinct from "message is gone". */
     detailError: (message: string) => `Failed to load the full message: ${message}`,
-    /** Close button at the bottom of the dialog. */
-    close: "Close",
+    /** Placeholder for the reply box at the bottom of the dialog (the footer close button was replaced by it). */
+    replyPlaceholder: "Write a reply…",
+    /** Sent confirmation shown after the reply box clears. */
+    replySent: "Sent",
+    /** Reply failed — the reason comes from the backend. */
+    replyError: (message: string) => `Failed to send the reply: ${message}`,
   },
 
 

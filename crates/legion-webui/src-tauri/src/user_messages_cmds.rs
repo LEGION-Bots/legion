@@ -150,6 +150,31 @@ pub fn user_message_detail(
     detail_of(db, &message_id)
 }
 
+/// ⭐ 回一封信 —— 以保留地址 `user@legion.local` 的名义回给原信发件人（2026-12-26）。
+///
+/// ## 业务在 `legion_ides::user_mail::reply`，这里只转发
+///
+/// - 原信视野：只认 `inbox_message(db, id, &user)`（投给 user 的 delivered）——
+///   跟列表 / 详情同一视野，猜别人的 id 回不出去。
+/// - 收件人是**原信的 `from`**，不是前端传的：前端只给 `message_id` + `body`。
+/// - 出站闸跟 `send_msg` / `todo_notify::ring` 同一把（域内在册校验）。
+/// - `in_reply_to` = 原信 id（归同一串）；`expects_reply = false`。
+///
+/// 失败一律 `Err(人话)` —— 前端把这句话摆给用户看，不静默。
+#[tauri::command]
+pub fn user_message_reply(
+    db: State<'_, TodoDb>,
+    message_id: String,
+    body: String,
+) -> Result<serde_json::Value, String> {
+    let db = db.get()?;
+    let out = legion_ides::user_mail::reply(db, &message_id, &body)?;
+    Ok(serde_json::json!({
+        "messageId": out.message_id,
+        "threadId": out.thread_id,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

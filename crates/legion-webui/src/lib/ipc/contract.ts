@@ -4398,6 +4398,20 @@ export interface Commands {
    * `null` = 不在收件箱里了（没这封信 / 还没投递 / 不是给用户的）—— **不是错误**。
    */
   userMessageDetail: { args: { messageId: string }; result: UserInboxDetail | null };
+  /**
+   * ⭐ **回一封信**（2026-12-26）—— 以保留地址 `user@legion.local` 的名义回给原信发件人。
+   *
+   * - `messageId` = 收件箱里那封原信（后端只认投给 user 的 `delivered` ——
+   *   跟列表 / 详情同一视野；不在收件箱里 ⇒ error）
+   * - `body` = 用户敲的正文（markdown 原样）
+   * - 收件人由后端按**原信 `from`** 定（前端传不了）；`in_reply_to` 挂原信（归同一串）；
+   *   `expects_reply=false`（用户回一句，不欠对方再回）
+   * - 返回 `{ messageId, threadId }` —— 新回信自己的 id 与所在串
+   */
+  userMessageReply: {
+    args: { messageId: string; body: string };
+    result: { messageId: string; threadId: string };
+  };
 
   getTodoNotifyEnabled: { args: Record<string, never>; result: boolean };
   /** ⭐ 开 / 关 todo 自动通知。全局开关，用户和 agent 两条写入路都读它。 */
