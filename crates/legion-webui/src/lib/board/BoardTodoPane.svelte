@@ -311,7 +311,7 @@
    */
   .bd-compose {
     flex: 0 0 auto;
-    padding: 8px 12px 12px;
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
   }
 
   /* 写失败的红字（同 TodoPanel `.write-err`）：自己带 padding，不占位 */
@@ -319,7 +319,7 @@
     flex: 0 0 auto;
     font-size: var(--fs-label);
     color: var(--danger);
-    padding: 6px 12px 0;
+    padding: var(--sp-2) var(--sp-3) 0;
     line-height: 1.4;
     word-break: break-word;
   }
