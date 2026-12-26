@@ -78,15 +78,32 @@
     form.duties = form.duties.map((d, k) => (k === i ? { ...d, note } : d));
   }
 
-  /** 选目录 → 只拿路径文本（取消 ⇒ null ⇒ 不动；不验存在）。 */
-  async function pickPath(): Promise<void> {
+  /** 选目录 → 追加路径（取消 ⇒ 空数组 ⇒ 不动；不验存在；已在列表里的不重复加）。 */
+  async function pickPaths(): Promise<void> {
     try {
-      const p = await ipc.call("pickFolder", {});
-      if (p) form.projectPath = p;
+      const picked = await ipc.call("pickFolder", { multiple: true });
+      if (picked.length === 0) return;
+      const next = form.projectPaths.map((p) => p.trim()).filter((p) => p !== "");
+      for (const p of picked) if (!next.includes(p)) next.push(p);
+      form.projectPaths = next;
     } catch (e) {
       error = f.saveFailed(e instanceof Error ? e.message : String(e));
     }
   }
+
+  function setPath(i: number, value: string): void {
+    const next = [...form.projectPaths];
+    while (next.length <= i) next.push("");
+    next[i] = value;
+    form.projectPaths = next;
+  }
+
+  function removePath(i: number): void {
+    form.projectPaths = form.projectPaths.filter((_, k) => k !== i);
+  }
+
+  /** 一条也没有时也渲染一行空输入框（直接打字能写）；行号就是 projectPaths 的下标。 */
+  const rows = $derived(form.projectPaths.length > 0 ? form.projectPaths : [""]);
 
   async function save(): Promise<void> {
     if (saving || !canSaveCharter(form)) return;
@@ -137,21 +154,39 @@
         />
       </Field.Field>
 
-      <!-- 2 · 项目目录 -->
+      <!-- 2 · 项目目录（可多个；一行一个路径） -->
       <Field.Field>
         <Field.FieldLabel for="bc-path">{f.projectPathLabel}</Field.FieldLabel>
-        <div class="flex items-center gap-2">
-          <Input
-            id="bc-path"
-            bind:value={form.projectPath}
-            placeholder={f.projectPathPlaceholder}
-            class="flex-1"
-          />
-          <Button
-            variant="outline"
-            onclick={pickPath}
-            data-testid="board-charter-pick-folder">{f.projectPathPick}</Button
-          >
+        <div class="flex flex-col gap-2">
+          {#each rows as p, i (i)}
+            <div class="flex items-center gap-2">
+              <Input
+                id={i === 0 ? "bc-path" : undefined}
+                value={p}
+                oninput={(e) => setPath(i, e.currentTarget.value)}
+                placeholder={f.projectPathPlaceholder}
+                aria-label={i === 0 ? undefined : f.projectPathLabel}
+                class="flex-1"
+              />
+              {#if form.projectPaths.length > 0}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={f.projectPathRemove}
+                  aria-label={f.projectPathRemove}
+                  onclick={() => removePath(i)}>✕</Button
+                >
+              {/if}
+            </div>
+          {/each}
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onclick={pickPaths}
+              data-testid="board-charter-pick-folder">{f.projectPathPick}</Button
+            >
+          </div>
         </div>
       </Field.Field>
 

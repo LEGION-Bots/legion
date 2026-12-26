@@ -188,27 +188,42 @@ pub async fn pick_files(
 
 /// 弹**系统目录选择框**，返回选中目录的**绝对路径**（白板章程表单的「项目目录」）。
 ///
-/// 判断跟 `pick_files` 同一条：`blocking_pick_folder()` 阻塞当前线程 ⇒
-/// `spawn_blocking`；用户取消 / Esc ⇒ `None` ⇒ 返回 `Ok(None)`（正常操作，不是错）。
+/// 判断跟 `pick_files` 同一条：`blocking_pick_folder(s)` 阻塞当前线程 ⇒
+/// `spawn_blocking`；用户取消 / Esc ⇒ `None` ⇒ 返回 `Ok(vec![])`（正常操作，不是错）。
+/// `multiple` 默认 true —— 同 `pick_files`（多选是能力，单选是它的特例）。
 ///
-/// ⚠️ 只回路径文本，**不校验它存在**；之后目录没了也不管（章程里它就是一段路径文字）。
+/// ⚠️ 只回路径文本，**不校验它们存在**；之后目录没了也不管（章程里它就是一段路径文字）。
 #[tauri::command]
-pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    app: tauri::AppHandle,
+    multiple: Option<bool>,
+) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
+    let multi = multiple.unwrap_or(true);
     let picked = tauri::async_runtime::spawn_blocking(move || {
         // ⚠️ 两行不能合成一行（同 `pick_files`）：`app.dialog()` 是临时值。
         let dialog = app.dialog();
-        dialog.file().set_title("选择目录").blocking_pick_folder()
+        let builder = dialog.file().set_title(if multi {
+            "选择目录（可多选）"
+        } else {
+            "选择目录"
+        });
+        if multi {
+            builder.blocking_pick_folders()
+        } else {
+            builder.blocking_pick_folder().map(|p| vec![p])
+        }
     })
     .await
     .map_err(|e| format!("目录选择框异常：{e}"))?;
 
-    let Some(path) = picked else {
-        return Ok(None); // 取消 —— 正常操作，不是错误
+    let Some(paths) = picked else {
+        return Ok(vec![]); // 取消 —— 正常操作，不是错误
     };
-    match path.into_path() {
-        Ok(p) => Ok(Some(p.to_string_lossy().into_owned())),
-        Err(e) => Err(format!("路径不可用：{e}")),
-    }
+    Ok(paths
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
 }
