@@ -1,5 +1,19 @@
 # legion 的「PR 引用表态」闸门
 #
+# ## ⚠️ 已停用（2026-12-26，煊拍板）
+#
+# 以后主用 todo 开单，issue 相对很少了 —— 这条闸门（标题挂了 `#N`，正文必须
+# Closes / Refs）的适用面跟着缩没了，**PR 上不再自动跑**。
+#
+# 怎么停的：`on:` 只留 `workflow_dispatch`（手动）。文件、脚本、自证样本
+# 一律留着 —— 想恢复，把下面 `pull_request:` 那段加回去就行。
+#
+# ⚠️ 已核实 `branch_protections` 的 required status 里**没有** `pr-body / refs`
+#    （只有 fmt / frontend / ci / windows clippy / windows cargo test）⇒
+#    停用它不会让任何 PR 卡在 pending。
+#
+# 其余原文保留如下，作为以后要不要复活的依据。
+#
 # 只做一件事：**标题里挂了的 `#N`，正文里必须说清它怎么办（Closes / Refs）。**
 #
 # ## ⚠️ 为什么要有它（2026-11-26 实测）
@@ -38,12 +52,10 @@
 name: pr-body
 
 on:
-  pull_request:
-    # ⚠️ 必须显式列 `edited`：默认类型里没有它，**改了正文不会重跑**，
-    #    于是「按报错把 Refs 补上」这一步在 CI 上看起来没生效。
-    # ⚠️ `ready_for_review` 是把 draft 转正的时刻 —— 见下面 draft 那段。
-    types: [opened, reopened, edited, synchronize, ready_for_review]
-
+  # ⚠️ 2026-12-26 停用：PR 触发关掉，只留手动。恢复时把下面这段加回去：
+  #   pull_request:
+  #     types: [opened, reopened, edited, synchronize, ready_for_review]
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
