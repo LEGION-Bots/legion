@@ -144,6 +144,10 @@ pub mod turn_origin;
 /// ⇒ 保证从「编译期不存在」换成「运行期级别挡住」，
 ///   守这条保证的测试是 `tests/usage_trace_e2e.rs::info_is_silent_at_release_default_level`。
 pub mod usage_trace;
+/// ⭐ **用户本人的回信**（2026-12-26）——「你的消息」详情弹窗底部那个回复框的后端。
+///
+/// 以保留地址 `user@legion.local` 的名义回给原信 `from`；`in_reply_to` 挂原信 id。
+pub mod user_mail;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;
 pub mod watchdog_probe;

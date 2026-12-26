@@ -173,13 +173,60 @@ export function messagesMockDetail(messageId: string): UserInboxDetail | null {
   return { ...head, bodyText: MOCK_BODIES[messageId] ?? PROMO_BODIES[messageId] ?? null };
 }
 
+/** 快通道调解里「用户回出去的信」的形状（只为快通道验证/单测看，不进真实现）。 */
+export type UserInboxReply = {
+  id: string;
+  inReplyTo: string;
+  to: string;
+  subject: string;
+  body: string;
+};
+
+const replies: UserInboxReply[] = [];
+let replySeq = 0;
+
+/**
+ * 快通道「回一封信」—— 口径对齐真实现（`legion_ides::user_mail::reply`）：
+ * 原信不在收件箱里 ⇒ 抛错；空正文 ⇒ 抛错；主题 `Re: …`（已带就不叠）；归同一串。
+ *
+ * ⚠️ 只是**快通道的假实现**（给界面接通、快通道真点用），真实现只有 Rust 那一份。
+ */
+export function messagesMockReply(args: {
+  messageId: string;
+  body: string;
+}): { messageId: string; threadId: string } {
+  const orig = messages.find((x) => x.id === args.messageId);
+  // i18n-exempt: 快通道模拟 Rust 后端的错误原文（用户看到的仍是 t() 包的那两句），不是界面文案
+  if (!orig) throw new Error("这封信已经不在你的收件箱里了");
+  // i18n-exempt: 同上 —— 对齐 `legion_ides::user_mail::reply` 的空正文报错
+  if (!args.body.trim()) throw new Error("回复内容不能为空");
+  const id = `msg_reply_${++replySeq}`;
+  const alreadyRe = orig.subject.trim().toLowerCase().startsWith("re:");
+  replies.push({
+    id,
+    inReplyTo: orig.id,
+    to: orig.from,
+    subject: alreadyRe ? orig.subject : `Re: ${orig.subject}`,
+    body: args.body,
+  });
+  return { messageId: id, threadId: `th_${orig.id}` };
+}
+
+/** 快通道已发出的回复（只读副本，测试 / 调试用）。 */
+export function messagesMockReplies(): UserInboxReply[] {
+  return replies.map((r) => ({ ...r }));
+}
+
 /** 单测/HMR 复位用。 */
 export function resetMessagesMock(): void {
   messages = [...seedMessages];
+  replies.length = 0;
+  replySeq = 0;
 }
 
 /** 快通道 mock 的 handler 集合（供 mock-adapter 挂接）。 */
 export const messagesMockHandlers = {
   userMessages: ({ limit }: { limit?: number }) => messagesMockList(limit),
   userMessageDetail: ({ messageId }: { messageId: string }) => messagesMockDetail(messageId),
+  userMessageReply: (args: { messageId: string; body: string }) => messagesMockReply(args),
 };

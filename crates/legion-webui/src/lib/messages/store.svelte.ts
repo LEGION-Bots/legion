@@ -177,6 +177,18 @@ export type MessageDetailOutcome =
   | { kind: "error"; message: string };
 
 /**
+ * ⭐ **回一封信**（2026-12-26）的两态。
+ *
+ * | kind | 含义 |
+ * |---|---|
+ * | `sent` | 发出去了 —— `messageId` 是新回信自己的 id，`threadId` 是所在串 |
+ * | `error` | 没发出去 —— `message` 就是后端给的人话（或是 ipc 的异常） |
+ */
+export type MessageReplyOutcome =
+  | { kind: "sent"; messageId: string; threadId: string }
+  | { kind: "error"; message: string };
+
+/**
  * ✅ 按 id 取一封信的**全文**（点开卡片时调）。
  *
  * ⚠️ 只读不写：不碰 items / 水位 / unreadCount / state —— 那是列表的事。
@@ -188,6 +200,27 @@ async function loadDetail(id: string): Promise<MessageDetailOutcome> {
       messageId: id,
     });
     return detail ? { kind: "ready", detail } : { kind: "missing" };
+  } catch (e) {
+    return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * ⭐ **回一封信**（2026-12-26）—— 以 `user@legion.local` 的名义回给原信发件人。
+ *
+ * 口径全在后端（`legion_ides::user_mail::reply`）：收件人是原信的 `from`（前端传不了），
+ * `in_reply_to` 挂原信（归同一串），`expects_reply=false`，过出站闸。
+ *
+ * ⚠️ 跟 loadDetail 同一约束：只写回信，不碰 items / 水位 / unreadCount / state。
+ * （回出去的信不是投给 user 的，不会出现在「你的消息」列表里 —— 别瞎刷新。）
+ */
+async function reply(messageId: string, body: string): Promise<MessageReplyOutcome> {
+  try {
+    const out: { messageId: string; threadId: string } = await ipc.call("userMessageReply", {
+      messageId,
+      body,
+    });
+    return { kind: "sent", messageId: out.messageId, threadId: out.threadId };
   } catch (e) {
     return { kind: "error", message: e instanceof Error ? e.message : String(e) };
   }
@@ -238,4 +271,5 @@ export const messagesStore = {
   pollUnread,
   startUnreadWatcher,
   loadDetail,
+  reply,
 };

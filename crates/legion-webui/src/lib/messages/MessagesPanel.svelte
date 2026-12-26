@@ -12,7 +12,9 @@
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
+  import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { messagesStore, type DisplayMessage } from "./store.svelte";
   import type { UserInboxMessage, UserInboxDetail } from "./model";
@@ -63,6 +65,8 @@
 
   async function openDetail(m: DisplayMessage): Promise<void> {
     const seq = ++detailSeq;
+    // ⭐ 换信：在飞的回复响应作废 + 回复框清场（旧信的「已发送」不能挂到新信上）
+    resetReply();
     opened = m;
     detail = null;
     detailPhase = "loading";
@@ -82,10 +86,54 @@
 
   function closeDetail(): void {
     detailSeq++; // 在飞的响应作废
+    resetReply();
     opened = null;
     detail = null;
     detailPhase = "loading";
     detailError = "";
+  }
+
+  /*
+   * ⭐ 回复框（2026-12-26 煊定）—— 全文弹窗底部原来有个「关闭」按钮（跟右上角 × 重复），
+   * 现已去掉，换成**待办底部同款的单条 input**（InputGroup 壳 + MarkdownInput inline / send）。
+   *
+   * 发出去的信：以保留地址 `user@legion.local` 的名义、收件人 = 原信 `from`、
+   * `in_reply_to` = 原信 id（归同一串）—— 口径全在后端（`legion_ides::user_mail::reply`），
+   * 前端只能给 `messageId` + `body`（传不了别人）。
+   */
+  let replyApi = $state<MarkdownInputApi | null>(null);
+  let replyPhase = $state<"idle" | "sending" | "sent" | "error">("idle");
+  let replyError = $state("");
+  /** 防竞态：换信 / 关窗 / 重开时，旧的在飞响应不能写回新的一封。 */
+  let replySeq = 0;
+
+  function resetReply(): void {
+    replySeq++;
+    replyPhase = "idle";
+    replyError = "";
+    replyApi = null;
+  }
+
+  async function sendReply(md: string): Promise<void> {
+    if (!opened || replyPhase === "sending") return;
+    const body = md.trim();
+    if (!body) return;
+    const target = opened.id;
+    const seq = ++replySeq;
+    replyPhase = "sending";
+    replyError = "";
+    const out = await messagesStore.reply(target, body);
+    if (seq !== replySeq) return; // 已换信 / 已关窗
+    if (out.kind === "sent") {
+      // 成功后：清输入框 + 保留焦点（连着录两句是常见动作），再标 sent。
+      // （`clear()` 会回触 onchange，此处 phase 还是 sending，所以不会被复位成 idle。）
+      replyApi?.clear();
+      replyApi?.focus();
+      replyPhase = "sent";
+    } else {
+      replyPhase = "error";
+      replyError = out.message;
+    }
   }
 
   /** Enter / Space 等于点击（role="button" 的键盘语义）—— 里层按钮自己处理，不接管。 */
@@ -241,9 +289,43 @@
       {/if}
     </div>
 
-    <Dialog.Footer>
-      <Button variant="outline" onclick={closeDetail}>{t().messages.close}</Button>
-    </Dialog.Footer>
+    <!--
+      ⭐ 回复框（2026-12-26 煊定）—— 原来这里是一个「关闭」按钮（跟右上角 × 重复），
+      现已去掉，换成待办底部同款的单条 input（InputGroup 壳 + MarkdownInput inline / send）。
+      ⚠️ 只在 detailPhase === "ready" 时画：loading / missing / error 阶段没有可回的信，
+         也不该留一条空底栏。
+      ⚠️ 发件人是 user@legion.local（后端常量），收件人是原信的 from（前端传不了）。
+    -->
+    {#if detailPhase === "ready"}
+      <Dialog.Footer class="flex-col items-stretch gap-2 sm:flex-col sm:justify-start">
+        {#if replyPhase === "error"}
+          <div class="reply-err" role="alert">{t().messages.replyError(replyError)}</div>
+        {/if}
+        <InputGroup.Root class="h-auto rounded-xl px-3 py-2 composer-shell has-disabled:opacity-100">
+          <MarkdownInput
+            placeholder={t().messages.replyPlaceholder}
+            mode="plain"
+            singleLine
+            variant="todo"
+            layout="inline"
+            submitMode="send"
+            focusRing="host"
+            onsubmit={(md) => void sendReply(md)}
+            onchange={() => {
+              // 开始敲下一句 / 改稿重试 → 「已发送」/ 错误提示自然消失
+              if (replyPhase === "sent" || replyPhase === "error") {
+                replyPhase = "idle";
+                replyError = "";
+              }
+            }}
+            onapi={(a) => (replyApi = a)}
+          />
+        </InputGroup.Root>
+        {#if replyPhase === "sent"}
+          <div class="reply-ok" role="status">{t().messages.replySent}</div>
+        {/if}
+      </Dialog.Footer>
+    {/if}
   </Dialog.Content>
 </Dialog.Root>
 
@@ -418,5 +500,19 @@
     min-height: 60px;
     font-size: var(--fs-body);
     color: var(--text-1);
+  }
+
+  /* 回复发送失败 —— 红字，跟详情区的「读失败」同一档字号 */
+  .reply-err {
+    font-size: var(--fs-label);
+    color: var(--danger);
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  /* 回复发送成功 —— 输入框下方一行小字（输入框已清空） */
+  .reply-ok {
+    font-size: var(--fs-label);
+    color: var(--text-2);
+    line-height: 1.4;
   }
 </style>
