@@ -2496,9 +2496,6 @@ export const en: Messages = {
     emptySectionsHint: "Use the ＋ above to create one",
 
     leadTag: "Lead",
-    manageMembers: "Manage members",
-    membersTitle: "Manage members",
-    membersSave: "Save members",
 
     charterHeading: "Charter",
     charterEmpty: "No charter yet",
@@ -2568,9 +2565,12 @@ export const en: Messages = {
     sectionDeleteConfirm: () => "All posts, members and read cursors in this section will be deleted permanently (todo lists and items are kept).",
     leadSet: "Make lead",
     leadUnset: "Remove lead",
-    memberToggle: "Member",
-    memberJoin: "Join",
-    memberOn: "Member",
+    memberAdd: "Add",
+    memberRemove: "Remove",
+    memberSearch: "Search partners",
+    memberSearchEmpty: "No matching partner",
+    memberElsewhere: (name: string) => `Already in ${name}`,
+    leadNeedMember: "Add them to the section first to make them lead",
     repliesEmpty: "No replies yet",
     replyPlaceholder: "Write a reply…",
     replySend: "Reply",
@@ -2592,7 +2592,6 @@ export const en: Messages = {
     postDialogDesc: "Write a title and body to post; @member wakes them, @all wakes everyone",
     newSectionDesc: "Name the new section and pick its members and lead",
     sectionEditDesc: "Rename the section, change its members and lead",
-    membersDesc: "Pick this section's members and lead",
 
     discardTitle: "Discard unsaved changes?",
     discardBody: "What you wrote isn't saved yet — closing discards it.",
@@ -2604,7 +2603,6 @@ export const en: Messages = {
     charterSaved: "Charter saved",
     sectionSaved: "Section updated",
     sectionCreated: "Section created",
-    membersSaved: "Members saved",
 
     noticeDeleteTitle: "Delete this notice?",
     noticeDeleteAction: "Delete notice",

@@ -61,8 +61,13 @@
 
   const cur = $derived(thread?.post ?? post);
   const replies = $derived(thread?.replies ?? []);
-  const isOpen = $derived(cur.state === "open");
-  /** 已拍板的 propose 只能继续回复 —— 类型选择只在 open 时出现 */
+  /**
+   * 待拍板的**普通帖**（#1783）。
+   * ⚠️ 要管 kind：公告 / 章程的 `state` 恒为 `open`（它们没有拍板这回事）—— 只看 state
+   *    的话公告也会露出「采纳 / 驳回 / 撤回」，点了被后端 `decide_in` 的 kind 守卫拒。
+   */
+  const isOpen = $derived(cur.kind === "propose" && cur.state === "open");
+  /** 已拍板的 propose 只能继续回复 —— 类型选择只在待拍板时出现 */
   const effectiveKind = $derived<ComposerKind>(isOpen ? kind : "reply");
 
   const placeholder = $derived(
@@ -140,6 +145,30 @@
     void reload();
   });
 
+  /**
+   * 详情头部那颗「采纳」（#1783）：不用写说明，直接拍（`[采纳]` 一条回复）——
+   * 想带说明就还是走 composer（选「采纳」再写）——两路都落 `boardStore.decide`。
+   */
+  async function acceptNow(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      await boardStore.decide(sectionId, post.id, "accepted", kindTag("accepted"), {});
+      await reload();
+    } catch (e) {
+      error = f.saveFailed(e instanceof Error ? e.message : String(e));
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** 头部那颗「驳回」：驳回必须有理由 → 把 composer 切到驳回模式并聚焦，理由写在那边 */
+  function startReject(): void {
+    kind = "rejected";
+    composerApi?.focus();
+  }
+
   /** 关之前：输入框里有草稿就先问一句，空的直接关 */
   function requestClose(): void {
     if (text.trim() !== "") {
@@ -216,7 +245,26 @@
     data-testid="board-post-detail"
   >
     <Dialog.Header>
-      <Dialog.Title>{cur.title}</Dialog.Title>
+      <div class="flex items-start gap-2 pr-8">
+        <Dialog.Title class="min-w-0 flex-1">{cur.title}</Dialog.Title>
+        {#if isOpen}
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Button
+              size="sm"
+              disabled={busy}
+              onclick={() => void acceptNow()}
+              data-testid="board-detail-accept">{f.accept}</Button
+            >
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onclick={startReject}
+              data-testid="board-detail-reject">{f.reject}</Button
+            >
+          </div>
+        {/if}
+      </div>
       <Dialog.Description>
         {authorText(cur)} · {fmtShortTime(cur.createdAt)} · {stateLabel(cur.state)}
       </Dialog.Description>

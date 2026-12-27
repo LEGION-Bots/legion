@@ -17,12 +17,13 @@
     members,
     leadId,
     roster,
-    onManage,
+    onEdit,
   }: {
     members: string[];
     leadId: string | null;
     roster: RosterEntry[];
-    onManage: () => void;
+    /** 打开「编辑部门」（成员 + 名称 + 领队一个 dialog；#1785 合并后只剩这一个入口） */
+    onEdit: () => void;
   } = $props();
 
   const f = $derived(t().board);
@@ -63,9 +64,9 @@
     variant="outline"
     size="icon-xs"
     class="shrink-0"
-    title={f.manageMembers}
-    aria-label={f.manageMembers}
-    onclick={onManage}
+    title={f.sectionEditTitle}
+    aria-label={f.sectionEditTitle}
+    onclick={onEdit}
     data-testid="board-members-open">＋</Button
   >
 </div>
