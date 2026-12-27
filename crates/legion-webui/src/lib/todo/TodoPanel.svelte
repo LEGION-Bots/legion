@@ -3040,27 +3040,52 @@
     border-color: var(--border);
   }
 
+  /**
+   * ⭐ 勾选圈：**看得见的圆环 17×17、能点的命中区 24×24**（#1793）。
+   *
+   * 命中区 24 是 WCAG 2.5.8 的底线（原 17 被 axe 判 target-size）；
+   * 圆环画在 `::after` 上、`inset: 3.5px` ⇒ 视觉仍然是 17×17、位置不动，
+   * 用负 margin 把那圈空白抵回去（`.row` 的 gap / 对齐保持改前原样）。
+   * ⚠️ 圆环颜色从 `--border-hi`（浅 1.73:1 / 深 1.69:1）换成 `--text-3`
+   *    （`--pane` 上 5.01 / 5.73）—— WCAG 1.4.11 非文本对比要 3:1。
+   */
   .ck {
-    position: relative; /* ⭐ .ck.doing::before 的 absolute 锚点 */
-    width: 17px;
-    height: 17px;
-    flex: 0 0 17px;
-    margin-top: 1px;
-    border-radius: 50%;
-    border: 1.5px solid var(--border-hi);
-    background: transparent;
+    position: relative; /* ⭐ .ck.doing::before / 圆环 ::after 的 absolute 锚点 */
+    isolation: isolate; /* ⭐ 圈住层叠上下文 —— ::after 靠 z-index:-1 退到文字后面，
+                           还得待在行底色前面（不然 .row:hover 的底色把圆环盖了） */
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    /* 负 margin = 把 24 里多出来的 3.5px（左右）/ 2.5px（上）抵回去，
+       圆环落点与改前 17×17 那版逐像素相同。 */
+    margin: -2.5px -3.5px 0;
     display: grid;
     place-items: center;
     font-size: 10px;
     color: transparent;
     cursor: pointer;
     padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .ck::after {
+    content: "";
+    position: absolute;
+    inset: 3.5px;
+    z-index: -1; /* ⚠️ 必须退到文字后面 —— 否则实心圆（done）把 ✓ 盖住（实测） */
+    border-radius: 50%;
+    border: 1.5px solid var(--text-3);
+    background: transparent;
   }
 
   .ck.done {
+    color: var(--pane);
+  }
+
+  .ck.done::after {
     background: var(--ok);
     border-color: var(--ok);
-    color: var(--pane);
   }
 
   /**
@@ -3073,15 +3098,14 @@
    * ⚠️ 弧宽 2px，比待办的 1.5px 粗一点：17px 的小圆圈上 1.5px 的琥珀
    *    只有 ~20 个 CSS 像素可见弧，眯一眼认不出来（实测）。
    */
-  .ck.doing {
+  .ck.doing::after {
     border-color: transparent;
-    background: transparent;
   }
 
   .ck.doing::before {
     content: "";
     position: absolute;
-    inset: -2px;
+    inset: 1.5px; /* = 3.5 - 2：跟改前（17 圈外扩 2px）同尺寸 21×21 */
     border-radius: 50%;
     border: 2px solid var(--border);
     border-top-color: var(--primary);
@@ -3117,9 +3141,12 @@
    *    所以这里只给样式，不给入口。
    */
   .ck.cancelled {
+    color: var(--text-5);
+  }
+
+  .ck.cancelled::after {
     background: var(--sunken);
     border-color: var(--border);
-    color: var(--text-5);
   }
 
   /**
@@ -3145,21 +3172,20 @@
    *    靠顺序的那种写法（`.ck:hover` 写在 `.ck.done` 前面）改一行就悄悄失效，
    *    而且失效时**不报错**，只有肉眼才看得出来 —— 这类静默失效最难查。
    */
-  .ck:not(.done):not(.doing):not(.cancelled):hover {
+  .ck:not(.done):not(.doing):not(.cancelled):hover::after {
     border-color: var(--primary);
     background: var(--brand-soft);
   }
 
-  .ck.done:hover {
+  .ck.done:hover::after {
     box-shadow: 0 0 0 2px var(--brand-hi);
   }
 
-  .ck.doing:hover {
+  .ck.doing:hover::after {
     border-color: transparent;
-    background: transparent;
   }
 
-  .ck.cancelled:hover {
+  .ck.cancelled:hover::after {
     border-color: var(--primary);
   }
 
@@ -3218,25 +3244,29 @@
   /*
    * ⭐ done 的**淡**和**划线**是两件事（煊 2026-12-06 拍板）：
    *
-   * | 状态 | 淡（--text-4） | 划线 |
+   * | 状态 | 淡（--text-3） | 划线 |
    * |---|---|---|
    * | done + approvedAt | ✅ | ✅ 审批通过才划 |
    * | done 无 approvedAt | ✅ | ❌ 待验收，不划 |
    *
    * ⚠️ 而一条划线曾经挂在 `.rt.done` 上，等于“做完了”和“做完了且验收”
    *    长得一模一样 —— 那正是这条规则要修的东西。
+   *
+   * ⚠️ 「淡」的档位 2026-12-27 从 `--text-4` 抬到 `--text-3`（#1793）：
+   *    浅色 3.25:1 / 深 3.48:1 低于 AA 4.5；`--text-3` 是 5.01 / 5.73，仍弱于正文（`--text-1`）。
    */
   .rt.done {
-    color: var(--text-4);
+    color: var(--text-3);
   }
 
   .rt.done.approved {
     text-decoration: line-through;
   }
 
-  /* 取消比完成更淡：它不是"做到了"，是"不用做了" —— 两件事不该长得一样 */
+  /* 取消：划线说「不用做了」，靠分组标题 / 圈里的「–」跟「完成」区分。
+     ⚠️ 原来是 `--text-5`（浅 2.24:1 / 深 2.20:1，远低于 AA）⇒ 2026-12-27 同样抬到 `--text-3`（#1793）。 */
   .rt.cancelled {
-    color: var(--text-5);
+    color: var(--text-3);
     text-decoration: line-through;
   }
 

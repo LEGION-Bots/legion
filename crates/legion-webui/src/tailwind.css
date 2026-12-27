@@ -193,7 +193,10 @@
   --secondary: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
   --secondary-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --muted: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
-  --muted-foreground: light-dark(oklch(0.556 0 0), oklch(0.708 0 0));
+  /* ⚠️ 浅色支 0.556（#737373）在 `--sunken` 上只有 4.16:1、`--sidebar` 4.34:1 —— 低于 AA 4.5（#1793）。
+     0.51（#666）实测：`--sunken` 5.05 / `--sidebar` 5.31 / `--pane` 5.46 / `--bg` 4.61，全部过线。
+     深色支 0.708（#a1a1a1）7.10:1 本来就过，不动。 */
+  --muted-foreground: light-dark(oklch(0.51 0 0), oklch(0.708 0 0));
   --accent-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
   --border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 10%));
@@ -285,7 +288,8 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* 与 `:root` 的浅色支同值 —— 不许单边改（0.51 的理由见那处注释）。 */
+  --muted-foreground: oklch(0.51 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);

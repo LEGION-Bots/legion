@@ -115,10 +115,11 @@
     "focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-1 " +
     "focus-visible:outline-[color:var(--primary)]";
 
-  /** done 的标题：淡一档 + 划线 */
-  const titleBtnDone = "text-[color:var(--text-4)] line-through";
-  /** cancelled 的标题：更淡 + 划线 */
-  const titleBtnCancelled = "text-[color:var(--text-5)] line-through";
+  /** done 的标题：淡一档 + 划线
+   *  ⚠️ 淡用 `--text-3` 不是 `--text-4`：后者浅 3.25:1 / 深 3.48:1 低于 AA 4.5（#1793）。 */
+  const titleBtnDone = "text-[color:var(--text-3)] line-through";
+  /** cancelled 的标题：划线 + 同档淡（原 `--text-5` 浅 2.24:1 / 深 2.20:1，远低于 AA #1793） */
+  const titleBtnCancelled = "text-[color:var(--text-3)] line-through";
 
   /**
    * 抽屉标题的**编辑态**输入框。
