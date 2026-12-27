@@ -156,11 +156,40 @@ export const CHARTER_HEADINGS = {
  *
  * 独立一行；标记**之前**整块原文 = 项目纪律（可自带 `##` 小标题，不再被切开），
  * 标记**之后** = 表单生成的 `## 项目目录` / `## 分工`。
- * 写法用煊原话的 `<! 表单生成>`。渲染出来的帖子会看到这一行（我们的 markdown
- * 渲染把 HTML 转义成纯文本 —— 写成 `<!-- -->` 会变成 `&lt;!-- --&gt;` 那种丑样子）。
+ * 写法用煊原话的 `<! 表单生成>`。
+ *
+ * ⚠️ 它是**存储格式**的契约，不是给人看的：**阅读态**渲染前要走 `stripCharterMarker()`
+ *   把它从正文里剔掉（#1789；之前会原样露在板上 —— 因为 markdown 渲染把 HTML 转义成纯文本，
+ *   写成 `<!-- -->` 反而会变成 `&lt;!-- --&gt;` 那种丑样子）。编辑表单仍靠它做分段：
+ *   `parseCharter()` 读的是**原文**（不经 strip）。
  */
 // i18n-exempt: 章程 markdown 的数据格式契约（同上，不是 UI 文案）
 export const CHARTER_FORM_MARKER = "<! 表单生成>";
+
+/**
+ * 阅读态用：把分割标记那一行从章程正文里剔掉（#1789）。
+ *
+ * 只剔**整行就是标记**的那些行（前后空白不管），并把前后多出来的空行收成一行；
+ * 没有标记 ⇒ 原样返回（纯纪律的旧版章程不走这条路也一样）。
+ * ⚠️ 只是「怎么显示」，**不动存储**：编辑表单填的仍是带标记的原文。
+ */
+export function stripCharterMarker(body: string): string {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let stripped = false;
+  for (const line of lines) {
+    if (line.trim() === CHARTER_FORM_MARKER) {
+      stripped = true;
+      continue;
+    }
+    out.push(line);
+  }
+  if (!stripped) return body;
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 /** 空表单（写新章程时用）。 */
 export function emptyCharterForm(): CharterForm {
@@ -384,8 +413,11 @@ export function versionLabel(of: BoardPost): string {
  * | tone | 状态 | 文字 | Badge |
  * |---|---|---|---|
  * | `open` | open 待拍板 | 默认 | 不戴 |
- * | `accepted` | accepted 已采纳 | 淡 `--text-4` + 划线 | 「已采纳」ok 绿 |
- * | `closed` | rejected / withdrawn | 更淡 `--text-5` + 划线 | 不戴 |
+ * | `accepted` | accepted 已采纳 | `--text-3` + 划线 | 「已采纳」ok 绿 |
+ * | `closed` | rejected / withdrawn | `--text-3` + 划线 | 「已驳回」/「已撤回」中性 outline（按 `state` 分） |
+ *
+ * ⚠️ #1793（a11y）：已结案文字从 `--text-4` / `--text-5`（3.25 / 2.24:1）抬到 `--text-3`
+ *    （5.01 / 5.73）；不靠「变淡」表达已结案，靠划线 + 文字 Badge。
  */
 export type ProposeTone = "open" | "accepted" | "closed";
 export function proposeTone(state: PostState): ProposeTone {
