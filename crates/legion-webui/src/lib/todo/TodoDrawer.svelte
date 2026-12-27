@@ -133,7 +133,7 @@
    *    **没有 padding 可抵消**，负 margin 只会把输入框往左拉出去。
    *    （面板那边 2026-12-06 实测过同类问题：负 6px 导致文字左挂 6px。）
    *
-   * ⚠️ `focus-visible:ring-0`：Input 默认 `focus-visible:ring-3` 会画一圈青环，
+   * ⚠️ `focus-visible:ring-0`：Input 默认 `focus-visible:ring-2` 会画一圈青环，
    *    而这里那圈 `--primary` 边框就是真实的焦点指示（原注释 #1160 B2 逐条判定：
    *    编辑态输入框失焦即卸载，它可见的整段时间里它就是焦点元素）。
    *

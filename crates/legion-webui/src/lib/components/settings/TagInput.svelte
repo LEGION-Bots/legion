@@ -186,7 +186,7 @@
        InputGroup 的 h-8 会把它压死（换组件最容易丢的三样之一）。
   -->
   <div
-    class="border-input focus-within:border-ring focus-within:ring-ring flex min-h-8 flex-wrap items-center gap-1 rounded-lg border bg-transparent px-2 py-1.5 transition-colors focus-within:ring-3 {draftTooLong
+    class="border-input focus-within:border-ring focus-within:ring-ring flex min-h-8 flex-wrap items-center gap-1 rounded-lg border bg-transparent px-2 py-1.5 transition-colors focus-within:ring-2 {draftTooLong
       ? 'border-destructive'
       : ''}"
     data-testid="{idPrefix}chips"

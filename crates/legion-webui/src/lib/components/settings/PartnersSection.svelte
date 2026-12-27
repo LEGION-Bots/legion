@@ -1138,8 +1138,9 @@
           机理跟 `SettingsPanel.svelte` 那个 `pt-0 → pt-4` 的先例**是同一个**：
           `overflow-y: auto` 会把 `overflow-x: visible` **强制计算成 `auto`**
           （CSS 规范），所以这个容器**水平方向也会裁**。
-          而输入框是 `w-full`，`focus-visible:ring-3` 是向外 3px 的 box-shadow
-          ⇒ 左右两侧那 3px 整条落在容器外，被裁掉。
+          而输入框是 `w-full`，`focus-visible:ring-*` 是向外画的 box-shadow
+          ⇒ 左右两侧那几 px 整条落在容器外，被裁掉。
+          （当时环还是 3px；2026-12-27 #1793 全站收成 2px —— `px-1` 的 4px 照样够。）
           上下不裁是因为 `gap-4` 给了 16px 空白，3px 有地方待。
 
           实测（快通道，CDP 量真值）：
@@ -1147,7 +1148,7 @@
             滚动容器 left=396.0 width=324.9   ← 完全重合、padding 0
           对照组「详情页评价框」：外层卡片 padding-left=20px ⇒ 3px 落在 padding 里，不裁。
 
-          `px-1`（4px ≥ 3px ring）给 ring 留空间，`-mx-1` 把 8px 抵回去
+          `px-1`（4px ≥ 环宽）给 ring 留空间，`-mx-1` 把 8px 抵回去
           ⇒ **内容位置和宽度一个像素都不变**，只有溢出区变宽。
 
           ⚠️ 别改成只有 `px-1` —— 那会让表单整体缩进 4px，跟上面的工牌卡错位。
