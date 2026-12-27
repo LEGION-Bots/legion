@@ -3484,7 +3484,10 @@ export const zh = {
     noticeValidUntilPlaceholder: "选日期",
     noticeValidUntilClear: "清除有效期",
     noticeSend: "发布",
-    validUntil: (d: string) => `有效期到 ${d}`,
+    /** 公告有效期三态（#1784；按本地日历日比，同一套 helper `validUntilState`） */
+    validUntilExpired: (mmdd: string) => `已过期（${mmdd}）`,
+    validUntilToday: "今天到期",
+    validUntilLeft: (days: number) => `剩 ${days} 天`,
     proposesHeading: "帖子",
     proposesEmpty: "还没有帖子",
     proposeNew: "发帖",
@@ -3520,6 +3523,9 @@ export const zh = {
     memberSearchEmpty: "没有匹配的伙伴",
     memberElsewhere: (name: string) => `已在 ${name}`,
     leadNeedMember: "先加入部门才能设为领队",
+    /** 成员条溢出的「+N」圆片（#1784）：aria-label 列全名 */
+    memberMore: (n: number, names: string) => `还有 ${n} 人：${names}`,
+    memberMoreHint: (n: number, names: string) => `还有 ${n} 人：${names}（点开编辑部门）`,
     repliesEmpty: "还没有回复",
     replyPlaceholder: "写回复…",
     replySend: "回复",

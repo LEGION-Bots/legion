@@ -28,7 +28,7 @@
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
-  import { fmtShortTime, proposeTone, type BoardPost, type PostState, type Thread } from "./model";
+  import { canDecide, fmtShortTime, proposeTone, type BoardPost, type PostState, type Thread } from "./model";
   import { boardStore } from "./store.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
 
@@ -62,11 +62,10 @@
   const cur = $derived(thread?.post ?? post);
   const replies = $derived(thread?.replies ?? []);
   /**
-   * 待拍板的**普通帖**（#1783）。
-   * ⚠️ 要管 kind：公告 / 章程的 `state` 恒为 `open`（它们没有拍板这回事）—— 只看 state
-   *    的话公告也会露出「采纳 / 驳回 / 撤回」，点了被后端 `decide_in` 的 kind 守卫拒。
+   * 待拍板的**普通帖**（#1783）—— 判据抽在 `model.canDecide`（纯函数，有单测）：
+   * ⚠️ 要管 kind：公告 / 章程的 `state` 恒为 `open`，不该露拍板入口。
    */
-  const isOpen = $derived(cur.kind === "propose" && cur.state === "open");
+  const isOpen = $derived(canDecide(cur));
   /** 已拍板的 propose 只能继续回复 —— 类型选择只在待拍板时出现 */
   const effectiveKind = $derived<ComposerKind>(isOpen ? kind : "reply");
 
@@ -273,7 +272,7 @@
     <!-- 可滚的楼层：正文 + 回复列表（输入框不在这一层，钉在 Footer） -->
     <div class="flex min-h-0 flex-col gap-4 overflow-y-auto py-2" data-testid="board-detail-scroll">
       {#if cur.body.trim()}
-        <MarkdownBody source={cur.body} />
+        <MarkdownBody source={cur.body} class="max-w-[65ch]" />
       {/if}
 
       <!-- 回复（时间正序；拍板也落成一条普通回复在这里） -->
@@ -290,7 +289,7 @@
                 <span class="text-muted-foreground text-xs">
                   {authorText(r)} · {fmtShortTime(r.createdAt)}
                 </span>
-                <MarkdownBody source={r.body} />
+                <MarkdownBody source={r.body} class="max-w-[65ch]" />
               </li>
             {/each}
           </ul>

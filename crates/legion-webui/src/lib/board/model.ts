@@ -437,3 +437,64 @@ export function fmtShortTime(raw: string): string {
     hour12: false,
   });
 }
+
+/**
+ * 公告 `validUntil` 的过期态（#1784；按**本地日历日**比，不按小时算 —— 两处各算一遍就会对不上）。
+ *
+ * | 区间 | kind |
+ * |---|---|
+ * | 早于今天 | `expired`（带 MM-DD）|
+ * | 等于今天 | `today` |
+ * | 晚于今天 | `left`（带 N）|
+ * | 认不出来（空 / 坏串）| `none` |
+ */
+export type ValidUntilState =
+  | { kind: "none" }
+  | { kind: "expired"; mmdd: string }
+  | { kind: "today" }
+  | { kind: "left"; days: number };
+
+export function validUntilState(raw: string, nowMs: number): ValidUntilState {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+  if (!m) return { kind: "none" };
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const now = new Date(nowMs);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const due = new Date(y, mo - 1, d).getTime();
+  // ⚠️ round 不是 floor：夏令时那天差 23/25 小时，floor 会把「明天」算成「今天」
+  const diff = Math.round((due - today) / 86_400_000);
+  if (diff < 0) {
+    return { kind: "expired", mmdd: `${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+  }
+  if (diff === 0) return { kind: "today" };
+  return { kind: "left", days: diff };
+}
+
+/**
+ * 「这个伙伴已经在**别的**部门」→ `{ agentId: 部门名 }`（#1785 —— 一个伙伴只能在一个部门）。
+ *
+ * 纯函数（从 MemberPicker 抽出来，好单测）：`selfId` 是正在编辑的那个部门（新建部门传 `null`）。
+ */
+export function elsewhereMap(
+  sections: { id: string; name: string; members: string[] }[],
+  selfId: string | null,
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const s of sections) {
+    if (s.id === selfId) continue;
+    for (const m of s.members) map[m] = s.name;
+  }
+  return map;
+}
+
+/**
+ * 详情头部该不该露「采纳 / 驳回 / 撤回」（#1783）：**只有待拍板的普通帖**。
+ *
+ * ⚠️ 必须管 `kind`：公告 / 章程的 `state` 恒为 `open`（它们没有拍板这回事）—— 只看 state
+ *    的话公告也会露出拍板按钮，点了被后端 `decide_in` 的 kind 守卫拒。
+ */
+export function canDecide(post: { kind: PostKind; state: PostState }): boolean {
+  return post.kind === "propose" && post.state === "open";
+}

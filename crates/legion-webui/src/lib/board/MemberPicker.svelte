@@ -24,7 +24,7 @@
   import { Toggle } from "$lib/components/ui/toggle/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Crown } from "@lucide/svelte";
-  import type { RosterEntry } from "./model";
+  import { elsewhereMap, type RosterEntry } from "./model";
   import { boardStore } from "./store.svelte";
 
   let {
@@ -45,15 +45,8 @@
 
   const f = $derived(t().board);
 
-  /** 这个伙伴现在在**别的**哪个部门（一个伙伴只能在一个部门） */
-  const elsewhere = $derived.by(() => {
-    const map: Record<string, string> = {};
-    for (const s of boardStore.sections) {
-      if (s.id === sectionId) continue;
-      for (const m of s.members) map[m] = s.name;
-    }
-    return map;
-  });
+  /** 这个伙伴现在在**别的**哪个部门（一个伙伴只能在一个部门；纯函数在 model.ts，有单测） */
+  const elsewhere = $derived(elsewhereMap(boardStore.sections, sectionId));
 
   let query = $state("");
   const shown = $derived.by(() => {
@@ -85,7 +78,8 @@
     data-testid={`${idPrefix}-search`}
     onkeydown={(e) => {
       // ⚠️ 搜索框在 <form> 里：Enter 不该把整个表单提交掉（用户只是搜个人）
-      if (e.key === "Enter") {
+      // ⚠️ isComposing 不能省：中文输入法组字时按 Enter 是「上屏」，不是提交（同 TagInput / ModelPicker）
+      if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();
       }

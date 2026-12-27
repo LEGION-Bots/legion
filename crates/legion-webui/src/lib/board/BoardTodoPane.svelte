@@ -33,7 +33,6 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Check from "@lucide/svelte/icons/check";
   import Minus from "@lucide/svelte/icons/minus";
-  import X from "@lucide/svelte/icons/x";
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "$lib/todo/store.svelte";
@@ -50,14 +49,12 @@
   let {
     todoListId,
     nowMs,
-    onClose,
   }: {
     /** 该部门关联的 todo 列表 id（老部门可能没有 → `null`，此时给一句说明） */
     todoListId: string | null;
     /** 渲染「今天 / 明天 / 逾期」这类相对日期用的「现在」 */
     nowMs: number;
-    /** 收起右栏（顶栏的开合按钮 / 栏头 ✕ 都走它） */
-    onClose: () => void;
+    // #1784（领队拍板 ⑥ A）：右栏头那颗 ✕ 拆了 —— 收右栏只走顶栏的 toggle（`board-todo-pane-toggle`，带 aria-expanded）
   } = $props();
 
   const f = $derived(t().board);
@@ -145,18 +142,7 @@
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="board-todo-pane">
   <div class="flex shrink-0 items-center gap-2 px-4 py-2.5">
-    <h3 class="text-sm font-medium">{f.todoPaneTitle}</h3>
-    <span class="flex-1"></span>
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      aria-label={f.todoPaneHide}
-      title={f.todoPaneHide}
-      onclick={onClose}
-      data-testid="board-todo-pane-close"
-    >
-      <X class="size-3.5" />
-    </Button>
+    <h3 class="text-[length:13px] font-semibold">{f.todoPaneTitle}</h3>
   </div>
 
   {#if !todoListId}

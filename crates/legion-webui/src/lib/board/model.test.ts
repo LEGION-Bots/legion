@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  canDecide,
   canSaveCharter,
   CHARTER_FORM_MARKER,
   charterToMarkdown,
   DEFAULT_CHARTER_TITLE,
+  elsewhereMap,
   emptyCharterForm,
   parseCharter,
   parseDuty,
   proposeTone,
   resolveDuties,
   stripCharterMarker,
+  validUntilState,
 } from "./model";
 
 describe("章程 markdown 往返", () => {
@@ -257,5 +260,60 @@ describe("stripCharterMarker —— 阅读态抹掉 `<! 表单生成>`（#1789�
     expect(stripCharterMarker(md)).not.toContain(CHARTER_FORM_MARKER);
     // 原文往返不受 strip 影响
     expect(parseCharter(md).projectPaths).toEqual(["C:/repo"]);
+  });
+});
+
+describe("validUntilState —— 公告有效期三态（#1784；按本地日历日比）", () => {
+  // 2026-12-27 15:30 本地时间
+  const NOW = new Date(2026, 11, 27, 15, 30).getTime();
+
+  it("早于今天 → expired + MM-DD；等于今天 → today；晚于今天 → left + N", () => {
+    expect(validUntilState("2026-12-26", NOW)).toEqual({ kind: "expired", mmdd: "12-26" });
+    expect(validUntilState("2026-12-27", NOW)).toEqual({ kind: "today" });
+    expect(validUntilState("2026-12-28", NOW)).toEqual({ kind: "left", days: 1 });
+    expect(validUntilState("2027-01-09", NOW)).toEqual({ kind: "left", days: 13 });
+  });
+
+  it("带时间后缀（RFC3339）也按日期那段算；认不出来的 ⇒ none", () => {
+    expect(validUntilState("2026-12-27T23:59:59+08:00", NOW)).toEqual({ kind: "today" });
+    expect(validUntilState("", NOW)).toEqual({ kind: "none" });
+    expect(validUntilState("下周五", NOW)).toEqual({ kind: "none" });
+  });
+
+  it("同一天不同时刻算结果一致（不是按小时差）", () => {
+    const early = new Date(2026, 11, 27, 0, 1).getTime();
+    const late = new Date(2026, 11, 27, 23, 59).getTime();
+    expect(validUntilState("2026-12-28", early)).toEqual({ kind: "left", days: 1 });
+    expect(validUntilState("2026-12-28", late)).toEqual({ kind: "left", days: 1 });
+    expect(validUntilState("2026-12-27", late)).toEqual({ kind: "today" });
+  });
+});
+
+describe("elsewhereMap —— 已在别的部门（#1785）", () => {
+  const sections = [
+    { id: "a", name: "研发部", members: ["er", "adai"] },
+    { id: "b", name: "自媒体", members: ["bonnie"] },
+  ];
+
+  it("自己部门的不算「已在别处」；别的部门的人 → 部门名", () => {
+    expect(elsewhereMap(sections, "a")).toEqual({ bonnie: "自媒体" });
+    expect(elsewhereMap(sections, "b")).toEqual({ er: "研发部", adai: "研发部" });
+  });
+
+  it("新建部门（selfId = null）⇒ 所有人都在别处；空列表 ⇒ 空 map", () => {
+    expect(elsewhereMap(sections, null)).toEqual({ er: "研发部", adai: "研发部", bonnie: "自媒体" });
+    expect(elsewhereMap([], null)).toEqual({});
+  });
+});
+
+describe("canDecide —— 只有待拍板的普通帖能拍（#1783）", () => {
+  it("propose + open ⇒ true；其它 kind 全 false（公告 / 章程 state 恒 open 但不可拍）", () => {
+    expect(canDecide({ kind: "propose", state: "open" })).toBe(true);
+    expect(canDecide({ kind: "propose", state: "accepted" })).toBe(false);
+    expect(canDecide({ kind: "propose", state: "rejected" })).toBe(false);
+    expect(canDecide({ kind: "propose", state: "withdrawn" })).toBe(false);
+    expect(canDecide({ kind: "notice", state: "open" })).toBe(false);
+    expect(canDecide({ kind: "charter", state: "open" })).toBe(false);
+    expect(canDecide({ kind: "reply", state: "open" })).toBe(false);
   });
 });
