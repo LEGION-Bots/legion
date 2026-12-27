@@ -3445,9 +3445,6 @@ export const zh = {
     emptySectionsHint: "点上面的 ＋ 新建一个部门",
 
     leadTag: "领队",
-    manageMembers: "管理成员",
-    membersTitle: "管理成员",
-    membersSave: "保存成员",
 
     charterHeading: "章程",
     charterEmpty: "还没有章程",
@@ -3517,9 +3514,12 @@ export const zh = {
     sectionDeleteConfirm: () => "部门里的帖子、成员、已读记录会一起删掉，不能恢复（待办列表和条目保留）。",
     leadSet: "设为领队",
     leadUnset: "取消领队",
-    memberToggle: "成员",
-    memberJoin: "加入",
-    memberOn: "成员",
+    memberAdd: "添加",
+    memberRemove: "移除",
+    memberSearch: "搜索伙伴",
+    memberSearchEmpty: "没有匹配的伙伴",
+    memberElsewhere: (name: string) => `已在 ${name}`,
+    leadNeedMember: "先加入部门才能设为领队",
     repliesEmpty: "还没有回复",
     replyPlaceholder: "写回复…",
     replySend: "回复",
@@ -3542,7 +3542,6 @@ export const zh = {
     postDialogDesc: "写标题和正文发一条帖；正文里 @成员 叫醒他、@all 叫醒全员",
     newSectionDesc: "给新部门起名，并挑出成员与领队",
     sectionEditDesc: "改部门名称、成员和领队",
-    membersDesc: "勾选这个部门有哪些成员、谁是领队",
 
     /** 关前确认：放弃未保存的修改（#1786） */
     discardTitle: "放弃未保存的修改？",
@@ -3556,7 +3555,6 @@ export const zh = {
     charterSaved: "章程已保存",
     sectionSaved: "部门已更新",
     sectionCreated: "部门已创建",
-    membersSaved: "成员已保存",
 
     /** 危险操作确认框（#1787） */
     noticeDeleteTitle: "删除这条公告？",

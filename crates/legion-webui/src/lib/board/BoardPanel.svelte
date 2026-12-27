@@ -66,7 +66,6 @@
   import { boardStore } from "./store.svelte";
   import MemberStrip from "./MemberStrip.svelte";
   import CharterDialog from "./CharterDialog.svelte";
-  import MembersDialog from "./MembersDialog.svelte";
   import PostDetailDialog from "./PostDetailDialog.svelte";
   import PostDialog from "./PostDialog.svelte";
   import SectionEditDialog from "./SectionEditDialog.svelte";
@@ -87,7 +86,6 @@
   /** 只信任「正是这个部门的板」（换部门时旧板还在 store 里，不能拿错） */
   const board = $derived(boardStore.board?.section.id === sectionId ? boardStore.board : null);
 
-  let membersOpen = $state(false);
   let sectionEditOpen = $state(false);
   /** 发帖 / 发公告 / 改公告 共用同一个 PostDialog（贴吧化 F1） */
   let postDialog = $state<{ kind: "propose" | "notice"; editing: BoardPost | null } | null>(null);
@@ -382,7 +380,7 @@
         members={b.section.members}
         leadId={b.section.leadId}
         {roster}
-        onManage={() => (membersOpen = true)}
+        onEdit={() => (sectionEditOpen = true)}
       />
 
       {#if actionError}
@@ -594,9 +592,6 @@
   {/if}
 </PlatformPanel>
 
-{#if membersOpen && board}
-  <MembersDialog section={board.section} {roster} onClose={() => (membersOpen = false)} />
-{/if}
 {#if sectionEditOpen && board}
   <SectionEditDialog section={board.section} {roster} onClose={() => (sectionEditOpen = false)} />
 {/if}

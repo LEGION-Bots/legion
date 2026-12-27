@@ -104,7 +104,7 @@
           <Field.FieldLegend>{f.membersLabel}</Field.FieldLegend>
           <Field.FieldDescription>{f.membersHint}</Field.FieldDescription>
           <div class="mt-2">
-            <MemberPicker {roster} bind:selected={members} bind:leadId idPrefix="bs" />
+            <MemberPicker {roster} bind:selected={members} bind:leadId idPrefix="bs" sectionId={null} />
           </div>
         </Field.FieldSet>
       </Field.FieldGroup>
